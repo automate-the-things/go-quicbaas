@@ -1,7 +1,7 @@
 # Extension host and call context
 
-> **Status: NORMATIVE** · Scope: go-quicbaas · Last verified: 2026-12-19
-> Conflicts with this document are defects. Fix them here first.
+> **Status: NORMATIVE** · Last verified: 2026-12-27
+> Planned. Only the parts under [On main](#on-main) exist.
 
 How the host serves a plugin's services, how a plugin reaches the host, and
 how a plugin's front end, secrets and outbound calls are carried. Rows
@@ -19,7 +19,25 @@ capability grant
 the unit runtime contract
 ([native-descriptor/engineering.md](../native-descriptor/engineering.md) §4.7);
 the policy model ([service-policy/engineering.md](../service-policy/engineering.md));
-the cryptographic agility contract (go-xkms `docs/crypto-agility/engineering.md`).
+the cryptographic agility contract (planned in [go-xkms](https://github.com/automate-the-things/go-xkms/blob/main/docs/README.md)).
+
+## On main
+
+- §11: the listener of `pkg/pluginingress`. Nothing in quicbaasd or the node
+  agent uses it yet.
+- §4: `pluginset.NotCompiledError` (`pkg/pluginset`), the answer for an
+  in-process plugin whose build tag is off. Every transport maps it to its
+  unimplemented code.
+- §3: the build tag `quicbaas_plugin_host` (`pkg/pluginhost`) and the
+  configuration key `plugin_host.enabled`, `false` by default, of quicbaasd
+  and of the node agent. With the key set, a build without the tag refuses to
+  start, and a build with it logs a warning that it serves no plugin channel
+  yet. No shipped binary carries the tag.
+- §2: the names a plugin may use are reserved ([Plugin namespace](../plugin-namespace/README.md)).
+
+The plugin channel, the handshake, the proxy, the call context, kinds, change
+feeds, front ends, secret handles, egress, the plugin lifecycle and usage
+reports do not exist. The rest of this page is the contract they are built to.
 
 ## 1. One front door
 
@@ -56,6 +74,9 @@ Where a point is consumed is one of two values:
 - `node`: the node agent, or another unit on that node, asks, and receives
   the provider on that same node. The call never leaves the node.
 
+A point's registration names one of the two, or both where its contract is
+consumed in both places.
+
 A plugin is one kind of thing, installed once into the deployment. Where its
 code runs follows from the placement each of its units states
 ([manifest](../plugin-manifest/engineering.md) §3) and from where the points
@@ -75,7 +96,7 @@ it provides are consumed.
 | Identity providers | The identity provider contract (`identity-provider`): verify a login, onboard and offboard a tenant, report health; claims only, no call that writes a role | any |
 | Provider points | One for each safe class, as data: the class, its contract, its suite and the publisher classes allowed. go-quicbaas has points for DNS records, for notification and for inference (chat, embeddings, the model inventory, health); a layer above registers its own through `sdk/go`. A provider plugin passes its class's suite before it is admitted and receives its own credential and the request, never a key, a stored secret or a tenant's plaintext. A secret-store provider is admitted only with custody class `provider-envelope`; a request to register a key-store, seal-strategy, verifier-format or storage provider is refused with a typed error (plan [3577](../plans/3577.md)) | verified |
 | Front end | The plugin's web application, framed by a console (§9) | any |
-| Inspection engines | The contract of the point `inspection-engine`: each request and response of a tenant's inspected traffic, answered with a verdict ([traffic inspection](../traffic-inspection/engineering.md) §7). Consumed at `node`; granted only by the tenant | verified |
+| Inspection engines | The contract of the point `inspection-engine`: each request and response of a tenant's inspected traffic, answered with a verdict ([traffic inspection](../traffic-inspection/engineering.md) §7). Consumed at `node`, and at `cluster` by the member that sends a request with a secret's handle, which hands the request over with the secret redacted at the place it put it, and of the response the status only, or the halves of it, headers and body, for which the secret's manifest entry names parts in `redact`, with those parts redacted; granted only by the tenant | verified |
 | Platform extension points | Registered by go-trusted-platform through `sdk/go`: network functions, compute drivers, node-image recipes | per point |
 
 Not extension points:
@@ -479,7 +500,12 @@ Secrets (row `plugin-secrets`, plan [3814](../plans/3814.md)):
   most 32 MiB each way and runs at most 5 minutes.
 - A request with a handle is held to the same rules by method and path, the
   same budgets and the same record as an inspected connection; nothing is
-  minted, because the member is the TLS client.
+  minted, because the member is the TLS client. The member hands the
+  request to the tenant's inspection engines as well, with the secret
+  redacted at the place it put it. Of the response it hands over the
+  status only, or the halves, headers and body, for which the secret's
+  manifest entry names parts in `redact`, with those parts redacted
+  ([traffic inspection](../traffic-inspection/engineering.md) §7).
 - A plugin compiled in is part of the daemon and takes a provider's
   credential from go-xkms `provider-identity`; it holds no handle.
 
@@ -487,8 +513,8 @@ Secrets (row `plugin-secrets`, plan [3814](../plans/3814.md)):
 
 A plugin instance holds no listener (row `plugin-ingress`, plan
 [3842](../plans/3842.md)). The host holds it: package `pkg/pluginingress`,
-pure Go with no build tag, so quicbaasd and the node agent link the same
-listener.
+pure Go with no build tag, so quicbaasd and the node agent can link the same
+listener. Neither does yet.
 
 - The host opens a TCP or UDP socket on each endpoint (address, port,
   protocol) of the list it is given, and closes an endpoint that leaves the
@@ -497,11 +523,11 @@ listener.
 - Each connection or datagram reaches the handler with the client's address
   and the listener. The handler is given the bytes, never the socket.
 - The rate limit runs in the listener, per client address and per endpoint,
-  before any byte of the client is read: a TCP connection over it is closed,
-  a datagram over it is dropped and counted. An IPv4 client is keyed by its
-  address, an IPv6 client by its /64 prefix. Defaults: 20 new connections a
-  second with a burst of 40, and 200 datagrams a second with a burst of 400.
-  An endpoint keeps a bucket for at most 65536 clients; past that, idle
+  before the handler is called: a TCP connection over it is closed with no
+  byte read, a datagram over it is dropped, and both are counted. An IPv4
+  client is keyed by its address, an IPv6 client by its /64 prefix. Defaults:
+  20 new connections a second with a burst of 40, and 200 datagrams a second
+  with a burst of 400. An endpoint keeps a bucket for at most 65536 clients; past that, idle
   buckets are swept and the rest share one overflow bucket of the same rate.
 - The host also bounds its open connections (4096), the datagrams of one
   endpoint a handler holds at once (1024) and the size of a datagram (65507
@@ -511,7 +537,7 @@ listener.
   listener keeps serving.
 - A port below 1024 needs `CAP_NET_BIND_SERVICE` (or a kernel
   `net.ipv4.ip_unprivileged_port_start` at or below it): without it the list
-  is refused at start with `ErrPrivilegedPort` and nothing is opened.
+  is refused with `ErrPrivilegedPort` and nothing of it is opened.
 - The address of an endpoint is handed in with the list; the package names
   no platform. Under go-trusted-platform it is a service address of its
   `service-vip` or its gateway: the platform routes the address to a node
@@ -521,6 +547,26 @@ listener.
   (go-trusted-platform `plugin-host-for-agent` and
   `plugin-listener-rate-limit`). The exposure document is the same on both
   layers.
+
+The approved list decides which endpoints are opened (package
+`pkg/pluginingress/approval`):
+
+- The list is a signed policy document of kind `workload-network`
+  ([policy model](../service-policy/engineering.md) §4) in the system tenant,
+  under a name of the package's own. A document of any other tenant approves
+  nothing.
+- An endpoint is opened only when the document selects the unit and an
+  `ingress` rule lists its protocol and port with the peer `0.0.0.0/0`, or
+  `::/0` for an IPv6 address. The listener admits any client, so a rule that
+  names no port or narrower clients opens nothing. The document selects units
+  of its own tenant only, so a unit recorded under any other tenant is refused.
+- The document is verified on every read. When it is absent, does not verify
+  or cannot be read, every endpoint is refused.
+- Each refused endpoint is a typed error (`ErrNotApproved`) and an audit
+  record, and is closed if it was open. The approved endpoints of the same
+  list are open all the same.
+- The list is read when the endpoints are applied; whoever holds the listener
+  applies them again when the document changes.
 
 The approval of the ports at install, the hand-off on the plugin channel and
 the placement on each node are later slices of the plan.

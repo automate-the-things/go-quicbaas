@@ -21,6 +21,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/measure"
 )
 
@@ -60,12 +61,12 @@ func TestFleetHealthJudge_AnUnmeasuredNodeIsUnhealthy(t *testing.T) {
 }
 
 func TestFleetHealthJudge_AnUnreadJudgedSignalIsUnmeasured(t *testing.T) {
-	cases := map[string]func(*HostMetrics){
-		"cpu":            func(m *HostMetrics) { m.CPUUtilization = measure.Unread() },
-		"mem available":  func(m *HostMetrics) { m.MemAvailableBytes = measure.Unread() },
-		"mem total":      func(m *HostMetrics) { m.MemTotalBytes = measure.Unread() },
-		"disk available": func(m *HostMetrics) { m.DiskAvailableBytes = measure.Unread() },
-		"disk total":     func(m *HostMetrics) { m.DiskTotalBytes = measure.Unread() },
+	cases := map[string]func(*fleetregistry.HostMetrics){
+		"cpu":            func(m *fleetregistry.HostMetrics) { m.CPUUtilization = measure.Unread() },
+		"mem available":  func(m *fleetregistry.HostMetrics) { m.MemAvailableBytes = measure.Unread() },
+		"mem total":      func(m *fleetregistry.HostMetrics) { m.MemTotalBytes = measure.Unread() },
+		"disk available": func(m *fleetregistry.HostMetrics) { m.DiskAvailableBytes = measure.Unread() },
+		"disk total":     func(m *fleetregistry.HostMetrics) { m.DiskTotalBytes = measure.Unread() },
 	}
 	for name, mutate := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -147,18 +148,21 @@ func TestFleetHealthJudge_AFutureStampDoesNotHideSilence(t *testing.T) {
 
 func TestFleetHealthJudge_BoundsAreEnforced(t *testing.T) {
 	cases := map[string]struct {
-		mutate func(*HostMetrics)
+		mutate func(*fleetregistry.HostMetrics)
 		reason FleetNodeHealthReason
 	}{
-		"cpu saturated":      {func(m *HostMetrics) { m.CPUUtilization = measure.Derived(0.95) }, FleetNodeHealthCPUSaturated},
-		"memory below floor": {func(m *HostMetrics) { m.MemAvailableBytes = measure.Measured(1 << 30) }, FleetNodeHealthMemoryExhausted},
-		"memory past ceiling": {func(m *HostMetrics) {
+		"cpu saturated":      {func(m *fleetregistry.HostMetrics) { m.CPUUtilization = measure.Derived(0.95) }, FleetNodeHealthCPUSaturated},
+		"memory below floor": {func(m *fleetregistry.HostMetrics) { m.MemAvailableBytes = measure.Measured(1 << 30) }, FleetNodeHealthMemoryExhausted},
+		"memory past ceiling": {func(m *fleetregistry.HostMetrics) {
 			m.MemTotalBytes = measure.Measured(400 << 30)
 			m.MemAvailableBytes = measure.Measured(20 << 30)
 		}, FleetNodeHealthMemoryExhausted},
-		"disk below floor":      {func(m *HostMetrics) { m.DiskAvailableBytes = measure.Measured(1 << 30) }, FleetNodeHealthDiskExhausted},
-		"disk past ceiling":     {func(m *HostMetrics) { m.DiskAvailableBytes = measure.Measured(20 << 30) }, FleetNodeHealthDiskExhausted},
-		"zero total is unknown": {func(m *HostMetrics) { m.MemTotalBytes = measure.Measured(0); m.MemAvailableBytes = measure.Measured(0) }, FleetNodeHealthMemoryExhausted},
+		"disk below floor":  {func(m *fleetregistry.HostMetrics) { m.DiskAvailableBytes = measure.Measured(1 << 30) }, FleetNodeHealthDiskExhausted},
+		"disk past ceiling": {func(m *fleetregistry.HostMetrics) { m.DiskAvailableBytes = measure.Measured(20 << 30) }, FleetNodeHealthDiskExhausted},
+		"zero total is unknown": {func(m *fleetregistry.HostMetrics) {
+			m.MemTotalBytes = measure.Measured(0)
+			m.MemAvailableBytes = measure.Measured(0)
+		}, FleetNodeHealthMemoryExhausted},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {

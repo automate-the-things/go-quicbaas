@@ -65,25 +65,23 @@ func NewRecords(store qrdbsdk.KVStore) (*Records, error) {
 }
 
 // Add records that the named profile has started. Adding it again changes
-// nothing.
+// nothing. The node's own client has no atomic conditional write, and none is
+// needed: every node adding a name writes the same record.
 func (r *Records) Add(ctx context.Context, name string) error {
 	if name == "" {
 		return &NameRequiredError{}
 	}
-	rec := &record{ID: recordID(name), Name: name}
-	stored, err := r.dao.SaveIfAbsent(ctx, rec)
-	if err != nil {
-		return &RecordError{Op: "add", Profile: name, Cause: err}
-	}
-	if stored {
-		return nil
-	}
 	held, err := r.dao.Get(ctx, recordID(name))
-	if err != nil {
+	switch {
+	case err == nil && held.Name != name:
+		return &RecordCollisionError{Profile: name, HeldBy: held.Name}
+	case err == nil:
+		return nil
+	case !qrdbsdk.IsDAONotFound(err):
 		return &RecordError{Op: "read", Profile: name, Cause: err}
 	}
-	if held.Name != name {
-		return &RecordCollisionError{Profile: name, HeldBy: held.Name}
+	if err := r.dao.Save(ctx, &record{ID: recordID(name), Name: name}); err != nil {
+		return &RecordError{Op: "add", Profile: name, Cause: err}
 	}
 	return nil
 }
