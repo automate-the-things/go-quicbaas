@@ -23,6 +23,9 @@ import (
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 )
 
+// namedPageSize is a page size the listing tests store more records than.
+const namedPageSize = 100
+
 // label is the entity the NamedDAO tests store.
 type label struct {
 	ID   uint64 `json:"id"`
@@ -121,6 +124,40 @@ func TestNamedDAO_ListReadsEveryPage(t *testing.T) {
 	ctx := context.Background()
 	d, _ := openLabels(t)
 	const count = namedPageSize*2 + 1
+	for i := range count {
+		if err := d.Put(ctx, &label{Name: fmt.Sprintf("n%d", i)}); err != nil {
+			t.Fatalf("Put: %v", err)
+		}
+	}
+	all, err := d.List(ctx)
+	if err != nil || len(all) != count {
+		t.Fatalf("List = %d records, %v; want %d", len(all), err, count)
+	}
+}
+
+// cappedDAO never gives a page of more than ten records, whatever page size
+// it is asked for, and fails a caller that keeps asking.
+type cappedDAO struct {
+	qrdbsdk.GenericDAO[*label]
+	pages int
+}
+
+func (c *cappedDAO) Page(ctx context.Context, q qrdbsdk.PageQuery) (qrdbsdk.PageResult[*label], error) {
+	if c.pages++; c.pages > 10 {
+		return qrdbsdk.PageResult[*label]{}, errors.New("the listing does not end")
+	}
+	q.PageSize = min(q.PageSize, 10)
+	return c.GenericDAO.Page(ctx, q)
+}
+
+// TestNamedDAO_ListEndsWhenPagesAreCapped: a DAO that caps its pages still
+// gives the whole list.
+func TestNamedDAO_ListEndsWhenPagesAreCapped(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	d, _ := openLabels(t)
+	d.dao = &cappedDAO{GenericDAO: d.dao}
+	const count = 25
 	for i := range count {
 		if err := d.Put(ctx, &label{Name: fmt.Sprintf("n%d", i)}); err != nil {
 			t.Fatalf("Put: %v", err)
