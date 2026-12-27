@@ -1,151 +1,136 @@
+<!--
+Copyright (c) 2025 Jeremy Hahn
+Copyright (c) 2025 Automate The Things, LLC
+SPDX-License-Identifier: AGPL-3.0-or-later
+-->
+
 # Barrier — User Guide
 
-> **Status: NORMATIVE** · Last verified: 2026-08-19
+> **Status: NORMATIVE** · Last verified: 2026-12-23
 > Task-oriented guide to initialising, unsealing, sealing and recovering the
 > system barrier. Feature folder: `docs/barrier/`.
 
-The barrier is what makes data at rest unreadable to anyone holding only the
-disk. A server whose barrier is sealed is running, reachable, and unable to
-answer a single data request — deliberately.
-
-Everything on this page is about the **system** barrier, the one protecting the
-control plane. A tenant's own barrier is a different object with a different
-lifecycle: [`../multi-tenancy/`](../multi-tenancy/user.md).
+The barrier encrypts data at rest. While it is sealed, the server runs but
+answers only the calls needed to unseal it. This page is about the **system**
+barrier. A tenant's own barrier is in
+[multi-tenancy](../multi-tenancy/user.md).
 
 ## Prerequisites
 
-- A server that has completed its initialisation ceremony
-  ([`../bootstrap/`](../bootstrap/user.md)). Before that, there is no barrier
-  to operate.
-- The credential its seal strategy requires: a passphrase, or a quorum of
-  Shamir shares held by different officers.
+- A server with `seal.enabled: true` in its configuration, or one prepared with
+  `quicbaasd init --barrier-strategy` and no `seal.strategy` of its own.
+- The credential of its strategy: a passphrase, or enough Shamir shares held by
+  different people.
+- For Shamir, enrolled Security Officers; see
+  [bootstrap](../bootstrap/user.md).
 
-## The single most important thing
-
-**Decide the seal strategy before there is data, and record how a quorum is
-reassembled.** A Shamir barrier with shares nobody can locate is data you have
-crypto-shredded by accident. Passphrase is simpler and puts the whole barrier
-behind one secret; Shamir splits custody so no single person can unseal alone.
-Neither can be swapped for the other afterwards without a rekey.
+Choose the strategy before there is data. A passphrase puts the barrier behind
+one secret. Shamir splits it, so no single person can unseal; shares that cannot
+be found again mean lost data.
 
 ## First run
 
-```bash
-# Where does the barrier stand?
-quicbaas barrier status
+Run this on the node's data directory while the node is stopped, then start the
+node and unseal it:
 
-# Passphrase strategy: run on the node's data directory while the node is
-# stopped, with the PINs in QUICBAAS_SO_PIN and QUICBAAS_USER_PIN. Then start
-# the node and unseal it:
+```bash
+# The PINs come from QUICBAAS_SO_PIN and QUICBAAS_USER_PIN.
 quicbaasd init --config /etc/quicbaas/config.yaml \
   --barrier-strategy passphrase --passphrase "$PP"
-printf '%s' "$PP" | quicbaas barrier unseal --passphrase-stdin
 
-# Or split custody across officers (at daemon init; the
-# `barrier init-shamir` verb was removed, #1830):
+# After the node is started:
+printf '%s' "$PP" | quicbaas barrier unseal --passphrase-stdin
+quicbaas barrier status
+```
+
+`status` needs no login, so a sealed barrier answers only that it is sealed and
+initialised. Once unsealed, it also shows the strategy and the time of the
+initialisation.
+
+A split between officers is chosen on the server host instead, before the first
+start. Here any three of five can unseal:
+
+```bash
+# The PINs come from QUICBAAS_SO_PIN and QUICBAAS_USER_PIN.
 quicbaasd init --barrier-strategy shamir --shares 5 --threshold 3
 ```
 
-`status` is the verb to reach for first, every time. It needs no login, so a
-sealed barrier answers only that it is sealed and that it is initialised. Once
-the barrier is unsealed, `status` also shows the strategy and the time of the
-initialisation.
+This records the split, and the server then starts sealed; see
+[the Shamir flow](../bootstrap/cli.md#shamir-the-ceremony-flow). The `barrier init-shamir`
+verb was removed (#1830).
 
 ## Common tasks
 
 ### Unseal after a restart
 
-Passphrase — pipe it in rather than typing it as a flag, because a
-`--passphrase` on the command line is readable by every process on the host
-while the call runs, and stays in your shell history afterwards:
-
 ```bash
-printf '%s' "$PP" | quicbaas barrier unseal --passphrase-stdin
+quicbaas barrier unseal --passphrase-stdin < /run/secrets/passphrase
 ```
 
-`QUICBAAS_BARRIER_PASSPHRASE` works too, and `--passphrase` still works for
-local development. Precedence is stdin, then the environment, then the flag.
+This is for a passphrase barrier. For Shamir each officer submits their own share:
+they ask for a challenge with `POST /v1/barrier/quorum/begin` and submit the share
+with `POST /v1/barrier/quorum/submit`, both with `op` set to `unseal`. The answer
+says how many shares are in (`submitted`), how many are needed (`required`) and
+whether the round is `complete`. The barrier opens at the threshold. The fields
+are in [api.md](api.md#holder-quorum).
 
-Shamir — each officer submits their own share, and nothing happens until the
-threshold is met. An officer asks for a challenge with
-`POST /v1/barrier/quorum/begin` and submits the share with
-`POST /v1/barrier/quorum/submit`, both with `op` set to `unseal`. The answer to
-each submit says how many shares are in (`submitted`), how many are needed
-(`required`) and whether the round is `complete`. `barrier status` does not
-show that count; it says `sealed` until the barrier is open. The fields are in
-[api.md](api.md).
+A server unseals itself when its strategy is a hardware or cloud key, or `auto`
+on a host with a provisioned TPM. Anyone who controls that key can then unseal
+it. The daemon reads no passphrase from the environment or a file.
 
-A restart always leaves the barrier sealed. That is not a failure state; it is
-the property you bought.
-
-### Seal deliberately
+### Seal
 
 ```bash
-quicbaas barrier seal
+quicbaas barrier seal --so-pin-stdin --assume-yes < /run/secrets/so-pin
 ```
 
-Sealing makes the data unreadable immediately. Use it when you have decided the
-host is compromised and unreadable is better than available. Do not use it to
-"restart cleanly" — you will need the unseal credential to come back.
+Sealing makes the data unreadable at once. You need the unseal credential to
+come back. The PIN is needed only when one is set on the server.
 
-### Rotate the barrier key
+### Rotate the key
+
+Share holders rekey a Shamir barrier with the same two calls and `op` set to
+`rekey`. The old shares stop working, and each officer claims a new one. Do this on a
+schedule and after any event that may have exposed a share.
+
+### Prepare for a lost credential
 
 ```bash
-printf '%s\n' "$SO_PIN" | quicbaas barrier rekey --threshold 3 --total 5 --so-pin-file -
+quicbaas barrier recovery generate --threshold 2 --so-pin-file /run/secrets/so-pin
 ```
 
-`--threshold` and `--total` (the M-of-N of the new share set) are required on
-every rekey; repeat the current values to keep the layout. Rekey re-wraps the barrier under new key material. Do it on a schedule, and do
-it after any event that might have exposed the unseal credential. Redistribute
-new Shamir shares as part of the same operation, not afterwards.
-
-### Prepare for losing the credential
-
-```bash
-quicbaas barrier recovery generate
-quicbaas barrier recovery status
-```
-
-Generate the recovery material **before** you need it and store it somewhere
-that survives the loss you are insuring against. Recovery material stored on the
-same host as the barrier insures nothing.
-
-```bash
-quicbaas barrier recovery recover
-```
+Do this before you need it. Each enrolled recovery holder gets one share. To use
+them, the holders submit them with `domain` set to `recovery` and `op` to
+`recover`.
 
 ### Issue a root token
 
-```bash
-quicbaas barrier root-token
-```
+The share holders complete a quorum round with `op` set to `root-token`. The
+answer that completes it carries the token, once.
 
-A root token is an emergency credential. Generate one for a specific incident,
-use it, and revoke it. A standing root token defeats every other access control
-in the system.
-
-### Turn on encryption for a database
+### Encrypt a server that started without encryption
 
 ```bash
-quicbaas barrier enable-encryption
+quicbaas barrier enable-encryption --strategy passphrase --passphrase-stdin < /run/secrets/passphrase
 ```
 
 ## Troubleshooting
 
 | Symptom | Likely cause |
 |---|---|
-| Every data request fails after a restart | The barrier is sealed. `barrier status`, then unseal. |
-| Unseal with the right passphrase fails | The strategy is Shamir, not passphrase. A sealed barrier's `status` does not name the strategy; check `seal.strategy` in the server configuration and collect a quorum. |
-| Shares submitted, still sealed | The threshold is not met. The answer to the last share says how many are in (`submitted`) and how many are needed (`required`). |
-| `quicbaasd init` says already initialized | It is. Initialisation is once per barrier; start the node and `unseal`. |
-| `barrier init` is refused and names `qrdb init` | A running node does not initialise its own barrier over the API. Stop it and run `quicbaasd init`. |
-| `quicbaas barrier` rejects a tenant argument | Wrong group. A tenant's barrier is `quicbaas iam tenant barrier`. |
+| Every data request fails after a restart | The barrier is sealed. Run `status`, then unseal |
+| Unseal with the right passphrase fails | The strategy is Shamir. A sealed barrier's `status` does not name the strategy; check `seal.strategy` in the server configuration and collect a quorum |
+| Shares submitted, still sealed | Fewer shares than the threshold. The answer to the last share says how many are in (`submitted`) and how many are needed (`required`) |
+| `quicbaasd init` says already initialized | Initialisation is once per barrier. Start the node and unseal |
+| `barrier init` is refused | A running node does not initialise its own barrier over the API. Stop it and run `quicbaasd init` |
+| `init --transport mcp` is refused as already initialised | You gave PINs, and the barrier exists. Use `unseal` |
+| `init` reports a strategy mismatch | The server is configured with another strategy. The default `unix` transport does not check this; see [cli.md](cli.md) |
+| `init` succeeds but the old passphrase still applies | The barrier existed; `init` changed nothing |
+| `seal` is refused | The server needs the Security Officer PIN |
+| `quicbaas barrier` has no tenant option for a verb | Use `quicbaas iam tenant barrier` |
 
 ## What this feature does not do
 
-- **No automatic unseal.** By construction: a server that can unseal itself is a
-  server whose disk is enough to read the data.
-- **No operator override.** There is no path that unseals without the
-  credential. That is the security property, and it means an unseal credential
-  nobody holds is unrecoverable.
-- **It is not per-tenant.** See [`../multi-tenancy/`](../multi-tenancy/user.md).
+- No one can unseal without the credential, a quorum or recovery keys.
+- It does not protect data from a caller who is authorised while the barrier is
+  unsealed. Access control does that.
