@@ -41,6 +41,7 @@ type lostReplyTransport struct {
 	*kvMapTransport
 	failBatch  int
 	batchCalls int
+	failTx     bool
 }
 
 func (t *lostReplyTransport) ExecuteBatch(ctx context.Context, ops []transport.Op, opts ...transport.WriteOption) (*transport.BatchResponse, error) {
@@ -53,6 +54,16 @@ func (t *lostReplyTransport) ExecuteBatch(ctx context.Context, ops []transport.O
 }
 
 // cachedKVFixture is a service with a cache over an in-memory store.
+// ExecuteTransaction applies the transaction and, with failTx set, reports it
+// as failed.
+func (t *lostReplyTransport) ExecuteTransaction(ctx context.Context, req *transport.TransactionRequest, opts ...transport.WriteOption) (*transport.TransactionResponse, error) {
+	resp, err := t.kvMapTransport.ExecuteTransaction(ctx, req, opts...)
+	if t.failTx {
+		return nil, errCommitReplyLost
+	}
+	return resp, err
+}
+
 type cachedKVFixture struct {
 	svc   QuicBaaS
 	kv    *lostReplyTransport
@@ -203,4 +214,80 @@ func TestBatchExecute_CommitFails_EventualReadSeesNewValue(t *testing.T) {
 
 	f.requireValue(t, 1, 1, cachedNewValue)
 	f.requireDeleted(t, 1, 2)
+}
+
+// branchTransaction puts user 1 and deletes user 2 when user guard exists, and
+// otherwise puts user 3 and deletes user 4.
+func branchTransaction(guard uint64) *TransactionRequest {
+	branch := func(put, del uint64) []*TransactionOp {
+		return []*TransactionOp{
+			{OpType: TransactionOpTypePut, EntityType: "user", ID: put, Data: []byte(cachedNewValue)},
+			{OpType: TransactionOpTypeDelete, EntityType: "user", ID: del},
+		}
+	}
+	return &TransactionRequest{
+		Compare: []*CompareCondition{
+			{EntityType: "user", ID: guard, Target: CompareTargetExists, Operator: CompareOperatorEqual},
+		},
+		Success: branch(1, 2),
+		Failure: branch(3, 4),
+	}
+}
+
+// The keys of the branch that ran are read from the store again; those of the
+// other branch were not written and stay cached.
+func TestTransaction_EventualReadSeesBranchThatRan(t *testing.T) {
+	const absentUser = 99
+	tests := []struct {
+		name         string
+		guard        uint64
+		succeeded    bool
+		put, deleted uint64
+		untouched    []uint64
+	}{
+		{name: "success branch", guard: 1, succeeded: true, put: 1, deleted: 2, untouched: []uint64{3, 4}},
+		{name: "failure branch", guard: absentUser, succeeded: false, put: 3, deleted: 4, untouched: []uint64{1, 2}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newCachedKVFixture(t)
+			for id := uint64(1); id <= 4; id++ {
+				f.seed(t, 1, id)
+			}
+
+			resp, err := f.svc.Transaction(f.ctx, branchTransaction(tt.guard))
+			require.NoError(t, err)
+			require.Equal(t, tt.succeeded, resp.Succeeded)
+
+			f.requireValue(t, 1, tt.put, cachedNewValue)
+			f.requireDeleted(t, 1, tt.deleted)
+			for _, id := range tt.untouched {
+				require.Contains(t, f.cache.data, kvCacheKey(1, f.key(t, id)))
+			}
+		})
+	}
+}
+
+// A transaction that reports a failure may still have been committed, and the
+// caller does not learn which branch ran.
+func TestTransaction_CommitFails_EventualReadSeesNewValue(t *testing.T) {
+	const absentUser = 99
+	for name, tt := range map[string]struct{ guard, put, deleted uint64 }{
+		"success branch": {guard: 1, put: 1, deleted: 2},
+		"failure branch": {guard: absentUser, put: 3, deleted: 4},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newCachedKVFixture(t)
+			for id := uint64(1); id <= 4; id++ {
+				f.seed(t, 1, id)
+			}
+			f.kv.failTx = true
+
+			_, err := f.svc.Transaction(f.ctx, branchTransaction(tt.guard))
+			require.ErrorIs(t, err, errCommitReplyLost)
+
+			f.requireValue(t, 1, tt.put, cachedNewValue)
+			f.requireDeleted(t, 1, tt.deleted)
+		})
+	}
 }
