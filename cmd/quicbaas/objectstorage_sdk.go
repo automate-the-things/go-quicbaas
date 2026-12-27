@@ -14,6 +14,7 @@
 package main
 
 import (
+	"context"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -21,6 +22,7 @@ import (
 
 	"google.golang.org/protobuf/types/known/timestamppb"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
 	"github.com/jeremyhahn/go-quicbaas/pkg/catalog"
 	"github.com/jeremyhahn/go-quicbaas/pkg/common/safeconv"
@@ -101,6 +103,26 @@ func releaseObjectSDKClient() {
 // neither --data-dir nor QUICBAAS_EMBEDDED_DATA_DIR names one
 // (embeddedDataDir): <storage.data_dir>/embedded, where storage.data_dir comes
 // from QUICBAAS_STORAGE_DATA_DIR, the config file or the default.
+// embeddedObjectCaller is the subject of the object verbs on --transport
+// embedded.
+const embeddedObjectCaller = "embedded-cli"
+
+// objectCallContext is the context the object verbs call the SDK with. On
+// --transport embedded no server authenticates the caller, so the context
+// names it: the operator of this machine's node, who acts for the system
+// tenant. It never follows --tenant, which only names the tenant a call is
+// about: the service refuses one that is not the caller's, as a server does.
+// On every other transport the server authenticates the session token.
+func objectCallContext() context.Context {
+	if transport != "embedded" {
+		return context.Background()
+	}
+	return qrdbsdk.WithIdentity(context.Background(), &qrdbsdk.Identity{
+		Subject:  embeddedObjectCaller,
+		TenantID: qrdbsdk.SystemTenantID,
+	})
+}
+
 func embeddedObjectStateDir() string {
 	dir := dataDir
 	if cfg != nil && cfg.Storage.DataDir != "" {

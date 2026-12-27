@@ -56,6 +56,10 @@ With `--transport embedded` the verbs keep their objects in the store that
 `--data-dir` or `QUICBAAS_EMBEDDED_DATA_DIR` names, else under `embedded` in the
 configured `storage.data_dir`.
 
+The caller is the operator of the local node, who acts for the system tenant.
+`--tenant` does not change the caller: a verb that names another tenant is
+refused, as a server refuses it.
+
 Every object in that store is encrypted (AES-256-GCM) before it is written under
 `objects/`. Each object has its own data key, which the KMS key
 `embedded-object-store` wraps. The node creates that key when its KMS reports it

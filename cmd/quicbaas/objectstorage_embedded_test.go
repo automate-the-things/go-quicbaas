@@ -23,6 +23,9 @@ import (
 	"github.com/spf13/viper"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 )
 
 // useEmbeddedObjectCLI points the object verbs at --transport embedded with
@@ -54,6 +57,11 @@ func useEmbeddedObjectCLI(t *testing.T) string {
 	address, transport, globalTimeout = "embedded", "embedded", 30*time.Second
 	dataDir = t.TempDir()
 	objectSDKClientFactory = createSDKObjectStorageClient
+	// --tenant at its default: the embedded caller acts for the system tenant.
+	tenantFlag := rootCmd.PersistentFlags().Lookup("tenant")
+	tenantChanged := tenantFlag.Changed
+	t.Cleanup(func() { tenantFlag.Changed = tenantChanged })
+	globalTenantID, tenantFlag.Changed = qrdbsdk.SystemTenantID, false
 	return embeddedObjectStateDir()
 }
 
@@ -195,6 +203,38 @@ func TestObjectCLI_EmbeddedUsesConfiguredDataDir(t *testing.T) {
 		require.NoError(t, err)
 		assert.Empty(t, entries, "nothing goes to the configured storage.data_dir")
 	})
+}
+
+// The caller of an embedded object verb does not follow --tenant: over one
+// store, a second invocation that only changes the flag reads, lists and
+// deletes nothing of another tenant, and the object stays for its owner.
+func TestObjectCLI_EmbeddedTenantFlagIsNotTheCaller(t *testing.T) {
+	useEmbeddedObjectCLI(t)
+	putEmbeddedObject(t, "docs/a.txt", "the operator's")
+
+	flag := rootCmd.PersistentFlags().Lookup("tenant")
+	origTenant, origChanged := globalTenantID, flag.Changed
+	origPermanent := objectDeletePermanent
+	t.Cleanup(func() { globalTenantID, flag.Changed, objectDeletePermanent = origTenant, origChanged, origPermanent })
+	in := filepath.Join(t.TempDir(), "in.bin")
+	require.NoError(t, os.WriteFile(in, []byte("planted"), 0600))
+	objectOutputPath, objectDeletePermanent = filepath.Join(t.TempDir(), "out.bin"), true
+	globalTenantID, flag.Changed = "tenant-b", true
+	for name, verb := range map[string]func() error{
+		"put":            func() error { objectFile = in; return runObjectPutCommand(nil, []string{"docs/b.txt"}) },
+		"get":            func() error { objectFile = ""; return runObjectGetCommand(nil, []string{"docs/a.txt"}) },
+		"head":           func() error { return runObjectHeadCommand(nil, []string{"docs/a.txt"}) },
+		"delete":         func() error { return runObjectDeleteCommand(nil, []string{"docs/a.txt"}) },
+		"list":           func() error { return runObjectListCommand(nil, []string{"docs"}) },
+		"list-by-tenant": func() error { return runObjectListByTenantCommand(nil, nil) },
+	} {
+		err := verb()
+		assert.Error(t, err, name)
+		assert.True(t, sdkerrors.IsForbidden(err), "%s: got %v, want a refusal of the other tenant", name, err)
+	}
+
+	globalTenantID, flag.Changed = origTenant, origChanged
+	assert.Equal(t, "the operator's", getEmbeddedObject(t, "docs/a.txt"))
 }
 
 // A verb releases its client on success and on error: the node stops and the

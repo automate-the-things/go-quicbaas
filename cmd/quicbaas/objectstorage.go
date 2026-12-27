@@ -237,7 +237,7 @@ func runObjectPutCommand(cmd *cobra.Command, args []string) error {
 	}
 	defer release()
 
-	ctx, cancel := context.WithTimeout(context.Background(), globalTimeout)
+	ctx, cancel := context.WithTimeout(objectCallContext(), globalTimeout)
 	defer cancel()
 
 	req := &objectstorage.PutObjectRequest{
@@ -295,7 +295,7 @@ func runObjectGetCommand(cmd *cobra.Command, args []string) error {
 	}
 	defer release()
 
-	ctx, cancel := context.WithTimeout(context.Background(), globalTimeout)
+	ctx, cancel := context.WithTimeout(objectCallContext(), globalTimeout)
 	defer cancel()
 
 	req := &objectstorage.GetObjectRequest{
@@ -369,7 +369,7 @@ func runObjectDeleteCommand(cmd *cobra.Command, args []string) error {
 	}
 	defer release()
 
-	ctx, cancel := context.WithTimeout(context.Background(), globalTimeout)
+	ctx, cancel := context.WithTimeout(objectCallContext(), globalTimeout)
 	defer cancel()
 
 	req := &objectstorage.DeleteObjectRequest{
@@ -418,7 +418,7 @@ func runObjectHeadCommand(cmd *cobra.Command, args []string) error {
 	}
 	defer release()
 
-	ctx, cancel := context.WithTimeout(context.Background(), globalTimeout)
+	ctx, cancel := context.WithTimeout(objectCallContext(), globalTimeout)
 	defer cancel()
 
 	req := &objectstorage.HeadObjectRequest{
@@ -478,7 +478,7 @@ func runObjectListCommand(cmd *cobra.Command, args []string) error {
 	}
 	defer release()
 
-	ctx, cancel := context.WithTimeout(context.Background(), globalTimeout)
+	ctx, cancel := context.WithTimeout(objectCallContext(), globalTimeout)
 	defer cancel()
 
 	bucket := ""
@@ -607,7 +607,7 @@ func runObjectListByTenantCommand(cmd *cobra.Command, args []string) error {
 	}
 	defer release()
 
-	ctx, cancel := context.WithTimeout(context.Background(), globalTimeout)
+	ctx, cancel := context.WithTimeout(objectCallContext(), globalTimeout)
 	defer cancel()
 
 	req := &objectstorage.ListByTenantRequest{
