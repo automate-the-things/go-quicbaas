@@ -32,7 +32,6 @@ import (
 var (
 	// Audit command flags.
 	iamAuditEventType string
-	iamAuditCategory  string
 	iamAuditOutcome   string
 	iamAuditActor     string
 	iamAuditResource  string
@@ -41,6 +40,51 @@ var (
 	iamAuditLimit     int
 	iamAuditOffset    int
 )
+
+// iamAuditEventTypes are the event types an audit query can filter by.
+var iamAuditEventTypes = []iam.AuditEventType{
+	iam.AuditEventTypeAuthentication,
+	iam.AuditEventTypeAuthorization,
+	iam.AuditEventTypeUserManagement,
+	iam.AuditEventTypeRoleManagement,
+	iam.AuditEventTypePolicyManagement,
+	iam.AuditEventTypeDataAccess,
+	iam.AuditEventTypeConfiguration,
+	iam.AuditEventTypeSystem,
+	iam.AuditEventTypeGDPR,
+	iam.AuditEventTypeAdmin,
+}
+
+// iamAuditOutcomes are the outcomes the server records.
+var iamAuditOutcomes = []iam.AuditOutcome{
+	iam.AuditOutcomeSuccess,
+	iam.AuditOutcomeFailure,
+	iam.AuditOutcomeDenied,
+	iam.AuditOutcomePending,
+}
+
+// parseAuditFlag returns the value whose name is raw. Any other raw is
+// refused with the list of valid names, so a mistyped filter is never sent as
+// a query without that filter.
+func parseAuditFlag[T fmt.Stringer](flag, raw string, values []T) (T, error) {
+	for _, value := range values {
+		if value.String() == raw {
+			return value, nil
+		}
+	}
+	var none T
+	return none, errors.Newf(errors.ErrInvalidInput, "iam.audit.query",
+		"--%s must be one of: %s", flag, auditFlagNames(values))
+}
+
+// auditFlagNames lists the names of values for help and error text.
+func auditFlagNames[T fmt.Stringer](values []T) string {
+	names := make([]string, len(values))
+	for i, value := range values {
+		names[i] = value.String()
+	}
+	return strings.Join(names, ", ")
+}
 
 // newIAMAuditCommand creates the audit command group.
 func newIAMAuditCommand() *cobra.Command {
@@ -71,21 +115,18 @@ func newIAMAuditQueryCommand() *cobra.Command {
 		Short: "Query audit events with filters",
 		Long: `Query audit log events with optional filters.
 
-Filter options allow narrowing results by event type, category, outcome,
-actor, resource, and time range.
+Filter options allow narrowing results by event type, outcome, actor,
+resource, and time range.
 
 Examples:
   # Query all events for a tenant
   quicbaas iam audit query --tenant acme-corp
 
   # Filter by event type
-  quicbaas iam audit query --tenant acme-corp --event-type user.login
-
-  # Filter by category
-  quicbaas iam audit query --tenant acme-corp --category authentication
+  quicbaas iam audit query --tenant acme-corp --event-type authentication
 
   # Filter by outcome
-  quicbaas iam audit query --tenant acme-corp --outcome failure
+  quicbaas iam audit query --tenant acme-corp --outcome denied
 
   # Filter by actor
   quicbaas iam audit query --tenant acme-corp --actor user_abc123
@@ -97,7 +138,7 @@ Examples:
 
   # Combine multiple filters
   quicbaas iam audit query --tenant acme-corp \
-    --category authentication \
+    --event-type authentication \
     --outcome failure \
     --limit 50
 
@@ -106,9 +147,8 @@ Examples:
 		RunE: runIAMAuditQueryCommand,
 	}
 
-	cmd.Flags().StringVar(&iamAuditEventType, "event-type", "", "Filter by event type (e.g., user.login, policy.created)")
-	cmd.Flags().StringVar(&iamAuditCategory, "category", "", "Filter by category (e.g., authentication, authorization, management)")
-	cmd.Flags().StringVar(&iamAuditOutcome, "outcome", "", "Filter by outcome (success, failure, pending)")
+	cmd.Flags().StringVar(&iamAuditEventType, "event-type", "", "Filter by event type ("+auditFlagNames(iamAuditEventTypes)+")")
+	cmd.Flags().StringVar(&iamAuditOutcome, "outcome", "", "Filter by outcome ("+auditFlagNames(iamAuditOutcomes)+")")
 	cmd.Flags().StringVar(&iamAuditActor, "actor", "", "Filter by actor ID")
 	cmd.Flags().StringVar(&iamAuditResource, "resource", "", "Filter by resource ID")
 	cmd.Flags().StringVar(&iamAuditStartTime, "start-time", "", "Filter events after this time (RFC3339 format)")
@@ -143,23 +183,21 @@ func runIAMAuditQueryCommand(cmd *cobra.Command, args []string) error {
 		filter.ResourceID = iamAuditResource
 	}
 
-	// Add action filter (event type)
+	// Add event type filter. The list field is used because the zero value of
+	// the single one cannot be told from "authentication".
 	if iamAuditEventType != "" {
-		filter.Action = iamAuditEventType
+		eventType, err := parseAuditFlag("event-type", iamAuditEventType, iamAuditEventTypes)
+		if err != nil {
+			return err
+		}
+		filter.EventTypes = []iam.AuditEventType{eventType}
 	}
 
 	// Add outcome filter
 	if iamAuditOutcome != "" {
-		var outcome iam.AuditOutcome
-		switch iamAuditOutcome {
-		case "success":
-			outcome = iam.AuditOutcomeSuccess
-		case "failure":
-			outcome = iam.AuditOutcomeFailure
-		case "pending":
-			outcome = iam.AuditOutcomePending
-		default:
-			return errors.Newf(errors.ErrInvalidInput, "iam.audit.query", "--outcome must be 'success' or 'failure', or 'pending' for an unresolved attempt")
+		outcome, err := parseAuditFlag("outcome", iamAuditOutcome, iamAuditOutcomes)
+		if err != nil {
+			return err
 		}
 		filter.Outcome = &outcome
 	}

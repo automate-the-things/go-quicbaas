@@ -55,7 +55,7 @@ Examples:
   quicbaas iam pep check --tenant acme-corp --subject '{"id":"user1"}' --action read --resource keys/foo
 
   # Query audit events
-  quicbaas iam audit query --tenant acme-corp --category authentication
+  quicbaas iam audit query --tenant acme-corp --event-type authentication
 
   # Manage delegated administration
   quicbaas iam admin assignment create --user user_abc --role tenant_admin --tenant-ids acme-corp
