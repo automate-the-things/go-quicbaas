@@ -412,6 +412,41 @@ func TestAgentRuntime_NoBuiltInRoleHoldsIt(t *testing.T) {
 	}
 }
 
+// TestVolumes_NinePermissionsInNoBuiltInRole pins the volume service's
+// permissions: one per verb, on the caller's own tenant, held by no built-in
+// role.
+func TestVolumes_NinePermissionsInNoBuiltInRole(t *testing.T) {
+	Register()
+
+	declared := map[qrdbsdk.Permission]contribution{}
+	for _, c := range contributions {
+		if strings.HasPrefix(string(c.permission), "volumes:") {
+			declared[c.permission] = c
+		}
+	}
+	want := []qrdbsdk.Permission{
+		"volumes:create", "volumes:read", "volumes:list", "volumes:grow", "volumes:delete",
+		"volumes:attach", "volumes:detach", "volumes:fence", "volumes:move",
+	}
+	require.Len(t, declared, len(want))
+	for _, perm := range want {
+		c, ok := declared[perm]
+		require.Truef(t, ok, "%s is not declared", perm)
+		assert.Truef(t, c.noBuiltInRole, "%s is marked as held by no built-in role", perm)
+		assert.Equalf(t, scopeSelf, c.scope, "%s scope", perm)
+		assert.Equalf(t, dutyOutsideSecurityOfficer, c.duty, "%s duty", perm)
+		for _, role := range []string{
+			qrdbsdk.PermissionRoleSO,
+			qrdbsdk.PermissionRoleAdmin,
+			qrdbsdk.PermissionRoleOperator,
+			qrdbsdk.PermissionRoleUser,
+			qrdbsdk.PermissionRoleAuditor,
+		} {
+			assert.Falsef(t, qrdbsdk.HasPermissionRoleGrant(role, perm), "built-in role %q holds %q", role, perm)
+		}
+	}
+}
+
 // TestQRDBDuties_MapsOnlyDeclarableDuties pins the mapping's error path: qrdb's
 // RegisterPermissionDuty panics with PermissionInvalidDutyError on
 // PermissionDutyUndeclared, because "undeclared" must be expressed by omitting
@@ -708,6 +743,8 @@ func TestWithheldFromTenantAdmin_NamesTheDeclaredExceptions(t *testing.T) {
 	assert.ElementsMatch(t, []qrdbsdk.Permission{
 		WorkerImageRead, WorkerImageRefresh, SharedStateManage,
 		AgentRuntimeSpawn, AgentRuntimePrompt, AgentRuntimeStatus, AgentRuntimeInfer,
+		VolumesCreate, VolumesRead, VolumesList, VolumesGrow, VolumesDelete,
+		VolumesAttach, VolumesDetach, VolumesFence, VolumesMove,
 	}, withheld)
 	assert.False(t, WithheldFromTenantAdmin("embedding:embed"),
 		"a permission QuicBaaS does not declare is not withheld")
