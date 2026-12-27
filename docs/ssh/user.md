@@ -1,108 +1,91 @@
 # SSH — User Guide
 
-> **Status: NORMATIVE** · Last verified: 2026-08-19
-> Task-oriented guide to server-held SSH keys, known hosts and authorized keys.
-> Feature folder: `docs/ssh/`.
+> **Status: NORMATIVE** · Last verified: 2026-12-23
+> Working with server-held SSH keys, known hosts and authorized keys. Feature folder: `docs/ssh/`.
 
-The point of this feature: **the private key never leaves the server.** You ask
-for a key, you take away its public half, and when something needs to
-authenticate with it the server signs on your behalf.
+The private key stays in the server. You take the public half, and the server
+signs when something needs to log in with the key.
 
-## Prerequisites
+## Before You Start
 
-- A running server, reachable over your chosen transport.
-- A principal holding the SSH permissions. They are per-verb —
-  `keys:create`, `keys:list`, `keys:get`, `keys:import` and their siblings —
-  so read access and generation are separately grantable. `api.md` has the map.
+- The server must be initialized and unsealed. A server with its seal disabled
+  has no SSH key store.
+- You need a permission for each kind of work, for example `keys:create` to
+  generate and `keys:sign` to use a key. [api.md](api.md) has the list.
 
-## First run — a key you can deploy with
+## Deploy with a Server-Held Key
 
 ```bash
-# 1. Generate. The private half is created and kept server-side.
-quicbaas ssh keys generate --name fleet-deploy --type ed25519 --scope user
+# 1. Generate the key. The command prints the public key.
+quicbaas ssh keys generate --name fleet-deploy
 
-# 2. Take the public half.
-quicbaas ssh keys export-public --name fleet-deploy --scope user --owner $USER
+# 2. Print the public key again when you need it.
+quicbaas ssh keys export --name fleet-deploy
 
-# 3. Install that public key in ~/.ssh/authorized_keys on the target host.
+# 3. Add that line to ~/.ssh/authorized_keys on the target host.
 
-# 4. Use it, by name, without ever handling it.
+# 4. Pin the target's host key.
+quicbaas ssh known-hosts add --host target-host.example.com --file host_key.pub
+
+# 5. Deploy by key name.
 quicbaas fleet deploy \
   --ssh user@target-host.example.com \
   --ssh-key-name fleet-deploy \
-  --server https://quicbaas.example.com:18080 \
-  --binary bin/quicbaas-agent \
-  --wait-online 2m
+  --server https://quicbaas.example.com
 ```
 
-Step 3 is manual on purpose. `EmitAuthorizedKey` renders the `authorized_keys`
-line for you; delivering it to the host is your business, because the server has
-no privileged path onto a machine it has not yet been trusted by.
+You do step 3 yourself: the server has no way onto a host that does not trust it
+yet.
 
-## Common tasks
-
-### See what keys exist
+## Look at Keys
 
 ```bash
 quicbaas ssh keys list
 quicbaas ssh keys get --name fleet-deploy
 ```
 
-### Bring an existing key under management
+## Import a Key You Already Have
 
 ```bash
-quicbaas ssh keys import --name legacy-deploy
+quicbaas ssh keys import --name old-deploy --from-file ~/.ssh/id_ed25519
 ```
 
-Import takes custody of a key that already exists. From that point the same rule
-applies: there is no export of the private half. If you import a key you still
-have a copy of elsewhere, the security benefit is only as good as your deletion
-of that copy.
+The command asks for the passphrase when the key has one. It does not delete the
+file. Delete it yourself, or the key can still leak from there.
 
-### Retire a key
+## Retire a Key
 
 ```bash
 quicbaas ssh keys delete --name fleet-deploy
 ```
 
-Deleting removes the server's copy. It does **not** remove the public key from
-any host's `authorized_keys` — those hosts will keep offering to accept it and
-nothing will be able to answer. Remove it from the hosts too, or you have left
-a dangling grant.
+Then remove the public key from `authorized_keys` on each host.
 
-### Manage known hosts
+## Known Hosts and Authorized Keys
 
 ```bash
-quicbaas ssh known-hosts add
 quicbaas ssh known-hosts list
-quicbaas ssh known-hosts remove
-```
+quicbaas ssh known-hosts remove --host target-host.example.com
 
-Known hosts are how the server decides it is talking to the machine it meant to.
-Treat write access to this store as security-relevant: whoever can add a record
-can substitute a host.
-
-### Manage authorized keys
-
-```bash
-quicbaas ssh authorized add [line]
+quicbaas ssh authorized add "$(quicbaas ssh keys export --name fleet-deploy)" --name fleet-deploy
 quicbaas ssh authorized list
-quicbaas ssh authorized remove
+quicbaas ssh authorized remove --name fleet-deploy
 ```
+
+Give write access to known hosts only to people you trust: a wrong pin makes a
+false host look right.
+
+## Sign Git Commits with a Server-Held Key
+
+`quicbaas ssh agent` serves a stored key to `git` and `ssh`. See
+[cli.md](cli.md#quicbaas-ssh-agent).
 
 ## Troubleshooting
 
-| Symptom | Likely cause |
+| Symptom | Cause |
 |---|---|
-| No verb exports the private key | Correct. There is none, by design. Use `export-public` and let the server sign. |
-| Deploy fails with a handshake error after `export-public` | The public key is not in the target's `authorized_keys`, or it landed for the wrong user. Step 3 is manual. |
-| `permission denied` on `generate` but `list` works | Permissions are per verb. `keys:create` is separate from `keys:list`. |
-| A key still works after `keys delete` | It does not — but the host still advertises it. Remove the line from the target's `authorized_keys`. |
-| Looking for `ssh session dial` or a console | Deliberately unimplemented. The key store is not an SSH jump host. See `architecture.md`. |
-
-## What this feature does not do
-
-- **No interactive sessions, no port forwarding, no agent forwarding.**
-- **No automatic rotation.** Generate a new key, distribute it, delete the old
-  one.
-- **No pushing public keys to hosts.** Rendering the line is as far as it goes.
+| No command exports the private key | There is none. Use `keys export` for the public half |
+| Status 503, `ssh is not configured on this server` | The server is not sealed and has no `xkms.url` |
+| Deploy fails in the SSH handshake | The public key is not in the target's `authorized_keys`, or it is there for another user |
+| Deploy refuses the host key | The host is not pinned, or it is pinned under another scope or owner |
+| `generate` is refused but `list` works | The permission `keys:create` is missing |
