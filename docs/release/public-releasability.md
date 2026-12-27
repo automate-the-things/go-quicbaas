@@ -26,10 +26,11 @@ six classes:
 | `coord-host` | A private service: its endpoint, the accounts that use it, and the variables that carry its credentials | `forge.example.com`, `registry.example:5000`, a role account such as `company-agent`, and a variable named for what it holds, such as `FORGE_READ_TOKEN` |
 | `internal-email` | A mail address on an internal domain | An RFC 2606 address: `agent@example.com` |
 
-The fleet's own subnet, hostnames and path prefixes are never written down in
-this repository, not even as rules. They live in a private pattern file that CI
-receives as the `RELEASABILITY_PATTERNS` secret: one `class<TAB>regex` line per
-rule, with an optional `/i` suffix on the class for a case-insensitive rule.
+The values themselves are never written down in this repository, not even as
+rules. Both readers take the rules at run time from the
+`RELEASABILITY_PATTERNS` variable: one `class<TAB>regex` line per rule, with an
+optional `/i` suffix on the class for a case-insensitive rule. Set it to rules
+of your own to scan a fork.
 The CI step "Releasability (private patterns)" greps the tracked tree with it,
 and `pkg/labstrings` reads the same variable when it is set. Without it,
 `TestTheTrackedTreeIsPubliclyReleasable` skips and says so; the CI step fails on
@@ -53,9 +54,9 @@ an Intel Arrow Lake workstation", never the hostname.
 
 One thing is explicitly *not* a violation:
 
-- **RFC 1918 literals that are not the fleet subnet.** Tests across this tree
+- **RFC 1918 literals that no rule matches.** Tests across this tree
   use `192.168.1.x` as an opaque address that is never dialed. The gate
-  matches the private pattern file only, not `192.168.0.0/16` at large.
+  matches the rules it is given only, not `192.168.0.0/16` at large.
 
 Test files are published and scanned like everything else; they use neutral
 fixtures (`agent-NN`, `gpu-01`, `198.51.100.x`, `/home/agent`). The gate's
@@ -102,7 +103,7 @@ it works on a tree that does not compile and covers Markdown, YAML, Dockerfiles,
 shell, Python and minified JavaScript as readily as Go.
 
 ```
-RELEASABILITY_PATTERNS="$(cat <private pattern file>)" go test ./pkg/labstrings/   # the gate
+RELEASABILITY_PATTERNS="$(cat <pattern file>)" go test ./pkg/labstrings/   # the gate
 ```
 
 A failure names the file, the line, the class and what to use instead, never
@@ -134,11 +135,10 @@ reason fails the gate rather than widening it. The list is meant to shrink: what
 is in it today is the gate's own tests, `scripts/e2e-remote-agent.sh` and
 `scripts/verify-api-shapes.sh`.
 
-### Adding a fleet value to the rule set
+### Adding a rule
 
-One line in the private pattern file, `class<TAB>regex`, and an update of the
-`RELEASABILITY_PATTERNS` secret. Nothing in this repository changes. The
-package works out each rule's sieve literal from the regexp itself, and a rule
+One `class<TAB>regex` line in the text of `RELEASABILITY_PATTERNS`. Nothing
+in this repository changes. The package works out each rule's sieve literal from the regexp itself, and a rule
 with no literal every match must contain is run against every file, so a new
 rule never blinds itself.
 
