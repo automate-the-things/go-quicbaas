@@ -31,6 +31,7 @@ import (
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
+	"github.com/jeremyhahn/go-quicbaas/pkg/testutil/poll"
 )
 
 // ----------------------------------------------------------------------------
@@ -50,6 +51,21 @@ func newHealthServer(t *testing.T, status int) *httptest.Server {
 	srv := httptest.NewTLSServer(mux)
 	t.Cleanup(srv.Close)
 	return srv
+}
+
+// newCountingHealthServer is newHealthServer with status 200 that also counts
+// the health probes it answers.
+func newCountingHealthServer(t *testing.T) (*httptest.Server, *atomic.Int64) {
+	t.Helper()
+	probes := new(atomic.Int64)
+	mux := http.NewServeMux()
+	mux.HandleFunc("/health", func(w http.ResponseWriter, _ *http.Request) {
+		probes.Add(1)
+		w.WriteHeader(http.StatusOK)
+	})
+	srv := httptest.NewTLSServer(mux)
+	t.Cleanup(srv.Close)
+	return srv, probes
 }
 
 // caPoolFromServer extracts an *x509.CertPool that trusts the self-signed
@@ -194,13 +210,13 @@ func TestNewPartitionDetector(t *testing.T) {
 
 // TestPartitionDetector_StartStop tests lifecycle management.
 func TestPartitionDetector_StartStop(t *testing.T) {
-	srv := newHealthServer(t, http.StatusOK)
+	srv, probes := newCountingHealthServer(t)
 
 	mockRaft := newMockRaftNode()
 	mockRaft.setLeader(1, 1)
 
 	config := &PartitionConfig{
-		DetectionInterval: 100 * time.Millisecond,
+		DetectionInterval: 20 * time.Millisecond,
 		Peers: map[uint64]string{
 			2: serverHostPort(srv),
 		},
@@ -214,8 +230,9 @@ func TestPartitionDetector_StartStop(t *testing.T) {
 	err = pd.Start()
 	require.NoError(t, err)
 
-	// Give it a moment to start
-	time.Sleep(50 * time.Millisecond)
+	// The first probe of the peer shows that the monitor loop runs.
+	poll.Until(t, 30*time.Second, func() bool { return probes.Load() >= 1 },
+		"the monitor loop never probed the peer")
 
 	// Test Stop
 	err = pd.Stop()
@@ -232,7 +249,7 @@ func TestPartitionDetector_StartStop(t *testing.T) {
 // with a healthy peer so that the first completed checks register the peer as
 // reachable before Stop is called.
 func TestPartitionDetector_MonitorLoopTicker(t *testing.T) {
-	srv := newHealthServer(t, http.StatusOK)
+	srv, probes := newCountingHealthServer(t)
 
 	mockRaft := newMockRaftNode()
 	mockRaft.setLeader(1, 1)
@@ -252,8 +269,9 @@ func TestPartitionDetector_MonitorLoopTicker(t *testing.T) {
 	err = pd.Start()
 	require.NoError(t, err)
 
-	// Wait for at least 3 ticks to complete.
-	time.Sleep(200 * time.Millisecond)
+	// Each tick probes the one peer once: wait for at least 3 ticks.
+	poll.Until(t, 30*time.Second, func() bool { return probes.Load() >= 3 },
+		"the monitor loop never probed the peer three times")
 
 	err = pd.Stop()
 	require.NoError(t, err)
