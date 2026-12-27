@@ -18,7 +18,7 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration/inference"
+	"github.com/jeremyhahn/go-quicbaas/pkg/inference"
 )
 
 // stubInferenceBackend is an in-test implementation of

@@ -167,9 +167,51 @@ func TestKeyring_RefusesTamperedUnknownAndWrongKey(t *testing.T) {
 func TestKeyring_RefusesAnUnknownField(t *testing.T) {
 	pub, key, _ := ed25519.GenerateKey(rand.Reader)
 	payload := []byte(`{"tenant":"acme","name":"web","privileged":true}`)
-	sig := ed25519.Sign(key, append([]byte(manifestDomain), payload...))
+	sig := ed25519.Sign(key, append([]byte(ManifestDomain), payload...))
 	_, err := Keyring{"k1": pub}.Verify(&SignedManifest{Payload: payload, KeyID: "k1", Signature: sig})
 	wantErr(t, err, ErrInvalidManifest)
+}
+
+// TestKeyring_RefusesAFieldOfALaterVersion: a manifest that is valid apart
+// from a field this version does not know is refused, as a version without
+// isolationClass refuses a manifest that carries it.
+func TestKeyring_RefusesAFieldOfALaterVersion(t *testing.T) {
+	pub, key, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ring := Keyring{"k1": pub}
+	for name, c := range map[string]struct {
+		doc    any
+		domain string
+		verify func(payload, sig []byte) error
+	}{
+		"service": {validManifest(), ManifestDomain, func(payload, sig []byte) error {
+			_, err := ring.Verify(&SignedManifest{Payload: payload, KeyID: "k1", Signature: sig})
+			return err
+		}},
+		"job": {validJob(), jobDomain, func(payload, sig []byte) error {
+			_, err := ring.VerifyJob(&SignedJob{Payload: payload, KeyID: "k1", Signature: sig})
+			return err
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			known, err := json.Marshal(c.doc)
+			if err != nil {
+				t.Fatal(err)
+			}
+			sign := func(payload []byte) []byte { return ed25519.Sign(key, append([]byte(c.domain), payload...)) }
+			if err := c.verify(known, sign(known)); err != nil {
+				t.Fatalf("the manifest without the field is refused: %v", err)
+			}
+			later := append([]byte(`{"laterField":"x",`), known[1:]...)
+			err = c.verify(later, sign(later))
+			wantErr(t, err, ErrInvalidManifest)
+			if !strings.Contains(err.Error(), `unknown field "laterField"`) {
+				t.Fatalf("error = %v, want it to name the unknown field", err)
+			}
+		})
+	}
 }
 
 func TestKeyring_RefusesTrailingData(t *testing.T) {
@@ -179,7 +221,7 @@ func TestKeyring_RefusesTrailingData(t *testing.T) {
 		t.Fatal(err)
 	}
 	payload := append(body, []byte("{}")...)
-	sig := ed25519.Sign(key, append([]byte(manifestDomain), payload...))
+	sig := ed25519.Sign(key, append([]byte(ManifestDomain), payload...))
 	_, err = Keyring{"k1": pub}.Verify(&SignedManifest{Payload: payload, KeyID: "k1", Signature: sig})
 	wantErr(t, err, ErrInvalidManifest)
 	var me *ManifestError
@@ -321,7 +363,7 @@ func TestVerify_RefusesANullPerNode(t *testing.T) {
 	pub, key, _ := ed25519.GenerateKey(rand.Reader)
 	ring := Keyring{"k1": pub}
 	verifyManifest := func(payload []byte) error {
-		sig := ed25519.Sign(key, append([]byte(manifestDomain), payload...))
+		sig := ed25519.Sign(key, append([]byte(ManifestDomain), payload...))
 		_, err := ring.Verify(&SignedManifest{Payload: payload, KeyID: "k1", Signature: sig})
 		return err
 	}
