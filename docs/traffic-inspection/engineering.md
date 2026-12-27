@@ -2,6 +2,7 @@
 
 > **Status: NORMATIVE** · Scope: go-quicbaas · Last verified: 2026-12-24
 > Conflicts with this document are defects. Fix them here first.
+> Planned. None of this is on main. Plan: [4020](../plans/4020.md).
 
 How a tenant sees inside its own outbound TLS: the switch, the tenant's
 inspection authority, what the inspecting point checks and records, the
