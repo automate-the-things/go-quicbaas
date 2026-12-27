@@ -14,6 +14,10 @@
 package config
 
 import (
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
 	"testing"
 	"time"
 
@@ -547,9 +551,63 @@ func TestContextConfig_Validate(t *testing.T) {
 	}
 }
 
+// embeddingPageReference matches a reference to a page of docs/embeddings, with
+// the anchor of a heading when it has one.
+var embeddingPageReference = regexp.MustCompile(`docs/embeddings/([a-z-]+\.md)(?:#([a-z0-9-]+))?`)
+
+// headingAnchors returns the anchors a Markdown page offers: each heading in
+// lower case, without punctuation, its spaces turned into hyphens.
+func headingAnchors(page string) []string {
+	punctuation := regexp.MustCompile(`[^a-z0-9 _-]`)
+	var anchors []string
+	for _, line := range strings.Split(page, "\n") {
+		title := strings.TrimLeft(line, "#")
+		if title == line || !strings.HasPrefix(title, " ") {
+			continue
+		}
+		title = punctuation.ReplaceAllString(strings.ToLower(strings.TrimSpace(title)), "")
+		anchors = append(anchors, strings.ReplaceAll(title, " ", "-"))
+	}
+	return anchors
+}
+
+// TestNPUReferencesLeadToAPage follows every reference to an embeddings page in
+// the files that describe the NPU provider: the page exists, and so does the
+// heading the reference names.
+func TestNPUReferencesLeadToAPage(t *testing.T) {
+	root := filepath.Join("..", "..")
+	for _, file := range []string{
+		"pkg/config/rag_config.go",
+		"pkg/config/rag_config_test.go",
+		"pkg/service/embedding_service.go",
+		"sdk/go/client/embedding/client.go",
+		"sidecar/npu-embedding/deploy/npu-embedding.service",
+		"docs/plans/3819.md",
+	} {
+		t.Run(file, func(t *testing.T) {
+			content, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(file)))
+			require.NoError(t, err)
+			references := embeddingPageReference.FindAllStringSubmatch(string(content), -1)
+			require.NotEmpty(t, references, "the file names no embeddings page")
+			for _, reference := range references {
+				page, err := os.ReadFile(filepath.Join(root, "docs", "embeddings", reference[1]))
+				if !assert.NoError(t, err, "%s names a page that does not exist", reference[0]) {
+					continue
+				}
+				if reference[2] != "" {
+					assert.Contains(t, headingAnchors(string(page)), reference[2],
+						"%s names a heading the page does not have", reference[0])
+				}
+			}
+		})
+	}
+}
+
 // TestEmbeddingConfigValidatesAdditionalProviders covers the extra-provider list
 // that lets a provider go-qrdb will not accept as a manager default -- "npu" --
-// be registered and used. See docs/embeddings/npu.md and go-qrdb#528.
+// be registered and used. See
+// docs/embeddings/engineering.md#current-limitation-npu-cannot-be-named-in-configuration
+// and go-qrdb#528.
 func TestEmbeddingConfigValidatesAdditionalProviders(t *testing.T) {
 	base := EmbeddingConfig{
 		Provider:   "ollama",
