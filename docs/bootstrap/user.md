@@ -63,12 +63,12 @@ created after the first unseal.
 
 ```bash
 quicbaas init status
-quicbaas init officer list
+quicbaas init officer status
 ```
 
 ### Let remote officers reach a sealed server
 
-Before unseal the server listens on loopback only. Set
+Before unseal the server listens on loopback and its Unix socket only. Set
 `server.sealed_bind_host` to a routable address for the ceremony, and set it back
 afterwards.
 
