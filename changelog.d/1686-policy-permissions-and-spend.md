@@ -1,0 +1,6 @@
+### Changed
+
+- Policy documents use the permissions `policies:read` and `policies:write`, held by the tenant administrator. A custom role that was granted `policy_documents:*` must be granted the new names.
+- A tenant's signed `spend` policy document bounds project admission beside the tenant's own spend limits. A document that cannot be read or verified refuses the admission.
+- The key and crypto services refuse the policy signing key by name; the policy document service signs with it.
+- The embedded CLI leaves the mode of a data directory it refuses unchanged.

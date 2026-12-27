@@ -681,7 +681,7 @@ func TestPolicyDocumentsGrants(t *testing.T) {
 		perm  qrdbsdk.Permission
 		roles []string
 	}{
-		{PolicyDocumentsRead, []string{qrdbsdk.PermissionRoleAdmin, qrdbsdk.PermissionRoleOperator}},
+		{PolicyDocumentsRead, []string{qrdbsdk.PermissionRoleAdmin}},
 		{PolicyDocumentsWrite, []string{qrdbsdk.PermissionRoleAdmin}},
 	}
 	for _, tc := range cases {

@@ -30,7 +30,8 @@ var _ policy.Evaluator = Evaluator{}
 // Kind is policy.KindSpend.
 func (Evaluator) Kind() policy.Kind { return policy.KindSpend }
 
-func parseSpec(raw json.RawMessage) (orchestration.SpendLimits, error) {
+// ParseSpec decodes and validates a spend document's spec.
+func ParseSpec(raw json.RawMessage) (orchestration.SpendLimits, error) {
 	var l orchestration.SpendLimits
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
@@ -45,7 +46,7 @@ func parseSpec(raw json.RawMessage) (orchestration.SpendLimits, error) {
 
 // Validate accepts a spec that is a valid orchestration.SpendLimits.
 func (Evaluator) Validate(raw json.RawMessage) error {
-	_, err := parseSpec(raw)
+	_, err := ParseSpec(raw)
 	return err
 }
 
@@ -53,7 +54,7 @@ func (Evaluator) Validate(raw json.RawMessage) error {
 // deny with the quota decision's rendering; a usage that cannot be read is an
 // error, never an allow (fail closed).
 func (Evaluator) Evaluate(_ context.Context, raw json.RawMessage, input any) (policy.Decision, error) {
-	limits, err := parseSpec(raw)
+	limits, err := ParseSpec(raw)
 	if err != nil {
 		return policy.Decision{}, err
 	}

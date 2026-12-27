@@ -96,7 +96,7 @@ func policyDocumentTenant(ctx context.Context, method, requested string) (string
 }
 
 // requirePolicyDocumentPermission checks the route-equivalent permission
-// (policy_documents:read or policy_documents:write, as the REST routes do)
+// (policies:read or policies:write, as the REST routes do)
 // for a subject-bound call before the documents service is reached. A call
 // with no bound subject is the host's own and is not checked.
 func requirePolicyDocumentPermission(ctx context.Context, svc service.QuicBaaS, method string, perm qrdbsdk.Permission) error {
