@@ -200,8 +200,8 @@ Stored records that predate Agents are migrated at boot, for a sealed tenant
 when its barrier is unsealed. Each distinct `{backend, model, image,
 reasoning_effort}` in a tenant's bindings becomes one Agent `<backend>-<role>`,
 with `-2`, `-3` on a clash. A tuple with no model takes the backend's default;
-with no default either, the binding is logged and left for an operator. The
-tenant also gets a `claude-lead` Agent. A free-text `default_lead_agent` is
+with no default either, the binding is logged and left for an operator. A
+tenant with at least one migrated binding also gets a `claude-lead` Agent. A free-text `default_lead_agent` is
 cleared and logged. The settings `sdlc.triage_backend`, `sdlc.triage_model` and
 `orchestration.lead_agent.{backend,model,system_prompt}` are refused at load
 with their replacement named.
@@ -304,7 +304,8 @@ name `quicbaas.Prompts`. It refuses an empty set or name as InvalidInput
 before any traffic, and a transport that does not declare
 `prompt.PromptsCapableTransport` with `PromptTransportUnsupportedError`. Every
 transport declares it: REST, gRPC, MCP and embedded carry their own handlers
-(`sdk/go/transport/*/prompt_handler.go`, `embedded/handlers_prompt.go`);
+(`sdk/go/transport/*/prompt_handler.go`,
+`sdk/go/transport/embedded/handlers_prompt.go`);
 QUIC inherits REST's over HTTP/3 and Unix delegates to gRPC.
 `sdk/go/prompt_transport_matrix_test.go` pins all six. The embedded
 transport codes errors with `ClassifyPromptError` too, and an unclassified
