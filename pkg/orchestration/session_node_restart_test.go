@@ -244,6 +244,38 @@ func TestTakeNodeRestartReport_RefusesACallerTheSessionIsNotBoundTo(t *testing.T
 	}
 }
 
+// TestTakeNodeRestartReport_WaitsForTheNodesRegistration: a node reports as
+// soon as it is up, which can be before its registration is back. That report
+// is not refused, changes nothing and is taken once the node is registered.
+func TestTakeNodeRestartReport_WaitsForTheNodesRegistration(t *testing.T) {
+	t.Parallel()
+	for _, persistent := range []bool{false, true} {
+		h, sessionID := nodeSession(t, persistent)
+		registered := h.service.fleetRegistry
+		h.service.fleetRegistry = &staticFleetRegistry{}
+		before := storedSession(t, h, sessionID).Status
+
+		err := h.service.TakeNodeRestartReport(ContextWithTenant(context.Background(), restartTenant),
+			reportFrom(restartNode, sessionID, "run-1"))
+		if err == nil || errors.Is(err, ErrNodeRestartReportRefused) || !errors.Is(err, ErrAgentServiceUnavailable) {
+			t.Fatalf("persistent=%v: early report = %v, want ErrAgentServiceUnavailable", persistent, err)
+		}
+		if after := storedSession(t, h, sessionID); after.Status != before || after.NodeRestartRun != "" {
+			t.Fatalf("persistent=%v: the early report changed the session to %v", persistent, after.Status)
+		}
+
+		h.service.fleetRegistry = registered
+		takeReport(t, h, reportFrom(restartNode, sessionID, "run-1"))
+		want := SessionStateClosed
+		if persistent {
+			want = SessionStateResumable
+		}
+		if status := storedSession(t, h, sessionID).Status; status != want {
+			t.Fatalf("persistent=%v: session is %v once the node is registered, want %v", persistent, status, want)
+		}
+	}
+}
+
 // TestPromptSession_AResumeTheNodeDidNotAnswerIsTriedAgain: a node that is not
 // reached costs the session nothing. The next prompt resumes it.
 func TestPromptSession_AResumeTheNodeDidNotAnswerIsTriedAgain(t *testing.T) {

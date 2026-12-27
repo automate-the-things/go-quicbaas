@@ -24,6 +24,7 @@ import (
 	"time"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/test/bufconn"
@@ -192,6 +193,67 @@ func TestDaemon_RestartReportsTheSessionsItsPredecessorLeft(t *testing.T) {
 	}
 	if got := recordedSessions(t, next); !slices.Equal(got, []string{"ses-held"}) {
 		t.Fatalf("records left = %v, want only the held session's", got)
+	}
+}
+
+// TestDaemon_RestartKeepsTheIdentityOfASessionItStillHolds: a session whose
+// process is still there after the start belongs to its tenant and its backend
+// again, so the events of its next turn and its end are booked as theirs.
+func TestDaemon_RestartKeepsTheIdentityOfASessionItStillHolds(t *testing.T) {
+	t.Parallel()
+	cfg := newTestConfig(t)
+	const tenant = "tenant-held"
+	sess := &orchestration.Session{ID: "ses-held", WorkDir: "/work", CreatedAt: time.Now().UnixNano()}
+	if err := restartRuntime(t, cfg.WorkDir).persistSession(tenant, "mock", sess); err != nil {
+		t.Fatalf("persistSession: %v", err)
+	}
+
+	plane := &restartControlPlane{}
+	forwarder := forwarderTo(t, plane)
+	next, err := NewRuntime(RuntimeConfig{
+		Backends: map[string]orchestration.AgentBackend{
+			"mock": &restartedBackend{mockBackend: &mockBackend{}, held: []string{"ses-held"}}},
+		Logger:         newTestLogger(t),
+		WorkDir:        cfg.WorkDir,
+		EventForwarder: forwarder,
+	})
+	if err != nil {
+		t.Fatalf("NewRuntime: %v", err)
+	}
+	startRestartedDaemon(t, cfg, next)
+	if got := next.backendForSession("ses-held"); got != "mock" {
+		t.Fatalf("the held session's backend is %q, want mock", got)
+	}
+	active := ActiveSessions.WithLabelValues(tenant, "mock")
+	if got := testutil.ToFloat64(active); got != 1 {
+		t.Fatalf("active sessions of %s = %v, want 1", tenant, got)
+	}
+
+	forwarder.Start(context.Background())
+	t.Cleanup(func() { _ = forwarder.Stop(context.Background()) })
+	if _, err := next.Prompt(context.Background(), "mock",
+		&orchestration.PromptRequest{SessionID: "ses-held", Prompt: "still there?"}); err != nil {
+		t.Fatalf("Prompt: %v", err)
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for len(plane.reported()) == 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("no event of the held session reached the control plane")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	plane.mu.Lock()
+	got := plane.reports[0].TenantId
+	plane.mu.Unlock()
+	if got != tenant {
+		t.Fatalf("the event names tenant %q, want %q", got, tenant)
+	}
+
+	if err := next.Close(context.Background(), "mock", "ses-held"); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if got := testutil.ToFloat64(active); got != 0 {
+		t.Fatalf("active sessions of %s after the close = %v, want 0", tenant, got)
 	}
 }
 
