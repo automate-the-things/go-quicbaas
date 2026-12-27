@@ -25,20 +25,18 @@ import (
 // Owning the agent subprocess
 // =============================================================================
 //
-// A persistent CLI session is an OS process this daemon started. Until this
-// file existed, nothing owned it after the spawning goroutine returned:
+// A persistent CLI session is an OS process this daemon started, and it
+// needs an owner after the spawning goroutine has returned:
 //
-//   - cmd.Wait was called only on a spawn-failure teardown, on a mid-flight
-//     write/scan failure, and on Close. A session that was SUSPENDED — which is
-//     what the SDLC module does to a work item parked on a question — kept its
-//     process with nobody waiting on it at all.
-//   - So a process that died, or was killed, became a zombie the daemon never
-//     observed. Measured 2026-08-26 in the go-truststrap burn-in (#187): the
-//     agent was SIGKILLed and stayed <defunct> for 21 minutes, and the daemon
-//     went on reporting the session ACTIVE, because Status infers liveness from
-//     cmd.ProcessState — a field only Wait populates.
-//   - And Close read cmd.Wait directly while the mid-flight failure path could
-//     be calling it concurrently, which cmd.Wait does not permit.
+//   - A session can sit idle for a long time. One that is SUSPENDED — which is
+//     what the SDLC module does to a work item parked on a question — keeps its
+//     process while no prompt, no Close and no teardown is there to wait on it.
+//   - A process that dies, or is killed, with nobody waiting on it stays a
+//     zombie the daemon never observes, and the daemon goes on reporting the
+//     session ACTIVE, because Status infers liveness from cmd.ProcessState — a
+//     field only Wait populates.
+//   - Close and the mid-flight failure path can both need the exit at the same
+//     time, and cmd.Wait does not permit two concurrent calls.
 //
 // The supervisor answers all three with one goroutine per persistent session:
 // it performs THE single Wait, records what the process exited with, marks the
@@ -56,10 +54,10 @@ import (
 // ProcessExit is the observed termination of a session's agent subprocess.
 //
 // Recorded rather than merely acted on, because "the agent process is gone" is
-// the fact the SDLC module most needs and least had: an operator reading a wedged
-// item, the stall detector asking whether a session is live, and the run
-// authority deciding whether a claim is backed all want the same answer, and
-// each of them was previously left to infer it.
+// the fact the SDLC module most needs: an operator reading a wedged item, the
+// stall detector asking whether a session is live, and the run authority
+// deciding whether a claim is backed all want the same answer, and none of them
+// should have to infer it.
 type ProcessExit struct {
 	// SessionID is the session whose process this describes.
 	SessionID string
@@ -141,8 +139,8 @@ type ProcessExitObserver func(ProcessExit)
 // A value shared between the spawn's own teardown paths and the session it
 // eventually produces, so both halves of the process's life reach it through
 // one sync.Once. The alternative — a closure captured in spawnCLI and a second
-// Wait on the session — is what the burn-in found: two callers, one of them
-// concurrent, on a call the os/exec contract forbids calling twice.
+// Wait on the session — is two callers, one of them concurrent, on a call the
+// os/exec contract forbids calling twice.
 //
 // cmd.Wait is how the daemon learns the process exited: it returns at the exit
 // itself, whatever is still unread on stdout. That is safe because stdout is
@@ -257,9 +255,8 @@ func (b *ACPBackend) superviseProcess(sess *acpSession) {
 		sess.recordExit(exit)
 
 		// Release the detached process context. Without this the exec package's
-		// watchCtx goroutine parks on a context nothing will ever cancel, which
-		// is precisely the goroutine that survived the burn-in incident and made
-		// the run look live long after it had concluded.
+		// watchCtx goroutine parks on a context nothing will ever cancel, and a
+		// surviving goroutine makes the run look live after it has concluded.
 		if sess.procCancel != nil {
 			sess.procCancel()
 		}

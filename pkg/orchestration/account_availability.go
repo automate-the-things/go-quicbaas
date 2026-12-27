@@ -25,10 +25,10 @@ import (
 // Account availability — can an Agent draw a usable account at all?
 //
 // A caller about to create work whose ONLY possible outcome is a failed spawn
-// asks this first. The review dispatcher is the case that motivated it: with
-// the reviewer's only codex login dead, every sweep started a review job that
-// failed at resolution, every five minutes, for as long as nobody re-logged it
-// (go-codec watcher, 2026-09-28).
+// asks this first. The review dispatcher is such a caller: when the reviewer's
+// only login is dead, a sweep that did not ask would start a review job that
+// fails at resolution, and so would every sweep after it until somebody logs
+// the account in again.
 //
 // "USABLE" IS NARROWER THAN "HAS HEADROOM". An account that is merely busy (at
 // its session cap) or cooling down from a limit returns on its own, and the

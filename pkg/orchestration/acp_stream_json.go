@@ -34,12 +34,10 @@ import (
 // vector, the opening handshake, the init record, draining the handshake reply
 // — is identical, and is written once here.
 //
-// It is written once because the alternative was measured: while the container
-// path did not exist, `--sandbox-policy required` on a CLI backend ran the
-// agent on the host and said nothing (#741). Two copies of this exchange would
-// be two chances for the sandboxed one to drift into a different protocol from
-// the one the agent actually speaks, and a sandbox nobody can use is a sandbox
-// that gets turned off.
+// It is written once because two copies of this exchange would be two chances
+// for the sandboxed one to drift into a different protocol from the one the
+// agent actually speaks, and a sandbox nobody can use is a sandbox that gets
+// turned off.
 
 // streamJSONInitTimeout bounds the wait for the agent's init record. Claude
 // Code can take 30+ seconds to start (gopls, plugins), and a containerized one
@@ -100,16 +98,12 @@ type streamJSONOpen struct {
 //
 // WHY EXACTLY ONE. A bufio.Scanner is not safe for concurrent use, and the
 // stream is a sequence whose ORDER carries meaning: a `result` record belongs
-// to the prompt written before it. The open used to start one goroutine to
-// wait for the init record, a second to drain the handshake reply, and then
-// every prompt started a fresh goroutine per line — and each of those
-// returned to its caller on a timeout while the goroutine it had started was
-// still blocked in Scan. On the burn-in fleet (2026-09-21, go-quicbaas #53
-// and #62) a handshake whose API calls were being retried for four minutes
-// outlived the two-minute drain bound, the first prompt's reader then raced
-// the drain goroutine on the same scanner, and the prompt's own `result`
-// went to a channel nobody was reading. Both jobs held their slots for an
-// hour, until the agent was stopped.
+// to the prompt written before it. With a reader per wait,
+// a consumer that times out returns while the goroutine it started is still
+// blocked in Scan; the next prompt's reader then races it on the same scanner,
+// the prompt's own `result` can go to a channel nobody is reading, and the job
+// holds its slot until the agent is stopped. A handshake whose API calls are
+// being retried can outlive its drain bound, so a slow provider is enough.
 //
 // One goroutine, one channel, and a count of replies still owed keep the
 // sequence intact across every timeout: a consumer that gives up leaves the
@@ -337,10 +331,9 @@ func (b *ACPBackend) openStreamJSON(
 			}
 			if errors.Is(err, context.DeadlineExceeded) {
 				// AUTHORED, so it is not StreamJSONError: that type's Result is
-				// the agent's own words and is withheld (review 1330). This
-				// sentence is ours, no process wrote it, and withholding it
-				// would cost an operator the one fact that matters — how long
-				// we waited.
+				// the agent's own words and is withheld. This sentence is
+				// ours, no process wrote it, and withholding it would cost an
+				// operator the one fact that matters — how long we waited.
 				return nil, &SpawnError{
 					Command: b.config.Command,
 					Cause:   errors.New("timed out waiting for init message after " + b.streamJSONInitBound().String()),
