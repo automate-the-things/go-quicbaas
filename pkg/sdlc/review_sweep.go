@@ -28,17 +28,12 @@ import (
 // delivery ever arrived
 // =============================================================================
 //
-// REVIEW DISPATCH WAS WEBHOOK-ONLY, AND ITS OWN COMMENT PROMISED OTHERWISE.
-// DispatchReview had exactly one caller, the webhook ingestor; the issue
-// poller adopts issues and nothing swept pull requests. So a node whose
-// delivery path was broken or never provisioned reviewed nothing, silently,
-// and — the part that made it more than a resilience nit — REPAIRING THE HOOK
-// DID NOT RECOVER THE BACKLOG: the pipeline event for an already-green head
-// fired in the past, a new hook receives no replay, and no operator verb could
-// ask for a review. Measured on the burn-in node, 2026-09-13: `go-truststrap`
-// had zero webhooks, two finished pull requests sat with every check green and
-// `mergeable: true`, and the only way to advance either was to force CI to run
-// again purely to manufacture a fresh event (go-quicbaas#933).
+// A WEBHOOK ALONE CANNOT CARRY REVIEW DISPATCH. A node whose delivery path is
+// broken or was never provisioned would review nothing, silently, and
+// repairing the hook would not recover the backlog: the pipeline event for an
+// already-green head fired in the past, and a new hook receives no replay. The
+// only way to advance such a pull request would be to force CI to run again
+// purely to manufacture a fresh event.
 //
 // THIS IS A SECOND TRIGGER FOR AN EXISTING PORT, NOT NEW REVIEW LOGIC. What a
 // review is, when a project's pipeline counts as green, and whether a head has
@@ -430,12 +425,10 @@ const StaleReviewStatusAfter = 30 * time.Minute
 //
 // IT ASKS ONLY ABOUT PENDING, because only pending can mean "still going".
 // Whether a head has been JUDGED is a different question with a different
-// answer — headJudged asks the forge for the verdict — and conflating the two
-// is what made this sweep useless in the case it exists for. A finished review
-// that left a status behind blocked the gate AND this backstop, so nothing
-// could ever re-review that head. Measured on go-luks2 #200 and #202: a
-// round-2 commit answered its round-1 finding, CI went green, and it then
-// waited indefinitely on a review no code path could dispatch.
+// answer — headJudged asks the forge for the verdict. Were the two one
+// question, a finished review that left a status without a verdict would block
+// the gate AND this backstop, and its head would wait on a review no code path
+// could dispatch.
 //
 // A PENDING STATUS THAT OUTLIVED THE STALL BOUND IS ABANDONED, NOT IN FLIGHT.
 // That is how a reviewer killed mid-run stops stranding its head.
