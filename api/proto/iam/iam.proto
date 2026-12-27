@@ -153,6 +153,12 @@ service IAMService {
       option (qrdb.v1.permission) = "tenants:create";
   }
 
+  // ValidateClient mirrors REST POST /api/v1/iam/validate-client and takes its tenants:read grant.
+  // A refusal is a response with valid false and does not say why.
+  rpc ValidateClient(ValidateClientRequest) returns (ValidateClientResponse) {
+      option (qrdb.v1.permission) = "tenants:read";
+  }
+
   // Policy management
   // CreatePolicy mirrors REST POST /api/v1/tenants/{tenant_id}/policies/ and takes its tenants:create grant.
   rpc CreatePolicy(CreatePolicyRequest) returns (Policy) {
@@ -431,6 +437,8 @@ message Application {
   google.protobuf.Timestamp updated_at = 10;
   // token_endpoint_auth_method is the RFC 7591 §2 client authentication method.
   string token_endpoint_auth_method = 11;
+  // disabled is true for an application every client authentication refuses.
+  bool disabled = 12;
 }
 
 message Policy {
@@ -979,6 +987,19 @@ message ListAppsResponse {
 message RotateAppSecretRequest {
   string tenant_id = 1;
   string client_id = 2;
+}
+
+// ValidateClientRequest names no tenant: the caller's own tenant bounds the
+// check.
+message ValidateClientRequest {
+  string client_id = 1;
+  string client_secret = 2;
+}
+
+// ValidateClientResponse carries false for a wrong secret, an unknown client,
+// a disabled client and another tenant's client alike.
+message ValidateClientResponse {
+  bool valid = 1;
 }
 
 // Policy CRUD messages

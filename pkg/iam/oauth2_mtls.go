@@ -145,6 +145,11 @@ func (a *pkiClientAuth) AuthenticateClient(ctx context.Context, cert *x509.Certi
 		return nil, dberrors.Wrap(&clientStoreUnavailableError{ClientID: clientID, Cause: err}, dberrors.ErrUnavailable, "iam.mtls.authenticate_client")
 	}
 
+	// A disabled client gets the answer an unknown one gets.
+	if app.Disabled {
+		return nil, ErrMTLSClientNotFound
+	}
+
 	if app.TokenEndpointAuthMethod != AuthMethodTLSClientAuth {
 		return nil, ErrMTLSAuthMethodMismatch
 	}
@@ -199,6 +204,11 @@ func (a *selfSignedClientAuth) AuthenticateClient(ctx context.Context, cert *x50
 			return nil, ErrMTLSClientNotFound
 		}
 		return nil, dberrors.Wrap(&clientStoreUnavailableError{ClientID: clientID, Cause: err}, dberrors.ErrUnavailable, "iam.mtls.authenticate_client")
+	}
+
+	// A disabled client gets the answer an unknown one gets.
+	if app.Disabled {
+		return nil, ErrMTLSClientNotFound
 	}
 
 	if app.TokenEndpointAuthMethod != AuthMethodSelfSignedTLSClientAuth {

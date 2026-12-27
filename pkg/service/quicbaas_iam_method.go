@@ -765,6 +765,22 @@ func (w *iamServiceWrapper) RotateAppSecret(ctx context.Context, req *RotateAppS
 	}, nil
 }
 
+func (w *iamServiceWrapper) ValidateClient(ctx context.Context, req *ValidateClientRequest) (*ValidateClientResponse, error) {
+	am, err := w.provider.GetAppManager(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if am == nil {
+		return nil, errors.New(errors.ErrUnavailable, "iam.ValidateClient", "app manager not available")
+	}
+
+	valid, err := am.CheckClientCredentials(ctx, req.ClientID, req.ClientSecret)
+	if err != nil {
+		return nil, err
+	}
+	return &ValidateClientResponse{Valid: valid}, nil
+}
+
 // =============================================================================
 // Policy Operations
 // =============================================================================

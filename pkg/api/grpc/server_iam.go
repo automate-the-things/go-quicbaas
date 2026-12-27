@@ -108,6 +108,7 @@ type IAMService interface {
 	DeleteApp(ctx context.Context, tenantID, clientID string) error
 	ListApps(ctx context.Context, tenantID string, limit, offset int) ([]*iam.Application, int, error)
 	RotateAppSecret(ctx context.Context, tenantID, clientID string) (*iam.Application, error)
+	ValidateClient(ctx context.Context, clientID, clientSecret string) (bool, error)
 
 	// Policy operations
 	CreatePolicy(ctx context.Context, policy *iam.Policy) (*iam.Policy, error)
@@ -1287,6 +1288,25 @@ func (s *IAMServer) RotateAppSecret(ctx context.Context, req *iampb.RotateAppSec
 
 	// Return the new client secret (only time it's returned)
 	return convertApplicationToProto(app), nil
+}
+
+// ValidateClient answers whether a client ID and secret are valid. The app
+// manager confines the check to the caller's tenant.
+func (s *IAMServer) ValidateClient(ctx context.Context, req *iampb.ValidateClientRequest) (*iampb.ValidateClientResponse, error) {
+	s.logger.WithField("client_id", req.ClientId).Debug("Processing ValidateClient request")
+
+	if req.ClientId == "" {
+		return nil, status.Error(codes.InvalidArgument, "client_id is required")
+	}
+	if req.ClientSecret == "" {
+		return nil, status.Error(codes.InvalidArgument, "client_secret is required")
+	}
+
+	valid, err := s.iamService.ValidateClient(ctx, req.ClientId, req.ClientSecret)
+	if err != nil {
+		return nil, convertIAMError(err)
+	}
+	return &iampb.ValidateClientResponse{Valid: valid}, nil
 }
 
 // =============================================================================

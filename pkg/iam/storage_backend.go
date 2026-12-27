@@ -1372,8 +1372,15 @@ func (s *BackendStorage) ValidateClientSecret(ctx context.Context, clientID, cli
 	}
 	if !ok {
 		s.warnClientAuthFailed(clientID, app.TenantID, clientAuthReasonSecretMismatch)
+		return false, nil
 	}
-	return ok, nil
+	// Decided after the derivation, so a disabled client costs what a wrong
+	// secret costs and gets the same answer.
+	if app.Disabled {
+		s.warnClientAuthFailed(clientID, app.TenantID, clientAuthReasonDisabled)
+		return false, nil
+	}
+	return true, nil
 }
 
 // Reasons a client authentication was refused. They name the check that
@@ -1385,6 +1392,7 @@ const (
 	clientAuthReasonUnknownClient  = "unknown client_id"
 	clientAuthReasonSecretMismatch = "client_secret mismatch"
 	clientAuthReasonSecretUnusable = "stored client_secret unusable"
+	clientAuthReasonDisabled       = "client disabled"
 	clientAuthReasonTenantMismatch = "tenant mismatch"
 	clientAuthReasonRecordCorrupt  = "client record does not decode"
 )

@@ -451,6 +451,10 @@ func (p *OIDCProvider) TokenMTLS(ctx context.Context, req *MTLSTokenRequest) (*T
 	if err != nil {
 		return nil, clientLoadOAuthError(err)
 	}
+	// Refused like an unknown client.
+	if app.Disabled {
+		return nil, NewOAuthError(ErrOAuthInvalidClient, "invalid client")
+	}
 
 	if !contains(app.GrantTypes, GrantTypeClientCredentials) {
 		return nil, NewOAuthError(ErrOAuthUnauthorizedClient, "client_credentials grant not allowed for this client")
@@ -1144,7 +1148,7 @@ func (p *OIDCProvider) validateAuthorizeClient(ctx context.Context, req *Authori
 		return nil, newAuthorizeDirectError(ErrOAuthInvalidRequest, "client_id is required")
 	}
 	app, err := p.appStorage.GetApp(ctx, req.ClientID)
-	if err != nil {
+	if err != nil || app.Disabled {
 		return nil, newAuthorizeDirectError(ErrOAuthInvalidClient, "invalid client_id")
 	}
 	if req.RedirectURI == "" {

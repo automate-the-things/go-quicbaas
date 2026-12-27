@@ -476,10 +476,15 @@ func (h *IAMHandler) ValidateClient(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Validate client credentials
-	valid, err := mgr.ValidateClientCredentials(ctx, req.ClientID, req.ClientSecret)
-	if err != nil || !valid {
-		// Return 401 for invalid credentials (don't reveal why it failed for security)
+	// The manager confines the check to the caller's tenant. An error means
+	// the question was not answered; it is never reported as a refusal.
+	valid, err := mgr.CheckClientCredentials(ctx, req.ClientID, req.ClientSecret)
+	if err != nil {
+		h.server.handleServiceError(w, r, err)
+		return
+	}
+	if !valid {
+		// One answer for every refusal: it does not say why.
 		RespondIAMError(w, r, http.StatusUnauthorized,
 			NewIAMAPIError(ErrUnauthorized, "invalid client credentials"))
 		return

@@ -344,6 +344,7 @@ func convertProtoToApplication(pb *iampb.Application) *iam.Application {
 		ResourcePrefix: pb.ResourcePrefix,
 		GrantTypes:     pb.GrantTypes,
 		ResponseTypes:  pb.ResponseTypes,
+		Disabled:       pb.Disabled,
 	}
 
 	if pb.CreatedAt != nil {
@@ -374,6 +375,7 @@ func convertApplicationToProto(a *iam.Application) *iampb.Application {
 		CreatedAt:               timestamppb.New(a.Created),
 		UpdatedAt:               timestamppb.New(a.Updated),
 		TokenEndpointAuthMethod: a.TokenEndpointAuthMethod,
+		Disabled:                a.Disabled,
 	}
 }
 
