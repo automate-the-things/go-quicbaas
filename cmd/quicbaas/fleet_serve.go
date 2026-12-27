@@ -199,6 +199,9 @@ func runFleetServe(cmd *cobra.Command, args []string) error {
 	if err := cfg.Validate(); err != nil {
 		return formatError(err)
 	}
+	if err := fleet.RefuseStaticUnits(cfg); err != nil {
+		return formatError(err)
+	}
 
 	logger := cliLoggerForFleetServe()
 
