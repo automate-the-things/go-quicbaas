@@ -145,6 +145,9 @@ type fakeAgents struct {
 	// review seat's Agent unavailable and watch the run fail over.
 	spawnErrFor map[string]error
 
+	// refuseHost refuses a spawn that names this host.
+	refuseHost string
+
 	// promptErrFn fails a prompt by turn number starting at one, so a test
 	// can make one turn fail the way a CLI reports it and let the next
 	// succeed. Consulted when promptErr is nil.
@@ -220,6 +223,11 @@ func (f *fakeAgents) SpawnSession(_ context.Context, req *orchestration.SpawnSes
 	if err := f.spawnErrFor[req.AgentID]; err != nil {
 		f.spawns = append(f.spawns, req)
 		return nil, err
+	}
+	if f.refuseHost != "" && req.HostAffinity == f.refuseHost {
+		f.spawns = append(f.spawns, req)
+		f.closedAtSpawn = append(f.closedAtSpawn, len(f.closed))
+		return nil, errors.New("host " + req.HostAffinity + " has no room")
 	}
 	sessionID := "session-" + itoa(f.seq+1)
 	placement, err := f.host.provision(sessionID, req)

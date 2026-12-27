@@ -528,6 +528,11 @@ type Server struct {
 	// orchWorkspaceSweep is the periodic sweep of concluded tasks' session
 	// workspaces, stopped at shutdown.
 	orchWorkspaceSweep *orchestrationSweeps
+
+	// fleetPlacementSweep compares every tenant's placement specs with the
+	// fleet and orders the moves they allow, stopped at shutdown.
+	fleetPlacementSweep *orchestrationSweeps
+
 	// servicePlaneRecovery settles abandoned service claims, stopped at
 	// shutdown.
 	servicePlaneRecovery *orchestrationSweeps
@@ -1552,6 +1557,7 @@ func (s *Server) Shutdown(ctx context.Context) error {
 		// Stop the job sweep before the stores it reads leases and tasks
 		// from go away.
 		s.stopOrchestrationSweeps()
+		s.stopFleetPlacementSweep()
 		s.stopWorkspaceSweep()
 		s.stopGDPRDeletionSweep()
 		s.stopServicePlaneRecovery()
