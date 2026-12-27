@@ -19,14 +19,14 @@ import (
 	"testing"
 )
 
-// TestHandleReview_RefusesEveryRouteToClaude pins the owner's ruling of
-// 2026-09-13: claude reviews nothing in this fleet.
+// TestHandleReview_RefusesEveryRouteToClaude pins the rule that
+// claude reviews nothing.
 //
 // THREE ROUTES REACH THE REVIEW PROMPT and each could land on Claude Code by a
 // different road — a workflow that names claude for its reviewer role, or either
 // of the lead fallbacks, which take the lead's backend when no reviewer is
 // configured. The guard is on the resolved backend for exactly that reason, so
-// this walks all three rather than the one that was reported.
+// this walks all three.
 func TestHandleReview_RefusesEveryRouteToClaude(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
