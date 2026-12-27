@@ -653,9 +653,9 @@ func TestAuditEventGeneration(t *testing.T) {
 					"name":        fmt.Sprintf("test-role-%d", time.Now().UnixNano()),
 					"description": "Test role for audit events",
 				}
-				// The role create acts in the test's tenant as the system admin
-				// (tenant lift, pkg/api/rest/tenant_target.go).
-				return cluster.asSystemAdmin().postJSON(fmt.Sprintf("/api/v1/tenants/%s/roles", tenantID), createRoleReq, nil)
+				// The role create is the tenant's own admin's: roles:create
+				// counts only in the caller's own tenant.
+				return cluster.asTenantAdmin(t, tenantID).postJSON(fmt.Sprintf("/api/v1/tenants/%s/roles", tenantID), createRoleReq, nil)
 			},
 			expectedEvent: "role_management",
 		},
