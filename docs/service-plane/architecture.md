@@ -152,7 +152,7 @@ It refuses a reference to a parameter (as a variable or a volume) when the node
 does not measure its launches, and in a unit of more than one container. It
 refuses a probe and a restart policy. It attaches a service's volumes through the provider in
 `ServicePlaneRuntime.Volumes`: see
-[Service volumes](../orchestration/architecture.md#service-volumes).
+[Service volumes](../orchestration/volumes.md#service-volumes).
 
 **The core** is `pkg/serviceplane`: the `Manifest` and its validation, `Sign`
 and the `Keyring` verifier (Ed25519, ECDSA P-256 and P-384, over a
