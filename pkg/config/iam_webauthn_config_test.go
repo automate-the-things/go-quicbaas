@@ -379,6 +379,19 @@ func TestIAMWebAuthnConfig_Validate_ShippedConfigsStillBoot(t *testing.T) {
 	}
 }
 
+// TestStorageConfig_DEKKeyDir_IntegrationNodes: the integration nodes' own
+// configuration loads and names the tenant key directory the certificate
+// fixture writes under their mounted certificate directory.
+func TestStorageConfig_DEKKeyDir_IntegrationNodes(t *testing.T) {
+	cfg, err := LoadFromFile(filepath.Join(repoRoot(t), "test/integration/quicbaas.yaml"))
+	if err != nil {
+		t.Fatalf("loading the integration configuration failed: %v", err)
+	}
+	if got, want := cfg.Storage.DEKKeyDir, "/etc/quicbaas/certs/dek"; got != want {
+		t.Fatalf("storage.dek_key_dir = %q, want %q", got, want)
+	}
+}
+
 // repoRoot walks up from the test's working directory to the module root.
 func repoRoot(t *testing.T) string {
 	t.Helper()

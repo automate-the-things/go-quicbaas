@@ -88,6 +88,10 @@ raft:
 # Storage configuration
 storage:
   backend: pebble
+  # The tenant key files certfixture writes beside the certificates, the same
+  # on every node: one for each tenant in dek_tenants of
+  # certfixture/topology.json, and none for any other tenant.
+  dek_key_dir: /etc/quicbaas/certs/dek
 
 # KMS configuration for integration tests
 kms:
