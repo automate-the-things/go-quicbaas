@@ -132,6 +132,53 @@ func TestResumeSession_CrossesTheRemoteBoundary(t *testing.T) {
 	}
 }
 
+// silentResumingBackend resumes like resumingBackend and cannot say which
+// sessions it holds.
+type silentResumingBackend struct {
+	*spawnBackend
+	resumer *resumingBackend
+}
+
+func (b *silentResumingBackend) Resume(
+	ctx context.Context, req *orchestration.ResumeRequest) (*orchestration.ResumeResult, error) {
+	return b.resumer.Resume(ctx, req)
+}
+
+// TestResumeSession_ARetryGetsTheResultOfABackendThatDoesNotSayWhatItHolds:
+// the retry of a resume whose answer was lost starts no second process and
+// carries the grant and the reservation of the first.
+func TestResumeSession_ARetryGetsTheResultOfABackendThatDoesNotSayWhatItHolds(t *testing.T) {
+	t.Parallel()
+	root := mountDirs(t)
+	backend := &silentResumingBackend{spawnBackend: &spawnBackend{}, resumer: &resumingBackend{}}
+	remote, cleanup := newContractBoundary(t, backend,
+		&orchestration.MountPolicy{AllowedRoots: []string{root}}, &fakeContainerRuntime{available: true}, nil)
+	defer cleanup()
+
+	request := &orchestration.ResumeRequest{
+		SessionID: "ses-1", Spawn: sentinelSpawnRequest(root), Transcript: resumeTranscript()}
+	first, err := remote.Resume(context.Background(), request)
+	if err != nil {
+		t.Fatalf("Resume: %v", err)
+	}
+	again, err := remote.Resume(context.Background(), request)
+	if err != nil || len(backend.resumer.asked) != 1 {
+		t.Fatalf("retry = %v after %d starts, want the first result and 1", err, len(backend.resumer.asked))
+	}
+	if !reflect.DeepEqual(again, first) || again.Session.CredentialLeaseID != "lease-2" ||
+		again.Session.ReservationID != "res-2" {
+		t.Errorf("retry = %+v (session %+v), want the first result", again, again.Session)
+	}
+
+	// A closed session has no result left to answer with.
+	if err := remote.Close(context.Background(), "ses-1"); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if _, err := remote.Resume(context.Background(), request); err != nil || len(backend.resumer.asked) != 2 {
+		t.Errorf("resume after the close = %v after %d starts, want a second start", err, len(backend.resumer.asked))
+	}
+}
+
 // slowResumingBackend holds each resume until release closes, and says when
 // one arrived.
 type slowResumingBackend struct {

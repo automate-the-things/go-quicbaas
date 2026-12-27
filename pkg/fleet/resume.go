@@ -65,17 +65,19 @@ func (r *Runtime) Resume(
 		r.resuming.Delete(req.SessionID)
 		close(mine.done)
 	}()
-	if r.HoldsSession(req.SessionID) {
+	// A backend that cannot say which sessions it holds still ran the resume
+	// this daemon has the result of, and must not run it twice.
+	earlier := r.completedResume(req.SessionID)
+	_, saysHeld := backend.(sessionHolder)
+	if r.HoldsSession(req.SessionID) || earlier != nil && !saysHeld {
 		r.sessionTenantsMu.Lock()
 		owner := r.sessionTenants[req.SessionID]
 		r.sessionTenantsMu.Unlock()
 		if owner != tenantID {
 			return nil, &orchestration.SessionNotFoundError{SessionID: req.SessionID}
 		}
-		if earlier, ok := r.resumed.Load(req.SessionID); ok {
-			if first, isResume := earlier.(*sessionResume); isResume && first.tenantID == tenantID {
-				return first.result, nil
-			}
+		if earlier != nil && earlier.tenantID == tenantID {
+			return earlier.result, nil
 		}
 		return nil, &orchestration.SessionAlreadyLiveError{SessionID: req.SessionID}
 	}
@@ -104,6 +106,20 @@ func (r *Runtime) Resume(
 	mine.result = result
 	r.resumed.Store(req.SessionID, mine)
 	return result, nil
+}
+
+// completedResume returns the resume that started the session in this run of
+// the daemon, nil when none did or the session was closed since.
+func (r *Runtime) completedResume(sessionID string) *sessionResume {
+	stored, ok := r.resumed.Load(sessionID)
+	if !ok {
+		return nil
+	}
+	done, isResume := stored.(*sessionResume)
+	if !isResume {
+		return nil
+	}
+	return done
 }
 
 // CheckResume reports whether Resume could start the session, and starts
