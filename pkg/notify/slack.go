@@ -24,6 +24,8 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	sdktransport "github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
 )
 
 const (
@@ -82,7 +84,7 @@ func NewSlackChannel(cfg SlackConfig) (*SlackChannel, error) {
 	}
 	client := cfg.HTTPClient
 	if client == nil {
-		client = &http.Client{}
+		client = sdktransport.NewTLS13Client(0)
 	}
 	return &SlackChannel{tenantID: cfg.TenantID, webhookURL: cfg.WebhookURL, client: client, timeout: timeout}, nil
 }

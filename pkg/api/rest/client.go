@@ -37,7 +37,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
-	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
+	sdktransport "github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
 )
 
 // RESTClient implements the QuicBaaS SDK client interfaces using REST API.
@@ -76,11 +76,9 @@ func NewRESTClient(baseURL string, log *logger.Logger, opts ...ClientOption) (*R
 	}
 
 	client := &RESTClient{
-		baseURL: baseURL,
-		httpClient: &http.Client{
-			Timeout: 30 * time.Second,
-		},
-		logger: log,
+		baseURL:    baseURL,
+		httpClient: sdktransport.NewTLS13Client(30 * time.Second),
+		logger:     log,
 	}
 
 	// Apply options
@@ -99,19 +97,19 @@ func NewRESTClient(baseURL string, log *logger.Logger, opts ...ClientOption) (*R
 // https, and follows no redirect to another address. c is not changed.
 func guardCredentials(c *http.Client) *http.Client {
 	guarded := *c
-	guarded.Transport = transport.PlaintextCredentialGuard(unguardedTransport{c}, errPlaintextToken)
-	guarded.CheckRedirect = transport.CredentialRedirectPolicy(c.CheckRedirect)
+	guarded.Transport = sdktransport.PlaintextCredentialGuard(unguardedTransport{c}, errPlaintextToken)
+	guarded.CheckRedirect = sdktransport.CredentialRedirectPolicy(c.CheckRedirect)
 	return &guarded
 }
 
 // unguardedTransport sends requests through client's transport, or
-// http.DefaultTransport when it has none.
+// the shared TLS 1.3 transport when it has none.
 type unguardedTransport struct{ client *http.Client }
 
 // RoundTrip implements http.RoundTripper.
 func (u unguardedTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	if u.client.Transport == nil {
-		return http.DefaultTransport.RoundTrip(req)
+		return sdktransport.TLS13Transport().RoundTrip(req)
 	}
 	return u.client.Transport.RoundTrip(req)
 }
@@ -127,15 +125,16 @@ func WithTimeout(timeout time.Duration) ClientOption {
 	}
 }
 
-// WithTLSConfig sets custom TLS configuration.
+// WithTLSConfig sets custom TLS configuration. The client accepts TLS 1.3
+// only, whatever version tlsConfig names.
 func WithTLSConfig(tlsConfig *tls.Config) ClientOption {
 	return func(c *RESTClient) error {
 		if tlsConfig == nil {
 			return api.NewNilInputError("rest.WithTLSConfig", "tlsConfig")
 		}
-		c.httpClient.Transport = &http.Transport{
-			TLSClientConfig: tlsConfig,
-		}
+		c.httpClient.Transport = sdktransport.RefuseBelowTLS13(&http.Transport{
+			TLSClientConfig: sdktransport.TLS13ClientConfig(tlsConfig),
+		})
 		return nil
 	}
 }
@@ -222,9 +221,9 @@ func WithTLS(certFile, keyFile, caFile string) ClientOption {
 			tlsConfig.RootCAs = caCertPool
 		}
 
-		c.httpClient.Transport = &http.Transport{
+		c.httpClient.Transport = sdktransport.RefuseBelowTLS13(&http.Transport{
 			TLSClientConfig: tlsConfig,
-		}
+		})
 		return nil
 	}
 }

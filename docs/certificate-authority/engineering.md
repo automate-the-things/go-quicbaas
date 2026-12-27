@@ -32,6 +32,11 @@ QuicBaaS enforces a minimum of TLS 1.3 for all connections:
 | TLS 1.2 | Not supported | Superseded by TLS 1.3 minimum |
 | TLS 1.3 | Supported | Minimum version, required for all connections |
 
+The minimum holds for outbound connections too: a model provider, identity
+provider, forge or registry without TLS 1.3 is refused. The error reads
+`<host> does not speak TLS 1.3`, and in Go is a `*transport.PeerTLSVersionError`
+(`sdk/go/transport`). Put a TLS 1.3 proxy in front of such a server.
+
 ### FIPS-Approved Cipher Suites
 
 When FIPS mode is enabled (`security.fips_mode: true`), QuicBaaS restricts to FIPS 140-3 approved cipher suites:

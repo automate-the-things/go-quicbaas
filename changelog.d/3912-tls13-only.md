@@ -17,3 +17,7 @@
   verified against the system roots.
 - A fleet node whose control plane does not speak TLS 1.3 stops with an error
   that names it (#3912). It retried until shutdown.
+- The HTTP clients for model providers, identity providers, forges, registries
+  and Slack, `txn execute`, the REST client and the SDK's REST, MCP, gRPC,
+  image and platform token clients accept TLS 1.3 only (#3912). They accepted
+  TLS 1.2 by default. An HTTP client's error names the server that was refused.

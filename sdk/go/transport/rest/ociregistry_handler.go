@@ -11,6 +11,7 @@ import (
 	"net/http"
 
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/images"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
 )
 
 // handleOCIRegistryRequest sends an images.ExchangeRequest as the /v2 HTTP
@@ -63,7 +64,7 @@ func (t *Transport) handleOCIRegistryRequest(ctx context.Context, method string,
 // sent to another host.
 func sameOriginClient(c *http.Client) *http.Client {
 	if c == nil {
-		c = http.DefaultClient
+		c = transport.NewTLS13Client(0)
 	}
 	cp := *c
 	next := c.CheckRedirect

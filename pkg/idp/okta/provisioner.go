@@ -24,6 +24,8 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	sdktransport "github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
 )
 
 // Config holds provisioner-wide settings (not per-call inputs).
@@ -122,7 +124,7 @@ func New(cfg Config, logger *slog.Logger) *Provisioner {
 	}
 	client := cfg.HTTPClient
 	if client == nil {
-		client = &http.Client{Timeout: timeout}
+		client = sdktransport.NewTLS13Client(timeout)
 	}
 	return &Provisioner{
 		httpClient: client,
