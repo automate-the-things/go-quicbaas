@@ -26,6 +26,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	quicbaas "github.com/jeremyhahn/go-quicbaas/sdk/go"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/embedding"
+	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 )
 
 type mockEmbeddingClient struct {
@@ -638,12 +639,27 @@ func TestRunEmbeddingCacheStatsCommand_ClientError(t *testing.T) {
 	assert.Contains(t, err.Error(), "connection refused")
 }
 
-func TestRunEmbeddingCacheClearCommand_Success(t *testing.T) {
+// captureCacheClear runs the cache clear command and returns what it wrote to
+// standard output.
+func captureCacheClear(t *testing.T, cmd *cobra.Command) (string, error) {
+	t.Helper()
+	return captureRoleStdout(t, func() error {
+		return runEmbeddingCacheClearCommand(cmd, []string{})
+	})
+}
+
+// refusedCacheClear answers a cache clear the way the SDK client does on every
+// transport: with the code, and without the server's text.
+func refusedCacheClear(context.Context, *embedding.ClearEmbeddingCacheRequest) (*embedding.ClearEmbeddingCacheResponse, error) {
+	return nil, sdkerrors.New(sdkerrors.CodeUnimplemented, "embedding.ClearCache", "the request could not be completed")
+}
+
+func TestRunEmbeddingCacheClearCommand_Refused(t *testing.T) {
 	// Save original factory and restore after test
 	origFactory := sdkClientFactory
 	defer func() { sdkClientFactory = origFactory }()
 
-	mockEmbed := &mockEmbeddingClient{}
+	mockEmbed := &mockEmbeddingClient{ClearCacheFunc: refusedCacheClear}
 	sdkClientFactory = func() (quicbaas.Client, error) {
 		return &mockSDKClientWithEmbedding{
 			mockSDKClient:   &mockSDKClient{},
@@ -663,8 +679,11 @@ func TestRunEmbeddingCacheClearCommand_Success(t *testing.T) {
 	globalTimeout = 30 * time.Second
 
 	cmd := &cobra.Command{}
-	err := runEmbeddingCacheClearCommand(cmd, []string{})
-	assert.NoError(t, err)
+	stdout, err := captureCacheClear(t, cmd)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "not supported")
+	assert.True(t, sdkerrors.IsUnimplemented(err), "the code of the refusal is kept")
+	assert.Empty(t, stdout, "a refused clear reports no removed entries")
 }
 
 func TestRunEmbeddingCacheClearCommand_WithProvider(t *testing.T) {
@@ -672,7 +691,7 @@ func TestRunEmbeddingCacheClearCommand_WithProvider(t *testing.T) {
 	origFactory := sdkClientFactory
 	defer func() { sdkClientFactory = origFactory }()
 
-	mockEmbed := &mockEmbeddingClient{}
+	mockEmbed := &mockEmbeddingClient{ClearCacheFunc: refusedCacheClear}
 	sdkClientFactory = func() (quicbaas.Client, error) {
 		return &mockSDKClientWithEmbedding{
 			mockSDKClient:   &mockSDKClient{},
@@ -693,8 +712,10 @@ func TestRunEmbeddingCacheClearCommand_WithProvider(t *testing.T) {
 	embeddingProvider = "voyage"
 
 	cmd := &cobra.Command{}
-	err := runEmbeddingCacheClearCommand(cmd, []string{})
-	assert.NoError(t, err)
+	stdout, err := captureCacheClear(t, cmd)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "not supported")
+	assert.Empty(t, stdout, "a refused clear reports no removed entries")
 }
 
 func TestRunEmbeddingCacheClearCommand_ClientError(t *testing.T) {

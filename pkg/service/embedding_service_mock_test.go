@@ -330,7 +330,7 @@ func TestEmbeddingServiceMock_GetCacheStats_NoActivityHitRateZero(t *testing.T) 
 // ClearCache
 // =============================================================================
 
-func TestEmbeddingServiceMock_ClearCache_Success(t *testing.T) {
+func TestEmbeddingServiceMock_ClearCache_Refused(t *testing.T) {
 	mgr := newMockEmbeddingManager()
 	mgr.getStatsFunc = func() interfaces.EmbeddingStats {
 		return interfaces.EmbeddingStats{CacheSize: 5}
@@ -338,23 +338,19 @@ func TestEmbeddingServiceMock_ClearCache_Success(t *testing.T) {
 	svc := newMockServiceWithManager(mgr)
 
 	resp, err := svc.ClearCache(context.Background(), &ClearEmbeddingCacheRequest{All: true})
-	require.NoError(t, err)
-	require.NotNil(t, resp)
-	assert.Equal(t, 5, resp.EntriesCleared)
+	requireCacheClearRefused(t, resp, err)
 }
 
-func TestEmbeddingServiceMock_ClearCache_NilRequestDefaulted(t *testing.T) {
+func TestEmbeddingServiceMock_ClearCache_NilRequest(t *testing.T) {
 	mgr := newMockEmbeddingManager()
 	mgr.getStatsFunc = func() interfaces.EmbeddingStats {
 		return interfaces.EmbeddingStats{CacheSize: 2}
 	}
 	svc := newMockServiceWithManager(mgr)
 
-	// A nil request must default to All=true rather than panicking.
+	// A nil request must be refused like any other rather than panicking.
 	resp, err := svc.ClearCache(context.Background(), nil)
-	require.NoError(t, err)
-	require.NotNil(t, resp)
-	assert.Equal(t, 2, resp.EntriesCleared)
+	requireCacheClearRefused(t, resp, err)
 }
 
 // =============================================================================
