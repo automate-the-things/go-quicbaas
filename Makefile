@@ -761,16 +761,12 @@ install-proto-tools: ## Install protoc and its Go plugins at the pinned versions
 	@echo "$(GREEN)Protobuf tools installed; make sure $(PROTOC_PREFIX)/bin is on PATH$(NC)"
 
 .PHONY: install-buf
-install-buf: ## Install Buf CLI tool
-	@echo "$(BLUE)Installing Buf CLI...$(NC)"
-	@if command -v buf > /dev/null; then \
-		echo "$(GREEN)Buf already installed$(NC)"; \
-	else \
-		curl -sSL "https://github.com/bufbuild/buf/releases/download/v1.28.1/buf-$$(uname -s)-$$(uname -m)" -o /tmp/buf; \
-		chmod +x /tmp/buf; \
-		sudo mv /tmp/buf /usr/local/bin/buf; \
-		echo "$(GREEN)Buf installed successfully$(NC)"; \
-	fi
+install-buf: ## Install buf at BUF_VERSION, the version the toolchain image carries
+	@echo "$(BLUE)Installing buf $(BUF_VERSION)...$(NC)"
+	@CGO_ENABLED=0 $(GOCMD) install github.com/bufbuild/buf/cmd/buf@$(BUF_VERSION)
+	@gobin="$$(go env GOBIN)"; gobin="$${gobin:-$$(go env GOPATH)/bin}"; \
+	"$$gobin/buf" --version; \
+	echo "$(GREEN)buf installed; make sure $$gobin is on PATH$(NC)"
 
 # Backward compatibility alias
 .PHONY: proto
