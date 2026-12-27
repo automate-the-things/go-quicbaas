@@ -25,11 +25,13 @@ import (
 // recordContainerSandbox marks a session's durable record as launched in a
 // container, working in a host directory the daemon's mount policy admits:
 // the sandbox-network decision governs only a launch that starts one, and the
-// harnesses' backends run without a container runtime.
+// harnesses' backends run without a container runtime, so the service is given
+// the one that launched it.
 func recordContainerSandbox(t *testing.T, svc *agentServiceImpl, tenantID, sessionID string) {
 	t.Helper()
 	root := t.TempDir()
 	svc.SetMountPolicy(&MountPolicy{AllowedRoots: []string{root}})
+	svc.SetContainerRuntime(&mockContainerRuntime{available: true})
 	ctx := context.Background()
 	record, err := svc.store.GetSession(ctx, tenantID, sessionID)
 	if err != nil {
@@ -51,6 +53,7 @@ func TestPromptSession_ResumeAppliesTenantNetworkPolicy(t *testing.T) {
 
 	second := first.restart(t)
 	second.service.SetMountPolicy(first.service.mountPolicy)
+	second.service.SetContainerRuntime(first.service.containerRuntime)
 	policies := &networkLookupPolicies{decision: &SandboxNetworkDecision{Reason: "the default network is not kept"}}
 	second.service.SetTenantPolicyProvider(policies)
 

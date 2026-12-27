@@ -1768,6 +1768,9 @@ func (s *agentServiceImpl) SpawnSession(ctx context.Context, req *SpawnSessionRe
 	// newDurableSessionRecord.
 	durable := newDurableSessionRecord(
 		req, storageTenant, workDir, model, effectiveMode, effectiveTrust, sessionHost, backendLocal)
+	if fromRemote {
+		durable.recordWorkspace(req.Workspace)
+	}
 
 	if effectiveMode == SandboxModeRequired && !backendHandlesContainers && s.containerRuntime != nil && s.containerRuntime.IsAvailable() {
 		containerID, spawnErr := s.spawnSandboxedSession(
@@ -1903,6 +1906,7 @@ func (s *agentServiceImpl) SpawnSession(ctx context.Context, req *SpawnSessionRe
 		}
 		workDir = session.WorkDir
 		durable.WorkDir = session.WorkDir
+		durable.Workspace.Pin = workspacePlacement(req.Workspace, req.Backend, sessionHost, workDir)
 	}
 
 	// Track the session in memory for fast lookup.
@@ -2456,6 +2460,15 @@ func (s *agentServiceImpl) planPromptTurn(ctx context.Context, req *PromptSessio
 	backendName := req.Backend
 	if backendName == "" && spawned != nil {
 		backendName = spawned.Backend
+	}
+	// A persistent session is one process on the backend it was spawned on. A
+	// turn sent to another backend would not find it, and a resume there would
+	// replay the conversation into a different agent.
+	if spawned != nil && spawned.Persistent && backendName != spawned.Backend {
+		return nil, &InputValidationError{
+			Field:   "backend",
+			Message: "session " + req.SessionID + " runs on backend " + spawned.Backend + ", not " + backendName,
+		}
 	}
 	if backendName == "" {
 		return nil, &AgentServiceError{
