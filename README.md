@@ -60,7 +60,7 @@
 - **Key-Value** - Fast distributed KV with MVCC, transactions, and leases
 - **Vector Store** - Multi-tenant namespaces with per-tenant encryption
 - **Time-Series** - Metrics storage with aggregations and retention policies
-- **Object Storage** - S3/GCS/Azure/MinIO with catalog, tiering, and ACLs
+- **Object Storage** - S3/GCS/Azure with catalog, tiering, and ACLs
 - **Parameter Store** - Configuration management with versioning and tags
 - **Distributed Cache** - High-performance caching with cluster-wide invalidation
 

@@ -3084,7 +3084,7 @@ func TestNewStorageBackend_UnsupportedBackend_94(t *testing.T) {
 
 func TestNewStorageBackend_ValidatesBackendType(t *testing.T) {
 	// Test that the validation accepts all supported backend names
-	supported := []string{"local", "s3", "minio", "gcs", "azure"}
+	supported := []string{"local", "s3", "gcs", "azure"}
 	for _, name := range supported {
 		config := &Config{
 			StorageBackend: name,

@@ -102,7 +102,7 @@ one specification, [SPEC.md](SPEC.md), which lists every feature.
 | [ssh/](ssh/) | Server-held SSH keys, known hosts, authorized keys |
 | [bootstrap/](bootstrap/) | First-boot ceremony and trust bootstrap |
 | [attestation/](attestation/) | The attestation Verifier: endorsements, signed reference values, TPM quote appraisal; statement and chain verification |
-| [backup-restore/](backup-restore/) | Backup to S3/Azure/GCS/MinIO, restore, scheduling |
+| [backup-restore/](backup-restore/) | Backup to S3/Azure/GCS, restore, scheduling |
 | [codec/](codec/) | Serialization |
 | [security-hardening/](security-hardening/) | FIPS mode, TLS posture, ingress binding, the hardening baseline |
 | [signal-bridge/](signal-bridge/) | The go-signal bridge (build-tag gated) |

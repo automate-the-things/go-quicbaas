@@ -25,6 +25,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/api"
 	"github.com/jeremyhahn/go-quicbaas/pkg/objectstore"
 )
 
@@ -262,11 +263,11 @@ func TestCreateStorageBackendByType(t *testing.T) {
 			errContains: cloudBackendErr(t, "azure"),
 		},
 		{
-			name:        "minio backend - invalid without credentials",
+			name:        "minio is an unknown backend and the error names s3 with endpoint",
 			backendType: "minio",
-			config:      nil,
+			config:      map[string]string{"endpoint": "localhost:9000", "bucket": "b"},
 			wantErr:     true,
-			errContains: cloudBackendErr(t, "minio"),
+			errContains: "unsupported storage backend: minio (supported: local, s3, gcs, azure, memory); " + api.S3CompatibleHint,
 		},
 	}
 

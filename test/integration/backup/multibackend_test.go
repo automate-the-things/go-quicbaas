@@ -294,8 +294,9 @@ func TestBackupRestore_S3Storage(t *testing.T) {
 	}
 }
 
-// TestBackupRestore_MinIOStorage tests backup and restore operations using MinIO.
-func TestBackupRestore_MinIOStorage(t *testing.T) {
+// TestBackupRestore_S3EndpointStorage tests the s3 provider's backup
+// configuration for an S3-compatible server, here a MinIO container.
+func TestBackupRestore_S3EndpointStorage(t *testing.T) {
 	requireMinIO(t)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
@@ -304,16 +305,18 @@ func TestBackupRestore_MinIOStorage(t *testing.T) {
 	minioEndpoint := getMinIOEndpoint()
 	bucketName := fmt.Sprintf("quicbaas-backup-test-%d", time.Now().Unix())
 
-	t.Run("MinIOConfiguration", func(t *testing.T) {
+	t.Run("S3EndpointConfiguration", func(t *testing.T) {
 		config := &backup.Config{
-			StorageBackend: "minio",
+			StorageBackend: "s3",
 			StorageConfig: map[string]string{
-				"endpoint":   minioEndpoint,
-				"bucket":     bucketName,
-				"access_key": "minioadmin",
-				"secret_key": "minioadmin",
-				"use_ssl":    "false",
-				"prefix":     "backups",
+				"endpoint":       minioEndpoint,
+				"bucket":         bucketName,
+				"access_key":     "minioadmin",
+				"secret_key":     "minioadmin",
+				"use_ssl":        "false",
+				"region":         "us-east-1",
+				"use_path_style": "true",
+				"prefix":         "backups",
 			},
 			DefaultCompression: backup.CompressionZstd,
 			DefaultEncryption:  backup.EncryptionNone,
@@ -322,16 +325,16 @@ func TestBackupRestore_MinIOStorage(t *testing.T) {
 		}
 
 		err := config.Validate()
-		require.NoError(t, err, "MinIO config validation should succeed")
+		require.NoError(t, err, "S3 endpoint config validation should succeed")
 
-		assert.Equal(t, "minio", config.StorageBackend)
+		assert.Equal(t, "s3", config.StorageBackend)
 		assert.Equal(t, bucketName, config.StorageConfig["bucket"])
 		assert.Equal(t, minioEndpoint, config.StorageConfig["endpoint"])
 
-		t.Logf("MinIO configuration validated for endpoint: %s, bucket: %s", minioEndpoint, bucketName)
+		t.Logf("S3 endpoint configuration validated for endpoint: %s, bucket: %s", minioEndpoint, bucketName)
 	})
 
-	t.Run("MinIOWithCompression", func(t *testing.T) {
+	t.Run("S3EndpointWithCompression", func(t *testing.T) {
 		compressionTypes := []backup.CompressionType{
 			backup.CompressionNone,
 			backup.CompressionGzip,
@@ -341,13 +344,15 @@ func TestBackupRestore_MinIOStorage(t *testing.T) {
 		for _, ctype := range compressionTypes {
 			t.Run(string(ctype), func(t *testing.T) {
 				config := &backup.Config{
-					StorageBackend: "minio",
+					StorageBackend: "s3",
 					StorageConfig: map[string]string{
-						"endpoint":   minioEndpoint,
-						"bucket":     bucketName + "-" + string(ctype),
-						"access_key": "minioadmin",
-						"secret_key": "minioadmin",
-						"use_ssl":    "false",
+						"endpoint":       minioEndpoint,
+						"bucket":         bucketName + "-" + string(ctype),
+						"access_key":     "minioadmin",
+						"secret_key":     "minioadmin",
+						"use_ssl":        "false",
+						"region":         "us-east-1",
+						"use_path_style": "true",
 					},
 					DefaultCompression: ctype,
 					DefaultEncryption:  backup.EncryptionNone,
@@ -356,24 +361,26 @@ func TestBackupRestore_MinIOStorage(t *testing.T) {
 				}
 
 				err := config.Validate()
-				require.NoError(t, err, "MinIO config with compression %s should validate", ctype)
+				require.NoError(t, err, "S3 endpoint config with compression %s should validate", ctype)
 
-				t.Logf("MinIO backup with compression %s validated", ctype)
+				t.Logf("S3 endpoint backup with compression %s validated", ctype)
 			})
 		}
 	})
 
-	t.Run("MinIOWithEncryption", func(t *testing.T) {
+	t.Run("S3EndpointWithEncryption", func(t *testing.T) {
 		encryptionKey := []byte("12345678901234567890123456789012") // 32 bytes
 
 		config := &backup.Config{
-			StorageBackend: "minio",
+			StorageBackend: "s3",
 			StorageConfig: map[string]string{
-				"endpoint":   minioEndpoint,
-				"bucket":     bucketName + "-encrypted",
-				"access_key": "minioadmin",
-				"secret_key": "minioadmin",
-				"use_ssl":    "false",
+				"endpoint":       minioEndpoint,
+				"bucket":         bucketName + "-encrypted",
+				"access_key":     "minioadmin",
+				"secret_key":     "minioadmin",
+				"use_ssl":        "false",
+				"region":         "us-east-1",
+				"use_path_style": "true",
 			},
 			DefaultCompression: backup.CompressionZstd,
 			DefaultEncryption:  backup.EncryptionAES256GCM,
@@ -383,19 +390,19 @@ func TestBackupRestore_MinIOStorage(t *testing.T) {
 		}
 
 		err := config.Validate()
-		require.NoError(t, err, "MinIO encrypted config should validate")
+		require.NoError(t, err, "S3 endpoint encrypted config should validate")
 
 		assert.Equal(t, backup.EncryptionAES256GCM, config.DefaultEncryption)
 		assert.Len(t, config.EncryptionKey, 32)
 
-		t.Logf("MinIO encrypted backup configuration validated")
+		t.Logf("S3 endpoint encrypted backup configuration validated")
 	})
 
 	select {
 	case <-ctx.Done():
 		t.Fatal("Test timed out")
 	default:
-		t.Log("MinIO storage tests completed")
+		t.Log("S3 endpoint storage tests completed")
 	}
 }
 
@@ -662,16 +669,18 @@ func TestBackupRestore_CrossBackend(t *testing.T) {
 		t.Logf("Cross-backend configuration (local -> S3) validated")
 	})
 
-	t.Run("MinIOToAzureConfiguration", func(t *testing.T) {
-		// MinIO source configuration
-		minioConfig := &backup.Config{
-			StorageBackend: "minio",
+	t.Run("S3EndpointToAzureConfiguration", func(t *testing.T) {
+		// S3-compatible source configuration
+		endpointConfig := &backup.Config{
+			StorageBackend: "s3",
 			StorageConfig: map[string]string{
-				"endpoint":   getMinIOEndpoint(),
-				"bucket":     "cross-backend-source",
-				"access_key": "minioadmin",
-				"secret_key": "minioadmin",
-				"use_ssl":    "false",
+				"endpoint":       getMinIOEndpoint(),
+				"bucket":         "cross-backend-source",
+				"access_key":     "minioadmin",
+				"secret_key":     "minioadmin",
+				"use_ssl":        "false",
+				"region":         "us-east-1",
+				"use_path_style": "true",
 			},
 			DefaultCompression: backup.CompressionGzip,
 			DefaultEncryption:  backup.EncryptionNone,
@@ -679,8 +688,8 @@ func TestBackupRestore_CrossBackend(t *testing.T) {
 			Timeout:            5 * time.Minute,
 		}
 
-		err := minioConfig.Validate()
-		require.NoError(t, err, "MinIO config should validate")
+		err := endpointConfig.Validate()
+		require.NoError(t, err, "S3 endpoint config should validate")
 
 		// Azure destination configuration
 		azureConfig := &backup.Config{
@@ -702,10 +711,10 @@ func TestBackupRestore_CrossBackend(t *testing.T) {
 		require.NoError(t, err, "Azure config should validate")
 
 		// Verify configurations
-		assert.NotEqual(t, minioConfig.StorageBackend, azureConfig.StorageBackend)
-		assert.Equal(t, minioConfig.DefaultCompression, azureConfig.DefaultCompression)
+		assert.NotEqual(t, endpointConfig.StorageBackend, azureConfig.StorageBackend)
+		assert.Equal(t, endpointConfig.DefaultCompression, azureConfig.DefaultCompression)
 
-		t.Logf("Cross-backend configuration (MinIO -> Azure) validated")
+		t.Logf("Cross-backend configuration (S3 endpoint -> Azure) validated")
 	})
 
 	select {
@@ -749,14 +758,16 @@ func TestBackupRestore_WithEncryption(t *testing.T) {
 			},
 		},
 		{
-			name:           "MinIO",
-			storageBackend: "minio",
+			name:           "S3Endpoint",
+			storageBackend: "s3",
 			storageConfig: map[string]string{
-				"endpoint":   getMinIOEndpoint(),
-				"bucket":     "encrypted-backup-test",
-				"access_key": "minioadmin",
-				"secret_key": "minioadmin",
-				"use_ssl":    "false",
+				"endpoint":       getMinIOEndpoint(),
+				"bucket":         "encrypted-backup-test",
+				"access_key":     "minioadmin",
+				"secret_key":     "minioadmin",
+				"use_ssl":        "false",
+				"region":         "us-east-1",
+				"use_path_style": "true",
 			},
 		},
 		{
@@ -787,9 +798,11 @@ func TestBackupRestore_WithEncryption(t *testing.T) {
 			// Skip if backend not available
 			switch bc.storageBackend {
 			case "s3":
-				requireFloci(t)
-			case "minio":
-				requireMinIO(t)
+				if bc.name == "S3Endpoint" {
+					requireMinIO(t)
+				} else {
+					requireFloci(t)
+				}
 			case "azure":
 				requireAzurite(t)
 			case "gcs":

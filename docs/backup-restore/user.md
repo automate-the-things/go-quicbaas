@@ -45,10 +45,10 @@ profiles:
 
 | Field | Required | Description |
 |-------|----------|-------------|
-| `type` | Yes | Storage type (local, s3, azure, gcs, minio) |
-| `bucket` | Varies | Bucket name (s3, gcs, minio) |
+| `type` | Yes | Storage type (local, s3, azure, gcs) |
+| `bucket` | Varies | Bucket name (s3, gcs) |
 | `container` | Varies | Container name (azure) |
-| `region` | No | Region (s3, minio) |
+| `region` | No | Region (s3) |
 | `credentials` | No | Credential key-value pairs |
 | `config` | No | Additional configuration |
 
@@ -67,17 +67,14 @@ production-s3:
 ```
 
 A `session_token` (or `aws_session_token`) next to static keys is refused
-for `s3` and `minio`: the storage library cannot send a session token with
-static keys, so the request would go out without it. For `s3`, use
+for `s3`: the storage library cannot send a session token with
+static keys, so the request would go out without it. Use
 temporary credentials by omitting `access_key` and `secret_key`; the backend
 then uses the environment credential chain, which reads `AWS_ACCESS_KEY_ID`,
-`AWS_SECRET_ACCESS_KEY` and `AWS_SESSION_TOKEN`. `minio` has no such
-fallback: it requires `access_key` and `secret_key` (without them it fails
-with "accessKey not set"), so temporary credentials are not supported for
-`minio`.
+`AWS_SECRET_ACCESS_KEY` and `AWS_SESSION_TOKEN`.
 
-An `endpoint` without a scheme gets `http://` only when `use_ssl` is `false`
-(for `minio` and `s3` alike); otherwise it is dialled over HTTPS. A `use_ssl`
+An `endpoint` without a scheme gets `http://` only when `use_ssl` is `false`;
+otherwise it is dialled over HTTPS. A `use_ssl`
 that is not `true` or `false` is refused. An endpoint whose scheme
 contradicts an explicit `use_ssl` (`http://` with `use_ssl: true`, or
 `https://` with `use_ssl: false`) is refused.
@@ -107,20 +104,29 @@ production-gcs:
     project_id: my-gcp-project
 ```
 
-### MinIO Profile
+### S3-Compatible Server Profile
+
+An S3-compatible server is reached by the `s3` type with an `endpoint`; it has
+no type of its own.
 
 ```yaml
-local-minio:
-  type: minio
+local-s3:
+  type: s3
   bucket: quicbaas-backups
   region: us-east-1
   credentials:
-    access_key: ${MINIO_ACCESS_KEY}
-    secret_key: ${MINIO_SECRET_KEY}
+    access_key: ${S3_ACCESS_KEY}
+    secret_key: ${S3_SECRET_KEY}
   config:
     endpoint: localhost:9000
+    use_path_style: true
     use_ssl: false
 ```
+
+Set `use_path_style: true` when the server does not resolve
+`<bucket>.<endpoint>` host names; without it the bucket is part of the host
+name. `use_ssl: false` turns TLS off; leave it out for a server with TLS. A
+region is always sent: `us-east-1` unless you set one.
 
 ### Local Profile
 
@@ -229,7 +235,7 @@ profiles:
 
 ### Use Temporary Credentials
 
-For AWS (`s3`), prefer temporary credentials; `minio` does not support them and needs static keys. A session token cannot be set next
+For AWS (`s3`), prefer temporary credentials. A session token cannot be set next
 to static keys in the profile (that config is refused, because the storage
 library would drop the token). Leave `access_key`, `secret_key` and
 `session_token` out of the profile and export the temporary credentials
@@ -271,14 +277,16 @@ profiles:
     config:
       project_id: my-gcp-project
 
-  local-minio:
-    type: minio
+  local-s3:
+    type: s3
     bucket: quicbaas-local
+    region: us-east-1
     credentials:
-      access_key: ${MINIO_ACCESS_KEY}
-      secret_key: ${MINIO_SECRET_KEY}
+      access_key: ${S3_ACCESS_KEY}
+      secret_key: ${S3_SECRET_KEY}
     config:
       endpoint: localhost:9000
+      use_path_style: true
       use_ssl: false
 
   local-dev:

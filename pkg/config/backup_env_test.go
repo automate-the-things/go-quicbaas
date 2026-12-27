@@ -143,7 +143,7 @@ backup:
 
 	t.Run("all backup env vars set together", func(t *testing.T) {
 		os.Setenv("QUICBAAS_BACKUP_ENABLED", "true")
-		os.Setenv("QUICBAAS_BACKUP_STORAGE_BACKEND", "minio")
+		os.Setenv("QUICBAAS_BACKUP_STORAGE_BACKEND", "s3")
 		os.Setenv("QUICBAAS_BACKUP_WORK_DIR", "/tmp/backup-work")
 		os.Setenv("QUICBAAS_BACKUP_DEFAULT_COMPRESSION", "zstd")
 		os.Setenv("QUICBAAS_BACKUP_DEFAULT_ENCRYPTION", "none")
@@ -163,7 +163,7 @@ backup:
 		require.NoError(t, err)
 		require.NotNil(t, cfg)
 		assert.True(t, cfg.Backup.Enabled)
-		assert.Equal(t, "minio", cfg.Backup.StorageBackend)
+		assert.Equal(t, "s3", cfg.Backup.StorageBackend)
 		assert.Equal(t, "/tmp/backup-work", cfg.Backup.WorkDir)
 		assert.Equal(t, "zstd", cfg.Backup.DefaultCompression)
 		assert.Equal(t, "none", cfg.Backup.DefaultEncryption)

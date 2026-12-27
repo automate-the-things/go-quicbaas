@@ -114,16 +114,17 @@ object_storage:
       config:
         path: "./data/objects"
 
-    # S3-compatible storage (MinIO example)
-    # minio:
-    #   type: "minio"
-    #   description: "MinIO object storage"
+    # S3-compatible server: the s3 type with an endpoint
+    # s3_compatible:
+    #   type: "s3"
+    #   description: "Self-hosted S3-compatible object storage"
     #   config:
-    #     endpoint: "localhost:9000"
+    #     endpoint: "https://storage.example.com"
     #     bucket: "quicbaas"
-    #     access_key: "${MINIO_ACCESS_KEY}"
-    #     secret_key: "${MINIO_SECRET_KEY}"
-    #     use_ssl: "false"
+    #     region: "us-east-1"
+    #     access_key_id: "${S3_ACCESS_KEY}"
+    #     secret_access_key: "${S3_SECRET_KEY}"
+    #     force_path_style: "true"
 
     # AWS S3 storage
     # s3:

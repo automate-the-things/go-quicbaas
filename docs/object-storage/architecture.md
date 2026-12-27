@@ -667,31 +667,34 @@ object_storage:
 | `prefix` | No | "" | Key prefix for all objects |
 | `endpoint` | No | AWS default | Custom S3 endpoint URL |
 
-### MinIO
+### S3-Compatible Server
 
-Self-hosted S3-compatible storage.
+A self-hosted S3-compatible server is reached by the `s3` type with its
+`endpoint`; it has no type of its own.
 
 ```yaml
 object_storage:
   backends:
-    minio-store:
-      type: minio
+    s3-compatible-store:
+      type: s3
       config:
-        endpoint: minio.internal:9000
+        endpoint: https://storage.internal:9000
         bucket: my-bucket
-        access_key: ${MINIO_ACCESS_KEY}
-        secret_key: ${MINIO_SECRET_KEY}
-        use_ssl: false
+        region: us-east-1
+        access_key: ${S3_ACCESS_KEY}
+        secret_key: ${S3_SECRET_KEY}
+        force_path_style: true
         prefix: data/
 ```
 
 | Field | Required | Default | Description |
 |-------|----------|---------|-------------|
-| `endpoint` | Yes | - | MinIO server endpoint |
+| `endpoint` | Yes | - | Server endpoint; TLS unless its scheme is `http://` |
 | `bucket` | Yes | - | Bucket name |
-| `access_key` | Yes | - | MinIO access key |
-| `secret_key` | Yes | - | MinIO secret key |
-| `use_ssl` | No | false | Enable TLS |
+| `region` | Yes | - | Region the requests are signed for |
+| `access_key` | Yes | - | Access key |
+| `secret_key` | Yes | - | Secret key |
+| `force_path_style` | No | false | Put the bucket in the path, for a server that does not resolve `<bucket>.<endpoint>` |
 | `prefix` | No | "" | Key prefix |
 
 ### Google Cloud Storage

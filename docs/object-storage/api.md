@@ -1185,7 +1185,6 @@ information (`@`) or a query (`?`) are refused with 400.
 |---|---|---|
 | `local` | `path`, `lifecycleManagerType`, `lifecyclePolicyFile`, `runLifecycle` | none |
 | `s3` | `bucket`, `region`, `endpoint`, `forcePathStyle` | `accessKey_secret_ref`, `secretKey_secret_ref` |
-| `minio` | `bucket`, `region`, `endpoint` | `accessKey_secret_ref`, `secretKey_secret_ref` |
 | `gcs` | `bucket`, `skip_client` | none (ambient credentials) |
 | `azure` | `accountName`, `containerName`, `endpoint`, `subscriptionID`, `resourceGroup` | `accountKey_secret_ref` |
 | `memory` | none | none |

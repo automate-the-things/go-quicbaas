@@ -36,7 +36,6 @@ go-qrdb gains a durable backup sink.
 | AWS S3 | `s3` | Amazon S3 or S3-compatible storage |
 | Azure | `azure` | Azure Blob Storage |
 | GCS | `gcs` | Google Cloud Storage |
-| MinIO | `minio` | Self-hosted S3-compatible storage |
 
 ## Local Storage
 
@@ -166,48 +165,23 @@ quicbaas backup create my-backup \
 - `storage.objects.list`
 - `storage.buckets.get`
 
-## MinIO
-
-Self-hosted S3-compatible storage.
-
-**Required Options:**
-- `--bucket`: Bucket name
-- `--endpoint`: MinIO server endpoint (e.g., `localhost:9000`)
-
-**Optional Options:**
-- `--region`: Region (optional)
-
-**Environment Variables:**
-- `MINIO_ACCESS_KEY` / `MINIO_ROOT_USER`: Access key
-- `MINIO_SECRET_KEY` / `MINIO_ROOT_PASSWORD`: Secret key
-- `MINIO_ENDPOINT`: Server endpoint
-- `MINIO_BUCKET`: Default bucket
-- `MINIO_REGION`: Region
-- `MINIO_USE_SSL`: Enable SSL (`true`/`false`)
-
-**Example:**
-```bash
-# Local MinIO instance
-export MINIO_ACCESS_KEY="minioadmin"
-export MINIO_SECRET_KEY="minioadmin"
-
-quicbaas backup create my-backup \
-  --storage-type minio \
-  --bucket quicbaas-backups \
-  --endpoint localhost:9000
-```
-
-```bash
-# MinIO with SSL
-quicbaas backup create my-backup \
-  --storage-type minio \
-  --bucket quicbaas-backups \
-  --endpoint minio.example.com:9000
-```
-
 ## Custom S3-Compatible Endpoints
 
 Use the `--endpoint` flag with `--storage-type s3` for S3-compatible services.
+There is no storage type of its own for a self-hosted server.
+
+The endpoint is dialled over TLS and the bucket is part of the host name
+(`<bucket>.<endpoint>`). A server that needs path-style addressing or plain
+HTTP is configured in a credentials profile, with `use_path_style: true` and
+`use_ssl: false`; no flag and no environment variable sets them. See
+[S3-Compatible Server Profile](user.md#s3-compatible-server-profile).
+
+**Example (self-hosted server, profile `local-s3`):**
+```bash
+quicbaas backup create my-backup \
+  --storage-type s3 \
+  --profile local-s3
+```
 
 **Example (Wasabi):**
 ```bash

@@ -27,6 +27,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/api"
 	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
 	"github.com/jeremyhahn/go-quicbaas/pkg/catalog"
 	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
@@ -205,6 +206,15 @@ func TestBackendSettings_Check(t *testing.T) {
 
 	t.Run("unknown type with no settings is left to the catalog", func(t *testing.T) {
 		assert.NoError(t, checkBackendSettings("ftp", nil, false))
+	})
+
+	t.Run("minio is refused as an unknown type and the error names s3 with endpoint", func(t *testing.T) {
+		settings := map[string]string{"bucket": "b", "endpoint": "https://storage.example.com:9000"}
+		err := checkBackendSettings("minio", settings, false)
+		require.Error(t, err)
+		requireQBCode(t, err, dberrors.ErrInvalidInput)
+		assert.Contains(t, err.Error(), `backend type "minio" is unknown`)
+		assert.Contains(t, err.Error(), api.S3CompatibleHint)
 	})
 
 	t.Run("type is matched without case", func(t *testing.T) {

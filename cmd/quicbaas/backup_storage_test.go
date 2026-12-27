@@ -18,6 +18,11 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/api"
 )
 
 func TestBackupStorageBuilder_BuildLocal(t *testing.T) {
@@ -409,7 +414,7 @@ func TestBackupStorageBuilder_BuildGCS(t *testing.T) {
 	}
 }
 
-func TestBackupStorageBuilder_BuildMinIO(t *testing.T) {
+func TestBackupStorageBuilder_BuildS3Endpoint(t *testing.T) {
 	tests := []struct {
 		name         string
 		flags        *BackupStorageFlags
@@ -418,9 +423,9 @@ func TestBackupStorageBuilder_BuildMinIO(t *testing.T) {
 		expectedConf map[string]interface{}
 	}{
 		{
-			name: "minio with all flags",
+			name: "s3 endpoint with all flags",
 			flags: &BackupStorageFlags{
-				StorageType: "minio",
+				StorageType: "s3",
 				Bucket:      "test-bucket",
 				Endpoint:    "localhost:9000",
 				Region:      "us-east-1",
@@ -433,56 +438,31 @@ func TestBackupStorageBuilder_BuildMinIO(t *testing.T) {
 			},
 		},
 		{
-			name: "minio with environment variables",
+			name: "s3 endpoint with environment variables",
 			flags: &BackupStorageFlags{
-				StorageType: "minio",
+				StorageType: "s3",
 			},
 			envVars: map[string]string{
-				"MINIO_BUCKET":     "env-bucket",
-				"MINIO_ENDPOINT":   "minio.example.com:9000",
-				"MINIO_ACCESS_KEY": "minioadmin",
-				"MINIO_SECRET_KEY": "minioadmin",
+				"AWS_BUCKET":            "env-bucket",
+				"AWS_ENDPOINT":          "storage.example.com:9000",
+				"AWS_ACCESS_KEY_ID":     "test-access",
+				"AWS_SECRET_ACCESS_KEY": "test-secret",
 			},
 			expectError: false,
 			expectedConf: map[string]interface{}{
 				"bucket":            "env-bucket",
-				"endpoint":          "minio.example.com:9000",
-				"access_key_id":     "minioadmin",
-				"secret_access_key": "minioadmin",
+				"endpoint":          "storage.example.com:9000",
+				"access_key_id":     "test-access",
+				"secret_access_key": "test-secret",
 			},
 		},
 		{
-			name: "minio missing bucket",
+			name: "s3 endpoint missing bucket",
 			flags: &BackupStorageFlags{
-				StorageType: "minio",
+				StorageType: "s3",
 				Endpoint:    "localhost:9000",
 			},
 			expectError: true,
-		},
-		{
-			name: "minio missing endpoint",
-			flags: &BackupStorageFlags{
-				StorageType: "minio",
-				Bucket:      "test-bucket",
-			},
-			expectError: true,
-		},
-		{
-			name: "minio with ssl enabled",
-			flags: &BackupStorageFlags{
-				StorageType: "minio",
-				Bucket:      "test-bucket",
-				Endpoint:    "minio.example.com:9000",
-			},
-			envVars: map[string]string{
-				"MINIO_USE_SSL": "true",
-			},
-			expectError: false,
-			expectedConf: map[string]interface{}{
-				"bucket":   "test-bucket",
-				"endpoint": "minio.example.com:9000",
-				"use_ssl":  true,
-			},
 		},
 	}
 
@@ -509,8 +489,8 @@ func TestBackupStorageBuilder_BuildMinIO(t *testing.T) {
 				return
 			}
 
-			if storageType != "minio" {
-				t.Errorf("expected storage type 'minio', got '%s'", storageType)
+			if storageType != "s3" {
+				t.Errorf("expected storage type 's3', got '%s'", storageType)
 			}
 
 			for key, expectedVal := range tt.expectedConf {
@@ -636,6 +616,35 @@ default_profile: production-s3
 					t.Errorf("for key '%s': expected '%v', got '%v'", key, expectedVal, actualVal)
 				}
 			}
+		})
+	}
+}
+
+// TestBackupStorageBuilder_MinIORefused proves "minio" is an unknown storage
+// type, as a flag and in a profile, and that the error names s3 with endpoint.
+func TestBackupStorageBuilder_MinIORefused(t *testing.T) {
+	credFile := filepath.Join(t.TempDir(), "backup-credentials.yaml")
+	require.NoError(t, os.WriteFile(credFile, []byte(`profiles:
+  old:
+    type: minio
+    bucket: b
+    config:
+      endpoint: localhost:9000
+`), 0o600))
+
+	builders := map[string]*BackupStorageBuilder{
+		"flag": NewBackupStorageBuilder(&BackupStorageFlags{
+			StorageType: "minio", Bucket: "b", Endpoint: "localhost:9000",
+		}, "", ""),
+		"profile": NewBackupStorageBuilder(&BackupStorageFlags{StorageType: "s3"}, credFile, "old"),
+	}
+	for name, builder := range builders {
+		t.Run(name, func(t *testing.T) {
+			_, _, err := builder.Build(context.Background())
+			var storageErr *BackupStorageError
+			require.ErrorAs(t, err, &storageErr)
+			assert.Contains(t, err.Error(), "invalid storage type: minio")
+			assert.Contains(t, err.Error(), api.S3CompatibleHint)
 		})
 	}
 }

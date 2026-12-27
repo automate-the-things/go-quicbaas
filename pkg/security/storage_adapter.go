@@ -30,7 +30,7 @@ import (
 // ObjStoreAdapter adapts an objectstore.Store to go-xkms's storage.Backend.
 // This lets QuicBaaS keep go-xkms encryption keys in any object store that
 // go-qrdb's object-storage engine serves (local and memory always; S3, GCS,
-// Azure and MinIO when built with their tags).
+// and Azure when built with their tags).
 type ObjStoreAdapter struct {
 	objstore objectstore.Store
 

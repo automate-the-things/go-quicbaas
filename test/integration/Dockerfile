@@ -1,6 +1,6 @@
 # QuicBaaS integration test runner image.
 
-ARG BUILD_TAGS="local quic raft rest rag timeseries vector qrdb_vector iam mcp hashicorpmetrics codec_json codec_yaml codec_toml codec_msgpack codec_bson codec_cbor codec_protobuf gms_pure_go awss3 gcpstorage azureblob minio"
+ARG BUILD_TAGS="local quic raft rest rag timeseries vector qrdb_vector iam mcp hashicorpmetrics codec_json codec_yaml codec_toml codec_msgpack codec_bson codec_cbor codec_protobuf gms_pure_go awss3 gcpstorage azureblob"
 
 # The Go build cache the builds below start from (#3481): empty here; the
 # Makefile passes IT_GOCACHE_DIR in its place as the `gocache` build context

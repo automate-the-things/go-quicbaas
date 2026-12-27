@@ -25,30 +25,24 @@ import (
 // credential config is refused rather than sent without its session token:
 // the storage library builds static credentials with an empty token.
 func TestNewStorageBackend_RefusesSessionTokenWithStaticKeys(t *testing.T) {
-	for _, backend := range []string{"s3", "minio"} {
-		for _, tokenKey := range []string{"session_token", "aws_session_token", "sessionToken"} {
-			t.Run(backend+"/"+tokenKey, func(t *testing.T) {
-				storage, err := NewStorageBackend(&Config{
-					StorageBackend: backend,
-					StorageConfig: map[string]string{
-						"endpoint":   "127.0.0.1:1",
-						"bucket":     "backups",
-						"region":     "us-east-1",
-						"access_key": "AKIDEXAMPLE",
-						"secret_key": "secret",
-						tokenKey:     "token",
-					},
-				})
-				require.Error(t, err)
-				assert.Nil(t, storage)
-				assert.Contains(t, err.Error(), "session_token")
-				if backend == "minio" {
-					assert.NotContains(t, err.Error(), "environment credential chain")
-				} else {
-					assert.Contains(t, err.Error(), "environment credential chain")
-				}
+	for _, tokenKey := range []string{"session_token", "aws_session_token", "sessionToken"} {
+		t.Run("s3/"+tokenKey, func(t *testing.T) {
+			storage, err := NewStorageBackend(&Config{
+				StorageBackend: "s3",
+				StorageConfig: map[string]string{
+					"endpoint":   "127.0.0.1:1",
+					"bucket":     "backups",
+					"region":     "us-east-1",
+					"access_key": "AKIDEXAMPLE",
+					"secret_key": "secret",
+					tokenKey:     "token",
+				},
 			})
-		}
+			require.Error(t, err)
+			assert.Nil(t, storage)
+			assert.Contains(t, err.Error(), "session_token")
+			assert.Contains(t, err.Error(), "environment credential chain")
+		})
 	}
 }
 
@@ -88,17 +82,17 @@ func TestObjstoreSettings_EndpointSchemeFollowsUseSSL(t *testing.T) {
 		want     string // expected endpoint; "" with wantErr
 		wantErr  bool
 	}{
-		{"minio bare unset", "minio", "localhost:9000", "", "localhost:9000", false},
-		{"minio bare false", "minio", "localhost:9000", "false", "http://localhost:9000", false},
-		{"minio bare true", "minio", "localhost:9000", "true", "localhost:9000", false},
-		{"minio bare invalid", "minio", "localhost:9000", "yes", "", true},
+		{"s3 host:port bare unset", "s3", "localhost:9000", "", "localhost:9000", false},
+		{"s3 host:port bare false", "s3", "localhost:9000", "false", "http://localhost:9000", false},
+		{"s3 host:port bare true", "s3", "localhost:9000", "true", "localhost:9000", false},
+		{"s3 host:port bare invalid", "s3", "localhost:9000", "yes", "", true},
 		{"s3 bare invalid", "s3", "s3.example.com", "yes", "", true},
-		{"minio no endpoint invalid", "minio", "", "on", "", true},
-		{"minio http unset", "minio", "http://localhost:9000", "", "http://localhost:9000", false},
-		{"minio https unset", "minio", "https://localhost:9000", "", "https://localhost:9000", false},
-		{"minio https true", "minio", "https://localhost:9000", "true", "https://localhost:9000", false},
-		{"minio http true", "minio", "http://localhost:9000", "true", "", true},
-		{"minio https false", "minio", "https://localhost:9000", "false", "", true},
+		{"s3 host:port no endpoint invalid", "s3", "", "on", "", true},
+		{"s3 host:port http unset", "s3", "http://localhost:9000", "", "http://localhost:9000", false},
+		{"s3 host:port https unset", "s3", "https://localhost:9000", "", "https://localhost:9000", false},
+		{"s3 host:port https true", "s3", "https://localhost:9000", "true", "https://localhost:9000", false},
+		{"s3 host:port http true", "s3", "http://localhost:9000", "true", "", true},
+		{"s3 host:port https false", "s3", "https://localhost:9000", "false", "", true},
 		{"s3 bare unset", "s3", "s3.example.com", "", "s3.example.com", false},
 		{"s3 bare true", "s3", "s3.example.com", "true", "s3.example.com", false},
 		{"s3 bare false", "s3", "s3.example.com", "false", "http://s3.example.com", false},

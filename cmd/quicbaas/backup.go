@@ -78,10 +78,10 @@ Storage backends:
 	cmd.PersistentFlags().StringVar(&backupOutputFormat, "output", "table", "Output format (json, yaml, table, raw)")
 
 	// Multi-backend storage flags
-	cmd.PersistentFlags().StringVar(&backupStorageType, "storage-type", "local", "Storage backend (local, s3, azure, gcs, minio)")
-	cmd.PersistentFlags().StringVar(&backupStorageBucket, "bucket", "", "S3/GCS/MinIO bucket name")
+	cmd.PersistentFlags().StringVar(&backupStorageType, "storage-type", "local", "Storage backend (local, s3, azure, gcs)")
+	cmd.PersistentFlags().StringVar(&backupStorageBucket, "bucket", "", "S3/GCS bucket name")
 	cmd.PersistentFlags().StringVar(&backupStorageRegion, "region", "", "AWS region")
-	cmd.PersistentFlags().StringVar(&backupStorageEndpoint, "endpoint", "", "Custom endpoint (S3-compatible, MinIO)")
+	cmd.PersistentFlags().StringVar(&backupStorageEndpoint, "endpoint", "", "Custom endpoint of an S3-compatible server (with --storage-type s3)")
 	cmd.PersistentFlags().StringVar(&backupStorageContainer, "container", "", "Azure blob container")
 	cmd.PersistentFlags().StringVar(&backupCredentialsFile, "credentials-file", "", "Path to credentials file")
 	cmd.PersistentFlags().StringVar(&backupStorageProfile, "profile", "", "Named profile from credentials file")
