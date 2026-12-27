@@ -17,6 +17,7 @@ import (
 	"context"
 	stderrors "errors"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
@@ -43,13 +44,42 @@ type lostReplyTransport struct {
 	batchCalls int
 	failTx     bool
 	failKV     bool
+	holdGet    atomic.Pointer[heldReply]
+	holdPut    atomic.Pointer[heldReply]
 }
 
-// Put stores the value and, with failKV set, reports the write as failed.
+// heldReply holds the reply of one store call: the call closes done when the
+// store has served it, and returns to its caller once release is closed.
+type heldReply struct {
+	done    chan struct{}
+	release chan struct{}
+}
+
+func newHeldReply() *heldReply {
+	return &heldReply{done: make(chan struct{}), release: make(chan struct{})}
+}
+
+// wait holds the reply of the first call that takes h from its slot.
+func (h *heldReply) wait() {
+	if h != nil {
+		close(h.done)
+		<-h.release
+	}
+}
+
+// Get reads the value and then waits when its reply is held.
+func (t *lostReplyTransport) Get(ctx context.Context, key string, opts ...transport.ReadOption) ([]byte, error) {
+	value, err := t.kvMapTransport.Get(ctx, key, opts...)
+	t.holdGet.Swap(nil).wait()
+	return value, err
+}
+
+// Put stores the value, waits when its reply is held and, with failKV set, reports the write as failed.
 func (t *lostReplyTransport) Put(_ context.Context, key string, value []byte, _ ...transport.WriteOption) error {
 	t.storeMu.Lock()
-	defer t.storeMu.Unlock()
 	t.store[key] = value
+	t.storeMu.Unlock()
+	t.holdPut.Swap(nil).wait()
 	if t.failKV {
 		return errCommitReplyLost
 	}
@@ -335,4 +365,104 @@ func TestPutDelete_CommitFails_EventualReadSeesNewValue(t *testing.T) {
 			f.requireDeleted(t, 1, 2)
 		})
 	}
+}
+
+// A read that took the old value from the store before a write must not put it
+// back in the cache after that write, whatever the verb.
+func TestGet_OverlapsWrite_DoesNotCacheOldValue(t *testing.T) {
+	put := []*PutRequest{{EntityType: "user", ID: 1, Data: []byte(cachedNewValue)}}
+	del := []*DeleteRequest{{EntityType: "user", ID: 1}}
+	tests := []struct {
+		name    string
+		deletes bool
+		write   func(f *cachedKVFixture) error
+	}{
+		{name: "put", write: func(f *cachedKVFixture) error {
+			_, err := f.svc.Put(f.ctx, put[0])
+			return err
+		}},
+		{name: "delete", deletes: true, write: func(f *cachedKVFixture) error {
+			_, err := f.svc.Delete(f.ctx, del[0])
+			return err
+		}},
+		{name: "batch put", write: func(f *cachedKVFixture) error {
+			_, err := f.svc.BatchPut(f.ctx, &BatchPutRequest{Requests: put})
+			return err
+		}},
+		{name: "batch delete", deletes: true, write: func(f *cachedKVFixture) error {
+			_, err := f.svc.BatchDelete(f.ctx, &BatchDeleteRequest{Requests: del})
+			return err
+		}},
+		{name: "transaction", write: func(f *cachedKVFixture) error {
+			_, err := f.svc.Transaction(f.ctx, branchTransaction(1))
+			return err
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newCachedKVFixture(t)
+			key := f.key(t, 1)
+			f.kv.store[string(key)] = []byte(cachedOldValue)
+			held := newHeldReply()
+			f.kv.holdGet.Store(held)
+
+			var overlapped *GetResponse
+			readErr := make(chan error, 1)
+			go func() {
+				var err error
+				overlapped, err = f.read(1, 1)
+				readErr <- err
+			}()
+			<-held.done
+			writeErr := tt.write(f)
+			close(held.release)
+			require.NoError(t, <-readErr)
+			require.NoError(t, writeErr)
+			require.Equal(t, cachedOldValue, string(overlapped.Data), "the read must have overlapped the write")
+
+			if tt.deletes {
+				f.requireDeleted(t, 1, 1)
+				return
+			}
+			f.requireValue(t, 1, 1, cachedNewValue)
+			require.Contains(t, f.cache.data, kvCacheKey(1, key), "a read after the write fills the cache again")
+		})
+	}
+}
+
+// Of two puts that overlap, the one the store committed first may return last:
+// it must not leave its value in the cache over the later one.
+func TestPut_OverlapsPut_DoesNotCacheOldValue(t *testing.T) {
+	f := newCachedKVFixture(t)
+	held := newHeldReply()
+	f.kv.holdPut.Store(held)
+
+	firstErr := make(chan error, 1)
+	go func() {
+		_, err := f.svc.Put(f.ctx, &PutRequest{EntityType: "user", ID: 1, Data: []byte(cachedOldValue)})
+		firstErr <- err
+	}()
+	<-held.done
+	_, err := f.svc.Put(f.ctx, &PutRequest{EntityType: "user", ID: 1, Data: []byte(cachedNewValue)})
+	close(held.release)
+	require.NoError(t, <-firstErr)
+	require.NoError(t, err)
+
+	f.requireValue(t, 1, 1, cachedNewValue)
+}
+
+// A read with no write beside it fills the cache, a put caches its value, and
+// a read that finds the value there makes no store call.
+func TestGet_CachedValue_MakesNoStoreCall(t *testing.T) {
+	f := newCachedKVFixture(t)
+	f.seed(t, 1, 1)
+	_, err := f.svc.Put(f.ctx, &PutRequest{EntityType: "user", ID: 2, Data: []byte(cachedNewValue)})
+	require.NoError(t, err)
+	before, _ := f.kv.accessCount()
+
+	f.requireValue(t, 1, 1, cachedOldValue)
+	f.requireValue(t, 1, 2, cachedNewValue)
+
+	after, _ := f.kv.accessCount()
+	require.Equal(t, before, after)
 }
