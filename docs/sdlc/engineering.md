@@ -720,7 +720,7 @@ targets are `make image-build`, `image-build-dev`, `image-build-fips`,
 `image-run`, `image-run-fips`, `image-stop` and `image-push`.
 
 The build mounts the empty `gomodauth` secret (see
-[private-modules.md](../testing/private-modules.md)) and uses
+[testing: private modules](../testing/engineering.md#private-modules-in-the-docker-test-builds)) and uses
 `DEVCACHE_GOPROXY` when the caller sets it. Both images
 run with `GOPROXY=off`.
 

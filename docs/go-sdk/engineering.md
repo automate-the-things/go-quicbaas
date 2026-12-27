@@ -1194,7 +1194,7 @@ RUN --mount=type=secret,id=gomodauth \
 `make stage-gomodauth` creates that secret file empty with `umask 077`, and
 every target whose compose file mounts it stages it before its build and
 empties it afterwards; no credential reaches an image build. See
-[private-modules.md](../testing/private-modules.md).
+[testing: private modules](../testing/engineering.md#private-modules-in-the-docker-test-builds).
 
 Two rules the harness depends on, both learned the hard way:
 
