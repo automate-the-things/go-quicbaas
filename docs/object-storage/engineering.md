@@ -87,6 +87,8 @@ tag of the same provider at build time. Without it, opening the backend returns
 | `ErrForbidden`, `ErrCrossTenantAccess` | Another tenant named, or a reserved key | 403 |
 | `ErrResourceExhausted` | Quota exceeded | 429 |
 | `ErrTimeout` | Operation timed out | 504 |
+| `ErrUnavailable` | Target backend not registered, or the object is neither active nor archived | 500 |
+| `ErrConfiguration` | Archive without a target store | 500 |
 | `ErrStorage`, others | Backend or catalog failure | 500 |
 
 ## Access Control
