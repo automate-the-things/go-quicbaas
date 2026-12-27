@@ -55,10 +55,12 @@ A hit takes its text from the metadata key `content` of the vector. It also read
 | Strategy | Effect |
 |---|---|
 | `smart` | Keeps whole results in order until the limit; cuts the first one if it is too long alone |
-| `hard` | Cuts at the limit |
-| `none` | Cuts nothing |
+| `hard` | The same as `smart` |
+| `none` | Ignores the limit |
 
-A query always uses `smart`. A context holds at most 20 results.
+A query always uses `smart`. The limit covers the whole context, headings and
+metadata included; the call fails if not even one shortened result fits. A context
+holds at most 20 results with every strategy.
 
 ## Answer
 
@@ -96,7 +98,7 @@ is a string that holds a JSON array.
 | `quicbaas_rag_index_status` | `namespace` | `namespace`, `vector_count`, `dimension`, `timestamp` |
 
 - The two index tools read files on the server, only below `rag.ingest_root`, and
-  are refused when that key is empty.
+  are refused when that key is empty. The paths must be absolute.
 - They accept `model` and ignore it: the default embedding provider is used.
 - They keep the text of a chunk, at most 500 characters, under `chunk_text`. A query
   reads `content`, so its hits on these chunks name the file but have no text.
