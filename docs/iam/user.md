@@ -29,7 +29,8 @@ iam:
 1. Create and provision a tenant with its first admin:
 
    ```bash
-   quicbaas iam tenant provision acme-corp --name "Acme Corp" --admin-enrollment invite
+   quicbaas iam tenant provision acme-corp --name "Acme Corp" \
+     --isolation-type prefix --admin-enrollment invite
    ```
 
 2. Create a user. The user is `pending` until they enroll an authenticator:
