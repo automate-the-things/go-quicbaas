@@ -65,10 +65,14 @@ quicbaas --config=config.yaml --node-id=4 --address=node4:8001
 quicbaas cluster status
 ```
 
-Dynamic discovery (DNS/Kubernetes):
+A node that starts with `raft.join: true` waits until the cluster adds it. A node
+the cluster has not seen before needs its Raft identity, so add it through the
+API, once for each shard; see [Replace a node](cli.md#replace-a-node), step 2.
+For a node whose identity, or whose host's identity, the cluster has already
+committed, the command is enough:
 
 ```bash
-quicbaas node add node-4 10.0.0.4:50051
+quicbaas node add 4 10.0.0.4:63000
 quicbaas node list
 ```
 
@@ -82,18 +86,16 @@ kubectl exec quicbaas-0 -- quicbaas cluster status
 
 ### Removing Nodes
 
-Graceful removal with data evacuation:
+Remove a node by its number, whether it still runs or not:
 
 ```bash
-quicbaas node remove node-3
+quicbaas node remove 3
 quicbaas node list
 ```
 
-Force removal for failed nodes:
-
-```bash
-quicbaas node remove node-3 --verify-data=false
-```
+The server takes the node out of one shard at a time. If it refuses a shard, the
+command stops and names the shards it has changed; run it again to go on. The
+command moves no data.
 
 Kubernetes scale down (maintain quorum):
 
@@ -106,11 +108,17 @@ Warning: Never scale below quorum. For 5-node cluster, minimum is 3 nodes.
 
 ### Node Replacement
 
+There is no `quicbaas node replace`. To replace node 2 with node 5:
+
+1. Start the new node under a number the cluster has not used, with
+   `raft.join: true`.
+2. Add it with its identity through the API, once for each shard; see
+   [Replace a node](cli.md#replace-a-node), step 2.
+3. Check that it is a member, then remove the old number:
+
 ```bash
-quicbaas node replace node-2 node-5 10.0.0.5:50051 \
-  --verify-data \
-  --auto-replace \
-  --evacuation-timeout 45m
+quicbaas node list
+quicbaas node remove 2
 ```
 
 ## Maintenance Procedures

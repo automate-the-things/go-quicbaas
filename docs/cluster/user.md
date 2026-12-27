@@ -85,22 +85,29 @@ quicbaas cluster status
 quicbaas node list
 ```
 
-Add a node:
+Add a node, by its number and its Raft address:
 
 ```bash
-quicbaas node add node-4 10.0.0.4:50051
+quicbaas node add 4 10.0.0.4:63000
 ```
+
+A node the cluster has not seen before is admitted only with its Raft identity,
+which this command does not send. Add it through the API; see
+[Replace a node](cli.md#replace-a-node), step 2.
 
 Remove a node:
 
 ```bash
-quicbaas node remove node-3
+quicbaas node remove 3
 ```
 
-Replace a failed node:
+There is no `quicbaas node replace`. To replace node 2, add the new node under a
+new number, with its identity through the API, and check that it is a member.
+Then remove the old number:
 
 ```bash
-quicbaas node replace node-2 node-5 10.0.0.5:50051
+quicbaas node list
+quicbaas node remove 2
 ```
 
 Rebalance data across shards:
