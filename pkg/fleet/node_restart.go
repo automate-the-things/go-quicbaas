@@ -54,7 +54,8 @@ type lostSessions struct {
 
 // FindSessionsLostToRestart reads the node's session records and keeps those
 // whose process this runtime does not hold, for ReportSessionsLostToRestart.
-// It returns how many there are.
+// It returns how many there are. A session the runtime does hold belongs to
+// the tenant and the backend its record names from then on, as after a spawn.
 //
 // It belongs at startup, before the spawn server accepts anything, so every
 // record it reads is a previous run's. An error says some records could not be
@@ -63,9 +64,11 @@ func (r *Runtime) FindSessionsLostToRestart(ctx context.Context) (int, error) {
 	records, err := r.LoadPersistedSessions(ctx)
 	lost := lostSessions{runID: rand.Text()}
 	for _, record := range records {
-		if !r.HoldsSession(record.SessionID) {
-			lost.sessions = append(lost.sessions, record)
+		if r.HoldsSession(record.SessionID) {
+			r.recordSessionOwner(record.TenantID, record.Backend, record.SessionID)
+			continue
 		}
+		lost.sessions = append(lost.sessions, record)
 	}
 	r.lostSessionsMu.Lock()
 	r.lostSessions = lost

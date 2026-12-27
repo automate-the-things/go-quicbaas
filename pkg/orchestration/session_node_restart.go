@@ -230,7 +230,8 @@ func (s *agentServiceImpl) TakeNodeRestartReport(ctx context.Context, report Nod
 // authorizeNodeRestartReport refuses a report from any caller but the node the
 // record is bound to. The registry says which principal and key that node
 // enrolled with; when several registrations answer to the binding, all of them
-// must be the caller's.
+// must be the caller's. While none does, nothing is known about the caller and
+// the report may be sent again.
 func (s *agentServiceImpl) authorizeNodeRestartReport(
 	ctx context.Context, record *SessionRecord, report NodeRestartReport) error {
 	refuse := func(reason string) error {
@@ -262,7 +263,12 @@ func (s *agentServiceImpl) authorizeNodeRestartReport(
 		bound = true
 	}
 	if !bound {
-		return refuse("the session is bound to no registered node")
+		// The report says nothing false: a node that is just up reports before
+		// its registration is back.
+		return &AgentServiceError{
+			Sentinel: ErrAgentServiceUnavailable,
+			Message:  "the node session " + record.SessionID + " is bound to is not registered",
+		}
 	}
 	return nil
 }

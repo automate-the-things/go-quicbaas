@@ -9,4 +9,5 @@
 - A session that is not persistent is closed with the reason `node_restart` when its fleet node restarts. It stayed `active`, and a prompt answered "session not found" (#1677).
 - A fleet node resumes a session once. A second request waits for the first, and one that is sent again after a lost answer gets the first answer, so the session keeps the container and the credential grant it was given (#1677).
 - Closing a session on a fleet node ends its process and withdraws its credential grants on every cluster member, also when another member resumed it. A node's report never reopens a closed session, and a failed resume is tried again on every member (#1677).
+- A fleet node that reports a session before its registration is back sends the report again; it was refused for good. A session the restarted node still runs keeps its tenant, so the events of its next turns reach its log (#1677).
 - A session whose fleet node cannot resume it answers with an error that names the node's restart, and keeps its record. REST answers 409 and gRPC `FAILED_PRECONDITION` (#1677).

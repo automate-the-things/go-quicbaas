@@ -477,10 +477,6 @@ func (r *Runtime) startSession(
 		r.sessionWorkspaces.Store(sess.ID, workspace)
 	}
 
-	// Remember the backend for this session so Prompt can tag outbound
-	// events with the correct producer when callers don't re-supply it.
-	r.rememberBackendForSession(sess.ID, backendName)
-
 	// Persist session state + increment metrics on success. Persistence
 	// errors are logged but not propagated: the backend has already claimed
 	// the session and returning an error here would orphan it.
@@ -488,12 +484,23 @@ func (r *Runtime) startSession(
 		r.logger.Warnf("agent runtime: persist session %s: %v", sess.ID, persistErr)
 	}
 	SpawnsTotal.WithLabelValues(tenantID, backendName, sandboxLabel(req.Sandboxed)).Inc()
-	ActiveSessions.WithLabelValues(tenantID, backendName).Inc()
-	r.sessionTenantsMu.Lock()
-	r.sessionTenants[sess.ID] = tenantID
-	r.sessionTenantsMu.Unlock()
+	r.recordSessionOwner(tenantID, backendName, sess.ID)
 
 	return sess, nil
+}
+
+// recordSessionOwner records the tenant and the backend of a session this
+// daemon holds. Prompt names both on the events it forwards, and Close takes
+// the session out of the gauge it is counted in here, once.
+func (r *Runtime) recordSessionOwner(tenantID, backendName, sessionID string) {
+	r.rememberBackendForSession(sessionID, backendName)
+	r.sessionTenantsMu.Lock()
+	_, counted := r.sessionTenants[sessionID]
+	r.sessionTenants[sessionID] = tenantID
+	r.sessionTenantsMu.Unlock()
+	if !counted {
+		ActiveSessions.WithLabelValues(tenantID, backendName).Inc()
+	}
 }
 
 // sessionContainer is the container a spawned session runs in.

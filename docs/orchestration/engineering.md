@@ -1662,8 +1662,8 @@ restored as `active` and follow-up prompts route to the same node by host
 affinity, because the agent there is still running.
 
 When the **node daemon** restarts, it reads its session records before it
-serves. A session its runtime still holds is taken up again and is not
-reported. For every other record the node sends the control plane a report on
+serves. A session its runtime still holds is taken up again with its tenant
+and its backend and is not reported. For every other record the node sends the control plane a report on
 the event stream, over the link's client certificate, and repeats it until the
 control plane has answered. The control plane takes a report only from the
 node the session is pinned to, identified by the name and the key of its
@@ -1675,6 +1675,7 @@ certificate, and only once per start of the node:
 | Not persistent | `closed` with the reason `node_restart` |
 | Already `closed`, also by a close that arrives with the report | unchanged |
 | Being closed | the report is answered as one to send again, until the closed record is written |
+| Its node is not registered yet | unchanged; the report is answered as one to send again |
 
 That a session waits for its node to resume it is kept in its record, also
 after a resume that failed, so the next prompt tries again on every cluster
