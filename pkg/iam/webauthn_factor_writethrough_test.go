@@ -481,7 +481,7 @@ func (k *absentAsNilKV) Get(ctx context.Context, key string) ([]byte, error) {
 func TestWriteThroughSave_TenantRoutedFactorResolvesForSameTenantOnly(t *testing.T) {
 	t.Parallel()
 	kv := newRoutingTestKV()
-	kv.barrierTenant("tenant-a")
+	kv.barrierTenant(testWriteThroughTenant)
 	kv.barrierTenant("tenant-b")
 
 	svc, err := qrdbsdk.NewUserAuthFactorService(qrdbsdk.UserAuthFactorServiceConfig{KV: &absentAsNilKV{routingTestKV: kv}})
@@ -492,7 +492,7 @@ func TestWriteThroughSave_TenantRoutedFactorResolvesForSameTenantOnly(t *testing
 	wt, users, _ := newTestWriteThrough(t, factors)
 	seedUser(t, users, 42, "alice@example.com", "alice's tenant-a key")
 
-	ctxA := qrdbsdk.ContextWithTenant(context.Background(), "tenant-a")
+	ctxA := qrdbsdk.ContextWithTenant(context.Background(), testWriteThroughTenant)
 	ctxB := qrdbsdk.ContextWithTenant(context.Background(), "tenant-b")
 	credID := []byte("tenant-a-webauthn-credential")
 	if err := wt.Save(ctxA, testCredential(42, credID)); err != nil {
@@ -564,6 +564,75 @@ func TestWriteThroughDelete_RevokesFactorInTheStoresTenant(t *testing.T) {
 	}
 	if listed[0].RevokedAt == nil {
 		t.Error("the fido2 factor in the store's tenant is still active after Delete")
+	}
+}
+
+// tenantRecordingFactorClient notes the tenant each enrollment reaches the
+// recorder with.
+type tenantRecordingFactorClient struct {
+	*tenantRoutedWebAuthnFactorClient
+	tenants []string
+}
+
+func (c *tenantRecordingFactorClient) AddAttested(ctx context.Context, userID uint64, factor *qrdbsdk.AuthFactor, attestation qrdbsdk.VerifiedAttestation) error {
+	tenantID, _ := qrdbsdk.TenantFromContext(ctx)
+	c.tenants = append(c.tenants, tenantID)
+	return c.tenantRoutedWebAuthnFactorClient.AddAttested(ctx, userID, factor, attestation)
+}
+
+// TestWriteThroughSave_EnrollsFactorInTheStoresTenant is the self
+// registration path: the ceremony is answered before anyone is logged in, so
+// its context may carry no tenant, or another one. The factor belongs to the
+// store's tenant either way. The second save follows the loss of the stored
+// credential: the same authenticator runs the ceremony again and has to find
+// the factor the first one enrolled.
+func TestWriteThroughSave_EnrollsFactorInTheStoresTenant(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		ctx  context.Context
+	}{
+		{name: "no tenant", ctx: context.Background()},
+		{name: "another tenant", ctx: qrdbsdk.ContextWithTenant(context.Background(), "system")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			kv := newRoutingTestKV()
+			kv.barrierTenant(testWriteThroughTenant)
+			kv.barrierTenant("system")
+			svc, err := qrdbsdk.NewUserAuthFactorService(qrdbsdk.UserAuthFactorServiceConfig{KV: &absentAsNilKV{routingTestKV: kv}})
+			if err != nil {
+				t.Fatalf("NewUserAuthFactorService: %v", err)
+			}
+			factors := &tenantRecordingFactorClient{tenantRoutedWebAuthnFactorClient: &tenantRoutedWebAuthnFactorClient{svc: svc}}
+			wt, users, creds := newTestWriteThrough(t, factors)
+			seedUser(t, users, 42, "alice@example.com", "alice's acme key")
+
+			cred := testCredential(42, []byte("acme-webauthn-credential"))
+			if err := wt.Save(tc.ctx, cred); err != nil {
+				t.Fatalf("first Save: %v", err)
+			}
+			if err := creds.Delete(tc.ctx, cred.ID); err != nil {
+				t.Fatalf("drop the stored credential: %v", err)
+			}
+			if err := wt.Save(tc.ctx, cred); err != nil {
+				t.Errorf("repeated Save: %v", err)
+			}
+
+			if len(factors.tenants) != 2 {
+				t.Fatalf("enrollments that reached the recorder = %d, want 2", len(factors.tenants))
+			}
+			for i, got := range factors.tenants {
+				if got != testWriteThroughTenant {
+					t.Errorf("enrollment %d reached the recorder with tenant %q, want %q", i, got, testWriteThroughTenant)
+				}
+			}
+			listed, err := svc.List(qrdbsdk.ContextWithTenant(context.Background(), testWriteThroughTenant), 42)
+			if err != nil {
+				t.Fatalf("List in the store's tenant: %v", err)
+			}
+			if len(listed) != 1 {
+				t.Errorf("factors in the store's tenant = %d, want 1", len(listed))
+			}
+		})
 	}
 }
 
