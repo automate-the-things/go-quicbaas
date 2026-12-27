@@ -169,7 +169,12 @@ func (f *fakeBarrierService) BarrierGenerateRootToken(_ context.Context, shares 
 	return f.rootToken, f.rootTokenErr
 }
 
+// EnableEncryption checks the options as go-qrdb does before it records them,
+// so a value the library refuses is refused here too.
 func (f *fakeBarrierService) EnableEncryption(_ context.Context, tenantID string, opts qrdbsdk.MigrationOptions) error {
+	if err := opts.Validate(); err != nil {
+		return err
+	}
 	f.gotEnableEncTenantID = tenantID
 	f.gotEnableEncOpts = opts
 	// The credential is protected memory the tool destroys once this call
@@ -576,7 +581,7 @@ func TestBarrierToolsExecuteSuccess(t *testing.T) {
 			"tenant_id":  "t1",
 			"strategy":   "passphrase",
 			"passphrase": "hunter2",
-			"mechanism":  "copy",
+			"mechanism":  string(qrdbsdk.MechanismInPlace),
 		})
 		require.NoError(t, err)
 		m := out.(map[string]interface{})
@@ -584,7 +589,7 @@ func TestBarrierToolsExecuteSuccess(t *testing.T) {
 		assert.Equal(t, "t1", m["tenant_id"])
 		assert.Equal(t, "t1", fake.gotEnableEncTenantID)
 		assert.Equal(t, qrdbsdk.StrategyID("passphrase"), fake.gotEnableEncOpts.TargetStrategy)
-		assert.Equal(t, qrdbsdk.MigrationMechanism("copy"), fake.gotEnableEncOpts.Mechanism)
+		assert.Equal(t, qrdbsdk.MechanismInPlace, fake.gotEnableEncOpts.Mechanism)
 	})
 
 	t.Run("update_tenant_quotas", func(t *testing.T) {
