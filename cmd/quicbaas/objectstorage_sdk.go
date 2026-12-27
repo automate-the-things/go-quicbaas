@@ -255,6 +255,7 @@ func objectDeleteRespToProto(r *objectstorage.DeleteObjectResponse) *pb.DeleteOb
 		Deleted:   r.Success,
 		Permanent: r.Success && r.Permanent,
 		DeletedAt: nanosToTimestamp(r.Timestamp),
+		Size:      r.Size,
 	}
 }
 

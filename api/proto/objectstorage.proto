@@ -720,6 +720,9 @@ message DeleteObjectResponse {
   bool permanent = 4;
 
   reserved 5 to 10;
+
+  // size is the size of the deleted object in bytes.
+  int64 size = 16;
 }
 
 // HeadObjectRequest retrieves object metadata without the body.

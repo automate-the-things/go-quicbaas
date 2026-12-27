@@ -50,8 +50,8 @@
 - The REST `GET /api/v1/objects/by-tenant/{tenant}` route needs `objstore:list` instead of
   `objstore:get`.
 - GetObject and HeadObject carry the tenant, the times, the backend and the
-  replica count. DeleteObject reports `permanent`. REST GET and HEAD send them
-  as headers, including `X-Tenant-ID`. REST GET sends `X-Object-Tags` only
+  replica count. DeleteObject reports `permanent` and the size of
+  the deleted object. REST GET and HEAD send them as headers, including `X-Tenant-ID`. REST GET sends `X-Object-Tags` only
   with `?metadata=true`. A tag-encoding failure answers with the standard
   internal-error body.
 - The SDK's REST object transport sends requests over https only (plain http

@@ -38,11 +38,11 @@ type deletingObjectServer struct {
 
 func (s *deletingObjectServer) DeleteObject(_ context.Context, req *pb.DeleteObjectRequest) (*pb.DeleteObjectResponse, error) {
 	s.deleted.Store(true)
-	return &pb.DeleteObjectResponse{Key: req.Key, Deleted: true, Permanent: true}, nil
+	return &pb.DeleteObjectResponse{Key: req.Key, Deleted: true, Permanent: true, Size: 42}, nil
 }
 
 // A delete without Permanent is refused before anything is sent, so the
-// object stays in the store.
+// object stays in the store. A permanent one reports the size it removed.
 func TestTransport_ObjectNotPermanentDeleteKeepsObject(t *testing.T) {
 	serverTLS, clientTLS := unixTestTLS(t)
 	socket := filepath.Join(t.TempDir(), "o.sock")
@@ -67,5 +67,13 @@ func TestTransport_ObjectNotPermanentDeleteKeepsObject(t *testing.T) {
 	}
 	if fake.deleted.Load() {
 		t.Error("the refused delete removed the object")
+	}
+
+	del, err := objectstorage.NewClient(tr).DeleteObject(context.Background(), &objectstorage.DeleteObjectRequest{Key: "docs:a", TenantID: "acme", Permanent: true})
+	if err != nil {
+		t.Fatalf("DeleteObject: %v", err)
+	}
+	if !fake.deleted.Load() || !del.Success || del.Size != 42 {
+		t.Errorf("the permanent delete answered %+v, want the size of the deleted object", del)
 	}
 }

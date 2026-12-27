@@ -171,6 +171,7 @@ func (s *objectStorageServer) DeleteObject(ctx context.Context, req *pb.DeleteOb
 		Deleted:   resp.Success,
 		DeletedAt: timestamppb.New(time.Unix(0, resp.Timestamp)),
 		Permanent: resp.Permanent,
+		Size:      resp.Size,
 	}, nil
 }
 

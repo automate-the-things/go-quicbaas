@@ -190,6 +190,7 @@ const (
 	osHeadBackendField      protowire.Number = 17
 	osHeadReplicaCountField protowire.Number = 18
 	osHeadCreatedAtField    protowire.Number = 19
+	osDeleteSizeField       protowire.Number = 16
 )
 
 // osField returns the value of m's field name, and whether m sets it.
@@ -238,6 +239,26 @@ func osInt32Field(m proto.Message, name protoreflect.Name, num protowire.Number)
 		return 0
 	}
 	return int(u)
+}
+
+// osInt64Field returns m's 64-bit integer field, or 0 when m does not carry
+// it. Only sizes are read with it, so a negative value reads as 0.
+func osInt64Field(m proto.Message, name protoreflect.Name, num protowire.Number) int64 {
+	v, fd, ok := osField(m, name)
+	if ok {
+		if fd.Kind() != protoreflect.Int64Kind {
+			return 0
+		}
+		return max(v.Int(), 0)
+	}
+	if osDeclares(m, name) {
+		return 0
+	}
+	u, found := osUnknownVarint(m, num)
+	if !found || u > math.MaxInt64 {
+		return 0
+	}
+	return int64(u)
 }
 
 // osTimestampField returns m's google.protobuf.Timestamp field name as Unix
@@ -354,6 +375,7 @@ func osDeleteObject(ctx context.Context, client pb.ObjectStorageServiceClient, r
 		Success:   resp.GetDeleted(),
 		Timestamp: timestampToUnixNano(resp.GetDeletedAt()),
 		Permanent: resp.GetPermanent(),
+		Size:      osInt64Field(resp, "size", osDeleteSizeField),
 	}, nil
 }
 
