@@ -200,10 +200,8 @@ func (h *clusterHandler) handleRemoveNode(ctx context.Context, client pb.QuicBaa
 			"invalid node ID format: "+sdkReq.NodeID)
 	}
 
-	// The SDK RemoveNodeRequest uses NodeID string.
-	// The protobuf RemoveNodeRequest requires shard_id and node_id.
 	pbReq := &pb.RemoveNodeRequest{
-		ShardId: 0, // Default shard
+		ShardId: sdkReq.ShardID,
 		NodeId:  nodeID,
 	}
 

@@ -311,9 +311,7 @@ func handleRemoveNode(ctx context.Context, svc service.QuicBaaS, req interface{}
 		if err != nil {
 			return nil, errors.NewInvalidInput("embedded.RemoveNode", "invalid node ID format: "+r.NodeID)
 		}
-		// The SDK request names no shard, so ShardID stays zero exactly as
-		// the gRPC transport sends it.
-		resp, err := svc.RemoveNode(ctx, &service.RemoveNodeRequest{NodeID: nodeID})
+		resp, err := svc.RemoveNode(ctx, &service.RemoveNodeRequest{ShardID: r.ShardID, NodeID: nodeID})
 		if err != nil {
 			return nil, err
 		}

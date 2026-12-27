@@ -175,6 +175,26 @@ func TestClusterClient_MCPMembership(t *testing.T) {
 	}
 }
 
+// TestClusterClient_MCPRemoveNodeNamesTheShard checks the shard of the SDK
+// request reaches the membership tool.
+func TestClusterClient_MCPRemoveNodeNamesTheShard(t *testing.T) {
+	var got map[string]interface{}
+	tr, _, done := newMultiToolMCPServer(t, clusterToolNames, func(_ *testing.T, _ string, a map[string]interface{}) map[string]interface{} {
+		got = a
+		return map[string]interface{}{"Success": true}
+	})
+	defer done()
+
+	req := &cluster.RemoveNodeRequest{ShardID: 2, NodeID: "4"}
+	if err := cluster.NewClient(tr).RemoveNode(context.Background(), req); err != nil {
+		t.Fatalf("RemoveNode: %v", err)
+	}
+	want := map[string]interface{}{"shardID": float64(2), "nodeID": float64(4)}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("remove_node arguments = %v, want %v", got, want)
+	}
+}
+
 // TestClusterArguments_RejectsWrongRequestType checks the membership
 // argument builder refuses a request that is not the cluster client's.
 func TestClusterArguments_RejectsWrongRequestType(t *testing.T) {
