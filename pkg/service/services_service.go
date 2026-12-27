@@ -15,6 +15,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/serviceplane"
 	"github.com/jeremyhahn/go-quicbaas/pkg/serviceplane/rollout"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
+	"github.com/jeremyhahn/go-quicbaas/pkg/transparency"
 	"github.com/jeremyhahn/go-quicbaas/pkg/writerclass"
 )
 
@@ -128,7 +129,7 @@ type ServicePlaneRuntime struct {
 	// TransparencyLog receives the deployment and slot-switch records a
 	// rollout appends before it switches a name. Appends fail closed: with
 	// none, a release rollout never switches and rolls back.
-	TransparencyLog rollout.TransparencyLog
+	TransparencyLog transparency.Log
 	// Domain is the zone registered names and certificates live under
 	// (<name>.<tenant>.<Domain>) when the node builds the grants. Empty
 	// means the operator SPIFFE trust domain.

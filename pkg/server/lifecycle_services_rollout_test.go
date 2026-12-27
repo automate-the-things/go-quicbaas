@@ -19,6 +19,8 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/serviceplane"
 	"github.com/jeremyhahn/go-quicbaas/pkg/serviceplane/rollout"
 	"github.com/jeremyhahn/go-quicbaas/pkg/serviceplane/serviceplanetest"
+	"github.com/jeremyhahn/go-quicbaas/pkg/transparency"
+	"github.com/jeremyhahn/go-quicbaas/pkg/transparency/transparencytest"
 )
 
 // rolloutGuard is the controller's guard over an in-memory store: Create
@@ -63,14 +65,6 @@ func (g *rolloutGuard) Delete(ctx context.Context, key string, held []byte) (boo
 // passAppraisal passes every slot.
 type passAppraisal struct{}
 
-// receiptLog is a transparency log that answers a receipt for every
-// append, which a rollout's switch requires.
-type receiptLog struct{}
-
-func (receiptLog) Append(context.Context, rollout.Record) (rollout.Receipt, error) {
-	return rollout.Receipt{ID: "entry"}, nil
-}
-
 func (passAppraisal) Appraise(context.Context, string, string, rollout.Slot, *serviceplane.Release) error {
 	return nil
 }
@@ -104,7 +98,7 @@ func (r *rolloutRig) deploy(t *testing.T, leader scheduler.LeaderChecker) {
 	if _, err := r.plane.Deploy(servicesAPICtx(), "acme", r.rt.Sign(t, "acme", "web")); err != nil {
 		t.Fatal(err)
 	}
-	rr := r.srv.servicePlaneRoller(service.ServicePlaneRuntime{Verifier: r.rt.Verifier, Appraiser: passAppraisal{}, TransparencyLog: receiptLog{}},
+	rr := r.srv.servicePlaneRoller(service.ServicePlaneRuntime{Verifier: r.rt.Verifier, Appraiser: passAppraisal{}, TransparencyLog: &transparencytest.Log{}},
 		r.plane, r.guard, r.kv, leader)
 	if rr == nil {
 		t.Fatal("servicePlaneRoller = nil, want a roller")
@@ -206,7 +200,7 @@ func TestServicePlaneRoller_NoTransparencyLogRefusesTheSwitch(t *testing.T) {
 		t.Fatal("servicePlaneRoller = nil, want a roller")
 	}
 	r.plane.SetRoller(rr)
-	if _, err := r.plane.Redeploy(ctx, "acme", r.release(t, "2.0.0")); !errors.Is(err, rollout.ErrNoReceipt) {
+	if _, err := r.plane.Redeploy(ctx, "acme", r.release(t, "2.0.0")); !errors.Is(err, transparency.ErrNoReceipt) {
 		t.Fatalf("Redeploy err = %v, want ErrNoReceipt", err)
 	}
 	if phase := r.slots(t).Rollout.Phase; phase != rollout.PhaseRolledBack {
@@ -307,7 +301,7 @@ func (r *rolloutRig) slots(t *testing.T) *rollout.Slots {
 // leads next builds it.
 func (r *rolloutRig) takeOver(t *testing.T, leader scheduler.LeaderChecker) {
 	t.Helper()
-	rr := r.srv.servicePlaneRoller(service.ServicePlaneRuntime{Verifier: r.rt.Verifier, Appraiser: passAppraisal{}, TransparencyLog: receiptLog{}},
+	rr := r.srv.servicePlaneRoller(service.ServicePlaneRuntime{Verifier: r.rt.Verifier, Appraiser: passAppraisal{}, TransparencyLog: &transparencytest.Log{}},
 		r.plane, r.guard, r.kv, leader)
 	if rr == nil {
 		t.Fatal("servicePlaneRoller = nil, want a roller")

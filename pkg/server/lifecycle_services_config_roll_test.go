@@ -17,6 +17,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/serviceplane/rollout"
 	"github.com/jeremyhahn/go-quicbaas/pkg/serviceplane/serviceplanetest"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
+	"github.com/jeremyhahn/go-quicbaas/pkg/transparency/transparencytest"
 )
 
 const configRollPath = "/web/db-url"
@@ -132,7 +133,7 @@ func newConfigRollRig(t *testing.T) *configRollRig {
 func (r *configRollRig) roller(t *testing.T, launcher serviceplane.Launcher, leader scheduler.LeaderChecker) serviceplane.Roller {
 	t.Helper()
 	rr := r.srv.servicePlaneRoller(service.ServicePlaneRuntime{
-		Launcher: launcher, Verifier: r.rt.Verifier, Appraiser: passAppraisal{}, TransparencyLog: receiptLog{},
+		Launcher: launcher, Verifier: r.rt.Verifier, Appraiser: passAppraisal{}, TransparencyLog: &transparencytest.Log{},
 	}, r.plane, r.guard, r.kv, leader)
 	if rr == nil {
 		t.Fatal("servicePlaneRoller = nil, want a roller")
