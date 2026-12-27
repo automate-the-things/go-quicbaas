@@ -18,8 +18,11 @@ import (
 	"encoding/json"
 	"testing"
 
+	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/version"
 )
 
 func TestChannelCommand_Structure(t *testing.T) {
@@ -173,14 +176,18 @@ func TestHandleChannelMessage(t *testing.T) {
 		err = json.Unmarshal(resultBytes, &result)
 		require.NoError(t, err)
 
-		serverInfo, ok := result["server_info"].(map[string]interface{})
+		serverInfo, ok := result["serverInfo"].(map[string]interface{})
 		require.True(t, ok)
 		assert.Equal(t, "test-channel", serverInfo["name"])
 
 		caps, ok := result["capabilities"].(map[string]interface{})
 		require.True(t, ok)
-		assert.Equal(t, true, caps["reply"])
-		assert.Equal(t, false, caps["permission_relay"])
+		experimental, ok := caps["experimental"].(map[string]interface{})
+		require.True(t, ok)
+		channelCaps, ok := experimental[channelCapabilityKey].(map[string]interface{})
+		require.True(t, ok)
+		assert.Equal(t, true, channelCaps["reply"])
+		assert.Equal(t, false, channelCaps["permission_relay"])
 
 		assert.Equal(t, "test instructions", result["instructions"])
 	})
@@ -257,6 +264,113 @@ func TestHandleChannelMessage(t *testing.T) {
 		require.NotNil(t, resp)
 		assert.NotNil(t, resp.Error)
 		assert.Equal(t, -32601, resp.Error.Code)
+	})
+}
+
+// channelReply sends one raw JSON-RPC message through the dispatcher and
+// returns the reply as a client reads it, or nil when there is none.
+func channelReply(t *testing.T, raw string) map[string]json.RawMessage {
+	t.Helper()
+
+	var msg channelMessage
+	require.NoError(t, json.Unmarshal([]byte(raw), &msg))
+
+	resp := handleChannelMessage(context.Background(), &msg)
+	if resp == nil {
+		return nil
+	}
+	data, err := json.Marshal(resp)
+	require.NoError(t, err)
+
+	var reply map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal(data, &reply))
+	return reply
+}
+
+func TestChannelInitialize_ProtocolForm(t *testing.T) {
+	oldName := channelName
+	oldReply := channelEnableReply
+	oldPerm := channelEnablePermRelay
+	defer func() {
+		channelName = oldName
+		channelEnableReply = oldReply
+		channelEnablePermRelay = oldPerm
+	}()
+	channelName = "test-channel"
+	channelEnableReply = false
+	channelEnablePermRelay = true
+
+	tests := []struct {
+		name   string
+		params string
+		want   string
+	}{
+		{"SupportedVersion", `{"protocolVersion":"2024-11-05"}`, mcp.ProtocolVersion20241105},
+		{"NewestHandshakeVersion", `{"protocolVersion":"2025-11-25"}`, mcp.ProtocolVersion20251125},
+		{"UnknownVersion", `{"protocolVersion":"1999-01-01"}`, mcp.LATEST_LEGACY_PROTOCOL_VERSION},
+		{"VersionWithoutHandshake", `{"protocolVersion":"2026-07-28"}`, mcp.LATEST_LEGACY_PROTOCOL_VERSION},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			reply := channelReply(t, `{"jsonrpc":"2.0","id":1,"method":"initialize","params":`+tt.params+`}`)
+			require.NotNil(t, reply)
+			require.NotContains(t, reply, "error")
+
+			var fields map[string]json.RawMessage
+			require.NoError(t, json.Unmarshal(reply["result"], &fields))
+			require.Contains(t, fields, "protocolVersion")
+			require.Contains(t, fields, "serverInfo")
+			require.Contains(t, fields, "capabilities")
+			assert.NotContains(t, fields, "server_info")
+
+			var result mcp.InitializeResult
+			require.NoError(t, json.Unmarshal(reply["result"], &result))
+			assert.Equal(t, tt.want, result.ProtocolVersion)
+			assert.Equal(t, "test-channel", result.ServerInfo.Name)
+			assert.Equal(t, version.Short(), result.ServerInfo.Version)
+
+			// The protocol defines every capability as an object.
+			var caps map[string]map[string]interface{}
+			require.NoError(t, json.Unmarshal(fields["capabilities"], &caps))
+			assert.Equal(t, map[string]interface{}{
+				"reply":            false,
+				"permission_relay": true,
+			}, caps["experimental"][channelCapabilityKey])
+		})
+	}
+
+	t.Run("ParamsOfTheWrongType", func(t *testing.T) {
+		reply := channelReply(t, `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":7}}`)
+		require.NotNil(t, reply)
+		assert.NotContains(t, reply, "result")
+
+		var rpcErr channelRPCError
+		require.NoError(t, json.Unmarshal(reply["error"], &rpcErr))
+		assert.Equal(t, mcp.INVALID_PARAMS, rpcErr.Code)
+	})
+}
+
+func TestChannelNotification_GetsNoReply(t *testing.T) {
+	for _, method := range []string{
+		"notifications/initialized",
+		"notifications/cancelled",
+		"nonexistent",
+		"ping",
+		"initialize",
+	} {
+		t.Run(method, func(t *testing.T) {
+			assert.Nil(t, channelReply(t, `{"jsonrpc":"2.0","method":"`+method+`"}`))
+		})
+	}
+
+	t.Run("RequestWithUnknownMethodStillFails", func(t *testing.T) {
+		reply := channelReply(t, `{"jsonrpc":"2.0","id":9,"method":"notifications/initialized"}`)
+		require.NotNil(t, reply)
+		assert.Equal(t, "9", string(reply["id"]))
+
+		var rpcErr channelRPCError
+		require.NoError(t, json.Unmarshal(reply["error"], &rpcErr))
+		assert.Equal(t, mcp.METHOD_NOT_FOUND, rpcErr.Code)
 	})
 }
 
