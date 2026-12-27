@@ -223,7 +223,7 @@ func (p *OIDCProvider) resolveSessionPrincipal(ctx context.Context, identity Ses
 func (p *OIDCProvider) resolveSubject(ctx context.Context, identity SessionIdentity) (*User, error) {
 	// A go-qrdb-verified factor login names its user by the id go-qrdb bound
 	// to the factor, so the subject (a username for a passkey) is never the
-	// key (ruling 254 option 1). The lookup stays inside the login's tenant.
+	// key. The lookup stays inside the login's tenant.
 	if identity.UserID != 0 {
 		return principalOrMiss(p.identityStore.GetUser(ctx, identity.TenantID, identity.UserID))
 	}

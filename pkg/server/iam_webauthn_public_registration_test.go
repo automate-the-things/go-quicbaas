@@ -19,10 +19,10 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
 )
 
-// A WebAuthn ceremony never creates an account (ruling 189, #482).
-// Self-service registration creates the account in the broker and the
-// ceremony only binds a credential to it. quicbaas used to forward the
-// operator's iam.self_service_registration.enabled decision as go-xkms's
+// A WebAuthn ceremony never creates an account (#482). Self-service
+// registration creates the account in the broker and the ceremony only binds a
+// credential to it. quicbaas used to forward the operator's
+// iam.self_service_registration.enabled decision as go-xkms's
 // AllowPublicRegistration, so a ceremony created the account itself — with the
 // email as its username — and the broker's own create then collided on the
 // email. quicbaas's own relying party is covered in pkg/iam

@@ -328,7 +328,7 @@ func TestCreateSession_SystemCallerInAnotherTenantIsRefused(t *testing.T) {
 
 // Generating another account's backup codes replaces its recovery codes and
 // returns the new set: a users:update profile editor is refused it, and the
-// tenant-admin grant passes (owner ruling 361c, #3864).
+// tenant-admin grant passes (#3864).
 func TestGenerateBackupCodes_CrossUserWithoutTenantsDeleteIsForbidden(t *testing.T) {
 	f := newCrossUserFixture(t, true)
 	w := httptest.NewRecorder()

@@ -284,10 +284,10 @@ func TestWebAuthnServiceFactory_AttestationConveyance(t *testing.T) {
 }
 
 // TestXKMSWebAuthnConfig_PublicRegistrationClosed proves the per-tenant
-// relying party never lets a ceremony create an account (ruling 189, #482):
-// self-service registration creates the account in the broker and the
-// ceremony only binds a credential to it. The setting is written as an
-// explicit false rather than left to go-xkms's nil default.
+// relying party never lets a ceremony create an account (#482): self-service
+// registration creates the account in the broker and the ceremony only binds a
+// credential to it. The setting is written as an explicit false rather than
+// left to go-xkms's nil default.
 func TestXKMSWebAuthnConfig_PublicRegistrationClosed(t *testing.T) {
 	t.Parallel()
 	cfg := xkmsWebAuthnConfig(WebAuthnFactoryConfig{
