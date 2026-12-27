@@ -15,6 +15,7 @@ package signalbridge
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/jeremyhahn/go-libsignal/pkg/keys/identity"
@@ -146,83 +147,157 @@ func TestNewLibSignalAdapter_Serializer(t *testing.T) {
 	}
 }
 
-// TestLibSignalAdapter_EncryptDecrypt_RoundTrip exercises a full
-// Signal Protocol ratchet between two adapters: Alice fetches Bob's
-// bundle, encrypts a message, Bob decrypts and recovers the
-// plaintext. This covers the mainline crypto path end-to-end.
-func TestLibSignalAdapter_EncryptDecrypt_RoundTrip(t *testing.T) {
-	alice := NewLibSignalAdapter()
-	bob := NewLibSignalAdapter()
+// ACI values are canonical Signal ServiceId UUIDs. libsignal rejects address
+// names that are not valid ServiceId strings when it serializes the session,
+// so a round trip must use well-formed UUIDs.
+const (
+	aliceACI = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+	bobACI   = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+)
 
-	// ACI values are canonical Signal ServiceId UUIDs. libsignal rejects
-	// address names that are not valid ServiceId strings when it serializes
-	// the session, so the round-trip must use well-formed UUIDs.
-	const (
-		aliceACI = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
-		bobACI   = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
-	)
+// bundlePair is two adapters with identities, and Bob's bundle as Alice
+// fetches it.
+type bundlePair struct {
+	alice, bob *LibSignalAdapter
+	fetched    PreKeyBundleFetch
+}
 
-	// Both parties have identities.
-	aliceMat, err := alice.GenerateIdentityKeyPair()
-	if fipsOnlyRefused(t, err) {
-		return
-	}
-	if err != nil {
+// newBundlePair builds a bundlePair whose bundle keys are exactly the bytes
+// GeneratePreKeyBundle returns. It returns nil when FIPS-only mode refuses the
+// protocol.
+func newBundlePair(t *testing.T) *bundlePair {
+	t.Helper()
+	alice, bob := NewLibSignalAdapter(), NewLibSignalAdapter()
+	if _, err := alice.GenerateIdentityKeyPair(); fipsOnlyRefused(t, err) {
+		return nil
+	} else if err != nil {
 		t.Fatalf("alice id: %v", err)
 	}
-	_ = aliceMat
 	if _, err := bob.GenerateIdentityKeyPair(); err != nil {
 		t.Fatalf("bob id: %v", err)
 	}
-	bobBundle, err := bob.GeneratePreKeyBundle(SignalAccount{ACI: bobACI}, 5, 2)
+	up, err := bob.GeneratePreKeyBundle(SignalAccount{ACI: bobACI}, 5, 2)
 	if err != nil {
 		t.Fatalf("bob bundle: %v", err)
 	}
+	return &bundlePair{alice: alice, bob: bob, fetched: PreKeyBundleFetch{
+		RecipientACI:    bobACI,
+		DeviceID:        1,
+		RegistrationID:  77,
+		IdentityKey:     up.IdentityKey,
+		SignedPreKeyID:  up.SignedPreKeyID,
+		SignedPreKeyPub: up.SignedPreKeyPub,
+		SignedPreKeySig: up.SignedPreKeySig,
+		PreKeyID:        up.OneTimePreKeys[0].ID,
+		PreKeyPub:       up.OneTimePreKeys[0].Public,
+		KyberPreKeyID:   up.KyberPreKeys[0].ID,
+		KyberPreKeyPub:  up.KyberPreKeys[0].Public,
+		KyberPreKeySig:  up.KyberPreKeys[0].Signature,
+	}}
+}
 
-	// Alice encrypts to Bob. fetchBundle returns Bob's bundle.
-	fetch := func(aci string, dev uint32) (PreKeyBundleFetch, error) {
-		return PreKeyBundleFetch{
-			RecipientACI:    bobACI,
-			DeviceID:        1,
-			RegistrationID:  77,
-			IdentityKey:     bob.identityKeyPair.PublicKey().Serialize()[1:],
-			SignedPreKeyID:  bobBundle.SignedPreKeyID,
-			SignedPreKeyPub: bobBundle.SignedPreKeyPub[1:],
-			SignedPreKeySig: bobBundle.SignedPreKeySig,
-			PreKeyID:        bobBundle.OneTimePreKeys[0].ID,
-			PreKeyPub:       bobBundle.OneTimePreKeys[0].Public[1:],
-			KyberPreKeyID:   bobBundle.KyberPreKeys[0].ID,
-			KyberPreKeyPub:  bobBundle.KyberPreKeys[0].Public,
-			KyberPreKeySig:  bobBundle.KyberPreKeys[0].Signature,
-		}, nil
-	}
-	envs, err := alice.Encrypt(context.Background(), SignalAccount{ACI: aliceACI, DeviceID: 1}, OutboundMessage{
+// encrypt has Alice send "hello bob" with bundle as the fetched bundle.
+func (p *bundlePair) encrypt(bundle PreKeyBundleFetch) ([]OutboundEnvelope, error) {
+	return p.alice.Encrypt(context.Background(), SignalAccount{ACI: aliceACI, DeviceID: 1}, OutboundMessage{
 		ConversationID: bobACI,
 		Body:           "hello bob",
 		Timestamp:      12345,
-	}, fetch)
+	}, func(string, uint32) (PreKeyBundleFetch, error) { return bundle, nil })
+}
+
+// roundTrip has Alice encrypt to the fetched bundle and Bob recover the text.
+func (p *bundlePair) roundTrip(t *testing.T) {
+	t.Helper()
+	envs, err := p.encrypt(p.fetched)
 	if err != nil {
 		t.Fatalf("encrypt: %v", err)
 	}
 	if len(envs) != 1 {
 		t.Fatalf("want 1 envelope got %d", len(envs))
 	}
-
-	// Bob decrypts what Alice sent.
-	inbound := InboundEnvelope{
+	msg, err := p.bob.Decrypt(context.Background(), SignalAccount{ACI: bobACI, DeviceID: 1}, InboundEnvelope{
 		ID:             1,
 		Type:           envs[0].EnvelopeType,
 		SourceACI:      aliceACI,
 		SourceDeviceID: 1,
 		Content:        envs[0].Content,
 		Timestamp:      envs[0].Timestamp,
-	}
-	msg, err := bob.Decrypt(context.Background(), SignalAccount{ACI: bobACI, DeviceID: 1}, inbound)
+	})
 	if err != nil {
 		t.Fatalf("decrypt: %v", err)
 	}
 	if msg.Body != "hello bob" {
 		t.Fatalf("body: %q", msg.Body)
+	}
+}
+
+// TestLibSignalAdapter_EncryptAcceptsSerializedBundleKeys exercises a full
+// Signal Protocol exchange between two adapters: Alice fetches Bob's bundle,
+// with the keys in the serialized form Bob published, encrypts a message, and
+// Bob recovers the plaintext.
+func TestLibSignalAdapter_EncryptAcceptsSerializedBundleKeys(t *testing.T) {
+	p := newBundlePair(t)
+	if p == nil {
+		return
+	}
+	p.roundTrip(t)
+
+	// Bob drops a one-time pre-key when a session uses it, so a pre-key that
+	// is still stored was skipped.
+	held, err := p.bob.preKeyStore.ContainsPreKey(p.fetched.PreKeyID)
+	if err != nil {
+		t.Fatalf("contains prekey: %v", err)
+	}
+	if held {
+		t.Fatal("the session did not use the one-time pre-key")
+	}
+}
+
+// TestLibSignalAdapter_EncryptWithoutOneTimePreKey covers a recipient whose
+// one-time pre-keys are used up: the bundle has none, and the session is built
+// without it.
+func TestLibSignalAdapter_EncryptWithoutOneTimePreKey(t *testing.T) {
+	p := newBundlePair(t)
+	if p == nil {
+		return
+	}
+	p.fetched.PreKeyID = 0
+	p.fetched.PreKeyPub = nil
+	p.roundTrip(t)
+}
+
+// TestLibSignalAdapter_EncryptRejectsMalformedBundleKeys asserts that each
+// Curve25519 key of a fetched bundle must be the type byte and 32 key bytes.
+func TestLibSignalAdapter_EncryptRejectsMalformedBundleKeys(t *testing.T) {
+	p := newBundlePair(t)
+	if p == nil {
+		return
+	}
+	keys := map[string]func(*PreKeyBundleFetch) *[]byte{
+		"identity key":    func(b *PreKeyBundleFetch) *[]byte { return &b.IdentityKey },
+		"signed prekey":   func(b *PreKeyBundleFetch) *[]byte { return &b.SignedPreKeyPub },
+		"one-time prekey": func(b *PreKeyBundleFetch) *[]byte { return &b.PreKeyPub },
+	}
+	malformed := map[string]func([]byte) []byte{
+		"no type byte": func(k []byte) []byte { return k[1:] },
+		"wrong type":   func(k []byte) []byte { return append([]byte{0x06}, k[1:]...) },
+		"too long":     func(k []byte) []byte { return append(append([]byte{}, k...), 0) },
+	}
+	for keyName, field := range keys {
+		for faultName, corrupt := range malformed {
+			t.Run(keyName+"/"+faultName, func(t *testing.T) {
+				bad := p.fetched
+				key := field(&bad)
+				*key = corrupt(*key)
+				_, err := p.encrypt(bad)
+				if !IsKind(err, ErrKindProtocol) {
+					t.Fatalf("want a protocol error, got %v", err)
+				}
+				if !strings.Contains(err.Error(), keyName) {
+					t.Fatalf("error does not name the %s: %v", keyName, err)
+				}
+			})
+		}
 	}
 }
 

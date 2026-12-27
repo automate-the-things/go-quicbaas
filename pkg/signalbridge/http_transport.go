@@ -253,9 +253,16 @@ func (h *HTTPTransport) FetchPreKeyBundle(ctx context.Context, account SignalAcc
 		}
 		if dev.PreKey != nil {
 			bundle.PreKeyID = uint32(dev.PreKey.KeyId)
-			if pk, err := base64.StdEncoding.DecodeString(dev.PreKey.PublicKey); err == nil {
-				bundle.PreKeyPub = pk
+			// An empty PreKeyPub means the recipient has no one-time pre-key,
+			// so one that was sent but cannot be read must not become empty.
+			pk, err := base64.StdEncoding.DecodeString(dev.PreKey.PublicKey)
+			if err != nil {
+				return PreKeyBundleFetch{}, wrapError(op, ErrKindProtocol, err, "decode one-time prekey")
 			}
+			if len(pk) == 0 {
+				return PreKeyBundleFetch{}, newError(op, ErrKindProtocol, "one-time prekey is empty")
+			}
+			bundle.PreKeyPub = pk
 		}
 		if dev.PqPreKey != nil {
 			bundle.KyberPreKeyID = uint32(dev.PqPreKey.KeyId)
