@@ -64,13 +64,25 @@ func TestSecretsAtRestEncrypted(t *testing.T) {
 	}
 }
 
-// TestNodeBarrier_AbsentIsNil: without a node, and with a node that runs
-// without a seal, the barrier is a plain nil and not a nil inside an interface.
+// TestNodeBarrier_AbsentIsNil: without a node the barrier is a plain nil and
+// not a nil inside an interface. A node that runs without a seal has a barrier
+// that says so: go-qrdb gives it service.NewSealDisabledBarrierService, which
+// reports strategy none, and that does not count as encryption.
 func TestNodeBarrier_AbsentIsNil(t *testing.T) {
 	srv := withTempServer(t)
 	assert.True(t, srv.nodeBarrier() == nil, "no node")
+
 	withSecretsTestNode(t, srv)
-	assert.True(t, srv.nodeBarrier() == nil, "a node without a seal")
+	barrier := srv.nodeBarrier()
+	require.NotNil(t, barrier, "a node without a seal")
+	status, err := barrier.BarrierStatus(context.Background())
+	require.NoError(t, err)
+	require.NotNil(t, status)
+	assert.Equal(t, string(qrdbsdk.StrategyNone), status.Strategy)
+
+	encrypted, err := secretsAtRestEncrypted(context.Background(), barrier)
+	require.NoError(t, err)
+	assert.False(t, encrypted, "a node without a seal encrypts nothing")
 }
 
 func TestStartSecrets_WithoutSealRefuses(t *testing.T) {
@@ -86,7 +98,7 @@ func TestStartSecrets_WithoutSealRefuses(t *testing.T) {
 	require.ErrorIs(t, err, secrets.ErrAtRestEncryptionRequired)
 }
 
-// TestStartSecrets_ConfigCannotClaimASeal: the node runs without a barrier, so
+// TestStartSecrets_ConfigCannotClaimASeal: the node runs without a seal, so
 // a configuration that says otherwise does not let secrets through.
 func TestStartSecrets_ConfigCannotClaimASeal(t *testing.T) {
 	srv := withSecretsTestNode(t, withTempServer(t))
