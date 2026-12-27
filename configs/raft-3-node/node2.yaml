@@ -3,7 +3,7 @@
 # Tolerates 1 node failure while maintaining quorum
 #
 # Usage:
-#   quicbaasd --config configs/raft-3-node/node2.yaml
+#   quicbaasd node --discovery static --config configs/raft-3-node/node2.yaml
 #   docker compose -f configs/docker/docker-compose.raft-3-node.yaml up
 
 server:

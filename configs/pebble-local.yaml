@@ -3,7 +3,7 @@
 # Best for: Single-node deployments, development with persistence
 #
 # Usage:
-#   quicbaasd --config configs/pebble-local.yaml
+#   quicbaasd start --config configs/pebble-local.yaml
 #   docker compose -f configs/docker/docker-compose.pebble-local.yaml up
 
 server:

@@ -4,7 +4,7 @@
 # Best for: Testing Raft behavior, development, CI/CD
 #
 # Usage:
-#   quicbaasd --config configs/raft-single-node.yaml
+#   quicbaasd cluster --config configs/raft-single-node.yaml
 #   docker compose -f configs/docker/docker-compose.raft-single-node.yaml up
 
 server:

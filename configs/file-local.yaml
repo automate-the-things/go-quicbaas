@@ -4,7 +4,7 @@
 # Best for: Development, debugging, low-volume deployments
 #
 # Usage:
-#   quicbaasd --config configs/file-local.yaml
+#   quicbaasd start --config configs/file-local.yaml
 #   docker compose -f configs/docker/docker-compose.file-local.yaml up
 
 server:
@@ -37,6 +37,8 @@ server:
 # File storage configuration
 # Data is stored as individual files in this directory
 storage:
+  # `quicbaasd start` always stores in Pebble; the `memory` and `file` backends
+  # apply to a server embedded in a program.
   backend: "file"
   data_dir: "./data/kv"
 

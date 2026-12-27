@@ -1,9 +1,9 @@
 # QuicBaaS Memory Configuration
 # In-memory storage for testing and development
-# Data is NOT persisted - all data is lost on restart
+# The memory backend does NOT persist data - all data is lost on restart
 #
 # Usage:
-#   quicbaasd --config configs/memory.yaml
+#   quicbaasd start --data-dir ./data --config configs/memory.yaml
 #   docker compose -f configs/docker/docker-compose.memory.yaml up
 
 server:
@@ -35,6 +35,8 @@ server:
 
 # In-memory storage (no persistence)
 storage:
+  # `quicbaasd start` always stores in Pebble; the `memory` and `file` backends
+  # apply to a server embedded in a program.
   backend: "memory"
   data_dir: ""  # Empty = in-memory
   cache_size: 134217728  # 128MB
