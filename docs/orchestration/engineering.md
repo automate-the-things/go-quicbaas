@@ -1692,6 +1692,11 @@ spawned with; a prompt that names another one is refused as invalid.
 | The node already runs the session, because an earlier answer was lost | The prompt goes to the running process |
 | The node refuses or fails the resume | `ErrSessionResumeFailed`, recorded as for a local session. The next prompt tries again |
 
+Each prompt the control plane sends to a node carries the sequence of the last
+event in the session's log. The node numbers the events of the turn after it,
+so a node that restarted goes on where the log ends, and it answers once the
+control plane has acknowledged them, or after two seconds.
+
 A session in a workspace its node provisioned by name is resumed by that name:
 the node takes the workspace's hold again and writes its specification files,
 and a node that provisions none has the new process ended and the resume

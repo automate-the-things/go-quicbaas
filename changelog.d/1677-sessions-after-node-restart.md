@@ -5,5 +5,6 @@
 
 ### Fixed
 
+- The events of a session on a fleet node reach its log after the node restarts. The node numbered them from 1 again, and the control plane took them for events it already held (#1677).
 - A session that is not persistent is closed with the reason `node_restart` when its fleet node restarts. It stayed `active`, and a prompt answered "session not found" (#1677).
 - A session whose fleet node cannot resume it answers with an error that names the node's restart, and keeps its record. REST answers 409 and gRPC `FAILED_PRECONDITION` (#1677).

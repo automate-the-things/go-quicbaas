@@ -875,6 +875,7 @@ func (b *RemoteACPBackend) Prompt(ctx context.Context, req *PromptRequest) (*Pro
 		Model:        req.Model,
 		SystemPrompt: req.SystemPrompt,
 		TenantId:     b.registration.TenantID,
+		LogEnd:       req.LogEnd,
 	})
 	if rpcErr != nil {
 		// See promptError: the daemon's turn-failure evidence and whether the
