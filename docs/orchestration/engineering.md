@@ -2664,6 +2664,9 @@ dispatcher**. A verified webhook delivery says work appeared; polling first
 turns that one call into a running job, where dispatching first would start
 whatever was already queued and leave the new issue for the next tick.
 
+After a restart, a nudge only polls until every resumed job holds its lease or
+has ended; the dispatcher's first sweep then takes the queue.
+
 ### The worker's workspace — cloned by the container, never by the daemon
 
 **The daemon does no clone, copy or worktree.** A daemon that cloned would own
