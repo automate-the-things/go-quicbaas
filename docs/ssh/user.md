@@ -50,8 +50,9 @@ quicbaas ssh keys get --name fleet-deploy
 quicbaas ssh keys import --name old-deploy --from-file ~/.ssh/id_ed25519
 ```
 
-The command asks for the passphrase when the key has one. It does not delete the
-file. Delete it yourself, or the key can still leak from there.
+The command always asks for a passphrase and refuses an empty one. When the key
+has none, type any text; it is not used. The command does not delete the file. Delete
+it yourself, or the key can still leak from there.
 
 ## Retire a Key
 
@@ -85,7 +86,7 @@ false host look right.
 | Symptom | Cause |
 |---|---|
 | No command exports the private key | There is none. Use `keys export` for the public half |
-| Status 503, `ssh is not configured on this server` | The server is not sealed and has no `xkms.url` |
+| Status 503, `ssh client is not configured on this server` (gRPC: `ssh is not configured on this server`) | The server has its seal disabled and has no `xkms.url` |
 | Deploy fails in the SSH handshake | The public key is not in the target's `authorized_keys`, or it is there for another user |
 | Deploy refuses the host key | The host is not pinned, or it is pinned under another scope or owner |
 | `generate` is refused but `list` works | The permission `keys:create` is missing |
