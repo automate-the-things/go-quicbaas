@@ -701,8 +701,8 @@ func runNode(cmd *cobra.Command, args []string) error {
 	cfg.Discovery.Enabled = true
 	if cmd.Flags().Changed("discovery") {
 		cfg.Discovery.Type = discoveryType
-	} else {
-		cfg.Discovery.Type = "multicast" // Default to multicast.
+	} else if cfg.Discovery.Type == "" {
+		cfg.Discovery.Type = "multicast" // Neither the flag nor the configuration names one.
 	}
 
 	// Handle static discovery join addresses.

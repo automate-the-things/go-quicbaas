@@ -71,6 +71,11 @@ joining the Raft group, and lease-driven dynamic add/remove) are owned by
 forming one. For peer discovery, bootstrap, and the opt-in dynamic membership
 manager, see go-qrdb's `docs/discovery.md`.
 
+### Discovery type
+
+A cluster node takes its discovery type from the `--discovery` flag, then from
+`discovery.type` in the configuration, then the default, `multicast`.
+
 ### Raft TLS paths
 
 `raft.tls_ca_file`, `raft.tls_cert_file` and `raft.tls_key_file` belong

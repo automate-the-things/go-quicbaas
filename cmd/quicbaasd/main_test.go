@@ -2800,6 +2800,39 @@ func TestRunNode_DirectCall_StaticDiscoveryWithJoinAddresses(t *testing.T) {
 
 // TestRunNode_DirectCall_ExplicitDiscovery calls runNode with an explicitly
 // changed discovery flag to cover the "discovery changed" branch (line 468).
+// TestRunNode_DiscoveryTypeOrder proves the order for discovery.type: the
+// flag, then the configuration, then multicast.
+func TestRunNode_DiscoveryTypeOrder(t *testing.T) {
+	tests := []struct {
+		name, flag, configured, want string
+	}{
+		{"flag wins over configuration", "dns", "static", "dns"},
+		{"flag equal to its default wins", "multicast", "static", "multicast"},
+		{"configuration wins over the default", "", "static", "static"},
+		{"default when nothing is set", "", "", "multicast"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			log = createTestLogger(t)
+			cfg = config.Default()
+			cfg.Storage.DataDir = t.TempDir()
+			cfg.Server.Shards = []uint64{1, 2}
+			cfg.Server.EntityShardPins = map[string]uint64{"user": 99}
+			cfg.Server.Unix.Enabled = false
+			cfg.Discovery.Type = tt.configured
+			raftAddress = ""
+
+			cmd := newTestCmdWithDiscoveryFlags()
+			if tt.flag != "" {
+				require.NoError(t, cmd.Flags().Set("discovery", tt.flag))
+			}
+
+			require.ErrorContains(t, runNode(cmd, nil), "invalid routing config")
+			assert.Equal(t, tt.want, cfg.Discovery.Type)
+		})
+	}
+}
+
 func TestRunNode_DirectCall_ExplicitDiscovery(t *testing.T) {
 	testLog := createTestLogger(t)
 	log = testLog
