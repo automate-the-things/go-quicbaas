@@ -18,6 +18,8 @@ package iam_test
 
 import (
 	"fmt"
+	"io"
+	"net/http"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -151,12 +153,13 @@ func TestAppRegistration(t *testing.T) {
 	})
 }
 
-// TestAppSecretRotation tests rotating application client secrets.
+// TestAppSecretRotation tests rotating application client secrets. Rotation
+// takes tenants:create, which only the system tenant holds: a tenant's
+// administrator is refused it, and the system admin, who acts in no other
+// tenant, rotates the secret of an app in the system tenant.
 func TestAppSecretRotation(t *testing.T) {
 	base := setupTestCluster(t)
 	defer base.Close()
-	// The test creates its own tenant as the system admin and works inside it,
-	// so the app calls go as the system admin acting in the URL's tenant.
 	cluster := base.asSystemAdmin()
 
 	tenantID := sharedTenantForTests(t, cluster, "app")
@@ -169,14 +172,31 @@ func TestAppSecretRotation(t *testing.T) {
 		"grant_types":   []string{"client_credentials"},
 	}
 
+	tenantAdmin := cluster.inTenant(t, tenantID)
+	var tenantApp iam.Application
+	require.NoError(t, tenantAdmin.postJSON(fmt.Sprintf("/api/v1/tenants/%s/apps", tenantID), appReq, &tenantApp))
+
+	// The tenant administrator is refused the rotation
+	resp, err := tenantAdmin.doHTTPRequest(http.MethodPost,
+		fmt.Sprintf("/api/v1/tenants/%s/apps/%s/rotate-secret", tenantID, tenantApp.ClientID), nil)
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	respBody, err := io.ReadAll(resp.Body)
+	require.NoError(t, err)
+	require.Equal(t, http.StatusForbidden, resp.StatusCode,
+		"a tenant administrator must be refused rotate-secret: %s", respBody)
+
+	// The system admin rotates the secret of an app in the system tenant
+	systemApps := fmt.Sprintf("/api/v1/tenants/%s/apps", iam.SystemTenantID)
 	var app iam.Application
-	require.NoError(t, cluster.inTenant(t, tenantID).postJSON(fmt.Sprintf("/api/v1/tenants/%s/apps", tenantID), appReq, &app))
+	require.NoError(t, cluster.postJSON(systemApps, appReq, &app))
+	defer func() {
+		assert.NoError(t, cluster.deleteJSON(systemApps+"/"+app.ClientID), "delete the system tenant's app")
+	}()
 	originalSecret := app.ClientSecret
 
-	// Rotate secret
 	var rotated iam.Application
-	err := cluster.inTenant(t, tenantID).postJSON(fmt.Sprintf("/api/v1/tenants/%s/apps/%s/rotate-secret", tenantID, app.ClientID), nil, &rotated)
-	require.NoError(t, err)
+	require.NoError(t, cluster.postJSON(systemApps+"/"+app.ClientID+"/rotate-secret", nil, &rotated))
 
 	// New secret should be different
 	assert.NotEqual(t, originalSecret, rotated.ClientSecret)
