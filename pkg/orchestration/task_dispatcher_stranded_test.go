@@ -44,13 +44,11 @@ func strandedTask(id, jobID string, age time.Duration) *Task {
 // refused, so nothing is written to it and no line appears in the log.
 //
 // ClaimTaskSpawn writes the job's identity onto the task BEFORE starting the
-// job, which is what deduplicates concurrent spawners. Its comment says the
-// leftover — "a task naming a job with no live lease" — is "the state the
-// reaper already exists to resolve". It is not: JobReaper.Sweep lists LEASES,
-// so a task whose lease was never acquired, or whose lease was correctly
-// released, has nothing for the reaper to find. Measured on the burn-in node:
-// pending=4 inflight=0 slots=0 dispatched=0, and not one refusal naming any of
-// them.
+// job, which is what deduplicates concurrent spawners. A spawner that dies in
+// between leaves a task naming a job with no live lease, and the reaper cannot
+// resolve that: JobReaper.Sweep lists LEASES, so a task whose lease was never
+// acquired, or whose lease was correctly released, has nothing for the reaper to
+// find. The dispatcher's sweep has to free it.
 func TestTaskDispatcher_FreesATaskWhoseJobHoldsNoLease(t *testing.T) {
 	t.Parallel()
 	fix := newDispatcherFixture(t, 3, strandedTask("stranded", "job-gone", 2*testPollerLeaseTTL))

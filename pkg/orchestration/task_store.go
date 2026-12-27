@@ -423,28 +423,22 @@ func NewTaskStore(kv interfaces.KVStore, arbiter TaskClaimArbiter, opts ...Store
 // is straight to in_progress and routing it through claimed would invent a
 // claimant that does not exist.
 //
-// Without this edge the engine had no edge at all, and the task stayed pending
-// for the whole life of its job. Measured on the burn-in node (go-truststrap#14,
-// 2026-09-21): a task adopted at 02:13:49 and merged at 02:28:06 read `pending`
-// for those fourteen minutes and went straight to `completed`. Every reader of
-// Task.Status — the API, `orchestrator task get`, the task list, the label
-// reconciler's claim sweep — called a running delivery queued, and anything
-// reasoning from StatusChangedAt saw a fourteen-minute-old pending task, which
-// is also the signature of a stranded binding: a healthy run and a real stall
-// were indistinguishable by the record (go-quicbaas#966).
+// Without this edge the task would stay pending for the whole life of its job.
+// Every reader of Task.Status — the API, `orchestrator task get`, the task list,
+// the label reconciler's claim sweep — would call a running delivery queued, and
+// anything reasoning from StatusChangedAt would see an old pending task, which is
+// also the signature of a stranded binding: a healthy run and a real stall would
+// be indistinguishable by the record (go-quicbaas#966).
 //
 // WHY failed -> pending EXISTS. A task fails for two very different reasons and
-// this table could not tell them apart: the work was impossible, or the fleet
-// broke underneath it. The engine already knows the difference —
-// operatorFaultClasses separates them and Task.ChargedAttempts refunds an
-// environment fault so a blip does not spend the budget — but all of that
-// arithmetic was unreachable once the task landed here, because from a terminal
-// state nothing can ever dispatch again. Measured on the burn-in node
-// 2026-09-13: of eighteen failed-or-blocked tasks, NINE died from container and
-// daemon faults during a deploy window, every one of them permanently, and the
-// only recovery was DeleteTask — which frees the source index by destroying the
-// task's history. A queue that cannot drain itself after a fleet disturbance is
-// not a queue.
+// the status alone cannot tell them apart: the work was impossible, or the fleet
+// broke underneath it. The engine knows the difference — operatorFaultClasses
+// separates them and Task.ChargedAttempts refunds an environment fault so a blip
+// does not spend the budget — but all of that arithmetic is unreachable from a
+// terminal state, because nothing can ever dispatch the task again. Without this
+// edge the only recovery would be DeleteTask, which frees the source index by
+// destroying the task's history. A queue that cannot drain itself after a fleet
+// disturbance is not a queue.
 //
 // WHY blocked -> completed EXISTS. A parked task is sometimes finished by a
 // person rather than by another attempt: the owner reads the question, decides
@@ -459,9 +453,7 @@ func NewTaskStore(kv interfaces.KVStore, arbiter TaskClaimArbiter, opts ...Store
 // decision that records TaskConcludedReadmitted and preserves the prior
 // attempts. Nothing readmits a task automatically: a task that failed because
 // the work is impossible stays failed until a person says otherwise. That is
-// why this is one edge and not a general un-terminal, and why the safer half of
-// the fix — concluding an environment fault as blocked rather than failed in the
-// first place, so no operator action is needed at all — is still owed.
+// why this is one edge and not a general un-terminal.
 var taskTransitions = map[TaskStatus]map[TaskStatus]struct{}{
 	TaskStatusPending: {
 		TaskStatusClaimed:    {},
@@ -1592,9 +1584,7 @@ func (s *taskStore) readmit(ctx context.Context, tenantID, taskID string) error 
 		// SpawnedJobID as one with a live attempt and skips it — not as a
 		// refusal with a reason, but with a bare `continue`, so the task is
 		// neither dispatched nor explained. It sits at pending for ever and
-		// nothing in the log says why. Measured on the burn-in node: five
-		// readmitted tasks against pending=5 inflight=1 slots=0 dispatched=0
-		// with not one refusal line to name them.
+		// nothing in the log says why.
 		//
 		// Readmission runs only from blocked or failed, and neither has an
 		// open attempt (taskAttemptOpen), so there is no live job whose
@@ -1613,9 +1603,7 @@ func (s *taskStore) readmit(ctx context.Context, tenantID, taskID string) error 
 		// Moving the task to pending restores its STATE; the dispatcher then
 		// asks whether it may spend an attempt, and a task readmitted at
 		// 3-of-3 charged is held forever with "attempt budget exhausted" —
-		// pending, visible, and never dispatched. Measured on the burn-in node:
-		// twelve readmitted tasks sat at pending=12 inflight=0 dispatched=0
-		// until this was added.
+		// pending, visible, and never dispatched.
 		//
 		// THE HISTORY IS NOT REWRITTEN. Attempts keeps every attempt the task
 		// ever made and EnvironmentFaults is untouched — claiming the spent
