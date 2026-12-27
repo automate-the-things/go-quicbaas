@@ -19,6 +19,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/version"
 )
 
 // floorLoop opens the recipes' loop over GO_TOOL_DEPENDENCY_FLOORS.
@@ -133,6 +135,22 @@ printf '%s' "$floors"
 	}
 	if got, want := strings.TrimSpace(string(out)), "m.test/older@v0.54.0 m.test/pseudo@v0.54.0"; got != want {
 		t.Errorf("floors applied to buf = %q, want %q", got, want)
+	}
+}
+
+// TestInstallBuf_InstallsThePinnedVersion checks that a developer's buf is the
+// image's: `make install-buf` installs BUF_VERSION, whatever buf is on PATH.
+func TestInstallBuf_InstallsThePinnedVersion(t *testing.T) {
+	pins, err := version.Toolchain()
+	if err != nil {
+		t.Fatal(err)
+	}
+	recipe := repoMakeDryRun(t, "install-buf")
+	if want := "install github.com/bufbuild/buf/cmd/buf@" + pins["BUF_VERSION"]; !strings.Contains(recipe, want) {
+		t.Errorf("make -n install-buf does not run %q:\n%s", want, recipe)
+	}
+	if strings.Contains(recipe, "command -v buf") {
+		t.Errorf("make -n install-buf keeps a buf of another version:\n%s", recipe)
 	}
 }
 
