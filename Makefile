@@ -3844,7 +3844,7 @@ lint: lint-pre ## Run linters (naming gate + golangci-lint)
 # check-nolint about 1 s each, secure-analyzer-self-test 89 s (now three stage
 # targets; its hardware stage runs only secure-analyzer-integration). secure-analyzer
 # took 616 s, so it is split per tag set; see the times above its targets.
-lint-pre: fmt-check vet-integration verify-naming verify-sdk-licence check-nolint secure-analyzer secure-analyzer-self-test actionlint check-cloud-free ## Run the lint prerequisites (fmt-check, vet-integration, naming, nolint, secure-analyzer, actionlint, cloud-free deps)
+lint-pre: fmt-check vet-integration verify-naming verify-sdk-licence check-nolint secure-analyzer secure-analyzer-self-test actionlint check-cloud-free ## Run the lint prerequisites (fmt-check, vet-integration, naming, SDK licence, nolint, secure-analyzer, actionlint, cloud-free deps)
 
 .PHONY: actionlint
 # actionlint with shellcheck over the workflows (ci-template v1.21 make lint;
