@@ -45,6 +45,42 @@ func assertInvalid(t *testing.T, err error, names string) {
 	}
 }
 
+func TestDecode(t *testing.T) {
+	filter := object{"type": "user", "pattern": "user:eng-*"}
+	for _, tc := range []struct {
+		name string
+		in   interface{}
+		want *Limits
+	}{
+		{"none", nil, &Limits{}},
+		{"empty", object{}, &Limits{}},
+		{"both", object{
+			"denied_operations": list{"user:delete", ""},
+			"resource_filters":  list{filter},
+		}, &Limits{
+			DeniedPermissions: []string{"user:delete"},
+			ResourceScopes:    []ResourceScope{{ResourceType: "user", ResourcePattern: "user:eng-*"}},
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := Decode("op", tc.in)
+			if err != nil || !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("Decode() = %+v, %v; want %+v", got, err, tc.want)
+			}
+		})
+	}
+	t.Run("not an object", func(t *testing.T) {
+		if _, err := Decode("op", "text"); err == nil {
+			t.Fatal("expected an error")
+		}
+	})
+	t.Run("not encodable", func(t *testing.T) {
+		if _, err := Decode("op", make(chan int)); err == nil {
+			t.Fatal("expected an error")
+		}
+	})
+}
+
 func TestDecode_Unstored(t *testing.T) {
 	_, err := Decode("op", object{
 		"zone":                 "a",

@@ -674,7 +674,7 @@ func (c *adminClient) UpdateAssignment(ctx context.Context, assignmentID string,
 		return nil, errors.NewInvalidInput("iam.admin.UpdateAssignment", "request is required")
 	}
 	requiresMFA := req.RequiresMFA != nil && *req.RequiresMFA
-	if err := checkAdminAssignmentFieldsStored(requiresMFA, false, nil, req.Constraints); err != nil {
+	if err := checkAdminAssignmentFieldsStored("iam.admin.UpdateAssignment", requiresMFA, false, nil, req.Constraints); err != nil {
 		return nil, err
 	}
 
@@ -923,7 +923,8 @@ func validateCreateAdminAssignmentRequest(req *CreateAdminAssignmentRequest) err
 	if req.Scope != AdminScopeGlobal && req.ScopeID == "" {
 		return errors.NewInvalidInput("iam.admin.CreateAssignment", "scope ID is required for non-global scope")
 	}
-	return checkAdminAssignmentFieldsStored(req.RequiresMFA, req.RequiresApproval, req.ApproverIDs, req.Constraints)
+	return checkAdminAssignmentFieldsStored("iam.admin.CreateAssignment",
+		req.RequiresMFA, req.RequiresApproval, req.ApproverIDs, req.Constraints)
 }
 
 func validateAdminCheckRequest(req *AdminCheckRequest) error {
