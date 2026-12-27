@@ -1,0 +1,224 @@
+package documents
+
+import (
+	"bytes"
+	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"sync"
+	"testing"
+
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/policy"
+	"github.com/jeremyhahn/go-quicbaas/pkg/policy/kinds"
+)
+
+type memResolver struct {
+	mu     sync.Mutex
+	stores map[string]qrdbsdk.KVStore
+}
+
+func (r *memResolver) Resolve(_ context.Context, tenantID string) (qrdbsdk.KVStore, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	s, ok := r.stores[tenantID]
+	if !ok {
+		s = qrdbsdk.NewMemoryKVStore()
+		r.stores[tenantID] = s
+	}
+	return s, nil
+}
+
+var errNoKey = errors.New("test: no key")
+
+// hmacKeys is a fake Signer and Verifier keyed per tenant.
+type hmacKeys map[string][]byte
+
+func (k hmacKeys) Sign(_ context.Context, tenant string, payload []byte) (string, []byte, error) {
+	key, ok := k[tenant]
+	if !ok {
+		return "", nil, errNoKey
+	}
+	m := hmac.New(sha256.New, key)
+	m.Write(payload)
+	return tenant + "/policy", m.Sum(nil), nil
+}
+
+func (k hmacKeys) Verify(ctx context.Context, tenant, keyID string, payload, sig []byte) error {
+	if keyID != tenant+"/policy" {
+		return errNoKey
+	}
+	_, want, err := k.Sign(ctx, tenant, payload)
+	if err != nil {
+		return err
+	}
+	if !hmac.Equal(want, sig) {
+		return errors.New("test: mismatch")
+	}
+	return nil
+}
+
+type fakeKeys struct {
+	err   error
+	calls []string
+}
+
+func (f *fakeKeys) EnsureKey(_ context.Context, tenant string) error {
+	f.calls = append(f.calls, tenant)
+	return f.err
+}
+
+var testKeys = hmacKeys{"acme": []byte("acme-key"), "other": []byte("other-key")}
+
+func newService(t *testing.T, keys KeyProvisioner) *Service {
+	t.Helper()
+	e, err := kinds.New(testKeys)
+	if err != nil {
+		t.Fatalf("kinds.New: %v", err)
+	}
+	st, err := policy.NewStore(&memResolver{stores: map[string]qrdbsdk.KVStore{}}, e)
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	svc, err := New(st, testKeys, keys)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	return svc
+}
+
+func admission(version uint64) policy.Document {
+	return policy.Document{Kind: policy.KindAdmission, Name: "default", Version: version, Spec: json.RawMessage(`{"intake":"open"}`)}
+}
+
+func TestNewRefusesNil(t *testing.T) {
+	e, err := kinds.New(testKeys)
+	if err != nil {
+		t.Fatalf("kinds.New: %v", err)
+	}
+	st, err := policy.NewStore(&memResolver{stores: map[string]qrdbsdk.KVStore{}}, e)
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	cases := []struct {
+		name   string
+		store  *policy.Store
+		signer policy.Signer
+		keys   KeyProvisioner
+		want   error
+	}{
+		{"no store", nil, testKeys, &fakeKeys{}, ErrNoStore},
+		{"no signer", st, nil, &fakeKeys{}, ErrNoSigner},
+		{"no keys", st, testKeys, nil, ErrNoKeys},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			svc, err := New(tc.store, tc.signer, tc.keys)
+			if !errors.Is(err, tc.want) || svc != nil {
+				t.Fatalf("New = %v, %v; want nil, %v", svc, err, tc.want)
+			}
+		})
+	}
+}
+
+func TestPutThenGetRoundTrip(t *testing.T) {
+	keys := &fakeKeys{}
+	svc := newService(t, keys)
+	ctx := context.Background()
+	sd, err := svc.Put(ctx, "acme", admission(1))
+	if err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+	if sd.KeyID != "acme/policy" || sd.Document.Tenant != "acme" || len(sd.Signature) == 0 {
+		t.Fatalf("Put returned %+v", sd)
+	}
+	if len(keys.calls) != 1 || keys.calls[0] != "acme" {
+		t.Fatalf("EnsureKey calls = %v, want [acme]", keys.calls)
+	}
+	got, err := svc.Get(ctx, "acme", policy.KindAdmission, "default")
+	if err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+	if got.Tenant != "acme" || got.Version != 1 || got.Kind != policy.KindAdmission || got.Name != "default" {
+		t.Fatalf("Get = %+v", got)
+	}
+	var spec bytes.Buffer
+	if err := json.Compact(&spec, got.Spec); err != nil || spec.String() != `{"intake":"open"}` {
+		t.Fatalf("Get spec = %s (%v)", got.Spec, err)
+	}
+	if _, err := svc.Get(ctx, "other", policy.KindAdmission, "default"); !errors.Is(err, policy.ErrNotFound) {
+		t.Fatalf("other tenant Get = %v, want ErrNotFound", err)
+	}
+}
+
+func TestPutAndGetRefusals(t *testing.T) {
+	errEnsure := errors.New("test: ensure key failed")
+	cases := []struct {
+		name    string
+		tenant  string
+		doc     policy.Document
+		keysErr error
+		seed    *policy.Document
+		want    error
+	}{
+		{name: "wrong tenant", tenant: "acme", doc: func() policy.Document { d := admission(1); d.Tenant = "other"; return d }(), want: policy.ErrWrongTenant},
+		{name: "tenant required", tenant: "", doc: admission(1), want: policy.ErrTenantRequired},
+		{name: "iam kind", tenant: "acme", doc: policy.Document{Kind: "iam", Name: "x", Version: 1, Spec: json.RawMessage(`{}`)}, want: policy.ErrIAMKind},
+		{name: "unknown kind", tenant: "acme", doc: policy.Document{Kind: "no-such-kind", Name: "x", Version: 1, Spec: json.RawMessage(`{}`)}, want: policy.ErrUnknownKind},
+		{name: "invalid spec", tenant: "acme", doc: policy.Document{Kind: policy.KindAdmission, Name: "x", Version: 1, Spec: json.RawMessage(`{"bogus":1}`)}, want: policy.ErrInvalidSpec},
+		{name: "stale version", tenant: "acme", doc: admission(1), seed: func() *policy.Document { d := admission(2); return &d }(), want: policy.ErrStaleVersion},
+		{name: "ensure key error unchanged", tenant: "acme", doc: admission(1), keysErr: errEnsure, want: errEnsure},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			keys := &fakeKeys{}
+			svc := newService(t, keys)
+			ctx := context.Background()
+			if tc.seed != nil {
+				if _, err := svc.Put(ctx, tc.tenant, *tc.seed); err != nil {
+					t.Fatalf("seed Put: %v", err)
+				}
+			}
+			keys.err = tc.keysErr
+			_, err := svc.Put(ctx, tc.tenant, tc.doc)
+			if tc.keysErr != nil {
+				if err != tc.keysErr {
+					t.Fatalf("Put = %v, want the EnsureKey error unchanged", err)
+				}
+				return
+			}
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("Put = %v, want %v", err, tc.want)
+			}
+			if tc.seed == nil && tc.tenant != "" {
+				if _, gerr := svc.Get(ctx, tc.tenant, tc.doc.Kind, tc.doc.Name); gerr == nil {
+					t.Fatalf("refused Put stored a document")
+				}
+			}
+		})
+	}
+}
+
+func TestGetRefusals(t *testing.T) {
+	svc := newService(t, &fakeKeys{})
+	cases := []struct {
+		name   string
+		tenant string
+		kind   policy.Kind
+		want   error
+	}{
+		{"not found", "acme", policy.KindAdmission, policy.ErrNotFound},
+		{"tenant required", "", policy.KindAdmission, policy.ErrTenantRequired},
+		{"iam kind", "acme", "iam", policy.ErrIAMKind},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := svc.Get(context.Background(), tc.tenant, tc.kind, "default"); !errors.Is(err, tc.want) {
+				t.Fatalf("Get = %v, want %v", err, tc.want)
+			}
+		})
+	}
+}
