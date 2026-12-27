@@ -1,6 +1,6 @@
 # CI coverage of the test suites
 
-> **Status: REFERENCE** · Last verified: 2026-12-25
+> **Status: REFERENCE** · Last verified: 2026-12-27
 
 This page lists the test suites that the default gating runs do not reach:
 the race shards (`make coverage-shard`), the unit-pass legs (`UNIT_PASSES`)
@@ -20,7 +20,9 @@ merge result, and `CI Gate` is required on both runs. A failure of a job that
 only the queue runs takes the pull request out of the queue. To run those jobs
 on the pull request, set the label `ci:full` before a push: the label alone
 starts no run. A repository whose variable `CI_MERGE_QUEUE` is not `true` has no
-short run: each pull request runs every job on every package.
+short run: each pull request runs
+every job on every package, and without `ci:full` only the integration shards its
+diff needs.
 
 | Suite (ci.yml job) | Short pull request run | `ci:full` pull request | `merge_group` | Push to main | Nightly |
 |---|---|---|---|---|---|
@@ -36,7 +38,7 @@ short run: each pull request runs every job on every package.
 | Coverage threshold (`coverage`) | No | Only when `unit` ran every package | Yes | Yes | No |
 | Source checks and tag passes (`unit-pass`, `unit-passes`) | No | Yes | Yes | Yes | No |
 | Go SDK, tooling and worker image unit tests (`unit-pass`, `unit-passes`) | When touched, in `image` | Yes | Yes | Yes | No |
-| Integration, 8 shards (`integration`, with `integration-shards`, `integration-image` and `integration-test-image`) | No | Yes | Yes | Yes | No |
+| Integration, 18 shards (`integration`, with `integration-shards`, `integration-image` and `integration-test-image`) | No | Yes | Yes | Yes | No |
 | Container runtime integration (`containerruntime-integration`) | No | Yes | Yes | Yes | Yes |
 | Secrets in the diff (`gitleaks`) | Yes | Yes | Yes | No | No |
 | FIPS, tenant barrier, Go SDK integration, three-node deployment proof, scans (`nightly.yml`) | No | No | No | No | Yes |
@@ -51,8 +53,8 @@ short run: each pull request runs every job on every package.
   toolchain stage. Every other suite skips.
 - **Proof.** A `merge_group` run skips a job that already passed in full on the
   same tree in the pull request's run. A job that ran on a selection is never
-  such a proof, and `template-tests`, `lint-secure-analyzer`, `lint-vet` and
-  `containerruntime-integration` always run. A push to main skips every suite but
+  such a proof, and `template-tests`, `lint-secure-analyzer`, `lint-vet`,
+  `gitleaks` and `containerruntime-integration` always run. A push to main skips every suite but
   `preflight` and `template-tests` when the `merge_group` run of the same commit passed.
 
 ## Integration-tagged tests outside `test/integration`
@@ -90,6 +92,12 @@ tag does not compile in a shard, so no shard runs it.
 | `test/integration/tenantbarrier` | Nightly `tenantbarrier-integration` (`make integration-test-tenantbarrier`). It needs the seal-enabled harness (`docker-compose.seal.yml`), so the shards drop it. |
 | `test/integration/agent` | None. It needs an Ollama model backend (`make integration-test-agent`). The shards run the Ollama phase only with `QUICBAAS_TEST_OLLAMA`, which no CI job sets. |
 | `test/integration/agents` | None. It needs host OIDC credentials for real agents (`make integration-test-agents`), and CI holds no credentials. |
+| `test/integration/orchestration`, `test/integration/rag` | None. They need an Ollama model backend (`make integration-test-orchestration`, `make integration-test-rag`) and run in the Ollama phase only. |
+| `test/integration/cli` | Shards `cli-1` to `cli-7`, except three files that need Ollama: `embedding_test.go`, `ollama_test.go` and `orchestrator_inference_ollama_test.go`. |
+| `test/integration/cluster` | Shard `core-1`, except the `deployment_proof` file (nightly `deployment-proof`), the `scheduler_proof` file (`make integration-test-cluster-scheduler`, no CI job), and `cross_node_token_test.go` and `multiprotocol_test.go`, whose build constraint names a `grpc` tag that no make target sets. |
+| `test/integration/cache` | Shard `rest1-1`, except the `l2_redis` file, which needs Redis (`make integration-test-cache-redis`, no CI job). |
+| `test/integration/mcp` | Shard `rest1-2`, except the `ollama` file, which no CI job compiles. |
+| `test/integration/node-package` | Shard `rest1-2` compiles it, but its first-start tests skip there: they need Docker and a daemon with a simulated TPM (`make integration-test-node-package`). |
 | `test/integration/fleet_runtime` | None. It needs an Ollama model, qwen3:1.7b (`make integration-test-fleet-runtime`). |
 | `test/integration/containerruntime` | ci.yml and nightly `containerruntime-integration` (`make integration-test-containerruntime`). It holds the compose file of that job and tests of its own; the job also runs the `internal/containerruntime` suite. |
 | `test/integration/signalbridge` | Shard `rest1-2` compiles it, but its tests skip there: they need the go-signal stack (`make integration-test-signalbridge`), which no CI job starts. |
@@ -114,15 +122,16 @@ tag does not compile in a shard, so no shard runs it.
 | `make integration-test-sdk-js` | It needs Node and a standalone server in Docker. |
 | `make test-minimal`, `test-standard`, `test-lean` | The `unit-pass-minimal`, `unit-pass-standard` and `unit-pass-lean` legs run the packages whose test binary differs from the race run. The unfiltered pass would repeat the race shards. |
 | `make test-all-tags` | It is the three passes above plus `make test` and `make test-desktop`. |
-| `make test-integration-tagged` | It runs every package with the integration tag alone. `unit-pass-integration-tagged` runs the four packages in `INTEGRATION_TAGGED_PKGS`, under the full test tag set. |
+| `make test-integration-tagged` | It runs `./pkg/...`, `./cmd/...` and `./internal/...` with the integration tag alone. `unit-pass-integration-tagged` runs the four packages in `INTEGRATION_TAGGED_PKGS`, under the full test tag set. |
 
 ### The other `integration-test-*` targets
 
 - **Packages the shards already run, under a narrower filter:**
-  `account`, `attestation`, `backup`, `durability`, `fleet-enrollment`, `iam`,
-  `init`, `kubernetes-build-tag`, `login`, `multiprotocol`, `ociregistry`,
-  `placement`, `quicbaasd`, `registry`, `services`, `session-attach`,
-  `timeseries` and `cluster-membership`. Each target is a local shortcut to
+  `account`, `agent-catalog`, `attestation`, `backup`, `barrier`, `durability`,
+  `fleet-enrollment`, `iac-contract`, `iam`, `init`, `kubernetes-build-tag`,
+  `login`, `multiprotocol`, `ociregistry`, `placement`, `plugin-ingress`,
+  `plugin-namespace`, `quicbaasd`, `registry`, `services`, `session-attach`,
+  `state-backend`, `timeseries` and `cluster-membership`. Each target is a local shortcut to
   part of what the integration shards run.
 - **Cluster stacks:** `cluster`, `cluster-scheduler` and `cluster-failover`
   each start a three-node compose cluster. Nightly `deployment-proof` runs
@@ -134,6 +143,9 @@ tag does not compile in a shard, so no shard runs it.
   Minikube cluster. `cache-redis` needs Redis in Docker. `merge-result` needs
   real git in a container. `storage-file` runs `pkg/storage/file`, whose
   integration-only tests no CI job runs yet.
+
+- **Suites a unit-pass leg already runs:** `plugin-kit` (`test-tooling` and
+  `test-sdk-go`).
 
 ## FIPS coverage by build tag
 
