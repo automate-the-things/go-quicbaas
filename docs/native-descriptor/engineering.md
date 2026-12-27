@@ -256,7 +256,7 @@ has one container entry, whose fields change meaning as follows.
 | `binary.path` | Required: the absolute path of the binary in the node image or the node package |
 | `binary.digest` | Required: the digest of the binary, with its algorithm identifier; the launch is refused when the file does not match |
 | `command`, `args`, `env`, `workingDir`, `resources` | As for a container |
-| `securityContext` | The capabilities, seccomp profile, uid and gid come only from the unit's signed policy; a template that asks for more than the policy grants is refused at admission |
+| `securityContext` | The capabilities, seccomp profile, uid, gid and the paths the unit sees come only from the unit's signed policy; the unit's view of the file system holds its program and those paths, read-only unless the policy says otherwise; a template that asks for more than the policy grants is refused at admission |
 | `volumeMounts`, probes | Not set; readiness and watchdog use the supervisor's notify socket |
 
 A `process` unit has no sandbox network of its own unless its policy grants
@@ -274,6 +274,22 @@ Fields of the unit template read by the supervisor (row `unit-supervision`).
 | `supervision.restartBudget` | `{count, windowSeconds}` | set by the agent | A unit that restarts more than `count` times in the window is left down and reported |
 | `supervision.watchdogSeconds` | integer | absent | When set, a unit that does not report on the notify socket within the interval is restarted |
 | `supervision.after` | list of unit names | empty | Units of the same node that must be ready first; a cycle is refused |
+| `supervision.cleanup` | list of strings | absent | The arguments with which the unit's own program is run when the unit is left down |
+| `supervision.holdsProcesses` | boolean | false | The unit may hand the agent processes to hold; refused at admission unless the signed policy allows it |
+
+The clean-up step runs under the unit's policy, one at a time, and is repeated
+with the restart backoff until it exits with success or the unit starts again.
+For a unit stopped because its value is no longer listed, the agent runs the
+step of the newest release of the unit whose value the signed set lists; while
+there is none, the unit's status is down and not cleaned.
+
+A held process belongs to a unit and is no unit. The unit passes its pidfd on
+the notify socket with a name that is unique in the unit; the agent moves it to
+a control group leaf beside the unit's, writes the name, pid and start time to
+the unit's state file, and gives the unit the names and pidfds of its held
+processes at each start. The agent does not restart, measure or list a held
+process as a unit. It ends one when its unit asks, when its unit is removed, and
+at node shutdown, when the unit is given the time to end them first.
 
 Stop, start and restart act on one unit and never on another unit or on the
 agent.
@@ -343,7 +359,7 @@ refused with a typed error naming the field.
 | `service` | string | required | A service's full name in this tenant |
 | `address` | string | `cluster` | `cluster` (a stable address in the tenant's network), `headless` (names resolve to ready instances) or `loadBalancer` |
 | `ports` | list of `{name, port, targetPort}` | every port of the service | `targetPort` names a port of the service |
-| `routes` | list of `{host, path, port}` | empty | HTTP routes by host and path prefix; `port` names a port of the service |
+| `routes` | list of `{host, path, port}` | empty | HTTP routes by host and path prefix; `port` names a port of the service; `host` is one exact name. The proxy (row `reverse-proxy`) checks no caller on a route: a route that no `workload-network` document opens to a peer outside the tenant is refused |
 
 ## 7a. Static set
 
