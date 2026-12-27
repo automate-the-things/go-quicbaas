@@ -152,7 +152,10 @@ volume's primary through a `VolumeCoordinator`:
 - `LocalVolumeCoordinator`, in-process. Its arbitration stops at the process
   boundary, so it is safe only where one process manages the volume.
 
-A standalone go-qrdb keeps no leases; use the local coordinator there.
+A standalone go-qrdb grants leases too, on every backend but file and objstore,
+which refuse the grant with `*transport.CapabilityUnsupportedError`. No quorum
+stands behind them: they arbitrate among the clients of that one node. Where
+go-qrdb keeps no leases, use the local coordinator.
 
 A launch over the `drbd` provider promotes each of its volumes itself. A drbd
 volume attaches as a Secondary, whose device cannot be opened, so the order is
