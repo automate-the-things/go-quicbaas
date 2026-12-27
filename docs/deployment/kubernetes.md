@@ -102,9 +102,11 @@ format matches `raft.member_identities` in
 [cluster architecture](../cluster/architecture.md).
 No seal credential is created: a node has no credential file and no
 environment variable for the seal. Each node starts under `seal.strategy: auto`.
-A node with a TPM unseals with no person; a node with none starts sealed and is
-unsealed over the API (`quicbaas barrier init`, then `quicbaas barrier unseal`
-after each restart).
+A node with a TPM unseals with no person; a node with none starts sealed and
+refuses `quicbaas barrier init`. `quicbaasd init` initialises only a node that
+is the one member of its cluster: it runs that member alone, so with three
+members no Raft leader is elected and it fails. Run the three replicas of this
+guide on nodes with a TPM.
 
 The SPIFFE trust domain is stamped into every certificate the cluster issues,
 and login resolves the tenant from it. First boot refuses to start without it,

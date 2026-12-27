@@ -76,6 +76,7 @@ type node struct {
 	// container is the name of the node's container. When it is set, every path
 	// below is a path in the container and the CLI runs there too.
 	container string
+	image     string // the image the container runs
 
 	dir     string // the node's root: config.yaml, the data dir, HOME
 	dataDir string
@@ -323,6 +324,30 @@ func (n *node) eventually(t *testing.T, what string, fn func() (string, error)) 
 	}
 }
 
+// initArgs is the `quicbaasd init` an operator runs on a node with no TPM. It
+// reads the node's own configuration file; the PINs come from initEnv.
+func initArgs(cfgPath string) []string {
+	return []string{"init", "--config", cfgPath, "--barrier-strategy", "passphrase", "--passphrase", testPassphrase}
+}
+
+// initEnv is the environment `quicbaasd init` reads the PINs from.
+func initEnv() []string {
+	return []string{"QUICBAAS_SO_PIN=" + testSOPin, "QUICBAAS_USER_PIN=" + testUserPin}
+}
+
+// daemonInit runs `quicbaasd init` on the data directory of the stopped node.
+func (n *node) daemonInit(t *testing.T) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), firstStartTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, n.binary, initArgs(n.cfgPath)...) // #nosec G204 - test-controlled
+	cmd.Dir = n.dir
+	cmd.Env = append([]string{"PATH=" + os.Getenv("PATH"), "HOME=" + n.dir}, initEnv()...)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("quicbaasd init: %v\noutput:\n%s", err, out)
+	}
+}
+
 // stat reports whether path exists where the node runs.
 func (n *node) stat(path string) error {
 	if n.container == "" {
@@ -440,19 +465,44 @@ func (n *node) barrierStatus(t *testing.T, c client, transport string) barrierSt
 	return st
 }
 
-// initBarrier is the first unseal over the API of a node with no TPM: the
-// operator initialises the barrier over gRPC, which unseals it, and the first
-// boot then issues the administrator's certificate. The PIN files are paths
-// where the CLI runs.
+// initBarrier brings up the barrier of a node with no TPM. go-qrdb refuses
+// `barrier init` on a node's own barrier (service.BarrierService.
+// BarrierInitialize): it would run without the ceremony that issues the
+// administrator's certificate. The refusal must leave the barrier as it was.
+// The operator then runs `quicbaasd init` on the stopped node's data directory,
+// starts the node, which is sealed because it keeps no seal credential, and
+// unseals it over gRPC. The PIN files are paths where the CLI runs.
 func (n *node) initBarrier(t *testing.T, operator client, soPINFile, userPINFile string) {
 	t.Helper()
 	out, err := n.cli(t, operator, "grpc", "barrier", "init",
 		"--barrier-strategy", "passphrase", "--passphrase", testPassphrase,
 		"--so-pin-file", soPINFile, "--user-pin-file", userPINFile)
-	if err != nil {
-		t.Fatalf("barrier init over gRPC: %v\noutput:\n%s", err, out)
+	if err == nil {
+		t.Fatalf("barrier init over gRPC was served on the node's own barrier:\n%s", out)
 	}
-	n.waitForFile(t, n.adminCert(), "first boot after the unseal issues the admin certificate")
+	if !strings.Contains(out, "qrdb init") {
+		t.Fatalf("barrier init over gRPC failed for another reason than the refusal: %v\noutput:\n%s", err, out)
+	}
+	if st := n.barrierStatus(t, operator, "grpc"); !st.Sealed || st.initialized() {
+		t.Fatalf("after the refused barrier init the barrier is %+v; want sealed and uninitialised", st)
+	}
+
+	if n.container == "" {
+		n.stop()
+		n.daemonInit(t)
+		n.launch(t)
+	} else {
+		n.stopContainer(t)
+		n.imageInit(t)
+		n.startContainer(t)
+	}
+	if st := n.barrierStatus(t, operator, "grpc"); !st.Sealed || !st.initialized() {
+		t.Fatalf("after quicbaasd init the node started with the barrier %+v; want sealed and initialised", st)
+	}
+	if out, err := n.cli(t, operator, "grpc", "barrier", "unseal", "--passphrase", testPassphrase); err != nil {
+		t.Fatalf("the first barrier unseal over gRPC: %v\noutput:\n%s", err, out)
+	}
+	n.waitForFile(t, n.adminCert(), "quicbaasd init issues the admin certificate")
 }
 
 // TestNodePackage_BinaryFirstStart: a node with a virtual TPM starts from one
@@ -478,7 +528,8 @@ func TestNodePackage_BinaryFirstStart(t *testing.T) {
 
 // TestNodePackage_NoHardwareStartsSealed: a node with no TPM starts sealed —
 // it serves only the barrier surface and issues no administrator — and
-// serves on every transport once it is unsealed over the API. It keeps no
+// serves on every transport once `quicbaasd init` has initialised it and it is
+// unsealed over the API. It keeps no
 // seal credential: after a restart it is sealed again until the next unseal
 // over the API.
 func TestNodePackage_NoHardwareStartsSealed(t *testing.T) {
@@ -493,10 +544,9 @@ func TestNodePackage_NoHardwareStartsSealed(t *testing.T) {
 		t.Fatalf("a sealed node ran first boot: admin certificate stat err=%v", err)
 	}
 
-	// The first unseal over the API: the operator initialises the barrier
-	// (which unseals it), the only way a node with no TPM leaves the sealed
-	// window on its first start. The CLI takes each PIN from a file, never
-	// from its arguments.
+	// The operator initialises the node with quicbaasd init and unseals it over
+	// the API; barrier init over the API is refused (see initBarrier). The CLI
+	// takes each PIN from a file, never from its arguments.
 	soPINFile := filepath.Join(n.dir, "so-pin")
 	if err := os.WriteFile(soPINFile, []byte(testSOPin), 0o600); err != nil {
 		t.Fatalf("write the SO PIN file: %v", err)
