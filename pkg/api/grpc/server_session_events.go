@@ -67,6 +67,14 @@ func (s *OrchestratorServer) PushEvents(stream pb.OrchestratorService_PushEvents
 		}
 
 		ack, appendErr := s.handlePushEvent(stream.Context(), log, req)
+		// A node restart report from a caller that may not make it ends the
+		// stream with PermissionDenied. The status names the session, so the
+		// node drops that report and opens a new stream for the others.
+		var refused *orchestration.NodeRestartReportRefusedError
+		if errors.As(appendErr, &refused) {
+			s.logger.WithError(refused).Warnf("PushEvents: the node restart report of session %s is refused", req.SessionId)
+			return orchestration.NodeRestartReportRefusedStatus(req.SessionId, refused.Error())
+		}
 		if err := stream.Send(ack); err != nil {
 			return err
 		}

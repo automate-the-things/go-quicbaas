@@ -50,6 +50,7 @@ type restartControlPlane struct {
 
 	mu      sync.Mutex
 	script  map[string][]*pb.PushEventAck
+	refuse  string // the session whose report ends the stream, refused
 	reports []*pb.PushEventRequest
 }
 
@@ -67,6 +68,9 @@ func (c *restartControlPlane) PushEvents(stream pb.OrchestratorService_PushEvent
 			c.script[req.SessionId] = next[1:]
 		}
 		c.mu.Unlock()
+		if c.refuse != "" && req.SessionId == c.refuse {
+			return orchestration.NodeRestartReportRefusedStatus(req.SessionId, "bound to another node")
+		}
 		if err := stream.Send(ack); err != nil {
 			return err
 		}
@@ -293,6 +297,38 @@ func TestReportSessionsLostToRestart_KeepsARecordUntilItsReportIsTaken(t *testin
 	second.ReportSessionsLostToRestart(context.Background(), forwarder)
 	if got := recordedSessions(t, second); len(got) != 0 {
 		t.Fatalf("records left after the next start = %v, want none", got)
+	}
+}
+
+// TestReportSessionsLostToRestart_ARefusedReportHoldsUpNoOther: a refusal ends
+// the stream it was made on. The node sends that report no more in this run
+// and the ones after it at once, and the refused record stays for the next
+// start.
+func TestReportSessionsLostToRestart_ARefusedReportHoldsUpNoOther(t *testing.T) {
+	t.Parallel()
+	for _, refused := range []string{"ses-1", "ses-2", "ses-3"} {
+		t.Run(refused, func(t *testing.T) {
+			t.Parallel()
+			workDir := t.TempDir()
+			recordSessions(t, restartRuntime(t, workDir), "ses-1", "ses-2", "ses-3")
+			plane := &restartControlPlane{refuse: refused}
+			rt := restartRuntime(t, workDir)
+			if lost, err := rt.FindSessionsLostToRestart(context.Background()); err != nil || lost != 3 {
+				t.Fatalf("FindSessionsLostToRestart = %d, %v, want 3", lost, err)
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 5*lostSessionReportBackoff)
+			defer cancel()
+			rt.ReportSessionsLostToRestart(ctx, forwarderTo(t, plane))
+			if ctx.Err() != nil {
+				t.Error("the reporter was still at work")
+			}
+			if got := plane.reported(); !slices.Equal(got, []string{"ses-1", "ses-2", "ses-3"}) {
+				t.Errorf("reported %v, want each session once", got)
+			}
+			if got := recordedSessions(t, rt); !slices.Equal(got, []string{refused}) {
+				t.Errorf("records left = %v, want only %s", got, refused)
+			}
+		})
 	}
 }
 

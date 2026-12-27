@@ -1945,8 +1945,10 @@ func isOrchConflictError(err error) bool {
 		stderrors.As(err, &workflowAlreadyExists) ||
 		stderrors.Is(err, orchestration.ErrSessionNotRotatable) ||
 		stderrors.As(err, &notRotatable) ||
-		// The session is known; its node restarted and it has no process now.
+		// The session is known; its node restarted and it has no process now,
+		// or it was closed.
 		stderrors.Is(err, orchestration.ErrSessionProcessGone) ||
+		stderrors.Is(err, orchestration.ErrSessionClosed) ||
 		stderrors.Is(err, orchestration.ErrSessionResumeUnsupported)
 }
 

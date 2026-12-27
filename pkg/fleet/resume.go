@@ -106,6 +106,42 @@ func (r *Runtime) Resume(
 	return result, nil
 }
 
+// CheckResume reports whether Resume could start the session, and starts
+// nothing: nil when it could, *SessionResumeUnsupportedError when the backend
+// cannot, *SessionAlreadyLiveError when this daemon has the session.
+func (r *Runtime) CheckResume(
+	ctx context.Context, tenantID, backendName string, req *orchestration.ResumeRequest) error {
+	if req == nil || req.Spawn == nil {
+		return &orchestration.InputValidationError{Field: "spawn", Message: "cannot be nil"}
+	}
+	if req.SessionID == "" {
+		return &orchestration.InputValidationError{Field: "session_id", Message: "cannot be empty"}
+	}
+	backend, ok := r.lookupBackend(backendName)
+	if !ok {
+		return &SentinelDetailError{Sentinel: ErrRuntimeUnknownBackend, Detail: fmt.Sprintf("%q", backendName)}
+	}
+	// A session started in this run has an owner here, also on a backend that
+	// cannot say which sessions it holds.
+	r.sessionTenantsMu.Lock()
+	owner, started := r.sessionTenants[req.SessionID]
+	r.sessionTenantsMu.Unlock()
+	if started || r.HoldsSession(req.SessionID) {
+		if owner != tenantID {
+			return &orchestration.SessionNotFoundError{SessionID: req.SessionID}
+		}
+		return &orchestration.SessionAlreadyLiveError{SessionID: req.SessionID}
+	}
+	if _, resumes := backend.(orchestration.SessionResumer); !resumes {
+		return &orchestration.SessionResumeUnsupportedError{
+			Backend: backendName, SessionID: req.SessionID, Reason: "the backend does not implement session resume"}
+	}
+	if checker, checks := backend.(orchestration.ResumeChecker); checks {
+		return checker.CheckResume(ctx, req)
+	}
+	return nil
+}
+
 // sessionResume is one run of Resume. result is written before done closes
 // and stays nil when the run failed.
 type sessionResume struct {
@@ -118,18 +154,22 @@ type sessionResume struct {
 // returned no session.
 var ErrResumeWithoutSession = errors.New("agent runtime: the backend resumed the session and returned none")
 
-// ResumeSession serves Runtime.Resume. Its caller is authorized as for Spawn.
+// ResumeSession serves Runtime.Resume, and Runtime.CheckResume for a request
+// that is a check only. Its caller is authorized as for Spawn.
 // A backend that cannot resume the session is an answer rather than an error
 // status, so the control plane can tell it from a daemon that does not know
 // the call.
 func (s *GRPCSpawnServer) ResumeSession(
 	ctx context.Context, req *proto.ResumeSessionRequest) (_ *proto.ResumeSessionResponse, err error) {
-	begin := time.Now()
+	begin, verb := time.Now(), "resume"
+	if req.GetCheckOnly() {
+		verb = "resume_check"
+	}
 	spawn := req.GetSpawn()
 	tenantID, agentID := spawn.GetTenantId(), ""
 	defer func() {
-		s.auditRPC(ctx, "resume", tenantID, agentID, req.GetSessionId(), err)
-		observeRPC("resume", err, begin)
+		s.auditRPC(ctx, verb, tenantID, agentID, req.GetSessionId(), err)
+		observeRPC(verb, err, begin)
 	}()
 
 	identity, authErr := s.authorize(spawn.GetTenantId(), orchestration.AgentScopeRuntimeSpawn)
@@ -149,20 +189,20 @@ func (s *GRPCSpawnServer) ResumeSession(
 	// The session's own record on the control plane still holds the account
 	// slot this resume claims again.
 	spawnReq.ReplacesSessionID = req.GetSessionId()
-	result, resumeErr := s.runtime.Resume(ctx, identity.TenantID, spawn.GetBackend(), &orchestration.ResumeRequest{
+	resume := &orchestration.ResumeRequest{
 		SessionID:  req.GetSessionId(),
 		Spawn:      spawnReq,
 		Transcript: transcriptFromProto(req.GetSessionId(), req.GetTranscript()),
-	})
-	var unsupported *orchestration.SessionResumeUnsupportedError
-	var live *orchestration.SessionAlreadyLiveError
-	switch {
-	case errors.As(resumeErr, &unsupported):
-		return &proto.ResumeSessionResponse{Unsupported: unsupported.Reason}, nil
-	case errors.As(resumeErr, &live):
-		return nil, status.Error(codes.AlreadyExists, live.Error())
-	case resumeErr != nil:
-		return nil, orchestration.AttachSpawnFaultEvidence(mapRuntimeError(resumeErr), resumeErr)
+	}
+	if req.GetCheckOnly() {
+		if checkErr := s.runtime.CheckResume(ctx, identity.TenantID, spawn.GetBackend(), resume); checkErr != nil {
+			return resumeRefusal(checkErr)
+		}
+		return &proto.ResumeSessionResponse{}, nil
+	}
+	result, resumeErr := s.runtime.Resume(ctx, identity.TenantID, spawn.GetBackend(), resume)
+	if resumeErr != nil {
+		return resumeRefusal(resumeErr)
 	}
 	return &proto.ResumeSessionResponse{
 		Session:       spawnResponse(spawn.GetBackend(), spawnReq, result.Session),
@@ -170,6 +210,19 @@ func (s *GRPCSpawnServer) ResumeSession(
 		ReplayedTurns: int32(result.ReplayedTurns),
 		OmittedTurns:  int32(result.OmittedTurns),
 	}, nil
+}
+
+// resumeRefusal is the answer for a session that was not resumed because of err.
+func resumeRefusal(err error) (*proto.ResumeSessionResponse, error) {
+	var unsupported *orchestration.SessionResumeUnsupportedError
+	if errors.As(err, &unsupported) {
+		return &proto.ResumeSessionResponse{Unsupported: unsupported.Reason}, nil
+	}
+	var live *orchestration.SessionAlreadyLiveError
+	if errors.As(err, &live) {
+		return nil, status.Error(codes.AlreadyExists, live.Error())
+	}
+	return nil, orchestration.AttachSpawnFaultEvidence(mapRuntimeError(err), err)
 }
 
 // transcriptFromProto is the conversation of sessionID that in carries, nil

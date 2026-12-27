@@ -52,10 +52,12 @@ func (toolBackend) Resume(_ context.Context, req *orchestration.ResumeRequest) (
 }
 
 func (toolBackend) Prompt(_ context.Context, req *orchestration.PromptRequest) (*orchestration.PromptResponse, error) {
-	req.EventCallback(&orchestration.SessionEvent{
-		SessionID: req.SessionID, Kind: orchestration.KindToolInvocation,
-		ToolInvocation: &orchestration.ToolInvocationPayload{Name: "Read", InvocationID: req.Prompt},
-	})
+	if req.EventCallback != nil {
+		req.EventCallback(&orchestration.SessionEvent{
+			SessionID: req.SessionID, Kind: orchestration.KindToolInvocation,
+			ToolInvocation: &orchestration.ToolInvocationPayload{Name: "Read", InvocationID: req.Prompt},
+		})
+	}
 	return &orchestration.PromptResponse{SessionID: req.SessionID,
 		Content: []orchestration.ContentBlock{{Type: "text", Text: "done"}}}, nil
 }
@@ -72,6 +74,65 @@ func (r oneNodeRegistry) GetFleetNode(context.Context, string, string) (*orchest
 
 func (r oneNodeRegistry) ListFleetNodes(context.Context, string, *orchestration.FleetNodeFilter) ([]*orchestration.FleetNode, error) {
 	return []*orchestration.FleetNode{r.node}, nil
+}
+
+// restartedControl is the control plane's agent service with what its wiring
+// sets.
+type restartedControl interface {
+	orchestration.AgentService
+	SetSessionEventLog(orchestration.SessionEventLog)
+	SetFleetRegistry(orchestration.FleetRegistry)
+	SetRemoteBackendResolver(orchestration.RemoteBackendResolver)
+	LoadPersistedSessions(context.Context) error
+	TakeNodeRestartReport(context.Context, orchestration.NodeRestartReport) error
+}
+
+func restartControl(t *testing.T, store orchestration.AgentStore, log orchestration.SessionEventLog) restartedControl {
+	t.Helper()
+	service, err := orchestration.NewAgentService(store, map[string]orchestration.AgentBackend{"mock": toolBackend{}},
+		quiclogger.NewAdapter(createOrchestratorGRPCTestLogger()))
+	require.NoError(t, err)
+	control, ok := service.(restartedControl)
+	require.True(t, ok)
+	control.SetSessionEventLog(log)
+	return control
+}
+
+// attachRestartedNode starts the node after its restart, which runs backend
+// and holds no session, and lets control load its sessions and reach it.
+// enrolled is the metadata of its registration.
+func attachRestartedNode(ctx context.Context, t *testing.T, control restartedControl,
+	backend orchestration.AgentBackend, forwarder *fleet.EventForwarder, enrolled map[string]string) {
+	t.Helper()
+	logger := quiclogger.NewAdapter(createOrchestratorGRPCTestLogger())
+	runtime, err := fleet.NewRuntime(fleet.RuntimeConfig{
+		Backends:      map[string]orchestration.AgentBackend{"mock": backend},
+		SandboxPolicy: orchestration.SandboxPolicyOptIn, MountPolicy: &orchestration.MountPolicy{},
+		Logger: logger, EventForwarder: forwarder})
+	require.NoError(t, err)
+	calls := bufconn.Listen(1 << 20)
+	node, err := fleet.NewGRPCSpawnServer(fleet.GRPCSpawnServerDeps{
+		Runtime: runtime, BindAddr: "bufnet", Logger: logger, InProcessListener: calls})
+	require.NoError(t, err)
+	node.SetIdentity(&orchestration.AgentIdentity{AgentID: restartedNode, TenantID: restartedTenant, Role: "worker",
+		Scopes: []string{orchestration.AgentScopeRuntimeSpawn, orchestration.AgentScopeRuntimePrompt}})
+	require.NoError(t, node.Start(context.Background()))
+	t.Cleanup(func() {
+		stopCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_ = node.Stop(stopCtx)
+	})
+
+	registration := &orchestration.FleetNode{ID: restartedNode, TenantID: restartedTenant, Name: restartedNode,
+		Host: "bufnet", Backend: "mock", Kind: orchestration.FleetNodeKindDaemon, Status: orchestration.FleetNodeStatusRunning,
+		Metadata: enrolled}
+	remote, err := orchestration.NewRemoteACPBackend(orchestration.RemoteACPBackendDeps{
+		Registration: registration, Backend: "mock", Logger: logger, InProcessListener: calls})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = remote.CloseAll() })
+	control.SetFleetRegistry(oneNodeRegistry{node: registration})
+	control.SetRemoteBackendResolver(func(context.Context, string, string) (orchestration.AgentBackend, bool) { return remote, true })
+	require.NoError(t, control.LoadPersistedSessions(ctx))
 }
 
 // TestAttach_ShowsTheToolEventsOfASessionResumedAfterANodeRestart: the node's
@@ -93,19 +154,9 @@ func TestAttach_ShowsTheToolEventsOfASessionResumedAfterANodeRestart(t *testing.
 	store := orchestration.NewAgentStore(kv)
 	require.NoError(t, store.PutSession(ctx, &orchestration.SessionRecord{
 		SessionID: restartedSession, TenantID: restartedTenant, Backend: "mock", HostAffinity: restartedNode,
-		Persistent: true, Status: orchestration.SessionStateResumable}))
+		Persistent: true, Status: orchestration.SessionStateResumable, NodeResumePending: true}))
 
-	service, err := orchestration.NewAgentService(store,
-		map[string]orchestration.AgentBackend{"mock": toolBackend{}}, logger)
-	require.NoError(t, err)
-	control := service.(interface {
-		orchestration.AgentService
-		SetSessionEventLog(orchestration.SessionEventLog)
-		SetFleetRegistry(orchestration.FleetRegistry)
-		SetRemoteBackendResolver(orchestration.RemoteBackendResolver)
-		LoadPersistedSessions(context.Context) error
-	})
-	control.SetSessionEventLog(log)
+	control := restartControl(t, store, log)
 	server := NewOrchestratorServer(control, serverLogger)
 
 	events := bufconn.Listen(1 << 20)
@@ -123,33 +174,7 @@ func TestAttach_ShowsTheToolEventsOfASessionResumedAfterANodeRestart(t *testing.
 	}
 	forwarder.Start(context.Background())
 	t.Cleanup(func() { _ = forwarder.Stop(context.Background()) })
-	runtime, err := fleet.NewRuntime(fleet.RuntimeConfig{
-		Backends:      map[string]orchestration.AgentBackend{"mock": toolBackend{}},
-		SandboxPolicy: orchestration.SandboxPolicyOptIn, MountPolicy: &orchestration.MountPolicy{},
-		Logger: logger, EventForwarder: forwarder})
-	require.NoError(t, err)
-	calls := bufconn.Listen(1 << 20)
-	node, err := fleet.NewGRPCSpawnServer(fleet.GRPCSpawnServerDeps{
-		Runtime: runtime, BindAddr: "bufnet", Logger: logger, InProcessListener: calls})
-	require.NoError(t, err)
-	node.SetIdentity(&orchestration.AgentIdentity{AgentID: restartedNode, TenantID: restartedTenant, Role: "worker",
-		Scopes: []string{orchestration.AgentScopeRuntimeSpawn, orchestration.AgentScopeRuntimePrompt}})
-	require.NoError(t, node.Start(context.Background()))
-	t.Cleanup(func() {
-		stopCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		defer cancel()
-		_ = node.Stop(stopCtx)
-	})
-
-	registration := &orchestration.FleetNode{ID: restartedNode, TenantID: restartedTenant, Name: restartedNode,
-		Host: "bufnet", Backend: "mock", Kind: orchestration.FleetNodeKindDaemon, Status: orchestration.FleetNodeStatusRunning}
-	remote, err := orchestration.NewRemoteACPBackend(orchestration.RemoteACPBackendDeps{
-		Registration: registration, Backend: "mock", Logger: logger, InProcessListener: calls})
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = remote.CloseAll() })
-	control.SetFleetRegistry(oneNodeRegistry{node: registration})
-	control.SetRemoteBackendResolver(func(context.Context, string, string) (orchestration.AgentBackend, bool) { return remote, true })
-	require.NoError(t, control.LoadPersistedSessions(ctx))
+	attachRestartedNode(ctx, t, control, toolBackend{}, forwarder, nil)
 
 	for _, prompt := range []string{"first", "second"} {
 		_, err = control.PromptSession(ctx, &orchestration.PromptSessionRequest{SessionID: restartedSession, Prompt: prompt})

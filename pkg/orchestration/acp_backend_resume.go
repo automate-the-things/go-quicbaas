@@ -19,6 +19,8 @@ import "context"
 // CLI-mode sessions.
 var _ SessionResumer = (*ACPBackend)(nil)
 
+var _ ResumeChecker = (*ACPBackend)(nil)
+
 // Resume reconstitutes a persistent CLI-mode session whose subprocess is gone,
 // registering the replacement under the original session ID.
 //
@@ -48,18 +50,9 @@ func (b *ACPBackend) Resume(ctx context.Context, req *ResumeRequest) (*ResumeRes
 		return nil, &InputValidationError{Field: "work_dir", Message: "cannot be empty"}
 	}
 
-	// A one-shot session starts a fresh process per prompt and holds no
-	// conversation in a process, so there is nothing to reconstitute — and
-	// nothing lost, which is why the one-shot path rotates accounts in place
-	// instead (see RotateAccount).
-	if !req.Spawn.Persistent {
-		return nil, &SessionResumeUnsupportedError{
-			Backend:   b.Type(),
-			SessionID: req.SessionID,
-			Reason:    "a non-persistent session holds no conversation to restore",
-		}
+	if err := b.checkPersistent(req); err != nil {
+		return nil, err
 	}
-
 	start, startErr := b.resumeStarter(ctx, req)
 	if startErr != nil {
 		return nil, startErr
@@ -92,6 +85,33 @@ func (b *ACPBackend) Resume(ctx context.Context, req *ResumeRequest) (*ResumeRes
 
 	result.Session = session
 	return result, nil
+}
+
+// CheckResume implements ResumeChecker.
+func (b *ACPBackend) CheckResume(ctx context.Context, req *ResumeRequest) error {
+	if req == nil || req.Spawn == nil {
+		return &InputValidationError{Field: "spawn", Message: "cannot be nil"}
+	}
+	if err := b.checkPersistent(req); err != nil {
+		return err
+	}
+	_, err := b.resumeStarter(ctx, req)
+	return err
+}
+
+// checkPersistent refuses the resume of a one-shot session. It starts a fresh
+// process per prompt and holds no conversation in a process, so there is
+// nothing to reconstitute — and nothing lost, which is why the one-shot path
+// rotates accounts in place instead (see RotateAccount).
+func (b *ACPBackend) checkPersistent(req *ResumeRequest) error {
+	if req.Spawn.Persistent {
+		return nil
+	}
+	return &SessionResumeUnsupportedError{
+		Backend:   b.Type(),
+		SessionID: req.SessionID,
+		Reason:    "a non-persistent session holds no conversation to restore",
+	}
 }
 
 // resumeStarter selects the spawn path that reconstitutes req's session, or

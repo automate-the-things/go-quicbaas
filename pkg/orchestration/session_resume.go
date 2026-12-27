@@ -43,6 +43,15 @@ type SessionResumer interface {
 	Resume(ctx context.Context, req *ResumeRequest) (*ResumeResult, error)
 }
 
+// ResumeChecker is implemented by a SessionResumer that cannot resume every
+// session.
+type ResumeChecker interface {
+	// CheckResume returns the SessionResumeUnsupportedError Resume would
+	// return for req, or nil. It starts nothing and reads of req.Spawn only
+	// the persistence and the sandbox mode.
+	CheckResume(ctx context.Context, req *ResumeRequest) error
+}
+
 // ResumeRequest carries everything needed to reconstitute one session: the
 // original spawn configuration, the identifier the session must keep, and the
 // transcript to replay when the backend has no session store of its own.

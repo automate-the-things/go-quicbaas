@@ -1703,6 +1703,25 @@ spawned with; a prompt that names another one is refused as invalid.
 | The node still runs the session and never resumed it | The prompt goes to the running process |
 | The node refuses or fails the resume | `ErrSessionResumeFailed`, recorded as for a local session. The next prompt tries again |
 
+A prompt call answers as soon as its turn is accepted, so the node is asked
+first whether it has the session's process and, when it has none, whether it
+could resume it (`ResumeSession` with `check_only`, which starts nothing). The
+call fails, and the session's log gets no entry, when:
+
+| Situation | Error |
+| --- | --- |
+| The session is closed | `ErrSessionClosed` |
+| The node has no process for it and has not reported that yet | `ErrSessionProcessGone` |
+| The session waits for a resume and its node cannot do one | `ErrSessionResumeUnsupported` |
+
+REST answers each with 409 and gRPC with `FAILED_PRECONDITION`. A node that
+does not answer within five seconds refuses nothing: the turn is accepted and
+ends with its own error.
+
+A report from any other caller than the session's node ends the event stream
+with `PERMISSION_DENIED`, with a status detail that names the session. The node
+drops that report until its next start and sends the others on a new stream.
+
 Each prompt the control plane sends to a node carries the sequence of the last
 event in the session's log. The node numbers the events of the turn after it,
 so a node that restarted goes on where the log ends, and it answers once the

@@ -42,7 +42,8 @@ func (s *OrchestratorServer) handleNodeRestartReport(
 	}
 
 	if err := requireCallerTenant(ctx, "grpc.PushEvents", req.TenantId); err != nil {
-		return refuse(err)
+		return refuse(&orchestration.NodeRestartReportRefusedError{
+			SessionID: req.SessionId, Reason: "the caller is not of the session's tenant"})
 	}
 	reporter, ok := s.agentSvc.(orchestration.NodeRestartReporter)
 	if !ok {

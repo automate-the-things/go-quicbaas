@@ -2247,8 +2247,10 @@ func convertOrchestratorError(err error) error {
 		return status.Error(codes.FailedPrecondition, notRotatableErr.Error())
 	}
 
-	// The session is known; its node restarted and it has no process now.
+	// The session is known; its node restarted and it has no process now, or
+	// it was closed.
 	if stderrors.Is(err, orchestration.ErrSessionProcessGone) ||
+		stderrors.Is(err, orchestration.ErrSessionClosed) ||
 		stderrors.Is(err, orchestration.ErrSessionResumeUnsupported) {
 		return status.Error(codes.FailedPrecondition, err.Error())
 	}
