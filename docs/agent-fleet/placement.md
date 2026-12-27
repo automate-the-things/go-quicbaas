@@ -1,6 +1,6 @@
 # Agent Fleet — Placement, Drift and Actuation (design note)
 
-> **Status: DESIGN** · Last verified: 2026-12-10
+> **Status: DESIGN** · Last verified: 2026-12-27
 > The design for SPEC row `declarative-placement` (go-quicbaas#28, row issue
 > #1681), built by salvaging the archived wp13 placement and wp14 actuation
 > work (go-quicbaas#761) onto today's fleet code. P0 to P4 (the spec, its
@@ -85,9 +85,10 @@ operator action. No runner configuration is edited by hand.
 **Resource profiles are measured, not assumed.** Each role carries a
 `FleetJobProfile` (`CPUCores`, `MemoryBytes`, `pkg/orchestration/fleet_admission.go`)
 that admission divides a host's measured room by. Today there is one profile
-for every job (`DefaultFleetJobProfile`, 1 core and 2 GiB). Under this design
-there is one per role, recalibrated from the role's own run samples through
-`SetProfile`. The POC's measured starting points (handbook
+for every job: it starts as `DefaultFleetJobProfile` (1 core and 2 GiB) and
+`FleetAdmission.Recalibrate` replaces it with what the fleet measured. Under
+this design there is one per role, recalibrated from the role's own run samples
+through `SetProfile`. The POC's measured starting points (handbook
 `software/docs/20-sdlc-automation-reference.md` §8 cost models) are about
 0.02 core and 3.4 GiB for an agent session and 3 to 4 cores for a CI run. A
 role with no samples yet uses its seed profile and says so in the drift
@@ -199,6 +200,10 @@ single table of classes:
 |---|---|---|
 | fungible: CI and review runs, sandboxed job sessions | `automatic` | Fully described by their inputs. Losing one costs a re-run |
 | custody: persistent agent sessions | `needs_consent` | Holds a forge token, a signing key, a session and in-flight work. Moving it moves custody |
+
+The table in the code holds three roles today: `ci` and `review` are
+`automatic`, `agent` is `needs_consent`. Any other role, a sandboxed job
+session's included, is `unclassified`.
 
 **The sweep honours `actuate`.** A spec declared without it is never
 actuated, whatever disposition its drift source gives the report: the sweep
