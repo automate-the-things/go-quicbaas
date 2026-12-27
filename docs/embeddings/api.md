@@ -48,6 +48,10 @@ MCP tools: `quicbaas_embedding_batch`, `quicbaas_embedding_cache_clear`, `quicba
 | `ListProviders` | `GET /api/v1/embedding/providers` | yes | yes | yes | MISSING | `embedding:list_models` |
 | `SetDefaultProvider` | `PUT /api/v1/embedding/providers/default` | yes | yes | yes | MISSING | `embedding:list_models` |
 
+The method names `Search`, `Upsert`, `Delete` and `Get` have no REST route. The
+REST transport, and QUIC with it, refuses them with an unimplemented error
+before a request is sent. Vector search is the vector service's.
+
 ### `quicbaas.AI().QRDBEmbedding()` — go-qrdb's embedding service, re-exported
 
 `sdk/go` re-exports go-qrdb's `transport.EmbeddingClient` as
