@@ -19,7 +19,8 @@ The calls that reach the Ollama server which the QuicBaaS server is configured f
 
 - The gRPC service is `quicbaas.ollama.v1.OllamaService`. The Unix socket
   carries gRPC. The server registers the service only when Ollama is configured.
-- The Go SDK has these calls over MCP and embedded only. Over REST, QUIC, gRPC
+- The Go SDK has these calls over MCP and embedded only, and `EmbedWithModel` over
+  embedded only: MCP has no tool for it, so use `Embed` with a model. Over REST, QUIC, gRPC
   and the Unix socket they are `MISSING` in the SDK; call the REST route or the
   gRPC service.
 
@@ -32,6 +33,9 @@ The calls that reach the Ollama server which the QuicBaaS server is configured f
 | Check Ollama | none | `available`, `version`, `base_url`, `last_checked`, `error` |
 | List models | none | `models` with `name`, `size`, `digest`, `modified_at`; `count` |
 | Read one model | none | `model`; `details` with `license`, `format`, `family`, `parameter_size`, `quantization_level` |
+
+The gRPC fields `name_prefix` of `ListModels` and `full_check` of `Health` have no
+effect.
 
 Without `model` the server uses `ollama.default_embedding_model`. In the MCP
 batch tool, `texts` is a string that holds a JSON array.
