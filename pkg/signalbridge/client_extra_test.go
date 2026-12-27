@@ -29,7 +29,7 @@ type inboundTransport struct {
 	mu          sync.Mutex
 	inboundCh   chan InboundEnvelope
 	closeCalled atomic.Bool
-	acked       []uint64
+	acked       []string
 	preKeyCount int
 	preKeyErr   error
 	fetchErr    error
@@ -80,10 +80,10 @@ func (f *inboundTransport) OpenInbound(context.Context, SignalAccount) (<-chan I
 		return nil
 	}, nil
 }
-func (f *inboundTransport) AckInbound(_ context.Context, _ SignalAccount, id uint64) error {
+func (f *inboundTransport) AckInbound(_ context.Context, _ SignalAccount, serverGUID string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.acked = append(f.acked, id)
+	f.acked = append(f.acked, serverGUID)
 	return nil
 }
 
@@ -91,6 +91,16 @@ func (f *inboundTransport) ackCount() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return len(f.acked)
+}
+
+// requireAcked fails unless the envelope with guid is the only one acked.
+func (f *inboundTransport) requireAcked(t *testing.T, guid string) {
+	t.Helper()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.acked) != 1 || f.acked[0] != guid {
+		t.Fatalf("acked = %q, want only %q", f.acked, guid)
+	}
 }
 
 // decryptControlAdapter lets a test force Decrypt failures to exercise the
@@ -188,7 +198,7 @@ func TestSignalClient_Login_SubscribeAndDeliver(t *testing.T) {
 	if err := c.Login(context.Background(), LoginOptions{Account: loginAccount(), Subscribe: true}); err != nil {
 		t.Fatalf("login: %v", err)
 	}
-	ft.inboundCh <- InboundEnvelope{ID: 11, SourceACI: "peer", Content: []byte("hi")}
+	ft.inboundCh <- InboundEnvelope{ID: 11, ServerGUID: testServerGUID, SourceACI: "peer", Content: []byte("hi")}
 	select {
 	case msg := <-c.Incoming():
 		if msg.Body != "hi" {
@@ -197,6 +207,7 @@ func TestSignalClient_Login_SubscribeAndDeliver(t *testing.T) {
 	case <-context.Background().Done():
 	}
 	waitFor(t, func() bool { return ft.ackCount() >= 1 })
+	ft.requireAcked(t, testServerGUID)
 	if err := c.Close(); err != nil {
 		t.Fatalf("close: %v", err)
 	}
@@ -237,8 +248,9 @@ func TestSignalClient_InboundDecryptFailure_RecoversAndAcks(t *testing.T) {
 	if err := c.Login(context.Background(), LoginOptions{Account: loginAccount(), Subscribe: true}); err != nil {
 		t.Fatalf("login: %v", err)
 	}
-	ft.inboundCh <- InboundEnvelope{ID: 22, SourceACI: "peer", Content: []byte("garbage")}
+	ft.inboundCh <- InboundEnvelope{ID: 22, ServerGUID: testServerGUID, SourceACI: "peer", Content: []byte("garbage")}
 	waitFor(t, func() bool { return ft.ackCount() >= 1 })
+	ft.requireAcked(t, testServerGUID)
 	// Recovery sends a reset marker envelope and resets the session.
 	waitFor(t, func() bool { return fa.resetCalls.Load() >= 1 })
 	if err := c.Close(); err != nil {
