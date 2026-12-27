@@ -626,6 +626,7 @@ func formatBarrierStatusResponse(resp *qrdbtransport.BarrierStatusResponse, form
 		encoder.SetIndent("", "  ")
 		return encoder.Encode(map[string]interface{}{
 			"sealed":          resp.Sealed,
+			"initialized":     resp.Initialized,
 			"strategy":        resp.Strategy,
 			"hardware_backed": resp.HardwareBacked,
 			"initialized_at":  resp.InitializedAt,
@@ -639,6 +640,7 @@ func formatBarrierStatusResponse(resp *qrdbtransport.BarrierStatusResponse, form
 		fmt.Fprintf(tw, "BARRIER STATUS\n")
 		fmt.Fprintf(tw, "%s\n", strings.Repeat("=", 60))
 		fmt.Fprintf(tw, "State:\t%s\n", state)
+		fmt.Fprintf(tw, "Initialized:\t%t\n", resp.Initialized)
 		fmt.Fprintf(tw, "Strategy:\t%s\n", resp.Strategy)
 		fmt.Fprintf(tw, "Hardware Backed:\t%t\n", resp.HardwareBacked)
 		if resp.InitializedAt != "" {

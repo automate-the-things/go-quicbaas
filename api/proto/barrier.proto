@@ -113,12 +113,16 @@ message BarrierStatusResponse {
   bool sealed = 1;
   string strategy = 2;
   bool hardware_backed = 3;
-  // initialized_at is RFC3339 (UTC) or empty when never initialised.
+  // initialized_at is RFC3339 (UTC), or empty when the barrier was never
+  // initialised or is sealed.
   string initialized_at = 4;
   // shamir_threshold and shamir_total carry go-qrdb's configured M-of-N
   // quorum when the barrier uses the Shamir strategy; zero otherwise.
   int32 shamir_threshold = 5;
   int32 shamir_total = 6;
+  // initialized is true once the barrier was initialised. A sealed barrier
+  // answers with sealed and initialized only.
+  bool initialized = 7;
 }
 
 // BarrierShamirInitializeResponse is go-qrdb's share-free quorum answer: each

@@ -202,14 +202,18 @@ type BarrierStatusResponse struct {
 	Sealed         bool                   `protobuf:"varint,1,opt,name=sealed,proto3" json:"sealed,omitempty"`
 	Strategy       string                 `protobuf:"bytes,2,opt,name=strategy,proto3" json:"strategy,omitempty"`
 	HardwareBacked bool                   `protobuf:"varint,3,opt,name=hardware_backed,json=hardwareBacked,proto3" json:"hardware_backed,omitempty"`
-	// initialized_at is RFC3339 (UTC) or empty when never initialised.
+	// initialized_at is RFC3339 (UTC), or empty when the barrier was never
+	// initialised or is sealed.
 	InitializedAt string `protobuf:"bytes,4,opt,name=initialized_at,json=initializedAt,proto3" json:"initialized_at,omitempty"`
 	// shamir_threshold and shamir_total carry go-qrdb's configured M-of-N
 	// quorum when the barrier uses the Shamir strategy; zero otherwise.
 	ShamirThreshold int32 `protobuf:"varint,5,opt,name=shamir_threshold,json=shamirThreshold,proto3" json:"shamir_threshold,omitempty"`
 	ShamirTotal     int32 `protobuf:"varint,6,opt,name=shamir_total,json=shamirTotal,proto3" json:"shamir_total,omitempty"`
-	unknownFields   protoimpl.UnknownFields
-	sizeCache       protoimpl.SizeCache
+	// initialized is true once the barrier was initialised. A sealed barrier
+	// answers with sealed and initialized only.
+	Initialized   bool `protobuf:"varint,7,opt,name=initialized,proto3" json:"initialized,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *BarrierStatusResponse) Reset() {
@@ -282,6 +286,13 @@ func (x *BarrierStatusResponse) GetShamirTotal() int32 {
 		return x.ShamirTotal
 	}
 	return 0
+}
+
+func (x *BarrierStatusResponse) GetInitialized() bool {
+	if x != nil {
+		return x.Initialized
+	}
+	return false
 }
 
 // BarrierShamirInitializeResponse is go-qrdb's share-free quorum answer: each
@@ -621,14 +632,15 @@ const file_api_proto_barrier_proto_rawDesc = "" +
 	"\x14BarrierUnsealRequest\x12\x16\n" +
 	"\x06secret\x18\x01 \x01(\fR\x06secret\"+\n" +
 	"\x12BarrierSealRequest\x12\x15\n" +
-	"\x06so_pin\x18\x01 \x01(\fR\x05soPin\"\xe9\x01\n" +
+	"\x06so_pin\x18\x01 \x01(\fR\x05soPin\"\x8b\x02\n" +
 	"\x15BarrierStatusResponse\x12\x16\n" +
 	"\x06sealed\x18\x01 \x01(\bR\x06sealed\x12\x1a\n" +
 	"\bstrategy\x18\x02 \x01(\tR\bstrategy\x12'\n" +
 	"\x0fhardware_backed\x18\x03 \x01(\bR\x0ehardwareBacked\x12%\n" +
 	"\x0einitialized_at\x18\x04 \x01(\tR\rinitializedAt\x12)\n" +
 	"\x10shamir_threshold\x18\x05 \x01(\x05R\x0fshamirThreshold\x12!\n" +
-	"\fshamir_total\x18\x06 \x01(\x05R\vshamirTotal\"\x91\x01\n" +
+	"\fshamir_total\x18\x06 \x01(\x05R\vshamirTotal\x12 \n" +
+	"\vinitialized\x18\a \x01(\bR\vinitialized\"\x91\x01\n" +
 	"\x1fBarrierShamirInitializeResponse\x12\x1c\n" +
 	"\tthreshold\x18\x02 \x01(\x05R\tthreshold\x12!\n" +
 	"\ftotal_shares\x18\x03 \x01(\x05R\vtotalShares\x12\x1f\n" +

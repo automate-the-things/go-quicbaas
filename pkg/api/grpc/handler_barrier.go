@@ -197,6 +197,7 @@ func (s *BarrierServer) BarrierStatus(ctx context.Context, _ *emptypb.Empty) (*p
 	}
 	return &pb.BarrierStatusResponse{
 		Sealed:          info.Sealed,
+		Initialized:     info.Initialized,
 		Strategy:        info.Strategy,
 		HardwareBacked:  info.HardwareBacked,
 		InitializedAt:   info.InitializedAt,
