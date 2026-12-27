@@ -192,7 +192,7 @@ advisory seats only to advisory seats, audited as `sdlc:review_seat_failover`.
 not share a model family with any Agent the worker reference can resolve to. A
 family configured with `refuses_review` cannot review at all; the default
 configuration sets it on `anthropic`. One pull request can be given another
-seat ([override](../sdlc/review.md#the-per-pull-request-override)).
+seat ([override](../sdlc/engineering.md#the-per-pull-request-override)).
 
 ### Migration
 

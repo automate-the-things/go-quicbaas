@@ -49,7 +49,7 @@ Both outer loops walk every tenant, then every autonomous project, on the
 `DefaultOrchestrationSweepInterval` tick (`pkg/config/config.go`). A verified
 webhook delivery runs them at once ([Nudges](#nudges)); the SDLC module's
 `discovery` setting chooses between polling, webhooks and both
-([review.md](../sdlc/review.md#discovery-modes--poll-webhook-both)).
+([sdlc/engineering.md](../sdlc/engineering.md#discovery-modes--poll-webhook-both)).
 
 What the loops deliberately do not do:
 
@@ -57,7 +57,7 @@ What the loops deliberately do not do:
 - merge the two outer loops into one: they serve different stages, and the
   second exists to retry what the first missed;
 - ask an agent for work Go can do: classifying a red check
-  ([ci-failure-classification.md](../sdlc/ci-failure-classification.md)),
+  ([sdlc/architecture.md](../sdlc/architecture.md#ci-failure-classification)),
   admission ([admission and readiness](../software-factory/architecture.md#admission-and-readiness)),
   the merge ([sdlc architecture](../sdlc/architecture.md)) and the credential
   tier ([the forge credential](#the-forge-credential)) are the engine's.
@@ -330,7 +330,9 @@ that is live without one (an agent claimed it) is neither dispatched nor refused
 `Server.NudgeProject(ctx, tenant, project)` sweeps the **poller first, then the
 dispatcher**. A verified webhook delivery says work appeared; polling first
 turns that one call into a running job, where dispatching first would start
-whatever was already queued and leave the new issue for the next tick.
+whatever was already queued and leave the new issue for the next tick. After a
+restart, a nudge only polls until every resumed job holds its lease; the
+dispatcher's first sweep then takes the queue.
 
 ## The worker's workspace — cloned by the container, never by the daemon
 
