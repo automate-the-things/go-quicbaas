@@ -26,7 +26,7 @@ From `KMSConfig` (`pkg/config/kms.go`):
 |---|---|
 | `enabled` | Start the KMS service |
 | `backend` | Default backend for new keys (see the precedence below) |
-| `enabled_backends` | Every backend the service may register |
+| `enabled_backends` | Every backend the service may register; an unknown name is refused when the configuration is validated |
 | `defaults.algorithm`, `defaults.rotation_period` | Defaults for new keys |
 | `safety.usage_warning`, `safety.auto_rotate`, `safety.check_interval` | AEAD usage thresholds (percent) and scan interval |
 | `cache.enabled`, `cache.ttl`, `cache.max_keys` | In-memory key cache |
