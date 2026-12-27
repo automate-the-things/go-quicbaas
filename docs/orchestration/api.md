@@ -70,7 +70,7 @@ that response — `total` is how many matched.
 | `GET /api/v1/orchestrator/sessions` | `created_at` (**oldest first**) | `agent_id`, `backend`, `created_at`, `last_activity`, `model`, `project_id`, `runner`, `session_id`, `state` | session id, backend, model, state | `backend`, `status`, `project_id`, `job_id`, `runner`, `agent_id` | `backend`, `state`, `runner`, `agent_id` |
 | `GET /api/v1/orchestrator/backends` | `name` | `default_model`, `name`, `type` | name, type, default model | `tenant_id` | — |
 | `GET /api/v1/orchestrator/runners` | `name` | `name` | runner name, state, label | — | — |
-| `GET /api/v1/fleet` | `registered_at:desc` | `backend`, `host`, `id`, `last_seen`, `name`, `registered_at`, `status` | id, name, and every backend it serves (primary + capabilities) | `status`, `backend` (membership — see below), `host`, `agent_type` | `status`, `backend` |
+| `GET /api/v1/fleet` | `registered_at:desc` | `backend`, `host`, `id`, `last_seen`, `name`, `registered_at`, `status` | id, name, and every backend it serves (primary + capabilities) | `status`, `backend` (membership — see below), `host`, `node_type` | `status`, `backend` |
 | `GET /api/v1/orchestrator/workflows` | `name` (workflows carry no timestamp) | `mode`, `name`, `project_id` | name, which is also the identifier | `project_id`, `mode` | `project_id`, `mode` |
 | `GET /api/v1/orchestrator/tasks/{taskID}/artifacts` | `name` | `kind`, `mime_type`, `name`, `size` | name, kind, MIME type | `tenant_id`, task id path segment | — |
 | `GET /api/v1/projects` | `created_at:desc` | `autonomous`, `created_at`, `id`, `name`, `updated_at` | id, name | `tenant_id` (required), `autonomous` (`true`/`false`) | `autonomous` |
