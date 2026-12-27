@@ -1,6 +1,6 @@
 # Plugin call context
 
-> **Status: NORMATIVE** · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Last verified: 2026-12-27
 > Planned: nothing on this page is on main yet.
 
 ## Scope
@@ -17,7 +17,7 @@ A plugin never names a tenant. Every request the host forwards carries a call co
 
 For work with no user, the plugin asks the host for a tenant handle. One is issued only while that tenant's enablement stands; a call on a handle runs with the grant alone, in that tenant, and is audited as the plugin's own act; a handle for a tenant that has not enabled the plugin, or has disabled it, is refused
 
-The context's signature scheme is an identified parameter, per the cryptographic agility contract (planned in [go-xkms](https://github.com/automate-the-things/go-xkms/blob/main/docs/README.md)); default: the scheme of the host's node identity key
+The context's signature scheme is an identified parameter, per the cryptographic agility contract (planned in [go-xkms](https://github.com/jeremyhahn/go-xkms)); default: the scheme of the host's node identity key
 
 Seam: go-qrdb `tenant-delegation`
 
