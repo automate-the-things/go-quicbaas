@@ -266,6 +266,10 @@ func newBarrierInitCommand() *cobra.Command {
 		Short: "Initialize the cryptographic barrier",
 		Long: `Initialize the cryptographic barrier.
 
+A quicbaasd node refuses this command on its own barrier: initialise it with
+'quicbaasd init' on the data directory of the stopped node, start the node,
+then run 'quicbaas barrier unseal'.
+
 Strategies:
   none        Identity passthrough; data stored in cleartext (dev only).
   passphrase  Single passphrase-derived master key (default).

@@ -297,13 +297,19 @@ standard input with `--share-stdin`.
 
 ### Passphrase strategy with PIN-gated administration
 
-```bash
-printf '%s' "$PP" | quicbaas barrier init \
-  --barrier-strategy passphrase \
-  --passphrase-stdin \
-  --so-pin-file /run/secrets/so-pin \
-  --user-pin-file /run/secrets/user-pin
+A node refuses `barrier init` on its own barrier: `quicbaasd init` initialises
+it, on the data directory of the stopped node. The node then starts sealed. For
+a node that `quicbaasd node` or `quicbaasd cluster` runs, set `server.mode:
+cluster` in the configuration file, so that init uses the same mode; the node
+must be the one member of its cluster.
 
+```bash
+# The PINs come from QUICBAAS_SO_PIN and QUICBAAS_USER_PIN.
+quicbaasd init --config /etc/quicbaas/config.yaml \
+  --barrier-strategy passphrase --passphrase "$PP"
+
+# After the node is started:
+printf '%s' "$PP" | quicbaas barrier unseal --passphrase-stdin
 quicbaas barrier status --output json
 printf '%s\n' "$SO_PIN" | quicbaas barrier seal --so-pin-stdin -y
 printf '%s' "$PP" | quicbaas barrier unseal --passphrase-stdin
@@ -331,7 +337,7 @@ opens when the threshold is met.
 ### None strategy (dev / test only)
 
 ```bash
-quicbaas barrier init --barrier-strategy none
+quicbaasd init --config /etc/quicbaas/config.yaml --barrier-strategy none
 # Data is stored in cleartext. Do NOT use this in production.
 ```
 

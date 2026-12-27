@@ -35,8 +35,10 @@ const (
 	dockerTimeout     = time.Minute
 
 	// imageConfig is the node's one configuration file. It names no data
-	// directory and no socket: the image sets both.
+	// directory and no socket: the image sets both. The image's command runs a
+	// cluster node, and the mode says so to `quicbaasd init` too.
 	imageConfig = `server:
+  mode: cluster
   host: 0.0.0.0
   rest:
     port: 8080
@@ -129,6 +131,7 @@ func startImageNode(t *testing.T) *node {
 	image := buildReleasedImage(t)
 	n := &node{
 		container: "quicbaas-node-package-" + strconv.FormatInt(time.Now().UnixNano(), 36),
+		image:     image,
 		dir:       "/home/quicbaas",
 		dataDir:   "/data",
 		rest:      8080,
@@ -178,17 +181,38 @@ func (n *node) startContainer(t *testing.T) {
 	}()
 }
 
-// restartContainer stops the container and starts it again on its volume.
-func (n *node) restartContainer(t *testing.T) {
+func (n *node) stopContainer(t *testing.T) {
 	t.Helper()
 	docker(t, dockerTimeout, "stop", "-t", strconv.Itoa(int(stopTimeout.Seconds())), n.container)
 	<-n.done
+}
+
+// restartContainer stops the container and starts it again on its volume.
+func (n *node) restartContainer(t *testing.T) {
+	t.Helper()
+	n.stopContainer(t)
 	n.startContainer(t)
 }
 
-// initImageBarrier unseals a first-started image node over the API. The
-// container has no TPM, so the operator's init is its one way out of the
-// sealed window.
+// imageInit runs the image's `quicbaasd init` once, on the data volume of the
+// stopped node and with the node's configuration file.
+func (n *node) imageInit(t *testing.T) {
+	t.Helper()
+	once := &node{container: n.container + "-init"}
+	args := []string{"create", "--name", once.container, "--volumes-from", n.container}
+	for _, env := range initEnv() {
+		args = append(args, "--env", env)
+	}
+	docker(t, dockerTimeout, append(append(args, n.image), initArgs(imageConfigPath)...)...)
+	// Not --volumes: the data volume belongs to the node.
+	defer func() { _, _ = tryDocker(dockerTimeout, "rm", "--force", once.container) }()
+	once.copyIn(t, imageConfig, imageConfigPath)
+	docker(t, firstStartTimeout, "start", "--attach", once.container)
+}
+
+// initImageBarrier initialises a first-started image node and unseals it over
+// the API. The container has no TPM, so the operator's init is its one way out
+// of the sealed window.
 func (n *node) initImageBarrier(t *testing.T, operator client) {
 	t.Helper()
 	const soPINFile, userPINFile = "/tmp/so-pin", "/tmp/user-pin"
@@ -200,8 +224,9 @@ func (n *node) initImageBarrier(t *testing.T, operator client) {
 // TestNodePackage_ImageFirstStart: the released image, run with its default
 // command, starts a node from one configuration file at
 // /etc/quicbaas/config.yaml on an empty data volume. With no TPM it starts
-// sealed; once unsealed over the API it serves with mTLS on every transport,
-// in the same start, and refuses a caller with no client certificate.
+// sealed; once `quicbaasd init` has initialised it and it is unsealed over the
+// API it serves with mTLS on every transport and refuses a caller with no
+// client certificate.
 func TestNodePackage_ImageFirstStart(t *testing.T) {
 	requireGate(t)
 	n := startImageNode(t)
@@ -247,8 +272,8 @@ func TestNodePackage_ImageRestartKeepsState(t *testing.T) {
 	adminCert := docker(t, dockerTimeout, "exec", n.container, "cat", n.adminCert())
 
 	n.restartContainer(t)
-	if st := n.barrierStatus(t, anonymous, "rest"); !st.Sealed || !st.initialized() || st.Strategy != "passphrase" {
-		t.Fatalf("after a restart the barrier is %+v; want initialised and sealed under passphrase", st)
+	if st := n.barrierStatus(t, anonymous, "rest"); !st.Sealed || !st.initialized() || st.Strategy != "" {
+		t.Fatalf("after a restart the barrier is %+v; want sealed, initialised and no strategy", st)
 	}
 	if out, err := n.cli(t, anonymous, "rest", "barrier", "unseal", "--passphrase", testPassphrase); err != nil {
 		t.Fatalf("barrier unseal over REST: %v\noutput:\n%s", err, out)
@@ -259,6 +284,9 @@ func TestNodePackage_ImageRestartKeepsState(t *testing.T) {
 			n.login(t, transport)
 			n.readBack(t, transport)
 		})
+	}
+	if st := n.barrierStatus(t, n.admin(), "rest"); st.Sealed || !st.initialized() || st.Strategy != "passphrase" {
+		t.Fatalf("after the unseal the barrier is %+v; want unsealed under passphrase", st)
 	}
 	if got := docker(t, dockerTimeout, "exec", n.container, "cat", n.adminCert()); got != adminCert {
 		t.Error("the restart issued a new administrator certificate; first boot ran again")

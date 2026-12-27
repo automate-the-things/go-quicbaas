@@ -34,8 +34,12 @@ Neither can be swapped for the other afterwards without a rekey.
 # Where does the barrier stand?
 quicbaas barrier status
 
-# Passphrase strategy:
-quicbaas barrier init
+# Passphrase strategy: run on the node's data directory while the node is
+# stopped, with the PINs in QUICBAAS_SO_PIN and QUICBAAS_USER_PIN. Then start
+# the node and unseal it:
+quicbaasd init --config /etc/quicbaas/config.yaml \
+  --barrier-strategy passphrase --passphrase "$PP"
+printf '%s' "$PP" | quicbaas barrier unseal --passphrase-stdin
 
 # Or split custody across officers (at daemon init; the
 # `barrier init-shamir` verb was removed, #1830):
@@ -133,7 +137,8 @@ quicbaas barrier enable-encryption
 | Every data request fails after a restart | The barrier is sealed. `barrier status`, then unseal. |
 | Unseal with the right passphrase fails | The strategy is Shamir, not passphrase. A sealed barrier's `status` does not name the strategy; check `seal.strategy` in the server configuration and collect a quorum. |
 | Shares submitted, still sealed | The threshold is not met. The answer to the last share says how many are in (`submitted`) and how many are needed (`required`). |
-| `barrier init` says already initialised | It is. Initialisation is once per barrier; you want `unseal`. |
+| `quicbaasd init` says already initialized | It is. Initialisation is once per barrier; start the node and `unseal`. |
+| `barrier init` is refused and names `qrdb init` | A running node does not initialise its own barrier over the API. Stop it and run `quicbaasd init`. |
 | `quicbaas barrier` rejects a tenant argument | Wrong group. A tenant's barrier is `quicbaas iam tenant barrier`. |
 
 ## What this feature does not do
