@@ -28,6 +28,10 @@ var (
 	// traffic meter is wired: its traffic could not be charged to the tenant.
 	ErrMeterRequired = errors.New("reverseproxy: listener names a tenant but no traffic meter is configured")
 
+	// ErrMeterNoListener is returned by Start when the meter returns neither a
+	// listener nor an error. It counts as a refusal.
+	ErrMeterNoListener = errors.New("reverseproxy: traffic meter returned no listener")
+
 	// ErrUnknownProtocol is returned for a listener protocol other than "h1" or "h2".
 	ErrUnknownProtocol = errors.New("reverseproxy: unknown listener protocol")
 

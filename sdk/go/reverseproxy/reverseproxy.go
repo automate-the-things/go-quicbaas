@@ -116,6 +116,7 @@ var (
 	ErrDuplicateListenerID          = reverseproxy.ErrDuplicateListenerID
 	ErrListenerTenantInvalid        = reverseproxy.ErrListenerTenantInvalid
 	ErrMeterRequired                = reverseproxy.ErrMeterRequired
+	ErrMeterNoListener              = reverseproxy.ErrMeterNoListener
 	ErrUnknownProtocol              = reverseproxy.ErrUnknownProtocol
 	ErrRouteIDRequired              = reverseproxy.ErrRouteIDRequired
 	ErrDuplicateRouteID             = reverseproxy.ErrDuplicateRouteID

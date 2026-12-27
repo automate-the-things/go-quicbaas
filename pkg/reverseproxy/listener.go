@@ -80,6 +80,9 @@ func (e *Engine) Start() error {
 			if e.deps.Meter != nil {
 				metered, merr = e.deps.Meter.Listener(ln, lc.Tenant, lc.ID)
 			}
+			if merr == nil && metered == nil {
+				merr = ErrMeterNoListener
+			}
 			if merr != nil {
 				_ = ln.Close()
 				closeListeners(runtimes, e.deps.Logger)

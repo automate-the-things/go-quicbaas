@@ -274,3 +274,23 @@ func TestMeter_RefusalKeepsTheEngineStopped(t *testing.T) {
 		t.Fatalf("bound address = %q after a refused start, want none", got)
 	}
 }
+
+// noListenerMeter is a Meter that returns neither a listener nor an error.
+type noListenerMeter struct{}
+
+func (noListenerMeter) Listener(net.Listener, string, string) (net.Listener, error) { return nil, nil }
+
+// TestMeter_NoListenerKeepsTheEngineStopped checks that a meter which returns
+// no listener is taken as a refusal.
+func TestMeter_NoListenerKeepsTheEngineStopped(t *testing.T) {
+	cfg := publicConfig("http://127.0.0.1:1")
+	cfg.Listeners[0].Tenant = "tenant-a"
+	e, err := New(cfg, Deps{Logger: testLogger(), Meter: noListenerMeter{}})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	var lerr *ListenerError
+	if err := e.Start(); !errors.Is(err, ErrMeterNoListener) || !errors.As(err, &lerr) || lerr.ID != "main" {
+		t.Fatalf("Start err = %v, want ErrMeterNoListener of main", err)
+	}
+}

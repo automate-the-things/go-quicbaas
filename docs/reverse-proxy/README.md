@@ -26,6 +26,6 @@ The engine imports no other package of this repository or of the platform. A hos
 | `Audit` | Receives an event for each refusal, each error, each request with no route, and each caller that passed its check | Events are dropped |
 | `Logger` | Receives log lines | The process's default logger is used |
 
-If the meter refuses a listener, the engine does not start: a tenant's traffic is never served uncounted.
+If the meter refuses a listener or returns none, the engine does not start: a tenant's traffic is never served uncounted.
 
 The engine removes `X-Forwarded-Client-Cert` and every `X-TP-` header from each request it receives, also where the name has `_` for `-`. It sets them again only from the identity `Auth` returned, so a backend can trust them.
