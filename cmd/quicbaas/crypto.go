@@ -631,7 +631,6 @@ func executeCryptoDataKey(ctx stdcontext.Context, client CryptoClient, req *serv
 	return client.KMSGenerateDataKey(ctx, req)
 }
 
-// parseHashAlgorithm converts a CLI algorithm string to a service.HashAlgorithm.
 // isKnownSignHashAlgorithm reports whether alg names a signing hash,
 // matched case-insensitively as parseHashAlgorithm matches it.
 func isKnownSignHashAlgorithm(alg string) bool {
@@ -643,6 +642,7 @@ func isKnownSignHashAlgorithm(alg string) bool {
 	}
 }
 
+// parseHashAlgorithm converts a CLI algorithm string to a service.HashAlgorithm.
 func parseHashAlgorithm(alg string) service.HashAlgorithm {
 	switch strings.ToUpper(alg) {
 	case "SHA256":
