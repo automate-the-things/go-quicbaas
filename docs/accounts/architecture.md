@@ -346,7 +346,7 @@ Selection is a pure function over the metadata half.
   resolution. Rotation uses `account_exclude` to guarantee forward progress.
 - **An Agent's `account` policy** supplies the strategy and allow-list for
   every spawn by that Agent, unless the spawn pins `account_id`. See
-  [../software-factory/agents.md](../software-factory/agents.md#accounts).
+  [Agents and pools](../software-factory/engineering.md#accounts).
 
 An account is a candidate only if it is selectable now: `active`, or `limited`
 with a hold that has lapsed. `revoked` and `error` need an operator. A static
@@ -1116,7 +1116,7 @@ by the same comparison (`evaluateWindows`) over its own quota plane:
 | Spender | Where the limits live | Measured over | Enforced |
 | --- | --- | --- | --- |
 | Account | `Account.Spend.Quota`, with the breaker | The account's pooled turns | A candidate filter in selection, and at credential release |
-| Agent | `Agent.Spend` ([../software-factory/agents.md](../software-factory/agents.md#spend-limits)) | Every turn of every session that ran as the Agent | At spawn: a pool passes over it; named alone it is refused (`AgentSpendExhaustedError`) |
+| Agent | `Agent.Spend` ([Agents and pools](../software-factory/engineering.md#spend-limits)) | Every turn of every session that ran as the Agent | At spawn: a pool passes over it; named alone it is refused (`AgentSpendExhaustedError`) |
 | Project | `Project.Spend` | Every turn charged to the project, pooled and local | Admission defers the project (`project_spend`) |
 | Tenant | `TenantSpendPolicy`, at `orch/spendpolicy/{tenant}` | Every turn charged to the tenant | Admission defers every project of the tenant (`tenant_spend`) |
 
@@ -1181,7 +1181,7 @@ session is reconstituted or the backend runs.
 A project's and a tenant's limits cannot be enforced at release, because no
 single account carries them. They are enforced at **admission**, which is the
 fourth input the dispatcher asks every sweep (see
-[../software-factory/admission-and-readiness.md](../software-factory/admission-and-readiness.md#the-four-inputs)).
+[admission and readiness](../software-factory/architecture.md#the-four-inputs)).
 
 `ScopeSpend` (`admission_spend.go:132`) asks the tenant first, because the
 tenant's limits stop every project it owns and so explain the most. Only when
@@ -1477,7 +1477,7 @@ an acquire that would put a project over `Project.Quotas.MaxConcurrency` with
 `ProjectCapacityExceededError{Live, Limit, RetryAt}`. Live means unreleased and
 heartbeating within the TTL. The fleet and backend capacity checks wrap it the
 same way; see
-[../software-factory/admission-and-readiness.md](../software-factory/admission-and-readiness.md).
+[admission and readiness](../software-factory/architecture.md#admission-and-readiness).
 
 **Off the budget.** A lease with `OffBudget` set is outside `MaxConcurrency` in
 both directions: admitted while the budget is full, and not filling it. A runner

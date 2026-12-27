@@ -77,7 +77,7 @@ Contributed today (the source is authoritative for roles and duties):
 | `audit_events` | `record` |
 | `sdlc` | `read`, `bind`, `unbind`, `issue_create` |
 | `agents` | `read`, `write` |
-| `prompts` | `read`, `write`, `history` ([prompt-sets](../software-factory/prompt-sets.md#permissions)) |
+| `prompts` | `read`, `write`, `history` ([prompt-sets](../software-factory/engineering.md#permissions)) |
 | `cost_settings` | `write` |
 | `worker_images` | `read`, `refresh` |
 | `agent_accounts` | `read`, `list`, `materialize` |

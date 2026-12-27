@@ -470,7 +470,7 @@ was down.
 It shares one goroutine with the **review floor** and the **unblock sweep**,
 the backstops for the back half of the loop
 (`pkg/server/lifecycle_sdlc_backstop.go`, `docs/sdlc/review.md`,
-`docs/software-factory/admission-and-readiness.md`); each keeps its own
+`docs/software-factory/architecture.md`); each keeps its own
 ticker, because a triage pass starts a job per bound project where a review
 pass only reads the forge and an unblock pass only re-examines parked tasks.
 
@@ -515,7 +515,7 @@ the embedded file and compares, so the two cannot drift.
 **This is a temporary home, and the follow-up is named.** The design calls
 for a generic prompt-set package with `system → tenant → project`
 inheritance, so a project can tune its own definition of "ready" —
-[prompt-sets.md](../software-factory/prompt-sets.md).
+[prompt sets](../software-factory/engineering.md#prompt-sets).
 
 When this landed, nothing under `pkg/orchestration` or `pkg/sdlc` implemented
 it. **#803 (scope 1 of 4) landed it in parallel, the same day**, bringing
@@ -537,7 +537,7 @@ no inheritance mechanism of its own to unpick.
 |---|---|---|
 | `sdlc.triage_sweep_interval` | `15m` | how often the backstop visits every bound project |
 | `sdlc.review_sweep_interval` | `5m` | how often the REVIEW floor visits every bound project — the same goroutine, its own ticker (see `docs/sdlc/review.md`) |
-| `sdlc.unblock_sweep_interval` | `10m` | how often the UNBLOCK sweep re-examines every blocked task — the same goroutine, its own ticker (see `docs/software-factory/admission-and-readiness.md`) |
+| `sdlc.unblock_sweep_interval` | `10m` | how often the UNBLOCK sweep re-examines every blocked task — the same goroutine, its own ticker (see `docs/software-factory/architecture.md`) |
 | `sdlc.issue_page_limit` | `50` | also bounds one triage job's issue listing |
 | `sdlc.checkout_root` | `/workspace` | where the read-only checkout is mounted in the container |
 

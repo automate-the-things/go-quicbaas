@@ -1,67 +1,25 @@
 # Software Factory — API
 
-> **Status: NORMATIVE** · Last verified: 2026-10-15
-> The Software Factory's transport matrix, reference checks on save and the
-> agent catalog. Projects, pooled provider accounts and the SDLC module are in
-> [../projects/api.md](../projects/api.md),
-> [../accounts/api.md](../accounts/api.md) and [../sdlc/api.md](../sdlc/api.md);
-> the orchestration engine's API is in
-> [../orchestration/api.md](../orchestration/api.md). Feature folder:
-> `docs/software-factory/`. Conflicts with this document are defects.
+> **Status: NORMATIVE** · Last verified: 2026-12-23
 
-Prompt sets are served on every transport; see [Prompt sets](#prompt-sets).
+This page lists the calls for Agents and pools, for prompt sets and for
+finding agentic projects, on every transport, and the reference checks a save
+makes. Projects, pooled accounts and the SDLC module have their own pages:
+[projects](../projects/api.md), [accounts](../accounts/api.md),
+[sdlc](../sdlc/api.md).
 
 The orchestration engine's own surface (jobs, sessions, backends, the
 list-paging contract, the MCP tool reference) is in
 [../orchestration/api.md](../orchestration/api.md); the fleet's is in
 [../agent-fleet/api.md](../agent-fleet/api.md).
 
-## Transport matrix
+## Transports
 
-Every row below is derived from source, not from prose. The columns mean:
-
-- **SDK method** — the method name `sdk/go/client/<pkg>` passes to
-  `transport.Request(ctx, serviceName, "<method>", req)`.
-- **REST route (transport)** — where `sdk/go/transport/rest` sends it.
-- **Served?** — whether that exact method+path pair is registered in the
-  server's route table (`pkg/api/rest/*.go`). A **no** is a live SDK-to-server
-  mismatch, not a documentation gap.
-- **gRPC** — whether `sdk/go/transport/grpc` routes the service through a typed
-  handler. **Unix inherits this column exactly**: the Unix transport is gRPC
-  over `AF_UNIX` and delegates every `Request` to it
-  (`sdk/go/transport/unix/transport.go:114`).
-- **QUIC** is likewise not a separate column: `sdk/go/transport/quic` embeds
-  `*rest.Transport` and swaps only the `http.Client` for an `http3.Transport`
-  (`sdk/go/transport/quic/transport.go:86`), so every QUIC row is its REST row
-  carried over HTTP/3. See the caveat in
-  [../multiprotocol-api/architecture.md](../multiprotocol-api/architecture.md):
-  **no component in this repository serves HTTP/3 today.**
-- **MCP** — whether the SDK routes the service to an MCP tool; the registered
-  server-side tool names are listed above the table.
-- **Embedded** — the `service/method` key registered in
-  `sdk/go/transport/embedded/transport.go`.
-- **Permission** — `resource:action` from
-  `pkg/api/rest/routes_permissions_generated.go`.
-
-### `quicbaas.Project` — SDK package `sdk/go/client/project`
-
-Every operation, route, permission and error mapping is in
-[projects/api.md](../projects/api.md).
-
-### `quicbaas.Account` — SDK package `sdk/go/client/account`
-
-`List` is paged, sorted and searched per
-[List paging, sorting and search](../orchestration/api.md#list-paging-sorting-and-search).
-
-Dedicated transport handlers: rest=yes, grpc=yes, mcp=yes; embedded routes registered: 9; MCP tools registered server-side: 9.
-
-MCP tools: `quicbaas_agent_account_create`, `quicbaas_agent_account_delete`, `quicbaas_agent_account_get`, `quicbaas_agent_account_list`, `quicbaas_agent_account_revoke`, `quicbaas_agent_account_rotate`, `quicbaas_agent_account_set_default`, `quicbaas_agent_account_update`, `quicbaas_agent_account_usage`
-
-| SDK method | REST route (transport) | Served? | gRPC | MCP | Embedded | Permission |
-|---|---|---|---|---|---|---|
-| `Delete` | dedicated handler (path not statically recoverable) | ? | yes | yes | yes | — |
-| `List` | dedicated handler (path not statically recoverable) | ? | yes | yes | yes | — |
-| `Usage` | dedicated handler (path not statically recoverable) | ? | yes | yes | yes | — |
+- **Unix** carries the gRPC calls over a Unix domain socket.
+- **QUIC** is the SDK's REST client over HTTP/3, on the REST port
+  ([multiprotocol API](../multiprotocol-api/architecture.md)).
+- **Embedded** calls the node's services in process.
+- `MISSING` marks a transport that does not carry the call.
 
 ## Reference fields are checked on save
 
@@ -92,11 +50,15 @@ The message names the field, the kind and the value, e.g.
 `forge.token_secret_ref: secret "sdlc/forge/api/token" does not exist`. MCP
 returns the same message as the tool error.
 
-### `quicbaas.Agents` — SDK package `sdk/go/client/agents`
+## Agents and pools
 
-The tenant agent catalog: Agents and pools. See [agents.md](agents.md).
+The tenant's catalog ([Agents](engineering.md#agents)). The Go SDK is
+`Client.Agents()` (`sdk/go/client/agents`), the TypeScript SDK `client.agents`,
+and the gRPC service `quicbaas.agents.v1.AgentCatalogService`. On REST
+`?tenant_id=` targets a tenant. A reference is written `agent:<id>` or
+`pool:<id>`; a bare ID is an Agent.
 
-| SDK method | REST route | gRPC | MCP | Embedded | Permission |
+| Go SDK | REST, QUIC | gRPC, Unix | MCP | Embedded | Permission |
 |---|---|---|---|---|---|
 | `ListAgents` | `GET /api/v1/agents` | `ListAgents` | `quicbaas_agents_list` | yes | `agents:read` |
 | `GetAgent` | `GET /api/v1/agents/{id}` | `GetAgent` | `quicbaas_agents_get` | yes | `agents:read` |
@@ -124,17 +86,17 @@ Refusals map the same way on every transport:
 
 ## Prompt sets
 
-A tenant's overrides of the embedded prompts; see [prompt-sets.md](prompt-sets.md).
+A tenant's overrides of the embedded prompts; see
+[Prompt sets](engineering.md#prompt-sets).
 Each verb addresses a prompt with `tenant_id` (defaults to the caller's own;
 naming another is `403` / PermissionDenied), `scope` (`tenant`, `project` or
 `system`; `system` is read-only) and `project_id`. On REST they are query
 parameters. gRPC is `quicbaas.prompt.v1.PromptService`, which Unix serves too.
 The Go SDK is `Client.Prompts()` (`sdk/go/client/prompt`, service
-`quicbaas.Prompts`); QUIC sends its REST routes over HTTP/3 and the embedded
-transport calls `service.PromptService` in process. The CLI is
+`quicbaas.Prompts`) and the TypeScript SDK has a REST and an MCP client. The CLI is
 `quicbaas prompts`; its flags are in [cli.md](cli.md#quicbaas-prompts).
 
-| Verb | REST route | gRPC | MCP | SDK | CLI | Permission |
+| Verb | REST, QUIC | gRPC, Unix | MCP | Go SDK, embedded | CLI | Permission |
 |---|---|---|---|---|---|---|
 | List | `GET /api/v1/prompts/{set}` | `ListPrompts` | `prompt_list` | `List` | `list <set>` | `prompts:read` |
 | Get (`?version=N`) | `GET /api/v1/prompts/{set}/{name}` | `GetPrompt` | `prompt_get` | `Get` | `get <set> <name>` | `prompts:read` |
@@ -163,10 +125,20 @@ hashes, authors and notes. Its bodies are read with Get and a version.
 The SDK keeps each class: `errors.IsInvalidInput`, `IsNotFound`, `IsConflict`
 and `IsUnavailable` answer on every transport.
 
+## Agentic projects
+
+Finding directories set up for coding agents
+([user guide](user.md#discover-and-register-agentic-projects)):
+
+| Call | REST, QUIC | gRPC, Unix | MCP | Go SDK, embedded | Permission |
+|---|---|---|---|---|---|
+| Discover | `POST /api/v1/orchestrator/discover` | MISSING | `quicbaas_orchestrator_discover` | MISSING | `orchestrator:discover` |
+| Register | MISSING | MISSING | `quicbaas_orchestrator_register` | MISSING | `orchestrator:agent_register` |
+
 ## The SDLC module
 
-The SDLC module's REST, gRPC, MCP and SDK surface, and the attention
-inbox, are in [../sdlc/api.md](../sdlc/api.md).
+The SDLC module's surface and the attention inbox are in
+[../sdlc/api.md](../sdlc/api.md).
 
 ## Agent Tools and MCP reference
 

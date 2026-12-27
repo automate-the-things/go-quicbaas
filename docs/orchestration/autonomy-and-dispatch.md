@@ -58,7 +58,7 @@ What the loops deliberately do not do:
   second exists to retry what the first missed;
 - ask an agent for work Go can do: classifying a red check
   ([ci-failure-classification.md](../sdlc/ci-failure-classification.md)),
-  admission ([admission-and-readiness.md](../software-factory/admission-and-readiness.md)),
+  admission ([admission and readiness](../software-factory/architecture.md#admission-and-readiness)),
   the merge ([sdlc architecture](../sdlc/architecture.md)) and the credential
   tier ([the forge credential](#the-forge-credential)) are the engine's.
 
@@ -108,7 +108,7 @@ headroom, and the project's and tenant's own spend limits — and divides the fl
 aggregate bound cannot let one busy project starve every other. The fleet row
 above is that bound's last-ditch check at the lease, reading the same capacity
 the controller reads. See
-[admission-and-readiness.md](../software-factory/admission-and-readiness.md).
+[admission and readiness](../software-factory/architecture.md#admission-and-readiness).
 
 The `checkProjectConcurrency` row closes a bypass (go-quicbaas#898). A manually triggered
 `CreateTask(..., AutoSpawn: true)` goes straight to `autoSpawnTask` and reached
@@ -165,7 +165,7 @@ Per autonomous project, one sweep:
    fleet's free capacity divided fairly, and the provider pool's headroom — or
    from `MaxConcurrency − inflight` alone when no controller is wired, unbounded
    when the quota is zero
-   ([admission-and-readiness.md](../software-factory/admission-and-readiness.md));
+   ([admission and readiness](../software-factory/architecture.md#admission-and-readiness));
 4. builds the **candidates** — `AutoSpawn && SpawnedJobID == "" &&
    Status == pending && !Deferred(now) && !BudgetExhausted()` — ordered by
    `Priority` descending, then `CreatedAt` ascending, then ID;
