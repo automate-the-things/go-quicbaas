@@ -351,6 +351,19 @@ spec:
         - orders://orders/${{subject.id}}/**
 ```
 
+### policy update
+
+Replace a stored policy from a YAML file of the same form.
+
+```bash
+quicbaas iam policy update -f <policy-file>
+```
+
+`metadata.name` and `metadata.tenant` select the stored policy; the policy
+cannot be renamed or moved. The file's spec replaces the stored spec, and its
+`metadata.description`, `metadata.labels` and `metadata.priority` replace the
+stored values when set; one left out keeps its stored value.
+
 ### policy get
 
 Get policy details.

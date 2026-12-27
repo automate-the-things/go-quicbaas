@@ -15,6 +15,8 @@ package server
 
 import (
 	"context"
+	"errors"
+	"fmt"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
@@ -38,7 +40,7 @@ type orchestrationStoreAuditor struct {
 }
 
 // Compile-time interface satisfaction check.
-var _ orchestration.StoreAuditor = (*orchestrationStoreAuditor)(nil)
+var _ orchestration.DurableStoreAuditor = (*orchestrationStoreAuditor)(nil)
 
 // newOrchestrationStoreAuditor binds store events to the platform audit logger
 // returned by resolve. A nil resolver yields a nil auditor, which the stores
@@ -72,7 +74,30 @@ func (a *orchestrationStoreAuditor) RecordStoreEvent(ctx context.Context, event 
 	if logger == nil {
 		return
 	}
+	logger.LogAsync(storeAuditEvent(ctx, event))
+}
 
+// errStoreAuditUnavailable is a durable record asked of an auditor that has
+// no audit logger yet.
+var errStoreAuditUnavailable = errors.New("audit logger unavailable")
+
+// RecordStoreEventDurably appends one store mutation to the audit trail and
+// returns once it is written, or the reason it could not be: no audit logger
+// is published, or the logger's write failed. The caller refuses the
+// mutation on that error rather than make it unaudited.
+func (a *orchestrationStoreAuditor) RecordStoreEventDurably(ctx context.Context, event orchestration.StoreAuditEvent) error {
+	logger := a.resolve()
+	if logger == nil {
+		return errStoreAuditUnavailable
+	}
+	if err := logger.Log(ctx, storeAuditEvent(ctx, event)); err != nil {
+		return fmt.Errorf("record %s:%s: %w", event.Resource, event.Action, err)
+	}
+	return nil
+}
+
+// storeAuditEvent is the platform audit event for one store mutation.
+func storeAuditEvent(ctx context.Context, event orchestration.StoreAuditEvent) *iam.AuditEvent {
 	outcome := iam.AuditOutcomeSuccess
 	if !event.Success {
 		outcome = iam.AuditOutcomeFailure
@@ -98,8 +123,7 @@ func (a *orchestrationStoreAuditor) RecordStoreEvent(ctx context.Context, event 
 		// whatever the context carries, is what the trail must attribute.
 		auditEvent.Actor = &iam.AuditActor{UserID: event.Actor}
 	}
-
-	logger.LogAsync(auditEvent)
+	return auditEvent
 }
 
 // auditActorFromContext attributes the mutation to the calling principal when

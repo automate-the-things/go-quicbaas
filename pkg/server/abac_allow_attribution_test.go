@@ -219,10 +219,11 @@ func TestPEPCheck_TenantCallerAllowedBySystemPolicy_NamesWithheld(t *testing.T) 
 	assert.Equal(t, "allow-bob", resp.MatchedRule)
 }
 
-// A tenant caller that names a system-tenant subject in its check request,
-// as the REST body and the MCP tenant_id argument let it, still sees no
-// system policy's names: disclosure follows the authenticated caller, not
-// the subject the request names (#2944).
+// A tenant caller that names a system-tenant subject in its check request
+// sees no system policy's names. The transports refuse such a request
+// (#2745), and the engine withholds the names on its own as well:
+// disclosure follows the authenticated caller, not the subject the request
+// names (#2944).
 func TestPEPCheck_TenantCallerNamingSystemSubject_NamesWithheld(t *testing.T) {
 	s := attributionVisibilityServer(t)
 	engine := iam.NewPolicyEngine(iam.PolicyEngineOptions{

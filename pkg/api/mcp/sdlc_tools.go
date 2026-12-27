@@ -137,6 +137,16 @@ var sdlcBindingSchema = map[string]interface{}{
 			"minimum":     1,
 			"description": "Required. The largest number of open, non-draft pull requests the repository may hold; a pull request opened or marked ready at the cap stays draft. There is no default: a missing, zero or negative cap is refused.",
 		},
+		"hooks": map[string]interface{}{
+			"type":        "object",
+			"description": "The settings of the project's worker hooks. Stored and reported by conformance, not yet enforced. A bind replaces the whole record, so a bind without hooks clears them.",
+			"properties": map[string]interface{}{
+				"format":     map[string]interface{}{"type": "array", "description": "The project's format commands, in order; a blank entry is refused", "items": map[string]interface{}{"type": "string"}},
+				"lint":       map[string]interface{}{"type": "array", "description": "The project's lint commands, in order; a blank entry is refused", "items": map[string]interface{}{"type": "string"}},
+				"bug_labels": map[string]interface{}{"type": "array", "description": "The forge labels that mark an issue as a bug", "items": map[string]interface{}{"type": "string"}},
+				"test_paths": map[string]interface{}{"type": "array", "description": "The paths of the repository that hold its tests", "items": map[string]interface{}{"type": "string"}},
+			},
+		},
 	},
 }
 

@@ -108,22 +108,24 @@ typed error. Prune removes only objects of class `descriptor`.
 
 The kind set is a registry, not a list in code. A built-in kind is in the
 platform's API group. A registered kind is in the API group of the plugin
-that registered it, with a closed schema (row `plugin-kinds`), and exists in
-a tenant only while that plugin is enabled there. Parsing, apply, diff and
+that registered it, with a closed schema (row `plugin-kinds`), and is writable
+in a tenant only while that plugin is enabled there; while the plugin is
+disabled its objects stay readable. Parsing, apply, diff and
 prune dispatch through the registry from the first kind built, so a
 registered kind takes the same path as a built-in one.
 
-The built-in kind names and the platform's API group are assigned when row
-`native-descriptor` is built. This document names each kind by what it
-describes.
+The platform's API group is `quicbaas` and its first version is `v1`: a
+document of a built-in kind says `apiVersion: quicbaas/v1`. The built-in kind
+names are `Service`, `Job`, `Policy`, `Volume` and `Exposure`. A kind whose
+row has not landed is not registered, and its documents are refused by name.
 
 | Kind | `spec` | Row that serves it |
 |---|---|---|
-| The service kind | §3, with the unit template of §4 | `services` |
-| The job kind | §5, with the unit template of §4 | `service-jobs` |
-| The policy kind | A policy document: `kind`, `version` and `spec` of the [policy model](../service-policy/engineering.md) | `service-policy` |
-| The volume kind | §6 | `orchestration-volumes` |
-| The exposure kind | §7 | `native-descriptor`; enforced by the network under the node: `unit-network`, or go-trusted-platform |
+| `Service` | §3, with the unit template of §4 | `services` |
+| `Job` | §5, with the unit template of §4 | `service-jobs` |
+| `Policy` | A policy document: `kind`, `version` and `spec` of the [policy model](../service-policy/engineering.md) | `service-policy` |
+| `Volume` | §6 | `orchestration-volumes` |
+| `Exposure` | §7 | `native-descriptor`; enforced by the network under the node: `unit-network`, or go-trusted-platform |
 | The package manifest | The [plugin manifest](../plugin-manifest/engineering.md) | `plugin-manifest`; a static set (§7a) is a package read from the node package, never applied through the API |
 
 ## 3. Service `spec`
@@ -418,6 +420,12 @@ registered name switches, and the previous generation is kept for rollback.
   serves it.
 - An unknown field, an unregistered kind and an `apiVersion` not on the
   served list are refused.
+- Field names match in their exact letter case, and a field given twice in one
+  object is refused, in JSON and in YAML.
+- One submission is one UTF-8 document, at most 64 levels deep and 100000
+  values with its YAML aliases expanded. A YAML merge key, a field name that is
+  not a string, a tag JSON has no type for and a second document are refused;
+  a YAML date is the text that was written.
 - A namespace beginning `sys-` or `ext-` in a tenant's own descriptor is
   refused.
 - A signature failure is refused before validation, with the signing errors

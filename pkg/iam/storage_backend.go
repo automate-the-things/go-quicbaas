@@ -94,6 +94,11 @@ type BackendStorage struct {
 	// one-time record needs it and refuses without it.
 	deleter linkIndexConditionalDeleter
 
+	// swapper is kv's guarded replace, or nil when kv has none. Restoring an
+	// application only while it holds an expected record, and a fleet
+	// enrolment claim, need it and refuse without it.
+	swapper appSwapper
+
 	// logger receives operator-facing events; nil means they are dropped.
 	logger storageLogger
 }
@@ -115,12 +120,21 @@ func NewBackendStorage(kv interfaces.KVStore, opts ...StorageOption) *BackendSto
 	// The guarded delete is asserted the same way: a read followed by a
 	// plain delete cannot decide which caller took a one-time record.
 	deleter, _ := kv.(linkIndexConditionalDeleter)
+	// The guarded replace is asserted the same way.
+	swapper, _ := kv.(appSwapper)
 	return &BackendStorage{
 		kv:      kv,
 		creator: creator,
 		deleter: deleter,
+		swapper: swapper,
 		logger:  o.logger,
 	}
+}
+
+// appSwapper is a store that replaces a key's value only while it holds an
+// expected value, and reports whether it did.
+type appSwapper interface {
+	CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error)
 }
 
 // Compile-time interface checks. UserStorage is intentionally absent:
@@ -1017,21 +1031,24 @@ func (s *BackendStorage) GetApp(ctx context.Context, clientID string) (*Applicat
 	if tid := TenantFromClientID(clientID); tid != "" {
 		data, err = s.get(appTenantContext(ctx, tid), appKey(tid, clientID))
 	}
-	if err != nil {
+	// Each fallback is taken on not-found only: a store fault or a sealed
+	// tenant on the scoped key fails closed instead of resolving a stale or
+	// legacy copy.
+	if err != nil && dberrors.IsNotFound(err) {
 		if tid := contextTenant(ctx); tid != "" {
 			data, err = s.get(ctx, appKey(tid, clientID))
 		}
 	}
-	if err != nil {
+	if err != nil && dberrors.IsNotFound(err) {
 		data, err = s.get(ctx, legacyAppKey(clientID))
-		if err != nil {
-			return nil, err
-		}
+	}
+	if err != nil {
+		return nil, err
 	}
 
 	var app Application
 	if err := json.Unmarshal(data, &app); err != nil {
-		return nil, &dberrors.QBError{Code: dberrors.ErrInternal, Op: "iam.app.get", Err: err}
+		return nil, &dberrors.QBError{Code: dberrors.ErrInternal, Op: "iam.app.get", Err: &appRecordCorruptError{ClientID: clientID, Cause: err}}
 	}
 
 	return &app, nil
@@ -1096,6 +1113,130 @@ func (s *BackendStorage) DeleteApp(ctx context.Context, clientID string) error {
 
 	return nil
 }
+
+// guardedAppRounds bounds the rounds of a conditional application change
+// that lose their compare-and-swap to another writer.
+const guardedAppRounds = 4
+
+// requireGuardedWrites refuses, before anything is written, a change that
+// needs the store's guarded create, replace and delete when one is missing.
+func (s *BackendStorage) requireGuardedWrites(op string) error {
+	if s.creator == nil || s.swapper == nil || s.deleter == nil {
+		return &dberrors.QBError{Code: dberrors.ErrInternal, Op: op, Err: &guardedDeleteUnsupportedError{op: op}}
+	}
+	return nil
+}
+
+// ReplaceAppIf stores next over (tenantID, clientID) while owned accepts the
+// stored record. The store decides through compare-and-swap of the exact
+// bytes owned was shown, so a writer that changed the record meanwhile, on
+// any replica, is never overwritten.
+func (s *BackendStorage) ReplaceAppIf(ctx context.Context, tenantID, clientID string, owned func(*Application) bool, next *Application) (bool, error) {
+	const op = "iam.app.replace_if"
+	if err := s.requireGuardedWrites(op); err != nil {
+		return false, err
+	}
+	data, err := json.Marshal(next)
+	if err != nil {
+		return false, &dberrors.QBError{Code: dberrors.ErrInternal, Op: op, Err: err}
+	}
+	return s.changeAppIf(ctx, op, tenantID, clientID, owned, data)
+}
+
+// DeleteAppIf removes (tenantID, clientID) while owned accepts the stored
+// record, under the same guard as ReplaceAppIf.
+func (s *BackendStorage) DeleteAppIf(ctx context.Context, tenantID, clientID string, owned func(*Application) bool) (bool, error) {
+	const op = "iam.app.delete_if"
+	if err := s.requireGuardedWrites(op); err != nil {
+		return false, err
+	}
+	return s.changeAppIf(ctx, op, tenantID, clientID, owned, nil)
+}
+
+// changeAppIf replaces (next set) or removes (next nil) the application while
+// owned accepts it. The legacy copy is changed FIRST: GetApp falls back to it,
+// so a removal that stopped between the two keys must not leave the legacy
+// copy as the only record.
+func (s *BackendStorage) changeAppIf(ctx context.Context, op, tenantID, clientID string, owned func(*Application) bool, next []byte) (bool, error) {
+	ctx = appTenantContext(ctx, tenantID)
+	key := appKey(tenantID, clientID)
+	for round := 0; round < guardedAppRounds; round++ {
+		raw, err := s.get(ctx, key)
+		if err != nil {
+			if dberrors.IsNotFound(err) {
+				return false, nil
+			}
+			return false, err
+		}
+		var current Application
+		if err := json.Unmarshal(raw, &current); err != nil {
+			return false, &dberrors.QBError{Code: dberrors.ErrInternal, Op: op, Err: err}
+		}
+		if current.TenantID != tenantID || !owned(&current) {
+			return false, nil
+		}
+		// A legacy copy that is absent or holds another writer's bytes is
+		// left as it is.
+		if next != nil {
+			_, err = s.swapper.CompareAndSwap(ctx, legacyAppKey(clientID), raw, next)
+		} else {
+			_, err = s.deleter.CompareAndDelete(ctx, legacyAppKey(clientID), raw)
+		}
+		if err != nil {
+			return false, err
+		}
+		var won bool
+		if next != nil {
+			won, err = s.swapper.CompareAndSwap(ctx, key, raw, next)
+		} else {
+			won, err = s.deleter.CompareAndDelete(ctx, key, raw)
+		}
+		if err != nil {
+			return false, err
+		}
+		if !won {
+			continue
+		}
+		if next == nil {
+			s.dropAppTenantIndex(ctx, tenantID, clientID)
+		}
+		return true, nil
+	}
+	return false, &dberrors.QBError{
+		Code: dberrors.ErrConflict,
+		Op:   op,
+		Err:  &IAMMessageError{Message: "the application kept changing under a conditional write"},
+	}
+}
+
+// dropAppTenantIndex removes the tenant index entry of a deleted application,
+// and puts it back when a new record was created under the key meanwhile.
+func (s *BackendStorage) dropAppTenantIndex(ctx context.Context, tenantID, clientID string) {
+	_ = s.delete(ctx, appTenantKey(tenantID, clientID))
+	if _, err := s.get(ctx, appKey(tenantID, clientID)); err == nil {
+		_ = s.put(ctx, appTenantKey(tenantID, clientID), []byte(clientID))
+	}
+}
+
+// ClaimFleetEnrolment takes the enrolment claim of (tenantID, nodeName) for
+// ttl, in the tenant's own store. It returns ErrFleetEnrolmentClaimed while
+// another enrolment holds it. A store without guarded writes refuses before
+// anything is written.
+func (s *BackendStorage) ClaimFleetEnrolment(ctx context.Context, tenantID, nodeName string, ttl time.Duration) (*FleetEnrolmentClaim, error) {
+	const op = "iam.fleet_enrolment.claim"
+	if err := s.requireGuardedWrites(op); err != nil {
+		return nil, err
+	}
+	store := backendFleetClaimStore{s: s, tenantID: tenantID}
+	return acquireFleetEnrolmentClaim(ctx, store, fleetEnrolmentClaimKey(tenantID, nodeName), ttl, time.Now)
+}
+
+// Compile-time checks: BackendStorage decides conditional application
+// writes and fleet enrolment claims in the store.
+var (
+	_ ConditionalAppStorage = (*BackendStorage)(nil)
+	_ FleetEnrolmentClaimer = (*BackendStorage)(nil)
+)
 
 // ListApps retrieves applications for a tenant.
 func (s *BackendStorage) ListApps(ctx context.Context, tenantID string, opts ListOptions) ([]*Application, error) {
@@ -1185,11 +1326,25 @@ func (s *BackendStorage) ValidateClientSecret(ctx context.Context, clientID, cli
 		// reacting to. Nor is there anything to hide: a backend failure is not
 		// a per-client signal, so answering fast reveals nothing about which
 		// client IDs exist (Codex review of #118).
-		if dberrors.IsNotFound(err) {
+		//
+		// A record that does not decode IS a per-client signal (the id exists),
+		// so it is equalized like a missing one. A store outage is returned as
+		// clientStoreUnavailableError, so the token endpoint can answer
+		// server_error instead of telling the client its credentials are wrong.
+		switch {
+		case dberrors.IsNotFound(err):
 			_ = verifySecret(timingEqualizerDigest, clientSecret)
 			s.warnClientAuthFailed(clientID, contextTenant(ctx), clientAuthReasonUnknownClient)
+			return false, err
+		case errors.As(err, new(*appRecordCorruptError)):
+			_ = verifySecret(timingEqualizerDigest, clientSecret)
+			s.warnClientAuthFailed(clientID, contextTenant(ctx), clientAuthReasonRecordCorrupt)
+			return false, err
+		case errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded):
+			return false, err
+		default:
+			return false, &clientStoreUnavailableError{ClientID: clientID, Cause: err}
 		}
-		return false, err
 	}
 
 	// A record resolved out of a different tenant than the request was scoped
@@ -1231,6 +1386,7 @@ const (
 	clientAuthReasonSecretMismatch = "client_secret mismatch"
 	clientAuthReasonSecretUnusable = "stored client_secret unusable"
 	clientAuthReasonTenantMismatch = "tenant mismatch"
+	clientAuthReasonRecordCorrupt  = "client record does not decode"
 )
 
 // warnClientAuthFailed records which check refused a client authentication.
@@ -1476,7 +1632,12 @@ func (s *BackendStorage) GetTokenByValue(ctx context.Context, tokenValue string)
 		// a tenant-scoped caller (the OAuth2 token endpoint scopes itself from
 		// the client id) is the only one that can still reach them. Without
 		// this, upgrading would strand every non-system-tenant OAuth refresh
-		// token that worked before it.
+		// token that worked before it. The fallback is for not-found only: an
+		// outage of the shared index is returned, never answered from the
+		// tenant-scoped copy.
+		if !dberrors.IsNotFound(err) {
+			return nil, err
+		}
 		if contextTenant(ctx) == "" {
 			return nil, err
 		}
@@ -1522,27 +1683,28 @@ func (s *BackendStorage) RevokeToken(ctx context.Context, jti string) error {
 	return s.put(ctx, tokenKey(token.TenantID, jti), data)
 }
 
-// ConsumeRefreshToken revokes the credential jti only if it is still live and
+// RevokeTokenIfLive revokes the credential jti only if it is still live and
 // reports whether this call revoked it: a compare-and-swap from the record's
-// current unrevoked bytes to the same record marked revoked, on the key
-// tenant-scoped key of the context's tenant. It returns false when the
-// record is already revoked or the swap is lost, so of concurrent
-// redemptions of one refresh credential exactly one wins. A kv without
-// CompareAndSwap is refused, never written unconditionally. When the token's
-// own tenant-scoped key differs from the one swapped, it is written revoked
-// too and that write's error is returned.
-func (s *BackendStorage) ConsumeRefreshToken(ctx context.Context, jti string) (bool, error) {
-	const op = "iam.token.consume_refresh"
+// current unrevoked bytes to the same record marked revoked, on the
+// tenant-scoped key of the context's tenant. It returns false when the record
+// is absent or already revoked or the swap is lost, so of concurrent
+// redemptions of one refresh credential exactly one wins. It never reads or
+// writes the retired global key. A kv without CompareAndSwap is refused, never
+// written unconditionally. When the token's own tenant-scoped key differs from
+// the one swapped, it is written revoked too and that write's error is
+// returned.
+func (s *BackendStorage) RevokeTokenIfLive(ctx context.Context, jti string) (bool, error) {
+	const op = "iam.token.revoke_if_live"
 	cas, ok := s.kv.(compareAndSwapKV)
 	if !ok {
-		return false, &dberrors.QBError{Code: dberrors.ErrInternal, Op: op, Err: errRefreshConsumeUnsupported}
+		return false, &dberrors.QBError{Code: dberrors.ErrInternal, Op: op, Err: &SessionRefreshRotationUnsupportedError{}}
 	}
 	key := tokenKey(contextTenant(ctx), jti)
 	raw, err := s.get(ctx, key)
 	if err != nil {
 		// A credential with no record under its tenant's key (one written
 		// only under the retired global key, or none at all) cannot be
-		// consumed atomically, so it is not live: the refresh is refused as
+		// revoked atomically, so it is not live: the refresh is refused as
 		// an invalid grant, not answered with a server error.
 		if dberrors.IsNotFound(err) {
 			return false, nil
@@ -1562,8 +1724,11 @@ func (s *BackendStorage) ConsumeRefreshToken(ctx context.Context, jti string) (b
 		return false, &dberrors.QBError{Code: dberrors.ErrInternal, Op: op, Err: err}
 	}
 	swapped, err := cas.CompareAndSwap(ctx, key, raw, data)
-	if err != nil || !swapped {
-		return false, err
+	if err != nil {
+		return false, &dberrors.QBError{Code: dberrors.ErrStorage, Op: op, Err: err}
+	}
+	if !swapped {
+		return false, nil
 	}
 	if scoped := tokenKey(token.TenantID, jti); scoped != key {
 		if err := s.put(ctx, scoped, data); err != nil {
@@ -1571,6 +1736,12 @@ func (s *BackendStorage) ConsumeRefreshToken(ctx context.Context, jti string) (b
 		}
 	}
 	return true, nil
+}
+
+// ConsumeRefreshToken is the earlier name of RevokeTokenIfLive, kept for
+// callers that use it.
+func (s *BackendStorage) ConsumeRefreshToken(ctx context.Context, jti string) (bool, error) {
+	return s.RevokeTokenIfLive(ctx, jti)
 }
 
 // IsTokenRevoked checks if a token is revoked.

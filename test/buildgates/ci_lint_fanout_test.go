@@ -9,22 +9,54 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// #3000: make lint ran serially in one job. ci.yml fans it out: the lint job
-// runs make lint-core, lint-secure-analyzer runs each secure-analyzer pass and
-// the self-test as a matrix leg, and lint-vet each vet-integration pass.
+// #3000, #3437: make lint ran serially in one job. ci.yml fans it out into
+// three: the lint job runs make lint-core, lint-secure-analyzer runs the unit
+// tag sets of the secure analyzer, and lint-vet runs the go vet passes with
+// the analyzer's integration pass and self-test. Each target is its own step.
 
-// lintFanOutJobs maps each fan-out job to its Makefile target prefix and the
-// matrix passes it must run.
-var lintFanOutJobs = []struct {
-	job, prefix string
-	passes      []string
-}{
-	{"lint-secure-analyzer", "secure-analyzer-", []string{"maximal", "standard", "lean", "minimal", "desktop", "integration", "self-test-planted", "self-test-hardware", "self-test-clean"}},
-	{"lint-vet", "vet-integration-", []string{"tree", "hardware", "sdk"}},
+// lintTarget is one Makefile target a fan-out job runs. A pull_request run
+// skips it when queueOnly is set; every other event runs it.
+type lintTarget struct {
+	name      string
+	queueOnly bool
 }
 
-// lintCoreRun is the command the lint job runs.
-const lintCoreRun = "make lint-core GO_BUILD_TAGS='$GO_BUILD_TAGS'"
+// lintFanOutJobs maps each fan-out job to the targets it must run, in order.
+var lintFanOutJobs = []struct {
+	job     string
+	targets []lintTarget
+}{
+	{"lint-secure-analyzer", []lintTarget{
+		{"secure-analyzer-maximal", false},
+		{"secure-analyzer-minimal", false},
+		{"secure-analyzer-standard", true},
+		{"secure-analyzer-lean", true},
+		{"secure-analyzer-desktop", true},
+	}},
+	{"lint-vet", []lintTarget{
+		{"vet-integration-tree", false},
+		{"vet-integration-hardware", false},
+		{"vet-integration-sdk", false},
+		{"secure-analyzer-integration", true},
+		{"secure-analyzer-self-test-planted", true},
+		{"secure-analyzer-self-test-hardware", true},
+		{"secure-analyzer-self-test-clean", true},
+	}},
+}
+
+const (
+	// lintCoreRun is the command the lint job runs.
+	lintCoreRun = "make lint-core GO_BUILD_TAGS='$GO_BUILD_TAGS'"
+
+	// A fan-out step's run is lintRunPrefix, the target, lintRunSuffix.
+	lintRunPrefix = `scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make `
+	lintRunSuffix = ` GO_BUILD_TAGS='$GO_BUILD_TAGS'"`
+
+	// lintEveryRunIf runs a step after a failed one, on every event.
+	lintEveryRunIf = "${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' }}"
+	// lintQueueOnlyIf is lintEveryRunIf without the pull_request event.
+	lintQueueOnlyIf = "${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && github.event_name != 'pull_request' }}"
+)
 
 // scalarList returns the values of the sequence n.
 func scalarList(n *yaml.Node) []string {
@@ -52,26 +84,50 @@ func jobRunsContain(job *yaml.Node, cmd string) bool {
 	return false
 }
 
-// matrixPasses returns the matrix pass list of ci.yml's job name.
-func matrixPasses(ci []byte, name string) []string {
-	return scalarList(mapValue(mapValue(mapValue(ciJobNode(ci, name), "strategy"), "matrix"), "pass"))
+// lintJobSteps returns the make targets ci.yml's job name runs in the
+// toolchain image, in order, and each one's step `if:`.
+func lintJobSteps(ci []byte, name string) (targets []string, conds map[string]string) {
+	conds = map[string]string{}
+	steps := mapValue(ciJobNode(ci, name), "steps")
+	if steps == nil {
+		return nil, conds
+	}
+	for _, s := range steps.Content {
+		run := mapValue(s, "run")
+		if run == nil {
+			continue
+		}
+		rest, ok := strings.CutPrefix(strings.TrimSpace(run.Value), lintRunPrefix)
+		if !ok {
+			continue
+		}
+		target, ok := strings.CutSuffix(rest, lintRunSuffix)
+		if !ok {
+			continue
+		}
+		targets = append(targets, target)
+		if cond := mapValue(s, "if"); cond != nil {
+			conds[target] = cond.Value
+		}
+	}
+	return targets, conds
 }
 
 // lintFanOutTargets is every Makefile target the Lint jobs of ci run.
 func lintFanOutTargets(ci []byte) []string {
 	targets := []string{"lint-core"}
 	for _, f := range lintFanOutJobs {
-		for _, pass := range matrixPasses(ci, f.job) {
-			targets = append(targets, f.prefix+pass)
-		}
+		got, _ := lintJobSteps(ci, f.job)
+		targets = append(targets, got...)
 	}
 	return targets
 }
 
 // lintFanOutProblems checks that ci runs make lint as the lint job (make
-// lint-core) and the two matrix jobs, that CI Gate needs each, and that every
-// command of lintCmds (make -n lint) is printed by one of fanOutCmds, the
-// make -n output of each fan-out target, keyed by target.
+// lint-core) and the two fan-out jobs, that each target runs on the events
+// it must, that CI Gate needs each job, and that every command of lintCmds
+// (make -n lint) is printed by one of fanOutCmds, the make -n output of each
+// fan-out target, keyed by target.
 func lintFanOutProblems(ci []byte, lintCmds []string, fanOutCmds map[string][]string) []string {
 	var problems []string
 	if lint := ciJobNode(ci, "lint"); lint == nil {
@@ -85,14 +141,23 @@ func lintFanOutProblems(ci []byte, lintCmds []string, fanOutCmds map[string][]st
 			problems = append(problems, fmt.Sprintf("ci.yml has no %s job", f.job))
 			continue
 		}
-		if got := matrixPasses(ci, f.job); !slices.Equal(got, f.passes) {
-			problems = append(problems, fmt.Sprintf("%s matrix pass is %v, want %v", f.job, got, f.passes))
+		if mapValue(job, "strategy") != nil {
+			problems = append(problems, fmt.Sprintf("%s has a strategy; it runs every target on one runner", f.job))
 		}
-		if ff := mapValue(mapValue(job, "strategy"), "fail-fast"); ff == nil || ff.Value != "false" {
-			problems = append(problems, fmt.Sprintf("%s strategy fail-fast is not false", f.job))
+		var want []string
+		got, conds := lintJobSteps(ci, f.job)
+		for _, target := range f.targets {
+			want = append(want, target.name)
+			cond := lintEveryRunIf
+			if target.queueOnly {
+				cond = lintQueueOnlyIf
+			}
+			if slices.Contains(got, target.name) && conds[target.name] != cond {
+				problems = append(problems, fmt.Sprintf("%s step %s has if %q, want %q", f.job, target.name, conds[target.name], cond))
+			}
 		}
-		if cmd := "make " + f.prefix + "$PASS"; !jobRunsContain(job, cmd) {
-			problems = append(problems, fmt.Sprintf("%s has no step running %q", f.job, cmd))
+		if !slices.Equal(got, want) {
+			problems = append(problems, fmt.Sprintf("%s runs %v, want %v", f.job, got, want))
 		}
 	}
 	needs := scalarList(mapValue(ciJobNode(ci, gateJobName), "needs"))
@@ -116,17 +181,15 @@ func lintFanOutProblems(ci []byte, lintCmds []string, fanOutCmds map[string][]st
 }
 
 // lintDryRuns returns make -n's commands for lint and for every target the
-// fan-out jobs of ci (and of the full pass lists) run.
-func lintDryRuns(t *testing.T, ci []byte) ([]string, map[string][]string) {
+// fan-out jobs must run, lint-core included.
+func lintDryRuns(t *testing.T) ([]string, map[string][]string) {
 	t.Helper()
 	const arg = "GO_BUILD_TAGS=gobuildtagsprobea"
 	lintCmds := shellCommands(makeDryRun(t, makefilePath, "lint", arg))
-	targets := lintFanOutTargets(ci)
+	targets := []string{"lint-core"}
 	for _, f := range lintFanOutJobs {
-		for _, pass := range f.passes {
-			if !slices.Contains(targets, f.prefix+pass) {
-				targets = append(targets, f.prefix+pass)
-			}
+		for _, target := range f.targets {
+			targets = append(targets, target.name)
 		}
 	}
 	fanOut := map[string][]string{}
@@ -138,7 +201,7 @@ func lintDryRuns(t *testing.T, ci []byte) ([]string, map[string][]string) {
 
 func TestLintFanOutRunsEveryLintCheck(t *testing.T) {
 	ci := []byte(readFile(t, ciWorkflowPath))
-	lintCmds, fanOut := lintDryRuns(t, ci)
+	lintCmds, fanOut := lintDryRuns(t)
 	if len(lintCmds) == 0 {
 		t.Fatal("make -n lint printed no command")
 	}
@@ -149,8 +212,8 @@ func TestLintFanOutRunsEveryLintCheck(t *testing.T) {
 
 func TestLintFanOutRunsEveryLintCheck_Mutations(t *testing.T) {
 	body := readFile(t, ciWorkflowPath)
-	lintCmds, fanOut := lintDryRuns(t, []byte(body))
-	// replaceIn replaces old by repl once, in the job named after from.
+	lintCmds, fanOut := lintDryRuns(t)
+	// replaceIn replaces old by repl once, after from.
 	replaceIn := func(t *testing.T, from, old, repl string) string {
 		t.Helper()
 		i := strings.Index(body, from)
@@ -163,13 +226,21 @@ func TestLintFanOutRunsEveryLintCheck_Mutations(t *testing.T) {
 		}
 		return mutated
 	}
+	const (
+		maximal = "\n      - name: make secure-analyzer-maximal\n"
+		desktop = "\n      - name: make secure-analyzer-desktop\n"
+		vetSDK  = "\n      - name: make vet-integration-sdk\n"
+	)
 	for _, c := range []struct {
 		name, from, old, repl, want string
 	}{
-		{"desktop removed", "\n  lint-secure-analyzer:\n", "minimal, desktop, integration", "minimal, integration", "but no Lint job does"},
-		{"sdk removed", "\n  lint-vet:\n", "pass: [tree, hardware, sdk]", "pass: [tree, hardware]", "lint-vet matrix pass is"},
+		{"desktop not covered", desktop, `"make secure-analyzer-desktop `, `"make secure-analyzer-lean `, "but no Lint job does"},
+		{"sdk not run", vetSDK, `"make vet-integration-sdk `, `"make vet-integration-tree `, "lint-vet runs ["},
 		{"lint-vet not needed", "\n  ci-gate:\n", "lint-secure-analyzer, lint-vet, image", "lint-secure-analyzer, image", "needs lacks lint-vet"},
-		{"fail-fast flipped", "\n  lint-vet:\n", "fail-fast: false", "fail-fast: true", "lint-vet strategy fail-fast is not false"},
+		{"maximal skips pull requests", maximal, lintEveryRunIf, lintQueueOnlyIf, "step secure-analyzer-maximal has if"},
+		{"desktop runs on pull requests", desktop, lintQueueOnlyIf, lintEveryRunIf, "step secure-analyzer-desktop has if"},
+		{"sdk stops at a failed step", vetSDK, "!cancelled() && ", "", "step vet-integration-sdk has if"},
+		{"a matrix returns", "\n  lint-vet:\n", "    steps:\n", "    strategy:\n      fail-fast: false\n    steps:\n", "lint-vet has a strategy"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			mutated := replaceIn(t, c.from, c.old, c.repl)

@@ -204,6 +204,37 @@ func measurementLogToProto(log []orchestration.MeasurementLogEntry) []*pb.Measur
 	return out
 }
 
+// measurementLogFromProto is the inverse of measurementLogToProto. An empty
+// list is nil; a nil timestamp leaves RecordedAt zero.
+func measurementLogFromProto(log []*pb.MeasurementLogEntry) []orchestration.MeasurementLogEntry {
+	if len(log) == 0 {
+		return nil
+	}
+	out := make([]orchestration.MeasurementLogEntry, 0, len(log))
+	for _, e := range log {
+		entry := orchestration.MeasurementLogEntry{
+			Sequence:      e.GetSequence(),
+			Kind:          e.GetKind(),
+			Base:          e.GetBase(),
+			Image:         e.GetImage(),
+			ImageDigest:   e.GetImageDigest(),
+			ConfigDigest:  e.GetConfigDigest(),
+			PolicyDigest:  e.GetPolicyDigest(),
+			TrustLabel:    e.GetTrustLabel(),
+			AllowUnsigned: e.GetAllowUnsigned(),
+			PCR:           int(e.GetPcr()),
+			Bank:          e.GetBank(),
+			Measurement:   e.GetMeasurement(),
+			Chain:         e.GetChain(),
+		}
+		if ts := e.GetRecordedAt(); ts != nil {
+			entry.RecordedAt = ts.AsTime()
+		}
+		out = append(out, entry)
+	}
+	return out
+}
+
 // attestationOptionsFromProto converts proto verify options into the
 // service-layer form. A nil input stays nil so the service applies the xkms
 // secure defaults rather than an all-false struct.

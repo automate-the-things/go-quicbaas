@@ -18,6 +18,7 @@ services:
       dockerfile: test/integration/containerruntime/Dockerfile
       secrets:
         - gomodauth
+        - devcache_apt_proxy
     # libcontainer creates namespaces, mounts and cgroups.
     privileged: true
     depends_on:
@@ -36,3 +37,8 @@ networks:
 secrets:
   gomodauth:
     file: ${GOMODAUTH_ENV:-/tmp/quicbaas-gomodauth.env}
+  # The apt cache address (go-quicbaas#3162), written to a temp file by
+  # `make integration-test-containerruntime` from DEVCACHE_APT_PROXY; empty
+  # when unset, so apt-get goes direct.
+  devcache_apt_proxy:
+    file: ${CONTAINERRUNTIME_APT_PROXY_FILE:-/dev/null}

@@ -97,24 +97,32 @@ type systemCredentialVersions interface {
 	CredentialRetrieveVersion(ctx context.Context, name string, version uint64) ([]byte, error)
 }
 
-// errNoSystemCredentialVersions is the answer of a system credential service
-// that cannot read retained versions.
-var errNoSystemCredentialVersions = errors.New("dynamic secrets: the system credential service cannot read credential versions")
-
-func (a systemStoreAdapter) ListVersions(ctx context.Context, name string) ([]qrdbsdk.CredentialVersion, error) {
-	v, ok := a.svc.(systemCredentialVersions)
-	if !ok {
-		return nil, errNoSystemCredentialVersions
-	}
-	return v.CredentialListVersions(ctx, name)
+// systemVersionedStoreAdapter is the system store of a system credential
+// service that reads retained versions. Only it is a credstore.VersionReader:
+// a service that cannot read them gives the plain systemStoreAdapter, so the
+// generator's teardown check refuses to mint into it.
+type systemVersionedStoreAdapter struct {
+	systemStoreAdapter
+	versions systemCredentialVersions
 }
 
-func (a systemStoreAdapter) RetrieveVersion(ctx context.Context, name string, version uint64) ([]byte, error) {
-	v, ok := a.svc.(systemCredentialVersions)
-	if !ok {
-		return nil, errNoSystemCredentialVersions
+func (a systemVersionedStoreAdapter) ListVersions(ctx context.Context, name string) ([]qrdbsdk.CredentialVersion, error) {
+	return a.versions.CredentialListVersions(ctx, name)
+}
+
+func (a systemVersionedStoreAdapter) RetrieveVersion(ctx context.Context, name string, version uint64) ([]byte, error) {
+	return a.versions.CredentialRetrieveVersion(ctx, name, version)
+}
+
+// systemStoreFor is the credential store over the system credential service
+// sys: one that reads retained versions when sys can, and one that cannot
+// otherwise.
+func systemStoreFor(sys systemCredentialStore) credstore.Store {
+	plain := systemStoreAdapter{svc: sys}
+	if v, ok := sys.(systemCredentialVersions); ok {
+		return systemVersionedStoreAdapter{systemStoreAdapter: plain, versions: v}
 	}
-	return v.CredentialRetrieveVersion(ctx, name, version)
+	return plain
 }
 
 // dynamicCredentialStores routes the credential generator's writes the way
@@ -186,7 +194,7 @@ func dynamicCredentialStoresFrom(
 		if sys == nil {
 			return nil, errNoSystemCredentialStore
 		}
-		return systemStoreAdapter{svc: sys}, nil
+		return systemStoreFor(sys), nil
 	}
 }
 

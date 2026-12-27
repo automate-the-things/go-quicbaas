@@ -713,3 +713,92 @@ func TestSign_Refusals(t *testing.T) {
 	_, err = Sign(validManifest(), "k1", brokenSigner{pub: pub})
 	wantErr(t, err, ErrSignature)
 }
+
+// setLaunch sets what the next launches record as resolved, and their error.
+func (l *launcher) setLaunch(version string, err error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.config = []ConfigResolution{{Kind: "parameter", Path: "/web/conf", Version: version}}
+	l.launchErr = err
+}
+
+// The service records what its active instance resolved, through fills,
+// switches and drains.
+func TestSwitchSlot_ConfigFollowsTheActiveInstance(t *testing.T) {
+	f := newFixture(t)
+	ctx := apiCtx()
+	want := func(step, version string) *Service {
+		t.Helper()
+		svc, err := f.plane.Get(ctx, "acme", "web")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(svc.Config) != 1 || svc.Config[0].Version != version {
+			t.Fatalf("after %s: Config = %+v, want version %s", step, svc.Config, version)
+		}
+		return svc
+	}
+	fill := func(slot string) {
+		t.Helper()
+		f.launcher.setLaunch(slot, nil)
+		if err := f.plane.FillSlot(ctx, 1, slot, fillRelease(slot)); err != nil {
+			t.Fatalf("fill %s: %v", slot, err)
+		}
+	}
+	switchTo := func(slot string) {
+		t.Helper()
+		if err := f.plane.SwitchSlot(ctx, 1, "acme", "web", slot); err != nil {
+			t.Fatalf("switch to %s: %v", slot, err)
+		}
+	}
+	f.launcher.setLaunch("live", nil)
+	f.deploy(t, "web")
+	want("the deploy", "live")
+	fill("a")
+	want("filling a", "live")
+	switchTo("a")
+	want("the switch to a", "a")
+	fill("b")
+	want("filling b", "a")
+	switchTo("b")
+	want("the switch to b", "b")
+	switchTo("a")
+	want("the switch back to a", "a")
+
+	if err := f.plane.DrainSlot(ctx, 1, "acme", "web", "b"); err != nil {
+		t.Fatal(err)
+	}
+	if svc := want("draining b", "a"); svc.SlotConfig["b"] != nil {
+		t.Fatalf("the drained slot still records %+v", svc.SlotConfig["b"])
+	}
+	fill("b")
+	f.launcher.setLaunch("b2", errors.New("image pull failed"))
+	wantErr(t, f.plane.FillSlot(ctx, 1, "b", fillRelease("b2")), ErrLaunch)
+	if svc := want("a failed fill of b", "a"); svc.SlotConfig["b"] != nil {
+		t.Fatalf("the slot of a failed fill still records %+v", svc.SlotConfig["b"])
+	}
+}
+
+// A failed first switch relaunches the deployed instance, which resolves its
+// parameters again: the service records what the relaunch resolved.
+func TestSwitchSlot_AFailedSwitchRecordsTheRelaunchedConfig(t *testing.T) {
+	f := newFixture(t)
+	f.launcher.setLaunch("first", nil)
+	f.deploy(t, "web")
+	ctx := apiCtx()
+	rel := fillRelease("a")
+	rel.Manifest.Role = "user"
+	if err := f.plane.FillSlot(ctx, 1, "a", rel); err != nil {
+		t.Fatal(err)
+	}
+	f.grants[GrantRBAC].failRole = "user"
+	f.launcher.setLaunch("relaunched", nil)
+	wantErr(t, f.plane.SwitchSlot(ctx, 1, "acme", "web", "a"), ErrGrant)
+	svc, err := f.plane.Get(ctx, "acme", "web")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if svc.State != StateRunning || len(svc.Config) != 1 || svc.Config[0].Version != "relaunched" {
+		t.Fatalf("state %s Config %+v, want running with the relaunch's config", svc.State, svc.Config)
+	}
+}

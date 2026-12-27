@@ -334,6 +334,28 @@ func (p RankingPolicy) Validate() error {
 // another round.
 const DefaultMaxReviewRounds = 3
 
+// HookConfig is what a project's worker hooks need to know about it. Every
+// field is optional: Validate never refuses a missing one, and conformance
+// reports an ai-native binding that leaves one unset.
+//
+// The settings are stored, returned and reported only. Nothing runs a command
+// or locks a test yet.
+type HookConfig struct {
+	// Format is the project's format commands, in order. A blank entry is
+	// refused.
+	Format []string `json:"format,omitempty"`
+
+	// Lint is the project's lint commands, in order. A blank entry is
+	// refused.
+	Lint []string `json:"lint,omitempty"`
+
+	// BugLabels are the forge labels that mark an issue as a bug.
+	BugLabels []string `json:"bug_labels,omitempty"`
+
+	// TestPaths are the paths of the repository that hold its tests.
+	TestPaths []string `json:"test_paths,omitempty"`
+}
+
 // ProjectBinding attaches a forge repository and its delivery policy to an
 // orchestration Project.
 type ProjectBinding struct {
@@ -483,6 +505,14 @@ type ProjectBinding struct {
 	// refused on its next write until it names its cap.
 	OpenPRCap int `json:"open_pr_cap"`
 
+	// Hooks are the settings of the project's worker hooks: its format and
+	// lint commands, its bug labels and its test paths. See HookConfig.
+	//
+	// STORED AND REPORTED, NOT YET ENFORCED: nothing runs a hook command or
+	// locks a test. A bind replaces the whole record, so a bind without hooks
+	// clears them, and every transport carries this field.
+	Hooks HookConfig `json:"hooks,omitempty"`
+
 	// Epoch identifies this binding of the project: the store draws it at
 	// random when the project is bound, keeps it across updates, and draws a
 	// new one when the project is bound again after an unbind. A reviewer
@@ -542,6 +572,9 @@ func (b *ProjectBinding) Validate() error {
 		return err
 	}
 	if err := b.validateVerification(); err != nil {
+		return err
+	}
+	if err := b.validateHooks(); err != nil {
 		return err
 	}
 	if err := b.Review.Validate(); err != nil {
@@ -606,6 +639,29 @@ func (b *ProjectBinding) validateVerification() error {
 			return &InvalidInputError{
 				Field:   "verification[" + strconv.Itoa(i) + "]",
 				Message: "must be a command; a blank step would pass without running anything",
+			}
+		}
+	}
+	return nil
+}
+
+// validateHooks refuses a blank format or lint command, as
+// validateVerification refuses a blank step. A missing hook is never refused,
+// under any profile: conformance reports it instead.
+func (b *ProjectBinding) validateHooks() error {
+	for _, hook := range []struct {
+		field    string
+		commands []string
+	}{
+		{"hooks.format", b.Hooks.Format},
+		{"hooks.lint", b.Hooks.Lint},
+	} {
+		for i, command := range hook.commands {
+			if strings.TrimSpace(command) == "" {
+				return &InvalidInputError{
+					Field:   hook.field + "[" + strconv.Itoa(i) + "]",
+					Message: "must be a command; a blank hook would pass without running anything",
+				}
 			}
 		}
 	}

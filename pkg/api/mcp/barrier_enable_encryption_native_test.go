@@ -73,7 +73,9 @@ func TestBarrierEnableEncryptionNative_TenantMigrationOutlivesRequest(t *testing
 
 	native := qrdbapimcp.NewServer(nil, nil, "", qrdbapimcp.WithEncryptionMigrator(mig))
 	httpSrv := servertest.NewTestStreamableHTTPServer(native.MCPServer())
-	tr, err := sdkmcp.New(&transport.Config{Address: httpSrv.URL, Timeout: 5 * time.Second})
+	// The test server is plain http and the tool's arguments carry a secret (#3153).
+	tr, err := sdkmcp.New(&transport.Config{Address: httpSrv.URL, Timeout: 5 * time.Second},
+		sdkmcp.WithInsecurePlaintextCredentials())
 	if err != nil {
 		httpSrv.Close()
 		t.Fatalf("failed to create MCP transport: %v", err)

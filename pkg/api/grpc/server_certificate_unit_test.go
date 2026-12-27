@@ -15,12 +15,15 @@ package grpc
 
 import (
 	"context"
+	"crypto/tls"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/encoding/protowire"
 
 	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
@@ -242,23 +245,57 @@ func TestProtoCertKeyAlgToString(t *testing.T) {
 	}
 }
 
-func TestProtoTLSVersionToString(t *testing.T) {
-	tests := []struct {
-		name     string
-		version  pb.TLSVersion
-		expected string
-	}{
-		{name: "tls_1_2", version: pb.TLSVersion_TLS_VERSION_1_2, expected: "1.2"},
-		{name: "tls_1_3", version: pb.TLSVersion_TLS_VERSION_1_3, expected: "1.3"},
-		{name: "unspecified_defaults_to_1_2", version: pb.TLSVersion_TLS_VERSION_UNSPECIFIED, expected: "1.2"},
+func TestServer_GetTLSConfig_RefusesMinVersion(t *testing.T) {
+	// withUnknown returns a request that carries raw as its unknown bytes, the
+	// way a client built from an older proto sends a field this one lacks.
+	withUnknown := func(raw []byte) *pb.GetTLSConfigRequest {
+		req := &pb.GetTLSConfigRequest{ServerName: "test.example.com"}
+		req.ProtoReflect().SetUnknown(raw)
+		return req
 	}
+	minVersion := protowire.AppendVarint(
+		protowire.AppendTag(nil, retiredTLSConfigMinVersionField, protowire.VarintType), 1)
 
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			result := protoTLSVersionToString(tt.version)
-			assert.Equal(t, tt.expected, result)
-		})
-	}
+	t.Run("min_version_refused", func(t *testing.T) {
+		srv, mockSvc := createTestServerWithMockService(t)
+		mockCertSvc := &mockCertificateService{}
+		mockSvc.CertificateSvc = mockCertSvc
+
+		_, err := srv.GetTLSConfig(context.Background(), withUnknown(minVersion))
+		require.Error(t, err)
+		assert.Equal(t, codes.InvalidArgument, status.Code(err))
+		assert.Contains(t, status.Convert(err).Message(), "min_version")
+		mockCertSvc.AssertNotCalled(t, "GetTLSConfig", mock.Anything, mock.Anything)
+	})
+
+	t.Run("malformed_unknown_bytes_refused", func(t *testing.T) {
+		srv, mockSvc := createTestServerWithMockService(t)
+		mockCertSvc := &mockCertificateService{}
+		mockSvc.CertificateSvc = mockCertSvc
+
+		// A tag for field 99 with a length that runs past the end of the bytes.
+		malformed := protowire.AppendVarint(protowire.AppendTag(nil, 99, protowire.BytesType), 10)
+		_, err := srv.GetTLSConfig(context.Background(), withUnknown(malformed))
+		require.Error(t, err)
+		assert.Equal(t, codes.InvalidArgument, status.Code(err))
+		mockCertSvc.AssertNotCalled(t, "GetTLSConfig", mock.Anything, mock.Anything)
+	})
+
+	t.Run("other_unknown_field_accepted", func(t *testing.T) {
+		srv, mockSvc := createTestServerWithMockService(t)
+		mockCertSvc := &mockCertificateService{}
+		mockSvc.CertificateSvc = mockCertSvc
+		mockCertSvc.On("GetTLSConfig", mock.Anything, mock.Anything).Return(&service.GetTLSConfigResponse{
+			Config: &tls.Config{MinVersion: tls.VersionTLS13},
+		}, nil).Once()
+
+		other := protowire.AppendString(protowire.AppendTag(nil, 99, protowire.BytesType), "later")
+		resp, err := srv.GetTLSConfig(context.Background(), withUnknown(other))
+		require.NoError(t, err)
+		require.NotNil(t, resp)
+		assert.Equal(t, "test.example.com", resp.GetServerName())
+		mockCertSvc.AssertExpectations(t)
+	})
 }
 
 func TestConvertTLSConfigToPEM(t *testing.T) {

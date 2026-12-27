@@ -32,6 +32,7 @@ import (
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 	"github.com/jeremyhahn/go-quicbaas/pkg/testutil"
 )
 
@@ -572,7 +573,8 @@ func TestTestPolicy_And_CheckAccess(t *testing.T) {
 
 	// CheckAccess (PEP endpoint, no tenant param)
 	w = httptest.NewRecorder()
-	handler.CheckAccess(w, policyRequest(t, http.MethodPost, "/api/v1/pep/check", check, nil))
+	req := policyRequest(t, http.MethodPost, "/api/v1/pep/check", check, nil)
+	handler.CheckAccess(w, req.WithContext(tenantctx.WithTenant(req.Context(), policyTenant)))
 	require.Equal(t, http.StatusOK, w.Code, "body: %s", w.Body.String())
 }
 
@@ -587,7 +589,8 @@ func TestBatchCheckAccess_Success(t *testing.T) {
 		},
 	}
 	w := httptest.NewRecorder()
-	handler.BatchCheckAccess(w, policyRequest(t, http.MethodPost, "/api/v1/pep/batch-check", body, nil))
+	req := policyRequest(t, http.MethodPost, "/api/v1/pep/batch-check", body, nil)
+	handler.BatchCheckAccess(w, req.WithContext(tenantctx.WithTenant(req.Context(), policyTenant)))
 	require.Equal(t, http.StatusOK, w.Code)
 	var resp map[string]interface{}
 	require.NoError(t, json.NewDecoder(w.Body).Decode(&resp))

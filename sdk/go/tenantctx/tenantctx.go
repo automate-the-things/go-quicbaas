@@ -29,7 +29,11 @@
 // layers read: it binds go-qrdb's central key (the key
 // qrdbsdk.ContextWithTenant writes), which every pkg/iam tenant check and a
 // go-qrdb PEP check scoped by the context read. A host that calls those layers
-// in process binds the tenant here and needs no second setter.
+// in process binds the tenant here and needs no second setter. The binding
+// names the caller's tenant; what that tenant may reach is each service's own
+// authorization rule (a system-tenant caller keeps the broader reach a service
+// grants it on purpose, as the assignment calls in
+// pkg/iam/admin_assignment_scope.go do).
 // transport.ContextWithTenant is the SDK's request metadata for a call
 // through an sdk/go transport; it does not write go-qrdb's key, so a named
 // tenant never overwrites an authenticated one.

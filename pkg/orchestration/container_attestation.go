@@ -19,6 +19,7 @@ import (
 	"crypto"
 	"crypto/rand"
 	"crypto/x509"
+	"fmt"
 	"sort"
 	"strings"
 	"sync"
@@ -365,12 +366,24 @@ func (r *TPMAttestingRuntime) Run(ctx context.Context, spec *ContainerSpec) (str
 	if err != nil {
 		return "", err
 	}
-	id, err := r.ContainerRuntime.Run(ctx, spec)
+	// Values are read only once the launch, with its references, is
+	// measured: none enters the measurement, and one that does not resolve
+	// starts nothing.
+	launch, err := ResolveContainerConfig(ctx, spec)
+	if err != nil {
+		return "", err
+	}
+	id, err := r.ContainerRuntime.Run(ctx, launch)
 	if err == nil {
 		r.rememberLaunch(ctx, id, entry)
 	}
 	return id, err
 }
+
+// ResolvesConfigAfterMeasure reports that the measured launch resolves a
+// spec's ConfigRefs itself, after it measures the launch
+// (ConfigResolvingRuntime).
+func (r *TPMAttestingRuntime) ResolvesConfigAfterMeasure() bool { return true }
 
 // rememberLaunch binds a measured container, by its container ID, to the
 // Chain of the exact log entry its launch recorded. The entry fixes the
@@ -456,7 +469,11 @@ func (r *TPMAttestingRuntime) RunInteractive(ctx context.Context, spec *Containe
 	if err != nil {
 		return nil, err
 	}
-	p, err := r.ContainerRuntime.RunInteractive(ctx, spec)
+	launch, err := ResolveContainerConfig(ctx, spec)
+	if err != nil {
+		return nil, err
+	}
+	p, err := r.ContainerRuntime.RunInteractive(ctx, launch)
 	if err == nil && p != nil {
 		r.rememberLaunch(ctx, p.ContainerID, entry)
 		r.endBindingWithProcess(ctx, p, entry)
@@ -523,13 +540,20 @@ func (r *TPMAttestingRuntime) measureLaunch(ctx context.Context, spec *Container
 	if spec == nil {
 		return nil, &InputValidationError{Field: "spec", Message: "cannot be nil"}
 	}
-	if err := spec.Validate(); err != nil {
+	// The spec's configuration references are checked and measured as
+	// references; Run and RunInteractive resolve them after this returns.
+	if err := spec.validateMeasured(); err != nil {
 		return nil, err
 	}
 	if r.minLevel != TrustLevelDefault && spec.TrustLevel < r.minLevel {
 		return nil, &LaunchTrustFloorError{Requested: spec.TrustLevel, Floor: r.minLevel}
 	}
 	if !spec.TrustLevel.RequiresMeasuredLaunch() {
+		// A value is read only after its launch is measured: a spec whose
+		// launch is not measured gets none.
+		if len(spec.ConfigRefs) > 0 {
+			return nil, fmt.Errorf("%w: %d reference(s) on a launch that is not measured", ErrConfigUnresolved, len(spec.ConfigRefs))
+		}
 		return nil, nil
 	}
 
@@ -638,7 +662,12 @@ func (r *TPMAttestingRuntime) Attest(ctx context.Context, spec *ContainerSpec, c
 	if spec == nil {
 		return nil, &InputValidationError{Field: "spec", Message: "cannot be nil"}
 	}
-	if err := spec.Validate(); err != nil {
+	// An attestation covers the references the launch measured and resolves
+	// none, so it needs no resolver.
+	if err := validateConfigRefShapes(spec); err != nil {
+		return nil, err
+	}
+	if err := spec.validateLaunch(); err != nil {
 		return nil, err
 	}
 	// A restarted node agent's evidence carries the log it measured before

@@ -19,7 +19,6 @@ import (
 	"context"
 	"encoding/json"
 	stderrors "errors"
-	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -32,6 +31,7 @@ import (
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/query"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/internal/bodysecret"
 
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/images"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
@@ -111,6 +111,22 @@ func New(cfg *transport.Config, opts ...Option) (*Transport, error) {
 		opt(t)
 	}
 
+	// The bearer set in Config.AuthToken goes on every request, as on the
+	// other transports. An Authorization header set by an option, in any
+	// spelling, wins over it.
+	if cfg.AuthToken != "" {
+		set := false
+		for k := range t.headers {
+			if strings.EqualFold(k, "Authorization") {
+				set = true
+				break
+			}
+		}
+		if !set {
+			t.headers["Authorization"] = "Bearer " + cfg.AuthToken
+		}
+	}
+
 	// Build base URL. It comes before the HTTP client, whose SO PIN guard
 	// names the base URL's host as the only one a bound PIN may reach.
 	if t.baseURL == "" {
@@ -144,7 +160,7 @@ func New(cfg *transport.Config, opts ...Option) (*Transport, error) {
 			// before; it keeps doing so through the guard.
 			t.baseTransport = httpTransport
 		}
-		c.Transport = qrdbtransport.SOPINRoundTripper(secretHopRoundTripper{base: base, allowPlaintextCredentials: t.insecurePlaintextCredentials}, "rest", qrdbtransport.ConfiguredHost(t.baseURL))
+		c.Transport = qrdbtransport.SOPINRoundTripper(secretHopRoundTripper{base: t.credentialGuard(base)}, "rest", qrdbtransport.ConfiguredHost(t.baseURL))
 		// A request carrying credentials refuses plaintext and cross-host redirects; the caller's policy decides the rest.
 		c.CheckRedirect = transport.CredentialRedirectPolicy(c.CheckRedirect)
 		t.client = &c
@@ -264,7 +280,7 @@ func (t *Transport) buildHTTPClient() (*http.Client, error) {
 	// secret; it sits on every hop either way, and leaves a bound PIN's
 	// refusals to the SO PIN guard's typed errors.
 	return &http.Client{
-		Transport: qrdbtransport.SOPINRoundTripper(secretHopRoundTripper{base: httpTransport, allowPlaintextCredentials: t.insecurePlaintextCredentials}, "rest", qrdbtransport.ConfiguredHost(t.baseURL)),
+		Transport: qrdbtransport.SOPINRoundTripper(secretHopRoundTripper{base: t.credentialGuard(httpTransport)}, "rest", qrdbtransport.ConfiguredHost(t.baseURL)),
 		Timeout:   timeout,
 		// A request carrying credentials refuses plaintext and cross-host redirects; others keep net/http's default.
 		CheckRedirect: transport.CredentialRedirectPolicy(nil),
@@ -294,36 +310,15 @@ func withSecretHop(ctx context.Context, verb string) context.Context {
 // (net/http sets Request.Response on every hop it follows) or is not
 // https. A secret must reach the configured https origin and nothing
 // else; go-qrdb's SOPINRoundTripper does the same for a bound SO PIN.
-// It also refuses any hop, the first included, of a request whose context
-// withTenantBearerHop marked when the hop carries a credential header (see
-// transport.HasCredentialHeader) and is not https, with ErrPlaintextBearer:
-// a tenant barrier verb never sends credentials in plaintext. An unmarked request
-// carrying a credential header on a non-https hop is refused the same way
-// unless allowPlaintextCredentials is set (#3200); requests without
-// credentials pass through untouched.
+// Credentials on a plaintext hop are left to base, the shared policy's
+// guard (see credentialGuard), which runs after these checks.
 type secretHopRoundTripper struct {
 	base http.RoundTripper
-	// allowPlaintextCredentials lets an unmarked request carry a
-	// credential header over plaintext http (WithInsecurePlaintextCredentials).
-	// It never relaxes the barrier-secret or tenant-barrier-verb rules.
-	allowPlaintextCredentials bool
 }
 
 // RoundTrip implements http.RoundTripper.
 func (s secretHopRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
-	verb, secret := req.Context().Value(secretHopKey{}).(string)
-	bearerMarked, _ := req.Context().Value(tenantBearerHopKey{}).(bool)
-	credentialed := transport.HasCredentialHeader(req.Header) && req.URL.Scheme != "https"
-	if !secret && !bearerMarked {
-		// Any credential header on a plaintext hop is refused unless the
-		// caller opted in with WithInsecurePlaintextCredentials (#3200).
-		if credentialed && !s.allowPlaintextCredentials {
-			closeRequestBody(req)
-			return nil, fmt.Errorf("%w: %s", ErrPlaintextBearer, req.URL.Redacted())
-		}
-		return s.base.RoundTrip(req)
-	}
-	if secret {
+	if verb, secret := req.Context().Value(secretHopKey{}).(string); secret {
 		if req.Response != nil {
 			closeRequestBody(req)
 			return nil, errors.New(errors.CodeForbidden, "rest."+verb,
@@ -335,13 +330,30 @@ func (s secretHopRoundTripper) RoundTrip(req *http.Request) (*http.Response, err
 				"refusing to send "+req.URL.Path+" over "+req.URL.Scheme+": the request carries a barrier secret and needs https")
 		}
 	}
-	// Tenant barrier verbs and secret-carrying calls refuse credentials
-	// on a plaintext hop whatever the caller's opt-in says.
-	if credentialed {
-		closeRequestBody(req)
-		return nil, fmt.Errorf("%w: %s", ErrPlaintextBearer, req.URL.Redacted())
-	}
 	return s.base.RoundTrip(req)
+}
+
+// credentialGuard wraps base with the shared policy's plaintext refusal,
+// transport.PlaintextCredentialGuard, configured for REST: a credential
+// header on a hop that is not https, the first hop included, is refused
+// with ErrPlaintextBearer. The caller's WithInsecurePlaintextCredentials
+// (#3200) lets an unmarked hop through, but a hop withTenantBearerHop or
+// withSecretHop marked is refused whatever the caller's opt-in says: a
+// tenant barrier verb or a secret-carrying call never sends credentials in
+// plaintext.
+func (t *Transport) credentialGuard(base http.RoundTripper) http.RoundTripper {
+	return transport.PlaintextCredentialGuard(base, ErrPlaintextBearer,
+		transport.AllowPlaintextCredentials(t.insecurePlaintextCredentials),
+		transport.RefusePlaintextWhen(markedCredentialHop))
+}
+
+// markedCredentialHop reports whether req's context carries the
+// tenant-bearer mark (withTenantBearerHop) or the barrier-secret mark
+// (withSecretHop).
+func markedCredentialHop(req *http.Request) bool {
+	_, secret := req.Context().Value(secretHopKey{}).(string)
+	bearerMarked, _ := req.Context().Value(tenantBearerHopKey{}).(bool)
+	return secret || bearerMarked
 }
 
 // closeRequestBody honours the RoundTripper contract that RoundTrip
@@ -354,6 +366,10 @@ func closeRequestBody(req *http.Request) {
 
 // Request sends a unary request and returns the response.
 func (t *Transport) Request(ctx context.Context, service, method string, req interface{}) (interface{}, error) {
+	if requestCarriesBodySecret(service, method) {
+		ctx = bodysecret.With(ctx)
+	}
+
 	// Route Auth requests through the Auth handler
 	if isAuthService(service) {
 		return t.authHandler.handleRequest(ctx, service, method, req)
@@ -639,6 +655,7 @@ func (t *Transport) doRequest(ctx context.Context, service, method string, reqBo
 	// Execute request
 	resp, err := t.client.Do(httpReq)
 	if err != nil {
+		err = bodysecret.SanitizeError(httpReq.Context(), err)
 		return nil, t.convertHTTPError(err, "rest.doRequest")
 	}
 	defer resp.Body.Close()
@@ -771,6 +788,7 @@ func (t *Transport) doRawRequestAnyStatus(ctx context.Context, httpMethod, endpo
 
 	resp, err := t.client.Do(httpReq)
 	if err != nil {
+		err = bodysecret.SanitizeError(httpReq.Context(), err)
 		return nil, t.convertHTTPError(err, "rest.doRawRequest")
 	}
 	defer resp.Body.Close()
@@ -1524,12 +1542,13 @@ func (t *Transport) convertHTTPError(err error, op string) error {
 		return errors.Wrap(err, errors.CodeTimeout, op, "request timeout")
 	}
 
-	// A refusal from a guard beneath the client (secretHopRoundTripper) or
+	// A refusal from a guard beneath the client (secretHopRoundTripper,
+	// credentialGuard) or
 	// from a CheckRedirect policy reaches here wrapped in *url.Error, which
 	// is a net.Error: keep the guard's code (CodeForbidden, not retryable)
 	// instead of reporting a retryable network failure.
 	// The credential guards' plain errors (transport.CredentialRedirectPolicy on every
-	// request, secretHopRoundTripper on a marked request or on any credentialed plaintext hop unless WithInsecurePlaintextCredentials is set) are refusals too.
+	// request, the shared transport.PlaintextCredentialGuard on a marked request or on any credentialed plaintext hop unless WithInsecurePlaintextCredentials is set) are refusals too.
 	if stderrors.Is(err, transport.ErrInsecureRedirect) {
 		return errors.Wrap(err, errors.CodeForbidden, op, "refused an insecure redirect")
 	}

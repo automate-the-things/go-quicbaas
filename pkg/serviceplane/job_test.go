@@ -332,6 +332,43 @@ func TestVerifyJob_RefusesTampered(t *testing.T) {
 	wantErr(t, err, ErrConfig)
 }
 
+func TestJobManifest_RestartPolicyIsTheJobs(t *testing.T) {
+	pub, key, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ring := Keyring{"k1": pub}
+	j := validJob()
+	j.RestartPolicy = RestartOnFailure
+	sj, err := SignJob(j, "k1", key)
+	if err != nil {
+		t.Fatalf("SignJob: %v", err)
+	}
+	got, err := ring.VerifyJob(sj)
+	if err != nil {
+		t.Fatalf("VerifyJob: %v", err)
+	}
+	if got.RestartPolicy != RestartOnFailure || got.Manifest.RestartPolicy != "" {
+		t.Fatalf("verified job policy = %q, embedded %q; want OnFailure on the job's field and the embedded one empty",
+			got.RestartPolicy, got.Manifest.RestartPolicy)
+	}
+
+	// A job has one restart policy, its own: the embedded manifest's is
+	// refused.
+	for _, p := range []RestartPolicy{RestartOnFailure, RestartNever, RestartAlways} {
+		embedded := validJob()
+		embedded.Manifest.RestartPolicy = p
+		var me *ManifestError
+		err := embedded.Validate()
+		if !errors.As(err, &me) || me.Field != "restartPolicy" || !errors.Is(err, ErrInvalidManifest) {
+			t.Fatalf("embedded policy %q: Validate = %v, want a ManifestError on restartPolicy", p, err)
+		}
+		if _, err := SignJob(embedded, "k1", key); !errors.Is(err, ErrInvalidManifest) {
+			t.Fatalf("embedded policy %q: SignJob = %v, want ErrInvalidManifest", p, err)
+		}
+	}
+}
+
 func TestStore_JobRunRoundTrip(t *testing.T) {
 	ctx := apiCtx()
 	g := &memGuard{kv: kvstore.NewMemory()}
@@ -515,6 +552,43 @@ func TestStore_RefusesRunOfAnotherGeneration(t *testing.T) {
 	own := &JobRun{Tenant: "acme", Name: "nightly", ID: runID("a", 1), Generation: "a", Phase: runRunning, StartedAt: now}
 	if _, err := store.createRun(ctx, own); err != nil {
 		t.Fatalf("createRun of the generation's own run: %v", err)
+	}
+}
+
+// TestJobVerbs_RefuseMissingCapability: a plane whose verifier verifies no
+// signed jobs, or whose launcher reports no exits, answers ErrConfig rather
+// than panicking. NewPlane refuses such a plane, so the fields are set here.
+func TestJobVerbs_RefuseMissingCapability(t *testing.T) {
+	type bareVerifier struct{ Verifier }
+	type bareLauncher struct{ Launcher }
+	type barePlacer struct{ Placer }
+	cases := map[string]func(t *testing.T, p *Plane) error{
+		"verifier without jobs": func(t *testing.T, p *Plane) error {
+			p.verifier = bareVerifier{}
+			_, err := p.DeployJob(apiCtx(), "acme", &SignedJob{})
+			return err
+		},
+		"launcher without exits": func(t *testing.T, p *Plane) error {
+			p.launcher = bareLauncher{}
+			run := &JobRun{Tenant: "acme", Name: "nightly", ID: runID("a", 1), Generation: "a", Phase: runRunning, StartedAt: time.Now().UTC()}
+			if _, err := p.store.createRun(apiCtx(), run); err != nil {
+				t.Fatal(err)
+			}
+			return p.reconcileRun(apiCtx(), run.Tenant, run.Name, run.ID)
+		},
+	}
+	for name, call := range cases {
+		t.Run(name, func(t *testing.T) {
+			g := &memGuard{kv: kvstore.NewMemory()}
+			store, err := NewStore(g, g.kv)
+			if err != nil {
+				t.Fatal(err)
+			}
+			p := &Plane{store: store, placer: barePlacer{}, node: "n1"}
+			if err := call(t, p); !errors.Is(err, ErrConfig) {
+				t.Fatalf("err = %v, want ErrConfig", err)
+			}
+		})
 	}
 }
 

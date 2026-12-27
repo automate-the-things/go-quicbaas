@@ -13,6 +13,7 @@ package orchestration
 
 import (
 	"context"
+	"sync"
 	"sync/atomic"
 	"testing"
 )
@@ -132,6 +133,98 @@ func TestUnwindSpawnedProcess_RetiredBackendStillClosesTheSession(t *testing.T) 
 	resolver.current.Store(newRetireTurnBackend(t, newDaemon))
 
 	ctx := ContextWithTenant(context.Background(), "tenant-a")
+	impl.unwindSpawnedProcess(ctx, retired, "sess-unwind", "the record could not be written")
+
+	if got := newDaemon.svc.closeCalls.Load(); got != 1 {
+		t.Fatalf("the session must be closed on its node once, got %d", got)
+	}
+	if got := oldDaemon.svc.closeCalls.Load(); got != 0 {
+		t.Fatalf("the retired instance must send nothing, got %d", got)
+	}
+}
+
+// TestExecSession_RetiredBetweenLookupAndAdmissionIsResolvedAgain pins that a
+// command for a remote session, refused because the instance its host
+// resolved to was retired before the RPC was sent, resolves again pinned to
+// the session's own host and reaches the replacement exactly once.
+func TestExecSession_RetiredBetweenLookupAndAdmissionIsResolvedAgain(t *testing.T) {
+	t.Parallel()
+
+	oldDaemon := startBufconnDaemon(t, &fakeDaemonServer{})
+	newDaemon := startBufconnDaemon(t, &fakeDaemonServer{})
+	impl, resolver := newRetiringService(t)
+	var mu sync.Mutex
+	var hosts []string
+	impl.SetRemoteBackendResolver(func(ctx context.Context, name, projectID string) (AgentBackend, bool) {
+		mu.Lock()
+		hosts = append(hosts, HostAffinityFromContext(ctx))
+		mu.Unlock()
+		return resolver.resolve(ctx, name, projectID)
+	})
+	ctx := ContextWithTenant(context.Background(), "tenant-a")
+
+	resolver.current.Store(newRetireTurnBackend(t, newDaemon))
+	spawned, err := impl.SpawnSession(ctx, &SpawnSessionRequest{Backend: "claude"})
+	if err != nil {
+		t.Fatalf("SpawnSession: %v", err)
+	}
+	sessionHost := newDaemonRegistration().Host
+
+	resolver.arm(t, oldDaemon, newDaemon)
+	mu.Lock()
+	hosts = nil
+	mu.Unlock()
+	if _, err := impl.ExecSession(ctx, &ExecSessionRequest{
+		SessionID: spawned.SessionID, Spec: &ExecSpec{Cmd: []string{"true"}},
+	}); err != nil {
+		t.Fatalf("ExecSession: %v", err)
+	}
+	if got := newDaemon.svc.execCalls.Load(); got != 1 {
+		t.Fatalf("the replacement must receive the command exactly once, got %d", got)
+	}
+	if got := oldDaemon.svc.execCalls.Load(); got != 0 {
+		t.Fatalf("the retired instance must send nothing, got %d", got)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(hosts) != 2 {
+		t.Fatalf("ExecSession resolved %d times, want the lookup and one retry", len(hosts))
+	}
+	for _, host := range hosts {
+		if host != sessionHost {
+			t.Fatalf("a lookup was routed to %q, want the session's host %q", host, sessionHost)
+		}
+	}
+}
+
+// TestUnwindSpawnedProcess_CleanupIgnoresTheSpawnsPlacementRequirements pins
+// that the compensating close of a spawn whose instance was retired resolves
+// the node by its host and identity only: a node whose image inventory, GPU
+// or signing trait no longer meets the spawn's requirements still runs the
+// session and is sent the Close.
+func TestUnwindSpawnedProcess_CleanupIgnoresTheSpawnsPlacementRequirements(t *testing.T) {
+	t.Parallel()
+
+	oldDaemon := startBufconnDaemon(t, &fakeDaemonServer{})
+	newDaemon := startBufconnDaemon(t, &fakeDaemonServer{})
+	impl, resolver := newRetiringService(t)
+	impl.SetRemoteBackendResolver(func(ctx context.Context, name, projectID string) (AgentBackend, bool) {
+		// The node re-enrolled without the image (and GPU, and signing
+		// trait) the spawn asked for, and takes no new placement.
+		if ContainerImageFromContext(ctx) != "" || GpuRequiredFromContext(ctx) ||
+			SigningAgentRequiredFromContext(ctx) || SpawnPlacementFromContext(ctx) ||
+			JobSlotHostsFromContext(ctx) != nil {
+			return nil, false
+		}
+		return resolver.resolve(ctx, name, projectID)
+	})
+	retired := newRetireTurnBackend(t, oldDaemon)
+	retired.Retire()
+	resolver.current.Store(newRetireTurnBackend(t, newDaemon))
+
+	ctx := ContextWithTenant(context.Background(), "tenant-a")
+	ctx = WithContainerImage(WithGpuRequired(WithSigningAgentRequired(WithSpawnPlacement(ctx))), "img:removed")
+	ctx = WithJobSlotHosts(ctx, JobSlotHosts{"daemon.test:9091": {}})
 	impl.unwindSpawnedProcess(ctx, retired, "sess-unwind", "the record could not be written")
 
 	if got := newDaemon.svc.closeCalls.Load(); got != 1 {

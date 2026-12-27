@@ -18,6 +18,7 @@ import (
 	"crypto/x509"
 	"errors"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -185,6 +186,25 @@ type FleetNodeCertIdentityOptions struct {
 	// "resource:action" vocabulary. The register endpoint passes
 	// FleetRuntimeGrant() -- the one definition of what a daemon may do.
 	Permissions []string
+
+	// BeforeWrite is optional. When set it is called with a copy of the
+	// principal immediately before each create or update of its record,
+	// whether or not the write then succeeds, so a caller knows what was
+	// written without reading it back.
+	BeforeWrite func(stored *User)
+}
+
+// announceFleetNodeCertWrite hands beforeWrite, when set, a copy of user that
+// shares no slice with it.
+func announceFleetNodeCertWrite(beforeWrite func(*User), user *User) {
+	if beforeWrite == nil {
+		return
+	}
+	stored := *user
+	stored.Roles = slices.Clone(user.Roles)
+	stored.AuthMethods = slices.Clone(user.AuthMethods)
+	stored.CertBindings = slices.Clone(user.CertBindings)
+	beforeWrite(&stored)
 }
 
 // username returns the subject go-qrdb's mTLS authenticator derives from the
@@ -502,7 +522,7 @@ func (s *IdentityStore) ensureFleetNodeCertUser(
 		return nil, err
 	}
 	if err == nil && existing != nil {
-		return s.convergeFleetNodeCertUser(ctx, existing, displayName, roleID, binding)
+		return s.convergeFleetNodeCertUser(ctx, existing, displayName, roleID, binding, opts.BeforeWrite)
 	}
 
 	user := &User{
@@ -519,6 +539,7 @@ func (s *IdentityStore) ensureFleetNodeCertUser(
 		Created:      now,
 		Updated:      now,
 	}
+	announceFleetNodeCertWrite(opts.BeforeWrite, user)
 	if createErr := s.userStorage.CreateUser(ctx, user); createErr != nil {
 		// Lost a race with a concurrent registration of the same daemon: the
 		// record now exists and is this identity's own, so converge onto it.
@@ -542,7 +563,7 @@ func (s *IdentityStore) convergeExistingFleetNodeCertUser(
 	if err != nil {
 		return nil, err
 	}
-	return s.convergeFleetNodeCertUser(ctx, existing, displayName, roleID, binding)
+	return s.convergeFleetNodeCertUser(ctx, existing, displayName, roleID, binding, opts.BeforeWrite)
 }
 
 // convergeFleetNodeCertUser brings an existing record to the state this enrollment
@@ -557,6 +578,7 @@ func (s *IdentityStore) convergeFleetNodeCertUser(
 	existing *User,
 	displayName, roleID string,
 	binding qrdbsdk.CertBinding,
+	beforeWrite func(*User),
 ) (*User, error) {
 	if err := assertFleetNodeIdentityMayBeConverged(existing); err != nil {
 		return nil, err
@@ -567,6 +589,7 @@ func (s *IdentityStore) convergeFleetNodeCertUser(
 	existing.Lifecycle = LifecycleActive
 	existing.CertBindings = []qrdbsdk.CertBinding{binding}
 	existing.Updated = time.Now().UTC()
+	announceFleetNodeCertWrite(beforeWrite, existing)
 	if err := s.userStorage.UpdateUser(ctx, existing); err != nil {
 		return nil, err
 	}

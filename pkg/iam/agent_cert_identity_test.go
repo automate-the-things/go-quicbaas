@@ -457,6 +457,46 @@ func assertSamePermissions(t *testing.T, got, want []string) {
 	}
 }
 
+// BeforeWrite gets the principal's record before it is created and before it
+// is converged onto a new certificate, as the store is then asked to hold it.
+func TestEnrollFleetNodeCertIdentity_BeforeWriteSeesEachWrite(t *testing.T) {
+	t.Parallel()
+
+	const tenantID = "automatethethings"
+	store, memory := newAgentEnrollmentStore(t)
+	var recorded []*iam.User
+	for i, step := range []string{"create", "converge"} {
+		cert := newTestCert(t, "agent-recorded", nil)
+		_, err := store.EnrollFleetNodeCertIdentity(context.Background(), tenantID, iam.FleetNodeCertIdentityOptions{
+			Certificate: cert,
+			Permissions: iam.FleetRuntimeGrant(),
+			BeforeWrite: func(stored *iam.User) { recorded = append(recorded, stored) },
+		})
+		if err != nil {
+			t.Fatalf("%s: EnrollFleetNodeCertIdentity: %v", step, err)
+		}
+		if len(recorded) != i+1 {
+			t.Fatalf("%s: BeforeWrite called %d times in all, want %d", step, len(recorded), i+1)
+		}
+		got := recorded[i]
+		if !boundToCert(got, cert) || len(got.CertBindings) != 1 {
+			t.Fatalf("%s: BeforeWrite got bindings %v, want only the enrolled certificate", step, got.CertBindings)
+		}
+		stored, err := memory.GetUserByUsername(context.Background(), tenantID, "agent-recorded")
+		if err != nil {
+			t.Fatalf("%s: GetUserByUsername: %v", step, err)
+		}
+		if stored.Lifecycle != got.Lifecycle || len(stored.Roles) != len(got.Roles) || stored.CertBindings[0].Thumbprint != got.CertBindings[0].Thumbprint {
+			t.Fatalf("%s: BeforeWrite got %+v, the store holds %+v", step, got, stored)
+		}
+		// The copy shares no slice with the record the store was handed.
+		got.Roles[0] = "changed"
+		if again, _ := memory.GetUserByUsername(context.Background(), tenantID, "agent-recorded"); again.Roles[0] == "changed" {
+			t.Fatalf("%s: the copy handed to BeforeWrite shares its roles with the stored record", step)
+		}
+	}
+}
+
 // TestEnrollAgentCertIdentity_WillNotResurrectAWithdrawnIdentity proves an
 // administrative disable survives the daemon's next restart. A registration is
 // authenticated by the certificate alone, so an enrollment that re-activated a

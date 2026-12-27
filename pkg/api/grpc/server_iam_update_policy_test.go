@@ -20,6 +20,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
 	"gopkg.in/yaml.v3"
 
 	iampb "github.com/jeremyhahn/go-quicbaas/api/proto/iam"
@@ -87,7 +88,7 @@ func TestGRPC_UpdatePolicyAppliesTheNewSpec(t *testing.T) {
 	resp, err := server.UpdatePolicy(callerContext(updatePolicyTenant), &iampb.UpdatePolicyRequest{
 		TenantId:    updatePolicyTenant,
 		PolicyName:  "spec-update",
-		Description: "tightened",
+		Description: proto.String("tightened"),
 		SpecYaml: []byte(`subjects:
   users: ["*"]
 rules:
@@ -117,9 +118,9 @@ func TestGRPC_UpdatePolicyMetadataOnlyKeepsTheRules(t *testing.T) {
 	resp, err := server.UpdatePolicy(callerContext(updatePolicyTenant), &iampb.UpdatePolicyRequest{
 		TenantId:    updatePolicyTenant,
 		PolicyName:  "metadata-update",
-		Description: "relabelled",
+		Description: proto.String("relabelled"),
 		Labels:      map[string]string{"team": "platform"},
-		Priority:    7,
+		Priority:    proto.Int32(7),
 	})
 	require.NoError(t, err)
 
@@ -151,7 +152,7 @@ func TestGRPC_UpdatePolicyRefusesBadYAMLAndStoresNothing(t *testing.T) {
 			_, err := server.UpdatePolicy(callerContext(updatePolicyTenant), &iampb.UpdatePolicyRequest{
 				TenantId:    updatePolicyTenant,
 				PolicyName:  "bad-update",
-				Description: "must not land",
+				Description: proto.String("must not land"),
 				SpecYaml:    []byte(specYAML),
 			})
 			require.Error(t, err)
@@ -188,7 +189,7 @@ func TestGRPC_UpdatePolicyRefusesMismatchedDocumentName(t *testing.T) {
 	_, err := server.UpdatePolicy(callerContext(updatePolicyTenant), &iampb.UpdatePolicyRequest{
 		TenantId:    updatePolicyTenant,
 		PolicyName:  "name-target",
-		Description: "must not land",
+		Description: proto.String("must not land"),
 		SpecYaml:    namedPolicyDocument("other"),
 	})
 	require.Error(t, err)
@@ -208,7 +209,7 @@ func TestGRPC_UpdatePolicyAcceptsMatchingDocumentName(t *testing.T) {
 	_, err := server.UpdatePolicy(callerContext(updatePolicyTenant), &iampb.UpdatePolicyRequest{
 		TenantId:    updatePolicyTenant,
 		PolicyName:  "name-match",
-		Description: "tightened",
+		Description: proto.String("tightened"),
 		SpecYaml:    namedPolicyDocument("name-match"),
 	})
 	require.NoError(t, err)
@@ -251,7 +252,7 @@ func TestGRPC_UpdatePolicyUnknownPolicyIsNotFound(t *testing.T) {
 	_, err := server.UpdatePolicy(callerContext(updatePolicyTenant), &iampb.UpdatePolicyRequest{
 		TenantId:    updatePolicyTenant,
 		PolicyName:  "missing",
-		Description: "nothing to update",
+		Description: proto.String("nothing to update"),
 	})
 	require.Error(t, err)
 	assert.Equal(t, codes.NotFound, status.Code(err))
