@@ -33,9 +33,8 @@ import (
 // failure of the work. That happened twice. Nothing ever asked the worker to
 // merge the base into the branch, which is the only thing that fixes it.
 //
-// The branch is never rewritten (owner ruling 2026-09-04, handbook
-// version-control §5b). The fake container refuses every force push outright,
-// so each test here also proves no round asked for one.
+// The branch is never rewritten. The fake container refuses every force push
+// outright, so each test here also proves no round asked for one.
 
 // conflictOnPublish arms a pull request that is approved and green on the head
 // it opens with, and that conflicts with its base. The forge answers every

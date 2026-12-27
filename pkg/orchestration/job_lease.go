@@ -249,9 +249,9 @@ func (l *JobLease) HoldsWorker(now time.Time, ttl time.Duration) bool {
 // IT IS THE ONE ANSWER THE FLEET CHECK, THE BACKEND CHECK AND THE ADMISSION
 // PLAN'S FLEET COUNT all give, so a job parked in reviewing is off all three
 // (go-quicbaas#1036) and a triage or review job, which runs a container, is on
-// all three (owner ruling, 2026-09-25). Queued demand counts for the same reason it does on
-// the project axis: without it, new work takes every worker the moment it
-// frees and the waking round waits for ever.
+// all three. Queued demand counts for the same reason it does on the project
+// axis: without it, new work takes every worker the moment it frees and the
+// waking round waits for ever.
 func (l *JobLease) ClaimsWorker(now time.Time, ttl time.Duration) bool {
 	if l == nil || !l.Live(now, ttl) {
 		return false

@@ -241,8 +241,8 @@ var checkoutSubcommands = map[string]bool{
 
 // publicWorkspaceFault is what a park may say about a workspace fault. A git
 // command's output can carry anything its remote printed, so it is never
-// published: it stays on the job's audit trail (public_reason.go, ruling 189).
-// A *CheckoutCommandError is named by its git subcommand and exit status; any
+// published: it stays on the job's audit trail (public_reason.go). A
+// *CheckoutCommandError is named by its git subcommand and exit status; any
 // other fault answers its own Error().
 func publicWorkspaceFault(fault error) string {
 	var cmdErr *CheckoutCommandError

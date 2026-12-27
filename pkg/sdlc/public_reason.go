@@ -45,10 +45,10 @@ import (
 // WorkItem.BlockedReason, so the unsanitised form is never written to the
 // store, never reserved onto a Surfacing record, and never rendered.
 //
-// SUBPROCESS OUTPUT IS NO LONGER PUBLISHED AT ALL (#213, ruling 189). Pattern
-// redaction cannot be complete: a secret printed in a shape no pattern knows
-// passes through, so redacting output and then posting it fails open. A failed
-// check now reaches a forge issue only as the structured summary below
+// SUBPROCESS OUTPUT IS NO LONGER PUBLISHED AT ALL (#213). Pattern redaction
+// cannot be complete: a secret printed in a shape no pattern knows passes
+// through, so redacting output and then posting it fails open. A failed check
+// now reaches a forge issue only as the structured summary below
 // (publicCheckSummary), and its output stays in the job's audit record. What
 // publicOutput still bounds is AUTHORED text: the worker's own words, a
 // readiness assessment, a forge adapter's error. For that text the patterns
@@ -207,7 +207,7 @@ func publicOutput(raw string) string {
 // Public check summary
 // =============================================================================
 //
-// A FAILED CHECK IS PUBLISHED AS FIELDS, NEVER AS ITS OUTPUT (#213, ruling 189).
+// A FAILED CHECK IS PUBLISHED AS FIELDS, NEVER AS ITS OUTPUT (#213).
 //
 // A check's output is written by a process the module does not control, and
 // redaction only removes the secret shapes it knows about. A bare database

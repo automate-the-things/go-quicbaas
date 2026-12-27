@@ -1150,10 +1150,10 @@ func (s *SDLCService) SetReviewDispatcher(dispatcher *sdlc.ReviewDispatcher) {
 // redispatchReview asks for a review of the pull request by the now-selected
 // seat, then reports the selection with whether one started.
 //
-// OWNER RULING 2026-09-25: switching reviewer never cancels anything. A review
-// already running finishes normally; the switch decides who reviews from here
-// on. The selection is recorded before this runs, so a failure here leaves the
-// override in force for the next dispatch rather than lost.
+// SWITCHING REVIEWER NEVER CANCELS ANYTHING. A review already running finishes
+// normally; the switch decides who reviews from here on. The selection is
+// recorded before this runs, so a failure here leaves the override in force for
+// the next dispatch rather than lost.
 func (s *SDLCService) redispatchReview(ctx context.Context, tenantID, projectID string, pullRequest int) (*sdlc.ReviewerSelection, error) {
 	selection, err := s.ReviewerSelection(ctx, tenantID, projectID, pullRequest)
 	if err != nil {

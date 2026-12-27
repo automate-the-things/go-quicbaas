@@ -48,7 +48,7 @@ func (cl *ControlLoop) resolvedReviewBackend() string {
 // Claude Code writes this fleet's code, and a reviewer from the same family
 // cannot find what the author's own reasoning missed — which is the property
 // ReviewPolicy.RequireIndependentReviewer enforces on the SDLC path and this
-// path had no equivalent of. Owner ruling 2026-09-13.
+// path had no equivalent of.
 type ReviewBackendRefusedError struct {
 	JobID   string
 	Backend string

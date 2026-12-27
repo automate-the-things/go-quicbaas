@@ -23,9 +23,9 @@
 //
 // WHY IT IS NOT AN UPDATE AT CONTAINER START. A worker that upgrades its own
 // CLI as it starts runs a version nobody tested, pays for the download on
-// every spawn, and fails for the network rather than for the work. The owner's
-// ruling (2026-09-22) is a refresh that happens ONCE, off the job path, and
-// that promotes only what has passed the gate.
+// every spawn, and fails for the network rather than for the work. Instead a
+// refresh happens ONCE, off the job path, and promotes only what has passed the
+// gate.
 //
 // ONE PASS, FIVE STEPS (Refresher.Refresh):
 //
