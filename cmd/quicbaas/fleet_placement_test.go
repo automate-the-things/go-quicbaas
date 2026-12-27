@@ -22,6 +22,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	orchestratorSDK "github.com/jeremyhahn/go-quicbaas/sdk/go/client/orchestrator"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/page"
 )
@@ -143,6 +147,51 @@ func TestFleetPlacementCommands(t *testing.T) {
 	if err := runPlacement(t, "get"); err == nil {
 		t.Fatal("get with no name: want a usage error")
 	}
+}
+
+// actuateHelpStore is a placement store holding one spec.
+type actuateHelpStore struct {
+	orchestration.PlacementStore
+	spec *orchestration.PlacementSpec
+}
+
+func (s actuateHelpStore) GetPlacement(context.Context, string, string) (*orchestration.PlacementSpec, error) {
+	return s.spec, nil
+}
+
+// actuateHelpFleet is a fleet with no hosts and no work.
+type actuateHelpFleet struct{}
+
+func (actuateHelpFleet) PlacementHosts(context.Context, string) ([]orchestration.PlacementHost, error) {
+	return nil, nil
+}
+
+func (actuateHelpFleet) PlacementWork(context.Context, string, string) ([]orchestration.PlacementWork, error) {
+	return nil, nil
+}
+
+// TestFleetPlacementHelp_Actuate holds the help of --actuate to what the field
+// does: the drift report gives a spec without it the disposition forbidden,
+// and one with it the disposition of its role.
+func TestFleetPlacementHelp_Actuate(t *testing.T) {
+	disposition := func(actuate bool) string {
+		spec := &orchestration.PlacementSpec{TenantID: "t1", Name: "agents", Role: "agent", Actuate: actuate}
+		reporter, err := orchestration.NewDriftReporter(actuateHelpStore{spec: spec}, actuateHelpFleet{}, actuateHelpFleet{})
+		require.NoError(t, err)
+		report, err := reporter.ReportDrift(context.Background(), "t1", "agents")
+		require.NoError(t, err)
+		return string(report.Disposition)
+	}
+	assert.Equal(t, "forbidden", disposition(false))
+	assert.Equal(t, "needs_consent", disposition(true))
+
+	declare, _, err := newFleetPlacementCommand().Find([]string{"declare"})
+	require.NoError(t, err)
+	flag := declare.Flags().Lookup("actuate")
+	require.NotNil(t, flag, "flag --actuate must be registered")
+	assert.NotContains(t, flag.Usage, "until it exists")
+	assert.Contains(t, flag.Usage, "instead of forbidden")
+	assert.Contains(t, flag.Usage, "The server does not run the actuator, so no work moves")
 }
 
 // --file gives the spec and the flags the caller set override it.
