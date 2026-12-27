@@ -442,7 +442,7 @@ func main() {
 	for category, toolNames := range toolCategories {
 		fmt.Printf("    [%s] %d tools\n", category, len(toolNames))
 		// Show first 3 tools in each category.
-		displayCount := minInt(3, len(toolNames))
+		displayCount := min(3, len(toolNames))
 		for i := 0; i < displayCount; i++ {
 			fmt.Printf("      - %s\n", toolNames[i])
 		}
@@ -748,12 +748,4 @@ func normalizeCategory(category string) string {
 	default:
 		return "Other"
 	}
-}
-
-// minInt returns the minimum of two integers.
-func minInt(a, b int) int {
-	if a < b {
-		return a
-	}
-	return b
 }

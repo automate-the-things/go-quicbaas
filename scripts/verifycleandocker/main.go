@@ -44,6 +44,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/jeremyhahn/go-quicbaas/scripts/internal/dockerinv"
@@ -252,13 +253,13 @@ func checkDerivation(g *gateRun, work string) error {
 	if cov, err := compareCoverage(gaps); err != nil {
 		g.fail("the fixture inventory could not be derived: %v", err)
 	} else {
-		if !contains(cov.missing, "fixture-multiline:latest") {
+		if !slices.Contains(cov.missing, "fixture-multiline:latest") {
 			g.fail("a 'docker build -t' spread over continuation lines was not derived")
 		}
-		if !contains(cov.missing, "fixture-compose:latest") {
+		if !slices.Contains(cov.missing, "fixture-compose:latest") {
 			g.fail("the explicit image: of a building compose service was not derived")
 		}
-		if contains(cov.missing, "redis:7-alpine") {
+		if slices.Contains(cov.missing, "redis:7-alpine") {
 			g.fail("claimed an image the repository only pulls")
 		}
 	}
@@ -278,7 +279,7 @@ func checkDerivation(g *gateRun, work string) error {
 	if cov, err := compareCoverage(foreign); err != nil {
 		g.fail("the fixture inventory could not be derived: %v", err)
 	} else {
-		if !contains(cov.extra, "someone-elses/image:latest") {
+		if !slices.Contains(cov.extra, "someone-elses/image:latest") {
 			g.fail("a cleanup tag no build produces was not reported as out of scope")
 		}
 		if len(cov.missing) > 0 {
@@ -304,10 +305,10 @@ func checkDerivation(g *gateRun, work string) error {
 	if cov, err := compareCoverage(laundered); err != nil {
 		g.fail("the fixture inventory could not be derived: %v", err)
 	} else {
-		if contains(cov.created, "someone-elses/image:latest") {
+		if slices.Contains(cov.created, "someone-elses/image:latest") {
 			g.fail("a 'docker rmi' argument was treated as an image this repository creates")
 		}
-		if !contains(cov.extra, "someone-elses/image:latest") {
+		if !slices.Contains(cov.extra, "someone-elses/image:latest") {
 			g.fail("a foreign tag removed but never built was not reported as out of scope")
 		}
 	}
@@ -327,7 +328,7 @@ func checkDerivation(g *gateRun, work string) error {
 	}
 	if cov, err := compareCoverage(nested); err != nil {
 		g.fail("the fixture inventory could not be derived: %v", err)
-	} else if !contains(cov.missing, "fixture-nested:latest") {
+	} else if !slices.Contains(cov.missing, "fixture-nested:latest") {
 		g.fail("a 'docker build -t' in a script below the top level was not derived")
 	}
 
@@ -556,7 +557,7 @@ func writeControl(work string, files map[string]string) error {
 
 // calledExactly reports whether the recipe made exactly this call.
 func calledExactly(calls []string, want string) bool {
-	return contains(calls, want)
+	return slices.Contains(calls, want)
 }
 
 // calledContaining reports whether any call mentions the text.
@@ -590,15 +591,6 @@ func calledForcedRemoval(calls []string) bool {
 			if field == "-f" || field == "--force" {
 				return true
 			}
-		}
-	}
-	return false
-}
-
-func contains(haystack []string, needle string) bool {
-	for _, v := range haystack {
-		if v == needle {
-			return true
 		}
 	}
 	return false

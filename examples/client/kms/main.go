@@ -226,10 +226,3 @@ func main() {
 	fmt.Println("  4. The SDK supports multiple transports (gRPC, REST, QUIC)")
 	fmt.Println("  5. All operations are audited for compliance")
 }
-
-func min(a, b int) int {
-	if a < b {
-		return a
-	}
-	return b
-}
