@@ -64,6 +64,31 @@ func TestPlacementAdmission_NewRefusesANilArgument(t *testing.T) {
 	}
 }
 
+// A registry record names a daemon's host:port, and a drift finding names the
+// host alone. The destination is matched by host, and each node on it is
+// judged at the load of its own endpoint.
+func TestPlacementAdmission_MatchesANodeByHostWithoutItsPort(t *testing.T) {
+	t.Parallel()
+	now := time.Now()
+	registry := &staticFleetRegistry{byTenant: map[string][]*FleetNode{
+		"tenant-a": {
+			admissionNode("tenant-a", "n1", "host-b:9443", 1, now),
+			admissionNode("tenant-a", "n2", "host-b:9444", 1, now),
+		},
+	}}
+
+	a := newTestPlacementAdmission(t, registry, staticLoad{"host-b:9443": 1}, now)
+	if err := a.AdmitPlacement(context.Background(), "tenant-a", "host-b"); err != nil {
+		t.Fatalf("AdmitPlacement = %v, want admitted on the node with room", err)
+	}
+
+	a = newTestPlacementAdmission(t, registry, staticLoad{"host-b:9443": 1, "host-b:9444": 1}, now)
+	refused := wantAdmissionRefused(t, a.AdmitPlacement(context.Background(), "tenant-a", "host-b"))
+	if len(refused.Refusals) != 2 {
+		t.Fatalf("refusals = %v, want one per full node", refused.Refusals)
+	}
+}
+
 func TestPlacementAdmission_AHealthyNodeWithRoomAdmits(t *testing.T) {
 	t.Parallel()
 	now := time.Now()
