@@ -1073,7 +1073,7 @@ func applyProviderPreset(cmd *cobra.Command) error {
 		if preset.RequiresDomain {
 			issuer = strings.ReplaceAll(issuer, "{domain}", providerDomain)
 		}
-		if strings.ToLower(providerPreset) == "keycloak" {
+		if strings.EqualFold(providerPreset, "keycloak") {
 			var err error
 			if issuer, err = keycloakIssuerURL(preset, providerDomain); err != nil {
 				return err
