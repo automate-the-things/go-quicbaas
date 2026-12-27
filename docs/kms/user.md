@@ -13,12 +13,12 @@ This page covers switching the KMS on in QuicBaaS and using it through the
 
 ## Prerequisites
 
-- A `quicbaas` server built with the backends you configure. Software and
-  TPM 2.0 are always built in; the others need a build tag
+- A `quicbaas` server built with the backends you configure. Software, TPM 2.0,
+  post-quantum and the AVR device are always built in; the others need a build tag
   ([Build tags](architecture.md#build-tags)).
-- A caller with the `keys:*` permissions the verbs need: `keys:get` to read,
-  `keys:create` to create, rotate and use keys, `keys:delete` to delete or
-  revoke ([api.md](api.md)).
+- A caller with the permissions the verbs need. The CLI uses gRPC over the
+  server's Unix socket by default, where each kind of use has its own
+  permission, such as `keys:encrypt` and `keys:rotate`. REST uses fewer. Both lists are in [api.md](api.md).
 
 ## First run
 
@@ -27,13 +27,7 @@ Enable the KMS in the server configuration:
 ```yaml
 kms:
   enabled: true
-  backend: software          # the default backend for new keys
-  enabled_backends:          # every backend the server may use
-    - software
-    - tpm2
-  safety:
-    usage_warning: 80        # percent of the AEAD limit that raises a warning
-    auto_rotate: 95          # percent of the AEAD limit that rotates the key
+  backend: software          # the backend that holds the keys
 ```
 
 Every `kms:` key is listed in [engineering.md](engineering.md). The
@@ -44,9 +38,12 @@ Create a key and use it:
 
 ```bash
 quicbaas kms key generate prod/api-key
-quicbaas kms encrypt prod/api-key --data "secret value"
-quicbaas kms decrypt prod/api-key --data "<ciphertext>"
+quicbaas crypto encrypt prod/api-key --data "secret value"
+quicbaas crypto decrypt prod/api-key --data "<hex ciphertext>"
 ```
+
+`encrypt` prints the ciphertext as hex and as base64. Pass `--base64` to
+`decrypt` to give it the base64 form.
 
 Keys belong to the caller's tenant. The path in a key name is only a name.
 
@@ -58,25 +55,34 @@ Rotate a key and disable the old version after a day:
 quicbaas kms key rotate prod/api-key --grace-period 24h
 ```
 
-Create a key that may be exported, and export it:
+Create a key that may be exported, and export it under a wrapping key:
 
 ```bash
 quicbaas kms key generate prod/export-key --exportable
-quicbaas kms key export prod/export-key
+quicbaas kms key generate prod/wrapping-key
+quicbaas kms key export prod/export-key \
+  --wrapping-key prod/wrapping-key --wrapping-algorithm AES-GCM
 ```
 
-Sign and verify:
+The reply holds a new random data key encrypted under the wrapping key, not the
+exported key's own material ([Key Exportability](engineering.md#key-exportability)).
+Do not use it as a backup of the key.
+
+Sign and verify. Signing needs an asymmetric key:
 
 ```bash
+quicbaas kms key generate prod/signing-key --algorithm ECDSA-P256
 quicbaas crypto sign prod/signing-key --data "payload"
 quicbaas crypto verify prod/signing-key --data "payload" --signature "<base64>"
 ```
 
-Check AEAD usage against the safety limits:
+Set AEAD usage limits on a key and check usage against them. These verbs do not
+work over the default Unix socket, so name another address:
 
 ```bash
-quicbaas kms safety check --threshold 80
-quicbaas kms safety report
+quicbaas --address https://<host:port> kms key set-safety prod/api-key --max-operations 1000000
+quicbaas --address https://<host:port> kms safety check --threshold 80
+quicbaas --address https://<host:port> kms safety report
 ```
 
 Every verb and flag is in [cli.md](cli.md). Data encryption keys are a
@@ -89,7 +95,7 @@ separate feature: [`quicbaas dek`](../data-encryption-keys/user.md).
 | The server fails to start naming a backend that is not compiled | The configured backend's build tag was not set | Rebuild with the tag ([Build tags](architecture.md#build-tags)) or configure another backend |
 | `key export` is forbidden | The key was not created with `--exportable` | Create a new key with `--exportable` |
 | `crypto sign --padding PSS` fails with `server did not confirm RSA-PSS with the requested salt length` | The server signed without PSS | Use a server and key manager that support PSS |
-| Permission denied | The caller lacks the `keys:*` permission for the verb | Grant the permission listed in [api.md](api.md) |
+| Permission denied | The caller lacks the permission for the verb, or the key's policy denies the caller | Grant the permission listed in [api.md](api.md) for the transport in use, or change the key policy |
 
 ## See also
 
