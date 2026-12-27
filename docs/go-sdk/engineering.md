@@ -23,7 +23,7 @@ defer client.Close()
 | Format | Example | Description |
 |--------|---------|-------------|
 | TCP | `localhost:50051` | gRPC over TCP |
-| Unix socket | `/var/run/quicbaas.sock` | A path starting with `/` selects the Unix transport |
+| Unix socket | `/var/run/quicbaas.sock` | A path starting with `/` is dialled as a Unix socket |
 | Unix explicit | `unix:///var/run/quicbaas.sock` | Explicit Unix socket prefix |
 | Unix abstract | `unix-abstract://quicbaas` | Linux abstract namespace socket |
 | HTTP | `http://localhost:8080` | REST transport |
@@ -37,7 +37,7 @@ An `http://` or `https://` address switches a gRPC client to REST.
 |-----------|--------|-------------|
 | gRPC | (default) | Binary protocol over TCP |
 | REST | `WithREST()` | HTTP REST API |
-| QUIC | `WithQUIC()` | QUIC transport |
+| QUIC | `WithQUIC()` | The REST API over HTTP/3 |
 | MCP | `WithMCP()` | Model Context Protocol (JSON-RPC 2.0 over HTTP) |
 | Embedded | `WithEmbedded(svc)` | In-process calls, no network |
 | Unix socket | address or `WithUnix(path)` | gRPC over a Unix domain socket |
@@ -46,7 +46,7 @@ An `http://` or `https://` address switches a gRPC client to REST.
 client, err := quicbaas.NewClient("http://localhost:8080", quicbaas.WithREST())
 client, err := quicbaas.NewClient("localhost:50051", quicbaas.WithQUIC())
 client, err := quicbaas.NewClient("http://localhost:8080", quicbaas.WithMCP())
-client, err := quicbaas.NewClient("", quicbaas.WithEmbedded(svc))
+client, err := quicbaas.NewClient("embedded", quicbaas.WithEmbedded(svc))
 ```
 
 ## MCP Transport Configuration
@@ -83,7 +83,7 @@ Requests are dispatched through handler maps keyed by service and method.
 
 ```go
 // svc is a service.QuicBaaS in the same process, for example srv.Service()
-client, err := quicbaas.NewClient("", quicbaas.WithEmbedded(svc))
+client, err := quicbaas.NewClient("embedded", quicbaas.WithEmbedded(svc))
 ```
 
 | Property | Detail |
@@ -93,7 +93,8 @@ client, err := quicbaas.NewClient("", quicbaas.WithEmbedded(svc))
 | TLS | Not applicable |
 | Connection pooling | Not applicable |
 
-The address is ignored with `WithEmbedded()`. Pass an empty string.
+The address is not dialled with `WithEmbedded()`, but `NewClient` refuses an
+empty one. Pass any non-empty string.
 
 ### IAM coverage
 
@@ -102,15 +103,18 @@ including the ones a hosting product depends on most:
 
 | Service | Methods |
 |---------|---------|
-| `IAM.Tenant` | Create, Get, Update, Delete, List |
-| `IAM.User` | Create, Get, Update, Delete, List |
-| `IAM.Group` | Create, Get, Update, Delete, List |
-| `IAM.Role` | Create, Get, Update, Delete, List |
-| `IAM.Policy` | Create, Get, List, Delete |
-| `IAM.App` | Register, Get, List, Delete |
-| `IAM.Session` | Get, List, Revoke, RevokeAll, RevokeOthers (`RevokeOther` accepted) |
+| `IAM.Tenant` | Create, Get, Update, Delete, List, Provision |
+| `IAM.User` | Create, Get, Update, Delete, List, GetByEmail, FindByUsername, AssignRole, RevokeRole, Approve, Reject, ListRoleBindings, AddRoleBinding, RemoveRoleBinding |
+| `IAM.Role` | Create, Get, Update, Delete, List, Reconcile |
+| `IAM.Policy` | Create, Get, List, Update, Delete, Validate, Test, Simulate, GetEffectivePermissions |
+| `IAM.App` | Register, Get, List, Update, Delete, RotateSecret |
+| `IAM.Session` | Get, List, Touch, Revoke, RevokeAll, RevokeOthers (`RevokeOther` accepted) |
 | `IAM.Admin` | CreateAssignment, GetAssignment, UpdateAssignment, DeleteAssignment, ListAssignments, CheckPermission, StartImpersonation, EndImpersonation, ListActiveImpersonations (`GetActiveImpersonations` accepted) |
-| `IAM.PEP` | Check |
+| `IAM.PEP` | Check, CheckBatch |
+| `IAM.WebAuthn` | ListWebAuthnCredentials, DeleteWebAuthnCredential, DeleteWebAuthnCredentials |
+| `IAM.Invite` | GetInvite, ActivateFIDO2Begin, ActivateFIDO2Finish, ActivatePIV |
+
+Groups are not served: there is no `IAM.Group` in the embedded table.
 
 `IAM.Session` and `IAM.Admin` dispatch against the same
 `service.SessionManager` and `*iam.AdminManager` the REST and gRPC handlers
@@ -159,12 +163,11 @@ itself. Two consequences:
 
   `GetAssignment` / `UpdateAssignment` / `DeleteAssignment` are addressed by
   assignment id and are gated on `roles:read` / `roles:assign` /
-  `roles:unassign` alone. An assignment's `TenantIDs` are its grant *scope* —
-  which tenants the admin may administer — not an ownership marker on the
-  record, so no per-record tenant check is inferred from them (the REST
-  handlers do not infer one either).
+  `roles:unassign`. The admin manager then checks the record: a tenant-scoped
+  subject reaches only an assignment whose `TenantIDs` all name its own tenant,
+  and any other id answers `iam.ErrAdminAssignmentNotFound`.
 - **A context with no `Subject` is unrestricted**, for every embedded IAM
-  handler (tenant, user, group, role, policy). The host process is the trust boundary. Do not expose
+  handler (tenant, user, role, policy). The host process is the trust boundary. Do not expose
   the embedded transport directly to an untrusted caller.
 
 A host that has not wired the corresponding manager gets a typed
@@ -256,7 +259,7 @@ client, err := quicbaas.NewClient("quicbaas.example.com:50051",
 | Connection pool | Off |
 | Pool min and max size | 5 and 50 |
 | Pool max age | 1 hour |
-| Pool health interval | 30 seconds |
+| Pool health interval | 30 seconds, but `NewClient` does not pass it to the pool, so no periodic check runs |
 
 ## Option Errors
 
@@ -268,6 +271,10 @@ invalid-input error:
 | `WithTimeout(d)` | `d <= 0` |
 | `WithKeepalive(time, timeout)` | either value `<= 0` |
 | `WithRetry(max, backoff)` | either value negative |
+| `WithMaxRetryBackoff(d)`, `WithPoolMaxAge(d)`, `WithPoolHealthInterval(d)` | `d <= 0` |
+| `WithUnix(path)` | `path` is empty |
+| `WithEmbedded(svc)` | `svc` is nil |
+| `WithEmbeddedQRDB(servicers)` | `KV` or `Admin` is nil |
 | `WithConnectionPool(min, max)` | `min <= 0` or `max < min` |
 | `WithTLSConfig(cfg)` | `cfg` is nil |
 | `WithInsecure()` | always |
@@ -304,7 +311,8 @@ client, err := quicbaas.NewClient("quicbaas.example.com:50051",
 )
 ```
 
-On MCP use `WithMCPAuthToken`. The REST and gRPC transports refuse a password
+MCP sends the `WithAuthToken` token too; `WithMCPAuthToken` takes precedence
+there. The REST, QUIC, gRPC and Unix transports refuse a password
 login with `PasswordLoginUnsupportedError`.
 
 ### Auth client
@@ -384,7 +392,7 @@ an error.
 | invalid input from `WithInsecure` | Plaintext without CA trust is refused | Use `WithTLS` with a `CAFile`, or `WithTLSConfig` with `RootCAs` |
 | `certificate signed by unknown authority` | The CA is not trusted | Check the `CAFile` path |
 | `ErrPlaintextBearer` (REST or MCP) | A credential would be sent over `http` | Use `https`, or `WithInsecurePlaintextCredentials()` for local development |
-| `PasswordLoginUnsupportedError` | Password login over REST or gRPC | Use a token from WebAuthn, a smartcard or client credentials |
+| `PasswordLoginUnsupportedError` | Password login over REST, QUIC, gRPC or Unix | Use a token from WebAuthn, a smartcard or client credentials |
 | unauthenticated | The token expired or was revoked | Refresh the token or sign in again |
 
 ---
@@ -452,18 +460,19 @@ committed, and nothing on the CI path may depend on one.
 ### Docker and CI
 
 The integration and e2e images build from the pinned versions in `go.mod`.
-They receive module credentials through a **BuildKit secret mount**, never a
-build argument and never a baked layer:
+Every module resolves without a credential. The Dockerfiles still mount a
+`gomodauth` **BuildKit secret** for the download, so the file must exist when a
+build starts:
 
 ```dockerfile
 RUN --mount=type=secret,id=gomodauth \
     set -eu; \
-    if [ -f /run/secrets/gomodauth ]; then . /run/secrets/gomodauth; fi; \
+    if [ -f /run/secrets/gomodauth ]; then set -a; . /run/secrets/gomodauth; set +a; fi; \
     go mod download
 ```
 
-`make stage-gomodauth` creates that secret file. See
-[private-modules.md](../testing/engineering.md#private-modules-in-the-docker-test-builds).
+`make stage-gomodauth` creates that file, empty. See
+[private-modules.md](../testing/private-modules.md).
 
 Two rules the test harness depends on:
 
