@@ -334,8 +334,10 @@ func TestSessionManager_UpdateActivity(t *testing.T) {
 		err = mgr.Create(ctx, session)
 		require.NoError(t, err)
 
-		originalActivity := session.LastActive
-		time.Sleep(10 * time.Millisecond)
+		// The session was last active a minute ago
+		originalActivity := time.Now().Add(-1 * time.Minute)
+		session.LastActive = originalActivity
+		require.NoError(t, mgr.storage.Update(ctx, session))
 
 		err = mgr.UpdateActivity(ctx, session.ID)
 		require.NoError(t, err)
@@ -1237,7 +1239,7 @@ func TestSessionManager_GetByToken_IdleSessionFinal(t *testing.T) {
 	ctx := context.Background()
 
 	policy := &SessionPolicy{
-		IdleTimeout:     1 * time.Millisecond, // Very short idle timeout
+		IdleTimeout:     30 * time.Minute,
 		AbsoluteTimeout: 24 * time.Hour,
 	}
 	storage := NewMemorySessionExtStorage()
@@ -1251,14 +1253,19 @@ func TestSessionManager_GetByToken_IdleSessionFinal(t *testing.T) {
 		TenantID:   "tenant-idle",
 		TokenHash:  tokenHash,
 		Created:    time.Now().Add(-2 * time.Hour),
-		LastActive: time.Now().Add(-2 * time.Minute), // Last active 2 minutes ago
+		LastActive: time.Now().Add(-10 * time.Minute), // Within the idle timeout
 		ExpiresAt:  time.Now().Add(24 * time.Hour),
 	}
 	err = storage.Create(ctx, session)
 	require.NoError(t, err)
 
-	// Wait for idle timeout
-	time.Sleep(5 * time.Millisecond)
+	// Within the idle timeout the session is accepted
+	_, err = mgr.GetByToken(ctx, tokenHash)
+	require.NoError(t, err)
+
+	// Move the last activity past the idle timeout
+	session.LastActive = time.Now().Add(-1 * time.Hour)
+	require.NoError(t, storage.Update(ctx, session))
 
 	// GetByToken should return expired error due to idle
 	_, err = mgr.GetByToken(ctx, tokenHash)
@@ -1389,7 +1396,7 @@ func TestSessionManager_ValidateSession_IdleSessionFinal(t *testing.T) {
 	ctx := context.Background()
 
 	policy := &SessionPolicy{
-		IdleTimeout:     1 * time.Millisecond,
+		IdleTimeout:     30 * time.Minute,
 		AbsoluteTimeout: 24 * time.Hour,
 	}
 	storage := NewMemorySessionExtStorage()
@@ -1403,14 +1410,18 @@ func TestSessionManager_ValidateSession_IdleSessionFinal(t *testing.T) {
 		TenantID:   "tenant-validate",
 		TokenHash:  hashTokenForTestFinal("validate-token-final"),
 		Created:    time.Now().Add(-1 * time.Hour),
-		LastActive: time.Now().Add(-1 * time.Hour), // Idle
+		LastActive: time.Now().Add(-10 * time.Minute), // Within the idle timeout
 		ExpiresAt:  time.Now().Add(1 * time.Hour),
 	}
 	err = storage.Create(ctx, session)
 	require.NoError(t, err)
 
-	// Wait for idle timeout
-	time.Sleep(5 * time.Millisecond)
+	// Within the idle timeout the session is valid
+	require.NoError(t, mgr.ValidateSession(ctx, session.ID))
+
+	// Move the last activity past the idle timeout
+	session.LastActive = time.Now().Add(-1 * time.Hour)
+	require.NoError(t, storage.Update(ctx, session))
 
 	err = mgr.ValidateSession(ctx, session.ID)
 	assert.ErrorIs(t, err, ErrSessionExpired)
