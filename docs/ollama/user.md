@@ -70,4 +70,4 @@ To pull or delete models, use Ollama itself.
 | Ollama is not configured | Set `ollama.enabled: true`, look for a warning about Ollama in the server's log, and restart |
 | `"available": false` with an address in `base_url` | Start Ollama and check `base_url` from the server's host |
 | The model is not found | Pull it on the Ollama host |
-| A large batch runs out of time | Raise `ollama.timeout` on the server, or send fewer texts |
+| A large batch runs out of time | Send fewer texts. The REST API stops a request after 25 seconds, also when `ollama.timeout` is higher |
