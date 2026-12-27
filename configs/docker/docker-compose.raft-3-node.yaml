@@ -14,6 +14,10 @@ services:
       - node1-data:/data/quicbaas
       - ../raft-3-node/node1.yaml:/etc/quicbaas/config.yaml:ro
     command: ["quicbaasd", "--config", "/etc/quicbaas/config.yaml"]
+    environment:
+      # Secrets require a seal. A node without a TPM starts sealed: unseal it with `quicbaas barrier init` the first time and `quicbaas barrier unseal` after each restart.
+      - QUICBAAS_SEAL_ENABLED=true
+      - QUICBAAS_SEAL_STRATEGY=auto
     networks:
       - quicbaas-cluster
     healthcheck:
@@ -40,6 +44,10 @@ services:
       - node2-data:/data/quicbaas
       - ../raft-3-node/node2.yaml:/etc/quicbaas/config.yaml:ro
     command: ["quicbaasd", "--config", "/etc/quicbaas/config.yaml"]
+    environment:
+      # Secrets require a seal.
+      - QUICBAAS_SEAL_ENABLED=true
+      - QUICBAAS_SEAL_STRATEGY=auto
     networks:
       - quicbaas-cluster
     healthcheck:
@@ -63,6 +71,10 @@ services:
       - node3-data:/data/quicbaas
       - ../raft-3-node/node3.yaml:/etc/quicbaas/config.yaml:ro
     command: ["quicbaasd", "--config", "/etc/quicbaas/config.yaml"]
+    environment:
+      # Secrets require a seal.
+      - QUICBAAS_SEAL_ENABLED=true
+      - QUICBAAS_SEAL_STRATEGY=auto
     networks:
       - quicbaas-cluster
     healthcheck:

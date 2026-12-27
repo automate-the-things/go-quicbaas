@@ -172,7 +172,6 @@ func ensureTenantExists(ctx context.Context, client quicbaas.Client) error {
 	_, err = client.Identity().IAM().Tenant().Create(ctx, &iam.CreateTenantRequest{
 		Name:        tenantID,
 		DisplayName: "Demo Tenant",
-		Description: "Tenant for ABAC examples",
 	})
 	return err
 }
