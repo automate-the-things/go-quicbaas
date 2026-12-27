@@ -1325,7 +1325,11 @@ install: build ## Install the binary
 # (pkg/kubernetes/, SPEC row kubernetes-build-tag) into the maximal pass; the
 # minimal pass, built from BUILD_TAGS, compiles their !kubernetes stubs. It is
 # off in every shipped binary by default: GO_BUILD_TAGS=kubernetes builds it in.
-TEST_EXTRA_TAGS := canary otel l2_redis rest quic mcp rag tpm_simulator quicbaas_signal kubernetes $(CONTAINER_LIB_TAGS)
+#
+# quicbaas_plugin_host compiles the plugin host (pkg/pluginhost) into the
+# maximal pass; the minimal pass, built from BUILD_TAGS, compiles its
+# !quicbaas_plugin_host side. It is off in every shipped binary.
+TEST_EXTRA_TAGS := canary otel l2_redis rest quic mcp rag tpm_simulator quicbaas_signal kubernetes quicbaas_plugin_host $(CONTAINER_LIB_TAGS)
 
 # Note: Go 1.25+ requires space-separated tags, not comma-separated.
 # The leading !integration is documentation: `integration` is simply absent
@@ -3318,6 +3322,13 @@ integration-test: ## Run integration tests in Docker (Ollama tests EXCLUDED by d
 	fi; \
 	echo ""; \
 	WAIT_COMPOSE="$(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE"; \
+	echo "$(YELLOW)Unsealing test-node1..3 over the API...$(NC)"; \
+	WAIT_STACK_SEAL_PASSPHRASE=integration-test-passphrase; export WAIT_STACK_SEAL_PASSPHRASE; \
+	COMPOSE="$$WAIT_COMPOSE" bash test/integration/wait_stack.sh unseal-services /etc/quicbaas/certs/ca.crt 120 test-node1 test-node2 test-node3 || exit 1; \
+	echo ""; \
+	echo "$(YELLOW)Waiting for a raft leader on test-node1..3...$(NC)"; \
+	COMPOSE="$$WAIT_COMPOSE" bash test/integration/wait_stack.sh leader || exit 1; \
+	echo ""; \
 	echo "$(YELLOW)Verifying gRPC ports (50051) are ready...$(NC)"; \
 	COMPOSE="$$WAIT_COMPOSE" bash test/integration/wait_stack.sh grpc || exit 1; \
 	echo ""; \
@@ -3326,9 +3337,6 @@ integration-test: ## Run integration tests in Docker (Ollama tests EXCLUDED by d
 	echo ""; \
 	echo "$(YELLOW)Waiting for storage backends (Floci, MinIO, Azurite) to be ready...$(NC)"; \
 	COMPOSE="$$WAIT_COMPOSE" DOCKER="$(DOCKER)" bash test/integration/wait_stack.sh storage || exit 1; \
-	echo ""; \
-	echo "$(YELLOW)Waiting for a raft leader on test-node1..3...$(NC)"; \
-	COMPOSE="$$WAIT_COMPOSE" bash test/integration/wait_stack.sh leader || exit 1; \
 	echo ""; \
 	if [ $$START_LOCAL_OLLAMA -eq 1 ]; then \
 		echo "$(YELLOW)Waiting for local Ollama container to be ready...$(NC)"; \
@@ -5164,6 +5172,10 @@ integration-bench: ## Run integration benchmarks
 	$(GOMODAUTH_CLEAR); \
 	echo "$(YELLOW)Waiting for services to be ready...$(NC)"; \
 	sleep 10; \
+	WAIT_COMPOSE="$(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE"; \
+	WAIT_STACK_SEAL_PASSPHRASE=integration-test-passphrase; export WAIT_STACK_SEAL_PASSPHRASE; \
+	COMPOSE="$$WAIT_COMPOSE" bash test/integration/wait_stack.sh unseal-services /etc/quicbaas/certs/ca.crt 120 test-node1 test-node2 test-node3 || exit 1; \
+	COMPOSE="$$WAIT_COMPOSE" bash test/integration/wait_stack.sh leader || exit 1; \
 	echo "$(BLUE)Running benchmarks...$(NC)"; \
 	$(GOTEST) -bench=. -benchmem ./test/integration/benchmarks/...; \
 	echo "$(GREEN)Integration benchmarks completed$(NC)"
@@ -5388,10 +5400,12 @@ integration-test-init: build-daemon ## Run canonical init/start/transport matrix
 # configuration file on an empty data directory, with no `quicbaasd init`.
 # The virtual-TPM test needs the in-process TPM simulator (tag tpm_simulator,
 # cgo); the no-hardware test uses the release build. The CLI is built without
-# the desktop GUI, so the target needs no webkit.
+# the desktop GUI, so the target needs no webkit. The image tests build the
+# runtime stage of ./Dockerfile around these binaries and run it, so the target
+# needs a docker engine with buildx.
 NODE_PACKAGE_BIN_DIR := $(BIN_DIR)/node-package
 .PHONY: integration-test-node-package
-integration-test-node-package: build-daemon ## Run the node-package first-start tests (virtual TPM, no hardware, mTLS; all five transports)
+integration-test-node-package: build-daemon ## Run the node-package first-start tests (virtual TPM, no hardware, released image, mTLS; all five transports; needs docker)
 	@echo "$(BLUE)Running node-package first-start integration tests...$(NC)"
 	@mkdir -p $(NODE_PACKAGE_BIN_DIR)
 	CGO_ENABLED=1 $(GOBUILD) -tags '$(strip $(BUILD_TAGS)) tpm_simulator' -ldflags "$(LDFLAGS)" -o $(NODE_PACKAGE_BIN_DIR)/$(APP_NAME)d-tpmsim ./$(DAEMON_CMD_DIR)
@@ -5400,7 +5414,7 @@ integration-test-node-package: build-daemon ## Run the node-package first-start 
 		QUICBAASD_BINARY="$(abspath $(BIN_DIR)/$(APP_NAME)d)" \
 		QUICBAASD_TPMSIM_BINARY="$(abspath $(NODE_PACKAGE_BIN_DIR)/$(APP_NAME)d-tpmsim)" \
 		QUICBAAS_BINARY="$(abspath $(NODE_PACKAGE_BIN_DIR)/$(APP_NAME))" \
-		go test -v -tags integration -timeout 10m -count 1 ./test/integration/node-package/...
+		go test -v -tags integration -timeout 20m -count 1 ./test/integration/node-package/...
 
 .PHONY: integration-test-agent
 integration-test-agent: ## Run agent orchestration integration tests (requires Docker + Ollama)
@@ -5597,6 +5611,10 @@ integration-test-agents: ## Run full E2E agent orchestration tests with real age
 	$(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE build 2>&1 | tail -5; \
 	echo "$(YELLOW)Starting agent orchestration environment...$(NC)"; \
 	$(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE up -d --wait quicbaas ollama 2>&1 | tail -10; \
+	echo "$(YELLOW)Unsealing the server over the API...$(NC)"; \
+	WAIT_COMPOSE="$(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE"; \
+	WAIT_STACK_SEAL_PASSPHRASE=agents-integration-test-passphrase; export WAIT_STACK_SEAL_PASSPHRASE; \
+	COMPOSE="$$WAIT_COMPOSE" bash test/integration/wait_stack.sh unseal-services /data/certs/ca-chain.crt 120 quicbaas || exit 1; \
 	echo "$(YELLOW)Pulling Ollama models...$(NC)"; \
 	$(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE exec -T ollama ollama pull all-minilm 2>&1 | tail -1; \
 	$(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE exec -T ollama ollama pull tinyllama 2>&1 | tail -1; \

@@ -273,6 +273,10 @@ func (m *reencryptMockBackends) GetBackendConfig(name string) (*BackendConfig, e
 func (m *reencryptMockBackends) RegisterBackend(name string, cfg *BackendConfig) error {
 	return nil
 }
+func (m *reencryptMockBackends) ReplaceBackend(string, *BackendConfig) error { return nil }
+
+func (m *reencryptMockBackends) SetBackendAttributes(string, bool, StorageTier) error { return nil }
+
 func (m *reencryptMockBackends) UnregisterBackend(name string) error { return nil }
 func (m *reencryptMockBackends) SelectBackend(criteria *SelectionCriteria) (string, objectstore.Store, error) {
 	return "", nil, nil

@@ -66,6 +66,16 @@ func tlsVerifyFailure() error {
 	}
 }
 
+// tlsVersionRefused builds the error an enrollment request returns when the
+// control plane answers the handshake with a protocol version alert.
+func tlsVersionRefused() error {
+	return enrollmentDialError("https://control-plane.test:18080", &url.Error{
+		Op:  "Post",
+		URL: "https://control-plane.test:18080/oauth2/token",
+		Err: &net.OpError{Op: "remote error", Err: errors.New("tls: protocol version not supported")},
+	})
+}
+
 func TestClassifyEnrollmentError_Buckets(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
@@ -134,6 +144,16 @@ func TestClassifyEnrollmentError_Buckets(t *testing.T) {
 			class: EnrollmentTerminal,
 		},
 		{
+			name:  "tls version refused",
+			err:   &EnrollmentRejectedError{Cause: tlsVersionRefused()},
+			class: EnrollmentTerminal,
+		},
+		{
+			name:  "other remote tls alert",
+			err:   &EnrollmentRejectedError{Cause: &net.OpError{Op: "remote error", Err: errors.New("tls: internal error")}},
+			class: EnrollmentTransient,
+		},
+		{
 			name:  "tls client construction",
 			err:   &EnrollmentTLSError{Op: "load agent keypair", Cause: os.ErrNotExist},
 			class: EnrollmentTerminal,
@@ -200,6 +220,7 @@ func TestClassifyEnrollmentError_ReasonNamesTheBucket(t *testing.T) {
 		{"invalid_client", &EnrollmentTokenExchangeError{Status: 401, Detail: `{"error":"invalid_client"}`}, "invalid_client"},
 		{"rejected", &EnrollmentRejectedError{Status: 403}, "rejected"},
 		{"tls", &EnrollmentTLSError{Op: "load agent keypair", Cause: os.ErrNotExist}, "tls"},
+		{"tls version", &EnrollmentRejectedError{Cause: tlsVersionRefused()}, "https://control-plane.test:18080 does not speak TLS 1.3"},
 		{"unknown", errors.New("boom"), "unrecognized"},
 	}
 	for _, tc := range cases {
