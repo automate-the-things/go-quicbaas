@@ -136,20 +136,20 @@ the global `--tenant` or the spec's `tenant`.
 
 | Flag | Default | Meaning |
 |---|---|---|
-| `--server` | | Control plane URL the node dials. |
+| `--server` | | Control plane URL the node dials. Required unless `--spec` supplies it. |
 | `--bind` | advertised host, port `9091` | Node runtime bind address; see [Bind address](#bind-address). A fixed numeric port is required when `--wait-online` is non-zero. |
 | `--backend` | `acp` | Backend to serve; repeatable. |
 | `--binary` | `bin/quicbaas-agent` | Binary to upload. |
 | `--systemd` | `auto` | `auto`, `yes` or `no` (nohup launcher). |
-| `--max-concurrent-jobs` | | Capacity. |
+| `--max-concurrent-jobs` | | Capacity. Required unless the spec declares it. |
 | `--preflight` | | Run the checks only. |
-| `--skip-preflight` | | Deploy without the checks. |
+| `--skip-preflight` | | Deploy without the checks; refused together with `--preflight`. |
 | `--local` | | Install on this host with no ssh; see [Local install](#local-install). |
 | `--wait-online` | `2m` | Wait for registry and port; `0` skips. |
 
 Steps: preflight; generate an ECDSA P-256 key on the CLI host and have the
 server CA sign its CSR (365-day default validity, so the CA sees only the
-public key); upload binary, identity, `server-ca.crt` and rendered
+public key); upload binary, identity, `server-ca.crt`, `member-ca.crt` and rendered
 `agent.yaml` (0600); install and start the `systemd --user` unit, enabling
 lingering, or the nohup launcher; close SSH; wait until the registry shows
 the node `running`, `idle` or `ready` **and** the runtime port accepts a
