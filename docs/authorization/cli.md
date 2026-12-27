@@ -5,7 +5,7 @@
 
 Roles are managed with `quicbaas iam role`; there is no top-level
 `quicbaas role`. The full IAM command set is in
-[iam/cli.md](../iam/cli.md#role).
+[iam/cli.md](../iam/cli.md#role-management).
 
 ## Roles
 
@@ -40,12 +40,15 @@ rules are managed with `quicbaas iam policy`.
 | Show a policy | `quicbaas iam policy get <name> --tenant <tenant>` |
 | Delete a policy | `quicbaas iam policy delete <name> --tenant <tenant>` |
 | List policies | `quicbaas iam policy list --tenant <tenant>` |
-| Simulate a decision | `quicbaas iam policy test --tenant <tenant> --subject <json> --action <action> --resource <resource>` |
+| Ask for a decision under the stored policies | `quicbaas iam policy test --tenant <tenant> --subject <json> --action <action> --resource <resource>` |
 
 `apply`, `validate` and `update` read the tenant from the document's `metadata.tenant`,
 and fail when it is missing. `apply` creates the policy; a name already stored
 for the tenant fails. The policy document is go-qrdb's ABAC schema; see
 [engineering.md](engineering.md).
+
+`test` sends only the subject's `id` and `roles`; any other key in `--subject`
+is ignored. `pep check` sends every key as a subject attribute.
 
 ## Decision checks
 
@@ -58,6 +61,8 @@ for the tenant fails. The policy document is go-qrdb's ABAC schema; see
 
 The `iam` command group adds `--output` (`json`, `yaml` or `table`, default
 `table`) and `--yes` / `-y` (skip confirmation prompts) to every verb above.
+Of these verbs only `policy get` prints YAML; the others print their table form
+for `yaml`. Only `role delete` and `policy delete` prompt.
 
 ## Permissions and roles
 
