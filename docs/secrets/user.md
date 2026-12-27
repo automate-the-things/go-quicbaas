@@ -1,20 +1,23 @@
 # Secrets — User Guide
 
-> **Status: NORMATIVE** · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Last verified: 2026-12-27
 > Storing and reading secrets, in the order you do it.
 
-QuicBaaS stores secrets encrypted, keeps every version unless
+QuicBaaS stores secrets encrypted under the server's seal, keeps every version unless
 `secrets.versioning.max_versions` sets a limit, and scopes each secret to the
 tenant that wrote it: two tenants can use the same path and get separate
 secrets.
 
 ## Prerequisites
 
-- A running QuicBaaS server. The secrets engine is always on.
+- A running QuicBaaS server. The secrets engine is always on, but it
+  refuses to store or read a secret until the server has a configured seal:
+  `seal.enabled: true` and a `seal.strategy` other than `none` (see
+  [engineering.md](engineering.md)).
 - The `quicbaas` command. By default it talks to the server's Unix socket at
   `$HOME/quicbaas.sock`; use `--address` (or `QUICBAAS_CLIENT_ADDRESS`) and
   `--transport` to reach it another way.
-- A token in `QUICBAAS_TOKEN` whose user holds the permissions for the task:
+- A session from `quicbaas auth login`, for a user who holds the permissions for the task:
   `secrets:write` to store and change, `secrets:read` to read and watch,
   `secrets:list` to list, `secrets:delete` to delete. Dynamic secrets use the
   `dynamic_secrets:*` permissions listed in [api.md](api.md#dynamic-secrets).
@@ -24,10 +27,11 @@ secrets.
 ```bash
 quicbaas secrets put database/prod --data username=admin --data password=s3cret
 quicbaas secrets get database/prod
-quicbaas secrets list --prefix database/
+quicbaas secrets get-prefix database/
 ```
 
 `get` prints the latest version; add `--output json` for the full record.
+`quicbaas secrets list` prints the paths of all your secrets, up to `--limit`.
 
 ## Common tasks
 
@@ -88,9 +92,9 @@ quicbaas secrets fetch apps/myapp/ --output-dir /secrets --format env
 
 ### Choose an algorithm
 
-The default is AES-256-GCM. Through the API you can choose AES-128-GCM,
-AES-192-GCM, CHACHA20-POLY1305 or XCHACHA20-POLY1305 per secret; see
-[api.md](api.md#encryption-options).
+You do not need to: the seal encrypts every stored secret. The API accepts an
+algorithm name per secret and records it, but it does not change how the value
+is stored; see [api.md](api.md#encryption-options).
 
 ### Get a short-lived credential
 
@@ -108,6 +112,8 @@ are revoked.
 | Symptom | Cause and fix |
 |---|---|
 | `put` refuses the command | Give exactly one of `--data`, `--from-stdin` or `--from-file`, with a non-empty value. |
+| "secrets require a configured seal" (REST `412`) | The server has no seal. Set `seal.enabled: true` and a `seal.strategy` other than `none`, and restart it. |
+| Reading a secret answers `403` although you hold `secrets:read` | The secret is disabled; run `quicbaas secrets enable <path>`. |
 | `rotate` asks for a flag | `--data` is required. |
 | `403` or a cross-tenant error | The token lacks the permission, or `--tenant` / `X-Tenant-ID` names another tenant. You can only act in your own tenant. |
 | `get-prefix`, `watch`, `fetch` or `destroy` refused with `--transport rest` | REST through the CLI does not offer these; use the default transport or `grpc`. |
