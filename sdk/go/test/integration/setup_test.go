@@ -17,6 +17,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -55,6 +56,18 @@ const (
 	// DefaultHealthCheckInterval is the interval between health checks.
 	DefaultHealthCheckInterval = 1 * time.Second
 
+	// serverCAPath is the CA of the serving certificate inside the container,
+	// where docker-compose.yml mounts the shared fixtures.
+	serverCAPath = "/etc/quicbaas/certs/ca.crt"
+
+	// unsealTimeoutSeconds is how long the unseal gate waits for the server.
+	unsealTimeoutSeconds = "120"
+
+	// sealPassphrase is what the suite, acting as the operator, initialises
+	// and unseals the server's system barrier with over the API. The server
+	// reads no seal credential.
+	sealPassphrase = "sdk-integration-test-passphrase" // #nosec G101 -- throwaway test stack
+
 	// DefaultShutdownTimeout is the maximum time to wait for server shutdown.
 	DefaultShutdownTimeout = 30 * time.Second
 )
@@ -84,6 +97,13 @@ var (
 	// at /etc/quicbaas/certs. Resolved (and generated when absent) by
 	// ensureFixtureCerts during setup.
 	certsFixtureDir string
+
+	// releaseSuiteTenants deletes the tenants the suite provisioned through
+	// test/integration/helpers. That package exists only under the integration
+	// build tag and this file is built without it too, so
+	// scheduler_operator_test.go sets the real function; without the tag no
+	// test provisions a tenant.
+	releaseSuiteTenants = func() error { return nil }
 )
 
 // suiteTLS returns the TLS client configuration that pins trust to the
@@ -125,13 +145,49 @@ func resetSuiteTLS() {
 // shared integration CA fixture (test/integration/certs/ca.crt, mounted into
 // the container by docker-compose.yml) is read from the host checkout.
 func fetchServerCA() ([]byte, error) {
+	path, err := serverCAFile()
+	if err != nil {
+		return nil, err
+	}
+	return os.ReadFile(path) // #nosec G304 - operator-supplied test CA path or repo fixture
+}
+
+// serverCAFile returns the path of the CA file fetchServerCA reads.
+func serverCAFile() (string, error) {
 	if path := os.Getenv("QUICBAAS_TEST_CA"); path != "" {
-		return os.ReadFile(path) // #nosec G304 - operator-supplied test CA path
+		return path, nil
 	}
 	if certsFixtureDir == "" {
-		return nil, &qberrors.MessageError{Message: "cert fixture directory not resolved (setup has not run)"}
+		return "", &qberrors.MessageError{Message: "cert fixture directory not resolved (setup has not run)"}
 	}
-	return os.ReadFile(filepath.Join(certsFixtureDir, "ca.crt")) // #nosec G304 - path rooted at repo fixture dir
+	return filepath.Join(certsFixtureDir, "ca.crt"), nil
+}
+
+// exportHelperEnv points test/integration/helpers at this suite's server and
+// cert fixtures. The helpers read both from environment variables whose
+// defaults fit only the main suite's containers. A variable that is already
+// set keeps its value.
+func exportHelperEnv(restAddress string) error {
+	caFile, err := serverCAFile()
+	if err != nil {
+		return err
+	}
+	for _, v := range []struct{ key, value string }{
+		{"QUICBAAS_NODE1_URL", restAddress},
+		{"QUICBAAS_INTEGRATION_CA_FILE", caFile},
+		{"QUICBAAS_TEST_CERTS_DIR", certsFixtureDir},
+		{"QUICBAAS_TEST_PIV_CERT", filepath.Join(certsFixtureDir, "admin.crt")},
+		{"QUICBAAS_TEST_PIV_KEY", filepath.Join(certsFixtureDir, "admin.key")},
+		{"QUICBAAS_TEST_PIV_CA", caFile},
+	} {
+		if os.Getenv(v.key) != "" {
+			continue
+		}
+		if err := os.Setenv(v.key, v.value); err != nil {
+			return &qberrors.WrappedMessageError{Message: "set " + v.key, Cause: err}
+		}
+	}
+	return nil
 }
 
 // ensureFixtureCerts resolves the shared integration cert fixture directory
@@ -273,6 +329,9 @@ func setup() error {
 	if err := ensureFixtureCerts(dir); err != nil {
 		return &qberrors.WrappedMessageError{Message: "failed to prepare cert fixtures", Cause: err}
 	}
+	if err := exportHelperEnv(env.RESTAddress); err != nil {
+		return &qberrors.WrappedMessageError{Message: "failed to set the helpers' environment", Cause: err}
+	}
 
 	// Check if server is already running
 	if isServerHealthy() {
@@ -287,13 +346,17 @@ func setup() error {
 	}
 	env.ContainersStarted = true
 
-	// Wait for server to be healthy
-	if err := waitForHealthy(DefaultStartupTimeout); err != nil {
-		// Try to get container logs for debugging
-		if logs, logErr := getContainerLogs(env.DockerComposeDir); logErr == nil {
-			fmt.Printf("Container logs:\n%s\n", logs)
-		}
-		return &qberrors.WrappedMessageError{Message: "server did not become healthy", Cause: err}
+	// The server has no TPM, so it starts sealed and boots in full only once
+	// it is unsealed.
+	if err := unsealServer(env.DockerComposeDir); err != nil {
+		printContainerLogs(env.DockerComposeDir)
+		return &qberrors.WrappedMessageError{Message: "failed to unseal the server", Cause: err}
+	}
+
+	// Wait for server to be ready
+	if err := waitForReady(DefaultStartupTimeout); err != nil {
+		printContainerLogs(env.DockerComposeDir)
+		return &qberrors.WrappedMessageError{Message: "server did not become ready", Cause: err}
 	}
 
 	fmt.Println("QuicBaaS server is ready for tests")
@@ -322,16 +385,23 @@ func teardown() error {
 		return nil
 	}
 
+	// The server must still be running for this. A failure is reported but
+	// does not keep the containers from being stopped.
+	var releaseErr error
+	if err := releaseSuiteTenants(); err != nil {
+		releaseErr = &qberrors.WrappedMessageError{Message: "failed to release the suite's tenants", Cause: err}
+	}
+
 	// Only stop containers if we started them
 	if testEnv.ContainersStarted {
 		fmt.Println("Stopping test containers...")
 		if err := stopContainers(testEnv.DockerComposeDir); err != nil {
-			return &qberrors.WrappedMessageError{Message: "failed to stop containers", Cause: err}
+			return errors.Join(releaseErr, &qberrors.WrappedMessageError{Message: "failed to stop containers", Cause: err})
 		}
 		fmt.Println("Test containers stopped")
 	}
 
-	return nil
+	return releaseErr
 }
 
 // isDockerAvailable checks if Docker is available.
@@ -423,6 +493,35 @@ func startContainers(dir string) error {
 	return nil
 }
 
+// unsealServer brings the server of the Compose file in dir out of its sealed
+// window over the API, with the unseal-services gate the other Compose
+// harnesses use. The passphrase goes in the environment, never on a command
+// line.
+func unsealServer(dir string) error {
+	script := filepath.Join(dir, "..", "..", "..", "..", "test", "integration", "wait_stack.sh")
+	cmd := exec.Command("bash", script, "unseal-services", serverCAPath, unsealTimeoutSeconds, "quicbaas") // #nosec G204 -- fixed arguments, repository path
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(),
+		"COMPOSE=docker compose -f docker-compose.yml",
+		"WAIT_STACK_SEAL_PASSPHRASE="+sealPassphrase,
+	)
+	cmd.Stdout = os.Stdout
+	cmd.Stderr = os.Stderr
+
+	if err := cmd.Run(); err != nil {
+		return &qberrors.WrappedMessageError{Message: "wait_stack.sh unseal-services failed", Cause: err}
+	}
+
+	return nil
+}
+
+// printContainerLogs prints the containers' last log lines for debugging.
+func printContainerLogs(dir string) {
+	if logs, err := getContainerLogs(dir); err == nil {
+		fmt.Printf("Container logs:\n%s\n", logs)
+	}
+}
+
 // stopContainers stops the Docker containers.
 func stopContainers(dir string) error {
 	args := []string{"compose", "-f", filepath.Join(dir, "docker-compose.yml"), "down", "-v", "--remove-orphans"}
@@ -461,6 +560,18 @@ func getContainerLogs(dir string) (string, error) {
 // integration CA — a wrong-scheme or stale server fails here instead of
 // poisoning setup.
 func isServerHealthy() bool {
+	return serverAnswers("/api/v1/health/live")
+}
+
+// isServerReady is isServerHealthy on the readiness path. Liveness answers
+// while the server is sealed; readiness answers 200 only after the full boot.
+func isServerReady() bool {
+	return serverAnswers("/api/v1/health/ready")
+}
+
+// serverAnswers reports whether the gRPC port listens and a verified HTTPS GET
+// of path answers 200.
+func serverAnswers(path string) bool {
 	// Check gRPC port (50151 external -> 50051 internal)
 	grpcConn, err := net.DialTimeout("tcp", "localhost:50151", 2*time.Second)
 	if err != nil {
@@ -468,7 +579,7 @@ func isServerHealthy() bool {
 	}
 	grpcConn.Close()
 
-	// Verified HTTPS liveness check on the REST listener.
+	// Verified HTTPS check on the REST listener.
 	tlsCfg, err := suiteTLS()
 	if err != nil {
 		return false
@@ -480,7 +591,7 @@ func isServerHealthy() bool {
 			DisableKeepAlives: true,
 		},
 	}
-	endpoint := getEnvOrDefault("QUICBAAS_REST_ADDRESS", DefaultRESTAddress) + "/api/v1/health/live"
+	endpoint := getEnvOrDefault("QUICBAAS_REST_ADDRESS", DefaultRESTAddress) + path
 	resp, err := client.Get(endpoint)
 	if err != nil {
 		return false
@@ -489,8 +600,8 @@ func isServerHealthy() bool {
 	return resp.StatusCode == http.StatusOK
 }
 
-// waitForHealthy waits for the server to become healthy.
-func waitForHealthy(timeout time.Duration) error {
+// waitForReady waits until the server has booted in full and is ready.
+func waitForReady(timeout time.Duration) error {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 
@@ -500,9 +611,9 @@ func waitForHealthy(timeout time.Duration) error {
 	for {
 		select {
 		case <-ctx.Done():
-			return &qberrors.MessageError{Message: "timeout waiting for server to become healthy"}
+			return &qberrors.MessageError{Message: "timeout waiting for server to become ready"}
 		case <-ticker.C:
-			if isServerHealthy() {
+			if isServerReady() {
 				return nil
 			}
 			fmt.Print(".")

@@ -109,6 +109,23 @@ func (m *adminMockBackendManager) RegisterBackend(name string, cfg *catalog.Back
 	return nil
 }
 
+func (m *adminMockBackendManager) ReplaceBackend(name string, cfg *catalog.BackendConfig) error {
+	return m.RegisterBackend(name, cfg)
+}
+
+func (m *adminMockBackendManager) SetBackendAttributes(name string, enabled bool, tier catalog.StorageTier) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	entry, ok := m.backends[name]
+	if !ok {
+		return errors.New("backend not found: " + name)
+	}
+	next := entry.config.Clone()
+	next.Enabled, next.Tier = enabled, tier
+	entry.config = next
+	return nil
+}
+
 func (m *adminMockBackendManager) UnregisterBackend(name string) error {
 	if m.unregisterBackendFn != nil {
 		return m.unregisterBackendFn(name)
@@ -543,7 +560,7 @@ func TestUpdateBackend_Success(t *testing.T) {
 
 	req := &UpdateBackendRequest{
 		Name:   "test-backend",
-		Config: map[string]string{"new-setting": "value"},
+		Config: map[string]string{"path": "/tmp/updated"},
 		Tier:   StorageTierWarm,
 	}
 
@@ -552,6 +569,10 @@ func TestUpdateBackend_Success(t *testing.T) {
 	assert.NotNil(t, resp)
 	assert.Equal(t, "test-backend", resp.Name)
 	assert.NotZero(t, resp.UpdatedAt)
+
+	stored, err := backendMgr.GetBackendConfig("test-backend")
+	require.NoError(t, err)
+	assert.Equal(t, "/tmp/updated", stored.Settings["path"])
 }
 
 func TestUpdateBackend_ValidationError_NilRequest(t *testing.T) {

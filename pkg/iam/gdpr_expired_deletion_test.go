@@ -169,7 +169,7 @@ func TestProcessDeletion_ClaimIsAtomicAcrossManagers(t *testing.T) {
 		req := requestExpiredDeletion(t, a, "tenant-a", 601)
 
 		var cancelErr error
-		storage.hook = func() { cancelErr = b.CancelDeletion(ctx, req.ID, "602") }
+		storage.hook = func() { cancelErr = b.CancelDeletion(tenantCtx("tenant-a"), req.ID, "602") }
 		_, procErr := a.ProcessDeletion(ctx, req.ID)
 
 		require.NoError(t, cancelErr)
@@ -282,7 +282,7 @@ func requestExpiredDeletion(t *testing.T, manager *GDPRManager, tenantID string,
 func deletionStatus(t *testing.T, manager *GDPRManager, id string) DeletionStatus {
 	t.Helper()
 
-	request, err := manager.GetDeletionStatus(context.Background(), id)
+	request, err := manager.deps.DeletionStorage.GetDeletionRequest(context.Background(), id)
 	require.NoError(t, err)
 	return request.Status
 }
@@ -334,7 +334,7 @@ func TestProcessExpiredDeletions_LeavesNonPendingUntouched(t *testing.T) {
 	ctx := context.Background()
 
 	cancelled := requestExpiredDeletion(t, manager, "tenant-a", 301)
-	require.NoError(t, manager.CancelDeletion(ctx, cancelled.ID, "301"))
+	require.NoError(t, manager.CancelDeletion(tenantCtx("tenant-a"), cancelled.ID, "301"))
 
 	completed := requestExpiredDeletion(t, manager, "tenant-a", 302)
 	failed := requestExpiredDeletion(t, manager, "tenant-a", 303)
@@ -551,7 +551,7 @@ func assertSweepFailed(t *testing.T, manager *GDPRManager, id string) {
 	require.NoError(t, err)
 	assert.Equal(t, ExpiredDeletionReport{Processed: 0, Failed: 1}, report)
 
-	request, err := manager.GetDeletionStatus(context.Background(), id)
+	request, err := manager.GetDeletionStatus(tenantCtx("tenant-a"), id)
 	require.NoError(t, err)
 	assert.NotEqual(t, DeletionStatusCompleted, request.Status, "an erasure that left data behind is not completed")
 	assert.Nil(t, request.DeletedDataSummary, "no summary may count removals that did not happen")
