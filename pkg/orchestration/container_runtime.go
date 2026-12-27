@@ -377,11 +377,11 @@ const containerRemovalPollInterval = 250 * time.Millisecond
 // A REMOVAL ALREADY IN PROGRESS IS NOT A FAILURE. The interactive sandbox
 // runs `docker run -i --rm`; `rm -f` kills its process, and the exit fires
 // the daemon's own --rm removal, which races this one. The loser is told
-// "removal of container ... is already in progress" and exits non-zero —
-// the required-CLI sandbox's Close failed that way on every run
-// (go-quicbaas#1801). The container is going away, which is what Remove was
-// asked for: it waits, bounded, until the runtime no longer knows the
-// container, and only a container still there at the bound is a failure.
+// "removal of container ... is already in progress" and exits non-zero, which
+// would fail the Close of every such sandbox. The container is going away,
+// which is what Remove was asked for: it waits, bounded, until the runtime no
+// longer knows the container, and only a container still there at the bound is
+// a failure.
 func (r *ExecContainerRuntime) Remove(ctx context.Context, containerID string) error {
 	if containerID == "" {
 		return &InputValidationError{Field: "containerID", Message: "cannot be empty"}
@@ -786,10 +786,9 @@ func isNotFoundOutput(stderr string) bool {
 	// THE RUNTIME'S OWN WORDS, NOT THE COMMAND'S. The stderr an exec returns
 	// is mostly the COMMAND's — a compiler, a test runner, make — and "not
 	// found" is what half of them say about a symbol, a file or a module.
-	// Matched loosely, a failed `make build` whose diagnostics said "not
-	// found" was reported as the container having vanished, and the job
-	// that had just fixed a review finding was failed and charged for it
-	// (go-quicbaas PR #970, 2026-09-21). Docker and podman announce a
+	// Matched loosely, a failed `make build` whose diagnostics say "not
+	// found" would be reported as the container having vanished, and the
+	// job would be failed and charged for it. Docker and podman announce a
 	// missing container in exactly these shapes; nothing else is one.
 	return strings.Contains(lower, "no such container") ||
 		strings.Contains(lower, "no such object") ||
@@ -823,12 +822,10 @@ type CommandError struct {
 	// at length (errors.go): an error's string reaches every %v, %s, structured
 	// logger field and wrapped-error chain in the process, so a redaction
 	// applied at one call site is a redaction the next call site does not have.
-	// This type was the second instance of that — measured 2026-08-27 (review
-	// 1330): Error() returned this field verbatim, and go-quicbaas#198's
-	// surfacing path then published a parked item's failure text as a COMMENT
-	// ON A FORGE ISSUE. A container command prints whatever it prints, and a
-	// build or verification step that echoes a token before dying puts that
-	// token here.
+	// The string also travels outside the process: a parked item's failure
+	// text is published as a COMMENT ON A FORGE ISSUE. A container command
+	// prints whatever it prints, and a build or verification step that echoes
+	// a token before dying puts that token here.
 	//
 	// The bytes stay ON THE FIELD for callers with somewhere safe to put them
 	// and the sense to ask by name — a classifier, or an operator surface
