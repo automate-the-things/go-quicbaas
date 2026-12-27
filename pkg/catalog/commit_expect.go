@@ -49,6 +49,22 @@ func WithCommitExpectation(ctx context.Context, key string, value []byte) contex
 	return context.WithValue(ctx, commitExpectationKey{}, all)
 }
 
+type createOnlyKey struct{}
+
+// WithCreateOnly makes every Put of an entry made with ctx create the entry
+// or change nothing. The absence of the key is a condition of the write's own
+// KV transaction, so of several writers on any node one creates the entry and
+// each other gets the error IsEntryExists reports.
+func WithCreateOnly(ctx context.Context) context.Context {
+	return context.WithValue(ctx, createOnlyKey{}, true)
+}
+
+// isCreateOnly reports whether ctx was marked by WithCreateOnly.
+func isCreateOnly(ctx context.Context) bool {
+	v, _ := ctx.Value(createOnlyKey{}).(bool)
+	return v
+}
+
 // commitExpectations returns the commit expectations attached to ctx.
 func commitExpectations(ctx context.Context) []commitExpectation {
 	all, _ := ctx.Value(commitExpectationKey{}).([]commitExpectation)

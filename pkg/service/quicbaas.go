@@ -765,6 +765,7 @@ func newQuicBaaS(b *serviceBuilder) (QuicBaaS, error) {
 			b.objectStoreConfigResolver,
 			b.workerManager,
 			logger,
+			WithObjectOverwriteAuthorizer(b.objectOverwriteAuthorizer),
 		)
 		if err != nil {
 			if logger != nil {
