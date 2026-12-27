@@ -627,7 +627,9 @@ func dumpLogTail(t *testing.T, path string, n int) {
 // and returns combined output + error. gRPC is used uniformly: the seal
 // round-trip is transport-agnostic on the server side, so one transport is
 // sufficient to prove the cloud strategy works. The CA path is the daemon's
-// auto-issued chain so --tls-ca is honoured.
+// auto-issued chain so --tls-ca is honoured. The verb authenticates with the
+// administrator certificate init issued to this node: every barrier verb needs
+// a verified caller, and no other credential exists on a fresh node.
 func runCLI(t *testing.T, daemon *sealDaemon, args ...string) (string, error) {
 	t.Helper()
 	cli := resolveCLIBinary(t)
@@ -635,6 +637,8 @@ func runCLI(t *testing.T, daemon *sealDaemon, args ...string) (string, error) {
 		"--address", fmt.Sprintf("127.0.0.1:%d", daemon.ports.GRPC),
 		"--transport", "grpc",
 		"--tls-ca", daemon.caPath,
+		"--tls-cert", filepath.Join(daemon.dataDir, "admin", "admin.crt"),
+		"--tls-key", filepath.Join(daemon.dataDir, "admin", "admin.key"),
 	}
 	full = append(full, args...)
 
@@ -648,4 +652,14 @@ func runCLI(t *testing.T, daemon *sealDaemon, args ...string) (string, error) {
 	out := buf.String()
 	t.Logf("[grpc] %s %s -> err=%v\n%s", cli, strings.Join(full, " "), err, out)
 	return out, err
+}
+
+// TestSealNodeCLIAuthenticates pins the start and the CLI half of the harness
+// with no KMS emulator: a node started by the harness answers a barrier verb
+// sent with its administrator certificate.
+func TestSealNodeCLIAuthenticates(t *testing.T) {
+	daemon := spawnSealDaemon(t, "none", "seal:\n  strategy: none\n")
+	if out, err := runCLI(t, daemon, "barrier", "status", "--output", "json"); err != nil {
+		t.Fatalf("barrier status as the node's administrator: %v\n%s", err, out)
+	}
 }
