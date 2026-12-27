@@ -1,6 +1,6 @@
 # Signal Bridge — Engineering
 
-> **Status: NORMATIVE** · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Last verified: 2026-12-27
 > Build, configuration, limits and tests. Feature folder: `docs/signal-bridge/`.
 
 ## Build
@@ -46,18 +46,18 @@ linkedOperators:
 |---|---|---|
 | `botIdentity` | required | Registered phone number or username |
 | `goSignalURL` | required | `https://` base URL of the go-signal server |
-| `quicbaasAddr` | required | QuicBaaS address. `http://` is refused; with the `grpc` transport an `https://` address uses REST |
-| `deviceName` | `orchestrator-bot` | Device name |
+| `quicbaasAddr` | required | QuicBaaS address, or the socket path with the `unix` transport. `http://` is refused; with the `grpc` transport an `https://` address uses REST |
+| `deviceName` | `orchestrator-bot` | Not used; `register` takes the name from `--device-name` |
 | `tenantID` | system tenant | Tenant of the operators |
 | `authMode` | `implicit` | `implicit`, `linked` or `group-only` |
-| `serviceAccount` | — | Operator identity for `implicit` (required) and `group-only` |
+| `serviceAccount` | — | Operator subject recorded with the conversation for `implicit` (required) and `group-only` |
 | `linkedOperators` | empty | Map from Signal account ID to `subjectid`, `tenantid`, `displayname`, for `linked` |
 | `allowedGroups` | empty | List of group conversation IDs, for `group-only` |
 | `statePath` | `/var/lib/quicbaas-signalbridge` | State directory |
-| `rateLimit` | 0 (no limit) | Outbound sends per second for each conversation |
-| `preKeyRotationThreshold` | 10 | Remaining pre-keys that trigger an upload |
-| `preKeyCheckInterval` | 10m | Time between checks |
-| `verbosityDefaults` | — | Initial `/settings` values |
+| `rateLimit` | 0 (no limit) | Outbound sends per second for each conversation; a value between 0 and 1 refuses every send |
+| `preKeyRotationThreshold` | 10 | New pre-keys are uploaded when fewer than this many remain; 0 or less means 10 |
+| `preKeyCheckInterval` | 10m | Time between checks; the first check comes after one interval |
+| `verbosityDefaults` | all true | Initial `/settings` values: `streamtokens`, `tooldetails`, `fileops`, `typingindicators`, `readreceipts`. When one is true, those left out are false |
 | `quicbaasCA`, `quicbaasCert`, `quicbaasKey` | empty | TLS files for the connection to **QuicBaaS**: CA, client certificate and key. Without a CA the system roots are trusted |
 | `quicbaasTransport` | `grpc` | `grpc`, `rest`, `quic`, `mcp` or `unix` |
 
@@ -68,14 +68,19 @@ certificate, the configuration has no setting for the bridge's QuicBaaS credenti
 
 | Mode | Accepted senders |
 |---|---|
-| `implicit` | Every sender, as `serviceAccount` |
+| `implicit` | Every sender |
 | `linked` | Senders in `linkedOperators` |
-| `group-only` | Group messages from `allowedGroups`, as `serviceAccount` |
+| `group-only` | Group messages from `allowedGroups` |
 
-A refused sender gets an unauthorized reply. The encryption adapter supports
-direct messages only.
+A refused sender gets an unauthorized reply. The encryption adapter reports
+every message as a direct message, so `group-only` accepts none.
 
 ## Chat commands
+
+With the current transport no message from a go-signal server is decrypted, so
+none of these commands reaches the bot; see
+[architecture.md](architecture.md#orchestrator-bot). The table is what the parser
+accepts.
 
 | Command | Action |
 |---|---|
@@ -83,24 +88,30 @@ direct messages only.
 | `attach` (`connect`), `detach` (`disconnect`, `bye`) | Join or leave a session |
 | `prompt` (`say`, `ask`) | Send a prompt to the attached session |
 | `close` (`stop`, `kill`, `end`, `quit`) | Close the session |
-| `status`, `sessions` (`list`, `list-sessions`), `agents` (`list-agents`) | Show state |
+| `status`, `sessions` (`list`, `list-sessions`), `agents` (`list-agents`, `list agents`) | Show state |
 | `workflow <name>` (`wf`, `run`) | Start a workflow; `with k=v` is parsed but not sent |
 | `/settings k=v` | `stream_tokens`, `tool_details`, `file_ops`, `typing_indicators`, `read_receipts` |
-| `help` (`?`) | List the commands |
+| `help` (`?`, `/help`) | List the commands |
 
-In a conversation with an attached session, other text is a prompt. The bot
-stores `typing_indicators` and `read_receipts` but sends neither.
+In a conversation with an attached session, text whose first word is not a
+command is a prompt. With `stream_tokens` off, only the text of the last chunk of
+an answer is sent. The bot stores `typing_indicators` and `read_receipts` but
+sends neither.
 
 ## Delivery limits
 
-- A tool result is shown up to 1024 bytes; one larger than 2 MiB is sent as the
-  attachment `tool_result.txt`.
-- A send that gets 429 or a transport error is retried up to 5 times (6 sends in
-  all), waiting from 500 ms, doubling, up to 30 s. A send above `rateLimit` fails
-  at once.
+- A tool result is cut after 1024 bytes, tool arguments after 256 and a thought
+  after 512. For a tool result larger than 2 MiB the message gives only the size
+  and says `attached`.
+- The encryption adapter sends the message text only: no attachment, no quote and
+  no edit. A streamed answer arrives as a new message for each chunk, each with
+  the text so far.
+- A send that fails, whatever the HTTP status, is retried up to 5 times (6 sends
+  in all), waiting from 500 ms, doubling, up to 30 s. A send above `rateLimit`
+  fails at once.
 - There is no limit on inbound messages.
-- A message that cannot be decrypted resets that Signal session and is
-  acknowledged.
+- A message that cannot be decrypted is acknowledged. Its Signal session is reset
+  only when the envelope names the sender.
 - The bot refuses to run in FIPS 140-only mode
   (`unavailable_in_fips_only_mode`).
 
@@ -114,8 +125,8 @@ Go structs.
 | Field | Default | Rule | Effect |
 |---|---|---|---|
 | `Enabled` | false | — | Required for the tenant |
-| `MaxAccounts` | 10000 | not negative | Account limit |
-| `MaxDevices` | 6 | not negative | Devices for each account |
+| `MaxAccounts` | 10000 | not negative | Account limit; each account counts twice, see [api.md](api.md#behavior) |
+| `MaxDevices` | 6 | not negative | Devices for each account; the service has no call that adds one |
 | `MessageRetention` | `30d` | number plus `d` or `h` | Stored only |
 | `FIDO2Enabled` | false | — | Stored only |
 | `AllowFIDO2Only` | false | needs `FIDO2Enabled` | Stored only |
@@ -132,6 +143,9 @@ err := svc.ProvisionTenant(ctx, "tenant-abc", &signal.SignalTenantConfig{Enabled
 
 ## Tests
 
-Unit tests are in `pkg/signal` and `pkg/signalbridge`, under the same build tag.
-`make integration-test-signalbridge` starts the bridge with go-signal and
-`quicbaasd` in Docker Compose.
+Unit tests are in `pkg/signal`, under the same build tag, and in
+`pkg/signalbridge`, which needs no tag. `make integration-test-signalbridge` runs
+the smoke test in `test/integration/signalbridge` against a Docker Compose stack
+of `quicbaasd` and the bridge, without a go-signal server. The bridge image needs
+`Dockerfile.signalbridge`, which is not in the repository. The test skips when it
+cannot reach the stack.
