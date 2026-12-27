@@ -3,6 +3,11 @@
 - A node's own barrier is initialised by `quicbaasd init` only, on the data
   directory of the stopped node. A running node refuses `quicbaas barrier
   init` on every transport. (#2833)
+- **Breaking:** the subject of a login response (`identity.subject`) is the
+  account's user ID in decimal, no longer the username, so it stays the same
+  when the account is renamed. The session token carries the same ID in its
+  `uid` claim. A client that needs the username reads the token's `sub` claim,
+  which is unchanged. (#2833)
 
 ### Fixed
 
