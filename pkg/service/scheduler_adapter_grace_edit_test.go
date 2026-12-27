@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/kvstore"
@@ -96,9 +97,101 @@ func TestUpdateJob_TenantCannotEmptyGraceJobPayload(t *testing.T) {
 	assert.Equal(t, string(before.Job.Payload), string(after.Job.Payload))
 }
 
+// assertGraceJobRefused checks that err is the refusal of a job whose handler
+// belongs to a service, and not some other failure of the engine.
+func assertGraceJobRefused(t *testing.T, err error) {
+	t.Helper()
+	assert.True(t, IsForbidden(err), "the refusal is a forbidden error, got: %v", err)
+	assert.ErrorContains(t, err, "written only by the service that owns it")
+}
+
+// TestUpdateJob_TenantCannotRescheduleGraceJob checks that a tenant cannot
+// move the run time of its grace job, in either direction, by a schedule, or
+// along with a field that is editable on its own.
+func TestUpdateJob_TenantCannotRescheduleGraceJob(t *testing.T) {
+	tests := []struct {
+		name string
+		req  UpdateSchedulerJobRequest
+	}{
+		{"execute_at earlier", UpdateSchedulerJobRequest{ExecuteAt: time.Now().Add(time.Second)}},
+		{"execute_at later", UpdateSchedulerJobRequest{ExecuteAt: time.Now().Add(48 * time.Hour)}},
+		{"schedule", UpdateSchedulerJobRequest{Schedule: "* * * * *"}},
+		{"run time with a rename", UpdateSchedulerJobRequest{
+			Name:      "renamed-grace",
+			ExecuteAt: time.Now().Add(48 * time.Hour),
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			adapter, jobID := newGraceEditFixture(t)
+			ctx := tenantctx.WithTenant(context.Background(), "tenant-a")
+
+			before, err := adapter.GetJob(ctx, &GetSchedulerJobRequest{JobID: jobID})
+			require.NoError(t, err)
+			require.Equal(t, schedulerhandlers.HandlerKMSGracePeriod, before.Job.Handler)
+			require.False(t, before.Job.ExecuteAt.IsZero())
+
+			req := tt.req
+			req.JobID = jobID
+			_, err = adapter.UpdateJob(ctx, &req)
+			assertGraceJobRefused(t, err)
+
+			after, err := adapter.GetJob(ctx, &GetSchedulerJobRequest{JobID: jobID})
+			require.NoError(t, err)
+			assert.True(t, before.Job.ExecuteAt.Equal(after.Job.ExecuteAt),
+				"ExecuteAt moved from %s to %s", before.Job.ExecuteAt, after.Job.ExecuteAt)
+			assert.True(t, before.Job.NextRun.Equal(after.Job.NextRun),
+				"NextRun moved from %s to %s", before.Job.NextRun, after.Job.NextRun)
+			assert.Equal(t, before.Job.Schedule, after.Job.Schedule)
+			assert.Equal(t, before.Job.Handler, after.Job.Handler)
+			assert.Equal(t, string(before.Job.Payload), string(after.Job.Payload))
+			assert.Equal(t, before.Job.Status, after.Job.Status)
+			assert.Equal(t, before.Job.Name, after.Job.Name)
+		})
+	}
+}
+
 // TestTriggerJob_TenantCannotRunGraceJobEarly checks that a tenant cannot
 // run its grace job before the deadline the KMS service set, which would get
 // around UpdateJob's refusal to change that job's run time.
+func TestTriggerJob_TenantCannotRunGraceJobEarly(t *testing.T) {
+	ctx := tenantctx.WithTenant(context.Background(), "tenant-a")
+
+	t.Run("stored job", func(t *testing.T) {
+		adapter, jobID := newGraceEditFixture(t)
+
+		before, err := adapter.GetJob(ctx, &GetSchedulerJobRequest{JobID: jobID})
+		require.NoError(t, err)
+		require.Equal(t, schedulerhandlers.HandlerKMSGracePeriod, before.Job.Handler)
+
+		_, err = adapter.TriggerJob(ctx, &TriggerSchedulerJobRequest{JobID: jobID})
+		assertGraceJobRefused(t, err)
+
+		after, err := adapter.GetJob(ctx, &GetSchedulerJobRequest{JobID: jobID})
+		require.NoError(t, err)
+		assert.Equal(t, SchedulerJobStatusPending, after.Job.Status)
+		assert.Zero(t, after.Job.RunCount)
+		assert.True(t, before.Job.ExecuteAt.Equal(after.Job.ExecuteAt),
+			"ExecuteAt moved from %s to %s", before.Job.ExecuteAt, after.Job.ExecuteAt)
+	})
+
+	t.Run("engine not called", func(t *testing.T) {
+		engine := newTestMockSchedulerEngine()
+		engine.On("GetJobWithTenant", mock.Anything, uint64(1), "tenant-a").Return(&scheduler.Job{
+			ID:             1,
+			Handler:        schedulerhandlers.HandlerKMSGracePeriod,
+			TargetTenantID: "tenant-a",
+			Status:         scheduler.JobStatusPending,
+		}, nil)
+		engine.On("TriggerJob", mock.Anything, mock.Anything, mock.Anything).Return(nil).Maybe()
+		adapter := &SchedulerAdapter{scheduler: engine}
+
+		_, err := adapter.TriggerJob(ctx, &TriggerSchedulerJobRequest{JobID: 1})
+		assertGraceJobRefused(t, err)
+		engine.AssertNotCalled(t, "TriggerJob", mock.Anything, mock.Anything, mock.Anything)
+	})
+}
+
 // A tenant cannot create a job that names a system handler.
 func TestCreateJob_TenantCannotNameSystemHandler(t *testing.T) {
 	engine := scheduler.New(rotationSchedulerConfig(), schedulerstorage.NewStorage(kvstore.NewMemory()))
