@@ -264,11 +264,12 @@ the limits is the sandbox's cgroup limit.
 |---|---|---|---|---|
 | `name` | string | required | A DNS label | `services` |
 | `claim` | string | absent | The name of a volume object (§6) of this tenant. With `scale.stableIdentity`, each ordinal gets its own volume, named `<claim>-<ordinal>` | `services` |
+| `share` | string | absent | The name of a share of this tenant (row `file-service`). Every instance mounts the same share; the service's principal holds a grant on it | `file-mount` |
 | `emptyDir` | `{medium, sizeLimit}` | absent | `medium` empty (node disk) or `Memory` | `services` |
 | `secret` | secret reference (§4.4) | absent | Delivered as files, read-only | `unit-config` |
 | `parameters` | parameter reference (§4.4) | absent | Delivered as files, read-only | `unit-config` |
 
-Exactly one of `claim`, `emptyDir`, `secret` and `parameters` is set.
+Exactly one of `claim`, `share`, `emptyDir`, `secret` and `parameters` is set.
 
 ### 4.4 References to parameters and secrets
 
