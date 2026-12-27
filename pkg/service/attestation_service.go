@@ -474,6 +474,35 @@ type runtimeContainerAttestor struct {
 	rt orchestration.AttestingContainerRuntime
 }
 
+// attestErrorCode returns the status code of an error a container runtime
+// answered Attest with. An error that already carries a code keeps it. One
+// that says the container is not found, the operation is not supported, the
+// host has no attestation to offer, or the request is invalid gets the code
+// of that kind. Anything else, evidence the Verifier did not accept included,
+// is internal.
+func attestErrorCode(err error) errors.ErrorCode {
+	var coded *errors.QBError
+	switch {
+	case stderrors.As(err, &coded):
+		return coded.Code
+	case stderrors.Is(err, orchestration.ErrContainerNotFound):
+		return errors.ErrNotFound
+	case stderrors.Is(err, orchestration.ErrUnsupportedOperation),
+		stderrors.Is(err, stderrors.ErrUnsupported):
+		return errors.ErrUnimplemented
+	case stderrors.Is(err, orchestration.ErrAttestationUnavailable),
+		stderrors.Is(err, orchestration.ErrContainerRuntimeNotAvailable),
+		stderrors.Is(err, orchestration.ErrPCRBankUnavailable):
+		return errors.ErrUnavailable
+	case stderrors.Is(err, orchestration.ErrInvalidInput),
+		stderrors.Is(err, orchestration.ErrImageNotPinned),
+		stderrors.Is(err, orchestration.ErrReferenceBankUncovered):
+		return errors.ErrInvalidInput
+	default:
+		return errors.ErrInternal
+	}
+}
+
 // AttestContainer reconstructs a ContainerSpec from the request and delegates
 // to the runtime's Attest.
 //
@@ -504,7 +533,7 @@ func (a *runtimeContainerAttestor) AttestContainer(ctx context.Context, req *Att
 
 	evidence, err := a.rt.Attest(ctx, spec, req.ContainerID)
 	if err != nil {
-		return nil, &errors.QBError{Code: errors.ErrInternal, Op: "AttestationService.AttestContainer", Err: err}
+		return nil, verifierError("AttestationService.AttestContainer", attestErrorCode(err), err)
 	}
 
 	return &AttestContainerResponse{
