@@ -373,6 +373,15 @@ authentication / authorisation chain.
   CLI verb against `--transport embedded` so the wiring stays honest
   with each release.
 
+## Choosing the composition of a server
+
+No command changes the composition of a running server. It is built once, at
+start, from the `crypto:` and `xkms:` configuration blocks
+([engineering.md](engineering.md)) and from `quicbaasd start --fips` and
+`--data-dir`
+([`../multiprotocol-api/cli.md`](../multiprotocol-api/cli.md)); to change a
+backend, change the configuration and restart.
+
 ## See also
 
 - `docs/architecture/composition.md` — how the
