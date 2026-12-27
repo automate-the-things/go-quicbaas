@@ -26,6 +26,9 @@ quicbaas msg subscribe orders
 quicbaas msg watch orders/
 ```
 
+`quicbaas` has no WebSocket command. The messaging verbs are in
+[`../messaging/cli.md`](../messaging/cli.md).
+
 See [`../messaging/user.md`](../messaging/user.md) for channels, delta
 publishing and deduplication, and [`../messaging/api.md`](../messaging/api.md)
 for the transports those verbs actually travel over.
