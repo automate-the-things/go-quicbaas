@@ -1,6 +1,6 @@
 # Plugin kit
 
-> **Status: NORMATIVE** · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Last verified: 2026-12-27
 > Planned. Only the part under [On main](#on-main) exists. Plan: [3571](../plans/3571.md).
 
 ## Scope
@@ -9,7 +9,9 @@
 
 ## On main
 
-- The API proto artifact below. `sdk/go/plugin` and the `quicbaas plugin` commands do not exist.
+- The [API proto artifact](#api-proto-artifact).
+- `WithHostSocket` in `sdk/go` configures a client from a unit's environment: the Unix transport to `$QUICBAAS_HOST_SOCKET`, with mutual TLS from `$QUICBAAS_IDENTITY_CERT`, `$QUICBAAS_IDENTITY_KEY` and `$QUICBAAS_IDENTITY_CA`. The certificate and key are read again on every handshake. Nothing on main sets these variables or serves that socket yet.
+- `sdk/go/plugin` and the `quicbaas plugin` commands do not exist.
 
 ## Acceptance
 
@@ -29,4 +31,4 @@ Depends on `plugin-manifest` and `plugin-namespace`
 
 ## API proto artifact
 
-`make proto-publish` builds the API proto artifact, which is on main. No release workflow runs it yet. The artifact is `go-quicbaas-protos-<version>.tgz` with its `.sha256`: every `.proto` under `api/proto` and the go-qrdb protos they import (`pkg/api/grpc/proto/qrdbv1/authz.proto`), each at its import path, with `descriptor_set.binpb` (imports and source info included) and `VERSION`. The well-known types are left out because protoc ships them. A plugin in any language compiles its own proto against the unpacked artifact alone (`protoc -I <unpacked>`). The builder, `scripts/release/protopack`, refuses an artifact that is missing a file one of its protos imports, whose descriptor set does not list exactly its protos, or that carries anything else; `go run ./scripts/release/protopack -check <artifact>` checks one alone. `make integration-test-plugin-kit` packs the tree and compiles a fixture plugin proto against the artifact.
+`make proto-publish` builds the API proto artifact. The release workflow runs it and attaches the artifact to the release. The artifact is `go-quicbaas-protos-<version>.tgz` with its `.sha256`: every `.proto` under `api/proto` and the go-qrdb protos they import (`pkg/api/grpc/proto/qrdbv1/authz.proto`), each at its import path, with `descriptor_set.binpb` (imports and source info included) and `VERSION`. The well-known types are left out because protoc ships them. A plugin in any language compiles its own proto against the unpacked artifact alone (`protoc -I <unpacked>`). The builder, `scripts/release/protopack`, refuses an artifact that is missing a file one of its protos imports, whose descriptor set does not list exactly its protos, or that carries anything else; `go run ./scripts/release/protopack -check <artifact>` checks one alone. `make integration-test-plugin-kit` packs the tree and compiles a fixture plugin proto against the artifact, and runs the `WithHostSocket` tests.
