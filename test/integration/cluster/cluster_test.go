@@ -133,7 +133,7 @@ func TestRaftLeaderElection(t *testing.T) {
 	}
 
 	nodes := getNodeURLs()
-	client := newTenantOperatorRESTClient(t, 10*time.Second)
+	client := newClusterPrincipalsRESTClient(t, 10*time.Second)
 
 	var leaderFound bool
 	var leaderID string
@@ -181,7 +181,7 @@ func TestClusterMembership(t *testing.T) {
 
 	nodes := getNodeURLs()
 	expectedMembers := len(nodes)
-	client := newTenantOperatorRESTClient(t, 10*time.Second)
+	client := newClusterPrincipalsRESTClient(t, 10*time.Second)
 
 	// Try to get cluster membership from each node
 	for i, nodeURL := range nodes {

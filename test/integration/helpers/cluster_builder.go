@@ -40,22 +40,30 @@ type ClusterBuilder struct {
 	// of the one bearerSource supplies.
 	authToken string
 	// bearerSource supplies the bearer Build sends when authToken is unset.
-	bearerSource   func(ctx context.Context) (string, error)
-	endpoints      []string
-	timeout        time.Duration
-	retries        int
-	retryBackoff   time.Duration
-	healthTimeout  time.Duration
-	healthInterval time.Duration
+	bearerSource func(ctx context.Context) (string, error)
+	// statusBearerSource supplies the bearer of the clients that read the
+	// cluster status, whatever authToken is.
+	statusBearerSource func(ctx context.Context) (string, error)
+	endpoints          []string
+	timeout            time.Duration
+	retries            int
+	retryBackoff       time.Duration
+	healthTimeout      time.Duration
+	healthInterval     time.Duration
 }
 
 // NewClusterBuilder creates a new ClusterBuilder with default values. Its
 // clients carry the tenant operator's bearer for the first REST endpoint's
-// cluster unless WithAuthToken sets another.
+// cluster unless WithAuthToken sets another. The cluster status needs
+// admin:topology, which no tenant role opens, so a second client per node
+// reads it as the system administrator.
 func NewClusterBuilder() *ClusterBuilder {
 	return &ClusterBuilder{
 		bearerSource: func(ctx context.Context) (string, error) {
 			return tenantOperatorAuth.bearer(ctx, GetRESTEndpoints()[0])
+		},
+		statusBearerSource: func(ctx context.Context) (string, error) {
+			return systemAdminBearers.bearer(ctx, GetRESTEndpoints()[0])
 		},
 		endpoints:      GetClusterEndpoints(),
 		timeout:        30 * time.Second,
@@ -85,14 +93,15 @@ func (cb *ClusterBuilder) WithRetries(retries int) *ClusterBuilder {
 }
 
 // WithAuthToken has every node client send token as its bearer, overriding
-// the tenant operator's bearer Build sends by default.
+// the tenant operator's bearer Build sends by default. The status clients keep
+// the system administrator's.
 func (cb *ClusterBuilder) WithAuthToken(token string) *ClusterBuilder {
 	cb.authToken = token
 	return cb
 }
 
 // TenantOperatorBearer returns the tenant operator's bearer for the first
-// REST endpoint's cluster, as IsStandaloneMode sends it, or fails the test.
+// REST endpoint's cluster, or fails the test.
 func TenantOperatorBearer(t *testing.T) string {
 	t.Helper()
 	return tenantOperatorAuth.mustBearer(t, GetRESTEndpoints()[0])
@@ -119,18 +128,24 @@ func (cb *ClusterBuilder) resolveAuthToken(ctx context.Context) (string, error) 
 }
 
 // Build creates a TestCluster with the configured settings. Every node client
-// carries the bearer resolveAuthToken returns; if it cannot get one, Build
-// fails before it connects to any node.
+// carries the bearer resolveAuthToken returns, and every status client the one
+// statusBearerSource supplies; if it cannot get either, Build fails before it
+// connects to any node.
 func (cb *ClusterBuilder) Build(ctx context.Context) (*TestCluster, error) {
 	token, err := cb.resolveAuthToken(ctx)
 	if err != nil {
 		return nil, err
+	}
+	statusToken, err := cb.statusBearerSource(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("system administrator bearer: %w", err)
 	}
 
 	tc := &TestCluster{
 		Endpoints:      cb.endpoints,
 		Nodes:          make([]*TestNode, len(cb.endpoints)),
 		Clients:        make([]quicbaas.Client, len(cb.endpoints)),
+		StatusClients:  make([]quicbaas.Client, len(cb.endpoints)),
 		Timeout:        cb.timeout,
 		healthTimeout:  cb.healthTimeout,
 		healthInterval: cb.healthInterval,
@@ -148,6 +163,15 @@ func (cb *ClusterBuilder) Build(ctx context.Context) (*TestCluster, error) {
 		}
 
 		tc.Clients[i] = client
+
+		statusClient, err := connectToNode(ctx, endpoint, cb.timeout, cb.retries, cb.retryBackoff,
+			quicbaas.WithAuthToken(statusToken))
+		if err != nil {
+			tc.Close()
+			return nil, fmt.Errorf("failed to connect the status client to node %d (%s): %w", i+1, endpoint, err)
+		}
+		tc.StatusClients[i] = statusClient
+
 		tc.Nodes[i] = &TestNode{
 			ID:          uint64(i + 1),
 			GRPCAddress: endpoint,
@@ -159,9 +183,12 @@ func (cb *ClusterBuilder) Build(ctx context.Context) (*TestCluster, error) {
 
 // TestCluster represents a cluster of QuicBaaS nodes for testing.
 type TestCluster struct {
-	Endpoints      []string
-	Nodes          []*TestNode
-	Clients        []quicbaas.Client
+	Endpoints []string
+	Nodes     []*TestNode
+	Clients   []quicbaas.Client
+	// StatusClients read the cluster status as the system administrator, one
+	// per node.
+	StatusClients  []quicbaas.Client
 	Timeout        time.Duration
 	healthTimeout  time.Duration
 	healthInterval time.Duration
@@ -178,6 +205,15 @@ type TestNode struct {
 	ShardLeader map[uint64]bool // ShardID -> is leader for this shard
 }
 
+// statusClient returns the client that reads node i's cluster status: its
+// status client, or its node client in a cluster built without status clients.
+func (tc *TestCluster) statusClient(i int) quicbaas.Client {
+	if i < len(tc.StatusClients) && tc.StatusClients[i] != nil {
+		return tc.StatusClients[i]
+	}
+	return tc.Clients[i]
+}
+
 // Close closes all connections in the cluster.
 func (tc *TestCluster) Close() error {
 	var firstErr error
@@ -187,6 +223,13 @@ func (tc *TestCluster) Close() error {
 		if client != nil {
 			if err := client.Close(); err != nil && firstErr == nil {
 				firstErr = fmt.Errorf("failed to close client %d: %w", i, err)
+			}
+		}
+	}
+	for i, client := range tc.StatusClients {
+		if client != nil {
+			if err := client.Close(); err != nil && firstErr == nil {
+				firstErr = fmt.Errorf("failed to close status client %d: %w", i, err)
 			}
 		}
 	}
@@ -202,7 +245,7 @@ func (tc *TestCluster) FindLeader(ctx context.Context) (*TestNode, quicbaas.Clie
 	// reasons records, for each node, why it did not name a leader, so the
 	// final error says what each node answered instead of only "no leader".
 	reasons := make([]string, 0, len(tc.Clients))
-	for i, client := range tc.Clients {
+	for i := range tc.Clients {
 		name := fmt.Sprintf("node%d", i+1)
 		if i < len(tc.Nodes) && tc.Nodes[i] != nil {
 			name = fmt.Sprintf("node%d", tc.Nodes[i].ID)
@@ -211,7 +254,7 @@ func (tc *TestCluster) FindLeader(ctx context.Context) (*TestNode, quicbaas.Clie
 		// Each node gets its own bound, so one that does not answer leaves
 		// the rest of ctx to the nodes after it.
 		nodeCtx, cancel := context.WithTimeout(ctx, nodeStatusTimeout)
-		status, err := client.Cluster().Status(nodeCtx)
+		status, err := tc.statusClient(i).Cluster().Status(nodeCtx)
 		cancel()
 		if err != nil {
 			// A refused status says nothing about the leader: the caller's

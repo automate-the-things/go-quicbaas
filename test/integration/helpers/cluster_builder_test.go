@@ -154,7 +154,7 @@ func TestFindLeader_LeaderIDWithoutMemberFlag(t *testing.T) {
 func TestFindLeader_SurfacesRefusedStatus(t *testing.T) {
 	for _, refusal := range []error{
 		sdkerrors.NewUnauthorized("cluster.Status", "missing bearer"),
-		sdkerrors.NewForbidden("cluster.Status", "admin:status not granted"),
+		sdkerrors.NewForbidden("cluster.Status", "admin:topology not granted"),
 	} {
 		tc := testClusterOf(&statusOnlyCluster{err: refusal}, &statusOnlyCluster{err: refusal}, &statusOnlyCluster{err: refusal})
 
@@ -377,6 +377,19 @@ func TestClusterBuilderAuthToken(t *testing.T) {
 		assert.Nil(t, cluster)
 		require.Error(t, err)
 		assert.ErrorIs(t, err, sourceErr)
+		assert.NotContains(t, err.Error(), "failed to connect")
+	})
+
+	t.Run("StatusSourceErrorFailsBuild", func(t *testing.T) {
+		sourceErr := errors.New("fake status source failure")
+		cb := NewClusterBuilder().WithEndpoints([]string{"127.0.0.1:1"}).WithAuthToken("explicit")
+		cb.statusBearerSource = func(context.Context) (string, error) {
+			return "", sourceErr
+		}
+
+		cluster, err := cb.Build(context.Background())
+		assert.Nil(t, cluster)
+		require.ErrorIs(t, err, sourceErr)
 		assert.NotContains(t, err.Error(), "failed to connect")
 	})
 }

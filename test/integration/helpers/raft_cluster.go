@@ -17,6 +17,7 @@ package helpers
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"strconv"
@@ -99,6 +100,43 @@ func clusterStatusHasLeader(status *cluster.ClusterStatus) bool {
 	return status.LeaderID != "" && status.LeaderID != "0"
 }
 
+// clusterStatusRefused reports whether err refuses a cluster status call as
+// unauthenticated or forbidden, as the SDK or as gRPC reports it.
+func clusterStatusRefused(err error) bool {
+	return sdkerrors.IsUnauthorized(err) || sdkerrors.IsForbidden(err) ||
+		grpcstatus.Code(err) == codes.Unauthenticated || grpcstatus.Code(err) == codes.PermissionDenied
+}
+
+// standaloneMode asks the named nodes in order for their cluster status and
+// reports whether the deployment is standalone: at least one node gave a
+// status and none names a leader. The first status that names a leader
+// settles that it is not. A refusal says nothing about the mode and is
+// returned at once; when no node gave a status, the error lists what each
+// answered.
+func standaloneMode(names []string, probe func(i int) (*cluster.ClusterStatus, error)) (bool, error) {
+	answered := false
+	errs := make([]error, 0, len(names))
+	for i, name := range names {
+		status, err := probe(i)
+		switch {
+		case clusterStatusRefused(err):
+			return false, fmt.Errorf("%s refused the system administrator's cluster status call: %w", name, err)
+		case err != nil:
+			errs = append(errs, fmt.Errorf("%s: %w", name, err))
+		case status == nil:
+			errs = append(errs, fmt.Errorf("%s: empty cluster status", name))
+		case clusterStatusHasLeader(status):
+			return false, nil
+		default:
+			answered = true
+		}
+	}
+	if !answered {
+		return false, fmt.Errorf("none of the %d endpoints gave a cluster status: %w", len(names), errors.Join(errs...))
+	}
+	return true, nil
+}
+
 // GetClusterMemberEndpoints returns the gRPC endpoint of every node the
 // cluster suite runs against: GetClusterEndpoints' three bootstrap nodes,
 // and the dynamically joined fourth node when QUICBAAS_NODE4_GRPC names it.
@@ -161,16 +199,20 @@ type clusterModeProbe func(ctx context.Context, endpoint string) (nodeClusterVie
 // (one a sole member, the others a cluster), distinct nodes that are each
 // their own sole member (nodes that never joined one cluster), or a cluster
 // that has elected no leader within timeout fail the test: a configured
-// cluster that does not answer is a failure, never a skip.
+// cluster that does not answer is a failure, never a skip. It asks as the
+// system administrator: the cluster status needs admin:topology.
 func RequireRaftCluster(t *testing.T, endpoints []string, timeout time.Duration) {
 	t.Helper()
 
-	bearer := tenantOperatorAuth.mustBearer(t, GetRESTEndpoints()[0])
+	bearer, err := systemAdminBearers.bearer(t.Context(), GetRESTEndpoints()[0])
+	if err != nil {
+		t.Fatalf("RequireRaftCluster: system administrator bearer: %v", err)
+	}
 	tlsCfg, err := IntegrationTLSConfig()
 	if err != nil {
 		t.Fatalf("RequireRaftCluster: TLS config: %v", err)
 	}
-	creds := TenantOperatorGRPCCredentialsAt(t, GetRESTEndpoints()[0])
+	creds := SystemAdminGRPCCredentials(t)
 	healthClients := make(map[string]pb.QuicBaaSClient, len(endpoints))
 	for _, endpoint := range endpoints {
 		conn, err := grpc.NewClient(endpoint,
@@ -236,9 +278,8 @@ func awaitClusterMode(ctx context.Context, endpoints []string, probe clusterMode
 		selves := make(map[string]uint64, len(endpoints))
 		for _, endpoint := range endpoints {
 			view, err := probe(ctx, endpoint)
-			if sdkerrors.IsUnauthorized(err) || sdkerrors.IsForbidden(err) ||
-				grpcstatus.Code(err) == codes.Unauthenticated || grpcstatus.Code(err) == codes.PermissionDenied {
-				return ClusterModeUnknown, fmt.Errorf("%s refused the tenant operator's cluster status call: %w", endpoint, err)
+			if clusterStatusRefused(err) {
+				return ClusterModeUnknown, fmt.Errorf("%s refused the system administrator's cluster status call: %w", endpoint, err)
 			}
 			if err != nil {
 				lastErr[endpoint] = err

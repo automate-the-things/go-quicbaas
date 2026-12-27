@@ -359,11 +359,10 @@ func TestGRPCClusterStatus(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
-	// ClusterStatus needs admin:status. The data-plane role of
-	// setupGRPCConnection does not hold it; the tenant operator's Operator
-	// role does.
+	// ClusterStatus needs admin:topology, which no tenant role opens; the
+	// system administrator holds it.
 	conn := helpers.MustSetupGRPCConnectionToEndpoint(t, ctx, helpers.GetClusterEndpoints()[0],
-		grpc.WithPerRPCCredentials(helpers.TenantOperatorGRPCCredentials(t)))
+		grpc.WithPerRPCCredentials(helpers.SystemAdminGRPCCredentials(t)))
 	defer conn.Close()
 
 	client := pb.NewQuicBaaSClient(conn)
