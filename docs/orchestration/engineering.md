@@ -1597,7 +1597,7 @@ Workflow definitions control how the orchestration engine decomposes tasks, assi
 ```yaml
 name: <string>              # Unique workflow identifier
 description: <string>       # Human-readable description
-mode: <canned|constrained|autonomous>
+mode: <constrained|autonomous>
 agents:
   - role: <string>          # Agent role: lead, coder, reviewer, etc.
     backend: <string>       # Backend name: claude, codex, ollama
@@ -1622,7 +1622,7 @@ settings:
 
 A Workflow is one shape of job: **a lead agent decomposing a description into a DAG of
 work items executed by workers.** `handleDecompose` runs unconditionally,
-nothing skips the lead, and a `canned` or `constrained` workflow is refused at
+nothing skips the lead, and a `constrained` workflow is refused at
 validation without a `lead` role. Run a delivery pipeline through it and one
 issue becomes nine work items in seven waves, with the worker prompted with an
 LLM's paraphrase instead of what a person wrote.
@@ -1722,10 +1722,11 @@ image); revisit it when that pin moves a major version.
 
 ### Workflow Modes
 
-#### Canned
-
-Declared, not implemented: do not select it. `handleDecompose` runs for every
-workflow, so a `canned` workflow is decomposed like any other.
+There are two modes, `constrained` and `autonomous`; the lead decomposes the
+task in both. There is no `canned` mode: it was declared ("work items are
+predefined") but never built, and it was deleted (issue #622). A
+workflow with `mode: canned` is refused at validation like any unknown mode,
+and the refusal names the modes that exist.
 
 #### Constrained
 
@@ -1786,9 +1787,9 @@ workflow template; see
 
 Validation rules:
 - `name` is required and must be unique.
-- `mode` must be `canned`, `constrained`, or `autonomous`.
+- `mode` must be `constrained` or `autonomous` (`canned` is refused, #622).
 - At least one agent must be defined.
-- `canned` and `constrained` modes require a `lead` role agent.
+- `constrained` mode requires a `lead` role agent.
 
 ---
 
@@ -1970,7 +1971,7 @@ settings:
 `ApplyDefaults()` runs before `Validate()`. `Validate()` refuses an unknown
 topology, isolation mode, overflow action, budget action, validator kind or hook
 set. `WorkflowDefinition.Validate()` also needs a name, a valid mode, at least
-one agent, and a `lead` role for `canned` and `constrained`.
+one agent, and a `lead` role for `constrained`.
 
 ## Job runners
 
@@ -2996,6 +2997,16 @@ be had fails the call with `RemoteBackendTokenError` (`errors.Is`
 `ErrRemoteBackendToken`, and the caller's `context.Canceled` or
 `context.DeadlineExceeded` when that came first). The RPC is not sent
 unauthenticated.
+
+A backend that could only ever send unauthenticated RPCs is never built:
+`NewRemoteACPBackend` refuses a backend without a `TokenSource`, with
+`ErrRemoteBackendNoTokenSource`. A custom `ConnDialer` is no exemption, even
+one that dials bufconn. Only a backend given an `InProcessListener` (the
+`*bufconn.Listener` embedded agents are reached over) may omit the token
+source, and naming both an `InProcessListener` and a `ConnDialer` is refused
+with `ErrRemoteBackendDialerConflict`. The server's backend pool passes the
+listener for embedded nodes and the central token source for every other
+daemon backend (go-quicbaas#1677).
 
 #### Refused settings
 
