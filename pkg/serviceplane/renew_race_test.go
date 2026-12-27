@@ -84,7 +84,7 @@ func withLeaseGrant(g *leaseGrant) func(*Config) {
 // claimed and neither registers nor revokes a name, and the first stores
 // its new lease without anything revoking it.
 func TestRenewNames_ConcurrentRenewerNeverTouchesTheRegistry(t *testing.T) {
-	c := context.Background()
+	c := apiCtx()
 	g := &leaseGrant{revoked: map[string]bool{}}
 	f := newFixture(t, withLeaseGrant(g))
 	f.deploy(t, "web")
@@ -158,7 +158,7 @@ func TestRenewNames_ConcurrentRenewerNeverTouchesTheRegistry(t *testing.T) {
 // whatever interleaving the store sees, the lease the record ends with was
 // never revoked.
 func TestRenewNames_ConcurrentRenewersKeepTheLiveLease(t *testing.T) {
-	c := context.Background()
+	c := apiCtx()
 	g := &leaseGrant{revoked: map[string]bool{}}
 	f := newFixture(t, withLeaseGrant(g))
 	f.deploy(t, "web")
@@ -187,7 +187,7 @@ func TestRenewNames_ConcurrentRenewersKeepTheLiveLease(t *testing.T) {
 // TestRenewNames_StaleClaimIsTakenOver checks that a renewer that died
 // holding the record does not block renewal past the stale-claim window.
 func TestRenewNames_StaleClaimIsTakenOver(t *testing.T) {
-	c := context.Background()
+	c := apiCtx()
 	g := &leaseGrant{revoked: map[string]bool{}}
 	f := newFixture(t, withLeaseGrant(g))
 	f.deploy(t, "web")
@@ -237,7 +237,7 @@ func (g *slowGrant) Revoke(ctx context.Context, m *Manifest, ref string) error {
 // because the first refreshed it before the name grant's work, and never
 // touches the registry.
 func TestRenewNames_ARenewalRefreshesItsClaimBeforeEachGrant(t *testing.T) {
-	c := context.Background()
+	c := apiCtx()
 	g := &leaseGrant{revoked: map[string]bool{}}
 	var slow *slowGrant
 	var f *fixture
@@ -295,7 +295,7 @@ func TestRenewNames_ARenewalRefreshesItsClaimBeforeEachGrant(t *testing.T) {
 // owner the launcher cannot reach, or an exited instance, is not renewed,
 // so its name lapses at the lease TTL; an inspect failure is reported.
 func TestRenewNames_SkipsAnInstanceWhoseOwnerIsDead(t *testing.T) {
-	c := context.Background()
+	c := apiCtx()
 	g := &leaseGrant{revoked: map[string]bool{}}
 	cl := &checkingLauncher{launcher: &launcher{}, exited: map[string]bool{}, errs: map[string]error{}}
 	f := newFixture(t, withLeaseGrant(g), func(cfg *Config) { cfg.Launcher = cl })

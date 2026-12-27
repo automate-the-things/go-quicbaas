@@ -30,7 +30,6 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/messaging"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 
-	"github.com/jeremyhahn/go-quicbaas/pkg/sdlc"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 
 	xkmsssh "github.com/jeremyhahn/go-xkms/sdk/go/client/ssh"
@@ -584,7 +583,7 @@ func (m *mockService) SetSDLCService(*service.SDLCService) {}
 func (m *mockService) Prompts() *service.PromptService         { return nil }
 func (m *mockService) SetPromptService(*service.PromptService) {}
 
-func (m *mockService) SetProjectBindingReader(sdlc.BindingReader) {}
+func (m *mockService) SetProjectBindingReader(service.ProjectInUseChecker) {}
 
 func (m *mockService) SetAgentService(agent orchestration.AgentService) {
 	// No-op for mock

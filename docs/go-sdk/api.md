@@ -213,6 +213,26 @@ Configures the client to use QUIC transport.
 func WithQUIC() Option
 ```
 
+### WithHostSocket
+
+Configures the client for the unit's host socket from the unit's environment: the Unix transport with mutual TLS. Units and plugins use it to reach the host API under their own identity. The quicbaas transport and the go-qrdb sub-client both dial the socket with it.
+
+```go
+func WithHostSocket() Option
+
+client, err := quicbaas.NewClient("host", quicbaas.WithHostSocket())
+```
+
+| Variable | Holds |
+|----------|-------|
+| `QUICBAAS_HOST_SOCKET` (`HostSocketEnv`) | The path of the unit's host socket |
+| `QUICBAAS_IDENTITY_CERT` (`IdentityCertEnv`) | The unit's certificate chain (PEM, leaf first) |
+| `QUICBAAS_IDENTITY_KEY` (`IdentityKeyEnv`) | The unit's private key (PEM) |
+| `QUICBAAS_IDENTITY_CA` (`IdentityCAEnv`) | The trust bundle the host's certificate is verified against (PEM) |
+| `QUICBAAS_HOST_SERVER_NAME` (`HostServerNameEnv`) | Optional: the server name the host's certificate is verified for; unset, gRPC's authority for a Unix target (`localhost`) is used |
+
+The certificate and key are read again on every TLS handshake, so an identity the node agent renews in place is presented on the next connection without rebuilding the client. The trust bundle is read once. An unset variable, a missing or unreadable file, a socket path that is not a socket, a certificate that does not match its key or a bundle with no certificate is a `*HostEnvError` whose `Variable` names the variable and whose `Path` is its value. `WithHostSocket` replaces any `WithUnix` or `WithTLS` given before it.
+
 ---
 
 ## KVClient
@@ -2144,8 +2164,17 @@ func Check(ctx context.Context, req *CheckRequest) (*CheckResponse, error)
 Checks multiple authorization requests in a single call.
 
 ```go
-func CheckBatch(ctx context.Context, requests []*CheckRequest) ([]*CheckResponse, error)
+func CheckBatch(ctx context.Context, req *CheckBatchRequest) (*CheckBatchResponse, error)
 ```
+
+Each request is decided with its own subject, tenant, action and context.
+The results are in request order: `Results[i]` answers `Requests[i]`. With
+`StopOnDeny` the results end with the first denial, so there may be fewer
+results than requests. Over gRPC and Unix a batch takes one RPC for each run
+of consecutive requests that share a subject, tenant, action and context, so
+put equal requests next to each other. A malformed request, or an answer with
+the wrong number of results, is an error and returns no results. A result
+that carries no decision counts as a denial.
 
 **Example - Authorization Check:**
 
@@ -2665,6 +2694,32 @@ MCP**. Two transports need more:
 Both are upstream go-qrdb gaps. File them against go-qrdb rather than working
 around them downstream.
 
+## Engine profiles
+
+An engine profile gives the orchestration engine one kind of work: its task
+sources, validators, job runners, hooks, prompts, workflow definitions and
+account providers. It is not the "SDLC profile" of `docs/sdlc`, which is one
+project's artifact-chain setting. Implement `quicbaas.Profile` and compose it:
+
+```go
+srv, err := quicbaas.NewServer(cfg, quicbaas.WithProfile(opsProfile))
+```
+
+`WithProfile` is repeatable. Profiles register before the engine starts, start
+after it and before interrupted jobs are recovered, and stop in reverse order.
+What `Registrations` returns is added to process-wide registries once, so it
+must read the profile's live state and hold none.
+
+The server records a profile's name in the platform store before it starts it.
+A server that finds a recorded profile it was not composed with refuses to
+start with `*ProfileNotComposedError`: without that profile, a project it uses
+would look free to delete. Turn a profile off with its `Enabled` method, and
+keep it composed. A profile that is off registers and starts nothing, and its
+`InUseChecker` and `Modules` are still served.
+
+A server serves one project-in-use checker. The SDLC module brings one today,
+so a server with a node refuses another profile's checker at start.
+
 ## Embedded server lifecycle
 
 `Start()` does **not** unwind on failure. It returns at the first component
@@ -2706,6 +2761,20 @@ if errors.As(err, &unsupported) {
 }
 ```
 
+## Inference provider re-exports (`sdk/go/inference`)
+
+`sdk/go/inference` serves an inference provider adapter that may import only
+the quicbaas SDK.
+
+| Package | Re-exports | Upstream |
+|---|---|---|
+| `sdk/go/inference` | Types: `APIInferenceBackend`, `Factory`, `Registry`, `Role`, `FinishReason`, `Capability`, `Model`, `Message`, `Tool`, `GenerateRequest`, `Usage`, `GenerateResponse`, `GenerateChunk`, `SecretRef`, `Config`, `ProviderNotRegisteredError`, `ProviderAlreadyRegisteredError`, `InvalidProviderConfigError` | go-quicbaas `pkg/inference` |
+| `sdk/go/inference` | Constants and errors: `RoleSystem`, `RoleUser`, `RoleAssistant`, `RoleTool`, `FinishReasonStop`, `FinishReasonLength`, `FinishReasonToolUse`, `FinishReasonError`, `CapabilityTools`, `CapabilityVision`, `CapabilityThinking`, `CapabilityStreaming`, `ErrProviderNotRegistered`, `ErrProviderAlreadyRegistered`, `ErrInvalidProviderConfig`, `ErrNilFactory`, `ErrEmptyProvider` | go-quicbaas `pkg/inference` |
+| `sdk/go/inference` | Functions and the registry: `NewRegistry`, `Register`, `MustRegister`, `Create`, `Providers`, `Default` | go-quicbaas `pkg/inference` |
+
+An adapter registered through it is found by the server that links it.
+quicbaas ships no provider adapter.
+
 ## Tenant context re-exports (`sdk/go/tenantctx`)
 
 `sdk/go/tenantctx` serves a host that may import only the quicbaas SDK. It
@@ -2720,6 +2789,51 @@ It binds and reads the tenant exactly as the server's own services do.
 system tenant. `Target` refuses a request naming any tenant other than the
 caller's, the system tenant included. Both refusals carry `ErrForbidden`, so
 every transport maps them to 403 / PermissionDenied.
+
+### Which call sets the tenant the IAM and PEP layers read
+
+`tenantctx.WithTenant(ctx, id)` is the one call a host makes before it calls
+the IAM or policy (PEP) layer in process. It binds go-qrdb's central tenant
+key, the same key `qrdbsdk.ContextWithTenant` writes, so:
+
+- every `pkg/iam` tenant check (`iam.ResolveRequestTenant`, and each service
+  that reads `pkg/tenantctx.FromContext`) reads `id` as the caller's tenant;
+- a go-qrdb PEP check scoped by the context reads `id`; the host needs no
+  separate `qrdbsdk.ContextWithTenant` call.
+
+The binding names the caller's tenant; what that tenant may reach is each
+service's own authorization rule, not the binding's. A system-tenant caller
+keeps the broader reach a service grants it on purpose: for example, the
+delegated-admin assignment calls for a caller (`pkg/iam/admin_assignment_scope.go`)
+give a system-tenant caller the unscoped behaviour and confine any other
+caller to assignments wholly in its own tenant. A host must not read a
+binding as a promise that every service refuses every other tenant.
+
+`transport.ContextWithTenant(ctx, id)` is the SDK's request metadata: the
+tenant a call through an `sdk/go` transport names. It never writes go-qrdb's
+key itself, so a named tenant cannot overwrite an authenticated one, and a
+host calling the IAM or PEP layer directly binds with `tenantctx.WithTenant`.
+How far it reaches depends on the transport:
+
+- the embedded transport binds it as the server's tenant on every call, and
+  refuses it when it names a tenant other than the caller's authenticated
+  one;
+- the gRPC transport sends it as `x-tenant-id` metadata on every call, but the
+  server reads that metadata only on KV and secrets calls, where it refuses
+  any tenant but the caller's own; the orchestrator, FIDO2 and
+  federated-login calls also carry it in the request message;
+- the REST transport sends it on KV and secrets calls (`X-Tenant-ID` header),
+  on the orchestrator's backend and session listings (`tenant_id` query), and
+  in the path of RBAC and FIDO2 calls;
+- the MCP transport adds it as `tenant_id` to the scheduler, orchestrator,
+  FIDO2, KV, secrets and agents tool calls whose arguments name no tenant.
+
+No network transport scopes a PEP call with it. A PEP call over the network
+names its tenant in the request. Over gRPC and Unix, each `CheckBatch` request
+is decided in its `CheckRequest.TenantID` when that is set, else in its
+`CheckRequest.Subject.TenantID`; the MCP transport does the same. The REST
+calls, and QUIC, which speaks the REST dialect, read only the subject's. So
+still set both `CheckRequest.TenantID` and `CheckRequest.Subject.TenantID`.
 
 ## Secret value re-exports (`sdk/go/secret`)
 

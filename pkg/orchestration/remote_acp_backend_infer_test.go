@@ -8,15 +8,12 @@ package orchestration
 import (
 	"context"
 	"errors"
-	"net"
 	"testing"
 	"time"
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/status"
-	"google.golang.org/grpc/test/bufconn"
 
 	proto "github.com/jeremyhahn/go-quicbaas/api/proto"
 )
@@ -54,20 +51,7 @@ func (s *inferDaemonServer) Infer(_ *proto.InferRequest, stream grpc.ServerStrea
 // inferDaemonServer. Returns a dialer closure and a cleanup function.
 func startInferBufconnDaemon(t *testing.T, svc *inferDaemonServer) func(ctx context.Context, target string) (*grpc.ClientConn, error) {
 	t.Helper()
-	lis := bufconn.Listen(1 << 20)
-	srv := grpc.NewServer()
-	proto.RegisterFleetRuntimeServer(srv, svc)
-	go func() { _ = srv.Serve(lis) }()
-	t.Cleanup(func() { srv.Stop() })
-	return func(ctx context.Context, target string) (*grpc.ClientConn, error) {
-		return grpc.NewClient(
-			"passthrough:///"+target,
-			grpc.WithTransportCredentials(insecure.NewCredentials()),
-			grpc.WithContextDialer(func(_ context.Context, _ string) (net.Conn, error) {
-				return lis.Dial()
-			}),
-		)
-	}
+	return startTLSBufconnDaemon(t, svc).dialer()
 }
 
 // newInferBackend constructs a RemoteACPBackend wired to the given dialer.
@@ -86,6 +70,7 @@ func newInferBackend(t *testing.T, dialer func(ctx context.Context, target strin
 		Registration: reg,
 		Backend:      "ollama",
 		ConnDialer:   dialer,
+		TokenSource:  testBearerTokenSource(),
 		Logger:       &agentTestLogger{},
 	})
 	if err != nil {
@@ -147,6 +132,58 @@ func TestRemoteACPBackend_Infer_HappyPath(t *testing.T) {
 	}
 	if len(chunks[0].Delta) == 0 || chunks[0].Delta[0].Text != "hello " {
 		t.Errorf("unexpected first chunk delta: %+v", chunks[0].Delta)
+	}
+}
+
+// TestRemoteACPBackend_RetireClosesPoolAfterActiveStream proves that a
+// retired instance keeps its conn pool while an Infer stream that began
+// before retirement is still running, and closes it when that stream ends.
+func TestRemoteACPBackend_RetireClosesPoolAfterActiveStream(t *testing.T) {
+	t.Parallel()
+
+	svc := &inferDaemonServer{
+		frames: []*proto.InferResponse{
+			{Delta: []*proto.ContentBlock{{Type: "text", Text: "first"}}},
+			{Delta: []*proto.ContentBlock{{Type: "text", Text: "never"}}, Final: true},
+		},
+		blockAfterFirst: true,
+	}
+	backend := newInferBackend(t, startInferBufconnDaemon(t, svc))
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	ch, err := backend.Infer(ctx, &InferRequest{Backend: "ollama", Prompt: "hello"})
+	if err != nil {
+		t.Fatalf("Infer: %v", err)
+	}
+	if first := <-ch; first == nil {
+		t.Fatal("expected the first chunk before retiring")
+	}
+
+	backend.Retire()
+	if backend.PoolClosed() {
+		t.Fatal("retiring must not close the pool under a running stream")
+	}
+	if n := backend.ActiveOps(); n != 1 {
+		t.Fatalf("ActiveOps = %d, want 1 (the running stream)", n)
+	}
+
+	cancel()
+	for range ch {
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for !backend.PoolClosed() {
+		if time.Now().After(deadline) {
+			t.Fatal("the retired instance's pool must close when its last operation ends")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	// An idle instance retires and closes at once.
+	idle := newInferBackend(t, startInferBufconnDaemon(t, &inferDaemonServer{}))
+	idle.Retire()
+	if !idle.PoolClosed() || idle.ActiveOps() != 0 {
+		t.Fatal("an idle retired instance must close its pool at once")
 	}
 }
 

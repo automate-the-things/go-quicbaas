@@ -197,8 +197,9 @@ func TestSpecRelaxesRequiredFlags(t *testing.T) {
 func installFullStub(t *testing.T, stub *stubDeployService) {
 	t.Helper()
 	orig := fleetDeployServiceFactory
-	fleetDeployServiceFactory = func() (service.FleetDeployService, error) { return stub, nil }
+	fleetDeployServiceFactory = func([]byte) (service.FleetDeployService, error) { return stub, nil }
 	t.Cleanup(func() { fleetDeployServiceFactory = orig })
+	installStubNodeLinkTrust(t)
 }
 
 // TestRunAgentDeploy_PreflightOnly: --preflight reports and never deploys;
@@ -288,7 +289,7 @@ func TestLifecycleCommands_PropagateErrors(t *testing.T) {
 	require.Error(t, cmd.RunE(cmd, nil))
 
 	orig := fleetDeployServiceFactory
-	fleetDeployServiceFactory = func() (service.FleetDeployService, error) { return nil, errors.New("no issuer") }
+	fleetDeployServiceFactory = func([]byte) (service.FleetDeployService, error) { return nil, errors.New("no issuer") }
 	t.Cleanup(func() { fleetDeployServiceFactory = orig })
 	cmd = underRoot(t, newFleetStopCommand(), "--spec", writeNodeSpec(t, nodeSpecBody))
 	require.Error(t, cmd.RunE(cmd, nil))

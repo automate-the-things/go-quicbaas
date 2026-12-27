@@ -125,10 +125,7 @@ func TestGRPCExportKey(t *testing.T) {
 			RetainOldVersion: true,
 		}
 		_, err := client.KMSRotateKey(ctx, rotateReq)
-		if err != nil {
-			t.Logf("Key rotation not supported, skipping version export test: %v", err)
-			return
-		}
+		require.NoError(t, err, "RotateKey should succeed for an AES-256-GCM key")
 
 		req := &service.ExportKeyRequest{
 			KeyID:             exportableKeyID,
@@ -230,10 +227,7 @@ func TestGRPCUnwrapKey(t *testing.T) {
 		}
 
 		encResp, err := client.KMSEncrypt(ctx, encReq)
-		if err != nil {
-			t.Logf("Encryption with unwrapped key not available: %v", err)
-			return
-		}
+		require.NoError(t, err, "the unwrapped key should encrypt")
 
 		decReq := &service.DecryptRequest{
 			KeyID:      unwrapResp.KeyID,
@@ -479,10 +473,7 @@ func TestGRPCSafetyCheck(t *testing.T) {
 				Plaintext: plaintext,
 			}
 			_, err := client.KMSEncrypt(ctx, encReq)
-			if err != nil {
-				t.Logf("Encryption failed: %v", err)
-				break
-			}
+			require.NoError(t, err, "encryption %d should succeed", i)
 		}
 
 		// Check safety
@@ -606,76 +597,6 @@ func TestRESTExportKey(t *testing.T) {
 			WrappingAlgorithm: "AES-KW",
 		})
 		assert.Error(t, err)
-	})
-}
-
-// =============================================================================
-// REST API Tests - DEK Safety Operations (New)
-// =============================================================================
-
-// TestRESTDEKSafetyOperations tests DEK safety operations via REST API.
-func TestRESTDEKSafetyOperations(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
-	defer cancel()
-
-	endpoints := helpers.GetRESTEndpoints()
-	client := NewRESTClient(endpoints[0])
-
-	dekPath := generateUniqueKeyName("rest-dek-safety-test")
-
-	// Create DEK first
-	createResp, err := client.CreateDEK(ctx, &service.CreateDEKRequest{
-		Path:        dekPath,
-		Description: "REST DEK safety test",
-	})
-	require.NoError(t, err, "CreateDEK should be available via REST")
-	require.NotNil(t, createResp)
-	defer func() {
-		client.DeleteDEK(ctx, &service.DeleteDEKRequest{Path: dekPath, Force: true})
-	}()
-
-	t.Run("set DEK safety via REST", func(t *testing.T) {
-		resp, err := client.SetDEKSafety(ctx, &service.SetDEKSafetyRequest{
-			Path:           dekPath,
-			MaxOperations:  100000,
-			MaxBytes:       50 * 1024 * 1024, // 50MB
-			WarningPercent: 70,
-		})
-		require.NoError(t, err, "SetDEKSafety should be available via REST")
-
-		require.NotNil(t, resp)
-		assert.Equal(t, dekPath, resp.Path)
-	})
-
-	t.Run("clear DEK safety via REST", func(t *testing.T) {
-		resp, err := client.ClearDEKSafety(ctx, &service.ClearDEKSafetyRequest{
-			Path: dekPath,
-		})
-		require.NoError(t, err, "ClearDEKSafety should be available via REST")
-
-		require.NotNil(t, resp)
-		assert.Equal(t, dekPath, resp.Path)
-	})
-
-	t.Run("get DEK status via REST", func(t *testing.T) {
-		resp, err := client.GetDEKStatus(ctx, &service.GetDEKStatusRequest{
-			Path: dekPath,
-		})
-		require.NoError(t, err, "GetDEKStatus should be available via REST")
-
-		require.NotNil(t, resp)
-		require.NotNil(t, resp.DEK)
-		assert.Equal(t, dekPath, resp.DEK.Path)
-	})
-
-	t.Run("set default DEK via REST", func(t *testing.T) {
-		resp, err := client.SetDefaultDEK(ctx, &service.SetDefaultDEKRequest{
-			Path: dekPath,
-		})
-		require.NoError(t, err, "SetDefaultDEK should be available via REST")
-
-		require.NotNil(t, resp)
-		assert.Equal(t, dekPath, resp.Path)
 	})
 }
 

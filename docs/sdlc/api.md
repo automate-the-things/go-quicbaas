@@ -173,6 +173,47 @@ value is refused with `400` on `open_pr_cap`, and a binding stored before the
 field existed is refused on its next write until the cap is set. See
 [merge-train.md](merge-train.md#the-open-pr-cap).
 
+`hooks` holds the settings of the project's worker hooks. It is optional and
+so is every field of it:
+
+| Field | What it is |
+|---|---|
+| `format` | The project's format commands, in order |
+| `lint` | The project's lint commands, in order |
+| `bug_labels` | The forge labels that mark an issue as a bug |
+| `test_paths` | The paths of the repository that hold its tests |
+
+```json
+"hooks": {"format": ["make fmt"], "lint": ["make lint"],
+          "bug_labels": ["bug"], "test_paths": ["test/"]}
+```
+
+A blank entry of `format` or `lint` is refused with `400` on that entry, for
+example `hooks.lint[0]`. A bind replaces the whole record, so a bind without
+`hooks` clears them. A binding under the `ai-native` profile that leaves any of
+the four unset still binds, and its conformance report carries one
+`hooks_unset` finding that names each unset setting.
+
+The daemon enforces the settings on every attempt, after the worker's turn and
+before review. An unset field runs nothing.
+
+- `format` runs first, in a throwaway worktree of the work. The work is sent
+  back when a command fails or changes a file. Nothing the commands change is
+  committed.
+- `lint` runs next, where the `verification` commands run. The work is sent
+  back when a command fails.
+- `bug_labels` are matched on the task's own issue, read from the forge,
+  without regard to case. The labels of other issues in a cluster do not count.
+- `test_paths` are locked when that issue carries one of the `bug_labels`: work
+  that changes, deletes or renames away a file the base branch holds there is
+  sent back, and a new test file passes. An entry ending in `/` covers
+  everything under it; any other entry is one exact path. There are no
+  wildcards. With `bug_labels` or `test_paths` unset, no test is locked.
+
+Every `format` and `lint` command must be in the operator's allowlist,
+`orchestration.verification_commands`. A bind is not refused for one that is
+missing, but the task is parked before a worker starts.
+
 #### `/api/v1/sdlc/projects/{projectID}/pulls/{number}/reviewer`
 
 Chooses which reviewer profile reviews one pull request. `GET` reads the

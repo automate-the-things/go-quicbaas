@@ -153,7 +153,7 @@ runtime, so it runs first; `startSDLC` attaches what the runner drives with.
    with the findings in job memory. The binding's `max_review_rounds` rounds
    exhausted → `escalating` → the Blocked hook.
 
-   **A settled red is classified before anyone is woken.** `pkg/cifault` reads
+   **A settled red is classified before anyone is woken.** `pkg/sdlc/cifault` reads
    each failed check's log and answers `genuine`, `void` (a runner died, a
    status write raced shutdown, the runner failed tearing down a job whose
    steps all passed — re-run it through the forge, at most
@@ -163,7 +163,7 @@ runtime, so it runs first; `startSDLC` attaches what the runner drives with.
    operator). Only `genuine` re-delegates, and a step that ended `Process
    completed with exit code N` is always `genuine`. The runner's own error
    lines (job-container teardown, runner lost) are one table in
-   `pkg/cifault/infra.go`. See
+   `pkg/sdlc/cifault/infra.go`. See
    [ci-failure-classification.md](ci-failure-classification.md).
    **The round bound terminates, and that is the point of it.** `nextRound`
    answers `escalating` on every call once the bound is crossed, so a run can
@@ -203,12 +203,21 @@ runtime, so it runs first; `startSDLC` attaches what the runner drives with.
    |---|---|
    | `initializing` | `Prepare` plans the branch, writes the `Delivery` and labels the issue; the ONE worker session is spawned in the worker Agent's `image` with the workspace spec mounted read-only. The runner delivers the forge token to the container's tmpfs credential tier ([the forge credential](../orchestration/autonomy-and-dispatch.md#the-forge-credential)), then clones the project and its `context_repos` INSIDE that container, through the runtime's exec seam (`checkout.go`), and puts the planned branch on the checkout; the host that runs the session — this daemon or a fleet node — makes only the directory the checkout is mounted through, under its own projects root ([sandbox](../orchestration/sandbox.md#agent-local-workspaces)). A **pre-flight** then proves that checkout (`preflight.go`) before anything is prompted: an unfit workspace parks the task for an operator at zero token cost — see [Autonomous projects](../orchestration/autonomy-and-dispatch.md#the-pre-flight--the-workspace-is-proved-before-anything-is-prompted). |
    | `executing` | the worker is prompted with the issue contract verbatim, plus the previous round's findings from job memory and, when the last attempt changed nothing, that attempt's turn. The answer is recorded on the job as an `sdlc:agent_turn` event whatever it was, and what the run does next is decided by whether the checkout moved — see [the worker's turn](#the-workers-turn). |
-   | `validating` | reached ONLY when the turn changed something. The binding's `verification` commands, in order, through the module's `container_command` validator: the operator's `ExecutionGuard` admits each command on the DAEMON, and the command then runs INSIDE the worker's container, in the checkout its entrypoint made (`ContainerRuntime.Exec`, the same seam the delivery's git uses). Nothing verifies on the daemon; a job with no container is refused. A failure goes back to `executing` with the command's output — both streams — and counts a round. A branch BEHIND its base is verified on the merge result instead, and the round says so first (below). |
+   | `validating` | reached ONLY when the turn changed something. The binding's `verification` commands, in order, through the module's `container_command` validator: the operator's `ExecutionGuard` admits each command on the DAEMON, and the command then runs INSIDE the worker's container, in the checkout its entrypoint made (`ContainerRuntime.Exec`, the same seam the delivery's git uses). Nothing verifies on the daemon; a job with no container is refused. A failure goes back to `executing` with the command's output — both streams — and counts a round. A branch BEHIND its base is verified on the merge result instead, and the round says so first (below). The daemon's own checks, the binding's `hooks` among them, run before these commands (below). |
    | `reviewing` | the container pushes, then the worker's session and container are CLOSED for the wait (`releaseWorker`, go-quicbaas#938; audited `sdlc:worker_released`). On a project whose `session_rotation` is `resume` (the default) the session's conversation is read first, and the audit records `replayed_turns=` (or `resume_unavailable=`). `Reviewable` publishes; then the `forge_review` gate. `request_changes` → `re-delegating`; a plan needing no pull request (the trunk-based carve-out) goes straight to `completing`. |
    | `re-delegating` | round++ up to `max_review_rounds`, then `escalating`. The round goes back through `initializing`, which spawns a new container on the same branch and workspace. Its first prompt carries `worker_resumed_note` with the released session's conversation under `session_rotation` `resume` (the default), or `worker_released_note` under `fresh`. |
    | `completing` | `Complete` merges, bound to the reviewed head; the strategy's `PostMerge` steps run through the forge adapter (gitflow's hotfix back-merge). A pull request that [conflicts with its base](#a-merge-conflict-is-a-merge-round) (`MergeConflictError`) goes back to `executing` as a merge round (the base is merged into the branch; nothing is rebased or force-pushed); it counts a round, and it is not a failure of the work. |
    | `cleanup` / `escalating` | the session is closed and the container goes; on a non-completed exit the branch is published FIRST so nothing the worker did is lost, and `Blocked` posts the reason to the issue. |
    | ANY OTHER EXIT | a refusal after the spawn, a checkout or verification that would not run, a cancellation or a panic runs the SAME teardown, deferred (`abandonWorker` → `teardownWorker`). It publishes, closes and discards exactly as a planned exit does, and the close is issued on a context the run's own cancellation cannot reach — bounded by the discard stage timeout. Without it a refused attempt left its container running and its daemon session record behind. |
+
+   **`validating` checks in one order**: the pushed-diff guard
+   (`diff_guard.go`), the locked tests, the format commands, the lint commands,
+   then the `verification` commands. The first refusal ends the pass, goes back to `executing` with its findings and counts
+   a round. The locked tests, format and lint are the binding's
+   [`hooks`](api.md#the-sdlc-module), and an unset one runs nothing. The format
+   commands run in a clean throwaway worktree made from the work, uncommitted
+   changes included. It holds no ignored file, so a formatter that needs an
+   installed dependency directory has to install it itself.
 
    **Only `executing` is declared session-backed**
    (`JobStateSpec.SessionBacked`). The declaration says
@@ -924,6 +933,13 @@ it (`supersession.go`):
   than a claimed cancellation. A cancel that FAILS is recorded as an orphan
   too — it is never returned, because a review round must not fail on a
   courtesy call the forge refused.
+- **A merge queue run is never cancelled.** GitHub's `CancelCheckRun`
+  refuses a workflow run whose event is `merge_group`, whose head branch
+  starts with `gh-readonly-queue/`, or whose event GitHub does not name,
+  before any cancel is sent. Such a run sits on a queue commit, which is
+  never a pull request head or a branch tip, so it always looks superseded;
+  cancelling it drops the pull request from the queue (#2982). The refusal is
+  recorded as an orphan, like any other refused cancel.
 - **The guard applies to the engine.** `disposeRun` refuses to cancel a run id
   `Delivery.SupersededRun` already knows as displaced. A forge that numbers
   runs per repository rather than per commit hands the same id back on a later

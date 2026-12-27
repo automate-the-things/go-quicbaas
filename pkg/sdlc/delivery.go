@@ -241,6 +241,12 @@ type Delivery struct {
 	// DeleteAfterMerge records whether the branch goes once it has landed.
 	DeleteAfterMerge bool `json:"delete_after_merge,omitempty"`
 
+	// HoldDraft records that the launch gate found the repository at its
+	// open-PR cap, so the pull request is opened draft. Unlike
+	// DeliveryPullRequest.Draft it is the factory's, not the author's, and
+	// does not gate landing.
+	HoldDraft bool `json:"hold_draft,omitempty"`
+
 	// HeadSHA is the last head pushed; empty until Reviewable ran.
 	HeadSHA string `json:"head_sha,omitempty"`
 

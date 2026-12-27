@@ -62,6 +62,29 @@ func TestXKMSCAServicer_RefuseServiceKind(t *testing.T) {
 	}
 }
 
+// TestServiceKindRefusal pins the shared predicate the REST pre-check uses:
+// a service-kind profile under a trust domain is refused as forbidden, a
+// user-kind profile is not, and no trust domain stamps nothing to refuse.
+func TestServiceKindRefusal(t *testing.T) {
+	err := ServiceKindRefusal("issue certificate", testTrustDomain, "server")
+	var refused *XKMSCAServiceKindRefusedError
+	if !stderrors.As(err, &refused) {
+		t.Fatalf("server profile: expected *XKMSCAServiceKindRefusedError, got %T: %v", err, err)
+	}
+	if refused.Op != "issue certificate" || refused.Profile != "server" {
+		t.Fatalf("refusal = %+v, want op %q profile %q", refused, "issue certificate", "server")
+	}
+	if refused.ErrorCode() != qberrors.ErrForbidden {
+		t.Fatalf("refusal code = %v, want ErrForbidden", refused.ErrorCode())
+	}
+	if err := ServiceKindRefusal("issue certificate", testTrustDomain, "client"); err != nil {
+		t.Fatalf("client profile refused: %v", err)
+	}
+	if err := ServiceKindRefusal("issue certificate", "", "server"); err != nil {
+		t.Fatalf("no trust domain refused: %v", err)
+	}
+}
+
 func TestXKMSCAServicer_CAResolverFollowsRotation(t *testing.T) {
 	caA := testca.New(t, "xkmsca-rotate-a")
 	caB := testca.New(t, "xkmsca-rotate-b")

@@ -9,7 +9,10 @@ ARG LEVEL_ZERO_VERSION=1.24.2
 
 USER root
 
-RUN set -eux; \
+# The apt cache, when the build passes it as the devcache_apt_proxy secret (go-quicbaas#3162).
+RUN --mount=type=secret,id=devcache_apt_proxy \
+    set -eux; \
+    if [ -s /run/secrets/devcache_apt_proxy ]; then { printf 'Acquire::http::Proxy "'; cat /run/secrets/devcache_apt_proxy; printf '";\n'; } > /etc/apt/apt.conf.d/99devcache-proxy; fi; \
     apt-get update; \
     apt-get install -y --no-install-recommends ca-certificates curl libtbb12; \
     tmp="$(mktemp -d)"; cd "$tmp"; \
@@ -23,6 +26,7 @@ RUN set -eux; \
       || apt-get install -y -f --no-install-recommends; \
     cd /; rm -rf "$tmp"; \
     apt-get clean; rm -rf /var/lib/apt/lists/*; \
+    rm -f /etc/apt/apt.conf.d/99devcache-proxy; \
     ldconfig; \
     # Without this symlink NPU is missing from available_devices, so check it at build time.
     test -e /usr/lib/x86_64-linux-gnu/libze_loader.so.1; \

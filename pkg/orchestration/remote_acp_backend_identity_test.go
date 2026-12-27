@@ -113,7 +113,7 @@ func TestNodeLinkClientTLS_ServerNameIsTheRegisteredIdentity(t *testing.T) {
 	_, _, pool := mintLinkCA(t)
 	base := &tls.Config{GetClientCertificate: func(*tls.CertificateRequestInfo) (*tls.Certificate, error) { return &tls.Certificate{}, nil }, RootCAs: pool}
 	reg := &FleetNode{Host: "192.0.2.10:7443", Metadata: map[string]string{FleetNodePrincipalMetadataKey: "agent-node-c"}}
-	cfg, err := nodeLinkClientTLS(reg, base)
+	cfg, err := nodeLinkClientTLS(reg, base, nil)
 	if err != nil {
 		t.Fatalf("nodeLinkClientTLS: %v", err)
 	}

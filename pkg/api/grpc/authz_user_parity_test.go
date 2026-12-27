@@ -25,8 +25,36 @@ var userGrants = map[string]methodPermission{
 	"/quicbaas.iam.v1.IAMService/CreateUser": {"users", "create"},
 	// Mirrors /qrdb.v1.QRDBService/ListUsers (users:list).
 	"/quicbaas.iam.v1.IAMService/ListUsers": {"users", "list"},
-	// Mirrors /qrdb.v1.QRDBService/DeleteUser (users:delete).
+	// Both DeleteUser entries below (IAMService and QRDBService) mirror REST
+	// DELETE .../users/{user_id} (users:delete).
 	"/quicbaas.iam.v1.IAMService/DeleteUser": {"users", "delete"},
+	"/qrdb.v1.QRDBService/DeleteUser":        {"users", "delete"},
+}
+
+// TestUserGRPCDeleteRefusedForTenantsDelete pins that tenants:delete alone
+// does not open either gRPC user delete, which takes users:delete as its REST
+// twin does (#2865): the caller is refused before the handler runs, and the
+// only grant asked is users:delete.
+func TestUserGRPCDeleteRefusedForTenantsDelete(t *testing.T) {
+	for _, method := range []string{
+		"/quicbaas.iam.v1.IAMService/DeleteUser",
+		"/qrdb.v1.QRDBService/DeleteUser",
+	} {
+		t.Run(method, func(t *testing.T) {
+			authz := &grantSetAuthorizer{token: "tok", granted: map[string]bool{"tenants:delete": true}}
+			called := false
+			handler := func(context.Context, interface{}) (interface{}, error) {
+				called = true
+				return "ok", nil
+			}
+			_, err := UnaryAuthorizationInterceptor(authz)(ctxWithBearer("tok"), nil,
+				&grpc.UnaryServerInfo{FullMethod: method}, handler)
+			require.Error(t, err)
+			assert.Equal(t, codes.PermissionDenied, status.Code(err))
+			assert.False(t, called, "handler must not run without users:delete")
+			assert.Equal(t, []string{"users:delete"}, authz.asked)
+		})
+	}
 }
 
 func TestUserGRPCResourceAndAction(t *testing.T) {

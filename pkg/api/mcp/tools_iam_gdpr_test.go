@@ -208,7 +208,7 @@ func TestExecuteIAMGDPRExportRequest_ServiceUnavailable(t *testing.T) {
 	log := newTestLogger(t)
 	reg := &ToolRegistry{service: &mockService{}, logger: log}
 
-	_, err := reg.executeIAMGDPRExportRequest(context.Background(), map[string]interface{}{
+	_, err := reg.executeIAMGDPRExportRequest(gdprCallerContext(50100), map[string]interface{}{
 		"tenant_id": "t1", "user_id": "30001", "requested_by": "50100",
 	})
 	require.Error(t, err)
@@ -416,10 +416,10 @@ func TestExecuteIAMGDPRExportRequest_Success(t *testing.T) {
 	mock := newGDPRMockWithManager(t)
 	reg := &ToolRegistry{service: mock, logger: log}
 
-	result, err := reg.executeIAMGDPRExportRequest(context.Background(), map[string]interface{}{
+	result, err := reg.executeIAMGDPRExportRequest(gdprCallerContext(50100), map[string]interface{}{
 		"tenant_id":    "t1",
 		"user_id":      "30001",
-		"requested_by": "50100",
+		"requested_by": "50200",
 		"format":       "json",
 	})
 	require.NoError(t, err)
@@ -428,6 +428,26 @@ func TestExecuteIAMGDPRExportRequest_Success(t *testing.T) {
 	resultMap, ok := result.(map[string]interface{})
 	require.True(t, ok)
 	assert.NotEmpty(t, resultMap["id"])
+	// The requester is the authenticated caller, whatever requested_by names.
+	assert.Equal(t, "50100", resultMap["requested_by"])
+}
+
+// A service token carries no verified uid, so its subject, even one the
+// account resolver would map to a user, is never recorded as the requester.
+func TestExecuteIAMGDPRExportRequest_UnboundServiceTokenIsNotAUser(t *testing.T) {
+	reg := &ToolRegistry{service: newGDPRMockWithManager(t), logger: newTestLogger(t)}
+	ctx := qrdbsdk.WithIdentity(context.Background(),
+		auth.MarkTokenSubject(&qrdbsdk.Identity{Subject: "50100", TenantID: "t1"}, 0))
+	ctx = auth.SubjectIntoContext(ctx, interfaces.Subject{ID: "50100", TenantID: "t1", Authenticated: true})
+
+	result, err := reg.executeIAMGDPRExportRequest(ctx, map[string]interface{}{
+		"tenant_id":    "t1",
+		"user_id":      "30001",
+		"requested_by": "50100",
+		"format":       "json",
+	})
+	require.Error(t, err)
+	assert.Nil(t, result)
 }
 
 func TestExecuteIAMGDPRDeletionRequest_Success(t *testing.T) {

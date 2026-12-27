@@ -929,6 +929,11 @@ message SecretRotationPolicy {
   int64 next_rotation = 3; // Unix timestamp
   int32 retain_versions = 4;
   string rotation_lambda = 5;
+  // The sub-second parts of next_rotation and interval_seconds, 0 to
+  // 999999999: a policy read and written back keeps its deadline and interval
+  // to the nanosecond.
+  int32 next_rotation_nanos = 6;
+  int32 interval_nanos = 7;
 }
 
 // =============================================================================

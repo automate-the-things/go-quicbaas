@@ -119,7 +119,7 @@ func testLauncher(t *testing.T, engine serviceContainers) *containerLauncher {
 
 func identityTestService(m serviceplane.Manifest) *serviceplane.Service {
 	m.Tenant, m.Name = "acme", "web"
-	m.Image = serviceplane.Image{Reference: "registry.example/web", Digest: "sha256:abcd"}
+	m.Containers = []serviceplane.Container{{Name: "web", Image: serviceplane.Image{Reference: "registry.example/web", Digest: "sha256:abcd"}}}
 	m.Resources.MilliCPU = 250
 	m.Policy = serviceplane.PolicyRefs{Sandbox: "default", Mount: "rw-root", Network: "egress-allow"}
 	return &serviceplane.Service{Tenant: m.Tenant, Name: m.Name, Manifest: m}

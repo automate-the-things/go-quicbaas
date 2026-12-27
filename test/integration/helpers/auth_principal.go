@@ -62,8 +62,11 @@ func (e *PrincipalAuthError) Unwrap() error { return e.Cause }
 // the client cert it logs in with and its bearer at each node.
 type enrolledPrincipal struct {
 	tenantID string
-	certPEM  []byte
-	keyPEM   []byte
+	// userID is the principal's user when its release deletes the user
+	// rather than its tenant, and empty otherwise.
+	userID  string
+	certPEM []byte
+	keyPEM  []byte
 	// tokens holds the principal's bearer per REST endpoint it logged in at.
 	// All nodes sign and verify with one replicated key
 	// (pkg/server/iam_init.go), so a bearer is good at every node of its
@@ -76,7 +79,8 @@ type enrolledPrincipal struct {
 }
 
 // principalEnroller provisions a principal in the cluster at baseURL. A
-// failure is a *PrincipalAuthError.
+// failure is a *PrincipalAuthError; a principal returned with it is what the
+// failed enrollment left in the cluster, for release to remove.
 type principalEnroller func(ctx context.Context, baseURL string) (*enrolledPrincipal, error)
 
 // certLogin logs in with a client cert by mTLS and returns the bearer and its
@@ -96,6 +100,9 @@ type principalRegistry struct {
 	enroll     principalEnroller
 	login      certLogin
 	principals map[string]*enrolledPrincipal
+	// leftovers are what failed enrollments left in each cluster, kept until
+	// a release removes them.
+	leftovers map[string][]*enrolledPrincipal
 }
 
 func newPrincipalRegistry(name string, enroll principalEnroller, login certLogin) *principalRegistry {
@@ -104,6 +111,7 @@ func newPrincipalRegistry(name string, enroll principalEnroller, login certLogin
 		enroll:     enroll,
 		login:      login,
 		principals: make(map[string]*enrolledPrincipal),
+		leftovers:  make(map[string][]*enrolledPrincipal),
 	}
 }
 
@@ -145,6 +153,9 @@ func (r *principalRegistry) bearerAt(ctx context.Context, clusterURL, loginURL s
 	if !ok {
 		enrolled, err := r.enroll(ctx, clusterURL)
 		if err != nil {
+			if enrolled != nil {
+				r.leftovers[clusterURL] = append(r.leftovers[clusterURL], enrolled)
+			}
 			return "", err
 		}
 		principal = enrolled
@@ -290,16 +301,40 @@ func (r *principalRegistry) adopt(baseURLs []string, loginURL, tenantID string, 
 // one it deleted, so a second release deletes nothing. A principal whose
 // delete fails is kept and its failure returned as a *PrincipalAuthError.
 func (r *principalRegistry) release(ctx context.Context, deleteTenant tenantDeleter) error {
+	return r.releaseEach(ctx, "delete tenant", func(ctx context.Context, baseURL string, principal *enrolledPrincipal) error {
+		return deleteTenant(ctx, baseURL, principal.tenantID)
+	})
+}
+
+// releaseEach runs remove for every enrolled principal and every leftover of
+// a failed enrollment, and forgets each one it removed, so a second release
+// removes nothing. One whose remove fails is kept and its failure returned as
+// a *PrincipalAuthError naming step.
+func (r *principalRegistry) releaseEach(ctx context.Context, step string, remove func(ctx context.Context, baseURL string, principal *enrolledPrincipal) error) error {
 	r.Lock()
 	defer r.Unlock()
 
 	var errs []error
 	for baseURL, principal := range r.principals {
-		if err := deleteTenant(ctx, baseURL, principal.tenantID); err != nil {
-			errs = append(errs, &PrincipalAuthError{Principal: r.name, Step: "delete tenant", TenantID: principal.tenantID, Cause: err})
+		if err := remove(ctx, baseURL, principal); err != nil {
+			errs = append(errs, &PrincipalAuthError{Principal: r.name, Step: step, TenantID: principal.tenantID, Cause: err})
 			continue
 		}
 		delete(r.principals, baseURL)
+	}
+	for baseURL, leftovers := range r.leftovers {
+		var kept []*enrolledPrincipal
+		for _, leftover := range leftovers {
+			if err := remove(ctx, baseURL, leftover); err != nil {
+				errs = append(errs, &PrincipalAuthError{Principal: r.name, Step: step, TenantID: leftover.tenantID, Cause: err})
+				kept = append(kept, leftover)
+			}
+		}
+		if len(kept) == 0 {
+			delete(r.leftovers, baseURL)
+			continue
+		}
+		r.leftovers[baseURL] = kept
 	}
 	return errors.Join(errs...)
 }

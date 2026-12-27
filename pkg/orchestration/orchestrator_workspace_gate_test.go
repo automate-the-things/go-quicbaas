@@ -55,7 +55,7 @@ func newWorkspaceGateService(t *testing.T, provisioning ProjectProvisioning) (Ag
 		Workspace:    ProjectWorkspace{Path: "/projects/system/proj-managed-1/workspace"},
 		Provisioning: provisioning,
 	}
-	if err := store.Create(context.Background(), project); err != nil {
+	if err := store.Create(asAPIWriter(context.Background()), project); err != nil {
 		t.Fatalf("project store Create error: %v", err)
 	}
 

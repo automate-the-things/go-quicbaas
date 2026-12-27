@@ -120,7 +120,7 @@ func TestProjectBinding_CheckAgentsDecidesTheEndpoint(t *testing.T) {
 // provider is enabled, every model slot and every built-in agent is the
 // review model, and delegation is denied.
 func TestOpencodeProviderConfig_PinsTheModelAndFencesEverythingElse(t *testing.T) {
-	raw, err := opencodeProviderConfig(reviewQ8Host+"/", "review-q8:latest")
+	raw, err := opencodeProviderConfig(fixtureInference().Providers[0], reviewQ8Host+"/", "review-q8:latest")
 	if err != nil {
 		t.Fatalf("opencodeProviderConfig: %v", err)
 	}
@@ -194,10 +194,11 @@ func TestPlaceReviewer(t *testing.T) {
 			t.Fatalf("a codex reviewer with no pin was narrowed: %+v", req)
 		}
 	})
-	t.Run("a seat whose Agent is not defined is handed nothing", func(t *testing.T) {
+	t.Run("an endpoint seat whose Agent is not defined is refused, never spawned off its endpoint", func(t *testing.T) {
 		req := &orchestration.SpawnSessionRequest{AgentID: "gone"}
-		if err := placeReviewer(req, localQwenReviewer(), orchestration.Agent{}); err != nil {
-			t.Fatalf("placeReviewer: %v", err)
+		var mismatch *SeatEndpointMismatchError
+		if err := placeReviewer(req, localQwenReviewer(), orchestration.Agent{}); !errors.As(err, &mismatch) || !mismatch.HasEndpoint {
+			t.Fatalf("placeReviewer = %v, want the pinned endpoint refused", err)
 		}
 		if req.Env != nil {
 			t.Fatalf("an undefined Agent was handed a provider config: %+v", req.Env)

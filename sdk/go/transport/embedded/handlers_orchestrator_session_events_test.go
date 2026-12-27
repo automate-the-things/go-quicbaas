@@ -361,7 +361,12 @@ func TestEmbeddedSubscribeSessionEvents_RejectsBadInput(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			f := newSessionEventsFixture(t)
 			s, err := f.tr.RequestStream(tt.ctx, "quicbaas.Orchestrator", "SubscribeSessionEvents", tt.req)
-			require.NoError(t, err)
+			if err != nil {
+				// A request naming another tenant is refused before the
+				// stream opens (orchestratorRequestTenant).
+				tt.check(t, err)
+				return
+			}
 			defer func() { require.NoError(t, s.Close()) }()
 
 			msg, recvErr := s.Recv()

@@ -13,7 +13,7 @@ FROM golang:1.27.5-alpine@sha256:116c17d8c68fa18fe4d06e6701246279c4640780f2b45d9
 
 ARG BUILD_TAGS
 
-RUN apk add --no-cache git make bash ca-certificates
+RUN apk add --no-cache git make bash ca-certificates gcc musl-dev openssl-dev
 
 WORKDIR /workspace/go-quicbaas
 
@@ -47,6 +47,16 @@ RUN --mount=type=cache,id=quicbaas-it-gobuild,target=/root/.cache/go-build \
     cp -an /tmp/gocache-seed/. /root/.cache/go-build/ && \
     CGO_ENABLED=0 GOOS=linux \
     go build -tags "${BUILD_TAGS}" -buildvcs=false -ldflags "-w -s" -o bin/quicbaas ./cmd/quicbaas
+
+# The daemon with the in-process TPM simulator, which the node-package
+# tests start as a node with a virtual TPM (#3522). The simulator needs
+# cgo; netgo and osusergo keep the pure Go resolver and user lookup of
+# the CGO_ENABLED=0 daemon above.
+RUN --mount=type=cache,id=quicbaas-it-gobuild,target=/root/.cache/go-build \
+    --mount=type=bind,from=gocache,target=/tmp/gocache-seed \
+    cp -an /tmp/gocache-seed/. /root/.cache/go-build/ && \
+    CGO_ENABLED=1 GOOS=linux \
+    go build -tags "${BUILD_TAGS} tpm_simulator netgo osusergo" -buildvcs=false -ldflags "-w -s" -o bin/quicbaasd-tpmsim ./cmd/quicbaasd
 
 # Stage 2: test runtime, the Go toolchain and the built server binary.
 FROM golang:1.27.5-alpine@sha256:116c17d8c68fa18fe4d06e6701246279c4640780f2b45d91282fa33b3bc8e3b1
@@ -84,6 +94,30 @@ RUN apk add --no-cache \
 # two minutes of every CI run's image build (the toolchain image carries it).
 RUN go install gotest.tools/gotestsum@v1.13.0
 
+# OpenTofu for the state-backend tests (#3548): the stock release binary,
+# pinned and checked against the release's SHA256 sums, so the tests drive the
+# http backend exactly as an operator's tofu does.
+ARG TARGETARCH
+ARG TOFU_VERSION=1.13.13
+ARG TOFU_SHA256_amd64=a3abfbe70027d0fe860b3c47d8fb4cdc7c306a74cc7ffaf1761cd7a99234088f
+ARG TOFU_SHA256_arm64=379df860e3b0961bb78d25762a6ef2b670a461cf40df4da9684221b4d9625a8e
+RUN set -eu; \
+    arch="${TARGETARCH:-}"; \
+    if [ -z "$arch" ]; then \
+        case "$(uname -m)" in x86_64) arch=amd64 ;; aarch64) arch=arm64 ;; *) arch="$(uname -m)" ;; esac; \
+    fi; \
+    case "$arch" in \
+        amd64) sum="$TOFU_SHA256_amd64" ;; \
+        arm64) sum="$TOFU_SHA256_arm64" ;; \
+        *) echo "no pinned tofu checksum for $arch" >&2; exit 1 ;; \
+    esac; \
+    tarball="tofu_${TOFU_VERSION}_linux_${arch}.tar.gz"; \
+    curl -fsSL -o "/tmp/$tarball" "https://github.com/opentofu/opentofu/releases/download/v${TOFU_VERSION}/$tarball"; \
+    echo "$sum  /tmp/$tarball" | sha256sum -c -; \
+    tar -xzf "/tmp/$tarball" -C /usr/local/bin tofu; \
+    rm "/tmp/$tarball"; \
+    tofu version
+
 WORKDIR /workspace/go-quicbaas
 
 # The tests compile in this stage, so its module cache is filled here.
@@ -99,11 +133,12 @@ COPY . .
 
 # Binaries built in stage 1.
 COPY --from=builder /workspace/go-quicbaas/bin/quicbaasd /usr/local/bin/quicbaasd
+COPY --from=builder /workspace/go-quicbaas/bin/quicbaasd-tpmsim /usr/local/bin/quicbaasd-tpmsim
 COPY --from=builder /workspace/go-quicbaas/bin/quicbaas /workspace/go-quicbaas/bin/quicbaas
 
 # Health check script comes from the project context
 COPY test/integration/health_check.sh /usr/local/bin/health_check.sh
-RUN chmod +x /usr/local/bin/health_check.sh /usr/local/bin/quicbaasd /workspace/go-quicbaas/bin/quicbaas
+RUN chmod +x /usr/local/bin/health_check.sh /usr/local/bin/quicbaasd /usr/local/bin/quicbaasd-tpmsim /workspace/go-quicbaas/bin/quicbaas
 
 # Every integration package's test binary is compiled here, once per CI run,
 # into /go-build-cache: the compose stack mounts its empty named volume there,

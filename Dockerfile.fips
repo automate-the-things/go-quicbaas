@@ -14,12 +14,14 @@ ARG BUILD_TAGS="local quic raft rest rag timeseries qrdb_ts vector qrdb_vector i
 FROM golang:${GO_VERSION}-bookworm AS builder
 
 # Install build dependencies
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    git \
-    make \
-    ca-certificates \
-    file \
-    && rm -rf /var/lib/apt/lists/*
+# The apt cache, when the build passes it as the devcache_apt_proxy secret (go-quicbaas#3162).
+RUN --mount=type=secret,id=devcache_apt_proxy \
+    set -eu; \
+    if [ -s /run/secrets/devcache_apt_proxy ]; then { printf 'Acquire::http::Proxy "'; cat /run/secrets/devcache_apt_proxy; printf '";\n'; } > /etc/apt/apt.conf.d/99devcache-proxy; fi; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends git make ca-certificates file; \
+    rm -rf /var/lib/apt/lists/*; \
+    rm -f /etc/apt/apt.conf.d/99devcache-proxy
 
 # Set working directory
 WORKDIR /build
@@ -32,7 +34,7 @@ COPY sdk/go/go.mod sdk/go/go.sum ./sdk/go/
 RUN --mount=type=secret,id=gomodauth \
     set -eu; \
     if [ -f /run/secrets/gomodauth ]; then . /run/secrets/gomodauth; fi; \
-    go mod download
+    for i in 1 2 3; do go mod download && break; [ $i = 3 ] && exit 1; sleep 15; done
 
 # Copy source code
 COPY . .
@@ -113,6 +115,6 @@ CMD ["--config", "/data/config.yaml"]
 LABEL org.opencontainers.image.title="QuicBaaS FIPS" \
       org.opencontainers.image.description="QuicBaaS with FIPS 140-3 compliance (Go crypto/fips140)" \
       org.opencontainers.image.vendor="QuicBaaS" \
-      org.opencontainers.image.licenses="Apache-2.0" \
+      org.opencontainers.image.licenses="AGPL-3.0-only" \
       security.fips.enabled="true" \
       security.fips.module="go-crypto-fips140"

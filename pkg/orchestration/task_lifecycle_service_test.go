@@ -609,7 +609,7 @@ func TestCreateTask_AutoSpawn_RunsTheProjectDefaultWorkflow(t *testing.T) {
 		t.Fatalf("register workflow: %v", err)
 	}
 	impl.SetWorkflowLoader(workflows)
-	if err := projects.Create(context.Background(), &Project{
+	if err := projects.Create(asAPIWriter(context.Background()), &Project{
 		ID: testProjectWithWorkflowID, TenantID: "tenant-1", Name: "with-default", DefaultWorkflow: "review-flow",
 	}); err != nil {
 		t.Fatalf("create project: %v", err)
@@ -634,7 +634,7 @@ func TestCreateTask_AutoSpawn_NoDefaultWorkflowLeavesTheNameEmpty(t *testing.T) 
 	t.Parallel()
 
 	svc, _, projects := autoSpawnFixture(t)
-	if err := projects.Create(context.Background(), &Project{ID: testProjectPlainID, TenantID: "tenant-1", Name: "plain"}); err != nil {
+	if err := projects.Create(asAPIWriter(context.Background()), &Project{ID: testProjectPlainID, TenantID: "tenant-1", Name: "plain"}); err != nil {
 		t.Fatalf("create project: %v", err)
 	}
 	for _, projectID := range []string{testProjectPlainID, "", testProjectMissingID} {

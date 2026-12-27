@@ -22,6 +22,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"google.golang.org/grpc/test/bufconn"
+
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
@@ -36,12 +38,13 @@ func TestEmbeddedDialerRegistry_RegisterAndLookup(t *testing.T) {
 
 	reg := NewEmbeddedDialerRegistry()
 
-	// Register a nil dialer to verify the registry stores and retrieves any value.
-	reg.Register("test-host", nil)
+	lis := bufconn.Listen(1024)
+	t.Cleanup(func() { _ = lis.Close() })
+	reg.Register("test-host", lis)
 
 	d, ok := reg.Lookup("test-host")
 	assert.True(t, ok, "registered host must be found")
-	assert.Nil(t, d, "stored nil dialer should return nil")
+	assert.Same(t, lis, d, "the registered listener must be returned")
 
 	_, ok2 := reg.Lookup("unknown-host")
 	assert.False(t, ok2, "unknown host must return not-found")
@@ -357,7 +360,7 @@ func TestInstallEmbeddedBackendDialer_InitializesMap(t *testing.T) {
 func TestBuildEmbeddedAgentMetadata_WithCert(t *testing.T) {
 	t.Parallel()
 
-	m := buildEmbeddedFleetNodeMetadata("myhost", []byte("fake-cert-pem"))
+	m := buildEmbeddedFleetNodeMetadata("myhost", []byte("fake-cert-pem"), orchestration.SandboxNetworkDefault)
 	assert.Equal(t, "true", m["embedded"])
 	assert.Equal(t, "myhost", m["hostname"])
 	assert.Equal(t, "true", m["cert_issued"], "cert_issued must be set when certPEM is non-empty")
@@ -366,8 +369,10 @@ func TestBuildEmbeddedAgentMetadata_WithCert(t *testing.T) {
 func TestBuildEmbeddedAgentMetadata_WithoutCert(t *testing.T) {
 	t.Parallel()
 
-	m := buildEmbeddedFleetNodeMetadata("myhost", nil)
+	m := buildEmbeddedFleetNodeMetadata("myhost", nil, orchestration.SandboxNetworkHost)
 	assert.Equal(t, "true", m["embedded"])
+	assert.Equal(t, "host", m[orchestration.FleetNodeSandboxNetworkMetadataKey],
+		"the node reports the network its sandboxed containers join")
 	_, hasCert := m["cert_issued"]
 	assert.False(t, hasCert, "cert_issued must be absent when certPEM is empty")
 }

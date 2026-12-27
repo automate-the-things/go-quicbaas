@@ -125,15 +125,23 @@ func TestDEKTenantKeyring(t *testing.T) {
 		var ct2 dekTenantSealed
 		runner.AsTenantOperator(op, func() {
 			runDEKTenantJSON(t, runner, DEKTenantRewrapCommand(ct1.Ciphertext, dekTenantAADValue), &ct2)
+			// The rewrapped copy must be under version 2 before version 1 is
+			// retired below. These checks are fatal: were ct2 still under
+			// version 1, a non-fatal check would let the test go on and fail
+			// only at the last decrypt, as "key version 1 is retired" (#3394),
+			// which names the retire instead of the rewrap that went wrong.
 			require.NotEmpty(t, ct2.Ciphertext, "[%s] rewrap returned no ciphertext", tr)
-			assert.Equal(t, uint64(1), ct2.FromVersion, "[%s] rewrap from version", tr)
-			assert.Equal(t, uint64(2), ct2.ToVersion, "[%s] rewrap to version", tr)
+			require.Equal(t, uint64(1), ct2.FromVersion, "[%s] rewrap from version", tr)
+			require.Equal(t, uint64(2), ct2.ToVersion, "[%s] rewrap to version", tr)
 			require.NotEqual(t, ct1.Ciphertext, ct2.Ciphertext, "[%s] rewrap must return a new ciphertext", tr)
 
+			// The version decrypt reports is the one in ct2's own header, so
+			// this proves the ciphertext, not only the rewrap's reply, is
+			// under version 2.
 			opened = dekTenantOpened{}
 			runDEKTenantJSON(t, runner, DEKTenantDecryptCommand(ct2.Ciphertext, dekTenantAADValue), &opened)
 			assert.Equal(t, dekTenantPlaintextValue, opened.Plaintext, "[%s] decrypt of the rewrapped ct2", tr)
-			assert.Equal(t, uint64(2), opened.Version, "[%s] decrypt of ct2 reports version 2", tr)
+			require.Equal(t, uint64(2), opened.Version, "[%s] decrypt of ct2 reports version 2", tr)
 		})
 
 		requireDEKTenantFails(t, runner, DEKTenantRetireCommand(2), "current version")

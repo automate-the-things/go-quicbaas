@@ -234,7 +234,9 @@ func (p *ProjectWorkspaceProvisioner) transition(ctx context.Context, tenantID, 
 	}
 	mutate(project)
 	project.Provisioning.UpdatedAt = time.Now().UTC()
-	if err := p.store.Update(ctx, project); err != nil {
+	// The provisioning state is status the platform sets, not a class
+	// write: the store keeps the project's writer and runs no class check.
+	if err := p.store.Update(orchestration.ProjectPlatformWrite(ctx), project); err != nil {
 		p.warnf("project %s/%s provisioning state write failed: %v", tenantID, projectID, err)
 	}
 }

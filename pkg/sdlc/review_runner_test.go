@@ -184,7 +184,7 @@ func (r *reviewRunnerRig) jobAs(jobID string, pullRequest int) *orchestration.Jo
 			Params: ReviewJobSubject{PullRequest: pullRequest}.Params(),
 		},
 		Project: project,
-		Agents:  r.agents,
+		Agents:  withLifecyclePolicy(r.agents, guard),
 		Logger:  logger.NewAdapter(base),
 		AuditFn: func(eventType, details string) {
 			r.auditMu.Lock()

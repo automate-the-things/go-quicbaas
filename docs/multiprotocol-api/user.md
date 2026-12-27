@@ -206,7 +206,7 @@ The storage barrier: status, initialization, seal/unseal, rekey, recovery keys a
 |-----------|-------------|
 | `BarrierStatus` (status) | Returns the barrier state (fields below) |
 | `BarrierInitialize` (initialize) | Initializes a single-key (master key) barrier |
-| `BarrierInitializeShamir` (initialize-shamir) | Initializes a Shamir barrier; returns only `threshold`, `total_shares` and `share_count` |
+| `BarrierInitializeShamir` (initialize-shamir) | Removed (#1830): answers `CodeUnimplemented`. Shamir initialisation runs during `quicbaasd init --barrier-strategy shamir` |
 | `BarrierUnseal` (unseal) | Unseals a single-key barrier |
 | `BarrierUnsealWithShare` / `BarrierUnsealWithShares` (unseal-share) | Submits one or more Shamir shares toward the unseal threshold |
 | `BarrierSeal` (seal) | Seals the barrier; data is unreachable until it is unsealed |

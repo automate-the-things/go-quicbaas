@@ -39,7 +39,7 @@ func TestDaemon_SendHeartbeat_NilIdentityIsNoOp(t *testing.T) {
 		Enroller:    &fakeEnroller{identity: &orchestration.AgentIdentity{AgentID: "a", TenantID: cfg.TenantID}},
 		Heartbeat:   hb,
 		SpawnServer: &fakeSpawnServer{addr: "127.0.0.1:0"},
-		Logger:      &testLogger{t: t},
+		Logger:      newTestLogger(t),
 	})
 	if err != nil {
 		t.Fatalf("NewDaemon: %v", err)
@@ -65,7 +65,7 @@ func TestRuntime_RemovePersistedSession_EmptyIDIsNoOp(t *testing.T) {
 	workDir := t.TempDir()
 	rt, err := NewRuntime(RuntimeConfig{
 		Backends: map[string]orchestration.AgentBackend{"acp": &mockBackend{}},
-		Logger:   &testLogger{t: t},
+		Logger:   newTestLogger(t),
 		WorkDir:  workDir,
 	})
 	if err != nil {
@@ -85,33 +85,32 @@ func TestRuntime_RemovePersistedSession_UnremovableFileIsLogged(t *testing.T) {
 	}
 
 	workDir := t.TempDir()
-	sessionsDir := filepath.Join(workDir, "sessions")
-	if err := os.MkdirAll(sessionsDir, 0o700); err != nil {
-		t.Fatalf("mkdir: %v", err)
-	}
-
-	// Create a session file and make the parent dir read-only so removal fails.
-	sessID := "unremovable-sess"
-	path := filepath.Join(sessionsDir, sessID+".json")
-	if err := os.WriteFile(path, []byte(`{"session_id":"unremovable-sess"}`), 0o600); err != nil {
-		t.Fatalf("write: %v", err)
-	}
-	if err := os.Chmod(sessionsDir, 0o555); err != nil {
-		t.Fatalf("chmod sessions dir: %v", err)
-	}
-	t.Cleanup(func() { _ = os.Chmod(sessionsDir, 0o700) })
-
 	rt, err := NewRuntime(RuntimeConfig{
 		Backends: map[string]orchestration.AgentBackend{"acp": &mockBackend{}},
-		Logger:   &testLogger{t: t},
+		Logger:   newTestLogger(t),
 		WorkDir:  workDir,
 	})
 	if err != nil {
 		t.Fatalf("NewRuntime: %v", err)
 	}
+	sessID := "unremovable-sess"
+	if err := rt.persistSession("tenant-a", "acp", &orchestration.Session{ID: sessID}); err != nil {
+		t.Fatalf("persistSession: %v", err)
+	}
 
-	// Must not panic — the warning is logged internally.
+	// Make the record's directory read-only so the delete fails.
+	recordDir := filepath.Join(workDir, "sessions", sessionEntityType)
+	if err := os.Chmod(recordDir, 0o555); err != nil {
+		t.Fatalf("chmod record dir: %v", err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(recordDir, 0o700) })
+
+	// Must not panic: the failure is logged, and the record is still there.
 	rt.removePersistedSession(sessID)
+	loaded, err := rt.LoadPersistedSessions(context.Background())
+	if err != nil || len(loaded) != 1 || loaded[0].SessionID != sessID {
+		t.Fatalf("after a failed remove the store holds %+v, %v; want %s", loaded, err, sessID)
+	}
 }
 
 // =============================================================================
@@ -135,7 +134,7 @@ func TestRuntime_PersistSession_SessionsDirFailure(t *testing.T) {
 
 	rt, err := NewRuntime(RuntimeConfig{
 		Backends: map[string]orchestration.AgentBackend{"acp": &mockBackend{}},
-		Logger:   &testLogger{t: t},
+		Logger:   newTestLogger(t),
 		WorkDir:  workDir,
 	})
 	if err != nil {
@@ -166,7 +165,7 @@ func TestNewDaemon_NilHeartbeatIsAccepted(t *testing.T) {
 		Runtime:     newTestRuntime(t),
 		Enroller:    &fakeEnroller{identity: &orchestration.AgentIdentity{AgentID: "a", TenantID: cfg.TenantID}},
 		SpawnServer: &fakeSpawnServer{addr: "127.0.0.1:0"},
-		Logger:      &testLogger{t: t},
+		Logger:      newTestLogger(t),
 		Heartbeat:   nil, // optional
 	})
 	if err != nil {

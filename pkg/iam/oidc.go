@@ -18,6 +18,7 @@ import (
 	"crypto"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"slices"
 	"strconv"
 	"strings"
@@ -157,7 +158,7 @@ func (p *OIDCProvider) GetConfiguration() map[string]interface{} {
 		"claims_supported": []string{
 			"sub", "iss", "aud", "exp", "iat", "email", "name",
 			"tenant_id", "roles", "groups", "mfa_verified",
-			"cnf", "amr", "attest_method", "uid", "ptyp", "sid",
+			"cnf", "amr", "acr", "attest_method", "uid", "ptyp", "sid",
 		},
 		"code_challenge_methods_supported": []string{CodeChallengeMethodS256}, // OAuth 2.1 mandates S256 only
 		// Authorization responses carry iss (RFC 9207 §3).
@@ -340,6 +341,14 @@ func (p *OIDCProvider) Authorize(ctx context.Context, req *AuthorizeRequest) (*A
 		return nil, NewOAuthError(ErrOAuthInvalidRequest, "code_challenge_method must be S256 (OAuth 2.1)")
 	}
 
+	// A code is only for an end user in the client's own tenant (#1922). The
+	// client and redirect URI are validated above, so the refusal is
+	// redirected to the client (RFC 6749 §4.1.2.1). An end user with no
+	// tenant is refused too: the check fails closed.
+	if req.UserID != 0 && req.TenantID != app.TenantID {
+		return nil, newAuthorizeTenantMismatchError()
+	}
+
 	// Generate authorization code
 	code, err := p.tokenService.GenerateAuthCode(ctx, req, req.UserID)
 	if err != nil {
@@ -440,7 +449,7 @@ func (p *OIDCProvider) TokenMTLS(ctx context.Context, req *MTLSTokenRequest) (*T
 
 	app, err := p.appStorage.GetApp(ctx, req.ClientID)
 	if err != nil {
-		return nil, NewOAuthError(ErrOAuthInvalidClient, "client not found")
+		return nil, clientLoadOAuthError(err)
 	}
 
 	if !contains(app.GrantTypes, GrantTypeClientCredentials) {
@@ -679,6 +688,17 @@ func (p *OIDCProvider) TokenLiveness(ctx context.Context, tenantID, subject stri
 	if revoked {
 		return false, nil
 	}
+	// The account's revocation generation is the same invariant
+	// ValidateAccessToken enforces: a token minted before the account's last
+	// logout-all is not live, whether the caller asks through validation,
+	// request-time authorization or introspection.
+	if err := p.checkAccessTokenGeneration(ctx, &Claims{TenantID: tenantID, UserID: userID, JTI: jti}); err != nil {
+		var revokedErr *TokenRevokedError
+		if errors.As(err, &revokedErr) {
+			return false, nil
+		}
+		return false, err
+	}
 
 	return p.principalLive(ctx, tenantID, subject, userID, principalType)
 }
@@ -821,7 +841,7 @@ func (p *OIDCProvider) AuthenticateClient(ctx context.Context, clientID, clientS
 	}
 	valid, err := p.appStorage.ValidateClientSecret(ctx, clientID, clientSecret)
 	if err != nil || !valid {
-		return NewOAuthError(ErrOAuthInvalidClient, "client authentication failed")
+		return clientAuthOAuthError(err)
 	}
 	return nil
 }
@@ -921,8 +941,41 @@ func (p *OIDCProvider) ValidateAccessToken(ctx context.Context, tokenString stri
 	if revoked {
 		return nil, &TokenRevokedError{}
 	}
+	if err := p.checkAccessTokenGeneration(ctx, claims); err != nil {
+		return nil, err
+	}
 
 	return claims, nil
+}
+
+// checkAccessTokenGeneration refuses an account's access token minted from a
+// revocation generation older than the account's current one: a token minted
+// while the account was being logged out everywhere can escape the sweep's
+// listing, and its record still carries the generation it was minted from.
+// Every access token naming an account is stored, so once the account has a
+// generation a token without a record is refused as well.
+func (p *OIDCProvider) checkAccessTokenGeneration(ctx context.Context, claims *Claims) error {
+	if claims.UserID == 0 || claims.TenantID == "" {
+		return nil
+	}
+	current, err := p.tokenService.currentRevocationGeneration(ctx, claims.TenantID, claims.UserID)
+	if err != nil {
+		return &TokenRevocationCheckError{Cause: err}
+	}
+	if current == nil || *current == 0 {
+		return nil
+	}
+	// The token record is keyed by its tenant, so it is read in the tenant
+	// the signed claims name, as the generation is: the validating request's
+	// own context may carry no tenant, or another one.
+	record, err := p.tokenService.storage.GetToken(withTokenTenant(ctx, claims.TenantID), claims.JTI)
+	if err != nil && !dberrors.IsNotFound(err) {
+		return &TokenRevocationCheckError{Cause: err}
+	}
+	if record == nil || record.TenantID != claims.TenantID || tokenGeneration(record) < *current {
+		return &TokenRevokedError{}
+	}
+	return nil
 }
 
 // ValidateAccessTokenWithDPoP validates an access token (signature, issuer
@@ -1069,10 +1122,12 @@ func (p *OIDCProvider) validateAuthorizeRequest(req *AuthorizeRequest) error {
 // requireGrantType refuses a client whose registration does not list
 // grantType (RFC 6749 §5.2 unauthorized_client). Call it after the client has
 // authenticated, so the answer reveals nothing to an unauthenticated caller.
+// A failed client read keeps its classification: an unknown or corrupt client
+// is invalid_client, a storage outage is server_error.
 func (p *OIDCProvider) requireGrantType(ctx context.Context, clientID, grantType string) error {
 	app, err := p.appStorage.GetApp(ctx, clientID)
 	if err != nil {
-		return NewOAuthError(ErrOAuthInvalidClient, "invalid client")
+		return clientLoadOAuthError(err)
 	}
 	if !contains(app.GrantTypes, grantType) {
 		return NewOAuthError(ErrOAuthUnauthorizedClient, grantType+" grant not allowed for this client")
@@ -1130,7 +1185,7 @@ func (p *OIDCProvider) handleAuthorizationCodeGrant(ctx context.Context, req *To
 	// Validate client
 	valid, err := p.appStorage.ValidateClientSecret(ctx, req.ClientID, req.ClientSecret)
 	if err != nil || !valid {
-		return nil, NewOAuthError(ErrOAuthInvalidClient, "client authentication failed")
+		return nil, clientAuthOAuthError(err)
 	}
 	if err := p.requireGrantType(ctx, req.ClientID, GrantTypeAuthorizationCode); err != nil {
 		return nil, err
@@ -1194,7 +1249,7 @@ func (p *OIDCProvider) handleClientCredentialsGrant(ctx context.Context, req *To
 	// unknown client from a wrong secret could enumerate the client ids.
 	valid, err := p.appStorage.ValidateClientSecret(ctx, req.ClientID, req.ClientSecret)
 	if err != nil {
-		return nil, NewOAuthError(ErrOAuthInvalidClient, "client authentication failed")
+		return nil, clientAuthOAuthError(err)
 	}
 	if !valid {
 		return nil, NewOAuthError(ErrOAuthInvalidClient, "client authentication failed")
@@ -1203,7 +1258,7 @@ func (p *OIDCProvider) handleClientCredentialsGrant(ctx context.Context, req *To
 	// Get application
 	app, err := p.appStorage.GetApp(ctx, req.ClientID)
 	if err != nil {
-		return nil, NewOAuthError(ErrOAuthInvalidClient, "invalid client")
+		return nil, clientLoadOAuthError(err)
 	}
 
 	// Check if grant type is allowed
@@ -1283,7 +1338,7 @@ func (p *OIDCProvider) handleRefreshTokenGrant(ctx context.Context, req *TokenRe
 	// Validate client
 	valid, err := p.appStorage.ValidateClientSecret(ctx, req.ClientID, req.ClientSecret)
 	if err != nil || !valid {
-		return nil, NewOAuthError(ErrOAuthInvalidClient, "client authentication failed")
+		return nil, clientAuthOAuthError(err)
 	}
 	if err := p.requireGrantType(ctx, req.ClientID, GrantTypeRefreshToken); err != nil {
 		return nil, err
@@ -1315,6 +1370,20 @@ func (p *OIDCProvider) handleRefreshTokenGrant(ctx context.Context, req *TokenRe
 	if err != nil || userID == 0 {
 		return nil, NewOAuthError(ErrOAuthInvalidGrant, "invalid refresh token")
 	}
+	// The account's revocation generation fences this renewal as it fences
+	// RefreshSession: a refresh credential stored before the account's last
+	// logout-all is refused even if the sweep's listing missed it.
+	owner := tokenOwner(token)
+	if owner == 0 {
+		owner = userID
+	}
+	generation, err := p.tokenService.currentRevocationGeneration(ctx, token.TenantID, owner)
+	if err != nil {
+		return nil, NewOAuthError(ErrOAuthServerError, "failed to check refresh token revocation")
+	}
+	if generation != nil && tokenGeneration(token) < *generation {
+		return nil, NewOAuthError(ErrOAuthInvalidGrant, "refresh token revoked")
+	}
 	user, err := p.identityStore.GetUser(ctx, token.TenantID, userID)
 	if err != nil {
 		return nil, NewOAuthError(ErrOAuthServerError, "failed to get user")
@@ -1342,21 +1411,55 @@ func (p *OIDCProvider) handleRefreshTokenGrant(ctx context.Context, req *TokenRe
 		return nil, err
 	}
 
-	// Rotate: the presented credential is consumed. generateTokenResponse mints
-	// its replacement, so leaving the old one live would let a captured refresh
-	// token be replayed for the rest of its TTL (OAuth 2.1 §4.13.2).
-	if err := p.tokenService.storage.RevokeToken(withTokenTenant(ctx, token.TenantID), token.JTI); err != nil {
-		return nil, NewOAuthError(ErrOAuthServerError, "failed to rotate refresh token")
+	// Mint first. Refresh tokens inherit audience from original token (no
+	// resource param), and the SESSION IDENTIFIER the login established: a
+	// rotation renews a session, it does not start one, so the renewed bearer
+	// must carry the sid its login handed out. A session recorded before the
+	// claim existed carries none, and the renewed token gets a fresh one —
+	// which reads to a client as a new session rather than as the same one,
+	// the safe direction.
+	//
+	// The presented credential is untouched until the replacement exists, so
+	// a mint failure leaves it usable rather than stranding the session.
+	tenantCtx := withTokenTenant(ctx, token.TenantID)
+	var accessJTI string
+	resp, err := p.generateTokenResponseForSession(ctx, user, token.ClientID, scopes, "", "", cnf,
+		grantSession{ID: refreshedSessionID(token), Renewal: true, RefreshScopes: token.Scopes, mintedAccessJTI: &accessJTI})
+	if err != nil {
+		if accessJTI != "" {
+			revokeAbandoned(tenantCtx, p.tokenService.storage, token.TenantID, accessJTI, "refresh_token_grant")
+		}
+		return nil, err
+	}
+	// abandon revokes, best effort, what this call minted.
+	abandon := func() {
+		if accessJTI != "" {
+			revokeAbandoned(tenantCtx, p.tokenService.storage, token.TenantID, accessJTI, "refresh_token_grant")
+		}
+		minted, err := p.tokenService.storage.GetTokenByValue(ctx, resp.RefreshToken)
+		if err != nil {
+			slog.WarnContext(ctx, "iam: could not find the refresh token an abandoned refresh minted, so it was not revoked",
+				"op", "refresh_token_grant", "tenant", token.TenantID, "error", err)
+			return
+		}
+		revokeAbandoned(tenantCtx, p.tokenService.storage, token.TenantID, minted.JTI, "refresh_token_grant")
 	}
 
-	// Refresh tokens inherit audience from original token (no resource param),
-	// and the SESSION IDENTIFIER the login established: a rotation renews a
-	// session, it does not start one, so the renewed bearer must carry the sid
-	// its login handed out. A session recorded before the claim existed carries
-	// none, and the renewed token gets a fresh one — which reads to a client as
-	// a new session rather than as the same one, the safe direction.
-	return p.generateTokenResponseForSession(ctx, user, token.ClientID, scopes, "", "", cnf,
-		grantSession{ID: refreshedSessionID(token), Renewal: true, RefreshScopes: token.Scopes})
+	// Rotate last: the presented credential is consumed, so a captured refresh
+	// token cannot be replayed for the rest of its TTL (OAuth 2.1 §4.13.2). It
+	// is consumed only while still live, so of concurrent redemptions of one
+	// credential exactly one is granted, and every other one revokes what it
+	// minted.
+	consumed, err := consumeRefreshToken(tenantCtx, p.tokenService.storage, token.JTI)
+	if err != nil {
+		abandon()
+		return nil, NewOAuthError(ErrOAuthServerError, "failed to rotate refresh token")
+	}
+	if !consumed {
+		abandon()
+		return nil, NewOAuthError(ErrOAuthInvalidGrant, "refresh token revoked")
+	}
+	return resp, nil
 }
 
 // refreshGrantScopes returns the scope a refresh_token grant issues (OAuth 2.1
@@ -1458,6 +1561,10 @@ type grantSession struct {
 	// keeps the presented refresh token's scope (draft-ietf-oauth-v2-1-16
 	// §4.3.3). Nil means the refresh token carries the access token's scope.
 	RefreshScopes []string
+
+	// mintedAccessJTI, when set, receives the JTI of the access token this
+	// grant minted, so a caller that fails after minting can revoke it.
+	mintedAccessJTI *string
 }
 
 // generateTokenResponse mints the credential set for a FRESH login: the access
@@ -1516,6 +1623,9 @@ func (p *OIDCProvider) generateTokenResponseForSession(ctx context.Context, user
 	accessToken, err := p.tokenService.GenerateAccessToken(ctx, accessClaims)
 	if err != nil {
 		return nil, NewOAuthError(ErrOAuthServerError, "failed to generate access token")
+	}
+	if session.mintedAccessJTI != nil {
+		*session.mintedAccessJTI = accessJTI
 	}
 
 	// Generate refresh token. The session context is frozen here so a renewal

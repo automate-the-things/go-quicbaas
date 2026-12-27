@@ -21,10 +21,16 @@ URL; CI Gate's `Fail closed on any non-success` runs under bash with its
   Q4-Q9 as the template's.
   Q10  the unit prefixes are disjoint: a skipped -race shard unlists unit
        only, and a skipped unit-pass leg unlists unit-pass only.
+  S1-S4 (#4067) with the workflow's MQ_SCOPE_JOBS: a short pull request run
+       proves no queue job, nor unit without coverage, nor a scoped image; a
+       ci:full run proves every key.
   G1   CI Gate on merge_group: a job skipped and listed in mq_skip passes;
        a job skipped and not listed fails.
   G3   mq_skip without mq_proof, or on a pull_request run, proves nothing.
   G4   every proven job skipped and listed passes the gate on merge_group.
+  G5   integration-test-image, which has no proof key, passes skipped on
+       merge_group only when integration-image and integration are both
+       proven (its own if: term).
 
 Run: python3 -I .github/workflows/testdata/merge-queue-proof-tests.py [ci.yml]
 """
@@ -89,6 +95,7 @@ gate_needs = [s.strip() for s in needs[1].split(",")] if needs else []
 TREE_STEP = "Tested tree and merge queue proof (v1.80)"
 SCRIPT = step_script(pre, TREE_STEP)
 PROOF_JOBS = step_env(pre, TREE_STEP, "MQ_PROOF_JOBS")
+SCOPE_JOBS = step_env(pre, TREE_STEP, "MQ_SCOPE_JOBS")
 PROOF_KEYS = [l.split("=", 1)[0] for l in PROOF_JOBS.splitlines() if l]
 check(sorted(PROOF_KEYS) == sorted(KEYS), f"Q0 MQ_PROOF_JOBS lists exactly {KEYS} (got {PROOF_KEYS})")
 for key in PROOF_KEYS:
@@ -138,7 +145,7 @@ def repo(d):
 
 
 def run_tree(event="merge_group", server="https://github.com", ref="refs/heads/gh-readonly-queue/main/pr-7-" + "c" * 40,
-             pr_code=200, runs=None, jobs=None, ann=None, tree_override=None):
+             pr_code=200, runs=None, jobs=None, ann=None, tree_override=None, scope_jobs=None):
     """runs: (code, [run dicts]); jobs: {id: (code, [(name, conclusion, job id)])};
     ann: {job id: (code, [(title, message)])}; a message 'TREE' is this repo's tree."""
     with tempfile.TemporaryDirectory() as d:
@@ -166,6 +173,8 @@ def run_tree(event="merge_group", server="https://github.com", ref="refs/heads/g
                "MQ_REF": ref, "GH_RUNS_API": "https://api.github.com/repos/o/r/actions/workflows/ci.yml/runs",
                "GH_REPO_API": "https://api.github.com/repos/o/r", "JOB_TOKEN": "placeholder",
                "MQ_PROOF_JOBS": PROOF_JOBS}
+        if scope_jobs is not None:
+            env["MQ_SCOPE_JOBS"] = scope_jobs
         r = subprocess.run(["bash", "-c", SCRIPT], cwd=w, env=env, capture_output=True, text=True)
         o = dict(l.split("=", 1) for l in open(out).read().splitlines() if "=" in l)
         urls = open(os.path.join(d, "urls")).read().split() if os.path.exists(os.path.join(d, "urls")) else []
@@ -253,6 +262,38 @@ rc, o, log, urls, tree = run_tree(runs=(200, [prun(11)]), jobs={11: (200, jobs_o
 s = o.get("mq_skip", "")
 check(",unit," in s and ",unit-pass," not in s and ",unit-passes," in s, f"Q10 a skipped unit-pass leg unlists unit-pass only (got {s!r})")
 
+# S (#4067): the short pull request run, with the workflow's MQ_SCOPE_JOBS.
+SHARDS = "Integration shards [toolchain image]"
+IMAGE = "Devcontainer image [build, SDK tests]"
+COVERAGE = "Coverage gate [merged unit shards]"
+SHORT_SKIPPED = ["Lint secure-analyzer (unit tag sets)", "Lint go vet, analyzer integration and self-test", COVERAGE,
+                 "Unit tests [${{ matrix.pass }}]", "Unit tests [checks, Go SDK, tag passes, tooling]",
+                 "Lint Gates [toolchain image]", SHARDS, "Integration image [build once, hand to the jobs]",
+                 "Integration test-runner image [build once, hand to the jobs]", "Integration [selected shards] (${{ matrix.shard }})",
+                 "Container runtime integration"]
+
+
+def run_scope(names, skipped=(), scoped=()):
+    """The proof of a PR run whose every job annotated ci-scope, `scoped` or full."""
+    js = jobs_of(names, {n: "skipped" for n in skipped})
+    ann = {jid: (200, [("ci-scope", "scoped a selection" if n in scoped else "full every package")]) for n, _, jid in js}
+    ann[900] = (200, [("tested-tree", "TREE")])
+    _, o, _, _, _ = run_tree(runs=(200, [prun(11)]), jobs={11: (200, js)}, ann=ann, scope_jobs=SCOPE_JOBS)
+    return o.get("mq_proof"), o.get("mq_skip", "")
+
+
+FULL = ALL_GREEN + [SHARDS] + INTEG
+SHORT = [n for n in FULL if n not in SHORT_SKIPPED + UNIT_PASSES + INTEG] + SHORT_SKIPPED
+proof, s = run_scope(SHORT, skipped=SHORT_SKIPPED, scoped=[IMAGE])
+check(proof == "11" and s == ",lint,", f"S1 a short run proves none of its skipped queue jobs, nor unit, nor image (got {s!r})")
+proof, s = run_scope(FULL, skipped=[COVERAGE])
+check(proof == "11" and ",unit," not in s and ",coverage," not in s and ",unit-pass," in s,
+      f"S2 unit green with coverage skipped proves neither (got {s!r})")
+proof, s = run_scope(FULL, scoped=[IMAGE])
+check(proof == "11" and ",image," not in s and ",unit," in s, f"S3 an image run annotated scoped is not proven (got {s!r})")
+proof, s = run_scope(FULL)
+check(proof == "11" and s == "," + ",".join(PROOF_KEYS) + ",", f"S4 a ci:full run proves every key (got {s!r})")
+
 # G: CI Gate.
 GATE = step_script(gate, "Fail closed on any non-success")
 
@@ -282,6 +323,13 @@ rc, log = run_gate(dict(unit="skipped", coverage="skipped"), "merge_group", ",un
 check(rc != 0 and "FAIL unit (skipped)" in log and "FAIL coverage (skipped)" in log, "G4 ',unit-pass,' does not prove unit")
 rc, log = run_gate(dict(integration="failure"), "merge_group", ",integration,", "11")
 check(rc != 0 and "FAIL integration (failure)" in log, "G4 a proven job that ran and failed still fails")
+rc, log = run_gate(dict({k: "skipped" for k in KEYS}, **{"integration-test-image": "skipped"}), "merge_group", ALL_KEYS.rstrip(",") + ",integration,", "11")
+check(rc == 0 and "SKIP integration-test-image (tree tested by pull_request run 11)" in log,
+      "G5 integration-test-image skipped with integration-image and integration proven passes")
+rc, log = run_gate({"integration-test-image": "skipped"}, "merge_group", ",integration-image,", "11")
+check(rc != 0 and "FAIL integration-test-image (skipped)" in log, "G5 integration-test-image skipped with integration unproven fails")
+rc, log = run_gate({"integration-test-image": "skipped"}, "pull_request", ",integration-image,integration,", "11")
+check(rc != 0 and "FAIL integration-test-image (skipped)" in log, "G5 integration-test-image skipped on a pull_request run fails")
 
 print(f"merge-queue-proof-tests: {len(FAILS)} failure(s)")
 sys.exit(1 if FAILS else 0)
