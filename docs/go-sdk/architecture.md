@@ -40,8 +40,8 @@ The Go SDK puts its clients over one transport interface, so an application swit
 │ gRPC  │  │ REST  │    │  QUIC   │   │  MCP   │  │ Embedded │
 │       │  │       │    │         │   │        │  │          │
 ├───────┤  ├───────┤    ├─────────┤   ├────────┤  ├──────────┤
-│-Pool  │  │-HTTP  │    │-Streams │   │-JSON-  │  │-Direct   │
-│-Retry │  │-JSON  │    │-Binary  │   │ RPC2.0 │  │ dispatch │
+│-Pool  │  │-HTTP  │    │-HTTP/3  │   │-JSON-  │  │-Direct   │
+│-Retry │  │-JSON  │    │-JSON    │   │ RPC2.0 │  │ dispatch │
 │-Unix  │  │-TLS   │    │-TLS1.3 │   │-HTTP   │  │-Zero     │
 │-mTLS  │  │       │    │         │   │-Auth   │  │ overhead │
 └───┬───┘  └───┬───┘    └────┬────┘   └────┬───┘  └───┬──────┘
@@ -79,7 +79,7 @@ type Transport interface {
 }
 ```
 
-All six transports implement this interface. The MCP transport maps a service and method to a tool name, `quicbaas_<service>_<method>` with the method in snake case; some tools are named `quicbaas_<method>`. The embedded transport looks the method up in a handler map and calls `service.QuicBaaS` in-process, with no serialization.
+All six transports implement this interface. The Unix transport is gRPC over a Unix socket, and the QUIC transport is the REST transport over HTTP/3. The MCP transport maps a service and method to a tool name, `quicbaas_<service>_<method>` with the method in snake case; some tools are named `quicbaas_<method>`. The embedded transport looks the method up in a handler map and calls `service.QuicBaaS` in-process, with no serialization.
 
 ### Hybrid Client Pattern
 
@@ -131,7 +131,7 @@ The SDK automatically detects address types:
 | `unix-abstract://name` | Unix Abstract | Linux abstract namespace |
 | `http://localhost:8080` | REST | HTTP/HTTPS triggers REST transport |
 
-For MCP transport, use `WithMCP()` with an HTTP address. For Embedded transport, the address is ignored.
+For MCP transport, use `WithMCP()` with an HTTP address. With `WithEmbedded` and `WithUnix` the address argument is not dialled, but `NewClient` still refuses an empty one.
 
 ### Connection Pooling (gRPC)
 
@@ -148,13 +148,14 @@ For MCP transport, use `WithMCP()` with an HTTP address. For Embedded transport,
 │  - MinSize: 5 (minimum connections)                             │
 │  - MaxSize: 50 (maximum connections)                            │
 │  - MaxAge: 1h (connection lifetime)                             │
-│  - HealthCheck: 30s (check interval)                            │
 └─────────────────────────────────────────────────────────────────┘
 ```
 
+These are the defaults of `NewClient`; the pool is off until `WithConnectionPool` turns it on. `WithPoolHealthInterval` sets an interval, but `NewClient` does not pass it to the pool, so no periodic health check runs.
+
 ### Retry with backoff
 
-Every transport except embedded retries a request that failed with a retryable error, up to `MaxRetries` times. The wait starts at `RetryBackoff` and doubles after each attempt, up to `MaxRetryBackoff`. A client built with `NewClient` uses 3, 100ms and 5s by default.
+Every transport except embedded retries a request that failed with a retryable error, up to `MaxRetries` times. The wait starts at `RetryBackoff` and doubles after each attempt, up to `MaxRetryBackoff`. A client built with `NewClient` uses 3, 100ms and 5s by default. REST, QUIC and MCP read a `MaxRetries` of 0 as 3, so `WithRetry(0, ...)` turns retries off on gRPC and Unix only.
 
 ## Error Handling
 
@@ -192,7 +193,7 @@ code := errors.Code(err)
 
 ## Watch Architecture
 
-The watch system provides real-time change notifications:
+The watch system provides real-time change notifications. A KV watch needs the gRPC, Unix or embedded transport: REST and QUIC refuse it with `rest.ErrStreamNotSupported` and MCP with `CodeUnimplemented`.
 
 ```
 ┌─────────────────────────────────────────────────────────────────┐
@@ -240,7 +241,7 @@ The watch system provides real-time change notifications:
 
 ### mTLS Authentication
 
-The SDK authenticates with mutual TLS, or with a bearer token set by `WithAuthToken` (REST, gRPC, QUIC, Unix) or `WithMCPAuthToken` and `WithMCPCredentials` (MCP). `WithInsecure` is refused.
+The SDK authenticates with mutual TLS, or with a bearer token set by `WithAuthToken` (every network transport) or, for MCP only, by `WithMCPAuthToken` or `WithMCPCredentials`. `WithInsecure` is refused.
 
 ```
 ┌─────────────┐                           ┌─────────────┐
