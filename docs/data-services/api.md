@@ -153,6 +153,10 @@ Dedicated transport handlers: rest=no, grpc=no, mcp=no; embedded routes register
 - `POST /api/v1/batch/put` answers `success` once every entity is stored, and
   one item per entity with `id`, `entity_type` and `timestamp`. An item has no
   `created` field: the store does not report whether the entity was new.
+- An item of `GET /api/v1/entities/{type}/`, `GET /api/v1/query/{type}/{index}`
+  and `POST /api/v1/query/range` has `id`, `entity_type` and `data`. Its
+  `timestamp`, the time of the last change, is absent where the store reports
+  no such time, which is the case for all three routes today.
 
 ## REST API
 

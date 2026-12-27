@@ -159,8 +159,10 @@ type EntityItem struct {
 	// Data is the entity data (JSON object)
 	Data json.RawMessage `json:"data"`
 
-	// Timestamp is when the entity was last modified
-	Timestamp time.Time `json:"timestamp,omitempty"`
+	// Timestamp is when the entity was last modified. It is absent where the
+	// store reports no such time: list, query and range query leave it empty,
+	// because the time the service gives there is the time of the read.
+	Timestamp time.Time `json:"timestamp,omitzero"`
 }
 
 // QueryRequest represents a request to query entities by index.

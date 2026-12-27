@@ -101,3 +101,65 @@ func TestHandleBatchPut_ReplyDoesNotClaimCreated(t *testing.T) {
 		assert.True(t, wrote.Equal(at), "item %d carries %s, the write was at %s", i, at, wrote)
 	}
 }
+
+// TestEntityReplies_NoTimestampWithoutAStoredTime lists and queries entities
+// whose service timestamp is the time of the read. That is not the time of
+// the last change, so no item carries it, and none carries the year 1.
+func TestEntityReplies_NoTimestampWithoutAStoredTime(t *testing.T) {
+	entities := func() []*service.Entity {
+		return []*service.Entity{
+			{EntityType: "users", ID: 1, Data: []byte(`{"age":21}`), Version: 1, Timestamp: time.Now().UnixNano()},
+			{EntityType: "users", ID: 2, Data: []byte(`{"age":22}`), Version: 1},
+		}
+	}
+
+	tests := []struct {
+		name, method, path, body, items string
+	}{
+		{name: "list", method: http.MethodGet, path: "/api/v1/entities/users/", items: "entities"},
+		{name: "query", method: http.MethodGet, path: "/api/v1/query/users/age?value=21", items: "results"},
+		{
+			name: "range query", method: http.MethodPost, path: "/api/v1/query/range", items: "results",
+			body: `{"entity_type":"users","index":"age","start":20,"end":30}`,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			server, mockService, cleanup := setupMockServerWithFuncMock(t)
+			defer cleanup()
+			mockService.ListFunc = func(_ context.Context, _ *service.ListRequest, stream chan<- *service.ListResponse) error {
+				defer close(stream)
+				stream <- &service.ListResponse{Entities: entities(), TotalCount: 2}
+				return nil
+			}
+			mockService.QueryFunc = func(_ context.Context, _ *service.QueryRequest, stream chan<- *service.QueryResponse) error {
+				defer close(stream)
+				stream <- &service.QueryResponse{Entities: entities()}
+				return nil
+			}
+			mockService.ScanIndexFunc = func(_ context.Context, _ *service.ScanRequest, stream chan<- *service.ScanResponse) error {
+				defer close(stream)
+				stream <- &service.ScanResponse{Entities: entities()}
+				return nil
+			}
+
+			req := httptest.NewRequest(tt.method, tt.path, strings.NewReader(tt.body))
+			rec := httptest.NewRecorder()
+			server.GetRouter().ServeHTTP(rec, req)
+
+			require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+			assert.NotContains(t, rec.Body.String(), "0001-01-01", "an item carries the year 1")
+
+			var reply map[string]json.RawMessage
+			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &reply))
+			var items []map[string]json.RawMessage
+			require.NoError(t, json.Unmarshal(reply[tt.items], &items))
+			require.Len(t, items, 2)
+			for _, item := range items {
+				assert.NotContains(t, item, "timestamp", "the store reported no time of the last change")
+				assert.Contains(t, item, "id")
+				assert.Contains(t, item, "data")
+			}
+		})
+	}
+}
