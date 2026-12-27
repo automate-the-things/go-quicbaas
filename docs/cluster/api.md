@@ -53,6 +53,18 @@ identity). The same field is `identity` on REST and gRPC (`AddNodeRequest`
 field 4) and on the `quicbaas_add_node` MCP tool; node replace takes
 `replacement_identity`.
 
+`GET /api/v1/cluster/status` describes the cluster as seen by the node that
+answers:
+
+- `node_id` and `raft_address` are that node's own ID and Raft address.
+  `raft_address` is left out when the service reports no address for the node.
+- `leader_id` names the leader of the first shard.
+- each entry of `shards` carries `leader_id` and `is_leader`: whether the
+  answering node leads that shard. `is_leader` is left out while the shard has
+  no known leader, so an absent value is not the same as `false`.
+
+`GET /api/v1/cluster/shards` returns the same `shards` entries.
+
 ### `quicbaas.Operations` — SDK package `sdk/go/client/operations`
 
 Dedicated transport handlers: rest=no, grpc=yes, mcp=no; embedded routes registered: 5; MCP tools registered server-side: 0.
