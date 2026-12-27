@@ -67,21 +67,6 @@ func twoTenantSecrets() *tenantSecrets {
 	}}
 }
 
-// secretReadAuthz answers every check with err and records what was asked.
-type secretReadAuthz struct {
-	err   error
-	asked []string
-}
-
-func (a *secretReadAuthz) Authorize(ctx context.Context, identity *qrdbsdk.Identity, resource, action string) error {
-	tenantID, err := tenantctx.FromContext(ctx, "test.Authorize")
-	if err != nil {
-		return err
-	}
-	a.asked = append(a.asked, identity.Subject+" "+resource+":"+action+" in "+tenantID)
-	return a.err
-}
-
 // asBackendAdmin binds an authenticated caller to a tenant context.
 func asBackendAdmin(ctx context.Context) context.Context {
 	return qrdbsdk.WithIdentity(ctx, &qrdbsdk.Identity{Subject: "admin"})
