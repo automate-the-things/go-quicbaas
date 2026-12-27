@@ -17,13 +17,16 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"math"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
 )
 
@@ -229,6 +232,54 @@ func TestBackupHandler_HandleRequest_List(t *testing.T) {
 	assert.Equal(t, "bkp-002", listResp.Backups[1].BackupID)
 	assert.Equal(t, "weekly-backup", listResp.Backups[1].Name)
 	assert.Equal(t, "in_progress", listResp.Backups[1].Status)
+}
+
+func TestBackupHandler_HandleRequest_ListCarriesThePage(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		req  *service.ListBackupsRequest
+		want url.Values
+	}{
+		{"limit and offset", &service.ListBackupsRequest{Limit: 25, Offset: 50}, url.Values{"limit": {"25"}, "offset": {"50"}}},
+		{"the largest values", &service.ListBackupsRequest{Limit: math.MaxUint64, Offset: math.MaxUint64 - 1}, url.Values{"limit": {"18446744073709551615"}, "offset": {"18446744073709551614"}}},
+		{"limit", &service.ListBackupsRequest{Limit: 25}, url.Values{"limit": {"25"}}},
+		{"offset", &service.ListBackupsRequest{Offset: 50}, url.Values{"offset": {"50"}}},
+		{"no page", &service.ListBackupsRequest{}, url.Values{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var path string
+			var query url.Values
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				path, query = r.URL.Path, r.URL.Query()
+				_, err := w.Write([]byte(`{"backups": [{"backup_id": "b-1"}], "total_count": 76}`))
+				assert.NoError(t, err)
+			}))
+			defer server.Close()
+			handler := newBackupHandler(&Transport{baseURL: server.URL, client: server.Client()})
+
+			result, err := handler.handleRequest(context.Background(), "quicbaas.Backup", "List", tc.req)
+			assert.NoError(t, err)
+			assert.Equal(t, "/api/v1/backups", path)
+			assert.Equal(t, tc.want, query)
+
+			// The total tells the caller that more backups follow the page.
+			list, ok := result.(*service.ListBackupsResponse)
+			assert.True(t, ok)
+			assert.Len(t, list.Backups, 1)
+			assert.Equal(t, uint64(76), list.TotalCount)
+		})
+	}
+}
+
+func TestBackupHandler_HandleRequest_ListRefusesOtherRequestTypes(t *testing.T) {
+	calls := 0
+	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { calls++ }))
+	defer server.Close()
+	handler := newBackupHandler(&Transport{baseURL: server.URL, client: server.Client()})
+
+	_, err := handler.handleRequest(context.Background(), "quicbaas.Backup", "List", map[string]interface{}{"limit": 5})
+	assert.True(t, errors.IsInvalidInput(err), "got %v", err)
+	assert.Zero(t, calls)
 }
 
 func TestBackupHandler_HandleRequest_Delete(t *testing.T) {
