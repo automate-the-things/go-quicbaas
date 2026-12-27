@@ -6476,8 +6476,8 @@ func TestRemaining91_HandleMessagingStats_Success(t *testing.T) {
 	defer cleanup()
 
 	mockMsgSvc := &mocks.MockMessagingService{
-		GetStatsFunc: func() *messaging.Stats {
-			return &messaging.Stats{TotalChannels: 3, MessagesPublished: 100}
+		GetStatsFunc: func(context.Context) (*messaging.Stats, error) {
+			return &messaging.Stats{TotalChannels: 3, MessagesPublished: 100}, nil
 		},
 	}
 	mockService.MockMessagingService = mockMsgSvc

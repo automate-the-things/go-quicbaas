@@ -77,8 +77,8 @@ func (m *mockMessagingService) IsRunning() bool {
 	return true
 }
 
-func (m *mockMessagingService) GetStats() *messaging.Stats {
-	return &messaging.Stats{}
+func (m *mockMessagingService) GetStats(_ context.Context) (*messaging.Stats, error) {
+	return &messaging.Stats{}, nil
 }
 
 // Compile-time check.

@@ -210,10 +210,10 @@ func (m *mockMsgService) Start(_ context.Context) error { return nil }
 func (m *mockMsgService) Stop(_ context.Context) error  { return nil }
 func (m *mockMsgService) IsRunning() bool               { return true }
 
-func (m *mockMsgService) GetStats() *messaging.Stats {
+func (m *mockMsgService) GetStats(_ context.Context) (*messaging.Stats, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.statsResult
+	return m.statsResult, nil
 }
 
 // =============================================================================

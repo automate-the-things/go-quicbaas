@@ -454,7 +454,10 @@ func (r *ToolRegistry) handleMsgPublishDelta(ctx context.Context, svc messaging.
 
 // handleMsgStats handles the quicbaas_msg_stats tool.
 func (r *ToolRegistry) handleMsgStats(ctx context.Context, svc messaging.Service, args map[string]interface{}) (interface{}, error) {
-	stats := svc.GetStats()
+	stats, err := svc.GetStats(ctx)
+	if err != nil {
+		return nil, err
+	}
 	if stats == nil {
 		return map[string]interface{}{
 			"available": false,
@@ -519,8 +522,7 @@ func (r *ToolRegistry) handleMsgDedupStats(ctx context.Context, svc messaging.Se
 		return nil, api.NewServiceUnavailableError("dedup stats")
 	}
 
-	dedupStore := msgSvc.GetDedupStore()
-	if dedupStore == nil {
+	if msgSvc.GetDedupStore() == nil {
 		return map[string]interface{}{
 			"available": false,
 			"channel":   channel,
@@ -528,7 +530,7 @@ func (r *ToolRegistry) handleMsgDedupStats(ctx context.Context, svc messaging.Se
 		}, nil
 	}
 
-	stats, err := dedupStore.GetStats(ctx, channel)
+	stats, err := msgSvc.GetDedupStats(ctx, channel)
 	if err != nil {
 		return nil, api.NewOperationFailedError("get dedup stats", err)
 	}

@@ -21,6 +21,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/api/messagingwatch"
 	pkgmessaging "github.com/jeremyhahn/go-quicbaas/pkg/messaging"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 	messagingSDK "github.com/jeremyhahn/go-quicbaas/sdk/go/client/messaging"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 )
@@ -44,6 +45,7 @@ var messagingErrorCodes = []struct {
 	{pkgmessaging.IsHubBufferFull, errors.CodeResourceExhausted},
 	{pkgmessaging.IsClientSlow, errors.CodeResourceExhausted},
 	{isRequiredField, errors.CodeInvalidInput},
+	{isMissingTenant, errors.CodeForbidden},
 }
 
 // isRequiredField reports whether err is the shared watch mapping's refusal
@@ -51,6 +53,13 @@ var messagingErrorCodes = []struct {
 func isRequiredField(err error) bool {
 	var required *api.RequiredFieldError
 	return stderrors.As(err, &required)
+}
+
+// isMissingTenant reports whether err is the messaging service's refusal of a
+// call whose context names no tenant.
+func isMissingTenant(err error) bool {
+	var missing *tenantctx.MissingTenantError
+	return stderrors.As(err, &missing)
 }
 
 // messagingError wraps a messaging service error in an SDK error whose code
@@ -264,12 +273,15 @@ func handleMessagingWatchChannel(ctx context.Context, svc service.QuicBaaS, req 
 	return messagingSubscriptionToSDK(sub), nil
 }
 
-func handleMessagingGetStats(_ context.Context, svc service.QuicBaaS, _ interface{}) (interface{}, error) {
+func handleMessagingGetStats(ctx context.Context, svc service.QuicBaaS, _ interface{}) (interface{}, error) {
 	msgSvc, err := messagingService(svc)
 	if err != nil {
 		return nil, err
 	}
-	stats := msgSvc.GetStats()
+	stats, err := msgSvc.GetStats(ctx)
+	if err != nil {
+		return nil, messagingError("GetStats", err)
+	}
 	if stats == nil {
 		return nil, errors.NewInternal("embedded."+messagingServiceName+".GetStats", "messaging service returned no stats")
 	}
@@ -304,11 +316,10 @@ func handleMessagingGetDedupStats(ctx context.Context, svc service.QuicBaaS, req
 	if !ok {
 		return nil, errors.NewUnimplemented(op, "messaging service does not support dedup stats")
 	}
-	dedupStore := pushSvc.GetDedupStore()
-	if dedupStore == nil {
+	if pushSvc.GetDedupStore() == nil {
 		return &messagingSDK.DedupStats{}, nil
 	}
-	stats, err := dedupStore.GetStats(ctx, channel)
+	stats, err := pushSvc.GetDedupStats(ctx, channel)
 	if err != nil {
 		return nil, messagingError("GetDedupStats", err)
 	}

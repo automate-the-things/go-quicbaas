@@ -35,6 +35,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/internal/fleetnodecert"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration/prompts"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
 // agentServiceImpl implements the AgentService interface.
@@ -4794,11 +4795,16 @@ func (s *agentServiceImpl) publishEvent(ctx context.Context, tenantID, eventType
 		if marshalErr != nil {
 			s.logger.Warnf("failed to marshal event: %s", marshalErr.Error())
 		} else {
+			// The event is published in the tenant it speaks about: a
+			// channel belongs to one tenant, and only that tenant's
+			// subscribers receive it.
 			channel := "orchestrator:events"
+			publishCtx := ctx
 			if tenantID != "" {
 				channel = "orchestrator:events:" + tenantID
+				publishCtx = tenantctx.WithTenant(ctx, tenantID)
 			}
-			if pubErr := s.messaging.Publish(ctx, channel, payload); pubErr != nil {
+			if pubErr := s.messaging.Publish(publishCtx, channel, payload); pubErr != nil {
 				s.logger.Warnf("failed to publish event: %s", pubErr.Error())
 			}
 		}

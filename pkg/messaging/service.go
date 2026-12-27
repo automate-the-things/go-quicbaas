@@ -24,11 +24,12 @@ import (
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
 	"github.com/jeremyhahn/go-quicbaas/pkg/storage"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
 // Channel represents a notification channel returned by the Service.
 type Channel struct {
-	// Name is the unique channel identifier.
+	// Name is the channel identifier, unique within the tenant that owns it.
 	Name string
 
 	// Codec is the default codec for messages on this channel.
@@ -66,6 +67,12 @@ type PublishResult struct {
 }
 
 // Service defines the push notification service interface.
+//
+// A channel, its subscriptions and its messages belong to the tenant of the
+// caller that made them. The tenant is the authenticated one bound to ctx
+// (tenantctx.FromContext); a call with none is refused with a
+// tenantctx.MissingTenantError, and another tenant's channel or subscription
+// is not found.
 type Service interface {
 	// Channel operations
 	CreateChannel(ctx context.Context, name string, opts ...CreateChannelOption) (*Channel, error)
@@ -89,8 +96,8 @@ type Service interface {
 	Stop(ctx context.Context) error
 	IsRunning() bool
 
-	// Stats
-	GetStats() *Stats
+	// GetStats counts what belongs to the caller's tenant.
+	GetStats(ctx context.Context) (*Stats, error)
 }
 
 // subscriptionEntry tracks a subscription in the service.
@@ -109,8 +116,8 @@ type PushService struct {
 	deltaComputer *DeltaComputer  // For delta computation
 	dedup         *DedupStore     // Deduplication
 	running       atomic.Bool
-	subscriptions sync.Map // subscriptionID -> *subscriptionEntry
-	channels      sync.Map // channelName -> *Channel (channel metadata cache)
+	subscriptions sync.Map // tenantKey (subscription ID) -> *subscriptionEntry
+	channels      sync.Map // tenantKey (channel name) -> *Channel (channel metadata cache)
 	idSeq         atomic.Uint64
 	config        *serviceOptions
 
@@ -354,6 +361,12 @@ func (ps *PushService) CreateChannel(ctx context.Context, name string, opts ...C
 		return nil, NewServiceNotRunningError("push.CreateChannel", "create channel")
 	}
 
+	tenant, err := tenantctx.FromContext(ctx, "push.CreateChannel")
+	if err != nil {
+		return nil, err
+	}
+	key := tenantKey{tenant: tenant, name: name}
+
 	if err := validateChannelName(name); err != nil {
 		return nil, err
 	}
@@ -367,7 +380,7 @@ func (ps *PushService) CreateChannel(ctx context.Context, name string, opts ...C
 	}
 
 	// Create hub channel with options
-	hubChannel, err := ps.hub.CreateChannel(name,
+	hubChannel, err := ps.hub.CreateChannel(key.hubKey(),
 		WithBufferSize(options.bufferSize),
 		WithMaxSubscribers(options.maxSubs),
 		WithPersistent(options.persistent),
@@ -389,7 +402,7 @@ func (ps *PushService) CreateChannel(ctx context.Context, name string, opts ...C
 		TTL:         options.ttl,
 	}
 
-	ps.channels.Store(name, channel)
+	ps.channels.Store(key, channel)
 
 	ps.logger.WithFields(map[string]interface{}{
 		"channel":    name,
@@ -406,17 +419,23 @@ func (ps *PushService) DeleteChannel(ctx context.Context, name string) error {
 		return NewServiceNotRunningError("push.DeleteChannel", "delete channel")
 	}
 
+	tenant, err := tenantctx.FromContext(ctx, "push.DeleteChannel")
+	if err != nil {
+		return err
+	}
+	key := tenantKey{tenant: tenant, name: name}
+
 	if err := validateChannelName(name); err != nil {
 		return err
 	}
 
 	// Delete from hub
-	if err := ps.hub.DeleteChannel(name); err != nil {
+	if err := ps.hub.DeleteChannel(key.hubKey()); err != nil {
 		return err
 	}
 
 	// Remove from cache
-	ps.channels.Delete(name)
+	ps.channels.Delete(key)
 
 	// Remove all subscriptions for this channel. The hub's own DeleteChannel
 	// drops the channel and every subscription to it, but it deliberately
@@ -424,11 +443,12 @@ func (ps *PushService) DeleteChannel(ctx context.Context, name string) error {
 	// several channels. Here each client belongs to exactly one subscription
 	// on the deleted channel, so the subscription's end is the client's end,
 	// and the hub has to be told (#673).
-	ps.subscriptions.Range(func(key, value interface{}) bool {
+	ps.subscriptions.Range(func(subKey, value interface{}) bool {
+		owner, isKey := subKey.(tenantKey)
 		entry, ok := value.(*subscriptionEntry)
-		if ok && entry.subscription.Channel == name {
+		if isKey && ok && owner.tenant == tenant && entry.subscription.Channel == name {
 			ps.releaseClient(entry.client)
-			ps.subscriptions.Delete(key)
+			ps.subscriptions.Delete(subKey)
 		}
 		return true
 	})
@@ -451,17 +471,23 @@ func (ps *PushService) GetChannel(ctx context.Context, name string) (*Channel, e
 		return nil, NewServiceNotRunningError("push.GetChannel", "get channel")
 	}
 
+	tenant, err := tenantctx.FromContext(ctx, "push.GetChannel")
+	if err != nil {
+		return nil, err
+	}
+	key := tenantKey{tenant: tenant, name: name}
+
 	if err := validateChannelName(name); err != nil {
 		return nil, err
 	}
 
-	hubChannel, found, err := ps.hub.getChannelE(name)
+	hubChannel, found, err := ps.hub.getChannelE(key.hubKey())
 	if err != nil {
 		return nil, err
 	}
 
 	// Check cache first.
-	if cached, ok := ps.channels.Load(name); ok {
+	if cached, ok := ps.channels.Load(key); ok {
 		channel, _ := cached.(*Channel)
 		// Update dynamic counts from hub.
 		if found {
@@ -488,12 +514,12 @@ func (ps *PushService) GetChannel(ctx context.Context, name string) (*Channel, e
 	}
 
 	// Cache it
-	ps.channels.Store(name, channel)
+	ps.channels.Store(key, channel)
 
 	return channel, nil
 }
 
-// ListChannels returns all notification channels.
+// ListChannels returns the notification channels of the caller's tenant.
 //
 // AN UNAVAILABLE HUB IS AN ERROR, NOT AN EMPTY LIST (#352). This call used to
 // answer a stopped or overloaded hub with ([], nil), which a caller reads as
@@ -504,7 +530,12 @@ func (ps *PushService) ListChannels(ctx context.Context) ([]*Channel, error) {
 		return nil, NewServiceNotRunningError("push.ListChannels", "list channels")
 	}
 
-	hubChannels, err := ps.hub.listChannelsE()
+	tenant, err := tenantctx.FromContext(ctx, "push.ListChannels")
+	if err != nil {
+		return nil, err
+	}
+
+	hubChannels, err := ps.hub.listTenantChannelsE(tenant)
 	if err != nil {
 		return nil, err
 	}
@@ -514,7 +545,7 @@ func (ps *PushService) ListChannels(ctx context.Context) ([]*Channel, error) {
 		// Check cache for additional metadata.
 		var codec string
 		var maxHistory int
-		if cached, ok := ps.channels.Load(hubChannel.Name); ok {
+		if cached, ok := ps.channels.Load(tenantKey{tenant: tenant, name: hubChannel.Name}); ok {
 			cachedChannel, _ := cached.(*Channel)
 			codec = cachedChannel.Codec
 			maxHistory = cachedChannel.MaxHistory
@@ -544,6 +575,12 @@ func (ps *PushService) Subscribe(ctx context.Context, channel string, opts ...Su
 		return nil, NewServiceNotRunningError("push.Subscribe", "subscribe")
 	}
 
+	tenant, err := tenantctx.FromContext(ctx, "push.Subscribe")
+	if err != nil {
+		return nil, err
+	}
+	key := tenantKey{tenant: tenant, name: channel}
+
 	if err := validateChannelName(channel); err != nil {
 		return nil, err
 	}
@@ -566,7 +603,7 @@ func (ps *PushService) Subscribe(ctx context.Context, channel string, opts ...Su
 	// handled before its own registration was answered "client not registered",
 	// with nothing wrong in the request. Measured at 45 of 50 concurrent
 	// subscribes failing before this changed.
-	if err := ps.hub.RegisterAndSubscribe(client, channel); err != nil {
+	if err := ps.hub.RegisterAndSubscribe(client, key.hubKey()); err != nil {
 		ps.hub.UnregisterClient(client)
 		return nil, err
 	}
@@ -586,7 +623,7 @@ func (ps *PushService) Subscribe(ctx context.Context, channel string, opts ...Su
 		client:       client,
 		options:      options,
 	}
-	ps.subscriptions.Store(subscriptionID, entry)
+	ps.subscriptions.Store(tenantKey{tenant: tenant, name: subscriptionID}, entry)
 
 	ps.logger.WithFields(map[string]interface{}{
 		"subscription_id": subscriptionID,
@@ -603,12 +640,18 @@ func (ps *PushService) Unsubscribe(ctx context.Context, subscriptionID string) e
 		return NewServiceNotRunningError("push.Unsubscribe", "unsubscribe")
 	}
 
+	tenant, err := tenantctx.FromContext(ctx, "push.Unsubscribe")
+	if err != nil {
+		return err
+	}
+	key := tenantKey{tenant: tenant, name: subscriptionID}
+
 	if subscriptionID == "" {
 		return NewSubscriptionNotFoundError("push.Unsubscribe", subscriptionID)
 	}
 
 	// Load and delete subscription.
-	value, ok := ps.subscriptions.LoadAndDelete(subscriptionID)
+	value, ok := ps.subscriptions.LoadAndDelete(key)
 	if !ok {
 		return NewSubscriptionNotFoundError("push.Unsubscribe", subscriptionID)
 	}
@@ -616,7 +659,7 @@ func (ps *PushService) Unsubscribe(ctx context.Context, subscriptionID string) e
 	entry, _ := value.(*subscriptionEntry)
 
 	// Unsubscribe from channel
-	if err := ps.hub.UnsubscribeFromChannel(entry.client, entry.subscription.Channel); err != nil {
+	if err := ps.hub.UnsubscribeFromChannel(entry.client, tenantKey{tenant: tenant, name: entry.subscription.Channel}.hubKey()); err != nil {
 		ps.logger.WithError(err).WithField("subscription_id", subscriptionID).Warn("error unsubscribing from channel")
 	}
 
@@ -662,6 +705,12 @@ func (ps *PushService) Publish(ctx context.Context, channel string, payload inte
 		return nil, NewServiceNotRunningError("push.Publish", "publish")
 	}
 
+	tenant, err := tenantctx.FromContext(ctx, "push.Publish")
+	if err != nil {
+		return nil, err
+	}
+	key := tenantKey{tenant: tenant, name: channel}
+
 	if err := validateChannelName(channel); err != nil {
 		return nil, err
 	}
@@ -670,12 +719,12 @@ func (ps *PushService) Publish(ctx context.Context, channel string, payload inte
 	// is reported as such rather than deferred to the cache: the cache records
 	// what this service created, not what the hub still holds, so continuing on
 	// it publishes into a hub that already refused to be asked (#352).
-	_, found, err := ps.hub.getChannelE(channel)
+	_, found, err := ps.hub.getChannelE(key.hubKey())
 	if err != nil {
 		return nil, err
 	}
 	if !found {
-		if _, cached := ps.channels.Load(channel); !cached {
+		if _, cached := ps.channels.Load(key); !cached {
 			return nil, NewChannelNotFoundError("push.Publish", channel)
 		}
 	}
@@ -711,11 +760,12 @@ func (ps *PushService) Publish(ctx context.Context, channel string, payload inte
 		Payload:   data,
 		Timestamp: time.Now(),
 		Metadata:  options.metadata,
+		hubKey:    key.hubKey(),
 	}
 
 	// Check for duplicates if dedup is enabled
 	if ps.dedup != nil && options.dedupKey != "" {
-		dedupInfo, err := ps.dedup.CheckAndStore(ctx, channel, msg, options.dedupKey)
+		dedupInfo, err := ps.dedup.CheckAndStore(ctx, key.dedupKey(), msg, options.dedupKey)
 		if err != nil {
 			ps.logger.WithError(err).WithField("channel", channel).Warn("dedup check failed")
 			// Continue with publish on dedup error
@@ -772,6 +822,9 @@ func (ps *PushService) PublishDelta(ctx context.Context, channel string, old, ne
 
 // WatchChannel creates a subscription that watches for changes to keys with the given prefix.
 // This integrates the push service with the watch manager for key change notifications.
+//
+// The subscription is on the caller's tenant's own watch channel, so it
+// delivers what was published to that channel in that tenant and nothing else.
 func (ps *PushService) WatchChannel(ctx context.Context, keyPrefix string, opts ...SubscribeOption) (*Subscription, error) {
 	if !ps.running.Load() {
 		return nil, NewServiceNotRunningError("push.WatchChannel", "watch channel")
@@ -817,41 +870,87 @@ func (ps *PushService) WatchChannel(ctx context.Context, keyPrefix string, opts 
 	return ps.Subscribe(ctx, channelName, mergedOpts...)
 }
 
-// GetStats returns statistics about the push service.
-func (ps *PushService) GetStats() *Stats {
-	stats := &Stats{
-		TotalChannels:      int64(ps.hub.ChannelCount()),
-		TotalSubscriptions: 0,
+// GetStats returns statistics about the caller's tenant: its channels and its
+// subscriptions. A hub that is not running holds no channels, so it counts none.
+func (ps *PushService) GetStats(ctx context.Context) (*Stats, error) {
+	tenant, err := tenantctx.FromContext(ctx, "push.GetStats")
+	if err != nil {
+		return nil, err
 	}
 
-	// Count subscriptions
-	ps.subscriptions.Range(func(key, value interface{}) bool {
-		stats.TotalSubscriptions++
+	channels, err := ps.hub.listTenantChannelsE(tenant)
+	if err != nil && !stderrors.Is(err, ErrHubStopped) {
+		return nil, err
+	}
+	stats := &Stats{TotalChannels: int64(len(channels))}
+
+	ps.subscriptions.Range(func(key, _ interface{}) bool {
+		if owner, ok := key.(tenantKey); ok && owner.tenant == tenant {
+			stats.TotalSubscriptions++
+		}
 		return true
 	})
 
-	return stats
+	return stats, nil
 }
 
-// GetSubscription returns a subscription by ID.
-func (ps *PushService) GetSubscription(subscriptionID string) (*Subscription, bool) {
-	value, ok := ps.subscriptions.Load(subscriptionID)
+// subscriptionOf returns the entry of a subscription of the caller's tenant.
+// A caller with no tenant has none.
+func (ps *PushService) subscriptionOf(ctx context.Context, op, subscriptionID string) (*subscriptionEntry, bool) {
+	tenant, err := tenantctx.FromContext(ctx, op)
+	if err != nil {
+		return nil, false
+	}
+	value, ok := ps.subscriptions.Load(tenantKey{tenant: tenant, name: subscriptionID})
 	if !ok {
 		return nil, false
 	}
-	entry, _ := value.(*subscriptionEntry)
+	entry, ok := value.(*subscriptionEntry)
+	return entry, ok
+}
+
+// GetSubscription returns a subscription of the caller's tenant by ID.
+func (ps *PushService) GetSubscription(ctx context.Context, subscriptionID string) (*Subscription, bool) {
+	entry, ok := ps.subscriptionOf(ctx, "push.GetSubscription", subscriptionID)
+	if !ok {
+		return nil, false
+	}
 	return entry.subscription, true
 }
 
-// GetSubscriptionClient returns the client for a subscription.
-// This is useful for receiving messages from the subscription.
-func (ps *PushService) GetSubscriptionClient(subscriptionID string) (*Client, bool) {
-	value, ok := ps.subscriptions.Load(subscriptionID)
+// GetSubscriptionClient returns the client for a subscription of the caller's
+// tenant. This is useful for receiving messages from the subscription.
+func (ps *PushService) GetSubscriptionClient(ctx context.Context, subscriptionID string) (*Client, bool) {
+	entry, ok := ps.subscriptionOf(ctx, "push.GetSubscriptionClient", subscriptionID)
 	if !ok {
 		return nil, false
 	}
-	entry, _ := value.(*subscriptionEntry)
 	return entry.client, true
+}
+
+// GetDedupStats returns the deduplication statistics of a channel of the
+// caller's tenant. The counts are zero when deduplication is not enabled.
+func (ps *PushService) GetDedupStats(ctx context.Context, channel string) (*DedupStats, error) {
+	tenant, err := tenantctx.FromContext(ctx, "push.GetDedupStats")
+	if err != nil {
+		return nil, err
+	}
+	if channel == "" {
+		return nil, ErrEmptyChannelName
+	}
+	if ps.dedup == nil {
+		return &DedupStats{Channel: channel}, nil
+	}
+	stats, err := ps.dedup.GetStats(ctx, tenantKey{tenant: tenant, name: channel}.dedupKey())
+	if err != nil {
+		var statsErr *DedupStatsError
+		if stderrors.As(err, &statsErr) {
+			statsErr.Channel = channel
+		}
+		return nil, err
+	}
+	stats.Channel = channel
+	return stats, nil
 }
 
 // GetHub returns the underlying NotificationHub.
