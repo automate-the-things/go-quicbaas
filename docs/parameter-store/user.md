@@ -28,14 +28,15 @@ curl -X PUT "$BASE/app/prod/db/host" \
   -d "{\"value\": \"$(printf %s db.example.com | base64)\", \"tags\": {\"env\": \"prod\"}}"
 
 curl -s "$BASE/app/prod/db/host" -H "Authorization: Bearer $TOKEN" |
-  jq -r .value | base64 -d
+  jq -r .parameter.value | base64 -d
 ```
 
 ## Common tasks
 
 ### Create without replacing
 
-Send `"overwrite": false`. The write is refused when the path has a value.
+Send `"overwrite": false`. The write is refused with `409` when the path
+has a value, or an expired one that was not deleted.
 
 ### Let a parameter expire
 
@@ -87,6 +88,6 @@ curl -X DELETE "$BASE/app/prod/db/host" -H "Authorization: Bearer $TOKEN"
 | `404` for a parameter that is in the list | It has expired |
 | A list shows only paths | Add `with_values=true` |
 | `403` | The token lacks the permission in [api.md](api.md) |
-| Part of a batch set is missing | It stopped at the first failure. Correct that entry and send the batch again |
+| Part of a batch set is missing | A write failed part way and the ones after it were not made. Send the batch again |
 | A value set through MCP reads back as base64 | MCP stores the text as sent; do not encode it |
 | A gRPC list shows only the first level | `recursive` is false when it is absent; set it |
