@@ -3842,7 +3842,7 @@ lint: lint-pre ## Run linters (naming gate + golangci-lint)
 # check-nolint about 1 s each, secure-analyzer-self-test 89 s (now three stage
 # targets; its hardware stage runs only secure-analyzer-integration). secure-analyzer
 # took 616 s, so it is split per tag set; see the times above its targets.
-lint-pre: fmt-check vet-integration verify-naming check-nolint secure-analyzer secure-analyzer-self-test actionlint check-cloud-free ## Run the lint prerequisites (fmt-check, vet-integration, naming, nolint, secure-analyzer, actionlint, cloud-free deps)
+lint-pre: fmt-check vet-integration verify-naming verify-sdk-licence check-nolint secure-analyzer secure-analyzer-self-test actionlint check-cloud-free ## Run the lint prerequisites (fmt-check, vet-integration, naming, nolint, secure-analyzer, actionlint, cloud-free deps)
 
 .PHONY: actionlint
 # actionlint with shellcheck over the workflows (ci-template v1.21 make lint;
@@ -3869,7 +3869,7 @@ endif
 # #3000: CI's Lint job runs this; the vet and secure-analyzer passes of
 # lint-pre run in their own jobs, so `lint-core` plus those jobs run exactly
 # the checks of `make lint`.
-lint-core: fmt-check verify-naming check-nolint actionlint check-cloud-free ## Run the text checks, actionlint and golangci-lint (the Lint job's part of make lint)
+lint-core: fmt-check verify-naming verify-sdk-licence check-nolint actionlint check-cloud-free ## Run the text checks, actionlint and golangci-lint (the Lint job's part of make lint)
 	$(GOLANGCI_LINT_RECIPE)
 
 # The cgroup v2 file the lint recipe reads its memory cap from; tests point
@@ -6207,6 +6207,11 @@ coverage-vector: ## Run all vector package coverage
 verify-naming: ## Fail if the retired product word is back, or Seal* ships outside the documented alias surface
 	@echo "$(BLUE)verify-naming: scanning for the retired product word and non-aliased Seal* code paths...$(NC)"
 	@$(GOCMD) run ./scripts/verifynaming
+
+.PHONY: verify-sdk-licence
+verify-sdk-licence: ## Fail if a Go file under sdk/go does not carry the licence notice
+	@echo "$(BLUE)verify-sdk-licence: checking the licence notice of every Go file under sdk/go...$(NC)"
+	@$(GOCMD) run ./scripts/verifysdklicence
 
 .PHONY: check-reciprocal-pins
 check-reciprocal-pins: ## Fail when this repo's modules pin each other, or a shared first-party dep, inconsistently
