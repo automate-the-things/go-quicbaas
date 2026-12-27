@@ -119,6 +119,7 @@ func barrierStatusOverGRPC(t *testing.T, svc service.BarrierServicer) map[string
 	}
 	return map[string]any{
 		"sealed":           resp.GetSealed(),
+		"initialized":      resp.GetInitialized(),
 		"strategy":         resp.GetStrategy(),
 		"hardware_backed":  resp.GetHardwareBacked(),
 		"initialized_at":   resp.GetInitializedAt(),
@@ -163,6 +164,7 @@ func barrierStatusOverQRDBServicer(t *testing.T, client qrdbtransport.BarrierCli
 	}
 	return map[string]any{
 		"sealed":           info.Sealed,
+		"initialized":      info.Initialized,
 		"strategy":         info.Strategy,
 		"hardware_backed":  info.HardwareBacked,
 		"initialized_at":   info.InitializedAt.UTC().Format(qrdbBarrierParityTimeFormat),
@@ -378,6 +380,34 @@ func TestBarrierStatus_SealedIsIdenticalOnEveryTransport(t *testing.T) {
 			}
 			if gotValue != wantValue {
 				t.Errorf("%s: sealed barrier status %q = %v, want %v", transport, field, gotValue, wantValue)
+			}
+		}
+	}
+}
+
+// TestBarrierStatus_SealedCarriesInitializedOnEveryTransport covers the answer
+// of a node with a seal: sealed and initialized, with no strategy and no time.
+// The initialized flag is then the only sign that the barrier needs an unseal
+// and not an initialize, so no transport may drop it.
+func TestBarrierStatus_SealedCarriesInitializedOnEveryTransport(t *testing.T) {
+	client := &stubBarrierClient{statusResp: &qrdbtransport.BarrierStatusResponse{
+		Sealed:      true,
+		Initialized: true,
+	}}
+	svc := service.NewBarrierService(client)
+
+	answers := map[string]map[string]any{
+		"rest":                  barrierStatusOverREST(t, svc),
+		"grpc+unix":             barrierStatusOverGRPC(t, svc),
+		"mcp":                   barrierStatusOverMCP(t, svc),
+		"qrdb-servicer-adapter": barrierStatusOverQRDBServicer(t, client),
+	}
+
+	want := map[string]any{"sealed": true, "initialized": true, "strategy": ""}
+	for transport, got := range answers {
+		for field, wantValue := range want {
+			if gotValue, present := got[field]; !present || gotValue != wantValue {
+				t.Errorf("%s: sealed barrier status %q = %v (present %t), want %v", transport, field, gotValue, present, wantValue)
 			}
 		}
 	}
