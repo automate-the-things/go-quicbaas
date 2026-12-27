@@ -281,6 +281,10 @@ func connectSchedulerNodes(t *testing.T, urls []string) []schedulerNode {
 		opts = append(opts, quicbaas.WithTLSConfig(tlsCfg))
 	}
 
+	// The first REST endpoint may be the stopped leader: the system admin, who
+	// reads the cluster status, logs in at a node of urls instead.
+	helpers.LoginSystemAdminAt(urls[0])
+
 	nodes := make([]schedulerNode, 0, len(urls))
 	for _, url := range urls {
 		require.True(t, waitReady(t, url, 120*time.Second), "node %s must become ready", url)
@@ -299,13 +303,27 @@ func connectSchedulerNodes(t *testing.T, urls []string) []schedulerNode {
 	return nodes
 }
 
+// clusterStatusClient returns the client that reads the cluster status: the
+// route needs admin:topology, so it calls as the system admin, except on the
+// plain-HTTP stack, which runs without IAM.
+func clusterStatusClient(ctx context.Context) (*http.Client, error) {
+	if _, err := helpers.IntegrationTLSConfig(); err != nil {
+		return newInsecureHTTPClient(schedulerRequestTimeout), nil
+	}
+	return helpers.SystemAdminHTTPClient(ctx, schedulerRequestTimeout)
+}
+
 // clusterStatus reads GET /api/v1/cluster/status from one node.
 func clusterStatus(ctx context.Context, url string) (*clusterStatusView, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url+"/api/v1/cluster/status", nil)
 	if err != nil {
 		return nil, err
 	}
-	resp, err := newInsecureHTTPClient(schedulerRequestTimeout).Do(req)
+	client, err := clusterStatusClient(ctx)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		return nil, err
 	}

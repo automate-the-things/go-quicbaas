@@ -30,11 +30,13 @@ import (
 )
 
 // systemAdminRPCs is the set of cluster RPCs whose permission go-qrdb
-// registers for the system tenant only (add_member, remove_member,
-// start_shard and the rebalance verbs). The system admin calls these; every
-// other RPC of a cluster connection is called as the tenant operator, whose
-// Operator role holds the entity verbs and admin:status.
+// registers for the system tenant only (topology, shard_state, add_member,
+// remove_member, start_shard and the rebalance verbs). The system admin calls
+// these; every other RPC of a cluster connection is called as the tenant
+// operator, whose Operator role holds the entity verbs.
 var systemAdminRPCs = map[string]struct{}{
+	pb.QuicBaaS_ClusterStatus_FullMethodName:        {},
+	pb.QuicBaaS_GetLeader_FullMethodName:            {},
 	pb.QuicBaaS_AddNode_FullMethodName:              {},
 	pb.QuicBaaS_RemoveNode_FullMethodName:           {},
 	pb.QuicBaaS_CreateShard_FullMethodName:          {},
@@ -45,6 +47,10 @@ var systemAdminRPCs = map[string]struct{}{
 // systemAdminRoutes is systemAdminRPCs for REST: the method and the first
 // four path segments of each route the system admin calls.
 var systemAdminRoutes = map[string]struct{}{
+	http.MethodGet + " /api/v1/cluster/status":     {},
+	http.MethodGet + " /api/v1/cluster/leader":     {},
+	http.MethodGet + " /api/v1/cluster/nodes":      {},
+	http.MethodGet + " /api/v1/cluster/shards":     {},
 	http.MethodPost + " /api/v1/cluster/nodes":     {},
 	http.MethodDelete + " /api/v1/cluster/nodes":   {},
 	http.MethodPost + " /api/v1/cluster/shards":    {},
@@ -89,21 +95,27 @@ func (c *clusterPrincipalCredentials) RequireTransportSecurity() bool {
 }
 
 // withTenantOperator is the dial option of a connection that only reads and
-// writes entities and reads the cluster status: every RPC carries the tenant
-// operator's bearer.
+// writes entities: every RPC carries the tenant operator's bearer.
 func withTenantOperator(t *testing.T) grpc.DialOption {
 	t.Helper()
 	return grpc.WithPerRPCCredentials(helpers.TenantOperatorGRPCCredentials(t))
 }
 
-// withClusterPrincipals is the dial option of a connection that also changes
-// the cluster: the RPCs of systemAdminRPCs carry the system admin's bearer and
+// withClusterPrincipals is the dial option of a connection that also reads
+// the cluster status or changes the cluster: the RPCs of systemAdminRPCs carry the system admin's bearer and
 // every other RPC the tenant operator's.
 func withClusterPrincipals(t *testing.T) grpc.DialOption {
 	t.Helper()
+	return withClusterPrincipalsAt(t, helpers.GetRESTEndpoints()[0])
+}
+
+// withClusterPrincipalsAt is withClusterPrincipals with both bearers logged in
+// at loginURL, a node's REST endpoint.
+func withClusterPrincipalsAt(t *testing.T, loginURL string) grpc.DialOption {
+	t.Helper()
 	return grpc.WithPerRPCCredentials(&clusterPrincipalCredentials{
-		systemAdmin:    helpers.SystemAdminGRPCCredentials(t),
-		tenantOperator: helpers.TenantOperatorGRPCCredentials(t),
+		systemAdmin:    helpers.SystemAdminGRPCCredentialsAt(t, loginURL),
+		tenantOperator: helpers.TenantOperatorGRPCCredentialsAt(t, loginURL),
 	})
 }
 

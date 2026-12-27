@@ -58,23 +58,23 @@ func dialClusterNode(t *testing.T, endpoint string) pb.QuicBaaSClient {
 	require.NoError(t, err, "the crash test needs the stack's CA; set %s", helpers.IntegrationCAFileEnv)
 	conn, err := grpc.NewClient(endpoint,
 		grpc.WithTransportCredentials(credentials.NewTLS(cfg)),
-		withTenantOperator(t),
+		withClusterPrincipals(t),
 	)
 	require.NoError(t, err, "dial %s", endpoint)
 	t.Cleanup(func() { _ = conn.Close() })
 	return pb.NewQuicBaaSClient(conn)
 }
 
-// dialClusterNodeAt is dialClusterNode with the bearer logged in at loginURL,
+// dialClusterNodeAt is dialClusterNode with the bearers logged in at loginURL,
 // the REST endpoint of the node at endpoint, so the node called is the node
-// that issued the bearer.
+// that issued them.
 func dialClusterNodeAt(t *testing.T, endpoint, loginURL string) pb.QuicBaaSClient {
 	t.Helper()
 	cfg, err := helpers.IntegrationTLSConfig()
 	require.NoError(t, err, "the crash test needs the stack's CA; set %s", helpers.IntegrationCAFileEnv)
 	conn, err := grpc.NewClient(endpoint,
 		grpc.WithTransportCredentials(credentials.NewTLS(cfg)),
-		grpc.WithPerRPCCredentials(helpers.TenantOperatorGRPCCredentialsAt(t, loginURL)),
+		withClusterPrincipalsAt(t, loginURL),
 	)
 	require.NoError(t, err, "dial %s", endpoint)
 	t.Cleanup(func() { _ = conn.Close() })

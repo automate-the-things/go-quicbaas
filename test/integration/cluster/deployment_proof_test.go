@@ -133,7 +133,7 @@ func TestDeploymentProof_OneBuildFormsAndServes(t *testing.T) {
 	// Every node lists members 1, 2 and 3 (the compose QUICBAAS_RAFT_NODE_ID
 	// values); the status's own node_id is not the responding node's.
 	ids := []uint64{1, 2, 3}
-	statusClient := newTenantOperatorRESTClient(t, deploymentProofRequestTimeout)
+	statusClient := newClusterPrincipalsRESTClient(t, deploymentProofRequestTimeout)
 	for _, url := range urls {
 		status, err := dpStatus(t.Context(), statusClient, url)
 		require.NoError(t, err, "cluster status of %s", url)
@@ -202,6 +202,8 @@ func TestDeploymentProof_AfterLeaderStop(t *testing.T) {
 	keyPEM, err := os.ReadFile(state.operatorKeyPath)
 	require.NoError(t, err, "read %s", state.operatorKeyPath)
 	helpers.AdoptTenantOperator(survivors[0], state.tenantID, certPEM, keyPEM)
+	// So does the system admin, who reads the cluster status.
+	helpers.LoginSystemAdminAt(survivors[0])
 
 	newLeader, newLeaderURL := dpWaitForLeader(t, survivors, state.leaderNodeID)
 	t.Logf("node %d (%s) leads the platform shard after node %d was stopped",
@@ -297,8 +299,8 @@ func dpWaitForLeader(t *testing.T, urls []string, former uint64) (leaderID uint6
 	// The node ID in /api/v1/cluster/status is not the responding node's, so
 	// the leader's URL comes from the compose mapping, never from that field.
 	ids := dpNodeIDs(t)
-	// /api/v1/cluster/status needs admin:status, which the tenant operator holds.
-	client := newTenantOperatorRESTClient(t, deploymentProofRequestTimeout)
+	// /api/v1/cluster/status needs admin:topology, which the system admin holds.
+	client := newClusterPrincipalsRESTClient(t, deploymentProofRequestTimeout)
 	pollUntil(t, 90*time.Second, "agreed platform-shard leader", func(ctx context.Context) (bool, error) {
 		var agreed uint64
 		for _, url := range urls {

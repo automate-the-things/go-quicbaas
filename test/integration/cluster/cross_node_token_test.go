@@ -35,7 +35,8 @@ func TestClusterCrossNodeToken(t *testing.T) {
 		"cross-node token verification needs at least two REST endpoints")
 
 	// Issued at endpoints[0]: the helpers log in at the first REST endpoint.
-	bearer := helpers.TenantOperatorBearer(t)
+	// The system admin's, because the route needs admin:topology.
+	bearer := helpers.SystemAdminBearer(t)
 	require.NotEmpty(t, bearer)
 
 	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet,
