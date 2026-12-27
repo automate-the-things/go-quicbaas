@@ -128,7 +128,8 @@ cli_files() {
 	cli-7)
 		echo agent_catalog_test.go crypto_test.go data_crosstransport_test.go \
 			data_test.go dynamic_secrets_test.go rag_test.go \
-			transaction_test.go trust_test.go trusted_ca_test.go \
+			secrets_seal_test.go transaction_test.go \
+			trust_test.go trusted_ca_test.go \
 			xkms_login_exchange_test.go
 		;;
 	esac
@@ -150,8 +151,8 @@ iam_files() {
 			auth_cluster_test.go auth_views_a_test.go \
 			auth_views_d_test.go auth_views_e_test.go \
 			auth_views_r_test.go auth_views_s_test.go \
-			daemon_rest_guard_test.go gdpr_test.go \
-			grpc_unmapped_test.go iam_test.go \
+			daemon_rest_guard_test.go gdpr_by_id_tenant_test.go \
+			gdpr_test.go grpc_unmapped_test.go iam_test.go \
 			multiprotocol_test.go oidc_test.go session_guard_test.go \
 			shared_tenant_test.go tenant_provision_test.go \
 			tenant_test.go

@@ -28,6 +28,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
 // =============================================================================
@@ -861,4 +862,70 @@ func TestExecuteIAMIdentityListUserIdentities(t *testing.T) {
 			wantErr: true,
 		},
 	})
+}
+
+func TestIdentityLinkToolsStayInTheCallersTenant(t *testing.T) {
+	tools := []struct {
+		name string
+		args map[string]interface{}
+	}{
+		{"quicbaas_iam_identity_linkidentity", map[string]interface{}{"user_id": "30001", "provider_id": "google", "external_token": "ext-token-123"}},
+		{"quicbaas_iam_identity_unlinkidentity", map[string]interface{}{"user_id": "30001", "provider_id": "google"}},
+		{"quicbaas_iam_identity_listuseridentities", map[string]interface{}{"user_id": "30001"}},
+	}
+	withTenant := func(args map[string]interface{}, tenant string) map[string]interface{} {
+		out := map[string]interface{}{}
+		for k, v := range args {
+			out[k] = v
+		}
+		if tenant != "" {
+			out["tenant_id"] = tenant
+		}
+		return out
+	}
+	type received struct {
+		called bool
+		tenant string
+	}
+	newRegistry := func(t *testing.T, got *received) *ToolRegistry {
+		record := func(tenantID string) {
+			got.called = true
+			got.tenant = tenantID
+		}
+		return newFederationRegistry(t, &mockFederationManager{
+			linkAccountFn: func(_ context.Context, _ uint64, tenantID, _, _ string) error {
+				record(tenantID)
+				return nil
+			},
+			unlinkAccountFn: func(_ context.Context, _ uint64, tenantID, _ string) error {
+				record(tenantID)
+				return nil
+			},
+			getUserLinksFn: func(_ context.Context, _ uint64, tenantID string) ([]*iam.FederatedIdentity, error) {
+				record(tenantID)
+				return nil, nil
+			},
+		})
+	}
+	ctx := tenantctx.WithTenant(context.Background(), "acme")
+	for _, tool := range tools {
+		t.Run(tool.name+"/another tenant", func(t *testing.T) {
+			got := &received{}
+			reg := newRegistry(t, got)
+			_, err := reg.executeIAMTool(ctx, tool.name, withTenant(tool.args, "globex"))
+			var cross *tenantctx.CrossTenantError
+			assert.ErrorAs(t, err, &cross)
+			assert.False(t, got.called, "federation manager reached with tenant %q", got.tenant)
+		})
+		for _, named := range []string{"acme", ""} {
+			t.Run(tool.name+"/own tenant "+named, func(t *testing.T) {
+				got := &received{}
+				reg := newRegistry(t, got)
+				_, err := reg.executeIAMTool(ctx, tool.name, withTenant(tool.args, named))
+				require.NoError(t, err)
+				assert.True(t, got.called)
+				assert.Equal(t, "acme", got.tenant)
+			})
+		}
+	}
 }
