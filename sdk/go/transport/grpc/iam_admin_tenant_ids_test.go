@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"google.golang.org/grpc"
+	"google.golang.org/protobuf/proto"
 
 	iampb "github.com/jeremyhahn/go-quicbaas/api/proto/iam"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
@@ -113,8 +114,8 @@ func TestUpdateAdminAssignment_KeepsActiveAndExpiry(t *testing.T) {
 	if !reflect.DeepEqual(got.GetPermissions(), []string{"user:read"}) {
 		t.Errorf("permissions = %v", got.GetPermissions())
 	}
-	if got.Active != nil {
-		t.Errorf("active = %v, want absent", *got.Active)
+	if paths := got.GetUpdateMask().GetPaths(); !reflect.DeepEqual(paths, []string{"permissions"}) {
+		t.Errorf("update_mask = %v, want [permissions]", paths)
 	}
 	if got.GetExpiresAt() != nil {
 		t.Errorf("expires_at = %v, want absent", got.GetExpiresAt())
@@ -130,8 +131,12 @@ func TestUpdateAdminAssignment_SendsWhatTheCallerSet(t *testing.T) {
 		got := recordAssignmentUpdate(t, &iam.UpdateAdminAssignmentRequest{
 			Status: &status, ExpiresAt: expiry, Constraints: assignmentConstraints(),
 		})
-		if got.Active == nil || *got.Active != want {
-			t.Errorf("status %v: active = %v (present: %v), want %v", status, got.GetActive(), got.Active != nil, want)
+		if got.GetActive() != want {
+			t.Errorf("status %v: active = %v, want %v", status, got.GetActive(), want)
+		}
+		wantMask := []string{"denied_permissions", "resource_scopes", "expires_at", "active"}
+		if paths := got.GetUpdateMask().GetPaths(); !reflect.DeepEqual(paths, wantMask) {
+			t.Errorf("status %v: update_mask = %v, want %v", status, paths, wantMask)
 		}
 		if !got.GetExpiresAt().AsTime().Equal(expiry) {
 			t.Errorf("expires_at = %v, want %v", got.GetExpiresAt(), expiry)
@@ -149,8 +154,41 @@ func TestUpdateAdminAssignment_TopLevelActive(t *testing.T) {
 		if _, err := (&iamHandler{}).handleUpdateAdminAssignment(context.Background(), client, req); err != nil {
 			t.Fatalf("handleUpdateAdminAssignment() = %v", err)
 		}
-		if client.update.Active == nil || *client.update.Active != want {
-			t.Errorf("active = %v (present: %v), want %v", client.update.GetActive(), client.update.Active != nil, want)
+		if client.update.GetActive() != want {
+			t.Errorf("active = %v, want %v", client.update.GetActive(), want)
+		}
+		if paths := client.update.GetUpdateMask().GetPaths(); !reflect.DeepEqual(paths, []string{"active"}) {
+			t.Errorf("update_mask = %v, want [active]", paths)
+		}
+	}
+}
+
+// TestUpdateAdminAssignment_SerializedMask: the mask is on the wire, so the
+// server can tell an active the caller left out from active=false. An update
+// that sets nothing still sends one.
+func TestUpdateAdminAssignment_SerializedMask(t *testing.T) {
+	suspended := iam.AdminAssignmentStatusSuspended
+	for name, tc := range map[string]struct {
+		update *iam.UpdateAdminAssignmentRequest
+		want   []string
+	}{
+		"active left out": {&iam.UpdateAdminAssignmentRequest{Permissions: []string{"user:read"}}, []string{"permissions"}},
+		"active false":    {&iam.UpdateAdminAssignmentRequest{Status: &suspended}, []string{"active"}},
+		"nothing set":     {&iam.UpdateAdminAssignmentRequest{}, nil},
+	} {
+		wire, err := proto.Marshal(recordAssignmentUpdate(t, tc.update))
+		if err != nil {
+			t.Fatalf("%s: Marshal() = %v", name, err)
+		}
+		got := &iampb.UpdateAdminAssignmentRequest{}
+		if err := proto.Unmarshal(wire, got); err != nil {
+			t.Fatalf("%s: Unmarshal() = %v", name, err)
+		}
+		if got.GetUpdateMask() == nil || !reflect.DeepEqual(got.GetUpdateMask().GetPaths(), tc.want) {
+			t.Errorf("%s: update_mask = %v, want %v", name, got.GetUpdateMask(), tc.want)
+		}
+		if got.GetActive() {
+			t.Errorf("%s: active = true", name)
 		}
 	}
 }

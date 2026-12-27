@@ -6,6 +6,7 @@ option go_package = "github.com/jeremyhahn/go-quicbaas/api/proto/iam;iam";
 
 import "google/protobuf/timestamp.proto";
 import "google/protobuf/duration.proto";
+import "google/protobuf/field_mask.proto";
 import "pkg/api/grpc/proto/qrdbv1/authz.proto";
 
 // IAM Service for identity and access management
@@ -1142,10 +1143,16 @@ message UpdateAdminAssignmentRequest {
   repeated string denied_permissions = 5;
   repeated ResourceScope resource_scopes = 6;
   google.protobuf.Timestamp expires_at = 7;
-  // active is applied only when it is present: an update that leaves it out
-  // keeps the state the assignment has.
-  optional bool active = 8;
+  // active is false when a client leaves it out, so an update without an
+  // update_mask always sets the state.
+  bool active = 8;
   map<string, string> metadata = 9;
+  // update_mask names the fields of this message the update changes, by their
+  // names here. A named list that is empty clears the stored one; a field that
+  // is not named keeps its stored value, and a mask that names nothing changes
+  // nothing. Without a mask, active is always applied and every other field is
+  // applied when it is set.
+  google.protobuf.FieldMask update_mask = 10;
 }
 
 // DeleteAdminAssignmentRequest deletes an admin assignment

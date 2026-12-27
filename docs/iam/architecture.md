@@ -304,6 +304,11 @@ quicbaas iam admin assignment create \
 An update changes only the fields it carries. A field that is left out keeps its
 stored value, including `active`, `expires_at` and `tenant_ids`.
 
+On gRPC, `update_mask` names the fields an update changes. A named list that is
+empty clears the stored one. The Go SDK always sends the mask. An update without
+a mask, from a client built before the mask existed, always applies `active`,
+and an absent `active` is `false`: it deactivates the assignment.
+
 The Go SDK sets `denied_permissions` and `resource_scopes` through
 `AdminConstraints.DeniedOperations` and `AdminConstraints.ResourceFilters`. An
 assignment stores no other constraint. The SDK refuses a create or update that
