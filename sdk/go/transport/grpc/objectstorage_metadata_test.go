@@ -52,7 +52,7 @@ func (m *metadataObjectStorageServer) HeadObject(_ context.Context, req *pb.Head
 
 func (m *metadataObjectStorageServer) DeleteObject(_ context.Context, req *pb.DeleteObjectRequest) (*pb.DeleteObjectResponse, error) {
 	m.deleteReq = req
-	return &pb.DeleteObjectResponse{Key: req.Key, Deleted: true, Permanent: m.permanent}, nil
+	return &pb.DeleteObjectResponse{Key: req.Key, Deleted: true, Permanent: m.permanent, Size: 5 << 30}, nil
 }
 
 // GetObject and HeadObject carry the service's creation and modification
@@ -106,6 +106,9 @@ func TestObjectStorageHandler_MetadataSurvivesTheWire(t *testing.T) {
 	if !del.Permanent {
 		t.Error("DeleteObject lost the server's permanent outcome")
 	}
+	if del.Size != 5<<30 {
+		t.Errorf("DeleteObject size = %d, want %d", del.Size, int64(5<<30))
+	}
 }
 
 // The field readers return zero for a field the message does not declare or
@@ -129,6 +132,15 @@ func TestObjectStorageFieldReaders(t *testing.T) {
 	}
 	if got := osInt32Field(&pb.HeadObjectResponse{Key: "k"}, "key", 1); got != 0 {
 		t.Errorf("osInt32Field on a string field = %d", got)
+	}
+	if got := osInt64Field(older, "size", osDeleteSizeField); got != 0 {
+		t.Errorf("osInt64Field on an unset field = %d", got)
+	}
+	if got := osInt64Field(older, "key", 1); got != 0 {
+		t.Errorf("osInt64Field on a string field = %d", got)
+	}
+	if got := osInt64Field(&pb.DeleteObjectResponse{Size: -1}, "size", osDeleteSizeField); got != 0 {
+		t.Errorf("osInt64Field on a negative size = %d", got)
 	}
 	ts := time.Date(2026, 1, 1, 0, 0, 0, 1, time.UTC)
 	if got := osTimestampField(&pb.GetObjectResponse{CreatedAt: timestamppb.New(ts)}, "created_at", osGetCreatedAtField); got != ts.UnixNano() {
@@ -181,7 +193,22 @@ func TestObjectStorageFieldReaders_UnknownFields(t *testing.T) {
 	if got := osStringField(olderHead, "backend", osHeadBackendField); got != "s3-west" {
 		t.Errorf("head backend from unknown fields = %q", got)
 	}
+
+	delWire, err := proto.Marshal(&pb.DeleteObjectResponse{Key: "docs:a", Size: 5 << 30})
+	if err != nil {
+		t.Fatal(err)
+	}
+	olderDel := &emptypb.Empty{}
+	if err := proto.Unmarshal(delWire, olderDel); err != nil {
+		t.Fatal(err)
+	}
+	if got := osInt64Field(olderDel, "size", osDeleteSizeField); got != 5<<30 {
+		t.Errorf("deleted size from unknown fields = %d, want %d", got, int64(5<<30))
+	}
 	// A field number carried with another wire type is not misread.
+	if got := osInt64Field(older, "tenant_id", osGetTenantIDField); got != 0 {
+		t.Errorf("64-bit varint read of a string field = %d", got)
+	}
 	if got := osInt32Field(older, "tenant_id", osGetTenantIDField); got != 0 {
 		t.Errorf("varint read of a string field = %d", got)
 	}

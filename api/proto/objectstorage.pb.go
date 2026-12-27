@@ -1765,7 +1765,9 @@ type DeleteObjectResponse struct {
 	// deleted_at is when the deletion occurred.
 	DeletedAt *timestamppb.Timestamp `protobuf:"bytes,3,opt,name=deleted_at,json=deletedAt,proto3" json:"deleted_at,omitempty"`
 	// permanent indicates if the deletion was permanent.
-	Permanent     bool `protobuf:"varint,4,opt,name=permanent,proto3" json:"permanent,omitempty"`
+	Permanent bool `protobuf:"varint,4,opt,name=permanent,proto3" json:"permanent,omitempty"`
+	// size is the size of the deleted object in bytes.
+	Size          int64 `protobuf:"varint,16,opt,name=size,proto3" json:"size,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1826,6 +1828,13 @@ func (x *DeleteObjectResponse) GetPermanent() bool {
 		return x.Permanent
 	}
 	return false
+}
+
+func (x *DeleteObjectResponse) GetSize() int64 {
+	if x != nil {
+		return x.Size
+	}
+	return 0
 }
 
 // HeadObjectRequest retrieves object metadata without the body.
@@ -6924,13 +6933,14 @@ const file_api_proto_objectstorage_proto_rawDesc = "" +
 	"\tpermanent\x18\x03 \x01(\bR\tpermanent\x12\x18\n" +
 	"\aversion\x18\x04 \x01(\x04R\aversion\x12\x1d\n" +
 	"\n" +
-	"timeout_ms\x18\x05 \x01(\x03R\ttimeoutMsJ\x04\b\x06\x10\v\"\xa1\x01\n" +
+	"timeout_ms\x18\x05 \x01(\x03R\ttimeoutMsJ\x04\b\x06\x10\v\"\xb5\x01\n" +
 	"\x14DeleteObjectResponse\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x18\n" +
 	"\adeleted\x18\x02 \x01(\bR\adeleted\x129\n" +
 	"\n" +
 	"deleted_at\x18\x03 \x01(\v2\x1a.google.protobuf.TimestampR\tdeletedAt\x12\x1c\n" +
-	"\tpermanent\x18\x04 \x01(\bR\tpermanentJ\x04\b\x05\x10\v\"\x81\x01\n" +
+	"\tpermanent\x18\x04 \x01(\bR\tpermanent\x12\x12\n" +
+	"\x04size\x18\x10 \x01(\x03R\x04sizeJ\x04\b\x05\x10\v\"\x81\x01\n" +
 	"\x11HeadObjectRequest\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x1b\n" +
 	"\ttenant_id\x18\x02 \x01(\tR\btenantId\x12\x18\n" +

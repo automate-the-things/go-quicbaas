@@ -605,10 +605,11 @@ func TestObjectSDK_ConvertersMapFields(t *testing.T) {
 	assert.Equal(t, tags, get.Tags)
 	assert.True(t, get.Found)
 
-	del := objectDeleteRespToProto(&objectstorage.DeleteObjectResponse{Key: "ns:a", Success: true, Timestamp: ns})
+	del := objectDeleteRespToProto(&objectstorage.DeleteObjectResponse{Key: "ns:a", Success: true, Timestamp: ns, Size: 9})
 	assert.Equal(t, "ns/a", del.Key)
 	assert.True(t, del.Deleted)
 	assert.Equal(t, ts, del.DeletedAt.AsTime())
+	assert.Equal(t, int64(9), del.Size)
 	assert.False(t, del.Permanent, "permanent only when the server says so")
 	assert.True(t, objectDeleteRespToProto(&objectstorage.DeleteObjectResponse{Success: true, Permanent: true}).Permanent)
 	assert.False(t, objectDeleteRespToProto(&objectstorage.DeleteObjectResponse{Permanent: true}).Permanent)

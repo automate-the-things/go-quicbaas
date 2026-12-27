@@ -590,7 +590,7 @@ func TestObjectStorageServer_ResponsesCarryServiceMetadata(t *testing.T) {
 			return &service.HeadObjectResponse{Key: req.Key, Exists: true, TenantID: "owner", Backend: "s3-east", ReplicaCount: 3, CreatedAt: created.UnixNano()}, nil
 		},
 		deleteObjectFunc: func(_ context.Context, req *service.DeleteObjectRequest) (*service.DeleteObjectResponse, error) {
-			return &service.DeleteObjectResponse{Key: req.Key, Success: true, Permanent: req.Key == "ns:all"}, nil
+			return &service.DeleteObjectResponse{Key: req.Key, Success: true, Permanent: req.Key == "ns:all", Size: 5 << 30}, nil
 		},
 	}
 	server := NewObjectStorageServer(mockSvc).(*objectStorageServer)
@@ -613,6 +613,7 @@ func TestObjectStorageServer_ResponsesCarryServiceMetadata(t *testing.T) {
 	del, err := server.DeleteObject(ctx, &pb.DeleteObjectRequest{Permanent: true, Key: "ns:all", TenantId: "owner"})
 	require.NoError(t, err)
 	assert.True(t, del.Permanent)
+	assert.Equal(t, int64(5<<30), del.Size)
 	del, err = server.DeleteObject(ctx, &pb.DeleteObjectRequest{Permanent: true, Key: "ns:partial", TenantId: "owner"})
 	require.NoError(t, err)
 	assert.True(t, del.Deleted)
