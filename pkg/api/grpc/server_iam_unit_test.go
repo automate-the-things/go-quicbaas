@@ -270,6 +270,7 @@ func TestIAMServer_CreateAdminAssignment_ServiceError(t *testing.T) {
 		UserId:    "1",
 		AdminRole: iampb.AdminRole_ADMIN_ROLE_TENANT_ADMIN,
 		GrantedBy: "admin-1",
+		TenantIds: []string{"t-1"},
 	})
 	require.Error(t, err)
 	assert.Equal(t, codes.Internal, status.Code(err))
@@ -281,6 +282,8 @@ func TestIAMServer_CreateAdminAssignment_ServiceError(t *testing.T) {
 
 func TestIAMServer_UpdateAdminAssignment_ServiceError(t *testing.T) {
 	srv, svc := newTestIAMServer(t)
+	svc.On("GetAdminAssignment", mock.Anything, "a-1").
+		Return(&iam.AdminAssignment{ID: "a-1", TenantIDs: []string{"t-1"}}, nil)
 	svc.On("UpdateAdminAssignment", mock.Anything, "a-1", mock.Anything).
 		Return(nil, &dberrors.QBError{Code: dberrors.ErrNotFound, Op: "test"})
 

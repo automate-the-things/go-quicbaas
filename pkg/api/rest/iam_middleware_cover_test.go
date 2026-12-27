@@ -105,8 +105,9 @@ func startTenantImpersonation(t *testing.T, mockSvc *mockQuicBaaSWithAdmin) *iam
 	})
 	require.NoError(t, err)
 
+	// The tenant is bound as injectPrincipal binds it from the subject.
 	session, err := mockSvc.adminManager.StartImpersonation(
-		ctxWithTestUser(ctx, 50100, "tenant_1"),
+		tenantctx.WithTenant(ctxWithTestUser(ctx, 50100, "tenant_1"), "tenant_1"),
 		&iam.StartImpersonationOptions{
 			TargetUserID: 50001,
 			TenantID:     "tenant_1",
