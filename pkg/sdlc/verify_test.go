@@ -123,7 +123,7 @@ func TestValidateInContainer_AFailureCarriesBothStreamsAsEvidence(t *testing.T) 
 // do, whole lines, with the omission stated — and the lines that NAME the
 // failure are gathered from the whole output first, because `go test -v`
 // prints tens of thousands of PASS lines after the failing package and the
-// tail alone showed the worker a bare `FAIL` (go-quicbaas#62, 2026-09-21).
+// tail alone would show the worker a bare `FAIL`.
 func TestValidateInContainer_TheEvidenceIsBoundedToTheOutputsTail(t *testing.T) {
 	rig := newVerifyRig(t, "/workspace/api", "make test")
 	var out strings.Builder
@@ -319,12 +319,12 @@ func TestValidateInContainer_AContainerThatCouldNotRunTheCommandIsAnError(t *tes
 // verificationSummary — what the record says (go-quicbaas#1037)
 // =============================================================================
 
-// makeEnvNoise is GNU make 4.4's harmless first line on go-luks2
-// (go-luks2#205), which the record used to report as the failure.
+// makeEnvNoise is a harmless first line GNU make 4.4 prints, which the record
+// must not report as the failure.
 const makeEnvNoise = "env: can't execute 'GOPATH': No such file or directory"
 
 // TestVerificationSummary_AFailureCarriesItsFailingLinesNotItsFirst: the
-// recorded output of go-luks2#12 — noise first, the failure at the end.
+// output has noise first and the failure at the end.
 func TestVerificationSummary_AFailureCarriesItsFailingLinesNotItsFirst(t *testing.T) {
 	var stdout strings.Builder
 	stdout.WriteString("exit code: 2\n\n")
