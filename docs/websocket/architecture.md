@@ -6,8 +6,9 @@
 ## State
 
 `pkg/api/websocket` is a library package. Only its own `subprotocol` package
-imports it, no listener mounts `Server.HandleHTTP`, and there is no WebSocket route. A running
-`quicbaasd` accepts no WebSocket connection. This page describes the package.
+imports it, no listener mounts `Server.HandleHTTP`, and there is no WebSocket
+route. A running `quicbaasd` accepts no WebSocket connection. This page
+describes the package.
 
 ## Components
 
