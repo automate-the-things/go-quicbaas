@@ -490,6 +490,10 @@ or that names the host it must run on, is not moved.
 
 Limits:
 
+- A review can be moved only while its checkout is made: after its spawn is
+  recorded and before its first prompt. A sweep that comes later orders the move
+  too late, and it is recorded as `failed`. A spec does not steer where a new
+  review is spawned.
 - The live load that admission reads counts the sessions of the leader's own
   process, not those of other control-plane nodes.
 - If the leader stops between a move and its record, the move has no record.
