@@ -259,7 +259,7 @@ func TestSign_CoversProbesAndRestartPolicy(t *testing.T) {
 	unknown := &SignedManifest{
 		Payload:   payload,
 		KeyID:     "k1",
-		Signature: ed25519.Sign(key, append([]byte(manifestDomain), payload...)),
+		Signature: ed25519.Sign(key, append([]byte(ManifestDomain), payload...)),
 	}
 	if _, err := ring.Verify(unknown); !errors.Is(err, ErrInvalidManifest) || errors.Is(err, ErrSignature) {
 		t.Fatalf("an unknown key inside a probe: Verify = %v, want an invalid manifest", err)
@@ -284,7 +284,7 @@ func TestVerify_RestartPolicyNames(t *testing.T) {
 	pub, key, _ := ed25519.GenerateKey(rand.Reader)
 	ring := Keyring{"k1": pub}
 	verifyManifest := func(payload []byte) (*Manifest, error) {
-		sig := ed25519.Sign(key, append([]byte(manifestDomain), payload...))
+		sig := ed25519.Sign(key, append([]byte(ManifestDomain), payload...))
 		return ring.Verify(&SignedManifest{Payload: payload, KeyID: "k1", Signature: sig})
 	}
 	verifyJob := func(payload []byte) (*JobManifest, error) {
@@ -384,7 +384,7 @@ func TestVerify_RefusesANullProbeOrPolicy(t *testing.T) {
 		verify func([]byte) error
 	}{
 		{"manifest", marshal(execProbed()), nil, func(p []byte) error {
-			_, err := ring.Verify(&SignedManifest{Payload: p, KeyID: "k1", Signature: ed25519.Sign(key, append([]byte(manifestDomain), p...))})
+			_, err := ring.Verify(&SignedManifest{Payload: p, KeyID: "k1", Signature: ed25519.Sign(key, append([]byte(ManifestDomain), p...))})
 			return err
 		}},
 		{"release", marshal(rel), []string{"manifest"}, func(p []byte) error {
@@ -414,6 +414,7 @@ func TestVerify_RefusesANullProbeOrPolicy(t *testing.T) {
 		{"null in exec.command", []string{"containers", "2", "readinessProbe", "exec", "command"}, `[null,"--now"]`, "containers[2].readinessProbe.exec.command[0]", true},
 		{"null argument in exec.command", []string{"containers", "2", "readinessProbe", "exec", "command"}, `["/bin/ready",null]`, "containers[2].readinessProbe.exec.command[1]", true},
 		{"null restart policy", []string{"restartPolicy"}, `null`, "restartPolicy", false},
+		{"null isolation class", []string{"isolationClass"}, `null`, "isolationClass", false},
 	}
 	for _, f := range forms {
 		if err := f.verify(f.base); err != nil {

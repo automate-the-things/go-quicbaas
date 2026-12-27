@@ -68,9 +68,14 @@ func localNamesDeploy(t *testing.T, profile xkmssdk.TemplateValidator, controlPl
 	origFactory := fleetDeployServiceFactory
 	fleetDeployServiceFactory = func([]byte) (service.FleetDeployService, error) {
 		*built++
-		return &stubDeployService{fn: func(context.Context, *deploy.Spec) (*deploy.Result, error) {
-			return &deploy.Result{}, nil
-		}}, nil
+		return &stubDeployService{
+			fn: func(context.Context, *deploy.Spec) (*deploy.Result, error) {
+				return &deploy.Result{}, nil
+			},
+			preflight: func(_ context.Context, spec *deploy.Spec) (*deploy.PreflightReport, error) {
+				return &deploy.PreflightReport{Host: spec.Host}, nil
+			},
+		}, nil
 	}
 	t.Cleanup(func() {
 		resolveDeployFleetNodeProfile, resolveDeployControlPlaneNames, resolveDeployNodeLinkTrust = origProfile, origNames, origTrust
@@ -116,5 +121,82 @@ func TestFleetDeploy_LocalSharedHostnameAllowed(t *testing.T) {
 	}
 	if *reads != 1 || *built != 1 {
 		t.Fatalf("member CAs read %d times, deploy services built %d, want 1 and 1", *reads, *built)
+	}
+}
+
+// preflightOnly makes the deploy a --preflight for this test. Call it once the
+// command is built: registering the flags resets their variables.
+func preflightOnly(t *testing.T) {
+	t.Helper()
+	deployPreflightOnly = true
+	t.Cleanup(func() { deployPreflightOnly = false })
+}
+
+// A preflight in a build without the CA's fleet-node profile runs the other
+// checks and then fails: the names of the node certificate were not checked.
+func TestFleetDeploy_LocalPreflightWithoutProfileFails(t *testing.T) {
+	_, built := localNamesDeploy(t, nil, nil)
+	cmd := underRoot(t, newFleetDeployCommand(), "--local", "--server", "https://c:8443")
+	preflightOnly(t)
+
+	err := runFleetDeploy(cmd, nil)
+
+	var unchecked *LocalNamesUncheckedError
+	if !errors.As(err, &unchecked) {
+		t.Fatalf("runFleetDeploy --preflight = %v, want *LocalNamesUncheckedError", err)
+	}
+	if *built != 1 {
+		t.Fatalf("deploy services built %d times, want 1: the other checks run", *built)
+	}
+}
+
+// A preflight that checked the names against the profile succeeds.
+func TestFleetDeploy_LocalPreflightWithProfilePasses(t *testing.T) {
+	profile := &reservedNamesProfile{}
+	localNamesDeploy(t, profile, nil)
+	cmd := underRoot(t, newFleetDeployCommand(), "--local", "--server", "https://c:8443")
+	preflightOnly(t)
+
+	if err := runFleetDeploy(cmd, nil); err != nil {
+		t.Fatalf("runFleetDeploy --preflight: %v", err)
+	}
+	if len(profile.seen) != 1 {
+		t.Fatalf("the fleet-node profile checked %d templates, want 1", len(profile.seen))
+	}
+}
+
+// A deploy without the profile goes on: the CA checks the names when it signs.
+func TestFleetDeploy_LocalWithoutProfileDeploys(t *testing.T) {
+	_, built := localNamesDeploy(t, nil, nil)
+	cmd := underRoot(t, newFleetDeployCommand(), "--local", "--server", "https://c:8443")
+
+	if err := runFleetDeploy(cmd, nil); err != nil {
+		t.Fatalf("runFleetDeploy: %v", err)
+	}
+	if *built != 1 {
+		t.Fatalf("deploy services built %d times, want 1", *built)
+	}
+}
+
+// A preflight whose own checks fail returns that failure, not the unchecked
+// names.
+func TestFleetDeploy_LocalPreflightOwnErrorFirst(t *testing.T) {
+	localNamesDeploy(t, nil, nil)
+	failed := errors.New("the container runtime is missing")
+	fleetDeployServiceFactory = func([]byte) (service.FleetDeployService, error) {
+		return &stubDeployService{
+			preflight: func(_ context.Context, spec *deploy.Spec) (*deploy.PreflightReport, error) {
+				return &deploy.PreflightReport{Host: spec.Host}, failed
+			},
+		}, nil
+	}
+	cmd := underRoot(t, newFleetDeployCommand(), "--local", "--server", "https://c:8443")
+	preflightOnly(t)
+
+	err := runFleetDeploy(cmd, nil)
+
+	var unchecked *LocalNamesUncheckedError
+	if !errors.Is(err, failed) || errors.As(err, &unchecked) {
+		t.Fatalf("runFleetDeploy --preflight = %v, want the preflight's own error", err)
 	}
 }
