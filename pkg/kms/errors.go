@@ -54,10 +54,10 @@ var (
 	ErrConfigNil = errors.New("config cannot be nil")
 
 	// ErrRegistryRequired indicates a registry is required.
-	ErrRegistryRequired = errors.New("Registry is required; use BackendFactory to create and populate the registry")
+	ErrRegistryRequired = errors.New("registry is required; use BackendFactory to create and populate the registry")
 
 	// ErrRegistryEmpty indicates the registry must contain at least one backend.
-	ErrRegistryEmpty = errors.New("Registry must contain at least one backend")
+	ErrRegistryEmpty = errors.New("registry must contain at least one backend")
 
 	// ErrRegistryUnavailable indicates the registry is not available.
 	ErrRegistryUnavailable = errors.New("registry not available")

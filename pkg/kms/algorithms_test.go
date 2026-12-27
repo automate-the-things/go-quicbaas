@@ -3286,7 +3286,8 @@ func TestCoveragePush_NewKMSService_NilRegistry(t *testing.T) {
 		Registry: nil,
 	})
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "Registry is required")
+	assert.Contains(t, err.Error(), "registry is required")
+	assert.ErrorIs(t, err, ErrRegistryRequired)
 }
 
 func TestCoveragePush_NewKMSService_EmptyRegistry(t *testing.T) {
