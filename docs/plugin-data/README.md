@@ -1,7 +1,7 @@
 # Plugin data
 
-> **Status: NORMATIVE** · Last verified: 2026-12-23
-> Planned: nothing on this page is on main yet.
+> **Status: NORMATIVE** · Last verified: 2026-12-27
+> Planned: nothing on this page is on main yet. Only the prefix `ext/` is reserved ([Plugin namespace](../plugin-namespace/README.md)).
 
 ## Scope
 
@@ -20,3 +20,5 @@ It reaches them through the ordinary data and key APIs under its role, which is 
 Seams: go-qrdb `namespace-scoped-grants`; go-xkms `key-ring-namespaces`
 
 Depends on `plugin-capabilities`
+
+Plan: [plans/3565.md](../plans/3565.md)
