@@ -16,6 +16,7 @@ package grpc
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"testing"
 	"time"
@@ -141,19 +142,85 @@ func TestPushEvents_AppendAndAck(t *testing.T) {
 		ctx: context.Background(),
 		reqs: []*pb.PushEventRequest{
 			{SessionId: "sess-1", TenantId: "tenant-1", Sequence: 1, PayloadJson: eventPayload(t, 1), EmittedAt: nil},
-			// Duplicate re-send: still ack'd ok.
+			// The same message again: stored once, answered as the first time.
 			{SessionId: "sess-1", TenantId: "tenant-1", Sequence: 1, PayloadJson: eventPayload(t, 1)},
-			// Gap: sequence jumps to 5.
+			// The log numbers the event, so the node's number may jump.
 			{SessionId: "sess-1", TenantId: "tenant-1", Sequence: 5, PayloadJson: eventPayload(t, 5)},
 		},
 	}
 	err := srv.PushEvents(stream)
 	require.NoError(t, err)
 	require.Len(t, stream.acks, 3)
-	assert.Equal(t, "ok", stream.acks[0].Status)
-	assert.Equal(t, "ok", stream.acks[1].Status)
-	assert.Equal(t, "duplicate", stream.acks[1].Detail)
-	assert.Equal(t, "gap", stream.acks[2].Status)
+	for i, want := range []struct{ sequence, accepted uint64 }{{1, 1}, {1, 1}, {5, 2}} {
+		assert.Equal(t, "ok", stream.acks[i].Status)
+		assert.Empty(t, stream.acks[i].Detail)
+		assert.Equal(t, want.sequence, stream.acks[i].Sequence)
+		assert.Equal(t, want.accepted, stream.acks[i].AcceptedSeq)
+	}
+	latest, err := log.LatestSequence(context.Background(), "tenant-1", "sess-1")
+	require.NoError(t, err)
+	assert.Equal(t, uint64(2), latest)
+}
+
+// A node without event IDs numbers its event 2, and a prompt the server
+// recorded has taken that number. The event is stored behind the prompt, and
+// its message sent again is found.
+func TestPushEvents_NodeEventWhoseNumberIsTaken(t *testing.T) {
+	ctx := context.Background()
+	log := orchestration.NewMemorySessionEventLog()
+	srv := newSessionEventsServer(t, log)
+	for range 2 {
+		require.NoError(t, orchestration.AppendNextSessionEvent(ctx, log, &orchestration.SessionEvent{
+			SessionID: "sess-1", TenantID: "tenant-1", Kind: orchestration.KindPromptSubmitted}))
+	}
+	event := &pb.PushEventRequest{SessionId: "sess-1", TenantId: "tenant-1", Sequence: 2, PayloadJson: eventPayload(t, 2)}
+	stream := &fakePushEventsStream{ctx: ctx, reqs: []*pb.PushEventRequest{event, event}}
+	require.NoError(t, srv.PushEvents(stream))
+	require.Len(t, stream.acks, 2)
+	for _, ack := range stream.acks {
+		assert.Equal(t, "ok", ack.Status)
+		assert.Equal(t, uint64(2), ack.Sequence)
+		assert.Equal(t, uint64(3), ack.AcceptedSeq)
+	}
+	events, _, err := log.Range(ctx, "tenant-1", "sess-1", 1, 0)
+	require.NoError(t, err)
+	require.Len(t, events, 3)
+	assert.Equal(t, orchestration.KindSystemMessage, events[2].Kind)
+	assert.NotEmpty(t, events[2].EventID)
+}
+
+// failingAppendLog refuses its first append, as a store that is away does.
+type failingAppendLog struct {
+	orchestration.SessionEventLog
+	failed bool
+}
+
+func (l *failingAppendLog) Append(ctx context.Context, event *orchestration.SessionEvent) error {
+	if !l.failed {
+		l.failed = true
+		return errors.New("store away")
+	}
+	return l.SessionEventLog.Append(ctx, event)
+}
+
+// An event the store did not take is not acknowledged and ends the stream, so
+// the event behind it is not stored first.
+func TestPushEvents_StoreFailureEndsTheStream(t *testing.T) {
+	log := &failingAppendLog{SessionEventLog: orchestration.NewMemorySessionEventLog()}
+	srv := newSessionEventsServer(t, log)
+	reqs := []*pb.PushEventRequest{
+		{SessionId: "sess-1", TenantId: "tenant-1", Sequence: 1, PayloadJson: eventPayload(t, 1)},
+		{SessionId: "sess-1", TenantId: "tenant-1", Sequence: 2, PayloadJson: eventPayload(t, 2)},
+	}
+	stream := &fakePushEventsStream{ctx: context.Background(), reqs: reqs}
+	assert.Equal(t, codes.Unavailable, status.Code(srv.PushEvents(stream)))
+	assert.Empty(t, stream.acks)
+
+	again := &fakePushEventsStream{ctx: context.Background(), reqs: reqs}
+	require.NoError(t, srv.PushEvents(again))
+	require.Len(t, again.acks, 2)
+	assert.Equal(t, uint64(1), again.acks[0].AcceptedSeq)
+	assert.Equal(t, uint64(2), again.acks[1].AcceptedSeq)
 }
 
 func TestHandlePushEvent_Validation(t *testing.T) {

@@ -15,6 +15,9 @@ package grpc
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -75,14 +78,20 @@ func (s *OrchestratorServer) PushEvents(stream pb.OrchestratorService_PushEvents
 			s.logger.WithError(refused).Warnf("PushEvents: the node restart report of session %s is refused", req.SessionId)
 			return orchestration.NodeRestartReportRefusedStatus(req.SessionId, refused.Error())
 		}
+		// An event the log could not store gets no acknowledgment and ends the
+		// stream: the node sends it again on the next one. Going on would store
+		// the events behind it first.
+		var notStored *eventNotStoredError
+		if errors.As(appendErr, &notStored) {
+			s.logger.WithError(notStored).Warnf("PushEvents: session=%s seq=%d not stored", req.SessionId, req.Sequence)
+			return status.Error(codes.Unavailable, "the event is not stored; send it again")
+		}
 		if err := stream.Send(ack); err != nil {
 			return err
 		}
-		// If handling produced a non-gap error (permanent rejection), log
-		// and continue — the daemon gets the ack and decides whether to
-		// retry or abandon. Gaps are expected on reconnect and are logged
-		// at debug level only.
-		if appendErr != nil && !errors.Is(appendErr, orchestration.ErrSessionLogGap) {
+		// A permanent rejection is in the acknowledgment: the node must not
+		// send the event again.
+		if appendErr != nil {
 			s.logger.WithError(appendErr).Warnf("PushEvents: session=%s seq=%d rejected", req.SessionId, req.Sequence)
 		}
 	}
@@ -133,53 +142,59 @@ func (s *OrchestratorServer) handlePushEvent(ctx context.Context, log orchestrat
 		return s.handleNodeRestartReport(ctx, req, &event)
 	}
 
-	// Latest-sequence check up front so we can distinguish "already
-	// persisted" (idempotent re-send) from "gap" (sequence skip).
-	latest, latestErr := log.LatestSequence(ctx, req.TenantId, req.SessionId)
-	if latestErr != nil {
+	// The log numbers the event when it stores it: the server appends its own
+	// events to the same log, so a number the node chose may be taken. The
+	// event ID is what tells an event sent again from a new one, and an event
+	// sent again gets the acknowledgment of its first append.
+	if event.EventID == "" {
+		event.EventID = pushEventDigest(req)
+	}
+	if err := orchestration.AppendNextSessionEvent(ctx, log, &event); err != nil {
+		if !errors.Is(err, orchestration.ErrSessionLogConcluded) {
+			return nil, &eventNotStoredError{cause: err}
+		}
 		return &pb.PushEventAck{
 			SessionId: req.SessionId,
 			Sequence:  req.Sequence,
 			Status:    "rejected",
-			Detail:    "latest sequence lookup failed: " + latestErr.Error(),
-		}, latestErr
-	}
-	if req.Sequence <= latest {
-		// Duplicate re-send after daemon reconnect. Ack without re-appending.
-		return &pb.PushEventAck{
-			SessionId:   req.SessionId,
-			Sequence:    req.Sequence,
-			Status:      "ok",
-			Detail:      "duplicate",
-			AcceptedSeq: latest,
-		}, nil
-	}
-	if req.Sequence != latest+1 {
-		return &pb.PushEventAck{
-			SessionId:   req.SessionId,
-			Sequence:    req.Sequence,
-			Status:      "gap",
-			Detail:      "expected next sequence",
-			AcceptedSeq: latest,
-		}, orchestration.ErrSessionLogGap
-	}
-
-	if err := log.Append(ctx, &event); err != nil {
-		return &pb.PushEventAck{
-			SessionId:   req.SessionId,
-			Sequence:    req.Sequence,
-			Status:      "rejected",
-			Detail:      err.Error(),
-			AcceptedSeq: latest,
+			Detail:    err.Error(),
 		}, err
 	}
 	return &pb.PushEventAck{
 		SessionId:   req.SessionId,
 		Sequence:    req.Sequence,
 		Status:      "ok",
-		AcceptedSeq: req.Sequence,
+		AcceptedSeq: event.Sequence,
 	}, nil
 }
+
+// pushEventDigest names an event whose node sent no event ID. It covers the
+// whole message, so the same message sent again has the same name and two
+// events of one session do not: the node numbers and times each of them.
+func pushEventDigest(req *pb.PushEventRequest) string {
+	digest := sha256.New()
+	var head [20]byte
+	binary.BigEndian.PutUint64(head[0:], req.GetSequence())
+	binary.BigEndian.PutUint64(head[8:], uint64(req.GetEmittedAt().GetSeconds()))
+	binary.BigEndian.PutUint32(head[16:], uint32(req.GetEmittedAt().GetNanos()))
+	digest.Write(head[:])
+	digest.Write(req.GetPayloadJson())
+	return "sha256:" + hex.EncodeToString(digest.Sum(nil))
+}
+
+// eventNotStoredError reports an event the log could not store now. The node
+// has to send it again.
+type eventNotStoredError struct {
+	cause error
+}
+
+// Error implements the error interface.
+func (e *eventNotStoredError) Error() string {
+	return "the event is not stored: " + e.cause.Error()
+}
+
+// Unwrap returns the log's error.
+func (e *eventNotStoredError) Unwrap() error { return e.cause }
 
 // SubscribeSessionEvents implements OrchestratorService.SubscribeSessionEvents.
 // Delivers an ordered stream of events to the client: first a replay from
