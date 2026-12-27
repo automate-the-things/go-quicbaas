@@ -891,7 +891,7 @@ spec:
       resources:
         - ${team_orders}
       when:
-        - expression: "'team-lead' in subject.roles"
+        - expression: '"team-lead" in subject.roles'
 
     # Support staff can read any order (business hours only)
     - name: support-read-all
@@ -900,7 +900,7 @@ spec:
       resources:
         - orders://orders/**
       when:
-        - expression: "'customer-support' in subject.groups"
+        - expression: '"customer-support" in subject.groups'
         - expression: "time.hour >= 8 && time.hour < 18"
 
     # Admins have full access with MFA
@@ -910,7 +910,7 @@ spec:
       resources:
         - orders://**
       when:
-        - expression: "'admin' in subject.roles"
+        - expression: '"admin" in subject.roles'
         - expression: "subject.mfa_verified == true"
 ```
 
