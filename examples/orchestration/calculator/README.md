@@ -1,53 +1,81 @@
-# Calculator Orchestration Example
+# Calculator orchestration example
 
-Fully local orchestration: all agents use Ollama for LLM inference via OpenCode. Zero API costs — everything runs on your GPU.
+Three OpenCode agents build a small calculator with a model served by Ollama on
+the same machine. No hosted model is called.
 
-## Architecture
+## Agents
 
-| Role     | Backend  | LLM          | Purpose                   |
-|----------|----------|--------------|---------------------------|
-| lead     | ollama   | (per profile)| Task decomposition        |
-| coder    | opencode | ollama       | Code generation (local)   |
-| reviewer | opencode | ollama       | Code review (local)       |
+| Role | Backend | Model |
+|------|---------|-------|
+| lead | `opencode` | `ollama/<model>` |
+| coder | `opencode` | `ollama/<model>` |
+| reviewer | `opencode` | `ollama/<model>` |
 
-OpenCode agents connect to Ollama's OpenAI-compatible API (`localhost:11434/v1`), so all inference stays on your GPU.
+All three reach Ollama through its OpenAI-compatible API at
+`http://localhost:11434/v1`. The template marks each agent `sandboxed`, with the
+container image `quicbaas-opencode-agent`. This repository has no build recipe
+for that image, so you have to supply it.
 
-## GPU Profile Matrix
+## What you need
 
-| Tier | VRAM | Llama | Qwen | DeepSeek |
-|------|------|-------|------|----------|
-| cpu | 0 GB | tinyllama | tinyllama | tinyllama |
-| gpu-lite | ~8 GB | llama3 | qwen2.5-coder:7b | deepseek-coder-v2:16b |
-| gpu-power | ~48 GB | llama3.3:70b | qwen2.5-coder:72b | deepseek-r1:70b |
-| gpu-max | ~90 GB | llama3.3:70b | qwen2.5-coder:72b | deepseek-r1:70b |
+- The binaries, from `make build` at the root of the repository.
+- Ollama, running (`ollama serve`). The script pulls the model.
+- OpenCode, on `PATH` or in `$HOME/.opencode/bin`. The script stops if it is
+  missing and prints the install command.
+- npm, if `output/node_modules/@ai-sdk` is absent.
 
-## Usage
+## Options
+
+| Option | Values | Default |
+|--------|--------|---------|
+| `--gpu-profile` | `cpu`, `gpu-lite`, `gpu-power`, `gpu-max` | `gpu-lite` |
+| `--model-family` | `llama`, `qwen`, `deepseek` | `llama` |
+| `--help`, `-h` | | |
 
 ```bash
-./run.sh                                              # gpu-lite + llama (default)
-./run.sh --gpu-profile cpu                            # CPU only, fast iteration
-./run.sh --gpu-profile gpu-power --model-family qwen  # 72B on GPU
-./run.sh --gpu-profile gpu-max --model-family deepseek # RTX 6000 Pro
+./run.sh
+./run.sh --gpu-profile cpu
+./run.sh --gpu-profile gpu-power --model-family qwen
 ```
 
-## Prerequisites
+The two options choose the model, and the profile sets the limits:
 
-```bash
-make build                                             # QuicBaaS binaries
-ollama serve                                           # Ollama running (models auto-pulled)
-go install github.com/opencode-ai/opencode@latest     # OpenCode agent
-```
+| Profile | GPU memory | `llama` | `qwen` | `deepseek` | Iterations | Timeout |
+|---------|------------|---------|--------|------------|------------|---------|
+| `cpu` | ~2 GB | `qwen3:1.7b` | `qwen3:1.7b` | `qwen3:1.7b` | 5 | 30m |
+| `gpu-lite` | ~2 GB | `qwen3:1.7b` | `qwen3:1.7b` | `qwen3:1.7b` | 5 | 30m |
+| `gpu-power` | ~48 GB | `llama3.3:70b` | `qwen2.5:32b` | `llama3.3:70b` | 5 | 45m |
+| `gpu-max` | ~90 GB | `llama3.3:70b` | `qwen2.5:72b` | `llama3.3:70b` | 10 | 60m |
 
-## Output
+The memory figures are the ones the script prints.
 
-Generated code is written to `output/` directory.
+## What the script does
+
+1. Pulls the model if Ollama does not have it, and creates a copy of it named
+   `<model>-32k` with a context of 32768 tokens. The agents use the copy.
+2. Writes `output/opencode.json`, `config.yaml` and, at the root of the
+   repository, `workflows/calculator-<profile>.yaml`.
+3. Starts `quicbaasd` on the Unix socket `quicbaas.sock` in this directory.
+4. Waits up to 30 seconds for `quicbaas orchestrator health` to succeed, then
+   shows the backends and the workflow and starts the run.
+5. On exit, stops the server and removes the socket, `config.yaml` and the
+   generated workflow. `data/` and `server.log` stay.
+
+With the server in this tree the script does not get past step 4:
+
+- `config.yaml` sets no `iam.spiffe_trust_domain`, and a first start without
+  one exits. Set `QUICBAAS_IAM_SPIFFE_TRUST_DOMAIN` in the environment to get
+  the server started.
+- The health call then answers `authentication required`, because the script
+  does not log in, and the script ends with
+  `Server failed to start within 30s`.
 
 ## Files
 
 | File | Purpose |
 |------|---------|
-| `workflow-template.yaml` | Workflow template with profile placeholders |
-| `run.sh` | Automated runner with GPU profile support |
-| `output/` | Generated calculator project (created at runtime) |
-| `data/` | Server state (created at runtime) |
-| `server.log` | Server output with audit trail |
+| `workflow-template.yaml` | The workflow, with placeholders for the profile's values |
+| `run.sh` | The script |
+| `output/` | The project an earlier run produced; a new run writes here too |
+| `data/` | Server state, created by a run |
+| `server.log` | Server output, created by a run |
