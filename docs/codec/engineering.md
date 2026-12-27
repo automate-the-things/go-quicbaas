@@ -35,4 +35,4 @@
   `MessagingCodecProtobuf`): a messaging field, see `../messaging/`.
 - `pkg/storage/file`'s use of `github.com/jeremyhahn/go-codec` for file-backed
   object storage: the storage feature's own encoding.
-- CLI `--output json|yaml`: rendering of a result, see `cli.md`.
+- CLI `--output json|yaml`: rendering of a result, see `user.md`.
