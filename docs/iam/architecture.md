@@ -282,10 +282,12 @@ curl -X POST https://quicbaas:8080/api/v1/admin/assignments \
 
 # CLI
 quicbaas iam admin assignment create \
-  --user-id admin_user_123 \
+  --user admin_user_123 \
   --role tenant_admin \
-  --tenants acme-corp,widgets-inc \
-  --expires 2026-01-01
+  --tenant-ids acme-corp,widgets-inc \
+  --denied-permissions user:delete \
+  --granted-by super_admin_001 \
+  --expires-at 2026-01-01T00:00:00Z
 ```
 
 #### Assignment Options
@@ -310,11 +312,17 @@ a mask, from a client built before the mask existed, always applies `active`,
 and an absent `active` is `false`: it deactivates the assignment.
 
 The Go SDK sets `denied_permissions` and `resource_scopes` through
-`AdminConstraints.DeniedOperations` and `AdminConstraints.ResourceFilters`. An
-assignment stores no other constraint. The SDK refuses a create or update that
-sets `RequiresMFA`, `RequiresApproval`, a time window, an IP allowlist, a daily
-limit, a ticket requirement, allowed operations or resource filter tags, with an
-`AdminAssignmentFieldNotStoredError` that names the fields.
+`AdminConstraints.DeniedOperations` and `AdminConstraints.ResourceFilters`, and
+returns the stored ones in the same two fields. An assignment stores no other
+constraint. The SDK refuses a create or update that sets `RequiresMFA`,
+`RequiresApproval`, `ApproverIDs`, a time window, an IP allowlist, a daily limit,
+a ticket requirement, allowed operations or resource filter tags, with an
+`AdminAssignmentFieldNotStoredError` that names the fields. The error matches
+`ErrAdminAssignmentFieldNotStored` and is an invalid-input error. Nothing is sent.
+
+A request passed to a transport as a map can also name `denied_permissions` and
+`resource_scopes` directly. It is refused when it has a constraint with an
+unknown name, or both forms of a limit and they differ.
 
 #### Resource Scoping
 
@@ -355,11 +363,16 @@ quicbaas iam admin assignment get --assignment-id adm_abc123
 
 # Update assignment
 quicbaas iam admin assignment update --assignment-id adm_abc123 \
-  --role user_admin --active false
+  --denied-permissions user:delete --active=false
 
 # Delete assignment
 quicbaas iam admin assignment delete --assignment-id adm_abc123
 ```
+
+The role of an assignment cannot change: `update` refuses `--role`. Delete the
+assignment and create one with the new role. `update` also refuses an empty
+`--tenant-ids`, `--permissions` or `--denied-permissions`, because its request
+cannot clear a list.
 
 #### Check Permission
 

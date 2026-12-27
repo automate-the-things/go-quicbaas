@@ -196,6 +196,7 @@ func runIAMAdminAssignmentCreateCommand(cmd *cobra.Command, args []string) error
 		TenantIDs:     adminTenantIDs,
 		Permissions:   adminPermissions,
 		RoleID:        adminRole,
+		Constraints:   adminDenyConstraints(),
 		ExpiresAt:     expiresAt,
 		GrantedBy:     adminGrantedBy,
 		Justification: fmt.Sprintf("Granted by %s", adminGrantedBy),
@@ -232,6 +233,15 @@ func runIAMAdminAssignmentCreateCommand(cmd *cobra.Command, args []string) error
 	}
 
 	return nil
+}
+
+// adminDenyConstraints returns the constraints --denied-permissions asks for,
+// nil when it is not set.
+func adminDenyConstraints() *iam.AdminConstraints {
+	if len(adminDeniedPermissions) == 0 {
+		return nil
+	}
+	return &iam.AdminConstraints{DeniedOperations: adminDeniedPermissions}
 }
 
 // newIAMAdminAssignmentGetCommand creates the assignment get command.
@@ -324,9 +334,12 @@ func newIAMAdminAssignmentUpdateCommand() *cobra.Command {
 		Short: "Update an admin assignment",
 		Long: `Update an existing administrative assignment.
 
+The role of an assignment cannot change: delete the assignment and create one
+with the new role. A list replaces the stored one and cannot be empty.
+
 Examples:
-  # Update assignment role
-  quicbaas iam admin assignment update --assignment-id adm_abc123 --role policy_admin
+  # Deny permissions the role would grant
+  quicbaas iam admin assignment update --assignment-id adm_abc123 --denied-permissions user:delete
 
   # Add more tenants
   quicbaas iam admin assignment update --assignment-id adm_abc123 --tenant-ids tenant1,tenant2,tenant3
@@ -337,7 +350,7 @@ Examples:
 	}
 
 	cmd.Flags().StringVar(&adminAssignmentID, "assignment-id", "", "Assignment ID (required)")
-	cmd.Flags().StringVar(&adminRole, "role", "", "Updated admin role")
+	cmd.Flags().StringVar(&adminRole, "role", "", "Refused: the role of an assignment cannot change")
 	cmd.Flags().StringSliceVar(&adminTenantIDs, "tenant-ids", nil, "Updated tenant IDs")
 	cmd.Flags().StringSliceVar(&adminPermissions, "permissions", nil, "Updated permissions")
 	cmd.Flags().StringSliceVar(&adminDeniedPermissions, "denied-permissions", nil, "Updated denied permissions")
@@ -367,6 +380,23 @@ func runIAMAdminAssignmentUpdateCommand(cmd *cobra.Command, args []string) error
 		if !roleValid {
 			return errors.Newf(errors.ErrInvalidInput, "iam.admin.assignment.update", "invalid admin role: %s", adminRole)
 		}
+		return errors.New(errors.ErrInvalidInput, "iam.admin.assignment.update",
+			"--role cannot be updated: delete the assignment and create one with the new role")
+	}
+
+	// An update reads an empty list as unchanged, so it cannot carry one.
+	for _, list := range []struct {
+		flag   string
+		values []string
+	}{
+		{"tenant-ids", adminTenantIDs},
+		{"permissions", adminPermissions},
+		{"denied-permissions", adminDeniedPermissions},
+	} {
+		if cmd.Flags().Changed(list.flag) && strings.Join(list.values, "") == "" {
+			return errors.Newf(errors.ErrInvalidInput, "iam.admin.assignment.update",
+				"--%s needs at least one value: an update cannot empty the list", list.flag)
+		}
 	}
 
 	if cmd.Flags().Changed("tenant-ids") {
@@ -374,6 +404,9 @@ func runIAMAdminAssignmentUpdateCommand(cmd *cobra.Command, args []string) error
 	}
 	if cmd.Flags().Changed("permissions") {
 		updateReq.Permissions = adminPermissions
+	}
+	if cmd.Flags().Changed("denied-permissions") {
+		updateReq.Constraints = adminDenyConstraints()
 	}
 
 	if cmd.Flags().Changed("expires-at") {
