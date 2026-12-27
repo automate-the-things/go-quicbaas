@@ -87,8 +87,9 @@ func TestTransactionCommandFlags(t *testing.T) {
 // after the group's name.
 func TestExecuteCommand_GlobalTLSFlagSelectsHTTPS(t *testing.T) {
 	var requests atomic.Int32
-	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requests.Add(1)
+		assert.Equal(t, "/api/v1/transaction", r.URL.Path)
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"succeeded":true,"timestamp":"2006-01-02T15:04:05Z","message":"done"}`))
 	}))
@@ -858,7 +859,7 @@ func TestExecuteCommandWithMockServer(t *testing.T) {
 	// Create mock REST API server
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Verify request
-		assert.Equal(t, "/v1/transaction", r.URL.Path)
+		assert.Equal(t, "/api/v1/transaction", r.URL.Path)
 		assert.Equal(t, "POST", r.Method)
 		assert.Equal(t, "application/json", r.Header.Get("Content-Type"))
 
