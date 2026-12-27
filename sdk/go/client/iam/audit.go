@@ -848,6 +848,18 @@ func parseAuditQueryResponse(resp interface{}) (*AuditQueryResponse, error) {
 		result.TotalCount = int64(total)
 	}
 
+	// REST and MCP report the total beside the events.
+	switch total := respMap["total"].(type) {
+	case float64:
+		result.TotalCount = int64(total)
+	case int:
+		result.TotalCount = int64(total)
+	case int32:
+		result.TotalCount = int64(total)
+	case int64:
+		result.TotalCount = total
+	}
+
 	return result, nil
 }
 
@@ -888,10 +900,11 @@ func parseAuditEventFromMap(m map[string]interface{}) AuditEvent {
 	if v, ok := m["tenant_id"].(string); ok {
 		event.TenantID = v
 	}
-	if v, ok := m["event_type"].(string); ok {
+	// The category is a coarser class than the event type, so it only stands
+	// in for a type the reply does not name.
+	if v, ok := m["event_type"].(string); ok && v != "" {
 		event.EventType = ParseAuditEventType(v)
-	}
-	if v, ok := m["category"].(string); ok {
+	} else if v, ok := m["category"].(string); ok {
 		event.EventType = ParseAuditEventType(v)
 	}
 	if v, ok := m["action"].(string); ok {
@@ -899,6 +912,20 @@ func parseAuditEventFromMap(m map[string]interface{}) AuditEvent {
 	}
 	if v, ok := m["outcome"].(string); ok {
 		event.Outcome = ParseAuditOutcome(v)
+	}
+	if v, ok := m["actor"].(map[string]interface{}); ok {
+		event.Actor = parseAuditActorFromMap(v)
+		event.SessionID = mapString(v, "session_id")
+	}
+	if v, ok := m["resource"].(map[string]interface{}); ok {
+		event.Resource = &AuditResource{
+			ID:   mapString(v, "id"),
+			Type: mapString(v, "type"),
+			Name: mapString(v, "name"),
+		}
+	}
+	if v, ok := m["correlation_id"].(string); ok {
+		event.CorrelationID = v
 	}
 	if v, ok := m["actor_id"].(string); ok {
 		if event.Actor == nil {
@@ -930,8 +957,13 @@ func parseAuditEventFromMap(m map[string]interface{}) AuditEvent {
 		}
 		event.Actor.UserAgent = v
 	}
-	if v, ok := m["timestamp"].(time.Time); ok {
+	switch v := m["timestamp"].(type) {
+	case time.Time:
 		event.Timestamp = v
+	case string:
+		if t, err := time.Parse(time.RFC3339Nano, v); err == nil {
+			event.Timestamp = t.UTC()
+		}
 	}
 	if v, ok := m["details"].(map[string]interface{}); ok {
 		event.Details = v
@@ -944,6 +976,41 @@ func parseAuditEventFromMap(m map[string]interface{}) AuditEvent {
 	}
 
 	return event
+}
+
+// parseAuditActorFromMap reads the actor object the audit service encodes. An
+// actor with a client ID is a service, as on gRPC.
+func parseAuditActorFromMap(m map[string]interface{}) *AuditActor {
+	actor := &AuditActor{
+		ID:    mapString(m, "user_id"),
+		Type:  "user",
+		Name:  mapString(m, "username"),
+		Email: mapString(m, "email"),
+	}
+	if clientID := mapString(m, "client_id"); clientID != "" {
+		actor.Type = "service"
+		if actor.ID == "" {
+			actor.ID = clientID
+		}
+	}
+	if roles, ok := m["roles"].([]interface{}); ok {
+		for _, r := range roles {
+			if role, ok := r.(string); ok {
+				actor.Roles = append(actor.Roles, role)
+			}
+		}
+	}
+	byID, byName := mapString(m, "impersonating_user_id"), mapString(m, "impersonating_username")
+	if byID != "" || byName != "" {
+		actor.Impersonator = &AuditActor{ID: byID, Type: "user", Name: byName}
+	}
+	return actor
+}
+
+// mapString returns the string at key, or "" when there is none.
+func mapString(m map[string]interface{}, key string) string {
+	v, _ := m[key].(string)
+	return v
 }
 
 // sdkAuditEventResponse mirrors the type from the grpc handler package
