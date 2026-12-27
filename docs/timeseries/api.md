@@ -56,18 +56,25 @@ MCP tools: `qrdb_ts_delete_series`, `qrdb_ts_get_retention_policy`, `qrdb_ts_lis
 
 | SDK method | REST route (transport) | Served? | gRPC | MCP | Embedded | Permission |
 |---|---|---|---|---|---|---|
-| `Write` | `POST /api/v1/timeseries/write` | yes | `TSWritePoint` | `qrdb_ts_write_point` | `quicbaas.TimeSeries/Write` | `timeseries:write` |
-| `Query` | `POST /api/v1/timeseries/query` | yes | `TSQuery` | `qrdb_ts_query` | `quicbaas.TimeSeries/Query` | `timeseries:write` |
-| `SetRetention` | `PUT /api/v1/timeseries/retention/{metric}` | yes | `TSSetRetentionPolicy` | `qrdb_ts_set_retention_policy` | `quicbaas.TimeSeries/SetRetention` | `timeseries:write` |
-| `GetRetention` | `GET /api/v1/timeseries/retention/{metric}` | yes | `TSGetRetentionPolicy` | `qrdb_ts_get_retention_policy` | `quicbaas.TimeSeries/GetRetention` | `timeseries:query` |
+| `Write` | `POST /api/v1/timeseries/write` | yes | `TSWritePoint` | `qrdb_ts_write_point` | `quicbaas.TimeSeries/Write` | `timeseries:write_point` |
+| `Query` | `POST /api/v1/timeseries/query` | yes | `TSQuery` | `qrdb_ts_query` | `quicbaas.TimeSeries/Query` | `timeseries:rich_query` |
+| `SetRetention` | `PUT /api/v1/timeseries/retention/{metric}` | yes | `TSSetRetentionPolicy` | `qrdb_ts_set_retention_policy` | `quicbaas.TimeSeries/SetRetention` | `timeseries:set_retention` |
+| `GetRetention` | `GET /api/v1/timeseries/retention/{metric}` | yes | `TSGetRetentionPolicy` | `qrdb_ts_get_retention_policy` | `quicbaas.TimeSeries/GetRetention` | `timeseries:get_retention` |
 
 `SetRetention` and `GetRetention` carry a typed `RetentionPolicy` (`Duration`,
 `Resolution`, `Aggregation`). On the REST, gRPC and MCP wires durations travel
 as whole seconds and the aggregation as its lower-case name; `GetRetention`
 returns a nil `Policy` for a metric without one; a zero policy (infinite
-duration, no downsampling) is the same thing and also reads nil. `POST /api/v1/timeseries/query`
-needs `timeseries:write`, as the generated permission table states; a query is
-a read, so that row is a candidate for review.
+duration, no downsampling) is the same thing and also reads nil.
+
+Each verb's gate asks the permission of the go-qrdb call the verb ends in, on
+every transport, so one grant opens both. Besides the rows above, a batch write
+needs `timeseries:write_batch`, a metrics list `timeseries:list_metrics` and a
+series delete `timeseries:delete_series`. The entity verbs `Aggregate` and
+`TimeSeriesQuery` read stored entities by a key scan and need `kv:range`. The
+built-in Operator holds `timeseries:write_batch` and `kv:range`; the built-in
+Admin and Owner hold the others. A call go-qrdb refuses answers 403 over REST
+and `PermissionDenied` over gRPC.
 
 Tests: `sdk/go/client/timeseries/client_retention_test.go`;
 `sdk/go/transport/{rest,grpc,mcp}/timeseries_retention_test.go`;
