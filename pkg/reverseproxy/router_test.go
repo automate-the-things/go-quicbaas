@@ -90,6 +90,26 @@ func TestRouteTablePrefixWithTrailingSlash(t *testing.T) {
 	}
 }
 
+// TestRouteTableHostWithTrailingDot verifies that a host name written with the
+// final dot of a fully qualified name is the same host.
+func TestRouteTableHostWithTrailingDot(t *testing.T) {
+	table := buildRouteTable([]*CompiledRoute{
+		makeRoute("any", nil, "/"),
+		makeRoute("plain", []string{"plain.example.com"}, "/"),
+		makeRoute("dotted", []string{"dotted.example.com."}, "/"),
+	})
+	for host, want := range map[string]string{
+		"plain.example.com.":     "plain",
+		"plain.example.com.:443": "plain",
+		"dotted.example.com":     "dotted",
+		"dotted.example.com.":    "dotted",
+	} {
+		if cr := table.match(host, "/"); cr == nil || cr.cfg.ID != want {
+			t.Errorf("match(%q) = %+v, want %s", host, cr, want)
+		}
+	}
+}
+
 func TestNormalizeHost(t *testing.T) {
 	tests := []struct {
 		in   string

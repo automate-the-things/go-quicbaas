@@ -76,7 +76,7 @@ func buildRouteTable(routes []*CompiledRoute) *routeTable {
 			hosts = []string{WildcardHost}
 		}
 		for _, h := range hosts {
-			h = strings.ToLower(h)
+			h = strings.TrimSuffix(strings.ToLower(h), ".")
 			if h == WildcardHost {
 				if t.wildcard == nil {
 					t.wildcard = &hostRoutes{}
@@ -107,7 +107,8 @@ func sortByPrefixLen(routes []*CompiledRoute) {
 	})
 }
 
-// normalizeHost strips an optional port and lowercases the host. Already
+// normalizeHost strips an optional port and the final dot of a fully qualified
+// name, and lowercases the host. Already
 // lowercase hosts without a port incur no allocation.
 func normalizeHost(host string) string {
 	if strings.IndexByte(host, ':') >= 0 {
@@ -115,7 +116,7 @@ func normalizeHost(host string) string {
 			host = h
 		}
 	}
-	return strings.ToLower(host)
+	return strings.TrimSuffix(strings.ToLower(host), ".")
 }
 
 // matchPrefix reports whether path falls under prefix on a path-segment
