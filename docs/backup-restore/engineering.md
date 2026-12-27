@@ -49,12 +49,15 @@ Constants: `CompressionNone`, `CompressionGzip`, `CompressionZstd`;
 bytes for AES-256-GCM), `Schedule` (`*ScheduleConfig`: `Enabled`,
 `CronExpression`, `BackupType`, `RetentionPolicy` with `MaxBackups`, `MaxAge`,
 `KeepDaily`, `KeepWeekly`, `KeepMonthly`), `WorkDir` (default
-`/tmp/quicbaas-backups`), `Timeout` (default 30 minutes).
+`/tmp/quicbaas-backups`), `Timeout` (default 30 minutes; applied to
+scheduled backups only).
 
 The server (`startBackupManager` in `pkg/server/lifecycle.go`) fills `Config`
 from the `backup` configuration section and never sets `Schedule`, so a
-server runs no scheduled backups. It gives the store only `path`
-(`backup.work_dir`, or `<storage.data_dir>/backups`) and `prefix` (`backups`).
+server runs no scheduled backups. When the manager cannot start, the server
+does not start. It gives the store only `path`
+(`backup.work_dir`, or `<storage.data_dir>/backups`) and `prefix` (`backups`):
+no bucket, container, region, endpoint or credential.
 The configuration keys are listed in [cli.md](cli.md#server-configuration).
 
 ## Storage backends
