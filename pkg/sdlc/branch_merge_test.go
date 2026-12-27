@@ -112,7 +112,7 @@ func TestBranchMerge_AChangeIsMergedAtItsApprovedHead(t *testing.T) {
 		t.Fatalf("Add = %q %+v %v", commit, refusal, err)
 	}
 	if commit != "merged1" {
-		t.Fatalf("commit = %q, want the train's new head", commit)
+		t.Fatalf("commit = %q, want the target's new head", commit)
 	}
 	if !git.ranLine("fetch origin refs/heads/issue/1-widget") {
 		t.Fatalf("the change's branch was not fetched: %v", git.ran)
@@ -146,7 +146,7 @@ func TestBranchMerge_ABranchThatMovedIsEjectedNotMerged(t *testing.T) {
 		t.Fatalf("refusal = %+v, want head moved", refusal)
 	}
 	if git.ranLine("merge") {
-		t.Fatal("a head nobody approved was merged onto the train")
+		t.Fatal("a head nobody approved was merged onto the target")
 	}
 }
 
@@ -165,7 +165,7 @@ func TestBranchMerge_AConflictIsAbortedAndNamed(t *testing.T) {
 		t.Fatalf("refusal = %+v, want a conflict naming both files", refusal)
 	}
 	if !git.ranLine("merge --abort") {
-		t.Fatal("the conflicted merge was left in the train")
+		t.Fatal("the conflicted merge was left in the target")
 	}
 }
 

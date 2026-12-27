@@ -435,6 +435,13 @@ func (sdlcReviewRunnerForwarder) Run(ctx context.Context, job *orchestration.Job
 func (s *Server) startSDLC() error {
 	cfg := s.config.SDLC
 
+	// THE FACTORY NAMES NO INFERENCE PROVIDER: the providers and model
+	// families are the node's, installed before anything reads a family or
+	// hands a reviewer an endpoint. None configured refuses the module.
+	if err := sdlc.UseInference(sdlcInferenceFromConfig(cfg.Inference)); err != nil {
+		return &SDLCInitError{Component: "inference providers", Cause: err}
+	}
+
 	node := s.getQRDBNode()
 	if node == nil {
 		return &SDLCInitError{Component: "qrdb node", Cause: ErrSDLCUnavailable}
@@ -509,14 +516,16 @@ func (s *Server) startSDLC() error {
 	s.migrateBindingAgents(migrateCtx, store)
 	migrateCancel()
 
-	// The attention inbox's barrier_sealed reader, built from the SAME
-	// broker-side TenantBarrierServicer facade every transport shares (see
-	// pkg/server/tenant_barrier_wiring.go). nil before the embedded qrdb
-	// node's tenant service is reachable — an honest "not yet available",
-	// not a reason to refuse the module (same pattern as Accounts below).
+	// The attention inbox's barrier_sealed reader: go-qrdb's public tenant
+	// barrier status read, served by the SAME broker-side
+	// TenantBarrierServicer facade every transport shares (see
+	// pkg/server/tenant_barrier_wiring.go), which applies the tenant read
+	// binding. nil before the embedded qrdb node's tenant service is
+	// reachable — an honest "not yet available", not a reason to refuse the
+	// module (same pattern as Accounts below).
 	var barrierReader sdlc.AttentionBarrierReader
 	if barrierSvc := s.buildTenantBarrierService(); barrierSvc != nil {
-		barrierReader = newTenantBarrierAttentionReader(barrierSvc)
+		barrierReader = service.NewTenantBarrierStatusClient(barrierSvc)
 	}
 
 	// The tenant SSH key store, read by OnboardRepo to check a repository's
@@ -769,6 +778,25 @@ func (s *Server) startSDLC() error {
 	}
 	s.logger.Info("sdlc: module started (source=forge_issue validator=forge_review runner=sdlc runner=triage)")
 	return nil
+}
+
+// sdlcInferenceFromConfig is sdlc.inference as the module reads it.
+func sdlcInferenceFromConfig(cfg config.SDLCInference) sdlc.Inference {
+	inference := sdlc.Inference{
+		Providers: make([]sdlc.InferenceProvider, 0, len(cfg.Providers)),
+		Families:  make([]sdlc.ModelFamilyRule, 0, len(cfg.Families)),
+	}
+	for _, provider := range cfg.Providers {
+		inference.Providers = append(inference.Providers, sdlc.InferenceProvider{
+			ID: provider.ID, Local: provider.Local, ReviewerBackend: provider.ReviewerBackend, DisplayName: provider.DisplayName,
+		})
+	}
+	for _, family := range cfg.Families {
+		inference.Families = append(inference.Families, sdlc.ModelFamilyRule{
+			Name: family.Name, Backends: family.Backends, Prefixes: family.Prefixes, RefusesReview: family.RefusesReview,
+		})
+	}
+	return inference
 }
 
 // stopSDLC detaches the module: the registered seams answer unavailable

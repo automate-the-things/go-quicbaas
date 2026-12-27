@@ -132,6 +132,17 @@ func (b *EmbeddedServerBinding) Start(opts EmbeddedStartOptions) error {
 		return NewGUIEmbeddedStartError("EmbeddedServerBinding.Start", err)
 	}
 
+	// The names on the server's certificate: no node certificate the same
+	// process's `quicbaas fleet deploy` issues may carry one.
+	controlPlaneNames, err := srv.ControlPlaneCertNames()
+	if err != nil {
+		srv.Shutdown(context.Background())
+		if tempDir != "" {
+			os.RemoveAll(tempDir)
+		}
+		return NewGUIEmbeddedStartError("EmbeddedServerBinding.Start", err)
+	}
+
 	b.server = srv
 	b.tempDir = tempDir
 	b.bindAddr = restConnectionURL(cfg)
@@ -139,14 +150,19 @@ func (b *EmbeddedServerBinding) Start(opts EmbeddedStartOptions) error {
 
 	// Publish the server's CA into the process-wide seam so
 	// `quicbaas fleet deploy` (from the same desktop process) can
-	// mint mTLS client identities for the daemons it provisions.
-	if ca := srv.CA(); ca != nil {
-		installEmbeddedFleetCA(ca)
+	// mint mTLS client identities for the daemons it provisions. The seam
+	// reads srv.CA at each deploy, so a deploy after UpdateCA validates and
+	// issues under the CA the server issues under now.
+	if srv.CA() != nil {
+		installEmbeddedFleetCA(srv.CA)
 	}
 
 	// Publish the reachable MCP endpoint so the same desktop process's
 	// `quicbaas fleet deploy` can start deployed daemons with --mcp-endpoint.
 	installEmbeddedMCPEndpoint(embeddedMCPEndpoint(cfg))
+	installEmbeddedControlPlaneNames(controlPlaneNames)
+	installEmbeddedNodeLinkTrust(srv.NodeLinkTrustBundle)
+	installEmbeddedSPIFFETrustDomain(cfg.IAM.SPIFFETrustDomain)
 
 	b.logger.Infof("embedded quicbaasd started at %s", b.bindAddr)
 	return nil
@@ -179,6 +195,9 @@ func (b *EmbeddedServerBinding) Stop() error {
 
 	uninstallEmbeddedFleetCA()
 	uninstallEmbeddedMCPEndpoint()
+	uninstallEmbeddedControlPlaneNames()
+	uninstallEmbeddedNodeLinkTrust()
+	uninstallEmbeddedSPIFFETrustDomain()
 	b.server = nil
 	b.tempDir = ""
 	b.bindAddr = ""

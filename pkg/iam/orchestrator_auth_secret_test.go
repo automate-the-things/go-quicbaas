@@ -77,8 +77,8 @@ func TestHashSecret_ProducesNonInvertibleDigest(t *testing.T) {
 	if parseErr != nil {
 		t.Fatalf("digest is not a PBKDF2 hash: %v", parseErr)
 	}
-	if parsed.iterations != pbkdf2Iterations {
-		t.Errorf("iterations = %d, want %d", parsed.iterations, pbkdf2Iterations)
+	if parsed.iterations != kdfWorkFactor {
+		t.Errorf("iterations = %d, want %d", parsed.iterations, kdfWorkFactor)
 	}
 	if len(parsed.salt) != pbkdf2SaltLength {
 		t.Errorf("salt = %d bytes, want %d — FIPS requires at least 128 bits", len(parsed.salt), pbkdf2SaltLength)
@@ -136,21 +136,21 @@ func TestParseSecretHash_RejectsMalformedDigests(t *testing.T) {
 		stored string
 	}{
 		{"empty", ""},
-		{"too few fields", "$pbkdf2-sha256$i=600000$c2FsdA"},
+		{"too few fields", "$pbkdf2-sha256$" + fields[2] + "$c2FsdA"},
 		{"no leading delimiter", strings.TrimPrefix(valid, "$")},
-		{"unknown scheme", "$scrypt$i=600000$" + fields[3] + "$" + fields[4]},
-		{"missing iteration prefix", "$pbkdf2-sha256$600000$" + fields[3] + "$" + fields[4]},
+		{"unknown scheme", "$scrypt$" + fields[2] + "$" + fields[3] + "$" + fields[4]},
+		{"missing iteration prefix", "$pbkdf2-sha256$" + strconv.Itoa(kdfWorkFactor) + "$" + fields[3] + "$" + fields[4]},
 		{"non-numeric iterations", "$pbkdf2-sha256$i=many$" + fields[3] + "$" + fields[4]},
 		{"zero iterations", "$pbkdf2-sha256$i=0$" + fields[3] + "$" + fields[4]},
 		{"negative iterations", "$pbkdf2-sha256$i=-1$" + fields[3] + "$" + fields[4]},
-		{"iterations above the accepted factor", "$pbkdf2-sha256$i=" + strconv.Itoa(pbkdf2Iterations+1) + "$" + fields[3] + "$" + fields[4]},
-		{"iterations below the accepted factor", "$pbkdf2-sha256$i=1000$" + fields[3] + "$" + fields[4]},
+		{"iterations above the accepted factor", "$pbkdf2-sha256$i=" + strconv.Itoa(kdfWorkFactor+1) + "$" + fields[3] + "$" + fields[4]},
+		{"iterations below the accepted factor", "$pbkdf2-sha256$i=" + strconv.Itoa(kdfWorkFactor-1) + "$" + fields[3] + "$" + fields[4]},
 		{"iterations at MaxInt32", "$pbkdf2-sha256$i=2147483647$" + fields[3] + "$" + fields[4]},
-		{"salt is not base64", "$pbkdf2-sha256$i=600000$!!!!$" + fields[4]},
-		{"salt below 128 bits", "$pbkdf2-sha256$i=600000$c2hvcnQ$" + fields[4]},
-		{"salt above the accepted length", "$pbkdf2-sha256$i=600000$" + secretHashEncoding.EncodeToString(make([]byte, pbkdf2SaltLength+1)) + "$" + fields[4]},
-		{"key is not base64", "$pbkdf2-sha256$i=600000$" + fields[3] + "$!!!!"},
-		{"key is the wrong length", "$pbkdf2-sha256$i=600000$" + fields[3] + "$c2hvcnQ"},
+		{"salt is not base64", "$pbkdf2-sha256$" + fields[2] + "$!!!!$" + fields[4]},
+		{"salt below 128 bits", "$pbkdf2-sha256$" + fields[2] + "$c2hvcnQ$" + fields[4]},
+		{"salt above the accepted length", "$pbkdf2-sha256$" + fields[2] + "$" + secretHashEncoding.EncodeToString(make([]byte, pbkdf2SaltLength+1)) + "$" + fields[4]},
+		{"key is not base64", "$pbkdf2-sha256$" + fields[2] + "$" + fields[3] + "$!!!!"},
+		{"key is the wrong length", "$pbkdf2-sha256$" + fields[2] + "$" + fields[3] + "$c2hvcnQ"},
 	}
 
 	for _, tc := range cases {
@@ -186,7 +186,11 @@ func TestCompareSecretHash_RejectsEveryWorkFactorButTheAccepted(t *testing.T) {
 
 	salt := []byte("sixteen-byte-slt")
 
-	for _, iterations := range []int{1, 1000, pbkdf2Iterations - 1, pbkdf2Iterations + 1, 10 * pbkdf2Iterations} {
+	// The neighbours of the accepted factor are relative to kdfWorkFactor
+	// (lowered in this test binary, #721); pbkdf2Iterations itself is only a
+	// non-accepted factor here, which the production-side check in
+	// secret_kdf_workfactor_test.go mirrors.
+	for _, iterations := range []int{1, kdfWorkFactor - 1, kdfWorkFactor + 1, 10 * kdfWorkFactor} {
 		key, err := pbkdf2.Key(sha256.New, secret, salt, iterations, pbkdf2KeyLength)
 		if err != nil {
 			t.Fatalf("i=%d: unexpected error: %v", iterations, err)
@@ -219,14 +223,19 @@ func TestCompareSecretHash_RefusesAnOversizedSaltWithoutRunningTheKDF(t *testing
 	// rather than the iteration side, and letting stored data dictate CPU and
 	// allocation. This package always writes exactly pbkdf2SaltLength, so
 	// anything else is refused during parsing.
-	digest, err := hashSecret("s3cr3t-client-secret")
+	//
+	// The calibration is one derivation at the PRODUCTION factor, not the
+	// test binary's lowered one (#721): decoding a 4 MiB salt is cheap next to
+	// 600,000 iterations but not next to 1,000, and the claim is about the
+	// production cost.
+	digest, err := deriveSecretHashAt("s3cr3t-client-secret", pbkdf2Iterations)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	fields := strings.Split(digest, "$")
 
 	start := time.Now()
-	if !compareSecretHash(digest, "s3cr3t-client-secret") {
+	if !compareSecretHashAt(digest, "s3cr3t-client-secret", pbkdf2Iterations) {
 		t.Fatal("the honest digest must verify")
 	}
 	honest := time.Since(start)
@@ -236,7 +245,7 @@ func TestCompareSecretHash_RefusesAnOversizedSaltWithoutRunningTheKDF(t *testing
 			secretHashEncoding.EncodeToString(make([]byte, saltLen)) + "$" + fields[4]
 
 		start := time.Now()
-		matched := compareSecretHash(oversized, "s3cr3t-client-secret")
+		matched := compareSecretHashAt(oversized, "s3cr3t-client-secret", pbkdf2Iterations)
 		elapsed := time.Since(start)
 
 		if matched {
@@ -261,7 +270,10 @@ func TestCompareSecretHash_RefusesAnOversizedWorkFactorWithoutRunningTheKDF(t *t
 	// The rejection has to happen during parsing, so what this test really
 	// asserts is the elapsed time: a verification that ran even a fraction of
 	// the requested work would take far longer than deriving one honest digest.
-	digest, err := hashSecret("s3cr3t-client-secret")
+	// Both sides run at the PRODUCTION factor (#721), which is what the claim
+	// is about; the test binary's lowered factor would make the honest
+	// calibration too cheap to bound anything.
+	digest, err := deriveSecretHashAt("s3cr3t-client-secret", pbkdf2Iterations)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -270,7 +282,7 @@ func TestCompareSecretHash_RefusesAnOversizedWorkFactorWithoutRunningTheKDF(t *t
 	// Calibrate against one real derivation rather than a wall-clock constant,
 	// so the bound holds on a slow or loaded runner.
 	start := time.Now()
-	if !compareSecretHash(digest, "s3cr3t-client-secret") {
+	if !compareSecretHashAt(digest, "s3cr3t-client-secret", pbkdf2Iterations) {
 		t.Fatal("the honest digest must verify")
 	}
 	honest := time.Since(start)
@@ -279,7 +291,7 @@ func TestCompareSecretHash_RefusesAnOversizedWorkFactorWithoutRunningTheKDF(t *t
 		oversized := "$pbkdf2-sha256$i=" + strconv.Itoa(iterations) + "$" + fields[3] + "$" + fields[4]
 
 		start := time.Now()
-		matched := compareSecretHash(oversized, "s3cr3t-client-secret")
+		matched := compareSecretHashAt(oversized, "s3cr3t-client-secret", pbkdf2Iterations)
 		elapsed := time.Since(start)
 
 		if matched {
@@ -608,7 +620,7 @@ func TestInvalidateLegacySecretHashes_RejectsBadInput(t *testing.T) {
 // failingStore wraps a ServiceAccountStore and fails the operations the
 // migration path depends on, so their error branches are exercised.
 type failingStore struct {
-	ServiceAccountStore
+	fullServiceAccountStore
 	listErr  error
 	putErr   error
 	clearErr error
@@ -618,21 +630,21 @@ func (s *failingStore) ListServiceAccountsIncludingRevoked(ctx context.Context, 
 	if s.listErr != nil {
 		return nil, s.listErr
 	}
-	return s.ServiceAccountStore.ListServiceAccountsIncludingRevoked(ctx, tenantID)
+	return s.fullServiceAccountStore.ListServiceAccountsIncludingRevoked(ctx, tenantID)
 }
 
 func (s *failingStore) PutServiceAccount(ctx context.Context, account *ServiceAccount) error {
 	if s.putErr != nil {
 		return s.putErr
 	}
-	return s.ServiceAccountStore.PutServiceAccount(ctx, account)
+	return s.fullServiceAccountStore.PutServiceAccount(ctx, account)
 }
 
 func (s *failingStore) ClearSecretHashIfUnchanged(ctx context.Context, accountID, expected string) (bool, error) {
 	if s.clearErr != nil {
 		return false, s.clearErr
 	}
-	return s.ServiceAccountStore.ClearSecretHashIfUnchanged(ctx, accountID, expected)
+	return s.fullServiceAccountStore.ClearSecretHashIfUnchanged(ctx, accountID, expected)
 }
 
 func TestInvalidateLegacySecretHashes_PropagatesStoreErrors(t *testing.T) {
@@ -643,7 +655,7 @@ func TestInvalidateLegacySecretHashes_PropagatesStoreErrors(t *testing.T) {
 	clearErr := errors.New("clear failed")
 
 	// The listing failure aborts before any account is inspected.
-	store := &failingStore{ServiceAccountStore: NewInMemoryServiceAccountStore(), listErr: listErr}
+	store := &failingStore{fullServiceAccountStore: newFullInMemoryServiceAccountStore(), listErr: listErr}
 	svc, err := NewOrchestratorAuthService(store, &orchestratorTestLogger{})
 	if err != nil {
 		t.Fatalf("NewOrchestratorAuthService: %v", err)
@@ -657,7 +669,7 @@ func TestInvalidateLegacySecretHashes_PropagatesStoreErrors(t *testing.T) {
 	}
 
 	// A write failure stops the sweep and reports what was already cleared.
-	writeStore := &failingStore{ServiceAccountStore: NewInMemoryServiceAccountStore()}
+	writeStore := &failingStore{fullServiceAccountStore: newFullInMemoryServiceAccountStore()}
 	writeSvc, err := NewOrchestratorAuthService(writeStore, &orchestratorTestLogger{})
 	if err != nil {
 		t.Fatalf("NewOrchestratorAuthService: %v", err)
@@ -688,7 +700,7 @@ func TestInvalidateLegacySecretHashes_PropagatesStoreErrors(t *testing.T) {
 // which is exactly the window where a concurrent writer would be lost. It makes
 // the race deterministic rather than hoping the scheduler reproduces it.
 type interleavingStore struct {
-	ServiceAccountStore
+	fullServiceAccountStore
 	beforeClear func()
 }
 
@@ -698,7 +710,7 @@ func (s *interleavingStore) ClearSecretHashIfUnchanged(ctx context.Context, acco
 		s.beforeClear = nil // fire once, so the hook's own writes are not re-entered
 		hook()
 	}
-	return s.ServiceAccountStore.ClearSecretHashIfUnchanged(ctx, accountID, expected)
+	return s.fullServiceAccountStore.ClearSecretHashIfUnchanged(ctx, accountID, expected)
 }
 
 func TestInvalidateLegacySecretHashes_DoesNotClobberAConcurrentRotation(t *testing.T) {
@@ -708,7 +720,7 @@ func TestInvalidateLegacySecretHashes_DoesNotClobberAConcurrentRotation(t *testi
 	// wrote back unconditionally, a secret issued in that window would be
 	// wiped and the operator would be holding credentials that never worked.
 	ctx := context.Background()
-	store := &interleavingStore{ServiceAccountStore: NewInMemoryServiceAccountStore()}
+	store := &interleavingStore{fullServiceAccountStore: newFullInMemoryServiceAccountStore()}
 	svc, err := NewOrchestratorAuthService(store, &orchestratorTestLogger{})
 	if err != nil {
 		t.Fatalf("NewOrchestratorAuthService: %v", err)
@@ -763,7 +775,7 @@ func TestInvalidateLegacySecretHashes_DoesNotResurrectAConcurrentRevocation(t *t
 	// unconditional write-back would restore Revoked=false and bring an
 	// account somebody had just shut off back to life.
 	ctx := context.Background()
-	store := &interleavingStore{ServiceAccountStore: NewInMemoryServiceAccountStore()}
+	store := &interleavingStore{fullServiceAccountStore: newFullInMemoryServiceAccountStore()}
 	svc, err := NewOrchestratorAuthService(store, &orchestratorTestLogger{})
 	if err != nil {
 		t.Fatalf("NewOrchestratorAuthService: %v", err)
@@ -798,7 +810,7 @@ func TestInvalidateLegacySecretHashes_DoesNotResurrectAConcurrentDeletion(t *tes
 	// write would be undone by the store that follows, bringing back a record
 	// deletion had already reported gone.
 	ctx := context.Background()
-	store := &interleavingStore{ServiceAccountStore: NewInMemoryServiceAccountStore()}
+	store := &interleavingStore{fullServiceAccountStore: newFullInMemoryServiceAccountStore()}
 	svc, err := NewOrchestratorAuthService(store, &orchestratorTestLogger{})
 	if err != nil {
 		t.Fatalf("NewOrchestratorAuthService: %v", err)
@@ -925,7 +937,7 @@ func TestAuthenticateServiceAccount_SurfacesStoreFailures(t *testing.T) {
 	ctx := context.Background()
 	outage := errors.New("store unavailable")
 
-	store := &lookupFailingStore{ServiceAccountStore: NewInMemoryServiceAccountStore(), lookupErr: outage}
+	store := &lookupFailingStore{fullServiceAccountStore: newFullInMemoryServiceAccountStore(), lookupErr: outage}
 	svc, err := NewOrchestratorAuthService(store, &orchestratorTestLogger{})
 	if err != nil {
 		t.Fatalf("NewOrchestratorAuthService: %v", err)
@@ -941,8 +953,8 @@ func TestAuthenticateServiceAccount_SurfacesStoreFailures(t *testing.T) {
 
 	// A missing record still fails closed and opaquely.
 	notFound := &lookupFailingStore{
-		ServiceAccountStore: NewInMemoryServiceAccountStore(),
-		lookupErr:           &ServiceAccountNotFoundError{AccountID: "client_id=client-id"},
+		fullServiceAccountStore: newFullInMemoryServiceAccountStore(),
+		lookupErr:               &ServiceAccountNotFoundError{AccountID: "client_id=client-id"},
 	}
 	notFoundSvc, err := NewOrchestratorAuthService(notFound, &orchestratorTestLogger{})
 	if err != nil {
@@ -956,7 +968,7 @@ func TestAuthenticateServiceAccount_SurfacesStoreFailures(t *testing.T) {
 
 // lookupFailingStore fails only the client-ID lookup.
 type lookupFailingStore struct {
-	ServiceAccountStore
+	fullServiceAccountStore
 	lookupErr error
 }
 
@@ -964,7 +976,7 @@ func (s *lookupFailingStore) GetServiceAccountByClientID(ctx context.Context, cl
 	if s.lookupErr != nil {
 		return nil, s.lookupErr
 	}
-	return s.ServiceAccountStore.GetServiceAccountByClientID(ctx, clientID)
+	return s.fullServiceAccountStore.GetServiceAccountByClientID(ctx, clientID)
 }
 
 func TestInvalidateLegacySecretHashes_ClearsRevokedRecords(t *testing.T) {
@@ -1215,9 +1227,9 @@ func TestAuthenticateServiceAccount_CostsTheSameWhateverTheStoredState(t *testin
 			t.Errorf("%s: compared against a value that is not a digest: %v", tc.name, parseErr)
 			continue
 		}
-		if digest.iterations != pbkdf2Iterations {
+		if digest.iterations != kdfWorkFactor {
 			t.Errorf("%s: compared at %d iterations, want %d — this attempt costs a different amount than an unknown client ID",
-				tc.name, digest.iterations, pbkdf2Iterations)
+				tc.name, digest.iterations, kdfWorkFactor)
 		}
 	}
 }
@@ -1232,9 +1244,9 @@ func TestTimingEqualizerDigest_MatchesCurrentParameters(t *testing.T) {
 	if err != nil {
 		t.Fatalf("equalizer digest is not a PBKDF2 hash: %v", err)
 	}
-	if digest.iterations != pbkdf2Iterations {
+	if digest.iterations != kdfWorkFactor {
 		t.Errorf("equalizer iterations = %d, want %d — it must cost the same as a real verification",
-			digest.iterations, pbkdf2Iterations)
+			digest.iterations, kdfWorkFactor)
 	}
 	if len(digest.salt) != pbkdf2SaltLength {
 		t.Errorf("equalizer salt = %d bytes, want %d", len(digest.salt), pbkdf2SaltLength)

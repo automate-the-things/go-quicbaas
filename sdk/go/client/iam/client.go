@@ -55,6 +55,10 @@ type Client interface {
 	// User returns the user management client.
 	User() UserClient
 
+	// UserRoleBindings returns the client that lists, adds and removes a
+	// user's tenant-scoped role bindings.
+	UserRoleBindings() UserRoleBindingClient
+
 	// Role returns the role management client.
 	Role() RoleClient
 
@@ -162,6 +166,8 @@ type client struct {
 	gdpr      GDPRClient
 	admin     AdminClient
 	invite    InviteClient
+
+	userRoleBindings UserRoleBindingClient
 }
 
 // NewClient creates a new IAM client.
@@ -194,6 +200,8 @@ func NewClient(t transport.Transport) Client {
 		gdpr:      NewGDPRClient(t),
 		admin:     NewAdminClient(t),
 		invite:    newInviteClient(t),
+
+		userRoleBindings: NewUserRoleBindingClient(t),
 	}
 }
 
@@ -205,6 +213,12 @@ func (c *client) Tenant() TenantClient {
 // User returns the user management client.
 func (c *client) User() UserClient {
 	return c.user
+}
+
+// UserRoleBindings returns the client that lists, adds and removes a user's
+// tenant-scoped role bindings.
+func (c *client) UserRoleBindings() UserRoleBindingClient {
+	return c.userRoleBindings
 }
 
 // Role returns the role management client.

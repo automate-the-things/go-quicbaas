@@ -58,13 +58,13 @@ func TestProjectStore_BadInput(t *testing.T) {
 			return err
 		}, "tenant_id"},
 		{"Update/cancelled", func(s ProjectStore) error {
-			return s.Update(cancelled, newTestProject("p1", "tenant-1", "n"))
+			return s.Update(asAPIWriter(cancelled), newTestProject("p1", "tenant-1", "n"))
 		}, ""},
 		{"Update/empty id", func(s ProjectStore) error {
-			return s.Update(bg, &Project{TenantID: "tenant-1"})
+			return s.Update(asAPIWriter(bg), &Project{TenantID: "tenant-1"})
 		}, "id"},
 		{"Update/empty tenant", func(s ProjectStore) error {
-			return s.Update(bg, &Project{ID: "p1"})
+			return s.Update(asAPIWriter(bg), &Project{ID: "p1"})
 		}, "tenant_id"},
 		{"ListByTenant/cancelled", func(s ProjectStore) error {
 			_, err := s.ListByTenant(cancelled, "tenant-1")
@@ -94,16 +94,16 @@ func TestProjectStore_BadInput(t *testing.T) {
 func TestProjectStore_Update_NameConflict(t *testing.T) {
 	store := NewProjectStore(newFakeTransactionKV())
 	ctx := context.Background()
-	if err := store.Create(ctx, newTestProject("p1", "tenant-1", "alpha")); err != nil {
+	if err := store.Create(asAPIWriter(ctx), newTestProject("p1", "tenant-1", "alpha")); err != nil {
 		t.Fatalf("create alpha: %v", err)
 	}
-	if err := store.Create(ctx, newTestProject("p2", "tenant-1", "beta")); err != nil {
+	if err := store.Create(asAPIWriter(ctx), newTestProject("p2", "tenant-1", "beta")); err != nil {
 		t.Fatalf("create beta: %v", err)
 	}
 
 	// Attempt to rename p2 -> "alpha" (already taken by p1).
 	rename := newTestProject("p2", "tenant-1", "alpha")
-	err := store.Update(ctx, rename)
+	err := store.Update(asAPIWriter(ctx), rename)
 	if !errors.Is(err, ErrProjectAlreadyExists) {
 		t.Fatalf("want ErrProjectAlreadyExists, got %v", err)
 	}

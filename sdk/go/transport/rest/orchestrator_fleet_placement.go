@@ -137,6 +137,7 @@ func (h *orchestratorHandler) handleListFleetPlacementActuations(ctx context.Con
 	if sdkReq.Spec != "" {
 		query.Set("spec", sdkReq.Spec)
 	}
+	setPageQuery(query, sdkReq.Params)
 	if len(query) > 0 {
 		path += "?" + query.Encode()
 	}

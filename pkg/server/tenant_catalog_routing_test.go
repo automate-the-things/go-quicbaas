@@ -34,6 +34,7 @@ import (
 func TestTenantCatalog_SelfRegisteredBarrierTenantReadByItsAdmin(t *testing.T) {
 	t.Run("self-registration creates from an unbound context", func(t *testing.T) {
 		const id = "tenant-1796158222727460754"
+		// The catalog create is a guarded create, so the system store must be one that can decide it, as production's is.
 		r := newFakeStoreResolver(qrdbsdk.NewMemoryKVStore())
 		r.barrierTenant(id)
 		bs := iam.NewBackendStorage(newTenantRoutingKVStore(r))

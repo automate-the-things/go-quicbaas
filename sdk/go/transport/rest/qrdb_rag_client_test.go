@@ -134,7 +134,7 @@ func TestQRDBRAGClient_MethodPathAndBearer(t *testing.T) {
 			}))
 			t.Cleanup(srv.Close)
 
-			tr, err := New(&transport.Config{Address: srv.URL, MaxRetries: 0}, WithAuthToken(token))
+			tr, err := New(&transport.Config{Address: srv.URL, MaxRetries: 0}, WithAuthToken(token), WithInsecurePlaintextCredentials())
 			if err != nil {
 				t.Fatalf("New: %v", err)
 			}
@@ -210,7 +210,7 @@ func TestQRDBRAGClient_DeleteReachesHandlerQuery(t *testing.T) {
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
 
-	tr, err := New(&transport.Config{Address: srv.URL, MaxRetries: 0}, WithAuthToken("tok-rag"))
+	tr, err := New(&transport.Config{Address: srv.URL, MaxRetries: 0}, WithAuthToken("tok-rag"), WithInsecurePlaintextCredentials())
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}

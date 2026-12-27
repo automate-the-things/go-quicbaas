@@ -33,7 +33,7 @@ func newBalancingClient(t *testing.T, central *fakeCentral) *AccountAPIClient {
 		TenantID:   "tenant-a",
 		HTTPClient: central.server.Client(),
 		Tokens:     &staticTokenSource{},
-		Logger:     &testLogger{t: t},
+		Logger:     newTestLogger(t),
 	})
 	if err != nil {
 		t.Fatalf("NewAccountAPIClient() error = %v", err)

@@ -17,6 +17,7 @@ import (
 	"context"
 	"time"
 
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/page"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 )
 
@@ -165,17 +166,26 @@ type FleetPlacementActuation struct {
 	OrderedAt      time.Time `json:"ordered_at"`
 }
 
-// ListFleetPlacementActuationsRequest lists a tenant's actuation records,
-// optionally only one spec's.
+// ListFleetPlacementActuationsRequest lists one page of a tenant's
+// actuation records, optionally only one spec's.
 type ListFleetPlacementActuationsRequest struct {
 	TenantID string `json:"tenant_id,omitempty"`
 	Spec     string `json:"spec,omitempty"`
+
+	// Params pages, orders ("id" or "ordered_at") and searches the listing.
+	// The zero value takes the server's default page; see package page.
+	page.Params
 }
 
-// ListFleetPlacementActuationsResponse holds a tenant's actuation records.
+// ListFleetPlacementActuationsResponse holds one page of a tenant's
+// actuation records.
 type ListFleetPlacementActuationsResponse struct {
 	Actuations []*FleetPlacementActuation `json:"actuations"`
 	Count      int                        `json:"count"`
+
+	// Envelope carries how many records matched and where the next page
+	// starts; see package page.
+	page.Envelope
 }
 
 // AnswerFleetPlacementConsentRequest grants or refuses a pending consent

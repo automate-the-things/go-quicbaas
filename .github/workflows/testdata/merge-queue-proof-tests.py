@@ -25,6 +25,9 @@ URL; CI Gate's `Fail closed on any non-success` runs under bash with its
        a job skipped and not listed fails.
   G3   mq_skip without mq_proof, or on a pull_request run, proves nothing.
   G4   every proven job skipped and listed passes the gate on merge_group.
+  G5   integration-test-image, which has no proof key, passes skipped on
+       merge_group only when integration-image and integration are both
+       proven (its own if: term).
 
 Run: python3 -I .github/workflows/testdata/merge-queue-proof-tests.py [ci.yml]
 """
@@ -282,6 +285,13 @@ rc, log = run_gate(dict(unit="skipped", coverage="skipped"), "merge_group", ",un
 check(rc != 0 and "FAIL unit (skipped)" in log and "FAIL coverage (skipped)" in log, "G4 ',unit-pass,' does not prove unit")
 rc, log = run_gate(dict(integration="failure"), "merge_group", ",integration,", "11")
 check(rc != 0 and "FAIL integration (failure)" in log, "G4 a proven job that ran and failed still fails")
+rc, log = run_gate(dict({k: "skipped" for k in KEYS}, **{"integration-test-image": "skipped"}), "merge_group", ALL_KEYS.rstrip(",") + ",integration,", "11")
+check(rc == 0 and "SKIP integration-test-image (tree tested by pull_request run 11)" in log,
+      "G5 integration-test-image skipped with integration-image and integration proven passes")
+rc, log = run_gate({"integration-test-image": "skipped"}, "merge_group", ",integration-image,", "11")
+check(rc != 0 and "FAIL integration-test-image (skipped)" in log, "G5 integration-test-image skipped with integration unproven fails")
+rc, log = run_gate({"integration-test-image": "skipped"}, "pull_request", ",integration-image,integration,", "11")
+check(rc != 0 and "FAIL integration-test-image (skipped)" in log, "G5 integration-test-image skipped on a pull_request run fails")
 
 print(f"merge-queue-proof-tests: {len(FAILS)} failure(s)")
 sys.exit(1 if FAILS else 0)

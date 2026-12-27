@@ -103,10 +103,23 @@ func waitForLeader(ctx context.Context, d time.Duration) error {
 	}
 }
 
+// retryLogKey carries, in a context, where the retry loops report each
+// retried attempt.
+type retryLogKey struct{}
+
+// retryLogf returns the logger withRetryLog put in ctx, or nil.
+func retryLogf(ctx context.Context) func(format string, args ...any) {
+	logf, _ := ctx.Value(retryLogKey{}).(func(format string, args ...any))
+	return logf
+}
+
 // LeaderRetryTransport resends a request, at most Retries times with Wait
 // between attempts, while the answer is IsLeaderNotAvailable. Every other
 // answer, and the last one once the retries run out, is returned with its
-// status, headers and body as they stand. A request whose body cannot be
+// status, headers and body as they stand. Each resend is reported, right
+// before it is dispatched (after the wait and the body's rebuild), through
+// the logger withRetryLog put in the request's context, so a caller's retry
+// log shows the POSTs this transport made below its own retry loop. A request whose body cannot be
 // rebuilt (no GetBody) is never resent.
 type LeaderRetryTransport struct {
 	Base    http.RoundTripper
@@ -154,6 +167,13 @@ func (t *LeaderRetryTransport) RoundTrip(req *http.Request) (*http.Response, err
 				return resp, nil
 			}
 			next.Body = b
+		}
+		// Logged only now, right before the resend: a wait the context
+		// cancels or a body that cannot be rebuilt returns the 503 above
+		// without one, and then no resend is reported.
+		if logf := retryLogf(req.Context()); logf != nil {
+			logf("%s %s: leader retry %d got %d, resent after %s: %s",
+				req.Method, req.URL.Path, i+1, resp.StatusCode, t.Wait, strings.TrimSpace(string(body)))
 		}
 		attempt = next
 	}

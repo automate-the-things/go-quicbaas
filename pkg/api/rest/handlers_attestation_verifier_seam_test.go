@@ -26,12 +26,15 @@ import (
 	"net/http"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
+	attestationclient "github.com/jeremyhahn/go-quicbaas/sdk/go/client/attestation"
 )
 
 // restSeamVerifier is an injected service.AttestationVerifier that answers
@@ -41,6 +44,8 @@ type restSeamVerifier struct {
 	verbs   []string
 	tenants []string
 	names   []string
+	// appraised is the last AppraiseQuote request the verifier was given.
+	appraised *service.AppraiseQuoteRequest
 }
 
 var _ service.AttestationVerifier = (*restSeamVerifier)(nil)
@@ -93,6 +98,9 @@ func (f *restSeamVerifier) DeleteReferenceValues(ctx context.Context, req *servi
 
 func (f *restSeamVerifier) AppraiseQuote(ctx context.Context, req *service.AppraiseQuoteRequest) (*service.AttestationResult, error) {
 	f.record(ctx, "AppraiseQuote", req.ReferenceValues)
+	f.mu.Lock()
+	f.appraised = req
+	f.mu.Unlock()
 	return &service.AttestationResult{Verified: true, ReferenceValues: req.ReferenceValues, Signer: "injected-signer"}, nil
 }
 
@@ -143,6 +151,50 @@ func TestAttestationVerifierREST_InjectedVerifier(t *testing.T) {
 	assert.Equal(t, []string{"AppraiseQuote", "PutEndorsement", "ListReferenceValues"}, fake.verbs)
 	assert.Equal(t, []string{"acme", "acme", "acme"}, fake.tenants)
 	assert.Equal(t, []string{"golden", "anchor", ""}, fake.names)
+}
+
+// TestAttestationVerifierREST_AppraiseQuoteLaunchLog proves the route hands
+// pcr_bank and every field of launch_log to the verifier, with the JSON made
+// from the SDK request type, so the SDK and service types agree.
+func TestAttestationVerifierREST_AppraiseQuoteLaunchLog(t *testing.T) {
+	fake := &restSeamVerifier{}
+	h := verifierRouter(t, service.NewAttestationService(nil, nil, service.WithAttestationVerifier(fake)))
+	at := time.Date(2026, 12, 23, 10, 11, 12, 345, time.UTC)
+
+	w := serveJSON(t, h, http.MethodPost, "/api/v1/attestation/appraise-quote", &attestationclient.AppraiseQuoteRequest{
+		AKCertificatePEM: []byte("x"), ReferenceValues: "golden", PCRBank: "sha256",
+		LaunchLog: []attestationclient.MeasurementLogEntry{
+			{Sequence: 1, Kind: "anchor", Base: []byte("base-1"), PCR: 23, Bank: "sha256", Measurement: []byte("m-1"), Chain: "chain-1"},
+			{
+				Sequence: 2, Kind: "launch", Base: []byte("base-2"), Image: "img", ImageDigest: "sha256:img",
+				ConfigDigest: "sha256:cfg", PolicyDigest: "sha256:pol", TrustLabel: "trusted", AllowUnsigned: "no",
+				PCR: 16, Bank: "sha384", Measurement: []byte("m-2"), RecordedAt: at.Format(time.RFC3339Nano), Chain: "chain-2",
+			},
+		},
+	})
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	fake.mu.Lock()
+	got := fake.appraised
+	fake.mu.Unlock()
+	require.NotNil(t, got)
+	assert.Equal(t, "sha256", got.PCRBank)
+	assert.Equal(t, []orchestration.MeasurementLogEntry{
+		{Sequence: 1, Kind: "anchor", Base: []byte("base-1"), PCR: 23, Bank: "sha256", Measurement: []byte("m-1"), Chain: "chain-1"},
+		{
+			Sequence: 2, Kind: "launch", Base: []byte("base-2"), Image: "img", ImageDigest: "sha256:img",
+			ConfigDigest: "sha256:cfg", PolicyDigest: "sha256:pol", TrustLabel: "trusted", AllowUnsigned: "no",
+			PCR: 16, Bank: "sha384", Measurement: []byte("m-2"), RecordedAt: at, Chain: "chain-2",
+		},
+	}, got.LaunchLog)
+
+	w = serveJSON(t, h, http.MethodPost, "/api/v1/attestation/appraise-quote", &attestationclient.AppraiseQuoteRequest{
+		AKCertificatePEM: []byte("x"), ReferenceValues: "golden", LaunchLog: []attestationclient.MeasurementLogEntry{},
+	})
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	fake.mu.Lock()
+	got = fake.appraised
+	fake.mu.Unlock()
+	assert.Nil(t, got.LaunchLog)
 }
 
 // TestAttestationVerifierREST_InvalidInputNotDelegated shows the service's

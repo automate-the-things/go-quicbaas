@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# ci-image-cache.sh v9: a failed registry pull (ghcr.io by digest, and the
+# forge path) prints docker's own error in the job log, not only that the
+# pull failed; the error is docker's stderr alone, never a token.
 # ci-image-cache.sh v8 (ci-template v1.85.3): `save` runs
 # scripts/ci-image-history.sh (v2) on the image before it writes the hand-off
 # file, as publish does before every push: a workflow artifact of a public
@@ -241,9 +244,9 @@ ghcr() {
       fi
       printf '%s' "$GHCR_TOKEN" | DOCKER_CONFIG=$cfg docker login ghcr.io -u x-access-token --password-stdin >/dev/null 2>&1 \
         || { distrust; echo "ci-image-cache: the ghcr.io login failed; the job builds $local_tag"; exit 1; }
-      if ! DOCKER_CONFIG=$cfg docker pull -q "ghcr.io/$path@$digest" >/dev/null 2>&1; then
+      if ! err=$(DOCKER_CONFIG=$cfg docker pull -q "ghcr.io/$path@$digest" 2>&1 >/dev/null); then
         distrust
-        echo "ci-image-cache: the pull of ghcr.io/$path@$digest failed; the job builds $local_tag"
+        echo "ci-image-cache: the pull of ghcr.io/$path@$digest failed: $err; the job builds $local_tag"
         exit 1
       fi
       got=$(docker image inspect -f '{{.Id}}' "ghcr.io/$path@$digest" 2>/dev/null) || got=''
@@ -347,8 +350,8 @@ case ${1:-} in
       echo "ci-image-cache: the daemon holds $local_tag; no pull"
       exit 0
     fi
-    if ! DOCKER_CONFIG=$cfg docker pull -q "$remote" >/dev/null 2>&1; then
-      echo "ci-image-cache: $remote is not in the registry (or the pull failed); the job builds it"
+    if ! err=$(DOCKER_CONFIG=$cfg docker pull -q "$remote" 2>&1 >/dev/null); then
+      echo "ci-image-cache: the pull of $remote failed: $err; the job builds it"
       exit 1
     fi
     digest=$(docker image inspect --format '{{index .RepoDigests 0}}' "$remote" 2>/dev/null || echo unknown)

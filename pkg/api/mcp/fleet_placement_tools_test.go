@@ -296,6 +296,28 @@ func TestFleetPlacementActuationListTool(t *testing.T) {
 	if _, err := reg.executeFleetPlacementTool(acme, tool, map[string]interface{}{"tenant_id": "globex"}); err == nil {
 		t.Fatal("list another tenant's actuations: want an error")
 	}
+
+	// Paged like every MCP list tool: the schema offers the paging
+	// arguments and the result carries the envelope.
+	props := schemaProperties(t, toolByName(t, reg, tool))
+	for _, key := range []string{"limit", "offset", "sort", "q"} {
+		if _, ok := props[key]; !ok {
+			t.Errorf("actuation list schema has no %q property", key)
+		}
+	}
+	out, err = reg.executeFleetPlacementTool(acme, tool, map[string]interface{}{"limit": float64(1)})
+	page, _ := out.(map[string]interface{})
+	if err != nil || page["count"] != 1 || page["total"] != 2 || page["limit"] != 1 || page["next_offset"] != 1 {
+		t.Fatalf("first page = %v, %v; want one of two records and next_offset 1", out, err)
+	}
+	out, err = reg.executeFleetPlacementTool(acme, tool, map[string]interface{}{"limit": float64(1), "offset": float64(1)})
+	page, _ = out.(map[string]interface{})
+	if _, more := page["next_offset"]; err != nil || page["count"] != 1 || page["offset"] != 1 || more {
+		t.Fatalf("last page = %v, %v; want the other record and no next_offset", out, err)
+	}
+	if _, err := reg.executeFleetPlacementTool(acme, tool, map[string]interface{}{"sort": "detail"}); err == nil {
+		t.Fatal("list sorted by an unknown field: want an error")
+	}
 }
 
 // TestFleetPlacementDeclareSchemaMatchesSDKShape checks the arguments the SDK

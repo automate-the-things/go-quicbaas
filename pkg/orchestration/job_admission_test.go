@@ -284,7 +284,7 @@ func TestStartJob_RefusesTheJobOverProjectCapacity(t *testing.T) {
 	ctx := ContextWithTenant(context.Background(), "acme")
 
 	projects := NewInMemoryProjectStore()
-	if err := projects.Create(ctx, &Project{ID: testProjectID, TenantID: "acme", Name: "capped", Quotas: ProjectQuotas{MaxConcurrency: 1}}); err != nil {
+	if err := projects.Create(asAPIWriter(ctx), &Project{ID: testProjectID, TenantID: "acme", Name: "capped", Quotas: ProjectQuotas{MaxConcurrency: 1}}); err != nil {
 		t.Fatalf("create project: %v", err)
 	}
 	capped, err := NewProjectCapacityJobLeaseStore(svc.jobLeases, projects, svc.leaseTTL)

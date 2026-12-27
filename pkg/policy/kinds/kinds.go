@@ -14,9 +14,10 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/policy/sandbox"
 	"github.com/jeremyhahn/go-quicbaas/pkg/policy/spend"
 	"github.com/jeremyhahn/go-quicbaas/pkg/policy/trust"
+	"github.com/jeremyhahn/go-quicbaas/pkg/policy/workloadnetwork"
 )
 
-// Evaluators returns one evaluator for each of the nine kinds.
+// Evaluators returns one evaluator for each of the ten kinds.
 func Evaluators() []policy.Evaluator {
 	return []policy.Evaluator{
 		admission.Evaluator{},
@@ -28,6 +29,7 @@ func Evaluators() []policy.Evaluator {
 		role.Evaluator{},
 		lifecycle.Evaluator{},
 		spend.Evaluator{},
+		workloadnetwork.Evaluator{},
 	}
 }
 

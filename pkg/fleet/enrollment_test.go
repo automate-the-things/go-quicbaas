@@ -139,7 +139,7 @@ func newProdEnroller(t *testing.T, client *http.Client) *ProductionEnroller {
 	t.Helper()
 	return NewProductionEnroller(ProductionEnrollerDeps{
 		HTTPClient: client,
-		Logger:     &testLogger{t: t},
+		Logger:     newTestLogger(t),
 	})
 }
 
@@ -341,7 +341,7 @@ func TestProductionEnroller_EmptyAccessToken(t *testing.T) {
 func TestProductionEnroller_NilConfig(t *testing.T) {
 	t.Parallel()
 	enroller := NewProductionEnroller(ProductionEnrollerDeps{
-		Logger: &testLogger{t: t},
+		Logger: newTestLogger(t),
 	})
 	if _, err := enroller.Enroll(context.Background(), nil); !errors.Is(err, ErrConfigNil) {
 		t.Fatalf("want ErrConfigNil, got %v", err)
@@ -402,7 +402,7 @@ func TestProductionEnroller_RefreshTokenFn_MissingCredentials(t *testing.T) {
 		t.Fatalf("mkdir workdir: %v", err)
 	}
 	enroller := NewProductionEnroller(ProductionEnrollerDeps{
-		Logger: &testLogger{t: t},
+		Logger: newTestLogger(t),
 	})
 	_, _, err := enroller.RefreshTokenFn(cfg)(context.Background())
 	if !errors.Is(err, ErrEnrollmentMissingCredentials) {
@@ -538,13 +538,14 @@ func TestAgentTokenExchange_PrefersMTLS_WhenAvailable(t *testing.T) {
 		Scopes:           []string{"agent:runtime:spawn"},
 		MTLSClientID:     "agent-mtls-001-mtls",
 	}
+	stampNodeKey(t, cfg, creds)
 	if err := writeCredentials(credentialsPath(cfg), creds); err != nil {
 		t.Fatalf("write creds: %v", err)
 	}
 
 	enroller := NewProductionEnroller(ProductionEnrollerDeps{
 		HTTPClient: srv.Client(),
-		Logger:     &testLogger{t: t},
+		Logger:     newTestLogger(t),
 	})
 
 	ident, err := enroller.Enroll(context.Background(), cfg)
@@ -598,13 +599,14 @@ func TestAgentTokenExchange_FallsBackToClientSecret_WhenNoMTLS(t *testing.T) {
 		ServiceAccountID: "sa-legacy-001",
 		Scopes:           []string{"agent:runtime:spawn"},
 	}
+	stampNodeKey(t, cfg, creds)
 	if err := writeCredentials(credentialsPath(cfg), creds); err != nil {
 		t.Fatalf("write creds: %v", err)
 	}
 
 	enroller := NewProductionEnroller(ProductionEnrollerDeps{
 		HTTPClient: srv.Client(),
-		Logger:     &testLogger{t: t},
+		Logger:     newTestLogger(t),
 	})
 
 	ident, err := enroller.Enroll(context.Background(), cfg)

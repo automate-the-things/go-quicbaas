@@ -164,7 +164,7 @@ type MeasurementLogEntry struct {
 	PCR           int    `json:"pcr"`
 	Bank          string `json:"bank"`
 	Measurement   []byte `json:"measurement"`
-	RecordedAt    string `json:"recorded_at"`
+	RecordedAt    string `json:"recorded_at,omitempty"`
 	Chain         string `json:"chain"`
 }
 
@@ -243,6 +243,16 @@ type AppraiseQuoteRequest struct {
 	PCRs             map[uint32][]byte `json:"pcrs"`
 	EventLog         []byte            `json:"event_log,omitempty"`
 	ReferenceValues  string            `json:"reference_values"`
+
+	// PCRBank names the bank PCRs were quoted in ("sha256", ...). It is
+	// read with LaunchLog.
+	PCRBank string `json:"pcr_bank,omitempty"`
+
+	// LaunchLog is the node measurement log of a measured launch (the
+	// MeasurementLog an attested launch returned, sent back unchanged).
+	// The registers it logs launches on must replay from it, and the
+	// reference values judge the launches it records. Optional.
+	LaunchLog []MeasurementLogEntry `json:"launch_log,omitempty"`
 }
 
 // AppraisalCheck is one check of an appraisal.

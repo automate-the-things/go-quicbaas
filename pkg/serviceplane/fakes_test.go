@@ -14,6 +14,7 @@ import (
 
 	qberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/kvstore"
+	"github.com/jeremyhahn/go-quicbaas/pkg/scheduler/placement"
 )
 
 // memGuard arbitrates over an in-memory go-qrdb store the way cas.Writer
@@ -135,6 +136,8 @@ type launcher struct {
 	calls     []string
 	launchErr error
 	haltErr   error
+	// config is what a Launch that succeeds records as resolved.
+	config []ConfigResolution
 	// onLaunch, when set, runs in Launch and its error is Launch's.
 	onLaunch func(ctx context.Context) error
 	// onHalt, when set, runs after a Halt that succeeds.
@@ -158,6 +161,7 @@ func (l *launcher) Launch(ctx context.Context, svc *Service) error {
 			l.live = map[string]bool{}
 		}
 		l.live[svc.Name+"@"+svc.Slot] = true
+		svc.Config = l.config
 		l.mu.Unlock()
 		svc.Endpoint = svc.Name + "@" + svc.Slot + ":8443"
 	}
@@ -329,7 +333,7 @@ func (f *fixture) deploy(t *testing.T, name string) *Service {
 	t.Helper()
 	m := validManifest()
 	m.Name = name
-	svc, err := f.plane.Deploy(context.Background(), "acme", f.sign(t, m))
+	svc, err := f.plane.Deploy(apiCtx(), "acme", f.sign(t, m))
 	if err != nil {
 		t.Fatalf("deploy %s: %v", name, err)
 	}
@@ -340,17 +344,21 @@ func validManifest() *Manifest {
 	return &Manifest{
 		Tenant: "acme",
 		Name:   "web",
-		Image: Image{
-			Reference:  "registry.acme.internal/web",
-			Digest:     "sha256:" + strings.Repeat("ab", 32),
-			Provenance: "slsa://registry.acme.internal/web/provenance",
-		},
+		Containers: []Container{{
+			Name: "web",
+			Role: RoleMain,
+			Image: Image{
+				Reference:  "registry.acme.internal/web",
+				Digest:     "sha256:" + strings.Repeat("ab", 32),
+				Provenance: "slsa://registry.acme.internal/web/provenance",
+			},
+		}},
 		Policy:    PolicyRefs{Sandbox: "default", Mount: "ro-root", Network: "egress-none"},
 		Resources: Resources{MilliCPU: 500, MemoryBytes: 256 << 20},
 		Volumes:   []Volume{{Name: "data", MountPath: "/data", SizeBytes: 1 << 30}},
 		Ports:     []Port{{Name: "https", Port: 8443, Protocol: "tcp"}},
 		Role:      "operator",
-		Placement: Placement{NodeSelector: map[string]string{"zone": "a"}},
+		Placement: Placement{Constraints: []placement.Constraint{{Key: "zone", Operator: placement.OperatorIn, Values: []string{"a"}}}},
 	}
 }
 

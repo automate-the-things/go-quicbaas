@@ -1,7 +1,6 @@
 package grants
 
 import (
-	"context"
 	"errors"
 	"testing"
 
@@ -15,7 +14,7 @@ import (
 func TestWorkloadCredentials_ReadsTheStoredSVIDAndLeaf(t *testing.T) {
 	e := newEnv(t)
 	m := serviceplanetest.Manifest("acme", "web")
-	ctx := context.Background()
+	ctx := apiCtx()
 
 	_, _, err := WorkloadCredentials(ctx, e.secrets, m)
 	require.Error(t, err, "nothing is granted yet")

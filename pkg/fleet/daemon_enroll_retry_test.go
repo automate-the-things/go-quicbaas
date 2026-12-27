@@ -64,7 +64,7 @@ type signalLogger struct {
 
 func newSignalLogger(t *testing.T, match string) *signalLogger {
 	return &signalLogger{
-		testLogger: &testLogger{t: t},
+		testLogger: newTestLogger(t),
 		match:      match,
 		fired:      make(chan struct{}),
 	}
@@ -187,7 +187,7 @@ func TestDaemon_Start_TerminalEnrollFailureDoesNotRetry(t *testing.T) {
 				Runtime:     newTestRuntime(t),
 				Enroller:    enroller,
 				SpawnServer: server,
-				Logger:      &testLogger{t: t},
+				Logger:      newTestLogger(t),
 			})
 			if err != nil {
 				t.Fatalf("NewDaemon: %v", err)
@@ -299,7 +299,7 @@ func TestDaemon_Start_EnrollRetryHonoursBackoffFloor(t *testing.T) {
 		Runtime:     newTestRuntime(t),
 		Enroller:    enroller,
 		SpawnServer: &fakeSpawnServer{addr: "127.0.0.1:0"},
-		Logger:      &testLogger{t: t},
+		Logger:      newTestLogger(t),
 	})
 	if err != nil {
 		t.Fatalf("NewDaemon: %v", err)

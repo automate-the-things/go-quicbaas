@@ -416,7 +416,7 @@ func buildCustomInferSpawnServer(
 
 	rt, err := NewRuntime(RuntimeConfig{
 		Backends: backends,
-		Logger:   &testLogger{t: t},
+		Logger:   newTestLogger(t),
 	})
 	if err != nil {
 		t.Fatalf("NewRuntime: %v", err)
@@ -424,10 +424,10 @@ func buildCustomInferSpawnServer(
 
 	lis := bufconn.Listen(1 << 20)
 	srv, err := NewGRPCSpawnServer(GRPCSpawnServerDeps{
-		Runtime:          rt,
-		BindAddr:         "bufnet",
-		Logger:           &testLogger{t: t},
-		ListenerOverride: lis,
+		Runtime:           rt,
+		BindAddr:          "bufnet",
+		Logger:            newTestLogger(t),
+		InProcessListener: lis,
 	})
 	if err != nil {
 		t.Fatalf("NewGRPCSpawnServer: %v", err)

@@ -164,7 +164,20 @@ func (s *Server) policyDocumentService() (*documents.Service, error) {
 	if s.kmsManager == nil {
 		return nil, documents.ErrUnavailable
 	}
-	adapter, err := xkmssign.New(crypto.NewMemoryCryptoManager(s.kmsManager), nil)
+	svc, err := newPolicyDocumentService(s.kmsManager, s.liveTenantStoreResolver())
+	if err != nil {
+		return nil, err
+	}
+	if !s.policyDocs.CompareAndSwap(nil, svc) {
+		return s.policyDocs.Load(), nil
+	}
+	return svc, nil
+}
+
+// newPolicyDocumentService builds the documents service over the KMS manager
+// and the tenant stores: the engine holds every kind kinds.Evaluators names.
+func newPolicyDocumentService(km *kms.KMSService, stores qrdbsdk.TenantStoreResolver) (*documents.Service, error) {
+	adapter, err := xkmssign.New(crypto.NewMemoryCryptoManager(km), nil)
 	if err != nil {
 		return nil, documents.ErrUnavailable
 	}
@@ -172,16 +185,13 @@ func (s *Server) policyDocumentService() (*documents.Service, error) {
 	if err != nil {
 		return nil, documents.ErrUnavailable
 	}
-	store, err := policy.NewStore(s.liveTenantStoreResolver(), engine)
+	store, err := policy.NewStore(stores, engine)
 	if err != nil {
 		return nil, documents.ErrUnavailable
 	}
-	svc, err := documents.New(store, adapter, kmsKeyProvisioner{kms: s.kmsManager})
+	svc, err := documents.New(store, adapter, kmsKeyProvisioner{kms: km})
 	if err != nil {
 		return nil, documents.ErrUnavailable
-	}
-	if !s.policyDocs.CompareAndSwap(nil, svc) {
-		return s.policyDocs.Load(), nil
 	}
 	return svc, nil
 }

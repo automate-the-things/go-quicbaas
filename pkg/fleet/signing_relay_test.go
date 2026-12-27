@@ -102,6 +102,8 @@ type relayHarness struct {
 func newRelayHarness(t *testing.T) *relayHarness {
 	t.Helper()
 	h := &relayHarness{audit: &recordingRelayAudit{}, spawned: map[string]*orchestration.SpawnRequest{}}
+	// Before every cleanup below, so the lines they cause are still written.
+	logger := newTestLogger(t)
 
 	// THE DAEMON'S SIDE: the session's signing agent, bound under the
 	// daemon's own sockets root exactly as forgeAccess.startSigning binds it.
@@ -143,7 +145,7 @@ func newRelayHarness(t *testing.T) *relayHarness {
 		Backends:      map[string]orchestration.AgentBackend{"acp": backend},
 		SandboxPolicy: orchestration.SandboxPolicyOptIn,
 		MountPolicy:   &orchestration.MountPolicy{SocketsRoot: h.agentRoot},
-		Logger:        &testLogger{t: t},
+		Logger:        logger,
 		SocketsRoot:   h.agentRoot,
 	})
 	if err != nil {
@@ -155,7 +157,7 @@ func newRelayHarness(t *testing.T) *relayHarness {
 
 	h.listener = bufconn.Listen(spawnServerBufSize)
 	srv, err := NewGRPCSpawnServer(GRPCSpawnServerDeps{
-		Runtime: h.runtime, BindAddr: "bufnet", Logger: &testLogger{t: t}, ListenerOverride: h.listener,
+		Runtime: h.runtime, BindAddr: "bufnet", Logger: logger, InProcessListener: h.listener,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -172,7 +174,7 @@ func newRelayHarness(t *testing.T) *relayHarness {
 			Capabilities: []string{"acp", orchestration.FleetNodeTraitSigningRelay},
 		},
 		Backend:      "acp",
-		Logger:       &testLogger{t: t},
+		Logger:       logger,
 		ConnDialer:   h.dial,
 		SigningTrait: func() string { return orchestration.SigningAgentTrait("0123456789abcdef0123456789abcdef") },
 		SigningAudit: h.audit,
@@ -650,7 +652,7 @@ func TestRuntime_StartSigningRelayRefusesWhatItCannotServe(t *testing.T) {
 	good := &orchestration.SigningRelaySpec{PublicKeys: [][]byte{signer.PublicKey().Marshal()}}
 
 	rootless, err := NewRuntime(RuntimeConfig{
-		Backends: map[string]orchestration.AgentBackend{"acp": &spawnBackend{}}, Logger: &testLogger{t: t},
+		Backends: map[string]orchestration.AgentBackend{"acp": &spawnBackend{}}, Logger: newTestLogger(t),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -666,7 +668,7 @@ func TestRuntime_StartSigningRelayRefusesWhatItCannotServe(t *testing.T) {
 	}
 
 	rooted, err := NewRuntime(RuntimeConfig{
-		Backends: map[string]orchestration.AgentBackend{"acp": &spawnBackend{}}, Logger: &testLogger{t: t},
+		Backends: map[string]orchestration.AgentBackend{"acp": &spawnBackend{}}, Logger: newTestLogger(t),
 		SocketsRoot: shortDir(t, "qbr"),
 	})
 	if err != nil {
@@ -703,7 +705,7 @@ func TestRuntime_PrepareSigningRelayRootSweepsWhatAKilledAgentLeft(t *testing.T)
 		t.Fatal(err)
 	}
 	rt, err := NewRuntime(RuntimeConfig{
-		Backends: map[string]orchestration.AgentBackend{"acp": &spawnBackend{}}, Logger: &testLogger{t: t}, SocketsRoot: root,
+		Backends: map[string]orchestration.AgentBackend{"acp": &spawnBackend{}}, Logger: newTestLogger(t), SocketsRoot: root,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -721,7 +723,7 @@ func TestRuntime_PrepareSigningRelayRootSweepsWhatAKilledAgentLeft(t *testing.T)
 		t.Fatal(err)
 	}
 	unsafe, err := NewRuntime(RuntimeConfig{
-		Backends: map[string]orchestration.AgentBackend{"acp": &spawnBackend{}}, Logger: &testLogger{t: t}, SocketsRoot: shared,
+		Backends: map[string]orchestration.AgentBackend{"acp": &spawnBackend{}}, Logger: newTestLogger(t), SocketsRoot: shared,
 	})
 	if err != nil {
 		t.Fatal(err)

@@ -362,9 +362,12 @@ var grpcMethodPermissions = map[string]methodPermission{
 	"/quicbaas.v1.QuicBaaS/GetUpgradeStatus":     {"admin", "status"},
 
 	// ---- quicbaas.v1.QuicBaaS: cache (admin capabilities) ----
-	"/quicbaas.v1.QuicBaaS/GetCacheStats":     {"admin", "status"},
-	"/quicbaas.v1.QuicBaaS/GetCacheConfig":    {"admin", "status"},
-	"/quicbaas.v1.QuicBaaS/ClearCache":        {"admin", "capabilities"},
+	"/quicbaas.v1.QuicBaaS/GetCacheStats":  {"admin", "status"},
+	"/quicbaas.v1.QuicBaaS/GetCacheConfig": {"admin", "status"},
+	// The cache is one store every tenant shares, so its flush is a
+	// cross-tenant operation on shared state: the Security Officer's alone
+	// (permission.SharedStateManage, #1656).
+	"/quicbaas.v1.QuicBaaS/ClearCache":        {"shared_state", "manage"},
 	"/quicbaas.v1.QuicBaaS/UpdateCacheConfig": {"admin", "capabilities"},
 
 	// ---- quicbaas.v1.QuicBaaS: backup ----
@@ -434,6 +437,12 @@ var grpcMethodPermissions = map[string]methodPermission{
 	// Mirror QRDBService GetUser/GetUserByUsername (users:read).
 	"/quicbaas.iam.v1.IAMService/GetUser":           {"users", "read"},
 	"/quicbaas.iam.v1.IAMService/GetUserByUsername": {"users", "read"},
+	// Listing a user's role bindings is a user read; adding and removing one
+	// take the REST routes' roles:assign and roles:unassign (docs/SPEC.md
+	// go-sdk: all six transports).
+	"/quicbaas.iam.v1.IAMService/ListUserRoleBindings":  {"users", "read"},
+	"/quicbaas.iam.v1.IAMService/AddUserRoleBinding":    {"roles", "assign"},
+	"/quicbaas.iam.v1.IAMService/RemoveUserRoleBinding": {"roles", "unassign"},
 	// Mirror QRDBService ListUsers (users:list).
 	"/quicbaas.iam.v1.IAMService/ListUsers": {"users", "list"},
 	// Mirror QRDBService DeleteUser (users:delete).
@@ -848,7 +857,6 @@ var grpcMethodPermissions = map[string]methodPermission{
 	"/quicbaas.barrier.v1.Barrier/BarrierRecoveryGenerate":   {"seal", "generate_recovery"},
 	"/quicbaas.barrier.v1.Barrier/BarrierRecoveryRecover":    {"seal", "recover_with_keys"},
 	"/quicbaas.barrier.v1.Barrier/BarrierRecoveryDelete":     {"seal", "generate_recovery"},
-	"/quicbaas.barrier.v1.Barrier/BarrierShamirInitialize":   {"seal", "initialize_shamir"},
 	"/quicbaas.barrier.v1.Barrier/BarrierShamirUnsealShare":  {"barrier", "unseal-share"},
 	"/quicbaas.barrier.v1.Barrier/BarrierShamirUnsealShares": {"barrier", "unseal-share"},
 	"/quicbaas.barrier.v1.Barrier/BarrierEnableEncryption":   {"seal", "enable_encryption"},
@@ -1344,11 +1352,14 @@ var grpcMethodPermissions = map[string]methodPermission{
 	"/qrdb.v1.QRDBService/TenantDEKRewrap":  {"dek", "rewrap"},
 
 	// ---- qrdb.v1.QRDBService: system barrier lifecycle ----
+	// BarrierShamirInitialize stays unmapped, so it is default-denied: the
+	// system init-shamir verb is removed from every transport (#1830).
+	// Shamir initialisation runs in-process during
+	// `quicbaasd init --barrier-strategy shamir`.
 	"/qrdb.v1.QRDBService/BarrierInitialize":        {"seal", "bootstrap"},
 	"/qrdb.v1.QRDBService/BarrierUnseal":            {"seal", "unseal"},
 	"/qrdb.v1.QRDBService/BarrierSeal":              {"seal", "seal"},
 	"/qrdb.v1.QRDBService/BarrierStatus":            {"seal", "status"},
-	"/qrdb.v1.QRDBService/BarrierShamirInitialize":  {"seal", "initialize_shamir"},
 	"/qrdb.v1.QRDBService/BarrierShamirUnsealShare": {"barrier", "unseal-share"},
 	// UnsealShares (plural) submits a batch of shares toward the same quorum.
 	"/qrdb.v1.QRDBService/BarrierShamirUnsealShares": {"barrier", "unseal-share"},

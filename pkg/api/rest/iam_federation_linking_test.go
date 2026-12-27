@@ -30,8 +30,9 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 )
 
-// The REST provider endpoints do not configure account linking: a request
-// that carries allow_linking or allowed_email_domains leaves linking off.
+// The REST provider endpoints do not configure account linking: a register
+// request that carries allow_linking or allowed_email_domains leaves linking
+// off, and an update that carries them leaves the stored provider unlinked.
 func TestFederationProviderRESTCannotEnableLinking(t *testing.T) {
 	t.Run("register", func(t *testing.T) {
 		fedMgr := newMockFederationManager()
@@ -133,6 +134,7 @@ func TestFederationProviderRESTIdentitySourceOnLinkingProvider(t *testing.T) {
 		{"issuer", `{"issuer":"https://evil.example"}`},
 		{"client_id", `{"client_id":"other"}`},
 		{"token_url", `{"token_url":"https://evil.example/token"}`},
+		{"jwks_url", `{"jwks_url":"https://evil.example/keys"}`},
 	}
 	for _, tc := range refused {
 		t.Run(tc.name, func(t *testing.T) {
@@ -145,6 +147,7 @@ func TestFederationProviderRESTIdentitySourceOnLinkingProvider(t *testing.T) {
 			assert.Equal(t, want.IssuerURL, stored.IssuerURL)
 			assert.Equal(t, want.ClientID, stored.ClientID)
 			assert.Equal(t, want.TokenURL, stored.TokenURL)
+			assert.Equal(t, want.JWKSURL, stored.JWKSURL)
 			assert.True(t, stored.AllowLinking)
 		})
 	}

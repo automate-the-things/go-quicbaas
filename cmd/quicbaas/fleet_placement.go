@@ -30,6 +30,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/cli"
 	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	orchestratorSDK "github.com/jeremyhahn/go-quicbaas/sdk/go/client/orchestrator"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/page"
 )
 
 // Fleet placement specs on the CLI (SPEC row declarative-placement,
@@ -60,6 +61,10 @@ var (
 	placementConsentGrant  bool
 	placementConsentRefuse bool
 	placementConsentReason string
+
+	// placementActuationsPage pages, orders and searches `fleet placement
+	// actuations`.
+	placementActuationsPage pageFlags
 )
 
 // fleetPlacementConsentClient is the consent surface of the orchestrator
@@ -120,12 +125,7 @@ Examples:
 		named("withdraw", "Withdraw a placement spec", runFleetPlacementWithdraw),
 		named("drift", "Report a spec's role work against the hosts it admits", runFleetPlacementDrift),
 		newFleetPlacementConsentCommand(),
-		&cobra.Command{
-			Use:   "actuations [SPEC]",
-			Short: "List the actuator's ledger: each move ordered, refused or failed",
-			Args:  cobra.MaximumNArgs(1),
-			RunE:  runFleetPlacementActuations,
-		},
+		newFleetPlacementActuationsCommand(),
 	)
 	return cmd
 }
@@ -210,9 +210,31 @@ func runFleetPlacementConsentAnswer(_ *cobra.Command, args []string) error {
 	})
 }
 
-// runFleetPlacementActuations lists the actuation ledger, of one spec when
-// SPEC is given.
-func runFleetPlacementActuations(_ *cobra.Command, args []string) error {
+// placementTime renders a record's time for a table cell: RFC 3339 in UTC,
+// or an empty cell when the time is unset rather than the zero time.
+func placementTime(t time.Time) string {
+	if t.IsZero() {
+		return ""
+	}
+	return t.UTC().Format(time.RFC3339)
+}
+
+// newFleetPlacementActuationsCommand creates `fleet placement actuations`,
+// paged like every other list command.
+func newFleetPlacementActuationsCommand() *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "actuations [SPEC]",
+		Short: "List the actuator's ledger: each move ordered, refused or failed",
+		Args:  cobra.MaximumNArgs(1),
+		RunE:  runFleetPlacementActuations,
+	}
+	placementActuationsPage.bind(cmd)
+	return cmd
+}
+
+// runFleetPlacementActuations lists one page of the actuation ledger (every
+// page with --all), of one spec when SPEC is given.
+func runFleetPlacementActuations(cmd *cobra.Command, args []string) error {
 	spec := ""
 	if len(args) == 1 {
 		spec = args[0]
@@ -228,11 +250,25 @@ func runFleetPlacementActuations(_ *cobra.Command, args []string) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), globalTimeout)
 	defer cancel()
-	out, err := actuations.ListFleetPlacementActuations(ctx, &orchestratorSDK.ListFleetPlacementActuationsRequest{TenantID: globalTenantID, Spec: spec})
+	records, env, err := fetchPages(&placementActuationsPage, func(params page.Params) ([]*orchestratorSDK.FleetPlacementActuation, page.Envelope, error) {
+		resp, err := actuations.ListFleetPlacementActuations(ctx, &orchestratorSDK.ListFleetPlacementActuationsRequest{TenantID: globalTenantID, Spec: spec, Params: params})
+		if err != nil || resp == nil {
+			return nil, page.Envelope{}, err
+		}
+		return resp.Actuations, resp.Envelope, nil
+	})
 	if err != nil {
 		return formatError(err)
 	}
-	return formatFleetPlacement(out, fleetOutputFmt, os.Stdout)
+	out := &orchestratorSDK.ListFleetPlacementActuationsResponse{Actuations: records, Count: len(records), Envelope: env}
+	w := cmd.OutOrStdout()
+	if err := formatFleetPlacement(out, fleetOutputFmt, w); err != nil {
+		return err
+	}
+	if format, err := cli.ParseOutputFormat(fleetOutputFmt); err == nil && format != cli.OutputFormatJSON && format != cli.OutputFormatYAML {
+		writePageFooter(w, len(records), env)
+	}
+	return nil
 }
 
 // withFleetPlacement opens the orchestrator client and runs fn on its
@@ -412,7 +448,7 @@ func formatFleetPlacement(v interface{}, format string, w io.Writer) error {
 	case *orchestratorSDK.ListFleetPlacementActuationsResponse:
 		fmt.Fprint(tw, "ID\tOUTCOME\tSPEC\tGENERATION\tROLE\tWORK\tFROM\tTO\tORDERED\tDETAIL\n")
 		for _, a := range out.Actuations {
-			fmt.Fprintf(tw, "%s\t%s\t%s\t%d\t%s\t%s\t%s\t%s\t%s\t%s\n", a.ID, a.Outcome, a.SpecName, a.SpecGeneration, a.Role, a.WorkID, a.FromHost, a.ToHost, a.OrderedAt.UTC().Format(time.RFC3339), a.Detail)
+			fmt.Fprintf(tw, "%s\t%s\t%s\t%d\t%s\t%s\t%s\t%s\t%s\t%s\n", a.ID, a.Outcome, a.SpecName, a.SpecGeneration, a.Role, a.WorkID, a.FromHost, a.ToHost, placementTime(a.OrderedAt), a.Detail)
 		}
 	default:
 		return errors.New(errors.ErrInternal, "fleet placement", fmt.Sprintf("no table for %T", v))

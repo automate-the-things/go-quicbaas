@@ -90,10 +90,18 @@ func QRDBGRPCDataNode(t *testing.T) (context.Context, *qrdbsdk.Client, string, *
 // after the node has handled it, such as holding its reply.
 func QRDBGRPCDataNodeWith(t *testing.T, outer ggrpc.UnaryServerInterceptor) (context.Context, *qrdbsdk.Client, string, *tls.Config) {
 	t.Helper()
+	ctx, _, emb, addr, clientTLS := QRDBGRPCDataNodeServerWith(t, outer)
+	return ctx, emb, addr, clientTLS
+}
+
+// QRDBGRPCDataNodeServerWith is QRDBGRPCDataNodeWith that also returns the
+// server, so a test can wire the SDK's embedded client to its servicers.
+func QRDBGRPCDataNodeServerWith(t *testing.T, outer ggrpc.UnaryServerInterceptor) (context.Context, *Server, *qrdbsdk.Client, string, *tls.Config) {
+	t.Helper()
 	serverTLS, clientTLS := loopbackTLSConfigs(t)
 	srv, ctx, _, addr := qrdbUnixDataServerAt(t, true, serverTLS, true, outer)
 	emb, _ := qrdbEmbeddedDataClient(t, srv)
-	return ctx, emb, addr, clientTLS
+	return ctx, srv, emb, addr, clientTLS
 }
 
 // QRDBUnixTLSDataNode is QRDBGRPCDataNode on a Unix socket: the node's qrdb

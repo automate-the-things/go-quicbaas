@@ -142,10 +142,12 @@ func (kb *XKMSBackend) xkmsGetSymmetricKey(ctx context.Context, kid string) (kct
 // xkmsDeleteKey deletes the key under attrs through the test seam when set,
 // and through xkms.DeleteKey otherwise.
 func (kb *XKMSBackend) xkmsDeleteKey(ctx context.Context, attrs *kctypes.KeyAttributes) error {
-	if kb.deleteKey != nil {
-		return kb.deleteKey(ctx, attrs)
-	}
-	return xkms.DeleteKey(ctx, attrs)
+	return kb.storeWrite(func() error {
+		if kb.deleteKey != nil {
+			return kb.deleteKey(ctx, attrs)
+		}
+		return xkms.DeleteKey(ctx, attrs)
+	})
 }
 
 // xkmsAEADOpenErrors are the errors an AEAD returns when a ciphertext does
@@ -425,7 +427,7 @@ func (kb *XKMSBackend) claimXKMSKeyAs(ctx context.Context, attrs *kctypes.KeyAtt
 	if err != nil {
 		return &XKMSKeyOwnershipError{Op: "write", Name: identity, Err: err}
 	}
-	if err := kb.keyNames.Put(ctx, record, value); err != nil {
+	if err := kb.storeWrite(func() error { return kb.keyNames.Put(ctx, record, value) }); err != nil {
 		return &XKMSKeyOwnershipError{Op: "write", Name: identity, Err: err}
 	}
 	return nil
@@ -488,7 +490,7 @@ func (kb *XKMSBackend) releaseXKMSKeyIdentity(ctx context.Context, identity stri
 	if !ok {
 		return false, nil
 	}
-	if err := kb.keyNames.Delete(ctx, record); err != nil {
+	if err := kb.storeWrite(func() error { return kb.keyNames.Delete(ctx, record) }); err != nil {
 		if errors.Is(err, kctypes.ErrStorageNotFound) {
 			return false, nil
 		}

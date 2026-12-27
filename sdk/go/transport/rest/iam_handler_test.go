@@ -330,21 +330,22 @@ func TestIAMHandlerHappyPaths(t *testing.T) {
 	}
 }
 
-// TestIAMHandlerLinkIdentitySendsAuthCodeAsAccessToken checks that the CLI's
-// auth code reaches the REST link endpoint as the access token, as gRPC and the
-// embedded transport pass it as the external token.
-func TestIAMHandlerLinkIdentitySendsAuthCodeAsAccessToken(t *testing.T) {
+// TestIAMHandlerLinkIdentitySendsAuthCodeForExchange checks that the CLI's
+// auth code reaches the REST link endpoint as auth_code, for the server to
+// exchange, and never as the access token the provider's userinfo takes.
+func TestIAMHandlerLinkIdentitySendsAuthCodeForExchange(t *testing.T) {
 	cases := []struct {
-		name string
-		req  map[string]interface{}
-		want string
+		name      string
+		req       map[string]interface{}
+		wantToken interface{}
+		wantCode  interface{}
 	}{
 		{"auth code only", map[string]interface{}{
 			"tenant_id": "t1", "user_id": "u1", "provider_id": "p1", "auth_code": "code-1",
-		}, "code-1"},
+		}, nil, "code-1"},
 		{"access token wins", map[string]interface{}{
 			"tenant_id": "t1", "user_id": "u1", "provider_id": "p1", "auth_code": "code-1", "access_token": "tok",
-		}, "tok"},
+		}, "tok", nil},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -357,8 +358,11 @@ func TestIAMHandlerLinkIdentitySendsAuthCodeAsAccessToken(t *testing.T) {
 			if err := json.Unmarshal(rec.gotBody, &body); err != nil {
 				t.Fatalf("unmarshal body %q: %v", rec.gotBody, err)
 			}
-			if got := body["access_token"]; got != tc.want {
-				t.Fatalf("access_token = %v, want %q", got, tc.want)
+			if got := body["access_token"]; got != tc.wantToken {
+				t.Fatalf("access_token = %v, want %v", got, tc.wantToken)
+			}
+			if got := body["auth_code"]; got != tc.wantCode {
+				t.Fatalf("auth_code = %v, want %v", got, tc.wantCode)
 			}
 		})
 	}

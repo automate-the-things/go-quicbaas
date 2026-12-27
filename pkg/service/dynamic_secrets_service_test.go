@@ -19,6 +19,7 @@ import (
 	stderrors "errors"
 	"fmt"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -31,6 +32,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/kvstore"
 	"github.com/jeremyhahn/go-quicbaas/pkg/lease"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
 // faultDSStore is a FAULT INJECTOR over the real memory engine, not a second
@@ -51,7 +53,7 @@ type faultDSStore struct {
 
 // newFaultDSStore returns an injector over a fresh qrdb memory engine.
 func newFaultDSStore() *faultDSStore {
-	return &faultDSStore{inner: kvstore.NewMemory()}
+	return &faultDSStore{inner: newDSStore()}
 }
 
 // failAllWrites arms every write with err.
@@ -72,6 +74,41 @@ func (f *faultDSStore) failWritesUnder(prefix string, err error) *faultDSStore {
 }
 
 var _ interfaces.KVStore = (*faultDSStore)(nil)
+
+// CompareAndSwap fails as Put does when putErr decides key fails, and
+// otherwise delegates to the inner store's compare-and-swap: the lease
+// manager writes renewals and revocations only through a swap.
+func (f *faultDSStore) CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error) {
+	if f.putErr != nil {
+		if err := f.putErr(key); err != nil {
+			return false, err
+		}
+	}
+	cas, ok := f.inner.(interface {
+		CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error)
+	})
+	if !ok {
+		return false, stderrors.New("faultDSStore: inner store offers no compare-and-swap")
+	}
+	return cas.CompareAndSwap(ctx, key, expected, next)
+}
+
+// PutIfAbsent fails as Put does when putErr decides key fails, and
+// otherwise delegates to the inner store's guarded create.
+func (f *faultDSStore) PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error) {
+	if f.putErr != nil {
+		if err := f.putErr(key); err != nil {
+			return false, err
+		}
+	}
+	creator, ok := f.inner.(interface {
+		PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error)
+	})
+	if !ok {
+		return false, stderrors.New("faultDSStore: inner store offers no guarded create")
+	}
+	return creator.PutIfAbsent(ctx, key, value)
+}
 
 func (f *faultDSStore) Put(ctx context.Context, key string, value []byte) error {
 	if f.putErr != nil {
@@ -96,6 +133,22 @@ func (f *faultDSStore) Delete(ctx context.Context, key string) error {
 	return f.inner.Delete(ctx, key)
 }
 
+// CompareAndDelete fails as Delete does, and otherwise delegates to the
+// inner store's guarded delete: cleanup and credential records are deleted
+// only as they were judged.
+func (f *faultDSStore) CompareAndDelete(ctx context.Context, key string, expected []byte) (bool, error) {
+	if f.deleteErr != nil {
+		return false, f.deleteErr
+	}
+	cad, ok := f.inner.(interface {
+		CompareAndDelete(ctx context.Context, key string, expected []byte) (bool, error)
+	})
+	if !ok {
+		return false, stderrors.New("faultDSStore: inner store offers no compare-and-delete")
+	}
+	return cad.CompareAndDelete(ctx, key, expected)
+}
+
 func (f *faultDSStore) Scan(ctx context.Context, prefix string, fn func(key string, value []byte) error) error {
 	if f.scanErr != nil {
 		return f.scanErr
@@ -117,7 +170,26 @@ func (f *faultDSStore) Exists(ctx context.Context, key string) (bool, error) {
 // exercises real scan ordering and real not-found semantics instead of a
 // hand-written map that has to be kept in sync with the contract.
 func newDSStore() interfaces.KVStore {
-	return kvstore.NewMemory()
+	return &dsGuardedStore{Store: kvstore.NewMemory()}
+}
+
+// dsGuardedStore adds the guarded create (PutIfAbsent) a role is written
+// with to the memory engine, decided under one mutex as the node's store
+// decides it in its state machine.
+type dsGuardedStore struct {
+	*kvstore.Store
+	mu sync.Mutex
+}
+
+func (g *dsGuardedStore) PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if _, err := g.Store.Get(ctx, key); err == nil {
+		return false, nil
+	} else if !dberrors.IsNotFound(err) {
+		return false, err
+	}
+	return true, g.Store.Put(ctx, key, value)
 }
 
 type mockDSLeaseManager struct {
@@ -305,14 +377,14 @@ func TestNewDynamicSecretsHandler_Success(t *testing.T) {
 		Store: store, LeaseManager: leaseMgr, GeneratorRegistry: registry, Logger: logger,
 	}
 
-	svc, err := NewDynamicSecretsHandler(context.Background(), config)
+	svc, err := NewDynamicSecretsHandler(tenantctx.WithSystem(context.Background()), config)
 
 	require.NoError(t, err)
 	assert.NotNil(t, svc)
 }
 
 func TestNewDynamicSecretsHandler_NilConfig(t *testing.T) {
-	svc, err := NewDynamicSecretsHandler(context.Background(), nil)
+	svc, err := NewDynamicSecretsHandler(tenantctx.WithSystem(context.Background()), nil)
 
 	require.Error(t, err)
 	assert.Nil(t, svc)
@@ -328,7 +400,7 @@ func TestNewDynamicSecretsHandler_NilStore(t *testing.T) {
 		Store: nil, LeaseManager: newMockDSLeaseManager(), GeneratorRegistry: credentials.NewGeneratorRegistry(), Logger: newMockDSLogger(),
 	}
 
-	svc, err := NewDynamicSecretsHandler(context.Background(), config)
+	svc, err := NewDynamicSecretsHandler(tenantctx.WithSystem(context.Background()), config)
 
 	require.Error(t, err)
 	assert.Nil(t, svc)
@@ -340,7 +412,7 @@ func TestNewDynamicSecretsHandler_NilLeaseManager(t *testing.T) {
 		Store: newDSStore(), LeaseManager: nil, GeneratorRegistry: credentials.NewGeneratorRegistry(), Logger: newMockDSLogger(),
 	}
 
-	svc, err := NewDynamicSecretsHandler(context.Background(), config)
+	svc, err := NewDynamicSecretsHandler(tenantctx.WithSystem(context.Background()), config)
 
 	require.Error(t, err)
 	assert.Nil(t, svc)
@@ -352,7 +424,7 @@ func TestNewDynamicSecretsHandler_NilRegistry(t *testing.T) {
 		Store: newDSStore(), LeaseManager: newMockDSLeaseManager(), GeneratorRegistry: nil, Logger: newMockDSLogger(),
 	}
 
-	svc, err := NewDynamicSecretsHandler(context.Background(), config)
+	svc, err := NewDynamicSecretsHandler(tenantctx.WithSystem(context.Background()), config)
 
 	require.Error(t, err)
 	assert.Nil(t, svc)
@@ -364,7 +436,7 @@ func TestNewDynamicSecretsHandler_NilLogger(t *testing.T) {
 		Store: newDSStore(), LeaseManager: newMockDSLeaseManager(), GeneratorRegistry: credentials.NewGeneratorRegistry(), Logger: nil,
 	}
 
-	svc, err := NewDynamicSecretsHandler(context.Background(), config)
+	svc, err := NewDynamicSecretsHandler(tenantctx.WithSystem(context.Background()), config)
 
 	require.Error(t, err)
 	assert.Nil(t, svc)
@@ -381,7 +453,7 @@ func TestDynamicSecretsService_CreateRole_Success(t *testing.T) {
 	require.NoError(t, registry.Register(gen))
 
 	config := &DynamicSecretsConfig{Store: store, LeaseManager: leaseMgr, GeneratorRegistry: registry, Logger: logger}
-	svc, err := NewDynamicSecretsHandler(context.Background(), config)
+	svc, err := NewDynamicSecretsHandler(tenantctx.WithSystem(context.Background()), config)
 	require.NoError(t, err)
 
 	req := &CreateRoleRequest{
@@ -390,7 +462,7 @@ func TestDynamicSecretsService_CreateRole_Success(t *testing.T) {
 		DefaultTTL: 1 * time.Hour, MaxTTL: 24 * time.Hour,
 	}
 
-	resp, err := svc.CreateRole(context.Background(), req)
+	resp, err := svc.CreateRole(tenantctx.WithSystem(context.Background()), req)
 
 	require.NoError(t, err)
 	assert.NotNil(t, resp)
@@ -398,11 +470,11 @@ func TestDynamicSecretsService_CreateRole_Success(t *testing.T) {
 }
 
 func TestDynamicSecretsService_CreateRole_NilRequest(t *testing.T) {
-	svc, _ := NewDynamicSecretsHandler(context.Background(), &DynamicSecretsConfig{
+	svc, _ := NewDynamicSecretsHandler(tenantctx.WithSystem(context.Background()), &DynamicSecretsConfig{
 		Store: newDSStore(), LeaseManager: newMockDSLeaseManager(), GeneratorRegistry: credentials.NewGeneratorRegistry(), Logger: newMockDSLogger(),
 	})
 
-	resp, err := svc.CreateRole(context.Background(), nil)
+	resp, err := svc.CreateRole(tenantctx.WithSystem(context.Background()), nil)
 
 	require.Error(t, err)
 	assert.Nil(t, resp)
@@ -410,12 +482,12 @@ func TestDynamicSecretsService_CreateRole_NilRequest(t *testing.T) {
 }
 
 func TestDynamicSecretsService_CreateRole_EmptyName(t *testing.T) {
-	svc, _ := NewDynamicSecretsHandler(context.Background(), &DynamicSecretsConfig{
+	svc, _ := NewDynamicSecretsHandler(tenantctx.WithSystem(context.Background()), &DynamicSecretsConfig{
 		Store: newDSStore(), LeaseManager: newMockDSLeaseManager(), GeneratorRegistry: credentials.NewGeneratorRegistry(), Logger: newMockDSLogger(),
 	})
 
 	req := &CreateRoleRequest{Name: "", GeneratorType: "postgres", DefaultTTL: 1 * time.Hour, MaxTTL: 24 * time.Hour}
-	resp, err := svc.CreateRole(context.Background(), req)
+	resp, err := svc.CreateRole(tenantctx.WithSystem(context.Background()), req)
 
 	require.Error(t, err)
 	assert.Nil(t, resp)
@@ -427,12 +499,12 @@ func TestDynamicSecretsService_CreateRole_InvalidTTL_TooShort(t *testing.T) {
 	gen := newMockDSGenerator("postgres")
 	require.NoError(t, registry.Register(gen))
 
-	svc, _ := NewDynamicSecretsHandler(context.Background(), &DynamicSecretsConfig{
+	svc, _ := NewDynamicSecretsHandler(tenantctx.WithSystem(context.Background()), &DynamicSecretsConfig{
 		Store: newDSStore(), LeaseManager: newMockDSLeaseManager(), GeneratorRegistry: registry, Logger: newMockDSLogger(),
 	})
 
 	req := &CreateRoleRequest{Name: "db-role", GeneratorType: "postgres", Config: map[string]string{}, DefaultTTL: 30 * time.Second, MaxTTL: 24 * time.Hour}
-	resp, err := svc.CreateRole(context.Background(), req)
+	resp, err := svc.CreateRole(tenantctx.WithSystem(context.Background()), req)
 
 	require.Error(t, err)
 	assert.Nil(t, resp)
@@ -444,15 +516,15 @@ func TestDynamicSecretsService_CreateRole_DuplicateRole(t *testing.T) {
 	gen := newMockDSGenerator("postgres")
 	require.NoError(t, registry.Register(gen))
 
-	svc, _ := NewDynamicSecretsHandler(context.Background(), &DynamicSecretsConfig{
+	svc, _ := NewDynamicSecretsHandler(tenantctx.WithSystem(context.Background()), &DynamicSecretsConfig{
 		Store: newDSStore(), LeaseManager: newMockDSLeaseManager(), GeneratorRegistry: registry, Logger: newMockDSLogger(),
 	})
 
 	req := &CreateRoleRequest{Name: "db-readonly", GeneratorType: "postgres", Config: map[string]string{}, DefaultTTL: 1 * time.Hour, MaxTTL: 24 * time.Hour}
-	_, err := svc.CreateRole(context.Background(), req)
+	_, err := svc.CreateRole(tenantctx.WithSystem(context.Background()), req)
 	require.NoError(t, err)
 
-	resp, err := svc.CreateRole(context.Background(), req)
+	resp, err := svc.CreateRole(tenantctx.WithSystem(context.Background()), req)
 
 	require.Error(t, err)
 	assert.Nil(t, resp)
@@ -464,15 +536,15 @@ func TestDynamicSecretsService_GetRole_Success(t *testing.T) {
 	gen := newMockDSGenerator("postgres")
 	require.NoError(t, registry.Register(gen))
 
-	svc, _ := NewDynamicSecretsHandler(context.Background(), &DynamicSecretsConfig{
+	svc, _ := NewDynamicSecretsHandler(tenantctx.WithSystem(context.Background()), &DynamicSecretsConfig{
 		Store: newDSStore(), LeaseManager: newMockDSLeaseManager(), GeneratorRegistry: registry, Logger: newMockDSLogger(),
 	})
 
 	createReq := &CreateRoleRequest{Name: "db-readonly", GeneratorType: "postgres", Config: map[string]string{}, DefaultTTL: 1 * time.Hour, MaxTTL: 24 * time.Hour}
-	_, err := svc.CreateRole(context.Background(), createReq)
+	_, err := svc.CreateRole(tenantctx.WithSystem(context.Background()), createReq)
 	require.NoError(t, err)
 
-	resp, err := svc.GetRole(context.Background(), &GetRoleRequest{Name: "db-readonly"})
+	resp, err := svc.GetRole(tenantctx.WithSystem(context.Background()), &GetRoleRequest{Name: "db-readonly"})
 
 	require.NoError(t, err)
 	assert.NotNil(t, resp)
@@ -480,11 +552,11 @@ func TestDynamicSecretsService_GetRole_Success(t *testing.T) {
 }
 
 func TestDynamicSecretsService_GetRole_NotFound(t *testing.T) {
-	svc, _ := NewDynamicSecretsHandler(context.Background(), &DynamicSecretsConfig{
+	svc, _ := NewDynamicSecretsHandler(tenantctx.WithSystem(context.Background()), &DynamicSecretsConfig{
 		Store: newDSStore(), LeaseManager: newMockDSLeaseManager(), GeneratorRegistry: credentials.NewGeneratorRegistry(), Logger: newMockDSLogger(),
 	})
 
-	resp, err := svc.GetRole(context.Background(), &GetRoleRequest{Name: "nonexistent"})
+	resp, err := svc.GetRole(tenantctx.WithSystem(context.Background()), &GetRoleRequest{Name: "nonexistent"})
 
 	require.Error(t, err)
 	assert.Nil(t, resp)
@@ -496,16 +568,16 @@ func TestDynamicSecretsService_ListRoles_Success(t *testing.T) {
 	gen := newMockDSGenerator("postgres")
 	require.NoError(t, registry.Register(gen))
 
-	svc, _ := NewDynamicSecretsHandler(context.Background(), &DynamicSecretsConfig{
+	svc, _ := NewDynamicSecretsHandler(tenantctx.WithSystem(context.Background()), &DynamicSecretsConfig{
 		Store: newDSStore(), LeaseManager: newMockDSLeaseManager(), GeneratorRegistry: registry, Logger: newMockDSLogger(),
 	})
 
 	for _, name := range []string{"db-readonly", "db-admin"} {
-		_, err := svc.CreateRole(context.Background(), &CreateRoleRequest{Name: name, GeneratorType: "postgres", Config: map[string]string{}, DefaultTTL: 1 * time.Hour, MaxTTL: 24 * time.Hour})
+		_, err := svc.CreateRole(tenantctx.WithSystem(context.Background()), &CreateRoleRequest{Name: name, GeneratorType: "postgres", Config: map[string]string{}, DefaultTTL: 1 * time.Hour, MaxTTL: 24 * time.Hour})
 		require.NoError(t, err)
 	}
 
-	resp, err := svc.ListRoles(context.Background(), &ListRolesRequest{})
+	resp, err := svc.ListRoles(tenantctx.WithSystem(context.Background()), &ListRolesRequest{})
 
 	require.NoError(t, err)
 	assert.Equal(t, 2, resp.Count)
@@ -516,14 +588,14 @@ func TestDynamicSecretsService_DeleteRole_Success(t *testing.T) {
 	gen := newMockDSGenerator("postgres")
 	require.NoError(t, registry.Register(gen))
 
-	svc, _ := NewDynamicSecretsHandler(context.Background(), &DynamicSecretsConfig{
+	svc, _ := NewDynamicSecretsHandler(tenantctx.WithSystem(context.Background()), &DynamicSecretsConfig{
 		Store: newDSStore(), LeaseManager: newMockDSLeaseManager(), GeneratorRegistry: registry, Logger: newMockDSLogger(),
 	})
 
-	_, err := svc.CreateRole(context.Background(), &CreateRoleRequest{Name: "db-readonly", GeneratorType: "postgres", Config: map[string]string{}, DefaultTTL: 1 * time.Hour, MaxTTL: 24 * time.Hour})
+	_, err := svc.CreateRole(tenantctx.WithSystem(context.Background()), &CreateRoleRequest{Name: "db-readonly", GeneratorType: "postgres", Config: map[string]string{}, DefaultTTL: 1 * time.Hour, MaxTTL: 24 * time.Hour})
 	require.NoError(t, err)
 
-	resp, err := svc.DeleteRole(context.Background(), &DeleteRoleRequest{Name: "db-readonly"})
+	resp, err := svc.DeleteRole(tenantctx.WithSystem(context.Background()), &DeleteRoleRequest{Name: "db-readonly"})
 
 	require.NoError(t, err)
 	assert.NotNil(t, resp)
@@ -534,14 +606,14 @@ func TestDynamicSecretsService_GenerateCredential_Success(t *testing.T) {
 	gen := newMockDSGenerator("postgres")
 	require.NoError(t, registry.Register(gen))
 
-	svc, _ := NewDynamicSecretsHandler(context.Background(), &DynamicSecretsConfig{
+	svc, _ := NewDynamicSecretsHandler(tenantctx.WithSystem(context.Background()), &DynamicSecretsConfig{
 		Store: newDSStore(), LeaseManager: newMockDSLeaseManager(), GeneratorRegistry: registry, Logger: newMockDSLogger(),
 	})
 
-	_, err := svc.CreateRole(context.Background(), &CreateRoleRequest{Name: "db-readonly", GeneratorType: "postgres", Config: map[string]string{}, DefaultTTL: 1 * time.Hour, MaxTTL: 24 * time.Hour})
+	_, err := svc.CreateRole(tenantctx.WithSystem(context.Background()), &CreateRoleRequest{Name: "db-readonly", GeneratorType: "postgres", Config: map[string]string{}, DefaultTTL: 1 * time.Hour, MaxTTL: 24 * time.Hour})
 	require.NoError(t, err)
 
-	resp, err := svc.GenerateCredential(context.Background(), &GenerateCredentialRequest{RoleName: "db-readonly"})
+	resp, err := svc.GenerateCredential(tenantctx.WithSystem(context.Background()), &GenerateCredentialRequest{RoleName: "db-readonly"})
 
 	require.NoError(t, err)
 	assert.NotNil(t, resp)
@@ -550,11 +622,11 @@ func TestDynamicSecretsService_GenerateCredential_Success(t *testing.T) {
 }
 
 func TestDynamicSecretsService_GenerateCredential_RoleNotFound(t *testing.T) {
-	svc, _ := NewDynamicSecretsHandler(context.Background(), &DynamicSecretsConfig{
+	svc, _ := NewDynamicSecretsHandler(tenantctx.WithSystem(context.Background()), &DynamicSecretsConfig{
 		Store: newDSStore(), LeaseManager: newMockDSLeaseManager(), GeneratorRegistry: credentials.NewGeneratorRegistry(), Logger: newMockDSLogger(),
 	})
 
-	resp, err := svc.GenerateCredential(context.Background(), &GenerateCredentialRequest{RoleName: "nonexistent"})
+	resp, err := svc.GenerateCredential(tenantctx.WithSystem(context.Background()), &GenerateCredentialRequest{RoleName: "nonexistent"})
 
 	require.Error(t, err)
 	assert.Nil(t, resp)
@@ -566,17 +638,17 @@ func TestDynamicSecretsService_RenewLease_Success(t *testing.T) {
 	gen := newMockDSGenerator("postgres")
 	require.NoError(t, registry.Register(gen))
 
-	svc, _ := NewDynamicSecretsHandler(context.Background(), &DynamicSecretsConfig{
+	svc, _ := NewDynamicSecretsHandler(tenantctx.WithSystem(context.Background()), &DynamicSecretsConfig{
 		Store: newDSStore(), LeaseManager: newMockDSLeaseManager(), GeneratorRegistry: registry, Logger: newMockDSLogger(),
 	})
 
-	_, err := svc.CreateRole(context.Background(), &CreateRoleRequest{Name: "db-readonly", GeneratorType: "postgres", Config: map[string]string{}, DefaultTTL: 1 * time.Hour, MaxTTL: 24 * time.Hour})
+	_, err := svc.CreateRole(tenantctx.WithSystem(context.Background()), &CreateRoleRequest{Name: "db-readonly", GeneratorType: "postgres", Config: map[string]string{}, DefaultTTL: 1 * time.Hour, MaxTTL: 24 * time.Hour})
 	require.NoError(t, err)
 
-	genResp, err := svc.GenerateCredential(context.Background(), &GenerateCredentialRequest{RoleName: "db-readonly"})
+	genResp, err := svc.GenerateCredential(tenantctx.WithSystem(context.Background()), &GenerateCredentialRequest{RoleName: "db-readonly"})
 	require.NoError(t, err)
 
-	resp, err := svc.RenewLease(context.Background(), &RenewLeaseRequest{LeaseID: genResp.LeaseID, Increment: 2 * time.Hour})
+	resp, err := svc.RenewLease(tenantctx.WithSystem(context.Background()), &RenewLeaseRequest{LeaseID: genResp.LeaseID, Increment: 2 * time.Hour})
 
 	require.NoError(t, err)
 	assert.NotNil(t, resp)
@@ -588,17 +660,17 @@ func TestDynamicSecretsService_RevokeLease_Success(t *testing.T) {
 	gen := newMockDSGenerator("postgres")
 	require.NoError(t, registry.Register(gen))
 
-	svc, _ := NewDynamicSecretsHandler(context.Background(), &DynamicSecretsConfig{
+	svc, _ := NewDynamicSecretsHandler(tenantctx.WithSystem(context.Background()), &DynamicSecretsConfig{
 		Store: newDSStore(), LeaseManager: newMockDSLeaseManager(), GeneratorRegistry: registry, Logger: newMockDSLogger(),
 	})
 
-	_, err := svc.CreateRole(context.Background(), &CreateRoleRequest{Name: "db-readonly", GeneratorType: "postgres", Config: map[string]string{}, DefaultTTL: 1 * time.Hour, MaxTTL: 24 * time.Hour})
+	_, err := svc.CreateRole(tenantctx.WithSystem(context.Background()), &CreateRoleRequest{Name: "db-readonly", GeneratorType: "postgres", Config: map[string]string{}, DefaultTTL: 1 * time.Hour, MaxTTL: 24 * time.Hour})
 	require.NoError(t, err)
 
-	genResp, err := svc.GenerateCredential(context.Background(), &GenerateCredentialRequest{RoleName: "db-readonly"})
+	genResp, err := svc.GenerateCredential(tenantctx.WithSystem(context.Background()), &GenerateCredentialRequest{RoleName: "db-readonly"})
 	require.NoError(t, err)
 
-	resp, err := svc.RevokeLease(context.Background(), &RevokeLeaseRequest{LeaseID: genResp.LeaseID})
+	resp, err := svc.RevokeLease(tenantctx.WithSystem(context.Background()), &RevokeLeaseRequest{LeaseID: genResp.LeaseID})
 
 	require.NoError(t, err)
 	assert.NotNil(t, resp)
@@ -609,19 +681,19 @@ func TestDynamicSecretsService_ListLeases_Success(t *testing.T) {
 	gen := newMockDSGenerator("postgres")
 	require.NoError(t, registry.Register(gen))
 
-	svc, _ := NewDynamicSecretsHandler(context.Background(), &DynamicSecretsConfig{
+	svc, _ := NewDynamicSecretsHandler(tenantctx.WithSystem(context.Background()), &DynamicSecretsConfig{
 		Store: newDSStore(), LeaseManager: newMockDSLeaseManager(), GeneratorRegistry: registry, Logger: newMockDSLogger(),
 	})
 
-	_, err := svc.CreateRole(context.Background(), &CreateRoleRequest{Name: "db-readonly", GeneratorType: "postgres", Config: map[string]string{}, DefaultTTL: 1 * time.Hour, MaxTTL: 24 * time.Hour})
+	_, err := svc.CreateRole(tenantctx.WithSystem(context.Background()), &CreateRoleRequest{Name: "db-readonly", GeneratorType: "postgres", Config: map[string]string{}, DefaultTTL: 1 * time.Hour, MaxTTL: 24 * time.Hour})
 	require.NoError(t, err)
 
 	for i := 0; i < 3; i++ {
-		_, err := svc.GenerateCredential(context.Background(), &GenerateCredentialRequest{RoleName: "db-readonly"})
+		_, err := svc.GenerateCredential(tenantctx.WithSystem(context.Background()), &GenerateCredentialRequest{RoleName: "db-readonly"})
 		require.NoError(t, err)
 	}
 
-	resp, err := svc.ListLeases(context.Background(), &ListLeasesRequest{})
+	resp, err := svc.ListLeases(tenantctx.WithSystem(context.Background()), &ListLeasesRequest{})
 
 	require.NoError(t, err)
 	assert.Equal(t, 3, resp.Count)
@@ -643,12 +715,12 @@ func TestDynamicSecretsService_ListLeases_ExcludesExpiredAndRevoked(t *testing.T
 		return []*lease.Lease{expired, active, revoked}, nil
 	}
 
-	svc, err := NewDynamicSecretsHandler(context.Background(), &DynamicSecretsConfig{
+	svc, err := NewDynamicSecretsHandler(tenantctx.WithSystem(context.Background()), &DynamicSecretsConfig{
 		Store: newDSStore(), LeaseManager: leaseManager, GeneratorRegistry: credentials.NewGeneratorRegistry(), Logger: newMockDSLogger(),
 	})
 	require.NoError(t, err)
 
-	resp, err := svc.ListLeases(context.Background(), &ListLeasesRequest{})
+	resp, err := svc.ListLeases(tenantctx.WithSystem(context.Background()), &ListLeasesRequest{})
 	require.NoError(t, err)
 	require.Len(t, resp.Leases, 1)
 	assert.Equal(t, "active", resp.Leases[0].LeaseID)
@@ -666,7 +738,7 @@ func TestDynamicSecretsService_GenerateCredential_StoreCredentialError(t *testin
 		Err:  stderrors.New("credential storage write failure"),
 	})
 
-	svc, err := NewDynamicSecretsHandler(context.Background(), &DynamicSecretsConfig{
+	svc, err := NewDynamicSecretsHandler(tenantctx.WithSystem(context.Background()), &DynamicSecretsConfig{
 		Store:             store,
 		LeaseManager:      newMockDSLeaseManager(),
 		GeneratorRegistry: registry,
@@ -674,7 +746,7 @@ func TestDynamicSecretsService_GenerateCredential_StoreCredentialError(t *testin
 	})
 	require.NoError(t, err)
 
-	_, err = svc.CreateRole(context.Background(), &CreateRoleRequest{
+	_, err = svc.CreateRole(tenantctx.WithSystem(context.Background()), &CreateRoleRequest{
 		Name:          "cred-fail-role",
 		GeneratorType: "postgres",
 		Config:        map[string]string{},
@@ -683,7 +755,7 @@ func TestDynamicSecretsService_GenerateCredential_StoreCredentialError(t *testin
 	})
 	require.NoError(t, err)
 
-	resp, err := svc.GenerateCredential(context.Background(), &GenerateCredentialRequest{
+	resp, err := svc.GenerateCredential(tenantctx.WithSystem(context.Background()), &GenerateCredentialRequest{
 		RoleName: "cred-fail-role",
 		TTL:      30 * time.Minute,
 	})
@@ -697,7 +769,7 @@ func TestDynamicSecretsService_GenerateCredential_DefaultTTL(t *testing.T) {
 	gen := newMockDSGenerator("postgres")
 	require.NoError(t, registry.Register(gen))
 
-	svc, err := NewDynamicSecretsHandler(context.Background(), &DynamicSecretsConfig{
+	svc, err := NewDynamicSecretsHandler(tenantctx.WithSystem(context.Background()), &DynamicSecretsConfig{
 		Store:             newDSStore(),
 		LeaseManager:      newMockDSLeaseManager(),
 		GeneratorRegistry: registry,
@@ -705,7 +777,7 @@ func TestDynamicSecretsService_GenerateCredential_DefaultTTL(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	_, err = svc.CreateRole(context.Background(), &CreateRoleRequest{
+	_, err = svc.CreateRole(tenantctx.WithSystem(context.Background()), &CreateRoleRequest{
 		Name:          "default-ttl-role",
 		GeneratorType: "postgres",
 		Config:        map[string]string{},
@@ -714,7 +786,7 @@ func TestDynamicSecretsService_GenerateCredential_DefaultTTL(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	resp, err := svc.GenerateCredential(context.Background(), &GenerateCredentialRequest{
+	resp, err := svc.GenerateCredential(tenantctx.WithSystem(context.Background()), &GenerateCredentialRequest{
 		RoleName: "default-ttl-role",
 		TTL:      0,
 	})
@@ -730,7 +802,7 @@ func TestDynamicSecretsService_CreateRole_ContextCanceled(t *testing.T) {
 	generatorReg.Register(newMockDSGenerator("mock"))
 	logger := newMockDSLogger()
 
-	svc, err := NewDynamicSecretsHandler(context.Background(), &DynamicSecretsConfig{
+	svc, err := NewDynamicSecretsHandler(tenantctx.WithSystem(context.Background()), &DynamicSecretsConfig{
 		Store:             store,
 		LeaseManager:      leaseManager,
 		GeneratorRegistry: generatorReg,
@@ -738,7 +810,7 @@ func TestDynamicSecretsService_CreateRole_ContextCanceled(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(tenantctx.WithSystem(context.Background()))
 	cancel()
 
 	req := &CreateRoleRequest{
@@ -762,7 +834,7 @@ func TestDynamicSecretsService_GetRole_ContextCanceled(t *testing.T) {
 	generatorReg.Register(newMockDSGenerator("mock"))
 	logger := newMockDSLogger()
 
-	svc, err := NewDynamicSecretsHandler(context.Background(), &DynamicSecretsConfig{
+	svc, err := NewDynamicSecretsHandler(tenantctx.WithSystem(context.Background()), &DynamicSecretsConfig{
 		Store:             store,
 		LeaseManager:      leaseManager,
 		GeneratorRegistry: generatorReg,
@@ -771,7 +843,7 @@ func TestDynamicSecretsService_GetRole_ContextCanceled(t *testing.T) {
 	require.NoError(t, err)
 
 	// Create a role first
-	_, err = svc.CreateRole(context.Background(), &CreateRoleRequest{
+	_, err = svc.CreateRole(tenantctx.WithSystem(context.Background()), &CreateRoleRequest{
 		Name:          "test-role",
 		GeneratorType: "mock",
 		DefaultTTL:    time.Hour,
@@ -779,7 +851,7 @@ func TestDynamicSecretsService_GetRole_ContextCanceled(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(tenantctx.WithSystem(context.Background()))
 	cancel()
 
 	_, err = svc.GetRole(ctx, &GetRoleRequest{Name: "test-role"})
@@ -795,7 +867,7 @@ func TestDynamicSecretsService_ListRoles_ContextCanceled(t *testing.T) {
 	generatorReg := credentials.NewGeneratorRegistry()
 	logger := newMockDSLogger()
 
-	svc, err := NewDynamicSecretsHandler(context.Background(), &DynamicSecretsConfig{
+	svc, err := NewDynamicSecretsHandler(tenantctx.WithSystem(context.Background()), &DynamicSecretsConfig{
 		Store:             store,
 		LeaseManager:      leaseManager,
 		GeneratorRegistry: generatorReg,
@@ -803,7 +875,7 @@ func TestDynamicSecretsService_ListRoles_ContextCanceled(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(tenantctx.WithSystem(context.Background()))
 	cancel()
 
 	_, err = svc.ListRoles(ctx, &ListRolesRequest{})
@@ -819,7 +891,7 @@ func TestDynamicSecretsService_DeleteRole_ContextCanceled(t *testing.T) {
 	generatorReg := credentials.NewGeneratorRegistry()
 	logger := newMockDSLogger()
 
-	svc, err := NewDynamicSecretsHandler(context.Background(), &DynamicSecretsConfig{
+	svc, err := NewDynamicSecretsHandler(tenantctx.WithSystem(context.Background()), &DynamicSecretsConfig{
 		Store:             store,
 		LeaseManager:      leaseManager,
 		GeneratorRegistry: generatorReg,
@@ -827,7 +899,7 @@ func TestDynamicSecretsService_DeleteRole_ContextCanceled(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(tenantctx.WithSystem(context.Background()))
 	cancel()
 
 	_, err = svc.DeleteRole(ctx, &DeleteRoleRequest{Name: "test-role"})
@@ -844,7 +916,7 @@ func TestDynamicSecretsService_GenerateCredential_TTLExceedsMax(t *testing.T) {
 	generatorReg.Register(newMockDSGenerator("mock"))
 	logger := newMockDSLogger()
 
-	svc, err := NewDynamicSecretsHandler(context.Background(), &DynamicSecretsConfig{
+	svc, err := NewDynamicSecretsHandler(tenantctx.WithSystem(context.Background()), &DynamicSecretsConfig{
 		Store:             store,
 		LeaseManager:      leaseManager,
 		GeneratorRegistry: generatorReg,
@@ -853,7 +925,7 @@ func TestDynamicSecretsService_GenerateCredential_TTLExceedsMax(t *testing.T) {
 	require.NoError(t, err)
 
 	// Create role
-	_, err = svc.CreateRole(context.Background(), &CreateRoleRequest{
+	_, err = svc.CreateRole(tenantctx.WithSystem(context.Background()), &CreateRoleRequest{
 		Name:          "test-role",
 		GeneratorType: "mock",
 		DefaultTTL:    time.Hour,
@@ -862,7 +934,7 @@ func TestDynamicSecretsService_GenerateCredential_TTLExceedsMax(t *testing.T) {
 	require.NoError(t, err)
 
 	// Try to generate with TTL exceeding max
-	_, err = svc.GenerateCredential(context.Background(), &GenerateCredentialRequest{
+	_, err = svc.GenerateCredential(tenantctx.WithSystem(context.Background()), &GenerateCredentialRequest{
 		RoleName: "test-role",
 		TTL:      3 * time.Hour,
 	})
@@ -886,7 +958,7 @@ func TestDynamicSecretsService_GenerateCredential_GeneratorFailure(t *testing.T)
 
 	logger := newMockDSLogger()
 
-	svc, err := NewDynamicSecretsHandler(context.Background(), &DynamicSecretsConfig{
+	svc, err := NewDynamicSecretsHandler(tenantctx.WithSystem(context.Background()), &DynamicSecretsConfig{
 		Store:             store,
 		LeaseManager:      leaseManager,
 		GeneratorRegistry: generatorReg,
@@ -895,7 +967,7 @@ func TestDynamicSecretsService_GenerateCredential_GeneratorFailure(t *testing.T)
 	require.NoError(t, err)
 
 	// Create role
-	_, err = svc.CreateRole(context.Background(), &CreateRoleRequest{
+	_, err = svc.CreateRole(tenantctx.WithSystem(context.Background()), &CreateRoleRequest{
 		Name:          "test-role",
 		GeneratorType: "mock",
 		DefaultTTL:    time.Hour,
@@ -903,7 +975,7 @@ func TestDynamicSecretsService_GenerateCredential_GeneratorFailure(t *testing.T)
 	})
 	require.NoError(t, err)
 
-	_, err = svc.GenerateCredential(context.Background(), &GenerateCredentialRequest{
+	_, err = svc.GenerateCredential(tenantctx.WithSystem(context.Background()), &GenerateCredentialRequest{
 		RoleName: "test-role",
 	})
 	assert.Error(t, err)
@@ -923,7 +995,7 @@ func TestDynamicSecretsService_GenerateCredential_LeaseFailure(t *testing.T) {
 	generatorReg.Register(newMockDSGenerator("mock"))
 	logger := newMockDSLogger()
 
-	svc, err := NewDynamicSecretsHandler(context.Background(), &DynamicSecretsConfig{
+	svc, err := NewDynamicSecretsHandler(tenantctx.WithSystem(context.Background()), &DynamicSecretsConfig{
 		Store:             store,
 		LeaseManager:      leaseManager,
 		GeneratorRegistry: generatorReg,
@@ -932,7 +1004,7 @@ func TestDynamicSecretsService_GenerateCredential_LeaseFailure(t *testing.T) {
 	require.NoError(t, err)
 
 	// Create role
-	_, err = svc.CreateRole(context.Background(), &CreateRoleRequest{
+	_, err = svc.CreateRole(tenantctx.WithSystem(context.Background()), &CreateRoleRequest{
 		Name:          "test-role",
 		GeneratorType: "mock",
 		DefaultTTL:    time.Hour,
@@ -940,7 +1012,7 @@ func TestDynamicSecretsService_GenerateCredential_LeaseFailure(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	_, err = svc.GenerateCredential(context.Background(), &GenerateCredentialRequest{
+	_, err = svc.GenerateCredential(tenantctx.WithSystem(context.Background()), &GenerateCredentialRequest{
 		RoleName: "test-role",
 	})
 	assert.Error(t, err)
@@ -959,7 +1031,7 @@ func TestDynamicSecretsService_RenewLease_Failure(t *testing.T) {
 	generatorReg := credentials.NewGeneratorRegistry()
 	logger := newMockDSLogger()
 
-	svc, err := NewDynamicSecretsHandler(context.Background(), &DynamicSecretsConfig{
+	svc, err := NewDynamicSecretsHandler(tenantctx.WithSystem(context.Background()), &DynamicSecretsConfig{
 		Store:             store,
 		LeaseManager:      leaseManager,
 		GeneratorRegistry: generatorReg,
@@ -967,7 +1039,7 @@ func TestDynamicSecretsService_RenewLease_Failure(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	_, err = svc.RenewLease(context.Background(), &RenewLeaseRequest{
+	_, err = svc.RenewLease(tenantctx.WithSystem(context.Background()), &RenewLeaseRequest{
 		LeaseID:   "test-lease",
 		Increment: time.Hour,
 	})
@@ -984,7 +1056,7 @@ func TestDynamicSecretsService_RevokeLease_Failure(t *testing.T) {
 	generatorReg := credentials.NewGeneratorRegistry()
 	logger := newMockDSLogger()
 
-	svc, err := NewDynamicSecretsHandler(context.Background(), &DynamicSecretsConfig{
+	svc, err := NewDynamicSecretsHandler(tenantctx.WithSystem(context.Background()), &DynamicSecretsConfig{
 		Store:             store,
 		LeaseManager:      leaseManager,
 		GeneratorRegistry: generatorReg,
@@ -992,7 +1064,7 @@ func TestDynamicSecretsService_RevokeLease_Failure(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	_, err = svc.RevokeLease(context.Background(), &RevokeLeaseRequest{
+	_, err = svc.RevokeLease(tenantctx.WithSystem(context.Background()), &RevokeLeaseRequest{
 		LeaseID: "test-lease",
 	})
 	assert.Error(t, err)
@@ -1004,7 +1076,7 @@ func TestDynamicSecretsService_ListLeases_ContextCanceled(t *testing.T) {
 	generatorReg := credentials.NewGeneratorRegistry()
 	logger := newMockDSLogger()
 
-	svc, err := NewDynamicSecretsHandler(context.Background(), &DynamicSecretsConfig{
+	svc, err := NewDynamicSecretsHandler(tenantctx.WithSystem(context.Background()), &DynamicSecretsConfig{
 		Store:             store,
 		LeaseManager:      leaseManager,
 		GeneratorRegistry: generatorReg,
@@ -1012,7 +1084,7 @@ func TestDynamicSecretsService_ListLeases_ContextCanceled(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(tenantctx.WithSystem(context.Background()))
 	cancel()
 
 	_, err = svc.ListLeases(ctx, &ListLeasesRequest{})
@@ -1032,7 +1104,7 @@ func TestDynamicSecretsService_ListLeases_Failure(t *testing.T) {
 	generatorReg := credentials.NewGeneratorRegistry()
 	logger := newMockDSLogger()
 
-	svc, err := NewDynamicSecretsHandler(context.Background(), &DynamicSecretsConfig{
+	svc, err := NewDynamicSecretsHandler(tenantctx.WithSystem(context.Background()), &DynamicSecretsConfig{
 		Store:             store,
 		LeaseManager:      leaseManager,
 		GeneratorRegistry: generatorReg,
@@ -1040,7 +1112,7 @@ func TestDynamicSecretsService_ListLeases_Failure(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	_, err = svc.ListLeases(context.Background(), &ListLeasesRequest{})
+	_, err = svc.ListLeases(tenantctx.WithSystem(context.Background()), &ListLeasesRequest{})
 	assert.Error(t, err)
 }
 
@@ -1078,10 +1150,10 @@ func TestDynamicSecretsService_LoadRoles_SkipInvalidJSON(t *testing.T) {
 	logger := newMockDSLogger()
 
 	// Pre-populate with invalid JSON
-	err := store.Put(context.Background(), RolePrefix+"invalid", []byte("not json"))
+	err := store.Put(tenantctx.WithSystem(context.Background()), RolePrefix+"invalid", []byte("not json"))
 	require.NoError(t, err)
 
-	svc, err := NewDynamicSecretsHandler(context.Background(), &DynamicSecretsConfig{
+	svc, err := NewDynamicSecretsHandler(tenantctx.WithSystem(context.Background()), &DynamicSecretsConfig{
 		Store:             store,
 		LeaseManager:      leaseManager,
 		GeneratorRegistry: generatorReg,
@@ -1102,7 +1174,7 @@ func TestDynamicSecretsService_CreateRole_GeneratorNotFound(t *testing.T) {
 	generatorReg := credentials.NewGeneratorRegistry()
 	logger := newMockDSLogger()
 
-	svc, err := NewDynamicSecretsHandler(context.Background(), &DynamicSecretsConfig{
+	svc, err := NewDynamicSecretsHandler(tenantctx.WithSystem(context.Background()), &DynamicSecretsConfig{
 		Store:             store,
 		LeaseManager:      leaseManager,
 		GeneratorRegistry: generatorReg,
@@ -1110,7 +1182,7 @@ func TestDynamicSecretsService_CreateRole_GeneratorNotFound(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	_, err = svc.CreateRole(context.Background(), &CreateRoleRequest{
+	_, err = svc.CreateRole(tenantctx.WithSystem(context.Background()), &CreateRoleRequest{
 		Name:          "test-role",
 		GeneratorType: "nonexistent",
 		DefaultTTL:    time.Hour,
@@ -1129,7 +1201,7 @@ func TestNewDynamicSecretsHandler_InitMetricsSuccess(t *testing.T) {
 	generatorReg := credentials.NewGeneratorRegistry()
 	logger := newMockDSLogger()
 
-	svc, err := NewDynamicSecretsHandler(context.Background(), &DynamicSecretsConfig{
+	svc, err := NewDynamicSecretsHandler(tenantctx.WithSystem(context.Background()), &DynamicSecretsConfig{
 		Store:             store,
 		LeaseManager:      leaseManager,
 		GeneratorRegistry: generatorReg,
@@ -1150,7 +1222,7 @@ func TestDynamicSecretsService_CreateRole_EmptyGeneratorType(t *testing.T) {
 	generatorReg := credentials.NewGeneratorRegistry()
 	logger := newMockDSLogger()
 
-	svc, err := NewDynamicSecretsHandler(context.Background(), &DynamicSecretsConfig{
+	svc, err := NewDynamicSecretsHandler(tenantctx.WithSystem(context.Background()), &DynamicSecretsConfig{
 		Store:             store,
 		LeaseManager:      leaseManager,
 		GeneratorRegistry: generatorReg,
@@ -1158,7 +1230,7 @@ func TestDynamicSecretsService_CreateRole_EmptyGeneratorType(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	_, err = svc.CreateRole(context.Background(), &CreateRoleRequest{
+	_, err = svc.CreateRole(tenantctx.WithSystem(context.Background()), &CreateRoleRequest{
 		Name:          "test-role",
 		GeneratorType: "", // Empty generator type
 		DefaultTTL:    time.Hour,
@@ -1179,7 +1251,7 @@ func TestDynamicSecretsService_CreateRole_TTLBoundaries(t *testing.T) {
 	generatorReg.Register(newMockDSGenerator("mock"))
 	logger := newMockDSLogger()
 
-	svc, err := NewDynamicSecretsHandler(context.Background(), &DynamicSecretsConfig{
+	svc, err := NewDynamicSecretsHandler(tenantctx.WithSystem(context.Background()), &DynamicSecretsConfig{
 		Store:             store,
 		LeaseManager:      leaseManager,
 		GeneratorRegistry: generatorReg,
@@ -1188,7 +1260,7 @@ func TestDynamicSecretsService_CreateRole_TTLBoundaries(t *testing.T) {
 	require.NoError(t, err)
 
 	// Test MaxTTL exceeds limit
-	_, err = svc.CreateRole(context.Background(), &CreateRoleRequest{
+	_, err = svc.CreateRole(tenantctx.WithSystem(context.Background()), &CreateRoleRequest{
 		Name:          "test-role",
 		GeneratorType: "mock",
 		DefaultTTL:    time.Hour,
@@ -1197,7 +1269,7 @@ func TestDynamicSecretsService_CreateRole_TTLBoundaries(t *testing.T) {
 	assert.Error(t, err)
 
 	// Test DefaultTTL > MaxTTL
-	_, err = svc.CreateRole(context.Background(), &CreateRoleRequest{
+	_, err = svc.CreateRole(tenantctx.WithSystem(context.Background()), &CreateRoleRequest{
 		Name:          "test-role2",
 		GeneratorType: "mock",
 		DefaultTTL:    3 * time.Hour,
@@ -1213,7 +1285,7 @@ func TestDynamicSecretsService_GetRole_NilRequest(t *testing.T) {
 	generatorReg := credentials.NewGeneratorRegistry()
 	logger := newMockDSLogger()
 
-	svc, err := NewDynamicSecretsHandler(context.Background(), &DynamicSecretsConfig{
+	svc, err := NewDynamicSecretsHandler(tenantctx.WithSystem(context.Background()), &DynamicSecretsConfig{
 		Store:             store,
 		LeaseManager:      leaseManager,
 		GeneratorRegistry: generatorReg,
@@ -1221,7 +1293,7 @@ func TestDynamicSecretsService_GetRole_NilRequest(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	_, err = svc.GetRole(context.Background(), nil)
+	_, err = svc.GetRole(tenantctx.WithSystem(context.Background()), nil)
 	assert.Error(t, err)
 }
 
@@ -1232,7 +1304,7 @@ func TestDynamicSecretsService_DeleteRole_NilRequest(t *testing.T) {
 	generatorReg := credentials.NewGeneratorRegistry()
 	logger := newMockDSLogger()
 
-	svc, err := NewDynamicSecretsHandler(context.Background(), &DynamicSecretsConfig{
+	svc, err := NewDynamicSecretsHandler(tenantctx.WithSystem(context.Background()), &DynamicSecretsConfig{
 		Store:             store,
 		LeaseManager:      leaseManager,
 		GeneratorRegistry: generatorReg,
@@ -1240,7 +1312,7 @@ func TestDynamicSecretsService_DeleteRole_NilRequest(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	_, err = svc.DeleteRole(context.Background(), nil)
+	_, err = svc.DeleteRole(tenantctx.WithSystem(context.Background()), nil)
 	assert.Error(t, err)
 }
 
@@ -1251,7 +1323,7 @@ func TestDynamicSecretsService_RenewLease_ContextCanceled(t *testing.T) {
 	generatorReg := credentials.NewGeneratorRegistry()
 	logger := newMockDSLogger()
 
-	svc, err := NewDynamicSecretsHandler(context.Background(), &DynamicSecretsConfig{
+	svc, err := NewDynamicSecretsHandler(tenantctx.WithSystem(context.Background()), &DynamicSecretsConfig{
 		Store:             store,
 		LeaseManager:      leaseManager,
 		GeneratorRegistry: generatorReg,
@@ -1259,7 +1331,7 @@ func TestDynamicSecretsService_RenewLease_ContextCanceled(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(tenantctx.WithSystem(context.Background()))
 	cancel()
 
 	_, err = svc.RenewLease(ctx, &RenewLeaseRequest{
@@ -1276,7 +1348,7 @@ func TestDynamicSecretsService_RevokeLease_ContextCanceled(t *testing.T) {
 	generatorReg := credentials.NewGeneratorRegistry()
 	logger := newMockDSLogger()
 
-	svc, err := NewDynamicSecretsHandler(context.Background(), &DynamicSecretsConfig{
+	svc, err := NewDynamicSecretsHandler(tenantctx.WithSystem(context.Background()), &DynamicSecretsConfig{
 		Store:             store,
 		LeaseManager:      leaseManager,
 		GeneratorRegistry: generatorReg,
@@ -1284,7 +1356,7 @@ func TestDynamicSecretsService_RevokeLease_ContextCanceled(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(tenantctx.WithSystem(context.Background()))
 	cancel()
 
 	_, err = svc.RevokeLease(ctx, &RevokeLeaseRequest{LeaseID: "test-lease"})
@@ -1298,7 +1370,7 @@ func TestDynamicSecretsService_GenerateCredential_NilRequest(t *testing.T) {
 	generatorReg := credentials.NewGeneratorRegistry()
 	logger := newMockDSLogger()
 
-	svc, err := NewDynamicSecretsHandler(context.Background(), &DynamicSecretsConfig{
+	svc, err := NewDynamicSecretsHandler(tenantctx.WithSystem(context.Background()), &DynamicSecretsConfig{
 		Store:             store,
 		LeaseManager:      leaseManager,
 		GeneratorRegistry: generatorReg,
@@ -1306,7 +1378,7 @@ func TestDynamicSecretsService_GenerateCredential_NilRequest(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	_, err = svc.GenerateCredential(context.Background(), nil)
+	_, err = svc.GenerateCredential(tenantctx.WithSystem(context.Background()), nil)
 	assert.Error(t, err)
 }
 
@@ -1317,7 +1389,7 @@ func TestDynamicSecretsService_GenerateCredential_ContextCanceled(t *testing.T) 
 	generatorReg := credentials.NewGeneratorRegistry()
 	logger := newMockDSLogger()
 
-	svc, err := NewDynamicSecretsHandler(context.Background(), &DynamicSecretsConfig{
+	svc, err := NewDynamicSecretsHandler(tenantctx.WithSystem(context.Background()), &DynamicSecretsConfig{
 		Store:             store,
 		LeaseManager:      leaseManager,
 		GeneratorRegistry: generatorReg,
@@ -1325,7 +1397,7 @@ func TestDynamicSecretsService_GenerateCredential_ContextCanceled(t *testing.T) 
 	})
 	require.NoError(t, err)
 
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(tenantctx.WithSystem(context.Background()))
 	cancel()
 
 	_, err = svc.GenerateCredential(ctx, &GenerateCredentialRequest{
@@ -1341,7 +1413,7 @@ func TestDynamicSecretsService_RenewLease_NilRequest(t *testing.T) {
 	generatorReg := credentials.NewGeneratorRegistry()
 	logger := newMockDSLogger()
 
-	svc, err := NewDynamicSecretsHandler(context.Background(), &DynamicSecretsConfig{
+	svc, err := NewDynamicSecretsHandler(tenantctx.WithSystem(context.Background()), &DynamicSecretsConfig{
 		Store:             store,
 		LeaseManager:      leaseManager,
 		GeneratorRegistry: generatorReg,
@@ -1349,7 +1421,7 @@ func TestDynamicSecretsService_RenewLease_NilRequest(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	_, err = svc.RenewLease(context.Background(), nil)
+	_, err = svc.RenewLease(tenantctx.WithSystem(context.Background()), nil)
 	assert.Error(t, err)
 }
 
@@ -1360,7 +1432,7 @@ func TestDynamicSecretsService_RevokeLease_NilRequest(t *testing.T) {
 	generatorReg := credentials.NewGeneratorRegistry()
 	logger := newMockDSLogger()
 
-	svc, err := NewDynamicSecretsHandler(context.Background(), &DynamicSecretsConfig{
+	svc, err := NewDynamicSecretsHandler(tenantctx.WithSystem(context.Background()), &DynamicSecretsConfig{
 		Store:             store,
 		LeaseManager:      leaseManager,
 		GeneratorRegistry: generatorReg,
@@ -1368,7 +1440,7 @@ func TestDynamicSecretsService_RevokeLease_NilRequest(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	_, err = svc.RevokeLease(context.Background(), nil)
+	_, err = svc.RevokeLease(tenantctx.WithSystem(context.Background()), nil)
 	assert.Error(t, err)
 }
 
@@ -1379,7 +1451,7 @@ func TestDynamicSecretsService_DeleteRole_NotFound(t *testing.T) {
 	generatorReg := credentials.NewGeneratorRegistry()
 	logger := newMockDSLogger()
 
-	svc, err := NewDynamicSecretsHandler(context.Background(), &DynamicSecretsConfig{
+	svc, err := NewDynamicSecretsHandler(tenantctx.WithSystem(context.Background()), &DynamicSecretsConfig{
 		Store:             store,
 		LeaseManager:      leaseManager,
 		GeneratorRegistry: generatorReg,
@@ -1387,7 +1459,7 @@ func TestDynamicSecretsService_DeleteRole_NotFound(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	_, err = svc.DeleteRole(context.Background(), &DeleteRoleRequest{
+	_, err = svc.DeleteRole(tenantctx.WithSystem(context.Background()), &DeleteRoleRequest{
 		Name: "nonexistent-role",
 	})
 	assert.Error(t, err)
@@ -1403,7 +1475,7 @@ func TestDynamicSecretsService_GetRole_EmptyName(t *testing.T) {
 	generatorReg := credentials.NewGeneratorRegistry()
 	logger := newMockDSLogger()
 
-	svc, err := NewDynamicSecretsHandler(context.Background(), &DynamicSecretsConfig{
+	svc, err := NewDynamicSecretsHandler(tenantctx.WithSystem(context.Background()), &DynamicSecretsConfig{
 		Store:             store,
 		LeaseManager:      leaseManager,
 		GeneratorRegistry: generatorReg,
@@ -1411,7 +1483,7 @@ func TestDynamicSecretsService_GetRole_EmptyName(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	_, err = svc.GetRole(context.Background(), &GetRoleRequest{Name: ""})
+	_, err = svc.GetRole(tenantctx.WithSystem(context.Background()), &GetRoleRequest{Name: ""})
 	assert.Error(t, err)
 }
 
@@ -1422,7 +1494,7 @@ func TestDynamicSecretsService_DeleteRole_EmptyName(t *testing.T) {
 	generatorReg := credentials.NewGeneratorRegistry()
 	logger := newMockDSLogger()
 
-	svc, err := NewDynamicSecretsHandler(context.Background(), &DynamicSecretsConfig{
+	svc, err := NewDynamicSecretsHandler(tenantctx.WithSystem(context.Background()), &DynamicSecretsConfig{
 		Store:             store,
 		LeaseManager:      leaseManager,
 		GeneratorRegistry: generatorReg,
@@ -1430,7 +1502,7 @@ func TestDynamicSecretsService_DeleteRole_EmptyName(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	_, err = svc.DeleteRole(context.Background(), &DeleteRoleRequest{Name: ""})
+	_, err = svc.DeleteRole(tenantctx.WithSystem(context.Background()), &DeleteRoleRequest{Name: ""})
 	assert.Error(t, err)
 }
 
@@ -1441,7 +1513,7 @@ func TestDynamicSecretsService_RenewLease_EmptyLeaseID(t *testing.T) {
 	generatorReg := credentials.NewGeneratorRegistry()
 	logger := newMockDSLogger()
 
-	svc, err := NewDynamicSecretsHandler(context.Background(), &DynamicSecretsConfig{
+	svc, err := NewDynamicSecretsHandler(tenantctx.WithSystem(context.Background()), &DynamicSecretsConfig{
 		Store:             store,
 		LeaseManager:      leaseManager,
 		GeneratorRegistry: generatorReg,
@@ -1449,7 +1521,7 @@ func TestDynamicSecretsService_RenewLease_EmptyLeaseID(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	_, err = svc.RenewLease(context.Background(), &RenewLeaseRequest{LeaseID: ""})
+	_, err = svc.RenewLease(tenantctx.WithSystem(context.Background()), &RenewLeaseRequest{LeaseID: ""})
 	assert.Error(t, err)
 }
 
@@ -1460,7 +1532,7 @@ func TestDynamicSecretsService_RevokeLease_EmptyLeaseID(t *testing.T) {
 	generatorReg := credentials.NewGeneratorRegistry()
 	logger := newMockDSLogger()
 
-	svc, err := NewDynamicSecretsHandler(context.Background(), &DynamicSecretsConfig{
+	svc, err := NewDynamicSecretsHandler(tenantctx.WithSystem(context.Background()), &DynamicSecretsConfig{
 		Store:             store,
 		LeaseManager:      leaseManager,
 		GeneratorRegistry: generatorReg,
@@ -1468,7 +1540,7 @@ func TestDynamicSecretsService_RevokeLease_EmptyLeaseID(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	_, err = svc.RevokeLease(context.Background(), &RevokeLeaseRequest{LeaseID: ""})
+	_, err = svc.RevokeLease(tenantctx.WithSystem(context.Background()), &RevokeLeaseRequest{LeaseID: ""})
 	assert.Error(t, err)
 }
 
@@ -1479,7 +1551,7 @@ func TestDynamicSecretsService_ListLeases_NilRequest(t *testing.T) {
 	generatorReg := credentials.NewGeneratorRegistry()
 	logger := newMockDSLogger()
 
-	svc, err := NewDynamicSecretsHandler(context.Background(), &DynamicSecretsConfig{
+	svc, err := NewDynamicSecretsHandler(tenantctx.WithSystem(context.Background()), &DynamicSecretsConfig{
 		Store:             store,
 		LeaseManager:      leaseManager,
 		GeneratorRegistry: generatorReg,
@@ -1488,7 +1560,7 @@ func TestDynamicSecretsService_ListLeases_NilRequest(t *testing.T) {
 	require.NoError(t, err)
 
 	// Nil request should be handled (creates default empty request)
-	resp, err := svc.ListLeases(context.Background(), nil)
+	resp, err := svc.ListLeases(tenantctx.WithSystem(context.Background()), nil)
 	assert.NoError(t, err)
 	assert.NotNil(t, resp)
 }
@@ -1500,7 +1572,7 @@ func TestDynamicSecretsService_GenerateCredential_EmptyRoleName(t *testing.T) {
 	generatorReg := credentials.NewGeneratorRegistry()
 	logger := newMockDSLogger()
 
-	svc, err := NewDynamicSecretsHandler(context.Background(), &DynamicSecretsConfig{
+	svc, err := NewDynamicSecretsHandler(tenantctx.WithSystem(context.Background()), &DynamicSecretsConfig{
 		Store:             store,
 		LeaseManager:      leaseManager,
 		GeneratorRegistry: generatorReg,
@@ -1508,7 +1580,7 @@ func TestDynamicSecretsService_GenerateCredential_EmptyRoleName(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	_, err = svc.GenerateCredential(context.Background(), &GenerateCredentialRequest{
+	_, err = svc.GenerateCredential(tenantctx.WithSystem(context.Background()), &GenerateCredentialRequest{
 		RoleName: "",
 	})
 	assert.Error(t, err)
@@ -1521,7 +1593,7 @@ func TestDynamicSecretsService_GenerateCredential_GetGeneratorError(t *testing.T
 	generatorReg := credentials.NewGeneratorRegistry()
 	logger := newMockDSLogger()
 
-	svc, err := NewDynamicSecretsHandler(context.Background(), &DynamicSecretsConfig{
+	svc, err := NewDynamicSecretsHandler(tenantctx.WithSystem(context.Background()), &DynamicSecretsConfig{
 		Store:             store,
 		LeaseManager:      leaseManager,
 		GeneratorRegistry: generatorReg,
@@ -1529,17 +1601,16 @@ func TestDynamicSecretsService_GenerateCredential_GetGeneratorError(t *testing.T
 	})
 	require.NoError(t, err)
 
-	// Manually add a role with a generator type that doesn't exist
-	svc.mu.Lock()
-	svc.credentialRoles["test-role"] = &credentials.Role{
+	// Store a role with a generator type that doesn't exist: the store, not
+	// the cache, is what a generate reads the role from.
+	require.NoError(t, svc.storeRole(tenantctx.WithSystem(context.Background()), &credentials.Role{
 		Name:          "test-role",
 		GeneratorType: "nonexistent",
 		DefaultTTL:    time.Hour,
 		MaxTTL:        2 * time.Hour,
-	}
-	svc.mu.Unlock()
+	}))
 
-	_, err = svc.GenerateCredential(context.Background(), &GenerateCredentialRequest{
+	_, err = svc.GenerateCredential(tenantctx.WithSystem(context.Background()), &GenerateCredentialRequest{
 		RoleName: "test-role",
 	})
 	assert.Error(t, err)
@@ -1553,7 +1624,7 @@ func TestDynamicSecretsService_ListRoles_WithPrefix(t *testing.T) {
 	gen := newMockDSGenerator("postgres")
 	require.NoError(t, registry.Register(gen))
 
-	svc, err := NewDynamicSecretsHandler(context.Background(), &DynamicSecretsConfig{
+	svc, err := NewDynamicSecretsHandler(tenantctx.WithSystem(context.Background()), &DynamicSecretsConfig{
 		Store:             newDSStore(),
 		LeaseManager:      newMockDSLeaseManager(),
 		GeneratorRegistry: registry,
@@ -1563,7 +1634,7 @@ func TestDynamicSecretsService_ListRoles_WithPrefix(t *testing.T) {
 
 	// Create roles with different names
 	for _, name := range []string{"db-readonly", "db-admin", "cache-reader"} {
-		_, err := svc.CreateRole(context.Background(), &CreateRoleRequest{
+		_, err := svc.CreateRole(tenantctx.WithSystem(context.Background()), &CreateRoleRequest{
 			Name:          name,
 			GeneratorType: "postgres",
 			Config:        map[string]string{},
@@ -1574,7 +1645,7 @@ func TestDynamicSecretsService_ListRoles_WithPrefix(t *testing.T) {
 	}
 
 	// List roles with prefix filter
-	resp, err := svc.ListRoles(context.Background(), &ListRolesRequest{
+	resp, err := svc.ListRoles(tenantctx.WithSystem(context.Background()), &ListRolesRequest{
 		Prefix: "db-",
 	})
 	require.NoError(t, err)
@@ -1587,7 +1658,7 @@ func TestDynamicSecretsService_ListRoles_EmptyResult(t *testing.T) {
 	gen := newMockDSGenerator("postgres")
 	require.NoError(t, registry.Register(gen))
 
-	svc, err := NewDynamicSecretsHandler(context.Background(), &DynamicSecretsConfig{
+	svc, err := NewDynamicSecretsHandler(tenantctx.WithSystem(context.Background()), &DynamicSecretsConfig{
 		Store:             newDSStore(),
 		LeaseManager:      newMockDSLeaseManager(),
 		GeneratorRegistry: registry,
@@ -1595,7 +1666,7 @@ func TestDynamicSecretsService_ListRoles_EmptyResult(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	resp, err := svc.ListRoles(context.Background(), &ListRolesRequest{})
+	resp, err := svc.ListRoles(tenantctx.WithSystem(context.Background()), &ListRolesRequest{})
 	require.NoError(t, err)
 	require.NotNil(t, resp)
 	assert.Equal(t, 0, resp.Count)
@@ -1608,7 +1679,7 @@ func TestDynamicSecretsService_CreateRole_StorageError(t *testing.T) {
 
 	store := newFaultDSStore().failAllWrites(stderrors.New("storage write error"))
 
-	svc, err := NewDynamicSecretsHandler(context.Background(), &DynamicSecretsConfig{
+	svc, err := NewDynamicSecretsHandler(tenantctx.WithSystem(context.Background()), &DynamicSecretsConfig{
 		Store:             store,
 		LeaseManager:      newMockDSLeaseManager(),
 		GeneratorRegistry: registry,
@@ -1616,7 +1687,7 @@ func TestDynamicSecretsService_CreateRole_StorageError(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	resp, err := svc.CreateRole(context.Background(), &CreateRoleRequest{
+	resp, err := svc.CreateRole(tenantctx.WithSystem(context.Background()), &CreateRoleRequest{
 		Name:          "failing-role",
 		GeneratorType: "postgres",
 		Config:        map[string]string{},
@@ -1632,7 +1703,7 @@ func TestDynamicSecretsService_DeleteRole_NotFoundPath(t *testing.T) {
 	gen := newMockDSGenerator("postgres")
 	require.NoError(t, registry.Register(gen))
 
-	svc, err := NewDynamicSecretsHandler(context.Background(), &DynamicSecretsConfig{
+	svc, err := NewDynamicSecretsHandler(tenantctx.WithSystem(context.Background()), &DynamicSecretsConfig{
 		Store:             newDSStore(),
 		LeaseManager:      newMockDSLeaseManager(),
 		GeneratorRegistry: registry,
@@ -1640,7 +1711,7 @@ func TestDynamicSecretsService_DeleteRole_NotFoundPath(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	resp, err := svc.DeleteRole(context.Background(), &DeleteRoleRequest{Name: "nonexistent"})
+	resp, err := svc.DeleteRole(tenantctx.WithSystem(context.Background()), &DeleteRoleRequest{Name: "nonexistent"})
 	require.Error(t, err)
 	assert.Nil(t, resp)
 }
@@ -1650,7 +1721,7 @@ func TestDynamicSecretsService_GenerateCredential_WithCustomTTL(t *testing.T) {
 	gen := newMockDSGenerator("postgres")
 	require.NoError(t, registry.Register(gen))
 
-	svc, err := NewDynamicSecretsHandler(context.Background(), &DynamicSecretsConfig{
+	svc, err := NewDynamicSecretsHandler(tenantctx.WithSystem(context.Background()), &DynamicSecretsConfig{
 		Store:             newDSStore(),
 		LeaseManager:      newMockDSLeaseManager(),
 		GeneratorRegistry: registry,
@@ -1658,7 +1729,7 @@ func TestDynamicSecretsService_GenerateCredential_WithCustomTTL(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	_, err = svc.CreateRole(context.Background(), &CreateRoleRequest{
+	_, err = svc.CreateRole(tenantctx.WithSystem(context.Background()), &CreateRoleRequest{
 		Name:          "ttl-role",
 		GeneratorType: "postgres",
 		Config:        map[string]string{},
@@ -1667,7 +1738,7 @@ func TestDynamicSecretsService_GenerateCredential_WithCustomTTL(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	resp, err := svc.GenerateCredential(context.Background(), &GenerateCredentialRequest{
+	resp, err := svc.GenerateCredential(tenantctx.WithSystem(context.Background()), &GenerateCredentialRequest{
 		RoleName: "ttl-role",
 		TTL:      30 * time.Minute,
 	})
@@ -1681,7 +1752,7 @@ func TestDynamicSecretsService_GenerateCredential_TTLClampedToMax(t *testing.T) 
 	gen := newMockDSGenerator("postgres")
 	require.NoError(t, registry.Register(gen))
 
-	svc, err := NewDynamicSecretsHandler(context.Background(), &DynamicSecretsConfig{
+	svc, err := NewDynamicSecretsHandler(tenantctx.WithSystem(context.Background()), &DynamicSecretsConfig{
 		Store:             newDSStore(),
 		LeaseManager:      newMockDSLeaseManager(),
 		GeneratorRegistry: registry,
@@ -1689,7 +1760,7 @@ func TestDynamicSecretsService_GenerateCredential_TTLClampedToMax(t *testing.T) 
 	})
 	require.NoError(t, err)
 
-	_, err = svc.CreateRole(context.Background(), &CreateRoleRequest{
+	_, err = svc.CreateRole(tenantctx.WithSystem(context.Background()), &CreateRoleRequest{
 		Name:          "max-ttl-role",
 		GeneratorType: "postgres",
 		Config:        map[string]string{},
@@ -1699,7 +1770,7 @@ func TestDynamicSecretsService_GenerateCredential_TTLClampedToMax(t *testing.T) 
 	require.NoError(t, err)
 
 	// Request TTL exceeding the max should return an error
-	resp, err := svc.GenerateCredential(context.Background(), &GenerateCredentialRequest{
+	resp, err := svc.GenerateCredential(tenantctx.WithSystem(context.Background()), &GenerateCredentialRequest{
 		RoleName: "max-ttl-role",
 		TTL:      48 * time.Hour, // exceeds max
 	})
@@ -1709,7 +1780,7 @@ func TestDynamicSecretsService_GenerateCredential_TTLClampedToMax(t *testing.T) 
 }
 
 func TestDynamicSecretsService_RevokeLease_NotFoundPath(t *testing.T) {
-	svc, err := NewDynamicSecretsHandler(context.Background(), &DynamicSecretsConfig{
+	svc, err := NewDynamicSecretsHandler(tenantctx.WithSystem(context.Background()), &DynamicSecretsConfig{
 		Store:             newDSStore(),
 		LeaseManager:      newMockDSLeaseManager(),
 		GeneratorRegistry: credentials.NewGeneratorRegistry(),
@@ -1717,7 +1788,7 @@ func TestDynamicSecretsService_RevokeLease_NotFoundPath(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	resp, err := svc.RevokeLease(context.Background(), &RevokeLeaseRequest{
+	resp, err := svc.RevokeLease(tenantctx.WithSystem(context.Background()), &RevokeLeaseRequest{
 		LeaseID: "nonexistent-lease",
 	})
 	require.Error(t, err)
@@ -1735,7 +1806,7 @@ func TestDynamicSecretsService_storeRole_SetError(t *testing.T) {
 		GeneratorType: "postgres",
 	}
 
-	err := svc.storeRole(context.Background(), role)
+	err := svc.storeRole(tenantctx.WithSystem(context.Background()), role)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "store role failed")
 }
@@ -1751,7 +1822,7 @@ func TestDynamicSecretsService_storeCredential_SetError(t *testing.T) {
 		Type:         "database",
 	}
 
-	err := svc.storeCredential(context.Background(), cred)
+	err := svc.storeCredential(tenantctx.WithSystem(context.Background()), cred)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "store credential failed")
 }
@@ -1781,7 +1852,7 @@ func newRealLeaseDynamicSecrets(t *testing.T) (*dynamicSecretsHandler, *mockDSGe
 	registry := credentials.NewGeneratorRegistry()
 	require.NoError(t, registry.Register(generator))
 
-	svc, err := NewDynamicSecretsHandler(context.Background(), &DynamicSecretsConfig{
+	svc, err := NewDynamicSecretsHandler(tenantctx.WithSystem(context.Background()), &DynamicSecretsConfig{
 		Store: store, LeaseManager: leaseMgr, GeneratorRegistry: registry, Logger: log,
 	})
 	require.NoError(t, err)
@@ -1792,7 +1863,7 @@ func newRealLeaseDynamicSecrets(t *testing.T) (*dynamicSecretsHandler, *mockDSGe
 // returning the lease and the credential ID.
 func seedLeasedCredential(t *testing.T, svc *dynamicSecretsHandler) (string, string) {
 	t.Helper()
-	ctx := context.Background()
+	ctx := tenantctx.WithSystem(context.Background())
 	_, err := svc.CreateRole(ctx, &CreateCredentialRoleRequest{
 		Name:          "app-db",
 		GeneratorType: "postgres",
@@ -1813,7 +1884,7 @@ func seedLeasedCredential(t *testing.T, svc *dynamicSecretsHandler) (string, str
 // the generator created no longer exists, and neither does its record.
 func TestDynamicSecrets_RevokeLease_DestroysTheBackingCredential(t *testing.T) {
 	svc, generator, leaseMgr := newRealLeaseDynamicSecrets(t)
-	ctx := context.Background()
+	ctx := tenantctx.WithSystem(context.Background())
 	leaseID, credentialID := seedLeasedCredential(t, svc)
 
 	// The record exists before revocation, so its absence afterwards is this
@@ -1845,7 +1916,7 @@ func TestDynamicSecrets_RevokeLease_DestroysTheBackingCredential(t *testing.T) {
 // and the caller sees the refusal.
 func TestDynamicSecrets_RevokeLease_KeepsTheLeaseWhenTheGeneratorRefuses(t *testing.T) {
 	svc, generator, leaseMgr := newRealLeaseDynamicSecrets(t)
-	ctx := context.Background()
+	ctx := tenantctx.WithSystem(context.Background())
 	leaseID, credentialID := seedLeasedCredential(t, svc)
 
 	generator.revokeErr = stderrors.New("database refused the DROP ROLE")
@@ -1876,7 +1947,7 @@ func TestDynamicSecrets_RevokeLease_KeepsTheLeaseWhenTheGeneratorRefuses(t *test
 // already torn down is the desired end state, and a deployment that has dropped
 // a generator plugin must still be able to revoke the leases it left behind.
 func TestDynamicSecrets_RevokeLease_ToleratesEveryAbsence(t *testing.T) {
-	ctx := context.Background()
+	ctx := tenantctx.WithSystem(context.Background())
 
 	t.Run("lease carries no credential metadata", func(t *testing.T) {
 		svc, generator, leaseMgr := newRealLeaseDynamicSecrets(t)
@@ -1931,7 +2002,7 @@ func TestDynamicSecrets_RevokeLease_ToleratesEveryAbsence(t *testing.T) {
 // the generator teardown and strand a live login.
 func TestDynamicSecrets_LoadCredential_BadInput(t *testing.T) {
 	svc, _, _ := newRealLeaseDynamicSecrets(t)
-	ctx := context.Background()
+	ctx := tenantctx.WithSystem(context.Background())
 
 	missing, err := svc.loadCredential(ctx, "cred-nope")
 	require.NoError(t, err)
@@ -1953,7 +2024,7 @@ func TestDynamicSecrets_LoadCredential_BadInput(t *testing.T) {
 // generator teardown and strand a live login — and a record that cannot be
 // deleted leaves an inventory the operator must be told about.
 func TestDynamicSecrets_RevokeLease_StoreFaults(t *testing.T) {
-	ctx := context.Background()
+	ctx := tenantctx.WithSystem(context.Background())
 
 	newOnFaultStore := func(t *testing.T) (*dynamicSecretsHandler, *mockDSGenerator, *faultDSStore) {
 		t.Helper()

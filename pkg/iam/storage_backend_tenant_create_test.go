@@ -16,6 +16,7 @@ package iam
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"sync"
 	"testing"
 
@@ -64,9 +65,9 @@ func TestBackendStorage_CreateTenantIsAtomic(t *testing.T) {
 	assert.Equal(t, "first", stored.Name, "the second create overwrote the first tenant")
 }
 
-// Without PutIfAbsent, concurrent creates of one ID in this process still
-// yield exactly one success.
-func TestBackendStorage_CreateTenantSerializedWithoutPutIfAbsent(t *testing.T) {
+// A kv without PutIfAbsent cannot create a tenant record atomically across
+// nodes, so every create on it is refused and nothing is written.
+func TestBackendStorage_CreateTenantRefusedWithoutPutIfAbsent(t *testing.T) {
 	storage := NewBackendStorage(&lockedKV{KVStore: newMockKVStore()})
 	const n = 16
 	var wg sync.WaitGroup
@@ -80,15 +81,11 @@ func TestBackendStorage_CreateTenantSerializedWithoutPutIfAbsent(t *testing.T) {
 	}
 	wg.Wait()
 	close(results)
-	created := 0
 	for err := range results {
-		if err == nil {
-			created++
-		} else {
-			assert.ErrorIs(t, err, ErrAlreadyExists)
-		}
+		assert.True(t, errors.Is(err, errTenantCreateUnsupported), "CreateTenant() error = %v, want errTenantCreateUnsupported", err)
 	}
-	assert.Equal(t, 1, created)
+	_, err := storage.GetTenant(context.Background(), "acme")
+	assert.Error(t, err, "a refused create must write no tenant record")
 }
 
 // lockedKV makes the map-backed mock safe for concurrent use without adding

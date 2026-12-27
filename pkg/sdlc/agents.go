@@ -60,7 +60,7 @@ func (b *ProjectBinding) CheckAgents(catalogue orchestration.AgentCatalogue) err
 			return err
 		}
 		family := SeatFamily(catalogue, seat.ReviewerConfig)
-		if family == ModelFamilyAnthropic {
+		if currentInference().RefusesReview(family) {
 			return &ReviewerFamilyRefusedError{ProjectID: b.ProjectID, Agent: seat.Agent, Family: family}
 		}
 		if b.Review.RequireIndependentReviewer && seat.Counts && (family == "" || slices.Contains(authors, family)) {
@@ -240,8 +240,8 @@ type bindingAgents struct {
 	seatFamilies map[string]string
 
 	// seatAgents maps a review seat's name to the Agent it names, for what
-	// the spawn needs beyond the reference: whether it runs opencode on a
-	// local model, and on which model. A seat naming no defined Agent is
+	// the spawn needs beyond the reference: whether it reviews on a local
+	// inference provider, and on which model. A seat naming no defined Agent is
 	// absent.
 	seatAgents map[string]orchestration.Agent
 }

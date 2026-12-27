@@ -47,7 +47,7 @@ func newLegacyTestRuntime(t *testing.T, rt orchestration.ContainerRuntime, workD
 	runtime, err := NewRuntime(RuntimeConfig{
 		Backends:         map[string]orchestration.AgentBackend{"mock": &mockBackend{}},
 		ContainerRuntime: rt,
-		Logger:           &testLogger{t: t},
+		Logger:           newTestLogger(t),
 		WorkDir:          workDir,
 	})
 	if err != nil {
@@ -190,7 +190,7 @@ func TestDaemon_StartSweepsTheLegacyOwnersOnce(t *testing.T) {
 		Runtime:     runtime,
 		Enroller:    &fakeEnroller{identity: &orchestration.AgentIdentity{AgentID: "agent-test", TenantID: cfg.TenantID}},
 		SpawnServer: &orderedSpawnServer{runtime: rt},
-		Logger:      &testLogger{t: t},
+		Logger:      newTestLogger(t),
 	})
 	if err != nil {
 		t.Fatalf("NewDaemon: %v", err)
@@ -228,7 +228,7 @@ func TestDaemon_StartGoesOnWhenALegacySweepFails(t *testing.T) {
 		Runtime:     runtime,
 		Enroller:    &fakeEnroller{identity: &orchestration.AgentIdentity{AgentID: "agent-test", TenantID: cfg.TenantID}},
 		SpawnServer: spawnServer,
-		Logger:      &testLogger{t: t},
+		Logger:      newTestLogger(t),
 	})
 	if err != nil {
 		t.Fatalf("NewDaemon: %v", err)

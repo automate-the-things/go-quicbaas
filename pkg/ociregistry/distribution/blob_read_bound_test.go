@@ -27,10 +27,8 @@ func wireRegistryWithLimits(t *testing.T, limits distribution.OCIDistLimits) (ht
 	storage := newWireObjectStorage(t)
 	cfg := ociregistry.DefaultRegistryConfig()
 	cfg.TLS.Enabled = false
-	cfg.Storage.Encrypted = false
 	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError}))
-	// Encryption by default stays on, as on a node: the fake KMS seals.
-	reg, err := ociregistry.NewRegistry(cfg, logger, ociregistry.WithStorage(storage), ociregistry.WithKMS(newFakeKMS()))
+	reg, err := ociregistry.NewRegistry(cfg, logger, ociregistry.WithStorage(storage))
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = reg.Close() })
 

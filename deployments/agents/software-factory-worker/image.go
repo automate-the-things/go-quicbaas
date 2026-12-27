@@ -375,6 +375,39 @@ func AgentsFromLabels(labels map[string]string) Agents {
 	}
 }
 
+// AgentCLI is one agent CLI an image carries, as the refresh sees it: the npm
+// package it installs from, the version, the label that declares it and the
+// key it is reported under. Tagged is true for a CLI in the content tag (Tag),
+// the only ones whose newer release alone makes an image stale.
+type AgentCLI struct {
+	Package string
+	Version string
+	Label   string
+	Key     string
+	Tagged  bool
+}
+
+// CLIs lists the agent CLIs a carries, always in the same order: the image's
+// own description of them, so a consumer (pkg/sdlc/workerimage) walks the list
+// and names none of them.
+func (a Agents) CLIs() []AgentCLI {
+	return []AgentCLI{
+		{Package: ClaudeCodePackage, Version: a.ClaudeCode, Label: LabelClaudeCodeVersion, Key: "claude_code", Tagged: true},
+		{Package: CodexPackage, Version: a.Codex, Label: LabelCodexVersion, Key: "codex", Tagged: true},
+		{Package: GeminiPackage, Version: a.Gemini, Label: LabelGeminiVersion, Key: "gemini"},
+	}
+}
+
+// AgentsFromVersions builds the Agents whose CLIs carry the versions keyed by
+// npm package. A package the map does not name is unknown and stays empty.
+func AgentsFromVersions(versions map[string]string) Agents {
+	return Agents{
+		ClaudeCode: versions[ClaudeCodePackage],
+		Codex:      versions[CodexPackage],
+		Gemini:     versions[GeminiPackage],
+	}
+}
+
 // LabelLanguages names, space-separated, the serena languages whose language
 // servers the image carries. The factory reads it to decide which languages a
 // lane's serena may start, and refuses an image that does not declare it. The

@@ -47,6 +47,7 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
@@ -55,7 +56,10 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
+
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
@@ -110,6 +114,10 @@ type persistedCredentials struct {
 	Scopes           []string `json:"scopes"`
 	EventIngestAddr  string   `json:"event_ingest_addr,omitempty"`
 	MTLSClientID     string   `json:"mtls_client_id,omitempty"`
+	// NodeKeySPKI is the SPKI thumbprint of the node key the credentials
+	// were enrolled with. They are reused only while the node certificate
+	// carries that key: a node given a new key enrols again.
+	NodeKeySPKI string `json:"node_key_spki,omitempty"`
 }
 
 // tokenResponse mirrors the RFC 6749 token response shape emitted by
@@ -301,12 +309,20 @@ func (e *ProductionEnroller) loadOrBootstrapWithSource(ctx context.Context, cfg 
 	if err != nil {
 		return nil, false, err
 	}
-	if ok {
+	nodeKey, err := nodeKeyThumbprint(cfg)
+	if err != nil {
+		return nil, false, err
+	}
+	if ok && creds.NodeKeySPKI == nodeKey {
 		if e.logger != nil {
 			e.logger.Infof("agent enroller: using cached credentials at %s (agent_id=%s)",
 				path, creds.AgentID)
 		}
 		return creds, true, nil
+	}
+	if ok && e.logger != nil {
+		e.logger.Infof("agent enroller: cached credentials at %s were enrolled with another node key; enrolling again",
+			path)
 	}
 	creds, err = e.bootstrap(ctx, cfg, client)
 	if err != nil {
@@ -459,6 +475,13 @@ func (e *ProductionEnroller) bootstrap(ctx context.Context, cfg *Config, client 
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
 
+	// The request goes out on a fresh connection that records the
+	// certificate its handshake presents, so the key stored with the
+	// credentials is the key this enrolment proved.
+	client, presented := recordPresentedClientCert(client)
+	if presented != nil {
+		defer presented.closeIdle()
+	}
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, &EnrollmentRejectedError{Status: 0, Cause: err}
@@ -485,6 +508,11 @@ func (e *ProductionEnroller) bootstrap(ctx context.Context, cfg *Config, client 
 	if creds.Role == "" {
 		creds.Role = "agent-runtime"
 	}
+	nodeKey, err := enrolledNodeKey(cfg, presented)
+	if err != nil {
+		return nil, err
+	}
+	creds.NodeKeySPKI = nodeKey
 	return &creds, nil
 }
 
@@ -755,6 +783,123 @@ func buildMTLSHTTPClient(cfg *Config) (*http.Client, error) {
 
 // credentialsPath returns the absolute path to credentials.json inside
 // the daemon's work directory.
+// nodeKeyThumbprint returns the SPKI thumbprint of the key in the node
+// certificate cfg names, the key credentials are enrolled with. A config that
+// names no node certificate has no key to bind and returns "".
+func nodeKeyThumbprint(cfg *Config) (string, error) {
+	if strings.TrimSpace(cfg.NodeCertFile) == "" {
+		return "", nil
+	}
+	pemBytes, err := os.ReadFile(cfg.NodeCertFile)
+	if err != nil {
+		return "", &EnrollmentTLSError{Op: "read node cert", Cause: err}
+	}
+	block, _ := pem.Decode(pemBytes)
+	if block == nil || block.Type != "CERTIFICATE" {
+		return "", &EnrollmentTLSError{Op: "parse node cert", Cause: errors.New("no PEM certificate in node cert file")}
+	}
+	cert, err := x509.ParseCertificate(block.Bytes)
+	if err != nil {
+		return "", &EnrollmentTLSError{Op: "parse node cert", Cause: err}
+	}
+	return qrdbsdk.ComputeSPKIThumbprint(cert), nil
+}
+
+// presentedClientCert records the client certificate a TLS handshake
+// presented.
+type presentedClientCert struct {
+	transport *http.Transport
+	mu        sync.Mutex
+	asked     bool
+	leaf      *x509.Certificate
+}
+
+// recordPresentedClientCert returns a client that sends requests as client
+// does, over a transport of its own (so the request opens a new connection
+// and runs a handshake), and records the certificate that handshake
+// presents. A client whose transport is not an *http.Transport carrying a
+// TLS configuration is returned unchanged, with a nil record.
+func recordPresentedClientCert(client *http.Client) (*http.Client, *presentedClientCert) {
+	if client == nil {
+		return nil, nil
+	}
+	base, ok := client.Transport.(*http.Transport)
+	if !ok || base == nil || base.TLSClientConfig == nil {
+		return client, nil
+	}
+	rec := &presentedClientCert{transport: base.Clone()}
+	tlsCfg := rec.transport.TLSClientConfig
+	get := tlsCfg.GetClientCertificate
+	certs := tlsCfg.Certificates
+	tlsCfg.GetClientCertificate = func(cri *tls.CertificateRequestInfo) (*tls.Certificate, error) {
+		// The choice crypto/tls makes for this configuration: its callback,
+		// else the first certificate the server accepts, else none.
+		chosen := &tls.Certificate{}
+		if get != nil {
+			c, err := get(cri)
+			if err != nil {
+				return nil, err
+			}
+			if c != nil {
+				chosen = c
+			}
+		} else {
+			for i := range certs {
+				if cri.SupportsCertificate(&certs[i]) == nil {
+					chosen = &certs[i]
+					break
+				}
+			}
+		}
+		rec.record(chosen)
+		return chosen, nil
+	}
+	wrapped := *client
+	wrapped.Transport = rec.transport
+	return &wrapped, rec
+}
+
+// record notes cert as the certificate the handshake presented.
+func (p *presentedClientCert) record(cert *tls.Certificate) {
+	var leaf *x509.Certificate
+	if cert.Leaf != nil {
+		leaf = cert.Leaf
+	} else if len(cert.Certificate) > 0 {
+		if parsed, err := x509.ParseCertificate(cert.Certificate[0]); err == nil {
+			leaf = parsed
+		}
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.asked = true
+	p.leaf = leaf
+}
+
+// closeIdle closes the recording transport's idle connections.
+func (p *presentedClientCert) closeIdle() {
+	p.transport.CloseIdleConnections()
+}
+
+// enrolledNodeKey returns the SPKI thumbprint of the key an enrolment
+// proved: the key of the certificate its handshake presented. When the
+// server asked for no certificate, or the client is not one whose handshake
+// can be observed, it is the key of cfg's node certificate. A handshake that
+// was asked for a certificate and presented none proved no key.
+func enrolledNodeKey(cfg *Config, presented *presentedClientCert) (string, error) {
+	if presented != nil {
+		presented.mu.Lock()
+		asked, leaf := presented.asked, presented.leaf
+		presented.mu.Unlock()
+		if asked {
+			if leaf == nil {
+				return "", &EnrollmentTLSError{Op: "node key", Cause: errors.New("the enrolment presented no client certificate")}
+			}
+			return qrdbsdk.ComputeSPKIThumbprint(leaf), nil
+		}
+	}
+	return nodeKeyThumbprint(cfg)
+}
+
 func credentialsPath(cfg *Config) string {
 	return filepath.Join(cfg.WorkDir, credentialsFileName)
 }

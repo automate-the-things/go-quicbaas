@@ -554,12 +554,14 @@ func (m *objstoreMockStorage) PutWithContext(ctx context.Context, key string, re
 	if m.putWithContextFn != nil {
 		return m.putWithContextFn(ctx, key, reader)
 	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
+	// The body is read before the lock is taken, as a real backend
+	// does: a streamed body may itself read from this storage.
 	data, err := io.ReadAll(reader)
 	if err != nil {
 		return err
 	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	m.objects[key] = data
 	return nil
 }

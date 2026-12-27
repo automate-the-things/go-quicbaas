@@ -30,12 +30,12 @@ import (
 
 // newSecurityTestTransport stands up a Transport pointed at the supplied
 // httptest server with the given default tenant.
-func newSecurityTestTransport(t *testing.T, server *httptest.Server, tenant string) *Transport {
+func newSecurityTestTransport(t *testing.T, server *httptest.Server, tenant string, opts ...Option) *Transport {
 	t.Helper()
 	tr, err := New(&transport.Config{
 		Address:    server.URL,
 		MaxRetries: 0,
-	}, WithDefaultTenant(tenant))
+	}, append([]Option{WithDefaultTenant(tenant)}, opts...)...)
 	if err != nil {
 		t.Fatalf("failed to create transport: %v", err)
 	}
@@ -189,7 +189,8 @@ func TestSecurity_FIDO2_FinishRegistration_UsesFIDO2ServiceRoute(t *testing.T) {
 	}))
 	defer server.Close()
 
-	tr := newSecurityTestTransport(t, server, tenant)
+	// FinishRegistration carries its secret in the body (#3153).
+	tr := newSecurityTestTransport(t, server, tenant, WithInsecurePlaintextCredentials())
 	defer tr.Close()
 
 	result, err := tr.Request(context.Background(), securityServiceFIDO2, "FinishRegistration",
@@ -305,7 +306,8 @@ func TestSecurity_FIDO2_FinishAuthentication_SendsSessionHeader(t *testing.T) {
 	}))
 	defer server.Close()
 
-	tr := newSecurityTestTransport(t, server, tenant)
+	// FinishAuthentication carries its secret in the body (#3153).
+	tr := newSecurityTestTransport(t, server, tenant, WithInsecurePlaintextCredentials())
 	defer tr.Close()
 
 	result, err := tr.Request(context.Background(), securityServiceFIDO2, "FinishAuthentication",

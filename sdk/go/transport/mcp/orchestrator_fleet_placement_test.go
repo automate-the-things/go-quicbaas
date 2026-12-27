@@ -80,7 +80,10 @@ func TestDecodeMCPFleetPlacement(t *testing.T) {
 	if answered.State != "granted" || answered.By != "alice" || answered.Reason != "ok" || answered.AnsweredAt.IsZero() {
 		t.Fatalf("answered = %+v", answered)
 	}
-	actuations := decode("ListFleetPlacementActuations", `{"actuations":[{"id":"a1","tenant_id":"acme","spec_name":"reviews","spec_generation":3,"role":"review","work_id":"s1","from_host":"h2","to_host":"h1","finding_kind":"host_not_admitted","outcome":"relocated","ordered_at":"2026-12-14T09:00:00Z"}],"count":1}`).(*orchestrator.ListFleetPlacementActuationsResponse)
+	actuations := decode("ListFleetPlacementActuations", `{"actuations":[{"id":"a1","tenant_id":"acme","spec_name":"reviews","spec_generation":3,"role":"review","work_id":"s1","from_host":"h2","to_host":"h1","finding_kind":"host_not_admitted","outcome":"relocated","ordered_at":"2026-12-14T09:00:00Z"}],"count":1,"total":4,"limit":1,"offset":0,"next_offset":1}`).(*orchestrator.ListFleetPlacementActuationsResponse)
+	if actuations.Total != 4 || actuations.Limit != 1 || actuations.NextOffset != 1 {
+		t.Fatalf("envelope = %+v, want the served page", actuations.Envelope)
+	}
 	if actuations.Count != 1 || actuations.Actuations[0].ID != "a1" || actuations.Actuations[0].SpecGeneration != 3 ||
 		actuations.Actuations[0].Outcome != "relocated" || actuations.Actuations[0].OrderedAt.IsZero() {
 		t.Fatalf("actuations = %+v", actuations)

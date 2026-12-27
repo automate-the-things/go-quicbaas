@@ -30,8 +30,10 @@ func NewRegistry() *Registry {
 	return &Registry{blobs: map[string][]byte{}, manifests: map[string][]byte{}}
 }
 
-// Serve starts the registry on an httptest server; the caller closes it.
-func (f *Registry) Serve() *httptest.Server { return httptest.NewServer(f) }
+// Serve starts the registry on an httptest TLS server; the caller closes it.
+// The registry client accepts only https, so a test talks to the server
+// through the server's Client, which trusts its certificate.
+func (f *Registry) Serve() *httptest.Server { return httptest.NewTLSServer(f) }
 
 // AddImage stores an image manifest and returns its digest.
 func (f *Registry) AddImage(name string) string {

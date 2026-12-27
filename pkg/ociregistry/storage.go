@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"errors"
 	"hash"
+	"io"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -39,10 +40,14 @@ const (
 	// entityTypeBlobSize holds a blob's length in decimal, so its size
 	// is known without reading its content.
 	entityTypeBlobSize = "registry_blob_size"
-	// entityTypeBlobSealed records, under a blob's plaintext digest, the
-	// digest of the encrypted copy a registry that encrypts at rest
-	// stored instead of the plaintext.
+	// entityTypeBlobSealed is the record, under a blob's digest, by which
+	// an earlier registry that encrypted at rest named the envelope it
+	// stored instead of the blob. It is read only to refuse such a blob
+	// with SealedBlobError, and deleted with the blob.
 	entityTypeBlobSealed = "registry_blob_sealed"
+	// entityTypeUploadPart holds the chunks of a blob upload that is
+	// still open; they are streamed into the blob when it commits.
+	entityTypeUploadPart = "registry_upload_part"
 
 	// Default TTL for blobs (0 = no expiration).
 	defaultBlobTTL = 0
@@ -156,6 +161,8 @@ type QuicBaaSStorage struct {
 	client    QuicBaaSStorageClient
 	namespace string
 	closed    atomic.Bool
+	// blobLocks serialises the streamed writers of one digest.
+	blobLocks refLocker
 }
 
 // QuicBaaSStorageClient defines the QuicBaaS client interface for storage operations.
@@ -240,6 +247,220 @@ func (s *QuicBaaSStorage) StoreBlob(ctx context.Context, digest string, content 
 	return nil
 }
 
+// objectStreamer is the optional QuicBaaSStorageClient capability that
+// stores a value from a reader without holding it in memory. verify is
+// called once r is read in full, before the value becomes visible under
+// key; an error it returns refuses the value.
+type objectStreamer interface {
+	PutStream(ctx context.Context, entityType, key string, r io.Reader, size int64, verify func() error) error
+}
+
+// StoreBlobStream stores the size bytes read from r as the blob digest
+// names. The bytes are hashed as they stream and are made visible under
+// the blob's key only once they hash to digest: content that does not is
+// refused and never replaces or shadows the stored blob. A blob already
+// stored is not rewritten: its digest names the same bytes.
+func (s *QuicBaaSStorage) StoreBlobStream(ctx context.Context, digest string, r io.Reader, size int64) error {
+	if ctx == nil {
+		return NilContextError{Operation: "StoreBlobStream"}
+	}
+	if err := s.validateDigest(digest); err != nil {
+		return err
+	}
+	if s.closed.Load() {
+		return RegistryClosedError{}
+	}
+	streamer, ok := s.client.(objectStreamer)
+	if !ok {
+		content, err := io.ReadAll(io.LimitReader(r, size+1))
+		if err != nil {
+			return ErrStorageError{Operation: "store_blob", Key: digest, Cause: err}
+		}
+		return s.StoreBlob(ctx, digest, content)
+	}
+	// Only the blob object proves the blob is stored: a size record can
+	// outlive it (a DeleteBlob that failed halfway, or an earlier registry
+	// that stored the blob encrypted under another digest).
+	unlock := s.blobLocks.lock(digest)
+	defer unlock()
+	if stored, found, err := s.storedBlobSize(ctx, streamer, digest); err != nil {
+		return err
+	} else if found {
+		return s.putBlobSize(ctx, digest, stored)
+	}
+	algorithm, _, err := ParseDigest(digest)
+	if err != nil {
+		return err
+	}
+	h, err := NewDigestHash(algorithm)
+	if err != nil {
+		return err
+	}
+	var mismatch *DigestMismatchError
+	verify := func() error {
+		if actual := algorithm + ":" + hex.EncodeToString(h.Sum(nil)); actual != digest {
+			mismatch = &DigestMismatchError{Expected: digest, Actual: actual}
+			return *mismatch
+		}
+		return nil
+	}
+	if err := streamer.PutStream(ctx, entityTypeBlob, s.blobKey(digest), io.TeeReader(r, h), size, verify); err != nil {
+		if mismatch != nil {
+			return *mismatch
+		}
+		return ErrStorageError{Operation: "store_blob", Key: digest, Cause: err}
+	}
+	return s.putBlobSize(ctx, digest, size)
+}
+
+// storedBlobSize reports whether the blob object at digest is stored, and
+// its size, read from the object's metadata when the client can, else from
+// its bytes.
+func (s *QuicBaaSStorage) storedBlobSize(ctx context.Context, client any, digest string) (int64, bool, error) {
+	key := s.blobKey(digest)
+	if sizer, ok := client.(objectSizer); ok {
+		size, found, err := sizer.Size(ctx, entityTypeBlob, key)
+		if err == nil {
+			return size, found, nil
+		}
+		if !errors.Is(err, errBlobSizeUnavailable) {
+			return 0, false, ErrStorageError{Operation: "blob_exists", Key: digest, Cause: err}
+		}
+	}
+	content, found, err := s.getObject(ctx, entityTypeBlob, key)
+	if err != nil {
+		return 0, false, ErrStorageError{Operation: "blob_exists", Key: digest, Cause: err}
+	}
+	return int64(len(content)), found, nil
+}
+
+// StoreUploadPart stores part index of the open upload uploadID.
+func (s *QuicBaaSStorage) StoreUploadPart(ctx context.Context, uploadID string, index int, part []byte) error {
+	key, err := s.uploadPartKey(uploadID, index)
+	if err != nil {
+		return err
+	}
+	if s.closed.Load() {
+		return RegistryClosedError{}
+	}
+	if err := s.client.Put(ctx, entityTypeUploadPart, key, part, 0); err != nil {
+		return ErrStorageError{Operation: "store_upload_part", Key: key, Cause: err}
+	}
+	return nil
+}
+
+// DeleteUploadParts removes the first parts parts of upload uploadID.
+func (s *QuicBaaSStorage) DeleteUploadParts(ctx context.Context, uploadID string, parts int) error {
+	var first error
+	for i := 0; i < parts; i++ {
+		key, err := s.uploadPartKey(uploadID, i)
+		if err != nil {
+			return err
+		}
+		if err := s.client.Delete(ctx, entityTypeUploadPart, key); err != nil && first == nil {
+			first = ErrStorageError{Operation: "delete_upload_part", Key: key, Cause: err}
+		}
+	}
+	return first
+}
+
+// ListUploads returns every upload that has parts staged, by upload ID,
+// with the number of parts to discard it: one past its highest part
+// index.
+func (s *QuicBaaSStorage) ListUploads(ctx context.Context) (map[string]int, error) {
+	if s.closed.Load() {
+		return nil, RegistryClosedError{}
+	}
+	prefix := s.namespace + "/uploads/"
+	uploads := make(map[string]int)
+	cursor := ""
+	for {
+		keys, next, more, err := s.client.List(ctx, entityTypeUploadPart, prefix, 1000, cursor)
+		if err != nil {
+			return nil, ErrStorageError{Operation: "list_upload_parts", Key: prefix, Cause: err}
+		}
+		for _, key := range keys {
+			id, index, ok := strings.Cut(strings.TrimPrefix(key, prefix), "/")
+			n, err := strconv.Atoi(index)
+			if !ok || err != nil || n < 0 || id == "" || !isLowerHex(id) {
+				continue
+			}
+			uploads[id] = max(uploads[id], n+1)
+		}
+		if !more || next == "" {
+			return uploads, nil
+		}
+		cursor = next
+	}
+}
+
+// uploadParts reads the parts of upload uploadID in order, holding one
+// part in memory at a time.
+func (s *QuicBaaSStorage) uploadParts(ctx context.Context, uploadID string, parts int) io.Reader {
+	return &uploadPartReader{ctx: ctx, s: s, id: uploadID, parts: parts}
+}
+
+func (s *QuicBaaSStorage) uploadPartKey(uploadID string, index int) (string, error) {
+	if uploadID == "" || !isLowerHex(uploadID) || index < 0 {
+		return "", UploadPartKeyError{UploadID: uploadID, Index: index}
+	}
+	return s.namespace + "/uploads/" + uploadID + "/" + strconv.Itoa(index), nil
+}
+
+// UploadPartKeyError reports an upload ID or part index that names no
+// upload part.
+type UploadPartKeyError struct {
+	UploadID string
+	Index    int
+}
+
+func (e UploadPartKeyError) Error() string {
+	return "ociregistry: invalid upload part " + strconv.Quote(e.UploadID) + "/" + strconv.Itoa(e.Index)
+}
+
+// UploadPartMissingError reports an upload part that is not stored.
+type UploadPartMissingError struct {
+	UploadID string
+	Index    int
+}
+
+func (e UploadPartMissingError) Error() string {
+	return "ociregistry: upload part " + e.UploadID + "/" + strconv.Itoa(e.Index) + " is missing"
+}
+
+type uploadPartReader struct {
+	ctx   context.Context
+	s     *QuicBaaSStorage
+	id    string
+	parts int
+	next  int
+	cur   []byte
+}
+
+func (r *uploadPartReader) Read(p []byte) (int, error) {
+	for len(r.cur) == 0 {
+		if r.next >= r.parts {
+			return 0, io.EOF
+		}
+		key, err := r.s.uploadPartKey(r.id, r.next)
+		if err != nil {
+			return 0, err
+		}
+		part, found, err := r.s.getObject(r.ctx, entityTypeUploadPart, key)
+		if err != nil {
+			return 0, ErrStorageError{Operation: "read_upload_part", Key: key, Cause: err}
+		}
+		if !found {
+			return 0, UploadPartMissingError{UploadID: r.id, Index: r.next}
+		}
+		r.cur = part
+		r.next++
+	}
+	n := copy(p, r.cur)
+	r.cur = r.cur[n:]
+	return n, nil
+}
+
 // putBlobSize writes the size record of the blob at digest.
 func (s *QuicBaaSStorage) putBlobSize(ctx context.Context, digest string, size int64) error {
 	value := []byte(strconv.FormatInt(size, 10))
@@ -313,11 +534,15 @@ func (s *QuicBaaSStorage) GetBlob(ctx context.Context, digest string) ([]byte, e
 		return nil, ErrStorageError{Operation: "get_blob", Key: digest, Cause: err}
 	}
 	if !found {
+		if _, sealed, err := s.getObject(ctx, entityTypeBlobSealed, key); err != nil {
+			return nil, ErrStorageError{Operation: "get_blob", Key: digest, Cause: err}
+		} else if sealed {
+			return nil, SealedBlobError{Digest: digest}
+		}
 		return nil, BlobNotFoundError{Digest: digest}
 	}
-	// The backend is not trusted to return what was stored: a blob (or
-	// an encrypted envelope, stored under its own digest) is served only
-	// when its bytes hash to the digest that names it.
+	// The backend is not trusted to return what was stored: a blob is
+	// served only when its bytes hash to the digest that names it.
 	if got := contentDigest(digest, content); got != digest {
 		return nil, DigestMismatchError{Expected: digest, Actual: got}
 	}
@@ -376,26 +601,15 @@ func (s *QuicBaaSStorage) DeleteBlob(ctx context.Context, digest string) error {
 		return RegistryClosedError{}
 	}
 
-	// An encrypted copy goes with the blob: first the record naming it,
-	// so no reader follows it to a deleted envelope, then the envelope.
-	envDigest, sealed, err := s.SealedBlob(ctx, digest)
-	if err != nil {
-		return err
-	}
 	key := s.blobKey(digest)
-	if sealed {
-		if err := s.client.Delete(ctx, entityTypeBlobSealed, key); err != nil {
-			return ErrStorageError{Operation: "delete_sealed_blob", Key: digest, Cause: err}
-		}
-		if err := s.DeleteBlob(ctx, envDigest); err != nil {
-			return err
-		}
-	}
 	if err := s.client.Delete(ctx, entityTypeBlob, key); err != nil {
 		return ErrStorageError{Operation: "delete_blob", Key: digest, Cause: err}
 	}
 	if err := s.client.Delete(ctx, entityTypeBlobSize, key); err != nil {
 		return ErrStorageError{Operation: "delete_blob_size", Key: digest, Cause: err}
+	}
+	if err := s.client.Delete(ctx, entityTypeBlobSealed, key); err != nil {
+		return ErrStorageError{Operation: "delete_sealed_blob", Key: digest, Cause: err}
 	}
 
 	return nil
@@ -418,69 +632,7 @@ func (s *QuicBaaSStorage) BlobExists(ctx context.Context, digest string) (bool, 
 	if err != nil {
 		return false, ErrStorageError{Operation: "blob_exists", Key: digest, Cause: err}
 	}
-	if found {
-		return true, nil
-	}
-	// A blob encrypted at rest exists through its sealed record.
-	_, sealed, err := s.SealedBlob(ctx, digest)
-	if err != nil {
-		return false, err
-	}
-	return sealed, nil
-}
-
-// StoreSealedBlob stores the encrypted copy of the blob at digest: the
-// envelope under its own digest, the plaintext size under digest, and
-// last the sealed record naming the envelope, so a reader that finds the
-// record finds the envelope and the size. The plaintext is never stored.
-func (s *QuicBaaSStorage) StoreSealedBlob(ctx context.Context, digest string, size int64, envelope []byte) error {
-	if ctx == nil {
-		return NilContextError{Operation: "StoreSealedBlob"}
-	}
-	if err := s.validateDigest(digest); err != nil {
-		return err
-	}
-	if s.closed.Load() {
-		return RegistryClosedError{}
-	}
-	envDigest := sha256Digest(envelope)
-	if err := s.StoreBlob(ctx, envDigest, envelope); err != nil {
-		return err
-	}
-	if err := s.putBlobSize(ctx, digest, size); err != nil {
-		return err
-	}
-	if err := s.client.Put(ctx, entityTypeBlobSealed, s.blobKey(digest), []byte(envDigest), defaultBlobTTL); err != nil {
-		return ErrStorageError{Operation: "store_sealed_blob", Key: digest, Cause: err}
-	}
-	return nil
-}
-
-// SealedBlob returns the digest of the encrypted copy StoreSealedBlob
-// stored for the blob at digest; found is false for a blob stored in plain
-// or not at all.
-func (s *QuicBaaSStorage) SealedBlob(ctx context.Context, digest string) (string, bool, error) {
-	if ctx == nil {
-		return "", false, NilContextError{Operation: "SealedBlob"}
-	}
-	if err := s.validateDigest(digest); err != nil {
-		return "", false, err
-	}
-	if s.closed.Load() {
-		return "", false, RegistryClosedError{}
-	}
-	value, found, err := s.getObject(ctx, entityTypeBlobSealed, s.blobKey(digest))
-	if err != nil {
-		return "", false, ErrStorageError{Operation: "sealed_blob", Key: digest, Cause: err}
-	}
-	if !found {
-		return "", false, nil
-	}
-	envDigest := string(value)
-	if err := s.validateDigest(envDigest); err != nil {
-		return "", false, ErrStorageError{Operation: "sealed_blob", Key: digest, Cause: err}
-	}
-	return envDigest, true, nil
+	return found, nil
 }
 
 // StoreManifest stores an image manifest.

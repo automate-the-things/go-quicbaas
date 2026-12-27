@@ -393,6 +393,19 @@ func TestFleetPlacementActuationsOverGRPC(t *testing.T) {
 		!got.GetOrderedAt().AsTime().Equal(time.Date(2026, 12, 14, 9, 0, 0, 0, time.UTC)) {
 		t.Fatalf("reviews record = %v", got)
 	}
+
+	first, err := srv.ListFleetPlacementActuations(acme, &pb.ListFleetPlacementActuationsRequest{Limit: 1})
+	if err != nil || first.GetCount() != 1 || first.GetTotal() != 2 || first.GetLimit() != 1 || first.GetNextOffset() != 1 {
+		t.Fatalf("first page = %v, %v; want one of two records and next_offset 1", first, err)
+	}
+	second, err := srv.ListFleetPlacementActuations(acme, &pb.ListFleetPlacementActuationsRequest{Limit: 1, Offset: 1})
+	if err != nil || second.GetCount() != 1 || second.GetOffset() != 1 || second.GetNextOffset() != 0 ||
+		second.GetActuations()[0].GetId() == first.GetActuations()[0].GetId() {
+		t.Fatalf("second page = %v, %v; want the other record and no next page", second, err)
+	}
+	if all.GetTotal() != 2 || all.GetLimit() != orchestration.DefaultPageLimit {
+		t.Fatalf("unpaged request = total %d, limit %d; want the default page", all.GetTotal(), all.GetLimit())
+	}
 }
 
 // TestFleetPlacementActuationsOverGRPCRefuses: another tenant is
@@ -406,6 +419,12 @@ func TestFleetPlacementActuationsOverGRPCRefuses(t *testing.T) {
 	_, err = newFleetPlacementGRPCServer(t).ListFleetPlacementActuations(acme, &pb.ListFleetPlacementActuationsRequest{})
 	if status.Code(err) != codes.Unavailable {
 		t.Fatalf("unbound list = %v, want Unavailable", err)
+	}
+	for _, req := range []*pb.ListFleetPlacementActuationsRequest{{Limit: -1}, {Sort: "detail"}} {
+		_, err = newFleetPlacementActuationGRPCServer(t).ListFleetPlacementActuations(acme, req)
+		if status.Code(err) != codes.InvalidArgument {
+			t.Fatalf("list %v = %v, want InvalidArgument", req, err)
+		}
 	}
 	if fleetPlacementActuationToProto(nil) != nil {
 		t.Fatal("a nil record maps to a non-nil message")

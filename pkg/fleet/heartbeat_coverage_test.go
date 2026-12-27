@@ -38,7 +38,7 @@ func TestHTTPHeartbeatSender_404NoReregisterer(t *testing.T) {
 		TenantID:   "tenant-a",
 		HTTPClient: tlsClientFromServer(srv),
 		Tokens:     &staticToken{tokens: []string{"tok-1"}},
-		Logger:     &testLogger{t: t},
+		Logger:     newTestLogger(t),
 		// No Reregisterer.
 	})
 	if err != nil {
@@ -69,7 +69,7 @@ func TestHTTPHeartbeatSender_BuildEndpoint_NoIdentity(t *testing.T) {
 		TenantID:   "tenant-a",
 		HTTPClient: http.DefaultClient,
 		Tokens:     &staticToken{tokens: []string{"tok-1"}},
-		Logger:     &testLogger{t: t},
+		Logger:     newTestLogger(t),
 	})
 	if err != nil {
 		t.Fatalf("NewHTTPHeartbeatSender: %v", err)

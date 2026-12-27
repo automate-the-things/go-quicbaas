@@ -8,9 +8,11 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/scheduler/placement"
 )
 
-var ctx = context.Background()
+var ctx = apiCtx()
 
 // holdsAllButName reports whether svc holds every grant kind but the name,
 // as a record does whose instance never launched: the name is registered
@@ -49,7 +51,7 @@ func TestDeploy_GrantsAllFiveInOrderAndLaunches(t *testing.T) {
 		t.Fatalf("launcher calls = %s", got)
 	}
 	stored, err := f.plane.Get(ctx, "acme", "web")
-	if err != nil || stored.State != StateRunning || stored.Manifest.Image.Digest != svc.Manifest.Image.Digest {
+	if err != nil || stored.State != StateRunning || stored.Manifest.Containers[0].Image.Digest != svc.Manifest.Containers[0].Image.Digest {
 		t.Fatalf("stored = %+v, %v", stored, err)
 	}
 }
@@ -535,12 +537,12 @@ func TestRedeploy_ReplacesTheManifestAndReappliesGrants(t *testing.T) {
 	f.deploy(t, "web")
 	m := validManifest()
 	m.Role = "user"
-	m.Image.Digest = "sha256:" + strings.Repeat("cd", 32)
+	m.Containers[0].Image.Digest = "sha256:" + strings.Repeat("cd", 32)
 	svc, err := f.plane.replace(ctx, "acme", f.sign(t, m))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if svc.Revision != 2 || svc.Manifest.Image.Digest != m.Image.Digest || svc.Grants[GrantRBAC] != "rbac:web:user" {
+	if svc.Revision != 2 || svc.Manifest.Containers[0].Image.Digest != m.Containers[0].Image.Digest || svc.Grants[GrantRBAC] != "rbac:web:user" {
 		t.Fatalf("redeployed = %+v", svc)
 	}
 	if !strings.Contains(f.ledger.String(), "grant rbac prior=rbac:web:operator") {
@@ -558,7 +560,7 @@ func TestRedeploy_RefusedAfterAReleaseRollout(t *testing.T) {
 	f := newFixture(t)
 	f.deploy(t, "web")
 	rm := *validManifest()
-	rm.Image.Digest = "sha256:" + strings.Repeat("cd", 32)
+	rm.Containers[0].Image.Digest = "sha256:" + strings.Repeat("cd", 32)
 	rel := &Release{Kind: ReleaseService, Version: "2.0.0", Manifest: rm}
 	if err := f.plane.FillSlot(ctx, 1, "a", rel); err != nil {
 		t.Fatalf("fill slot a: %v", err)
@@ -571,7 +573,7 @@ func TestRedeploy_RefusedAfterAReleaseRollout(t *testing.T) {
 	f.launcher.mu.Unlock()
 
 	m := validManifest()
-	m.Image.Digest = "sha256:" + strings.Repeat("ef", 32)
+	m.Containers[0].Image.Digest = "sha256:" + strings.Repeat("ef", 32)
 	_, err := f.plane.replace(ctx, "acme", f.sign(t, m))
 	wantErr(t, err, ErrTransition)
 
@@ -585,8 +587,8 @@ func TestRedeploy_RefusedAfterAReleaseRollout(t *testing.T) {
 	if svc.Release == nil || svc.Release.Version != "2.0.0" {
 		t.Errorf("release = %+v, want 2.0.0", svc.Release)
 	}
-	if svc.Manifest.Image.Digest != rm.Image.Digest {
-		t.Errorf("digest = %s, want the release's %s", svc.Manifest.Image.Digest, rm.Image.Digest)
+	if svc.Manifest.Containers[0].Image.Digest != rm.Containers[0].Image.Digest {
+		t.Errorf("digest = %s, want the release's %s", svc.Manifest.Containers[0].Image.Digest, rm.Containers[0].Image.Digest)
 	}
 	f.launcher.mu.Lock()
 	after := len(f.launcher.calls)
@@ -1042,7 +1044,7 @@ func TestSwitchSlot_AFailedFirstSwitchKeepsTheDeployedInstance(t *testing.T) {
 	f.deploy(t, "web")
 	m := *validManifest()
 	m.Role = "user"
-	m.Image.Digest = "sha256:" + strings.Repeat("cd", 32)
+	m.Containers[0].Image.Digest = "sha256:" + strings.Repeat("cd", 32)
 	rel := &Release{Kind: ReleaseService, Version: "2.0.0", Manifest: m}
 	if err := f.plane.FillSlot(ctx, 1, "a", rel); err != nil {
 		t.Fatalf("fill slot a: %v", err)
@@ -1118,5 +1120,85 @@ func TestStop_HaltsEveryFilledSlot(t *testing.T) {
 	}
 	if got := strings.Join(f.launcher.running(), ","); got != "web@b" {
 		t.Errorf("running after start = %s, want web@b", got)
+	}
+}
+
+func TestPlane_DeployRefusesStableIdentityUntilSupported(t *testing.T) {
+	f := newFixture(t)
+	m := validManifest()
+	m.Scale = &Scale{StableIdentity: true}
+	_, err := f.plane.Deploy(ctx, "acme", f.sign(t, m))
+	wantErr(t, err, ErrInvalidManifest)
+	var me *ManifestError
+	if !errors.As(err, &me) || me.Field != "scale.stableIdentity" {
+		t.Fatalf("Deploy = %v, want a ManifestError on scale.stableIdentity", err)
+	}
+	if _, err := f.plane.Get(ctx, "acme", m.Name); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("Get after a refused deploy = %v, want ErrNotFound", err)
+	}
+}
+
+func TestPlane_DeployRefusesMinAvailableUntilSupported(t *testing.T) {
+	f := newFixture(t)
+	m := validManifest()
+	m.Scale = &Scale{Replicas: intp(1), MinAvailable: 1}
+	_, err := f.plane.Deploy(ctx, "acme", f.sign(t, m))
+	wantErr(t, err, ErrInvalidManifest)
+	var me *ManifestError
+	if !errors.As(err, &me) || me.Field != "scale.minAvailable" {
+		t.Fatalf("Deploy = %v, want a ManifestError on scale.minAvailable", err)
+	}
+	if _, err := f.plane.Get(ctx, "acme", m.Name); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("Get after a refused deploy = %v, want ErrNotFound", err)
+	}
+}
+
+// TestPlane_SignedRedeployRunsScaleGuard rolls a release out as the
+// rollout controller does, through FillSlot, and expects every scale and
+// rollout refusal deploy makes.
+func TestPlane_SignedRedeployRunsScaleGuard(t *testing.T) {
+	zone := []placement.Constraint{{Key: "zone", Operator: placement.OperatorIn, Values: []string{"a"}}}
+	cases := []struct {
+		name  string
+		scale *Scale
+		ro    *RolloutSpec
+		field string
+	}{
+		{name: "replicas 2", scale: &Scale{Replicas: intp(2)}, field: "scale.replicas"},
+		{name: "replicas 0", scale: &Scale{Replicas: intp(0)}, field: "scale.replicas"},
+		{name: "perNode", scale: &Scale{PerNode: &zone}, field: "scale.perNode"},
+		{name: "empty perNode", scale: &Scale{PerNode: &[]placement.Constraint{}}, field: "scale.perNode"},
+		{name: "perNode minAvailable", scale: &Scale{PerNode: &zone, MinAvailable: 1}, field: "scale.minAvailable"},
+		{name: "stableIdentity", scale: &Scale{StableIdentity: true}, field: "scale.stableIdentity"},
+		{name: "minAvailable", scale: &Scale{Replicas: intp(1), MinAvailable: 1}, field: "scale.minAvailable"},
+		{name: "rolling", ro: &RolloutSpec{Strategy: "rolling"}, field: "rollout.strategy"},
+		{name: "maxSurge 2", ro: &RolloutSpec{MaxSurge: intp(2)}, field: "rollout.maxSurge"},
+		{name: "maxUnavailable 1", ro: &RolloutSpec{MaxUnavailable: intp(1)}, field: "rollout.maxUnavailable"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			m := validManifest()
+			m.Scale, m.Rollout = tc.scale, tc.ro
+			var f *fixture
+			roller := RollerFunc(func(c context.Context, _ string, _ *SignedRelease) (string, error) {
+				rel := &Release{Kind: ReleaseService, Version: "2", Manifest: *m}
+				return m.Name, f.plane.FillSlot(c, 1, "b", rel)
+			})
+			f = newFixture(t, func(c *Config) { c.Rollout = roller })
+			f.deploy(t, m.Name)
+			_, err := f.plane.Redeploy(ctx, "acme", &SignedRelease{})
+			wantErr(t, err, ErrInvalidManifest)
+			var me *ManifestError
+			if !errors.As(err, &me) || me.Field != tc.field {
+				t.Fatalf("Redeploy = %v, want a ManifestError on %s", err, tc.field)
+			}
+			svc, err := f.plane.Get(ctx, "acme", m.Name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(svc.Slots) != 0 {
+				t.Fatalf("a refused release filled slots %v", svc.Slots)
+			}
+		})
 	}
 }

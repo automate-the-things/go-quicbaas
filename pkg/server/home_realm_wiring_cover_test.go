@@ -9,6 +9,7 @@ package server
 
 import (
 	"context"
+	"sync"
 	"testing"
 
 	restapi "github.com/jeremyhahn/go-quicbaas/pkg/api/rest"
@@ -16,10 +17,27 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/kvstore"
 )
 
+// createIfAbsentMemory adds the guarded create the home-realm directory
+// requires to the in-memory store; its mutex makes the create atomic.
+type createIfAbsentMemory struct {
+	*kvstore.Store
+	mu sync.Mutex
+}
+
+func (m *createIfAbsentMemory) PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	exists, err := m.Exists(ctx, key)
+	if err != nil || exists {
+		return false, err
+	}
+	return true, m.Put(ctx, key, value)
+}
+
 // homeRealmAdapter.Resolve maps the rest RealmHints onto the iam directory and
 // returns the bound tenant for a registered domain.
 func TestHomeRealmAdapter_Resolve(t *testing.T) {
-	shared := kvstore.NewMemory()
+	shared := &createIfAbsentMemory{Store: kvstore.NewMemory()}
 	dir, err := iam.NewHomeRealmDirectory(shared)
 	if err != nil {
 		t.Fatalf("NewHomeRealmDirectory: %v", err)

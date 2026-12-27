@@ -24,6 +24,7 @@ import (
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
 // stubWebAuthnCredentials records the scope each tool was invoked with.
@@ -151,5 +152,57 @@ func TestWebAuthnToolsUnconfigured(t *testing.T) {
 	var unavailable *WebAuthnCredentialUnavailableError
 	if !errors.As(err, &unavailable) {
 		t.Errorf("error = %v, want *WebAuthnCredentialUnavailableError", err)
+	}
+}
+
+// TestWebAuthnToolsStayInTheCallersTenant: each passkey tool runs in the
+// caller's tenant. A tenant_id naming another tenant is refused before the
+// credential service is reached; naming the caller's own tenant, or none,
+// reaches it with the caller's tenant.
+func TestWebAuthnToolsStayInTheCallersTenant(t *testing.T) {
+	tools := []struct {
+		name string
+		args map[string]interface{}
+	}{
+		{"quicbaas_iam_webauthn_credentials_list", map[string]interface{}{"user_id": "30001"}},
+		{"quicbaas_iam_webauthn_credential_delete", map[string]interface{}{"user_id": "30001", "credential_id": "AbCd01"}},
+		{"quicbaas_iam_webauthn_credentials_delete_all", map[string]interface{}{"user_id": "30001"}},
+	}
+	withTenant := func(args map[string]interface{}, tenant string) map[string]interface{} {
+		out := map[string]interface{}{}
+		for k, v := range args {
+			out[k] = v
+		}
+		if tenant != "" {
+			out["tenant_id"] = tenant
+		}
+		return out
+	}
+	ctx := tenantctx.WithTenant(context.Background(), "acme")
+	for _, tool := range tools {
+		t.Run(tool.name+"/another tenant", func(t *testing.T) {
+			stub := &stubWebAuthnCredentials{}
+			reg := newWebAuthnTestRegistry(stub)
+			_, err := reg.executeIAMTool(ctx, tool.name, withTenant(tool.args, "globex"))
+			var cross *tenantctx.CrossTenantError
+			if !errors.As(err, &cross) {
+				t.Fatalf("error = %v, want *tenantctx.CrossTenantError", err)
+			}
+			if stub.gotTenant != "" {
+				t.Errorf("credential service reached with tenant %q, want not reached", stub.gotTenant)
+			}
+		})
+		for _, named := range []string{"acme", ""} {
+			t.Run(tool.name+"/own tenant "+named, func(t *testing.T) {
+				stub := &stubWebAuthnCredentials{}
+				reg := newWebAuthnTestRegistry(stub)
+				if _, err := reg.executeIAMTool(ctx, tool.name, withTenant(tool.args, named)); err != nil {
+					t.Fatalf("execute: %v", err)
+				}
+				if stub.gotTenant != "acme" {
+					t.Errorf("credential service tenant = %q, want acme", stub.gotTenant)
+				}
+			})
+		}
 	}
 }

@@ -28,7 +28,7 @@ tenant header. Responses are JSON.
 | `GET /api/v1/fleet/placements/{name}/drift` | `placement:read` | the spec's drift report |
 | `GET /api/v1/fleet/placement-consents` | `placement:read` | list per-move consent requests (`tenant_id`, `state`) |
 | `POST /api/v1/fleet/placement-consents/{id}/answer` | `placement:consent` | grant or refuse a pending consent request |
-| `GET /api/v1/fleet/placement-actuations` | `placement:read` | list the actuation ledger (`tenant_id`, `spec`) |
+| `GET /api/v1/fleet/placement-actuations` | `placement:read` | list the actuation ledger (`tenant_id`, `spec`, `limit`, `offset`, `sort`, `q`) |
 
 ### List
 
@@ -148,7 +148,12 @@ actuator's ledger, one record per move it ordered, refused at admission or
 failed: `id`, `spec_name`, `spec_generation`, `role`, `work_id`, `from_host`,
 `to_host`, `finding_kind`, `outcome` (`relocated`, `admission_refused`,
 `failed`), `detail` and `ordered_at`. `spec` narrows it to one spec. The list
-answers `{ "actuations": [ ... ], "count": n }`, 403 for another tenant and
+is paged like the other fleet lists (`limit` default 25, capped at 100;
+`offset`; `sort` `id` or `ordered_at`, either with `:desc`; `q`) and answers
+`{ "actuations": [ ... ], "count": n, "total": t, "limit": l, "offset": o,
+"next_offset": k }`, 400 for a bad paging parameter or unknown sort field,
+`detail` holding only a tenant-safe reason (the destination's refusal reasons,
+or "relocation failed"; never the raw error), 403 for another tenant and
 503 when the server has no fleet placement service or no ledger is bound.
 Until the server runs the sweep the ledger is empty.
 
@@ -182,7 +187,7 @@ REST) and `name`. Declare takes `tenant_id` and `spec`, the REST body, which
 names the spec; a top-level `name`, when given, overrides `spec.name`. The
 consent list takes `tenant_id`
 and `state`, and the answer `tenant_id`, `id`, `state` and `reason`. The
-actuation list takes `tenant_id` and `spec`. Their
+actuation list takes `tenant_id`, `spec` and the paging arguments `limit`, `offset`, `sort`, `q`. Their
 results are the REST responses.
 
 `quicbaas_fleet_list` takes the same `status`, `backend` (membership), `host`

@@ -185,7 +185,9 @@ func TestTransport_MapToToolName(t *testing.T) {
 
 		// Cluster operations
 		{"quicbaas.Cluster", "Status", "quicbaas_cluster_status"},
-		{"quicbaas.Cluster", "AddNode", "quicbaas_cluster_add_node"},
+		{"quicbaas.Cluster", "Nodes", "quicbaas_cluster_status"},
+		{"quicbaas.Cluster", "AddNode", "quicbaas_add_node"},
+		{"quicbaas.Cluster", "RemoveNode", "quicbaas_remove_node"},
 
 		// KMS operations
 		{"quicbaas.KMS", "GenerateKey", "quicbaas_kms_generate_key"},

@@ -16,14 +16,19 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/serviceplane"
+	"github.com/jeremyhahn/go-quicbaas/pkg/serviceplane/serviceplanetest"
 	servicesSDK "github.com/jeremyhahn/go-quicbaas/sdk/go/client/services"
 )
 
@@ -109,12 +114,49 @@ const signedManifestJSON = `{"payload":"eyJuYW1lIjoid2ViIn0=","key_id":"k","sign
 func TestServicesCLI_DeployReadsTheSignedManifest(t *testing.T) {
 	fake := &fakeServicesClient{}
 	withFakeServices(t, fake)
-	out, err := runServicesCLI(t, "deploy", "--manifest", writeSignedManifest(t, signedManifestJSON))
+	// The manifest is a unit of an init, a main and a sidecar container,
+	// signed as an operator signs it; the CLI sends it as signed, so the
+	// server verifies every container.
+	pub, key, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if fake.signed == nil || string(fake.signed.Payload) != `{"name":"web"}` || fake.signed.KeyID != "k" || len(fake.signed.Signature) != 2 {
+	unit := serviceplanetest.Manifest("acme", "web")
+	image := func(name string) serviceplane.Image {
+		return serviceplane.Image{
+			Reference:  "registry.example.internal/" + name,
+			Digest:     "sha256:" + strings.Repeat("cd", 32),
+			Provenance: "slsa://registry.example.internal/" + name,
+		}
+	}
+	unit.Containers = []serviceplane.Container{
+		{Name: "migrate", Role: serviceplane.RoleInit, Image: image("migrate")},
+		{Name: "web", Role: serviceplane.RoleMain, Image: image("web")},
+		{Name: "proxy", Role: serviceplane.RoleSidecar, Image: image("proxy")},
+	}
+	sm, err := serviceplane.Sign(unit, "k", key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	file, err := json.Marshal(sm)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := runServicesCLI(t, "deploy", "--manifest", writeSignedManifest(t, string(file)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fake.signed == nil || !bytes.Equal(fake.signed.Payload, sm.Payload) || fake.signed.KeyID != "k" || !bytes.Equal(fake.signed.Signature, sm.Signature) {
 		t.Fatalf("sent %+v", fake.signed)
+	}
+	verified, err := serviceplane.Keyring{"k": pub}.Verify(&serviceplane.SignedManifest{
+		Payload: fake.signed.Payload, KeyID: fake.signed.KeyID, Signature: fake.signed.Signature,
+	})
+	if err != nil {
+		t.Fatalf("the sent manifest does not verify: %v", err)
+	}
+	if !reflect.DeepEqual(verified.Containers, unit.Containers) {
+		t.Fatalf("sent containers = %+v, want %+v", verified.Containers, unit.Containers)
 	}
 	for _, want := range []string{"Name:", "web", "running", "certificate=certificate:acme/web, rbac=rbac:acme/web"} {
 		if !strings.Contains(out, want) {
@@ -134,6 +176,51 @@ func TestServicesCLI_DeployReadsTheSignedManifest(t *testing.T) {
 	var rec servicesSDK.Record
 	if err := json.Unmarshal([]byte(out), &rec); err != nil || rec.Verb != "redeploy" || rec.Revision != 3 {
 		t.Fatalf("json output %q: %+v, %v", out, rec, err)
+	}
+}
+
+func TestServicesCLI_DeployKeepsProbes(t *testing.T) {
+	fake := &fakeServicesClient{}
+	withFakeServices(t, fake)
+	rt := serviceplanetest.NewRuntime(t)
+	n := func(v int) *int { return &v }
+	m := serviceplanetest.Manifest("acme", "web")
+	m.Ports = []serviceplane.Port{{Name: "http", Port: 8080, Protocol: "tcp"}}
+	m.Containers[0].LivenessProbe = &serviceplane.Probe{
+		HTTPGet:       &serviceplane.HTTPGetProbe{Path: "/healthz", Port: "http"},
+		PeriodSeconds: n(7), TimeoutSeconds: n(2), FailureThreshold: n(4), SuccessThreshold: n(1), InitialDelaySeconds: n(3),
+	}
+	m.Containers[0].ReadinessProbe = &serviceplane.Probe{
+		Exec:          &serviceplane.ExecProbe{Command: []string{"/bin/ready", "--quick"}},
+		PeriodSeconds: n(5), TimeoutSeconds: n(1), FailureThreshold: n(2), SuccessThreshold: n(2), InitialDelaySeconds: n(0),
+	}
+	m.Containers[0].StartupProbe = &serviceplane.Probe{
+		TCPSocket:     &serviceplane.TCPSocketProbe{Port: "http"},
+		PeriodSeconds: n(1), TimeoutSeconds: n(3), FailureThreshold: n(30), SuccessThreshold: n(1), InitialDelaySeconds: n(4),
+	}
+	m.RestartPolicy = serviceplane.RestartOnFailure
+	sm, err := serviceplane.Sign(m, serviceplanetest.KeyID, rt.Key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	file, err := json.Marshal(sm)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runServicesCLI(t, "deploy", "--manifest", writeSignedManifest(t, string(file))); err != nil {
+		t.Fatal(err)
+	}
+	if fake.signed == nil {
+		t.Fatal("the CLI sent no manifest")
+	}
+	got, err := rt.Verifier.Verify(&serviceplane.SignedManifest{
+		Payload: fake.signed.Payload, KeyID: fake.signed.KeyID, Signature: fake.signed.Signature,
+	})
+	if err != nil {
+		t.Fatalf("the sent manifest does not verify: %v", err)
+	}
+	if !reflect.DeepEqual(got.Containers, m.Containers) || got.RestartPolicy != m.RestartPolicy {
+		t.Fatalf("sent containers = %+v, policy %q; want %+v, %q", got.Containers, got.RestartPolicy, m.Containers, m.RestartPolicy)
 	}
 }
 

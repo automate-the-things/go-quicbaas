@@ -48,7 +48,55 @@ func (r *Registry) PutBlob(ctx context.Context, name, digest string, content []b
 	if r.storage == nil {
 		return StorageNotConfiguredError{Op: "PutBlob"}
 	}
-	return r.storeBlobAtRest(ctx, name, digest, content)
+	return r.storeLinkedBlob(ctx, name, digest, content)
+}
+
+// StageUploadPart stores one chunk of the open blob upload uploadID, so
+// the upload is not held in memory while it is open.
+func (r *Registry) StageUploadPart(ctx context.Context, uploadID string, index int, part []byte) error {
+	if err := r.checkState(); err != nil {
+		return err
+	}
+	if r.storage == nil {
+		return StorageNotConfiguredError{Op: "StageUploadPart"}
+	}
+	return r.storage.StoreUploadPart(ctx, uploadID, index, part)
+}
+
+// CommitUpload streams the parts staged for uploadID into the blob digest
+// names and links it to repository name. The parts stay stored: the
+// caller discards them.
+func (r *Registry) CommitUpload(ctx context.Context, name, uploadID string, parts int, digest string, size int64) error {
+	if err := r.checkState(); err != nil {
+		return err
+	}
+	if err := checkRepositoryName(name); err != nil {
+		return err
+	}
+	if r.storage == nil {
+		return StorageNotConfiguredError{Op: "CommitUpload"}
+	}
+	if err := r.storage.StoreBlobStream(ctx, digest, r.storage.uploadParts(ctx, uploadID, parts), size); err != nil {
+		return err
+	}
+	return r.storage.LinkBlob(ctx, name, digest)
+}
+
+// DiscardUpload deletes the parts staged for uploadID.
+func (r *Registry) DiscardUpload(ctx context.Context, uploadID string, parts int) error {
+	if r.storage == nil {
+		return StorageNotConfiguredError{Op: "DiscardUpload"}
+	}
+	return r.storage.DeleteUploadParts(ctx, uploadID, parts)
+}
+
+// ListUploads returns the uploads that have parts staged, by upload ID,
+// with the number of parts DiscardUpload needs to delete them.
+func (r *Registry) ListUploads(ctx context.Context) (map[string]int, error) {
+	if r.storage == nil {
+		return nil, StorageNotConfiguredError{Op: "ListUploads"}
+	}
+	return r.storage.ListUploads(ctx)
 }
 
 // GetBlob returns the bytes at the supplied digest in repository name. A
@@ -71,7 +119,7 @@ func (r *Registry) GetBlob(ctx context.Context, name, digest string) ([]byte, er
 	if !linked {
 		return nil, BlobNotFoundError{Digest: digest}
 	}
-	return r.readBlob(ctx, digest)
+	return r.storage.GetBlob(ctx, digest)
 }
 
 // BlobSize returns the length of the blob at digest in repository name
@@ -129,20 +177,16 @@ func (r *Registry) PutManifest(ctx context.Context, name, reference, mediaType s
 	if r.storage == nil {
 		return "", StorageNotConfiguredError{Op: "PutManifest"}
 	}
-	// A registry that encrypts at rest and has no KMS refuses before it
-	// parses or stores anything.
-	if r.config.Encryption.EncryptByDefault && r.encryptor == nil {
-		return "", EncryptionNotConfiguredError{Reference: refJoin(name, reference)}
-	}
-	digest := sha256Digest(content)
-	// A digest reference names content: the body must hash to it, or a
-	// client could replace what another reference points at.
-	if strings.HasPrefix(reference, "sha256:") {
-		if reference != digest {
+	// A digest reference names content: the body must hash to it under
+	// the algorithm the reference names, or a client could replace what
+	// another reference points at. A tag never carries a colon.
+	if digestLike(reference) {
+		if _, _, err := ParseDigest(reference); err != nil {
+			return "", err
+		}
+		if digest := digestAs(reference, content); reference != digest {
 			return "", DigestMismatchError{Expected: reference, Actual: digest}
 		}
-	} else if strings.Contains(reference, ":") {
-		return "", InvalidDigestError{Digest: reference, Reason: "only sha256 digests are supported"}
 	}
 	ref := refJoin(name, reference)
 	// Parse the manifest so we can store it in the platform's
@@ -162,6 +206,9 @@ func (r *Registry) PutManifest(ctx context.Context, name, reference, mediaType s
 			return "", InvalidManifestError{Reference: ref, Reason: "signature annotations are set only by the registry"}
 		}
 	}
+	if err := r.checkLayersEncrypted(ref, manifest); err != nil {
+		return "", err
+	}
 	// Every blob a pull of this manifest reads must already be in this
 	// repository: a manifest cannot reach another repository's blobs.
 	for _, d := range manifestBlobDigests(manifest) {
@@ -177,14 +224,17 @@ func (r *Registry) PutManifest(ctx context.Context, name, reference, mediaType s
 	return r.publishManifest(ctx, name, reference, manifest, content)
 }
 
-// publishManifest stores body as a blob under its sha256 (the pushed bytes
+// publishManifest stores body as a blob under its digest (the pushed bytes
 // are what clients digest and sign, so they are served as-is), links it to
 // name, writes the digest record and then, only when reference is a tag,
 // the tag record LAST: a failed write never leaves a tag naming content
 // whose digest does not resolve. It holds the digest ref's lock, then the
 // tag ref's, across the record writes (the lock order DeleteManifest uses).
+//
+// The digest is taken under the algorithm a digest reference names, or
+// the default algorithm for a tag.
 func (r *Registry) publishManifest(ctx context.Context, name, reference string, manifest *ImageManifest, body []byte) (string, error) {
-	digest := sha256Digest(body)
+	digest := digestAs(reference, body)
 	digestRef := refJoin(name, digest)
 	unlockDigest := r.refLocks.lock(digestRef)
 	defer unlockDigest()
@@ -194,14 +244,14 @@ func (r *Registry) publishManifest(ctx context.Context, name, reference string, 
 		unlockTag := r.refLocks.lock(tagRef)
 		defer unlockTag()
 	}
-	return r.publishManifestLocked(ctx, name, tagRef, manifest, body)
+	return r.publishManifestLocked(ctx, name, tagRef, digest, manifest, body)
 }
 
 // publishManifestLocked is publishManifest for a caller already holding the
-// digest ref's lock and, when tagRef is set, the tag ref's.
-func (r *Registry) publishManifestLocked(ctx context.Context, name, tagRef string, manifest *ImageManifest, body []byte) (string, error) {
-	digest := sha256Digest(body)
-	if err := r.storeBlobAtRest(ctx, name, digest, body); err != nil {
+// digest ref's lock and, when tagRef is set, the tag ref's. digest is
+// body's digest, the key both records resolve to.
+func (r *Registry) publishManifestLocked(ctx context.Context, name, tagRef, digest string, manifest *ImageManifest, body []byte) (string, error) {
+	if err := r.storeLinkedBlob(ctx, name, digest, body); err != nil {
 		return "", err
 	}
 	manifest.ContentDigest = digest
@@ -267,8 +317,11 @@ func (r *Registry) DeleteManifest(ctx context.Context, name, reference string) e
 	if r.storage == nil {
 		return StorageNotConfiguredError{Op: "DeleteManifest"}
 	}
-	if !strings.HasPrefix(reference, "sha256:") {
+	if !digestLike(reference) {
 		return r.storage.DeleteManifest(ctx, refJoin(name, reference))
+	}
+	if _, _, err := ParseDigest(reference); err != nil {
+		return err
 	}
 	// Deleting by digest deletes the content, so every tag that names it
 	// goes too. The whole repository is listed before anything is deleted:
@@ -347,19 +400,19 @@ func (r *Registry) ListRepositories(ctx context.Context, limit int) ([]string, e
 			return nil, err
 		}
 		for _, m := range res.Manifests {
-			name, tag := splitOCIRef(m.Reference)
+			name, _ := splitOCIRef(m.Reference)
 			if name == "" {
 				continue
 			}
 			// The PutManifest path stores each manifest under
-			// name:sha256:<digest>, and a tagged push also under
+			// name:<algorithm>:<hex>, and a tagged push also under
 			// name:tag. A digest-keyed record splits as
-			// ("name:sha256", "<hex>"), so it is mapped back to name
+			// ("name:<algorithm>", "<hex>"), so it is mapped back to name
 			// rather than skipped: a repository pushed only by digest,
 			// or whose last tag was deleted, is still listed, and
 			// `alpine:sha256` never shows up as a phantom repo.
-			if strings.HasSuffix(name, ":sha256") && isHex64(tag) {
-				name = strings.TrimSuffix(name, ":sha256")
+			if repo, _, ok := splitDigestKey(m.Reference); ok {
+				name = repo
 			}
 			seen[name] = struct{}{}
 			if limit > 0 && len(seen) >= limit {
@@ -404,7 +457,7 @@ func (r *Registry) ListTags(ctx context.Context, name string) ([]string, error) 
 		}
 		for _, m := range res.Manifests {
 			repo, tag := splitOCIRef(m.Reference)
-			if repo == name && tag != "" && !strings.HasPrefix(tag, "sha256:") {
+			if repo == name && tag != "" && !digestLike(tag) {
 				tags = append(tags, tag)
 			}
 		}
@@ -437,43 +490,48 @@ func (r *Registry) ListReferrers(ctx context.Context, name, digest, artifactType
 		return nil, StorageNotConfiguredError{Op: "ListReferrers"}
 	}
 	out := []Descriptor{}
-	cursor := ""
-	for {
-		res, err := r.storage.ListManifests(ctx, ListOptions{
-			Repository: name,
-			Prefix:     "sha256:",
-			Limit:      500,
-			Cursor:     cursor,
-			Strict:     true,
-		})
-		if err != nil {
-			return nil, err
+	// A referrer is stored under the digest of whichever algorithm it was
+	// pushed by, so the digest records of every accepted algorithm are
+	// scanned.
+	for _, algorithm := range DigestAlgorithms() {
+		cursor := ""
+		for {
+			res, err := r.storage.ListManifests(ctx, ListOptions{
+				Repository: name,
+				Prefix:     algorithm + ":",
+				Limit:      500,
+				Cursor:     cursor,
+				Strict:     true,
+			})
+			if err != nil {
+				return nil, err
+			}
+			for i := range res.Manifests {
+				m := &res.Manifests[i]
+				if m.Subject == nil || m.Subject.Digest != digest {
+					continue
+				}
+				repo, referrer, ok := splitDigestKey(m.Reference)
+				if !ok || repo != name || !strings.HasPrefix(referrer, algorithm+":") {
+					continue
+				}
+				desc := Descriptor{
+					MediaType:    m.MediaType,
+					Digest:       referrer,
+					Size:         m.ContentSize,
+					Annotations:  m.Annotations,
+					ArtifactType: referrerArtifactType(m),
+				}
+				if artifactType != "" && desc.ArtifactType != artifactType {
+					continue
+				}
+				out = append(out, desc)
+			}
+			if !res.HasMore || res.NextCursor == "" || res.NextCursor == cursor {
+				break
+			}
+			cursor = res.NextCursor
 		}
-		for i := range res.Manifests {
-			m := &res.Manifests[i]
-			if m.Subject == nil || m.Subject.Digest != digest {
-				continue
-			}
-			repo, hex := splitOCIRef(m.Reference)
-			if repo != name+":sha256" || !isHex64(hex) {
-				continue
-			}
-			desc := Descriptor{
-				MediaType:    m.MediaType,
-				Digest:       "sha256:" + hex,
-				Size:         m.ContentSize,
-				Annotations:  m.Annotations,
-				ArtifactType: referrerArtifactType(m),
-			}
-			if artifactType != "" && desc.ArtifactType != artifactType {
-				continue
-			}
-			out = append(out, desc)
-		}
-		if !res.HasMore || res.NextCursor == "" || res.NextCursor == cursor {
-			break
-		}
-		cursor = res.NextCursor
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Digest < out[j].Digest })
 	return out, nil
@@ -641,30 +699,9 @@ func checkShapeDescriptor(field string, d *ociShapeDescriptor) error {
 	return nil
 }
 
-// validDescriptorDigest accepts sha256:<64 hex> and sha512:<128 hex>.
+// validDescriptorDigest accepts a digest of any accepted algorithm.
 func validDescriptorDigest(digest string) bool {
-	algorithm, encoded, ok := strings.Cut(digest, ":")
-	if !ok {
-		return false
-	}
-	want := 0
-	switch algorithm {
-	case "sha256":
-		want = 64
-	case "sha512":
-		want = 128
-	default:
-		return false
-	}
-	if len(encoded) != want {
-		return false
-	}
-	for _, c := range encoded {
-		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
-			return false
-		}
-	}
-	return true
+	return IsDigest(digest)
 }
 
 // isIndexMediaType reports whether a manifest media type is an image
@@ -727,11 +764,11 @@ func (r *Registry) manifestBody(ctx context.Context, m *ImageManifest) ([]byte, 
 	if m.ContentDigest == "" {
 		return encodeOCIManifest(m)
 	}
-	body, err := r.readBlob(ctx, m.ContentDigest)
+	body, err := r.storage.GetBlob(ctx, m.ContentDigest)
 	if err != nil {
 		return nil, err
 	}
-	if got := sha256Digest(body); got != m.ContentDigest {
+	if got := digestAs(m.ContentDigest, body); got != m.ContentDigest {
 		return nil, DigestMismatchError{Expected: m.ContentDigest, Actual: got}
 	}
 	return body, nil
@@ -752,20 +789,4 @@ func jsonMarshalIndent(v interface{}) ([]byte, error) {
 // supplied bytes.
 func sha256Digest(content []byte) string {
 	return "sha256:" + hexSha256(content)
-}
-
-// isHex64 reports whether s is a 64-character lowercase hex string —
-// the canonical encoding of a SHA-256 digest. Used to recognize
-// digest-keyed manifest references during repository enumeration.
-func isHex64(s string) bool {
-	if len(s) != 64 {
-		return false
-	}
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
-			return false
-		}
-	}
-	return true
 }

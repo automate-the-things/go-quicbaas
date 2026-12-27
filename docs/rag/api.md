@@ -63,6 +63,17 @@ client with the `WithAuthToken` bearer as authorization metadata, and
 in-process the embedded servicer. `Client.RAG()` remains QuicBaaS's own RAG
 pipeline.
 
+On a clustered node `RAGIngestDocument` and `RAGDeleteDocument` are refused
+with FailedPrecondition before any write: go-qrdb does not yet offer a write
+that checks the document lease atomically, so two nodes could interleave the
+chunks of one document. Queries and context assembly are served on a cluster;
+ingest and delete are served on a single node. Over MCP an ingest with a
+nonzero `ChunkMinSize` is refused with `QRDBRAGUnsupportedFieldError` before
+any tool call, since go-qrdb's MCP ingest tool does not yet accept the field;
+REST, gRPC, QUIC, Unix and the embedded transport forward it. The rag row
+stays `in progress` until clustered ingest and delete are served and the MCP
+tool forwards `ChunkMinSize` (#1672).
+
 ```go
 // Build with -tags qrdb_vector.
 rc, err := quicbaas.QRDBRAG(client)
