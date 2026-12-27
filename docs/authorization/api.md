@@ -40,8 +40,8 @@ and userinfo, reading, updating and deleting a client registration
 (`/oauth2/register/{client_id}`), the SDLC webhook
 (`/api/v1/sdlc/webhook/{projectID}`), login (`/api/v1/auth/login/*`,
 `/api/v1/auth/register/*`, PIV login, provider login and callback), token
-refresh, fleet enrollment, invite lookup and activation, and the `/docs` and
-`/ui` pages.
+refresh, WebAuthn login (`/api/v1/iam/{tenant_id}/webauthn/login/*`), fleet
+enrollment, invite lookup and activation, and the `/docs` and `/ui` pages.
 
 Entries in the REST and MCP tables use go-qrdb's `Permission*` constants,
 through `permEntry` and `toolPerm`, or a `resource:action` literal. Both forms
@@ -69,8 +69,10 @@ error "invalid response type" and these methods do not work over MCP
 `GET` and `PUT /api/v1/tenants/{tenant_id}/roles/{role_id}` and
 `POST /api/v1/tenants/{tenant_id}/roles/reconcile`, which this SDK package does
 not wrap. The CLI's role verbs go through the IAM client
-(`Identity().IAM()`), not this package ([cli.md](cli.md)). The role RPCs on
-`quicbaas.iam.v1.IAMService` are refused on gRPC.
+(`Identity().IAM()`), not this package ([cli.md](cli.md)). On gRPC the role
+RPCs of `quicbaas.iam.v1.IAMService` (`CreateRole`, `GetRole`, `UpdateRole`,
+`DeleteRole`, `ListRoles`, `AssignRole`, `RevokeRole`) have no mapping and are
+refused; `ReconcileRoles` takes `roles:create`.
 
 Over REST every verb is tenant-scoped. The tenant comes from the request
 context (`transport.ContextWithTenant`), then from `rest.WithDefaultTenant`;
@@ -103,7 +105,8 @@ A mismatch is a validation result, not a transport error: the response is
 go-qrdb does not know the broker's domain verbs. `pkg/permission` holds the one
 list of go-quicbaas's contributions (`contributions`): each entry names the
 permission, its scope (`qrdbsdk.RegisterPermissionScope`), the built-in roles
-that hold it (`qrdbsdk.RegisterPermissionRoleGrant`) and its FIPS 140-3
+that hold it (`qrdbsdk.RegisterPermissionRoleGrant`; the `agent:runtime`
+permissions are in no built-in role) and its FIPS 140-3
 AS10.03 duty (`qrdbsdk.RegisterPermissionDuty`). `server.NewServer`, the sole
 composition root, calls `permission.Register()` before any component starts.
 A permission missing from the registry cannot be held by any role: go-qrdb's
