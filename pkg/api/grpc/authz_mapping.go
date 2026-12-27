@@ -1116,8 +1116,8 @@ var grpcMethodPermissions = map[string]methodPermission{
 	// ---- quicbaas.policydocs.v1.PolicyDocumentService ----
 	// A tenant's signed policy documents, mirroring the REST rules for
 	// /api/v1/policy-documents/{kind}/{name} and the MCP policy_documents tools.
-	"/quicbaas.policydocs.v1.PolicyDocumentService/PutPolicyDocument": {"policy_documents", "write"},
-	"/quicbaas.policydocs.v1.PolicyDocumentService/GetPolicyDocument": {"policy_documents", "read"},
+	"/quicbaas.policydocs.v1.PolicyDocumentService/PutPolicyDocument": {"policies", "write"},
+	"/quicbaas.policydocs.v1.PolicyDocumentService/GetPolicyDocument": {"policies", "read"},
 
 	// ---- quicbaas.sdlc.v1.SDLCService ----
 	// The SDLC module's verbs, mirroring the REST rules for the binding,

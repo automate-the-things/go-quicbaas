@@ -184,8 +184,7 @@ func TestPolicyDocumentsEmbedded_RefusesWrongRequestType(t *testing.T) {
 	}
 }
 
-// policyDocumentsAuthorizer grants only the permissions it names; an
-// operator holds policy_documents:read alone.
+// policyDocumentsAuthorizer grants only the permissions it names.
 type policyDocumentsAuthorizer struct {
 	granted map[string]bool
 }
@@ -219,35 +218,35 @@ func (f policyDocumentsAuthzFacade) GetPolicyEngine(context.Context) (*iam.Polic
 }
 
 // TestPolicyDocumentsEmbedded_SubjectNeedsPermission pins that a
-// subject-bound put without policy_documents:write is refused before the
-// signer is reached, and that a get needs policy_documents:read.
+// subject-bound put without policies:write is refused before the
+// signer is reached, and that a get needs policies:read.
 func TestPolicyDocumentsEmbedded_SubjectNeedsPermission(t *testing.T) {
 	fake := &fakeDocuments{}
-	client := newPolicyDocumentsAuthzClient(t, fake, "policy_documents:read")
+	client := newPolicyDocumentsAuthzClient(t, fake, "policies:read")
 	ctx := auth.SubjectIntoContext(tenantctx.WithTenant(context.Background(), "t1"), interfaces.Subject{
 		ID: "7", UserID: 7, TenantID: "t1", Roles: []string{"operator"}, Authenticated: true,
 	})
 	_, err := client.Put(ctx, &policydocuments.PutRequest{Kind: "sandbox", Name: "default", Version: 1, Spec: json.RawMessage(`{}`)})
 	if err == nil {
-		t.Fatal("put without policy_documents:write succeeded")
+		t.Fatal("put without policies:write succeeded")
 	}
 	if fake.tenant != "" {
 		t.Fatalf("a denied put reached the documents service (tenant %q)", fake.tenant)
 	}
 	fake.stored = policy.Document{Tenant: "t1", Kind: "sandbox", Name: "default", Version: 1, Spec: json.RawMessage(`{}`)}
 	if _, err := client.Get(ctx, &policydocuments.GetRequest{Kind: "sandbox", Name: "default"}); err != nil {
-		t.Fatalf("get with policy_documents:read: %v", err)
+		t.Fatalf("get with policies:read: %v", err)
 	}
 
 	none := &fakeDocuments{}
 	if _, err := newPolicyDocumentsAuthzClient(t, none).Get(ctx, &policydocuments.GetRequest{Kind: "sandbox", Name: "default"}); err == nil {
-		t.Fatal("get without policy_documents:read succeeded")
+		t.Fatal("get without policies:read succeeded")
 	}
 	if none.tenant != "" {
 		t.Fatalf("a denied get reached the documents service (tenant %q)", none.tenant)
 	}
 	writer := &fakeDocuments{}
-	if _, err := newPolicyDocumentsAuthzClient(t, writer, "policy_documents:write").Put(ctx, &policydocuments.PutRequest{Kind: "sandbox", Name: "default", Version: 1, Spec: json.RawMessage(`{}`)}); err != nil {
-		t.Fatalf("put with policy_documents:write: %v", err)
+	if _, err := newPolicyDocumentsAuthzClient(t, writer, "policies:write").Put(ctx, &policydocuments.PutRequest{Kind: "sandbox", Name: "default", Version: 1, Spec: json.RawMessage(`{}`)}); err != nil {
+		t.Fatalf("put with policies:write: %v", err)
 	}
 }
