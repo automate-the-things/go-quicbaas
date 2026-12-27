@@ -2513,6 +2513,34 @@ func TestRunner_GitflowHotfixBackMergesAfterTheMerge(t *testing.T) {
 	}
 }
 
+// TestRunner_ReviewTierEndsAtTheReviewedPullRequest: the whole run under a
+// tier below merge. The job completes, nothing is merged, and a gitflow hotfix
+// opens no back-merge for a merge that did not happen.
+func TestRunner_ReviewTierEndsAtTheReviewedPullRequest(t *testing.T) {
+	rig := newRunnerRig(t)
+	if err := rig.rebind(context.Background(), func(b *ProjectBinding) {
+		b.Strategy = GitFlowName
+		b.Verification = []string{"true"}
+		b.Autonomy = AutonomyReview
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rig.forge.putIssue(25, "Fix the thing", "task:ready", "hotfix")
+	rig.workerWrote()
+	rig.verdictOnPublish("APPROVED", "lgtm")
+
+	if err := rig.runner.Run(context.Background(), rig.job(t)); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	pulls := rig.forge.pullRequests()
+	if len(pulls) != 1 || pulls[0].Merged || pulls[0].State != "open" {
+		t.Fatalf("pull requests = %+v, want the reviewed one, open", pulls)
+	}
+	if len(rig.forge.merges) != 0 {
+		t.Fatalf("merges = %+v, want none", rig.forge.merges)
+	}
+}
+
 // TestRunner_AnUnknownPostMergeStepIsRefused: a step nothing executes is a
 // refusal, never a skip — a back-merge silently not performed is a fix lost
 // from the development line.

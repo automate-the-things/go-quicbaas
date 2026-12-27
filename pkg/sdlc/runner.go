@@ -3027,6 +3027,11 @@ func (s *runnerRun) complete(ctx context.Context) (orchestration.JobState, error
 	if err := s.loadDelivery(ctx); err != nil {
 		return "", err
 	}
+	// A pull request the autonomy tier left open has no merge for a step to
+	// follow: the job ends at the reviewed pull request.
+	if s.delivery.RequiresPullRequest && s.delivery.PullRequest.State != PullRequestMerged {
+		return orchestration.JobStateCleanup, nil
+	}
 	if err := s.runPostMerge(ctx); err != nil {
 		return "", err
 	}
