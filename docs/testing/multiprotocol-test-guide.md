@@ -34,21 +34,25 @@ Suites that read or write entities act as the **data-plane principal**:
   with the bearer set on every request.
 - `helpers.AuthDataPlane(t, baseURL)`: the raw bearer.
 
-On first use in a test process, the system admin creates three things on the
-first REST endpoint's cluster:
+On first use in a test process, on the first REST endpoint's cluster:
 
-1. a tenant named `itest-dp-<unixnano>`;
-2. a role named `integration-data-plane` (id `integration-data-plane-<tenant>`,
-   because qrdb claims role ids across all tenants) holding exactly
-   `dataplane.Permissions`
-   (`kv:get`, `kv:put`, `kv:delete`, `kv:list`, `kv:range`, `batch:execute`);
-3. a PIV user bound to that role.
+1. the system admin provisions a tenant named `itest-dp-<unixnano>`, with the
+   tenant's own admin;
+2. that tenant admin creates a PIV user in the tenant holding its built-in
+   Operator role.
+
+The tenant admin may assign the built-in role, but holds none of
+`dataplane.Permissions` (`kv:get`, `kv:put`, `kv:delete`, `kv:list`,
+`kv:range`, `batch:execute`), so it cannot create a role that carries them.
 
 The bearer is cached and renewed by PIV login when it expires. The principal
-is neither anonymous nor the system admin, so a test still fails if a route
-starts requiring a permission outside that set.
+is neither anonymous nor the system admin. Operator holds every entry of
+`dataplane.Permissions` and more, so a suite that needs a caller refused for a
+missing permission must act as another principal.
 `pkg/api/grpc`'s `TestAuthorizationInterceptor_IntegrationDataPlaneRole` pins
-`dataplane.Permissions` to the server's authorization mapping in the unit tier.
+`dataplane.Permissions` to the server's authorization mapping in the unit tier,
+and `test/integration/dataplane`'s `TestPermissions_HeldByOperator` pins them
+to the Operator role.
 
 ## Protocol Adapter Template
 

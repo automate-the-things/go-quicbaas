@@ -539,9 +539,9 @@ func postJSON(ctx context.Context, rawURL, bearer string, body interface{}) ([]b
 
 // CreateTenantRole creates the role roleID, named name, in tenantID through
 // REST (POST /api/v1/tenants/{tenant}/roles) with the given bearer token,
-// which must be the system admin's: the route requires tenants:create, and
-// go-qrdb lets only a system-tenant identity exercise it. It
-// returns an error unless the server answers 2xx.
+// which must be that of tenantID's own admin: the route requires roles:create
+// in the tenant, which the tenant's built-in Admin role holds and the system
+// admin does not hold there. It returns an error unless the server answers 2xx.
 func CreateTenantRole(ctx context.Context, baseURL, tenantID, roleID, name, bearer string) error {
 	role := map[string]interface{}{
 		"id":   roleID,
