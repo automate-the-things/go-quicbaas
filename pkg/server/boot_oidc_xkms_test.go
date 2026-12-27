@@ -82,6 +82,7 @@ func productionPostureConfig(t *testing.T, kmsEnabled bool) *config.Config {
 	// nothing to do with it (go-quicbaas#713, CI job 61720 on PR #707).
 	ports := getFreePorts(t, 3)
 	cfg.Server.REST.Port, cfg.Server.GRPC.Port, cfg.Server.MCP.Port = ports[0], ports[1], ports[2]
+	cfg.Server.Unix.Socket = filepath.Join(shortSocketDir(t), "q.sock")
 
 	cfg.KMS.Enabled = kmsEnabled
 	cfg.Secrets.Enabled = false
@@ -130,6 +131,23 @@ func bootProductionPostureServer(t *testing.T, cfg *config.Config) *Server {
 // working OIDC provider sourced from the CA-registered global xkms backend —
 // and that registration must be the unified composition (symmetric-capable),
 // not a pkcs8-only fork.
+// Every boot fixture must name a Unix socket of its own. The node replaces
+// whatever socket it finds at its path, so a boot on the shared default takes
+// the socket of a daemon or of another test run on the same machine.
+func TestEmbeddedBoot_UnixSocketIsPerTest(t *testing.T) {
+	// The smallest sun_path limit of the supported platforms.
+	const maxSocketPath = 104
+
+	first := productionPostureConfig(t, false).Server.Unix.Socket
+	second := productionPostureConfig(t, false).Server.Unix.Socket
+
+	require.NotEmpty(t, first, "the boot fixture must keep the Unix listener on")
+	require.NotEqual(t, config.DefaultConfig().Server.Unix.Socket, first,
+		"the boot fixture must not use the shared default socket")
+	require.NotEqual(t, first, second, "two boot fixtures must not share a socket")
+	require.Less(t, len(first), maxSocketPath, "the socket path must fit in sun_path")
+}
+
 func TestEmbeddedBoot_KMSDisabled_OIDCProviderAvailable(t *testing.T) {
 	srv := bootProductionPostureServer(t, productionPostureConfig(t, false))
 
