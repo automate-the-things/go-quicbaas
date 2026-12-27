@@ -372,7 +372,7 @@ unit template of §4. There is no second manifest type for the bootstrap set.
 
 | In the package manifest | For a static set |
 |---|---|
-| identity | The node role the set is for; the publisher is the first-party publisher |
+| identity | The node role the set is for, as the plugin id of the set; the agent starts only the id its configuration names. The publisher is the first-party publisher |
 | units | Unit templates of class `process` or `container`; a container unit's image must be present in the node image, since no registry is reachable |
 | start order | The order of the unit list; `supervision.after` also applies |
 
@@ -381,14 +381,35 @@ Rules:
 - The manifest is signed by its publisher key as the plugin manifest contract
   says and verified against the publisher key pinned in the node's measured
   configuration. A manifest that fails verification starts nothing.
-- Each static unit is measured before it starts.
-- A static unit runs under the node's identity. It receives no tenant secret
-  and no service identity before the store and the Verifier are reachable.
+- On disk the package is a directory in the OCI image layout. It holds the
+  images of its container units; every blob is read by digest.
+- The agent's configuration names the set: `static_units.path`,
+  `static_units.id` and `static_units.trust`, which is one public key or the
+  two keys of a hybrid pair. Every key given must have signed.
+- The digest of the signed manifest and the digest of the pinned keys are one
+  entry of the measurement log, written before any unit starts. Each static
+  unit is measured before it starts.
+- One refused descriptor refuses the set. Refused in a static set: a secret or
+  parameter reference, a volume claim, an image or a policy the package does
+  not hold, and more than one instance on the node. An agent whose set is
+  refused enrols and reports the reason.
+- A static unit runs under the node's identity: the node answers for it in its
+  log and its report. The unit receives no key or certificate of the node, no
+  tenant secret and no service identity before the store and the Verifier are
+  reachable. It gets its own identity when it is adopted, with no restart.
 - Once the store is reachable the controller reconciles each static unit to
   its stored manifest: an equal unit is adopted without a restart, a
-  different one is rolled out as any release is.
+  different one is rolled out as any release is; one the store has stopped, or
+  gives no instance on this node, is stopped. A static unit with no stored
+  manifest keeps running and is reported; the node stores nothing.
+- The image signature, provenance and cluster manifest checks of a launch are
+  made when the unit is adopted; until then the set's signature is the
+  approval.
 - The last applied desired state of a static unit is kept on the node, so a
-  unit that the store's reachability depends on restarts without the store.
+  unit that the store's reachability depends on restarts without the store. It
+  is kept as the signed package it came from and verified again at each start.
+  A kept package older than the one in the node image is not started, and a
+  release the pinned publisher did not sign is not kept.
 
 ## 8. Release and instance records
 
