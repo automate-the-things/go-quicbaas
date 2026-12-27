@@ -16,9 +16,13 @@ package grpc
 import (
 	"context"
 	"strings"
+	"time"
 
 	"google.golang.org/grpc"
 
+	kctypes "github.com/jeremyhahn/go-xkms/pkg/types"
+
+	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
 	apigrpc "github.com/jeremyhahn/go-quicbaas/pkg/api/grpc"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
@@ -61,9 +65,9 @@ func newCryptoHandler(conn *grpc.ClientConn) (*cryptoHandler, error) {
 type cryptoHandlerFunc func(h *cryptoHandler, ctx context.Context, req interface{}) (interface{}, error)
 
 // cryptoHandlerMap maps method names to handler functions for O(1) dispatch.
-// Verbs without a Crypto proto / pkg/api/grpc Client analogue (EncryptBatch,
-// DecryptBatch, GenerateWrappedDataKey) return a clear unimplemented error
-// rather than falling through to the untyped conn.Invoke path.
+// It holds every verb of the crypto SDK client. An unknown verb returns a clear
+// unimplemented error rather than falling through to the untyped conn.Invoke
+// path.
 var cryptoHandlerMap = map[string]cryptoHandlerFunc{
 	"Encrypt":         (*cryptoHandler).handleEncrypt,
 	"Decrypt":         (*cryptoHandler).handleDecrypt,
@@ -75,6 +79,10 @@ var cryptoHandlerMap = map[string]cryptoHandlerFunc{
 	"VerifyHMAC":      (*cryptoHandler).handleVerifyHMAC,
 	"GenerateRandom":  (*cryptoHandler).handleGenerateRandom,
 	"Hash":            (*cryptoHandler).handleHash,
+
+	"EncryptBatch":           (*cryptoHandler).handleEncryptBatch,
+	"DecryptBatch":           (*cryptoHandler).handleDecryptBatch,
+	"GenerateWrappedDataKey": (*cryptoHandler).handleGenerateWrappedDataKey,
 }
 
 // handleRequest routes a crypto request to the appropriate handler based on the
@@ -177,4 +185,117 @@ func (h *cryptoHandler) handleHash(ctx context.Context, req interface{}) (interf
 			"invalid request type, expected *service.HashRequest")
 	}
 	return h.client.KMSHash(ctx, r)
+}
+
+// handleEncryptBatch encrypts several items under one key. An item that fails
+// carries its error in its own result; the other items keep theirs.
+func (h *cryptoHandler) handleEncryptBatch(ctx context.Context, req interface{}) (interface{}, error) {
+	r, ok := req.(*service.EncryptBatchRequest)
+	if !ok {
+		return nil, errors.NewInvalidInput("cryptoHandler.handleEncryptBatch",
+			"invalid request type, expected *service.EncryptBatchRequest")
+	}
+	items := make([]*pb.BatchEncryptItem, len(r.Items))
+	for i, item := range r.Items {
+		items[i] = &pb.BatchEncryptItem{Plaintext: item.Plaintext, Context: item.Context}
+	}
+	resp, err := pb.NewCryptoClient(h.conn).EncryptBatch(ctx, &pb.EncryptBatchRequest{KeyId: r.KeyID, Items: items})
+	if err != nil {
+		return nil, err
+	}
+	results := make([]service.BatchEncryptResult, len(resp.GetResults()))
+	for i, res := range resp.GetResults() {
+		results[i] = service.BatchEncryptResult{
+			Ciphertext: res.GetCiphertext(),
+			Nonce:      res.GetNonce(),
+			Error:      res.GetError(),
+		}
+	}
+	return &service.EncryptBatchResponse{
+		KeyID:      resp.GetKeyId(),
+		KeyVersion: resp.GetKeyVersion(),
+		Results:    results,
+		Timestamp:  time.Unix(resp.GetTimestamp(), 0),
+	}, nil
+}
+
+// handleDecryptBatch decrypts several items under one key. An item that fails
+// carries its error in its own result; the other items keep theirs.
+func (h *cryptoHandler) handleDecryptBatch(ctx context.Context, req interface{}) (interface{}, error) {
+	r, ok := req.(*service.DecryptBatchRequest)
+	if !ok {
+		return nil, errors.NewInvalidInput("cryptoHandler.handleDecryptBatch",
+			"invalid request type, expected *service.DecryptBatchRequest")
+	}
+	items := make([]*pb.BatchDecryptItem, len(r.Items))
+	for i, item := range r.Items {
+		items[i] = &pb.BatchDecryptItem{Ciphertext: item.Ciphertext, Context: item.Context, Nonce: item.Nonce}
+	}
+	resp, err := pb.NewCryptoClient(h.conn).DecryptBatch(ctx, &pb.DecryptBatchRequest{KeyId: r.KeyID, Items: items})
+	if err != nil {
+		return nil, err
+	}
+	results := make([]service.BatchDecryptResult, len(resp.GetResults()))
+	for i, res := range resp.GetResults() {
+		results[i] = service.BatchDecryptResult{Plaintext: res.GetPlaintext(), Error: res.GetError()}
+	}
+	return &service.DecryptBatchResponse{
+		KeyID:     resp.GetKeyId(),
+		Results:   results,
+		Timestamp: time.Unix(resp.GetTimestamp(), 0),
+	}, nil
+}
+
+func (h *cryptoHandler) handleGenerateWrappedDataKey(ctx context.Context, req interface{}) (interface{}, error) {
+	r, ok := req.(*service.GenerateWrappedDataKeyRequest)
+	if !ok {
+		return nil, errors.NewInvalidInput("cryptoHandler.handleGenerateWrappedDataKey",
+			"invalid request type, expected *service.GenerateWrappedDataKeyRequest")
+	}
+	spec, err := dataKeySpec(r.KeyAttributes)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := pb.NewCryptoClient(h.conn).GenerateWrappedDataKey(ctx, &pb.GenerateWrappedDataKeyRequest{
+		KeyId:   r.KeyID,
+		KeySpec: spec,
+		Context: r.Context,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &service.GenerateWrappedDataKeyResponse{
+		KeyID:          resp.GetKeyId(),
+		CiphertextBlob: resp.GetCiphertextBlob(),
+		Timestamp:      time.Unix(resp.GetTimestamp(), 0),
+	}, nil
+}
+
+// dataKeySpec converts data key attributes to the proto KeySpec, which the
+// server requires. Without a symmetric algorithm the spec leaves it
+// unspecified and the server generates an AES-256 key. The server reads an
+// algorithm it does not know the same way, so such a name is refused here.
+func dataKeySpec(attrs *kctypes.KeyAttributes) (*pb.KeySpec, error) {
+	spec := &pb.KeySpec{}
+	if attrs == nil {
+		return spec, nil
+	}
+	spec.Exportable = attrs.Exportable
+	switch attrs.SymmetricAlgorithm {
+	case "":
+	case kctypes.SymmetricAES128GCM:
+		spec.Algorithm = pb.KeyAlgorithm_KEY_ALG_AES_128_GCM
+	case kctypes.SymmetricAES192GCM:
+		spec.Algorithm = pb.KeyAlgorithm_KEY_ALG_AES_192_GCM
+	case kctypes.SymmetricAES256GCM:
+		spec.Algorithm = pb.KeyAlgorithm_KEY_ALG_AES_256_GCM
+	case kctypes.SymmetricChaCha20Poly1305:
+		spec.Algorithm = pb.KeyAlgorithm_KEY_ALG_CHACHA20_POLY1305
+	case kctypes.SymmetricXChaCha20Poly1305:
+		spec.Algorithm = pb.KeyAlgorithm_KEY_ALG_XCHACHA20_POLY1305
+	default:
+		return nil, errors.NewInvalidInput("cryptoHandler.handleGenerateWrappedDataKey",
+			"unsupported data key algorithm: "+string(attrs.SymmetricAlgorithm))
+	}
+	return spec, nil
 }
