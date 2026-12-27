@@ -649,9 +649,17 @@ func (s *Server) startOrchestration() error {
 		// ledger writes (go-quicbaas#1058, ruling F6). A spent project or
 		// tenant is deferred with a typed reason, on the audit trail when the
 		// deferral starts.
+		scopeSpendOpts := []orchestration.ScopeSpendOption{orchestration.WithScopeSpendReporting(storeAuditor, logAdapter)}
+		spendPolicies, spendPoliciesErr := s.tenantPolicyProvider()
+		if spendPoliciesErr != nil {
+			return spendPoliciesErr
+		}
+		if spendPolicies != nil {
+			// Each tenant's signed spend document bounds it too.
+			scopeSpendOpts = append(scopeSpendOpts, orchestration.WithTenantSpendLookup(spendPolicies))
+		}
 		scopeSpend, scopeSpendErr := orchestration.NewScopeSpendAdmission(
-			orchestration.NewQuotaAuthority(consumption), tenantSpendPolicies,
-			orchestration.WithScopeSpendReporting(storeAuditor, logAdapter))
+			orchestration.NewQuotaAuthority(consumption), tenantSpendPolicies, scopeSpendOpts...)
 		if scopeSpendErr != nil {
 			return scopeSpendErr
 		}

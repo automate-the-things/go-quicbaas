@@ -56,7 +56,7 @@ is the document name and its `spec` holds `kind`, `version` and `spec`.
 | `communication` | Which agent roles may message which | an agent role | the orchestrator's message path |
 | `role` | What a workload class may do | an agent role | the orchestrator |
 | `lifecycle` | Lifecycle transitions | a task or agent | the orchestrator |
-| `spend` | Spend caps | an account | the orchestrator, per turn |
+| `spend` | Spend caps. The tenant's document `default` applies beside the tenant's own spend limits: either one spent defers the project, and a document that cannot be read or verified refuses the admission | a tenant | the orchestrator, at project admission |
 | `workload-network` | Which units may exchange traffic (§4) | units, by selector | the network under the node: the node agent at every connection (`unit-network`), or the instance's port, by go-trusted-platform |
 | `plugin-admission` | Whether a package may be installed and its units launched: allowed publishers or publisher classes, required provenance and SBOM, the minimum isolation class per publisher class, the capability ceiling and the allowed scope | a package | the extension host at install, the node agent at every launch |
 | `inspection` | Whether a workload's outbound TLS is inspected: the switch, its scope, the bypass list, the detection engines and the budgets ([traffic inspection](../traffic-inspection/engineering.md) §2). Off when no document exists | workloads, by plugin id or selector | whoever carries the workload's outbound connection: the host's egress path, or the network under the node |
