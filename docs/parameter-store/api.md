@@ -1,558 +1,129 @@
 # Parameter Store — API
 
-> **Status: NORMATIVE** · Last verified: 2026-08-19
-> The capability on every transport, with permissions. Feature folder: `docs/parameter-store/`.
-
+> **Status: NORMATIVE** · Last verified: 2026-12-23
+> The capability on every transport, with permissions.
 
 ## Transport matrix
 
-Every row below is derived from source, not from prose. The columns mean:
+| Capability | REST and QUIC | gRPC and Unix | MCP | Permission |
+|---|---|---|---|---|
+| Get one | `GET /api/v1/parameters/{path}` | `GetParameter` | `quicbaas_parameter_get` | `parameters:read` |
+| Set one | `PUT /api/v1/parameters/{path}` | `SetParameter` | `quicbaas_parameter_set` | `parameters:write` |
+| Delete one | `DELETE /api/v1/parameters/{path}` | `DeleteParameter` | `quicbaas_parameter_delete` | `parameters:delete` |
+| List by prefix | `GET /api/v1/parameters/` | `ListParameters` | `quicbaas_parameter_list` | `parameters:list` |
+| Get many | `POST /api/v1/parameters/batch/get` | `GetParameters` | `quicbaas_parameter_batch_get` | `parameters:read` |
+| Set many | `POST /api/v1/parameters/batch/set` | `SetParameters` | `quicbaas_parameter_batch_set` | `parameters:write` |
+| Delete many | `POST /api/v1/parameters/batch/delete` | `DeleteParameters` | `quicbaas_parameter_batch_delete` | `parameters:delete` |
+| Search by tags | `POST /api/v1/parameters/search` | `SearchByTags` | `quicbaas_parameter_search` | `parameters:search` |
 
-- **SDK method** — the method name `sdk/go/client/<pkg>` passes to
-  `transport.Request(ctx, serviceName, "<method>", req)`.
-- **REST route (transport)** — where `sdk/go/transport/rest` sends it.
-- **Served?** — whether that exact method+path pair is registered in the
-  server's route table (`pkg/api/rest/*.go`). A **no** is a live SDK-to-server
-  mismatch, not a documentation gap.
-- **gRPC** — whether `sdk/go/transport/grpc` routes the service through a typed
-  handler. **Unix inherits this column exactly**: the Unix transport is gRPC
-  over `AF_UNIX` and delegates every `Request` to it
-  (`sdk/go/transport/unix/transport.go:114`).
-- **QUIC** is likewise not a separate column: `sdk/go/transport/quic` embeds
-  `*rest.Transport` and swaps only the `http.Client` for an `http3.Transport`
-  (`sdk/go/transport/quic/transport.go:86`), so every QUIC row is its REST row
-  carried over HTTP/3. See the caveat in
-  [../multiprotocol-api/architecture.md](../multiprotocol-api/architecture.md):
-  **no component in this repository serves HTTP/3 today.**
-- **MCP** — whether the SDK routes the service to an MCP tool; the registered
-  server-side tool names are listed above the table.
-- **Embedded** — the `service/method` key registered in
-  `sdk/go/transport/embedded/transport.go`.
-- **Permission** — `resource:action` from
-  `pkg/api/rest/routes_permissions_generated.go`.
+The gRPC service is `quicbaas.parameterstore.v1.ParameterStore`. QUIC carries
+the REST routes over HTTP/3, and the Unix socket carries the gRPC service.
 
-### `quicbaas.ParameterStore` — SDK package `sdk/go/client/parameterstore`
+## SDKs
 
-Dedicated transport handlers: rest=no, grpc=no, mcp=no; embedded routes registered: 0; MCP tools registered server-side: 0.
+| SDK and transport | State |
+|---|---|
+| Go, embedded | All eight methods |
+| Go, gRPC and Unix | All eight methods |
+| Go, MCP | All eight methods; a value that is not valid UTF-8 is refused |
+| Go, REST and QUIC | `MISSING`: the client has no handler for this service and its calls reach no server route. Call the REST API directly |
+| TypeScript, REST | Available |
 
-| SDK method | REST route (transport) | Served? | gRPC | MCP | Embedded | Permission |
-|---|---|---|---|---|---|---|
-| `DeleteParameter` | MISSING | ? | MISSING | MISSING | MISSING | — |
-| `DeleteParameters` | MISSING | ? | MISSING | MISSING | MISSING | — |
-| `GetParameter` | MISSING | ? | MISSING | MISSING | MISSING | — |
-| `GetParameters` | MISSING | ? | MISSING | MISSING | MISSING | — |
-| `ListParameters` | MISSING | ? | MISSING | MISSING | MISSING | — |
-| `SearchByTags` | MISSING | ? | MISSING | MISSING | MISSING | — |
-| `SetParameter` | MISSING | ? | MISSING | MISSING | MISSING | — |
-| `SetParameters` | MISSING | ? | MISSING | MISSING | MISSING | — |
+The Go client is `client.ParameterStore()`, with `GetParameter`,
+`SetParameter`, `DeleteParameter`, `GetParameters`, `SetParameters`,
+`DeleteParameters`, `ListParameters` and `SearchByTags`.
 
+The CLI has no parameter verbs.
 
-## REST API
+## REST
 
-Base URL: `/api/v1/parameters`
+The path in the URL is the parameter path without its leading `/`; the server
+adds it. `GET /api/v1/parameters/app/db/host` reads `/app/db/host`.
 
-### Get Parameter
+### Get
 
-Retrieve a single parameter by path.
+| Query | Default | Meaning |
+|---|---|---|
+| `with_decryption` | `true` | Accepted; it does not change the answer |
 
-```
-GET /api/v1/parameters/{path}
-```
-
-**Path Parameters:**
-- `path` - Hierarchical parameter path (e.g., `app/database/host`)
-
-**Query Parameters:**
-- `with_decryption` (boolean, default: `true`) - Decrypt encrypted values
-
-**Response:**
 ```json
 {
-  "parameter": {
-    "path": "/app/database/host",
-    "value": "ZGIuZXhhbXBsZS5jb20=",
-    "type": "string",
-    "description": "Database hostname",
-    "tags": {
-      "env": "prod",
-      "service": "database"
-    },
-    "is_encrypted": false,
-    "expires_at": null,
-    "audit_enabled": false,
-    "created_at": "2024-01-15T10:30:00Z",
-    "updated_at": "2024-01-15T10:30:00Z",
-    "created_by": "user-123",
-    "updated_by": "user-123"
-  },
-  "timestamp": "2024-01-15T12:00:00Z"
-}
-```
-
-**Status Codes:**
-- `200 OK` - Success
-- `404 Not Found` - Parameter not found
-- `410 Gone` - Parameter expired
-- `401 Unauthorized` - Missing/invalid token
-- `403 Forbidden` - Access denied
-
----
-
-### Set Parameter
-
-Create or update a parameter.
-
-```
-PUT /api/v1/parameters/{path}
-```
-
-**Path Parameters:**
-- `path` - Hierarchical parameter path
-
-**Request Body:**
-```json
-{
+  "path": "/app/db/host",
   "value": "ZGIuZXhhbXBsZS5jb20=",
   "type": "string",
-  "description": "Database hostname",
-  "kms_key_id": "default",
-  "tags": {
-    "env": "prod",
-    "service": "database"
-  },
-  "ttl_seconds": 3600,
-  "audit_enabled": true,
-  "overwrite": true
+  "tags": {"env": "prod"},
+  "created_at": "2026-01-02T03:04:05Z",
+  "updated_at": "2026-01-02T03:04:05Z"
 }
 ```
 
-**Fields:**
-| Field | Type | Required | Description |
-|-------|------|----------|-------------|
-| `value` | bytes (base64) | Yes | Parameter value |
-| `type` | string | No | `string`, `number`, `json`, `binary` (default: `string`) |
-| `description` | string | No | Human-readable description |
-| `kms_key_id` | string | No | KMS key for encryption |
-| `tags` | object | No | Key-value tags |
-| `ttl_seconds` | int64 | No | Time-to-live (0 = no expiration) |
-| `audit_enabled` | boolean | No | Enable audit logging |
-| `overwrite` | boolean | No | Allow update if exists (default: `true`) |
-
-**Response:**
-```json
-{
-  "path": "/app/database/host",
-  "created": true,
-  "timestamp": "2024-01-15T12:00:00Z"
-}
-```
-
-**Status Codes:**
-- `200 OK` - Updated existing parameter
-- `201 Created` - Created new parameter
-- `400 Bad Request` - Invalid request
-- `409 Conflict` - Parameter exists and overwrite=false
-
----
-
-### Delete Parameter
-
-Delete a parameter.
-
-```
-DELETE /api/v1/parameters/{path}
-```
-
-**Response:**
-```json
-{
-  "path": "/app/database/host",
-  "deleted": true,
-  "timestamp": "2024-01-15T12:00:00Z"
-}
-```
-
-**Status Codes:**
-- `200 OK` - Deleted successfully
-- `404 Not Found` - Parameter not found
-
----
-
-### List Parameters
-
-List parameters by prefix.
-
-```
-GET /api/v1/parameters
-```
-
-**Query Parameters:**
-| Parameter | Type | Default | Description |
-|-----------|------|---------|-------------|
-| `prefix` | string | `/` | Path prefix filter |
-| `recursive` | boolean | `true` | Include nested paths |
-| `with_values` | boolean | `false` | Include parameter values |
-| `with_decryption` | boolean | `false` | Decrypt encrypted values |
-| `limit` | int | `100` | Max results (1-1000) |
-| `cursor` | string | | Pagination cursor |
-
-**Response:**
-```json
-{
-  "parameters": [
-    {
-      "path": "/app/database/host",
-      "type": "string",
-      "is_encrypted": false
-    },
-    {
-      "path": "/app/database/port",
-      "type": "number",
-      "is_encrypted": false
-    }
-  ],
-  "next_cursor": "eyJvZmZzZXQiOjEwMH0=",
-  "has_more": true,
-  "total_count": 150,
-  "timestamp": "2024-01-15T12:00:00Z"
-}
-```
-
----
-
-### Batch Get
-
-Retrieve multiple parameters.
-
-```
-POST /api/v1/parameters/batch/get
-```
-
-**Request Body:**
-```json
-{
-  "paths": [
-    "/app/database/host",
-    "/app/database/port",
-    "/app/database/name"
-  ],
-  "with_decryption": true
-}
-```
-
-**Response:**
-```json
-{
-  "parameters": [
-    {
-      "path": "/app/database/host",
-      "value": "ZGIuZXhhbXBsZS5jb20=",
-      "type": "string"
-    },
-    {
-      "path": "/app/database/port",
-      "value": "NTQzMg==",
-      "type": "number"
-    }
-  ],
-  "errors": {
-    "/app/database/name": "parameter not found"
-  },
-  "timestamp": "2024-01-15T12:00:00Z"
-}
-```
-
----
-
-### Batch Set
-
-Create or update multiple parameters atomically.
-
-```
-POST /api/v1/parameters/batch/set
-```
-
-**Request Body:**
-```json
-{
-  "parameters": [
-    {
-      "path": "/app/database/host",
-      "value": "ZGIuZXhhbXBsZS5jb20=",
-      "type": "string",
-      "tags": {"env": "prod"}
-    },
-    {
-      "path": "/app/database/port",
-      "value": "NTQzMg==",
-      "type": "number",
-      "tags": {"env": "prod"}
-    }
-  ]
-}
-```
-
-**Response:**
-```json
-{
-  "results": [
-    {
-      "path": "/app/database/host",
-      "created": true,
-      "success": true
-    },
-    {
-      "path": "/app/database/port",
-      "created": false,
-      "success": true
-    }
-  ],
-  "timestamp": "2024-01-15T12:00:00Z"
-}
-```
-
----
-
-### Batch Delete
-
-Delete multiple parameters.
-
-```
-POST /api/v1/parameters/batch/delete
-```
-
-**Request Body:**
-```json
-{
-  "paths": [
-    "/app/database/host",
-    "/app/database/port"
-  ]
-}
-```
-
-**Response:**
-```json
-{
-  "results": [
-    {
-      "path": "/app/database/host",
-      "deleted": true
-    },
-    {
-      "path": "/app/database/port",
-      "deleted": true
-    }
-  ],
-  "deleted_count": 2,
-  "timestamp": "2024-01-15T12:00:00Z"
-}
-```
-
----
-
-### Search by Tags
-
-Find parameters matching tag criteria.
-
-```
-POST /api/v1/parameters/search
-```
-
-**Request Body:**
-```json
-{
-  "tags": {
-    "env": "prod",
-    "service": "database"
-  },
-  "prefix": "/app/",
-  "with_values": false,
-  "with_decryption": false,
-  "limit": 100,
-  "cursor": ""
-}
-```
-
-**Response:**
-```json
-{
-  "parameters": [
-    {
-      "path": "/app/database/host",
-      "type": "string",
-      "tags": {"env": "prod", "service": "database"}
-    },
-    {
-      "path": "/app/database/port",
-      "type": "number",
-      "tags": {"env": "prod", "service": "database"}
-    }
-  ],
-  "next_cursor": "",
-  "has_more": false,
-  "timestamp": "2024-01-15T12:00:00Z"
-}
-```
-
----
-
-## gRPC API
-
-Service definition: `ParameterStoreService`
-
-### Service Methods
-
-```protobuf
-service ParameterStoreService {
-  rpc GetParameter(GetParameterRequest) returns (GetParameterResponse);
-  rpc SetParameter(SetParameterRequest) returns (SetParameterResponse);
-  rpc DeleteParameter(DeleteParameterRequest) returns (DeleteParameterResponse);
-  rpc GetParameters(GetParametersRequest) returns (GetParametersResponse);
-  rpc SetParameters(SetParametersRequest) returns (SetParametersResponse);
-  rpc DeleteParameters(DeleteParametersRequest) returns (DeleteParametersResponse);
-  rpc ListParameters(ListParametersRequest) returns (ListParametersResponse);
-  rpc SearchByTags(SearchByTagsRequest) returns (SearchByTagsResponse);
-}
-```
-
-### Message Types
-
-```protobuf
-enum ParameterType {
-  PARAMETER_TYPE_UNSPECIFIED = 0;
-  PARAMETER_TYPE_STRING = 1;
-  PARAMETER_TYPE_NUMBER = 2;
-  PARAMETER_TYPE_JSON = 3;
-  PARAMETER_TYPE_BINARY = 4;
-}
-
-message Parameter {
-  string path = 1;
-  bytes value = 2;
-  ParameterType type = 3;
-  string description = 4;
-  map<string, string> tags = 5;
-  bool is_encrypted = 6;
-  string kms_key_id = 7;
-  google.protobuf.Timestamp expires_at = 8;
-  bool audit_enabled = 9;
-  google.protobuf.Timestamp created_at = 10;
-  google.protobuf.Timestamp updated_at = 11;
-  string created_by = 12;
-  string updated_by = 13;
-}
-```
-
----
-
-## MCP Tools
-
-Model Context Protocol tools for AI agent integration.
-
-### quicbaas_parameter_get
-
-Get a single parameter.
-
-**Input Schema:**
-```json
-{
-  "type": "object",
-  "properties": {
-    "path": {"type": "string", "description": "Parameter path"},
-    "with_decryption": {"type": "boolean", "default": true}
-  },
-  "required": ["path"]
-}
-```
-
-### quicbaas_parameter_set
-
-Create or update a parameter.
-
-**Input Schema:**
-```json
-{
-  "type": "object",
-  "properties": {
-    "path": {"type": "string"},
-    "value": {"type": "string"},
-    "type": {"type": "string", "enum": ["string", "number", "json", "binary"]},
-    "description": {"type": "string"},
-    "kms_key_id": {"type": "string"},
-    "tags": {"type": "object"},
-    "ttl_seconds": {"type": "integer"},
-    "audit_enabled": {"type": "boolean"}
-  },
-  "required": ["path", "value"]
-}
-```
-
-### quicbaas_parameter_delete
-
-Delete a parameter.
-
-**Input Schema:**
-```json
-{
-  "type": "object",
-  "properties": {
-    "path": {"type": "string"}
-  },
-  "required": ["path"]
-}
-```
-
-### quicbaas_parameter_list
-
-List parameters by prefix.
-
-**Input Schema:**
-```json
-{
-  "type": "object",
-  "properties": {
-    "prefix": {"type": "string"},
-    "recursive": {"type": "boolean", "default": true},
-    "limit": {"type": "integer", "default": 100}
-  }
-}
-```
-
-### quicbaas_parameter_search
-
-Search parameters by tags.
-
-**Input Schema:**
-```json
-{
-  "type": "object",
-  "properties": {
-    "tags": {"type": "object"},
-    "prefix": {"type": "string"},
-    "limit": {"type": "integer", "default": 100}
-  },
-  "required": ["tags"]
-}
-```
-
----
-
-## Error Codes
-
-| Code | HTTP Status | Description |
-|------|-------------|-------------|
-| `PARAMETER_NOT_FOUND` | 404 | Parameter does not exist |
-| `PARAMETER_EXISTS` | 409 | Parameter already exists |
-| `INVALID_PATH` | 400 | Invalid path format |
-| `PARAMETER_EXPIRED` | 410 | Parameter has expired |
-| `ENCRYPTION_ERROR` | 500 | KMS operation failed |
-| `VALIDATION_ERROR` | 400 | Request validation failed |
-| `UNAUTHORIZED` | 401 | Authentication required |
-| `FORBIDDEN` | 403 | Access denied |
-
-## See Also
-
-- README - Overview and quick start
-- [Architecture](architecture.md) - Internal design
-- CLI Usage - Command-line interface
+`value` is base64. The other fields are `description`, `is_encrypted`,
+`kms_key_id`, `expires_at`, `audit_enabled`, `created_by` and `updated_by`.
+
+### Set
+
+| Body field | Default | Meaning |
+|---|---|---|
+| `value` | required | The value, base64, not empty |
+| `type` | `string` | A label: `string`, `number`, `json` or `binary` by convention. It is not checked |
+| `description` | none | Free text |
+| `tags` | none | Object of string to string |
+| `ttl_seconds` | none | Seconds until the parameter expires |
+| `overwrite` | `true` | `false` refuses the write when the path already has a value |
+| `kms_key_id` | none | A key identifier kept with the parameter |
+| `audit_enabled` | `false` | Kept with the parameter; it does not change what is audited |
+
+The answer is `201` when the path was new and `200` when it was replaced, with
+`path`, `created` and `timestamp`.
+
+### List
+
+| Query | Default | Meaning |
+|---|---|---|
+| `prefix` | none | Path prefix |
+| `recursive` | `true` | `false` returns only the direct children of the prefix |
+| `with_values` | `false` | `false` returns only the paths |
+| `with_decryption` | `false` | Accepted; it does not change the answer |
+| `limit` | `100` | 1 to 1000; any other value is read as 100 |
+| `cursor` | none | `next_cursor` of the previous page |
+
+The answer has `parameters`, `next_cursor`, `has_more`, `total_count` and
+`timestamp`. `total_count` counts this page, not every match.
+
+### Batch and search
+
+| Route | Body | Answer |
+|---|---|---|
+| `batch/get` | `paths`, `with_decryption` | `parameters`, and `errors`: a message for each path that was not read |
+| `batch/set` | `parameters`, each with `path` and the body fields of a set except `overwrite` | One result for each parameter |
+| `batch/delete` | `paths` | `results` and `deleted_count` |
+| `search` | `tags` (required), `prefix`, `with_values`, `with_decryption`, `limit` (100), `cursor` | `parameters`, `next_cursor`, `has_more` |
+
+- `batch/set` always overwrites and is not atomic. It writes one parameter
+  after another and stops at the first failure; the ones already written stay.
+- `search` returns the parameters that carry every tag named.
+
+### Errors
+
+| Status | When |
+|---|---|
+| `400` | The path or the value is not valid, or the body cannot be read |
+| `404` | The parameter does not exist or has expired |
+| `409` | `overwrite` is `false` and the path has a value |
+| `500` | Storage failed, or the parameter service is not running |
+| `503` | The node cannot answer at the moment; retry |
+
+## gRPC
+
+- Booleans are used as sent, so an absent `overwrite`, `recursive` or
+  `with_decryption` is `false`. Set `overwrite` to replace a value and
+  `recursive` to list below the first level.
+- Times are Unix nanoseconds.
+
+## MCP
+
+- Every argument is a string. `tags`, `paths` and `parameters` are JSON encoded
+  in a string.
+- `value` is stored as the text that was sent. It is not base64-decoded.
+- `quicbaas_parameter_list` requires `prefix`.
+- `overwrite` and `recursive` default to true, `limit` to 100.
