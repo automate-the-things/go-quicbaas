@@ -64,7 +64,7 @@ RUN addgroup -g 1000 quicbaas && \
     adduser -D -u 1000 -G quicbaas quicbaas
 
 # Create directories
-RUN mkdir -p /data /var/log/quicbaas /var/run/quicbaas && \
+RUN mkdir -p /data /etc/quicbaas /var/log/quicbaas /var/run/quicbaas && \
     chown -R quicbaas:quicbaas /data /var/log/quicbaas /var/run/quicbaas
 
 # Copy binaries from builder
@@ -99,8 +99,9 @@ ENV QUICBAAS_LOG_LEVEL=info \
 # Entry point - the daemon
 ENTRYPOINT ["quicbaasd"]
 
-# Default command - use config file if present
-CMD ["--config", "/data/config.yaml"]
+# Default command: a node from its one configuration file, /etc/quicbaas/config.yaml.
+# The first start on an empty /data needs no init and no other step.
+CMD ["node", "--config", "/etc/quicbaas/config.yaml"]
 
 # Labels
 LABEL org.opencontainers.image.title="QuicBaaS" \

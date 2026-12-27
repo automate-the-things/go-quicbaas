@@ -56,7 +56,7 @@ func storedDescriptorProject(t *testing.T, store orchestration.ProjectStore) *or
 
 // TestProjectTools_WriterRefusalIsAConflict: the derived project
 // tools write as class api, so a write to a project a descriptor manages is a
-// tool error with the conflict code that names the project and the class that
+// tool error with code AlreadyExists (-32013), as gRPC answers it, that names the project and the class that
 // manages it. A refused delete re-stamps the update time; nothing else changes.
 func TestProjectTools_WriterRefusalIsAConflict(t *testing.T) {
 	cases := []struct {
@@ -98,11 +98,18 @@ func TestProjectTools_WriterRefusalIsAConflict(t *testing.T) {
 			// A derived tool nests its typed error under "error".
 			raw, err := json.Marshal(result.StructuredContent)
 			require.NoError(t, err)
+			type toolError struct {
+				mcptransport.ToolError
+				Status string `json:"status"`
+			}
 			var structured struct {
-				Error mcptransport.ToolError `json:"error"`
+				Error toolError `json:"error"`
 			}
 			require.NoError(t, json.Unmarshal(raw, &structured), "%s", raw)
-			require.Equal(t, mcptransport.ToolError{Code: mcptransport.MCPResourceConflict}, structured.Error, "%s", raw)
+			require.Equal(t, toolError{
+				ToolError: mcptransport.ToolError{Code: mcptransport.MCPAlreadyExists},
+				Status:    "ALREADY_EXISTS",
+			}, structured.Error, "%s", raw)
 		})
 	}
 }

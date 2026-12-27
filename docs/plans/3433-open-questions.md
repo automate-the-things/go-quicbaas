@@ -225,8 +225,10 @@ unmapped.
 | GetDeletionStatus | users:read | (i) GET /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/deletion/{deletion_id} | no tenant check in the handler |
 
 No method is undecided. The seven role methods have since been opened at
-their REST twins' grants (see Role methods below); the other nine stay
-refused.
+their REST twins' grants (see Role methods below). GetExportStatus,
+CancelDeletion and GetDeletionStatus are open at their REST twins' grants
+too, since the GDPR manager finds only records of the caller's tenant
+(#3995); the other six stay refused.
 
 ### Derived REST routes and MCP tools
 
@@ -298,7 +300,8 @@ Resolved since, each by following the lower layer:
 
 Decided and done: the seven role methods (role administration, AssignRole,
 RevokeRole) are mapped to their REST twins' grants and served; each handler
-refuses a tenant other than the caller's. The other nine of the table stay
+refuses a tenant other than the caller's. GetExportStatus, CancelDeletion and
+GetDeletionStatus are served as well (#3995). The other six of the table stay
 refused.
 
 ### Module MCP tools: migration status

@@ -192,7 +192,7 @@ type tenantNamespaceFixture struct {
 func newTenantNamespaceFixture(t *testing.T) *tenantNamespaceFixture {
 	t.Helper()
 	kv := newTenantNamespacedKV()
-	mgr, err := secrets.NewManager(&secrets.ManagerOptions{Backend: secrets.NewKVBackend(kv)})
+	mgr, err := secrets.NewManager(&secrets.ManagerOptions{AtRestEncrypted: true, Backend: secrets.NewKVBackend(kv)})
 	if err != nil {
 		t.Fatalf("secrets.NewManager() error = %v", err)
 	}
