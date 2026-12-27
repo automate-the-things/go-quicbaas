@@ -167,7 +167,7 @@ func TestGRPC_UpdatePolicyRefusesBadYAMLAndStoresNothing(t *testing.T) {
 
 // namedPolicyDocument is a full policy document declaring metadata.name.
 func namedPolicyDocument(name string) []byte {
-	return []byte(`apiVersion: iam.quicbaas.io/v1
+	return []byte(`apiVersion: iam.quicbaas.automatethethings.com/v1
 kind: Policy
 metadata:
   name: ` + name + `

@@ -21,6 +21,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
+	pkgiam "github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
 )
@@ -60,7 +61,7 @@ func TestBuildPolicyRequest_Basic(t *testing.T) {
 		},
 	}
 
-	rawYAML := []byte("apiVersion: abac.quicbaas.io/v1")
+	rawYAML := []byte("apiVersion: iam.quicbaas.automatethethings.com/v1")
 
 	req := buildPolicyRequest(policyData, "test-policy", rawYAML)
 
@@ -153,7 +154,7 @@ func TestBuildPolicyRequest_SpecYAMLOnly_NoRules(t *testing.T) {
 			},
 		},
 	}
-	rawYAML := []byte("apiVersion: abac.quicbaas.io/v1\nkind: Policy\nmetadata:\n  name: spec-only\n")
+	rawYAML := []byte("apiVersion: iam.quicbaas.automatethethings.com/v1\nkind: Policy\nmetadata:\n  name: spec-only\n")
 
 	req := buildPolicyRequest(policyData, "spec-only", rawYAML)
 
@@ -281,7 +282,7 @@ func TestIAMPolicyApplyCommand_FactoryConnError(t *testing.T) {
 	require.NoError(t, err)
 	defer os.Remove(tmpFile.Name())
 
-	_, err = tmpFile.WriteString(`apiVersion: v1
+	_, err = tmpFile.WriteString(`apiVersion: ` + pkgiam.PolicyYAMLAPIVersion + `
 metadata:
   name: test-policy
   tenant: test-tenant

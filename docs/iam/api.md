@@ -774,7 +774,7 @@ The embedded transport serves no policy Update or Validate verb.
 A policy document (`pkg/iam/types.go` `Policy`):
 
 ```yaml
-apiVersion: abac.quicbaas.io/v1
+apiVersion: iam.quicbaas.automatethethings.com/v1
 kind: Policy
 metadata:
   name: order-access
@@ -1131,7 +1131,7 @@ All errors follow this format:
 {
   "error": "invalid_request",
   "error_description": "The redirect_uri is not registered",
-  "error_uri": "https://docs.quicbaas.io/iam/errors#invalid_request"
+  "error_uri": "https://docs.quicbaas.automatethethings.com/iam/errors#invalid_request"
 }
 ```
 

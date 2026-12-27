@@ -335,7 +335,7 @@ quicbaas iam policy apply -f <policy-file>
 #### Example Policy File
 
 ```yaml
-apiVersion: abac.quicbaas.io/v1
+apiVersion: iam.quicbaas.automatethethings.com/v1
 kind: Policy
 metadata:
   name: order-access

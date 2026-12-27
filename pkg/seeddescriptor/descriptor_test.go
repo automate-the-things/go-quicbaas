@@ -297,9 +297,12 @@ func TestValidate_RefusesWhatTheOperationWouldRefuse(t *testing.T) {
 		"tenant twice":            {"/tenants/1", func(d *Descriptor) { d.Tenants = append(d.Tenants, d.Tenants[0]) }},
 		"policy without tenant":   {"/policies/0/tenant_id", func(d *Descriptor) { d.Policies[0].TenantID = "" }},
 		"policy without document": {"/policies/0/policy", func(d *Descriptor) { d.Policies[0].Policy = nil }},
-		"policy without rules":    {"/policies/0/policy", func(d *Descriptor) { d.Policies[0].Policy.Spec.Rules = nil }},
-		"policy without a name":   {"/policies/0/policy", func(d *Descriptor) { d.Policies[0].Name = "" }},
-		"policy of another name":  {"/policies/0/name", func(d *Descriptor) { d.Policies[0].Policy.Metadata.Name = "writers" }},
+		"policy of another apiVersion": {"/policies/0/policy/apiVersion", func(d *Descriptor) {
+			d.Policies[0].Policy.APIVersion = "v1"
+		}},
+		"policy without rules":   {"/policies/0/policy", func(d *Descriptor) { d.Policies[0].Policy.Spec.Rules = nil }},
+		"policy without a name":  {"/policies/0/policy", func(d *Descriptor) { d.Policies[0].Name = "" }},
+		"policy of another name": {"/policies/0/name", func(d *Descriptor) { d.Policies[0].Policy.Metadata.Name = "writers" }},
 		"policy of another tenant": {"/policies/0/policy/metadata/tenant", func(d *Descriptor) {
 			d.Policies[0].Policy.Metadata.Tenant = "globex"
 		}},

@@ -34,7 +34,7 @@ import (
 // writeTempPolicyFile creates a temporary YAML policy file and registers cleanup.
 func writeTempPolicyFile(t *testing.T, tenantID, policyName string) string {
 	t.Helper()
-	content := fmt.Sprintf(`apiVersion: abac.quicbaas.io/v1
+	content := fmt.Sprintf(`apiVersion: iam.quicbaas.automatethethings.com/v1
 kind: Policy
 metadata:
   name: %s
@@ -62,7 +62,7 @@ spec:
 // writeTempPolicyFileWithRules creates a temporary YAML policy file with custom rules.
 func writeTempPolicyFileWithRules(t *testing.T, tenantID, policyName, rulesYAML string) string {
 	t.Helper()
-	content := fmt.Sprintf(`apiVersion: abac.quicbaas.io/v1
+	content := fmt.Sprintf(`apiVersion: iam.quicbaas.automatethethings.com/v1
 kind: Policy
 metadata:
   name: %s
@@ -84,7 +84,7 @@ spec:
 // writeTempInvalidPolicyFile creates a temporary YAML policy file missing required fields.
 func writeTempInvalidPolicyFile(t *testing.T) string {
 	t.Helper()
-	content := `apiVersion: abac.quicbaas.io/v1
+	content := `apiVersion: iam.quicbaas.automatethethings.com/v1
 kind: Policy
 metadata:
   tenant: some-tenant

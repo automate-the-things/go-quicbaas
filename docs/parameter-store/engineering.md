@@ -60,7 +60,7 @@ ABAC policies enable fine-grained access control based on:
 ### Policy Structure
 
 ```yaml
-apiVersion: abac.quicbaas.io/v1
+apiVersion: iam.quicbaas.automatethethings.com/v1
 kind: Policy
 metadata:
   name: policy-name
@@ -91,7 +91,7 @@ spec:
 Restrict access to specific path hierarchies:
 
 ```yaml
-apiVersion: abac.quicbaas.io/v1
+apiVersion: iam.quicbaas.automatethethings.com/v1
 kind: Policy
 metadata:
   name: path-based-access
@@ -119,7 +119,7 @@ spec:
 Restrict production access to authorized users:
 
 ```yaml
-apiVersion: abac.quicbaas.io/v1
+apiVersion: iam.quicbaas.automatethethings.com/v1
 kind: Policy
 metadata:
   name: environment-isolation
@@ -153,7 +153,7 @@ spec:
 Control access based on parameter tags:
 
 ```yaml
-apiVersion: abac.quicbaas.io/v1
+apiVersion: iam.quicbaas.automatethethings.com/v1
 kind: Policy
 metadata:
   name: tag-based-access
@@ -187,7 +187,7 @@ spec:
 Enforce encryption for sensitive paths:
 
 ```yaml
-apiVersion: abac.quicbaas.io/v1
+apiVersion: iam.quicbaas.automatethethings.com/v1
 kind: Policy
 metadata:
   name: encryption-policy
@@ -212,7 +212,7 @@ spec:
 Enforce multi-tenant isolation:
 
 ```yaml
-apiVersion: abac.quicbaas.io/v1
+apiVersion: iam.quicbaas.automatethethings.com/v1
 kind: Policy
 metadata:
   name: tenant-isolation
@@ -236,7 +236,7 @@ spec:
 Restrict changes to maintenance windows:
 
 ```yaml
-apiVersion: abac.quicbaas.io/v1
+apiVersion: iam.quicbaas.automatethethings.com/v1
 kind: Policy
 metadata:
   name: maintenance-window
@@ -261,7 +261,7 @@ spec:
 Restrict batch operation sizes:
 
 ```yaml
-apiVersion: abac.quicbaas.io/v1
+apiVersion: iam.quicbaas.automatethethings.com/v1
 kind: Policy
 metadata:
   name: batch-limits

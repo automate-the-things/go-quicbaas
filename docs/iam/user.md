@@ -73,7 +73,7 @@ quicbaas iam app register \
 ### Create a Policy
 
 ```yaml
-apiVersion: abac.quicbaas.io/v1
+apiVersion: iam.quicbaas.automatethethings.com/v1
 kind: Policy
 metadata:
   name: basic-access
