@@ -30,8 +30,8 @@ The tenant comes from the authenticated caller, never from the path.
 
 | Caller | Stored key for `/app/x` | What a list covers |
 |---|---|---|
-| A tenant | `param:tenant/{tenantID}/app/x` | That tenant's parameters |
-| The system tenant | `param:/app/x` | Every parameter |
+| A tenant | `param:tenant/{tenantID}//app/x` | That tenant's parameters |
+| The system tenant | `param:/app/x` | Every parameter when no prefix is given; with a prefix such as `/app`, its own |
 
 Permissions are the `parameters:*` strings in [api.md](api.md), checked by the
 transport before the service is called. See
@@ -44,8 +44,9 @@ tenant.
 - **Write.** The service checks the path and the value and works out the expiry
   time. The manager stores the value and its metadata as one JSON record.
 - **Read.** One key lookup. An expired parameter answers as not found.
-- **List.** A scan of the prefix, sorted by path. The cursor is the last path of
-  the page.
+- **List.** A scan of the prefix, paged in the order of the paths. The cursor is
+  the last stored path of the page. Parameters returned with their values are in
+  no fixed order inside the page.
 - **Search.** A scan that reads every parameter under the prefix and compares
   its tags. Its cost grows with the number of parameters, so give a prefix.
 - **Batch.** One operation after another, with no transaction around them.
