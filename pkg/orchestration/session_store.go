@@ -365,6 +365,12 @@ type SessionRecord struct {
 	// the next prompt has to try again.
 	NodeResumePending bool `json:"node_resume_pending,omitempty"`
 
+	// NodeResumeAttempts counts how often the session's node was asked for the
+	// resume that is pending. It is written before each request, so while it is
+	// above zero the node may hold a process and a credential grant that this
+	// record does not name.
+	NodeResumeAttempts int `json:"node_resume_attempts,omitempty"`
+
 	// CreatedAt is the spawn time in Unix nanoseconds.
 	//
 	// STAMPED BY THE STORE WHEN A CALLER SUPPLIES NONE, so no listing can

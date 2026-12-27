@@ -73,6 +73,17 @@ func (s *interruptedStore) GetSession(ctx context.Context, tenantID, sessionID s
 	return record, err
 }
 
+func (s *interruptedStore) TransitionSession(
+	ctx context.Context, tenantID, sessionID string, apply func(*SessionRecord) bool) (*SessionRecord, error) {
+	if s.beforeConclude != nil {
+		record, err := s.AgentStore.GetSession(ctx, tenantID, sessionID)
+		if err == nil && apply(record) && record.Status == SessionStateClosed {
+			s.conclude.Do(s.beforeConclude)
+		}
+	}
+	return s.AgentStore.TransitionSession(ctx, tenantID, sessionID, apply)
+}
+
 func (s *interruptedStore) ConcludeSession(
 	ctx context.Context, tenantID, sessionID string, reason SessionConclusionReason) error {
 	if s.beforeConclude != nil {

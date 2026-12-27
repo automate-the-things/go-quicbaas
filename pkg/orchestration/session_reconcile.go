@@ -401,7 +401,7 @@ func (s *agentServiceImpl) concludeAbsentSessionIfDue(
 	if err := s.concludeBackend(ctx, mem, storageTenant, sessionID, nil); err != nil {
 		return SessionReconcileFailed, err
 	}
-	if err := s.finishDurable(ctx, mem, tenantID, storageTenant, sessionID, reason); err != nil {
+	if err := s.completeConclusion(ctx, mem, tenantID, storageTenant, sessionID, reason, nil); err != nil {
 		return SessionReconcileFailed, err
 	}
 	return SessionReconcileConcluded, nil

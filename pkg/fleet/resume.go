@@ -137,6 +137,15 @@ func (r *Runtime) CheckResume(
 	if !ok {
 		return &SentinelDetailError{Sentinel: ErrRuntimeUnknownBackend, Detail: fmt.Sprintf("%q", backendName)}
 	}
+	// A resume that is still running may start the session any moment.
+	if running, loaded := r.resuming.Load(req.SessionID); loaded {
+		if first, isResume := running.(*sessionResume); isResume {
+			if first.tenantID != tenantID {
+				return &orchestration.SessionNotFoundError{SessionID: req.SessionID}
+			}
+			return &orchestration.SessionAlreadyLiveError{SessionID: req.SessionID}
+		}
+	}
 	// A session started in this run has an owner here, also on a backend that
 	// cannot say which sessions it holds.
 	r.sessionTenantsMu.Lock()
@@ -212,7 +221,8 @@ func (s *GRPCSpawnServer) ResumeSession(
 	}
 	if req.GetCheckOnly() {
 		if checkErr := s.runtime.CheckResume(ctx, identity.TenantID, spawn.GetBackend(), resume); checkErr != nil {
-			return resumeRefusal(checkErr)
+			refused, refusal := resumeRefusal(checkErr)
+			return refused, s.withHeldResume(refusal, identity.TenantID, spawn.GetBackend(), resume)
 		}
 		return &proto.ResumeSessionResponse{}, nil
 	}
@@ -220,12 +230,42 @@ func (s *GRPCSpawnServer) ResumeSession(
 	if resumeErr != nil {
 		return resumeRefusal(resumeErr)
 	}
+	return resumeResponse(spawn.GetBackend(), spawnReq, result), nil
+}
+
+func resumeResponse(
+	backend string, spawn *orchestration.SpawnRequest, result *orchestration.ResumeResult) *proto.ResumeSessionResponse {
 	return &proto.ResumeSessionResponse{
-		Session:       spawnResponse(spawn.GetBackend(), spawnReq, result.Session),
+		Session:       spawnResponse(backend, spawn, result.Session),
 		Mode:          string(result.Mode),
 		ReplayedTurns: int32(result.ReplayedTurns),
 		OmittedTurns:  int32(result.OmittedTurns),
-	}, nil
+	}
+}
+
+// withHeldResume adds to the refusal of a check the result of the resume that
+// started the session here, or a result without a session while that resume is
+// still running. A caller that never got the result learns from it which
+// credential grant the session holds.
+func (s *GRPCSpawnServer) withHeldResume(
+	refusal error, tenantID, backend string, req *orchestration.ResumeRequest) error {
+	if status.Code(refusal) != codes.AlreadyExists {
+		return refusal
+	}
+	// A resume stores its result before it stops counting as running, so this
+	// order misses neither.
+	_, running := s.runtime.resuming.Load(req.SessionID)
+	detail := &proto.ResumeSessionResponse{}
+	if done := s.runtime.completedResume(req.SessionID); done != nil && done.tenantID == tenantID {
+		detail = resumeResponse(backend, req.Spawn, done.result)
+	} else if !running {
+		return refusal
+	}
+	detailed, err := status.Convert(refusal).WithDetails(detail)
+	if err != nil {
+		return refusal
+	}
+	return detailed.Err()
 }
 
 // resumeRefusal is the answer for a session that was not resumed because of err.

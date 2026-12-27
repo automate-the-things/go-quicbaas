@@ -265,7 +265,8 @@ func (s *agentServiceImpl) concludeSession(
 			// Teardown succeeded and the durable half is still owed — the
 			// winner's store write failed. Retry that alone, under the WINNER's
 			// reason.
-			return false, s.finishDurable(ctx, mem, tenantID, storageTenant, sessionID, owner.reason)
+			return false, s.completeConclusion(
+				ctx, mem, tenantID, storageTenant, sessionID, owner.reason, backend)
 		}
 
 		// A CLAIM MAY NOT BE ANSWERED FROM AN ASSUMPTION. This caller lost, so
@@ -275,7 +276,7 @@ func (s *agentServiceImpl) concludeSession(
 		// backend.Close meant an operator could hold a successful close for a
 		// session whose teardown then failed and left the agent running.
 		if owner != nil {
-			return false, s.awaitConclusion(ctx, mem, owner, tenantID, storageTenant, sessionID)
+			return false, s.awaitConclusion(ctx, mem, owner, tenantID, storageTenant, sessionID, backend)
 		}
 
 		// conclusionMu makes an elected-but-unpublished owner unreachable in
@@ -324,18 +325,13 @@ func (s *agentServiceImpl) concludeSession(
 		return false, teardownErr
 	}
 
-	skippedProcess := mem.resumable.Load()
-	if err := s.finishDurable(ctx, mem, tenantID, storageTenant, sessionID, owned.reason); err != nil {
+	if err := s.completeConclusion(
+		ctx, mem, tenantID, storageTenant, sessionID, owned.reason, backend); err != nil {
 		// The teardown stands — `concluded` is deliberately NOT released, or
 		// the next caller would tear down a process that is already gone. What
 		// is owed is the durable half, and the next caller will retry exactly
 		// that.
 		return false, err
-	}
-	if skippedProcess {
-		if err := s.endResumedUnderClose(ctx, mem, storageTenant, sessionID, backend); err != nil {
-			return true, err
-		}
 	}
 	return true, nil
 }
@@ -431,8 +427,11 @@ func (s *agentServiceImpl) finishDurable(
 		// would make such a session permanently unconcludable, which is the
 		// stranded state in the other direction: retryable-until-confirmed only
 		// helps if "confirmed" is reachable.
-		if err := s.store.ConcludeSession(ctx, storageTenant, sessionID, reason); err != nil &&
+		if err := s.commitConclusion(ctx, mem, storageTenant, sessionID, reason); err != nil &&
 			!errors.Is(err, ErrAgentStoreNotFound) {
+			if errors.Is(err, errTeardownOutdated) {
+				return err
+			}
 			return &AgentServiceError{
 				Sentinel: ErrAgentServiceUnavailable,
 				Message: "session " + sessionID + " was concluded (" + reason.String() +
@@ -465,15 +464,23 @@ func (s *agentServiceImpl) finishDurable(
 // record at boot and its agent is recreated on the next prompt — so asking the
 // backend to close it fails with "session not found" and would leave the record
 // open. Concluding it is the operator declining the resume, which is a
-// legitimate ending and needs no teardown.
+// legitimate ending and needs no teardown. The exception is a session whose
+// node was asked for a resume and whose answer never arrived: the node says
+// what it holds (endUnresolvedResume).
 func (s *agentServiceImpl) concludeBackend(
 	ctx context.Context,
 	mem *sessionRecord,
 	storageTenant, sessionID string,
 	backend AgentBackend,
 ) error {
-	if err := s.refreshNodeSessionTeardown(ctx, mem, storageTenant, sessionID); err != nil {
+	teardown, err := s.refreshNodeSessionTeardown(ctx, mem, storageTenant, sessionID)
+	if err != nil {
 		return err
+	}
+	if backend != nil && teardown != nil && teardown.unresolved != nil {
+		if err := s.endUnresolvedResume(ctx, mem, teardown, backend); err != nil {
+			return err
+		}
 	}
 	if backend != nil && !mem.resumable.Load() {
 		// A teardown failure is RETURNED, not logged and stepped over: the
@@ -519,6 +526,9 @@ func (s *agentServiceImpl) concludeBackend(
 	// The named workspace's spec directory goes with the process that read
 	// it: it holds the forge token, and nothing after the teardown needs it.
 	mem.workspace.Release()
+	if teardown != nil {
+		mem.teardown.Store(teardown)
+	}
 	return nil
 }
 
@@ -954,6 +964,7 @@ func (s *agentServiceImpl) awaitConclusion(
 	mem *sessionRecord,
 	owner *sessionConclusion,
 	tenantID, storageTenant, sessionID string,
+	backend AgentBackend,
 ) error {
 	select {
 	case <-owner.done:
@@ -978,7 +989,7 @@ func (s *agentServiceImpl) awaitConclusion(
 	// The teardown succeeded and the durable half may still be owed. Recording
 	// it is idempotent and is what turns "the owner said it worked" into a
 	// confirmed close; if it fails, that failure is this caller's answer.
-	return s.finishDurable(ctx, mem, tenantID, storageTenant, sessionID, owner.reason)
+	return s.completeConclusion(ctx, mem, tenantID, storageTenant, sessionID, owner.reason, backend)
 }
 
 // concluded reports whether a published conclusion's teardown attempt has
