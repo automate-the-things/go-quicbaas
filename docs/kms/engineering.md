@@ -79,8 +79,9 @@ exportable with `ErrForbidden`; it refuses with `ErrForbidden` too when the
 record cannot be read. The `Exportable` flag in the cached quicbaas key metadata
 does not decide export: it can be stale or rebuilt without the flag.
 
-No export returns a key today. go-xkms offers no call that returns the wrapped
-material of a key this backend stores, so an `ExportKey` that passes every check
+No export returns a key today. go-xkms lists the symmetric keys this backend
+stores without their algorithm and exportable flag, so its own wrapped exports
+(`ExportKey`, `WrapKeyByID`) refuse them. An `ExportKey` that passes every check
 (tenant scope, state, exportability, wrapping key) answers `ErrNotImplemented`
 with the reason and writes a failed export to the audit record. No other value
 is returned in place of the key. [api.md](api.md) lists the answer per transport.
