@@ -1,90 +1,54 @@
 # Time Series — User Guide
 
-> **Status: NORMATIVE** · Last verified: 2026-08-19
-> Task-oriented usage, in the order tasks are done. Feature folder: `docs/timeseries/`.
+> **Status: NORMATIVE** · Last verified: 2026-12-23
 
-QuicBaaS provides native time series data storage with Raft consensus, multi-shard routing, and automatic retention enforcement.
+Store numbers with a time and tags, and read them back as ranges or
+aggregates. A metric is a named series, for example `cpu.usage`. Tags such as
+`host=server1` separate the series of one metric.
 
-## Features
+## Prerequisites
 
-- **Raft Consensus**: All writes are replicated across the cluster for strong consistency
-- **Multi-Shard Routing**: FNV-64a hash-based routing distributes metrics across shards
-- **Retention Policies**: Automatic expiration and deletion of old data
-- **Aggregation**: Built-in aggregation functions (avg, sum, min, max, count)
-- **Tag-Based Filtering**: Dimensional filtering and grouping by tags
+- A server with time series turned on: `enabled: true` in the `timeseries`
+  block of its configuration, or `QUICBAAS_TIMESERIES_ENABLED=true`.
+- A login with the permissions `timeseries:write` and `timeseries:query`, and
+  `timeseries:delete_series` to delete.
+- The server's gRPC address. The commands do not work over the Unix socket.
 
-## Quick Start
-
-### Write Data
-
-```bash
-# Write a single data point
-quicbaas ts write --metric cpu.usage --value 75.5 --tags host=server1,region=us-east-1
-
-# Write batch from JSON file
-quicbaas ts write-batch points.json
-```
-
-### Query Data
+## First run
 
 ```bash
-# Query with time range
-quicbaas ts query --metric cpu.usage \
-  --start-time "2024-01-15T00:00:00Z" \
-  --end-time "2024-01-15T23:59:59Z"
+# Write a point
+quicbaas ts write --transport grpc --address kms.example.com:9443 --tls \
+  --metric cpu.usage --value 75.5 --tags host=server1
 
-# Query with aggregation
-quicbaas ts query --metric cpu.usage \
-  --start-time "2024-01-15T00:00:00Z" \
-  --end-time "2024-01-15T23:59:59Z" \
-  --aggregation avg \
-  --interval 3600
+# Read it back
+quicbaas ts query --transport grpc --address kms.example.com:9443 --tls \
+  --metric cpu.usage --start 2024-01-15T00:00:00Z --end 2030-01-01T00:00:00Z
 ```
 
-### Configure Retention
+Use your server's own gRPC port.
 
-```bash
-# Set 30-day retention with 1-minute resolution
-quicbaas ts set-retention --metric cpu.usage \
-  --duration-sec 2592000 \
-  --resolution-sec 60
-```
+## Common tasks
 
-## Documentation
+Add the connection flags above to each command.
 
-- [Architecture](architecture.md) - Raft consensus, shard routing, data flow
-- [Retention](engineering.md) - Retention policies and enforcement
-- [CLI Reference](cli.md) - Complete CLI documentation
+| Task | Command |
+|---|---|
+| Write many points | `quicbaas ts write-batch points.json` |
+| Average per five minutes | `quicbaas ts query --metric cpu.usage --start ... --end ... --aggregation avg --interval 300` |
+| Set the retention policy to 30 days | `quicbaas ts set-retention cpu.usage --duration 2592000 --resolution 60` |
+| See the metrics | `quicbaas ts list-metrics` |
+| Delete a time range | `quicbaas ts delete --metric cpu.usage --start ... --end ...` |
 
-## Key Concepts
+`delete` does not ask for confirmation. Give both `--start` and `--end`: with
+only one of them it deletes the whole series. The [CLI page](cli.md) has every
+flag.
 
-### Metrics
+## Troubleshooting
 
-A metric is a named time series (e.g., `cpu.usage`, `memory.used`). Each metric can have multiple data points with timestamps and tags.
-
-### Tags
-
-Tags are key-value pairs that provide dimensions for filtering and grouping (e.g., `host=server1`, `region=us-east`).
-
-### Data Points
-
-A data point consists of:
-- Metric name
-- Timestamp (RFC3339 format)
-- Value (float64)
-- Tags (optional)
-
-### Retention Policies
-
-Retention policies control:
-- **Duration**: How long to keep data (in seconds)
-- **Resolution**: Data point granularity for downsampling
-
-## Consistency Guarantees
-
-All write operations (WritePoint, WriteBatch, DeleteSeries, SetRetention) go through Raft consensus, ensuring:
-
-- Strong consistency across all replicas
-- Durability after commit
-- Ordered operations
-- Automatic failover
+| Message | Do this |
+|---|---|
+| `unsupported transport: unix` | Add `--transport grpc` and `--address` |
+| `REST transport is not yet implemented` | Use `--transport grpc` |
+| `is not yet implemented for MCP transport` | Use `--transport grpc` for `delete` and `list-metrics` |
+| Permission denied on a query | Queries need `timeseries:write` over REST; ask for that permission |
