@@ -1,6 +1,6 @@
 # Plugin providers
 
-> **Status: NORMATIVE** · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Last verified: 2026-12-27
 > Planned. Only the part under [On main](#on-main) exists.
 
 ## Scope
@@ -9,7 +9,9 @@ Providers that sit behind a network protocol and hold only their own credentials
 
 ## On main
 
-- `pkg/notify` has one built-in notification channel, Slack. No provider can be supplied from outside the build.
+- `pkg/notify` defines the interface `Channel` for a notification channel. Two types implement it: `SlackChannel` in `pkg/notify` and `NotifyChannel`, over Signal, in `pkg/signalbridge`. No command and no daemon constructs either one. There is no webhook or mail channel.
+- `pkg/inference` keeps a registry of inference providers by name. An adapter compiled into a build registers there with `Register`, which `sdk/go/inference` re-exports; no adapter in this repository does.
+- There is no provider point, and no provider can be supplied from outside the build.
 
 ## Acceptance
 
@@ -26,6 +28,8 @@ Key custody by another system is reached only through go-xkms `kmip-backend` or 
 A DNS provider plugin implements go-xkms's provider contract for record sets (go-xkms `dns01-provider-tags`). The contract and the cloud providers' code are written once, in go-xkms, and a first-party DNS provider plugin is that code behind the plugin protocol; row `dns` chooses the provider per trusted domain
 
 Mail is a notification provider. `quicbaas.smtp` sends, from the tenant's mail sender address (`trusted-domains`), and is compiled in, because it must reach any mail server; `quicbaas.smtpd` receives as a sandboxed plugin, and its port is the host's listener (`plugin-ingress`)
+
+Notification is one provider point. Its contract and its exported suite are the point's. Slack and a signed webhook are built-in providers; `quicbaas.smtp` and `quicbaas.signal` are plugins of ours. A channel is chosen by configuration by its name or plugin id, and there is no second registry of channels. No cloud SDK is linked for notification: a cloud's messaging service is reached by SMTP or a webhook
 
 Seam: go-xkms's DNS-01 provider suite, re-exported through `sdk/go`
 
