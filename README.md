@@ -15,7 +15,7 @@ over gRPC, REST, QUIC, MCP or a Unix socket, or embed it in process.
 ## Features
 
 - **Key-value store** with versions, compare-and-swap transactions, batches,
-  leases and watches. Storage backends are `memory`, `file` and `pebble`.
+  leases and watches, stored in PebbleDB.
 - **Clustering** with Raft consensus (`quicbaasd node` and `quicbaasd cluster`).
 - **Vector search** with namespaces, similarity search and hybrid search with
   metadata filters. See [docs/vector/engineering.md](docs/vector/engineering.md)
@@ -58,7 +58,7 @@ make build-standard    # No vector, RAG or MCP
 make build-cluster     # Same as make build
 make build-enterprise  # Adds AWS, GCP, Azure and Vault KMS and storage
 make build-full        # build-enterprise plus PKCS#11, quantum and Redis L2 cache
-make build-fips        # bin/quicbaasd-fips, built with GOFIPS140=latest
+make build-fips        # bin/quicbaasd-fips and bin/quicbaas-fips, built with GOFIPS140=latest
 make build-static      # Static quicbaasd and quicbaas binaries for containers
 ```
 
@@ -115,7 +115,7 @@ for the full tag reference.
 
 | Flag | Default | Meaning |
 |------|---------|---------|
-| `--config` | none | YAML config file |
+| `--config` | see [Configuration](#configuration) | YAML config file |
 | `--data-dir` | `./data` | Data directory |
 | `--grpc-port` | `server.grpc.port` (`9443`) | gRPC port; `0` serves gRPC on the Unix socket only |
 | `--http-port` | `server.rest.port` (`8443`) | REST port; `0` turns REST off |
@@ -135,22 +135,38 @@ A new server must be initialized and unsealed before it serves data. See
 
 ### Configuration
 
-Settings come from the file given with `--config`. In the config defaults the
-server listens on `127.0.0.1`, gRPC on 9443, REST on 8443 and MCP on 11443.
-Storage defaults:
+Settings come from the file given with `--config`. Without the flag,
+`quicbaasd` looks for `quicbaas.yaml` or `config.yaml` in `/etc/quicbaas`,
+`~/.quicbaas` and the working directory, and runs on its defaults when it finds
+neither. By default the server listens on `127.0.0.1`, gRPC on 9443, REST on
+8443 and MCP on 11443. Storage settings, with example directories:
 
 ```yaml
 storage:
-  backend: pebble            # memory, file or pebble
   data_dir: /var/lib/quicbaas
-  wal_dir: /var/lib/quicbaas/wal
+  wal_dir: /var/lib/quicbaas/wal   # <data_dir>/wal when only data_dir is set
   cache_size: 268435456      # 256 MB
   sync_writes: false
   compression_type: snappy
 ```
 
-Raft is not a storage backend: the server mode (`standalone`, `cluster` or
-`devcluster`) picks it. Environment variables named `QUICBAAS_*` override
+The command picks the server mode and the storage backend: `start`, `node` and
+`cluster` each store in PebbleDB, whatever `server.mode` and `storage.backend`
+say in the file.
+
+Vector search, time series and backup are off until the configuration turns
+them on:
+
+```yaml
+vector:
+  enabled: true
+timeseries:
+  enabled: true
+backup:
+  enabled: true
+```
+
+Environment variables named `QUICBAAS_*` override
 some keys; [docs/README.md](docs/README.md) says which ones.
 
 ### Three-node cluster with Docker Compose
@@ -171,6 +187,7 @@ The CLI talks to the Unix socket by default. Use `--transport` (`unix`,
 ```bash
 quicbaas --address /tmp/quicbaas.sock data put users 1 '{"name":"Alice"}'
 quicbaas --address /tmp/quicbaas.sock data get users 1
+# The vector commands need vector.enabled: true on the server
 quicbaas --address /tmp/quicbaas.sock vector namespace create docs --dimension 3
 quicbaas --address /tmp/quicbaas.sock vector upsert docs doc-1 --vector "0.1,0.2,0.3" --metadata title=intro
 quicbaas --address /tmp/quicbaas.sock vector search similar docs --vector "0.1,0.2,0.3" --k 10
