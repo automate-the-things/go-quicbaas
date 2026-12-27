@@ -1,12 +1,13 @@
 # Attestation — CLI
 
-> **Status: NORMATIVE** · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Last verified: 2026-12-27
 > Every verb and flag, with runnable examples. Feature folder: `docs/attestation/`.
 
 `quicbaas attestation` routes through the active `--transport` and acts on the
 authenticated tenant. The global `--tenant` flag has **no effect** on these
 verbs: the server reads the tenant from your credentials only. `--output`
-selects `table` (default), `json` or `yaml`.
+selects `table` (default), `json` or `yaml`; the two `delete` commands print a plain
+line whatever it says.
 
 | Command | Flags |
 |---|---|
@@ -34,7 +35,7 @@ The CLI rejects these locally and exits non-zero without contacting the server:
 - `reference-values put` without `--corim`; `appraise-quote` without
   `--ak-cert`, `--quote` or `--signature`; any named file that cannot be read.
 - `--nonce` that is not hex.
-- `--pcr` that is not `IDX=HEX` with a decimal index.
+- `--pcr` that is not `IDX=HEX` with a decimal index and a hex digest.
 
 `--kind` on `endorsement put` is checked by the server, which refuses a
 missing or unknown kind.
