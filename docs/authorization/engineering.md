@@ -62,6 +62,15 @@ refuses what the transport under it refuses.
   names the field and index. REST returns 400, gRPC `InvalidArgument`, MCP
   and embedded invalid input. Write the logic inline in one expression:
   `subject.role == admin or resource.owner == subject.id`.
+- **Conditions that do not parse.** A quoted value in a condition is a JSON
+  string in double quotes: `subject.attributes.department == "engineering"`.
+  In YAML, put the whole expression in single quotes. On create, update and
+  import, `PolicyEngine` compiles the policy alone before it is stored
+  (`iam.PolicyChecker`, implemented by `qrdbABACSync`). One that does not
+  compile, for example because a value is in single quotes, fails with
+  `ErrPolicyInvalid` (`ErrValidation` class) and `*iam.InvalidPolicyError`,
+  whose reason gives the byte offset. The client status is as for nested
+  conditions.
 - **Strict `spec_yaml`.** `iam.ParsePolicyYAML` decodes with known keys only,
   on REST create and update, gRPC create and `ValidatePolicy`, MCP create,
   validate and update, and embedded create. An unknown key, a typo, `all:`/`any:`/`none:` (also

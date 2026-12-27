@@ -103,7 +103,11 @@ The policy document is go-qrdb's schema
 ([policy schema](../../../go-qrdb/docs/auth/abac.md#policy-schema)).
 `iam.Policy.Validate` adds go-quicbaas's own checks: `apiVersion`,
 `metadata.name` and `metadata.tenant` are required, `kind` must be `Policy`,
-and there must be at least one rule.
+and there must be at least one rule. A create or update also compiles the new
+policy alone before it is stored (`qrdbABACSync.CheckPolicy`), so a policy
+with a condition that does not parse is refused as invalid input. When a
+policy already in the store prevents the reload, the write fails with an
+internal error (`ABACReloadError`), and only the server log names that policy.
 
 ### What reaches the decision
 
