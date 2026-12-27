@@ -33,7 +33,7 @@ quicbaas embedding generate <text>
 - `--input-type string`: Input type hint (document, query, code)
 - `--source string`: Source identifier (file path, URL, etc.)
 - `--language string`: Programming or natural language
-- `--cache-bypass`: Bypass cache and force regeneration
+- `--cache-bypass`: Send the request to the provider; the cache is neither read nor written
 
 #### Examples
 
@@ -64,7 +64,7 @@ quicbaas embedding batch <texts-json>
 
 #### Flags
 - `--provider string`: Embedding provider (voyage, openai, ollama, lmstudio)
-- `--cache-bypass`: Bypass cache and force regeneration
+- `--cache-bypass`: Send the request to the provider; the cache is neither read nor written
 
 #### Input Formats
 

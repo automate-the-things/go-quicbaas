@@ -295,7 +295,8 @@ type GenerateEmbeddingRequest struct {
 	// Language is the programming or natural language
 	Language string `json:"language,omitempty"`
 
-	// CacheBypass forces generation even if cached
+	// CacheBypass sends the request to the provider even if the answer is
+	// cached. The cache is neither read nor written.
 	CacheBypass bool `json:"cache_bypass,omitempty"`
 }
 
@@ -344,7 +345,8 @@ type BatchGenerateEmbeddingsRequest struct {
 	// Provider optionally specifies which provider to use
 	Provider EmbeddingProvider `json:"provider,omitempty"`
 
-	// CacheBypass forces generation even if cached
+	// CacheBypass sends the request to the provider even if the answer is
+	// cached. The cache is neither read nor written.
 	CacheBypass bool `json:"cache_bypass,omitempty"`
 }
 
