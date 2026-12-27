@@ -376,6 +376,33 @@ func TestIsIdentityHeader(t *testing.T) {
 	}
 }
 
+// TestServeHTTPStripsUnderscoreIdentityHeaders verifies that a name which a
+// backend reads as an identity header, because it takes "_" for "-", does not
+// reach it.
+func TestServeHTTPStripsUnderscoreIdentityHeaders(t *testing.T) {
+	backend := newCaptureBackend(t)
+	e, _ := newPublicEngine(t, backend.srv.URL)
+	names := []string{"X_TP_Client_ID", "X-TP_Client-ID", "X_Forwarded_Client_Cert"}
+	req := httptest.NewRequest(http.MethodGet, "http://svc.example.com/x", nil)
+	for _, n := range names {
+		req.Header.Set(n, "client")
+	}
+	req.Header.Set("X_Tpm", "keep")
+	rec := httptest.NewRecorder()
+	e.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", rec.Code)
+	}
+	for _, n := range names {
+		if got := backend.header().Get(n); got != "" {
+			t.Errorf("%s = %q reached the backend", n, got)
+		}
+	}
+	if got := backend.header().Get("X_Tpm"); got != "keep" {
+		t.Errorf("X_Tpm = %q, want keep", got)
+	}
+}
+
 func TestStripRequestPrefix(t *testing.T) {
 	tests := []struct {
 		name        string

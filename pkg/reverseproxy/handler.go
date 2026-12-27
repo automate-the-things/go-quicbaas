@@ -115,7 +115,10 @@ func stripIdentityHeaders(h http.Header) {
 	}
 }
 
+// isIdentityHeader reports whether k names an identity header. A backend may
+// read "_" in a header name as "-", so both spellings count.
 func isIdentityHeader(k string) bool {
+	k = strings.ReplaceAll(k, "_", "-")
 	if strings.EqualFold(k, headerForwardedClientCert) {
 		return true
 	}

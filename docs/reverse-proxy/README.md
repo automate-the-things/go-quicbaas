@@ -28,4 +28,4 @@ The engine imports no other package of this repository or of the platform. A hos
 
 If the meter refuses a listener, the engine does not start: a tenant's traffic is never served uncounted.
 
-The engine removes `X-Forwarded-Client-Cert` and every `X-TP-` header from each request it receives. It sets them again only from the identity `Auth` returned, so a backend can trust them.
+The engine removes `X-Forwarded-Client-Cert` and every `X-TP-` header from each request it receives, also where the name has `_` for `-`. It sets them again only from the identity `Auth` returned, so a backend can trust them.
