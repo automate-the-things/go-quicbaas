@@ -20,8 +20,8 @@ services on each transport, and which permission each needs.
 - **Embedded** — the in-process route `quicbaas.KMS/<Method>` or
   `quicbaas.Crypto/<Method>`.
 - **Permission** — the `resource:action` the server checks on the REST route.
-  MCP tools check their own `resource:action`, which can differ (for example
-  `quicbaas_kms_backend_status` needs `backends:read`).
+  gRPC methods and MCP tools check their own, listed under
+  [Permissions on gRPC and MCP](#permissions-on-grpc-and-mcp).
 - `MISSING` means the transport does not serve the capability.
 
 ## `quicbaas.KMS` — keys
@@ -52,18 +52,21 @@ SDK package `sdk/go/client/kms`.
 | Supported algorithms | `GET /api/v1/kms/algorithms` | `GetSupportedAlgorithms` | `quicbaas_kms_get_supported_algorithms` | `GetSupportedAlgorithms` | `keys:list` |
 | Backend status | `GET /api/v1/kms/backend/status` | `BackendStatus` | `quicbaas_kms_backend_status` | `BackendStatus` | `keys:get` |
 
-The server also serves these routes. The `quicbaas` CLI calls them over REST;
-the `kms.Client` type has no method for them.
+The server also serves these. The `kms.Client` type has no method for them.
+The `quicbaas` CLI has a verb for each except set default key, clear key safety
+and delete key policy.
 
 | Capability | REST and QUIC | gRPC and Unix | MCP | Embedded | Permission |
 |---|---|---|---|---|---|
-| Set key safety | `PUT /api/v1/kms/keys/{name}/safety` | MISSING | `quicbaas_kms_set_key_safety` | `SetKeySafety` | `keys:create` |
-| Clear key safety | `DELETE /api/v1/kms/keys/{name}/safety` | MISSING | `quicbaas_kms_clear_key_safety` | `ClearKeySafety` | `keys:delete` |
-| Safety check | `GET /api/v1/kms/safety/check` | MISSING | `quicbaas_kms_safety_check` | `SafetyCheck` | `keys:get` |
-| Safety report | `GET /api/v1/kms/safety/report` | MISSING | `quicbaas_kms_safety_report` | `SafetyReport` | `keys:get` |
-| Backend test | `POST /api/v1/kms/backend/test` | MISSING | `quicbaas_kms_backend_test` | `BackendTest` | `keys:create` |
-| Encrypt with a key | `POST /api/v1/kms/encrypt/{name}` | MISSING | `quicbaas_kms_encrypt` | MISSING | `keys:create` |
-| Decrypt with a key | `POST /api/v1/kms/decrypt/{name}` | MISSING | `quicbaas_kms_decrypt` | MISSING | `keys:create` |
+| Set default key | `PUT /api/v1/kms/keys/{name}/default` | MISSING | MISSING | MISSING | `keys:create` |
+| Set key safety | `PUT /api/v1/kms/keys/{name}/safety` | `SetKeySafety` | `quicbaas_kms_set_key_safety` | `SetKeySafety` | `keys:create` |
+| Clear key safety | `DELETE /api/v1/kms/keys/{name}/safety` | `ClearKeySafety` | `quicbaas_kms_clear_key_safety` | `ClearKeySafety` | `keys:delete` |
+| Safety check | `GET /api/v1/kms/safety/check` | `SafetyCheck` | `quicbaas_kms_safety_check` | `SafetyCheck` | `keys:get` |
+| Safety report | `GET /api/v1/kms/safety/report` | `SafetyReport` | `quicbaas_kms_safety_report` | `SafetyReport` | `keys:get` |
+| Backend test | `POST /api/v1/kms/backend/test` | `BackendTest` | `quicbaas_kms_backend_test` | `BackendTest` | `keys:create` |
+| Encrypt with a key | `POST /api/v1/kms/encrypt/{name}` | `Crypto/Encrypt` | `quicbaas_kms_encrypt` | MISSING | `keys:create` |
+| Decrypt with a key | `POST /api/v1/kms/decrypt/{name}` | `Crypto/Decrypt` | `quicbaas_kms_decrypt` | MISSING | `keys:create` |
+| Delete key policy | MISSING | `DeleteKeyPolicy` | MISSING | MISSING | — |
 
 ## `quicbaas.Crypto` — operations
 
@@ -73,23 +76,44 @@ SDK package `sdk/go/client/crypto`.
 |---|---|---|---|---|---|
 | Encrypt | `POST /api/v1/crypto/encrypt/{name}` | `Encrypt` | `quicbaas_crypto_encrypt` | `Encrypt` | `keys:create` |
 | Decrypt | `POST /api/v1/crypto/decrypt/{name}` | `Decrypt` | `quicbaas_crypto_decrypt` | `Decrypt` | `keys:create` |
-| Encrypt batch | `POST /api/v1/crypto/encrypt/{name}/batch` | MISSING | `quicbaas_crypto_encrypt_batch` | `EncryptBatch` | `keys:create` |
-| Decrypt batch | `POST /api/v1/crypto/decrypt/{name}/batch` | MISSING | `quicbaas_crypto_decrypt_batch` | `DecryptBatch` | `keys:create` |
+| Encrypt batch | `POST /api/v1/crypto/encrypt/{name}/batch` | `EncryptBatch` | `quicbaas_crypto_encrypt_batch` | `EncryptBatch` | `keys:create` |
+| Decrypt batch | `POST /api/v1/crypto/decrypt/{name}/batch` | `DecryptBatch` | `quicbaas_crypto_decrypt_batch` | `DecryptBatch` | `keys:create` |
 | Rewrap | `POST /api/v1/crypto/rewrap/{name}` | `Rewrap` | `quicbaas_crypto_rewrap` | `Rewrap` | `keys:create` |
 | Sign | `POST /api/v1/crypto/sign/{name}` | `Sign` | `quicbaas_crypto_sign` | `Sign` | `keys:create` |
 | Verify | `POST /api/v1/crypto/verify/{name}` | `Verify` | `quicbaas_crypto_verify` | `Verify` | `keys:create` |
-| Generate data key | `POST /api/v1/crypto/datakey/{name}` | `GenerateDataKey` | MISSING | `GenerateDataKey` | `keys:create` |
-| Generate wrapped data key | MISSING | MISSING | MISSING | `GenerateWrappedDataKey` | — |
-| Generate HMAC | MISSING | `GenerateHMAC` | MISSING | `GenerateHMAC` | — |
+| Generate data key | `POST /api/v1/crypto/datakey/{name}` | `GenerateDataKey` | `quicbaas_crypto_datakey` | `GenerateDataKey` | `keys:create` |
+| Generate wrapped data key | MISSING | `GenerateWrappedDataKey` | `quicbaas_crypto_datakey_wrapped` | `GenerateWrappedDataKey` | — |
+| Generate HMAC | MISSING | `GenerateHMAC` | `quicbaas_crypto_hmac` | `GenerateHMAC` | — |
 | Verify HMAC | MISSING | `VerifyHMAC` | `quicbaas_crypto_verify_hmac` | `VerifyHMAC` | — |
-| Generate random | `POST /api/v1/crypto/random` | `GenerateRandom` | MISSING | `GenerateRandom` | `keys:create` |
+| Generate random | `POST /api/v1/crypto/random` | `GenerateRandom` | `quicbaas_crypto_random` | `GenerateRandom` | `keys:create` |
 | Hash | `POST /api/v1/crypto/hash` | `Hash` | `quicbaas_crypto_hash` | `Hash` | `keys:create` |
 
-The MCP rows marked `MISSING` exist on the server under another name:
-`quicbaas_crypto_datakey`, `quicbaas_crypto_datakey_wrapped`,
-`quicbaas_crypto_hmac` and `quicbaas_crypto_random`. The SDK calls a name the
-server does not register, so the call fails. Call those tools by their server
-name from an MCP client.
+The gRPC server serves `EncryptBatch`, `DecryptBatch` and
+`GenerateWrappedDataKey`, but the Go SDK's gRPC and Unix transports do not call
+them: they answer with an unimplemented error.
+
+## Permissions on gRPC and MCP
+
+gRPC methods and MCP tools need these, which are not always the permission of
+the REST route:
+
+| Permission | Methods |
+|---|---|
+| `keys:create` | `GenerateKey` |
+| `keys:import` | `ImportKey` |
+| `keys:export` | `ExportKey` |
+| `keys:unwrap` | `UnwrapKey`, `Rewrap` |
+| `keys:get` | `GetKey`, `GetPublicKey`, `GetKeyMetadata`, `GetKeyPolicy`, `GetKeyRotationPolicy`, `SafetyCheck`, `SafetyReport` |
+| `keys:list` | `ListKeys`, `ListKeyVersions`, `GetSupportedAlgorithms` |
+| `keys:rotate` | `RotateKey`, `UpdateKeyStatus`, `UpdateKeyMetadata`, `SetKeyPolicy`, `SetKeyRotationPolicy`, `SetKeySafety`, `ClearKeySafety` |
+| `keys:delete` | `DeleteKey`, `RevokeKey`, `DeleteKeyRotationPolicy`, `DeleteKeyPolicy` |
+| `keys:encrypt` | `Encrypt`, `EncryptBatch` |
+| `keys:decrypt` | `Decrypt`, `DecryptBatch` |
+| `keys:sign` | `Sign`, `GenerateHMAC`, `Hash` |
+| `keys:verify` | `Verify`, `VerifyHMAC` |
+| `keys:derive` | `GenerateDataKey`, `GenerateRandom` |
+| `keys:wrap` | `GenerateWrappedDataKey` |
+| `backends:read` | `BackendStatus`, `BackendTest` |
 
 ## Request and response schemas
 
@@ -107,10 +131,14 @@ encryption keys are in
 
 A sign request accepts:
 
-- `padding` — `PKCS1V15` (the default) or `PSS`. RSA keys only.
+- `padding` — `PKCS1V15` (the default) or `PSS`. RSA keys only. Naming either
+  one needs `SHA256`, `SHA384` or `SHA512` as `hash_algorithm`.
 - `pss_salt_length` — the salt in bytes. 0 means the hash length. -1 means
   the signer chooses, capped at the hash length in FIPS mode.
 - `mgf1_hash` — empty, or equal to `hash_algorithm`.
+
+`pss_salt_length` and `mgf1_hash` are refused without `PSS`. On gRPC the
+padding is the enum `SIGNATURE_PADDING_PKCS1V15` or `SIGNATURE_PADDING_PSS`.
 
 The reply carries `padding` and `pss_salt_length`, the padding and salt the
 server applied. A key manager that cannot sign with PSS refuses the request
