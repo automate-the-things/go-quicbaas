@@ -23,6 +23,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
 	"github.com/jeremyhahn/go-quicbaas/pkg/secrets"
 )
 
@@ -104,7 +105,7 @@ func TestStartSecrets_TheNodesSealCounts(t *testing.T) {
 	srv.config.Seal.Enabled = false
 	require.NoError(t, srv.startSecrets())
 
-	ctx := context.Background()
+	ctx := auth.NewSystemContext(context.Background())
 	require.NoError(t, srv.secretsManager.Store(ctx, "app/db", map[string][]byte{"password": []byte("v")}, nil))
 	data, _, err := srv.secretsManager.Get(ctx, "app/db")
 	require.NoError(t, err)
@@ -115,7 +116,7 @@ func TestStartSecrets_WithSealStores(t *testing.T) {
 	srv := withSealedSecretsTestNode(t)
 	require.NoError(t, srv.startSecrets())
 
-	ctx := context.Background()
+	ctx := auth.NewSystemContext(context.Background())
 	require.NoError(t, srv.secretsManager.Store(ctx, "app/db", map[string][]byte{"password": []byte("v")}, nil))
 	data, _, err := srv.secretsManager.Get(ctx, "app/db")
 	require.NoError(t, err)
