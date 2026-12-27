@@ -791,10 +791,9 @@ QuicBaaS uses Go build tags for modular compilation. This allows you to customiz
 
 | Tag | Default | Description |
 |-----|---------|-------------|
-| `awss3` | OFF | AWS S3 object storage |
+| `awss3` | OFF | AWS S3 and S3-compatible object storage |
 | `gcpstorage` | OFF | GCP Cloud Storage |
 | `azureblob` | OFF | Azure Blob Storage |
-| `minio` | OFF | MinIO object storage |
 
 #### Test Tags
 

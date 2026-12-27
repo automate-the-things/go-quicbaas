@@ -4852,7 +4852,7 @@ config.MaxOpenFiles = 500
 | Document | Description |
 |----------|-------------|
 | [Architecture](architecture.md) | Detailed storage architecture and design |
-| Object Storage | External object storage backends (S3, GCS, Azure, MinIO) |
+| Object Storage | External object storage backends (S3, GCS, Azure) |
 | Vector Storage | Vector database storage schema |
 | Performance Analysis | Vector performance tuning |
 

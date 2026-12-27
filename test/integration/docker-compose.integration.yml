@@ -173,7 +173,7 @@ services:
       additional_contexts:
         gocache: ${IT_GOCACHE_DIR:-../../build/docker/gocache-seed}
       args:
-        BUILD_TAGS: "${BUILD_TAGS:-local quic raft rest rag timeseries vector qrdb_vector iam mcp hashicorpmetrics codec_json codec_yaml codec_toml codec_msgpack codec_bson codec_cbor codec_protobuf gms_pure_go awss3 gcpstorage azureblob minio}"
+        BUILD_TAGS: "${BUILD_TAGS:-local quic raft rest rag timeseries vector qrdb_vector iam mcp hashicorpmetrics codec_json codec_yaml codec_toml codec_msgpack codec_bson codec_cbor codec_protobuf gms_pure_go awss3 gcpstorage azureblob}"
       secrets:
         - gomodauth
     hostname: integration-test
@@ -263,8 +263,6 @@ services:
       - AZURITE_ENDPOINT=http://azurite:10000
       - AZURE_STORAGE_CONNECTION_STRING=DefaultEndpointsProtocol=http;AccountName=devstoreaccount1;AccountKey=Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==;BlobEndpoint=http://azurite:10000/devstoreaccount1;
       - MINIO_ENDPOINT=minio:9000
-      - MINIO_ACCESS_KEY=minioadmin
-      - MINIO_SECRET_KEY=minioadmin
 
       # Go build cache on a named volume, shared with the prebuild-only run (#3002)
       - GOCACHE=/go-build-cache
@@ -463,8 +461,6 @@ services:
       - STORAGE_EMULATOR_HOST=http://fake-gcs-server:4443
       - AZURITE_ENDPOINT=http://azurite:10000
       - MINIO_ENDPOINT=minio:9000
-      - MINIO_ACCESS_KEY=minioadmin
-      - MINIO_SECRET_KEY=minioadmin
     # Data and WAL on tmpfs: every quorum write is synced, and the runner's disk made each one slow. This list
     # replaces the node-hardening anchor's, so it keeps /tmp.
     tmpfs:
@@ -590,8 +586,6 @@ services:
       - STORAGE_EMULATOR_HOST=http://fake-gcs-server:4443
       - AZURITE_ENDPOINT=http://azurite:10000
       - MINIO_ENDPOINT=minio:9000
-      - MINIO_ACCESS_KEY=minioadmin
-      - MINIO_SECRET_KEY=minioadmin
     # Data and WAL on tmpfs: every quorum write is synced, and the runner's disk made each one slow. This list
     # replaces the node-hardening anchor's, so it keeps /tmp.
     tmpfs:
@@ -719,8 +713,6 @@ services:
       - STORAGE_EMULATOR_HOST=http://fake-gcs-server:4443
       - AZURITE_ENDPOINT=http://azurite:10000
       - MINIO_ENDPOINT=minio:9000
-      - MINIO_ACCESS_KEY=minioadmin
-      - MINIO_SECRET_KEY=minioadmin
     # Data and WAL on tmpfs: every quorum write is synced, and the runner's disk made each one slow. This list
     # replaces the node-hardening anchor's, so it keeps /tmp.
     tmpfs:
@@ -829,8 +821,6 @@ services:
       - STORAGE_EMULATOR_HOST=http://fake-gcs-server:4443
       - AZURITE_ENDPOINT=http://azurite:10000
       - MINIO_ENDPOINT=minio:9000
-      - MINIO_ACCESS_KEY=minioadmin
-      - MINIO_SECRET_KEY=minioadmin
     # Data and WAL on tmpfs: every quorum write is synced, and the runner's disk made each one slow. This list
     # replaces the node-hardening anchor's, so it keeps /tmp.
     tmpfs:
@@ -949,8 +939,6 @@ services:
       - STORAGE_EMULATOR_HOST=http://fake-gcs-server:4443
       - AZURITE_ENDPOINT=http://azurite:10000
       - MINIO_ENDPOINT=minio:9000
-      - MINIO_ACCESS_KEY=minioadmin
-      - MINIO_SECRET_KEY=minioadmin
     # Data and WAL on tmpfs: every quorum write is synced, and the runner's disk made each one slow. This list
     # replaces the node-hardening anchor's, so it keeps /tmp.
     tmpfs:
@@ -1066,8 +1054,6 @@ services:
       - STORAGE_EMULATOR_HOST=http://fake-gcs-server:4443
       - AZURITE_ENDPOINT=http://azurite:10000
       - MINIO_ENDPOINT=minio:9000
-      - MINIO_ACCESS_KEY=minioadmin
-      - MINIO_SECRET_KEY=minioadmin
     # Data and WAL on tmpfs: every quorum write is synced, and the runner's disk made each one slow. This list
     # replaces the node-hardening anchor's, so it keeps /tmp.
     tmpfs:

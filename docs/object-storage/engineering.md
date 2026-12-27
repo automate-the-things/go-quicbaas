@@ -80,14 +80,15 @@ object_storage:
         path: /data/object-cache
         max_size: 10737418240  # 10GB
 
-    minio-dev:
-      type: minio
+    s3-compatible-dev:
+      type: s3
       config:
-        endpoint: minio.internal:9000
+        endpoint: https://storage.internal:9000
         bucket: quicbaas
-        access_key: ${MINIO_ACCESS_KEY}
-        secret_key: ${MINIO_SECRET_KEY}
-        use_ssl: false
+        region: us-east-1
+        access_key: ${S3_ACCESS_KEY}
+        secret_key: ${S3_SECRET_KEY}
+        force_path_style: true
 
   # Cluster-wide defaults
   defaults:
@@ -242,19 +243,21 @@ backends:
       file_mode: 0644
 ```
 
-### MinIO Backend
+### S3-Compatible Server
+
+An S3-compatible server is the `s3` type with an `endpoint`:
 
 ```yaml
 backends:
-  minio-dev:
-    type: minio
+  s3-compatible-dev:
+    type: s3
     config:
-      endpoint: minio.internal:9000       # Required
-      bucket: quicbaas                    # Required
-      access_key: ${MINIO_ACCESS_KEY}     # Required
-      secret_key: ${MINIO_SECRET_KEY}     # Required
-      use_ssl: false
-      region: us-east-1
+      endpoint: https://storage.internal:9000   # Required
+      bucket: quicbaas                          # Required
+      region: us-east-1                         # Required
+      access_key: ${S3_ACCESS_KEY}
+      secret_key: ${S3_SECRET_KEY}
+      force_path_style: true                    # The bucket is in the path
 ```
 
 ## Defaults Configuration

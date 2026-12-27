@@ -11,7 +11,7 @@ Distributed object storage with location-agnostic keys, multi-backend support, a
 |---------|-------------|
 | Location-Agnostic Keys | Object identity (`namespace:path`) separate from storage location |
 | Internal Catalog | Source of truth tracking all object locations, replicas, and archives |
-| Multi-Backend Support | S3, GCS, Azure Blob, MinIO, and local filesystem |
+| Multi-Backend Support | S3 and S3-compatible servers, GCS, Azure Blob, and local filesystem |
 | Automatic Replication | Sync/async replication across backends with configurable policies |
 | Storage Tiering | Automatic archival to cold storage based on access patterns |
 | Transparent Encryption | KMS-integrated encryption with hierarchical key management |
@@ -46,7 +46,7 @@ Distributed object storage with location-agnostic keys, multi-backend support, a
 │  └─────────────────────────────────────────────────────────┘  │
 │  ┌─────────────────────────────────────────────────────────┐  │
 │  │                    Backend Manager                      │  │
-│  │  - Multi-backend access (S3, GCS, Azure, Local, MinIO)  │  │
+│  │  - Multi-backend access (S3, GCS, Azure, Local)         │  │
 │  │  - Health monitoring and failover                       │  │
 │  │  - Backend selection based on criteria                  │  │
 │  └─────────────────────────────────────────────────────────┘  │
@@ -131,10 +131,9 @@ The key identifies **what** the object is. The catalog tracks **where** it's sto
 | Backend | Type | Use Case |
 |---------|------|----------|
 | `local` | Local filesystem | Development, edge nodes, caching |
-| `s3` | Amazon S3 | Primary cloud storage |
+| `s3` | Amazon S3, or an S3-compatible server by its `endpoint` | Primary cloud storage, self-hosted storage |
 | `gcs` | Google Cloud Storage | GCP deployments |
 | `azure` | Azure Blob Storage | Azure deployments |
-| `minio` | MinIO | Self-hosted S3-compatible |
 | `memory` | In-memory | Testing only |
 
 ## Configuration Layers

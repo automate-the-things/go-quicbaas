@@ -98,8 +98,7 @@ func TestLocalStorage_Close(t *testing.T) {
 // TestObjstoreSettings_MapsSnakeCaseKeys: QuicBaaS backup configs use
 // snake_case keys (access_key, use_ssl, account_name, container, ...), while
 // go-objstore reads camelCase ones (accessKey, useSSL, accountName,
-// containerName). Without the mapping a MinIO target fails with "accessKey not
-// set" and S3/Azure silently drop credentials and path style.
+// containerName). Without the mapping S3 and Azure silently drop credentials and path style.
 func TestObjstoreSettings_MapsSnakeCaseKeys(t *testing.T) {
 	got := objstoreSettings(map[string]string{
 		"bucket":            "b",

@@ -635,18 +635,18 @@ func TestBackupCreateWithStorageFlags(t *testing.T) {
 			},
 		},
 		{
-			name:        "create backup with MinIO storage",
+			name:        "create backup with S3-compatible storage",
 			args:        []string{"test-backup"},
-			storageType: "minio",
-			bucket:      "minio-bucket",
+			storageType: "s3",
+			bucket:      "compat-bucket",
 			endpoint:    "localhost:9000",
 			compression: "zstd",
 			encryption:  "none",
 			expectError: false,
 			validateRequest: func(t *testing.T, req *BackupCreateRequest) {
-				assert.Equal(t, "minio", req.StorageType)
+				assert.Equal(t, "s3", req.StorageType)
 				assert.NotNil(t, req.StorageConfig)
-				assert.Equal(t, "minio-bucket", req.StorageConfig["bucket"])
+				assert.Equal(t, "compat-bucket", req.StorageConfig["bucket"])
 				assert.Equal(t, "localhost:9000", req.StorageConfig["endpoint"])
 			},
 		},

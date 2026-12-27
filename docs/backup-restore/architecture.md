@@ -44,7 +44,6 @@ QuicBaaS supports multiple storage backends for backup storage:
 | **S3** | Amazon S3 or S3-compatible storage | `s3` |
 | **GCS** | Google Cloud Storage | `gcs` |
 | **Azure** | Azure Blob Storage | `azure` |
-| **MinIO** | Self-hosted S3-compatible storage | `minio` |
 
 #### Local Storage Configuration
 
@@ -94,16 +93,20 @@ backup:
     prefix: backups
 ```
 
-#### MinIO Configuration
+#### S3-Compatible Server Configuration
+
+An S3-compatible server is reached by the `s3` backend with an `endpoint`.
 
 ```yaml
 backup:
-  storage_backend: minio
+  storage_backend: s3
   storage_config:
-    endpoint: minio.example.com:9000
+    endpoint: storage.example.com:9000
     bucket: quicbaas-backups
-    access_key: ${MINIO_ACCESS_KEY}
-    secret_key: ${MINIO_SECRET_KEY}
+    region: us-east-1        # Required
+    access_key: ${S3_ACCESS_KEY}
+    secret_key: ${S3_SECRET_KEY}
+    use_path_style: true     # The bucket is in the path, not in the host name
     use_ssl: true
     prefix: backups
 ```

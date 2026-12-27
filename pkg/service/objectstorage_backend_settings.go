@@ -65,10 +65,6 @@ var backendSettingsByType = map[string]backendSettingNames{
 		settings:    []string{"bucket", "region", "endpoint", "forcePathStyle"},
 		credentials: []string{"accessKey", "secretKey"},
 	},
-	"minio": {
-		settings:    []string{"bucket", "region", "endpoint"},
-		credentials: []string{"accessKey", "secretKey"},
-	},
 	"gcs": {
 		settings: []string{"bucket", "skip_client"},
 	},
@@ -180,7 +176,7 @@ func checkBackendSettings(backendType string, settings map[string]string, allowC
 	names, ok := backendSettingsByType[strings.ToLower(backendType)]
 	if !ok {
 		return api.NewInvalidInputError(fmt.Sprintf(
-			"backend type %q is unknown, so its setting %q is refused", backendType, keys[0]))
+			"backend type %q is unknown, so its setting %q is refused; %s", backendType, keys[0], api.S3CompatibleHint))
 	}
 	for _, key := range keys {
 		if containsName(names.credentials, key) {

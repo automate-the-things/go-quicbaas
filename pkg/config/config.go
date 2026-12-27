@@ -2170,7 +2170,8 @@ type OCIRegistryConfig struct {
 // StorageBackendConfig defines configuration for a single storage backend.
 type StorageBackendConfig struct {
 	// Type specifies the backend type.
-	// Supported: "local", "s3", "minio", "gcs", "azure", "memory"
+	// Supported: "local", "s3", "gcs", "azure", "memory".
+	// An S3-compatible server is "s3" with an endpoint setting.
 	Type string `mapstructure:"type"`
 
 	// Config contains type-specific configuration as key-value pairs.

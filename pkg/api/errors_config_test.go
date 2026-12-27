@@ -118,6 +118,13 @@ func TestUnsupportedBackendError(t *testing.T) {
 			t.Errorf("got %q, want %q", got, want)
 		}
 	})
+	t.Run("Error names s3 with endpoint where s3 is supported", func(t *testing.T) {
+		e := &UnsupportedBackendError{Backend: "minio", Supported: []string{"local", "s3"}}
+		want := "unsupported storage backend: minio (supported: local, s3); for an S3-compatible server use s3 with endpoint"
+		if got := e.Error(); got != want {
+			t.Errorf("got %q, want %q", got, want)
+		}
+	})
 	t.Run("Constructor", func(t *testing.T) {
 		de := NewUnsupportedBackendError("config", "sqlite", []string{"pebble"})
 		if de.Code != dberrors.ErrConfiguration {

@@ -11,7 +11,7 @@ QuicBaaS provides a complete backup and restore system with support for:
 - Full and incremental backups
 - Compression (gzip, zstd)
 - Encryption (AES-256-GCM)
-- Multiple storage backends (local, S3, Azure, GCS, MinIO)
+- Multiple storage backends (local, S3 and S3-compatible servers, Azure, GCS)
 - Backup verification and integrity checks
 - Point-in-time recovery
 - Cron-based scheduled backups with retention policies
@@ -45,10 +45,10 @@ All backup commands support these persistent flags for storage configuration:
 
 | Flag | Type | Default | Description |
 |------|------|---------|-------------|
-| `--storage-type` | string | local | Storage backend (local, s3, azure, gcs, minio) |
-| `--bucket` | string | - | S3/GCS/MinIO bucket name |
+| `--storage-type` | string | local | Storage backend (local, s3, azure, gcs) |
+| `--bucket` | string | - | S3/GCS bucket name |
 | `--region` | string | - | AWS region (default: us-east-1) |
-| `--endpoint` | string | - | Custom endpoint for S3-compatible/MinIO storage |
+| `--endpoint` | string | - | Custom endpoint of an S3-compatible server (with `--storage-type s3`) |
 | `--container` | string | - | Azure blob container name |
 | `--credentials-file` | string | - | Path to credentials file |
 | `--profile` | string | - | Named profile from credentials file |
@@ -118,11 +118,11 @@ quicbaas backup create my-backup \
   --storage-type gcs \
   --bucket quicbaas-backups
 
-# Backup to MinIO
+# Backup to an S3-compatible server
 quicbaas backup create my-backup \
-  --storage-type minio \
+  --storage-type s3 \
   --bucket quicbaas-backups \
-  --endpoint localhost:9000
+  --endpoint https://storage.example.com
 
 # Backup using a credentials profile
 quicbaas backup create my-backup \
@@ -410,10 +410,9 @@ For detailed API documentation, see the [Backup and Recovery Operations Guide](a
 ### Storage
 
 - **Local**: Fast, good for development and testing
-- **S3**: Scalable, durable, recommended for production
+- **S3**: Scalable, durable, recommended for production; also reaches a self-hosted S3-compatible server by its endpoint
 - **Azure Blob Storage**: Enterprise-ready with Azure integration
 - **GCS**: Native Google Cloud integration with ADC support
-- **MinIO**: Self-hosted S3-compatible storage
 - Use different storage backends for redundancy
 
 See [Backup Storage Backends](engineering.md) for detailed configuration.

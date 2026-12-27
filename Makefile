@@ -186,8 +186,6 @@ WITH_GCP_STORAGE   ?= $(if $(WITH_GCS),$(WITH_GCS),0)
 WITH_AZURE_BLOB    ?= $(if $(WITH_AZUREBLOB),$(WITH_AZUREBLOB),0)
 # Azure Archive Storage
 WITH_AZURE_ARCHIVE ?= 0
-# MinIO (S3-compatible, commonly used for local testing)
-WITH_MINIO         ?= 0
 
 # Cloud umbrellas (ruling 683 (1) form): 1 turns on, 0 forces off, every
 # service of the provider, over the individual toggles.
@@ -319,9 +317,6 @@ endif
 ifeq ($(WITH_AZURE_ARCHIVE),1)
   BUILD_TAGS += azurearchive
 endif
-ifeq ($(WITH_MINIO),1)
-  BUILD_TAGS += minio
-endif
 
 # ------------------------------------------------------------------------------
 # Desktop GUI (default: disabled, requires Wails v2 + CGO)
@@ -400,7 +395,7 @@ BUILD_TAGS_ARG := $(if $(strip $(BUILD_TAGS)),-tags '$(strip $(BUILD_TAGS))',)
 FIPS_BUILD_TAGS := $(strip $(BUILD_TAGS))
 FIPS_BUILD_TAGS_ARG := -tags '$(strip $(FIPS_BUILD_TAGS))'
 # Integration tests need Raft (cluster mode), vector, and cloud object storage backends
-INTEGRATION_BUILD_TAGS := $(strip $(BUILD_TAGS)) raft vector qrdb_vector rag awss3 gcpstorage azureblob minio
+INTEGRATION_BUILD_TAGS := $(strip $(BUILD_TAGS)) raft vector qrdb_vector rag awss3 gcpstorage azureblob
 # The integration stack's test runner reads the default build tags from
 # QUICBAAS_BUILD_TAGS (test/integration/kubernetes_build_tag). Exporting it
 # hands it to every recipe, so each compose run, the generic integration-test
@@ -1488,7 +1483,7 @@ LINT_BUILD_TAGS := $(filter-out !integration,$(TEST_TAGS))
 #                               runs in-process in every unit pass that carries
 #                               TEST_EXTRA_TAGS
 #   awskms gcpkms azurekv vault
-#   awss3 gcpstorage azureblob minio
+#   awss3 gcpstorage azureblob
 #                               need live cloud credentials / endpoints;
 #                               the awskms seal tests in pkg/server that run
 #                               on httptest have their own pass, test-awskms
@@ -1505,7 +1500,7 @@ LINT_BUILD_TAGS := $(filter-out !integration,$(TEST_TAGS))
 #     go test -tags openvino_live -run TestOpenVINOBackend_Live ./pkg/orchestration/
 TAG_GATE_EXEMPT := linux darwin windows unix ignore integration coverage production \
 	pkcs11 swtpm \
-	awskms gcpkms azurekv vault awss3 gcpstorage azureblob minio glacier azurearchive \
+	awskms gcpkms azurekv vault awss3 gcpstorage azureblob glacier azurearchive \
 	gpu \
 	openvino_live
 
@@ -1801,10 +1796,8 @@ check-nolint: ## Fail if a //nolint directive is not on scripts/nolint-allowlist
 .PHONY: check-cloud-free
 # Four go list -deps passes: every cloud umbrella at 0 (no cloud SDK may be
 # listed), then each umbrella alone at 1 (only its own provider may be listed,
-# and at least one of its packages must be). Run by lint-core (main's Lint job, .github/workflows/ci.yml `make lint-core` step) and lint-pre. MinIO is pinned
-# off in every pass: it is not a cloud umbrella, and its AWS SDK dependency
-# would otherwise fail the non-AWS passes. The AWS and Azure passes must also
-# list the Glacier and Azure Archive packages, so an umbrella that sets KMS
+# and at least one of its packages must be). Run by lint-core (main's Lint job, .github/workflows/ci.yml `make lint-core` step) and lint-pre.
+# The AWS and Azure passes must also list the Glacier and Azure Archive packages, so an umbrella that sets KMS
 # alone does not pass. The AWS and Azure passes then run the archive backend
 # tests with that umbrella's tags, so a switch whose archiver does not register
 # fails the gate.
@@ -1814,10 +1807,10 @@ check-nolint: ## Fail if a //nolint directive is not on scripts/nolint-allowlist
 CLOUD_FREE_MAKE = $(MAKE)
 check-cloud-free: ## Fail if a build with no cloud tag lists an AWS, GCP or Azure package, or an umbrella pulls another provider
 	@echo "$(BLUE)Checking that cloud SDKs are linked only behind their tags...$(NC)"
-	@none="$$($(CLOUD_FREE_MAKE) -s --no-print-directory print-BUILD_TAGS WITH_AWS=0 WITH_GCP=0 WITH_AZURE=0 WITH_MINIO=0 GO_BUILD_TAGS=)" && \
-	aws="$$($(CLOUD_FREE_MAKE) -s --no-print-directory print-BUILD_TAGS WITH_AWS=1 WITH_GCP=0 WITH_AZURE=0 WITH_MINIO=0 GO_BUILD_TAGS=)" && \
-	gcp="$$($(CLOUD_FREE_MAKE) -s --no-print-directory print-BUILD_TAGS WITH_AWS=0 WITH_GCP=1 WITH_AZURE=0 WITH_MINIO=0 GO_BUILD_TAGS=)" && \
-	azure="$$($(CLOUD_FREE_MAKE) -s --no-print-directory print-BUILD_TAGS WITH_AWS=0 WITH_GCP=0 WITH_AZURE=1 WITH_MINIO=0 GO_BUILD_TAGS=)" && \
+	@none="$$($(CLOUD_FREE_MAKE) -s --no-print-directory print-BUILD_TAGS WITH_AWS=0 WITH_GCP=0 WITH_AZURE=0 GO_BUILD_TAGS=)" && \
+	aws="$$($(CLOUD_FREE_MAKE) -s --no-print-directory print-BUILD_TAGS WITH_AWS=1 WITH_GCP=0 WITH_AZURE=0 GO_BUILD_TAGS=)" && \
+	gcp="$$($(CLOUD_FREE_MAKE) -s --no-print-directory print-BUILD_TAGS WITH_AWS=0 WITH_GCP=1 WITH_AZURE=0 GO_BUILD_TAGS=)" && \
+	azure="$$($(CLOUD_FREE_MAKE) -s --no-print-directory print-BUILD_TAGS WITH_AWS=0 WITH_GCP=0 WITH_AZURE=1 GO_BUILD_TAGS=)" && \
 	$(GOCMD) run ./scripts/cloudfreedeps -pass "none::$$none" -pass "aws:aws:$$aws" -pass "gcp:gcp:$$gcp" -pass "azure:azure:$$azure" \
 		-require "aws:github.com/jeremyhahn/go-objstore/pkg/glacier" -require "azure:github.com/jeremyhahn/go-objstore/pkg/azurearchive" && \
 	$(GOCMD) test -count=1 -tags "$$aws" -run '^TestArchiveBackend_' ./pkg/config/ && \
