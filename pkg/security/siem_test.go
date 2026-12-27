@@ -32,6 +32,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/testutil/poll"
 )
 
 func TestSIEMExporter_NewWithNilConfig(t *testing.T) {
@@ -764,13 +766,49 @@ func TestAuditLogger_SIEMExporterIntegration(t *testing.T) {
 }
 
 // TestAuditLogger_SendToSIEMIntegration tests the sendToSIEM function
+// requireSIEMDelivery waits until the logger's background send has handed its
+// one event to the SIEM exporter, flushes the batch, and returns the request
+// that arrived.
+func requireSIEMDelivery(t *testing.T, al *AuditLogger, requests <-chan siemRequest) siemRequest {
+	t.Helper()
+	exporter := al.GetSIEMExporter()
+	require.NotNil(t, exporter)
+	poll.Until(t, asyncTimeout, func() bool {
+		exporter.batchMu.Lock()
+		queued := len(exporter.batch)
+		exporter.batchMu.Unlock()
+		sent, _ := exporter.GetStats()
+		return queued == 1 || sent == 1
+	}, "the audit event to reach the SIEM exporter")
+	require.NoError(t, exporter.Flush())
+	return receiveRequest(t, requests)
+}
+
+// newSyslogListener starts a UDP listener for syslog messages. It returns the
+// listener's address and a function that waits for the next message.
+func newSyslogListener(t *testing.T) (string, func() string) {
+	t.Helper()
+	listener, err := net.ListenPacket("udp", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = listener.Close() })
+	return listener.LocalAddr().String(), func() string {
+		t.Helper()
+		require.NoError(t, listener.SetReadDeadline(time.Now().Add(asyncTimeout)))
+		buf := make([]byte, 64*1024)
+		n, _, err := listener.ReadFrom(buf)
+		require.NoError(t, err, "no syslog message arrived")
+		return string(buf[:n])
+	}
+}
+
 func TestAuditLogger_SendToSIEMIntegration(t *testing.T) {
 	logger := createTestLogger(t)
+	server, requests := newSIEMCaptureServer(t)
 
 	cfg := &AuditConfig{
 		Enabled:      true,
 		SIEM:         true,
-		SIEMEndpoint: "http://localhost:9200",
+		SIEMEndpoint: server.URL,
 	}
 
 	al, err := NewAuditLogger(cfg, logger)
@@ -789,20 +827,22 @@ func TestAuditLogger_SendToSIEMIntegration(t *testing.T) {
 	err = al.Log(context.Background(), event)
 	assert.NoError(t, err)
 
-	// Give goroutine time to execute
-	time.Sleep(50 * time.Millisecond)
+	req := requireSIEMDelivery(t, al, requests)
+	assert.Contains(t, req.body, "test-resource")
 }
 
 // TestAuditLogger_BothSyslogAndSIEM tests both outputs together
 func TestAuditLogger_BothSyslogAndSIEM(t *testing.T) {
 	logger := createTestLogger(t)
+	server, requests := newSIEMCaptureServer(t)
+	syslogAddr, nextSyslogMessage := newSyslogListener(t)
 
 	cfg := &AuditConfig{
 		Enabled:      true,
 		Syslog:       true,
-		SyslogAddr:   "localhost:514",
+		SyslogAddr:   syslogAddr,
 		SIEM:         true,
-		SIEMEndpoint: "http://localhost:9200",
+		SIEMEndpoint: server.URL,
 	}
 
 	al, err := NewAuditLogger(cfg, logger)
@@ -821,8 +861,9 @@ func TestAuditLogger_BothSyslogAndSIEM(t *testing.T) {
 	err = al.Log(context.Background(), event)
 	assert.NoError(t, err)
 
-	// Give goroutines time to execute
-	time.Sleep(100 * time.Millisecond)
+	req := requireSIEMDelivery(t, al, requests)
+	assert.Contains(t, req.body, "test-resource")
+	assert.Contains(t, nextSyslogMessage(), "resource=test-resource")
 }
 
 func TestLog_WithSIEMExporter(t *testing.T) {
@@ -2418,10 +2459,7 @@ func TestSIEMExporter_FormatJSONBatch_WithEmptyBatch(t *testing.T) {
 func TestAuditLogger_Log_WithSIEMExporterConfigured(t *testing.T) {
 	log := createTestLogger(t)
 
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusOK)
-	}))
-	defer server.Close()
+	server, requests := newSIEMCaptureServer(t)
 
 	var buf bytes.Buffer
 	config := &AuditConfig{
@@ -2446,8 +2484,10 @@ func TestAuditLogger_Log_WithSIEMExporterConfigured(t *testing.T) {
 	err = al.Log(context.Background(), event)
 	require.NoError(t, err)
 
-	// Give time for async SIEM send
-	time.Sleep(50 * time.Millisecond)
+	req := requireSIEMDelivery(t, al, requests)
+	var received SIEMJSONEvent
+	require.NoError(t, json.Unmarshal([]byte(strings.TrimSpace(req.body)), &received))
+	assert.Equal(t, "test", received.User)
 }
 
 // Tests for mapCEFSeverity with all cases
@@ -2637,12 +2677,15 @@ func TestSIEMError_UnwrapReturnsCause(t *testing.T) {
 
 // TestAuditLogger_SyslogAndSIEM tests syslog and SIEM output paths.
 func TestAuditLogger_SyslogAndSIEM(t *testing.T) {
+	server, requests := newSIEMCaptureServer(t)
+	syslogAddr, nextSyslogMessage := newSyslogListener(t)
+
 	cfg := &AuditConfig{
 		Enabled:      true,
 		Syslog:       true,
-		SyslogAddr:   "localhost:514",
+		SyslogAddr:   syslogAddr,
 		SIEM:         true,
-		SIEMEndpoint: "http://localhost:8080/events",
+		SIEMEndpoint: server.URL,
 	}
 
 	log := createTestLogger(t)
@@ -2662,6 +2705,7 @@ func TestAuditLogger_SyslogAndSIEM(t *testing.T) {
 	err = al.Log(ctx, event)
 	assert.NoError(t, err)
 
-	// Give goroutines time to execute
-	time.Sleep(50 * time.Millisecond)
+	req := requireSIEMDelivery(t, al, requests)
+	assert.Contains(t, req.body, "testuser")
+	assert.Contains(t, nextSyslogMessage(), "user=testuser")
 }

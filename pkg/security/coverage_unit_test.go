@@ -30,6 +30,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/testutil/poll"
 )
 
 // ---------------------------------------------------------------------------
@@ -573,10 +575,13 @@ func TestSC_GetNonExistentReturnsNil(t *testing.T) {
 
 func TestSC_CleanupRemovesExpired(t *testing.T) {
 	cache := NewSecretCache(1 * time.Millisecond)
+	start := time.Now()
 	cache.Set("k", &Secret{Key: "k", Value: "v", Version: 1, CreatedAt: time.Now()})
 
-	time.Sleep(5 * time.Millisecond)
+	waitForExpiry(t, cache, start, "k")
+	assert.Equal(t, 1, storedEntries(cache), "an expired entry stays stored until cleanup")
 	cache.cleanup()
+	assert.Zero(t, storedEntries(cache), "cleanup left the expired entry stored")
 	assert.Nil(t, cache.Get("k"))
 }
 
@@ -1437,19 +1442,57 @@ func TestNewAL_LegacySIEMConfigBackwardCompat(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 func TestAL_AutoFlushStopsOnClose(t *testing.T) {
+	type flushEvent struct {
+		al      *AuditLogger
+		stopped bool
+	}
+	var (
+		mu     sync.Mutex
+		events []flushEvent
+	)
+	hook := func(al *AuditLogger, stopped bool) {
+		mu.Lock()
+		defer mu.Unlock()
+		events = append(events, flushEvent{al: al, stopped: stopped})
+	}
+	autoFlushHook.Store(&hook)
+	t.Cleanup(func() { autoFlushHook.Store(nil) })
+
 	logFile := filepath.Join(t.TempDir(), "flush.log")
 	log := createTestLogger(t)
 	al, err := NewAuditLogger(&AuditConfig{
-		Enabled: true, File: logFile, FlushInterval: 50 * time.Millisecond,
+		Enabled: true, File: logFile, FlushInterval: 20 * time.Millisecond,
 	}, log)
 	require.NoError(t, err)
 
 	require.NoError(t, al.Log(context.Background(), &AuditEvent{Action: ActionRead, Resource: "d", Result: ResultSuccess}))
 
-	// Let autoFlush run at least once
-	time.Sleep(100 * time.Millisecond)
+	// The hook sees every logger of the process, so only this one's events count.
+	count := func(stopped bool) int {
+		mu.Lock()
+		defer mu.Unlock()
+		n := 0
+		for _, e := range events {
+			if e.al == al && e.stopped == stopped {
+				n++
+			}
+		}
+		return n
+	}
 
+	// The ticker flushes, more than once, while the logger is open.
+	poll.Until(t, asyncTimeout, func() bool { return count(false) >= 2 },
+		"two periodic flushes while the audit logger is open")
+	assert.Zero(t, count(true), "the periodic flush stopped before Close")
+
+	// Close ends the flush goroutine, so no flush can follow.
 	assert.NoError(t, al.Close())
+	poll.Until(t, asyncTimeout, func() bool { return count(true) == 1 },
+		"the end of the periodic flush after Close")
+
+	data, err := os.ReadFile(logFile)
+	require.NoError(t, err)
+	assert.Contains(t, string(data), `"resource":"d"`, "the logged event never reached the audit file")
 }
 
 // ---------------------------------------------------------------------------

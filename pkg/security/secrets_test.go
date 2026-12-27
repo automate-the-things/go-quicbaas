@@ -23,6 +23,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/testutil/poll"
 )
 
 func TestNewSecretManager(t *testing.T) {
@@ -180,17 +182,23 @@ func TestSecretManager_CacheExpiration(t *testing.T) {
 	defer os.Unsetenv(testKey)
 
 	// First get
+	start := time.Now()
 	secret1, err := sm.Get(context.Background(), testKey)
 	require.NoError(t, err)
 	assert.Equal(t, testValue, secret1.Value)
 
-	// Wait for cache to expire
-	time.Sleep(150 * time.Millisecond)
-
-	// Should fetch from backend again
-	secret2, err := sm.Get(context.Background(), testKey)
-	require.NoError(t, err)
-	assert.Equal(t, testValue, secret2.Value)
+	// The backend's value changes. The cached one is served until the TTL
+	// passes, then the backend is asked again and the new one appears.
+	const newValue = "renewed-value"
+	require.NoError(t, os.Setenv(testKey, newValue))
+	var elapsed time.Duration
+	poll.Until(t, asyncTimeout, func() bool {
+		secret2, err := sm.Get(context.Background(), testKey)
+		require.NoError(t, err)
+		elapsed = time.Since(start)
+		return secret2.Value == newValue
+	}, "the backend's new value after the cache TTL")
+	assert.GreaterOrEqual(t, elapsed, config.CacheTTL, "the backend was asked before the TTL passed")
 }
 
 func TestSecretCache_SetGet(t *testing.T) {
@@ -211,6 +219,36 @@ func TestSecretCache_SetGet(t *testing.T) {
 	assert.Equal(t, secret.Value, retrieved.Value)
 }
 
+// waitForExpiry waits until the cache serves none of the keys, and fails the
+// test if one is missing before the TTL has passed since start. start is taken
+// before the first Set, so the check holds however slow the machine is.
+func waitForExpiry(t *testing.T, cache *SecretCache, start time.Time, keys ...string) {
+	t.Helper()
+	early := ""
+	poll.Until(t, asyncTimeout, func() bool {
+		expired := true
+		for _, key := range keys {
+			if cache.Get(key) != nil {
+				expired = false
+				continue
+			}
+			if time.Since(start) < cache.ttl {
+				early = key
+				return true
+			}
+		}
+		return expired
+	}, "the expiry of %v", keys)
+	require.Empty(t, early, "the entry was missing before its TTL passed")
+}
+
+// storedEntries is the number of entries the cache holds, expired ones included.
+func storedEntries(cache *SecretCache) int {
+	cache.mu.RLock()
+	defer cache.mu.RUnlock()
+	return len(cache.entries)
+}
+
 func TestSecretCache_Expiration(t *testing.T) {
 	cache := NewSecretCache(100 * time.Millisecond)
 
@@ -221,15 +259,11 @@ func TestSecretCache_Expiration(t *testing.T) {
 		CreatedAt: time.Now(),
 	}
 
+	start := time.Now()
 	cache.Set("test-key", secret)
 
-	// Should exist immediately
-	assert.NotNil(t, cache.Get("test-key"))
-
-	// Wait for expiration
-	time.Sleep(150 * time.Millisecond)
-
-	// Should be expired
+	// Served until the TTL passes, and not after it.
+	waitForExpiry(t, cache, start, "test-key")
 	assert.Nil(t, cache.Get("test-key"))
 }
 
@@ -254,6 +288,8 @@ func TestSecretCache_Cleanup(t *testing.T) {
 	cache := NewSecretCache(50 * time.Millisecond)
 
 	// Add multiple secrets
+	start := time.Now()
+	var keys []string
 	for i := 0; i < 10; i++ {
 		secret := &Secret{
 			Key:       string(rune('a' + i)),
@@ -262,18 +298,21 @@ func TestSecretCache_Cleanup(t *testing.T) {
 			CreatedAt: time.Now(),
 		}
 		cache.Set(secret.Key, secret)
+		keys = append(keys, secret.Key)
 	}
 
-	// All should exist
-	for i := 0; i < 10; i++ {
-		assert.NotNil(t, cache.Get(string(rune('a'+i))))
-	}
+	// All are served until the TTL passes, and stay stored until cleanup.
+	waitForExpiry(t, cache, start, keys...)
+	assert.Equal(t, 10, storedEntries(cache))
 
-	// Wait for expiration
-	time.Sleep(100 * time.Millisecond)
+	// One more entry, which is not expired when cleanup runs
+	cache.ttl = time.Hour
+	cache.Set("fresh", &Secret{Key: "fresh", Value: "value"})
 
 	// Trigger cleanup
 	cache.cleanup()
+	assert.Equal(t, 1, storedEntries(cache))
+	assert.NotNil(t, cache.Get("fresh"), "cleanup removed an entry that is not expired")
 
 	// All should be removed
 	for i := 0; i < 10; i++ {
@@ -523,14 +562,16 @@ func TestSecretCache_AdditionalCases(t *testing.T) {
 			Value: "value",
 		}
 
+		start := time.Now()
 		cache.Set("test1", secret)
 		cache.Set("test2", secret)
 
-		// Wait for expiration and cleanup
-		time.Sleep(100 * time.Millisecond)
+		waitForExpiry(t, cache, start, "test1", "test2")
+		assert.Equal(t, 2, storedEntries(cache), "expired entries stay stored until cleanup")
 
 		// Items should eventually expire
 		cache.cleanup()
+		assert.Zero(t, storedEntries(cache), "cleanup left expired entries stored")
 
 		assert.Nil(t, cache.Get("test1"))
 		assert.Nil(t, cache.Get("test2"))
@@ -590,14 +631,16 @@ func TestSecretCache_CleanupExpiredEntries(t *testing.T) {
 	cache := NewSecretCache(50 * time.Millisecond)
 
 	// Add entries
+	start := time.Now()
 	cache.Set("key1", &Secret{Key: "key1", Value: "value1"})
 	cache.Set("key2", &Secret{Key: "key2", Value: "value2"})
 
-	// Wait for expiration
-	time.Sleep(100 * time.Millisecond)
+	waitForExpiry(t, cache, start, "key1", "key2")
+	assert.Equal(t, 2, storedEntries(cache), "expired entries stay stored until cleanup")
 
 	// Manually call cleanup
 	cache.cleanup()
+	assert.Zero(t, storedEntries(cache), "cleanup left expired entries stored")
 
 	// Both should be removed
 	assert.Nil(t, cache.Get("key1"))
@@ -914,17 +957,12 @@ func TestSecretCache_Expiry(t *testing.T) {
 		Value: "value",
 	}
 
+	start := time.Now()
 	cache.Set("test", secret)
 
-	// Should be available immediately
+	// Served until the TTL passes, and not after it.
+	waitForExpiry(t, cache, start, "test")
 	retrieved := cache.Get("test")
-	assert.NotNil(t, retrieved)
-
-	// Wait for expiration
-	time.Sleep(150 * time.Millisecond)
-
-	// Should be expired
-	retrieved = cache.Get("test")
 	assert.Nil(t, retrieved)
 }
 
@@ -937,12 +975,14 @@ func TestSecretCache_StartCleanup_NonBlocking(t *testing.T) {
 		Value: "value",
 	}
 
+	start := time.Now()
 	cache.Set("test1", secret)
 	cache.Set("test2", secret)
 
-	// Manually run cleanup after expiration
-	time.Sleep(100 * time.Millisecond)
+	waitForExpiry(t, cache, start, "test1", "test2")
+	assert.Equal(t, 2, storedEntries(cache), "expired entries stay stored until cleanup")
 	cache.cleanup()
+	assert.Zero(t, storedEntries(cache), "cleanup left expired entries stored")
 
 	// Both should be cleaned up
 	assert.Nil(t, cache.Get("test1"))
@@ -968,17 +1008,20 @@ func TestSecretCache_StartCleanup_Channel(t *testing.T) {
 		Value: "value",
 	}
 
+	start := time.Now()
 	cache.Set("test1", secret)
 
-	// Start cleanup goroutine
+	// Run cleanup in a goroutine until it has removed the entry
 	done := make(chan bool)
 	go func() {
-		// Run cleanup for a short time
-		time.Sleep(150 * time.Millisecond)
-		done <- true
+		done <- poll.Wait(asyncTimeout, func() bool {
+			cache.cleanup()
+			return storedEntries(cache) == 0
+		})
 	}()
 
-	<-done
+	require.True(t, <-done, "cleanup never removed the expired entry")
+	assert.GreaterOrEqual(t, time.Since(start), cache.ttl, "cleanup removed the entry before its TTL passed")
 
 	// Secret should be cleaned up by now
 	retrieved := cache.Get("test1")
@@ -1350,6 +1393,7 @@ func TestSecretCache_StartCleanup(t *testing.T) {
 	cache := NewSecretCache(50 * time.Millisecond)
 
 	// Add some secrets
+	start := time.Now()
 	cache.Set("key1", &Secret{
 		Key:   "key1",
 		Value: "value1",
@@ -1362,10 +1406,9 @@ func TestSecretCache_StartCleanup(t *testing.T) {
 	// Start cleanup in background
 	go cache.startCleanup()
 
-	// Wait for secrets to expire and cleanup to run
-	time.Sleep(200 * time.Millisecond)
-
-	// Secrets should be expired and cleaned up
-	secret := cache.Get("key1")
-	assert.Nil(t, secret)
+	// The background cleanup runs once a minute, so what this test can see is
+	// that the secrets expire while it runs.
+	waitForExpiry(t, cache, start, "key1", "key2")
+	assert.Nil(t, cache.Get("key1"))
+	assert.Nil(t, cache.Get("key2"))
 }
