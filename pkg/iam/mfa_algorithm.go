@@ -38,7 +38,7 @@ import (
 // A stored SHA1 secret cannot be used in FIPS mode at all - the shared secret
 // is bound to the algorithm the authenticator was provisioned with, and there
 // is no way to compute an HMAC-SHA1 code without HMAC-SHA1. Such a user must
-// re-enroll; see docs/security/fips.md.
+// re-enroll; see "TOTP in FIPS Mode" in docs/security-hardening/engineering.md.
 
 // fipsEnabled reports whether the process runs in Go's FIPS 140-3 mode
 // (GOFIPS140 at build time plus GODEBUG=fips140=on|only at run time).
