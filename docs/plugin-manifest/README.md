@@ -1,6 +1,6 @@
 # Plugin manifest
 
-> **Status: NORMATIVE** · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Last verified: 2026-12-27
 > Planned. Only the part under [On main](#on-main) exists. Plan: [3556](../plans/3556.md).
 
 ## Scope
@@ -10,7 +10,8 @@ A plugin is described by one manifest, `plugin.yaml`, whose schema go-qrdb owns.
 ## On main
 
 - `pkg/systemunits` embeds a `plugin.yaml` and a unit template for each first-party unit. The server does not start them yet.
-- `pkg/pluginns` checks a declared name against the id it derives from ([Plugin namespace](../plugin-namespace/README.md)).
+- `pkg/pluginns` can check a declared name against the plugin's id ([Plugin namespace](../plugin-namespace/README.md)). Nothing calls that check yet.
+- `pkg/pluginset` holds the typed error for an in-process plugin whose build tag is off. No plugin returns it yet.
 - There is no package format, no install and no signature check of a package.
 
 ## Acceptance
@@ -27,7 +28,7 @@ A sandboxed package is installed by address, a GitHub repository and version or 
 
 The package is an OCI artifact in `oci-registry`, with its unit images by digest, the descriptor set of its services, its front end bundle with a hash list, and its SBOM and provenance as referrers; a static set in the node package is the same manifest type (`static-units`)
 
-The digest and signature scheme of a package are identified parameters carried in what is signed, per the cryptographic agility contract (planned in [go-xkms](https://github.com/automate-the-things/go-xkms/blob/main/docs/README.md)); defaults: SHA-256 digests and a DSSE envelope
+The digest and signature scheme of a package are identified parameters carried in what is signed, per the cryptographic agility contract (planned in [go-xkms](https://github.com/jeremyhahn/go-xkms)); defaults: SHA-256 digests and a DSSE envelope
 
 Seam (consumer row): go-qrdb `plugin-contract`
 
