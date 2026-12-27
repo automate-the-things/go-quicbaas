@@ -256,6 +256,14 @@ resume that skips a missed firing, and a system job re-armed at install. A run
 abandoned by a dead node (`RecoverAbandonedRun`) spends the budget exactly like
 a handler error. `LastError` keeps the last failure after a reset.
 
+A single-node engine finds abandoned runs itself. Its store is open in one
+process at a time, so a run recorded as `running` that the engine did not start
+was left by a process that ended without concluding it. The engine ends each
+such run when it starts, and again on each tick until one pass has settled them
+all. A run it started itself is never ended this way, however long it takes. A
+clustered engine does not do this: a job does not record which node holds its
+run, and its engine holds no lease that ends when the node dies.
+
 On a clustered engine a run is concluded through a guarded write: the
 clustered store keeps one forward-only conclusion mark per job, swapped by
 compare-and-swap on the transaction plane that decides firings. The executing
