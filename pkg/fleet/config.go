@@ -30,6 +30,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jeremyhahn/go-quicbaas/internal/pinnedkey"
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
@@ -51,6 +52,53 @@ type PluginHostConfig struct {
 	// quicbaas_plugin_host refuses to start with it set.
 	// Default: false
 	Enabled bool `json:"enabled,omitempty" yaml:"enabled,omitempty"`
+}
+
+// StaticUnitsConfig names the static set of the node: the signed package of
+// units, in the node's own image, that the node starts before the store is
+// reachable. With none of the three settings the node has no static set; with
+// one of them all three are required.
+type StaticUnitsConfig struct {
+	// Path is the absolute path of the package: a directory in the OCI image
+	// layout.
+	Path string `json:"path,omitempty" yaml:"path,omitempty"`
+
+	// ID is the plugin id of the set made for this node's role. A set with
+	// another id does not start here, whoever signed it.
+	ID string `json:"id,omitempty" yaml:"id,omitempty"`
+
+	// Trust is the public key of the set's publisher in PEM, or the two keys
+	// of a hybrid pair. Each key given must have signed the set.
+	Trust string `json:"trust,omitempty" yaml:"trust,omitempty"`
+}
+
+// Configured reports whether any of the three settings is present.
+func (c StaticUnitsConfig) Configured() bool { return c != StaticUnitsConfig{} }
+
+// Validate checks the three settings and nothing on the disk. A refusal is a
+// *StaticUnitsConfigError that names the setting.
+func (c StaticUnitsConfig) Validate() error {
+	if !c.Configured() {
+		return nil
+	}
+	for _, field := range []struct{ setting, value string }{
+		{staticUnitsPathSetting, c.Path},
+		{staticUnitsIDSetting, c.ID},
+		{staticUnitsTrustSetting, c.Trust},
+	} {
+		if strings.TrimSpace(field.value) == "" {
+			return &StaticUnitsConfigError{Setting: field.setting, Cause: ErrConfigFieldRequired}
+		}
+	}
+	// A relative path would name another directory when the daemon is started
+	// from another one.
+	if !filepath.IsAbs(c.Path) {
+		return &StaticUnitsConfigError{Setting: staticUnitsPathSetting, Cause: ErrStaticUnitsPathNotAbsolute}
+	}
+	if _, err := pinnedkey.Parse(c.Trust); err != nil {
+		return &StaticUnitsConfigError{Setting: staticUnitsTrustSetting, Cause: err}
+	}
+	return nil
 }
 
 // Config captures everything needed to start a daemon. Validate() must be
@@ -98,6 +146,11 @@ type Config struct {
 
 	// PluginHost switches the host for sandboxed plugins on. Off by default.
 	PluginHost PluginHostConfig `json:"plugin_host,omitempty" yaml:"plugin_host,omitempty"`
+
+	// StaticUnits names the units this node starts before the store is
+	// reachable. Unset means none. This build checks the settings and does not
+	// start the units yet, so `fleet serve` refuses a configured set.
+	StaticUnits StaticUnitsConfig `json:"static_units,omitempty" yaml:"static_units,omitempty"`
 
 	// ImageMap maps backend name ("claude-code", "codex", "opencode") to
 	// the fully qualified image reference the daemon spawns for
@@ -457,7 +510,7 @@ func (c *Config) Validate() error {
 	if err := c.GoBuildCache().Validate(c.MountPolicy()); err != nil {
 		return &SentinelDetailError{Sentinel: ErrConfigGoCacheDir, Detail: err.Error()}
 	}
-	return nil
+	return c.StaticUnits.Validate()
 }
 
 // defaultGoCacheDirName is the shared Go cache's directory under the work
