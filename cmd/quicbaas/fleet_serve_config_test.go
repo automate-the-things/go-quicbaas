@@ -582,6 +582,39 @@ func TestAgentServe_ProjectsRoot(t *testing.T) {
 	require.ErrorAs(t, err, &rootErr, "a relative projects root must refuse the daemon at start")
 }
 
+// TestFleetServeHelp_AllowedMountRoot holds the help of --allowed-mount-root to
+// the mount policy the daemon builds without the flag: the requesting tenant's
+// own workspaces under the projects root are admitted, every other directory
+// is refused.
+func TestFleetServeHelp_AllowedMountRoot(t *testing.T) {
+	withServeGlobals(t)
+	flag := newFleetServeCommand().Flags().Lookup("allowed-mount-root")
+	require.NotNil(t, flag, "flag --allowed-mount-root must be registered")
+
+	serveServerAddr = "https://x:8443"
+	serveTenantID = "t1"
+	serveWorkDir = t.TempDir()
+	cfg, err := buildServeConfig()
+	require.NoError(t, err)
+	require.Empty(t, cfg.AllowedMountRoots)
+
+	workspace := filepath.Join(cfg.EffectiveProjectsRoot(), "t1", "p1", "workspace", "k1")
+	require.NoError(t, os.MkdirAll(workspace, 0o700))
+	foreign := filepath.Join(cfg.EffectiveProjectsRoot(), "t2", "p1", "workspace", "k1")
+	require.NoError(t, os.MkdirAll(foreign, 0o700))
+
+	policy := cfg.MountPolicy()
+	require.NoError(t, policy.AuthorizeSource("t1", orchestration.MountFieldWorkDir, workspace))
+	for _, refused := range []string{t.TempDir(), foreign} {
+		var notAllowed *orchestration.MountNotAllowedError
+		require.ErrorAs(t, policy.AuthorizeSource("t1", orchestration.MountFieldWorkDir, refused), &notAllowed)
+	}
+
+	assert.NotContains(t, flag.Usage, "denies all host mounts")
+	assert.Contains(t, flag.Usage, "Without the flag only the requesting tenant's own workspaces under the projects root (--projects-root)")
+	assert.Contains(t, flag.Usage, "every other host directory is refused")
+}
+
 // TestBuildServeConfig_JobCapFlag: the declared job count reaches the config
 // the heartbeat reports from, and a negative one is refused by validation.
 func TestBuildServeConfig_JobCapFlag(t *testing.T) {
