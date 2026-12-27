@@ -25,6 +25,7 @@ import (
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
+	"github.com/jeremyhahn/go-quicbaas/pkg/policy/xkmssign"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
@@ -44,6 +45,16 @@ func tenantScopedKeyID(tenantID, keyID string) string {
 		return keyID
 	}
 	return kmsTenantKeyPrefix + tenantID + kmsTenantKeySuffix + keyID
+}
+
+// refusePolicySigningKey refuses a caller's use of a policy-signing key in a
+// verb that signs with it, sets its material or releases it. Such a use would
+// let a key permission write policy documents, which takes policies:write.
+func refusePolicySigningKey(scopedKeyID, op string) error {
+	if !xkmssign.IsSigningKey(scopedKeyID) {
+		return nil
+	}
+	return NewError(errors.ErrForbidden, op, "the policy signing key is used only through the policy document API")
 }
 
 // tenantStripKeyID removes the tenant prefix from a key ID.

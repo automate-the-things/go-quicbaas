@@ -52,6 +52,20 @@ func DefaultKeyFor(tenant string) string {
 	return "tenant/" + tenant + "/" + KeyName(tenant)
 }
 
+// IsSigningKey reports whether keyID, a full KMS key ID, is the
+// policy-signing key of some tenant, in any generation. Only the policy
+// document service signs with such a key: the key verbs a caller names a key
+// to refuse it, so a permission to sign data is never one to write policy.
+func IsSigningKey(keyID string) bool {
+	keyID, _, _ = strings.Cut(keyID, "#")
+	if rest, ok := strings.CutPrefix(keyID, "tenant/"); ok {
+		tenant, name, found := strings.Cut(rest, "/")
+		return found && name == KeyName(tenant)
+	}
+	tenant, ok := strings.CutPrefix(keyID, KeyName(""))
+	return ok && qrdbsdk.IsSystemTenant(tenant)
+}
+
 // VersionedKeyOps is KeyOps that also signs and verifies with a specific
 // generation of a key, as the KMS service does after rotation. An Adapter
 // over VersionedKeyOps signs with the key's current generation and records it

@@ -36,7 +36,9 @@ policy. When a scheme is retired, stored documents are re-signed through the
 tenant key's rotation. The signed bytes are
 `Document.Payload()`: the document as JSON with `spec` compacted. The tenant's
 key signs through go-xkms (`policy.Signer`) and go-xkms verifies
-(`policy.Verifier`). `Engine.Load` verifies the signature and validates the
+(`policy.Verifier`). Only the document service signs with that key: the crypto
+`Sign` verb and the KMS import, unwrap and export verbs refuse it, so a key
+permission never stands in for `policies:write`. `Engine.Load` verifies the signature and validates the
 spec; only a loaded document can be evaluated (`ErrNotLoaded`).
 
 In a native descriptor a policy is the policy kind of the
