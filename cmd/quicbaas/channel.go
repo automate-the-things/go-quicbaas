@@ -210,8 +210,14 @@ var channelHandlers = map[string]channelHandlerFunc{
 }
 
 // handleChannelMessage dispatches an incoming JSON-RPC message to the
-// appropriate handler using map-based dispatch for O(1) lookup.
+// appropriate handler using map-based dispatch for O(1) lookup. A message
+// without an ID is a notification and gets no reply; no handler has an effect
+// other than its reply, so a notification is not dispatched.
 func handleChannelMessage(ctx context.Context, msg *channelMessage) *channelResponse {
+	if len(msg.ID) == 0 {
+		return nil
+	}
+
 	handler, ok := channelHandlers[msg.Method]
 	if !ok {
 		return &channelResponse{
