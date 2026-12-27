@@ -692,6 +692,16 @@ be had fails the call with `RemoteBackendTokenError` (`errors.Is`
 `context.DeadlineExceeded` when that came first). The RPC is not sent
 unauthenticated (go-quicbaas#193).
 
+A backend that could only ever send unauthenticated RPCs is never built:
+`NewRemoteACPBackend` refuses a backend without a `TokenSource`, with
+`ErrRemoteBackendNoTokenSource`. A custom `ConnDialer` is no exemption, even
+one that dials bufconn. Only a backend given an `InProcessListener` (the
+`*bufconn.Listener` embedded agents are reached over) may omit the token
+source, and naming both an `InProcessListener` and a `ConnDialer` is refused
+with `ErrRemoteBackendDialerConflict`. The server's backend pool passes the
+listener for embedded nodes and the central token source for every other
+daemon backend (go-quicbaas#1677).
+
 
 ### What this replaced
 
