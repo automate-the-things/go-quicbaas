@@ -1794,8 +1794,8 @@ type ServiceBuilder interface {
 
 	// WithMeasuredLaunch fills the container attestor seam with the
 	// measured-launch runtime (NewMeasuredLaunchRuntime) over the
-	// Verifier's own store, extending through the host's HostTPM. It and
-	// WithContainerAttestor are exclusive.
+	// Verifier's own store and the launch store, extending through the
+	// host's HostTPM. It and WithContainerAttestor are exclusive.
 	WithMeasuredLaunch(cfg MeasuredLaunchConfig) ServiceBuilder
 
 	// WithAttestationTrustAnchors sets the root certificates every

@@ -18,15 +18,15 @@ const launchBindingsSuffix = "/launch-bindings"
 
 // ErrMeasurementLogStoreConfig is returned by NewMeasurementLogStore without
 // a store or a node name.
-var ErrMeasurementLogStoreConfig = stderrors.New("measurement log store: an attestation store and a node name are required")
+var ErrMeasurementLogStoreConfig = stderrors.New("measurement log store: a launch store and a node name are required")
 
-// MeasurementLogStore keeps a node's measurement log in the Verifier's
-// go-qrdb store, one record per node. The log belongs to the node's TPM,
+// MeasurementLogStore keeps a node's measurement log in the launch store, one
+// record per node. The log belongs to the node's TPM,
 // not to a tenant, so the record is keyed by node alone. The runtime keeps
 // it only while it replays to the TPM's PCRs (a log from an earlier boot is
 // dropped), so the record holds the current boot's log.
 type MeasurementLogStore struct {
-	store AttestationStore
+	store *LaunchStore
 	key   string
 }
 
@@ -34,7 +34,7 @@ var _ orchestration.MeasurementLogStore = (*MeasurementLogStore)(nil)
 
 // NewMeasurementLogStore returns the measurement log store of node over
 // store.
-func NewMeasurementLogStore(store AttestationStore, node string) (*MeasurementLogStore, error) {
+func NewMeasurementLogStore(store *LaunchStore, node string) (*MeasurementLogStore, error) {
 	if store == nil || node == "" {
 		return nil, ErrMeasurementLogStoreConfig
 	}
@@ -43,7 +43,7 @@ func NewMeasurementLogStore(store AttestationStore, node string) (*MeasurementLo
 
 // LoadMeasurementLog implements orchestration.MeasurementLogStore.
 func (s *MeasurementLogStore) LoadMeasurementLog(ctx context.Context) ([]orchestration.MeasurementLogEntry, error) {
-	record, found, err := s.store.Get(ctx, s.key)
+	record, found, err := s.store.kv.Get(ctx, s.key)
 	if err != nil || !found {
 		return nil, err
 	}
@@ -60,12 +60,12 @@ func (s *MeasurementLogStore) SaveMeasurementLog(ctx context.Context, entries []
 	if err != nil {
 		return fmt.Errorf("measurement log: encode: %w", err)
 	}
-	return s.store.Put(ctx, s.key, record)
+	return s.store.kv.Put(ctx, s.key, record)
 }
 
 // LoadLaunchBindings implements orchestration.MeasurementLogStore.
 func (s *MeasurementLogStore) LoadLaunchBindings(ctx context.Context) (map[string]string, error) {
-	record, found, err := s.store.Get(ctx, s.key+launchBindingsSuffix)
+	record, found, err := s.store.kv.Get(ctx, s.key+launchBindingsSuffix)
 	if err != nil || !found {
 		return nil, err
 	}
@@ -82,5 +82,5 @@ func (s *MeasurementLogStore) SaveLaunchBindings(ctx context.Context, bindings m
 	if err != nil {
 		return fmt.Errorf("launch bindings: encode: %w", err)
 	}
-	return s.store.Put(ctx, s.key+launchBindingsSuffix, record)
+	return s.store.kv.Put(ctx, s.key+launchBindingsSuffix, record)
 }
