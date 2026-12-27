@@ -72,9 +72,9 @@ quicbaas ca issue --common-name client-1 --usage client --key-algorithm ecdsa
 | `--dns <name>` (repeatable) | (none) | DNS SAN entries |
 | `--ip <addr>` (repeatable) | (none) | IP SAN entries |
 | `--validity-days <int>` | `0` (server default) | Certificate validity in days |
-| `--usage <profile>` | (server default) | `client`, `server` or `both` |
-| `--key-algorithm <name>` | (server default) | `ecdsa` or `rsa` |
-| `--key-size <int>` | `0` (algorithm default) | Key size in bits |
+| `--usage <profile>` | (none): `server` | `client` or `server`. `both` and any other value give a `server` certificate. |
+| `--key-algorithm <name>` | (none): `ecdsa-p256` | `ecdsa` (P-256), `rsa` (2048 bits), `ecdsa-p384`, `rsa-3072`, `rsa-4096` or `ed25519` |
+| `--key-size <int>` | `0` | Sent to the server, which does not use it. Choose the size with `--key-algorithm`. |
 
 ### revoke
 
@@ -99,7 +99,7 @@ confirmation line follows, except when the path is `-`.
 
 | Type | When |
 |------|------|
-| `CAArgRequiredError` | The positional argument is missing |
+| `CAArgRequiredError` | The positional argument is blank |
 | `CAFlagRequiredError` | A required flag is missing, or `--limit` is negative |
 | `CAExportWriteError` | `export-bundle` cannot write the target path; it wraps the file error |
 
@@ -115,7 +115,7 @@ no REST address can be derived, the verb fails with a transport error.
 |------|-------|
 | `register-challenge <name>` | `<name>` is `dns-01`, `endorse-01`, `enroll-01` or `http-01` |
 | `issue` | `--csr <path\|->` (required), `--challenge-type` (required), `--challenge-value`, `--cert-output` |
-| `new-order` | `--identifier <type>:<value>` (repeatable), `--challenge-type` |
+| `new-order` | `--identifier <type>:<value>` (required, repeatable), `--challenge-type` |
 | `finalize-order` | `--order-url` (required), `--csr <path\|->` (required), `--cert-output` |
 | `renew <cert-url>` | `--cert-output` |
 
@@ -134,7 +134,7 @@ quicbaas acme finalize-order --order-url <order-url> --csr ./api.csr --cert-outp
 | Type | Condition |
 |------|-----------|
 | `ACMEFlagRequiredError` | A required flag is missing |
-| `ACMEArgRequiredError` | The positional argument is missing or blank |
+| `ACMEArgRequiredError` | The positional argument is blank |
 | `ACMEUnknownChallengeError` | The challenge name is not known |
 | `ACMEIdentifierFormatError` | `--identifier` is not `<type>:<value>` |
 | `ACMEReadError`, `ACMEWriteError` | A CSR cannot be read, or a certificate cannot be written |
