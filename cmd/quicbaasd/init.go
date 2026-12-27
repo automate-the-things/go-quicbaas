@@ -476,6 +476,11 @@ func buildInitConfig(dataDir string, f *inlineInitFlags, barrierEnabled bool) *c
 	if operatorCfg != nil && operatorCfg.Auth.BootstrapAdminCSRPath != "" {
 		cfg.Auth.BootstrapAdminCSRPath = operatorCfg.Auth.BootstrapAdminCSRPath
 	}
+	// First boot runs here, once, so a pre-provisioned PIV certificate is bound
+	// to the administrator in this run or not at all.
+	if operatorCfg != nil && operatorCfg.Auth.BootstrapAdminPIVCertPath != "" {
+		cfg.Auth.BootstrapAdminPIVCertPath = operatorCfg.Auth.BootstrapAdminPIVCertPath
+	}
 	if f.hostname != "" {
 		cfg.Server.Host = f.hostname
 	}
