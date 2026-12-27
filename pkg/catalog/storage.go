@@ -14,6 +14,7 @@
 package catalog
 
 import (
+	"bytes"
 	"context"
 	"time"
 )
@@ -138,6 +139,14 @@ func (s *kvStorage) PutEntry(ctx context.Context, entry *CatalogEntry) error {
 			return nil, err
 		}
 		batch := &KVBatch{}
+		if existing != nil && isCreateOnly(ctx) {
+			// An entry that holds exactly these bytes is this write, committed
+			// by an attempt whose answer was lost.
+			if bytes.Equal(raw, data) {
+				return batch, nil
+			}
+			return nil, NewEntryExistsError(entry.Key)
+		}
 		expectStored(batch, objKey, raw)
 		batch.Set(objKey.CatalogKey(), data)
 		if err := s.writeEntryIndexes(batch, existing, entry); err != nil {

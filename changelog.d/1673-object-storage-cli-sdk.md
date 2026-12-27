@@ -17,6 +17,16 @@
 
 ### Changed
 
+- A put, copy or batch put replaces an existing object only when the caller
+  also holds `objstore:delete` (#1673). A caller with `objstore:put` alone
+  creates objects; for a key that exists it gets an already-exists error and
+  the stored object is unchanged.
+- The SDK's object client refuses a delete whose `Permanent` is false before it
+  sends anything.
+- The SDK's MCP object calls act in the tenant bound to the context, and a
+  request that names another one is refused.
+- With `--transport embedded` the caller of the object verbs is the node's local
+  operator, acting for the system tenant; another `--tenant` is refused.
 - Six `quicbaas object` verbs run through the Go SDK on every transport
   (#1673): `put`, `get`, `delete`, `head`, `list` and `list-by-tenant`. The
   other verbs are not served yet and answer with an unsupported-transport

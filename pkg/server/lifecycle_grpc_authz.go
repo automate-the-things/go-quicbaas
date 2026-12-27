@@ -26,6 +26,7 @@ import (
 	qbsealedwindow "github.com/jeremyhahn/go-quicbaas/pkg/api/sealedwindow"
 	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/platformtoken"
 )
 
 // errGRPCOIDCProviderUnavailable indicates the IAM OIDC provider that signs and
@@ -308,4 +309,26 @@ func (s *Server) mcpRoleAssignmentAuthorizer() qrdbsdk.Authorizer {
 		return nil
 	}
 	return &storedUserAuthorizer{server: s, node: authz}
+}
+
+// objectOverwriteAuthorizer is what the object storage service asks before a
+// put replaces an object: the node authorizer with the stored-user re-check,
+// resolved per call because the node is built after the service. go-qrdb
+// counts a token's scopes as grants besides its roles, so a token identity is
+// held to its scope here first: a token issued without the permission does
+// not gain it from the user's roles.
+type objectOverwriteAuthorizer struct{ server *Server }
+
+func (a *objectOverwriteAuthorizer) Authorize(ctx context.Context, identity *qrdbsdk.Identity, resource, action string) error {
+	node := a.server.capturedNodeAuthorizer()
+	if node == nil {
+		return &QRDBNodeClientUnavailableError{}
+	}
+	if identity != nil && (auth.IsTokenSubject(identity) || len(identity.ScopePermissions) > 0) {
+		scope := &platformtoken.AuthorizedContext{Scopes: identity.ScopePermissions}
+		if !scope.HasScope(resource + ":" + action) {
+			return &qrdbsdk.PermissionDeniedError{Reason: "the token's scope does not grant it"}
+		}
+	}
+	return a.server.authorizeTokenAndStoredUser(ctx, node, identity, resource, action)
 }

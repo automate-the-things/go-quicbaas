@@ -28,6 +28,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
 
@@ -57,6 +58,9 @@ type objectStorageService struct {
 	workerMgr      *catalog.WorkerManager
 	logger         interfaces.Logger
 	metrics        *objectStorageMetrics
+	// overwriteAuthz decides whether a caller may replace an existing
+	// object (WithObjectOverwriteAuthorizer).
+	overwriteAuthz qrdbsdk.Authorizer
 	closed         atomic.Bool
 	mu             sync.RWMutex
 	objectIDGen    atomic.Uint64
@@ -86,6 +90,7 @@ func NewObjectStorageService(
 	configResolver config.ObjectStoreConfigResolver,
 	workerMgr *catalog.WorkerManager,
 	logger interfaces.Logger,
+	opts ...ObjectStorageOption,
 ) (ObjectStorageService, error) {
 	if catalogMgr == nil {
 		return nil, api.NewNilFieldError("service.NewObjectStorageService", "catalog manager")
@@ -109,6 +114,10 @@ func NewObjectStorageService(
 		configResolver: configResolver,
 		workerMgr:      workerMgr,
 		logger:         logger.WithField("component", "objectstorage_service"),
+	}
+
+	for _, opt := range opts {
+		opt(svc)
 	}
 
 	// Initialize metrics (only once across all instances)
@@ -344,6 +353,11 @@ func (s *objectStorageService) putObject(ctx context.Context, req *PutObjectRequ
 		return nil, err
 	}
 
+	overwrite, err := s.mayOverwrite(ctx, "objectstorage.PutObject", req.TenantID)
+	if err != nil {
+		return nil, err
+	}
+
 	// The catalog key and the object ref live in the caller's tenant
 	// namespace; the response carries the caller's unscoped key.
 	catalogKey := osTenantScopedKey(req.TenantID, req.Key)
@@ -427,6 +441,10 @@ func (s *objectStorageService) putObject(ctx context.Context, req *PutObjectRequ
 		}
 		return nil, api.NewCrossTenantAccessError("objectstorage.PutObject")
 	}
+	if previous != nil && !overwrite {
+		discardStreamed()
+		return nil, s.refuseOverwrite("objectstorage.PutObject", req.Key)
+	}
 
 	var objectRef string
 	if streamed != nil {
@@ -488,8 +506,14 @@ func (s *objectStorageService) putObject(ctx context.Context, req *PutObjectRequ
 		return nil, err
 	}
 
-	// Store catalog entry
-	if err := s.catalogMgr.Put(ctx, entry); err != nil {
+	// Store catalog entry. The object exists once its entry commits, so a
+	// caller that may not overwrite commits it only while the key is absent:
+	// a writer on another node that was first keeps its object.
+	commitCtx := ctx
+	if !overwrite {
+		commitCtx = catalog.WithCreateOnly(ctx)
+	}
+	if err := s.catalogMgr.Put(commitCtx, entry); err != nil {
 		// The blob is discarded only when the catalog surely did not commit
 		// the entry that references it: a transaction whose answer was lost
 		// may have committed, and its blob is then the object's content.
@@ -497,6 +521,9 @@ func (s *objectStorageService) putObject(ctx context.Context, req *PutObjectRequ
 			s.discardBackendObject(ctx, backend, objectRef, "failed to clean up backend object after catalog error")
 		} else {
 			s.logger.WithError(err).WithField("object_ref", objectRef).Warn("catalog put outcome unknown: backend object kept")
+		}
+		if catalog.IsEntryExists(err) {
+			return nil, s.refuseOverwrite("objectstorage.PutObject", req.Key)
 		}
 		if s.metrics != nil && s.metrics.operationErrors != nil {
 			s.metrics.operationErrors.WithLabelValues("put_object", "catalog_error").Inc()
@@ -667,13 +694,13 @@ func (s *objectStorageService) writeStream(ctx context.Context, req *PutObjectRe
 const discardTimeout = 10 * time.Second
 
 // catalogPutRejected reports whether a catalog Put that returned putErr
-// surely committed nothing. Only a failed commit expectation is such a
-// refusal. Any other error leaves the outcome open: a transaction whose
+// surely committed nothing. Only a failed commit expectation and the refusal
+// of a create-only put (catalog.WithCreateOnly) are. Any other error leaves the outcome open: a transaction whose
 // answer was lost can still commit after the error, even after a read
 // that sees no entry. The caller then keeps the blob, which at worst stays
 // unreferenced.
 func catalogPutRejected(putErr error) bool {
-	return errors.Is(putErr, catalog.ErrCommitExpectationFailed)
+	return errors.Is(putErr, catalog.ErrCommitExpectationFailed) || catalog.IsEntryExists(putErr)
 }
 
 // discardBackendObject deletes objectRef from backend, logging a failure

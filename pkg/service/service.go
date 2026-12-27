@@ -1824,6 +1824,10 @@ type ServiceBuilder interface {
 	// references.
 	WithSecretReadAuthorizer(authz qrdbsdk.Authorizer) ServiceBuilder
 
+	// WithObjectOverwriteAuthorizer sets the authorizer that decides whether a
+	// caller may replace an existing object; without one no such check is made.
+	WithObjectOverwriteAuthorizer(authz qrdbsdk.Authorizer) ServiceBuilder
+
 	// WithObjectStoreConfigResolver sets the config resolver for object storage
 	WithObjectStoreConfigResolver(resolver config.ObjectStoreConfigResolver) ServiceBuilder
 
@@ -1899,6 +1903,7 @@ type serviceBuilder struct {
 	catalogManager            catalog.CatalogManager
 	backendManager            catalog.BackendManager
 	secretReadAuthorizer      qrdbsdk.Authorizer
+	objectOverwriteAuthorizer qrdbsdk.Authorizer
 	objectStoreConfigResolver config.ObjectStoreConfigResolver
 	workerManager             *catalog.WorkerManager
 	vectorService             VectorService
@@ -2058,6 +2063,11 @@ func (b *serviceBuilder) WithBackendManager(backendManager catalog.BackendManage
 
 func (b *serviceBuilder) WithSecretReadAuthorizer(authz qrdbsdk.Authorizer) ServiceBuilder {
 	b.secretReadAuthorizer = authz
+	return b
+}
+
+func (b *serviceBuilder) WithObjectOverwriteAuthorizer(authz qrdbsdk.Authorizer) ServiceBuilder {
+	b.objectOverwriteAuthorizer = authz
 	return b
 }
 

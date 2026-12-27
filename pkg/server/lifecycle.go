@@ -2013,6 +2013,12 @@ func (s *Server) startService() error {
 	// is decided by the node authorizer with the stored-user re-check.
 	builder = builder.WithSecretReadAuthorizer(s.secretReadAuthorizer())
 
+	// Whether a put may replace an object is decided per caller. Where the
+	// transports check no permission, neither does the service.
+	if s.config.Security.RequireAuthz {
+		builder = builder.WithObjectOverwriteAuthorizer(&objectOverwriteAuthorizer{server: s})
+	}
+
 	// Add KMS manager if initialized
 	if s.kmsManager != nil {
 		builder = builder.WithKMSManager(s.kmsManager)

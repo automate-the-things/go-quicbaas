@@ -545,6 +545,12 @@ func IsNotFound(err error) bool {
 	return false
 }
 
+// IsEntryExists returns true if the error is an entry already exists error.
+func IsEntryExists(err error) bool {
+	var ce *CatalogError
+	return errors.As(err, &ce) && ce.Code == ErrCodeEntryExists
+}
+
 // IsVersionMismatch returns true if the error is a version mismatch error.
 func IsVersionMismatch(err error) bool {
 	if err == nil {
