@@ -132,16 +132,18 @@ the credential cannot carry the role, however much room it has.
 3. the live work of the spec's class: on main, `SessionRecord` (tenant, session
    id, `HostAffinity`), which replaces the archive's `WorkLease`.
 
-The session store has no role on a record yet (open question 2), so its
-adapter (`SessionWorkSource`) takes the caller's `SessionRoleFunc`.
+A session record keeps the role its session was spawned with
+(`SessionRecord.Role`). The adapter (`SessionWorkSource`) maps a record to a
+placement role through the caller's `SessionRoleFunc`.
 
-The server classifies a remote session as `agent` work and a local one
-(`BackendLocal`) as no role. A remote session with no recorded host is still
-`agent` work, so the report refuses it as unnameable rather than dropping it.
-The server's source observes only `agent`: a drift report for a role the
-session store does not record (`ci`, `review`) is refused
-(`PlacementRoleUnobservedError`, precondition failed) until sessions carry a
-role.
+The server classifies a remote session spawned as a reviewer as `review` work,
+any other remote session as `agent` work, and a local one (`BackendLocal`) as
+no role. A record written before sessions kept their role reads as `agent`,
+the class that never moves without consent. A remote session with no recorded
+host keeps its role, so the report refuses it as unnameable rather than
+dropping it. The server's source observes `agent` and `review`: a drift report
+for a role no session records (`ci`) is refused
+(`PlacementRoleUnobservedError`, precondition failed).
 
 Findings come from one closed set of kinds: `host_not_admitted`,
 `capability_missing`, `host_unregistered`, `spec_host_absent`,
@@ -301,7 +303,7 @@ Each slice is one lane (≤ ~150 turns), lands green and leaves main shippable.
 | P3a | **Landed.** `PlacementService` (declare/get/list/withdraw/drift), `placement:read`/`write` contributions, REST + gRPC + embedded + SDK client | Service tests with error paths. Authz table tests (denied without the permission, cross-tenant refused). `make test-service`, `test-api-rest`, `test-api-grpc` and the SDK client's package target |
 | P3b | **Landed.** The same verbs on QUIC, MCP, Unix and the CLI. Docs in `api.md` / `cli.md` | Per-transport handler tests. Parity test across transports. A new `integration-test-fleet-placement` E2E over every transport (CI runs it, since it needs Docker) |
 | P4 | **Landed.** `ConsentLedger` (raise/answer/get), `placement:consent`, list/answer verbs on all transports | Guarded-create race (one request, answer survives a re-raise). Generation change voids a grant. Unreadable ledger refuses. `By` taken from the subject |
-| P5 | **Core landed** (`placement_actuation.go`: the guarded `ActuationLedger`, one record per ordered move and outcome; `placement_actuator.go`: the `PlacementActuator` over a drift report with the `Relocator` and `PlacementAdmission` ports; a move that needs consent raises a request and is never relocated, even when granted, until open question 8 lands). **Wiring core landed**: `placement_admission.go`, the `FleetPlacementAdmission` adapter that admits a destination when one of the tenant's registered nodes on it passes `FleetAdmission` at the host's live load (a registry error, an unknown host or another tenant's node is a refusal); `placement_sweep.go`, the `PlacementSweep` that, on the scheduler leader only, runs drift then `Actuate` over one tenant's specs declared with `actuate` (the drift of any other spec is recorded report-only), skipping unobserved roles and collecting per-spec errors while the rest run. Owner ruling R15 settled open questions 3 and 6 and the custody question: agent placement stays report-only until per-host custody exists, close and re-spawn happen only between turns, and the scheduler leader runs the sweep. **Ledger read landed**: `ListFleetPlacementActuations` (`placement:read`, optional `spec`) on REST (`GET /api/v1/fleet/placement-actuations`), gRPC, MCP (`quicbaas_fleet_placement_actuation_list`), QUIC, Unix, embedded, the SDK and the CLI (`quicbaas fleet placement actuations [spec]`). What remains: hosting the sweep in the server (and tenant enumeration, behind open question 4) and the strict-affinity `Relocator`. | Disposition partition tests (unknown refuses). Fail-then-succeed leaves two records. An admission refusal is recorded, not moved. A move without a grant never calls the `Relocator` |
+| P5 | **Core landed** (`placement_actuation.go`: the guarded `ActuationLedger`, one record per ordered move and outcome; `placement_actuator.go`: the `PlacementActuator` over a drift report with the `Relocator` and `PlacementAdmission` ports; a move that needs consent raises a request and is never relocated, even when granted, until open question 8 lands). **Wiring core landed**: `placement_admission.go`, the `FleetPlacementAdmission` adapter that admits a destination when one of the tenant's registered nodes on it passes `FleetAdmission` at that node's live load, matching the node by host identity without its port (a registry error, an unknown host or another tenant's node is a refusal); `placement_sweep.go`, the `PlacementSweep` that, on the scheduler leader only, runs drift then `Actuate` over one tenant's specs declared with `actuate` (the drift of any other spec is recorded report-only), skipping unobserved roles and collecting per-spec errors while the rest run. Owner ruling R15 settled open questions 3 and 6 and the custody question: agent placement stays report-only until per-host custody exists, close and re-spawn happen only between turns, and the scheduler leader runs the sweep. **Ledger read landed**: `ListFleetPlacementActuations` (`placement:read`, optional `spec`) on REST (`GET /api/v1/fleet/placement-actuations`), gRPC, MCP (`quicbaas_fleet_placement_actuation_list`), QUIC, Unix, embedded, the SDK and the CLI (`quicbaas fleet placement actuations [spec]`). What remains: hosting the sweep in the server (and tenant enumeration, behind open question 4) and the strict-affinity `Relocator`, which must first settle how a review session is re-spawned while its job runner holds the old session id. | Disposition partition tests (unknown refuses). Fail-then-succeed leaves two records. An admission refusal is recorded, not moved. A move without a grant never calls the `Relocator` |
 
 ## Attested capabilities
 
@@ -331,6 +333,9 @@ For the owner or the CA. None is decided here.
 2. **Workload classes on main.** The archive classified `ci`, `review` and
    `agent` on a `WorkLease`. Main has no workload class on `SessionRecord`.
    What are the classes, and where is a session's class recorded?
+   **Partly answered**: `SessionRecord.Role` records the spawn's role, which
+   separates `review` from `agent`. No session is recorded as `ci`, so that
+   class is still unobserved.
 3. **Relocating a custody session.** Is "close, then re-spawn with strict
    affinity" an acceptable move for a persistent agent session, or does a
    consented move need workspace and session hand-off (like the account
