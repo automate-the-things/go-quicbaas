@@ -1,6 +1,6 @@
 # Desktop GUI — Architecture
 
-> **Status: NORMATIVE** · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Last verified: 2026-12-27
 > Design, component boundaries and data flow. Feature folder: `docs/desktop-gui/`.
 
 One Svelte console runs in two shells:
@@ -16,7 +16,7 @@ One Svelte console runs in two shells:
    window.go bindings                        fetch + SSE
            |                                       |
    quicbaas process                          quicbaasd REST
-   Go SDK client --- grpc/rest/quic/unix/mcp ---> server
+   Go SDK client --- rest/quic/mcp ---> server
 ```
 
 ## Where the parts live
@@ -41,18 +41,22 @@ transport. Without a `transport` it picks `wails` when `window.go` exists, else
 | `transport` | State |
 |---|---|
 | `rest` | implemented |
-| `wails` | connection, orchestration, authentication state and SSH keys; every other family refuses the call with an error that names it |
-| `grpc-web`, `unix`, `mcp`, `quic` | stubs: calls are refused |
+| `wails` | connection, SSH keys, and orchestration without workflows, creating or deleting tasks, and enabling, disabling or removing nodes; sign-in methods do nothing or refuse; every other family refuses the call |
+| `mcp` | orchestration, projects, SDLC, accounts, prompts, barrier and ceremony; every other family refuses the call |
+| `grpc-web`, `unix`, `quic` | stubs: calls to the server are refused |
 
-So the desktop window covers orchestration, fleet and SSH keys. Data, security,
-AI, messaging and cluster screens need the web console.
+So the desktop window covers those parts of orchestration and fleet, and SSH
+keys. Everything else needs the web console.
 
 ## Trust boundary
 
 - The files under `/ui/` are public. Each API call the page makes is
   authenticated and authorized by the server like any other REST call.
 - The desktop window has no login. Its connection sends no credential and loads
-  no TLS files, so a server that asks for either refuses the calls that need
-  them.
+  no TLS files. The Go SDK refuses to open a `grpc` or `unix` connection without
+  a TLS configuration, so only `rest`, `quic` and `mcp` connect, and they verify
+  the server against the system's CA certificates.
+- SSH keys do not use that connection. They use the CLI's client: its default
+  socket and the session saved by a CLI login, if there is one.
 - The server embedded in the desktop process listens on the loopback address
-  and keeps its data in memory.
+  unless its `host` option names another, and keeps its data in memory.
