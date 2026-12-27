@@ -332,35 +332,31 @@ quicbaas barrier rekey --total 7 --threshold 4
 ```yaml
 seal:
   enabled: true
-  mode: manual  # manual or auto
-  threshold: 3
-  total_shares: 5
+  strategy: shamir     # see "Seal strategy" below
+  threshold: 3         # Shamir shares needed to unseal
+  total_shares: 5      # Shamir shares generated
+  barrier_dir: ""      # empty: $DataDir/barrier
 
-  # Recovery keys
-  recovery:
-    enabled: false
-    shares: 3
-    threshold: 2
+  # One block per hardware or cloud strategy; only the block named by
+  # `strategy` is read.
+  awskms:
+    region: us-east-1
+    key_id: alias/quicbaas-unseal
 
-  # Auto-unseal via cloud KMS or ShareExchangeCoordinator
-  auto_unseal:
-    enabled: false
-    type: awskms  # awskms, gcpkms, azurekeyvault
+  gcpkms:
+    project_id: my-project
+    location_id: global
+    key_ring_id: quicbaas
+    key_id: unseal-key
 
-    awskms:
-      region: us-east-1
-      kms_key_id: alias/quicbaas-unseal
-
-    gcpkms:
-      project: my-project
-      location: global
-      key_ring: quicbaas
-      crypto_key: unseal-key
-
-    azurekeyvault:
-      vault_name: myvault
-      key_name: quicbaas-unseal
+  azurekv:
+    vault_url: https://myvault.vault.azure.net/
+    key_name: quicbaas-unseal
 ```
+
+Recovery keys have no configuration key: `quicbaas barrier recovery generate`
+takes the threshold and the total. Whether a node unseals by hand or by itself
+follows from `strategy`.
 
 ### Seal strategy (`seal.strategy`)
 
@@ -393,9 +389,8 @@ posture and `make test` never touch hardware. Operators who want boot-time TPM
 provisioning must name `tpm2` explicitly.
 
 > **Envelope boundary.** Even when the root key is hardware-sealed, the data-plane
-> barrier's per-epoch bulk AEAD stays **software AES-256-GCM** for throughput
-> (the `crypto.subsystems.barrier_aead` resolver returns nil — qrdb's software
-> default — for both `software` and `tpm2`). The hardware boundary is the
+> barrier's per-epoch bulk AEAD stays **software AES-256-GCM** for throughput;
+> no configuration key moves it to hardware. The hardware boundary is the
 > **root-key seal**, not the per-block crypto. See [Barrier](architecture.md).
 
 ## Security Best Practices

@@ -60,7 +60,6 @@ func TestSealedWindowDeniesTool_SealedAdmitDenyTable(t *testing.T) {
 		{"qrdb_barrier_shamir_unseal_share", false},
 		{"qrdb_barrier_root_token", false},
 		{"qrdb_ceremony_status", false},
-		{"quicbaas_ceremony_list_officers", false},
 
 		// The strict ceremony model (sealedwindow.StrictCeremonyExclusions)
 		// withholds the ceremony verbs that MINT or DISTRIBUTE trust from
@@ -69,6 +68,9 @@ func TestSealedWindowDeniesTool_SealedAdmitDenyTable(t *testing.T) {
 		// client against a sealed daemon.
 		{"qrdb_ceremony_initialize", true},
 		{"qrdb_ceremony_sign_csr", true},
+
+		// The officer list names who holds the quorum (#1650).
+		{"quicbaas_ceremony_list_officers", true},
 
 		{"qrdb_barrier_seal", true},
 		{"qrdb_barrier_enable_encryption", true},
