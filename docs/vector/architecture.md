@@ -24,8 +24,12 @@ is not an error, because replication may still be running.
 
 ## The index
 
-- Each node builds the index of a namespace from storage at the start or when it is first
-  needed, and updates it on each write.
+- Each node builds its own index of a namespace from storage. The system
+  tenant's namespaces are built at the start, those of other tenants when they
+  are first needed.
+- A node adds to its index only the writes that it serves itself. A write that
+  another node served reaches the storage of every node, but not an index that is
+  already built. A rebuild on the node, or a restart, adds it.
 - The index is HNSW with M 16, 200 candidates during construction and 50
   during search. It uses the metric stored with the namespace: cosine, dot
   product, manhattan, or L2 for every other value.
@@ -42,6 +46,8 @@ is not an error, because replication may still be running.
 - The per-request `ef_search` has no effect.
 - A metadata filter matches when every key exists and its value is equal as
   text. The `OR` operator has no effect.
+- A similarity search applies `metadata_filters` after it has chosen the `k`
+  nearest vectors, and only when the request asks for the metadata.
 - Hybrid search takes twice `k` nearest vectors, then drops those that do not
   match the filter. It can return fewer than `k` results although more exist.
   It does not rerank, whatever `reranking_algorithm` says.
@@ -61,5 +67,6 @@ the tenant that started them.
 
 These packages exist, but no route, command or tool reaches them: the filter
 expression language (`pkg/vector/filter`), the index recommender
-(`pkg/vector/autoindex`), and the distributed search coordinator and shard
-router in `pkg/service`.
+(`pkg/vector/autoindex`), and, in `pkg/service`, the distributed search
+coordinator, the shard router and the compaction state machine
+(`vector_compaction.go`). Compaction jobs run in `vector.go`.
