@@ -138,6 +138,15 @@ quicbaas dek tenant rewrap --ciphertext <base64> --aad order-17
 quicbaas dek tenant retire --version 1
 ```
 
+- **Each tenant needs a key file.** An operator adds it to
+  `storage.dek_key_dir` on every node, also for a tenant created later:
+
+  ```bash
+  (umask 077 && head -c 32 /dev/urandom > /etc/quicbaas/dek/acme)
+  ```
+
+  Make it once and copy the same file to every node. The rules are in
+  [Tenant Key Directory](../data-services/architecture.md#tenant-key-directory).
 - **Every verb acts only on the caller's own tenant.** There is no flag to name
   another tenant's keyring.
 - **`rewrap` moves a ciphertext to the current version.** Rewrap everything
@@ -166,6 +175,7 @@ quicbaas dek tenant retire --version 1
 | Symptom | Likely cause |
 |---|---|
 | Every DEK command fails | The barrier is sealed. `quicbaas barrier status`. |
+| `dek tenant` refused: the key reference could not be resolved to a usable key | The tenant has no key file in `storage.dek_key_dir` on this node, or it is not a readable 32-byte file. The server log names the cause. |
 | Encryption refused with an AEAD limit error | The path-addressed DEK reached its safety bound. That is a different error from a permission denial — rotate the DEK, do not go looking for a missing grant. |
 | `reencrypt` fails with not-implemented | Expected. Re-encryption of existing data is not implemented; nothing was rewritten. |
 | Rotating did not protect old data | Correct. Rotation affects new writes only; old records stay on the old version. |
