@@ -1,529 +1,176 @@
-# QuicBaaS Phase 2 Examples - Quick Start Guide
+# Examples quickstart
 
-This guide helps you quickly get started with QuicBaaS's Phase 2 features through runnable examples.
+How to build the example programs in this directory, start a server for them,
+and what each one prints. [README.md](README.md) lists the same examples.
 
-## Getting Started
+## What you need
 
-### Prerequisites
+- Go 1.27.5, the version in [`go.mod`](../go.mod).
+- The module's dependencies, which Go downloads on the first build.
+- A running `quicbaasd` for every example except `client/lease`.
 
-```bash
-# Ensure you have Go 1.21+ installed
-go version
+Run every command on this page from the root of the repository.
 
-# Clone or navigate to the QuicBaaS repository
-cd go-quicbaas
-```
-
-## 30-Second Quick Start
-
-### Run Your First Example
+## Build the examples
 
 ```bash
-# Run the simplest example - memory mode
-go run examples/memory/simple/main.go
+mkdir -p bin/examples
+go build -o bin/examples/ ./examples/...
 ```
 
-You'll see output demonstrating:
-- Creating a database in memory
-- CRUD operations (Create, Read, Update, Delete)
-- Automatic ID generation
-- Performance benchmarks
-- ~900K ops/sec throughput
+This writes twelve programs: `abac`, `auth`, `backup`, `embedding`, `iam`,
+`kms`, `lease`, `mcp`, `registry`, `secrets`, `timeseries` and `vector`. You can
+also run one without building it first, with `go run ./examples/client/kms`.
 
-## SDK Client Examples
-
-The SDK client examples demonstrate connecting to a running QuicBaaS server using the Go SDK with multiprotocol support (gRPC, REST, QUIC).
-
-### Prerequisites
-
-A running QuicBaaS server is required for these examples:
+## Start a server
 
 ```bash
-# Start QuicBaaS server (default: localhost:50051)
-./quicbaasd
+make build
+QUICBAAS_IAM_SPIFFE_TRUST_DOMAIN=quicbaas.example.test \
+  ./bin/quicbaasd start --data-dir ./data
 ```
 
-### Key Management Service (KMS)
+The first start issues the admin certificate and needs a trust domain for it;
+without one the server exits with `iam.spiffe_trust_domain is required to issue
+the admin certificate`. See the
+[bootstrap CLI page](../docs/bootstrap/cli.md) for the setting.
+
+With no other option the server listens on `127.0.0.1`:
+
+| Port | Protocol |
+|------|----------|
+| 9443 | gRPC |
+| 8443 | REST, over HTTPS and over HTTP/3 |
+| 11443 | MCP, over HTTPS |
+
+It writes its CA certificates to `./data/certs/ca-chain.crt` and the admin
+certificate and key to `./data/admin/admin.crt` and `./data/admin/admin.key`.
+
+Vector search, time series and backup are off until they are configured. To
+turn them on for the examples that call them, add these variables to the start
+command:
 
 ```bash
-# Run with gRPC (default)
-go run examples/client/kms/main.go
-
-# Run with REST transport
-go run examples/client/kms/main.go -transport rest -address http://localhost:8080
-
-# Run with QUIC transport
-go run examples/client/kms/main.go -transport quic -address localhost:50052
+QUICBAAS_VECTOR_ENABLED=true
+QUICBAAS_TIMESERIES_ENABLED=true
+QUICBAAS_BACKUP_ENABLED=true
 ```
 
-**Demonstrates**: Key generation, rotation, encryption/decryption, signing/verification.
+## Run an example
 
-### Secrets Management
+The eleven examples that use the Go SDK take the same two flags:
+
+| Flag | Default | Meaning |
+|------|---------|---------|
+| `-transport` | `grpc` | `grpc`, `rest` or `quic` |
+| `-address` | `localhost:50051` | The server's address |
+
+`client/registry` also takes `-service`, the service name to register, which
+defaults to `payments`. `client/mcp` has its own flags; see
+[MCP](#mcp).
+
+The default address is not a port the server listens on by default, so always
+pass `-address`. Every listener serves TLS with a certificate from the server's
+own CA, and the examples have no flag for a CA file. On Linux, point Go at the
+file with `SSL_CERT_FILE`:
 
 ```bash
-# Run with gRPC (default)
-go run examples/client/secrets/main.go
+export SSL_CERT_FILE="$PWD/data/certs/ca-chain.crt"
 
-# Run with REST transport
-go run examples/client/secrets/main.go -transport rest -address http://localhost:8080
+# REST over HTTPS
+./bin/examples/kms -transport rest -address https://localhost:8443
+
+# REST over HTTP/3, on the same port number
+./bin/examples/kms -transport quic -address localhost:8443
 ```
 
-**Demonstrates**: Storing secrets, versioning, retrieval, listing, deletion.
+Each example prints its name, the transport and the address, then its numbered
+steps:
 
-### Identity and Access Management (IAM)
+```text
+=== QuicBaaS KMS Example ===
+Transport: rest
+Address:   https://localhost:8443
+
+Step 1: Generating AES-256-GCM encryption key...
+```
+
+### How far each example gets
+
+The examples have no flag for a token or a client certificate, and the server
+answers no request for data without one. Against the server started above:
+
+| Transport | Result |
+|-----------|--------|
+| `grpc` | The example stops before its first step: `Failed to create client: CONFIGURATION: grpc.buildDialOptions: TLS configuration is required for all connections`. |
+| `rest`, `quic` | The example connects. The first call that needs a token fails with `UNAUTHORIZED ... platform bearer authorization is missing`, and the example exits with status 1. |
+
+Two examples run to the end over `rest` and `quic`: `client/lease`, which
+prints sample data and calls no server, and `client/auth`, which prints sample
+data in place of each call that fails.
+
+To use an example's calls in a program of your own, give
+`quicbaas.NewClient` a TLS configuration and a token, with `WithTLSConfig` and
+`WithAuthToken`. The [Go SDK pages](../docs/go-sdk/user.md) cover the client.
+
+## The examples
+
+The steps below are what each program does once its calls are accepted.
+
+| Example | Steps | Needs on the server |
+|---------|-------|---------------------|
+| [`client/kms`](client/kms/main.go) | Creates an AES-256-GCM key and a signing key, lists and reads them, encrypts, decrypts, signs, verifies, rotates and deletes | |
+| [`client/secrets`](client/secrets/main.go) | Stores database, API and certificate secrets, updates one, reads the latest version and version 1, lists by prefix, deletes | |
+| [`client/iam`](client/iam/main.go) | Creates a tenant, three roles and three users, assigns a role, suspends and restores a user, updates the tenant, deletes all of it | |
+| [`client/abac`](client/abac/main.go) | Creates the tenant `demo-tenant` if it is absent, then creates, validates, tests and simulates policies, including one by time and one by IP address | |
+| [`client/registry`](client/registry/main.go) | Resolves and watches a service, registers an endpoint under a ten second lease, renews it, removes it | |
+| [`client/backup`](client/backup/main.go) | Writes data, takes two backups, lists and verifies them, restores after a simulated loss; the schedule and retention steps only print settings | Backup |
+| [`client/embedding`](client/embedding/main.go) | Stores documents with 128-dimension embeddings, then searches them; the program makes up the embeddings and calls no model | Vector search |
+| [`vector`](vector/main.go) | Stores document vectors, then runs similarity and hybrid searches, and deletes | Vector search |
+| [`timeseries`](timeseries/main.go) | Writes CPU, memory and latency points, then queries them raw, aggregated and downsampled | Time series |
+| [`client/auth`](client/auth/main.go) | Goes through login, token, session and other authentication calls in six parts; prints `[Demo]` data where a call fails | |
+| [`client/lease`](client/lease/main.go) | Prints a lease's life in seven steps from sample data in the program | No server |
+| [`client/mcp`](client/mcp/main.go) | Talks JSON-RPC to the MCP endpoint; see below | |
+
+Both backups that `client/backup` takes are made with the same request; the
+second one is labelled incremental in the output only.
+
+## MCP
+
+`client/mcp` uses HTTPS directly and not the SDK. It takes these flags:
+
+| Flag | Default | Meaning |
+|------|---------|---------|
+| `-address` | `http://localhost:8888` | The server's address; the program adds `/mcp` |
+| `-token` | empty | The bearer token to send |
+| `-verbose` | `false` | Print more detail |
+
+The server's MCP port wants HTTPS and a token for every request, `initialize`
+included. Log in with the admin certificate and print the token:
 
 ```bash
-# Run with gRPC (default)
-go run examples/client/iam/main.go
-
-# Run with REST transport
-go run examples/client/iam/main.go -transport rest -address http://localhost:8080
+./bin/quicbaas --data-dir ./data \
+  --transport grpc --address localhost:9443 --tls \
+  --tls-ca ./data/certs/ca-chain.crt \
+  --tls-cert ./data/admin/admin.crt --tls-key ./data/admin/admin.key \
+  auth login --method mtls --client-cert ./data/admin/admin.crt --show-token
 ```
 
-**Demonstrates**: Multi-tenant architecture, users, groups, roles, permissions.
-
-For detailed CLI documentation, see `/docs/cli/`.
-
-## 5-Minute Feature Tour
-
-### 1. MVCC Transactions (2 minutes)
+Then pass the value printed after `Token:`:
 
 ```bash
-# Basic transaction usage
-go run examples/mvcc/basic/main.go
+./bin/examples/mcp -address https://localhost:11443 -token "$TOKEN"
 ```
 
-**What you'll learn:**
-- Beginning and committing transactions
-- Rollback on error
-- Atomic all-or-nothing semantics
-
-### 2. Real-time Watches (2 minutes)
-
-```bash
-# Watch for real-time changes
-go run examples/watch/simple/main.go
-```
-
-**What you'll learn:**
-- Creating watches for change notifications
-- Handling PUT and DELETE events
-- Asynchronous event processing
-
-### 3. Memory Mode for Testing (1 minute)
-
-```bash
-# Run fast unit tests
-go test -v ./examples/memory/testing/ -run TestBasicCRUD
-```
-
-**What you'll learn:**
-- Fast, isolated unit tests
-- No database setup/teardown
-- Zero cleanup overhead
-
-## Feature-by-Feature Guide
-
-### MVCC Transactions
-
-#### When to Use
-- Multiple operations must succeed/fail together
-- Need ACID guarantees
-- Concurrent access to shared data
-- Financial transactions
-
-#### Quick Examples
-
-**Basic Transaction:**
-```bash
-go run examples/mvcc/basic/main.go
-```
-Duration: ~3 seconds | Lines of output: ~50
-
-**Concurrent Transactions:**
-```bash
-go run examples/mvcc/concurrent/main.go
-```
-Duration: ~8 seconds | Lines of output: ~80
-
-**Snapshot Isolation:**
-```bash
-go run examples/mvcc/isolation/main.go
-```
-Duration: ~5 seconds | Lines of output: ~70
-
-### Real-time Watches
-
-#### When to Use
-- Real-time UI updates
-- Cache invalidation
-- Event-driven architectures
-- Monitoring and auditing
-
-#### Quick Examples
-
-**Simple Watch:**
-```bash
-go run examples/watch/simple/main.go
-```
-Duration: ~5 seconds | Lines of output: ~30
-
-**Prefix Watch:**
-```bash
-go run examples/watch/prefix/main.go
-```
-Duration: ~10 seconds | Lines of output: ~50
-
-**Event Filtering:**
-```bash
-go run examples/watch/filtering/main.go
-```
-Duration: ~10 seconds | Lines of output: ~60
-
-### Memory Mode
-
-#### When to Use
-- Unit testing (fast, isolated)
-- Development and prototyping
-- Session storage
-- High-performance caching
-
-#### Quick Examples
-
-**Simple Memory Mode:**
-```bash
-go run examples/memory/simple/main.go
-```
-Duration: ~2 seconds | Lines of output: ~60
-
-**Caching Pattern:**
-```bash
-go run examples/memory/caching/main.go
-```
-Duration: ~15 seconds | Lines of output: ~100
-
-**Testing Patterns:**
-```bash
-# Run all tests
-go test -v ./examples/memory/testing/
-
-# Run specific test
-go test -v ./examples/memory/testing/ -run TestBasicCRUD
-
-# Run benchmarks
-go test -bench=. ./examples/memory/testing/
-```
-
-## Common Tasks
-
-### Build All Examples
-
-```bash
-# Create bin directory
-mkdir -p bin
-
-# Build MVCC examples
-go build -o bin/mvcc-basic examples/mvcc/basic/main.go
-go build -o bin/mvcc-concurrent examples/mvcc/concurrent/main.go
-go build -o bin/mvcc-isolation examples/mvcc/isolation/main.go
-
-# Build watch examples
-go build -o bin/watch-simple examples/watch/simple/main.go
-go build -o bin/watch-prefix examples/watch/prefix/main.go
-go build -o bin/watch-filtering examples/watch/filtering/main.go
-
-# Build memory examples
-go build -o bin/memory-simple examples/memory/simple/main.go
-go build -o bin/memory-caching examples/memory/caching/main.go
-```
-
-### Run All Examples
-
-```bash
-# MVCC examples
-for ex in basic concurrent isolation; do
-    echo "=== Running MVCC $ex example ==="
-    go run examples/mvcc/$ex/main.go
-    echo ""
-done
-
-# Watch examples
-for ex in simple prefix filtering; do
-    echo "=== Running Watch $ex example ==="
-    go run examples/watch/$ex/main.go
-    echo ""
-done
-
-# Memory examples
-for ex in simple caching; do
-    echo "=== Running Memory $ex example ==="
-    go run examples/memory/$ex/main.go
-    echo ""
-done
-```
-
-### Run Tests and Benchmarks
-
-```bash
-# Run all tests
-go test -v ./examples/memory/testing/
-
-# Run tests with race detector
-go test -race ./examples/memory/testing/
-
-# Run benchmarks
-go test -bench=. ./examples/memory/testing/
-
-# Run specific benchmark
-go test -bench=BenchmarkMemoryOperations/Set ./examples/memory/testing/
-```
-
-## Code Snippets
-
-### Quick Start: Memory Database
-
-```go
-package main
-
-import (
-    "log"
-    "github.com/jeremyhahn/go-quicbaas/pkg/memory"
-)
-
-type User struct {
-    ID    uint64 `json:"id"`
-    Name  string `json:"name"`
-    Email string `json:"email"`
-}
-
-func (u *User) GetID() uint64   { return u.ID }
-func (u *User) SetID(id uint64) { u.ID = id }
-
-func main() {
-    // Open database
-    db, err := memory.Open[*User]()
-    if err != nil {
-        log.Fatal(err)
-    }
-    defer db.Close()
-
-    // Create user
-    user := &User{Name: "Alice", Email: "alice@example.com"}
-    db.Set(user)
-
-    // Read user
-    retrieved, _ := db.Get(user.ID)
-    println(retrieved.Name) // "Alice"
-}
-```
-
-### Quick Start: MVCC Transaction
-
-```go
-package main
-
-import (
-    "context"
-    "log"
-    "github.com/jeremyhahn/go-quicbaas/pkg/memory"
-)
-
-func main() {
-    // Open with MVCC enabled
-    db, err := memory.Open[*User](memory.WithMVCC(true))
-    if err != nil {
-        log.Fatal(err)
-    }
-    defer db.Close()
-
-    // Begin transaction
-    ctx := context.Background()
-    tx, _ := db.BeginTx(ctx)
-
-    // Perform operations
-    tx.Put([]byte("key1"), []byte("value1"))
-    tx.Put([]byte("key2"), []byte("value2"))
-
-    // Commit atomically
-    if err := tx.Commit(); err != nil {
-        tx.Rollback()
-        log.Fatal(err)
-    }
-}
-```
-
-### Quick Start: Watch for Changes
-
-```go
-package main
-
-import (
-    "context"
-    "log"
-    "github.com/jeremyhahn/go-quicbaas/pkg/memory"
-)
-
-func main() {
-    // Open with watches enabled
-    db, err := memory.Open[*User](memory.WithWatches(true))
-    if err != nil {
-        log.Fatal(err)
-    }
-    defer db.Close()
-
-    ctx := context.Background()
-
-    // Create watch
-    eventCh, _, _ := db.Watch(ctx, "", memory.WithPrefix())
-
-    // Process events
-    go func() {
-        for event := range eventCh {
-            println("Changed:", event.Key)
-        }
-    }()
-
-    // Trigger events
-    user := &User{Name: "Alice", Email: "alice@example.com"}
-    db.Set(user) // Will trigger watch event
-}
-```
-
-## Performance Expectations
-
-### Memory Mode
-- **Create**: 1-5 µs per operation
-- **Read**: 0.5-2 µs per operation
-- **Update**: 1-5 µs per operation
-- **Delete**: 1-3 µs per operation
-- **Throughput**: 200K-500K ops/sec
-
-### MVCC Transactions
-- **Transaction overhead**: 50-100 µs
-- **Commit time**: 100-500 µs
-- **Concurrent transactions**: High scalability
-
-### Watches
-- **Notification latency**: 150-300 ns
-- **Memory per watch**: ~152 bytes
-- **Write overhead**: <5%
-
-## Troubleshooting
-
-### Example Doesn't Compile
-
-```bash
-# Ensure you're in the project root
-cd /path/to/go-quicbaas
-
-# Update dependencies
-go mod tidy
-
-# Try building again
-go build examples/memory/simple/main.go
-```
-
-### Test Failures
-
-```bash
-# Run with verbose output
-go test -v ./examples/memory/testing/
-
-# Run with race detector
-go test -race ./examples/memory/testing/
-
-# Check for version conflicts
-go mod verify
-```
-
-### Performance Issues
-
-```bash
-# Run benchmarks to establish baseline
-go test -bench=. ./examples/memory/testing/
-
-# Profile CPU usage
-go test -bench=. -cpuprofile=cpu.prof ./examples/memory/testing/
-
-# Analyze profile
-go tool pprof cpu.prof
-```
-
-## Next Steps
-
-1. **Explore Examples**: Run each example to understand features
-2. **Read Code**: Review example source code for implementation details
-3. **Run Tests**: Execute test suite to see testing patterns
-4. **Build Your App**: Use patterns in your own application
-5. **Check Documentation**: See `/docs` for detailed API reference
-
-## Example Output Samples
-
-### Memory Simple Example
-```
-=== Simple Memory Mode Example ===
-Step 1: Opening memory database...
-  Database opened successfully
-
-Step 2: Creating users...
-  Created: alice (ID: 1) - alice@example.com
-  Created: bob (ID: 2) - bob@example.com
-
-Step 10: Performance test...
-  Created 1000 users in 1.088ms
-  Average: 1.09 µs per operation
-  Throughput: 918K ops/sec
-```
-
-### MVCC Basic Example
-```
-=== Basic MVCC Transaction Example ===
-Step 1: Creating transaction...
-Transaction started successfully
-
-Step 2: Creating users in transaction...
-  - Staged: Alice Johnson <alice@example.com>
-  - Staged: Bob Smith <bob@example.com>
-
-Step 3: Committing transaction...
-Transaction committed successfully!
-```
-
-### Watch Simple Example
-```
-=== Simple Watch Example ===
-Step 1: Creating watch for all products...
-  Watch created (ID: 1)
-
-Step 2: Creating products...
-[EVENT] Product Updated: Laptop - $999.99 (Stock: 10)
-[EVENT] Product Updated: Mouse - $29.99 (Stock: 50)
-```
-
-## Quick Reference
-
-| Feature | Example | Duration | Complexity |
-|---------|---------|----------|------------|
-| Memory Mode | `memory/simple` | 2s | Easy |
-| MVCC Basic | `mvcc/basic` | 3s | Easy |
-| MVCC Concurrent | `mvcc/concurrent` | 8s | Medium |
-| MVCC Isolation | `mvcc/isolation` | 5s | Medium |
-| Watch Simple | `watch/simple` | 5s | Easy |
-| Watch Prefix | `watch/prefix` | 10s | Medium |
-| Watch Filtering | `watch/filtering` | 10s | Medium |
-| Memory Caching | `memory/caching` | 15s | Medium |
-| Testing | `memory/testing` | <1s | Easy |
-| KMS Client | `client/kms` | 5s | Medium |
-| Secrets Client | `client/secrets` | 5s | Medium |
-| IAM Client | `client/iam` | 10s | Medium |
-
-## Support
-
-- **Full README**: `examples/README.md`
-- **API Documentation**: `/docs` directory
-- **Source Code**: `/pkg` directory
-- **Issues**: GitHub Issues
-
-## License
-
-See LICENSE file in the root directory.
+Step 1 succeeds and prints the server's name, version and capabilities. The
+server then expects the session ID from that reply on every later request. The
+example does not send it, so the server answers `Invalid session ID`: step 2
+prints a warning, and step 3, which lists the tools, ends the program with
+status 1.
+
+## Other examples
+
+- [`cluster-multicast-psk.yaml`](cluster-multicast-psk.yaml) is a configuration
+  fragment for finding cluster peers by multicast with a pre-shared key.
+- [`orchestration/`](orchestration/README.md) holds two agent workflows, each
+  with a script that starts its own server.
