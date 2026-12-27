@@ -57,6 +57,13 @@ storage:
   backend: "raft"
   data_dir: "./data"
   wal_dir: "./data/wal"
+  # Directory of the tenant key files that wrap each tenant's data-encryption
+  # keyring ("quicbaas dek tenant"). A file is named by the tenant ID and holds
+  # exactly 32 random bytes; every node needs the same file. A tenant created
+  # later has no file until an operator adds one, on every node; until then its
+  # keyring verbs that need a key are refused. Not set, they are refused for
+  # every tenant. Rules: docs/data-services/architecture.md, "Tenant Key Directory".
+  # dek_key_dir: "./dek"
   cache_size: 134217728  # 128MB
   max_open_files: 1000
   max_concurrent_reads: 100

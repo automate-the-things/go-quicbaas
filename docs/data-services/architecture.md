@@ -1509,6 +1509,37 @@ An explicit `wal_dir` always wins, so a WAL on a separate device is set with
 `wal_dir`. The derivation runs once, after the file, environment and flags are
 resolved (`config.DeriveWALDir`), for both the daemon and `config.Loader`.
 
+### Tenant Key Directory
+
+`storage.dek_key_dir` is the directory of the tenant key files. go-qrdb wraps
+every key of a tenant's data-encryption keyring (`quicbaas dek tenant`,
+[data-encryption-keys](../data-encryption-keys/user.md#tenant-keyring)) with
+the key in the tenant's file.
+
+```yaml
+storage:
+  dek_key_dir: /etc/quicbaas/dek
+```
+
+It is empty by default and is set in the configuration file; no environment
+variable sets it when the file does not hold it.
+
+| Rule | Detail |
+|------|--------|
+| Name | the tenant ID, with no extension, directly in the directory; the system tenant's file is `system` |
+| Content | exactly 32 random bytes, raw: no encoding and no newline |
+| Permissions | the daemon must be able to read the file. go-qrdb does not check the mode; make the file `0600` and the directory `0700`, owned by the daemon's user |
+| Cluster | every node holds the same file for a tenant: a version wrapped on one node is opened on any other |
+| When it is read | the directory is opened at the first use and stays open, so a directory created or replaced later needs a restart. A file is read at each use, so a file added to the directory serves at the next call |
+| Replacing it | the versions a tenant already has open only under the key they were wrapped with. Keep a copy: with the key lost, everything sealed under the keyring is lost |
+
+**A tenant created later has no key file until an operator adds one**, on every
+node. Until then `status` answers with no version, and every verb that needs a
+key is refused: the keyring's key-wrap provider reports that the key reference
+could not be resolved to a usable key, and the server log names the directory,
+the file and the cause. With `dek_key_dir` not set, those verbs are refused for
+every tenant. QuicBaaS creates no key file.
+
 ### Storage Partitions
 
 Partitions provide physical data isolation at the storage layer. Each partition has its own data directory and optional configuration overrides.
