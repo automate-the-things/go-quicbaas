@@ -423,30 +423,32 @@ func enrollPIVFactor(ctx context.Context, c quicbaas.Client, username string, cr
 // =============================================================================
 
 // jwtSubject decodes a JWT's payload (without verifying the signature — the
-// server already verified it when minting it) and returns the sub + tenant_id
-// claims so the test can assert the bearer encodes the resolved identity.
-func jwtSubject(bearer string) (sub, tenant string, err error) {
+// server already verified it when minting it) and returns the sub, uid and
+// tenant_id claims so the test can assert the bearer encodes the resolved
+// identity: sub is the account's username, uid its user ID in decimal.
+func jwtSubject(bearer string) (sub, uid, tenant string, err error) {
 	parts := strings.Split(bearer, ".")
 	if len(parts) != 3 {
-		return "", "", &BearerValidationError{Reason: "bearer is not a 3-part JWT"}
+		return "", "", "", &BearerValidationError{Reason: "bearer is not a 3-part JWT"}
 	}
 	payload, derr := base64URLDecode(parts[1])
 	if derr != nil {
-		return "", "", &BearerValidationError{Reason: "decode payload: " + derr.Error()}
+		return "", "", "", &BearerValidationError{Reason: "decode payload: " + derr.Error()}
 	}
 	var claims struct {
 		Sub      string `json:"sub"`
+		UID      string `json:"uid"`
 		TenantID string `json:"tenant_id"`
 		Tid      string `json:"tid"`
 	}
 	if jerr := json.Unmarshal(payload, &claims); jerr != nil {
-		return "", "", &BearerValidationError{Reason: "unmarshal claims: " + jerr.Error()}
+		return "", "", "", &BearerValidationError{Reason: "unmarshal claims: " + jerr.Error()}
 	}
 	tenant = claims.TenantID
 	if tenant == "" {
 		tenant = claims.Tid
 	}
-	return claims.Sub, tenant, nil
+	return claims.Sub, claims.UID, tenant, nil
 }
 
 // base64URLDecode decodes a base64url segment, tolerating missing padding.

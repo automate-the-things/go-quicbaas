@@ -64,6 +64,8 @@ func TestUnifiedLogin_PIV_AcrossTransports(t *testing.T) {
 			"piv factor enrollment must succeed or already exist, got: %v", eerr)
 	}
 
+	admin := resolveEnrolledAdmin(ctx, t, enrollClient, transportREST)
+
 	var firstSubject, firstTenant string
 
 	for _, tr := range allLoginTransports() {
@@ -99,7 +101,7 @@ func TestUnifiedLogin_PIV_AcrossTransports(t *testing.T) {
 			require.NoError(t, lerr, "[%s] PIV unified login must succeed", tr)
 
 			require.NotEmpty(t, res.bearer, "[%s] PIV login must mint a bearer", tr)
-			require.NotEmpty(t, res.subject, "[%s] PIV login must resolve a subject", tr)
+			require.Equal(t, userIDString(admin), res.subject, "[%s] PIV login must resolve the enrolled user's ID", tr)
 			require.Equal(t, systemTenantID, res.tenant, "[%s] resolved tenant must be the system tenant", tr)
 
 			if firstSubject == "" {
@@ -112,10 +114,11 @@ func TestUnifiedLogin_PIV_AcrossTransports(t *testing.T) {
 					"[%s] PIV-resolved tenant must be identical across transports", tr)
 			}
 
-			jwtSub, _, jerr := jwtSubject(res.bearer)
+			_, jwtUID, _, jerr := jwtSubject(res.bearer)
 			require.NoError(t, jerr, "[%s] PIV bearer must be a decodable JWT", tr)
-			require.Equal(t, res.subject, jwtSub,
-				"[%s] JWT sub must match the PIV-resolved subject", tr)
+			require.Equal(t, res.subject, jwtUID,
+				"[%s] JWT uid must match the PIV-resolved subject", tr)
+			requireBearerNamesUser(t, res.bearer, admin, tr)
 
 			require.NoError(t, validateBearerOverREST(ctx, res.bearer),
 				"[%s] issued PIV bearer must validate against /oauth2/userinfo", tr)
