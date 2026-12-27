@@ -41,7 +41,9 @@ This is the shape of `registerSchedulerTools` in
   inventing a fourth value.
 
 A new tool also needs a permission in `pkg/api/mcp/authz_qrdb.go`. A tool
-without one is denied on every call.
+without one is denied on every call, and must be listed with its reason in
+`pkg/api/mcp/authz_qrdb_unmapped.go`: `TestMCPPermissions_EveryToolMappedOrPublic`
+fails on a tool that is neither mapped, public nor listed there.
 
 ## Build tags
 
@@ -87,7 +89,10 @@ That is 491 tools in a default build and 496 with the `rag` tag.
 15. **Cache**: `cacheVerbs`.
 16. **Prompts**: `promptVerbs`.
 17. **Policy documents**: `policyDocumentVerbs`.
-18. Otherwise a generic rule:
+18. **Crypto**: `cryptoVerbs`.
+19. **Object transfer**: `objectTransferVerbs`.
+20. **Secrets** `ListVersions`: `secretVersionsTool`.
+21. Otherwise a rule per service:
     - KV `Put`, `Get`, `Delete`, `List` become `quicbaas_kv_<verb>`; `Scan`
       becomes `qrdb_scan`; any other KV method becomes
       `quicbaas_<lowercased_method>`, with no underscores added.
@@ -95,7 +100,15 @@ That is 491 tools in a default build and 496 with the `rag` tag.
     - Health `Check` becomes `qrdb_health`; `Liveness` and `Readiness`
       become `quicbaas_liveness` and `quicbaas_readiness`; any other becomes
       `quicbaas_health_<snake_case_method>`.
-    - Everything else becomes `quicbaas_<service>_<snake_case_method>`.
+    - Cluster, KMS and Auth sessions look the method up in a table of their
+      own (`clusterToolMap`, `kmsToolMap`, `authSessionTools`).
+    - RBAC methods become `qrdb_role_*` names, except the revoke, which is
+      `quicbaas_role_revoke`.
+    - Seal, DEK, Secrets, Crypto, Backup, Cache, Vector, Timeseries,
+      Operations, Certificate, Messaging, ObjectStorage, ObjectStorageAdmin,
+      Scheduler and Embedding each have a case of their own in `ToolName`.
+    - A service with no case becomes
+      `quicbaas_<service>_<snake_case_method>`.
 
 PIV and FIDO2 tools are served by go-xkms's module, not by QuicBaaS.
 
@@ -131,15 +144,17 @@ The SDK routes `Auth` `GetSession`, `ListSessions`, `RevokeSession` and
 
 ## Public tools
 
-`publicTools` (`pkg/api/mcp/authz.go`) is the full set:
+`publicTools` (`pkg/api/mcp/authz.go`) holds three names:
 
 ```
 qrdb_health           quicbaas_liveness     quicbaas_readiness
 ```
 
-They are registered as identity-gated: an authenticated caller may call them
-without a permission. Adding a name grants a capability to every
-authenticated caller; it is a security change.
+`quicbaas_liveness` and `quicbaas_readiness` are registered as identity-gated:
+an authenticated caller may call them without a permission. `qrdb_health` is
+in `qrdbNativeDuplicateTools`, so QuicBaaS does not register it; go-qrdb
+serves it and asks for `admin:health`. Adding a name grants a capability to
+every authenticated caller; it is a security change.
 
 `quicbaas_login_begin` and `quicbaas_login_finish` are declared dead in
 `authz_qrdb_unmapped.go`, so MCP refuses them:
@@ -153,7 +168,7 @@ authenticated caller; it is a security change.
   substitute `PeerCertificates[0]` or a verifier built here.
 
 The SDK's `isPublicTool` (`sdk/go/transport/mcp/transport.go`) skips
-`ensureAuthenticated` for the three public tools and for
+`ensureAuthenticated` for the three names above and for
 `quicbaas_login_begin`, `quicbaas_login_finish` and `quicbaas_login`.
 Every other tool runs `ensureAuthenticated` first.
 
@@ -189,10 +204,15 @@ closer class gets `-32603`.
 
 `SetSealedWindowGate` (`pkg/api/mcp/sealed_window.go`) admits only tools on
 `sealedwindow.MCPAllowlist` while the barrier is sealed. The allowlist is
-shared with REST, gRPC and QUIC. Any other `tools/call` is refused before
-authorization with a `SealedWindowError` (code `-32006`). `initialize`,
-`tools/list` and `ping` are not gated. Allowlisted tools are admitted without
-a bearer token while sealed, and each such call is audited.
+shared with REST, gRPC and QUIC. Any other `tools/call` fails with a
+`SealedWindowError` (code `-32006`). `initialize`, `tools/list` and `ping` are
+not gated.
+
+The gate runs in `InvokeTool`, after go-qrdb has authenticated the request
+and authorized the tool. An allowlisted tool therefore still needs a
+credential and its permission while the barrier is sealed. go-qrdb's own
+tools do not pass through `InvokeTool`; go-qrdb gates them with its own
+allowlist (`SealedWindowAllowlist` in its `pkg/api/mcp`).
 
 ## Test strategy
 
