@@ -17,7 +17,9 @@ package rest
 
 import (
 	stderrors "errors"
+	"log/slog"
 	"net/http"
+	"strconv"
 	"time"
 
 	quicbaaserrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
@@ -34,9 +36,9 @@ const (
 // be verified because its store could not answer (503). It reports whether
 // err was a reference error and has been answered.
 //
-// The message is the reference error's own, naming the field, the kind and
-// the value. The generic envelope would surface a wrapped store error's
-// message instead and lose which field the operator has to fix.
+// The message names the field, the kind and the value. The generic envelope
+// would surface a wrapped store error's message instead and lose which field
+// the operator has to fix. A store's own failure is logged, never sent.
 func respondReferenceError(w http.ResponseWriter, r *http.Request, err error) bool {
 	var notFound *quicbaaserrors.ReferenceNotFoundError
 	if stderrors.As(err, &notFound) {
@@ -45,7 +47,14 @@ func respondReferenceError(w http.ResponseWriter, r *http.Request, err error) bo
 	}
 	var unavailable *quicbaaserrors.ReferenceUnavailableError
 	if stderrors.As(err, &unavailable) {
-		respondReference(w, r, http.StatusServiceUnavailable, referenceUnavailableCode, unavailable.Error(), true)
+		// The store's own failure describes the server: it is logged here
+		// and the caller gets the reference and that it may retry.
+		slog.Warn("reference could not be verified",
+			slog.String("request_id", GetRequestID(r.Context())),
+			slog.String("error", unavailable.Error()),
+		)
+		message := unavailable.Field + ": " + unavailable.Kind + " " + strconv.Quote(unavailable.Ref) + " cannot be verified"
+		respondReference(w, r, http.StatusServiceUnavailable, referenceUnavailableCode, message, true)
 		return true
 	}
 	return false

@@ -492,12 +492,13 @@ func (m *GDPRManager) markExportFailed(exportID, errMsg string) {
 	_ = m.deps.DataExportStorage.UpdateExportRequest(ctx, request)
 }
 
-// GetExportStatus retrieves the status of an export request.
+// GetExportStatus retrieves the status of an export request. A record of
+// another tenant is not found.
 func (m *GDPRManager) GetExportStatus(ctx context.Context, exportID string) (*DataExportRequest, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 
-	return m.deps.DataExportStorage.GetExportRequest(ctx, exportID)
+	return m.exportInCallerTenant(ctx, "iam.export.status", exportID)
 }
 
 // GenerateExport generates a user data export.
@@ -601,7 +602,10 @@ func (m *GDPRManager) collectUserData(ctx context.Context, request *DataExportRe
 	// Get sessions
 	if m.shouldIncludeCategory("sessions", request) && m.deps.SessionStorage != nil {
 		sessions, err := m.deps.SessionStorage.GetSessionsByUser(ctx, request.TenantID, request.UserID)
-		if err == nil && len(sessions) > 0 {
+		if err != nil {
+			return nil, api.NewOperationFailedError("list user sessions", err)
+		}
+		if len(sessions) > 0 {
 			export.Sessions = make([]*SessionExport, 0, len(sessions))
 			for _, session := range sessions {
 				export.Sessions = append(export.Sessions, &SessionExport{
@@ -620,7 +624,10 @@ func (m *GDPRManager) collectUserData(ctx context.Context, request *DataExportRe
 	// Get consents
 	if m.shouldIncludeCategory("consents", request) {
 		consents, err := m.deps.ConsentStorage.GetUserConsents(ctx, request.TenantID, request.UserID)
-		if err == nil && len(consents) > 0 {
+		if err != nil {
+			return nil, api.NewOperationFailedError("list user consents", err)
+		}
+		if len(consents) > 0 {
 			export.Consents = make([]*ConsentExport, 0, len(consents))
 			for _, consent := range consents {
 				export.Consents = append(export.Consents, &ConsentExport{
@@ -805,12 +812,13 @@ func (m *GDPRManager) RequestDeletion(ctx context.Context, tenantID string, user
 	return request, nil
 }
 
-// CancelDeletion cancels a pending deletion request during grace period.
+// CancelDeletion cancels a pending deletion request during grace period. A
+// record of another tenant is not found.
 func (m *GDPRManager) CancelDeletion(ctx context.Context, deletionID, cancelledBy string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	request, err := m.deps.DeletionStorage.GetDeletionRequest(ctx, deletionID)
+	request, err := m.deletionInCallerTenant(ctx, "iam.deletion.cancel", deletionID)
 	if err != nil {
 		return api.NewOperationFailedError("get deletion request", err)
 	}
@@ -1232,12 +1240,13 @@ func (m *GDPRManager) deletionNoLongerPending(ctx context.Context, deletionID st
 	return current.Status == DeletionStatusCancelled || current.Status == DeletionStatusCompleted
 }
 
-// GetDeletionStatus retrieves the status of a deletion request.
+// GetDeletionStatus retrieves the status of a deletion request. A record of
+// another tenant is not found.
 func (m *GDPRManager) GetDeletionStatus(ctx context.Context, deletionID string) (*DataDeletionRequest, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 
-	return m.deps.DeletionStorage.GetDeletionRequest(ctx, deletionID)
+	return m.deletionInCallerTenant(ctx, "iam.deletion.status", deletionID)
 }
 
 // deletionCategorySelector reports, for a deletion request's category lists,

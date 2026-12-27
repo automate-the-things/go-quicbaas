@@ -3226,6 +3226,15 @@ func (s *agentServiceImpl) CloseSession(ctx context.Context, req *CloseSessionRe
 			return nil, err
 		}
 		if record.Status == SessionStateClosed {
+			// Satisfied only once the log agrees: a closed record over a log
+			// that never ended is finished here rather than reported as done
+			// (#201).
+			if record.TenantID == "" {
+				record.TenantID = tenantID
+			}
+			if repairErr := s.repairConcludedLog(ctx, record); repairErr != nil {
+				return nil, repairErr
+			}
 			return &CloseSessionResponse{
 				SessionID: req.SessionID,
 				Timestamp: time.Now().UnixNano(),
@@ -6102,17 +6111,28 @@ func (s *agentServiceImpl) startJob(ctx context.Context, req *StartJobRequest, j
 
 	// A workflow file is a request-level convenience: it registers the
 	// definition with the loader so the envelope's name-based resolution
-	// finds it.
-	if req.WorkflowFile != "" && s.workflowLoader != nil {
-		wf, wfErr := s.workflowLoader.LoadFromFile(tenantID, req.WorkflowFile)
-		if wfErr == nil {
-			if req.WorkflowName == "" {
-				req.WorkflowName = wf.Name
-			}
-			s.logger.Infof("orchestration: loaded workflow from file %q (name=%s)", req.WorkflowFile, wf.Name)
-		} else {
-			s.logger.Warnf("orchestration: failed to load workflow file %q: %s", req.WorkflowFile, wfErr.Error())
+	// finds it. A file the loader rejects (a removed mode such as canned, a
+	// missing role) refuses the job before anything starts: running on with
+	// another inferred workflow would drop the requested definition's role
+	// restrictions.
+	if req.WorkflowFile != "" && s.workflowLoader == nil {
+		return nil, &AgentServiceError{
+			Sentinel: ErrInvalidInput,
+			Message:  fmt.Sprintf("workflow file %q: this service has no workflow loader", req.WorkflowFile),
 		}
+	}
+	if req.WorkflowFile != "" {
+		wf, wfErr := s.workflowLoader.LoadFromFile(tenantID, req.WorkflowFile)
+		if wfErr != nil {
+			return nil, fmt.Errorf("%w: %w", &AgentServiceError{
+				Sentinel: ErrInvalidInput,
+				Message:  fmt.Sprintf("workflow file %q", req.WorkflowFile),
+			}, wfErr)
+		}
+		if req.WorkflowName == "" {
+			req.WorkflowName = wf.Name
+		}
+		s.logger.Infof("orchestration: loaded workflow from file %q (name=%s)", req.WorkflowFile, wf.Name)
 	}
 
 	lead, err := s.jobLead(ctx, tenantID, req)
@@ -6387,7 +6407,54 @@ func (s *agentServiceImpl) resolveJobFacts(ctx context.Context, tenantID string,
 	return facts
 }
 
+// recordJobCancelled marks the stored record of a job that was cancelled while
+// it ran as failed, best-effort. The rest of the record is kept, and a record
+// that says the job completed while it was being cancelled is left unchanged.
+func (s *agentServiceImpl) recordJobCancelled(tenantID, jobID string, run *JobRun) {
+	if s.kvStore == nil {
+		return
+	}
+
+	const reason = "cancelled by user"
+	err := s.updateJobStatus(tenantID, jobID, func(status *JobStatus) bool {
+		if status.State == JobStateCompleted {
+			return false
+		}
+		status.State = JobStateFailed
+		status.Error = reason
+		status.UpdatedAt = time.Now().UnixNano()
+		return true
+	})
+	if err == nil {
+		return
+	}
+	if !jobStatusAbsent(err) {
+		s.logger.Warnf("orchestration: failed to record job cancellation: job=%s: %s",
+			jobID, err.Error())
+		return
+	}
+
+	// The store holds no record yet: write one from what the run published.
+	cancelledStatus := &JobStatus{
+		JobID:     jobID,
+		TenantID:  tenantID,
+		State:     JobStateFailed,
+		Error:     reason,
+		UpdatedAt: time.Now().UnixNano(),
+	}
+	if existing := run.Status(); existing != nil {
+		cancelledStatus.Iteration = existing.Iteration
+		cancelledStatus.TaskCount = existing.TaskCount
+		cancelledStatus.Completed = existing.Completed
+		cancelledStatus.Failed = existing.Failed
+		cancelledStatus.Description = existing.Description
+		cancelledStatus.StartedAt = existing.StartedAt
+	}
+	s.persistJobStatus(tenantID, cancelledStatus)
+}
+
 // CancelJob cancels a running orchestration job and removes it from the jobs map.
+// Cancelling a job that has already ended leaves its record unchanged.
 func (s *agentServiceImpl) CancelJob(ctx context.Context, tenantID, jobID string) error {
 	if err := s.validateTenant(ctx); err != nil {
 		return err
@@ -6420,6 +6487,10 @@ func (s *agentServiceImpl) CancelJob(ctx context.Context, tenantID, jobID string
 		}
 	}
 
+	// Read before the cancel: a cancelled run writes its own failure.
+	status := job.run.Status()
+	ended := status != nil && IsTerminalJobState(status.State)
+
 	job.cancel()
 	s.jobs.Delete(jobKey)
 
@@ -6432,24 +6503,8 @@ func (s *agentServiceImpl) CancelJob(ctx context.Context, tenantID, jobID string
 	s.cleanupJobSubscribers(tenantID, jobID)
 
 	// Persist final cancelled status (best-effort).
-	if s.kvStore != nil {
-		cancelledStatus := &JobStatus{
-			JobID:     jobID,
-			TenantID:  tenantID,
-			State:     JobStateFailed,
-			Error:     "cancelled by user",
-			UpdatedAt: time.Now().UnixNano(),
-		}
-		// Preserve existing status fields if available.
-		if existing := job.run.Status(); existing != nil {
-			cancelledStatus.Iteration = existing.Iteration
-			cancelledStatus.TaskCount = existing.TaskCount
-			cancelledStatus.Completed = existing.Completed
-			cancelledStatus.Failed = existing.Failed
-			cancelledStatus.Description = existing.Description
-			cancelledStatus.StartedAt = existing.StartedAt
-		}
-		s.persistJobStatus(tenantID, cancelledStatus)
+	if !ended {
+		s.recordJobCancelled(tenantID, jobID, job.run)
 	}
 
 	return nil

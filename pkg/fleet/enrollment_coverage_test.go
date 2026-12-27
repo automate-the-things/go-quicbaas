@@ -15,7 +15,10 @@ package fleet
 
 import (
 	"context"
+	"crypto/tls"
+	"encoding/pem"
 	"errors"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -234,6 +237,60 @@ func TestBuildMTLSHTTPClient_Success(t *testing.T) {
 	}
 	if client == nil {
 		t.Fatal("nil client")
+	}
+}
+
+// TestBuildMTLSHTTPClient_RefusesTLS12Server: the enrollment client reaches a
+// server that speaks TLS 1.3 and refuses one that stops at TLS 1.2.
+func TestBuildMTLSHTTPClient_RefusesTLS12Server(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name       string
+		maxVersion uint16
+		refused    bool
+	}{
+		{name: "tls13", maxVersion: tls.VersionTLS13},
+		{name: "tls12", maxVersion: tls.VersionTLS12, refused: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusNoContent)
+			}))
+			srv.TLS = &tls.Config{MaxVersion: tc.maxVersion}
+			srv.StartTLS()
+			defer srv.Close()
+
+			dir := t.TempDir()
+			cert, key, _ := agentcert.Write(t, dir)
+			serverCA := filepath.Join(dir, "server-ca.pem")
+			block := &pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw}
+			if err := os.WriteFile(serverCA, pem.EncodeToMemory(block), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			client, err := buildMTLSHTTPClient(&Config{NodeCertFile: cert, NodeKeyFile: key, ServerCAFile: serverCA})
+			if err != nil {
+				t.Fatalf("buildMTLSHTTPClient: %v", err)
+			}
+			defer client.CloseIdleConnections()
+
+			resp, err := client.Get(srv.URL)
+			if resp != nil {
+				_ = resp.Body.Close()
+			}
+			if !tc.refused {
+				if err != nil {
+					t.Fatalf("a TLS 1.3 server was refused: %v", err)
+				}
+				return
+			}
+			if err == nil {
+				t.Fatal("a TLS 1.2 server was accepted")
+			}
+			if !strings.Contains(err.Error(), "protocol version") {
+				t.Fatalf("refused for another reason than the protocol version: %v", err)
+			}
+		})
 	}
 }
 
