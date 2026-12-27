@@ -37,8 +37,8 @@ import (
 // QuicBaaS composes go-xkms: an azurekvbackend.Backend (which implements
 // xkmstypes.Sealer) is constructed from the operator config and wrapped by
 // xkmssdk.NewCloudKMSStrategy. No vault crypto is reimplemented here — the
-// symmetric wrapping key is managed by Azure Key Vault and the root key is
-// sealed under it.
+// symmetric wrapping key is stored as an Azure Key Vault secret and the root
+// key is sealed under it.
 
 // AzureKVConfigError reports that the operator's Azure Key Vault seal
 // configuration is missing a required field. It is returned before any backend
