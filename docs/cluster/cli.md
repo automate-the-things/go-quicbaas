@@ -1,335 +1,128 @@
 # Cluster — CLI
 
-> **Status: NORMATIVE** · Last verified: 2026-08-19
+> **Status: NORMATIVE** · Last verified: 2026-12-23
 > Every verb and flag, with runnable examples. Feature folder: `docs/cluster/`.
 
-Cluster management commands for monitoring QuicBaaS cluster nodes.
+The verbs `quicbaas cluster`, `node`, `rebalance` and `upgrade`. All use the
+global connection flags: `--address`, `--transport` (`grpc`, `rest`, `quic`,
+`unix`, `mcp`, `embedded`), `--timeout` (default `30s`), `--tls`, `--tls-ca`,
+`--tls-cert`, `--tls-key`.
 
-## Commands
+| Verb | What it does today |
+|---|---|
+| `cluster status` | Reads the live cluster from the server. |
+| `node add`, `remove`, `list` | Change and read the membership the server holds. |
+| `rebalance start`, `plan` | Ask the server to start a rebalance. The server returns an operation ID and moves nothing. |
+| `rebalance status` | Always answers not found. |
+| `upgrade start`, `status` | Record and read a job. No node is upgraded. |
 
-### status
+## quicbaas cluster status
 
-Show cluster status and node information.
+Shows cluster status and node information.
+
+| Flag | Type | Default | Effect |
+|---|---|---|---|
+| `--output` | string | `table` | `table` or `json`. |
+
+The table shows cluster health, leader ID, node counts, each node and the Raft
+groups. Health is not measured: every member the server lists is counted as
+ready.
 
 ```bash
-quicbaas cluster status
+quicbaas cluster status --address kms.example.com:9443
+quicbaas cluster status --address kms.example.com:9443 --output json --timeout 10s
 ```
-
-#### Flags
-- `--address string`: QuicBaaS server address (default: "localhost:50051")
-- `--timeout duration`: Request timeout (default: 10s)
-- `--output string`: Output format (json, table) (default: "table")
-
-#### Examples
-
-```bash
-# Show cluster status
-quicbaas cluster status
-
-# Show cluster status for specific server
-quicbaas cluster status --address localhost:50051
-
-# Show status as JSON
-quicbaas cluster status --output json
-
-# Show status with custom timeout
-quicbaas cluster status --timeout 30s
-```
-
-## Output
-
-The cluster status command displays:
-- **Cluster Health**: Overall cluster health status
-- **Leader ID**: Current Raft leader node ID
-- **Total Nodes**: Total number of nodes in the cluster
-- **Ready Nodes**: Number of nodes ready to serve traffic
-- **Node Details**: Individual node information including:
-  - Node ID
-  - Address
-  - Role (Leader/Follower)
-  - Health status
-  - Last seen timestamp
-- **Raft Groups**: Information about Raft groups if available
-
-## Notes
-
-- Cluster status is retrieved from the server's Raft implementation
-- Leader election is handled automatically by the Raft protocol
-- Nodes are considered healthy if they respond to heartbeat messages
-- Use this command to monitor cluster health and troubleshoot issues
-
-
----
 
 ## quicbaas node
 
-The members of the cluster.
+The server holds the membership. These verbs ask it for the members, add a
+member and remove one, on every transport.
 
-### Overview
+| Command | Result |
+|---|---|
+| `quicbaas node add <node-id> <address>` | Adds the node to every shard that lacks it. Fails if no shard does. |
+| `quicbaas node remove <node-id>` | Removes the node from every shard it is a member of. Fails if there is none. Moves no data. |
+| `quicbaas node list` | Prints the node ID, address and status of each member. The status is always `HEALTHY`: health is not measured. |
 
-The server holds the membership. These commands ask it for the members, add a
-member and remove one. They keep no list of nodes of their own, and they work
-on every transport the CLI has.
+A node ID is a number greater than 0. An address is the node's Raft address,
+`host:port`, not the address of its API.
 
-A node ID is the node's number, greater than 0. An address is the node's Raft
-address in the form `host:port`, not the address of its API.
-
-### Commands
-
-#### add
-
-Add a node to every shard of the cluster.
-
-```bash
-quicbaas node add <node-id> <address>
-```
-
-The server admits a node it has not seen before only with the node's Raft
-identity, and this command does not send one. Add such a node through the API:
-see [Replace a node](#replace-a-node). The command itself adds a node whose
-identity, or whose host's identity, the cluster has already committed.
-
-##### Flags
-- `--output string`: Output format (json, table) (default: "table")
-
-##### Examples
+| Flag | Verbs | Type | Default |
+|---|---|---|---|
+| `--output` | all | string | `table` (`table` or `json`) |
 
 ```bash
-# Add node 4
-quicbaas node add 4 10.0.0.4:63000
-
-# Show the shards the server added it to as JSON
-quicbaas node add 4 10.0.0.4:63000 --output json
-```
-
-#### remove
-
-Remove a node from every shard of the cluster it is a member of.
-
-```bash
-quicbaas node remove <node-id>
-```
-
-##### Flags
-- `--output string`: Output format (json, table) (default: "table")
-
-##### Examples
-
-```bash
-# Remove node 3
+quicbaas node list --output json
+quicbaas node add 4 node4.example.com:63000
 quicbaas node remove 3
 ```
 
-#### list
+The server changes one shard per call, so `add` and `remove` change the shards
+one after the other. If the server refuses a shard, the command stops, exits
+non-zero and names the shards it has already changed. Run it again to go on with
+the others.
 
-List the members of the cluster as the server reports them: the node ID, the
-address and the status of each.
-
-```bash
-quicbaas node list
-```
-
-##### Flags
-- `--output string`: Output format (json, table) (default: "table")
-
-##### Examples
-
-```bash
-# List all nodes
-quicbaas node list
-
-# List nodes with JSON output
-quicbaas node list --output json
-```
-
-The status is `HEALTHY`, `UNHEALTHY`, `LEAVING` or `UNKNOWN`.
-
-### One shard at a time
-
-The server changes the members of one shard per call. `node add` and
-`node remove` read the shards from the cluster status and change them one after
-the other. If the server refuses a shard, the command stops, exits non-zero and
-names the shards it has already changed. Run it again to go on with the others.
-
-`node add` fails if the node is already a member of every shard, and
-`node remove` fails if it is a member of none.
+`node add` sends no Raft identity. It works for a node whose identity, or whose
+host's identity, the cluster has already committed. Add any other node through
+the API: see [Add a node](user.md#add-a-node).
 
 ### Replace a node
 
-There is no `node replace` command. To replace a node, add the new one and then
-remove the old one:
+There is no `node replace` command. Use the REST replace route, see
+[Replace a failed node](user.md#replace-a-failed-node), or do it in steps:
 
-1. Give the new node a number the cluster has not used, and start it with
-   `raft.join: true`.
-2. Add it with its identity through the API, once for each shard that
-   `quicbaas cluster status` shows. The identity is `spki:<sha256-hex>`, as
-   `qrdbd node-identity --cert <node.crt>` prints it. `POST
-   /api/v1/cluster/nodes/` takes this body; see [API](api.md) for the other
-   transports:
-
-   ```json
-   {
-     "shard_id": 1,
-     "node_id": 5,
-     "address": "10.0.0.5:63000",
-     "identity": "spki:<sha256-hex>"
-   }
-   ```
-
-3. Check that `quicbaas node list` shows the new node.
-4. Remove the old number: `quicbaas node remove 2`.
-
-
----
+1. [Add the new node](user.md#add-a-node) under a number the cluster has not
+   used.
+2. Check that `quicbaas node list` shows it.
+3. Remove the old number, for example `quicbaas node remove 2`.
 
 ## quicbaas rebalance
 
-Cluster rebalancing operations for QuicBaaS.
+### rebalance start
 
-### Overview
+Sends a start request with the strategy `round_robin` and prints the operation
+ID.
 
-Commands for managing cluster data rebalancing to maintain balanced data distribution across cluster nodes by moving data from overloaded shards to underutilized ones.
-
-### Commands
-
-#### start
-
-Start rebalancing data across cluster shards.
-
-```bash
-quicbaas rebalance start
-```
-
-##### Flags
-- `--server string`: QuicBaaS server address (default: "localhost:50051")
-- `--timeout duration`: Request timeout (default: 30s)
-- `--target-imbalance float`: Target imbalance ratio (0.1 = 10%) (default: 0.1)
-- `--max-concurrent int`: Max simultaneous transfers (default: 2)
-- `--min-keys int64`: Minimum keys per shard (default: 1000)
-- `--dry-run`: Plan without executing
-- `--rate-limit int`: Rate limit in KB/s (default: 10240)
-- `--output string`: Output format (json, table) (default: "table")
-- `--follow`: Follow rebalance progress
-
-##### Examples
+| Flag | Type | Default | Effect |
+|---|---|---|---|
+| `--target-imbalance` | float | `0.1` | Printed; not sent to the server. |
+| `--max-concurrent` | int | `2` | Printed; not sent to the server. |
+| `--min-keys` | int64 | `1000` | Printed; not sent to the server. |
+| `--rate-limit` | int | `10240` | KB/s. Printed; not sent to the server. |
+| `--dry-run` | bool | `false` | Printed; the start request is still sent. |
+| `--follow` | bool | `false` | Polls the status until the global `--timeout`; the status is never found. |
+| `--output` | string | `table` | `table` or `json`. |
 
 ```bash
-# Start rebalancing with default settings
-quicbaas rebalance start
-
-# Start rebalancing with custom imbalance target
-quicbaas rebalance start --target-imbalance 0.05
-
-# Dry run to see rebalance plan without executing
-quicbaas rebalance start --dry-run
-
-# Rebalance with limited concurrency and bandwidth
-quicbaas rebalance start \
-  --max-concurrent 1 \
-  --rate-limit 5120 \
-  --follow
+quicbaas rebalance start --address kms.example.com:9443
 ```
 
-#### status
+### rebalance status
 
-Check the progress of an ongoing rebalance operation.
+| Flag | Type | Default | Effect |
+|---|---|---|---|
+| `--operation` | string | none, required | Operation ID from `rebalance start`. |
+| `--output` | string | `table` | `table` or `json`. |
+
+The server keeps no rebalance operation, so the command fails with not found.
 
 ```bash
-quicbaas rebalance status --operation <operation-id>
+quicbaas rebalance status --operation rebalance-<id>
 ```
 
-##### Flags
-- `--server string`: QuicBaaS server address (default: "localhost:50051")
-- `--timeout duration`: Request timeout (default: 10s)
-- `--operation string`: Operation ID to check (required)
-- `--output string`: Output format (json, table) (default: "table")
+### rebalance plan
 
-##### Examples
+Sends the same start request as `rebalance start` and prints its operation ID.
+It shows no moves.
 
-```bash
-# Check rebalance status for a specific operation
-quicbaas rebalance status --operation op-123
-
-# Check rebalance status with JSON output
-quicbaas rebalance status --operation op-123 --output json
-```
-
-#### plan
-
-Show the rebalance plan without executing it (dry-run).
+| Flag | Type | Default | Effect |
+|---|---|---|---|
+| `--target-imbalance` | float | `0.1` | Printed; not sent to the server. |
+| `--output` | string | `table` | Accepted; not used. |
 
 ```bash
 quicbaas rebalance plan
 ```
-
-##### Flags
-- `--server string`: QuicBaaS server address (default: "localhost:50051")
-- `--timeout duration`: Request timeout (default: 10s)
-- `--target-imbalance float`: Target imbalance ratio (0.1 = 10%) (default: 0.1)
-- `--output string`: Output format (json, table) (default: "table")
-
-##### Examples
-
-```bash
-# Show rebalance plan
-quicbaas rebalance plan
-
-# Show plan with JSON output
-quicbaas rebalance plan --output json
-
-# Show plan with custom target imbalance
-quicbaas rebalance plan --target-imbalance 0.05
-```
-
-### Rebalance Process
-
-1. **Analysis**: Analyze current data distribution
-2. **Planning**: Create rebalance plan to achieve target imbalance
-3. **Execution**: Move data from overloaded to underutilized shards
-4. **Verification**: Verify data integrity after moves
-5. **Completion**: Generate rebalance report
-
-### Configuration
-
-#### Target Imbalance
-- **0.1 (10%)**: Allow up to 10% deviation from average (default)
-- **0.05 (5%)**: Stricter balance, more rebalancing
-- **0.15 (15%)**: More relaxed balance, less rebalancing
-
-#### Max Concurrent
-- Number of simultaneous shard transfers
-- Lower values reduce cluster load
-- Higher values speed up rebalancing
-
-#### Min Keys Per Shard
-- Minimum keys before triggering rebalance
-- Prevents rebalancing small shards
-- Default: 1000 keys
-
-#### Rate Limit
-- Bandwidth limit in KB/s
-- Controls network usage
-- Default: 10 MB/s (10240 KB/s)
-
-### Plan Output
-
-The rebalance plan includes:
-- Source and target shards for each move
-- Number of keys and bytes to move
-- Estimated time for each move
-- Overall estimated completion time
-- Current and projected imbalance ratios
-
-### Notes
-
-- Rebalancing is non-blocking and can run in the background
-- Dry-run mode shows what would be done without executing
-- Follow mode displays real-time progress updates
-- Rebalancing improves query performance by distributing load evenly
-- Imbalance is calculated as: max(shard_size) / avg(shard_size) - 1
-
-
----
 
 ## quicbaas upgrade
 
@@ -344,9 +137,9 @@ never moves past `initiated`. `current_version` is the fixed placeholder
 its binary or image and restarting it; this verb does not do that for you.
 
 Both verbs use the active SDK transport (global `--transport`, `--address`).
-The Operations API is served on gRPC and embedded only: the REST routes are
-not served and there is no MCP tool (see [api.md](api.md)), so on those
-transports the call fails. There is no `--local` mode.
+They work over gRPC, Unix and embedded. The SDK's REST and MCP transports do not
+reach the server's upgrade calls (see [api.md](api.md)), so there the command
+fails.
 
 ### upgrade start
 
@@ -383,7 +176,7 @@ Refusals:
   error. Because the job stays `initiated`, `--follow` always ends this way.
 
 ```bash
-quicbaas upgrade start v2.0.0 --transport grpc --address kms.example.com:50051 \
+quicbaas upgrade start v2.0.0 --transport grpc --address kms.example.com:9443 \
   --tls-cert client.pem --tls-key client-key.pem --tls-ca ca.pem
 quicbaas upgrade start v2.0.0 --node-id 2 --output json
 ```
