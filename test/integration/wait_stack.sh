@@ -159,11 +159,14 @@ http_status() {
         echo 000
         return 0
     fi
-    # A TLS stack (the cluster stack) publishes its CA here; verify against it.
-    if [ -n "${QUICBAAS_INTEGRATION_CA_FILE:-}" ]; then
-        set -- --cacert "$QUICBAAS_INTEGRATION_CA_FILE" "$@"
-    fi
-    code=$(curl -s -o /dev/null -w '%{http_code}' --max-time "$limit" -X "$method" "$@" "$url" 2>/dev/null) || code=000
+    # The nodes serve TLS only: WAIT_STACK_CA names the CA that verifies them.
+    # Verification is never turned off.
+    local ca=()
+    # A stack that publishes its CA in QUICBAAS_INTEGRATION_CA_FILE is verified
+    # against it when WAIT_STACK_CA is not set.
+    local cafile="${WAIT_STACK_CA:-${QUICBAAS_INTEGRATION_CA_FILE:-}}"
+    [ -z "$cafile" ] || ca=(--cacert "$cafile")
+    code=$(curl -s -o /dev/null -w '%{http_code}' --max-time "$limit" ${ca[@]+"${ca[@]}"} -X "$method" "$@" "$url" 2>/dev/null) || code=000
     echo "${code:-000}"
 }
 
@@ -186,13 +189,20 @@ nodes_ready() {
 # node4_added URL... succeeds when one URL accepts AddNode for node4; only the
 # Raft leader does, so every node is tried.
 node4_added() {
-    local url code
+    local url code token
 
     PROGRESS="HTTP status"
     for url in "$@"; do
+        # AddNode needs admin:add_member: log in as the fixture admin first.
+        # The token is never printed; a failed login records its status.
+        if ! token=$(piv_token "$url"); then
+            PROGRESS="${PROGRESS} ${url}=login:${token}"
+            continue
+        fi
         code=$(http_status POST "${url}/api/v1/cluster/nodes" \
             -H 'Content-Type: application/json' \
-            -d '{"shard_id":1,"node_id":4,"address":"quicbaas-node4:63004"}')
+            -H "Authorization: Bearer ${token}" \
+            -d "{\"shard_id\":1,\"node_id\":4,\"address\":\"quicbaas-node4:63004\",\"identity\":\"${NODE4_IDENTITY}\"}")
         PROGRESS="${PROGRESS} ${url}=${code}"
         if [ "$code" = 200 ]; then
             echo "  AddNode accepted by ${url}"
@@ -200,6 +210,41 @@ node4_added() {
         fi
     done
     return 1
+}
+
+# piv_token URL logs in at URL's /api/v1/iam/login/piv with the fixture admin
+# certificate (WAIT_STACK_ADMIN_CERT, WAIT_STACK_ADMIN_KEY) and prints the
+# access token; on failure it prints the HTTP status (000 for no answer) and
+# returns 1. The call is bounded by the time left.
+piv_token() {
+    local url=$1
+    local limit response status body token
+    local ca=()
+
+    if ! limit=$(probe_limit); then
+        echo 000
+        return 1
+    fi
+    local cafile="${WAIT_STACK_CA:-${QUICBAAS_INTEGRATION_CA_FILE:-}}"
+    [ -z "$cafile" ] || ca=(--cacert "$cafile")
+    response=$(curl -s --max-time "$limit" ${ca[@]+"${ca[@]}"} \
+        --cert "$WAIT_STACK_ADMIN_CERT" --key "$WAIT_STACK_ADMIN_KEY" \
+        -X POST -w '\n%{http_code}' "${url}/api/v1/iam/login/piv" 2>/dev/null) || {
+        echo 000
+        return 1
+    }
+    status=${response##*$'\n'}
+    body=${response%$'\n'*}
+    if [ "$status" != 200 ]; then
+        echo "${status:-000}"
+        return 1
+    fi
+    token=$(printf '%s' "$body" | grep -o '"access_token" *: *"[^"]*"' | cut -d'"' -f4)
+    if [ -z "$token" ]; then
+        echo "200-no-token"
+        return 1
+    fi
+    echo "$token"
 }
 
 usage() {
@@ -227,6 +272,12 @@ add-node)
     [ $# -ge 2 ] || usage
     timeout=$1
     shift
+    for var in NODE4_IDENTITY WAIT_STACK_ADMIN_CERT WAIT_STACK_ADMIN_KEY; do
+        if [ -z "${!var:-}" ]; then
+            echo "✗ add-node: ${var} is not set (AddNode needs node4's spki: identity and the fixture admin's certificate and key)" >&2
+            exit 1
+        fi
+    done
     wait_for "a node to accept AddNode for node4" "$timeout" 3 node4_added "$@"
     ;;
 *) usage ;;

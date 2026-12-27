@@ -449,3 +449,67 @@ func TestContextTimeoutWithCancel(t *testing.T) {
 		t.Error("context should be done after cancel")
 	}
 }
+
+func TestIAMAdminAssignmentCreate_SendsTenantIDs(t *testing.T) {
+	// Not parallel - modifies global state
+
+	cleanup := testIAMSetupLogger(t)
+	defer cleanup()
+
+	origFactory := iamClientFactory
+	defer func() {
+		iamClientFactory = origFactory
+		adminTenantIDs = nil
+	}()
+
+	cmd := newIAMAdminAssignmentCreateCommand()
+	adminRole = "tenant_admin"
+	adminUserID = "user_test"
+	adminGrantedBy = "admin_test"
+	adminExpiresAt = ""
+	require.NoError(t, cmd.Flags().Set("tenant-ids", "t1"))
+
+	var captured *iam.CreateAdminAssignmentRequest
+	mock := newTestMockIAMClient()
+	mock.adminClient.CreateAssignmentFunc = func(_ context.Context, req *iam.CreateAdminAssignmentRequest) (*iam.AdminAssignment, error) {
+		captured = req
+		return &iam.AdminAssignment{ID: "adm_1"}, nil
+	}
+	iamClientFactory = func() (iam.Client, error) { return mock, nil }
+
+	err := runIAMAdminAssignmentCreateCommand(cmd, []string{})
+	require.NoError(t, err)
+	require.NotNil(t, captured)
+	assert.Equal(t, []string{"t1"}, captured.TenantIDs)
+}
+
+func TestIAMAdminAssignmentUpdate_SendsTenantIDs(t *testing.T) {
+	// Not parallel - modifies global state
+
+	cleanup := testIAMSetupLogger(t)
+	defer cleanup()
+
+	origFactory := iamClientFactory
+	defer func() {
+		iamClientFactory = origFactory
+		adminTenantIDs = nil
+	}()
+
+	cmd := newIAMAdminAssignmentUpdateCommand()
+	adminAssignmentID = "adm_test123"
+	adminExpiresAt = ""
+	require.NoError(t, cmd.Flags().Set("tenant-ids", "t1"))
+
+	var captured *iam.UpdateAdminAssignmentRequest
+	mock := newTestMockIAMClient()
+	mock.adminClient.UpdateAssignmentFunc = func(_ context.Context, _ string, req *iam.UpdateAdminAssignmentRequest) (*iam.AdminAssignment, error) {
+		captured = req
+		return &iam.AdminAssignment{ID: "adm_test123"}, nil
+	}
+	iamClientFactory = func() (iam.Client, error) { return mock, nil }
+
+	err := runIAMAdminAssignmentUpdateCommand(cmd, []string{})
+	require.NoError(t, err)
+	require.NotNil(t, captured)
+	assert.Equal(t, []string{"t1"}, captured.TenantIDs)
+}

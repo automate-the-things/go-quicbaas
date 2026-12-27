@@ -132,6 +132,9 @@ func (s *Server) buildQRDBRegisterOptions() []qrdbsdk.GRPCRegisterOption {
 		// node has no server until Unseal on the seal-enabled boot path.
 		qrdbgrpc.WithRegisterServiceRegistry(newQRDBTimeSeriesRegistry(s)),
 	)
+	// go-qrdb's RAG service, when compiled, so a Unix-only node serves the
+	// same RAG surface as its TCP transports.
+	opts = append(opts, s.qrdbRAGRegisterOptions()...)
 
 	return opts
 }

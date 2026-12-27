@@ -44,6 +44,7 @@ type mockFederationManager struct {
 	beginLoginErr       error
 	handleCallbackErr   error
 	linkAccountErr      error
+	linkAccountToken    string
 	unlinkAccountErr    error
 	getUserLinksErr     error
 	beginLoginRedirect  *iam.LoginRedirect
@@ -186,6 +187,7 @@ func (m *mockFederationManager) HandleCallback(ctx context.Context, stateToken, 
 }
 
 func (m *mockFederationManager) LinkAccount(ctx context.Context, userID uint64, tenantID, providerID, externalToken string) error {
+	m.linkAccountToken = externalToken
 	if m.linkAccountErr != nil {
 		return m.linkAccountErr
 	}

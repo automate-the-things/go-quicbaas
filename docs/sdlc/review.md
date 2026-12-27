@@ -879,7 +879,6 @@ Node-level, in `sdlc:`:
 | `review_sweep_interval` | `5m` | how often the review floor visits every bound project |
 | `triage_sweep_interval` | `15m` | how often the triage backstop visits every bound project |
 | `unblock_sweep_interval` | `10m` | how often the unblock sweep re-examines every blocked task and returns the ones whose condition has cleared |
-| `train_sweep_interval` | `5m` | how often the merge-train backstop starts a train for a project with a change queued or a train in flight (see [merge-train.md](merge-train.md)) |
 
 The three share one goroutine and keep separate intervals: a triage pass starts
 a job per bound project, a review pass makes forge reads and starts work only

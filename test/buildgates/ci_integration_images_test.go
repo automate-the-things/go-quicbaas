@@ -1,0 +1,456 @@
+package buildgates
+
+import (
+	"os/exec"
+	"strings"
+	"testing"
+
+	"gopkg.in/yaml.v3"
+)
+
+// testRunnerImage is the tag the integration compose stack's test-runner
+// image is built under and run from (#3002).
+const testRunnerImage = "${IT_TEST_IMAGE:-quicbaas-integration-test:local}"
+
+// TestIntegrationComposeRunsOneTaggedTestImage proves the integration stack
+// builds its test-runner image once, under the IT_TEST_IMAGE tag, and that
+// certs-init runs that tag rather than building the same Dockerfile again, so
+// an image built elsewhere (CI's integration-image job) can be loaded and run.
+// It also proves the runner's Go build cache is the /go-build-cache volume the
+// image's pre-built test binaries seed.
+func TestIntegrationComposeRunsOneTaggedTestImage(t *testing.T) {
+	var doc struct {
+		Services map[string]struct {
+			Image       string    `yaml:"image"`
+			PullPolicy  string    `yaml:"pull_policy"`
+			Build       yaml.Node `yaml:"build"`
+			Environment []string  `yaml:"environment"`
+			Volumes     []string  `yaml:"volumes"`
+		} `yaml:"services"`
+	}
+	if err := yaml.Unmarshal([]byte(readRepoFile(t, "test", "integration", "docker-compose.integration.yml")), &doc); err != nil {
+		t.Fatalf("parse docker-compose.integration.yml: %v", err)
+	}
+	runner, ok := doc.Services["integration-test"]
+	if !ok {
+		t.Fatal("docker-compose.integration.yml has no integration-test service")
+	}
+	if runner.Image != testRunnerImage {
+		t.Errorf("integration-test image = %q; want %q", runner.Image, testRunnerImage)
+	}
+	if runner.Build.Kind == 0 {
+		t.Error("integration-test has no build; it is the one service that builds the test-runner image")
+	}
+	if !containsString(runner.Environment, "GOCACHE=/go-build-cache") {
+		t.Error("integration-test does not set GOCACHE=/go-build-cache, where the image holds the pre-built test binaries")
+	}
+	if !containsString(runner.Volumes, "integration-gocache:/go-build-cache") {
+		t.Error("integration-test does not mount the integration-gocache volume at /go-build-cache, which the image seeds")
+	}
+
+	certs, ok := doc.Services["certs-init"]
+	if !ok {
+		t.Fatal("docker-compose.integration.yml has no certs-init service")
+	}
+	if certs.Image != testRunnerImage {
+		t.Errorf("certs-init image = %q; want %q (the test-runner image)", certs.Image, testRunnerImage)
+	}
+	if certs.Build.Kind != 0 {
+		t.Error("certs-init builds its own image; it must run the test-runner image integration-test builds")
+	}
+	if certs.PullPolicy != "never" {
+		t.Errorf("certs-init pull_policy = %q; want never (the image is built or loaded, never pulled)", certs.PullPolicy)
+	}
+}
+
+// TestIntegrationDockerfilePrebuildsTestBinaries proves the test-runner image
+// compiles the integration test binaries into /go-build-cache without running
+// them, and that the server and CLI builds use a BuildKit Go build-cache mount.
+func TestIntegrationDockerfilePrebuildsTestBinaries(t *testing.T) {
+	src := readRepoFile(t, "test", "integration", "Dockerfile")
+	if !strings.Contains(src, "GOCACHE=/go-build-cache go test ") || !strings.Contains(src, "-exec /bin/true") {
+		t.Error("test/integration/Dockerfile does not pre-build the integration test binaries into /go-build-cache (go test -exec /bin/true)")
+	}
+	if n := strings.Count(src, "--mount=type=cache,id=quicbaas-it-gobuild,target=/root/.cache/go-build"); n < 2 {
+		t.Errorf("test/integration/Dockerfile has %d Go build-cache mounts; want one on each of the quicbaasd and quicbaas builds", n)
+	}
+}
+
+// TestIntegrationTestPrebuiltBuildsNothing proves make integration-test
+// IT_PREBUILT=1 runs loaded images: it neither builds the integration node
+// image nor (in its recipe) reaches the compose build without the check that
+// both images are loaded, while the default still builds. It also proves
+// make integration-images builds the test-runner service under IT_TEST_IMAGE.
+func TestIntegrationTestPrebuiltBuildsNothing(t *testing.T) {
+	if _, err := exec.LookPath("make"); err != nil {
+		t.Fatal("make not installed")
+	}
+	dryRun := func(args ...string) string {
+		t.Helper()
+		cmd := exec.Command("make", append([]string{"-n", "--no-print-directory", "IT_PROJECT=buildgates-it"}, args...)...)
+		cmd.Dir = repoRoot
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("make -n %v: %v\n%s", args, err, out)
+		}
+		return string(out)
+	}
+	const nodeImageBuild = "devcontainer_build()"
+
+	if out := dryRun("integration-test"); !strings.Contains(out, nodeImageBuild) {
+		t.Error("make integration-test no longer builds the integration node image")
+	}
+	out := dryRun("integration-test", "IT_PREBUILT=1")
+	if strings.Contains(out, nodeImageBuild) {
+		t.Error("make integration-test IT_PREBUILT=1 builds the integration node image; it must run the loaded one")
+	}
+	if !strings.Contains(out, `if [ "1" = 1 ]`) || !strings.Contains(out, "image inspect") {
+		t.Error("make integration-test IT_PREBUILT=1 does not check that the loaded images exist in place of building them")
+	}
+
+	out = dryRun("integration-images", "IT_TEST_IMAGE=buildgates-it-test:1")
+	if !strings.Contains(out, nodeImageBuild) {
+		t.Error("make integration-images does not build the integration node image")
+	}
+	if !strings.Contains(out, "build --build-arg BUILD_TAGS=") || !strings.HasSuffix(strings.TrimSpace(out), " integration-test") {
+		t.Errorf("make integration-images does not end by building the integration-test service:\n%s", lastLine(out))
+	}
+	if !strings.Contains(out, "buildgates-it-test:1") {
+		t.Error("make integration-images does not build under the IT_TEST_IMAGE tag")
+	}
+}
+
+// TestCIIntegrationImageBuiltOnce proves the CI wiring of #3002: one
+// integration-image job builds the integration node image and the test-runner
+// image and uploads them, and every Integration shard needs that job, loads
+// its images and runs make integration-test IT_PREBUILT=1 with no image
+// builder of its own.
+func TestCIIntegrationImageBuiltOnce(t *testing.T) {
+	const (
+		uploadPin   = "actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f"
+		downloadPin = "actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131"
+		artifact    = "integration-test-image-${{ github.run_attempt }}"
+		hosted      = "runner.environment == 'github-hosted'"
+		shardMake   = `make integration-test IT_PREBUILT="${IT_PREBUILT:-0}"`
+	)
+	type step struct {
+		Name string         `yaml:"name"`
+		If   string         `yaml:"if"`
+		Uses string         `yaml:"uses"`
+		Run  string         `yaml:"run"`
+		With map[string]any `yaml:"with"`
+	}
+	type job struct {
+		Needs any               `yaml:"needs"`
+		Env   map[string]string `yaml:"env"`
+		Steps []step            `yaml:"steps"`
+	}
+	var wf struct {
+		Jobs map[string]job `yaml:"jobs"`
+	}
+	if err := yaml.Unmarshal(readCI(t), &wf); err != nil {
+		t.Fatalf("parse ci.yml: %v", err)
+	}
+	needsOf := func(j job) []string {
+		switch v := j.Needs.(type) {
+		case string:
+			return []string{v}
+		case []any:
+			var out []string
+			for _, n := range v {
+				if s, ok := n.(string); ok {
+					out = append(out, s)
+				}
+			}
+			return out
+		}
+		return nil
+	}
+
+	// The integration-image job builds the test-runner image once (beside
+	// the template's own node-image build) and hands it over as an artifact.
+	producer, ok := wf.Jobs["integration-image"]
+	if !ok {
+		t.Fatal("ci.yml has no integration-image job: the integration images must be built once per run")
+	}
+	if !strings.Contains(producer.Env["IT_TEST_IMAGE"], "-image") {
+		t.Errorf("integration-image env IT_TEST_IMAGE = %q; it must name the run's one test-runner image", producer.Env["IT_TEST_IMAGE"])
+	}
+	var builds, saves, uploads bool
+	for _, s := range producer.Steps {
+		if strings.Contains(s.Run, "make integration-images") && strings.Contains(s.If, hosted) {
+			builds = true
+		}
+		if strings.Contains(s.Run, `docker save "$IT_TEST_IMAGE"`) && strings.Contains(s.Run, "it-test.tar.gz") {
+			saves = true
+		}
+		if strings.HasPrefix(s.Uses, uploadPin) && s.With["name"] == artifact {
+			uploads = true
+		}
+	}
+	if !builds {
+		t.Errorf("integration-image does not run make integration-images on a hosted runner (if: %s)", hosted)
+	}
+	if !saves {
+		t.Error(`integration-image does not docker save "$IT_TEST_IMAGE" to it-test.tar.gz`)
+	}
+	if !uploads {
+		t.Errorf("integration-image does not upload artifact %q with %s", artifact, uploadPin)
+	}
+
+	// Each hosted shard downloads that artifact, loads and tags it, and runs
+	// make integration-test with IT_PREBUILT=1; no shard builds the
+	// test-runner image itself.
+	shard, ok := wf.Jobs["integration"]
+	if !ok {
+		t.Fatal("ci.yml has no integration job")
+	}
+	if !containsString(needsOf(shard), "integration-image") {
+		t.Errorf("integration needs %v; it must need integration-image", needsOf(shard))
+	}
+	if !strings.Contains(shard.Env["IT_TEST_IMAGE"], "matrix.shard") {
+		t.Errorf("integration env IT_TEST_IMAGE = %q; each shard must tag its own copy (matrix.shard)", shard.Env["IT_TEST_IMAGE"])
+	}
+	download, load, run := -1, -1, -1
+	for i, s := range shard.Steps {
+		if strings.HasPrefix(s.Uses, downloadPin) && s.With["name"] == artifact && strings.Contains(s.If, hosted) {
+			download = i
+		}
+		if strings.Contains(s.Run, "it-test.tar.gz") && strings.Contains(s.Run, "docker load") &&
+			strings.Contains(s.Run, `docker tag "$SRC_TEST_IMAGE" "$IT_TEST_IMAGE"`) &&
+			strings.Contains(s.Run, `echo "IT_PREBUILT=1" >> "$GITHUB_ENV"`) && strings.Contains(s.If, hosted) {
+			load = i
+		}
+		if strings.Contains(s.Run, shardMake) && strings.Contains(s.Run, `IT_TEST_IMAGE="$IT_TEST_IMAGE"`) {
+			run = i
+		}
+		if strings.Contains(s.Run, "make integration-images") {
+			t.Errorf("integration step %q runs make integration-images; a shard loads the test-runner image, it does not build it", s.Name)
+		}
+	}
+	if download < 0 {
+		t.Errorf("integration does not download artifact %q with %s on a hosted runner", artifact, downloadPin)
+	}
+	if load < 0 {
+		t.Error("integration does not load it-test.tar.gz, tag it as $IT_TEST_IMAGE and set IT_PREBUILT=1 on a hosted runner")
+	}
+	if run < 0 {
+		t.Errorf("integration does not run %s with IT_TEST_IMAGE=\"$IT_TEST_IMAGE\"", shardMake)
+	}
+	if download >= 0 && load >= 0 && run >= 0 && (download >= load || load >= run) {
+		t.Errorf("integration steps out of order: download %d, load %d, make %d; the image must be loaded before make integration-test", download, load, run)
+	}
+}
+
+func containsString(list []string, want string) bool {
+	for _, s := range list {
+		if s == want {
+			return true
+		}
+	}
+	return false
+}
+
+func lastLine(s string) string {
+	s = strings.TrimSpace(s)
+	if i := strings.LastIndexByte(s, '\n'); i >= 0 {
+		return s[i+1:]
+	}
+	return s
+}
+
+// integrationImagesBuild dry-runs make integration-images with args and
+// returns its BUILD_TAGS build arg and the compose services it builds.
+func integrationImagesBuild(t *testing.T, args ...string) (tags string, services []string) {
+	t.Helper()
+	cmd := exec.Command("make", append([]string{"-n", "--no-print-directory", "IT_PROJECT=buildgates-it", "integration-images"}, args...)...)
+	cmd.Dir = repoRoot
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("make -n integration-images %v: %v\n%s", args, err, out)
+	}
+	line := lastLine(string(out))
+	const arg = `build --build-arg BUILD_TAGS="`
+	i := strings.Index(line, arg)
+	if i < 0 {
+		t.Fatalf("make -n integration-images %v does not end with a compose build carrying BUILD_TAGS:\n%s", args, line)
+	}
+	rest := line[i+len(arg):]
+	j := strings.IndexByte(rest, '"')
+	if j < 0 {
+		t.Fatalf("make -n integration-images %v: unterminated BUILD_TAGS arg:\n%s", args, line)
+	}
+	return strings.Join(strings.Fields(rest[:j]), " "), strings.Fields(rest[j+1:])
+}
+
+// TestIntegrationImagesBuildEveryComposeBuildService pins the producer to the
+// old shard path's build set (#3002): the old path ran a bare compose build,
+// building every service with a build: section, so make integration-images
+// builds every one of them, and each runs the test-runner image a shard loads
+// and checks under IT_PREBUILT=1. A new build: section fails here until the
+// producer builds it and the shards are handed it.
+func TestIntegrationImagesBuildEveryComposeBuildService(t *testing.T) {
+	if _, err := exec.LookPath("make"); err != nil {
+		t.Fatal("make not installed")
+	}
+	var compose struct {
+		Services map[string]struct {
+			Build any    `yaml:"build"`
+			Image string `yaml:"image"`
+		} `yaml:"services"`
+	}
+	if err := yaml.Unmarshal([]byte(readRepoFile(t, "test", "integration", "docker-compose.integration.yml")), &compose); err != nil {
+		t.Fatalf("parse docker-compose.integration.yml: %v", err)
+	}
+	var withBuild []string
+	for name, svc := range compose.Services {
+		if svc.Build != nil {
+			withBuild = append(withBuild, name)
+		}
+	}
+	if len(withBuild) == 0 {
+		t.Fatal("docker-compose.integration.yml has no service with a build: section; the test-runner image must be built from it")
+	}
+	_, built := integrationImagesBuild(t, "IT_TEST_IMAGE=buildgates-it-test:1")
+	for _, name := range withBuild {
+		if !containsString(built, name) {
+			t.Errorf("make integration-images builds %v but not compose service %q, which has a build: section; the old path built every such service", built, name)
+		}
+		if img := compose.Services[name].Image; !strings.Contains(img, "${IT_TEST_IMAGE") {
+			t.Errorf("compose service %q has a build: section but image %q: a shard loads and checks only $IT_TEST_IMAGE, so it would run an image nobody handed it", name, img)
+		}
+	}
+	for _, name := range built {
+		if !containsString(withBuild, name) {
+			t.Errorf("make integration-images builds %q, which has no build: section in docker-compose.integration.yml", name)
+		}
+	}
+
+	cmd := exec.Command("make", "-n", "--no-print-directory", "IT_PROJECT=buildgates-it", "integration-test", "IT_PREBUILT=1", "IT_TEST_IMAGE=buildgates-it-test:1")
+	cmd.Dir = repoRoot
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("make -n integration-test IT_PREBUILT=1: %v\n%s", err, out)
+	}
+	if !strings.Contains(string(out), "buildgates-it-test:1") {
+		t.Error("make integration-test IT_PREBUILT=1 does not check the loaded $IT_TEST_IMAGE")
+	}
+}
+
+// TestIntegrationImagesShareShardTagSet pins one tag set for the producer and
+// every shard (#3002): the producer builds the test-runner image without
+// QUICBAAS_TEST_SHARD, so the tags it compiles must not depend on the shard,
+// and both jobs must pass the same GO_BUILD_TAGS.
+func TestIntegrationImagesShareShardTagSet(t *testing.T) {
+	if _, err := exec.LookPath("make"); err != nil {
+		t.Fatal("make not installed")
+	}
+	type step struct {
+		Name string `yaml:"name"`
+		Run  string `yaml:"run"`
+	}
+	type job struct {
+		Env      map[string]string `yaml:"env"`
+		Strategy struct {
+			Matrix struct {
+				Include []map[string]any `yaml:"include"`
+			} `yaml:"matrix"`
+		} `yaml:"strategy"`
+		Steps []step `yaml:"steps"`
+	}
+	var wf struct {
+		Env  map[string]string `yaml:"env"`
+		Jobs map[string]job    `yaml:"jobs"`
+	}
+	if err := yaml.Unmarshal(readCI(t), &wf); err != nil {
+		t.Fatalf("parse ci.yml: %v", err)
+	}
+	producer, shard := wf.Jobs["integration-image"], wf.Jobs["integration"]
+	const passTags = `GO_BUILD_TAGS="$GO_BUILD_TAGS"`
+	for _, jc := range []struct {
+		name, make string
+		j          job
+	}{
+		{"integration-image", "make integration-images", producer},
+		{"integration", "make integration-test", shard},
+	} {
+		if v, ok := jc.j.Env["GO_BUILD_TAGS"]; ok && v != wf.Env["GO_BUILD_TAGS"] {
+			t.Errorf("job %s sets GO_BUILD_TAGS=%q over the workflow's %q; the producer and the shards must share one tag set", jc.name, v, wf.Env["GO_BUILD_TAGS"])
+		}
+		found := false
+		for _, s := range jc.j.Steps {
+			if strings.Contains(s.Run, jc.make) {
+				found = true
+				if !strings.Contains(s.Run, passTags) {
+					t.Errorf("job %s step %q runs %s without %s", jc.name, s.Name, jc.make, passTags)
+				}
+			}
+		}
+		if !found {
+			t.Errorf("job %s has no step running %s", jc.name, jc.make)
+		}
+	}
+
+	var shards []string
+	for _, inc := range shard.Strategy.Matrix.Include {
+		if s, ok := inc["shard"].(string); ok {
+			shards = append(shards, s)
+		}
+	}
+	if len(shards) == 0 {
+		t.Fatal("the integration job's matrix lists no shard")
+	}
+	want, _ := integrationImagesBuild(t)
+	for _, s := range shards {
+		if got, _ := integrationImagesBuild(t, "QUICBAAS_TEST_SHARD="+s); got != want {
+			t.Errorf("make integration-images QUICBAAS_TEST_SHARD=%s builds with tags %q, without a shard %q; the one image would carry the wrong set for that shard", s, got, want)
+		}
+	}
+}
+
+// TestIntegrationImagesHandoffGuards pins two review fixes (#3002): the
+// test-runner pre-build fails on an empty package list instead of passing
+// with nothing built, and the test-runner image is saved and uploaded only
+// on the hosted runner, the one place make integration-images builds it.
+func TestIntegrationImagesHandoffGuards(t *testing.T) {
+	src := readRepoFile(t, "test", "integration", "Dockerfile")
+	if !strings.Contains(src, `if [ -z "$pkgs" ]; then`) || !strings.Contains(src, "exit 1; fi;") {
+		t.Error("test/integration/Dockerfile's pre-build does not fail when go list finds no package")
+	}
+
+	const hosted = "runner.environment == 'github-hosted'"
+	type step struct {
+		Name string         `yaml:"name"`
+		If   string         `yaml:"if"`
+		Uses string         `yaml:"uses"`
+		Run  string         `yaml:"run"`
+		With map[string]any `yaml:"with"`
+	}
+	var wf struct {
+		Jobs map[string]struct {
+			Steps []step `yaml:"steps"`
+		} `yaml:"jobs"`
+	}
+	if err := yaml.Unmarshal(readCI(t), &wf); err != nil {
+		t.Fatalf("parse ci.yml: %v", err)
+	}
+	var saves, uploads int
+	for _, s := range wf.Jobs["integration-image"].Steps {
+		isSave := strings.Contains(s.Run, `docker save "$IT_TEST_IMAGE"`)
+		isUpload := s.With["name"] == "integration-test-image-${{ github.run_attempt }}"
+		if !isSave && !isUpload {
+			continue
+		}
+		if isSave {
+			saves++
+		} else {
+			uploads++
+		}
+		if !strings.Contains(s.If, hosted) {
+			t.Errorf("integration-image step %q (%s) has if %q; it must carry %s, as the test-runner build does", s.Name, s.Uses, s.If, hosted)
+		}
+	}
+	if saves != 1 || uploads != 1 {
+		t.Errorf("integration-image has %d test-runner save and %d upload steps; want one of each", saves, uploads)
+	}
+}

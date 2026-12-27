@@ -1482,8 +1482,7 @@ func (s *runnerRun) conversationToCarry(ctx context.Context) (carriedConversatio
 // a commit, so every later attempt would verify the same commits and refuse
 // identically — go-luks2 task 143c280a spent its attempts exactly that way on
 // PR #194's pre-rotation commits. The park carries FaultUntrustedSigner, an
-// operator fault, so the attempt is refunded; the merge train parks an
-// ejected car the same way (trainEjected).
+// operator fault, so the attempt is refunded.
 func (s *runnerRun) refusedPush(err error) (orchestration.JobState, error) {
 	var unsigned *UnsignedCommitError
 	if errors.As(err, &unsigned) {
@@ -2362,6 +2361,12 @@ func (s *runnerRun) validate(ctx context.Context) (orchestration.JobState, error
 			return "", err
 		}
 	}
+	// THE DAEMON'S GATE COMES FIRST (owner decision F5 (b)): under a profile
+	// that protects paths, a pushed diff that touches one or carries a
+	// credential never reaches verification or review; see diff_guard.go.
+	if state, done, err := s.guardPushedDiff(ctx); done {
+		return state, err
+	}
 	criteria := verificationCriteria(s.attempt.binding.Verification)
 	if len(criteria) == 0 {
 		s.job.Emit(orchestration.JobStateReviewing, "no verification commands configured; the forge's own checks are the gate")
@@ -2624,21 +2629,10 @@ func (s *runnerRun) review(ctx context.Context) (orchestration.JobState, error) 
 		return "", err
 	}
 	if passed {
-		// A TRAINED PROJECT QUEUES THE APPROVED HEAD instead of merging it,
-		// and this job waits here, in reviewing, for the train's answer. See
-		// merge_train_delivery.go.
-		// AN UNTRAINED PROJECT SAYS WHY, so a person reading a change that
-		// merged on its own is not left to guess whether the train was
-		// skipped or broken.
-		if err := s.resolve(ctx); err != nil {
-			return "", err
-		}
-		reason := s.attempt.binding.TrainOffReason()
-		if reason == "" {
-			return s.rideTrain(ctx)
-		}
-		s.job.Audit(auditTrainOff, reason)
-		s.job.Emit(orchestration.JobStateCompleting, "review approved; it merges on its own, not by a merge train: "+reason)
+		// THE APPROVED HEAD LANDS ON ITS OWN PULL REQUEST. No merge train
+		// queues it and no train branch is built (SF-TR-01): an epic's lanes
+		// push to the epic's one branch, and its one pull request carries them.
+		s.job.Emit(orchestration.JobStateCompleting, "review approved")
 		return orchestration.JobStateCompleting, nil
 	}
 	s.feedback = jobPrompts(s.job).MustRender("review_findings", prompts.Vars{

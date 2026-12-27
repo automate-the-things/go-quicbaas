@@ -159,7 +159,7 @@ func (h *IAMHandler) ListAdminAssignments(w http.ResponseWriter, r *http.Request
 	}
 
 	// List assignments
-	assignments, err := manager.ListAssignments(ctx, opts)
+	assignments, err := manager.ListAssignmentsForCaller(ctx, opts)
 	if err != nil {
 		h.server.handleServiceError(w, r, err)
 		return
@@ -372,7 +372,7 @@ func (h *IAMHandler) GetUserAssignments(w http.ResponseWriter, r *http.Request) 
 		UserID: userID,
 	}
 
-	assignments, err := manager.ListAssignments(ctx, opts)
+	assignments, err := manager.ListAssignmentsForCaller(ctx, opts)
 	if err != nil {
 		h.server.handleServiceError(w, r, err)
 		return

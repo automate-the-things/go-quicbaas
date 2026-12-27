@@ -254,7 +254,6 @@ export type {
   ReviewerSelection,
   AdoptIssueRequest,
   Adoption,
-  MergeTrainPolicy,
   ClusteringPolicy,
   ProjectBinding,
   FileIssueRequest,

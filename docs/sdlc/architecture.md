@@ -36,7 +36,7 @@ Where the rest of the module is documented:
 | Binding a project and following one issue end to end | [user.md](user.md) |
 | The review gate, reviewer profiles and the per-PR override | [review.md](review.md) |
 | Triage, clustering and readiness of incoming issues | [triage.md](triage.md) |
-| The merge train | [merge-train.md](merge-train.md) |
+| Epic pull requests and the open-PR cap (the merge train is retired) | [merge-train.md](merge-train.md) |
 | How a red check is classified before a round is spent | [ci-failure-classification.md](ci-failure-classification.md) |
 | The prompts the worker and the reviewer are given | [prompt-sets.md](../software-factory/prompt-sets.md) |
 | The agents and pools a binding's `worker` and `triage` name | [../software-factory/agents.md](../software-factory/agents.md) |

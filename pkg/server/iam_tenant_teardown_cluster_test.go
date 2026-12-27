@@ -10,6 +10,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	qrdbadapter "github.com/jeremyhahn/go-quicbaas/pkg/iam/qrdbadapter"
@@ -62,8 +64,7 @@ func newTeardownClusterFixture(t *testing.T) *teardownClusterFixture {
 	users := qrdbadapter.NewQRDBUserStorage(nodeUserServicer{svc: node.UserService()})
 	roles := iam.NewQRDBRoleStorage(nodeRoleClient{rc: node.Client().Roles()})
 	c, _ := buildTestIAMComponentsOver(t, storage, users, roles)
-	auditLogger, err := iam.NewAuditLogger()
-	require.NoError(t, err)
+	auditLogger := iam.NewNodeAuditLogger(qrdbsdk.NewAuditRingBuffer(1000))
 	c.auditLogger = auditLogger
 	mgr, ok := c.tenantManager.(*iam.DefaultTenantManager)
 	require.True(t, ok)

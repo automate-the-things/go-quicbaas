@@ -17,6 +17,7 @@ package rest
 
 import (
 	"context"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -29,6 +30,7 @@ import (
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
 // ctxWithTestSubject returns a context carrying an authenticated Subject
@@ -59,6 +61,14 @@ func ctxWithTestUser(parent context.Context, userID uint64, tenantID string) con
 		TenantID:      tenantID,
 		Authenticated: true,
 	})
+}
+
+// newSystemRequest is httptest.NewRequest with the system tenant bound, as
+// the auth middleware binds it for a platform caller: the AdminManager
+// refuses a request with no tenant (#2861).
+func newSystemRequest(method, target string, body io.Reader) *http.Request {
+	req := httptest.NewRequest(method, target, body)
+	return req.WithContext(tenantctx.WithSystem(req.Context()))
 }
 
 func TestRequireSubject_Authenticated(t *testing.T) {

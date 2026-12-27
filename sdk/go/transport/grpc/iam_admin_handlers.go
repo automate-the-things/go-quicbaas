@@ -135,6 +135,9 @@ func (h *iamHandler) handleUpdateAdminAssignment(ctx context.Context, client iam
 
 	// Check for nested "update" field from SDK request.
 	if updateMap, ok := getMap(reqMap, "update"); ok {
+		if tids, ok := getStringSlice(updateMap, "tenant_ids"); ok {
+			tenantIDs = tids
+		}
 		if p, ok := getStringSlice(updateMap, "permissions"); ok {
 			permissions = p
 		}

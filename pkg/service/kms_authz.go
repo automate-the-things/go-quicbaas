@@ -42,6 +42,9 @@ package service
 import (
 	"context"
 	"encoding/json"
+	stderrors "errors"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
@@ -173,22 +176,40 @@ func (k *kmsServiceImpl) checkKeyAuthz(ctx context.Context, keyID, operation str
 		return WrapError(err, errors.ErrForbidden, "kms.checkKeyAuthz", "failed to evaluate key policy")
 	}
 
-	// No policy stored → default-allow for any authenticated principal.
+	// No policy stored → default-allow for any authenticated principal;
+	// otherwise the stored policy must allow the call.
+	if reason := k.keyPolicyDenies(subject, policy, keyID, operation); reason != "" {
+		k.emitKeyUseAudit(ctx, subject.ID, keyID, operation, keyUseOutcomeDeny)
+		return NewError(errors.ErrForbidden, "kms.checkKeyAuthz", reason)
+	}
+
+	// A rotated version ("<base>_v<n>") is held to its base key's policy
+	// too, so naming the version never escapes the key's policy.
+	if err := k.checkBaseKeyPolicy(ctx, subject, keyID, operation); err != nil {
+		k.emitKeyUseAudit(ctx, subject.ID, keyID, operation, keyUseOutcomeDeny)
+		return err
+	}
+
+	k.emitKeyUseAudit(ctx, subject.ID, keyID, operation, keyUseOutcomeAllow)
+	return nil
+}
+
+// keyPolicyDenies evaluates a stored key policy for the subject and
+// operation. It returns the denial reason, or "" when the policy allows the
+// call (a nil policy allows every authenticated principal).
+func (k *kmsServiceImpl) keyPolicyDenies(subject interfaces.Subject, policy *KeyPolicy, keyID, operation string) string {
 	if policy == nil {
-		k.emitKeyUseAudit(ctx, subject.ID, keyID, operation, keyUseOutcomeAllow)
-		return nil
+		return ""
 	}
 
 	// Check AllowedPrincipals: if set, the subject must appear.
 	if len(policy.AllowedPrincipals) > 0 && !k.principalInList(subject, policy.AllowedPrincipals) {
-		k.emitKeyUseAudit(ctx, subject.ID, keyID, operation, keyUseOutcomeDeny)
-		return NewError(errors.ErrForbidden, "kms.checkKeyAuthz", "principal not in allowed_principals for key "+keyID)
+		return "principal not in allowed_principals for key " + keyID
 	}
 
 	// Check DeniedPrincipals: explicit deny overrides everything.
 	if k.principalInList(subject, policy.DeniedPrincipals) {
-		k.emitKeyUseAudit(ctx, subject.ID, keyID, operation, keyUseOutcomeDeny)
-		return NewError(errors.ErrForbidden, "kms.checkKeyAuthz", "principal in denied_principals for key "+keyID)
+		return "principal in denied_principals for key " + keyID
 	}
 
 	// Check AllowedOperations: if set, operation must be listed. The list
@@ -196,20 +217,95 @@ func (k *kmsServiceImpl) checkKeyAuthz(ctx context.Context, keyID, operation str
 	if len(policy.AllowedOperations) > 0 && !isKeyManagementOperation(operation) {
 		op := operationToKeyUsage(operation)
 		if !k.operationAllowed(op, policy.AllowedOperations) {
-			k.emitKeyUseAudit(ctx, subject.ID, keyID, operation, keyUseOutcomeDeny)
-			return NewError(errors.ErrForbidden, "kms.checkKeyAuthz",
-				"operation "+operation+" not permitted by key policy for "+keyID)
+			return "operation " + operation + " not permitted by key policy for " + keyID
 		}
 	}
 
 	// Check policy expiry.
 	if policy.ExpiresAt != nil && time.Now().After(*policy.ExpiresAt) {
-		k.emitKeyUseAudit(ctx, subject.ID, keyID, operation, keyUseOutcomeDeny)
-		return NewError(errors.ErrForbidden, "kms.checkKeyAuthz", "key policy has expired for "+keyID)
+		return "key policy has expired for " + keyID
 	}
+	return ""
+}
 
-	k.emitKeyUseAudit(ctx, subject.ID, keyID, operation, keyUseOutcomeAllow)
+// rotatedKeyVersionBase splits a rotated key version reference of the form
+// "<base>_v<n>" (n a decimal >= 2) into its base reference. ok is false for
+// any other name.
+func rotatedKeyVersionBase(keyRef string) (base string, ok bool) {
+	i := strings.LastIndex(keyRef, "_v")
+	if i <= 0 {
+		return "", false
+	}
+	digits := keyRef[i+2:]
+	if digits == "" {
+		return "", false
+	}
+	for _, c := range digits {
+		if c < '0' || c > '9' {
+			return "", false
+		}
+	}
+	n, err := strconv.Atoi(digits)
+	if err != nil || n < 2 {
+		return "", false
+	}
+	base = keyRef[:i]
+	if strings.HasSuffix(base, kmsTenantKeySuffix) {
+		return "", false
+	}
+	return base, true
+}
+
+// checkBaseKeyPolicy holds a rotated key version to its base key's stored
+// policy. keyRef is the service's tenant-scoped key reference. A name of the
+// version form whose base key does not exist for the caller's tenant is not
+// a version and keeps only its own policy; a base-key lookup that fails for
+// any reason other than not-found denies.
+func (k *kmsServiceImpl) checkBaseKeyPolicy(ctx context.Context, subject interfaces.Subject, keyRef, operation string) error {
+	baseRef, ok := rotatedKeyVersionBase(keyRef)
+	if !ok {
+		return nil
+	}
+	if k.kmsManager == nil {
+		return NewError(errors.ErrForbidden, "kms.checkKeyAuthz", "no key manager to resolve the base key of "+keyRef)
+	}
+	tenantID, err := prepareTenantContext(ctx)
+	if err != nil {
+		return WrapError(err, errors.ErrForbidden, "kms.checkKeyAuthz", "failed to resolve the caller's tenant")
+	}
+	baseName := tenantStripKeyID(tenantID, baseRef)
+	if baseName == "" {
+		return nil
+	}
+	if _, err := k.kmsManager.GetKey(ctx, baseRef); err != nil {
+		if isKeyNotFoundError(err) {
+			return nil
+		}
+		return WrapError(err, errors.ErrForbidden, "kms.checkKeyAuthz", "failed to resolve the base key of "+keyRef)
+	}
+	basePolicy, err := k.loadKeyPolicy(ctx, baseRef)
+	if err != nil {
+		return WrapError(err, errors.ErrForbidden, "kms.checkKeyAuthz", "failed to evaluate the base key policy")
+	}
+	if reason := k.keyPolicyDenies(subject, basePolicy, baseRef, operation); reason != "" {
+		return NewError(errors.ErrForbidden, "kms.checkKeyAuthz", reason)
+	}
 	return nil
+}
+
+// isKeyNotFoundError reports whether a KMS manager lookup failed because the
+// key does not exist, at any depth of the error chain.
+func isKeyNotFoundError(err error) bool {
+	for e := err; e != nil; e = stderrors.Unwrap(e) {
+		// IsNotFound finds the first *errors.QBError at or below e with
+		// errors.As: when e is itself a QBError that is e, so a QBError
+		// that is not ErrNotFound does not end the walk and a deeper one
+		// still counts.
+		if errors.IsNotFound(e) {
+			return true
+		}
+	}
+	return false
 }
 
 // principalInList checks whether the subject (by ID or Username) appears in

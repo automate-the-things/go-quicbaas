@@ -14,6 +14,7 @@
 package sdlc
 
 import (
+	"encoding/json"
 	"errors"
 	"testing"
 )
@@ -26,7 +27,6 @@ func aiNativeBinding() *ProjectBinding {
 	b.Reviewer = ReviewerConfig{Agent: testReviewerAgent, Login: fakeReviewerLogin, TokenSecretRef: "reviewer-tok"}
 	b.Review.RequireIndependentReviewer = true
 	b.Review.RequireGreenChecks = true
-	b.MergeTrain.Disabled = false
 	b.Readiness.RequireAcceptanceCriteria = true
 	b.Readiness.SkipDependencies = false
 	return b
@@ -65,6 +65,47 @@ func TestSDLCProfile_AINativeAcceptsACompleteChain(t *testing.T) {
 	}
 }
 
+// SF-TR-01: merge trains are retired with their merge_train setting. A binding
+// stored before the setting went still decodes and validates, drops the
+// setting when it is written back, and the chain has no train link.
+func TestSDLCProfile_RetiredTrainSettingIsGone(t *testing.T) {
+	stored, err := json.Marshal(aiNativeBinding())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var withTrain map[string]any
+	if err := json.Unmarshal(stored, &withTrain); err != nil {
+		t.Fatal(err)
+	}
+	withTrain["merge_train"] = map[string]any{"disabled": true, "max_size": 7}
+	if stored, err = json.Marshal(withTrain); err != nil {
+		t.Fatal(err)
+	}
+	var b ProjectBinding
+	if err := json.Unmarshal(stored, &b); err != nil {
+		t.Fatalf("decode a binding stored with merge_train: %v", err)
+	}
+	if err := b.Validate(); err != nil {
+		t.Fatalf("Validate() of a binding stored with merge_train = %v, want nil", err)
+	}
+	written, err := json.Marshal(&b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var back map[string]any
+	if err := json.Unmarshal(written, &back); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := back["merge_train"]; ok {
+		t.Fatalf("the binding wrote the retired merge_train back")
+	}
+	for _, link := range b.ArtifactChain() {
+		if link.Setting == "merge_train" {
+			t.Fatalf("chain still has a merge_train link at %s", link.Stage)
+		}
+	}
+}
+
 func TestSDLCProfile_AINativeRefusesEachLinkLeftOff(t *testing.T) {
 	cases := []struct {
 		name  string
@@ -79,7 +120,6 @@ func TestSDLCProfile_AINativeRefusesEachLinkLeftOff(t *testing.T) {
 		}},
 		{"dependent reviewer", "review.require_independent_reviewer", StageReview, func(b *ProjectBinding) { b.Review.RequireIndependentReviewer = false }},
 		{"red checks", "review.require_green_checks", StageChecks, func(b *ProjectBinding) { b.Review.RequireGreenChecks = false }},
-		{"train off", "merge_train.disabled", StageTrain, func(b *ProjectBinding) { b.MergeTrain.Disabled = true }},
 		{"no acceptance criteria", "readiness.require_acceptance_criteria", StageIssue, func(b *ProjectBinding) { b.Readiness.RequireAcceptanceCriteria = false }},
 		{"dependencies skipped", "readiness.skip_dependencies", StageIssue, func(b *ProjectBinding) { b.Readiness.SkipDependencies = true }},
 	}
@@ -111,7 +151,6 @@ func TestProjectBinding_ArtifactChainIsOrderedAndNamesItsSettings(t *testing.T) 
 		{Stage: StagePullRequest, Setting: "strategy"},
 		{Stage: StageReview, Setting: "reviewer"},
 		{Stage: StageChecks, Setting: "review.require_green_checks"},
-		{Stage: StageTrain, Setting: "merge_train"},
 		{Stage: StageMerge, Setting: "strategy"},
 		{Stage: StageIssueClosed, Setting: "forge"},
 	}
@@ -127,9 +166,8 @@ func TestProjectBinding_ArtifactChainIsOrderedAndNamesItsSettings(t *testing.T) 
 	}
 
 	b.Review.RequireGreenChecks = false
-	b.MergeTrain.Disabled = true
 	for _, link := range b.ArtifactChain() {
-		if (link.Stage == StageChecks || link.Stage == StageTrain) && link.Enabled {
+		if link.Stage == StageChecks && link.Enabled {
 			t.Errorf("link %s is on after its setting was turned off", link.Stage)
 		}
 	}

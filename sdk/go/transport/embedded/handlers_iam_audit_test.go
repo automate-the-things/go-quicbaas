@@ -24,6 +24,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 	iamsdk "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
 )
@@ -251,7 +252,7 @@ func auditAdminCtx(t *testing.T, mgr *iam.AdminManager, grant bool) context.Cont
 	t.Helper()
 	const userID = uint64(42)
 	if grant {
-		if _, err := mgr.CreateAssignment(context.Background(), iam.CreateAdminAssignmentOptions{
+		if _, err := mgr.CreateAssignment(tenantctx.WithSystem(context.Background()), iam.CreateAdminAssignmentOptions{
 			UserID:      userID,
 			AdminRole:   iam.AdminRoleAuditAdmin,
 			TenantIDs:   []string{auditTenant},
@@ -379,22 +380,11 @@ func TestIAMAuditDelete(t *testing.T) {
 	}
 }
 
-// TestIAMAuditDelete_EventSurvives: with iam.DefaultAuditLogger over
-// MemoryAuditStorage, which really deletes, an authorized Delete answers
-// deleted_count 0 and the event is still there.
+// TestIAMAuditDelete_EventSurvives: with a logger that records every
+// DeleteOlderThan call, an authorized Delete answers deleted_count 0 and
+// never reaches the logger's delete.
 func TestIAMAuditDelete_EventSurvives(t *testing.T) {
-	logger, err := iam.NewAuditLogger()
-	if err != nil {
-		t.Fatalf("NewAuditLogger: %v", err)
-	}
-	t.Cleanup(func() { _ = logger.Close() })
-	if err := logger.Log(context.Background(), &iam.AuditEvent{
-		ID: "evt-old", TenantID: auditTenant, EventType: "authorization",
-		Category: iam.AuditCategoryAuthentication, Action: "login",
-		Outcome: iam.AuditOutcomeSuccess, Timestamp: time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC),
-	}); err != nil {
-		t.Fatalf("Log: %v", err)
-	}
+	logger := newAuditLoggerDouble()
 	svc := &mockQuicBaaSWithAudit{logger: logger, admin: newAdminTestManager(t)}
 	type deleteEnvelope struct{ Request *iamsdk.AuditDeleteRequest }
 	resp, err := handleIAMAuditDelete(inProcessTenant(auditAdminCtx(t, svc.admin, true)), svc, &deleteEnvelope{
@@ -406,8 +396,10 @@ func TestIAMAuditDelete_EventSurvives(t *testing.T) {
 	if m, ok := resp.(map[string]interface{}); !ok || m["deleted_count"] != 0 {
 		t.Fatalf("Delete answered %#v, want deleted_count 0", resp)
 	}
-	if _, err := logger.GetEvent(context.Background(), auditTenant, "evt-old"); err != nil {
-		t.Fatalf("the audit event was deleted: %v", err)
+	logger.mu.Lock()
+	defer logger.mu.Unlock()
+	if len(logger.deleted) != 0 {
+		t.Fatalf("the handler deleted audit events for %v", logger.deleted)
 	}
 }
 

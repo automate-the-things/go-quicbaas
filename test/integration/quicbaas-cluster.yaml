@@ -1,7 +1,7 @@
 # QuicBaaS Cluster Integration Test Configuration
 # Minimal config for 3-node Raft cluster tests.
-# Auth and mTLS are disabled so tests can hit the KV API directly
-# without bearer tokens; the suite still logs in as the fixture admin bound under auth.
+# The nodes serve TLS only, with auth and IAM on: tests log in with PIV as the
+# fixture admin (test/integration/cluster-certs/admin.crt) and send its bearer.
 
 logging:
   level: info
@@ -31,18 +31,25 @@ server:
   shards:
     - 1
 
-# TLS disabled on the REST/gRPC server surface so tests can reach the API over
-# plain HTTP. The Raft inter-node transport still uses mTLS (required by quicraft).
+# The config loader forces TLS on for the REST/gRPC server surface, so this
+# key has no effect: the nodes serve HTTPS with the fixture certificates, and
+# host-side clients verify them with cluster-certs/ca.crt. The Raft inter-node
+# transport uses mTLS (required by quicraft).
 security:
   tls_enabled: false
 
-# Auth disabled: tests hit KV API without bearer tokens, but may log in as the fixture admin.
+# Auth enabled, as on the standalone stack (quicbaas.yaml): the bootstrap
+# admin is the fixture admin certificate, which logs in with PIV.
 auth:
-  enabled: false
-  bootstrap_admin: false
-  # Each node binds the fixture admin certificate (cluster-certs, mounted at
-  # /etc/quicbaas/certs) to the system admin, so the suite can log in as it.
+  enabled: true
+  token_ttl: 1h
+  refresh_token_ttl: 24h
+  bootstrap_admin: true
+  # The bootstrap admin identity comes exclusively from the cert bound here.
   bootstrap_admin_piv_cert_path: /etc/quicbaas/certs/admin.crt
+  # Disable login attempt throttling for integration tests: failed probes
+  # must not lock the account out.
+  max_login_attempts: 0
 
 # Raft: mTLS enabled (quicraft requires it for multi-node QUIC transport).
 # Per-node node_id, raft_address, join_addresses, and TLS cert paths are
@@ -81,24 +88,24 @@ kms:
 secrets:
   enabled: false
 
-# IAM disabled: no PIV cert or CA file needed.
+# IAM enabled, as on the standalone stack (quicbaas.yaml): PIV login is how
+# the fixture admin gets a bearer.
 iam:
-  enabled: false
-  # The proof acquires a bearer via POST /api/v1/iam/login/piv presenting the
-  # fixture admin client certificate bound under auth above.
+  enabled: true
+  mode: primary
+  # Must equal IntegrationTrustDomain in test/integration/helpers/fixture_ca.go:
+  # login pins this trust domain against the fixture certificates' SANs.
+  spiffe_trust_domain: quicbaas.integration
   piv_login:
     enabled: true
     ca_file: /etc/quicbaas/certs/ca.crt
-    # The integration fixtures authenticate with ordinary PKI client
-    # certificates: there is no smartcard, so no slot attestation exists to
-    # verify. This is the explicit acknowledgement of that — PIV login proceeds
-    # and the issued token records attest_level=software WITHOUT the
-    # hardware-attested ACR, so nothing is represented as more than it is.
-    #
-    # It must never appear in a deployment configuration. Set
-    # attestation_ca_file to the vendor PIV attestation root instead; see
-    # docs/iam/engineering.md "PIV smartcard attestation".
+    # The fixtures are ordinary PKI client certificates with no smartcard
+    # attestation; tokens record attest_level=software. Never in a deployment.
     allow_unattested: true
+  tenants:
+    default: "test-tenant"
+    isolation: strict
+    auto_create: true
 
 # TimeSeries disabled (not needed for cluster KV tests).
 timeseries:

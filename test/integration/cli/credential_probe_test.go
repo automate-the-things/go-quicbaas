@@ -37,6 +37,7 @@ func TestCredentialNotConfiguredAnswer(t *testing.T) {
 		{"rest 401 bearer missing", TransportREST, "Error: transport: request CredentialSubmit failed (status 401): auth/middleware: all authenticators failed: platform bearer authorization is missing", false},
 		{"quic 401 bearer missing", TransportQUIC, "Error: transport: request CredentialSubmit failed (status 401): auth/middleware: all authenticators failed: platform bearer authorization is missing", false},
 		{"mcp 401 at initialization", TransportMCP, "Error: transport: connection failed to https://test-node1:8888/mcp: mcp transport: initialization failed: transport error: unauthorized (401)", false},
+		{"mcp v1 401 at initialization", TransportMCP, "Error: transport: connection failed to https://test-node1:8888/mcp: mcp transport: initialization failed: transport error: authorization required", false},
 		{"rest 403 wins over not configured", TransportREST, "Error: FORBIDDEN: rest.parseErrorResponse: credential service is not configured", false},
 		{"grpc permission denied wins", TransportGRPC, "PermissionDenied: credential service is not configured", false},
 		{"mcp sanitized internal", TransportMCP, "Error: INTERNAL: mcp.callTool: the request could not be completed", false},

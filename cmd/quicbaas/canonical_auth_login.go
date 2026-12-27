@@ -469,6 +469,9 @@ func runCanonicalAuthLoginV2(ctx context.Context, opts *canonicalAuthLoginOption
 		summary.Tenant = resp.Identity.TenantID
 	}
 	summary.write(os.Stdout)
+	// The first-login step: point at `account setup` when a default
+	// provider account still awaits its credential (row provider-accounts).
+	writeLoginAccountSetupHint(os.Stderr, summary.Tenant, resp.Bearer)
 	return nil
 }
 

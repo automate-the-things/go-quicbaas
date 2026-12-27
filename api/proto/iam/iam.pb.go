@@ -14790,7 +14790,7 @@ const file_api_proto_iam_iam_proto_rawDesc = "" +
 	"\x19PROVIDER_TYPE_UNSPECIFIED\x10\x00\x12\x16\n" +
 	"\x12PROVIDER_TYPE_OIDC\x10\x01\x12\x16\n" +
 	"\x12PROVIDER_TYPE_SAML\x10\x02\x12\x18\n" +
-	"\x14PROVIDER_TYPE_OAUTH2\x10\x032\x911\n" +
+	"\x14PROVIDER_TYPE_OAUTH2\x10\x032\xea1\n" +
 	"\n" +
 	"IAMService\x12a\n" +
 	"\fCreateTenant\x12$.quicbaas.iam.v1.CreateTenantRequest\x1a\x17.quicbaas.iam.v1.Tenant\"\x12\xc2\xf3\x18\x0etenants:create\x12Y\n" +
@@ -14846,12 +14846,14 @@ const file_api_proto_iam_iam_proto_rawDesc = "" +
 	"\fListPolicies\x12$.quicbaas.iam.v1.ListPoliciesRequest\x1a%.quicbaas.iam.v1.ListPoliciesResponse\"\x10\xc2\xf3\x18\ftenants:read\x12u\n" +
 	"\x0eValidatePolicy\x12&.quicbaas.iam.v1.ValidatePolicyRequest\x1a'.quicbaas.iam.v1.ValidatePolicyResponse\"\x12\xc2\xf3\x18\x0etenants:create\x12i\n" +
 	"\n" +
-	"TestPolicy\x12\".quicbaas.iam.v1.TestPolicyRequest\x1a#.quicbaas.iam.v1.TestPolicyResponse\"\x12\xc2\xf3\x18\x0etenants:create\x12h\n" +
-	"\x15CreateAdminAssignment\x12-.quicbaas.iam.v1.CreateAdminAssignmentRequest\x1a .quicbaas.iam.v1.AdminAssignment\x12b\n" +
-	"\x12GetAdminAssignment\x12*.quicbaas.iam.v1.GetAdminAssignmentRequest\x1a .quicbaas.iam.v1.AdminAssignment\x12h\n" +
-	"\x15UpdateAdminAssignment\x12-.quicbaas.iam.v1.UpdateAdminAssignmentRequest\x1a .quicbaas.iam.v1.AdminAssignment\x12v\n" +
-	"\x15DeleteAdminAssignment\x12-.quicbaas.iam.v1.DeleteAdminAssignmentRequest\x1a..quicbaas.iam.v1.DeleteAdminAssignmentResponse\x12j\n" +
-	"\x14ListAdminAssignments\x12,.quicbaas.iam.v1.ListAdminAssignmentsRequest\x1a$.quicbaas.iam.v1.AdminAssignmentList\x12s\n" +
+	"TestPolicy\x12\".quicbaas.iam.v1.TestPolicyRequest\x1a#.quicbaas.iam.v1.TestPolicyResponse\"\x12\xc2\xf3\x18\x0etenants:create\x12z\n" +
+	"\x15CreateAdminAssignment\x12-.quicbaas.iam.v1.CreateAdminAssignmentRequest\x1a .quicbaas.iam.v1.AdminAssignment\"\x10\xc2\xf3\x18\froles:assign\x12r\n" +
+	"\x12GetAdminAssignment\x12*.quicbaas.iam.v1.GetAdminAssignmentRequest\x1a .quicbaas.iam.v1.AdminAssignment\"\x0e\xc2\xf3\x18\n" +
+	"roles:read\x12z\n" +
+	"\x15UpdateAdminAssignment\x12-.quicbaas.iam.v1.UpdateAdminAssignmentRequest\x1a .quicbaas.iam.v1.AdminAssignment\"\x10\xc2\xf3\x18\froles:assign\x12\x8a\x01\n" +
+	"\x15DeleteAdminAssignment\x12-.quicbaas.iam.v1.DeleteAdminAssignmentRequest\x1a..quicbaas.iam.v1.DeleteAdminAssignmentResponse\"\x12\xc2\xf3\x18\x0eroles:unassign\x12z\n" +
+	"\x14ListAdminAssignments\x12,.quicbaas.iam.v1.ListAdminAssignmentsRequest\x1a$.quicbaas.iam.v1.AdminAssignmentList\"\x0e\xc2\xf3\x18\n" +
+	"roles:list\x12s\n" +
 	"\x14CheckAdminPermission\x12,.quicbaas.iam.v1.CheckAdminPermissionRequest\x1a-.quicbaas.iam.v1.CheckAdminPermissionResponse\x12y\n" +
 	"\x12StartImpersonation\x12*.quicbaas.iam.v1.StartImpersonationRequest\x1a%.quicbaas.iam.v1.ImpersonationSession\"\x10\xc2\xf3\x18\fusers:update\x12g\n" +
 	"\x10EndImpersonation\x12(.quicbaas.iam.v1.EndImpersonationRequest\x1a).quicbaas.iam.v1.EndImpersonationResponse\x12u\n" +

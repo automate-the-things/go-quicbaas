@@ -529,6 +529,15 @@ Examples:
 func runBackupDeleteCommand(cmd *cobra.Command, args []string) error {
 	backupID := args[0]
 
+	// Refuse an ID that is not a single safe name before any transport sees it.
+	if err := backup.ValidateBackupID(backupID); err != nil {
+		return &BackupCLIError{
+			Op:      "delete",
+			Message: "invalid backup ID",
+			Cause:   err,
+		}
+	}
+
 	// Confirmation prompt unless --yes is specified
 	if !backupDeleteForce {
 		fmt.Printf("Are you sure you want to delete backup '%s'? This operation cannot be undone. (y/N): ", backupID)

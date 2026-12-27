@@ -607,7 +607,7 @@ func (r *ToolRegistry) executeIAMAdminAssignmentList(ctx context.Context, args m
 		Offset:     offset,
 	}
 
-	assignments, err := adminMgr.ListAssignments(ctx, opts)
+	assignments, err := adminMgr.ListAssignmentsForCaller(ctx, opts)
 	if err != nil {
 		return nil, err
 	}

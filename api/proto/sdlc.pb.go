@@ -505,63 +505,6 @@ func (x *OnboardingConfig) GetLabelColors() map[string]string {
 	return nil
 }
 
-// MergeTrainPolicy is a project's merge train: approved pull requests are
-// queued and landed together, CI running once per train. The zero value is ON
-// with the default size; disabled merges changes one at a time.
-type MergeTrainPolicy struct {
-	state    protoimpl.MessageState `protogen:"open.v1"`
-	Disabled bool                   `protobuf:"varint,1,opt,name=disabled,proto3" json:"disabled,omitempty"`
-	// max_size bounds how many changes one train carries; zero takes the
-	// default.
-	MaxSize       int32 `protobuf:"varint,2,opt,name=max_size,json=maxSize,proto3" json:"max_size,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *MergeTrainPolicy) Reset() {
-	*x = MergeTrainPolicy{}
-	mi := &file_api_proto_sdlc_proto_msgTypes[5]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *MergeTrainPolicy) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*MergeTrainPolicy) ProtoMessage() {}
-
-func (x *MergeTrainPolicy) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_sdlc_proto_msgTypes[5]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use MergeTrainPolicy.ProtoReflect.Descriptor instead.
-func (*MergeTrainPolicy) Descriptor() ([]byte, []int) {
-	return file_api_proto_sdlc_proto_rawDescGZIP(), []int{5}
-}
-
-func (x *MergeTrainPolicy) GetDisabled() bool {
-	if x != nil {
-		return x.Disabled
-	}
-	return false
-}
-
-func (x *MergeTrainPolicy) GetMaxSize() int32 {
-	if x != nil {
-		return x.MaxSize
-	}
-	return 0
-}
-
 // ClusteringPolicy is a project's issue clustering: related ready issues are
 // adopted as one task and one pull request. The zero value is ON with the
 // default size; disabled makes every ready issue its own task.
@@ -577,7 +520,7 @@ type ClusteringPolicy struct {
 
 func (x *ClusteringPolicy) Reset() {
 	*x = ClusteringPolicy{}
-	mi := &file_api_proto_sdlc_proto_msgTypes[6]
+	mi := &file_api_proto_sdlc_proto_msgTypes[5]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -589,7 +532,7 @@ func (x *ClusteringPolicy) String() string {
 func (*ClusteringPolicy) ProtoMessage() {}
 
 func (x *ClusteringPolicy) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_sdlc_proto_msgTypes[6]
+	mi := &file_api_proto_sdlc_proto_msgTypes[5]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -602,7 +545,7 @@ func (x *ClusteringPolicy) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ClusteringPolicy.ProtoReflect.Descriptor instead.
 func (*ClusteringPolicy) Descriptor() ([]byte, []int) {
-	return file_api_proto_sdlc_proto_rawDescGZIP(), []int{6}
+	return file_api_proto_sdlc_proto_rawDescGZIP(), []int{5}
 }
 
 func (x *ClusteringPolicy) GetDisabled() bool {
@@ -655,10 +598,6 @@ type ProjectBinding struct {
 	// default. A bind replaces the whole record, so a transport that did not
 	// carry this field would erase every alternate on a rebind.
 	Reviewers []*ReviewerConfig `protobuf:"bytes,16,rep,name=reviewers,proto3" json:"reviewers,omitempty"`
-	// merge_train decides whether approved changes land through the train.
-	// A bind replaces the whole record, so a transport that did not carry it
-	// would turn an operator's disabled train back on at the next rebind.
-	MergeTrain *MergeTrainPolicy `protobuf:"bytes,17,opt,name=merge_train,json=mergeTrain,proto3" json:"merge_train,omitempty"`
 	// clustering decides whether triage adopts related issues as one task.
 	Clustering *ClusteringPolicy `protobuf:"bytes,18,opt,name=clustering,proto3" json:"clustering,omitempty"`
 	// rulers are forge logins, beyond the repository's owner and the node's
@@ -673,14 +612,18 @@ type ProjectBinding struct {
 	// profile is the SDLC profile the binding is held to: empty for the
 	// standard profile, or "ai-native". A bind replaces the whole record, so
 	// a transport that did not carry it would drop the profile on a rebind.
-	Profile       string `protobuf:"bytes,22,opt,name=profile,proto3" json:"profile,omitempty"`
+	Profile string `protobuf:"bytes,22,opt,name=profile,proto3" json:"profile,omitempty"`
+	// open_pr_cap is the largest number of open, non-draft pull requests the
+	// repository may hold (SF-TR-01); a pull request opened at the cap stays
+	// draft. Required and positive: there is no default.
+	OpenPrCap     int32 `protobuf:"varint,23,opt,name=open_pr_cap,json=openPrCap,proto3" json:"open_pr_cap,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *ProjectBinding) Reset() {
 	*x = ProjectBinding{}
-	mi := &file_api_proto_sdlc_proto_msgTypes[7]
+	mi := &file_api_proto_sdlc_proto_msgTypes[6]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -692,7 +635,7 @@ func (x *ProjectBinding) String() string {
 func (*ProjectBinding) ProtoMessage() {}
 
 func (x *ProjectBinding) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_sdlc_proto_msgTypes[7]
+	mi := &file_api_proto_sdlc_proto_msgTypes[6]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -705,7 +648,7 @@ func (x *ProjectBinding) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ProjectBinding.ProtoReflect.Descriptor instead.
 func (*ProjectBinding) Descriptor() ([]byte, []int) {
-	return file_api_proto_sdlc_proto_rawDescGZIP(), []int{7}
+	return file_api_proto_sdlc_proto_rawDescGZIP(), []int{6}
 }
 
 func (x *ProjectBinding) GetProjectId() string {
@@ -820,13 +763,6 @@ func (x *ProjectBinding) GetReviewers() []*ReviewerConfig {
 	return nil
 }
 
-func (x *ProjectBinding) GetMergeTrain() *MergeTrainPolicy {
-	if x != nil {
-		return x.MergeTrain
-	}
-	return nil
-}
-
 func (x *ProjectBinding) GetClustering() *ClusteringPolicy {
 	if x != nil {
 		return x.Clustering
@@ -862,6 +798,13 @@ func (x *ProjectBinding) GetProfile() string {
 	return ""
 }
 
+func (x *ProjectBinding) GetOpenPrCap() int32 {
+	if x != nil {
+		return x.OpenPrCap
+	}
+	return 0
+}
+
 // PullRequest is the pull request an attempt opened.
 type PullRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
@@ -876,7 +819,7 @@ type PullRequest struct {
 
 func (x *PullRequest) Reset() {
 	*x = PullRequest{}
-	mi := &file_api_proto_sdlc_proto_msgTypes[8]
+	mi := &file_api_proto_sdlc_proto_msgTypes[7]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -888,7 +831,7 @@ func (x *PullRequest) String() string {
 func (*PullRequest) ProtoMessage() {}
 
 func (x *PullRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_sdlc_proto_msgTypes[8]
+	mi := &file_api_proto_sdlc_proto_msgTypes[7]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -901,7 +844,7 @@ func (x *PullRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PullRequest.ProtoReflect.Descriptor instead.
 func (*PullRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_sdlc_proto_rawDescGZIP(), []int{8}
+	return file_api_proto_sdlc_proto_rawDescGZIP(), []int{7}
 }
 
 func (x *PullRequest) GetNumber() int32 {
@@ -956,7 +899,7 @@ type ReviewRecord struct {
 
 func (x *ReviewRecord) Reset() {
 	*x = ReviewRecord{}
-	mi := &file_api_proto_sdlc_proto_msgTypes[9]
+	mi := &file_api_proto_sdlc_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -968,7 +911,7 @@ func (x *ReviewRecord) String() string {
 func (*ReviewRecord) ProtoMessage() {}
 
 func (x *ReviewRecord) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_sdlc_proto_msgTypes[9]
+	mi := &file_api_proto_sdlc_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -981,7 +924,7 @@ func (x *ReviewRecord) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReviewRecord.ProtoReflect.Descriptor instead.
 func (*ReviewRecord) Descriptor() ([]byte, []int) {
-	return file_api_proto_sdlc_proto_rawDescGZIP(), []int{9}
+	return file_api_proto_sdlc_proto_rawDescGZIP(), []int{8}
 }
 
 func (x *ReviewRecord) GetReviewer() string {
@@ -1054,7 +997,7 @@ type CheckRecord struct {
 
 func (x *CheckRecord) Reset() {
 	*x = CheckRecord{}
-	mi := &file_api_proto_sdlc_proto_msgTypes[10]
+	mi := &file_api_proto_sdlc_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1066,7 +1009,7 @@ func (x *CheckRecord) String() string {
 func (*CheckRecord) ProtoMessage() {}
 
 func (x *CheckRecord) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_sdlc_proto_msgTypes[10]
+	mi := &file_api_proto_sdlc_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1079,7 +1022,7 @@ func (x *CheckRecord) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CheckRecord.ProtoReflect.Descriptor instead.
 func (*CheckRecord) Descriptor() ([]byte, []int) {
-	return file_api_proto_sdlc_proto_rawDescGZIP(), []int{10}
+	return file_api_proto_sdlc_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *CheckRecord) GetName() string {
@@ -1144,7 +1087,7 @@ type SupersessionRecord struct {
 
 func (x *SupersessionRecord) Reset() {
 	*x = SupersessionRecord{}
-	mi := &file_api_proto_sdlc_proto_msgTypes[11]
+	mi := &file_api_proto_sdlc_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1156,7 +1099,7 @@ func (x *SupersessionRecord) String() string {
 func (*SupersessionRecord) ProtoMessage() {}
 
 func (x *SupersessionRecord) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_sdlc_proto_msgTypes[11]
+	mi := &file_api_proto_sdlc_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1169,7 +1112,7 @@ func (x *SupersessionRecord) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SupersessionRecord.ProtoReflect.Descriptor instead.
 func (*SupersessionRecord) Descriptor() ([]byte, []int) {
-	return file_api_proto_sdlc_proto_rawDescGZIP(), []int{11}
+	return file_api_proto_sdlc_proto_rawDescGZIP(), []int{10}
 }
 
 func (x *SupersessionRecord) GetName() string {
@@ -1255,7 +1198,7 @@ type Delivery struct {
 
 func (x *Delivery) Reset() {
 	*x = Delivery{}
-	mi := &file_api_proto_sdlc_proto_msgTypes[12]
+	mi := &file_api_proto_sdlc_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1267,7 +1210,7 @@ func (x *Delivery) String() string {
 func (*Delivery) ProtoMessage() {}
 
 func (x *Delivery) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_sdlc_proto_msgTypes[12]
+	mi := &file_api_proto_sdlc_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1280,7 +1223,7 @@ func (x *Delivery) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Delivery.ProtoReflect.Descriptor instead.
 func (*Delivery) Descriptor() ([]byte, []int) {
-	return file_api_proto_sdlc_proto_rawDescGZIP(), []int{12}
+	return file_api_proto_sdlc_proto_rawDescGZIP(), []int{11}
 }
 
 func (x *Delivery) GetTaskId() string {
@@ -1415,7 +1358,7 @@ type BindProjectRequest struct {
 
 func (x *BindProjectRequest) Reset() {
 	*x = BindProjectRequest{}
-	mi := &file_api_proto_sdlc_proto_msgTypes[13]
+	mi := &file_api_proto_sdlc_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1427,7 +1370,7 @@ func (x *BindProjectRequest) String() string {
 func (*BindProjectRequest) ProtoMessage() {}
 
 func (x *BindProjectRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_sdlc_proto_msgTypes[13]
+	mi := &file_api_proto_sdlc_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1440,7 +1383,7 @@ func (x *BindProjectRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BindProjectRequest.ProtoReflect.Descriptor instead.
 func (*BindProjectRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_sdlc_proto_rawDescGZIP(), []int{13}
+	return file_api_proto_sdlc_proto_rawDescGZIP(), []int{12}
 }
 
 func (x *BindProjectRequest) GetTenantId() string {
@@ -1473,7 +1416,7 @@ type BindProjectResponse struct {
 
 func (x *BindProjectResponse) Reset() {
 	*x = BindProjectResponse{}
-	mi := &file_api_proto_sdlc_proto_msgTypes[14]
+	mi := &file_api_proto_sdlc_proto_msgTypes[13]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1485,7 +1428,7 @@ func (x *BindProjectResponse) String() string {
 func (*BindProjectResponse) ProtoMessage() {}
 
 func (x *BindProjectResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_sdlc_proto_msgTypes[14]
+	mi := &file_api_proto_sdlc_proto_msgTypes[13]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1498,7 +1441,7 @@ func (x *BindProjectResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BindProjectResponse.ProtoReflect.Descriptor instead.
 func (*BindProjectResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_sdlc_proto_rawDescGZIP(), []int{14}
+	return file_api_proto_sdlc_proto_rawDescGZIP(), []int{13}
 }
 
 func (x *BindProjectResponse) GetBinding() *ProjectBinding {
@@ -1518,7 +1461,7 @@ type UnbindProjectRequest struct {
 
 func (x *UnbindProjectRequest) Reset() {
 	*x = UnbindProjectRequest{}
-	mi := &file_api_proto_sdlc_proto_msgTypes[15]
+	mi := &file_api_proto_sdlc_proto_msgTypes[14]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1530,7 +1473,7 @@ func (x *UnbindProjectRequest) String() string {
 func (*UnbindProjectRequest) ProtoMessage() {}
 
 func (x *UnbindProjectRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_sdlc_proto_msgTypes[15]
+	mi := &file_api_proto_sdlc_proto_msgTypes[14]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1543,7 +1486,7 @@ func (x *UnbindProjectRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UnbindProjectRequest.ProtoReflect.Descriptor instead.
 func (*UnbindProjectRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_sdlc_proto_rawDescGZIP(), []int{15}
+	return file_api_proto_sdlc_proto_rawDescGZIP(), []int{14}
 }
 
 func (x *UnbindProjectRequest) GetTenantId() string {
@@ -1569,7 +1512,7 @@ type UnbindProjectResponse struct {
 
 func (x *UnbindProjectResponse) Reset() {
 	*x = UnbindProjectResponse{}
-	mi := &file_api_proto_sdlc_proto_msgTypes[16]
+	mi := &file_api_proto_sdlc_proto_msgTypes[15]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1581,7 +1524,7 @@ func (x *UnbindProjectResponse) String() string {
 func (*UnbindProjectResponse) ProtoMessage() {}
 
 func (x *UnbindProjectResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_sdlc_proto_msgTypes[16]
+	mi := &file_api_proto_sdlc_proto_msgTypes[15]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1594,7 +1537,7 @@ func (x *UnbindProjectResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UnbindProjectResponse.ProtoReflect.Descriptor instead.
 func (*UnbindProjectResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_sdlc_proto_rawDescGZIP(), []int{16}
+	return file_api_proto_sdlc_proto_rawDescGZIP(), []int{15}
 }
 
 func (x *UnbindProjectResponse) GetUnbound() bool {
@@ -1614,7 +1557,7 @@ type GetBindingRequest struct {
 
 func (x *GetBindingRequest) Reset() {
 	*x = GetBindingRequest{}
-	mi := &file_api_proto_sdlc_proto_msgTypes[17]
+	mi := &file_api_proto_sdlc_proto_msgTypes[16]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1626,7 +1569,7 @@ func (x *GetBindingRequest) String() string {
 func (*GetBindingRequest) ProtoMessage() {}
 
 func (x *GetBindingRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_sdlc_proto_msgTypes[17]
+	mi := &file_api_proto_sdlc_proto_msgTypes[16]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1639,7 +1582,7 @@ func (x *GetBindingRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetBindingRequest.ProtoReflect.Descriptor instead.
 func (*GetBindingRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_sdlc_proto_rawDescGZIP(), []int{17}
+	return file_api_proto_sdlc_proto_rawDescGZIP(), []int{16}
 }
 
 func (x *GetBindingRequest) GetTenantId() string {
@@ -1665,7 +1608,7 @@ type GetBindingResponse struct {
 
 func (x *GetBindingResponse) Reset() {
 	*x = GetBindingResponse{}
-	mi := &file_api_proto_sdlc_proto_msgTypes[18]
+	mi := &file_api_proto_sdlc_proto_msgTypes[17]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1677,7 +1620,7 @@ func (x *GetBindingResponse) String() string {
 func (*GetBindingResponse) ProtoMessage() {}
 
 func (x *GetBindingResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_sdlc_proto_msgTypes[18]
+	mi := &file_api_proto_sdlc_proto_msgTypes[17]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1690,7 +1633,7 @@ func (x *GetBindingResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetBindingResponse.ProtoReflect.Descriptor instead.
 func (*GetBindingResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_sdlc_proto_rawDescGZIP(), []int{18}
+	return file_api_proto_sdlc_proto_rawDescGZIP(), []int{17}
 }
 
 func (x *GetBindingResponse) GetBinding() *ProjectBinding {
@@ -1710,7 +1653,7 @@ type GetDeliveryRequest struct {
 
 func (x *GetDeliveryRequest) Reset() {
 	*x = GetDeliveryRequest{}
-	mi := &file_api_proto_sdlc_proto_msgTypes[19]
+	mi := &file_api_proto_sdlc_proto_msgTypes[18]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1722,7 +1665,7 @@ func (x *GetDeliveryRequest) String() string {
 func (*GetDeliveryRequest) ProtoMessage() {}
 
 func (x *GetDeliveryRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_sdlc_proto_msgTypes[19]
+	mi := &file_api_proto_sdlc_proto_msgTypes[18]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1735,7 +1678,7 @@ func (x *GetDeliveryRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetDeliveryRequest.ProtoReflect.Descriptor instead.
 func (*GetDeliveryRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_sdlc_proto_rawDescGZIP(), []int{19}
+	return file_api_proto_sdlc_proto_rawDescGZIP(), []int{18}
 }
 
 func (x *GetDeliveryRequest) GetTenantId() string {
@@ -1761,7 +1704,7 @@ type GetDeliveryResponse struct {
 
 func (x *GetDeliveryResponse) Reset() {
 	*x = GetDeliveryResponse{}
-	mi := &file_api_proto_sdlc_proto_msgTypes[20]
+	mi := &file_api_proto_sdlc_proto_msgTypes[19]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1773,7 +1716,7 @@ func (x *GetDeliveryResponse) String() string {
 func (*GetDeliveryResponse) ProtoMessage() {}
 
 func (x *GetDeliveryResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_sdlc_proto_msgTypes[20]
+	mi := &file_api_proto_sdlc_proto_msgTypes[19]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1786,7 +1729,7 @@ func (x *GetDeliveryResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetDeliveryResponse.ProtoReflect.Descriptor instead.
 func (*GetDeliveryResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_sdlc_proto_rawDescGZIP(), []int{20}
+	return file_api_proto_sdlc_proto_rawDescGZIP(), []int{19}
 }
 
 func (x *GetDeliveryResponse) GetDelivery() *Delivery {
@@ -1806,7 +1749,7 @@ type ListForgesRequest struct {
 
 func (x *ListForgesRequest) Reset() {
 	*x = ListForgesRequest{}
-	mi := &file_api_proto_sdlc_proto_msgTypes[21]
+	mi := &file_api_proto_sdlc_proto_msgTypes[20]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1818,7 +1761,7 @@ func (x *ListForgesRequest) String() string {
 func (*ListForgesRequest) ProtoMessage() {}
 
 func (x *ListForgesRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_sdlc_proto_msgTypes[21]
+	mi := &file_api_proto_sdlc_proto_msgTypes[20]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1831,7 +1774,7 @@ func (x *ListForgesRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListForgesRequest.ProtoReflect.Descriptor instead.
 func (*ListForgesRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_sdlc_proto_rawDescGZIP(), []int{21}
+	return file_api_proto_sdlc_proto_rawDescGZIP(), []int{20}
 }
 
 type ListForgesResponse struct {
@@ -1847,7 +1790,7 @@ type ListForgesResponse struct {
 
 func (x *ListForgesResponse) Reset() {
 	*x = ListForgesResponse{}
-	mi := &file_api_proto_sdlc_proto_msgTypes[22]
+	mi := &file_api_proto_sdlc_proto_msgTypes[21]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1859,7 +1802,7 @@ func (x *ListForgesResponse) String() string {
 func (*ListForgesResponse) ProtoMessage() {}
 
 func (x *ListForgesResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_sdlc_proto_msgTypes[22]
+	mi := &file_api_proto_sdlc_proto_msgTypes[21]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1872,7 +1815,7 @@ func (x *ListForgesResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListForgesResponse.ProtoReflect.Descriptor instead.
 func (*ListForgesResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_sdlc_proto_rawDescGZIP(), []int{22}
+	return file_api_proto_sdlc_proto_rawDescGZIP(), []int{21}
 }
 
 func (x *ListForgesResponse) GetForges() []string {
@@ -1899,7 +1842,7 @@ type OnboardRequest struct {
 
 func (x *OnboardRequest) Reset() {
 	*x = OnboardRequest{}
-	mi := &file_api_proto_sdlc_proto_msgTypes[23]
+	mi := &file_api_proto_sdlc_proto_msgTypes[22]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1911,7 +1854,7 @@ func (x *OnboardRequest) String() string {
 func (*OnboardRequest) ProtoMessage() {}
 
 func (x *OnboardRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_sdlc_proto_msgTypes[23]
+	mi := &file_api_proto_sdlc_proto_msgTypes[22]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1924,7 +1867,7 @@ func (x *OnboardRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use OnboardRequest.ProtoReflect.Descriptor instead.
 func (*OnboardRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_sdlc_proto_rawDescGZIP(), []int{23}
+	return file_api_proto_sdlc_proto_rawDescGZIP(), []int{22}
 }
 
 func (x *OnboardRequest) GetTenantId() string {
@@ -1950,7 +1893,7 @@ type OnboardResponse struct {
 
 func (x *OnboardResponse) Reset() {
 	*x = OnboardResponse{}
-	mi := &file_api_proto_sdlc_proto_msgTypes[24]
+	mi := &file_api_proto_sdlc_proto_msgTypes[23]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1962,7 +1905,7 @@ func (x *OnboardResponse) String() string {
 func (*OnboardResponse) ProtoMessage() {}
 
 func (x *OnboardResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_sdlc_proto_msgTypes[24]
+	mi := &file_api_proto_sdlc_proto_msgTypes[23]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1975,7 +1918,7 @@ func (x *OnboardResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use OnboardResponse.ProtoReflect.Descriptor instead.
 func (*OnboardResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_sdlc_proto_rawDescGZIP(), []int{24}
+	return file_api_proto_sdlc_proto_rawDescGZIP(), []int{23}
 }
 
 func (x *OnboardResponse) GetReport() *OnboardingReport {
@@ -2006,7 +1949,7 @@ type OnboardRepoRequest struct {
 
 func (x *OnboardRepoRequest) Reset() {
 	*x = OnboardRepoRequest{}
-	mi := &file_api_proto_sdlc_proto_msgTypes[25]
+	mi := &file_api_proto_sdlc_proto_msgTypes[24]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2018,7 +1961,7 @@ func (x *OnboardRepoRequest) String() string {
 func (*OnboardRepoRequest) ProtoMessage() {}
 
 func (x *OnboardRepoRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_sdlc_proto_msgTypes[25]
+	mi := &file_api_proto_sdlc_proto_msgTypes[24]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2031,7 +1974,7 @@ func (x *OnboardRepoRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use OnboardRepoRequest.ProtoReflect.Descriptor instead.
 func (*OnboardRepoRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_sdlc_proto_rawDescGZIP(), []int{25}
+	return file_api_proto_sdlc_proto_rawDescGZIP(), []int{24}
 }
 
 func (x *OnboardRepoRequest) GetTenantId() string {
@@ -2085,7 +2028,7 @@ type OnboardRepoResponse struct {
 
 func (x *OnboardRepoResponse) Reset() {
 	*x = OnboardRepoResponse{}
-	mi := &file_api_proto_sdlc_proto_msgTypes[26]
+	mi := &file_api_proto_sdlc_proto_msgTypes[25]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2097,7 +2040,7 @@ func (x *OnboardRepoResponse) String() string {
 func (*OnboardRepoResponse) ProtoMessage() {}
 
 func (x *OnboardRepoResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_sdlc_proto_msgTypes[26]
+	mi := &file_api_proto_sdlc_proto_msgTypes[25]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2110,7 +2053,7 @@ func (x *OnboardRepoResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use OnboardRepoResponse.ProtoReflect.Descriptor instead.
 func (*OnboardRepoResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_sdlc_proto_rawDescGZIP(), []int{26}
+	return file_api_proto_sdlc_proto_rawDescGZIP(), []int{25}
 }
 
 func (x *OnboardRepoResponse) GetReport() *RepoOnboardingReport {
@@ -2137,7 +2080,7 @@ type RepoOnboardStep struct {
 
 func (x *RepoOnboardStep) Reset() {
 	*x = RepoOnboardStep{}
-	mi := &file_api_proto_sdlc_proto_msgTypes[27]
+	mi := &file_api_proto_sdlc_proto_msgTypes[26]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2149,7 +2092,7 @@ func (x *RepoOnboardStep) String() string {
 func (*RepoOnboardStep) ProtoMessage() {}
 
 func (x *RepoOnboardStep) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_sdlc_proto_msgTypes[27]
+	mi := &file_api_proto_sdlc_proto_msgTypes[26]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2162,7 +2105,7 @@ func (x *RepoOnboardStep) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RepoOnboardStep.ProtoReflect.Descriptor instead.
 func (*RepoOnboardStep) Descriptor() ([]byte, []int) {
-	return file_api_proto_sdlc_proto_rawDescGZIP(), []int{27}
+	return file_api_proto_sdlc_proto_rawDescGZIP(), []int{26}
 }
 
 func (x *RepoOnboardStep) GetStep() string {
@@ -2209,7 +2152,7 @@ type RepoOnboardingReport struct {
 
 func (x *RepoOnboardingReport) Reset() {
 	*x = RepoOnboardingReport{}
-	mi := &file_api_proto_sdlc_proto_msgTypes[28]
+	mi := &file_api_proto_sdlc_proto_msgTypes[27]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2221,7 +2164,7 @@ func (x *RepoOnboardingReport) String() string {
 func (*RepoOnboardingReport) ProtoMessage() {}
 
 func (x *RepoOnboardingReport) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_sdlc_proto_msgTypes[28]
+	mi := &file_api_proto_sdlc_proto_msgTypes[27]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2234,7 +2177,7 @@ func (x *RepoOnboardingReport) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RepoOnboardingReport.ProtoReflect.Descriptor instead.
 func (*RepoOnboardingReport) Descriptor() ([]byte, []int) {
-	return file_api_proto_sdlc_proto_rawDescGZIP(), []int{28}
+	return file_api_proto_sdlc_proto_rawDescGZIP(), []int{27}
 }
 
 func (x *RepoOnboardingReport) GetTenantId() string {
@@ -2282,7 +2225,7 @@ type GetConformanceRequest struct {
 
 func (x *GetConformanceRequest) Reset() {
 	*x = GetConformanceRequest{}
-	mi := &file_api_proto_sdlc_proto_msgTypes[29]
+	mi := &file_api_proto_sdlc_proto_msgTypes[28]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2294,7 +2237,7 @@ func (x *GetConformanceRequest) String() string {
 func (*GetConformanceRequest) ProtoMessage() {}
 
 func (x *GetConformanceRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_sdlc_proto_msgTypes[29]
+	mi := &file_api_proto_sdlc_proto_msgTypes[28]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2307,7 +2250,7 @@ func (x *GetConformanceRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetConformanceRequest.ProtoReflect.Descriptor instead.
 func (*GetConformanceRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_sdlc_proto_rawDescGZIP(), []int{29}
+	return file_api_proto_sdlc_proto_rawDescGZIP(), []int{28}
 }
 
 func (x *GetConformanceRequest) GetTenantId() string {
@@ -2333,7 +2276,7 @@ type GetConformanceResponse struct {
 
 func (x *GetConformanceResponse) Reset() {
 	*x = GetConformanceResponse{}
-	mi := &file_api_proto_sdlc_proto_msgTypes[30]
+	mi := &file_api_proto_sdlc_proto_msgTypes[29]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2345,7 +2288,7 @@ func (x *GetConformanceResponse) String() string {
 func (*GetConformanceResponse) ProtoMessage() {}
 
 func (x *GetConformanceResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_sdlc_proto_msgTypes[30]
+	mi := &file_api_proto_sdlc_proto_msgTypes[29]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2358,7 +2301,7 @@ func (x *GetConformanceResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetConformanceResponse.ProtoReflect.Descriptor instead.
 func (*GetConformanceResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_sdlc_proto_rawDescGZIP(), []int{30}
+	return file_api_proto_sdlc_proto_rawDescGZIP(), []int{29}
 }
 
 func (x *GetConformanceResponse) GetReport() *ConformanceReport {
@@ -2378,7 +2321,7 @@ type GetOpenWorkRequest struct {
 
 func (x *GetOpenWorkRequest) Reset() {
 	*x = GetOpenWorkRequest{}
-	mi := &file_api_proto_sdlc_proto_msgTypes[31]
+	mi := &file_api_proto_sdlc_proto_msgTypes[30]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2390,7 +2333,7 @@ func (x *GetOpenWorkRequest) String() string {
 func (*GetOpenWorkRequest) ProtoMessage() {}
 
 func (x *GetOpenWorkRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_sdlc_proto_msgTypes[31]
+	mi := &file_api_proto_sdlc_proto_msgTypes[30]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2403,7 +2346,7 @@ func (x *GetOpenWorkRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetOpenWorkRequest.ProtoReflect.Descriptor instead.
 func (*GetOpenWorkRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_sdlc_proto_rawDescGZIP(), []int{31}
+	return file_api_proto_sdlc_proto_rawDescGZIP(), []int{30}
 }
 
 func (x *GetOpenWorkRequest) GetTenantId() string {
@@ -2429,7 +2372,7 @@ type GetOpenWorkResponse struct {
 
 func (x *GetOpenWorkResponse) Reset() {
 	*x = GetOpenWorkResponse{}
-	mi := &file_api_proto_sdlc_proto_msgTypes[32]
+	mi := &file_api_proto_sdlc_proto_msgTypes[31]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2441,7 +2384,7 @@ func (x *GetOpenWorkResponse) String() string {
 func (*GetOpenWorkResponse) ProtoMessage() {}
 
 func (x *GetOpenWorkResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_sdlc_proto_msgTypes[32]
+	mi := &file_api_proto_sdlc_proto_msgTypes[31]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2454,7 +2397,7 @@ func (x *GetOpenWorkResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetOpenWorkResponse.ProtoReflect.Descriptor instead.
 func (*GetOpenWorkResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_sdlc_proto_rawDescGZIP(), []int{32}
+	return file_api_proto_sdlc_proto_rawDescGZIP(), []int{31}
 }
 
 func (x *GetOpenWorkResponse) GetWork() *OpenWork {
@@ -2484,7 +2427,7 @@ type OpenPullRequest struct {
 
 func (x *OpenPullRequest) Reset() {
 	*x = OpenPullRequest{}
-	mi := &file_api_proto_sdlc_proto_msgTypes[33]
+	mi := &file_api_proto_sdlc_proto_msgTypes[32]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2496,7 +2439,7 @@ func (x *OpenPullRequest) String() string {
 func (*OpenPullRequest) ProtoMessage() {}
 
 func (x *OpenPullRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_sdlc_proto_msgTypes[33]
+	mi := &file_api_proto_sdlc_proto_msgTypes[32]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2509,7 +2452,7 @@ func (x *OpenPullRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use OpenPullRequest.ProtoReflect.Descriptor instead.
 func (*OpenPullRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_sdlc_proto_rawDescGZIP(), []int{33}
+	return file_api_proto_sdlc_proto_rawDescGZIP(), []int{32}
 }
 
 func (x *OpenPullRequest) GetNumber() int32 {
@@ -2590,7 +2533,7 @@ type OpenIssue struct {
 
 func (x *OpenIssue) Reset() {
 	*x = OpenIssue{}
-	mi := &file_api_proto_sdlc_proto_msgTypes[34]
+	mi := &file_api_proto_sdlc_proto_msgTypes[33]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2602,7 +2545,7 @@ func (x *OpenIssue) String() string {
 func (*OpenIssue) ProtoMessage() {}
 
 func (x *OpenIssue) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_sdlc_proto_msgTypes[34]
+	mi := &file_api_proto_sdlc_proto_msgTypes[33]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2615,7 +2558,7 @@ func (x *OpenIssue) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use OpenIssue.ProtoReflect.Descriptor instead.
 func (*OpenIssue) Descriptor() ([]byte, []int) {
-	return file_api_proto_sdlc_proto_rawDescGZIP(), []int{34}
+	return file_api_proto_sdlc_proto_rawDescGZIP(), []int{33}
 }
 
 func (x *OpenIssue) GetNumber() int32 {
@@ -2676,7 +2619,7 @@ type OpenWork struct {
 
 func (x *OpenWork) Reset() {
 	*x = OpenWork{}
-	mi := &file_api_proto_sdlc_proto_msgTypes[35]
+	mi := &file_api_proto_sdlc_proto_msgTypes[34]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2688,7 +2631,7 @@ func (x *OpenWork) String() string {
 func (*OpenWork) ProtoMessage() {}
 
 func (x *OpenWork) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_sdlc_proto_msgTypes[35]
+	mi := &file_api_proto_sdlc_proto_msgTypes[34]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2701,7 +2644,7 @@ func (x *OpenWork) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use OpenWork.ProtoReflect.Descriptor instead.
 func (*OpenWork) Descriptor() ([]byte, []int) {
-	return file_api_proto_sdlc_proto_rawDescGZIP(), []int{35}
+	return file_api_proto_sdlc_proto_rawDescGZIP(), []int{34}
 }
 
 func (x *OpenWork) GetProjectId() string {
@@ -2757,7 +2700,7 @@ type GetReviewerSelectionRequest struct {
 
 func (x *GetReviewerSelectionRequest) Reset() {
 	*x = GetReviewerSelectionRequest{}
-	mi := &file_api_proto_sdlc_proto_msgTypes[36]
+	mi := &file_api_proto_sdlc_proto_msgTypes[35]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2769,7 +2712,7 @@ func (x *GetReviewerSelectionRequest) String() string {
 func (*GetReviewerSelectionRequest) ProtoMessage() {}
 
 func (x *GetReviewerSelectionRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_sdlc_proto_msgTypes[36]
+	mi := &file_api_proto_sdlc_proto_msgTypes[35]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2782,7 +2725,7 @@ func (x *GetReviewerSelectionRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetReviewerSelectionRequest.ProtoReflect.Descriptor instead.
 func (*GetReviewerSelectionRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_sdlc_proto_rawDescGZIP(), []int{36}
+	return file_api_proto_sdlc_proto_rawDescGZIP(), []int{35}
 }
 
 func (x *GetReviewerSelectionRequest) GetTenantId() string {
@@ -2819,7 +2762,7 @@ type SetReviewerOverrideRequest struct {
 
 func (x *SetReviewerOverrideRequest) Reset() {
 	*x = SetReviewerOverrideRequest{}
-	mi := &file_api_proto_sdlc_proto_msgTypes[37]
+	mi := &file_api_proto_sdlc_proto_msgTypes[36]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2831,7 +2774,7 @@ func (x *SetReviewerOverrideRequest) String() string {
 func (*SetReviewerOverrideRequest) ProtoMessage() {}
 
 func (x *SetReviewerOverrideRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_sdlc_proto_msgTypes[37]
+	mi := &file_api_proto_sdlc_proto_msgTypes[36]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2844,7 +2787,7 @@ func (x *SetReviewerOverrideRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SetReviewerOverrideRequest.ProtoReflect.Descriptor instead.
 func (*SetReviewerOverrideRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_sdlc_proto_rawDescGZIP(), []int{37}
+	return file_api_proto_sdlc_proto_rawDescGZIP(), []int{36}
 }
 
 func (x *SetReviewerOverrideRequest) GetTenantId() string {
@@ -2886,7 +2829,7 @@ type ClearReviewerOverrideRequest struct {
 
 func (x *ClearReviewerOverrideRequest) Reset() {
 	*x = ClearReviewerOverrideRequest{}
-	mi := &file_api_proto_sdlc_proto_msgTypes[38]
+	mi := &file_api_proto_sdlc_proto_msgTypes[37]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2898,7 +2841,7 @@ func (x *ClearReviewerOverrideRequest) String() string {
 func (*ClearReviewerOverrideRequest) ProtoMessage() {}
 
 func (x *ClearReviewerOverrideRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_sdlc_proto_msgTypes[38]
+	mi := &file_api_proto_sdlc_proto_msgTypes[37]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2911,7 +2854,7 @@ func (x *ClearReviewerOverrideRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ClearReviewerOverrideRequest.ProtoReflect.Descriptor instead.
 func (*ClearReviewerOverrideRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_sdlc_proto_rawDescGZIP(), []int{38}
+	return file_api_proto_sdlc_proto_rawDescGZIP(), []int{37}
 }
 
 func (x *ClearReviewerOverrideRequest) GetTenantId() string {
@@ -2960,7 +2903,7 @@ type ReviewerSelection struct {
 
 func (x *ReviewerSelection) Reset() {
 	*x = ReviewerSelection{}
-	mi := &file_api_proto_sdlc_proto_msgTypes[39]
+	mi := &file_api_proto_sdlc_proto_msgTypes[38]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2972,7 +2915,7 @@ func (x *ReviewerSelection) String() string {
 func (*ReviewerSelection) ProtoMessage() {}
 
 func (x *ReviewerSelection) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_sdlc_proto_msgTypes[39]
+	mi := &file_api_proto_sdlc_proto_msgTypes[38]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2985,7 +2928,7 @@ func (x *ReviewerSelection) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReviewerSelection.ProtoReflect.Descriptor instead.
 func (*ReviewerSelection) Descriptor() ([]byte, []int) {
-	return file_api_proto_sdlc_proto_rawDescGZIP(), []int{39}
+	return file_api_proto_sdlc_proto_rawDescGZIP(), []int{38}
 }
 
 func (x *ReviewerSelection) GetProjectId() string {
@@ -3053,7 +2996,7 @@ type ReviewerSelectionResponse struct {
 
 func (x *ReviewerSelectionResponse) Reset() {
 	*x = ReviewerSelectionResponse{}
-	mi := &file_api_proto_sdlc_proto_msgTypes[40]
+	mi := &file_api_proto_sdlc_proto_msgTypes[39]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3065,7 +3008,7 @@ func (x *ReviewerSelectionResponse) String() string {
 func (*ReviewerSelectionResponse) ProtoMessage() {}
 
 func (x *ReviewerSelectionResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_sdlc_proto_msgTypes[40]
+	mi := &file_api_proto_sdlc_proto_msgTypes[39]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3078,7 +3021,7 @@ func (x *ReviewerSelectionResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReviewerSelectionResponse.ProtoReflect.Descriptor instead.
 func (*ReviewerSelectionResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_sdlc_proto_rawDescGZIP(), []int{40}
+	return file_api_proto_sdlc_proto_rawDescGZIP(), []int{39}
 }
 
 func (x *ReviewerSelectionResponse) GetSelection() *ReviewerSelection {
@@ -3110,7 +3053,7 @@ type OnboardingReport struct {
 
 func (x *OnboardingReport) Reset() {
 	*x = OnboardingReport{}
-	mi := &file_api_proto_sdlc_proto_msgTypes[41]
+	mi := &file_api_proto_sdlc_proto_msgTypes[40]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3122,7 +3065,7 @@ func (x *OnboardingReport) String() string {
 func (*OnboardingReport) ProtoMessage() {}
 
 func (x *OnboardingReport) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_sdlc_proto_msgTypes[41]
+	mi := &file_api_proto_sdlc_proto_msgTypes[40]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3135,7 +3078,7 @@ func (x *OnboardingReport) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use OnboardingReport.ProtoReflect.Descriptor instead.
 func (*OnboardingReport) Descriptor() ([]byte, []int) {
-	return file_api_proto_sdlc_proto_rawDescGZIP(), []int{41}
+	return file_api_proto_sdlc_proto_rawDescGZIP(), []int{40}
 }
 
 func (x *OnboardingReport) GetProjectId() string {
@@ -3207,7 +3150,7 @@ type ConformanceFinding struct {
 
 func (x *ConformanceFinding) Reset() {
 	*x = ConformanceFinding{}
-	mi := &file_api_proto_sdlc_proto_msgTypes[42]
+	mi := &file_api_proto_sdlc_proto_msgTypes[41]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3219,7 +3162,7 @@ func (x *ConformanceFinding) String() string {
 func (*ConformanceFinding) ProtoMessage() {}
 
 func (x *ConformanceFinding) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_sdlc_proto_msgTypes[42]
+	mi := &file_api_proto_sdlc_proto_msgTypes[41]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3232,7 +3175,7 @@ func (x *ConformanceFinding) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ConformanceFinding.ProtoReflect.Descriptor instead.
 func (*ConformanceFinding) Descriptor() ([]byte, []int) {
-	return file_api_proto_sdlc_proto_rawDescGZIP(), []int{42}
+	return file_api_proto_sdlc_proto_rawDescGZIP(), []int{41}
 }
 
 func (x *ConformanceFinding) GetClass() string {
@@ -3284,7 +3227,7 @@ type ConformanceCheckResult struct {
 
 func (x *ConformanceCheckResult) Reset() {
 	*x = ConformanceCheckResult{}
-	mi := &file_api_proto_sdlc_proto_msgTypes[43]
+	mi := &file_api_proto_sdlc_proto_msgTypes[42]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3296,7 +3239,7 @@ func (x *ConformanceCheckResult) String() string {
 func (*ConformanceCheckResult) ProtoMessage() {}
 
 func (x *ConformanceCheckResult) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_sdlc_proto_msgTypes[43]
+	mi := &file_api_proto_sdlc_proto_msgTypes[42]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3309,7 +3252,7 @@ func (x *ConformanceCheckResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ConformanceCheckResult.ProtoReflect.Descriptor instead.
 func (*ConformanceCheckResult) Descriptor() ([]byte, []int) {
-	return file_api_proto_sdlc_proto_rawDescGZIP(), []int{43}
+	return file_api_proto_sdlc_proto_rawDescGZIP(), []int{42}
 }
 
 func (x *ConformanceCheckResult) GetName() string {
@@ -3354,7 +3297,7 @@ type ConformanceReport struct {
 
 func (x *ConformanceReport) Reset() {
 	*x = ConformanceReport{}
-	mi := &file_api_proto_sdlc_proto_msgTypes[44]
+	mi := &file_api_proto_sdlc_proto_msgTypes[43]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3366,7 +3309,7 @@ func (x *ConformanceReport) String() string {
 func (*ConformanceReport) ProtoMessage() {}
 
 func (x *ConformanceReport) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_sdlc_proto_msgTypes[44]
+	mi := &file_api_proto_sdlc_proto_msgTypes[43]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3379,7 +3322,7 @@ func (x *ConformanceReport) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ConformanceReport.ProtoReflect.Descriptor instead.
 func (*ConformanceReport) Descriptor() ([]byte, []int) {
-	return file_api_proto_sdlc_proto_rawDescGZIP(), []int{44}
+	return file_api_proto_sdlc_proto_rawDescGZIP(), []int{43}
 }
 
 func (x *ConformanceReport) GetProjectId() string {
@@ -3455,7 +3398,7 @@ type FileIssueRequest struct {
 
 func (x *FileIssueRequest) Reset() {
 	*x = FileIssueRequest{}
-	mi := &file_api_proto_sdlc_proto_msgTypes[45]
+	mi := &file_api_proto_sdlc_proto_msgTypes[44]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3467,7 +3410,7 @@ func (x *FileIssueRequest) String() string {
 func (*FileIssueRequest) ProtoMessage() {}
 
 func (x *FileIssueRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_sdlc_proto_msgTypes[45]
+	mi := &file_api_proto_sdlc_proto_msgTypes[44]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3480,7 +3423,7 @@ func (x *FileIssueRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FileIssueRequest.ProtoReflect.Descriptor instead.
 func (*FileIssueRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_sdlc_proto_rawDescGZIP(), []int{45}
+	return file_api_proto_sdlc_proto_rawDescGZIP(), []int{44}
 }
 
 func (x *FileIssueRequest) GetTenantId() string {
@@ -3541,7 +3484,7 @@ type ForgeIssue struct {
 
 func (x *ForgeIssue) Reset() {
 	*x = ForgeIssue{}
-	mi := &file_api_proto_sdlc_proto_msgTypes[46]
+	mi := &file_api_proto_sdlc_proto_msgTypes[45]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3553,7 +3496,7 @@ func (x *ForgeIssue) String() string {
 func (*ForgeIssue) ProtoMessage() {}
 
 func (x *ForgeIssue) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_sdlc_proto_msgTypes[46]
+	mi := &file_api_proto_sdlc_proto_msgTypes[45]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3566,7 +3509,7 @@ func (x *ForgeIssue) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ForgeIssue.ProtoReflect.Descriptor instead.
 func (*ForgeIssue) Descriptor() ([]byte, []int) {
-	return file_api_proto_sdlc_proto_rawDescGZIP(), []int{46}
+	return file_api_proto_sdlc_proto_rawDescGZIP(), []int{45}
 }
 
 func (x *ForgeIssue) GetNumber() int32 {
@@ -3627,7 +3570,7 @@ type FileIssueResponse struct {
 
 func (x *FileIssueResponse) Reset() {
 	*x = FileIssueResponse{}
-	mi := &file_api_proto_sdlc_proto_msgTypes[47]
+	mi := &file_api_proto_sdlc_proto_msgTypes[46]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3639,7 +3582,7 @@ func (x *FileIssueResponse) String() string {
 func (*FileIssueResponse) ProtoMessage() {}
 
 func (x *FileIssueResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_sdlc_proto_msgTypes[47]
+	mi := &file_api_proto_sdlc_proto_msgTypes[46]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3652,7 +3595,7 @@ func (x *FileIssueResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FileIssueResponse.ProtoReflect.Descriptor instead.
 func (*FileIssueResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_sdlc_proto_rawDescGZIP(), []int{47}
+	return file_api_proto_sdlc_proto_rawDescGZIP(), []int{46}
 }
 
 func (x *FileIssueResponse) GetIssue() *ForgeIssue {
@@ -3672,7 +3615,7 @@ type ListCollaboratorsRequest struct {
 
 func (x *ListCollaboratorsRequest) Reset() {
 	*x = ListCollaboratorsRequest{}
-	mi := &file_api_proto_sdlc_proto_msgTypes[48]
+	mi := &file_api_proto_sdlc_proto_msgTypes[47]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3684,7 +3627,7 @@ func (x *ListCollaboratorsRequest) String() string {
 func (*ListCollaboratorsRequest) ProtoMessage() {}
 
 func (x *ListCollaboratorsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_sdlc_proto_msgTypes[48]
+	mi := &file_api_proto_sdlc_proto_msgTypes[47]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3697,7 +3640,7 @@ func (x *ListCollaboratorsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListCollaboratorsRequest.ProtoReflect.Descriptor instead.
 func (*ListCollaboratorsRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_sdlc_proto_rawDescGZIP(), []int{48}
+	return file_api_proto_sdlc_proto_rawDescGZIP(), []int{47}
 }
 
 func (x *ListCollaboratorsRequest) GetTenantId() string {
@@ -3725,7 +3668,7 @@ type ForgeUser struct {
 
 func (x *ForgeUser) Reset() {
 	*x = ForgeUser{}
-	mi := &file_api_proto_sdlc_proto_msgTypes[49]
+	mi := &file_api_proto_sdlc_proto_msgTypes[48]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3737,7 +3680,7 @@ func (x *ForgeUser) String() string {
 func (*ForgeUser) ProtoMessage() {}
 
 func (x *ForgeUser) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_sdlc_proto_msgTypes[49]
+	mi := &file_api_proto_sdlc_proto_msgTypes[48]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3750,7 +3693,7 @@ func (x *ForgeUser) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ForgeUser.ProtoReflect.Descriptor instead.
 func (*ForgeUser) Descriptor() ([]byte, []int) {
-	return file_api_proto_sdlc_proto_rawDescGZIP(), []int{49}
+	return file_api_proto_sdlc_proto_rawDescGZIP(), []int{48}
 }
 
 func (x *ForgeUser) GetLogin() string {
@@ -3776,7 +3719,7 @@ type ListCollaboratorsResponse struct {
 
 func (x *ListCollaboratorsResponse) Reset() {
 	*x = ListCollaboratorsResponse{}
-	mi := &file_api_proto_sdlc_proto_msgTypes[50]
+	mi := &file_api_proto_sdlc_proto_msgTypes[49]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3788,7 +3731,7 @@ func (x *ListCollaboratorsResponse) String() string {
 func (*ListCollaboratorsResponse) ProtoMessage() {}
 
 func (x *ListCollaboratorsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_sdlc_proto_msgTypes[50]
+	mi := &file_api_proto_sdlc_proto_msgTypes[49]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3801,7 +3744,7 @@ func (x *ListCollaboratorsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListCollaboratorsResponse.ProtoReflect.Descriptor instead.
 func (*ListCollaboratorsResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_sdlc_proto_rawDescGZIP(), []int{50}
+	return file_api_proto_sdlc_proto_rawDescGZIP(), []int{49}
 }
 
 func (x *ListCollaboratorsResponse) GetUsers() []*ForgeUser {
@@ -3819,7 +3762,7 @@ type GetWorkerImageStatusRequest struct {
 
 func (x *GetWorkerImageStatusRequest) Reset() {
 	*x = GetWorkerImageStatusRequest{}
-	mi := &file_api_proto_sdlc_proto_msgTypes[51]
+	mi := &file_api_proto_sdlc_proto_msgTypes[50]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3831,7 +3774,7 @@ func (x *GetWorkerImageStatusRequest) String() string {
 func (*GetWorkerImageStatusRequest) ProtoMessage() {}
 
 func (x *GetWorkerImageStatusRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_sdlc_proto_msgTypes[51]
+	mi := &file_api_proto_sdlc_proto_msgTypes[50]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3844,7 +3787,7 @@ func (x *GetWorkerImageStatusRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetWorkerImageStatusRequest.ProtoReflect.Descriptor instead.
 func (*GetWorkerImageStatusRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_sdlc_proto_rawDescGZIP(), []int{51}
+	return file_api_proto_sdlc_proto_rawDescGZIP(), []int{50}
 }
 
 type GetWorkerImageStatusResponse struct {
@@ -3856,7 +3799,7 @@ type GetWorkerImageStatusResponse struct {
 
 func (x *GetWorkerImageStatusResponse) Reset() {
 	*x = GetWorkerImageStatusResponse{}
-	mi := &file_api_proto_sdlc_proto_msgTypes[52]
+	mi := &file_api_proto_sdlc_proto_msgTypes[51]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3868,7 +3811,7 @@ func (x *GetWorkerImageStatusResponse) String() string {
 func (*GetWorkerImageStatusResponse) ProtoMessage() {}
 
 func (x *GetWorkerImageStatusResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_sdlc_proto_msgTypes[52]
+	mi := &file_api_proto_sdlc_proto_msgTypes[51]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3881,7 +3824,7 @@ func (x *GetWorkerImageStatusResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetWorkerImageStatusResponse.ProtoReflect.Descriptor instead.
 func (*GetWorkerImageStatusResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_sdlc_proto_rawDescGZIP(), []int{52}
+	return file_api_proto_sdlc_proto_rawDescGZIP(), []int{51}
 }
 
 func (x *GetWorkerImageStatusResponse) GetStatus() *WorkerImageStatus {
@@ -3899,7 +3842,7 @@ type RefreshWorkerImageRequest struct {
 
 func (x *RefreshWorkerImageRequest) Reset() {
 	*x = RefreshWorkerImageRequest{}
-	mi := &file_api_proto_sdlc_proto_msgTypes[53]
+	mi := &file_api_proto_sdlc_proto_msgTypes[52]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3911,7 +3854,7 @@ func (x *RefreshWorkerImageRequest) String() string {
 func (*RefreshWorkerImageRequest) ProtoMessage() {}
 
 func (x *RefreshWorkerImageRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_sdlc_proto_msgTypes[53]
+	mi := &file_api_proto_sdlc_proto_msgTypes[52]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3924,7 +3867,7 @@ func (x *RefreshWorkerImageRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RefreshWorkerImageRequest.ProtoReflect.Descriptor instead.
 func (*RefreshWorkerImageRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_sdlc_proto_rawDescGZIP(), []int{53}
+	return file_api_proto_sdlc_proto_rawDescGZIP(), []int{52}
 }
 
 type RefreshWorkerImageResponse struct {
@@ -3936,7 +3879,7 @@ type RefreshWorkerImageResponse struct {
 
 func (x *RefreshWorkerImageResponse) Reset() {
 	*x = RefreshWorkerImageResponse{}
-	mi := &file_api_proto_sdlc_proto_msgTypes[54]
+	mi := &file_api_proto_sdlc_proto_msgTypes[53]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3948,7 +3891,7 @@ func (x *RefreshWorkerImageResponse) String() string {
 func (*RefreshWorkerImageResponse) ProtoMessage() {}
 
 func (x *RefreshWorkerImageResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_sdlc_proto_msgTypes[54]
+	mi := &file_api_proto_sdlc_proto_msgTypes[53]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3961,7 +3904,7 @@ func (x *RefreshWorkerImageResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RefreshWorkerImageResponse.ProtoReflect.Descriptor instead.
 func (*RefreshWorkerImageResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_sdlc_proto_rawDescGZIP(), []int{54}
+	return file_api_proto_sdlc_proto_rawDescGZIP(), []int{53}
 }
 
 func (x *RefreshWorkerImageResponse) GetStatus() *WorkerImageStatus {
@@ -3988,7 +3931,7 @@ type WorkerImageStatus struct {
 
 func (x *WorkerImageStatus) Reset() {
 	*x = WorkerImageStatus{}
-	mi := &file_api_proto_sdlc_proto_msgTypes[55]
+	mi := &file_api_proto_sdlc_proto_msgTypes[54]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4000,7 +3943,7 @@ func (x *WorkerImageStatus) String() string {
 func (*WorkerImageStatus) ProtoMessage() {}
 
 func (x *WorkerImageStatus) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_sdlc_proto_msgTypes[55]
+	mi := &file_api_proto_sdlc_proto_msgTypes[54]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4013,7 +3956,7 @@ func (x *WorkerImageStatus) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WorkerImageStatus.ProtoReflect.Descriptor instead.
 func (*WorkerImageStatus) Descriptor() ([]byte, []int) {
-	return file_api_proto_sdlc_proto_rawDescGZIP(), []int{55}
+	return file_api_proto_sdlc_proto_rawDescGZIP(), []int{54}
 }
 
 func (x *WorkerImageStatus) GetServing() bool {
@@ -4062,7 +4005,7 @@ type WorkerImageAgents struct {
 
 func (x *WorkerImageAgents) Reset() {
 	*x = WorkerImageAgents{}
-	mi := &file_api_proto_sdlc_proto_msgTypes[56]
+	mi := &file_api_proto_sdlc_proto_msgTypes[55]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4074,7 +4017,7 @@ func (x *WorkerImageAgents) String() string {
 func (*WorkerImageAgents) ProtoMessage() {}
 
 func (x *WorkerImageAgents) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_sdlc_proto_msgTypes[56]
+	mi := &file_api_proto_sdlc_proto_msgTypes[55]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4087,7 +4030,7 @@ func (x *WorkerImageAgents) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WorkerImageAgents.ProtoReflect.Descriptor instead.
 func (*WorkerImageAgents) Descriptor() ([]byte, []int) {
-	return file_api_proto_sdlc_proto_rawDescGZIP(), []int{56}
+	return file_api_proto_sdlc_proto_rawDescGZIP(), []int{55}
 }
 
 func (x *WorkerImageAgents) GetClaudeCode() string {
@@ -4116,7 +4059,7 @@ type WorkerImageCheck struct {
 
 func (x *WorkerImageCheck) Reset() {
 	*x = WorkerImageCheck{}
-	mi := &file_api_proto_sdlc_proto_msgTypes[57]
+	mi := &file_api_proto_sdlc_proto_msgTypes[56]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4128,7 +4071,7 @@ func (x *WorkerImageCheck) String() string {
 func (*WorkerImageCheck) ProtoMessage() {}
 
 func (x *WorkerImageCheck) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_sdlc_proto_msgTypes[57]
+	mi := &file_api_proto_sdlc_proto_msgTypes[56]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4141,7 +4084,7 @@ func (x *WorkerImageCheck) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WorkerImageCheck.ProtoReflect.Descriptor instead.
 func (*WorkerImageCheck) Descriptor() ([]byte, []int) {
-	return file_api_proto_sdlc_proto_rawDescGZIP(), []int{57}
+	return file_api_proto_sdlc_proto_rawDescGZIP(), []int{56}
 }
 
 func (x *WorkerImageCheck) GetName() string {
@@ -4180,7 +4123,7 @@ type WorkerImageBound struct {
 
 func (x *WorkerImageBound) Reset() {
 	*x = WorkerImageBound{}
-	mi := &file_api_proto_sdlc_proto_msgTypes[58]
+	mi := &file_api_proto_sdlc_proto_msgTypes[57]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4192,7 +4135,7 @@ func (x *WorkerImageBound) String() string {
 func (*WorkerImageBound) ProtoMessage() {}
 
 func (x *WorkerImageBound) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_sdlc_proto_msgTypes[58]
+	mi := &file_api_proto_sdlc_proto_msgTypes[57]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4205,7 +4148,7 @@ func (x *WorkerImageBound) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WorkerImageBound.ProtoReflect.Descriptor instead.
 func (*WorkerImageBound) Descriptor() ([]byte, []int) {
-	return file_api_proto_sdlc_proto_rawDescGZIP(), []int{58}
+	return file_api_proto_sdlc_proto_rawDescGZIP(), []int{57}
 }
 
 func (x *WorkerImageBound) GetImage() string {
@@ -4251,7 +4194,7 @@ type WorkerImagePromotion struct {
 
 func (x *WorkerImagePromotion) Reset() {
 	*x = WorkerImagePromotion{}
-	mi := &file_api_proto_sdlc_proto_msgTypes[59]
+	mi := &file_api_proto_sdlc_proto_msgTypes[58]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4263,7 +4206,7 @@ func (x *WorkerImagePromotion) String() string {
 func (*WorkerImagePromotion) ProtoMessage() {}
 
 func (x *WorkerImagePromotion) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_sdlc_proto_msgTypes[59]
+	mi := &file_api_proto_sdlc_proto_msgTypes[58]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4276,7 +4219,7 @@ func (x *WorkerImagePromotion) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WorkerImagePromotion.ProtoReflect.Descriptor instead.
 func (*WorkerImagePromotion) Descriptor() ([]byte, []int) {
-	return file_api_proto_sdlc_proto_rawDescGZIP(), []int{59}
+	return file_api_proto_sdlc_proto_rawDescGZIP(), []int{58}
 }
 
 func (x *WorkerImagePromotion) GetTenantId() string {
@@ -4343,7 +4286,7 @@ type WorkerImageReport struct {
 
 func (x *WorkerImageReport) Reset() {
 	*x = WorkerImageReport{}
-	mi := &file_api_proto_sdlc_proto_msgTypes[60]
+	mi := &file_api_proto_sdlc_proto_msgTypes[59]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4355,7 +4298,7 @@ func (x *WorkerImageReport) String() string {
 func (*WorkerImageReport) ProtoMessage() {}
 
 func (x *WorkerImageReport) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_sdlc_proto_msgTypes[60]
+	mi := &file_api_proto_sdlc_proto_msgTypes[59]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4368,7 +4311,7 @@ func (x *WorkerImageReport) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WorkerImageReport.ProtoReflect.Descriptor instead.
 func (*WorkerImageReport) Descriptor() ([]byte, []int) {
-	return file_api_proto_sdlc_proto_rawDescGZIP(), []int{60}
+	return file_api_proto_sdlc_proto_rawDescGZIP(), []int{59}
 }
 
 func (x *WorkerImageReport) GetTrigger() string {
@@ -4500,7 +4443,7 @@ type AdoptIssueRequest struct {
 
 func (x *AdoptIssueRequest) Reset() {
 	*x = AdoptIssueRequest{}
-	mi := &file_api_proto_sdlc_proto_msgTypes[61]
+	mi := &file_api_proto_sdlc_proto_msgTypes[60]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4512,7 +4455,7 @@ func (x *AdoptIssueRequest) String() string {
 func (*AdoptIssueRequest) ProtoMessage() {}
 
 func (x *AdoptIssueRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_sdlc_proto_msgTypes[61]
+	mi := &file_api_proto_sdlc_proto_msgTypes[60]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4525,7 +4468,7 @@ func (x *AdoptIssueRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AdoptIssueRequest.ProtoReflect.Descriptor instead.
 func (*AdoptIssueRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_sdlc_proto_rawDescGZIP(), []int{61}
+	return file_api_proto_sdlc_proto_rawDescGZIP(), []int{60}
 }
 
 func (x *AdoptIssueRequest) GetTenantId() string {
@@ -4579,7 +4522,7 @@ type AdoptIssueResponse struct {
 
 func (x *AdoptIssueResponse) Reset() {
 	*x = AdoptIssueResponse{}
-	mi := &file_api_proto_sdlc_proto_msgTypes[62]
+	mi := &file_api_proto_sdlc_proto_msgTypes[61]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4591,7 +4534,7 @@ func (x *AdoptIssueResponse) String() string {
 func (*AdoptIssueResponse) ProtoMessage() {}
 
 func (x *AdoptIssueResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_sdlc_proto_msgTypes[62]
+	mi := &file_api_proto_sdlc_proto_msgTypes[61]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4604,7 +4547,7 @@ func (x *AdoptIssueResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AdoptIssueResponse.ProtoReflect.Descriptor instead.
 func (*AdoptIssueResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_sdlc_proto_rawDescGZIP(), []int{62}
+	return file_api_proto_sdlc_proto_rawDescGZIP(), []int{61}
 }
 
 func (x *AdoptIssueResponse) GetTaskId() string {
@@ -4671,7 +4614,7 @@ type AttentionItem struct {
 
 func (x *AttentionItem) Reset() {
 	*x = AttentionItem{}
-	mi := &file_api_proto_sdlc_proto_msgTypes[63]
+	mi := &file_api_proto_sdlc_proto_msgTypes[62]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4683,7 +4626,7 @@ func (x *AttentionItem) String() string {
 func (*AttentionItem) ProtoMessage() {}
 
 func (x *AttentionItem) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_sdlc_proto_msgTypes[63]
+	mi := &file_api_proto_sdlc_proto_msgTypes[62]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4696,7 +4639,7 @@ func (x *AttentionItem) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AttentionItem.ProtoReflect.Descriptor instead.
 func (*AttentionItem) Descriptor() ([]byte, []int) {
-	return file_api_proto_sdlc_proto_rawDescGZIP(), []int{63}
+	return file_api_proto_sdlc_proto_rawDescGZIP(), []int{62}
 }
 
 func (x *AttentionItem) GetId() string {
@@ -4849,7 +4792,7 @@ type ListAttentionRequest struct {
 
 func (x *ListAttentionRequest) Reset() {
 	*x = ListAttentionRequest{}
-	mi := &file_api_proto_sdlc_proto_msgTypes[64]
+	mi := &file_api_proto_sdlc_proto_msgTypes[63]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4861,7 +4804,7 @@ func (x *ListAttentionRequest) String() string {
 func (*ListAttentionRequest) ProtoMessage() {}
 
 func (x *ListAttentionRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_sdlc_proto_msgTypes[64]
+	mi := &file_api_proto_sdlc_proto_msgTypes[63]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4874,7 +4817,7 @@ func (x *ListAttentionRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListAttentionRequest.ProtoReflect.Descriptor instead.
 func (*ListAttentionRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_sdlc_proto_rawDescGZIP(), []int{64}
+	return file_api_proto_sdlc_proto_rawDescGZIP(), []int{63}
 }
 
 func (x *ListAttentionRequest) GetTenantId() string {
@@ -4936,7 +4879,7 @@ type FacetCounts struct {
 
 func (x *FacetCounts) Reset() {
 	*x = FacetCounts{}
-	mi := &file_api_proto_sdlc_proto_msgTypes[65]
+	mi := &file_api_proto_sdlc_proto_msgTypes[64]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4948,7 +4891,7 @@ func (x *FacetCounts) String() string {
 func (*FacetCounts) ProtoMessage() {}
 
 func (x *FacetCounts) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_sdlc_proto_msgTypes[65]
+	mi := &file_api_proto_sdlc_proto_msgTypes[64]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4961,7 +4904,7 @@ func (x *FacetCounts) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FacetCounts.ProtoReflect.Descriptor instead.
 func (*FacetCounts) Descriptor() ([]byte, []int) {
-	return file_api_proto_sdlc_proto_rawDescGZIP(), []int{65}
+	return file_api_proto_sdlc_proto_rawDescGZIP(), []int{64}
 }
 
 func (x *FacetCounts) GetCounts() map[string]int32 {
@@ -4987,7 +4930,7 @@ type ListAttentionResponse struct {
 
 func (x *ListAttentionResponse) Reset() {
 	*x = ListAttentionResponse{}
-	mi := &file_api_proto_sdlc_proto_msgTypes[66]
+	mi := &file_api_proto_sdlc_proto_msgTypes[65]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4999,7 +4942,7 @@ func (x *ListAttentionResponse) String() string {
 func (*ListAttentionResponse) ProtoMessage() {}
 
 func (x *ListAttentionResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_sdlc_proto_msgTypes[66]
+	mi := &file_api_proto_sdlc_proto_msgTypes[65]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5012,7 +4955,7 @@ func (x *ListAttentionResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListAttentionResponse.ProtoReflect.Descriptor instead.
 func (*ListAttentionResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_sdlc_proto_rawDescGZIP(), []int{66}
+	return file_api_proto_sdlc_proto_rawDescGZIP(), []int{65}
 }
 
 func (x *ListAttentionResponse) GetItems() []*AttentionItem {
@@ -5071,7 +5014,7 @@ type ResolveAttentionRequest struct {
 
 func (x *ResolveAttentionRequest) Reset() {
 	*x = ResolveAttentionRequest{}
-	mi := &file_api_proto_sdlc_proto_msgTypes[67]
+	mi := &file_api_proto_sdlc_proto_msgTypes[66]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5083,7 +5026,7 @@ func (x *ResolveAttentionRequest) String() string {
 func (*ResolveAttentionRequest) ProtoMessage() {}
 
 func (x *ResolveAttentionRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_sdlc_proto_msgTypes[67]
+	mi := &file_api_proto_sdlc_proto_msgTypes[66]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5096,7 +5039,7 @@ func (x *ResolveAttentionRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ResolveAttentionRequest.ProtoReflect.Descriptor instead.
 func (*ResolveAttentionRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_sdlc_proto_rawDescGZIP(), []int{67}
+	return file_api_proto_sdlc_proto_rawDescGZIP(), []int{66}
 }
 
 func (x *ResolveAttentionRequest) GetTenantId() string {
@@ -5137,7 +5080,7 @@ type ResolveAttentionResponse struct {
 
 func (x *ResolveAttentionResponse) Reset() {
 	*x = ResolveAttentionResponse{}
-	mi := &file_api_proto_sdlc_proto_msgTypes[68]
+	mi := &file_api_proto_sdlc_proto_msgTypes[67]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5149,7 +5092,7 @@ func (x *ResolveAttentionResponse) String() string {
 func (*ResolveAttentionResponse) ProtoMessage() {}
 
 func (x *ResolveAttentionResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_sdlc_proto_msgTypes[68]
+	mi := &file_api_proto_sdlc_proto_msgTypes[67]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5162,7 +5105,7 @@ func (x *ResolveAttentionResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ResolveAttentionResponse.ProtoReflect.Descriptor instead.
 func (*ResolveAttentionResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_sdlc_proto_rawDescGZIP(), []int{68}
+	return file_api_proto_sdlc_proto_rawDescGZIP(), []int{67}
 }
 
 func (x *ResolveAttentionResponse) GetItem() *AttentionItem {
@@ -5226,12 +5169,9 @@ const file_api_proto_sdlc_proto_rawDesc = "" +
 	"\x10LabelColorsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"I\n" +
-	"\x10MergeTrainPolicy\x12\x1a\n" +
-	"\bdisabled\x18\x01 \x01(\bR\bdisabled\x12\x19\n" +
-	"\bmax_size\x18\x02 \x01(\x05R\amaxSize\"I\n" +
 	"\x10ClusteringPolicy\x12\x1a\n" +
 	"\bdisabled\x18\x01 \x01(\bR\bdisabled\x12\x19\n" +
-	"\bmax_size\x18\x02 \x01(\x05R\amaxSize\"\xa8\b\n" +
+	"\bmax_size\x18\x02 \x01(\x05R\amaxSize\"\x96\b\n" +
 	"\x0eProjectBinding\x12\x1d\n" +
 	"\n" +
 	"project_id\x18\x01 \x01(\tR\tprojectId\x123\n" +
@@ -5252,16 +5192,15 @@ const file_api_proto_sdlc_proto_rawDesc = "" +
 	"\tdiscovery\x18\r \x01(\tR\tdiscovery\x124\n" +
 	"\x06triage\x18\x0e \x01(\v2\x1c.quicbaas.agents.v1.AgentRefR\x06triage\x12(\n" +
 	"\x10triage_may_close\x18\x0f \x01(\bR\x0etriageMayClose\x12>\n" +
-	"\treviewers\x18\x10 \x03(\v2 .quicbaas.sdlc.v1.ReviewerConfigR\treviewers\x12C\n" +
-	"\vmerge_train\x18\x11 \x01(\v2\".quicbaas.sdlc.v1.MergeTrainPolicyR\n" +
-	"mergeTrain\x12B\n" +
+	"\treviewers\x18\x10 \x03(\v2 .quicbaas.sdlc.v1.ReviewerConfigR\treviewers\x12B\n" +
 	"\n" +
 	"clustering\x18\x12 \x01(\v2\".quicbaas.sdlc.v1.ClusteringPolicyR\n" +
 	"clustering\x12\x16\n" +
 	"\x06rulers\x18\x13 \x03(\tR\x06rulers\x120\n" +
 	"\x14worker_prompt_append\x18\x14 \x01(\tR\x12workerPromptAppend\x120\n" +
 	"\x14triage_prompt_append\x18\x15 \x01(\tR\x12triagePromptAppend\x12\x18\n" +
-	"\aprofile\x18\x16 \x01(\tR\aprofile\"w\n" +
+	"\aprofile\x18\x16 \x01(\tR\aprofile\x12\x1e\n" +
+	"\vopen_pr_cap\x18\x17 \x01(\x05R\topenPrCapJ\x04\b\x11\x10\x12R\vmerge_train\"w\n" +
 	"\vPullRequest\x12\x16\n" +
 	"\x06number\x18\x01 \x01(\x05R\x06number\x12\x10\n" +
 	"\x03url\x18\x02 \x01(\tR\x03url\x12\x14\n" +
@@ -5658,177 +5597,175 @@ func file_api_proto_sdlc_proto_rawDescGZIP() []byte {
 	return file_api_proto_sdlc_proto_rawDescData
 }
 
-var file_api_proto_sdlc_proto_msgTypes = make([]protoimpl.MessageInfo, 74)
+var file_api_proto_sdlc_proto_msgTypes = make([]protoimpl.MessageInfo, 73)
 var file_api_proto_sdlc_proto_goTypes = []any{
 	(*ForgeConfig)(nil),                  // 0: quicbaas.sdlc.v1.ForgeConfig
 	(*ReviewPolicy)(nil),                 // 1: quicbaas.sdlc.v1.ReviewPolicy
 	(*ReviewerConfig)(nil),               // 2: quicbaas.sdlc.v1.ReviewerConfig
 	(*RankingPolicy)(nil),                // 3: quicbaas.sdlc.v1.RankingPolicy
 	(*OnboardingConfig)(nil),             // 4: quicbaas.sdlc.v1.OnboardingConfig
-	(*MergeTrainPolicy)(nil),             // 5: quicbaas.sdlc.v1.MergeTrainPolicy
-	(*ClusteringPolicy)(nil),             // 6: quicbaas.sdlc.v1.ClusteringPolicy
-	(*ProjectBinding)(nil),               // 7: quicbaas.sdlc.v1.ProjectBinding
-	(*PullRequest)(nil),                  // 8: quicbaas.sdlc.v1.PullRequest
-	(*ReviewRecord)(nil),                 // 9: quicbaas.sdlc.v1.ReviewRecord
-	(*CheckRecord)(nil),                  // 10: quicbaas.sdlc.v1.CheckRecord
-	(*SupersessionRecord)(nil),           // 11: quicbaas.sdlc.v1.SupersessionRecord
-	(*Delivery)(nil),                     // 12: quicbaas.sdlc.v1.Delivery
-	(*BindProjectRequest)(nil),           // 13: quicbaas.sdlc.v1.BindProjectRequest
-	(*BindProjectResponse)(nil),          // 14: quicbaas.sdlc.v1.BindProjectResponse
-	(*UnbindProjectRequest)(nil),         // 15: quicbaas.sdlc.v1.UnbindProjectRequest
-	(*UnbindProjectResponse)(nil),        // 16: quicbaas.sdlc.v1.UnbindProjectResponse
-	(*GetBindingRequest)(nil),            // 17: quicbaas.sdlc.v1.GetBindingRequest
-	(*GetBindingResponse)(nil),           // 18: quicbaas.sdlc.v1.GetBindingResponse
-	(*GetDeliveryRequest)(nil),           // 19: quicbaas.sdlc.v1.GetDeliveryRequest
-	(*GetDeliveryResponse)(nil),          // 20: quicbaas.sdlc.v1.GetDeliveryResponse
-	(*ListForgesRequest)(nil),            // 21: quicbaas.sdlc.v1.ListForgesRequest
-	(*ListForgesResponse)(nil),           // 22: quicbaas.sdlc.v1.ListForgesResponse
-	(*OnboardRequest)(nil),               // 23: quicbaas.sdlc.v1.OnboardRequest
-	(*OnboardResponse)(nil),              // 24: quicbaas.sdlc.v1.OnboardResponse
-	(*OnboardRepoRequest)(nil),           // 25: quicbaas.sdlc.v1.OnboardRepoRequest
-	(*OnboardRepoResponse)(nil),          // 26: quicbaas.sdlc.v1.OnboardRepoResponse
-	(*RepoOnboardStep)(nil),              // 27: quicbaas.sdlc.v1.RepoOnboardStep
-	(*RepoOnboardingReport)(nil),         // 28: quicbaas.sdlc.v1.RepoOnboardingReport
-	(*GetConformanceRequest)(nil),        // 29: quicbaas.sdlc.v1.GetConformanceRequest
-	(*GetConformanceResponse)(nil),       // 30: quicbaas.sdlc.v1.GetConformanceResponse
-	(*GetOpenWorkRequest)(nil),           // 31: quicbaas.sdlc.v1.GetOpenWorkRequest
-	(*GetOpenWorkResponse)(nil),          // 32: quicbaas.sdlc.v1.GetOpenWorkResponse
-	(*OpenPullRequest)(nil),              // 33: quicbaas.sdlc.v1.OpenPullRequest
-	(*OpenIssue)(nil),                    // 34: quicbaas.sdlc.v1.OpenIssue
-	(*OpenWork)(nil),                     // 35: quicbaas.sdlc.v1.OpenWork
-	(*GetReviewerSelectionRequest)(nil),  // 36: quicbaas.sdlc.v1.GetReviewerSelectionRequest
-	(*SetReviewerOverrideRequest)(nil),   // 37: quicbaas.sdlc.v1.SetReviewerOverrideRequest
-	(*ClearReviewerOverrideRequest)(nil), // 38: quicbaas.sdlc.v1.ClearReviewerOverrideRequest
-	(*ReviewerSelection)(nil),            // 39: quicbaas.sdlc.v1.ReviewerSelection
-	(*ReviewerSelectionResponse)(nil),    // 40: quicbaas.sdlc.v1.ReviewerSelectionResponse
-	(*OnboardingReport)(nil),             // 41: quicbaas.sdlc.v1.OnboardingReport
-	(*ConformanceFinding)(nil),           // 42: quicbaas.sdlc.v1.ConformanceFinding
-	(*ConformanceCheckResult)(nil),       // 43: quicbaas.sdlc.v1.ConformanceCheckResult
-	(*ConformanceReport)(nil),            // 44: quicbaas.sdlc.v1.ConformanceReport
-	(*FileIssueRequest)(nil),             // 45: quicbaas.sdlc.v1.FileIssueRequest
-	(*ForgeIssue)(nil),                   // 46: quicbaas.sdlc.v1.ForgeIssue
-	(*FileIssueResponse)(nil),            // 47: quicbaas.sdlc.v1.FileIssueResponse
-	(*ListCollaboratorsRequest)(nil),     // 48: quicbaas.sdlc.v1.ListCollaboratorsRequest
-	(*ForgeUser)(nil),                    // 49: quicbaas.sdlc.v1.ForgeUser
-	(*ListCollaboratorsResponse)(nil),    // 50: quicbaas.sdlc.v1.ListCollaboratorsResponse
-	(*GetWorkerImageStatusRequest)(nil),  // 51: quicbaas.sdlc.v1.GetWorkerImageStatusRequest
-	(*GetWorkerImageStatusResponse)(nil), // 52: quicbaas.sdlc.v1.GetWorkerImageStatusResponse
-	(*RefreshWorkerImageRequest)(nil),    // 53: quicbaas.sdlc.v1.RefreshWorkerImageRequest
-	(*RefreshWorkerImageResponse)(nil),   // 54: quicbaas.sdlc.v1.RefreshWorkerImageResponse
-	(*WorkerImageStatus)(nil),            // 55: quicbaas.sdlc.v1.WorkerImageStatus
-	(*WorkerImageAgents)(nil),            // 56: quicbaas.sdlc.v1.WorkerImageAgents
-	(*WorkerImageCheck)(nil),             // 57: quicbaas.sdlc.v1.WorkerImageCheck
-	(*WorkerImageBound)(nil),             // 58: quicbaas.sdlc.v1.WorkerImageBound
-	(*WorkerImagePromotion)(nil),         // 59: quicbaas.sdlc.v1.WorkerImagePromotion
-	(*WorkerImageReport)(nil),            // 60: quicbaas.sdlc.v1.WorkerImageReport
-	(*AdoptIssueRequest)(nil),            // 61: quicbaas.sdlc.v1.AdoptIssueRequest
-	(*AdoptIssueResponse)(nil),           // 62: quicbaas.sdlc.v1.AdoptIssueResponse
-	(*AttentionItem)(nil),                // 63: quicbaas.sdlc.v1.AttentionItem
-	(*ListAttentionRequest)(nil),         // 64: quicbaas.sdlc.v1.ListAttentionRequest
-	(*FacetCounts)(nil),                  // 65: quicbaas.sdlc.v1.FacetCounts
-	(*ListAttentionResponse)(nil),        // 66: quicbaas.sdlc.v1.ListAttentionResponse
-	(*ResolveAttentionRequest)(nil),      // 67: quicbaas.sdlc.v1.ResolveAttentionRequest
-	(*ResolveAttentionResponse)(nil),     // 68: quicbaas.sdlc.v1.ResolveAttentionResponse
-	nil,                                  // 69: quicbaas.sdlc.v1.ForgeConfig.LabelsEntry
-	nil,                                  // 70: quicbaas.sdlc.v1.ReviewPolicy.ReviewersEntry
-	nil,                                  // 71: quicbaas.sdlc.v1.OnboardingConfig.LabelColorsEntry
-	nil,                                  // 72: quicbaas.sdlc.v1.FacetCounts.CountsEntry
-	nil,                                  // 73: quicbaas.sdlc.v1.ListAttentionResponse.FacetsEntry
-	(*AgentRef)(nil),                     // 74: quicbaas.agents.v1.AgentRef
+	(*ClusteringPolicy)(nil),             // 5: quicbaas.sdlc.v1.ClusteringPolicy
+	(*ProjectBinding)(nil),               // 6: quicbaas.sdlc.v1.ProjectBinding
+	(*PullRequest)(nil),                  // 7: quicbaas.sdlc.v1.PullRequest
+	(*ReviewRecord)(nil),                 // 8: quicbaas.sdlc.v1.ReviewRecord
+	(*CheckRecord)(nil),                  // 9: quicbaas.sdlc.v1.CheckRecord
+	(*SupersessionRecord)(nil),           // 10: quicbaas.sdlc.v1.SupersessionRecord
+	(*Delivery)(nil),                     // 11: quicbaas.sdlc.v1.Delivery
+	(*BindProjectRequest)(nil),           // 12: quicbaas.sdlc.v1.BindProjectRequest
+	(*BindProjectResponse)(nil),          // 13: quicbaas.sdlc.v1.BindProjectResponse
+	(*UnbindProjectRequest)(nil),         // 14: quicbaas.sdlc.v1.UnbindProjectRequest
+	(*UnbindProjectResponse)(nil),        // 15: quicbaas.sdlc.v1.UnbindProjectResponse
+	(*GetBindingRequest)(nil),            // 16: quicbaas.sdlc.v1.GetBindingRequest
+	(*GetBindingResponse)(nil),           // 17: quicbaas.sdlc.v1.GetBindingResponse
+	(*GetDeliveryRequest)(nil),           // 18: quicbaas.sdlc.v1.GetDeliveryRequest
+	(*GetDeliveryResponse)(nil),          // 19: quicbaas.sdlc.v1.GetDeliveryResponse
+	(*ListForgesRequest)(nil),            // 20: quicbaas.sdlc.v1.ListForgesRequest
+	(*ListForgesResponse)(nil),           // 21: quicbaas.sdlc.v1.ListForgesResponse
+	(*OnboardRequest)(nil),               // 22: quicbaas.sdlc.v1.OnboardRequest
+	(*OnboardResponse)(nil),              // 23: quicbaas.sdlc.v1.OnboardResponse
+	(*OnboardRepoRequest)(nil),           // 24: quicbaas.sdlc.v1.OnboardRepoRequest
+	(*OnboardRepoResponse)(nil),          // 25: quicbaas.sdlc.v1.OnboardRepoResponse
+	(*RepoOnboardStep)(nil),              // 26: quicbaas.sdlc.v1.RepoOnboardStep
+	(*RepoOnboardingReport)(nil),         // 27: quicbaas.sdlc.v1.RepoOnboardingReport
+	(*GetConformanceRequest)(nil),        // 28: quicbaas.sdlc.v1.GetConformanceRequest
+	(*GetConformanceResponse)(nil),       // 29: quicbaas.sdlc.v1.GetConformanceResponse
+	(*GetOpenWorkRequest)(nil),           // 30: quicbaas.sdlc.v1.GetOpenWorkRequest
+	(*GetOpenWorkResponse)(nil),          // 31: quicbaas.sdlc.v1.GetOpenWorkResponse
+	(*OpenPullRequest)(nil),              // 32: quicbaas.sdlc.v1.OpenPullRequest
+	(*OpenIssue)(nil),                    // 33: quicbaas.sdlc.v1.OpenIssue
+	(*OpenWork)(nil),                     // 34: quicbaas.sdlc.v1.OpenWork
+	(*GetReviewerSelectionRequest)(nil),  // 35: quicbaas.sdlc.v1.GetReviewerSelectionRequest
+	(*SetReviewerOverrideRequest)(nil),   // 36: quicbaas.sdlc.v1.SetReviewerOverrideRequest
+	(*ClearReviewerOverrideRequest)(nil), // 37: quicbaas.sdlc.v1.ClearReviewerOverrideRequest
+	(*ReviewerSelection)(nil),            // 38: quicbaas.sdlc.v1.ReviewerSelection
+	(*ReviewerSelectionResponse)(nil),    // 39: quicbaas.sdlc.v1.ReviewerSelectionResponse
+	(*OnboardingReport)(nil),             // 40: quicbaas.sdlc.v1.OnboardingReport
+	(*ConformanceFinding)(nil),           // 41: quicbaas.sdlc.v1.ConformanceFinding
+	(*ConformanceCheckResult)(nil),       // 42: quicbaas.sdlc.v1.ConformanceCheckResult
+	(*ConformanceReport)(nil),            // 43: quicbaas.sdlc.v1.ConformanceReport
+	(*FileIssueRequest)(nil),             // 44: quicbaas.sdlc.v1.FileIssueRequest
+	(*ForgeIssue)(nil),                   // 45: quicbaas.sdlc.v1.ForgeIssue
+	(*FileIssueResponse)(nil),            // 46: quicbaas.sdlc.v1.FileIssueResponse
+	(*ListCollaboratorsRequest)(nil),     // 47: quicbaas.sdlc.v1.ListCollaboratorsRequest
+	(*ForgeUser)(nil),                    // 48: quicbaas.sdlc.v1.ForgeUser
+	(*ListCollaboratorsResponse)(nil),    // 49: quicbaas.sdlc.v1.ListCollaboratorsResponse
+	(*GetWorkerImageStatusRequest)(nil),  // 50: quicbaas.sdlc.v1.GetWorkerImageStatusRequest
+	(*GetWorkerImageStatusResponse)(nil), // 51: quicbaas.sdlc.v1.GetWorkerImageStatusResponse
+	(*RefreshWorkerImageRequest)(nil),    // 52: quicbaas.sdlc.v1.RefreshWorkerImageRequest
+	(*RefreshWorkerImageResponse)(nil),   // 53: quicbaas.sdlc.v1.RefreshWorkerImageResponse
+	(*WorkerImageStatus)(nil),            // 54: quicbaas.sdlc.v1.WorkerImageStatus
+	(*WorkerImageAgents)(nil),            // 55: quicbaas.sdlc.v1.WorkerImageAgents
+	(*WorkerImageCheck)(nil),             // 56: quicbaas.sdlc.v1.WorkerImageCheck
+	(*WorkerImageBound)(nil),             // 57: quicbaas.sdlc.v1.WorkerImageBound
+	(*WorkerImagePromotion)(nil),         // 58: quicbaas.sdlc.v1.WorkerImagePromotion
+	(*WorkerImageReport)(nil),            // 59: quicbaas.sdlc.v1.WorkerImageReport
+	(*AdoptIssueRequest)(nil),            // 60: quicbaas.sdlc.v1.AdoptIssueRequest
+	(*AdoptIssueResponse)(nil),           // 61: quicbaas.sdlc.v1.AdoptIssueResponse
+	(*AttentionItem)(nil),                // 62: quicbaas.sdlc.v1.AttentionItem
+	(*ListAttentionRequest)(nil),         // 63: quicbaas.sdlc.v1.ListAttentionRequest
+	(*FacetCounts)(nil),                  // 64: quicbaas.sdlc.v1.FacetCounts
+	(*ListAttentionResponse)(nil),        // 65: quicbaas.sdlc.v1.ListAttentionResponse
+	(*ResolveAttentionRequest)(nil),      // 66: quicbaas.sdlc.v1.ResolveAttentionRequest
+	(*ResolveAttentionResponse)(nil),     // 67: quicbaas.sdlc.v1.ResolveAttentionResponse
+	nil,                                  // 68: quicbaas.sdlc.v1.ForgeConfig.LabelsEntry
+	nil,                                  // 69: quicbaas.sdlc.v1.ReviewPolicy.ReviewersEntry
+	nil,                                  // 70: quicbaas.sdlc.v1.OnboardingConfig.LabelColorsEntry
+	nil,                                  // 71: quicbaas.sdlc.v1.FacetCounts.CountsEntry
+	nil,                                  // 72: quicbaas.sdlc.v1.ListAttentionResponse.FacetsEntry
+	(*AgentRef)(nil),                     // 73: quicbaas.agents.v1.AgentRef
 }
 var file_api_proto_sdlc_proto_depIdxs = []int32{
-	69, // 0: quicbaas.sdlc.v1.ForgeConfig.labels:type_name -> quicbaas.sdlc.v1.ForgeConfig.LabelsEntry
-	70, // 1: quicbaas.sdlc.v1.ReviewPolicy.reviewers:type_name -> quicbaas.sdlc.v1.ReviewPolicy.ReviewersEntry
-	71, // 2: quicbaas.sdlc.v1.OnboardingConfig.label_colors:type_name -> quicbaas.sdlc.v1.OnboardingConfig.LabelColorsEntry
+	68, // 0: quicbaas.sdlc.v1.ForgeConfig.labels:type_name -> quicbaas.sdlc.v1.ForgeConfig.LabelsEntry
+	69, // 1: quicbaas.sdlc.v1.ReviewPolicy.reviewers:type_name -> quicbaas.sdlc.v1.ReviewPolicy.ReviewersEntry
+	70, // 2: quicbaas.sdlc.v1.OnboardingConfig.label_colors:type_name -> quicbaas.sdlc.v1.OnboardingConfig.LabelColorsEntry
 	0,  // 3: quicbaas.sdlc.v1.ProjectBinding.forge:type_name -> quicbaas.sdlc.v1.ForgeConfig
-	74, // 4: quicbaas.sdlc.v1.ProjectBinding.worker:type_name -> quicbaas.agents.v1.AgentRef
+	73, // 4: quicbaas.sdlc.v1.ProjectBinding.worker:type_name -> quicbaas.agents.v1.AgentRef
 	1,  // 5: quicbaas.sdlc.v1.ProjectBinding.review:type_name -> quicbaas.sdlc.v1.ReviewPolicy
 	3,  // 6: quicbaas.sdlc.v1.ProjectBinding.ranking:type_name -> quicbaas.sdlc.v1.RankingPolicy
 	4,  // 7: quicbaas.sdlc.v1.ProjectBinding.onboarding:type_name -> quicbaas.sdlc.v1.OnboardingConfig
 	2,  // 8: quicbaas.sdlc.v1.ProjectBinding.reviewer:type_name -> quicbaas.sdlc.v1.ReviewerConfig
-	74, // 9: quicbaas.sdlc.v1.ProjectBinding.triage:type_name -> quicbaas.agents.v1.AgentRef
+	73, // 9: quicbaas.sdlc.v1.ProjectBinding.triage:type_name -> quicbaas.agents.v1.AgentRef
 	2,  // 10: quicbaas.sdlc.v1.ProjectBinding.reviewers:type_name -> quicbaas.sdlc.v1.ReviewerConfig
-	5,  // 11: quicbaas.sdlc.v1.ProjectBinding.merge_train:type_name -> quicbaas.sdlc.v1.MergeTrainPolicy
-	6,  // 12: quicbaas.sdlc.v1.ProjectBinding.clustering:type_name -> quicbaas.sdlc.v1.ClusteringPolicy
-	8,  // 13: quicbaas.sdlc.v1.Delivery.pull_request:type_name -> quicbaas.sdlc.v1.PullRequest
-	9,  // 14: quicbaas.sdlc.v1.Delivery.reviews:type_name -> quicbaas.sdlc.v1.ReviewRecord
-	10, // 15: quicbaas.sdlc.v1.Delivery.checks:type_name -> quicbaas.sdlc.v1.CheckRecord
-	11, // 16: quicbaas.sdlc.v1.Delivery.superseded_runs:type_name -> quicbaas.sdlc.v1.SupersessionRecord
-	7,  // 17: quicbaas.sdlc.v1.BindProjectRequest.binding:type_name -> quicbaas.sdlc.v1.ProjectBinding
-	7,  // 18: quicbaas.sdlc.v1.BindProjectResponse.binding:type_name -> quicbaas.sdlc.v1.ProjectBinding
-	7,  // 19: quicbaas.sdlc.v1.GetBindingResponse.binding:type_name -> quicbaas.sdlc.v1.ProjectBinding
-	12, // 20: quicbaas.sdlc.v1.GetDeliveryResponse.delivery:type_name -> quicbaas.sdlc.v1.Delivery
-	41, // 21: quicbaas.sdlc.v1.OnboardResponse.report:type_name -> quicbaas.sdlc.v1.OnboardingReport
-	28, // 22: quicbaas.sdlc.v1.OnboardRepoResponse.report:type_name -> quicbaas.sdlc.v1.RepoOnboardingReport
-	27, // 23: quicbaas.sdlc.v1.RepoOnboardingReport.steps:type_name -> quicbaas.sdlc.v1.RepoOnboardStep
-	44, // 24: quicbaas.sdlc.v1.RepoOnboardingReport.conformance:type_name -> quicbaas.sdlc.v1.ConformanceReport
-	44, // 25: quicbaas.sdlc.v1.GetConformanceResponse.report:type_name -> quicbaas.sdlc.v1.ConformanceReport
-	35, // 26: quicbaas.sdlc.v1.GetOpenWorkResponse.work:type_name -> quicbaas.sdlc.v1.OpenWork
-	33, // 27: quicbaas.sdlc.v1.OpenWork.pull_requests:type_name -> quicbaas.sdlc.v1.OpenPullRequest
-	34, // 28: quicbaas.sdlc.v1.OpenWork.issues:type_name -> quicbaas.sdlc.v1.OpenIssue
-	39, // 29: quicbaas.sdlc.v1.ReviewerSelectionResponse.selection:type_name -> quicbaas.sdlc.v1.ReviewerSelection
-	44, // 30: quicbaas.sdlc.v1.OnboardingReport.conformance:type_name -> quicbaas.sdlc.v1.ConformanceReport
-	43, // 31: quicbaas.sdlc.v1.ConformanceReport.checks:type_name -> quicbaas.sdlc.v1.ConformanceCheckResult
-	42, // 32: quicbaas.sdlc.v1.ConformanceReport.findings:type_name -> quicbaas.sdlc.v1.ConformanceFinding
-	46, // 33: quicbaas.sdlc.v1.FileIssueResponse.issue:type_name -> quicbaas.sdlc.v1.ForgeIssue
-	49, // 34: quicbaas.sdlc.v1.ListCollaboratorsResponse.users:type_name -> quicbaas.sdlc.v1.ForgeUser
-	55, // 35: quicbaas.sdlc.v1.GetWorkerImageStatusResponse.status:type_name -> quicbaas.sdlc.v1.WorkerImageStatus
-	55, // 36: quicbaas.sdlc.v1.RefreshWorkerImageResponse.status:type_name -> quicbaas.sdlc.v1.WorkerImageStatus
-	60, // 37: quicbaas.sdlc.v1.WorkerImageStatus.last:type_name -> quicbaas.sdlc.v1.WorkerImageReport
-	56, // 38: quicbaas.sdlc.v1.WorkerImageBound.agents:type_name -> quicbaas.sdlc.v1.WorkerImageAgents
-	56, // 39: quicbaas.sdlc.v1.WorkerImageReport.latest:type_name -> quicbaas.sdlc.v1.WorkerImageAgents
-	57, // 40: quicbaas.sdlc.v1.WorkerImageReport.probes:type_name -> quicbaas.sdlc.v1.WorkerImageCheck
-	57, // 41: quicbaas.sdlc.v1.WorkerImageReport.smokes:type_name -> quicbaas.sdlc.v1.WorkerImageCheck
-	59, // 42: quicbaas.sdlc.v1.WorkerImageReport.promotions:type_name -> quicbaas.sdlc.v1.WorkerImagePromotion
-	58, // 43: quicbaas.sdlc.v1.WorkerImageReport.bound:type_name -> quicbaas.sdlc.v1.WorkerImageBound
-	72, // 44: quicbaas.sdlc.v1.FacetCounts.counts:type_name -> quicbaas.sdlc.v1.FacetCounts.CountsEntry
-	63, // 45: quicbaas.sdlc.v1.ListAttentionResponse.items:type_name -> quicbaas.sdlc.v1.AttentionItem
-	73, // 46: quicbaas.sdlc.v1.ListAttentionResponse.facets:type_name -> quicbaas.sdlc.v1.ListAttentionResponse.FacetsEntry
-	63, // 47: quicbaas.sdlc.v1.ResolveAttentionResponse.item:type_name -> quicbaas.sdlc.v1.AttentionItem
-	65, // 48: quicbaas.sdlc.v1.ListAttentionResponse.FacetsEntry.value:type_name -> quicbaas.sdlc.v1.FacetCounts
-	13, // 49: quicbaas.sdlc.v1.SDLCService.BindProject:input_type -> quicbaas.sdlc.v1.BindProjectRequest
-	15, // 50: quicbaas.sdlc.v1.SDLCService.UnbindProject:input_type -> quicbaas.sdlc.v1.UnbindProjectRequest
-	17, // 51: quicbaas.sdlc.v1.SDLCService.GetBinding:input_type -> quicbaas.sdlc.v1.GetBindingRequest
-	19, // 52: quicbaas.sdlc.v1.SDLCService.GetDelivery:input_type -> quicbaas.sdlc.v1.GetDeliveryRequest
-	21, // 53: quicbaas.sdlc.v1.SDLCService.ListForges:input_type -> quicbaas.sdlc.v1.ListForgesRequest
-	23, // 54: quicbaas.sdlc.v1.SDLCService.Onboard:input_type -> quicbaas.sdlc.v1.OnboardRequest
-	25, // 55: quicbaas.sdlc.v1.SDLCService.OnboardRepo:input_type -> quicbaas.sdlc.v1.OnboardRepoRequest
-	29, // 56: quicbaas.sdlc.v1.SDLCService.GetConformance:input_type -> quicbaas.sdlc.v1.GetConformanceRequest
-	31, // 57: quicbaas.sdlc.v1.SDLCService.GetOpenWork:input_type -> quicbaas.sdlc.v1.GetOpenWorkRequest
-	36, // 58: quicbaas.sdlc.v1.SDLCService.GetReviewerSelection:input_type -> quicbaas.sdlc.v1.GetReviewerSelectionRequest
-	37, // 59: quicbaas.sdlc.v1.SDLCService.SetReviewerOverride:input_type -> quicbaas.sdlc.v1.SetReviewerOverrideRequest
-	38, // 60: quicbaas.sdlc.v1.SDLCService.ClearReviewerOverride:input_type -> quicbaas.sdlc.v1.ClearReviewerOverrideRequest
-	51, // 61: quicbaas.sdlc.v1.SDLCService.GetWorkerImageStatus:input_type -> quicbaas.sdlc.v1.GetWorkerImageStatusRequest
-	53, // 62: quicbaas.sdlc.v1.SDLCService.RefreshWorkerImage:input_type -> quicbaas.sdlc.v1.RefreshWorkerImageRequest
-	45, // 63: quicbaas.sdlc.v1.SDLCService.FileIssue:input_type -> quicbaas.sdlc.v1.FileIssueRequest
-	48, // 64: quicbaas.sdlc.v1.SDLCService.ListCollaborators:input_type -> quicbaas.sdlc.v1.ListCollaboratorsRequest
-	61, // 65: quicbaas.sdlc.v1.SDLCService.AdoptIssue:input_type -> quicbaas.sdlc.v1.AdoptIssueRequest
-	64, // 66: quicbaas.sdlc.v1.SDLCService.ListAttention:input_type -> quicbaas.sdlc.v1.ListAttentionRequest
-	67, // 67: quicbaas.sdlc.v1.SDLCService.ResolveAttention:input_type -> quicbaas.sdlc.v1.ResolveAttentionRequest
-	14, // 68: quicbaas.sdlc.v1.SDLCService.BindProject:output_type -> quicbaas.sdlc.v1.BindProjectResponse
-	16, // 69: quicbaas.sdlc.v1.SDLCService.UnbindProject:output_type -> quicbaas.sdlc.v1.UnbindProjectResponse
-	18, // 70: quicbaas.sdlc.v1.SDLCService.GetBinding:output_type -> quicbaas.sdlc.v1.GetBindingResponse
-	20, // 71: quicbaas.sdlc.v1.SDLCService.GetDelivery:output_type -> quicbaas.sdlc.v1.GetDeliveryResponse
-	22, // 72: quicbaas.sdlc.v1.SDLCService.ListForges:output_type -> quicbaas.sdlc.v1.ListForgesResponse
-	24, // 73: quicbaas.sdlc.v1.SDLCService.Onboard:output_type -> quicbaas.sdlc.v1.OnboardResponse
-	26, // 74: quicbaas.sdlc.v1.SDLCService.OnboardRepo:output_type -> quicbaas.sdlc.v1.OnboardRepoResponse
-	30, // 75: quicbaas.sdlc.v1.SDLCService.GetConformance:output_type -> quicbaas.sdlc.v1.GetConformanceResponse
-	32, // 76: quicbaas.sdlc.v1.SDLCService.GetOpenWork:output_type -> quicbaas.sdlc.v1.GetOpenWorkResponse
-	40, // 77: quicbaas.sdlc.v1.SDLCService.GetReviewerSelection:output_type -> quicbaas.sdlc.v1.ReviewerSelectionResponse
-	40, // 78: quicbaas.sdlc.v1.SDLCService.SetReviewerOverride:output_type -> quicbaas.sdlc.v1.ReviewerSelectionResponse
-	40, // 79: quicbaas.sdlc.v1.SDLCService.ClearReviewerOverride:output_type -> quicbaas.sdlc.v1.ReviewerSelectionResponse
-	52, // 80: quicbaas.sdlc.v1.SDLCService.GetWorkerImageStatus:output_type -> quicbaas.sdlc.v1.GetWorkerImageStatusResponse
-	54, // 81: quicbaas.sdlc.v1.SDLCService.RefreshWorkerImage:output_type -> quicbaas.sdlc.v1.RefreshWorkerImageResponse
-	47, // 82: quicbaas.sdlc.v1.SDLCService.FileIssue:output_type -> quicbaas.sdlc.v1.FileIssueResponse
-	50, // 83: quicbaas.sdlc.v1.SDLCService.ListCollaborators:output_type -> quicbaas.sdlc.v1.ListCollaboratorsResponse
-	62, // 84: quicbaas.sdlc.v1.SDLCService.AdoptIssue:output_type -> quicbaas.sdlc.v1.AdoptIssueResponse
-	66, // 85: quicbaas.sdlc.v1.SDLCService.ListAttention:output_type -> quicbaas.sdlc.v1.ListAttentionResponse
-	68, // 86: quicbaas.sdlc.v1.SDLCService.ResolveAttention:output_type -> quicbaas.sdlc.v1.ResolveAttentionResponse
-	68, // [68:87] is the sub-list for method output_type
-	49, // [49:68] is the sub-list for method input_type
-	49, // [49:49] is the sub-list for extension type_name
-	49, // [49:49] is the sub-list for extension extendee
-	0,  // [0:49] is the sub-list for field type_name
+	5,  // 11: quicbaas.sdlc.v1.ProjectBinding.clustering:type_name -> quicbaas.sdlc.v1.ClusteringPolicy
+	7,  // 12: quicbaas.sdlc.v1.Delivery.pull_request:type_name -> quicbaas.sdlc.v1.PullRequest
+	8,  // 13: quicbaas.sdlc.v1.Delivery.reviews:type_name -> quicbaas.sdlc.v1.ReviewRecord
+	9,  // 14: quicbaas.sdlc.v1.Delivery.checks:type_name -> quicbaas.sdlc.v1.CheckRecord
+	10, // 15: quicbaas.sdlc.v1.Delivery.superseded_runs:type_name -> quicbaas.sdlc.v1.SupersessionRecord
+	6,  // 16: quicbaas.sdlc.v1.BindProjectRequest.binding:type_name -> quicbaas.sdlc.v1.ProjectBinding
+	6,  // 17: quicbaas.sdlc.v1.BindProjectResponse.binding:type_name -> quicbaas.sdlc.v1.ProjectBinding
+	6,  // 18: quicbaas.sdlc.v1.GetBindingResponse.binding:type_name -> quicbaas.sdlc.v1.ProjectBinding
+	11, // 19: quicbaas.sdlc.v1.GetDeliveryResponse.delivery:type_name -> quicbaas.sdlc.v1.Delivery
+	40, // 20: quicbaas.sdlc.v1.OnboardResponse.report:type_name -> quicbaas.sdlc.v1.OnboardingReport
+	27, // 21: quicbaas.sdlc.v1.OnboardRepoResponse.report:type_name -> quicbaas.sdlc.v1.RepoOnboardingReport
+	26, // 22: quicbaas.sdlc.v1.RepoOnboardingReport.steps:type_name -> quicbaas.sdlc.v1.RepoOnboardStep
+	43, // 23: quicbaas.sdlc.v1.RepoOnboardingReport.conformance:type_name -> quicbaas.sdlc.v1.ConformanceReport
+	43, // 24: quicbaas.sdlc.v1.GetConformanceResponse.report:type_name -> quicbaas.sdlc.v1.ConformanceReport
+	34, // 25: quicbaas.sdlc.v1.GetOpenWorkResponse.work:type_name -> quicbaas.sdlc.v1.OpenWork
+	32, // 26: quicbaas.sdlc.v1.OpenWork.pull_requests:type_name -> quicbaas.sdlc.v1.OpenPullRequest
+	33, // 27: quicbaas.sdlc.v1.OpenWork.issues:type_name -> quicbaas.sdlc.v1.OpenIssue
+	38, // 28: quicbaas.sdlc.v1.ReviewerSelectionResponse.selection:type_name -> quicbaas.sdlc.v1.ReviewerSelection
+	43, // 29: quicbaas.sdlc.v1.OnboardingReport.conformance:type_name -> quicbaas.sdlc.v1.ConformanceReport
+	42, // 30: quicbaas.sdlc.v1.ConformanceReport.checks:type_name -> quicbaas.sdlc.v1.ConformanceCheckResult
+	41, // 31: quicbaas.sdlc.v1.ConformanceReport.findings:type_name -> quicbaas.sdlc.v1.ConformanceFinding
+	45, // 32: quicbaas.sdlc.v1.FileIssueResponse.issue:type_name -> quicbaas.sdlc.v1.ForgeIssue
+	48, // 33: quicbaas.sdlc.v1.ListCollaboratorsResponse.users:type_name -> quicbaas.sdlc.v1.ForgeUser
+	54, // 34: quicbaas.sdlc.v1.GetWorkerImageStatusResponse.status:type_name -> quicbaas.sdlc.v1.WorkerImageStatus
+	54, // 35: quicbaas.sdlc.v1.RefreshWorkerImageResponse.status:type_name -> quicbaas.sdlc.v1.WorkerImageStatus
+	59, // 36: quicbaas.sdlc.v1.WorkerImageStatus.last:type_name -> quicbaas.sdlc.v1.WorkerImageReport
+	55, // 37: quicbaas.sdlc.v1.WorkerImageBound.agents:type_name -> quicbaas.sdlc.v1.WorkerImageAgents
+	55, // 38: quicbaas.sdlc.v1.WorkerImageReport.latest:type_name -> quicbaas.sdlc.v1.WorkerImageAgents
+	56, // 39: quicbaas.sdlc.v1.WorkerImageReport.probes:type_name -> quicbaas.sdlc.v1.WorkerImageCheck
+	56, // 40: quicbaas.sdlc.v1.WorkerImageReport.smokes:type_name -> quicbaas.sdlc.v1.WorkerImageCheck
+	58, // 41: quicbaas.sdlc.v1.WorkerImageReport.promotions:type_name -> quicbaas.sdlc.v1.WorkerImagePromotion
+	57, // 42: quicbaas.sdlc.v1.WorkerImageReport.bound:type_name -> quicbaas.sdlc.v1.WorkerImageBound
+	71, // 43: quicbaas.sdlc.v1.FacetCounts.counts:type_name -> quicbaas.sdlc.v1.FacetCounts.CountsEntry
+	62, // 44: quicbaas.sdlc.v1.ListAttentionResponse.items:type_name -> quicbaas.sdlc.v1.AttentionItem
+	72, // 45: quicbaas.sdlc.v1.ListAttentionResponse.facets:type_name -> quicbaas.sdlc.v1.ListAttentionResponse.FacetsEntry
+	62, // 46: quicbaas.sdlc.v1.ResolveAttentionResponse.item:type_name -> quicbaas.sdlc.v1.AttentionItem
+	64, // 47: quicbaas.sdlc.v1.ListAttentionResponse.FacetsEntry.value:type_name -> quicbaas.sdlc.v1.FacetCounts
+	12, // 48: quicbaas.sdlc.v1.SDLCService.BindProject:input_type -> quicbaas.sdlc.v1.BindProjectRequest
+	14, // 49: quicbaas.sdlc.v1.SDLCService.UnbindProject:input_type -> quicbaas.sdlc.v1.UnbindProjectRequest
+	16, // 50: quicbaas.sdlc.v1.SDLCService.GetBinding:input_type -> quicbaas.sdlc.v1.GetBindingRequest
+	18, // 51: quicbaas.sdlc.v1.SDLCService.GetDelivery:input_type -> quicbaas.sdlc.v1.GetDeliveryRequest
+	20, // 52: quicbaas.sdlc.v1.SDLCService.ListForges:input_type -> quicbaas.sdlc.v1.ListForgesRequest
+	22, // 53: quicbaas.sdlc.v1.SDLCService.Onboard:input_type -> quicbaas.sdlc.v1.OnboardRequest
+	24, // 54: quicbaas.sdlc.v1.SDLCService.OnboardRepo:input_type -> quicbaas.sdlc.v1.OnboardRepoRequest
+	28, // 55: quicbaas.sdlc.v1.SDLCService.GetConformance:input_type -> quicbaas.sdlc.v1.GetConformanceRequest
+	30, // 56: quicbaas.sdlc.v1.SDLCService.GetOpenWork:input_type -> quicbaas.sdlc.v1.GetOpenWorkRequest
+	35, // 57: quicbaas.sdlc.v1.SDLCService.GetReviewerSelection:input_type -> quicbaas.sdlc.v1.GetReviewerSelectionRequest
+	36, // 58: quicbaas.sdlc.v1.SDLCService.SetReviewerOverride:input_type -> quicbaas.sdlc.v1.SetReviewerOverrideRequest
+	37, // 59: quicbaas.sdlc.v1.SDLCService.ClearReviewerOverride:input_type -> quicbaas.sdlc.v1.ClearReviewerOverrideRequest
+	50, // 60: quicbaas.sdlc.v1.SDLCService.GetWorkerImageStatus:input_type -> quicbaas.sdlc.v1.GetWorkerImageStatusRequest
+	52, // 61: quicbaas.sdlc.v1.SDLCService.RefreshWorkerImage:input_type -> quicbaas.sdlc.v1.RefreshWorkerImageRequest
+	44, // 62: quicbaas.sdlc.v1.SDLCService.FileIssue:input_type -> quicbaas.sdlc.v1.FileIssueRequest
+	47, // 63: quicbaas.sdlc.v1.SDLCService.ListCollaborators:input_type -> quicbaas.sdlc.v1.ListCollaboratorsRequest
+	60, // 64: quicbaas.sdlc.v1.SDLCService.AdoptIssue:input_type -> quicbaas.sdlc.v1.AdoptIssueRequest
+	63, // 65: quicbaas.sdlc.v1.SDLCService.ListAttention:input_type -> quicbaas.sdlc.v1.ListAttentionRequest
+	66, // 66: quicbaas.sdlc.v1.SDLCService.ResolveAttention:input_type -> quicbaas.sdlc.v1.ResolveAttentionRequest
+	13, // 67: quicbaas.sdlc.v1.SDLCService.BindProject:output_type -> quicbaas.sdlc.v1.BindProjectResponse
+	15, // 68: quicbaas.sdlc.v1.SDLCService.UnbindProject:output_type -> quicbaas.sdlc.v1.UnbindProjectResponse
+	17, // 69: quicbaas.sdlc.v1.SDLCService.GetBinding:output_type -> quicbaas.sdlc.v1.GetBindingResponse
+	19, // 70: quicbaas.sdlc.v1.SDLCService.GetDelivery:output_type -> quicbaas.sdlc.v1.GetDeliveryResponse
+	21, // 71: quicbaas.sdlc.v1.SDLCService.ListForges:output_type -> quicbaas.sdlc.v1.ListForgesResponse
+	23, // 72: quicbaas.sdlc.v1.SDLCService.Onboard:output_type -> quicbaas.sdlc.v1.OnboardResponse
+	25, // 73: quicbaas.sdlc.v1.SDLCService.OnboardRepo:output_type -> quicbaas.sdlc.v1.OnboardRepoResponse
+	29, // 74: quicbaas.sdlc.v1.SDLCService.GetConformance:output_type -> quicbaas.sdlc.v1.GetConformanceResponse
+	31, // 75: quicbaas.sdlc.v1.SDLCService.GetOpenWork:output_type -> quicbaas.sdlc.v1.GetOpenWorkResponse
+	39, // 76: quicbaas.sdlc.v1.SDLCService.GetReviewerSelection:output_type -> quicbaas.sdlc.v1.ReviewerSelectionResponse
+	39, // 77: quicbaas.sdlc.v1.SDLCService.SetReviewerOverride:output_type -> quicbaas.sdlc.v1.ReviewerSelectionResponse
+	39, // 78: quicbaas.sdlc.v1.SDLCService.ClearReviewerOverride:output_type -> quicbaas.sdlc.v1.ReviewerSelectionResponse
+	51, // 79: quicbaas.sdlc.v1.SDLCService.GetWorkerImageStatus:output_type -> quicbaas.sdlc.v1.GetWorkerImageStatusResponse
+	53, // 80: quicbaas.sdlc.v1.SDLCService.RefreshWorkerImage:output_type -> quicbaas.sdlc.v1.RefreshWorkerImageResponse
+	46, // 81: quicbaas.sdlc.v1.SDLCService.FileIssue:output_type -> quicbaas.sdlc.v1.FileIssueResponse
+	49, // 82: quicbaas.sdlc.v1.SDLCService.ListCollaborators:output_type -> quicbaas.sdlc.v1.ListCollaboratorsResponse
+	61, // 83: quicbaas.sdlc.v1.SDLCService.AdoptIssue:output_type -> quicbaas.sdlc.v1.AdoptIssueResponse
+	65, // 84: quicbaas.sdlc.v1.SDLCService.ListAttention:output_type -> quicbaas.sdlc.v1.ListAttentionResponse
+	67, // 85: quicbaas.sdlc.v1.SDLCService.ResolveAttention:output_type -> quicbaas.sdlc.v1.ResolveAttentionResponse
+	67, // [67:86] is the sub-list for method output_type
+	48, // [48:67] is the sub-list for method input_type
+	48, // [48:48] is the sub-list for extension type_name
+	48, // [48:48] is the sub-list for extension extendee
+	0,  // [0:48] is the sub-list for field type_name
 }
 
 func init() { file_api_proto_sdlc_proto_init() }
@@ -5844,7 +5781,7 @@ func file_api_proto_sdlc_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_api_proto_sdlc_proto_rawDesc), len(file_api_proto_sdlc_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   74,
+			NumMessages:   73,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

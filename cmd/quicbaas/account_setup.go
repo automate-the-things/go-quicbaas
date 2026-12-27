@@ -24,10 +24,12 @@ import (
 	"os"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
 
+	quicbaas "github.com/jeremyhahn/go-quicbaas/sdk/go"
 	accountSDK "github.com/jeremyhahn/go-quicbaas/sdk/go/client/account"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/page"
 )
@@ -52,10 +54,10 @@ Examples:
 
 // listAwaitingCredentialAccounts walks every page of the tenant's accounts
 // and returns those awaiting their first credential, sorted by ID.
-func listAwaitingCredentialAccounts(ctx context.Context, client accountSDK.Client) ([]*accountSDK.AccountInfo, error) {
+func listAwaitingCredentialAccounts(ctx context.Context, client accountSDK.Client, tenantID string) ([]*accountSDK.AccountInfo, error) {
 	accounts, _, err := fetchPages(&pageFlags{All: true}, func(params page.Params) ([]*accountSDK.AccountInfo, page.Envelope, error) {
 		resp, err := client.List(ctx, &accountSDK.ListAccountsRequest{
-			TenantID: globalTenantID,
+			TenantID: tenantID,
 			Params:   params,
 		})
 		if err != nil || resp == nil {
@@ -148,7 +150,7 @@ func runAccountSetup(cmd *cobra.Command, args []string) error {
 	}
 
 	listCtx, cancelList := context.WithTimeout(context.Background(), globalTimeout)
-	accounts, err := listAwaitingCredentialAccounts(listCtx, client)
+	accounts, err := listAwaitingCredentialAccounts(listCtx, client, globalTenantID)
 	cancelList()
 	if err != nil {
 		return formatError(err)
@@ -187,4 +189,54 @@ func runAccountSetup(cmd *cobra.Command, args []string) error {
 
 	return formatAccountAck(map[string]interface{}{"configured": configured, "skipped": skipped},
 		accountSetupSummary(configured, skipped), accountOutputFmt, cmd.OutOrStdout())
+}
+
+// loginAwaitingAccounts lists, with the bearer a login has just issued, the
+// tenant's provider accounts awaiting their first credential. It builds its
+// own client: the shared SDK client may already exist without that bearer. A
+// variable so tests replace the network call.
+var loginAwaitingAccounts = func(ctx context.Context, tenantID, bearer string) ([]*accountSDK.AccountInfo, error) {
+	opts, err := buildSDKClientOptionsWithToken(bearer)
+	if err != nil {
+		return nil, err
+	}
+	if address == "" {
+		return nil, ErrEmptyAddress
+	}
+	client, err := quicbaas.NewClient(address, opts...)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = client.Close() }()
+	return listAwaitingCredentialAccounts(ctx, client.Account(), tenantID)
+}
+
+// loginAccountSetupHintTimeout bounds the hint's account listing when no
+// --timeout is set, so a slow server never holds a finished login.
+const loginAccountSetupHintTimeout = 10 * time.Second
+
+// writeLoginAccountSetupHint is the first-login pointer of `auth login`: when
+// the tenant has provider accounts awaiting their first credential, it names
+// them and the command that sets them. The login has already succeeded, so
+// a failed listing prints nothing and is not an error.
+func writeLoginAccountSetupHint(out io.Writer, tenantID, bearer string) {
+	if tenantID == "" {
+		return
+	}
+	timeout := globalTimeout
+	if timeout <= 0 {
+		timeout = loginAccountSetupHintTimeout
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	accounts, err := loginAwaitingAccounts(ctx, tenantID, bearer)
+	if err != nil || len(accounts) == 0 {
+		return
+	}
+	ids := make([]string, 0, len(accounts))
+	for _, account := range accounts {
+		ids = append(ids, account.ID)
+	}
+	fmt.Fprintf(out, "Provider accounts awaiting their first credential: %s\nSet them with: quicbaas --tenant %s account setup\n",
+		strings.Join(ids, ", "), tenantID)
 }

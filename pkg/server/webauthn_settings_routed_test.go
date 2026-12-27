@@ -19,11 +19,11 @@ import (
 	"context"
 	"testing"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
-	"github.com/jeremyhahn/go-quicbaas/pkg/kvstore"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
@@ -34,7 +34,7 @@ import (
 // store finds no catalog record, which would hand the tenant the global
 // relying party.
 func TestTenantManagerWebAuthnSettings_ReadsTheCatalogForATenantBoundCaller(t *testing.T) {
-	r := newFakeStoreResolver(kvstore.NewMemory())
+	r := newFakeStoreResolver(qrdbsdk.NewMemoryKVStore())
 	r.barrierTenant("acme")
 	tenants := iam.NewDefaultTenantManager(iam.NewBackendStorage(newTenantRoutingKVStore(r)))
 

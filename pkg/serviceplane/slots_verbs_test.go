@@ -1,0 +1,576 @@
+package serviceplane
+
+import (
+	"context"
+	"crypto"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"strings"
+	"testing"
+)
+
+// fillRelease is a service release of the valid manifest for a slot.
+func fillRelease(version string) *Release {
+	return &Release{Kind: ReleaseService, Version: version, Manifest: *validManifest()}
+}
+
+func TestRedeploy_WithoutARollerIsAConfigError(t *testing.T) {
+	f := newFixture(t)
+	f.deploy(t, "web")
+	_, err := f.plane.Redeploy(context.Background(), "acme", &SignedRelease{})
+	wantErr(t, err, ErrConfig)
+}
+
+func TestRedeploy_ANilReleaseIsASignatureError(t *testing.T) {
+	roller := RollerFunc(func(context.Context, string, *SignedRelease) (string, error) {
+		t.Fatal("a nil release must not reach the roller")
+		return "", nil
+	})
+	f := newFixture(t, func(c *Config) { c.Rollout = roller })
+	_, err := f.plane.Redeploy(context.Background(), "acme", nil)
+	wantErr(t, err, ErrSignature)
+}
+
+func TestRedeploy_APlainRollerErrorIsARolloutError(t *testing.T) {
+	cause := errors.New("controller unavailable")
+	roller := RollerFunc(func(context.Context, string, *SignedRelease) (string, error) {
+		return "web", cause
+	})
+	f := newFixture(t, func(c *Config) { c.Rollout = roller })
+	_, err := f.plane.Redeploy(context.Background(), "acme", &SignedRelease{})
+	wantErr(t, err, ErrRollout)
+	wantErr(t, err, cause)
+}
+
+func TestRedeploy_ARollerServiceErrorIsReturnedAsIs(t *testing.T) {
+	roller := RollerFunc(func(context.Context, string, *SignedRelease) (string, error) {
+		return "web", &ServiceError{Op: "rollout", Tenant: "acme", Name: "web", Sentinel: ErrFenced, Cause: errors.New("fenced")}
+	})
+	f := newFixture(t, func(c *Config) { c.Rollout = roller })
+	_, err := f.plane.Redeploy(context.Background(), "acme", &SignedRelease{})
+	wantErr(t, err, ErrFenced)
+	if errors.Is(err, ErrRollout) {
+		t.Fatalf("a service error from the roller was wrapped: %v", err)
+	}
+}
+
+func TestRedeploy_RollsThroughTheRollerAndAnswersTheService(t *testing.T) {
+	roller := RollerFunc(func(context.Context, string, *SignedRelease) (string, error) { return "web", nil })
+	f := newFixture(t, func(c *Config) { c.Rollout = roller })
+	f.deploy(t, "web")
+	svc, err := f.plane.Redeploy(context.Background(), "acme", &SignedRelease{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if svc.Name != "web" {
+		t.Fatalf("redeploy answered %q, want web", svc.Name)
+	}
+}
+
+func TestFillSlot_RefusesANilReleaseOrAnEmptySlot(t *testing.T) {
+	f := newFixture(t)
+	f.deploy(t, "web")
+	ctx := context.Background()
+	wantErr(t, f.plane.FillSlot(ctx, 1, "a", nil), ErrInvalidManifest)
+	wantErr(t, f.plane.FillSlot(ctx, 1, "", fillRelease("a")), ErrInvalidManifest)
+}
+
+func TestFillSlot_RefusesTheActiveSlot(t *testing.T) {
+	f := newFixture(t)
+	f.deploy(t, "web")
+	ctx := context.Background()
+	if err := f.plane.FillSlot(ctx, 1, "a", fillRelease("a")); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.plane.SwitchSlot(ctx, 1, "acme", "web", "a"); err != nil {
+		t.Fatal(err)
+	}
+	wantErr(t, f.plane.FillSlot(ctx, 1, "a", fillRelease("a2")), ErrTransition)
+	svc, err := f.plane.Get(ctx, "acme", "web")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if svc.Slot != "a" || svc.Slots["a"].Version != "a" {
+		t.Fatalf("slot %q version %q after the refused fill, want a and a", svc.Slot, svc.Slots["a"].Version)
+	}
+}
+
+func TestFillSlot_AStaleEpochIsFenced(t *testing.T) {
+	f := newFixture(t)
+	f.deploy(t, "web")
+	ctx := context.Background()
+	if err := f.plane.FillSlot(ctx, 2, "a", fillRelease("a")); err != nil {
+		t.Fatal(err)
+	}
+	wantErr(t, f.plane.FillSlot(ctx, 1, "b", fillRelease("b")), ErrFenced)
+}
+
+func TestDrainSlot_RefusesTheActiveSlot(t *testing.T) {
+	f := newFixture(t)
+	f.deploy(t, "web")
+	ctx := context.Background()
+	if err := f.plane.FillSlot(ctx, 1, "a", fillRelease("a")); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.plane.SwitchSlot(ctx, 1, "acme", "web", "a"); err != nil {
+		t.Fatal(err)
+	}
+	wantErr(t, f.plane.DrainSlot(ctx, 1, "acme", "web", "a"), ErrTransition)
+}
+
+func TestDrainSlot_AnEmptySlotSettlesWithNoChange(t *testing.T) {
+	f := newFixture(t)
+	f.deploy(t, "web")
+	ctx := context.Background()
+	if err := f.plane.DrainSlot(ctx, 1, "acme", "web", "b"); err != nil {
+		t.Fatal(err)
+	}
+	svc, err := f.plane.Get(ctx, "acme", "web")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if svc.State != StateRunning {
+		t.Fatalf("state %s after draining an empty slot, want running", svc.State)
+	}
+	if _, ok := svc.Slots["b"]; ok {
+		t.Fatal("draining an empty slot filled it")
+	}
+}
+
+func TestDrainSlot_DrainsAFilledSlot(t *testing.T) {
+	f := newFixture(t)
+	f.deploy(t, "web")
+	ctx := context.Background()
+	if err := f.plane.FillSlot(ctx, 1, "b", fillRelease("b")); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.plane.DrainSlot(ctx, 1, "acme", "web", "b"); err != nil {
+		t.Fatal(err)
+	}
+	svc, err := f.plane.Get(ctx, "acme", "web")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := svc.Slots["b"]; ok {
+		t.Fatal("the drained slot is still held")
+	}
+}
+
+func TestDrainSlot_AHaltFailureIsALaunchError(t *testing.T) {
+	f := newFixture(t)
+	f.deploy(t, "web")
+	ctx := context.Background()
+	if err := f.plane.FillSlot(ctx, 1, "b", fillRelease("b")); err != nil {
+		t.Fatal(err)
+	}
+	f.launcher.mu.Lock()
+	f.launcher.haltErr = errors.New("runtime unavailable")
+	f.launcher.mu.Unlock()
+	wantErr(t, f.plane.DrainSlot(ctx, 1, "acme", "web", "b"), ErrLaunch)
+}
+
+func TestStop_AHaltFailureIsALaunchError(t *testing.T) {
+	f := newFixture(t)
+	f.deploy(t, "web")
+	f.launcher.mu.Lock()
+	f.launcher.haltErr = errors.New("runtime unavailable")
+	f.launcher.mu.Unlock()
+	_, err := f.plane.Stop(context.Background(), "acme", "web")
+	wantErr(t, err, ErrLaunch)
+}
+
+func TestUndeploy_AHaltFailureIsALaunchError(t *testing.T) {
+	f := newFixture(t)
+	f.deploy(t, "web")
+	f.launcher.mu.Lock()
+	f.launcher.haltErr = errors.New("runtime unavailable")
+	f.launcher.mu.Unlock()
+	wantErr(t, f.plane.Undeploy(context.Background(), "acme", "web"), ErrLaunch)
+	if _, err := f.plane.Get(context.Background(), "acme", "web"); err != nil {
+		t.Fatalf("a failed undeploy removed the record: %v", err)
+	}
+}
+
+// rotatingGrant renews to a fresh reference each time, as an issuer that
+// mints a new credential on renewal does.
+type rotatingGrant struct {
+	*grant
+	n int
+}
+
+func (g *rotatingGrant) Grant(ctx context.Context, m *Manifest, prior string) (string, error) {
+	ref, err := g.grant.Grant(ctx, m, prior)
+	if err != nil || prior == "" {
+		return ref, err
+	}
+	g.n++
+	return fmt.Sprintf("%s#%d", ref, g.n), nil
+}
+
+// refreshingLauncher delivers renewed credentials to a running instance.
+type refreshingLauncher struct {
+	*launcher
+	err       error
+	refreshed int
+}
+
+func (l *refreshingLauncher) Refresh(context.Context, *Service) error {
+	l.refreshed++
+	return l.err
+}
+
+func TestRenewNames_DeliversRenewedCredentialsThroughTheRefresher(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+	}{{"delivered", nil}, {"refused", errors.New("instance unreachable")}} {
+		t.Run(tc.name, func(t *testing.T) {
+			var rl *refreshingLauncher
+			f := newFixture(t, func(c *Config) {
+				rl = &refreshingLauncher{launcher: c.Launcher.(*launcher), err: tc.err}
+				c.Launcher = rl
+				for i, g := range c.Grants {
+					if g.Kind() == GrantIdentity {
+						c.Grants[i] = &rotatingGrant{grant: g.(*grant)}
+					}
+				}
+			})
+			f.deploy(t, "web")
+			out, err := f.plane.RenewNames(context.Background())
+			if tc.err == nil && err != nil {
+				t.Fatalf("renew: %v", err)
+			}
+			if tc.err != nil {
+				wantErr(t, err, ErrGrant)
+			}
+			if rl.refreshed != 1 {
+				t.Fatalf("refreshed %d times, want 1", rl.refreshed)
+			}
+			if len(out) != 1 || out[0].Grants[GrantIdentity] == "" {
+				t.Fatalf("renewed %+v, want web with its new identity", out)
+			}
+		})
+	}
+}
+
+func TestRenewNames_AFailedGrantIsReportedAndTheHeldOneKept(t *testing.T) {
+	f := newFixture(t)
+	held := f.deploy(t, "web").Grants[GrantRBAC]
+	f.grants[GrantRBAC].fail = errors.New("issuer down")
+	_, err := f.plane.RenewNames(context.Background())
+	wantErr(t, err, ErrGrant)
+	svc, err := f.plane.Get(context.Background(), "acme", "web")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if svc.Grants[GrantRBAC] != held {
+		t.Fatalf("rbac grant %q after a failed renewal, want %q", svc.Grants[GrantRBAC], held)
+	}
+}
+
+func TestRenewNames_RenewsTheActiveSlotsManifest(t *testing.T) {
+	f := newFixture(t)
+	f.deploy(t, "web")
+	ctx := context.Background()
+	if err := f.plane.FillSlot(ctx, 1, "a", fillRelease("a")); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.plane.SwitchSlot(ctx, 1, "acme", "web", "a"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.plane.RenewNames(ctx); err != nil {
+		t.Fatalf("renew a switched service: %v", err)
+	}
+}
+
+func TestFillSlot_RefusesANodeRelease(t *testing.T) {
+	f := newFixture(t)
+	f.deploy(t, "web")
+	rel := fillRelease("a")
+	rel.Kind = ReleaseNode
+	wantErr(t, f.plane.FillSlot(context.Background(), 1, "a", rel), ErrInvalidManifest)
+}
+
+func TestFillSlot_ClaimRefusals(t *testing.T) {
+	ctx := context.Background()
+	f := newFixture(t)
+	wantErr(t, f.plane.FillSlot(ctx, 1, "a", fillRelease("a")), ErrNotFound)
+	f.deploy(t, "web")
+	wantErr(t, f.plane.FillSlot(WithGeneration(ctx, "another-generation"), 1, "a", fillRelease("a")), ErrFenced)
+}
+
+func TestFillSlot_ALaunchFailureIsALaunchErrorAndLeavesTheSlotEmpty(t *testing.T) {
+	f := newFixture(t)
+	f.deploy(t, "web")
+	ctx := context.Background()
+	f.launcher.mu.Lock()
+	f.launcher.launchErr = errors.New("image pull failed")
+	f.launcher.mu.Unlock()
+	wantErr(t, f.plane.FillSlot(ctx, 1, "b", fillRelease("b")), ErrLaunch)
+	svc, err := f.plane.Get(ctx, "acme", "web")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := svc.Slots["b"]; ok {
+		t.Fatal("a slot whose launch failed is held")
+	}
+}
+
+func TestFillSlot_RefillingASlotWhoseHaltFailsIsALaunchError(t *testing.T) {
+	f := newFixture(t)
+	f.deploy(t, "web")
+	ctx := context.Background()
+	if err := f.plane.FillSlot(ctx, 1, "b", fillRelease("b")); err != nil {
+		t.Fatal(err)
+	}
+	f.launcher.mu.Lock()
+	f.launcher.haltErr = errors.New("runtime unavailable")
+	f.launcher.mu.Unlock()
+	wantErr(t, f.plane.FillSlot(ctx, 1, "b", fillRelease("b2")), ErrLaunch)
+}
+
+// failSlotHalts lets the first Halt succeed and fails every later one, so
+// the service's own instance halts and a filled slot beside it does not.
+func failSlotHalts(f *fixture) {
+	f.launcher.mu.Lock()
+	defer f.launcher.mu.Unlock()
+	f.launcher.onHalt = func() { f.launcher.haltErr = errors.New("slot runtime unavailable") }
+}
+
+func TestStop_ASlotHaltFailureIsALaunchError(t *testing.T) {
+	f := newFixture(t)
+	f.deploy(t, "web")
+	ctx := context.Background()
+	if err := f.plane.FillSlot(ctx, 1, "b", fillRelease("b")); err != nil {
+		t.Fatal(err)
+	}
+	failSlotHalts(f)
+	_, err := f.plane.Stop(ctx, "acme", "web")
+	wantErr(t, err, ErrLaunch)
+}
+
+func TestUndeploy_ASlotHaltFailureIsALaunchError(t *testing.T) {
+	f := newFixture(t)
+	f.deploy(t, "web")
+	ctx := context.Background()
+	if err := f.plane.FillSlot(ctx, 1, "b", fillRelease("b")); err != nil {
+		t.Fatal(err)
+	}
+	failSlotHalts(f)
+	wantErr(t, f.plane.Undeploy(ctx, "acme", "web"), ErrLaunch)
+}
+
+func TestUndeploy_ARevokeFailureKeepsTheRecordForARetry(t *testing.T) {
+	f := newFixture(t)
+	f.deploy(t, "web")
+	ctx := context.Background()
+	f.grants[GrantRBAC].revoked = errors.New("issuer down")
+	wantErr(t, f.plane.Undeploy(ctx, "acme", "web"), ErrGrant)
+	svc, err := f.plane.Get(ctx, "acme", "web")
+	if err != nil {
+		t.Fatalf("a failed revoke removed the record: %v", err)
+	}
+	if svc.Grants[GrantRBAC] == "" {
+		t.Fatal("the grant whose revoke failed was dropped from the record")
+	}
+}
+
+func TestPlane_TheRollerAndTheSlotContext(t *testing.T) {
+	f := newFixture(t)
+	if f.plane.Roller() != nil {
+		t.Fatal("a plane built without a roller answers one")
+	}
+	f.plane.SetRoller(RollerFunc(func(context.Context, string, *SignedRelease) (string, error) { return "", nil }))
+	if f.plane.Roller() == nil {
+		t.Fatal("SetRoller did not set the roller")
+	}
+	if got := SlotOf(WithSlot(context.Background(), "a")); got != "a" {
+		t.Fatalf("SlotOf = %q, want a", got)
+	}
+	if SlotHost(validManifest(), "a") == SlotHost(validManifest(), "") {
+		t.Fatal("a slot's host is the deployed instance's host")
+	}
+}
+
+func TestSwitchSlot_AnEmptySlotIsATransitionError(t *testing.T) {
+	f := newFixture(t)
+	f.deploy(t, "web")
+	wantErr(t, f.plane.SwitchSlot(context.Background(), 1, "acme", "web", "b"), ErrTransition)
+}
+
+func TestSwitchSlot_AFailedHaltOfTheDeployedInstanceIsALaunchError(t *testing.T) {
+	f := newFixture(t)
+	f.deploy(t, "web")
+	ctx := context.Background()
+	if err := f.plane.FillSlot(ctx, 1, "a", fillRelease("a")); err != nil {
+		t.Fatal(err)
+	}
+	f.launcher.mu.Lock()
+	f.launcher.haltErr = errors.New("runtime unavailable")
+	f.launcher.mu.Unlock()
+	wantErr(t, f.plane.SwitchSlot(ctx, 1, "acme", "web", "a"), ErrLaunch)
+}
+
+func TestSwitchSlot_AGrantFailureWhoseRelaunchFailsLeavesTheServiceHalted(t *testing.T) {
+	f := newFixture(t)
+	f.deploy(t, "web")
+	ctx := context.Background()
+	rel := fillRelease("a")
+	rel.Manifest.Role = "user"
+	if err := f.plane.FillSlot(ctx, 1, "a", rel); err != nil {
+		t.Fatal(err)
+	}
+	f.grants[GrantRBAC].failRole = "user"
+	f.launcher.mu.Lock()
+	f.launcher.launchErr = errors.New("image pull failed")
+	f.launcher.mu.Unlock()
+	err := f.plane.SwitchSlot(ctx, 1, "acme", "web", "a")
+	wantErr(t, err, ErrGrant)
+	wantErr(t, err, f.launcher.launchErr)
+	svc, err := f.plane.Get(ctx, "acme", "web")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if svc.State != StateHalted {
+		t.Fatalf("state %s, want halted: the deployed instance did not come back", svc.State)
+	}
+}
+
+func TestRestart_LaunchFailures(t *testing.T) {
+	ctx := context.Background()
+	t.Run("halt", func(t *testing.T) {
+		f := newFixture(t)
+		f.deploy(t, "web")
+		f.launcher.mu.Lock()
+		f.launcher.haltErr = errors.New("runtime unavailable")
+		f.launcher.mu.Unlock()
+		_, err := f.plane.Restart(ctx, "acme", "web")
+		wantErr(t, err, ErrLaunch)
+	})
+	t.Run("launch", func(t *testing.T) {
+		f := newFixture(t)
+		f.deploy(t, "web")
+		f.launcher.mu.Lock()
+		f.launcher.launchErr = errors.New("image pull failed")
+		f.launcher.mu.Unlock()
+		_, err := f.plane.Restart(ctx, "acme", "web")
+		wantErr(t, err, ErrLaunch)
+	})
+	t.Run("register", func(t *testing.T) {
+		f := newFixture(t)
+		f.deploy(t, "web")
+		f.grants[GrantName].fail = errors.New("registry unavailable")
+		_, err := f.plane.Restart(ctx, "acme", "web")
+		wantErr(t, err, ErrGrant)
+	})
+}
+
+func TestErrors_DescribeAndUnwrapToTheirSentinels(t *testing.T) {
+	cause := errors.New("lookup failed")
+	for _, tc := range []struct {
+		err      error
+		sentinel error
+	}{
+		{&SignatureError{KeyID: "k1", Reason: "bad"}, ErrSignature},
+		{&TransitionError{Verb: VerbStop, State: StateStopped}, ErrTransition},
+		{&OwnerCheckError{Tenant: "acme", Name: "web", Err: cause}, cause},
+		{&ReleaseError{Field: "version", Reason: "empty"}, ErrInvalidRelease},
+	} {
+		if tc.err.Error() == "" {
+			t.Fatalf("%T has no message", tc.err)
+		}
+		wantErr(t, tc.err, tc.sentinel)
+	}
+}
+
+func TestDecodeService_TheActiveManifestAndTheSigningKey(t *testing.T) {
+	f := newFixture(t)
+	encode := func(svc *Service) []byte {
+		t.Helper()
+		raw, err := json.Marshal(svc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return raw
+	}
+	if _, err := decodeService([]byte("{")); err == nil {
+		t.Fatal("a record that is not JSON decoded")
+	}
+
+	sm := f.sign(t, validManifest())
+	got, err := decodeService(encode(&Service{Signed: *sm}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Manifest.Name != "web" || got.KeyID() != "k1" {
+		t.Fatalf("manifest %q key %q, want web and k1", got.Manifest.Name, got.KeyID())
+	}
+	if _, err := decodeService(encode(&Service{Signed: SignedManifest{Payload: []byte("x"), KeyID: "k1"}})); err == nil {
+		t.Fatal("a signed manifest whose payload is not JSON decoded")
+	}
+
+	m := validManifest()
+	m.Name = "api"
+	sr, err := SignRelease(&Release{
+		Kind: ReleaseService, Version: "v2", Manifest: *m,
+		PolicyDigest: "sha256:" + strings.Repeat("cd", 32),
+		Provenance:   "slsa://registry.acme.internal/api/provenance",
+	}, "k2", f.key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err = decodeService(encode(&Service{Signed: *sm, Release: &Release{Signed: sr}}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Manifest.Name != "api" || got.KeyID() != "k2" {
+		t.Fatalf("manifest %q key %q, want the signed release's api and k2", got.Manifest.Name, got.KeyID())
+	}
+	unsigned := &Release{Kind: ReleaseService, Version: "v3", Manifest: *m}
+	if got, err = decodeService(encode(&Service{Signed: *sm, Release: unsigned})); err != nil || got.Manifest.Name != "api" {
+		t.Fatalf("an unsigned release's manifest: %v", err)
+	}
+	bad := &Release{Signed: &SignedRelease{Payload: []byte("x"), KeyID: "k2"}}
+	if _, err := decodeService(encode(&Service{Signed: *sm, Release: bad})); err == nil {
+		t.Fatal("a signed release whose payload is not JSON decoded")
+	}
+}
+
+// brokenSigner answers pub and fails every signature.
+type brokenSigner struct{ pub crypto.PublicKey }
+
+func (s brokenSigner) Public() crypto.PublicKey { return s.pub }
+
+func (brokenSigner) Sign(io.Reader, []byte, crypto.SignerOpts) ([]byte, error) {
+	return nil, errors.New("hsm unavailable")
+}
+
+func TestSign_Refusals(t *testing.T) {
+	f := newFixture(t)
+	pub := f.key.Public()
+	rel := &Release{
+		Kind: ReleaseService, Version: "v2", Manifest: *validManifest(),
+		PolicyDigest: "sha256:" + strings.Repeat("cd", 32),
+		Provenance:   "slsa://registry.acme.internal/web/provenance",
+	}
+
+	_, err := SignRelease(rel, "k1", nil)
+	wantErr(t, err, ErrConfig)
+	_, err = SignRelease(&Release{}, "k1", f.key)
+	if err == nil {
+		t.Fatal("an empty release was signed")
+	}
+	_, err = SignRelease(rel, "k1", brokenSigner{pub: "not a key"})
+	wantErr(t, err, ErrSignature)
+	_, err = SignRelease(rel, "k1", brokenSigner{pub: pub})
+	wantErr(t, err, ErrSignature)
+
+	_, err = Sign(validManifest(), "", f.key)
+	wantErr(t, err, ErrConfig)
+	_, err = Sign(validManifest(), "k1", brokenSigner{pub: "not a key"})
+	wantErr(t, err, ErrSignature)
+	_, err = Sign(validManifest(), "k1", brokenSigner{pub: pub})
+	wantErr(t, err, ErrSignature)
+}

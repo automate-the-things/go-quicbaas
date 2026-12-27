@@ -40,10 +40,14 @@ var systemAdminCommands = map[string]bool{
 }
 
 // isSystemAdminCommand reports whether args invoke a system-admin
-// control-plane command group.
+// control-plane command group. A system-admin verb (systemAdminVerbs) runs as
+// the system admin even though its group stays with the tenant admin.
 func isSystemAdminCommand(args []string) bool {
 	if len(args) < 2 {
 		return false
+	}
+	if isSystemAdminVerb(args) {
+		return true
 	}
 	if isTenantDataRead(args) {
 		return false

@@ -17,6 +17,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -25,13 +26,10 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/jeremyhahn/go-objstore/pkg/common"
-	"github.com/jeremyhahn/go-objstore/pkg/factory"
-
-	// Register local storage backend (always available).
-	_ "github.com/jeremyhahn/go-objstore/pkg/local"
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	api "github.com/jeremyhahn/go-quicbaas/pkg/api"
+	"github.com/jeremyhahn/go-quicbaas/pkg/objectstore"
 )
 
 // LocalStorage implements StorageBackend for local filesystem storage.
@@ -51,17 +49,101 @@ func NewLocalStorage(basePath string) (*LocalStorage, error) {
 	}, nil
 }
 
+// backupDir returns the directory for id under basePath. It refuses an invalid ID, and a path whose cleaned or symlink-resolved form is not under the resolved base directory.
+func (s *LocalStorage) backupDir(id string) (string, error) {
+	if err := ValidateBackupID(id); err != nil {
+		return "", err
+	}
+	base, err := filepath.EvalSymlinks(filepath.Clean(s.basePath))
+	if err != nil {
+		return "", api.NewOperationFailedError("resolve backup directory", err)
+	}
+	dir := filepath.Clean(filepath.Join(base, id))
+	if !strings.HasPrefix(dir, base+string(filepath.Separator)) {
+		return "", &BackupPathError{ID: id}
+	}
+	if _, err := os.Lstat(dir); err == nil {
+		real, err := filepath.EvalSymlinks(dir)
+		if err != nil || !strings.HasPrefix(real, base+string(filepath.Separator)) {
+			return "", &BackupPathError{ID: id}
+		}
+	}
+	return dir, nil
+}
+
+// checkBackupFile refuses an existing <dir>/<name> that is a symlink or not
+// a regular file. A missing file is not an error.
+func checkBackupFile(dir, id, name string) error {
+	fi, err := os.Lstat(filepath.Join(dir, name))
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return api.NewOperationFailedError("stat backup file", err)
+	}
+	if !fi.Mode().IsRegular() {
+		return &BackupPathError{ID: id}
+	}
+	return nil
+}
+
+// openBackupFile opens <dir>/<name> only when it is a regular file inside
+// dir. The open goes through an os.Root, so a symlink swapped in after the
+// check cannot leave dir; a file opened for reading is checked again.
+func openBackupFile(dir, id, name string, flag int) (*os.File, error) {
+	if err := checkBackupFile(dir, id, name); err != nil {
+		return nil, err
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	file, err := root.OpenFile(name, flag, 0o666)
+	if err != nil {
+		return nil, err
+	}
+	if flag&(os.O_WRONLY|os.O_RDWR) == 0 {
+		fi, err := file.Stat()
+		if err != nil {
+			_ = file.Close()
+			return nil, err
+		}
+		if !fi.Mode().IsRegular() {
+			_ = file.Close()
+			return nil, &BackupPathError{ID: id}
+		}
+	}
+	return file, nil
+}
+
+// isBackupPathError reports whether err is a *BackupPathError.
+func isBackupPathError(err error) bool {
+	var pathErr *BackupPathError
+	return errors.As(err, &pathErr)
+}
+
 // Upload uploads a backup to local storage.
 func (s *LocalStorage) Upload(ctx context.Context, backup *Backup, reader io.Reader) error {
 	// Create backup directory
-	backupDir := filepath.Join(s.basePath, backup.ID)
+	backupDir, err := s.backupDir(backup.ID)
+	if err != nil {
+		return err
+	}
 	if err := os.MkdirAll(backupDir, 0o750); err != nil {
 		return api.NewOperationFailedError("create backup directory", err)
 	}
 
+	// Refuse a symlinked or non-regular file before writing either one.
+	if err := checkBackupFile(backupDir, backup.ID, "data"); err != nil {
+		return api.NewOperationFailedError("create data file", err)
+	}
+	if err := checkBackupFile(backupDir, backup.ID, "metadata.json"); err != nil {
+		return api.NewOperationFailedError("create metadata file", err)
+	}
+
 	// Write backup data
-	dataPath := filepath.Join(backupDir, "data")
-	dataFile, err := os.Create(dataPath)
+	dataFile, err := openBackupFile(backupDir, backup.ID, "data", os.O_WRONLY|os.O_CREATE|os.O_TRUNC)
 	if err != nil {
 		return api.NewOperationFailedError("create data file", err)
 	}
@@ -74,8 +156,7 @@ func (s *LocalStorage) Upload(ctx context.Context, backup *Backup, reader io.Rea
 	backup.Size = size
 
 	// Write metadata
-	metadataPath := filepath.Join(backupDir, "metadata.json")
-	metadataFile, err := os.Create(metadataPath)
+	metadataFile, err := openBackupFile(backupDir, backup.ID, "metadata.json", os.O_WRONLY|os.O_CREATE|os.O_TRUNC)
 	if err != nil {
 		return api.NewOperationFailedError("create metadata file", err)
 	}
@@ -83,7 +164,7 @@ func (s *LocalStorage) Upload(ctx context.Context, backup *Backup, reader io.Rea
 
 	encoder := json.NewEncoder(metadataFile)
 	encoder.SetIndent("", "  ")
-	if err := encoder.Encode(backup); err != nil {
+	if err := encoder.Encode(backupMetadataOnly(backup)); err != nil {
 		return api.NewEncodeError("backup.LocalStorage.Upload", "metadata", err)
 	}
 
@@ -92,9 +173,15 @@ func (s *LocalStorage) Upload(ctx context.Context, backup *Backup, reader io.Rea
 
 // Download downloads a backup from local storage.
 func (s *LocalStorage) Download(ctx context.Context, backupID string) (io.ReadCloser, error) {
-	dataPath := filepath.Join(s.basePath, backupID, "data")
-	file, err := os.Open(dataPath)
+	backupDir, err := s.backupDir(backupID)
 	if err != nil {
+		return nil, err
+	}
+	file, err := openBackupFile(backupDir, backupID, "data", os.O_RDONLY)
+	if err != nil {
+		if isBackupPathError(err) {
+			return nil, err
+		}
 		if os.IsNotExist(err) {
 			return nil, api.NewNotFoundError("backup", backupID)
 		}
@@ -106,7 +193,10 @@ func (s *LocalStorage) Download(ctx context.Context, backupID string) (io.ReadCl
 
 // Delete removes a backup from local storage.
 func (s *LocalStorage) Delete(ctx context.Context, backupID string) error {
-	backupDir := filepath.Join(s.basePath, backupID)
+	backupDir, err := s.backupDir(backupID)
+	if err != nil {
+		return err
+	}
 	if err := os.RemoveAll(backupDir); err != nil {
 		return api.NewOperationFailedError("delete backup", err)
 	}
@@ -123,6 +213,11 @@ func (s *LocalStorage) List(ctx context.Context, limit int, nextToken string) (*
 	var backups []*Backup
 	for _, entry := range entries {
 		if !entry.IsDir() {
+			continue
+		}
+
+		// Skip names that are not valid backup IDs or resolve outside the base directory
+		if _, err := s.backupDir(entry.Name()); err != nil {
 			continue
 		}
 
@@ -165,9 +260,15 @@ func (s *LocalStorage) List(ctx context.Context, limit int, nextToken string) (*
 
 // GetMetadata retrieves metadata for a specific backup.
 func (s *LocalStorage) GetMetadata(ctx context.Context, backupID string) (*Backup, error) {
-	metadataPath := filepath.Join(s.basePath, backupID, "metadata.json")
-	file, err := os.Open(metadataPath)
+	backupDir, err := s.backupDir(backupID)
 	if err != nil {
+		return nil, err
+	}
+	file, err := openBackupFile(backupDir, backupID, "metadata.json", os.O_RDONLY)
+	if err != nil {
+		if isBackupPathError(err) {
+			return nil, err
+		}
 		if os.IsNotExist(err) {
 			return nil, api.NewNotFoundError("backup", backupID)
 		}
@@ -188,10 +289,11 @@ func (s *LocalStorage) Close() error {
 	return nil
 }
 
-// NewStorageBackend creates a storage backend using go-objstore factory.
-// This returns go-objstore's common.Storage interface directly.
+// NewStorageBackend creates the backup object store. Storage goes through
+// go-qrdb's sdk/go object-storage engine, which resolves the provider and
+// keeps object keys verbatim.
 // Supported backends: local, s3, minio, gcs, azure, mock (for testing).
-func NewStorageBackend(config *Config) (common.Storage, error) {
+func NewStorageBackend(config *Config) (ObjectStore, error) {
 	backendType := strings.ToLower(config.StorageBackend)
 
 	// Handle mock backend for testing
@@ -213,19 +315,21 @@ func NewStorageBackend(config *Config) (common.Storage, error) {
 			config.StorageBackend+" (supported: "+strings.Join(supportedBackends, ", ")+")")
 	}
 
-	factoryType := backendType
-
-	// Create storage using go-objstore factory
 	settings, err := objstoreBackendSettings(backendType, config.StorageConfig)
 	if err != nil {
 		return nil, err
 	}
-	storage, err := factory.NewStorage(factoryType, settings)
+	store, err := objectstore.New(backendType, settings)
 	if err != nil {
+		var unsupported *qrdbsdk.ObjStoreUnsupportedProviderError
+		if errors.As(err, &unsupported) {
+			return nil, api.NewUnsupportedValueError("backup.NewStorageBackend", "storage backend",
+				backendType+" (not compiled into this build; build with its storage tag)")
+		}
 		return nil, api.NewOperationFailedError("create storage backend", err)
 	}
 
-	return storage, nil
+	return store, nil
 }
 
 // objstoreKeyAliases maps the snake_case keys QuicBaaS backup configs use
@@ -346,13 +450,11 @@ func objstoreBackendSettings(backendType string, settings map[string]string) (ma
 	return out, nil
 }
 
-// MockStorage implements both common.Storage and the backup-specific StorageBackend interface for testing.
+// MockStorage implements both ObjectStore and the backup-specific StorageBackend interface for testing.
 // It provides in-memory storage for unit tests.
 type MockStorage struct {
 	mu       sync.RWMutex
 	data     map[string][]byte
-	metadata map[string]*common.Metadata
-	policies map[string]common.LifecyclePolicy
 	settings map[string]string
 
 	// Backup-specific storage
@@ -363,14 +465,12 @@ type MockStorage struct {
 func NewMockStorage() *MockStorage {
 	return &MockStorage{
 		data:     make(map[string][]byte),
-		metadata: make(map[string]*common.Metadata),
-		policies: make(map[string]common.LifecyclePolicy),
 		settings: make(map[string]string),
 		backups:  make(map[string]*Backup),
 	}
 }
 
-// common.Storage interface implementation
+// object-store interface implementation
 
 // Configure configures the storage backend with the provided settings.
 func (s *MockStorage) Configure(settings map[string]string) error {
@@ -390,28 +490,17 @@ func (s *MockStorage) Put(key string, data io.Reader) error {
 
 // PutWithContext stores data with the given key using the provided context.
 func (s *MockStorage) PutWithContext(ctx context.Context, key string, data io.Reader) error {
-	return s.PutWithMetadata(ctx, key, data, nil)
-}
-
-// PutWithMetadata stores data with the given key and metadata.
-func (s *MockStorage) PutWithMetadata(ctx context.Context, key string, data io.Reader, metadata *common.Metadata) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	// Read all data
 	b, err := io.ReadAll(data)
 	if err != nil {
-		return api.NewReadError("backup.MockStorage.PutWithMetadata", "data", err)
+		return api.NewReadError("backup.MockStorage.PutWithContext", "data", err)
 	}
 
 	// Store data
 	s.data[key] = b
-
-	// Store metadata if provided
-	if metadata != nil {
-		s.metadata[key] = metadata
-	}
-
 	return nil
 }
 
@@ -433,46 +522,12 @@ func (s *MockStorage) GetWithContext(ctx context.Context, key string) (io.ReadCl
 	return io.NopCloser(bytes.NewReader(data)), nil
 }
 
-// GetMetadata retrieves metadata for the given key (common.Storage interface).
-// For backup-specific metadata retrieval, use GetBackupMetadata instead.
-func (s *MockStorage) GetMetadata(ctx context.Context, key string) (*common.Metadata, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-
-	// Check if key exists
-	if _, ok := s.data[key]; !ok {
-		return nil, api.NewNotFoundError("key", key)
-	}
-
-	// Return metadata if it exists, otherwise return empty metadata
-	if metadata, ok := s.metadata[key]; ok {
-		return metadata, nil
-	}
-
-	return &common.Metadata{}, nil
-}
-
-// UpdateMetadata updates metadata for the given key.
-func (s *MockStorage) UpdateMetadata(ctx context.Context, key string, metadata *common.Metadata) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	// Check if key exists
-	if _, ok := s.data[key]; !ok {
-		return api.NewNotFoundError("key", key)
-	}
-
-	s.metadata[key] = metadata
-	return nil
-}
-
-// Delete removes data for the given key (common.Storage interface).
+// Delete removes data for the given key (object-store interface).
 func (s *MockStorage) Delete(key string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	delete(s.data, key)
-	delete(s.metadata, key)
 	delete(s.backups, key)
 	return nil
 }
@@ -491,7 +546,7 @@ func (s *MockStorage) Exists(ctx context.Context, key string) (bool, error) {
 	return ok, nil
 }
 
-// List returns all keys with the given prefix (common.Storage interface).
+// List returns all keys with the given prefix (object-store interface).
 func (s *MockStorage) List(prefix string) ([]string, error) {
 	return s.ListWithContext(context.Background(), prefix)
 }
@@ -512,120 +567,9 @@ func (s *MockStorage) ListWithContext(ctx context.Context, prefix string) ([]str
 	return keys, nil
 }
 
-// ListWithOptions returns keys with the given options.
-func (s *MockStorage) ListWithOptions(ctx context.Context, opts *common.ListOptions) (*common.ListResult, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-
-	prefix := ""
-	if opts != nil && opts.Prefix != "" {
-		prefix = opts.Prefix
-	}
-
-	var keys []string
-	for key := range s.data {
-		if strings.HasPrefix(key, prefix) {
-			keys = append(keys, key)
-		}
-	}
-
-	sort.Strings(keys)
-
-	// Apply pagination
-	maxResults := 1000
-	if opts != nil && opts.MaxResults > 0 {
-		maxResults = opts.MaxResults
-	}
-
-	startIdx := 0
-	if opts != nil && opts.ContinueFrom != "" {
-		// Find the index after the continuation token
-		for i, key := range keys {
-			if key == opts.ContinueFrom {
-				startIdx = i + 1
-				break
-			}
-		}
-	}
-
-	endIdx := startIdx + maxResults
-	if endIdx > len(keys) {
-		endIdx = len(keys)
-	}
-
-	// Build ObjectInfo list
-	objects := make([]*common.ObjectInfo, 0, endIdx-startIdx)
-	for i := startIdx; i < endIdx; i++ {
-		key := keys[i]
-		meta := s.metadata[key]
-		if meta == nil {
-			meta = &common.Metadata{}
-		}
-		objects = append(objects, &common.ObjectInfo{
-			Key:      key,
-			Metadata: meta,
-		})
-	}
-
-	result := &common.ListResult{
-		Objects:   objects,
-		Truncated: endIdx < len(keys),
-	}
-
-	if result.Truncated {
-		result.NextToken = keys[endIdx-1]
-	}
-
-	return result, nil
-}
-
-// Archive archives the key to the destination archiver.
-func (s *MockStorage) Archive(key string, destination common.Archiver) error {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-
-	data, ok := s.data[key]
-	if !ok {
-		return api.NewNotFoundError("key", key)
-	}
-
-	return destination.Put(key, bytes.NewReader(data))
-}
-
-// AddPolicy adds a lifecycle policy.
-func (s *MockStorage) AddPolicy(policy common.LifecyclePolicy) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	s.policies[policy.ID] = policy
-	return nil
-}
-
-// RemovePolicy removes a lifecycle policy by ID.
-func (s *MockStorage) RemovePolicy(id string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	delete(s.policies, id)
-	return nil
-}
-
-// GetPolicies returns all lifecycle policies.
-func (s *MockStorage) GetPolicies() ([]common.LifecyclePolicy, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-
-	policies := make([]common.LifecyclePolicy, 0, len(s.policies))
-	for _, policy := range s.policies {
-		policies = append(policies, policy)
-	}
-
-	return policies, nil
-}
-
 // Backup-specific interface methods for test compatibility.
 // These methods use the backup-specific types and may have overlapping functionality
-// with common.Storage methods but with different signatures.
+// with object-store methods but with different signatures.
 
 // Upload uploads a backup to storage.
 func (s *MockStorage) Upload(ctx context.Context, backup *Backup, reader io.Reader) error {
@@ -694,7 +638,6 @@ func (s *MockStorage) DeleteBackup(ctx context.Context, backupID string) error {
 
 	delete(s.backups, backupID)
 	delete(s.data, backupID)
-	delete(s.metadata, backupID)
 	return nil
 }
 

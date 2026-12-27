@@ -22,6 +22,7 @@ import (
 	"io"
 	"os"
 	"path"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -30,8 +31,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/robfig/cron/v3"
-
-	"github.com/jeremyhahn/go-objstore/pkg/common"
 
 	api "github.com/jeremyhahn/go-quicbaas/pkg/api"
 	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
@@ -48,8 +47,8 @@ type BackupManager struct {
 	config  *Config
 	storage interfaces.Storage
 	raft    interfaces.RaftNode
-	backend common.Storage // go-objstore storage facade
-	prefix  string         // key prefix for backup storage
+	backend ObjectStore // backup object store (go-qrdb object-storage engine)
+	prefix  string      // key prefix for backup storage
 	logger  *logger.Logger
 	metrics *backupMetrics
 
@@ -123,7 +122,7 @@ func NewBackupManager(
 		return nil, api.NewOperationFailedError("create work directory", err)
 	}
 
-	// Create storage backend using go-objstore factory
+	// Create the backup object store through go-qrdb's object-storage engine
 	backend, err := NewStorageBackend(config)
 	if err != nil {
 		return nil, api.NewOperationFailedError("create storage backend", err)
@@ -133,6 +132,12 @@ func NewBackupManager(
 	prefix := config.StorageConfig["prefix"]
 	if prefix == "" {
 		prefix = "backups"
+	}
+	if err := ValidateBackupPrefix(prefix); err != nil {
+		if closer, ok := backend.(io.Closer); ok {
+			_ = closer.Close()
+		}
+		return nil, &InvalidConfigError{Field: "storage_config.prefix", Message: "invalid prefix", Cause: err}
 	}
 
 	bm := &BackupManager{
@@ -316,37 +321,44 @@ func (m *BackupManager) CreateBackup(ctx context.Context, backupType BackupType)
 	// Serialize backup to buffer
 	var buf bytes.Buffer
 
-	// Apply compression
-	compressor, err := NewCompressor(backup.Compression)
-	if err != nil {
-		m.metrics.backupErrors.Inc()
-		return nil, api.NewOperationFailedError("create compressor", err)
-	}
-
-	compressedWriter, err := compressor.Compress(&buf)
-	if err != nil {
-		m.metrics.backupErrors.Inc()
-		return nil, api.NewOperationFailedError("create compressed writer", err)
-	}
-
-	// Apply encryption
+	// Compress, then encrypt: the stored object is encrypt(compress(payload)),
+	// which RestoreBackup and VerifyBackup undo as decompress(decrypt(object)).
 	encryptor, err := NewEncryptor(backup.Encryption, m.config.EncryptionKey)
 	if err != nil {
 		m.metrics.backupErrors.Inc()
 		return nil, api.NewOperationFailedError("create encryptor", err)
 	}
 
-	encryptedWriter, err := encryptor.Encrypt(compressedWriter)
+	encryptedWriter, err := encryptor.Encrypt(&buf)
 	if err != nil {
 		m.metrics.backupErrors.Inc()
 		return nil, api.NewOperationFailedError("create encrypted writer", err)
 	}
 
+	compressor, err := NewCompressor(backup.Compression)
+	if err != nil {
+		m.metrics.backupErrors.Inc()
+		return nil, api.NewOperationFailedError("create compressor", err)
+	}
+
+	compressedWriter, err := compressor.Compress(encryptedWriter)
+	if err != nil {
+		m.metrics.backupErrors.Inc()
+		return nil, api.NewOperationFailedError("create compressed writer", err)
+	}
+
 	// Write backup data
-	encoder := json.NewEncoder(encryptedWriter)
+	encoder := json.NewEncoder(compressedWriter)
 	if err := encoder.Encode(backup); err != nil {
 		m.metrics.backupErrors.Inc()
 		return nil, api.NewEncodeError("backup.CreateBackup", "backup", err)
+	}
+
+	// Close the compressor first so its trailer reaches the encryptor, then the
+	// encryptor, which seals everything it buffered into buf.
+	if err := compressedWriter.Close(); err != nil {
+		m.metrics.backupErrors.Inc()
+		return nil, api.NewOperationFailedError("close compressed writer", err)
 	}
 
 	if err := encryptedWriter.Close(); err != nil {
@@ -354,16 +366,11 @@ func (m *BackupManager) CreateBackup(ctx context.Context, backupType BackupType)
 		return nil, api.NewOperationFailedError("close encrypted writer", err)
 	}
 
-	if err := compressedWriter.Close(); err != nil {
-		m.metrics.backupErrors.Inc()
-		return nil, api.NewOperationFailedError("close compressed writer", err)
-	}
-
 	// Compute checksum
 	backup.Checksum = ComputeChecksum(buf.Bytes())
 	backup.Size = int64(buf.Len())
 
-	// Upload to storage backend using go-objstore
+	// Upload to storage backend
 	if err := m.uploadBackup(ctx, backup, &buf); err != nil {
 		m.metrics.backupErrors.Inc()
 		return nil, api.NewOperationFailedError("upload backup", err)
@@ -464,6 +471,10 @@ func (m *BackupManager) RestoreBackup(ctx context.Context, backupID string, opts
 	}
 	m.mu.RUnlock()
 
+	if err := ValidateBackupID(backupID); err != nil {
+		return err
+	}
+
 	if opts == nil {
 		opts = &RestoreOptions{
 			VerifyChecksum: true,
@@ -476,7 +487,7 @@ func (m *BackupManager) RestoreBackup(ctx context.Context, backupID string, opts
 		"backup_id": backupID,
 	}).Info("Starting restore")
 
-	// Download backup using go-objstore
+	// Download backup
 	reader, err := m.downloadBackup(ctx, backupID)
 	if err != nil {
 		m.metrics.restoreErrors.Inc()
@@ -655,6 +666,10 @@ func (m *BackupManager) VerifyBackup(ctx context.Context, backupID string) (*Ver
 	}
 	m.mu.RUnlock()
 
+	if err := ValidateBackupID(backupID); err != nil {
+		return nil, err
+	}
+
 	m.logger.WithField("backup_id", backupID).Info("Starting backup verification")
 
 	result := &VerificationResult{
@@ -663,22 +678,33 @@ func (m *BackupManager) VerifyBackup(ctx context.Context, backupID string) (*Ver
 		Errors:        make([]string, 0),
 	}
 
-	// Step 1: Load backup metadata from storage using go-objstore
+	// Step 1: Load backup metadata from storage
 	metadata, err := m.getBackupMetadata(ctx, backupID)
 	if err != nil {
 		result.Valid = false
 		result.ChecksumValid = false
+		// Metadata that was read but does not decode is a corrupt
+		// backup, not a storage failure: StorageError stays nil so
+		// callers do not retry or report the store as unreachable.
+		var decodeErr *api.DecodeError
+		if errors.As(err, &decodeErr) {
+			result.Message = "backup metadata is corrupt"
+			result.Errors = append(result.Errors, fmt.Sprintf("metadata error: %v", err))
+			return result, nil
+		}
 		result.Message = "Failed to load backup metadata"
+		result.StorageError = err
 		result.Errors = append(result.Errors, fmt.Sprintf("metadata error: %v", err))
 		return result, nil
 	}
 
-	// Step 2: Verify backup files exist using go-objstore
+	// Step 2: Verify backup files exist
 	reader, err := m.downloadBackup(ctx, backupID)
 	if err != nil {
 		result.Valid = false
 		result.ChecksumValid = false
 		result.Message = "Backup files not found or inaccessible"
+		result.StorageError = err
 		result.Errors = append(result.Errors, fmt.Sprintf("download error: %v", err))
 		return result, nil
 	}
@@ -690,6 +716,7 @@ func (m *BackupManager) VerifyBackup(ctx context.Context, backupID string) (*Ver
 		result.Valid = false
 		result.ChecksumValid = false
 		result.Message = "Failed to read backup data"
+		result.StorageError = err
 		result.Errors = append(result.Errors, fmt.Sprintf("read error: %v", err))
 		return result, nil
 	}
@@ -829,6 +856,10 @@ func (m *BackupManager) DeleteBackup(ctx context.Context, backupID string) error
 	}
 	m.mu.RUnlock()
 
+	if err := ValidateBackupID(backupID); err != nil {
+		return err
+	}
+
 	m.logger.WithField("backup_id", backupID).Info("Deleting backup")
 
 	if err := m.deleteBackup(ctx, backupID); err != nil {
@@ -852,7 +883,7 @@ func (m *BackupManager) ApplyRetentionPolicy(ctx context.Context) error {
 		"max_age":     policy.MaxAge,
 	}).Info("Applying retention policy")
 
-	// List all backups using go-objstore
+	// List all backups
 	backups, err := m.listBackups(ctx, 0, "")
 	if err != nil {
 		return &RetentionPolicyError{
@@ -1077,10 +1108,8 @@ func (m *BackupManager) Close() error {
 		}
 	}
 
-	// Clean up work directory
-	if err := os.RemoveAll(m.config.WorkDir); err != nil {
-		m.logger.WithError(err).Warn("Failed to clean up work directory")
-	}
+	// The work directory is never removed: an earlier release stored local
+	// backups there, and a storage path may reach into it.
 
 	m.logger.Info("Backup manager closed")
 
@@ -1169,7 +1198,49 @@ func readUint32(r io.Reader) (uint32, error) {
 	return uint32(buf[0])<<24 | uint32(buf[1])<<16 | uint32(buf[2])<<8 | uint32(buf[3]), nil
 }
 
-// Storage helper methods using go-objstore common.Storage directly
+// Storage helper methods over the backup ObjectStore
+
+// backupIDPattern accepts every ID the manager generates (backup-<uuid>) and every simple name, and nothing that path.Join could resolve outside the prefix.
+var backupIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
+
+// ValidateBackupID returns an *InvalidBackupIDError unless id is a single safe name.
+func ValidateBackupID(id string) error {
+	if !backupIDPattern.MatchString(id) {
+		return &InvalidBackupIDError{ID: id}
+	}
+	return nil
+}
+
+// ValidateBackupPrefix returns an *InvalidBackupPrefixError unless every '/'-separated part of prefix is a safe name.
+func ValidateBackupPrefix(prefix string) error {
+	if prefix == "" {
+		return &InvalidBackupPrefixError{Prefix: prefix}
+	}
+	for _, part := range strings.Split(prefix, "/") {
+		if !backupIDPattern.MatchString(part) {
+			return &InvalidBackupPrefixError{Prefix: prefix}
+		}
+	}
+	return nil
+}
+
+// backupMetadataOnly returns the copy of a backup that is stored as metadata.json: every shard keeps its ID, index, term, checksum and size but not its Data, which is stored only in the data object (encrypted when the backup is). It never modifies b.
+func backupMetadataOnly(b *Backup) *Backup {
+	meta := *b
+	if b.Shards != nil {
+		meta.Shards = make(map[uint64]*ShardSnapshot, len(b.Shards))
+		for id, shard := range b.Shards {
+			if shard == nil {
+				meta.Shards[id] = nil
+				continue
+			}
+			copied := *shard
+			copied.Data = nil
+			meta.Shards[id] = &copied
+		}
+	}
+	return &meta
+}
 
 // dataKey returns the storage key for backup data.
 func (m *BackupManager) dataKey(backupID string) string {
@@ -1186,6 +1257,9 @@ func (m *BackupManager) uploadBackup(ctx context.Context, backup *Backup, reader
 	if backup == nil {
 		return api.NewRequiredFieldError("backup")
 	}
+	if err := ValidateBackupID(backup.ID); err != nil {
+		return err
+	}
 	if reader == nil {
 		return api.NewRequiredFieldError("reader")
 	}
@@ -1196,14 +1270,19 @@ func (m *BackupManager) uploadBackup(ctx context.Context, backup *Backup, reader
 	}
 
 	// Upload metadata
-	metadataBytes, err := json.Marshal(backup)
+	metadataBytes, err := json.Marshal(backupMetadataOnly(backup))
 	if err != nil {
 		return api.NewOperationFailedError("marshal backup metadata", err)
 	}
 
 	if err := m.backend.PutWithContext(ctx, m.metadataKey(backup.ID), bytes.NewReader(metadataBytes)); err != nil {
-		// Try to clean up data if metadata upload fails
-		if cleanupErr := m.backend.DeleteWithContext(ctx, m.dataKey(backup.ID)); cleanupErr != nil {
+		// Try to clean up data if metadata upload fails. The cleanup runs on
+		// a context of its own: the metadata Put may have failed because
+		// ctx was canceled, and a delete on that ctx would return at once
+		// and leave an orphan data object.
+		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		defer cancel()
+		if cleanupErr := m.backend.DeleteWithContext(cctx, m.dataKey(backup.ID)); cleanupErr != nil {
 			m.logger.WithError(cleanupErr).Warn("Failed to clean up backup data after metadata upload failure")
 		}
 		return api.NewOperationFailedError("upload backup metadata", err)
@@ -1216,6 +1295,9 @@ func (m *BackupManager) uploadBackup(ctx context.Context, backup *Backup, reader
 func (m *BackupManager) downloadBackup(ctx context.Context, backupID string) (io.ReadCloser, error) {
 	if backupID == "" {
 		return nil, api.NewRequiredFieldError("backup ID")
+	}
+	if err := ValidateBackupID(backupID); err != nil {
+		return nil, err
 	}
 
 	reader, err := m.backend.GetWithContext(ctx, m.dataKey(backupID))
@@ -1231,10 +1313,18 @@ func (m *BackupManager) deleteBackup(ctx context.Context, backupID string) error
 	if backupID == "" {
 		return api.NewRequiredFieldError("backup ID")
 	}
+	if err := ValidateBackupID(backupID); err != nil {
+		return err
+	}
 
 	// Delete metadata first, then data
 	if err := m.backend.DeleteWithContext(ctx, m.metadataKey(backupID)); err != nil {
-		m.logger.WithError(err).Warn("Failed to delete backup metadata")
+		// Keep the data while the metadata still lists the backup; only an already absent metadata object lets the data delete go on.
+		exists, existsErr := m.objectExists(ctx, m.metadataKey(backupID))
+		if existsErr != nil || exists {
+			return api.NewOperationFailedError("delete backup metadata", err)
+		}
+		m.logger.WithError(err).Warn("Backup metadata already absent, deleting backup data")
 	}
 
 	if err := m.backend.DeleteWithContext(ctx, m.dataKey(backupID)); err != nil {
@@ -1244,8 +1334,31 @@ func (m *BackupManager) deleteBackup(ctx context.Context, backupID string) error
 	return nil
 }
 
+// objectExists reports whether the backup store holds an object at key.
+// The store has no existence call, so it lists the key as a prefix and
+// looks for an exact match.
+func (m *BackupManager) objectExists(ctx context.Context, key string) (bool, error) {
+	keys, err := m.backend.ListWithContext(ctx, key)
+	if err != nil {
+		return false, err
+	}
+	for _, k := range keys {
+		if k == key {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 // listBackups returns a list of available backups.
 func (m *BackupManager) listBackups(ctx context.Context, limit int, nextToken string) (*BackupList, error) {
+	// NewBackupManager never leaves the prefix empty; a manager built
+	// without one lists from the store root, which needs no check.
+	if m.prefix != "" {
+		if err := ValidateBackupPrefix(m.prefix); err != nil {
+			return nil, err
+		}
+	}
 	// List all metadata files
 	prefix := m.prefix
 	if prefix != "" && !strings.HasSuffix(prefix, "/") {
@@ -1320,6 +1433,9 @@ func (m *BackupManager) listBackups(ctx context.Context, limit int, nextToken st
 func (m *BackupManager) getBackupMetadata(ctx context.Context, backupID string) (*Backup, error) {
 	if backupID == "" {
 		return nil, api.NewRequiredFieldError("backup ID")
+	}
+	if err := ValidateBackupID(backupID); err != nil {
+		return nil, err
 	}
 
 	reader, err := m.backend.GetWithContext(ctx, m.metadataKey(backupID))

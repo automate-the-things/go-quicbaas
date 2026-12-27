@@ -200,6 +200,18 @@ func (p *pipelineImpl) executePipeline(ctx context.Context, query string, opts Q
 	}
 	vectorSearchTime := time.Since(vectorStart)
 
+	// The similarity threshold applies to the vector scores, before ranking:
+	// fused ranking scores (RRF) are on another scale.
+	if opts.MinScore > 0 {
+		filtered := make([]Result, 0, len(vectorResults))
+		for _, r := range vectorResults {
+			if r.Score >= opts.MinScore {
+				filtered = append(filtered, r)
+			}
+		}
+		vectorResults = filtered
+	}
+
 	// Handle empty vector search results - return early with empty response
 	if len(vectorResults) == 0 {
 		return &QueryResponse{
@@ -215,22 +227,22 @@ func (p *pipelineImpl) executePipeline(ctx context.Context, query string, opts Q
 
 	// Step 3: Rank results (includes keyword scoring and fusion)
 	rankStart := time.Now()
-	rankedResults, err := p.ranker.Rank(ctx, query, vectorResults, nil)
+	// Per-query weights override the ranker's configured fusion weights
+	// when the ranker supports them; zero weights keep the configured ones.
+	var rankedResults []Result
+	if wr, ok := p.ranker.(WeightedRanker); ok && (opts.VectorWeight != 0 || opts.KeywordWeight != 0) {
+		rankedResults, err = wr.RankWeighted(ctx, query, vectorResults, nil, opts.VectorWeight, opts.KeywordWeight)
+	} else {
+		rankedResults, err = p.ranker.Rank(ctx, query, vectorResults, nil)
+	}
 	if err != nil {
 		return nil, NewPipelineError(err, "ranker", "rank", nil)
 	}
 	rankTime := time.Since(rankStart)
 
-	// Filter by MinScore after ranking
-	if opts.MinScore > 0 {
-		filteredResults := make([]Result, 0, len(rankedResults))
-		for _, r := range rankedResults {
-			if r.Score >= opts.MinScore {
-				filteredResults = append(filteredResults, r)
-			}
-		}
-		rankedResults = filteredResults
-	}
+	// The ranker decides the order; each result reports its similarity on
+	// the scale MinScore and the API document, not the fused ranking score.
+	reportSimilarityScores(rankedResults, vectorResults)
 
 	// Limit to TopK
 	if len(rankedResults) > opts.TopK {
@@ -294,6 +306,23 @@ func (p *pipelineImpl) executePipeline(ctx context.Context, query string, opts Q
 	}
 
 	return response, nil
+}
+
+// reportSimilarityScores keeps the ranker's order and its score as RankScore,
+// and sets each ranked result's Score to that result's own vector
+// similarity. Fused ranking scores (RRF, about 1/60) are on another scale
+// than the 0-1 similarity that MinScore filters and the API reports, and a
+// result's similarity never depends on the results ranked around it. A
+// ranked result with no vector similarity reports 0.
+func reportSimilarityScores(ranked, vectorResults []Result) {
+	similarity := make(map[string]float32, len(vectorResults))
+	for _, r := range vectorResults {
+		similarity[r.ID] = r.Score
+	}
+	for i := range ranked {
+		ranked[i].RankScore = ranked[i].Score
+		ranked[i].Score = similarity[ranked[i].ID]
+	}
 }
 
 // applyDefaults applies default values to query options.
