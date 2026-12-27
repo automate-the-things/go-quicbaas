@@ -375,7 +375,7 @@ runs in a console's origin.
 - That origin is a host name of the plugin's own on a content domain:
   `<label>.<content domain>`. The content domain is a setting of the
   deployment, a trusted domain kept apart from every console's host name;
-  it is refused when it is a console's host or under one, and a different
+  it is refused when it is a console's host, under one or over one, and a different
   registered domain is recommended. The platform issues the certificate
   through go-xkms and publishes the name through row `dns`. A local install
   uses names under `localhost`. A deployment with no content domain serves
@@ -394,7 +394,10 @@ runs in a console's origin.
   and the signed-in user. The plugin never sees the console's session. Each
   call is authorized as §5 states.
 - A method marked destructive in its proto is refused by the host without a
-  confirmation the console itself draws, naming the plugin.
+  confirmation the console itself draws, naming the plugin. The host holds
+  the call, tells the console that opened the token, and runs it only after
+  an answer given with the user's own session for that one request; with no
+  answer in two minutes the call ends in a typed error.
 - Console chrome, the catalog and every permission prompt are core screens.
 
 The bridge is a fixed set of messages between console and frame; a message of
@@ -469,7 +472,8 @@ Secrets (row `plugin-secrets`, plan [3814](../plans/3814.md)):
   control plane. A tenant administrator stores it in the tenant's secret
   store and binds it to the plugin; the plugin holds a handle.
 - A stored secret is used in two ways, and the manifest declares which
-  beside the handle:
+  beside the handle. For sign it also names the key's type and, where the
+  scheme needs one, a fixed prefix put before the value at import:
 
   | Use | What happens | What the plugin holds |
   |---|---|---|
