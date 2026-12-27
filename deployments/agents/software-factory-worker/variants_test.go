@@ -31,6 +31,7 @@ var variantDockerfiles = []string{
 	"go-trusted-platform.Dockerfile",
 	"go-xkms.Dockerfile",
 	"trusted-firmware.Dockerfile",
+	"xkey-android.Dockerfile",
 }
 
 // variantFixedPackageFloors is every package the variant vulnerability scan
@@ -360,5 +361,58 @@ func TestTrustedFirmwareVariant_TrivyPinIsTheToolchainPin(t *testing.T) {
 		if strings.Contains(dockerfile, env) {
 			t.Errorf("trusted-firmware.Dockerfile sets %s; the trivy build keeps the default proxy and checksum database", env)
 		}
+	}
+}
+
+// TestXkeyAndroidVariant_PinsAndIsolatesTheKotlinServer proves the variant
+// unpacks only the Kotlin server archive its sha256 pins, labels itself with
+// the base image's languages plus kotlin, and runs its Serena check outside
+// the image's own SERENA_HOME, so no generated configuration is published.
+func TestXkeyAndroidVariant_PinsAndIsolatesTheKotlinServer(t *testing.T) {
+	dockerfile := readVariantDockerfile(t, "xkey-android.Dockerfile")
+	for _, pin := range []string{
+		`(?m)^ARG KOTLIN_LSP_VERSION=[0-9]+\.[0-9]+\.[0-9]+$`,
+		`(?m)^ARG KOTLIN_LSP_SHA256=[0-9a-f]{64}$`,
+	} {
+		if n := len(regexp.MustCompile(pin).FindAllString(dockerfile, -1)); n != 1 {
+			t.Errorf("%d lines match %s, want one", n, pin)
+		}
+	}
+
+	downloads := regexp.MustCompile(`\bcurl -[^;]*;`).FindAllStringIndex(dockerfile, -1)
+	if len(downloads) != 1 {
+		t.Fatalf("the Dockerfile has %d curl downloads, want one", len(downloads))
+	}
+	download := dockerfile[downloads[0][0]:downloads[0][1]]
+	urls := regexp.MustCompile(`[a-z]+://[^"\s]+`).FindAllString(download, -1)
+	if len(urls) != 1 || !strings.HasPrefix(urls[0], "https://") || !strings.Contains(urls[0], "${KOTLIN_LSP_VERSION}") {
+		t.Errorf("curl downloads %q, want one https URL that contains ${KOTLIN_LSP_VERSION}", urls)
+	}
+	checkAt := strings.Index(dockerfile, "python3 -c 'import hashlib")
+	untarAt := strings.Index(dockerfile, "tar -xzf")
+	if checkAt == -1 || untarAt == -1 || !(downloads[0][0] < checkAt && checkAt < untarAt) {
+		t.Errorf("want the curl, then the hashlib check, then tar -xzf; got offsets %d, %d, %d", downloads[0][0], checkAt, untarAt)
+	}
+	if !strings.Contains(dockerfile, `"/tmp/$archive" "${KOTLIN_LSP_SHA256}"; \`) {
+		t.Error("the hashlib check does not compare the archive with ${KOTLIN_LSP_SHA256}")
+	}
+
+	base := regexp.MustCompile(`(?m)^ARG WORKER_LANGUAGES="([^"]*)"$`).FindStringSubmatch(string(Dockerfile))
+	if base == nil {
+		t.Fatal("the base Dockerfile does not declare ARG WORKER_LANGUAGES with a quoted default")
+	}
+	if want := LabelLanguages + `="` + base[1] + ` kotlin"`; !strings.Contains(dockerfile, want) {
+		t.Errorf("the Dockerfile does not carry the label %s", want)
+	}
+
+	exportAt := strings.Index(dockerfile, `export HOME="$fresh_home" SERENA_HOME="$fresh_home/.serena"; \`)
+	serenaAt := strings.Index(dockerfile, `"$serena_python"`)
+	if exportAt == -1 || serenaAt == -1 || exportAt > serenaAt {
+		t.Errorf("want HOME and SERENA_HOME exported before the first $serena_python run; got offsets %d, %d", exportAt, serenaAt)
+	}
+	homeAt := strings.Index(dockerfile, `image_serena_home="$SERENA_HOME"; \`)
+	cleanAt := strings.Index(dockerfile, `test "$(ls -A "$image_serena_home")" = "language_servers"`)
+	if homeAt == -1 || homeAt > exportAt || cleanAt < strings.LastIndex(dockerfile, `"$serena_python"`) {
+		t.Errorf("want the image's SERENA_HOME kept before the export and checked after the last $serena_python run; got offsets %d, %d", homeAt, cleanAt)
 	}
 }
