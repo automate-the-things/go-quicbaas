@@ -1,6 +1,6 @@
 # Plugin capabilities
 
-> **Status: NORMATIVE** · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Last verified: 2026-12-27
 > Planned. Only the part under [On main](#on-main) exists.
 
 ## Scope
@@ -10,7 +10,8 @@ A plugin holds nothing it did not request and nothing a tenant administrator did
 ## On main
 
 - `pkg/policy` stores and verifies signed policy documents ([Policy model](../service-policy/engineering.md)), but it has no `plugin-grant` kind.
-- There is no grant record, no enable verb and no `ext.` role.
+- `pkg/systemunits` derives a role `ext.quicbaas.<name>` for each first-party unit from its manifest's `permissions.calls`, and `StoreRoles` stores it in the system tenant. The server does not call it yet.
+- There is no grant record and no enable verb.
 
 ## Acceptance
 
@@ -26,7 +27,7 @@ A plugin's permissions are ordinary permissions under `ext.<id>.`, registered at
 
 The request, the grant record, its binding and the isolation floors are the capability grant contract ([engineering.md](engineering.md)); egress, mounts, devices and isolation class are bound as signed policy documents (`service-policy`), default deny
 
-The grant's signature scheme is an identified parameter, per the cryptographic agility contract (planned in [go-xkms](https://github.com/automate-the-things/go-xkms/blob/main/docs/README.md)); default envelope: DSSE
+The grant's signature scheme is an identified parameter, per the cryptographic agility contract (planned in [go-xkms](https://github.com/jeremyhahn/go-xkms)); default envelope: DSSE
 
 Acceptance: tests show a call outside the grant refused, a call after the tenant disabled the plugin refused, and two enabling tenants served by two instances
 
