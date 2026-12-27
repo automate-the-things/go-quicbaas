@@ -87,14 +87,6 @@ describe('McpBarrierClient tools', () => {
       want: undefined,
     },
     {
-      name: 'initializeShamir',
-      call: (c) => c.barrier.initializeShamir({ secret: utf8('pw'), threshold: 2, total_shares: 3 }),
-      tool: 'qrdb_barrier_shamir_initialize',
-      args: { secret: 'pw', threshold: 2, total_shares: 3 },
-      reply: { threshold: 2, total_shares: 3, share_count: 3 },
-      want: { threshold: 2, total_shares: 3, share_count: 3 },
-    },
-    {
       name: 'unsealWithShare',
       call: (c) => c.barrier.unsealWithShare({ share: 'share-1' }),
       tool: 'qrdb_barrier_shamir_unseal_share',
@@ -163,7 +155,7 @@ describe('McpBarrierClient tools', () => {
       call: (c) => c.barrier.enableEncryption({ strategy: 'passphrase', passphrase: utf8('pw') }),
       tool: 'qrdb_barrier_enable_encryption',
       args: {
-        target_strategy: 'passphrase',
+        strategy: 'passphrase',
         mechanism: '',
         availability: '',
         passphrase: 'pw',
@@ -187,7 +179,7 @@ describe('McpBarrierClient tools', () => {
       tool: 'qrdb_tenant_barrier_enable_encryption',
       args: {
         tenant_id: 'tenant-a',
-        target_strategy: 'shamir',
+        strategy: 'shamir',
         mechanism: 'swap',
         availability: 'online',
         passphrase: '',

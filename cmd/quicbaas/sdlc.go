@@ -520,6 +520,7 @@ func formatSDLCBinding(binding *sdlcSDK.ProjectBinding, format string, w io.Writ
 		fmt.Fprintf(tw, "Review rounds:\t%s\n", reviewRoundsLabel(binding.MaxReviewRounds))
 		fmt.Fprintf(tw, "Issue clustering:\t%s\n", clusteringLabel(binding.Clustering))
 		fmt.Fprintf(tw, "Open-PR cap:\t%s\n", openPRCapLabel(binding.OpenPRCap))
+		fmt.Fprintf(tw, "Hooks:\t%s\n", hooksLabel(binding.Hooks))
 		fmt.Fprintf(tw, "Discovery:\t%s\n", discoveryLabel(binding.Discovery))
 		fmt.Fprintf(tw, "Rulers:\t%s\n", rulersLabel(binding))
 		fmt.Fprintf(tw, "Webhook:\t%s\n", boolWord(binding.Forge.WebhookSecretRef != ""))
@@ -698,6 +699,29 @@ func openPRCapLabel(limit int) string {
 		return "not set (required)"
 	}
 	return strconv.Itoa(limit) + " non-draft pull request(s)"
+}
+
+// hooksLabel renders the hook settings row: each setting that is set, or
+// "not set" when none is.
+func hooksLabel(hooks sdlcSDK.HookConfig) string {
+	var parts []string
+	for _, setting := range []struct {
+		name, separator string
+		values          []string
+	}{
+		{"format", "; ", hooks.Format},
+		{"lint", "; ", hooks.Lint},
+		{"bug labels", ", ", hooks.BugLabels},
+		{"test paths", ", ", hooks.TestPaths},
+	} {
+		if len(setting.values) > 0 {
+			parts = append(parts, setting.name+": "+strings.Join(setting.values, setting.separator))
+		}
+	}
+	if len(parts) == 0 {
+		return "not set"
+	}
+	return strings.Join(parts, " | ")
 }
 
 func reviewRoundsLabel(rounds int) string {

@@ -322,7 +322,6 @@ func (h *certificateHandler) transformGetTLSConfigRequest(req interface{}) (map[
 	}
 	args := map[string]interface{}{}
 	putStringArg(args, "server_name", r.ServerName)
-	putStringArg(args, "min_version", r.MinVersion)
 	if r.RequireClientCert {
 		args["require_client_cert"] = "true"
 	}
@@ -352,14 +351,10 @@ func (h *certificateHandler) transformGetTLSConfigResponse(req, resp interface{}
 		r = &certificate.GetTLSConfigRequest{}
 	}
 
+	// The configuration is TLS 1.3 only.
 	cfg := &tls.Config{
 		ServerName: r.ServerName,
-	}
-	switch r.MinVersion {
-	case "1.3":
-		cfg.MinVersion = tls.VersionTLS13
-	case "", "1.2":
-		cfg.MinVersion = tls.VersionTLS12
+		MinVersion: tls.VersionTLS13,
 	}
 	if r.IsServer && r.RequireClientCert {
 		cfg.ClientAuth = tls.RequireAndVerifyClientCert

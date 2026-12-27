@@ -63,7 +63,7 @@ func TestNewRuntime_NoBackendsReturnsError(t *testing.T) {
 	t.Parallel()
 	_, err := NewRuntime(RuntimeConfig{
 		Backends: nil,
-		Logger:   &testLogger{t: t},
+		Logger:   newTestLogger(t),
 	})
 	if !errors.Is(err, ErrRuntimeNoBackends) {
 		t.Fatalf("expected ErrRuntimeNoBackends, got %v", err)
@@ -106,7 +106,7 @@ func TestRuntime_Spawn_PersistenceFailureIsNonFatal(t *testing.T) {
 
 	rt, err := NewRuntime(RuntimeConfig{
 		Backends: map[string]orchestration.AgentBackend{"acp": &mockBackend{}},
-		Logger:   &testLogger{t: t},
+		Logger:   newTestLogger(t),
 		WorkDir:  workDir,
 	})
 	if err != nil {
@@ -139,7 +139,7 @@ func TestRuntime_LoadPersistedSessions_EmptyDirReturnsEmpty(t *testing.T) {
 
 	rt, err := NewRuntime(RuntimeConfig{
 		Backends: map[string]orchestration.AgentBackend{"acp": &mockBackend{}},
-		Logger:   &testLogger{t: t},
+		Logger:   newTestLogger(t),
 		WorkDir:  workDir,
 	})
 	if err != nil {
@@ -164,7 +164,7 @@ func TestRuntime_LoadPersistedSessions_NonExistentDirReturnsNil(t *testing.T) {
 	// Do NOT create the sessions dir.
 	rt, err := NewRuntime(RuntimeConfig{
 		Backends: map[string]orchestration.AgentBackend{"acp": &mockBackend{}},
-		Logger:   &testLogger{t: t},
+		Logger:   newTestLogger(t),
 		WorkDir:  workDir,
 	})
 	if err != nil {
@@ -201,7 +201,7 @@ func TestRuntime_LoadPersistedSessions_IgnoresNonJSONFiles(t *testing.T) {
 
 	rt, err := NewRuntime(RuntimeConfig{
 		Backends: map[string]orchestration.AgentBackend{"acp": &mockBackend{}},
-		Logger:   &testLogger{t: t},
+		Logger:   newTestLogger(t),
 		WorkDir:  workDir,
 	})
 	if err != nil {
@@ -227,7 +227,7 @@ func TestRuntime_LoadPersistedSessions_PlaintextRoundTrip(t *testing.T) {
 	workDir := t.TempDir()
 	rt1, err := NewRuntime(RuntimeConfig{
 		Backends: map[string]orchestration.AgentBackend{"acp": &mockBackend{}},
-		Logger:   &testLogger{t: t},
+		Logger:   newTestLogger(t),
 		WorkDir:  workDir,
 	})
 	if err != nil {
@@ -242,7 +242,7 @@ func TestRuntime_LoadPersistedSessions_PlaintextRoundTrip(t *testing.T) {
 	// Load on a fresh runtime sharing the same work directory.
 	rt2, err := NewRuntime(RuntimeConfig{
 		Backends: map[string]orchestration.AgentBackend{"acp": &mockBackend{}},
-		Logger:   &testLogger{t: t},
+		Logger:   newTestLogger(t),
 		WorkDir:  workDir,
 	})
 	if err != nil {
@@ -269,7 +269,7 @@ func TestRuntime_Backends_ReturnsSortedSlice(t *testing.T) {
 			"acp":    &mockBackend{},
 			"ollama": &mockBackend{},
 		},
-		Logger: &testLogger{t: t},
+		Logger: newTestLogger(t),
 	})
 	if err != nil {
 		t.Fatalf("NewRuntime: %v", err)

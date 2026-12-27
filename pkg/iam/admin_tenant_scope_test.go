@@ -47,6 +47,7 @@ func newTenantScopeTestManager(t *testing.T) *AdminManager {
 	manager, err := NewAdminManager(AdminManagerOptions{
 		AdminStorage:         NewMemoryAdminStorage(),
 		ImpersonationStorage: NewMemoryImpersonationStorage(),
+		AuditLogger:          &mockAuditLogger{},
 		TargetResolver: &mapTargetResolver{users: map[string]map[uint64]bool{
 			"tenant-1":             {50001: true},
 			qrdbsdk.SystemTenantID: {50002: true},
@@ -223,6 +224,7 @@ func TestAdminManager_StartImpersonation_ResolverErrorIsNotNotFound(t *testing.T
 	manager, err := NewAdminManager(AdminManagerOptions{
 		AdminStorage:         NewMemoryAdminStorage(),
 		ImpersonationStorage: NewMemoryImpersonationStorage(),
+		AuditLogger:          &mockAuditLogger{},
 		TargetResolver:       failingTargetResolver{},
 	})
 	require.NoError(t, err)
@@ -255,6 +257,7 @@ func TestAdminManager_StartImpersonation_ResolverRequired(t *testing.T) {
 	manager, err := NewAdminManager(AdminManagerOptions{
 		AdminStorage:         NewMemoryAdminStorage(),
 		ImpersonationStorage: NewMemoryImpersonationStorage(),
+		AuditLogger:          &mockAuditLogger{},
 	})
 	require.NoError(t, err)
 

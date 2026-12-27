@@ -25,8 +25,12 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials"
 
+	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
+	"github.com/jeremyhahn/go-quicbaas/test/integration/helpers"
 )
 
 // TestE2E_OrchestratorCLI_REST exercises all orchestrator operations via the
@@ -38,7 +42,7 @@ func TestE2E_OrchestratorCLI_REST(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 
-	tenantID := "rest-multiprotocol-tenant"
+	tenantID := operatorTenantID(t)
 	baseURL := env.quicbaasURL + "/api/v1/orchestrator"
 
 	// Step 1: Health check.
@@ -49,7 +53,8 @@ func TestE2E_OrchestratorCLI_REST(t *testing.T) {
 		if resp.Body != nil {
 			defer resp.Body.Close()
 		}
-		assert.Equal(t, http.StatusOK, resp.StatusCode, "health endpoint should return 200")
+		require.Equal(t, http.StatusOK, resp.StatusCode, "health endpoint should return 200")
+		require.Equal(t, "healthy", healthResult["status"])
 	})
 
 	// Step 2: Create a task via REST.
@@ -66,9 +71,7 @@ func TestE2E_OrchestratorCLI_REST(t *testing.T) {
 		require.NoError(t, err)
 		defer resp.Body.Close()
 
-		require.True(t,
-			resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusCreated,
-			"create task should return 200 or 201, got %d", resp.StatusCode)
+		require.Equal(t, http.StatusCreated, resp.StatusCode, "create task should return 201")
 
 		var task orchestration.Task
 		body, readErr := io.ReadAll(resp.Body)
@@ -144,60 +147,48 @@ func TestE2E_OrchestratorCLI_REST(t *testing.T) {
 		require.NoError(t, err)
 		defer resp.Body.Close()
 
-		assert.Equal(t, http.StatusOK, resp.StatusCode, "complete should return 200")
+		require.Equal(t, http.StatusOK, resp.StatusCode, "complete should return 200")
+
+		requireTaskCompleted(ctx, t, tenantID, createdTaskID, "completed via REST multi-protocol test")
 	})
 
-	// Step 6: List backends. The handler returns {"backends": [...]}, so we
-	// decode into a wrapper struct.
+	// Step 6: List backends. The handler returns {"backends": [...]}. Which
+	// backends are registered depends on the cluster, so only the key is checked.
 	t.Run("ListBackends", func(t *testing.T) {
-		var backendsResult struct {
-			Backends []orchestration.AgentBackendInfo `json:"backends"`
-		}
+		var backendsResult map[string]json.RawMessage
 		resp, err := getJSON(ctx, baseURL+"/backends?tenant_id="+tenantID, &backendsResult)
 		require.NoError(t, err)
 		if resp.Body != nil {
 			defer resp.Body.Close()
 		}
 
-		assert.Equal(t, http.StatusOK, resp.StatusCode)
+		require.Equal(t, http.StatusOK, resp.StatusCode)
+		require.Contains(t, backendsResult, "backends")
 	})
 }
 
-// TestE2E_OrchestratorCLI_gRPC exercises all orchestrator operations via gRPC.
-// This test verifies that the gRPC orchestrator service is reachable and
-// responds to health checks.
+// TestE2E_OrchestratorCLI_gRPC verifies that the gRPC orchestrator service
+// answers a health check with a report and a timestamp.
 func TestE2E_OrchestratorCLI_gRPC(t *testing.T) {
 	requireQuicBaaS(t)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 
-	// The gRPC server runs on port 50051 inside the test containers.
-	// In the integration test network, the REST API on test-node1:8080 is the
-	// primary entry point. Use the REST health endpoint to verify gRPC-backed
-	// orchestrator availability since the gRPC port is not exposed as an HTTP
-	// endpoint. The QUICBAAS_NODE1_GRPC env var provides the gRPC address.
-	grpcAddr := getEnvOrDefault("QUICBAAS_GRPC_ADDR",
-		getEnvOrDefault("QUICBAAS_NODE1_GRPC", "test-node1:50051"))
+	tlsCfg, err := helpers.IntegrationTLSConfig()
+	require.NoError(t, err, "load integration TLS config")
+	conn, err := grpc.NewClient(helpers.GetTestEndpoint(),
+		grpc.WithTransportCredentials(credentials.NewTLS(tlsCfg)),
+		grpc.WithPerRPCCredentials(helpers.TenantOperatorGRPCCredentials(t)),
+	)
+	require.NoError(t, err, "create the gRPC client")
+	defer conn.Close()
 
 	t.Run("HealthCheck", func(t *testing.T) {
-		// The gRPC server does not serve HTTP. Verify reachability by using the
-		// REST orchestrator health endpoint which confirms the same underlying
-		// AgentService is wired. Log the gRPC address for diagnostic purposes.
-		t.Logf("gRPC address configured as %s", grpcAddr)
-
-		var healthResult map[string]interface{}
-		resp, err := getJSON(ctx, env.quicbaasURL+"/api/v1/orchestrator/health", &healthResult)
-		require.NoError(t, err, "orchestrator health endpoint must be reachable")
-		if resp.Body != nil {
-			defer resp.Body.Close()
-		}
-
-		require.Equal(t, http.StatusOK, resp.StatusCode,
-			"orchestrator health must return 200, got %d", resp.StatusCode)
-
-		t.Log("gRPC orchestrator health check passed (verified via REST health proxy)")
+		// An empty tenant means the caller's own.
+		resp, err := pb.NewOrchestratorServiceClient(conn).Health(ctx, &pb.OrchestratorHealthRequest{})
+		require.NoError(t, err, "orchestrator health should succeed over gRPC")
+		require.NotNil(t, resp.GetReport(), "the answer must hold a report")
+		require.NotNil(t, resp.GetTimestamp(), "the answer must hold a timestamp")
 	})
-
-	_ = ctx // Prevent unused variable when all subtests skip.
 }

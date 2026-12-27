@@ -21,9 +21,11 @@ import "strings"
 // to systemAdminCommands. Their writes take tenants:create on the REST routes,
 // which go-qrdb registers ScopeCross (system tenant only), and by owner ruling
 // a tenant admin must not hold it. So these groups' writes run as the system
-// admin even after ActAsTenantAdmin, like "iam tenant". Their reads in
-// tenantDataReads run as the tenant admin. The tenant is still provisioned
-// and deleted by the tenant-admin session.
+// admin even after ActAsTenantAdmin, like "iam tenant". Their commands in
+// tenantDataCommands run as the tenant admin, and so does "iam tenant barrier
+// status": its permission is tenant-only, which go-qrdb refuses to the system
+// tenant. The tenant is still provisioned and deleted by the tenant-admin
+// session.
 func init() {
 	for _, group := range []string{
 		"iam app",
@@ -37,24 +39,34 @@ func init() {
 	}
 }
 
-// tenantDataReads holds the GDPR and MFA read commands, keyed by their args
-// joined with " " up to and including the verb. A GDPR or MFA read resolves
-// its tenant through urlTenantData (#2927), which refuses a system-principal
-// read of another tenant's records, so these run as the tenant admin even
-// though their groups are in systemAdminCommands.
-var tenantDataReads = map[string]bool{
+// tenantDataCommands holds the GDPR, MFA and tenant barrier read commands,
+// keyed by their args joined with " " up to and including the verb. A GDPR or
+// MFA read resolves its tenant through urlTenantData (#2927), which refuses a
+// system-principal read of another tenant's records. The tenant barrier
+// status is here because its permission, tenant_barrier:status, is
+// tenant-only, and go-qrdb refuses it to the system tenant. So these run as
+// the tenant admin even though their groups are in systemAdminCommands. A
+// runner without ActAsTenantAdmin still runs them as the system admin.
+// Generating backup codes and requesting a data export stay with their
+// groups: a test of them selects its caller explicitly with AsSystemAdmin or
+// AsTenantAdminOnly (expectDataOutRefusedToSystemAdmin,
+// runDataOutAsTenantAdminOnREST), because the two are decided differently:
+// the system admin is refused another tenant's account (#2945) and the
+// tenant admin holds the tenant-admin grant in its tenant (#3864).
+var tenantDataCommands = map[string]bool{
 	"iam gdpr consent get":        true,
 	"iam gdpr consent list":       true,
 	"iam gdpr export status":      true,
 	"iam gdpr deletion status":    true,
 	"iam mfa status":              true,
 	"iam mfa backup-codes status": true,
+	"iam tenant barrier status":   true,
 }
 
-// isTenantDataRead reports whether args start with a tenantDataReads prefix.
-func isTenantDataRead(args []string) bool {
+// isTenantDataCommand reports whether args start with a tenantDataCommands prefix.
+func isTenantDataCommand(args []string) bool {
 	for n := 3; n <= 4 && n <= len(args); n++ {
-		if tenantDataReads[strings.Join(args[:n], " ")] {
+		if tenantDataCommands[strings.Join(args[:n], " ")] {
 			return true
 		}
 	}

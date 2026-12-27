@@ -16,6 +16,7 @@ package grpc
 import (
 	"context"
 	"encoding/json"
+	"math"
 	"strconv"
 	"strings"
 
@@ -55,6 +56,10 @@ func (h *iamHandler) handleCreatePolicy(ctx context.Context, client iampb.IAMSer
 	description, _ := getString(requestData, "description")
 	labels, _ := getStringMap(requestData, "labels")
 	priority, _ := getInt(requestData, "priority")
+	priority32, err := toInt32("handleCreatePolicy", "priority", priority)
+	if err != nil {
+		return nil, err
+	}
 	specYAML, _ := getBytes(requestData, "spec_yaml")
 
 	pbReq := &iampb.CreatePolicyRequest{
@@ -62,7 +67,7 @@ func (h *iamHandler) handleCreatePolicy(ctx context.Context, client iampb.IAMSer
 		Name:        name,
 		Description: description,
 		Labels:      labels,
-		Priority:    int32(priority),
+		Priority:    priority32,
 		SpecYaml:    specYAML,
 		Rules:       rules,
 	}
@@ -118,19 +123,15 @@ func (h *iamHandler) handleUpdatePolicy(ctx context.Context, client iampb.IAMSer
 		return nil, err
 	}
 
-	description, _ := getString(requestData, "description")
-	labels, _ := getStringMap(requestData, "labels")
-	priority, _ := getInt(requestData, "priority")
 	specYAML, _ := getBytes(requestData, "spec_yaml")
-
 	pbReq := &iampb.UpdatePolicyRequest{
-		TenantId:    tenantID,
-		PolicyName:  policyName,
-		Description: description,
-		Labels:      labels,
-		Priority:    int32(priority),
-		Rules:       rules,
-		SpecYaml:    specYAML,
+		TenantId:   tenantID,
+		PolicyName: policyName,
+		Rules:      rules,
+		SpecYaml:   specYAML,
+	}
+	if err := setUpdatePolicyMetadata(pbReq, requestData); err != nil {
+		return nil, err
 	}
 
 	resp, err := client.UpdatePolicy(ctx, pbReq)
@@ -139,6 +140,44 @@ func (h *iamHandler) handleUpdatePolicy(ctx context.Context, client iampb.IAMSer
 	}
 
 	return convertProtoPolicyToSDK(resp), nil
+}
+
+// setUpdatePolicyMetadata sends the metadata keys the request carries: a
+// present description or priority is sent also when empty or zero, so it
+// replaces the stored value, and present empty labels send clear_labels.
+// An absent key is not sent, so the server keeps the stored value.
+func setUpdatePolicyMetadata(pbReq *iampb.UpdatePolicyRequest, requestData map[string]interface{}) error {
+	const op = "handleUpdatePolicy"
+	if v, ok := requestData["description"]; ok && v != nil {
+		description, ok := getString(requestData, "description")
+		if !ok {
+			return errors.NewInvalidInput(op, "description must be a string")
+		}
+		pbReq.Description = &description
+	}
+	if v, ok := requestData["priority"]; ok && v != nil {
+		priority, ok := getInt(requestData, "priority")
+		if !ok {
+			return errors.NewInvalidInput(op, "priority must be a number")
+		}
+		priority32, err := toInt32(op, "priority", priority)
+		if err != nil {
+			return err
+		}
+		pbReq.Priority = &priority32
+	}
+	if v, ok := requestData["labels"]; ok && v != nil {
+		labels, ok := getStringMap(requestData, "labels")
+		if !ok {
+			return errors.NewInvalidInput(op, "labels must be a string map")
+		}
+		if len(labels) == 0 {
+			pbReq.ClearLabels = true
+		} else {
+			pbReq.Labels = labels
+		}
+	}
+	return nil
 }
 
 // policyRulesToProto maps a policy request's structured rules to the proto
@@ -180,15 +219,28 @@ func policyRulesToProto(op string, requestData map[string]interface{}) ([]*iampb
 		for _, res := range r.Resources {
 			resources = append(resources, res.Pattern)
 		}
+		priority, err := toInt32(op, "rules["+strconv.Itoa(i)+"].priority", r.Priority)
+		if err != nil {
+			return nil, err
+		}
 		rules = append(rules, &iampb.PolicyRule{
 			Name:      r.Name,
 			Effect:    effect,
-			Priority:  int32(r.Priority),
+			Priority:  priority,
 			Actions:   actions,
 			Resources: resources,
 		})
 	}
 	return rules, nil
+}
+
+// toInt32 narrows a priority to the proto's int32. A value outside the
+// int32 range is refused, so the server never sees a wrapped number.
+func toInt32(op, field string, v int) (int32, error) {
+	if v < math.MinInt32 || v > math.MaxInt32 {
+		return 0, errors.NewInvalidInput(op, field+" is outside the int32 range")
+	}
+	return int32(v), nil
 }
 
 // handleDeletePolicy handles DeletePolicy requests.
@@ -607,6 +659,9 @@ func (h *iamHandler) handleListApps(ctx context.Context, client iampb.IAMService
 	requestData, _ := getMap(reqMap, "request")
 
 	pageSize, _ := getInt(requestData, "page_size")
+	if pageSize <= 0 {
+		return listAllApps(ctx, client, tenantID)
+	}
 
 	pbReq := &iampb.ListAppsRequest{
 		TenantId: tenantID,
@@ -628,6 +683,55 @@ func (h *iamHandler) handleListApps(ctx context.Context, client iampb.IAMService
 	return &iam.ListAppsResponse{
 		Applications: apps,
 		TotalCount:   int(resp.Total),
+	}, nil
+}
+
+// appListPageSize is the page size listAllApps requests.
+const appListPageSize = 1000
+
+// listAllApps reads every page of a tenant's application list. The SDK's
+// App().List has no paging parameter and promises the whole list, while the
+// server returns 100 applications to a request without a limit. A page
+// shorter than requested does not end the walk, since a server may cap the
+// limit lower: it ends at the reply's Total, which is above the end of the
+// page while more applications follow, or at a page with nothing new.
+func listAllApps(ctx context.Context, client iampb.IAMServiceClient, tenantID string) (interface{}, error) {
+	apps := []iam.Application{}
+	seen := map[string]bool{}
+	for offset := 0; ; {
+		resp, err := client.ListApps(ctx, &iampb.ListAppsRequest{
+			TenantId: tenantID,
+			Limit:    appListPageSize,
+			Offset:   int32(offset),
+		})
+		if err != nil {
+			return nil, convertGRPCError(err, "handleListApps")
+		}
+
+		foundNew := false
+		for _, a := range resp.Apps {
+			app := convertProtoAppToSDK(a)
+			if app == nil {
+				continue
+			}
+			if app.ClientID != "" {
+				if seen[app.ClientID] {
+					continue
+				}
+				seen[app.ClientID] = true
+				foundNew = true
+			}
+			apps = append(apps, *app)
+		}
+		offset += len(resp.Apps)
+		if !foundNew || offset >= int(resp.Total) {
+			break
+		}
+	}
+
+	return &iam.ListAppsResponse{
+		Applications: apps,
+		TotalCount:   len(apps),
 	}, nil
 }
 

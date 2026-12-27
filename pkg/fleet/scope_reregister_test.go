@@ -48,7 +48,7 @@ func TestHTTPHeartbeatSender_ForbiddenTriggersReRegister(t *testing.T) {
 		TenantID:     "tenant-a",
 		HTTPClient:   tlsClientFromServer(srv),
 		Tokens:       tokens,
-		Logger:       &testLogger{t: t},
+		Logger:       newTestLogger(t),
 		Reregisterer: rereg,
 	})
 	if err != nil {
@@ -82,7 +82,7 @@ func TestHTTPHeartbeatSender_ForbiddenWithoutReregistererSurfaces(t *testing.T) 
 		TenantID:   "tenant-a",
 		HTTPClient: tlsClientFromServer(srv),
 		Tokens:     &staticToken{tokens: []string{"tok-1"}},
-		Logger:     &testLogger{t: t},
+		Logger:     newTestLogger(t),
 	})
 
 	err := sender.SendHeartbeat(context.Background(), captureIdentity("agent-1", "tenant-a"), HeartbeatStatus{})
@@ -109,7 +109,7 @@ func TestHTTPHeartbeatSender_TransientErrorsDoNotReRegister(t *testing.T) {
 			TenantID:     "tenant-a",
 			HTTPClient:   tlsClientFromServer(srv),
 			Tokens:       &staticToken{tokens: []string{"tok-1"}},
-			Logger:       &testLogger{t: t},
+			Logger:       newTestLogger(t),
 			Reregisterer: rereg,
 		})
 
@@ -136,7 +136,7 @@ func TestHTTPHeartbeatSender_TransientErrorsDoNotReRegister(t *testing.T) {
 			TenantID:     "tenant-a",
 			HTTPClient:   client,
 			Tokens:       &staticToken{tokens: []string{"tok-1"}},
-			Logger:       &testLogger{t: t},
+			Logger:       newTestLogger(t),
 			Reregisterer: rereg,
 		})
 
@@ -168,7 +168,7 @@ func TestCachingTokenSource_InvalidScopeTriggersReenrollAndRetry(t *testing.T) {
 				return "fresh-jwt", time.Now().Add(time.Hour), nil
 			},
 			Reregisterer: rereg,
-			Logger:       &testLogger{t: t},
+			Logger:       newTestLogger(t),
 		}
 
 		tok, err := src.Token(context.Background())

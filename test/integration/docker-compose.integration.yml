@@ -196,6 +196,9 @@ services:
       # Opt into the env-gated init matrix suite (test/integration/init).
       - INTEGRATION_TEST=1
       - QUICBAASD_BINARY=/usr/local/bin/quicbaasd
+      # The node-package tests (#3522): the daemon with the TPM simulator, and the CLI.
+      - QUICBAASD_TPMSIM_BINARY=/usr/local/bin/quicbaasd-tpmsim
+      - QUICBAAS_BINARY=/workspace/go-quicbaas/bin/quicbaas
       - QUICBAAS_LOG_LEVEL=debug
       - QUICBAAS_LOG_FORMAT=text
       - CGO_ENABLED=0
@@ -341,9 +344,9 @@ services:
           echo \"Shard: $${QUICBAAS_TEST_SHARD:-all}\" &&
           sh test/integration/run_packages.sh /test-results/integration-test.log \"$$BASE_TAGS\" '' $$BASE_PKGS;
           OVERALL_EXIT=$$?;
-          if [ -n \"$${QUICBAAS_TEST_SHARD:-}\" ] && [ \"$${QUICBAAS_TEST_SHARD:-}\" != 'rest1' ]; then
+          if [ -n \"$${QUICBAAS_TEST_SHARD:-}\" ] && [ \"$${QUICBAAS_TEST_SHARD:-}\" != 'rest1-2' ]; then
             echo '' &&
-            echo 'Ollama phases run in the rest1 shard only.';
+            echo 'Ollama phases run in the rest1-2 shard only.';
           elif [ \"$$QUICBAAS_TEST_OLLAMA\" = '1' ] || [ \"$$QUICBAAS_TEST_OLLAMA\" = 'true' ]; then
             echo '' &&
             echo 'Phase 2: ollama-dependent packages (serialized, one inference at a time)...' &&
