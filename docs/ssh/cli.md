@@ -34,14 +34,13 @@ none.
 |------|-------------|
 | `--scope` | `user`, `tenant` or `service`. Default `user` |
 | `--owner` | Owner. Default `$USER`, then `$LOGNAME`, then `default`, for every scope |
-| `--name` | Name of the key or entry. Required, except for the list commands and `keys import` |
+| `--name` | Name of the key or entry. Required, except for the list commands and `keys import`. `known-hosts` has no `--name`: it takes `--host` |
 
 `keys list` has no defaults: without `--scope` and `--owner` it sends no filter.
 
-`fleet deploy` chooses the owner in another way when `--ssh-key-owner` is not
-given: the current user for `user`, the current tenant for `tenant`, and
-`default` for `service`. Give `--owner` when you create a key for the `tenant` or
-`service` scope, so that both commands name the same key.
+`fleet deploy` uses the same owner default when `--ssh-key-owner` is not given,
+for every scope. A key created with `--owner` therefore needs the same value in
+`--ssh-key-owner`.
 
 ## quicbaas ssh keys generate
 
@@ -62,9 +61,10 @@ quicbaas ssh keys generate --name fleet-deploy --type ed25519
 | `--from-file` | PEM file. Required |
 | `--comment` | Comment in the public key |
 
-Without `--name` the key gets the file's name without its extension. For an
-encrypted key the command asks for the passphrase on a terminal, or reads it
-from stdin. The file is not deleted.
+Without `--name` the key gets the file's name without its extension. The command
+always asks for a passphrase on a terminal, or reads one line from stdin, and
+refuses an empty one. For a key without a passphrase give any text; it is not
+used. The file is not deleted.
 
 ```bash
 quicbaas ssh keys import --from-file ~/.ssh/id_ed25519 --name laptop-key
@@ -127,4 +127,4 @@ git push
 ## See Also
 
 - [Fleet quick start](../agent-fleet/user.md#quick-start)
-- [Deploying agents](../software-factory/cli.md)
+- [`fleet deploy`](../agent-fleet/cli.md#fleet-deploy)
