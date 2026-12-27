@@ -132,16 +132,26 @@ func objectStorageInvalidRequest(method string) error {
 // policy routes, and on GET the keys by-tag and by-tenant/<tenant> reach
 // the listing routes.
 func objectStorageKeyPath(op, method, key string) (string, error) {
-	// Every segment of the key goes on the URL as it is: an empty or dot
-	// segment (a leading, trailing or doubled slash, "." or "..") would be
-	// dropped or resolved on the way and name a different object.
+	// An empty segment (a leading, trailing or doubled slash) is in no valid
+	// key, and would be dropped on the way and name a different object. A dot
+	// segment ("." or "..") is valid after the namespace, but would be resolved
+	// on the way, escaped or not: such a key goes as one segment, its slashes
+	// escaped, which is no dot segment, and the server decodes it back into the
+	// key.
 	segments := strings.Split(key, "/")
+	dots, inPath := false, false
 	for i, s := range segments {
-		if s == "" || s == "." || s == ".." {
+		dot := s == "." || s == ".."
+		if s == "" || (dot && !inPath) {
 			return "", errors.NewInvalidInput("rest.objectstorage."+op,
-				"object key "+strconv.Quote(key)+" has an empty or dot path segment")
+				"object key "+strconv.Quote(key)+" has an empty segment, or a dot segment in its namespace")
 		}
+		dots = dots || dot
+		inPath = inPath || strings.Contains(s, ":")
 		segments[i] = url.PathEscape(s)
+	}
+	if dots {
+		segments = []string{url.PathEscape(key)}
 	}
 	// A key whose path names another object route (its policy, or a
 	// listing) still reaches the object: the colliding segment goes with its

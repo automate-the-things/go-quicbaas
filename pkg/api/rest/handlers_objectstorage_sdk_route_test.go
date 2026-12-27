@@ -96,7 +96,7 @@ func TestSDKRESTObjectKeysNeverReachOtherObjectRoutes(t *testing.T) {
 	head, err := client.HeadObject(ctx, &objectstorage.HeadObjectRequest{Key: "docs:a/policy"})
 	require.NoError(t, err)
 	assert.True(t, head.Exists)
-	_, err = client.DeleteObject(ctx, &objectstorage.DeleteObjectRequest{Key: "docs:a/policy"})
+	_, err = client.DeleteObject(ctx, &objectstorage.DeleteObjectRequest{Key: "docs:a/policy", Permanent: true})
 	require.NoError(t, err)
 	_, err = svc.GetObject(svcCtx, &service.GetObjectRequest{Key: "docs:a/policy"})
 	require.Error(t, err, "docs:a/policy must be deleted")
@@ -139,9 +139,10 @@ func TestObjectKeyParamDecodesEscapedPaths(t *testing.T) {
 	assert.Equal(t, http.StatusBadRequest, rec.Code, "bad escape")
 }
 
-// A key with an empty or dot segment is refused before the URL is built: the
-// path would otherwise lose the segment and name another object, so a put or
-// delete of "/docs:a" would overwrite or delete docs:a.
+// A key that is not valid because of an empty segment or a dot segment in its
+// namespace is refused, never shortened: the path would otherwise lose the
+// segment and name another object, so a put or delete of "/docs:a" would
+// overwrite or delete docs:a.
 func TestSDKRESTObjectKeysWithEmptyOrDotSegmentsNeverReachAnotherObject(t *testing.T) {
 	client, svc := newObjectRouteSDKClient(t)
 	ctx := context.Background()
@@ -153,7 +154,7 @@ func TestSDKRESTObjectKeysWithEmptyOrDotSegmentsNeverReachAnotherObject(t *testi
 	for _, key := range []string{"/docs:a", "docs:a/", "x//docs:a", "x/../docs:a", "./docs:a"} {
 		_, err = client.PutObject(ctx, &objectstorage.PutObjectRequest{Key: key, Value: []byte("replaced")})
 		require.True(t, sdkerrors.IsInvalidInput(err), "PutObject %q: got %v", key, err)
-		_, err = client.DeleteObject(ctx, &objectstorage.DeleteObjectRequest{Key: key})
+		_, err = client.DeleteObject(ctx, &objectstorage.DeleteObjectRequest{Key: key, Permanent: true})
 		require.True(t, sdkerrors.IsInvalidInput(err), "DeleteObject %q: got %v", key, err)
 		_, err = client.GetObject(ctx, &objectstorage.GetObjectRequest{Key: key})
 		require.True(t, sdkerrors.IsInvalidInput(err), "GetObject %q: got %v", key, err)
@@ -164,6 +165,56 @@ func TestSDKRESTObjectKeysWithEmptyOrDotSegmentsNeverReachAnotherObject(t *testi
 	got, err := svc.GetObject(svcCtx, &service.GetObjectRequest{Key: "docs:a"})
 	require.NoError(t, err, "docs:a must survive")
 	assert.Equal(t, []byte("object a"), got.Value)
+}
+
+// A key with a dot segment in its path is valid: the SDK over REST reads,
+// replaces and deletes the object another transport stored under it, and the
+// object its path would resolve to stays as it was.
+func TestSDKRESTObjectKeysWithDotSegmentsReachTheirObject(t *testing.T) {
+	client, svc := newObjectRouteSDKClient(t)
+	ctx := context.Background()
+	svcCtx := tenantctx.WithTenant(ctx, objectRouteTenant)
+
+	for key, resolved := range map[string]string{
+		"docs:reports/./final":     "docs:reports/final",
+		"docs:reports/x/../final":  "docs:reports/final",
+		"docs:reports/final/.":     "docs:reports/final",
+		"docs:reports/final/x/..":  "docs:reports/final",
+		"docs:reports/../a/policy": "docs:a/policy",
+		"docs:.":                   "docs:final",
+		"docs:..":                  "docs:final",
+	} {
+		t.Run(key, func(t *testing.T) {
+			for k, v := range map[string]string{key: "dotted", resolved: "resolved"} {
+				_, err := svc.PutObject(svcCtx, &service.PutObjectRequest{Key: k, Value: []byte(v)})
+				require.NoError(t, err)
+			}
+
+			got, err := client.GetObject(ctx, &objectstorage.GetObjectRequest{Key: key})
+			require.NoError(t, err)
+			assert.Equal(t, "dotted", string(got.Value))
+			head, err := client.HeadObject(ctx, &objectstorage.HeadObjectRequest{Key: key})
+			require.NoError(t, err)
+			assert.True(t, head.Exists)
+			assert.Equal(t, int64(len("dotted")), head.Size)
+
+			_, err = client.PutObject(ctx, &objectstorage.PutObjectRequest{Key: key, Value: []byte("replaced")})
+			require.NoError(t, err)
+			stored, err := svc.GetObject(svcCtx, &service.GetObjectRequest{Key: key})
+			require.NoError(t, err)
+			assert.Equal(t, "replaced", string(stored.Value))
+
+			_, err = client.DeleteObject(ctx, &objectstorage.DeleteObjectRequest{Key: key, Permanent: true})
+			require.NoError(t, err)
+			head, err = client.HeadObject(ctx, &objectstorage.HeadObjectRequest{Key: key})
+			require.NoError(t, err)
+			assert.False(t, head.Exists)
+
+			stored, err = svc.GetObject(svcCtx, &service.GetObjectRequest{Key: resolved})
+			require.NoError(t, err, "the object the path resolves to survives")
+			assert.Equal(t, "resolved", string(stored.Value))
+		})
+	}
 }
 
 // A tagged object's tags reach the SDK on get with metadata and on head over
