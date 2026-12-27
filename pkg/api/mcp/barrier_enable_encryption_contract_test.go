@@ -85,7 +85,8 @@ func TestBarrierEnableEncryptionSchemaMatchesExecutor(t *testing.T) {
 				{"strategy shamir", with(tool.base, "strategy", "shamir", "shamir_threshold", 2, "shamir_total", 3), "shamir"},
 				{"every optional argument", with(tool.base,
 					"strategy", "passphrase", "passphrase", "pw",
-					"mechanism", "copy", "availability", "quiesced"), "passphrase"},
+					"mechanism", string(qrdbsdk.MechanismInPlace),
+					"availability", string(qrdbsdk.AvailabilityQuiesced)), "passphrase"},
 			}
 			for _, c := range allowed {
 				t.Run("allows "+c.name, func(t *testing.T) {
@@ -114,6 +115,25 @@ func TestBarrierEnableEncryptionSchemaMatchesExecutor(t *testing.T) {
 					require.Error(t, err)
 					assert.IsType(t, &BarrierTargetStrategyRequiredError{}, err)
 					assert.Empty(t, fake.gotEnableEncOpts.TargetStrategy, "the service must not be called")
+				})
+			}
+
+			refused := []struct {
+				argument string
+				value    string
+				want     error
+			}{
+				{"mechanism", "copy", qrdbsdk.ErrMigrationInvalidMechanism},
+				{"mechanism", "inplace", qrdbsdk.ErrMigrationInvalidMechanism},
+				{"availability", "offline", qrdbsdk.ErrMigrationInvalidAvailability},
+			}
+			for _, c := range refused {
+				t.Run("refuses "+c.argument+" "+c.value, func(t *testing.T) {
+					fake.gotEnableEncOpts = qrdbsdk.MigrationOptions{}
+					_, err := r.ExecuteTool(context.Background(), tool.name, with(tool.base,
+						"strategy", "passphrase", "passphrase", "pw", c.argument, c.value))
+					require.ErrorIs(t, err, c.want)
+					assert.Empty(t, fake.gotEnableEncOpts.TargetStrategy, "no migration may start")
 				})
 			}
 		})

@@ -108,7 +108,7 @@ type barrierEnableEncryptionRequest struct {
 	TargetStrategy string `json:"target_strategy"`
 
 	// Mechanism selects the physical re-encryption approach ("swap" or
-	// "inplace"). Defaults to "swap" when empty.
+	// "in-place"). Defaults to "swap" when empty.
 	Mechanism string `json:"mechanism,omitempty"`
 
 	// Availability controls write availability during migration ("online"
@@ -672,10 +672,6 @@ const (
 	barrierEnableAction         = "enable_encryption"
 )
 
-// BarrierScopeAuthorizerUnavailableError reports that the scope authorizer
-// POST /v1/barrier/enable-encryption depends on is not wired or not yet able
-// to decide. The route fails closed on it (503) rather than admit a caller
-// no decision was rendered for.
 // BarrierCredentialEncodingError reports that a barrier credential field in a
 // REST request body is not well-formed base64. Every barrier credential on
 // this surface is bytes, so JSON carries it base64-encoded. The error names
@@ -687,6 +683,10 @@ func (e *BarrierCredentialEncodingError) Error() string {
 	return "barrier credential must be base64-encoded bytes"
 }
 
+// BarrierScopeAuthorizerUnavailableError reports that the scope authorizer
+// POST /v1/barrier/enable-encryption depends on is not wired or not yet able
+// to decide. The route fails closed on it (503) rather than admit a caller
+// no decision was rendered for.
 type BarrierScopeAuthorizerUnavailableError struct {
 	// Reason says why no decision could be made.
 	Reason string
