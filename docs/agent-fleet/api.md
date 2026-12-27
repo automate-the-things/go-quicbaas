@@ -210,9 +210,11 @@ and a server without the service `UNAVAILABLE`. `ProjectService`
 
 The node's own service, `quicbaas.fleet.runtime.v1.FleetRuntime`
 (`api/proto/fleet_runtime.proto`), is served on `--bind` and called by the
-control plane: `Enroll`, `Spawn`, `Prompt`, `Status`, `Close`, `Heartbeat`
-(bidirectional stream), `Infer` (server stream), `ListModels`, `ExecSession`
-and `SigningRelay`.
+control plane: `Enroll`, `Spawn`, `ResumeSession`, `Prompt`, `Status`, `Close`,
+`Heartbeat` (bidirectional stream), `Infer` (server stream), `ListModels`,
+`ExecSession` and `SigningRelay`. `ResumeSession` starts a new process for a
+session a restart of the node took, with the permission and the checks of
+`Spawn`.
 
 ## See also
 

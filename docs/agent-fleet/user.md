@@ -321,6 +321,12 @@ its next heartbeat re-publishes it from its certificate, or, failing that,
 the daemon enrolls again. You do not re-run the deploy for that. See
 [architecture.md](architecture.md#liveness-heartbeat-and-recovery).
 
+A restart of the node daemon ends the agent processes it ran. A persistent
+session keeps its ID and its transcript, and the next prompt resumes it on the
+same node. A session that is not persistent is closed with the reason
+`node_restart`. See
+[Sessions on a fleet node](../orchestration/engineering.md#sessions-on-a-fleet-node).
+
 To keep a node registered but stop it receiving work, disable it:
 `POST /api/v1/fleet/{nodeID}/disable?tenant_id=<tenant>` (and `/enable`).
 Disabling also revokes the node's OAuth2 client and certificate pin. There is
