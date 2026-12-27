@@ -20,15 +20,23 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
+	"math"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/coder/websocket"
 	signalapi "github.com/jeremyhahn/go-signal/pkg/api/rest"
+	"github.com/jeremyhahn/go-signal/pkg/messages"
 	signalws "github.com/jeremyhahn/go-signal/pkg/websocket"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 )
 
 // newTransport wires an HTTPTransport against an httptest server.
@@ -77,10 +85,67 @@ func wsRequestFrame(t *testing.T, verb, path string, content []byte) []byte {
 	return data
 }
 
+// testServerGUID is the server GUID of the envelope testEnvelope returns.
+const testServerGUID = "0f8fad5b-d9cb-469f-a165-70867728950e"
+
+// testEnvelope returns an envelope as the go-signal server stores it.
+func testEnvelope(content string) *messages.Envelope {
+	return &messages.Envelope{
+		ID:                1,
+		Type:              messages.EnvelopeTypePrekeyBundle,
+		SourceUUID:        "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+		SourceDevice:      2,
+		DestinationUUID:   "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+		DestinationDevice: 1,
+		Timestamp:         1700000000001,
+		ServerTimestamp:   1700000000002,
+		Content:           []byte(content),
+		ServerGUID:        testServerGUID,
+		Urgent:            true,
+		Story:             true,
+	}
+}
+
+// envelopeJSON renders env as the server does before it encodes the body.
+func envelopeJSON(t *testing.T, env *messages.Envelope) []byte {
+	t.Helper()
+	data, err := json.Marshal(env)
+	if err != nil {
+		t.Fatalf("marshal envelope: %v", err)
+	}
+	return data
+}
+
+// firstInbound returns the first envelope tr delivers from its server. The
+// second result is false when the FIPS-only refusal ended the test.
+func firstInbound(t *testing.T, tr *HTTPTransport) (InboundEnvelope, bool) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	ch, closeFn, err := tr.OpenInbound(ctx, SignalAccount{ACI: "aci", Password: "pw"})
+	if fipsOnlyRefused(t, err) {
+		return InboundEnvelope{}, false
+	}
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer func() { _ = closeFn() }()
+	select {
+	case env, ok := <-ch:
+		if !ok {
+			t.Fatal("channel closed before delivering an envelope")
+		}
+		return env, true
+	case <-ctx.Done():
+		t.Fatal("no envelope delivered")
+	}
+	return InboundEnvelope{}, false
+}
+
 // newWSServer starts an httptest server that upgrades to a websocket and
-// writes the supplied frame once, then blocks until the client closes the
+// writes the supplied frames once, then blocks until the client closes the
 // connection so the delivered envelope stays readable.
-func newWSServer(t *testing.T, frame []byte) *httptest.Server {
+func newWSServer(t *testing.T, frames ...[]byte) *httptest.Server {
 	t.Helper()
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		conn, err := websocket.Accept(w, r, nil)
@@ -89,8 +154,10 @@ func newWSServer(t *testing.T, frame []byte) *httptest.Server {
 			return
 		}
 		ctx := r.Context()
-		if err := conn.Write(ctx, websocket.MessageText, frame); err != nil {
-			return
+		for _, frame := range frames {
+			if err := conn.Write(ctx, websocket.MessageText, frame); err != nil {
+				return
+			}
 		}
 		_, _, _ = conn.Read(ctx)
 		_ = conn.Close(websocket.StatusNormalClosure, "done")
@@ -417,7 +484,7 @@ func TestHTTPTransport_OpenInbound(t *testing.T) {
 		requireFIPSOnlyRefusal(t, err)
 		return
 	}
-	frame := wsRequestFrame(t, "PUT", "/api/v1/message", []byte("payload"))
+	frame := wsRequestFrame(t, "PUT", "/api/v1/message", envelopeJSON(t, testEnvelope("payload")))
 	srv := newWSServer(t, frame)
 	tr := trustingTransport(t, srv)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -439,6 +506,42 @@ func TestHTTPTransport_OpenInbound(t *testing.T) {
 	}
 	if err := closeFn(); err != nil {
 		t.Fatalf("close: %v", err)
+	}
+}
+
+// TestHTTPTransport_OpenInboundDecodesEnvelope: every field of the server's
+// envelope reaches the caller, from a JSON and from a protobuf frame.
+func TestHTTPTransport_OpenInboundDecodesEnvelope(t *testing.T) {
+	want := InboundEnvelope{
+		ID:                1,
+		Type:              3,
+		SourceACI:         "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+		SourceDeviceID:    2,
+		DestinationACI:    "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+		DestinationDevice: 1,
+		Timestamp:         1700000000001,
+		ServerTimestamp:   1700000000002,
+		Content:           []byte("payload"),
+		ServerGUID:        testServerGUID,
+		Urgent:            true,
+		Story:             true,
+	}
+	jsonFrame := wsRequestFrame(t, "PUT", "/api/v1/message", envelopeJSON(t, testEnvelope("payload")))
+	msg, err := signalws.UnmarshalFrame(jsonFrame, signalws.FrameFormatJSON)
+	if err != nil {
+		t.Fatalf("unmarshal frame: %v", err)
+	}
+	protobufFrame, err := signalws.MarshalFrame(msg, signalws.FrameFormatProtobuf)
+	if err != nil {
+		t.Fatalf("marshal frame: %v", err)
+	}
+	for name, frame := range map[string][]byte{"json": jsonFrame, "protobuf": protobufFrame} {
+		t.Run(name, func(t *testing.T) {
+			env, ok := firstInbound(t, trustingTransport(t, newWSServer(t, frame)))
+			if ok && !reflect.DeepEqual(env, want) {
+				t.Fatalf("envelope = %+v, want %+v", env, want)
+			}
+		})
 	}
 }
 
@@ -610,39 +713,110 @@ func TestEncodeKyberPreKeys_Encoding(t *testing.T) {
 // request, and non-PUT verbs; accepts a PUT message frame and decodes its
 // base64 body.
 func TestEnvelopeFromWSFrame_Filters(t *testing.T) {
-	if _, ok := envelopeFromWSFrame(nil); ok {
-		t.Fatalf("nil frame should be rejected")
+	if _, ok, err := envelopeFromWSFrame(nil); ok || err != nil {
+		t.Fatalf("nil frame should be rejected, err = %v", err)
 	}
-	if _, ok := envelopeFromWSFrame(&signalws.WebSocketMessage{Type: "response"}); ok {
-		t.Fatalf("frame without request should be rejected")
+	if _, ok, err := envelopeFromWSFrame(&signalws.WebSocketMessage{Type: "response"}); ok || err != nil {
+		t.Fatalf("frame without request should be rejected, err = %v", err)
 	}
 	getFrame := &signalws.WebSocketMessage{Request: &signalws.WebSocketRequest{Verb: "GET", Path: "/x"}}
-	if _, ok := envelopeFromWSFrame(getFrame); ok {
-		t.Fatalf("non-PUT verb should be rejected")
+	if _, ok, err := envelopeFromWSFrame(getFrame); ok || err != nil {
+		t.Fatalf("non-PUT verb should be rejected, err = %v", err)
 	}
 	putFrame := &signalws.WebSocketMessage{Request: &signalws.WebSocketRequest{
 		ID:   7,
 		Verb: "PUT",
 		Path: "/api/v1/message",
-		Body: base64.StdEncoding.EncodeToString([]byte("hello")),
+		Body: base64.StdEncoding.EncodeToString(envelopeJSON(t, testEnvelope("hello"))),
 	}}
-	env, ok := envelopeFromWSFrame(putFrame)
-	if !ok {
-		t.Fatalf("PUT message frame should be accepted")
+	env, ok, err := envelopeFromWSFrame(putFrame)
+	if !ok || err != nil {
+		t.Fatalf("PUT message frame should be accepted, err = %v", err)
 	}
 	if env.ID != 7 || string(env.Content) != "hello" {
 		t.Fatalf("unexpected envelope %+v", env)
 	}
-	// Non-base64 body falls back to raw bytes.
-	rawFrame := &signalws.WebSocketMessage{Request: &signalws.WebSocketRequest{
-		Verb: "PUT",
-		Body: "\x00\x01not base64!!",
-	}}
-	env2, ok := envelopeFromWSFrame(rawFrame)
-	if !ok {
-		t.Fatalf("raw-body PUT frame should be accepted")
+}
+
+// warnRecorder is a Logger that keeps the warnings and the errors they carry.
+type warnRecorder struct {
+	noopLogger
+	mu    *sync.Mutex
+	lines *[]string
+	err   error
+}
+
+func newWarnRecorder() warnRecorder {
+	return warnRecorder{mu: &sync.Mutex{}, lines: &[]string{}}
+}
+
+func (l warnRecorder) WithError(err error) interfaces.Logger {
+	l.err = err
+	return l
+}
+
+func (l warnRecorder) Warn(msg string, args ...any) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	*l.lines = append(*l.lines, fmt.Sprint(msg, args, l.err))
+}
+
+func (l warnRecorder) text() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return strings.Join(*l.lines, "\n")
+}
+
+// TestHTTPTransport_OpenInboundRefusesMalformedBody: a message whose body is
+// not a complete envelope is logged without its content and not delivered; the
+// next message still is.
+func TestHTTPTransport_OpenInboundRefusesMalformedBody(t *testing.T) {
+	const secret = "never-in-a-log"
+	changed := func(change func(*messages.Envelope)) string {
+		env := testEnvelope(secret)
+		change(env)
+		return base64.StdEncoding.EncodeToString(envelopeJSON(t, env))
 	}
-	if len(env2.Content) == 0 {
-		t.Fatalf("raw body should fall back to bytes")
+	encoded := func(body string) string { return base64.StdEncoding.EncodeToString([]byte(body)) }
+	for _, tc := range []struct{ name, body, want string }{
+		{"empty", "", "not a JSON envelope"},
+		{"not base64", "\x00\x01" + secret + "!!", "not base64"},
+		{"not JSON", encoded(secret), "not a JSON envelope"},
+		{"wrong JSON type", encoded(`{"type":"` + secret + `"}`), "not a JSON envelope"},
+		{"empty object", encoded(`{}`), "no type"},
+		{"no type", changed(func(e *messages.Envelope) { e.Type = 0 }), "no type"},
+		{"no GUID", changed(func(e *messages.Envelope) { e.ServerGUID = "" }), "server GUID"},
+		{"malformed GUID", changed(func(e *messages.Envelope) { e.ServerGUID = secret }), "server GUID"},
+		{"device out of range", changed(func(e *messages.Envelope) { e.DestinationDevice = math.MaxUint32 + 1 }), "out of range"},
+		{"timestamp out of range", changed(func(e *messages.Envelope) { e.Timestamp = math.MaxInt64 + 1 }), "out of range"},
+		{"server timestamp out of range", changed(func(e *messages.Envelope) { e.ServerTimestamp = math.MaxInt64 + 1 }), "out of range"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			bad, err := signalws.MarshalFrame(&signalws.WebSocketMessage{
+				Type:    "request",
+				Request: &signalws.WebSocketRequest{ID: 9, Verb: "PUT", Path: "/api/v1/message", Body: tc.body},
+			}, signalws.FrameFormatJSON)
+			if err != nil {
+				t.Fatalf("marshal frame: %v", err)
+			}
+			good := wsRequestFrame(t, "PUT", "/api/v1/message", envelopeJSON(t, testEnvelope("payload")))
+			tr := trustingTransport(t, newWSServer(t, bad, good))
+			log := newWarnRecorder()
+			tr.logger = log
+			env, ok := firstInbound(t, tr)
+			if !ok {
+				return
+			}
+			if string(env.Content) != "payload" {
+				t.Fatalf("content = %q, want the next message", env.Content)
+			}
+			got := log.text()
+			if !strings.Contains(got, tc.want) {
+				t.Errorf("log = %q, want it to name %q", got, tc.want)
+			}
+			if strings.Contains(got, secret) || strings.Contains(got, encoded(secret)) {
+				t.Errorf("log = %q carries the body", got)
+			}
+		})
 	}
 }

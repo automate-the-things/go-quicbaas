@@ -22,14 +22,17 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/url"
 	"strings"
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/google/uuid"
 
 	signalapi "github.com/jeremyhahn/go-signal/pkg/api/rest"
+	"github.com/jeremyhahn/go-signal/pkg/messages"
 	signalws "github.com/jeremyhahn/go-signal/pkg/websocket"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
@@ -361,7 +364,10 @@ func (h *HTTPTransport) drainInbound(ctx context.Context, conn *websocket.Conn, 
 		// Only relay request frames targeting /api/v1/message — those carry
 		// inbound user-to-user messages. Response/other frames pass through
 		// the manager layer in go-signal and are irrelevant to the bot.
-		env, ok := envelopeFromWSFrame(msg)
+		env, ok, err := envelopeFromWSFrame(msg)
+		if err != nil {
+			h.logger.WithError(err).Warn("signalbridge: inbound message not delivered", "request_id", msg.Request.ID)
+		}
 		if !ok {
 			continue
 		}
@@ -373,30 +379,62 @@ func (h *HTTPTransport) drainInbound(ctx context.Context, conn *websocket.Conn, 
 	}
 }
 
-// envelopeFromWSFrame projects a go-signal WebSocketMessage into our
-// lightweight InboundEnvelope. Returns false when the frame isn't an
-// inbound message delivery (e.g. pings, responses, admin frames).
-func envelopeFromWSFrame(msg *signalws.WebSocketMessage) (InboundEnvelope, bool) {
+// envelopeFromWSFrame decodes the envelope an inbound message delivery
+// carries: the server sends it as base64 encoded JSON. The result is false
+// when the frame isn't a delivery (e.g. pings, responses, admin frames), and
+// false with an error when its body is not a complete envelope. The error
+// never carries any of the body.
+func envelopeFromWSFrame(msg *signalws.WebSocketMessage) (InboundEnvelope, bool, error) {
+	const op = "signalbridge.HTTPTransport.envelopeFromWSFrame"
 	if msg == nil || msg.Request == nil {
-		return InboundEnvelope{}, false
+		return InboundEnvelope{}, false, nil
 	}
 	// Signal-Server delivers inbound envelopes via PUT /api/v1/message
 	// (see go-signal's WebSocketConnection.Send handler). We only care
 	// about those; everything else (ping, keep-alive, delivery receipts)
 	// is protocol overhead handled by the client/server themselves.
-	if msg.Request.Verb != "PUT" {
-		return InboundEnvelope{}, false
+	if msg.Request.Verb != http.MethodPut {
+		return InboundEnvelope{}, false, nil
 	}
-	content, err := base64.StdEncoding.DecodeString(msg.Request.Body)
+	// UnmarshalFrame gives the body as base64 for both frame formats.
+	body, err := base64.StdEncoding.DecodeString(msg.Request.Body)
 	if err != nil {
-		// Some protobuf clients send already-decoded binary in the body
-		// field; fall back to treating it as raw bytes.
-		content = []byte(msg.Request.Body)
+		return InboundEnvelope{}, false, newError(op, ErrKindProtocol, "body is not base64")
+	}
+	var env messages.Envelope
+	if err := json.Unmarshal(body, &env); err != nil {
+		return InboundEnvelope{}, false, newError(op, ErrKindProtocol, "body is not a JSON envelope")
+	}
+	if env.Type == 0 {
+		return InboundEnvelope{}, false, newError(op, ErrKindProtocol, "envelope has no type")
+	}
+	if !isServerGUID(env.ServerGUID) {
+		return InboundEnvelope{}, false, newError(op, ErrKindProtocol, "envelope has no valid server GUID")
+	}
+	if env.DestinationDevice > math.MaxUint32 || env.Timestamp > math.MaxInt64 || env.ServerTimestamp > math.MaxInt64 {
+		return InboundEnvelope{}, false, newError(op, ErrKindProtocol, "envelope has a number out of range")
 	}
 	return InboundEnvelope{
-		ID:      msg.Request.ID,
-		Content: content,
-	}, true
+		ID:                msg.Request.ID,
+		Type:              int32(env.Type),
+		SourceACI:         env.SourceUUID,
+		SourceDeviceID:    env.SourceDevice,
+		DestinationACI:    env.DestinationUUID,
+		DestinationDevice: uint32(env.DestinationDevice),
+		Timestamp:         int64(env.Timestamp),
+		ServerTimestamp:   int64(env.ServerTimestamp),
+		Content:           env.Content,
+		ServerGUID:        env.ServerGUID,
+		Urgent:            env.Urgent,
+		Story:             env.Story,
+	}, true, nil
+}
+
+// isServerGUID reports whether guid is a UUID in the hyphenated form the
+// server writes.
+func isServerGUID(guid string) bool {
+	const hyphenatedLen = 36
+	return len(guid) == hyphenatedLen && uuid.Validate(guid) == nil
 }
 
 // AckInbound implements ServerTransport.
