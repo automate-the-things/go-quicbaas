@@ -15,6 +15,7 @@ package signalbridge
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/jeremyhahn/go-libsignal/pkg/keys/identity"
@@ -185,12 +186,12 @@ func TestLibSignalAdapter_EncryptDecrypt_RoundTrip(t *testing.T) {
 			RecipientACI:    bobACI,
 			DeviceID:        1,
 			RegistrationID:  77,
-			IdentityKey:     bob.identityKeyPair.PublicKey().Serialize()[1:],
+			IdentityKey:     bob.identityKeyPair.PublicKey().Serialize(),
 			SignedPreKeyID:  bobBundle.SignedPreKeyID,
-			SignedPreKeyPub: bobBundle.SignedPreKeyPub[1:],
+			SignedPreKeyPub: bobBundle.SignedPreKeyPub,
 			SignedPreKeySig: bobBundle.SignedPreKeySig,
 			PreKeyID:        bobBundle.OneTimePreKeys[0].ID,
-			PreKeyPub:       bobBundle.OneTimePreKeys[0].Public[1:],
+			PreKeyPub:       bobBundle.OneTimePreKeys[0].Public,
 			KyberPreKeyID:   bobBundle.KyberPreKeys[0].ID,
 			KyberPreKeyPub:  bobBundle.KyberPreKeys[0].Public,
 			KyberPreKeySig:  bobBundle.KyberPreKeys[0].Signature,
@@ -224,6 +225,149 @@ func TestLibSignalAdapter_EncryptDecrypt_RoundTrip(t *testing.T) {
 	if msg.Body != "hello bob" {
 		t.Fatalf("body: %q", msg.Body)
 	}
+}
+
+// Canonical Signal ServiceId UUIDs of the two parties of the bundle tests.
+const (
+	bundleAliceACI = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+	bundleBobACI   = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+)
+
+// newPublishedBundle returns two adapters with identities and the bundle of
+// bob, with every key exactly as GeneratePreKeyBundle publishes it. ok is
+// false when the FIPS-only build refuses the protocol.
+func newPublishedBundle(t *testing.T) (alice, bob *LibSignalAdapter, bundle PreKeyBundleFetch, ok bool) {
+	t.Helper()
+	alice, bob = NewLibSignalAdapter(), NewLibSignalAdapter()
+	if _, err := alice.GenerateIdentityKeyPair(); fipsOnlyRefused(t, err) {
+		return nil, nil, PreKeyBundleFetch{}, false
+	} else if err != nil {
+		t.Fatalf("alice id: %v", err)
+	}
+	if _, err := bob.GenerateIdentityKeyPair(); err != nil {
+		t.Fatalf("bob id: %v", err)
+	}
+	up, err := bob.GeneratePreKeyBundle(SignalAccount{ACI: bundleBobACI}, 5, 2)
+	if err != nil {
+		t.Fatalf("bob bundle: %v", err)
+	}
+	return alice, bob, PreKeyBundleFetch{
+		RecipientACI:    bundleBobACI,
+		DeviceID:        1,
+		RegistrationID:  77,
+		IdentityKey:     up.IdentityKey,
+		SignedPreKeyID:  up.SignedPreKeyID,
+		SignedPreKeyPub: up.SignedPreKeyPub,
+		SignedPreKeySig: up.SignedPreKeySig,
+		PreKeyID:        up.OneTimePreKeys[0].ID,
+		PreKeyPub:       up.OneTimePreKeys[0].Public,
+		KyberPreKeyID:   up.KyberPreKeys[0].ID,
+		KyberPreKeyPub:  up.KyberPreKeys[0].Public,
+		KyberPreKeySig:  up.KyberPreKeys[0].Signature,
+	}, true
+}
+
+// encryptWithBundle encrypts "hello bob" in a new session from bundle.
+func encryptWithBundle(alice *LibSignalAdapter, bundle PreKeyBundleFetch) ([]OutboundEnvelope, error) {
+	return alice.Encrypt(context.Background(), SignalAccount{ACI: bundleAliceACI, DeviceID: 1}, OutboundMessage{
+		ConversationID: bundleBobACI,
+		Body:           "hello bob",
+		Timestamp:      12345,
+	}, func(string, uint32) (PreKeyBundleFetch, error) { return bundle, nil })
+}
+
+// requireHelloBob fails unless bob decrypts the one envelope to "hello bob".
+func requireHelloBob(t *testing.T, bob *LibSignalAdapter, envs []OutboundEnvelope) {
+	t.Helper()
+	if len(envs) != 1 {
+		t.Fatalf("want 1 envelope got %d", len(envs))
+	}
+	msg, err := bob.Decrypt(context.Background(), SignalAccount{ACI: bundleBobACI, DeviceID: 1}, InboundEnvelope{
+		ID:             1,
+		Type:           envs[0].EnvelopeType,
+		SourceACI:      bundleAliceACI,
+		SourceDeviceID: 1,
+		Content:        envs[0].Content,
+		Timestamp:      envs[0].Timestamp,
+	})
+	if err != nil {
+		t.Fatalf("decrypt: %v", err)
+	}
+	if msg.Body != "hello bob" {
+		t.Fatalf("body: %q", msg.Body)
+	}
+}
+
+// TestLibSignalAdapter_EncryptAcceptsSerializedBundleKeys opens a session
+// from a bundle whose keys are used exactly as they were published.
+func TestLibSignalAdapter_EncryptAcceptsSerializedBundleKeys(t *testing.T) {
+	alice, bob, bundle, ok := newPublishedBundle(t)
+	if !ok {
+		return
+	}
+	envs, err := encryptWithBundle(alice, bundle)
+	if err != nil {
+		t.Fatalf("encrypt: %v", err)
+	}
+	requireHelloBob(t, bob, envs)
+}
+
+// TestLibSignalAdapter_EncryptRefusesMalformedBundleKeys refuses every key
+// that is not the type byte and 32 key bytes. Only the one-time pre-key may
+// be absent.
+func TestLibSignalAdapter_EncryptRefusesMalformedBundleKeys(t *testing.T) {
+	keys := []struct {
+		name  string
+		field func(*PreKeyBundleFetch) *[]byte
+	}{
+		{"identity key", func(b *PreKeyBundleFetch) *[]byte { return &b.IdentityKey }},
+		{"signed prekey", func(b *PreKeyBundleFetch) *[]byte { return &b.SignedPreKeyPub }},
+		{"one-time prekey", func(b *PreKeyBundleFetch) *[]byte { return &b.PreKeyPub }},
+	}
+	forms := []struct {
+		name   string
+		mangle func([]byte) []byte
+	}{
+		{"without type byte", func(k []byte) []byte { return append([]byte(nil), k[1:]...) }},
+		{"31 bytes", func(k []byte) []byte { return append([]byte(nil), k[:31]...) }},
+		{"other type byte", func(k []byte) []byte {
+			out := append([]byte(nil), k...)
+			out[0]++
+			return out
+		}},
+	}
+	for _, key := range keys {
+		for _, form := range forms {
+			t.Run(key.name+" "+form.name, func(t *testing.T) {
+				alice, _, bundle, ok := newPublishedBundle(t)
+				if !ok {
+					return
+				}
+				field := key.field(&bundle)
+				*field = form.mangle(*field)
+				_, err := encryptWithBundle(alice, bundle)
+				if !IsKind(err, ErrKindProtocol) {
+					t.Fatalf("want a protocol error, got %v", err)
+				}
+				if !strings.Contains(err.Error(), key.name) {
+					t.Fatalf("error %q does not name the %s", err, key.name)
+				}
+			})
+		}
+	}
+
+	t.Run("no one-time prekey", func(t *testing.T) {
+		alice, bob, bundle, ok := newPublishedBundle(t)
+		if !ok {
+			return
+		}
+		bundle.PreKeyID, bundle.PreKeyPub = 0, nil
+		envs, err := encryptWithBundle(alice, bundle)
+		if err != nil {
+			t.Fatalf("encrypt: %v", err)
+		}
+		requireHelloBob(t, bob, envs)
+	})
 }
 
 // newTestIdentityKey produces a deterministic *identity.Key from a
