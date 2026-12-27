@@ -71,9 +71,9 @@ All storage, users, tenants and API servers use that node.
 
 | QuicBaaS config | Effect on the node |
 |---|---|
-| `storage.data_dir` | Data directory. `raft.data_dir`, then `seal.barrier_dir`, are used when it is empty |
-| `storage.backend` | `memory`, `file` or `pebble`. An empty or unknown value gives `memory` |
-| `seal.enabled`, `seal.strategy`, `seal.threshold`, `seal.total_shares` | The barrier seal. A strategy recorded at initialization wins over the config file |
+| `storage.data_dir` | Data directory. `seal.barrier_dir` is used when it is empty |
+| `storage.backend` | `memory`, `file` or `pebble`. An empty or unknown value gives `memory`. `quicbaasd` always sets `pebble` when it starts a server |
+| `seal.enabled`, `seal.strategy`, `seal.threshold`, `seal.total_shares` | The barrier seal. A `seal.strategy` set in the config file or the environment wins; else the strategy recorded by `quicbaasd init`, which also turns the seal on; else `passphrase` |
 | `security.require_authz` | Turns authorization on |
 | `iam.spiffe_trust_domain` | SPIFFE trust domain |
 | `server.*` | Listen address and ports of the REST, gRPC and MCP servers, and the Unix socket. The network servers share one bind address; different `bind_address` values are refused with a `ValidationError` |
@@ -87,9 +87,9 @@ All storage, users, tenants and API servers use that node.
 | Field | Meaning | When unset |
 |---|---|---|
 | `Logger` | Logger | default logger |
-| `PINStorage` | Where the default PIN backend stores its data | — |
+| `PINStorage` | Where the default PIN backend stores its data | in memory, lost at restart |
 | `PINBackend` | Verifies the PINs that protect the barrier | go-qrdb's software backend: PBKDF2 in FIPS mode, Argon2id otherwise |
-| `StrategyFactories` | Seal strategies by ID, added to the defaults | `software` and `none` only |
+| `StrategyFactories` | Seal strategies by ID, added to the defaults | `passphrase` and `none` only |
 | `Factors` | Authentication factor plugins | none registered |
 | `CeremonyCA` | Issues officer certificates during a ceremony | certificate steps are refused |
 
@@ -99,7 +99,7 @@ The daemon fills these in as follows:
 
 - **Seal strategy.** Only the strategy named in the config is registered. A
   hardware strategy is opened once and shared by the node and the PIN backend.
-- **Factors.** PIV, FIDO2 and PKCS#11 plugins are always registered. They serve
+- **Factors.** PIV, PKCS#11, FIDO2 and mTLS plugins are always registered. They serve
   custodian enrollment, not login. The FIDO2 relying party ID is the
   `iam.webauthn` `rp_id`, else the host of the issuer URL, else `localhost`.
 - **Ceremony CA.** The node must exist before the certificate authority does, so
@@ -144,15 +144,17 @@ With the `passphrase` strategy the node starts sealed unless the passphrase is
 given when the server is built (`server.WithSealPassphrase`). What happens next
 depends on the mode:
 
-- `quicbaasd` serves only the barrier, ceremony and health calls until an
-  operator unseals the node. Then the full server starts.
-- An embedded server has no listener to unseal through, so it refuses to start
-  with `EmbeddedSealedBootError`.
+- `quicbaasd` serves only the barrier, ceremony, first-boot, health and status
+  calls until an operator unseals the node. Then the full server starts.
+- An embedded server (`server.embedded`) refuses to start with
+  `EmbeddedSealedBootError`.
 
 See [Barrier](../barrier/engineering.md#sealed-window).
 
-With the seal disabled, the ceremony services use an in-memory stack
-(`buildBootstrapCeremonyServices`). Its state is lost at restart.
+With the seal disabled, the ceremony and credential services use an in-memory
+stack (`buildBootstrapCeremonyServices`). Its state is lost at restart. The
+barrier calls use a barrier stored in the `seal` directory under
+`storage.data_dir`, which is kept; without a data directory it is in memory too.
 
 ## Cluster settings
 
@@ -171,14 +173,23 @@ raft:
     - "1=node1:63101"
     - "2=node2:63101"
     - "3=node3:63101"
+  member_identities:            # on node 1: the other nodes
+    - "2=spki:<sha256-hex>"
+    - "3=spki:<sha256-hex>"
 ```
+
+`raft.member_identities` pins the certificate key of every other member. Each
+node of a cluster with more than one member needs it. See
+[Cluster](../cluster/architecture.md).
 
 When `deployment_id` is not set the node uses `node_id`, or 1 if that is not set
 either. Node IDs differ, so set `deployment_id` on every node of a cluster.
 
 Members of a cluster with more than one node talk over mutual TLS. The key and
-certificate come from the configured PEM files, else a hardware node key, else
-automatic enrollment with a software key. A build without `-tags raft` accepts
+certificate come from the first of these that is configured: the PEM files,
+TPM-attested ACME (`raft.raft_enrollment.acme.enabled`), a hardware node key
+(`raft.raft_enrollment.key_backend`). Without any of them the node enrolls
+automatically with a software key. A build without `-tags raft` accepts
 only PEM files.
 
 ## Service modules
@@ -236,7 +247,7 @@ program calls its own code directly.
   `/v1`, `/kv` and `/health`) are refused.
 - `RegisterHTTP` runs once against a trial router before it runs against the
   real one. It must be repeatable and have no side effects.
-- `r.Use` is refused, because the shared router already has routes.
+- `r.Use` is refused.
 - Two patterns that match the same path are a conflict even when their
   parameter names differ: `/devices/{id}` and `/devices/{deviceID}` collide.
 
@@ -254,7 +265,8 @@ conflicts among go-qrdb's future top-level paths.
 | `HostModuleUnregisteredRouteError` | start | A route was not added with `Handle` or `HandlePublic` |
 | `HostModuleInvalidRouteError` | start | The router refuses the pattern |
 | `HostModuleReservedRouteError` | start | The route is inside a reserved go-qrdb path |
-| `HostModuleRouterInspectionError`, `HostModuleProbeError` | start | The trial registration failed |
+| `HostModuleProbeError` | `NewServer` | The module panicked in the trial registration of its gRPC services or MCP tools |
+| `HostModuleRouterInspectionError` | start | The module's routes could not be listed |
 
 The namespace rules for plugins also apply to a host module's gRPC services, MCP
 tools, permissions and REST routes. See
