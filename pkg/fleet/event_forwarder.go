@@ -18,18 +18,22 @@ import (
 	"crypto/tls"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+	"math"
 	"net"
 	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"golang.org/x/oauth2"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/metadata"
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
@@ -54,6 +58,10 @@ import (
 // The control-plane handler takes a number it already has for a duplicate, so
 // sending an event again is safe.
 //
+// Refused on the node: an event without a session or tenant ID, one that
+// cannot be marshalled and one larger than the control plane reads can never
+// be stored. They are not sent; a warning gives the reason.
+//
 // Giving up: an event refused six times is abandoned with a warning. The
 // session's next events then get one attempt each until one is stored, so
 // that a session the control plane cannot store does not hold up the node.
@@ -63,9 +71,9 @@ import (
 // dropped.
 //
 // Numbers: an event gets its number in the control plane's log when it is
-// sent. A dropped or abandoned event never uses one up, so it leaves no gap in
-// the numbers: a reader of the log cannot see that it is missing. Drops counts
-// both.
+// sent. An event that is dropped, abandoned or refused on the node never uses
+// one up, so it leaves no gap in the numbers: a reader of the log cannot see
+// that it is missing. Drops counts all of them.
 type EventForwarder struct {
 	serverAddr string
 	tokens     oauth2.TokenSource
@@ -183,6 +191,11 @@ const forwarderRetries = 5
 // forwarderRetryPause is the pause before the first retry of a refused event.
 const forwarderRetryPause = time.Second
 
+// maxPushRequestBytes is the largest message the control plane's gRPC server
+// reads: grpc.MaxRecvMsgSize in pkg/server/lifecycle.go. A larger one ends the
+// stream each time it is sent.
+const maxPushRequestBytes = 10 * 1024 * 1024
+
 // Start launches the background goroutine that drains the queue to the
 // control plane. Returns immediately. Idempotent — subsequent Start calls are
 // no-ops.
@@ -195,12 +208,13 @@ func (f *EventForwarder) Start(ctx context.Context) {
 	go f.run(runCtx)
 }
 
-// Stop sends the events that are queued on the open stream, closes the
-// sending side and waits for the server to finish the stream. It does not
-// reconnect: events that cannot be sent on that stream are lost, and their
-// number is logged. When ctx ends first, Stop gives up: it cancels the
-// background goroutine and returns ctx.Err(). Only the first call has an
-// effect; later calls return nil at once.
+// Stop sends the events that are queued on the open stream, waits until the
+// control plane has answered every event, retries included, closes the sending
+// side and waits for the server to finish the stream. It does not reconnect:
+// events that are not stored over that stream are lost, and their number is
+// logged. When ctx ends first, Stop gives up: it cancels the background
+// goroutine and returns ctx.Err(). Only the first call has an effect; later
+// calls return nil at once.
 func (f *EventForwarder) Stop(ctx context.Context) error {
 	if !f.stopped.CompareAndSwap(false, true) {
 		return nil
@@ -281,8 +295,8 @@ func (f *EventForwarder) CallbackFor(tenantID, backend string) orchestration.Ses
 }
 
 // Drops returns the cumulative count of events the forwarder has given up:
-// those dropped from a full queue and those the control plane refused for
-// good. Reset only by restart.
+// those dropped from a full queue, those the control plane refused for good and
+// those refused on the node. Reset only by restart.
 func (f *EventForwarder) Drops() uint64 { return f.drops.Load() }
 
 // nextSequence returns the next per-session sequence number. First event
@@ -306,7 +320,7 @@ func (f *EventForwarder) run(ctx context.Context) {
 	defer close(f.doneCh)
 	defer func() {
 		f.cancelBackground()
-		if unsent := len(f.queue); unsent > 0 && f.stopped.Load() {
+		if unsent := len(f.queue) + f.unacked; unsent > 0 && f.stopped.Load() {
 			f.logger.Warnf("event forwarder: stopped with %d events not sent", unsent)
 		}
 	}()
@@ -530,15 +544,15 @@ func (st *forwarderStream) receive(ctx context.Context) {
 }
 
 // pump sends events and handles their acks until the stream ends. After Stop
-// it sends what is queued, closes the sending side and waits for the server to
-// end the stream, which it does once it has handled every event.
+// it goes on until the queue is empty and every event is answered, closes the
+// sending side and waits for the server to end the stream.
 func (st *forwarderStream) pump(ctx context.Context) error {
 	defer st.retry.Stop()
 
 	stopCh := st.f.stopCh
 	err := st.sendAll()
 	for err == nil {
-		if stopCh == nil && !st.closed && len(st.f.queue) == 0 {
+		if stopCh == nil && !st.closed && len(st.f.queue) == 0 && st.f.unacked == 0 {
 			_ = st.stream.CloseSend()
 			st.closed = true
 		}
@@ -562,6 +576,10 @@ func (st *forwarderStream) pump(ctx context.Context) error {
 		case <-st.retry.C:
 			err = st.sendAll()
 		case entry := <-st.source():
+			if reason := unsendable(entry.event); reason != "" {
+				st.f.refuseOnNode(entry.event, reason)
+				continue
+			}
 			err = st.send(st.f.addUnacked(entry))
 		}
 	}
@@ -638,7 +656,8 @@ func (st *forwarderStream) send(s *forwarderSession) error {
 		event := s.unacked[s.sent].event
 		req, err := pushRequest(event, st.f.lastAcked(s.id)+1+uint64(s.sent))
 		if err != nil {
-			st.f.logger.Warnf("event forwarder: marshal event: %v", err)
+			// The event was changed after unsendable had checked it.
+			st.f.refuseOnNode(event, err.Error())
 			st.f.removeUnacked(s, s.sent)
 			continue
 		}
@@ -648,6 +667,36 @@ func (st *forwarderStream) send(s *forwarderSession) error {
 		s.sent++
 	}
 	return nil
+}
+
+// unsendable returns why the control plane can never store the event, or "".
+func unsendable(event *orchestration.SessionEvent) string {
+	switch {
+	case event.SessionID == "":
+		return "no session ID"
+	case event.TenantID == "":
+		return "no tenant ID"
+	case !utf8.ValidString(event.SessionID) || !utf8.ValidString(event.TenantID):
+		return "the session or tenant ID is not valid UTF-8"
+	}
+	// Measured with the longest number, so that the one it is sent under
+	// cannot push it over the limit.
+	req, err := pushRequest(event, math.MaxUint64)
+	if err != nil {
+		return err.Error()
+	}
+	if size := proto.Size(req); size > maxPushRequestBytes {
+		return fmt.Sprintf("the request of %d bytes is above the limit of %d", size, maxPushRequestBytes)
+	}
+	return ""
+}
+
+// refuseOnNode counts and logs an event that is not sent. The event's content
+// stays out of the log.
+func (f *EventForwarder) refuseOnNode(event *orchestration.SessionEvent, reason string) {
+	f.drops.Add(1)
+	f.logger.Warnf("event forwarder: event (%s) of session %q cannot be stored and is not sent: %s",
+		event.Kind, event.SessionID, reason)
 }
 
 // pushRequest builds the request that sends event under the given number. It

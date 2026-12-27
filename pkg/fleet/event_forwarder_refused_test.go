@@ -16,6 +16,7 @@ package fleet
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -428,4 +429,124 @@ func TestEventForwarder_UnansweredEventsAreResentAfterReconnect(t *testing.T) {
 		t.Fatalf("second stream received %v, want %v", got, want)
 	}
 	x.assertDrops(t, 0)
+}
+
+// TestEventForwarder_UnsendableEventIsRefusedOnTheNode asserts that an event
+// the control plane can never store is not sent, uses no number and does not
+// disturb the stream.
+func TestEventForwarder_UnsendableEventIsRefusedOnTheNode(t *testing.T) {
+	const kind = orchestration.KindAssistantChunk
+	tests := []struct {
+		name   string
+		event  *orchestration.SessionEvent
+		reason string
+	}{
+		{
+			name:   "no session ID",
+			event:  &orchestration.SessionEvent{TenantID: "t1", Kind: kind},
+			reason: "no session ID",
+		},
+		{
+			name:   "no tenant ID",
+			event:  &orchestration.SessionEvent{SessionID: "s", Kind: kind},
+			reason: "no tenant ID",
+		},
+		{
+			name: "above the size limit",
+			event: &orchestration.SessionEvent{
+				SessionID: "s", TenantID: "t1", Kind: kind,
+				AssistantChunk: &orchestration.AssistantChunkPayload{Text: strings.Repeat("x", 11<<20)},
+			},
+			reason: "above the limit",
+		},
+		{
+			name:   "session ID that cannot be marshalled",
+			event:  &orchestration.SessionEvent{SessionID: "s\xff", TenantID: "t1", Kind: kind},
+			reason: "UTF-8",
+		},
+		{
+			name: "timestamp that cannot be marshalled",
+			event: &orchestration.SessionEvent{
+				SessionID: "s", TenantID: "t1", Kind: kind,
+				Timestamp: time.Date(10000, 1, 1, 0, 0, 0, 0, time.UTC),
+			},
+			reason: "year outside of range",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			x := newRefusedFixture(t, EventForwarderConfig{})
+			x.retryPause = 2 * time.Millisecond
+
+			observe(x.EventForwarder, "s", "before")
+			x.ObserveEvent(tt.event)
+			observe(x.EventForwarder, "s", "after")
+			x.start(t)
+
+			x.waitStored(t, "s", "1:before", "2:after")
+			if got, want := x.log.requests(), []string{"s/before", "s/after"}; !slices.Equal(got, want) {
+				t.Fatalf("server received %v, want %v", got, want)
+			}
+			if got := x.dials.Load(); got != 1 {
+				t.Fatalf("forwarder opened %d streams, want 1", got)
+			}
+			if !x.warns.has(tt.reason, string(kind)) {
+				t.Fatalf("no warning gives the reason %q and the kind", tt.reason)
+			}
+			if x.warns.has("xxxxxxxx") {
+				t.Fatal("a warning carries the event's content")
+			}
+			x.assertDrops(t, 1)
+		})
+	}
+}
+
+// TestEventForwarder_StopDeliversARefusedEvent asserts that Stop waits for
+// the retry of a refused event and for the events behind it.
+func TestEventForwarder_StopDeliversARefusedEvent(t *testing.T) {
+	x := newRefusedFixture(t, EventForwarderConfig{})
+	x.retryPause = 200 * time.Millisecond
+	x.log.setRefuse(refuseTimes("one", 1))
+
+	observe(x.EventForwarder, "s1", "one", "two", "three")
+	x.start(t)
+	waitUntil(t, "the first event to be refused",
+		func() bool { return x.log.timesPushed("s1", "one") == 1 },
+		func() any { return x.log.requests() })
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := x.Stop(ctx); err != nil {
+		t.Fatalf("Stop: %v", err)
+	}
+	want := []string{"1:one", "2:two", "3:three"}
+	if got := x.log.events("s1"); !slices.Equal(got, want) {
+		t.Fatalf("session s1 holds %v, want %v", got, want)
+	}
+	x.assertDrops(t, 0)
+}
+
+// TestEventForwarder_StopCountsUnansweredEvents asserts that the warning of a
+// Stop that gives up counts the events without an answer.
+func TestEventForwarder_StopCountsUnansweredEvents(t *testing.T) {
+	x := newRefusedFixture(t, EventForwarderConfig{QueueSize: 2})
+	x.log.setRefuse(func(req *pb.PushEventRequest, _ string) *pb.PushEventAck {
+		return rejectedAck(req, "store unavailable")
+	})
+	x.retryPause = time.Minute
+	x.start(t)
+	observe(x.EventForwarder, "s1", "one")
+	waitUntil(t, "the event to be refused",
+		func() bool { return x.log.timesPushed("s1", "one") == 1 },
+		func() any { return x.log.requests() })
+
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	if err := x.Stop(ctx); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("Stop: error = %v, want context.DeadlineExceeded", err)
+	}
+	<-x.doneCh
+	if !x.warns.has("stopped with 1 events not sent") {
+		t.Fatal("no warning counts the unanswered event")
+	}
 }
