@@ -160,19 +160,55 @@ of backup ID, not of time, so the first one need not be the newest.
 
 ## Server configuration
 
-The node's `backup` section sets how backups are written. Every key except
-`encryption_key` can also be set with `QUICBAAS_BACKUP_<KEY>`, for example
-`QUICBAAS_BACKUP_ENABLED`.
+The node's `backup` section sets how backups are written. A key can also be set
+with `QUICBAAS_BACKUP_<KEY>`, for example `QUICBAAS_BACKUP_ENABLED`. For
+`timeout` and the settings of `storage_config`, the variable is read only when
+the configuration file names the key, even with an empty value.
 
 | Key | Default | Meaning |
 |---|---|---|
 | `backup.enabled` | `false` | Set `true` to start the backup manager. With `false`, every backup call fails. |
-| `backup.storage_backend` | `local` | Backup store backend (`local`, `s3`, `gcs`, `azure`, `minio`). The section has no key for a bucket, container, region, endpoint or credential, and the node passes only a path and the prefix `backups` to the store. |
+| `backup.storage_backend` | `local` | Where backups go: a store type (`local`, `s3`, `minio`, `gcs`, `azure`) or the name of an entry of `object_storage.backends`. `local` is always the type. A named entry is used with its own `type` and `config`. |
+| `backup.storage_config` | — | Settings of the store when `storage_backend` is a type; all of them are passed to the store. The node does not start when a required setting is missing, or when this key is set next to a named entry. See [Backup destination](#backup-destination). |
 | `backup.default_compression` | `zstd` | `none`, `gzip` or `zstd`; any other value means `zstd` |
-| `backup.default_encryption` | `aes-256-gcm` | `none` or `aes-256-gcm`. With no `encryption_key`, the node logs a warning and writes unencrypted backups. |
+| `backup.default_encryption` | `aes-256-gcm` | `none` or `aes-256-gcm`; an empty value means `none`. Any other value stops the start, and the error lists the valid ones. With `aes-256-gcm` and no `encryption_key`, the node logs a warning and writes unencrypted backups. |
 | `backup.encryption_key` | — | 32-byte key, base64 or raw. With `aes-256-gcm` and a key of another length, the server does not start. |
-| `backup.work_dir` | — | Backup store path and work directory. When it is not set, the store path is `<storage.data_dir>/backups` and the work directory `<storage.data_dir>/backup-work`. |
+| `backup.work_dir` | — | Work directory, and the store path of the type `local`. `storage_config.path` overrides the store path; the work directory stays `work_dir`. When `work_dir` is not set, the store path is `<storage.data_dir>/backups` and the work directory `<storage.data_dir>/backup-work`. |
 | `backup.timeout` | `30m` | Timeout of a scheduled backup. The node runs none, so the key has no effect. |
+
+These rules apply when `backup.enabled` is `true`. With `false`, the node does
+not read the other keys.
+
+### Backup destination
+
+| Type | Required in `storage_config` |
+|---|---|
+| `local` | Nothing; `path` is optional |
+| `s3` | `bucket` and `region`; `access_key` and `secret_key` together, or neither to use the AWS credential chain |
+| `minio` | `endpoint`, `bucket`, `access_key` and `secret_key` |
+| `gcs` | `bucket`; the credentials are the Application Default Credentials, for example the key file that `GOOGLE_APPLICATION_CREDENTIALS` names |
+| `azure` | `container`, `account_name` and `account_key` |
+
+`prefix` is optional for every type and defaults to `backups`. A named entry
+of `object_storage.backends` needs the same settings in its `config`, and also
+`path` when its type is `local`. The error for a missing setting names its
+key, for example `backup.storage_config.bucket`.
+
+```yaml
+backup:
+  enabled: true
+  storage_backend: s3
+  storage_config:
+    bucket: my-quicbaas-backups
+    region: us-east-1
+    access_key: ""  # QUICBAAS_BACKUP_STORAGE_CONFIG_ACCESS_KEY
+    secret_key: ""  # QUICBAAS_BACKUP_STORAGE_CONFIG_SECRET_KEY
+```
+
+The node reads the two keys from the environment variables named in the
+comments. The file must name each key for its variable to be read.
+
+### Schedule
 
 The node has no scheduled-backup configuration. To take backups on a
 schedule, run `quicbaas backup create` from cron or another scheduler.
