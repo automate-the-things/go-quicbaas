@@ -33,13 +33,13 @@ Every row below is derived from source, not from prose. The columns mean:
 
 ### `quicbaas.Cluster` — SDK package `sdk/go/client/cluster`
 
-Dedicated transport handlers: rest=yes, grpc=yes, mcp=yes; embedded routes registered: 7; MCP tools registered server-side: 0.
+Dedicated transport handlers: rest=yes, grpc=yes, mcp=yes; embedded routes registered: 8; MCP tools registered server-side: 7.
 
 | SDK method | REST route (transport) | Served? | gRPC | MCP | Embedded | Permission |
 |---|---|---|---|---|---|---|
-| `AddNode` | `POST /api/v1/cluster/nodes` | yes | yes | yes | yes | `admin:add_member` |
+| `AddNode` | `POST /api/v1/cluster/nodes/` | yes | yes | yes | yes | `admin:add_member` |
 | `GetRebalanceStatus` | `GET /api/v1/cluster/rebalance/status` | yes | yes | yes | yes | `rebalance:report` |
-| `Nodes` | `POST /api/v1/cluster/nodes` *(default branch)* | **no** | yes | yes | MISSING | — |
+| `Nodes` | `GET /api/v1/cluster/nodes/` | yes | yes | yes | yes | `admin:status` |
 | `Rebalance` | `POST /api/v1/cluster/rebalance` | **no** | yes | yes | yes | — |
 | `RemoveNode` | `DELETE /api/v1/cluster/nodes/{nodeId}` | yes | yes | yes | yes | `admin:remove_member` |
 | `Status` | `GET /api/v1/cluster/status` | yes | yes | yes | yes | `admin:status` |
@@ -55,7 +55,7 @@ field 4) and on the `quicbaas_add_node` MCP tool; node replace takes
 
 ### `quicbaas.Operations` — SDK package `sdk/go/client/operations`
 
-Dedicated transport handlers: rest=no, grpc=yes, mcp=no; embedded routes registered: 5; MCP tools registered server-side: 0.
+Dedicated transport handlers: rest=no, grpc=yes, mcp=no; embedded routes registered: 5; MCP tools registered server-side: 4.
 
 | SDK method | REST route (transport) | Served? | gRPC | MCP | Embedded | Permission |
 |---|---|---|---|---|---|---|

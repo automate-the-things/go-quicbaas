@@ -63,98 +63,67 @@ The cluster status command displays:
 
 ## quicbaas node
 
-Node management operations for cluster nodes.
+The members of the cluster.
 
 ### Overview
 
-Commands for managing cluster nodes with automatic data evacuation and health checking.
+The server holds the membership. These commands ask it for the members, add a
+member and remove one. They keep no list of nodes of their own, and they work
+on every transport the CLI has.
+
+A node ID is the node's number, greater than 0. An address is the node's Raft
+address in the form `host:port`, not the address of its API.
 
 ### Commands
 
 #### add
 
-Add a new node to the cluster.
+Add a node to every shard of the cluster.
 
 ```bash
 quicbaas node add <node-id> <address>
 ```
 
+The server admits a node it has not seen before only with the node's Raft
+identity, and this command does not send one. Add such a node through the API:
+see [Replace a node](#replace-a-node). The command itself adds a node whose
+identity, or whose host's identity, the cluster has already committed.
+
 ##### Flags
-- `--health-check-interval duration`: Health check interval (default: 30s)
-- `--health-check-timeout duration`: Health check timeout (default: 5s)
 - `--output string`: Output format (json, table) (default: "table")
 
 ##### Examples
 
 ```bash
-# Add a new node
-quicbaas node add node-4 10.0.0.4:50051
+# Add node 4
+quicbaas node add 4 10.0.0.4:63000
 
-# Add node with custom health check settings
-quicbaas node add node-4 10.0.0.4:50051 \
-  --health-check-interval 30s \
-  --health-check-timeout 10s
+# Show the shards the server added it to as JSON
+quicbaas node add 4 10.0.0.4:63000 --output json
 ```
 
 #### remove
 
-Remove a node from the cluster safely with data evacuation.
+Remove a node from every shard of the cluster it is a member of.
 
 ```bash
 quicbaas node remove <node-id>
 ```
 
 ##### Flags
-- `--evacuation-timeout duration`: Evacuation timeout (default: 30m)
-- `--verify-data`: Verify data after evacuation (default: true)
 - `--output string`: Output format (json, table) (default: "table")
 
 ##### Examples
 
 ```bash
-# Remove a node
-quicbaas node remove node-3
-
-# Remove node without data verification
-quicbaas node remove node-3 --verify-data=false
-
-# Remove node with custom evacuation timeout
-quicbaas node remove node-3 --evacuation-timeout 60m
-```
-
-#### replace
-
-Replace a failed or degraded node with a new node.
-
-```bash
-quicbaas node replace <old-id> <new-id> <address>
-```
-
-##### Flags
-- `--evacuation-timeout duration`: Evacuation timeout (default: 30m)
-- `--verify-data`: Verify data after evacuation (default: true)
-- `--auto-replace`: Enable automatic replacement on future failures
-- `--output string`: Output format (json, table) (default: "table")
-
-##### Examples
-
-```bash
-# Replace a failed node
-quicbaas node replace node-2 node-5 10.0.0.5:50051
-
-# Replace node with custom settings
-quicbaas node replace node-2 node-5 10.0.0.5:50051 \
-  --verify-data \
-  --evacuation-timeout 45m
-
-# Replace node with auto-replacement enabled
-quicbaas node replace node-2 node-5 10.0.0.5:50051 \
-  --auto-replace
+# Remove node 3
+quicbaas node remove 3
 ```
 
 #### list
 
-List all nodes in the cluster with their current status.
+List the members of the cluster as the server reports them: the node ID, the
+address and the status of each.
 
 ```bash
 quicbaas node list
@@ -173,31 +142,42 @@ quicbaas node list
 quicbaas node list --output json
 ```
 
-### Node Replacement Process
+The status is `HEALTHY`, `UNHEALTHY`, `LEAVING` or `UNKNOWN`.
 
-1. **Add New Node**: New node joins the cluster
-2. **Health Check**: Wait for new node to become healthy
-3. **Data Evacuation**: Move data from old node (if accessible)
-4. **Verification**: Verify data integrity (if enabled)
-5. **Remove Old Node**: Remove old node from cluster
-6. **Completion**: Generate replacement report
+### One shard at a time
 
-### Node States
+The server changes the members of one shard per call. `node add` and
+`node remove` read the shards from the cluster status and change them one after
+the other. If the server refuses a shard, the command stops, exits non-zero and
+names the shards it has already changed. Run it again to go on with the others.
 
-- **Healthy**: Node is operational and responding to health checks
-- **Degraded**: Node is experiencing issues but still functional
-- **Failed**: Node is not responding to health checks
-- **Evacuating**: Node is being drained of data
-- **Removed**: Node has been removed from the cluster
+`node add` fails if the node is already a member of every shard, and
+`node remove` fails if it is a member of none.
 
-### Notes
+### Replace a node
 
-- Node removal is graceful and ensures no data loss
-- Data evacuation moves all data to other healthy nodes
-- Health checks verify node responsiveness
-- Failed nodes can be replaced without data loss
-- Node addresses should be in format: `host:port`
-- Auto-replacement can automatically replace failed nodes
+There is no `node replace` command. To replace a node, add the new one and then
+remove the old one:
+
+1. Give the new node a number the cluster has not used, and start it with
+   `raft.join: true`.
+2. Add it with its identity through the API, once for each shard that
+   `quicbaas cluster status` shows. The identity is `spki:<sha256-hex>`, as
+   `qrdbd node-identity --cert <node.crt>` prints it. `POST
+   /api/v1/cluster/nodes/` takes this body; see [API](api.md) for the other
+   transports:
+
+   ```json
+   {
+     "shard_id": 1,
+     "node_id": 5,
+     "address": "10.0.0.5:63000",
+     "identity": "spki:<sha256-hex>"
+   }
+   ```
+
+3. Check that `quicbaas node list` shows the new node.
+4. Remove the old number: `quicbaas node remove 2`.
 
 
 ---

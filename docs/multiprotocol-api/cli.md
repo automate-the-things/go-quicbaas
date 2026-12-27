@@ -96,7 +96,7 @@ quicbaas data delete user john --yes
 | rag | Retrieval-Augmented Generation | RAG queries and context building |
 | objectstorage | Object storage | Binary blob and file storage |
 | timeseries | Time series data | Time series operations |
-| node | Node management | Add, remove, replace nodes |
+| node | Node management | Add, remove, list nodes |
 | rebalance | Cluster rebalancing | Rebalance shard distribution |
 
 ### Identity & Access Management
@@ -801,10 +801,12 @@ the `kms dek` alias were retired.
 
 | Command | gRPC | REST | QUIC | Unix | MCP | Tests | Status |
 |---------|------|------|------|------|-----|-------|--------|
-| `node add` | Y | Y | Y | - | Y | B | Complete |
-| `node remove` | Y | Y | Y | - | Y | B | Complete |
-| `node replace` | Y | Y | Y | - | Y | B | Complete |
-| `node list` | Y | Y | Y | - | Y | B | Complete |
+| `node add` | Y | Y | Y | Y | Y | B | Complete |
+| `node remove` | Y | Y | Y | Y | Y | B | Complete |
+| `node list` | Y | Y | Y | Y | Y | B | Complete |
+
+There is no `node replace`: add the new node, then remove the old one. See
+[Replace a node](../cluster/cli.md#replace-a-node).
 
 ### Object Storage Module
 
