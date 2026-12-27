@@ -306,8 +306,9 @@ func systemAdminSessionEnv() ([]string, error) {
 }
 
 // ActAsDataPlane makes the runner act as the data-plane principal
-// (helpers.AuthDataPlane, role integration-data-plane), as suites that read
-// or write entities do (docs/testing/multiprotocol-test-guide.md). Every
+// (helpers.AuthDataPlane), a user holding its tenant's built-in Operator role,
+// as suites that read or write entities do
+// (docs/testing/multiprotocol-test-guide.md). Every
 // command but a system-admin command (systemAdminCommands) then runs under
 // the principal's bearer and tenant on whichever transport the runner drives.
 // Only tests that opt in call it.
