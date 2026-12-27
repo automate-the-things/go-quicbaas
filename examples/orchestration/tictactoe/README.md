@@ -83,6 +83,8 @@ cd output
 go run ./cmd/tictactoe
 ```
 
+Then open `http://localhost:8080`. Set `PORT` to use another port.
+
 ## Files
 
 | File | Purpose |
