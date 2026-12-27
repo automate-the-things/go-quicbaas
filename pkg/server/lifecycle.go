@@ -1787,7 +1787,8 @@ func (s *Server) startBackupManager() error {
 	case "none", "":
 		encryption = backup.EncryptionNone
 	default:
-		encryption = backup.EncryptionNone
+		return api.NewUnsupportedValueError("server.startBackupManager", "backup.default_encryption",
+			s.config.Backup.DefaultEncryption+" (supported: none, aes-256-gcm)")
 	}
 
 	// Determine timeout
