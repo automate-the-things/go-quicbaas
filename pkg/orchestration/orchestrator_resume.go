@@ -378,7 +378,8 @@ func (s *agentServiceImpl) ensureSessionLive(ctx context.Context, backend AgentB
 		// A node that cannot resume, or that did not answer, says nothing
 		// about the conversation: the session keeps its record and stays
 		// resumable.
-		if !remote || !(errors.Is(err, ErrSessionResumeUnsupported) || resumeUnanswered(err)) {
+		undecided := remote && (errors.Is(err, ErrSessionResumeUnsupported) || resumeUnanswered(err))
+		if !undecided {
 			s.recordResumeFailure(ctx, mem, sessionID, err)
 		}
 		return err
