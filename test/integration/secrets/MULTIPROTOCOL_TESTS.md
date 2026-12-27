@@ -28,10 +28,10 @@ combinations, then enable and disable, data persistence and tenant isolation.
 | REST | HTTPS requests with a tenant principal |
 | gRPC | The gRPC client of `pkg/api/grpc`, over TLS |
 | Unix socket | The same gRPC client over the socket of node 1, over TLS |
-| Embedded | In-process, only when an embedded server is set up |
 
-A transport that is not available fails the test. The embedded transport is the
-exception: it is left out. The suite has no MCP test.
+A transport that is not available fails the test. The code also has an embedded
+client, but it does not run: this package registers no embedded server. The
+suite has no MCP test.
 
 ## Running the tests
 
