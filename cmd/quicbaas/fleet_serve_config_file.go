@@ -25,9 +25,10 @@ import (
 
 // serveRequiredFlags are the `fleet serve` flags a flag-only invocation must
 // supply. With --config the same settings may come from the file instead, so
-// cobra's required check is relaxed and fleet.Config.Validate — which runs on
-// the merged result either way — is what refuses a missing one.
-var serveRequiredFlags = []string{"server", "tenant", "node-cert", "node-key", "server-ca"}
+// cobra's required check is relaxed and the merged result is what refuses a
+// missing one: fleet.Config.Validate for all but member-ca, which
+// buildNodeLinkServerTLS refuses before the node link is served.
+var serveRequiredFlags = []string{"server", "tenant", "node-cert", "node-key", "server-ca", "member-ca"}
 
 // serveFlagFields maps every `fleet serve` flag to the fleet.Config field it
 // sets. It is how an explicitly-set flag overrides the config file: the flag's

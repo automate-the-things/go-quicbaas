@@ -116,6 +116,7 @@ Examples:
     --node-cert /var/lib/quicbaas-agent/agent.crt \
     --node-key /var/lib/quicbaas-agent/agent.key \
     --server-ca /var/lib/quicbaas-agent/server-ca.crt \
+    --member-ca /var/lib/quicbaas-agent/member-ca.crt \
     --max-concurrent-jobs 4
 
   # Every setting from a file (the fleet.Config schema, as YAML). A flag

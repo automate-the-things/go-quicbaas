@@ -68,13 +68,13 @@ the `FleetRuntime` gRPC service on `--bind`.
 ```sh
 quicbaas fleet serve \
   --server https://quicbaas.example.com:8443 --tenant acme \
-  --node-cert agent.crt --node-key agent.key --server-ca server-ca.crt \
+  --node-cert agent.crt --node-key agent.key --server-ca server-ca.crt --member-ca member-ca.crt \
   --backends acp,ollama --max-concurrent-jobs 4
 ```
 
 | Flag | Default | Meaning |
 |---|---|---|
-| `--server`, `--tenant`, `--node-cert`, `--node-key`, `--server-ca` | required | Control plane, tenant and mTLS identity. Required unless `--config` supplies them. |
+| `--server`, `--tenant`, `--node-cert`, `--node-key`, `--server-ca`, `--member-ca` | required | Control plane, tenant and mTLS identity, and the CA bundle of the cluster members that may dial the node. Required unless `--config` supplies them. |
 | `--config` | | Daemon config file (the `node:` schema of the node spec). Precedence: flag defaults < file < flags set. |
 | `--bind` | `127.0.0.1:9091` | Runtime gRPC listen address. |
 | `--backends` | `acp,ollama` | Backends served; see [user.md](user.md#the-node-spec). |

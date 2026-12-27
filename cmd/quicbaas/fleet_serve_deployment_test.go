@@ -258,6 +258,23 @@ func TestPackagedDockerfileInvocationMatchesCLI(t *testing.T) {
 	assertRequiredFlagsPresent(t, fleetNodeDockerfile, cmdLine)
 }
 
+// TestFleetServeHelpExampleSuppliesRequiredFlags holds the flag-only example
+// in the command's own help to the flags the command refuses to run without.
+// Sequential for the same reason as the unit gate above.
+func TestFleetServeHelpExampleSuppliesRequiredFlags(t *testing.T) {
+	withServeGlobals(t)
+
+	_, examples, found := strings.Cut(newFleetServeCommand().Long, "Examples:\n")
+	if !found {
+		t.Fatal("fleet serve help has no Examples section")
+	}
+	example, _, _ := strings.Cut(examples, "\n\n")
+	if !strings.Contains(example, "quicbaas fleet serve") {
+		t.Fatalf("the first example does not run fleet serve: %q", example)
+	}
+	assertRequiredFlagsPresent(t, "the first fleet serve help example", example)
+}
+
 // TestPackagedEnvSampleFlagsMatchCLI is the drift gate for the sample
 // environment file. It documents each variable by the flag that variable
 // feeds, so a renamed flag leaves it telling operators to configure
