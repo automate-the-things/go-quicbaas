@@ -8,21 +8,23 @@ HTTP/JSON interface for database operations.
 ## Base URL
 
 ```
-http://localhost:8080/api/v1
-```
-
-For HTTPS:
-```
 https://localhost:8443/api/v1
 ```
 
+REST is served over TLS only. The default bind address is `127.0.0.1` and the
+default port is 8443 (`server.rest.port`). The curl examples on this page leave
+out `--cacert ca-chain.crt` and `-H "Authorization: Bearer $TOKEN"`; pass both.
+
 ## Authentication
 
-### API Key
+There are no API keys. A caller presents a bearer token or a client
+certificate.
+
+### Bearer Token
 
 ```bash
-curl -H "X-API-Key: your-api-key-here" \
-  http://localhost:8080/api/v1/health
+curl --cacert ca-chain.crt -H "Authorization: Bearer $TOKEN" \
+  https://localhost:8443/api/v1/cluster/status
 ```
 
 ### Mutual TLS
@@ -30,8 +32,8 @@ curl -H "X-API-Key: your-api-key-here" \
 ```bash
 curl --cert client.crt \
      --key client.key \
-     --cacert ca.crt \
-     https://localhost:8443/api/v1/health
+     --cacert ca-chain.crt \
+     https://localhost:8443/api/v1/cluster/status
 ```
 
 ### Token Introspection
@@ -53,44 +55,47 @@ REST). See [OAuth2/OIDC engineering](../oauth2-oidc/engineering.md#every-transpo
 
 ## OpenAPI Documentation
 
-Interactive docs: `http://localhost:8080/swagger/`
+Interactive docs: `https://localhost:8443/docs/`
 
-Specification: `http://localhost:8080/swagger/openapi.yaml`
+Specification: `https://localhost:8443/docs/openapi.yaml`
 
 ## Core Operations
 
+An entity has a type and a numeric ID. String keys use the key-value routes,
+`/api/v1/kv/{type}/{key}`, which take the same methods.
+
+Every operation that takes a consistency level accepts `linearizable` (the
+default), `strong` or `eventual`; any other value is a 400.
+
 ### PUT
 
-`PUT /api/v1/entities/{type}/{id}`
+`PUT /api/v1/entities/{type}/{id}`, or `POST /api/v1/entities/{type}/` with an
+optional `id` in the body
+
 ```bash
-curl -X PUT http://localhost:8080/api/v1/entities/user/1 \
+curl -X PUT https://localhost:8443/api/v1/entities/user/1 \
   -H "Content-Type: application/json" \
-  -d '{
-    "data": "eyJuYW1lIjoiSm9obiIsImVtYWlsIjoiam9obkBleGFtcGxlLmNvbSJ9",
-    "consistency": "quorum"
-  }'
+  -d '{"data": {"name": "John", "email": "john@example.com"}}'
 ```
 
 Request body:
 ```json
 {
-  "data": "base64-encoded-entity-data",
-  "consistency": "local|quorum",
-  "ttl_seconds": 3600,
-  "metadata": {
-    "source": "api",
-    "version": "1.0"
-  }
+  "data": {"name": "John", "email": "john@example.com"},
+  "consistency_level": "linearizable"
 }
 ```
 
-Response:
+`data` is a JSON value, not base64. The query parameter `write_mode` selects
+the write mode; the default is `sync`.
+
+Response (200; `POST` answers 201 with `"created": true`):
 ```json
 {
   "id": 1,
-  "version": 1,
-  "timestamp": 1696550400000000000,
-  "leader_id": 1
+  "entity_type": "user",
+  "created": false,
+  "timestamp": "2026-10-12T12:00:00Z"
 }
 ```
 
@@ -98,25 +103,20 @@ Response:
 
 `GET /api/v1/entities/{type}/{id}`
 ```bash
-curl http://localhost:8080/api/v1/entities/user/1?consistency=quorum
+curl "https://localhost:8443/api/v1/entities/user/1?consistency=eventual"
 ```
 
 Query parameters:
-- `consistency` - `local` (default) or `quorum`
-- `include_metadata` - `true` or `false` (default)
+- `consistency` - consistency level
+- `timeout_ms` - read timeout in milliseconds (default 5000)
 
 Response:
 ```json
 {
   "id": 1,
-  "data": "eyJuYW1lIjoiSm9obiIsImVtYWlsIjoiam9obkBleGFtcGxlLmNvbSJ9",
-  "version": 1,
-  "timestamp": 1696550400000000000,
-  "found": true,
-  "metadata": {
-    "source": "api",
-    "version": "1.0"
-  }
+  "entity_type": "user",
+  "data": {"name": "John", "email": "john@example.com"},
+  "timestamp": "2026-10-12T12:00:00Z"
 }
 ```
 
@@ -134,148 +134,121 @@ Not found (404):
 
 `DELETE /api/v1/entities/{type}/{id}`
 ```bash
-curl -X DELETE http://localhost:8080/api/v1/entities/user/1?consistency=quorum
+curl -X DELETE https://localhost:8443/api/v1/entities/user/1
 ```
-
-Query parameters:
-- `consistency` - `local` (default) or `quorum`
-- `version` - Optional version for optimistic locking
 
 Response:
 ```json
 {
+  "id": 1,
+  "entity_type": "user",
   "deleted": true,
-  "timestamp": 1696550400000000000
+  "timestamp": "2026-10-12T12:00:00Z"
 }
 ```
 
 ### LIST
 
-`GET /api/v1/entities/{type}`
+`GET /api/v1/entities/{type}/`
 ```bash
-curl "http://localhost:8080/api/v1/entities/user?page_size=100&consistency=local"
+curl "https://localhost:8443/api/v1/entities/user/?limit=100"
 ```
 
 Query parameters:
-- `page_size` - Number of results per page (default: 100, max: 1000)
-- `page_token` - Continuation token from previous response
-- `consistency` - `local` (default) or `quorum`
-- `include_metadata` - `true` or `false` (default)
+- `limit` - results per page (default 100, maximum 1000)
+- `cursor` - `next_cursor` of the previous response
+- `consistency` - consistency level
 
 Response:
 ```json
 {
   "entities": [
-    {
-      "id": 1,
-      "entity_type": "user",
-      "data": "eyJuYW1lIjoiSm9obiJ9",
-      "version": 1,
-      "timestamp": 1696550400000000000
-    },
-    {
-      "id": 2,
-      "entity_type": "user",
-      "data": "eyJuYW1lIjoiSmFuZSJ9",
-      "version": 1,
-      "timestamp": 1696550500000000000
-    }
+    {"id": 1, "entity_type": "user", "data": {"name": "John"}, "timestamp": "0001-01-01T00:00:00Z"},
+    {"id": 2, "entity_type": "user", "data": {"name": "Jane"}, "timestamp": "0001-01-01T00:00:00Z"}
   ],
-  "next_page_token": "eyJsYXN0X2lkIjoyfQ==",
-  "total_count": 150
+  "total": 150,
+  "next_cursor": "…",
+  "has_more": true
 }
 ```
+
+List and query results do not carry the entity's timestamp: the field is the
+zero time.
 
 ### LIST ENTITY TYPES
 
 `GET /api/v1/entity-types`
 ```bash
-curl "http://localhost:8080/api/v1/entity-types?limit=100"
+curl "https://localhost:8443/api/v1/entity-types?limit=100"
 ```
 
-Discover all unique entity types stored in the database. In multi-tenant mode, only returns entity types within the tenant's keyspace.
-
 Query parameters:
-- `limit` - Number of results per page (default: 100, max: 1000)
-- `cursor` - Continuation token from previous response
+- `limit` - results per page (default 100, maximum 1000)
+- `cursor` - `next_page_token` of the previous response
 
 Response:
 ```json
 {
   "entity_types": ["Organization", "User", "Zone"],
-  "next_page_token": "",
   "total_count": 3
 }
 ```
 
 ### QUERY
 
-`POST /api/v1/entities/{type}/query`
+`GET /api/v1/query/{type}/{index}`
 ```bash
-curl -X POST http://localhost:8080/api/v1/entities/user/query \
-  -H "Content-Type: application/json" \
-  -d '{
-    "index_name": "email",
-    "value": "am9obkBleGFtcGxlLmNvbQ==",
-    "page_size": 50,
-    "consistency": "local"
-  }'
+curl "https://localhost:8443/api/v1/query/user/email?value=john@example.com"
 ```
 
-Request body:
-```json
-{
-  "index_name": "email",
-  "value": "base64-encoded-search-value",
-  "range_start": "base64-encoded-start",
-  "range_end": "base64-encoded-end",
-  "page_size": 100,
-  "page_token": "continuation-token",
-  "consistency": "local|quorum",
-  "include_metadata": false
-}
-```
+Query parameters:
+- `value` - value to look up (required)
+- `consistency` - consistency level
 
 Response:
 ```json
 {
-  "entities": [
-    {
-      "id": 1,
-      "entity_type": "user",
-      "data": "eyJuYW1lIjoiSm9obiIsImVtYWlsIjoiam9obkBleGFtcGxlLmNvbSJ9",
-      "version": 1,
-      "timestamp": 1696550400000000000
-    }
+  "results": [
+    {"id": 1, "entity_type": "user", "data": {"name": "John"}, "timestamp": "0001-01-01T00:00:00Z"}
   ],
-  "next_page_token": "",
-  "total_count": 1
+  "count": 1,
+  "index": "email"
 }
 ```
 
+### RANGE QUERY
+
+`POST /api/v1/query/range`
+```bash
+curl -X POST https://localhost:8443/api/v1/query/range \
+  -H "Content-Type: application/json" \
+  -d '{"entity_type": "user", "index": "age", "start": 18, "end": 65}'
+```
+
+The response has the shape of QUERY. The scan runs with a fixed limit of 100;
+the body's `limit` field is not read.
+
 ## Batch Operations
+
+| Route | Operation fields |
+|-------|------------------|
+| `POST /api/v1/batch/put` | `entity_type`, `id`, `data` |
+| `POST /api/v1/batch/get` | `entity_type`, `id`; `consistency_level` beside `operations` |
+| `POST /api/v1/batch/delete` | `entity_type`, `id` |
+| `POST /api/v1/batch/execute` | `type` (`PUT` or `DELETE`), `entity_type`, `key`, `value` (base64) |
+
+An empty `operations` list is a 400. For put, get and delete, a missing
+`entity_type` or a zero `id` is a 400 too.
 
 ### Batch Put
 
-`POST /api/v1/entities/{type}/batch`
-
-Store multiple entities atomically.
-
 ```bash
-curl -X POST http://localhost:8080/api/v1/entities/user/batch \
+curl -X POST https://localhost:8443/api/v1/batch/put \
   -H "Content-Type: application/json" \
   -d '{
     "operations": [
-      {
-        "id": 1,
-        "data": "eyJuYW1lIjoiSm9obiJ9",
-        "consistency": "quorum"
-      },
-      {
-        "id": 2,
-        "data": "eyJuYW1lIjoiSmFuZSJ9",
-        "consistency": "quorum"
-      }
+      {"entity_type": "user", "id": 1, "data": {"name": "John"}},
+      {"entity_type": "user", "id": 2, "data": {"name": "Jane"}}
     ]
   }'
 ```
@@ -283,55 +256,31 @@ curl -X POST http://localhost:8080/api/v1/entities/user/batch \
 Response:
 ```json
 {
+  "success": true,
   "responses": [
-    {
-      "id": 1,
-      "version": 1,
-      "timestamp": 1696550400000000000,
-      "leader_id": 1
-    },
-    {
-      "id": 2,
-      "version": 1,
-      "timestamp": 1696550400000000000,
-      "leader_id": 1
-    }
+    {"id": 1, "entity_type": "user", "created": true, "timestamp": "2026-10-12T12:00:00Z"},
+    {"id": 2, "entity_type": "user", "created": true, "timestamp": "2026-10-12T12:00:00Z"}
   ],
   "timestamp": 1696550400000000000
 }
 ```
 
+`created` is `true` for every entry, whether or not the entity existed.
+
 ### Batch Delete
 
-`DELETE /api/v1/entities/{type}/batch`
-
-Delete multiple entities atomically.
-
 ```bash
-curl -X DELETE http://localhost:8080/api/v1/entities/user/batch \
+curl -X POST https://localhost:8443/api/v1/batch/delete \
   -H "Content-Type: application/json" \
-  -d '{
-    "ids": [1, 2, 3],
-    "consistency": "quorum"
-  }'
+  -d '{"operations": [{"entity_type": "user", "id": 1}]}'
 ```
 
 Response:
 ```json
 {
+  "success": true,
   "responses": [
-    {
-      "deleted": true,
-      "timestamp": 1696550400000000000
-    },
-    {
-      "deleted": true,
-      "timestamp": 1696550400000000000
-    },
-    {
-      "deleted": false,
-      "timestamp": 1696550400000000000
-    }
+    {"id": 1, "entity_type": "user", "deleted": true, "timestamp": "2026-10-12T12:00:00Z"}
   ],
   "timestamp": 1696550400000000000
 }
@@ -343,160 +292,46 @@ Response:
 
 `POST /api/v1/transaction`
 
-Execute atomic compare-and-swap transaction with ACID guarantees.
+Runs the `success` operations when every `compare` condition holds, and the
+`failure` operations otherwise.
 
 ```bash
-curl -X POST http://localhost:8080/api/v1/transaction \
+curl -X POST https://localhost:8443/api/v1/transaction \
   -H "Content-Type: application/json" \
   -d '{
     "compare": [
-      {
-        "entity_type": "user",
-        "id": 1,
-        "target": "version",
-        "operator": "equal",
-        "version": 5
-      }
+      {"entity_type": "user", "id": 1, "target": "version", "operator": "equal", "version": 5}
     ],
     "success": [
-      {
-        "op_type": "put",
-        "entity_type": "user",
-        "id": 1,
-        "data": "eyJuYW1lIjoiSm9obiBVcGRhdGVkIn0="
-      }
+      {"type": "put", "entity_type": "user", "id": 1, "data": {"name": "John Updated"}}
     ],
     "failure": [
-      {
-        "op_type": "get",
-        "entity_type": "user",
-        "id": 1
-      }
-    ],
-    "consistency": "quorum"
+      {"type": "get", "entity_type": "user", "id": 1}
+    ]
   }'
 ```
 
-Request body:
-```json
-{
-  "compare": [
-    {
-      "entity_type": "user",
-      "id": 1,
-      "target": "version|value|exists|create|mod",
-      "operator": "equal|not_equal|greater|less|greater_equal|less_equal",
-      "version": 5,
-      "value": "base64-encoded-value",
-      "timestamp": 1696550400000000000
-    }
-  ],
-  "success": [
-    {
-      "op_type": "put|get|delete",
-      "entity_type": "user",
-      "id": 1,
-      "data": "base64-encoded-data",
-      "metadata": {
-        "key": "value"
-      }
-    }
-  ],
-  "failure": [
-    {
-      "op_type": "put|get|delete",
-      "entity_type": "user",
-      "id": 1,
-      "data": "base64-encoded-data"
-    }
-  ],
-  "consistency": "local|quorum",
-  "timeout_ms": 30000
-}
-```
+- `compare[]`: `entity_type`, `id`, `target` (`version`, `value` or `exists`),
+  `operator` (`equal`, `not_equal`, `greater`, `less`, `greater_equal` or
+  `less_equal`), and `version` or `value` (a JSON value)
+- `success[]` and `failure[]`: `type` (`put`, `delete` or `get`),
+  `entity_type`, `id`, `data` (a JSON value)
 
-Response (success):
+Response:
 ```json
 {
   "succeeded": true,
   "responses": [
-    {
-      "op_type": "put",
-      "entity_type": "user",
-      "id": 1,
-      "version": 6,
-      "timestamp": 1696550400000000000,
-      "success": true
-    }
+    {"type": "put", "entity_type": "user", "id": 1, "success": true, "version": 6}
   ],
-  "timestamp": 1696550400000000000,
-  "message": "Transaction committed successfully",
+  "timestamp": "2026-10-12T12:00:00Z",
+  "message": "…",
   "revision": 1234
 }
 ```
 
-Response (failure):
-```json
-{
-  "succeeded": false,
-  "responses": [
-    {
-      "op_type": "get",
-      "entity_type": "user",
-      "id": 1,
-      "data": "eyJuYW1lIjoiSm9obiJ9",
-      "version": 7,
-      "timestamp": 1696550400000000000,
-      "success": true
-    }
-  ],
-  "timestamp": 1696550400000000000,
-  "message": "Version mismatch: expected 5, got 7",
-  "revision": 1234
-}
-```
-
-Common patterns:
-
-Optimistic locking:
-```bash
-# Compare version and update if it matches
-curl -X POST http://localhost:8080/api/v1/transaction \
-  -H "Content-Type: application/json" \
-  -d '{
-    "compare": [{"entity_type": "user", "id": 1, "target": "version", "operator": "equal", "version": 5}],
-    "success": [{"op_type": "put", "entity_type": "user", "id": 1, "data": "..."}],
-    "consistency": "quorum"
-  }'
-```
-
-Conditional create (only if not exists):
-```bash
-curl -X POST http://localhost:8080/api/v1/transaction \
-  -H "Content-Type: application/json" \
-  -d '{
-    "compare": [{"entity_type": "user", "id": 1, "target": "exists", "operator": "equal", "version": 0}],
-    "success": [{"op_type": "put", "entity_type": "user", "id": 1, "data": "..."}],
-    "consistency": "quorum"
-  }'
-```
-
-Multi-operation atomic update:
-```bash
-curl -X POST http://localhost:8080/api/v1/transaction \
-  -H "Content-Type: application/json" \
-  -d '{
-    "compare": [
-      {"entity_type": "account", "id": 1, "target": "version", "operator": "equal", "version": 10},
-      {"entity_type": "account", "id": 2, "target": "version", "operator": "equal", "version": 5}
-    ],
-    "success": [
-      {"op_type": "put", "entity_type": "account", "id": 1, "data": "eyJiYWxhbmNlIjo5MDB9"},
-      {"op_type": "put", "entity_type": "account", "id": 2, "data": "eyJiYWxhbmNlIjoxMTAwfQ=="}
-    ],
-    "consistency": "quorum"
-  }'
-```
+A transaction whose conditions fail is also a 200, with `"succeeded": false`
+and the responses of the `failure` operations.
 
 ## Backup Operations
 
@@ -677,71 +512,51 @@ Response:
 
 `GET /api/v1/cluster/status`
 ```bash
-curl http://localhost:8080/api/v1/cluster/status?include_metrics=true
+curl https://localhost:8443/api/v1/cluster/status
 ```
 
 Response:
 ```json
 {
-  "cluster_id": "quicbaas-cluster-1",
-  "nodes": [
-    {
-      "node_id": 1,
-      "address": "localhost:8080",
-      "raft_address": "localhost:9090",
-      "is_leader": true,
-      "health_status": "HEALTHY",
-      "version": "0.1.0-alpha",
-      "uptime_seconds": 3600,
-      "metrics": {
-        "requests_per_second": 1250.5,
-        "avg_latency_ms": 1.2,
-        "storage_size_mb": 1024.5
-      }
-    }
-  ],
+  "node_id": 1,
+  "raft_address": "",
+  "leader_id": "1",
+  "total_nodes": 3,
+  "members": [1, 2, 3],
   "shards": [
-    {
-      "shard_id": 1,
-      "leader_id": 1,
-      "replicas": [1, 2, 3],
-      "entity_types": ["user", "session"],
-      "status": "HEALTHY"
-    }
+    {"shard_id": 1, "leader_id": 1, "is_leader": false, "members": [1, 2, 3], "state": "healthy"}
   ],
-  "timestamp": 1696550400000000000
+  "healthy": true,
+  "timestamp": "2026-10-12T12:00:00Z"
 }
 ```
+
+`raft_address` is always empty and `is_leader` always `false`; compare
+`leader_id` with the node ID. `leader_id` and `members` at the top level are
+those of the first shard. `healthy` means that at least one shard is listed.
 
 ### Health Check
 
 `GET /api/v1/health`
 
 ```bash
-curl http://localhost:8080/api/v1/health
+curl https://localhost:8443/api/v1/health
 ```
 
-Response:
+Response (503 when `status` is `unhealthy`):
 ```json
 {
-  "status": "HEALTHY",
-  "node_id": 1,
-  "version": "0.1.0-alpha",
-  "uptime_seconds": 3600,
-  "details": {
-    "storage": {
-      "status": "HEALTHY",
-      "message": "Storage engine operational",
-      "last_check": 1696550400000000000
-    },
-    "raft": {
-      "status": "HEALTHY",
-      "message": "Raft consensus operational",
-      "last_check": 1696550400000000000
-    }
-  }
+  "status": "healthy",
+  "checks": {
+    "storage": {"status": "healthy", "message": "…"}
+  },
+  "timestamp": "2026-10-12T12:00:00Z",
+  "uptime": "1h0m0s"
 }
 ```
+
+`GET /api/v1/health/live` and `GET /api/v1/health/ready` are the liveness and
+readiness probes.
 
 ## Error Handling
 
@@ -801,7 +616,8 @@ the code maps to the nearest status (`not_found` to `NOT_FOUND`,
 `rate_limited` to `RESOURCE_EXHAUSTED`, ...; the full map is in the
 [gRPC status table](#grpc-status-codes)) and the message reads
 `op: code: message`, for example
-`entity.get: not_found: user/1`. MCP returns a JSON-RPC 2.0 error; see the
+`entity.get: not_found: user/1`. A refused MCP tool call is a tool
+result with `isError` set and the JSON-RPC code in `structuredContent`; see the
 [MCP API](../mcp-server/api.md#standard-json-rpc-errors).
 
 ## Rate Limiting
@@ -827,47 +643,24 @@ SDK reports it as the retryable `rate_limited` code on both transports.
 }
 ```
 
-See [Rate Limiting Middleware](../security-hardening/api.md#rate-limiting).
+See [Rate Limiting Middleware](../security-hardening/api.md#rate-limiting-middleware).
 
 ## Examples
 
-### CRUD Operations
-
 ```bash
-# 1. Create a user
-curl -X PUT http://localhost:8080/api/v1/entities/user/1 \
+# Create or replace a user
+curl -X PUT https://localhost:8443/api/v1/entities/user/1 \
   -H "Content-Type: application/json" \
-  -d '{
-    "data": "eyJuYW1lIjoiSm9obiIsImVtYWlsIjoiam9obkBleGFtcGxlLmNvbSJ9",
-    "consistency": "quorum"
-  }'
+  -d '{"data": {"name": "John", "email": "john@example.com"}}'
 
-# 2. Read the user
-curl http://localhost:8080/api/v1/entities/user/1?consistency=quorum
+# Read the user
+curl https://localhost:8443/api/v1/entities/user/1
 
-# 3. Update the user (same as create)
-curl -X PUT http://localhost:8080/api/v1/entities/user/1 \
-  -H "Content-Type: application/json" \
-  -d '{
-    "data": "eyJuYW1lIjoiSm9obiBEb2UiLCJlbWFpbCI6ImpvaG5AZXhhbXBsZS5jb20ifQ==",
-    "consistency": "quorum"
-  }'
-
-# 4. Delete the user
-curl -X DELETE http://localhost:8080/api/v1/entities/user/1?consistency=quorum
-```
-
-### Query by Index
-
-```bash
 # Query users by email
-curl -X POST http://localhost:8080/api/v1/entities/user/query \
-  -H "Content-Type: application/json" \
-  -d '{
-    "index_name": "email",
-    "value": "am9obkBleGFtcGxlLmNvbQ==",
-    "consistency": "local"
-  }'
+curl "https://localhost:8443/api/v1/query/user/email?value=john@example.com"
+
+# Delete the user
+curl -X DELETE https://localhost:8443/api/v1/entities/user/1
 ```
 
 ## Client Libraries
