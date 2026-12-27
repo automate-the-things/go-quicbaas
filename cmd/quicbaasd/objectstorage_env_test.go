@@ -135,6 +135,30 @@ func TestInitConfig_MalformedObjectStorageEnvRefusesBoot(t *testing.T) {
 	assert.Contains(t, string(output), config.ObjectStorageEnabledEnv+`="maybe"`)
 }
 
+// TestInitConfig_OldObjectStorageEnvRefusesBoot drives initConfig with the old
+// spelling of the variable alone, in a subprocess because that path exits. The
+// refusal names the variable to set in its place.
+func TestInitConfig_OldObjectStorageEnvRefusesBoot(t *testing.T) {
+	if os.Getenv("TEST_SUBPROCESS") == "1" {
+		cfgFile = os.Getenv("TEST_SUBPROCESS_CONFIG")
+		initConfig()
+		return
+	}
+
+	path := filepath.Join(t.TempDir(), "quicbaas.yaml")
+	require.NoError(t, os.WriteFile(path, []byte("databases:\n  max_per_tenant: 7\n"), 0o600))
+
+	cmd := exec.Command(os.Args[0], "-test.run=^TestInitConfig_OldObjectStorageEnvRefusesBoot$")
+	cmd.Env = append(os.Environ(), "TEST_SUBPROCESS=1", "TEST_SUBPROCESS_CONFIG="+path, "QUICBAAS_OBJECTSTORAGE_ENABLED=true")
+	output, err := cmd.CombinedOutput()
+
+	var exitErr *exec.ExitError
+	require.ErrorAs(t, err, &exitErr, "the daemon started with the old name")
+	assert.Equal(t, 1, exitErr.ExitCode())
+	assert.Contains(t, string(output), "QUICBAAS_OBJECTSTORAGE_ENABLED")
+	assert.Contains(t, string(output), config.ObjectStorageEnabledEnv)
+}
+
 // TestParseSpecialEnvVars_ObjectStorage covers the parse: truthy, falsy and a
 // malformed value, which fails start-up naming the variable.
 func TestParseSpecialEnvVars_ObjectStorage(t *testing.T) {
