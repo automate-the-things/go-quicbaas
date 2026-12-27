@@ -128,7 +128,7 @@ func TestGRPC_UpdateUserChangesTheUsername(t *testing.T) {
 	require.NoError(t, err)
 
 	// A username change is a credential change, so the caller is an
-	// authenticated subject whose tenants:create the argument authorizer allows.
+	// authenticated subject whose tenants:delete the argument authorizer allows.
 	updated, err := srv.UpdateUser(authenticatedCallerContext("acme"), &iampb.UpdateUserRequest{
 		TenantId: "acme",
 		UserId:   created.Id,

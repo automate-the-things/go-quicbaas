@@ -292,9 +292,11 @@ func requireUserUpdateArguments(req interface{}) ([]string, error) {
 	if update.GetEmail() != "" || update.GetUsername() != "" || update.GetAuthMethods() != nil {
 		// Changing a user's email, username or auth methods rebinds how the
 		// account signs in (the username is the password-login handle and a
-		// caller-resolution key); REST gates the same change on
-		// tenants:create, with no self exemption.
-		perms = append(perms, "tenants:create")
+		// caller-resolution key); REST gates the same change
+		// of another account on tenants:delete, the grant the tenant's own
+		// administrator holds (tenants:create is cross-scope, held by no
+		// tenant identity). gRPC has no self exemption.
+		perms = append(perms, "tenants:delete")
 	}
 	if update.GetLifecycle() == "" {
 		return perms, nil

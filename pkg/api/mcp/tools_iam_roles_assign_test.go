@@ -26,6 +26,8 @@ import (
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
+	"github.com/jeremyhahn/go-quicbaas/pkg/testutil/permscope"
 	mcptransport "github.com/jeremyhahn/go-quicbaas/sdk/go/transport/mcp"
 )
 
@@ -229,12 +231,12 @@ func TestMCP_IAMUserWriteArgumentGrants(t *testing.T) {
 	}
 }
 
-// TestMCP_UserUpdateCredentialFieldsNeedTenantsCreate proves an MCP user
+// TestMCP_UserUpdateCredentialFieldsNeedTenantsDelete proves an MCP user
 // update that sets email, username or auth_methods (even an empty list, which clears
-// the restriction) asks tenants:create, as gRPC does: a caller holding only
+// the restriction) asks tenants:delete, as gRPC does: a caller holding only
 // users:update is refused before the write, and the tenant-admin grant
 // admits it.
-func TestMCP_UserUpdateCredentialFieldsNeedTenantsCreate(t *testing.T) {
+func TestMCP_UserUpdateCredentialFieldsNeedTenantsDelete(t *testing.T) {
 	cases := []struct {
 		name string
 		args map[string]interface{}
@@ -255,14 +257,14 @@ func TestMCP_UserUpdateCredentialFieldsNeedTenantsCreate(t *testing.T) {
 			_, err := f.reg.executeIAMUserUpdate(callerContext(), args)
 			var denied *RoleAssignmentDeniedError
 			require.ErrorAs(t, err, &denied)
-			assert.Equal(t, "tenants:create", denied.Permission)
+			assert.Equal(t, "tenants:delete", denied.Permission)
 			assert.Zero(t, f.writes, "a refused credential update reached the service")
 			assert.Equal(t, mcptransport.MCPPermissionDenied, toolErrorCode(err))
 		})
-		t.Run(tc.name+" admitted with tenants:create", func(t *testing.T) {
+		t.Run(tc.name+" admitted with tenants:delete", func(t *testing.T) {
 			f := newRolesAssignFixture()
 			f.reg.SetRoleAssignmentAuthorizer(resolveTo(&grantAuthorizer{grants: map[string]bool{
-				"users:update": true, "tenants:create": true,
+				"users:update": true, "tenants:delete": true,
 			}}))
 			args := map[string]interface{}{"tenant_id": "acme", "user_id": "1"}
 			for k, v := range tc.args {
@@ -273,6 +275,77 @@ func TestMCP_UserUpdateCredentialFieldsNeedTenantsCreate(t *testing.T) {
 			assert.Equal(t, 1, f.writes)
 		})
 	}
+}
+
+// scopedGrantAuthorizer is grantAuthorizer under go-qrdb's declared tenancy
+// scopes: a cross-tenant permission counts only for a system-tenant identity,
+// whatever is granted.
+type scopedGrantAuthorizer struct {
+	grantAuthorizer
+	t *testing.T
+}
+
+func (a *scopedGrantAuthorizer) Authorize(ctx context.Context, identity *qrdbsdk.Identity, resource, action string) error {
+	if err := a.grantAuthorizer.Authorize(ctx, identity, resource, action); err != nil {
+		return err
+	}
+	resolver, err := permscope.New()
+	require.NoError(a.t, err)
+	scope, err := resolver.Scope(ctx, qrdbsdk.Permission(resource+":"+action))
+	require.NoError(a.t, err)
+	if scope == qrdbsdk.PermissionScopeCross && identity.TenantID != qrdbsdk.SystemTenantID {
+		return &qrdbsdk.PermissionDeniedError{}
+	}
+	return nil
+}
+
+// TestMCP_UserUpdateEmailUnderRealScopes: the tenant's administrator changes
+// the email of an account in its tenant; a profile editor, a holder of
+// tenants:create without tenants:delete and the administrator of another
+// tenant are refused before the write.
+func TestMCP_UserUpdateEmailUnderRealScopes(t *testing.T) {
+	admin := map[string]bool{"users:update": true, "tenants:create": true, "tenants:delete": true}
+	call := func(t *testing.T, tenant string, authz qrdbsdk.Authorizer) (int, error) {
+		t.Helper()
+		f := newRolesAssignFixture()
+		f.reg.SetRoleAssignmentAuthorizer(resolveTo(authz))
+		ctx := qrdbsdk.WithIdentity(tenantctx.WithTenant(context.Background(), tenant),
+			&qrdbsdk.Identity{Subject: "admin", TenantID: tenant})
+		_, err := f.reg.executeIAMTool(ctx, "quicbaas_iam_user_update", map[string]interface{}{
+			"tenant_id": "acme", "user_id": "1", "email": "new@acme.test",
+		})
+		return f.writes, err
+	}
+	scoped := func(grants map[string]bool) qrdbsdk.Authorizer {
+		return &scopedGrantAuthorizer{grantAuthorizer: grantAuthorizer{grants: grants}, t: t}
+	}
+
+	t.Run("tenant administrator", func(t *testing.T) {
+		writes, err := call(t, "acme", scoped(admin))
+		require.NoError(t, err)
+		assert.Equal(t, 1, writes)
+	})
+	for name, authz := range map[string]qrdbsdk.Authorizer{
+		"users:update only": scoped(map[string]bool{"users:update": true}),
+		"tenants:create without tenants:delete": &grantAuthorizer{grants: map[string]bool{
+			"users:update": true, "tenants:create": true,
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			writes, err := call(t, "acme", authz)
+			var denied *RoleAssignmentDeniedError
+			require.ErrorAs(t, err, &denied)
+			assert.Equal(t, "tenants:delete", denied.Permission)
+			assert.Zero(t, writes)
+		})
+	}
+	t.Run("administrator of another tenant", func(t *testing.T) {
+		writes, err := call(t, "globex", scoped(admin))
+		var cross *tenantctx.CrossTenantError
+		require.ErrorAs(t, err, &cross)
+		assert.Equal(t, "acme", cross.TargetTenant)
+		assert.Zero(t, writes)
+	})
 }
 
 // TestMCP_RoleAssignDenialClassification proves a PDP denial is permission
