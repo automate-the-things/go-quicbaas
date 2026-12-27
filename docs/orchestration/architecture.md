@@ -165,8 +165,9 @@ and `closed` are flagged.
 ## Backend kinds
 
 Backends are classified by `BackendKind`: **agent** (ACP-compatible,
-persistent sessions, tool use) or **model_server** (stateless prompt and
-response). Stateless inference, including embeddings, is routable to a fleet
+persistent sessions, tool use), **model_server** (a stateless local model
+server: prompt and response) or **api_inference** (a stateless hosted
+provider reached over HTTP). Stateless inference, including embeddings, is routable to a fleet
 node daemon; see [Inference Backends](engineering.md#inference-backends).
 
 ## Job records
@@ -514,7 +515,9 @@ than behind a stub.
 spec that decide what the container executes, what it can see, and what it is
 allowed to do: the pinned image reference, entrypoint, command, args,
 environment, mounts (including each mount's kind), ports, working directory,
-network, user, GPU passthrough, auto-remove, labels, the trust label, **the
+network, user, GPU passthrough, auto-remove, labels, the trust label, the
+memory, CPU and pids limits, ulimits, the read-only root flag, the privilege
+class and its devices, configuration references (never their values), **the
 privileged flag, and the capability add/drop sets**.
 
 Privilege is measured for the same reason image content is. A container flipped
@@ -786,7 +789,8 @@ to the command line.
 
 Validation is offline and deterministic: a spec requiring Tier 0 or above
 without a pin is rejected at `Validate` time (`ImageNotPinnedError`), not at
-launch, and `attested` without any expected PCR is rejected the same way.
+launch, and `attested` or above without `ReferenceValues` is rejected the same
+way.
 
 ### Errors
 
@@ -1407,7 +1411,7 @@ straight into the SDK type silently produces an empty `done: false`.
 
 | Backend dialect | Turn terminator | Stop reason on the wire |
 |-----------------|-----------------|-------------------------|
-| ACP JSON-RPC (opencode, codex) | `session/prompt` result | Reported by the agent |
+| ACP JSON-RPC (opencode) | `session/prompt` result | Reported by the agent |
 | stream-json CLI (claude) | `{"type":"result","subtype":"success"}` | `stop_reason` is `null` on the assistant message |
 | One-shot CLI (`--print`) | Process exit | Not reported |
 
@@ -1439,7 +1443,7 @@ yet cross the fleet wire, so a remote turn's census is nil.
 | codex `exec --json` | text, thinking (`reasoning`), tool_use + tool_result per tool item, unreadable | one call per tool item |
 | OpenVINO tool loop | text, tool_use per command the loop ran | one call per command |
 | Ollama, API inference | text; the request offers no tools | zero |
-| ACP JSON-RPC (opencode, codex) | text; `tool_call` updates reach attachers only | one call per `tool_call` update |
+| ACP JSON-RPC (opencode) | text; `tool_call` updates reach attachers only | one call per `tool_call` update |
 | One-shot CLI (`--output-format json`) | text from the result object | nil |
 | remote_acp | whatever the daemon's backend kept | nil |
 
@@ -1574,7 +1578,7 @@ though it is containerized.
 
 **Privilege is passwordless `sudo`, not `USER root`.** The image installs `sudo`
 with `ALL ALL=(ALL:ALL) NOPASSWD: ALL`, so the agent installs a toolchain the
-image does not carry with `sudo apk add` and runs anything else it needs. Root
+image does not carry with `sudo apt-get install` and runs anything else it needs. Root
 was rejected for two concrete reasons:
 
 - **File ownership on bind mounts.** Anything root writes through a bind mount
@@ -1595,7 +1599,7 @@ calls `getpwuid`, and without an entry it exits `"No user exists for uid"` — s
 `sudo` resolves the invoking user the same way and refuses outright. The image
 takes the uid as `AGENT_UID`, and the build asserts both properties as the uid
 the spawn will run as: a real signed commit with a real read-back verification,
-and `sudo -n apk add`. `make test-worker-image` asserts the same three
+and `sudo -n apt-get install`. `make test-worker-image` asserts the same three
 properties against the built image, plus that a bind-mounted write stays owned
 by the spawning uid.
 
@@ -1631,8 +1635,8 @@ capability set, a different process bound or its own ulimits.
 |----------------|--------------------------------------------------------------------------|
 | `SETUID`       | `sudo: setresuid() [0, 0, 0] -> [1000, -1, -1]: Operation not permitted` |
 | `SETGID`       | `sudo: unable to change to root gid: Operation not permitted`            |
-| `CHOWN`        | `apk: ERROR: Failed to set ownership on etc/.apk.…`                      |
-| `FOWNER`       | `apk: ERROR: Failed to preserve modification time on etc/.apk.…`         |
+| `CHOWN`        | the package manager setting the owner of an installed file               |
+| `FOWNER`       | the package manager setting the mode of an installed file                |
 | `DAC_OVERRIDE` | root writing a file whose mode bits exclude it, e.g. the agent's 0600 files |
 
 `NET_RAW`, `MKNOD`, `SETFCAP`, `SYS_CHROOT`, `KILL`, `AUDIT_WRITE`,
@@ -1680,7 +1684,7 @@ runs the same probes (`deployments/agents/software-factory-worker/probes.go`) �
 proves the policy against the built image. The probe runner renders the flags
 with the same two calls the spawn makes (`SandboxSecurity.Apply`,
 `ContainerSpec.PrivilegeRunArgs`), so the gate cannot check a policy production
-does not use. It asserts that `sudo apk add` works, that root's `CapEff` is exactly `0xcb` (no
+does not use. It asserts that `sudo apt-get install` works, that root's `CapEff` is exactly `0xcb` (no
 `NET_RAW`, no `MKNOD`), that `mknod` is refused, and, using
 `pids-limit-probe.py` under a lowered bound, that a fork past the limit gets
 `EAGAIN` and the container recovers after its processes are reaped. It also
@@ -1713,12 +1717,12 @@ image carries both at the Makefile's `ACTIONLINT_VERSION` /
 
 **And the build's own tools, GNU where the Makefile assumes GNU.** A project
 that embeds a frontend copies it with `rsync`; its Makefile checks use
-`grep --include`, `--exclude-dir` and `-E`, which busybox grep rejects — and a
+`grep --include`, `--exclude-dir` and `-E`, which a minimal grep rejects — and a
 rejected grep inside a `|| true` pipeline *passes* a security check that never
 ran. The image carries GNU `grep` and `rsync`, and sets **no `NODE_ENV`**:
 under `NODE_ENV=production` `npm ci` omits devDependencies, `tsc` never
 installs, and `make build` fails on a missing module.
-It also carries `pkgconf`, `gtk+3.0-dev` and `webkit2gtk-4.1-dev`, because
+It also carries `pkgconf`, `libgtk-3-dev` and `libwebkit2gtk-4.1-dev`, because
 `make build` links the client with its embedded desktop GUI and `build-cli`
 guards that with `pkg-config --exists webkit2gtk-4.1` — the same packages CI's
 Build job installs, for the reason CI gives: provision the toolchain rather
