@@ -21,6 +21,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -189,15 +190,16 @@ func (m *mockSDLCClient) ListForges(_ context.Context) (*sdlcSDK.ListForgesRespo
 
 func withSDLCMock(t *testing.T, mc *mockSDLCClient) {
 	t.Helper()
-	origFactory, origTimeout, origTenant, origOutput, origFile, origPaused := sdlcClientFactory, globalTimeout, globalTenantID, sdlcOutputFmt, sdlcFile, sdlcPaused
+	origFactory, origTimeout, origTenant, origOutput, origFile, origPaused, origAutonomy := sdlcClientFactory, globalTimeout, globalTenantID, sdlcOutputFmt, sdlcFile, sdlcPaused, sdlcAutonomy
 	sdlcClientFactory = func() (sdlcSDK.Client, error) { return mc, nil }
 	globalTimeout = time.Second
 	globalTenantID = "tenant-a"
 	sdlcOutputFmt = "json"
 	sdlcFile = ""
 	sdlcPaused = false
+	sdlcAutonomy = ""
 	t.Cleanup(func() {
-		sdlcClientFactory, globalTimeout, globalTenantID, sdlcOutputFmt, sdlcFile, sdlcPaused = origFactory, origTimeout, origTenant, origOutput, origFile, origPaused
+		sdlcClientFactory, globalTimeout, globalTenantID, sdlcOutputFmt, sdlcFile, sdlcPaused, sdlcAutonomy = origFactory, origTimeout, origTenant, origOutput, origFile, origPaused, origAutonomy
 	})
 }
 
@@ -236,6 +238,40 @@ func TestSDLCBind_PausedFlag(t *testing.T) {
 			require.NoError(t, cmd.Execute())
 			require.NotNil(t, mc.bound)
 			assert.Equal(t, tc.want, mc.bound.Paused)
+		})
+	}
+}
+
+// TestSDLCBind_AutonomyFlag: the tier comes from the file, --autonomy replaces
+// it, and the binding is printed with the tier it holds.
+func TestSDLCBind_AutonomyFlag(t *testing.T) {
+	dir := t.TempDir()
+	plain, tiered := filepath.Join(dir, "plain.yaml"), filepath.Join(dir, "tiered.yaml")
+	require.NoError(t, os.WriteFile(plain, []byte("forge:\n  type: gitea\n"), 0o600))
+	require.NoError(t, os.WriteFile(tiered, []byte("forge:\n  type: gitea\nautonomy: review\n"), 0o600))
+	for name, tc := range map[string]struct {
+		args  []string
+		want  string
+		label string
+	}{
+		"neither":            {args: []string{"-f", plain}, want: "", label: "not set (merges)"},
+		"the file":           {args: []string{"-f", tiered}, want: "review", label: "review"},
+		"the flag":           {args: []string{"-f", plain, "--autonomy", "production"}, want: "production", label: "production"},
+		"flag over the file": {args: []string{"-f", tiered, "--autonomy", "merge"}, want: "merge", label: "merge"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			mc := &mockSDLCClient{}
+			withSDLCMock(t, mc)
+			cmd := newSDLCCommand()
+			cmd.SetArgs(append([]string{"bind", "proj-1"}, tc.args...))
+			cmd.SetOut(io.Discard)
+			require.NoError(t, cmd.Execute())
+			require.NotNil(t, mc.bound)
+			assert.Equal(t, tc.want, mc.bound.Binding.Autonomy)
+
+			var out strings.Builder
+			require.NoError(t, formatSDLCBinding(&mc.bound.Binding, "table", &out))
+			assert.Regexp(t, `(?m)^Autonomy:\s+`+regexp.QuoteMeta(tc.label)+`$`, out.String())
 		})
 	}
 }

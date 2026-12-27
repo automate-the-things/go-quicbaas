@@ -355,3 +355,52 @@ func TestSDLCParity_BindingHooksRoundTrip(t *testing.T) {
 		})
 	}
 }
+
+// TestSDLCParity_BindingAutonomyRoundTrips binds each tier through every
+// transport to the real service, reads it back and binds what it read. An
+// unknown tier is the same typed refusal from each and leaves the stored
+// binding as it was, and a bind without a tier clears it.
+func TestSDLCParity_BindingAutonomyRoundTrips(t *testing.T) {
+	svc, forgeURL := sdlcParityService(t)
+	ctx := context.Background()
+
+	for name, tr := range sdlcParityTransports(t, svc) {
+		t.Run(name, func(t *testing.T) {
+			client := sdlcclient.NewClient(tr)
+			bind := func(binding sdlcclient.ProjectBinding) error {
+				_, err := client.Bind(ctx, &sdlcclient.BindRequest{
+					TenantID: parityProjectTenant, ProjectID: sdlcParityProject, Binding: binding,
+				})
+				return err
+			}
+			read := func() *sdlcclient.ProjectBinding {
+				t.Helper()
+				binding, err := client.Binding(ctx, parityProjectTenant, sdlcParityProject)
+				require.NoError(t, err, "Binding")
+				return binding
+			}
+			defer func() {
+				assert.NoError(t, client.Unbind(ctx, parityProjectTenant, sdlcParityProject), "Unbind")
+			}()
+
+			binding := sdlcParityBinding(forgeURL)
+			for _, tier := range []string{"review", "merge", "production"} {
+				binding.Autonomy = tier
+				require.NoError(t, bind(binding), "Bind %s", tier)
+				first := read()
+				require.Equal(t, tier, first.Autonomy, "read back")
+				require.NoError(t, bind(*first), "rebind %s", tier)
+				require.Equal(t, tier, read().Autonomy, "after a rebind")
+			}
+
+			binding.Autonomy = "deploy"
+			err := bind(binding)
+			require.Error(t, err, "an unknown tier")
+			assert.Equal(t, sdkerrors.CodeInvalidInput, sdkerrors.Code(err), "an unknown tier: %v", err)
+			require.Equal(t, "production", read().Autonomy, "after the refused bind")
+
+			require.NoError(t, bind(sdlcParityBinding(forgeURL)), "Bind without a tier")
+			require.Empty(t, read().Autonomy, "after a bind without a tier")
+		})
+	}
+}

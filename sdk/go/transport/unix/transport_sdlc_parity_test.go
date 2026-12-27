@@ -96,9 +96,10 @@ func (s *heldBindingServer) GetBinding(context.Context, *pb.GetBindingRequest) (
 	return &pb.GetBindingResponse{Binding: s.held}, nil
 }
 
-// TestSDLCParity_BindingHooksRoundTrip drives bind, read and rebind over the
-// Unix socket: the hook settings survive, and a bind without them clears them.
-func TestSDLCParity_BindingHooksRoundTrip(t *testing.T) {
+// bindingStore is a server that holds the binding it was last sent, reached
+// through this transport: bind and read are its two verbs.
+func bindingStore(t *testing.T) (bind func(sdlcclient.ProjectBinding) *sdlcclient.ProjectBinding, read func() *sdlcclient.ProjectBinding) {
+	t.Helper()
 	serverTLS, clientTLS := unixTestTLS(t)
 	socket := filepath.Join(t.TempDir(), "quicbaas.sock")
 	listener, err := net.Listen("unix", socket)
@@ -109,30 +110,24 @@ func TestSDLCParity_BindingHooksRoundTrip(t *testing.T) {
 	pb.RegisterSDLCServiceServer(server, &heldBindingServer{})
 	served := make(chan error, 1)
 	go func() { served <- server.Serve(listener) }()
-	defer func() {
+	t.Cleanup(func() {
 		server.Stop()
 		if err := <-served; err != nil {
 			t.Errorf("serve: %v", err)
 		}
-	}()
+	})
 
 	tr, err := New(&transport.Config{Address: socket, Timeout: 5 * time.Second, TLSConfig: clientTLS})
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
-	defer func() {
+	t.Cleanup(func() {
 		if err := tr.Close(); err != nil {
 			t.Errorf("close: %v", err)
 		}
-	}()
+	})
 	ctx := context.Background()
-	want := sdlcclient.HookConfig{
-		Format:    []string{"make fmt", "gofmt -l ."},
-		Lint:      []string{"make vet", "make lint"},
-		BugLabels: []string{"type:defect", "bug"},
-		TestPaths: []string{"test/", "pkg/sdlc/testdata/"},
-	}
-	bind := func(binding sdlcclient.ProjectBinding) *sdlcclient.ProjectBinding {
+	bind = func(binding sdlcclient.ProjectBinding) *sdlcclient.ProjectBinding {
 		t.Helper()
 		bound, err := tr.Request(ctx, "quicbaas.SDLC", "Bind", &sdlcclient.BindRequest{TenantID: "t", ProjectID: "p1", Binding: binding})
 		if err != nil {
@@ -140,13 +135,26 @@ func TestSDLCParity_BindingHooksRoundTrip(t *testing.T) {
 		}
 		return bound.(*sdlcclient.ProjectBinding)
 	}
-	read := func() *sdlcclient.ProjectBinding {
+	read = func() *sdlcclient.ProjectBinding {
 		t.Helper()
 		binding, err := tr.Request(ctx, "quicbaas.SDLC", "Binding", &sdlcclient.GetBindingRequest{TenantID: "t", ProjectID: "p1"})
 		if err != nil {
 			t.Fatalf("Binding: %v", err)
 		}
 		return binding.(*sdlcclient.ProjectBinding)
+	}
+	return bind, read
+}
+
+// TestSDLCParity_BindingHooksRoundTrip drives bind, read and rebind over the
+// Unix socket: the hook settings survive, and a bind without them clears them.
+func TestSDLCParity_BindingHooksRoundTrip(t *testing.T) {
+	bind, read := bindingStore(t)
+	want := sdlcclient.HookConfig{
+		Format:    []string{"make fmt", "gofmt -l ."},
+		Lint:      []string{"make vet", "make lint"},
+		BugLabels: []string{"type:defect", "bug"},
+		TestPaths: []string{"test/", "pkg/sdlc/testdata/"},
 	}
 
 	bind(sdlcclient.ProjectBinding{ProjectID: "p1", OpenPRCap: 3, Hooks: want})
@@ -164,5 +172,24 @@ func TestSDLCParity_BindingHooksRoundTrip(t *testing.T) {
 	bind(sdlcclient.ProjectBinding{ProjectID: "p1", OpenPRCap: 3})
 	if got := read(); !reflect.DeepEqual(got.Hooks, sdlcclient.HookConfig{}) {
 		t.Fatalf("after a bind without hooks: %+v, want none", got.Hooks)
+	}
+}
+
+// TestSDLCParity_BindingAutonomyRoundTrips: each tier survives a bind, a read
+// and a rebind of what was read, and a bind without one clears it.
+func TestSDLCParity_BindingAutonomyRoundTrips(t *testing.T) {
+	bind, read := bindingStore(t)
+	for _, tier := range []string{"review", "merge", "production", ""} {
+		if got := bind(sdlcclient.ProjectBinding{ProjectID: "p1", OpenPRCap: 3, Autonomy: tier}); got.Autonomy != tier {
+			t.Fatalf("the bind answered %q, want %q", got.Autonomy, tier)
+		}
+		first := read()
+		if first.Autonomy != tier {
+			t.Fatalf("read back: %q, want %q", first.Autonomy, tier)
+		}
+		bind(*first)
+		if got := read(); got.Autonomy != tier {
+			t.Fatalf("after a rebind: %q, want %q", got.Autonomy, tier)
+		}
 	}
 }

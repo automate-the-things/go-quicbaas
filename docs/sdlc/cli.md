@@ -48,6 +48,7 @@ repairs it.
 | `--output` | group | string | `table` | `json`, `yaml` or `table` |
 | `--file`, `-f` | `bind` | string | — | The project binding as YAML or JSON (**required** for `bind`) |
 | `--paused` | `bind` | bool | `false` | Bind without switching the project's autonomy on; never switches it off |
+| `--autonomy` | `bind` | string | — | The [autonomy tier](api.md#autonomy-tiers): `review`, `merge` or `production`; replaces the file's `autonomy` |
 | `--repo` | `project onboard` | string | — | The forge repository to onboard (**required**) |
 | `--like` | `project onboard` | string | — | The bound project to copy the project and binding from (**required**) |
 | `--max-concurrency` | `project onboard` | int | `0` | The new binding's concurrency cap; `0` keeps the template's |
@@ -66,6 +67,7 @@ repairs it.
 ```bash
 quicbaas sdlc bind go-truststrap --file go-truststrap-binding.yaml
 quicbaas sdlc bind go-truststrap --file go-truststrap-binding.yaml --paused
+quicbaas sdlc bind go-truststrap --file go-truststrap-binding.yaml --autonomy review
 quicbaas sdlc binding go-truststrap --output json
 quicbaas sdlc conformance go-truststrap
 quicbaas sdlc onboard go-truststrap
