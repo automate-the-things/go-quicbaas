@@ -4779,23 +4779,6 @@ cluster-clean: cluster-down ## Clean cluster volumes and data
 	@rm -rf data/ logs/ 2>/dev/null || true
 	@echo "$(GREEN)Cluster data cleaned$(NC)"
 
-##@ Deployment
-
-.PHONY: deploy-dev
-deploy-dev: ## Deploy to development environment
-	@echo "$(BLUE)Deploying to development...$(NC)"
-	kubectl apply -f deployments/kubernetes/dev/
-
-.PHONY: deploy-staging
-deploy-staging: ## Deploy to staging environment
-	@echo "$(BLUE)Deploying to staging...$(NC)"
-	kubectl apply -f deployments/kubernetes/staging/
-
-.PHONY: deploy-prod
-deploy-prod: ## Deploy to production environment
-	@echo "$(BLUE)Deploying to production...$(NC)"
-	kubectl apply -f deployments/kubernetes/prod/
-
 ##@ Tools
 
 # gosec is BUILT, not `go install`ed, and always: its newest release requires a
