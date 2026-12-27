@@ -17,7 +17,7 @@ Each transport has a fixed encoding. No setting changes it:
 
 | Transport | Encoding |
 |---|---|
-| REST, QUIC (HTTP/3) | JSON. Exceptions: object contents, event streams and newline-delimited streams, debug text, and the API documentation |
+| REST, QUIC (HTTP/3) | JSON, except where the content has its own format: object contents, event streams, OAuth form requests and the API documentation, for example |
 | gRPC, Unix socket | Protocol Buffers. The Unix transport is gRPC over a local socket |
 | MCP | JSON-RPC |
 | Embedded | None: Go values are passed in the process |
