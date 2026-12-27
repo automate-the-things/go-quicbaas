@@ -247,73 +247,122 @@ piv_token() {
     echo "$token"
 }
 
-# barrier_status_body URL prints the JSON body of URL's
+# BARRIER_CA_PATH is the CA file inside the Compose services when the barrier
+# gate runs its calls there (unseal-services), and empty when it calls the nodes
+# from the host (unseal).
+BARRIER_CA_PATH=
+
+# barrier_curl LIMIT NODE PATH [CURL ARGS...] calls the API route PATH of NODE
+# with curl, verified against the CA and bounded by LIMIT seconds. NODE is a
+# base URL, or a Compose service when BARRIER_CA_PATH is set: curl then runs in
+# its container against https://localhost:8080, as the health checks do, so the
+# call needs no published port. It returns curl's exit code; in a container also
+# 124 when the time is up, or the exit code of a compose exec that failed.
+barrier_curl() {
+    local limit=$1
+    local node=$2
+    local path=$3
+    local ca=()
+    shift 3
+
+    if [ -n "$BARRIER_CA_PATH" ]; then
+        # shellcheck disable=SC2086 # COMPOSE is a command with its flags.
+        timeout "$limit" $COMPOSE exec -T "$node" curl -s --max-time "$limit" \
+            --cacert "$BARRIER_CA_PATH" "$@" "https://localhost:8080${path}" 2>/dev/null
+        return
+    fi
+    local cafile="${WAIT_STACK_CA:-${QUICBAAS_INTEGRATION_CA_FILE:-}}"
+    [ -z "$cafile" ] || ca=(--cacert "$cafile")
+    curl -s --max-time "$limit" ${ca[@]+"${ca[@]}"} "$@" "${node}${path}" 2>/dev/null
+}
+
+# barrier_status_body NODE prints the JSON body of NODE's
 # /api/v1/barrier/status. The sealed window serves that route to anyone; once
 # the barrier is unsealed the node boots in full and the route asks for a
 # credential, so a 401 or 403 answer returns 2: the node is unsealed. Any
-# other answer, or none in the time probe_limit allows, returns 1.
+# other answer returns 1 and prints why instead: "status CODE" for its HTTP
+# status, "no-status(curl EXIT)" when barrier_curl failed. The body is not
+# printed then.
 barrier_status_body() {
-    local url=$1
-    local limit response status
-    local ca=()
+    local limit response status rc
 
-    limit=$(probe_limit) || return 1
-    local cafile="${WAIT_STACK_CA:-${QUICBAAS_INTEGRATION_CA_FILE:-}}"
-    [ -z "$cafile" ] || ca=(--cacert "$cafile")
-    response=$(curl -s --max-time "$limit" ${ca[@]+"${ca[@]}"} \
-        -w '\n%{http_code}' "${url}/api/v1/barrier/status" 2>/dev/null) || return 1
+    if ! limit=$(probe_limit); then
+        echo "no-status(no time left)"
+        return 1
+    fi
+    response=$(barrier_curl "$limit" "$1" /api/v1/barrier/status -w '\n%{http_code}' </dev/null) || {
+        rc=$?
+        echo "no-status(curl ${rc})"
+        return 1
+    }
     status=${response##*$'\n'}
     case $status in
     200) printf '%s' "${response%$'\n'*}" ;;
     401 | 403) return 2 ;;
-    *) return 1 ;;
+    *)
+        echo "status ${status}"
+        return 1
+        ;;
     esac
 }
 
-# barriers_unsealed URL... succeeds when every URL's system barrier reports
-# unsealed. A node reads no seal credential (docs/SPEC.md, node-package): with
-# no TPM it starts sealed, so this gate, acting as the operator, initialises a
-# barrier that never was with WAIT_STACK_SEAL_PASSPHRASE and unseals an
-# initialised one with it, over the API. The passphrase reaches curl on stdin,
-# never on its command line.
+# barrier_post NODE PATH posts the JSON on stdin to NODE's route PATH and prints
+# the HTTP status, 000 when no answer arrives in the time probe_limit allows.
+barrier_post() {
+    local code limit
+
+    if ! limit=$(probe_limit); then
+        echo 000
+        return 0
+    fi
+    code=$(barrier_curl "$limit" "$1" "$2" -o /dev/null -w '%{http_code}' -X POST \
+        -H 'Content-Type: application/json' --data-binary @-) || code=000
+    echo "${code:-000}"
+}
+
+# barriers_unsealed NODE... succeeds when every NODE's system barrier reports
+# unsealed; barrier_curl says what a NODE is. A node reads no seal credential
+# (docs/SPEC.md, node-package): with no TPM it starts sealed, so this gate,
+# acting as the operator, initialises a barrier that never was with
+# WAIT_STACK_SEAL_PASSPHRASE and unseals an initialised one with it, over the
+# API. The passphrase reaches curl on stdin, never on its command line.
 barriers_unsealed() {
-    local url body code secret rc
+    local node body code secret rc
     local ready=0
 
     secret=$(printf '%s' "$WAIT_STACK_SEAL_PASSPHRASE" | base64 | tr -d '\n')
     PROGRESS="barrier"
-    for url in "$@"; do
+    for node in "$@"; do
         rc=0
-        body=$(barrier_status_body "$url") || rc=$?
+        body=$(barrier_status_body "$node") || rc=$?
         if [ "$rc" -eq 2 ]; then
             ready=$((ready + 1))
-            PROGRESS="${PROGRESS} ${url}=unsealed(booted)"
+            PROGRESS="${PROGRESS} ${node}=unsealed(booted)"
             continue
         fi
         if [ "$rc" -ne 0 ]; then
-            PROGRESS="${PROGRESS} ${url}=no-status"
+            PROGRESS="${PROGRESS} ${node}=${body}"
             continue
         fi
         if printf '%s' "$body" | grep -q '"sealed" *: *false'; then
             ready=$((ready + 1))
-            PROGRESS="${PROGRESS} ${url}=unsealed"
+            PROGRESS="${PROGRESS} ${node}=unsealed"
             continue
         fi
         if printf '%s' "$body" | grep -q '"initialized_at" *: *"[1-9]'; then
-            code=$(printf '{"secret":"%s"}' "$secret" | http_status POST "${url}/api/v1/barrier/unseal" \
-                -H 'Content-Type: application/json' --data-binary @-)
-            PROGRESS="${PROGRESS} ${url}=unseal:${code}"
+            code=$(printf '{"secret":"%s"}' "$secret" | barrier_post "$node" /api/v1/barrier/unseal)
+            PROGRESS="${PROGRESS} ${node}=unseal:${code}"
         else
-            code=$(printf '{"secret":"%s","barrier_strategy":"passphrase"}' "$secret" | http_status POST "${url}/api/v1/barrier/initialize" \
-                -H 'Content-Type: application/json' --data-binary @-)
-            PROGRESS="${PROGRESS} ${url}=initialize:${code}"
+            code=$(printf '{"secret":"%s","barrier_strategy":"passphrase"}' "$secret" |
+                barrier_post "$node" /api/v1/barrier/initialize)
+            PROGRESS="${PROGRESS} ${node}=initialize:${code}"
         fi
     done
     [ "$ready" -eq $# ]
 }
 
 usage() {
-    echo "usage: wait_stack.sh grpc|mcp|storage|ollama|leader|ready|unseal NAME TIMEOUT URL...|add-node TIMEOUT URL..." >&2
+    echo "usage: wait_stack.sh grpc|mcp|storage|ollama|leader|ready NAME TIMEOUT URL...|unseal NAME TIMEOUT URL...|unseal-services CA_PATH TIMEOUT SERVICE...|add-node TIMEOUT URL..." >&2
     exit 2
 }
 
@@ -343,6 +392,23 @@ unseal)
         exit 1
     fi
     wait_for "${name} to report its system barrier unsealed" "$timeout" 3 barriers_unsealed "$@"
+    ;;
+unseal-services)
+    [ $# -ge 3 ] || usage
+    for var in COMPOSE WAIT_STACK_SEAL_PASSPHRASE; do
+        if [ -z "${!var:-}" ]; then
+            echo "✗ unseal-services: ${var} is not set" >&2
+            usage
+        fi
+    done
+    BARRIER_CA_PATH=$1
+    timeout=$2
+    shift 2
+    if [ -z "$BARRIER_CA_PATH" ]; then
+        echo "✗ unseal-services: CA_PATH is empty" >&2
+        usage
+    fi
+    wait_for "$* to report the system barrier unsealed" "$timeout" 3 barriers_unsealed "$@"
     ;;
 add-node)
     [ $# -ge 2 ] || usage
