@@ -59,8 +59,11 @@ type Runtime struct {
 	// with. The workspace itself stays for the job's next session.
 	sessionWorkspaces sync.Map
 
-	// resuming holds the ID of each session a Resume is working on.
+	// resuming tracks {sessionID -> *sessionResume}: the Resume at work on a
+	// session. resumed keeps the finished one for as long as the session is
+	// here, so a caller that lost the answer gets it again.
 	resuming sync.Map
+	resumed  sync.Map
 
 	// sessionContainers tracks {sessionID -> sessionContainer}: the container
 	// each session this daemon spawned runs in, and the tenant it belongs to.
@@ -818,6 +821,7 @@ func (r *Runtime) Close(ctx context.Context, backendName, sessionID string) erro
 	// answer, reported below.
 	r.forgetSessionBackend(sessionID)
 	r.removePersistedSession(sessionID)
+	r.resumed.Delete(sessionID)
 	err := backend.Close(ctx, sessionID)
 	// The spec directory goes whether or not the backend's teardown did: it
 	// holds the forge token, and the session it was written for is one the

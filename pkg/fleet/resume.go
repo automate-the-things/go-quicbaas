@@ -16,8 +16,12 @@ import (
 // Resume starts a new agent process for a persistent session whose process a
 // restart of this daemon ended, under the ID the session already has. The
 // spawn configuration passes every check of Spawn before the backend's own
-// Resume runs. A session this daemon still holds is refused, and one of
-// another tenant is not found.
+// Resume runs.
+//
+// One resume of a session runs at a time and has one result: a second caller
+// waits for the first, and it and every later caller get the result of the
+// first for as long as this daemon holds the session. A held session no resume
+// started is refused, and one of another tenant is not found.
 func (r *Runtime) Resume(
 	ctx context.Context, tenantID, backendName string, req *orchestration.ResumeRequest) (*orchestration.ResumeResult, error) {
 	if req == nil || req.Spawn == nil {
@@ -36,16 +40,42 @@ func (r *Runtime) Resume(
 	}
 
 	// Two resumes of one session would both find it gone and start it twice.
-	if _, running := r.resuming.LoadOrStore(req.SessionID, struct{}{}); running {
-		return nil, &orchestration.SessionAlreadyLiveError{SessionID: req.SessionID}
+	mine := &sessionResume{tenantID: tenantID, done: make(chan struct{})}
+	for {
+		running, loaded := r.resuming.LoadOrStore(req.SessionID, mine)
+		if !loaded {
+			break
+		}
+		first, isResume := running.(*sessionResume)
+		if !isResume || first.tenantID != tenantID {
+			return nil, &orchestration.SessionNotFoundError{SessionID: req.SessionID}
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-first.done:
+		}
+		if first.result != nil {
+			return first.result, nil
+		}
+		// The first one failed, possibly because its caller went away, so this
+		// one tries for itself.
 	}
-	defer r.resuming.Delete(req.SessionID)
+	defer func() {
+		r.resuming.Delete(req.SessionID)
+		close(mine.done)
+	}()
 	if r.HoldsSession(req.SessionID) {
 		r.sessionTenantsMu.Lock()
 		owner := r.sessionTenants[req.SessionID]
 		r.sessionTenantsMu.Unlock()
 		if owner != tenantID {
 			return nil, &orchestration.SessionNotFoundError{SessionID: req.SessionID}
+		}
+		if earlier, ok := r.resumed.Load(req.SessionID); ok {
+			if first, isResume := earlier.(*sessionResume); isResume && first.tenantID == tenantID {
+				return first.result, nil
+			}
 		}
 		return nil, &orchestration.SessionAlreadyLiveError{SessionID: req.SessionID}
 	}
@@ -71,7 +101,17 @@ func (r *Runtime) Resume(
 	if err != nil {
 		return nil, err
 	}
+	mine.result = result
+	r.resumed.Store(req.SessionID, mine)
 	return result, nil
+}
+
+// sessionResume is one run of Resume. result is written before done closes
+// and stays nil when the run failed.
+type sessionResume struct {
+	tenantID string
+	done     chan struct{}
+	result   *orchestration.ResumeResult
 }
 
 // ErrResumeWithoutSession reports a backend that said a resume succeeded and
