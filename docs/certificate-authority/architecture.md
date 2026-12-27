@@ -165,6 +165,8 @@ whole function.
 | Fleet node daemon and per-session agent identity | `service.XKMSFleetNodeCertIssuer` | `xkms.GenerateRequesterKey` | Embedded go-xkms CA |
 | Agent identity over an SDK transport | `service.SDKFleetNodeCertIssuer` | `xkms.GenerateRequesterKey` | Remote go-xkms CA |
 | `quicbaas fleet deploy` | `sdkFleetNodeCertIssuer` in `cmd/quicbaas` | `xkms.GenerateRequesterKey`, on the operator's host | Remote CA, `/api/v1/xkms/ca/sign` |
+| Control plane's client certificate for the node link | `nodeLinkClientCredential` in `pkg/server`, kept in memory | `xkms.GenerateRequesterKey` | Embedded go-xkms CA |
+| Service-plane identity and TLS certificate grants | `pkg/serviceplane/grants`, stored in the secret store | `xkms.GenerateRequesterKey` | The CA given to the grant; a TLS certificate through its ACME order flow |
 | `quicbaas ca issue` | `caServiceAdapter.IssueCertificate` (to be removed, SPEC row `certificate-authority`) | `xkms.GenerateRequesterKey`, on the server | Embedded go-xkms CA |
 | `/api/v1/xkms/ca/issue` | go-xkms keystore | go-xkms, not exportable | go-xkms CA. **Returns no private key**: use `/api/v1/xkms/ca/sign`. |
 
