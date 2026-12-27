@@ -1884,7 +1884,10 @@ Two seams exist for it to fill:
   seam exactly: QuicBaaS declares the interface, ships a nil default, and returns
   `ErrAttestationNoAttestor` until an embedder registers one.
   `NewRuntimeContainerAttestor` fills the seam with the standalone tiers for
-  deployments that do not need a fleet. `quicbaas.WithMeasuredLaunch` fills
+  deployments that do not need a fleet. Those tiers make their own nonce, so
+  they refuse a request that names one with `ErrAttestationNonceUnsupported`
+  (unimplemented) instead of answering with evidence that does not carry it.
+  `quicbaas.WithMeasuredLaunch` fills
   it with the measured-launch runtime instead (`service.NewMeasuredLaunchRuntime`):
   the host supplies its `HostTPM` and runtime, and the Verifier's appraiser,
   image verifier, provenance verifier and signed cluster manifest run over the

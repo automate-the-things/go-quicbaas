@@ -305,8 +305,11 @@ type AttestContainerRequest struct {
 	// MeasurementBank names the PCR bank for the launch measurement.
 	MeasurementBank string `json:"measurement_bank,omitempty"`
 
-	// Nonce is caller-supplied qualifying data. Attestors that generate
-	// their own nonce echo theirs back in the response.
+	// Nonce is caller-supplied qualifying data: the evidence of an attestor
+	// that accepts it carries it. An attestor that can only use a nonce of
+	// its own refuses a request that names one, as the runtime attestor does
+	// with ErrAttestationNonceUnsupported. Without one the attestor makes
+	// its own and returns it in the response. Optional.
 	Nonce []byte `json:"nonce,omitempty"`
 }
 
@@ -351,6 +354,10 @@ var (
 	ErrAttestationNoAttestedKey = &errors.QBError{Code: errors.ErrInvalidInput, Op: "AttestationService.Verify", Err: errAttestationNoAttestedKey}
 	ErrAttestationEmptyImage    = &errors.QBError{Code: errors.ErrInvalidInput, Op: "AttestationService.AttestContainer", Err: errAttestationEmptyImage}
 	ErrAttestationNoAttestor    = &errors.QBError{Code: errors.ErrUnavailable, Op: "AttestationService.AttestContainer", Err: errAttestationNoAttestor}
+
+	// ErrAttestationNonceUnsupported refuses a request that names a nonce
+	// when the registered attestor cannot put it into its evidence.
+	ErrAttestationNonceUnsupported = &errors.QBError{Code: errors.ErrUnimplemented, Op: "AttestationService.AttestContainer", Err: errAttestationNonceUnsupported}
 )
 
 var (
@@ -361,6 +368,8 @@ var (
 	errAttestationNoAttestedKey = stderrors.New("attested key is required")
 	errAttestationEmptyImage    = stderrors.New("image is required")
 	errAttestationNoAttestor    = stderrors.New("no container attestor is registered on this server")
+
+	errAttestationNonceUnsupported = stderrors.New("the container runtime makes its own nonce and cannot use the one of the request")
 )
 
 // =============================================================================
@@ -467,6 +476,10 @@ type runtimeContainerAttestor struct {
 
 // AttestContainer reconstructs a ContainerSpec from the request and delegates
 // to the runtime's Attest.
+//
+// The runtime makes the nonce of its evidence itself and Attest has no way to
+// give it another, so a request that names one is refused before the runtime
+// is asked: an answer would carry a nonce the caller did not send.
 func (a *runtimeContainerAttestor) AttestContainer(ctx context.Context, req *AttestContainerRequest) (*AttestContainerResponse, error) {
 	level, err := orchestration.ParseTrustLevel(req.TrustLevel)
 	if err != nil {
@@ -474,6 +487,9 @@ func (a *runtimeContainerAttestor) AttestContainer(ctx context.Context, req *Att
 	}
 	if level == orchestration.TrustLevelDefault {
 		level = orchestration.TrustLevelAttested
+	}
+	if len(req.Nonce) > 0 {
+		return nil, ErrAttestationNonceUnsupported
 	}
 
 	spec := &orchestration.ContainerSpec{
