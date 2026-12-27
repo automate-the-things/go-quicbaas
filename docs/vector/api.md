@@ -43,7 +43,11 @@ the namespace. `MISSING` means that the transport has no working operation.
   [the multiprotocol page](../multiprotocol-api/architecture.md).
 - The permission column is the REST permission.
 - Each `qrdb_vector_<verb>` tool also has the name `quicbaas_vector_<verb>`.
-  The SDK calls the second name.
+  The SDK calls the second name. Where go-qrdb's own tools are on the same MCP
+  server, go-qrdb answers the `qrdb_vector_<verb>` names, with numeric IDs; use
+  the second name there.
+- The proto file also declares `CreateScalarIndex`, `DropScalarIndex` and
+  `ListScalarIndexes`. The server does not implement them.
 
 ## Gaps in the SDK
 
@@ -52,19 +56,43 @@ the namespace. `MISSING` means that the transport has no working operation.
 | REST, QUIC | `Export` and `Import`. The server routes exist; call them directly |
 | MCP | `HybridSearch`, `SearchByMetadata`, `Compact`, `GetCompactionProgress`, `Export` and `Import`: the SDK asks for tool names that the server does not have |
 
+Two methods lose fields over REST and QUIC. `List` always returns the first 100
+vectors, without their numbers: the SDK sends `page_size`, `page_token` and
+`include_vectors`, and the route reads only `limit`, `offset` and
+`include_metadata`. `UpdateMetadata` always replaces the metadata: the SDK does
+not send `Merge`.
+
+The SDK's namespace configuration has no metric. A namespace made with the SDK
+uses cosine distance over MCP and L2 distance over every other transport.
+
 ## Rules for requests
 
 - `POST /namespaces` needs `namespace`, `dimensions` and `distance_metric`.
   The server does not pass `distance_metric` or `index_type` on: a namespace
   made over REST uses L2 distance. Use gRPC or MCP for another metric.
-- An ID that is not a number is hashed to a 64-bit number. The original ID is
-  kept in the metadata key `__original_id`.
+- `PUT /namespaces/{ns}/vectors/{id}` takes the ID from the `id` field of the
+  body, which is required. The ID in the path is not used.
+- `PUT /namespaces/{ns}/vectors/{id}/metadata` replaces all metadata.
+- A REST list reads `limit` (100, at most 1000) and `offset`, and never returns
+  the numbers of the vectors.
+- Vector IDs differ between transports:
+
+  | Transport | Stored ID | Original ID in the metadata |
+  |---|---|---|
+  | REST, gRPC | A number as it is; any other text as a 64-bit hash | `__original_id`, only for text |
+  | MCP | Always a 64-bit hash of the text, also for a number, with another hash function | `_original_id` |
+  | SDK, embedded | A number; any other text is refused | none |
+
+  A vector written over MCP is therefore not found by the same ID over another
+  transport.
+- A metadata filter on a similarity search works only when the request also
+  asks for the metadata (`include_metadata`). Without it, the filter is ignored.
 - Export and import over gRPC use one JSON object per batch
   (`service.VectorExportBatch`), with optional gzip and a CRC32 checksum. Over
   REST they use one JSON object per vector and line, without compression. The
   two formats are not interchangeable.
-- Keep `batch_size` of a REST export at 1000 or less. With more, the export
-  stops after the first 1000 vectors.
+- Keep `batch_size` of an export at 1000 or less, on every transport. With more,
+  the export stops after the first 1000 vectors and reports no error.
 
 ## The go-qrdb client
 
