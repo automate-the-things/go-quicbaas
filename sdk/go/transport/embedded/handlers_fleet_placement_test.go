@@ -82,6 +82,18 @@ func newFleetPlacementClient(t *testing.T) orchestratorSDK.Client {
 	}); err != nil {
 		t.Fatalf("Raise: %v", err)
 	}
+	actuations, err := orchestration.NewActuationLedger(orchestration.NewMemoryTaskKV())
+	if err != nil {
+		t.Fatalf("NewActuationLedger: %v", err)
+	}
+	fp.(service.FleetPlacementActuationBinder).BindFleetPlacementActuations(actuations)
+	if _, _, err := actuations.Record(orchestration.ContextWithTenant(ctx, "acme"), orchestration.ActuationRecord{
+		TenantID: "acme", SpecName: "agents", SpecGeneration: 1, Role: "agent", WorkID: "s1",
+		FromHost: "h2", ToHost: "h1", FindingKind: orchestration.DriftHostNotAdmitted,
+		Outcome: orchestration.ActuationRelocated, OrderedAt: time.Date(2026, 12, 14, 9, 0, 0, 0, time.UTC),
+	}); err != nil {
+		t.Fatalf("Record: %v", err)
+	}
 	tr, err := New(&fleetPlacementMock{mockQuicBaaS: &mockQuicBaaS{}, fleetPlacement: fp})
 	if err != nil {
 		t.Fatalf("New: %v", err)
@@ -145,6 +157,29 @@ func TestEmbeddedFleetPlacement_UnavailableWithoutTheService(t *testing.T) {
 	}
 	if _, err := client.AnswerFleetPlacementConsent(acme, &orchestratorSDK.AnswerFleetPlacementConsentRequest{ID: "c1", State: "granted"}); err == nil {
 		t.Fatal("AnswerFleetPlacementConsent without the service succeeded")
+	}
+	if _, err := client.ListFleetPlacementActuations(acme, nil); err == nil {
+		t.Fatal("ListFleetPlacementActuations without the service succeeded")
+	}
+}
+
+func TestEmbeddedFleetPlacement_Actuations(t *testing.T) {
+	client := newFleetPlacementClient(t)
+	acme := transport.ContextWithTenant(context.Background(), "acme")
+	resp, err := client.ListFleetPlacementActuations(acme, &orchestratorSDK.ListFleetPlacementActuationsRequest{Spec: "agents"})
+	if err != nil {
+		t.Fatalf("ListFleetPlacementActuations: %v", err)
+	}
+	if resp.Count != 1 || resp.Actuations[0].WorkID != "s1" || resp.Actuations[0].Outcome != "relocated" ||
+		resp.Actuations[0].ToHost != "h1" || resp.Actuations[0].OrderedAt.IsZero() {
+		t.Fatalf("actuations = %+v", resp)
+	}
+	none, err := client.ListFleetPlacementActuations(acme, &orchestratorSDK.ListFleetPlacementActuationsRequest{Spec: "other"})
+	if err != nil || none.Count != 0 || none.Actuations == nil {
+		t.Fatalf("other spec = %+v, %v", none, err)
+	}
+	if _, err := client.ListFleetPlacementActuations(acme, &orchestratorSDK.ListFleetPlacementActuationsRequest{TenantID: "globex"}); err == nil {
+		t.Fatal("cross-tenant ListFleetPlacementActuations succeeded")
 	}
 }
 
