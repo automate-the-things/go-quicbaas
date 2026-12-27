@@ -215,6 +215,12 @@ type SessionEvent struct {
 	// event to subscribers. Starts at 1.
 	Sequence uint64 `json:"sequence"`
 
+	// EventID is the producer's own name for the event, set by a producer that
+	// may send the same event again. The log stores one event per ID of a
+	// session, so an event sent twice is found and not stored a second time.
+	// Empty for an event that is appended once.
+	EventID string `json:"event_id,omitempty"`
+
 	// SessionID is the session this event belongs to.
 	SessionID string `json:"session_id"`
 
