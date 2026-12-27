@@ -88,7 +88,7 @@ func certLoginRouter(t *testing.T, trustDomain string) http.Handler {
 // revocation, on a bare router.
 func certLoginRouterWith(t *testing.T, trustDomain string, revocation qrdbsdk.RevocationChecker) http.Handler {
 	t.Helper()
-	hosted, err := NewCertLoginTenantModule(&tenantProbeModule{}, trustDomain, XKMSCertLoginRoutes, revocation)
+	hosted, err := NewCertLoginTenantModule(&tenantProbeModule{}, trustDomain, XKMSCertLoginRoutes, revocation, nil)
 	require.NoError(t, err)
 	router := chi.NewRouter()
 	hosted.RegisterHTTP(qrdbserver.NewModuleHTTPRegistrar(router,
@@ -219,21 +219,21 @@ func TestCertLoginTenantModule_PassesThrough(t *testing.T) {
 
 func TestNewCertLoginTenantModule_RejectsBadInput(t *testing.T) {
 	t.Run("nil module", func(t *testing.T) {
-		got, err := NewCertLoginTenantModule(nil, fixtureTrustDomain, XKMSCertLoginRoutes, &revocationAnswer{})
+		got, err := NewCertLoginTenantModule(nil, fixtureTrustDomain, XKMSCertLoginRoutes, &revocationAnswer{}, nil)
 		require.Nil(t, got)
 		var want *NilModuleError
 		require.ErrorAs(t, err, &want)
 	})
 
 	t.Run("nil revocation checker", func(t *testing.T) {
-		got, err := NewCertLoginTenantModule(&tenantProbeModule{}, fixtureTrustDomain, XKMSCertLoginRoutes, nil)
+		got, err := NewCertLoginTenantModule(&tenantProbeModule{}, fixtureTrustDomain, XKMSCertLoginRoutes, nil, nil)
 		require.Nil(t, got)
 		var want *NilRevocationCheckerError
 		require.ErrorAs(t, err, &want)
 	})
 
 	t.Run("module missing an optional extension", func(t *testing.T) {
-		got, err := NewCertLoginTenantModule(&bareModule{}, fixtureTrustDomain, XKMSCertLoginRoutes, &revocationAnswer{})
+		got, err := NewCertLoginTenantModule(&bareModule{}, fixtureTrustDomain, XKMSCertLoginRoutes, &revocationAnswer{}, nil)
 		require.Nil(t, got)
 		var want *ModuleExtensionMissingError
 		require.ErrorAs(t, err, &want)
@@ -243,7 +243,7 @@ func TestNewCertLoginTenantModule_RejectsBadInput(t *testing.T) {
 
 func TestCertLoginTenantModule_ForwardsEveryOtherHook(t *testing.T) {
 	inner := &tenantProbeModule{recordingModule: recordingModule{publicGRPC: []string{"/pkg.Service/Method"}}}
-	hosted, err := NewCertLoginTenantModule(inner, fixtureTrustDomain, XKMSCertLoginRoutes, &revocationAnswer{})
+	hosted, err := NewCertLoginTenantModule(inner, fixtureTrustDomain, XKMSCertLoginRoutes, &revocationAnswer{}, nil)
 	require.NoError(t, err)
 
 	hosted.RegisterHTTP(nil)

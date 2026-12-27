@@ -42,10 +42,14 @@ func tenantContextFromClientCert(ctx context.Context, cert *x509.Certificate, tr
 }
 
 // TenantContextFromVerifiedPeer binds the qrdb tenant of the caller's verified
-// mTLS peer certificate onto ctx. A call with no verified certificate returns
-// ctx unchanged; a present certificate that qrdb refuses returns qrdb's error.
+// mTLS peer certificate onto ctx. A call that presents no certificate returns
+// ctx unchanged; a presented certificate that carries no verified chain, or
+// that qrdb refuses, returns qrdb's error.
 func TenantContextFromVerifiedPeer(ctx context.Context, trustDomain string) (context.Context, error) {
-	cert := verifiedPeerCertFromGRPC(ctx)
+	cert, err := verifiedPeerCertFromGRPC(ctx)
+	if err != nil {
+		return ctx, err
+	}
 	if cert == nil {
 		return ctx, nil
 	}

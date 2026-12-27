@@ -947,6 +947,7 @@ func (s *Server) newQuicBaaSModule() (*apimodule.Module, error) {
 		apimodule.WithMCPServer(func() *mcpapi.Server { return s.ModuleMCPServer() }),
 		apimodule.WithShardRouting(shardRouter, vectorShardID),
 		apimodule.WithSPIFFETrustDomain(s.config.IAM.SPIFFETrustDomain),
+		apimodule.WithIssuerVerifier(s.nodeIssuerVerifier),
 		apimodule.WithHostGRPCServers(s.hostGRPCServers),
 		apimodule.WithRequestFieldAuthorizer(s.capturedNodeAuthorizer),
 		apimodule.WithSecurityOfficerRoles(s.securityOfficerRoleResolver),
@@ -1618,6 +1619,17 @@ func (s *Server) pivLoginModuleOptions() *xkmssdk.ServiceModulePIVLoginOptions {
 	}
 }
 
+// nodeIssuerVerifier returns the embedded node's issuer verifier, the trust
+// pool its listeners verify client certificates against. It fails until the
+// node is composed, so a certificate that arrives earlier is refused.
+func (s *Server) nodeIssuerVerifier() (qrdbsdk.IssuerVerifier, error) {
+	node := s.getQRDBNode()
+	if node == nil {
+		return nil, &QRDBNodeError{Stage: "resolve client certificate issuer verifier", Cause: &QRDBNodeClientUnavailableError{}}
+	}
+	return node.IssuerVerifier()
+}
+
 // hostXKMSModule composes the xkms module as this node hosts it: quicbaas's
 // route precedence (apimodule.XKMSRouteExclusions), then the tenant binding of
 // xkms's certificate login (apimodule.XKMSCertLoginRoutes), so a tenant
@@ -1637,7 +1649,7 @@ func (s *Server) hostXKMSModule(xkmsModule qrdbsdksrv.ServiceModule) (qrdbsdksrv
 		return nil, &QRDBNodeError{Stage: "exchange xkms login for platform tokens", Cause: err}
 	}
 	hosted, err = apimodule.NewCertLoginTenantModule(hosted, s.config.IAM.SPIFFETrustDomain,
-		apimodule.XKMSCertLoginRoutes, &caRevocationChecker{server: s})
+		apimodule.XKMSCertLoginRoutes, &caRevocationChecker{server: s}, s.nodeIssuerVerifier)
 	if err != nil {
 		return nil, &QRDBNodeError{Stage: "bind xkms certificate login tenant", Cause: err}
 	}
