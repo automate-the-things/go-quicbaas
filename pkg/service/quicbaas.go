@@ -1105,6 +1105,7 @@ func (k *kvService) Put(ctx context.Context, req *PutRequest) (*PutResponse, err
 	version := uint64(1)
 	if req.ExpectedVersion == nil {
 		if err := client.KV().Put(ctx, string(key), req.Data); err != nil {
+			k.svc.dropCached(shardID, []qrdbtransport.Op{{Key: key}})
 			if k.svc.metrics != nil {
 				k.svc.metrics.requestsTotal.With("Put", "error").Inc()
 				k.svc.metrics.errorsByType.With("raft_error").Inc()
@@ -1118,6 +1119,7 @@ func (k *kvService) Put(ctx context.Context, req *PutRequest) (*PutResponse, err
 	} else {
 		op := qrdbtransport.Op{Type: qrdbtransport.OpPut, Key: []byte(key), Value: req.Data}
 		if err := conditionalWrite(ctx, client, []byte(key), compareVersion, op, conflict); err != nil {
+			k.svc.dropCached(shardID, []qrdbtransport.Op{op})
 			var vc *KVVersionConflictError
 			if stderrors.As(err, &vc) {
 				if k.svc.metrics != nil {
@@ -1399,6 +1401,7 @@ func (k *kvService) Delete(ctx context.Context, req *DeleteRequest) (*DeleteResp
 	}
 	if req.ExpectedVersion == nil {
 		if err := client.KV().Delete(ctx, string(key)); err != nil {
+			k.svc.dropCached(shardID, []qrdbtransport.Op{{Key: key}})
 			if k.svc.metrics != nil {
 				k.svc.metrics.requestsTotal.With("Delete", "error").Inc()
 				k.svc.metrics.errorsByType.With("raft_error").Inc()
@@ -1412,6 +1415,7 @@ func (k *kvService) Delete(ctx context.Context, req *DeleteRequest) (*DeleteResp
 	} else {
 		op := qrdbtransport.Op{Type: qrdbtransport.OpDelete, Key: []byte(key)}
 		if err := conditionalWrite(ctx, client, []byte(key), compareVersion, op, conflict); err != nil {
+			k.svc.dropCached(shardID, []qrdbtransport.Op{op})
 			var vc *KVVersionConflictError
 			if stderrors.As(err, &vc) {
 				if k.svc.metrics != nil {

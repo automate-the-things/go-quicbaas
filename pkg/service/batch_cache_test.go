@@ -42,6 +42,29 @@ type lostReplyTransport struct {
 	failBatch  int
 	batchCalls int
 	failTx     bool
+	failKV     bool
+}
+
+// Put stores the value and, with failKV set, reports the write as failed.
+func (t *lostReplyTransport) Put(_ context.Context, key string, value []byte, _ ...transport.WriteOption) error {
+	t.storeMu.Lock()
+	defer t.storeMu.Unlock()
+	t.store[key] = value
+	if t.failKV {
+		return errCommitReplyLost
+	}
+	return nil
+}
+
+// Delete removes the value and, with failKV set, reports the write as failed.
+func (t *lostReplyTransport) Delete(_ context.Context, key string, _ ...transport.WriteOption) error {
+	t.storeMu.Lock()
+	defer t.storeMu.Unlock()
+	delete(t.store, key)
+	if t.failKV {
+		return errCommitReplyLost
+	}
+	return nil
 }
 
 func (t *lostReplyTransport) ExecuteBatch(ctx context.Context, ops []transport.Op, opts ...transport.WriteOption) (*transport.BatchResponse, error) {
@@ -53,7 +76,6 @@ func (t *lostReplyTransport) ExecuteBatch(ctx context.Context, ops []transport.O
 	return resp, err
 }
 
-// cachedKVFixture is a service with a cache over an in-memory store.
 // ExecuteTransaction applies the transaction and, with failTx set, reports it
 // as failed.
 func (t *lostReplyTransport) ExecuteTransaction(ctx context.Context, req *transport.TransactionRequest, opts ...transport.WriteOption) (*transport.TransactionResponse, error) {
@@ -64,6 +86,7 @@ func (t *lostReplyTransport) ExecuteTransaction(ctx context.Context, req *transp
 	return resp, err
 }
 
+// cachedKVFixture is a service with a cache over an in-memory store.
 type cachedKVFixture struct {
 	svc   QuicBaaS
 	kv    *lostReplyTransport
@@ -288,6 +311,28 @@ func TestTransaction_CommitFails_EventualReadSeesNewValue(t *testing.T) {
 
 			f.requireValue(t, 1, tt.put, cachedNewValue)
 			f.requireDeleted(t, 1, tt.deleted)
+		})
+	}
+}
+
+// A put or a delete that reports a failure may still have been committed, so
+// the cached value is dropped on every error the store returns.
+func TestPutDelete_CommitFails_EventualReadSeesNewValue(t *testing.T) {
+	stored := uint64(1)
+	for name, expected := range map[string]*uint64{"unconditional": nil, "expected version": &stored} {
+		t.Run(name, func(t *testing.T) {
+			f := newCachedKVFixture(t)
+			f.seed(t, 1, 1)
+			f.seed(t, 1, 2)
+			f.kv.failKV, f.kv.failTx = true, true
+
+			_, err := f.svc.Put(f.ctx, &PutRequest{EntityType: "user", ID: 1, Data: []byte(cachedNewValue), ExpectedVersion: expected})
+			require.ErrorIs(t, err, errCommitReplyLost)
+			_, err = f.svc.Delete(f.ctx, &DeleteRequest{EntityType: "user", ID: 2, ExpectedVersion: expected})
+			require.ErrorIs(t, err, errCommitReplyLost)
+
+			f.requireValue(t, 1, 1, cachedNewValue)
+			f.requireDeleted(t, 1, 2)
 		})
 	}
 }
