@@ -537,9 +537,9 @@ func TestCodeReviewGateTimeout(t *testing.T) {
 	}
 	tm := mapValue(mapValue(jobs, "gate"), "timeout-minutes")
 	if tm == nil {
-		t.Error("gate has no timeout-minutes, want 10")
-	} else if tm.Value != "10" {
-		t.Errorf("gate timeout-minutes is %s, want 10", tm.Value)
+		t.Error("gate has no timeout-minutes, want 25")
+	} else if tm.Value != "25" {
+		t.Errorf("gate timeout-minutes is %s, want 25", tm.Value)
 	}
 	script, _ := gateStep(t)
 	for _, s := range []string{"sleep", "4500"} {
@@ -665,7 +665,7 @@ func TestCodeReviewGateHandsOffToTheTwin_Mutations(t *testing.T) {
 		"      && 'Code Review (codex)' || 'Code Review (not requested)' }}\n"
 	needs := "    # v5.20.0 (B2): on the Claude route too, so the required check is this gate's rules exactly.\n" +
 		"    needs: [scope, review, runner]\n    # v5.14.7 ran it on an `unlabeled` event only when `needs-owner` came ...\n" +
-		"    # (older notes: the version entries in CHANGELOG-code-review.md)\n"
+		"    # (more: CHANGELOG-code-review.md)\n"
 	gateIf := "    if: >-\n      always() && github.event_name != 'merge_group'\n      && github.event.pull_request.draft != true\n" +
 		"      && (github.server_url != 'https://github.com'\n      || github.event.pull_request.head.repo.full_name != github.repository\n" +
 		"      || needs.runner.outputs.route == 'claude'\n" +
