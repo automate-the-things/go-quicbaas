@@ -725,6 +725,20 @@ func TestSupervisor_ReportBudgetExhausted(t *testing.T) {
 	assert.Equal(t, 1, strings.Count(logs.String(), "restart budget exhausted"))
 }
 
+func TestSupervisor_LogExitLogsOnlyAnError(t *testing.T) {
+	logs := &syncBuffer{}
+	s := newSupervisor(t, Config{
+		Units:  []Definition{helperUnit("a", "ready")},
+		Logger: slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
+	})
+	s.logExit(nil)
+	assert.Empty(t, logs.String())
+	s.logExit(errors.New("signal: killed"))
+	assert.Equal(t, 1, strings.Count(logs.String(), "\n"), logs.String())
+	assert.Contains(t, logs.String(), "level=DEBUG")
+	assert.Contains(t, logs.String(), "signal: killed")
+}
+
 func TestCrashLoop_ExhaustedBudgetClosesTheNotifySocket(t *testing.T) {
 	dir := shortSocketDir(t)
 	s := newSupervisor(t, Config{
