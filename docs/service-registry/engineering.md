@@ -1,11 +1,11 @@
 # Service Registry — Engineering
 
-> **Status: NORMATIVE** · Last verified: 2026-10-01
+> **Status: NORMATIVE** · Last verified: 2026-12-23
 > Build, test and operate. Feature folder: `docs/service-registry/`.
 
 ## Tests
 
-| Scope | Where | What it proves |
+| Scope | Where | What it covers |
 |---|---|---|
 | Storage logic | `pkg/registry/*_test.go` | ownership marks, cross-tenant refusal, revisions, typed watch endings |
 | Test store | `pkg/registry/registrytest` | lease deletion, history replay, compaction recognised by qrdb's classifier |
@@ -32,7 +32,7 @@ make integration-test-registry   # against the integration stack (devcontainer)
   TTL) so one missed heartbeat does not drop a healthy instance.
 - TTLs are bounded to 1–86400 seconds; a longer lease would keep a dead host's
   endpoint listed beyond any health check.
-- Watch history is bounded by qrdb's `mvcc.compaction_retention`. A watcher idle
+- Watch history is bounded by go-qrdb's MVCC history retention. A watcher idle
   for longer than the retention (MCP polls only advance on delivered changes)
   may get `WatchCompactedError` and must resolve again.
 - Permissions: `service_registry:register` (Admin, Operator) and

@@ -1,6 +1,6 @@
 # Service Registry — Architecture
 
-> **Status: NORMATIVE** · Last verified: 2026-10-01
+> **Status: NORMATIVE** · Last verified: 2026-12-23
 > Design, component boundaries and data flow. Feature folder: `docs/service-registry/`.
 
 ## Purpose
@@ -8,13 +8,11 @@
 The service registry is a directory of **service-instance endpoints**. An
 instance registers under a lease and stays listed while its owner renews the
 lease. When the owner stops — or its host dies — the lease expires, the entry
-disappears, and every watcher observes the removal. It is the etcd/Consul
-service-registry pattern built on go-qrdb's Lease, MVCC and Watch primitives.
+disappears, and every watcher observes the removal. It is built on go-qrdb's
+Lease, MVCC and Watch primitives.
 
-Ownership: handbook doc 00 §R names the registry go-quicbaas's ("lease-based
-endpoints: register, renew, deregister, resolve, watch"); doc 13 **G9** recorded
-that it had no SDK client. Consumers (go-trusted-platform's service layer first)
-realise the network side — addresses, load balancing, DNS — themselves.
+The registry holds endpoints only. Address allocation, load balancing and DNS
+are the consumer's.
 
 ## Components
 
@@ -39,11 +37,10 @@ Every key lives in qrdb's reserved `__sys:` namespace on the platform shard
 | Instance | `__sys:svc-t/{tenant}/{service}/{id}` | JSON `ServiceInstance` | the registration's |
 | Ownership mark | `__sys:svc-lease-t/{tenant}/{leaseID}` | `{service, id}` | the registration's |
 
-A caller with no tenant in context (single-tenant mode, embedded use) uses
-`__sys:svc/…` and `__sys:svc-lease/…`. Raw KV is the sanctioned form here
-(handbook `conventions/data-access.md` §3 case 5, internal metadata keyed by
-name, and case 7, consumed as a watch stream); expiry is the qrdb lease, never a
-hand-rolled sweep.
+The system tenant uses `__sys:svc/…` and `__sys:svc-lease/…`. A context with no
+tenant bound is refused. The records are raw KV because they are internal
+metadata keyed by name and consumed as a watch stream; expiry is the qrdb
+lease, not a sweep.
 
 ## Run mode: raft only
 
@@ -61,8 +58,8 @@ and devcluster boots serve it.
 ## Tenancy and lease ownership
 
 The tenant of every call is the **authenticated** tenant the transport's
-authorization interceptor puts in the context (`iam.TenantFromContext`); no
-request field names one. Register writes the ownership mark before the
+authorization step binds to the context (`tenantctx.FromContext`,
+`pkg/tenantctx`); no request field names one. Register writes the ownership mark before the
 instance, both under one lease. Renew and Deregister first prove the mark exists
 under the caller's tenant; otherwise they answer `LeaseNotFoundError` — the same
 answer for "never existed", "expired" and "another tenant's", so lease IDs
