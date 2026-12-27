@@ -51,6 +51,10 @@ func (*sdkSandboxProvider) ExitCode(context.Context, string) (int, bool, error) 
 	return 0, false, sdkorch.ErrContainerNotFound
 }
 
+func (*sdkSandboxProvider) Exec(context.Context, string, *sdkorch.ExecSpec) (*sdkorch.ExecResult, error) {
+	return nil, sdkorch.ErrContainerNotFound
+}
+
 // TestSandboxProvider_IsTheHostType proves a provider written against the SDK
 // plugs into the host's registry with no conversion.
 func TestSandboxProvider_IsTheHostType(t *testing.T) {

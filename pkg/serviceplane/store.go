@@ -73,8 +73,11 @@ type Service struct {
 	// never registers or revokes a name. A claim older than the plane's
 	// stale-claim window is taken over; any verb's claim clears it.
 	RenewClaim *time.Time `json:"renew_claim,omitempty"`
-	Reason     string     `json:"reason,omitempty"`
-	UpdatedAt  time.Time  `json:"updated_at"`
+	// Unready is why the running instance is not in the registry; empty
+	// when it is ready, or has no probe that gates its name.
+	Unready   string    `json:"unready,omitempty"`
+	Reason    string    `json:"reason,omitempty"`
+	UpdatedAt time.Time `json:"updated_at"`
 	// Release is the release the service runs once a rollout switched it;
 	// its manifest is then the service's Manifest. Nil for a service that
 	// runs the manifest it was deployed with.
