@@ -392,6 +392,43 @@ const (
 	ServicesControl qrdbsdk.Permission = "services:control"
 )
 
+// Volume service permissions (#4335), one per verb, over the volumes of the
+// caller's tenant.
+const (
+	// VolumesCreate ("volumes:create") authorizes creating a volume.
+	VolumesCreate qrdbsdk.Permission = "volumes:create"
+
+	// VolumesRead ("volumes:read") authorizes reading one volume and its
+	// attachment.
+	VolumesRead qrdbsdk.Permission = "volumes:read"
+
+	// VolumesList ("volumes:list") authorizes listing the volumes.
+	VolumesList qrdbsdk.Permission = "volumes:list"
+
+	// VolumesGrow ("volumes:grow") authorizes making a volume larger.
+	VolumesGrow qrdbsdk.Permission = "volumes:grow"
+
+	// VolumesDelete ("volumes:delete") authorizes deleting a volume.
+	VolumesDelete qrdbsdk.Permission = "volumes:delete"
+
+	// VolumesAttach ("volumes:attach") authorizes attaching a volume on a
+	// node.
+	VolumesAttach qrdbsdk.Permission = "volumes:attach"
+
+	// VolumesDetach ("volumes:detach") authorizes ending an attachment.
+	VolumesDetach qrdbsdk.Permission = "volumes:detach"
+
+	// VolumesFence ("volumes:fence") authorizes stopping the reads and
+	// writes of an attached volume. It is apart from the others so that a
+	// caller that judges devices may cut a volume without being able to
+	// create, attach or delete one.
+	VolumesFence qrdbsdk.Permission = "volumes:fence"
+
+	// VolumesMove ("volumes:move") authorizes moving a volume's attachment
+	// to another node.
+	VolumesMove qrdbsdk.Permission = "volumes:move"
+)
+
 // duty states which of FIPS 140-3 AS10.03's separated duties a contributed
 // permission belongs to. It is a distinct type from qrdbsdk.PermissionDuty for
 // one reason: qrdb's zero value, PermissionDutyUndeclared, is a legitimate
@@ -871,6 +908,19 @@ var contributions = []contribution{
 	// to an existing local account, so it is Admin's alone, like
 	// placement:manage. It touches no key material or module governance.
 	{permission: FederationLinkingManage, roles: []string{qrdbsdk.PermissionRoleAdmin}, duty: dutyOutsideSecurityOfficer, scope: scopeSelf},
+	// The volume service's permissions are in no built-in role: nothing serves
+	// the verbs yet, and a role is given one by a decision of its own.
+	// Self-scope: every volume is in its tenant's own store. None touches key
+	// material or module governance.
+	{permission: VolumesCreate, noBuiltInRole: true, duty: dutyOutsideSecurityOfficer, scope: scopeSelf},
+	{permission: VolumesRead, noBuiltInRole: true, duty: dutyOutsideSecurityOfficer, scope: scopeSelf},
+	{permission: VolumesList, noBuiltInRole: true, duty: dutyOutsideSecurityOfficer, scope: scopeSelf},
+	{permission: VolumesGrow, noBuiltInRole: true, duty: dutyOutsideSecurityOfficer, scope: scopeSelf},
+	{permission: VolumesDelete, noBuiltInRole: true, duty: dutyOutsideSecurityOfficer, scope: scopeSelf},
+	{permission: VolumesAttach, noBuiltInRole: true, duty: dutyOutsideSecurityOfficer, scope: scopeSelf},
+	{permission: VolumesDetach, noBuiltInRole: true, duty: dutyOutsideSecurityOfficer, scope: scopeSelf},
+	{permission: VolumesFence, noBuiltInRole: true, duty: dutyOutsideSecurityOfficer, scope: scopeSelf},
+	{permission: VolumesMove, noBuiltInRole: true, duty: dutyOutsideSecurityOfficer, scope: scopeSelf},
 }
 
 // All returns every permission QuicBaaS contributes to qrdb's registry, in a
