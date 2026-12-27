@@ -31,7 +31,9 @@ The gRPC methods belong to `IAMService`. The SDK client is `TenantClient` in
 
 `POST /api/v1/tenants/` requires `id` and `name`, and takes `settings`,
 `quotas`, `isolation_type`, `engine_quotas` and `engine_entitlements`. An
-unknown field inside the last two is refused.
+unknown field inside the last two is refused. A create or an update that sets
+`description`, `metadata` or `status` is refused with `400`, because a tenant
+stores none of them.
 
 ## Quotas, entitlements and the tenant barrier
 
