@@ -477,12 +477,12 @@ func newQueryCommand() *cobra.Command {
 		Short: "Query entities by index",
 		Long: `Query entities by a secondary index.
 
+Every match is returned. The query route serves no pages, so a --limit is
+sent and refused with an error.
+
 Examples:
   # Query users by email index
   quicbaas data query user --index email --value "john@example.com"
-
-  # Query with limit
-  quicbaas data query user --index status --value active --limit 50
 
   # Query as JSON
   quicbaas data query user --index email --value "john@example.com" --output json`,
@@ -492,7 +492,9 @@ Examples:
 
 	cmd.Flags().StringVar(&queryIndex, "index", "", "Index field to query")
 	cmd.Flags().StringVar(&queryValue, "value", "", "Value to search for")
-	cmd.Flags().IntVar(&queryLimit, "limit", 100, "Maximum number of results")
+	// Every transport refuses a limit on a query, so none is sent unless the
+	// user gives one.
+	cmd.Flags().IntVar(&queryLimit, "limit", 0, "Maximum number of results (0 sends no limit; the server refuses any other value)")
 
 	return cmd
 }

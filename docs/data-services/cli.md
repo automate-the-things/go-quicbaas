@@ -148,16 +148,15 @@ quicbaas data query <type>
 #### Flags
 - `--index string`: Index field to query (required)
 - `--value string`: Value to search for (required)
-- `--limit int`: Maximum number of results (default: 100)
+- `--limit int`: Maximum number of results (default: 0, no limit is sent).
+  The query route serves no pages: a query returns every match, and a query
+  with any other limit is refused with an error.
 
 #### Examples
 
 ```bash
 # Query users by email index
 quicbaas data query user --index email --value "john@example.com"
-
-# Query with custom limit
-quicbaas data query user --index email --value "john@example.com" --limit 50
 
 # Query with JSON output
 quicbaas data query user --index email --value "john@example.com" --output json
