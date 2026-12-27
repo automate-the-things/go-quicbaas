@@ -71,7 +71,7 @@ The daemon's tpm2 factory has no build tag; the test file needs `tpm2`.
 `tpm2_test.go` provisions the software TPM at `SWTPM_HOST`:`SWTPM_PORT` and
 sets `seal.tpm2.{use_simulator, simulator_host, simulator_port, key_dir}`.
 Compose service: `swtpm1`, built from
-[`docker/swtpm/Dockerfile`](../docker/swtpm/Dockerfile).
+[`test/integration/docker/swtpm/Dockerfile`](../docker/swtpm/Dockerfile).
 
 ### gcpkms: needs real Google Cloud
 
