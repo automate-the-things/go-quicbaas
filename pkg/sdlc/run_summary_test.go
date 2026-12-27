@@ -97,6 +97,113 @@ func TestRunSummary_CarriesOnlyTheApprovedFields(t *testing.T) {
 	}
 }
 
+// TestRunSummary_AuditRecordNamesProgramAndSubcommand: the program of a failed
+// check and the git subcommand a run failed on are in the job's audit record
+// the summary's audit_record names, on every path that records either one.
+func TestRunSummary_AuditRecordNamesProgramAndSubcommand(t *testing.T) {
+	cases := []struct {
+		name   string
+		rig    func(t *testing.T) *runnerRig
+		record string
+		names  string
+	}{
+		{"a failed check", func(t *testing.T) *runnerRig {
+			rig := newRunnerRig(t)
+			if err := rig.rebind(context.Background(), func(b *ProjectBinding) {
+				b.Verification = []string{"false"}
+				b.MaxReviewRounds = 1
+			}); err != nil {
+				t.Fatal(err)
+			}
+			rig.workerWrote()
+			return rig
+		}, auditVerification, "command=false"},
+		{"a refused push", func(t *testing.T) *runnerRig {
+			rig := newRunnerRig(t)
+			rig.rebindVerification(t, "true")
+			rig.workerWrote()
+			rig.container.pushErr = errors.New("remote rejected: stale info")
+			return rig
+		}, auditPublish, " push origin issue/25-fix-the-thing exit_code=1"},
+		{"a merge result that conflicts", func(t *testing.T) *runnerRig {
+			rig := behindTheBase(t, 1, "true")
+			rig.container.mu.Lock()
+			rig.container.mergeConflicts = []string{"pkg/sdlc/runner.go"}
+			rig.container.mu.Unlock()
+			return rig
+		}, auditMergeConflict, "command=git merge "},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rig := tc.rig(t)
+			if err := rig.runner.Run(context.Background(), rig.job(t, "true", "false")); err == nil {
+				t.Fatal("the run ended without an error")
+			}
+			summary := submittedRunSummary(t, rig, "run_summary@a1")
+			if summary.AuditRecord != tc.record {
+				t.Fatalf("audit record = %q, want %q", summary.AuditRecord, tc.record)
+			}
+			if err := validateRunSummary(summary); err != nil {
+				t.Fatalf("the recorded summary does not validate: %v", err)
+			}
+			if records := strings.Join(rig.auditDetails(tc.record), "\n"); !strings.Contains(records, tc.names) {
+				t.Fatalf("the %s record does not carry %q:\n%s", tc.record, tc.names, records)
+			}
+		})
+	}
+
+	t.Run("a refused checkout", func(t *testing.T) {
+		rig := newRunnerRig(t)
+		run := newRunnerRun(t, rig)
+		rig.container.cloneErr = errors.New("fatal: could not read from remote repository")
+		checkout := containerCheckout{
+			job: run.job, sessionID: run.sessionID, spec: testWorkspaceSpec(t, true),
+			project: testOrchProject(), taskID: testTask,
+		}
+		err := checkout.Make(context.Background())
+		var refused *CheckoutCommandError
+		if !errors.As(err, &refused) {
+			t.Fatalf("Make = %T %v, want a CheckoutCommandError", err, err)
+		}
+		if got := summarizeRun(runSummaryInput{Err: err}).AuditRecord; got != auditCheckout {
+			t.Fatalf("audit record = %q, want %q", got, auditCheckout)
+		}
+		if records := strings.Join(rig.auditDetails(auditCheckout), "\n"); !strings.Contains(records, " clone --origin ") {
+			t.Fatalf("the checkout record does not name the clone:\n%s", records)
+		}
+	})
+}
+
+// TestAuditGitFailure_NamesTheChecksAndScrubsTheOutput: the summary points to
+// one record, so the git record also names the failed checks the summary
+// counts, and a credential git echoed does not reach it. An error that is no
+// git command records nothing.
+func TestAuditGitFailure_NamesTheChecksAndScrubsTheOutput(t *testing.T) {
+	rig := newRunnerRig(t)
+	job := rig.job(t)
+	token := "ghp_" + strings.Repeat("a1B2c3", 6)
+	auditGitFailure(job, fmt.Errorf("wrapped: %w", &PublishCommandError{Command: "push origin", ExitCode: 1, Output: "rejected " + token}),
+		[]orchestration.ValidationResult{{Name: "make test"}})
+	records := rig.auditDetails(auditPublish)
+	if len(records) != 1 {
+		t.Fatalf("records = %q, want one", records)
+	}
+	for _, want := range []string{"command=git push origin exit_code=1", "check=1 command=make test", "rejected "} {
+		if !strings.Contains(records[0], want) {
+			t.Errorf("the record lacks %q:\n%s", want, records[0])
+		}
+	}
+	if strings.Contains(records[0], token) {
+		t.Errorf("the record carries a credential git echoed:\n%s", records[0])
+	}
+
+	auditGitFailure(job, errors.New("boom"), nil)
+	auditGitFailure(job, nil, nil)
+	if n := len(rig.auditDetails(auditPublish)) + len(rig.auditDetails(auditMergeConflict)); n != 1 {
+		t.Errorf("records = %d after errors that are no git command, want 1", n)
+	}
+}
+
 // userinfoURL is an https URL to host and path that carries a user and a
 // password in its userinfo, the shape a clone URL leaks a forge login in.
 func userinfoURL(host, path string) string {
@@ -189,7 +296,7 @@ func TestRunSummary_ClassifiesEachTypedError(t *testing.T) {
 		{"conflict", runSummaryInput{Err: &MergeResultConflictError{Paths: []string{"a", "b"}}},
 			RunOutcomeFailed, "merge_conflict", StageVerification, true, 2, auditMergeConflict, ""},
 		{"publish", runSummaryInput{Err: &PublishCommandError{Command: "--force push", ExitCode: 1}},
-			RunOutcomeFailed, "publish_failed", StagePullRequest, true, 0, "", ""},
+			RunOutcomeFailed, "publish_failed", StagePullRequest, true, 0, auditPublish, ""},
 		{"escalated", runSummaryInput{Err: &EscalatedError{}, ParkKind: orchestration.TaskBlockKindEscalated, LastState: orchestration.JobStateReviewing},
 			RunOutcomeParked, "escalated", StageReview, false, 0, "", ""},
 		{"escalated with no kind", runSummaryInput{Err: fmt.Errorf("wrapped: %w", &EscalatedError{}), LastState: orchestration.JobStateValidating},

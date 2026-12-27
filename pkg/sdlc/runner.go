@@ -565,6 +565,7 @@ func (s *runnerRun) recordSummary(ctx context.Context, err error) {
 	if job == nil || job.TaskID == "" {
 		return
 	}
+	auditGitFailure(s.job, err, s.failedChecks)
 	summary := summarizeRun(runSummaryInput{
 		TaskID: job.TaskID, JobID: s.job.JobID, Attempt: job.Attempt, Err: err,
 		LastState: s.lastState, ParkKind: s.parked.kind, FaultClass: s.parked.faultClass,

@@ -372,7 +372,10 @@ intent (never `-X ours`, `-X theirs`, `checkout --ours` or
 
 **The branch is merged, never rewritten**: no force push, and no rebase, reset
 or amend of a pushed commit. The publisher has no force path. A push that git
-refuses as non-fast-forward surfaces as a `PublishCommandError`.
+refuses as non-fast-forward surfaces as a `PublishCommandError`. A run that
+ends on one records the git command, its exit code and what git said on the job
+as an `sdlc:publish` event; the public run summary names that event and carries
+no command.
 
 The merged head then goes through validation and the review gate again,
 because an approval only covers the head it was given. A run that holds no
