@@ -404,6 +404,36 @@ func (h *iamHandler) handleRevokeRole(ctx context.Context, client iampb.IAMServi
 	return nil, nil
 }
 
+// tenantSettingsToProto maps the display_name and settings of a tenant create
+// or update to the fields of the settings message. The scalars are optional:
+// only what the caller set is sent, so an update leaves the rest unchanged,
+// and nil is returned when nothing is set. A setting the message has no field
+// for is refused, not sent as a named network.
+func tenantSettingsToProto(request map[string]interface{}) (*iampb.TenantSettings, error) {
+	// getStringMap leaves out a value that is not a string: refuse it here.
+	if raw, ok := request["settings"].(map[string]interface{}); ok {
+		for key, value := range raw {
+			if _, isString := value.(string); !isString {
+				return nil, &iam.TenantSettingRefusedError{Setting: key, Reason: "the value is not a string"}
+			}
+		}
+	}
+	displayName, _ := getString(request, "display_name")
+	settings, _ := getStringMap(request, "settings")
+	values, err := iam.ParseTenantSettings(displayName, settings)
+	if err != nil {
+		return nil, err
+	}
+	if values.IsZero() {
+		return nil, nil
+	}
+	return &iampb.TenantSettings{
+		MaxUsers:    values.MaxUsers,
+		MfaRequired: values.MFARequired,
+		DisplayName: values.DisplayName,
+	}, nil
+}
+
 // handleCreateTenant handles CreateTenant requests.
 func (h *iamHandler) handleCreateTenant(ctx context.Context, client iampb.IAMServiceClient, req interface{}) (interface{}, error) {
 	reqMap, ok := toMap(req)
@@ -421,8 +451,11 @@ func (h *iamHandler) handleCreateTenant(ctx context.Context, client iampb.IAMSer
 
 	id, _ := getString(reqMap, "id")
 	name, _ := getString(reqMap, "name")
-	settings, _ := getStringMap(reqMap, "settings")
 	isolationType, _ := getString(reqMap, "isolation_type")
+	settings, err := tenantSettingsToProto(reqMap)
+	if err != nil {
+		return nil, err
+	}
 
 	engineQuotas, err := engineQuotasToProto(reqMap["engine_quotas"])
 	if err != nil {
@@ -436,15 +469,10 @@ func (h *iamHandler) handleCreateTenant(ctx context.Context, client iampb.IAMSer
 	pbReq := &iampb.CreateTenantRequest{
 		Id:                 id,
 		Name:               name,
+		Settings:           settings,
 		IsolationType:      isolationType,
 		EngineQuotas:       engineQuotas,
 		EngineEntitlements: engineEntitlements,
-	}
-
-	if len(settings) > 0 {
-		pbReq.Settings = &iampb.TenantSettings{
-			NamedNetworks: settings,
-		}
 	}
 
 	resp, err := client.CreateTenant(ctx, pbReq)
@@ -496,19 +524,12 @@ func (h *iamHandler) handleUpdateTenant(ctx context.Context, client iampb.IAMSer
 
 	// display_name is the tenant's display name, not its name: it travels
 	// in settings.display_name and the server leaves the name alone (#1518).
-	displayName, _ := getString(requestData, "display_name")
-	settings, _ := getStringMap(requestData, "settings")
-
-	pbReq := &iampb.UpdateTenantRequest{Id: tenantID}
-
-	// Settings scalars are optional: send only what the caller set, so a
-	// display-name update leaves mfa_required and max_users unchanged.
-	if displayName != "" || len(settings) > 0 {
-		pbReq.Settings = &iampb.TenantSettings{NamedNetworks: settings}
-		if displayName != "" {
-			pbReq.Settings.DisplayName = &displayName
-		}
+	settings, err := tenantSettingsToProto(requestData)
+	if err != nil {
+		return nil, err
 	}
+
+	pbReq := &iampb.UpdateTenantRequest{Id: tenantID, Settings: settings}
 
 	resp, err := client.UpdateTenant(ctx, pbReq)
 	if err != nil {

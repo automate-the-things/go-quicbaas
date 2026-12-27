@@ -288,9 +288,9 @@ var iamServiceCases = []iamCase{
 	{"AssignRole", "quicbaas.IAM.User", "AssignRole", map[string]interface{}{"tenant_id": "t1", "user_id": "u1", "role_id": "r1"}},
 	{"RevokeRole", "quicbaas.IAM.User", "RevokeRole", map[string]interface{}{"tenant_id": "t1", "user_id": "u1", "role_id": "r1"}},
 	// Tenant service.
-	{"CreateTenant", "quicbaas.IAM.Tenant", "Create", map[string]interface{}{"id": "t1", "name": "tenant", "settings": map[string]string{"n": "1"}}},
+	{"CreateTenant", "quicbaas.IAM.Tenant", "Create", map[string]interface{}{"id": "t1", "name": "tenant", "settings": map[string]string{"max_users": "1"}}},
 	{"GetTenant", "quicbaas.IAM.Tenant", "Get", map[string]interface{}{"tenant_id": "t1"}},
-	{"UpdateTenant", "quicbaas.IAM.Tenant", "Update", map[string]interface{}{"tenant_id": "t1", "request": map[string]interface{}{"display_name": "n", "settings": map[string]string{"a": "b"}}}},
+	{"UpdateTenant", "quicbaas.IAM.Tenant", "Update", map[string]interface{}{"tenant_id": "t1", "request": map[string]interface{}{"display_name": "n", "settings": map[string]string{"mfa_required": "true"}}}},
 	{"DeleteTenant", "quicbaas.IAM.Tenant", "Delete", map[string]interface{}{"tenant_id": "t1"}},
 	{"ListTenants", "quicbaas.IAM.Tenant", "List", map[string]interface{}{"page_size": 10}},
 	{"ProvisionTenant", "quicbaas.IAM.Tenant", "Provision", map[string]interface{}{"tenant_id": "t1", "admin_enrollment": "invite"}},
