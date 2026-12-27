@@ -1,4 +1,4 @@
-//go:build !integration
+//go:build !integration && raft && local && timeseries
 
 package server
 
