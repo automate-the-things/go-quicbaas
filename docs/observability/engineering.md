@@ -28,28 +28,26 @@ missing until its component is used. Families with the same prefix are grouped.
 | `quicbaas_http_requests_total` | `method`, `path`, `status` |
 | `quicbaas_http_request_duration_seconds` | `method`, `path` |
 | `quicbaas_http_requests_in_flight` | none |
-| `quicbaas_rest_api_*` | `endpoint`, `method`, `error_code`, `operation`, `reason` |
 | `quicbaas_routing_rest_requests_total` | `shard_id`, `entity_type`, `operation` |
 | `quicbaas_grpc_requests_total` | `method`, `status` |
 | `quicbaas_grpc_request_duration_seconds` | `method` |
 | `quicbaas_grpc_active_streams` | none |
 | `quicbaas_grpc_batch_size` | `operation` |
 | `quicbaas_grpc_consistency_level_total` | `level` |
-| `quicbaas_grpc_interceptor_*` | `method`, `status` |
 | `quicbaas_grpc_stream_batch_*` | `shard`, `status` |
 | `quicbaas_service_*` | `operation`, `status`, `level`, `error_type` |
 
-`path` is the route pattern, not the requested URL.
+`path` is the route pattern, not the requested URL. A request that matches no
+route has the path `unmatched`.
 
 ### Components
 
 | Prefix | Component |
 |---|---|
 | `quicbaas_backup_*` | Backup and restore |
-| `quicbaas_crypto_*`, `quicbaas_encryption_*`, `quicbaas_aead_safety_*` | Encryption |
+| `quicbaas_crypto_*`, `quicbaas_aead_safety_*` | Encryption |
 | `quicbaas_kms_*` | Key management |
 | `quicbaas_secrets_*`, `quicbaas_dynamic_secrets_*`, `quicbaas_lease_*` | Secrets and leases |
-| `quicbaas_iam_cache_sync_*` | IAM cache |
 | `quicbaas_vector_*`, `quicbaas_embeddings_*` | Vector search and embeddings |
 | `quicbaas_sdlc_worker_image_*` | Worker image refresh |
 
@@ -58,7 +56,7 @@ The backup error counter is `quicbaas_backup_backup_errors_total`, with
 
 ### Labels that grow
 
-`key_id`, `tenant`, `namespace` and `entity_type` have no upper limit. Drop or
+`key_id`, `namespace` and `entity_type` have no upper limit. Drop or
 aggregate them in the scraper when a deployment has many.
 
 ### Example queries
@@ -83,6 +81,12 @@ sum(rate(quicbaas_http_requests_total{status=~"5.."}[5m]))
   `quicbaas_request_duration_seconds`.
 - `quicbaas_ha_*` and `quicbaas_multidc_*`: the server does not start the
   managers that record them.
+- `quicbaas_rest_api_*`, `quicbaas_encryption_*` and
+  `quicbaas_iam_cache_sync_*`: the code defines them and nothing in the server
+  records them.
+- `quicbaas_grpc_interceptor_*`: recorded only on the Unix socket of a server
+  with REST, gRPC and MCP all off, which has no metrics route. Beside a metrics
+  route only `quicbaas_grpc_interceptor_active_streams` appears, always 0.
 - Raft, storage engine, cache, rebalance and upgrade metrics under
   `quicbaas_`: no code records them. The files in `deployments/prometheus` and
   `deployments/grafana` still name some of them.
@@ -116,8 +120,8 @@ no code reads them. The metrics route is always on with the REST API.
 `quicbaas` sets up a trace provider only with the `otel` build tag; see
 [cli.md](cli.md). The REST tracing middleware also needs the tag, and
 `quicbaasd` never sets a provider, so the server exports no traces. The code
-reads no `OTEL_*` variable, and has no setting for sampling or for TLS to the
-collector.
+reads no `OTEL_*` variable. The command line tool has no setting for sampling or
+for TLS to the collector; `pkg/tracing` has both, and nothing uses it.
 
 ## Readiness
 
@@ -129,6 +133,4 @@ collector.
 | `shard state check failed` | A shard did not answer |
 | `shard has no leader elected` | A shard waits for an election |
 
-A standalone node, and a node without a go-qrdb client, is always ready. A node
-with a local Raft node stays ready when the topology cannot be read or a shard
-has no leader.
+A standalone node, and a node without a go-qrdb client, is always ready.
