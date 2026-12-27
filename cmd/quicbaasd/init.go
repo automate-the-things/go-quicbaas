@@ -382,11 +382,12 @@ func runInitEmbeddedServer(
 }
 
 // buildInitConfig returns a *config.Config tailored for the init ceremony.
-// The config is deliberately minimal: standalone mode + embedded transport
-// (no listeners), PebbleDB storage rooted at dataDir, seal disabled or
-// enabled depending on the strategy, no orchestration / RAG / vector /
-// timeseries subsystems. The goal is to bring up just enough of the server
-// to drive the IAM bootstrap and persist its state.
+// The config is deliberately minimal: the operator's server mode (standalone
+// unless the configuration says cluster) + embedded transport (no listeners),
+// PebbleDB storage rooted at dataDir, seal disabled or enabled depending on
+// the strategy, no orchestration / RAG / vector / timeseries subsystems. The
+// goal is to bring up just enough of the server to drive the IAM bootstrap and
+// persist its state.
 func buildInitConfig(dataDir string, f *inlineInitFlags, barrierEnabled bool) *config.Config {
 	// operatorCfg is the daemon's loaded configuration (package-level `cfg`),
 	// aliased before the local shadow below so the settings that must survive
@@ -396,6 +397,13 @@ func buildInitConfig(dataDir string, f *inlineInitFlags, barrierEnabled bool) *c
 	cfg := config.Default()
 	cfg.Server.Embedded = true
 	cfg.Server.Mode = config.ServerModeStandalone
+	// A data directory belongs to one mode: the two keep separate stores, and a
+	// node refuses a directory the other mode wrote. An operator whose node runs
+	// Raft therefore gets a Raft init, as the member the configuration names.
+	if operatorCfg != nil && config.IsClusterLikeMode(operatorCfg.Server.Mode) {
+		cfg.Server.Mode = operatorCfg.Server.Mode
+		cfg.Raft = operatorCfg.Clone().Raft
+	}
 	cfg.Storage.DataDir = dataDir
 
 	// Honour the operator's storage backend. This function starts from
@@ -544,6 +552,10 @@ func printInitSummary(cmd *cobra.Command, f *inlineInitFlags, dataDir string) {
 		fmt.Fprintln(out, "  4) A quorum of the enrolled officers unseals the barrier.")
 	default:
 		fmt.Fprintln(out, "Next step:")
+		if cfg != nil && config.IsClusterLikeMode(cfg.Server.Mode) {
+			fmt.Fprintf(out, "  Start the daemon: quicbaasd node --data-dir %s\n", dataDir)
+			return
+		}
 		fmt.Fprintf(out, "  Start the daemon: quicbaasd start --data-dir %s\n", dataDir)
 	}
 }
