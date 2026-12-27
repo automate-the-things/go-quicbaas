@@ -25,8 +25,10 @@ the global `--transport` flag selects, so each verb works the same over
 
 **Tenant.** `job create` makes the job owned by the `--tenant` tenant, and
 `job list` lists that tenant's jobs. `job delete` sends the tenant with the
-request. The other job commands act in the tenant you authenticated to. Naming
-a tenant other than that one is refused.
+request; naming a tenant other than the one you authenticated to is refused on
+these three. The other job commands act in the tenant you authenticated to and
+ignore `--tenant`. On the `embedded` transport nobody authenticates, and
+`--tenant` is the tenant every command acts in.
 
 No command updates a job, sets `node_affinity` or handles remote runs; use the
 [API](api.md) for those.
@@ -50,7 +52,7 @@ quicbaas scheduler job create <name> --handler <handler> [flags]
 --payload      Job payload (JSON)
 --priority     Job priority [default: 0]
 --timeout      Job timeout [default: 5m]; on this command it sets the job's timeout, not the command's
---max-retries  Maximum retry attempts [default: 3]
+--max-retries  Runs of one firing before it fails, the first included [default: 3]
 ```
 
 **Examples:**
@@ -63,8 +65,8 @@ quicbaas scheduler job create cleanup --type delayed --delay 24h --handler remot
 
 `remote:<name>` is run by a worker you provide
 ([remote handlers](architecture.md#remote-handlers)); any other name is a handler
-registered in the server. The platform's own handlers and `kms.grace_period` are
-refused.
+registered in the server. The platform's own handlers, `kms.grace_period` and
+`service-job` are refused.
 
 **Output** — the server answers a create with the new job's ID and first run
 only, so that is what is printed (`id`, `name`, `next_run`):
@@ -125,7 +127,8 @@ whether it was deleted.
 quicbaas scheduler job trigger <job-id>
 ```
 
-Runs a pending or paused job now. Prints the job ID and the status it had.
+Runs a pending job now. A paused job is accepted but does not run: it stays
+paused until you resume it. Prints the job ID and the status it had.
 
 ### scheduler job pause | resume | cancel
 
@@ -136,7 +139,8 @@ quicbaas scheduler job cancel 42 --reason "No longer needed"
 ```
 
 `pause` takes a pending job, `resume` a paused one. `cancel` ends a job without
-deleting it and refuses a running job; `--reason` sends why.
+deleting it and refuses a running job; `--reason` is stored as the job's last
+error.
 Each prints the job ID with its old and new status:
 ```
 Job ID:      42
@@ -155,8 +159,8 @@ quicbaas scheduler job history <job-id> [--limit 50]
 --limit  Maximum number of executions [default: 50]
 ```
 
-History has no cursor: when more executions exist than `--limit`, the output
-says so; raise `--limit` to see them.
+History has no cursor: when the number of executions reaches `--limit`, the
+output says that more may exist; raise `--limit` to see them.
 
 **Output:**
 ```
@@ -197,11 +201,14 @@ Last Tick:      2030-01-01T12:00:00Z
 ## Workload placement commands
 
 All go through the SDK's `Async().Scheduler()` on the `--transport` selected.
-`--output` is `table` (default), `json` or `yaml`.
+`--output` is `table` (default, also used for `raw`), `json` or `yaml`.
+`node renew`, `node deregister` and `placement release` print one plain line
+whatever `--output` says.
 
 **Tenant.** These verbs act in the tenant you authenticated to — the server
 reads it from your credentials. The global `--tenant` flag has **no effect**
-on them: placement takes no tenant from the request, and a request with no
+on them except on the `embedded` transport, where it is the tenant they act in:
+placement takes no tenant from the request, and a request with no
 authenticated tenant is refused (403 / `PermissionDenied`), never served as the
 system tenant.
 
