@@ -1,0 +1,186 @@
+package reverseproxy
+
+import (
+	"context"
+	"crypto/tls"
+	"log/slog"
+	"net"
+	"net/http"
+)
+
+// AuthDecision is the result of an AuthChain evaluation for one request.
+type AuthDecision struct {
+	Allowed  bool
+	Reason   string
+	Identity *ClientIdentity
+}
+
+// ClientIdentity describes the authenticated caller as established by the
+// auth chain.
+type ClientIdentity struct {
+	ID              string
+	DeviceID        string
+	Zone            string
+	AuthMethod      string
+	CertFingerprint string
+	Attested        bool
+	Roles           []string
+
+	// SubjectDN and URISAN are the subject and the first URI name of the
+	// client certificate, for the X-Forwarded-Client-Cert header. An
+	// AuthChain sets them only from a certificate it has validated.
+	SubjectDN string
+	URISAN    string
+}
+
+// AuthChain authenticates a request against a route's auth requirements.
+// The engine treats a returned error as a fail-closed deny.
+type AuthChain interface {
+	Authenticate(ctx context.Context, r *http.Request, route *CompiledRoute) (*AuthDecision, error)
+}
+
+// ChainCapabilities declares which auth mechanisms an AuthChain can enforce.
+// New and Reload reject configurations whose routes demand a capability the
+// injected chain does not report, so misconfiguration is impossible rather
+// than runtime-denied.
+type ChainCapabilities struct {
+	// MTLS reports mutual-TLS client authentication support.
+	MTLS bool
+	// Token reports bearer-token validation support (a TokenAuthenticator
+	// is configured on the chain).
+	Token bool
+	// Attestation reports attestation-freshness gating support (an
+	// AttestationGate is configured on the chain).
+	Attestation bool
+	// OPA reports OPA policy evaluation support (a PolicyEvaluator is
+	// configured on the chain).
+	OPA bool
+	// Zones reports zone extraction plus zone-matrix enforcement support.
+	Zones bool
+}
+
+// CapabilityReporter is implemented by auth chains that can report their
+// capabilities. Chains that do not implement it are assumed fully capable;
+// the injector vouches for them.
+type CapabilityReporter interface {
+	Capabilities() ChainCapabilities
+}
+
+// chainCapabilities resolves the capabilities of an injected chain, assuming
+// full capability for chains that do not report.
+func chainCapabilities(a AuthChain) ChainCapabilities {
+	if r, ok := a.(CapabilityReporter); ok {
+		return r.Capabilities()
+	}
+	return ChainCapabilities{MTLS: true, Token: true, Attestation: true, OPA: true, Zones: true}
+}
+
+// TrustResolver resolves a client TLS configuration for a backend trust
+// class.
+type TrustResolver interface {
+	ClientTLSConfig(ctx context.Context, trustClass, endpoint string) (*tls.Config, error)
+}
+
+// AuditSink receives one audit event per routing/authentication decision.
+type AuditSink interface {
+	Record(ctx context.Context, ev AuditEvent)
+}
+
+// Meter counts the traffic of the listeners that name a tenant.
+type Meter interface {
+	// Listener returns ln with every connection it accepts counted for tenant
+	// at the listener named listenerID. An error keeps the engine from
+	// starting: a tenant's traffic is never served uncounted.
+	Listener(ln net.Listener, tenant, listenerID string) (net.Listener, error)
+}
+
+// Deps carries the injected collaborators for an Engine. Auth is required
+// whenever any route is non-public; Trust is required whenever any pool sets
+// a TLS trust class; ServerTLS is required whenever any route is non-public.
+// A nil Audit is replaced with a no-op sink and a nil Logger with
+// slog.Default().
+type Deps struct {
+	Auth      AuthChain
+	Trust     TrustResolver
+	Audit     AuditSink
+	ServerTLS *tls.Config
+	Logger    *slog.Logger
+	// Meter counts the traffic of every listener that names a tenant
+	// (ListenerConfig.Tenant). Required when any listener names one.
+	Meter Meter
+}
+
+// withDefaults fills the optional collaborators that have safe defaults.
+func (d Deps) withDefaults() Deps {
+	if d.Audit == nil {
+		d.Audit = noopSink{}
+	}
+	if d.Logger == nil {
+		d.Logger = slog.Default()
+	}
+	return d
+}
+
+// checkFailClosed enforces the fail-closed composition rules of New and
+// Reload against an already validated configuration.
+func checkFailClosed(cfg *Config, deps Deps) error {
+	needsAuth := false
+	for i := range cfg.Routes {
+		if cfg.Routes[i].Auth.Mode != AuthModePublic {
+			needsAuth = true
+			break
+		}
+	}
+	if needsAuth && deps.Auth == nil {
+		return ErrAuthChainRequired
+	}
+	if needsAuth && deps.ServerTLS == nil {
+		return ErrTLSRequiredForAuth
+	}
+	if needsAuth {
+		if err := checkRouteCapabilities(cfg, deps); err != nil {
+			return err
+		}
+	}
+	for i := range cfg.Listeners {
+		if cfg.Listeners[i].Tenant != "" && deps.Meter == nil {
+			return &ConfigError{Kind: "listener", ID: cfg.Listeners[i].ID, Err: ErrMeterRequired}
+		}
+	}
+	for i := range cfg.Pools {
+		if cfg.Pools[i].TLS.TrustClass != "" && deps.Trust == nil {
+			return ErrTrustResolverRequired
+		}
+	}
+	return nil
+}
+
+// checkRouteCapabilities rejects routes whose effective (defaults-merged)
+// auth requirements demand a capability the injected chain does not report.
+// All errors wrap typed sentinels in a route ConfigError.
+func checkRouteCapabilities(cfg *Config, deps Deps) error {
+	caps := chainCapabilities(deps.Auth)
+	for i := range cfg.Routes {
+		rc := &cfg.Routes[i]
+		if rc.Auth.Mode == AuthModePublic {
+			continue
+		}
+		a := rc.Auth
+		mergeAuthDefaults(&a, cfg.Defaults)
+		wantsMTLS := a.Mode == AuthModeMTLS || a.Mode == AuthModeMTLSOrToken
+		wantsToken := a.Mode == AuthModeToken || a.Mode == AuthModeMTLSOrToken
+		switch {
+		case wantsMTLS && !caps.MTLS:
+			return &ConfigError{Kind: "route", ID: rc.ID, Err: ErrMTLSAuthNotConfigured}
+		case wantsToken && !caps.Token:
+			return &ConfigError{Kind: "route", ID: rc.ID, Err: ErrTokenAuthNotConfigured}
+		case a.RequireAttestation && !caps.Attestation:
+			return &ConfigError{Kind: "route", ID: rc.ID, Err: ErrAttestationGateNotConfigured}
+		case a.OPAPolicy != "" && !caps.OPA:
+			return &ConfigError{Kind: "route", ID: rc.ID, Err: ErrOPANotConfigured}
+		case (len(a.AllowedZones) > 0 || a.BackendZone != "") && !caps.Zones:
+			return &ConfigError{Kind: "route", ID: rc.ID, Err: ErrZoneEnforcementNotConfigured}
+		}
+	}
+	return nil
+}

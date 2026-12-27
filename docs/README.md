@@ -95,6 +95,7 @@ These directories are not feature folders:
 | [service-jobs/](service-jobs/) | Units that run to completion: completions, parallelism, retry limit, schedule |
 | [service-scale/](service-scale/) | A replica count or one instance per node for a service |
 | [native-descriptor/](native-descriptor/) | The signed service manifest, the deployment descriptor the service plane stores |
+| [reverse-proxy/](reverse-proxy/) | One reverse proxy for the HTTP routes a service declares, with a certificate for each host |
 | [unit-composition/](unit-composition/) | A unit: one sandbox holding several containers |
 | [unit-config/](unit-config/) | Configuration and secrets for unit containers, resolved at launch |
 | [unit-health/](unit-health/) | Probes and restart policy for unit containers |

@@ -1,0 +1,31 @@
+# Reverse proxy
+
+> **Status: NORMATIVE** · Last verified: 2026-12-27
+> In progress. Only the part under [On main](#on-main) exists. Plan: [4334](../plans/4334.md).
+
+## Scope
+
+One reverse proxy for the HTTP routes a service declares, with a certificate for each host. Its engine is one package, `pkg/reverseproxy`, which a host outside this repository takes through `sdk/go/reverseproxy`.
+
+## On main
+
+- The engine. It matches a request by exact host and then by the longest path prefix, balances over the backends of a pool in turn, and serves HTTP/1.1 and HTTP/2 over the TLS configuration it is given.
+- `Reload` replaces the routes and pools while it runs. A pool that did not change keeps its open connections; a refused configuration changes nothing. A changed listener takes effect at the next start.
+- No node runs the engine yet, so a declared route is not served.
+
+## What a host supplies
+
+The engine imports no other package of this repository or of the platform. A host passes these in `Deps`:
+
+| Field | What it does | Without it |
+|---|---|---|
+| `Auth` | Checks the caller of a route whose `auth.mode` is not `public`. It may report the checks it can make (`CapabilityReporter`) | A configuration with such a route is refused; so is a route that asks for a check the chain does not report |
+| `Trust` | Supplies the TLS configuration for the backends of a pool that names a trust class | A configuration with such a pool is refused |
+| `ServerTLS` | Ends TLS on the listeners | Only public routes are accepted, and they are served without TLS |
+| `Meter` | Counts the traffic of a listener that names a tenant | A configuration with such a listener is refused |
+| `Audit` | Receives an event for each refusal, each error, each request with no route, and each caller that passed its check | Events are dropped |
+| `Logger` | Receives log lines | The process's default logger is used |
+
+If the meter refuses a listener, the engine does not start: a tenant's traffic is never served uncounted.
+
+The engine removes `X-Forwarded-Client-Cert` and every `X-TP-` header from each request it receives. It sets them again only from the identity `Auth` returned, so a backend can trust them.
