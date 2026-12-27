@@ -11,3 +11,4 @@
 - Closing a session on a fleet node ends its process and withdraws its credential grants on every cluster member, also when another member resumed it. A node's report never reopens a closed session, and a failed resume is tried again on every member (#1677).
 - A fleet node that reports a session before its registration is back sends the report again; it was refused for good. A session the restarted node still runs keeps its tenant, so the events of its next turns reach its log (#1677).
 - A session whose fleet node cannot resume it answers with an error that names the node's restart, and keeps its record. REST answers 409 and gRPC `FAILED_PRECONDITION` (#1677).
+- A prompt to a fleet node that does not run the session's backend says so. It read as a restart of the node (#1677).

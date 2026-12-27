@@ -777,7 +777,7 @@ func (s *GRPCSpawnServer) Prompt(req *proto.PromptSessionRequest, stream grpc.Se
 		// effort — a detail that cannot be carried leaves the error untouched.
 		// See orchestration/turn_failure_wire.go for what is deliberately NOT
 		// put on the wire.
-		mapped := orchestration.AttachTurnFailureEvidence(s.mapPromptError(err), err)
+		mapped := orchestration.AttachTurnFailureEvidence(s.mapPromptError(req.GetSessionId(), err), err)
 		s.auditRPC(ctx, "prompt", identity.TenantID, identity.AgentID, req.GetSessionId(), mapped)
 		observeRPC("prompt", mapped, begin)
 		return mapped
@@ -1133,13 +1133,19 @@ var errNodeDraining = errors.New("agent: draining for shutdown")
 // Unavailable too. Only a stream that closed with the worker's non-zero exit
 // status (ContainerStreamClosedError.WorkerCrashed) is a crash; it takes the
 // ordinary mapping, Internal, and is still charged.
-func (s *GRPCSpawnServer) mapPromptError(err error) error {
+//
+// A SESSION THIS NODE DOES NOT HOLD is NotFound with the evidence that says so,
+// because a backend it does not serve is NotFound too.
+func (s *GRPCSpawnServer) mapPromptError(sessionID string, err error) error {
 	if s.draining.Load() {
 		return status.Error(codes.Unavailable, errNodeDraining.Error()+": "+err.Error())
 	}
 	var closed *orchestration.ContainerStreamClosedError
 	if errors.As(err, &closed) && !closed.WorkerCrashed() {
 		return status.Error(codes.Unavailable, errContainerTransportLost.Error()+": "+err.Error())
+	}
+	if errors.Is(err, orchestration.ErrSessionNotFound) {
+		return orchestration.SessionProcessMissingStatus(sessionID, err.Error())
 	}
 	return mapRuntimeError(err)
 }

@@ -1319,7 +1319,11 @@ type ResumeSessionRequest struct {
 	// is the session's tenant.
 	Spawn *SpawnSessionRequest `protobuf:"bytes,2,opt,name=spawn,proto3" json:"spawn,omitempty"`
 	// transcript primes a backend that cannot restore the conversation itself.
-	Transcript    *SessionTranscript `protobuf:"bytes,3,opt,name=transcript,proto3" json:"transcript,omitempty"`
+	Transcript *SessionTranscript `protobuf:"bytes,3,opt,name=transcript,proto3" json:"transcript,omitempty"`
+	// check_only asks whether the node could resume the session and starts
+	// nothing. The answer carries unsupported or no field at all. Of spawn it
+	// needs the tenant, the backend, the persistence and the sandbox mode.
+	CheckOnly     bool `protobuf:"varint,4,opt,name=check_only,json=checkOnly,proto3" json:"check_only,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1373,6 +1377,13 @@ func (x *ResumeSessionRequest) GetTranscript() *SessionTranscript {
 		return x.Transcript
 	}
 	return nil
+}
+
+func (x *ResumeSessionRequest) GetCheckOnly() bool {
+	if x != nil {
+		return x.CheckOnly
+	}
+	return false
 }
 
 // SessionTranscript is the bounded conversation a resumed agent is told.
@@ -1573,6 +1584,65 @@ func (x *ResumeSessionResponse) GetUnsupported() string {
 	return ""
 }
 
+// SessionFaultEvidence is the status detail that says why a call about one
+// session failed, where the status code alone has several causes. A reader
+// that does not know the fault treats the status as one without this detail.
+type SessionFaultEvidence struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// fault is session_process_missing (NOT_FOUND: the node holds no process
+	// for the session) or node_restart_report_refused (PERMISSION_DENIED: the
+	// caller is not the node the session is bound to).
+	Fault string `protobuf:"bytes,1,opt,name=fault,proto3" json:"fault,omitempty"`
+	// session_id is the session the fault is about.
+	SessionId     string `protobuf:"bytes,2,opt,name=session_id,json=sessionId,proto3" json:"session_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *SessionFaultEvidence) Reset() {
+	*x = SessionFaultEvidence{}
+	mi := &file_api_proto_fleet_runtime_proto_msgTypes[22]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SessionFaultEvidence) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SessionFaultEvidence) ProtoMessage() {}
+
+func (x *SessionFaultEvidence) ProtoReflect() protoreflect.Message {
+	mi := &file_api_proto_fleet_runtime_proto_msgTypes[22]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SessionFaultEvidence.ProtoReflect.Descriptor instead.
+func (*SessionFaultEvidence) Descriptor() ([]byte, []int) {
+	return file_api_proto_fleet_runtime_proto_rawDescGZIP(), []int{22}
+}
+
+func (x *SessionFaultEvidence) GetFault() string {
+	if x != nil {
+		return x.Fault
+	}
+	return ""
+}
+
+func (x *SessionFaultEvidence) GetSessionId() string {
+	if x != nil {
+		return x.SessionId
+	}
+	return ""
+}
+
 var File_api_proto_fleet_runtime_proto protoreflect.FileDescriptor
 
 const file_api_proto_fleet_runtime_proto_rawDesc = "" +
@@ -1672,14 +1742,16 @@ const file_api_proto_fleet_runtime_proto_rawDesc = "" +
 	"project_id\x18\x02 \x01(\tR\tprojectId\x12\x10\n" +
 	"\x03key\x18\x03 \x01(\tR\x03key\"3\n" +
 	"\x17RemoveWorkspaceResponse\x12\x18\n" +
-	"\aremoved\x18\x01 \x01(\bR\aremoved\"\xc8\x01\n" +
+	"\aremoved\x18\x01 \x01(\bR\aremoved\"\xe7\x01\n" +
 	"\x14ResumeSessionRequest\x12\x1d\n" +
 	"\n" +
 	"session_id\x18\x01 \x01(\tR\tsessionId\x12C\n" +
 	"\x05spawn\x18\x02 \x01(\v2-.quicbaas.orchestrator.v1.SpawnSessionRequestR\x05spawn\x12L\n" +
 	"\n" +
 	"transcript\x18\x03 \x01(\v2,.quicbaas.fleet.runtime.v1.SessionTranscriptR\n" +
-	"transcript\"\x9a\x01\n" +
+	"transcript\x12\x1d\n" +
+	"\n" +
+	"check_only\x18\x04 \x01(\bR\tcheckOnly\"\x9a\x01\n" +
 	"\x11SessionTranscript\x12#\n" +
 	"\rsystem_prompt\x18\x01 \x01(\tR\fsystemPrompt\x12F\n" +
 	"\x05turns\x18\x02 \x03(\v20.quicbaas.fleet.runtime.v1.SessionTranscriptTurnR\x05turns\x12\x18\n" +
@@ -1692,7 +1764,11 @@ const file_api_proto_fleet_runtime_proto_rawDesc = "" +
 	"\x04mode\x18\x02 \x01(\tR\x04mode\x12%\n" +
 	"\x0ereplayed_turns\x18\x03 \x01(\x05R\rreplayedTurns\x12#\n" +
 	"\romitted_turns\x18\x04 \x01(\x05R\fomittedTurns\x12 \n" +
-	"\vunsupported\x18\x05 \x01(\tR\vunsupported2\x99\n" +
+	"\vunsupported\x18\x05 \x01(\tR\vunsupported\"K\n" +
+	"\x14SessionFaultEvidence\x12\x14\n" +
+	"\x05fault\x18\x01 \x01(\tR\x05fault\x12\x1d\n" +
+	"\n" +
+	"session_id\x18\x02 \x01(\tR\tsessionId2\x99\n" +
 	"\n" +
 	"\fFleetRuntime\x12]\n" +
 	"\x06Enroll\x12(.quicbaas.fleet.runtime.v1.EnrollRequest\x1a).quicbaas.fleet.runtime.v1.EnrollResponse\x12f\n" +
@@ -1721,7 +1797,7 @@ func file_api_proto_fleet_runtime_proto_rawDescGZIP() []byte {
 	return file_api_proto_fleet_runtime_proto_rawDescData
 }
 
-var file_api_proto_fleet_runtime_proto_msgTypes = make([]protoimpl.MessageInfo, 24)
+var file_api_proto_fleet_runtime_proto_msgTypes = make([]protoimpl.MessageInfo, 25)
 var file_api_proto_fleet_runtime_proto_goTypes = []any{
 	(*SigningRelayControlFrame)(nil), // 0: quicbaas.fleet.runtime.v1.SigningRelayControlFrame
 	(*SigningRelayOpen)(nil),         // 1: quicbaas.fleet.runtime.v1.SigningRelayOpen
@@ -1745,38 +1821,39 @@ var file_api_proto_fleet_runtime_proto_goTypes = []any{
 	(*SessionTranscript)(nil),        // 19: quicbaas.fleet.runtime.v1.SessionTranscript
 	(*SessionTranscriptTurn)(nil),    // 20: quicbaas.fleet.runtime.v1.SessionTranscriptTurn
 	(*ResumeSessionResponse)(nil),    // 21: quicbaas.fleet.runtime.v1.ResumeSessionResponse
-	nil,                              // 22: quicbaas.fleet.runtime.v1.InferRequest.MetadataEntry
-	nil,                              // 23: quicbaas.fleet.runtime.v1.ExecSessionRequest.EnvEntry
-	(*timestamppb.Timestamp)(nil),    // 24: google.protobuf.Timestamp
-	(*ContentBlock)(nil),             // 25: quicbaas.orchestrator.v1.ContentBlock
-	(*SpawnSessionRequest)(nil),      // 26: quicbaas.orchestrator.v1.SpawnSessionRequest
-	(*SpawnSessionResponse)(nil),     // 27: quicbaas.orchestrator.v1.SpawnSessionResponse
-	(*PromptSessionRequest)(nil),     // 28: quicbaas.orchestrator.v1.PromptSessionRequest
-	(*SessionStatusRequest)(nil),     // 29: quicbaas.orchestrator.v1.SessionStatusRequest
-	(*CloseSessionRequest)(nil),      // 30: quicbaas.orchestrator.v1.CloseSessionRequest
-	(*PromptSessionResponse)(nil),    // 31: quicbaas.orchestrator.v1.PromptSessionResponse
-	(*SessionStatusResponse)(nil),    // 32: quicbaas.orchestrator.v1.SessionStatusResponse
-	(*CloseSessionResponse)(nil),     // 33: quicbaas.orchestrator.v1.CloseSessionResponse
+	(*SessionFaultEvidence)(nil),     // 22: quicbaas.fleet.runtime.v1.SessionFaultEvidence
+	nil,                              // 23: quicbaas.fleet.runtime.v1.InferRequest.MetadataEntry
+	nil,                              // 24: quicbaas.fleet.runtime.v1.ExecSessionRequest.EnvEntry
+	(*timestamppb.Timestamp)(nil),    // 25: google.protobuf.Timestamp
+	(*ContentBlock)(nil),             // 26: quicbaas.orchestrator.v1.ContentBlock
+	(*SpawnSessionRequest)(nil),      // 27: quicbaas.orchestrator.v1.SpawnSessionRequest
+	(*SpawnSessionResponse)(nil),     // 28: quicbaas.orchestrator.v1.SpawnSessionResponse
+	(*PromptSessionRequest)(nil),     // 29: quicbaas.orchestrator.v1.PromptSessionRequest
+	(*SessionStatusRequest)(nil),     // 30: quicbaas.orchestrator.v1.SessionStatusRequest
+	(*CloseSessionRequest)(nil),      // 31: quicbaas.orchestrator.v1.CloseSessionRequest
+	(*PromptSessionResponse)(nil),    // 32: quicbaas.orchestrator.v1.PromptSessionResponse
+	(*SessionStatusResponse)(nil),    // 33: quicbaas.orchestrator.v1.SessionStatusResponse
+	(*CloseSessionResponse)(nil),     // 34: quicbaas.orchestrator.v1.CloseSessionResponse
 }
 var file_api_proto_fleet_runtime_proto_depIdxs = []int32{
 	1,  // 0: quicbaas.fleet.runtime.v1.SigningRelayControlFrame.open:type_name -> quicbaas.fleet.runtime.v1.SigningRelayOpen
 	2,  // 1: quicbaas.fleet.runtime.v1.SigningRelayControlFrame.result:type_name -> quicbaas.fleet.runtime.v1.SigningRelayResult
 	4,  // 2: quicbaas.fleet.runtime.v1.SigningRelayNodeFrame.attached:type_name -> quicbaas.fleet.runtime.v1.SigningRelayAttached
 	5,  // 3: quicbaas.fleet.runtime.v1.SigningRelayNodeFrame.sign:type_name -> quicbaas.fleet.runtime.v1.SigningRelaySign
-	24, // 4: quicbaas.fleet.runtime.v1.HeartbeatBeat.emitted_at:type_name -> google.protobuf.Timestamp
-	24, // 5: quicbaas.fleet.runtime.v1.HeartbeatAck.received_at:type_name -> google.protobuf.Timestamp
-	22, // 6: quicbaas.fleet.runtime.v1.InferRequest.metadata:type_name -> quicbaas.fleet.runtime.v1.InferRequest.MetadataEntry
-	25, // 7: quicbaas.fleet.runtime.v1.InferResponse.delta:type_name -> quicbaas.orchestrator.v1.ContentBlock
-	23, // 8: quicbaas.fleet.runtime.v1.ExecSessionRequest.env:type_name -> quicbaas.fleet.runtime.v1.ExecSessionRequest.EnvEntry
-	26, // 9: quicbaas.fleet.runtime.v1.ResumeSessionRequest.spawn:type_name -> quicbaas.orchestrator.v1.SpawnSessionRequest
+	25, // 4: quicbaas.fleet.runtime.v1.HeartbeatBeat.emitted_at:type_name -> google.protobuf.Timestamp
+	25, // 5: quicbaas.fleet.runtime.v1.HeartbeatAck.received_at:type_name -> google.protobuf.Timestamp
+	23, // 6: quicbaas.fleet.runtime.v1.InferRequest.metadata:type_name -> quicbaas.fleet.runtime.v1.InferRequest.MetadataEntry
+	26, // 7: quicbaas.fleet.runtime.v1.InferResponse.delta:type_name -> quicbaas.orchestrator.v1.ContentBlock
+	24, // 8: quicbaas.fleet.runtime.v1.ExecSessionRequest.env:type_name -> quicbaas.fleet.runtime.v1.ExecSessionRequest.EnvEntry
+	27, // 9: quicbaas.fleet.runtime.v1.ResumeSessionRequest.spawn:type_name -> quicbaas.orchestrator.v1.SpawnSessionRequest
 	19, // 10: quicbaas.fleet.runtime.v1.ResumeSessionRequest.transcript:type_name -> quicbaas.fleet.runtime.v1.SessionTranscript
 	20, // 11: quicbaas.fleet.runtime.v1.SessionTranscript.turns:type_name -> quicbaas.fleet.runtime.v1.SessionTranscriptTurn
-	27, // 12: quicbaas.fleet.runtime.v1.ResumeSessionResponse.session:type_name -> quicbaas.orchestrator.v1.SpawnSessionResponse
+	28, // 12: quicbaas.fleet.runtime.v1.ResumeSessionResponse.session:type_name -> quicbaas.orchestrator.v1.SpawnSessionResponse
 	6,  // 13: quicbaas.fleet.runtime.v1.FleetRuntime.Enroll:input_type -> quicbaas.fleet.runtime.v1.EnrollRequest
-	26, // 14: quicbaas.fleet.runtime.v1.FleetRuntime.Spawn:input_type -> quicbaas.orchestrator.v1.SpawnSessionRequest
-	28, // 15: quicbaas.fleet.runtime.v1.FleetRuntime.Prompt:input_type -> quicbaas.orchestrator.v1.PromptSessionRequest
-	29, // 16: quicbaas.fleet.runtime.v1.FleetRuntime.Status:input_type -> quicbaas.orchestrator.v1.SessionStatusRequest
-	30, // 17: quicbaas.fleet.runtime.v1.FleetRuntime.Close:input_type -> quicbaas.orchestrator.v1.CloseSessionRequest
+	27, // 14: quicbaas.fleet.runtime.v1.FleetRuntime.Spawn:input_type -> quicbaas.orchestrator.v1.SpawnSessionRequest
+	29, // 15: quicbaas.fleet.runtime.v1.FleetRuntime.Prompt:input_type -> quicbaas.orchestrator.v1.PromptSessionRequest
+	30, // 16: quicbaas.fleet.runtime.v1.FleetRuntime.Status:input_type -> quicbaas.orchestrator.v1.SessionStatusRequest
+	31, // 17: quicbaas.fleet.runtime.v1.FleetRuntime.Close:input_type -> quicbaas.orchestrator.v1.CloseSessionRequest
 	8,  // 18: quicbaas.fleet.runtime.v1.FleetRuntime.Heartbeat:input_type -> quicbaas.fleet.runtime.v1.HeartbeatBeat
 	10, // 19: quicbaas.fleet.runtime.v1.FleetRuntime.Infer:input_type -> quicbaas.fleet.runtime.v1.InferRequest
 	11, // 20: quicbaas.fleet.runtime.v1.FleetRuntime.ListModels:input_type -> quicbaas.fleet.runtime.v1.ListModelsRequest
@@ -1785,10 +1862,10 @@ var file_api_proto_fleet_runtime_proto_depIdxs = []int32{
 	16, // 23: quicbaas.fleet.runtime.v1.FleetRuntime.RemoveWorkspace:input_type -> quicbaas.fleet.runtime.v1.RemoveWorkspaceRequest
 	18, // 24: quicbaas.fleet.runtime.v1.FleetRuntime.ResumeSession:input_type -> quicbaas.fleet.runtime.v1.ResumeSessionRequest
 	7,  // 25: quicbaas.fleet.runtime.v1.FleetRuntime.Enroll:output_type -> quicbaas.fleet.runtime.v1.EnrollResponse
-	27, // 26: quicbaas.fleet.runtime.v1.FleetRuntime.Spawn:output_type -> quicbaas.orchestrator.v1.SpawnSessionResponse
-	31, // 27: quicbaas.fleet.runtime.v1.FleetRuntime.Prompt:output_type -> quicbaas.orchestrator.v1.PromptSessionResponse
-	32, // 28: quicbaas.fleet.runtime.v1.FleetRuntime.Status:output_type -> quicbaas.orchestrator.v1.SessionStatusResponse
-	33, // 29: quicbaas.fleet.runtime.v1.FleetRuntime.Close:output_type -> quicbaas.orchestrator.v1.CloseSessionResponse
+	28, // 26: quicbaas.fleet.runtime.v1.FleetRuntime.Spawn:output_type -> quicbaas.orchestrator.v1.SpawnSessionResponse
+	32, // 27: quicbaas.fleet.runtime.v1.FleetRuntime.Prompt:output_type -> quicbaas.orchestrator.v1.PromptSessionResponse
+	33, // 28: quicbaas.fleet.runtime.v1.FleetRuntime.Status:output_type -> quicbaas.orchestrator.v1.SessionStatusResponse
+	34, // 29: quicbaas.fleet.runtime.v1.FleetRuntime.Close:output_type -> quicbaas.orchestrator.v1.CloseSessionResponse
 	9,  // 30: quicbaas.fleet.runtime.v1.FleetRuntime.Heartbeat:output_type -> quicbaas.fleet.runtime.v1.HeartbeatAck
 	13, // 31: quicbaas.fleet.runtime.v1.FleetRuntime.Infer:output_type -> quicbaas.fleet.runtime.v1.InferResponse
 	12, // 32: quicbaas.fleet.runtime.v1.FleetRuntime.ListModels:output_type -> quicbaas.fleet.runtime.v1.ListModelsResponse
@@ -1823,7 +1900,7 @@ func file_api_proto_fleet_runtime_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_api_proto_fleet_runtime_proto_rawDesc), len(file_api_proto_fleet_runtime_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   24,
+			NumMessages:   25,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

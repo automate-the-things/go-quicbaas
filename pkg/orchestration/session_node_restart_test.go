@@ -190,18 +190,25 @@ func TestPromptSession_AfterANodeRestartIsNeverNotFound(t *testing.T) {
 	}
 }
 
-// TestRemoteACPBackend_PromptErrorNamesTheNodeRestart: the node's "not found"
-// before its report arrived is the restart, not a session nobody knows.
+// TestRemoteACPBackend_PromptErrorNamesTheNodeRestart: a node that says it has
+// no process for the session has restarted. Any other "not found", such as the
+// one for a backend the node does not serve, is no restart and is kept.
 func TestRemoteACPBackend_PromptErrorNamesTheNodeRestart(t *testing.T) {
 	t.Parallel()
 	backend := &RemoteACPBackend{registration: &FleetNode{Host: "node-a.example:9090"}}
-	err := backend.promptError(context.Background(), "ses-1", grpcstatus.Error(codes.NotFound, "session not found"))
+	err := backend.promptError(context.Background(), "ses-1", SessionProcessMissingStatus("ses-1", "session not found"))
 	var gone *SessionProcessGoneError
 	if !errors.As(err, &gone) || gone.SessionID != "ses-1" || !errors.Is(err, ErrSessionProcessGone) {
 		t.Fatalf("promptError = %v, want *SessionProcessGoneError for ses-1", err)
 	}
 	if errors.Is(err, ErrSessionNotFound) {
 		t.Fatalf("promptError = %v reads as session not found", err)
+	}
+
+	err = backend.promptError(context.Background(), "ses-1", grpcstatus.Error(codes.NotFound, `unknown backend "gone"`))
+	var rpc *RemoteBackendRPCError
+	if errors.Is(err, ErrSessionProcessGone) || !errors.As(err, &rpc) || !strings.Contains(err.Error(), "unknown backend") {
+		t.Fatalf("promptError = %v, want the node's own error", err)
 	}
 }
 

@@ -957,11 +957,13 @@ func (b *RemoteACPBackend) Prompt(ctx context.Context, req *PromptRequest) (*Pro
 // which is the fleet's fault rather than the work's (#1064); see
 // agent_interruption.go. An error that is neither is wrapped exactly as before.
 //
-// A NODE THAT DOES NOT HOLD THE SESSION HAS RESTARTED SINCE IT WAS SPAWNED. The
-// control plane still has the session, so the turn is not answered "session not
-// found": it names the restart (SessionProcessGoneError).
+// A NODE THAT SAYS IT HOLDS NO PROCESS FOR THE SESSION HAS RESTARTED SINCE IT
+// WAS SPAWNED. The control plane still has the session, so the turn is not
+// answered "session not found": it names the restart (SessionProcessGoneError).
+// A "not found" without that evidence is about something else, such as a
+// backend the node does not serve, and is kept as it came.
 func (b *RemoteACPBackend) promptError(ctx context.Context, sessionID string, rpcErr error) error {
-	if sessionID != "" && grpcstatus.Code(rpcErr) == codes.NotFound {
+	if sessionID != "" && hasSessionFault(rpcErr, codes.NotFound, sessionFaultProcessMissing, sessionID) {
 		return &SessionProcessGoneError{SessionID: sessionID, Host: b.ResolvedHost()}
 	}
 	wrapped := wrapRemoteTurnFailure("Prompt", rpcErr)
