@@ -42,9 +42,10 @@ quicbaas barrier init
 quicbaasd init --barrier-strategy shamir --shares 5 --threshold 3
 ```
 
-`status` is the verb to reach for first, every time. It answers initialised or
-not, sealed or not, and — for Shamir — how many shares of the quorum have been
-submitted.
+`status` is the verb to reach for first, every time. It needs no login, so a
+sealed barrier answers only that it is sealed and that it is initialised. Once
+the barrier is unsealed, `status` also shows the strategy and the time of the
+initialisation.
 
 ## Common tasks
 
@@ -61,13 +62,14 @@ printf '%s' "$PP" | quicbaas barrier unseal --passphrase-stdin
 `QUICBAAS_BARRIER_PASSPHRASE` works too, and `--passphrase` still works for
 local development. Precedence is stdin, then the environment, then the flag.
 
-Shamir — each officer contributes, and nothing happens until the threshold is
-met:
-
-```bash
-quicbaas barrier unseal-shares
-quicbaas barrier status        # watch the share count climb
-```
+Shamir — each officer submits their own share, and nothing happens until the
+threshold is met. An officer asks for a challenge with
+`POST /v1/barrier/quorum/begin` and submits the share with
+`POST /v1/barrier/quorum/submit`, both with `op` set to `unseal`. The answer to
+each submit says how many shares are in (`submitted`), how many are needed
+(`required`) and whether the round is `complete`. `barrier status` does not
+show that count; it says `sealed` until the barrier is open. The fields are in
+[api.md](api.md).
 
 A restart always leaves the barrier sealed. That is not a failure state; it is
 the property you bought.
@@ -129,8 +131,8 @@ quicbaas barrier enable-encryption
 | Symptom | Likely cause |
 |---|---|
 | Every data request fails after a restart | The barrier is sealed. `barrier status`, then unseal. |
-| Unseal with the right passphrase fails | The strategy is Shamir, not passphrase. Check `status` and collect a quorum. |
-| Shares submitted, still sealed | The threshold is not met. `status` reports how many of how many. |
+| Unseal with the right passphrase fails | The strategy is Shamir, not passphrase. A sealed barrier's `status` does not name the strategy; check `seal.strategy` in the server configuration and collect a quorum. |
+| Shares submitted, still sealed | The threshold is not met. The answer to the last share says how many are in (`submitted`) and how many are needed (`required`). |
 | `barrier init` says already initialised | It is. Initialisation is once per barrier; you want `unseal`. |
 | `quicbaas barrier` rejects a tenant argument | Wrong group. A tenant's barrier is `quicbaas iam tenant barrier`. |
 

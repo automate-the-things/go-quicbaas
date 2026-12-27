@@ -7,3 +7,7 @@
   signed in. (#2833)
 - A sealed node reports the state of its barrier and can be initialised.
   (#2833)
+- The status of a sealed barrier says that it is sealed and whether it is
+  initialised, on every transport and in the command line output. The strategy
+  and the time of the initialisation are shown once the barrier is unsealed.
+  (#2833)
