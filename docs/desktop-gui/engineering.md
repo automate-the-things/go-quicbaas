@@ -1,6 +1,6 @@
 # Desktop GUI — Engineering
 
-> **Status: NORMATIVE** · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Last verified: 2026-12-27
 > Implementation contract for the Wails desktop application and its bindings.
 > Feature folder: `docs/desktop-gui/`.
 
@@ -28,7 +28,7 @@ here" from an ordinary failure (exit 1).
 
 | Target | Result |
 |---|---|
-| `make build-cli` | `quicbaas` with the desktop application, tags `desktop production webkit2_41`; needs CGO, `libgtk-3-dev` and `libwebkit2gtk-4.1-dev` |
+| `make build-cli` | `quicbaas` with the desktop application, tags `desktop production webkit2_41` added to the default ones; needs CGO, `libgtk-3-dev` and `libwebkit2gtk-4.1-dev` |
 | `make build-daemon` | `quicbaasd` with the web console |
 | `make build` | both, and `quicbaas-git-sign` |
 | `make build-desktop`, `make build-desktop-linux` | aliases of `make build-cli` |
@@ -63,8 +63,8 @@ as immutable for one year.
 |---|---|---|
 | Connection | `NewConnectionBinding(log)` | server address and transport |
 | Orchestrator | `NewOrchestratorBinding(log, conn)` | orchestration operations |
-| Sessions | `NewSessionBinding(log, conn)` | session event history and subscriptions |
-| Fleet | `NewFleetBinding(log, conn)` | fleet registry queries |
+| Sessions | `NewSessionBinding(log, conn)` | spawn, prompt, close, history, conversation, event subscription |
+| Fleet | `NewFleetBinding(log, conn)` | fleet registry queries and heartbeat |
 | Embedded server | `NewEmbeddedServerBinding(log)` | in-process server control |
 | Fleet deploy | `NewFleetDeployBinding(log, conn)` | remote deployment |
 | SSH keys | `NewSSHKeysBinding(log)` | server-held SSH keys |
@@ -75,10 +75,13 @@ client, half the panes would talk to one server and half to another.
 
 - `ConnectionBinding.Connect` takes an address, a transport and a tenant ID.
   The transport is `grpc` (also when empty), `rest`, `quic`, `unix` or
-  `mcp`. The tenant ID is not used. It passes no TLS files and no credential
-  to the client.
+  `mcp`. The tenant ID is not used. An `http://` or `https://` address with
+  `grpc` uses REST. It passes no TLS configuration and no credential to the
+  client. The SDK's `grpc` and `unix` transports require a TLS configuration,
+  so connecting with them fails.
 - `EmbeddedServerBinding` runs one server at a time with in-memory storage and
-  REST on the loopback address:
+  REST with TLS; the other API listeners are off. The CA is created in the data
+  directory:
 
 | Start option | Default |
 |---|---|
@@ -87,10 +90,14 @@ client, half the panes would talk to one server and half to another.
 | `rest_port` | `0`: a free port |
 | `log_level` | `error` |
 
-- `SSHKeysBinding` builds a client for each call the way `quicbaas ssh`
-  does, in the `user` scope of the operating-system user.
+- `SSHKeysBinding` gets its client the way `quicbaas ssh` does, with every
+  global flag at its default: the Unix socket in the home directory, the CA
+  certificate from `./data/certs/ca-chain.crt` and the session saved by a CLI
+  login. Keys are in the `user` scope; the owner is `$USER`, else `$LOGNAME`,
+  else `default`.
 
-Failed calls reach the console as `{code, status, message}` (`formatGUIError`).
+Failed calls reach the console as `{code, status, message}` when the error is a
+`QBError`, else as plain text (`formatGUIError`).
 
 A changed binding signature breaks the console at run time, not at compile
 time: change `sdk/typescript/src/wails.ts` with it.
