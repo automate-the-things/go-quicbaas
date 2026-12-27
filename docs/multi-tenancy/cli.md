@@ -43,7 +43,7 @@ Inherited from the `iam` group:
 
 | Flag | Type | Default | Description |
 |---|---|---|---|
-| `--output` | string | `table` | `json` prints JSON from `create`, `get`, `list` and `provision`; `yaml`, `table` and `raw` print text; any other value is refused. `update` and `delete` ignore the flag |
+| `--output` | string | `table` | `json` and `yaml` print that format from `create`, `get`, `list`, `provision` and `update`; `table` and `raw` print text; any other value is refused. `delete` ignores the flag |
 | `--yes`, `-y` | bool | `false` | Skip the prompt of `delete` |
 
 Plus the root persistent flags — `--transport`, `--address`, `--tenant`,
@@ -158,7 +158,7 @@ quicbaas iam tenant barrier officer status --tenant acme-corp
 (`--passphrase-stdin`, preferred), in `QUICBAAS_BARRIER_PASSPHRASE`, or on
 argv as `--passphrase`, in that precedence order. Prefer stdin: an argv
 passphrase is readable by every process on the host for the life of the
-call. See [barrier/cli.md §3a](../barrier/cli.md).
+call. See [barrier/cli.md §3a](../barrier/cli.md#3a-how-the-passphrase-gets-in).
 
 ### Behaviours to know
 
