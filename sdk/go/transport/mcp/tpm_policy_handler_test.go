@@ -29,7 +29,7 @@ func TestTPMPolicy_MCP_EveryVerbIsTypedRefusalWithNoToolCall(t *testing.T) {
 		{"TPMPolicyCreate", &xkmstransport.TPMPolicyCreateRequest{Name: "policy-a"}},
 		{"TPMPolicyGet", named},
 		{"TPMPolicyList", &xkmstransport.TPMPolicyListRequest{}},
-		{"TPMPolicyUpdate", named},
+		{"TPMPolicyUpdate", &xkmstransport.TPMPolicyUpdateRequest{TenantID: "tenant-a", Name: "policy-a", Branch: "next", ReferenceValues: []byte("corim")}},
 		{"TPMPolicyRevoke", named},
 		{"TPMPolicyVerify", named},
 		{"TPMPolicyDelete", &xkmstransport.TPMPolicyDeleteRequest{Name: "policy-a"}},

@@ -35,7 +35,7 @@ func tpmPolicyRESTCases() []tpmPolicyRESTCase {
 			"/api/v1/xkms/tpm/policies/policy-a", "tenant_id=tenant-a", false, &xkmstransport.TPMPolicy{}},
 		{"TPMPolicyList", &xkmstransport.TPMPolicyListRequest{}, http.MethodGet,
 			"/api/v1/xkms/tpm/policies", "", false, &xkmstransport.TPMPolicyListResponse{}},
-		{"TPMPolicyUpdate", named, http.MethodPost,
+		{"TPMPolicyUpdate", &xkmstransport.TPMPolicyUpdateRequest{TenantID: "tenant-a", Name: "policy-a", Branch: "next", ReferenceValues: []byte("corim")}, http.MethodPost,
 			"/api/v1/xkms/tpm/policies/policy-a/update", "", true, &xkmstransport.TPMPolicy{}},
 		{"TPMPolicyRevoke", named, http.MethodPost,
 			"/api/v1/xkms/tpm/policies/policy-a/revoke", "", true, &xkmstransport.TPMPolicy{}},
