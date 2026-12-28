@@ -20,7 +20,8 @@ import (
 )
 
 // nodeBarrier returns the barrier that encrypts the embedded qrdb node's store,
-// or nil when the node runs without one. The ceremony services are not a
+// or nil when there is no node. A node that runs without a seal has a barrier
+// whose strategy is none, which encrypts nothing. The ceremony services are not a
 // substitute: with the seal disabled they carry a barrier of their own that
 // encrypts none of the node's data.
 func (s *Server) nodeBarrier() barrierStatusReader {
