@@ -46,9 +46,14 @@ config_flag() {
 # admin; init would create an administrator of its own. A cluster member's init
 # is therefore given one identity for all its peers: it initialises the barrier,
 # refuses that member list and exits 1 before it writes any Raft state. That
-# exit counts only with the log line of the initialised barrier. The output can
-# hold credentials, so it goes to a private file and only its error is printed.
+# exit counts only with both texts below: the log line of the initialised
+# barrier and the refusal. A failure names the text that is missing, because a
+# daemon that words it another way fails here with its barrier in place. The
+# output can hold credentials, so it goes to a private file and only its error
+# is printed.
 init_barrier() {
+	barrier_text='barrier initialized strategy=passphrase'
+	refusal_text='one keypair cannot be two members of a shard'
 	nobody=spki:0000000000000000000000000000000000000000000000000000000000000000
 	peers=""
 	for peer in $(printf '%s' "${QUICBAAS_RAFT_JOIN_ADDRESSES:-}" | tr ',' ' '); do
@@ -63,17 +68,18 @@ init_barrier() {
 			--so-pin 12345678 --user-pin 87654321 --passphrase "$2"
 	) >"$out" 2>&1 </dev/null || rc=$?
 	ok=no
-	if grep -q 'barrier initialized strategy=passphrase' "$out"; then
-		if [ "$rc" -eq 0 ]; then
-			ok=yes
-		elif [ -n "$peers" ] && grep -q '^Error: .*one keypair cannot be two members of a shard' "$out"; then
-			ok=yes
-		fi
+	missing=""
+	grep -q "$barrier_text" "$out" || missing="'$barrier_text'"
+	if [ "$rc" -eq 0 ]; then
+		[ -n "$missing" ] || ok=yes
+	elif [ "$rc" -eq 1 ] && [ -n "$peers" ]; then
+		grep -q "^Error: .*$refusal_text" "$out" || missing="${missing:+$missing and }'$refusal_text'"
+		[ -n "$missing" ] || ok=yes
 	fi
 	error=$(grep '^Error: ' "$out" | tail -n 1) || error=
 	rm -f "${out:?}"
 	if [ "$ok" != yes ]; then
-		echo "node-entrypoint: quicbaasd init did not initialise the barrier in $DATA_DIR (exit $rc): ${error:-no error line}" >&2
+		echo "node-entrypoint: quicbaasd init did not initialise the barrier in $DATA_DIR (exit $rc): ${error:-no error line}${missing:+; its output lacks $missing}" >&2
 		exit 1
 	fi
 	echo "node-entrypoint: initialised the barrier in $DATA_DIR" >&2

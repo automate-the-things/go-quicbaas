@@ -72,4 +72,7 @@ go-qrdb node.
   `test/integration/docker-compose.cluster.yml`, whose node configuration is
   `test/integration/quicbaas-cluster.yaml`.
 - `test/integration/node-entrypoint.sh` derives the member identities from the
-  node certificates before it starts the daemon.
+  node certificates before it starts the daemon. When the harness gives
+  `QUICBAAS_TEST_SEAL_PASSPHRASE`, it also initialises the barrier of an empty
+  data directory with `quicbaasd init`; a restarted container keeps its data and
+  is not initialised again. The daemon does not receive the passphrase.
