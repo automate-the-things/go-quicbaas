@@ -220,9 +220,10 @@ func barrierPath(tenantID, verb string) string {
 }
 
 // tenantBarrierInitReq is the wire body for POST .../barrier/init.
+// Passphrase is base64-encoded by encoding/json, the encoding the route takes.
 type tenantBarrierInitReq struct {
 	Strategy   string `json:"strategy,omitempty"`
-	Passphrase string `json:"passphrase,omitempty"`
+	Passphrase []byte `json:"passphrase,omitempty"`
 	Threshold  int    `json:"threshold,omitempty"`
 	Shares     int    `json:"shares,omitempty"`
 }
@@ -365,7 +366,7 @@ func volumePoolAvailable(t *testing.T) bool {
 
 	status, _, body, err := initTenantBarrier(ctx, probeTenantID, probeBearer, tenantBarrierInitReq{
 		Strategy:   "passphrase",
-		Passphrase: "probe-passphrase",
+		Passphrase: []byte("probe-passphrase"),
 	})
 	if err != nil {
 		t.Logf("volumePoolAvailable: probe init network error (treating as absent): %v", err)
