@@ -69,7 +69,6 @@ github.com/jeremyhahn/go-quicbaas/pkg/scheduler/handlers
 github.com/jeremyhahn/go-quicbaas/pkg/scheduler/storage/quicbaas
 github.com/jeremyhahn/go-quicbaas/pkg/seal
 github.com/jeremyhahn/go-quicbaas/pkg/server/devcluster
-github.com/jeremyhahn/go-quicbaas/pkg/server/mocks
 github.com/jeremyhahn/go-quicbaas/pkg/service
 github.com/jeremyhahn/go-quicbaas/pkg/service/mocks
 github.com/jeremyhahn/go-quicbaas/pkg/shards
