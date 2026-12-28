@@ -6,16 +6,67 @@
 package mcp_test
 
 import (
+	"context"
 	"encoding/json"
-	"errors"
+	"net/http"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
-	qberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
+	qrdbmcp "github.com/jeremyhahn/go-qrdb/pkg/api/mcp"
+	qrdbapimodule "github.com/jeremyhahn/go-qrdb/pkg/apimodule"
+	mcpserver "github.com/mark3labs/mcp-go/server"
+	"github.com/mark3labs/mcp-go/server/servertest"
+
+	mcpapi "github.com/jeremyhahn/go-quicbaas/pkg/api/mcp"
+	"github.com/jeremyhahn/go-quicbaas/pkg/apimodule"
+	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
+	"github.com/jeremyhahn/go-quicbaas/pkg/service"
+	"github.com/jeremyhahn/go-quicbaas/pkg/service/mocks"
 	"github.com/jeremyhahn/go-quicbaas/pkg/serviceplane"
+	"github.com/jeremyhahn/go-quicbaas/pkg/serviceplane/serviceplanetest"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 	servicesclient "github.com/jeremyhahn/go-quicbaas/sdk/go/client/services"
+	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
+	mcptransport "github.com/jeremyhahn/go-quicbaas/sdk/go/transport/mcp"
 )
+
+// servicesOverMCP drives the SDK's MCP transport against the tools go-qrdb's
+// MCP server derives from this repository's module, registered as a node
+// registers it, over a real service plane. Every call is one of tenant acme.
+func servicesOverMCP(t *testing.T) (func(method string, req interface{}) (interface{}, error), *serviceplanetest.Runtime) {
+	t.Helper()
+	rt := serviceplanetest.NewRuntime(t)
+	log, err := logger.New(logger.LogConfig{Level: "error", Format: "json", Output: "stdout"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	services := service.NewServicesService(rt.Resolver(t))
+	facade := mocks.NewMockQuicBaaS()
+	facade.ServicesServiceFunc = func() service.ServicesService { return services }
+	backend := mcpapi.NewServer(facade, mcpapi.DefaultConfig(), log)
+	module, err := apimodule.NewModule(func() service.QuicBaaS { return facade }, log,
+		apimodule.WithMCPServer(func() *mcpapi.Server { return backend }))
+	if err != nil {
+		t.Fatal(err)
+	}
+	node := qrdbmcp.NewServer(nil, nil, "", qrdbmcp.WithServiceModules([]qrdbapimodule.ServiceModule{module}))
+	httpSrv := servertest.NewTestStreamableHTTPServer(node.MCPServer(),
+		mcpserver.WithHTTPContextFunc(func(ctx context.Context, _ *http.Request) context.Context {
+			return tenantctx.WithTenant(ctx, "acme")
+		}))
+	t.Cleanup(httpSrv.Close)
+	tr, err := mcptransport.New(&transport.Config{Address: httpSrv.URL, Timeout: 10 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = tr.Close() })
+	return func(method string, req interface{}) (interface{}, error) {
+		return tr.Request(context.Background(), servicesclient.ServiceName, method, req)
+	}, rt
+}
 
 // TestServices_DeployIsolationClass: a manifest without a class deploys as it
 // did before the field existed, an alias is refused as a failed precondition
@@ -58,8 +109,7 @@ func TestServices_DeployIsolationClass(t *testing.T) {
 		if !strings.Contains(err.Error(), "does not enforce class") {
 			t.Errorf("error %q does not name the class not enforced", err)
 		}
-		var qb *qberrors.QBError
-		if !errors.As(err, &qb) || qb.Code != qberrors.ErrPreconditionFailed {
+		if sdkerrors.Code(err) != sdkerrors.CodePreconditionFailed {
 			t.Errorf("error %v is not a failed precondition", err)
 		}
 		if got := rt.Launcher.Launched(); slices.Contains(got, "acme/unsealed") {
@@ -91,8 +141,7 @@ func TestServices_DeployIsolationClass(t *testing.T) {
 		if !strings.Contains(err.Error(), "isolationClass") {
 			t.Errorf("error %q does not name isolationClass", err)
 		}
-		var qb *qberrors.QBError
-		if !errors.As(err, &qb) || qb.Code != qberrors.ErrInvalidInput {
+		if !sdkerrors.IsInvalidInput(err) {
 			t.Errorf("error %v is not an invalid input", err)
 		}
 	})
