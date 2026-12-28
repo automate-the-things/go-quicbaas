@@ -2960,6 +2960,7 @@ type mapVectorIndex struct {
 	mu         sync.Mutex
 	ids        map[uint64][]float32
 	insertHook func(id uint64) error
+	deleteHook func(id uint64) error
 }
 
 func newMapVectorIndex() *mapVectorIndex {
@@ -2979,6 +2980,11 @@ func (m *mapVectorIndex) Insert(id uint64, vec []float32) error {
 }
 
 func (m *mapVectorIndex) Delete(id uint64) error {
+	if m.deleteHook != nil {
+		if err := m.deleteHook(id); err != nil {
+			return err
+		}
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if _, ok := m.ids[id]; !ok {
@@ -3091,6 +3097,27 @@ func TestVectorRebuildLog_ReplayReplacesHeldID(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, 1, n)
 	assert.Equal(t, []float32{4, 5, 6}, idx.ids[7])
+}
+
+// A replayed delete that fails for an ID the replacement index holds fails
+// the replay; one for an ID it never held still replays.
+func TestVectorRebuildLog_FailedDeleteOfHeldIDFailsReplay(t *testing.T) {
+	idx := newMapVectorIndex()
+	idx.deleteHook = func(id uint64) error {
+		if id == 7 {
+			return errors.New("delete failed")
+		}
+		return nil
+	}
+	require.NoError(t, idx.Insert(7, []float32{1, 2, 3}))
+
+	l := &vectorRebuildLog{}
+	l.markHeld(7)
+	l.add(vectorIndexOp{id: 8, delete: true})
+	l.add(vectorIndexOp{id: 7, delete: true})
+	n, err := l.replayFrom(idx)
+	require.Error(t, err)
+	assert.Equal(t, 1, n)
 }
 
 // A delete of an ID that follows an upsert of it must reach the rebuild log
