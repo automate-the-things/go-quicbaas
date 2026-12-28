@@ -17,6 +17,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -256,4 +257,53 @@ func TestCloseSession_AProcessResumedUnderTheCloseEndsBeforeTheRecordCloses(t *t
 	takeReport(t, h, reportFrom(restartNode, sessionID, "run-1"))
 
 	checkCloseIsRetried(t, h, sessionID)
+}
+
+// TestCloseSession_AGrantResumedUnderTheCloseIsWithdrawnBeforeTheRecordCloses:
+// another member resumes the session after the teardown found no process, and
+// the grant of that resume cannot be withdrawn at first. The session stays open
+// until a later close, on either member, has withdrawn it.
+func TestCloseSession_AGrantResumedUnderTheCloseIsWithdrawnBeforeTheRecordCloses(t *testing.T) {
+	t.Parallel()
+	for name, onOther := range map[string]bool{"the same member": false, "another member": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			h, sessionID := nodeSession(t, true)
+			useNodeBackend(h, grantingBackend{h.backend})
+			other := secondMember(t, h)
+			leases := &revokedLeases{failRevokes: 1}
+			h.service.accountLeases = leases
+			other.service.accountLeases = leases
+			h.service.store = &interruptedStore{AgentStore: h.store, beforeConclude: func() {
+				if err := promptSession(other, sessionID); err != nil {
+					t.Errorf("prompt on the other member: %v", err)
+				}
+			}}
+			takeReport(t, h, reportFrom(restartNode, sessionID, "run-1"))
+
+			if err := closeSession(h, sessionID); err == nil || !strings.Contains(err.Error(), errRevoke.Error()) {
+				t.Fatalf("the first close = %v, want %v", err, errRevoke)
+			}
+			if record := storedSession(t, h, sessionID); record.Status == SessionStateClosed {
+				t.Fatal("the session is closed while its grant is live")
+			}
+
+			retry := h
+			if onOther {
+				retry = other
+			}
+			if err := closeSession(retry, sessionID); err != nil {
+				t.Fatalf("the second close: %v", err)
+			}
+			if !slices.Contains(leases.ids, "lease-2") {
+				t.Errorf("withdrawn grants = %v, want lease-2", leases.ids)
+			}
+			if h.backend.liveSessions[sessionID] {
+				t.Error("a process is left on the node")
+			}
+			if record := storedSession(t, h, sessionID); record.Status != SessionStateClosed {
+				t.Errorf("session is %v after the second close, want closed", record.Status)
+			}
+		})
+	}
 }
