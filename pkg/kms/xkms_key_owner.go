@@ -359,7 +359,7 @@ func (kb *XKMSBackend) ownedXKMSSignerAs(ctx context.Context, keyID, algorithm, 
 	if _, ok := decodeXKMSKeyName(attrs.CN); !ok && parent == "" {
 		signer, err := xkms.SignerByID(ctx, identity)
 		if err != nil {
-			return nil, api.NewSignerRetrievalError("XKMSBackend.SignPSS", err)
+			return nil, api.NewSignerRetrievalError("XKMSBackend.signer", err)
 		}
 		return signer, nil
 	}
@@ -375,7 +375,7 @@ func (kb *XKMSBackend) ownedXKMSSignerAs(ctx context.Context, keyID, algorithm, 
 		if isXKMSMaterialAbsent(err) {
 			return nil, ErrKeyNotFound
 		}
-		return nil, api.NewSignerRetrievalError("XKMSBackend.SignPSS", err)
+		return nil, api.NewSignerRetrievalError("XKMSBackend.signer", err)
 	}
 	fp, err := xkmsPublicKeySHA256(signer)
 	if err != nil || fp != proof.PublicKeySHA256 {

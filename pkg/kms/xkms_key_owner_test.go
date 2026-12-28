@@ -1373,3 +1373,26 @@ func TestXKMSBackend_DeleteKey_MaterialReadFailureKeepsOwnership(t *testing.T) {
 	require.NoError(t, kbR.DeleteKey(ctx, id))
 	requireNoXKMSKey(t, ctx, kbR, store, id, AlgAES256GCM)
 }
+
+// TestXKMSBackend_SignerReadFailureNamesNoOperation: signing, verification and
+// public-key export read a key's signer through one path, so a failed read
+// names that path and not one of the operations.
+func TestXKMSBackend_SignerReadFailureNamesNoOperation(t *testing.T) {
+	ctx := context.Background()
+	store, keyStorage := newFailMaterialGetXKMS(t)
+	kb := newOwnerTestBackend(t, ctx, store)
+	for _, id := range []string{"signer-read-k", "tenant/acme/signer-read-k"} {
+		t.Run(id, func(t *testing.T) {
+			_, err := kb.CreateKey(ctx, kb.algorithmToKeyAttributes(id, AlgECDSAP256))
+			require.NoError(t, err)
+
+			keyStorage.fail.Store(true)
+			t.Cleanup(func() { keyStorage.fail.Store(false) })
+			_, err = kb.ownedXKMSSigner(ctx, id, AlgECDSAP256)
+			var signerErr *api.SignerRetrievalError
+			require.ErrorAs(t, err, &signerErr)
+			require.Contains(t, err.Error(), "XKMSBackend.signer")
+			require.NotContains(t, err.Error(), "SignPSS")
+		})
+	}
+}
