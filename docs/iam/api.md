@@ -733,7 +733,7 @@ A disabled client reads back with `"disabled": true` and cannot authenticate.
 POST /api/v1/iam/validate-client
 Content-Type: application/json
 
-{"client_id": "app_ord_abc123xyz", "client_secret": "sk_live_xxxxxxxxxxxxx"}
+{"client_id": "app_ord_abc123xyz", "client_secret": "<client secret>"}
 ```
 
 Answers `{"valid": true}`, or `401` with one and the same body for a wrong secret,
