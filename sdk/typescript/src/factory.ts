@@ -141,11 +141,11 @@ function resolveSubClientConfig(
 }
 
 // createBarrierClient returns the BarrierClient sub-surface for the requested
-// transport. REST is fully implemented; the gRPC-Web, QUIC, and MCP transports
-// return stub implementations whose methods throw their respective
-// transport-not-implemented errors. The Wails desktop transport currently
-// proxies barrier/ceremony/bootstrap operations through REST; if a Wails
-// runtime is detected the factory transparently constructs a REST client.
+// transport. REST and MCP serve it. On every other transport each verb rejects:
+// with GrpcWebNotImplementedError on gRPC-Web, QuicNotImplementedError on QUIC,
+// and TransportNotSupportedError on Unix and Wails. There is no fallback to
+// REST: when a Wails runtime is detected and no transport is given, the client
+// is the Wails one, so a desktop caller passes 'rest' to reach the barrier.
 export async function createBarrierClient(
   transport?: Transport,
   config?: ClientConfig,
