@@ -121,6 +121,27 @@ func TestUpdateTenant_StoresAValidWebAuthnOverride(t *testing.T) {
 	assert.Equal(t, []string{"https://acme.example.com"}, stored.Settings.WebAuthn.RPOrigins)
 }
 
+// TestUpdateTenant_NullClearsTheWebAuthnOverride proves an explicit null
+// clears the override and that an update that does not name it keeps it.
+func TestUpdateTenant_NullClearsTheWebAuthnOverride(t *testing.T) {
+	handler, tenants := newRealTenantManagerHandler(t)
+	stored := func(body string) iam.TenantSettings {
+		w := putTenant(handler, "acme", body)
+		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+		tenant, err := tenants.GetTenant(context.Background(), "acme")
+		require.NoError(t, err)
+		return tenant.Settings
+	}
+
+	require.NotNil(t, stored(`{"settings":{"webauthn":{"rp_id":"acme.example.com"}}}`).WebAuthn)
+	kept := stored(`{"settings":{"max_users":7}}`)
+	require.NotNil(t, kept.WebAuthn)
+	assert.Equal(t, "acme.example.com", kept.WebAuthn.RPID)
+	cleared := stored(`{"settings":{"webauthn":null}}`)
+	assert.Nil(t, cleared.WebAuthn)
+	assert.Equal(t, 7, cleared.MaxUsers)
+}
+
 // TestUpdateTenant_KeepsTheSettingsItDoesNotName proves an update of one
 // setting keeps the others, and that a present 0 is applied.
 func TestUpdateTenant_KeepsTheSettingsItDoesNotName(t *testing.T) {

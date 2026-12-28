@@ -1463,7 +1463,7 @@ func refuseUnstoredTenantFields(args map[string]interface{}) error {
 	)
 }
 
-// The operations a TenantArgsError names.
+// The operations a tenantArgsError names.
 const (
 	tenantCreateOp = "iam.tenant.create"
 	tenantUpdateOp = "iam.tenant.update"
@@ -1473,36 +1473,37 @@ const (
 // value that reads as a number or a boolean stays the string the caller sent.
 var tenantTextSettings = []string{"display_name", "sandbox_policy", "authz_mode"}
 
-// TenantArgsError reports a tenant create or update argument that does not
+// tenantArgsError reports a tenant create or update argument that does not
 // decode. It classifies as invalid input.
-type TenantArgsError struct {
-	Op    string
-	Field string
-	Cause error
+type tenantArgsError struct {
+	op    string
+	field string
+	cause error
 }
 
 // Error implements the error interface.
-func (e *TenantArgsError) Error() string {
-	msg := e.Op + ": invalid " + e.Field
-	if e.Cause == nil {
+func (e *tenantArgsError) Error() string {
+	msg := e.op + ": invalid " + e.field
+	if e.cause == nil {
 		return msg + ": expected a JSON object"
 	}
-	return msg + ": " + e.Cause.Error()
+	return msg + ": " + e.cause.Error()
 }
 
 // Unwrap returns the decode error.
-func (e *TenantArgsError) Unwrap() error {
-	return e.Cause
+func (e *tenantArgsError) Unwrap() error {
+	return e.cause
 }
 
 // ErrorCode classifies the error as invalid input for the MCP tool result.
-func (e *TenantArgsError) ErrorCode() qberrors.ErrorCode {
+func (e *tenantArgsError) ErrorCode() qberrors.ErrorCode {
 	return qberrors.ErrInvalidInput
 }
 
 // decodeTenantObject decodes the object argument field into dst and reports
 // whether the caller sent it. Numbers and booleans sent as strings are
-// converted first, because the SDK sends settings as strings.
+// converted first, because the SDK sends settings as strings. A key that names
+// no field is refused, so a caller is never told a dropped value was stored.
 func decodeTenantObject(args map[string]interface{}, op, field string, dst interface{}) (bool, error) {
 	raw := args[field]
 	if raw == nil {
@@ -1510,7 +1511,7 @@ func decodeTenantObject(args map[string]interface{}, op, field string, dst inter
 	}
 	obj, ok := raw.(map[string]interface{})
 	if !ok {
-		return false, &TenantArgsError{Op: op, Field: field}
+		return false, &tenantArgsError{op: op, field: field}
 	}
 	converted := convertStringNumerics(obj)
 	for _, key := range tenantTextSettings {
@@ -1518,10 +1519,29 @@ func decodeTenantObject(args map[string]interface{}, op, field string, dst inter
 			converted[key] = text
 		}
 	}
-	if err := parseJSONObject(converted, dst); err != nil {
-		return false, &TenantArgsError{Op: op, Field: field, Cause: err}
+	data, err := json.Marshal(converted)
+	if err != nil {
+		return false, &tenantArgsError{op: op, field: field, cause: err}
+	}
+	if _, isUpdate := dst.(*iam.TenantSettingsUpdate); isUpdate {
+		// The update decodes itself, which a strict decoder does not reach
+		// into: check the keys against the settings they name.
+		if err := decodeKnownFields(data, &iam.TenantSettings{}); err != nil {
+			return false, &tenantArgsError{op: op, field: field, cause: err}
+		}
+	}
+	if err := decodeKnownFields(data, dst); err != nil {
+		return false, &tenantArgsError{op: op, field: field, cause: err}
 	}
 	return true, nil
+}
+
+// decodeKnownFields decodes data into dst and refuses a key dst has no field
+// for.
+func decodeKnownFields(data []byte, dst interface{}) error {
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	return decoder.Decode(dst)
 }
 
 // tenantManagerAccessor is the part of the QuicBaaS service that gives access
