@@ -23,6 +23,6 @@ Acceptance: a test shows a plugin made an authenticated call to an outside host 
 
 Seams: go-xkms `attested-key-release`, `key-ring-namespaces`
 
-Depends on `plugin-host`, `plugin-capabilities`, `plugin-egress`, `plugin-data`, `plugin-kit`, `secrets` and `service-principals`
+Depends on `plugin-host`, `plugin-capabilities`, `plugin-egress`, `plugin-data`, `plugin-kit`, `secrets`, `service-principals` and `measured-launch` (a secret with a release condition)
 
 Plan: [plans/3814.md](../plans/3814.md)
