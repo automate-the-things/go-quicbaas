@@ -29,7 +29,9 @@ services:
     volumes:
       - ../../test/integration/quicbaas-agents.yaml:/etc/quicbaas/quicbaas.yaml:ro
       - ../../test/integration/certs:/etc/quicbaas/certs:ro
-    command: ["/usr/local/bin/quicbaasd", "node", "--config", "/etc/quicbaas/quicbaas.yaml"]
+    # Standalone: `quicbaasd init` marks the data directory standalone, and a
+    # Raft node refuses a directory initialised that way.
+    command: ["/usr/local/bin/quicbaasd", "start", "--config", "/etc/quicbaas/quicbaas.yaml", "--data-dir", "/data"]
     networks:
       agents-net:
         # The name the fixture certificate of node1 carries.
