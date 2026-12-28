@@ -83,14 +83,6 @@ func tpmPolicyHandler(method string) handlerFunc {
 // kept; otherwise the in-process caller is bound as an identity of the
 // tenantctx tenant, so go-xkms scopes it to that tenant; and a context with
 // neither is refused as unauthenticated, never sent to go-xkms.
-// tpmPolicyCaller returns the context the TPM-policy verbs pass to go-xkms.
-// go-xkms reads the caller only from the go-qrdb identity
-// (qrdbsdk.IdentityFromContext), never from the tenantctx tenant the
-// embedded transport binds, and treats a context with no identity as
-// platform scope (or dereferences it). So an existing go-qrdb identity is
-// kept; otherwise the in-process caller is bound as an identity of the
-// tenantctx tenant, so go-xkms scopes it to that tenant; and a context with
-// neither is refused as unauthenticated, never sent to go-xkms.
 //
 // The in-process system caller is not bound to a tenant. go-xkms binds every
 // policy verb to the caller's own tenant, the system tenant's included
@@ -126,6 +118,10 @@ func tpmPolicyTargetTenant(req interface{}) string {
 			return r.TenantID
 		}
 	case *xkmstransport.TPMPolicyRequest:
+		if r != nil {
+			return r.TenantID
+		}
+	case *xkmstransport.TPMPolicyUpdateRequest:
 		if r != nil {
 			return r.TenantID
 		}
@@ -165,21 +161,21 @@ func routeTPMPolicy(ctx context.Context, svc xkmstransport.TPMPolicyService, met
 			return nil, err
 		}
 		return tpmPolicyResult(svc.TPMPolicyCreate(ctx, r))
-	case "TPMPolicyGet", "TPMPolicyUpdate", "TPMPolicyRevoke":
+	case "TPMPolicyGet", "TPMPolicyRevoke":
 		r, err := tpmPolicyAs[xkmstransport.TPMPolicyRequest](method, req)
 		if err != nil {
 			return nil, err
 		}
-		switch method {
-		case "TPMPolicyGet":
+		if method == "TPMPolicyGet" {
 			return tpmPolicyResult(svc.TPMPolicyGet(ctx, r))
-		case "TPMPolicyUpdate":
-			// The SDK's update names a policy and re-captures every branch;
-			// the branch update from signed reference values is not offered.
-			return tpmPolicyResult(svc.TPMPolicyUpdate(ctx, &xkmstransport.TPMPolicyUpdateRequest{TenantID: r.TenantID, Name: r.Name}))
-		default:
-			return tpmPolicyResult(svc.TPMPolicyRevoke(ctx, r))
 		}
+		return tpmPolicyResult(svc.TPMPolicyRevoke(ctx, r))
+	case "TPMPolicyUpdate":
+		r, err := tpmPolicyAs[xkmstransport.TPMPolicyUpdateRequest](method, req)
+		if err != nil {
+			return nil, err
+		}
+		return tpmPolicyResult(svc.TPMPolicyUpdate(ctx, r))
 	case "TPMPolicyList":
 		r, err := tpmPolicyAs[xkmstransport.TPMPolicyListRequest](method, req)
 		if err != nil {

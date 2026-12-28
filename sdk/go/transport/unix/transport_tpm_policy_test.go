@@ -32,9 +32,9 @@ type tpmPolicyServer struct {
 	updates []tpmPolicyUpdateCall
 }
 
-// tpmPolicyUpdateCall is the tenant and name one TPMPolicyUpdate call carried.
+// tpmPolicyUpdateCall is what one TPMPolicyUpdate call carried.
 type tpmPolicyUpdateCall struct {
-	tenant, name string
+	tenant, name, branch, reference string
 }
 
 func (s *tpmPolicyServer) TPMPolicyList(_ context.Context, req *xkmspb.TPMPolicyListRequest) (*xkmspb.TPMPolicyListResponse, error) {
@@ -44,9 +44,12 @@ func (s *tpmPolicyServer) TPMPolicyList(_ context.Context, req *xkmspb.TPMPolicy
 	return &xkmspb.TPMPolicyListResponse{Policies: []*xkmspb.TPMPolicy{{Name: "policy-a"}}}, nil
 }
 
-func (s *tpmPolicyServer) TPMPolicyUpdate(_ context.Context, req *xkmspb.TPMPolicyRequest) (*xkmspb.TPMPolicy, error) {
+func (s *tpmPolicyServer) TPMPolicyUpdate(_ context.Context, req *xkmspb.TPMPolicyUpdateRequest) (*xkmspb.TPMPolicy, error) {
 	s.mu.Lock()
-	s.updates = append(s.updates, tpmPolicyUpdateCall{tenant: req.GetTenantId(), name: req.GetName()})
+	s.updates = append(s.updates, tpmPolicyUpdateCall{
+		tenant: req.GetTenantId(), name: req.GetName(),
+		branch: req.GetBranch(), reference: string(req.GetReferenceValues()),
+	})
 	s.mu.Unlock()
 	if s.updateErr != nil {
 		return nil, s.updateErr
@@ -163,12 +166,12 @@ func TestTPMPolicy_Unix_UpdateReachesKeystoreService(t *testing.T) {
 			tr := startTPMPolicyServer(t, tt.fake)
 
 			result, err := tr.Request(context.Background(), "quicbaas.TPMPolicy", "TPMPolicyUpdate",
-				&xkmstransport.TPMPolicyRequest{TenantID: "tenant-a", Name: "policy-a"})
+				&xkmstransport.TPMPolicyUpdateRequest{TenantID: "tenant-a", Name: "policy-a", Branch: "next", ReferenceValues: []byte("corim")})
 
 			tt.fake.mu.Lock()
 			updates := append([]tpmPolicyUpdateCall(nil), tt.fake.updates...)
 			tt.fake.mu.Unlock()
-			wantCall := tpmPolicyUpdateCall{tenant: "tenant-a", name: "policy-a"}
+			wantCall := tpmPolicyUpdateCall{tenant: "tenant-a", name: "policy-a", branch: "next", reference: "corim"}
 			if len(updates) != 1 || updates[0] != wantCall {
 				t.Fatalf("TPMPolicyUpdate calls saw %+v (error %v), want one %+v", updates, err, wantCall)
 			}

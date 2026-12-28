@@ -147,7 +147,7 @@ func (h *securityRESTHandler) tpmPolicyList(ctx context.Context, req interface{}
 		tpmPoliciesPath+tpmTenantQuery(r.TenantID), nil)
 }
 
-// tpmPolicyAction posts a named-policy action (update, revoke, verify);
+// tpmPolicyAction posts a named-policy action (revoke, verify);
 // go-xkms reads the tenant from the body and the name from the path.
 func tpmPolicyAction[T any](h *securityRESTHandler, ctx context.Context, method, action string, req interface{}) (interface{}, error) {
 	r, err := tpmNamedRequest(method, req)
@@ -158,7 +158,15 @@ func tpmPolicyAction[T any](h *securityRESTHandler, ctx context.Context, method,
 }
 
 func (h *securityRESTHandler) tpmPolicyUpdate(ctx context.Context, req interface{}) (interface{}, error) {
-	return tpmPolicyAction[xkmstransport.TPMPolicy](h, ctx, "TPMPolicyUpdate", "update", req)
+	r, ok := req.(*xkmstransport.TPMPolicyUpdateRequest)
+	if !ok || r == nil {
+		return nil, tpmPolicyBadRequest("TPMPolicyUpdate", "*xkmstransport.TPMPolicyUpdateRequest")
+	}
+	if r.Name == "" {
+		return nil, errors.NewInvalidInput(tpmPolicyOp("TPMPolicyUpdate"), "policy name is required")
+	}
+	return tpmPolicyDo[xkmstransport.TPMPolicy](h, ctx, "TPMPolicyUpdate", http.MethodPost,
+		tpmPolicyNamePath(r.Name, "/update"), r)
 }
 
 func (h *securityRESTHandler) tpmPolicyRevoke(ctx context.Context, req interface{}) (interface{}, error) {

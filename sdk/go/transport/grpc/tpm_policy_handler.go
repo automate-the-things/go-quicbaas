@@ -75,20 +75,22 @@ func (h *tpmPolicyHandler) handleRequest(ctx context.Context, method string, req
 		}
 		resp, err := h.svc.TPMPolicyCreate(ctx, r)
 		return tpmPolicyResult(method, resp, err)
-	case "TPMPolicyGet", "TPMPolicyUpdate", "TPMPolicyRevoke":
+	case "TPMPolicyUpdate":
+		r, err := tpmPolicyAs[xkmstransport.TPMPolicyUpdateRequest](method, req)
+		if err != nil {
+			return nil, err
+		}
+		resp, err := h.svc.TPMPolicyUpdate(ctx, r)
+		return tpmPolicyResult(method, resp, err)
+	case "TPMPolicyGet", "TPMPolicyRevoke":
 		r, err := tpmPolicyAs[xkmstransport.TPMPolicyRequest](method, req)
 		if err != nil {
 			return nil, err
 		}
 		var resp *xkmstransport.TPMPolicy
-		switch method {
-		case "TPMPolicyGet":
+		if method == "TPMPolicyGet" {
 			resp, err = h.svc.TPMPolicyGet(ctx, r)
-		case "TPMPolicyUpdate":
-			// The SDK's update names a policy and re-captures every branch;
-			// the branch update from signed reference values is not offered.
-			resp, err = h.svc.TPMPolicyUpdate(ctx, &xkmstransport.TPMPolicyUpdateRequest{TenantID: r.TenantID, Name: r.Name})
-		default:
+		} else {
 			resp, err = h.svc.TPMPolicyRevoke(ctx, r)
 		}
 		return tpmPolicyResult(method, resp, err)
