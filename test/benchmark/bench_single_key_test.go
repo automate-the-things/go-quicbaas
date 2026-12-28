@@ -14,7 +14,6 @@
 package benchmark
 
 import (
-	"context"
 	"fmt"
 	"testing"
 	"time"
@@ -57,8 +56,8 @@ func benchmarkReadLatency(b *testing.B, s *embeddedServer, valueSize int) {
 }
 
 // BenchmarkReadLatencyConsistency measures the two ways the server reads a
-// key: a linearizable read goes to the store, an eventual read of a key that
-// was just written comes from the cache.
+// key: a linearizable read goes to the store, an eventual read of a key the
+// cache holds comes from the cache.
 func BenchmarkReadLatencyConsistency(b *testing.B) {
 	s := startEmbeddedServer(b)
 	for _, level := range []struct {
@@ -71,6 +70,7 @@ func BenchmarkReadLatencyConsistency(b *testing.B) {
 		b.Run(level.name, func(b *testing.B) {
 			const numKeys = 100
 			s.populate(b, 0, numKeys, generateTestData(1024))
+			s.warm(b, numKeys)
 			measureLatency(b, func(i int) error {
 				_, err := s.getAt(b.Context(), uint64(i%numKeys), level.value)
 				return err
@@ -153,11 +153,7 @@ func BenchmarkWarmCacheRead(b *testing.B) {
 	const numKeys = 100 // fits in the cache
 	s := startEmbeddedServer(b)
 	s.populate(b, 0, numKeys, generateTestData(1024))
-	for id := range uint64(numKeys) {
-		if _, err := s.getCached(context.Background(), id); err != nil {
-			b.Fatalf("warm the cache with key %d: %v", id, err)
-		}
-	}
+	s.warm(b, numKeys)
 	before := s.cacheStats(b)
 
 	measureLatency(b, func(i int) error {
