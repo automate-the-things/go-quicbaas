@@ -39,3 +39,13 @@ func TestOrchestrationExamples_TrackNoRunOutput(t *testing.T) {
 		t.Errorf("%d files of an example run's output are tracked, the first is %s", len(files), files[0])
 	}
 }
+
+// api/openapi holds the document generated from the REST route table and no
+// hand-written one, which nothing would check against the routes (#4069).
+func TestOpenAPIDirectory_HoldsOnlyTheGeneratedDocument(t *testing.T) {
+	const generated = "api/openapi/quicbaas-v1.yaml"
+	files := trackedFiles(t, ":(glob)api/openapi/**/*.yaml")
+	if len(files) != 1 || files[0] != generated {
+		t.Errorf("api/openapi tracks the documents %v, want only %s", files, generated)
+	}
+}

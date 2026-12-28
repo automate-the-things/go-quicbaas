@@ -2,7 +2,7 @@
 
 > **Status: NORMATIVE** · Last verified: 2026-12-23
 
-This directory holds the OpenAPI 3.0 documents of the QuicBaaS REST API. The
+This directory holds the OpenAPI 3.0 document of the QuicBaaS REST API. The
 API reference, with every capability on every transport, is
 [docs/multiprotocol-api/api.md](../../docs/multiprotocol-api/api.md).
 
@@ -18,10 +18,6 @@ API reference, with every capability on every transport, is
   serves the document generated from its own route table at
   `/docs/openapi.yaml`, so a build with a feature tag (such as `rag`) serves
   that tag's routes too.
-- `vector.yaml` is a hand-written document of a vector API. It is not generated
-  and not checked against the route table, and its paths (`/namespaces/...`)
-  are not the server's routes. The vector routes the server has are in
-  `quicbaas-v1.yaml` under `/api/v1/vector`.
 
 ## Viewing the documentation
 
