@@ -164,6 +164,7 @@ func adminBearer(t *testing.T) string {
 // provisioning and the system-admin posture checks.
 func tenantAdminBearer(t *testing.T, tenantID string) string {
 	t.Helper()
+	unsealSystemBarrier(t)
 	token := helpers.AuthTenantAdmin(t, restBaseURL(), tenantID)
 	require.NotEmptyf(t, token, "tenant-admin bearer for %s must not be empty", tenantID)
 	return token
