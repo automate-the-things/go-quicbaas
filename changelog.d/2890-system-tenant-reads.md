@@ -8,6 +8,14 @@
   account that holds only the tenant's administrator role, while the tenant
   has no active owner (#2890). Provisioning a tenant that already has an
   active owner is refused with 403.
+- An active user who is the tenant's administrator through a role binding
+  counts as its owner, and another tenant's administrator role is refused in
+  a first-owner invite (#2890). A certificate-mode provision checks for an
+  owner again after the certificate is enrolled, and deletes the
+  administrator it created when one has appeared.
+- `POST /api/v1/vector/admin/export/{namespace}` answers 413 when the export
+  would hold more than 256 MiB in memory (#2890). Use `metadata_filters` to
+  export a large namespace in parts.
 
 ### Changed
 
@@ -25,8 +33,8 @@
   - `/roles/`: `roles:list`, `roles:read`, `roles:create`, `roles:update` or
     `roles:delete`. Reconciling the built-in roles takes `roles:create`.
 - The gRPC methods for applications, policies and identity providers, and the
-  MCP tools for policies and for reading, listing and deleting identity
-  providers, take the same grants as those REST routes (#2890).
+  MCP tools for applications, policies and for reading, listing and deleting
+  identity providers, take the same grants as those REST routes (#2890).
 - The built-in tenant administrator role holds the new `apps:*`, `policies:*`
   and `identity_providers:*` grants, and existing tenants get them at the next
   start (#2890). Add them to a custom role that manages these resources.
