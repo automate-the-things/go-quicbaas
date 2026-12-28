@@ -37,10 +37,12 @@ func TestE2E_HookReceiver_TaskCreated(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
+	tenantID := operatorTenantID(t)
+
 	// POST a task-created hook event to the orchestrator webhook endpoint.
 	hookPayload := map[string]interface{}{
 		"event_type": "task.created",
-		"tenant_id":  "hook-tenant-created",
+		"tenant_id":  tenantID,
 		"task": map[string]interface{}{
 			"subject":   "Hook-created task",
 			"team_name": "backend-team",
@@ -54,33 +56,33 @@ func TestE2E_HookReceiver_TaskCreated(t *testing.T) {
 	require.NoError(t, err, "POST hook event should succeed")
 	defer resp.Body.Close()
 
-	// The hook endpoint should accept the event.
-	assert.True(t,
-		resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusAccepted,
-		"hook endpoint should return 200 or 202, got %d", resp.StatusCode)
+	require.Equal(t, http.StatusAccepted, resp.StatusCode, "hook endpoint should return 202")
+
+	// The answer is the created task.
+	var created orchestration.Task
+	require.NoError(t, json.NewDecoder(resp.Body).Decode(&created), "decode the created task")
+	require.NotEmpty(t, created.ID, "created task must have an ID")
 
 	// Verify the task was stored by listing tasks for the tenant.
 	var listResult struct {
 		Tasks []orchestration.Task `json:"tasks"`
 	}
-	listResp, err := getJSON(ctx, env.quicbaasURL+"/api/v1/orchestrator/tasks?tenant_id=hook-tenant-created", &listResult)
+	listResp, err := getJSON(ctx, env.quicbaasURL+"/api/v1/orchestrator/tasks?tenant_id="+tenantID, &listResult)
 	require.NoError(t, err, "GET tasks should succeed")
-	if listResp.Body != nil {
-		defer listResp.Body.Close()
-	}
+	require.Equal(t, http.StatusOK, listResp.StatusCode, "GET tasks should return 200")
 
-	if listResp.StatusCode == http.StatusOK {
-		found := false
-		for _, task := range listResult.Tasks {
-			if task.Subject == "Hook-created task" {
-				found = true
-				assert.Equal(t, "backend-team", task.TeamName)
-				assert.Equal(t, orchestration.TaskStatusPending, task.Status)
-				break
-			}
+	found := false
+	for _, task := range listResult.Tasks {
+		if task.ID == created.ID {
+			found = true
+			assert.Equal(t, "Hook-created task", task.Subject)
+			assert.Equal(t, "backend-team", task.TeamName)
+			assert.Equal(t, orchestration.TaskStatusPending, task.Status)
+			assert.Equal(t, "webhook", task.Metadata["source"])
+			break
 		}
-		assert.True(t, found, "hook-created task should be retrievable")
 	}
+	require.True(t, found, "hook-created task should be retrievable")
 }
 
 // TestE2E_HookReceiver_TaskCompleted verifies that a hook event for task
@@ -91,15 +93,18 @@ func TestE2E_HookReceiver_TaskCompleted(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
+	tenantID := operatorTenantID(t)
+
 	// First create a task via the API.
 	createPayload := map[string]interface{}{
-		"tenant_id": "hook-tenant-completed",
+		"tenant_id": tenantID,
 		"subject":   "Task to complete via hook",
 		"team_name": "qa-team",
 	}
 	createResp, err := postJSON(ctx, env.quicbaasURL+"/api/v1/orchestrator/tasks", createPayload)
 	require.NoError(t, err, "create task should succeed")
 	defer createResp.Body.Close()
+	require.Equal(t, http.StatusCreated, createResp.StatusCode, "create task should return 201")
 
 	var createdTask orchestration.Task
 	decodeErr := json.NewDecoder(createResp.Body).Decode(&createdTask)
@@ -111,7 +116,7 @@ func TestE2E_HookReceiver_TaskCompleted(t *testing.T) {
 	claimPayload := map[string]interface{}{
 		"agent_id": "agent-hook-test",
 	}
-	claimURL := env.quicbaasURL + "/api/v1/orchestrator/tasks/" + createdTask.ID + "/claim?tenant_id=hook-tenant-completed"
+	claimURL := env.quicbaasURL + "/api/v1/orchestrator/tasks/" + createdTask.ID + "/claim?tenant_id=" + tenantID
 	claimResp, err := postJSON(ctx, claimURL, claimPayload)
 	require.NoError(t, err, "claim task should succeed")
 	defer claimResp.Body.Close()
@@ -121,7 +126,7 @@ func TestE2E_HookReceiver_TaskCompleted(t *testing.T) {
 	// POST a task-completed hook event.
 	hookPayload := map[string]interface{}{
 		"event_type": "task.completed",
-		"tenant_id":  "hook-tenant-completed",
+		"tenant_id":  tenantID,
 		"task_id":    createdTask.ID,
 		"result": map[string]interface{}{
 			"output": "completed via webhook hook",
@@ -132,13 +137,22 @@ func TestE2E_HookReceiver_TaskCompleted(t *testing.T) {
 	require.NoError(t, err, "POST completion hook should succeed")
 	defer resp.Body.Close()
 
-	assert.True(t,
-		resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusAccepted,
-		"hook endpoint should return 200 or 202, got %d", resp.StatusCode)
+	require.Equal(t, http.StatusAccepted, resp.StatusCode, "hook endpoint should return 202")
+
+	var answer struct {
+		TaskID    string `json:"task_id"`
+		Completed bool   `json:"completed"`
+	}
+	require.NoError(t, json.NewDecoder(resp.Body).Decode(&answer), "decode the hook answer")
+	require.Equal(t, createdTask.ID, answer.TaskID)
+	require.True(t, answer.Completed, "the hook should report the task completed")
+
+	requireTaskCompleted(ctx, t, tenantID, createdTask.ID, "completed via webhook hook")
 }
 
 // TestE2E_HookReceiver_TeammateIdle verifies that posting an idle event
-// is accepted by the hook endpoint and triggers a broadcast.
+// is acknowledged by the hook endpoint, which answers with the agent and the
+// number of pending tasks.
 func TestE2E_HookReceiver_TeammateIdle(t *testing.T) {
 	requireQuicBaaS(t)
 
@@ -147,7 +161,7 @@ func TestE2E_HookReceiver_TeammateIdle(t *testing.T) {
 
 	hookPayload := map[string]interface{}{
 		"event_type": "teammate.idle",
-		"tenant_id":  "hook-tenant-idle",
+		"tenant_id":  operatorTenantID(t),
 		"agent_id":   "agent-idle-01",
 		"metadata": map[string]string{
 			"capabilities": "golang,testing",
@@ -158,21 +172,28 @@ func TestE2E_HookReceiver_TeammateIdle(t *testing.T) {
 	require.NoError(t, err, "POST idle hook should succeed")
 	defer resp.Body.Close()
 
-	// The idle event should be accepted.
-	assert.True(t,
-		resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusAccepted,
-		"hook endpoint should return 200 or 202 for idle event, got %d", resp.StatusCode)
+	require.Equal(t, http.StatusAccepted, resp.StatusCode, "hook endpoint should return 202 for idle event")
+
+	var answer struct {
+		AgentID      string `json:"agent_id"`
+		Acknowledged bool   `json:"acknowledged"`
+		PendingTasks *int   `json:"pending_tasks"`
+	}
+	require.NoError(t, json.NewDecoder(resp.Body).Decode(&answer), "decode the hook answer")
+	require.Equal(t, "agent-idle-01", answer.AgentID)
+	require.True(t, answer.Acknowledged, "the idle event should be acknowledged")
+	require.NotNil(t, answer.PendingTasks, "the answer must hold pending_tasks")
 }
 
-// TestE2E_HookReceiver_InvalidPayload verifies that an invalid JSON payload
-// returns an appropriate error status code.
+// TestE2E_HookReceiver_InvalidPayload verifies that an empty request body is
+// refused with 400.
 func TestE2E_HookReceiver_InvalidPayload(t *testing.T) {
 	requireQuicBaaS(t)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
-	// Send malformed JSON.
+	// Send an empty body.
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost,
 		env.quicbaasURL+"/api/v1/orchestrator/hooks",
 		http.NoBody)
@@ -180,20 +201,17 @@ func TestE2E_HookReceiver_InvalidPayload(t *testing.T) {
 	req.Header.Set("Content-Type", "application/json")
 
 	// The tenant operator's bearer takes the request past the gate, so the
-	// 4xx below is the handler's answer to the payload and not a 401.
+	// 400 below is the handler's answer to the payload and not a 401.
 	client := helpers.NewTenantOperatorHTTPClient(t, 10*time.Second)
 	resp, err := client.Do(req)
 	require.NoError(t, err, "POST with empty body should complete")
 	defer resp.Body.Close()
 
-	// Expect a 4xx error for invalid payload.
-	assert.True(t,
-		resp.StatusCode >= 400 && resp.StatusCode < 500,
-		"invalid payload should return 4xx, got %d", resp.StatusCode)
+	require.Equal(t, http.StatusBadRequest, resp.StatusCode, "an empty body should return 400")
 }
 
-// TestE2E_HookReceiver_MissingFields verifies that a hook event with missing
-// required fields returns a validation error.
+// TestE2E_HookReceiver_MissingFields verifies that a hook event without the
+// required event_type is refused with 400.
 func TestE2E_HookReceiver_MissingFields(t *testing.T) {
 	requireQuicBaaS(t)
 
@@ -202,7 +220,7 @@ func TestE2E_HookReceiver_MissingFields(t *testing.T) {
 
 	// Send a hook event missing the required event_type field.
 	hookPayload := map[string]interface{}{
-		"tenant_id": "hook-tenant-missing",
+		"tenant_id": operatorTenantID(t),
 		// event_type is intentionally omitted.
 	}
 
@@ -210,8 +228,5 @@ func TestE2E_HookReceiver_MissingFields(t *testing.T) {
 	require.NoError(t, err, "POST hook with missing fields should complete")
 	defer resp.Body.Close()
 
-	// Expect a 4xx validation error.
-	assert.True(t,
-		resp.StatusCode >= 400 && resp.StatusCode < 500,
-		"missing required fields should return 4xx, got %d", resp.StatusCode)
+	require.Equal(t, http.StatusBadRequest, resp.StatusCode, "a missing event_type should return 400")
 }

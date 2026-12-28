@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/measure"
 )
 
@@ -198,11 +199,11 @@ func TestFleetAdmission_AnUnreadSignalLeavesNoRoom(t *testing.T) {
 	if got := admission.MeasuredRoom(nil); got != 0 {
 		t.Errorf("MeasuredRoom(nil) = %d, want 0", got)
 	}
-	unread := []func(*HostMetrics){
-		func(m *HostMetrics) { m.CPUUtilization = measure.Unread() },
-		func(m *HostMetrics) { m.CPUCount = measure.Unread() },
-		func(m *HostMetrics) { m.MemTotalBytes = measure.Unread() },
-		func(m *HostMetrics) { m.MemAvailableBytes = measure.Unread() },
+	unread := []func(*fleetregistry.HostMetrics){
+		func(m *fleetregistry.HostMetrics) { m.CPUUtilization = measure.Unread() },
+		func(m *fleetregistry.HostMetrics) { m.CPUCount = measure.Unread() },
+		func(m *fleetregistry.HostMetrics) { m.MemTotalBytes = measure.Unread() },
+		func(m *fleetregistry.HostMetrics) { m.MemAvailableBytes = measure.Unread() },
 	}
 	for i, clear := range unread {
 		sample := healthyHostMetrics(now)

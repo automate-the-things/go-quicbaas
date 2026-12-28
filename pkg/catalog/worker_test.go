@@ -444,6 +444,10 @@ func (m *mockBackendManager) RegisterBackend(name string, cfg *BackendConfig) er
 	return nil
 }
 
+func (m *mockBackendManager) ReplaceBackend(string, *BackendConfig) error { return nil }
+
+func (m *mockBackendManager) SetBackendAttributes(string, bool, StorageTier) error { return nil }
+
 func (m *mockBackendManager) UnregisterBackend(name string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()

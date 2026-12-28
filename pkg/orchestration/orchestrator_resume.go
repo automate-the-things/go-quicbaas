@@ -185,6 +185,15 @@ func (s *agentServiceImpl) LoadPersistedSessions(ctx context.Context) error {
 	// hands each record a context scoped to its owner.
 	err := s.eachSessionRecord(ctx, func(tenantCtx context.Context, record *SessionRecord) {
 		if record.Status == SessionStateClosed {
+			// A tombstone is not restored, but its log is made to agree with
+			// it: a conclusion whose log transition failed under an earlier
+			// daemon has no other path to its ending (#201). A repair that
+			// fails is logged and retried by the next boot or CloseSession;
+			// it does not hold the rest of the boot back.
+			if repairErr := s.repairConcludedLog(tenantCtx, record); repairErr != nil {
+				s.logger.Warnf("orchestration: session %s is closed and its log could not be ended: %s",
+					record.SessionID, repairErr.Error())
+			}
 			return
 		}
 
@@ -402,6 +411,10 @@ func (s *agentServiceImpl) resumeSession(
 	}
 	spawn.TrustLevel = trustLevel
 
+	if launchErr := s.authorizeRelaunch(ctx, backend, record, spawn); launchErr != nil {
+		return launchErr
+	}
+
 	result, err := resumer.Resume(ctx, &ResumeRequest{
 		SessionID:  sessionID,
 		Spawn:      spawn,
@@ -414,6 +427,25 @@ func (s *agentServiceImpl) resumeSession(
 	mem.resumable.Store(false)
 	s.markSessionResumed(ctx, record, result)
 	return nil
+}
+
+// authorizeRelaunch authorizes a replacement container as a spawn's is, on the
+// mounts and network it is launched with: a mount or network the tenant's
+// policy has stopped admitting since the session started is refused here
+// rather than bound again. Every path that relaunches a recorded session —
+// resumeSession and account rotation's rotateByResume — runs it before any
+// side effect. An untenanted caller relaunches under the record's tenant.
+func (s *agentServiceImpl) authorizeRelaunch(ctx context.Context, backend AgentBackend, record *SessionRecord, spawn *SpawnRequest) error {
+	launchCtx := ctx
+	if TenantFromContext(ctx) == "" && record.TenantID != SystemTenantID {
+		launchCtx = ContextWithTenant(ctx, record.TenantID)
+	}
+	_, err := s.authorizeSandboxLaunch(launchCtx, backend, sandboxLaunch{
+		extraMounts: spawn.ExtraMounts,
+		workDir:     spawn.WorkDir,
+		mode:        spawn.SandboxMode,
+	})
+	return err
 }
 
 // markSessionResumed records a successful resume on both the durable record

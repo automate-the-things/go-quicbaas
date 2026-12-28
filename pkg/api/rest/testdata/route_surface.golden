@@ -322,9 +322,7 @@ HEAD /acme/directory
 HEAD /acme/new-nonce
 HEAD /api/v1/metrics/
 HEAD /api/v1/objects/*
-LOCK /api/v1/metrics/
 LOCK /api/v1/state/{name}
-LOCK /ui/*
 HEAD /api/v1/xkms/certs/{id}
 HEAD /ui/*
 HEAD /v2
@@ -714,6 +712,4 @@ GET /api/v1/scheduler/placements/{id}
 DELETE /api/v1/scheduler/placements/{id}
 GET /api/v1/scheduler/remote-runs
 POST /api/v1/scheduler/remote-runs/complete
-UNLOCK /api/v1/metrics/
 UNLOCK /api/v1/state/{name}
-UNLOCK /ui/*

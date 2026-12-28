@@ -125,10 +125,7 @@ func TestGRPCExportKey(t *testing.T) {
 			RetainOldVersion: true,
 		}
 		_, err := client.KMSRotateKey(ctx, rotateReq)
-		if err != nil {
-			t.Logf("Key rotation not supported, skipping version export test: %v", err)
-			return
-		}
+		require.NoError(t, err, "RotateKey should succeed for an AES-256-GCM key")
 
 		req := &service.ExportKeyRequest{
 			KeyID:             exportableKeyID,
@@ -230,10 +227,7 @@ func TestGRPCUnwrapKey(t *testing.T) {
 		}
 
 		encResp, err := client.KMSEncrypt(ctx, encReq)
-		if err != nil {
-			t.Logf("Encryption with unwrapped key not available: %v", err)
-			return
-		}
+		require.NoError(t, err, "the unwrapped key should encrypt")
 
 		decReq := &service.DecryptRequest{
 			KeyID:      unwrapResp.KeyID,
@@ -479,10 +473,7 @@ func TestGRPCSafetyCheck(t *testing.T) {
 				Plaintext: plaintext,
 			}
 			_, err := client.KMSEncrypt(ctx, encReq)
-			if err != nil {
-				t.Logf("Encryption failed: %v", err)
-				break
-			}
+			require.NoError(t, err, "encryption %d should succeed", i)
 		}
 
 		// Check safety
