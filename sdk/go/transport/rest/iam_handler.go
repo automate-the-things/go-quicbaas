@@ -34,6 +34,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/internal/bodysecret"
 	sdktransport "github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport/internal/graceperiod"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport/internal/iamlist"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport/internal/policyloaderror"
 )
 
@@ -173,8 +174,19 @@ func (h *iamRESTHandler) handleUserRequest(ctx context.Context, method string, r
 		return h.doRequest(ctx, http.MethodDelete, "/api/v1/tenants/"+tenantID+"/users/"+userID, nil)
 
 	case "List":
-		// GET /api/v1/tenants/{tenant_id}/users
-		return h.doRequest(ctx, http.MethodGet, "/api/v1/tenants/"+tenantID+"/users", nil)
+		// GET /api/v1/tenants/{tenant_id}/users?limit=&offset=
+		page, pageErr := iamlist.FromRequest("iamRESTHandler.handleUserRequest", getMap(reqMap, "request"))
+		if pageErr != nil {
+			return nil, pageErr
+		}
+		query := url.Values{}
+		query.Set("limit", strconv.Itoa(page.Limit()))
+		query.Set("offset", strconv.Itoa(page.Offset))
+		resp, listErr := h.doRequest(ctx, http.MethodGet, "/api/v1/tenants/"+tenantID+"/users?"+query.Encode(), nil)
+		if listErr != nil {
+			return nil, listErr
+		}
+		return page.Trim(resp, "users"), nil
 
 	case "AssignRole":
 		// POST /api/v1/tenants/{tenant_id}/users/{user_id}/roles
@@ -320,8 +332,19 @@ func (h *iamRESTHandler) handleTenantRequest(ctx context.Context, method string,
 		return h.doRequest(ctx, http.MethodDelete, "/api/v1/tenants/"+tenantID, nil)
 
 	case "List":
-		// GET /api/v1/tenants
-		return h.doRequest(ctx, http.MethodGet, "/api/v1/tenants", nil)
+		// GET /api/v1/tenants?limit=&offset=
+		page, pageErr := iamlist.FromRequest("iamRESTHandler.handleTenantRequest", reqMap)
+		if pageErr != nil {
+			return nil, pageErr
+		}
+		query := url.Values{}
+		query.Set("limit", strconv.Itoa(page.Limit()))
+		query.Set("offset", strconv.Itoa(page.Offset))
+		resp, listErr := h.doRequest(ctx, http.MethodGet, "/api/v1/tenants?"+query.Encode(), nil)
+		if listErr != nil {
+			return nil, listErr
+		}
+		return page.Trim(resp, "tenants"), nil
 
 	case "Provision":
 		// POST /api/v1/tenants/{tenant_id}/provision
@@ -388,8 +411,19 @@ func (h *iamRESTHandler) handleRoleRequest(ctx context.Context, method string, r
 		return h.doRequest(ctx, http.MethodDelete, "/api/v1/tenants/"+tenantID+"/roles/"+roleID, nil)
 
 	case "List":
-		// GET /api/v1/tenants/{tenant_id}/roles
-		return h.doRequest(ctx, http.MethodGet, "/api/v1/tenants/"+tenantID+"/roles", nil)
+		// GET /api/v1/tenants/{tenant_id}/roles?limit=&offset=
+		page, pageErr := iamlist.FromRequest("iamRESTHandler.handleRoleRequest", getMap(reqMap, "request"))
+		if pageErr != nil {
+			return nil, pageErr
+		}
+		query := url.Values{}
+		query.Set("limit", strconv.Itoa(page.Limit()))
+		query.Set("offset", strconv.Itoa(page.Offset))
+		resp, listErr := h.doRequest(ctx, http.MethodGet, "/api/v1/tenants/"+tenantID+"/roles?"+query.Encode(), nil)
+		if listErr != nil {
+			return nil, listErr
+		}
+		return page.Trim(resp, "roles"), nil
 
 	case "Reconcile":
 		// POST /api/v1/tenants/{tenant_id}/roles/reconcile
@@ -670,8 +704,8 @@ func (h *iamRESTHandler) handleAppRequest(ctx context.Context, method string, re
 		return h.doRequest(ctx, http.MethodDelete, "/api/v1/tenants/"+tenantID+"/apps/"+clientID, nil)
 
 	case "List":
-		// GET /api/v1/tenants/{tenant_id}/apps
-		return h.doRequest(ctx, http.MethodGet, "/api/v1/tenants/"+tenantID+"/apps", nil)
+		// GET /api/v1/tenants/{tenant_id}/apps?limit=&offset=
+		return h.listAllApps(ctx, tenantID)
 
 	case "RotateSecret":
 		// POST /api/v1/tenants/{tenant_id}/apps/{client_id}/rotate-secret
@@ -684,6 +718,62 @@ func (h *iamRESTHandler) handleAppRequest(ctx context.Context, method string, re
 	default:
 		return nil, errors.NewUnimplemented("iamRESTHandler.handleAppRequest", "unsupported method: "+method)
 	}
+}
+
+// appListPageSize is the page size listAllApps requests: the largest limit
+// the server's ListApps handler accepts.
+const appListPageSize = 1000
+
+// listAllApps reads every page of a tenant's application list. The SDK's
+// App().List has no paging parameter and promises the whole list, while the
+// server returns 100 applications to a request without a limit. The reply
+// carries no total, so the walk ends at a page that is not full or that
+// repeats only applications already read.
+func (h *iamRESTHandler) listAllApps(ctx context.Context, tenantID string) (interface{}, error) {
+	var first map[string]interface{}
+	apps := []interface{}{}
+	seen := map[string]bool{}
+	for offset := 0; ; {
+		query := url.Values{}
+		query.Set("limit", strconv.Itoa(appListPageSize))
+		query.Set("offset", strconv.Itoa(offset))
+		resp, err := h.doRequest(ctx, http.MethodGet, "/api/v1/tenants/"+tenantID+"/apps?"+query.Encode(), nil)
+		if err != nil {
+			return nil, err
+		}
+		reply, _ := resp.(map[string]interface{})
+		page, isList := reply["applications"].([]interface{})
+		if first == nil {
+			if !isList {
+				return resp, nil
+			}
+			first = reply
+		}
+
+		foundNew := false
+		for _, entry := range page {
+			app, _ := entry.(map[string]interface{})
+			if clientID := getString(app, "client_id"); clientID != "" {
+				if seen[clientID] {
+					continue
+				}
+				seen[clientID] = true
+				foundNew = true
+			}
+			apps = append(apps, entry)
+		}
+		offset += len(page)
+		if len(page) < appListPageSize || !foundNew {
+			break
+		}
+	}
+
+	first["applications"] = apps
+	first["total_count"] = len(apps)
+	delete(first, "apps")
+	delete(first, "limit")
+	delete(first, "offset")
+	return first, nil
 }
 
 // handleSessionRequest handles Session service requests.

@@ -61,7 +61,7 @@ func (b *callbackBackend) ToolGuidance() string { return "" }
 func TestRuntime_SetEventForwarder_PromptForwardsEvents(t *testing.T) {
 	rt, err := NewRuntime(RuntimeConfig{
 		Backends: map[string]orchestration.AgentBackend{"acp": &callbackBackend{}},
-		Logger:   &testLogger{t: t},
+		Logger:   newTestLogger(t),
 	})
 	if err != nil {
 		t.Fatalf("NewRuntime: %v", err)

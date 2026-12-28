@@ -57,6 +57,26 @@ var NewServiceModule = apimodule.NewModule
 // module's Embedding facade constructor requires.
 var WithServiceModuleNodeInfo = apimodule.WithNodeInfo
 
+// ServiceModuleRoleNameResolver is the role-store surface the module resolves
+// the system Security Officer role through: "which role is named N in tenant
+// T". The host's qrdb role service satisfies it.
+type ServiceModuleRoleNameResolver = qrdbsdk.RoleNameResolver
+
+// ServiceModuleRole is the stored role a ServiceModuleRoleNameResolver
+// answers with.
+type ServiceModuleRole = qrdbsdk.Role
+
+// ServiceModuleSecurityOfficerRoles returns the role store the module
+// resolves the system Security Officer role through, or nil while none is
+// available.
+type ServiceModuleSecurityOfficerRoles = apimodule.SecurityOfficerRoles
+
+// WithServiceModuleSecurityOfficerRoles wires the role store the module
+// decides a permission reserved for the Security Officer with (the cache
+// flush, shared_state:manage). Without it every call needing such a
+// permission is refused as unavailable, the Security Officer's included.
+var WithServiceModuleSecurityOfficerRoles = apimodule.WithSecurityOfficerRoles
+
 // =============================================================================
 // Module-host seam — mounting a HOST's own ServiceModule
 // =============================================================================

@@ -116,7 +116,7 @@ func buildSpawnServer(t *testing.T, backend orchestration.AgentBackend, identity
 	rt, err := NewRuntime(RuntimeConfig{
 		Backends:      map[string]orchestration.AgentBackend{"acp": backend},
 		SandboxPolicy: orchestration.SandboxPolicyOptIn,
-		Logger:        &testLogger{t: t},
+		Logger:        newTestLogger(t),
 	})
 	if err != nil {
 		t.Fatalf("runtime: %v", err)
@@ -126,7 +126,7 @@ func buildSpawnServer(t *testing.T, backend orchestration.AgentBackend, identity
 	srv, err := NewGRPCSpawnServer(GRPCSpawnServerDeps{
 		Runtime:           rt,
 		BindAddr:          "bufnet",
-		Logger:            &testLogger{t: t},
+		Logger:            newTestLogger(t),
 		InProcessListener: lis,
 	})
 	if err != nil {
@@ -184,7 +184,7 @@ func TestNewGRPCSpawnServer_RequiresRuntime(t *testing.T) {
 	t.Parallel()
 	_, err := NewGRPCSpawnServer(GRPCSpawnServerDeps{
 		BindAddr:        "127.0.0.1:0",
-		Logger:          &testLogger{t: t},
+		Logger:          newTestLogger(t),
 		ServerTLSConfig: testNodeLinkTLS(t),
 	})
 	if !errors.Is(err, ErrSpawnServerNoRuntime) {
@@ -196,7 +196,7 @@ func TestNewGRPCSpawnServer_RequiresLogger(t *testing.T) {
 	t.Parallel()
 	rt, err := NewRuntime(RuntimeConfig{
 		Backends: map[string]orchestration.AgentBackend{"acp": &spawnBackend{}},
-		Logger:   &testLogger{t: t},
+		Logger:   newTestLogger(t),
 	})
 	if err != nil {
 		t.Fatalf("runtime: %v", err)
@@ -214,14 +214,14 @@ func TestNewGRPCSpawnServer_RequiresBindAddrOrListener(t *testing.T) {
 	t.Parallel()
 	rt, err := NewRuntime(RuntimeConfig{
 		Backends: map[string]orchestration.AgentBackend{"acp": &spawnBackend{}},
-		Logger:   &testLogger{t: t},
+		Logger:   newTestLogger(t),
 	})
 	if err != nil {
 		t.Fatalf("runtime: %v", err)
 	}
 	_, err = NewGRPCSpawnServer(GRPCSpawnServerDeps{
 		Runtime: rt,
-		Logger:  &testLogger{t: t},
+		Logger:  newTestLogger(t),
 	})
 	if !errors.Is(err, ErrSpawnServerNoBindAddr) {
 		t.Fatalf("expected ErrSpawnServerNoBindAddr, got %v", err)
@@ -532,7 +532,7 @@ func TestGRPCSpawnServer_SandboxViolationMapsToFailedPrecondition(t *testing.T) 
 	rt, err := NewRuntime(RuntimeConfig{
 		Backends:      map[string]orchestration.AgentBackend{"acp": backend},
 		SandboxPolicy: orchestration.SandboxPolicyOptIn,
-		Logger:        &testLogger{t: t},
+		Logger:        newTestLogger(t),
 	})
 	if err != nil {
 		t.Fatalf("runtime: %v", err)
@@ -542,7 +542,7 @@ func TestGRPCSpawnServer_SandboxViolationMapsToFailedPrecondition(t *testing.T) 
 	srv, err := NewGRPCSpawnServer(GRPCSpawnServerDeps{
 		Runtime:           rt,
 		BindAddr:          "bufnet",
-		Logger:            &testLogger{t: t},
+		Logger:            newTestLogger(t),
 		InProcessListener: lis,
 	})
 	if err != nil {
@@ -611,7 +611,7 @@ func TestGRPCSpawnServer_AddrBeforeStart(t *testing.T) {
 	t.Parallel()
 	rt, err := NewRuntime(RuntimeConfig{
 		Backends: map[string]orchestration.AgentBackend{"acp": &spawnBackend{}},
-		Logger:   &testLogger{t: t},
+		Logger:   newTestLogger(t),
 	})
 	if err != nil {
 		t.Fatalf("runtime: %v", err)
@@ -619,7 +619,7 @@ func TestGRPCSpawnServer_AddrBeforeStart(t *testing.T) {
 	srv, err := NewGRPCSpawnServer(GRPCSpawnServerDeps{
 		Runtime:         rt,
 		BindAddr:        "127.0.0.1:0",
-		Logger:          &testLogger{t: t},
+		Logger:          newTestLogger(t),
 		ServerTLSConfig: testNodeLinkTLS(t),
 	})
 	if err != nil {
@@ -634,7 +634,7 @@ func TestGRPCSpawnServer_StopIsIdempotent(t *testing.T) {
 	t.Parallel()
 	rt, err := NewRuntime(RuntimeConfig{
 		Backends: map[string]orchestration.AgentBackend{"acp": &spawnBackend{}},
-		Logger:   &testLogger{t: t},
+		Logger:   newTestLogger(t),
 	})
 	if err != nil {
 		t.Fatalf("runtime: %v", err)
@@ -643,7 +643,7 @@ func TestGRPCSpawnServer_StopIsIdempotent(t *testing.T) {
 	srv, err := NewGRPCSpawnServer(GRPCSpawnServerDeps{
 		Runtime:           rt,
 		BindAddr:          "bufnet",
-		Logger:            &testLogger{t: t},
+		Logger:            newTestLogger(t),
 		InProcessListener: lis,
 	})
 	if err != nil {
