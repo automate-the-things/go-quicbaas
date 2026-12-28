@@ -609,10 +609,10 @@ func TestMemoryStorage_StoreAuthCode(t *testing.T) {
 		t.Fatalf("StoreAuthCode failed: %v", err)
 	}
 
-	// Verify it was stored by retrieving it
-	retrieved, err := storage.GetAuthCode(ctx, authCode.Code)
+	// Verify it was stored by taking it
+	retrieved, err := storage.TakeAuthCode(ctx, authCode.Code)
 	if err != nil {
-		t.Fatalf("GetAuthCode failed after StoreAuthCode: %v", err)
+		t.Fatalf("TakeAuthCode failed after StoreAuthCode: %v", err)
 	}
 	if retrieved.Code != authCode.Code {
 		t.Errorf("Expected code %s, got %s", authCode.Code, retrieved.Code)
@@ -625,8 +625,8 @@ func TestMemoryStorage_StoreAuthCode(t *testing.T) {
 	}
 }
 
-// TestMemoryStorage_GetAuthCode tests the GetAuthCode function
-func TestMemoryStorage_GetAuthCode(t *testing.T) {
+// TestMemoryStorage_TakeAuthCode tests the TakeAuthCode function
+func TestMemoryStorage_TakeAuthCode(t *testing.T) {
 	ctx := context.Background()
 	storage := NewMemoryStorage()
 
@@ -641,16 +641,16 @@ func TestMemoryStorage_GetAuthCode(t *testing.T) {
 	storage.StoreAuthCode(ctx, authCode)
 
 	// Test happy path - code exists
-	retrieved, err := storage.GetAuthCode(ctx, authCode.Code)
+	retrieved, err := storage.TakeAuthCode(ctx, authCode.Code)
 	if err != nil {
-		t.Fatalf("GetAuthCode failed: %v", err)
+		t.Fatalf("TakeAuthCode failed: %v", err)
 	}
 	if retrieved.Code != authCode.Code {
 		t.Errorf("Expected code %s, got %s", authCode.Code, retrieved.Code)
 	}
 
 	// Test error path - code doesn't exist
-	_, err = storage.GetAuthCode(ctx, "nonexistent")
+	_, err = storage.TakeAuthCode(ctx, "nonexistent")
 	if err == nil {
 		t.Error("Expected error for nonexistent auth code")
 	}
@@ -660,8 +660,8 @@ func TestMemoryStorage_GetAuthCode(t *testing.T) {
 	}
 }
 
-// TestMemoryStorage_DeleteAuthCode tests the DeleteAuthCode function
-func TestMemoryStorage_DeleteAuthCode(t *testing.T) {
+// TestMemoryStorage_TakeAuthCode_Consumes tests that a take removes the code
+func TestMemoryStorage_TakeAuthCode_Consumes(t *testing.T) {
 	ctx := context.Background()
 	storage := NewMemoryStorage()
 
@@ -675,22 +675,25 @@ func TestMemoryStorage_DeleteAuthCode(t *testing.T) {
 	}
 	storage.StoreAuthCode(ctx, authCode)
 
-	// Test deleting existing auth code
-	err := storage.DeleteAuthCode(ctx, authCode.Code)
+	// Test taking existing auth code
+	retrieved, err := storage.TakeAuthCode(ctx, authCode.Code)
 	if err != nil {
-		t.Fatalf("DeleteAuthCode failed: %v", err)
+		t.Fatalf("TakeAuthCode failed: %v", err)
+	}
+	if retrieved.Code != authCode.Code {
+		t.Errorf("Expected code %s, got %s", authCode.Code, retrieved.Code)
 	}
 
-	// Verify it was deleted
-	_, err = storage.GetAuthCode(ctx, authCode.Code)
-	if err == nil {
-		t.Error("Expected error for deleted auth code")
+	// Verify it was consumed
+	_, err = storage.TakeAuthCode(ctx, authCode.Code)
+	if !dberrors.IsNotFound(err) {
+		t.Errorf("second TakeAuthCode error = %v, want a not-found error", err)
 	}
 
-	// Test deleting nonexistent auth code (should not error)
-	err = storage.DeleteAuthCode(ctx, "nonexistent")
-	if err != nil {
-		t.Errorf("DeleteAuthCode should not error for nonexistent code: %v", err)
+	// Test taking nonexistent auth code
+	_, err = storage.TakeAuthCode(ctx, "nonexistent")
+	if !dberrors.IsNotFound(err) {
+		t.Errorf("TakeAuthCode(nonexistent) error = %v, want a not-found error", err)
 	}
 }
 
@@ -956,8 +959,8 @@ func TestMemoryStorage_AuthCodeExpiration(t *testing.T) {
 	}
 	storage.StoreAuthCode(ctx, validAuthCode)
 
-	// Retrieve expired code (should still exist in storage until explicitly deleted)
-	retrieved, err := storage.GetAuthCode(ctx, expiredAuthCode.Code)
+	// Take expired code (should still exist in storage until taken)
+	retrieved, err := storage.TakeAuthCode(ctx, expiredAuthCode.Code)
 	if err != nil {
 		t.Errorf("Expired auth code should still be retrievable: %v", err)
 	}
@@ -965,8 +968,8 @@ func TestMemoryStorage_AuthCodeExpiration(t *testing.T) {
 		t.Error("Retrieved auth code should be marked as expired")
 	}
 
-	// Retrieve valid code
-	retrieved, err = storage.GetAuthCode(ctx, validAuthCode.Code)
+	// Take valid code
+	retrieved, err = storage.TakeAuthCode(ctx, validAuthCode.Code)
 	if err != nil {
 		t.Fatalf("Valid auth code should be retrievable: %v", err)
 	}
