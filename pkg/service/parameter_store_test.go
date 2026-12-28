@@ -16,9 +16,11 @@ package service
 import (
 	"context"
 	stderrors "errors"
+	"strings"
 	"testing"
 	"time"
 
+	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
@@ -1385,5 +1387,165 @@ func TestParameterStoreService_ConcurrentOperations(t *testing.T) {
 		for i := 0; i < 10; i++ {
 			<-done
 		}
+	})
+}
+
+// newMapKVTransport returns a KV transport that keeps its values in a map, so
+// a value written under one key is read back only under that same key.
+func newMapKVTransport() *mockKVTransport {
+	store := make(map[string][]byte)
+	return &mockKVTransport{
+		getFn: func(_ context.Context, key string) ([]byte, error) {
+			value, ok := store[key]
+			if !ok {
+				return nil, &qrdbtransport.KeyNotFoundError{Key: key}
+			}
+			return value, nil
+		},
+		putFn: func(_ context.Context, key string, value []byte) error {
+			store[key] = value
+			return nil
+		},
+		deleteFn: func(_ context.Context, key string) error {
+			delete(store, key)
+			return nil
+		},
+		scanFn: func(_ context.Context, prefix string) (map[string][]byte, error) {
+			found := make(map[string][]byte)
+			for key, value := range store {
+				if strings.HasPrefix(key, prefix) {
+					found[key] = value
+				}
+			}
+			return found, nil
+		},
+	}
+}
+
+// TestParameterStoreService_TenantIsolation stores parameters as two tenants
+// over one key-value store and checks that each tenant reads, lists and
+// deletes only its own.
+func TestParameterStoreService_TenantIsolation(t *testing.T) {
+	const sharedPath = "/app/config"
+
+	tenantA := tenantctx.WithTenant(context.Background(), "tenant-a")
+	tenantB := tenantctx.WithTenant(context.Background(), "tenant-b")
+	tenantC := tenantctx.WithTenant(context.Background(), "tenant-c")
+
+	// Every subtest starts from the same parameters: both tenants hold a value
+	// at the shared path, and each holds one path of its own.
+	setup := func(t *testing.T) ParameterStoreService {
+		t.Helper()
+		manager := newTestKVParameterManager(t, newMockProvider(newMapKVTransport()))
+		svc, err := NewParameterStoreService(manager, newParamStoreLoggerMock())
+		require.NoError(t, err)
+
+		for _, p := range []struct {
+			ctx         context.Context
+			path, value string
+		}{
+			{tenantA, sharedPath, "value-a"},
+			{tenantA, "/app/only-a", "own-a"},
+			{tenantB, sharedPath, "value-b"},
+			{tenantB, "/app/only-b", "own-b"},
+		} {
+			resp, err := svc.SetParameter(p.ctx, &interfaces.SetParameterRequest{
+				Path:  p.path,
+				Value: []byte(p.value),
+			})
+			require.NoError(t, err)
+			require.True(t, resp.Created, "%s must be new to its tenant", p.path)
+		}
+		return svc
+	}
+
+	requireValue := func(t *testing.T, svc ParameterStoreService, ctx context.Context, path, want string) {
+		t.Helper()
+		resp, err := svc.GetParameter(ctx, &interfaces.GetParameterRequest{Path: path})
+		require.NoError(t, err)
+		assert.Equal(t, path, resp.Parameter.Path)
+		assert.Equal(t, want, string(resp.Parameter.Value))
+	}
+
+	requireNotFound := func(t *testing.T, svc ParameterStoreService, ctx context.Context, path string) {
+		t.Helper()
+		resp, err := svc.GetParameter(ctx, &interfaces.GetParameterRequest{Path: path})
+		require.Error(t, err)
+		assert.True(t, dberrors.IsNotFound(err), "want not-found, got %v", err)
+		assert.Nil(t, resp)
+	}
+
+	t.Run("two tenants keep different values at one path", func(t *testing.T) {
+		svc := setup(t)
+
+		requireValue(t, svc, tenantA, sharedPath, "value-a")
+		requireValue(t, svc, tenantB, sharedPath, "value-b")
+	})
+
+	t.Run("list leaves out the paths of the other tenant", func(t *testing.T) {
+		svc := setup(t)
+
+		for _, tc := range []struct {
+			name string
+			ctx  context.Context
+			want map[string]string
+		}{
+			{"tenant-a", tenantA, map[string]string{sharedPath: "value-a", "/app/only-a": "own-a"}},
+			{"tenant-b", tenantB, map[string]string{sharedPath: "value-b", "/app/only-b": "own-b"}},
+			{"tenant-c", tenantC, map[string]string{}},
+		} {
+			for _, prefix := range []string{"", "/app"} {
+				paths, err := svc.ListParameters(tc.ctx, &interfaces.ListParametersRequest{
+					Prefix:    prefix,
+					Recursive: true,
+				})
+				require.NoError(t, err)
+				gotPaths := make([]string, 0, len(paths.Parameters))
+				for _, p := range paths.Parameters {
+					gotPaths = append(gotPaths, p.Path)
+				}
+				wantPaths := make([]string, 0, len(tc.want))
+				for path := range tc.want {
+					wantPaths = append(wantPaths, path)
+				}
+				assert.ElementsMatch(t, wantPaths, gotPaths, "%s, prefix %q", tc.name, prefix)
+
+				values, err := svc.ListParameters(tc.ctx, &interfaces.ListParametersRequest{
+					Prefix:     prefix,
+					Recursive:  true,
+					WithValues: true,
+				})
+				require.NoError(t, err)
+				gotValues := make(map[string]string, len(values.Parameters))
+				for _, p := range values.Parameters {
+					gotValues[p.Path] = string(p.Value)
+				}
+				assert.Equal(t, tc.want, gotValues, "%s, prefix %q", tc.name, prefix)
+			}
+		}
+	})
+
+	t.Run("delete by one tenant leaves the value of the other", func(t *testing.T) {
+		svc := setup(t)
+
+		resp, err := svc.DeleteParameter(tenantA, &interfaces.DeleteParameterRequest{Path: sharedPath})
+		require.NoError(t, err)
+		assert.True(t, resp.Deleted)
+
+		requireNotFound(t, svc, tenantA, sharedPath)
+		requireValue(t, svc, tenantB, sharedPath, "value-b")
+	})
+
+	t.Run("a tenant without a value gets not-found", func(t *testing.T) {
+		svc := setup(t)
+
+		requireNotFound(t, svc, tenantC, sharedPath)
+		requireNotFound(t, svc, tenantA, "/app/only-b")
+
+		_, err := svc.DeleteParameter(tenantC, &interfaces.DeleteParameterRequest{Path: sharedPath})
+		require.Error(t, err)
+		assert.True(t, dberrors.IsNotFound(err), "want not-found, got %v", err)
+		requireValue(t, svc, tenantA, sharedPath, "value-a")
+		requireValue(t, svc, tenantB, sharedPath, "value-b")
 	})
 }
