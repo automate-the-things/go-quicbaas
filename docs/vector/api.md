@@ -64,6 +64,12 @@ MCP tools: `qrdb_vector_batch_delete`, `qrdb_vector_batch_upsert`, `qrdb_vector_
 
 ### go-qrdb's vector and HNSW service — `sdk/go/qrdb_vector.go`
 
+The Unix socket of a node without network serving answers go-qrdb's own
+`qrdb.v1.QRDBService/Vector*` RPCs. Each call resolves the caller's tenant and
+database through the node's scoped registry, takes the permission go-qrdb
+declares for the RPC (`vector:upsert`, `vector:search_similar`, ...) and is
+refused while the node is absent or sealed.
+
 `QRDBClient.Vector()` returns go-qrdb's own `VectorClient`, re-exported as
 `quicbaas.QRDBVectorClient`. `sdk/go/qrdb_vector.go` re-exports every type a
 call needs, so a consumer does not import go-qrdb:
