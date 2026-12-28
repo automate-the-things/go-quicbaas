@@ -137,7 +137,7 @@ func TestIAMToolSchemaValidation(t *testing.T) {
 		},
 		{
 			toolName:       "quicbaas_iam_user_create",
-			requiredFields: []string{"tenant_id", "email", "name"},
+			requiredFields: []string{"tenant_id", "email", "name", "roles"},
 		},
 		{
 			toolName:       "quicbaas_iam_role_create",
@@ -879,7 +879,7 @@ func TestExecuteIAMTool_Routes(t *testing.T) {
 			"filter": map[string]interface{}{"status": "active"},
 		}},
 		{"tenant_provision", "quicbaas_iam_tenant_provision", map[string]interface{}{"tenant_id": "t1"}},
-		{"user_create", "quicbaas_iam_user_create", map[string]interface{}{"tenant_id": "t1", "email": "u@ex.com", "name": "User"}},
+		{"user_create", "quicbaas_iam_user_create", map[string]interface{}{"tenant_id": "t1", "email": "u@ex.com", "name": "User", "roles": []interface{}{"member"}}},
 		{"user_get", "quicbaas_iam_user_get", map[string]interface{}{"tenant_id": "t1", "user_id": "30001"}},
 		{"user_update", "quicbaas_iam_user_update", map[string]interface{}{
 			"tenant_id":  "t1",
@@ -1506,7 +1506,9 @@ func newErrorIAMService() *mockIAMService {
 func TestIAMCoverage91_ServiceErrorPaths(t *testing.T) {
 	errSvc := newErrorIAMService()
 	reg := newIAMTestRegistry(errSvc)
-	ctx := tenantctx.WithTenant(context.Background(), "t")
+	// The user create names a role, so the caller holds roles:assign.
+	reg.SetRoleAssignmentAuthorizer(resolveTo(&rolesAssignAuthorizer{allow: true}))
+	ctx := withCaller(tenantctx.WithTenant(context.Background(), "t"))
 
 	tests := []struct {
 		name     string
@@ -1521,7 +1523,7 @@ func TestIAMCoverage91_ServiceErrorPaths(t *testing.T) {
 		{"tenant_list_error", "quicbaas_iam_tenant_list", map[string]interface{}{}},
 
 		// User operations
-		{"user_create_error", "quicbaas_iam_user_create", map[string]interface{}{"tenant_id": "t", "email": "e", "name": "n"}},
+		{"user_create_error", "quicbaas_iam_user_create", map[string]interface{}{"tenant_id": "t", "email": "e", "name": "n", "roles": []interface{}{"member"}}},
 		{"user_get_error", "quicbaas_iam_user_get", map[string]interface{}{"tenant_id": "t", "user_id": "1"}},
 		{"user_update_error", "quicbaas_iam_user_update", map[string]interface{}{"tenant_id": "t", "user_id": "1"}},
 		{"user_delete_error", "quicbaas_iam_user_delete", map[string]interface{}{"tenant_id": "t", "user_id": "1"}},
@@ -1767,6 +1769,7 @@ func TestExecuteIAMUserCreate_AttributesForwarded(t *testing.T) {
 		"tenant_id":  "t1",
 		"email":      "groups@example.com",
 		"name":       "Group User",
+		"roles":      []interface{}{"member"},
 		"attributes": map[string]interface{}{"department": "engineering"},
 	}
 
@@ -1795,11 +1798,13 @@ func TestExecuteIAMUserCreate_CarriesTheInvite(t *testing.T) {
 		},
 	}
 	reg := newIAMTestRegistry(mock)
+	reg.SetRoleAssignmentAuthorizer(resolveTo(&rolesAssignAuthorizer{allow: true}))
 
-	result, err := reg.executeIAMUserCreate(context.Background(), map[string]interface{}{
+	result, err := reg.executeIAMUserCreate(callerContext(), map[string]interface{}{
 		"tenant_id":           "t1",
 		"email":               "pat@example.com",
 		"name":                "Pat",
+		"roles":               []interface{}{"member"},
 		"invite_expiry_hours": float64(48),
 	})
 	require.NoError(t, err)
