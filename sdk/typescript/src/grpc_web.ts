@@ -175,7 +175,9 @@ export class GrpcWebNotImplementedError extends QuicBaaSError {
   }
 }
 
-// notImpl is a helper that produces a rejected Promise with a clear error.
+// notImpl throws GrpcWebNotImplementedError synchronously. In an async method
+// the caller sees a rejected Promise, and in an async generator the first
+// iteration rejects; subscribeJobEvents is neither, so it throws at the call.
 function notImpl(method: string): never {
   throw new GrpcWebNotImplementedError(method);
 }
