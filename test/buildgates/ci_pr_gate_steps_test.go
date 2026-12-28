@@ -158,7 +158,7 @@ func TestCIGateShortRun(t *testing.T) {
 		}
 	}
 	// Every other job runs on a short run, so its skip is a failure.
-	for _, j := range []string{"preflight", "toolchain", "lint", "image", "unit", "gitleaks"} {
+	for _, j := range []string{"preflight", "template-tests", "toolchain", "lint", "image", "unit", "gitleaks"} {
 		for _, res := range []string{"skipped", "failure", "cancelled", ""} {
 			out, ok := gateRun(t, shortRun, map[string]string{j: res})
 			wantGateFail(t, "short run, result '"+res+"'", j, out, ok)
