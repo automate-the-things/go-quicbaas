@@ -222,7 +222,7 @@ Layer 4 of the stack, one product in layers: the application-layer framework and
 - **ca-sign-csr-permission** — CSR signing through the CA authorized by the `ca:sign-csr` permission, tenant-scoped, on all six transports, for go-trusted-platform — DC: [#4615](../../issues/4615) — open
 - **typescript-ceremony-admin-credential** — the TypeScript SDK's `CeremonyInitializeResponse` carries the optional administrator credential fields — DC: [#1844](../../issues/1844) — blocked: waits on the pin move ([#3027](../../pulls/3027))
 - **iam-admin-tenant-target** — a system-tenant administrator names another tenant on the IAM administration operations, under one rule on every transport — DC: [#1658](../../issues/1658) — blocked: waits on a decision of the project owner
-- **fips-ecdh-es-key-wrap** — ECDH-ES key wrapping and unwrapping complete their round trip in a FIPS 140-only process — DC: [#3059](../../issues/3059) — blocked: waits on the pin move ([#3027](../../pulls/3027))
+- **fips-ecdh-es-key-wrap** — ECDH-ES key wrapping and unwrapping complete their round trip in a FIPS 140-only process — DC: [#4650](../../issues/4650) — blocked: waits on the pin move ([#3027](../../pulls/3027))
 - **bootstrap-admin-email** — the first-boot admin's email is set by the config key `iam.bootstrap_admin_email` — DC: [#2992](../../issues/2992) — open
 - **catalog-versioned-update** — an update of an object-storage catalog entry compares and writes in one go-qrdb transaction — DC: [#1673](../../issues/1673) — open
 - **login-store-unavailable** — a certificate login answers 503, never 401, when the user store is unavailable — DC: [#1688](../../issues/1688) — open
