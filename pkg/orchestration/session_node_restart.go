@@ -510,8 +510,8 @@ func (s *agentServiceImpl) completeConclusion(
 	reason SessionConclusionReason, backend AgentBackend) error {
 	err := s.finishDurable(ctx, mem, tenantID, storageTenant, sessionID, reason)
 	for attempt := 1; attempt < maxTeardownAttempts && errors.Is(err, errTeardownOutdated); attempt++ {
-		if err = s.concludeBackend(ctx, mem, storageTenant, sessionID, backend); err != nil {
-			return err
+		if teardownErr := s.concludeBackend(ctx, mem, storageTenant, sessionID, backend); teardownErr != nil {
+			return teardownErr
 		}
 		err = s.finishDurable(ctx, mem, tenantID, storageTenant, sessionID, reason)
 	}
