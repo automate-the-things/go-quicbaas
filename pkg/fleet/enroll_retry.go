@@ -153,6 +153,16 @@ var enrollmentRules = []enrollmentRule{
 		match:  isCertificateFailure,
 	},
 	{
+		// The control plane does not speak TLS 1.3. The refusal arrives as a
+		// net.OpError, which the network rule below would retry.
+		class:  EnrollmentTerminal,
+		reason: tlsVersionReason,
+		match: func(err error) bool {
+			var version *EnrollmentTLSVersionError
+			return errors.As(err, &version)
+		},
+	},
+	{
 		// RFC 6749 invalid_client: the control plane read the credentials
 		// and rejected them. Waiting changes nothing.
 		class:  EnrollmentTerminal,
@@ -311,6 +321,15 @@ func certificateReason(err error) string {
 		return "tls client identity unusable: " + tlsSetup.Op
 	}
 	return "tls server certificate not trusted"
+}
+
+// tlsVersionReason names the control plane that does not speak TLS 1.3.
+func tlsVersionReason(err error) string {
+	var version *EnrollmentTLSVersionError
+	if errors.As(err, &version) {
+		return "control plane at " + version.ServerAddr + " does not speak TLS 1.3"
+	}
+	return "control plane does not speak TLS 1.3"
 }
 
 // isTimeoutFailure reports whether err is a deadline expiry rather than a

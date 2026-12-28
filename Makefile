@@ -458,6 +458,7 @@ COMPOSE_PROJECT_E2E := $(COMPOSE_PROJECT)-e2e
 COMPOSE_PROJECT_AGENT := $(COMPOSE_PROJECT)-agent
 COMPOSE_PROJECT_FLEET := $(COMPOSE_PROJECT)-fleet
 COMPOSE_PROJECT_CONTAINERRUNTIME := $(COMPOSE_PROJECT)-containerruntime
+COMPOSE_PROJECT_KUBERNETES_CRI := $(COMPOSE_PROJECT)-kubernetes-cri
 export RUN_ID RUN_ID_SLUG
 export QUICBAAS_IMAGE ?= $(DOCKER_IMAGE):$(DOCKER_LATEST_TAG)
 export QUICBAAS_DEV_IMAGE ?= $(DOCKER_IMAGE):$(DOCKER_DEV_TAG)
@@ -1325,7 +1326,11 @@ install: build ## Install the binary
 # (pkg/kubernetes/, SPEC row kubernetes-build-tag) into the maximal pass; the
 # minimal pass, built from BUILD_TAGS, compiles their !kubernetes stubs. It is
 # off in every shipped binary by default: GO_BUILD_TAGS=kubernetes builds it in.
-TEST_EXTRA_TAGS := canary otel l2_redis rest quic mcp rag tpm_simulator quicbaas_signal kubernetes $(CONTAINER_LIB_TAGS)
+#
+# quicbaas_plugin_host compiles the plugin host (pkg/pluginhost) into the
+# maximal pass; the minimal pass, built from BUILD_TAGS, compiles its
+# !quicbaas_plugin_host side. It is off in every shipped binary.
+TEST_EXTRA_TAGS := canary otel l2_redis rest quic mcp rag tpm_simulator quicbaas_signal kubernetes quicbaas_plugin_host $(CONTAINER_LIB_TAGS)
 
 # Note: Go 1.25+ requires space-separated tags, not comma-separated.
 # The leading !integration is documentation: `integration` is simply absent
@@ -2163,7 +2168,7 @@ INTEGRATION_FEATURES := account agent agents api attestation auth backup barrier
 	placement project quicbaasd raft rag registry routing scheduler sdk-go sdk-js seal \
 	seal-hardware secrets secrets-resolver server services session-attach signalbridge \
 	standalone state-backend storage storage-file tenantbarrier timeseries transactions transport vector \
-	workerimage kubernetes-build-tag plugin-namespace plugin-ingress node-package
+	workerimage kubernetes-build-tag kubernetes-cri plugin-namespace plugin-ingress node-package
 FEATURE_PATHS_account           := test/integration/cli/account_test.go
 FEATURE_PATHS_agent             := test/integration/agent/
 FEATURE_PATHS_agents            := test/integration/agents/
@@ -2230,6 +2235,7 @@ FEATURE_PATHS_transport         := test/integration/transport/
 FEATURE_PATHS_vector            := test/integration/vector/
 FEATURE_PATHS_workerimage       := test/integration/workerimage/
 FEATURE_PATHS_kubernetes-build-tag := test/integration/kubernetes_build_tag/ pkg/kubernetes/
+FEATURE_PATHS_kubernetes-cri    := test/integration/kubernetes-cri/ pkg/kubernetes/cri/ internal/containerruntime/
 FEATURE_PATHS_plugin-namespace  := test/integration/plugin_namespace/ pkg/pluginns/ pkg/apimodule/plugin_namespace*_test.go \
 	pkg/permission/plugin_namespace_test.go pkg/server/module_host_plugin_namespace_test.go test/buildgates/plugin_namespace_test.go
 FEATURE_PATHS_plugin-ingress    := test/integration/plugin_ingress/ pkg/pluginingress/ pkg/policy/workloadnetwork/
@@ -3318,6 +3324,13 @@ integration-test: ## Run integration tests in Docker (Ollama tests EXCLUDED by d
 	fi; \
 	echo ""; \
 	WAIT_COMPOSE="$(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE"; \
+	echo "$(YELLOW)Unsealing test-node1..3 over the API...$(NC)"; \
+	WAIT_STACK_SEAL_PASSPHRASE=integration-test-passphrase; export WAIT_STACK_SEAL_PASSPHRASE; \
+	COMPOSE="$$WAIT_COMPOSE" bash test/integration/wait_stack.sh unseal-services /etc/quicbaas/certs/ca.crt 120 test-node1 test-node2 test-node3 || exit 1; \
+	echo ""; \
+	echo "$(YELLOW)Waiting for a raft leader on test-node1..3...$(NC)"; \
+	COMPOSE="$$WAIT_COMPOSE" bash test/integration/wait_stack.sh leader || exit 1; \
+	echo ""; \
 	echo "$(YELLOW)Verifying gRPC ports (50051) are ready...$(NC)"; \
 	COMPOSE="$$WAIT_COMPOSE" bash test/integration/wait_stack.sh grpc || exit 1; \
 	echo ""; \
@@ -3326,9 +3339,6 @@ integration-test: ## Run integration tests in Docker (Ollama tests EXCLUDED by d
 	echo ""; \
 	echo "$(YELLOW)Waiting for storage backends (Floci, MinIO, Azurite) to be ready...$(NC)"; \
 	COMPOSE="$$WAIT_COMPOSE" DOCKER="$(DOCKER)" bash test/integration/wait_stack.sh storage || exit 1; \
-	echo ""; \
-	echo "$(YELLOW)Waiting for a raft leader on test-node1..3...$(NC)"; \
-	COMPOSE="$$WAIT_COMPOSE" bash test/integration/wait_stack.sh leader || exit 1; \
 	echo ""; \
 	if [ $$START_LOCAL_OLLAMA -eq 1 ]; then \
 		echo "$(YELLOW)Waiting for local Ollama container to be ready...$(NC)"; \
@@ -5164,6 +5174,10 @@ integration-bench: ## Run integration benchmarks
 	$(GOMODAUTH_CLEAR); \
 	echo "$(YELLOW)Waiting for services to be ready...$(NC)"; \
 	sleep 10; \
+	WAIT_COMPOSE="$(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE"; \
+	WAIT_STACK_SEAL_PASSPHRASE=integration-test-passphrase; export WAIT_STACK_SEAL_PASSPHRASE; \
+	COMPOSE="$$WAIT_COMPOSE" bash test/integration/wait_stack.sh unseal-services /etc/quicbaas/certs/ca.crt 120 test-node1 test-node2 test-node3 || exit 1; \
+	COMPOSE="$$WAIT_COMPOSE" bash test/integration/wait_stack.sh leader || exit 1; \
 	echo "$(BLUE)Running benchmarks...$(NC)"; \
 	$(GOTEST) -bench=. -benchmem ./test/integration/benchmarks/...; \
 	echo "$(GREEN)Integration benchmarks completed$(NC)"
@@ -5388,10 +5402,12 @@ integration-test-init: build-daemon ## Run canonical init/start/transport matrix
 # configuration file on an empty data directory, with no `quicbaasd init`.
 # The virtual-TPM test needs the in-process TPM simulator (tag tpm_simulator,
 # cgo); the no-hardware test uses the release build. The CLI is built without
-# the desktop GUI, so the target needs no webkit.
+# the desktop GUI, so the target needs no webkit. The image tests build the
+# runtime stage of ./Dockerfile around these binaries and run it, so the target
+# needs a docker engine with buildx.
 NODE_PACKAGE_BIN_DIR := $(BIN_DIR)/node-package
 .PHONY: integration-test-node-package
-integration-test-node-package: build-daemon ## Run the node-package first-start tests (virtual TPM, no hardware, mTLS; all five transports)
+integration-test-node-package: build-daemon ## Run the node-package first-start tests (virtual TPM, no hardware, released image, mTLS; all five transports; needs docker)
 	@echo "$(BLUE)Running node-package first-start integration tests...$(NC)"
 	@mkdir -p $(NODE_PACKAGE_BIN_DIR)
 	CGO_ENABLED=1 $(GOBUILD) -tags '$(strip $(BUILD_TAGS)) tpm_simulator' -ldflags "$(LDFLAGS)" -o $(NODE_PACKAGE_BIN_DIR)/$(APP_NAME)d-tpmsim ./$(DAEMON_CMD_DIR)
@@ -5400,7 +5416,7 @@ integration-test-node-package: build-daemon ## Run the node-package first-start 
 		QUICBAASD_BINARY="$(abspath $(BIN_DIR)/$(APP_NAME)d)" \
 		QUICBAASD_TPMSIM_BINARY="$(abspath $(NODE_PACKAGE_BIN_DIR)/$(APP_NAME)d-tpmsim)" \
 		QUICBAAS_BINARY="$(abspath $(NODE_PACKAGE_BIN_DIR)/$(APP_NAME))" \
-		go test -v -tags integration -timeout 10m -count 1 ./test/integration/node-package/...
+		go test -v -tags integration -timeout 20m -count 1 ./test/integration/node-package/...
 
 .PHONY: integration-test-agent
 integration-test-agent: ## Run agent orchestration integration tests (requires Docker + Ollama)
@@ -5597,6 +5613,10 @@ integration-test-agents: ## Run full E2E agent orchestration tests with real age
 	$(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE build 2>&1 | tail -5; \
 	echo "$(YELLOW)Starting agent orchestration environment...$(NC)"; \
 	$(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE up -d --wait quicbaas ollama 2>&1 | tail -10; \
+	echo "$(YELLOW)Unsealing the server over the API...$(NC)"; \
+	WAIT_COMPOSE="$(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE"; \
+	WAIT_STACK_SEAL_PASSPHRASE=agents-integration-test-passphrase; export WAIT_STACK_SEAL_PASSPHRASE; \
+	COMPOSE="$$WAIT_COMPOSE" bash test/integration/wait_stack.sh unseal-services /data/certs/ca-chain.crt 120 quicbaas || exit 1; \
 	echo "$(YELLOW)Pulling Ollama models...$(NC)"; \
 	$(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE exec -T ollama ollama pull all-minilm 2>&1 | tail -1; \
 	$(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE exec -T ollama ollama pull tinyllama 2>&1 | tail -1; \
@@ -6627,6 +6647,13 @@ test-containerruntime: ## Run in-process container runtime unit tests (cgo)
 	CGO_ENABLED=1 GOTOOLCHAIN=go$(GO_VERSION) $(GOTEST) -race -count=1 -tags '$(TEST_TAGS)' ./internal/containerruntime/...
 	@echo "$(GREEN)Container runtime unit tests passed$(NC)"
 
+# The CRI server is served over that runtime, so it is linux && cgo too.
+.PHONY: test-cri
+test-cri: ## Run Kubernetes CRI server unit tests (cgo)
+	@echo "$(BLUE)Running CRI server tests...$(NC)"
+	CGO_ENABLED=1 GOTOOLCHAIN=go$(GO_VERSION) $(GOTEST) -race -count=1 -tags '$(TEST_TAGS)' ./pkg/kubernetes/cri/...
+	@echo "$(GREEN)CRI server unit tests passed$(NC)"
+
 .PHONY: coverage-containerruntime
 coverage-containerruntime: ## Generate coverage report for the in-process container runtime (cgo)
 	@mkdir -p $(COVERAGE_DIR)
@@ -6659,6 +6686,28 @@ integration-test-containerruntime: ## Run in-process container runtime integrati
 		echo "$(GREEN)Container runtime integration tests passed$(NC)"; \
 	else \
 		echo "$(RED)Container runtime integration tests failed (exit $$RESULT)$(NC)"; \
+	fi; \
+	exit $$RESULT
+
+# Runs an agent built with the kubernetes tag in a privileged container and
+# drives its CRI endpoint with the upstream k8s.io/cri-api client. Torn down
+# as integration-test-containerruntime is.
+.PHONY: integration-test-kubernetes-cri
+integration-test-kubernetes-cri: ## Run Kubernetes CRI endpoint integration tests in Docker (privileged)
+	@echo "$(BLUE)Running Kubernetes CRI integration tests...$(NC)"
+	@$(MAKE) --no-print-directory stage-gomodauth
+	@COMPOSE_FILE="test/integration/kubernetes-cri/docker-compose.yml"; \
+	COMPOSE_PROJECT_NAME="$(COMPOSE_PROJECT_KUBERNETES_CRI)"; \
+	apt_proxy=$$(mktemp) || exit 1; \
+	trap 'rm -f "$$apt_proxy"; $(GOMODAUTH_CLEAR); $(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE down --volumes --remove-orphans --rmi local >/dev/null 2>&1 || true' EXIT; \
+	printf '%s' "$$DEVCACHE_APT_PROXY" > "$$apt_proxy"; \
+	KUBERNETES_CRI_APT_PROXY_FILE="$$apt_proxy" GOMODAUTH_ENV="$(GOMODAUTH_ENV)" $(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE \
+		up --build --abort-on-container-exit --exit-code-from test; \
+	RESULT=$$?; \
+	if [ $$RESULT -eq 0 ]; then \
+		echo "$(GREEN)Kubernetes CRI integration tests passed$(NC)"; \
+	else \
+		echo "$(RED)Kubernetes CRI integration tests failed (exit $$RESULT)$(NC)"; \
 	fi; \
 	exit $$RESULT
 
