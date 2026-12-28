@@ -563,8 +563,8 @@ func isServerHealthy() bool {
 	return serverAnswers("/api/v1/health/live")
 }
 
-// isServerReady is isServerHealthy on the readiness path. Liveness answers
-// while the server is sealed; readiness answers 200 only after the full boot.
+// isServerReady is isServerHealthy on the readiness path. A sealed server
+// refuses both paths; readiness answers 200 only after the full boot.
 func isServerReady() bool {
 	return serverAnswers("/api/v1/health/ready")
 }
