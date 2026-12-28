@@ -90,7 +90,9 @@ type restartedControl interface {
 
 // controlOfRestartedNode returns a control plane that has the one session of
 // record, on a node that runs backend and holds no session since its restart.
-func controlOfRestartedNode(ctx context.Context, t *testing.T, record *orchestration.SessionRecord,
+// With neverHeld the session comes from another cluster member, after this one
+// started.
+func controlOfRestartedNode(ctx context.Context, t *testing.T, record *orchestration.SessionRecord, neverHeld bool,
 	backend orchestration.AgentBackend, log orchestration.SessionEventLog) restartedControl {
 	t.Helper()
 	base, err := quiclogger.New(quiclogger.LogConfig{Level: "error", Format: "json", Output: "stdout"})
@@ -122,7 +124,9 @@ func controlOfRestartedNode(ctx context.Context, t *testing.T, record *orchestra
 	t.Cleanup(func() { _ = remote.CloseAll() })
 
 	store := orchestration.NewAgentStore(kvstore.NewMemory())
-	require.NoError(t, store.PutSession(ctx, record))
+	if !neverHeld {
+		require.NoError(t, store.PutSession(ctx, record))
+	}
 	service, err := orchestration.NewAgentService(store, map[string]orchestration.AgentBackend{"mock": backend}, logger)
 	require.NoError(t, err)
 	control, ok := service.(restartedControl)
@@ -131,14 +135,29 @@ func controlOfRestartedNode(ctx context.Context, t *testing.T, record *orchestra
 	control.SetFleetRegistry(oneNodeRegistry{node: registration})
 	control.SetRemoteBackendResolver(func(context.Context, string, string) (orchestration.AgentBackend, bool) { return remote, true })
 	require.NoError(t, control.LoadPersistedSessions(ctx))
+	if neverHeld {
+		require.NoError(t, store.PutSession(ctx, record))
+	}
 	return control
 }
 
 // TestOrchestratorPrompt_ANodeRestartIsAConflict: a caller of the prompt route
 // hears that a node restart took the session's process, or that the session
 // was closed for it, as 409. Such a prompt leaves nothing in the session's
-// log. A session the node can resume is accepted, and its turn runs.
+// log. A session the node can resume is accepted, and its turn runs. All of it
+// holds on a cluster member that never held the session, whether or not the
+// caller names the backend.
 func TestOrchestratorPrompt_ANodeRestartIsAConflict(t *testing.T) {
+	t.Run("on the member that holds the session", func(t *testing.T) {
+		checkRestartedPrompts(t, false, `{"prompt":"still there?"}`)
+	})
+	t.Run("on a member that never held it", func(t *testing.T) {
+		checkRestartedPrompts(t, true, `{"prompt":"still there?","backend":"mock"}`)
+	})
+}
+
+func checkRestartedPrompts(t *testing.T, neverHeld bool, body string) {
+	t.Helper()
 	active, resumable := orchestration.SessionStateActive, orchestration.SessionStateResumable
 	for _, tc := range []struct {
 		name       string
@@ -162,7 +181,7 @@ func TestOrchestratorPrompt_ANodeRestartIsAConflict(t *testing.T) {
 			log := orchestration.NewMemorySessionEventLog()
 			control := controlOfRestartedNode(ctx, t, &orchestration.SessionRecord{
 				SessionID: restartedSession, TenantID: restartedTenant, Backend: "mock", HostAffinity: restartedNode,
-				Persistent: tc.persistent, Status: tc.state, NodeResumePending: tc.state == resumable}, tc.backend, log)
+				Persistent: tc.persistent, Status: tc.state, NodeResumePending: tc.state == resumable}, neverHeld, tc.backend, log)
 			if tc.reported {
 				require.NoError(t, control.TakeNodeRestartReport(ctx, orchestration.NodeRestartReport{
 					TenantID: restartedTenant, SessionID: restartedSession, RunID: "run-1",
@@ -179,7 +198,7 @@ func TestOrchestratorPrompt_ANodeRestartIsAConflict(t *testing.T) {
 			answer := httptest.NewRecorder()
 			router.ServeHTTP(answer, systemRequest(http.MethodPost,
 				"/orchestrator/sessions/"+restartedSession+"/prompt?tenant_id="+restartedTenant,
-				strings.NewReader(`{"prompt":"still there?"}`)))
+				strings.NewReader(body)))
 
 			require.Equal(t, tc.status, answer.Code, "body: %s", answer.Body.String())
 			assert.Contains(t, answer.Body.String(), tc.want)

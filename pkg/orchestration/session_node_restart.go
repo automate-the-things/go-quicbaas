@@ -379,21 +379,45 @@ func sessionClosedError(sessionID string) error {
 }
 
 // attachNodeSession gives a session on a fleet node a live entry on this
-// cluster member when its node can be addressed from here, and reports whether
-// it did. Without that entry nothing here could reach the process.
-func (s *agentServiceImpl) attachNodeSession(ctx context.Context, record *SessionRecord) bool {
+// cluster member, and reports whether it did. Without that entry nothing here
+// could reach the process. A session bound to no node gets none. The error
+// says why the session's node cannot be addressed from here; it is no evidence
+// that the process is gone.
+func (s *agentServiceImpl) attachNodeSession(ctx context.Context, record *SessionRecord) (bool, error) {
 	if record.BackendLocal || record.HostAffinity == "" {
-		return false
+		return false, nil
 	}
 	mem := liveEntryOf(record)
 	if _, held := s.sessions.LoadOrStore(record.SessionID, mem); held {
-		return true
+		return true, nil
 	}
 	if _, err := s.lookupBackendCtx(s.pinSessionBackend(ctx, record.SessionID), record.Backend, ""); err != nil {
 		s.sessions.CompareAndDelete(record.SessionID, mem)
-		return false
+		return false, err
 	}
-	return true
+	return true, nil
+}
+
+// attachPromptedSession attaches the session a prompt names when this cluster
+// member never held it, so that the turn meets the same checks and the same
+// resume as on the member that spawned it.
+func (s *agentServiceImpl) attachPromptedSession(ctx context.Context, sessionID string) error {
+	if _, held := s.sessions.Load(sessionID); held || s.store == nil {
+		return nil
+	}
+	record, err := s.store.GetSession(ctx, StorageTenant(ctx), sessionID)
+	if errors.Is(err, ErrAgentStoreNotFound) {
+		return nil
+	}
+	if err != nil {
+		// The account the turn would be charged to is in the same record.
+		return spendCheckFault(ctx, sessionID, "", err)
+	}
+	if record.Status == SessionStateClosed {
+		return sessionClosedError(sessionID)
+	}
+	_, err = s.attachNodeSession(ctx, record)
+	return err
 }
 
 // nodeTeardown is what the durable record of a session on a fleet node said
@@ -456,6 +480,10 @@ func (s *agentServiceImpl) refreshNodeSessionTeardown(
 	}
 	if err != nil {
 		return nil, err
+	}
+	if record.BackendLocal {
+		// The entry of a session this member did not hold does not say so.
+		return nil, nil
 	}
 	mem.resumable.Store(record.AwaitsNodeResume())
 	for _, leaseID := range record.CredentialLeaseIDs {
@@ -665,8 +693,7 @@ func (s *agentServiceImpl) admitNodeTurn(ctx context.Context, plan *promptTurnPl
 	}
 	record, err := s.store.GetSession(ctx, mem.TenantID, sessionID)
 	if err != nil {
-		s.logger.Warnf("orchestration: session %s: its record could not be read before a turn: %v", sessionID, err)
-		return nil
+		return err
 	}
 	if record.Status == SessionStateClosed {
 		return sessionClosedError(sessionID)

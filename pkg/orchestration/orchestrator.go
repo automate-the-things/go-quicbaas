@@ -2447,6 +2447,12 @@ func (s *agentServiceImpl) planPromptTurn(ctx context.Context, req *PromptSessio
 		}
 	}
 
+	if req.SessionID != "" {
+		if err := s.attachPromptedSession(ctx, req.SessionID); err != nil {
+			return nil, err
+		}
+	}
+
 	// The session's own record, read ONCE: both the backend and the model fall
 	// back to what the session was spawned with, and loading it twice invited
 	// the two to disagree — which is exactly what happened, because only the
@@ -3265,9 +3271,13 @@ func (s *agentServiceImpl) CloseSession(ctx context.Context, req *CloseSessionRe
 		// (session_conclusion.go), so the store is what says whether this
 		// session ever existed and how it ended. A closed record means the
 		// operator's request is already satisfied.
+		// A store that did not answer said nothing about the session.
 		record, storeErr := s.store.GetSession(ctx, storageTenant, req.SessionID)
-		if storeErr != nil {
+		if errors.Is(storeErr, ErrAgentStoreNotFound) {
 			return nil, err
+		}
+		if storeErr != nil {
+			return nil, storeErr
 		}
 		if record.Status == SessionStateClosed {
 			// Satisfied only once the log agrees: a closed record over a log
@@ -3287,9 +3297,17 @@ func (s *agentServiceImpl) CloseSession(ctx context.Context, req *CloseSessionRe
 
 		// A session on a fleet node may have been spawned or resumed by
 		// another cluster member. Its process is ended like any other, so the
-		// close goes on below, against the node.
-		if s.attachNodeSession(ctx, record) {
+		// close goes on below, against the node. A node that cannot be
+		// addressed may still run it, so the caller is told and can close
+		// again, unless the node has left the fleet.
+		attached, attachErr := s.attachNodeSession(ctx, record)
+		if attached {
 			return s.CloseSession(ctx, req)
+		}
+		if attachErr != nil {
+			if _, gone := s.remoteSessionGone(ctx, record); !gone {
+				return nil, attachErr
+			}
 		}
 
 		// A STALE RECORD IS CLOSEABLE, AND THIS IS THE VERB THAT CLOSES IT.
