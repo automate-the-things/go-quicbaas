@@ -150,12 +150,9 @@ func handleAssistantChunk(ctx context.Context, t *EventTranslator, conversationI
 	state := t.manager.Get(conversationID, kind)
 	rolling := state.RollingMsgTimestamp
 	if rolling == 0 {
-		// Start a new rolling message. Send inserts with Timestamp==0
-		// which SignalClient fills in. We need to know the assigned
-		// timestamp so Edit can reference it — we pre-assign one here
-		// by letting Send allocate. To recover the allocated
-		// timestamp, we pre-compute it client-side.
-		ts := nextRollingTimestamp(t)
+		// Start a new rolling message. Its timestamp is chosen here and not
+		// left to Send, because Edit names the message by it.
+		ts := clockNowMilli()
 		msg := OutboundMessage{
 			ConversationID: conversationID,
 			Kind:           kind,
@@ -187,14 +184,6 @@ func handleAssistantChunk(ctx context.Context, t *EventTranslator, conversationI
 		return t.manager.UpdateRollingMessage(conversationID, kind, 0)
 	}
 	return nil
-}
-
-// nextRollingTimestamp produces a placeholder timestamp for rolling
-// messages. The translator tracks these so Edit targets are stable;
-// they do not need to collide-avoid against SignalClient's own stream
-// because the translator hands fully-specified messages to Send.
-func nextRollingTimestamp(t *EventTranslator) int64 {
-	return clockNowMilli()
 }
 
 // handleAgentThought renders an agent chain-of-thought fragment as a
