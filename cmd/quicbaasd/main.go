@@ -434,6 +434,9 @@ func bindEnvVars() {
 	// Server configuration - nested protocol configs. server.host and the
 	// other address keys are bound by bindAddressKeys.
 	_ = viper.BindEnv("server.mode")
+	// The sealed-window bind host is absent from most config files; without
+	// the binding Unmarshal never reads QUICBAAS_SERVER_SEALED_BIND_HOST.
+	_ = viper.BindEnv("server.sealed_bind_host")
 	_ = viper.BindEnv("server.grpc.enabled")
 	_ = viper.BindEnv("server.grpc.port")
 	_ = viper.BindEnv("server.rest.enabled")
