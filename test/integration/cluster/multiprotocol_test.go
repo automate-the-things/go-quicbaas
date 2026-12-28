@@ -105,8 +105,8 @@ type RebalanceResult struct {
 // Main Multi-Protocol Test
 // =============================================================================
 
-// TestClusterMultiProtocol verifies that cluster operations work identically
-// across all supported protocols: REST, gRPC, QUIC, MCP, and Unix socket.
+// TestClusterMultiProtocol verifies cluster operations over the embedded
+// protocol, when an embedded service is registered.
 func TestClusterMultiProtocol(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
@@ -401,9 +401,7 @@ func (c *embeddedClusterClient) GetLeader(ctx context.Context, shardID uint64) (
 		return nil, ErrEmbeddedClientNotInitialized{}
 	}
 
-	// The SDK cluster.Client doesn't have a GetLeader method
-	// This would require extending the SDK or using a different approach
-	// For now, return an error indicating this operation is not supported
+	// This client does not offer GetLeader, so it returns an error.
 	return nil, ErrEmbeddedClientNotInitialized{}
 }
 
@@ -458,9 +456,7 @@ func (c *embeddedClusterClient) CreateShard(ctx context.Context, shardID uint64,
 		return nil, ErrEmbeddedClientNotInitialized{}
 	}
 
-	// The SDK cluster.Client doesn't have a CreateShard method
-	// This would require extending the SDK or using a different approach
-	// For now, return an error indicating this operation is not supported
+	// This client does not offer CreateShard, so it returns an error.
 	return nil, ErrEmbeddedClientNotInitialized{}
 }
 
@@ -469,8 +465,6 @@ func (c *embeddedClusterClient) RebalanceCluster(ctx context.Context, strategy s
 		return nil, ErrEmbeddedClientNotInitialized{}
 	}
 
-	// The SDK cluster.Client doesn't have a RebalanceCluster method
-	// This would require extending the SDK or using a different approach
-	// For now, return an error indicating this operation is not supported
+	// This client does not offer RebalanceCluster, so it returns an error.
 	return nil, ErrEmbeddedClientNotInitialized{}
 }
