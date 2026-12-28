@@ -109,7 +109,9 @@ argv-building tests leave with the old exec core: `TestExecContainerRuntime_Buil
   - `TestExecContainerRuntime_Exec_*` and `TestExecContainerRuntime_RunInteractive_*`;
   - `TestSweepOwned_*`, `TestInspectImage_*` and `TestRunImage_*`.
 
-Once these tests pass, two pieces are removed:
+Two pieces are removed by the row `exec-runtime-removal`, once the agent
+runs units and sessions on this runtime and carries their connections
+(`unit-network`):
 
 - `ExecContainerRuntime`: `pkg/orchestration/container_runtime*.go`,
   `container_exec.go`, `container_sweep.go`, `container_reaper.go`, and the
