@@ -3093,6 +3093,50 @@ func TestVectorRebuildLog_ReplayReplacesHeldID(t *testing.T) {
 	assert.Equal(t, []float32{4, 5, 6}, idx.ids[7])
 }
 
+// A delete of an ID that follows an upsert of it must reach the rebuild log
+// after the upsert, or a rebuild brings back the deleted vector.
+func TestVectorRebuild_DeleteAfterUpsertOfSameIDStaysDeleted(t *testing.T) {
+	svc, _, vt, _ := newVecSvcWithSDK(t, "test-ns", 3)
+	key := vectorIndexKey("", "test-ns")
+	live := newMapVectorIndex()
+	svc.indexes[key] = live
+
+	committed := make(chan struct{})
+	release := make(chan struct{})
+	vt.upsertVectorFn = func(_ context.Context, req *qrdbtransport.UpsertVectorRequest) (*qrdbtransport.UpsertVectorResponse, error) {
+		close(committed)
+		<-release
+		return &qrdbtransport.UpsertVectorResponse{Success: true}, nil
+	}
+
+	rebuildLog := svc.beginRebuildLog(key)
+	ctx := tenantctx.WithSystem(context.Background())
+	upsertDone := make(chan error, 1)
+	go func() {
+		_, err := svc.UpsertVector(ctx, &UpsertVectorRequest{Namespace: "test-ns", ID: 7, Vector: []float32{1, 2, 3}})
+		upsertDone <- err
+	}()
+	<-committed
+	deleteDone := make(chan error, 1)
+	go func() {
+		_, err := svc.DeleteVector(ctx, &DeleteVectorRequest{Namespace: "test-ns", ID: 7})
+		deleteDone <- err
+	}()
+	time.Sleep(100 * time.Millisecond)
+	close(release)
+	require.NoError(t, <-upsertDone)
+	require.NoError(t, <-deleteDone)
+
+	replacement := newMapVectorIndex()
+	require.NoError(t, replacement.Insert(7, []float32{9, 9, 9}))
+	_, err := rebuildLog.replayFrom(replacement)
+	require.NoError(t, err)
+	_, held := replacement.ids[7]
+	assert.False(t, held, "the replay brought back a deleted vector")
+	_, held = live.ids[7]
+	assert.False(t, held, "the live index serves a deleted vector")
+}
+
 func TestPerformIndexRebuild_InsertErrorKeepsOldIndex(t *testing.T) {
 	const scoped = "tenant/acme/docs"
 	svc, storage, _, oldIndex := newVecSvcWithSDK(t, scoped, 3)
