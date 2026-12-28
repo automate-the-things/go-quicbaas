@@ -46,7 +46,6 @@ github.com/jeremyhahn/go-quicbaas/pkg/lease
 github.com/jeremyhahn/go-quicbaas/pkg/logger
 github.com/jeremyhahn/go-quicbaas/pkg/messaging
 github.com/jeremyhahn/go-quicbaas/pkg/metrics
-github.com/jeremyhahn/go-quicbaas/pkg/models
 github.com/jeremyhahn/go-quicbaas/pkg/ollama
 github.com/jeremyhahn/go-quicbaas/pkg/orchestration
 github.com/jeremyhahn/go-quicbaas/pkg/orchestration/inference
