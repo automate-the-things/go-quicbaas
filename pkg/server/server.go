@@ -857,6 +857,11 @@ type Server struct {
 	// node, seal-disabled ones included, so the node's services cannot tell.
 	nodeSealEnabled bool
 
+	// nodeVolumePools holds the volume pools the qrdb node was built with
+	// (buildQRDBConfig): nodeDefaultVolumePool reads them to tell the node's
+	// own default pool from a pool the operator names.
+	nodeVolumePools []qrdbsdk.DaemonVolumePoolConfig
+
 	// Service facade - used by all API servers
 	quicBaaSService service.QuicBaaS
 
