@@ -242,12 +242,14 @@ func BenchmarkFairness(b *testing.B) {
 	b.ReportMetric(coefficientOfVariation(p99s), "fairness-cv")
 }
 
-// scatter maps operation i to a key below keySpace. Operations that follow
-// each other get keys that do not, so workers meet on a key by chance, more
-// often the smaller the key space is.
+// scatter maps operation i to a key below keySpace that looks chosen at random
+// but is the same in each run (the SplitMix64 generator). Workers meet on a key
+// by chance, more often the smaller the key space is.
 func scatter(i, keySpace int) uint64 {
-	const odd = 0x9E3779B97F4A7C15 // 2^64 divided by the golden ratio
-	return uint64(i) * odd >> 32 % uint64(keySpace)
+	z := uint64(i+1) * 0x9E3779B97F4A7C15
+	z = (z ^ z>>30) * 0xBF58476D1CE4E5B9
+	z = (z ^ z>>27) * 0x94D049BB133111EB
+	return (z ^ z>>31) % uint64(keySpace)
 }
 
 // coefficientOfVariation returns the standard deviation of values divided by
@@ -287,4 +289,20 @@ func TestScatterStaysInTheKeySpace(t *testing.T) {
 		}
 		require.Len(t, seen, keySpace)
 	}
+}
+
+// TestScatterRepeatsKeysAsChanceDoes: 100 picks out of 100 keys leave about 37
+// keys out. A spread that is too even would leave out almost none, and then
+// 100 workers on 100 keys would hardly ever meet.
+func TestScatterRepeatsKeysAsChanceDoes(t *testing.T) {
+	const picks, rounds = 100, 100
+	distinct := 0
+	for round := range rounds {
+		seen := map[uint64]bool{}
+		for i := range picks {
+			seen[scatter(round*picks+i, picks)] = true
+		}
+		distinct += len(seen)
+	}
+	require.InDelta(t, 63.4, float64(distinct)/rounds, 2)
 }
