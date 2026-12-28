@@ -212,6 +212,24 @@ placement group. It does not use the fleet `PlacementSpec` of row
 `FleetDeployService`, the SSH install of the node agent, is node bootstrap; its
 verbs are not service verbs.
 
+### A sandbox provider that is gone
+
+A unit of the `confidential-vm` class runs on the sandbox provider of its node.
+The aliases `kata-qemu-snp` and `kata-qemu-tdx` are not a platform requirement: such a unit runs on the provider of whatever platform its node has.
+If the node starts without that provider while such units still run, the server
+cannot reach them: `Halt` and `Remove` refuse with `no sandbox provider`, and so
+does an undeploy, because it cannot tell that the unit has stopped. The refusal
+keeps the record of the unit, so nothing that still runs is forgotten.
+
+To recover:
+
+1. Register the provider for the same platform class on that node again, and
+   start the server with it.
+2. Repeat the halt or the undeploy. It now reaches the unit.
+
+Do not delete the record by another way before the unit has stopped: the
+confidential VM would keep running with nothing that names it.
+
 ### Releases, generations and rollout
 
 A `serviceplane.Release` carries the unit template with every container image,

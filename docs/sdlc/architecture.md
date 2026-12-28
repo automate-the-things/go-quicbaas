@@ -1141,10 +1141,10 @@ naming a failure (`--- FAIL`, `FAIL\t`, `panic:`, `error:`, `Error `,
 `make: *** `) from ahead of the tail, then the last
 `VerificationSummaryTailLines` lines of each stream, each line cut at
 `VerificationSummaryLineBytes`. When verification failing spends the round budget, the
-escalation carries the same lines under a head naming the command and its
-exit status (`` `make lint` exited 2: ``), sized to the 1200 bytes the posted
-comment keeps, failing lines first. The output is redacted whole before any
-of it is selected or cut.
+posted reason carries no output of the command. For each failed command it
+names the program, its exit status and how many bytes of output were withheld,
+and it points to the job's `sdlc:verification` record, which holds the failing
+lines (`publicVerificationSummary` in `pkg/sdlc/public_reason.go`).
 
 The next prompt does not carry the whole output of a failed command. It
 carries the lines that name the failure (`--- FAIL`, `FAIL`,

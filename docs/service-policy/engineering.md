@@ -45,6 +45,21 @@ documents in the tenant's go-qrdb store and verifies them again on every read.
 a scheme is retired, per the cryptographic agility contract that go-xkms plans
 ([go-xkms docs](https://github.com/automate-the-things/go-xkms/blob/main/docs/README.md)).
 
+*Planned:* the policy key has a certificate, and a document is verified by it, on
+a node that has no key service as on a member (plan [1686](../plans/1686.md)):
+
+- The tenant's CA issues the certificate through go-xkms with the profile
+  `document-signing`: extended key usage `id-kp-documentSigning` (RFC 9336) and
+  no other, common name `policy-signing`, the tenant as the only organizational
+  unit.
+- A served document carries the certificate chain of each key that signed it.
+- The verifier checks the chain to the tenant's anchor it holds, the usage, the
+  name, that the organizational unit is the document's tenant, and then the
+  signature. go-xkms's verification code checks the path and the signature.
+- A document with a lower `version` than the node has seen is refused, and so is
+  one that does not verify; the last verified one stays in force. After a
+  restart the documents are verified again before use.
+
 *Planned:* in a native descriptor a policy is the policy kind of the
 [descriptor schema](../native-descriptor/engineering.md): its `metadata.name`
 is the document name and its `spec` holds `kind`, `version` and `spec`.
@@ -68,6 +83,7 @@ back. Only the kinds marked "enforced" change what the platform does today.
 | `workload-network` | Which units may exchange traffic (§4) | units, by selector | Stored |
 | `admission` | Whether an image may launch | a launch | Planned: the name is reserved. A new document of this kind is refused (`ErrReadOnlyKind`); a stored one is an `intake` document |
 | `plugin-admission` | Whether a package may be installed and its units launched ([capability grant](../plugin-capabilities/engineering.md) §7) | a package | Planned: unknown kind |
+| `process-unit` | What a unit of class `process` may have: its capabilities, seccomp profile, uid and gid, resource ceiling, the paths it sees, the node's network, and whether it may hand the agent processes to hold. A document of the system tenant only | a unit of class `process` | Planned: unknown kind. `pkg/processunit` holds the rules a template is checked against. To be enforced by the node agent, before the process starts |
 | `inspection` | Whether a workload's outbound TLS is inspected: the switch, its scope, the bypass list, the detection engines and the budgets ([traffic inspection](../traffic-inspection/engineering.md) §2). Off when no document exists | workloads, by plugin id or selector | Planned: unknown kind. To be enforced by whoever carries the workload's outbound connection: the host's egress path, or the network under the node |
 | `plugin-grant` | The capabilities an installer granted a plugin, as the [capability grant](../plugin-capabilities/engineering.md) records them | a plugin instance | Planned: unknown kind |
 
