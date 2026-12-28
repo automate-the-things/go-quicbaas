@@ -97,6 +97,9 @@ func TestMessaging_OtherTenantNotFound_PerProtocol(t *testing.T) {
 		"unsubscribe": {OpPushUnsubscribe, func(_, sub string) interface{} {
 			return &UnsubscribeRequest{SubscriptionID: sub}
 		}},
+		"dedup statistics": {OpPushDedupStats, func(channel, _ string) interface{} {
+			return &DedupStatsRequest{Channel: channel}
+		}},
 		"publish": {OpPushPublish, func(channel, _ string) interface{} {
 			return &PublishRequest{Channel: channel, Payload: json.RawMessage(`{"id":1}`)}
 		}},
@@ -116,6 +119,7 @@ func TestMessaging_OtherTenantNotFound_PerProtocol(t *testing.T) {
 			require.Error(t, missing)
 			require.Error(t, owned)
 			assert.IsType(t, missing, owned)
+			assert.Equal(t, StatusNotFound, ErrorToStatus(owned))
 			plain := strings.NewReplacer(ownedChannel, missingChannel, sub, missingSubscription)
 			assert.Equal(t, missing.Error(), plain.Replace(owned.Error()))
 			requireOwnerUntouched(t, svc)

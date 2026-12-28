@@ -25,6 +25,7 @@ import (
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/messaging"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
+	mcptransport "github.com/jeremyhahn/go-quicbaas/sdk/go/transport/mcp"
 )
 
 // Names of the objects of one tenant and of objects nobody has. The refusal
@@ -113,6 +114,8 @@ func TestMessaging_OtherTenantNotFound_PerProtocol(t *testing.T) {
 			require.Error(t, owned)
 			assert.IsType(t, missing, owned)
 			assert.Contains(t, owned.Error(), "not found")
+			result := ToolErrorResult(nil, tl.name, owned)
+			assert.Equal(t, mcptransport.ToolError{Code: mcptransport.MCPResourceNotFound}, result.StructuredContent)
 			assert.Equal(t, missing.Error(), strings.ReplaceAll(owned.Error(), object, absent))
 			requireOwnerUntouched(t, svc)
 		})

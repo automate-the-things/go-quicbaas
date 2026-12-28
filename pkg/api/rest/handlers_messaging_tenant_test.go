@@ -143,7 +143,7 @@ func TestMessaging_OtherTenantNotFound_PerProtocol(t *testing.T) {
 
 			owned := rt.serve(messagingTenant("tenant-b"), server, object)
 			missing := rt.serve(messagingTenant("tenant-b"), server, absent)
-			assert.GreaterOrEqual(t, owned.Code, http.StatusBadRequest, "body: %s", owned.Body.String())
+			assert.Equal(t, http.StatusNotFound, owned.Code, "body: %s", owned.Body.String())
 			assert.Equal(t, missing.Code, owned.Code)
 			assert.Equal(t, answerText(t, missing), strings.ReplaceAll(answerText(t, owned), object, absent))
 			requireOwnerUntouched(t, svc)

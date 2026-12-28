@@ -15,13 +15,17 @@ package messaging
 
 import (
 	"context"
+	"encoding/json"
 	stderrors "errors"
+	"reflect"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/storage"
+	"github.com/jeremyhahn/go-quicbaas/pkg/storage/file"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
@@ -217,14 +221,116 @@ func TestDedup_KeyedByTenant(t *testing.T) {
 	assert.Zero(t, statsB.TotalDuplicates)
 }
 
-// TestTenantKey_DedupKeyIsUnambiguous pins that no tenant and channel name
-// share a stored key with another pair, and that the key is printable.
-func TestTenantKey_DedupKeyIsUnambiguous(t *testing.T) {
-	first := tenantKey{tenant: "a", name: "b/c"}.dedupKey()
-	second := tenantKey{tenant: "a/b", name: "c"}.dedupKey()
-	assert.NotEqual(t, first, second)
-	assert.Equal(t, "a/b%2Fc", first)
-	assert.Equal(t, "a%2Fb/c", second)
+// startFileDedupService returns a running service that deduplicates in stor.
+func startFileDedupService(t *testing.T, stor storage.Storage) *PushService {
+	t.Helper()
+	ps := NewPushService(newServiceTestLogger(t), stor, WithDedup(true))
+	require.NoError(t, ps.Start(context.Background()))
+	t.Cleanup(func() { _ = ps.Stop(context.Background()) })
+	return ps
+}
+
+// newFileStorage returns the file backend, which turns a key into a path.
+func newFileStorage(t *testing.T) storage.Storage {
+	t.Helper()
+	config := file.DefaultConfig()
+	config.DataDir = t.TempDir()
+	stor, err := file.New(config, newServiceTestLogger(t))
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, stor.Close()) })
+	return stor
+}
+
+// TestDedup_FileBackendKeepsTenantsApart pins that no channel name and no
+// deduplication key reaches the record of another tenant through a path.
+func TestDedup_FileBackendKeepsTenantsApart(t *testing.T) {
+	const victimChannel, victimKey = "orders", "same"
+	attacks := map[string]struct{ channel, key string }{
+		"dot segment channel":   {"..", testTenantA + "/" + victimChannel + "/" + victimKey},
+		"dot segments in key":   {"orders", "../../" + testTenantA + "/" + victimChannel + "/" + victimKey},
+		"current directory":     {".", "../" + testTenantA + "/" + victimChannel + "/" + victimKey},
+		"same channel and key":  {victimChannel, victimKey},
+		"dot segment key alone": {"orders", ".."},
+	}
+	for name, attack := range attacks {
+		t.Run(name, func(t *testing.T) {
+			ps := startFileDedupService(t, newFileStorage(t))
+			ctxA, ctxB := tenantTestContext(testTenantA), tenantTestContext(testTenantB)
+			publish := func(ctx context.Context, channel, key string) bool {
+				_, err := ps.CreateChannel(ctx, channel)
+				if !IsChannelExists(err) {
+					require.NoError(t, err)
+				}
+				result, err := ps.Publish(ctx, channel, "x", WithDedupKey(key))
+				require.NoError(t, err)
+				return result.IsDuplicate
+			}
+
+			assert.False(t, publish(ctxA, victimChannel, victimKey))
+			assert.False(t, publish(ctxB, attack.channel, attack.key))
+			assert.True(t, publish(ctxB, attack.channel, attack.key), "the key is recorded for its own tenant")
+
+			stats, err := ps.GetDedupStats(ctxA, victimChannel)
+			require.NoError(t, err)
+			assert.Equal(t, int64(1), stats.TotalMessages)
+			assert.Zero(t, stats.TotalDuplicates)
+		})
+	}
+}
+
+// TestDedup_EarlierRecordsBelongToNobody pins that a record written before
+// channels had an owner is neither counted nor matched for a tenant whose name
+// is the first part of the old channel name.
+func TestDedup_EarlierRecordsBelongToNobody(t *testing.T) {
+	stor := newFileStorage(t)
+	record, err := json.Marshal(&DedupEntry{Count: 3, FirstSeen: time.Now(), LastSeen: time.Now(), MessageID: "old"})
+	require.NoError(t, err)
+	require.NoError(t, stor.Set([]byte("_push/dedup/"+testTenantA+"/orders/same"), record))
+
+	ps := startFileDedupService(t, stor)
+	ctx := tenantTestContext(testTenantA)
+	_, err = ps.CreateChannel(ctx, "orders")
+	require.NoError(t, err)
+	stats, err := ps.GetDedupStats(ctx, "orders")
+	require.NoError(t, err)
+	assert.Zero(t, stats.TotalMessages)
+
+	result, err := ps.Publish(ctx, "orders", "x", WithDedupKey("same"))
+	require.NoError(t, err)
+	assert.False(t, result.IsDuplicate)
+}
+
+// TestMessageClone_KeepsItsTenant pins that the clone of a tenant's message
+// goes to that tenant's channel and not to one of the same bare name.
+func TestMessageClone_KeepsItsTenant(t *testing.T) {
+	ps := startTenantTestService(t)
+	ctxA, ctxB := tenantTestContext(testTenantA), tenantTestContext(testTenantB)
+	clients := make([]*Client, 0, 2)
+	for _, ctx := range []context.Context{ctxA, ctxB} {
+		sub, err := ps.Subscribe(ctx, "orders")
+		require.NoError(t, err)
+		client, ok := ps.GetSubscriptionClient(ctx, sub.ID)
+		require.True(t, ok)
+		clients = append(clients, client)
+	}
+	_, err := ps.Publish(ctxA, "orders", "x")
+	require.NoError(t, err)
+	msg := receiveMessage(t, clients[0])
+
+	require.NoError(t, ps.GetHub().Broadcast(msg.Clone()))
+	assert.Equal(t, msg.ID, receiveMessage(t, clients[0]).ID)
+	assert.Empty(t, clients[1].Send)
+}
+
+// TestHubChannel_OwnerIsNotExported pins that a holder of a hub channel has no
+// field to change its owner through.
+func TestHubChannel_OwnerIsNotExported(t *testing.T) {
+	hubChannel := reflect.TypeOf(HubChannel{})
+	field, ok := hubChannel.FieldByName("tenant")
+	require.True(t, ok)
+	assert.False(t, field.IsExported())
+	_, ok = hubChannel.FieldByName("Tenant")
+	assert.False(t, ok)
 }
 
 func TestService_CallWithoutTenantRefused(t *testing.T) {

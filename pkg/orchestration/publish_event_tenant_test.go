@@ -37,8 +37,9 @@ func (p *tenantRecordingPublisher) Publish(ctx context.Context, _ string, _ []by
 	return nil
 }
 
-// An event is published in the tenant it speaks about, whether the context
-// it is raised under names no tenant or another one.
+// An event of a background loop, whose context names no tenant, is published in
+// the tenant it speaks about. One raised under an authenticated tenant is
+// published for that tenant and for no other.
 func TestPublishEvent_InTheTenantItSpeaksAbout(t *testing.T) {
 	t.Parallel()
 
@@ -47,8 +48,34 @@ func TestPublishEvent_InTheTenantItSpeaksAbout(t *testing.T) {
 	impl.SetMessaging(pub)
 
 	impl.publishEvent(context.Background(), "tenant-1", "task_created", nil)
+	impl.publishEvent(tenantctx.WithTenant(context.Background(), "tenant-1"), "tenant-1", "task_created", nil)
 	impl.publishEvent(tenantctx.WithTenant(context.Background(), "tenant-2"), "tenant-1", "task_created", nil)
+	impl.publishEvent(tenantctx.WithSystem(context.Background()), "tenant-1", "task_created", nil)
 
-	require.Len(t, pub.tenants, 2)
 	assert.Equal(t, []string{"tenant-1", "tenant-1"}, pub.tenants)
+}
+
+// A caller that names another tenant creates no task and raises no event, even
+// when the request's tenant was bound as the routing tenant.
+func TestCreateTask_OtherTenantRefused(t *testing.T) {
+	t.Parallel()
+
+	store := NewInMemoryTaskStore()
+	svc, impl := newTaskServiceWithStore(t, store)
+	pub := &tenantRecordingPublisher{}
+	impl.SetMessaging(pub)
+	routed := ContextWithTenant(context.Background(), "tenant-1")
+	req := &CreateTaskRequest{TenantID: "tenant-1", Subject: "work"}
+
+	_, err := svc.CreateTask(tenantctx.WithTenant(routed, "tenant-2"), req)
+	var cross *tenantctx.CrossTenantError
+	require.ErrorAs(t, err, &cross)
+	assert.Empty(t, pub.tenants)
+	tasks, err := store.ListTasks(routed, "tenant-1", nil)
+	require.NoError(t, err)
+	assert.Empty(t, tasks)
+
+	_, err = svc.CreateTask(tenantctx.WithTenant(routed, "tenant-1"), req)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"tenant-1"}, pub.tenants)
 }
