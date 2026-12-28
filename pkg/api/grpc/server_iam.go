@@ -586,6 +586,9 @@ func (s *IAMServer) CreateUser(ctx context.Context, req *iampb.CreateUserRequest
 	if req.Email == "" {
 		return nil, status.Error(codes.InvalidArgument, "email is required")
 	}
+	if err := iam.RequireNamedRole(req.Roles); err != nil {
+		return nil, convertIAMError(err)
+	}
 
 	user := &iam.User{
 		TenantID:    req.TenantId,

@@ -91,7 +91,8 @@ func TestIAMServer_ServiceError(t *testing.T) {
 			name:  "CreateUser",
 			setup: func(svc *mockIAMService) { svc.On("CreateUser", mock.Anything, mock.Anything).Return(nil, exists) },
 			call: func(srv *IAMServer) error {
-				_, err := srv.CreateUser(ctx, &iampb.CreateUserRequest{TenantId: "t-1", Email: "a@b.c", Name: "user"})
+				// A role named in a create asks roles:assign of an authenticated caller.
+				_, err := srv.CreateUser(authenticatedCallerContext("t-1"), &iampb.CreateUserRequest{TenantId: "t-1", Email: "a@b.c", Name: "user", Roles: []string{"admin"}})
 				return err
 			},
 			want: codes.AlreadyExists,
