@@ -558,10 +558,36 @@ func (v *vectorService) vectorClient() (qrdbtransport.VectorClient, error) {
 	return client.Vector(), nil
 }
 
+// vectorFullScanner is implemented by a VectorStorage that can read a whole
+// namespace, every vector once and ordered by ID, more cheaply than by offset
+// pages of ScanNamespace. Index rebuilds use it when the storage offers it.
+type vectorFullScanner interface {
+	// ScanAllVectors returns every vector of the namespace once each, ordered
+	// by ID. opts selects whether embeddings and metadata are included; its
+	// paging fields are ignored.
+	ScanAllVectors(ctx context.Context, namespace string, opts *interfaces.VectorScanOptions) ([]*interfaces.VectorValue, error)
+}
+
+// vectorScanInvalidator is implemented by a VectorStorage that caches
+// namespace scans. A caller that writes a namespace through another path
+// calls InvalidateScan so later scans read the write.
+type vectorScanInvalidator interface {
+	InvalidateScan(namespace string)
+}
+
+// vectorWriteTracker is implemented by a VectorStorage whose full scans
+// must notice writes made through another path. A caller that writes a
+// namespace through another path calls BeginVectorWrite before it sends
+// the write and the returned func once the write returns, whatever its
+// result.
+type vectorWriteTracker interface {
+	BeginVectorWrite(namespace string) (done func())
+}
+
 // invalidateScan tells a storage that caches namespace scans that the
 // namespace was written through the SDK client, not through the storage.
 func (v *vectorService) invalidateScan(namespace string) {
-	if inv, ok := v.storage.(interfaces.VectorScanInvalidator); ok {
+	if inv, ok := v.storage.(vectorScanInvalidator); ok {
 		inv.InvalidateScan(namespace)
 	}
 }
@@ -570,7 +596,7 @@ func (v *vectorService) invalidateScan(namespace string) {
 // a write of namespace through the SDK client starts. Call the returned
 // func once the write returns, before invalidateScan.
 func (v *vectorService) beginStorageWrite(namespace string) func() {
-	if t, ok := v.storage.(interfaces.VectorWriteTracker); ok {
+	if t, ok := v.storage.(vectorWriteTracker); ok {
 		return t.BeginVectorWrite(namespace)
 	}
 	return func() {}
@@ -1960,7 +1986,7 @@ func (v *vectorService) performIndexRebuild(ctx context.Context, jobID, namespac
 		return nil
 	}
 
-	if full, ok := v.storage.(interfaces.VectorFullScanner); ok {
+	if full, ok := v.storage.(vectorFullScanner); ok {
 		// One read: each offset page would reread the whole namespace.
 		vecs, err := full.ScanAllVectors(ctx, namespace, &interfaces.VectorScanOptions{IncludeVectors: true})
 		if err != nil {
