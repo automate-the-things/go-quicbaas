@@ -2529,6 +2529,9 @@ func (s *Server) startService() error {
 	if err := s.attachIAMComponents(svc); err != nil {
 		return err
 	}
+	if err := s.recordDefaultVolumePool(context.Background()); err != nil {
+		return err
+	}
 
 	if err := s.attachPromptService(svc); err != nil {
 		return err

@@ -16,6 +16,7 @@ package server
 import (
 	"context"
 	"crypto/tls"
+	"errors"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -26,6 +27,8 @@ import (
 	qrdbgrpc "github.com/jeremyhahn/go-qrdb/pkg/api/grpc"
 	qrdbrest "github.com/jeremyhahn/go-qrdb/pkg/api/rest"
 	qrdbserver "github.com/jeremyhahn/go-qrdb/pkg/server"
+	"github.com/jeremyhahn/go-qrdb/pkg/server/lifecycle"
+	"github.com/jeremyhahn/go-qrdb/pkg/volume"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbcluster "github.com/jeremyhahn/go-qrdb/sdk/go/cluster"
 	qrdbnode "github.com/jeremyhahn/go-qrdb/sdk/go/node"
@@ -42,10 +45,6 @@ import (
 	qbshards "github.com/jeremyhahn/go-quicbaas/pkg/shards"
 )
 
-// defaultVolumePoolDirName is the subdirectory under the node data dir that
-// holds the single default volume pool. Its Pebble instances are assigned to
-// barrier-mode tenants by the barrier registry when RegisterTenant is called
-// without an explicit storage backend.
 // provisionClusterMTLS provides the mTLS certificate material for a multi-node
 // Raft cluster. Without -tags raft, only operator-supplied PEM files are
 // supported (buildRaftMTLSConfig). With -tags raft, qrdb_node_cluster.go
@@ -67,7 +66,72 @@ func defaultRaftMTLSProvision(s *Server, _ map[uint64]string) (*qrdbnode.RaftMTL
 	return mtls, nil, err
 }
 
+// defaultVolumePoolDirName is the subdirectory under the node data dir that
+// holds the single default volume pool. Its Pebble instances are assigned to
+// barrier-mode tenants by the barrier registry when RegisterTenant is called
+// without an explicit storage backend.
 const defaultVolumePoolDirName = "tenant-pools/default"
+
+// defaultVolumePoolName names the pool in the node's configuration and in the
+// replicated pool catalog.
+const defaultVolumePoolName = "default"
+
+// defaultVolumePoolPath returns the directory of the default volume pool, or
+// "" for a node that keeps no data directory and so has no such pool.
+func defaultVolumePoolPath(cfg *config.Config) string {
+	dataDir := cfg.Storage.DataDir
+	if dataDir == "" {
+		dataDir = cfg.Seal.BarrierDir
+	}
+	if dataDir == "" {
+		return ""
+	}
+	return filepath.Join(dataDir, defaultVolumePoolDirName)
+}
+
+// makeDefaultVolumePoolDir makes the directory of the default volume pool,
+// closed to other users: go-qrdb opens a pool only on a directory that exists.
+func makeDefaultVolumePoolDir(cfg *config.Config) error {
+	path := defaultVolumePoolPath(cfg)
+	if path == "" {
+		return nil
+	}
+	if err := os.MkdirAll(path, 0o700); err != nil {
+		return &QRDBNodeError{Stage: "make default volume pool directory", Cause: err}
+	}
+	return nil
+}
+
+// recordDefaultVolumePool records the default volume pool in go-qrdb's
+// replicated pool catalog. A pool in the node's configuration is only where
+// the pool lives on this node; a tenant is placed on a pool the catalog
+// records. It runs once the node serves its data plane, on every start and on
+// every cluster member: a pool that is already recorded is left as it is.
+func (s *Server) recordDefaultVolumePool(ctx context.Context) error {
+	node := s.getQRDBNode()
+	if node == nil || defaultVolumePoolPath(s.config) == "" {
+		return nil
+	}
+	const stage = "record default volume pool"
+	svcs := node.Services()
+	if svcs == nil {
+		return &QRDBNodeError{Stage: stage}
+	}
+	registry, err := lifecycle.NewVolumeRegistry()
+	if err != nil {
+		return &QRDBNodeError{Stage: stage, Cause: err}
+	}
+	catalog, err := volume.NewCatalog(lifecycle.NewVolumeCatalogKVServicer(svcs.KV), svcs.Transaction, registry)
+	if err != nil {
+		return &QRDBNodeError{Stage: stage, Cause: err}
+	}
+	_, err = catalog.CreatePool(ctx, volume.CreatePoolRequest{Name: defaultVolumePoolName})
+	var exists *volume.PoolAlreadyExistsError
+	if err != nil && !errors.As(err, &exists) {
+		return &QRDBNodeError{Stage: stage, Cause: err}
+	}
+	return nil
+}
 
 // QRDBNodeError describes a failure in the standalone qrdb node lifecycle
 // (construction, shutdown). Stage names the step that failed; Cause is the
@@ -200,10 +264,9 @@ func buildQRDBConfig(cfg *config.Config, clusterMode bool) (*qrdbsdk.DaemonConfi
 	// Without this the node returns ErrPoolNotConfigured for every per-tenant
 	// barrier registration. The pool is skipped for pure in-memory nodes
 	// (dataDir == "") because there is no durable path to anchor it to.
-	if dataDir != "" && len(qcfg.Storage.VolumePools) == 0 {
-		poolPath := filepath.Join(dataDir, defaultVolumePoolDirName)
+	if poolPath := defaultVolumePoolPath(cfg); poolPath != "" && len(qcfg.Storage.VolumePools) == 0 {
 		qcfg.Storage.VolumePools = []qrdbsdk.DaemonVolumePoolConfig{
-			{Name: "default", Path: poolPath},
+			{Name: defaultVolumePoolName, Path: poolPath},
 		}
 	}
 
@@ -1034,6 +1097,9 @@ func (s *Server) initStandaloneQRDBNode() error {
 	if qcfgErr != nil {
 		return &QRDBNodeError{Stage: "build qrdb config", Cause: qcfgErr}
 	}
+	if err := makeDefaultVolumePoolDir(s.config); err != nil {
+		return err
+	}
 
 	// Build the hardware seal strategy ONCE up front (single TPM open) so its
 	// open TPM2 backend can be shared with both the embedded node's barrier
@@ -1277,6 +1343,9 @@ func (s *Server) initClusteredQRDBNode() error {
 	qcfg, qcfgErr := buildQRDBConfig(s.config, true)
 	if qcfgErr != nil {
 		return &QRDBNodeError{Stage: "build qrdb config", Cause: qcfgErr}
+	}
+	if err := makeDefaultVolumePoolDir(s.config); err != nil {
+		return err
 	}
 
 	members, err := buildClusterMembers(s.config)
