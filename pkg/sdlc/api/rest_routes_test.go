@@ -64,12 +64,15 @@ func TestRESTHandlers_WithoutAProviderAnswer503(t *testing.T) {
 func TestRespondSDLCError_ReferenceErrors(t *testing.T) {
 	const field, kind, ref = "forge.token_secret_ref", quicbaaserrors.ReferenceKindSecret, "tok"
 	for name, tc := range map[string]struct {
-		err    error
-		status int
-		code   string
+		err     error
+		status  int
+		code    string
+		message string
 	}{
-		"not found":   {&quicbaaserrors.ReferenceNotFoundError{Field: field, Kind: kind, Ref: ref}, http.StatusBadRequest, "reference_not_found"},
-		"unavailable": {&quicbaaserrors.ReferenceUnavailableError{Field: field, Kind: kind, Ref: ref, Err: errors.New("barrier sealed")}, http.StatusServiceUnavailable, "reference_unavailable"},
+		"not found": {&quicbaaserrors.ReferenceNotFoundError{Field: field, Kind: kind, Ref: ref},
+			http.StatusBadRequest, "reference_not_found", `forge.token_secret_ref: secret "tok" does not exist`},
+		"unavailable": {&quicbaaserrors.ReferenceUnavailableError{Field: field, Kind: kind, Ref: ref, Err: errors.New("barrier sealed")},
+			http.StatusServiceUnavailable, "reference_unavailable", `forge.token_secret_ref: secret "tok" cannot be verified`},
 	} {
 		t.Run(name, func(t *testing.T) {
 			rec := httptest.NewRecorder()
@@ -78,7 +81,7 @@ func TestRespondSDLCError_ReferenceErrors(t *testing.T) {
 			var body restapi.ErrorResponse
 			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
 			assert.Equal(t, tc.code, body.Code)
-			assert.Equal(t, tc.err.Error(), body.Error)
+			assert.Equal(t, tc.message, body.Error)
 		})
 	}
 }
