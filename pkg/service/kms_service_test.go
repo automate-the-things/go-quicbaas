@@ -977,6 +977,7 @@ func TestKMSService_DeleteKey_Success(t *testing.T) {
 		createdAt: time.Now(),
 	}
 	svc := newKMSService(mockManager, newMockLogger())
+	recordUnprotected(t, svc, "test-key-123")
 
 	before := time.Now()
 	resp, err := svc.DeleteKey(systemTenantCtx(), &DeleteKeyRequest{KeyID: "test-key-123"})

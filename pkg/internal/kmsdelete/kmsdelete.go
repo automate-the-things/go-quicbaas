@@ -32,26 +32,46 @@ func RefuseWindow(days int) error {
 // does not exist is left to the delete itself, which reports it or finishes an
 // interrupted deletion. A forced deletion does not call it.
 func RefuseProtected(ctx context.Context, keys KeyGetter, keyID string) error {
-	data, err := keys.GetKey(ctx, keyID)
+	meta, err := lookup(ctx, keys, keyID)
 	if err != nil {
-		if stderrors.Is(err, kms.ErrKeyNotFound) || errors.IsNotFound(err) {
-			return nil
-		}
-		return errors.Wrap(err, lookupCode(err), op)
+		return err
 	}
-	meta, ok := data.(*kms.KeyMetadata)
-	if !ok || meta == nil {
-		return errors.New(errors.ErrInternal, op, "key metadata is not readable, so deletion protection cannot be checked; the key was not deleted")
-	}
-	if meta.DeletionProtection {
+	if meta != nil && meta.DeletionProtection {
 		return ErrProtected()
 	}
 	return nil
 }
 
+// lookup returns the key's metadata, nil for a key the manager does not know,
+// and an error for metadata that cannot be read.
+func lookup(ctx context.Context, keys KeyGetter, keyID string) (*kms.KeyMetadata, error) {
+	data, err := keys.GetKey(ctx, keyID)
+	if err != nil {
+		if isMissing(err) {
+			return nil, nil
+		}
+		return nil, errors.Wrap(err, lookupCode(err), op)
+	}
+	meta, ok := data.(*kms.KeyMetadata)
+	if !ok || meta == nil {
+		return nil, errors.New(errors.ErrInternal, op, "key metadata is not readable, so deletion protection cannot be checked; the key was not deleted")
+	}
+	return meta, nil
+}
+
+func isMissing(err error) bool {
+	return stderrors.Is(err, kms.ErrKeyNotFound) || errors.IsNotFound(err)
+}
+
 // ErrProtected is the refusal of a deletion the key's protection forbids.
 func ErrProtected() error {
-	return errors.New(errors.ErrForbidden, op, "the key has deletion protection; the key was not deleted, set force to delete it anyway")
+	return errors.New(errors.ErrForbidden, op, "the key has deletion protection and was not deleted; force does not override it, and no operation takes the protection off a key")
+}
+
+// ErrUnknown is the refusal of an ordinary deletion of a key whose protection
+// is not recorded.
+func ErrUnknown() error {
+	return errors.New(errors.ErrForbidden, op, "it is not known whether the key has deletion protection, because no record says so (it was made by an earlier release, for example); the key was not deleted, set force to delete it")
 }
 
 // lookupCode keeps the code of a classified lookup failure.

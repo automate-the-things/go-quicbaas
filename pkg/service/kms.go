@@ -209,6 +209,7 @@ type kmsServiceImpl struct {
 	keyNames          sync.Map           // tracks key names to prevent duplicates
 	defaultKeyNames   sync.Map           // tenant scope prefix -> that tenant's default key name
 	scheduler         KMSScheduler       // scheduler for grace period jobs
+	protectionMemory  sync.Map           // deletion-protection records while kvStore is nil
 	versionStatus     sync.Map           // local cache: "keyID:version" -> *versionStatusInfo
 	kvStore           interfaces.KVStore // persistent store for version status and key policies (Raft-replicated)
 	authzEnabled      bool               // when true, per-key authorization is enforced on crypto ops
@@ -553,11 +554,24 @@ func (k *kmsServiceImpl) GenerateKey(ctx context.Context, req *GenerateKeyReques
 		attrs.KeyType = DefaultKeyType(attrs)
 	}
 
+	// The record that says whether the key has deletion protection comes
+	// before the key, so no delete sees the key without it.
+	protection, err := k.protectionRecords().Claim(ctx, k.kmsManager, keyID, req.DeletionProtection, "kms.GenerateKey")
+	if err != nil {
+		if k.metrics != nil {
+			k.metrics.errorsByType.With("deletion_protection", "generate_key").Inc()
+		}
+		return nil, err
+	}
+
 	// Call KMS manager to generate key
 	keyMetadata, err := k.kmsManager.GenerateKey(ctx, attrs)
 	if err != nil {
 		if k.metrics != nil {
 			k.metrics.errorsByType.With("kms_error", "generate_key").Inc()
+		}
+		if releaseErr := protection.Release(ctx); releaseErr != nil {
+			err = stderrors.Join(err, releaseErr)
 		}
 		return nil, WrapError(err, managerErrorCode(err, errors.ErrInternal), "kms.GenerateKey", "failed to generate key")
 	}
@@ -603,14 +617,26 @@ func (k *kmsServiceImpl) GenerateKey(ctx context.Context, req *GenerateKeyReques
 		Timestamp: time.Now(),
 	}
 
-	// A key asked for with deletion protection must not exist without it.
-	if req.DeletionProtection {
-		if protectErr := k.persistDeletionProtection(ctx, keyID, true); protectErr != nil {
-			if k.metrics != nil {
-				k.metrics.errorsByType.With("kms_error", "generate_key").Inc()
-			}
-			return nil, k.discardUnprotectedKey(ctx, keyID, protectErr, "kms.GenerateKey")
+	// policyPersisted records that this call wrote the rotation policy to the
+	// KVStore, so the rollback removes exactly that entry.
+	policyPersisted := false
+
+	// rollback deletes the key this call created (the name check above refused
+	// an existing one) and the rotation policy it persisted, so the caller can
+	// retry the same name and the retry never inherits this attempt's policy.
+	// The protection record goes only with the key. A cleanup that fails is
+	// carried in the returned error.
+	rollback := func(cause error, message string) error {
+		if k.metrics != nil {
+			k.metrics.errorsByType.With("kms_error", "generate_key").Inc()
 		}
+		cause = protection.Rollback(ctx, k.kmsManager, keyID, cause)
+		if policyPersisted {
+			if policyErr := k.persistRotationPolicy(ctx, keyID, nil); policyErr != nil {
+				cause = stderrors.Join(cause, policyErr)
+			}
+		}
+		return WrapError(cause, errors.ErrInternal, "kms.GenerateKey", message)
 	}
 
 	// Persist application-level metadata (description, exportable, tags, owner,
@@ -623,10 +649,6 @@ func (k *kmsServiceImpl) GenerateKey(ctx context.Context, req *GenerateKeyReques
 		kmsMeta.Tags = req.Tags
 		kmsMeta.Owner = req.Owner
 		kmsMeta.Usage = serviceUsageToKMS(req.Usage)
-
-		// policyPersisted records that this call wrote the rotation policy to
-		// the KVStore, so the rollback below removes exactly that entry.
-		policyPersisted := false
 
 		// Apply rotation policy if supplied at creation time.
 		if resolvedRotationPolicy != nil {
@@ -645,31 +667,14 @@ func (k *kmsServiceImpl) GenerateKey(ctx context.Context, req *GenerateKeyReques
 			}
 		}
 
-		// A key without its metadata must not exist: delete the key this
-		// call created (the name check above refused an existing one) and
-		// the rotation policy it persisted, then fail, so the caller can
-		// retry the same name and the retry never inherits this attempt's
-		// policy. A cleanup that fails is carried in the returned error.
+		// A key without its metadata must not exist.
 		if storeErr := k.kmsManager.UpdateStoredMetadata(kmsMeta); storeErr != nil {
-			if k.metrics != nil {
-				k.metrics.errorsByType.With("kms_error", "generate_key").Inc()
-			}
-			cause := storeErr
-			if delErr := k.kmsManager.DeleteKey(ctx, keyID); delErr != nil {
-				cause = stderrors.Join(cause, delErr)
-			}
-			if policyPersisted {
-				if policyErr := k.persistRotationPolicy(ctx, keyID, nil); policyErr != nil {
-					cause = stderrors.Join(cause, policyErr)
-				}
-			}
-			if req.DeletionProtection {
-				if protectErr := k.persistDeletionProtection(ctx, keyID, false); protectErr != nil {
-					cause = stderrors.Join(cause, protectErr)
-				}
-			}
-			return nil, WrapError(cause, errors.ErrInternal, "kms.GenerateKey", "failed to store key metadata")
+			return nil, rollback(storeErr, "failed to store key metadata")
 		}
+	}
+
+	if settleErr := protection.Settle(ctx); settleErr != nil {
+		return nil, rollback(settleErr, "failed to store deletion protection")
 	}
 
 	if k.metrics != nil {
@@ -725,23 +730,36 @@ func (k *kmsServiceImpl) ImportKey(ctx context.Context, req *ImportKeyRequest) (
 	// Get algorithm string from attributes
 	algorithm := attrsToAlgorithm(req.KeyAttributes)
 
+	// The protection record comes before the key, as in GenerateKey.
+	protection, err := k.protectionRecords().Claim(ctx, k.kmsManager, keyID, req.DeletionProtection, "kms.ImportKey")
+	if err != nil {
+		if k.metrics != nil {
+			k.metrics.errorsByType.With("deletion_protection", "import_key").Inc()
+		}
+		return nil, err
+	}
+
 	// Call KMS manager to import key
 	keyMetadata, err := k.kmsManager.ImportKey(ctx, keyID, req.KeyMaterial, algorithm, exportable)
 	if err != nil {
 		if k.metrics != nil {
 			k.metrics.errorsByType.With("kms_error", "import_key").Inc()
 		}
-		return nil, WrapError(err, importKeyErrorCode(err), "kms.ImportKey", "failed to import key")
+		code := importKeyErrorCode(err)
+		if releaseErr := protection.Release(ctx); releaseErr != nil {
+			err = stderrors.Join(err, releaseErr)
+		}
+		return nil, WrapError(err, code, "kms.ImportKey", "failed to import key")
 	}
 
-	// A key asked for with deletion protection must not exist without it.
-	if req.DeletionProtection {
-		if protectErr := k.persistDeletionProtection(ctx, keyID, true); protectErr != nil {
-			if k.metrics != nil {
-				k.metrics.errorsByType.With("kms_error", "import_key").Inc()
-			}
-			return nil, k.discardUnprotectedKey(ctx, keyID, protectErr, "kms.ImportKey")
+	// rollback deletes the imported key; the protection record goes only with
+	// it.
+	rollback := func(cause error) error {
+		if k.metrics != nil {
+			k.metrics.errorsByType.With("kms_error", "import_key").Inc()
 		}
+		cause = protection.Rollback(ctx, k.kmsManager, keyID, cause)
+		return WrapError(cause, errors.ErrInternal, "kms.ImportKey", "failed to store deletion protection")
 	}
 
 	// Convert manager response to service response
@@ -782,10 +800,7 @@ func (k *kmsServiceImpl) ImportKey(ctx context.Context, req *ImportKeyRequest) (
 		kmsMeta.Usage = serviceUsageToKMS(req.Usage)
 		if err := k.kmsManager.UpdateStoredMetadata(kmsMeta); err != nil {
 			if req.DeletionProtection {
-				if k.metrics != nil {
-					k.metrics.errorsByType.With("kms_error", "import_key").Inc()
-				}
-				return nil, k.discardUnprotectedKey(ctx, keyID, err, "kms.ImportKey")
+				return nil, rollback(err)
 			}
 			if k.logger != nil {
 				k.logger.WithFields(map[string]interface{}{
@@ -794,6 +809,10 @@ func (k *kmsServiceImpl) ImportKey(ctx context.Context, req *ImportKeyRequest) (
 				}).Warn("Failed to persist application-level key metadata")
 			}
 		}
+	}
+
+	if settleErr := protection.Settle(ctx); settleErr != nil {
+		return nil, rollback(settleErr)
 	}
 
 	if k.metrics != nil {
@@ -966,6 +985,14 @@ func (k *kmsServiceImpl) GetKey(ctx context.Context, req *GetKeyRequest) (*GetKe
 		tags = km.Tags
 		owner = km.Owner
 		usage = km.Usage
+	}
+
+	deletionProtection, err = k.protectionRecords().Protected(ctx, scopedKeyID, deletionProtection)
+	if err != nil {
+		if k.metrics != nil {
+			k.metrics.errorsByType.With("deletion_protection", "get_key").Inc()
+		}
+		return nil, err
 	}
 
 	// Determine which version to return
@@ -1518,13 +1545,12 @@ func (k *kmsServiceImpl) DeleteKey(ctx context.Context, req *DeleteKeyRequest) (
 	// Scope the key ID with tenant prefix for storage lookup
 	scopedKeyID := tenantScopedKeyID(tenantID, req.KeyID)
 
-	if !req.Force {
-		if err := k.refuseProtectedDeletion(ctx, scopedKeyID); err != nil {
-			if k.metrics != nil {
-				k.metrics.errorsByType.With("deletion_protection", "delete_key").Inc()
-			}
-			return nil, err
+	deletion, err := k.protectionRecords().AllowDelete(ctx, k.kmsManager, scopedKeyID, req.Force)
+	if err != nil {
+		if k.metrics != nil {
+			k.metrics.errorsByType.With("deletion_protection", "delete_key").Inc()
 		}
+		return nil, err
 	}
 
 	// Call KMS manager to delete key
@@ -1547,9 +1573,9 @@ func (k *kmsServiceImpl) DeleteKey(ctx context.Context, req *DeleteKeyRequest) (
 	// the same name keeps its entry.
 	k.keyNames.Delete(scopedKeyID)
 
-	// The key is gone, so a record that stays only protects a later key of the
-	// same name.
-	if err := k.persistDeletionProtection(ctx, scopedKeyID, false); err != nil && k.logger != nil {
+	// The key is gone, so its record goes too. One that stays is replaced when
+	// a key of the same name is created.
+	if err := deletion.Clear(ctx); err != nil && k.logger != nil {
 		k.logger.WithFields(map[string]interface{}{
 			"key_id": req.KeyID,
 			"error":  err.Error(),
@@ -1618,6 +1644,13 @@ func (k *kmsServiceImpl) GetKeyMetadata(ctx context.Context, req *GetKeyMetadata
 	if err != nil {
 		return nil, err
 	}
+	metadata.DeletionProtection, err = k.protectionRecords().Protected(ctx, scopedKeyID, metadata.DeletionProtection)
+	if err != nil {
+		if k.metrics != nil {
+			k.metrics.errorsByType.With("deletion_protection", "get_key_metadata").Inc()
+		}
+		return nil, err
+	}
 
 	resp := &GetKeyMetadataResponse{
 		Metadata:  metadata,
@@ -1660,6 +1693,15 @@ func (k *kmsServiceImpl) UpdateKeyMetadata(ctx context.Context, req *UpdateKeyMe
 		return nil, WrapError(err, errors.ErrNotFound, "kms.UpdateKeyMetadata", "key not found")
 	}
 
+	// Read before the update, so a record that cannot be read changes nothing.
+	recorded, err := k.protectionRecords().Protected(ctx, scopedKeyID, false)
+	if err != nil {
+		if k.metrics != nil {
+			k.metrics.errorsByType.With("deletion_protection", "update_key_metadata").Inc()
+		}
+		return nil, err
+	}
+
 	// Apply updates and persist based on the concrete type returned by the manager.
 	// The KMS manager store expects *kms.KeyMetadata, so we must work with that
 	// type for persistence, then convert to service types for the response.
@@ -1695,6 +1737,7 @@ func (k *kmsServiceImpl) UpdateKeyMetadata(ctx context.Context, req *UpdateKeyMe
 	if err != nil {
 		return nil, err
 	}
+	metadata.DeletionProtection = metadata.DeletionProtection || recorded
 
 	resp := &UpdateKeyMetadataResponse{
 		Metadata:  metadata,
@@ -1932,68 +1975,10 @@ func (k *kmsServiceImpl) loadRotationPolicy(ctx context.Context, keyID string) (
 	return &policy, nil
 }
 
-// kmsDeletionProtectionPrefix is the KVStore namespace for the record of a key
-// created with deletion protection. The KMS metadata store is per process, so
-// the record keeps the protection across a restart and on every node.
-const kmsDeletionProtectionPrefix = "kms:delprotect:"
-
-// kmsDeletionProtectionKey returns the KVStore key of a key's protection record.
-func kmsDeletionProtectionKey(keyID string) string {
-	return kmsDeletionProtectionPrefix + keyID
-}
-
-// persistDeletionProtection stores or removes a key's protection record. With
-// no kvStore the protection lives only in the in-memory metadata.
-func (k *kmsServiceImpl) persistDeletionProtection(ctx context.Context, keyID string, protected bool) error {
-	if k.kvStore == nil {
-		return nil
-	}
-	if !protected {
-		if err := k.kvStore.Delete(ctx, kmsDeletionProtectionKey(keyID)); err != nil && !errors.IsNotFound(err) {
-			return WrapError(err, errors.ErrStorage, "kms.persistDeletionProtection", "failed to remove deletion protection")
-		}
-		return nil
-	}
-	if err := k.kvStore.Put(ctx, kmsDeletionProtectionKey(keyID), []byte{1}); err != nil {
-		return WrapError(err, errors.ErrStorage, "kms.persistDeletionProtection", "failed to store deletion protection")
-	}
-	return nil
-}
-
-// refuseProtectedDeletion refuses the deletion of a key that its metadata or
-// its protection record marks as protected, and one whose protection cannot be
-// read.
-func (k *kmsServiceImpl) refuseProtectedDeletion(ctx context.Context, keyID string) error {
-	if err := kmsdelete.RefuseProtected(ctx, k.kmsManager, keyID); err != nil {
-		return err
-	}
-	if k.kvStore == nil {
-		return nil
-	}
-	record, err := k.kvStore.Get(ctx, kmsDeletionProtectionKey(keyID))
-	if err != nil {
-		if errors.IsNotFound(err) {
-			return nil
-		}
-		return WrapError(err, errors.ErrStorage, "kms.DeleteKey", "failed to read deletion protection; the key was not deleted")
-	}
-	if len(record) > 0 {
-		return kmsdelete.ErrProtected()
-	}
-	return nil
-}
-
-// discardUnprotectedKey deletes a key this call just created because its
-// deletion protection could not be stored, and returns the error to report. A
-// cleanup that fails is carried in it.
-func (k *kmsServiceImpl) discardUnprotectedKey(ctx context.Context, keyID string, cause error, op string) error {
-	if err := k.kmsManager.DeleteKey(ctx, keyID); err != nil {
-		cause = stderrors.Join(cause, err)
-	}
-	if err := k.persistDeletionProtection(ctx, keyID, false); err != nil {
-		cause = stderrors.Join(cause, err)
-	}
-	return WrapError(cause, errors.ErrInternal, op, "failed to store deletion protection")
+// protectionRecords returns the records that say which keys have deletion
+// protection.
+func (k *kmsServiceImpl) protectionRecords() kmsdelete.Records {
+	return kmsdelete.Records{KV: k.kvStore, Memory: &k.protectionMemory}
 }
 
 // SetKeyRotationPolicy sets or replaces the automatic rotation policy for a key.
