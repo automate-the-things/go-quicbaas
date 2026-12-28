@@ -45,7 +45,7 @@ RUN CGO_ENABLED=0 GOOS=linux go build -mod=mod -tags "${BUILD_TAGS}" -buildvcs=f
 RUN file quicbaas
 
 # Stage 2: minimal runtime.
-FROM alpine:3.25.0
+FROM alpine:3.25.1
 
 # Minimal runtime dependencies, patched.
 RUN apk upgrade --no-cache && \
@@ -77,4 +77,4 @@ CMD ["--help"]
 LABEL org.opencontainers.image.title="QuicBaaS CLI" \
       org.opencontainers.image.description="QuicBaaS command-line client" \
       org.opencontainers.image.vendor="QuicBaaS" \
-      org.opencontainers.image.licenses="Apache-2.0"
+      org.opencontainers.image.licenses="AGPL-3.0-only"

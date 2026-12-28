@@ -46,6 +46,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
+	"github.com/jeremyhahn/go-quicbaas/pkg/kms"
 	"github.com/jeremyhahn/go-quicbaas/pkg/kvstore"
 	"github.com/jeremyhahn/go-quicbaas/pkg/messaging"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
@@ -488,6 +489,13 @@ func newQuicBaaS(b *serviceBuilder) (QuicBaaS, error) {
 			kmsImpl.SetKVStore(svc.kvStoreProvider(1))
 		}
 		svc.kmsService = kmsImpl
+		// Versioned signing (policy documents) honours a generation that
+		// UpdateKeyStatus disabled while the key as a whole stays enabled.
+		if guarded, ok := kmsManager.(interface {
+			SetVersionStatusGuard(kms.VersionStatusGuard)
+		}); ok {
+			guarded.SetVersionStatusGuard(kmsImpl.signingVersionGuard)
+		}
 	}
 
 	// schedulerStarted is true only once SchedulerEngine.Start has
@@ -768,11 +776,12 @@ func newQuicBaaS(b *serviceBuilder) (QuicBaaS, error) {
 	}
 	// Initialize Object Storage Admin service if all dependencies are provided
 	if b.catalogManager != nil && b.backendManager != nil && b.objectStoreConfigResolver != nil {
-		objStorageAdminSvc, err := NewObjectStorageAdminService(
+		objStorageAdminSvc, err := newObjectStorageAdminService(
 			b.catalogManager,
 			b.backendManager,
 			b.objectStoreConfigResolver,
 			logger,
+			backendSecrets{service: svc.secretsService, authz: b.secretReadAuthorizer},
 		)
 		if err != nil {
 			if logger != nil {

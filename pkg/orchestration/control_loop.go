@@ -394,6 +394,23 @@ func (cl *ControlLoop) handleSchedule(ctx context.Context) (JobState, error) {
 	return JobStateAssigning, nil
 }
 
+// authorizeAssignment authorizes the lead's assignment of work to its
+// workers: the workflow's topology first, then the tenant's signed
+// communication policy (JobRun.authorizeCommunication).
+func (cl *ControlLoop) authorizeAssignment(ctx context.Context) error {
+	return cl.job.authorizeCommunication(ctx, cl.communicationTopology(), "lead", "worker", "assign")
+}
+
+// communicationTopology is the topology every communication of the run is
+// authorized under: the workflow's, or hub_and_spoke, the most restrictive,
+// when there is no workflow or it names none.
+func (cl *ControlLoop) communicationTopology() CommunicationTopology {
+	if cl.workflow != nil && cl.workflow.Settings.Topology != "" {
+		return cl.workflow.Settings.Topology
+	}
+	return TopologyHubAndSpoke
+}
+
 // handleAssign auto-spawns worker sessions and creates tasks for each work item
 // in the current execution wave. It branches on WorkflowMode to control which
 // agents may be spawned and populates agent identities for security tracking.
@@ -404,6 +421,12 @@ func (cl *ControlLoop) handleSchedule(ctx context.Context) (JobState, error) {
 func (cl *ControlLoop) handleAssign(ctx context.Context) (JobState, error) {
 	if err := ctx.Err(); err != nil {
 		return JobStateFailed, err
+	}
+
+	// No worker is spawned, no task published and none claimed for an
+	// assignment the communication policy refuses.
+	if commErr := cl.authorizeAssignment(ctx); commErr != nil {
+		return JobStateFailed, commErr
 	}
 
 	// Get backends for capability matching.
@@ -417,7 +440,7 @@ func (cl *ControlLoop) handleAssign(ctx context.Context) (JobState, error) {
 		return JobStateFailed, err
 	}
 
-	// In constrained/canned workflow mode, the fleet registry may be empty
+	// In constrained workflow mode, the fleet registry may be empty
 	// because agents are defined as workflow role specs, not fleet registrations.
 	// Synthesize virtual agent registrations from the workflow so that
 	// matchFleetNodeForTask can resolve them.
@@ -449,7 +472,7 @@ func (cl *ControlLoop) handleAssign(ctx context.Context) (JobState, error) {
 		// Resolve backend based on workflow mode.
 		backendName := cl.resolveBackendForMode(item, backends)
 
-		// In constrained/canned mode, the workflow definition is authoritative.
+		// In constrained mode, the workflow definition is authoritative.
 		// Override LLM-suggested backend/role since the LLM may hallucinate
 		// values that don't match actual workflow agent definitions.
 		if cl.workflow != nil && cl.isConstrainedWorkflowMode() {
@@ -597,6 +620,14 @@ func (cl *ControlLoop) handleExecute(ctx context.Context) (JobState, error) {
 		waveItems = cl.workItems
 	}
 
+	// The lead's assignment to its workers is authorized before any worker is
+	// prompted. A refusal, or a policy that cannot be read, fails the wave
+	// here: it is not recorded as a worker failure and the wave never
+	// advances past work that was not done.
+	if commErr := cl.authorizeAssignment(ctx); commErr != nil {
+		return JobStateFailed, commErr
+	}
+
 	// Track which items were handled by direct prompting so we know which
 	// ones to fall back to polling for.
 	directHandled := make(map[int]struct{}, len(waveItems))
@@ -627,16 +658,6 @@ func (cl *ControlLoop) handleExecute(ctx context.Context) (JobState, error) {
 		for sid, items := range sessionItems {
 			go func(sessionID string, work []*indexedWorkItem) {
 				for _, iw := range work {
-					// Validate communication policy before prompting worker.
-					topology := TopologyHubAndSpoke
-					if cl.workflow != nil && cl.workflow.Settings.Topology != "" {
-						topology = cl.workflow.Settings.Topology
-					}
-					if commErr := ValidateCommunication(topology, "lead", "worker", "assign"); commErr != nil {
-						results <- workerResult{index: iw.index, err: commErr}
-						continue
-					}
-
 					promptRole := iw.item.RequiredRole
 					if promptRole == "" {
 						promptRole = "worker"
@@ -1095,7 +1116,7 @@ func (cl *ControlLoop) cleanupAllSessions(ctx context.Context) {
 }
 
 // resolveBackendForMode resolves the backend for a work item based on the workflow mode.
-// In canned/constrained mode, only agents defined in the workflow are allowed.
+// In constrained mode, only agents defined in the workflow are allowed.
 // In autonomous mode, the work item's backend field is honored for dynamic spawning.
 func (cl *ControlLoop) resolveBackendForMode(item *WorkItem, backends []*AgentBackendInfo) string {
 	if cl.workflow == nil {
@@ -1103,7 +1124,7 @@ func (cl *ControlLoop) resolveBackendForMode(item *WorkItem, backends []*AgentBa
 	}
 
 	switch cl.workflow.Mode {
-	case WorkflowModeCanned, WorkflowModeConstrained:
+	case WorkflowModeConstrained:
 		// Only spawn agents defined in the workflow.
 		if item.RequiredRole != "" {
 			for i := range cl.workflow.Agents {
@@ -1140,12 +1161,12 @@ func (cl *ControlLoop) resolveBackendForMode(item *WorkItem, backends []*AgentBa
 	}
 }
 
-// isConstrainedWorkflowMode returns true if the workflow is in canned or constrained mode.
+// isConstrainedWorkflowMode returns true if the workflow is in constrained mode.
 func (cl *ControlLoop) isConstrainedWorkflowMode() bool {
 	if cl.workflow == nil {
 		return false
 	}
-	return cl.workflow.Mode == WorkflowModeCanned || cl.workflow.Mode == WorkflowModeConstrained
+	return cl.workflow.Mode == WorkflowModeConstrained
 }
 
 // synthesizeWorkflowAgents creates virtual FleetNode entries from the
