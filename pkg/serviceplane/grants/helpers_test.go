@@ -117,6 +117,18 @@ func TestSVIDFresh(t *testing.T) {
 	}
 }
 
+// TestClock: a grant's own clock is used as given, and none is time.Now.
+func TestClock(t *testing.T) {
+	at := time.Unix(1_800_000_000, 0)
+	if got := clock(func() time.Time { return at })(); !got.Equal(at) {
+		t.Errorf("clock(now)() = %v, want %v", got, at)
+	}
+	before := time.Now()
+	if got := clock(nil)(); got.Before(before) || got.After(time.Now()) {
+		t.Errorf("clock(nil)() = %v, want the present, from %v", got, before)
+	}
+}
+
 // TestRBACRevoke_RefusesAMalformedRef: a reference without role@principal is
 // refused before any role store call.
 func TestRBACRevoke_RefusesAMalformedRef(t *testing.T) {
