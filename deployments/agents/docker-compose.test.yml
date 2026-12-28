@@ -1,0 +1,67 @@
+# Test override of the agents stack, for `make integration-test-agents`:
+#
+#   docker compose -f docker-compose.yml -f docker-compose.test.yml ...
+#
+# The node runs the integration node image (test/integration/Dockerfile.node)
+# instead of the product image: its entrypoint, node-entrypoint.sh, runs
+# `quicbaasd init` on the empty data volume with the harness's passphrase and
+# keeps that passphrase out of the daemon's environment. The node serves TLS
+# with the fixture certificates of test/integration/certs and is reached over
+# https, verified against the fixture CA. docker-compose.yml alone stays the
+# stack a person runs.
+
+services:
+  quicbaas:
+    # Built here, not pulled: no target builds the product image under a fixed tag.
+    image: !reset null
+    build:
+      context: ../..
+      additional_contexts:
+        workspace: ../../..
+      dockerfile: test/integration/Dockerfile.node
+      secrets:
+        - gomodauth
+    environment:
+      # Read by node-entrypoint.sh, which initialises an empty data directory
+      # with it and removes it from the daemon's environment. The make target
+      # sets it once, for this and for its unseal over the API.
+      - QUICBAAS_TEST_SEAL_PASSPHRASE=${WAIT_STACK_SEAL_PASSPHRASE:?the make target sets the test passphrase}
+    volumes:
+      - ../../test/integration/quicbaas-agents.yaml:/etc/quicbaas/quicbaas.yaml:ro
+      - ../../test/integration/certs:/etc/quicbaas/certs:ro
+    command: ["/usr/local/bin/quicbaasd", "node", "--config", "/etc/quicbaas/quicbaas.yaml"]
+    networks:
+      agents-net:
+        # The name the fixture certificate of node1 carries.
+        aliases:
+          - test-node1
+    healthcheck:
+      # A sealed node refuses this route; the make target unseals it first.
+      test: ["CMD", "curl", "-fsS", "--cacert", "/etc/quicbaas/certs/ca.crt", "https://localhost:8080/api/v1/health/live"]
+
+  # The agents reach the node over https, under the name its certificate
+  # carries, and their curl calls verify it against the fixture CA.
+  claude-code-agent:
+    environment:
+      - QUICBAAS_ADDRESS=https://test-node1:8080
+      - CURL_CA_BUNDLE=/etc/quicbaas/certs/ca.crt
+    volumes:
+      - ../../test/integration/certs:/etc/quicbaas/certs:ro
+
+  codex-agent:
+    environment:
+      - QUICBAAS_ADDRESS=https://test-node1:8080
+      - CURL_CA_BUNDLE=/etc/quicbaas/certs/ca.crt
+    volumes:
+      - ../../test/integration/certs:/etc/quicbaas/certs:ro
+
+  opencode-agent:
+    environment:
+      - QUICBAAS_ADDRESS=https://test-node1:8080
+      - CURL_CA_BUNDLE=/etc/quicbaas/certs/ca.crt
+    volumes:
+      - ../../test/integration/certs:/etc/quicbaas/certs:ro
+
+secrets:
+  gomodauth:
+    file: ${GOMODAUTH_ENV:?the make target stages the module credentials file}
