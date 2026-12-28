@@ -5614,9 +5614,13 @@ integration-test-agents: ## Run full E2E agent orchestration tests with real age
 	@if [ ! -d "$$HOME/.claude" ]; then \
 		echo "$(YELLOW)WARNING: ~/.claude not found - Claude Code agents may not authenticate$(NC)"; \
 	fi
-	@COMPOSE_FILE="deployments/agents/docker-compose.yml"; \
+	@$(MAKE) --no-print-directory stage-gomodauth
+	@COMPOSE_FILE="deployments/agents/docker-compose.yml -f deployments/agents/docker-compose.test.yml"; \
 	COMPOSE_PROJECT_NAME="$(COMPOSE_PROJECT_AGENT)"; \
-	trap '$(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE down --volumes --remove-orphans --rmi local >/dev/null 2>&1 || true' EXIT; \
+	WAIT_STACK_SEAL_PASSPHRASE=agents-integration-test-passphrase; export WAIT_STACK_SEAL_PASSPHRASE; \
+	trap '$(GOMODAUTH_CLEAR); $(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE down --volumes --remove-orphans --rmi local >/dev/null 2>&1 || true' EXIT; \
+	echo "$(YELLOW)Issuing the node's TLS and PIV fixtures through the QuicBaaS CA...$(NC)"; \
+	$(GOCMD) run ./test/integration/certfixture/cmd test/integration/certs || exit 1; \
 	if command -v nvidia-smi > /dev/null 2>&1 && nvidia-smi > /dev/null 2>&1; then \
 		echo "$(GREEN)  ✓ GPU detected - enabling GPU acceleration$(NC)"; \
 		COMPOSE_FILE="$$COMPOSE_FILE -f deployments/agents/docker-compose.gpu.yml"; \
@@ -5625,12 +5629,12 @@ integration-test-agents: ## Run full E2E agent orchestration tests with real age
 	fi; \
 	echo "$(YELLOW)Building agent containers...$(NC)"; \
 	$(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE build 2>&1 | tail -5; \
-	echo "$(YELLOW)Starting agent orchestration environment...$(NC)"; \
+	$(GOMODAUTH_CLEAR); \
+	echo "$(YELLOW)Starting agent orchestration environment (the node initialises its barrier and starts sealed)...$(NC)"; \
 	$(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE up -d quicbaas ollama 2>&1 | tail -10; \
 	echo "$(YELLOW)Unsealing the server over the API...$(NC)"; \
 	WAIT_COMPOSE="$(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE"; \
-	WAIT_STACK_SEAL_PASSPHRASE=agents-integration-test-passphrase; export WAIT_STACK_SEAL_PASSPHRASE; \
-	COMPOSE="$$WAIT_COMPOSE" bash test/integration/wait_stack.sh unseal-services /data/certs/ca-chain.crt 120 quicbaas || exit 1; \
+	COMPOSE="$$WAIT_COMPOSE" bash test/integration/wait_stack.sh unseal-services /etc/quicbaas/certs/ca.crt 120 quicbaas || exit 1; \
 	echo "$(YELLOW)Waiting for the server and Ollama to be healthy...$(NC)"; \
 	$(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE up -d --wait quicbaas ollama 2>&1 | tail -10; \
 	echo "$(YELLOW)Pulling Ollama models...$(NC)"; \
@@ -5642,7 +5646,10 @@ integration-test-agents: ## Run full E2E agent orchestration tests with real age
 	OLLAMA_PORT=$${OLLAMA_ADDR##*:}; \
 	echo "$(GREEN)Environment ready$(NC)"; \
 	echo "$(BLUE)Running E2E agent orchestration tests...$(NC)"; \
-	QUICBAAS_URL=http://localhost:$$QUICBAAS_PORT \
+	QUICBAAS_URL=https://localhost:$$QUICBAAS_PORT \
+		QUICBAAS_NODE1_URL=https://localhost:$$QUICBAAS_PORT \
+		QUICBAAS_INTEGRATION_CA_FILE="$$PWD/test/integration/certs/ca.crt" \
+		QUICBAAS_TEST_PIV_CA="$$PWD/test/integration/certs/ca.crt" \
 		OLLAMA_URL=http://localhost:$$OLLAMA_PORT \
 		GOTOOLCHAIN=go$(GO_VERSION) \
 		$(GOTEST) -v -tags 'integration agents' -timeout 600s \
