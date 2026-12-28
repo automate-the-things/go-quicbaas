@@ -19,6 +19,7 @@ import (
 	"crypto/x509"
 	stderrors "errors"
 	"fmt"
+	"sync/atomic"
 	"time"
 
 	kctypes "github.com/jeremyhahn/go-xkms/sdk/go"
@@ -63,6 +64,10 @@ type KMSService struct {
 	// Options
 	cacheKeyMaterial bool
 	defaultAlgorithm string
+
+	// versionGuard, when set, gates SignVersion on the requested key
+	// generation's status (SetVersionStatusGuard).
+	versionGuard atomic.Pointer[VersionStatusGuard]
 }
 
 // KMSServiceOptions configures the KMSService behavior.
@@ -327,7 +332,7 @@ func (s *KMSService) GenerateKey(ctx context.Context, attrs *kctypes.KeyAttribut
 //
 // In multi-backend mode, the backend is selected based on key ID structure
 // or algorithm routing.
-func (s *KMSService) ImportKey(ctx context.Context, keyID string, material []byte, algorithm string) (interface{}, error) {
+func (s *KMSService) ImportKey(ctx context.Context, keyID string, material []byte, algorithm string, exportable bool) (interface{}, error) {
 	// Use default algorithm if none specified
 	if algorithm == "" {
 		algorithm = s.defaultAlgorithm
@@ -374,7 +379,7 @@ func (s *KMSService) ImportKey(ctx context.Context, keyID string, material []byt
 	}
 
 	// Import key via backend
-	metadata, err := backend.ImportKey(ctx, keyID, material, algorithm, nil)
+	metadata, err := backend.ImportKey(ctx, keyID, material, algorithm, map[string]interface{}{"exportable": exportable})
 	if err != nil {
 		if stderrors.Is(err, ErrXKMSKeyIDTooLong) {
 			return nil, &errors.QBError{
@@ -473,6 +478,77 @@ func (s *KMSService) GetKey(ctx context.Context, keyID string) (interface{}, err
 	}
 
 	return serviceMeta, nil
+}
+
+// KeyExportable reports whether the backend that holds keyID records it as
+// exportable. A backend that keeps its own exportability record
+// (XKMSBackend) is asked directly; any other backend answers from its own key metadata. Any error
+// is returned with false, so a caller that cannot verify refuses export.
+func (s *KMSService) KeyExportable(ctx context.Context, keyID string) (bool, error) {
+	backend, err := s.getBackendByKeyID(ctx, keyID)
+	if err != nil {
+		return false, err
+	}
+	if src, ok := backend.(interface {
+		KeyExportable(context.Context, string) (bool, error)
+	}); ok {
+		return src.KeyExportable(ctx, keyID)
+	}
+	meta, err := backend.GetKeyMetadata(ctx, keyID)
+	if err != nil {
+		return false, err
+	}
+	if meta == nil {
+		return false, ErrKeyNotFound
+	}
+	return meta.Exportable, nil
+}
+
+// CurrentKeyVersion returns keyID's current version from its backend's
+// durable record rather than from cached metadata, which a rotation on
+// another node does not invalidate, and refreshes the cached metadata with
+// it. A backend that keeps no durable version record answers from its
+// metadata. A key that does not exist is an ErrNotFound error wrapping
+// ErrKeyNotFound.
+func (s *KMSService) CurrentKeyVersion(ctx context.Context, keyID string) (int, error) {
+	if keyID == "" {
+		return 0, &errors.QBError{Code: errors.ErrInvalidInput, Op: "KMSService.CurrentKeyVersion", Err: ErrKeyIDEmpty}
+	}
+	backend, err := s.getBackendByKeyID(ctx, keyID)
+	if err != nil {
+		return 0, api.NewBackendRoutingError("KMSService.CurrentKeyVersion", err)
+	}
+	var version int
+	if vb, ok := backend.(interface {
+		CurrentVersion(ctx context.Context, keyID string) (int, error)
+	}); ok {
+		version, err = vb.CurrentVersion(ctx, keyID)
+	} else {
+		var meta *KeyMetadata
+		meta, err = backend.GetKeyMetadata(ctx, keyID)
+		if err == nil {
+			version = meta.Version
+		}
+	}
+	if err != nil {
+		code := errors.ErrInternal
+		if stderrors.Is(err, ErrKeyNotFound) {
+			code = errors.ErrNotFound
+		}
+		return 0, &errors.QBError{Code: code, Op: "KMSService.CurrentKeyVersion", Err: err}
+	}
+	if cached, err := s.store.Get(keyID); err == nil && cached.Version != version {
+		// SetVersion updates only Version, in place under the store lock: a
+		// Put of the snapshot read above would restore its State over a
+		// DisableKey that completed in between.
+		if err := s.store.SetVersion(keyID, version); err != nil && s.logger != nil {
+			s.logger.WithFields(map[string]interface{}{
+				"key_id": keyID,
+				"error":  err.Error(),
+			}).Warn("Failed to refresh cached key version")
+		}
+	}
+	return version, nil
 }
 
 // GetPublicKey retrieves the DER-encoded public key for an asymmetric key.
@@ -1378,6 +1454,185 @@ func (s *KMSService) Verify(ctx context.Context, keyID string, digest, signature
 	return valid, nil
 }
 
+// VersionVerifyBackend is implemented by backends that verify a signature
+// against a specific key version.
+type VersionVerifyBackend interface {
+	VerifyVersion(ctx context.Context, keyID string, version int, digest, signature []byte, algorithm string) (bool, error)
+}
+
+// ErrVersionVerifyNotSupported means the key's backend cannot verify against
+// a specific key version.
+var ErrVersionVerifyNotSupported = stderrors.New("verification with a specific key version is not supported")
+
+// VerifyVersion verifies a pre-hashed digest against the given key version.
+// It never falls back to Verify: a backend without VersionVerifyBackend is
+// refused.
+func (s *KMSService) VerifyVersion(ctx context.Context, keyID string, version int, digest, signature []byte, algorithm string) (bool, error) {
+	if keyID == "" {
+		return false, &errors.QBError{
+			Code: errors.ErrInvalidInput,
+			Op:   "KMSService.VerifyVersion",
+			Err:  ErrKeyIDEmpty,
+		}
+	}
+
+	if len(digest) == 0 {
+		return false, &errors.QBError{
+			Code: errors.ErrInvalidInput,
+			Op:   "KMSService.VerifyVersion",
+			Err:  ErrDigestEmpty,
+		}
+	}
+
+	if len(signature) == 0 {
+		return false, &errors.QBError{
+			Code: errors.ErrInvalidInput,
+			Op:   "KMSService.VerifyVersion",
+			Err:  ErrSignatureEmpty,
+		}
+	}
+
+	if ctx.Err() != nil {
+		return false, &errors.QBError{
+			Code: errors.ErrTimeout,
+			Op:   "KMSService.VerifyVersion",
+			Err:  ctx.Err(),
+		}
+	}
+
+	if err := s.validateKeyForOperation(keyID, OpVerify); err != nil {
+		return false, &errors.QBError{
+			Code: errors.ErrInvalidInput,
+			Op:   "KMSService.VerifyVersion",
+			Err:  err,
+		}
+	}
+
+	backend, err := s.getBackendByKeyID(ctx, keyID)
+	if err != nil {
+		return false, api.NewBackendRoutingError("KMSService.VerifyVersion", err)
+	}
+
+	versionBackend, ok := backend.(VersionVerifyBackend)
+	if !ok {
+		return false, &errors.QBError{
+			Code: errors.ErrInvalidInput,
+			Op:   "KMSService.VerifyVersion",
+			Err:  ErrVersionVerifyNotSupported,
+		}
+	}
+
+	valid, err := versionBackend.VerifyVersion(ctx, keyID, version, digest, signature, algorithm)
+	if err != nil {
+		code := errors.ErrInternal
+		if stderrors.Is(err, ErrKeyNotFound) {
+			code = errors.ErrNotFound
+		}
+		return false, &errors.QBError{
+			Code: code,
+			Op:   "KMSService.VerifyVersion",
+			Err:  err,
+		}
+	}
+
+	if err := s.store.IncrementUsage(keyID); err != nil {
+		if s.logger != nil {
+			s.logger.WithFields(map[string]interface{}{
+				"key_id": keyID,
+				"error":  err.Error(),
+			}).Warn("Failed to increment usage counter")
+		}
+	}
+
+	return valid, nil
+}
+
+// VersionSignBackend is implemented by backends that sign with a specific
+// key version.
+type VersionSignBackend interface {
+	SignVersion(ctx context.Context, keyID string, version int, digest []byte, algorithm string) ([]byte, error)
+}
+
+// ErrVersionSignNotSupported means the key's backend cannot sign with a
+// specific key version.
+var ErrVersionSignNotSupported = stderrors.New("signing with a specific key version is not supported")
+
+// VersionStatusGuard returns nil when keyID's version may sign, an error
+// wrapping ErrKeyVersionDisabled when its status is not enabled, and any
+// other error when the status cannot be read.
+type VersionStatusGuard func(ctx context.Context, keyID string, version int) error
+
+// ErrKeyVersionDisabled means the requested key version's status is not
+// enabled, although the key as a whole may be.
+var ErrKeyVersionDisabled = stderrors.New("key version is not enabled")
+
+// SetVersionStatusGuard installs the per-version status check SignVersion
+// applies before it signs. A nil guard removes it.
+func (s *KMSService) SetVersionStatusGuard(guard VersionStatusGuard) {
+	if guard == nil {
+		s.versionGuard.Store(nil)
+		return
+	}
+	s.versionGuard.Store(&guard)
+}
+
+// SignVersion signs a pre-hashed digest with the given key version. It never
+// falls back to Sign: a backend without VersionSignBackend is refused, and a
+// version the installed VersionStatusGuard refuses is not signed with.
+func (s *KMSService) SignVersion(ctx context.Context, keyID string, version int, digest []byte, algorithm string) ([]byte, error) {
+	if keyID == "" {
+		return nil, &errors.QBError{Code: errors.ErrInvalidInput, Op: "KMSService.SignVersion", Err: ErrKeyIDEmpty}
+	}
+	if len(digest) == 0 {
+		return nil, &errors.QBError{Code: errors.ErrInvalidInput, Op: "KMSService.SignVersion", Err: ErrDigestEmpty}
+	}
+	if ctx.Err() != nil {
+		return nil, &errors.QBError{Code: errors.ErrTimeout, Op: "KMSService.SignVersion", Err: ctx.Err()}
+	}
+	if err := s.validateKeyForOperation(keyID, OpSign); err != nil {
+		return nil, &errors.QBError{Code: errors.ErrInvalidInput, Op: "KMSService.SignVersion", Err: err}
+	}
+	// The whole key being enabled is not enough: the requested generation
+	// may have been disabled on its own. A status that cannot be read fails
+	// closed.
+	if guard := s.versionGuard.Load(); guard != nil && *guard != nil {
+		if err := (*guard)(ctx, keyID, version); err != nil {
+			code := errors.ErrInternal
+			if stderrors.Is(err, ErrKeyVersionDisabled) {
+				code = errors.ErrInvalidInput
+			}
+			return nil, &errors.QBError{Code: code, Op: "KMSService.SignVersion", Err: err}
+		}
+	}
+	backend, err := s.getBackendByKeyID(ctx, keyID)
+	if err != nil {
+		return nil, api.NewBackendRoutingError("KMSService.SignVersion", err)
+	}
+	versionBackend, ok := backend.(VersionSignBackend)
+	if !ok {
+		return nil, &errors.QBError{Code: errors.ErrInvalidInput, Op: "KMSService.SignVersion", Err: ErrVersionSignNotSupported}
+	}
+	sig, err := versionBackend.SignVersion(ctx, keyID, version, digest, algorithm)
+	if err != nil {
+		code := errors.ErrInternal
+		if stderrors.Is(err, ErrKeyNotFound) {
+			code = errors.ErrNotFound
+		}
+		return nil, &errors.QBError{Code: code, Op: "KMSService.SignVersion", Err: err}
+	}
+
+	if err := s.store.IncrementUsage(keyID); err != nil {
+		if s.logger != nil {
+			s.logger.WithFields(map[string]interface{}{
+				"key_id": keyID,
+				"error":  err.Error(),
+			}).Warn("Failed to increment usage counter")
+		}
+	}
+
+	return sig, nil
+}
+
 // GenerateDataKey generates a new data encryption key.
 // attrs.CN specifies the KEK (key encryption key) to use for wrapping.
 // keyBytes specifies the size of the DEK in bytes.
@@ -1467,6 +1722,32 @@ func (s *KMSService) GetBackendType() config.BackendType {
 		return infos[0].Type
 	}
 	return config.BackendTypeSoftware
+}
+
+// KeyBackendType reports the type of the backend that handles keyID's sign
+// and verify operations: the one key-ID routing selects.
+func (s *KMSService) KeyBackendType(ctx context.Context, keyID string) (config.BackendType, error) {
+	if keyID == "" {
+		return "", &errors.QBError{Code: errors.ErrInvalidInput, Op: "KMSService.KeyBackendType", Err: ErrKeyIDEmpty}
+	}
+	backend, err := s.getBackendByKeyID(ctx, keyID)
+	if err != nil {
+		return "", api.NewBackendRoutingError("KMSService.KeyBackendType", err)
+	}
+	return backend.Type(), nil
+}
+
+// GenerateBackendType reports the type of the backend GenerateKey would make
+// a key with attrs on: the one algorithm routing selects.
+func (s *KMSService) GenerateBackendType(ctx context.Context, attrs *kctypes.KeyAttributes) (config.BackendType, error) {
+	if attrs == nil {
+		return "", &errors.QBError{Code: errors.ErrInvalidInput, Op: "KMSService.GenerateBackendType", Err: ErrKeyAttributesNil}
+	}
+	backend, err := s.getBackendByAlgorithm(ctx, attrsToAlgorithmString(attrs))
+	if err != nil {
+		return "", api.NewBackendRoutingError("KMSService.GenerateBackendType", err)
+	}
+	return backend.Type(), nil
 }
 
 // IsAvailable checks if the KMS service is accessible.

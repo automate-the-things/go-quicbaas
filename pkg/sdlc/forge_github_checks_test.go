@@ -396,6 +396,33 @@ func TestGitHubBackend_CancelCheckRun_Refusals(t *testing.T) {
 
 // TestGitHubBackend_CancelCheckRun_StopsOnCancellation proves a caller that
 // gives up while the run is read back is not kept waiting.
+// TestGitHubBackend_CancelCheckRun_NeverAMergeQueueRun proves a merge queue
+// run is never cancelled: a run whose event is merge_group, one whose head
+// branch is under gh-readonly-queue/, and one whose event GitHub does not
+// name are refused before any cancel is sent (issue #2982).
+func TestGitHubBackend_CancelCheckRun_NeverAMergeQueueRun(t *testing.T) {
+	for name, run := range map[string]map[string]any{
+		"merge_group event":        {"event": "merge_group", "head_branch": "feature/upload"},
+		"gh-readonly-queue branch": {"event": "push", "head_branch": "gh-readonly-queue/main/pr-2588-4a4f5c9d1e2b3a4c5d6e7f8091a2b3c4d5e6f708"},
+		"no event named":           {"head_branch": "feature/upload"},
+	} {
+		backend, stub := newGitHubStub(t)
+		githubJobServed(stub)
+		run["id"], run["check_suite_id"], run["status"] = 9100, 8800, "in_progress"
+		stub.json("GET "+githubRunsPath, http.StatusOK, map[string]any{"workflow_runs": []map[string]any{run}})
+		stub.json("POST "+githubRunPath+"/cancel", http.StatusAccepted, nil)
+		stub.json("GET "+githubRunPath, http.StatusOK, githubActionsRunAt(1, "completed"))
+
+		err := backend.CancelCheckRun(context.Background(), githubRepo, "502")
+		if !errors.Is(err, ErrForgeUnsupported) {
+			t.Errorf("%s: err = %v, want ErrForgeUnsupported", name, err)
+		}
+		if n := len(stub.requests("POST " + githubRunPath + "/cancel")); n != 0 {
+			t.Errorf("%s: cancels sent = %d, want none", name, n)
+		}
+	}
+}
+
 func TestGitHubBackend_CancelCheckRun_StopsOnCancellation(t *testing.T) {
 	backend, stub := newGitHubStub(t)
 	ctx, cancel := context.WithCancel(context.Background())

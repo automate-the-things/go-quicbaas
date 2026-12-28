@@ -142,10 +142,12 @@ func (kb *XKMSBackend) xkmsGetSymmetricKey(ctx context.Context, kid string) (kct
 // xkmsDeleteKey deletes the key under attrs through the test seam when set,
 // and through xkms.DeleteKey otherwise.
 func (kb *XKMSBackend) xkmsDeleteKey(ctx context.Context, attrs *kctypes.KeyAttributes) error {
-	if kb.deleteKey != nil {
-		return kb.deleteKey(ctx, attrs)
-	}
-	return xkms.DeleteKey(ctx, attrs)
+	return kb.storeWrite(func() error {
+		if kb.deleteKey != nil {
+			return kb.deleteKey(ctx, attrs)
+		}
+		return xkms.DeleteKey(ctx, attrs)
+	})
 }
 
 // xkmsAEADOpenErrors are the errors an AEAD returns when a ciphertext does
@@ -425,7 +427,7 @@ func (kb *XKMSBackend) claimXKMSKeyAs(ctx context.Context, attrs *kctypes.KeyAtt
 	if err != nil {
 		return &XKMSKeyOwnershipError{Op: "write", Name: identity, Err: err}
 	}
-	if err := kb.keyNames.Put(ctx, record, value); err != nil {
+	if err := kb.storeWrite(func() error { return kb.keyNames.Put(ctx, record, value) }); err != nil {
 		return &XKMSKeyOwnershipError{Op: "write", Name: identity, Err: err}
 	}
 	return nil
@@ -455,6 +457,11 @@ func (kb *XKMSBackend) rollbackUnclaimedXKMSKey(ctx context.Context, attrs *kcty
 	if delErr := kb.xkmsDeleteKey(cleanupCtx, &cleanup); delErr != nil && !errors.Is(delErr, xkms.ErrKeyNotFound) {
 		return errors.Join(claimErr, &XKMSKeyOwnershipError{Op: "roll back", Name: attrs.CN, Err: delErr})
 	}
+	// The exportability record is written before the claim; a key that was
+	// rolled back leaves none behind.
+	if forgetErr := kb.forgetXKMSKeyExportable(cleanupCtx, kb.xkmsKeyIdentity(attrs)); forgetErr != nil {
+		return errors.Join(claimErr, forgetErr)
+	}
 	return claimErr
 }
 
@@ -472,6 +479,9 @@ func (kb *XKMSBackend) releaseXKMSKey(ctx context.Context, attrs *kctypes.KeyAtt
 // has a record only when it was claimed as a rotated version of a parent key;
 // a standalone literal key has none, so false is reported for it.
 func (kb *XKMSBackend) releaseXKMSKeyIdentity(ctx context.Context, identity string) (bool, error) {
+	if err := kb.forgetXKMSKeyExportable(ctx, identity); err != nil {
+		return false, err
+	}
 	record := xkmsKeyOwnerRecord(identity)
 	ok, err := kb.keyNames.Exists(ctx, record)
 	if err != nil {
@@ -480,7 +490,7 @@ func (kb *XKMSBackend) releaseXKMSKeyIdentity(ctx context.Context, identity stri
 	if !ok {
 		return false, nil
 	}
-	if err := kb.keyNames.Delete(ctx, record); err != nil {
+	if err := kb.storeWrite(func() error { return kb.keyNames.Delete(ctx, record) }); err != nil {
 		if errors.Is(err, kctypes.ErrStorageNotFound) {
 			return false, nil
 		}

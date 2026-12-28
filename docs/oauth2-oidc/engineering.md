@@ -1,14 +1,10 @@
 # OAuth 2.1 / OIDC — Engineering
 
-> **Status: NORMATIVE** · Last verified: 2026-08-19
-> Implementation contract: exported surface, invariants, errors, configuration, tests. Feature folder: `docs/oauth2-oidc/`.
+> **Status: NORMATIVE** · Last verified: 2026-12-23
+> Implementation contract: exported surface, invariants, errors and configuration. Feature folder: `docs/oauth2-oidc/`.
 
-Status: **Implemented** · RFCs: 9449 (DPoP), 7800 (cnf), 7638 (JWK thumbprint)
-
-This documents the Phase 2 deliverables: the `cnf.jkt` sender-constraint on the platform
-access token, the reusable DPoP verifier, and the reusable SDK validator that downstream
-services consume. Phase 1 (KMS/HSM-backed ES256 signing key, `kid` + multi-kid
-JWKS, kid-aware validation) is the foundation this builds on.
+RFCs: 9449 (DPoP), 8705 (certificate-bound tokens), 7800 (`cnf`), 7638 (JWK
+thumbprint), 7662 (introspection).
 
 ## 1. Token contract
 
@@ -22,12 +18,12 @@ The platform access token is a single-issuer, ES256-signed JWT. DPoP adds the `c
 | `tenant_id` | string | Downstream row-level-security tenant. |
 | `scp` | array | Authoritative scope set for RBAC. Emitted alongside `scope` for OIDC compat. |
 | `roles` | array | Optional supplemental RBAC input. |
-| `iat`/`exp` | number | TTL 5–15 min. |
+| `iat`/`exp` | number | Lifetime `auth.access_token_ttl`, 15 minutes by default. |
 | `jti` | string | Unique token id. |
-| `cnf` | object | `{"jkt":"<base64url SHA-256(JWK)>"}` — DPoP key binding. Omitted for bearer tokens. |
+| `cnf` | object | `{"jkt":"<base64url SHA-256(JWK)>"}` — DPoP key binding, or `x5t#S256` for a certificate. Omitted for bearer tokens. |
 
-`cnf.jkt` is the RFC 7638 thumbprint of the DPoP proof key. The forward path (RFC 8705)
-reuses the same `cnf` object with `x5t#S256`; the two are mutually exclusive.
+`cnf.jkt` is the RFC 7638 thumbprint of the DPoP proof key. A token from
+`/oauth2/token-mtls` carries `x5t#S256` (RFC 8705) in the same `cnf` object.
 
 ## 2. Issuance: binding `cnf.jkt`
 
@@ -102,15 +98,22 @@ claims, err = v.ValidateWithDPoP(ctx, bearer, dpopProof, r.Method, requestURI, r
 `platformtoken.Authorize(claims) *AuthorizedContext` projects validated claims into the
 identity a service authorizes on:
 
-- `AuthorizedContext.RequireScope("app.read")` — returns
+- `AuthorizedContext.RequireScope("app:read")` — returns
   `ScopeDeniedError` (map to 403) when the scope is absent. This is the scope→RBAC gate.
 - `AuthorizedContext.TenantID` — the value a service sets as its RLS tenant
   (e.g. `app.current_tenant`).
 - `Subject`, `Roles`, `Confirmation` — for audit; a role is judged by go-qrdb's
   `Authorizer`, never by the token context itself.
 
-**Scope catalog convention:** scopes are `<svc>.<verb>`, e.g. `app.read`, `app.admin`. A
-token with no `<svc>.*` scope is denied.
+**Scope form:** a scope is `resource:action`, e.g. `app:read`. It matches exactly, or
+through a whole-segment wildcard: `app:*`, `*:read`, `*:*`.
+
+`Validator.Middleware(permission)` runs this check for an `http.Handler`. It accepts a
+`Bearer` or `DPoP` authorization header, verifies the DPoP proof or the certificate
+binding, and answers 401, 403, or 503 when it cannot decide. `Options.ModeResolver`
+selects `offline`, `online` or `hybrid` (the default). `online` and `hybrid` need a
+`LivenessChecker`, for example `NewIntrospectionLivenessChecker`; without one the
+validator returns an error instead of skipping the check.
 
 ## 6. Validation order in a downstream service
 
@@ -120,34 +123,9 @@ token with no `<svc>.*` scope is denied.
 4. `Authorize` + `RequireScope` for RBAC; `TenantID` for RLS.
 5. Serve; audit with service + user identity.
 
-## 7. Tests
-
-- `pkg/iam/dpop` — valid proof; wrong `htm`/`htu`; expired/future `iat`; replayed `jti`;
-  `jkt` mismatch; tampered signature; HS256/none rejection; missing `typ`/`jwk`/`iat`/`jti`;
-  all ECDSA curves + RSA + Ed25519; replay-cache TTL.
-- `sdk/go/platformtoken` — valid token; wrong `iss`/`aud`; expired; unknown `kid`; forged
-  signature; remote JWKS fetch + TTL refresh + fetch failure; `ValidateWithDPoP` binds proof
-  key; **stolen token + different DPoP key rejected**; bearer rejected on DPoP path; scope
-  enforcement.
-- `pkg/iam` — token endpoint and session path bind `cnf.jkt` from a presented proof; bearer
-  carries no `cnf`; invalid proof fails closed; replay rejected at issuance.
-- `pkg/api/rest` — `requestAbsoluteURI` reconstructs the htu (TLS scheme, `X-Forwarded-*`,
-  query/fragment dropped).
-- `test/integration/iam` (E2E) — `TestDPoPSenderConstrainedToken`: a `DPoP` header on the real
-  `/oauth2/token` endpoint yields a `token_type: DPoP` token whose `cnf.jkt` the SDK validator
-  accepts with a matching proof; a stolen token + different key is rejected; a no-header request
-  yields a `Bearer` token refused on the DPoP path.
-
-
 ---
 
 ## Token Introspection (RFC 7662) + Dual-Identity Audit
-
-Status: **Implemented (Phase 6)** · Targets: **FedRAMP Moderate/High, DoD IL4/IL5**
-
-This document describes the broker's RFC 7662 token introspection endpoint, the
-dual-identity audit trail, the platform access-token TTL, and the GovCloud
-private-ingress posture (SC-7) for the introspection surface.
 
 ### 1. Introspection endpoint (RFC 7662)
 
@@ -180,8 +158,18 @@ the JWT:
 - `attest_aaguid` — the hex FIDO2 authenticator model; absent for PIV.
 
 Both are omitted when the token carries no attestation. Absence means "no
-evidence", never hardware. `acr` and `amr` are not reported yet (#392), and
-the userinfo endpoint never reports attestation: userinfo is profile data.
+evidence", never hardware. The userinfo endpoint never reports attestation:
+userinfo is profile data.
+
+How the login was authenticated is reported in `acr` and `amr`, and discovery
+lists both in `claims_supported`:
+
+| Token | `acr` | `amr` (RFC 8176 methods) |
+|---|---|---|
+| ID token of a hardware-attested login | `urn:quicbaas:auth:hardware-attested` | what was proven |
+| ID token of any other PIV/mTLS or passkey login | omitted | what was proven; `["mtls"]` for an unattested PIV login admitted through `iam.piv_login.allow_unattested` |
+| mTLS service-account access token from `/oauth2/token-mtls` | omitted, because that grant issues no ID token | `["mtls"]`, or `["mtls","hwk"]` for a TPM-chained certificate |
+| Every other ID token and access token | omitted | omitted |
 
 #### Tenant derivation — no global table
 
@@ -253,22 +241,22 @@ Wired call sites:
 - **Introspection** — `POST /oauth2/introspect` (`oauth2.introspect`), on the
   active path.
 
-#### Audit store layout — FLAG
+#### Audit store layout
 
-The audit store (`iam.MemoryAuditStorage`, the default) is a **single process
-store partitioned by `tenant_id`** (a `tenantIndex` map). It is **not** a
-physically per-tenant store. Each event is stamped with `tenant_id` and queries
-are tenant-scoped, so cross-tenant reads are not possible through the API, but
-the events for all tenants live in one in-memory structure. For a deployment
-that requires physically isolated per-tenant audit partitions (or durable,
-tamper-evident storage for FedRAMP AU-9), a tenant-routed `AuditStorage`
-backend must be supplied via `iam.WithAuditStorage`. This is called out so the
-control-plane operator can make the storage-isolation decision explicitly.
+The audit trail is written by `iam.NodeAuditLogger` onto the go-qrdb node's
+audit chain (`newQRDBAuditSink`, `pkg/server/qrdb_node.go`): **one node-wide
+chain shared by all tenants**, not a physically per-tenant store. Each event is
+stamped with `tenant_id` and queries are tenant-scoped, so cross-tenant reads
+are not possible through the API, but the events for all tenants live on one
+chain. With a storage data directory the chain is an HMAC-chained file, durable
+and tamper-evident (FedRAMP AU-9); without one it falls back to an in-memory
+ring buffer that does not survive a restart. QuicBaaS has no pluggable audit
+store, so a deployment that requires physically isolated per-tenant audit
+partitions is not served by this design.
 
 ### 3. Platform access-token TTL
 
-The platform access token is short-lived. The broker default is **15 minutes**,
-the upper bound of the required 5–15 minute window. Refresh tokens (7 days) and
+The platform access token is short-lived: **15 minutes** by default. Refresh tokens (7 days) and
 ID tokens (1 hour) keep their longer lifetimes. Short access-token TTL bounds the
 replay window for a compromised bearer; revocation + introspection cover the
 in-window case.
@@ -287,6 +275,12 @@ when unset (zero):
 (`DefaultOIDCAccessTokenTTLMin`..`Max`); out-of-range values are rejected by the
 config validator. The provider is configured from these values in
 `pkg/server/iam_init.go`.
+
+The hosted xkms login module (WebAuthn and PIV login) takes the same issuer
+and lifetimes (`pkg/server/xkms_module_session.go`), except that its refresh
+lifetime is capped at 24h: go-xkms keeps a revoked refresh family's tombstone
+for 24 hours and refuses a longer refresh lifetime. With the 7d default, the
+module's refresh tokens last 24h.
 
 ### 4. GovCloud private ingress (SC-7)
 
@@ -309,9 +303,8 @@ application code:
   admin/audit APIs on the private listener.
 
 The network boundary itself remains **operator-enforced** (private subnet + SG /
-NACL); the application does not relocate the boundary into code. Two optional,
-backward-compatible config knobs support the posture without changing it when
-unset:
+NACL); the application does not relocate the boundary into code. Two optional
+config keys support the posture:
 
 - **Per-protocol `bind_address`** (`server.{rest,grpc,quic,mcp,unix}.bind_address`)
   overrides the shared `server.host` for that listener. On the embedded qrdb
@@ -322,13 +315,13 @@ unset:
   on a different interface from REST; the Unix listener has no bind host and
   is placed by its socket path (`server.unix.socket`). The `quic` and `unix`
   `bind_address` keys do not move those listeners.
-  Empty (default) = use `server.host` for every listener (current behavior).
+  Empty (default) = use `server.host` for every listener.
   Resolved via `ServerConfig.ResolveBindHost`.
 - **`security.require_mtls`** flips the server TLS client-auth posture from the
   default opportunistic `VerifyClientCertIfGiven` to strict
   `RequireAndVerifyClientCert`, rejecting any connection without a trusted client
-  certificate. Default `false` preserves current behavior. Applied via
+  certificate. Default `false`. Applied via
   `Server.optionalMTLSClientAuth` (`pkg/server/lifecycle.go`).
 
-These are knobs, not a substitute for the network boundary: the operator still
+These keys are not a substitute for the network boundary: the operator still
 places the private listeners on an internal interface and SG-restricts them.

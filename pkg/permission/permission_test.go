@@ -669,3 +669,46 @@ func TestPrompts_PermissionsAreRegisteredWithTheRightRolePlacement(t *testing.T)
 	_, wildcard := contributed["prompts:*"]
 	assert.False(t, wildcard, "prompts:* must not be contributed")
 }
+
+// TestPolicyDocumentsGrants pins the signed policy document grants: Admin and
+// Operator read, only Admin writes, both on the caller's own tenant only.
+func TestPolicyDocumentsGrants(t *testing.T) {
+	contributed := map[qrdbsdk.Permission]contribution{}
+	for _, c := range contributions {
+		contributed[c.permission] = c
+	}
+	cases := []struct {
+		perm  qrdbsdk.Permission
+		roles []string
+	}{
+		{PolicyDocumentsRead, []string{qrdbsdk.PermissionRoleAdmin, qrdbsdk.PermissionRoleOperator}},
+		{PolicyDocumentsWrite, []string{qrdbsdk.PermissionRoleAdmin}},
+	}
+	for _, tc := range cases {
+		c, ok := contributed[tc.perm]
+		if !assert.Truef(t, ok, "%s is not contributed", tc.perm) {
+			continue
+		}
+		assert.Equalf(t, tc.roles, c.roles, "%s roles", tc.perm)
+		assert.Equalf(t, scopeSelf, c.scope, "%s scope", tc.perm)
+		assert.Equalf(t, dutyOutsideSecurityOfficer, c.duty, "%s duty", tc.perm)
+	}
+}
+
+// TestWithheldFromTenantAdmin_NamesTheDeclaredExceptions pins which declared
+// permissions a host without Register keeps from Admin. A new cross-tenant
+// or Admin-less declaration joins the list by its declaration alone.
+func TestWithheldFromTenantAdmin_NamesTheDeclaredExceptions(t *testing.T) {
+	var withheld []qrdbsdk.Permission
+	for _, p := range All() {
+		if WithheldFromTenantAdmin(p) {
+			withheld = append(withheld, p)
+		}
+	}
+	assert.ElementsMatch(t, []qrdbsdk.Permission{
+		WorkerImageRead, WorkerImageRefresh, SharedStateManage,
+		AgentRuntimeSpawn, AgentRuntimePrompt, AgentRuntimeStatus, AgentRuntimeInfer,
+	}, withheld)
+	assert.False(t, WithheldFromTenantAdmin("embedding:embed"),
+		"a permission QuicBaaS does not declare is not withheld")
+}

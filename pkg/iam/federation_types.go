@@ -528,6 +528,10 @@ type ExternalProvider struct {
 	// behaviour.
 	RequireExplicitRoleMapping bool `json:"require_explicit_role_mapping,omitempty"`
 
+	// DeletePending marks a deletion in progress: link writers refuse the
+	// provider while it is set. Only DeleteProvider sets or clears it.
+	DeletePending bool `json:"delete_pending,omitempty"`
+
 	// Created is the provider creation timestamp.
 	Created time.Time `json:"created"`
 
@@ -615,7 +619,7 @@ func (p *ExternalProvider) Validate() error {
 				fmt.Sprintf("allowed email domain %q is not a valid domain", d), nil)
 		}
 	}
-	if p.AllowLinking && len(p.AllowedEmailDomains) == 0 {
+	if p.AllowLinking && !hasEmailDomain(p.AllowedEmailDomains) {
 		return NewIAMError(ErrProviderInvalid, "iam.federation.provider.validate",
 			"account linking requires at least one allowed email domain", nil)
 	}
@@ -650,6 +654,16 @@ func validateNewProviderID(id string) error {
 		}
 	}
 	return nil
+}
+
+// hasEmailDomain reports whether domains names at least one non-blank domain.
+func hasEmailDomain(domains []string) bool {
+	for _, d := range domains {
+		if strings.TrimSpace(d) != "" {
+			return true
+		}
+	}
+	return false
 }
 
 // ApplyDefaults applies default values to the provider configuration.

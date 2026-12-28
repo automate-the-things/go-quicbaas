@@ -20,7 +20,6 @@ import (
 	"context"
 	"encoding/json"
 	"io"
-	"net"
 	"os"
 	"strconv"
 	"sync"
@@ -28,8 +27,6 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
-	"google.golang.org/grpc"
-	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/test/bufconn"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/fleet"
@@ -240,10 +237,10 @@ func spawnBoundary(t *testing.T, workDir string) (*orchestration.RemoteACPBacken
 
 	lis := bufconn.Listen(1024 * 1024)
 	server, err := fleet.NewGRPCSpawnServer(fleet.GRPCSpawnServerDeps{
-		Runtime:          daemonRuntime,
-		BindAddr:         "bufnet",
-		Logger:           spawnLogger(t),
-		ListenerOverride: lis,
+		Runtime:           daemonRuntime,
+		BindAddr:          "bufnet",
+		Logger:            spawnLogger(t),
+		InProcessListener: lis,
 	})
 	require.NoError(t, err)
 	server.SetIdentity(&orchestration.AgentIdentity{
@@ -266,17 +263,9 @@ func spawnBoundary(t *testing.T, workDir string) (*orchestration.RemoteACPBacken
 			Kind:     orchestration.FleetNodeKindDaemon,
 			Status:   orchestration.FleetNodeStatusRunning,
 		},
-		Backend: "acp",
-		Logger:  spawnLogger(t),
-		ConnDialer: func(_ context.Context, target string) (*grpc.ClientConn, error) {
-			return grpc.NewClient(
-				"passthrough:///"+target,
-				grpc.WithTransportCredentials(insecure.NewCredentials()),
-				grpc.WithContextDialer(func(_ context.Context, _ string) (net.Conn, error) {
-					return lis.Dial()
-				}),
-			)
-		},
+		Backend:           "acp",
+		Logger:            spawnLogger(t),
+		InProcessListener: lis,
 	})
 	require.NoError(t, err)
 

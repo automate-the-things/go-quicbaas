@@ -1,23 +1,23 @@
 # Agent Fleet — CLI Reference
 
-> **Status: NORMATIVE** · Last verified: 2026-11-15
-> Every `quicbaas fleet` verb, checked against `cmd/quicbaas/fleet*.go`.
-> Conflicts with this document are defects.
+> **Status: NORMATIVE** · Last verified: 2026-12-23
+> Every `quicbaas fleet` verb. Conflicts with this document are defects.
 
 ```
 quicbaas fleet register|list|status|remove|heartbeat   registry operations
 quicbaas fleet placement declare|get|list|withdraw|drift   placement specs
+quicbaas fleet placement consent list|answer           per-move consent requests
+quicbaas fleet placement actuations [spec]             the actuator's ledger
 quicbaas fleet serve                                   run the node daemon
 quicbaas fleet deploy|stop|start|undeploy              manage a node over SSH (deploy --local: this host)
 ```
 
 There is no `inspect`, `events`, `update`, `delete`, `disable` or `enable`
-verb. Disabling a node is REST/MCP only ([api.md](api.md#rest)). Provider
+verb; disable a node through [the API](api.md#disable-and-enable). Provider
 accounts live under `quicbaas account`.
 
 The registry and deploy verbs use the global connection flags (`--address`,
-`--transport`, `--tls*`) and `--tenant` (default: the `system` tenant). The registry verbs take no per-command
-tenant flag. `fleet` has the persistent flag `--output json|yaml|table`.
+`--transport`, `--tls*`) and `--tenant` (default: the `system` tenant). `fleet` has the persistent flag `--output json|yaml|table`.
 
 ## Registry verbs
 
@@ -32,9 +32,12 @@ tenant flag. `fleet` has the persistent flag `--output json|yaml|table`.
 ## fleet placement
 
 Placement specs say where a role's work may run across the fleet's hosts
-(go-quicbaas#1681; [api.md](api.md#placement-specs), design in
-[docs/scheduler/](../scheduler/)). Every verb takes the spec's name except
-`list`; the tenant is `--tenant`.
+([api.md](api.md#placement-specs),
+[rules](architecture.md#placement-drift-and-actuation)). `get`, `withdraw`, `drift` and
+`declare` take the spec's name; `consent answer` takes a request id; `list` and
+`consent list` take none; `actuations` takes an optional spec name and the
+shared list flags (`--limit`, `--offset`, `--sort id|ordered_at[:desc]`,
+`--search`, `--all`). The tenant is `--tenant`.
 
 | Verb | Flags | Notes |
 |---|---|---|
@@ -43,10 +46,16 @@ Placement specs say where a role's work may run across the fleet's hosts
 | `fleet placement list` | | The tenant's specs. |
 | `fleet placement withdraw <name>` | | Removes the spec. |
 | `fleet placement drift <name>` | | The read-only drift report: work on hosts the spec does not admit, each with its remedy. |
+| `fleet placement consent list` | `--state pending\|granted\|refused` | The tenant's per-move consent requests (all states when `--state` is empty). The table shows ID, state, spec, generation, class, work, source host and the subject that answered. |
+| `fleet placement consent answer <id>` | `--grant` or `--refuse` (exactly one), `--reason` | Answers a pending request. The CLI sends no decider: the server records the authenticated subject as `by`. Both or neither of `--grant`/`--refuse` is refused before any call. |
+| `fleet placement actuations [name]` | | The actuator's ledger, of one spec when named. The table shows ID, outcome, spec, generation, role, work, from and to host, when it was ordered (empty when unset) and the tenant-safe reason. Paged: `--limit`, `--offset`, `--sort`, `--search`, `--all`. |
 
 ```sh
 quicbaas fleet placement declare agents --role agent --hosts h1,h2 --tenant acme
 quicbaas fleet placement drift agents --tenant acme --output json
+quicbaas fleet placement consent list --state pending --tenant acme
+quicbaas fleet placement consent answer CONSENT_ID --grant --reason "maintenance window" --tenant acme
+quicbaas fleet placement actuations agents --tenant acme
 ```
 
 ## fleet serve
@@ -58,35 +67,57 @@ the `FleetRuntime` gRPC service on `--bind`.
 quicbaas fleet serve \
   --server https://quicbaas.example.com:8443 --tenant acme \
   --node-cert agent.crt --node-key agent.key --server-ca server-ca.crt \
+  --member-ca member-ca.crt \
   --backends acp,ollama --max-concurrent-jobs 4
 ```
 
 | Flag | Default | Meaning |
 |---|---|---|
 | `--server`, `--tenant`, `--node-cert`, `--node-key`, `--server-ca` | required | Control plane, tenant and mTLS identity. Required unless `--config` supplies them. |
-| `--config` | | Daemon config file (the `node:` schema of the node spec). Precedence: flag defaults < file < flags set. |
+| `--config` | | Daemon config file (the `node:` schema of the node spec). Precedence: flag defaults < file < environment < flags set. |
 | `--bind` | `127.0.0.1:9091` | Runtime gRPC listen address. |
+| `--advertise` | derived from `--bind` | The `host:port` the control plane dials; also `QUICBAAS_ADVERTISE_ADDR` ([user.md](user.md#the-address-the-control-plane-dials)). |
+| `--member-ca` | | The CA of the control plane's member certificates; required to serve the runtime link. |
 | `--backends` | `acp,ollama` | Backends served; see [user.md](user.md#the-node-spec). |
 | `--container-runtime` | `auto` | `auto`, `docker`, `podman` or `none`. |
-| sandbox flags | | Policy, network and image options; reference in [engineering.md](engineering.md#sandbox). |
-| backend URL and model flags | | Per-backend endpoints and default models. |
-| `--image-map`, `--image-registry`, `--auto-pull` | | Worker image selection and pulling. |
+| `--sandbox-policy` | `required` | `required`, `preferred` or `opt-in` ([engineering.md](engineering.md#policy)). |
+| `--sandbox-network` | `bridge` | Container network ([engineering.md](engineering.md#network)). |
+| `--sandbox-cap-add` | `CHOWN,DAC_OVERRIDE,FOWNER,SETGID,SETUID` | The capabilities a sandbox gets; a value replaces the set, and `ALL` is refused. |
+| `--sandbox-pids-limit` | `0` (4096) | Process bound of a sandbox. |
+| `--sandbox-ulimit` | `memlock` 4 GiB | Resource limits of a sandbox, as `name=soft[:hard]`; repeatable. |
+| `--ollama-url` | `http://localhost:11434` | Ollama base URL; also `OLLAMA_URL`. |
+| `--ollama-agent-model`, `--ollama-agent-context-tokens` | | Model and context size of the `ollama-agent` backend. |
+| `--openvino-url`, `--openvino-model`, `--openvino-context-tokens` | | The OpenVINO server, without `/v3`; an empty URL leaves the backend off. |
+| `--vllm-url`, `--vllm-model`, `--vllm-context-tokens` | | The vLLM server, without `/v1`; an empty URL leaves the backend off. |
+| `--codex-reasoning-effort` | `medium` | `minimal`, `low`, `medium` or `high`. |
+| `--image-map`, `--image-registry` | | Worker image selection. |
+| `--auto-pull` | `false` | Pull an image the host does not hold before a spawn. |
 | `--work-dir` | `/var/lib/quicbaas-agent` | Daemon state. |
 | `--projects-root` | `<work-dir>/projects` | Job workspaces (`<root>/<tenant>/<project>/workspace/<key>`); must persist across restarts. |
 | `--go-cache-dir` | `<work-dir>/cache/go` | Shared per-tenant Go module and build caches. |
-| `--sockets-root` | | Relayed signing sockets. |
+| `--sockets-root` | `$XDG_RUNTIME_DIR/quicbaas/<instance>`, else `<work-dir>/s` | Relayed signing sockets. |
 | `--allowed-mount-root` | | Extra bind-mount root; repeatable. |
+| `--cri-endpoint` | | Unix socket the agent serves the Kubernetes CRI on (absolute path or `unix:///path`). The agent keeps an empty lock file, `<path>.lock`, beside it. Needs an agent built with `-tags kubernetes`; any other build refuses to start with it set. |
 | `--heartbeat-interval` | `30s` | Heartbeat period. |
 | `--shutdown-grace` | `30s` | Time to drain on SIGTERM. |
-| `--max-concurrent-jobs` | | Declared capacity; required by `fleet deploy`. |
+| `--max-concurrent-jobs` | `0` (undeclared) | Declared capacity; required by `fleet deploy`. |
 | `--mcp-endpoint` | | MCP endpoint handed to spawned sessions. |
+| `--mcp-cert`, `--mcp-key` | | Client certificate handed to spawned sessions. It is for client authentication only, never the node certificate. |
 | `--enroll-retry-base`, `--enroll-retry-max` | `1s`, `1m` | Backoff bounds for transient enrollment failures. |
 
 Enrollment retries forever on transient failures and exits 1 at once on
 terminal ones ([architecture.md](architecture.md#design-decisions-and-rejected-alternatives)).
-The cert and key may also come from `QUICBAAS_NODE_CERT` / `QUICBAAS_NODE_KEY`.
+The cert and key come from `--node-cert` and `--node-key`, or from the
+`--config` file. `fleet serve` reads only `QUICBAAS_ADVERTISE_ADDR` and
+`OLLAMA_URL` from the environment. `QUICBAAS_NODE_CERT` and
+`QUICBAAS_NODE_KEY` are variables of the packaged systemd unit, which passes
+their values as flags.
 Credentials earned by enrollment persist as `credentials.json` under
 `--work-dir`.
+
+When the agent stops, it drains first and then sends its queued session events
+to the control plane, for at most 5 seconds. Events it cannot deliver in that
+time are lost, and the agent logs a warning.
 
 ## fleet deploy
 
@@ -98,32 +129,50 @@ Shared target flags (deploy, undeploy, stop, start): `--spec`, `--ssh`,
 `--ssh-key-name`, `--ssh-key-scope`, `--ssh-key-owner`, `--ssh-password`,
 `--ssh-insecure-host-key`, `--install-dir`, `--data-dir`, `--projects-root`.
 `--install-dir` and `--data-dir` default to `~/.quicbaas/bin` and
-`~/.quicbaas/agent` on the node. There is no `--tenant` flag; the tenant is
+`~/.quicbaas/agent` on the node, and `--projects-root` to
+`<data-dir>/work/projects`. There is no `--tenant` flag; the tenant is
 the global `--tenant` or the spec's `tenant`.
 
 `deploy` adds:
 
 | Flag | Default | Meaning |
 |---|---|---|
-| `--server` | | Control plane URL the node dials. |
+| `--server` | | Control plane URL the node dials. Required unless `--spec` supplies it. |
 | `--bind` | advertised host, port `9091` | Node runtime bind address; see [Bind address](#bind-address). A fixed numeric port is required when `--wait-online` is non-zero. |
-| `--backend` | | Backend to serve; repeatable. |
+| `--backend` | `acp` | Backend to serve; repeatable. |
 | `--binary` | `bin/quicbaas-agent` | Binary to upload. |
 | `--systemd` | `auto` | `auto`, `yes` or `no` (nohup launcher). |
-| `--max-concurrent-jobs` | | Capacity. |
+| `--max-concurrent-jobs` | | Capacity. Required unless the spec declares it. |
 | `--preflight` | | Run the checks only. |
-| `--skip-preflight` | | Deploy without the checks. |
+| `--skip-preflight` | | Deploy without the checks; refused together with `--preflight`. |
 | `--local` | | Install on this host with no ssh; see [Local install](#local-install). |
 | `--wait-online` | `2m` | Wait for registry and port; `0` skips. |
 
 Steps: preflight; generate an ECDSA P-256 key on the CLI host and have the
 server CA sign its CSR (365-day default validity, so the CA sees only the
-public key); upload binary, identity, `server-ca.crt` and rendered
+public key); upload binary, identity, `server-ca.crt`, `member-ca.crt` and rendered
 `agent.yaml` (0600); install and start the `systemd --user` unit, enabling
 lingering, or the nohup launcher; close SSH; wait until the registry shows
 the node `running`, `idle` or `ready` **and** the runtime port accepts a
 connection (polled every 2s). The preflight checks and their typed errors are
 in [user.md](user.md#preflight).
+
+The node certificate is signed by the control plane's own (in-server) issuer
+under the fleet-node profile, for client and server authentication: the node
+presents it when it enrols and when the control plane dials its node link.
+Before anything is uploaded, deploy
+checks the issued certificate: it must carry the `clientAuth` and `serverAuth`
+extended key usages and the node identity (common name `agent-<host>`). A
+certificate that misses any of them stops the deploy with
+`FleetNodeCertCheckError`, which names what is missing, and nothing is
+installed on the node.
+
+Registration refuses a node whose certificate names the control plane or a
+name another registered node of the tenant holds (its certificate's names or
+the host it is dialed at): the enrolment answers `409 agent_name_conflict`
+(`orchestration.ErrFleetNodeNameTaken`). The same node enrolling again keeps
+its own names. A node whose certificate lacks `serverAuth` is refused; deploy
+it again with `quicbaas fleet deploy`.
 
 `--binary` is the linux agent from `make build-agent` (cgo, statically
 linked; `make build-agent-fips` for FIPS; see
@@ -151,7 +200,10 @@ under `/bin/sh` and files are staged beside their destination and renamed into
 place, as the sftp upload does. Everything else is the ssh deploy's own: the
 same preflight, the same rendered unit or nohup launcher, the same
 `--systemd auto|yes|no`. The preflight skips only the ssh, host-key and
-deploy-key checks.
+deploy-key checks. The names of the node certificate are checked against the
+CA's fleet-node profile. A build without that profile, the CLI-only build,
+leaves that check to the CA when it signs; its `--local --preflight` runs the
+other checks and then ends with `LocalNamesUncheckedError`.
 
 `--local` is refused with `LocalSSHConflictError` alongside `--ssh`, a spec
 that names a `host`, or any ssh setting (`ssh_user`, `ssh_key_name`,
@@ -232,7 +284,8 @@ Behaviour and failure types are in [user.md](user.md#lifecycle).
 ## Worker image
 
 `quicbaas sdlc worker-image status|refresh` shows and refreshes the image
-sandboxed sessions run; see [worker-image.md](worker-image.md).
+sandboxed sessions run. `refresh` queues a pass; `--wait` follows it, up to
+`--wait-timeout`. See [engineering.md](engineering.md#on-demand).
 
 ## See also
 

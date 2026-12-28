@@ -93,6 +93,16 @@ const (
 	// requests.
 	ConformanceStaleWorkflow ConformanceClass = "stale_workflow"
 
+	// ConformanceReviewGuideMissing reports an ai-native project whose
+	// default branch holds no REVIEW.md at the repository root. Its reviews
+	// still run; the reviewer has only the charter to review against.
+	ConformanceReviewGuideMissing ConformanceClass = "review_guide_missing"
+
+	// ConformanceHooksUnset reports an ai-native binding that leaves one or
+	// more of its hook settings empty. It still binds and delivers; nothing
+	// enforces the settings yet.
+	ConformanceHooksUnset ConformanceClass = "hooks_unset"
+
 	// ConformanceProtectionMissing reports an unprotected branch.
 	ConformanceProtectionMissing ConformanceClass = "protection_missing"
 
@@ -144,6 +154,14 @@ const (
 	CheckLabels     = "labels"
 	CheckWorkflows  = "workflows"
 	CheckProtection = "protection"
+
+	// CheckReviewGuide runs only for a binding that names the ai-native
+	// profile: the repository's REVIEW.md on its default branch.
+	CheckReviewGuide = "review_guide"
+
+	// CheckHooks runs only for a binding that names the ai-native profile:
+	// the hook settings the binding itself holds. It never reads the forge.
+	CheckHooks = "hooks"
 )
 
 // ConformanceFinding is one thing that is wrong, and what to do about it.
@@ -524,6 +542,15 @@ func (o *Onboarder) Check(ctx context.Context, tenantID string, binding *Project
 		{CheckWorkflows, o.checkWorkflows},
 		{CheckProtection, o.checkProtection},
 	}
+	if binding.Profile == ProfileAINative {
+		checks = append(checks, struct {
+			name string
+			run  func(context.Context, ForgeBackend, *ProjectBinding, *ConformanceReport)
+		}{CheckReviewGuide, o.checkReviewGuide}, struct {
+			name string
+			run  func(context.Context, ForgeBackend, *ProjectBinding, *ConformanceReport)
+		}{CheckHooks, o.checkHooks})
+	}
 	for _, check := range checks {
 		check.run(ctx, forge, binding, report)
 	}
@@ -807,6 +834,67 @@ func (o *Onboarder) checkWorkflows(ctx context.Context, forge ForgeBackend, bind
 		}
 	}
 	report.add(CheckWorkflows, statusFor(findings), findings...)
+}
+
+// checkReviewGuide reports an ai-native repository whose default branch holds
+// no REVIEW.md at its root, the guide its reviewer reads from the base branch.
+func (o *Onboarder) checkReviewGuide(ctx context.Context, forge ForgeBackend, binding *ProjectBinding, report *ConformanceReport) {
+	branch := binding.Onboarding.Branch()
+	entries, err := forge.RepoFiles(ctx, binding.Repo(), branch, "")
+	if err != nil {
+		report.add(CheckReviewGuide, StatusError, ConformanceFinding{
+			Class:   ConformanceCheckFailed,
+			Check:   CheckReviewGuide,
+			Subject: ReviewGuidePath,
+			Detail:  "the repository's root on " + branch + " could not be listed: " + err.Error(),
+			Remedy:  "check the forge is reachable and the binding's token may read the repository's contents",
+		})
+		return
+	}
+	for _, entry := range entries {
+		if !entry.IsDir && strings.Trim(entry.Path, "/") == ReviewGuidePath {
+			report.add(CheckReviewGuide, StatusPass)
+			return
+		}
+	}
+	report.add(CheckReviewGuide, StatusFail, ConformanceFinding{
+		Class:   ConformanceReviewGuideMissing,
+		Check:   CheckReviewGuide,
+		Subject: ReviewGuidePath,
+		Detail: branch + " holds no " + ReviewGuidePath + " at the repository root; " +
+			"the ai-native reviewer reviews against the charter alone",
+		Remedy: "commit " + ReviewGuidePath + " at the repository root of " + branch,
+	})
+}
+
+// checkHooks reports an ai-native binding that leaves a hook setting empty,
+// naming each one. It reads the binding alone and never calls the forge.
+func (o *Onboarder) checkHooks(_ context.Context, _ ForgeBackend, binding *ProjectBinding, report *ConformanceReport) {
+	var unset []string
+	for _, setting := range []struct {
+		path   string
+		values []string
+	}{
+		{"hooks.format", binding.Hooks.Format},
+		{"hooks.lint", binding.Hooks.Lint},
+		{"hooks.bug_labels", binding.Hooks.BugLabels},
+		{"hooks.test_paths", binding.Hooks.TestPaths},
+	} {
+		if len(setting.values) == 0 {
+			unset = append(unset, setting.path)
+		}
+	}
+	if len(unset) == 0 {
+		report.add(CheckHooks, StatusPass)
+		return
+	}
+	report.add(CheckHooks, StatusFail, ConformanceFinding{
+		Class:   ConformanceHooksUnset,
+		Check:   CheckHooks,
+		Subject: "hooks",
+		Detail:  "the ai-native binding does not set " + strings.Join(unset, ", "),
+		Remedy:  "set the named settings on the binding and bind again",
+	})
 }
 
 // checkProtection reports a protected branch that does not require the status

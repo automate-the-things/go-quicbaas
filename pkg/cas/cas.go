@@ -206,6 +206,25 @@ func (w *Writer) Swap(ctx context.Context, key string, held, next []byte) (bool,
 	return result.Succeeded, nil
 }
 
+// Delete removes key only while it still holds held; false means another
+// writer replaced or removed it first.
+func (w *Writer) Delete(ctx context.Context, key string, held []byte) (bool, error) {
+	k := []byte(key)
+	result, err := w.tx.ExecuteTransaction(ctx, &transport.TransactionRequest{
+		Compares: []transport.Compare{{
+			Key:    k,
+			Target: transport.CompareValue,
+			Result: transport.CompareEqual,
+			Value:  held,
+		}},
+		SuccessOps: []transport.Op{{Type: transport.OpDelete, Key: k}},
+	})
+	if err != nil {
+		return false, w.wrap("delete", err)
+	}
+	return result.Succeeded, nil
+}
+
 // Handover creates the record if nobody holds it, and otherwise takes it from
 // the holder when decide says this writer supersedes them.
 //
