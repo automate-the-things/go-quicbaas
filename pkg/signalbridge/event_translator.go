@@ -109,21 +109,20 @@ func (t *EventTranslator) Translate(ctx context.Context, conversationID string, 
 // Translate function a one-liner.
 type translatorHandler func(ctx context.Context, t *EventTranslator, conversationID string, kind ConversationKind, prefs VerbosityPrefs, evt *orchestratorSDK.SessionEvent) error
 
-// eventHandlers is the dispatch table. Unknown kinds fall through to
-// a no-op because new kinds added upstream should not break older
-// bots.
+// eventHandlers is the dispatch table. A kind without a handler sends
+// nothing, so a kind added upstream does not break an older bot.
+// KindPromptSubmitted has none on purpose: an operator's prompt is not echoed.
 var eventHandlers = map[orchestratorSDK.SessionEventKind]translatorHandler{
-	orchestratorSDK.KindAssistantChunk:  handleAssistantChunk,
-	orchestratorSDK.KindAgentThought:    handleAgentThought,
-	orchestratorSDK.KindToolInvocation:  handleToolInvocation,
-	orchestratorSDK.KindToolResult:      handleToolResult,
-	orchestratorSDK.KindFileOp:          handleFileOp,
-	orchestratorSDK.KindSystemMessage:   handleSystemMessage,
-	orchestratorSDK.KindOperatorJoined:  handleOperatorJoined,
-	orchestratorSDK.KindOperatorLeft:    handleOperatorLeft,
-	orchestratorSDK.KindSessionClosed:   handleSessionClosed,
-	orchestratorSDK.KindPromptSubmitted: handlePromptSubmitted,
-	orchestratorSDK.KindSessionResumed:  handleSessionResumed,
+	orchestratorSDK.KindAssistantChunk: handleAssistantChunk,
+	orchestratorSDK.KindAgentThought:   handleAgentThought,
+	orchestratorSDK.KindToolInvocation: handleToolInvocation,
+	orchestratorSDK.KindToolResult:     handleToolResult,
+	orchestratorSDK.KindFileOp:         handleFileOp,
+	orchestratorSDK.KindSystemMessage:  handleSystemMessage,
+	orchestratorSDK.KindOperatorJoined: handleOperatorJoined,
+	orchestratorSDK.KindOperatorLeft:   handleOperatorLeft,
+	orchestratorSDK.KindSessionClosed:  handleSessionClosed,
+	orchestratorSDK.KindSessionResumed: handleSessionResumed,
 }
 
 // handleAssistantChunk coalesces streamed chunks into a single rolling
@@ -356,13 +355,6 @@ func handleSessionClosed(ctx context.Context, t *EventTranslator, conversationID
 		Body:           body,
 		Timestamp:      clockNowMilli(),
 	})
-}
-
-func handlePromptSubmitted(ctx context.Context, t *EventTranslator, conversationID string, kind ConversationKind, prefs VerbosityPrefs, evt *orchestratorSDK.SessionEvent) error {
-	// We do not echo operator prompts back — Signal already shows them
-	// in the originating conversation. But if verbose mode is enabled
-	// we could, in a future iteration, mirror lead-agent prompts.
-	return nil
 }
 
 func handleSessionResumed(ctx context.Context, t *EventTranslator, conversationID string, kind ConversationKind, prefs VerbosityPrefs, evt *orchestratorSDK.SessionEvent) error {
