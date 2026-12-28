@@ -80,6 +80,7 @@ type agentServiceImpl struct {
 	projectStore     ProjectStore                       // optional: durable project records for managed workspaces
 	mountPolicy      *MountPolicy                       // optional: bind-mount policy; nil denies every host mount
 	workspaces       WorkspaceProvisioner               // optional: provisions named workspaces for in-process spawns; nil refuses them
+	forgeCredentials ForgeCredentialSource              // optional: the forge credential of a replacement workspace; nil refuses to resume one that needs it
 
 	// accountStore is the pooled provider account metadata store. Optional:
 	// without it rotation still selects a replacement, but the limit hold on

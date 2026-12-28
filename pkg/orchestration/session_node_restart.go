@@ -698,6 +698,11 @@ func (s *agentServiceImpl) admitNodeTurn(ctx context.Context, plan *promptTurnPl
 	if record.Status == SessionStateClosed {
 		return sessionClosedError(sessionID)
 	}
+	if record.AwaitsNodeResume() {
+		if _, err = s.requireForgeCredentialSource(record); err != nil {
+			return err
+		}
+	}
 
 	// The mode a resume would run under. One the policies refuse is the
 	// resume's to report, which records why the session stopped.

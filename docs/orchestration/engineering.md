@@ -1700,10 +1700,20 @@ checks of a spawn, its own mount policy included, and runs its backend's
 `Resume`. A persistent session is prompted and resumed on the backend it was
 spawned with; a prompt that names another one is refused as invalid.
 
+The forge credential of a workspace (`forge_token_file` in its spec) is on the
+container's own tmpfs and is gone with the container. The resume asks the
+configured `ForgeCredentialSource` for the token that is current now, and
+writes it to the new container over the standard input of a command before the
+first turn runs. The token is in no session record, event or log line. The
+daemon does not configure a source yet, so a session whose workspace names a
+forge credential is refused after a restart of its node and stays `resumable`.
+
 | Situation | Result |
 | --- | --- |
 | The node's backend cannot resume, or the node runs a version without the call | `ErrSessionResumeUnsupported`, with a message that names the restart. The session stays `resumable`, so an upgraded node resumes it |
 | The node is not reached, is draining or does not answer in time | `ErrSessionResumeFailed`. The session stays `resumable` |
+| The workspace names a forge credential and no source is configured | `ErrSessionResumeUnsupported`. The node starts nothing and the session stays `resumable` |
+| The forge credential cannot be resolved, or the container does not take it | `ErrSessionResumeFailed`. No turn runs and the session stays `resumable`; the next prompt delivers it, and a close ends the process |
 | Another resume of the session is at work on the node | The second waits for it and gets the same answer |
 | The node resumed the session, but its answer was lost | The next prompt gets the first answer again, with the container and the credential grant, and goes to the running process |
 | The node still runs the session and never resumed it | The prompt goes to the running process |
@@ -1719,6 +1729,7 @@ call fails, and the session's log gets no entry, when:
 | The session is closed | `ErrSessionClosed` |
 | The node has no process for it and has not reported that yet | `ErrSessionProcessGone` |
 | The session waits for a resume and its node cannot do one | `ErrSessionResumeUnsupported` |
+| The session waits for a resume, its workspace names a forge credential and no source is configured | `ErrSessionResumeUnsupported` |
 
 REST answers each with 409 and gRPC with `FAILED_PRECONDITION`. A node that
 does not answer within five seconds refuses nothing: the turn is accepted and

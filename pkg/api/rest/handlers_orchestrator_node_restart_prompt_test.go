@@ -19,7 +19,9 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -62,6 +64,46 @@ func (resumeBackend) Prompt(_ context.Context, req *orchestration.PromptRequest)
 		Content: []orchestration.ContentBlock{{Type: "text", Text: "done"}}}, nil
 }
 
+// containerNode is a node's backend that resumes a session in a new container,
+// and the runtime that container runs in. The container holds what a command
+// writes to it from standard input.
+type containerNode struct {
+	resumeBackend
+	orchestration.ContainerRuntime
+	held, heldAtTurn atomic.Value
+}
+
+var _ orchestration.ContainerRuntime = (*containerNode)(nil)
+
+func (*containerNode) IsAvailable() bool { return true }
+
+func (n *containerNode) Resume(_ context.Context, req *orchestration.ResumeRequest) (*orchestration.ResumeResult, error) {
+	return &orchestration.ResumeResult{Mode: orchestration.ResumeModeReplay,
+		Session: &orchestration.Session{ID: req.SessionID, ContainerID: "ctr-2"}}, nil
+}
+
+func (n *containerNode) Exec(_ context.Context, containerID string, spec *orchestration.ExecSpec) (*orchestration.ExecResult, error) {
+	if containerID != "ctr-2" || !slices.Contains(spec.Cmd, orchestration.WorkspaceForgeCredentialFile) {
+		return &orchestration.ExecResult{ExitCode: 1}, nil
+	}
+	n.held.Store(string(spec.Stdin))
+	return &orchestration.ExecResult{}, nil
+}
+
+func (n *containerNode) Prompt(ctx context.Context, req *orchestration.PromptRequest) (*orchestration.PromptResponse, error) {
+	if token := n.held.Load(); token != nil {
+		n.heldAtTurn.Store(token)
+	}
+	return n.resumeBackend.Prompt(ctx, req)
+}
+
+// currentToken is a source whose forge credential is itself.
+type currentToken string
+
+func (s currentToken) ForgeCredential(context.Context, orchestration.ForgeCredentialRequest) ([]byte, error) {
+	return []byte(s), nil
+}
+
 // oneNodeRegistry holds the one enrolled node.
 type oneNodeRegistry struct {
 	orchestration.FleetRegistry
@@ -84,6 +126,7 @@ type restartedControl interface {
 	SetSessionEventLog(orchestration.SessionEventLog)
 	SetFleetRegistry(orchestration.FleetRegistry)
 	SetRemoteBackendResolver(orchestration.RemoteBackendResolver)
+	SetForgeCredentialSource(orchestration.ForgeCredentialSource)
 	LoadPersistedSessions(context.Context) error
 	TakeNodeRestartReport(context.Context, orchestration.NodeRestartReport) error
 }
@@ -98,9 +141,11 @@ func controlOfRestartedNode(ctx context.Context, t *testing.T, record *orchestra
 	base, err := quiclogger.New(quiclogger.LogConfig{Level: "error", Format: "json", Output: "stdout"})
 	require.NoError(t, err)
 	logger := quiclogger.NewAdapter(base)
+	containers, _ := backend.(orchestration.ContainerRuntime)
 	runtime, err := fleet.NewRuntime(fleet.RuntimeConfig{
-		Backends:      map[string]orchestration.AgentBackend{"mock": backend},
-		SandboxPolicy: orchestration.SandboxPolicyOptIn, MountPolicy: &orchestration.MountPolicy{}, Logger: logger})
+		ContainerRuntime: containers,
+		Backends:         map[string]orchestration.AgentBackend{"mock": backend},
+		SandboxPolicy:    orchestration.SandboxPolicyOptIn, MountPolicy: &orchestration.MountPolicy{}, Logger: logger})
 	require.NoError(t, err)
 	calls := bufconn.Listen(1 << 20)
 	node, err := fleet.NewGRPCSpawnServer(fleet.GRPCSpawnServerDeps{
@@ -144,8 +189,8 @@ func controlOfRestartedNode(ctx context.Context, t *testing.T, record *orchestra
 // TestOrchestratorPrompt_ANodeRestartIsAConflict: a caller of the prompt route
 // hears that a node restart took the session's process, or that the session
 // was closed for it, as 409. Such a prompt leaves nothing in the session's
-// log. A session the node can resume is accepted, and its turn runs. All of it
-// holds on a cluster member that never held the session, whether or not the
+// log. A session the node can resume is accepted, and its turn runs, with the
+// forge credential of its workspace if that has one. All of it holds on a cluster member that never held the session, whether or not the
 // caller names the backend.
 func TestOrchestratorPrompt_ANodeRestartIsAConflict(t *testing.T) {
 	t.Run("on the member that holds the session", func(t *testing.T) {
@@ -175,13 +220,25 @@ func checkRestartedPrompts(t *testing.T, neverHeld bool, body string) {
 		{"not resumable on its node", true, resumable, noResumeBackend{}, false,
 			http.StatusConflict, orchestration.ErrSessionResumeUnsupported.Error()},
 		{"resumable", true, resumable, resumeBackend{}, false, http.StatusAccepted, "turn_id"},
+		{"no source for its forge credential", true, resumable, &containerNode{}, false,
+			http.StatusConflict, orchestration.ErrSessionResumeUnsupported.Error()},
+		{"resumable with a forge credential", true, resumable, &containerNode{}, false, http.StatusAccepted, "turn_id"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := orchestration.ContextWithTenant(context.Background(), restartedTenant)
 			log := orchestration.NewMemorySessionEventLog()
-			control := controlOfRestartedNode(ctx, t, &orchestration.SessionRecord{
+			record := &orchestration.SessionRecord{
 				SessionID: restartedSession, TenantID: restartedTenant, Backend: "mock", HostAffinity: restartedNode,
-				Persistent: tc.persistent, Status: tc.state, NodeResumePending: tc.state == resumable}, neverHeld, tc.backend, log)
+				Persistent: tc.persistent, Status: tc.state, NodeResumePending: tc.state == resumable}
+			container, contained := tc.backend.(*containerNode)
+			if contained {
+				record.WorkspaceSpecFiles = map[string][]byte{orchestration.WorkspaceSpecFile: []byte(
+					`{"forge_token_file":"` + orchestration.WorkspaceForgeCredentialFile + `"}`)}
+			}
+			control := controlOfRestartedNode(ctx, t, record, neverHeld, tc.backend, log)
+			if contained && tc.status == http.StatusAccepted {
+				control.SetForgeCredentialSource(currentToken("token-of-today"))
+			}
 			if tc.reported {
 				require.NoError(t, control.TakeNodeRestartReport(ctx, orchestration.NodeRestartReport{
 					TenantID: restartedTenant, SessionID: restartedSession, RunID: "run-1",
@@ -205,6 +262,9 @@ func checkRestartedPrompts(t *testing.T, neverHeld bool, body string) {
 			if tc.status == http.StatusAccepted {
 				require.Eventually(t, func() bool { return hasCompletedTurn(ctx, log, before) },
 					10*time.Second, 10*time.Millisecond, "the accepted turn did not complete")
+				if contained {
+					assert.Equal(t, "token-of-today", container.heldAtTurn.Load(), "the forge credential the turn ran with")
+				}
 				return
 			}
 			after, err := log.LatestSequence(ctx, restartedTenant, restartedSession)
