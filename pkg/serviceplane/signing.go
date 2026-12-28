@@ -16,11 +16,13 @@ import (
 	"strings"
 )
 
-// SignedManifest is a manifest exactly as it was signed: the payload bytes
-// are kept, so verification never depends on re-encoding.
-type SignedManifest struct {
-	// Payload is the manifest's JSON encoding the signature covers (after
-	// the domain prefix).
+// Envelope is a payload exactly as it was signed: the payload bytes are
+// kept, so verification never depends on re-encoding. SignedManifest,
+// SignedJob and SignedRelease are each an Envelope, and stay types of their
+// own so that one is never passed where another is verified.
+type Envelope struct {
+	// Payload is the JSON encoding the signature covers (after the domain
+	// prefix of what was signed).
 	Payload []byte `json:"payload"`
 	// KeyID names the signing key in the verifier's keyring.
 	KeyID string `json:"key_id"`
@@ -28,20 +30,22 @@ type SignedManifest struct {
 	Signature []byte `json:"signature"`
 }
 
-// Sign validates m and signs it with signer under keyID. Ed25519 signs the
-// message; ECDSA signs its SHA-256 (P-256) or SHA-384 (P-384) digest.
-func Sign(m *Manifest, keyID string, signer crypto.Signer) (*SignedManifest, error) {
+// SignedManifest is a service manifest as signed, under ManifestDomain.
+type SignedManifest Envelope
+
+// signEnvelope signs the payload encode returns, prefixed with domain, with
+// signer under keyID. It refuses a missing signer or key id before it calls
+// encode, which validates what it encodes. Ed25519 signs the message; ECDSA
+// signs its SHA-256 (P-256) or SHA-384 (P-384) digest.
+func signEnvelope(domain, keyID string, signer crypto.Signer, encode func() ([]byte, error)) (*Envelope, error) {
 	if signer == nil || strings.TrimSpace(keyID) == "" {
 		return nil, fmt.Errorf("%w: a signer and a key id are required", ErrConfig)
 	}
-	if err := m.Validate(); err != nil {
-		return nil, err
-	}
-	msg, err := signingPayload(m)
+	payload, err := encode()
 	if err != nil {
 		return nil, err
 	}
-	data, opts, err := digestFor(signer.Public(), msg)
+	data, opts, err := digestFor(signer.Public(), append([]byte(domain), payload...))
 	if err != nil {
 		return nil, &SignatureError{KeyID: keyID, Reason: err.Error()}
 	}
@@ -49,7 +53,22 @@ func Sign(m *Manifest, keyID string, signer crypto.Signer) (*SignedManifest, err
 	if err != nil {
 		return nil, &SignatureError{KeyID: keyID, Reason: "signing failed: " + err.Error()}
 	}
-	return &SignedManifest{Payload: msg[len(ManifestDomain):], KeyID: keyID, Signature: sig}, nil
+	return &Envelope{Payload: payload, KeyID: keyID, Signature: sig}, nil
+}
+
+// Sign validates m and signs it with signer under keyID.
+func Sign(m *Manifest, keyID string, signer crypto.Signer) (*SignedManifest, error) {
+	env, err := signEnvelope(ManifestDomain, keyID, signer, func() ([]byte, error) {
+		if err := m.Validate(); err != nil {
+			return nil, err
+		}
+		msg, err := signingPayload(m)
+		if err != nil {
+			return nil, err
+		}
+		return msg[len(ManifestDomain):], nil
+	})
+	return (*SignedManifest)(env), err
 }
 
 // Verifier checks a signed manifest and returns the manifest it carries.

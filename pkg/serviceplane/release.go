@@ -17,7 +17,6 @@ import (
 	"bytes"
 	"context"
 	"crypto"
-	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -99,37 +98,20 @@ func (r *Release) Validate() error {
 	return r.Manifest.Validate()
 }
 
-// SignedRelease is a release as signed: the payload exactly as the signature
-// covers it.
-type SignedRelease struct {
-	Payload   []byte `json:"payload"`
-	KeyID     string `json:"key_id"`
-	Signature []byte `json:"signature"`
-}
+// SignedRelease is a release as signed, under the release domain.
+type SignedRelease Envelope
 
 // SignRelease signs r with signer under keyID.
 func SignRelease(r *Release, keyID string, signer crypto.Signer) (*SignedRelease, error) {
-	if signer == nil || strings.TrimSpace(keyID) == "" {
-		return nil, fmt.Errorf("%w: a signer and a key id are required", ErrConfig)
-	}
-	if err := r.Validate(); err != nil {
-		return nil, err
-	}
-	unsigned := *r
-	unsigned.Signed = nil
-	payload, err := json.Marshal(&unsigned)
-	if err != nil {
-		return nil, err
-	}
-	data, opts, err := digestFor(signer.Public(), append([]byte(releaseDomain), payload...))
-	if err != nil {
-		return nil, &SignatureError{KeyID: keyID, Reason: err.Error()}
-	}
-	sig, err := signer.Sign(rand.Reader, data, opts)
-	if err != nil {
-		return nil, &SignatureError{KeyID: keyID, Reason: "signing failed: " + err.Error()}
-	}
-	return &SignedRelease{Payload: payload, KeyID: keyID, Signature: sig}, nil
+	env, err := signEnvelope(releaseDomain, keyID, signer, func() ([]byte, error) {
+		if err := r.Validate(); err != nil {
+			return nil, err
+		}
+		unsigned := *r
+		unsigned.Signed = nil
+		return json.Marshal(&unsigned)
+	})
+	return (*SignedRelease)(env), err
 }
 
 // VerifyRelease checks a signed release against the keyring and returns
