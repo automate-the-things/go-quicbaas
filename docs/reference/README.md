@@ -12,14 +12,14 @@ Not listed here:
 
 The set is not complete. Among the standards implemented here without a copy are the OCI Distribution Specification (`pkg/ociregistry/distribution`) and RFC 9207, the `iss` parameter in authorization responses (`pkg/iam`, `oidc.go`).
 
-Each copy is the published text as fetched, with one exception: line 757 of `mqtt-v5.0-os.html`, a CSS font declaration, carries a `lab-string-ok` comment so that the `pkg/labstrings` publication gate accepts the font name.
+Each copy is the published text as fetched, with two exceptions: line 757 of `mqtt-v5.0-os.html`, a CSS font declaration, carries a `lab-string-ok` comment so that the `pkg/labstrings` publication gate accepts the font name; and in `draft-ietf-oauth-v2-1-18.txt`, lines 1480, 1504, 1861 and 2656, the example refresh token the draft prints is replaced by a placeholder of the same length (`xxxxxxxxxxxxxxxxxxxxxx`) so that the secret scan passes. The line and page layout is unchanged.
 
 ## OAuth 2.0, OAuth 2.1 and OpenID Connect
 
 | File | Standard | Revision | Implementing package |
 |---|---|---|---|
 | [rfc6749.txt](rfc6749.txt) | The OAuth 2.0 Authorization Framework | RFC 6749, October 2012 | `pkg/iam` (`oidc.go`), `pkg/api/rest` (`iam_oidc.go`) |
-| [draft-ietf-oauth-v2-1-16.txt](draft-ietf-oauth-v2-1-16.txt) | The OAuth 2.1 Authorization Framework | Internet-Draft, **pinned at -16** (2026-09-03) | `pkg/iam` (`oidc_app.go` grant profile, `oidc.go` S256-only metadata) |
+| [draft-ietf-oauth-v2-1-18.txt](draft-ietf-oauth-v2-1-18.txt) | The OAuth 2.1 Authorization Framework | Internet-Draft, **pinned at -18** (2026-12-11) | `pkg/iam` (`oidc_app.go` grant profile, `oidc.go` S256-only metadata) |
 | [rfc7636.txt](rfc7636.txt) | Proof Key for Code Exchange (PKCE) | RFC 7636, September 2015 | `pkg/iam` (`oidc_tokens.go`, `oidc_types.go`) |
 | [rfc7009.txt](rfc7009.txt) | OAuth 2.0 Token Revocation | RFC 7009, August 2013 | `pkg/iam` (`oidc.go`), `pkg/api/rest` (`iam_oidc.go`) |
 | [rfc7662.txt](rfc7662.txt) | OAuth 2.0 Token Introspection | RFC 7662, October 2015 | `pkg/iam` (`oidc.go`), `pkg/api/rest` (`iam_oidc_introspect.go`), `sdk/go/platformtoken` |

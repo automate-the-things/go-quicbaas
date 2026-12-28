@@ -1477,7 +1477,7 @@ func (e *OAuthError) Error() string {
 
 // AuthorizeDirectError is an authorization-endpoint error raised while the
 // client_id or redirect_uri is missing, unknown or unregistered. Per
-// draft-ietf-oauth-v2-1-16 §4.1.2.1 the server must not redirect the user
+// draft-ietf-oauth-v2-1-18 §4.1.2.1 the server must not redirect the user
 // agent to an unvalidated redirect URI, so the caller reports it directly.
 // Every other error from OIDCProvider.Authorize is raised after the client
 // and its redirect URI are validated and goes back to the client through
