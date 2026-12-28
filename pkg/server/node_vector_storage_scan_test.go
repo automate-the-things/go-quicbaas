@@ -23,6 +23,7 @@ import (
 	"testing"
 	"time"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -225,7 +226,7 @@ func TestNodeVectorStorage_ScanAllVectors(t *testing.T) {
 func TestNodeVectorStorage_ScanAllVectors_Reupserted(t *testing.T) {
 	client := newEmbeddedVectorClient(t)
 	vs := newNodeVectorStorage(client)
-	ctx := context.Background()
+	ctx := tenantctx.WithSystem(context.Background())
 
 	const ns, total, updated = "versioned", 1500, 40
 	require.NoError(t, vs.CreateNamespace(ctx, &interfaces.VectorNamespaceInfo{
@@ -327,7 +328,7 @@ func scanSnapshotPages(t *testing.T, s *vectorScanSnapshots, f *fakeScanVectorCl
 	req := &qrdbtransport.ListVectorsRequest{Namespace: ns}
 	var ids []uint64
 	for offset := 0; ; offset += size {
-		all, err := s.read(context.Background(), f, req)
+		all, err := s.read(tenantctx.WithSystem(context.Background()), f, req)
 		require.NoError(t, err)
 		if offset >= len(all) {
 			return ids
@@ -366,12 +367,12 @@ func TestVectorScanSnapshots_CountChangeRereads(t *testing.T) {
 	var s vectorScanSnapshots
 	req := &qrdbtransport.ListVectorsRequest{Namespace: "ns"}
 
-	all, err := s.read(context.Background(), f, req)
+	all, err := s.read(tenantctx.WithSystem(context.Background()), f, req)
 	require.NoError(t, err)
 	require.Len(t, all, 2500)
 
 	f.ids = f.ids[:1500]
-	all, err = s.read(context.Background(), f, req)
+	all, err = s.read(tenantctx.WithSystem(context.Background()), f, req)
 	require.NoError(t, err)
 	require.Len(t, all, 1500)
 	assert.Equal(t, 5, f.calls)
@@ -385,15 +386,15 @@ func TestVectorScanSnapshots_ExpiresAfterTTL(t *testing.T) {
 	s := vectorScanSnapshots{now: func() time.Time { return now }}
 	req := &qrdbtransport.ListVectorsRequest{Namespace: "ns"}
 
-	_, err := s.read(context.Background(), f, req)
+	_, err := s.read(tenantctx.WithSystem(context.Background()), f, req)
 	require.NoError(t, err)
 	now = now.Add(nodeScanSnapshotTTL - time.Second)
-	_, err = s.read(context.Background(), f, req)
+	_, err = s.read(tenantctx.WithSystem(context.Background()), f, req)
 	require.NoError(t, err)
 	require.Equal(t, 3, f.calls, "a snapshot younger than the TTL holds")
 
 	now = now.Add(2 * time.Second)
-	_, err = s.read(context.Background(), f, req)
+	_, err = s.read(tenantctx.WithSystem(context.Background()), f, req)
 	require.NoError(t, err)
 	assert.Equal(t, 6, f.calls, "an expired snapshot reads the namespace again")
 }
@@ -405,15 +406,15 @@ func TestVectorScanSnapshots_DropRereads(t *testing.T) {
 	var s vectorScanSnapshots
 	req := &qrdbtransport.ListVectorsRequest{Namespace: "ns"}
 
-	_, err := s.read(context.Background(), f, req)
+	_, err := s.read(tenantctx.WithSystem(context.Background()), f, req)
 	require.NoError(t, err)
 	s.drop("other")
-	_, err = s.read(context.Background(), f, req)
+	_, err = s.read(tenantctx.WithSystem(context.Background()), f, req)
 	require.NoError(t, err)
 	require.Equal(t, 3, f.calls, "dropping another namespace keeps this snapshot")
 
 	s.drop("ns")
-	_, err = s.read(context.Background(), f, req)
+	_, err = s.read(tenantctx.WithSystem(context.Background()), f, req)
 	require.NoError(t, err)
 	assert.Equal(t, 6, f.calls)
 }
@@ -622,10 +623,10 @@ func TestVectorScanSnapshots_BeginWriteRevision(t *testing.T) {
 
 	f := newFakeScanVectorClient(2500)
 	req := &qrdbtransport.ListVectorsRequest{Namespace: "ns"}
-	_, err := s.read(context.Background(), f, req)
+	_, err := s.read(tenantctx.WithSystem(context.Background()), f, req)
 	require.NoError(t, err)
 	s.beginWrite("ns")()
-	_, err = s.read(context.Background(), f, req)
+	_, err = s.read(tenantctx.WithSystem(context.Background()), f, req)
 	require.NoError(t, err)
 	assert.Equal(t, 6, f.calls, "the ended write dropped the snapshot")
 }
@@ -646,6 +647,31 @@ func TestVectorScanSnapshots_TenantsDoNotShareSnapshots(t *testing.T) {
 	_, err = s.read(acme, f, req)
 	require.NoError(t, err)
 	assert.Equal(t, 6, f.calls, "the tenant's own snapshot is reused")
+}
+
+// A caller bound only by its authenticated identity reads under that
+// identity's tenant: two such tenants do not share a snapshot, and a request
+// with no tenant at all is refused before any read.
+func TestVectorScanSnapshots_IdentityOnlyTenantsDoNotShareSnapshots(t *testing.T) {
+	f := newFakeScanVectorClient(2500)
+	var s vectorScanSnapshots
+	req := &qrdbtransport.ListVectorsRequest{Namespace: "docs"}
+	globex := qrdbsdk.WithIdentity(context.Background(), &qrdbsdk.Identity{TenantID: "globex"})
+	acme := qrdbsdk.WithIdentity(context.Background(), &qrdbsdk.Identity{TenantID: "acme"})
+
+	_, err := s.refresh(globex, f, req)
+	require.NoError(t, err)
+	_, err = s.read(acme, f, req)
+	require.NoError(t, err)
+	require.Equal(t, 6, f.calls, "another tenant's snapshot is not served")
+	_, err = s.read(acme, f, req)
+	require.NoError(t, err)
+	require.Equal(t, 6, f.calls, "the tenant's own snapshot is reused")
+
+	_, err = s.read(context.Background(), f, req)
+	var missing *tenantctx.MissingTenantError
+	require.ErrorAs(t, err, &missing)
+	assert.Equal(t, 6, f.calls, "a request with no tenant reads nothing")
 }
 
 // Writes of namespaces that do not exist (a failed delete) leave no state
@@ -691,11 +717,11 @@ func TestVectorScanSnapshots_Bounded(t *testing.T) {
 	s := vectorScanSnapshots{now: func() time.Time { now = now.Add(time.Millisecond); return now }}
 
 	for i := 0; i < 3*nodeScanSnapshotMax; i++ {
-		_, err := s.read(context.Background(), f, &qrdbtransport.ListVectorsRequest{Namespace: fmt.Sprintf("ns-%d", i)})
+		_, err := s.read(tenantctx.WithSystem(context.Background()), f, &qrdbtransport.ListVectorsRequest{Namespace: fmt.Sprintf("ns-%d", i)})
 		require.NoError(t, err)
 		require.LessOrEqual(t, len(s.entries), nodeScanSnapshotMax)
 	}
-	last := vectorSnapshotKey{namespace: fmt.Sprintf("ns-%d", 3*nodeScanSnapshotMax-1)}
+	last := vectorSnapshotKey{tenant: tenantctx.SystemTenantID, namespace: fmt.Sprintf("ns-%d", 3*nodeScanSnapshotMax-1)}
 	assert.Contains(t, s.entries, last, "the newest snapshot is kept")
 }
 
@@ -707,14 +733,14 @@ func TestVectorScanSnapshots_RefreshRereads(t *testing.T) {
 	var s vectorScanSnapshots
 	req := &qrdbtransport.ListVectorsRequest{Namespace: "ns"}
 
-	_, err := s.read(context.Background(), f, req)
+	_, err := s.read(tenantctx.WithSystem(context.Background()), f, req)
 	require.NoError(t, err)
 	require.Equal(t, 3, f.calls)
-	all, err := s.refresh(context.Background(), f, req)
+	all, err := s.refresh(tenantctx.WithSystem(context.Background()), f, req)
 	require.NoError(t, err)
 	require.Len(t, all, 2500)
 	require.Equal(t, 6, f.calls, "refresh re-reads a cached namespace")
-	_, err = s.read(context.Background(), f, req)
+	_, err = s.read(tenantctx.WithSystem(context.Background()), f, req)
 	require.NoError(t, err)
 	assert.Equal(t, 6, f.calls, "refresh stored its snapshot")
 }
