@@ -277,7 +277,7 @@ func checkJobLimits(payload []byte) error {
 			return &ManifestError{Field: field, Reason: "is given more than once"}
 		}
 		seen[field] = true
-		if bytes.Equal(bytes.TrimSpace(v), []byte("null")) {
+		if isJSONNull(v) {
 			return &ManifestError{Field: field, Reason: "is null; omit it for the default"}
 		}
 	}
