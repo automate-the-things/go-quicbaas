@@ -21,6 +21,7 @@
 package mcp
 
 import (
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -201,15 +202,18 @@ func kmsDeleteKeyArgs(req interface{}) (map[string]interface{}, error) {
 	if err != nil {
 		return nil, err
 	}
+	// UntaggedWindow is the window of a request type without JSON tags; an
+	// untagged Force already matches force, because names ignore case.
 	var options struct {
 		PendingWindowDays int  `json:"pending_window_days"`
+		UntaggedWindow    int  `json:"PendingWindowDays"`
 		Force             bool `json:"force"`
 	}
 	if err := readKMSRequest(req, &options); err != nil {
 		return nil, errors.NewInvalidInput(op, "invalid pending_window_days or force: "+err.Error())
 	}
-	if options.PendingWindowDays != 0 {
-		args["pending_window_days"] = options.PendingWindowDays
+	if days := cmp.Or(options.PendingWindowDays, options.UntaggedWindow); days != 0 {
+		args["pending_window_days"] = days
 	}
 	if options.Force {
 		args["force"] = true
