@@ -1204,7 +1204,7 @@ func TestResolveShardID_Zero(t *testing.T) {
 
 func TestEnsureHNSWIndex_AlreadyExists(t *testing.T) {
 	svc, _, _, mockIndex := newVecSvcWithSDK(t, "test-ns", 128)
-	index, err := svc.ensureIndex(tenantctx.WithSystem(context.Background()), "test-ns")
+	index, err := svc.ensureIndex(tenantctx.WithSystem(context.Background()), "", "test-ns")
 	require.NoError(t, err)
 	assert.Equal(t, mockIndex, index)
 }
@@ -1213,9 +1213,9 @@ func TestEnsureHNSWIndex_NoFactory(t *testing.T) {
 	svc, _, _, _ := newVecSvcWithSDK(t, "test-ns", 128)
 	svc.indexFactory = nil
 	svc.indexMu.Lock()
-	delete(svc.indexes, "test-ns")
+	delete(svc.indexes, vectorIndexKey("", "test-ns"))
 	svc.indexMu.Unlock()
-	_, err := svc.ensureIndex(tenantctx.WithSystem(context.Background()), "test-ns")
+	_, err := svc.ensureIndex(tenantctx.WithSystem(context.Background()), "", "test-ns")
 	require.Error(t, err)
 	var qbErr *qbErrors.QBError
 	require.True(t, errors.As(err, &qbErr))
@@ -1224,14 +1224,14 @@ func TestEnsureHNSWIndex_NoFactory(t *testing.T) {
 
 func TestEnsureHNSWIndex_NamespaceNotFound(t *testing.T) {
 	svc, _, _, _ := newVecSvcWithSDK(t, "test-ns", 128)
-	_, err := svc.ensureIndex(tenantctx.WithSystem(context.Background()), "nonexistent-ns")
+	_, err := svc.ensureIndex(tenantctx.WithSystem(context.Background()), "", "nonexistent-ns")
 	require.Error(t, err)
 }
 
 func TestEnsureHNSWIndex_CreateAndLoadVectors(t *testing.T) {
 	svc, storage, _, _ := newVecSvcWithSDK(t, "test-ns", 3)
 	svc.indexMu.Lock()
-	delete(svc.indexes, "test-ns")
+	delete(svc.indexes, vectorIndexKey("", "test-ns"))
 	svc.indexMu.Unlock()
 
 	storage.getNamespaceInfoFn = func(_ context.Context, ns string) (*interfaces.VectorNamespaceInfo, error) {
@@ -1244,7 +1244,7 @@ func TestEnsureHNSWIndex_CreateAndLoadVectors(t *testing.T) {
 		}, nil
 	}
 
-	index, err := svc.ensureIndex(tenantctx.WithSystem(context.Background()), "test-ns")
+	index, err := svc.ensureIndex(tenantctx.WithSystem(context.Background()), "", "test-ns")
 	require.NoError(t, err)
 	assert.NotNil(t, index)
 }
@@ -1252,14 +1252,14 @@ func TestEnsureHNSWIndex_CreateAndLoadVectors(t *testing.T) {
 func TestEnsureHNSWIndex_DotProductMetric(t *testing.T) {
 	svc, storage, _, _ := newVecSvcWithSDK(t, "test-ns", 3)
 	svc.indexMu.Lock()
-	delete(svc.indexes, "test-ns")
+	delete(svc.indexes, vectorIndexKey("", "test-ns"))
 	svc.indexMu.Unlock()
 
 	storage.getNamespaceInfoFn = func(_ context.Context, ns string) (*interfaces.VectorNamespaceInfo, error) {
 		return &interfaces.VectorNamespaceInfo{Name: ns, Dimension: 3, DistanceMetric: "DOT_PRODUCT"}, nil
 	}
 
-	index, err := svc.ensureIndex(tenantctx.WithSystem(context.Background()), "test-ns")
+	index, err := svc.ensureIndex(tenantctx.WithSystem(context.Background()), "", "test-ns")
 	require.NoError(t, err)
 	assert.NotNil(t, index)
 }
@@ -1267,13 +1267,13 @@ func TestEnsureHNSWIndex_DotProductMetric(t *testing.T) {
 func TestEnsureHNSWIndex_DefaultL2Metric(t *testing.T) {
 	svc, storage, _, _ := newVecSvcWithSDK(t, "test-ns", 3)
 	svc.indexMu.Lock()
-	delete(svc.indexes, "test-ns")
+	delete(svc.indexes, vectorIndexKey("", "test-ns"))
 	svc.indexMu.Unlock()
 
 	storage.getNamespaceInfoFn = func(_ context.Context, ns string) (*interfaces.VectorNamespaceInfo, error) {
 		return &interfaces.VectorNamespaceInfo{Name: ns, Dimension: 3, DistanceMetric: "UNKNOWN"}, nil
 	}
-	index, err := svc.ensureIndex(tenantctx.WithSystem(context.Background()), "test-ns")
+	index, err := svc.ensureIndex(tenantctx.WithSystem(context.Background()), "", "test-ns")
 	require.NoError(t, err)
 	assert.NotNil(t, index)
 }
@@ -1281,7 +1281,7 @@ func TestEnsureHNSWIndex_DefaultL2Metric(t *testing.T) {
 func TestEnsureHNSWIndex_FactoryCreateError(t *testing.T) {
 	svc, storage, _, _ := newVecSvcWithSDK(t, "test-ns", 3)
 	svc.indexMu.Lock()
-	delete(svc.indexes, "test-ns")
+	delete(svc.indexes, vectorIndexKey("", "test-ns"))
 	svc.indexMu.Unlock()
 
 	storage.getNamespaceInfoFn = func(_ context.Context, _ string) (*interfaces.VectorNamespaceInfo, error) {
@@ -1292,7 +1292,7 @@ func TestEnsureHNSWIndex_FactoryCreateError(t *testing.T) {
 			return nil, errors.New("factory error")
 		},
 	}
-	_, err := svc.ensureIndex(tenantctx.WithSystem(context.Background()), "test-ns")
+	_, err := svc.ensureIndex(tenantctx.WithSystem(context.Background()), "", "test-ns")
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "create vector index")
 }
@@ -1300,7 +1300,7 @@ func TestEnsureHNSWIndex_FactoryCreateError(t *testing.T) {
 func TestEnsureHNSWIndex_ScanError(t *testing.T) {
 	svc, storage, _, _ := newVecSvcWithSDK(t, "test-ns", 3)
 	svc.indexMu.Lock()
-	delete(svc.indexes, "test-ns")
+	delete(svc.indexes, vectorIndexKey("", "test-ns"))
 	svc.indexMu.Unlock()
 
 	storage.getNamespaceInfoFn = func(_ context.Context, _ string) (*interfaces.VectorNamespaceInfo, error) {
@@ -1309,7 +1309,7 @@ func TestEnsureHNSWIndex_ScanError(t *testing.T) {
 	storage.scanNamespaceFn = func(_ context.Context, _ string, _ *interfaces.VectorScanOptions) ([]*interfaces.VectorValue, error) {
 		return nil, errors.New("scan failed")
 	}
-	index, err := svc.ensureIndex(tenantctx.WithSystem(context.Background()), "test-ns")
+	index, err := svc.ensureIndex(tenantctx.WithSystem(context.Background()), "", "test-ns")
 	require.NoError(t, err)
 	assert.NotNil(t, index)
 }
@@ -1317,7 +1317,7 @@ func TestEnsureHNSWIndex_ScanError(t *testing.T) {
 func TestEnsureHNSWIndex_InsertError(t *testing.T) {
 	svc, storage, _, _ := newVecSvcWithSDK(t, "test-ns", 3)
 	svc.indexMu.Lock()
-	delete(svc.indexes, "test-ns")
+	delete(svc.indexes, vectorIndexKey("", "test-ns"))
 	svc.indexMu.Unlock()
 
 	storage.getNamespaceInfoFn = func(_ context.Context, _ string) (*interfaces.VectorNamespaceInfo, error) {
@@ -1329,7 +1329,7 @@ func TestEnsureHNSWIndex_InsertError(t *testing.T) {
 	failIndex := newVecMockVectorIndex()
 	failIndex.insertFn = func(_ uint64, _ []float32) error { return errors.New("insert failed") }
 	svc.indexFactory = newVecMockVectorIndexFactory(failIndex)
-	index, err := svc.ensureIndex(tenantctx.WithSystem(context.Background()), "test-ns")
+	index, err := svc.ensureIndex(tenantctx.WithSystem(context.Background()), "", "test-ns")
 	require.NoError(t, err)
 	assert.NotNil(t, index)
 }
@@ -1337,7 +1337,7 @@ func TestEnsureHNSWIndex_InsertError(t *testing.T) {
 func TestEnsureHNSWIndex_ConcurrentCreation(t *testing.T) {
 	svc, storage, _, _ := newVecSvcWithSDK(t, "test-ns", 3)
 	svc.indexMu.Lock()
-	delete(svc.indexes, "test-ns")
+	delete(svc.indexes, vectorIndexKey("", "test-ns"))
 	svc.indexMu.Unlock()
 
 	storage.getNamespaceInfoFn = func(_ context.Context, _ string) (*interfaces.VectorNamespaceInfo, error) {
@@ -1351,14 +1351,14 @@ func TestEnsureHNSWIndex_ConcurrentCreation(t *testing.T) {
 		createFn: func(_ *interfaces.VectorIndexConfig) (interfaces.VectorIndex, error) {
 			if callCount == 0 {
 				svc.indexMu.Lock()
-				svc.indexes["test-ns"] = existingIndex
+				svc.indexes[vectorIndexKey("", "test-ns")] = existingIndex
 				svc.indexMu.Unlock()
 			}
 			callCount++
 			return newVecMockVectorIndex(), nil
 		},
 	}
-	index, err := svc.ensureIndex(tenantctx.WithSystem(context.Background()), "test-ns")
+	index, err := svc.ensureIndex(tenantctx.WithSystem(context.Background()), "", "test-ns")
 	require.NoError(t, err)
 	assert.Equal(t, int64(99), index.Count())
 }
@@ -1527,7 +1527,7 @@ func TestUpsertVector_EnsureIndexFails(t *testing.T) {
 	svc, _, _, _ := newVecSvcWithSDK(t, "test-ns", 3)
 	// Remove index and set factory to nil so ensureIndex fails
 	svc.indexMu.Lock()
-	delete(svc.indexes, "test-ns")
+	delete(svc.indexes, vectorIndexKey("", "test-ns"))
 	svc.indexMu.Unlock()
 	svc.indexFactory = nil
 
@@ -1641,7 +1641,7 @@ func TestBatchUpsert_NoSDKProvider(t *testing.T) {
 func TestBatchUpsert_EnsureIndexFails(t *testing.T) {
 	svc, _, _, _ := newVecSvcWithSDK(t, "test-ns", 3)
 	svc.indexMu.Lock()
-	delete(svc.indexes, "test-ns")
+	delete(svc.indexes, vectorIndexKey("", "test-ns"))
 	svc.indexMu.Unlock()
 	svc.indexFactory = nil
 
@@ -2043,7 +2043,7 @@ func TestGetIndexStats_WithIndex(t *testing.T) {
 func TestGetIndexStats_WithoutIndex(t *testing.T) {
 	svc, _, _, _ := newVecSvcWithSDK(t, "test-ns", 128)
 	svc.indexMu.Lock()
-	delete(svc.indexes, "test-ns")
+	delete(svc.indexes, vectorIndexKey("", "test-ns"))
 	svc.indexMu.Unlock()
 
 	resp, err := svc.GetIndexStats(tenantctx.WithSystem(context.Background()), &GetIndexStatsRequest{Namespace: "test-ns"})
@@ -2882,4 +2882,68 @@ func TestRebuildIndex_RecordsOwningTenant(t *testing.T) {
 	defer svc.jobMu.RUnlock()
 	require.Contains(t, svc.rebuildJobs, resp.JobID)
 	assert.Equal(t, "acme-corp", svc.rebuildJobs[resp.JobID].Tenant)
+}
+
+// TestVectorIndexKey_SystemAndTenantNamespacesStayApart covers the system
+// tenant's namespace "tenant/acme/docs" and tenant acme's "docs": both scope
+// to the same string, but each keeps its own in-memory index, and a rebuild of
+// one does not publish into the other.
+func TestVectorIndexKey_SystemAndTenantNamespacesStayApart(t *testing.T) {
+	const scoped = "tenant/acme/docs"
+	require.Equal(t, scoped, vectorTenantScopedNamespace("acme", "docs"))
+	assert.NotEqual(t, vectorIndexKey("", scoped), vectorIndexKey("acme", scoped))
+
+	svc, storage, _, sysIndex := newVecSvcWithSDK(t, scoped, 3)
+	sysIndex.searchFn = func(_ []float32, _ int, _ *interfaces.SearchParams) ([]*interfaces.SearchResult, error) {
+		return []*interfaces.SearchResult{{ID: 1, Distance: 0.1}}, nil
+	}
+	acmeIndex := newVecMockVectorIndex()
+	acmeIndex.searchFn = func(_ []float32, _ int, _ *interfaces.SearchParams) ([]*interfaces.SearchResult, error) {
+		return []*interfaces.SearchResult{{ID: 2, Distance: 0.1}}, nil
+	}
+	svc.indexMu.Lock()
+	svc.indexes[vectorIndexKey("acme", scoped)] = acmeIndex
+	svc.indexMu.Unlock()
+
+	searchIDs := func(ctx context.Context, ns string) []uint64 {
+		t.Helper()
+		resp, err := svc.SearchSimilar(ctx, &SearchSimilarRequest{Namespace: ns, QueryVector: []float32{1, 2, 3}, K: 3})
+		require.NoError(t, err)
+		ids := make([]uint64, 0, len(resp.Results))
+		for _, r := range resp.Results {
+			ids = append(ids, r.ID)
+		}
+		return ids
+	}
+	sysCtx := tenantctx.WithSystem(context.Background())
+	acmeCtx := tenantctx.WithTenant(context.Background(), "acme")
+	assert.Equal(t, []uint64{1}, searchIDs(sysCtx, scoped))
+	assert.Equal(t, []uint64{2}, searchIDs(acmeCtx, "docs"))
+
+	// Rebuild tenant acme's "docs"; the system namespace keeps its index.
+	storage.scanNamespaceFn = func(_ context.Context, _ string, opts *interfaces.VectorScanOptions) ([]*interfaces.VectorValue, error) {
+		if opts != nil && opts.Offset > 0 {
+			return nil, nil
+		}
+		return []*interfaces.VectorValue{{ID: 3, Embedding: []float32{1, 2, 3}}}, nil
+	}
+	rebuilt := newVecMockVectorIndex()
+	rebuilt.searchFn = func(_ []float32, _ int, _ *interfaces.SearchParams) ([]*interfaces.SearchResult, error) {
+		return []*interfaces.SearchResult{{ID: 3, Distance: 0.1}}, nil
+	}
+	svc.indexFactory = &vecMockVectorIndexFactory{createFn: func(_ *interfaces.VectorIndexConfig) (interfaces.VectorIndex, error) {
+		return rebuilt, nil
+	}}
+	job := &RebuildJobState{JobID: "jk", Namespace: scoped, Tenant: "acme", InProgress: true, TotalVectors: 1, StartedAt: time.Now()}
+	svc.jobMu.Lock()
+	svc.rebuildJobs["jk"] = job
+	svc.jobMu.Unlock()
+	require.NoError(t, svc.performIndexRebuild(acmeCtx, "jk", scoped, nil))
+
+	assert.Equal(t, []uint64{1}, searchIDs(sysCtx, scoped))
+	assert.Equal(t, []uint64{3}, searchIDs(acmeCtx, "docs"))
+	svc.indexMu.RLock()
+	defer svc.indexMu.RUnlock()
+	assert.Same(t, sysIndex, svc.indexes[vectorIndexKey("", scoped)])
+	assert.Same(t, rebuilt, svc.indexes[vectorIndexKey("acme", scoped)])
 }

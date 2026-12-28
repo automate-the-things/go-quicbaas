@@ -21,6 +21,8 @@ import (
 	"sync"
 	"time"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+
 	"github.com/google/uuid"
 
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
@@ -87,6 +89,18 @@ type RebuildJobState struct {
 
 // vectorIndexDistanceMetric maps a namespace's stored distance metric to the
 // index config's metric name; anything unrecognised gives l2.
+// vectorIndexKey is the key of a namespace's in-memory index. The scoped
+// namespace alone is not unique: the system tenant's namespace
+// "tenant/acme/docs" and tenant acme's "docs" scope to the same string while
+// storage keeps them apart. The key therefore joins the tenant (the system
+// tenant as "") and the scoped namespace with "\x00", which neither contains.
+func vectorIndexKey(tenantID, scopedNamespace string) string {
+	if qrdbsdk.IsSystemTenant(tenantID) {
+		tenantID = ""
+	}
+	return tenantID + "\x00" + scopedNamespace
+}
+
 func vectorIndexDistanceMetric(stored string) string {
 	switch stored {
 	case "COSINE", "cosine":
@@ -331,7 +345,7 @@ func (v *vectorService) loadNamespaces() error {
 			}
 
 			v.indexMu.Lock()
-			v.indexes[ns.Name] = index
+			v.indexes[vectorIndexKey("", ns.Name)] = index
 			v.indexMu.Unlock()
 		}
 
@@ -348,10 +362,11 @@ func (v *vectorService) loadNamespaces() error {
 // If the index doesn't exist but the namespace does in storage, it creates the
 // index and loads all vectors from storage. This handles the case where vectors
 // are replicated to a node but the vector index hasn't been created yet.
-func (v *vectorService) ensureIndex(ctx context.Context, namespace string) (interfaces.VectorIndex, error) {
+func (v *vectorService) ensureIndex(ctx context.Context, tenantID, namespace string) (interfaces.VectorIndex, error) {
+	key := vectorIndexKey(tenantID, namespace)
 	// First check if index already exists
 	v.indexMu.RLock()
-	index, exists := v.indexes[namespace]
+	index, exists := v.indexes[key]
 	v.indexMu.RUnlock()
 
 	if exists {
@@ -406,11 +421,11 @@ func (v *vectorService) ensureIndex(ctx context.Context, namespace string) (inte
 
 	// Store the index (check again in case another goroutine created it)
 	v.indexMu.Lock()
-	if existingIndex, alreadyExists := v.indexes[namespace]; alreadyExists {
+	if existingIndex, alreadyExists := v.indexes[key]; alreadyExists {
 		v.indexMu.Unlock()
 		return existingIndex, nil
 	}
-	v.indexes[namespace] = newIndex
+	v.indexes[key] = newIndex
 	v.indexMu.Unlock()
 
 	v.logger.WithFields(map[string]interface{}{
@@ -637,7 +652,7 @@ func (v *vectorService) DeleteNamespace(ctx context.Context, req *DeleteNamespac
 
 	// Remove local vector index
 	v.indexMu.Lock()
-	delete(v.indexes, scopedNamespace)
+	delete(v.indexes, vectorIndexKey(tenantID, scopedNamespace))
 	v.indexMu.Unlock()
 
 	if v.metrics != nil {
@@ -928,7 +943,7 @@ func (v *vectorService) UpsertVector(ctx context.Context, req *UpsertVectorReque
 	}
 
 	// Update local vector index
-	index, indexErr := v.ensureIndex(ctx, scopedNamespace)
+	index, indexErr := v.ensureIndex(ctx, tenantID, scopedNamespace)
 	if indexErr != nil {
 		v.logger.WithFields(map[string]interface{}{
 			"namespace": req.Namespace,
@@ -1086,7 +1101,7 @@ func (v *vectorService) DeleteVector(ctx context.Context, req *DeleteVectorReque
 
 	// Update local vector index
 	v.indexMu.RLock()
-	index, exists := v.indexes[scopedNamespace]
+	index, exists := v.indexes[vectorIndexKey(tenantID, scopedNamespace)]
 	v.indexMu.RUnlock()
 	if exists {
 		if deleteErr := index.Delete(req.ID); deleteErr != nil {
@@ -1180,7 +1195,7 @@ func (v *vectorService) BatchUpsert(ctx context.Context, req *BatchUpsertRequest
 	}
 
 	// Update local vector index
-	index, indexErr := v.ensureIndex(ctx, scopedNamespace)
+	index, indexErr := v.ensureIndex(ctx, tenantID, scopedNamespace)
 	if indexErr != nil {
 		v.logger.WithFields(map[string]interface{}{
 			"namespace": req.Namespace,
@@ -1251,7 +1266,7 @@ func (v *vectorService) SearchSimilar(ctx context.Context, req *SearchSimilarReq
 	}
 
 	// Get or create HNSW index (lazily initialize if needed for replicated data)
-	index, err := v.ensureIndex(ctx, scopedNamespace)
+	index, err := v.ensureIndex(ctx, tenantID, scopedNamespace)
 	if err != nil {
 		// Namespace may not have been replicated to this node yet
 		// Return empty results instead of an error to handle eventual consistency
@@ -1855,7 +1870,7 @@ func (v *vectorService) performIndexRebuild(ctx context.Context, jobID, namespac
 
 	// Replace old index with new one
 	v.indexMu.Lock()
-	v.indexes[namespace] = newIndex
+	v.indexes[vectorIndexKey(job.Tenant, namespace)] = newIndex
 	v.indexMu.Unlock()
 
 	v.logger.WithFields(map[string]interface{}{
@@ -1913,7 +1928,7 @@ func (v *vectorService) GetIndexStats(ctx context.Context, req *GetIndexStatsReq
 
 	// Get vector index stats
 	v.indexMu.RLock()
-	index, exists := v.indexes[scopedNamespace]
+	index, exists := v.indexes[vectorIndexKey(tenantID, scopedNamespace)]
 	v.indexMu.RUnlock()
 
 	var indexCount int64
