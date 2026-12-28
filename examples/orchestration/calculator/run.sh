@@ -461,15 +461,20 @@ echo ""
 # The workflow names the backend and the model of each agent, so the command
 # gets neither. --timeout is the limit of one request; the workflow names the
 # same limit for the whole job.
+JOB_STATUS=0
 qb --timeout "$TOTAL_TIMEOUT" orchestrator run \
   "Create a simple calculator application in vanilla HTML5/JavaScript with add, subtract, multiply, divide operations, proper error handling for division by zero, etc. Include comprehensive unit tests with code coverage that exceeds 75%." \
   --workflow "$WORKFLOW_NAME" \
   --workflow-file "$GENERATED_WORKFLOW" \
   --poll-interval 5s \
-  --verbosity debug || true
+  --verbosity debug || JOB_STATUS=$?
 
 echo ""
-echo "=== Job finished ==="
+if [ "$JOB_STATUS" -eq 0 ]; then
+  echo "=== Job finished ==="
+else
+  echo "=== Job failed (exit code $JOB_STATUS) ==="
+fi
 echo ""
 
 # Show full audit trail
@@ -492,3 +497,6 @@ if [ -d "$WORKSPACE_PATH" ] && [ "$(ls -A "$WORKSPACE_PATH" 2>/dev/null)" ]; the
 else
   echo "No output files generated in $WORKSPACE_PATH"
 fi
+
+# The script ends with the exit code of the job.
+exit "$JOB_STATUS"
