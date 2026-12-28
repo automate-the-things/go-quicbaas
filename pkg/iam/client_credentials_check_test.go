@@ -98,6 +98,59 @@ func TestValidateClientCredentialsInTenant_RefusalsAreOneAnswer(t *testing.T) {
 	}
 }
 
+// TestValidateClientCredentialsInTenant_SameClientIDInTwoTenants proves the
+// secret checked is the secret of the application the named tenant holds: two
+// tenants hold one client ID with different secrets, and each tenant's secret
+// authenticates in that tenant only, for the one derivation every answer costs.
+// The client ID encodes no tenant, so only the named tenant can tell the two
+// records apart.
+func TestValidateClientCredentialsInTenant_SameClientIDInTwoTenants(t *testing.T) {
+	storages := map[string]func() AppStorage{
+		"backend, one store": func() AppStorage { return NewBackendStorage(newMockKVStore()) },
+		"backend, a store per tenant": func() AppStorage {
+			kv := newRoutingTestKV()
+			kv.barrierTenant("t1")
+			kv.barrierTenant("t2")
+			return NewBackendStorage(kv)
+		},
+	}
+	const clientID = "portal-client"
+	secrets := map[string]string{}
+	for name, newStorage := range storages {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			storage := newStorage()
+			for _, tenantID := range []string{"t1", "t2"} {
+				plaintext, hashed, err := generateClientSecret()
+				if err != nil {
+					t.Fatalf("generateClientSecret: %v", err)
+				}
+				secrets[tenantID] = plaintext
+				if err := storage.CreateApp(ctx, &Application{ClientID: clientID, TenantID: tenantID, Name: "portal of " + tenantID, ClientSecret: hashed}); err != nil {
+					t.Fatalf("CreateApp %s: %v", tenantID, err)
+				}
+			}
+			m := NewAppManager(storage, nil)
+			for _, tenantID := range []string{"t1", "t2"} {
+				for owner, secret := range secrets {
+					want := owner == tenantID
+					var valid bool
+					var err error
+					derivations := countDerivations(t, func() {
+						valid, err = m.ValidateClientCredentialsInTenant(ctx, tenantID, clientID, secret)
+					})
+					if err != nil || valid != want {
+						t.Fatalf("in %s, the secret of %s: ValidateClientCredentialsInTenant = %v, %v, want %v, nil", tenantID, owner, valid, err, want)
+					}
+					if derivations != 1 {
+						t.Fatalf("in %s, the secret of %s: the check cost %d derivations, want 1", tenantID, owner, derivations)
+					}
+				}
+			}
+		})
+	}
+}
+
 func TestValidateClientCredentialsInTenant_FollowsRotation(t *testing.T) {
 	for name, newStorage := range checkedStorages() {
 		t.Run(name, func(t *testing.T) {
