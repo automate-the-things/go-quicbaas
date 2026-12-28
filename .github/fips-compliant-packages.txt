@@ -10,7 +10,6 @@ github.com/jeremyhahn/go-quicbaas/pkg/api/rest/secureio
 github.com/jeremyhahn/go-quicbaas/pkg/api/rest/ui
 github.com/jeremyhahn/go-quicbaas/pkg/api/sealedwindow
 github.com/jeremyhahn/go-quicbaas/pkg/api/unix/objectstorage
-github.com/jeremyhahn/go-quicbaas/pkg/api/unix/scheduler
 github.com/jeremyhahn/go-quicbaas/pkg/apimodule
 github.com/jeremyhahn/go-quicbaas/pkg/auth
 github.com/jeremyhahn/go-quicbaas/pkg/auth/liveness
