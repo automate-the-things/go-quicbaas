@@ -241,7 +241,7 @@ func TestTypedErrors(t *testing.T) {
 				t.Fatal("expected non-empty error string")
 			}
 			for _, want := range tt.wantSubstrs {
-				if !containsStr(got, want) {
+				if !strings.Contains(got, want) {
 					t.Errorf("Error() = %q, want it to contain %q", got, want)
 				}
 			}
@@ -804,7 +804,7 @@ func TestRemoteACPBackend_DialFailure(t *testing.T) {
 	if !errors.As(err, &dialErr) {
 		t.Fatalf("expected *RemoteBackendDialError, got %T: %v", err, err)
 	}
-	if !containsStr(dialErr.Error(), "daemon.test:9091") {
+	if !strings.Contains(dialErr.Error(), "daemon.test:9091") {
 		t.Errorf("expected host in dial error, got %q", dialErr.Error())
 	}
 }
