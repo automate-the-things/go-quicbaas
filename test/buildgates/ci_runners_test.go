@@ -54,10 +54,9 @@ const (
 	// labels, for a push to main, a merge_group run and a pull request of
 	// this repository. Each job's own fallback follows it.
 	lightRunnerTest = `${{ github.server_url == 'https://github.com' && vars.CI_RUNNER_POOL == 'balanced' && (github.event_name == 'merge_group' || github.event_name == 'push' && github.ref == 'refs/heads/main' || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && contains(fromJSON('["light","bigdisk","bigdisk-docker"]'), vars.CI_LIGHT_RUNNER) && fromJSON(format('["self-hosted","linux","x64","{0}","pr-tier"]', vars.CI_LIGHT_RUNNER)) || `
-	// lightRunnerHosted is the runs-on of preflight and queue-sweep.
+	// lightRunnerHosted is the runs-on of preflight, gitleaks and
+	// queue-sweep: their fallback is hostedRunner on every server.
 	lightRunnerHosted = lightRunnerTest + `'ubuntu-latest' }}`
-	// lightRunnerGitleaks is the runs-on of gitleaks.
-	lightRunnerGitleaks = lightRunnerTest + `github.server_url == 'https://github.com' && 'ubuntu-latest' || 'batch' }}`
 	// lightRunnerGate is the runs-on of CI Gate.
 	lightRunnerGate = lightRunnerTest + `github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner || '"ubuntu-latest"') || 'ci-gate' }}`
 	// queueFirstRunner is the v1.89.0 expression v1.89.1 withdrew (#4318)
@@ -258,7 +257,7 @@ func runnerProblems(body []byte) []string {
 // each with its exact runs-on (ci-template v1.90.0).
 var lightJobs = map[string]string{
 	"preflight":   lightRunnerHosted,
-	"gitleaks":    lightRunnerGitleaks,
+	"gitleaks":    lightRunnerHosted,
 	"ci-gate":     lightRunnerGate,
 	"queue-sweep": lightRunnerHosted,
 }
@@ -375,13 +374,13 @@ func TestRunnerProblems_Mutations(t *testing.T) {
 			return replaceJobRunner(t, b, "ci-gate", overflowRunnerGate)
 		}, "; ci-gate runs on its light job expression"},
 		{"CI Gate's v1.48 runs-on on another job", coverage(overflowRunnerGate), "job coverage runs on an expression"},
-		{"gitleaks with preflight's fallback", func(b string) string {
-			return replaceJobRunner(t, b, "gitleaks", lightRunnerHosted)
+		{"gitleaks with a batch fallback off github.com", func(b string) string {
+			return replaceJobRunner(t, b, "gitleaks", lightRunnerTest+`github.server_url == 'https://github.com' && 'ubuntu-latest' || 'batch' }}`)
 		}, "; gitleaks runs on its light job expression"},
 		{"preflight's light expression on another job", coverage(lightRunnerHosted), "job coverage runs on an expression"},
 		{"CI Gate's light expression on another job", coverage(lightRunnerGate), "job coverage runs on an expression"},
 		{"gitleaks' light expression on a hosted job", func(b string) string {
-			return replaceJobRunner(t, b, "publish-images", lightRunnerGitleaks)
+			return replaceJobRunner(t, b, "publish-images", lightRunnerHosted)
 		}, "job publish-images runs on an expression"},
 		{"the light expression on the template tests", func(b string) string {
 			return replaceJobRunner(t, b, templateTestsJob, lightRunnerHosted)
@@ -555,7 +554,7 @@ var jobRunners = map[string]string{
 	"integration-shards":           overflowRunnerDocker, // #3518: go list in the toolchain image
 	"integration":                  overflowRunnerDocker,
 	"containerruntime-integration": hostedRunner, // privileged harness on an isolated VM
-	"gitleaks":                     lightRunnerGitleaks,
+	"gitleaks":                     lightRunnerHosted,
 	"ci-gate":                      lightRunnerGate,
 	"queue-sweep":                  lightRunnerHosted, // API calls only
 }
@@ -1320,9 +1319,9 @@ func TestCIPreflightRunsOn(t *testing.T) {
 		// Off github.com the variable is not read: each job's own fallback.
 		ctx := ghContext(forge, "push", mainRef, "")
 		ctx["vars"] = map[string]any{"CI_RUNNER_POOL": "balanced", "CI_LIGHT_RUNNER": "light"}
-		want := map[string]string{"gitleaks": `"batch"`, "ci-gate": `"ci-gate"`}[job]
-		if want == "" {
-			want = hostedJSON
+		want := hostedJSON
+		if job == "ci-gate" {
+			want = `"ci-gate"`
 		}
 		if got := eval(runsOn.Value, ctx); got != want {
 			t.Errorf("%s off github.com: runs on %s, want %s", job, got, want)
