@@ -565,6 +565,11 @@ func (s *Server) HandleGenerateKey(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if err := kmsdelete.RefuseProtection(req.KeyAttributes.DeletionProtection); err != nil {
+		s.handleKMSError(w, r, err)
+		return
+	}
+
 	keyID := req.Name
 	if keyID == "" {
 		keyID = fmt.Sprintf("key-%d", time.Now().UnixNano())
@@ -688,6 +693,10 @@ func (s *Server) HandleImportKey(w http.ResponseWriter, r *http.Request) {
 
 	// Without the tenant-scoped KMS service there is no tenant isolation, so
 	// the import is refused rather than sent to the KMS manager directly.
+	if err := kmsdelete.RefuseProtection(req.KeyAttributes != nil && req.KeyAttributes.DeletionProtection); err != nil {
+		s.handleKMSError(w, r, err)
+		return
+	}
 	RespondError(w, r, http.StatusInternalServerError, ErrKMSServiceUnavailable)
 }
 
@@ -1044,11 +1053,12 @@ func (s *Server) HandleDeleteKey(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if err := kmsdelete.RefuseUnrecorded(ctx, kmsMgr, keyID, force); err != nil {
+		s.handleKMSError(w, r, err)
+		return
+	}
+
 	if !force {
-		if err := kmsdelete.RefuseProtected(ctx, kmsMgr, keyID); err != nil {
-			s.handleKMSError(w, r, err)
-			return
-		}
 		if err := kmsMgr.DisableKey(ctx, keyID); err != nil {
 			s.handleKMSError(w, r, err)
 			return

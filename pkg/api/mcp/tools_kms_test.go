@@ -69,7 +69,7 @@ func TestKMSToolsGenerateKey(t *testing.T) {
 			"encrypt", "decrypt",
 		},
 		"exportable":          false,
-		"deletion_protection": true,
+		"deletion_protection": false,
 	}
 
 	result, err := registry.ExecuteTool(context.Background(), "quicbaas_kms_generate_key", args)
@@ -258,15 +258,13 @@ func TestKMSToolsDeleteKey(t *testing.T) {
 	require.NoError(t, err)
 
 	mockKMS := NewMockKMSManager()
-	// DeleteKey first calls DisableKey, then DeleteKey
 	mockKMS.On("GetKey", mock.Anything, "key-123").Return(createTestKeyMetadata("key-123", "test", "AES-256-GCM"), nil)
-	mockKMS.On("DisableKey", mock.Anything, "key-123").Return(nil)
 	mockKMS.On("DeleteKey", mock.Anything, "key-123").Return(nil)
 
 	mockSvc := newTestQuicBaaSWithKMSManager(mockKMS)
 	registry := NewToolRegistry(mockSvc, log)
 
-	args := map[string]interface{}{"key_id": "key-123"}
+	args := map[string]interface{}{"key_id": "key-123", "force": true}
 
 	result, err := registry.ExecuteTool(context.Background(), "quicbaas_kms_delete_key", args)
 	require.NoError(t, err)
@@ -1932,11 +1930,10 @@ func TestExecuteKMSDeleteKey_ProtectionRefused(t *testing.T) {
 			mockKMS.On("GetKey", mock.Anything, "key-1").Return(tt.meta, tt.err)
 			registry := newTestRegistryWithMockKMS(t, mockKMS)
 
-			_, err := registry.executeKMSDeleteKey(context.Background(), map[string]interface{}{"key_id": "key-1"})
-
-			var qbErr *dberrors.QBError
-			require.ErrorAs(t, err, &qbErr)
-			assert.Equal(t, tt.want, qbErr.Code)
+			for _, force := range []bool{false, true} {
+				_, err := registry.executeKMSDeleteKey(context.Background(), map[string]interface{}{"key_id": "key-1", "force": force})
+				requireQBCode(t, err, tt.want, "force=%v", force)
+			}
 			mockKMS.AssertNotCalled(t, "DisableKey", mock.Anything, mock.Anything)
 			mockKMS.AssertNotCalled(t, "DeleteKey", mock.Anything, mock.Anything)
 		})
@@ -2541,6 +2538,7 @@ func TestMCPCoverage91_KMSRevokeKey_FallbackSuccess(t *testing.T) {
 
 func TestMCPCoverage91_KMSDeleteKey_FallbackForce(t *testing.T) {
 	mockKMS := NewMockKMSManager()
+	mockKMS.On("GetKey", mock.Anything, "del-key").Return(createTestKeyMetadata("del-key", "test", "AES-256-GCM"), nil)
 	mockKMS.On("DeleteKey", mock.Anything, "del-key").Return(nil)
 
 	registry := newTestRegistryWithMockKMS(t, mockKMS)
@@ -2560,7 +2558,7 @@ func TestMCPCoverage91_KMSDeleteKey_FallbackForce(t *testing.T) {
 
 func TestMCPCoverage91_KMSDeleteKey_FallbackNoForce(t *testing.T) {
 	mockKMS := NewMockKMSManager()
-	mockKMS.On("GetKey", mock.Anything, "del-key").Return(createTestKeyMetadata("del-key", "test", "AES-256-GCM"), nil)
+	mockKMS.On("GetKey", mock.Anything, "del-key").Return(nil, kms.ErrKeyNotFound)
 	mockKMS.On("DisableKey", mock.Anything, "del-key").Return(nil)
 	mockKMS.On("DeleteKey", mock.Anything, "del-key").Return(nil)
 
@@ -3686,7 +3684,7 @@ func TestMCPCoverage91_KMSRevokeKey_FallbackError(t *testing.T) {
 
 func TestMCPCoverage91_KMSDeleteKey_DisableError(t *testing.T) {
 	mockKMS := NewMockKMSManager()
-	mockKMS.On("GetKey", mock.Anything, "dis-err-key").Return(createTestKeyMetadata("dis-err-key", "test", "AES-256-GCM"), nil)
+	mockKMS.On("GetKey", mock.Anything, "dis-err-key").Return(nil, kms.ErrKeyNotFound)
 	mockKMS.On("DisableKey", mock.Anything, "dis-err-key").Return(assert.AnError)
 
 	registry := newTestRegistryWithMockKMS(t, mockKMS)
@@ -3705,13 +3703,12 @@ func TestMCPCoverage91_KMSDeleteKey_DisableError(t *testing.T) {
 func TestMCPCoverage91_KMSDeleteKey_DeleteError(t *testing.T) {
 	mockKMS := NewMockKMSManager()
 	mockKMS.On("GetKey", mock.Anything, "delerr-key").Return(createTestKeyMetadata("delerr-key", "test", "AES-256-GCM"), nil)
-	mockKMS.On("DisableKey", mock.Anything, "delerr-key").Return(nil)
 	mockKMS.On("DeleteKey", mock.Anything, "delerr-key").Return(assert.AnError)
 
 	registry := newTestRegistryWithMockKMS(t, mockKMS)
 
 	_, err := registry.executeKMSDeleteKey(context.Background(), map[string]interface{}{
-		"key_id": "delerr-key",
+		"key_id": "delerr-key", "force": true,
 	})
 	require.Error(t, err)
 	mockKMS.AssertExpectations(t)

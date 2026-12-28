@@ -731,6 +731,9 @@ func TestKMSServer_DeleteKey_ManagerDeleteError(t *testing.T) {
 	log, _ := logger.New(logger.LogConfig{Level: "error", Format: "json", Output: "stdout"})
 
 	mockMgr := &mockKMSManager{
+		getKeyFunc: func(context.Context, string) (interface{}, error) {
+			return nil, kms.ErrKeyNotFound
+		},
 		deleteKeyFunc: func(ctx context.Context, keyID string) error {
 			return errors.New(errors.ErrNotFound, "DeleteKey", "key not found")
 		},
@@ -753,7 +756,7 @@ func TestKMSServer_DeleteKey_DisableError(t *testing.T) {
 
 	mockMgr := &mockKMSManager{
 		getKeyFunc: func(context.Context, string) (interface{}, error) {
-			return &kms.KeyMetadata{}, nil
+			return nil, kms.ErrKeyNotFound
 		},
 		disableKeyFunc: func(ctx context.Context, keyID string) error {
 			return errors.New(errors.ErrInternal, "DisableKey", "disable failed")
@@ -776,6 +779,9 @@ func TestKMSServer_DeleteKey_NoWindowReportsDeleted(t *testing.T) {
 	log, _ := logger.New(logger.LogConfig{Level: "error", Format: "json", Output: "stdout"})
 
 	mockMgr := &mockKMSManager{
+		getKeyFunc: func(context.Context, string) (interface{}, error) {
+			return &kms.KeyMetadata{}, nil
+		},
 		deleteKeyFunc: func(ctx context.Context, keyID string) error {
 			return nil
 		},
@@ -842,13 +848,11 @@ func TestKMSServer_DeleteKey_ProtectionRefused(t *testing.T) {
 				deleteKeyFunc:  touch,
 			}, log)
 
-			_, err := server.DeleteKey(context.Background(), &pb.DeleteKeyRequest{KeyId: "guarded-key"})
-			assert.Equal(t, tt.want, status.Code(err))
-			assert.False(t, touched, "a refused deletion must not disable or delete the key")
-
-			_, err = server.DeleteKey(context.Background(), &pb.DeleteKeyRequest{KeyId: "guarded-key", Force: true})
-			require.NoError(t, err)
-			assert.True(t, touched, "force bypasses the protection")
+			for _, force := range []bool{false, true} {
+				_, err := server.DeleteKey(context.Background(), &pb.DeleteKeyRequest{KeyId: "guarded-key", Force: force})
+				assert.Equal(t, tt.want, status.Code(err), "force=%v", force)
+				assert.False(t, touched, "a refused deletion must not disable or delete the key")
+			}
 		})
 	}
 }

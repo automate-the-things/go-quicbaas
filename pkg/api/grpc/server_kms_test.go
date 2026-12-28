@@ -226,7 +226,7 @@ func TestGenerateKey(t *testing.T) {
 					KeySize:            256,
 					Usage:              []pb.KeyUsage{pb.KeyUsage_KEY_USAGE_ENCRYPT, pb.KeyUsage_KEY_USAGE_DECRYPT},
 					Exportable:         false,
-					DeletionProtection: true,
+					DeletionProtection: false,
 				},
 				Tags:  map[string]string{"env": "test"},
 				Owner: "test-user",
@@ -672,7 +672,7 @@ func TestDeleteKey(t *testing.T) {
 			name: "successful_key_deletion",
 			request: &pb.DeleteKeyRequest{
 				KeyId: "key-12345",
-				Force: false,
+				Force: true,
 			},
 			disableFunc: func(ctx context.Context, keyID string) error {
 				return nil

@@ -51,7 +51,7 @@ func TestKMSToolsSuccess(t *testing.T) {
 					"encrypt", "decrypt",
 				},
 				"exportable":          false,
-				"deletion_protection": true,
+				"deletion_protection": false,
 			},
 			setupMock: func(m *MockKMSManager) {
 				m.On("GenerateKey", mock.Anything, mock.MatchedBy(func(attrs interface{}) bool {
@@ -156,11 +156,10 @@ func TestKMSToolsSuccess(t *testing.T) {
 			toolName: "quicbaas_kms_delete_key",
 			args: map[string]interface{}{
 				"key_id": "key-123",
-				"force":  false,
+				"force":  true,
 			},
 			setupMock: func(m *MockKMSManager) {
 				m.On("GetKey", mock.Anything, "key-123").Return(createTestKeyMetadata("key-123", "test", "AES-256-GCM"), nil)
-				m.On("DisableKey", mock.Anything, "key-123").Return(nil)
 				m.On("DeleteKey", mock.Anything, "key-123").Return(nil)
 			},
 			validateFn: func(t *testing.T, result interface{}, err error) {

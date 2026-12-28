@@ -1,6 +1,11 @@
 // Package kmsdelete holds the refusals every path that deletes a KMS key makes
 // before it changes anything. Deletion destroys the key at once, so a check
 // that runs after the key is disabled, or not at all, cannot be undone.
+//
+// The KMS service keeps a record of every key's deletion protection (Records).
+// A server without the service has the KMS manager alone, which loses the
+// protection at a restart and at a rotation. That path promises no protection:
+// RefuseProtection and RefuseUnrecorded are its rule.
 package kmsdelete
 
 import (
@@ -11,7 +16,10 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/kms"
 )
 
-const op = "kms.DeleteKey"
+const (
+	op       = "kms.DeleteKey"
+	createOp = "kms.CreateKey"
+)
 
 // KeyGetter reads a key's metadata. The KMS manager implements it.
 type KeyGetter interface {
@@ -27,17 +35,30 @@ func RefuseWindow(days int) error {
 	return errors.New(errors.ErrNotImplemented, op, "a pending deletion window is not implemented; the key was not deleted, omit pending_window_days to destroy it at once")
 }
 
-// RefuseProtected refuses the deletion of a key whose metadata carries
-// deletion protection. Metadata that cannot be read refuses too. A key that
-// does not exist is left to the delete itself, which reports it or finishes an
-// interrupted deletion. A forced deletion does not call it.
-func RefuseProtected(ctx context.Context, keys KeyGetter, keyID string) error {
+// RefuseProtection refuses to make a key with deletion protection where no KMS
+// service keeps it: the key would be destroyed later by an ordinary delete.
+func RefuseProtection(protected bool) error {
+	if !protected {
+		return nil
+	}
+	return errors.New(errors.ErrNotImplemented, createOp, "deletion protection needs the KMS service, which this server does not run; no key was made")
+}
+
+// RefuseUnrecorded refuses a deletion where no KMS service keeps records: of a
+// key the manager reports as protected, with force too, and of every other
+// existing key without force, because its protection is not known. Metadata
+// that cannot be read refuses too. A key that does not exist is left to the
+// delete itself, which reports it or finishes an interrupted deletion.
+func RefuseUnrecorded(ctx context.Context, keys KeyGetter, keyID string, force bool) error {
 	meta, err := lookup(ctx, keys, keyID)
-	if err != nil {
+	if err != nil || meta == nil {
 		return err
 	}
-	if meta != nil && meta.DeletionProtection {
+	if meta.DeletionProtection {
 		return ErrProtected()
+	}
+	if !force {
+		return ErrUnknown()
 	}
 	return nil
 }
