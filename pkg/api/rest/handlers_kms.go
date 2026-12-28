@@ -982,7 +982,7 @@ func (s *Server) HandleDeleteKey(w http.ResponseWriter, r *http.Request) {
 
 	// Parse optional body for force and pending window
 	force := false
-	pendingDays := 7
+	pendingDays := 0
 	if len(body) > 0 {
 		var reqBody struct {
 			Force             bool `json:"force"`
@@ -993,9 +993,7 @@ func (s *Server) HandleDeleteKey(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		force = reqBody.Force
-		if reqBody.PendingWindowDays > 0 {
-			pendingDays = reqBody.PendingWindowDays
-		}
+		pendingDays = reqBody.PendingWindowDays
 	}
 
 	// Route through the service layer for tenant-aware key deletion
@@ -1028,6 +1026,11 @@ func (s *Server) HandleDeleteKey(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if err := service.RefuseDeletionWindow(pendingDays); err != nil {
+		s.handleKMSError(w, r, err)
+		return
+	}
+
 	if !force {
 		if err := kmsMgr.DisableKey(ctx, keyID); err != nil {
 			s.handleKMSError(w, r, err)
@@ -1042,12 +1045,11 @@ func (s *Server) HandleDeleteKey(w http.ResponseWriter, r *http.Request) {
 	}
 
 	now := time.Now()
-	deletionDate := now.AddDate(0, 0, pendingDays)
 
 	resp := &DeleteKeyRESTResponse{
 		KeyID:        keyID,
-		Status:       "pending_deletion",
-		DeletionDate: deletionDate.Unix(),
+		Status:       string(service.KeyStatusDeleted),
+		DeletionDate: now.Unix(),
 		Timestamp:    now.Unix(),
 	}
 

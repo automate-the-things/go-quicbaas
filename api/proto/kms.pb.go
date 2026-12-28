@@ -2027,6 +2027,8 @@ func (x *RevokeKeyResponse) GetTimestamp() int64 {
 	return 0
 }
 
+// DeleteKeyRequest destroys a key at once. No pending window is implemented: a
+// pending_window_days other than 0 is refused and the key is kept.
 type DeleteKeyRequest struct {
 	state             protoimpl.MessageState `protogen:"open.v1"`
 	KeyId             string                 `protobuf:"bytes,1,opt,name=key_id,json=keyId,proto3" json:"key_id,omitempty"`
@@ -2087,6 +2089,8 @@ func (x *DeleteKeyRequest) GetForce() bool {
 	return false
 }
 
+// DeleteKeyResponse reports the destroyed key; deletion_date is when it was
+// destroyed.
 type DeleteKeyResponse struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	KeyId         string                 `protobuf:"bytes,1,opt,name=key_id,json=keyId,proto3" json:"key_id,omitempty"`

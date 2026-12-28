@@ -1422,7 +1422,7 @@ func TestCLIKMSKeyDelete(t *testing.T) {
 			}
 		}()
 
-		// Purge without force should use 30-day pending period
+		// Purge asks for nothing more than a plain delete
 		output, err = cli.run("kms", "key", "delete", keyID, "--purge")
 		failOnSessionSetup(t, err)
 		// This might fail without --force in non-interactive mode

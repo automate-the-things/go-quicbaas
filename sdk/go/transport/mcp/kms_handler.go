@@ -58,7 +58,7 @@ var kmsVerbs = map[string]toolVerb{
 		check: requireResultFields("key_id", "new_version"), decode: decodeKMSRotateKey,
 	},
 	"DeleteKey": {
-		tool: "quicbaas_kms_delete_key", args: kmsKeyIDArgs("mcp.kms.DeleteKey"),
+		tool: "quicbaas_kms_delete_key", args: kmsDeleteKeyArgs,
 		check: requireResultFields("key_id"), decode: decodeKMSDeleteKey,
 	},
 	"SetKeyPolicy":            {tool: "quicbaas_kms_set_policy", args: kmsSetKeyPolicyArgs, decode: decodeKMSSetKeyPolicy},
@@ -190,6 +190,20 @@ func kmsKeyIDArgs(op string) func(req interface{}) (map[string]interface{}, erro
 		}
 		return map[string]interface{}{"key_id": r.KeyID}, nil
 	}
+}
+
+// kmsDeleteKeyArgs also sends a requested pending window: the server decides
+// on it, and dropping it would destroy a key the caller asked to keep for a
+// time.
+func kmsDeleteKeyArgs(req interface{}) (map[string]interface{}, error) {
+	args, err := kmsKeyIDArgs("mcp.kms.DeleteKey")(req)
+	if err != nil {
+		return nil, err
+	}
+	if r, ok := req.(*service.DeleteKeyRequest); ok && r.PendingWindowDays != 0 {
+		args["pending_window_days"] = r.PendingWindowDays
+	}
+	return args, nil
 }
 
 // readKMSRequest reads a request's fields through its JSON form, which

@@ -1141,6 +1141,32 @@ func TestKMSMCP_DeleteKey(t *testing.T) {
 	}
 }
 
+// A requested window must reach the server: dropped, the server would destroy
+// a key the caller asked to keep for a time.
+func TestKMSMCP_DeleteKey_SendsPendingWindow(t *testing.T) {
+	called := false
+	tr, cleanup := newFakeMCPServer(t, mcpToolExpectation{
+		wantTool: "quicbaas_kms_delete_key",
+		assertArgs: func(t *testing.T, args map[string]interface{}) {
+			called = true
+			want := map[string]interface{}{"key_id": "key-1", "pending_window_days": float64(7)}
+			if !reflect.DeepEqual(args, want) {
+				t.Errorf("tool arguments = %v, want %v", args, want)
+			}
+		},
+		result: map[string]interface{}{"key_id": "key-1", "status": "deleted"},
+	})
+	defer cleanup()
+
+	if _, err := tr.Request(context.Background(), kmsServiceName, "DeleteKey",
+		&service.DeleteKeyRequest{KeyID: "key-1", PendingWindowDays: 7}); err != nil {
+		t.Fatalf("Request: %v", err)
+	}
+	if !called {
+		t.Error("the tool was not called")
+	}
+}
+
 func TestKMSMCP_DeleteKey_MissingKeyID(t *testing.T) {
 	tr, cleanup := newFakeMCPServer(t, mcpToolExpectation{
 		wantTool: "quicbaas_kms_delete_key",

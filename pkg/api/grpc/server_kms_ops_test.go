@@ -769,7 +769,7 @@ func TestKMSServer_DeleteKey_DisableError(t *testing.T) {
 	assert.Equal(t, codes.Internal, st.Code())
 }
 
-func TestKMSServer_DeleteKey_DefaultPendingWindow(t *testing.T) {
+func TestKMSServer_DeleteKey_NoWindowReportsDeleted(t *testing.T) {
 	log, _ := logger.New(logger.LogConfig{Level: "error", Format: "json", Output: "stdout"})
 
 	mockMgr := &mockKMSManager{
@@ -779,20 +779,37 @@ func TestKMSServer_DeleteKey_DefaultPendingWindow(t *testing.T) {
 	}
 	server := NewKMSServer(mockMgr, log)
 
+	before := time.Now().Unix()
 	resp, err := server.DeleteKey(context.Background(), &pb.DeleteKeyRequest{
-		KeyId:             "default-window-key",
-		Force:             true,
-		PendingWindowDays: 0, // triggers default 7-day pending window
+		KeyId: "no-window-key",
+		Force: true,
 	})
 
 	require.NoError(t, err)
 	require.NotNil(t, resp)
-	assert.Equal(t, pb.KeyStatus_KEY_STATUS_PENDING_DELETION, resp.Status)
-	// Deletion date should be approximately 7 days from now
-	expectedMin := time.Now().AddDate(0, 0, 6).Unix()
-	expectedMax := time.Now().AddDate(0, 0, 8).Unix()
-	assert.Greater(t, resp.DeletionDate, expectedMin)
-	assert.Less(t, resp.DeletionDate, expectedMax)
+	assert.Equal(t, pb.KeyStatus_KEY_STATUS_DELETED, resp.Status)
+	assert.GreaterOrEqual(t, resp.DeletionDate, before)
+	assert.LessOrEqual(t, resp.DeletionDate, time.Now().Unix())
+}
+
+func TestKMSServer_DeleteKey_WindowRefused(t *testing.T) {
+	log, _ := logger.New(logger.LogConfig{Level: "error", Format: "json", Output: "stdout"})
+
+	touched := false
+	touch := func(context.Context, string) error {
+		touched = true
+		return nil
+	}
+	server := NewKMSServer(&mockKMSManager{disableKeyFunc: touch, deleteKeyFunc: touch}, log)
+
+	resp, err := server.DeleteKey(context.Background(), &pb.DeleteKeyRequest{
+		KeyId:             "window-key",
+		PendingWindowDays: 7,
+	})
+
+	assert.Nil(t, resp)
+	assert.Equal(t, codes.Unimplemented, status.Code(err))
+	assert.False(t, touched, "a refused deletion must not disable or delete the key")
 }
 
 // =============================================================================

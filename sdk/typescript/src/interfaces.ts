@@ -2293,7 +2293,7 @@ export interface KMSClient {
   // Maps to POST /api/v1/kms/keys/{name}/rotate
   rotateKey(name: string): Promise<RotateKeyResponse>;
 
-  // deleteKey schedules a key for deletion.
+  // deleteKey destroys a key at once; there is no recovery window.
   // Maps to DELETE /api/v1/kms/keys/{name}
   deleteKey(name: string): Promise<void>;
 

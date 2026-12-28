@@ -155,9 +155,8 @@ func TestKMSToolsSuccess(t *testing.T) {
 			name:     "DeleteKey success",
 			toolName: "quicbaas_kms_delete_key",
 			args: map[string]interface{}{
-				"key_id":              "key-123",
-				"pending_window_days": float64(7),
-				"force":               false,
+				"key_id": "key-123",
+				"force":  false,
 			},
 			setupMock: func(m *MockKMSManager) {
 				m.On("DisableKey", mock.Anything, "key-123").Return(nil)
