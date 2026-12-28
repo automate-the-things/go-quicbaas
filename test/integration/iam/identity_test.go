@@ -19,6 +19,7 @@ package iam_test
 import (
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -205,6 +206,42 @@ func TestUserEmailUniqueness(t *testing.T) {
 	var user2 iam.User
 	err = cluster.postJSON(fmt.Sprintf("/api/v1/tenants/%s/users", tenantID), createReq2, &user2)
 	assert.Error(t, err, "Duplicate email should be rejected")
+}
+
+// TestCLIUserCreateWithoutRoleRefused proves that a user create naming no role
+// is refused over every CLI transport with the same consequence named, and
+// that nothing was written: the same address is still free for a create that
+// names a role.
+func TestCLIUserCreateWithoutRoleRefused(t *testing.T) {
+	tenantID := sharedIAMCLITenantID(t)
+	// Provision once in the parent; each protocol reuses the cached tenant
+	// admin session and acts in the tenant as that tenant's own admin.
+	iamCLITenantAdmin(t, tenantID)
+
+	for _, proto := range getAllProtocolConfigs() {
+		t.Run(proto.name, func(t *testing.T) {
+			cli := newIAMCLITenantSessionContextFor(t, tenantID, proto.name, proto.address)
+			email := fmt.Sprintf("roleless-%s-%d@test.local", proto.name, time.Now().UnixNano())
+			name := fmt.Sprintf("Roleless User %s", proto.name)
+
+			stderr, err := cli.runExpectError("iam", "user", "create", email,
+				"--tenant", tenantID,
+				"--name", name)
+			require.Error(t, err, "a create naming no role must be refused via %s", proto.name)
+			assert.Contains(t, stderr, "at least one role is required")
+			assert.Contains(t, stderr, "an account with no role is permitted nothing")
+
+			listOutput, err := cli.run("iam", "user", "list", "--tenant", tenantID)
+			require.NoError(t, err, "user list via %s should succeed", proto.name)
+			assert.NotContains(t, listOutput, email, "the refused create must write no user")
+
+			_, err = cli.run("iam", "user", "create", email,
+				"--tenant", tenantID,
+				"--name", name,
+				"--role", fixtureRoleID(tenantID))
+			require.NoError(t, err, "the same user naming a role should be created via %s", proto.name)
+		})
+	}
 }
 
 // TestUserRoleAssignment tests assigning and revoking roles.
