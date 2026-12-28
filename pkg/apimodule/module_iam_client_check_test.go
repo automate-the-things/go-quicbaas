@@ -107,7 +107,7 @@ func clientCheckAppClients(t *testing.T, apps *iam.AppManager) map[string]sdkiam
 func clientCheckQUICTransport(t *testing.T, facade service.QuicBaaS) transport.Transport {
 	t.Helper()
 
-	restSrv, err := restapi.NewServer(facade, restapi.DefaultConfig(), testLogger(t))
+	restSrv, err := restapi.NewServer(facade, parityRESTConfig(), testLogger(t))
 	require.NoError(t, err)
 	serverTLS, clientTLS := parityTLS(t)
 	packetConn, err := net.ListenPacket("udp", "127.0.0.1:0")
