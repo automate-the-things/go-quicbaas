@@ -118,7 +118,10 @@ OLLAMA_MODEL="${MODEL_MATRIX[$MATRIX_KEY]}"
 MAX_ITERATIONS="${TIER_ITERATIONS[$GPU_PROFILE]}"
 TOTAL_TIMEOUT="${TIER_TIMEOUT[$GPU_PROFILE]}"
 DESCRIPTION="${PROFILE_DESC[$GPU_PROFILE]}"
-GENERATED_WORKFLOW="$REPO_ROOT/workflows/calculator-${GPU_PROFILE}.yaml"
+# The server keeps every workflow by its name and refuses another definition under
+# the same name, so the name holds the model family as well as the profile.
+WORKFLOW_NAME="calculator-${GPU_PROFILE}-${MODEL_FAMILY}"
+GENERATED_WORKFLOW="$REPO_ROOT/workflows/${WORKFLOW_NAME}.yaml"
 
 # ---------------------------------------------------------------------------
 # Verify binaries exist
@@ -302,7 +305,7 @@ if [ ! -d "$WORKSPACE_PATH/node_modules/@ai-sdk" ]; then
 fi
 sed \
   -e "s|{{OLLAMA_MODEL}}|${AGENT_MODEL}|g" \
-  -e "s|{{PROFILE}}|${GPU_PROFILE}|g" \
+  -e "s|{{WORKFLOW_NAME}}|${WORKFLOW_NAME}|g" \
   -e "s|{{PROFILE_DESC}}|${DESCRIPTION}|g" \
   -e "s|{{MAX_ITERATIONS}}|${MAX_ITERATIONS}|g" \
   -e "s|{{TOTAL_TIMEOUT}}|${TOTAL_TIMEOUT}|g" \
@@ -444,7 +447,6 @@ echo ""
 
 # Load workflow
 echo "Loading workflow..."
-WORKFLOW_NAME="calculator-${GPU_PROFILE}"
 cd "$REPO_ROOT"
 qb orchestrator workflow show "$WORKFLOW_NAME"
 echo ""
