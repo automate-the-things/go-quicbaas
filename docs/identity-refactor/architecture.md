@@ -34,10 +34,10 @@ go-qrdb       login resolver, factors, RBAC, session lifecycle, registration pri
 |---|---|
 | `Principal`, `Identity` and `Session` types | go-qrdb |
 | `FactorStore`, `UserLookup`, `LoginResolver` | go-qrdb |
-| Session cookie issuance, token minting and refresh | go-qrdb |
+| The session: issue, renewal and its tokens, for every sign-in method | go-quicbaas's OIDC provider, which go-qrdb's login ceremony asks through its `SessionIssuer` |
 | Auth HTTP middleware and the RBAC engine | go-qrdb |
 | The self-service registration primitive | go-qrdb |
-| FIDO2 / WebAuthn and PIV / mTLS login handlers | go-qrdb |
+| The sign-in routes, FIDO2 / WebAuthn and PIV / mTLS among them | go-xkms, over go-qrdb's login ceremony |
 | Hardware key signing and PIV slot management | go-xkms |
 | `auth.Factor` adapters that put HSM-backed keys into go-qrdb's `FactorStore` | go-xkms |
 | Tenant CRUD | go-quicbaas |
@@ -46,10 +46,10 @@ go-qrdb       login resolver, factors, RBAC, session lifecycle, registration pri
 | The OAuth 2.0 / OIDC authorization server: authorization codes, the token endpoint's grants and mTLS client tokens (`OIDCProvider` over `TokenService`) | go-quicbaas |
 | The user-management UI and the IAM admin surface | go-quicbaas |
 
-Two owners in this table are not settled. The SPEC row `unified-login` makes
-go-quicbaas's OIDC provider the session authority of a node, and gives every
-sign-in route to go-xkms over go-qrdb's login ceremony. Which one holds is an
-open question of the plan ([plans/1666.md](../plans/1666.md#open-questions)).
+The owners of the session and of the sign-in routes are those of the SPEC row
+`unified-login`: one session authority for each node, and one route for each
+sign-in method. Which row moves which concern is in the plan
+([plans/1666.md](../plans/1666.md)).
 
 Moving a concern down to go-qrdb or go-xkms removes the go-quicbaas copy once
 the go-quicbaas side consumes the lower layer through `sdk/go`.
