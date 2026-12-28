@@ -198,8 +198,9 @@ printf '%s' "$PP" | kubectl -n quicbaas exec -i quicbaas-<n> -- \
 ```
 
 `$PP` holds the seal passphrase. On the first start run `barrier init` the same way first. Setting
-`server.sealed_bind_host` in `configmap.yaml` makes the sealed listeners, and so
-the liveness route, reachable from outside the pod.
+`server.sealed_bind_host` in `configmap.yaml`, or `QUICBAAS_SERVER_SEALED_BIND_HOST`
+in the container's environment, makes the sealed listeners, and so the liveness
+route, reachable from outside the pod.
 
 ## Failover
 
