@@ -4,10 +4,13 @@ package multiprotocol
 
 import (
 	"encoding/json"
+	"fmt"
+	"os"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-quicbaas/test/integration/cli"
@@ -73,35 +76,117 @@ func TestDaemon_ServesEveryTransport(t *testing.T) {
 	}
 }
 
-// TestDaemon_ClusterStatusOnEveryTransport checks the SDK cluster client's
-// Status, which `cluster status` calls, decodes the single-node daemon's
-// reply on every transport (#3159: REST, QUIC and MCP rejected it as
-// "invalid response type"), and the CLI prints it as JSON.
-func TestDaemon_ClusterStatusOnEveryTransport(t *testing.T) {
-	configs := requireEveryTransportServed(t)
+// startClusteredDaemon starts a daemon with `quicbaasd cluster`, one node with
+// Raft, on the package daemon's certificates, and points the environment at
+// it for the rest of t.
+func startClusteredDaemon(t *testing.T) *daemon {
+	t.Helper()
+	require.NotNil(t, packageDaemon, "the package daemon is not running")
+	root, err := os.MkdirTemp("", "qbclu")
+	require.NoError(t, err)
+	ports, err := freePorts(1)
+	require.NoError(t, err)
+	d, err := startDaemonAs(root, packageDaemon.certsDir, "", "cluster",
+		"--node-id", "1",
+		"--raft-address", fmt.Sprintf("127.0.0.1:%d", ports[0]),
+	)
+	t.Cleanup(func() {
+		if d != nil {
+			if t.Failed() {
+				d.printLogTail()
+			}
+			assert.NoError(t, d.stop(), "stop the clustered daemon")
+		}
+		_ = os.RemoveAll(root)
+	})
+	require.NoError(t, err, "start the clustered daemon")
+	// The runner logs in at QUICBAAS_NODE1_URL, so the bearer must come from
+	// the daemon the test reads.
+	for k, v := range d.environment() {
+		t.Setenv(k, v)
+	}
+	return d
+}
+
+// clusterStatusJSON is the JSON `cluster status --output json` prints.
+type clusterStatusJSON struct {
+	ShardID      uint64 `json:"shard_id"`
+	ShardPresent bool   `json:"shard_present"`
+	LeaderID     uint64 `json:"leader_id"`
+	HasLeader    bool   `json:"has_leader"`
+	Members      []struct {
+		ReplicaID uint64 `json:"replica_id"`
+		Address   string `json:"address"`
+		Leader    bool   `json:"leader"`
+	} `json:"members"`
+}
+
+// readClusterStatus runs `cluster status --output json` as the logged-in
+// system admin on transport at address, and returns the decoded view and
+// stdout.
+func readClusterStatus(t *testing.T, transport cli.Transport, address string) (clusterStatusJSON, string) {
+	t.Helper()
+	tr := transport
 	status := cli.CommandDef{
 		Name:          "cluster status output=json",
 		Args:          []string{"cluster", "status", "--output", "json"},
 		ExpectSuccess: true,
 		Timeout:       30 * time.Second,
 	}
+	runner := cli.NewTestRunner(t, transport, address)
+	require.NoError(t, runner.Authenticate(), "[%s] system admin login", tr)
+	stdout, stderr, err := runner.Run(status)
+	require.NoError(t, err, "[%s] cluster status: stdout=%s stderr=%s", tr, stdout, stderr)
+	require.NotContains(t, stdout+stderr, "invalid response type", "[%s] cluster status", tr)
+	start := strings.Index(stdout, "{")
+	require.GreaterOrEqual(t, start, 0, "[%s] cluster status printed no JSON: %s", tr, stdout)
+	var got clusterStatusJSON
+	require.NoError(t, json.Unmarshal([]byte(stdout[start:]), &got), "[%s] cluster status JSON: %s", tr, stdout)
+	return got, stdout
+}
+
+// TestDaemon_ClusterStatusOnEveryTransport checks that `cluster status`, which
+// reads Members and Leader from ClusterMgmt().QRDBCluster(), works on every
+// transport for the logged-in system admin: over REST, QUIC and MCP it goes
+// through the SDK's authenticated cluster client (#3159). The daemon runs
+// `quicbaasd cluster`, one node with Raft: shard 1 has an elected leader that
+// is one of its members.
+func TestDaemon_ClusterStatusOnEveryTransport(t *testing.T) {
+	d := startClusteredDaemon(t)
+	for _, tr := range everyTransport {
+		t.Run(string(tr), func(t *testing.T) {
+			got, stdout := readClusterStatus(t, tr, d.address(tr))
+			require.Equal(t, uint64(1), got.ShardID, "[%s] cluster status shard: %s", tr, stdout)
+			require.True(t, got.ShardPresent, "[%s] cluster status reports the shard absent: %s", tr, stdout)
+			require.True(t, got.HasLeader, "[%s] cluster status reports no leader: %s", tr, stdout)
+			require.NotEmpty(t, got.Members, "[%s] cluster status lists no members: %s", tr, stdout)
+			leaderListed := false
+			for _, m := range got.Members {
+				require.NotEmpty(t, m.Address, "[%s] member %d has no address: %s", tr, m.ReplicaID, stdout)
+				if m.Leader && m.ReplicaID == got.LeaderID {
+					leaderListed = true
+				}
+			}
+			require.True(t, leaderListed, "[%s] leader %d is not a listed member marked leader: %s", tr, got.LeaderID, stdout)
+		})
+	}
+}
+
+// TestDaemon_ClusterStatusStandaloneOnEveryTransport checks that the package
+// daemon, which runs `quicbaasd start` and so has no Raft shard, answers
+// `cluster status` on every transport with the system shard absent: no
+// leader and no members.
+func TestDaemon_ClusterStatusStandaloneOnEveryTransport(t *testing.T) {
+	configs := requireEveryTransportServed(t)
 	for _, tr := range everyTransport {
 		cfg := configs[tr]
 		t.Run(string(tr), func(t *testing.T) {
-			runner := cli.NewTestRunner(t, cfg.Transport, cfg.Address)
-			require.NoError(t, runner.Authenticate(), "[%s] system admin login", tr)
-			stdout, stderr, err := runner.Run(status)
-			require.NoError(t, err, "[%s] cluster status: stdout=%s stderr=%s", tr, stdout, stderr)
-			require.NotContains(t, stdout+stderr, "invalid response type", "[%s] cluster status", tr)
-			start := strings.Index(stdout, "{")
-			require.GreaterOrEqual(t, start, 0, "[%s] cluster status printed no JSON: %s", tr, stdout)
-			var got struct {
-				Healthy   *bool `json:"healthy"`
-				NodeCount *int  `json:"node_count"`
-			}
-			require.NoError(t, json.Unmarshal([]byte(stdout[start:]), &got), "[%s] cluster status JSON: %s", tr, stdout)
-			require.NotNil(t, got.Healthy, "[%s] cluster status JSON has no healthy: %s", tr, stdout)
-			require.NotNil(t, got.NodeCount, "[%s] cluster status JSON has no node_count: %s", tr, stdout)
+			got, stdout := readClusterStatus(t, cfg.Transport, cfg.Address)
+			require.Equal(t, uint64(1), got.ShardID, "[%s] cluster status shard: %s", tr, stdout)
+			require.False(t, got.ShardPresent, "[%s] cluster status reports the shard present: %s", tr, stdout)
+			require.False(t, got.HasLeader, "[%s] cluster status reports a leader: %s", tr, stdout)
+			require.Equal(t, uint64(0), got.LeaderID, "[%s] cluster status leader: %s", tr, stdout)
+			require.Empty(t, got.Members, "[%s] cluster status lists members: %s", tr, stdout)
 		})
 	}
 }

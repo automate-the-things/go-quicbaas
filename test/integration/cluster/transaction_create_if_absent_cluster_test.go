@@ -18,6 +18,7 @@ package cluster
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -26,6 +27,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
+	"github.com/jeremyhahn/go-quicbaas/pkg/shards"
 	quicbaas "github.com/jeremyhahn/go-quicbaas/sdk/go"
 	"github.com/jeremyhahn/go-quicbaas/test/integration/helpers"
 )
@@ -180,15 +182,22 @@ func requireEndpointsAreDistinctMembers(t *testing.T, endpoints []string) {
 	for i, endpoint := range endpoints {
 		clients[i] = dialClusterNodeAt(t, endpoint, loginURL)
 	}
+	// The members come from go-qrdb's membership service on the platform
+	// shard, which replaced the QuicBaaS ClusterStatus RPC.
+	membership := helpers.MembershipClientAt(t, endpoints[0], loginURL)
 	pollUntil(t, clusterSettleTimeout, "the endpoints reach distinct nodes that are every cluster member",
 		func(ctx context.Context) (bool, error) {
-			status, err := clients[0].ClusterStatus(ctx, &pb.ClusterStatusRequest{})
+			view, err := helpers.ShardView(ctx, membership, shards.PlatformShardID)
 			if err != nil {
-				return false, fmt.Errorf("cluster status through %s: %w", endpoints[0], err)
+				return false, fmt.Errorf("shard %d membership through %s: %w", shards.PlatformShardID, endpoints[0], err)
 			}
-			members := make([]uint64, 0, len(status.GetNodes()))
-			for _, node := range status.GetNodes() {
-				members = append(members, node.GetNodeId())
+			members := make([]uint64, 0, len(view.Members))
+			for _, member := range view.Members {
+				id, err := strconv.ParseUint(member.ID, 10, 64)
+				if err != nil {
+					return false, fmt.Errorf("member ID %q through %s: %w", member.ID, endpoints[0], err)
+				}
+				members = append(members, id)
 			}
 			replicas := make([]uint64, len(clients))
 			for i, client := range clients {
