@@ -1,7 +1,8 @@
 # QuicBaaS agent end-to-end test configuration
 #
 # The node of `make integration-test-agents` (deployments/agents with its
-# docker-compose.test.yml override). It runs the integration node image:
+# docker-compose.test.yml override), standalone: `quicbaasd init` marks its
+# data directory standalone. It runs the integration node image:
 # node-entrypoint.sh runs `quicbaasd init` on the empty data volume with the
 # harness's passphrase, the node boots sealed (seal.strategy auto, no TPM, no
 # seal credential) and the make target unseals it over the API.
@@ -44,13 +45,6 @@ auth:
   bootstrap_admin_piv_cert_path: /etc/quicbaas/certs/admin.crt
   # Protocol probes must not lock the suite's principals out.
   max_login_attempts: 0
-
-# One Raft member; its transport uses the fixture certificates.
-raft:
-  mutual_tls: true
-  tls_ca_file: /etc/quicbaas/certs/ca.crt
-  tls_cert_file: /etc/quicbaas/certs/node1.crt
-  tls_key_file: /etc/quicbaas/certs/node1.key
 
 storage:
   backend: pebble
