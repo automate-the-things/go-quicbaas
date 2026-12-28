@@ -7,6 +7,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"syscall"
 	"time"
@@ -43,7 +44,8 @@ func (systemClock) After(d time.Duration) <-chan time.Time { return time.After(d
 
 // Config configures a Supervisor.
 type Config struct {
-	// Units are the units of the node, in the order they are listed.
+	// Units are the units the node begins with, in the order they are listed;
+	// Add and Remove change them while the supervisor runs.
 	Units []Definition
 	// ReadyTimeout bounds the wait for a launched unit's READY=1; a unit
 	// that does not report ready in time is stopped and counted as a crash.
@@ -132,8 +134,10 @@ func (c Config) order(defs []Definition) ([]string, error) {
 	return Order(defs)
 }
 
-// resolve fills a definition's zero supervision fields from the config.
+// resolve fills a definition's zero supervision fields from the config. The
+// result shares no slice with def, which stays the caller's.
 func (c Config) resolve(def Definition) Definition {
+	def.Args, def.Env, def.After = slices.Clone(def.Args), slices.Clone(def.Env), slices.Clone(def.After)
 	if def.RestartBackoff == 0 {
 		def.RestartBackoff = c.RestartBackoff
 	}
@@ -220,20 +224,27 @@ type supervised struct {
 	// stopping is set by Stop on the current run: a Start waits for that run
 	// to end and launches a new one instead of joining it.
 	stopping bool
+	// removing counts the Remove calls in progress; it stays above zero once
+	// the unit is removed, so no Start begins a run of it.
+	removing int
 	// socket is the notify socket of the running process, nil when none.
 	socket *NotifySocket
 }
 
 // Supervisor runs the units of one node: it starts each in dependency order,
 // restarts it with backoff when it crashes or misses its watchdog, leaves it
-// down once its restart budget is spent, and stops, starts or restarts one
-// unit at a time.
+// down once its restart budget is spent, and adds, removes, stops, starts or
+// restarts one unit at a time.
 type Supervisor struct {
-	cfg      Config
-	orderErr error
-	order    []string
+	cfg Config
 
-	mu       sync.Mutex
+	mu sync.Mutex
+	// defs are the units in the order they were listed or added; order is
+	// their start order, or orderErr why they have none. order is replaced,
+	// never changed in place.
+	defs     []Definition
+	order    []string
+	orderErr error
 	units    map[string]*supervised
 	stopped  bool
 	dirReady bool
@@ -246,13 +257,107 @@ type Supervisor struct {
 func New(cfg Config) *Supervisor {
 	cfg = cfg.withDefaults()
 	s := &Supervisor{cfg: cfg, units: make(map[string]*supervised, len(cfg.Units))}
-	s.order, s.orderErr = cfg.order(cfg.Units)
 	for _, def := range cfg.Units {
+		def = cfg.resolve(def)
+		s.defs = append(s.defs, def)
 		if _, dup := s.units[def.Name]; !dup {
-			s.units[def.Name] = &supervised{def: cfg.resolve(def), changed: make(chan struct{})}
+			s.units[def.Name] = &supervised{def: def, changed: make(chan struct{})}
 		}
 	}
+	s.order, s.orderErr = cfg.order(s.defs)
 	return s
+}
+
+// Add adds one unit to the node, stopped; Start starts it. The start order is
+// computed again, and a definition the node cannot take (a name that is
+// invalid or in use, a class without a launcher, an unknown dependency or one
+// being removed, a dependency cycle) is refused and changes nothing. No other
+// unit is touched.
+func (s *Supervisor) Add(def Definition) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.stopped {
+		return &SupervisorStoppedError{}
+	}
+	def = s.cfg.resolve(def)
+	defs := append(slices.Clone(s.defs), def)
+	order, err := s.cfg.order(defs)
+	if err != nil {
+		return err
+	}
+	for _, dep := range def.After {
+		if s.units[dep].removing > 0 {
+			return &UnknownUnitError{Unit: dep}
+		}
+	}
+	s.defs, s.order, s.orderErr = defs, order, nil
+	s.units[def.Name] = &supervised{def: def, changed: make(chan struct{})}
+	return nil
+}
+
+// Remove stops one unit as Stop does and takes it off the node. A unit that
+// others name in their After is refused with a UnitInUseError and keeps
+// running. A unit that could not be stopped, or whose teardown failed, stays
+// on the node and its error is returned. No other unit is touched.
+func (s *Supervisor) Remove(ctx context.Context, name string) error {
+	s.mu.Lock()
+	u, ok := s.units[name]
+	if !ok {
+		s.mu.Unlock()
+		return &UnknownUnitError{Unit: name}
+	}
+	if dependents := s.dependents(name); len(dependents) > 0 {
+		s.mu.Unlock()
+		return &UnitInUseError{Unit: name, Dependents: dependents}
+	}
+	u.removing++
+	s.mu.Unlock()
+
+	err := s.stop(ctx, u)
+	if err == nil {
+		// What an earlier teardown that failed left in the leaf goes too.
+		if leafErr := s.clearLeaf(name); leafErr != nil {
+			err = &UnitTeardownError{Unit: name, Cause: leafErr}
+		}
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err != nil {
+		u.removing--
+		return err
+	}
+	if s.units[name] != u {
+		return nil // another Remove of the unit ended first
+	}
+	delete(s.units, name)
+	s.defs = slices.DeleteFunc(s.defs, func(def Definition) bool { return def.Name == name })
+	s.order, s.orderErr = s.cfg.order(s.defs)
+	return nil
+}
+
+// dependents returns the units that name the unit name in their After, other
+// than itself; the caller holds s.mu.
+func (s *Supervisor) dependents(name string) []string {
+	var names []string
+	for _, def := range s.defs {
+		if def.Name != name && slices.Contains(def.After, name) {
+			names = append(names, def.Name)
+		}
+	}
+	return names
+}
+
+// refusal is why no run of u may begin, nil when one may; the caller holds
+// s.mu.
+func (s *Supervisor) refusal(u *supervised) error {
+	if s.stopped {
+		return &SupervisorStoppedError{}
+	}
+	if u.removing > 0 {
+		return &UnitLaunchError{Unit: u.def.Name, Cause: errors.New("unit is being removed")}
+	}
+	return nil
 }
 
 // runtimeDirMode lets a unit running under its own identity reach its
@@ -333,18 +438,9 @@ func (s *Supervisor) PID(name string) (int, error) {
 // for, not started again. A Start of a unit that was left down (Exhausted or
 // Failed) begins with a whole restart budget and the first backoff.
 func (s *Supervisor) Start(ctx context.Context, name string) error {
-	if s.orderErr != nil {
-		return s.orderErr
-	}
-	s.mu.Lock()
-	u, ok := s.units[name]
-	stopped := s.stopped
-	s.mu.Unlock()
-	if !ok {
-		return &UnknownUnitError{Unit: name}
-	}
-	if stopped {
-		return &SupervisorStoppedError{}
+	u, err := s.startable(name)
+	if err != nil {
+		return err
 	}
 	for _, dep := range u.def.After {
 		if err := s.awaitDependency(ctx, name, dep); err != nil {
@@ -369,9 +465,9 @@ func (s *Supervisor) Start(ctx context.Context, name string) error {
 		}
 		s.mu.Lock()
 	}
-	if s.stopped {
+	if err := s.refusal(u); err != nil {
 		s.mu.Unlock()
-		return &SupervisorStoppedError{}
+		return err
 	}
 	if u.cancel == nil {
 		runCtx, cancel := context.WithCancel(context.Background())
@@ -385,13 +481,30 @@ func (s *Supervisor) Start(ctx context.Context, name string) error {
 	return s.awaitRunning(ctx, u, done)
 }
 
+// startable returns the unit name when a Start of it may go on.
+func (s *Supervisor) startable(name string) (*supervised, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.orderErr != nil {
+		return nil, s.orderErr
+	}
+	u, ok := s.units[name]
+	if !ok {
+		return nil, &UnknownUnitError{Unit: name}
+	}
+	return u, s.refusal(u)
+}
+
 // StartAll starts every unit of the node in dependency order: the node's
 // orchestration, and the only call that starts more than one unit.
 func (s *Supervisor) StartAll(ctx context.Context) error {
-	if s.orderErr != nil {
-		return s.orderErr
+	s.mu.Lock()
+	order, err := s.order, s.orderErr
+	s.mu.Unlock()
+	if err != nil {
+		return err
 	}
-	for _, name := range s.order {
+	for _, name := range order {
 		if err := s.Start(ctx, name); err != nil {
 			return err
 		}
@@ -399,28 +512,25 @@ func (s *Supervisor) StartAll(ctx context.Context) error {
 	return nil
 }
 
-// activeRun returns the done channel of a unit's current run, nil when the
-// unit has none or its run is being stopped.
-func (s *Supervisor) activeRun(name string) chan struct{} {
+// activeRun returns a unit and the done channel of its current run, nil when
+// the unit has none or its run is being stopped.
+func (s *Supervisor) activeRun(name string) (*supervised, chan struct{}) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	d := s.units[name]
 	if d == nil || d.cancel == nil || d.stopping {
-		return nil
+		return nil, nil
 	}
-	return d.done
+	return d, d.done
 }
 
 // awaitDependency waits for the dependency dep of unit to be running,
 // without starting it.
 func (s *Supervisor) awaitDependency(ctx context.Context, unit, dep string) error {
-	done := s.activeRun(dep)
+	d, done := s.activeRun(dep)
 	if done == nil {
 		return &DependencyNotReadyError{Unit: unit, Dependency: dep}
 	}
-	s.mu.Lock()
-	d := s.units[dep]
-	s.mu.Unlock()
 	if err := s.awaitRunning(ctx, d, done); err != nil {
 		if ctx.Err() != nil {
 			return err
@@ -476,10 +586,16 @@ func (s *Supervisor) setState(u *supervised, state State) {
 func (s *Supervisor) Stop(ctx context.Context, name string) error {
 	s.mu.Lock()
 	u, ok := s.units[name]
+	s.mu.Unlock()
 	if !ok {
-		s.mu.Unlock()
 		return &UnknownUnitError{Unit: name}
 	}
+	return s.stop(ctx, u)
+}
+
+// stop is Stop on the unit itself.
+func (s *Supervisor) stop(ctx context.Context, u *supervised) error {
+	s.mu.Lock()
 	cancel, done := u.cancel, u.done
 	if cancel != nil {
 		u.stopping = true
@@ -516,7 +632,7 @@ func (s *Supervisor) Restart(ctx context.Context, name string) error {
 		return &UnknownUnitError{Unit: name}
 	}
 	for _, dep := range u.def.After {
-		if s.activeRun(dep) == nil {
+		if _, done := s.activeRun(dep); done == nil {
 			return &DependencyNotReadyError{Unit: name, Dependency: dep}
 		}
 	}
@@ -531,16 +647,15 @@ func (s *Supervisor) Restart(ctx context.Context, name string) error {
 func (s *Supervisor) Shutdown(ctx context.Context) error {
 	s.mu.Lock()
 	s.stopped = true
+	// Units with no start order (orderErr) have never been started.
+	units := make([]*supervised, 0, len(s.order))
+	for _, name := range s.order {
+		units = append(units, s.units[name])
+	}
 	s.mu.Unlock()
 	var errs []error
-	names := s.order
-	if s.orderErr != nil {
-		for _, def := range s.cfg.Units {
-			names = append(names, def.Name)
-		}
-	}
-	for i := len(names) - 1; i >= 0; i-- {
-		if err := s.Stop(ctx, names[i]); err != nil {
+	for _, u := range slices.Backward(units) {
+		if err := s.stop(ctx, u); err != nil {
 			errs = append(errs, err)
 		}
 	}

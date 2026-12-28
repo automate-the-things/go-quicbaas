@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net"
 	"os"
+	"path/filepath"
 	"sync"
 	"syscall"
 	"testing"
@@ -15,10 +16,12 @@ import (
 )
 
 // The commands a fakeLauncher knows: a notifying unit sends READY=1 when it
-// is launched, a silent one sends nothing.
+// is launched, a silent one sends nothing, and a deaf one notifies and
+// outlives every signal until the test ends it.
 const (
 	fakeNotifies = "notifies"
 	fakeSilent   = "silent"
+	fakeDeaf     = "deaf"
 )
 
 // testBackoff is the first restart delay newSupervisor sets.
@@ -29,6 +32,7 @@ var errFakeCrash = errors.New("exit status 7")
 // fakeChild is a unit process that runs until the test ends it or the
 // supervisor signals it.
 type fakeChild struct {
+	deaf   bool
 	once   sync.Once
 	exited chan struct{}
 	err    error
@@ -62,7 +66,7 @@ func (c *fakeChild) Signal(sig os.Signal) error {
 	if c.hasExited() {
 		return os.ErrProcessDone
 	}
-	if sig != syscall.Signal(0) {
+	if sig != syscall.Signal(0) && !c.deaf {
 		c.exit(errors.New("signal: " + sig.String()))
 	}
 	return nil
@@ -89,7 +93,7 @@ func (l *fakeLauncher) launches(name string) chan *fakeChild {
 }
 
 func (l *fakeLauncher) Launch(_ context.Context, spec Spec) (Child, error) {
-	if spec.Definition.Command == fakeNotifies {
+	if spec.Definition.Command != fakeSilent {
 		conn, err := net.DialUnix("unixgram", nil, &net.UnixAddr{Name: spec.NotifySocket, Net: "unixgram"})
 		if err != nil {
 			return nil, err
@@ -99,7 +103,7 @@ func (l *fakeLauncher) Launch(_ context.Context, spec Spec) (Child, error) {
 			return nil, err
 		}
 	}
-	child := &fakeChild{exited: make(chan struct{})}
+	child := &fakeChild{deaf: spec.Definition.Command == fakeDeaf, exited: make(chan struct{})}
 	l.launches(spec.Definition.Name) <- child
 	return child, nil
 }
@@ -166,6 +170,148 @@ type waitingCtx struct {
 func (c *waitingCtx) Done() <-chan struct{} {
 	c.once.Do(func() { close(c.waiting) })
 	return c.Context.Done()
+}
+
+// requireRunning requires that every unit in names is Running on the process
+// it had.
+func requireRunning(t *testing.T, s *Supervisor, children map[string]*fakeChild, names ...string) {
+	t.Helper()
+	for _, name := range names {
+		state, err := s.Status(name)
+		require.NoError(t, err)
+		require.Equal(t, Running, state, name)
+		require.False(t, children[name].hasExited(), "%s was stopped", name)
+	}
+}
+
+// One unit is added and removed while the others keep their processes. A unit
+// that others depend on is not removed, and a removed one can be added again.
+func TestSupervisor_AddAndRemoveOneLeavesOthers(t *testing.T) {
+	s, _, launcher := fakeNode(t, Config{Units: []Definition{fakeUnit("db"), fakeUnit("web", "db")}})
+	require.NoError(t, s.StartAll(testCtx(t)))
+	children := map[string]*fakeChild{"db": launcher.next(t, "db"), "web": launcher.next(t, "web")}
+
+	added := fakeUnit("job", "web")
+	require.NoError(t, s.Add(added))
+	added.After[0] = "none" // the supervisor keeps its own copy
+	state, err := s.Status("job")
+	require.NoError(t, err)
+	assert.Equal(t, Stopped, state, "Add started the unit")
+	require.NoError(t, s.StartAll(testCtx(t)))
+	children["job"] = launcher.next(t, "job")
+	requireRunning(t, s, children, "db", "web", "job")
+
+	var used *UnitInUseError
+	require.ErrorAs(t, s.Remove(testCtx(t), "web"), &used)
+	assert.Equal(t, UnitInUseError{Unit: "web", Dependents: []string{"job"}}, *used)
+	assert.Contains(t, used.Error(), "job")
+	requireRunning(t, s, children, "db", "web", "job")
+
+	require.NoError(t, s.Remove(testCtx(t), "job"))
+	assert.True(t, children["job"].hasExited(), "the removed unit still runs")
+	requireRunning(t, s, children, "db", "web")
+	var unknown *UnknownUnitError
+	_, err = s.Status("job")
+	require.ErrorAs(t, err, &unknown)
+	require.ErrorAs(t, s.Remove(testCtx(t), "job"), &unknown)
+
+	require.NoError(t, s.Add(fakeUnit("job", "db")))
+	require.NoError(t, s.Start(testCtx(t), "job"))
+	launcher.next(t, "job")
+	require.NoError(t, s.Remove(testCtx(t), "web"))
+	requireRunning(t, s, children, "db")
+
+	require.NoError(t, s.Shutdown(testCtx(t)))
+	var stopped *SupervisorStoppedError
+	require.ErrorAs(t, s.Add(fakeUnit("late")), &stopped)
+}
+
+// A unit the node cannot take is refused, and the units and their start order
+// stay as they were. A unit list that has no start order gets one when the
+// unit it lacks is added.
+func TestSupervisor_AddedCycleRefused(t *testing.T) {
+	s, _, launcher := fakeNode(t, Config{Units: []Definition{fakeUnit("a")}})
+	require.NoError(t, s.StartAll(testCtx(t)))
+	children := map[string]*fakeChild{"a": launcher.next(t, "a")}
+
+	var cycle *DependencyCycleError
+	require.ErrorAs(t, s.Add(fakeUnit("b", "a", "b")), &cycle)
+	var unknown *UnknownUnitError
+	require.ErrorAs(t, s.Add(fakeUnit("b", "none")), &unknown)
+	assert.Equal(t, "none", unknown.Unit)
+	var invalid *InvalidUnitNameError
+	require.ErrorAs(t, s.Add(fakeUnit("a")), &invalid)
+	boxed := fakeUnit("b")
+	boxed.Class = "container"
+	var missing *NoLauncherError
+	require.ErrorAs(t, s.Add(boxed), &missing)
+	_, err := s.Status("b")
+	require.ErrorAs(t, err, &unknown)
+	require.NoError(t, s.StartAll(testCtx(t)))
+	requireRunning(t, s, children, "a")
+	launcher.notLaunched(t, "a")
+
+	open, _, launcher := fakeNode(t, Config{Units: []Definition{fakeUnit("web", "db")}})
+	require.ErrorAs(t, open.StartAll(testCtx(t)), &unknown)
+	require.ErrorAs(t, open.Add(fakeUnit("db", "web")), &cycle)
+	require.ErrorAs(t, open.StartAll(testCtx(t)), &unknown, "a refused unit changed the node")
+	require.NoError(t, open.Add(fakeUnit("db")))
+	require.NoError(t, open.StartAll(testCtx(t)))
+	launcher.next(t, "db")
+	launcher.next(t, "web")
+}
+
+// While a unit is being removed no Start launches it and no added unit can
+// depend on it. A Remove that gives up leaves the unit on the node.
+func TestSupervisor_AUnitBeingRemovedIsNotStarted(t *testing.T) {
+	deaf := fakeUnit("a")
+	deaf.Command = fakeDeaf
+	s, _, launcher := fakeNode(t, Config{Units: []Definition{deaf}})
+	require.NoError(t, s.Start(testCtx(t), "a"))
+	child := launcher.next(t, "a")
+
+	gone, cancel := context.WithCancel(context.Background())
+	cancel()
+	require.ErrorIs(t, s.Remove(gone, "a"), context.Canceled)
+	_, err := s.Status("a")
+	require.NoError(t, err)
+
+	ctx := &waitingCtx{Context: testCtx(t), waiting: make(chan struct{})}
+	removed := make(chan error, 1)
+	go func() { removed <- s.Remove(ctx, "a") }()
+	<-ctx.waiting
+	var launch *UnitLaunchError
+	require.ErrorAs(t, s.Start(testCtx(t), "a"), &launch)
+	var unknown *UnknownUnitError
+	require.ErrorAs(t, s.Add(fakeUnit("b", "a")), &unknown)
+	child.exit(nil)
+	require.NoError(t, <-removed)
+	_, err = s.Status("a")
+	require.ErrorAs(t, err, &unknown)
+	launcher.notLaunched(t, "a")
+}
+
+// A unit whose teardown fails is not taken off the node: part of it may still
+// run. Once its leaf is gone it is removed.
+func TestSupervisor_AUnitWhoseTeardownFailsIsNotRemoved(t *testing.T) {
+	root := t.TempDir()
+	s, _, launcher := fakeNode(t, Config{
+		Units:       []Definition{fakeUnit("a")},
+		Cgroups:     &CgroupManager{Root: root, Parent: "units"},
+		StopTimeout: 50 * time.Millisecond,
+	})
+	require.NoError(t, s.Start(testCtx(t), "a"))
+	launcher.next(t, "a")
+	leaf := filepath.Join(root, "units", "a")
+	writeLeafFile(t, leaf, "cgroup.events", "populated 1\nfrozen 0\n")
+	var teardown *UnitTeardownError
+	for range 2 {
+		require.ErrorAs(t, s.Remove(testCtx(t), "a"), &teardown)
+		state, _ := s.Status("a")
+		require.Equal(t, Failed, state)
+	}
+	require.NoError(t, os.RemoveAll(leaf))
+	require.NoError(t, s.Remove(testCtx(t), "a"))
 }
 
 // Each class has its own launcher, a unit that names none is started by the
