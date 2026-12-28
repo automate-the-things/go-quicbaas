@@ -387,6 +387,7 @@ func TestKMSService_DeleteKey_ReleasesOnlyTheCallersName(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			svc := newTenantScopeKMS(t)
 			svc.keyNames.Store(otherID, otherID)
+			recordUnprotected(t, svc, ownerID)
 
 			_, err := svc.DeleteKey(tc.ctx, &DeleteKeyRequest{KeyID: scopeKeyName})
 			tc.check(t, err)

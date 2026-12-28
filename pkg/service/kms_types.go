@@ -215,7 +215,9 @@ type KeyMetadata struct {
 	// Exportable indicates if the key can be exported
 	Exportable bool `json:"exportable"`
 
-	// DeletionProtection prevents accidental deletion
+	// DeletionProtection is true when DeleteKey refuses the key without Force:
+	// the key has deletion protection, or no record says that it has none (a
+	// key an earlier release made). A key that has it is refused with Force too.
 	DeletionProtection bool `json:"deletion_protection"`
 
 	// CreatedAt is when the key was created
@@ -384,7 +386,8 @@ type GenerateKeyRequest struct {
 	// Exportable indicates if the key can be exported
 	Exportable bool `json:"exportable,omitempty"`
 
-	// DeletionProtection prevents accidental deletion
+	// DeletionProtection makes DeleteKey refuse the key, with Force too. No
+	// operation takes it off again.
 	DeletionProtection bool `json:"deletion_protection,omitempty"`
 
 	// Tags are user-defined key-value pairs
@@ -486,7 +489,8 @@ type ImportKeyRequest struct {
 	// Usage specifies permitted operations for the key
 	Usage []KeyUsage `json:"usage,omitempty"`
 
-	// DeletionProtection prevents accidental deletion
+	// DeletionProtection makes DeleteKey refuse the key, with Force too. No
+	// operation takes it off again.
 	DeletionProtection bool `json:"deletion_protection,omitempty"`
 
 	// Tags are user-defined key-value pairs
@@ -716,8 +720,9 @@ type DeleteKeyRequest struct {
 	// key is kept.
 	PendingWindowDays int `json:"pending_window_days,omitempty"`
 
-	// Force deletes a key that has deletion protection. Without it such a key
-	// is refused and kept.
+	// Force deletes a key whose deletion protection is not known, such as one
+	// an earlier release made. A key that has deletion protection is refused
+	// and kept with Force too.
 	Force bool `json:"force"`
 }
 

@@ -23,6 +23,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
+	"github.com/jeremyhahn/go-quicbaas/pkg/internal/kmsdelete"
 	"github.com/jeremyhahn/go-quicbaas/pkg/kms"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
@@ -88,7 +89,8 @@ func TestKMSService_DeleteKey_ProtectedKeyStaysUsable(t *testing.T) {
 	assert.Equal(t, []byte("before"), got.Plaintext)
 }
 
-func TestKMSService_DeleteKey_ForceDeletesProtectedKey(t *testing.T) {
+// A forced delete of a protected key is refused and changes nothing.
+func TestKMSService_DeleteKey_ForceKeepsProtectedKey(t *testing.T) {
 	mgr := newMetadataStoreKMSManager()
 	store := &mockKVStoreForKMS{data: map[string][]byte{}}
 	svc := newKMSService(mgr, newMockLogger())
@@ -98,10 +100,10 @@ func TestKMSService_DeleteKey_ForceDeletesProtectedKey(t *testing.T) {
 	require.NoError(t, err)
 
 	resp, err := svc.DeleteKey(ctx, &DeleteKeyRequest{KeyID: "guarded", Force: true})
-	require.NoError(t, err)
-	assert.Equal(t, KeyStatusDeleted, resp.Status)
-	assert.Empty(t, mgr.live)
-	assert.Empty(t, store.data, "the protection record outlived its key")
+	assert.Nil(t, resp)
+	requireKMSErrorCode(t, err, errors.ErrForbidden)
+	assert.Contains(t, mgr.live, "guarded")
+	assert.Contains(t, store.data, kmsdelete.RecordKey("guarded"))
 }
 
 // The metadata store is per process: after a restart, or on another node, only
