@@ -74,6 +74,11 @@ a cluster whose nodes find each other by multicast (group `239.255.77.77`,
 port `63777`) and authenticate discovery with a pre-shared key. Pass it to
 `quicbaasd` with `--config`.
 
+The file enables the seal, which secrets require. A node without a TPM starts
+sealed: unseal it with `quicbaas barrier init` the first time and
+`quicbaas barrier unseal` after each restart (see
+[docs/barrier/](../docs/barrier/)).
+
 ## Orchestration workflows
 
 [orchestration/](orchestration/README.md) holds two workflows that the
