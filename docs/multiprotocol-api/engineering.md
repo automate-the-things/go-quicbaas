@@ -73,7 +73,6 @@ type QuicBaaSService interface {
     BatchService           // Atomic batch operations
     TransactionService     // Compare-and-swap transactions
     QueryService           // Secondary index queries
-    ClusterService         // Cluster management
     BackupService          // Backup and restore
     AuthService            // Authentication
     RBACService            // User and role management
@@ -118,17 +117,6 @@ Secondary index queries:
 
 - **Query** - Search entities using secondary indexes (streaming)
 - **ScanIndex** - Full index scan (streaming)
-
-### ClusterService (6 operations)
-
-Cluster management and topology:
-
-- **ClusterStatus** - Get current cluster state
-- **GetLeader** - Get leader for specific shard
-- **AddNode** - Add node to Raft shard
-- **RemoveNode** - Remove node from Raft shard
-- **CreateShard** - Create new Raft shard
-- **RebalanceCluster** - Redistribute data across shards
 
 ### BackupService (5 operations)
 
@@ -394,15 +382,15 @@ func (s *kvServiceImpl) List(ctx context.Context, req *ListRequest, ch chan<- *L
 Mock backend components for each sub-service:
 
 ```go
-func TestClusterService_AddNode(t *testing.T) {
-    mockRaft := &MockRaftNode{}
-    mockRaft.On("AddNode", uint64(1), uint64(2), "addr").Return(nil)
+func TestKVService_Get(t *testing.T) {
+    mockStorage := &MockStorage{}
+    mockStorage.On("Get", key).Return(value, nil)
 
-    service := &clusterServiceImpl{raftNode: mockRaft}
-    resp, err := service.AddNode(ctx, &AddNodeRequest{...})
+    service := &kvServiceImpl{storage: mockStorage}
+    resp, err := service.Get(ctx, &GetRequest{...})
 
     assert.NoError(t, err)
-    mockRaft.AssertExpectations(t)
+    mockStorage.AssertExpectations(t)
 }
 ```
 
