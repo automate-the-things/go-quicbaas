@@ -458,7 +458,9 @@ echo ""
 
 # The CLI handles event streaming and display via --verbosity.
 # No bash log tailing needed — the Go program does it all.
-qb --timeout 45m orchestrator run \
+# --timeout is the limit of one request; the workflow holds the same limit for
+# the whole job.
+qb --timeout "$TOTAL_TIMEOUT" orchestrator run \
   "Create a simple calculator application in vanilla HTML5/JavaScript with add, subtract, multiply, divide operations, proper error handling for division by zero, etc. Include comprehensive unit tests with code coverage that exceeds 75%." \
   --workflow "$WORKFLOW_NAME" \
   --workflow-file "$GENERATED_WORKFLOW" \
