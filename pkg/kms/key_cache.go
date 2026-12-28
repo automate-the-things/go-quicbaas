@@ -39,9 +39,6 @@ var (
 	// ErrCacheClosed is returned when operating on a closed cache.
 	ErrCacheClosed = errors.New("key cache is closed")
 
-	// ErrCacheFull is returned when cache has reached max entries.
-	ErrCacheFull = errors.New("key cache is full")
-
 	// ErrTTLTooLarge is returned when TTL exceeds MaxTTL.
 	ErrTTLTooLarge = errors.New("TTL exceeds maximum allowed")
 
