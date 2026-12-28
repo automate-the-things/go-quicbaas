@@ -25,10 +25,6 @@ import (
 	restapi "github.com/jeremyhahn/go-quicbaas/pkg/api/rest"
 )
 
-// identityGatedPermission is go-qrdb's identity-gated sentinel:
-// authentication is required but authorization is deferred to the handler.
-const identityGatedPermission = qrdbsdk.PermissionIdentityGated
-
 // RegisterHTTP registers the quicbaas REST module surface (pkg/api/rest
 // ModuleRoutes()) onto the unified server's permission-recording registrar:
 //
@@ -74,7 +70,7 @@ func (m *Module) RegisterHTTP(r *qrdbsdk.ModuleHTTPRegistrar) {
 		case restapi.RouteAuthPublic:
 			r.HandlePublic(method, pattern, h)
 		case restapi.RouteAuthSession:
-			r.Handle(method, pattern, identityGatedPermission, h)
+			r.Handle(method, pattern, qrdbsdk.PermissionIdentityGated, h)
 		default:
 			perm := qrdbsdk.Permission(lead.Resource + ":" + lead.Action)
 			r.Handle(method, pattern, perm, m.securityOfficerHTTP(perm, h))
