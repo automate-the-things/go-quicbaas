@@ -20,6 +20,7 @@ import (
 	"go/token"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -191,6 +192,62 @@ func measureLatency(b *testing.B, op func(i int) error) LatencyStats {
 	return stats
 }
 
+// workersRun is what runWorkers measured.
+type workersRun struct {
+	throughput ThroughputStats
+	latencies  [][]time.Duration // per worker, in the order of its calls
+}
+
+func (r workersRun) reportThroughput(b *testing.B) {
+	b.Helper()
+	reportThroughputStats(b, r.throughput)
+}
+
+func (r workersRun) reportLatency(b *testing.B) {
+	b.Helper()
+	var all []time.Duration
+	for _, latencies := range r.latencies {
+		all = append(all, latencies...)
+	}
+	reportLatencyStats(b, calculateLatencyStats(all))
+}
+
+// runWorkers times b.N calls of op that workers goroutines share: worker w
+// makes the calls w, w+workers, w+2*workers and so on, so a b.N below the
+// number of workers still makes b.N calls. opBytes is the size of the values
+// one call moves. A failed call ends the benchmark.
+func runWorkers(b *testing.B, workers, opBytes int, op func(worker, i int) error) workersRun {
+	b.Helper()
+	run := workersRun{latencies: make([][]time.Duration, workers)}
+	var wg sync.WaitGroup
+
+	b.ResetTimer()
+	tracker := NewThroughputTracker()
+	for worker := range workers {
+		wg.Go(func() {
+			latencies := make([]time.Duration, 0, b.N/workers+1)
+			for i := worker; i < b.N; i += workers {
+				start := time.Now()
+				if err := op(worker, i); err != nil {
+					b.Errorf("worker %d, operation %d: %v", worker, i, err)
+					return
+				}
+				latencies = append(latencies, time.Since(start))
+				tracker.RecordOp(opBytes, true)
+			}
+			run.latencies[worker] = latencies
+		})
+	}
+	wg.Wait()
+	run.throughput = tracker.GetStats()
+	b.StopTimer()
+
+	if b.Failed() {
+		b.FailNow()
+	}
+	return run
+}
+
 // TestEmbeddedServerServesKeyValueCalls: each call of the helper reaches the
 // server, so what one call writes the next one reads.
 func TestEmbeddedServerServesKeyValueCalls(t *testing.T) {
@@ -266,6 +323,7 @@ func TestEmbeddedServerNewKeysAreNotReused(t *testing.T) {
 func TestBenchmarksCallTheServer(t *testing.T) {
 	for _, name := range []string{
 		"bench_single_key_test.go",
+		"bench_concurrent_test.go",
 	} {
 		t.Run(name, func(t *testing.T) {
 			file, err := parser.ParseFile(token.NewFileSet(), name, nil, parser.ParseComments)
