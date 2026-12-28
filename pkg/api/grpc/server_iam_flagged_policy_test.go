@@ -53,6 +53,38 @@ func TestIAMServer_DeletePolicy_RemovesFlaggedRecord(t *testing.T) {
 	assert.Empty(t, policies, "the flagged record must be gone")
 }
 
+// A metadata-only update reaches a policy stored under an earlier apiVersion
+// without its document: the rules stay and the record takes the current name.
+func TestIAMServer_UpdatePolicy_MetadataOnlyOnAnEarlierAPIVersion(t *testing.T) {
+	for _, stored := range []string{"iam.quicbaas.io/v1", "iam/v1", "v1"} {
+		t.Run(stored, func(t *testing.T) {
+			ctx := context.Background()
+			kv := qrdbsdk.NewMemoryKVStore()
+			key := iam.KeyPrefixTenant + "t1" + iam.KeyPrefixPolicy + "p1"
+			require.NoError(t, kv.Put(ctx, key, []byte(`{"apiVersion":"`+stored+`","kind":"Policy","metadata":{"name":"p1","tenant":"t1"},`+
+				`"spec":{"subjects":{"any":true},"rules":[{"name":"r","effect":"deny","actions":["read"],"resources":["docs/*"]}]}}`)))
+			engine := iam.NewPolicyEngine(iam.PolicyEngineOptions{Storage: iam.NewBackendStorage(kv)})
+			log, err := logger.New(logger.LogConfig{Level: "error", Format: "json", Output: "stdout"})
+			require.NoError(t, err)
+			srv := NewIAMServer(NewIAMServiceAdapter(nil, nil, engine, nil, nil, nil), log)
+
+			_, err = srv.UpdatePolicy(callerContext("t1"), &iampb.UpdatePolicyRequest{
+				TenantId: "t1", PolicyName: "p1", Priority: proto.Int32(9),
+			})
+			require.NoError(t, err)
+
+			record, err := kv.Get(ctx, key)
+			require.NoError(t, err)
+			assert.Contains(t, string(record), `"apiVersion":"`+iam.PolicyYAMLAPIVersion+`"`)
+			got, err := engine.GetPolicy(ctx, "t1", "p1")
+			require.NoError(t, err)
+			assert.Equal(t, 9, got.Metadata.Priority)
+			require.Len(t, got.Spec.Rules, 1)
+			assert.Equal(t, iam.EffectDeny, got.Spec.Rules[0].Effect)
+		})
+	}
+}
+
 // flaggedRecordWithSecret is a stored record with an unknown rule key; its
 // value must never reach the wire.
 const flaggedRecordWithSecret = `{"apiVersion":"iam.quicbaas.automatethethings.com/v1","kind":"Policy",` +

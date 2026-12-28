@@ -117,8 +117,9 @@ func TestRegistryPush_SignatureCoversAnnotations(t *testing.T) {
 	}
 }
 
-// The annotation names are public: they are spelled out here, and a manifest
-// signed under other names is refused with the annotation it needs.
+// The annotation names are public: they are spelled out here. The registry
+// writes the current ones only, still verifies a manifest signed under the
+// earlier ones, and refuses any other set with the annotation it needs.
 func TestRegistrySignatureAnnotationNames(t *testing.T) {
 	reg, sdkKMS := newSigningTestRegistry(t)
 	WithVerifier(ecdsaTestVerifier{t: t, sdkKMS: sdkKMS})(reg)
@@ -137,25 +138,78 @@ func TestRegistrySignatureAnnotationNames(t *testing.T) {
 	if len(stored.Annotations) != len(names) {
 		t.Errorf("annotations = %v, want the four signature annotations", stored.Annotations)
 	}
-	renamed := *stored
-	renamed.Annotations = make(map[string]string, len(names))
-	for _, name := range names {
-		value := stored.Annotations[prefix+name]
-		if value == "" {
-			t.Errorf("annotation %s is not set", prefix+name)
+	renamed := func(to string) *ImageManifest {
+		m := *stored
+		m.Annotations = make(map[string]string, len(names))
+		for _, name := range names {
+			value := stored.Annotations[prefix+name]
+			if value == "" {
+				t.Errorf("annotation %s is not set", prefix+name)
+			}
+			m.Annotations[to+name] = value
 		}
-		renamed.Annotations["org.letstrust.registry."+name] = value
+		return &m
 	}
-	if err := reg.verifyManifest(ctx, ref, stored, ""); err != nil {
-		t.Fatalf("verifyManifest: %v", err)
+	const earlier = "org.letstrust.registry."
+	for _, accepted := range []*ImageManifest{stored, renamed(earlier)} {
+		if err := reg.verifyManifest(ctx, ref, accepted, ""); err != nil {
+			t.Fatalf("verifyManifest(%v): %v", accepted.Annotations, err)
+		}
 	}
 
-	err = reg.verifyManifest(ctx, ref, &renamed, "")
-	if !errors.As(err, &SignatureVerificationFailedError{}) {
-		t.Fatalf("verifyManifest error = %v, want SignatureVerificationFailedError", err)
+	refused := map[string]*ImageManifest{
+		"other names":                       renamed("org.example.registry."),
+		"earlier names, content changed":    renamed(earlier),
+		"earlier names, forged signature":   renamed(earlier),
+		"earlier names, other key":          renamed(earlier),
+		"earlier names, no signature":       renamed(earlier),
+		"signed flag current, rest earlier": renamed(earlier),
 	}
-	if !strings.Contains(err.Error(), prefix+"signed") {
-		t.Errorf("verifyManifest error = %q, want it to name %s", err, prefix+"signed")
+	refused["earlier names, content changed"].Annotations["team"] = "attacker"
+	refused["earlier names, forged signature"].Annotations[earlier+"signature"] = base64.StdEncoding.EncodeToString([]byte("forged"))
+	refused["earlier names, other key"].Annotations[earlier+"signing-key-id"] = "other-key"
+	delete(refused["earlier names, no signature"].Annotations, earlier+"signature")
+	refused["signed flag current, rest earlier"].Annotations[prefix+"signed"] = "true"
+	for name, m := range refused {
+		err := reg.verifyManifest(ctx, ref, m, "")
+		if !errors.As(err, &SignatureVerificationFailedError{}) {
+			t.Errorf("%s: verifyManifest error = %v, want SignatureVerificationFailedError", name, err)
+		}
+	}
+	if err := reg.verifyManifest(ctx, ref, refused["other names"], ""); err == nil || !strings.Contains(err.Error(), prefix+"signed") {
+		t.Errorf("verifyManifest error = %v, want it to name %s", err, prefix+"signed")
+	}
+}
+
+// A caller can no more present the earlier signature annotations than the
+// current ones: a push drops them and a manifest PUT that carries one is
+// refused.
+func TestRegistry_EarlierSignatureAnnotationsAreTheRegistrysOnly(t *testing.T) {
+	ctx := context.Background()
+	for _, name := range []string{"signed", "signing-key-id", "signature-algorithm", "signature"} {
+		key := "org.letstrust.registry." + name
+		t.Run(name, func(t *testing.T) {
+			reg, _ := newSigningTestRegistry(t)
+			if err := reg.Push(ctx, "apps/web:v1", signTestImage(map[string]string{key: "true"}, []byte("layer")), PushOptions{}); err != nil {
+				t.Fatalf("Push: %v", err)
+			}
+			stored, err := reg.storage.GetManifest(ctx, "apps/web:v1")
+			if err != nil {
+				t.Fatalf("GetManifest: %v", err)
+			}
+			if v, ok := stored.Annotations[key]; ok {
+				t.Errorf("annotation %s = %q survived the push", key, v)
+			}
+
+			body := []byte(`{"schemaVersion":2,"mediaType":"application/vnd.oci.image.manifest.v1+json",` +
+				`"config":{"mediaType":"application/vnd.oci.image.config.v1+json","digest":"` + sha256Digest(nil) + `","size":0},` +
+				`"layers":[],"annotations":{"` + key + `":"true"}}`)
+			_, err = reg.PutManifest(ctx, "apps/web", "v2", "application/vnd.oci.image.manifest.v1+json", body)
+			var invalid InvalidManifestError
+			if !errors.As(err, &invalid) || !strings.Contains(err.Error(), "signature annotations") {
+				t.Fatalf("PutManifest = %v, want InvalidManifestError for the signature annotations", err)
+			}
+		})
 	}
 }
 

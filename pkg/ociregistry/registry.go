@@ -573,7 +573,8 @@ func (r *Registry) verifyManifest(ctx context.Context, ref string, m *ImageManif
 	if r.verifier == nil {
 		return SignatureVerificationFailedError{Reason: "no signature verifier configured"}
 	}
-	if m.Annotations[ManifestAnnotationSigned] != "true" || m.Annotations[ManifestAnnotationSignature] == "" {
+	names := signatureNamesOf(m)
+	if m.Annotations[names.signed] != "true" || m.Annotations[names.signature] == "" {
 		return SignatureVerificationFailedError{Reason: "manifest is not signed: it carries no " + ManifestAnnotationSigned + " signature"}
 	}
 	if wantKeyID == "" {
@@ -582,10 +583,10 @@ func (r *Registry) verifyManifest(ctx context.Context, ref string, m *ImageManif
 	// The manifest names its own signing key; only the caller's
 	// expected key is trusted, so a manifest signed with any other key
 	// the verifier knows is refused.
-	if m.Annotations[ManifestAnnotationSigningKeyID] != wantKeyID {
+	if m.Annotations[names.keyID] != wantKeyID {
 		return SignatureVerificationFailedError{Reason: "manifest is not signed with the expected key"}
 	}
-	sig, err := base64.StdEncoding.DecodeString(m.Annotations[ManifestAnnotationSignature])
+	sig, err := base64.StdEncoding.DecodeString(m.Annotations[names.signature])
 	if err != nil {
 		return SignatureVerificationFailedError{Reason: "signature is not valid base64", Cause: err}
 	}
@@ -594,7 +595,7 @@ func (r *Registry) verifyManifest(ctx context.Context, ref string, m *ImageManif
 		return SignatureVerificationFailedError{Reason: "cannot build the signing payload", Cause: err}
 	}
 	digest := sha256.Sum256(payload)
-	algorithm := m.Annotations[ManifestAnnotationSignatureAlgorithm]
+	algorithm := m.Annotations[names.algorithm]
 	if err := r.verifier.Verify(ctx, wantKeyID, algorithm, digest[:], sig); err != nil {
 		return SignatureVerificationFailedError{Reason: "signature does not verify", Cause: err}
 	}
@@ -623,15 +624,59 @@ const (
 // manifests carry.
 const legacyAnnotationEncrypted = "org.letstrust.registry.encrypted"
 
-// signatureAnnotations are the annotations only the registry's signer may
-// set: Push strips them from every incoming manifest, so a caller cannot
-// present an unsigned image as signed.
-var signatureAnnotations = map[string]struct{}{
-	ManifestAnnotationSigned:             {},
-	ManifestAnnotationSigningKeyID:       {},
-	ManifestAnnotationSignatureAlgorithm: {},
-	ManifestAnnotationSignature:          {},
+// signatureAnnotationNames is one full set of signature annotation names.
+type signatureAnnotationNames struct {
+	signed, keyID, algorithm, signature string
 }
+
+var (
+	// currentSignatureNames are the names the registry signs under.
+	currentSignatureNames = signatureAnnotationNames{
+		signed:    ManifestAnnotationSigned,
+		keyID:     ManifestAnnotationSigningKeyID,
+		algorithm: ManifestAnnotationSignatureAlgorithm,
+		signature: ManifestAnnotationSignature,
+	}
+	// legacySignatureNames are the names an earlier registry signed under.
+	// They are read so an image it signed still verifies, and never written.
+	legacySignatureNames = signatureAnnotationNames{
+		signed:    "org.letstrust.registry.signed",
+		keyID:     "org.letstrust.registry.signing-key-id",
+		algorithm: "org.letstrust.registry.signature-algorithm",
+		signature: "org.letstrust.registry.signature",
+	}
+)
+
+// signatureNamesOf returns the names m's signature is read under: the earlier
+// ones only when m carries none of the current ones, so the two sets are never
+// mixed.
+func signatureNamesOf(m *ImageManifest) signatureAnnotationNames {
+	for _, name := range currentSignatureNames.all() {
+		if _, ok := m.Annotations[name]; ok {
+			return currentSignatureNames
+		}
+	}
+	if _, ok := m.Annotations[legacySignatureNames.signed]; ok {
+		return legacySignatureNames
+	}
+	return currentSignatureNames
+}
+
+// all lists the names of the set.
+func (n signatureAnnotationNames) all() []string {
+	return []string{n.signed, n.keyID, n.algorithm, n.signature}
+}
+
+// signatureAnnotations are the annotations only the registry's signer may
+// set, under the current and the earlier names: Push strips them from every
+// incoming manifest, so a caller cannot present an unsigned image as signed.
+var signatureAnnotations = func() map[string]struct{} {
+	names := make(map[string]struct{})
+	for _, name := range append(currentSignatureNames.all(), legacySignatureNames.all()...) {
+		names[name] = struct{}{}
+	}
+	return names
+}()
 
 // Pull retrieves a container image from the registry. The manifest is
 // looked up at the supplied reference, then each layer is fetched

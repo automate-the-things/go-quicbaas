@@ -67,7 +67,7 @@ iam:
            - orders/**
    ```
 
-   `apiVersion` is `iam.quicbaas.automatethethings.com/v1` or `abac.quicbaas.automatethethings.com/v1`, which are read the same. A document with any other name is refused, and the error gives both.
+   `apiVersion` is `iam.quicbaas.automatethethings.com/v1` or `abac.quicbaas.automatethethings.com/v1`, which are read the same. A document with any other name is refused, and the error gives both. A batch import that holds such a policy is refused whole. A policy already stored under an earlier name keeps applying: it is read under the current name, and its next write stores that name.
 
    ```bash
    quicbaas iam policy apply -f basic-access.yaml --tenant acme-corp

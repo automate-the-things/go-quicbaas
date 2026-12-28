@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 )
@@ -288,6 +289,52 @@ func TestStoredPolicy_FlaggedRecordDeniesItsTenant(t *testing.T) {
 	}
 	if err := authorize("t-a"); err != nil {
 		t.Fatalf("Authorize(t-a) after delete = %v; want allow", err)
+	}
+}
+
+// TestStoredPolicy_EarlierAPIVersionStillDenies pins the upgrade: a deny
+// policy stored under any earlier apiVersion loads, syncs into the node's ABAC
+// decorator and denies, over a platform-wide allow for the same request.
+func TestStoredPolicy_EarlierAPIVersionStillDenies(t *testing.T) {
+	const tenant = "acme"
+	for _, stored := range []string{
+		"iam.quicbaas.io/v1", "abac.quicbaas.io/v1", "quicbaas.io/v1", "iam/v1", "v1", "other/v1",
+	} {
+		t.Run(stored, func(t *testing.T) {
+			ctx := context.Background()
+			kv := qrdbsdk.NewMemoryKVStore()
+			storage := iam.NewBackendStorage(kv)
+			grant := abacTestPolicy("grant-alice", qrdbsdk.SystemTenantID, "alice", "**", iam.EffectAllow)
+			if err := storage.CreatePolicy(ctx, qrdbsdk.SystemTenantID, grant); err != nil {
+				t.Fatalf("CreatePolicy() error = %v", err)
+			}
+			deny := abacTestPolicy("deny-orders", tenant, "alice", "kv/orders", iam.EffectDeny)
+			deny.APIVersion = stored
+			record, err := json.Marshal(deny)
+			if err != nil {
+				t.Fatalf("Marshal() error = %v", err)
+			}
+			if err := kv.Put(ctx, iam.KeyPrefixTenant+tenant+iam.KeyPrefixPolicy+"deny-orders", record); err != nil {
+				t.Fatalf("Put() error = %v", err)
+			}
+
+			s, node := newABACTestServer(t, true)
+			tenants := &abacTestTenants{tenants: []*iam.Tenant{{ID: tenant}}}
+			if err := newQRDBABACSync(s, tenants, storage).Sync(ctx); err != nil {
+				t.Fatalf("Sync() error = %v", err)
+			}
+
+			authorize := func(resource string) error {
+				identity := &qrdbtransport.Identity{Subject: "alice", TenantID: tenant}
+				return node.Client().RBAC().Authorize(qrdbsdk.ContextWithTenant(ctx, tenant), identity, resource, "read")
+			}
+			if err := authorize("kv/invoices"); err != nil {
+				t.Fatalf("Authorize(kv/invoices) = %v; want the platform-wide allow", err)
+			}
+			if err := authorize("kv/orders"); err == nil || !strings.Contains(err.Error(), "deny-orders") {
+				t.Fatalf("Authorize(kv/orders) = %v; want a deny by deny-orders", err)
+			}
+		})
 	}
 }
 
