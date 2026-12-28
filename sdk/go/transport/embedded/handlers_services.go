@@ -110,6 +110,85 @@ func handleServicesUndeploy(ctx context.Context, svc service.QuicBaaS, req inter
 	return nil, servicesError("Undeploy", s.Undeploy(ctx, &service.ServiceNameRequest{Name: r.Name}))
 }
 
+// handleServicesDeployJob deploys a signed job.
+func handleServicesDeployJob(ctx context.Context, svc service.QuicBaaS, req interface{}) (interface{}, error) {
+	s, err := servicesOf(svc)
+	if err != nil {
+		return nil, err
+	}
+	r, ok := req.(*servicesclient.DeployJobRequest)
+	if !ok || r == nil || r.Job == nil {
+		return nil, NewInvalidRequestTypeError(servicesService, "DeployJob", "*services.DeployJobRequest", typeNameOf(req))
+	}
+	job := &serviceplane.SignedJob{Payload: r.Job.Payload, KeyID: r.Job.KeyID, Signature: r.Job.Signature}
+	rec, err := s.DeployJob(ctx, &service.DeployJobRequest{Job: job})
+	if err != nil {
+		return nil, servicesError("DeployJob", err)
+	}
+	return servicesJobRecord(rec)
+}
+
+func handleServicesUndeployJob(ctx context.Context, svc service.QuicBaaS, req interface{}) (interface{}, error) {
+	s, err := servicesOf(svc)
+	if err != nil {
+		return nil, err
+	}
+	r, ok := req.(*servicesclient.NameRequest)
+	if !ok || r == nil {
+		return nil, NewInvalidRequestTypeError(servicesService, "UndeployJob", "*services.NameRequest", typeNameOf(req))
+	}
+	return nil, servicesError("UndeployJob", s.UndeployJob(ctx, &service.ServiceNameRequest{Name: r.Name}))
+}
+
+func handleServicesGetJob(ctx context.Context, svc service.QuicBaaS, req interface{}) (interface{}, error) {
+	s, err := servicesOf(svc)
+	if err != nil {
+		return nil, err
+	}
+	r, ok := req.(*servicesclient.NameRequest)
+	if !ok || r == nil {
+		return nil, NewInvalidRequestTypeError(servicesService, "GetJob", "*services.NameRequest", typeNameOf(req))
+	}
+	rec, err := s.GetJob(ctx, &service.ServiceNameRequest{Name: r.Name})
+	if err != nil {
+		return nil, servicesError("GetJob", err)
+	}
+	return servicesJobRecord(rec)
+}
+
+func handleServicesListJobs(ctx context.Context, svc service.QuicBaaS, _ interface{}) (interface{}, error) {
+	s, err := servicesOf(svc)
+	if err != nil {
+		return nil, err
+	}
+	recs, err := s.ListJobs(ctx)
+	if err != nil {
+		return nil, servicesError("ListJobs", err)
+	}
+	out := make([]*servicesclient.JobRecord, 0, len(recs))
+	for _, rec := range recs {
+		job, err := servicesJobRecord(rec)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, job)
+	}
+	return out, nil
+}
+
+// servicesJobRecord converts a job record to the SDK's.
+func servicesJobRecord(rec *service.JobRecord) (*servicesclient.JobRecord, error) {
+	raw, err := json.Marshal(rec.Manifest)
+	if err != nil {
+		return nil, err
+	}
+	return &servicesclient.JobRecord{
+		Tenant: rec.Tenant, Name: rec.Name, Generation: rec.Generation, Runs: rec.Runs,
+		Grants: rec.Grants, SchedulerJob: rec.SchedulerJob,
+		CreatedAt: rec.CreatedAt, UpdatedAt: rec.UpdatedAt, KeyID: rec.KeyID, Manifest: raw,
+	}, nil
+}
+
 // servicesError answers a write the service's writer class refused as the
 // SDK's typed refusal, built from the plane's structured one; any other
 // error (nil included) passes unchanged to the transport's classifier.

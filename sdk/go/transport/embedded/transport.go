@@ -642,6 +642,11 @@ var unaryHandlers = map[string]handlerFunc{
 	servicesService + "/Resume":   servicesNameHandler("Resume", service.ServicesService.Resume),
 	servicesService + "/Restart":  servicesNameHandler("Restart", service.ServicesService.Restart),
 
+	servicesService + "/DeployJob":   handleServicesDeployJob,
+	servicesService + "/UndeployJob": handleServicesUndeployJob,
+	servicesService + "/GetJob":      handleServicesGetJob,
+	servicesService + "/ListJobs":    handleServicesListJobs,
+
 	// ObjectStorage operations
 	"quicbaas.ObjectStorage/PutObject":          handleObjPutObject,
 	"quicbaas.ObjectStorage/GetObject":          handleObjGetObject,
