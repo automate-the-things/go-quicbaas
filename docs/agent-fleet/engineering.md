@@ -299,6 +299,10 @@ fleet node does not start. Its startup error wraps
 
 - The node ID is `embedded-<hostname>`.
 - Transport is gRPC's in-memory bufconn.
+- Its certificate is public and may be on a disk; its private key may not.
+  Planned ([plan 1680](../plans/1680.md)): the key is a go-xkms key, in the TPM
+  where the node has one and otherwise in go-xkms's software backend, sealed
+  behind the barrier.
 - It has no mount keys of its own: it enforces the orchestrator's
   `orchestration.projects_root` and `orchestration.sandbox.allowed_mount_roots`,
   because otherwise a spawn over bufconn would bypass the control plane's

@@ -110,9 +110,17 @@ rotation: one refresh lineage per host, renewed by a human login about once a
 month. Placement owns this, because a host that cannot hold
 the credential cannot carry the role, however much room it has.
 
-- The credential is held in go-xkms KMS custody, reached through `sdk/go`. It is
-  not copied over SSH or tracked on a calendar. go-quicbaas keeps no credential
-  store of its own for it (SPEC [Boundaries](../SPEC.md#boundaries)).
+- The login is a go-xkms OIDC credential (go-xkms row `oidc-credentials`), one
+  for each account and host, reached through `sdk/go`. go-xkms alone redeems
+  the refresh token; the host gets the current access token. It is not copied
+  over SSH or tracked on a calendar. go-quicbaas keeps no credential store of
+  its own for it (SPEC [Boundaries](../SPEC.md#boundaries)).
+- The access token reaches the one host it is for (go-xkms row
+  `oidc-credential-release`, planned): the host's node certificate is the only
+  listed principal, and where the tenant requires attestation the token is
+  sealed to a key the host's evidence binds.
+- What a go-quicbaas unit may read of a tenant's credentials is stated by row
+  `system-units`. Placement gives no unit a right.
 - Adding an agent host is a declaration plus at most one human consent step:
   the login that starts the host's lineage, raised as a
   `PlacementConsentRequest` like any custody move.
@@ -339,14 +347,20 @@ For the owner or the CA. None is decided here.
    store, drift report and actuator sit beside the fleet registry and
    admission they read.
 8. **The custody seam's provider row.** Which go-xkms row holds per-host
-   AI-account credential custody with refresh rotation? Until one is named, the
-   `agent` role is reported, not actuated ([Credential custody](#credential-custody)).
+   AI-account credential custody with refresh rotation? **Answered**:
+   `oidc-credentials` holds and refreshes the login, and
+   `oidc-credential-release` gives its access token to the one host. Until the
+   second is pinned, the `agent` role is reported, not actuated
+   ([Credential custody](#credential-custody), [plan 1681](../plans/1681.md)).
 2. **Workload classes on main.** The archive classified `ci`, `review` and
    `agent` on a `WorkLease`. Main has no workload class on `SessionRecord`.
    What are the classes, and where is a session's class recorded?
    **Partly answered**: `SessionRecord.Role` records the spawn's role, which
-   separates `review` from `agent`. No session is recorded as `ci`, so that
-   class is still unobserved.
+   separates `review` from `agent`. **Answered** for `ci`: a run is recorded
+   once, by the session whose container runs the project's verification
+   commands and takes no turn. The record names its job and its host. A run on
+   a forge's own runner is not recorded. Planned:
+   [plan 1681](../plans/1681.md), slice `ci-class-on-the-session`.
 3. **Relocating a custody session.** Is "close, then re-spawn with strict
    affinity" an acceptable move for a persistent agent session, or does a
    consented move need workspace and session hand-off (like the account
