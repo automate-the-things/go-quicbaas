@@ -12,9 +12,11 @@ RUN set -eu; \
     go mod init build.local/trivy; \
     go get "github.com/aquasecurity/trivy/cmd/trivy@${TRIVY_VERSION}"; \
     set -- ${GO_TOOL_DEPENDENCY_FLOORS}; \
+    floors=""; \
     for floor do \
-      if go list -m "${floor%@*}" >/dev/null 2>&1; then go get "$floor"; fi; \
+      if go list -m "${floor%@*}" >/dev/null 2>&1; then floors="$floors $floor"; fi; \
     done; \
+    if [ -n "$floors" ]; then go get $floors; fi; \
     go get "github.com/aquasecurity/trivy/cmd/trivy@${TRIVY_VERSION}"; \
     go build -ldflags "-s -w -X github.com/aquasecurity/trivy/pkg/version/app.ver=${TRIVY_VERSION#v}" -o /out/trivy github.com/aquasecurity/trivy/cmd/trivy; \
     cd /; go clean -modcache; rm -rf "$tmp"; \
