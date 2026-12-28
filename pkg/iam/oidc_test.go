@@ -368,7 +368,7 @@ func TestOIDCAuthorize(t *testing.T) {
 		wantErr bool
 		errCode string
 		// direct marks an error that must not be redirected
-		// (draft-ietf-oauth-v2-1-16 §4.1.2.1).
+		// (draft-ietf-oauth-v2-1-18 §4.1.2.1).
 		direct bool
 	}{
 		{
@@ -1358,7 +1358,7 @@ func TestErrPKCEPlainMethodNotAllowed(t *testing.T) {
 	}
 }
 
-// TestOIDCAuthorizeRequiresCodeChallengeMethod pins draft-ietf-oauth-v2-1-16
+// TestOIDCAuthorizeRequiresCodeChallengeMethod pins draft-ietf-oauth-v2-1-18
 // §4.1.1: code_challenge_method is REQUIRED, so a request that omits it is
 // refused with ErrPKCEMethodRequired instead of defaulting to S256.
 func TestOIDCAuthorizeRequiresCodeChallengeMethod(t *testing.T) {

@@ -295,7 +295,7 @@ func TestIAMHandler_Authorize_MissingClientID(t *testing.T) {
 }
 
 // A missing response_type from a validated client is redirected to the
-// client (draft-ietf-oauth-v2-1-16 §4.1.2.1), not answered with a 400.
+// client (draft-ietf-oauth-v2-1-18 §4.1.2.1), not answered with a 400.
 func TestIAMHandler_Authorize_MissingResponseType(t *testing.T) {
 	handler := setupAuthorizeHandler(t)
 
