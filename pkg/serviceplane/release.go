@@ -20,7 +20,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"strings"
 )
 
@@ -128,13 +127,8 @@ func (k Keyring) VerifyRelease(sr *SignedRelease) (*Release, error) {
 		return nil, &SignatureError{KeyID: sr.KeyID, Reason: "signature mismatch"}
 	}
 	var r Release
-	dec := json.NewDecoder(bytes.NewReader(sr.Payload))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&r); err != nil {
-		return nil, &ReleaseError{Field: "release", Reason: "does not decode: " + err.Error()}
-	}
-	if !errors.Is(dec.Decode(&struct{}{}), io.EOF) {
-		return nil, &ReleaseError{Field: "release", Reason: "trailing data after the release"}
+	if err := decodeStrict(sr.Payload, &r, "release", releaseRefusal); err != nil {
+		return nil, err
 	}
 	if r.Signed != nil {
 		return nil, &ReleaseError{Field: "signed", Reason: "a signed release does not carry an envelope"}

@@ -4,9 +4,7 @@ import (
 	"bytes"
 	"crypto"
 	"encoding/json"
-	"errors"
 	"fmt"
-	"io"
 	"strconv"
 	"strings"
 	"time"
@@ -214,13 +212,8 @@ func (k Keyring) VerifyJob(sj *SignedJob) (*JobManifest, error) {
 // included, refuses it.
 func decodeJobManifest(payload []byte) (*JobManifest, error) {
 	var j JobManifest
-	dec := json.NewDecoder(bytes.NewReader(payload))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&j); err != nil {
-		return nil, &ManifestError{Field: "job", Reason: "does not decode: " + err.Error()}
-	}
-	if !errors.Is(dec.Decode(&struct{}{}), io.EOF) {
-		return nil, &ManifestError{Field: "job", Reason: "trailing data after the job"}
+	if err := decodeStrict(payload, &j, "job", manifestRefusal); err != nil {
+		return nil, err
 	}
 	if err := checkJobLimits(payload); err != nil {
 		return nil, err

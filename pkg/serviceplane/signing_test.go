@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"reflect"
 	"testing"
 )
 
@@ -67,6 +68,47 @@ func TestSign_EveryKindSignsItsDomainAndItsJSON(t *testing.T) {
 			}
 			if !ed25519.Verify(pub, append([]byte(k.domain), body...), env.Signature) {
 				t.Fatal("the signature does not cover the domain and the payload")
+			}
+		})
+	}
+}
+
+// Each kind's verifier refuses a signed payload that does not decode
+// strictly, with the error type and the text of its own kind.
+func TestVerify_EveryKindDecodesStrictly(t *testing.T) {
+	pub, key, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ring := Keyring{"k1": pub}
+	verify := map[string]func(Envelope) error{
+		"manifest": func(e Envelope) error { sm := SignedManifest(e); _, err := ring.Verify(&sm); return err },
+		"job":      func(e Envelope) error { sj := SignedJob(e); _, err := ring.VerifyJob(&sj); return err },
+		"release":  func(e Envelope) error { sr := SignedRelease(e); _, err := ring.VerifyRelease(&sr); return err },
+	}
+	refusal := func(name, reason string) error {
+		if name == "release" {
+			return &ReleaseError{Field: name, Reason: reason}
+		}
+		return &ManifestError{Field: name, Reason: reason}
+	}
+	for _, k := range signedKinds() {
+		t.Run(k.name, func(t *testing.T) {
+			good, err := json.Marshal(k.object)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, tc := range []struct{ name, payload, reason string }{
+				{"unknown field", `{"surprise":1}`, `does not decode: json: unknown field "surprise"`},
+				{"empty", "", "does not decode: EOF"},
+				{"trailing data", string(good) + "{}", "trailing data after the " + k.name},
+			} {
+				sig := ed25519.Sign(key, append([]byte(k.domain), tc.payload...))
+				err := verify[k.name](Envelope{Payload: []byte(tc.payload), KeyID: "k1", Signature: sig})
+				want := refusal(k.name, tc.reason)
+				if !reflect.DeepEqual(err, want) {
+					t.Errorf("%s: error %v, want %v", tc.name, err, want)
+				}
 			}
 		})
 	}
