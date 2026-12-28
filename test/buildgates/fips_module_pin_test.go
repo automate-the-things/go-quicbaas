@@ -518,7 +518,7 @@ func TestFIPSCheckScript(t *testing.T) {
 	t.Setenv("STUB_INFO", info)
 	t.Setenv("STUB_RC", "0")
 	run := func(args ...string) (string, error) {
-		out, err := exec.Command("sh", append([]string{script}, args...)...).CombinedOutput() // #nosec G204 -- the repo's script, test-owned arguments
+		out, err := exec.Command("sh", append([]string{script}, args...)...).CombinedOutput()
 		return string(out), err
 	}
 	for _, tc := range cases {
@@ -580,7 +580,7 @@ func TestFIPSCheckScriptPrintsThePin(t *testing.T) {
 			dir := t.TempDir()
 			writeFIPSFile(t, filepath.Join(dir, "scripts", "check.sh"), script, 0o600)
 			writeFIPSFile(t, filepath.Join(dir, "pkg", "version", "toolchain.mk"), tc.mk, 0o600)
-			cmd := exec.Command("sh", filepath.Join(dir, "scripts", "check.sh"), "--pin") // #nosec G204 -- a copy of the repo's script in a test directory
+			cmd := exec.Command("sh", filepath.Join(dir, "scripts", "check.sh"), "--pin")
 			cmd.Dir = t.TempDir()
 			out, err := cmd.Output()
 			if got := strings.TrimSpace(string(out)); got != tc.want || (err == nil) != (tc.want != "") {
