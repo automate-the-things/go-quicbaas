@@ -20,7 +20,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
+	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
 )
 
 // startSealEnabledServer starts a whole server whose system barrier the given
@@ -57,9 +57,10 @@ func TestDefaultVolumePool_FreshDataDirectoryRegistersATenantBarrier(t *testing.
 
 	_, err = srv.rawQRDBTenantServicer().CreateTenant(ctx, "acme", "acme", qrdbtenant.IsolationPrefix)
 	require.NoError(t, err)
-	owner := tenantctx.WithTenant(qrdbsdk.WithIdentity(ctx, &qrdbsdk.Identity{
-		Subject: "acme-admin", TenantID: "acme", Roles: []string{"admin"},
-	}), "acme")
+	// The barrier service reads the subject the transport verified, and
+	// go-qrdb reads its own identity: the authentication middleware sets both.
+	identity := &qrdbsdk.Identity{Subject: "acme-admin", TenantID: "acme", Roles: []string{"admin"}}
+	owner := auth.ContextWithIdentitySubject(qrdbsdk.WithIdentity(ctx, identity))
 	barriers := srv.buildTenantBarrierService()
 	require.NotNil(t, barriers)
 	_, err = barriers.TenantBarrierInit(owner, "acme", []byte("acme-barrier-passphrase"), 0, 0, "passphrase")
