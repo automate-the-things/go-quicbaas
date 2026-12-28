@@ -86,7 +86,11 @@ func (r Records) get(ctx context.Context, key string) ([]byte, error) {
 		if !ok {
 			return nil, nil
 		}
-		return []byte(value.(string)), nil
+		stored, ok := value.(string)
+		if !ok {
+			return nil, errors.New(errors.ErrStorage, recordOp, "the deletion protection record cannot be read")
+		}
+		return []byte(stored), nil
 	}
 	data, err := r.KV.Get(ctx, key)
 	if err != nil {

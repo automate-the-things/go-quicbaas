@@ -342,6 +342,17 @@ func TestRecords_UnreadableRecord(t *testing.T) {
 	}
 }
 
+// A value in Memory that is not a record keeps the key, with force too.
+func TestRecords_ForeignValueInMemory(t *testing.T) {
+	ctx := context.Background()
+	r := Records{Memory: &sync.Map{}}
+	r.Memory.Store(RecordKey("k"), 1)
+	_, err := r.Protected(ctx, "k", false)
+	requireCode(t, err, errors.ErrStorage)
+	_, err = r.AllowDelete(ctx, getterFunc(existingKey), "k", true)
+	requireCode(t, err, errors.ErrStorage)
+}
+
 // A key the manager does not know is left to the delete, which reports it.
 func TestRecords_AllowDeleteOfMissingKey(t *testing.T) {
 	ctx := context.Background()
