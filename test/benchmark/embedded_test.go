@@ -19,6 +19,7 @@ import (
 	"go/parser"
 	"go/token"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -31,6 +32,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/server"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	quicbaas "github.com/jeremyhahn/go-quicbaas/sdk/go"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/batch"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/cache"
 )
 
@@ -154,6 +156,34 @@ func (s *embeddedServer) populate(tb testing.TB, first uint64, count int, data [
 		size := min(populateBatchSize, count-done)
 		require.NoError(tb, s.putBatch(context.Background(), first+uint64(done), size, data), "store the keys after %d", done)
 	}
+}
+
+// warm reads count keys that start at 0 into the cache. A batch write does not
+// add its keys to the cache, so populate alone leaves them out of it.
+func (s *embeddedServer) warm(tb testing.TB, count int) {
+	tb.Helper()
+	for id := range uint64(count) {
+		if _, err := s.getCached(context.Background(), id); err != nil {
+			tb.Fatalf("read key %d into the cache: %v", id, err)
+		}
+	}
+}
+
+// setCache sets how many entries the cache of the server holds and how long an
+// entry added from now on lives.
+func (s *embeddedServer) setCache(tb testing.TB, size int, ttl time.Duration) {
+	tb.Helper()
+	_, err := s.client.Cache().UpdateCacheConfig(context.Background(), &cache.UpdateCacheConfigRequest{L1Size: &size, L1TTL: &ttl})
+	require.NoError(tb, err, "set the size and the TTL of the cache")
+}
+
+// replace overwrites the key id through an atomic batch, which drops the key
+// from the cache of the server. A put would store the new value there.
+func (s *embeddedServer) replace(ctx context.Context, id uint64, data []byte) error {
+	_, err := s.client.Batch().Execute(ctx, &batch.BatchRequest{Operations: []batch.BatchOperation{
+		{Type: batch.OpPut, EntityType: benchEntityType, Key: strconv.FormatUint(id, 10), Value: data},
+	}})
+	return err
 }
 
 // clearCache empties the cache of the server.
@@ -302,9 +332,38 @@ func TestEmbeddedServerCountsCacheReads(t *testing.T) {
 	hits, misses = reads(s.get)
 	require.Equal(t, []uint64{0, 0}, []uint64{hits, misses}, "a read from the store")
 
+	require.NoError(t, s.replace(ctx, 1, []byte("value")))
+	hits, misses = reads(s.getCached)
+	require.Equal(t, []uint64{0, 1}, []uint64{hits, misses}, "a cached read after an atomic batch")
+
 	s.clearCache(t)
 	hits, misses = reads(s.getCached)
 	require.Equal(t, []uint64{0, 1}, []uint64{hits, misses}, "a cached read after the cache is cleared")
+}
+
+// TestEmbeddedServerAppliesTheCacheSettings: the size and the TTL that
+// setCache sets govern the running cache, so a benchmark that varies them
+// measures the values it names.
+func TestEmbeddedServerAppliesTheCacheSettings(t *testing.T) {
+	const size, numKeys = 10, 25
+	s := startEmbeddedServer(t)
+	s.populate(t, 0, numKeys, []byte("value"))
+	s.clearCache(t)
+
+	s.setCache(t, size, time.Minute)
+	before := s.cacheStats(t)
+	s.warm(t, numKeys)
+	after := s.cacheStats(t)
+	require.EqualValues(t, size, after.MaxSize)
+	require.EqualValues(t, size, after.Size)
+	require.EqualValues(t, numKeys-size, after.Evictions-before.Evictions, "a full cache evicts one entry for each new one")
+
+	s.setCache(t, size, time.Nanosecond)
+	s.clearCache(t)
+	s.warm(t, 1)
+	before = s.cacheStats(t)
+	s.warm(t, 1)
+	require.EqualValues(t, 1, s.cacheStats(t).Misses-before.Misses, "an expired entry is a miss")
 }
 
 // TestEmbeddedServerNewKeysAreNotReused: a benchmark that needs keys nobody
@@ -324,6 +383,7 @@ func TestBenchmarksCallTheServer(t *testing.T) {
 	for _, name := range []string{
 		"bench_single_key_test.go",
 		"bench_concurrent_test.go",
+		"bench_cache_test.go",
 	} {
 		t.Run(name, func(t *testing.T) {
 			file, err := parser.ParseFile(token.NewFileSet(), name, nil, parser.ParseComments)
