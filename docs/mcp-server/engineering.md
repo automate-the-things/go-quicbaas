@@ -64,7 +64,7 @@ go-qrdb's MCP server, with the permissions from `MCPToolPermissions()`.
   name;
 - `xkms.*` tools other than `xkms.ca.*`: go-xkms's module serves those.
 
-That is 491 tools in a default build and 496 with the `rag` tag.
+That is 488 tools in a default build and 493 with the `rag` tag.
 
 ## Tool naming: the rule and its exceptions
 
