@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -15,13 +16,13 @@ import (
 
 // testProfile is a small seccomp profile in the form of the OCI runtime
 // specification.
-func testProfile() *specs.LinuxSeccomp {
-	return &specs.LinuxSeccomp{
-		DefaultAction: specs.ActErrno,
-		Architectures: []specs.Arch{specs.ArchX86_64},
-		Syscalls: []specs.LinuxSyscall{
-			{Names: []string{"read", "write", "exit_group"}, Action: specs.ActAllow},
-			{Names: []string{"personality"}, Action: specs.ActAllow, Args: []specs.LinuxSeccompArg{{Index: 0, Value: 8, Op: specs.OpEqualTo}}},
+func testProfile() *SeccompProfile {
+	return &SeccompProfile{
+		DefaultAction: "SCMP_ACT_ERRNO",
+		Architectures: []string{"SCMP_ARCH_X86_64"},
+		Syscalls: []SeccompSyscall{
+			{Names: []string{"read", "write", "exit_group"}, Action: "SCMP_ACT_ALLOW"},
+			{Names: []string{"personality"}, Action: "SCMP_ACT_ALLOW", Args: []SeccompArg{{Index: 0, Value: 8, Op: "SCMP_CMP_EQ"}}},
 		},
 	}
 }
@@ -236,6 +237,42 @@ func TestPolicy_SeccompProfileDigest(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, fmt.Sprintf("sha256:%x", sha256.Sum256(raw)), p.SeccompProfileDigest())
 
-	p.SeccompProfile.DefaultAction = specs.ActAllow
+	p.SeccompProfile.DefaultAction = "SCMP_ACT_ALLOW"
 	assert.NotEqual(t, validPolicy().SeccompProfileDigest(), p.SeccompProfileDigest())
+}
+
+// jsonForm lists the JSON fields of a struct, with those of the structs in
+// it, in order.
+func jsonForm(typ reflect.Type) []string {
+	for typ.Kind() == reflect.Pointer || typ.Kind() == reflect.Slice {
+		typ = typ.Elem()
+	}
+	if typ.Kind() != reflect.Struct {
+		return []string{typ.Kind().String()}
+	}
+	var out []string
+	for i := range typ.NumField() {
+		f := typ.Field(i)
+		for _, inner := range jsonForm(f.Type) {
+			out = append(out, f.Type.Kind().String()+" "+string(f.Tag)+" "+inner)
+		}
+	}
+	return out
+}
+
+func TestSeccompProfile_HasTheFormOfTheOCIRuntimeSpecification(t *testing.T) {
+	assert.Equal(t, jsonForm(reflect.TypeFor[specs.LinuxSeccomp]()), jsonForm(reflect.TypeFor[SeccompProfile]()))
+
+	for _, a := range []specs.LinuxSeccompAction{
+		specs.ActKill, specs.ActKillProcess, specs.ActKillThread, specs.ActTrap, specs.ActErrno,
+		specs.ActTrace, specs.ActAllow, specs.ActLog, specs.ActNotify,
+	} {
+		assert.True(t, knownSeccompAction(string(a)), a)
+	}
+	for _, op := range []specs.LinuxSeccompOperator{
+		specs.OpNotEqual, specs.OpLessThan, specs.OpLessEqual, specs.OpEqualTo,
+		specs.OpGreaterEqual, specs.OpGreaterThan, specs.OpMaskedEqual,
+	} {
+		assert.True(t, knownSeccompOperator(string(op)), op)
+	}
 }

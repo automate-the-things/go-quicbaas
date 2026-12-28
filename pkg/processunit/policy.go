@@ -12,8 +12,6 @@ import (
 	"slices"
 	"sort"
 	"strings"
-
-	specs "github.com/opencontainers/runtime-spec/specs-go"
 )
 
 // policyDigestDomain separates the process policy digest from every other
@@ -45,6 +43,35 @@ type Path struct {
 	Writable bool   `json:"writable"`
 }
 
+// SeccompProfile is a seccomp profile in the JSON form of the OCI runtime
+// specification (linux.seccomp), field for field. It is declared here so
+// that a program that embeds the policy engine needs no further module.
+type SeccompProfile struct {
+	DefaultAction    string           `json:"defaultAction"`
+	DefaultErrnoRet  *uint            `json:"defaultErrnoRet,omitempty"`
+	Architectures    []string         `json:"architectures,omitempty"`
+	Flags            []string         `json:"flags,omitempty"`
+	ListenerPath     string           `json:"listenerPath,omitempty"`
+	ListenerMetadata string           `json:"listenerMetadata,omitempty"`
+	Syscalls         []SeccompSyscall `json:"syscalls,omitempty"`
+}
+
+// SeccompSyscall is a rule of a seccomp profile.
+type SeccompSyscall struct {
+	Names    []string     `json:"names"`
+	Action   string       `json:"action"`
+	ErrnoRet *uint        `json:"errnoRet,omitempty"`
+	Args     []SeccompArg `json:"args,omitempty"`
+}
+
+// SeccompArg is a condition of a rule on one argument of the system call.
+type SeccompArg struct {
+	Index    uint   `json:"index"`
+	Value    uint64 `json:"value"`
+	ValueTwo uint64 `json:"valueTwo,omitempty"`
+	Op       string `json:"op"`
+}
+
 // Policy is the policy of a process unit: the only source of its
 // capabilities, seccomp profile, uid and gid, paths and network, and the
 // ceiling of its resources.
@@ -52,7 +79,7 @@ type Policy struct {
 	Capabilities []string
 	// SeccompProfile is the profile itself, in the form of the OCI runtime
 	// specification.
-	SeccompProfile *specs.LinuxSeccomp
+	SeccompProfile *SeccompProfile
 	RunAsUser      int64
 	RunAsGroup     int64
 	Limits         Resources
@@ -74,14 +101,14 @@ type policyResources struct {
 // policyWire is the document's form. The ids are pointers so that a policy
 // that names none is refused instead of read as id 0.
 type policyWire struct {
-	Capabilities   []string            `json:"capabilities"`
-	SeccompProfile *specs.LinuxSeccomp `json:"seccomp_profile"`
-	RunAsUser      *int64              `json:"run_as_user"`
-	RunAsGroup     *int64              `json:"run_as_group"`
-	Limits         policyResources     `json:"limits"`
-	Paths          []Path              `json:"paths"`
-	Network        Network             `json:"network"`
-	HoldsProcesses bool                `json:"holds_processes"`
+	Capabilities   []string        `json:"capabilities"`
+	SeccompProfile *SeccompProfile `json:"seccomp_profile"`
+	RunAsUser      *int64          `json:"run_as_user"`
+	RunAsGroup     *int64          `json:"run_as_group"`
+	Limits         policyResources `json:"limits"`
+	Paths          []Path          `json:"paths"`
+	Network        Network         `json:"network"`
+	HoldsProcesses bool            `json:"holds_processes"`
 }
 
 func (p Policy) wire() policyWire {
@@ -194,7 +221,7 @@ func validatePaths(paths []Path) error {
 // maxSeccompArg is the index of the last argument of a system call.
 const maxSeccompArg = 5
 
-func validateSeccompProfile(sp *specs.LinuxSeccomp) error {
+func validateSeccompProfile(sp *SeccompProfile) error {
 	const field = "policy.seccomp_profile"
 	if sp == nil {
 		return fieldErr(field, "is required")
@@ -222,19 +249,19 @@ func validateSeccompProfile(sp *specs.LinuxSeccomp) error {
 	return nil
 }
 
-func knownSeccompAction(a specs.LinuxSeccompAction) bool {
+func knownSeccompAction(a string) bool {
 	switch a {
-	case specs.ActKill, specs.ActKillProcess, specs.ActKillThread, specs.ActTrap, specs.ActErrno,
-		specs.ActTrace, specs.ActAllow, specs.ActLog, specs.ActNotify:
+	case "SCMP_ACT_KILL", "SCMP_ACT_KILL_PROCESS", "SCMP_ACT_KILL_THREAD", "SCMP_ACT_TRAP", "SCMP_ACT_ERRNO",
+		"SCMP_ACT_TRACE", "SCMP_ACT_ALLOW", "SCMP_ACT_LOG", "SCMP_ACT_NOTIFY":
 		return true
 	}
 	return false
 }
 
-func knownSeccompOperator(op specs.LinuxSeccompOperator) bool {
+func knownSeccompOperator(op string) bool {
 	switch op {
-	case specs.OpNotEqual, specs.OpLessThan, specs.OpLessEqual, specs.OpEqualTo,
-		specs.OpGreaterEqual, specs.OpGreaterThan, specs.OpMaskedEqual:
+	case "SCMP_CMP_NE", "SCMP_CMP_LT", "SCMP_CMP_LE", "SCMP_CMP_EQ",
+		"SCMP_CMP_GE", "SCMP_CMP_GT", "SCMP_CMP_MASKED_EQ":
 		return true
 	}
 	return false
