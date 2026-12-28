@@ -491,6 +491,33 @@ func TestListAllVectors_DirectUpdateOfKeptVectorRestarts(t *testing.T) {
 	assert.Greater(t, f.getCalls, 1500, "the first verification failed and a second one ran")
 }
 
+// TestListAllVectors_TrackedSwapDuringVerifyRestarts: a tracked writer
+// deletes an already-verified vector and inserts another while the scan
+// re-reads the kept vectors. The count holds, but the write revision moved,
+// so the scan starts over and returns the namespace after the swap.
+func TestListAllVectors_TrackedSwapDuringVerifyRestarts(t *testing.T) {
+	f := newFakeScanVectorClient(1500)
+	var s vectorScanSnapshots
+	swapped := false
+	f.getHook = func(f *fakeScanVectorClient, id uint64) {
+		if swapped || f.getCalls < 2 {
+			return
+		}
+		swapped = true
+		done := s.beginWrite("ns")
+		f.ids = append(append([]uint64(nil), f.ids[1:]...), 1501)
+		done()
+	}
+
+	all, err := listAllVectors(context.Background(), f, &qrdbtransport.ListVectorsRequest{Namespace: "ns"}, &s)
+	require.NoError(t, err)
+	require.Len(t, all, 1500)
+	for i, v := range all {
+		require.Equal(t, uint64(i+2), v.ID, "index %d", i)
+	}
+	assert.Greater(t, f.getCalls, 1500, "a second verification ran")
+}
+
 // TestListAllVectors_VerifyStopsOnCanceledContext ends the context during
 // the verification re-reads: the scan returns the context's error.
 func TestListAllVectors_VerifyStopsOnCanceledContext(t *testing.T) {
