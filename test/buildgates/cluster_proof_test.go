@@ -348,6 +348,25 @@ func TestClusterConfigEnablesFixturePIVLogin(t *testing.T) {
 	}
 }
 
+// TestClusterConfigServesTheSealedWindowOnEveryInterface: a node starts sealed
+// and the deployment proof unseals it through its published port, so the
+// sealed window must listen beyond the container's loopback. The YAML file has
+// to say so: quicbaasd reads QUICBAAS_SERVER_SEALED_BIND_HOST only when the
+// file has the key.
+func TestClusterConfigServesTheSealedWindowOnEveryInterface(t *testing.T) {
+	var config map[string]any
+	if err := yaml.Unmarshal([]byte(readRepoFile(t, "test", "integration", "quicbaas-cluster.yaml")), &config); err != nil {
+		t.Fatalf("parse quicbaas-cluster.yaml: %v", err)
+	}
+	server, ok := config["server"].(map[string]any)
+	if !ok {
+		t.Fatalf("quicbaas-cluster.yaml has no server block")
+	}
+	if got := server["sealed_bind_host"]; got != "0.0.0.0" {
+		t.Errorf("server.sealed_bind_host = %v, want 0.0.0.0: a published port cannot reach a sealed node on loopback", got)
+	}
+}
+
 // TestClusterProofKeepsTheTenantForTheNextPhase checks that the formation
 // phase keeps its tenant and hands its tenant operator to the leader-stop
 // phase, which runs as another go test process.
