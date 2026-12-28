@@ -113,7 +113,6 @@ func (m *mockSDKClient) Query() quicbaas.QueryClient {
 
 func (m *mockSDKClient) Batch() quicbaas.BatchClient                           { return nil }
 func (m *mockSDKClient) Transaction() quicbaas.TransactionClient               { return nil }
-func (m *mockSDKClient) Cluster() quicbaas.ClusterClient                       { return nil }
 func (m *mockSDKClient) Health() quicbaas.HealthClient                         { return nil }
 func (m *mockSDKClient) Operations() quicbaas.OperationsClient                 { return nil }
 func (m *mockSDKClient) Cache() quicbaas.CacheClient                           { return nil }

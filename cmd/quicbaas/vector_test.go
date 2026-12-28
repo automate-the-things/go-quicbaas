@@ -25,7 +25,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/jeremyhahn/go-quicbaas/pkg/cli"
 	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	quicbaas "github.com/jeremyhahn/go-quicbaas/sdk/go"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/auth"
@@ -864,8 +863,6 @@ func (m *mockSDKClientWithVector) Transaction() quicbaas.TransactionClient { ret
 
 func (m *mockSDKClientWithVector) Query() quicbaas.QueryClient { return nil }
 
-func (m *mockSDKClientWithVector) Cluster() quicbaas.ClusterClient { return nil }
-
 func (m *mockSDKClientWithVector) Health() quicbaas.HealthClient { return nil }
 
 func (m *mockSDKClientWithVector) Operations() quicbaas.OperationsClient { return nil }
@@ -982,31 +979,6 @@ func TestEmbeddedServerShutdownNotStarted(t *testing.T) {
 // Cluster Command Tests
 // =============================================================================
 
-func TestClusterStatusCommandOutputFormatsCoverage(t *testing.T) {
-	t.Run("table output with empty nodes", func(t *testing.T) {
-		status := &cli.ClusterStatusResponse{
-			Healthy:    true,
-			LeaderID:   1,
-			NodeCount:  0,
-			ReadyNodes: 0,
-			Nodes:      []cli.NodeInfo{},
-		}
-
-		err := printClusterStatusTableCLI(status)
-		require.NoError(t, err)
-	})
-
-	t.Run("fallback to JSON for non-CLI type", func(t *testing.T) {
-		status := map[string]interface{}{
-			"healthy": true,
-			"nodes":   []string{"node1", "node2"},
-		}
-
-		err := printClusterStatusTableCLI(status)
-		require.NoError(t, err)
-	})
-}
-
 // =============================================================================
 // Rebalance Command Tests
 // =============================================================================
@@ -1035,7 +1007,7 @@ func TestRebalanceStartCommandFlagsCoverage(t *testing.T) {
 	require.NotNil(t, cmd)
 
 	// Check command-specific flags exist (--address and --timeout are global flags in main.go)
-	flags := []string{"target-imbalance", "max-concurrent", "min-keys", "dry-run", "rate-limit", "output", "follow"}
+	flags := []string{"target-imbalance", "max-moves", "dry-run", "output"}
 	for _, flag := range flags {
 		f := cmd.Flags().Lookup(flag)
 		assert.NotNil(t, f, "flag %s should exist", flag)
@@ -1047,9 +1019,6 @@ func TestRebalanceStatusCommandFlagsCoverage(t *testing.T) {
 	require.NotNil(t, cmd)
 
 	// Verify command-specific flags exist (--address and --timeout are global flags in main.go)
-	operationFlag := cmd.Flags().Lookup("operation")
-	assert.NotNil(t, operationFlag)
-
 	outputFlag := cmd.Flags().Lookup("output")
 	assert.NotNil(t, outputFlag)
 }
@@ -1253,8 +1222,6 @@ func (m *testSDKClientForVector) Batch() quicbaas.BatchClient { return nil }
 func (m *testSDKClientForVector) Transaction() quicbaas.TransactionClient { return nil }
 
 func (m *testSDKClientForVector) Query() quicbaas.QueryClient { return nil }
-
-func (m *testSDKClientForVector) Cluster() quicbaas.ClusterClient { return nil }
 
 func (m *testSDKClientForVector) Health() quicbaas.HealthClient { return nil }
 
