@@ -41,7 +41,6 @@ import (
 	"math/big"
 	"net"
 	"net/url"
-	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -621,9 +620,6 @@ type Name struct {
 // Kind answers name.
 func (*Name) Kind() serviceplane.GrantKind { return serviceplane.GrantName }
 
-// slotLabel is the DNS label a slot must be to form a slot host.
-var slotLabel = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
-
 // Grant registers the name at the slot host of the slot the instance runs
 // in (serviceplane.SlotHost) under the domain, with the first port:
 // <name>.<tenant>.<domain>:<port> for the deployed instance and
@@ -644,7 +640,7 @@ func (g *Name) Grant(ctx context.Context, m *serviceplane.Manifest, prior string
 		return "", err
 	}
 	slot := serviceplane.SlotOf(ctx)
-	if slot != "" && !slotLabel.MatchString(slot) {
+	if slot != "" && !serviceplane.IsDNSLabel(slot) {
 		return "", &ConfigError{Kind: serviceplane.GrantName, Reason: "slot is not a DNS label"}
 	}
 	// The name points at the endpoint the launch published the instance
