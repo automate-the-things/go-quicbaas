@@ -168,6 +168,42 @@ func (c *waitingCtx) Done() <-chan struct{} {
 	return c.Context.Done()
 }
 
+// A unit whose mode says it does not notify is ready once its process runs,
+// and the node's default watchdog does not apply to it; a unit of the default
+// mode still has to send READY=1.
+func TestSupervisor_UnitWithoutNotifyIsReadyWhenItRuns(t *testing.T) {
+	const readyTimeout, watchdog = 20 * time.Second, 3 * time.Second
+	quiet, silent := fakeUnit("quiet"), fakeUnit("silent")
+	quiet.Command, quiet.Readiness = fakeSilent, ReadyOnStart
+	silent.Command = fakeSilent
+	s, clock, launcher := fakeNode(t, Config{
+		Units:            []Definition{quiet, silent},
+		ReadyTimeout:     readyTimeout,
+		WatchdogInterval: watchdog,
+		RestartBudget:    1,
+	})
+	require.NoError(t, s.Start(testCtx(t), "quiet"))
+	child := launcher.next(t, "quiet")
+
+	started := make(chan error, 1)
+	go func() { started <- s.Start(testCtx(t), "silent") }()
+	launcher.next(t, "silent")
+	clock.fire(t, readyTimeout)
+	clock.fire(t, testBackoff)
+	launcher.next(t, "silent")
+	clock.fire(t, readyTimeout)
+	var spent *RestartBudgetExhaustedError
+	require.ErrorAs(t, <-started, &spent)
+	var launch *UnitLaunchError
+	require.ErrorAs(t, spent.Last, &launch, "a unit that must notify was ready without READY=1")
+
+	state, err := s.Status("quiet")
+	require.NoError(t, err)
+	assert.Equal(t, Running, state)
+	assert.False(t, child.hasExited(), "the unit that does not notify was stopped")
+	launcher.notLaunched(t, "quiet")
+}
+
 // A unit left down by its budget starts again with a whole budget and the
 // first backoff.
 func TestSupervisor_StartAfterBudgetResets(t *testing.T) {
