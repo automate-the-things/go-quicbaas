@@ -16,6 +16,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -26,11 +27,15 @@ import (
 const (
 	entrypointPassphrase = "stand-in-passphrase"
 	entrypointRefusal    = "Error: init: invalid member in shard 1: one keypair cannot be two members of a shard"
+
+	// The two texts of init the entrypoint reads.
+	entrypointBarrierText = "barrier initialized strategy=passphrase"
+	entrypointRefusalText = "one keypair cannot be two members of a shard"
 )
 
 // standInDaemon plays quicbaasd: each call appends its command to $CALLS. init
-// writes a barrier unless INIT_BARRIER is "no", prints a credential and
-// INIT_ERROR, and exits with INIT_EXIT. Any other command records its
+// writes a barrier unless INIT_BARRIER is "no" and logs it as INIT_LOG, prints a
+// credential and INIT_ERROR, and exits with INIT_EXIT. Any other command records its
 // environment and arguments.
 const standInDaemon = `#!/bin/sh
 echo "$1" >>"$CALLS"
@@ -40,7 +45,7 @@ if [ "$1" = init ]; then
 	if [ "${INIT_BARRIER:-yes}" = yes ]; then
 		mkdir -p "$QUICBAAS_STORAGE_DATA_DIR/seal"
 		echo barrier >"$QUICBAAS_STORAGE_DATA_DIR/seal/000002.log"
-		echo "INFO barrier initialized strategy=passphrase hardware_backed=false"
+		echo "INFO ${INIT_LOG:-barrier initialized strategy=passphrase} hardware_backed=false"
 	fi
 	echo "recovery-key-stand-in"
 	[ -z "${INIT_ERROR:-}" ] || echo "$INIT_ERROR"
@@ -140,19 +145,50 @@ func TestNodeEntrypoint_ClusterMemberStopsAfterTheBarrier(t *testing.T) {
 }
 
 // A failed init ends the container with a message, and the daemon never starts.
+// The message names each text the entrypoint did not find, so a daemon that
+// words one of them another way is told apart from a barrier that was not made.
 func TestNodeEntrypoint_FailedInitEndsTheContainer(t *testing.T) {
 	cluster := []string{"QUICBAAS_RAFT_NODE_ID=1", "QUICBAAS_RAFT_JOIN_ADDRESSES=1=a:1,2=b:2,3=c:3"}
-	for name, env := range map[string][]string{
-		"exit 1 with a barrier and another error": append([]string{"INIT_EXIT=1", "INIT_ERROR=Error: init: stand-in failure"}, cluster...),
-		"the member refusal without a barrier":    append([]string{"INIT_EXIT=1", "INIT_BARRIER=no", "INIT_ERROR=" + entrypointRefusal}, cluster...),
-		"exit 0 without a barrier":                {"INIT_BARRIER=no"},
+	for name, tc := range map[string]struct {
+		env     []string
+		missing []string
+	}{
+		"exit 1 with a barrier and another error": {
+			append([]string{"INIT_EXIT=1", "INIT_ERROR=Error: init: stand-in failure"}, cluster...),
+			[]string{entrypointRefusalText},
+		},
+		"the member refusal without a barrier": {
+			append([]string{"INIT_EXIT=1", "INIT_BARRIER=no", "INIT_ERROR=" + entrypointRefusal}, cluster...),
+			[]string{entrypointBarrierText},
+		},
+		"exit 0 without a barrier": {[]string{"INIT_BARRIER=no"}, []string{entrypointBarrierText}},
+		"a changed barrier text": {
+			append([]string{"INIT_EXIT=1", "INIT_LOG=barrier ready strategy=passphrase", "INIT_ERROR=" + entrypointRefusal}, cluster...),
+			[]string{entrypointBarrierText},
+		},
+		"a changed refusal text": {
+			append([]string{"INIT_EXIT=1", "INIT_ERROR=Error: init: a keypair is used twice in a shard"}, cluster...),
+			[]string{entrypointRefusalText},
+		},
+		"both texts changed": {
+			append([]string{"INIT_EXIT=1", "INIT_LOG=barrier ready", "INIT_ERROR=Error: init: a keypair is used twice"}, cluster...),
+			[]string{entrypointBarrierText, entrypointRefusalText},
+		},
+		"another exit code with both texts": {
+			append([]string{"INIT_EXIT=2", "INIT_ERROR=" + entrypointRefusal}, cluster...), nil,
+		},
+		"exit 1 of a node with no peers": {[]string{"INIT_EXIT=1", "INIT_ERROR=" + entrypointRefusal}, nil},
 	} {
 		t.Run(name, func(t *testing.T) {
 			r := newEntrypointRun(t)
-			out, err := r.start(append(env, "QUICBAAS_CERT_DIR="+r.dataDir, "QUICBAAS_TEST_SEAL_PASSPHRASE="+entrypointPassphrase)...)
+			out, err := r.start(append(tc.env, "QUICBAAS_CERT_DIR="+r.dataDir, "QUICBAAS_TEST_SEAL_PASSPHRASE="+entrypointPassphrase)...)
 			require.Error(t, err)
 			assert.Equal(t, "init", r.read(""), "the daemon must not start")
 			assert.Contains(t, out, "quicbaasd init did not initialise the barrier in "+r.dataDir)
+			for _, text := range []string{entrypointBarrierText, entrypointRefusalText} {
+				named := strings.Contains(out, "'"+text+"'")
+				assert.Equal(t, slices.Contains(tc.missing, text), named, "the message on %q: %s", text, out)
+			}
 			assert.NotContains(t, out, "recovery-key-stand-in")
 			assert.NotContains(t, out, entrypointPassphrase)
 		})
