@@ -22,6 +22,7 @@ import (
 	stderrors "errors"
 	"sort"
 	"strconv"
+	"strings"
 	"time"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
@@ -674,7 +675,7 @@ func (r *ToolRegistry) registerPolicyTools() {
 				},
 				"policy": map[string]interface{}{
 					"type":        "object",
-					"description": "Policy document with rules and conditions",
+					"description": "Policy document {apiVersion, kind, metadata, spec}, or {name, description, labels, priority} with either spec_yaml or rules. Each rule has name, effect (allow or deny), priority, actions, resources, and the conditions when and unless, lists of {expression}",
 				},
 			},
 			"required": []string{"tenant_id", "policy"},
@@ -2176,8 +2177,12 @@ func (r *ToolRegistry) executeIAMPolicyCreate(ctx context.Context, args map[stri
 
 // buildPolicyFromSDKFormat constructs an iam.Policy from SDK-format fields.
 // The SDK sends {name, spec_yaml, description, enabled, ...} instead of the
-// server format {apiVersion, kind, metadata, spec}.
+// server format {apiVersion, kind, metadata, spec}. The policy's rules come
+// from spec_yaml or from rules, a list in the document's own spec.rules shape.
 func buildPolicyFromSDKFormat(policyRaw map[string]interface{}, tenantID string) (*iam.Policy, string, error) {
+	if _, ok := policyRaw["rules"]; ok {
+		return buildPolicyFromStructuredRules(policyRaw, tenantID)
+	}
 	if err := refuseUntranslatedPolicyKeys(policyRaw); err != nil {
 		return nil, "", err
 	}
@@ -2199,6 +2204,82 @@ func buildPolicyFromSDKFormat(policyRaw map[string]interface{}, tenantID string)
 		policy.Metadata.Name = name
 	}
 	return policy, name, nil
+}
+
+// buildPolicyFromStructuredRules constructs an iam.Policy from an SDK-format
+// policy that carries rules instead of spec_yaml.
+func buildPolicyFromStructuredRules(policyRaw map[string]interface{}, tenantID string) (*iam.Policy, string, error) {
+	if specYAML, ok := policyRaw["spec_yaml"]; ok && specYAML != "" {
+		return nil, "", api.NewInvalidFormatMessageError("policy.rules", "set spec_yaml or rules, not both")
+	}
+	rest := make(map[string]interface{}, len(policyRaw))
+	for key, value := range policyRaw {
+		if key != "rules" {
+			rest[key] = value
+		}
+	}
+	if err := refuseUntranslatedPolicyKeys(rest); err != nil {
+		return nil, "", err
+	}
+	rules, err := decodeStructuredRules(policyRaw["rules"])
+	if err != nil {
+		return nil, "", err
+	}
+	name, _ := policyRaw["name"].(string)
+	desc, _ := policyRaw["description"].(string)
+	return &iam.Policy{
+		APIVersion: "v1",
+		Kind:       "Policy",
+		Metadata: iam.PolicyMetadata{
+			Name:        name,
+			Tenant:      tenantID,
+			Description: desc,
+			Labels:      getStringMap(policyRaw, "labels"),
+			Priority:    getInt(policyRaw, "priority"),
+		},
+		Spec: iam.PolicySpec{Rules: rules},
+	}, name, nil
+}
+
+// decodeStructuredRules decodes a rules argument strictly: a key the engine's
+// rule does not define, and a condition that says nothing, is refused, since
+// a rule stored without it would permit more than its author wrote. The
+// engine judges the rest, a nested condition included.
+func decodeStructuredRules(raw interface{}) ([]iam.Rule, error) {
+	data, err := json.Marshal(raw)
+	if err != nil {
+		return nil, api.NewInvalidFormatError("policy.rules", err)
+	}
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	var rules []iam.Rule
+	if err := decoder.Decode(&rules); err != nil {
+		return nil, api.NewInvalidFormatError("policy.rules", err)
+	}
+	if len(rules) == 0 {
+		return nil, api.NewRequiredFieldError("policy.rules")
+	}
+	for i := range rules {
+		at := "policy.rules[" + strconv.Itoa(i) + "]."
+		if err := refuseEmptyConditions(at+"when", rules[i].When); err != nil {
+			return nil, err
+		}
+		if err := refuseEmptyConditions(at+"unless", rules[i].Unless); err != nil {
+			return nil, err
+		}
+	}
+	return rules, nil
+}
+
+// refuseEmptyConditions refuses a condition list with an entry that sets
+// nothing.
+func refuseEmptyConditions(field string, conditions []iam.Condition) error {
+	for i, c := range conditions {
+		if strings.TrimSpace(c.Expression) == "" && len(c.And) == 0 && len(c.Or) == 0 && c.Not == nil {
+			return api.NewRequiredFieldError(field + "[" + strconv.Itoa(i) + "].expression")
+		}
+	}
+	return nil
 }
 
 // sdkPolicyKeys are the SDK-format policy keys the MCP policy tools
