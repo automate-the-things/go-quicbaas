@@ -159,8 +159,6 @@ func connectSecretsClient(t *testing.T, mock *secretsMockServer) (*Client, *grpc
 	return client, srv
 }
 
-// TestClientSecrets_HappyPath exercises the proto-build + response-mapping path
-// of every secrets RPC against a mock server returning success.
 // TestClientSecrets_ListCarriesPrefixAndCursor: the list message has no prefix
 // field, so the prefix travels in the filter and the caller's map is not changed.
 func TestClientSecrets_ListCarriesPrefixAndCursor(t *testing.T) {
@@ -181,6 +179,8 @@ func TestClientSecrets_ListCarriesPrefixAndCursor(t *testing.T) {
 	assert.Equal(t, map[string]string{"owner": "ops"}, filter)
 }
 
+// TestClientSecrets_HappyPath exercises the proto-build + response-mapping path
+// of every secrets RPC against a mock server returning success.
 func TestClientSecrets_HappyPath(t *testing.T) {
 	client, srv := setupConnectedSecretsClient(t, false)
 	defer srv.Stop()
