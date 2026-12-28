@@ -1903,70 +1903,68 @@ export interface BootstrapBundleResponse {
     /** Optional metadata describing how the bundle was verified. */
     metadata?: Record<string, string>;
 }
+export type ClusterShardHealth = 'healthy' | 'no-leader' | 'lagging' | 'unloaded' | 'error' | 'recovering' | 'snapshotting';
 export interface ClusterShard {
     shard_id: number;
+    replica_id: number;
     leader_id: number;
-    state: string;
+    term: number;
+    is_leader: boolean;
+    is_observer: boolean;
+    is_witness: boolean;
+    state_machine_type_name?: string;
+    pending?: number;
+    nodes: Record<string, string>;
+    health: ClusterShardHealth;
+    last_applied?: number;
 }
 export interface ClusterStatusResponse {
-    node_id: number;
-    raft_address?: string;
-    leader_id?: string;
-    total_nodes?: number;
-    shards?: ClusterShard[];
-    healthy: boolean;
-    timestamp: string;
-}
-/**
- * ClusterNodeInfo is one cluster member as GET /api/v1/cluster/nodes reports
- * it, and the leader inside ClusterLeaderResponse. Mirrors the Go REST
- * rest.ClusterNodeInfo.
- */
-export interface ClusterNodeInfo {
-    node_id: number;
-    address: string;
+    node_id: string;
     raft_address: string;
     is_leader: boolean;
-    health_status: string;
-    version: string;
-    uptime_seconds: number;
+    leader_id: number;
+    shard_count: number;
+    is_draining: boolean;
+    shards: ClusterShard[];
 }
-export interface ClusterLeaderResponse {
-    leader: ClusterNodeInfo;
-    timestamp: string;
+export interface ClusterPeer {
+    replica_id: number;
+    address: string;
+    is_leader: boolean;
 }
-export interface ShardLeaderResponse {
+export interface ClusterShardPeers {
     shard_id: number;
     leader_id: number;
-    leader_address?: string;
-    term?: number;
-    valid: boolean;
+    peers: ClusterPeer[];
 }
-export interface RebalanceRequest {
-    strategy?: string;
-    target_shard_count?: number;
+export interface ClusterPeersResponse {
+    shards: ClusterShardPeers[];
 }
-export interface RebalanceResponse {
-    operation_id: string;
-    started: boolean;
+export interface ClusterTopologyShard {
+    shard_id: number;
+    replica_id: number;
+    is_leader: boolean;
+    leader_id: number;
+    nodes: Record<string, string>;
+}
+export interface ClusterTopologyResponse {
+    node_id: string;
+    raft_address: string;
+    shard_count: number;
+    shards: ClusterTopologyShard[];
+}
+export interface ClusterAddMemberRequest {
+    shard_id: number;
+    replica_id: number;
+    address: string;
+    identity?: string;
+}
+export interface ClusterRemoveMemberRequest {
+    shard_id: number;
+    replica_id: number;
+}
+export interface ClusterMembershipResponse {
     status: string;
-    timestamp: string;
-}
-export interface RebalanceStatusResponse {
-    operation_id?: string;
-    status: string;
-    shards_moved?: number;
-    total_shards?: number;
-    percent_complete: number;
-    elapsed_time: number;
-    timestamp: string;
-}
-export interface RebalancePlanResponse {
-    current_shards: number;
-    target_shards: number;
-    strategy: string;
-    estimated_time: number;
-    timestamp: string;
 }
 export interface MigrationRequest {
     source_shard_id: number;

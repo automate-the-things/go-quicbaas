@@ -2869,8 +2869,8 @@ export interface Client {
    */
   readonly ceremony: CeremonyClient;
   /**
-   * cluster exposes the Raft cluster control plane (status today; membership
-   * and rebalance writes when a caller needs them). Path: /api/v1/cluster.
+   * cluster reads and changes the node's Raft membership through go-qrdb's
+   * node routes, and runs shard migrations (/api/v1/cluster/migrate/).
    */
   readonly cluster: ClusterClient;
   /** Path: /api/v1/backups */

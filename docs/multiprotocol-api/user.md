@@ -13,7 +13,7 @@ This document provides comprehensive documentation for all QuicBaaS services, th
    - [Transaction Service](#transaction-service)
    - [Query Service](#query-service)
 2. [Cluster Services](#cluster-services)
-   - [Cluster Service](#cluster-service)
+   - [Cluster membership and rebalancing](#cluster-membership-and-rebalancing)
    - [Health Service](#health-service)
    - [Operations Service](#operations-service)
    - [Cache Service](#cache-service)
@@ -116,11 +116,12 @@ Secondary index queries and scans.
 
 ## Cluster Services
 
-### Cluster Membership and Rebalance
+### Cluster membership and rebalancing
 
-go-qrdb's own membership and rebalance services list a shard's members and
-leader, add and remove members, and plan and run a rebalance. The CLI commands
-`quicbaas cluster status` and `quicbaas rebalance` use them.
+The service layer has no cluster service. go-qrdb serves membership and
+rebalancing; the Go SDK reaches them through `ClusterMgmt().QRDBCluster()`, and
+the CLI through `quicbaas cluster status` and `quicbaas rebalance`. See
+[cluster/api.md](../cluster/api.md).
 
 ---
 
@@ -140,7 +141,7 @@ Health checks and liveness probes.
 
 ### Operations Service
 
-Migration, rebalancing, and upgrade operations.
+Migration, node replacement, and upgrade operations.
 
 **Source:** `pkg/service/service.go`
 
