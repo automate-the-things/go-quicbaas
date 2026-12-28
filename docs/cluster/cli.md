@@ -10,10 +10,11 @@ global connection flags: `--address`, `--transport` (`grpc`, `rest`, `quic`,
 
 | Verb | What it does today |
 |---|---|
-| `cluster status` | Reads the live cluster from the server. |
+| `cluster status` | Reads one shard's members and leader from the server. |
 | `node add`, `remove`, `replace`, `list` | Work on an empty list inside the CLI process. They never contact a server and change no cluster. |
-| `rebalance start`, `plan` | Ask the server to start a rebalance. The server returns an operation ID and moves nothing. |
-| `rebalance status` | Always answers not found. |
+| `rebalance start` | Plans a rebalance and runs the plan through go-qrdb. |
+| `rebalance plan` | Shows the plan. Nothing moves. |
+| `rebalance status` | Shows how evenly the shards are spread. |
 | `upgrade start`, `status` | Record and read a job. No node is upgraded. |
 
 To change Raft membership, use the REST, gRPC, MCP or SDK call: see
@@ -21,19 +22,24 @@ To change Raft membership, use the REST, gRPC, MCP or SDK call: see
 
 ## quicbaas cluster status
 
-Shows cluster status and node information.
+Shows the members and the leader of one shard.
 
 | Flag | Type | Default | Effect |
 |---|---|---|---|
+| `--shard` | uint64 | `1` | The shard to read; `1` is the system shard. |
 | `--output` | string | `table` | `table` or `json`. |
 
-The table shows cluster health, leader ID, node counts, each node and the Raft
-groups. Health is not measured: every member the server lists is counted as
-ready.
+The table shows the shard, its leader, and each replica's ID, address and role.
+Node health is not reported. The JSON fields are `shard_id`, `shard_present`,
+`leader_id`, `has_leader` and `members` (`replica_id`, `address`, `leader`).
+
+A node without Raft (`quicbaasd start`) has no system shard: the command says so,
+sets `shard_present` to `false` and exits 0. Any other shard the node does not
+have is an error.
 
 ```bash
 quicbaas cluster status --address kms.example.com:9443
-quicbaas cluster status --address kms.example.com:9443 --output json --timeout 10s
+quicbaas cluster status --address kms.example.com:9443 --shard 2 --output json --timeout 10s
 ```
 
 ## quicbaas node
@@ -63,50 +69,53 @@ quicbaas node list --output json
 
 ## quicbaas rebalance
 
+The three verbs call go-qrdb's rebalance service. A `--target-imbalance` outside
+0 to 1, or a negative `--max-moves`, is refused before the server is contacted.
+
 ### rebalance start
 
-Sends a start request with the strategy `round_robin` and prints the operation
-ID.
+Makes a plan, prints its moves, runs it, and prints the moves completed and
+failed, the duration and the imbalance after it. The command waits for the
+result; there is no operation ID.
 
 | Flag | Type | Default | Effect |
 |---|---|---|---|
-| `--target-imbalance` | float | `0.1` | Printed; not sent to the server. |
-| `--max-concurrent` | int | `2` | Printed; not sent to the server. |
-| `--min-keys` | int64 | `1000` | Printed; not sent to the server. |
-| `--rate-limit` | int | `10240` | KB/s. Printed; not sent to the server. |
-| `--dry-run` | bool | `false` | Printed; the start request is still sent. |
-| `--follow` | bool | `false` | Polls the status until the global `--timeout`; the status is never found. |
+| `--target-imbalance` | float | `0.1` | Tolerated imbalance, as a fraction from 0 to 1. |
+| `--max-moves` | int | `0` | Most shard moves in the plan; `0` is no limit. |
+| `--dry-run` | bool | `false` | Print the plan without running it. |
 | `--output` | string | `table` | `table` or `json`. |
 
 ```bash
-quicbaas rebalance start --address kms.example.com:9443
+quicbaas rebalance start --address kms.example.com:9443 --max-moves 5
 ```
 
 ### rebalance status
 
+Prints the balance report: for each node its shard count, leader count, keys and
+bytes, then the imbalance and the hotspots.
+
 | Flag | Type | Default | Effect |
 |---|---|---|---|
-| `--operation` | string | none, required | Operation ID from `rebalance start`. |
 | `--output` | string | `table` | `table` or `json`. |
 
-The server keeps no rebalance operation, so the command fails with not found.
-
 ```bash
-quicbaas rebalance status --operation rebalance-<id>
+quicbaas rebalance status --output json
 ```
 
 ### rebalance plan
 
-Sends the same start request as `rebalance start` and prints its operation ID.
-It shows no moves.
+Prints the plan that `rebalance start` would run, as `rebalance start --dry-run`
+does: the present imbalance, the estimated duration, and each move with its
+shard, source, target and estimated bytes.
 
 | Flag | Type | Default | Effect |
 |---|---|---|---|
-| `--target-imbalance` | float | `0.1` | Printed; not sent to the server. |
-| `--output` | string | `table` | Accepted; not used. |
+| `--target-imbalance` | float | `0.1` | Tolerated imbalance, as a fraction from 0 to 1. |
+| `--max-moves` | int | `0` | Most shard moves in the plan; `0` is no limit. |
+| `--output` | string | `table` | `table` or `json`. |
 
 ```bash
-quicbaas rebalance plan
+quicbaas rebalance plan --target-imbalance 0.05
 ```
 
 ## quicbaas upgrade

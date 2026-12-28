@@ -153,8 +153,9 @@ the store or the membership keeps the last good set.
 
 - It does not discover peers or change `raft.join_addresses` for you.
 - It does not measure node or shard health.
-- It does not move data, drain, create shards or upgrade nodes. Those calls
-  exist and do no work: see [api.md](api.md).
+- It does not migrate data, drain, replace or upgrade nodes. Those calls exist
+  and do no work: see [api.md](api.md). go-qrdb creates shards and moves them
+  between nodes.
 
 Registration of application service instances is a different feature: see
 [service-registry](../service-registry/architecture.md).

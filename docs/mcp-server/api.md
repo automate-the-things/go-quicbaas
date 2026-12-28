@@ -286,13 +286,8 @@ base64 `value`. They have no `entityType`, `id` or `expectedVersion`.
 
 ### Cluster and operations
 
-- `quicbaas_cluster_status` — cluster status
-- `quicbaas_get_leader` — shard leader
-- `quicbaas_add_node`, `quicbaas_remove_node`, `quicbaas_replace_node`,
-  `quicbaas_upgrade_node` — shard membership and rolling upgrade
-- `quicbaas_create_shard` — create a shard
-- `quicbaas_rebalance_cluster`, `quicbaas_rebalance_status` — rebalance and
-  its progress
+- `quicbaas_replace_node`, `quicbaas_upgrade_node` — node replacement and
+  rolling upgrade
 - `quicbaas_migrate_data`, `quicbaas_migration_progress` — data migration and
   its progress
 - `quicbaas_backup_*` — create, list, restore, verify and delete backups

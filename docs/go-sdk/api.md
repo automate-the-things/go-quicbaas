@@ -127,9 +127,9 @@ client, err := quicbaas.NewClient("host", quicbaas.WithHostSocket())
 
 | Group | Methods |
 |---|---|
-| `Client` | `CoreData()`, `ClusterMgmt()`, `Security()`, `Identity()`, `Search()`, `Storage()`, `Async()`, `AI()`, `BarrierCeremonyMgmt()`, `TenantMgmtService()`, `Compute()`, `KV()`, `Batch()`, `Transaction()`, `Query()`, `Cluster()`, `Health()`, `Operations()`, `Cache()`, `Vector()`, `TimeSeries()`, `Backup()`, `ObjectStorage()`, `ObjectStorageAdmin()`, `ObjectTransfer()`, `ParameterStore()`, `Scheduler()`, `Messaging()`, `Embedding()`, `Ollama()`, `RAG()`, `Project()`, `SDLC()`, `Prompts()`, `PolicyDocuments()`, `Agents()`, `Account()`, `Orchestrator()`, `SealStore()`, `TenantMgmt()`, `CustodianGroup()`, `Share()`, `QRDBMembership()`, `QRDBRebalance()`, `Registry()`, `Services()`, `DataStore()`, `QRDBData()`, `Transport()`, `Close()` |
+| `Client` | `CoreData()`, `ClusterMgmt()`, `Security()`, `Identity()`, `Search()`, `Storage()`, `Async()`, `AI()`, `BarrierCeremonyMgmt()`, `TenantMgmtService()`, `Compute()`, `KV()`, `Batch()`, `Transaction()`, `Query()`, `Health()`, `Operations()`, `Cache()`, `Vector()`, `TimeSeries()`, `Backup()`, `ObjectStorage()`, `ObjectStorageAdmin()`, `ObjectTransfer()`, `ParameterStore()`, `Scheduler()`, `Messaging()`, `Embedding()`, `Ollama()`, `RAG()`, `Project()`, `SDLC()`, `Prompts()`, `PolicyDocuments()`, `Agents()`, `Account()`, `Orchestrator()`, `SealStore()`, `TenantMgmt()`, `CustodianGroup()`, `Share()`, `QRDBMembership()`, `QRDBRebalance()`, `Registry()`, `Services()`, `DataStore()`, `QRDBData()`, `Transport()`, `Close()` |
 | `CoreData()` | `KV()`, `Batch()`, `Transaction()`, `Query()` |
-| `ClusterMgmt()` | `Cluster()`, `Health()`, `Operations()`, `Cache()`, `Registry()`, `QRDBCluster()`, `Services()` |
+| `ClusterMgmt()` | `Health()`, `Operations()`, `Cache()`, `Registry()`, `QRDBCluster()`, `Services()` |
 | `Security()` | `Auth()`, `KMS()`, `Secrets()`, `Crypto()`, `Certificate()`, `CertificateExt()`, `DEK()`, `DynamicSecrets()`, `RBAC()`, `SealStore()`, `TenantDEK()`, `ACME()`, `Trust()`, `Attestation()`, `TPMPolicy()`, `SSH()`, `Barrier()`, `Ceremony()`, `Credentials()`, `QRDBAudit()`, `SecretResolver()` |
 | `Identity()` | `IAM()` |
 | `Search()` | `Vector()`, `TimeSeries()`, `QRDBTimeSeries()` |
@@ -291,18 +291,14 @@ type Client interface {
 
 ### cluster
 
-`client.Cluster()`: Cluster status and membership.
+`client.ClusterMgmt().QRDBCluster()`: go-qrdb's membership and rebalance clients. It returns `*qrdbcluster.Clients` (package `sdk/go/qrdbcluster`):
 
-```go
-type Client interface {
-    Status(ctx context.Context) (*ClusterStatus, error)
-    Nodes(ctx context.Context) (*NodesResponse, error)
-    AddNode(ctx context.Context, req *AddNodeRequest) error
-    RemoveNode(ctx context.Context, req *RemoveNodeRequest) error
-    RebalanceCluster(ctx context.Context, req *RebalanceClusterRequest) (*RebalanceClusterResponse, error)
-    GetRebalanceProgress(ctx context.Context, req *GetRebalanceProgressRequest) (*GetRebalanceProgressResponse, error)
-}
-```
+| Field | Methods |
+|---|---|
+| `Membership` | `Members`, `Leader`, `LeaderEndpoint`, `AddReplica`, `RemoveReplica`, `WatchMembership` |
+| `Rebalance` | `GetShardStats`, `CreateRebalancePlan`, `ExecuteRebalance`, `GetImbalanceReport` |
+
+`Rebalance` is nil when the transport has no rebalance service. What each transport serves: [cluster/api.md](../cluster/api.md).
 
 ### crypto
 

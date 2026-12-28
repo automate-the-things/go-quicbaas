@@ -65,34 +65,41 @@ Tell the running cluster about the node, once for each shard, then start the new
 node with `raft.join: true`. `$TOKEN` holds your bearer token.
 
 ```bash
-curl -X POST https://kms.example.com:8443/api/v1/cluster/nodes/ \
+curl -X POST https://kms.example.com:8443/membership/add \
   -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
-  -d '{"shard_id":1,"node_id":4,"address":"node4.example.com:63000","identity":"spki:<sha256-hex>"}'
+  -d '{"shard_id":1,"replica_id":4,"address":"node4.example.com:63000","identity":"spki:<sha256-hex>"}'
 ```
 
 ## Remove a node
 
+Remove it from each shard it is a member of:
+
 ```bash
-curl -X DELETE "https://kms.example.com:8443/api/v1/cluster/nodes/4?shard_id=1" \
-  -H "Authorization: Bearer $TOKEN"
+curl -X POST https://kms.example.com:8443/membership/remove \
+  -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"shard_id":1,"replica_id":4}'
 ```
 
 Do not remove nodes until fewer than a majority are left.
 
 ## Replace a failed node
 
-This adds the new node and removes the old one on every shard the old one held:
+[Add the new node](#add-a-node) under a new ID, then
+[remove the failed one](#remove-a-node), on every shard the failed node held.
+
+## Balance the shards
 
 ```bash
-curl -X PUT https://kms.example.com:8443/api/v1/cluster/nodes/2/replace \
-  -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
-  -d '{"replacement_node_id":5,"replacement_address":"node5.example.com:63000","replacement_identity":"spki:<sha256-hex>"}'
+quicbaas rebalance plan --address node1.example.com:9443
+quicbaas rebalance start --address node1.example.com:9443
 ```
+
+`plan` shows the moves and changes nothing; `start` makes them.
 
 ## Not available yet
 
 `quicbaas node add`, `remove`, `replace` and `list` do not reach a server.
-Rebalance, data migration and node upgrade calls are accepted and do no work.
+Node replace, data migration and node upgrade calls are accepted and do no work.
 See [cli.md](cli.md) and [api.md](api.md).
 
 ## Troubleshooting
