@@ -44,15 +44,16 @@ git log -p $opts | grep -q 'gh[p]_[0-9a-f]\{36\}' || exit 0
 echo '[{"File":"src/notes.txt","StartLine":1,"RuleID":"stand-in"}]' > "$report"
 exit 1
 STAND_IN
+RUN git config --system transfer.credentialsInUrl die
 RUN mkdir -p /etc/quicbaas/gitleaks && touch /etc/quicbaas/gitleaks/gitleaks.toml /etc/quicbaas/gitleaks/.gitleaksignore
 `
 
 // hookInstructions are the worker image's own instructions that install the
-// hooks, from the first script to git's system configuration.
+// hooks, from the first script to the check of git's system configuration.
 func hookInstructions(t *testing.T) string {
 	t.Helper()
 	const first = "COPY --chown=root:root --chmod=0555 <<'END_COMMON' "
-	const last = "    git config --system core.hooksPath " + softwarefactoryworker.HooksDir + "\n"
+	const last = "    if git config --system --get core.hooksPath; then exit 1; fi\n"
 	dockerfile := string(softwarefactoryworker.Dockerfile)
 	require.Equal(t, 1, strings.Count(dockerfile, first))
 	require.Equal(t, 1, strings.Count(dockerfile, last))

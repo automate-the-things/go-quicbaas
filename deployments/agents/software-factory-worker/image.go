@@ -357,10 +357,21 @@ const DevcacheEnvSHA256 = "54ebcd1955daa328f31ebe8c93b50b71fcb9489a4a45a0a2986c5
 const GitleaksGuardDir = "/etc/quicbaas/gitleaks"
 
 // HooksDir is the root-owned directory of the image's profile hooks. The
-// system core.hooksPath names it, so git runs its pre-commit in every
-// repository of the image. The Dockerfile writes it from hooks/ beside this
-// file, which is the source.
+// image's git does not read it by itself: the runner names it as core.hooksPath
+// in the environment of an ai-native worker (pkg/sdlc/worker_hooks_env.go). The
+// Dockerfile writes it from hooks/ beside this file, which is the source.
 const HooksDir = "/etc/quicbaas/hooks"
+
+// RepositoryHooks are the git hooks HooksDir hands on to the repository's own
+// hook of the same name, which core.hooksPath hides. Each is a link to
+// pre-commit, which does the same after the profile hooks. push-to-checkout and
+// proc-receive are not here: git acts differently when it finds one.
+var RepositoryHooks = []string{
+	"applypatch-msg", "pre-applypatch", "post-applypatch", "pre-merge-commit", "prepare-commit-msg",
+	"commit-msg", "post-commit", "pre-rebase", "post-checkout", "post-merge",
+	"post-rewrite", "pre-push", "pre-auto-gc", "reference-transaction", "post-index-change",
+	"pre-receive", "update", "post-receive", "post-update", "sendemail-validate",
+}
 
 // ClaudeManagedSettings is the root-owned settings file Claude Code reads. It
 // holds the edit hooks and nothing else.

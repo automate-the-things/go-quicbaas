@@ -74,13 +74,22 @@ func TestDockerfile_InstallsTheHooksReadOnly(t *testing.T) {
 	for _, line := range []string{
 		"chown -R root:root " + HooksDir + " " + filepath.Dir(ClaudeManagedSettings) + ";",
 		"chmod 0755 /etc/quicbaas " + HooksDir + " " + filepath.Dir(ClaudeManagedSettings) + ";",
-		"git config --system core.hooksPath " + HooksDir + "\n",
+		"if git config --system --get core.hooksPath; then exit 1; fi\n",
 	} {
 		at := strings.Index(dockerfile, line)
 		require.Positive(t, at, line)
 		assert.Less(t, at, user, line)
 	}
-	assert.Equal(t, 1, strings.Count(dockerfile, "core.hooksPath "+HooksDir))
+	// Only the runner names the hooks, and only to an ai-native worker: a
+	// setting of the image would hide every other project's own hooks.
+	assert.NotContains(t, dockerfile, "core.hooksPath "+HooksDir)
+	// Each other hook git could look for hands on to the repository's own.
+	_, loop, found := strings.Cut(dockerfile, "    for name in applypatch-msg ")
+	require.True(t, found)
+	names, body, found := strings.Cut("applypatch-msg "+loop, "; do")
+	require.True(t, found)
+	assert.Equal(t, RepositoryHooks, strings.Fields(strings.ReplaceAll(names, "\\\n", " ")))
+	assert.True(t, strings.HasPrefix(body, " \\\n        ln -s pre-commit \""+HooksDir+"/$name\"; \\\n    done; "), "the names are not linked")
 	assert.Contains(t, dockerfile, "\n      "+LabelHooks+`="`+strings.Join(Hooks, " ")+`" \`+"\n")
 }
 

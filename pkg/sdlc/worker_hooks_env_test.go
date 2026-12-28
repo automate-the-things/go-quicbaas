@@ -17,6 +17,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -134,6 +135,100 @@ func TestWorkerHooksEnv_AnUnreadableIssueFailsTheSpawn(t *testing.T) {
 	}
 }
 
+// A run with no binding is refused with an error and never a panic.
+func TestWorkerHooksEnv_ARunWithNoBindingIsRefused(t *testing.T) {
+	unbound, _ := hooksEnvRun()
+	unbound.attempt.binding = nil
+	idle, _ := hooksEnvRun()
+	idle.attempt = nil
+	for name, run := range map[string]*runnerRun{"no binding": unbound, "no attempt": idle} {
+		var invalid *InvalidInputError
+		if env, err := run.workerHooksEnv(context.Background()); !errors.As(err, &invalid) || invalid.Field != "binding" || env != nil {
+			t.Errorf("%s: env = %v, err = %v, want the binding refused", name, env, err)
+		}
+		invalid = nil
+		if req, err := run.spawnRequest(context.Background()); !errors.As(err, &invalid) || invalid.Field != "binding" || req != nil {
+			t.Errorf("%s: spawn request = %v, err = %v, want the binding refused", name, req, err)
+		}
+	}
+}
+
+func TestAddGitConfig_KeepsWhatIsThere(t *testing.T) {
+	env := map[string]string{}
+	for _, key := range []string{"a.one", "b.two"} {
+		if err := addGitConfig(env, key, "value of "+key); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if want := map[string]string{
+		"GIT_CONFIG_COUNT": "2",
+		"GIT_CONFIG_KEY_0": "a.one", "GIT_CONFIG_VALUE_0": "value of a.one",
+		"GIT_CONFIG_KEY_1": "b.two", "GIT_CONFIG_VALUE_1": "value of b.two",
+	}; !maps.Equal(env, want) {
+		t.Errorf("env = %v, want %v", env, want)
+	}
+	if err := addGitConfig(map[string]string{"GIT_CONFIG_COUNT": "x"}, "a.one", "v"); err == nil {
+		t.Error("a count that is no number was accepted")
+	}
+}
+
+// TestRunner_OnlyAnAINativeWorkersGitReadsTheProfileHooks: the image sets no
+// core.hooksPath, so a project of any other profile keeps its own hooks. The
+// setting goes beside the module policy's rewrite and never over it.
+func TestRunner_OnlyAnAINativeWorkersGitReadsTheProfileHooks(t *testing.T) {
+	const rewrite = "https://github.com/acme/"
+	for name, tc := range map[string]struct {
+		profile SDLCProfile
+		modules bool
+		want    map[string]string
+	}{
+		"standard": {ProfileStandard, false, map[string]string{}},
+		"standard with modules": {ProfileStandard, true, map[string]string{
+			"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_VALUE_0": rewrite,
+		}},
+		"ai-native": {ProfileAINative, false, map[string]string{
+			"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "core.hooksPath", "GIT_CONFIG_VALUE_0": softwarefactoryworker.HooksDir,
+		}},
+		"ai-native with modules": {ProfileAINative, true, map[string]string{
+			"GIT_CONFIG_COUNT": "2", "GIT_CONFIG_VALUE_0": rewrite,
+			"GIT_CONFIG_KEY_1": "core.hooksPath", "GIT_CONFIG_VALUE_1": softwarefactoryworker.HooksDir,
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			settings := func(b *ProjectBinding) {
+				oneRound(b)
+				if tc.modules {
+					b.Modules.RewritePrefix = rewrite
+				}
+			}
+			rig := hookProofRig(t, settings)
+			if tc.profile == ProfileAINative {
+				rebindAINative(t, rig, settings)
+			}
+			// How the run ends is not what is judged here.
+			runErr := rig.runner.Run(context.Background(), rig.job(t))
+			if len(rig.agents.spawns) == 0 {
+				t.Fatalf("nothing was spawned: %v", runErr)
+			}
+			got := map[string]string{}
+			for key, value := range rig.agents.spawns[0].Env {
+				if key == "GIT_CONFIG_KEY_0" && tc.modules {
+					if !strings.HasPrefix(value, "url.") {
+						t.Errorf("the module rewrite was replaced by %q", value)
+					}
+					continue
+				}
+				if strings.HasPrefix(key, "GIT_CONFIG_") {
+					got[key] = value
+				}
+			}
+			if !maps.Equal(got, tc.want) {
+				t.Errorf("git configuration = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
 // TestRunner_OnlyAnAINativeWorkerIsHandedHookSettings drives both profiles to
 // their spawn.
 func TestRunner_OnlyAnAINativeWorkerIsHandedHookSettings(t *testing.T) {
@@ -163,9 +258,9 @@ func TestRunner_OnlyAnAINativeWorkerIsHandedHookSettings(t *testing.T) {
 	}
 }
 
-// TestPublisher_CommitRunsNoSystemHook: the image's hooks judge the worker's
-// commit. A refusal of the daemon's own would end the attempt.
-func TestPublisher_CommitRunsNoSystemHook(t *testing.T) {
+// TestPublisher_CommitRunsNoHook: the hooks the environment names judge the
+// worker's commit. A refusal of the daemon's own would end the attempt.
+func TestPublisher_CommitRunsNoHook(t *testing.T) {
 	r := newHookProofRepo(t)
 	dir := t.TempDir()
 	hook := filepath.Join(dir, "hooks", "pre-commit")
@@ -175,25 +270,22 @@ func TestPublisher_CommitRunsNoSystemHook(t *testing.T) {
 	if err := os.WriteFile(hook, []byte("#!/bin/sh\necho refused >&2\nexit 1\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	system := filepath.Join(dir, "gitconfig")
-	if err := os.WriteFile(system, []byte("[core]\n\thooksPath = "+filepath.Dir(hook)+"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	withSystem := func(spec *orchestration.ExecSpec) (*orchestration.ExecResult, error) {
+	withHooks := func(spec *orchestration.ExecSpec) (*orchestration.ExecResult, error) {
 		inner := *spec
-		inner.Cmd = append([]string{"env", "GIT_CONFIG_NOSYSTEM=0", "GIT_CONFIG_SYSTEM=" + system}, spec.Cmd...)
+		inner.Cmd = append([]string{"env", "GIT_CONFIG_COUNT=1",
+			"GIT_CONFIG_KEY_0=core.hooksPath", "GIT_CONFIG_VALUE_0=" + filepath.Dir(hook)}, spec.Cmd...)
 		return hookProofExec(&inner)
 	}
 	r.write(t, "pkg/x.go", "package x\n\nvar Changed = true\n")
 
 	// The fixture's hook does refuse a commit that does not switch it off.
 	r.run(t, "add", "--all")
-	refused, err := withSystem(&orchestration.ExecSpec{Cmd: []string{"git", "commit", "-m", "x"}, WorkDir: r.dir})
+	refused, err := withHooks(&orchestration.ExecSpec{Cmd: []string{"git", "commit", "-m", "x"}, WorkDir: r.dir})
 	if err != nil || refused.ExitCode == 0 {
-		t.Fatalf("the system hook did not refuse: %+v, %v", refused, err)
+		t.Fatalf("the hook did not refuse: %+v, %v", refused, err)
 	}
 
-	pub := &publisher{exec: withSystem, project: testOrchProject(), taskID: testTask, admit: func() error { return nil }}
+	pub := &publisher{exec: withHooks, project: testOrchProject(), taskID: testTask, admit: func() error { return nil }}
 	committed, err := pub.Commit(publishPlan{WorkDir: r.dir, Branch: "main", Base: "main", Message: "Change x"})
 	if err != nil || !committed {
 		t.Fatalf("Commit = %v, %v, want a commit", committed, err)

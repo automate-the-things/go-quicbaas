@@ -1007,14 +1007,17 @@ RUN set -eux; \
     chmod 0644 /etc/quicbaas/gitleaks/gitleaks.toml /etc/quicbaas/gitleaks/.gitleaksignore; \
     gitleaks dir --no-banner --exit-code 1 --config /etc/quicbaas/gitleaks/gitleaks.toml --gitleaks-ignore-path /etc/quicbaas/gitleaks /etc/quicbaas/gitleaks
 
-# THE PROFILE HOOKS (image.go HooksDir, LabelHooks). git runs the pre-commit
-# below in every repository of this image, through the system core.hooksPath. It
+# THE PROFILE HOOKS (image.go HooksDir, LabelHooks). The pre-commit below
 # refuses a commit that breaks the task's profile: a protected path, a
 # credential, unformatted code, or a bug fix that changes a test the base
-# holds. The runner hands a task's settings over in the environment; a
-# container without them commits as if the hooks were not here. Claude Code
-# reads its managed settings file before any other, so its edit tools refuse a
-# protected path and a locked test before the file is written.
+# holds. THE IMAGE ONLY CARRIES THEM: git's system configuration does not name
+# this directory. The runner hands an ai-native worker core.hooksPath and the
+# task's settings in the environment, where they also outrank a core.hooksPath
+# of the repository, and any other container's git runs as if the hooks were
+# not here. The other hook names are links to pre-commit, which hands each on to
+# the repository's own hook. Claude Code reads its managed settings file before
+# any other, so its edit tools refuse a protected path and a locked test before
+# the file is written.
 #
 # The hooks are feedback, never the proof: the agent has sudo in this
 # container, and git has --no-verify. The daemon's own check of the pushed diff
@@ -1282,11 +1285,15 @@ COPY --chown=root:root --chmod=0555 <<'END_FORMAT_LINT' /etc/quicbaas/hooks/form
 #!/bin/bash
 # Refuses a staged change that the project's format commands would change, or
 # that a format or lint command fails on. The commands run in a throwaway
-# worktree of the staged tree, beside the checkout, so a path relative to it
-# leads where it leads from the checkout, which is never written.
+# worktree of the staged tree, in the scratch directory, so the checkout and the
+# folder it is in are never written. The checkout's neighbours are linked beside
+# the worktree, so ../name leads where it leads from the checkout.
 #
 # QUICBAAS_HOOK_FORMAT and QUICBAAS_HOOK_LINT are JSON lists of shell commands.
 # Unset or empty: does nothing.
+
+# The seconds one command may run: one that hangs refuses the commit.
+limit=600
 
 # shellcheck source=common.sh
 . "${BASH_SOURCE[0]%/*}/common.sh" || { echo "format-lint: refused: common.sh cannot be read" >&2; exit 2; }
@@ -1303,21 +1310,41 @@ snapshot
 
 checkout=$(git rev-parse --show-toplevel) || die "git cannot name the checkout"
 leave_git_environment
-worktree=$(mktemp -d "${checkout%/*}/.quicbaas-hook-XXXXXXXX") || die "no worktree can be made beside the checkout"
+neighbours=$scratch/tree
+worktree=$neighbours/${checkout##*/}
+mkdir -- "$neighbours" || die "no worktree can be made in the scratch directory"
+shopt -s nullglob dotglob
+for neighbour in "${checkout%/*}"/*; do
+    [ "$neighbour" -ef "$checkout" ] || ln -s -- "$neighbour" "$neighbours/" ||
+        die "$(quoted "$neighbour") cannot be linked beside the worktree"
+done
+shopt -u nullglob dotglob
 git --git-dir="$git_dir" -c core.hooksPath=/dev/null worktree add --quiet --detach "$worktree" "$commit" \
     >/dev/null 2>&1 || die "git cannot check out the staged tree"
 
-# run COMMAND runs one command in the worktree, without the hooks' settings: a
-# commit the command makes somewhere else is not this task's.
-run() (
-    unset "${!QUICBAAS_HOOK_@}"
-    cd "$worktree" && exec sh -c "$1" </dev/null >/dev/null 2>&1
-)
-
-failed() { refuse "the $1 command $(quoted "$3") failed with status $2"; }
+# run KIND COMMAND runs one command in the worktree and refuses when it fails or
+# does not end in time. It runs without the hooks' settings: a commit the
+# command makes somewhere else is not this task's.
+run() {
+    local status=0 started=$SECONDS
+    (
+        unset "${!QUICBAAS_HOOK_@}"
+        cd "$worktree" && exec timeout -k 10 "$limit" sh -c "$2" </dev/null >/dev/null 2>&1
+    ) || status=$?
+    case $status in
+    0) return 0 ;;
+    124 | 137)
+        if [ $((SECONDS - started)) -ge "$limit" ]; then
+            refuse "the $1 command $(quoted "$2") did not finish within $limit seconds"
+            return 0
+        fi
+        ;;
+    esac
+    refuse "the $1 command $(quoted "$2") failed with status $status"
+}
 
 for command in ${format[@]+"${format[@]}"}; do
-    run "$command" || failed "format" "$?" "$command"
+    run "format" "$command"
 done
 [ "$refused" -eq 0 ] || exit 2
 mapfile -d '' -t changed < <(git -C "$worktree" --no-replace-objects -c core.fsmonitor=false status --porcelain -z \
@@ -1328,7 +1355,7 @@ for entry in ${changed[@]+"${changed[@]}"}; do
 done
 [ "$refused" -eq 0 ] || exit 2
 for command in ${lint[@]+"${lint[@]}"}; do
-    run "$command" || failed "lint" "$?" "$command"
+    run "lint" "$command"
 done
 END_FORMAT_LINT
 COPY --chown=root:root --chmod=0555 <<'END_TESTS_LOCKED' /etc/quicbaas/hooks/tests-locked.sh
@@ -1394,23 +1421,41 @@ done
 END_TESTS_LOCKED
 COPY --chown=root:root --chmod=0555 <<'END_PRE_COMMIT' /etc/quicbaas/hooks/pre-commit
 #!/bin/bash
-# The pre-commit hook git runs in every repository of this image (the system
-# core.hooksPath). It runs the four profile hooks and refuses the commit when
-# one refuses. A system core.hooksPath hides the repository's own hook, so that
-# one runs last, with the same arguments, and its status is the answer.
+# The hook dispatcher of an ai-native worker, whose git reads its hooks from this
+# directory: the runner sets core.hooksPath in the container's environment. Every
+# other hook name git looks for here is a link to this file. As pre-commit it
+# runs the four profile hooks and refuses the commit when one refuses. That
+# core.hooksPath hides the repository's own hooks, so the one of this name runs
+# last, with the same arguments and input, and its status is the answer.
 
 set -uo pipefail
 here=${BASH_SOURCE[0]%/*}
+name=${0##*/}
 
-status=0
-for hook in protected-paths credentials tests-locked format-lint; do
-    "$here/$hook.sh" || status=1
-done
-[ "$status" -eq 0 ] || exit 1
+if [ "$name" = pre-commit ]; then
+    status=0
+    for hook in protected-paths credentials tests-locked format-lint; do
+        "$here/$hook.sh" || status=1
+    done
+    [ "$status" -eq 0 ] || exit 1
+fi
 
-common=$(git rev-parse --path-format=absolute --git-common-dir) || exit 1
-own=$common/hooks/pre-commit
-if [ -f "$own" ] && [ -x "$own" ] && [ ! "$own" -ef "${BASH_SOURCE[0]}" ]; then
+# The directory git reads without the runner's setting: the one the repository
+# or the user configures (husky and lefthook do), or the repository's own.
+# git init makes HEAD through reference-transaction, before git can read the
+# repository: only the hooks its template put there can be the repository's.
+if [ "$name" = reference-transaction ] && [ -n "${GIT_DIR:-}" ] && [ ! -e "$GIT_DIR/HEAD" ]; then
+    own=$GIT_DIR/hooks
+else
+    own=$(env -u GIT_CONFIG_COUNT git config --type=path --get core.hooksPath)
+    case $? in
+    0) ;;
+    1) own=$(git rev-parse --path-format=absolute --git-common-dir)/hooks || exit 1 ;;
+    *) exit 1 ;;
+    esac
+fi
+own=$own/$name
+if [ -f "$own" ] && [ -x "$own" ] && [ ! "$own" -ef "$here/pre-commit" ]; then
     exec "$own" "$@"
 fi
 END_PRE_COMMIT
@@ -1441,7 +1486,13 @@ RUN set -eux; \
     for hook in /etc/quicbaas/hooks/*; do bash -n "$hook"; done; \
     test "$(printf '["a"]' | jq --raw-output0 '.[]' | wc -c)" = 2; \
     jq -e '.hooks.PreToolUse | length > 0' /etc/claude-code/managed-settings.json >/dev/null; \
-    git config --system core.hooksPath /etc/quicbaas/hooks
+    for name in applypatch-msg pre-applypatch post-applypatch pre-merge-commit \
+        prepare-commit-msg commit-msg post-commit pre-rebase post-checkout post-merge \
+        post-rewrite pre-push pre-auto-gc reference-transaction post-index-change \
+        pre-receive update post-receive post-update sendemail-validate; do \
+        ln -s pre-commit "/etc/quicbaas/hooks/$name"; \
+    done; \
+    if git config --system --get core.hooksPath; then exit 1; fi
 
 # RUBY-LSP, Ruby's language server: a gem, installed against Debian's ruby at
 # its pin (toolchain.mk RUBY_LSP_VERSION), into /usr/local/bin where serena

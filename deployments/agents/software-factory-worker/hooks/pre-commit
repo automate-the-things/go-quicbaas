@@ -1,20 +1,38 @@
 #!/bin/bash
-# The pre-commit hook git runs in every repository of this image (the system
-# core.hooksPath). It runs the four profile hooks and refuses the commit when
-# one refuses. A system core.hooksPath hides the repository's own hook, so that
-# one runs last, with the same arguments, and its status is the answer.
+# The hook dispatcher of an ai-native worker, whose git reads its hooks from this
+# directory: the runner sets core.hooksPath in the container's environment. Every
+# other hook name git looks for here is a link to this file. As pre-commit it
+# runs the four profile hooks and refuses the commit when one refuses. That
+# core.hooksPath hides the repository's own hooks, so the one of this name runs
+# last, with the same arguments and input, and its status is the answer.
 
 set -uo pipefail
 here=${BASH_SOURCE[0]%/*}
+name=${0##*/}
 
-status=0
-for hook in protected-paths credentials tests-locked format-lint; do
-    "$here/$hook.sh" || status=1
-done
-[ "$status" -eq 0 ] || exit 1
+if [ "$name" = pre-commit ]; then
+    status=0
+    for hook in protected-paths credentials tests-locked format-lint; do
+        "$here/$hook.sh" || status=1
+    done
+    [ "$status" -eq 0 ] || exit 1
+fi
 
-common=$(git rev-parse --path-format=absolute --git-common-dir) || exit 1
-own=$common/hooks/pre-commit
-if [ -f "$own" ] && [ -x "$own" ] && [ ! "$own" -ef "${BASH_SOURCE[0]}" ]; then
+# The directory git reads without the runner's setting: the one the repository
+# or the user configures (husky and lefthook do), or the repository's own.
+# git init makes HEAD through reference-transaction, before git can read the
+# repository: only the hooks its template put there can be the repository's.
+if [ "$name" = reference-transaction ] && [ -n "${GIT_DIR:-}" ] && [ ! -e "$GIT_DIR/HEAD" ]; then
+    own=$GIT_DIR/hooks
+else
+    own=$(env -u GIT_CONFIG_COUNT git config --type=path --get core.hooksPath)
+    case $? in
+    0) ;;
+    1) own=$(git rev-parse --path-format=absolute --git-common-dir)/hooks || exit 1 ;;
+    *) exit 1 ;;
+    esac
+fi
+own=$own/$name
+if [ -f "$own" ] && [ -x "$own" ] && [ ! "$own" -ef "$here/pre-commit" ]; then
     exec "$own" "$@"
 fi

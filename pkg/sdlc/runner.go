@@ -25,6 +25,7 @@ import (
 	"strings"
 	"time"
 
+	softwarefactoryworker "github.com/jeremyhahn/go-quicbaas/deployments/agents/software-factory-worker"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration/prompts"
 )
@@ -1002,6 +1003,15 @@ func (s *runnerRun) requireProject() error {
 	return nil
 }
 
+// requireBinding refuses a run whose attempt holds no binding: the worker, its
+// profile and its hooks' settings are all read from it.
+func (s *runnerRun) requireBinding() error {
+	if s.attempt == nil || s.attempt.binding == nil {
+		return &InvalidInputError{Field: "binding", Message: "a worker is spawned for a project that is bound to a forge"}
+	}
+	return nil
+}
+
 // spawnRequest builds the worker's spawn: the charter as its system prompt,
 // the binding's worker Agent or pool, and the workspace spec, forge token and
 // signing socket mounted.
@@ -1010,6 +1020,9 @@ func (s *runnerRun) spawnRequest(ctx context.Context) (*orchestration.SpawnSessi
 	// the Agent supplies the runtime, the model and the image, and a pool
 	// fails over to its next Agent when one's accounts are exhausted or its
 	// backend is unavailable.
+	if err := s.requireBinding(); err != nil {
+		return nil, err
+	}
 	worker := s.attempt.binding.Worker
 	req := &orchestration.SpawnSessionRequest{
 		AgentID:      worker.AgentID,
@@ -1035,15 +1048,21 @@ func (s *runnerRun) spawnRequest(ctx context.Context) (*orchestration.SpawnSessi
 			req.Env[k] = v
 		}
 	}
-	// THE IMAGE'S PROFILE HOOKS READ THE TASK'S SETTINGS FROM THE ENVIRONMENT.
+	// THE IMAGE'S PROFILE HOOKS READ THE TASK'S SETTINGS FROM THE ENVIRONMENT,
+	// and git finds them through it. A task with no settings gets neither, so
+	// its repository's own hooks run as they do anywhere else.
 	hooksEnv, err := s.workerHooksEnv(ctx)
 	if err != nil {
 		return nil, err
 	}
-	if req.Env == nil {
-		req.Env = hooksEnv
-	} else {
+	if len(hooksEnv) > 0 {
+		if req.Env == nil {
+			req.Env = make(map[string]string, len(hooksEnv))
+		}
 		maps.Copy(req.Env, hooksEnv)
+		if err := addGitConfig(req.Env, "core.hooksPath", softwarefactoryworker.HooksDir); err != nil {
+			return nil, err
+		}
 	}
 	// SigningScopeDelivery, which is the whole of what makes this container
 	// different from the reviewer's and triage's: its agent serves the commit
