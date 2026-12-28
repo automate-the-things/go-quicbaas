@@ -5,9 +5,9 @@
 
 Authorization is go-qrdb's. go-qrdb owns the policy decision point, the
 `resource:action` vocabulary, the built-in roles and the ABAC overlay; see
-[go-qrdb auth](../../../go-qrdb/docs/auth/README.md),
-[roles](../../../go-qrdb/docs/auth/roles.md) and
-[ABAC](../../../go-qrdb/docs/auth/abac.md). The tenant is the subject's OU.
+[go-qrdb auth](https://github.com/jeremyhahn/go-qrdb/blob/main/docs/auth/README.md),
+[roles](https://github.com/jeremyhahn/go-qrdb/blob/main/docs/auth/roles.md) and
+[ABAC](https://github.com/jeremyhahn/go-qrdb/blob/main/docs/auth/abac.md). The tenant is the subject's OU.
 This page covers only what go-quicbaas adds: how each transport maps a request
 onto a go-qrdb permission, the roles surface, and the permissions go-quicbaas
 contributes to go-qrdb's registry.
@@ -28,12 +28,14 @@ A REST route with no entry in `frozenRoutePermissions` makes
 `TestRoutes_FrozenPermissionsGolden` (`pkg/api/rest/routes_test.go`) diffs it
 against `pkg/api/rest/testdata/route_permissions.golden` and
 `route_surface.golden` (tag-gated routes go in the `_<tag>.golden` fragments).
-Routes classed `RouteAuthPublic` — health and version, OAuth2 client
-registration reads, PIV login, token refresh and invite activation — carry
-their own credential or none.
+Routes classed `RouteAuthPublic` — health and version; reading, updating and
+deleting an OAuth2 client registration; PIV and WebAuthn login; token refresh;
+invite lookup and activation; the SDLC webhook — carry their own credential or
+none.
 
-Permission strings in the REST and MCP tables are literals rather than go-qrdb's
-`Permission*` constants (SPEC D10).
+The REST and MCP tables name a permission in two ways: some entries take a
+`Permission*` constant of go-qrdb or a constant of `pkg/permission`, the others
+write `resource` and `action` as string literals.
 
 ## Roles: `quicbaas.RBAC` — SDK package `sdk/go/client/rbac`
 
@@ -86,7 +88,7 @@ Contributed today (the source is authoritative for roles and duties):
 | `service_registry` | `register`, `read` |
 
 Role grantability, scope and the Security Officer's separated duties are
-go-qrdb's rules; see [roles](../../../go-qrdb/docs/auth/roles.md#separation-of-duties).
+go-qrdb's rules; see [roles](https://github.com/jeremyhahn/go-qrdb/blob/main/docs/auth/roles.md#separation-of-duties).
 
 Guard tests make an unregistered mapping a test failure:
 

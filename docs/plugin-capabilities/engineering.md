@@ -60,7 +60,9 @@ The manifest's `permissions`, `egress`, `secrets`, `requests`, `isolation`,
 Each enable writes one grant record: by the tenant administrator for scope
 `tenant`, by the operator for scope `system`. The record is a policy document
 of kind `plugin-grant` ([policy model](../service-policy/engineering.md) §1,
-§2): stored, signed and audited, and verified on load like every other.
+§2): stored, signed and audited, and verified on load like every other. Only
+an enable writes one: the policy document verbs read a grant and refuse to
+write it.
 
 | Field | Holds |
 |---|---|
