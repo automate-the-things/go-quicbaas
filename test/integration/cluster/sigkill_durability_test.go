@@ -22,6 +22,7 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -244,11 +245,23 @@ func TestSIGKILLAllVotersAcknowledgedWritesSurvive(t *testing.T) {
 	require.NoError(t, helpers.RebindNodeGRPCEndpoints(grpcBefore, grpcAfter),
 		"rebind the suite's node gRPC endpoints to the restarted containers")
 
-	for _, u := range urlsAfter {
-		ctx, cancel := context.WithTimeout(t.Context(), sigkillRecoveryTimeout)
-		err := helpers.UnsealSystemBarrier(ctx, helpers.NewHTTPClient(pollRequestTimeout), u, passphrase)
-		cancel()
-		require.NoError(t, err, "unseal %s over the API after the restart", u)
+	// All nodes at the same time: UnsealSystemBarrier waits until its node
+	// serves, and one unsealed node of a cluster has no quorum, so it does not
+	// serve before a second one is unsealed.
+	unsealCtx, cancelUnseal := context.WithTimeout(t.Context(), sigkillRecoveryTimeout)
+	defer cancelUnseal()
+	unsealErrs := make([]error, len(urlsAfter))
+	var unsealing sync.WaitGroup
+	for i, u := range urlsAfter {
+		unsealing.Add(1)
+		go func() {
+			defer unsealing.Done()
+			unsealErrs[i] = helpers.UnsealSystemBarrier(unsealCtx, helpers.NewHTTPClient(pollRequestTimeout), u, passphrase)
+		}()
+	}
+	unsealing.Wait()
+	for i, u := range urlsAfter {
+		require.NoError(t, unsealErrs[i], "unseal %s over the API after the restart", u)
 	}
 
 	for n, client := range clients {
