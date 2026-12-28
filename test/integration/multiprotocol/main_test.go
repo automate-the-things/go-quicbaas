@@ -183,7 +183,7 @@ func startDaemonAs(root, certsDir, extraConfig, verb string, extraArgs ...string
 		"--unix-socket", d.socket,
 	}
 	args = append(args, extraArgs...)
-	cmd := exec.Command(binary, args...) // #nosec G204 -- test-built args
+	cmd := exec.Command(binary, args...)
 	cmd.Stdout = logFile
 	cmd.Stderr = logFile
 	cmd.Env = daemonEnv(d, dataDir)
