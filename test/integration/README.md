@@ -15,7 +15,6 @@ End-to-end integration tests for QuicBaaS running against a real 3-node cluster 
 | cli | `cli/` | CLI binary E2E tests |
 | cluster | `cluster/` | Cluster operations |
 | dao | `dao/` | Generic DAO layer |
-| dek | `dek/` | Data encryption keys |
 | discovery | `discovery/` | Service discovery |
 | embedding | `embedding/` | Vector embeddings |
 | iam | `iam/` | Identity & access management |
@@ -179,7 +178,6 @@ Directories with CLI support must implement multi-protocol tests. Current status
 | batch | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | COMPLIANT |
 | cache | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | COMPLIANT |
 | cluster | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | COMPLIANT |
-| dek | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | COMPLIANT |
 | iam | ✅ | ✅ | ✅ | ⏳ | ✅ | ⏳ | PARTIAL |
 | kms | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | COMPLIANT |
 | parameter_store | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | COMPLIANT |

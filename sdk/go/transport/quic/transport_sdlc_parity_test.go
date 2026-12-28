@@ -15,10 +15,12 @@ package quic
 
 import (
 	"context"
+	"io"
 	"net/http"
 	"reflect"
 	"sort"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -83,5 +85,73 @@ func TestQUICSDLCParity(t *testing.T) {
 	}
 	if got := hits.Load(); got != 3 {
 		t.Fatalf("sdlc.NoSuchVerb reached the server: %d requests", got)
+	}
+}
+
+// TestSDLCParity_BindingHooksRoundTrip drives bind, read and rebind over
+// HTTP/3: the hook settings survive, and a bind without them clears them.
+func TestSDLCParity_BindingHooksRoundTrip(t *testing.T) {
+	var mu sync.Mutex
+	var held []byte
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		if r.Method == http.MethodPut {
+			body, err := io.ReadAll(r.Body)
+			if err != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			held = body
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(held)
+	})
+	addr, shutdown := startTestHTTP3Server(t, handler)
+	defer shutdown()
+	tr, err := New(testTransportConfig(t, addr))
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer func() { _ = tr.Close() }()
+	ctx := context.Background()
+	want := sdlcclient.HookConfig{
+		Format:    []string{"make fmt", "gofmt -l ."},
+		Lint:      []string{"make vet", "make lint"},
+		BugLabels: []string{"type:defect", "bug"},
+		TestPaths: []string{"test/", "pkg/sdlc/testdata/"},
+	}
+	bind := func(binding sdlcclient.ProjectBinding) *sdlcclient.ProjectBinding {
+		t.Helper()
+		bound, err := tr.Request(ctx, "quicbaas.SDLC", "Bind", &sdlcclient.BindRequest{TenantID: "t", ProjectID: "p1", Binding: binding})
+		if err != nil {
+			t.Fatalf("Bind: %v", err)
+		}
+		return bound.(*sdlcclient.ProjectBinding)
+	}
+	read := func() *sdlcclient.ProjectBinding {
+		t.Helper()
+		binding, err := tr.Request(ctx, "quicbaas.SDLC", "Binding", &sdlcclient.GetBindingRequest{TenantID: "t", ProjectID: "p1"})
+		if err != nil {
+			t.Fatalf("Binding: %v", err)
+		}
+		return binding.(*sdlcclient.ProjectBinding)
+	}
+
+	bind(sdlcclient.ProjectBinding{ProjectID: "p1", OpenPRCap: 3, Hooks: want})
+	first := read()
+	if !reflect.DeepEqual(first.Hooks, want) {
+		t.Fatalf("read back: %+v, want %+v", first.Hooks, want)
+	}
+	if got := bind(*first); !reflect.DeepEqual(got.Hooks, want) {
+		t.Fatalf("the rebind answered %+v, want %+v", got.Hooks, want)
+	}
+	if got := read(); !reflect.DeepEqual(got.Hooks, want) {
+		t.Fatalf("after a rebind: %+v, want %+v", got.Hooks, want)
+	}
+
+	bind(sdlcclient.ProjectBinding{ProjectID: "p1", OpenPRCap: 3})
+	if got := read(); !reflect.DeepEqual(got.Hooks, sdlcclient.HookConfig{}) {
+		t.Fatalf("after a bind without hooks: %+v, want none", got.Hooks)
 	}
 }

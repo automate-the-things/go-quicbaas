@@ -2580,28 +2580,6 @@ export interface BarrierSealRequest {
   so_pin?: string;
 }
 
-// BarrierShamirInitRequest initialises the barrier with Shamir secret
-// sharing. Mirrors transport.BarrierInitializeShamirRequest.
-export interface BarrierShamirInitRequest {
-  /** Optional passphrase used to derive the master key. The REST client base64-encodes it. */
-  secret: Uint8Array;
-  /** Minimum shares required to reconstruct the master key. */
-  threshold: number;
-  /** Total shares to generate. */
-  total_shares: number;
-}
-
-// BarrierShamirInitResponse is go-qrdb's share-free Shamir init result.
-// Mirrors transport.BarrierInitializeShamirResponse.
-export interface BarrierShamirInitResponse {
-  /** Threshold required for reconstruction. */
-  threshold: number;
-  /** Total shares generated. */
-  total_shares: number;
-  /** Shares go-qrdb sealed to enrolled officers; share material is never returned. */
-  share_count: number;
-}
-
 // BarrierUnsealShareRequest submits a single Shamir share toward the unseal
 // quorum. Mirrors transport.BarrierUnsealShareRequest.
 export interface BarrierUnsealShareRequest {

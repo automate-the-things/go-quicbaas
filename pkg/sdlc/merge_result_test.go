@@ -17,6 +17,7 @@ import (
 	"context"
 	"errors"
 	"path"
+	"slices"
 	"strings"
 	"testing"
 
@@ -121,6 +122,75 @@ func TestFetchBase_ReadsTheBaseWithNoRepositoryConfig(t *testing.T) {
 	}
 	if got != "" {
 		t.Errorf("FetchBase refused but still answered %q", got)
+	}
+}
+
+// TestFetchBase_RefusesACredentialedURLBeforeRunningGit: the merge-result
+// lookup runs with GIT_CONFIG_NOSYSTEM, so the worker image's system-scope
+// transfer.credentialsInUrl=die cannot refuse a credentialed binding URL
+// there (go-quicbaas#3605). FetchBase refuses it before any git runs and never
+// echoes the URL; a clean URL's isolated lookup still carries git's own
+// refusal on its command line.
+func TestFetchBase_RefusesACredentialedURLBeforeRunningGit(t *testing.T) {
+	for name, repoURL := range map[string]string{
+		"user and password": "https://bot:probe-secret-token@" + "git.example.com/acme/api.git",
+		"token as the user": "https://probe-secret-token@" + "git.example.com/acme/api.git",
+		"upper-case scheme": "HTTPS://bot:probe-secret-token@" + "git.example.com/acme/api.git",
+		"plain http":        "http://bot:probe-secret-token@" + "git.example.com/acme/api.git",
+	} {
+		t.Run(name, func(t *testing.T) {
+			container := &fakeContainer{checkout: path.Join(orchestration.WorkspaceCheckoutRoot, "api"), baseHead: "base-head-remote"}
+			pub := newTestPublisher(container, nil)
+			pub.project.Git.RepoURL = repoURL
+
+			got, err := pub.FetchBase(testPublishPlan())
+			var cmdErr *PublishCommandError
+			if !errors.As(err, &cmdErr) {
+				t.Fatalf("FetchBase of a credentialed URL answered %q, %v; want a *PublishCommandError", got, err)
+			}
+			if got != "" {
+				t.Errorf("FetchBase refused but still answered %q", got)
+			}
+			if strings.Contains(err.Error(), "probe-secret-token") {
+				t.Errorf("the refusal echoes the credential: %v", err)
+			}
+			if len(container.lsRemotes) != 0 {
+				t.Errorf("ls-remote ran with the credentialed URL: %+v", container.lsRemotes)
+			}
+			for _, e := range container.execs {
+				if strings.Contains(strings.Join(e.Cmd, " "), "probe-secret-token") {
+					t.Errorf("a command ran with the credentialed URL: %v", e.Cmd)
+				}
+			}
+		})
+	}
+
+	container := &fakeContainer{checkout: path.Join(orchestration.WorkspaceCheckoutRoot, "api"), baseHead: "base-head-remote"}
+	if _, err := newTestPublisher(container, nil).FetchBase(testPublishPlan()); err != nil {
+		t.Fatalf("FetchBase of a clean URL: %v", err)
+	}
+	if len(container.lsRemotes) != 1 {
+		t.Fatalf("ls-remotes = %+v, want exactly one read of the base", container.lsRemotes)
+	}
+	if !slices.Contains(container.lsRemotes[0].Config, "transfer.credentialsInUrl=die") {
+		t.Errorf("the isolated lookup ran without transfer.credentialsInUrl=die: %v", container.lsRemotes[0].Config)
+	}
+}
+
+func TestRepoURLCarriesCredential(t *testing.T) {
+	for raw, want := range map[string]bool{
+		"https://git.example.com/acme/api.git":             false,
+		"https://bot:pw@" + "git.example.com/acme/api.git": true,
+		"https://bot@git.example.com/acme/api.git":         true,
+		"https://git.example.com/acme/a@b.git":             false,
+		"https://git.example.com?x=a@b":                    false,
+		"git@git.example.com:acme/api.git":                 false,
+		"ssh://git@git.example.com/acme/api.git":           false,
+		"":                                                 false,
+	} {
+		if got := repoURLCarriesCredential(raw); got != want {
+			t.Errorf("repoURLCarriesCredential(%q) = %v, want %v", raw, got, want)
+		}
 	}
 }
 

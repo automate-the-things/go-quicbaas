@@ -330,6 +330,44 @@ func TestIAMHandlerHappyPaths(t *testing.T) {
 	}
 }
 
+// TestIAMHandlerLinkIdentitySendsAuthCodeForExchange checks that the CLI's
+// auth code reaches the REST link endpoint as auth_code, for the server to
+// exchange, and never as the access token the provider's userinfo takes.
+func TestIAMHandlerLinkIdentitySendsAuthCodeForExchange(t *testing.T) {
+	cases := []struct {
+		name      string
+		req       map[string]interface{}
+		wantToken interface{}
+		wantCode  interface{}
+	}{
+		{"auth code only", map[string]interface{}{
+			"tenant_id": "t1", "user_id": "u1", "provider_id": "p1", "auth_code": "code-1",
+		}, nil, "code-1"},
+		{"access token wins", map[string]interface{}{
+			"tenant_id": "t1", "user_id": "u1", "provider_id": "p1", "auth_code": "code-1", "access_token": "tok",
+		}, "tok", nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := newIAMRecorder(t)
+			tr := newTestTransport(t, rec.server)
+			if _, err := tr.Request(context.Background(), iamIdentityServicePrefix, "LinkIdentity", tc.req); err != nil {
+				t.Fatalf("LinkIdentity() = %v, want nil", err)
+			}
+			var body map[string]interface{}
+			if err := json.Unmarshal(rec.gotBody, &body); err != nil {
+				t.Fatalf("unmarshal body %q: %v", rec.gotBody, err)
+			}
+			if got := body["access_token"]; got != tc.wantToken {
+				t.Fatalf("access_token = %v, want %v", got, tc.wantToken)
+			}
+			if got := body["auth_code"]; got != tc.wantCode {
+				t.Fatalf("auth_code = %v, want %v", got, tc.wantCode)
+			}
+		})
+	}
+}
+
 // TestIAMHandlerListMappers exercises the Policy/Federation/Identity List verbs
 // whose responses pass through dedicated SDK mapping functions.
 func TestIAMHandlerListMappers(t *testing.T) {

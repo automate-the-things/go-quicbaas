@@ -918,6 +918,7 @@ func (m *mockSDKClientWithVector) Close() error { return nil }
 
 func (m *mockSDKClientWithVector) BarrierCeremonyMgmt() quicbaas.BarrierCeremonyService { return nil }
 func (m *mockSDKClientWithVector) TenantMgmtService() quicbaas.TenantService            { return nil }
+func (m *mockSDKClientWithVector) Compute() quicbaas.ComputeService                     { return nil }
 func (m *mockSDKClientWithVector) Barrier() (quicbaas.QRDBBarrierClient, error) {
 	return nil, nil
 }
@@ -1313,6 +1314,7 @@ func (m *testSDKClientForVector) DataStore() (quicbaas.QRDBKVStore, error) { ret
 
 func (m *testSDKClientForVector) BarrierCeremonyMgmt() quicbaas.BarrierCeremonyService { return nil }
 func (m *testSDKClientForVector) TenantMgmtService() quicbaas.TenantService            { return nil }
+func (m *testSDKClientForVector) Compute() quicbaas.ComputeService                     { return nil }
 func (m *testSDKClientForVector) Barrier() (quicbaas.QRDBBarrierClient, error) {
 	return nil, nil
 }
@@ -1332,11 +1334,12 @@ func (m *testSDKClientForVector) QRDBMembership() (quicbaas.QRDBMembershipClient
 func (m *testSDKClientForVector) QRDBRebalance() (quicbaas.QRDBRebalanceClient, error) {
 	return nil, nil
 }
-func (m *testSDKClientForVector) Project() quicbaas.ProjectClient { return nil }
-func (m *testSDKClientForVector) SDLC() quicbaas.SDLCClient       { return nil }
-func (m *testSDKClientForVector) Prompts() quicbaas.PromptsClient { return nil }
-func (m *testSDKClientForVector) Agents() quicbaas.AgentsClient   { return nil }
-func (m *testSDKClientForVector) Account() quicbaas.AccountClient { return nil }
+func (m *testSDKClientForVector) Project() quicbaas.ProjectClient                 { return nil }
+func (m *testSDKClientForVector) SDLC() quicbaas.SDLCClient                       { return nil }
+func (m *testSDKClientForVector) Prompts() quicbaas.PromptsClient                 { return nil }
+func (m *testSDKClientForVector) Agents() quicbaas.AgentsClient                   { return nil }
+func (m *testSDKClientForVector) PolicyDocuments() quicbaas.PolicyDocumentsClient { return nil }
+func (m *testSDKClientForVector) Account() quicbaas.AccountClient                 { return nil }
 
 func (m *testSDKClientForVector) Orchestrator() quicbaas.OrchestratorClient { return nil }
 

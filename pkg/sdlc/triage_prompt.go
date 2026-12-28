@@ -142,8 +142,8 @@ func (s TriagePromptSpec) Validate() error {
 // A triage turn is ~94% PREFILL — the prompt runs 5,600-7,500 tokens and the
 // answer is two lines, 24-44 tokens. Measured on an 8B: 28.7 s of prefill
 // against 1.9 s of decode. So the only optimisation that matters is not
-// prefilling the same tokens twice, and every serving runtime in use here
-// (llama.cpp, ollama, vLLM, OVMS) caches a prompt PREFIX and reuses it when
+// prefilling the same tokens twice, and every local serving runtime in use
+// here caches a prompt PREFIX and reuses it when
 // the next prompt starts with the same bytes.
 //
 // The sections above the issue are identical for EVERY issue in one sweep:

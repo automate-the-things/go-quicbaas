@@ -4,7 +4,15 @@ This directory contains the OpenAPI 3.0 specification for the QuicBaaS REST API.
 
 ## Files
 
-- `quicbaas-v1.yaml` - Complete OpenAPI 3.0 specification for QuicBaaS REST API v1
+- `quicbaas-v1.yaml` - the OpenAPI 3.0 document of the QuicBaaS REST API,
+  generated from the REST route table (`Routes()` in `pkg/api/rest`, the base
+  build's routes). Never edit it by hand: `make openapi` rewrites it, and CI
+  fails when it and the route table differ (`TestOpenAPIDocument_MatchesRouteTable`,
+  run alone by `make check-openapi`). Each operation carries its auth posture
+  (`x-quicbaas-auth`: `public`, `session` or `permission`) and, for a
+  permission route, its RBAC permission (`x-quicbaas-permission`). A server
+  serves the document generated from its own route table at `/docs/openapi.yaml`,
+  so a build with a feature tag (such as `rag`) serves that tag's routes too.
 
 ## Viewing the Documentation
 
@@ -41,72 +49,11 @@ swagger-cli validate quicbaas-v1.yaml
 
 ## API Overview
 
-### Base URL
-
-```
-http://localhost:8080/v1
-```
-
-### Available Endpoints
-
-#### Entities (CRUD Operations)
-- `POST /v1/entities/{type}` - Create a new entity
-- `GET /v1/entities/{type}` - List entities with pagination
-- `GET /v1/entities/{type}/{id}` - Get entity by ID
-- `PUT /v1/entities/{type}/{id}` - Update entity
-- `DELETE /v1/entities/{type}/{id}` - Delete entity
-
-#### Queries (Index-based Search)
-- `GET /v1/query/{type}/{index}?value=...` - Query by exact value
-- `POST /v1/query/range` - Range query on indexed fields
-
-#### Cluster Management
-- `GET /v1/cluster/status` - Get cluster status and node information
-- `GET /v1/cluster/leader/{shardID}` - Get leader for a specific shard
-
-#### Health & Monitoring
-- `GET /v1/health` - Overall health check
-- `GET /v1/health/live` - Liveness probe (Kubernetes compatible)
-- `GET /v1/health/ready` - Readiness probe (Kubernetes compatible)
-- `GET /v1/metrics` - Prometheus metrics endpoint
-
-## Examples
-
-### Create an Entity
-
-```bash
-curl -X POST http://localhost:8080/v1/entities/user \
-  -H "Content-Type: application/json" \
-  -d '{
-    "data": {
-      "name": "John Doe",
-      "email": "john@example.com",
-      "age": 30
-    },
-    "metadata": {
-      "source": "api",
-      "version": "1.0"
-    }
-  }'
-```
-
-### Get an Entity
-
-```bash
-curl http://localhost:8080/v1/entities/user/12345
-```
-
-### Query by Index
-
-```bash
-curl 'http://localhost:8080/v1/query/user/email_idx?value=john@example.com'
-```
-
-### Check Cluster Status
-
-```bash
-curl http://localhost:8080/v1/cluster/status
-```
+The routes are under `/api/v1` (for example `GET /api/v1/entities/{type}/{id}`
+and `GET /api/v1/health`), with root mounts for OAuth2/OIDC (`/oauth2`,
+`/.well-known`), ACME (`/acme`), the OCI registry (`/v2`), the docs (`/docs`)
+and the web UI (`/ui`). `quicbaas-v1.yaml` lists every one of them, tagged by
+its first path segment after the version prefix.
 
 ## Consistency Levels
 
@@ -117,7 +64,7 @@ QuicBaaS supports two consistency levels:
 
 Specify via query parameter:
 ```bash
-curl 'http://localhost:8080/v1/entities/user/123?consistency=quorum'
+curl 'http://localhost:8080/api/v1/entities/user/123?consistency=quorum'
 ```
 
 ## Response Format
@@ -148,15 +95,9 @@ All responses are in JSON format.
 
 ## Updating the Specification
 
-When adding new endpoints or modifying existing ones:
-
-1. Update `quicbaas-v1.yaml` with the changes
-2. Validate the spec:
-   ```bash
-   swagger-cli validate quicbaas-v1.yaml
-   ```
-3. Test the changes in Swagger UI
-4. Commit the updated specification
+When adding new endpoints or modifying existing ones, change the route table
+in `pkg/api/rest`, run `make openapi`, and commit the regenerated
+`quicbaas-v1.yaml` with the route change.
 
 ## Tools & Resources
 

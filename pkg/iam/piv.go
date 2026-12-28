@@ -31,6 +31,12 @@ type PIVActivatorDependencies struct {
 	// Roots is the trusted CA pool used to verify the PIV client certificate chain.
 	Roots *x509.CertPool
 
+	// RootsSource, when set, returns the trusted CA pool at each activation,
+	// so a trust set that changes while the server runs (a cluster's member
+	// CAs) is the one each chain is verified against. A nil pool it returns
+	// falls back to Roots.
+	RootsSource func() *x509.CertPool
+
 	// Intermediates is an optional intermediate CA pool.
 	Intermediates *x509.CertPool
 
@@ -62,6 +68,7 @@ type PIVActivatorDependencies struct {
 // transitions the user from pending to active.
 type PIVActivator struct {
 	roots          *x509.CertPool
+	rootsSource    func() *x509.CertPool
 	intermediates  *x509.CertPool
 	userStorage    UserStorage
 	inviteStore    InviteStore
@@ -69,6 +76,17 @@ type PIVActivator struct {
 	claims         *UserActivationClaims
 	auditLogger    AuditLogger
 	trustedIssuers []string
+}
+
+// trustedRoots returns the pool an activation's chain is verified against:
+// the current pool of the roots source, or the fixed roots without one.
+func (a *PIVActivator) trustedRoots() *x509.CertPool {
+	if a.rootsSource != nil {
+		if pool := a.rootsSource(); pool != nil {
+			return pool
+		}
+	}
+	return a.roots
 }
 
 // NewPIVActivator creates a new PIVActivator with the provided dependencies.
@@ -90,6 +108,7 @@ func NewPIVActivator(deps PIVActivatorDependencies) (*PIVActivator, error) {
 	}
 	return &PIVActivator{
 		roots:          deps.Roots,
+		rootsSource:    deps.RootsSource,
 		intermediates:  deps.Intermediates,
 		userStorage:    deps.UserStorage,
 		inviteStore:    deps.InviteStore,
@@ -152,7 +171,7 @@ func (a *PIVActivator) ActivateUser(ctx context.Context, tenantID, token string,
 	}
 
 	// 3. Verify the certificate chain (ClientAuth EKU enforced inside VerifyChain).
-	if err := xkmssdk.PIVVerifyChain(cert, a.roots, a.intermediates); err != nil {
+	if err := xkmssdk.PIVVerifyChain(cert, a.trustedRoots(), a.intermediates); err != nil {
 		return 0, ErrPIVCertRejected
 	}
 

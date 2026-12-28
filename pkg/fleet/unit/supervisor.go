@@ -1,0 +1,858 @@
+package unit
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"sync"
+	"syscall"
+	"time"
+)
+
+// The supervisor's defaults, used for every Config field left zero and, per
+// unit, for every Definition field left zero.
+const (
+	// DefaultReadyTimeout bounds the wait for a unit's READY=1.
+	DefaultReadyTimeout = 10 * time.Second
+	// DefaultStopTimeout is how long a unit has to exit after SIGTERM before
+	// it is killed.
+	DefaultStopTimeout = 10 * time.Second
+	// DefaultRestartBackoff is the delay before the first restart.
+	DefaultRestartBackoff = 500 * time.Millisecond
+	// DefaultRestartBackoffMax is the most the restart delay doubles to.
+	DefaultRestartBackoffMax = 30 * time.Second
+	// DefaultRestartBudget is how many restarts DefaultRestartWindow allows.
+	DefaultRestartBudget = 5
+	// DefaultRestartWindow is the window the restart budget counts over.
+	DefaultRestartWindow = 5 * time.Minute
+)
+
+// Clock is the supervisor's time source; tests inject one.
+type Clock interface {
+	Now() time.Time
+	After(d time.Duration) <-chan time.Time
+}
+
+type systemClock struct{}
+
+func (systemClock) Now() time.Time                         { return time.Now() }
+func (systemClock) After(d time.Duration) <-chan time.Time { return time.After(d) }
+
+// Config configures a Supervisor.
+type Config struct {
+	// Units are the units of the node, in the order they are listed.
+	Units []Definition
+	// ReadyTimeout bounds the wait for a launched unit's READY=1; a unit
+	// that does not report ready in time is stopped and counted as a crash.
+	ReadyTimeout time.Duration
+	// StopTimeout is how long a unit has to exit after SIGTERM before it is
+	// sent SIGKILL.
+	StopTimeout time.Duration
+	// RestartBackoff, RestartBackoffMax, RestartBudget and RestartWindow are
+	// the defaults of a unit that sets none of its own.
+	RestartBackoff, RestartBackoffMax time.Duration
+	RestartBudget                     int
+	RestartWindow                     time.Duration
+	// WatchdogInterval is the watchdog of a unit that sets none of its own;
+	// zero means such a unit has no watchdog.
+	WatchdogInterval time.Duration
+	// Clock is the time source; nil means the system clock.
+	Clock Clock
+	// Logger receives the supervisor's log; nil means slog.Default().
+	Logger *slog.Logger
+	// Launcher starts unit processes; nil means an ExecLauncher.
+	Launcher Launcher
+	// Cgroups places each unit in its own leaf; nil disables placement.
+	Cgroups *CgroupManager
+	// RuntimeDir holds the units' notify sockets; empty means a fresh
+	// directory under the system temporary directory.
+	RuntimeDir string
+}
+
+func (c Config) withDefaults() Config {
+	if c.Launcher == nil {
+		c.Launcher = &ExecLauncher{}
+	}
+	if c.ReadyTimeout == 0 {
+		c.ReadyTimeout = DefaultReadyTimeout
+	}
+	if c.StopTimeout == 0 {
+		c.StopTimeout = DefaultStopTimeout
+	}
+	if c.RestartBackoff == 0 {
+		c.RestartBackoff = DefaultRestartBackoff
+	}
+	if c.RestartBackoffMax == 0 {
+		c.RestartBackoffMax = DefaultRestartBackoffMax
+	}
+	if c.RestartBudget == 0 {
+		c.RestartBudget = DefaultRestartBudget
+	}
+	if c.RestartWindow == 0 {
+		c.RestartWindow = DefaultRestartWindow
+	}
+	if c.Clock == nil {
+		c.Clock = systemClock{}
+	}
+	if c.Logger == nil {
+		c.Logger = slog.Default()
+	}
+	return c
+}
+
+// resolve fills a definition's zero supervision fields from the config.
+func (c Config) resolve(def Definition) Definition {
+	if def.RestartBackoff == 0 {
+		def.RestartBackoff = c.RestartBackoff
+	}
+	if def.RestartBackoffMax == 0 {
+		def.RestartBackoffMax = c.RestartBackoffMax
+	}
+	if def.RestartBackoffMax < def.RestartBackoff {
+		def.RestartBackoffMax = def.RestartBackoff
+	}
+	if def.RestartBudget == 0 {
+		def.RestartBudget = c.RestartBudget
+	}
+	if def.RestartWindow == 0 {
+		def.RestartWindow = c.RestartWindow
+	}
+	if def.Watchdog == 0 {
+		def.Watchdog = c.WatchdogInterval
+	}
+	return def
+}
+
+// State is where a unit is in its life.
+type State int
+
+const (
+	// Stopped is a unit that is not running and is not to be restarted.
+	Stopped State = iota
+	// Starting is a unit that has not sent READY=1: its process is starting,
+	// or its last one is being ended before the next launch.
+	Starting
+	// Running is a unit that has sent READY=1.
+	Running
+	// Backoff is a unit waiting to be restarted after a crash.
+	Backoff
+	// Exhausted is a unit that crashed more often than its restart budget
+	// allows and is left down.
+	Exhausted
+	// Failed is a unit whose teardown failed: part of it may still run, so
+	// it is left down and not reported stopped. Its next Start clears the
+	// leaf first.
+	Failed
+)
+
+func (s State) String() string {
+	switch s {
+	case Stopped:
+		return "stopped"
+	case Starting:
+		return "starting"
+	case Running:
+		return "running"
+	case Backoff:
+		return "backoff"
+	case Exhausted:
+		return "exhausted"
+	case Failed:
+		return "failed"
+	}
+	return "unknown"
+}
+
+// leftDown reports a state the supervisor leaves a unit in after a failure,
+// with the failure recorded.
+func (s State) leftDown() bool { return s == Exhausted || s == Failed }
+
+// supervised is one unit's supervision state, guarded by Supervisor.mu.
+type supervised struct {
+	def      Definition
+	state    State
+	pid      int
+	failure  error
+	restarts []time.Time
+	backoff  time.Duration
+	// upSince is when the current process reported ready; zero when down.
+	upSince time.Time
+	// changed is closed and replaced on every state change, so a Start can
+	// wait for the current launch to report ready across the run's
+	// automatic restarts; a run is one Start until the next Stop or
+	// exhaustion.
+	changed chan struct{}
+	cancel  context.CancelFunc
+	done    chan struct{}
+	// stopping is set by Stop on the current run: a Start waits for that run
+	// to end and launches a new one instead of joining it.
+	stopping bool
+	// socket is the notify socket of the running process, nil when none.
+	socket *NotifySocket
+}
+
+// Supervisor runs the units of one node: it starts each in dependency order,
+// restarts it with backoff when it crashes or misses its watchdog, leaves it
+// down once its restart budget is spent, and stops, starts or restarts one
+// unit at a time.
+type Supervisor struct {
+	cfg      Config
+	orderErr error
+	order    []string
+
+	mu       sync.Mutex
+	units    map[string]*supervised
+	stopped  bool
+	dirReady bool
+	dirErr   error
+}
+
+// New returns a supervisor for cfg.Units. An invalid or repeated unit name
+// (ValidateName), a dependency cycle or an unknown dependency is reported by
+// every Start.
+func New(cfg Config) *Supervisor {
+	cfg = cfg.withDefaults()
+	s := &Supervisor{cfg: cfg, units: make(map[string]*supervised, len(cfg.Units))}
+	if s.orderErr = validateUnits(cfg.Units); s.orderErr == nil {
+		s.order, s.orderErr = Order(cfg.Units)
+	}
+	for _, def := range cfg.Units {
+		if _, dup := s.units[def.Name]; !dup {
+			s.units[def.Name] = &supervised{def: cfg.resolve(def), changed: make(chan struct{})}
+		}
+	}
+	return s
+}
+
+// runtimeDirMode lets a unit running under its own identity reach its
+// socket in the runtime directory without being able to list the directory.
+const runtimeDirMode = 0o711
+
+// runtimeDir returns the notify socket directory, creating it once: a fresh
+// one with runtimeDirMode, or the configured one, created with that mode
+// when it does not exist (an existing one keeps the operator's mode).
+func (s *Supervisor) runtimeDir() (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.dirReady || s.dirErr != nil {
+		return s.cfg.RuntimeDir, s.dirErr
+	}
+	dir := s.cfg.RuntimeDir
+	if dir == "" {
+		created, err := os.MkdirTemp("", "units")
+		if err != nil {
+			s.dirErr = &SocketDirError{Path: os.TempDir(), Op: "create", Cause: err}
+			return "", s.dirErr
+		}
+		// Traversable by every unit identity, listable by none: a unit
+		// reaches its own socket by path and is checked by its pid.
+		if err := os.Chmod(created, runtimeDirMode); err != nil { // #nosec G302 -- search-only for others, see above
+			s.dirErr = &SocketDirError{Path: created, Op: "chmod", Cause: err}
+			return "", s.dirErr
+		}
+		dir = created
+	} else if _, err := os.Stat(dir); os.IsNotExist(err) {
+		if err := os.MkdirAll(dir, runtimeDirMode); err != nil {
+			s.dirErr = &SocketDirError{Path: dir, Op: "create", Cause: err}
+			return "", s.dirErr
+		}
+		// MkdirAll's mode is masked by the umask.
+		if err := os.Chmod(dir, runtimeDirMode); err != nil { // #nosec G302 -- search-only for others, see above
+			s.dirErr = &SocketDirError{Path: dir, Op: "chmod", Cause: err}
+			return "", s.dirErr
+		}
+	}
+	s.cfg.RuntimeDir, s.dirReady = dir, true
+	return dir, nil
+}
+
+// Status returns a unit's state. An exhausted unit's state comes with the
+// RestartBudgetExhaustedError that left it down, a failed one's with the
+// UnitTeardownError.
+func (s *Supervisor) Status(name string) (State, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	u, ok := s.units[name]
+	if !ok {
+		return Stopped, &UnknownUnitError{Unit: name}
+	}
+	if u.state.leftDown() {
+		return u.state, u.failure
+	}
+	return u.state, nil
+}
+
+// PID returns the pid of a unit's running process, zero when none runs.
+func (s *Supervisor) PID(name string) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	u, ok := s.units[name]
+	if !ok {
+		return 0, &UnknownUnitError{Unit: name}
+	}
+	return u.pid, nil
+}
+
+// Start starts one unit once every unit in its After is ready, and returns
+// once the unit has sent READY=1. A dependency that is starting or
+// restarting is waited for; one that is not started (never started, or
+// stopped by an operator) fails the Start with a DependencyNotReadyError:
+// Start never starts, stops or restarts another unit. StartAll starts a
+// whole node in dependency order. A unit that is already started is waited
+// for, not started again.
+func (s *Supervisor) Start(ctx context.Context, name string) error {
+	if s.orderErr != nil {
+		return s.orderErr
+	}
+	s.mu.Lock()
+	u, ok := s.units[name]
+	stopped := s.stopped
+	s.mu.Unlock()
+	if !ok {
+		return &UnknownUnitError{Unit: name}
+	}
+	if stopped {
+		return &SupervisorStoppedError{}
+	}
+	for _, dep := range u.def.After {
+		if err := s.awaitDependency(ctx, name, dep); err != nil {
+			return err
+		}
+	}
+	if _, err := s.runtimeDir(); err != nil {
+		return err
+	}
+
+	s.mu.Lock()
+	for u.cancel != nil && u.stopping {
+		// A Stop is tearing the last run down; that run, not the Stop
+		// caller, publishes the end, so a Stop that gave up waiting never
+		// leaves this Start joined to a dying run.
+		done := u.done
+		s.mu.Unlock()
+		select {
+		case <-done:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+		s.mu.Lock()
+	}
+	if s.stopped {
+		s.mu.Unlock()
+		return &SupervisorStoppedError{}
+	}
+	if u.cancel == nil {
+		runCtx, cancel := context.WithCancel(context.Background())
+		u.cancel, u.done = cancel, make(chan struct{})
+		u.failure, u.restarts, u.backoff = nil, nil, 0
+		s.setState(u, Starting)
+		go s.run(runCtx, u, u.done)
+	}
+	done := u.done
+	s.mu.Unlock()
+	return s.awaitRunning(ctx, u, done)
+}
+
+// StartAll starts every unit of the node in dependency order: the node's
+// orchestration, and the only call that starts more than one unit.
+func (s *Supervisor) StartAll(ctx context.Context) error {
+	if s.orderErr != nil {
+		return s.orderErr
+	}
+	for _, name := range s.order {
+		if err := s.Start(ctx, name); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// activeRun returns the done channel of a unit's current run, nil when the
+// unit has none or its run is being stopped.
+func (s *Supervisor) activeRun(name string) chan struct{} {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	d := s.units[name]
+	if d == nil || d.cancel == nil || d.stopping {
+		return nil
+	}
+	return d.done
+}
+
+// awaitDependency waits for the dependency dep of unit to be running,
+// without starting it.
+func (s *Supervisor) awaitDependency(ctx context.Context, unit, dep string) error {
+	done := s.activeRun(dep)
+	if done == nil {
+		return &DependencyNotReadyError{Unit: unit, Dependency: dep}
+	}
+	s.mu.Lock()
+	d := s.units[dep]
+	s.mu.Unlock()
+	if err := s.awaitRunning(ctx, d, done); err != nil {
+		if ctx.Err() != nil {
+			return err
+		}
+		return &DependencyNotReadyError{Unit: unit, Dependency: dep, Cause: err}
+	}
+	return nil
+}
+
+// awaitRunning waits until the current launch of the run done belongs to
+// reports ready. A launch that crashes or misses its readiness is not the
+// end: the wait goes on through the run's backoff and its next launch, and
+// fails only when the run ends (Stop or an exhausted budget) or ctx does.
+func (s *Supervisor) awaitRunning(ctx context.Context, u *supervised, done chan struct{}) error {
+	for {
+		s.mu.Lock()
+		if u.done != done {
+			state, failure := u.state, u.failure
+			s.mu.Unlock()
+			if state.leftDown() && failure != nil {
+				return failure
+			}
+			return &UnitLaunchError{Unit: u.def.Name, Cause: errors.New("unit is " + state.String())}
+		}
+		if u.state == Running {
+			s.mu.Unlock()
+			return nil
+		}
+		changed := u.changed
+		s.mu.Unlock()
+		select {
+		case <-changed:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+}
+
+// setState records a unit's new state and wakes every awaitRunning; the
+// caller holds s.mu.
+func (s *Supervisor) setState(u *supervised, state State) {
+	u.state = state
+	close(u.changed)
+	u.changed = make(chan struct{})
+}
+
+// Stop stops one unit: SIGTERM to its process group, then SIGKILL after
+// StopTimeout; every process left in the group and the cgroup leaf is
+// killed, the leaf removed and the notify socket closed. Stop reports
+// success only once all of it is gone; a teardown that fails is returned as
+// a UnitTeardownError and leaves the unit Failed. Stop never acts on another
+// unit, including the units that depend on this one.
+func (s *Supervisor) Stop(ctx context.Context, name string) error {
+	s.mu.Lock()
+	u, ok := s.units[name]
+	if !ok {
+		s.mu.Unlock()
+		return &UnknownUnitError{Unit: name}
+	}
+	cancel, done := u.cancel, u.done
+	if cancel != nil {
+		u.stopping = true
+	}
+	s.mu.Unlock()
+	if cancel == nil {
+		return nil
+	}
+	cancel()
+	// The run publishes its own end (ended), so a caller whose ctx expires
+	// here leaves nothing stale behind.
+	select {
+	case <-done:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if u.state == Failed && u.done == nil {
+		return u.failure
+	}
+	return nil
+}
+
+// Restart stops one unit and starts it again. It acts on that unit alone: a
+// unit in its After that is not started fails the Restart with a
+// DependencyNotReadyError before the unit is stopped, and is never started
+// by it.
+func (s *Supervisor) Restart(ctx context.Context, name string) error {
+	s.mu.Lock()
+	u, ok := s.units[name]
+	s.mu.Unlock()
+	if !ok {
+		return &UnknownUnitError{Unit: name}
+	}
+	for _, dep := range u.def.After {
+		if s.activeRun(dep) == nil {
+			return &DependencyNotReadyError{Unit: name, Dependency: dep}
+		}
+	}
+	if err := s.Stop(ctx, name); err != nil {
+		return err
+	}
+	return s.Start(ctx, name)
+}
+
+// Shutdown stops every unit, dependents before their dependencies, and
+// refuses every later Start.
+func (s *Supervisor) Shutdown(ctx context.Context) error {
+	s.mu.Lock()
+	s.stopped = true
+	s.mu.Unlock()
+	var errs []error
+	names := s.order
+	if s.orderErr != nil {
+		for _, def := range s.cfg.Units {
+			names = append(names, def.Name)
+		}
+	}
+	for i := len(names) - 1; i >= 0; i-- {
+		if err := s.Stop(ctx, names[i]); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// run supervises one unit until its run context ends or its restart budget
+// is spent. It owns the unit's process: every launch, signal and wait of it
+// happens here, so a Stop that races a launch or a crash never leaves a
+// process behind.
+func (s *Supervisor) run(ctx context.Context, u *supervised, done chan struct{}) {
+	defer close(done)
+	defer s.ended(u, done)
+	for {
+		cause, teardownErr := s.runOnce(ctx, u)
+		if teardownErr != nil {
+			// Part of the unit may still run: it is neither relaunched nor
+			// reported stopped.
+			s.mu.Lock()
+			u.failure = &UnitTeardownError{Unit: u.def.Name, Cause: teardownErr}
+			s.setState(u, Failed)
+			s.mu.Unlock()
+			s.cfg.Logger.Error("unit supervisor: unit teardown failed, unit left down", slog.Any("error", u.failure))
+			return
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		backoff, exhausted := s.noteRestart(u, cause)
+		if exhausted {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-s.cfg.Clock.After(backoff):
+		}
+	}
+}
+
+// ended publishes the end of a unit's run: the launch slot is released and a
+// unit that was not left down by its budget is Stopped. The run calls it
+// itself, so the state is right whether or not any Stop caller is still
+// waiting.
+func (s *Supervisor) ended(u *supervised, done chan struct{}) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if u.done != done {
+		return
+	}
+	u.cancel, u.done, u.stopping = nil, nil, false
+	u.pid, u.upSince = 0, time.Time{}
+	if u.state.leftDown() {
+		s.setState(u, u.state)
+	} else {
+		s.setState(u, Stopped)
+	}
+}
+
+// runOnce launches the unit once and watches it until it exits, misses its
+// readiness or watchdog, or ctx ends; it returns why the run ended.
+func (s *Supervisor) runOnce(ctx context.Context, u *supervised) (cause, teardownErr error) {
+	def := u.def
+	// Whatever a previous launch left in the leaf is gone before the next
+	// launch: a unit never runs twice side by side.
+	if err := s.clearLeaf(def.Name); err != nil {
+		return err, err
+	}
+	sock, err := s.listen(def)
+	if err != nil {
+		return err, nil
+	}
+	defer s.closeSocket(u, sock)
+	leaf, err := s.cfg.Cgroups.Prepare(def.Name, def.Limits)
+	if err != nil {
+		return err, nil
+	}
+	cgroupFD := -1
+	if leaf != nil {
+		cgroupFD = int(leaf.Fd())
+	}
+	child, err := s.cfg.Launcher.Launch(ctx, Spec{Definition: def, CgroupFD: cgroupFD, NotifySocket: sock.Path()})
+	if leaf != nil {
+		_ = leaf.Close()
+	}
+	if err != nil {
+		return err, s.clearLeaf(def.Name)
+	}
+	cause = s.watch(ctx, u, sock, child)
+	s.clearPid(u)
+	return cause, s.teardown(def.Name, child)
+}
+
+// watch publishes a launched process and watches it until it exits, misses
+// its readiness or watchdog, or ctx ends; it returns why the launch ended,
+// once the process is reaped.
+func (s *Supervisor) watch(ctx context.Context, u *supervised, sock *NotifySocket, child Child) error {
+	def := u.def
+	sock.SetPid(child.PID())
+	exited := make(chan error, 1)
+	go func() { exited <- child.Wait() }()
+
+	s.mu.Lock()
+	u.pid, u.socket = child.PID(), sock
+	s.setState(u, Starting)
+	s.mu.Unlock()
+	if ctx.Err() != nil {
+		// A Stop arrived while the launch was in flight: the process is
+		// stopped, never published as running.
+		s.terminate(child, exited)
+		return ctx.Err()
+	}
+
+	notified := newNotifySignals()
+	go readNotify(sock, notified)
+
+	readyTimer := s.cfg.Clock.After(s.cfg.ReadyTimeout)
+	readySignal := notified.ready
+	var watchdog <-chan time.Time
+	for {
+		select {
+		case <-ctx.Done():
+			s.terminate(child, exited)
+			return ctx.Err()
+		case err := <-exited:
+			return &UnitExitedError{Unit: def.Name, Cause: err}
+		case <-readySignal:
+			readySignal, readyTimer = nil, nil
+			s.mu.Lock()
+			u.upSince = s.cfg.Clock.Now()
+			s.setState(u, Running)
+			s.mu.Unlock()
+			if def.Watchdog > 0 {
+				watchdog = s.cfg.Clock.After(def.Watchdog)
+			}
+		case <-notified.keepAlive:
+			if watchdog != nil {
+				watchdog = s.cfg.Clock.After(def.Watchdog)
+			}
+		case <-readyTimer:
+			s.terminate(child, exited)
+			return &UnitLaunchError{Unit: def.Name, Cause: errors.New("no READY=1 within " + s.cfg.ReadyTimeout.String())}
+		case <-watchdog:
+			missed := &WatchdogMissedError{Unit: def.Name, Interval: def.Watchdog}
+			s.cfg.Logger.Warn("unit supervisor: watchdog missed, restarting the unit", slog.Any("error", missed))
+			s.mu.Lock()
+			s.notReady(u)
+			s.mu.Unlock()
+			s.terminate(child, exited)
+			return missed
+		}
+	}
+}
+
+// notifySignals is what one launch's notify socket tells its run. No
+// message is queued: READY=1 closes ready, which no later datagram can
+// displace, and WATCHDOG=1 coalesces into one pending keep-alive. Status and
+// other assignments carry nothing the supervisor acts on and are read and
+// discarded, so a burst of them never delays or drops readiness.
+type notifySignals struct {
+	ready     chan struct{}
+	keepAlive chan struct{}
+}
+
+func newNotifySignals() notifySignals {
+	return notifySignals{ready: make(chan struct{}), keepAlive: make(chan struct{}, 1)}
+}
+
+// readNotify turns the socket's messages into signals until the socket is
+// closed.
+func readNotify(sock *NotifySocket, signals notifySignals) {
+	readyOnce := false
+	for {
+		m, err := sock.Receive(time.Time{})
+		if err != nil {
+			var se *NotifySocketError
+			if errors.As(err, &se) {
+				return
+			}
+			continue // a malformed datagram is dropped
+		}
+		if m.Ready && !readyOnce {
+			readyOnce = true
+			close(signals.ready)
+		}
+		if m.Watchdog {
+			select {
+			case signals.keepAlive <- struct{}{}:
+			default: // one is already pending; keep-alives coalesce
+			}
+		}
+	}
+}
+
+// listen binds a fresh notify socket for one launch of a unit. A unit with
+// its own identity gets the socket in its group (mode 0660), so it can send
+// to it; the sender is still checked by pid.
+func (s *Supervisor) listen(def Definition) (*NotifySocket, error) {
+	dir, err := s.runtimeDir()
+	if err != nil {
+		return nil, err
+	}
+	path := filepath.Join(dir, def.Name+".sock")
+	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+		return nil, &NotifySocketError{Path: path, Op: "remove stale", Cause: err}
+	}
+	gid := -1
+	if def.User != nil {
+		gid = int(def.User.GID)
+	}
+	return ListenNotify(path, 0, gid)
+}
+
+func (s *Supervisor) closeSocket(u *supervised, sock *NotifySocket) {
+	s.mu.Lock()
+	if u.socket == sock {
+		u.socket = nil
+	}
+	u.pid = 0
+	s.mu.Unlock()
+	if err := sock.Close(); err != nil {
+		s.cfg.Logger.Warn("unit supervisor: closing a notify socket", slog.Any("error", err))
+	}
+}
+
+func (s *Supervisor) clearPid(u *supervised) {
+	s.mu.Lock()
+	u.pid = 0
+	s.notReady(u)
+	s.mu.Unlock()
+}
+
+// notReady marks a Running unit Starting while its launch is being ended,
+// so no Start reports a unit that is gone as running; the caller holds
+// s.mu. u.upSince is kept: noteRestart reads it.
+func (s *Supervisor) notReady(u *supervised) {
+	if u.state == Running {
+		s.setState(u, Starting)
+	}
+}
+
+// terminate asks the process to stop with SIGTERM and kills it once
+// StopTimeout passes; it returns after the process is reaped.
+func (s *Supervisor) terminate(child Child, exited <-chan error) {
+	if err := child.Signal(syscall.SIGTERM); err != nil && !errors.Is(err, os.ErrProcessDone) {
+		_ = child.Signal(syscall.SIGKILL)
+	}
+	select {
+	case <-exited:
+		return
+	case <-s.cfg.Clock.After(s.cfg.StopTimeout):
+	}
+	_ = child.Signal(syscall.SIGKILL)
+	<-exited
+}
+
+// teardown ends what is left of a launch once its leader is reaped: it
+// kills the leader's process group and waits for it to be gone, then clears
+// the cgroup leaf. An error means part of the unit may still run.
+func (s *Supervisor) teardown(name string, child Child) error {
+	// The leader is reaped; whatever it left in its process group goes too.
+	if err := child.Signal(syscall.SIGKILL); err != nil && !errors.Is(err, os.ErrProcessDone) {
+		return err
+	}
+	deadline := time.Now().Add(s.cfg.StopTimeout)
+	for {
+		err := child.Signal(syscall.Signal(0))
+		if errors.Is(err, os.ErrProcessDone) {
+			break
+		}
+		if err != nil {
+			return err
+		}
+		if time.Now().After(deadline) {
+			return errors.New("processes of the unit outlived SIGKILL for " + s.cfg.StopTimeout.String())
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	return s.clearLeaf(name)
+}
+
+// clearLeaf kills every process left in the unit's cgroup leaf, including
+// one that left the process group, and removes the leaf once the kernel
+// reports it empty, bounded by StopTimeout.
+func (s *Supervisor) clearLeaf(name string) error {
+	if err := s.cfg.Cgroups.Kill(name); err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), s.cfg.StopTimeout)
+	defer cancel()
+	return s.cfg.Cgroups.Remove(ctx, name)
+}
+
+// noteRestart records a crash and returns the delay before the next launch,
+// or reports that the restart budget is spent; the unit is then left down
+// with Status Exhausted and the error logged once.
+func (s *Supervisor) noteRestart(u *supervised, cause error) (time.Duration, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	def := u.def
+	now := s.cfg.Clock.Now()
+	// A unit that stayed up longer than the whole window is not in a crash
+	// loop; its history and its backoff start over, so a daily crash never
+	// accumulates into a refusal to restart. The reset applies once per
+	// down-cycle, not once per attempt.
+	if !u.upSince.IsZero() && now.Sub(u.upSince) > def.RestartWindow {
+		u.restarts = nil
+		u.backoff = 0
+	}
+	u.upSince = time.Time{}
+	u.restarts = append(withinWindow(u.restarts, now, def.RestartWindow), now)
+	if len(u.restarts) > def.RestartBudget {
+		s.setState(u, Exhausted)
+		u.failure = &RestartBudgetExhaustedError{
+			Unit:     def.Name,
+			Restarts: len(u.restarts),
+			Window:   def.RestartWindow,
+			Last:     cause,
+		}
+		s.cfg.Logger.Error("unit supervisor: restart budget exhausted, unit left down", slog.Any("error", u.failure))
+		return 0, true
+	}
+	if u.backoff == 0 {
+		u.backoff = def.RestartBackoff
+	} else if u.backoff < def.RestartBackoffMax {
+		u.backoff = min(u.backoff*2, def.RestartBackoffMax)
+	}
+	u.failure = cause
+	s.setState(u, Backoff)
+	s.cfg.Logger.Warn("unit supervisor: unit crashed, restarting", slog.String("unit", def.Name),
+		slog.Duration("backoff", u.backoff), slog.Any("error", cause))
+	return u.backoff, false
+}
+
+// withinWindow keeps the restart times that are inside the window ending at
+// now.
+func withinWindow(times []time.Time, now time.Time, window time.Duration) []time.Time {
+	kept := times[:0]
+	for _, t := range times {
+		if now.Sub(t) <= window {
+			kept = append(kept, t)
+		}
+	}
+	return kept
+}

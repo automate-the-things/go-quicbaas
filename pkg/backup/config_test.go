@@ -710,7 +710,7 @@ func TestDeleteBackup_StorageError(t *testing.T) {
 
 	err = manager.deleteBackup(ctx, backup.ID)
 	assert.Error(t, err)
-	assert.Contains(t, err.Error(), "delete backup data failed")
+	assert.Contains(t, err.Error(), "delete backup metadata failed")
 }
 
 // TestListBackups_WithPagination tests listBackups with pagination.

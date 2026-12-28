@@ -65,7 +65,9 @@ func (tc *testCluster) asTenantAdmin(t *testing.T, tenantID string) *testCluster
 // asGDPRCaller returns the asTenantAdmin view of tc for tenantID whose POST
 // and PUT requests carry the system admin's bearer instead. Reads run as the
 // tenant's admin (the system principal is refused a tenant's records); POST
-// and PUT run as the system admin (tenants:create is system-tenant only).
+// and PUT run as the system admin (tenants:create is system-tenant only),
+// except backup-code generation and export requests, which are the tenant's
+// own and run as its admin (isTenantDataOut).
 func (tc *testCluster) asGDPRCaller(t *testing.T, tenantID string) *testCluster {
 	t.Helper()
 	view := tc.asTenantAdmin(t, tenantID)

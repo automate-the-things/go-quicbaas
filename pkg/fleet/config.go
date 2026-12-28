@@ -149,6 +149,13 @@ type Config struct {
 	// quicbaasd installations).
 	ServerCAFile string `json:"server_ca_file" yaml:"server_ca_file"`
 
+	// MemberCAFile is the path to a PEM-encoded bundle of the CA
+	// certificates of the cluster members that may dial this node's runtime
+	// link. The node verifies a runtime caller's client certificate against
+	// this bundle alone; the ServerCAFile roots are never consulted for it.
+	// Required to serve the runtime link.
+	MemberCAFile string `json:"member_ca_file,omitempty" yaml:"member_ca_file,omitempty"`
+
 	// HeartbeatInterval is how often the daemon heartbeats into the control plane
 	// fleet registry. Zero means 30 seconds.
 	HeartbeatInterval time.Duration `json:"heartbeat_interval,omitempty" yaml:"heartbeat_interval,omitempty"`
@@ -309,6 +316,15 @@ type Config struct {
 	// unmodified and the spawned agent simply cannot reach the endpoint
 	// (current behavior, no regression).
 	MCPEndpoint string `json:"mcp_endpoint,omitempty" yaml:"mcp_endpoint,omitempty"`
+
+	// MCPCertFile and MCPKeyFile are the PEM-encoded client certificate and
+	// private key spawned agents present to MCPEndpoint. They are the
+	// workers' own credential, issued for client authentication only, never
+	// the node's enrollment certificate and key (NodeCertFile, NodeKeyFile),
+	// which also serve the node link. Without them the "quicbaas" preset is
+	// left unresolved.
+	MCPCertFile string `json:"mcp_cert_file,omitempty" yaml:"mcp_cert_file,omitempty"`
+	MCPKeyFile  string `json:"mcp_key_file,omitempty" yaml:"mcp_key_file,omitempty"`
 
 	// LegacyContainerOwners are owner label values an earlier quicbaasd on
 	// this host stamped on the sandbox containers it ran itself: its

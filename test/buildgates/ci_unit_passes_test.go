@@ -49,15 +49,29 @@ func (n *unitPassNeeds) UnmarshalYAML(v *yaml.Node) error {
 	return nil
 }
 
+// unitPassMatrix is a job's strategy.matrix. A matrix given as one
+// expression (the integration job's, built from integration-shards' output,
+// #3518) has no pass list.
+type unitPassMatrix struct {
+	Pass []string `yaml:"pass"`
+}
+
+// UnmarshalYAML decodes a matrix mapping and leaves an expression empty.
+func (m *unitPassMatrix) UnmarshalYAML(n *yaml.Node) error {
+	if n.Kind == yaml.ScalarNode {
+		return nil
+	}
+	type plain unitPassMatrix
+	return n.Decode((*plain)(m))
+}
+
 // unitPassWorkflow is the part of ci.yml the unit-pass checks read.
 type unitPassWorkflow struct {
 	Jobs map[string]struct {
 		Needs    unitPassNeeds `yaml:"needs"`
 		Strategy struct {
-			FailFast *bool `yaml:"fail-fast"`
-			Matrix   struct {
-				Pass []string `yaml:"pass"`
-			} `yaml:"matrix"`
+			FailFast *bool          `yaml:"fail-fast"`
+			Matrix   unitPassMatrix `yaml:"matrix"`
 		} `yaml:"strategy"`
 		Env   map[string]string `yaml:"env"`
 		Steps []unitPassStep    `yaml:"steps"`
@@ -129,9 +143,9 @@ const unitPassesFixture = `jobs:
     strategy:
       fail-fast: false
       matrix:
-        pass: [checks, test-sdk-go, unit-pass-minimal, unit-pass-standard, unit-pass-lean, test-awskms, test-tooling, test-software-factory-worker]
+        pass: [checks, test-sdk-go, unit-pass-minimal, unit-pass-standard, unit-pass-lean, test-awskms, test-tooling, test-software-factory-worker, unit-pass-integration-tagged]
     env:
-      UNIT_PASSES: test-sdk-go unit-pass-minimal unit-pass-standard unit-pass-lean test-awskms test-tooling test-software-factory-worker
+      UNIT_PASSES: test-sdk-go unit-pass-minimal unit-pass-standard unit-pass-lean test-awskms test-tooling test-software-factory-worker unit-pass-integration-tagged
     steps:
       - uses: actions/checkout@v4
       - name: Check the matrix against UNIT_PASSES

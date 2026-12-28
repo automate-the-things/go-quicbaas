@@ -41,7 +41,7 @@ func TestExecuteIAMGDPRDeletionRequest_ZeroGracePeriodTakesDefault(t *testing.T)
 		{name: "omitted", value: nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			reg := &ToolRegistry{service: newGDPRMockWithManager(t), logger: newTestLogger(t)}
+			reg := &ToolRegistry{service: newGDPRMockWithManager(t), logger: newTestLogger(t), grantAuthorizer: &deletionGrantAuthorizer{allow: true}}
 			args := map[string]interface{}{
 				"tenant_id":    "t1",
 				"user_id":      "30001",
@@ -65,6 +65,39 @@ func TestExecuteIAMGDPRDeletionRequest_ZeroGracePeriodTakesDefault(t *testing.T)
 			assert.Equal(t, time.Duration(iam.DefaultGracePeriodDays)*24*time.Hour, endsAt.Sub(requestedAt))
 		})
 	}
+}
+
+// TestExecuteIAMGDPRDeletionRequest_ZeroTakesTheConfiguredDefault pins that
+// a grace_period_days of 0 takes the GDPR manager's configured default, not
+// a fixed value chosen by the tool.
+func TestExecuteIAMGDPRDeletionRequest_ZeroTakesTheConfiguredDefault(t *testing.T) {
+	mgr, err := iam.NewGDPRManager(iam.GDPRManagerDependencies{
+		ConsentStorage:    iam.NewMemoryConsentStorage(),
+		DataExportStorage: iam.NewMemoryDataExportStorage(),
+		DeletionStorage:   iam.NewMemoryDeletionStorage(),
+		UserStorage:       newMockUserStorage(),
+	}, iam.WithDefaultDeletionGracePeriodDays(14))
+	require.NoError(t, err)
+	reg := &ToolRegistry{service: &gdprMockQuicBaaS{gdprMgr: mgr}, logger: newTestLogger(t), grantAuthorizer: &deletionGrantAuthorizer{allow: true}}
+	args := map[string]interface{}{
+		"tenant_id":         "t1",
+		"user_id":           "30001",
+		"requested_by":      "50100",
+		"reason":            "user requested deletion",
+		"grace_period_days": float64(0),
+	}
+
+	result, err := reg.executeIAMGDPRDeletionRequest(gdprCallerContext(50100), args)
+	require.NoError(t, err)
+	resultMap, ok := result.(map[string]interface{})
+	require.True(t, ok)
+	requestedAt, err := time.Parse(time.RFC3339Nano, resultMap["requested_at"].(string))
+	require.NoError(t, err)
+	endsRaw, ok := resultMap["grace_period_ends_at"].(string)
+	require.True(t, ok, "the deletion request carries no grace period end")
+	endsAt, err := time.Parse(time.RFC3339Nano, endsRaw)
+	require.NoError(t, err)
+	assert.Equal(t, 14*24*time.Hour, endsAt.Sub(requestedAt))
 }
 
 // TestExecuteIAMGDPRDeletionRequest_NegativeGracePeriodIsRefused pins that a

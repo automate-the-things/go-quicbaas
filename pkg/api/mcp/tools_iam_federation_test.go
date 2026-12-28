@@ -19,8 +19,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"sync"
 	"testing"
+	"time"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -414,6 +417,120 @@ func TestExecuteIAMFederationDeleteProvider(t *testing.T) {
 		},
 		{name: "service unavailable", unavailable: true, args: args, wantErr: true},
 	})
+}
+
+// mcpGrantAuthorizer records every decision with the tenant bound to its
+// context, and denies roles:assign unless grantRolesAssign is set.
+type mcpGrantAuthorizer struct {
+	mu               sync.Mutex
+	grantRolesAssign bool
+	decisions        []string
+}
+
+func (a *mcpGrantAuthorizer) Authorize(ctx context.Context, _ *qrdbsdk.Identity, resource, action string) error {
+	tenant, _ := qrdbsdk.TenantFromContext(ctx)
+	a.mu.Lock()
+	a.decisions = append(a.decisions, resource+":"+action+"@"+tenant)
+	a.mu.Unlock()
+	if resource == "roles" && action == "assign" && !a.grantRolesAssign {
+		return errors.New("roles:assign denied")
+	}
+	return nil
+}
+
+func (a *mcpGrantAuthorizer) made() []string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return append([]string(nil), a.decisions...)
+}
+
+// newRealFederationRegistry builds a registry over the real federation
+// manager with provider prov_idp in tenant123, linked to a user when linked.
+func newRealFederationRegistry(t *testing.T, linked bool) (*ToolRegistry, *iam.MemoryProviderStorage) {
+	t.Helper()
+	ctx := context.Background()
+	providers := iam.NewMemoryProviderStorage()
+	links := iam.NewMemoryFederationStorage()
+	mgr, err := iam.NewFederationManager(
+		iam.WithProviderStorage(providers),
+		iam.WithLinkStorage(links),
+		iam.WithStateStorage(iam.NewMemoryStateStorage()),
+		iam.WithFederationIdentityStore(iam.NewIdentityStore(iam.IdentityStoreOptions{})),
+	)
+	require.NoError(t, err)
+	require.NoError(t, providers.CreateProvider(ctx, &iam.ExternalProvider{
+		ID:        "prov_idp",
+		TenantID:  "tenant123",
+		Name:      "idp",
+		Type:      iam.ProviderTypeOIDC,
+		Enabled:   true,
+		ClientID:  "client",
+		IssuerURL: "https://idp.example.com",
+	}))
+	if linked {
+		require.NoError(t, links.CreateLink(ctx, &iam.FederatedIdentity{
+			ID: "link-1", UserID: 501, TenantID: "tenant123", ProviderID: "prov_idp", ExternalID: "ext-1", LastLogin: time.Now(),
+		}))
+	}
+	return &ToolRegistry{service: &federationMockService{fedMgr: mgr}, logger: newTestLogger(t)}, providers
+}
+
+// TestExecuteIAMFederationDeleteProvider_LinkedProviderTakesRolesAssign pins
+// that deleting a provider with linked identities over MCP is decided with
+// the MCP caller's roles:assign in the provider's tenant, and fails closed
+// without an authorizer or an authenticated caller.
+func TestExecuteIAMFederationDeleteProvider_LinkedProviderTakesRolesAssign(t *testing.T) {
+	args := map[string]interface{}{"tenant_id": "tenant123", "provider_id": "prov_idp"}
+	authed := qrdbsdk.WithIdentity(context.Background(), &qrdbsdk.Identity{Subject: "admin", TenantID: "tenant123"})
+
+	cases := []struct {
+		name        string
+		linked      bool
+		authz       *mcpGrantAuthorizer
+		ctx         context.Context
+		wantDeleted bool
+		wantGrantEr bool
+		wantNoCalls bool
+	}{
+		{name: "linked, roles:assign granted", linked: true, authz: &mcpGrantAuthorizer{grantRolesAssign: true}, ctx: authed, wantDeleted: true},
+		{name: "linked, denied", linked: true, authz: &mcpGrantAuthorizer{}, ctx: authed, wantGrantEr: true},
+		{name: "unlinked, no grant", linked: false, authz: &mcpGrantAuthorizer{}, ctx: authed, wantDeleted: true, wantNoCalls: true},
+		{name: "linked, no authorizer", linked: true, ctx: authed},
+		{name: "linked, granted, no identity", linked: true, authz: &mcpGrantAuthorizer{grantRolesAssign: true}, ctx: context.Background()},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			registry, providers := newRealFederationRegistry(t, tc.linked)
+			if tc.authz != nil {
+				registry.SetCallerGrantAuthorizer(tc.authz)
+			}
+
+			result, err := registry.executeIAMFederationDeleteProvider(tc.ctx, args)
+			_, getErr := providers.GetProvider(context.Background(), "tenant123", "prov_idp")
+
+			if tc.wantDeleted {
+				require.NoError(t, err)
+				resultMap, ok := result.(map[string]interface{})
+				require.True(t, ok)
+				assert.Equal(t, "deleted", resultMap["status"])
+				require.Error(t, getErr, "the provider is deleted")
+			} else {
+				require.Error(t, err)
+				require.NoError(t, getErr, "the provider is kept")
+			}
+			if tc.wantGrantEr {
+				var grantErr *iam.ProviderDeleteGrantError
+				assert.True(t, errors.As(err, &grantErr), "error = %v", err)
+			}
+			if tc.authz != nil {
+				if tc.wantNoCalls {
+					assert.Empty(t, tc.authz.made())
+				} else if tc.ctx == authed {
+					assert.Contains(t, tc.authz.made(), "roles:assign@tenant123")
+				}
+			}
+		})
+	}
 }
 
 func TestExecuteIAMFederationListProviders(t *testing.T) {

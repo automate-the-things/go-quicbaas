@@ -27,7 +27,6 @@ import (
 	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/kvstore"
-	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
@@ -53,7 +52,7 @@ func newFakeStoreResolver(shared interfaces.KVStore) *fakeStoreResolver {
 // barrierTenant registers tenantID as a barrier-isolated tenant with its own
 // store and returns that store so the test can assert isolation.
 func (f *fakeStoreResolver) barrierTenant(tenantID string) interfaces.KVStore {
-	st := kvstore.NewMemory()
+	st := qrdbsdk.NewMemoryKVStore()
 	f.stores[tenantID] = st
 	return st
 }
@@ -158,7 +157,8 @@ func TestTenantRoutingKVStore_PrefixTenantSharedStore(t *testing.T) {
 	}
 
 	// The unrelated barrier tenant's store stays empty.
-	if _, err := resolver.stores["acme"].Get(context.Background(), "__iam:tenant:prefixco:app:c1"); err == nil {
+	// Exists, not Get: a qrdb store reports a missing key as (nil, nil).
+	if ok, err := resolver.stores["acme"].Exists(context.Background(), "__iam:tenant:prefixco:app:c1"); err != nil || ok {
 		t.Fatal("prefix tenant data leaked into a barrier tenant store")
 	}
 }
@@ -450,8 +450,8 @@ func TestResolverAdapter_ResolveError(t *testing.T) {
 // An orchestration request must resolve to its tenant's barrier just like an
 // IAM request does.
 //
-// pkg/iam and pkg/orchestration each keep their own unexported context key, so
-// before the routing store consulted both, an orchestration write resolved to
+// The agent base binds core's routing tenant (tenantctx.WithRoutingTenant), not
+// the central key, so before the routing store consulted both, an orchestration write resolved to
 // the empty tenant and silently landed in the shared store instead of the
 // caller's barrier. This pins the fix.
 func TestTenantRoutingKVStore_RoutesOrchestrationContexts(t *testing.T) {
@@ -460,7 +460,7 @@ func TestTenantRoutingKVStore_RoutesOrchestrationContexts(t *testing.T) {
 		withCtx func(context.Context, string) context.Context
 	}{
 		{name: "central tenant key", withCtx: tenantctx.WithTenant},
-		{name: "orchestration context key", withCtx: orchestration.ContextWithTenant},
+		{name: "orchestration context key", withCtx: tenantctx.WithRoutingTenant},
 	}
 
 	for _, tc := range tests {
@@ -500,7 +500,7 @@ func TestTenantRoutingKVStore_OrchestrationContextFailsClosedWhenSealed(t *testi
 	resolver.sealTenant("acme")
 	kv := newTenantRoutingKVStore(resolver)
 
-	ctx := orchestration.ContextWithTenant(context.Background(), "acme")
+	ctx := tenantctx.WithRoutingTenant(context.Background(), "acme")
 	const key = "orch/task/acme/t1"
 
 	if err := kv.Put(ctx, key, []byte("task-data")); !errors.Is(err, qrdbtenant.ErrTenantSealed) {
@@ -526,12 +526,12 @@ func TestTenantFromAnyContext(t *testing.T) {
 		},
 		{
 			name: "orchestration only",
-			ctx:  orchestration.ContextWithTenant(context.Background(), "from-orch"),
+			ctx:  tenantctx.WithRoutingTenant(context.Background(), "from-orch"),
 			want: "from-orch",
 		},
 		{
 			name: "iam wins when both are set",
-			ctx: orchestration.ContextWithTenant(
+			ctx: tenantctx.WithRoutingTenant(
 				tenantctx.WithTenant(context.Background(), "from-iam"), "from-orch"),
 			want: "from-iam",
 		},
@@ -688,7 +688,8 @@ func TestTenantRoutingKVStore_ClearedIAMTenantRoutesToSharedStore(t *testing.T) 
 	if string(got) != "burnin:jti-1" {
 		t.Fatalf("value = %q, want %q", got, "burnin:jti-1")
 	}
-	if _, err := tenantStore.Get(context.Background(), key); err == nil {
+	// Exists, not Get: a qrdb store reports a missing key as (nil, nil).
+	if ok, err := tenantStore.Exists(context.Background(), key); err != nil || ok {
 		t.Fatal("the index landed in the tenant's own store, where an untenanted read cannot reach it")
 	}
 }
@@ -706,7 +707,7 @@ func TestTenantRoutingKVStore_OrchestrationTenantOverridesClearedIAMTenant(t *te
 	kv := newTenantRoutingKVStore(resolver)
 	const key = "__iam:tokenval:deadbeef"
 
-	ctx := orchestration.ContextWithTenant(context.Background(), "burnin")
+	ctx := tenantctx.WithRoutingTenant(context.Background(), "burnin")
 	if err := kv.Put(tenantctx.WithTenant(ctx, ""), key, []byte("burnin:jti-1")); err != nil {
 		t.Fatalf("Put: %v", err)
 	}

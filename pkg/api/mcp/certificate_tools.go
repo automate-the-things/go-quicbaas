@@ -185,11 +185,6 @@ var (
 					Type:        "string",
 					Description: "Set to 'true' for server configuration",
 				},
-				"min_version": {
-					Type:        "string",
-					Description: "Minimum TLS version: 1.2 or 1.3",
-					Enum:        []string{"1.2", "1.3"},
-				},
 			},
 			Required: []string{},
 		},

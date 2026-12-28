@@ -1,0 +1,83 @@
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-quicbaas.
+//
+// go-quicbaas is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+package apimodule
+
+import (
+	"context"
+	"os"
+	"os/exec"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+
+	quicbaaspermission "github.com/jeremyhahn/go-quicbaas/pkg/permission"
+	"github.com/jeremyhahn/go-quicbaas/pkg/service"
+	"github.com/jeremyhahn/go-quicbaas/pkg/testutil/permscope"
+)
+
+// freshRegistryEnv marks the child process
+// TestNewModule_FreshRegistry_SharedStateManageStaysWithTheSecurityOfficer
+// runs itself in.
+const freshRegistryEnv = "QUICBAAS_APIMODULE_FRESH_REGISTRY"
+
+// TestNewModule_FreshRegistry_SharedStateManageStaysWithTheSecurityOfficer
+// builds the module the way a host does that never calls server.NewServer:
+// in a process whose permission registry holds nothing QuicBaaS declared. The
+// registry is process-global and other tests in this binary fill it, so the
+// test runs itself again in a child process that runs only this test.
+//
+// The proto option on ClearCache names shared_state:manage. Unless the module
+// registers QuicBaaS's own vocabulary first, it meets that permission as
+// novel, declares it self-scope and grants it to Admin and Owner, so a tenant
+// Admin could flush the cache every tenant shares (#1656).
+func TestNewModule_FreshRegistry_SharedStateManageStaysWithTheSecurityOfficer(t *testing.T) {
+	if os.Getenv(freshRegistryEnv) == "1" {
+		assertFreshModuleKeepsSharedStateWithSO(t)
+		return
+	}
+	cmd := exec.Command(os.Args[0],
+		"-test.run=^TestNewModule_FreshRegistry_SharedStateManageStaysWithTheSecurityOfficer$",
+		"-test.count=1")
+	cmd.Env = append(os.Environ(), freshRegistryEnv+"=1")
+	out, err := cmd.CombinedOutput()
+	require.NoErrorf(t, err, "child process failed:\n%s", out)
+}
+
+// assertFreshModuleKeepsSharedStateWithSO is the child's half of the test.
+func assertFreshModuleKeepsSharedStateWithSO(t *testing.T) {
+	perm := quicbaaspermission.SharedStateManage
+	require.False(t, qrdbsdk.IsPermissionRegistered(perm),
+		"the child must start with a registry that has never seen %s", perm)
+
+	_, err := NewModule(func() service.QuicBaaS { return nil }, testLogger(t))
+	require.NoError(t, err)
+
+	require.True(t, qrdbsdk.IsPermissionRegistered(perm))
+	assert.True(t, qrdbsdk.HasPermissionRoleGrant(qrdbsdk.PermissionRoleSO, perm),
+		"the Security Officer holds %s", perm)
+	assert.False(t, qrdbsdk.HasPermissionRoleGrant(qrdbsdk.PermissionRoleAdmin, perm),
+		"Admin must not receive %s", perm)
+	assert.False(t, qrdbsdk.HasPermissionRoleGrant(qrdbsdk.RoleNameOwner, perm),
+		"Owner must not receive %s as a gap fill", perm)
+
+	resolver, err := permscope.New()
+	require.NoError(t, err)
+	scope, err := resolver.Scope(context.Background(), perm)
+	require.NoError(t, err)
+	assert.Equal(t, qrdbsdk.PermissionScopeCross, scope,
+		"%s keeps its declared cross-tenant scope, not a derived self scope", perm)
+}
