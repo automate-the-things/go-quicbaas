@@ -5819,10 +5819,6 @@ export class RestDEKClient implements DEKClient {
   }
 }
 
-/**
- * RestAttestationClient manages the attestation verifier's endorsements and
- * reference values over REST (/api/v1/attestation/*).
- */
 /** pemTextToBase64 encodes PEM text as the base64 of its UTF-8 bytes (a Go []byte on the wire). */
 export function pemTextToBase64(pem: string): string {
   return bytesToBase64(new TextEncoder().encode(pem));
@@ -5843,6 +5839,10 @@ function endorsementFromWire(wire: Endorsement): Endorsement {
   return out;
 }
 
+/**
+ * RestAttestationClient manages the attestation verifier's endorsements and
+ * reference values over REST (/api/v1/attestation/*).
+ */
 export class RestAttestationClient implements AttestationClient {
   private readonly http: FetchHelper;
 
