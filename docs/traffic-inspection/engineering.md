@@ -2,6 +2,7 @@
 
 > **Status: NORMATIVE** · Scope: go-quicbaas · Last verified: 2026-12-24
 > Conflicts with this document are defects. Fix them here first.
+> Planned. None of this is on main. Plan: [4020](../plans/4020.md).
 
 How a tenant sees inside its own outbound TLS: the switch, the tenant's
 inspection authority, what the inspecting point checks and records, the
@@ -158,8 +159,8 @@ path prefixes allowed.
   the same rules, budgets and record; nothing is minted, because the member
   is the TLS client. The member hands such a request to the tenant's
   detection engines as well (§7), with the secret redacted at the place
-  the member put it; an engine never receives the value. The response
-  body of such a request is not given to an engine.
+  the member put it; an engine never receives the value. Of the response
+  to such a request an engine receives what §7 states.
 
 ## 6. The record and the budgets
 
@@ -206,10 +207,20 @@ control-plane member that sends it.
   sent. Its `Content-Length`, the length of its `Authorization` value and
   its framing are those of the copy with the marker. The engine learns
   neither the value, an encoding of it, its length nor a digest of it.
-- The response body of a request with a secret's handle is not given to an
-  engine. It can carry a credential made with the secret, such as the
-  token a login returns. Whether an engine receives such a response, and
-  redacted how, is an open question of [plan 4020](../plans/4020.md).
+- The response to a request with a secret's handle can carry a credential
+  made with the secret, such as the token a login returns. The secret's
+  entry in the manifest names, in its field `redact`, the parts of the
+  response that are redacted, in the body and in the headers
+  ([plugin manifest](../plugin-manifest/engineering.md) §3). The member
+  redacts them by place, with the same marker, lengths and framing as in
+  the request, and hands the engine that copy. Where the entry names none,
+  an engine receives the status only: no headers and no body. Headers and
+  body stand alone: a half for which `redact` names nothing is not handed
+  over. Where a named part cannot be located, or the member cannot read
+  the response in the declared form, an engine receives the status only.
+  The plugin
+  that sent the request receives the response as the
+  [extension host](../plugin-host/engineering.md) §10 states.
 - Version 1 ships the point and no engine of ours.
 
 ## 8. Building an allow list
@@ -238,7 +249,7 @@ control-plane member that sends it.
 |---|---|---|
 | A plugin instance | The host's egress path | The host on its node |
 | A unit on a node with no network attacher: any container, and the sandbox of an agent session | The same egress path (`unit-network`). The unit dials as usual; the host answers names inside it and carries the connection | The host on its node |
-| A request with a secret's handle | A control-plane member | That member (§5), which also hands it to the tenant's engines with the secret redacted at its place, and no response body (§7) |
+| A request with a secret's handle | A control-plane member | That member (§5), which also hands it to the tenant's engines with the secret redacted at its place, and of the response what §7 states |
 | A workload with a network interface of its own | The network under the node | A gateway of the layer that supplies that network, with this same package |
 
 - The inspection code is one package, pure Go, linked by the host's egress

@@ -31,7 +31,8 @@ func TestNewManager(t *testing.T) {
 	t.Run("ValidConfig", func(t *testing.T) {
 		backend := NewMemoryBackend()
 		manager, err := NewManager(&ManagerOptions{
-			Backend: backend,
+			AtRestEncrypted: true,
+			Backend:         backend,
 		})
 		require.NoError(t, err)
 		require.NotNil(t, manager)
@@ -47,7 +48,7 @@ func TestNewManager(t *testing.T) {
 	})
 
 	t.Run("NilBackend", func(t *testing.T) {
-		_, err := NewManager(&ManagerOptions{})
+		_, err := NewManager(&ManagerOptions{AtRestEncrypted: true})
 		require.Error(t, err)
 		var qbErr *errors.QBError
 		require.True(t, errors.As(err, &qbErr))
@@ -58,7 +59,7 @@ func TestNewManager(t *testing.T) {
 func TestManager_Store(t *testing.T) {
 	t.Run("ValidStore", func(t *testing.T) {
 		backend := NewMemoryBackend()
-		manager, _ := NewManager(&ManagerOptions{Backend: backend})
+		manager, _ := NewManager(&ManagerOptions{AtRestEncrypted: true, Backend: backend})
 		defer manager.Close()
 
 		ctx := context.Background()
@@ -71,7 +72,7 @@ func TestManager_Store(t *testing.T) {
 
 	t.Run("EmptyPath", func(t *testing.T) {
 		backend := NewMemoryBackend()
-		manager, _ := NewManager(&ManagerOptions{Backend: backend})
+		manager, _ := NewManager(&ManagerOptions{AtRestEncrypted: true, Backend: backend})
 		defer manager.Close()
 
 		ctx := context.Background()
@@ -86,7 +87,7 @@ func TestManager_Store(t *testing.T) {
 
 	t.Run("NilData", func(t *testing.T) {
 		backend := NewMemoryBackend()
-		manager, _ := NewManager(&ManagerOptions{Backend: backend})
+		manager, _ := NewManager(&ManagerOptions{AtRestEncrypted: true, Backend: backend})
 		defer manager.Close()
 
 		ctx := context.Background()
@@ -100,7 +101,7 @@ func TestManager_Store(t *testing.T) {
 
 	t.Run("EmptyData", func(t *testing.T) {
 		backend := NewMemoryBackend()
-		manager, _ := NewManager(&ManagerOptions{Backend: backend})
+		manager, _ := NewManager(&ManagerOptions{AtRestEncrypted: true, Backend: backend})
 		defer manager.Close()
 
 		ctx := context.Background()
@@ -115,7 +116,7 @@ func TestManager_Store(t *testing.T) {
 
 	t.Run("CanceledContext", func(t *testing.T) {
 		backend := NewMemoryBackend()
-		manager, _ := NewManager(&ManagerOptions{Backend: backend})
+		manager, _ := NewManager(&ManagerOptions{AtRestEncrypted: true, Backend: backend})
 		defer manager.Close()
 
 		ctx, cancel := context.WithCancel(context.Background())
@@ -132,7 +133,7 @@ func TestManager_Store(t *testing.T) {
 
 	t.Run("ContextTimeout", func(t *testing.T) {
 		backend := NewMemoryBackend()
-		manager, _ := NewManager(&ManagerOptions{Backend: backend})
+		manager, _ := NewManager(&ManagerOptions{AtRestEncrypted: true, Backend: backend})
 		defer manager.Close()
 
 		ctx, cancel := context.WithTimeout(context.Background(), 1*time.Nanosecond)
@@ -151,7 +152,7 @@ func TestManager_Store(t *testing.T) {
 	t.Run("BackendError", func(t *testing.T) {
 		backend := NewMockBackend()
 		backend.On("Store", testAny, "test/path", testAny, testAny).Return(assert.AnError)
-		manager, _ := NewManager(&ManagerOptions{Backend: backend})
+		manager, _ := NewManager(&ManagerOptions{AtRestEncrypted: true, Backend: backend})
 		defer manager.Close()
 
 		ctx := context.Background()
@@ -168,7 +169,7 @@ func TestManager_Store(t *testing.T) {
 func TestManager_Get(t *testing.T) {
 	t.Run("ValidGet", func(t *testing.T) {
 		backend := NewMemoryBackend()
-		manager, _ := NewManager(&ManagerOptions{Backend: backend})
+		manager, _ := NewManager(&ManagerOptions{AtRestEncrypted: true, Backend: backend})
 		defer manager.Close()
 
 		ctx := context.Background()
@@ -189,7 +190,7 @@ func TestManager_Get(t *testing.T) {
 
 	t.Run("NotFound", func(t *testing.T) {
 		backend := NewMemoryBackend()
-		manager, _ := NewManager(&ManagerOptions{Backend: backend})
+		manager, _ := NewManager(&ManagerOptions{AtRestEncrypted: true, Backend: backend})
 		defer manager.Close()
 
 		ctx := context.Background()
@@ -202,7 +203,7 @@ func TestManager_Get(t *testing.T) {
 
 	t.Run("EmptyPath", func(t *testing.T) {
 		backend := NewMemoryBackend()
-		manager, _ := NewManager(&ManagerOptions{Backend: backend})
+		manager, _ := NewManager(&ManagerOptions{AtRestEncrypted: true, Backend: backend})
 		defer manager.Close()
 
 		ctx := context.Background()
@@ -215,7 +216,7 @@ func TestManager_Get(t *testing.T) {
 
 	t.Run("ContextTimeout", func(t *testing.T) {
 		backend := NewMemoryBackend()
-		manager, _ := NewManager(&ManagerOptions{Backend: backend})
+		manager, _ := NewManager(&ManagerOptions{AtRestEncrypted: true, Backend: backend})
 		defer manager.Close()
 
 		ctx, cancel := context.WithTimeout(context.Background(), 1*time.Nanosecond)
@@ -231,7 +232,7 @@ func TestManager_Get(t *testing.T) {
 
 	t.Run("SecretDeleted", func(t *testing.T) {
 		backend := NewMemoryBackend()
-		manager, _ := NewManager(&ManagerOptions{Backend: backend})
+		manager, _ := NewManager(&ManagerOptions{AtRestEncrypted: true, Backend: backend})
 		defer manager.Close()
 
 		ctx := context.Background()
@@ -251,7 +252,7 @@ func TestManager_Get(t *testing.T) {
 	t.Run("BackendError", func(t *testing.T) {
 		backend := NewMockBackend()
 		backend.On("Get", testAny, "test/path").Return(nil, nil, assert.AnError)
-		manager, _ := NewManager(&ManagerOptions{Backend: backend})
+		manager, _ := NewManager(&ManagerOptions{AtRestEncrypted: true, Backend: backend})
 		defer manager.Close()
 
 		ctx := context.Background()
@@ -266,7 +267,7 @@ func TestManager_Get(t *testing.T) {
 func TestManager_GetVersion(t *testing.T) {
 	t.Run("ValidVersion", func(t *testing.T) {
 		backend := NewMemoryBackend()
-		manager, _ := NewManager(&ManagerOptions{Backend: backend})
+		manager, _ := NewManager(&ManagerOptions{AtRestEncrypted: true, Backend: backend})
 		defer manager.Close()
 
 		ctx := context.Background()
@@ -286,7 +287,7 @@ func TestManager_GetVersion(t *testing.T) {
 
 	t.Run("InvalidVersion", func(t *testing.T) {
 		backend := NewMemoryBackend()
-		manager, _ := NewManager(&ManagerOptions{Backend: backend})
+		manager, _ := NewManager(&ManagerOptions{AtRestEncrypted: true, Backend: backend})
 		defer manager.Close()
 
 		ctx := context.Background()
@@ -309,7 +310,7 @@ func TestManager_GetVersion(t *testing.T) {
 
 	t.Run("SecretNotFound", func(t *testing.T) {
 		backend := NewMemoryBackend()
-		manager, _ := NewManager(&ManagerOptions{Backend: backend})
+		manager, _ := NewManager(&ManagerOptions{AtRestEncrypted: true, Backend: backend})
 		defer manager.Close()
 
 		ctx := context.Background()
@@ -322,7 +323,7 @@ func TestManager_GetVersion(t *testing.T) {
 
 	t.Run("VersionNotFound", func(t *testing.T) {
 		backend := NewMemoryBackend()
-		manager, _ := NewManager(&ManagerOptions{Backend: backend})
+		manager, _ := NewManager(&ManagerOptions{AtRestEncrypted: true, Backend: backend})
 		defer manager.Close()
 
 		ctx := context.Background()
@@ -339,7 +340,7 @@ func TestManager_GetVersion(t *testing.T) {
 
 	t.Run("EmptyPath", func(t *testing.T) {
 		backend := NewMemoryBackend()
-		manager, _ := NewManager(&ManagerOptions{Backend: backend})
+		manager, _ := NewManager(&ManagerOptions{AtRestEncrypted: true, Backend: backend})
 		defer manager.Close()
 
 		ctx := context.Background()
@@ -352,7 +353,7 @@ func TestManager_GetVersion(t *testing.T) {
 
 	t.Run("ContextTimeout", func(t *testing.T) {
 		backend := NewMemoryBackend()
-		manager, _ := NewManager(&ManagerOptions{Backend: backend})
+		manager, _ := NewManager(&ManagerOptions{AtRestEncrypted: true, Backend: backend})
 		defer manager.Close()
 
 		ctx, cancel := context.WithTimeout(context.Background(), 1*time.Nanosecond)
@@ -370,7 +371,7 @@ func TestManager_GetVersion(t *testing.T) {
 func TestManager_List(t *testing.T) {
 	t.Run("ListAll", func(t *testing.T) {
 		backend := NewMemoryBackend()
-		manager, _ := NewManager(&ManagerOptions{Backend: backend})
+		manager, _ := NewManager(&ManagerOptions{AtRestEncrypted: true, Backend: backend})
 		defer manager.Close()
 
 		ctx := context.Background()
@@ -388,7 +389,7 @@ func TestManager_List(t *testing.T) {
 
 	t.Run("ListWithPrefix", func(t *testing.T) {
 		backend := NewMemoryBackend()
-		manager, _ := NewManager(&ManagerOptions{Backend: backend})
+		manager, _ := NewManager(&ManagerOptions{AtRestEncrypted: true, Backend: backend})
 		defer manager.Close()
 
 		ctx := context.Background()
@@ -406,7 +407,7 @@ func TestManager_List(t *testing.T) {
 
 	t.Run("ContextTimeout", func(t *testing.T) {
 		backend := NewMemoryBackend()
-		manager, _ := NewManager(&ManagerOptions{Backend: backend})
+		manager, _ := NewManager(&ManagerOptions{AtRestEncrypted: true, Backend: backend})
 		defer manager.Close()
 
 		ctx, cancel := context.WithTimeout(context.Background(), 1*time.Nanosecond)
@@ -423,7 +424,7 @@ func TestManager_List(t *testing.T) {
 	t.Run("BackendError", func(t *testing.T) {
 		backend := NewMockBackend()
 		backend.On("List", testAny, "").Return(nil, assert.AnError)
-		manager, _ := NewManager(&ManagerOptions{Backend: backend})
+		manager, _ := NewManager(&ManagerOptions{AtRestEncrypted: true, Backend: backend})
 		defer manager.Close()
 
 		ctx := context.Background()
@@ -438,7 +439,7 @@ func TestManager_List(t *testing.T) {
 func TestManager_Delete(t *testing.T) {
 	t.Run("ValidDelete", func(t *testing.T) {
 		backend := NewMemoryBackend()
-		manager, _ := NewManager(&ManagerOptions{Backend: backend})
+		manager, _ := NewManager(&ManagerOptions{AtRestEncrypted: true, Backend: backend})
 		defer manager.Close()
 
 		ctx := context.Background()
@@ -457,7 +458,7 @@ func TestManager_Delete(t *testing.T) {
 
 	t.Run("NotFound", func(t *testing.T) {
 		backend := NewMemoryBackend()
-		manager, _ := NewManager(&ManagerOptions{Backend: backend})
+		manager, _ := NewManager(&ManagerOptions{AtRestEncrypted: true, Backend: backend})
 		defer manager.Close()
 
 		ctx := context.Background()
@@ -470,7 +471,7 @@ func TestManager_Delete(t *testing.T) {
 
 	t.Run("EmptyPath", func(t *testing.T) {
 		backend := NewMemoryBackend()
-		manager, _ := NewManager(&ManagerOptions{Backend: backend})
+		manager, _ := NewManager(&ManagerOptions{AtRestEncrypted: true, Backend: backend})
 		defer manager.Close()
 
 		ctx := context.Background()
@@ -483,7 +484,7 @@ func TestManager_Delete(t *testing.T) {
 
 	t.Run("ContextTimeout", func(t *testing.T) {
 		backend := NewMemoryBackend()
-		manager, _ := NewManager(&ManagerOptions{Backend: backend})
+		manager, _ := NewManager(&ManagerOptions{AtRestEncrypted: true, Backend: backend})
 		defer manager.Close()
 
 		ctx, cancel := context.WithTimeout(context.Background(), 1*time.Nanosecond)
@@ -500,7 +501,7 @@ func TestManager_Delete(t *testing.T) {
 	t.Run("BackendError", func(t *testing.T) {
 		backend := NewMockBackend()
 		backend.On("Delete", testAny, "test/path").Return(assert.AnError)
-		manager, _ := NewManager(&ManagerOptions{Backend: backend})
+		manager, _ := NewManager(&ManagerOptions{AtRestEncrypted: true, Backend: backend})
 		defer manager.Close()
 
 		ctx := context.Background()
@@ -515,7 +516,7 @@ func TestManager_Delete(t *testing.T) {
 func TestManager_Destroy(t *testing.T) {
 	t.Run("ValidDestroy", func(t *testing.T) {
 		backend := NewMemoryBackend()
-		manager, _ := NewManager(&ManagerOptions{Backend: backend})
+		manager, _ := NewManager(&ManagerOptions{AtRestEncrypted: true, Backend: backend})
 		defer manager.Close()
 
 		ctx := context.Background()
@@ -537,7 +538,7 @@ func TestManager_Destroy(t *testing.T) {
 
 	t.Run("NotFound", func(t *testing.T) {
 		backend := NewMemoryBackend()
-		manager, _ := NewManager(&ManagerOptions{Backend: backend})
+		manager, _ := NewManager(&ManagerOptions{AtRestEncrypted: true, Backend: backend})
 		defer manager.Close()
 
 		ctx := context.Background()
@@ -550,7 +551,7 @@ func TestManager_Destroy(t *testing.T) {
 
 	t.Run("EmptyPath", func(t *testing.T) {
 		backend := NewMemoryBackend()
-		manager, _ := NewManager(&ManagerOptions{Backend: backend})
+		manager, _ := NewManager(&ManagerOptions{AtRestEncrypted: true, Backend: backend})
 		defer manager.Close()
 
 		ctx := context.Background()
@@ -563,7 +564,7 @@ func TestManager_Destroy(t *testing.T) {
 
 	t.Run("ContextTimeout", func(t *testing.T) {
 		backend := NewMemoryBackend()
-		manager, _ := NewManager(&ManagerOptions{Backend: backend})
+		manager, _ := NewManager(&ManagerOptions{AtRestEncrypted: true, Backend: backend})
 		defer manager.Close()
 
 		ctx, cancel := context.WithTimeout(context.Background(), 1*time.Nanosecond)
@@ -580,7 +581,7 @@ func TestManager_Destroy(t *testing.T) {
 	t.Run("BackendError", func(t *testing.T) {
 		backend := NewMockBackend()
 		backend.On("Destroy", testAny, "test/path").Return(assert.AnError)
-		manager, _ := NewManager(&ManagerOptions{Backend: backend})
+		manager, _ := NewManager(&ManagerOptions{AtRestEncrypted: true, Backend: backend})
 		defer manager.Close()
 
 		ctx := context.Background()
@@ -595,7 +596,7 @@ func TestManager_Destroy(t *testing.T) {
 func TestManager_ListVersions(t *testing.T) {
 	t.Run("ValidListVersions", func(t *testing.T) {
 		backend := NewMemoryBackend()
-		manager, _ := NewManager(&ManagerOptions{Backend: backend})
+		manager, _ := NewManager(&ManagerOptions{AtRestEncrypted: true, Backend: backend})
 		defer manager.Close()
 
 		ctx := context.Background()
@@ -614,7 +615,7 @@ func TestManager_ListVersions(t *testing.T) {
 
 	t.Run("NotFound", func(t *testing.T) {
 		backend := NewMemoryBackend()
-		manager, _ := NewManager(&ManagerOptions{Backend: backend})
+		manager, _ := NewManager(&ManagerOptions{AtRestEncrypted: true, Backend: backend})
 		defer manager.Close()
 
 		ctx := context.Background()
@@ -627,7 +628,7 @@ func TestManager_ListVersions(t *testing.T) {
 
 	t.Run("EmptyPath", func(t *testing.T) {
 		backend := NewMemoryBackend()
-		manager, _ := NewManager(&ManagerOptions{Backend: backend})
+		manager, _ := NewManager(&ManagerOptions{AtRestEncrypted: true, Backend: backend})
 		defer manager.Close()
 
 		ctx := context.Background()
@@ -640,7 +641,7 @@ func TestManager_ListVersions(t *testing.T) {
 
 	t.Run("ContextTimeout", func(t *testing.T) {
 		backend := NewMemoryBackend()
-		manager, _ := NewManager(&ManagerOptions{Backend: backend})
+		manager, _ := NewManager(&ManagerOptions{AtRestEncrypted: true, Backend: backend})
 		defer manager.Close()
 
 		ctx, cancel := context.WithTimeout(context.Background(), 1*time.Nanosecond)
@@ -657,7 +658,7 @@ func TestManager_ListVersions(t *testing.T) {
 	t.Run("BackendError", func(t *testing.T) {
 		backend := NewMockBackend()
 		backend.On("ListVersions", testAny, "test/path").Return(nil, assert.AnError)
-		manager, _ := NewManager(&ManagerOptions{Backend: backend})
+		manager, _ := NewManager(&ManagerOptions{AtRestEncrypted: true, Backend: backend})
 		defer manager.Close()
 
 		ctx := context.Background()
@@ -672,7 +673,7 @@ func TestManager_ListVersions(t *testing.T) {
 func TestManager_Rollback(t *testing.T) {
 	t.Run("ValidRollback", func(t *testing.T) {
 		backend := NewMemoryBackend()
-		manager, _ := NewManager(&ManagerOptions{Backend: backend})
+		manager, _ := NewManager(&ManagerOptions{AtRestEncrypted: true, Backend: backend})
 		defer manager.Close()
 
 		ctx := context.Background()
@@ -696,7 +697,7 @@ func TestManager_Rollback(t *testing.T) {
 
 	t.Run("InvalidVersion", func(t *testing.T) {
 		backend := NewMemoryBackend()
-		manager, _ := NewManager(&ManagerOptions{Backend: backend})
+		manager, _ := NewManager(&ManagerOptions{AtRestEncrypted: true, Backend: backend})
 		defer manager.Close()
 
 		ctx := context.Background()
@@ -719,7 +720,7 @@ func TestManager_Rollback(t *testing.T) {
 
 	t.Run("SecretNotFound", func(t *testing.T) {
 		backend := NewMemoryBackend()
-		manager, _ := NewManager(&ManagerOptions{Backend: backend})
+		manager, _ := NewManager(&ManagerOptions{AtRestEncrypted: true, Backend: backend})
 		defer manager.Close()
 
 		ctx := context.Background()
@@ -732,7 +733,7 @@ func TestManager_Rollback(t *testing.T) {
 
 	t.Run("VersionNotFound", func(t *testing.T) {
 		backend := NewMemoryBackend()
-		manager, _ := NewManager(&ManagerOptions{Backend: backend})
+		manager, _ := NewManager(&ManagerOptions{AtRestEncrypted: true, Backend: backend})
 		defer manager.Close()
 
 		ctx := context.Background()
@@ -749,7 +750,7 @@ func TestManager_Rollback(t *testing.T) {
 
 	t.Run("EmptyPath", func(t *testing.T) {
 		backend := NewMemoryBackend()
-		manager, _ := NewManager(&ManagerOptions{Backend: backend})
+		manager, _ := NewManager(&ManagerOptions{AtRestEncrypted: true, Backend: backend})
 		defer manager.Close()
 
 		ctx := context.Background()
@@ -762,7 +763,7 @@ func TestManager_Rollback(t *testing.T) {
 
 	t.Run("ContextTimeout", func(t *testing.T) {
 		backend := NewMemoryBackend()
-		manager, _ := NewManager(&ManagerOptions{Backend: backend})
+		manager, _ := NewManager(&ManagerOptions{AtRestEncrypted: true, Backend: backend})
 		defer manager.Close()
 
 		ctx, cancel := context.WithTimeout(context.Background(), 1*time.Nanosecond)
@@ -779,7 +780,7 @@ func TestManager_Rollback(t *testing.T) {
 	t.Run("BackendError", func(t *testing.T) {
 		backend := NewMockBackend()
 		backend.On("Rollback", testAny, "test/path", 1).Return(assert.AnError)
-		manager, _ := NewManager(&ManagerOptions{Backend: backend})
+		manager, _ := NewManager(&ManagerOptions{AtRestEncrypted: true, Backend: backend})
 		defer manager.Close()
 
 		ctx := context.Background()
@@ -793,7 +794,7 @@ func TestManager_Rollback(t *testing.T) {
 
 func TestManager_GetBackendType(t *testing.T) {
 	backend := NewMemoryBackend()
-	manager, _ := NewManager(&ManagerOptions{Backend: backend})
+	manager, _ := NewManager(&ManagerOptions{AtRestEncrypted: true, Backend: backend})
 	defer manager.Close()
 
 	assert.Equal(t, "memory", manager.GetBackendType())
@@ -802,7 +803,7 @@ func TestManager_GetBackendType(t *testing.T) {
 func TestManager_Close(t *testing.T) {
 	t.Run("SuccessfulClose", func(t *testing.T) {
 		backend := NewMemoryBackend()
-		manager, _ := NewManager(&ManagerOptions{Backend: backend})
+		manager, _ := NewManager(&ManagerOptions{AtRestEncrypted: true, Backend: backend})
 
 		err := manager.Close()
 		require.NoError(t, err)
@@ -812,7 +813,7 @@ func TestManager_Close(t *testing.T) {
 		backend := &MockBackend{}
 		backend.On("Type").Return("mock")
 		backend.On("Close").Return(assert.AnError)
-		manager, _ := NewManager(&ManagerOptions{Backend: backend})
+		manager, _ := NewManager(&ManagerOptions{AtRestEncrypted: true, Backend: backend})
 
 		err := manager.Close()
 		require.Error(t, err)
@@ -824,7 +825,7 @@ func TestManager_Close(t *testing.T) {
 
 func TestManager_EnrichOptionsFromContext(t *testing.T) {
 	backend := NewMemoryBackend()
-	manager, _ := NewManager(&ManagerOptions{Backend: backend})
+	manager, _ := NewManager(&ManagerOptions{AtRestEncrypted: true, Backend: backend})
 	defer manager.Close()
 
 	t.Run("NilOptions_NoTenantContext", func(t *testing.T) {
@@ -879,7 +880,7 @@ func TestManager_EnrichOptionsFromContext(t *testing.T) {
 
 func TestManager_TenantIDFromContext(t *testing.T) {
 	backend := NewMemoryBackend()
-	manager, _ := NewManager(&ManagerOptions{Backend: backend})
+	manager, _ := NewManager(&ManagerOptions{AtRestEncrypted: true, Backend: backend})
 	defer manager.Close()
 
 	t.Run("NoTenantInContext", func(t *testing.T) {
@@ -908,7 +909,7 @@ func TestManager_StoreWithOptions_AutoPopulateTenantID(t *testing.T) {
 			return nil
 		}
 
-		manager, err := NewManager(&ManagerOptions{Backend: backend})
+		manager, err := NewManager(&ManagerOptions{AtRestEncrypted: true, Backend: backend})
 		require.NoError(t, err)
 		defer manager.Close()
 
@@ -941,7 +942,7 @@ func (m *MockBackendWithOptions) StoreWithOptions(ctx context.Context, path stri
 func TestManager_UseSecret(t *testing.T) {
 	newManager := func(t *testing.T) *Manager {
 		t.Helper()
-		manager, err := NewManager(&ManagerOptions{Backend: NewMemoryBackend()})
+		manager, err := NewManager(&ManagerOptions{AtRestEncrypted: true, Backend: NewMemoryBackend()})
 		require.NoError(t, err)
 		t.Cleanup(func() { _ = manager.Close() })
 		return manager
@@ -1039,7 +1040,7 @@ func TestManager_UseSecret(t *testing.T) {
 // touched — never a fetch-wipe-panic.
 func TestManager_UseSecret_NilCallback(t *testing.T) {
 	backend := NewMemoryBackend()
-	manager, err := NewManager(&ManagerOptions{Backend: backend})
+	manager, err := NewManager(&ManagerOptions{AtRestEncrypted: true, Backend: backend})
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = manager.Close() })
 
