@@ -78,9 +78,10 @@ port `63777`) and authenticate discovery with a pre-shared key. Pass it to
 
 [orchestration/](orchestration/README.md) holds two workflows that the
 orchestration engine runs with coding agents on a local Ollama. Each folder has
-a `workflow-template.yaml`, a `run.sh` and the `output/` of one run:
+a `workflow-template.yaml` and a `run.sh`, which writes the generated project
+to an `output/` folder beside it:
 
-- [orchestration/tictactoe](orchestration/tictactoe/README.md): a tic-tac-toe game in Go with a web front end
+- [orchestration/tictactoe](orchestration/tictactoe/README.md): a tic-tac-toe game in JavaScript with a web front end
 - [orchestration/calculator](orchestration/calculator/README.md): a calculator web app in JavaScript
 
 ## More
