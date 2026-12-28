@@ -97,8 +97,8 @@ func TestListAuditEvents(t *testing.T) {
 
 		handler.ListAuditEvents(w, req)
 
-		// Should use default limit
-		assert.Equal(t, http.StatusInternalServerError, w.Code)
+		assert.Equal(t, http.StatusBadRequest, w.Code)
+		assert.Contains(t, w.Body.String(), "limit must be a number from 1 to 1000")
 	})
 }
 

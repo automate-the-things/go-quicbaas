@@ -99,20 +99,29 @@ func (h *IAMHandler) ListAuditEvents(w http.ResponseWriter, r *http.Request) {
 		filter.EndTime = &t
 	}
 
-	// Parse pagination
+	// Parse pagination. An absent or empty value keeps its default; one that
+	// cannot be read or is out of range is refused.
 	limit := 100
 	if limitStr := r.URL.Query().Get("limit"); limitStr != "" {
-		if l, err := strconv.Atoi(limitStr); err == nil && l > 0 && l <= 1000 {
-			limit = l
+		l, err := strconv.Atoi(limitStr)
+		if err != nil || l < 1 || l > 1000 {
+			RespondIAMError(w, r, http.StatusBadRequest,
+				NewIAMAPIError(ErrBadRequest, "limit must be a number from 1 to 1000"))
+			return
 		}
+		limit = l
 	}
 	filter.Limit = limit
 
 	offset := 0
 	if offsetStr := r.URL.Query().Get("offset"); offsetStr != "" {
-		if o, err := strconv.Atoi(offsetStr); err == nil && o >= 0 {
-			offset = o
+		o, err := strconv.Atoi(offsetStr)
+		if err != nil || o < 0 {
+			RespondIAMError(w, r, http.StatusBadRequest,
+				NewIAMAPIError(ErrBadRequest, "offset must be a number of 0 or more"))
+			return
 		}
+		offset = o
 	}
 	filter.Offset = offset
 

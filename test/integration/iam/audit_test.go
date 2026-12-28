@@ -747,7 +747,7 @@ func TestAuditEventInvalidTimeFormat(t *testing.T) {
 	}
 }
 
-// TestAuditEventLargeLimit tests that limit parameter is capped at maximum.
+// TestAuditEventLargeLimit tests that a limit above the maximum is refused.
 func TestAuditEventLargeLimit(t *testing.T) {
 	cluster := setupTestCluster(t)
 	defer cluster.Close()
@@ -758,9 +758,12 @@ func TestAuditEventLargeLimit(t *testing.T) {
 	// Try to query with a very large limit
 	var resp AuditQueryResponse
 	err := auditor.getJSON(fmt.Sprintf("/api/v1/iam/audit?tenant_id=%s&limit=999999", tenantID), &resp)
-	require.NoError(t, err, "Should query with large limit")
+	require.Error(t, err, "Should refuse a limit above the maximum")
+	assert.Contains(t, err.Error(), "HTTP 400", "Should return 400 Bad Request")
+	assert.Contains(t, err.Error(), "limit must be a number from 1 to 1000", "Should name the parameter")
 
-	// Limit should be capped at maximum (1000)
-	assert.LessOrEqual(t, resp.Limit, 1000, "Limit should be capped at maximum")
-	assert.LessOrEqual(t, len(resp.Events), 1000, "Should not return more than max limit")
+	// The maximum itself is answered.
+	err = auditor.getJSON(fmt.Sprintf("/api/v1/iam/audit?tenant_id=%s&limit=1000", tenantID), &resp)
+	require.NoError(t, err, "Should query with the maximum limit")
+	assert.Equal(t, 1000, resp.Limit, "Should use the limit asked for")
 }
