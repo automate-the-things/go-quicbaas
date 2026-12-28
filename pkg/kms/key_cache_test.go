@@ -17,6 +17,9 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"runtime"
 	"sync"
 	"sync/atomic"
@@ -1971,6 +1974,37 @@ func TestCoverage_Close_WithLogger(t *testing.T) {
 // =============================================================================
 // KeyCache evictLRU Coverage Tests
 // =============================================================================
+
+// TestKeyCache_EveryErrorIsUsed: each error key_cache.go declares is one the
+// package can return or match.
+func TestKeyCache_EveryErrorIsUsed(t *testing.T) {
+	uses := make(map[string]int)
+	for _, file := range packageSyntax(t) {
+		ast.Inspect(file, func(n ast.Node) bool {
+			if ident, ok := n.(*ast.Ident); ok {
+				uses[ident.Name]++
+			}
+			return true
+		})
+	}
+
+	file, err := parser.ParseFile(token.NewFileSet(), "key_cache.go", nil, parser.SkipObjectResolution)
+	require.NoError(t, err)
+	declared := 0
+	for _, decl := range file.Decls {
+		gen, ok := decl.(*ast.GenDecl)
+		if !ok || gen.Tok != token.VAR {
+			continue
+		}
+		for _, spec := range gen.Specs {
+			for _, name := range spec.(*ast.ValueSpec).Names {
+				declared++
+				assert.Greater(t, uses[name.Name], 1, "%s is never used", name.Name)
+			}
+		}
+	}
+	assert.Positive(t, declared)
+}
 
 func TestCoverage_KeyCache_EvictLRU_EmptyCache(t *testing.T) {
 	cache := NewKeyCache(&KeyCacheOptions{
