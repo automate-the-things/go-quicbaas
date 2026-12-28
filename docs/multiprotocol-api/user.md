@@ -116,21 +116,11 @@ Secondary index queries and scans.
 
 ## Cluster Services
 
-### Cluster Service
+### Cluster Membership and Rebalance
 
-Cluster management and topology operations.
-
-**Source:** `pkg/service/service.go`
-
-| Operation | Description |
-|-----------|-------------|
-| `ClusterStatus` | Returns the current state of all cluster nodes |
-| `GetLeader` | Returns the current leader for a specific shard |
-| `AddNode` | Adds a node to a Raft shard |
-| `RemoveNode` | Removes a node from a Raft shard |
-| `CreateShard` | Creates a new Raft shard with initial members |
-| `RebalanceCluster` | Redistributes data across shards for better balance |
-| `GetRebalanceProgress` | Returns the status of an ongoing rebalance operation |
+go-qrdb's own membership and rebalance services list a shard's members and
+leader, add and remove members, and plan and run a rebalance. The CLI commands
+`quicbaas cluster status` and `quicbaas rebalance` use them.
 
 ---
 
