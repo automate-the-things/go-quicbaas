@@ -433,6 +433,13 @@ func listAllVectorsPaused(ctx context.Context, vc qrdbtransport.VectorClient, re
 	// clean whether no write was in flight then.
 	var rev uint64
 	clean := false
+	// The write pause, once taken, holds until the scan returns.
+	var resumeWrites func()
+	defer func() {
+		if resumeWrites != nil {
+			resumeWrites()
+		}
+	}()
 	for pass := 0; pass < nodeScanMaxPasses; pass++ {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -442,7 +449,7 @@ func listAllVectorsPaused(ctx context.Context, vc qrdbtransport.VectorClient, re
 			switch {
 			case err == nil:
 				paused = true
-				defer resume()
+				resumeWrites = resume
 				// Confirm from scratch while no tracked write runs.
 				seen = nil
 			case errors.Is(err, errScanPauseTimeout):
@@ -660,7 +667,13 @@ type vectorIDMaxHeap []*qrdbtransport.VectorData
 func (h vectorIDMaxHeap) Len() int           { return len(h) }
 func (h vectorIDMaxHeap) Less(i, j int) bool { return h[i].ID > h[j].ID }
 func (h vectorIDMaxHeap) Swap(i, j int)      { h[i], h[j] = h[j], h[i] }
-func (h *vectorIDMaxHeap) Push(x any)        { *h = append(*h, x.(*qrdbtransport.VectorData)) }
+func (h *vectorIDMaxHeap) Push(x any) {
+	v, ok := x.(*qrdbtransport.VectorData)
+	if !ok {
+		panic(fmt.Sprintf("vectorIDMaxHeap: unexpected %T", x))
+	}
+	*h = append(*h, v)
+}
 func (h *vectorIDMaxHeap) Pop() any {
 	old := *h
 	v := old[len(old)-1]
