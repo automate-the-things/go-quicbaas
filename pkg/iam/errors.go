@@ -84,9 +84,9 @@ func (e *AppMetadataError) Unwrap() error {
 	return e.Cause
 }
 
-// TenantFieldNotStoredError is returned when a tenant update sets a field
-// the tenant does not store yet: description, metadata or status (#1518).
-// The update is refused whole, so a caller is never told a dropped field
+// TenantFieldNotStoredError is returned when a tenant create or update sets a
+// field the tenant does not store yet: description, metadata or status (#1518).
+// The request is refused whole, so a caller is never told a dropped field
 // was stored.
 type TenantFieldNotStoredError struct {
 	Fields []string
@@ -102,7 +102,7 @@ func (e *TenantFieldNotStoredError) Unwrap() error {
 	return ErrTenantFieldNotStored
 }
 
-// CheckTenantFieldsStored refuses a tenant update that sets description,
+// CheckTenantFieldsStored refuses a tenant create or update that sets description,
 // metadata or status. It returns nil when none is set, and otherwise a
 // TenantFieldNotStoredError naming the set fields in that fixed order.
 func CheckTenantFieldsStored(hasDescription, hasMetadata, hasStatus bool) error {
@@ -921,8 +921,8 @@ var (
 	// ErrTenantFieldNotStored is the coded sentinel TenantFieldNotStoredError unwraps to.
 	ErrTenantFieldNotStored = &dberrors.QBError{
 		Code: dberrors.ErrInvalidInput,
-		Op:   "iam.tenant.update",
-		Err:  &IAMMessageError{Message: "tenant update carries a field the tenant does not store"},
+		Op:   "iam.tenant",
+		Err:  &IAMMessageError{Message: "tenant request carries a field the tenant does not store"},
 	}
 
 	// ErrInvalidTokenEndpointAuthMethod is returned when a token endpoint

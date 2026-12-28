@@ -375,8 +375,8 @@ type ProjectBinding struct {
 	// refuses a bind without it, because the cap has no default.
 	OpenPRCap int `json:"open_pr_cap" yaml:"open_pr_cap"`
 
-	// Hooks are the settings of the project's worker hooks. They are stored
-	// and reported, not yet enforced. Carried for the reason Reviewers is: a
+	// Hooks are the settings of the project's worker hooks. The server
+	// enforces them before review. Carried for the reason Reviewers is: a
 	// bind replaces the whole record, so a bind without hooks clears them.
 	Hooks HookConfig `json:"hooks,omitempty" yaml:"hooks,omitempty"`
 
@@ -397,7 +397,8 @@ type ClusteringPolicy struct {
 
 // HookConfig is what a project's worker hooks need to know about it. Every
 // field is optional; the conformance report of an ai-native binding names each
-// one that is unset. Nothing runs a command or locks a test yet.
+// one that is unset. The server enforces them before review: work that is not
+// formatted, fails lint, or changes a test a bug fix must keep is sent back.
 type HookConfig struct {
 	// Format is the project's format commands, in order. The server refuses a
 	// blank entry.

@@ -94,12 +94,32 @@ func CheckPlanFirst(exec sessionExecFunc, workDir, baseCommit, headCommit string
 	return nil
 }
 
-// guardChain runs CheckPlanFirst for the validating phase. done reports
+// guardChain runs the validating phase's guards that follow guardPushedDiff,
+// in order: the plan of an epic branch, the locked tests, the format commands
+// and the lint commands. done reports whether one of them decided the state,
+// and the guards after that one do not run; when it is false validation goes
+// on.
+func (s *runnerRun) guardChain(ctx context.Context) (state orchestration.JobState, done bool, err error) {
+	if state, done, err := s.guardPlanFirst(ctx); done {
+		return state, true, err
+	}
+	// THE BINDING'S HOOK SETTINGS ARE PROVED HERE, not trusted to the worker
+	// image: each check only adds a refusal, and an empty setting runs nothing.
+	if state, done, err := s.guardLockedTests(ctx); done {
+		return state, true, err
+	}
+	if state, done, err := s.checkFormat(ctx); done {
+		return state, true, err
+	}
+	return s.checkLint(ctx)
+}
+
+// guardPlanFirst runs CheckPlanFirst for the validating phase. done reports
 // whether it decided the state; when it is false the branch carries its plan
 // first, or is no epic branch of an ai-native project, and validation goes on.
 // It runs after guardPushedDiff, which refuses a base branch name no command
 // may carry.
-func (s *runnerRun) guardChain(ctx context.Context) (state orchestration.JobState, done bool, err error) {
+func (s *runnerRun) guardPlanFirst(ctx context.Context) (state orchestration.JobState, done bool, err error) {
 	if s.attempt.binding.Profile != ProfileAINative {
 		return "", false, nil
 	}
