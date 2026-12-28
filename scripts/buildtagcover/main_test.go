@@ -103,9 +103,9 @@ func TestCoverage_TheDefectsThisGateExistsFor(t *testing.T) {
 
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
-			got := coveredBySomePass(mustParse(t, tc.expr), mustPasses(t, tc.passes...), map[string]bool{})
-			if got != tc.covered {
-				t.Errorf("coveredBySomePass(%q) = %v, want %v", tc.expr, got, tc.covered)
+			got, by := coverageOf(mustParse(t, tc.expr), mustPasses(t, tc.passes...), map[string]bool{})
+			if (got != notCovered) != tc.covered {
+				t.Errorf("coverageOf(%q) = %v by %q, want covered: %v", tc.expr, got, by, tc.covered)
 			}
 		})
 	}
@@ -133,8 +133,9 @@ func TestCoverage_OperatorsMeanWhatTheCompilerMeans(t *testing.T) {
 
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
-			if got := coveredBySomePass(mustParse(t, tc.expr), passes, map[string]bool{}); got != tc.covered {
-				t.Errorf("coveredBySomePass(%q) = %v, want %v", tc.expr, got, tc.covered)
+			got, by := coverageOf(mustParse(t, tc.expr), passes, map[string]bool{})
+			if (got != notCovered) != tc.covered {
+				t.Errorf("coverageOf(%q) = %v by %q, want covered: %v", tc.expr, got, by, tc.covered)
 			}
 		})
 	}
@@ -154,14 +155,14 @@ func TestCoverage_FreeTagsAreSatisfiableEitherWay(t *testing.T) {
 
 	for _, expr := range []string{"unix", "!unix", "rest && !gpu", "rest && gpu"} {
 		t.Run(expr, func(t *testing.T) {
-			if !coveredBySomePass(mustParse(t, expr), passes, free) {
+			if got, _ := coverageOf(mustParse(t, expr), passes, free); got == notCovered {
 				t.Errorf("%q should be covered: its free tags can take either value", expr)
 			}
 		})
 	}
 
 	// A free tag does not rescue a constraint whose FEATURE half no pass sets.
-	if coveredBySomePass(mustParse(t, "unix && somethingnew"), passes, free) {
+	if got, _ := coverageOf(mustParse(t, "unix && somethingnew"), passes, free); got != notCovered {
 		t.Error("a free tag must not make an unsupplied feature tag satisfiable")
 	}
 }
@@ -185,7 +186,7 @@ func TestParsePasses_NegationMarkersAreAbsence(t *testing.T) {
 		t.Error("rest should be set")
 	}
 	// And the constraint every test file carries must be satisfied by it.
-	if !coveredBySomePass(mustParse(t, "!integration && rest"), passes, map[string]bool{}) {
+	if got, _ := coverageOf(mustParse(t, "!integration && rest"), passes, map[string]bool{}); got == notCovered {
 		t.Error("!integration && rest must be covered by a pass that omits integration and sets rest")
 	}
 }
@@ -220,7 +221,7 @@ func TestCoverage_ALocalOnlyPassIsNotCIcoverage(t *testing.T) {
 	}
 	// A local-only pass still counts as "reached by something", so the fatal
 	// section must not claim otherwise.
-	if !coveredBySomePass(mustParse(t, "desktop"), passes, map[string]bool{}) {
+	if got, _ := coverageOf(mustParse(t, "desktop"), passes, map[string]bool{}); got == notCovered {
 		t.Error("a local-only pass still reaches the constraint; it is a note, not an error")
 	}
 }
