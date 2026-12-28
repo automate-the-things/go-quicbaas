@@ -397,6 +397,23 @@ func TestHandleReplaceNode(t *testing.T) {
 		mockService.AssertExpectations(t)
 	})
 
+	t.Run("a reply without an error is refused too", func(t *testing.T) {
+		w, mockService, run := replace(t, "3", `{"replacement_node_id": 7, "replacement_address": "192.0.2.7:5000"}`)
+		mockService.On("ReplaceNode", mock.Anything, mock.Anything).
+			Return(&service.ReplaceNodeResponse{JobID: "job-1", Status: "started"}, nil).Once()
+		run()
+
+		require.Equal(t, http.StatusNotImplemented, w.Code)
+		var resp struct {
+			Code    string `json:"code"`
+			Success *bool  `json:"success"`
+		}
+		require.NoError(t, json.NewDecoder(w.Body).Decode(&resp))
+		assert.Equal(t, errors.ErrNotImplemented.String(), resp.Code)
+		assert.Nil(t, resp.Success, "a refusal carries no success field")
+		mockService.AssertExpectations(t)
+	})
+
 	t.Run("service error", func(t *testing.T) {
 		w, mockService, run := replace(t, "3", `{"replacement_node_id": 7, "replacement_address": "192.0.2.7:5000"}`)
 		mockService.On("ReplaceNode", mock.Anything, mock.Anything).
