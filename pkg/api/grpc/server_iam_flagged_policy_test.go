@@ -34,7 +34,7 @@ func TestIAMServer_DeletePolicy_RemovesFlaggedRecord(t *testing.T) {
 	ctx := context.Background()
 	kv := qrdbsdk.NewMemoryKVStore()
 	key := iam.KeyPrefixTenant + "t1" + iam.KeyPrefixPolicy + "p1"
-	require.NoError(t, kv.Put(ctx, key, []byte(`{"apiVersion":"iam.quicbaas.io/v1","kind":"Policy","bogus":true}`)))
+	require.NoError(t, kv.Put(ctx, key, []byte(`{"apiVersion":"iam.quicbaas.automatethethings.com/v1","kind":"Policy","bogus":true}`)))
 	engine := iam.NewPolicyEngine(iam.PolicyEngineOptions{Storage: iam.NewBackendStorage(kv)})
 
 	flagged, err := engine.GetPolicy(ctx, "t1", "p1")
@@ -55,7 +55,7 @@ func TestIAMServer_DeletePolicy_RemovesFlaggedRecord(t *testing.T) {
 
 // flaggedRecordWithSecret is a stored record with an unknown rule key; its
 // value must never reach the wire.
-const flaggedRecordWithSecret = `{"apiVersion":"iam.quicbaas.io/v1","kind":"Policy",` +
+const flaggedRecordWithSecret = `{"apiVersion":"iam.quicbaas.automatethethings.com/v1","kind":"Policy",` +
 	`"metadata":{"name":"p1","tenant":"t1"},"spec":{"rules":[{"name":"r","bogus":"secret-value"}]}}`
 
 // newFlaggedPolicyIAMServer serves one flagged record, t1/p1.

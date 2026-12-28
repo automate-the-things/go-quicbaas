@@ -610,7 +610,7 @@ security:
 ```yaml
 # /etc/quicbaas/policies/time-based-access.yaml
 # Allow write access only during business hours
-apiVersion: abac.quicbaas.io/v1
+apiVersion: abac.quicbaas.automatethethings.com/v1
 kind: Policy
 metadata:
   name: business-hours-only
@@ -634,7 +634,7 @@ spec:
 ```yaml
 # /etc/quicbaas/policies/ip-restriction.yaml
 # Restrict admin access to internal network
-apiVersion: abac.quicbaas.io/v1
+apiVersion: abac.quicbaas.automatethethings.com/v1
 kind: Policy
 metadata:
   name: internal-network-only
@@ -658,7 +658,7 @@ spec:
 ```yaml
 # /etc/quicbaas/policies/resource-ownership.yaml
 # Users can only access their own resources
-apiVersion: abac.quicbaas.io/v1
+apiVersion: abac.quicbaas.automatethethings.com/v1
 kind: Policy
 metadata:
   name: owner-access
@@ -680,7 +680,7 @@ spec:
 ```yaml
 # /etc/quicbaas/policies/tenant-isolation.yaml
 # Enforce tenant data isolation
-apiVersion: abac.quicbaas.io/v1
+apiVersion: abac.quicbaas.automatethethings.com/v1
 kind: Policy
 metadata:
   name: tenant-isolation

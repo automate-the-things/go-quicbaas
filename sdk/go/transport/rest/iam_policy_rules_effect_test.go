@@ -14,7 +14,7 @@ import (
 // and dropping every rule.
 func TestMapServerPolicyToSDK_KeepsRulesAndEffects(t *testing.T) {
 	resp := map[string]interface{}{
-		"apiVersion": "quicbaas.io/v1",
+		"apiVersion": "iam.quicbaas.automatethethings.com/v1",
 		"metadata":   map[string]interface{}{"name": "p1", "tenant": "acme"},
 		"spec": map[string]interface{}{
 			"effect": "allow",

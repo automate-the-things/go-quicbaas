@@ -88,7 +88,7 @@ func TestExecuteIAMPolicyUpdate_MetadataOnlyKeepsSpec(t *testing.T) {
 // empty labels and priority 0 the request sends are stored as such, also
 // over a spec_yaml document that sets them.
 func TestExecuteIAMPolicyUpdate_ExplicitEmptyClears(t *testing.T) {
-	document := `apiVersion: iam.quicbaas.io/v1
+	document := `apiVersion: iam.quicbaas.automatethethings.com/v1
 kind: Policy
 metadata:
   name: p1
@@ -129,7 +129,7 @@ spec:
 // not send it.
 func TestExecuteIAMPolicyUpdate_DocumentMetadataBeatsStored(t *testing.T) {
 	reg, storage, ctx, _ := newStoredPolicyWithMetadata(t)
-	document := `apiVersion: iam.quicbaas.io/v1
+	document := `apiVersion: iam.quicbaas.automatethethings.com/v1
 kind: Policy
 metadata:
   name: p1

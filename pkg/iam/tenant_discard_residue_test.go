@@ -52,7 +52,7 @@ func TestSelfRegistrationDiscardRefusesTenantWithPolicy(t *testing.T) {
 		if !ok {
 			t.Skip("store keeps no policies")
 		}
-		policy := &Policy{APIVersion: "v1", Kind: "Policy", Metadata: PolicyMetadata{Name: "custom", Tenant: selfRegClaimTenant}}
+		policy := &Policy{APIVersion: PolicyYAMLAPIVersion, Kind: "Policy", Metadata: PolicyMetadata{Name: "custom", Tenant: selfRegClaimTenant}}
 		if err := pols.CreatePolicy(ctx, selfRegClaimTenant, policy); err != nil {
 			t.Fatalf("CreatePolicy: %v", err)
 		}
@@ -171,7 +171,7 @@ func TestSelfRegistrationDiscardFencesPolicyWrites(t *testing.T) {
 	engine := NewPolicyEngine(PolicyEngineOptions{Storage: s, Quota: mgr})
 	policy := func(name string) *Policy {
 		return &Policy{
-			APIVersion: "v1",
+			APIVersion: PolicyYAMLAPIVersion,
 			Kind:       "Policy",
 			Metadata:   PolicyMetadata{Name: name, Tenant: selfRegClaimTenant},
 			Spec: PolicySpec{

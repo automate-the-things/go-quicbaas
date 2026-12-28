@@ -34,7 +34,7 @@ import (
 // writeTempPolicyFile creates a temporary YAML policy file and registers cleanup.
 func writeTempPolicyFile(t *testing.T, tenantID, policyName string) string {
 	t.Helper()
-	content := fmt.Sprintf(`apiVersion: abac.quicbaas.io/v1
+	content := fmt.Sprintf(`apiVersion: abac.quicbaas.automatethethings.com/v1
 kind: Policy
 metadata:
   name: %s
@@ -62,7 +62,7 @@ spec:
 // writeTempPolicyFileWithRules creates a temporary YAML policy file with custom rules.
 func writeTempPolicyFileWithRules(t *testing.T, tenantID, policyName, rulesYAML string) string {
 	t.Helper()
-	content := fmt.Sprintf(`apiVersion: abac.quicbaas.io/v1
+	content := fmt.Sprintf(`apiVersion: abac.quicbaas.automatethethings.com/v1
 kind: Policy
 metadata:
   name: %s
@@ -84,7 +84,7 @@ spec:
 // writeTempInvalidPolicyFile creates a temporary YAML policy file missing required fields.
 func writeTempInvalidPolicyFile(t *testing.T) string {
 	t.Helper()
-	content := `apiVersion: abac.quicbaas.io/v1
+	content := `apiVersion: abac.quicbaas.automatethethings.com/v1
 kind: Policy
 metadata:
   tenant: some-tenant
@@ -230,6 +230,41 @@ func TestIAMPolicyApply(t *testing.T) {
 		// Cleanup
 		delCmd := IAMPolicyDeleteCommand(tenantID, policyName)
 		requireCleanupRun(t, runner, delCmd)
+	})
+}
+
+// TestIAMPolicyApplyRetiredAPIVersion applies a document under a retired
+// apiVersion: each transport that serves this tenant to the caller refuses it
+// with the names it may carry.
+func TestIAMPolicyApplyRetiredAPIVersion(t *testing.T) {
+	RunForTransports(t, "IAMPolicyApplyRetiredAPIVersion", iamTransportsToSkip, func(t *testing.T, runner *TestRunner) {
+		if !runner.RequireIAMAvailable() {
+			return
+		}
+
+		tenantID := createPolicyTestTenant(t, runner)
+		if tenantID == "" {
+			return
+		}
+		policyFile := writeTempPolicyFile(t, tenantID, UniqueKey("retired-name-policy"))
+		content, err := os.ReadFile(policyFile)
+		require.NoError(t, err)
+		const name = "abac.quicbaas.automatethethings.com/v1"
+		retired := strings.Replace(string(content), name, "abac.quicbaas.io/v1", 1)
+		require.NoError(t, os.WriteFile(policyFile, []byte(retired), 0o600))
+
+		applyCmd := IAMPolicyApplyCommand(policyFile)
+		// Tenants are isolated: the system admin may not act for this test tenant.
+		if expectCrossTenantRefusal(t, runner, applyCmd) {
+			return
+		}
+		applyCmd.ExpectSuccess = false
+		stdout, stderr, err := runner.Run(applyCmd)
+		if runner.IsSkipped(applyCmd) {
+			return
+		}
+		require.Error(t, err, "a retired apiVersion should be refused: stdout=%s", stdout)
+		assert.Contains(t, stdout+stderr, name, "the refusal should give the name the document needs")
 	})
 }
 

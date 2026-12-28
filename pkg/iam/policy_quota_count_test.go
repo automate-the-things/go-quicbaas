@@ -23,7 +23,7 @@ func seedPolicyQuotaTenant(t *testing.T, s *BackendStorage, tenantID string, max
 
 func quotaTestPolicy(tenantID, name string) *Policy {
 	return &Policy{
-		APIVersion: "v1",
+		APIVersion: PolicyYAMLAPIVersion,
 		Kind:       "Policy",
 		Metadata:   PolicyMetadata{Name: name, Tenant: tenantID},
 		Spec: PolicySpec{

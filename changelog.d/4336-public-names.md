@@ -1,0 +1,3 @@
+### Changed
+
+- **Policy documents and registry annotations are named under `automatethethings.com`.** `iam.quicbaas.io/v1` is now `iam.quicbaas.automatethethings.com/v1`, and `abac.quicbaas.io/v1` is now `abac.quicbaas.automatethethings.com/v1`. A policy document with any other `apiVersion` is refused on create, update, validate and import, and the error gives the names it may carry. A policy stored under an old name keeps applying; its next write must send the document with a new name. The registry's signature annotations move from `org.letstrust.registry.*` to `com.automatethethings.quicbaas.registry.*`: an image signed before this change does not verify until it is pushed again (#4336).

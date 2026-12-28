@@ -335,6 +335,9 @@ func (p *PolicyImportItem) Validate() error {
 	}
 	rules := p.Rules
 	if p.Policy != nil {
+		if err := checkPolicyAPIVersion(p.Policy.APIVersion); err != nil {
+			return err
+		}
 		rules = p.Policy.Spec.Rules
 	}
 	for _, r := range rules {

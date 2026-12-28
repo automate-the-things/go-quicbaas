@@ -93,7 +93,7 @@ func TestIAMTransformResponseRouting(t *testing.T) {
 	t.Run("Policy.Get maps server format", func(t *testing.T) {
 		out, err := h.transformResponse("quicbaas.Policy", "Get", map[string]interface{}{
 			"policy": map[string]interface{}{
-				"apiVersion": "v1",
+				"apiVersion": "iam.quicbaas.automatethethings.com/v1",
 				"metadata":   map[string]interface{}{"name": "p", "tenant": "tn"},
 				"spec": map[string]interface{}{
 					"rules": []interface{}{map[string]interface{}{
@@ -115,7 +115,7 @@ func TestIAMTransformResponseRouting(t *testing.T) {
 	t.Run("Policy.List maps each", func(t *testing.T) {
 		out, err := h.transformResponse("quicbaas.Policy", "List", map[string]interface{}{
 			"policies": []interface{}{
-				map[string]interface{}{"apiVersion": "v1",
+				map[string]interface{}{"apiVersion": "iam.quicbaas.automatethethings.com/v1",
 					"metadata": map[string]interface{}{"name": "p"}},
 			},
 			"total_count": float64(1),
@@ -354,7 +354,7 @@ func TestConvertExportFormat(t *testing.T) {
 }
 
 func TestDecodeSpecYAMLBase64(t *testing.T) {
-	yaml := "apiVersion: v1\nkind: Policy"
+	yaml := "apiVersion: iam.quicbaas.automatethethings.com/v1\nkind: Policy"
 	encoded := base64.StdEncoding.EncodeToString([]byte(yaml))
 	out := decodeSpecYAMLBase64(map[string]interface{}{"spec_yaml": encoded})
 	if out["spec_yaml"] != yaml {

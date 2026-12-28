@@ -132,7 +132,7 @@ func TestBackendStorage_FirstCreateOnEmptyStoreSucceeds(t *testing.T) {
 		t.Fatalf("GetTenant after create: %v, %+v", err, got)
 	}
 
-	policy := &Policy{APIVersion: "v1", Kind: "Policy", Metadata: PolicyMetadata{Name: "first"}}
+	policy := &Policy{APIVersion: PolicyYAMLAPIVersion, Kind: "Policy", Metadata: PolicyMetadata{Name: "first"}}
 	if err := storage.CreatePolicy(ctx, "t1", policy); err != nil {
 		t.Fatalf("CreatePolicy on an empty store: %v", err)
 	}

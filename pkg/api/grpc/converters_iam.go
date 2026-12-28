@@ -388,7 +388,7 @@ func convertProtoToPolicy(pb *iampb.Policy) *iam.Policy {
 	}
 
 	policy := &iam.Policy{
-		APIVersion: "iam.quicbaas.io/v1",
+		APIVersion: iam.PolicyYAMLAPIVersion,
 		Kind:       "Policy",
 		Metadata: iam.PolicyMetadata{
 			Name:        pb.Name,

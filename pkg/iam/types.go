@@ -1196,8 +1196,8 @@ func (r *Role) Validate() error {
 
 // Validate validates a Policy for correctness.
 func (p *Policy) Validate() error {
-	if p.APIVersion == "" {
-		return NewIAMError(ErrPolicyInvalid, "iam.policy.validate", "policy apiVersion is required", nil)
+	if err := checkPolicyAPIVersion(p.APIVersion); err != nil {
+		return err
 	}
 	if p.Kind != "Policy" {
 		return NewIAMError(ErrPolicyInvalid, "iam.policy.validate", "policy kind must be 'Policy'", nil)

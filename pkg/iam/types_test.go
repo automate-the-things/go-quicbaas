@@ -307,7 +307,7 @@ func TestPolicy_Validate(t *testing.T) {
 		{
 			name: "valid policy",
 			policy: &Policy{
-				APIVersion: "v1",
+				APIVersion: PolicyYAMLAPIVersion,
 				Kind:       "Policy",
 				Metadata: PolicyMetadata{
 					Name:   "test-policy",
@@ -353,7 +353,7 @@ func TestPolicy_Validate(t *testing.T) {
 		{
 			name: "invalid kind",
 			policy: &Policy{
-				APIVersion: "v1",
+				APIVersion: PolicyYAMLAPIVersion,
 				Kind:       "NotPolicy",
 				Metadata: PolicyMetadata{
 					Name:   "test-policy",
@@ -369,7 +369,7 @@ func TestPolicy_Validate(t *testing.T) {
 		{
 			name: "missing name",
 			policy: &Policy{
-				APIVersion: "v1",
+				APIVersion: PolicyYAMLAPIVersion,
 				Kind:       "Policy",
 				Metadata: PolicyMetadata{
 					Tenant: "tenant-123",
@@ -384,7 +384,7 @@ func TestPolicy_Validate(t *testing.T) {
 		{
 			name: "empty name",
 			policy: &Policy{
-				APIVersion: "v1",
+				APIVersion: PolicyYAMLAPIVersion,
 				Kind:       "Policy",
 				Metadata: PolicyMetadata{
 					Name:   "",
@@ -400,7 +400,7 @@ func TestPolicy_Validate(t *testing.T) {
 		{
 			name: "missing tenant",
 			policy: &Policy{
-				APIVersion: "v1",
+				APIVersion: PolicyYAMLAPIVersion,
 				Kind:       "Policy",
 				Metadata: PolicyMetadata{
 					Name: "test-policy",
@@ -415,7 +415,7 @@ func TestPolicy_Validate(t *testing.T) {
 		{
 			name: "empty tenant",
 			policy: &Policy{
-				APIVersion: "v1",
+				APIVersion: PolicyYAMLAPIVersion,
 				Kind:       "Policy",
 				Metadata: PolicyMetadata{
 					Name:   "test-policy",
@@ -431,7 +431,7 @@ func TestPolicy_Validate(t *testing.T) {
 		{
 			name: "missing rules",
 			policy: &Policy{
-				APIVersion: "v1",
+				APIVersion: PolicyYAMLAPIVersion,
 				Kind:       "Policy",
 				Metadata: PolicyMetadata{
 					Name:   "test-policy",
@@ -445,7 +445,7 @@ func TestPolicy_Validate(t *testing.T) {
 		{
 			name: "empty rules",
 			policy: &Policy{
-				APIVersion: "v1",
+				APIVersion: PolicyYAMLAPIVersion,
 				Kind:       "Policy",
 				Metadata: PolicyMetadata{
 					Name:   "test-policy",
@@ -461,7 +461,7 @@ func TestPolicy_Validate(t *testing.T) {
 		{
 			name: "invalid rule in list",
 			policy: &Policy{
-				APIVersion: "v1",
+				APIVersion: PolicyYAMLAPIVersion,
 				Kind:       "Policy",
 				Metadata: PolicyMetadata{
 					Name:   "test-policy",

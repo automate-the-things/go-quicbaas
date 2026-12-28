@@ -574,7 +574,7 @@ func (r *Registry) verifyManifest(ctx context.Context, ref string, m *ImageManif
 		return SignatureVerificationFailedError{Reason: "no signature verifier configured"}
 	}
 	if m.Annotations[ManifestAnnotationSigned] != "true" || m.Annotations[ManifestAnnotationSignature] == "" {
-		return SignatureVerificationFailedError{Reason: "manifest is not signed"}
+		return SignatureVerificationFailedError{Reason: "manifest is not signed: it carries no " + ManifestAnnotationSigned + " signature"}
 	}
 	if wantKeyID == "" {
 		wantKeyID = defaultSigningKeyID
@@ -606,20 +606,21 @@ func (r *Registry) verifyManifest(ctx context.Context, ref string, m *ImageManif
 const (
 	// ManifestAnnotationSigned is "true" on a manifest the registry signed
 	// on push.
-	ManifestAnnotationSigned = "org.letstrust.registry.signed"
+	ManifestAnnotationSigned = "com.automatethethings.quicbaas.registry.signed"
 	// ManifestAnnotationSigningKeyID names the key the manifest was signed
 	// with.
-	ManifestAnnotationSigningKeyID = "org.letstrust.registry.signing-key-id"
+	ManifestAnnotationSigningKeyID = "com.automatethethings.quicbaas.registry.signing-key-id"
 	// ManifestAnnotationSignatureAlgorithm names the signature algorithm.
-	ManifestAnnotationSignatureAlgorithm = "org.letstrust.registry.signature-algorithm"
+	ManifestAnnotationSignatureAlgorithm = "com.automatethethings.quicbaas.registry.signature-algorithm"
 	// ManifestAnnotationSignature is the base64 (standard encoding)
 	// signature over the manifest's signing payload.
-	ManifestAnnotationSignature = "org.letstrust.registry.signature"
+	ManifestAnnotationSignature = "com.automatethethings.quicbaas.registry.signature"
 )
 
 // legacyAnnotationEncrypted is "true" on a manifest an earlier registry
 // pushed encrypted at rest; Pull refuses such an image with
-// SealedImageError.
+// SealedImageError. The registry never writes it, so it keeps the name those
+// manifests carry.
 const legacyAnnotationEncrypted = "org.letstrust.registry.encrypted"
 
 // signatureAnnotations are the annotations only the registry's signer may

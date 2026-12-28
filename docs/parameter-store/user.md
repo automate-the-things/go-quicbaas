@@ -168,7 +168,7 @@ Fine-grained access control based on parameter attributes:
 
 ```yaml
 # Path-based access - restrict production writes
-apiVersion: abac.quicbaas.io/v1
+apiVersion: abac.quicbaas.automatethethings.com/v1
 kind: Policy
 metadata:
   name: restrict-production-writes
@@ -185,7 +185,7 @@ spec:
         - expression: 'subject.roles contains prod-admin'
 ---
 # Tag-based access - environment restriction
-apiVersion: abac.quicbaas.io/v1
+apiVersion: abac.quicbaas.automatethethings.com/v1
 kind: Policy
 metadata:
   name: environment-access
