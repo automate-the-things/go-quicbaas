@@ -71,8 +71,8 @@ func (r *ToolRegistry) registerKMSTools() {
 				},
 				"deletion_protection": map[string]interface{}{
 					"type":        "boolean",
-					"description": "Prevent accidental key deletion",
-					"default":     true,
+					"description": "Refuse every deletion of the key; needs the KMS service",
+					"default":     false,
 				},
 				"description": map[string]interface{}{
 					"type":        "string",
