@@ -18,6 +18,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -29,17 +30,20 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// stubBarrier answers the barrier routes the way a node's sealed window does:
-// status is open to anyone while sealed and asks for a credential (401) once
-// the node is unsealed and booted in full. A sealed node reports only whether
-// it is sealed and initialized, no initialization time.
+// stubBarrier answers the barrier and health routes the way a node does: while
+// sealed, status is open to anyone, with the body quicbaasd gives, and health
+// answers 503 with the code SEALED. Once the node is unsealed and booted in
+// full, status asks for a credential (401) and health answers 200. A sealed
+// node reports only whether it is sealed and initialized, no initialization
+// time. With maskedStatus set, status gives that answer while sealed.
 type stubBarrier struct {
-	mu          sync.Mutex
-	sealed      bool
-	initialized bool
-	secret      []byte
-	strategy    string
-	posts       []string
+	maskedStatus int
+	mu           sync.Mutex
+	sealed       bool
+	initialized  bool
+	secret       []byte
+	strategy     string
+	posts        []string
 }
 
 func (b *stubBarrier) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -51,8 +55,20 @@ func (b *stubBarrier) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
-		st := qrdbtransport.BarrierStatusResponse{Sealed: true, Initialized: b.initialized}
-		_ = json.NewEncoder(w).Encode(st)
+		if b.maskedStatus != 0 {
+			w.WriteHeader(b.maskedStatus)
+			_, _ = w.Write([]byte(`{"sealed":false,"initialized":true}`))
+			return
+		}
+		_, _ = fmt.Fprintf(w, `{"sealed":true,"initialized":%t,"strategy":"","hardware_backed":false,`+
+			`"cluster_seal":{"active":false,"sealed":false,"epoch":0}}`+"\n", b.initialized)
+	case "GET /api/v1/health/live":
+		if b.sealed {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte(`{"error":"barrier sealed","code":"SEALED"}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"status":"alive"}`))
 	case "POST /api/v1/barrier/initialize":
 		b.posts = append(b.posts, "initialize")
 		var req qrdbtransport.BarrierInitializeRequest
@@ -86,7 +102,8 @@ func unsealStub(t *testing.T, b *stubBarrier, passphrase string, timeout time.Du
 }
 
 // A first start initialises the barrier, after which status asks for a
-// credential: that answer means unsealed, not a failure to retry.
+// credential and health answers 200: the node is unsealed, not a failure to
+// retry.
 func TestUnsealSystemBarrier_FirstStartInitialises(t *testing.T) {
 	b := &stubBarrier{sealed: true}
 	require.NoError(t, unsealStub(t, b, "pass-0123456789", 10*time.Second))
@@ -108,6 +125,21 @@ func TestUnsealSystemBarrier_WrongPassphraseFails(t *testing.T) {
 	assert.ErrorIs(t, err, context.DeadlineExceeded)
 	assert.Contains(t, err.Error(), "HTTP 500")
 	assert.True(t, b.sealed, "a wrong passphrase leaves the barrier sealed")
+}
+
+// A node whose health route answers SEALED is sealed, whatever its status route
+// says, so the helper does not return as if it were unsealed.
+func TestUnsealSystemBarrier_StatusAloneIsNoProof(t *testing.T) {
+	for _, status := range []int{http.StatusUnauthorized, http.StatusForbidden, http.StatusOK} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			t.Parallel()
+			b := &stubBarrier{sealed: true, initialized: true, maskedStatus: status}
+			err := unsealStub(t, b, "pass-0123456789", 1500*time.Millisecond)
+			require.ErrorIs(t, err, context.DeadlineExceeded)
+			assert.ErrorContains(t, err, "SEALED")
+			assert.Empty(t, b.posts)
+		})
+	}
 }
 
 func TestSealPassphrase_UnsetIsAnError(t *testing.T) {

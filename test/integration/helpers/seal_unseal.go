@@ -35,11 +35,11 @@ import (
 // supplies the passphrase over the API.
 const SealPassphraseEnv = "QUICBAAS_TEST_SEAL_PASSPHRASE"
 
-// errBarrierBooted reports that /api/v1/barrier/status asked for a
-// credential. The sealed window serves that route to anyone; once the barrier
-// is unsealed the node boots in full and the route needs a credential, so the
-// answer means the node is unsealed.
-var errBarrierBooted = errors.New("barrier status asks for a credential: the node is unsealed and booted")
+// errBarrierAsksCredential reports that /api/v1/barrier/status asked for a
+// credential. The sealed window serves that route to anyone and a node booted
+// in full does not, so the node may have booted. The answer alone is no proof:
+// nodeLive gives it.
+var errBarrierAsksCredential = errors.New("barrier status asks for a credential")
 
 // unsealRetryInterval is how long UnsealSystemBarrier waits between attempts.
 const unsealRetryInterval = time.Second
@@ -57,20 +57,21 @@ func SealPassphrase() ([]byte, error) {
 // UnsealSystemBarrier brings the node at baseURL out of its sealed window over
 // REST: a barrier that was never initialised is initialised with passphrase
 // (which unseals it), and an initialised, sealed one is unsealed with it. It
-// retries until the node reports its barrier unsealed (or, booted in full,
-// asks for a credential on the status route) or ctx ends, and then returns the
-// last failure.
+// retries until the node is unsealed and booted or ctx ends, and then returns
+// the last failure. The status route alone does not prove that the node is
+// unsealed: its health route must answer 200 too, which a sealed node never
+// does.
 func UnsealSystemBarrier(ctx context.Context, client *http.Client, baseURL string, passphrase []byte) error {
 	var last error
 	for {
 		st, err := barrierStatus(ctx, client, baseURL)
 		switch {
-		case errors.Is(err, errBarrierBooted):
-			return nil
+		case errors.Is(err, errBarrierAsksCredential), err == nil && !st.Sealed:
+			if last = nodeLive(ctx, client, baseURL); last == nil {
+				return nil
+			}
 		case err != nil:
 			last = err
-		case !st.Sealed:
-			return nil
 		case !barrierInitialized(st):
 			last = postBarrier(ctx, client, baseURL+"/api/v1/barrier/initialize", qrdbtransport.BarrierInitializeRequest{
 				Secret: passphrase, BarrierStrategy: "passphrase",
@@ -110,7 +111,7 @@ func barrierStatus(ctx context.Context, client *http.Client, baseURL string) (qr
 		return st, fmt.Errorf("barrier status %s: read body: %w", baseURL, err)
 	}
 	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
-		return st, fmt.Errorf("barrier status %s: HTTP %d: %w", baseURL, resp.StatusCode, errBarrierBooted)
+		return st, fmt.Errorf("barrier status %s: HTTP %d: %w", baseURL, resp.StatusCode, errBarrierAsksCredential)
 	}
 	if resp.StatusCode != http.StatusOK {
 		return st, fmt.Errorf("barrier status %s: HTTP %d: %s", baseURL, resp.StatusCode, body)
@@ -119,6 +120,28 @@ func barrierStatus(ctx context.Context, client *http.Client, baseURL string) (qr
 		return st, fmt.Errorf("barrier status %s: decode %q: %w", baseURL, body, err)
 	}
 	return st, nil
+}
+
+// nodeLive returns nil when the node's /api/v1/health/live answers 200. A
+// sealed node answers 503 with the code SEALED there.
+func nodeLive(ctx context.Context, client *http.Client, baseURL string) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+"/api/v1/health/live", nil)
+	if err != nil {
+		return fmt.Errorf("health %s: build request: %w", baseURL, err)
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return fmt.Errorf("health %s: %w", baseURL, err)
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return fmt.Errorf("health %s: read body: %w", baseURL, err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("health %s: HTTP %d: %s", baseURL, resp.StatusCode, body)
+	}
+	return nil
 }
 
 func postBarrier(ctx context.Context, client *http.Client, url string, body any) error {
