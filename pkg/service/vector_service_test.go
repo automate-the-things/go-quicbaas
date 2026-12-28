@@ -3185,6 +3185,38 @@ func TestWriteIndex_UpsertOfExistingIDReplacesEmbedding(t *testing.T) {
 	assert.Equal(t, []float32{2, 2, 2}, live.ids[7])
 }
 
+// vecWriteTrackingStorage counts the writes the service itself tracks.
+type vecWriteTrackingStorage struct {
+	*vecMockStorage
+	begins int
+}
+
+func (s *vecWriteTrackingStorage) BeginVectorWrite(string) func() {
+	s.begins++
+	return func() {}
+}
+
+// TestBatchDeleteVectors_StoragePathDoesNotTrackWriteInService: the storage
+// adapter tracks its own batch delete, so the service must not track it
+// again (a rebuild pause between the two would deadlock them).
+func TestBatchDeleteVectors_StoragePathDoesNotTrackWriteInService(t *testing.T) {
+	svc, storage, _, _ := newVecSvcWithSDK(t, "test-ns", 3)
+	var deleted []uint64
+	storage.batchDeleteVectorsFn = func(_ context.Context, _ string, ids []uint64) error {
+		deleted = append(deleted, ids...)
+		return nil
+	}
+	tracking := &vecWriteTrackingStorage{vecMockStorage: storage}
+	svc.storage = tracking
+
+	resp, err := svc.BatchDeleteVectors(tenantctx.WithSystem(context.Background()),
+		&BatchDeleteVectorsRequest{Namespace: "test-ns", IDs: []uint64{1, 2}})
+	require.NoError(t, err)
+	assert.True(t, resp.Success)
+	assert.Equal(t, []uint64{1, 2}, deleted)
+	assert.Equal(t, 0, tracking.begins, "the service tracked a write the adapter tracks")
+}
+
 func TestPerformIndexRebuild_InsertErrorKeepsOldIndex(t *testing.T) {
 	const scoped = "tenant/acme/docs"
 	svc, storage, _, oldIndex := newVecSvcWithSDK(t, scoped, 3)
