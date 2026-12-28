@@ -58,6 +58,20 @@ func newGitSSHTestSigner(t *testing.T) ssh.Signer {
 	return signer
 }
 
+// newGitSSHTestHostKeys returns an empty host-key pin store.
+func newGitSSHTestHostKeys(t *testing.T) xkmsssh.HostKeyStore {
+	t.Helper()
+	backend, err := xkmsssh.NewFileStorage(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewFileStorage error: %v", err)
+	}
+	hostKeys, err := xkmsssh.NewHostKeyStore(backend)
+	if err != nil {
+		t.Fatalf("NewHostKeyStore error: %v", err)
+	}
+	return hostKeys
+}
+
 // gitSSHTestServer is an in-process SSH server that serves one repository
 // with git upload-pack to the holder of one key.
 type gitSSHTestServer struct {
@@ -198,6 +212,9 @@ func (s *gitSSHTestServer) uploadPack(ch ssh.Channel) {
 // from a server that accepts only the stored key. It sets the environment, so
 // it does not run in parallel.
 func TestGitProvisioner_SSHOffersTheStoredKey(t *testing.T) {
+	// The stock ssh client exits for a uid with no passwd entry, as CI's is;
+	// this runs before TMPDIR is set below, so its files are not under it.
+	stockSSHKeygenResolvesTheUid(t)
 	repoURL, wantSHA, _ := initLocalGitRepo(t)
 	workspace := t.TempDir()
 
@@ -216,14 +233,7 @@ func TestGitProvisioner_SSHOffersTheStoredKey(t *testing.T) {
 	stored := newGitSSHTestSigner(t)
 	srv := newGitSSHTestServer(t, strings.TrimPrefix(repoURL, "file://"), stored.PublicKey())
 
-	backend, err := xkmsssh.NewFileStorage(t.TempDir())
-	if err != nil {
-		t.Fatalf("NewFileStorage error: %v", err)
-	}
-	hostKeys, err := xkmsssh.NewHostKeyStore(backend)
-	if err != nil {
-		t.Fatalf("NewHostKeyStore error: %v", err)
-	}
+	hostKeys := newGitSSHTestHostKeys(t)
 
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
@@ -254,5 +264,70 @@ func TestGitProvisioner_SSHOffersTheStoredKey(t *testing.T) {
 	})
 	if walkErr != nil {
 		t.Errorf("WalkDir error: %v", walkErr)
+	}
+}
+
+// TestGitProvisioner_SSHSetupFailure drives the two failures between the
+// resolved key and the clone. It sets TMPDIR, so it does not run in parallel.
+func TestGitProvisioner_SSHSetupFailure(t *testing.T) {
+	tests := []struct {
+		name       string
+		tmpDir     func(t *testing.T) string
+		wantReason string
+	}{
+		{
+			name: "the public key file cannot be written",
+			tmpDir: func(t *testing.T) string {
+				return filepath.Join(t.TempDir(), "missing")
+			},
+			wantReason: "failed to write the ssh public key file",
+		},
+		{
+			// The agent's socket path is over the limit of about 108 characters.
+			name: "the agent session cannot start",
+			tmpDir: func(t *testing.T) string {
+				dir := filepath.Join(t.TempDir(), strings.Repeat("d", 120))
+				if err := os.Mkdir(dir, 0o700); err != nil {
+					t.Fatalf("Mkdir error: %v", err)
+				}
+				return dir
+			},
+			wantReason: "failed to start ssh agent session",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			p := &GitProvisioner{
+				SSHSigner: &fakeGitSSHSigner{signer: newGitSSHTestSigner(t)},
+				HostKeys:  newGitSSHTestHostKeys(t),
+			}
+			workspace := t.TempDir()
+			tmpDir := tt.tmpDir(t)
+			t.Setenv("TMPDIR", tmpDir)
+
+			_, err := p.Clone(context.Background(), &GitCloneRequest{
+				RepoURL: "ssh://git@127.0.0.1:1/repo.git",
+				Dir:     workspace,
+				GitCredentials: GitCredentials{
+					TenantID: "tenant-1",
+					SSHKey:   SSHKeyRef{Name: "deploy-key"},
+				},
+			})
+			var credErr *GitCredentialError
+			if !errors.As(err, &credErr) {
+				t.Fatalf("Clone error = %T %v, want GitCredentialError", err, err)
+			}
+			if credErr.Ref != "deploy-key" || credErr.Reason != tt.wantReason || credErr.Err == nil {
+				t.Errorf("Clone error = %+v, want ref deploy-key, reason %q and a cause", credErr, tt.wantReason)
+			}
+
+			left, globErr := filepath.Glob(filepath.Join(tmpDir, "git-ssh-*"))
+			if globErr != nil {
+				t.Fatalf("Glob error: %v", globErr)
+			}
+			if len(left) != 0 {
+				t.Errorf("identity directory left after the failure: %v", left)
+			}
+		})
 	}
 }
