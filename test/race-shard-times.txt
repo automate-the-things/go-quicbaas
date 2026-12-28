@@ -93,7 +93,6 @@
 1.1 github.com/jeremyhahn/go-quicbaas/pkg/testutil/netport
 1.1 github.com/jeremyhahn/go-quicbaas/pkg/api/rest/ui
 1.1 github.com/jeremyhahn/go-quicbaas/pkg/cluster
-1.1 github.com/jeremyhahn/go-quicbaas/pkg/server/mocks
 1.1 github.com/jeremyhahn/go-quicbaas/pkg/capabilities
 1.1 github.com/jeremyhahn/go-quicbaas/pkg/certstore
 1.1 github.com/jeremyhahn/go-quicbaas/pkg/policy/xkmssign
