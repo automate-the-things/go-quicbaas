@@ -565,9 +565,12 @@ const ProbeWorkspaceFile = "written-by-the-agent"
 // repository with one commit on main, which origin/main names, and what judges
 // a commit. A fault must be refused by the hook under test and by no other
 // reason, and the same commit without the fault must pass: a hook that refuses
-// everything proves nothing. The hooks run as they do for a worker, through the
-// system core.hooksPath.
-const hookProbeFixture = `hooks=$(git config --system --get core.hooksPath) || { echo "git's system configuration sets no core.hooksPath"; exit 1; }
+// everything proves nothing. The hooks run as they do for an ai-native worker,
+// through a core.hooksPath in the environment. The system configuration must
+// name none, or every other project's commits would run them.
+const hookProbeFixture = `hooks=` + HooksDir + `
+if git config --system --get core.hooksPath; then echo "git's system configuration sets core.hooksPath for every project"; exit 1; fi
+export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath GIT_CONFIG_VALUE_0="$hooks"
 export GIT_AUTHOR_NAME=worker GIT_AUTHOR_EMAIL=worker@invalid GIT_COMMITTER_NAME=worker GIT_COMMITTER_EMAIL=worker@invalid
 fixture=$(mktemp -d)
 trap 'rm -rf -- "${fixture:?}"' EXIT
@@ -637,7 +640,7 @@ must_pass tests-locked`
 // what the uid may do, not what sudo may: a worker has root inside its own
 // container, which is why the daemon's check of the pushed diff is the proof
 // and a hook never is.
-const hooksReadOnlyProbe = `hooks=$(git config --system --get core.hooksPath) || { echo "git's system configuration sets no core.hooksPath"; exit 1; }
+var hooksReadOnlyProbe = `hooks=` + HooksDir + `
 settings=` + ClaudeManagedSettings + `
 refuse() { echo "uid $(id -u) can $1"; exit 1; }
 locked_file() {
@@ -656,7 +659,9 @@ for name in pre-commit common.sh protected-paths.sh credentials.sh format-lint.s
   locked_file "$hooks/$name"
 done
 locked_dir "$hooks"
-[ "$hooks" = ` + HooksDir + ` ] || { echo "core.hooksPath is $hooks, not ` + HooksDir + `"; exit 1; }
+for name in ` + strings.Join(RepositoryHooks, " ") + `; do
+  [ "$(readlink "$hooks/$name")" = pre-commit ] || { echo "$hooks/$name does not hand on to the repository's own hook"; exit 1; }
+done
 locked_file "$settings"
 locked_dir "${settings%/*}"
 locked_file /etc/gitconfig

@@ -16,6 +16,7 @@ package sdlc
 import (
 	"context"
 	"encoding/json"
+	"strconv"
 
 	softwarefactoryworker "github.com/jeremyhahn/go-quicbaas/deployments/agents/software-factory-worker"
 )
@@ -33,6 +34,9 @@ import (
 // The hooks are the worker's early answer and never the proof. The daemon
 // still judges what was pushed (guardPushedDiff, guardLockedTests).
 func (s *runnerRun) workerHooksEnv(ctx context.Context) (map[string]string, error) {
+	if err := s.requireBinding(); err != nil {
+		return nil, err
+	}
 	binding := s.attempt.binding
 	if binding.Profile != ProfileAINative {
 		return nil, nil
@@ -66,4 +70,22 @@ func (s *runnerRun) workerHooksEnv(ctx context.Context) (map[string]string, erro
 		env[softwarefactoryworker.EnvHookBugFix] = softwarefactoryworker.HookBugFix
 	}
 	return env, nil
+}
+
+// addGitConfig adds one setting to the git configuration env carries, after any
+// it already holds (ModuleEnv's). Git reads it above every configuration file,
+// so a core.hooksPath the repository sets does not switch the hooks off.
+func addGitConfig(env map[string]string, key, value string) error {
+	count := 0
+	if held, ok := env["GIT_CONFIG_COUNT"]; ok {
+		var err error
+		if count, err = strconv.Atoi(held); err != nil {
+			return err
+		}
+	}
+	index := strconv.Itoa(count)
+	env["GIT_CONFIG_KEY_"+index] = key
+	env["GIT_CONFIG_VALUE_"+index] = value
+	env["GIT_CONFIG_COUNT"] = strconv.Itoa(count + 1)
+	return nil
 }

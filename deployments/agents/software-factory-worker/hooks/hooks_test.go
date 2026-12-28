@@ -12,7 +12,8 @@
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
 // Package hooks tests the worker image's profile hooks: each script runs as
-// git runs it, from the system core.hooksPath, in a temporary repository.
+// git runs it, from the core.hooksPath the runner puts in the environment, in a
+// temporary repository.
 package hooks
 
 import (
@@ -26,6 +27,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	softwarefactoryworker "github.com/jeremyhahn/go-quicbaas/deployments/agents/software-factory-worker"
 )
 
 // guardLine is the one line of credentials.sh the tests change: the image's
@@ -66,7 +69,10 @@ case "$patch" in
 esac
 `
 
-// repository is a checkout whose git reads the hooks from a system config.
+// limitLine is the line of format-lint.sh a test of the limit makes shorter.
+const limitLine = "limit=600\n"
+
+// repository is a checkout whose git reads the hooks its environment names.
 type repository struct {
 	t       *testing.T
 	dir     string
@@ -100,20 +106,21 @@ func newRepository(t *testing.T, settings ...string) *repository {
 		}
 		require.NoError(t, os.WriteFile(filepath.Join(r.hooks, name), script, 0o755))
 	}
+	for _, name := range softwarefactoryworker.RepositoryHooks {
+		require.NoError(t, os.Symlink("pre-commit", filepath.Join(r.hooks, name)))
+	}
 	require.NoError(t, os.WriteFile(filepath.Join(bin, "gitleaks"), []byte(standInGitleaks), 0o755))
 	require.NoError(t, os.WriteFile(filepath.Join(r.guard, "gitleaks.toml"), nil, 0o644))
 	require.NoError(t, os.WriteFile(filepath.Join(r.guard, ".gitleaksignore"), nil, 0o644))
-	system := filepath.Join(root, "gitconfig")
 	r.env = []string{
 		"PATH=" + bin + string(os.PathListSeparator) + os.Getenv("PATH"),
 		"HOME=" + filepath.Join(root, "home"),
 		"TMPDIR=" + filepath.Join(root, "tmp"),
 		"GIT_CONFIG_GLOBAL=/dev/null",
-		"GIT_CONFIG_SYSTEM=" + system,
+		"GIT_CONFIG_SYSTEM=/dev/null",
 		"GIT_AUTHOR_NAME=worker", "GIT_AUTHOR_EMAIL=worker@example.com",
 		"GIT_COMMITTER_NAME=worker", "GIT_COMMITTER_EMAIL=worker@example.com",
 	}
-	require.NoError(t, os.WriteFile(system, nil, 0o644))
 
 	r.git("init", "-q", "-b", "main")
 	r.write("src/a.txt", "one\n")
@@ -123,8 +130,28 @@ func newRepository(t *testing.T, settings ...string) *repository {
 	r.git("add", "-A")
 	r.git("commit", "-q", "-m", "base")
 	r.git("update-ref", "refs/remotes/origin/main", "HEAD")
-	require.NoError(t, os.WriteFile(system, []byte("[core]\n\thooksPath = "+r.hooks+"\n"), 0o644))
+	r.env = append(r.env, "GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=core.hooksPath", "GIT_CONFIG_VALUE_0="+r.hooks)
 	return r
+}
+
+// own writes one of the repository's own hooks.
+func (r *repository) own(dir, name string, mode os.FileMode, body string) {
+	r.t.Helper()
+	file := filepath.Join(r.dir, dir, name)
+	require.NoError(r.t, os.MkdirAll(filepath.Dir(file), 0o755))
+	require.NoError(r.t, os.WriteFile(file, []byte("#!/bin/sh\n"+body), mode))
+}
+
+// beside names what the folder of the checkout holds.
+func (r *repository) beside() []string {
+	r.t.Helper()
+	entries, err := os.ReadDir(filepath.Dir(r.dir))
+	require.NoError(r.t, err)
+	names := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		names = append(names, entry.Name())
+	}
+	return names
 }
 
 func (r *repository) write(path, content string) {
@@ -162,7 +189,7 @@ func (r *repository) commit() (string, error) {
 
 func (r *repository) commitStaged() (string, error) {
 	r.t.Helper()
-	head, status := r.git("rev-parse", "HEAD"), r.git("status", "--porcelain", "-z")
+	head, status, beside := r.git("rev-parse", "HEAD"), r.git("status", "--porcelain", "-z"), r.beside()
 	out, err := r.command(r.setting, "", "git", "commit", "-q", "-m", "change")
 	if err != nil {
 		assert.Equal(r.t, head, r.git("rev-parse", "HEAD"), "a refused commit moved HEAD")
@@ -170,9 +197,7 @@ func (r *repository) commitStaged() (string, error) {
 	} else {
 		assert.NotEqual(r.t, head, r.git("rev-parse", "HEAD"))
 	}
-	beside, readErr := os.ReadDir(filepath.Dir(r.dir))
-	require.NoError(r.t, readErr)
-	assert.Len(r.t, beside, 1, "a hook left something beside the checkout")
+	assert.Equal(r.t, beside, r.beside(), "a hook left something beside the checkout")
 	left, readErr := os.ReadDir(filepath.Join(filepath.Dir(r.hooks), "tmp"))
 	require.NoError(r.t, readErr)
 	assert.Empty(r.t, left, "a hook left a scratch directory")
@@ -373,9 +398,58 @@ func TestHookFormatLint(t *testing.T) {
 	})
 	t.Run("keeps the container's git configuration for the commands", func(t *testing.T) {
 		r := newRepository(t, list(t, "QUICBAAS_HOOK_LINT", `[ "$(git config probe.value)" = kept ] && [ -z "${GIT_INDEX_FILE:-}" ]`),
-			"GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=probe.value", "GIT_CONFIG_VALUE_0=kept")
+			"GIT_CONFIG_COUNT=2", "GIT_CONFIG_KEY_1=probe.value", "GIT_CONFIG_VALUE_1=kept")
 		r.write("src/a.txt", "two\n")
 		r.requireCommitted()
+	})
+	t.Run("runs in the scratch directory, whatever folder the checkout is in", func(t *testing.T) {
+		r := newRepository(t, list(t, "QUICBAAS_HOOK_LINT", `pwd >"$HOME/where"`))
+		parent := filepath.Dir(r.dir)
+		require.NoError(t, os.Chmod(parent, 0o555))
+		t.Cleanup(func() { assert.NoError(t, os.Chmod(parent, 0o755)) })
+		r.write("src/a.txt", "two\n")
+		r.requireCommitted()
+		root := filepath.Dir(r.hooks)
+		where, err := os.ReadFile(filepath.Join(root, "home", "where"))
+		require.NoError(t, err)
+		assert.True(t, strings.HasPrefix(string(where), filepath.Join(root, "tmp")+"/"), string(where))
+	})
+	t.Run("leaves nothing beside the checkout when it is killed", func(t *testing.T) {
+		// The command's parent is timeout, whose parent is the hook.
+		r := newRepository(t, list(t, "QUICBAAS_HOOK_LINT",
+			`read -r pid name state hook rest <"/proc/$PPID/stat" && kill -9 "$hook"`))
+		r.write("src/a.txt", "two\n")
+		r.git("add", "-A")
+		out, err := r.command(r.setting, "", "git", "commit", "-q", "-m", "change")
+		require.Error(t, err, out)
+		assert.NotContains(t, out, "format-lint: refused: ", "the hook was not killed")
+		assert.Equal(t, []string{"checkout"}, r.beside())
+	})
+	t.Run("the commands reach what is beside the checkout", func(t *testing.T) {
+		r := newRepository(t, list(t, "QUICBAAS_HOOK_LINT", `grep -q rule ../handbook/style.txt`))
+		r.write("../handbook/style.txt", "rule\n")
+		r.write("src/a.txt", "two\n")
+		r.requireCommitted()
+		r.write("../handbook/style.txt", "none\n")
+		r.write("src/a.txt", "three\n")
+		r.requireRefused("format-lint", "failed with status 1")
+	})
+	t.Run("refuses a command that does not end", func(t *testing.T) {
+		for _, name := range []string{"QUICBAAS_HOOK_FORMAT", "QUICBAAS_HOOK_LINT"} {
+			r := newRepository(t, list(t, name, "sleep 60"))
+			file := filepath.Join(r.hooks, "format-lint.sh")
+			script, err := os.ReadFile(file)
+			require.NoError(t, err)
+			require.Equal(t, 1, bytes.Count(script, []byte(limitLine)))
+			require.NoError(t, os.WriteFile(file, bytes.Replace(script, []byte(limitLine), []byte("limit=1\n"), 1), 0o755))
+			r.write("src/a.txt", "two\n")
+			r.requireRefused("format-lint", "did not finish within 1 seconds")
+		}
+	})
+	t.Run("a command's own status 124 is a failure and not a limit", func(t *testing.T) {
+		r := newRepository(t, list(t, "QUICBAAS_HOOK_LINT", "exit 124"))
+		r.write("src/a.txt", "two\n")
+		r.requireRefused("format-lint", "failed with status 124")
 	})
 	t.Run("passes a clean change", func(t *testing.T) {
 		r := newRepository(t, settings...)
@@ -452,11 +526,7 @@ func TestHookTestsLocked(t *testing.T) {
 }
 
 func TestHookPreCommit_RunsTheRepositorysOwnHookLast(t *testing.T) {
-	own := func(r *repository, mode os.FileMode, body string) {
-		file := filepath.Join(r.dir, ".git", "hooks", "pre-commit")
-		require.NoError(r.t, os.MkdirAll(filepath.Dir(file), 0o755))
-		require.NoError(r.t, os.WriteFile(file, []byte("#!/bin/sh\n"+body), mode))
-	}
+	own := func(r *repository, mode os.FileMode, body string) { r.own(".git/hooks", "pre-commit", mode, body) }
 	t.Run("its status is the answer and it gets the arguments", func(t *testing.T) {
 		r := newRepository(t)
 		own(r, 0o755, "echo \"own hook: $*\"\nexit 5\n")
@@ -485,6 +555,117 @@ func TestHookPreCommit_RunsTheRepositorysOwnHookLast(t *testing.T) {
 			assert.Contains(t, out, rule+": refused: ")
 		}
 	})
+}
+
+// TestHooks_TheRepositorysOtherHooksStillRun: core.hooksPath hides every hook of
+// the repository, so each name it could hold hands on to the repository's own.
+func TestHooks_TheRepositorysOtherHooksStillRun(t *testing.T) {
+	t.Run("commit-msg judges the message", func(t *testing.T) {
+		r := newRepository(t, protect(t, "locked/"))
+		r.own(".git/hooks", "commit-msg", 0o755, `grep -q ticket "$1" || { echo "no ticket"; exit 1; }`+"\n")
+		r.write("src/a.txt", "two\n")
+		out, err := r.commit()
+		require.Error(t, err, out)
+		assert.Contains(t, out, "no ticket")
+		out, err = r.command(r.setting, "", "git", "commit", "-q", "-m", "a ticket")
+		require.NoError(t, err, out)
+	})
+	t.Run("pre-push gets its arguments and its input", func(t *testing.T) {
+		r := newRepository(t, protect(t, "locked/"))
+		root := filepath.Dir(r.hooks)
+		remote := filepath.Join(root, "remote.git")
+		r.git("init", "-q", "--bare", remote)
+		r.git("remote", "add", "origin", remote)
+		r.own(".git/hooks", "pre-push", 0o755, `{ echo "$*"; cat; } >"$HOME/pushed"`+"\n")
+		r.git("push", "-q", "origin", "main")
+		pushed, err := os.ReadFile(filepath.Join(root, "home", "pushed"))
+		require.NoError(t, err)
+		assert.Contains(t, string(pushed), "origin "+remote+"\n")
+		assert.Contains(t, string(pushed), "refs/heads/main "+strings.TrimSpace(r.git("rev-parse", "HEAD"))+" refs/heads/main ")
+
+		r.own(".git/hooks", "pre-push", 0o755, "exit 1\n")
+		out, err := r.command(r.setting, "", "git", "push", "origin", "main:other")
+		require.Error(t, err, out)
+	})
+	t.Run("a hooks directory the repository configures", func(t *testing.T) {
+		r := newRepository(t, protect(t, "locked/"))
+		r.git("config", "core.hooksPath", ".husky")
+		r.own(".husky", "pre-commit", 0o755, "echo husky pre-commit\n")
+		r.own(".husky", "commit-msg", 0o755, "echo husky commit-msg\n")
+		r.write("src/a.txt", "two\n")
+		out, err := r.commit()
+		require.NoError(t, err, out)
+		assert.Equal(t, "husky pre-commit\nhusky commit-msg\n", out)
+		r.write("locked/a.txt", "two\n")
+		out, err = r.commit()
+		require.Error(t, err, out)
+		assert.Contains(t, out, "protected-paths: refused: ")
+		assert.NotContains(t, out, "husky")
+	})
+	t.Run("reference-transaction, from the first reference of a repository", func(t *testing.T) {
+		r := newRepository(t, protect(t, "locked/"))
+		root := filepath.Dir(r.hooks)
+		template := filepath.Join(root, "template")
+		seen := filepath.Join(root, "home", "seen")
+		body := `echo "$1" >>"$HOME/seen"; cat >/dev/null` + "\n"
+		require.NoError(t, os.MkdirAll(filepath.Join(template, "hooks"), 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(template, "hooks", "reference-transaction"), []byte("#!/bin/sh\n"+body), 0o755))
+		r.git("init", "-q", "--template="+template, filepath.Join(root, "new"))
+		assert.FileExists(t, seen)
+		r.git("init", "-q", "--template=", filepath.Join(root, "plain"))
+
+		require.NoError(t, os.Remove(seen))
+		r.own(".git/hooks", "reference-transaction", 0o755, body)
+		r.git("worktree", "add", "-q", "--detach", filepath.Join(root, "linked"))
+		assert.FileExists(t, seen)
+		require.NoError(t, os.Remove(seen))
+		r.git("tag", "one")
+		assert.FileExists(t, seen)
+	})
+	t.Run("a repository that receives a push", func(t *testing.T) {
+		r := newRepository(t, protect(t, "locked/"))
+		root := filepath.Dir(r.hooks)
+		remote := filepath.Join(root, "remote.git")
+		r.git("clone", "-q", "--bare", r.dir, remote)
+		r.git("clone", "-q", remote, filepath.Join(root, "clone"))
+		r.git("push", "-q", remote, "main:one")
+		receive := filepath.Join(remote, "hooks", "pre-receive")
+		require.NoError(t, os.MkdirAll(filepath.Dir(receive), 0o755))
+		require.NoError(t, os.WriteFile(receive, []byte("#!/bin/sh\necho own pre-receive\nexit 1\n"), 0o755))
+		out, err := r.command(r.setting, "", "git", "push", remote, "main:two")
+		require.Error(t, err, out)
+		assert.Contains(t, out, "own pre-receive")
+	})
+}
+
+// TestHooks_JudgeWhatGitCommitMakes: git runs pre-commit for git commit alone.
+// A commit another command makes is left to the daemon's guard; a merge that
+// stopped on a conflict is ended by git commit, against the branch it is on.
+func TestHooks_JudgeWhatGitCommitMakes(t *testing.T) {
+	r := newRepository(t, protect(t, "locked/"))
+	branch := func(name, source string) {
+		r.git("switch", "-q", "-c", name, "refs/remotes/origin/main")
+		r.write("locked/a.txt", name+"\n")
+		r.write(source, name+"\n")
+		r.git("add", "-A")
+		r.git("commit", "-q", "-m", name)
+		r.git("switch", "-q", "main")
+	}
+	branch("picked", "src/picked.txt")
+	branch("clean", "src/clean.txt")
+	branch("conflict", "src/a.txt")
+
+	for _, args := range [][]string{{"cherry-pick", "picked"}, {"reset", "-q", "--hard", "HEAD^"}, {"merge", "--no-ff", "--no-edit", "clean"}} {
+		out, err := r.command(r.setting, "", "git", args...)
+		require.NoError(t, err, out)
+	}
+	r.git("reset", "-q", "--hard", "refs/remotes/origin/main")
+	r.write("src/a.txt", "main\n")
+	r.requireCommitted()
+	out, err := r.command(r.setting, "", "git", "merge", "--no-edit", "conflict")
+	require.Error(t, err, out)
+	r.write("src/a.txt", "both\n")
+	r.requireRefused("protected-paths", "locked/a.txt")
 }
 
 // TestHookManagedSettings_HoldsHooksOnly: the file is root-owned policy for

@@ -37,9 +37,10 @@ exit 1
 `
 
 // runHookProbe runs one hook's probe against this checkout's scripts, installed
-// where the test's own system git configuration says. A script in replaced is
-// installed in place of the real one.
-func runHookProbe(t *testing.T, script string, replaced map[string]string) (string, error) {
+// in a directory of the test's that the script then names for the image's. A
+// script in replaced is installed in place of the real one; system is the
+// system git configuration.
+func runHookProbe(t *testing.T, script, system string, replaced map[string]string) (string, error) {
 	t.Helper()
 	root, err := filepath.EvalSymlinks(t.TempDir())
 	require.NoError(t, err)
@@ -60,14 +61,18 @@ func runHookProbe(t *testing.T, script string, replaced map[string]string) (stri
 		require.NoError(t, os.WriteFile(filepath.Join(guard, name), nil, 0o644))
 	}
 	require.NoError(t, os.WriteFile(filepath.Join(bin, "gitleaks"), []byte(probeGitleaks), 0o755))
-	system := filepath.Join(root, "gitconfig")
-	require.NoError(t, os.WriteFile(system, []byte("[core]\n\thooksPath = "+hooks+"\n"), 0o644))
+	for _, name := range RepositoryHooks {
+		require.NoError(t, os.Symlink("pre-commit", filepath.Join(hooks, name)))
+	}
+	gitconfig := filepath.Join(root, "gitconfig")
+	require.NoError(t, os.WriteFile(gitconfig, []byte(system), 0o644))
 
-	cmd := exec.CommandContext(t.Context(), "sh", "-ec", script)
+	require.Contains(t, script, "hooks="+HooksDir+"\n")
+	cmd := exec.CommandContext(t.Context(), "sh", "-ec", strings.ReplaceAll(script, HooksDir, hooks))
 	cmd.Dir = root
 	cmd.Env = []string{
 		"PATH=" + bin + string(os.PathListSeparator) + os.Getenv("PATH"), "HOME=" + root, "TMPDIR=" + root,
-		"GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_SYSTEM=" + system,
+		"GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_SYSTEM=" + gitconfig,
 	}
 	out, err := cmd.CombinedOutput()
 	return string(out), err
@@ -84,15 +89,18 @@ func TestHookProbes_JudgeEachHook(t *testing.T) {
 		"tests-locked":    testsLockedHookProbe,
 	} {
 		t.Run(hook, func(t *testing.T) {
-			out, err := runHookProbe(t, script, nil)
+			out, err := runHookProbe(t, script, "", nil)
 			require.NoError(t, err, out)
+			out, err = runHookProbe(t, script, "[core]\n\thooksPath = /somewhere\n", nil)
+			require.Error(t, err, out)
+			require.Contains(t, out, "system configuration sets core.hooksPath")
 			for name, broken := range map[string]struct{ stub, want string }{
 				"passes everything":  {"#!/bin/sh\ncat >/dev/null\n", "the " + hook + " hook let a commit through"},
 				"refuses every task": {"#!/bin/sh\nenv | grep -q ^QUICBAAS_HOOK_ || exit 0\necho '" + hook + ": refused: x' >&2\nexit 2\n", "the " + hook + " hook refused a commit without the fault"},
 				"cannot run":         {"#!/no-such-interpreter\n", "a commit with no hook settings was refused"},
 			} {
 				t.Run(name, func(t *testing.T) {
-					out, err := runHookProbe(t, script, map[string]string{hook + ".sh": broken.stub})
+					out, err := runHookProbe(t, script, "", map[string]string{hook + ".sh": broken.stub})
 					require.Error(t, err, out)
 					require.Contains(t, out, broken.want)
 				})
@@ -105,7 +113,7 @@ func TestHookProbes_JudgeEachHook(t *testing.T) {
 // scripts it installs, which is the fault the probe looks for. That it passes
 // on root-owned files is the image gate's to show.
 func TestHooksReadOnlyProbe_FailsWhenTheUIDOwnsTheHooks(t *testing.T) {
-	out, err := runHookProbe(t, hooksReadOnlyProbe, nil)
+	out, err := runHookProbe(t, hooksReadOnlyProbe, "", nil)
 	require.Error(t, err, out)
 	require.Contains(t, out, "can write ")
 	require.True(t, strings.Contains(out, "hooks/pre-commit"), out)
