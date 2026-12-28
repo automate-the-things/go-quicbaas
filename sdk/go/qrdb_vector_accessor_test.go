@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -20,6 +21,9 @@ import (
 
 	qrdbservice "github.com/jeremyhahn/go-qrdb/pkg/service"
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 )
@@ -150,6 +154,37 @@ func TestSearchQRDBVector_GRPC_SendsPlatformBearer(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestSearchQRDBVector_GRPC_NotFoundHasAnSDKName pins that a consumer matches
+// a missing namespace or vector over gRPC with sdk/go names alone.
+func TestSearchQRDBVector_GRPC_NotFoundHasAnSDKName(t *testing.T) {
+	lis, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	srv := grpc.NewServer(grpc.UnknownServiceHandler(func(any, grpc.ServerStream) error {
+		return status.Error(codes.NotFound, "namespace not found: docs")
+	}))
+	served := make(chan error, 1)
+	go func() { served <- srv.Serve(lis) }()
+	t.Cleanup(func() {
+		srv.Stop()
+		<-served
+	})
+
+	vc, err := newQTSGRPCClient(t, lis.Addr().String()).Search().QRDBVector()
+	if err != nil {
+		t.Fatalf("QRDBVector: %v", err)
+	}
+	ctx := context.Background()
+	_, infoErr := vc.GetNamespaceInfo(ctx, &QRDBGetNamespaceInfoRequest{Namespace: "docs"})
+	_, getErr := vc.GetVector(ctx, &QRDBGetVectorRequest{Namespace: "docs", ID: 1})
+	for call, err := range map[string]error{"GetNamespaceInfo": infoErr, "GetVector": getErr} {
+		if !errors.As(err, new(*QRDBKeyNotFoundError)) {
+			t.Errorf("%s: got %T: %v, want a *QRDBKeyNotFoundError", call, err, err)
+		}
 	}
 }
 
