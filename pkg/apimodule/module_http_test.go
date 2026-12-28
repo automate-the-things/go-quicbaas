@@ -57,11 +57,10 @@ func newCaptureRegistrar() (*qrdbsdk.ModuleHTTPRegistrar, *[]captured) {
 	return r, &recs
 }
 
+// newTestLogger is testLogger under the name the other REST test files call.
 func newTestLogger(t *testing.T) *logger.Logger {
 	t.Helper()
-	log, err := logger.New(logger.LogConfig{Level: "error", Format: "json", Output: "stdout"})
-	require.NoError(t, err)
-	return log
+	return testLogger(t)
 }
 
 func newModuleRESTServer(t *testing.T) *restapi.Server {
@@ -71,14 +70,14 @@ func newModuleRESTServer(t *testing.T) *restapi.Server {
 		Status: service.HealthStatusHealthy,
 		NodeID: 1,
 	}, nil).Maybe()
-	srv, err := restapi.NewServer(mockSvc, restapi.DefaultConfig(), newTestLogger(t))
+	srv, err := restapi.NewServer(mockSvc, restapi.DefaultConfig(), testLogger(t))
 	require.NoError(t, err)
 	return srv
 }
 
 func newHTTPModule(t *testing.T, resolve RESTResolver) *Module {
 	t.Helper()
-	m, err := NewModule(func() service.QuicBaaS { return nil }, newTestLogger(t),
+	m, err := NewModule(func() service.QuicBaaS { return nil }, testLogger(t),
 		WithRESTServer(resolve))
 	require.NoError(t, err)
 	return m
@@ -176,7 +175,7 @@ func TestRegisterHTTP_ServesBarrierNotInit(t *testing.T) {
 // TestRegisterHTTP_NoResolver proves a module constructed without a REST
 // resolver registers no HTTP routes (BaseModule semantics preserved).
 func TestRegisterHTTP_NoResolver(t *testing.T) {
-	m, err := NewModule(func() service.QuicBaaS { return nil }, newTestLogger(t))
+	m, err := NewModule(func() service.QuicBaaS { return nil }, testLogger(t))
 	require.NoError(t, err)
 
 	reg, recs := newCaptureRegistrar()
