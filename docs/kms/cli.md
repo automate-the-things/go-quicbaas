@@ -27,7 +27,7 @@ over the configured transport; the route and permission for each call are in
 | `key get` | `<key-name>` | `--version` (0 = current) |
 | `key list` | `[prefix]` | `--limit` (default 100) |
 | `key rotate` | `<key-name>` | `--grace-period` (e.g. `24h`), after which the old version is disabled |
-| `key delete` | `<key-name>` | `--force` (bypass deletion protection), `--purge` (no further effect). The key is destroyed at once; there is no recovery window |
+| `key delete` | `<key-name>` | `--force` (bypass deletion protection), `--purge` (no further effect). The key is destroyed at once; there is no recovery window. A key with deletion protection is refused and kept unless `--force` is given |
 | `key import` | `<key-name>` | `--algorithm`, `--material` (base64), `--description` |
 | `key enable` | `<key-name>` | `--version` (0 = all versions) |
 | `key disable` | `<key-name>` | `--version` (0 = all versions) |

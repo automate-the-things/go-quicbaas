@@ -716,7 +716,8 @@ type DeleteKeyRequest struct {
 	// key is kept.
 	PendingWindowDays int `json:"pending_window_days,omitempty"`
 
-	// Force bypasses deletion protection (requires elevated privileges)
+	// Force deletes a key that has deletion protection. Without it such a key
+	// is refused and kept.
 	Force bool `json:"force"`
 }
 

@@ -258,6 +258,7 @@ func TestKMSToolsDeleteKey(t *testing.T) {
 
 	mockKMS := NewMockKMSManager()
 	// DeleteKey first calls DisableKey, then DeleteKey
+	mockKMS.On("GetKey", mock.Anything, "key-123").Return(createTestKeyMetadata("key-123", "test", "AES-256-GCM"), nil)
 	mockKMS.On("DisableKey", mock.Anything, "key-123").Return(nil)
 	mockKMS.On("DeleteKey", mock.Anything, "key-123").Return(nil)
 
@@ -1861,22 +1862,55 @@ func TestExecuteKMSRevokeKey_MissingKeyID(t *testing.T) {
 // A window is refused whether or not force is set, and before the manager is
 // asked to disable or delete the key.
 func TestExecuteKMSDeleteKey_WindowRefused(t *testing.T) {
-	for _, force := range []bool{false, true} {
-		mockKMS := NewMockKMSManager()
-		registry := newTestRegistryWithMockKMS(t, mockKMS)
+	for _, days := range []float64{-1, 14, 31} {
+		for _, force := range []bool{false, true} {
+			mockKMS := NewMockKMSManager()
+			registry := newTestRegistryWithMockKMS(t, mockKMS)
 
-		result, err := registry.executeKMSDeleteKey(context.Background(), map[string]interface{}{
-			"key_id":              "key-1",
-			"pending_window_days": float64(14),
-			"force":               force,
+			result, err := registry.ExecuteTool(context.Background(), "quicbaas_kms_delete_key", map[string]interface{}{
+				"key_id":              "key-1",
+				"pending_window_days": days,
+				"force":               force,
+			})
+
+			assert.Nil(t, result)
+			var qbErr *dberrors.QBError
+			require.ErrorAs(t, err, &qbErr)
+			assert.Equal(t, dberrors.ErrNotImplemented, qbErr.Code)
+			mockKMS.AssertNotCalled(t, "DisableKey", mock.Anything, mock.Anything)
+			mockKMS.AssertNotCalled(t, "DeleteKey", mock.Anything, mock.Anything)
+		}
+	}
+}
+
+// A protected key, or one whose protection cannot be read, is neither disabled
+// nor deleted.
+func TestExecuteKMSDeleteKey_ProtectionRefused(t *testing.T) {
+	protected := createTestKeyMetadata("key-1", "test", "AES-256-GCM")
+	protected.DeletionProtection = true
+	tests := []struct {
+		name string
+		meta interface{}
+		err  error
+		want dberrors.ErrorCode
+	}{
+		{name: "protected", meta: protected, want: dberrors.ErrForbidden},
+		{name: "lookup fails", err: assert.AnError, want: dberrors.ErrInternal},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			mockKMS := NewMockKMSManager()
+			mockKMS.On("GetKey", mock.Anything, "key-1").Return(tt.meta, tt.err)
+			registry := newTestRegistryWithMockKMS(t, mockKMS)
+
+			_, err := registry.executeKMSDeleteKey(context.Background(), map[string]interface{}{"key_id": "key-1"})
+
+			var qbErr *dberrors.QBError
+			require.ErrorAs(t, err, &qbErr)
+			assert.Equal(t, tt.want, qbErr.Code)
+			mockKMS.AssertNotCalled(t, "DisableKey", mock.Anything, mock.Anything)
+			mockKMS.AssertNotCalled(t, "DeleteKey", mock.Anything, mock.Anything)
 		})
-
-		assert.Nil(t, result)
-		var qbErr *dberrors.QBError
-		require.ErrorAs(t, err, &qbErr)
-		assert.Equal(t, dberrors.ErrNotImplemented, qbErr.Code)
-		mockKMS.AssertNotCalled(t, "DisableKey", mock.Anything, mock.Anything)
-		mockKMS.AssertNotCalled(t, "DeleteKey", mock.Anything, mock.Anything)
 	}
 }
 
@@ -2497,6 +2531,7 @@ func TestMCPCoverage91_KMSDeleteKey_FallbackForce(t *testing.T) {
 
 func TestMCPCoverage91_KMSDeleteKey_FallbackNoForce(t *testing.T) {
 	mockKMS := NewMockKMSManager()
+	mockKMS.On("GetKey", mock.Anything, "del-key").Return(createTestKeyMetadata("del-key", "test", "AES-256-GCM"), nil)
 	mockKMS.On("DisableKey", mock.Anything, "del-key").Return(nil)
 	mockKMS.On("DeleteKey", mock.Anything, "del-key").Return(nil)
 
@@ -3622,6 +3657,7 @@ func TestMCPCoverage91_KMSRevokeKey_FallbackError(t *testing.T) {
 
 func TestMCPCoverage91_KMSDeleteKey_DisableError(t *testing.T) {
 	mockKMS := NewMockKMSManager()
+	mockKMS.On("GetKey", mock.Anything, "dis-err-key").Return(createTestKeyMetadata("dis-err-key", "test", "AES-256-GCM"), nil)
 	mockKMS.On("DisableKey", mock.Anything, "dis-err-key").Return(assert.AnError)
 
 	registry := newTestRegistryWithMockKMS(t, mockKMS)
@@ -3639,6 +3675,7 @@ func TestMCPCoverage91_KMSDeleteKey_DisableError(t *testing.T) {
 
 func TestMCPCoverage91_KMSDeleteKey_DeleteError(t *testing.T) {
 	mockKMS := NewMockKMSManager()
+	mockKMS.On("GetKey", mock.Anything, "delerr-key").Return(createTestKeyMetadata("delerr-key", "test", "AES-256-GCM"), nil)
 	mockKMS.On("DisableKey", mock.Anything, "delerr-key").Return(nil)
 	mockKMS.On("DeleteKey", mock.Anything, "delerr-key").Return(assert.AnError)
 

@@ -1023,10 +1023,10 @@ func TestKMSService_DeleteKey_ReplyMatchesKeyState(t *testing.T) {
 	assert.Equal(t, KeyStatusDeleted, resp.Status)
 }
 
-// TestKMSService_DeleteKey_WindowRefused pins the refusal for every valid
+// TestKMSService_DeleteKey_WindowRefused pins one refusal for every nonzero
 // window, and that it comes before the manager is called.
 func TestKMSService_DeleteKey_WindowRefused(t *testing.T) {
-	for _, days := range []int{1, 7, 30} {
+	for _, days := range []int{-1, 1, 7, 30, 31, 45} {
 		mockManager := newMockKMSManager()
 		called := false
 		mockManager.deleteKeyFn = func(context.Context, string) error {
@@ -1074,23 +1074,6 @@ func TestKMSService_DeleteKey_MissingKeyID(t *testing.T) {
 	require.Error(t, err)
 	assert.Nil(t, resp)
 	assert.Contains(t, err.Error(), "key ID is required")
-}
-
-func TestKMSService_DeleteKey_InvalidPendingWindow(t *testing.T) {
-	mockManager := newMockKMSManager()
-	logger := newMockLogger()
-	svc := newKMSService(mockManager, logger)
-
-	req := &DeleteKeyRequest{
-		KeyID:             "test-key-123",
-		PendingWindowDays: 45, // Invalid: > 30
-	}
-
-	resp, err := svc.DeleteKey(systemTenantCtx(), req)
-
-	require.Error(t, err)
-	assert.Nil(t, resp)
-	assert.Contains(t, err.Error(), "pending window days must be between 0 and 30")
 }
 
 // =============================================================================
@@ -4801,30 +4784,8 @@ func TestKMSService_ValidateDeleteKeyRequest(t *testing.T) {
 			errContains: "key ID is required",
 		},
 		{
-			name:        "negative pending window returns error",
-			req:         &DeleteKeyRequest{KeyID: "test-key", PendingWindowDays: -1},
-			wantErr:     true,
-			errContains: "pending window days must be between 0 and 30",
-		},
-		{
-			name:        "pending window over 30 days returns error",
-			req:         &DeleteKeyRequest{KeyID: "test-key", PendingWindowDays: 31},
-			wantErr:     true,
-			errContains: "pending window days must be between 0 and 30",
-		},
-		{
 			name:    "valid request with 0 pending window returns no error",
 			req:     &DeleteKeyRequest{KeyID: "test-key-id", PendingWindowDays: 0},
-			wantErr: false,
-		},
-		{
-			name:    "valid request with 30 pending window returns no error",
-			req:     &DeleteKeyRequest{KeyID: "test-key-id", PendingWindowDays: 30},
-			wantErr: false,
-		},
-		{
-			name:    "valid request with 7 pending window returns no error",
-			req:     &DeleteKeyRequest{KeyID: "test-key-id", PendingWindowDays: 7},
 			wantErr: false,
 		},
 	}

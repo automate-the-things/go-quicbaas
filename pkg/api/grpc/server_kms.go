@@ -31,6 +31,7 @@ import (
 	api "github.com/jeremyhahn/go-quicbaas/pkg/api"
 	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
+	"github.com/jeremyhahn/go-quicbaas/pkg/internal/kmsdelete"
 	"github.com/jeremyhahn/go-quicbaas/pkg/kms"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
@@ -582,12 +583,15 @@ func (s *KMSServer) DeleteKey(ctx context.Context, req *pb.DeleteKeyRequest) (*p
 	}
 
 	// Fallback: call KMS manager directly (no tenant isolation).
-	if err := service.RefuseDeletionWindow(int(req.PendingWindowDays)); err != nil {
+	if err := kmsdelete.RefuseWindow(int(req.PendingWindowDays)); err != nil {
 		return nil, convertKMSError(err)
 	}
 
 	// Disable key first if not forcing
 	if !req.Force {
+		if err := kmsdelete.RefuseProtected(ctx, s.kmsMgr, req.KeyId); err != nil {
+			return nil, convertKMSError(err)
+		}
 		if err := s.kmsMgr.DisableKey(ctx, req.KeyId); err != nil {
 			return nil, convertKMSError(err)
 		}

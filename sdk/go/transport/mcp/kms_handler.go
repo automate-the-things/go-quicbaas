@@ -194,14 +194,25 @@ func kmsKeyIDArgs(op string) func(req interface{}) (map[string]interface{}, erro
 
 // kmsDeleteKeyArgs also sends a requested pending window: the server decides
 // on it, and dropping it would destroy a key the caller asked to keep for a
-// time.
+// time. It reads every request form the key_id is read from.
 func kmsDeleteKeyArgs(req interface{}) (map[string]interface{}, error) {
-	args, err := kmsKeyIDArgs("mcp.kms.DeleteKey")(req)
+	const op = "mcp.kms.DeleteKey"
+	args, err := kmsKeyIDArgs(op)(req)
 	if err != nil {
 		return nil, err
 	}
-	if r, ok := req.(*service.DeleteKeyRequest); ok && r.PendingWindowDays != 0 {
-		args["pending_window_days"] = r.PendingWindowDays
+	var options struct {
+		PendingWindowDays int  `json:"pending_window_days"`
+		Force             bool `json:"force"`
+	}
+	if err := readKMSRequest(req, &options); err != nil {
+		return nil, errors.NewInvalidInput(op, "invalid pending_window_days or force: "+err.Error())
+	}
+	if options.PendingWindowDays != 0 {
+		args["pending_window_days"] = options.PendingWindowDays
+	}
+	if options.Force {
+		args["force"] = true
 	}
 	return args, nil
 }

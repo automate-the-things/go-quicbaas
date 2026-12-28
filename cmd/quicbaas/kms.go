@@ -479,7 +479,8 @@ func newKMSKeyDeleteCommand() *cobra.Command {
 		Long: `Delete a cryptographic key.
 
 The key is destroyed at once: there is no recovery window, and data encrypted
-under it can no longer be decrypted.
+under it can no longer be decrypted. A key with deletion protection is refused
+and kept, unless --force is given.
 
 Examples:
   quicbaas kms key delete mykey

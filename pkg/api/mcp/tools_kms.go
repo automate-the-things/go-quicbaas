@@ -28,6 +28,7 @@ import (
 
 	api "github.com/jeremyhahn/go-quicbaas/pkg/api"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
+	"github.com/jeremyhahn/go-quicbaas/pkg/internal/kmsdelete"
 	"github.com/jeremyhahn/go-quicbaas/pkg/kms"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	"github.com/jeremyhahn/go-quicbaas/pkg/util/conv"
@@ -247,8 +248,6 @@ func (r *ToolRegistry) registerKMSTools() {
 				"pending_window_days": map[string]interface{}{
 					"type":        "integer",
 					"description": "Recovery window in days. Not implemented: any value but 0 is refused and the key is kept",
-					"minimum":     0,
-					"maximum":     30,
 					"default":     0,
 				},
 				"force": map[string]interface{}{
@@ -1230,13 +1229,16 @@ func (r *ToolRegistry) executeKMSDeleteKey(ctx context.Context, args map[string]
 		return nil, err
 	}
 
-	if err := service.RefuseDeletionWindow(pendingDays); err != nil {
+	if err := kmsdelete.RefuseWindow(pendingDays); err != nil {
 		return nil, err
 	}
 
 	force := getBool(args, "force")
 
 	if !force {
+		if err := kmsdelete.RefuseProtected(ctx, kmsMgr, keyID); err != nil {
+			return nil, err
+		}
 		if err := kmsMgr.DisableKey(ctx, keyID); err != nil {
 			return nil, err
 		}
