@@ -232,7 +232,7 @@ runtime, so it runs first; `startSDLC` attaches what the runner drives with.
    [hooks](../agent-fleet/worker-image.md#the-profile-hooks) refuse the same
    faults earlier, when the worker commits. They only add refusals: a worker can
    go around them, so the checks above are the proof. The daemon's own commit
-   runs without them.
+   runs with every hook off, the repository's own included, under every profile.
 
    **Only `executing` is declared session-backed**
    (`JobStateSpec.SessionBacked`). The declaration says
