@@ -1302,8 +1302,8 @@ var grpcMethodPermissions = map[string]methodPermission{
 	// user-auth-factor, timeseries, tenant DEK — plus Health (public, above), Status, and
 	// the audit query service registerQRDBService wires next to them.
 	// The KV, MVCC, batch, transaction, collection and index methods dispatch
-	// through the node's registry, and time-series through its scoped
-	// registry. Every other qrdb.v1 method (lease, lock, watch, vector, ...)
+	// through the node's registry, and time-series and vector through its
+	// scoped registry. Every other qrdb.v1 method (lease, lock, watch, ...)
 	// is refused server-side and stays default-denied here; the
 	// quicbaas-namespaced services are the canonical broker surface for those
 	// capabilities.
@@ -1350,6 +1350,30 @@ var grpcMethodPermissions = map[string]methodPermission{
 	"/qrdb.v1.QRDBService/TSGetRetention": {"timeseries", "get_retention"},
 	"/qrdb.v1.QRDBService/TSSetRetention": {"timeseries", "set_retention"},
 	"/qrdb.v1.QRDBService/TSListMetrics":  {"timeseries", "list_metrics"},
+
+	// ---- qrdb.v1.QRDBService: vector ----
+	// Each RPC carries the narrowest permission go-qrdb itself enforces, its
+	// (qrdb.v1.permission) method option in qrdbv1/qrdb.proto.
+	"/qrdb.v1.QRDBService/VectorCreateNamespace":       {"vector", "namespace_create"},
+	"/qrdb.v1.QRDBService/VectorDeleteNamespace":       {"vector", "namespace_delete"},
+	"/qrdb.v1.QRDBService/VectorListNamespaces":        {"vector", "namespace_list"},
+	"/qrdb.v1.QRDBService/VectorGetNamespaceInfo":      {"vector", "namespace_info"},
+	"/qrdb.v1.QRDBService/VectorUpsert":                {"vector", "upsert"},
+	"/qrdb.v1.QRDBService/VectorGet":                   {"vector", "get"},
+	"/qrdb.v1.QRDBService/VectorDelete":                {"vector", "delete"},
+	"/qrdb.v1.QRDBService/VectorBatchUpsert":           {"vector", "batch_upsert"},
+	"/qrdb.v1.QRDBService/VectorBatchDelete":           {"vector", "batch_delete"},
+	"/qrdb.v1.QRDBService/VectorList":                  {"vector", "list"},
+	"/qrdb.v1.QRDBService/VectorUpdateMetadata":        {"vector", "update_metadata"},
+	"/qrdb.v1.QRDBService/VectorSearchSimilar":         {"vector", "search_similar"},
+	"/qrdb.v1.QRDBService/VectorSearchByMetadata":      {"vector", "search_by_metadata"},
+	"/qrdb.v1.QRDBService/VectorHybridSearch":          {"vector", "hybrid_search"},
+	"/qrdb.v1.QRDBService/VectorSearchByID":            {"vector", "search_by_id"},
+	"/qrdb.v1.QRDBService/VectorRebuildIndex":          {"vector", "rebuild_index"},
+	"/qrdb.v1.QRDBService/VectorGetRebuildProgress":    {"vector", "get_rebuild_progress"},
+	"/qrdb.v1.QRDBService/VectorGetIndexStats":         {"vector", "get_index_stats"},
+	"/qrdb.v1.QRDBService/VectorCompactNamespace":      {"vector", "compact"},
+	"/qrdb.v1.QRDBService/VectorGetCompactionProgress": {"vector", "get_compaction_progress"},
 
 	// ---- qrdb.v1.QRDBService: tenant DEK keyring ----
 	// Each RPC carries the narrowest permission go-qrdb itself enforces, its

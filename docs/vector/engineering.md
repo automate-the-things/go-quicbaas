@@ -31,7 +31,26 @@ owns, and it would silently diverge from the persisted one.
 
 `api.md` maps every one to its REST route, permission and transport support.
 
+### go-qrdb's client beside it
+
+`Search().QRDBVector()` returns go-qrdb's own `VectorClient` (20 methods) and
+is not a second implementation: go-qrdb serves the calls and holds the index.
+
+| Transport | How the call travels |
+|---|---|
+| REST, QUIC | `sdk/go/transport/rest/qrdb_vector_client.go` keeps go-qrdb's routes and bodies and rides this SDK's transport |
+| MCP | `sdk/go/transport/mcp/qrdb_vector_client.go` calls the `qrdb_vector_*` tools and refuses what they cannot carry |
+| gRPC, Unix socket | go-qrdb's client, with the platform bearer added to each call (`sdk/go/qrdb_vector_bearer.go`) |
+| Embedded | `Server.QRDBVectorServicer()`, which resolves the node's scoped registry on each call from the caller's tenant |
+
+`Search().Vector()` stays the own service described in this document, with its
+text IDs. The two name their namespaces under different scopes, so neither
+lists the other's vectors.
+
 ## Index backends — what is actually implemented
+
+This section is about the own service, `quicbaas.Vector`. A namespace created
+through `Search().QRDBVector()` uses go-qrdb's index of the type it names.
 
 **`auto` and `hnsw` both resolve to in-memory brute-force search today.** There
 is no HNSW graph. A namespace created with `--index hnsw` will answer queries
@@ -98,6 +117,12 @@ expecting the other to change.
   listener that serves `quicbaas.vector.v1.VectorDB` behind `pkg/api/grpc`'s
   authorization interceptor. Network gRPC serves qrdb's own vector plane
   behind qrdb's reflection interceptor.
+
+- go-qrdb's client is covered on all six transports by
+  `test/integration/vector/qrdb_reexport_test.go` (`make
+  integration-test-vector`): namespaces, the four searches, rebuild and
+  delete; another tenant's namespace is not found; a user without the
+  permission is refused. The test boots its own embedded node.
 
 ## Observability
 
