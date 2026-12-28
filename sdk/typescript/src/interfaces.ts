@@ -2796,8 +2796,8 @@ export interface Client {
    */
   readonly xkms: XKMSClient;
   /**
-   * Cluster node membership: list nodes, add, remove and replace them.
-   * Paths: /api/v1/cluster/nodes/*. Distinct from `cluster` (status).
+   * Cluster node replacement (/api/v1/cluster/nodes/{nodeId}/replace).
+   * Listing, adding and removing members are on `cluster`.
    */
   readonly clusterNodes: ClusterNodesClient;
   /**
