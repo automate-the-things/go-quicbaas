@@ -42,7 +42,6 @@ type stubBarrier struct {
 	sealed       bool
 	initialized  bool
 	secret       []byte
-	strategy     string
 	posts        []string
 }
 
@@ -69,15 +68,6 @@ func (b *stubBarrier) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		_, _ = w.Write([]byte(`{"status":"alive"}`))
-	case "POST /api/v1/barrier/initialize":
-		b.posts = append(b.posts, "initialize")
-		var req qrdbtransport.BarrierInitializeRequest
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil || b.initialized {
-			w.WriteHeader(http.StatusBadRequest)
-			return
-		}
-		b.initialized, b.sealed, b.secret, b.strategy = true, false, req.Secret, req.BarrierStrategy
-		w.WriteHeader(http.StatusNoContent)
 	case "POST /api/v1/barrier/unseal":
 		b.posts = append(b.posts, "unseal")
 		var req qrdbtransport.BarrierUnsealRequest
@@ -101,15 +91,16 @@ func unsealStub(t *testing.T, b *stubBarrier, passphrase string, timeout time.Du
 	return UnsealSystemBarrier(ctx, srv.Client(), srv.URL, []byte(passphrase))
 }
 
-// A first start initialises the barrier, after which status asks for a
-// credential and health answers 200: the node is unsealed, not a failure to
-// retry.
-func TestUnsealSystemBarrier_FirstStartInitialises(t *testing.T) {
+// A node whose data directory was never initialised is an error at once, which
+// names the node, and no barrier route is called.
+func TestUnsealSystemBarrier_NeverInitialisedFailsAtOnce(t *testing.T) {
 	b := &stubBarrier{sealed: true}
-	require.NoError(t, unsealStub(t, b, "pass-0123456789", 10*time.Second))
-	assert.Equal(t, []string{"initialize"}, b.posts)
-	assert.Equal(t, "passphrase", b.strategy)
-	assert.Equal(t, []byte("pass-0123456789"), b.secret)
+	start := time.Now()
+	err := unsealStub(t, b, "pass-0123456789", 10*time.Second)
+	require.ErrorIs(t, err, ErrBarrierNeverInitialised)
+	assert.Contains(t, err.Error(), "http://127.0.0.1:")
+	assert.Less(t, time.Since(start), 5*time.Second)
+	assert.Empty(t, b.posts)
 }
 
 func TestUnsealSystemBarrier_RestartUnseals(t *testing.T) {

@@ -45,6 +45,8 @@ services:
       # with no TPM it boots sealed and is unsealed over the API.
       - QUICBAAS_SEAL_ENABLED=true
       - QUICBAAS_SEAL_STRATEGY=auto
+      # Read by node-entrypoint.sh, which initialises an empty data directory with it and removes it from the daemon's environment.
+      - QUICBAAS_TEST_SEAL_PASSPHRASE=cluster-integration-test-passphrase
     volumes:
       # HOST BIND MOUNTS — the test runner walks these for at-rest encryption check.
       - ./cluster-data/node1:/data
@@ -100,6 +102,8 @@ services:
       - QUICBAAS_ENABLE_DEBUG_ROUTES=1
       - QUICBAAS_SEAL_ENABLED=true
       - QUICBAAS_SEAL_STRATEGY=auto
+      # Read by node-entrypoint.sh, which initialises an empty data directory with it and removes it from the daemon's environment.
+      - QUICBAAS_TEST_SEAL_PASSPHRASE=cluster-integration-test-passphrase
     volumes:
       - ./cluster-data/node2:/data
       - ./cluster-logs/node2:/var/log/quicbaas
@@ -157,6 +161,8 @@ services:
       - QUICBAAS_ENABLE_DEBUG_ROUTES=1
       - QUICBAAS_SEAL_ENABLED=true
       - QUICBAAS_SEAL_STRATEGY=auto
+      # Read by node-entrypoint.sh, which initialises an empty data directory with it and removes it from the daemon's environment.
+      - QUICBAAS_TEST_SEAL_PASSPHRASE=cluster-integration-test-passphrase
     volumes:
       - ./cluster-data/node3:/data
       - ./cluster-logs/node3:/var/log/quicbaas
@@ -219,6 +225,8 @@ services:
       - QUICBAAS_ENABLE_DEBUG_ROUTES=1
       - QUICBAAS_SEAL_ENABLED=true
       - QUICBAAS_SEAL_STRATEGY=auto
+      # Read by node-entrypoint.sh, which initialises an empty data directory with it and removes it from the daemon's environment.
+      - QUICBAAS_TEST_SEAL_PASSPHRASE=cluster-integration-test-passphrase
     volumes:
       - ./cluster-data/node4:/data
       - ./cluster-logs/node4:/var/log/quicbaas
