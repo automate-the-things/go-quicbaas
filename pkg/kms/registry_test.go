@@ -557,8 +557,11 @@ func TestBackendRegistry_CheckHealthNonexistent(t *testing.T) {
 	defer registry.Close()
 
 	ctx := context.Background()
-	// Should not panic, just silently return
-	registry.CheckHealth(ctx, "nonexistent")
+	health, err := registry.CheckHealth(ctx, "nonexistent")
+	var regErr *RegistryError
+	require.ErrorAs(t, err, &regErr)
+	assert.Equal(t, ErrBackendNotFound, regErr.Code)
+	assert.Nil(t, health)
 }
 
 func TestBackendRegistry_GetHealthyNoBackends(t *testing.T) {
