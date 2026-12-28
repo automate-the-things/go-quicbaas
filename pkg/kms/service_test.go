@@ -116,6 +116,31 @@ func TestNewKMSService_WithKeyCache(t *testing.T) {
 	assert.NotNil(t, manager.cache)
 }
 
+// TestKMSService_KeyCacheStaysEmpty tests that no key operation puts key
+// material in the key cache or looks for it there.
+func TestKMSService_KeyCacheStaysEmpty(t *testing.T) {
+	manager, err := NewKMSService(&KMSServiceOptions{
+		Registry:         registryWithBackend(NewMockBackend()),
+		CacheKeyMaterial: true,
+	})
+	require.NoError(t, err)
+	defer manager.Close()
+
+	ctx := context.Background()
+	const keyID = "uncached-key"
+	_, err = manager.GenerateKey(ctx, testKeyAttrs(keyID, AlgAES256GCM))
+	require.NoError(t, err)
+
+	encrypted, err := manager.Encrypt(ctx, keyID, []byte("plaintext"), nil)
+	require.NoError(t, err)
+	require.NotNil(t, encrypted)
+
+	_, err = manager.GetKey(ctx, keyID)
+	require.NoError(t, err)
+
+	assert.Equal(t, CacheStats{}, manager.cache.Stats())
+}
+
 // TestNewKMSService_WithCustomKeyStore tests manager with custom key store.
 func TestNewKMSService_WithCustomKeyStore(t *testing.T) {
 	backend := NewMockBackend()

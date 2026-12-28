@@ -144,7 +144,7 @@ type CacheStats struct {
 
 // KeyCache provides secure, time-limited caching of key material.
 // Keys are automatically evicted after their TTL expires.
-// This is used to reduce calls to the underlying KMS backend.
+// KMSService only invalidates and closes a KeyCache; it does not fill one.
 type KeyCache struct {
 	mu      sync.RWMutex
 	entries map[string]*cacheEntry
