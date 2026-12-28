@@ -15,6 +15,7 @@ package iam
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -55,4 +56,57 @@ func TestIdentityStore_HasActiveOwner(t *testing.T) {
 	has, err = store.HasActiveOwner(ctx, tenant)
 	require.NoError(t, err)
 	require.True(t, has, "an active user holding tenant_admin is an owner")
+}
+
+// foreignRoleStorage answers a role lookup by name with foreign, or fails
+// with err.
+type foreignRoleStorage struct {
+	RoleStorage
+	foreign *Role
+	err     error
+}
+
+func (s *foreignRoleStorage) GetRoleByName(context.Context, string, string) (*Role, error) {
+	return s.foreign, s.err
+}
+
+func TestIdentityStore_TenantOwnerRoleIDs(t *testing.T) {
+	ctx := context.Background()
+	const tenant = "acme"
+	newStore := func(roles RoleStorage) *IdentityStore {
+		return NewIdentityStore(IdentityStoreOptions{
+			UserStorage: newMockUserStorage(), RoleStorage: roles, Tenants: &mockIdentityTenantManager{},
+		})
+	}
+
+	t.Run("only the tenant's administrator role", func(t *testing.T) {
+		store := newStore(newMockRoleStorage())
+		owner, err := store.CreateRole(ctx, tenant, CreateRoleOptions{Name: string(AdminRoleTenantAdmin)})
+		require.NoError(t, err)
+		_, err = store.CreateRole(ctx, tenant, CreateRoleOptions{Name: "reader"})
+		require.NoError(t, err)
+
+		ids, err := store.TenantOwnerRoleIDs(ctx, tenant)
+		require.NoError(t, err)
+		require.Equal(t, []string{owner.ID}, ids)
+	})
+
+	t.Run("another tenant's role is left out", func(t *testing.T) {
+		store := newStore(&foreignRoleStorage{
+			RoleStorage: newMockRoleStorage(),
+			foreign:     &Role{ID: "role-globex", Name: string(AdminRoleTenantAdmin), TenantID: "globex"},
+		})
+		ids, err := store.TenantOwnerRoleIDs(ctx, tenant)
+		require.NoError(t, err)
+		require.Empty(t, ids)
+	})
+
+	t.Run("a failed lookup is an error", func(t *testing.T) {
+		cause := errors.New("role store unavailable")
+		store := newStore(&foreignRoleStorage{RoleStorage: newMockRoleStorage(), err: cause})
+		_, err := store.TenantOwnerRoleIDs(ctx, tenant)
+		require.ErrorIs(t, err, cause)
+		_, err = store.HasActiveOwner(ctx, tenant)
+		require.ErrorIs(t, err, cause, "ownership that cannot be read is not reported as absent")
+	})
 }

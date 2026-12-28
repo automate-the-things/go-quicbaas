@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -180,6 +181,33 @@ func TestCreateFirstOwnerInvite(t *testing.T) {
 			iamtest.NewMemoryInviteStore(), time.Hour)
 		require.Error(t, err)
 		assert.True(t, errors.Is(err, iam.ErrTenantHasActiveOwner), "got %v", err)
+		assert.Empty(t, token)
+		assert.Equal(t, before, countUsers(t, store), "a refused invite writes no user")
+	})
+
+	t.Run("already owned through a role binding", func(t *testing.T) {
+		store, ownerID := setup(t)
+		user, err := store.CreateUser(ctx, tenant, iam.CreateUserOptions{
+			Email: "bound@acme.com", Username: "bound", Lifecycle: iam.LifecycleActive,
+		})
+		require.NoError(t, err)
+		has, err := store.HasActiveOwner(ctx, tenant)
+		require.NoError(t, err)
+		require.False(t, has, "a user with neither role nor binding is not an owner")
+
+		bound, err := store.UpdateUser(ctx, tenant, user.ID, iam.UpdateUserOptions{
+			RoleBindings: &[]qrdbsdk.RoleBinding{{RoleID: ownerID, TenantID: tenant}},
+		})
+		require.NoError(t, err)
+		require.NotContains(t, bound.Roles, ownerID, "the owner holds the role by its binding only")
+		before := countUsers(t, store)
+
+		has, err = store.HasActiveOwner(ctx, tenant)
+		require.NoError(t, err)
+		assert.True(t, has, "an active binding-only administrator is an owner")
+		_, token, _, err := store.CreateFirstOwnerInvite(ctx, tenant, ownerOpts(ownerID),
+			iamtest.NewMemoryInviteStore(), time.Hour)
+		require.ErrorIs(t, err, iam.ErrTenantHasActiveOwner)
 		assert.Empty(t, token)
 		assert.Equal(t, before, countUsers(t, store), "a refused invite writes no user")
 	})

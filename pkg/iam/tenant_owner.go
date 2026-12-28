@@ -15,30 +15,51 @@ package iam
 
 import (
 	"context"
+	"slices"
+	"strings"
 	"time"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/api"
+	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
 // tenantOwnerPageSize is how many users HasActiveOwner reads per page.
 const tenantOwnerPageSize = 100
 
-// IsTenantOwnerRole reports whether a role makes its holder the tenant's
-// owner: the tenant's built-in administrator role, under either of the
-// names it carries (tenant_admin, and the built-in Admin role a
-// self-registrant and an accepted owner invite are bound to).
-func IsTenantOwnerRole(role *Role) bool {
-	if role == nil {
-		return false
+// tenantOwnerRoleNames are the names a tenant's administrator role carries:
+// tenant_admin, and the built-in Admin role a self-registrant and an accepted
+// owner invite are bound to.
+var tenantOwnerRoleNames = []string{string(AdminRoleTenantAdmin), qrdbsdk.RoleNameAdmin}
+
+// TenantOwnerRoleIDs returns the IDs of tenantID's own administrator roles,
+// the roles that make their holder the tenant's owner. Each is resolved from
+// its name in the tenant and kept only when the stored role belongs to that
+// tenant, so another tenant's role of the same name is never one of them. A
+// tenant whose roles are not seeded yet has none.
+func (s *IdentityStore) TenantOwnerRoleIDs(ctx context.Context, tenantID string) ([]string, error) {
+	var ids []string
+	for _, name := range tenantOwnerRoleNames {
+		role, err := s.GetRoleByName(ctx, tenantID, name)
+		if err != nil {
+			if dberrors.IsNotFound(err) {
+				continue
+			}
+			return nil, api.NewOperationFailedError("resolve owner role "+name, err)
+		}
+		if role != nil && role.ID != "" && strings.EqualFold(role.TenantID, tenantID) {
+			ids = append(ids, role.ID)
+		}
 	}
-	return role.Name == string(AdminRoleTenantAdmin) || role.Name == qrdbsdk.RoleNameAdmin
+	return ids, nil
 }
 
 // HasActiveOwner reports whether tenantID has an active owner: at least
 // one enabled user, one whose lifecycle lets it authenticate, holding the
-// tenant's administrator role. A pending invitee is not an owner until it
+// tenant's administrator role, through its role list or a role binding in the
+// tenant (EffectiveRoleIDs). A pending invitee is not an owner until it
 // activates. It is the production tenantctx.OwnerProbe.
 func (s *IdentityStore) HasActiveOwner(ctx context.Context, tenantID string) (bool, error) {
 	return s.hasActiveOwner(ctx, tenantID, 0, false)
@@ -56,6 +77,10 @@ func (s *IdentityStore) hasActiveOwner(ctx context.Context, tenantID string, exc
 		return false, err
 	}
 	ctx = tenantctx.WithTenant(ctx, tenantID)
+	ownerRoleIDs, err := s.TenantOwnerRoleIDs(ctx, tenantID)
+	if err != nil {
+		return false, err
+	}
 	for offset := 0; ; offset += tenantOwnerPageSize {
 		users, err := s.ListUsers(ctx, tenantID, ListOptions{Limit: tenantOwnerPageSize, Offset: offset})
 		if err != nil {
@@ -68,12 +93,8 @@ func (s *IdentityStore) hasActiveOwner(ctx context.Context, tenantID string, exc
 			if !user.CanAuthenticate() {
 				continue
 			}
-			roles, err := s.GetUserRoles(ctx, tenantID, user.ID)
-			if err != nil {
-				return false, err
-			}
-			for _, role := range roles {
-				if IsTenantOwnerRole(role) {
+			for _, roleID := range EffectiveRoleIDs(user) {
+				if slices.Contains(ownerRoleIDs, roleID) {
 					return true, nil
 				}
 			}
