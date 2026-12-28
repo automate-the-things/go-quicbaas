@@ -301,7 +301,8 @@ func (s *Supervisor) PID(name string) (int, error) {
 // stopped by an operator) fails the Start with a DependencyNotReadyError:
 // Start never starts, stops or restarts another unit. StartAll starts a
 // whole node in dependency order. A unit that is already started is waited
-// for, not started again.
+// for, not started again. A Start of a unit that was left down (Exhausted or
+// Failed) begins with a whole restart budget and the first backoff.
 func (s *Supervisor) Start(ctx context.Context, name string) error {
 	if s.orderErr != nil {
 		return s.orderErr
@@ -326,10 +327,10 @@ func (s *Supervisor) Start(ctx context.Context, name string) error {
 	}
 
 	s.mu.Lock()
-	for u.cancel != nil && u.stopping {
-		// A Stop is tearing the last run down; that run, not the Stop
-		// caller, publishes the end, so a Stop that gave up waiting never
-		// leaves this Start joined to a dying run.
+	for u.cancel != nil && (u.stopping || u.state.leftDown()) {
+		// A Stop is tearing the last run down, or the run has left the unit
+		// down and is about to end; that run, not the Stop caller, publishes
+		// the end, so this Start never joins a dying run.
 		done := u.done
 		s.mu.Unlock()
 		select {
