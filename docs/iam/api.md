@@ -33,9 +33,9 @@ Every row below is derived from source, not from prose. The columns mean:
 
 ### `quicbaas.IAM.Admin` — SDK package `sdk/go/client/iam`
 
-Dedicated transport handlers: rest=yes, grpc=yes, mcp=yes; embedded routes registered: 0; MCP tools registered server-side: 50.
+Dedicated transport handlers: rest=yes, grpc=yes, mcp=yes; embedded routes registered: 0; MCP tools registered server-side: 95.
 
-MCP tools: `quicbaas_iam_app_delete`, `quicbaas_iam_app_get`, `quicbaas_iam_app_list`, `quicbaas_iam_app_register`, `quicbaas_iam_app_rotate_secret`, `quicbaas_iam_app_update`, `quicbaas_iam_app_validate_credentials`, `quicbaas_iam_audit_delete`, `quicbaas_iam_audit_get`, `quicbaas_iam_audit_query`, `quicbaas_iam_policy_create`, `quicbaas_iam_policy_delete`, `quicbaas_iam_policy_get`, `quicbaas_iam_policy_list`, `quicbaas_iam_policy_test`, `quicbaas_iam_policy_update`, `quicbaas_iam_policy_validate`, `quicbaas_iam_role_create`, `quicbaas_iam_role_delete`, `quicbaas_iam_role_get`, `quicbaas_iam_role_list`, `quicbaas_iam_role_reconcile`, `quicbaas_iam_role_update`, `quicbaas_iam_tenant_create`, `quicbaas_iam_tenant_delete`, `quicbaas_iam_tenant_get`, `quicbaas_iam_tenant_list`, `quicbaas_iam_tenant_provision`, `quicbaas_iam_tenant_update`, `quicbaas_iam_user_approve`, `quicbaas_iam_user_assign_role`, `quicbaas_iam_user_create`, `quicbaas_iam_user_delete`, `quicbaas_iam_user_get`, `quicbaas_iam_user_list`, `quicbaas_iam_user_reject`, `quicbaas_iam_user_revoke_role`, `quicbaas_iam_user_update`, `quicbaas_mfa_backup_codes_generate`, `quicbaas_mfa_backup_codes_status`, `quicbaas_mfa_backup_codes_verify`, `quicbaas_mfa_challenge_begin`, `quicbaas_mfa_challenge_verify`, `quicbaas_mfa_disable`, `quicbaas_mfa_enroll_begin`, `quicbaas_mfa_enroll_cancel`, `quicbaas_mfa_enroll_complete`, `quicbaas_mfa_status`, `quicbaas_pep_check`, `quicbaas_pep_check_batch`
+MCP tools: `quicbaas_iam_admin_assignment_create`, `quicbaas_iam_admin_assignment_delete`, `quicbaas_iam_admin_assignment_get`, `quicbaas_iam_admin_assignment_list`, `quicbaas_iam_admin_assignment_update`, `quicbaas_iam_admin_check_permission`, `quicbaas_iam_app_delete`, `quicbaas_iam_app_get`, `quicbaas_iam_app_list`, `quicbaas_iam_app_register`, `quicbaas_iam_app_rotate_secret`, `quicbaas_iam_app_update`, `quicbaas_iam_app_validate_credentials`, `quicbaas_iam_audit_delete`, `quicbaas_iam_audit_get`, `quicbaas_iam_audit_query`, `quicbaas_iam_federation_beginlogin`, `quicbaas_iam_federation_createprovider`, `quicbaas_iam_federation_deleteprovider`, `quicbaas_iam_federation_getprovider`, `quicbaas_iam_federation_getuserlinks`, `quicbaas_iam_federation_handlecallback`, `quicbaas_iam_federation_linkaccount`, `quicbaas_iam_federation_listproviders`, `quicbaas_iam_federation_unlinkaccount`, `quicbaas_iam_federation_updateprovider`, `quicbaas_iam_gdpr_consent_get`, `quicbaas_iam_gdpr_consent_grant`, `quicbaas_iam_gdpr_consent_list`, `quicbaas_iam_gdpr_consent_withdraw`, `quicbaas_iam_gdpr_deletion_cancel`, `quicbaas_iam_gdpr_deletion_process`, `quicbaas_iam_gdpr_deletion_request`, `quicbaas_iam_gdpr_deletion_status`, `quicbaas_iam_gdpr_export_generate`, `quicbaas_iam_gdpr_export_request`, `quicbaas_iam_gdpr_export_status`, `quicbaas_iam_identity_linkidentity`, `quicbaas_iam_identity_listuseridentities`, `quicbaas_iam_identity_unlinkidentity`, `quicbaas_iam_impersonation_end`, `quicbaas_iam_impersonation_list`, `quicbaas_iam_impersonation_start`, `quicbaas_iam_policy_create`, `quicbaas_iam_policy_delete`, `quicbaas_iam_policy_get`, `quicbaas_iam_policy_list`, `quicbaas_iam_policy_test`, `quicbaas_iam_policy_update`, `quicbaas_iam_policy_validate`, `quicbaas_iam_role_create`, `quicbaas_iam_role_delete`, `quicbaas_iam_role_get`, `quicbaas_iam_role_list`, `quicbaas_iam_role_reconcile`, `quicbaas_iam_role_update`, `quicbaas_iam_session_get`, `quicbaas_iam_session_list`, `quicbaas_iam_session_revoke`, `quicbaas_iam_session_revoke_all`, `quicbaas_iam_session_revoke_others`, `quicbaas_iam_session_touch`, `quicbaas_iam_tenant_create`, `quicbaas_iam_tenant_delete`, `quicbaas_iam_tenant_get`, `quicbaas_iam_tenant_list`, `quicbaas_iam_tenant_provision`, `quicbaas_iam_tenant_update`, `quicbaas_iam_user_add_role_binding`, `quicbaas_iam_user_approve`, `quicbaas_iam_user_assign_role`, `quicbaas_iam_user_create`, `quicbaas_iam_user_delete`, `quicbaas_iam_user_get`, `quicbaas_iam_user_list`, `quicbaas_iam_user_list_role_bindings`, `quicbaas_iam_user_reject`, `quicbaas_iam_user_remove_role_binding`, `quicbaas_iam_user_revoke_role`, `quicbaas_iam_user_update`, `quicbaas_iam_webauthn_credential_delete`, `quicbaas_iam_webauthn_credentials_delete_all`, `quicbaas_iam_webauthn_credentials_list`, `quicbaas_mfa_backup_codes_generate`, `quicbaas_mfa_backup_codes_status`, `quicbaas_mfa_backup_codes_verify`, `quicbaas_mfa_challenge_begin`, `quicbaas_mfa_challenge_verify`, `quicbaas_mfa_disable`, `quicbaas_mfa_enroll_begin`, `quicbaas_mfa_enroll_cancel`, `quicbaas_mfa_enroll_complete`, `quicbaas_mfa_status`, `quicbaas_pep_check`, `quicbaas_pep_check_batch`
 
 | SDK method | REST route (transport) | Served? | gRPC | MCP | Embedded | Permission |
 |---|---|---|---|---|---|---|
@@ -156,10 +156,12 @@ Every transport resolves these names by table, not by derivation:
   - `quicbaas_iam_policy_list`
   - `quicbaas_iam_policy_test`
   - `quicbaas_iam_policy_update`
+  - `quicbaas_iam_policy_validate`
   - `quicbaas_iam_role_create`
   - `quicbaas_iam_role_delete`
   - `quicbaas_iam_role_get`
   - `quicbaas_iam_role_list`
+  - `quicbaas_iam_role_reconcile`
   - `quicbaas_iam_role_update`
   - `quicbaas_iam_session_get`
   - `quicbaas_iam_session_list`
@@ -171,14 +173,23 @@ Every transport resolves these names by table, not by derivation:
   - `quicbaas_iam_tenant_delete`
   - `quicbaas_iam_tenant_get`
   - `quicbaas_iam_tenant_list`
+  - `quicbaas_iam_tenant_provision`
   - `quicbaas_iam_tenant_update`
+  - `quicbaas_iam_user_add_role_binding`
+  - `quicbaas_iam_user_approve`
   - `quicbaas_iam_user_assign_role`
   - `quicbaas_iam_user_create`
   - `quicbaas_iam_user_delete`
   - `quicbaas_iam_user_get`
   - `quicbaas_iam_user_list`
+  - `quicbaas_iam_user_list_role_bindings`
+  - `quicbaas_iam_user_reject`
+  - `quicbaas_iam_user_remove_role_binding`
   - `quicbaas_iam_user_revoke_role`
   - `quicbaas_iam_user_update`
+  - `quicbaas_iam_webauthn_credential_delete`
+  - `quicbaas_iam_webauthn_credentials_delete_all`
+  - `quicbaas_iam_webauthn_credentials_list`
   - `quicbaas_mfa_backup_codes_generate`
   - `quicbaas_mfa_backup_codes_status`
   - `quicbaas_mfa_backup_codes_verify`
