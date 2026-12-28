@@ -143,7 +143,10 @@ SECRETS_DIR="$DATA_DIR/example-secrets"
 TENANT_ID="example"
 GRPC_PORT="${QUICBAAS_EXAMPLE_GRPC_PORT:-18443}"
 TEMPLATE="$SCRIPT_DIR/workflow-template.yaml"
-GENERATED_WORKFLOW="$REPO_ROOT/workflows/tictactoe-${GPU_PROFILE}.yaml"
+# The server keeps every workflow by its name and refuses another definition under
+# the same name, so the name holds the model family as well as the profile.
+WORKFLOW_NAME="tictactoe-${GPU_PROFILE}-${MODEL_FAMILY}"
+GENERATED_WORKFLOW="$REPO_ROOT/workflows/${WORKFLOW_NAME}.yaml"
 WORKSPACE_PATH="$SCRIPT_DIR/output"
 SERVER_PID=""
 
@@ -279,7 +282,7 @@ echo "Generating workflow from template..."
 mkdir -p "$REPO_ROOT/workflows" "$WORKSPACE_PATH"
 sed \
   -e "s|{{OLLAMA_MODEL}}|${OLLAMA_MODEL}|g" \
-  -e "s|{{PROFILE}}|${GPU_PROFILE}|g" \
+  -e "s|{{WORKFLOW_NAME}}|${WORKFLOW_NAME}|g" \
   -e "s|{{PROFILE_DESC}}|${DESCRIPTION}|g" \
   -e "s|{{MAX_ITERATIONS}}|${MAX_ITERATIONS}|g" \
   -e "s|{{TOTAL_TIMEOUT}}|${TOTAL_TIMEOUT}|g" \
@@ -427,7 +430,6 @@ echo ""
 
 # Load workflow
 echo "Loading workflow..."
-WORKFLOW_NAME="tictactoe-${GPU_PROFILE}"
 cd "$REPO_ROOT"
 qb orchestrator workflow show "$WORKFLOW_NAME"
 echo ""
