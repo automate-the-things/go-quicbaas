@@ -26,7 +26,6 @@ import (
 	"time"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
-	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	xkmstransport "github.com/jeremyhahn/go-xkms/sdk/go/transport"
 	"github.com/stretchr/testify/assert"
@@ -800,66 +799,6 @@ func TestServiceBuilder_WithTimeSeriesStorage(t *testing.T) {
 	assert.NotNil(t, builder)
 }
 
-func TestClusterService_RebalanceCluster_NilRaftNode(t *testing.T) {
-	log := createTestLogger(t)
-	svc := &quicBaaS{logger: log, qrdbClient: nil}
-	clusterSvc := &clusterService{svc: svc}
-
-	resp, err := clusterSvc.RebalanceCluster(context.Background(), &RebalanceClusterRequest{
-		TargetShardCount: 3,
-	})
-	require.Error(t, err)
-	assert.Nil(t, resp)
-
-	qbErr, ok := err.(*dberrors.QBError)
-	assert.True(t, ok)
-	assert.Equal(t, dberrors.ErrInternal, qbErr.Code)
-	assert.Contains(t, err.Error(), "qrdb client service not configured")
-}
-
-func TestClusterService_AddNode_NilQRDBClient(t *testing.T) {
-	log := createTestLogger(t)
-	svc := &quicBaaS{logger: log, qrdbClient: nil}
-	clusterSvc := &clusterService{svc: svc}
-
-	resp, err := clusterSvc.AddNode(context.Background(), &AddNodeRequest{
-		ShardID: 1,
-		NodeID:  2,
-		Address: "localhost:9000",
-	})
-	require.Error(t, err)
-	assert.Nil(t, resp)
-	assert.Contains(t, err.Error(), "qrdb client provider not configured")
-}
-
-func TestClusterService_RemoveNode_NilQRDBClient(t *testing.T) {
-	log := createTestLogger(t)
-	svc := &quicBaaS{logger: log, qrdbClient: nil}
-	clusterSvc := &clusterService{svc: svc}
-
-	resp, err := clusterSvc.RemoveNode(context.Background(), &RemoveNodeRequest{
-		ShardID: 1,
-		NodeID:  2,
-	})
-	require.Error(t, err)
-	assert.Nil(t, resp)
-	assert.Contains(t, err.Error(), "qrdb client provider not configured")
-}
-
-func TestClusterService_CreateShard_NilQRDBClient(t *testing.T) {
-	log := createTestLogger(t)
-	svc := &quicBaaS{logger: log, qrdbClient: nil}
-	clusterSvc := &clusterService{svc: svc}
-
-	resp, err := clusterSvc.CreateShard(context.Background(), &CreateShardRequest{
-		ShardID:        1,
-		InitialMembers: map[uint64]string{1: "localhost:9000"},
-	})
-	require.Error(t, err)
-	assert.Nil(t, resp)
-	assert.Contains(t, err.Error(), "qrdb client service not configured")
-}
-
 type coverageRaftNode struct{}
 
 type coverageEmbeddingManager struct {
@@ -1232,18 +1171,6 @@ func TestRBACServiceImpl_RevokeRole_NilManager(t *testing.T) {
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "service.RevokeRole")
-}
-
-func TestClusterServiceImpl_CreateShard_ValidationError(t *testing.T) {
-	svc := &quicBaaS{}
-	clusterSvc := &clusterService{svc: svc}
-
-	_, err := clusterSvc.CreateShard(context.Background(), &CreateShardRequest{
-		ShardID: 0, // Invalid: ShardID must be > 0
-	})
-
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "shard")
 }
 
 func TestServiceBuilder_WithKMSManager(t *testing.T) {
@@ -1674,83 +1601,6 @@ func TestHealthServiceImpl_Readiness(t *testing.T) {
 	assert.True(t, resp.Ready)
 }
 
-// Cluster Service Tests - ClusterStatus (45% -> 75%).
-func TestClusterServiceImpl_ClusterStatus_Success(t *testing.T) {
-	provider := newSvcBoostMockQRDBProviderWithTopology(nil, nil,
-		&transport.TopologyResponse{
-			Shards: []transport.ShardInfo{
-				{
-					ShardID:  1,
-					LeaderID: 1,
-					Nodes: map[uint64]string{
-						1: "node1:8080",
-						2: "node2:8080",
-					},
-				},
-			},
-		}, nil)
-
-	svc := &quicBaaS{
-		qrdbClient: provider,
-		logger:     testLoggerCoverage(t),
-	}
-
-	clusterSvc := &clusterService{svc: svc}
-
-	resp, err := clusterSvc.ClusterStatus(context.Background(), &ClusterStatusRequest{})
-	require.NoError(t, err)
-	assert.NotNil(t, resp)
-	assert.Equal(t, "quicbaas-cluster", resp.ClusterID)
-	assert.NotEmpty(t, resp.Nodes)
-	assert.NotEmpty(t, resp.Shards)
-}
-
-func TestClusterServiceImpl_ClusterStatus_EmptyNodeInfo(t *testing.T) {
-	provider := newSvcBoostMockQRDBProviderWithTopology(nil, nil, nil, nil)
-
-	svc := &quicBaaS{
-		qrdbClient: provider,
-		logger:     testLoggerCoverage(t),
-	}
-
-	clusterSvc := &clusterService{svc: svc}
-
-	resp, err := clusterSvc.ClusterStatus(context.Background(), &ClusterStatusRequest{})
-	require.NoError(t, err)
-	assert.NotNil(t, resp)
-	assert.Empty(t, resp.Nodes)
-	assert.Empty(t, resp.Shards)
-}
-
-func TestClusterServiceImpl_ClusterStatus_MultipleShards(t *testing.T) {
-	provider := newSvcBoostMockQRDBProviderWithTopology(nil, nil,
-		&transport.TopologyResponse{
-			Shards: []transport.ShardInfo{
-				{
-					ShardID:  1,
-					LeaderID: 1,
-					Nodes:    map[uint64]string{1: "node1:8080"},
-				},
-				{
-					ShardID:  2,
-					LeaderID: 2,
-					Nodes:    map[uint64]string{2: "node2:8080"},
-				},
-			},
-		}, nil)
-
-	svc := &quicBaaS{
-		qrdbClient: provider,
-		logger:     testLoggerCoverage(t),
-	}
-
-	clusterSvc := &clusterService{svc: svc}
-
-	resp, err := clusterSvc.ClusterStatus(context.Background(), &ClusterStatusRequest{})
-	require.NoError(t, err)
-	assert.Len(t, resp.Shards, 2)
-}
-
 // RBAC Service Tests - Error paths (53.8% -> 70%).
 // (AssignRole with no IAM provider is covered by
 // TestRBACServiceImpl_AssignRole_NotConfigured.)
@@ -1939,51 +1789,6 @@ func TestAuthService_ValidateToken_NoAuthManager(t *testing.T) {
 	require.Error(t, err)
 	require.Nil(t, resp)
 	assert.Contains(t, err.Error(), "authentication service not configured")
-}
-
-func TestClusterService_AddNode_NilRequest(t *testing.T) {
-	mockRaft := &mockRaftNode{}
-	svc := createTestService(t, withMockRaftNode(mockRaft))
-	defer svc.Close()
-
-	resp, err := svc.AddNode(context.Background(), nil)
-	require.Error(t, err)
-	require.Nil(t, resp)
-	assert.Contains(t, err.Error(), "request cannot be nil")
-}
-
-func TestClusterService_AddNode_InvalidShardID(t *testing.T) {
-	mockRaft := &mockRaftNode{}
-	svc := createTestService(t, withMockRaftNode(mockRaft))
-	defer svc.Close()
-
-	req := &AddNodeRequest{
-		ShardID: 0,
-		NodeID:  2,
-		Address: "localhost:5002",
-	}
-
-	resp, err := svc.AddNode(context.Background(), req)
-	require.Error(t, err)
-	require.Nil(t, resp)
-	assert.Contains(t, err.Error(), "shard_id must be greater than 0")
-}
-
-func TestClusterService_AddNode_EmptyAddress(t *testing.T) {
-	mockRaft := &mockRaftNode{}
-	svc := createTestService(t, withMockRaftNode(mockRaft))
-	defer svc.Close()
-
-	req := &AddNodeRequest{
-		ShardID: 1,
-		NodeID:  2,
-		Address: "",
-	}
-
-	resp, err := svc.AddNode(context.Background(), req)
-	require.Error(t, err)
-	require.Nil(t, resp)
-	assert.Contains(t, err.Error(), "address cannot be empty")
 }
 
 func TestCacheService_GetCacheStats_Success(t *testing.T) {

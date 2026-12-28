@@ -246,40 +246,6 @@ func TestTimeSeriesService_ListMetrics_NilRequest(t *testing.T) {
 // GetRebalanceProgress Tests
 // =============================================================================
 
-func TestClusterService_GetRebalanceProgress_NilRequest(t *testing.T) {
-	svc := createTestService(t)
-	defer svc.Close()
-
-	resp, err := svc.GetRebalanceProgress(tenantctx.WithSystem(context.Background()), nil)
-	require.Error(t, err)
-	assert.Nil(t, resp)
-	assert.Contains(t, err.Error(), "request cannot be nil")
-}
-
-func TestClusterService_GetRebalanceProgress_EmptyOperationID(t *testing.T) {
-	svc := createTestService(t)
-	defer svc.Close()
-
-	resp, err := svc.GetRebalanceProgress(tenantctx.WithSystem(context.Background()), &GetRebalanceProgressRequest{
-		OperationID: "",
-	})
-	require.Error(t, err)
-	assert.Nil(t, resp)
-	assert.Contains(t, err.Error(), "operation_id is required")
-}
-
-func TestClusterService_GetRebalanceProgress_OperationNotFound(t *testing.T) {
-	svc := createTestService(t)
-	defer svc.Close()
-
-	resp, err := svc.GetRebalanceProgress(tenantctx.WithSystem(context.Background()), &GetRebalanceProgressRequest{
-		OperationID: "non-existent-op-id",
-	})
-	require.Error(t, err)
-	assert.Nil(t, resp)
-	assert.Contains(t, err.Error(), "operation not found")
-}
-
 // =============================================================================
 // Close Tests - Comprehensive shutdown scenarios
 // =============================================================================

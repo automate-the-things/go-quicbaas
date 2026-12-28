@@ -57,12 +57,6 @@ type mockService struct {
 	deleteFunc func(ctx context.Context, req *service.DeleteRequest) (*service.DeleteResponse, error)
 	listFunc   func(ctx context.Context, req *service.ListRequest, stream chan<- *service.ListResponse) error
 
-	// Cluster Operations
-	clusterStatusFunc func(ctx context.Context, req *service.ClusterStatusRequest) (*service.ClusterStatusResponse, error)
-	getLeaderFunc     func(ctx context.Context, req *service.GetLeaderRequest) (*service.GetLeaderResponse, error)
-	addNodeFunc       func(ctx context.Context, req *service.AddNodeRequest) (*service.AddNodeResponse, error)
-	removeNodeFunc    func(ctx context.Context, req *service.RemoveNodeRequest) (*service.RemoveNodeResponse, error)
-
 	// Backup Operations
 	listBackupsFunc  func(ctx context.Context, req *service.ListBackupsRequest) (*service.ListBackupsResponse, error)
 	deleteBackupFunc func(ctx context.Context, req *service.DeleteBackupRequest) (*service.DeleteBackupResponse, error)
@@ -175,58 +169,6 @@ func (m *mockService) ScanIndex(ctx context.Context, req *service.ScanRequest, s
 	}
 	close(stream)
 	return nil
-}
-
-// Cluster Operations.
-func (m *mockService) ClusterStatus(ctx context.Context, req *service.ClusterStatusRequest) (*service.ClusterStatusResponse, error) {
-	if m.clusterStatusFunc != nil {
-		return m.clusterStatusFunc(ctx, req)
-	}
-	return &service.ClusterStatusResponse{
-		ClusterID: "test-cluster",
-		Nodes: []*service.NodeInfo{
-			{NodeID: 1, Address: "127.0.0.1:8001", HealthStatus: service.HealthStatusHealthy},
-		},
-		Shards:    []*service.ShardInfo{{ShardID: 1, LeaderID: 1}},
-		Timestamp: time.Now().Unix(),
-	}, nil
-}
-
-func (m *mockService) GetLeader(ctx context.Context, req *service.GetLeaderRequest) (*service.GetLeaderResponse, error) {
-	if m.getLeaderFunc != nil {
-		return m.getLeaderFunc(ctx, req)
-	}
-	return &service.GetLeaderResponse{ShardID: req.ShardID, LeaderID: 1}, nil
-}
-
-func (m *mockService) AddNode(ctx context.Context, req *service.AddNodeRequest) (*service.AddNodeResponse, error) {
-	if m.addNodeFunc != nil {
-		return m.addNodeFunc(ctx, req)
-	}
-	return &service.AddNodeResponse{Success: true}, nil
-}
-
-func (m *mockService) RemoveNode(ctx context.Context, req *service.RemoveNodeRequest) (*service.RemoveNodeResponse, error) {
-	if m.removeNodeFunc != nil {
-		return m.removeNodeFunc(ctx, req)
-	}
-	return &service.RemoveNodeResponse{Success: true}, nil
-}
-
-func (m *mockService) CreateShard(ctx context.Context, req *service.CreateShardRequest) (*service.CreateShardResponse, error) {
-	return nil, nil
-}
-
-func (m *mockService) RebalanceCluster(ctx context.Context, req *service.RebalanceClusterRequest) (*service.RebalanceClusterResponse, error) {
-	return nil, nil
-}
-
-func (m *mockService) GetRebalanceProgress(ctx context.Context, req *service.GetRebalanceProgressRequest) (*service.GetRebalanceProgressResponse, error) {
-	return &service.GetRebalanceProgressResponse{
-		OperationID: req.OperationID,
-		Status:      "completed",
-		Progress:    100.0,
-	}, nil
 }
 
 // Backup Operations.

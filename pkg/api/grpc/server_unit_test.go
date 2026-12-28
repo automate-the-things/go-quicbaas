@@ -305,60 +305,6 @@ func TestBatchDelete(t *testing.T) {
 	})
 }
 
-// TestClusterStatus tests the ClusterStatus operation.
-func TestClusterStatus(t *testing.T) {
-	srv, mockSvc := createTestServerWithMockService(t)
-
-	t.Run("successful cluster status", func(t *testing.T) {
-		mockSvc.On("ClusterStatus", mock.Anything, mock.Anything).
-			Return(&service.ClusterStatusResponse{
-				ClusterID: "test-cluster",
-				Nodes: []*service.NodeInfo{
-					{NodeID: 1, IsLeader: true, Version: "1.0.0", HealthStatus: service.HealthStatusHealthy},
-					{NodeID: 2, IsLeader: false, Version: "1.0.0", HealthStatus: service.HealthStatusHealthy},
-				},
-				Shards: []*service.ShardInfo{
-					{ShardID: 1, LeaderID: 1, Replicas: []uint64{1, 2}, Status: service.HealthStatusHealthy},
-				},
-				Timestamp: time.Now().UnixNano(),
-			}, nil).Once()
-
-		resp, err := srv.ClusterStatus(context.Background(), &pb.ClusterStatusRequest{
-			IncludeMetrics: true,
-		})
-
-		require.NoError(t, err)
-		assert.Equal(t, "test-cluster", resp.ClusterId)
-		assert.Len(t, resp.Nodes, 2)
-		assert.Len(t, resp.Shards, 1)
-		mockSvc.AssertExpectations(t)
-	})
-}
-
-// TestGetLeader tests the GetLeader operation.
-func TestGetLeader(t *testing.T) {
-	srv, mockSvc := createTestServerWithMockService(t)
-
-	t.Run("successful get leader", func(t *testing.T) {
-		mockSvc.On("GetLeader", mock.Anything, mock.MatchedBy(func(req *service.GetLeaderRequest) bool {
-			return req.ShardID == 1
-		})).Return(&service.GetLeaderResponse{
-			ShardID:  1,
-			LeaderID: 1,
-			Address:  "127.0.0.1:9000",
-		}, nil).Once()
-
-		resp, err := srv.GetLeader(context.Background(), &pb.GetLeaderRequest{
-			ShardId: 1,
-		})
-
-		require.NoError(t, err)
-		assert.Equal(t, uint64(1), resp.ShardId)
-		assert.Equal(t, uint64(1), resp.LeaderId)
-		mockSvc.AssertExpectations(t)
-	})
-}
-
 // TestHealth tests the Health operation.
 func TestHealth(t *testing.T) {
 	srv, mockSvc := createTestServerWithMockService(t)

@@ -1681,6 +1681,12 @@ func (s *Server) GetIndexProgress(ctx context.Context, req *pb.GetIndexProgressR
 // VectorAdmin Service Implementation
 // ========================================
 
+// clusterMemberLister is the service's read of the platform shard's
+// replicas, replica ID to Raft address.
+type clusterMemberLister interface {
+	ClusterMembers(ctx context.Context) (map[uint64]string, error)
+}
+
 // GetClusterStats returns cluster-wide vector database statistics.
 func (s *Server) GetClusterStats(ctx context.Context, req *pb.GetClusterStatsRequest) (*pb.GetClusterStatsResponse, error) {
 	if req == nil {
@@ -1696,23 +1702,22 @@ func (s *Server) GetClusterStats(ctx context.Context, req *pb.GetClusterStatsReq
 		return nil, status.Error(codes.Unimplemented, "vector service not available")
 	}
 
-	// Get cluster status to determine node count and addresses
-	clusterReq := &service.ClusterStatusRequest{
-		IncludeDetails: true,
-	}
-	clusterResp, clusterErr := s.service.ClusterStatus(ctx, clusterReq)
-
-	// Calculate actual cluster size and build node address map
-	totalNodes := int32(1) // Default to single node
+	// The platform shard's replicas are the cluster's nodes. A service that
+	// cannot list them (no qrdb client) is a cluster of this node.
+	totalNodes := int32(1)
 	nodeAddresses := make(map[uint64]string)
-	if clusterErr == nil && clusterResp != nil && len(clusterResp.Nodes) > 0 {
-		nodeCount, err := conv.SafeIntToInt32(len(clusterResp.Nodes))
+	if lister, ok := s.service.(clusterMemberLister); ok {
+		members, err := lister.ClusterMembers(ctx)
 		if err != nil {
-			return nil, responseRangeError("total_nodes", err)
+			return nil, toProtoError(err)
 		}
-		totalNodes = nodeCount
-		for _, node := range clusterResp.Nodes {
-			nodeAddresses[node.NodeID] = node.Address
+		if len(members) > 0 {
+			nodeCount, err := conv.SafeIntToInt32(len(members))
+			if err != nil {
+				return nil, responseRangeError("total_nodes", err)
+			}
+			totalNodes = nodeCount
+			nodeAddresses = members
 		}
 	}
 

@@ -796,14 +796,6 @@ func TestClientVector_NotConnected(t *testing.T) {
 	})
 }
 
-func TestClientRebalance_NotConnected(t *testing.T) {
-	t.Parallel()
-	runNotConnectedCases(t, []clientCallCase{
-		{"RebalanceCluster", func(c *Client, ctx context.Context) (any, error) { return c.RebalanceCluster(ctx, nil) }},
-		{"GetRebalanceProgress", func(c *Client, ctx context.Context) (any, error) { return c.GetRebalanceProgress(ctx, nil) }},
-	})
-}
-
 func TestClientKMS_NotConnected(t *testing.T) {
 	t.Parallel()
 	runNotConnectedCases(t, []clientCallCase{
