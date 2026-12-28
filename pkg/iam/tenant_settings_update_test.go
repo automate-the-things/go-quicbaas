@@ -15,7 +15,10 @@ package iam
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -125,7 +128,6 @@ func TestUpdateTenant_SettingsUpdateAppliesPresentValuesOnly(t *testing.T) {
 		{"a policy keeps its own required value",
 			TenantSettingsUpdate{MFARequired: ptrTo(false), MFAPolicy: &MFAPolicy{Required: true}},
 			func(s *TenantSettings) {
-				s.MFARequired = false
 				s.MFAPolicy = &MFAPolicy{Required: true}
 			}},
 		{"networks are replaced",
@@ -145,6 +147,167 @@ func TestUpdateTenant_SettingsUpdateAppliesPresentValuesOnly(t *testing.T) {
 			assert.Equal(t, "Acme", updated.Name)
 		})
 	}
+}
+
+// TestUpdateTenant_JSONNullClearsASettingAndOmissionKeepsIt proves an update
+// decoded from JSON tells a null setting from an omitted one.
+func TestUpdateTenant_JSONNullClearsASettingAndOmissionKeepsIt(t *testing.T) {
+	ctx := context.Background()
+	stored := TenantSettings{
+		MaxUsers: 42, DisplayName: "Old", MFARequired: true,
+		MFAPolicy:      &MFAPolicy{Required: true, GracePeriodDays: 3},
+		NamedNetworks:  map[string][]string{"office": {"10.0.0.0/8"}},
+		SessionTimeout: time.Hour, SessionIdleTimeout: time.Hour,
+		TokenTTL: time.Hour, RefreshTokenTTL: time.Hour,
+		SandboxPolicy: "required",
+		WebAuthn:      &TenantWebAuthnConfig{RPID: "acme.example.com"},
+		OIDC:          &TenantOIDCConfig{},
+		AuthzMode:     "online",
+	}
+	for body, want := range map[string]func(*TenantSettings){
+		`{}`:                            func(*TenantSettings) {},
+		`{"webauthn":null}`:             func(s *TenantSettings) { s.WebAuthn = nil },
+		`{"oidc":null}`:                 func(s *TenantSettings) { s.OIDC = nil },
+		`{"named_networks":null}`:       func(s *TenantSettings) { s.NamedNetworks = nil },
+		`{"mfa_policy":null}`:           func(s *TenantSettings) { s.MFAPolicy, s.MFARequired = nil, false },
+		`{"max_users":null}`:            func(s *TenantSettings) { s.MaxUsers = 0 },
+		`{"display_name":null}`:         func(s *TenantSettings) { s.DisplayName = "" },
+		`{"session_timeout":null}`:      func(s *TenantSettings) { s.SessionTimeout = 0 },
+		`{"session_idle_timeout":null}`: func(s *TenantSettings) { s.SessionIdleTimeout = 0 },
+		`{"token_ttl":null}`:            func(s *TenantSettings) { s.TokenTTL = 0 },
+		`{"refresh_token_ttl":null}`:    func(s *TenantSettings) { s.RefreshTokenTTL = 0 },
+		`{"sandbox_policy":null}`:       func(s *TenantSettings) { s.SandboxPolicy = "" },
+		`{"authz_mode":null}`:           func(s *TenantSettings) { s.AuthzMode = "" },
+		`{"mfa_required":null}`: func(s *TenantSettings) {
+			s.MFARequired, s.MFAPolicy = false, &MFAPolicy{GracePeriodDays: 3}
+		},
+		`{"mfa_policy":null,"mfa_required":true}`: func(s *TenantSettings) { s.MFAPolicy = &MFAPolicy{Required: true} },
+	} {
+		t.Run(body, func(t *testing.T) {
+			mgr := NewDefaultTenantManager(NewMemoryStorage())
+			initial, expected := stored, stored
+			_, err := mgr.CreateTenant(ctx, CreateTenantOptions{ID: "acme", Name: "Acme", Settings: &initial})
+			require.NoError(t, err)
+			var update TenantSettingsUpdate
+			require.NoError(t, json.Unmarshal([]byte(body), &update))
+
+			updated, err := mgr.UpdateTenant(ctx, "acme", UpdateTenantOptions{SettingsUpdate: &update})
+			require.NoError(t, err)
+			want(&expected)
+			assert.Equal(t, expected, updated.Settings)
+		})
+	}
+}
+
+func TestTenantSettingsUpdate_RefusesJSONOfAnotherType(t *testing.T) {
+	for _, body := range []string{`{"max_users":"many"}`, `{"webauthn":5}`, `[]`} {
+		var update TenantSettingsUpdate
+		require.Error(t, json.Unmarshal([]byte(body), &update), body)
+		assert.Equal(t, TenantSettingsUpdate{}, update, body)
+	}
+}
+
+// TestTenantManager_KeepsBothMFARequirementsTheSame proves the stored
+// mfa_required value follows the policy, on a create and on both updates.
+func TestTenantManager_KeepsBothMFARequirementsTheSame(t *testing.T) {
+	ctx := context.Background()
+	mgr := NewDefaultTenantManager(NewMemoryStorage())
+	sent := &TenantSettings{MFAPolicy: &MFAPolicy{Required: true}}
+	created, err := mgr.CreateTenant(ctx, CreateTenantOptions{ID: "acme", Name: "Acme", Settings: sent})
+	require.NoError(t, err)
+	assert.True(t, created.Settings.MFARequired)
+	assert.False(t, sent.MFARequired, "the caller's settings are not written to")
+
+	for name, opts := range map[string]UpdateTenantOptions{
+		"settings":        {Settings: &TenantSettings{MFARequired: true, MFAPolicy: &MFAPolicy{}}},
+		"settings update": {SettingsUpdate: &TenantSettingsUpdate{MFAPolicy: &MFAPolicy{}}},
+	} {
+		updated, err := mgr.UpdateTenant(ctx, "acme", opts)
+		require.NoError(t, err, name)
+		assert.False(t, updated.Settings.MFARequired, name)
+		_, err = mgr.UpdateTenant(ctx, "acme", UpdateTenantOptions{SettingsUpdate: &TenantSettingsUpdate{MFARequired: ptrTo(true)}})
+		require.NoError(t, err, name)
+	}
+}
+
+func TestTenantSettings_RequiresMFA(t *testing.T) {
+	assert.False(t, (&TenantSettings{}).RequiresMFA())
+	assert.True(t, (&TenantSettings{MFARequired: true}).RequiresMFA())
+	assert.True(t, (&TenantSettings{MFAPolicy: &MFAPolicy{Required: true}}).RequiresMFA())
+	assert.False(t, (&TenantSettings{MFARequired: true, MFAPolicy: &MFAPolicy{}}).RequiresMFA())
+}
+
+// TestModifyTenant_KeepsSelfRegistrationChangedInPlace proves a change that
+// writes into the stored self-registration does not store it.
+func TestModifyTenant_KeepsSelfRegistrationChangedInPlace(t *testing.T) {
+	ctx := context.Background()
+	for name, storage := range map[string]interface {
+		TenantStorage
+		tenantModifier
+	}{
+		"memory":  NewMemoryStorage(),
+		"backend": NewBackendStorage(newRoutingTestKV()),
+	} {
+		t.Run(name, func(t *testing.T) {
+			want := TenantSelfRegistration{ID: "reg-1", Holder: "broker-1", State: SelfRegistrationFinishing}
+			registration := want
+			require.NoError(t, storage.CreateTenant(ctx, &Tenant{ID: "acme", Name: "Acme", SelfRegistration: &registration}))
+
+			modified, err := storage.ModifyTenant(ctx, "acme", func(tenant *Tenant) {
+				tenant.Name = "New"
+				tenant.SelfRegistration.Holder = "broker-2"
+				tenant.SelfRegistration.State = ""
+			})
+			require.NoError(t, err)
+			stored, err := storage.GetTenant(ctx, "acme")
+			require.NoError(t, err)
+			for _, tenant := range []*Tenant{modified, stored} {
+				assert.Equal(t, "New", tenant.Name)
+				require.NotNil(t, tenant.SelfRegistration)
+				assert.Equal(t, want, *tenant.SelfRegistration)
+			}
+		})
+	}
+}
+
+// plainTenantStorage has the TenantStorage methods and no other capability.
+type plainTenantStorage struct {
+	TenantStorage
+	updateErr error
+}
+
+func (s plainTenantStorage) UpdateTenant(ctx context.Context, tenant *Tenant) error {
+	if s.updateErr != nil {
+		return s.updateErr
+	}
+	return s.TenantStorage.UpdateTenant(ctx, tenant)
+}
+
+// TestUpdateTenant_StorageWithoutTheModifyCapability proves a storage that
+// implements TenantStorage alone still updates single settings.
+func TestUpdateTenant_StorageWithoutTheModifyCapability(t *testing.T) {
+	ctx := context.Background()
+	storage := plainTenantStorage{TenantStorage: NewMemoryStorage()}
+	_, modifies := any(storage).(tenantModifier)
+	require.False(t, modifies)
+	mgr := NewDefaultTenantManager(storage)
+	_, err := mgr.CreateTenant(ctx, CreateTenantOptions{
+		ID: "acme", Name: "Acme", Settings: &TenantSettings{DisplayName: "Acme Corp"},
+	})
+	require.NoError(t, err)
+
+	update := UpdateTenantOptions{SettingsUpdate: &TenantSettingsUpdate{MaxUsers: ptrTo(7)}}
+	_, err = mgr.UpdateTenant(ctx, "acme", update)
+	require.NoError(t, err)
+	stored, err := mgr.GetTenant(ctx, "acme")
+	require.NoError(t, err)
+	assert.Equal(t, 7, stored.Settings.MaxUsers)
+	assert.Equal(t, "Acme Corp", stored.Settings.DisplayName)
+
+	failed := errors.New("storage refused the write")
+	storage.updateErr = failed
+	_, err = NewDefaultTenantManager(storage).UpdateTenant(ctx, "acme", update)
+	require.ErrorIs(t, err, failed)
 }
 
 func TestUpdateTenant_SettingsUpdateRefusesInvalidWebAuthnOverride(t *testing.T) {
