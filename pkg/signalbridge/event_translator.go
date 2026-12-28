@@ -42,7 +42,7 @@ const maxInlineToolResult = 1024
 const maxInlineThought = 512
 
 // Sender is the narrow subset of SignalClient the translator uses.
-// Defined as an interface so tests can swap in a FakeSender that
+// Defined as an interface so tests can swap in a fakeSender that
 // records Send/Edit calls.
 type Sender interface {
 	Send(ctx context.Context, msg OutboundMessage) error
