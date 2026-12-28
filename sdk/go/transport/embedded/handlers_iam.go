@@ -394,6 +394,15 @@ func handleIAMUserCreate(ctx context.Context, svc service.QuicBaaS, req interfac
 		// Enabled is left unset: nil means enabled, so saying so adds nothing.
 		Lifecycle: iam.Lifecycle(sdkReq.Lifecycle),
 	}
+	// A create that names no role is refused before anything is written, as
+	// on every transport (#75). The shared field checks run first, so a
+	// malformed request is refused for what is malformed about it.
+	if err := iam.ValidateCreateUserOptions(tenantID, opts); err != nil {
+		return nil, err
+	}
+	if err := iam.RequireNamedRole(opts.Roles); err != nil {
+		return nil, err
+	}
 	// A service without an invite store leaves invites nil, which
 	// CreateInvitedUser refuses for a pending user before writing.
 	var invites iam.InviteStore
