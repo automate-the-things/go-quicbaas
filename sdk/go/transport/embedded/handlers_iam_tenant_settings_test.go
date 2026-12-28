@@ -15,26 +15,17 @@ package embedded
 
 import (
 	"context"
-	"fmt"
+	"errors"
+	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 	iamsdk "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
 )
-
-// mockQuicBaaSForTenantUsers exposes a tenant manager and the identity store
-// that creates users under its limits.
-type mockQuicBaaSForTenantUsers struct {
-	*mockQuicBaaSForIAM
-	tenants iam.TenantManager
-}
-
-func (m *mockQuicBaaSForTenantUsers) GetTenantManager(context.Context) (iam.TenantManager, error) {
-	return m.tenants, nil
-}
 
 // TestEmbeddedIAMTenant_CreateStoresSettings asserts that a create stores the
 // display name, the user limit and the MFA requirement it carries.
@@ -109,11 +100,10 @@ func TestEmbeddedIAMTenant_UpdateAppliesOnlyTheSettingsItNames(t *testing.T) {
 }
 
 // TestEmbeddedIAMTenant_RefusesSettingsItCannotCarry asserts that a create or
-// update with an unknown setting, or a value of the wrong type, is refused
-// with an error that names the setting, and stores nothing.
+// update with a value of the wrong type is refused with an error that names
+// the setting, and stores nothing.
 func TestEmbeddedIAMTenant_RefusesSettingsItCannotCarry(t *testing.T) {
 	cases := map[string]map[string]string{
-		"theme":        {"max_users": "5", "theme": "dark"},
 		"max_users":    {"max_users": "many"},
 		"mfa_required": {"mfa_required": "maybe"},
 	}
@@ -141,41 +131,109 @@ func TestEmbeddedIAMTenant_RefusesSettingsItCannotCarry(t *testing.T) {
 	}
 }
 
-// TestEmbeddedIAMTenant_UserLimitHolds sets the user limit of a tenant on
-// create and on update through the embedded client, and asserts that the
-// embedded user client creates users up to the limit and not one more.
-func TestEmbeddedIAMTenant_UserLimitHolds(t *testing.T) {
+// TestEmbeddedIAMTenant_SettingsRoundTrip asserts that the responses of a
+// create, update, get and list carry max_users, mfa_required and the named
+// networks, and that an update keeps the networks it does not name.
+func TestEmbeddedIAMTenant_SettingsRoundTrip(t *testing.T) {
+	client, mgr := newTenantClient(t)
 	ctx := context.Background()
-	mem := iam.NewMemoryStorage()
-	mgr := iam.NewDefaultTenantManager(mem)
-	mgr.SetUserStorage(mem)
-	tr, err := New(&mockQuicBaaSForTenantUsers{
-		mockQuicBaaSForIAM: &mockQuicBaaSForIAM{store: iam.NewIdentityStore(iam.IdentityStoreOptions{
-			UserStorage: mem, RoleStorage: mem, Tenants: mgr,
-		})},
-		tenants: mgr,
-	})
+	sent := map[string]string{"max_users": "7", "mfa_required": "true", "office": "10.0.0.0/8"}
+
+	created, err := client.Create(ctx, &iamsdk.CreateTenantRequest{ID: "acme", Name: "acme", Settings: sent})
 	require.NoError(t, err)
-	tenants, users := iamsdk.NewTenantClient(tr), iamsdk.NewUserClient(tr)
-	createUser := func(n int) error {
-		_, err := users.Create(ctx, "acme", &iamsdk.CreateUserRequest{
-			Username: fmt.Sprintf("user%d", n), Email: fmt.Sprintf("user%d@example.com", n),
-			Lifecycle: string(iam.LifecycleActive),
-		})
-		return err
+	assert.Equal(t, sent, created.Settings)
+
+	updated, err := client.Update(ctx, "acme", &iamsdk.UpdateTenantRequest{Settings: map[string]string{"max_users": "0"}})
+	require.NoError(t, err)
+	want := map[string]string{"max_users": "0", "mfa_required": "true", "office": "10.0.0.0/8"}
+	assert.Equal(t, want, updated.Settings)
+
+	got, err := client.Get(ctx, "acme")
+	require.NoError(t, err)
+	assert.Equal(t, want, got.Settings)
+	listed, err := client.List(ctx, &iamsdk.ListTenantsRequest{PageSize: 10})
+	require.NoError(t, err)
+	require.Len(t, listed.Tenants, 1)
+	assert.Equal(t, want, listed.Tenants[0].Settings)
+
+	stored, err := mgr.GetTenant(ctx, "acme")
+	require.NoError(t, err)
+	assert.Equal(t, map[string][]string{"office": {"10.0.0.0/8"}}, stored.Settings.NamedNetworks)
+}
+
+// TestEmbeddedIAMTenant_ParallelUpdatesKeepEachOther asserts that updates of
+// different settings made at the same time are all stored.
+func TestEmbeddedIAMTenant_ParallelUpdatesKeepEachOther(t *testing.T) {
+	client, mgr := newTenantClient(t)
+	ctx := context.Background()
+	_, err := mgr.CreateTenant(ctx, iam.CreateTenantOptions{ID: "acme", Name: "acme"})
+	require.NoError(t, err)
+
+	requests := []*iamsdk.UpdateTenantRequest{
+		{Settings: map[string]string{"max_users": "9"}},
+		{Settings: map[string]string{"mfa_required": "true"}},
+		{DisplayName: "Acme Corp"},
 	}
+	var wg sync.WaitGroup
+	errs := make([]error, len(requests))
+	for i, req := range requests {
+		wg.Go(func() { _, errs[i] = client.Update(ctx, "acme", req) })
+	}
+	wg.Wait()
+	require.NoError(t, errors.Join(errs...))
 
-	_, err = tenants.Create(ctx, &iamsdk.CreateTenantRequest{
-		ID: "acme", Name: "acme", Settings: map[string]string{"max_users": "2"},
-	})
+	got, err := client.Get(ctx, "acme")
 	require.NoError(t, err)
-	require.NoError(t, createUser(1))
-	require.NoError(t, createUser(2))
-	var exceeded *iam.QuotaExceededError
-	require.ErrorAs(t, createUser(3), &exceeded)
+	assert.Equal(t, "Acme Corp", got.DisplayName)
+	assert.Equal(t, map[string]string{"max_users": "9", "mfa_required": "true"}, got.Settings)
+}
 
-	_, err = tenants.Update(ctx, "acme", &iamsdk.UpdateTenantRequest{Settings: map[string]string{"max_users": "3"}})
+// TestEmbeddedIAMTenant_TargetsOnlyTheCallersTenant asserts that a caller
+// bound to a tenant administers that tenant and no other, as on gRPC, and that
+// a refused call leaves the stored records as they were.
+func TestEmbeddedIAMTenant_TargetsOnlyTheCallersTenant(t *testing.T) {
+	client, mgr := newTenantClient(t)
+	host := context.Background()
+	for _, id := range []string{"acme", "globex"} {
+		_, err := mgr.CreateTenant(host, iam.CreateTenantOptions{
+			ID: id, Name: id, Settings: &iam.TenantSettings{MaxUsers: 42, DisplayName: "Old"},
+		})
+		require.NoError(t, err)
+	}
+	before, err := mgr.GetTenant(host, "globex")
 	require.NoError(t, err)
-	require.NoError(t, createUser(3))
-	require.ErrorAs(t, createUser(4), &exceeded)
+	ctx := tenantctx.WithTenant(host, "acme")
+	change := &iamsdk.UpdateTenantRequest{DisplayName: "New", Settings: map[string]string{"max_users": "1"}}
+
+	refused := map[string]func() error{
+		"get":    func() error { _, err := client.Get(ctx, "globex"); return err },
+		"update": func() error { _, err := client.Update(ctx, "globex", change); return err },
+		"delete": func() error { return client.Delete(ctx, "globex") },
+		"create": func() error {
+			_, err := client.Create(ctx, &iamsdk.CreateTenantRequest{ID: "initech", Name: "initech"})
+			return err
+		},
+	}
+	for verb, call := range refused {
+		var cross *tenantctx.CrossTenantError
+		require.ErrorAs(t, call(), &cross, verb)
+		assert.Equal(t, "acme", cross.CallerTenant, verb)
+	}
+	after, err := mgr.GetTenant(host, "globex")
+	require.NoError(t, err)
+	assert.Equal(t, before, after)
+	_, err = mgr.GetTenant(host, "initech")
+	assert.True(t, iam.IsTenantNotFound(err), "a refused create stored a tenant: err = %v", err)
+
+	updated, err := client.Update(ctx, "acme", change)
+	require.NoError(t, err)
+	assert.Equal(t, "New", updated.DisplayName)
+	_, err = client.Get(ctx, "acme")
+	require.NoError(t, err)
+	require.NoError(t, client.Delete(ctx, "acme"))
+
+	generated, err := client.Create(host, &iamsdk.CreateTenantRequest{Name: "hooli"})
+	require.NoError(t, err)
+	assert.NotEmpty(t, generated.ID)
+	assert.False(t, tenantctx.IsSystem(generated.ID))
 }

@@ -26,6 +26,7 @@ import (
 	iamcore "github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	iam "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/internal/tenantsettings"
 )
 
 // handleCreateUser handles CreateUser requests.
@@ -407,20 +408,20 @@ func (h *iamHandler) handleRevokeRole(ctx context.Context, client iampb.IAMServi
 // tenantSettingsToProto maps the display_name and settings of a tenant create
 // or update to the fields of the settings message. The scalars are optional:
 // only what the caller set is sent, so an update leaves the rest unchanged,
-// and nil is returned when nothing is set. A setting the message has no field
-// for is refused, not sent as a named network.
+// and nil is returned when nothing is set. An entry that is not a setting of
+// its own is sent as a named network.
 func tenantSettingsToProto(request map[string]interface{}) (*iampb.TenantSettings, error) {
 	// getStringMap leaves out a value that is not a string: refuse it here.
 	if raw, ok := request["settings"].(map[string]interface{}); ok {
 		for key, value := range raw {
 			if _, isString := value.(string); !isString {
-				return nil, &iam.TenantSettingRefusedError{Setting: key, Reason: "the value is not a string"}
+				return nil, &tenantsettings.RefusedError{Setting: key, Reason: "the value is not a string"}
 			}
 		}
 	}
 	displayName, _ := getString(request, "display_name")
 	settings, _ := getStringMap(request, "settings")
-	values, err := iam.ParseTenantSettings(displayName, settings)
+	values, err := tenantsettings.Parse(displayName, settings)
 	if err != nil {
 		return nil, err
 	}
@@ -428,9 +429,10 @@ func tenantSettingsToProto(request map[string]interface{}) (*iampb.TenantSetting
 		return nil, nil
 	}
 	return &iampb.TenantSettings{
-		MaxUsers:    values.MaxUsers,
-		MfaRequired: values.MFARequired,
-		DisplayName: values.DisplayName,
+		MaxUsers:      values.MaxUsers,
+		MfaRequired:   values.MFARequired,
+		DisplayName:   values.DisplayName,
+		NamedNetworks: values.NamedNetworks,
 	}, nil
 }
 
@@ -874,8 +876,9 @@ func convertProtoTenantToSDK(t *iampb.Tenant) *iam.Tenant {
 		DisplayName: t.GetSettings().GetDisplayName(),
 	}
 
-	if t.Settings != nil && len(t.Settings.NamedNetworks) > 0 {
-		resp.Settings = t.Settings.NamedNetworks
+	if t.Settings != nil {
+		resp.Settings = tenantsettings.Format(
+			int(t.Settings.GetMaxUsers()), t.Settings.GetMfaRequired(), t.Settings.NamedNetworks)
 	}
 
 	if t.CreatedAt != nil {

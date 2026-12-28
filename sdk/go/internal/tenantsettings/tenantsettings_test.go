@@ -11,7 +11,7 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-package iam
+package tenantsettings
 
 import (
 	"testing"
@@ -22,16 +22,16 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 )
 
-// TestParseTenantSettings proves each entry lands in its field, a zero value
+// TestParse proves each entry lands in its field, a zero value
 // is present, and what the request does not set stays nil.
-func TestParseTenantSettings(t *testing.T) {
+func TestParse(t *testing.T) {
 	t.Parallel()
 
-	none, err := ParseTenantSettings("", nil)
+	none, err := Parse("", nil)
 	require.NoError(t, err)
 	assert.True(t, none.IsZero())
 
-	zero, err := ParseTenantSettings("", map[string]string{"max_users": "0", "mfa_required": "false", "display_name": ""})
+	zero, err := Parse("", map[string]string{"max_users": "0", "mfa_required": "false", "display_name": ""})
 	require.NoError(t, err)
 	assert.False(t, zero.IsZero())
 	require.NotNil(t, zero.MaxUsers)
@@ -41,28 +41,44 @@ func TestParseTenantSettings(t *testing.T) {
 	require.NotNil(t, zero.DisplayName)
 	assert.Empty(t, *zero.DisplayName)
 
-	named, err := ParseTenantSettings("Field", map[string]string{"max_users": "7", "display_name": "Entry"})
+	named, err := Parse("Field", map[string]string{"max_users": "7", "display_name": "Entry"})
 	require.NoError(t, err)
 	assert.Equal(t, int32(7), *named.MaxUsers)
 	assert.Equal(t, "Field", *named.DisplayName)
 	assert.Nil(t, named.MFARequired)
 }
 
-// TestParseTenantSettings_RefusesByName proves an unknown entry and a value
-// that does not parse are refused with the typed error that names the entry.
-func TestParseTenantSettings_RefusesByName(t *testing.T) {
+// TestFormat proves a response's settings map carries max_users, mfa_required
+// and the named networks, and that Parse reads the same values back.
+func TestFormat(t *testing.T) {
+	t.Parallel()
+	settings := Format(7, true, map[string]string{"office": "10.0.0.0/8"})
+	assert.Equal(t, map[string]string{"max_users": "7", "mfa_required": "true", "office": "10.0.0.0/8"}, settings)
+
+	values, err := Parse("", settings)
+	require.NoError(t, err)
+	assert.Equal(t, int32(7), *values.MaxUsers)
+	assert.True(t, *values.MFARequired)
+	assert.Equal(t, map[string]string{"office": "10.0.0.0/8"}, values.NamedNetworks)
+	assert.Nil(t, values.DisplayName)
+
+	assert.Equal(t, map[string]string{"max_users": "0", "mfa_required": "false"}, Format(0, false, nil))
+}
+
+// TestParse_RefusesByName proves a value that does not parse is refused with
+// the typed error that names the entry.
+func TestParse_RefusesByName(t *testing.T) {
 	t.Parallel()
 	cases := map[string]map[string]string{
-		"theme":        {"theme": "dark", "max_users": "5"},
-		"max_users":    {"max_users": "2147483648", "theme": "dark"},
+		"max_users":    {"max_users": "2147483648", "office": "10.0.0.0/8"},
 		"mfa_required": {"mfa_required": ""},
 	}
 	for key, settings := range cases {
 		t.Run(key, func(t *testing.T) {
 			t.Parallel()
-			values, err := ParseTenantSettings("Acme", settings)
+			values, err := Parse("Acme", settings)
 
-			var refused *TenantSettingRefusedError
+			var refused *RefusedError
 			require.ErrorAs(t, err, &refused)
 			assert.Equal(t, key, refused.Setting)
 			assert.ErrorContains(t, err, key)
