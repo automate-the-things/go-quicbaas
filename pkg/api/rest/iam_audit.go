@@ -242,7 +242,7 @@ func (h *IAMHandler) DeleteOldAuditEvents(w http.ResponseWriter, r *http.Request
 
 	// Tenant scoping mirrors ListAuditEvents/GetAuditEvent
 	// (iam.ResolveRequestTenant): the caller's own tenant only — no
-	// caller identity lifts it. This runs BEFORE the audit:delete
+	// caller identity lifts it. This runs BEFORE the audit_events:delete
 	// permission check below so a caller targeting another tenant never
 	// reaches storage, exactly like the read path.
 	tenantID, err := iam.ResolveRequestTenant(ctx, query.Get("tenant_id"))
@@ -266,7 +266,7 @@ func (h *IAMHandler) DeleteOldAuditEvents(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	// Authorization check - only admins with audit:delete permission can
+	// Authorization check - only admins with audit_events:delete permission can
 	// delete audit events. The principal is the canonical Subject injected
 	// by the authz middleware chain (injectPrincipal); the former
 	// ContextKeyUser read had no producer on the production middleware
@@ -297,7 +297,9 @@ func (h *IAMHandler) DeleteOldAuditEvents(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	// Check if user has audit:delete permission
+	// Check that the user holds audit_events:delete on the target tenant. The
+	// route already requires audit_events:delete; this check against the resolved
+	// tenant is defence in depth.
 	checkResp, err := manager.CheckPermission(ctx, &iam.AdminCheckRequest{
 		UserID:       subject.UserID,
 		Permission:   iam.PermAuditDelete,
@@ -336,15 +338,14 @@ func (h *IAMHandler) DeleteOldAuditEvents(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	// Delete old events
-	count, err := logger.DeleteOlderThan(ctx, tenantID, before)
-	if err != nil {
-		h.server.handleServiceError(w, r, err)
-		return
-	}
-
+	// The audit record is append-only (pkg/server/node_audit_logger.go
+	// DeleteOlderThan is a no-op on the node's chain), so an authorized
+	// delete removes nothing on every transport, whichever logger the
+	// service provides: a logger that really deletes must not be reached
+	// from here. Retention is the operator's storage policy, not an API verb.
+	_ = logger
 	resp := map[string]interface{}{
-		"deleted_count": count,
+		"deleted_count": 0,
 		"before":        before,
 	}
 

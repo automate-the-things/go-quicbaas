@@ -2599,6 +2599,10 @@ func (m *mockSDKClientForClusterCovPlusTest) Search() quicbaas.SearchService    
 func (m *mockSDKClientForClusterCovPlusTest) Storage() quicbaas.StorageService   { return nil }
 func (m *mockSDKClientForClusterCovPlusTest) Async() quicbaas.AsyncService       { return nil }
 func (m *mockSDKClientForClusterCovPlusTest) AI() quicbaas.AIService             { return nil }
+func (m *mockSDKClientForClusterCovPlusTest) QRDBData() (quicbaas.QRDBDataService, error) {
+	return nil, nil
+}
+
 func (m *mockSDKClientForClusterCovPlusTest) DataStore() (quicbaas.QRDBKVStore, error) {
 	return nil, nil
 }
@@ -2702,6 +2706,9 @@ func TestBuildSDKClientOptions_EmbeddedTransportErrorCovPlus(t *testing.T) {
 
 	transport = "embedded"
 	globalTimeout = 5 * time.Second
+	// buildSDKClientOptions starts the process's embedded server; stop it so
+	// the one-node-per-process guard does not refuse a later test's node.
+	t.Cleanup(func() { _ = shutdownEmbeddedServer() })
 
 	opts, err := buildSDKClientOptions()
 

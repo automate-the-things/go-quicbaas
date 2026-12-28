@@ -29,19 +29,20 @@ import (
 
 var (
 	// Provider command flags.
-	providerID        string
-	providerName      string
-	providerType      string
-	providerClientID  string
-	providerSecret    string
-	providerIssuerURL string
-	providerScopes    []string
-	providerEnabled   bool
-	autoProvision     bool
-	allowLinking      bool
-	defaultRoles      []string
-	providerPreset    string
-	providerDomain    string
+	providerID          string
+	providerName        string
+	providerType        string
+	providerClientID    string
+	providerSecret      string
+	providerIssuerURL   string
+	providerScopes      []string
+	providerEnabled     bool
+	autoProvision       bool
+	allowLinking        bool
+	allowedEmailDomains []string
+	defaultRoles        []string
+	providerPreset      string
+	providerDomain      string
 
 	// Identity command flags.
 	identityUserID     string
@@ -206,6 +207,7 @@ Examples:
 	cmd.Flags().StringSliceVar(&providerScopes, "scopes", nil, "OAuth2 scopes (auto-set from --provider if not set)")
 	cmd.Flags().BoolVar(&autoProvision, "auto-provision", false, "Enable JIT user provisioning")
 	cmd.Flags().BoolVar(&allowLinking, "allow-linking", false, "Allow linking to existing accounts by email")
+	cmd.Flags().StringSliceVar(&allowedEmailDomains, "allowed-email-domains", nil, "Email domains whose accounts may be linked (required with --allow-linking)")
 	cmd.Flags().StringSliceVar(&defaultRoles, "default-roles", nil, "Default roles for auto-provisioned operators")
 
 	return cmd
@@ -242,7 +244,7 @@ Examples:
     --provider google \
     --client-id "xxx.apps.googleusercontent.com" \
     --client-secret "secret" \
-    --auto-provision --allow-linking
+    --auto-provision --allow-linking --allowed-email-domains example.com
 
   # Create Okta provider using preset (requires --domain)
   quicbaas iam provider create --tenant acme-corp \
@@ -256,7 +258,7 @@ Examples:
     --provider azure --domain "your-tenant-id" \
     --client-id "xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx" \
     --client-secret "secret" \
-    --auto-provision --allow-linking
+    --auto-provision --allow-linking --allowed-email-domains example.com
 
   # Create custom OIDC provider (manual configuration)
   quicbaas iam provider create --tenant acme-corp \
@@ -282,6 +284,7 @@ Examples:
 	cmd.Flags().StringSliceVar(&providerScopes, "scopes", nil, "OAuth2 scopes (auto-set from --provider if not set)")
 	cmd.Flags().BoolVar(&autoProvision, "auto-provision", false, "Enable JIT user provisioning")
 	cmd.Flags().BoolVar(&allowLinking, "allow-linking", false, "Allow linking to existing accounts by email")
+	cmd.Flags().StringSliceVar(&allowedEmailDomains, "allowed-email-domains", nil, "Email domains whose accounts may be linked (required with --allow-linking)")
 	cmd.Flags().StringSliceVar(&defaultRoles, "default-roles", nil, "Default roles for auto-provisioned users")
 
 	return cmd
@@ -347,17 +350,18 @@ func runIAMProviderCreate(cmd *cobra.Command, op string) error {
 	// Create provider
 	log.Infof("Creating provider: %s in tenant: %s", providerID, globalTenantID)
 	provider, err := iamClient.CreateProvider(ctx, &cli.CreateProviderOptions{
-		TenantID:      globalTenantID,
-		ProviderID:    providerID,
-		Name:          providerName,
-		Type:          providerType,
-		ClientID:      providerClientID,
-		ClientSecret:  providerSecret,
-		IssuerURL:     providerIssuerURL,
-		Scopes:        providerScopes,
-		AutoProvision: autoProvision,
-		AllowLinking:  allowLinking,
-		DefaultRoles:  defaultRoles,
+		TenantID:            globalTenantID,
+		ProviderID:          providerID,
+		Name:                providerName,
+		Type:                providerType,
+		ClientID:            providerClientID,
+		ClientSecret:        providerSecret,
+		IssuerURL:           providerIssuerURL,
+		Scopes:              providerScopes,
+		AutoProvision:       autoProvision,
+		AllowLinking:        allowLinking,
+		AllowedEmailDomains: allowedEmailDomains,
+		DefaultRoles:        defaultRoles,
 	})
 	if err != nil {
 		return formatError(err)
@@ -491,7 +495,7 @@ Examples:
 
   # Update auto-provision and linking settings
   quicbaas iam provider update --tenant acme-corp --provider-id google \
-    --auto-provision --allow-linking
+    --auto-provision --allow-linking --allowed-email-domains example.com
 
   # Rotate client secret
   quicbaas iam provider update --tenant acme-corp --provider-id google \
@@ -508,6 +512,7 @@ Examples:
 	cmd.Flags().BoolVar(&providerEnabled, "enabled", true, "Enable/disable provider")
 	cmd.Flags().BoolVar(&autoProvision, "auto-provision", false, "Enable JIT user provisioning")
 	cmd.Flags().BoolVar(&allowLinking, "allow-linking", false, "Allow linking to existing accounts")
+	cmd.Flags().StringSliceVar(&allowedEmailDomains, "allowed-email-domains", nil, "Email domains whose accounts may be linked (required with --allow-linking)")
 	cmd.Flags().StringSliceVar(&defaultRoles, "default-roles", nil, "Default roles for auto-provisioned users")
 
 	cmd.MarkFlagRequired("provider-id")
@@ -527,6 +532,7 @@ func runIAMProviderUpdateCommand(cmd *cobra.Command, args []string) error {
 		cmd.Flags().Changed("client-secret") || cmd.Flags().Changed("issuer-url") ||
 		cmd.Flags().Changed("scopes") || cmd.Flags().Changed("enabled") ||
 		cmd.Flags().Changed("auto-provision") || cmd.Flags().Changed("allow-linking") ||
+		cmd.Flags().Changed("allowed-email-domains") ||
 		cmd.Flags().Changed("default-roles")
 
 	if !hasUpdate {
@@ -573,6 +579,12 @@ func runIAMProviderUpdateCommand(cmd *cobra.Command, args []string) error {
 	}
 	if cmd.Flags().Changed("allow-linking") {
 		opts.AllowLinking = &allowLinking
+	}
+	if cmd.Flags().Changed("allowed-email-domains") {
+		opts.AllowedEmailDomains = allowedEmailDomains
+		if opts.AllowedEmailDomains == nil {
+			opts.AllowedEmailDomains = []string{}
+		}
 	}
 	if cmd.Flags().Changed("default-roles") {
 		opts.DefaultRoles = defaultRoles

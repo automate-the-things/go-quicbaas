@@ -28,19 +28,22 @@ import (
 )
 
 // isLeaderNotAvailable reports whether a response is the server's retryable
-// leader-election answer: a 503 whose JSON body has code leader_not_available.
-// Any other 503 (a timeout carries no code) may follow a write that persisted.
+// leader-election answer: a 503 whose JSON body has code leader_not_available
+// and "retryable": true. Any other 503 (a timeout carries no code, a terminal
+// leader loss answers retryable false or omits it) may follow a write that
+// persisted.
 func isLeaderNotAvailable(status int, body []byte) bool {
 	if status != http.StatusServiceUnavailable {
 		return false
 	}
 	var envelope struct {
-		Code string `json:"code"`
+		Code      string `json:"code"`
+		Retryable bool   `json:"retryable"`
 	}
 	if err := json.Unmarshal(body, &envelope); err != nil {
 		return false
 	}
-	return envelope.Code == "leader_not_available"
+	return envelope.Code == "leader_not_available" && envelope.Retryable
 }
 
 // postWithLeaderRetry POSTs body as JSON to url and replays the identical
@@ -158,5 +161,23 @@ func TestPostWithLeaderRetry(t *testing.T) {
 		assert.Equal(t, retries, waits)
 		assert.Equal(t, http.StatusServiceUnavailable, status)
 		assert.True(t, isLeaderNotAvailable(status, body))
+	})
+
+	t.Run("terminal_leader_not_available_is_never_replayed", func(t *testing.T) {
+		const terminal = `{"code":"leader_not_available","retryable":false}`
+		_, status, body, attempts, waits := run(t, scriptedResponse{http.StatusServiceUnavailable, terminal})
+		assert.Equal(t, 1, attempts)
+		assert.Equal(t, 0, waits)
+		assert.Equal(t, http.StatusServiceUnavailable, status)
+		assert.JSONEq(t, terminal, string(body))
+	})
+
+	t.Run("leader_not_available_without_retryable_is_never_replayed", func(t *testing.T) {
+		const unmarked = `{"code":"leader_not_available"}`
+		_, status, body, attempts, waits := run(t, scriptedResponse{http.StatusServiceUnavailable, unmarked})
+		assert.Equal(t, 1, attempts)
+		assert.Equal(t, 0, waits)
+		assert.Equal(t, http.StatusServiceUnavailable, status)
+		assert.JSONEq(t, unmarked, string(body))
 	})
 }

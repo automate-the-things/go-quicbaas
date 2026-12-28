@@ -26,6 +26,7 @@ import (
 
 	jose "github.com/go-jose/go-jose/v4"
 	"github.com/golang-jwt/jwt/v5"
+	authmw "github.com/jeremyhahn/go-qrdb/pkg/auth/middleware"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -205,6 +206,69 @@ func TestPlatformBearerAuthenticator_RefusesInvalidAndTenantlessTokens(t *testin
 			}
 		})
 	}
+}
+
+// platformBearerStubLiveness answers every liveness check with active/err.
+type platformBearerStubLiveness struct {
+	active bool
+	err    error
+}
+
+func (s platformBearerStubLiveness) CheckLiveness(context.Context, string, *platformtoken.Claims) (bool, error) {
+	return s.active, s.err
+}
+
+// TestPlatformBearerAuthenticator_LivenessUnavailableIs503 pins that an
+// online-mode liveness check which could not reach the store refuses the
+// request as a retryable "store unavailable" (503), while a token the checker
+// answers inactive stays an authentication refusal.
+func TestPlatformBearerAuthenticator_LivenessUnavailableIs503(t *testing.T) {
+	now := time.Unix(1_700_000_000, 0)
+	issuer := newPlatformBearerTestIssuer(t, "platform-kid")
+	newAuthenticator := func(checker platformtoken.LivenessChecker) *platformBearerAuthenticator {
+		validator, err := platformtoken.NewValidator(platformtoken.Options{
+			Issuer:          "https://issuer.example",
+			Audience:        "https://quicbaas.example",
+			JWKS:            issuer.jwks(),
+			Clock:           func() time.Time { return now },
+			ModeResolver:    func(string) platformtoken.AuthzMode { return platformtoken.AuthzModeOnline },
+			LivenessChecker: checker,
+		})
+		require.NoError(t, err)
+		return &platformBearerAuthenticator{validator: validator}
+	}
+	token := issuer.sign(t, platformBearerTestClaims{
+		issuer:   "https://issuer.example",
+		audience: []string{"https://quicbaas.example"},
+		subject:  "alice",
+		userID:   "42",
+		tenant:   "tenant-a",
+		expires:  now.Add(10 * time.Minute),
+		issued:   now,
+	})
+
+	leader := &qrdbsdk.QRDBError{Code: qrdbsdk.ErrLeaderNotAvailable}
+	unavailable := newAuthenticator(platformBearerStubLiveness{err: leader})
+	identity, err := unavailable.authenticateAuthorization(context.Background(), "Bearer "+token)
+	require.Nil(t, identity)
+	require.Error(t, err)
+	var storeErr *authmw.StoreUnavailableError
+	require.ErrorAs(t, err, &storeErr)
+	assert.Equal(t, authmw.AuthFailureUnavailable, authmw.ClassifyAuthError(err))
+
+	inactive := newAuthenticator(platformBearerStubLiveness{active: false})
+	identity, err = inactive.authenticateAuthorization(context.Background(), "Bearer "+token)
+	require.Nil(t, identity)
+	require.Error(t, err)
+	assert.False(t, errors.As(err, &storeErr), "inactive token error %v must not be a StoreUnavailableError", err)
+
+	// A liveness check that found the account or tenant gone is a refusal,
+	// not a store outage.
+	notFound := newAuthenticator(platformBearerStubLiveness{err: &qrdbsdk.QRDBError{Code: qrdbsdk.ErrNotFound}})
+	identity, err = notFound.authenticateAuthorization(context.Background(), "Bearer "+token)
+	require.Nil(t, identity)
+	require.Error(t, err)
+	assert.False(t, errors.As(err, &storeErr), "not-found liveness error %v must not be a StoreUnavailableError", err)
 }
 
 func TestPlatformBearerAuthenticator_DeclinesX5TBearerWhenPeerCertificatePresent(t *testing.T) {

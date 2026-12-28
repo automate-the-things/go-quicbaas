@@ -231,13 +231,13 @@ Subprotocols are compiled conditionally to minimize binary size and attack surfa
 
 ```bash
 # Default build (echo only)
-go build ./cmd/dragond
+go build ./cmd/quicbaasd
 
 # With MQTT support
-go build -tags quicbaas_mqtt ./cmd/dragond
+go build -tags quicbaas_mqtt ./cmd/quicbaasd
 
 # With all subprotocols
-go build -tags "quicbaas_mqtt quicbaas_amqp quicbaas_stomp" ./cmd/dragond
+go build -tags "quicbaas_mqtt quicbaas_amqp quicbaas_stomp" ./cmd/quicbaasd
 ```
 
 **Stub Files:**

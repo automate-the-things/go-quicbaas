@@ -56,6 +56,20 @@ func TenantOperatorHTTPClient(ctx context.Context, timeout time.Duration) (*http
 	return tenantOperatorAuth.newHTTPClient(ctx, timeout)
 }
 
+// ExportTenantOperator returns the tenant and the PIV certificate and key of
+// the tenant operator enrolled for the cluster at baseURL, or an error when
+// none is enrolled.
+func ExportTenantOperator(baseURL string) (tenantID string, certPEM, keyPEM []byte, err error) {
+	return tenantOperatorAuth.export(baseURL)
+}
+
+// AdoptTenantOperator is for a later process of a multi-process proof, which
+// reuses an earlier process's tenant operator instead of enrolling a new one.
+// It adopts the operator under every REST endpoint, logging in at loginURL.
+func AdoptTenantOperator(loginURL, tenantID string, certPEM, keyPEM []byte) {
+	tenantOperatorAuth.adopt(GetRESTEndpoints(), loginURL, tenantID, certPEM, keyPEM)
+}
+
 // enrollTenantOperator has the system admin enrol a PIV user in this suite
 // process's tenant (the tenant principal's, provisioned first if it is not
 // yet) and bind it to go-qrdb's built-in Operator role. The tenant's own admin

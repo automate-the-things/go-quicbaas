@@ -108,16 +108,25 @@ func TestHandleCallback_AllowedEmailDomains(t *testing.T) {
 		}
 	})
 
-	t.Run("empty list allows all", func(t *testing.T) {
+	t.Run("EmptyAllowlistProvisions", func(t *testing.T) {
 		h := newCallbackHarness(t, nil, []string{"role-default"})
-		// AllowedEmailDomains left empty.
+		h.provider.AllowLinking = false
+		h.provider.AutoProvision = true
+		h.provider.AllowedEmailDomains = nil
+		mustUpdateProvider(t, h)
 		stateToken, nonce := h.begin(t)
 		h.idp.idTokenFn = func(issuer string) string {
-			return h.idp.signedIDToken(issuer, nonce, nil)
+			return h.idp.signedIDToken(issuer, nonce, func(c jwt.MapClaims) {
+				c["email"] = "carol@other.example"
+			})
 		}
 
-		if _, err := h.manager.HandleCallback(h.ctx, stateToken, "auth-code"); err != nil {
+		res, err := h.manager.HandleCallback(h.ctx, stateToken, "auth-code")
+		if err != nil {
 			t.Fatalf("empty allowlist should allow all, got: %v", err)
+		}
+		if !res.Provisioned {
+			t.Error("expected user provisioning with an empty allowlist")
 		}
 	})
 }
@@ -197,5 +206,5 @@ func mustUpdateProvider(t *testing.T, h *callbackHarness) {
 	if err := h.manager.providerStorage.UpdateProvider(h.ctx, h.provider); err != nil {
 		t.Fatalf("update provider: %v", err)
 	}
-	h.manager.invalidateClientCache(h.provider.ID)
+	h.manager.invalidateClientCache(h.provider.TenantID, h.provider.ID)
 }
