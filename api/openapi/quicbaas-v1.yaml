@@ -5138,7 +5138,7 @@ paths:
         default:
           description: Response of GET /api/v1/policy-documents/{kind}/{name}
       x-quicbaas-auth: permission
-      x-quicbaas-permission: policy_documents:read
+      x-quicbaas-permission: policies:read
     put:
       operationId: put_api_v1_policy_documents_kind_name
       tags:
@@ -5160,7 +5160,7 @@ paths:
         default:
           description: Response of PUT /api/v1/policy-documents/{kind}/{name}
       x-quicbaas-auth: permission
-      x-quicbaas-permission: policy_documents:write
+      x-quicbaas-permission: policies:write
   /api/v1/projects/:
     get:
       operationId: get_api_v1_projects_slash
