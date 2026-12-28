@@ -424,7 +424,7 @@ value and not code.
 | SF-RV-03 | Track every REQUEST_CHANGES | per verdict |
 | SF-RV-04 | Judge each finding, then accept it as a fix or answer it with a written rebuttal **(agent)** | per verdict |
 | SF-RV-05 | Re-request a stale approval | per push |
-| SF-RV-06 | Escalate a review deadlock | on deadlock |
+| SF-RV-06 | Escalate a review deadlock to the project's Tenant Agent | on deadlock |
 | SF-RV-07 | Refuse self-approval | per PR |
 | | **CI** | |
 | SF-CI-01 | Wait for the required check on every train head | every health check |
@@ -514,7 +514,7 @@ there is one.
 | SF-D-26 | On every pass, the factory arms native auto-merge on qualifying PRs and holds `code-review` PRs until they are approved. | SF-TR-06 | [sdlc](../sdlc/architecture.md#landing) |
 | SF-D-27 | The factory updates a behind or conflicting branch by merging main into it, never by rebase. It wakes an agent only when that merge conflicts. | SF-TR-07 | [sdlc](../sdlc/architecture.md#restart) |
 | SF-D-28 | The factory requests a review when the preconditions hold: the label, the base merged in, the claim held and CI green on the head. It re-requests review after any push that makes an approval stale. It never lets the author identity approve. | SF-RV-01, SF-RV-05, SF-RV-07 | [sdlc](../sdlc/engineering.md#review) |
-| SF-D-29 | The factory tracks every REQUEST_CHANGES. It wakes the review-response worker at once, marks the PR as a defect when it is unanswered at 24 hours, and puts the PR on the operator queue after 3 rounds. | SF-RV-03, SF-RV-06 | [sdlc](../sdlc/engineering.md#review) |
+| SF-D-29 | The factory tracks every REQUEST_CHANGES. It wakes the review-response worker at once, marks the PR as a defect when it is unanswered at 24 hours, and hands the PR to the project's Tenant Agent after 3 rounds. | SF-RV-03, SF-RV-06 | [sdlc](../sdlc/engineering.md#review) |
 | SF-D-30 | The factory follows the required check on every train head. It treats a long pending run as a queue (no re-push, re-run or cancel) and a cancelled run as no verdict. | SF-CI-01, SF-CI-02 | [sdlc](../sdlc/architecture.md#the-verdicts) |
 | SF-D-31 | The factory classifies a red run by signature. It re-runs only the failed jobs of a known infrastructure failure, within the re-run budget. For a code failure it wakes a fix worker in time to answer within 1 hour. | SF-CI-03 | [sdlc](../sdlc/architecture.md#the-re-run-budget) |
 | SF-D-32 | The factory dispatches the batch suites on main after each merge. It files one issue per distinct real finding, deduplicated against the open issues by test and signature. | SF-CI-05, SF-CI-06 | |
