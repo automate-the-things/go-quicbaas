@@ -2901,141 +2901,6 @@ func TestCoveragePush_KeyStore_GetUsage_NoCounter(t *testing.T) {
 }
 
 // =============================================================================
-// Router RouteWithFailover Coverage Tests
-// =============================================================================
-
-func TestCoveragePush_RouteWithFailover_NoBackends(t *testing.T) {
-	ctx := context.Background()
-	registry := NewBackendRegistry(nil)
-	backend := NewMockBackend()
-	require.NoError(t, registry.Register("software", backend, 100))
-
-	router := NewBackendRouter(registry, &RoutingConfig{
-		FailoverEnabled:     true,
-		MaxFailoverAttempts: 3,
-	})
-
-	// Clear backends
-	registry.mu.Lock()
-	registry.backends = make(map[string]*BackendInfo)
-	registry.mu.Unlock()
-
-	err := router.RouteWithFailover(ctx, "key", AlgAES256GCM, func(b Backend) error {
-		return nil
-	})
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "no backends available")
-}
-
-func TestCoveragePush_RouteWithFailover_FailoverDisabled(t *testing.T) {
-	ctx := context.Background()
-	registry := NewBackendRegistry(nil)
-	backend := NewMockBackend()
-	require.NoError(t, registry.Register("software", backend, 100))
-
-	router := NewBackendRouter(registry, &RoutingConfig{
-		FailoverEnabled: false,
-	})
-
-	executed := false
-	err := router.RouteWithFailover(ctx, "", AlgAES256GCM, func(b Backend) error {
-		executed = true
-		return nil
-	})
-	require.NoError(t, err)
-	assert.True(t, executed)
-}
-
-func TestCoveragePush_RouteWithFailover_FailoverDisabled_Error(t *testing.T) {
-	ctx := context.Background()
-	registry := NewBackendRegistry(nil)
-	backend := NewMockBackend()
-	require.NoError(t, registry.Register("software", backend, 100))
-
-	router := NewBackendRouter(registry, &RoutingConfig{
-		FailoverEnabled: false,
-	})
-
-	// Clear backends to trigger routing error
-	registry.mu.Lock()
-	registry.backends = make(map[string]*BackendInfo)
-	registry.mu.Unlock()
-
-	err := router.RouteWithFailover(ctx, "", AlgAES256GCM, func(b Backend) error {
-		return nil
-	})
-	require.Error(t, err)
-}
-
-func TestCoveragePush_RouteWithFailover_AllFail(t *testing.T) {
-	ctx := context.Background()
-	logger := newCoverageTestLogger()
-	registry := NewBackendRegistry(nil)
-	backend := NewMockBackend()
-	require.NoError(t, registry.Register("software", backend, 100))
-
-	router := NewBackendRouter(registry, &RoutingConfig{
-		FailoverEnabled:     true,
-		MaxFailoverAttempts: 3,
-	}, WithLogger(logger))
-
-	failCount := 0
-	err := router.RouteWithFailover(ctx, "", AlgAES256GCM, func(b Backend) error {
-		failCount++
-		return errors.New("operation failed")
-	})
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "all failover attempts failed")
-	assert.Equal(t, 1, failCount) // Only one backend
-}
-
-func TestCoveragePush_RouteWithFailover_Success(t *testing.T) {
-	ctx := context.Background()
-	registry := NewBackendRegistry(nil)
-	backend := NewMockBackend()
-	require.NoError(t, registry.Register("software", backend, 100))
-
-	router := NewBackendRouter(registry, &RoutingConfig{
-		FailoverEnabled:     true,
-		MaxFailoverAttempts: 3,
-	})
-
-	executed := false
-	err := router.RouteWithFailover(ctx, "", AlgAES256GCM, func(b Backend) error {
-		executed = true
-		return nil
-	})
-	require.NoError(t, err)
-	assert.True(t, executed)
-}
-
-func TestCoveragePush_RouteWithFailover_WithDefaultBackend(t *testing.T) {
-	ctx := context.Background()
-	registry := NewBackendRegistry(nil)
-	backend := NewMockBackend()
-	require.NoError(t, registry.Register("software", backend, 100))
-	defaultBackend := NewMockBackend()
-
-	router := NewBackendRouter(registry, &RoutingConfig{
-		FailoverEnabled:     true,
-		MaxFailoverAttempts: 3,
-	}, WithDefaultBackend(defaultBackend))
-
-	// Clear registry backends to force use of default
-	registry.mu.Lock()
-	registry.backends = make(map[string]*BackendInfo)
-	registry.mu.Unlock()
-
-	executed := false
-	err := router.RouteWithFailover(ctx, "", AlgAES256GCM, func(b Backend) error {
-		executed = true
-		return nil
-	})
-	require.NoError(t, err)
-	assert.True(t, executed)
-}
-
-// =============================================================================
 // Router GetRegistry and GetConfig Coverage Tests
 // =============================================================================
 
@@ -3056,8 +2921,7 @@ func TestCoveragePush_Router_GetConfig(t *testing.T) {
 	require.NoError(t, registry.Register("software", backend, 100))
 
 	config := &RoutingConfig{
-		FailoverEnabled:     true,
-		MaxFailoverAttempts: 5,
+		DefaultBackend: "software",
 	}
 	router := NewBackendRouter(registry, config)
 
@@ -3361,10 +3225,7 @@ func TestCoveragePush_NewKMSService_WithRoutingConfig(t *testing.T) {
 	require.NoError(t, registry.Register("software", backend, 100))
 
 	routingConfig := &RoutingConfig{
-		FailoverEnabled:     true,
-		MaxFailoverAttempts: 5,
-		AlgorithmRouting:    map[string]string{AlgAES256GCM: "software"},
-		BackendTypeRouting:  map[config.BackendType]string{config.BackendTypeSoftware: "software"},
+		AlgorithmRouting: map[string]string{AlgAES256GCM: "software"},
 	}
 
 	service, err := NewKMSService(&KMSServiceOptions{
@@ -3651,10 +3512,7 @@ func TestCoveragePush_ParseKeyID_StructuredWithColonsInName(t *testing.T) {
 
 func TestCoveragePush_DefaultRoutingConfig(t *testing.T) {
 	config := DefaultRoutingConfig()
-	assert.True(t, config.FailoverEnabled)
-	assert.Equal(t, 3, config.MaxFailoverAttempts)
 	assert.NotNil(t, config.AlgorithmRouting)
-	assert.NotNil(t, config.BackendTypeRouting)
 }
 
 // =============================================================================

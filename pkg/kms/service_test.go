@@ -5481,10 +5481,8 @@ func TestNewKMSService_MultiBackendWithCustomRoutingConfig(t *testing.T) {
 	require.NoError(t, err)
 
 	routingConfig := &RoutingConfig{
-		DefaultBackend:      "primary",
-		FailoverEnabled:     true,
-		MaxFailoverAttempts: 5,
-		AlgorithmRouting:    map[string]string{AlgAES256GCM: "primary"},
+		DefaultBackend:   "primary",
+		AlgorithmRouting: map[string]string{AlgAES256GCM: "primary"},
 	}
 
 	manager, err := NewKMSService(&KMSServiceOptions{
@@ -6292,7 +6290,6 @@ func TestKMSService_Coverage_MultiBackend_RoutingWithPrefix(t *testing.T) {
 
 	routingConfig := &RoutingConfig{
 		DefaultBackend:   "backend1",
-		FailoverEnabled:  true,
 		AlgorithmRouting: map[string]string{"AES-256-GCM": "backend2"},
 	}
 
