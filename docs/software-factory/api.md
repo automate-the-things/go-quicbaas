@@ -53,9 +53,9 @@ Every operation, route, permission and error mapping is in
 `List` is paged, sorted and searched per
 [List paging, sorting and search](../orchestration/api.md#list-paging-sorting-and-search).
 
-Dedicated transport handlers: rest=yes, grpc=yes, mcp=yes; embedded routes registered: 9; MCP tools registered server-side: 9.
+Dedicated transport handlers: rest=yes, grpc=yes, mcp=yes; embedded routes registered: 9.
 
-MCP tools: `quicbaas_agent_account_create`, `quicbaas_agent_account_delete`, `quicbaas_agent_account_get`, `quicbaas_agent_account_list`, `quicbaas_agent_account_revoke`, `quicbaas_agent_account_rotate`, `quicbaas_agent_account_set_default`, `quicbaas_agent_account_update`, `quicbaas_agent_account_usage`
+MCP tools: derived from the gRPC methods, `quicbaas_account_v1_AccountService_*`.
 
 | SDK method | REST route (transport) | Served? | gRPC | MCP | Embedded | Permission |
 |---|---|---|---|---|---|---|

@@ -1,7 +1,7 @@
 # Extension host and call context
 
-> **Status: NORMATIVE** · Scope: go-quicbaas · Last verified: 2026-12-19
-> Conflicts with this document are defects. Fix them here first.
+> **Status: NORMATIVE** · Last verified: 2026-12-27
+> Planned. Only the parts under [On main](#on-main) exist.
 
 How the host serves a plugin's services, how a plugin reaches the host, and
 how a plugin's front end, secrets and outbound calls are carried. Rows
@@ -19,7 +19,25 @@ capability grant
 the unit runtime contract
 ([native-descriptor/engineering.md](../native-descriptor/engineering.md) §4.7);
 the policy model ([service-policy/engineering.md](../service-policy/engineering.md));
-the cryptographic agility contract (go-xkms `docs/crypto-agility/engineering.md`).
+the cryptographic agility contract (planned in [go-xkms](https://github.com/automate-the-things/go-xkms/blob/main/docs/README.md)).
+
+## On main
+
+- §11: the listener of `pkg/pluginingress`. Nothing in quicbaasd or the node
+  agent uses it yet.
+- §4: `pluginset.NotCompiledError` (`pkg/pluginset`), the answer for an
+  in-process plugin whose build tag is off. Every transport maps it to its
+  unimplemented code.
+- §3: the build tag `quicbaas_plugin_host` (`pkg/pluginhost`) and the
+  configuration key `plugin_host.enabled`, `false` by default, of quicbaasd
+  and of the node agent. With the key set, a build without the tag refuses to
+  start, and a build with it logs a warning that it serves no plugin channel
+  yet. No shipped binary carries the tag.
+- §2: the names a plugin may use are reserved ([Plugin namespace](../plugin-namespace/README.md)).
+
+The plugin channel, the handshake, the proxy, the call context, kinds, change
+feeds, front ends, secret handles, egress, the plugin lifecycle and usage
+reports do not exist. The rest of this page is the contract they are built to.
 
 ## 1. One front door
 
@@ -495,8 +513,8 @@ Secrets (row `plugin-secrets`, plan [3814](../plans/3814.md)):
 
 A plugin instance holds no listener (row `plugin-ingress`, plan
 [3842](../plans/3842.md)). The host holds it: package `pkg/pluginingress`,
-pure Go with no build tag, so quicbaasd and the node agent link the same
-listener.
+pure Go with no build tag, so quicbaasd and the node agent can link the same
+listener. Neither does yet.
 
 - The host opens a TCP or UDP socket on each endpoint (address, port,
   protocol) of the list it is given, and closes an endpoint that leaves the
@@ -505,11 +523,11 @@ listener.
 - Each connection or datagram reaches the handler with the client's address
   and the listener. The handler is given the bytes, never the socket.
 - The rate limit runs in the listener, per client address and per endpoint,
-  before any byte of the client is read: a TCP connection over it is closed,
-  a datagram over it is dropped and counted. An IPv4 client is keyed by its
-  address, an IPv6 client by its /64 prefix. Defaults: 20 new connections a
-  second with a burst of 40, and 200 datagrams a second with a burst of 400.
-  An endpoint keeps a bucket for at most 65536 clients; past that, idle
+  before the handler is called: a TCP connection over it is closed with no
+  byte read, a datagram over it is dropped, and both are counted. An IPv4
+  client is keyed by its address, an IPv6 client by its /64 prefix. Defaults:
+  20 new connections a second with a burst of 40, and 200 datagrams a second
+  with a burst of 400. An endpoint keeps a bucket for at most 65536 clients; past that, idle
   buckets are swept and the rest share one overflow bucket of the same rate.
 - The host also bounds its open connections (4096), the datagrams of one
   endpoint a handler holds at once (1024) and the size of a datagram (65507
@@ -519,7 +537,7 @@ listener.
   listener keeps serving.
 - A port below 1024 needs `CAP_NET_BIND_SERVICE` (or a kernel
   `net.ipv4.ip_unprivileged_port_start` at or below it): without it the list
-  is refused at start with `ErrPrivilegedPort` and nothing is opened.
+  is refused with `ErrPrivilegedPort` and nothing of it is opened.
 - The address of an endpoint is handed in with the list; the package names
   no platform. Under go-trusted-platform it is a service address of its
   `service-vip` or its gateway: the platform routes the address to a node

@@ -258,7 +258,7 @@ anything. A review already running for that pull request finishes normally,
 and every new review dispatch for it uses the chosen seat. The selection
 reports `redispatched: true` when a review by the chosen seat started at once,
 because none was running. See
-[review.md](../sdlc/review.md#the-per-pull-request-override).
+[sdlc/engineering.md](../sdlc/engineering.md#the-per-pull-request-override).
 
 ## Surface
 

@@ -440,7 +440,7 @@ both phases succeed.
 - `docs/cli/seal.md` → superseded by the canonical
   `barrier` verb tree below.
 - `quicbaas barrier` — the operator-facing verb tree that drives the
-  post-init unseal / status / rekey workflow.
+  post-init unseal / status / recovery workflow.
 - `quicbaas ceremony` — the ceremony state-machine driver used after
   Shamir init.
 

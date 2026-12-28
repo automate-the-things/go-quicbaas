@@ -1,54 +1,69 @@
 # SSH — API
 
-> **Status: NORMATIVE** · Last verified: 2026-08-19
-> The capability on every transport, with permissions. Feature folder: `docs/ssh/`.
+> **Status: NORMATIVE** · Last verified: 2026-12-23
+> Every operation on every transport, with its permission. Feature folder: `docs/ssh/`.
 
-## Transport matrix
+REST paths are under `/api/v1/ssh`. The same routes are served under
+`/api/v1/xkms/v1/ssh` for the go-xkms REST client. The gRPC service is
+`quicbaas.ssh.v1.SSHService`; the Unix socket serves the same service. MCP
+tools are derived from the gRPC methods; their names have the prefix
+`quicbaas_ssh_v1_SSHService_`. Embedded calls use the same SDK methods in the
+process. QUIC is the REST route over HTTP/3, on the REST port of a server with TLS (see
+[multiprotocol-api](../multiprotocol-api/architecture.md#quic-sdk-client-only)).
 
-Every row below is derived from source, not from prose. The columns mean:
+| Capability | REST | gRPC method | MCP | SDK (`Security().SSH()`) | Permission |
+|---|---|---|---|---|---|
+| Generate a key | `POST /keys` | `GenerateSSHKey` | `GenerateSSHKey` | `Keys().Generate` | `keys:create` |
+| Import a key | `POST /keys/import` | `ImportSSHKey` | `ImportSSHKey` | `Keys().Import` | `keys:import` |
+| Read a key's metadata | `GET /keys/{scope}/{owner}/{name}` | `GetSSHKey` | `GetSSHKey` | `Keys().Get` | `keys:get` |
+| List keys | `GET /keys` | `ListSSHKeys` | `ListSSHKeys` | `Keys().List` | `keys:list` |
+| Delete a key | `DELETE /keys/{scope}/{owner}/{name}` | `DeleteSSHKey` | `DeleteSSHKey` | `Keys().Delete` | `keys:delete` |
+| Export the public key | `GET /keys/{scope}/{owner}/{name}/public` | `ExportSSHPublicKey` | `ExportSSHPublicKey` | `Keys().ExportPublic` | `keys:get` |
+| Sign a digest | `POST /keys/{scope}/{owner}/{name}/sign` | `SignSSHDigest` | `SignSSHDigest` | `Keys().Signer` | `keys:sign` |
+| Pin a host key | `POST /known-hosts` | `AddSSHKnownHost` | `AddSSHKnownHost` | `KnownHosts().Add` | `keys:create` |
+| List pins | `GET /known-hosts` | `ListSSHKnownHosts` | `ListSSHKnownHosts` | `KnownHosts().List` | `keys:list` |
+| Remove a pin | `DELETE /known-hosts/{host}` | `RemoveSSHKnownHost` | `RemoveSSHKnownHost` | `KnownHosts().Remove` | `keys:delete` |
+| Check a host key | `POST /known-hosts/{host}/verify` | `MISSING` | `MISSING` | `KnownHosts().Verify` (from the list) | `keys:verify` |
+| Add an authorized key | `POST /authorized/keys` | `AddSSHAuthorizedKey` | `AddSSHAuthorizedKey` | `AuthorizedKeys().Add` | `keys:create` |
+| Read an authorized key | `GET /authorized/keys/{scope}/{owner}/{name}` | `MISSING` | `MISSING` | `AuthorizedKeys().Get` (from the list) | `keys:get` |
+| List authorized keys | `GET /authorized/keys` | `ListSSHAuthorizedKeys` | `ListSSHAuthorizedKeys` | `AuthorizedKeys().List` | `keys:list` |
+| Remove an authorized key | `DELETE /authorized/keys/{scope}/{owner}/{name}` | `RemoveSSHAuthorizedKey` | `RemoveSSHAuthorizedKey` | `AuthorizedKeys().Remove` | `keys:delete` |
+| Check an authorized key | `POST /authorized/verify` | `MISSING` | `MISSING` | `AuthorizedKeys().Verify` (from the list) | `keys:verify` |
+| Format an `authorized_keys` line | `POST /authorized` | `EmitSSHAuthorizedKey` | `EmitSSHAuthorizedKey` | `AuthorizedKeys().Emit` | `keys:get` |
 
-- **SDK method** — the method name `sdk/go/client/<pkg>` passes to
-  `transport.Request(ctx, serviceName, "<method>", req)`.
-- **REST route (transport)** — where `sdk/go/transport/rest` sends it.
-- **Served?** — whether that exact method+path pair is registered in the
-  server's route table (`pkg/api/rest/*.go`). A **no** is a live SDK-to-server
-  mismatch, not a documentation gap.
-- **gRPC** — whether `sdk/go/transport/grpc` routes the service through a typed
-  handler. **Unix inherits this column exactly**: the Unix transport is gRPC
-  over `AF_UNIX` and delegates every `Request` to it
-  (`sdk/go/transport/unix/transport.go:114`).
-- **QUIC** is likewise not a separate column: `sdk/go/transport/quic` embeds
-  `*rest.Transport` and swaps only the `http.Client` for an `http3.Transport`
-  (`sdk/go/transport/quic/transport.go:86`), so every QUIC row is its REST row
-  carried over HTTP/3. See the caveat in
-  [../multiprotocol-api/architecture.md](../multiprotocol-api/architecture.md):
-  **no component in this repository serves HTTP/3 today.**
-- **MCP** — whether the SDK routes the service to an MCP tool; the registered
-  server-side tool names are listed above the table.
-- **Embedded** — the `service/method` key registered in
-  `sdk/go/transport/embedded/transport.go`.
-- **Permission** — `resource:action` from
-  `pkg/api/rest/routes_permissions_generated.go`.
+The SDK's checks and `AuthorizedKeys().Get` run in the client from a list, so
+over the SDK they need `keys:list`.
 
-### `quicbaas.SSH` — SDK package `sdk/go/client/ssh`
+## REST Requests and Replies
 
-Dedicated transport handlers: rest=yes, grpc=yes, mcp=derived; embedded routes registered: 14.
+| Endpoint | Fields |
+|---|---|
+| `POST /keys` | `scope`, `owner`, `name`, `algorithm`, `rsa_bits`, `comment`. There is no `backend` field here; gRPC, MCP and embedded calls have it |
+| `POST /keys/import` | `scope`, `owner`, `name`, `comment`, `pem` (base64), `passphrase_b64` |
+| `POST .../sign` | `digest` (base64), `algorithm` |
+| `POST /known-hosts` | `scope`, `owner`, `host`, `public_key` (required), `source`. The fingerprint and algorithm come from the key |
+| `POST /authorized/keys` | `scope`, `owner`, `name`, `line`, `options`, `comment` |
+| `POST /authorized` | `public_key`, `options`, `comment` |
+| `POST /known-hosts/{host}/verify`, `POST /authorized/verify` | `scope`, `owner`, `fingerprint`. An `algorithm` is accepted and not compared |
 
-MCP tools: the tools the node derives from `quicbaas.ssh.v1.SSHService`, one per method (`quicbaas_ssh_v1_SSHService_<Method>`); arguments and results are the gRPC messages in protobuf JSON form, bytes as base64
+Lists reply `{"items": [...]}` and take `scope` and `owner` in the query, as
+`DELETE /known-hosts/{host}` does. A create replies `201` and a delete `204`. The
+host-key check replies `204` when the key matches; the authorized-key check
+replies `200` with the entry.
 
-| SDK method | REST route (transport) | Served? | gRPC | MCP | Embedded | Permission |
-|---|---|---|---|---|---|---|
-| `AddAuthorizedKey` | `POST /api/v1/ssh/authorized/keys` | yes | yes | yes | yes | `keys:create` |
-| `AddKnownHost` | `POST /api/v1/ssh/known-hosts` | yes | yes | yes | yes | `keys:create` |
-| `DeleteKey` | dedicated handler (path not statically recoverable) | ? | yes | yes | yes | — |
-| `EmitAuthorizedKey` | `POST /api/v1/ssh/authorized` | yes | yes | yes | yes | `keys:get` |
-| `ExportPublicKey` | dedicated handler (path not statically recoverable) | ? | yes | yes | yes | — |
-| `GenerateKey` | `POST /api/v1/ssh/keys` | yes | yes | yes | yes | `keys:create` |
-| `GetKey` | dedicated handler (path not statically recoverable) | ? | yes | yes | yes | — |
-| `ImportKey` | `POST /api/v1/ssh/keys/import` | yes | yes | yes | yes | `keys:import` |
-| `ListAuthorizedKeys` | `GET /api/v1/ssh/authorized/keys` | yes | yes | yes | yes | `keys:list` |
-| `ListKeys` | `GET /api/v1/ssh/keys` | yes | yes | yes | yes | `keys:list` |
-| `ListKnownHosts` | `GET /api/v1/ssh/known-hosts` | yes | yes | yes | yes | `keys:list` |
-| `RemoveAuthorizedKey` | dedicated handler (path not statically recoverable) | ? | yes | yes | yes | — |
-| `RemoveKnownHost` | dedicated handler (path not statically recoverable) | ? | yes | yes | yes | — |
+## Errors
 
+| Status | Condition |
+|---|---|
+| 400 | Invalid request, or an algorithm that does not fit the key |
+| 404 | No such key, pin or entry |
+| 409 | The host key differs from the pin; the body has `expected` and `received` |
+| 409 | The pin or entry exists already, or another owner has a `tenant` key of that name |
+| 500 | Any other failure |
+| 503 | The server has no SSH key store |
+
+gRPC replies `Unavailable` when there is no key store, and `InvalidArgument` for
+a missing digest, an undecodable passphrase or an algorithm that does not fit.
+For a missing or duplicate item it replies `NotFound` or `AlreadyExists` when the
+keys are on a remote go-xkms server (`xkms.url`), and `Internal` when they are in
+the local store.

@@ -79,7 +79,7 @@ the thing that issues tokens has not started.
 
 - **Per-tenant barrier initialisation** is not part of first boot. See
   [`../multi-tenancy/cli.md`](../multi-tenancy/cli.md).
-- **Ongoing barrier operations** — unseal, seal, rekey, recovery — are
+- **Ongoing barrier operations** — unseal, seal, recovery — are
   [`../barrier/api.md`](../barrier/api.md). Bootstrap is the one-time path.
 - **Certificate issuance in normal operation** is
   [`../certificate-authority/api.md`](../certificate-authority/api.md);
