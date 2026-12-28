@@ -10,7 +10,8 @@
 # with SealBarrier == nil and qrdb's fail-closed kv tenant service rejects
 # every per-tenant barrier verb with tenant.ErrBarrierNotEnabled. This config
 # enables the system seal barrier (seal.strategy auto with no seal credential:
-# the node boots sealed and the harness initialises it over the API)
+# node-entrypoint.sh runs quicbaasd init on the empty data directory, the node
+# boots sealed and the harness unseals it over the API)
 # so the per-tenant barrier surface is live. The node data dir (/data) also
 # gives the embedded qrdb node its auto-provisioned default volume pool, so
 # the FULL cryptographic strategy matrix (passphrase + shamir) runs — not
@@ -19,7 +20,8 @@
 # The daemon runs `quicbaasd start` (standalone, no Raft) with the shared
 # cluster's test-node1 hostname + generated cert material
 # (test/integration/certfixture) so the helpers package defaults (endpoints,
-# PIV admin cert, integration CA key) apply unchanged.
+# integration CA) apply unchanged. The administrator is the one init made:
+# the runner reads its certificate and key from the tenantbarrier-admin volume.
 
 logging:
   level: debug
@@ -71,8 +73,9 @@ storage:
   backend: pebble
 
 # Seal/barrier: THE reason this config exists. Under seal.strategy auto with
-# no TPM the node boots sealed; the harness (unsealSystemBarrier) initialises
-# it over REST. A node reads no seal credential. With the seal subsystem live, the embedded qrdb node accepts per-tenant barrier
+# no TPM the node boots sealed; node-entrypoint.sh has initialised the barrier
+# and the harness (unsealSystemBarrier) unseals it over REST. A node reads no
+# seal credential. With the seal subsystem live, the embedded qrdb node accepts per-tenant barrier
 # init/unseal/unseal-share/seal/status.
 seal:
   enabled: true

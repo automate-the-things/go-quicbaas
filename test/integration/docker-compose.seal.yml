@@ -124,10 +124,15 @@ services:
       - QUICBAAS_SERVER_HOST=0.0.0.0
       # Sealed-window listeners default to loopback; this opts in so remote Shamir officers can reach them.
       - QUICBAAS_SERVER_SEALED_BIND_HOST=0.0.0.0
-      # System barrier: seal.strategy auto and no seal credential; with no TPM the
-      # node boots sealed and the make target initialises it over the API.
+      # Read by node-entrypoint.sh, which initialises an empty data directory with it
+      # and removes it from the daemon's environment. The daemon reads no seal
+      # credential: under seal.strategy auto with no TPM it boots sealed, and the
+      # make target unseals it over the API.
+      - QUICBAAS_TEST_SEAL_PASSPHRASE=tenantbarrier-integration-test-passphrase
     volumes:
       - tenantbarrier-data:/data
+      # The administrator "quicbaasd init" made, shared with the test runner alone.
+      - tenantbarrier-admin:/data/admin
       - ./quicbaas-tenantbarrier.yaml:/etc/quicbaas/quicbaas.yaml:ro
       - ./certs:/etc/quicbaas/certs:ro
       # Unix socket directory, shared with the test container for the CLI's Unix transport.
@@ -170,9 +175,13 @@ services:
       # The single seal-enabled node; NODE2 and NODE3 unset make a one-node deployment.
       - QUICBAAS_NODE1_URL=https://test-node1:8080
       - QUICBAAS_NODE1_GRPC=test-node1:50051
-      # The passphrase the harness initialises and unseals the node's system
-      # barrier with over the API (helpers.SealPassphraseEnv); the node reads none.
+      # The passphrase the harness unseals the node's system barrier with over the
+      # API (helpers.SealPassphraseEnv); the daemon reads none.
       - QUICBAAS_TEST_SEAL_PASSPHRASE=tenantbarrier-integration-test-passphrase
+      # The administrator the node's init made. A standalone node trusts its own
+      # platform authority for login, so it refuses the fixture admin certificate.
+      - QUICBAAS_TEST_PIV_CERT=/etc/quicbaas/admin/admin.crt
+      - QUICBAAS_TEST_PIV_KEY=/etc/quicbaas/admin/admin.key
       # The CLI built into the test image, run by the cli package's runner.
       - QUICBAAS_BINARY=/workspace/go-quicbaas/bin/quicbaas
       # QUIC (HTTP/3 on the REST port) joins the CLI transport matrix.
@@ -188,6 +197,8 @@ services:
     volumes:
       # PIV and mTLS fixture bundle, with the fixture CA under ca-keystore/.
       - ./certs:/etc/quicbaas/certs
+      # admin.crt and admin.key of the node's init, readable by their owner (root) only.
+      - tenantbarrier-admin:/etc/quicbaas/admin:ro
       # The node's Unix socket directory.
       - tenantbarrier-sockets:/var/run/quicbaas
     working_dir: /workspace/go-quicbaas
@@ -210,6 +221,7 @@ networks:
 
 volumes:
   tenantbarrier-data:
+  tenantbarrier-admin:
   tenantbarrier-sockets:
 
 # Module fetch credentials for the image builds.
