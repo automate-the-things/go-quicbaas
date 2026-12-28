@@ -18,6 +18,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"slices"
 	"strings"
 	"sync"
@@ -429,6 +430,66 @@ func TestEventForwarder_UnansweredEventsAreResentAfterReconnect(t *testing.T) {
 		t.Fatalf("second stream received %v, want %v", got, want)
 	}
 	x.assertDrops(t, 0)
+}
+
+// failedSendStream is a stream whose first Send fails with sendErr. Recv
+// returns recvErr, but not before that Send.
+type failedSendStream struct {
+	pb.OrchestratorService_PushEventsClient
+
+	sendErr error
+	recvErr error
+	failed  chan struct{}
+}
+
+func (s *failedSendStream) Send(*pb.PushEventRequest) error {
+	close(s.failed)
+	return s.sendErr
+}
+
+func (s *failedSendStream) Recv() (*pb.PushEventAck, error) {
+	<-s.failed
+	return nil, s.recvErr
+}
+
+// TestEventForwarder_FailedSendReportsWhyTheStreamEnded asserts that the error
+// of a stream on which a send failed holds the send error and the error the
+// stream ended with. An io.EOF is a regular end and is not reported.
+func TestEventForwarder_FailedSendReportsWhyTheStreamEnded(t *testing.T) {
+	errSend := errors.New("transport is closing")
+	errRecv := errors.New("control plane is going away")
+
+	for _, tc := range []struct {
+		name    string
+		recvErr error
+		want    string
+	}{
+		{"the stream ended with an error", errRecv, "send: transport is closing\nrecv: control plane is going away"},
+		{"the stream ended regularly", io.EOF, "send: transport is closing"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newTestForwarder(t, EventForwarderConfig{})
+			observe(f, "s1", "one")
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+
+			err := f.newStream(ctx, &failedSendStream{
+				sendErr: errSend,
+				recvErr: tc.recvErr,
+				failed:  make(chan struct{}),
+			}).pump(ctx)
+
+			if !errors.Is(err, errSend) {
+				t.Fatalf("pump() = %v, want the send error in it", err)
+			}
+			if got, want := errors.Is(err, errRecv), tc.recvErr == errRecv; got != want {
+				t.Fatalf("pump() = %v: holds the receive error = %t, want %t", err, got, want)
+			}
+			if err.Error() != tc.want {
+				t.Fatalf("pump() = %q, want %q", err, tc.want)
+			}
+		})
+	}
 }
 
 // TestEventForwarder_UnsendableEventIsRefusedOnTheNode asserts that an event

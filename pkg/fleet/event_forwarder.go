@@ -585,9 +585,12 @@ func (st *forwarderStream) pump(ctx context.Context) error {
 	}
 
 	// A failed Send means the stream has ended. The acks that arrived before
-	// its end still count.
+	// its end still count, and the receiver knows why it ended.
 	select {
-	case <-st.recvErr:
+	case recvErr := <-st.recvErr:
+		if !errors.Is(recvErr, io.EOF) {
+			err = errors.Join(err, &OpError{Op: "recv", Cause: recvErr})
+		}
 	case <-ctx.Done():
 	}
 	st.handleReceived()
