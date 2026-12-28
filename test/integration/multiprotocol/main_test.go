@@ -111,10 +111,10 @@ func runWithDaemon(m *testing.M) int {
 
 // startDaemon writes the fixture certificates to certsDir (or adopts the set
 // already there) and starts quicbaasd with every transport on, on a fresh data
-// dir under root, with extraConfig appended to its configuration. No
-// `quicbaasd init` runs: first boot happens in start, which issues the system
-// admin's certificate from the platform's own CA and writes it under the data
-// dir (adminCertPath). A non-nil daemon is returned whenever the process was
+// dir under root, with extraConfig appended to its configuration. initDataDir
+// runs `quicbaasd init` before the first start: it initialises the barrier,
+// issues the system admin's certificate from the platform's own CA and writes
+// it under the data dir (adminCertPath). A non-nil daemon is returned whenever the process was
 // started, so the caller can stop it and print its log even when readiness
 // failed.
 func startDaemon(root, certsDir, extraConfig string) (*daemon, error) {
@@ -163,6 +163,10 @@ func startDaemon(root, certsDir, extraConfig string) (*daemon, error) {
 		return nil, fmt.Errorf("write config: %w", err)
 	}
 
+	if err := d.initDataDir(ctx, binary, cfgPath); err != nil {
+		return nil, err
+	}
+
 	logFile, err := os.Create(d.logPath)
 	if err != nil {
 		return nil, fmt.Errorf("daemon log: %w", err)
@@ -203,7 +207,35 @@ func startDaemon(root, certsDir, extraConfig string) (*daemon, error) {
 	return d, nil
 }
 
-// adminCertPath and adminKeyPath are the system admin's credential: first boot
+// initDataDir runs `quicbaasd init` on the empty data dir with the daemon's own
+// configuration and environment. A barrier cannot be initialised over the API,
+// so a node that never ran init stays sealed. The output can hold credentials:
+// only its error line is reported.
+func (d *daemon) initDataDir(ctx context.Context, binary, cfgPath string) error {
+	cmd := exec.CommandContext(ctx, binary, // #nosec G204 -- test-built args
+		"init",
+		"--config", cfgPath,
+		"--data-dir", d.dataDir,
+		"--barrier-strategy", "passphrase",
+		"--so-pin", "12345678",
+		"--user-pin", "87654321",
+		"--passphrase", barrierPassphrase,
+	)
+	cmd.Env = daemonEnv(d, d.dataDir)
+	out, err := cmd.CombinedOutput()
+	if err == nil {
+		return nil
+	}
+	detail := "no error line"
+	for _, line := range strings.Split(string(out), "\n") {
+		if strings.HasPrefix(line, "Error: ") {
+			detail = line
+		}
+	}
+	return fmt.Errorf("quicbaasd init on %s: %w: %s", d.dataDir, err, detail)
+}
+
+// adminCertPath and adminKeyPath are the system admin's credential: init
 // issues it from the platform's own CA and writes it under the data dir. An
 // account is identified only by a certificate the platform issued, so a
 // fixture CA certificate cannot stand in for it.
@@ -367,7 +399,7 @@ func (d *daemon) waitReady(ctx context.Context) error {
 	}
 }
 
-// unsealBarrier initialises and unseals the daemon's system barrier over the
+// unsealBarrier unseals the daemon's system barrier over the
 // API, as an operator does for a node without a TPM: until then the daemon
 // serves only the barrier surface and is not ready. It stops at once when the
 // daemon exits.
