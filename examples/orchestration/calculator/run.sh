@@ -151,7 +151,7 @@ cleanup() {
   echo ""
   if [ -n "$SERVER_PID" ] && kill -0 "$SERVER_PID" 2>/dev/null; then
     echo "Stopping server (PID $SERVER_PID)..."
-    kill "$SERVER_PID" 2>/dev/null
+    kill "$SERVER_PID" 2>/dev/null || true
     wait "$SERVER_PID" 2>/dev/null || true
   fi
   pkill -P "$SERVER_PID" 2>/dev/null || true
@@ -477,23 +477,23 @@ else
 fi
 echo ""
 
-# Show full audit trail
+# Show full audit trail. A search that finds nothing does not end the script.
 echo "=== Orchestration Audit Trail ==="
-grep "orchestration: \[" "$SCRIPT_DIR/server.log" 2>/dev/null | sed 's/.*orchestration: \[/  [/' | sed 's/","component.*//'
+{ grep "orchestration: \[" "$SCRIPT_DIR/server.log" 2>/dev/null || true; } | sed 's/.*orchestration: \[/  [/' | sed 's/","component.*//'
 echo ""
 
 # Show errors/warnings
-ERRORS=$(grep "WARN" "$SCRIPT_DIR/server.log" 2>/dev/null | grep -v "TLS.*SNI" | sed 's/.*"msg":"/  /' | sed 's/","component.*//')
+ERRORS=$({ grep "WARN" "$SCRIPT_DIR/server.log" 2>/dev/null || true; } | { grep -v "TLS.*SNI" || true; } | sed 's/.*"msg":"/  /' | sed 's/","component.*//')
 if [ -n "$ERRORS" ]; then
   echo "=== Warnings ==="
   echo "$ERRORS"
   echo ""
 fi
 
-# Show generated files
+# Show the first generated files. sed reads the whole list, so find is never cut off.
 if [ -d "$WORKSPACE_PATH" ] && [ "$(ls -A "$WORKSPACE_PATH" 2>/dev/null)" ]; then
   echo "=== Generated files in $WORKSPACE_PATH ==="
-  find "$WORKSPACE_PATH" -type f -printf "  %p (%s bytes)\n" | head -20
+  find "$WORKSPACE_PATH" -type f -printf "  %p (%s bytes)\n" | sed -n '1,20p'
 else
   echo "No output files generated in $WORKSPACE_PATH"
 fi
