@@ -1880,6 +1880,15 @@ func TestHandleKMSError(t *testing.T) {
 			expectedStatus: http.StatusServiceUnavailable,
 		},
 		{
+			name: "ErrNotImplemented returns 501",
+			err: &errors.QBError{
+				Code: errors.ErrNotImplemented,
+				Op:   "test",
+				Err:  stderrors.New("not implemented"),
+			},
+			expectedStatus: http.StatusNotImplemented,
+		},
+		{
 			name: "ErrInternal returns 500",
 			err: &errors.QBError{
 				Code: errors.ErrInternal,
