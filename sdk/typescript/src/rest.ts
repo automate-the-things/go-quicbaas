@@ -7012,6 +7012,27 @@ export class RestCeremonyClient implements CeremonyClient {
 // RestClusterClient — go-qrdb's membership routes and /api/v1/cluster/migrate.
 // ---------------------------------------------------------------------------
 
+// ClusterMembershipReply is a membership reply before it is checked: a failed
+// change says why in message or error.
+type ClusterMembershipReply = Partial<ClusterMembershipResponse> & { message?: string; error?: string };
+
+// requireMembershipOk returns the reply of a membership change that reports
+// success. A missing reply and any status other than ok throw: a change that
+// did not happen must not read as done.
+function requireMembershipOk(
+  call: string,
+  reply: ClusterMembershipReply | null | undefined,
+): ClusterMembershipResponse {
+  if (reply?.status === 'ok') {
+    return { ...reply, status: reply.status };
+  }
+  const reason =
+    reply?.message ||
+    reply?.error ||
+    (reply?.status ? `status ${reply.status}` : 'the reply has no status');
+  throw new APIError(200, `${call} did not report success: ${reason}`);
+}
+
 // RestClusterClient implements ClusterClient. Every call goes through the
 // shared FetchHelper, so the bearer token is attached (a raw fetch() would
 // omit it and 401).
@@ -7047,18 +7068,20 @@ export class RestClusterClient implements ClusterClient {
 
   // Maps to POST /membership/add.
   async addMember(req: ClusterAddMemberRequest): Promise<ClusterMembershipResponse> {
-    return this.http.fetchJSON<ClusterMembershipResponse>('/membership/add', {
+    const resp = await this.http.fetchJSON<ClusterMembershipReply | undefined>('/membership/add', {
       method: 'POST',
       body: JSON.stringify(req),
     });
+    return requireMembershipOk('addMember', resp);
   }
 
   // Maps to POST /membership/remove.
   async removeMember(req: ClusterRemoveMemberRequest): Promise<ClusterMembershipResponse> {
-    return this.http.fetchJSON<ClusterMembershipResponse>('/membership/remove', {
+    const resp = await this.http.fetchJSON<ClusterMembershipReply | undefined>('/membership/remove', {
       method: 'POST',
       body: JSON.stringify(req),
     });
+    return requireMembershipOk('removeMember', resp);
   }
 
   // Maps to POST /api/v1/cluster/migrate/.

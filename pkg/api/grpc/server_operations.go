@@ -94,7 +94,9 @@ func (s *Server) GetMigrationProgress(ctx context.Context, req *pb.GetMigrationP
 	}, nil
 }
 
-// ReplaceNode replaces a failed node in the cluster.
+// ReplaceNode checks a node replacement request and passes it to the service,
+// which refuses it: the call answers Unimplemented and no membership changes.
+// Add the new member and then remove the old one with the membership calls.
 func (s *Server) ReplaceNode(ctx context.Context, req *pb.ReplaceNodeRequest) (*pb.ReplaceNodeResponse, error) {
 	if req == nil {
 		return nil, status.Error(codes.InvalidArgument, "request is nil")

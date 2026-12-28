@@ -33,7 +33,10 @@ import (
 // Node Management Handlers
 // =============================================================================
 
-// HandleReplaceNode replaces a failed node with a new node
+// HandleReplaceNode checks a node replacement request and passes it to the
+// service, which refuses it as not implemented: the answer is 501 and no
+// membership changes. Add the new member with POST /membership/add and then
+// remove the old one with POST /membership/remove.
 // PUT /api/v1/cluster/nodes/{nodeId}/replace.
 func (s *Server) HandleReplaceNode(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
@@ -93,8 +96,8 @@ func (s *Server) HandleReplaceNode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// The service replaces the node on the platform shard only, as the gRPC
-	// ReplaceNode handler does; the replacement's member identity goes with it.
+	// The request names the platform shard, as the gRPC ReplaceNode handler's
+	// does; the replacement's member identity goes with it.
 	shardID := shards.PlatformShardID
 	serviceResp, err := s.service.ReplaceNode(ctx, &service.ReplaceNodeRequest{
 		ShardID:    shardID,

@@ -4642,7 +4642,10 @@ func (o *operationsService) GetMigrationProgress(ctx context.Context, req *GetMi
 	}, nil
 }
 
-func (o *operationsService) ReplaceNode(ctx context.Context, req *ReplaceNodeRequest) (*ReplaceNodeResponse, error) {
+// ReplaceNode refuses every valid request with ErrNotImplemented: it changes no
+// membership and starts no job, because a job that never runs would tell an
+// operator that the old node can be taken down.
+func (o *operationsService) ReplaceNode(_ context.Context, req *ReplaceNodeRequest) (*ReplaceNodeResponse, error) {
 	if req == nil {
 		return nil, &errors.QBError{
 			Code: errors.ErrInvalidInput,
@@ -4651,45 +4654,8 @@ func (o *operationsService) ReplaceNode(ctx context.Context, req *ReplaceNodeReq
 		}
 	}
 
-	// Generate unique job ID
-	jobID := fmt.Sprintf("replace-%s", uuid.New().String())
-
-	// Create job entry
-	job := &operationJob{
-		ID:        jobID,
-		Type:      "replacement",
-		Status:    "initiated",
-		Progress:  0.0,
-		StartTime: time.Now(),
-	}
-
-	o.jobsMu.Lock()
-	o.jobs[jobID] = job
-	o.jobsMu.Unlock()
-
-	// Log the operation
-	if o.svc.logger != nil {
-		o.svc.logger.WithFields(map[string]interface{}{
-			"job_id":      jobID,
-			"shard_id":    req.ShardID,
-			"old_node_id": req.OldNodeID,
-			"new_node_id": req.NewNodeID,
-			"new_address": req.NewAddress,
-			"identity":    req.Identity,
-		}).Info("Node replacement initiated")
-	}
-
-	// In production, this would:
-	// 1. Add new node to cluster
-	// 2. Initiate data sync from old node
-	// 3. Wait for sync completion
-	// 4. Update routing tables
-	// 5. Remove old node
-
-	return &ReplaceNodeResponse{
-		JobID:  jobID,
-		Status: "initiated",
-	}, nil
+	return nil, NewError(errors.ErrNotImplemented, "service.ReplaceNode",
+		"node replacement is not implemented and the membership was not changed; on every shard the old node holds, add the new member and then remove the old one with the membership calls")
 }
 
 func (o *operationsService) UpgradeNode(ctx context.Context, req *UpgradeNodeRequest) (*UpgradeNodeResponse, error) {

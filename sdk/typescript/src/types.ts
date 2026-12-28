@@ -3055,6 +3055,10 @@ export interface BootstrapBundleResponse {
 // POST /membership/{add,remove}. The types below mirror go-qrdb's wire
 // shapes; ids are numbers and every route needs a bearer whose role holds
 // the matching admin permission (admin:status for GET /status).
+//
+// The client hands ids on as the JSON parser gives them: an id above 2^53 is
+// not exact as a number, in a reply or in a request. The keys of nodes are
+// strings and stay exact.
 
 // ClusterShardHealth is a shard's health as go-quicraft reports it.
 export type ClusterShardHealth =
@@ -3150,7 +3154,8 @@ export interface ClusterRemoveMemberRequest {
   replica_id: number;
 }
 
-// ClusterMembershipResponse is the 200 body of both membership routes.
+// ClusterMembershipResponse is the 200 body of both membership routes. The
+// client returns it only when status is ok and throws APIError otherwise.
 export interface ClusterMembershipResponse {
   status: string;
 }

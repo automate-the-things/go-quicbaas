@@ -812,7 +812,7 @@ func (r *ToolRegistry) registerTools() {
 
 	r.addTool(ToolDefinition{
 		Name:        "quicbaas_replace_node",
-		Description: "Replace a failed node",
+		Description: "Not implemented: always returns an error and changes no membership. To replace a node, add the new member with qrdb_add_member and then remove the old one with qrdb_remove_member, on every shard the old node holds",
 		InputSchema: map[string]interface{}{
 			"type": "object",
 			"properties": map[string]interface{}{
@@ -2843,6 +2843,8 @@ func (r *ToolRegistry) executeMigrationProgress(ctx context.Context, args map[st
 	return marshalResult(resp)
 }
 
+// executeReplaceNode returns the service's refusal: node replacement is not
+// implemented.
 func (r *ToolRegistry) executeReplaceNode(ctx context.Context, args map[string]interface{}) (interface{}, error) {
 	req := &service.ReplaceNodeRequest{
 		ShardID:    getUint64(args, "shardID"),
