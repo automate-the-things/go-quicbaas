@@ -1,9 +1,9 @@
 <html>
 
 <head>
+<base href="https://docs.oasis-open.org/mqtt/mqtt/v3.1.1/errata01/os/mqtt-v3.1.1-errata01-os-complete.html">
 <meta http-equiv=Content-Type content="text/html; charset=windows-1252">
 <meta name=Generator content="Microsoft Word 14 (filtered)">
-<base href="https://docs.oasis-open.org/mqtt/mqtt/v3.1.1/os/mqtt-v3.1.1-os.html">
 <title>MQTT Version 3.1.1</title>
 <style>
 <!--
@@ -40,7 +40,7 @@
 	panose-1:2 1 6 0 3 1 1 1 1 1;}
 @font-face
 	{font-family:PMingLiU;
-	panose-1:2 1 6 1 0 1 1 1 1 1;}
+	panose-1:2 2 5 0 0 0 0 0 0 0;}
 @font-face
 	{font-family:"MS Gothic";
 	panose-1:2 11 6 9 7 2 5 8 2 4;}
@@ -49,10 +49,10 @@
 	panose-1:2 11 6 0 0 1 1 1 1 1;}
 @font-face
 	{font-family:SimHei;
-	panose-1:2 1 6 0 3 1 1 1 1 1;}
+	panose-1:2 1 6 9 6 1 1 1 1 1;}
 @font-face
 	{font-family:MingLiU;
-	panose-1:2 1 6 9 0 1 1 1 1 1;}
+	panose-1:2 2 5 9 0 0 0 0 0 0;}
 @font-face
 	{font-family:Mincho;
 	panose-1:2 2 6 9 4 3 5 8 3 5;}
@@ -70,34 +70,34 @@
 	panose-1:2 11 3 4 2 2 2 2 2 4;}
 @font-face
 	{font-family:Mangal;
-	panose-1:0 0 4 0 0 0 0 0 0 0;}
+	panose-1:2 4 5 3 5 2 3 3 2 2;}
 @font-face
 	{font-family:Latha;
-	panose-1:2 0 4 0 0 0 0 0 0 0;}
+	panose-1:2 11 6 4 2 2 2 2 2 4;}
 @font-face
 	{font-family:Sylfaen;
 	panose-1:1 10 5 2 5 3 6 3 3 3;}
 @font-face
 	{font-family:Vrinda;
-	panose-1:1 1 6 0 1 1 1 1 1 1;}
+	panose-1:2 11 5 2 4 2 4 2 2 3;}
 @font-face
 	{font-family:Raavi;
-	panose-1:2 0 5 0 0 0 0 0 0 0;}
+	panose-1:2 11 5 2 4 2 4 2 2 3;}
 @font-face
 	{font-family:Shruti;
-	panose-1:2 0 5 0 0 0 0 0 0 0;}
+	panose-1:2 11 5 2 4 2 4 2 2 3;}
 @font-face
 	{font-family:Sendnya;
 	panose-1:0 0 4 0 0 0 0 0 0 0;}
 @font-face
 	{font-family:Gautami;
-	panose-1:2 0 5 0 0 0 0 0 0 0;}
+	panose-1:2 11 5 2 4 2 4 2 2 3;}
 @font-face
 	{font-family:Tunga;
-	panose-1:0 0 4 0 0 0 0 0 0 0;}
+	panose-1:2 11 5 2 4 2 4 2 2 3;}
 @font-face
 	{font-family:"Estrangelo Edessa";
-	panose-1:0 0 0 0 0 0 0 0 0 0;}
+	panose-1:3 8 6 0 0 0 0 0 0 0;}
 @font-face
 	{font-family:"Cambria Math";
 	panose-1:2 4 5 3 5 4 6 3 2 4;}
@@ -114,13 +114,17 @@
 	{font-family:Tahoma;
 	panose-1:2 11 6 4 3 5 4 4 2 4;}
 @font-face
-	{font-family:MingLiU-ExtB;}
+	{font-family:Consolas;
+	panose-1:2 11 6 9 2 2 4 3 2 4;}
+@font-face
+	{font-family:"\@Arial Unicode MS";
+	panose-1:2 11 6 4 2 2 2 2 2 4;}
+@font-face
+	{font-family:MingLiU-ExtB;
+	panose-1:2 2 5 0 0 0 0 0 0 0;}
 @font-face
 	{font-family:Verdana;
 	panose-1:2 11 6 4 3 5 4 4 2 4;}
-@font-face
-	{font-family:Consolas;
-	panose-1:2 11 6 9 2 2 4 3 2 4;}
 @font-face
 	{font-family:NimbusSanL-Regu;
 	panose-1:0 0 0 0 0 0 0 0 0 0;}
@@ -128,8 +132,344 @@
 	{font-family:Marlett;
 	panose-1:0 0 0 0 0 0 0 0 0 0;}
 @font-face
+	{font-family:"\@Batang";
+	panose-1:2 3 6 0 0 1 1 1 1 1;}
+@font-face
+	{font-family:BatangChe;
+	panose-1:2 3 6 9 0 1 1 1 1 1;}
+@font-face
+	{font-family:"\@BatangChe";
+	panose-1:2 3 6 9 0 1 1 1 1 1;}
+@font-face
+	{font-family:Gungsuh;
+	panose-1:2 3 6 0 0 1 1 1 1 1;}
+@font-face
+	{font-family:"\@Gungsuh";
+	panose-1:2 3 6 0 0 1 1 1 1 1;}
+@font-face
+	{font-family:GungsuhChe;
+	panose-1:2 3 6 9 0 1 1 1 1 1;}
+@font-face
+	{font-family:"\@GungsuhChe";
+	panose-1:2 3 6 9 0 1 1 1 1 1;}
+@font-face
+	{font-family:DaunPenh;
+	panose-1:1 1 1 1 1 1 1 1 1 1;}
+@font-face
+	{font-family:DokChampa;
+	panose-1:2 11 6 4 2 2 2 2 2 4;}
+@font-face
+	{font-family:Euphemia;
+	panose-1:2 11 5 3 4 1 2 2 1 4;}
+@font-face
+	{font-family:Vani;
+	panose-1:2 11 5 2 4 2 4 2 2 3;}
+@font-face
+	{font-family:"\@Gulim";
+	panose-1:2 11 6 0 0 1 1 1 1 1;}
+@font-face
+	{font-family:GulimChe;
+	panose-1:2 11 6 9 0 1 1 1 1 1;}
+@font-face
+	{font-family:"\@GulimChe";
+	panose-1:2 11 6 9 0 1 1 1 1 1;}
+@font-face
+	{font-family:"\@Dotum";
+	panose-1:2 11 6 0 0 1 1 1 1 1;}
+@font-face
+	{font-family:DotumChe;
+	panose-1:2 11 6 9 0 1 1 1 1 1;}
+@font-face
+	{font-family:"\@DotumChe";
+	panose-1:2 11 6 9 0 1 1 1 1 1;}
+@font-face
+	{font-family:Impact;
+	panose-1:2 11 8 6 3 9 2 5 2 4;}
+@font-face
+	{font-family:"Iskoola Pota";
+	panose-1:2 11 5 2 4 2 4 2 2 3;}
+@font-face
+	{font-family:Kalinga;
+	panose-1:2 11 5 2 4 2 4 2 2 3;}
+@font-face
+	{font-family:Kartika;
+	panose-1:2 2 5 3 3 4 4 6 2 3;}
+@font-face
+	{font-family:"Khmer UI";
+	panose-1:2 11 5 2 4 2 4 2 2 3;}
+@font-face
+	{font-family:"Lao UI";
+	panose-1:2 11 5 2 4 2 4 2 2 3;}
+@font-face
 	{font-family:"Lucida Console";
 	panose-1:2 11 6 9 4 5 4 2 2 4;}
+@font-face
+	{font-family:"Malgun Gothic";
+	panose-1:2 11 5 3 2 0 0 2 0 4;}
+@font-face
+	{font-family:"\@Malgun Gothic";
+	panose-1:2 11 5 3 2 0 0 2 0 4;}
+@font-face
+	{font-family:Meiryo;
+	panose-1:2 11 6 4 3 5 4 4 2 4;}
+@font-face
+	{font-family:"\@Meiryo";
+	panose-1:2 11 6 4 3 5 4 4 2 4;}
+@font-face
+	{font-family:"Meiryo UI";
+	panose-1:2 11 6 4 3 5 4 4 2 4;}
+@font-face
+	{font-family:"\@Meiryo UI";
+	panose-1:2 11 6 4 3 5 4 4 2 4;}
+@font-face
+	{font-family:"Microsoft Himalaya";
+	panose-1:1 1 1 0 1 1 1 1 1 1;}
+@font-face
+	{font-family:"Microsoft JhengHei";
+	panose-1:2 11 6 4 3 5 4 4 2 4;}
+@font-face
+	{font-family:"\@Microsoft JhengHei";
+	panose-1:2 11 6 4 3 5 4 4 2 4;}
+@font-face
+	{font-family:"Microsoft YaHei";
+	panose-1:2 11 5 3 2 2 4 2 2 4;}
+@font-face
+	{font-family:"\@Microsoft YaHei";
+	panose-1:2 11 5 3 2 2 4 2 2 4;}
+@font-face
+	{font-family:"\@MingLiU";
+	panose-1:2 2 5 9 0 0 0 0 0 0;}
+@font-face
+	{font-family:"\@PMingLiU";
+	panose-1:2 2 5 0 0 0 0 0 0 0;}
+@font-face
+	{font-family:MingLiU_HKSCS;
+	panose-1:2 2 5 0 0 0 0 0 0 0;}
+@font-face
+	{font-family:"\@MingLiU_HKSCS";
+	panose-1:2 2 5 0 0 0 0 0 0 0;}
+@font-face
+	{font-family:"\@MingLiU-ExtB";
+	panose-1:2 2 5 0 0 0 0 0 0 0;}
+@font-face
+	{font-family:PMingLiU-ExtB;
+	panose-1:2 2 5 0 0 0 0 0 0 0;}
+@font-face
+	{font-family:"\@PMingLiU-ExtB";
+	panose-1:2 2 5 0 0 0 0 0 0 0;}
+@font-face
+	{font-family:MingLiU_HKSCS-ExtB;
+	panose-1:2 2 5 0 0 0 0 0 0 0;}
+@font-face
+	{font-family:"\@MingLiU_HKSCS-ExtB";
+	panose-1:2 2 5 0 0 0 0 0 0 0;}
+@font-face
+	{font-family:"Mongolian Baiti";
+	panose-1:3 0 5 0 0 0 0 0 0 0;}
+@font-face
+	{font-family:"\@MS Gothic";
+	panose-1:2 11 6 9 7 2 5 8 2 4;}
+@font-face
+	{font-family:"MS PGothic";
+	panose-1:2 11 6 0 7 2 5 8 2 4;}
+@font-face
+	{font-family:"\@MS PGothic";
+	panose-1:2 11 6 0 7 2 5 8 2 4;}
+@font-face
+	{font-family:"MS UI Gothic";
+	panose-1:2 11 6 0 7 2 5 8 2 4;}
+@font-face
+	{font-family:"\@MS UI Gothic";
+	panose-1:2 11 6 0 7 2 5 8 2 4;}
+@font-face
+	{font-family:"\@MS Mincho";
+	panose-1:2 2 6 9 4 2 5 8 3 4;}
+@font-face
+	{font-family:"MS PMincho";
+	panose-1:2 2 6 0 4 2 5 8 3 4;}
+@font-face
+	{font-family:"\@MS PMincho";
+	panose-1:2 2 6 0 4 2 5 8 3 4;}
+@font-face
+	{font-family:"MV Boli";
+	panose-1:2 0 5 0 3 2 0 9 0 0;}
+@font-face
+	{font-family:"Microsoft New Tai Lue";
+	panose-1:2 11 5 2 4 2 4 2 2 3;}
+@font-face
+	{font-family:Nyala;
+	panose-1:2 0 5 4 7 3 0 2 0 3;}
+@font-face
+	{font-family:"Microsoft PhagsPa";
+	panose-1:2 11 5 2 4 2 4 2 2 3;}
+@font-face
+	{font-family:"Plantagenet Cherokee";
+	panose-1:2 2 6 2 7 1 0 0 0 0;}
+@font-face
+	{font-family:"Segoe Script";
+	panose-1:2 11 5 4 2 0 0 0 0 3;}
+@font-face
+	{font-family:"Segoe UI";
+	panose-1:2 11 5 2 4 2 4 2 2 3;}
+@font-face
+	{font-family:"Segoe UI Semibold";
+	panose-1:2 11 7 2 4 2 4 2 2 3;}
+@font-face
+	{font-family:"Segoe UI Light";
+	panose-1:2 11 5 2 4 2 4 2 2 3;}
+@font-face
+	{font-family:"Segoe UI Symbol";
+	panose-1:2 11 5 2 4 2 4 2 2 3;}
+@font-face
+	{font-family:"\@SimSun";
+	panose-1:2 1 6 0 3 1 1 1 1 1;}
+@font-face
+	{font-family:NSimSun;
+	panose-1:2 1 6 9 3 1 1 1 1 1;}
+@font-face
+	{font-family:"\@NSimSun";
+	panose-1:2 1 6 9 3 1 1 1 1 1;}
+@font-face
+	{font-family:SimSun-ExtB;
+	panose-1:2 1 6 9 6 1 1 1 1 1;}
+@font-face
+	{font-family:"\@SimSun-ExtB";
+	panose-1:2 1 6 9 6 1 1 1 1 1;}
+@font-face
+	{font-family:"Microsoft Tai Le";
+	panose-1:2 11 5 2 4 2 4 2 2 3;}
+@font-face
+	{font-family:"Shonar Bangla";
+	panose-1:2 11 5 2 4 2 4 2 2 3;}
+@font-face
+	{font-family:"Microsoft Yi Baiti";
+	panose-1:3 0 5 0 0 0 0 0 0 0;}
+@font-face
+	{font-family:"Microsoft Sans Serif";
+	panose-1:2 11 6 4 2 2 2 2 2 4;}
+@font-face
+	{font-family:Aparajita;
+	panose-1:2 11 6 4 2 2 2 2 2 4;}
+@font-face
+	{font-family:Ebrima;
+	panose-1:2 0 0 0 0 0 0 0 0 0;}
+@font-face
+	{font-family:Gisha;
+	panose-1:2 11 5 2 4 2 4 2 2 3;}
+@font-face
+	{font-family:Kokila;
+	panose-1:2 11 6 4 2 2 2 2 2 4;}
+@font-face
+	{font-family:Leelawadee;
+	panose-1:2 11 5 2 4 2 4 2 2 3;}
+@font-face
+	{font-family:"Microsoft Uighur";
+	panose-1:2 0 0 0 0 0 0 0 0 0;}
+@font-face
+	{font-family:MoolBoran;
+	panose-1:2 11 1 0 1 1 1 1 1 1;}
+@font-face
+	{font-family:Utsaah;
+	panose-1:2 11 6 4 2 2 2 2 2 4;}
+@font-face
+	{font-family:Vijaya;
+	panose-1:2 11 6 4 2 2 2 2 2 4;}
+@font-face
+	{font-family:Andalus;
+	panose-1:2 2 6 3 5 4 5 2 3 4;}
+@font-face
+	{font-family:"Arabic Typesetting";
+	panose-1:3 2 4 2 4 4 6 3 2 3;}
+@font-face
+	{font-family:"Simplified Arabic";
+	panose-1:2 2 6 3 5 4 5 2 3 4;}
+@font-face
+	{font-family:"Simplified Arabic Fixed";
+	panose-1:2 7 3 9 2 2 5 2 4 4;}
+@font-face
+	{font-family:"Sakkal Majalla";
+	panose-1:2 0 0 0 0 0 0 0 0 0;}
+@font-face
+	{font-family:"Traditional Arabic";
+	panose-1:2 2 6 3 5 4 5 2 3 4;}
+@font-face
+	{font-family:Aharoni;
+	panose-1:2 1 8 3 2 1 4 3 2 3;}
+@font-face
+	{font-family:David;
+	panose-1:2 14 5 2 6 4 1 1 1 1;}
+@font-face
+	{font-family:FrankRuehl;
+	panose-1:2 14 5 3 6 1 1 1 1 1;}
+@font-face
+	{font-family:"Levenim MT";
+	panose-1:2 1 5 2 6 1 1 1 1 1;}
+@font-face
+	{font-family:Miriam;
+	panose-1:2 11 5 2 5 1 1 1 1 1;}
+@font-face
+	{font-family:"Miriam Fixed";
+	panose-1:2 11 5 9 5 1 1 1 1 1;}
+@font-face
+	{font-family:Narkisim;
+	panose-1:2 14 5 2 5 1 1 1 1 1;}
+@font-face
+	{font-family:Rod;
+	panose-1:2 3 5 9 5 1 1 1 1 1;}
+@font-face
+	{font-family:FangSong;
+	panose-1:2 1 6 9 6 1 1 1 1 1;}
+@font-face
+	{font-family:"\@FangSong";
+	panose-1:2 1 6 9 6 1 1 1 1 1;}
+@font-face
+	{font-family:"\@SimHei";
+	panose-1:2 1 6 9 6 1 1 1 1 1;}
+@font-face
+	{font-family:KaiTi;
+	panose-1:2 1 6 9 6 1 1 1 1 1;}
+@font-face
+	{font-family:"\@KaiTi";
+	panose-1:2 1 6 9 6 1 1 1 1 1;}
+@font-face
+	{font-family:AngsanaUPC;
+	panose-1:2 2 6 3 5 4 5 2 3 4;}
+@font-face
+	{font-family:"Browallia New";
+	panose-1:2 11 6 4 2 2 2 2 2 4;}
+@font-face
+	{font-family:BrowalliaUPC;
+	panose-1:2 11 6 4 2 2 2 2 2 4;}
+@font-face
+	{font-family:CordiaUPC;
+	panose-1:2 11 3 4 2 2 2 2 2 4;}
+@font-face
+	{font-family:DilleniaUPC;
+	panose-1:2 2 6 3 5 4 5 2 3 4;}
+@font-face
+	{font-family:EucrosiaUPC;
+	panose-1:2 2 6 3 5 4 5 2 3 4;}
+@font-face
+	{font-family:FreesiaUPC;
+	panose-1:2 11 6 4 2 2 2 2 2 4;}
+@font-face
+	{font-family:IrisUPC;
+	panose-1:2 11 6 4 2 2 2 2 2 4;}
+@font-face
+	{font-family:JasmineUPC;
+	panose-1:2 2 6 3 5 4 5 2 3 4;}
+@font-face
+	{font-family:KodchiangUPC;
+	panose-1:2 2 6 3 5 4 5 2 3 4;}
+@font-face
+	{font-family:LilyUPC;
+	panose-1:2 11 6 4 2 2 2 2 2 4;}
+@font-face
+	{font-family:DFKai-SB;
+	panose-1:3 0 5 9 0 0 0 0 0 0;}
+@font-face
+	{font-family:"\@DFKai-SB";
+	panose-1:3 0 5 9 0 0 0 0 0 0;}
 @font-face
 	{font-family:"Lucida Sans Unicode";
 	panose-1:2 11 6 2 3 5 4 2 2 4;}
@@ -137,20 +477,32 @@
 	{font-family:"Arial Black";
 	panose-1:2 11 10 4 2 1 2 2 2 4;}
 @font-face
+	{font-family:Candara;
+	panose-1:2 14 5 2 3 3 3 2 2 4;}
+@font-face
 	{font-family:"Comic Sans MS";
 	panose-1:3 15 7 2 3 3 2 2 2 4;}
 @font-face
-	{font-family:Impact;
-	panose-1:2 11 8 6 3 9 2 5 2 4;}
+	{font-family:Constantia;
+	panose-1:2 3 6 2 5 3 6 3 3 3;}
 @font-face
-	{font-family:Georgia;
-	panose-1:2 4 5 2 5 4 5 2 3 3;}
+	{font-family:Corbel;
+	panose-1:2 11 5 3 2 2 4 2 2 4;}
 @font-face
 	{font-family:"Franklin Gothic Medium";
 	panose-1:2 11 6 3 2 1 2 2 2 4;}
 @font-face
+	{font-family:Gabriola;
+	panose-1:4 4 6 5 5 16 2 2 13 2;}
+@font-face
+	{font-family:Georgia;
+	panose-1:2 4 5 2 5 4 5 2 3 3;}
+@font-face
 	{font-family:"Palatino Linotype";
 	panose-1:2 4 5 2 5 5 5 3 3 4;}
+@font-face
+	{font-family:"Segoe Print";
+	panose-1:2 0 6 0 0 0 0 0 0 0;}
 @font-face
 	{font-family:"Trebuchet MS";
 	panose-1:2 11 6 3 2 2 2 2 2 4;}
@@ -158,313 +510,26 @@
 	{font-family:Webdings;
 	panose-1:5 3 1 2 1 5 9 6 7 3;}
 @font-face
-	{font-family:"MV Boli";}
+	{font-family:"MT Extra";
+	panose-1:5 5 1 2 1 2 5 2 2 2;}
 @font-face
-	{font-family:"Microsoft Sans Serif";
-	panose-1:2 11 6 4 2 2 2 2 2 4;}
+	{font-family:"Wingdings 2";
+	panose-1:5 2 1 2 1 5 7 7 7 7;}
 @font-face
-	{font-family:Amienne;
-	panose-1:4 0 5 8 6 0 0 2 0 3;}
-@font-face
-	{font-family:Arnprior;
-	panose-1:2 0 4 0 0 0 0 0 0 0;}
-@font-face
-	{font-family:Baveuse;
-	panose-1:2 0 7 0 0 0 0 0 0 0;}
-@font-face
-	{font-family:Berylium;
-	panose-1:2 0 0 0 0 0 0 0 0 0;}
-@font-face
-	{font-family:"Blue Highway";
-	panose-1:2 1 6 3 2 2 2 2 3 3;}
-@font-face
-	{font-family:"Blue Highway Condensed";
-	panose-1:2 1 6 3 2 2 2 2 3 3;}
-@font-face
-	{font-family:"Blue Highway D Type";
-	panose-1:0 0 4 0 0 0 0 0 0 0;}
-@font-face
-	{font-family:"Blue Highway Linocut";
-	panose-1:0 0 0 0 0 0 0 0 0 0;}
-@font-face
-	{font-family:"Burnstown Dam";
-	panose-1:2 0 4 0 0 0 0 0 0 0;}
-@font-face
-	{font-family:"Carbon Block";
-	panose-1:0 0 4 0 0 0 0 0 0 0;}
-@font-face
-	{font-family:"Credit Valley";
-	panose-1:2 0 4 0 0 0 0 0 0 0;}
-@font-face
-	{font-family:"Earwig Factory";
-	panose-1:2 0 4 0 0 0 0 0 0 0;}
-@font-face
-	{font-family:"Hurry Up";
-	panose-1:2 0 4 0 0 0 0 0 0 0;}
-@font-face
-	{font-family:"Heavy Heap";
-	panose-1:2 0 5 3 0 0 0 2 0 4;}
-@font-face
-	{font-family:Kredit;
-	panose-1:2 0 5 6 0 0 0 2 0 4;}
-@font-face
-	{font-family:"Minya Nouvelle";
-	panose-1:0 0 4 0 0 0 0 0 0 0;}
-@font-face
-	{font-family:Neuropol;
-	panose-1:2 11 5 0 0 0 0 0 0 0;}
-@font-face
-	{font-family:"Planet Benson 2";
-	panose-1:2 0 5 3 0 0 0 2 0 4;}
-@font-face
-	{font-family:Pupcat;
-	panose-1:0 0 0 0 0 0 0 0 0 0;}
-@font-face
-	{font-family:Stereofidelic;
-	panose-1:2 0 4 0 0 0 0 0 0 0;}
-@font-face
-	{font-family:"Sybil Green";
-	panose-1:2 0 5 6 3 0 0 2 0 3;}
-@font-face
-	{font-family:Teen;
-	panose-1:2 0 4 0 0 0 0 0 0 0;}
-@font-face
-	{font-family:"Teen Light";
-	panose-1:2 0 4 0 0 0 0 0 0 0;}
-@font-face
-	{font-family:"Velvenda Cooler";
-	panose-1:2 0 5 6 0 0 0 2 0 4;}
-@font-face
-	{font-family:Biondi;
-	panose-1:2 0 5 5 3 0 0 2 0 4;}
-@font-face
-	{font-family:Boopee;
-	panose-1:2 0 5 6 2 0 0 2 0 3;}
-@font-face
-	{font-family:Byington;
-	panose-1:2 0 5 5 8 0 0 2 0 3;}
-@font-face
-	{font-family:Catriel;
-	panose-1:2 0 5 3 0 0 0 2 0 4;}
-@font-face
-	{font-family:"Euphorigenic S";
-	panose-1:2 0 4 0 0 0 0 0 0 0;}
-@font-face
-	{font-family:Huxtable;
-	panose-1:2 0 5 6 0 0 0 2 0 4;}
-@font-face
-	{font-family:Ligurino;
-	panose-1:2 0 5 3 3 0 0 2 0 3;}
-@font-face
-	{font-family:"Ligurino Condensed";
-	panose-1:2 0 5 6 5 0 0 2 0 3;}
-@font-face
-	{font-family:Mufferaw;
-	panose-1:3 8 6 2 5 3 2 2 2 1;}
-@font-face
-	{font-family:Tandelle;
-	panose-1:2 0 5 8 3 0 0 2 0 4;}
-@font-face
-	{font-family:Waker;
-	panose-1:2 0 4 0 0 0 0 0 0 0;}
-@font-face
-	{font-family:Haettenschweiler;
-	panose-1:2 11 7 6 4 9 2 6 2 4;}
-@font-face
-	{font-family:"MS Outlook";
-	panose-1:5 1 1 0 1 0 0 0 0 0;}
+	{font-family:"Wingdings 3";
+	panose-1:5 4 1 2 1 8 7 7 7 7;}
 @font-face
 	{font-family:"Book Antiqua";
 	panose-1:2 4 6 2 5 3 5 3 3 4;}
 @font-face
 	{font-family:"Century Gothic";
-	panose-1:2 11 7 2 2 2 2 2 2 4;}
-@font-face
-	{font-family:"Bookshelf Symbol 7";
-	panose-1:5 1 1 1 1 1 1 1 1 1;}
-@font-face
-	{font-family:"MS Reference Sans Serif";
-	panose-1:2 11 6 4 3 5 4 4 2 4;}
-@font-face
-	{font-family:"MS Reference Specialty";
-	panose-1:5 0 5 0 0 0 0 0 0 0;}
-@font-face
-	{font-family:"Arial Narrow";
-	panose-1:2 11 6 6 2 2 2 3 2 4;}
+	panose-1:2 11 5 2 2 2 2 2 2 4;}
 @font-face
 	{font-family:Garamond;
 	panose-1:2 2 4 4 3 3 1 1 8 3;}
 @font-face
 	{font-family:"Monotype Corsiva";
 	panose-1:3 1 1 1 1 2 1 1 1 1;}
-@font-face
-	{font-family:"Agency FB";
-	panose-1:2 11 5 3 2 2 2 2 2 4;}
-@font-face
-	{font-family:"Arial Rounded MT Bold";
-	panose-1:2 15 7 4 3 5 4 3 2 4;}
-@font-face
-	{font-family:"Blackadder ITC";
-	panose-1:4 2 5 5 5 16 7 2 13 2;}
-@font-face
-	{font-family:"Bodoni MT";
-	panose-1:2 7 6 3 8 6 6 2 2 3;}
-@font-face
-	{font-family:"Bodoni MT Black";
-	panose-1:2 7 10 3 8 6 6 2 2 3;}
-@font-face
-	{font-family:"Bodoni MT Condensed";
-	panose-1:2 7 6 6 8 6 6 2 2 3;}
-@font-face
-	{font-family:"Bookman Old Style";
-	panose-1:2 5 6 4 5 5 5 2 2 4;}
-@font-face
-	{font-family:"Bradley Hand ITC";
-	panose-1:3 7 4 2 5 3 2 3 2 3;}
-@font-face
-	{font-family:"Calisto MT";
-	panose-1:2 4 6 3 5 5 5 3 3 4;}
-@font-face
-	{font-family:Castellar;
-	panose-1:2 10 4 2 6 4 6 1 3 1;}
-@font-face
-	{font-family:"Century Schoolbook";
-	panose-1:2 4 6 4 5 5 5 2 3 4;}
-@font-face
-	{font-family:"Copperplate Gothic Bold";
-	panose-1:2 14 7 5 2 2 6 2 4 4;}
-@font-face
-	{font-family:"Copperplate Gothic Light";
-	panose-1:2 14 5 7 2 2 6 2 4 4;}
-@font-face
-	{font-family:"Curlz MT";
-	panose-1:4 4 4 4 5 7 2 2 2 2;}
-@font-face
-	{font-family:"Edwardian Script ITC";
-	panose-1:3 3 3 2 4 7 7 13 8 4;}
-@font-face
-	{font-family:Elephant;
-	panose-1:2 2 9 4 9 5 5 2 3 3;}
-@font-face
-	{font-family:"Engravers MT";
-	panose-1:2 9 7 7 8 5 5 2 3 4;}
-@font-face
-	{font-family:"Eras Bold ITC";
-	panose-1:2 11 9 7 3 5 4 2 2 4;}
-@font-face
-	{font-family:"Eras Demi ITC";
-	panose-1:2 11 8 5 3 5 4 2 8 4;}
-@font-face
-	{font-family:"Eras Light ITC";
-	panose-1:2 11 4 2 3 5 4 2 8 4;}
-@font-face
-	{font-family:"Eras Medium ITC";
-	panose-1:2 11 6 2 3 5 4 2 8 4;}
-@font-face
-	{font-family:"Felix Titling";
-	panose-1:4 6 5 5 6 2 2 2 10 4;}
-@font-face
-	{font-family:Forte;
-	panose-1:3 6 9 2 4 5 2 7 2 3;}
-@font-face
-	{font-family:"Franklin Gothic Book";
-	panose-1:2 11 5 3 2 1 2 2 2 4;}
-@font-face
-	{font-family:"Franklin Gothic Demi";
-	panose-1:2 11 7 3 2 1 2 2 2 4;}
-@font-face
-	{font-family:"Franklin Gothic Demi Cond";
-	panose-1:2 11 7 6 3 4 2 2 2 4;}
-@font-face
-	{font-family:"Franklin Gothic Heavy";
-	panose-1:2 11 9 3 2 1 2 2 2 4;}
-@font-face
-	{font-family:"Franklin Gothic Medium Cond";
-	panose-1:2 11 6 6 3 4 2 2 2 4;}
-@font-face
-	{font-family:"French Script MT";
-	panose-1:3 2 4 2 4 6 7 4 6 5;}
-@font-face
-	{font-family:Gigi;
-	panose-1:4 4 5 4 6 16 7 2 13 2;}
-@font-face
-	{font-family:"Gill Sans MT";
-	panose-1:2 11 5 2 2 1 4 2 2 3;}
-@font-face
-	{font-family:"Gill Sans MT Condensed";
-	panose-1:2 11 5 6 2 1 4 2 2 3;}
-@font-face
-	{font-family:"Gill Sans Ultra Bold";
-	panose-1:2 11 10 2 2 1 4 2 2 3;}
-@font-face
-	{font-family:"Gill Sans Ultra Bold Condensed";
-	panose-1:2 11 10 6 2 1 4 2 2 3;}
-@font-face
-	{font-family:"Gill Sans MT Ext Condensed Bold";
-	panose-1:2 11 9 2 2 1 4 2 2 3;}
-@font-face
-	{font-family:"Gloucester MT Extra Condensed";
-	panose-1:2 3 8 8 2 6 1 1 1 1;}
-@font-face
-	{font-family:"Goudy Old Style";
-	panose-1:2 2 5 2 5 3 5 2 3 3;}
-@font-face
-	{font-family:"Goudy Stout";
-	panose-1:2 2 9 4 7 3 11 2 4 1;}
-@font-face
-	{font-family:"Imprint MT Shadow";
-	panose-1:4 2 6 5 6 3 3 3 2 2;}
-@font-face
-	{font-family:"Lucida Sans";
-	panose-1:2 11 6 2 3 5 4 2 2 4;}
-@font-face
-	{font-family:"Lucida Sans Typewriter";
-	panose-1:2 11 5 9 3 5 4 3 2 4;}
-@font-face
-	{font-family:"Maiandra GD";
-	panose-1:2 14 5 2 3 3 8 2 2 4;}
-@font-face
-	{font-family:"OCR A Extended";
-	panose-1:2 1 5 9 2 1 2 1 3 3;}
-@font-face
-	{font-family:"Palace Script MT";
-	panose-1:3 3 3 2 2 6 7 12 11 5;}
-@font-face
-	{font-family:Papyrus;
-	panose-1:3 7 5 2 6 5 2 3 2 5;}
-@font-face
-	{font-family:Perpetua;
-	panose-1:2 2 5 2 6 4 1 2 3 3;}
-@font-face
-	{font-family:"Perpetua Titling MT";
-	panose-1:2 2 5 2 6 5 5 2 8 4;}
-@font-face
-	{font-family:Pristina;
-	panose-1:3 6 4 2 4 4 6 8 2 4;}
-@font-face
-	{font-family:"Rage Italic";
-	panose-1:3 7 5 2 4 5 7 7 3 4;}
-@font-face
-	{font-family:Rockwell;
-	panose-1:2 6 6 3 2 2 5 2 4 3;}
-@font-face
-	{font-family:"Rockwell Condensed";
-	panose-1:2 6 6 3 5 4 5 2 1 4;}
-@font-face
-	{font-family:"Rockwell Extra Bold";
-	panose-1:2 6 9 3 4 5 5 2 4 3;}
-@font-face
-	{font-family:"Script MT Bold";
-	panose-1:3 4 6 2 4 6 7 8 9 4;}
-@font-face
-	{font-family:"Tw Cen MT";
-	panose-1:2 11 6 2 2 1 4 2 6 3;}
-@font-face
-	{font-family:"Tw Cen MT Condensed";
-	panose-1:2 11 6 6 2 1 4 2 2 3;}
-@font-face
-	{font-family:"Tw Cen MT Condensed Extra Bold";
-	panose-1:2 11 8 3 2 2 2 2 2 4;}
 @font-face
 	{font-family:Algerian;
 	panose-1:4 2 7 5 4 10 2 6 7 2;}
@@ -480,9 +545,6 @@
 @font-face
 	{font-family:"Berlin Sans FB";
 	panose-1:2 14 6 2 2 5 2 2 3 6;}
-@font-face
-	{font-family:"Berlin Sans FB Demi";
-	panose-1:2 14 8 2 2 5 2 2 3 6;}
 @font-face
 	{font-family:"Bernard MT Condensed";
 	panose-1:2 5 8 6 6 9 5 2 4 4;}
@@ -616,83 +678,38 @@
 	{font-family:"Wide Latin";
 	panose-1:2 10 10 7 5 5 5 2 4 4;}
 @font-face
-	{font-family:"Segoe UI";
-	panose-1:2 11 5 2 4 2 4 2 2 3;}
+	{font-family:Pristina;
+	panose-1:3 6 4 2 4 4 6 8 2 4;}
 @font-face
-	{font-family:"Wingdings 2";
-	panose-1:5 2 1 2 1 5 7 7 7 7;}
+	{font-family:Papyrus;
+	panose-1:3 7 5 2 6 5 2 3 2 5;}
 @font-face
-	{font-family:"Wingdings 3";
-	panose-1:5 4 1 2 1 8 7 7 7 7;}
+	{font-family:"French Script MT";
+	panose-1:3 2 4 2 4 6 7 4 6 5;}
 @font-face
-	{font-family:"\@Arial Unicode MS";
-	panose-1:2 11 6 4 2 2 2 2 2 4;}
+	{font-family:"Bradley Hand ITC";
+	panose-1:3 7 4 2 5 3 2 3 2 3;}
 @font-face
-	{font-family:"\@MS Mincho";
-	panose-1:2 2 6 9 4 2 5 8 3 4;}
+	{font-family:"Bookman Old Style";
+	panose-1:2 5 6 4 5 5 5 2 2 4;}
 @font-face
-	{font-family:Kartika;
-	panose-1:2 2 5 3 3 4 4 6 2 3;}
+	{font-family:"Bookshelf Symbol 7";
+	panose-1:5 1 1 1 1 1 1 1 1 1;}
 @font-face
-	{font-family:"DejaVu Serif Condensed";
-	panose-1:2 6 6 6 5 6 5 2 2 4;}
+	{font-family:"MS Reference Sans Serif";
+	panose-1:2 11 6 4 3 5 4 4 2 4;}
 @font-face
-	{font-family:"Liberation Sans Narrow";
+	{font-family:"MS Reference Specialty";
+	panose-1:5 0 5 0 0 0 0 0 0 0;}
+@font-face
+	{font-family:"Berlin Sans FB Demi";
+	panose-1:2 14 8 2 2 5 2 2 3 6;}
+@font-face
+	{font-family:"Calibri Light";
+	panose-1:2 15 3 2 2 2 4 3 2 4;}
+@font-face
+	{font-family:"Arial Narrow";
 	panose-1:2 11 6 6 2 2 2 3 2 4;}
-@font-face
-	{font-family:Candara;
-	panose-1:2 14 5 2 3 3 3 2 2 4;}
-@font-face
-	{font-family:Constantia;
-	panose-1:2 3 6 2 5 3 6 3 3 3;}
-@font-face
-	{font-family:Corbel;
-	panose-1:2 11 5 3 2 2 4 2 2 4;}
-@font-face
-	{font-family:Meiryo;
-	panose-1:2 11 6 4 3 5 4 4 2 4;}
-@font-face
-	{font-family:"\@Meiryo";
-	panose-1:2 11 6 4 3 5 4 4 2 4;}
-@font-face
-	{font-family:"Meiryo UI";
-	panose-1:2 11 6 4 3 5 4 4 2 4;}
-@font-face
-	{font-family:"\@Meiryo UI";
-	panose-1:2 11 6 4 3 5 4 4 2 4;}
-@font-face
-	{font-family:"MT Extra";
-	panose-1:5 5 1 2 1 2 5 2 2 2;}
-@font-face
-	{font-family:"DejaVu Sans Condensed";
-	panose-1:2 11 6 6 3 8 4 2 2 4;}
-@font-face
-	{font-family:OpenSymbol;
-	panose-1:5 1 0 0 0 0 0 0 0 0;}
-@font-face
-	{font-family:Arimo;
-	panose-1:2 11 6 4 2 2 2 2 2 4;}
-@font-face
-	{font-family:"Gentium Basic";
-	panose-1:2 0 5 3 6 0 0 2 0 4;}
-@font-face
-	{font-family:"Gentium Book Basic";
-	panose-1:2 0 5 3 6 0 0 2 0 4;}
-@font-face
-	{font-family:"DejaVu Sans";
-	panose-1:2 11 6 3 3 8 4 2 2 4;}
-@font-face
-	{font-family:"DejaVu Sans Mono";
-	panose-1:2 11 6 9 3 8 4 2 2 4;}
-@font-face
-	{font-family:"DejaVu Serif";
-	panose-1:2 6 6 3 5 6 5 2 2 4;}
-@font-face
-	{font-family:"DejaVu Sans Light";
-	panose-1:2 11 2 3 3 8 4 2 2 4;}
-@font-face
-	{font-family:"\@MS Gothic";
-	panose-1:0 0 0 0 0 0 0 0 0 0;}
  /* Style Definitions */
  p.MsoNormal, li.MsoNormal, div.MsoNormal
 	{margin-top:4.0pt;
@@ -1407,7 +1424,7 @@ span.h1
 span.msoIns
 	{mso-style-name:"";
 	text-decoration:underline;
-	color:red;}
+	color:teal;}
 span.msoDel
 	{mso-style-name:"";
 	text-decoration:line-through;
@@ -1438,15 +1455,15 @@ ul
 <div class=WordSection1>
 
 <p class=MsoHeader><img width=203 height=54
-src="mqtt-v3.1.1-os_files/image001.jpg"></p>
+src="mqtt-v3.1.1-errata01-os-complete_files/image001.jpg"></p>
 
 <div style='border:none;border-top:solid gray 1.0pt;padding:1.0pt 0in 0in 0in'>
 
-<p class=MsoTitle>MQTT Version 3.1.1</p>
+<p class=MsoTitle>MQTT Version 3.1.1 Plus Errata 01</p>
 
-<p class=MsoSubtitle>OASIS Standard</p>
+<p class=MsoSubtitle>OASIS Standard Incorporating Approved Errata 01</p>
 
-<p class=MsoSubtitle>29 October 2014</p>
+<p class=MsoSubtitle>10 December 2015</p>
 
 </div>
 
@@ -1454,21 +1471,27 @@ src="mqtt-v3.1.1-os_files/image001.jpg"></p>
 
 <p class=Titlepageinfo>This version:</p>
 
-<p class=TitlepageinfodescriptionCxSpFirst><span style='color:#0000EE'><a href="https://docs.oasis-open.org/mqtt/mqtt/v3.1.1/os/mqtt-v3.1.1-os.doc">http://docs.oasis-open.org/mqtt/mqtt/v3.1.1/os/mqtt-v3.1.1-os.doc</a>
-</span><span class=MsoHyperlink><span style='color:windowtext'>(Authoritative)</span></span></p>
+<p class=TitlepageinfodescriptionCxSpFirst><a href="https://docs.oasis-open.org/mqtt/mqtt/v3.1.1/errata01/os/mqtt-v3.1.1-errata01-os-complete.doc">http://docs.oasis-open.org/mqtt/mqtt/v3.1.1/errata01/os/mqtt-v3.1.1-errata01-os-complete.doc</a>
+<span class=MsoHyperlink><span style='color:windowtext'>(Authoritative)</span></span></p>
 
-<p class=TitlepageinfodescriptionCxSpMiddle><span class=MsoHyperlink><a href="https://docs.oasis-open.org/mqtt/mqtt/v3.1.1/os/mqtt-v3.1.1-os.html">http://docs.oasis-open.org/mqtt/mqtt/v3.1.1/os/mqtt-v3.1.1-os.html</a></span></p>
+<p class=TitlepageinfodescriptionCxSpMiddle><span class=MsoHyperlink><span
+style='color:windowtext'><a href="https://docs.oasis-open.org/mqtt/mqtt/v3.1.1/errata01/os/mqtt-v3.1.1-errata01-os-complete.html">http://docs.oasis-open.org/mqtt/mqtt/v3.1.1/errata01/os/mqtt-v3.1.1-errata01-os-complete.html</a></span></span></p>
 
-<p class=TitlepageinfodescriptionCxSpLast><span class=MsoHyperlink><a href="https://docs.oasis-open.org/mqtt/mqtt/v3.1.1/os/mqtt-v3.1.1-os.pdf">http://docs.oasis-open.org/mqtt/mqtt/v3.1.1/os/mqtt-v3.1.1-os.pdf</a></span></p>
+<p class=TitlepageinfodescriptionCxSpLast><span class=MsoHyperlink><span
+style='color:windowtext'><a href="https://docs.oasis-open.org/mqtt/mqtt/v3.1.1/errata01/os/mqtt-v3.1.1-errata01-os-complete.pdf">http://docs.oasis-open.org/mqtt/mqtt/v3.1.1/errata01/os/mqtt-v3.1.1-errata01-os-complete.pdf</a>
+</span></span></p>
 
 <p class=Titlepageinfo>Previous version:</p>
 
-<p class=TitlepageinfodescriptionCxSpFirst><span style='color:#0000EE'><a href="https://docs.oasis-open.org/mqtt/mqtt/v3.1.1/cos01/mqtt-v3.1.1-cos01.doc">http://docs.oasis-open.org/mqtt/mqtt/v3.1.1/cos01/mqtt-v3.1.1-cos01.doc</a>
-</span>(Authoritative)</p>
+<p class=TitlepageinfodescriptionCxSpFirst><a href="https://docs.oasis-open.org/mqtt/mqtt/v3.1.1/os/mqtt-v3.1.1-os.doc">http://docs.oasis-open.org/mqtt/mqtt/v3.1.1/os/mqtt-v3.1.1-os.doc</a>
+<span class=MsoHyperlink><span style='color:windowtext'>(Authoritative)</span></span></p>
 
-<p class=TitlepageinfodescriptionCxSpMiddle><span style='color:#0000EE'><a href="https://docs.oasis-open.org/mqtt/mqtt/v3.1.1/cos01/mqtt-v3.1.1-cos01.html">http://docs.oasis-open.org/mqtt/mqtt/v3.1.1/cos01/mqtt-v3.1.1-cos01.html</a></span></p>
+<p class=TitlepageinfodescriptionCxSpMiddle><span class=MsoHyperlink><span
+style='color:windowtext'><a href="https://docs.oasis-open.org/mqtt/mqtt/v3.1.1/os/mqtt-v3.1.1-os.html">http://docs.oasis-open.org/mqtt/mqtt/v3.1.1/os/mqtt-v3.1.1-os.html</a></span></span></p>
 
-<p class=TitlepageinfodescriptionCxSpLast><span style='color:#0000EE'><a href="https://docs.oasis-open.org/mqtt/mqtt/v3.1.1/cos01/mqtt-v3.1.1-cos01.pdf">http://docs.oasis-open.org/mqtt/mqtt/v3.1.1/cos01/mqtt-v3.1.1-cos01.pdf</a></span></p>
+<p class=TitlepageinfodescriptionCxSpLast><span class=MsoHyperlink><span
+style='color:blue'><a href="https://docs.oasis-open.org/mqtt/mqtt/v3.1.1/os/mqtt-v3.1.1-os.pdf"><span
+style='color:blue'>http://docs.oasis-open.org/mqtt/mqtt/v3.1.1/os/mqtt-v3.1.1-os.pdf</span></a></span></span></p>
 
 <p class=Titlepageinfo>Latest version:</p>
 
@@ -1505,15 +1528,31 @@ href="http://www.ibm.com/">IBM</a></p>
 href="mailto:rahul.gupta@us.ibm.com"><span lang=ES>rahul.gupta@us.ibm.com</span></a><span
 lang=ES>), </span><a href="http://www.ibm.com/"><span lang=ES>IBM</span></a></p>
 
+<p class=Titlepageinfo>Additional artifacts:</p>
+
+<p class=RelatedWorkCxSpFirst style='margin-left:.5in;text-indent:0in'>This
+prose specification is one component of a Work Product that also includes:</p>
+
+<p class=RelatedWorkCxSpLast><span style='font-family:Symbol'>·<span
+style='font:7.0pt "Times New Roman"'>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;
+</span></span><i>MQTT Version 3.1.1 Errata 01</i>. Edited by Andrew Banks and
+Rahul Gupta. 10 December 2015. OASIS Approved Errata. <a href="https://docs.oasis-open.org/mqtt/mqtt/v3.1.1/errata01/os/mqtt-v3.1.1-errata01-os.html">http://docs.oasis-open.org/mqtt/mqtt/v3.1.1/errata01/os/mqtt-v3.1.1-errata01-os.html</a>.</p>
+
 <p class=Titlepageinfo>Related work:</p>
+
+<p class=Titlepageinfodescription>This specification replaces or supersedes:</p>
+
+<p class=RelatedWork><span style='font-family:Symbol'>·<span style='font:7.0pt "Times New Roman"'>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;
+</span></span><i>MQTT Version 3.1.1</i>. Edited by Andrew Banks and Rahul
+Gupta. 29 October 2014. OASIS Standard. <a href="https://docs.oasis-open.org/mqtt/mqtt/v3.1.1/os/mqtt-v3.1.1-os.html">http://docs.oasis-open.org/mqtt/mqtt/v3.1.1/os/mqtt-v3.1.1-os.html</a>.</p>
 
 <p class=Titlepageinfodescription>This specification is related to:</p>
 
 <p class=RelatedWork><span lang=DE style='font-family:Symbol'>·<span
 style='font:7.0pt "Times New Roman"'>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;
 </span></span><i>MQTT and the NIST Cybersecurity Framework Version 1.0</i>.
-Edited by Geoff Brown and Louis-Philippe Lamoureux. <span lang=DE>Latest version:
-</span><a href="https://docs.oasis-open.org/mqtt/mqtt-nist-cybersecurity/v1.0/mqtt-nist-cybersecurity-v1.0.html"><span
+Edited by Geoff Brown and Louis-Philippe Lamoureux. <span lang=DE>Latest
+version: </span><a href="https://docs.oasis-open.org/mqtt/mqtt-nist-cybersecurity/v1.0/mqtt-nist-cybersecurity-v1.0.html"><span
 lang=DE>http://docs.oasis-open.org/mqtt/mqtt-nist-cybersecurity/v1.0/mqtt-nist-cybersecurity-v1.0.html</span></a><span
 lang=DE>.</span></p>
 
@@ -1522,9 +1561,9 @@ lang=DE>.</span></p>
 <p class=Abstract>MQTT is a Client Server publish/subscribe messaging transport
 protocol. It is light weight, open, simple, and designed so as to be easy to
 implement. These characteristics make it ideal for use in many situations,
-including constrained environments such as for communication in Machine to Machine
-(M2M) and Internet of Things (IoT) contexts where a small code footprint is
-required and/or network bandwidth is at a premium.</p>
+including constrained environments such as for communication in Machine to
+Machine (M2M) and Internet of Things (IoT) contexts where a small code
+footprint is required and/or network bandwidth is at a premium.</p>
 
 <p class=Abstract>The protocol runs over TCP/IP, or over other network
 protocols that provide ordered, lossless, bi-directional connections. Its
@@ -1576,11 +1615,11 @@ disconnection occurs.</p>
 <p class=Titlepageinfo>Status:</p>
 
 <p class=Abstract>This document was last revised or approved by<span
-style='color:black'> </span>the membership of&nbsp;OASIS on the above date. The
-level of approval is also listed above. Check the “Latest version” location
-noted above for possible later revisions of this document. Any other numbered
-Versions and other technical work produced by the Technical Committee (TC) are
-listed at <a
+style='color:black'> </span>the OASIS Message Queuing Telemetry Transport
+(MQTT) TC on the above date. The level of approval is also listed above. Check
+the “Latest version” location noted above for possible later revisions of this document.
+Any other numbered Versions and other technical work produced by the Technical
+Committee (TC) are listed at <a
 href="https://www.oasis-open.org/committees/tc_home.php?wg_abbrev=mqtt#technical">https://www.oasis-open.org/committees/tc_home.php?wg_abbrev=mqtt#technical</a>.</p>
 
 <p class=Abstract>TC members should send comments on this specification to the
@@ -1605,11 +1644,12 @@ class=MsoHyperlink><span style='color:windowtext'>).</span></span></p>
 <p class=Abstract>When referencing this specification the following citation
 format should be used:</p>
 
-<p class=Abstract><span class=Refterm>[mqtt-v3.1.1]</span></p>
+<p class=Abstract><span class=Refterm>[mqtt-v3.1.1-plus-errata01]</span></p>
 
-<p class=Titlepageinfodescription><i>MQTT Version 3.1.1</i>. Edited by Andrew
-Banks and Rahul Gupta<i>.</i> 29 October 2014. OASIS Standard. <span
-class=MsoHyperlink><a href="https://docs.oasis-open.org/mqtt/mqtt/v3.1.1/os/mqtt-v3.1.1-os.html">http://docs.oasis-open.org/mqtt/mqtt/v3.1.1/os/mqtt-v3.1.1-os.html</a>.
+<p class=Titlepageinfodescription><i>MQTT Version 3.1.1 Plus Errata 01</i>.
+Edited by Andrew Banks and Rahul Gupta<i>.</i> 10 December 2015. OASIS Standard
+Incorporating Approved Errata 01. <span class=MsoHyperlink><span
+style='color:windowtext'><a href="https://docs.oasis-open.org/mqtt/mqtt/v3.1.1/errata01/os/mqtt-v3.1.1-errata01-os-complete.html">http://docs.oasis-open.org/mqtt/mqtt/v3.1.1/errata01/os/mqtt-v3.1.1-errata01-os-complete.html</a></span>.
 </span><span lang=DE>Latest version: </span><span style='color:#0000EE'><a href="https://docs.oasis-open.org/mqtt/mqtt/v3.1.1/mqtt-v3.1.1.html"><span
 lang=DE>http://docs.oasis-open.org/mqtt/mqtt/v3.1.1/mqtt-v3.1.1.html</span></a></span><span
 lang=DE>.</span></p>
@@ -1622,7 +1662,7 @@ lang=DE>.</span></p>
 
 </div>
 
-<p class=MsoNormal>Copyright © OASIS Open 2014. All Rights Reserved.</p>
+<p class=MsoNormal>Copyright © OASIS Open 2015. All Rights Reserved.</p>
 
 <p class=MsoNormal>All capitalized terms in the following text have the
 meanings assigned to them in the OASIS Intellectual Property Rights Policy (the
@@ -1672,10 +1712,10 @@ the implementation or use of the technology described in this document or the
 extent to which any license under such rights might or might not be available;
 neither does it represent that it has made any effort to identify any such
 rights. Information on OASIS' procedures with respect to rights in any document
-or deliverable produced by an OASIS Technical Committee can be found on the OASIS
-website. Copies of claims of rights made available for publication and any
-assurances of licenses to be made available, or the result of an attempt made
-to obtain a general license or permission for the use of such proprietary
+or deliverable produced by an OASIS Technical Committee can be found on the
+OASIS website. Copies of claims of rights made available for publication and
+any assurances of licenses to be made available, or the result of an attempt
+made to obtain a general license or permission for the use of such proprietary
 rights by implementers or users of this OASIS Committee Specification or OASIS
 Standard, can be obtained from the OASIS TC Administrator. OASIS makes no
 representation that any information or list of intellectual property rights
@@ -1699,438 +1739,434 @@ for above guidance.</p>
 
 </div>
 
-<p class=MsoToc1><span class=MsoHyperlink><a href="#_Toc398718008">1<span
+<p class=MsoToc1><span class=MsoHyperlink><a href="#_Toc442180821">1<span
 style='font-size:11.0pt;font-family:"Calibri","sans-serif";color:windowtext'>        </span>Introduction<span
 style='color:windowtext;display:none'>. </span><span
 style='color:windowtext;display:none'>9</span></a></span></p>
 
-<p class=MsoToc2><span class=MsoHyperlink><a href="#_Toc398718009">1.1
+<p class=MsoToc2><span class=MsoHyperlink><a href="#_Toc442180822">1.1
 Organization of MQTT<span style='color:windowtext;display:none'>. </span><span style='color:windowtext;display:none'>9</span></a></span></p>
 
-<p class=MsoToc2><span class=MsoHyperlink><a href="#_Toc398718010">1.2
+<p class=MsoToc2><span class=MsoHyperlink><a href="#_Toc442180823">1.2
 Terminology<span style='color:windowtext;display:none'>. </span><span style='color:windowtext;display:none'>9</span></a></span></p>
 
-<p class=MsoToc2><span class=MsoHyperlink><a href="#_Toc398718011">1.3
+<p class=MsoToc2><span class=MsoHyperlink><a href="#_Toc442180824">1.3
 Normative references<span style='color:windowtext;display:none'>. </span><span style='color:windowtext;display:none'>10</span></a></span></p>
 
-<p class=MsoToc2><span class=MsoHyperlink><a href="#_Toc398718012">1.4 Non
+<p class=MsoToc2><span class=MsoHyperlink><a href="#_Toc442180825">1.4 Non
 normative references<span style='color:windowtext;display:none'>. </span><span style='color:windowtext;display:none'>11</span></a></span></p>
 
-<p class=MsoToc2><span class=MsoHyperlink><a href="#_Toc398718013">1.5 Data
+<p class=MsoToc2><span class=MsoHyperlink><a href="#_Toc442180826">1.5 Data
 representations<span style='color:windowtext;display:none'>. </span><span style='color:windowtext;display:none'>13</span></a></span></p>
 
-<p class=MsoToc3><span class=MsoHyperlink><a href="#_Toc398718014">1.5.1 Bits<span
+<p class=MsoToc3><span class=MsoHyperlink><a href="#_Toc442180827">1.5.1 Bits<span
 style='color:windowtext;display:none'>. </span><span
 style='color:windowtext;display:none'>13</span></a></span></p>
 
-<p class=MsoToc3><span class=MsoHyperlink><a href="#_Toc398718015">1.5.2
+<p class=MsoToc3><span class=MsoHyperlink><a href="#_Toc442180828">1.5.2
 Integer data values<span style='color:windowtext;display:none'>. </span><span style='color:windowtext;display:none'>13</span></a></span></p>
 
-<p class=MsoToc3><span class=MsoHyperlink><a href="#_Toc398718016">1.5.3 UTF-8
+<p class=MsoToc3><span class=MsoHyperlink><a href="#_Toc442180829">1.5.3 UTF-8
 encoded strings<span style='color:windowtext;display:none'>. </span><span style='color:windowtext;display:none'>13</span></a></span></p>
 
-<p class=MsoToc2><span class=MsoHyperlink><a href="#_Toc398718017">1.6 Editing
+<p class=MsoToc2><span class=MsoHyperlink><a href="#_Toc442180830">1.6 Editing
 conventions<span style='color:windowtext;display:none'>. </span><span style='color:windowtext;display:none'>15</span></a></span></p>
 
-<p class=MsoToc1><span class=MsoHyperlink><a href="#_Toc398718018">2<span
+<p class=MsoToc1><span class=MsoHyperlink><a href="#_Toc442180831">2<span
 style='font-size:11.0pt;font-family:"Calibri","sans-serif";color:windowtext'>        </span>MQTT
 Control Packet format<span style='color:windowtext;display:none'> </span><span style='color:windowtext;display:none'>16</span></a></span></p>
 
-<p class=MsoToc2><span class=MsoHyperlink><a href="#_Toc398718019">2.1
+<p class=MsoToc2><span class=MsoHyperlink><a href="#_Toc442180832">2.1
 Structure of an MQTT Control Packet<span style='color:windowtext;display:none'> </span><span style='color:windowtext;display:none'>16</span></a></span></p>
 
-<p class=MsoToc2><span class=MsoHyperlink><a href="#_Toc398718020">2.2 Fixed
+<p class=MsoToc2><span class=MsoHyperlink><a href="#_Toc442180833">2.2 Fixed
 header<span style='color:windowtext;display:none'> </span><span style='color:windowtext;display:none'>16</span></a></span></p>
 
-<p class=MsoToc3><span class=MsoHyperlink><a href="#_Toc398718021">2.2.1 MQTT
+<p class=MsoToc3><span class=MsoHyperlink><a href="#_Toc442180834">2.2.1 MQTT
 Control Packet type<span style='color:windowtext;display:none'>. </span><span style='color:windowtext;display:none'>16</span></a></span></p>
 
-<p class=MsoToc3><span class=MsoHyperlink><a href="#_Toc398718022">2.2.2 Flags<span
+<p class=MsoToc3><span class=MsoHyperlink><a href="#_Toc442180835">2.2.2 Flags<span
 style='color:windowtext;display:none'>. </span><span
 style='color:windowtext;display:none'>17</span></a></span></p>
 
-<p class=MsoToc3><span class=MsoHyperlink><a href="#_Toc398718023">2.2.3
+<p class=MsoToc3><span class=MsoHyperlink><a href="#_Toc442180836">2.2.3
 Remaining Length<span style='color:windowtext;display:none'>. </span><span style='color:windowtext;display:none'>18</span></a></span></p>
 
-<p class=MsoToc2><span class=MsoHyperlink><a href="#_Toc398718024">2.3 Variable
-header<span style='color:windowtext;display:none'> </span><span style='color:windowtext;display:none'>19</span></a></span></p>
+<p class=MsoToc2><span class=MsoHyperlink><a href="#_Toc442180837">2.3 Variable
+header<span style='color:windowtext;display:none'> </span><span style='color:windowtext;display:none'>20</span></a></span></p>
 
-<p class=MsoToc3><span class=MsoHyperlink><a href="#_Toc398718025">2.3.1 Packet
+<p class=MsoToc3><span class=MsoHyperlink><a href="#_Toc442180838">2.3.1 Packet
 Identifier<span style='color:windowtext;display:none'> </span><span style='color:windowtext;display:none'>20</span></a></span></p>
 
-<p class=MsoToc2><span class=MsoHyperlink><a href="#_Toc398718026">2.4 Payload<span
+<p class=MsoToc2><span class=MsoHyperlink><a href="#_Toc442180839">2.4 Payload<span
 style='color:windowtext;display:none'>. </span><span
 style='color:windowtext;display:none'>21</span></a></span></p>
 
-<p class=MsoToc1><span class=MsoHyperlink><a href="#_Toc398718027">3<span
+<p class=MsoToc1><span class=MsoHyperlink><a href="#_Toc442180840">3<span
 style='font-size:11.0pt;font-family:"Calibri","sans-serif";color:windowtext'>        </span>MQTT
 Control Packets<span style='color:windowtext;display:none'>. </span><span style='color:windowtext;display:none'>23</span></a></span></p>
 
-<p class=MsoToc2><span class=MsoHyperlink><a href="#_Toc398718028">3.1 CONNECT
+<p class=MsoToc2><span class=MsoHyperlink><a href="#_Toc442180841">3.1 CONNECT
 – Client requests a connection to a Server<span style='color:windowtext;
 display:none'> </span><span
 style='color:windowtext;display:none'>23</span></a></span></p>
 
-<p class=MsoToc3><span class=MsoHyperlink><a href="#_Toc398718029">3.1.1 Fixed
+<p class=MsoToc3><span class=MsoHyperlink><a href="#_Toc442180842">3.1.1 Fixed
 header<span style='color:windowtext;display:none'> </span><span style='color:windowtext;display:none'>23</span></a></span></p>
 
-<p class=MsoToc3><span class=MsoHyperlink><a href="#_Toc398718030">3.1.2
+<p class=MsoToc3><span class=MsoHyperlink><a href="#_Toc442180843">3.1.2
 Variable header<span style='color:windowtext;display:none'> </span><span style='color:windowtext;display:none'>23</span></a></span></p>
 
-<p class=MsoToc3><span class=MsoHyperlink><a href="#_Toc398718031">3.1.3
+<p class=MsoToc3><span class=MsoHyperlink><a href="#_Toc442180844">3.1.3
 Payload<span style='color:windowtext;display:none'>. </span><span style='color:windowtext;display:none'>29</span></a></span></p>
 
-<p class=MsoToc3><span class=MsoHyperlink><a href="#_Toc398718032">3.1.4 Response<span
-style='color:windowtext;display:none'>. </span><span
-style='color:windowtext;display:none'>30</span></a></span></p>
+<p class=MsoToc3><span class=MsoHyperlink><a href="#_Toc442180845">3.1.4
+Response<span style='color:windowtext;display:none'>. </span><span style='color:windowtext;display:none'>30</span></a></span></p>
 
-<p class=MsoToc2><span class=MsoHyperlink><a href="#_Toc398718033">3.2 CONNACK
+<p class=MsoToc2><span class=MsoHyperlink><a href="#_Toc442180846">3.2 CONNACK
 – Acknowledge connection request<span style='color:windowtext;display:none'> </span><span style='color:windowtext;display:none'>31</span></a></span></p>
 
-<p class=MsoToc3><span class=MsoHyperlink><a href="#_Toc398718034">3.2.1 Fixed
+<p class=MsoToc3><span class=MsoHyperlink><a href="#_Toc442180847">3.2.1 Fixed
 header<span style='color:windowtext;display:none'> </span><span style='color:windowtext;display:none'>31</span></a></span></p>
 
-<p class=MsoToc3><span class=MsoHyperlink><a href="#_Toc398718035">3.2.2
+<p class=MsoToc3><span class=MsoHyperlink><a href="#_Toc442180848">3.2.2
 Variable header<span style='color:windowtext;display:none'> </span><span style='color:windowtext;display:none'>31</span></a></span></p>
 
-<p class=MsoToc3><span class=MsoHyperlink><a href="#_Toc398718036">3.2.3
+<p class=MsoToc3><span class=MsoHyperlink><a href="#_Toc442180849">3.2.3
 Payload<span style='color:windowtext;display:none'>. </span><span style='color:windowtext;display:none'>33</span></a></span></p>
 
-<p class=MsoToc2><span class=MsoHyperlink><a href="#_Toc398718037">3.3 PUBLISH
+<p class=MsoToc2><span class=MsoHyperlink><a href="#_Toc442180850">3.3 PUBLISH
 – Publish message<span style='color:windowtext;display:none'>. </span><span style='color:windowtext;display:none'>33</span></a></span></p>
 
-<p class=MsoToc3><span class=MsoHyperlink><a href="#_Toc398718038">3.3.1 Fixed
+<p class=MsoToc3><span class=MsoHyperlink><a href="#_Toc442180851">3.3.1 Fixed
 header<span style='color:windowtext;display:none'> </span><span style='color:windowtext;display:none'>33</span></a></span></p>
 
-<p class=MsoToc3><span class=MsoHyperlink><a href="#_Toc398718039">3.3.2
+<p class=MsoToc3><span class=MsoHyperlink><a href="#_Toc442180852">3.3.2
 Variable header<span style='color:windowtext;display:none'> </span><span style='color:windowtext;display:none'>35</span></a></span></p>
 
-<p class=MsoToc3><span class=MsoHyperlink><a href="#_Toc398718040">3.3.3
+<p class=MsoToc3><span class=MsoHyperlink><a href="#_Toc442180853">3.3.3
 Payload<span style='color:windowtext;display:none'>. </span><span style='color:windowtext;display:none'>36</span></a></span></p>
 
-<p class=MsoToc3><span class=MsoHyperlink><a href="#_Toc398718041">3.3.4
+<p class=MsoToc3><span class=MsoHyperlink><a href="#_Toc442180854">3.3.4
 Response<span style='color:windowtext;display:none'>. </span><span style='color:windowtext;display:none'>36</span></a></span></p>
 
-<p class=MsoToc3><span class=MsoHyperlink><a href="#_Toc398718042">3.3.5
+<p class=MsoToc3><span class=MsoHyperlink><a href="#_Toc442180855">3.3.5
 Actions<span style='color:windowtext;display:none'>. </span><span style='color:windowtext;display:none'>36</span></a></span></p>
 
-<p class=MsoToc2><span class=MsoHyperlink><a href="#_Toc398718043">3.4 PUBACK –
+<p class=MsoToc2><span class=MsoHyperlink><a href="#_Toc442180856">3.4 PUBACK –
 Publish acknowledgement<span style='color:windowtext;display:none'> </span><span style='color:windowtext;display:none'>37</span></a></span></p>
 
-<p class=MsoToc3><span class=MsoHyperlink><a href="#_Toc398718044">3.4.1 Fixed
+<p class=MsoToc3><span class=MsoHyperlink><a href="#_Toc442180857">3.4.1 Fixed
 header<span style='color:windowtext;display:none'> </span><span style='color:windowtext;display:none'>37</span></a></span></p>
 
-<p class=MsoToc3><span class=MsoHyperlink><a href="#_Toc398718045">3.4.2
+<p class=MsoToc3><span class=MsoHyperlink><a href="#_Toc442180858">3.4.2
 Variable header<span style='color:windowtext;display:none'> </span><span style='color:windowtext;display:none'>37</span></a></span></p>
 
-<p class=MsoToc3><span class=MsoHyperlink><a href="#_Toc398718046">3.4.3
+<p class=MsoToc3><span class=MsoHyperlink><a href="#_Toc442180859">3.4.3
 Payload<span style='color:windowtext;display:none'>. </span><span style='color:windowtext;display:none'>37</span></a></span></p>
 
-<p class=MsoToc3><span class=MsoHyperlink><a href="#_Toc398718047">3.4.4
+<p class=MsoToc3><span class=MsoHyperlink><a href="#_Toc442180860">3.4.4
 Actions<span style='color:windowtext;display:none'>. </span><span style='color:windowtext;display:none'>37</span></a></span></p>
 
-<p class=MsoToc2><span class=MsoHyperlink><a href="#_Toc398718048">3.5 PUBREC –
+<p class=MsoToc2><span class=MsoHyperlink><a href="#_Toc442180861">3.5 PUBREC –
 Publish received (QoS 2 publish received, part 1)<span style='color:windowtext;
 display:none'> </span><span
-style='color:windowtext;display:none'>37</span></a></span></p>
-
-<p class=MsoToc3><span class=MsoHyperlink><a href="#_Toc398718049">3.5.1 Fixed
-header<span style='color:windowtext;display:none'> </span><span style='color:windowtext;display:none'>38</span></a></span></p>
-
-<p class=MsoToc3><span class=MsoHyperlink><a href="#_Toc398718050">3.5.2
-Variable header<span style='color:windowtext;display:none'> </span><span style='color:windowtext;display:none'>38</span></a></span></p>
-
-<p class=MsoToc3><span class=MsoHyperlink><a href="#_Toc398718051">3.5.3
-Payload<span style='color:windowtext;display:none'>. </span><span style='color:windowtext;display:none'>38</span></a></span></p>
-
-<p class=MsoToc3><span class=MsoHyperlink><a href="#_Toc398718052">3.5.4 Actions<span
-style='color:windowtext;display:none'>. </span><span
 style='color:windowtext;display:none'>38</span></a></span></p>
 
-<p class=MsoToc2><span class=MsoHyperlink><a href="#_Toc398718053">3.6 PUBREL –
+<p class=MsoToc3><span class=MsoHyperlink><a href="#_Toc442180862">3.5.1 Fixed
+header<span style='color:windowtext;display:none'> </span><span style='color:windowtext;display:none'>38</span></a></span></p>
+
+<p class=MsoToc3><span class=MsoHyperlink><a href="#_Toc442180863">3.5.2
+Variable header<span style='color:windowtext;display:none'> </span><span style='color:windowtext;display:none'>38</span></a></span></p>
+
+<p class=MsoToc3><span class=MsoHyperlink><a href="#_Toc442180864">3.5.3
+Payload<span style='color:windowtext;display:none'>. </span><span style='color:windowtext;display:none'>38</span></a></span></p>
+
+<p class=MsoToc3><span class=MsoHyperlink><a href="#_Toc442180865">3.5.4
+Actions<span style='color:windowtext;display:none'>. </span><span style='color:windowtext;display:none'>38</span></a></span></p>
+
+<p class=MsoToc2><span class=MsoHyperlink><a href="#_Toc442180866">3.6 PUBREL –
 Publish release (QoS 2 publish received, part 2)<span style='color:windowtext;
 display:none'> </span><span
 style='color:windowtext;display:none'>38</span></a></span></p>
 
-<p class=MsoToc3><span class=MsoHyperlink><a href="#_Toc398718054">3.6.1 Fixed
+<p class=MsoToc3><span class=MsoHyperlink><a href="#_Toc442180867">3.6.1 Fixed
 header<span style='color:windowtext;display:none'> </span><span style='color:windowtext;display:none'>38</span></a></span></p>
 
-<p class=MsoToc3><span class=MsoHyperlink><a href="#_Toc398718055">3.6.2
+<p class=MsoToc3><span class=MsoHyperlink><a href="#_Toc442180868">3.6.2
 Variable header<span style='color:windowtext;display:none'> </span><span style='color:windowtext;display:none'>39</span></a></span></p>
 
-<p class=MsoToc3><span class=MsoHyperlink><a href="#_Toc398718056">3.6.3
+<p class=MsoToc3><span class=MsoHyperlink><a href="#_Toc442180869">3.6.3
 Payload<span style='color:windowtext;display:none'>. </span><span style='color:windowtext;display:none'>39</span></a></span></p>
 
-<p class=MsoToc3><span class=MsoHyperlink><a href="#_Toc398718057">3.6.4
+<p class=MsoToc3><span class=MsoHyperlink><a href="#_Toc442180870">3.6.4
 Actions<span style='color:windowtext;display:none'>. </span><span style='color:windowtext;display:none'>39</span></a></span></p>
 
-<p class=MsoToc2><span class=MsoHyperlink><a href="#_Toc398718058">3.7 PUBCOMP
+<p class=MsoToc2><span class=MsoHyperlink><a href="#_Toc442180871">3.7 PUBCOMP
 – Publish complete (QoS 2 publish received, part 3)<span style='color:windowtext;
 display:none'> </span><span
 style='color:windowtext;display:none'>39</span></a></span></p>
 
-<p class=MsoToc3><span class=MsoHyperlink><a href="#_Toc398718059">3.7.1 Fixed
+<p class=MsoToc3><span class=MsoHyperlink><a href="#_Toc442180872">3.7.1 Fixed
 header<span style='color:windowtext;display:none'> </span><span style='color:windowtext;display:none'>39</span></a></span></p>
 
-<p class=MsoToc3><span class=MsoHyperlink><a href="#_Toc398718060">3.7.2 Variable
-header<span style='color:windowtext;display:none'> </span><span style='color:windowtext;display:none'>40</span></a></span></p>
-
-<p class=MsoToc3><span class=MsoHyperlink><a href="#_Toc398718061">3.7.3
-Payload<span style='color:windowtext;display:none'>. </span><span style='color:windowtext;display:none'>40</span></a></span></p>
-
-<p class=MsoToc3><span class=MsoHyperlink><a href="#_Toc398718062">3.7.4
-Actions<span style='color:windowtext;display:none'>. </span><span style='color:windowtext;display:none'>40</span></a></span></p>
-
-<p class=MsoToc2><span class=MsoHyperlink><a href="#_Toc398718063">3.8
-SUBSCRIBE - Subscribe to topics<span style='color:windowtext;display:none'>. </span><span style='color:windowtext;display:none'>40</span></a></span></p>
-
-<p class=MsoToc3><span class=MsoHyperlink><a href="#_Toc398718064">3.8.1 Fixed
-header<span style='color:windowtext;display:none'> </span><span style='color:windowtext;display:none'>40</span></a></span></p>
-
-<p class=MsoToc3><span class=MsoHyperlink><a href="#_Toc398718065">3.8.2
+<p class=MsoToc3><span class=MsoHyperlink><a href="#_Toc442180873">3.7.2
 Variable header<span style='color:windowtext;display:none'> </span><span style='color:windowtext;display:none'>40</span></a></span></p>
 
-<p class=MsoToc3><span class=MsoHyperlink><a href="#_Toc398718066">3.8.3
-Payload<span style='color:windowtext;display:none'>. </span><span style='color:windowtext;display:none'>41</span></a></span></p>
+<p class=MsoToc3><span class=MsoHyperlink><a href="#_Toc442180874">3.7.3
+Payload<span style='color:windowtext;display:none'>. </span><span style='color:windowtext;display:none'>40</span></a></span></p>
 
-<p class=MsoToc3><span class=MsoHyperlink><a href="#_Toc398718067">3.8.4
+<p class=MsoToc3><span class=MsoHyperlink><a href="#_Toc442180875">3.7.4
+Actions<span style='color:windowtext;display:none'>. </span><span style='color:windowtext;display:none'>40</span></a></span></p>
+
+<p class=MsoToc2><span class=MsoHyperlink><a href="#_Toc442180876">3.8
+SUBSCRIBE - Subscribe to topics<span style='color:windowtext;display:none'>. </span><span style='color:windowtext;display:none'>40</span></a></span></p>
+
+<p class=MsoToc3><span class=MsoHyperlink><a href="#_Toc442180877">3.8.1 Fixed
+header<span style='color:windowtext;display:none'> </span><span style='color:windowtext;display:none'>40</span></a></span></p>
+
+<p class=MsoToc3><span class=MsoHyperlink><a href="#_Toc442180878">3.8.2
+Variable header<span style='color:windowtext;display:none'> </span><span style='color:windowtext;display:none'>40</span></a></span></p>
+
+<p class=MsoToc3><span class=MsoHyperlink><a href="#_Toc442180879">3.8.3 Payload<span
+style='color:windowtext;display:none'>. </span><span
+style='color:windowtext;display:none'>41</span></a></span></p>
+
+<p class=MsoToc3><span class=MsoHyperlink><a href="#_Toc442180880">3.8.4
 Response<span style='color:windowtext;display:none'>. </span><span style='color:windowtext;display:none'>42</span></a></span></p>
 
-<p class=MsoToc2><span class=MsoHyperlink><a href="#_Toc398718068">3.9 SUBACK –
+<p class=MsoToc2><span class=MsoHyperlink><a href="#_Toc442180881">3.9 SUBACK –
 Subscribe acknowledgement<span style='color:windowtext;display:none'> </span><span style='color:windowtext;display:none'>43</span></a></span></p>
 
-<p class=MsoToc3><span class=MsoHyperlink><a href="#_Toc398718069">3.9.1 Fixed
+<p class=MsoToc3><span class=MsoHyperlink><a href="#_Toc442180882">3.9.1 Fixed
 header<span style='color:windowtext;display:none'> </span><span style='color:windowtext;display:none'>44</span></a></span></p>
 
-<p class=MsoToc3><span class=MsoHyperlink><a href="#_Toc398718070">3.9.2
+<p class=MsoToc3><span class=MsoHyperlink><a href="#_Toc442180883">3.9.2
 Variable header<span style='color:windowtext;display:none'> </span><span style='color:windowtext;display:none'>44</span></a></span></p>
 
-<p class=MsoToc3><span class=MsoHyperlink><a href="#_Toc398718071">3.9.3
+<p class=MsoToc3><span class=MsoHyperlink><a href="#_Toc442180884">3.9.3
 Payload<span style='color:windowtext;display:none'>. </span><span style='color:windowtext;display:none'>44</span></a></span></p>
 
-<p class=MsoToc2><span class=MsoHyperlink><a href="#_Toc398718072">3.10
+<p class=MsoToc2><span class=MsoHyperlink><a href="#_Toc442180885">3.10
 UNSUBSCRIBE – Unsubscribe from topics<span style='color:windowtext;display:
 none'>. </span><span
 style='color:windowtext;display:none'>45</span></a></span></p>
 
-<p class=MsoToc3><span class=MsoHyperlink><a href="#_Toc398718073">3.10.1 Fixed
+<p class=MsoToc3><span class=MsoHyperlink><a href="#_Toc442180886">3.10.1 Fixed
 header<span style='color:windowtext;display:none'> </span><span style='color:windowtext;display:none'>45</span></a></span></p>
 
-<p class=MsoToc3><span class=MsoHyperlink><a href="#_Toc398718074">3.10.2
+<p class=MsoToc3><span class=MsoHyperlink><a href="#_Toc442180887">3.10.2
 Variable header<span style='color:windowtext;display:none'> </span><span style='color:windowtext;display:none'>45</span></a></span></p>
 
-<p class=MsoToc3><span class=MsoHyperlink><a href="#_Toc398718075">3.10.3
+<p class=MsoToc3><span class=MsoHyperlink><a href="#_Toc442180888">3.10.3
 Payload<span style='color:windowtext;display:none'>. </span><span style='color:windowtext;display:none'>46</span></a></span></p>
 
-<p class=MsoToc3><span class=MsoHyperlink><a href="#_Toc398718076">3.10.4
+<p class=MsoToc3><span class=MsoHyperlink><a href="#_Toc442180889">3.10.4
 Response<span style='color:windowtext;display:none'>. </span><span style='color:windowtext;display:none'>46</span></a></span></p>
 
-<p class=MsoToc2><span class=MsoHyperlink><a href="#_Toc398718077">3.11
+<p class=MsoToc2><span class=MsoHyperlink><a href="#_Toc442180890">3.11
 UNSUBACK – Unsubscribe acknowledgement<span style='color:windowtext;display:
 none'> </span><span
 style='color:windowtext;display:none'>47</span></a></span></p>
 
-<p class=MsoToc3><span class=MsoHyperlink><a href="#_Toc398718078">3.11.1 Fixed
+<p class=MsoToc3><span class=MsoHyperlink><a href="#_Toc442180891">3.11.1 Fixed
 header<span style='color:windowtext;display:none'> </span><span style='color:windowtext;display:none'>47</span></a></span></p>
 
-<p class=MsoToc3><span class=MsoHyperlink><a href="#_Toc398718079">3.11.2
+<p class=MsoToc3><span class=MsoHyperlink><a href="#_Toc442180892">3.11.2
 Variable header<span style='color:windowtext;display:none'> </span><span style='color:windowtext;display:none'>47</span></a></span></p>
 
-<p class=MsoToc3><span class=MsoHyperlink><a href="#_Toc398718080">3.11.3 Payload<span
-style='color:windowtext;display:none'>. </span><span
-style='color:windowtext;display:none'>48</span></a></span></p>
-
-<p class=MsoToc2><span class=MsoHyperlink><a href="#_Toc398718081">3.12 PINGREQ
-– PING request<span style='color:windowtext;display:none'> </span><span style='color:windowtext;display:none'>48</span></a></span></p>
-
-<p class=MsoToc3><span class=MsoHyperlink><a href="#_Toc398718082">3.12.1 Fixed
-header<span style='color:windowtext;display:none'> </span><span style='color:windowtext;display:none'>48</span></a></span></p>
-
-<p class=MsoToc3><span class=MsoHyperlink><a href="#_Toc398718083">3.12.2
-Variable header<span style='color:windowtext;display:none'> </span><span style='color:windowtext;display:none'>48</span></a></span></p>
-
-<p class=MsoToc3><span class=MsoHyperlink><a href="#_Toc398718084">3.12.3
+<p class=MsoToc3><span class=MsoHyperlink><a href="#_Toc442180893">3.11.3
 Payload<span style='color:windowtext;display:none'>. </span><span style='color:windowtext;display:none'>48</span></a></span></p>
 
-<p class=MsoToc3><span class=MsoHyperlink><a href="#_Toc398718085">3.12.4
-Response<span style='color:windowtext;display:none'>. </span><span style='color:windowtext;display:none'>48</span></a></span></p>
+<p class=MsoToc2><span class=MsoHyperlink><a href="#_Toc442180894">3.12 PINGREQ
+– PING request<span style='color:windowtext;display:none'> </span><span style='color:windowtext;display:none'>48</span></a></span></p>
 
-<p class=MsoToc2><span class=MsoHyperlink><a href="#_Toc398718086">3.13
-PINGRESP – PING response<span style='color:windowtext;display:none'>. </span><span style='color:windowtext;display:none'>48</span></a></span></p>
-
-<p class=MsoToc3><span class=MsoHyperlink><a href="#_Toc398718087">3.13.1 Fixed
+<p class=MsoToc3><span class=MsoHyperlink><a href="#_Toc442180895">3.12.1 Fixed
 header<span style='color:windowtext;display:none'> </span><span style='color:windowtext;display:none'>48</span></a></span></p>
 
-<p class=MsoToc3><span class=MsoHyperlink><a href="#_Toc398718088">3.13.2
+<p class=MsoToc3><span class=MsoHyperlink><a href="#_Toc442180896">3.12.2
+Variable header<span style='color:windowtext;display:none'> </span><span style='color:windowtext;display:none'>48</span></a></span></p>
+
+<p class=MsoToc3><span class=MsoHyperlink><a href="#_Toc442180897">3.12.3
+Payload<span style='color:windowtext;display:none'>. </span><span style='color:windowtext;display:none'>48</span></a></span></p>
+
+<p class=MsoToc3><span class=MsoHyperlink><a href="#_Toc442180898">3.12.4
+Response<span style='color:windowtext;display:none'>. </span><span style='color:windowtext;display:none'>48</span></a></span></p>
+
+<p class=MsoToc2><span class=MsoHyperlink><a href="#_Toc442180899">3.13
+PINGRESP – PING response<span style='color:windowtext;display:none'>. </span><span style='color:windowtext;display:none'>48</span></a></span></p>
+
+<p class=MsoToc3><span class=MsoHyperlink><a href="#_Toc442180900">3.13.1 Fixed
+header<span style='color:windowtext;display:none'> </span><span style='color:windowtext;display:none'>48</span></a></span></p>
+
+<p class=MsoToc3><span class=MsoHyperlink><a href="#_Toc442180901">3.13.2
 Variable header<span style='color:windowtext;display:none'> </span><span style='color:windowtext;display:none'>49</span></a></span></p>
 
-<p class=MsoToc3><span class=MsoHyperlink><a href="#_Toc398718089">3.13.3
+<p class=MsoToc3><span class=MsoHyperlink><a href="#_Toc442180902">3.13.3
 Payload<span style='color:windowtext;display:none'>. </span><span style='color:windowtext;display:none'>49</span></a></span></p>
 
-<p class=MsoToc2><span class=MsoHyperlink><a href="#_Toc398718090">3.14
+<p class=MsoToc2><span class=MsoHyperlink><a href="#_Toc442180903">3.14
 DISCONNECT – Disconnect notification<span style='color:windowtext;display:none'>. </span><span style='color:windowtext;display:none'>49</span></a></span></p>
 
-<p class=MsoToc3><span class=MsoHyperlink><a href="#_Toc398718091">3.14.1 Fixed
+<p class=MsoToc3><span class=MsoHyperlink><a href="#_Toc442180904">3.14.1 Fixed
 header<span style='color:windowtext;display:none'> </span><span style='color:windowtext;display:none'>49</span></a></span></p>
 
-<p class=MsoToc3><span class=MsoHyperlink><a href="#_Toc398718092">3.14.2
+<p class=MsoToc3><span class=MsoHyperlink><a href="#_Toc442180905">3.14.2
 Variable header<span style='color:windowtext;display:none'> </span><span style='color:windowtext;display:none'>49</span></a></span></p>
 
-<p class=MsoToc3><span class=MsoHyperlink><a href="#_Toc398718093">3.14.3
+<p class=MsoToc3><span class=MsoHyperlink><a href="#_Toc442180906">3.14.3
 Payload<span style='color:windowtext;display:none'>. </span><span style='color:windowtext;display:none'>49</span></a></span></p>
 
-<p class=MsoToc3><span class=MsoHyperlink><a href="#_Toc398718094">3.14.4
+<p class=MsoToc3><span class=MsoHyperlink><a href="#_Toc442180907">3.14.4
 Response<span style='color:windowtext;display:none'>. </span><span style='color:windowtext;display:none'>49</span></a></span></p>
 
-<p class=MsoToc1><span class=MsoHyperlink><a href="#_Toc398718095">4<span
+<p class=MsoToc1><span class=MsoHyperlink><a href="#_Toc442180908">4<span
 style='font-size:11.0pt;font-family:"Calibri","sans-serif";color:windowtext'>        </span>Operational
 behavior<span style='color:windowtext;display:none'> </span><span style='color:windowtext;display:none'>51</span></a></span></p>
 
-<p class=MsoToc2><span class=MsoHyperlink><a href="#_Toc398718096">4.1 Storing
+<p class=MsoToc2><span class=MsoHyperlink><a href="#_Toc442180909">4.1 Storing
 state<span style='color:windowtext;display:none'>. </span><span style='color:windowtext;display:none'>51</span></a></span></p>
 
-<p class=MsoToc3><span class=MsoHyperlink><a href="#_Toc398718097">4.1.1 Non
+<p class=MsoToc3><span class=MsoHyperlink><a href="#_Toc442180910">4.1.1 Non
 normative example<span style='color:windowtext;display:none'>. </span><span style='color:windowtext;display:none'>51</span></a></span></p>
 
-<p class=MsoToc2><span class=MsoHyperlink><a href="#_Toc398718098">4.2 Network
+<p class=MsoToc2><span class=MsoHyperlink><a href="#_Toc442180911">4.2 Network
 Connections<span style='color:windowtext;display:none'>. </span><span style='color:windowtext;display:none'>52</span></a></span></p>
 
-<p class=MsoToc2><span class=MsoHyperlink><a href="#_Toc398718099">4.3 Quality
+<p class=MsoToc2><span class=MsoHyperlink><a href="#_Toc442180912">4.3 Quality
 of Service levels and protocol flows<span style='color:windowtext;display:none'>. </span><span style='color:windowtext;display:none'>52</span></a></span></p>
 
-<p class=MsoToc3><span class=MsoHyperlink><a href="#_Toc398718100">4.3.1 QoS 0:
+<p class=MsoToc3><span class=MsoHyperlink><a href="#_Toc442180913">4.3.1 QoS 0:
 At most once delivery<span style='color:windowtext;display:none'>. </span><span style='color:windowtext;display:none'>52</span></a></span></p>
 
-<p class=MsoToc3><span class=MsoHyperlink><a href="#_Toc398718101">4.3.2 QoS 1:
+<p class=MsoToc3><span class=MsoHyperlink><a href="#_Toc442180914">4.3.2 QoS 1:
 At least once delivery<span style='color:windowtext;display:none'>. </span><span style='color:windowtext;display:none'>53</span></a></span></p>
 
-<p class=MsoToc3><span class=MsoHyperlink><a href="#_Toc398718102">4.3.3 QoS 2:
+<p class=MsoToc3><span class=MsoHyperlink><a href="#_Toc442180915">4.3.3 QoS 2:
 Exactly once delivery<span style='color:windowtext;display:none'>. </span><span style='color:windowtext;display:none'>54</span></a></span></p>
 
-<p class=MsoToc2><span class=MsoHyperlink><a href="#_Toc398718103">4.4 Message
+<p class=MsoToc2><span class=MsoHyperlink><a href="#_Toc442180916">4.4 Message
 delivery retry<span style='color:windowtext;display:none'>. </span><span style='color:windowtext;display:none'>55</span></a></span></p>
 
-<p class=MsoToc2><span class=MsoHyperlink><a href="#_Toc398718104">4.5 Message
+<p class=MsoToc2><span class=MsoHyperlink><a href="#_Toc442180917">4.5 Message
 receipt<span style='color:windowtext;display:none'> </span><span style='color:windowtext;display:none'>56</span></a></span></p>
 
-<p class=MsoToc2><span class=MsoHyperlink><a href="#_Toc398718105">4.6 Message
+<p class=MsoToc2><span class=MsoHyperlink><a href="#_Toc442180918">4.6 Message
 ordering<span style='color:windowtext;display:none'>. </span><span style='color:windowtext;display:none'>56</span></a></span></p>
 
-<p class=MsoToc2><span class=MsoHyperlink><a href="#_Toc398718106">4.7 Topic
+<p class=MsoToc2><span class=MsoHyperlink><a href="#_Toc442180919">4.7 Topic
 Names and Topic Filters<span style='color:windowtext;display:none'>. </span><span style='color:windowtext;display:none'>57</span></a></span></p>
 
-<p class=MsoToc3><span class=MsoHyperlink><a href="#_Toc398718107">4.7.1 Topic
+<p class=MsoToc3><span class=MsoHyperlink><a href="#_Toc442180920">4.7.1 Topic
 wildcards<span style='color:windowtext;display:none'>. </span><span style='color:windowtext;display:none'>57</span></a></span></p>
 
-<p class=MsoToc3><span class=MsoHyperlink><a href="#_Toc398718108">4.7.2 Topics
+<p class=MsoToc3><span class=MsoHyperlink><a href="#_Toc442180921">4.7.2 Topics
 beginning with $<span style='color:windowtext;display:none'>. </span><span style='color:windowtext;display:none'>58</span></a></span></p>
 
-<p class=MsoToc3><span class=MsoHyperlink><a href="#_Toc398718109">4.7.3 Topic
+<p class=MsoToc3><span class=MsoHyperlink><a href="#_Toc442180922">4.7.3 Topic
 semantic and usage<span style='color:windowtext;display:none'>. </span><span style='color:windowtext;display:none'>58</span></a></span></p>
 
-<p class=MsoToc2><span class=MsoHyperlink><a href="#_Toc398718110">4.8 Handling
+<p class=MsoToc2><span class=MsoHyperlink><a href="#_Toc442180923">4.8 Handling
 errors<span style='color:windowtext;display:none'>. </span><span style='color:windowtext;display:none'>59</span></a></span></p>
 
-<p class=MsoToc1><span class=MsoHyperlink><a href="#_Toc398718111">5<span
+<p class=MsoToc1><span class=MsoHyperlink><a href="#_Toc442180924">5<span
 style='font-size:11.0pt;font-family:"Calibri","sans-serif";color:windowtext'>        </span>Security<span
 style='color:windowtext;display:none'>. </span><span
 style='color:windowtext;display:none'>60</span></a></span></p>
 
-<p class=MsoToc2><span class=MsoHyperlink><a href="#_Toc398718112">5.1
+<p class=MsoToc2><span class=MsoHyperlink><a href="#_Toc442180925">5.1
 Introduction<span style='color:windowtext;display:none'>. </span><span style='color:windowtext;display:none'>60</span></a></span></p>
 
-<p class=MsoToc2><span class=MsoHyperlink><a href="#_Toc398718113">5.2 MQTT
+<p class=MsoToc2><span class=MsoHyperlink><a href="#_Toc442180926">5.2 MQTT
 solutions: security and certification<span style='color:windowtext;display:
 none'>. </span><span
 style='color:windowtext;display:none'>60</span></a></span></p>
 
-<p class=MsoToc2><span class=MsoHyperlink><a href="#_Toc398718114">5.3
+<p class=MsoToc2><span class=MsoHyperlink><a href="#_Toc442180927">5.3
 Lightweight cryptography and constrained devices<span style='color:windowtext;
 display:none'>. </span><span
 style='color:windowtext;display:none'>61</span></a></span></p>
 
-<p class=MsoToc2><span class=MsoHyperlink><a href="#_Toc398718115">5.4
+<p class=MsoToc2><span class=MsoHyperlink><a href="#_Toc442180928">5.4
 Implementation notes<span style='color:windowtext;display:none'>. </span><span style='color:windowtext;display:none'>61</span></a></span></p>
 
-<p class=MsoToc3><span class=MsoHyperlink><a href="#_Toc398718116">5.4.1
-Authentication of Clients by the Server<span style='color:windowtext;
-display:none'> </span><span
-style='color:windowtext;display:none'>61</span></a></span></p>
+<p class=MsoToc3><span class=MsoHyperlink><a href="#_Toc442180929">5.4.1 Authentication
+of Clients by the Server<span style='color:windowtext;display:none'> </span><span style='color:windowtext;display:none'>61</span></a></span></p>
 
-<p class=MsoToc3><span class=MsoHyperlink><a href="#_Toc398718117">5.4.2
+<p class=MsoToc3><span class=MsoHyperlink><a href="#_Toc442180930">5.4.2
 Authorization of Clients by the Server<span style='color:windowtext;display:
 none'> </span><span
 style='color:windowtext;display:none'>61</span></a></span></p>
 
-<p class=MsoToc3><span class=MsoHyperlink><a href="#_Toc398718118">5.4.3
+<p class=MsoToc3><span class=MsoHyperlink><a href="#_Toc442180931">5.4.3
 Authentication of the Server by the Client<span style='color:windowtext;
 display:none'> </span><span
 style='color:windowtext;display:none'>61</span></a></span></p>
 
-<p class=MsoToc3><span class=MsoHyperlink><a href="#_Toc398718119">5.4.4
+<p class=MsoToc3><span class=MsoHyperlink><a href="#_Toc442180932">5.4.4
 Integrity of Application Messages and Control Packets<span style='color:windowtext;
 display:none'>. </span><span
 style='color:windowtext;display:none'>62</span></a></span></p>
 
-<p class=MsoToc3><span class=MsoHyperlink><a href="#_Toc398718120">5.4.5
+<p class=MsoToc3><span class=MsoHyperlink><a href="#_Toc442180933">5.4.5
 Privacy of Application Messages and Control Packets<span style='color:windowtext;
 display:none'>. </span><span
 style='color:windowtext;display:none'>62</span></a></span></p>
 
-<p class=MsoToc3><span class=MsoHyperlink><a href="#_Toc398718121">5.4.6
+<p class=MsoToc3><span class=MsoHyperlink><a href="#_Toc442180934">5.4.6
 Non-repudiation of message transmission<span style='color:windowtext;
 display:none'>. </span><span
 style='color:windowtext;display:none'>62</span></a></span></p>
 
-<p class=MsoToc3><span class=MsoHyperlink><a href="#_Toc398718122">5.4.7
+<p class=MsoToc3><span class=MsoHyperlink><a href="#_Toc442180935">5.4.7
 Detecting compromise of Clients and Servers<span style='color:windowtext;
 display:none'>. </span><span
 style='color:windowtext;display:none'>62</span></a></span></p>
 
-<p class=MsoToc3><span class=MsoHyperlink><a href="#_Toc398718123">5.4.8
+<p class=MsoToc3><span class=MsoHyperlink><a href="#_Toc442180936">5.4.8
 Detecting abnormal behaviors<span style='color:windowtext;display:none'>. </span><span style='color:windowtext;display:none'>63</span></a></span></p>
 
-<p class=MsoToc3><span class=MsoHyperlink><a href="#_Toc398718124">5.4.9 Other
+<p class=MsoToc3><span class=MsoHyperlink><a href="#_Toc442180937">5.4.9 Other
 security considerations<span style='color:windowtext;display:none'>. </span><span style='color:windowtext;display:none'>63</span></a></span></p>
 
-<p class=MsoToc3><span class=MsoHyperlink><a href="#_Toc398718125">5.4.10 Use
+<p class=MsoToc3><span class=MsoHyperlink><a href="#_Toc442180938">5.4.10 Use
 of SOCKS<span style='color:windowtext;display:none'>. </span><span style='color:windowtext;display:none'>64</span></a></span></p>
 
-<p class=MsoToc3><span class=MsoHyperlink><a href="#_Toc398718126">5.4.11
+<p class=MsoToc3><span class=MsoHyperlink><a href="#_Toc442180939">5.4.11
 Security profiles<span style='color:windowtext;display:none'>. </span><span style='color:windowtext;display:none'>64</span></a></span></p>
 
-<p class=MsoToc1><span class=MsoHyperlink><a href="#_Toc398718127">6<span
+<p class=MsoToc1><span class=MsoHyperlink><a href="#_Toc442180940">6<span
 style='font-size:11.0pt;font-family:"Calibri","sans-serif";color:windowtext'>        </span>Using
 WebSocket as a network transport<span style='color:windowtext;display:none'> </span><span style='color:windowtext;display:none'>65</span></a></span></p>
 
-<p class=MsoToc2><span class=MsoHyperlink><a href="#_Toc398718128">6.1 IANA
+<p class=MsoToc2><span class=MsoHyperlink><a href="#_Toc442180941">6.1 IANA
 Considerations<span style='color:windowtext;display:none'>. </span><span style='color:windowtext;display:none'>65</span></a></span></p>
 
-<p class=MsoToc1><span class=MsoHyperlink><a href="#_Toc398718129">7<span
+<p class=MsoToc1><span class=MsoHyperlink><a href="#_Toc442180942">7<span
 style='font-size:11.0pt;font-family:"Calibri","sans-serif";color:windowtext'>        </span>Conformance<span
 style='color:windowtext;display:none'>. </span><span
 style='color:windowtext;display:none'>66</span></a></span></p>
 
-<p class=MsoToc2><span class=MsoHyperlink><a href="#_Toc398718130">7.1
+<p class=MsoToc2><span class=MsoHyperlink><a href="#_Toc442180943">7.1
 Conformance Targets<span style='color:windowtext;display:none'>. </span><span style='color:windowtext;display:none'>66</span></a></span></p>
 
-<p class=MsoToc3><span class=MsoHyperlink><a href="#_Toc398718131">7.1.1 MQTT
+<p class=MsoToc3><span class=MsoHyperlink><a href="#_Toc442180944">7.1.1 MQTT
 Server<span style='color:windowtext;display:none'> </span><span style='color:windowtext;display:none'>66</span></a></span></p>
 
-<p class=MsoToc3><span class=MsoHyperlink><a href="#_Toc398718132">7.1.2 MQTT
+<p class=MsoToc3><span class=MsoHyperlink><a href="#_Toc442180945">7.1.2 MQTT
 Client<span style='color:windowtext;display:none'> </span><span style='color:windowtext;display:none'>66</span></a></span></p>
 
-<p class=MsoToc1><span class=MsoHyperlink><a href="#_Toc398718133">Appendix A.<span
+<p class=MsoToc1><span class=MsoHyperlink><a href="#_Toc442180946">Appendix A.<span
 style='font-size:11.0pt;font-family:"Calibri","sans-serif";color:windowtext'>       </span>Acknowledgements<span
 style='background:white'>  </span>(non normative)<span style='color:windowtext;
 display:none'> </span><span
 style='color:windowtext;display:none'>68</span></a></span></p>
 
-<p class=MsoToc1><span class=MsoHyperlink><a href="#_Toc398718134">Appendix B.<span
+<p class=MsoToc1><span class=MsoHyperlink><a href="#_Toc442180947">Appendix B.<span
 style='font-size:11.0pt;font-family:"Calibri","sans-serif";color:windowtext'>       </span>Mandatory
 normative statements (non normative)<span style='color:windowtext;display:none'> </span><span style='color:windowtext;display:none'>70</span></a></span></p>
 
-<p class=MsoToc1><span class=MsoHyperlink><a href="#_Toc398718135">Appendix C.<span
+<p class=MsoToc1><span class=MsoHyperlink><a href="#_Toc442180948">Appendix C.<span
 style='font-size:11.0pt;font-family:"Calibri","sans-serif";color:windowtext'>       </span>Revision
 history<span style='background:white'>  </span>(non normative)<span
 style='color:windowtext;display:none'> </span><span
@@ -2258,7 +2294,7 @@ style='color:windowtext;display:none'>35</span></a></span></p>
 
 <p class=MsoToc5 style='margin-left:0in'><span class=MsoHyperlink><a
 href="#_Toc385349271">Figure 3.11 - Publish Packet variable header non
-normative example<span style='color:windowtext;display:none'>. </span><span style='color:windowtext;display:none'>35</span></a></span></p>
+normative example<span style='color:windowtext;display:none'>. </span><span style='color:windowtext;display:none'>36</span></a></span></p>
 
 <p class=MsoToc5 style='margin-left:0in'><span class=MsoHyperlink><a
 href="#_Toc385349274">Table 3.4 - Expected Publish Packet response<span
@@ -2430,7 +2466,7 @@ style='page-break-before:always'>
 
 <div style='border:none;border-top:solid gray 1.0pt;padding:6.0pt 0in 0in 0in'>
 
-<h1 style='text-align:justify'><a name="_Toc398718008"></a><a
+<h1 style='text-align:justify'><a name="_Toc442180821"></a><a
 name="_Toc385349745"></a><a name="_Toc385349191"></a><a name="_Toc384800382"></a><a
 name="_Ref374094089"></a><a name="_Ref374094088"></a><a name="_Ref374094080"></a><a
 name="_Ref363568628"></a><a name="_Toc353481293"></a><a name="_Toc353481147"></a><a
@@ -2446,7 +2482,7 @@ name="_Toc353484663"></a><a name="_Toc353481294"></a><a name="_Toc353481148"></a
 name="_Toc353481049">1.1  </a><a name="_Toc370160697"></a><a
 name="_Toc370160556"></a><a name="_Toc366615110"></a><a name="_Toc361871087"></a><a
 name="_Toc360556049"></a><a name="_Toc359155646"></a><a name="_Toc359155534"></a><a
-name="_Toc398718009"></a><a name="_Toc385349746"></a><a name="_Toc385349192"></a><a
+name="_Toc442180822"></a><a name="_Toc385349746"></a><a name="_Toc385349192"></a><a
 name="_Toc384800383">Organization of MQTT</a> </h2>
 
 <p class=MsoNormal>This specification is split into seven chapters:</p>
@@ -2505,7 +2541,7 @@ Symbol'>·<span style='font:7.0pt "Times New Roman"'>&nbsp;&nbsp; </span></span><
 href="#_Conformance">Chapter 7 - Conformance Targets</a></p>
 
 <h2><a name="_Toc353481298"></a><a name="_Toc353481152"></a><a
-name="_Toc353481053"></a><a name="_Toc398718010"></a><a name="_Toc385349747"></a><a
+name="_Toc353481053"></a><a name="_Toc442180823"></a><a name="_Toc385349747"></a><a
 name="_Toc385349193"></a><a name="_Toc384800384"></a><a name=doc-idp4064>1.2 Terminology</a></h2>
 
 <p><span style='font-family:"Arial","sans-serif";color:black'>The key words
@@ -2625,7 +2661,7 @@ specification defines fourteen different types of Control Packet, one of which
 <h2><a name="_Toc371461494"></a><a name="_Toc371461623"></a><a
 name="_Toc371461495"></a><a name="_Toc371461624"></a><a
 name="_Normative_References"></a>1.3 <span class=apple-converted-space><span
-style='font-size:11.0pt'>&nbsp;</span></span><a name="_Toc398718011"></a><a
+style='font-size:11.0pt'>&nbsp;</span></span><a name="_Toc442180824"></a><a
 name="_Toc385349748"></a><a name="_Toc385349194"></a><a name="_Toc384800385"></a><a
 name=doc-idp6784>Normative references</a></h2>
 
@@ -2643,8 +2679,8 @@ name="_Toc358278243"></a><a name="_Toc358220083"></a><a name="_Toc358219859"></a
 <p class=MsoNormal><span class=Refterm><span style='font-family:"Arial Unicode MS","sans-serif"'>[RFC<a
 name=RFC3629></a>3629]</span></span></p>
 
-<p class=MsoNormal><i><span style='color:black'>Yergeau, F., &quot;UTF-8, a
-transformation format of ISO 10646&quot;, STD 63, RFC 3629, November 2003</span></i><i>&nbsp;</i><i><span
+<p class=MsoNormal><i><span style='color:black'>Yergeau, F., &quot;UTF-8, a transformation
+format of ISO 10646&quot;, STD 63, RFC 3629, November 2003</span></i><i>&nbsp;</i><i><span
 style='color:black'><br>
 </span></i><span class=MsoHyperlink>http://www.ietf.org/rfc/rfc3629.txt</span></p>
 
@@ -2680,7 +2716,7 @@ Unicode Standard.</span></i></p>
 
 <p class=MsoNormal><a href="http://www.unicode.org/versions/latest/">http://www.unicode.org/versions/latest/</a></p>
 
-<h2><a name="_Toc398718012"></a><a name="_Toc385349749"></a><a
+<h2><a name="_Toc442180825"></a><a name="_Toc385349749"></a><a
 name="_Toc385349195"></a><a name="_Toc384800386"></a><a name=doc-idp75152>1.4 Non
 normative references</a></h2>
 
@@ -2912,16 +2948,16 @@ style='color:black'>U.S.-EU Safe Harbor</span></i></p>
 <p class=MsoNormal style='margin:0in;margin-bottom:.0001pt'><a
 href="http://export.gov/safeharbor/eu/eg_main_018365.asp">http://export.gov/safeharbor/eu/eg_main_018365.asp</a></p>
 
-<h2><a name="_Toc398718013"></a><a name="_Toc385349750"></a><a
+<h2><a name="_Toc442180826"></a><a name="_Toc385349750"></a><a
 name="_Toc385349196"></a><a name="_Toc384800387">1.5 Data representations</a></h2>
 
-<h3><a name="_Toc398718014"></a><a name="_Toc385349751"></a><a
+<h3><a name="_Toc442180827"></a><a name="_Toc385349751"></a><a
 name="_Toc385349197"></a><a name="_Toc384800388">1.5.1 Bits</a></h3>
 
 <p class=MsoNormal>Bits in a byte are labeled 7 through 0. Bit number 7 is the
 most significant bit, the least significant bit is assigned bit number 0.</p>
 
-<h3><a name="_Toc398718015"></a><a name="_Toc385349752"></a><a
+<h3><a name="_Toc442180828"></a><a name="_Toc385349752"></a><a
 name="_Toc385349198"></a><a name="_Toc384800389">1.5.2 Integer data values</a></h3>
 
 <p class=MsoNormal>Integer data values are 16 bits in big-endian order: the high
@@ -2929,7 +2965,7 @@ order byte precedes the lower order byte. This means that a 16-bit word is
 presented on the network as Most Significant Byte (MSB), followed by Least
 Significant Byte (LSB).<span style='color:black'> </span></p>
 
-<h3><a name="_Toc398718016"></a><a name="_Toc385349753"></a><a
+<h3><a name="_Toc442180829"></a><a name="_Toc385349753"></a><a
 name="_Toc385349199"></a><a name="_Toc384800390"></a><a name="_Ref374438163"></a><a
 name="_UTF-8_encoded_strings_"></a>1.5.3 UTF-8 encoded strings</h3>
 
@@ -3091,7 +3127,7 @@ style='color:black'>.</span></p>
 example</a></h4>
 
 <p class=MsoNormal style='margin-left:27.0pt;text-align:justify'>For example,
-the string A<span style='font-family:MingLiU-ExtB;color:black'>&#173780;</span>
+the string A<span style='font-family:"MingLiU-ExtB","serif";color:black'>&#173780;</span>
 which is <span style='font-family:"Verdana","sans-serif";color:black'>LATIN
 CAPITAL Letter A followed by the code point U+2A6D4 (which represents a CJK
 IDEOGRAPH EXTENSION B character)</span> is encoded as follows: </p>
@@ -3546,7 +3582,7 @@ style='font-size:10.0pt'>Figure 1.2 UTF-8 encoded string non normative example</
 
 <p class=MsoNormal style='margin-left:27.0pt;text-align:justify'>&nbsp;</p>
 
-<h2><a name="_Toc398718017">1.6 Editing conventions</a></h2>
+<h2><a name="_Toc442180830">1.6 Editing conventions</a></h2>
 
 <p class=MsoNormal>Text highlighted in <span style='background:yellow'>Yellow</span>
 within this specification identifies conformance statements. Each conformance
@@ -3555,7 +3591,7 @@ style='color:black'>.</span></p>
 
 <div style='border:none;border-top:solid gray 1.0pt;padding:6.0pt 0in 0in 0in'>
 
-<h1 style='text-align:justify'><a name="_Toc398718018"></a><a
+<h1 style='text-align:justify'><a name="_Toc442180831"></a><a
 name="_Toc385349754"></a><a name="_Toc385349203"></a><a name="_Toc384800391"></a><a
 name="_Toc353481304"></a><a name="_Toc353481158"></a><a name="_Toc353481059"></a><a
 name="_Figure_1.2_UTF-8"></a><a name="_Toc374395200"></a><a name="_Toc374395201"></a><a
@@ -3566,7 +3602,7 @@ Control Packet format</h1>
 
 </div>
 
-<h2><a name="_Toc398718019"></a><a name="_Toc385349755"></a><a
+<h2><a name="_Toc442180832"></a><a name="_Toc385349755"></a><a
 name="_Toc385349204"></a><a name="_Toc384800392">2.1 Structure of an MQTT
 Control Packet</a></h2>
 
@@ -3609,7 +3645,7 @@ name="_Figure_2.1_-"></a><a name="_Figure_2.1_–"></a><span style='font-size:
  </tr>
 </table>
 
-<h2><a name="_Toc398718020"></a><a name="_Toc385349756"></a><a
+<h2><a name="_Toc442180833"></a><a name="_Toc385349756"></a><a
 name="_Toc385349206"></a><a name="_Toc384800393"></a><a name="_Toc353481305"></a><a
 name="_Toc353481159"></a><a name="_Toc353481060"></a><a name="_Toc380743566"></a><a
 name="_UTF-8_encoded_strings"></a>2.2 Fixed header</h2>
@@ -3697,7 +3733,7 @@ header format</span></h5>
 
 <p class=MsoNormal>&nbsp;</p>
 
-<h3><a name="_Toc398718021"></a><a name="_Toc385349757"></a><a
+<h3><a name="_Toc442180834"></a><a name="_Toc385349757"></a><a
 name="_Toc385349208"></a><a name="_Toc384800394"></a><a name="_Toc353481306"></a><a
 name="_Toc353481160"></a><a name="_Toc353481061">2.2.1 MQTT Control Packet type</a></h3>
 
@@ -4090,7 +4126,7 @@ packet types</span></h5>
 
 <p class=MsoNormal>&nbsp;</p>
 
-<h3><a name="_Toc398718022"></a><a name="_Toc385349758"></a><a
+<h3><a name="_Toc442180835"></a><a name="_Toc385349758"></a><a
 name="_Toc385349210"></a><a name="_Toc384800395"></a><a name="_Toc353481307"></a><a
 name="_Toc353481161"></a><a name="_Toc353481062">2.2.2 Flags</a></h3>
 
@@ -4588,7 +4624,7 @@ Control Packet</p>
 <p class=MsoNormal>See Section 3.3.1 for a description of the DUP, QoS, and
 RETAIN flags in the PUBLISH Control Packet.</p>
 
-<h3><a name="_Toc304802782"></a><a name="_Toc398718023"></a><a
+<h3><a name="_Toc304802782"></a><a name="_Toc442180836"></a><a
 name="_Toc385349759"></a><a name="_Toc385349212"></a><a name="_Toc384800396"></a><a
 name="_Ref362880293"></a><a name="_Ref355703004"></a><a name="_Toc353481308"></a><a
 name="_Toc353481162"></a><a name="_Toc353481063"></a><a name="_Dup"></a><a
@@ -4795,34 +4831,81 @@ decoding the Remaining Length field is as follows:</p>
 <p class=MsoNormal style='margin-left:.5in;text-align:justify'><span
 style='font-family:Consolas'>&nbsp;</span></p>
 
-<p class=MsoNormal style='margin-left:.5in;text-align:justify'><span
-style='font-family:Consolas'>       multiplier = 1</span></p>
+<p class=MsoNormal style='margin-left:.5in;text-align:justify;text-indent:.5in'><span
+style='font-family:Consolas'><span class=msoIns><ins cite="mailto:rgupta1"
+datetime="2015-11-18T09:51">multiplier = 1</ins></span></span></p>
+
+<p class=MsoNormal style='margin-left:.5in;text-align:justify;text-indent:.5in'><span
+style='font-family:Consolas'><span class=msoIns><ins cite="mailto:rgupta1"
+datetime="2015-11-18T09:51">value = 0</ins></span></span></p>
+
+<p class=MsoNormal style='margin-left:.5in;text-align:justify;text-indent:.5in'><span
+style='font-family:Consolas'><span class=msoIns><ins cite="mailto:rgupta1"
+datetime="2015-11-18T09:51">do</ins></span></span></p>
 
 <p class=MsoNormal style='margin-left:.5in;text-align:justify'><span
-style='font-family:Consolas'>       value = 0</span></p>
+style='font-family:Consolas'><span class=msoIns><ins cite="mailto:rgupta1"
+datetime="2015-11-18T09:51">              encodedByte = 'next byte from stream'</ins></span></span></p>
 
 <p class=MsoNormal style='margin-left:.5in;text-align:justify'><span
-style='font-family:Consolas'>       do</span></p>
+style='font-family:Consolas'><span class=msoIns><ins cite="mailto:rgupta1"
+datetime="2015-11-18T09:51">              value += (encodedByte AND 127) *
+multiplier</ins></span></span></p>
 
 <p class=MsoNormal style='margin-left:.5in;text-align:justify'><span
-style='font-family:Consolas'>            encodedByte = 'next byte from stream'</span></p>
+style='font-family:Consolas'><span class=msoIns><ins cite="mailto:rgupta1"
+datetime="2015-11-18T09:51">              if (multiplier &gt; 128*128*128)</ins></span></span></p>
 
 <p class=MsoNormal style='margin-left:.5in;text-align:justify'><span
-style='font-family:Consolas'>            value += (encodedByte AND 127) *
-multiplier</span></p>
+style='font-family:Consolas'><span class=msoIns><ins cite="mailto:rgupta1"
+datetime="2015-11-18T09:51">                throw Error(Malformed Remaining
+Length)</ins></span></span></p>
 
 <p class=MsoNormal style='margin-left:.5in;text-align:justify'><span
-style='font-family:Consolas'>            multiplier *= 128</span></p>
+style='font-family:Consolas'><span class=msoIns><ins cite="mailto:rgupta1"
+datetime="2015-11-18T09:51">              multiplier *= 128</ins></span></span></p>
+
+<p class=MsoNormal style='margin-left:.5in;text-align:justify;text-indent:.5in'><span
+style='font-family:Consolas'><span class=msoIns><ins cite="mailto:rgupta1"
+datetime="2015-11-18T09:51">while ((encodedByte AND 128) != 0)</ins></span></span></p>
 
 <p class=MsoNormal style='margin-left:.5in;text-align:justify'><span
-style='font-family:Consolas'>            if (multiplier &gt; 128*128*128)</span></p>
+style='font-family:Consolas'><span class=msoDel><del cite="mailto:rgupta1"
+datetime="2015-11-18T09:51">       multiplier = 1</del></span></span></p>
 
 <p class=MsoNormal style='margin-left:.5in;text-align:justify'><span
-style='font-family:Consolas'>               throw Error(Malformed Remaining
-Length)</span></p>
+style='font-family:Consolas'><span class=msoDel><del cite="mailto:rgupta1"
+datetime="2015-11-18T09:51">       value = 0</del></span></span></p>
 
 <p class=MsoNormal style='margin-left:.5in;text-align:justify'><span
-style='font-family:Consolas'>       while ((encodedByte AND 128) != 0)</span></p>
+style='font-family:Consolas'><span class=msoDel><del cite="mailto:rgupta1"
+datetime="2015-11-18T09:51">       do</del></span></span></p>
+
+<p class=MsoNormal style='margin-left:.5in;text-align:justify'><span
+style='font-family:Consolas'><span class=msoDel><del cite="mailto:rgupta1"
+datetime="2015-11-18T09:51">            encodedByte = 'next byte from stream'</del></span></span></p>
+
+<p class=MsoNormal style='margin-left:.5in;text-align:justify'><span
+style='font-family:Consolas'><span class=msoDel><del cite="mailto:rgupta1"
+datetime="2015-11-18T09:51">            value += (encodedByte AND 127) *
+multiplier</del></span></span></p>
+
+<p class=MsoNormal style='margin-left:.5in;text-align:justify'><span
+style='font-family:Consolas'><span class=msoDel><del cite="mailto:rgupta1"
+datetime="2015-11-18T09:51">            multiplier *= 128</del></span></span></p>
+
+<p class=MsoNormal style='margin-left:.5in;text-align:justify'><span
+style='font-family:Consolas'><span class=msoDel><del cite="mailto:rgupta1"
+datetime="2015-11-18T09:51">            if (multiplier &gt; 128*128*128)</del></span></span></p>
+
+<p class=MsoNormal style='margin-left:.5in;text-align:justify'><span
+style='font-family:Consolas'><span class=msoDel><del cite="mailto:rgupta1"
+datetime="2015-11-18T09:51">               throw Error(Malformed Remaining
+Length)</del></span></span></p>
+
+<p class=MsoNormal style='margin-left:.5in;text-align:justify'><span
+style='font-family:Consolas'><span class=msoDel><del cite="mailto:rgupta1"
+datetime="2015-11-18T09:51">       while ((encodedByte AND 128) != 0)</del></span></span></p>
 
 <p class=MsoNormal style='margin-left:.5in;text-align:justify'>&nbsp;</p>
 
@@ -4836,7 +4919,7 @@ style='font-family:Consolas'>&amp;</span> in C).</p>
 algorithm terminates, <span style='font-family:Consolas'>value</span> contains
 the Remaining Length value.</p>
 
-<h2><a name="_Toc398718024"></a><a name="_Toc385349760"></a><a
+<h2><a name="_Toc442180837"></a><a name="_Toc385349760"></a><a
 name="_Toc385349214"></a><a name="_Toc384800397"></a><a name="_Toc353481309"></a><a
 name="_Toc353481163"></a><a name="_Toc353481064">2.3 Variable header</a></h2>
 
@@ -4846,7 +4929,7 @@ header and the payload. The content of the variable header varies depending on
 the Packet type. The Packet Identifier field of variable header is common in
 several packet types. </p>
 
-<h3><a name="_Toc398718025"></a><a name="_Toc385349761"></a><a
+<h3><a name="_Toc442180838"></a><a name="_Toc385349761"></a><a
 name="_Toc385349215"></a><a name="_Toc384800398"></a><a name="_Ref363726497"></a><a
 name="_Ref363644896"></a><a name="_Ref363568656"></a><a name="_Ref363568594"></a><a
 name="_Ref363041167"></a><a name="_Toc358219870"></a><a name="_Toc358220094"></a><a
@@ -5169,7 +5252,7 @@ solid windowtext 1.0pt;border-right:none;padding:3.0pt 0in 3.0pt 0in;
 background:#D9D9D9;margin-left:.5in;margin-right:.3in'>
 
 <p class=Code style='margin:0in;margin-bottom:.0001pt;background:#D9D9D9'>  
-Client                     Server</p>
+Client                     Server</p>
 
 <p class=Code style='margin:0in;margin-bottom:.0001pt;background:#D9D9D9'>  
 PUBLISH Packet Identifier=0x1234---<span style='font-family:Wingdings'>à</span></p>
@@ -5185,7 +5268,7 @@ style='font-family:Wingdings'>ß</span>--PUBACK Packet Identifier=0x1234</p>
 
 </div>
 
-<h2><a name="_Toc398718026"></a><a name="_Toc385349762"></a><a
+<h2><a name="_Toc442180839"></a><a name="_Toc385349762"></a><a
 name="_Toc385349218"></a><a name="_Toc384800399">2.4 Payload</a></h2>
 
 <p class=MsoNormal>Some MQTT Control Packets contain a payload as the final
@@ -5372,14 +5455,14 @@ Packets that contain a Payload</span></h5>
 
 <div style='border:none;border-top:solid gray 1.0pt;padding:6.0pt 0in 0in 0in'>
 
-<h1><a name="_Toc398718027"></a><a name="_Toc385349763"></a><a
+<h1><a name="_Toc442180840"></a><a name="_Toc385349763"></a><a
 name="_Toc385349220"></a><a name="_Toc384800400"></a><a name="_Ref363142907"></a><a
 name="_MQTT_Control_Packets"></a>3<span style='font:7.0pt "Times New Roman"'>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;
 </span>MQTT Control Packets</h1>
 
 </div>
 
-<h2><a name="_Toc398718028"></a><a name="_Toc385349764"></a><a
+<h2><a name="_Toc442180841"></a><a name="_Toc385349764"></a><a
 name="_Toc385349221"></a><a name="_Toc384800401"></a><a name="_Ref363033523">3.1
 CONNECT – Client requests a connection to a </a>Server </h2>
 
@@ -5402,7 +5485,7 @@ fields. They specify a unique Client identifier for the Client, a Will topic, Wi
 Message, User Name and Password. All but the Client identifier are optional and
 their presence is determined based on flags in the variable header.</p>
 
-<h3>3.1.1  <a name="_Toc398718029"></a><a name="_Toc385349765"></a><a
+<h3>3.1.1  <a name="_Toc442180842"></a><a name="_Toc385349765"></a><a
 name="_Toc385349222"></a><a name="_Toc384800402">Fixed header</a></h3>
 
 <h5 style='margin-left:0in;text-indent:0in'><a name="_Toc385349223"></a><a
@@ -5533,7 +5616,7 @@ Packet fixed header</span></h5>
 bytes) plus the length of the Payload. It is encoded in the manner described in
 section 2.2.3.</p>
 
-<h3><a name="_Toc398718030"></a><a name="_Toc385349766"></a><a
+<h3><a name="_Toc442180843"></a><a name="_Toc385349766"></a><a
 name="_Toc385349224"></a><a name="_Toc384800403">3.1.2 Variable header</a></h3>
 
 <p class=MsoNormal>The variable header for the CONNECT Packet consists of four
@@ -5930,8 +6013,8 @@ firewalls, could use the Protocol Name to identify MQTT traffic.</p>
 <h4 style='margin-left:70.2pt'><a name="_Toc385349227">3.1.2.2 Protocol Level</a></h4>
 
 <h5 style='margin-left:0in;text-indent:0in'><a name="_Toc385349228"></a><a
-name="_Figure_3.3_-"></a><span style='font-size:10.0pt'>Figure 3.3 - Protocol Level
-byte</span></h5>
+name="_Figure_3.3_-"></a><span style='font-size:10.0pt'>Figure 3.3 - Protocol
+Level byte</span></h5>
 
 <table class=MsoNormalTable border=1 cellspacing=0 cellpadding=0
  style='margin-left:-.05in;border-collapse:collapse;border:none'>
@@ -6225,8 +6308,8 @@ the same criteria.</p>
 <p class=MsoNormal style='text-align:justify'><span style='background:yellow'>If
 CleanSession is set to 1, the Client and Server MUST discard any previous
 Session and start a new one. This Session lasts as long as the Network
-Connection. State data associated with this Session MUST NOT be reused in any subsequent
-Session</span> <span style='color:red'>[MQTT-3.1.2-6]</span>.</p>
+Connection. State data associated with this Session MUST NOT be reused in any
+subsequent Session</span> <span style='color:red'>[MQTT-3.1.2-6]</span>.</p>
 
 <p class=MsoNormal style='text-align:justify'>&nbsp;</p>
 
@@ -6310,8 +6393,8 @@ and not swap between the two values. The choice will depend on the application.
 A Client using CleanSession set to 1 will not receive old Application Messages
 and has to subscribe afresh to any topics that it is interested in each time it
 connects. A Client using CleanSession set to 0 will receive all QoS 1 or QoS 2
-messages that were published while it was disconnected. Hence, to ensure that you
-do not lose messages while disconnected, use QoS 1 or QoS 2 with CleanSession
+messages that were published while it was disconnected. Hence, to ensure that
+you do not lose messages while disconnected, use QoS 1 or QoS 2 with CleanSession
 set to 0.</p>
 
 <p class=MsoNormal style='text-align:justify'>&nbsp;</p>
@@ -6448,8 +6531,8 @@ Connect Flags byte.</p>
 If the Password Flag is set to 0, a password MUST NOT be present in the payload</span>
 <span style='color:red'>[MQTT-3.1.2-20]</span>. </p>
 
-<p class=MsoNormal><span style='background:yellow'>If the Password Flag is set
-to 1, a password MUST be present in the payload</span> <span style='color:red'>[MQTT-3.1.2-21]</span>.</p>
+<p class=MsoNormal><span style='background:yellow'>If the Password Flag is set to
+1, a password MUST be present in the payload</span> <span style='color:red'>[MQTT-3.1.2-21]</span>.</p>
 
 <p class=MsoNormal><span style='background:yellow'>If the User Name Flag is set
 to 0, the Password Flag MUST be set to 0</span> <span style='color:red'>[MQTT-3.1.2-22]</span>.</p>
@@ -7258,7 +7341,7 @@ non normative example</span></h5>
 
 <p class=MsoNormal><b><span style='font-size:12.0pt'>&nbsp;</span></b></p>
 
-<h3><a name="_Toc398718031"></a><a name="_Toc385349767"></a><a
+<h3><a name="_Toc442180844"></a><a name="_Toc385349767"></a><a
 name="_Toc385349241"></a><a name="_Toc384800404">3.1.3 Payload</a></h3>
 
 <p class=MsoNormal>The payload of the CONNECT Packet contains one or more length-prefixed
@@ -7454,7 +7537,7 @@ bytes</span></h5>
 
 <p class=MsoNormal>&nbsp;</p>
 
-<h3><a name="_Toc398718032"></a><a name="_Toc385349768"></a><a
+<h3><a name="_Toc442180845"></a><a name="_Toc385349768"></a><a
 name="_Toc385349248"></a><a name="_Toc384800405">3.1.4 Response</a></h3>
 
 <p class=MsoNormal>Note that a Server MAY support multiple protocols (including
@@ -7506,8 +7589,8 @@ style='color:red'>[MQTT-3.1.4-2]</span>.</p>
 
 <p class=MsoNormal style='margin-left:.5in;text-align:justify;text-indent:-.25in'>2.<span
 style='font:7.0pt "Times New Roman"'>&nbsp;&nbsp;&nbsp;&nbsp; </span><span
-style='background:yellow'>The Server MUST perform the processing of
-CleanSession that is described in section </span><span
+style='background:yellow'>The Server MUST perform the processing of CleanSession
+that is described in section </span><span
 style='background:yellow'>3.1.2.4</span> <span style='color:red'>[MQTT-3.1.4-3]</span>.</p>
 
 <p class=MsoNormal style='text-align:justify'>&nbsp;</p>
@@ -7541,7 +7624,7 @@ state. The Client accepts that any data that it sends before it receives a
 CONNACK packet from the Server&nbsp;will not be processed if the Server rejects
 the connection.</p>
 
-<h2><a name="_Toc398718033"></a><a name="_Toc385349769"></a><a
+<h2><a name="_Toc442180846"></a><a name="_Toc385349769"></a><a
 name="_Toc385349249"></a><a name="_Toc384800406"></a><a name="_Ref362964780"></a><a
 name="_Ref362964779">3.2 CONNACK – Acknowledge connection request</a></h2>
 
@@ -7557,7 +7640,7 @@ CONNACK Packet from the Server within a reasonable amount of time, the Client
 SHOULD close the Network Connection. A &quot;reasonable&quot; amount of time
 depends on the type of application and the communications infrastructure.</p>
 
-<h3><a name="_Toc398718034"></a><a name="_Toc385349770"></a><a
+<h3><a name="_Toc442180847"></a><a name="_Toc385349770"></a><a
 name="_Toc385349250"></a><a name="_Toc384800407">3.2.1 Fixed header</a></h3>
 
 <p class=MsoNormal>The fixed header format is illustrated in <a
@@ -7737,12 +7820,12 @@ name="_Figure_3.8_-"></a><a name="_Figure_3.8_–"></a><span style='font-size:
 <p class=MsoNormal>This is the length of the variable header. For the CONNACK
 Packet this has the value 2.</p>
 
-<h3><a name="_Toc398718035"></a><a name="_Toc385349771"></a><a
+<h3><a name="_Toc442180848"></a><a name="_Toc385349771"></a><a
 name="_Toc385349252"></a><a name="_Toc384800408">3.2.2 Variable header</a></h3>
 
 <p class=MsoNormal>The variable header format is illustrated in <span
-class=MsoHyperlink><span style='color:blue'>Figure 3.9 – CONNACK Packet variable
-header</span></span>.</p>
+class=MsoHyperlink><span style='color:blue'>Figure 3.9 – CONNACK Packet
+variable header</span></span>.</p>
 
 <h5 style='margin-left:0in;text-indent:0in'><a name="_Toc385349253"></a><a
 name="_Ref383984522"></a><a name="_Figure_3.9_-"></a><a name="_Figure_3.9_–"></a><span
@@ -7973,11 +8056,11 @@ code</a></h4>
 <p class=MsoNormal>&nbsp;</p>
 
 <p class=MsoNormal>The values for the one byte unsigned Connect Return code
-field are listed in <a href="#_Table_3.1_-">Table 3.1 – Connect Return code values</a>.
-If a well formed CONNECT Packet is received by the Server, but the Server is
-unable to process it for some reason, then the Server SHOULD attempt to send a
-CONNACK packet containing the appropriate non-zero Connect return code from
-this table. <span style='background:yellow'>If a server sends a CONNACK packet
+field are listed in <a href="#_Table_3.1_-">Table 3.1 – Connect Return code
+values</a>. If a well formed CONNECT Packet is received by the Server, but the Server
+is unable to process it for some reason, then the Server SHOULD attempt to send
+a CONNACK packet containing the appropriate non-zero Connect return code from this
+table. <span style='background:yellow'>If a server sends a CONNACK packet
 containing a non-zero return code it MUST then close the Network Connection</span><span
 style='color:red'> [MQTT-3.2.2-5]</span>.</p>
 
@@ -8048,8 +8131,8 @@ name="_Ref383985930"></a><a name="_Table_3.1_-"></a><span style='font-size:
   <td width=283 valign=top style='width:2.95in;border-top:none;border-left:
   none;border-bottom:solid windowtext 1.0pt;border-right:solid windowtext 1.0pt;
   padding:0in 5.4pt 0in 5.4pt'>
-  <p class=MsoNormal>The Client identifier is correct UTF-8 but not allowed by
-  the Server</p>
+  <p class=MsoNormal>The Client identifier is correct UTF-8 but not allowed by the
+  Server</p>
   </td>
  </tr>
  <tr>
@@ -8128,19 +8211,19 @@ style='background:yellow'> are deemed applicable, then the Server MUST close
 the Network Connection without sending a CONNACK</span> <span style='color:
 red'>[MQTT-3.2.2-6]</span><span style='color:black'>.</span></p>
 
-<h3><a name="_Toc398718036"></a><a name="_Toc385349772"></a><a
+<h3><a name="_Toc442180849"></a><a name="_Toc385349772"></a><a
 name="_Toc385349258"></a><a name="_Toc384800409"></a><a name="_Toc360556075"></a>3.2.3
 Payload</h3>
 
 <p class=MsoNormal>The CONNACK Packet has no payload.</p>
 
-<h2><a name="_Toc398718037"></a><a name="_Toc385349773"></a><a
+<h2><a name="_Toc442180850"></a><a name="_Toc385349773"></a><a
 name="_Toc385349259"></a><a name="_Toc384800410">3.3 PUBLISH – Publish message</a></h2>
 
 <p class=MsoNormal>A PUBLISH Control Packet is sent from a Client to a Server
 or from Server to a Client to transport an Application Message.</p>
 
-<h3><a name="_Toc398718038"></a><a name="_Toc385349774"></a><a
+<h3><a name="_Toc442180851"></a><a name="_Toc385349774"></a><a
 name="_Toc385349260"></a><a name="_Toc384800411"></a><a name="_Ref384201650"></a><a
 name="_Toc359155456"></a><a name="_Toc359155568"></a><a name="_Toc359155680"></a><a
 name="_Toc359155457"></a><a name="_Toc359155569"></a><a name="_Toc359155681"></a>3.3.1
@@ -8510,9 +8593,9 @@ style='color:black'>.</span></p>
 <p class=MsoNormal style='margin-left:.5in;text-align:justify'><b>Non normative
 comment</b></p>
 
-<p class=MsoNormal style='margin-left:.5in;text-align:justify'>Retained messages
-are useful where publishers send state messages on an irregular basis. A new
-subscriber will receive the most recent state.</p>
+<p class=MsoNormal style='margin-left:.5in;text-align:justify'>Retained
+messages are useful where publishers send state messages on an irregular basis.
+A new subscriber will receive the most recent state.</p>
 
 <p class=MsoNormal>&nbsp;</p>
 
@@ -8521,7 +8604,7 @@ subscriber will receive the most recent state.</p>
 <p class=MsoNormal>        This is the length of variable header plus the
 length of the payload.</p>
 
-<h3>3.3.2  <a name="_Toc398718039"></a><a name="_Toc385349775"></a><a
+<h3>3.3.2  <a name="_Toc442180852"></a><a name="_Toc385349775"></a><a
 name="_Toc385349266"></a><a name="_Toc384800412">Variable header</a></h3>
 
 <p class=MsoNormal>The variable header contains the following fields in the
@@ -9027,7 +9110,7 @@ Packet variable header non normative example</span></h5>
 
 <p class=MsoNormal>&nbsp;</p>
 
-<h3><a name="_Toc398718040"></a><a name="_Toc385349776"></a><a
+<h3><a name="_Toc442180853"></a><a name="_Toc385349776"></a><a
 name="_Toc385349272"></a><a name="_Toc384800413">3.3.3 Payload</a></h3>
 
 <p class=MsoNormal>The Payload contains the Application Message that is being
@@ -9036,7 +9119,7 @@ length of the payload can be calculated by subtracting the length of the
 variable header from the Remaining Length field that is in the Fixed Header. It
 is valid for a PUBLISH Packet to contain a zero length payload.</p>
 
-<h3><a name="_Toc398718041"></a><a name="_Toc385349777"></a><a
+<h3><a name="_Toc442180854"></a><a name="_Toc385349777"></a><a
 name="_Toc385349273"></a><a name="_Toc384800414">3.3.4 Response</a></h3>
 
 <p class=MsoNormal><span style='background:yellow'>The receiver of a PUBLISH
@@ -9100,7 +9183,7 @@ Publish Packet response</span></h5>
 
 <p class=MsoNormal>&nbsp;</p>
 
-<h3><a name="_Toc398718042"></a><a name="_Toc385349778"></a><a
+<h3><a name="_Toc442180855"></a><a name="_Toc385349778"></a><a
 name="_Toc385349275"></a><a name="_Toc384800415">3.3.5 Actions</a></h3>
 
 <p class=MsoNormal>The Client uses a PUBLISH Packet to send an Application
@@ -9130,19 +9213,19 @@ Packet depends on the QoS level as described in Section 4.3.</p>
 <p class=MsoNormal>&nbsp;</p>
 
 <p class=MsoNormal><span style='background:yellow'>If a Server implementation
-does not authorize a PUBLISH to be performed by a Client; it has no way of informing
-that Client. It MUST either make a positive acknowledgement, according to the
-normal QoS rules, or close the Network Connection</span> <span
+does not authorize a PUBLISH to be performed by a Client; it has no way of
+informing that Client. It MUST either make a positive acknowledgement,
+according to the normal QoS rules, or close the Network Connection</span> <span
 style='color:red'>[MQTT-3.3.5-2]</span><span style='color:black'>.</span></p>
 
-<h2><a name="_Toc398718043"></a><a name="_Toc385349779"></a><a
+<h2><a name="_Toc442180856"></a><a name="_Toc385349779"></a><a
 name="_Toc385349276"></a><a name="_Toc384800416">3.4 PUBACK – Publish
 acknowledgement</a> </h2>
 
 <p class=MsoNormal>A PUBACK Packet is the response to a PUBLISH Packet with QoS
 level 1.</p>
 
-<h3><a name="_Toc398718044"></a><a name="_Toc385349780"></a><a
+<h3><a name="_Toc442180857"></a><a name="_Toc385349780"></a><a
 name="_Toc385349277"></a><a name="_Toc384800417">3.4.1 Fixed header</a></h3>
 
 <h5 style='margin-left:0in;text-indent:0in'><a name="_Toc385349278"><span
@@ -9318,7 +9401,7 @@ style='font-size:10.0pt'>Figure 3.12 - PUBACK Packet fixed header</span></a></h5
 <p class=MsoNormal>This is the length of the variable header. For the PUBACK
 Packet this has the value 2.</p>
 
-<h3><a name="_Toc398718045"></a><a name="_Toc385349781"></a><a
+<h3><a name="_Toc442180858"></a><a name="_Toc385349781"></a><a
 name="_Toc385349279"></a><a name="_Toc384800418">3.4.2 Variable header</a></h3>
 
 <p class=MsoNormal>This contains the Packet Identifier from the PUBLISH Packet that
@@ -9396,24 +9479,24 @@ Packet variable header</span></h5>
 
 <p class=MsoNormal>&nbsp;</p>
 
-<h3><a name="_Toc398718046"></a><a name="_Toc385349782"></a><a
+<h3><a name="_Toc442180859"></a><a name="_Toc385349782"></a><a
 name="_Toc385349281"></a><a name="_Toc384800419">3.4.3 Payload</a></h3>
 
 <p class=MsoNormal>The PUBACK Packet has no payload.</p>
 
-<h3><a name="_Toc398718047"></a><a name="_Toc385349783"></a><a
+<h3><a name="_Toc442180860"></a><a name="_Toc385349783"></a><a
 name="_Toc385349282"></a><a name="_Toc384800420">3.4.4 Actions</a></h3>
 
 <p class=MsoNormal>This is fully described in Section 4.3.2.</p>
 
-<h2><a name="_Toc398718048"></a><a name="_Toc385349784"></a><a
+<h2><a name="_Toc442180861"></a><a name="_Toc385349784"></a><a
 name="_Toc385349283"></a><a name="_Toc384800421">3.5 PUBREC – Publish received
 (QoS 2 publish received, part 1)</a></h2>
 
 <p class=MsoNormal>A PUBREC Packet is the response to a PUBLISH Packet with QoS
 2. It is the second packet of the QoS 2 protocol exchange.</p>
 
-<h3><a name="_Toc398718049"></a><a name="_Toc385349785"></a><a
+<h3><a name="_Toc442180862"></a><a name="_Toc385349785"></a><a
 name="_Toc385349284"></a><a name="_Toc384800422">3.5.1 Fixed header</a></h3>
 
 <h5 style='margin-left:0in;text-indent:0in'><a name="_Toc385349285"></a><a
@@ -9590,7 +9673,7 @@ Packet fixed header</span></h5>
 <p class=MsoNormal style='text-indent:22.5pt'>This is the length of the
 variable header. For the PUBREC Packet this has the value 2.</p>
 
-<h3><a name="_Toc398718050"></a><a name="_Toc385349786"></a><a
+<h3><a name="_Toc442180863"></a><a name="_Toc385349786"></a><a
 name="_Toc385349286"></a><a name="_Toc384800423">3.5.2 Variable header</a></h3>
 
 <p class=MsoNormal>The variable header contains the Packet Identifier from the
@@ -9668,24 +9751,24 @@ Packet variable header</span></h5>
 
 <p class=MsoNormal>&nbsp;</p>
 
-<h3><a name="_Toc398718051"></a><a name="_Toc385349787"></a><a
+<h3><a name="_Toc442180864"></a><a name="_Toc385349787"></a><a
 name="_Toc385349288"></a><a name="_Toc384800424">3.5.3 Payload</a></h3>
 
 <p class=MsoNormal>The PUBREC Packet has no payload.</p>
 
-<h3><a name="_Toc398718052"></a><a name="_Toc385349788"></a><a
+<h3><a name="_Toc442180865"></a><a name="_Toc385349788"></a><a
 name="_Toc385349289"></a><a name="_Toc384800425">3.5.4 Actions</a></h3>
 
 <p class=MsoNormal>This is fully described in Section 4.3.3.</p>
 
-<h2><a name="_Toc398718053"></a><a name="_Toc385349789"></a><a
+<h2><a name="_Toc442180866"></a><a name="_Toc385349789"></a><a
 name="_Toc385349290"></a><a name="_Toc384800426">3.6 PUBREL – Publish release
 (QoS 2 publish received, part 2)</a></h2>
 
 <p class=MsoNormal>A PUBREL Packet is the response to a PUBREC Packet. It is
 the third packet of the QoS 2 protocol exchange.</p>
 
-<h3><a name="_Toc398718054"></a><a name="_Toc385349790"></a><a
+<h3><a name="_Toc442180867"></a><a name="_Toc385349790"></a><a
 name="_Toc385349291"></a><a name="_Toc384800427">3.6.1 Fixed header</a></h3>
 
 <h5 style='margin-left:0in;text-indent:0in'><a name="_Toc385349292"></a><a
@@ -9870,7 +9953,7 @@ style='color:black'>.</span></p>
 <p class=MsoNormal>This is the length of the variable header. For the PUBREL
 Packet this has the value 2.</p>
 
-<h3><a name="_Toc398718055"></a><a name="_Toc385349791"></a><a
+<h3><a name="_Toc442180868"></a><a name="_Toc385349791"></a><a
 name="_Toc385349293"></a><a name="_Toc384800428">3.6.2 Variable header</a></h3>
 
 <p class=MsoNormal>The variable header contains the same Packet Identifier as
@@ -9948,17 +10031,17 @@ Packet variable header</span></h5>
 
 <p class=MsoNormal>&nbsp;</p>
 
-<h3><a name="_Toc398718056"></a><a name="_Toc385349792"></a><a
+<h3><a name="_Toc442180869"></a><a name="_Toc385349792"></a><a
 name="_Toc385349295"></a><a name="_Toc384800429">3.6.3 Payload</a></h3>
 
 <p class=MsoNormal>The PUBREL Packet has no payload.</p>
 
-<h3><a name="_Toc398718057"></a><a name="_Toc385349793"></a><a
+<h3><a name="_Toc442180870"></a><a name="_Toc385349793"></a><a
 name="_Toc385349296"></a><a name="_Toc384800430">3.6.4 Actions</a></h3>
 
 <p class=MsoNormal>This is fully described in Section 4.3.3.</p>
 
-<h2><a name="_Toc398718058"></a><a name="_Toc385349794"></a><a
+<h2><a name="_Toc442180871"></a><a name="_Toc385349794"></a><a
 name="_Toc385349297"></a><a name="_Toc384800431">3.7 PUBCOMP – Publish complete
 (QoS 2 publish received, part 3)</a></h2>
 
@@ -9967,7 +10050,7 @@ name="_Toc385349297"></a><a name="_Toc384800431">3.7 PUBCOMP – Publish complete
 <p class=MsoNormal>The PUBCOMP Packet is the response to a PUBREL Packet. It is
 the fourth and final packet of the QoS 2 protocol exchange.</p>
 
-<h3><a name="_Toc398718059"></a><a name="_Toc385349795"></a><a
+<h3><a name="_Toc442180872"></a><a name="_Toc385349795"></a><a
 name="_Toc385349298"></a><a name="_Toc384800432">3.7.1 Fixed header</a></h3>
 
 <h5 style='margin-left:0in;text-indent:0in'><a name="_Toc385349299"></a><a
@@ -10144,7 +10227,7 @@ Packet fixed header</span></h5>
 <p class=MsoNormal>This is the length of the variable header. For the PUBCOMP
 Packet this has the value 2.</p>
 
-<h3><a name="_Toc398718060"></a><a name="_Toc385349796"></a><a
+<h3><a name="_Toc442180873"></a><a name="_Toc385349796"></a><a
 name="_Toc385349300"></a><a name="_Toc384800433">3.7.2 Variable header</a></h3>
 
 <p class=MsoNormal>The variable header contains the same Packet Identifier as
@@ -10222,29 +10305,28 @@ Packet variable header</span></h5>
 
 <p class=MsoNormal>&nbsp;</p>
 
-<h3><a name="_Toc398718061"></a><a name="_Toc385349797"></a><a
+<h3><a name="_Toc442180874"></a><a name="_Toc385349797"></a><a
 name="_Toc385349302"></a><a name="_Toc384800434">3.7.3 Payload</a></h3>
 
 <p class=MsoNormal>The PUBCOMP Packet has no payload.</p>
 
-<h3><a name="_Toc398718062"></a><a name="_Toc385349798"></a><a
+<h3><a name="_Toc442180875"></a><a name="_Toc385349798"></a><a
 name="_Toc385349303"></a><a name="_Toc384800435">3.7.4 Actions</a></h3>
 
 <p class=MsoNormal>This is fully described in Section 4.3.3.</p>
 
-<h2><a name="_Toc398718063"></a><a name="_Toc385349799"></a><a
+<h2><a name="_Toc442180876"></a><a name="_Toc385349799"></a><a
 name="_Toc385349304"></a><a name="_Toc384800436">3.8 SUBSCRIBE - Subscribe to
 topics</a></h2>
 
 <p class=MsoNormal>The SUBSCRIBE Packet is sent from the Client to the Server to
-create one or more Subscriptions. Each Subscription registers a Client’s
-interest in one or more Topics. The Server sends PUBLISH Packets to the Client
-in order to forward Application Messages that were published to Topics that
-match these Subscriptions. The SUBSCRIBE Packet also specifies (for each
-Subscription) the maximum QoS with which the Server can send Application
-Messages to the Client.</p>
+create one or more Subscriptions. Each Subscription registers a Client’s interest
+in one or more Topics. The Server sends PUBLISH Packets to the Client in order
+to forward Application Messages that were published to Topics that match these
+Subscriptions. The SUBSCRIBE Packet also specifies (for each Subscription) the maximum
+QoS with which the Server can send Application Messages to the Client.</p>
 
-<h3><a name="_Toc398718064"></a><a name="_Toc385349800"></a><a
+<h3><a name="_Toc442180877"></a><a name="_Toc385349800"></a><a
 name="_Toc385349305"></a><a name="_Toc384800437">3.8.1 Fixed header</a></h3>
 
 <h5 style='margin-left:0in;text-indent:0in'><a name="_Toc385349306"></a><a
@@ -10383,7 +10465,7 @@ style='color:black'>.</span></p>
 <p class=MsoNormal style='margin-left:22.5pt'>This is the length of variable
 header (2 bytes) plus the length of the payload.</p>
 
-<h3><a name="_Toc398718065"></a><a name="_Toc385349801"></a><a
+<h3><a name="_Toc442180878"></a><a name="_Toc385349801"></a><a
 name="_Toc385349307"></a><a name="_Toc384800438">3.8.2 Variable header</a></h3>
 
 <p class=MsoNormal>The variable header contains a Packet Identifier. Section 2.3.1 provides more information about Packet Identifiers.</p>
@@ -10554,7 +10636,7 @@ header with a Packet Identifier of 10, Non normative example</span></h5>
 
 <p class=MsoNormal>&nbsp;</p>
 
-<h3><a name="_Toc398718066"></a><a name="_Toc385349802"></a><a
+<h3><a name="_Toc442180879"></a><a name="_Toc385349802"></a><a
 name="_Toc385349310"></a><a name="_Toc384800439">3.8.3 Payload</a></h3>
 
 <p class=MsoNormal>The payload of a SUBSCRIBE Packet contains a list of Topic Filters
@@ -11497,7 +11579,7 @@ byte format non normative example</span></h5>
 
 <p class=MsoNormal>&nbsp;</p>
 
-<h3><a name="_Toc398718067"></a><a name="_Toc385349803"></a><a
+<h3><a name="_Toc442180880"></a><a name="_Toc385349803"></a><a
 name="_Toc385349315"></a><a name="_Toc384800440">3.8.4 Response</a></h3>
 
 <p class=MsoNormal><span style='background:yellow'>When the Server receives a
@@ -11592,7 +11674,7 @@ publisher is responsible for determining the maximum QoS a Message can be
 delivered at, but a subscriber is able to require that the Server downgrades
 the QoS to one more suitable for its usage. </p>
 
-<h2><a name="_Toc398718068"></a><a name="_Toc385349804"></a><a
+<h2><a name="_Toc442180881"></a><a name="_Toc385349804"></a><a
 name="_Toc385349316"></a><a name="_Toc384800441">3.9 SUBACK – Subscribe
 acknowledgement</a></h2>
 
@@ -11605,7 +11687,7 @@ confirm receipt and processing of a SUBSCRIBE Packet.</p>
 specify the maximum QoS level that was granted in each Subscription that was
 requested by the SUBSCRIBE.</p>
 
-<h3><a name="_Toc398718069"></a><a name="_Toc385349805"></a><a
+<h3><a name="_Toc442180882"></a><a name="_Toc385349805"></a><a
 name="_Toc385349317"></a><a name="_Toc384800442">3.9.1 Fixed header</a></h3>
 
 <h5 style='margin-left:0in;text-indent:0in'><a name="_Toc385349318"></a><a
@@ -11735,7 +11817,7 @@ Packet fixed header</span></h5>
 <p class=MsoNormal style='margin-left:22.5pt'>This is the length of variable
 header (2 bytes) plus the length of the payload.</p>
 
-<h3><a name="_Toc398718070"></a><a name="_Toc385349806"></a><a
+<h3><a name="_Toc442180883"></a><a name="_Toc385349806"></a><a
 name="_Toc385349319"></a><a name="_Toc384800443">3.9.2 Variable header</a></h3>
 
 <p class=MsoNormal>The variable header contains the Packet Identifier from the
@@ -11813,7 +11895,7 @@ name="_Figure_3.25_-"></a><a name="_Figure_3.25_–"></a><span style='font-size:
  </tr>
 </table>
 
-<h3><a name="_Toc398718071"></a><a name="_Toc385349807"></a><a
+<h3><a name="_Toc442180884"></a><a name="_Toc385349807"></a><a
 name="_Toc385349321"></a><a name="_Toc384800444">3.9.3 Payload</a></h3>
 
 <p class=MsoNormal>The payload contains a list of return codes. Each return
@@ -11951,8 +12033,8 @@ normative example</a></h4>
 <p class=MsoNormal style='margin-left:28.35pt'><a href="#_Figure_3.27_-">Figure
 3.27 - Payload byte format non normative example</a><span style='color:black'>
 shows the payload for the SUBACK Packet briefly described in</span><span
-style='color:red'> </span><a href="#_Table_3.5_-">Table 3.6 - Payload non
-normative example</a><span style='color:red'>.</span></p>
+style='color:red'> </span><a href="#_Table_3.5_-">Table 3.6 - Payload non normative
+example</a><span style='color:red'>.</span></p>
 
 <h5 style='margin-left:50.45pt;text-indent:-50.45pt'><a name="_Toc385349324"></a><a
 name="_Table_3.5_-"></a><span style='font-size:10.0pt'>Table 3.6 - Payload non
@@ -12199,14 +12281,14 @@ byte format non normative example</span></h5>
 
 <p class=MsoNormal>&nbsp;</p>
 
-<h2><a name="_Toc398718072"></a><a name="_Toc385349808"></a><a
+<h2><a name="_Toc442180885"></a><a name="_Toc385349808"></a><a
 name="_Toc385349326"></a><a name="_Toc384800445">3.10 UNSUBSCRIBE – Unsubscribe
 from topics</a></h2>
 
 <p class=MsoNormal>An UNSUBSCRIBE Packet is sent by the Client to the Server,
 to unsubscribe from topics.</p>
 
-<h3><a name="_Toc398718073"></a><a name="_Toc385349809"></a><a
+<h3><a name="_Toc442180886"></a><a name="_Toc385349809"></a><a
 name="_Toc385349327"></a><a name="_Toc384800446">3.10.1 Fixed header</a></h3>
 
 <h5 style='margin-left:0in;text-indent:0in'><a name="_Toc385349328"></a><a
@@ -12344,7 +12426,7 @@ and close the Network Connection</span> <span style='color:red'>[MQTT-3.10.1-1]<
 <p class=MsoNormal>This is the length of variable header (2 bytes) plus the
 length of the payload.</p>
 
-<h3><a name="_Toc398718074"></a><a name="_Toc385349810"></a><a
+<h3><a name="_Toc442180887"></a><a name="_Toc385349810"></a><a
 name="_Toc385349329"></a><a name="_Toc384800447">3.10.2 Variable header</a></h3>
 
 <p class=MsoNormal>The variable header contains a Packet Identifier. Section 2.3.1 provides more information about Packet Identifiers.</p>
@@ -12421,7 +12503,7 @@ Packet variable header</span></h5>
 
 <p class=MsoNormal>&nbsp;</p>
 
-<h3><a name="_Toc398718075"></a><a name="_Toc385349811"></a><a
+<h3><a name="_Toc442180888"></a><a name="_Toc385349811"></a><a
 name="_Toc385349331"></a><a name="_Toc384800448">3.10.3 Payload</a></h3>
 
 <p class=MsoNormal>The payload for the UNSUBSCRIBE Packet contains the list of Topic
@@ -13049,7 +13131,7 @@ byte format non normative example</span></h5>
  </tr>
 </table>
 
-<h3><a name="_Toc398718076"></a><a name="_Toc385349812"></a><a
+<h3><a name="_Toc442180889"></a><a name="_Toc385349812"></a><a
 name="_Toc385349335"></a><a name="_Toc384800449">3.10.4 Response</a></h3>
 
 <p class=MsoNormal><span style='background:yellow'>The Topic Filters (whether they
@@ -13086,7 +13168,7 @@ UNSUBSCRIBE packet that contains multiple Topic Filters it MUST handle that
 packet as if it had received a sequence of multiple UNSUBSCRIBE packets, except
 that it sends just one UNSUBACK response</span> <span style='color:red'>[MQTT-3.10.4-6]</span>.&nbsp;</p>
 
-<h2><a name="_Toc398718077"></a><a name="_Toc385349813"></a><a
+<h2><a name="_Toc442180890"></a><a name="_Toc385349813"></a><a
 name="_Toc385349336"></a><a name="_Toc384800450">3.11 UNSUBACK – Unsubscribe
 acknowledgement</a></h2>
 
@@ -13095,7 +13177,7 @@ acknowledgement</a></h2>
 <p class=MsoNormal>The UNSUBACK Packet is sent by the Server to the Client to
 confirm receipt of an UNSUBSCRIBE Packet.</p>
 
-<h3><a name="_Toc398718078"></a><a name="_Toc385349814"></a><a
+<h3><a name="_Toc442180891"></a><a name="_Toc385349814"></a><a
 name="_Toc385349337"></a><a name="_Toc384800451">3.11.1 Fixed header</a></h3>
 
 <h5 style='margin-left:0in;text-indent:0in'><a name="_Toc385349338"></a><a
@@ -13270,11 +13352,11 @@ Packet fixed header</span></h5>
 <p class=MsoNormal style='text-indent:22.5pt'>This is the length of the
 variable header. For the UNSUBACK Packet this has the value 2.</p>
 
-<h3><a name="_Toc398718079"></a><a name="_Toc385349815"></a><a
+<h3><a name="_Toc442180892"></a><a name="_Toc385349815"></a><a
 name="_Toc385349339"></a><a name="_Toc384800452">3.11.2 Variable header</a></h3>
 
-<p class=MsoNormal>The variable header contains the Packet Identifier of the UNSUBSCRIBE
-Packet that is being acknowledged. </p>
+<p class=MsoNormal>The variable header contains the Packet Identifier of the
+UNSUBSCRIBE Packet that is being acknowledged. </p>
 
 <h5 style='margin-left:0in;text-indent:0in'><a name="_Toc385349340"></a><a
 name="_Figure_3.32_–"></a><span style='font-size:10.0pt'>Figure 3.32 – UNSUBACK
@@ -13348,14 +13430,14 @@ Packet variable header</span></h5>
 
 <p class=MsoNormal>&nbsp;</p>
 
-<h3><a name="_Toc398718080"></a><a name="_Toc385349816"></a><a
+<h3><a name="_Toc442180893"></a><a name="_Toc385349816"></a><a
 name="_Toc385349341"></a><a name="_Toc384800453">3.11.3 Payload</a></h3>
 
 <p class=MsoNormal>The UNSUBACK Packet has no payload.</p>
 
 <p class=MsoNormal>&nbsp;</p>
 
-<h2><a name="_Toc398718081"></a><a name="_Toc385349817"></a><a
+<h2><a name="_Toc442180894"></a><a name="_Toc385349817"></a><a
 name="_Toc385349342"></a><a name="_Toc384800454">3.12 PINGREQ – PING request</a></h2>
 
 <p class=MsoNormal>The PINGREQ Packet is sent from a Client to the Server. It
@@ -13375,7 +13457,7 @@ can be used to: </p>
 
 <p class=MsoNormal>This Packet is used in Keep Alive processing, see Section 3.1.2.10 for more details.</p>
 
-<h3><a name="_Toc398718082"></a><a name="_Toc385349818"></a><a
+<h3><a name="_Toc442180895"></a><a name="_Toc385349818"></a><a
 name="_Toc385349343"></a><a name="_Toc384800455">3.12.1 Fixed header</a></h3>
 
 <h5 style='margin-left:0in;text-indent:0in'><a name="_Toc385349344"></a><a
@@ -13547,23 +13629,23 @@ Packet fixed header</span></h5>
 
 <p class=MsoNormal>&nbsp;</p>
 
-<h3><a name="_Toc398718083"></a><a name="_Toc385349819"></a><a
+<h3><a name="_Toc442180896"></a><a name="_Toc385349819"></a><a
 name="_Toc385349345"></a><a name="_Toc384800456">3.12.2 Variable header</a></h3>
 
 <p class=MsoNormal>The PINGREQ Packet has no variable header.</p>
 
-<h3><a name="_Toc398718084"></a><a name="_Toc385349820"></a><a
+<h3><a name="_Toc442180897"></a><a name="_Toc385349820"></a><a
 name="_Toc385349346"></a><a name="_Toc384800457">3.12.3 Payload</a></h3>
 
 <p class=MsoNormal>The PINGREQ Packet has no payload.</p>
 
-<h3><a name="_Toc398718085"></a><a name="_Toc385349821"></a><a
+<h3><a name="_Toc442180898"></a><a name="_Toc385349821"></a><a
 name="_Toc385349347"></a><a name="_Toc384800458">3.12.4 Response</a></h3>
 
 <p class=MsoNormal><span style='background:yellow'>The Server MUST send a
 PINGRESP Packet in response to a PINGREQ Packet</span> <span style='color:red'>[MQTT-3.12.4-1]</span>.</p>
 
-<h2><a name="_Toc398718086"></a><a name="_Toc385349822"></a><a
+<h2><a name="_Toc442180899"></a><a name="_Toc385349822"></a><a
 name="_Toc385349348"></a><a name="_Toc384800459">3.13 PINGRESP – PING response</a></h2>
 
 <p class=MsoNormal>A PINGRESP Packet is sent by the Server to the Client in
@@ -13573,7 +13655,7 @@ response to a PINGREQ Packet. It indicates that the Server is alive.</p>
 
 <p class=MsoNormal>This Packet is used in Keep Alive processing, see Section 3.1.2.10 for more details.</p>
 
-<h3><a name="_Toc398718087"></a><a name="_Toc385349823"></a><a
+<h3><a name="_Toc442180900"></a><a name="_Toc385349823"></a><a
 name="_Toc385349349"></a><a name="_Toc384800460">3.13.1 Fixed header</a></h3>
 
 <h5 style='margin-left:0in;text-indent:0in'><a name="_Toc385349350"></a><a
@@ -13745,18 +13827,18 @@ Packet fixed header</span></h5>
 
 <p class=MsoNormal>&nbsp;</p>
 
-<h3><a name="_Toc398718088"></a><a name="_Toc385349824"></a><a
+<h3><a name="_Toc442180901"></a><a name="_Toc385349824"></a><a
 name="_Toc385349351"></a><a name="_Toc384800461"></a><a name="_Toc360556127"></a><a
 name="_Toc360556129"></a>3.13.2 Variable header</h3>
 
 <p class=MsoNormal>The PINGRESP Packet has no variable header.</p>
 
-<h3><a name="_Toc398718089"></a><a name="_Toc385349825"></a><a
+<h3><a name="_Toc442180902"></a><a name="_Toc385349825"></a><a
 name="_Toc385349352"></a><a name="_Toc384800462">3.13.3 Payload</a></h3>
 
 <p class=MsoNormal>The PINGRESP Packet has no payload.</p>
 
-<h2><a name="_Toc398718090"></a><a name="_Toc385349826"></a><a
+<h2><a name="_Toc442180903"></a><a name="_Toc385349826"></a><a
 name="_Toc385349353"></a><a name="_Toc384800463">3.14 DISCONNECT – Disconnect
 notification</a></h2>
 
@@ -13764,7 +13846,7 @@ notification</a></h2>
 the Client to the Server. It indicates that the Client is disconnecting
 cleanly. </p>
 
-<h3><a name="_Toc398718091"></a><a name="_Toc385349827"></a><a
+<h3><a name="_Toc442180904"></a><a name="_Toc385349827"></a><a
 name="_Toc385349354"></a><a name="_Toc384800464">3.14.1 Fixed header</a></h3>
 
 <h5 style='margin-left:0in;text-indent:0in'><a name="_Toc385349355"></a><a
@@ -13934,26 +14016,26 @@ Packet fixed header</span></h5>
  </tr>
 </table>
 
-<p class=MsoNormal><span style='background:yellow'>The Server MUST validate that
-reserved bits are set to zero and disconnect the Client if they are not zero</span>
-<span style='color:red'>[MQTT-3.14.1-1]</span>.</p>
+<p class=MsoNormal><span style='background:yellow'>The Server MUST validate
+that reserved bits are set to zero and disconnect the Client if they are not
+zero</span> <span style='color:red'>[MQTT-3.14.1-1]</span>.</p>
 
-<h3><a name="_Toc398718092"></a><a name="_Toc385349828"></a><a
+<h3><a name="_Toc442180905"></a><a name="_Toc385349828"></a><a
 name="_Toc385349356"></a><a name="_Toc384800465"></a><a name="_Toc360556134"></a><a
 name="_Toc360556135"></a>3.14.2 Variable header</h3>
 
 <p class=MsoNormal>The DISCONNECT Packet has no variable header.</p>
 
-<h3><a name="_Toc398718093"></a><a name="_Toc385349829"></a><a
+<h3><a name="_Toc442180906"></a><a name="_Toc385349829"></a><a
 name="_Toc385349357"></a><a name="_Toc384800466">3.14.3 Payload</a></h3>
 
 <p class=MsoNormal>The DISCONNECT Packet has no payload.</p>
 
-<h3><a name="_Toc398718094"></a><a name="_Toc385349830"></a><a
+<h3><a name="_Toc442180907"></a><a name="_Toc385349830"></a><a
 name="_Toc385349358"></a><a name="_Toc384800467">3.14.4 Response</a></h3>
 
-<p class=MsoNormal><span style='background:yellow'>After sending a DISCONNECT
-Packet the Client:</span></p>
+<p class=MsoNormal><span style='background:yellow'>After sending a DISCONNECT Packet
+the Client:</span></p>
 
 <ul style='margin-top:0in' type=disc>
  <li class=MsoNormal><span style='background:yellow'>MUST close the Network
@@ -13978,14 +14060,14 @@ Server:</span></p>
 
 <div style='border:none;border-top:solid gray 1.0pt;padding:6.0pt 0in 0in 0in'>
 
-<h1><a name="_Toc398718095"></a><a name="_Toc385349831"></a><a
+<h1><a name="_Toc442180908"></a><a name="_Toc385349831"></a><a
 name="_Toc385349359"></a><a name="_Toc384800468"></a><a
 name="_Operational_behavior"></a>4<span style='font:7.0pt "Times New Roman"'>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;
 </span>Operational behavior</h1>
 
 </div>
 
-<h2><a name="_Toc398718096"></a><a name="_Toc385349832"></a><a
+<h2><a name="_Toc442180909"></a><a name="_Toc385349832"></a><a
 name="_Toc385349360"></a><a name="_Toc384800469"></a><a name="_Ref369188337"></a><a
 name="_Ref369188335"></a><a name="_Ref369188333"></a><a name="_Storing_state"></a>4.1
 Storing state</h2>
@@ -14010,11 +14092,11 @@ the Server. The Server SHOULD retain such messages until deleted by a Client.</p
 and Server implementations will of course have limits in terms of capacity and
 may be subject to administrative policies such as the maximum time that Session
 state is stored between Network Connections. Stored Session state can be
-discarded as a result of an administrator action, including an automated response
-to defined conditions. This has the effect of terminating the Session. These
-actions might be prompted by resource constraints or for other operational
-reasons. It is prudent to evaluate the storage capabilities of the Client and
-Server to ensure that they are sufficient.</p>
+discarded as a result of an administrator action, including an automated
+response to defined conditions. This has the effect of terminating the Session.
+These actions might be prompted by resource constraints or for other
+operational reasons. It is prudent to evaluate the storage capabilities of the
+Client and Server to ensure that they are sufficient.</p>
 
 <p class=MsoNormal>&nbsp;</p>
 
@@ -14047,7 +14129,7 @@ that they are sufficient for their needs. </p>
 
 <p class=MsoNormal><b>&nbsp;</b></p>
 
-<h3><a name="_Toc398718097"></a><a name="_Toc385349833"></a><a
+<h3><a name="_Toc442180910"></a><a name="_Toc385349833"></a><a
 name="_Toc385349361"></a><a name="_Toc384800470">4.1.1 Non normative example</a></h3>
 
 <p class=MsoNormal>For example, a user wishing to gather electricity meter
@@ -14062,7 +14144,7 @@ might decide that there are no circumstances where a payment message can be
 lost so they require that all data are force written to non-volatile memory
 before it is transmitted across the network.</p>
 
-<h2><a name="_Toc398718098"></a><a name="_Toc385349834"></a><a
+<h2><a name="_Toc442180911"></a><a name="_Toc385349834"></a><a
 name="_Toc385349362"></a><a name="_Toc384800471"></a><a name="_Ref368642907"></a><a
 name="_Network_Connections"></a>4.2 Network<span style='font-weight:normal'> </span>Connections</h2>
 
@@ -14101,7 +14183,7 @@ registered with IANA for MQTT TLS and non TLS communication respectively.</p>
 Protocol</span></a>&nbsp;(UDP) are not suitable on their own because they might
 lose or reorder data. </p>
 
-<h2><a name="_Toc398718099"></a><a name="_Toc385349835"></a><a
+<h2><a name="_Toc442180912"></a><a name="_Toc385349835"></a><a
 name="_Toc385349363"></a><a name="_Toc384800472"></a><a name="_Ref363045966">4.3
 Quality of Service levels and protocol flows</a></h2>
 
@@ -14118,7 +14200,7 @@ Application Message.</p>
 <p class=MsoNormal>The non-normative flow diagrams in the following sections
 are intended to show possible implementation approaches.</p>
 
-<h3><a name="_Toc398718100"></a><a name="_Toc385349836"></a><a
+<h3><a name="_Toc442180913"></a><a name="_Toc385349836"></a><a
 name="_Toc385349364"></a><a name="_Toc384800473">4.3.1 QoS 0: At most once
 delivery</a></h3>
 
@@ -14219,7 +14301,7 @@ protocol flow diagram, non normative example</span></h5>
  </tr>
 </table>
 
-<h3><a name="_Toc398718101"></a><a name="_Toc385349837"></a><a
+<h3><a name="_Toc442180914"></a><a name="_Toc385349837"></a><a
 name="_Toc385349366"></a><a name="_Toc384800474"></a><a name="_Ref384138490"><em><span
 style='font-family:"Arial","sans-serif";font-style:normal'>4.3.2 </span></em><em><span
 style='font-family:"Arial","sans-serif";font-style:normal'>QoS 1: At least once
@@ -14397,7 +14479,7 @@ Application Message is transferred to the receiver.</p>
 
 <p class=MsoNormal>&nbsp;</p>
 
-<h3><a name="_Toc398718102"></a><a name="_Toc385349838"></a><a
+<h3><a name="_Toc442180915"></a><a name="_Toc385349838"></a><a
 name="_Toc385349368"></a><a name="_Toc384800475"></a><a name="_Ref384138988"></a><a
 name="_Ref384138787"></a><a name="_Ref384138602">4.3.3 QoS 2: Exactly once
 delivery</a></h3>
@@ -14469,9 +14551,9 @@ margin-left:0in;text-autospace:none'><span style='background:yellow'>In the QoS
  <li class=MsoNormal><span style='background:yellow'>MUST respond to a PUBREL
      packet by sending a PUBCOMP packet containing the same Packet Identifier
      as the PUBREL.</span></li>
- <li class=MsoNormal><span style='background:yellow'>After it has sent a PUBCOMP,
-     the receiver MUST treat any subsequent PUBLISH packet that contains that Packet
-     Identifier as being a new publication.</span></li>
+ <li class=MsoNormal><span style='background:yellow'>After it has sent a
+     PUBCOMP, the receiver MUST treat any subsequent PUBLISH packet that
+     contains that Packet Identifier as being a new publication.</span></li>
 </ul>
 
 <p class=MsoNormal><span style='color:red'>[MQTT-4.3.3-2]</span>.</p>
@@ -14720,8 +14802,8 @@ protocol flow diagram, non normative example</span></h5>
 
 <p class=MsoNormal style='margin-left:.5in'><sup>1 </sup>The receiver is not
 required to complete delivery of the Application Message before sending the
-PUBREC or PUBCOMP. When its original sender receives the PUBREC packet, ownership
-of the Application Message is transferred to the receiver. </p>
+PUBREC or PUBCOMP. When its original sender receives the PUBREC packet,
+ownership of the Application Message is transferred to the receiver. </p>
 
 <p class=MsoNormal style='margin-left:.4in'><a href="#_Figure_4.3_–">Figure 4.3</a>
 shows that there are two methods by which QoS 2 can be handled by the receiver.
@@ -14732,7 +14814,7 @@ this does not affect the guarantees of a QoS 2 flow.</p>
 
 <p class=MsoNormal style='margin-left:.5in'>&nbsp;</p>
 
-<h2><a name="_Toc398718103"></a><a name="_Toc385349839"></a><a
+<h2><a name="_Toc442180916"></a><a name="_Toc385349839"></a><a
 name="_Toc385349370"></a><a name="_Toc384800476"></a><a name="_Ref383618483">4.4
 Message delivery retry</a></h2>
 
@@ -14749,7 +14831,7 @@ Historically retransmission of Control Packets was required to overcome data
 loss on some older TCP networks.&nbsp;This might remain a concern where MQTT
 3.1.1 implementations are to be deployed in such environments.</p>
 
-<h2><a name="_Toc398718104"></a><a name="_Toc385349840"></a><a
+<h2><a name="_Toc442180917"></a><a name="_Toc385349840"></a><a
 name="_Toc385349371"></a><a name="_Toc384800477">4.5 Message receipt</a></h2>
 
 <p class=MsoNormal><span style='background:yellow'>When a Server takes
@@ -14761,15 +14843,15 @@ style='color:black'>.</span></p>
 
 <p class=MsoNormal>Under normal circumstances Clients receive messages in
 response to Subscriptions they have created. A Client could also receive
-messages that do not match any of its explicit Subscriptions. This can happen
-if the Server automatically assigned a subscription to the Client. A Client
-could also receive messages while an UNSUBSCRIBE operation is in progress. <span
+messages that do not match any of its explicit Subscriptions. This can happen if
+the Server automatically assigned a subscription to the Client. A Client could
+also receive messages while an UNSUBSCRIBE operation is in progress. <span
 style='background:yellow'>The Client MUST acknowledge any Publish Packet it
 receives according to the applicable QoS rules regardless of whether it elects
 to process the Application Message that it contains</span> <span
 style='color:red'>[MQTT-4.5.0-2]</span>.</p>
 
-<h2><a name="_Toc398718105"></a><a name="_Toc385349841"></a><a
+<h2><a name="_Toc442180918"></a><a name="_Toc385349841"></a><a
 name="_Toc385349372"></a><a name="_Toc384800478"></a><a name="_Toc370160654"></a><a
 name="_Toc370160795"></a><a name="_Toc370160657"></a><a name="_Toc370160798"></a><a
 name="_Toc370160659"></a><a name="_Toc370160800"></a><a name="_Toc370160660"></a><a
@@ -14836,11 +14918,11 @@ them in the order 1,2,3,3,4 but not 1,2,3,2,3,4. Setting an in-flight window of
 1 also means that order will be preserved even if the publisher sends a
 sequence of messages with different QoS levels on the same topic.</p>
 
-<h2><a name="_Toc398718106"></a><a name="_Toc385349842"></a><a
+<h2><a name="_Toc442180919"></a><a name="_Toc385349842"></a><a
 name="_Toc385349373"></a><a name="_Toc384800479"></a><a name="_Ref374621403">4.7
 Topic Names and Topic Filters</a></h2>
 
-<h3><a name="_Toc398718107"></a><a name="_Toc385349843"></a><a
+<h3><a name="_Toc442180920"></a><a name="_Toc385349843"></a><a
 name="_Toc385349374"></a><a name="_Toc384800480"></a><a name="_Ref363571212"></a><a
 name="_Topic_wildcards"></a>4.7.1 Topic wildcards</h3>
 
@@ -14895,7 +14977,7 @@ style='font-family:Symbol'>·<span style='font:7.0pt "Times New Roman"'>&nbsp;&nb
 style='font-family:Symbol'>·<span style='font:7.0pt "Times New Roman"'>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;
 </span></span>“sport/tennis/player1/score/wimbledon”</p>
 
-<p class=MsoNormal><span style='font-family:Batang'>&nbsp;</span></p>
+<p class=MsoNormal><span style='font-family:"Batang","serif"'>&nbsp;</span></p>
 
 <p class=MsoNormal style='margin-left:.5in'><b>Non normative comment</b></p>
 
@@ -14970,7 +15052,7 @@ valid                                                                           
 style='font-family:Symbol'>·<span style='font:7.0pt "Times New Roman"'>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;
 </span></span>“/finance” matches “+/+” and “/+”, but not “+”</p>
 
-<h3>4.7.2  <a name="_Toc398718108"></a><a name="_Toc385349844"></a><a
+<h3>4.7.2  <a name="_Toc442180921"></a><a name="_Toc385349844"></a><a
 name="_Toc385349378"></a><a name="_Toc384800481">Topics beginning with $</a></h3>
 
 <p class=MsoNormal><span style='background:yellow'>The Server MUST NOT match
@@ -15020,11 +15102,11 @@ published to “$SYS/monitor/Clients”</p>
 
 <p class=MsoNormal style='margin-left:1.0in;text-indent:-.25in'><span
 style='font-family:Symbol'>·<span style='font:7.0pt "Times New Roman"'>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;
-</span></span>For a Client to receive messages from topics that begin with $SYS/
-and from topics that don’t begin with a $, it has to subscribe to both “#” and
-“$SYS/#”</p>
+</span></span>For a Client to receive messages from topics that begin with
+$SYS/ and from topics that don’t begin with a $, it has to subscribe to both
+“#” and “$SYS/#”</p>
 
-<h3><a name="_Toc398718109"></a><a name="_Toc385349845"></a><a
+<h3><a name="_Toc442180922"></a><a name="_Toc385349845"></a><a
 name="_Toc385349379"></a><a name="_Toc384800482">4.7.3 Topic semantic and usage</a></h3>
 
 <p class=MsoNormal>The following rules apply to Topic Names and Topic Filters:</p>
@@ -15070,8 +15152,7 @@ in the Topic Name character for character for the match to succeed.</p>
 
 <p class=MsoNormal style='margin-left:.5in'>The UTF-8 encoding rules mean that
 the comparison of Topic Filter and Topic Name could be performed either by
-comparing the encoded UTF-8 bytes, or by comparing decoded Unicode
-characters&nbsp;</p>
+comparing the encoded UTF-8 bytes, or by comparing decoded Unicode characters&nbsp;</p>
 
 <p class=MsoNormal>&nbsp;</p>
 
@@ -15099,7 +15180,7 @@ subscription or an Application Message with that Topic Name. The Server MAY
 also use a security component to selectively authorize actions on the topic
 resource for a given Client.</p>
 
-<h2><a name="_Toc398718110"></a><a name="_Toc385349846"></a><a
+<h2><a name="_Toc442180923"></a><a name="_Toc385349846"></a><a
 name="_Toc385349380"></a><a name="_Toc384800483"></a><a name="_Ref381955543">4.8
 Handling errors</a> </h2>
 
@@ -15123,13 +15204,13 @@ other Client.</p>
 
 <div style='border:none;border-top:solid gray 1.0pt;padding:6.0pt 0in 0in 0in'>
 
-<h1><a name="_Toc398718111"></a><a name="_Toc385349847"></a><a
+<h1><a name="_Toc442180924"></a><a name="_Toc385349847"></a><a
 name="_Toc385349381"></a><a name="_Toc384800484"></a><a name="_Security"></a>5<span
 style='font:7.0pt "Times New Roman"'>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp; </span>Security</h1>
 
 </div>
 
-<h2><a name="_Toc398718112"></a><a name="_Toc385349848"></a><a
+<h2><a name="_Toc442180925"></a><a name="_Toc385349848"></a><a
 name="_Toc385349382"></a><a name="_Toc384800485">5.1 Introduction</a></h2>
 
 <p class=MsoNormal>This Chapter is provided for guidance only and is <b>Non
@@ -15185,7 +15266,7 @@ industry specific (e.g. PCI DSS <a href="#PCIDSS"><span style='font-family:
 "Arial Unicode MS","sans-serif"'>[</span>PCIDSS<span style='font-family:"Arial Unicode MS","sans-serif"'>]</span></a>)
 and regulatory considerations (e.g. Sarbanes-Oxley <a href="#SARBANES">[SARBANES]</a>).</p>
 
-<h2><a name="_Toc398718113"></a><a name="_Toc385349849"></a><a
+<h2><a name="_Toc442180926"></a><a name="_Toc385349849"></a><a
 name="_Toc385349383"></a><a name="_Toc384800486">5.2 MQTT solutions: security
 and certification</a></h2>
 
@@ -15214,7 +15295,7 @@ href="#MQTTSupplementalPublication"><span style='font-family:"Arial Unicode MS",
 NIST]</span></a>. The use of industry proven, independently verified and
 certified technologies will help meet compliance requirements.</p>
 
-<h2><a name="_Toc398718114"></a><a name="_Toc385349850"></a><a
+<h2><a name="_Toc442180927"></a><a name="_Toc385349850"></a><a
 name="_Toc385349384"></a><a name="_Toc384800487">5.3 Lightweight cryptography
 and constrained devices</a></h2>
 
@@ -15230,7 +15311,7 @@ class=Refterm><span style='font-family:"Arial Unicode MS","sans-serif"'> </span>
 recommendations for cryptographic primitives specifically tuned to perform on
 constrained “low end” devices.</p>
 
-<h2><a name="_Toc398718115"></a><a name="_Toc385349851"></a><a
+<h2><a name="_Toc442180928"></a><a name="_Toc385349851"></a><a
 name="_Toc385349385"></a><a name="_Toc384800488">5.4 Implementation notes</a></h2>
 
 <p class=MsoNormal>There are many security concerns to consider when
@@ -15242,7 +15323,7 @@ implementing or using MQTT. The following section should not be considered a
 <p class=MsoNormal>An implementation might want to achieve some, or all, of the
 following:</p>
 
-<h3><a name="_Toc398718116"></a><a name="_Toc385349852"></a><a
+<h3><a name="_Toc442180929"></a><a name="_Toc385349852"></a><a
 name="_Toc385349386"></a><a name="_Toc384800489">5.4.1 Authentication of Clients
 by the Server</a></h3>
 
@@ -15276,7 +15357,7 @@ authenticate the Client.</p>
 <p class=MsoNormal>An implementation might allow for authentication where the
 credentials are sent in an Application Message from the Client to the Server.</p>
 
-<h3><a name="_Toc398718117"></a><a name="_Toc385349853"></a><a
+<h3><a name="_Toc442180930"></a><a name="_Toc385349853"></a><a
 name="_Toc385349387"></a><a name="_Toc384800490">5.4.2 Authorization of Clients
 by the Server</a></h3>
 
@@ -15285,7 +15366,7 @@ based on information provided by the Client such as User Name, Client Identifier
 the hostname/IP address of the Client, or the outcome of authentication
 mechanisms.</p>
 
-<h3><a name="_Toc398718118"></a><a name="_Toc385349854"></a><a
+<h3><a name="_Toc442180931"></a><a name="_Toc385349854"></a><a
 name="_Toc385349388"></a><a name="_Toc384800491">5.4.3 Authentication of the Server
 by the Client</a></h3>
 
@@ -15297,8 +15378,8 @@ mechanism for the Client to authenticate the Server. </p>
 <p class=MsoNormal>Where TLS <a href="#RFC5246"><span style='font-family:"Arial Unicode MS","sans-serif"'>[RFC5246]</span></a>
 is used, SSL Certificates sent from the Server can be used by the Client to
 authenticate the Server. Implementations providing MQTT service for multiple
-hostnames from a single IP address should be aware of the Server Name Indication
-extension to <span class=Refterm><span style='font-family:"Arial Unicode MS","sans-serif";
+hostnames from a single IP address should be aware of the Server Name
+Indication extension to <span class=Refterm><span style='font-family:"Arial Unicode MS","sans-serif";
 font-weight:normal'>TLS defined in section 3 of RFC 6066</span></span><span
 class=Refterm><span style='font-family:"Arial Unicode MS","sans-serif"'> </span></span><a
 href="#RFC6066"><span style='font-family:"Arial Unicode MS","sans-serif"'>[RFC6066]</span></a>.This
@@ -15315,7 +15396,7 @@ credentials are sent in an Application Message from the Server to the Client.</p
 <p class=MsoNormal>A VPN between Clients and Servers can provide confidence
 that Clients are connecting to the intended Server.</p>
 
-<h3><a name="_Toc398718119"></a><a name="_Toc385349855"></a><a
+<h3><a name="_Toc442180932"></a><a name="_Toc385349855"></a><a
 name="_Toc385349389"></a><a name="_Toc384800492">5.4.4 Integrity of Application
 Messages and Control Packets</a></h3>
 
@@ -15333,7 +15414,7 @@ provides hash algorithms to verify the integrity of data sent over the network.<
 <p class=MsoNormal>The use of VPNs to connect Clients and Servers can provide
 integrity of data across the section of the network covered by a VPN.</p>
 
-<h3><a name="_Toc398718120"></a><a name="_Toc385349856"></a><a
+<h3><a name="_Toc442180933"></a><a name="_Toc385349856"></a><a
 name="_Toc385349390"></a><a name="_Toc384800493"></a><a name="_Ref374028308">5.4.5
 Privacy of Application Messages and Control Packets</a></h3>
 
@@ -15360,14 +15441,14 @@ Session.</p>
 <p class=MsoNormal>The use of VPNs to connect Clients and Servers can provide
 privacy of data across the section of the network covered by a VPN.</p>
 
-<h3>5.4.6  <a name="_Toc398718121"></a><a name="_Toc385349857"></a><a
+<h3>5.4.6  <a name="_Toc442180934"></a><a name="_Toc385349857"></a><a
 name="_Toc385349391"></a><a name="_Toc384800494">Non-repudiation of message
 transmission</a></h3>
 
 <p class=MsoNormal>Application designers might need to consider appropriate
 strategies to achieve end to end non-repudiation.</p>
 
-<h3><a name="_Toc398718122"></a><a name="_Toc385349858"></a><a
+<h3><a name="_Toc442180935"></a><a name="_Toc385349858"></a><a
 name="_Toc385349392"></a><a name="_Toc384800495">5.4.7 Detecting compromise of Clients
 and Servers</a></h3>
 
@@ -15403,9 +15484,8 @@ location<span class=Refterm><span style='font-family:"Arial Unicode MS","sans-se
 802.1AR]</span></a> is a standard for implementing mechanisms to authenticate a
 device’s identity using a cryptographically bound identifier.</p>
 
-<h3><a name="_Toc398718123"></a><a name="_Toc385349859"></a><a
-name="_Toc385349393"></a><a name="_Toc384800496">5.4.8 Detecting abnormal
-behaviors</a></h3>
+<h3><a name="_Toc442180936"></a><a name="_Toc385349859"></a><a
+name="_Toc385349393"></a><a name="_Toc384800496">5.4.8 Detecting abnormal behaviors</a></h3>
 
 <p class=MsoNormal>Server implementations might monitor Client behavior to
 detect potential security incidents. For example:</p>
@@ -15438,9 +15518,8 @@ Client Identifier.</p>
 available) to implement rate limiting or blocking based on IP address or other
 information.</p>
 
-<h3><a name="_Toc398718124"></a><a name="_Toc385349860"></a><a
-name="_Toc385349394"></a><a name="_Toc384800497">5.4.9 Other security
-considerations</a></h3>
+<h3><a name="_Toc442180937"></a><a name="_Toc385349860"></a><a
+name="_Toc385349394"></a><a name="_Toc384800497">5.4.9 Other security considerations</a></h3>
 
 <p class=MsoNormal>If Client or Server SSL certificates are lost or it is
 considered that they might be compromised they should be revoked (utilizing
@@ -15484,7 +15563,7 @@ sessions.</p>
 relationship with other Clients connected to the same Server and who have
 authority to publish data on the same topics.</p>
 
-<h3><a name="_Toc398718125"></a><a name="_Toc385349861"></a><a
+<h3><a name="_Toc442180938"></a><a name="_Toc385349861"></a><a
 name="_Toc385349395"></a><a name="_Toc384800498">5.4.10 Use of SOCKS</a></h3>
 
 <p class=MsoNormal>Implementations of Clients should be aware that some
@@ -15497,7 +15576,7 @@ implementations should be aware that SOCKS authentication might occur in
 plain-text and so should avoid using the same credentials for connection to a
 MQTT Server.</p>
 
-<h3><a name="_Toc398718126"></a><a name="_Toc385349862"></a><a
+<h3><a name="_Toc442180939"></a><a name="_Toc385349862"></a><a
 name="_Toc385349396"></a><a name="_Toc384800499">5.4.11 Security profiles</a></h3>
 
 <p class=MsoNormal>Implementers and solution designers might wish to consider
@@ -15566,7 +15645,7 @@ Suite B Cryptography</p>
 
 <div style='border:none;border-top:solid gray 1.0pt;padding:6.0pt 0in 0in 0in'>
 
-<h1><a name="_Toc398718127"></a><a name="_Toc385349863"></a><a
+<h1><a name="_Toc442180940"></a><a name="_Toc385349863"></a><a
 name="_Toc385349401"></a><a name="_Toc384800500"></a><a
 name="_Using_WebSocket_as"></a>6<span style='font:7.0pt "Times New Roman"'>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;
 </span>Using WebSocket as a network transport</h1>
@@ -15607,7 +15686,7 @@ style='font-family:Symbol'>·<span style='font:7.0pt "Times New Roman"'>&nbsp;&nb
 </span></span><span style='background:white'>The WebSocket URI used to connect
 the client and server has no impact on the MQTT protocol. </span></p>
 
-<h2>6.1  <a name="_Toc398718128"></a><a name="_Toc385349864"></a><a
+<h2>6.1  <a name="_Toc442180941"></a><a name="_Toc385349864"></a><a
 name="_Toc385349402"></a><a name="_Toc384800501">IANA Considerations</a></h2>
 
 <p class=MsoNormal style='margin-left:3.0pt'><span lang=EN-GB>This
@@ -15665,7 +15744,7 @@ white'>&nbsp;</span></p>
 
 <div style='border:none;border-top:solid gray 1.0pt;padding:6.0pt 0in 0in 0in'>
 
-<h1><a name="_Toc398718129"></a><a name="_Toc385349865"></a><a
+<h1><a name="_Toc442180942"></a><a name="_Toc385349865"></a><a
 name="_Toc385349404"></a><a name="_Toc384800502"></a><a name="_Toc353481315"></a><a
 name="_Toc353481169"></a><a name="_Toc353481070"></a><a name="_Toc304802783"></a><a
 name="_Toc287332011"></a><a name="_Conformance"></a>7<span style='font:7.0pt "Times New Roman"'>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;
@@ -15692,10 +15771,10 @@ MUST NOT require the use of any extensions defined outside of this
 specification in order to interoperate with any other conformant implementation</span>
 <span style='color:red'>[MQTT-7.0.0-2]</span><span style='color:black'>.</span></p>
 
-<h2><a name="_Toc398718130"></a><a name="_Toc385349866"></a><a
+<h2><a name="_Toc442180943"></a><a name="_Toc385349866"></a><a
 name="_Toc385349405"></a><a name="_Toc384800503">7.1 Conformance Targets</a></h2>
 
-<h3><a name="_Toc398718131"></a><a name="_Toc385349867"></a><a
+<h3><a name="_Toc442180944"></a><a name="_Toc385349867"></a><a
 name="_Toc385349406"></a><a name="_Toc384800504">7.1.1 MQTT Server</a></h3>
 
 <p class=MsoNormal>An MQTT Server conforms to this specification only if it
@@ -15733,7 +15812,7 @@ Client</span> <span style='color:red'>[MQTT-7.1.1-1]</span>. However
 conformance does not depend on it supporting any specific transport protocols.
 A Server MAY support any of the transport protocols listed in Section 4.2, or any other transport protocol that meets the requirements of [MQTT-7.1.1-1].</p>
 
-<h3><a name="_Toc398718132"></a><a name="_Toc385349868"></a><a
+<h3><a name="_Toc442180945"></a><a name="_Toc385349868"></a><a
 name="_Toc385349407"></a><a name="_Toc384800505">7.1.2 MQTT Client</a></h3>
 
 <p class=MsoNormal>An MQTT Client conforms to this specification only if it
@@ -15771,7 +15850,7 @@ A Client MAY support any of the transport protocols listed in Section 4.2, or an
 
 <div style='border:none;border-top:solid gray 1.0pt;padding:6.0pt 0in 0in 0in'>
 
-<p class=AppendixHeading1><a name="_Toc398718133"></a><a name="_Toc385349869"></a><a
+<p class=AppendixHeading1><a name="_Toc442180946"></a><a name="_Toc385349869"></a><a
 name="_Toc385349408"></a><a name="_Toc384800506">Appendix A.<span
 style='font:7.0pt "Times New Roman"'> </span>Acknowledgements</a><span
 style='font-size:7.0pt;color:black;background:white'> <span
@@ -15906,8 +15985,8 @@ style='font-family:Symbol'>·<span style='font:7.0pt "Times New Roman"'>&nbsp;&nb
 
 <p class=MsoListBullet style='margin-left:40.5pt'><span lang=EN-GB
 style='font-family:Symbol'>·<span style='font:7.0pt "Times New Roman"'>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;
-</span></span><span lang=EN-GB>Louis-P. Lamoureux (Machine-to-Machine Intelligence
-(M2MI) Corporation)</span></p>
+</span></span><span lang=EN-GB>Louis-P. Lamoureux (Machine-to-Machine
+Intelligence (M2MI) Corporation)</span></p>
 
 <p class=MsoListBullet style='margin-left:40.5pt'><span lang=EN-GB
 style='font-family:Symbol'>·<span style='font:7.0pt "Times New Roman"'>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;
@@ -16004,6 +16083,11 @@ style='font-family:Symbol'>·<span style='font:7.0pt "Times New Roman"'>&nbsp;&nb
 style='font-family:Symbol'>·<span style='font:7.0pt "Times New Roman"'>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;
 </span></span><span lang=EN-GB>Dominik Zajac (dc-square GmbH)</span></p>
 
+<p class=MsoListBullet style='margin-left:40.5pt'><span lang=EN-GB
+style='font-family:Symbol'>·<span style='font:7.0pt "Times New Roman"'>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;
+</span></span><span lang=EN-GB><span class=msoIns><ins cite="mailto:rgupta1"
+datetime="2015-11-18T09:53">Ed Briggs (Microsoft)</ins></span></span></p>
+
 <p class=MsoNormal><span lang=EN-GB>&nbsp;</span></p>
 
 <p class=Titlepageinfo>Secretary:</p>
@@ -16016,7 +16100,7 @@ lang=EN-GB>), </span><a href="http://www.m2mi.com/"><span lang=EN-GB>M2MI</span>
 
 <div style='border:none;border-top:solid gray 1.0pt;padding:6.0pt 0in 0in 0in'>
 
-<p class=AppendixHeading1><a name="_Toc398718134"></a><a name="_Toc385349870"></a><a
+<p class=AppendixHeading1><a name="_Toc442180947"></a><a name="_Toc385349870"></a><a
 name="_Toc385349409"></a><a name="_Toc384800507">Appendix B.<span
 style='font:7.0pt "Times New Roman"'> </span>Mandatory normative statements
 (non normative)</a></p>
@@ -16192,8 +16276,8 @@ requirements.&nbsp;</p>
   padding:0in 5.4pt 0in 5.4pt;border-top:none !msorm;border-left:none !msorm;
   border-bottom:solid windowtext 1.0pt !msorm;border-right:solid windowtext 1.0pt !msorm;
   padding:0in 5.4pt 0in 5.4pt !msorm'>
-  <p class=MsoNormal><span style='color:black'>The same conditions [MQTT-2.3.1-3]
-  apply to a Server when it sends a PUBLISH with QoS &gt;0. </span></p>
+  <p class=MsoNormal><span style='color:black'>The same conditions
+  [MQTT-2.3.1-3] apply to a Server when it sends a PUBLISH with QoS &gt;0. </span></p>
   </td>
  </tr>
  <tr>
@@ -16520,8 +16604,8 @@ requirements.&nbsp;</p>
   padding:0in 5.4pt 0in 5.4pt;border-top:none !msorm;border-left:none !msorm;
   border-bottom:solid windowtext 1.0pt !msorm;border-right:solid windowtext 1.0pt !msorm;
   padding:0in 5.4pt 0in 5.4pt !msorm'>
-  <p class=MsoNormal><span style='color:black'>If the Will Flag is set to 0,
-  then the Will Retain Flag MUST be set to 0.</span></p>
+  <p class=MsoNormal><span style='color:black'>If the Will Flag is set to 0, then
+  the Will Retain Flag MUST be set to 0.</span></p>
   </td>
  </tr>
  <tr>
@@ -16627,8 +16711,8 @@ requirements.&nbsp;</p>
   padding:0in 5.4pt 0in 5.4pt;border-top:none !msorm;border-left:none !msorm;
   border-bottom:solid windowtext 1.0pt !msorm;border-right:solid windowtext 1.0pt !msorm;
   padding:0in 5.4pt 0in 5.4pt !msorm'>
-  <p class=MsoNormal><span style='color:black'>If the User Name Flag is set to
-  0, the Password Flag MUST be set to 0.</span></p>
+  <p class=MsoNormal><span style='color:black'>If the User Name Flag is set to 0,
+  the Password Flag MUST be set to 0.</span></p>
   </td>
  </tr>
  <tr>
@@ -16790,10 +16874,10 @@ requirements.&nbsp;</p>
   padding:0in 5.4pt 0in 5.4pt;border-top:none !msorm;border-left:none !msorm;
   border-bottom:solid windowtext 1.0pt !msorm;border-right:solid windowtext 1.0pt !msorm;
   padding:0in 5.4pt 0in 5.4pt !msorm'>
-  <p class=MsoNormal><span style='color:black'>If the Client supplies a zero-byte
-  ClientId with CleanSession set to 0, the Server MUST respond to the CONNECT
-  Packet with a CONNACK return code 0x02 (Identifier rejected) and then close
-  the Network Connection.</span></p>
+  <p class=MsoNormal><span style='color:black'>If the Client supplies a
+  zero-byte ClientId with CleanSession set to 0, the Server MUST respond to the
+  CONNECT Packet with a CONNACK return code 0x02 (Identifier rejected) and then
+  close the Network Connection.</span></p>
   </td>
  </tr>
  <tr>
@@ -16919,9 +17003,8 @@ requirements.&nbsp;</p>
   padding:0in 5.4pt 0in 5.4pt;border-top:none !msorm;border-left:none !msorm;
   border-bottom:solid windowtext 1.0pt !msorm;border-right:solid windowtext 1.0pt !msorm;
   padding:0in 5.4pt 0in 5.4pt !msorm'>
-  <p class=MsoNormal><span style='color:black'>If the Server rejects the
-  CONNECT, it MUST NOT process any data sent by the Client after the CONNECT
-  Packet.</span></p>
+  <p class=MsoNormal><span style='color:black'>If the Server rejects the CONNECT,
+  it MUST NOT process any data sent by the Client after the CONNECT Packet.</span></p>
   </td>
  </tr>
  <tr>
@@ -17312,7 +17395,8 @@ requirements.&nbsp;</p>
   border-bottom:solid windowtext 1.0pt !msorm;border-right:solid windowtext 1.0pt !msorm;
   padding:0in 5.4pt 0in 5.4pt !msorm'>
   <p class=MsoNormal><span style='color:black'>The Server MUST deliver the
-  message to the Client respecting the maximum QoS of all the matching subscriptions.</span></p>
+  message to the Client respecting the maximum QoS of all the matching
+  subscriptions.</span></p>
   </td>
  </tr>
  <tr>
@@ -17360,10 +17444,10 @@ requirements.&nbsp;</p>
   padding:0in 5.4pt 0in 5.4pt;border-top:none !msorm;border-left:none !msorm;
   border-bottom:solid windowtext 1.0pt !msorm;border-right:solid windowtext 1.0pt !msorm;
   padding:0in 5.4pt 0in 5.4pt !msorm'>
-  <p class=MsoNormal><span style='color:black'>Bits 3,2,1 and 0 of the fixed
-  header of the SUBSCRIBE Control Packet are reserved and MUST be set to 0,0,1
-  and 0 respectively. The Server MUST treat any other value as malformed and
-  close the Network Connection.</span></p>
+  <p class=MsoNormal><span style='color:black'>Bits 3,2,1 and 0 of the fixed header
+  of the SUBSCRIBE Control Packet are reserved and MUST be set to 0,0,1 and 0
+  respectively. The Server MUST treat any other value as malformed and close
+  the Network Connection.</span></p>
   </td>
  </tr>
  <tr>
@@ -17628,8 +17712,8 @@ requirements.&nbsp;</p>
   <p class=MsoNormal><span style='color:black'>The Topic Filters (whether they
   contain wildcards or not) supplied in an UNSUBSCRIBE packet MUST be compared
   character-by-character with the current set of Topic Filters held by the
-  Server for the Client. If any filter matches exactly then its owning
-  Subscription is deleted, otherwise no additional processing occurs.</span></p>
+  Server for the Client. If any filter matches exactly then its owning Subscription
+  is deleted, otherwise no additional processing occurs.</span></p>
   </td>
  </tr>
  <tr>
@@ -17952,8 +18036,7 @@ requirements.&nbsp;</p>
        PUBREC. It MUST NOT cause duplicate messages to be delivered to any
        onward recipients in this case. </li>
    <li class=MsoNormal style='color:black'>MUST respond to a PUBREL packet by
-       sending a PUBCOMP packet containing the same Packet Identifier as the
-       PUBREL.</li>
+       sending a PUBCOMP packet containing the same Packet Identifier as the PUBREL.</li>
    <li class=MsoNormal style='color:black'>After it has sent a PUBCOMP, the
        receiver MUST treat any subsequent PUBLISH packet that contains that
        Packet Identifier as being a new publication.</li>
@@ -18279,8 +18362,8 @@ requirements.&nbsp;</p>
   border-bottom:solid windowtext 1.0pt !msorm;border-right:solid windowtext 1.0pt !msorm;
   padding:0in 5.4pt 0in 5.4pt !msorm'>
   <p class=MsoNormal><span style='color:black'>MQTT Control Packets MUST be
-  sent in WebSocket binary data frames. If any other type of data frame is
-  received the recipient MUST close the Network Connection.</span></p>
+  sent in WebSocket binary data frames. If any other type of data frame is received
+  the recipient MUST close the Network Connection.</span></p>
   </td>
  </tr>
  <tr>
@@ -18401,7 +18484,7 @@ requirements.&nbsp;</p>
 
 <div style='border:none;border-top:solid gray 1.0pt;padding:6.0pt 0in 0in 0in'>
 
-<p class=AppendixHeading1><a name="_Toc398718135"></a><a name="_Toc385349871"></a><a
+<p class=AppendixHeading1><a name="_Toc442180948"></a><a name="_Toc385349871"></a><a
 name="_Toc385349410"></a><a name="_Toc384800508"></a><a name="_Toc353481320"></a><a
 name="_Toc353481174"></a><a name="_Toc353481075"></a><a name="_Toc304802788"></a><a
 name="_Toc287332014"></a><a name="_Toc85472898">Appendix C.<span
@@ -19071,6 +19154,33 @@ class=apple-converted-space> </span></span>(non normative)</p>
   none;border-bottom:solid windowtext 1.0pt;border-right:solid windowtext 1.0pt;
   padding:0in 5.4pt 0in 5.4pt'>
   <p class=MsoNormal>Resolved Issues – 247 </p>
+  </td>
+ </tr>
+ <tr>
+  <td width=70 valign=top style='width:52.5pt;border:solid windowtext 1.0pt;
+  border-top:none;padding:0in 5.4pt 0in 5.4pt'>
+  <p class=MsoNormal><span class=msoIns><ins cite="mailto:rgupta1"
+  datetime="2015-11-18T09:52">[27]</ins></span></p>
+  </td>
+  <td width=153 valign=top style='width:114.9pt;border-top:none;border-left:
+  none;border-bottom:solid windowtext 1.0pt;border-right:solid windowtext 1.0pt;
+  padding:0in 5.4pt 0in 5.4pt'>
+  <p class=MsoNormal><span class=msoIns><ins cite="mailto:rgupta1"
+  datetime="2015-11-18T09:52">[18 November 2015]</ins></span></p>
+  </td>
+  <td width=120 valign=top style='width:1.25in;border-top:none;border-left:
+  none;border-bottom:solid windowtext 1.0pt;border-right:solid windowtext 1.0pt;
+  padding:0in 5.4pt 0in 5.4pt'>
+  <p class=MsoNormal><span class=msoIns><ins cite="mailto:rgupta1"
+  datetime="2015-11-18T09:52">[Rahul Gupta]</ins></span></p>
+  <p class=MsoNormal><span class=msoIns><ins cite="mailto:rgupta1"
+  datetime="2015-11-18T09:52">[A Banks]</ins></span></p>
+  </td>
+  <td width=295 valign=top style='width:221.4pt;border-top:none;border-left:
+  none;border-bottom:solid windowtext 1.0pt;border-right:solid windowtext 1.0pt;
+  padding:0in 5.4pt 0in 5.4pt'>
+  <p class=MsoNormal><span class=msoIns><ins cite="mailto:rgupta1"
+  datetime="2015-11-18T09:52">Updated with Errata 01 for Resolved Issue - 275</ins></span></p>
   </td>
  </tr>
 </table>
