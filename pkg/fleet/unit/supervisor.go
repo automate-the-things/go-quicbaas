@@ -73,6 +73,9 @@ type Config struct {
 	// Launchers starts the units of each class, by Definition.Class. A unit
 	// of a class that has no launcher here is refused with a NoLauncherError.
 	Launchers map[string]Launcher
+	// ExitHook runs after each launch of a unit has ended, before the unit is
+	// launched again; nil means none.
+	ExitHook ExitHook
 	// Cgroups places each unit in its own leaf; nil disables placement.
 	Cgroups *CgroupManager
 	// RuntimeDir holds the units' notify sockets; empty means a fresh
@@ -215,9 +218,11 @@ type supervised struct {
 	// upSince is when the current process reported ready; zero when down.
 	upSince time.Time
 	// lastExit is how the last launch ended, nil when none has; relaunches
-	// counts the launches the supervisor made by itself (Report).
+	// counts the launches the supervisor made by itself, and hookErr is how
+	// the last exit hook failed, nil when it did not (Report).
 	lastExit   *Exit
 	relaunches int
+	hookErr    error
 	// changed is closed and replaced on every state change, so a Start can
 	// wait for the current launch to report ready across the run's
 	// automatic restarts; a run is one Start until the next Stop or
@@ -250,6 +255,9 @@ type Supervisor struct {
 	order    []string
 	orderErr error
 	units    map[string]*supervised
+	// hooks are the exit hooks that have not returned, by unit name; each
+	// channel is closed when its hook returns.
+	hooks    map[string]chan struct{}
 	stopped  bool
 	dirReady bool
 	dirErr   error
@@ -260,7 +268,7 @@ type Supervisor struct {
 // dependency is reported by every Start.
 func New(cfg Config) *Supervisor {
 	cfg = cfg.withDefaults()
-	s := &Supervisor{cfg: cfg, units: make(map[string]*supervised, len(cfg.Units))}
+	s := &Supervisor{cfg: cfg, units: make(map[string]*supervised, len(cfg.Units)), hooks: map[string]chan struct{}{}}
 	for _, def := range cfg.Units {
 		def = cfg.resolve(def)
 		s.defs = append(s.defs, def)
@@ -583,7 +591,8 @@ func (s *Supervisor) setState(u *supervised, state State) {
 
 // Stop stops one unit: SIGTERM to its process group, then SIGKILL after
 // StopTimeout; every process left in the group and the cgroup leaf is
-// killed, the leaf removed and the notify socket closed. Stop reports
+// killed, the leaf removed and the notify socket closed, and the exit hook is
+// given up to StopTimeout to return. Stop reports
 // success only once all of it is gone; a teardown that fails is returned as
 // a UnitTeardownError and leaves the unit Failed. Stop never acts on another
 // unit, including the units that depend on this one.
@@ -673,9 +682,15 @@ func (s *Supervisor) Shutdown(ctx context.Context) error {
 func (s *Supervisor) run(ctx context.Context, u *supervised, done chan struct{}) {
 	defer close(done)
 	defer s.ended(u, done)
-	for {
+	for relaunch := false; ; relaunch = true {
+		if s.awaitExitHook(ctx, u.def.Name) != nil {
+			return
+		}
+		if relaunch {
+			s.noteRelaunch(u)
+		}
 		pid, cause, teardownErr := s.runOnce(ctx, u)
-		s.noteExit(ctx, u, pid, cause)
+		exit := s.noteExit(ctx, u, pid, cause)
 		if teardownErr != nil {
 			// Part of the unit may still run: it is neither relaunched nor
 			// reported stopped.
@@ -686,6 +701,7 @@ func (s *Supervisor) run(ctx context.Context, u *supervised, done chan struct{})
 			s.cfg.Logger.Error("unit supervisor: unit teardown failed, unit left down", slog.Any("error", u.failure))
 			return
 		}
+		s.runExitHook(u, exit)
 		if ctx.Err() != nil {
 			return
 		}
@@ -698,7 +714,6 @@ func (s *Supervisor) run(ctx context.Context, u *supervised, done chan struct{})
 			return
 		case <-s.cfg.Clock.After(backoff):
 		}
-		s.noteRelaunch(u)
 	}
 }
 

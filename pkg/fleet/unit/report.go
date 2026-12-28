@@ -31,6 +31,9 @@ type Report struct {
 	// by itself since the unit was added. A Start is not counted and does
 	// not reset it, unlike the restart budget.
 	Restarts int
+	// ExitHookError is the ExitHookError of the unit's last exit hook, nil
+	// when that hook succeeded or none has ended.
+	ExitHookError error
 }
 
 // Report returns a unit's state, its last exit and its restart count, all
@@ -42,7 +45,7 @@ func (s *Supervisor) Report(name string) (Report, error) {
 	if !ok {
 		return Report{}, &UnknownUnitError{Unit: name}
 	}
-	report := Report{State: u.state, Restarts: u.relaunches}
+	report := Report{State: u.state, Restarts: u.relaunches, ExitHookError: u.hookErr}
 	if u.lastExit != nil {
 		exit := *u.lastExit
 		report.LastExit = &exit
@@ -52,13 +55,15 @@ func (s *Supervisor) Report(name string) (Report, error) {
 
 // noteExit records how a launch of u ended. ctx is the run's: a launch that
 // ended because the run was stopped has no cause.
-func (s *Supervisor) noteExit(ctx context.Context, u *supervised, pid int, cause error) {
+func (s *Supervisor) noteExit(ctx context.Context, u *supervised, pid int, cause error) Exit {
 	if ctx.Err() != nil && errors.Is(cause, ctx.Err()) {
 		cause = nil
 	}
+	exit := Exit{Unit: u.def.Name, Class: u.def.Class, PID: pid, Cause: cause, At: s.cfg.Clock.Now()}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	u.lastExit = &Exit{Unit: u.def.Name, Class: u.def.Class, PID: pid, Cause: cause, At: s.cfg.Clock.Now()}
+	u.lastExit = &exit
+	return exit
 }
 
 // noteRelaunch counts a launch the supervisor makes by itself.
