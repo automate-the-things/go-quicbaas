@@ -68,7 +68,6 @@ func (m *mockClient) KV() quicbaas.KVClient                                 { re
 func (m *mockClient) Batch() quicbaas.BatchClient                           { return nil }
 func (m *mockClient) Transaction() quicbaas.TransactionClient               { return nil }
 func (m *mockClient) Query() quicbaas.QueryClient                           { return nil }
-func (m *mockClient) Cluster() quicbaas.ClusterClient                       { return nil }
 func (m *mockClient) Health() quicbaas.HealthClient                         { return nil }
 func (m *mockClient) Operations() quicbaas.OperationsClient                 { return nil }
 func (m *mockClient) Cache() quicbaas.CacheClient                           { return nil }

@@ -30,13 +30,11 @@ import (
 
 	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
 	"github.com/jeremyhahn/go-quicbaas/pkg/api/grpc"
-	"github.com/jeremyhahn/go-quicbaas/pkg/cli"
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
 	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	quicbaas "github.com/jeremyhahn/go-quicbaas/sdk/go"
-	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/cluster"
 )
 
 // =============================================================================
@@ -486,20 +484,6 @@ func captureStdoutOutput(fn func()) string {
 // Print Functions Coverage Tests
 // =============================================================================
 
-func TestClusterStatusJSONNilValues(t *testing.T) {
-	// Test with minimal status
-	status := map[string]interface{}{
-		"healthy": false,
-	}
-
-	output := captureStdoutOutput(func() {
-		err := printClusterStatusJSON(status)
-		assert.NoError(t, err)
-	})
-
-	assert.Contains(t, output, "healthy")
-}
-
 // =============================================================================
 // Additional Tests for Coverage Boost to 90%+
 // =============================================================================
@@ -619,23 +603,6 @@ func TestErrEmptyAddressMessageValid(t *testing.T) {
 // =============================================================================
 // Print Cluster Status Tests
 // =============================================================================
-
-func TestPrintClusterStatusJSONWithNodesOpt(t *testing.T) {
-	status := map[string]interface{}{
-		"healthy":  true,
-		"leader":   "node1",
-		"nodes":    []interface{}{"node1", "node2"},
-		"replicas": 2,
-	}
-
-	output := captureStdoutOutput(func() {
-		err := printClusterStatusJSON(status)
-		assert.NoError(t, err)
-	})
-
-	assert.Contains(t, output, "healthy")
-	assert.Contains(t, output, "node1")
-}
 
 // =============================================================================
 // CreateSDKClient Tests
@@ -1012,73 +979,6 @@ func TestFormatObjectLifecycleResponse_BadFormat(t *testing.T) {
 // =============================================================================
 // Cluster Output Formatting
 // =============================================================================
-
-func TestPrintClusterStatusJSON_Success(t *testing.T) {
-	status := &cli.ClusterStatusResponse{
-		Healthy:    true,
-		LeaderID:   1,
-		NodeCount:  3,
-		ReadyNodes: 3,
-		Nodes: []cli.NodeInfo{
-			{NodeID: 1, Address: "10.0.0.1:50051", IsLeader: true, IsHealthy: true},
-		},
-	}
-	err := printClusterStatusJSON(status)
-	assert.NoError(t, err)
-}
-
-func TestPrintClusterStatusTableCLI_HealthyCluster(t *testing.T) {
-	status := &cli.ClusterStatusResponse{
-		Healthy:    true,
-		LeaderID:   1,
-		NodeCount:  2,
-		ReadyNodes: 2,
-		Nodes: []cli.NodeInfo{
-			{NodeID: 1, Address: "10.0.0.1:50051", IsLeader: true, IsHealthy: true, LastSeen: time.Now()},
-			{NodeID: 2, Address: "10.0.0.2:50051", IsLeader: false, IsHealthy: true},
-		},
-	}
-	err := printClusterStatusTableCLI(status)
-	assert.NoError(t, err)
-}
-
-func TestPrintClusterStatusTableCLI_UnhealthyCluster(t *testing.T) {
-	status := &cli.ClusterStatusResponse{
-		Healthy:    false,
-		LeaderID:   0,
-		NodeCount:  2,
-		ReadyNodes: 1,
-		Nodes: []cli.NodeInfo{
-			{NodeID: 1, Address: "10.0.0.1:50051", IsLeader: false, IsHealthy: true},
-			{NodeID: 2, Address: "10.0.0.2:50051", IsLeader: false, IsHealthy: false},
-		},
-	}
-	err := printClusterStatusTableCLI(status)
-	assert.NoError(t, err)
-}
-
-func TestPrintClusterStatusTableCLI_WithRaftGroupInfo(t *testing.T) {
-	status := &cli.ClusterStatusResponse{
-		Healthy:    true,
-		LeaderID:   1,
-		NodeCount:  3,
-		ReadyNodes: 3,
-		Nodes:      []cli.NodeInfo{},
-		RaftGroupInfo: []cli.RaftGroupInfo{
-			{LeaderID: 1, MemberCount: 3},
-			{LeaderID: 2, MemberCount: 3},
-		},
-	}
-	err := printClusterStatusTableCLI(status)
-	assert.NoError(t, err)
-}
-
-func TestPrintClusterStatusTableCLI_FallbackToJSON(t *testing.T) {
-	// Pass a non-ClusterStatusResponse type - should fallback to JSON
-	status := map[string]string{"status": "ok"}
-	err := printClusterStatusTableCLI(status)
-	assert.NoError(t, err)
-}
 
 // =============================================================================
 // InitLogger Edge Cases
@@ -2422,22 +2322,6 @@ func TestRemaining91_CreateSecretsGRPCClient_K8sAuthNoToken(t *testing.T) {
 
 // Cluster display helpers
 
-func TestRemaining91_PrintClusterStatusTableCLI_NotClusterStatusResponse(t *testing.T) {
-	err := printClusterStatusTableCLI(map[string]string{"foo": "bar"})
-	assert.NoError(t, err)
-}
-
-func TestRemaining91_PrintClusterStatusTableCLI_EmptyNodes(t *testing.T) {
-	status := &cli.ClusterStatusResponse{Healthy: true, LeaderID: 1, NodeCount: 0, ReadyNodes: 0, Nodes: []cli.NodeInfo{}}
-	err := printClusterStatusTableCLI(status)
-	assert.NoError(t, err)
-}
-
-func TestRemaining91_PrintClusterStatusJSON_Success(t *testing.T) {
-	err := printClusterStatusJSON(map[string]string{"status": "healthy"})
-	assert.NoError(t, err)
-}
-
 // Node display helpers
 
 func TestRemaining91_DisplayNodeState_InvalidFormat(t *testing.T) {
@@ -2550,169 +2434,6 @@ func TestRemaining91_UnsupportedTransportError_String(t *testing.T) {
 	err := &UnsupportedTransportError{Transport: "ftp"}
 	assert.Contains(t, err.Error(), "unsupported transport")
 	assert.Contains(t, err.Error(), "ftp")
-}
-
-func TestDisplayRebalanceProgressSDK_JSON(t *testing.T) {
-	resp := &cluster.GetRebalanceProgressResponse{
-		OperationID:     "op-abc",
-		Status:          "in_progress",
-		PercentComplete: 45.5,
-		ShardsMoved:     5,
-		TotalShards:     10,
-		ElapsedTime:     int64(30 * time.Second),
-	}
-
-	origStdout := os.Stdout
-	r, w, _ := os.Pipe()
-	os.Stdout = w
-
-	err := displayRebalanceProgressSDK(resp, "json")
-
-	w.Close()
-	os.Stdout = origStdout
-
-	var buf bytes.Buffer
-	buf.ReadFrom(r)
-
-	assert.NoError(t, err)
-	assert.Contains(t, buf.String(), "op-abc")
-}
-
-func TestDisplayRebalanceProgressSDK_Table(t *testing.T) {
-	resp := &cluster.GetRebalanceProgressResponse{
-		OperationID:     "op-xyz",
-		Status:          "completed",
-		PercentComplete: 100.0,
-		ShardsMoved:     10,
-		TotalShards:     10,
-		ElapsedTime:     int64(60 * time.Second),
-	}
-
-	origStdout := os.Stdout
-	r, w, _ := os.Pipe()
-	os.Stdout = w
-
-	err := displayRebalanceProgressSDK(resp, "table")
-
-	w.Close()
-	os.Stdout = origStdout
-
-	var buf bytes.Buffer
-	buf.ReadFrom(r)
-
-	assert.NoError(t, err)
-	assert.Contains(t, buf.String(), "op-xyz")
-}
-
-func TestDisplayRebalanceProgressSDK_UnsupportedFormat(t *testing.T) {
-	resp := &cluster.GetRebalanceProgressResponse{}
-	err := displayRebalanceProgressSDK(resp, "xml")
-	assert.Error(t, err)
-	assert.Contains(t, err.Error(), "unsupported")
-}
-
-func TestDisplayRebalanceReport_UnsupportedFormat(t *testing.T) {
-	report := &RebalanceReport{}
-	err := displayRebalanceReport(report, "xml")
-	assert.Error(t, err)
-	assert.Contains(t, err.Error(), "unsupported")
-}
-
-func TestDisplayRebalanceReport_JSON(t *testing.T) {
-	now := time.Now()
-	report := &RebalanceReport{
-		StartTime:       now.Add(-10 * time.Minute),
-		EndTime:         now,
-		Duration:        10 * time.Minute,
-		MovesCompleted:  5,
-		MovesFailed:     0,
-		KeysRebalanced:  1000,
-		BytesRebalanced: 1024 * 1024,
-		ImbalanceBefore: 0.25,
-		ImbalanceAfter:  0.05,
-	}
-
-	origStdout := os.Stdout
-	r, w, _ := os.Pipe()
-	os.Stdout = w
-
-	err := displayRebalanceReport(report, "json")
-
-	w.Close()
-	os.Stdout = origStdout
-
-	var buf bytes.Buffer
-	buf.ReadFrom(r)
-
-	assert.NoError(t, err)
-	assert.Contains(t, buf.String(), "moves_completed")
-}
-
-func TestDisplayRebalanceReport_TableWithErrors(t *testing.T) {
-	now := time.Now()
-	report := &RebalanceReport{
-		StartTime:       now.Add(-5 * time.Minute),
-		EndTime:         now,
-		Duration:        5 * time.Minute,
-		MovesCompleted:  3,
-		MovesFailed:     2,
-		KeysRebalanced:  500,
-		BytesRebalanced: 512 * 1024,
-		ImbalanceBefore: 0.30,
-		ImbalanceAfter:  0.10,
-		Errors: []string{
-			"shard 1 timeout",
-			"shard 2 permission denied",
-			"shard 3 timeout",
-			"shard 4 timeout",
-			"shard 5 timeout",
-			"shard 6 timeout",
-		},
-	}
-
-	origStdout := os.Stdout
-	r, w, _ := os.Pipe()
-	os.Stdout = w
-
-	err := displayRebalanceReport(report, "table")
-
-	w.Close()
-	os.Stdout = origStdout
-
-	var buf bytes.Buffer
-	buf.ReadFrom(r)
-
-	assert.NoError(t, err)
-	output := buf.String()
-	assert.Contains(t, output, "Warning")
-	assert.Contains(t, output, "more errors")
-}
-
-func TestDisplayRebalanceReport_TableNoMoves(t *testing.T) {
-	now := time.Now()
-	report := &RebalanceReport{
-		StartTime:       now,
-		EndTime:         now,
-		Duration:        0,
-		MovesCompleted:  0,
-		ImbalanceBefore: 0.02,
-		ImbalanceAfter:  0.02,
-	}
-
-	origStdout := os.Stdout
-	r, w, _ := os.Pipe()
-	os.Stdout = w
-
-	err := displayRebalanceReport(report, "table")
-
-	w.Close()
-	os.Stdout = origStdout
-
-	var buf bytes.Buffer
-	buf.ReadFrom(r)
-
-	assert.NoError(t, err)
-	assert.Contains(t, buf.String(), "already balanced")
 }
 
 // =============================================================================
@@ -2914,14 +2635,14 @@ func TestNewRebalanceStartCommand_HasFlags(t *testing.T) {
 	require.NotNil(t, cmd)
 	assert.Equal(t, "start", cmd.Use)
 	assert.NotNil(t, cmd.Flags().Lookup("dry-run"))
-	assert.NotNil(t, cmd.Flags().Lookup("follow"))
+	assert.NotNil(t, cmd.Flags().Lookup("max-moves"))
 }
 
 func TestNewRebalanceStatusCommand_HasFlags(t *testing.T) {
 	cmd := newRebalanceStatusCommand()
 	require.NotNil(t, cmd)
 	assert.Equal(t, "status", cmd.Use)
-	assert.NotNil(t, cmd.Flags().Lookup("operation"))
+	assert.NotNil(t, cmd.Flags().Lookup("output"))
 }
 
 func TestNewRebalancePlanCommand_HasFlags(t *testing.T) {
