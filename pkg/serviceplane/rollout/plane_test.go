@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/serviceplane"
+	"github.com/jeremyhahn/go-quicbaas/pkg/serviceplane/callertest"
 	"github.com/jeremyhahn/go-quicbaas/pkg/serviceplane/serviceplanetest"
 )
 
@@ -70,7 +71,7 @@ func newPlaneRig(t *testing.T, appraiser Appraiser) *planeRig {
 	t.Helper()
 	w := newWorld(t)
 	plane := w.rt.Plane(t)
-	if _, err := plane.Deploy(apiCtx(), "acme", w.rt.Sign(t, "acme", "web")); err != nil {
+	if _, err := plane.Deploy(callertest.APIContext(), "acme", w.rt.Sign(t, "acme", "web")); err != nil {
 		t.Fatal(err)
 	}
 	c := &Controller{
@@ -82,7 +83,7 @@ func newPlaneRig(t *testing.T, appraiser Appraiser) *planeRig {
 }
 
 func TestPlaneRoller_RollsAReleaseIntoTheInactiveSlot(t *testing.T) {
-	ctx := apiCtx()
+	ctx := callertest.APIContext()
 	r := newPlaneRig(t, appraisal{})
 	svc, err := r.plane.Redeploy(ctx, "acme", r.w.release(t, "acme", "2.0.0", serviceplane.ReleaseService))
 	if err != nil {
@@ -119,7 +120,7 @@ func TestPlaneRoller_RollsAReleaseIntoTheInactiveSlot(t *testing.T) {
 // recorded, nothing is launched, and the inactive slot keeps the previous
 // release, which a refused fill's rollback would drain.
 func TestPlaneRoller_AdmissionRefusesBeforeAnySlotIsTouched(t *testing.T) {
-	ctx := apiCtx()
+	ctx := callertest.APIContext()
 	r := newPlaneRig(t, appraisal{})
 	for _, v := range []string{"2.0.0", "3.0.0"} {
 		if _, err := r.plane.Redeploy(ctx, "acme", r.w.release(t, "acme", v, serviceplane.ReleaseService)); err != nil {
@@ -203,7 +204,7 @@ func TestPlaneRoller_AdmissionRefusesBeforeAnySlotIsTouched(t *testing.T) {
 // under its own key once a rollout switches the service to it, and the
 // record keeps the signed envelope through a reload.
 func TestPlaneRoller_ASwitchedReleaseReportsTheKeyThatSignedIt(t *testing.T) {
-	ctx := apiCtx()
+	ctx := callertest.APIContext()
 	r := newPlaneRig(t, appraisal{})
 	pub, priv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
@@ -242,7 +243,7 @@ func TestPlaneRoller_ASwitchedReleaseReportsTheKeyThatSignedIt(t *testing.T) {
 }
 
 func TestPlaneRoller_AnAppraisalFailureKeepsTheActiveInstance(t *testing.T) {
-	ctx := apiCtx()
+	ctx := callertest.APIContext()
 	r := newPlaneRig(t, appraisal{err: errors.New("evidence does not match")})
 	_, err := r.plane.Redeploy(ctx, "acme", r.w.release(t, "acme", "2.0.0", serviceplane.ReleaseService))
 	if !errors.Is(err, serviceplane.ErrRollout) {
@@ -303,7 +304,7 @@ func targetRelease(version string) serviceplane.Release {
 }
 
 func TestPlaneRoller_StepFailureCheckpointsRollingBack(t *testing.T) {
-	ctx := apiCtx()
+	ctx := callertest.APIContext()
 	r := newPlaneRig(t, appraisal{err: errors.New("evidence does not match")})
 	rec := &recordingGuard{Guard: r.c.Guard}
 	r.c.Guard = rec
@@ -334,7 +335,7 @@ func TestPlaneRoller_StepFailureCheckpointsRollingBack(t *testing.T) {
 }
 
 func TestPlaneRoller_ResumeOfRollingBackRollsBackNotForward(t *testing.T) {
-	ctx := apiCtx()
+	ctx := callertest.APIContext()
 	r := newPlaneRig(t, appraisal{})
 	target := targetRelease("2.0.0")
 	// A real fill of slot b, as the interrupted rollout made it.
@@ -386,7 +387,7 @@ func TestPlaneRoller_ResumeOfRollingBackRollsBackNotForward(t *testing.T) {
 // that stopped after the fill, bound to the deployment generation.
 func seedInFlight(t *testing.T, r *planeRig) serviceplane.Release {
 	t.Helper()
-	ctx := apiCtx()
+	ctx := callertest.APIContext()
 	target := targetRelease("2.0.0")
 	if err := r.plane.FillSlot(ctx, 1, string(SlotB), &target); err != nil {
 		t.Fatal(err)
@@ -413,7 +414,7 @@ func seedRollout(t *testing.T, r *planeRig, target serviceplane.Release, generat
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ok, err := r.w.guard.Create(apiCtx(), slotsKey("acme", "web"), raw); err != nil || !ok {
+	if ok, err := r.w.guard.Create(callertest.APIContext(), slotsKey("acme", "web"), raw); err != nil || !ok {
 		t.Fatalf("seed the rollout = %v, %v", ok, err)
 	}
 }
@@ -423,7 +424,7 @@ func seedRollout(t *testing.T, r *planeRig, target serviceplane.Release, generat
 // stopped before that delete would have left it.
 func undeployLeavingTheRollout(t *testing.T, r *planeRig) {
 	t.Helper()
-	ctx := apiCtx()
+	ctx := callertest.APIContext()
 	deployed, err := r.plane.Get(ctx, "acme", "web")
 	if err != nil {
 		t.Fatal(err)
@@ -439,7 +440,7 @@ func undeployLeavingTheRollout(t *testing.T, r *planeRig) {
 }
 
 func TestPlaneRoller_ResumeAllRetiresARolloutOfAnUndeployedService(t *testing.T) {
-	ctx := apiCtx()
+	ctx := callertest.APIContext()
 	r := newPlaneRig(t, appraisal{})
 	undeployLeavingTheRollout(t, r)
 	// The same name deployed again is a new deployment.
@@ -481,7 +482,7 @@ func TestPlaneRoller_ResumeAllRetiresARolloutOfAnUndeployedService(t *testing.T)
 }
 
 func TestPlaneRoller_ResumeAllRetiresARolloutWhoseServiceIsGone(t *testing.T) {
-	ctx := apiCtx()
+	ctx := callertest.APIContext()
 	r := newPlaneRig(t, appraisal{})
 	undeployLeavingTheRollout(t, r)
 	got, err := r.c.ResumeAll(ctx)
@@ -494,7 +495,7 @@ func TestPlaneRoller_ResumeAllRetiresARolloutWhoseServiceIsGone(t *testing.T) {
 }
 
 func TestPlaneRoller_ASlotChangeOfAnotherGenerationIsFenced(t *testing.T) {
-	ctx := apiCtx()
+	ctx := callertest.APIContext()
 	r := newPlaneRig(t, appraisal{})
 	target := targetRelease("2.0.0")
 	stale := Fence{Tenant: "acme", Service: "web", Epoch: 5, Generation: "an-undeployed-generation"}
@@ -515,7 +516,7 @@ func TestPlaneRoller_ASlotChangeOfAnotherGenerationIsFenced(t *testing.T) {
 }
 
 func TestPlaneRoller_AStaleEpochIsFenced(t *testing.T) {
-	ctx := apiCtx()
+	ctx := callertest.APIContext()
 	r := newPlaneRig(t, appraisal{})
 	sr := r.w.release(t, "acme", "2.0.0", serviceplane.ReleaseService)
 	if _, err := r.plane.Redeploy(ctx, "acme", sr); err != nil {
@@ -573,7 +574,7 @@ func (g *blockingName) Revoke(ctx context.Context, m *serviceplane.Manifest, ref
 }
 
 func TestPlaneRoller_ATakeoverDuringASwitchFinishesTheRollout(t *testing.T) {
-	ctx := apiCtx()
+	ctx := callertest.APIContext()
 	w := newWorld(t)
 	name := &blockingName{
 		stub:    serviceplanetest.Grant{GrantKind: serviceplane.GrantName},
@@ -670,7 +671,7 @@ func TestPlaneRoller_ATakeoverDuringASwitchFinishesTheRollout(t *testing.T) {
 }
 
 func TestPlaneRoller_NoRollerRefuses(t *testing.T) {
-	ctx := apiCtx()
+	ctx := callertest.APIContext()
 	w := newWorld(t)
 	plane := w.rt.Plane(t)
 	if _, err := plane.Deploy(ctx, "acme", w.rt.Sign(t, "acme", "web")); err != nil {
