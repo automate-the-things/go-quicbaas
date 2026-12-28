@@ -371,6 +371,11 @@ func (p *publisher) MergeResult(plan publishPlan) (*mergeResult, error) {
 	if err != nil {
 		return nil, err
 	}
+	return p.mergeResultOn(plan, base)
+}
+
+// mergeResultOn is MergeResult on a base commit FetchBase already answered.
+func (p *publisher) mergeResultOn(plan publishPlan, base string) (*mergeResult, error) {
 	behind, err := p.BehindBase(plan, base)
 	if err != nil {
 		return nil, err

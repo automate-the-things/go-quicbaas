@@ -301,7 +301,8 @@ func (e *ProfileStrategyRefusedError) Error() string {
 func (e *ProfileStrategyRefusedError) Unwrap() error { return ErrInvalidInput }
 
 // PlanNotFirstError reports an epic branch whose first commit past its base
-// does not carry the epic's plan. It is the worker's to fix.
+// does not carry the epic's plan. It is the worker's to fix while that commit
+// is not pushed, and a person's after that.
 type PlanNotFirstError struct {
 	// Epic is the epic's issue number.
 	Epic int

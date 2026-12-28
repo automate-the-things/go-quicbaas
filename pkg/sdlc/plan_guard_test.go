@@ -305,6 +305,9 @@ func TestRunner_PlanNotFirstIsSentBack(t *testing.T) {
 	if !strings.Contains(prompts[1], "docs/plans/25.md") || !strings.Contains(prompts[1], "first commit") {
 		t.Errorf("the round does not say the first commit must carry the plan:\n%s", prompts[1])
 	}
+	if !strings.Contains(prompts[1], "A later commit cannot fix this") || !strings.Contains(prompts[1], "replace it") {
+		t.Errorf("the round does not say how the branch is repaired:\n%s", prompts[1])
+	}
 	if len(pushedAtPrompt) != 2 || pushedAtPrompt[1] != 0 {
 		t.Errorf("pushes at each prompt = %v, want none before the round", pushedAtPrompt)
 	}
@@ -319,6 +322,148 @@ func TestRunner_PlanNotFirstIsSentBack(t *testing.T) {
 	}
 	if refusals != 2 {
 		t.Errorf("audited refusals = %d, want 2", refusals)
+	}
+}
+
+// ephemeralTurnHead is the head an ephemeral workspace's first turn is
+// committed and pushed as, before it is validated.
+const ephemeralTurnHead = "head-1"
+
+// ephemeralPlanRig is an epic whose turn is pushed before validation, with a
+// first commit that carries no plan.
+func ephemeralPlanRig(t *testing.T) *runnerRig {
+	t.Helper()
+	rig := newRunnerRig(t)
+	rig.storage = ephemeralWorkspaceTier()
+	rebindAINative(t, rig, func(b *ProjectBinding) {
+		b.MaxReviewRounds = 3
+		b.Forge.Labels[LabelEscalated] = "factory:escalated"
+	})
+	labelPlanEpic(rig)
+	passDiffGuard(rig)
+	rig.container.scriptVerification(DiffGuardPathsCommand(defaultBaseHead, ephemeralTurnHead), &orchestration.ExecResult{Stdout: "pkg/thing/x.go\n"})
+	rig.container.scriptVerification(DiffGuardCredentialsCommand(defaultBaseHead, ephemeralTurnHead), &orchestration.ExecResult{})
+	rig.container.scriptVerification(planCommitsCommand(defaultBaseHead, ephemeralTurnHead), &orchestration.ExecResult{Stdout: "first-1\nsecond-2\n"})
+	rig.container.scriptVerification(planChangedCommand("first-1", "docs/plans/25.md"), &orchestration.ExecResult{})
+	rig.workerWrote()
+	rig.verdictOnPublish("APPROVED", "lgtm")
+	return rig
+}
+
+// A first commit that is already pushed is no round for the worker: the
+// factory never force-pushes, so the task parks for a person at once.
+func TestRunner_PublishedPlanNotFirstParksAtOnce(t *testing.T) {
+	rig := ephemeralPlanRig(t)
+	rig.container.scriptVerification(commitPublishedCommand("first-1", ephemeralTurnHead), &orchestration.ExecResult{})
+
+	job := rig.job(t, "make test")
+	err := rig.runner.Run(context.Background(), job)
+	var escalated *EscalatedError
+	if !errors.As(err, &escalated) {
+		t.Fatalf("Run err = %v, want an escalation", err)
+	}
+	for _, want := range []string{"docs/plans/25.md", "never rewrites a pushed branch", "a later commit cannot fix this"} {
+		if !strings.Contains(escalated.Reason, want) {
+			t.Errorf("reason = %q, want %q in it", escalated.Reason, want)
+		}
+	}
+	if prompts := rig.agents.promptTexts(); len(prompts) != 1 {
+		t.Errorf("prompts = %d, want the first turn alone", len(prompts))
+	}
+	if prs := openedPullRequests(rig); prs != 0 {
+		t.Errorf("a branch without its plan reached review: %d pull request(s)", prs)
+	}
+}
+
+func TestRunner_UnknownPublicationOfTheFirstCommitIsAnError(t *testing.T) {
+	rig := ephemeralPlanRig(t)
+	rig.container.scriptVerification(commitPublishedCommand("first-1", ephemeralTurnHead), &orchestration.ExecResult{ExitCode: 128, Stderr: "fatal: bad object\n"})
+	err := rig.runner.Run(context.Background(), rig.job(t, "make test"))
+	var escalated *EscalatedError
+	if err == nil || errors.As(err, &escalated) {
+		t.Fatalf("Run err = %v, want the check's own error", err)
+	}
+	if !strings.Contains(err.Error(), "could not tell whether the first commit is published") {
+		t.Errorf("Run err = %v, want it to name the publication check", err)
+	}
+	if prompts := rig.agents.promptTexts(); len(prompts) != 1 {
+		t.Errorf("prompts = %d, want no round for a check that could not run", len(prompts))
+	}
+}
+
+func TestCommitPublished(t *testing.T) {
+	r := newPlanTestRepo(t)
+	first := r.commit("pkg/x.go", "package x\n")
+	second := r.commit("pkg/y.go", "package y\n")
+	for _, tc := range []struct {
+		name, commit, head string
+		want, fails        bool
+	}{
+		{name: "never pushed", commit: first},
+		{name: "pushed", commit: first, head: second, want: true},
+		{name: "is the pushed head", commit: first, head: first, want: true},
+		{name: "made after the push", commit: second, head: first},
+		{name: "unknown head", commit: first, head: strings.Repeat("0", 39) + "1", fails: true},
+		{name: "a ref for a head", commit: first, head: "HEAD", fails: true},
+		{name: "a command for a commit", commit: "$(x)", head: first, fails: true},
+	} {
+		got, err := commitPublished(r.exec, r.dir, tc.commit, tc.head)
+		if got != tc.want || (err != nil) != tc.fails {
+			t.Errorf("%s: published = %v, err = %v; want %v, an error: %v", tc.name, got, err, tc.want, tc.fails)
+		}
+	}
+}
+
+// Every guard of one pass judges one base, read once.
+func TestRunner_GuardsShareOneRange(t *testing.T) {
+	rig := newRunnerRig(t)
+	rebindAINative(t, rig, func(b *ProjectBinding) {
+		b.Hooks = HookConfig{BugLabels: []string{"epic"}, TestPaths: []string{"test/"}, Lint: []string{"make lint"}}
+	})
+	labelPlanEpic(rig)
+	passDiffGuard(rig)
+	rig.container.scriptVerification(planCommitsCommand(defaultBaseHead, rigPublishedHead), &orchestration.ExecResult{Stdout: "first-1\n"})
+	rig.container.scriptVerification(planChangedCommand("first-1", "docs/plans/25.md"), &orchestration.ExecResult{Stdout: "docs/plans/25.md\n"})
+	rig.container.scriptVerification(TestsLockedPathsCommand(defaultBaseHead, rigPublishedHead), &orchestration.ExecResult{})
+	rig.container.scriptVerification(TestsLockedPathsCommand(defaultBaseHead, "snapshot-1"), &orchestration.ExecResult{})
+	// Lint is the pass's last guard: it fails, so nothing after it runs.
+	rig.container.scriptVerification("make lint", &orchestration.ExecResult{ExitCode: 1})
+	turns, reads := 0, -1
+	rig.agents.onPrompt = func(*orchestration.PromptSessionRequest) {
+		if turns++; turns == 2 {
+			rig.container.mu.Lock()
+			defer rig.container.mu.Unlock()
+			reads = len(rig.container.lsRemotes)
+		}
+	}
+	_ = rig.runner.Run(context.Background(), rig.job(t, "make lint", "make test"))
+	if reads != 1 {
+		t.Errorf("base reads in the first pass = %d, want 1", reads)
+	}
+}
+
+// A later round is judged on the branch as it is now, not on the head an
+// earlier round published.
+func TestRunner_ALaterRoundIsJudgedOnTheCurrentHead(t *testing.T) {
+	rig := newRunnerRig(t)
+	rebindAINative(t, rig, nil)
+	passDiffGuard(rig)
+	rig.workerWrote()
+	rig.verdictOnPublish("REQUEST_CHANGES", "one more thing")
+	turns := 0
+	rig.agents.onPrompt = func(*orchestration.PromptSessionRequest) {
+		if turns++; turns == 2 {
+			rig.workerMergedBase("round-two-head")
+		}
+	}
+	// The second pass's lines are not scripted, so the run ends there.
+	_ = rig.runner.Run(context.Background(), rig.job(t, "make test"))
+	if turns < 2 {
+		t.Fatalf("turns = %d, want a second round", turns)
+	}
+	lines := rig.guardLinesRun()
+	if want := DiffGuardPathsCommand(defaultBaseHead, "round-two-head"); len(lines) == 0 || !strings.Contains(strings.Join(lines, "\n"), want) {
+		t.Errorf("guard lines = %v, want the second round's head judged", lines)
 	}
 }
 
@@ -406,6 +551,7 @@ func TestRunner_StandardProfileSkipsThePlanCheck(t *testing.T) {
 func planGuardRun(t *testing.T, profile SDLCProfile, branch string) *runnerRun {
 	t.Helper()
 	run := resumeRun(t, &Delivery{Branch: branch, Base: "main", HeadSHA: guardTestHead}, nil)
+	run.runner = &Runner{hooks: newHooksRig(t).hooks}
 	run.attempt.binding = &ProjectBinding{Profile: profile}
 	run.attempt.forge.(*fakeForge).putIssue(92, "An epic", "epic")
 	return run

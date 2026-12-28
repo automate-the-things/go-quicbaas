@@ -14,6 +14,8 @@
 package sdlc
 
 import (
+	"net/url"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -33,6 +35,15 @@ const (
 // builder is pure: the caller gathers the head, the backup ref and the
 // changed paths from git and the forge.
 type EpicPRInput struct {
+	// Profile is the binding's profile. Only ProfileAINative asks an epic for
+	// a plan, so only its body has a plan section.
+	Profile SDLCProfile
+	// Forge is the kind of forge the PR is opened on, which decides the shape
+	// of a link to a file. EpicPR sets it from the forge it is given.
+	Forge ForgeType
+	// RepoURL is the repository's web address as the forge reports it, the
+	// part of an issue's URL before "/issues/<n>". The plan's link needs it.
+	RepoURL string
 	// Epic is the epic issue; it names the branch and the title.
 	Epic IssueRef
 	// Members are the member issues the epic PR closes with the epic.
@@ -58,8 +69,8 @@ func EpicBranch(epic IssueRef) (string, error) {
 }
 
 // RenderEpicPRBody renders the epic PR body (SF-TR-05): the Closes lines for
-// the epic and its members, sorted ascending and deduplicated; the epic's
-// plan; the docs files changed (paths under docs/ or ending .md), sorted and
+// the epic and its members, sorted ascending and deduplicated; under the
+// ai-native profile, the epic's plan; the docs files changed (paths under docs/ or ending .md), sorted and
 // deduplicated; and the open questions, numbered. An empty section reads
 // "None.". The input is not modified, and the same input renders
 // byte-identical.
@@ -75,7 +86,9 @@ func RenderEpicPRBody(in EpicPRInput) string {
 		b.WriteString("Closes #" + strconv.Itoa(n) + "\n")
 	}
 
-	b.WriteString("\n## Plan\n\n" + epicPlanLink(in.Epic.Number, in.HeadSHA) + "\n")
+	if in.Profile == ProfileAINative {
+		b.WriteString("\n## Plan\n\n" + epicPlanLink(in) + "\n")
+	}
 
 	b.WriteString("\n## Docs changed\n\n")
 	docs := epicDocsChanged(in.ChangedPaths)
@@ -102,19 +115,51 @@ func RenderEpicPRBody(in EpicPRInput) string {
 	return b.String()
 }
 
-// epicPlanLink links the epic's plan at the head commit. A forge resolves a
-// relative link in a pull request against the pull request's own address, so
-// the link climbs to the repository and names the blob, as GitHub serves it.
-// Without a head there is nothing to link, and the path stands alone.
-func epicPlanLink(epic int, head string) string {
-	if epic <= 0 {
+// epicPlanLink links the epic's plan at the head commit. The path stands alone
+// when the input makes no link; EpicPullRequestSpec refuses such an input.
+func epicPlanLink(in EpicPRInput) string {
+	if in.Epic.Number <= 0 {
 		return "None."
 	}
-	path := PlanPath(epic)
-	if head == "" {
+	path := PlanPath(in.Epic.Number)
+	address, err := epicPlanURL(in)
+	if err != nil {
 		return path
 	}
-	return "[" + path + "](../blob/" + head + "/" + path + ")"
+	return "[" + path + "](" + address + ")"
+}
+
+// epicHeadCommit is a full git object name, SHA-1 or SHA-256.
+var epicHeadCommit = regexp.MustCompile(`^(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})$`)
+
+// epicPlanURL is the absolute address of the epic's plan at the head commit,
+// as the forge serves a file. It refuses a head that is no commit and a
+// repository address that is no plain web address, since both go into a
+// Markdown link target.
+func epicPlanURL(in EpicPRInput) (string, error) {
+	head := strings.TrimSpace(in.HeadSHA)
+	if !epicHeadCommit.MatchString(head) {
+		return "", &InvalidInputError{Field: "head_sha", Message: "the head of an epic pull request must be a full commit ID"}
+	}
+	repo := strings.TrimRight(strings.TrimSpace(in.RepoURL), "/")
+	parsed, err := url.Parse(repo)
+	if err != nil || (parsed.Scheme != "https" && parsed.Scheme != "http") || parsed.Host == "" || parsed.User != nil ||
+		strings.ContainsAny(repo, "()<>[]\\\"?# \t\r\n") {
+		return "", &InvalidInputError{Field: "repo_url", Message: "the plan's link needs the repository's plain web address"}
+	}
+	var blob string
+	switch in.Forge {
+	case ForgeGitHub:
+		blob = repo + "/blob/"
+	case ForgeGitea:
+		blob = repo + "/src/commit/"
+	case ForgeGitLab:
+		// An issue's own URL on GitLab carries the "/-" separator already.
+		blob = strings.TrimSuffix(repo, "/-") + "/-/blob/"
+	default:
+		return "", &InvalidInputError{Field: "forge", Message: "the plan's link needs a forge whose file addresses are known"}
+	}
+	return blob + head + "/" + PlanPath(in.Epic.Number), nil
 }
 
 // epicCloses returns the positive issue numbers of the epic and its members,
@@ -180,7 +225,8 @@ func EpicPRLabels(epic IssueRef, members []IssueRef) []string {
 
 // EpicPullRequestSpec builds the epic pull request (SF-TR-01, SF-TR-03,
 // SF-TR-05). It refuses with *InvalidInputError unless a backup ref holds the
-// head (BackupSHA equals a non-empty HeadSHA) and a base is named. The head
+// head (BackupSHA equals HeadSHA, a full commit ID) and a base is named, and,
+// under the ai-native profile, unless the plan can be linked. The head
 // is EpicBranch, the body RenderEpicPRBody, and the PR is draft until it is
 // labelled task:ready.
 func EpicPullRequestSpec(in EpicPRInput) (PullRequestSpec, error) {
@@ -202,6 +248,12 @@ func EpicPullRequestSpec(in EpicPRInput) (PullRequestSpec, error) {
 			Message: "an epic pull request needs the head commit of its branch",
 		}
 	}
+	if !epicHeadCommit.MatchString(head) {
+		return PullRequestSpec{}, &InvalidInputError{
+			Field:   "head_sha",
+			Message: "the head of an epic pull request must be a full commit ID",
+		}
+	}
 	backup := strings.TrimSpace(in.BackupSHA)
 	if backup == "" {
 		return PullRequestSpec{}, &InvalidInputError{
@@ -213,6 +265,11 @@ func EpicPullRequestSpec(in EpicPRInput) (PullRequestSpec, error) {
 		return PullRequestSpec{}, &InvalidInputError{
 			Field:   "backup_sha",
 			Message: "the backup ref does not hold the epic branch head",
+		}
+	}
+	if in.Profile == ProfileAINative {
+		if _, err := epicPlanURL(in); err != nil {
+			return PullRequestSpec{}, err
 		}
 	}
 	return PullRequestSpec{
