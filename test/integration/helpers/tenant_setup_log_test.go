@@ -59,6 +59,8 @@ type fakeTenantSetupServer struct {
 	loginUnavailable      int32
 	provisionUnavailable  int32
 	adminLoginUnavailable int32
+	// loginRefused is the status every login is refused with, when it is set.
+	loginRefused int
 
 	logins      atomic.Int32
 	provisions  atomic.Int32
@@ -89,7 +91,12 @@ func (f *fakeTenantSetupServer) ServeHTTP(w http.ResponseWriter, r *http.Request
 			_, _ = w.Write([]byte(adminLoginUnavailableBody))
 			return
 		}
-		if f.logins.Add(1) <= f.loginUnavailable {
+		logins := f.logins.Add(1)
+		if f.loginRefused != 0 {
+			w.WriteHeader(f.loginRefused)
+			return
+		}
+		if logins <= f.loginUnavailable {
 			w.WriteHeader(http.StatusServiceUnavailable)
 			_, _ = w.Write([]byte(`{"error":"auth/middleware: user store unavailable: not leader for shard 3, leader unknown"}`))
 			return
@@ -185,6 +192,29 @@ func startFakeTenantSetupServer(t *testing.T, f *fakeTenantSetupServer) string {
 	t.Setenv("QUICBAAS_TEST_PIV_CA", write("ca.crt",
 		pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw})))
 	return srv.URL
+}
+
+// A node that has just become ready can answer a login with 503: AuthPIV tries
+// again until the login works.
+func TestAuthPIV_RetriesALoginAnswered503(t *testing.T) {
+	f := &fakeTenantSetupServer{loginUnavailable: 2}
+	require.Equal(t, "bearer", AuthPIV(t, startFakeTenantSetupServer(t, f)))
+	require.EqualValues(t, 3, f.logins.Load())
+}
+
+// A refused login is an answer, not a node that is still starting: the login
+// AuthPIV makes fails at the first one.
+func TestAuthSystemAdminContext_RefusedLoginFailsAtOnce(t *testing.T) {
+	for _, status := range []int{http.StatusUnauthorized, http.StatusForbidden} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			f := &fakeTenantSetupServer{loginRefused: status}
+			_, err := AuthSystemAdminContext(t.Context(), startFakeTenantSetupServer(t, f))
+			var bad *AuthBadStatusError
+			require.ErrorAs(t, err, &bad)
+			require.Equal(t, status, bad.Status)
+			require.EqualValues(t, 1, f.logins.Load())
+		})
+	}
 }
 
 // lineLog collects the lines a retry logger is given.
