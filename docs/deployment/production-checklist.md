@@ -343,7 +343,9 @@ GET /api/v1/health/ready    # Readiness (accepting traffic)
 GET /api/v1/health/live     # Liveness (process running)
 ```
 
-They need no credential and are served over HTTPS on the REST port.
+They need no credential and are served over HTTPS on the REST port. A sealed node
+refuses all three with 503, so they pass only after unseal. To read the state of
+a sealed node, use `GET /api/v1/barrier/status`, which it does answer.
 
 **Load Balancer Health Check Configuration:**
 

@@ -191,8 +191,10 @@ All three probes use HTTPS on the `rest` port. REST always serves TLS.
 While a node is sealed it serves REST and gRPC on `server.sealed_bind_host`,
 `127.0.0.1` by default, and on its Unix socket. The ConfigMap does not set that
 key, so neither the kubelet's probes nor the `quicbaas` Service reach a sealed
-pod, and the startup probe restarts the container after 5 minutes. Unseal from
-inside the pod before that:
+pod. A sealed node also refuses the health routes: `GET /api/v1/health/live`
+answers 503. The startup probe therefore restarts a sealed container after
+5 minutes, wherever the sealed listeners bind. Unseal from inside the pod before
+that:
 
 ```bash
 printf '%s' "$PP" | kubectl -n quicbaas exec -i quicbaas-<n> -- \
@@ -200,8 +202,10 @@ printf '%s' "$PP" | kubectl -n quicbaas exec -i quicbaas-<n> -- \
 ```
 
 `$PP` holds the seal passphrase of an initialised barrier. Setting
-`server.sealed_bind_host` in `configmap.yaml` makes the sealed listeners, and so
-the liveness route, reachable from outside the pod.
+`server.sealed_bind_host` in `configmap.yaml` makes the sealed listeners
+reachable from outside the pod, but the probes still fail until the node is
+unsealed. To read the state of a sealed node, use `/api/v1/barrier/status`,
+which it does answer.
 
 ## Failover
 
