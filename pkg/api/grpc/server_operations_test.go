@@ -15,6 +15,7 @@ package grpc
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -26,6 +27,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
+	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	"github.com/jeremyhahn/go-quicbaas/pkg/testutil"
@@ -236,15 +238,16 @@ func TestGetMigrationProgress(t *testing.T) {
 
 // TestReplaceNode tests the ReplaceNode operation.
 func TestReplaceNode(t *testing.T) {
-	t.Run("Success", func(t *testing.T) {
+	t.Run("NotImplemented", func(t *testing.T) {
 		srv, mockSvc := createTestServerForOperations(t)
 
 		mockSvc.On("ReplaceNode", mock.Anything, mock.MatchedBy(func(req *service.ReplaceNodeRequest) bool {
 			return req.OldNodeID == 2 && req.NewNodeID == 4 && req.NewAddress == "localhost:5004"
-		})).Return(&service.ReplaceNodeResponse{
-			JobID:  "replace-123",
-			Status: "started",
-		}, nil).Once()
+		})).Return(nil, &dberrors.QBError{
+			Code: dberrors.ErrNotImplemented,
+			Op:   "service.ReplaceNode",
+			Err:  errors.New("add the new member, then remove the old one"),
+		}).Once()
 
 		req := &pb.ReplaceNodeRequest{
 			FailedNodeId:       2,
@@ -253,10 +256,9 @@ func TestReplaceNode(t *testing.T) {
 		}
 
 		resp, err := srv.ReplaceNode(context.Background(), req)
-		assert.NoError(t, err)
-		assert.NotNil(t, resp)
-		assert.True(t, resp.Success)
-		assert.Equal(t, "started", resp.Message)
+		assert.Nil(t, resp)
+		assert.Equal(t, codes.Unimplemented, status.Code(err))
+		assert.ErrorContains(t, err, "add the new member, then remove the old one")
 		mockSvc.AssertExpectations(t)
 	})
 

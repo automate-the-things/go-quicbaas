@@ -22,8 +22,10 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	qberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
+	mcptransport "github.com/jeremyhahn/go-quicbaas/sdk/go/transport/mcp"
 )
 
 // =============================================================================
@@ -107,6 +109,42 @@ func TestExecuteReplaceNode_Error(t *testing.T) {
 		"newAddress": "localhost:9001",
 	})
 	require.Error(t, err)
+}
+
+type replaceNodeRefusedMock struct {
+	mockService
+}
+
+func (m *replaceNodeRefusedMock) ReplaceNode(_ context.Context, _ *service.ReplaceNodeRequest) (*service.ReplaceNodeResponse, error) {
+	return nil, &qberrors.QBError{Code: qberrors.ErrNotImplemented, Op: "service.ReplaceNode"}
+}
+
+// A refused node replacement is a tool error with the unimplemented code, and
+// the tool's description says so and names the calls to make instead.
+func TestExecuteReplaceNode_NotImplemented(t *testing.T) {
+	log, err := logger.New(logger.LogConfig{Level: "error", Output: "stdout"})
+	require.NoError(t, err)
+	reg := NewToolRegistry(&replaceNodeRefusedMock{}, log)
+
+	result, err := reg.ExecuteTool(context.Background(), "quicbaas_replace_node", map[string]interface{}{
+		"shardID":    float64(1),
+		"oldNodeID":  float64(2),
+		"newNodeID":  float64(3),
+		"newAddress": "localhost:9001",
+	})
+	require.Error(t, err)
+	require.Nil(t, result)
+	require.Equal(t, mcptransport.MCPUnimplemented, toolErrorCode(err))
+
+	var description string
+	for _, tool := range reg.tools {
+		if tool.Name == "quicbaas_replace_node" {
+			description = tool.Description
+		}
+	}
+	require.Contains(t, description, "Not implemented")
+	require.Contains(t, description, "qrdb_add_member")
+	require.Contains(t, description, "qrdb_remove_member")
 }
 
 // =============================================================================
