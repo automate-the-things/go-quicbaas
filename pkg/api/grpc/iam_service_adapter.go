@@ -236,12 +236,22 @@ func (a *IAMServiceAdapter) GetTenant(ctx context.Context, id string) (*iam.Tena
 	return a.tenantManager.GetTenant(ctx, id)
 }
 
-// UpdateTenant changes the fields of a tenant that opts sets.
-func (a *IAMServiceAdapter) UpdateTenant(ctx context.Context, id string, opts iam.UpdateTenantOptions) (*iam.Tenant, error) {
-	if id == "" {
+// UpdateTenant updates an existing tenant.
+func (a *IAMServiceAdapter) UpdateTenant(ctx context.Context, tenant *iam.Tenant) (*iam.Tenant, error) {
+	if tenant == nil {
 		return nil, api.NewNilInputError("iam.grpc.UpdateTenant", "tenant")
 	}
 
+	opts := iam.UpdateTenantOptions{
+		Name:     &tenant.Name,
+		Settings: &tenant.Settings,
+	}
+
+	return a.tenantManager.UpdateTenant(ctx, tenant.ID, opts)
+}
+
+// patchTenant implements tenantPatcher.
+func (a *IAMServiceAdapter) patchTenant(ctx context.Context, id string, opts iam.UpdateTenantOptions) (*iam.Tenant, error) {
 	return a.tenantManager.UpdateTenant(ctx, id, opts)
 }
 

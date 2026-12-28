@@ -29,7 +29,8 @@ var tenantByIDCalls = []struct {
 		return err
 	}},
 	{"update", func(svc *mockIAMService, id string) {
-		svc.On("UpdateTenant", mock.Anything, id, mock.AnythingOfType("iam.UpdateTenantOptions")).
+		svc.On("GetTenant", mock.Anything, id).Return(&iam.Tenant{ID: id, Name: "Tenant"}, nil)
+		svc.On("UpdateTenant", mock.Anything, mock.AnythingOfType("*iam.Tenant")).
 			Return(&iam.Tenant{ID: id, Name: "Renamed"}, nil)
 	}, func(srv *IAMServer, ctx context.Context, id string) error {
 		_, err := srv.UpdateTenant(ctx, &iampb.UpdateTenantRequest{Id: id, Name: "Renamed"})
@@ -53,7 +54,7 @@ func TestIAMServer_CrossTenant_TenantByIDNamesOnlyTheCallersTenant(t *testing.T)
 			require.Error(t, err)
 			assert.Equal(t, codes.PermissionDenied, status.Code(err), "err: %v", err)
 			svc.AssertNotCalled(t, "GetTenant", mock.Anything, mock.Anything)
-			svc.AssertNotCalled(t, "UpdateTenant", mock.Anything, mock.Anything, mock.Anything)
+			svc.AssertNotCalled(t, "UpdateTenant", mock.Anything, mock.Anything)
 			svc.AssertNotCalled(t, "DeleteTenant", mock.Anything, mock.Anything)
 		})
 
