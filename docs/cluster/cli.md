@@ -14,7 +14,7 @@ global connection flags: `--address`, `--transport` (`grpc`, `rest`, `quic`,
 | `node add`, `remove`, `replace`, `list` | Work on an empty list inside the CLI process. They never contact a server and change no cluster. |
 | `rebalance start`, `plan` | Ask the server to start a rebalance. The server returns an operation ID and moves nothing. |
 | `rebalance status` | Always answers not found. |
-| `upgrade start`, `status` | Record and read a job. No node is upgraded. |
+| `upgrade start`, `status` | Not implemented: the server refuses both and the command exits non-zero. |
 
 To change Raft membership, use the REST, gRPC, MCP or SDK call: see
 [user.md](user.md).
