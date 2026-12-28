@@ -69,8 +69,8 @@ func appCredentialsServer(t *testing.T, apps *iam.AppManager) http.Handler {
 }
 
 // TestTransport_ValidateAppCredentials runs the shared scenario against the
-// server's own REST handlers, so the text the transport reads as "not valid"
-// is the text the server writes.
+// server's own REST handlers, so the error code the transport reads as "not
+// valid" is the code the server writes.
 func TestTransport_ValidateAppCredentials(t *testing.T) {
 	fixture := appcredstest.New(t)
 	srv := httptest.NewServer(appCredentialsServer(t, fixture.Apps))
@@ -96,6 +96,9 @@ func TestTransport_ValidateAppCredentials_OtherAnswersAreErrors(t *testing.T) {
 		{"401 with the text alone", http.StatusUnauthorized, `{"error":"invalid client credentials"}`, errors.IsUnauthorized},
 		{"401 with a longer text", http.StatusUnauthorized, `{"error":"unauthorized","error_description":"invalid client credentials for this login"}`, errors.IsUnauthorized},
 		{"401 without a body", http.StatusUnauthorized, ``, func(error) bool { return true }},
+		{"the check's text under the code every refused caller gets", http.StatusUnauthorized, `{"error":"unauthorized","error_description":"invalid client credentials"}`, errors.IsUnauthorized},
+		{"a code that only begins like the check's", http.StatusUnauthorized, `{"error":"invalid_client_metadata","error_description":"invalid client credentials"}`, errors.IsUnauthorized},
+		{"the check's code on another status", http.StatusForbidden, `{"error":"invalid_client","error_description":"invalid client credentials"}`, func(err error) bool { return !errors.IsUnauthorized(err) }},
 		{"the check's text on another status", http.StatusForbidden, `{"error":"unauthorized","error_description":"invalid client credentials"}`, func(err error) bool { return !errors.IsUnauthorized(err) }},
 		{"server error", http.StatusInternalServerError, `{"error":"internal error"}`, func(err error) bool { return !errors.IsUnauthorized(err) }},
 	}

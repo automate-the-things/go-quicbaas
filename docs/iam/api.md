@@ -739,12 +739,12 @@ another tenant is refused with `403`.
 | Answer | Meaning |
 |--------|---------|
 | `200` `{"valid": true}` | The pair is the client's current one |
-| `401` `{"error": "unauthorized", "error_description": "invalid client credentials"}` | The pair is not valid |
+| `401` `{"error": "invalid_client", "error_description": "invalid client credentials"}` | The pair is not valid |
 | `5xx` | The check could not be made, for example because the store is out; it says nothing about the pair |
 
 A wrong secret, a secret replaced by a rotation, an unknown client and a client
-of another tenant all get the same `401`. A `401` with any other text is about
-the caller's own login.
+of another tenant all get the same `401`. A `401` with any other error code,
+`unauthorized` for one, is about the caller's own login.
 
 The SDK call is `ValidateCredentials(ctx, tenantID, clientID, clientSecret)` on
 the application client. It returns `true` or `false` for a verdict, and an error

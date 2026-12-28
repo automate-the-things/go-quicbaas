@@ -498,9 +498,11 @@ func (h *IAMHandler) ValidateClient(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !valid {
-		// Return 401 for invalid credentials (don't reveal why it failed for security)
+		// Return 401 for invalid credentials (don't reveal why it failed for
+		// security). The invalid_client code is what tells a client this
+		// verdict on the pair from the unauthorized every refused caller gets.
 		RespondIAMError(w, r, http.StatusUnauthorized,
-			NewIAMAPIError(ErrUnauthorized, "invalid client credentials"))
+			NewIAMAPIError(ErrInvalidClient, "invalid client credentials"))
 		return
 	}
 
