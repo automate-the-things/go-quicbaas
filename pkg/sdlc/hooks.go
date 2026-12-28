@@ -260,14 +260,32 @@ func branchPlanFor(a *attempt, issue *ForgeIssue) (BranchPlan, error) {
 
 // loadIssue reads the forge issue the attempt mirrors.
 func (h *Hooks) loadIssue(ctx context.Context, a *attempt) (*ForgeIssue, error) {
-	issue, err := a.forge.GetIssue(ctx, a.repo, a.issue)
-	if err != nil {
-		return nil, err
+	return h.readIssue(ctx, a, a.issue)
+}
+
+// issueReadAttempts bounds how often readIssue asks a forge that does not
+// answer.
+const issueReadAttempts = 3
+
+// readIssue reads one issue of the attempt's repository. A forge that does not
+// answer is asked again, paced by the hooks' waiter, so a short outage does not
+// fail the job. What the forge did answer, an error included, is final.
+func (h *Hooks) readIssue(ctx context.Context, a *attempt, number int) (*ForgeIssue, error) {
+	for try := 1; ; try++ {
+		issue, err := a.forge.GetIssue(ctx, a.repo, number)
+		if err == nil {
+			if issue == nil {
+				return nil, &NotFoundError{Entity: "issue", TenantID: a.task.TenantID, ID: IssueRefString(a.repo, number)}
+			}
+			return issue, nil
+		}
+		if try >= issueReadAttempts || !errors.Is(err, ErrForgeUnanswered) {
+			return nil, err
+		}
+		if waitErr := h.waiter.Wait(ctx, try); waitErr != nil {
+			return nil, errors.Join(err, waitErr)
+		}
 	}
-	if issue == nil {
-		return nil, &NotFoundError{Entity: "issue", ID: IssueRefString(a.repo, a.issue)}
-	}
-	return issue, nil
 }
 
 // =============================================================================

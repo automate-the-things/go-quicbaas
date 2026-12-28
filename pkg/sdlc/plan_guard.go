@@ -94,9 +94,48 @@ func CheckPlanFirst(exec sessionExecFunc, workDir, baseCommit, headCommit string
 	return nil
 }
 
-// guardChain runs the validating phase's guards that follow guardPushedDiff,
-// in order: the plan of an epic branch, the locked tests, the format commands
-// and the lint commands. done reports whether one of them decided the state,
+// commitPublishedCommand is the shell line that answers whether the published
+// head already carries the commit: git exits 0 when it does, 1 when it does not.
+func commitPublishedCommand(commit, publishedHead string) string {
+	return diffGuardGitEnv + "git --no-replace-objects merge-base --is-ancestor " + commit + " " + publishedHead
+}
+
+// commitPublished reports whether publishedHead, the head of the daemon's last
+// push, carries the commit. An empty publishedHead is a branch never pushed.
+// Any exit of git's but 0 and 1 is an error, never an answer.
+func commitPublished(exec sessionExecFunc, workDir, commit, publishedHead string) (bool, error) {
+	if publishedHead == "" {
+		return false, nil
+	}
+	for field, id := range map[string]string{"commit": commit, "head": publishedHead} {
+		if !diffGuardCommit.MatchString(id) || id == "HEAD" {
+			return false, &InvalidInputError{Field: field, Message: "the commit is not one the plan guard runs against"}
+		}
+	}
+	line := commitPublishedCommand(commit, publishedHead)
+	result, err := exec(&orchestration.ExecSpec{Cmd: []string{verificationShell, "-c", line}, WorkDir: workDir})
+	if err != nil {
+		return false, fmt.Errorf("the plan guard could not tell whether the first commit is published: %w", err)
+	}
+	if result == nil {
+		return false, fmt.Errorf("the plan guard's %q returned no result", line)
+	}
+	switch result.ExitCode {
+	case 0:
+		return true, nil
+	case 1:
+		return false, nil
+	default:
+		return false, fmt.Errorf("the plan guard could not tell whether the first commit is published: git exited %d: %s",
+			result.ExitCode, diagnosticTail(result.Stderr))
+	}
+}
+
+// guardChain runs the validating phase's guards that follow guardPushedDiff
+// (which refuses a base branch name no command may carry), in order: the plan
+// of an epic branch, the locked tests, the format commands and the lint
+// commands. All of them judge the one base and head of the pass (judgedRange).
+// done reports whether one of them decided the state,
 // and the guards after that one do not run; when it is false validation goes
 // on.
 func (s *runnerRun) guardChain(ctx context.Context) (state orchestration.JobState, done bool, err error) {
@@ -117,8 +156,9 @@ func (s *runnerRun) guardChain(ctx context.Context) (state orchestration.JobStat
 // guardPlanFirst runs CheckPlanFirst for the validating phase. done reports
 // whether it decided the state; when it is false the branch carries its plan
 // first, or is no epic branch of an ai-native project, and validation goes on.
-// It runs after guardPushedDiff, which refuses a base branch name no command
-// may carry.
+// A refused first commit the worker can still replace is a round; one that is
+// already pushed parks the task at once, because the factory never rewrites a
+// pushed branch and no round could repair it.
 func (s *runnerRun) guardPlanFirst(ctx context.Context) (state orchestration.JobState, done bool, err error) {
 	if s.attempt.binding.Profile != ProfileAINative {
 		return "", false, nil
@@ -135,10 +175,7 @@ func (s *runnerRun) guardPlanFirst(ctx context.Context) (state orchestration.Job
 	if !ok {
 		return "", false, nil
 	}
-	issue, err := s.attempt.forge.GetIssue(ctx, s.attempt.repo, number)
-	if err == nil && issue == nil {
-		err = &NotFoundError{Entity: "issue", TenantID: s.job.Context().TenantID, ID: IssueRefString(s.attempt.repo, number)}
-	}
+	issue, err := s.runner.hooks.readIssue(ctx, s.attempt, number)
 	if err != nil {
 		s.job.Audit(auditVerification, "plan guard: failed: the branch's issue could not be read: "+err.Error())
 		return "", true, err
@@ -146,19 +183,18 @@ func (s *runnerRun) guardPlanFirst(ctx context.Context) (state orchestration.Job
 	if !(IssueRef{Number: number, Labels: issue.Labels}).HasLabel(epicLabel) {
 		return "", false, nil
 	}
-	head := s.delivery.HeadSHA
-	if head == "" {
-		if head, err = s.publisher(ctx).Head(s.publishPlan()); err != nil {
-			s.job.Audit(auditVerification, "plan guard: failed: the published head could not be read: "+err.Error())
-			return "", true, err
-		}
+	head, err := s.judgedHead(ctx)
+	if err != nil {
+		s.job.Audit(auditVerification, "plan guard: failed: the branch head could not be read: "+err.Error())
+		return "", true, err
 	}
-	base, err := s.publisher(ctx).FetchBase(s.publishPlan())
+	base, err := s.judgedBase(ctx)
 	if err != nil {
 		s.job.Audit(auditVerification, "plan guard: failed: the base could not be fetched: "+err.Error())
 		return "", true, err
 	}
-	checked := CheckPlanFirst(sessionExec(ctx, s.job, s.sessionID), s.containerDir, base, head, number)
+	run := sessionExec(ctx, s.job, s.sessionID)
+	checked := CheckPlanFirst(run, s.containerDir, base, head, number)
 	var refused *PlanNotFirstError
 	switch {
 	case checked == nil:
@@ -166,6 +202,16 @@ func (s *runnerRun) guardPlanFirst(ctx context.Context) (state orchestration.Job
 		return "", false, nil
 	case errors.As(checked, &refused):
 		s.job.Audit(auditVerification, "plan guard: refused: "+refused.Error())
+		if refused.Commit != "" {
+			published, err := commitPublished(run, s.containerDir, refused.Commit, s.delivery.HeadSHA)
+			if err != nil {
+				s.job.Audit(auditVerification, "plan guard: failed: "+err.Error())
+				return "", true, err
+			}
+			if published {
+				return s.park(orchestration.TaskBlockKindEscalated, planNotFirstReason(refused), ""), true, nil
+			}
+		}
 		s.feedback = planNotFirstFeedback(refused)
 		s.job.Memory().AddFeedback(s.feedback)
 		state, err := s.nextRoundWithEvidence(ctx, "the epic's plan is not in the branch's first commit", func(budget int) string {
@@ -195,7 +241,16 @@ func planNotFirstFeedback(refused *PlanNotFirstError) string {
 	} else {
 		b.WriteString("The first commit is ")
 		b.WriteString(refused.Commit)
-		b.WriteString(", and it neither adds nor changes that file.\n")
+		b.WriteString(", and it neither adds nor changes that file. A later commit cannot fix this. ")
+		b.WriteString("That commit is not pushed yet: replace it with one that carries the plan, and put the rest of the work after it.\n")
 	}
 	return b.String()
+}
+
+// planNotFirstReason is what the task's issue says when the refused first
+// commit is already pushed: the repair is a person's.
+func planNotFirstReason(refused *PlanNotFirstError) string {
+	return "The first commit of this epic's branch, `" + shortSHA(refused.Commit) + "`, does not carry the plan, `" + refused.Path +
+		"`, and it is already pushed. The factory never rewrites a pushed branch, and a later commit cannot fix this. " +
+		"Replace the branch with one whose first commit carries the plan, then readmit the task."
 }

@@ -640,6 +640,57 @@ func TestHooks_CompleteConfirmClosedIsIdempotent(t *testing.T) {
 	}
 }
 
+// outageForge answers the first failures issue reads with err.
+type outageForge struct {
+	*fakeForge
+	err      error
+	failures int
+	reads    int
+}
+
+func (f *outageForge) GetIssue(ctx context.Context, repo RepoRef, number int) (*ForgeIssue, error) {
+	f.reads++
+	if f.reads <= f.failures {
+		return nil, f.err
+	}
+	return f.fakeForge.GetIssue(ctx, repo, number)
+}
+
+func TestHooks_LoadIssueRetriesAnOutageOnly(t *testing.T) {
+	outage := &ForgeUnansweredError{Type: ForgeGitHub, Operation: "GetIssue"}
+	answered := errors.New("the forge refused")
+	for _, tc := range []struct {
+		name         string
+		err          error
+		failures     int
+		cancelled    bool
+		reads, waits int
+		want         error
+	}{
+		{name: "short outage", err: outage, failures: 2, reads: 3, waits: 2},
+		{name: "long outage", err: outage, failures: 9, reads: 3, waits: 2, want: ErrForgeUnanswered},
+		{name: "an answer is final", err: answered, failures: 1, reads: 1, want: answered},
+		{name: "cancelled", err: outage, failures: 9, cancelled: true, reads: 1, waits: 1, want: context.Canceled},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rig := newHooksRig(t)
+			forge := &outageForge{fakeForge: rig.forge, err: tc.err, failures: tc.failures}
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			if tc.cancelled {
+				cancel()
+			}
+			issue, err := rig.hooks.loadIssue(ctx, &attempt{task: testTaskRecord(25), issue: 25, forge: forge})
+			if !errors.Is(err, tc.want) || (tc.want == nil) != (issue != nil) {
+				t.Errorf("loadIssue = %v, %v; want error %v", issue, err, tc.want)
+			}
+			if forge.reads != tc.reads || rig.waiter.waits != tc.waits {
+				t.Errorf("reads = %d, waits = %d; want %d and %d", forge.reads, rig.waiter.waits, tc.reads, tc.waits)
+			}
+		})
+	}
+}
+
 func TestHooks_CompleteFailsWhenTheIssueCannotBeRead(t *testing.T) {
 	rig := newHooksRig(t)
 	job := reviewedForMerge(t, rig)
