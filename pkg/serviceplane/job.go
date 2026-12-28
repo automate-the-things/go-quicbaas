@@ -3,7 +3,6 @@ package serviceplane
 import (
 	"bytes"
 	"crypto"
-	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -164,44 +163,26 @@ func (j *JobManifest) Validate() error {
 	return nil
 }
 
-// SignedJob is a job manifest exactly as it was signed: the payload bytes
-// are kept, so verification never depends on re-encoding.
-type SignedJob struct {
-	// Payload is the job manifest's JSON encoding the signature covers
-	// (after the job domain prefix).
-	Payload []byte `json:"payload"`
-	// KeyID names the signing key in the verifier's keyring.
-	KeyID string `json:"key_id"`
-	// Signature is the signature over the job domain prefix and Payload.
-	Signature []byte `json:"signature"`
-}
+// SignedJob is a job manifest as signed, under the job domain.
+type SignedJob Envelope
 
 // SignJob validates j and signs it with signer under keyID, as Sign signs a
 // service manifest but under the job domain.
 func SignJob(j *JobManifest, keyID string, signer crypto.Signer) (*SignedJob, error) {
-	if signer == nil || strings.TrimSpace(keyID) == "" {
-		return nil, fmt.Errorf("%w: a signer and a key id are required", ErrConfig)
-	}
-	if j == nil {
-		return nil, &ManifestError{Field: "job", Reason: "is missing"}
-	}
-	if err := j.Validate(); err != nil {
-		return nil, err
-	}
-	body, err := json.Marshal(j)
-	if err != nil {
-		return nil, &ManifestError{Field: "job", Reason: "does not encode: " + err.Error()}
-	}
-	msg := append([]byte(jobDomain), body...)
-	data, opts, err := digestFor(signer.Public(), msg)
-	if err != nil {
-		return nil, &SignatureError{KeyID: keyID, Reason: err.Error()}
-	}
-	sig, err := signer.Sign(rand.Reader, data, opts)
-	if err != nil {
-		return nil, &SignatureError{KeyID: keyID, Reason: "signing failed: " + err.Error()}
-	}
-	return &SignedJob{Payload: body, KeyID: keyID, Signature: sig}, nil
+	env, err := signEnvelope(jobDomain, keyID, signer, func() ([]byte, error) {
+		if j == nil {
+			return nil, &ManifestError{Field: "job", Reason: "is missing"}
+		}
+		if err := j.Validate(); err != nil {
+			return nil, err
+		}
+		body, err := json.Marshal(j)
+		if err != nil {
+			return nil, &ManifestError{Field: "job", Reason: "does not encode: " + err.Error()}
+		}
+		return body, nil
+	})
+	return (*SignedJob)(env), err
 }
 
 // VerifyJob checks the signature against the key sj names, under the job
