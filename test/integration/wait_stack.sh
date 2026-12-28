@@ -366,9 +366,12 @@ barrier_post() {
 # status route alone does not prove it, so a node counts only when its status
 # does not say sealed and node_live succeeds. A node reads no seal credential
 # (docs/SPEC.md, node-package): with no TPM it starts sealed, so this gate,
-# acting as the operator, initialises a barrier that never was with
-# WAIT_STACK_SEAL_PASSPHRASE and unseals an initialised one with it, over the
-# API. The passphrase reaches curl on stdin, never on its command line.
+# acting as the operator, unseals it over the API with WAIT_STACK_SEAL_PASSPHRASE.
+# Every sealed node gets its unseal in the same round, because one unsealed node
+# of a cluster has no quorum and does not serve. A barrier that was never
+# initialised cannot be initialised over the API, so the gate exits 1 at once
+# and names the node. The passphrase reaches curl on stdin, never on its command
+# line.
 barriers_unsealed() {
     local node body code secret rc live
     local ready=0
@@ -404,9 +407,8 @@ barriers_unsealed() {
             code=$(printf '{"secret":"%s"}' "$secret" | barrier_post "$node" /api/v1/barrier/unseal)
             PROGRESS="${PROGRESS} ${node}=unseal:${code}"
         else
-            code=$(printf '{"secret":"%s","barrier_strategy":"passphrase"}' "$secret" |
-                barrier_post "$node" /api/v1/barrier/initialize)
-            PROGRESS="${PROGRESS} ${node}=initialize:${code}"
+            echo "  ✗ ${node}: its data directory was never initialised; quicbaasd init must run on it before the node starts (test/integration/node-entrypoint.sh does that with QUICBAAS_TEST_SEAL_PASSPHRASE)"
+            exit 1
         fi
     done
     [ "$ready" -eq $# ] || return 1

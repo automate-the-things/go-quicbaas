@@ -441,6 +441,8 @@ services:
       # Secrets require a seal. The node has no TPM, so it starts sealed; the harness unseals it over the API.
       - QUICBAAS_SEAL_ENABLED=true
       - QUICBAAS_SEAL_STRATEGY=auto
+      # Read by node-entrypoint.sh, which initialises an empty data directory with it and removes it from the daemon's environment.
+      - QUICBAAS_TEST_SEAL_PASSPHRASE=integration-test-passphrase
       # Enable Vector service
       - QUICBAAS_VECTOR_ENABLED=true
       # Enable Scheduler service
@@ -572,6 +574,8 @@ services:
       # Secrets require a seal. The node has no TPM, so it starts sealed; the harness unseals it over the API.
       - QUICBAAS_SEAL_ENABLED=true
       - QUICBAAS_SEAL_STRATEGY=auto
+      # Read by node-entrypoint.sh, which initialises an empty data directory with it and removes it from the daemon's environment.
+      - QUICBAAS_TEST_SEAL_PASSPHRASE=integration-test-passphrase
       # Enable Vector service
       - QUICBAAS_VECTOR_ENABLED=true
       # Enable Scheduler service
@@ -704,6 +708,8 @@ services:
       # Secrets require a seal. The node has no TPM, so it starts sealed; the harness unseals it over the API.
       - QUICBAAS_SEAL_ENABLED=true
       - QUICBAAS_SEAL_STRATEGY=auto
+      # Read by node-entrypoint.sh, which initialises an empty data directory with it and removes it from the daemon's environment.
+      - QUICBAAS_TEST_SEAL_PASSPHRASE=integration-test-passphrase
       # Enable Vector service
       - QUICBAAS_VECTOR_ENABLED=true
       # Enable Scheduler service
@@ -938,6 +944,8 @@ services:
       # Secrets require a seal. The node has no TPM, so it starts sealed; the harness unseals it over the API.
       - QUICBAAS_SEAL_ENABLED=true
       - QUICBAAS_SEAL_STRATEGY=auto
+      # Read by node-entrypoint.sh, which initialises an empty data directory with it and removes it from the daemon's environment.
+      - QUICBAAS_TEST_SEAL_PASSPHRASE=integration-test-passphrase
       # Enable Vector service
       - QUICBAAS_VECTOR_ENABLED=true
       # Enable Scheduler service
@@ -1058,6 +1066,8 @@ services:
       # Secrets require a seal. The node has no TPM, so it starts sealed; the harness unseals it over the API.
       - QUICBAAS_SEAL_ENABLED=true
       - QUICBAAS_SEAL_STRATEGY=auto
+      # Read by node-entrypoint.sh, which initialises an empty data directory with it and removes it from the daemon's environment.
+      - QUICBAAS_TEST_SEAL_PASSPHRASE=integration-test-passphrase
       # Enable Vector service
       - QUICBAAS_VECTOR_ENABLED=true
       # Enable Scheduler service

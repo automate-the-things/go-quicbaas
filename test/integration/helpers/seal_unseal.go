@@ -28,8 +28,8 @@ import (
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
 
-// SealPassphraseEnv names the passphrase a Docker harness initialises and
-// unseals its nodes' system barriers with over the API. A node reads no seal
+// SealPassphraseEnv names the passphrase a Docker harness initialises its
+// nodes' system barriers with, and unseals them with over the API. A node reads no seal
 // credential (docs/SPEC.md, node-package; ruling 2112): with no TPM it starts
 // sealed under seal.strategy auto, and the harness, acting as the operator,
 // supplies the passphrase over the API.
@@ -40,6 +40,10 @@ const SealPassphraseEnv = "QUICBAAS_TEST_SEAL_PASSPHRASE"
 // in full does not, so the node may have booted. The answer alone is no proof:
 // nodeLive gives it.
 var errBarrierAsksCredential = errors.New("barrier status asks for a credential")
+
+// ErrBarrierNeverInitialised reports a node that started on a data directory
+// without a barrier. Only quicbaasd init, run before the node starts, makes one.
+var ErrBarrierNeverInitialised = errors.New("the node's data directory was never initialised; run quicbaasd init on it before the node starts")
 
 // unsealRetryInterval is how long UnsealSystemBarrier waits between attempts.
 const unsealRetryInterval = time.Second
@@ -55,9 +59,9 @@ func SealPassphrase() ([]byte, error) {
 }
 
 // UnsealSystemBarrier brings the node at baseURL out of its sealed window over
-// REST: a barrier that was never initialised is initialised with passphrase
-// (which unseals it), and an initialised, sealed one is unsealed with it. It
-// retries until the node is unsealed and booted or ctx ends, and then returns
+// REST, with passphrase. A node whose barrier was never initialised cannot be
+// initialised over the API, so that is an error at once
+// (ErrBarrierNeverInitialised). It retries until the node is unsealed and booted or ctx ends, and then returns
 // the last failure. The status route alone does not prove that the node is
 // unsealed: its health route must answer 200 too, which a sealed node never
 // does.
@@ -73,9 +77,7 @@ func UnsealSystemBarrier(ctx context.Context, client *http.Client, baseURL strin
 		case err != nil:
 			last = err
 		case !barrierInitialized(st):
-			last = postBarrier(ctx, client, baseURL+"/api/v1/barrier/initialize", qrdbtransport.BarrierInitializeRequest{
-				Secret: passphrase, BarrierStrategy: "passphrase",
-			})
+			return fmt.Errorf("unseal %s over the API: %w", baseURL, ErrBarrierNeverInitialised)
 		default:
 			last = postBarrier(ctx, client, baseURL+"/api/v1/barrier/unseal", qrdbtransport.BarrierUnsealRequest{
 				Secret: passphrase,

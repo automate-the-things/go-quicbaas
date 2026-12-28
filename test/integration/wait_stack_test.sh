@@ -130,8 +130,8 @@ EOF
 # route looks like that of a booted or an open one. The answers of a sealed node
 # are those of quicbaasd: its status names the cluster seal's state as well,
 # which is not sealed, and its health routes answer 503 with the code SEALED.
-# initialize opens a new barrier, unseal a sealed one, and each appends its name,
-# NODE and the body it read to $STUB_BARRIER/posts. In a service the CA file
+# unseal opens a sealed barrier; every other call is refused. Each appends its
+# name, NODE and the body it read to $STUB_BARRIER/posts. In a service the CA file
 # exists from STUB_CA_AT on; before that curl exits 77, as for a missing file.
 cat >"$tmp/bin/curl" <<'EOF'
 #!/bin/sh
@@ -195,10 +195,10 @@ case $url in
 	*) printf '{"error":"barrier sealed","code":"SEALED"}\n503' ;;
 	esac
 	;;
-*/api/v1/barrier/initialize | */api/v1/barrier/unseal)
+*/api/v1/barrier/*)
 	echo "${url##*/} $node $(cat)" >>"$STUB_BARRIER/posts"
 	case ${url##*/}:$state in
-	initialize:new | unseal:sealed)
+	unseal:sealed)
 		echo open >"$STUB_BARRIER/$node"
 		printf 200
 		;;
@@ -470,9 +470,10 @@ export WAIT_STACK_SEAL_PASSPHRASE
 nodes="test-node1 test-node2 test-node3"
 host_urls="https://localhost:31080 https://localhost:32080 https://localhost:33080"
 
-# expect_unsealed LABEL NODE1 NODE2 NODE3 GATE [ARGS...]: test-node1 was never
-# initialised, test-node2 is initialised and sealed, and test-node3 asks for a
-# credential and is alive: it booted, so it is left alone. The gate passes in its
+# expect_unsealed LABEL NODE1 NODE2 NODE3 GATE [ARGS...]: test-node1 and
+# test-node2 are initialised and sealed, and test-node3 asks for a credential and
+# is alive: it booted, so it is left alone. Both sealed nodes are unsealed in the
+# first round. The gate passes in its
 # second round, its wait line names what it did to each node, and its last lines
 # name what each node answered.
 expect_unsealed() {
@@ -481,17 +482,17 @@ expect_unsealed() {
 	node2=$3
 	node3=$4
 	shift 4
-	barrier_states new sealed booted
+	barrier_states sealed sealed booted
 	status=0
 	run_gate "$@" || status=$?
 	[ "$status" = 0 ] || fail "$label: exit $status, want 0; output: $(tail -n 3 "$tmp/out")"
 	grep -qF 'ready after 3s' "$tmp/out" || fail "$label: not ready in the round after the unseal"
-	grep -qF "barrier unsealed: barrier $node1=initialize:200 $node2=unseal:200 $node3=unsealed(status 401, live 200)" "$tmp/out" ||
+	grep -qF "barrier unsealed: barrier $node1=unseal:200 $node2=unseal:200 $node3=unsealed(status 401, live 200)" "$tmp/out" ||
 		fail "$label: the wait line does not name what each node did; output: $(tail -n 3 "$tmp/out")"
 	open="unsealed(status sealed=false, live 200)"
 	grep -qF "answers: barrier $node1=$open $node2=$open $node3=unsealed(status 401, live 200)" "$tmp/out" ||
 		fail "$label: the gate does not print what each ready node answered; output: $(tail -n 3 "$tmp/out")"
-	want=$(printf 'initialize %s {"secret":"%s","barrier_strategy":"passphrase"}\nunseal %s {"secret":"%s"}' \
+	want=$(printf 'unseal %s {"secret":"%s"}\nunseal %s {"secret":"%s"}' \
 		"${node1##*:}" "$passphrase_b64" "${node2##*:}" "$passphrase_b64")
 	[ "$(cat "$tmp/barrier/posts")" = "$want" ] ||
 		fail "$label: wrong barrier calls: $(cut -d' ' -f1,2 "$tmp/barrier/posts" | tr '\n' ' ')"
@@ -504,6 +505,18 @@ expect_inside "unseal-services"
 WAIT_STACK_CA=/stub/ca.crt expect_unsealed "unseal" $host_urls unseal "cluster nodes" 9 $host_urls
 expect_verified "unseal" /stub/ca.crt
 [ ! -s "$tmp/execs" ] || fail "unseal: a call ran inside a container"
+
+# A node whose data directory was never initialised ends the gate at once: it is
+# named, no time passes, and no call tries to initialise it.
+barrier_states new sealed booted
+status=0
+# shellcheck disable=SC2086
+run_gate unseal-services "$ca_path" 120 $nodes || status=$?
+[ "$status" = 1 ] || fail "never initialised: exit $status, want 1; output: $(tail -n 3 "$tmp/out")"
+grep -qF "✗ test-node1: its data directory was never initialised" "$tmp/out" ||
+	fail "never initialised: the node is not named; output: $(tail -n 3 "$tmp/out")"
+! grep -qF 'waiting for' "$tmp/out" || fail "never initialised: the gate waited"
+[ ! -s "$tmp/barrier/posts" ] || fail "never initialised: the gate called a barrier route"
 
 # A node that stays sealed is named when the time is up.
 barrier_states open stuck open
@@ -568,14 +581,14 @@ expect_inside "late CA"
 
 # The containers still start at the first try: the gate waits for them and then
 # unseals the nodes.
-barrier_states new sealed booted
+barrier_states sealed sealed booted
 status=0
 # shellcheck disable=SC2086
 STUB_RUNNING_AT=3 run_gate unseal-services "$ca_path" 9 $nodes || status=$?
 [ "$status" = 0 ] || fail "starting containers: exit $status, want 0; output: $(tail -n 3 "$tmp/out")"
 grep -qF "test-node1=no-status(curl 1) test-node2=no-status(curl 1) test-node3=no-status(curl 1)" "$tmp/out" ||
 	fail "starting containers: the wait line does not name the containers that do not run yet"
-grep -qF "test-node1=initialize:200 test-node2=unseal:200 test-node3=unsealed(status 401, live 200)" "$tmp/out" ||
+grep -qF "test-node1=unseal:200 test-node2=unseal:200 test-node3=unsealed(status 401, live 200)" "$tmp/out" ||
 	fail "starting containers: the nodes were not unsealed once their containers ran"
 grep -qF 'ready after 6s' "$tmp/out" || fail "starting containers: not ready in the round after the unseal"
 expect_inside "starting containers"
