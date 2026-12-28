@@ -142,6 +142,30 @@ func TestTenantBarrier_RootMountInit(t *testing.T) {
 	require.True(t, wire.Initialized, "init through the root mount initializes the tenant's barrier")
 }
 
+// TestTenantBarrier_RootMountInitRefusesAnotherTenantsAdmin proves an init of a
+// tenant's barrier signed with the key of another tenant's admin is refused,
+// and leaves the barrier for the tenant's own admin to initialize.
+func TestTenantBarrier_RootMountInitRefusesAnotherTenantsAdmin(t *testing.T) {
+	ts := time.Now().UnixNano()
+	own := fmt.Sprintf("tb-root-signer-own-%d", ts)
+	other := fmt.Sprintf("tb-root-signer-other-%d", ts)
+	bearer := tenantAdminBearer(t, own)
+	otherAdmin := wireTenantAdminCertificate(t, other)
+	otherSigner, ok := otherAdmin.PrivateKey.(crypto.Signer)
+	require.Truef(t, ok, "the tenant admin's key %T signs", otherAdmin.PrivateKey)
+
+	ctx, cancel := context.WithTimeout(context.Background(), restTimeout)
+	defer cancel()
+	client := wireTransport(t, wireTenantAdminCertificate(t, own))
+	_, err := client.TenantBarrierInit(ctx, &qrdbtransport.TenantBarrierInitRequest{
+		TenantID: own, Strategy: "none", Signer: otherSigner,
+	})
+	require.ErrorContains(t, err, "key is not the first admin's")
+
+	wire := wireTenantBarrierStatus(t, own, bearer)
+	require.False(t, wire.Initialized, "a refused init leaves the tenant's barrier uninitialized")
+}
+
 // TestTenantBarrier_RootMountIsTenantIsolated proves one tenant's admin cannot
 // read another tenant's barrier through the root mount.
 func TestTenantBarrier_RootMountIsTenantIsolated(t *testing.T) {

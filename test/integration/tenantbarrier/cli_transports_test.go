@@ -45,6 +45,7 @@ var cliTransports = []cli.Transport{
 // once with strategy none.
 func TestTenantBarrier_CLIStatusEveryTransport(t *testing.T) {
 	enabledCLITransports(t)
+	unsealSystemBarrier(t)
 
 	cli.RunForAllTransportsAsTenantAdmin(t, "TenantBarrier_CLIStatus", "tb-cli", func(t *testing.T, runner *cli.TestRunner) {
 		tenantID := runner.TenantAdminID()
