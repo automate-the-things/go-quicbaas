@@ -23,8 +23,8 @@ MCP lets AI assistants call QuicBaaS operations as tools, over JSON-RPC 2.0.
   process (Claude Desktop, Claude Code, opencode) runs
   `quicbaas mcp serve --stdio`, which relays each message to the HTTP
   listener. See [`cli.md`](cli.md).
-- **Tools only.** QuicBaaS registers tools on go-qrdb's MCP server: 491
-  tools in a default build, 496 when built with the `rag` tag. It registers
+- **Tools only.** QuicBaaS registers tools on go-qrdb's MCP server: 488
+  tools in a default build, 493 when built with the `rag` tag. It registers
   no MCP resources and no prompts. go-qrdb also serves its own `qrdb_*`
   tools on the same endpoint; see
   [go-qrdb API server](https://github.com/automate-the-things/go-qrdb/blob/main/docs/api-server/architecture.md).
@@ -286,8 +286,9 @@ base64 `value`. They have no `entityType`, `id` or `expectedVersion`.
 
 ### Cluster and operations
 
-- `quicbaas_replace_node` — not implemented, always an error; use
-  `qrdb_add_member`, then `qrdb_remove_member`
+- `quicbaas_replace_node` — not implemented, always an error; add the
+  new member, then remove the old one, with go-qrdb's own membership tools
+  (see [`../cluster/api.md`](../cluster/api.md))
 - `quicbaas_upgrade_node` — rolling upgrade
 - `quicbaas_migrate_data`, `quicbaas_migration_progress` — data migration and
   its progress
