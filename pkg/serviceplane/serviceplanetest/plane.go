@@ -11,6 +11,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/ed25519"
+	"encoding/json"
 	"errors"
 	"maps"
 	"slices"
@@ -51,6 +52,23 @@ type Launcher struct {
 	maxActive int
 	// exits answers a job instance's status at a Wait.
 	exits func(svc *serviceplane.Service, waits int) serviceplane.ExitStatus
+	// enforced are the isolation classes EnforcesIsolation reports.
+	enforced []serviceplane.IsolationClass
+}
+
+// Enforce makes the launcher declare that it enforces classes, and no other;
+// without it, a plane over the launcher runs node units only.
+func (l *Launcher) Enforce(classes ...serviceplane.IsolationClass) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.enforced = slices.Clone(classes)
+}
+
+// EnforcesIsolation reports whether Enforce named class.
+func (l *Launcher) EnforcesIsolation(class serviceplane.IsolationClass) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return slices.Contains(l.enforced, class)
 }
 
 func instanceKey(svc *serviceplane.Service) string {
@@ -315,6 +333,25 @@ func (r *Runtime) Sign(t testing.TB, tenant, name string) *serviceplane.SignedMa
 		t.Fatal(err)
 	}
 	return sm
+}
+
+// SignIsolationClass signs Manifest(tenant, name) naming the isolation class
+// given with the runtime's key. serviceplane.Sign refuses an unknown class
+// before it signs; this signs any class, so a test can send what a server
+// must refuse.
+func (r *Runtime) SignIsolationClass(t testing.TB, tenant, name string, class serviceplane.IsolationClass) *serviceplane.SignedManifest {
+	t.Helper()
+	m := Manifest(tenant, name)
+	m.IsolationClass = class
+	payload, err := json.Marshal(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &serviceplane.SignedManifest{
+		Payload:   payload,
+		KeyID:     KeyID,
+		Signature: ed25519.Sign(r.Key, append([]byte(serviceplane.ManifestDomain), payload...)),
+	}
 }
 
 // guard arbitrates writes over an in-memory store, as cas.Writer does over
