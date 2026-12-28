@@ -19,7 +19,9 @@ package quicbaas
 // ClusterMgmt().QRDBCluster() (package qrdbcluster) for membership and
 // leadership, and the Client accessors QRDBMembership and QRDBRebalance, over
 // the same lazily built qrdb sub-client as SealStore and TenantMgmt. No
-// QuicBaaS-side logic sits between the caller and go-qrdb.
+// QuicBaaS-side logic sits between the caller and go-qrdb, except that over
+// REST, QUIC and MCP QRDBCluster uses the transport's own cluster client so
+// the caller's credentials reach go-qrdb's routes and tools.
 
 import (
 	"context"

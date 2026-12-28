@@ -168,8 +168,11 @@ func TestQRDBMembership_GRPC_SendsPlatformBearer(t *testing.T) {
 }
 
 // A token set on a transport whose qrdb sub-client cannot carry it (REST,
-// QUIC, MCP) is refused by every cluster accessor, never silently dropped.
-// Without a token, the same transports serve the accessors.
+// QUIC, MCP) is refused by QRDBMembership and QRDBRebalance with InvalidInput,
+// never silently dropped. The client here holds no REST or MCP transport, so
+// QRDBCluster has no authenticated cluster client to return and refuses with
+// Unimplemented; TestQRDBCluster_*WithCredentialsSends* cover a client that
+// holds one. Without a token, the same transports serve the accessors.
 func TestQRDBClusterAccessors_TokenOverRESTQUICMCPIsRefused(t *testing.T) {
 	base, err := qrdbembedded.New(stubKVService{}, stubAdminService{})
 	require.NoError(t, err)
@@ -217,7 +220,9 @@ func TestQRDBClusterAccessors_TokenOverRESTQUICMCPIsRefused(t *testing.T) {
 
 // TestQRDBClusterAccessors_TokenRefusedBeforeConnect pins that a token on a
 // transport the sub-client cannot carry it over is refused before the qrdb
-// client connects: a failing connect must not mask the InvalidInput refusal.
+// client connects: a failing connect must not mask the refusal (InvalidInput
+// from QRDBMembership and QRDBRebalance, Unimplemented from QRDBCluster for a
+// client that holds no REST or MCP transport).
 func TestQRDBClusterAccessors_TokenRefusedBeforeConnect(t *testing.T) {
 	for _, tt := range []TransportType{TransportREST, TransportQUIC, TransportMCP} {
 		opts := defaultOptions()
@@ -241,11 +246,13 @@ func TestQRDBClusterAccessors_TokenRefusedBeforeConnect(t *testing.T) {
 	}
 }
 
-// TestQRDBClusterAccessors_MCPCredentialsAreRefused proves the cluster,
-// membership and rebalance accessors refuse a client configured with
-// WithMCPAuthToken or WithMCPCredentials over MCP (go-qrdb's MCP cluster
-// clients send no credentials), and that MCP-only credentials do not make the
-// gRPC accessors fail or wrap an empty bearer.
+// TestQRDBClusterAccessors_MCPCredentialsAreRefused proves the membership and
+// rebalance accessors refuse a client configured with WithMCPAuthToken or
+// WithMCPCredentials over MCP (go-qrdb's MCP sub-client sends no
+// credentials), that QRDBCluster refuses them when the client holds no MCP
+// transport to carry them (TestQRDBCluster_MCPWithCredentialsSendsToken covers
+// one that does), and that MCP-only credentials do not make the gRPC accessors
+// fail or wrap an empty bearer.
 func TestQRDBClusterAccessors_MCPCredentialsAreRefused(t *testing.T) {
 	base, err := qrdbembedded.New(stubKVService{}, stubAdminService{})
 	require.NoError(t, err)

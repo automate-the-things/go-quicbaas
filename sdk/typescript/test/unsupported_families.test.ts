@@ -93,7 +93,7 @@ const wailsUnboundFamilies: Array<[string, string]> = [
   wailsUnbound('xkmsKeys', 'listKeys'),
   wailsUnbound('piv', 'listSlots'),
   wailsUnbound('xkms', 'listBackends'),
-  wailsUnbound('clusterNodes', 'listNodes'),
+  wailsUnbound('clusterNodes', 'replaceNode'),
   wailsUnbound('kmsAdmin', 'getKeyMetadata'),
   wailsUnbound('objectStorageAdmin', 'storageStats'),
   wailsUnbound('parameters', 'list'),

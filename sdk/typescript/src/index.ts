@@ -478,11 +478,6 @@ export type {
 } from './xkms.js';
 export type {
   ClusterNodesClient,
-  ClusterNodeInfo,
-  ListClusterNodesResponse,
-  AddNodeRequest,
-  AddNodeResponse,
-  RemoveNodeResponse,
   ReplaceNodeRequest,
   ReplaceNodeResponse,
 } from './cluster_nodes.js';

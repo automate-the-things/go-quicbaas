@@ -763,10 +763,16 @@ func (c *client) QRDBBackup() (QRDBBackupClient, error) {
 // Transport rules:
 //   - gRPC and Unix: the WithAuthToken bearer rides every call, WatchMembership
 //     polls included, as authorization metadata.
-//   - REST, QUIC and MCP: go-qrdb's sub-clients cannot carry credentials, so a
-//     client configured with credentials gets Unimplemented instead of clients
-//     that would fail authentication. Without credentials the calls go out
-//     as go-qrdb makes them.
+//   - REST and QUIC: the REST transport's QRDBClusterClient, whose requests
+//     carry the transport's bearer. MCP: the MCP transport's
+//     QRDBClusterClient, whose tool calls carry the MCP token or log in with
+//     the MCP username first. Both serve Membership and Rebalance on the
+//     transport's own session; their Members carry no APIEndpoints (go-qrdb
+//     serves no endpoint registry over REST or MCP), so LeaderEndpoint
+//     answers LeaderEndpointUnknownError for an elected leader.
+//   - A client with credentials whose transport is none of these (it holds
+//     no REST or MCP transport) gets Unimplemented, because go-qrdb's own
+//     REST and MCP sub-clients would send the calls without them.
 //   - Embedded: Membership uses the supplied Admin servicer. Rebalance is nil
 //     unless QRDBEmbeddedServicers.Rebalance is set.
 //
@@ -774,10 +780,25 @@ func (c *client) QRDBBackup() (QRDBBackupClient, error) {
 // service.
 func (c *client) QRDBCluster() (*qrdbcluster.Clients, error) {
 	network := c.opts.embeddedQRDB == nil
-	if network && !qrdbSubClientSpeaksGRPC(c.opts.transportType) &&
-		(c.opts.authToken != "" || c.opts.mcpAuthToken != "" || c.opts.mcpUsername != "") {
-		return nil, sdkerrors.NewUnimplemented("QRDBCluster",
-			"go-qrdb's REST and MCP cluster clients send no credentials; use the gRPC or Unix transport for an authenticated QRDBCluster")
+	// REST and QUIC (the REST transport) and MCP: the SDK's own cluster
+	// client on the transport's authenticated session. It follows the
+	// transport the client holds, as qrdbAudit does.
+	if network {
+		if rt, ok := c.transport.(interface {
+			QRDBCluster() *rest.QRDBClusterClient
+		}); ok {
+			cl := rt.QRDBCluster()
+			return &qrdbcluster.Clients{Membership: cl, Rebalance: cl}, nil
+		}
+		if mt, ok := c.transport.(*qbmcp.Transport); ok {
+			cl := mt.QRDBCluster()
+			return &qrdbcluster.Clients{Membership: cl, Rebalance: cl}, nil
+		}
+		if !qrdbSubClientSpeaksGRPC(c.opts.transportType) &&
+			(c.opts.authToken != "" || c.opts.mcpAuthToken != "" || c.opts.mcpUsername != "") {
+			return nil, sdkerrors.NewUnimplemented("QRDBCluster",
+				"the client holds no REST or MCP transport to carry its credentials; go-qrdb's own REST and MCP cluster clients send none")
+		}
 	}
 	qrdb, err := c.qrdbClient()
 	if err != nil {

@@ -1,15 +1,11 @@
 /**
  * ClusterClient Tests
  *
- * Comprehensive tests for the QuicBaaS cluster management client.
+ * The client reaches go-qrdb's membership routes (/status, /peers,
+ * /admin/topology, /membership/*, /admin/shards) on the node.
  */
 
-import {
-  ClusterClient,
-  NodeState,
-  RebalanceStrategy,
-  RebalanceStatus,
-} from '../../src/clients/cluster.js';
+import { ClusterClient, ShardHealth } from '../../src/clients/cluster.js';
 import { ValidationError } from '../../src/errors/index.js';
 
 describe('ClusterClient', () => {
@@ -41,135 +37,179 @@ describe('ClusterClient', () => {
   });
 
   describe('clusterStatus', () => {
-    it('should return cluster status with healthy cluster', async () => {
-      const mockResponse = {
-        clusterId: 'cluster-1',
-        leaderId: 'node-1',
-        members: [
-          { id: 'node-1', name: 'Node 1', address: '192.0.2.1:5000', isLeader: true, healthy: true },
-          { id: 'node-2', name: 'Node 2', address: '192.0.2.2:5000', isLeader: false, healthy: true },
-          { id: 'node-3', name: 'Node 3', address: '192.0.2.3:5000', isLeader: false, healthy: true },
+    it('should GET /status and parse the node status', async () => {
+      mockTransport.get.mockResolvedValueOnce({
+        node_id: 'node-1',
+        raft_address: '192.0.2.1:7000',
+        is_leader: true,
+        leader_id: 1,
+        shard_count: 1,
+        is_draining: false,
+        shards: [
+          {
+            shard_id: 1,
+            replica_id: 1,
+            leader_id: 1,
+            term: 4,
+            is_leader: true,
+            is_observer: false,
+            is_witness: false,
+            health: 'healthy',
+            nodes: { 2: '192.0.2.2:7000', 1: '192.0.2.1:7000' },
+          },
         ],
-        healthy: true,
-      };
-      mockTransport.get.mockResolvedValueOnce(mockResponse);
+      });
 
       const result = await client.clusterStatus();
 
-      expect(mockTransport.get).toHaveBeenCalledWith('/api/v1/cluster/status');
-      expect(result.clusterId).toBe('cluster-1');
-      expect(result.leaderId).toBe('node-1');
-      expect(result.members).toHaveLength(3);
-      expect(result.healthy).toBe(true);
-      expect(result.members[0].isLeader).toBe(true);
-      expect(result.members[0].healthy).toBe(true);
+      expect(mockTransport.get).toHaveBeenCalledWith('/status');
+      expect(result.nodeId).toBe('node-1');
+      expect(result.raftAddress).toBe('192.0.2.1:7000');
+      expect(result.isLeader).toBe(true);
+      expect(result.leaderId).toBe(1);
+      expect(result.shardCount).toBe(1);
+      expect(result.isDraining).toBe(false);
+      expect(result.shards[0]).toEqual({
+        shardId: 1,
+        replicaId: 1,
+        leaderId: 1,
+        term: 4,
+        isLeader: true,
+        isObserver: false,
+        isWitness: false,
+        health: ShardHealth.HEALTHY,
+        members: [
+          { replicaId: 1, address: '192.0.2.1:7000' },
+          { replicaId: 2, address: '192.0.2.2:7000' },
+        ],
+      });
     });
 
-    it('should handle null response gracefully', async () => {
+    it('should default a null response and null shards', async () => {
       mockTransport.get.mockResolvedValueOnce(null);
+      const empty = await client.clusterStatus();
+      expect(empty).toEqual({
+        nodeId: '',
+        raftAddress: '',
+        isLeader: false,
+        leaderId: 0,
+        shardCount: 0,
+        isDraining: false,
+        shards: [],
+      });
+
+      mockTransport.get.mockResolvedValueOnce({ node_id: 'n', shards: null });
+      expect((await client.clusterStatus()).shards).toEqual([]);
+    });
+
+    it('should map an unknown health to UNKNOWN', async () => {
+      mockTransport.get.mockResolvedValueOnce({
+        shards: [{ shard_id: 1, health: 'exploded', nodes: null }],
+      });
 
       const result = await client.clusterStatus();
 
-      expect(result).toEqual({
-        clusterId: '',
-        leaderId: '',
-        members: [],
-        healthy: false,
-      });
+      expect(result.shards[0].health).toBe(ShardHealth.UNKNOWN);
+      expect(result.shards[0].members).toEqual([]);
     });
 
-    it('should handle response with missing fields', async () => {
+    it('should not call the removed QuicBaaS cluster status route', async () => {
       mockTransport.get.mockResolvedValueOnce({});
-
-      const result = await client.clusterStatus();
-
-      expect(result.clusterId).toBe('');
-      expect(result.leaderId).toBe('');
-      expect(result.members).toEqual([]);
-      expect(result.healthy).toBe(false);
+      await client.clusterStatus();
+      expect(mockTransport.get).not.toHaveBeenCalledWith('/api/v1/cluster/status');
     });
+  });
 
-    it('should handle partial member data', async () => {
+  describe('getPeers', () => {
+    it('should GET /peers and parse members per shard', async () => {
       mockTransport.get.mockResolvedValueOnce({
-        members: [{ id: 'node-1' }],
+        shards: [
+          {
+            shard_id: 1,
+            leader_id: 2,
+            peers: [
+              { replica_id: 1, address: '192.0.2.1:7000', is_leader: false },
+              { replica_id: 2, address: '192.0.2.2:7000', is_leader: true },
+            ],
+          },
+          { shard_id: 2, leader_id: 0, peers: null },
+        ],
       });
 
-      const result = await client.clusterStatus();
+      const result = await client.getPeers();
 
-      expect(result.members[0]).toEqual({
-        id: 'node-1',
-        name: '',
-        address: '',
-        isLeader: false,
-        healthy: false,
+      expect(mockTransport.get).toHaveBeenCalledWith('/peers');
+      expect(result.shards[0].peers[1]).toEqual({
+        replicaId: 2,
+        address: '192.0.2.2:7000',
+        isLeader: true,
       });
+      expect(result.shards[1]).toEqual({ shardId: 2, leaderId: 0, peers: [] });
     });
+  });
 
-    it('should handle member with explicit null fields', async () => {
+  describe('getTopology', () => {
+    it('should GET /admin/topology and parse the shards', async () => {
       mockTransport.get.mockResolvedValueOnce({
-        members: [{ id: null, name: null, address: null, isLeader: null, healthy: null }],
+        node_id: 'node-1',
+        raft_address: '192.0.2.1:7000',
+        shard_count: 1,
+        shards: [
+          { shard_id: 1, replica_id: 1, is_leader: false, leader_id: 3, nodes: { 3: '192.0.2.3:7000' } },
+        ],
       });
 
-      const result = await client.clusterStatus();
+      const result = await client.getTopology();
 
-      expect(result.members[0]).toEqual({
-        id: '',
-        name: '',
-        address: '',
+      expect(mockTransport.get).toHaveBeenCalledWith('/admin/topology');
+      expect(result.shards[0]).toEqual({
+        shardId: 1,
+        replicaId: 1,
         isLeader: false,
-        healthy: false,
+        leaderId: 3,
+        members: [{ replicaId: 3, address: '192.0.2.3:7000' }],
       });
     });
   });
 
   describe('getLeader', () => {
-    it('should return leader information for valid shard', async () => {
-      const mockResponse = {
-        shardId: 1,
-        leaderId: 'node-1',
-        leaderAddress: '192.0.2.1:5000',
-      };
-      mockTransport.get.mockResolvedValueOnce(mockResponse);
+    const peers = {
+      shards: [
+        {
+          shard_id: 1,
+          leader_id: 2,
+          peers: [
+            { replica_id: 1, address: '192.0.2.1:7000', is_leader: false },
+            { replica_id: 2, address: '192.0.2.2:7000', is_leader: true },
+          ],
+        },
+        { shard_id: 3, leader_id: 0, peers: [] },
+      ],
+    };
+
+    it('should read the leader of a shard from /peers', async () => {
+      mockTransport.get.mockResolvedValueOnce(peers);
 
       const result = await client.getLeader(1);
 
-      expect(mockTransport.get).toHaveBeenCalledWith('/api/v1/cluster/shards/1/leader');
-      expect(result.shardId).toBe(1);
-      expect(result.leaderId).toBe('node-1');
-      expect(result.leaderAddress).toBe('192.0.2.1:5000');
+      expect(mockTransport.get).toHaveBeenCalledWith('/peers');
+      expect(result).toEqual({ shardId: 1, leaderId: 2, leaderAddress: '192.0.2.2:7000' });
     });
 
-    it('should throw ValidationError when shardId is missing', async () => {
+    it('should report no leader for a leaderless or unhosted shard', async () => {
+      mockTransport.get.mockResolvedValueOnce(peers);
+      expect(await client.getLeader(3)).toEqual({ shardId: 3, leaderId: 0, leaderAddress: '' });
+
+      mockTransport.get.mockResolvedValueOnce(peers);
+      expect(await client.getLeader(9)).toEqual({ shardId: 9, leaderId: 0, leaderAddress: '' });
+    });
+
+    it('should throw ValidationError for an invalid shardId', async () => {
       await expect(client.getLeader()).rejects.toThrow(ValidationError);
-      await expect(client.getLeader(null)).rejects.toThrow(ValidationError);
-      await expect(client.getLeader(undefined)).rejects.toThrow(ValidationError);
-    });
-
-    it('should throw ValidationError when shardId is negative', async () => {
       await expect(client.getLeader(-1)).rejects.toThrow(ValidationError);
-    });
-
-    it('should throw ValidationError when shardId is not an integer', async () => {
       await expect(client.getLeader(1.5)).rejects.toThrow(ValidationError);
       await expect(client.getLeader('1')).rejects.toThrow(ValidationError);
-    });
-
-    it('should accept shardId of 0', async () => {
-      mockTransport.get.mockResolvedValueOnce({});
-
-      await client.getLeader(0);
-
-      expect(mockTransport.get).toHaveBeenCalledWith('/api/v1/cluster/shards/0/leader');
-    });
-
-    it('should handle null response with defaults', async () => {
-      mockTransport.get.mockResolvedValueOnce(null);
-
-      const result = await client.getLeader(1);
-
-      expect(result.shardId).toBe(1);
-      expect(result.leaderId).toBe('');
-      expect(result.leaderAddress).toBe('');
+      expect(mockTransport.get).not.toHaveBeenCalled();
     });
   });
 
@@ -179,10 +219,28 @@ describe('ClusterClient', () => {
 
       await client.addNode(1, 4, '192.0.2.4:5000');
 
-      expect(mockTransport.post).toHaveBeenCalledWith(
-        '/api/v1/cluster/shards/1/nodes',
-        { nodeId: 4, address: '192.0.2.4:5000' },
-      );
+      expect(mockTransport.post).toHaveBeenCalledWith('/membership/add', {
+        shard_id: 1,
+        replica_id: 4,
+        address: '192.0.2.4:5000',
+      });
+    });
+
+    it('should send the member identity when given', async () => {
+      mockTransport.post.mockResolvedValueOnce({ status: 'ok' });
+
+      await client.addNode(1, 4, '192.0.2.4:5000', 'spiffe://example.org/node/4');
+
+      expect(mockTransport.post).toHaveBeenCalledWith('/membership/add', {
+        shard_id: 1,
+        replica_id: 4,
+        address: '192.0.2.4:5000',
+        identity: 'spiffe://example.org/node/4',
+      });
+    });
+
+    it('should throw ValidationError when identity is empty', async () => {
+      await expect(client.addNode(1, 4, '192.0.2.4:5000', '')).rejects.toThrow(ValidationError);
     });
 
     it('should throw ValidationError when shardId is missing', async () => {
@@ -230,11 +288,15 @@ describe('ClusterClient', () => {
 
   describe('removeNode', () => {
     it('should remove node from shard successfully', async () => {
-      mockTransport.delete.mockResolvedValueOnce({});
+      mockTransport.post.mockResolvedValueOnce({ status: 'ok' });
 
       await client.removeNode(1, 4);
 
-      expect(mockTransport.delete).toHaveBeenCalledWith('/api/v1/cluster/shards/1/nodes/4');
+      expect(mockTransport.post).toHaveBeenCalledWith('/membership/remove', {
+        shard_id: 1,
+        replica_id: 4,
+      });
+      expect(mockTransport.delete).not.toHaveBeenCalled();
     });
 
     it('should throw ValidationError when shardId is missing', async () => {
@@ -262,17 +324,19 @@ describe('ClusterClient', () => {
         { nodeId: 2, address: '192.0.2.2:5000' },
         { nodeId: 3, address: '192.0.2.3:5000' },
       ];
-      mockTransport.post.mockResolvedValueOnce({ shardId: 2, created: true });
+      mockTransport.post.mockResolvedValueOnce({ status: 'ok' });
 
-      const result = await client.createShard(2, replicas);
+      const result = await client.createShard(2, replicas, { replicaId: 2 });
 
-      expect(mockTransport.post).toHaveBeenCalledWith('/api/v1/cluster/shards', {
-        shardId: 2,
-        replicas: [
-          { nodeId: 1, address: '192.0.2.1:5000' },
-          { nodeId: 2, address: '192.0.2.2:5000' },
-          { nodeId: 3, address: '192.0.2.3:5000' },
-        ],
+      expect(mockTransport.post).toHaveBeenCalledWith('/admin/shards', {
+        shard_id: 2,
+        replica_id: 2,
+        members: {
+          1: '192.0.2.1:5000',
+          2: '192.0.2.2:5000',
+          3: '192.0.2.3:5000',
+        },
+        join: false,
       });
       expect(result.shardId).toBe(2);
       expect(result.created).toBe(true);
@@ -334,407 +398,30 @@ describe('ClusterClient', () => {
       await expect(client.createShard(1, replicas)).rejects.toThrow(ValidationError);
     });
 
+    it('should throw ValidationError when replicaId is missing or not a replica', async () => {
+      const replicas = [{ nodeId: 1, address: '192.0.2.1:5000' }];
+      await expect(client.createShard(1, replicas)).rejects.toThrow(ValidationError);
+      await expect(client.createShard(1, replicas, { replicaId: 2 })).rejects.toThrow(ValidationError);
+      expect(mockTransport.post).not.toHaveBeenCalled();
+    });
+
     it('should handle null response with defaults', async () => {
       const replicas = [{ nodeId: 1, address: '192.0.2.1:5000' }];
       mockTransport.post.mockResolvedValueOnce(null);
 
-      const result = await client.createShard(1, replicas);
+      const result = await client.createShard(1, replicas, { replicaId: 1 });
 
       expect(result.shardId).toBe(1);
       expect(result.created).toBe(true);
     });
   });
 
-  describe('rebalanceCluster', () => {
-    it('should start rebalance with default options', async () => {
-      mockTransport.post.mockResolvedValueOnce({
-        operationId: 'op-123',
-        status: 'PENDING',
-        startedAt: '2025-01-15T00:00:00Z',
-      });
-
-      const result = await client.rebalanceCluster();
-
-      expect(mockTransport.post).toHaveBeenCalledWith('/api/v1/cluster/rebalance', {});
-      expect(result.operationId).toBe('op-123');
-      expect(result.status).toBe('PENDING');
-      expect(result.startedAt).toBe('2025-01-15T00:00:00Z');
-    });
-
-    it('should start rebalance with EVEN strategy', async () => {
-      mockTransport.post.mockResolvedValueOnce({ operationId: 'op-123' });
-
-      await client.rebalanceCluster({ strategy: RebalanceStrategy.EVEN });
-
-      expect(mockTransport.post).toHaveBeenCalledWith('/api/v1/cluster/rebalance', {
-        strategy: 'EVEN',
-      });
-    });
-
-    it('should start rebalance with DATA_SIZE strategy', async () => {
-      mockTransport.post.mockResolvedValueOnce({ operationId: 'op-123' });
-
-      await client.rebalanceCluster({ strategy: RebalanceStrategy.DATA_SIZE });
-
-      expect(mockTransport.post).toHaveBeenCalledWith('/api/v1/cluster/rebalance', {
-        strategy: 'DATA_SIZE',
-      });
-    });
-
-    it('should start rebalance with LOAD strategy', async () => {
-      mockTransport.post.mockResolvedValueOnce({ operationId: 'op-123' });
-
-      await client.rebalanceCluster({ strategy: RebalanceStrategy.LOAD });
-
-      expect(mockTransport.post).toHaveBeenCalledWith('/api/v1/cluster/rebalance', {
-        strategy: 'LOAD',
-      });
-    });
-
-    it('should start rebalance with maxConcurrentMoves', async () => {
-      mockTransport.post.mockResolvedValueOnce({ operationId: 'op-123' });
-
-      await client.rebalanceCluster({ maxConcurrentMoves: 2 });
-
-      expect(mockTransport.post).toHaveBeenCalledWith('/api/v1/cluster/rebalance', {
-        maxConcurrentMoves: 2,
-      });
-    });
-
-    it('should start rebalance with dryRun', async () => {
-      mockTransport.post.mockResolvedValueOnce({ operationId: 'op-123' });
-
-      await client.rebalanceCluster({ dryRun: true });
-
-      expect(mockTransport.post).toHaveBeenCalledWith('/api/v1/cluster/rebalance', {
-        dryRun: true,
-      });
-    });
-
-    it('should start rebalance with all options', async () => {
-      mockTransport.post.mockResolvedValueOnce({ operationId: 'op-123' });
-
-      await client.rebalanceCluster({
-        strategy: RebalanceStrategy.EVEN,
-        maxConcurrentMoves: 3,
-        dryRun: false,
-      });
-
-      expect(mockTransport.post).toHaveBeenCalledWith('/api/v1/cluster/rebalance', {
-        strategy: 'EVEN',
-        maxConcurrentMoves: 3,
-        dryRun: false,
-      });
-    });
-
-    it('should throw ValidationError for invalid strategy', async () => {
-      await expect(client.rebalanceCluster({ strategy: 'INVALID' })).rejects.toThrow(ValidationError);
-    });
-
-    it('should throw ValidationError for non-positive maxConcurrentMoves', async () => {
-      await expect(client.rebalanceCluster({ maxConcurrentMoves: 0 })).rejects.toThrow(ValidationError);
-      await expect(client.rebalanceCluster({ maxConcurrentMoves: -1 })).rejects.toThrow(ValidationError);
-    });
-
-    it('should throw ValidationError for non-integer maxConcurrentMoves', async () => {
-      await expect(client.rebalanceCluster({ maxConcurrentMoves: 1.5 })).rejects.toThrow(ValidationError);
-    });
-
-    it('should throw ValidationError for non-boolean dryRun', async () => {
-      await expect(client.rebalanceCluster({ dryRun: 'true' })).rejects.toThrow(ValidationError);
-      await expect(client.rebalanceCluster({ dryRun: 1 })).rejects.toThrow(ValidationError);
-    });
-
-    it('should handle null response with defaults', async () => {
-      mockTransport.post.mockResolvedValueOnce(null);
-
-      const result = await client.rebalanceCluster();
-
-      expect(result.operationId).toBe('');
-      expect(result.status).toBe(RebalanceStatus.PENDING);
-      expect(result.startedAt).toBeDefined();
-    });
-  });
-
-  describe('getRebalanceProgress', () => {
-    it('should return rebalance progress', async () => {
-      const mockResponse = {
-        operationId: 'op-123',
-        status: 'IN_PROGRESS',
-        progress: 50,
-        shardsMovedCount: 5,
-        totalShardsToMove: 10,
-        startedAt: '2025-01-15T00:00:00Z',
-        completedAt: null,
-        error: null,
-      };
-      mockTransport.get.mockResolvedValueOnce(mockResponse);
-
-      const result = await client.getRebalanceProgress('op-123');
-
-      expect(mockTransport.get).toHaveBeenCalledWith('/api/v1/cluster/rebalance/op-123');
-      expect(result.operationId).toBe('op-123');
-      expect(result.status).toBe('IN_PROGRESS');
-      expect(result.progress).toBe(50);
-      expect(result.shardsMovedCount).toBe(5);
-      expect(result.totalShardsToMove).toBe(10);
-    });
-
-    it('should URL encode operationId with special characters', async () => {
-      mockTransport.get.mockResolvedValueOnce({});
-
-      await client.getRebalanceProgress('op/123&456');
-
-      expect(mockTransport.get).toHaveBeenCalledWith('/api/v1/cluster/rebalance/op%2F123%26456');
-    });
-
-    it('should throw ValidationError when operationId is missing', async () => {
-      await expect(client.getRebalanceProgress()).rejects.toThrow(ValidationError);
-      await expect(client.getRebalanceProgress('')).rejects.toThrow(ValidationError);
-      await expect(client.getRebalanceProgress(null)).rejects.toThrow(ValidationError);
-    });
-
-    it('should handle completed rebalance', async () => {
-      const mockResponse = {
-        operationId: 'op-123',
-        status: 'COMPLETED',
-        progress: 100,
-        shardsMovedCount: 10,
-        totalShardsToMove: 10,
-        startedAt: '2025-01-15T00:00:00Z',
-        completedAt: '2025-01-15T01:00:00Z',
-        error: null,
-      };
-      mockTransport.get.mockResolvedValueOnce(mockResponse);
-
-      const result = await client.getRebalanceProgress('op-123');
-
-      expect(result.status).toBe('COMPLETED');
-      expect(result.progress).toBe(100);
-      expect(result.completedAt).toBe('2025-01-15T01:00:00Z');
-    });
-
-    it('should handle failed rebalance', async () => {
-      const mockResponse = {
-        operationId: 'op-123',
-        status: 'FAILED',
-        progress: 30,
-        error: 'Node failure during rebalance',
-      };
-      mockTransport.get.mockResolvedValueOnce(mockResponse);
-
-      const result = await client.getRebalanceProgress('op-123');
-
-      expect(result.status).toBe('FAILED');
-      expect(result.error).toBe('Node failure during rebalance');
-    });
-
-    it('should handle null response with defaults', async () => {
-      mockTransport.get.mockResolvedValueOnce(null);
-
-      const result = await client.getRebalanceProgress('op-123');
-
-      expect(result.operationId).toBe('op-123');
-      expect(result.status).toBe(RebalanceStatus.PENDING);
-      expect(result.progress).toBe(0);
-      expect(result.shardsMovedCount).toBe(0);
-      expect(result.totalShardsToMove).toBe(0);
-      expect(result.startedAt).toBeNull();
-      expect(result.completedAt).toBeNull();
-      expect(result.error).toBeNull();
-    });
-  });
-
-  describe('getNodes', () => {
-    it('should return list of nodes', async () => {
-      const mockResponse = {
-        nodes: [
-          { id: 'node-1', name: 'Node 1', address: '192.0.2.1:5000', state: 'HEALTHY' },
-          { id: 'node-2', name: 'Node 2', address: '192.0.2.2:5000', state: 'HEALTHY' },
-          { id: 'node-3', name: 'Node 3', address: '192.0.2.3:5000', state: 'UNHEALTHY' },
-        ],
-      };
-      mockTransport.get.mockResolvedValueOnce(mockResponse);
-
-      const result = await client.getNodes();
-
-      expect(mockTransport.get).toHaveBeenCalledWith('/api/v1/cluster/nodes');
-      expect(result.nodes).toHaveLength(3);
-      expect(result.nodes[0].id).toBe('node-1');
-      expect(result.nodes[0].state).toBe(NodeState.HEALTHY);
-      expect(result.nodes[2].state).toBe(NodeState.UNHEALTHY);
-    });
-
-    it('should parse numeric node states', async () => {
-      const mockResponse = {
-        nodes: [
-          { id: 'node-1', state: 0 },
-          { id: 'node-2', state: 1 },
-          { id: 'node-3', state: 2 },
-          { id: 'node-4', state: 3 },
-          { id: 'node-5', state: 99 },
-        ],
-      };
-      mockTransport.get.mockResolvedValueOnce(mockResponse);
-
-      const result = await client.getNodes();
-
-      expect(result.nodes[0].state).toBe(NodeState.UNKNOWN);
-      expect(result.nodes[1].state).toBe(NodeState.HEALTHY);
-      expect(result.nodes[2].state).toBe(NodeState.UNHEALTHY);
-      expect(result.nodes[3].state).toBe(NodeState.LEAVING);
-      expect(result.nodes[4].state).toBe(NodeState.UNKNOWN);
-    });
-
-    it('should handle string state values', async () => {
-      const mockResponse = {
-        nodes: [
-          { id: 'node-1', state: 'healthy' },
-          { id: 'node-2', state: 'UNHEALTHY' },
-          { id: 'node-3', state: 'leaving' },
-          { id: 'node-4', state: 'invalid' },
-        ],
-      };
-      mockTransport.get.mockResolvedValueOnce(mockResponse);
-
-      const result = await client.getNodes();
-
-      expect(result.nodes[0].state).toBe(NodeState.HEALTHY);
-      expect(result.nodes[1].state).toBe(NodeState.UNHEALTHY);
-      expect(result.nodes[2].state).toBe(NodeState.LEAVING);
-      expect(result.nodes[3].state).toBe(NodeState.UNKNOWN);
-    });
-
-    it('should handle null response with empty nodes', async () => {
-      mockTransport.get.mockResolvedValueOnce(null);
-
-      const result = await client.getNodes();
-
-      expect(result.nodes).toEqual([]);
-    });
-
-    it('should handle response with missing fields', async () => {
-      mockTransport.get.mockResolvedValueOnce({
-        nodes: [{ id: 'node-1' }],
-      });
-
-      const result = await client.getNodes();
-
-      expect(result.nodes[0]).toEqual({
-        id: 'node-1',
-        name: '',
-        address: '',
-        state: NodeState.UNKNOWN,
-      });
-    });
-
-    it('should handle node with explicit null fields', async () => {
-      mockTransport.get.mockResolvedValueOnce({
-        nodes: [{ id: null, name: null, address: null, state: null }],
-      });
-
-      const result = await client.getNodes();
-
-      expect(result.nodes[0]).toEqual({
-        id: '',
-        name: '',
-        address: '',
-        state: NodeState.UNKNOWN,
-      });
-    });
-  });
-
-  describe('getShards', () => {
-    it('should return list of shards', async () => {
-      const mockResponse = {
-        shards: [
-          { shardId: 1, leaderId: 'node-1', replicas: ['node-1', 'node-2', 'node-3'], size: 1024 },
-          { shardId: 2, leaderId: 'node-2', replicas: ['node-2', 'node-3', 'node-1'], size: 2048 },
-        ],
-      };
-      mockTransport.get.mockResolvedValueOnce(mockResponse);
-
-      const result = await client.getShards();
-
-      expect(mockTransport.get).toHaveBeenCalledWith('/api/v1/cluster/shards');
-      expect(result.shards).toHaveLength(2);
-      expect(result.shards[0].shardId).toBe(1);
-      expect(result.shards[0].leaderId).toBe('node-1');
-      expect(result.shards[0].replicas).toEqual(['node-1', 'node-2', 'node-3']);
-      expect(result.shards[0].size).toBe(1024);
-    });
-
-    it('should handle null response with empty shards', async () => {
-      mockTransport.get.mockResolvedValueOnce(null);
-
-      const result = await client.getShards();
-
-      expect(result.shards).toEqual([]);
-    });
-
-    it('should handle response with missing fields', async () => {
-      mockTransport.get.mockResolvedValueOnce({
-        shards: [{ shardId: 1 }],
-      });
-
-      const result = await client.getShards();
-
-      expect(result.shards[0]).toEqual({
-        shardId: 1,
-        leaderId: '',
-        replicas: [],
-        size: 0,
-      });
-    });
-
-    it('should handle shard with explicit null fields', async () => {
-      mockTransport.get.mockResolvedValueOnce({
-        shards: [{ shardId: null, leaderId: null, replicas: null, size: null }],
-      });
-
-      const result = await client.getShards();
-
-      expect(result.shards[0]).toEqual({
-        shardId: 0,
-        leaderId: '',
-        replicas: [],
-        size: 0,
-      });
-    });
-  });
-
-  describe('Exported enums', () => {
-    it('should export NodeState enum', () => {
-      expect(NodeState.UNKNOWN).toBe('UNKNOWN');
-      expect(NodeState.HEALTHY).toBe('HEALTHY');
-      expect(NodeState.UNHEALTHY).toBe('UNHEALTHY');
-      expect(NodeState.LEAVING).toBe('LEAVING');
-    });
-
-    it('should export RebalanceStrategy enum', () => {
-      expect(RebalanceStrategy.EVEN).toBe('EVEN');
-      expect(RebalanceStrategy.DATA_SIZE).toBe('DATA_SIZE');
-      expect(RebalanceStrategy.LOAD).toBe('LOAD');
-    });
-
-    it('should export RebalanceStatus enum', () => {
-      expect(RebalanceStatus.PENDING).toBe('PENDING');
-      expect(RebalanceStatus.IN_PROGRESS).toBe('IN_PROGRESS');
-      expect(RebalanceStatus.COMPLETED).toBe('COMPLETED');
-      expect(RebalanceStatus.FAILED).toBe('FAILED');
-      expect(RebalanceStatus.CANCELLED).toBe('CANCELLED');
-    });
-
-    it('should have frozen NodeState enum', () => {
-      expect(Object.isFrozen(NodeState)).toBe(true);
-    });
-
-    it('should have frozen RebalanceStrategy enum', () => {
-      expect(Object.isFrozen(RebalanceStrategy)).toBe(true);
-    });
-
-    it('should have frozen RebalanceStatus enum', () => {
-      expect(Object.isFrozen(RebalanceStatus)).toBe(true);
+  describe('ShardHealth', () => {
+    it('should export go-quicraft health values', () => {
+      expect(ShardHealth.HEALTHY).toBe('healthy');
+      expect(ShardHealth.NO_LEADER).toBe('no-leader');
+      expect(ShardHealth.SNAPSHOTTING).toBe('snapshotting');
+      expect(Object.isFrozen(ShardHealth)).toBe(true);
     });
   });
 });

@@ -5,10 +5,18 @@ package quicbaas
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"sync"
 	"testing"
+	"time"
+
+	mcpgo "github.com/mark3labs/mcp-go/mcp"
+	mcpserver "github.com/mark3labs/mcp-go/server"
 
 	qrdbservice "github.com/jeremyhahn/go-qrdb/pkg/service"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
@@ -165,9 +173,10 @@ func TestQRDBCluster_NoTokenNoHeader(t *testing.T) {
 	assertClusterBearer(t, false, nil)
 }
 
-// Over REST go-qrdb's cluster clients send no credentials, so a client with a
-// token gets Unimplemented and the qrdb client is never built.
-func TestQRDBCluster_RESTWithCredentialsRefused(t *testing.T) {
+// A client with credentials that holds no REST or MCP transport gets
+// Unimplemented, and the qrdb client is never built: go-qrdb's own REST
+// cluster client would send the calls without the credentials.
+func TestQRDBCluster_CredentialsWithoutTransportRefused(t *testing.T) {
 	opts := defaultOptions()
 	for _, apply := range []Option{WithREST(), WithAuthToken("t")} {
 		require.NoError(t, apply(opts))
@@ -179,6 +188,115 @@ func TestQRDBCluster_RESTWithCredentialsRefused(t *testing.T) {
 	assert.True(t, sdkerrors.IsUnimplemented(err), "got %v", err)
 	assert.Nil(t, c.qrdb.client, "the qrdb client must not be built")
 	assert.NoError(t, c.qrdb.err)
+}
+
+const qrdbClusterPeersJSON = `{"shards":[{"shard_id":1,"leader_id":2,"peers":[{"replica_id":2,"address":"n2:7000","is_leader":true}]}]}`
+
+// requireClusterMembers checks QRDBCluster returns one client for Membership
+// and Rebalance and that Members reads shard 1 through it.
+func requireClusterMembers(t *testing.T, c Client) {
+	t.Helper()
+	cl, err := c.ClusterMgmt().QRDBCluster()
+	require.NoError(t, err)
+	require.NotNil(t, cl.Membership)
+	require.NotNil(t, cl.Rebalance)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	members, err := cl.Membership.Members(ctx, 1)
+	require.NoError(t, err)
+	require.Len(t, members, 1)
+	assert.Equal(t, uint64(2), members[0].ReplicaID)
+	assert.True(t, members[0].IsLeader)
+}
+
+// Over REST a client with credentials gets the REST transport's cluster
+// client, and its requests carry the bearer.
+func TestQRDBCluster_RESTWithCredentialsSendsBearer(t *testing.T) {
+	var (
+		mu   sync.Mutex
+		auth []string
+	)
+	mux := http.NewServeMux()
+	mux.HandleFunc("/health", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
+	mux.HandleFunc("GET /peers", func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		auth = append(auth, r.Header.Get("Authorization"))
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(qrdbClusterPeersJSON))
+	})
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+
+	c, err := NewClient(srv.URL, WithREST(), WithAuthToken("t-1649"), WithInsecurePlaintextCredentials())
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = c.Close() })
+	requireClusterMembers(t, c)
+
+	mu.Lock()
+	defer mu.Unlock()
+	assert.Equal(t, []string{"Bearer t-1649"}, auth)
+}
+
+// Over QUIC the REST transport's cluster client runs on HTTP/3 and carries
+// the bearer.
+func TestQRDBCluster_QUICWithCredentialsSendsBearer(t *testing.T) {
+	var (
+		mu    sync.Mutex
+		auth  string
+		proto int
+	)
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /health", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
+	mux.HandleFunc("GET /peers", func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		auth, proto = r.Header.Get("Authorization"), r.ProtoMajor
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(qrdbClusterPeersJSON))
+	})
+	cert := h3BarrierTestCert(t)
+	addr := startUDPOnlyHTTP3Server(t, cert, mux)
+	roots := x509.NewCertPool()
+	roots.AddCert(cert.Leaf)
+	c, err := NewClient(addr,
+		WithQUIC(),
+		WithTLSConfig(&tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS13}),
+		WithAuthToken("t-1649"),
+		WithTimeout(5*time.Second),
+	)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = c.Close() })
+	requireClusterMembers(t, c)
+
+	mu.Lock()
+	defer mu.Unlock()
+	assert.Equal(t, "Bearer t-1649", auth)
+	assert.Equal(t, 3, proto, "request protocol major version")
+}
+
+// Over MCP a client with credentials gets the MCP transport's cluster
+// client: the server refuses every request without the bearer.
+func TestQRDBCluster_MCPWithCredentialsSendsToken(t *testing.T) {
+	const token = "t-1649"
+	srv := mcpserver.NewMCPServer("qrdb-cluster", "1.0.0")
+	srv.AddTool(mcpgo.NewTool("qrdb_peers"), func(context.Context, mcpgo.CallToolRequest) (*mcpgo.CallToolResult, error) {
+		return mcpgo.NewToolResultText(`{"Shards":[{"ShardID":1,"LeaderID":2,"Peers":[{"ReplicaID":2,"Address":"n2:7000","IsLeader":true}]}]}`), nil
+	})
+	h := mcpserver.NewStreamableHTTPServer(srv)
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer "+token {
+			http.Error(w, "unauthenticated", http.StatusUnauthorized)
+			return
+		}
+		h.ServeHTTP(w, r)
+	}))
+	t.Cleanup(ts.Close)
+
+	c, err := NewClient(ts.URL, WithMCP(), WithAuthToken(token), WithInsecurePlaintextCredentials())
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = c.Close() })
+	requireClusterMembers(t, c)
 }
 
 // After Close, QRDBCluster returns the closed error qrdbClient gives.

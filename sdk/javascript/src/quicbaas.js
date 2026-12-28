@@ -15,7 +15,7 @@ import BatchClient from './clients/batch.js';
 import TransactionClient, { CompareTarget, CompareResult, TxnOpType } from './clients/transaction.js';
 import QueryClient, { Operator } from './clients/query.js';
 import AuthClient from './clients/auth.js';
-import ClusterClient, { NodeState, RebalanceStrategy, RebalanceStatus } from './clients/cluster.js';
+import ClusterClient, { ShardHealth } from './clients/cluster.js';
 import HealthClient, { HealthStatus } from './clients/health.js';
 import OperationsClient, { MigrationStatus, UpgradeStatus, ReplaceNodeStatus } from './clients/operations.js';
 import KMSClient, { KeyAlgorithm, KeyStatus, KeyUsage } from './clients/kms.js';
@@ -524,9 +524,7 @@ export {
   Operator,
 
   // Cluster
-  NodeState,
-  RebalanceStrategy,
-  RebalanceStatus,
+  ShardHealth,
   HealthStatus,
   MigrationStatus,
   UpgradeStatus,
