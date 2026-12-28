@@ -867,6 +867,15 @@ func (s *Server) HandleOrchestratorStartJob(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
+	// A workflow file is a path on the daemon's own filesystem: a network
+	// caller may not name one, and its load errors would describe that
+	// filesystem to the caller. Register the workflow and start the job by
+	// workflow_name.
+	if req.WorkflowFile != "" {
+		RespondBadRequest(w, r, "workflow_file is not accepted over REST; register the workflow with POST /api/v1/orchestrator/workflows and pass workflow_name")
+		return
+	}
+
 	if req.TenantID == "" {
 		req.TenantID = r.URL.Query().Get("tenant_id")
 	}
@@ -2135,14 +2144,21 @@ func (s *Server) HandleOrchestratorCreateWorkflow(w http.ResponseWriter, r *http
 	// Name in the URL body takes precedence over the embedded definition name.
 	req.Definition.Name = req.Name
 
-	// The body's tenant_id wins; otherwise derive the tenant exactly as every
-	// other orchestrator handler does (query, then token claim, then system).
+	// The body's tenant_id names the target when present, otherwise the query
+	// does; either way it is resolved against the caller exactly as every
+	// other orchestrator handler resolves its target (tenantctx.Target), so a
+	// caller registers workflows only in a tenant it may act for.
 	ctx, _, tenantOK := resolveOrchestratorTenant(w, r)
 	if !tenantOK {
 		return
 	}
 	if req.TenantID != "" {
-		ctx = orchestration.ContextWithTenant(r.Context(), req.TenantID)
+		bodyCtx, tenantID, err := tenantctx.ContextForTarget(r.Context(), "rest.Orchestrator", req.TenantID)
+		if err != nil {
+			RespondError(w, r, http.StatusForbidden, err)
+			return
+		}
+		ctx = orchestration.ContextWithTenant(bodyCtx, tenantID)
 	}
 
 	if err := agentSvc.RegisterWorkflow(ctx, req.Definition); err != nil {

@@ -662,7 +662,7 @@ receivers:
           # Require client certificates
           # Options: NoClientCert, RequestClientCert, RequireAnyClientCert,
           #          VerifyClientCertIfGiven, RequireAndVerifyClientCert
-          min_version: "1.2"
+          min_version: "1.3"
 
 exporters:
   jaeger:
@@ -683,7 +683,7 @@ service:
 
 | Practice | Description |
 |----------|-------------|
-| Use TLS 1.2+ | QuicBaaS enforces TLS 1.2 as minimum version |
+| Use TLS 1.3 | Every QuicBaaS connection is TLS 1.3; the collector must accept it |
 | Rotate certificates | Implement certificate rotation before expiry |
 | Avoid InsecureSkipVerify | Only use for development/testing |
 | Use strong ciphers | Default cipher suites are production-ready |
