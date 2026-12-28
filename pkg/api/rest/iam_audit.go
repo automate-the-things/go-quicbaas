@@ -77,19 +77,26 @@ func (h *IAMHandler) ListAuditEvents(w http.ResponseWriter, r *http.Request) {
 		filter.ResourceID = resourceID
 	}
 
-	// Parse time range
+	// Parse time range. A bound that cannot be read is refused: dropping it
+	// would answer for more time than the caller asked about.
 	if startTime := r.URL.Query().Get("start_time"); startTime != "" {
 		t, err := time.Parse(time.RFC3339, startTime)
-		if err == nil {
-			filter.StartTime = &t
+		if err != nil {
+			RespondIAMError(w, r, http.StatusBadRequest,
+				NewIAMAPIError(ErrBadRequest, "start_time must be an RFC 3339 timestamp"))
+			return
 		}
+		filter.StartTime = &t
 	}
 
 	if endTime := r.URL.Query().Get("end_time"); endTime != "" {
 		t, err := time.Parse(time.RFC3339, endTime)
-		if err == nil {
-			filter.EndTime = &t
+		if err != nil {
+			RespondIAMError(w, r, http.StatusBadRequest,
+				NewIAMAPIError(ErrBadRequest, "end_time must be an RFC 3339 timestamp"))
+			return
 		}
+		filter.EndTime = &t
 	}
 
 	// Parse pagination
