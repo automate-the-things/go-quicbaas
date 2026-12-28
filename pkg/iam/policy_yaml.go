@@ -47,6 +47,22 @@ func checkPolicyAPIVersion(apiVersion string) error {
 	}
 }
 
+// storedPolicyAPIVersion returns the policy name for the apiVersion of a
+// stored record. Records written before the names were checked carry another
+// one ("v1", "iam/v1", or a name under quicbaas.io) and it never changed what
+// the policy decides, so the record is read under the name used now: its rules
+// keep applying and its next write is not refused for its header.
+func storedPolicyAPIVersion(apiVersion string) string {
+	switch apiVersion {
+	case PolicyYAMLAPIVersion, PolicyABACAPIVersion:
+		return apiVersion
+	case "abac.quicbaas.io/v1":
+		return PolicyABACAPIVersion
+	default:
+		return PolicyYAMLAPIVersion
+	}
+}
+
 // PolicyYAMLError reports a policy YAML document that does not parse.
 type PolicyYAMLError struct {
 	Err error

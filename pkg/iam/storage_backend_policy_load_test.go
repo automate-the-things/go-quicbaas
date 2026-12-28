@@ -2,6 +2,7 @@ package iam
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -130,6 +131,51 @@ func TestBackendStorage_StoredPolicyJSONLoadsWhole(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, listed, 1)
 	assert.Equal(t, wantStoredPolicy(), listed[0])
+}
+
+// TestBackendStorage_EarlierAPIVersionIsReadUnderTheCurrentName pins the
+// upgrade of a stored policy: a record under an earlier apiVersion loads whole
+// under the current name, unflagged, passes validation, and the next write of
+// what was read stores the current name.
+func TestBackendStorage_EarlierAPIVersionIsReadUnderTheCurrentName(t *testing.T) {
+	t.Parallel()
+	for stored, current := range map[string]string{
+		"iam.quicbaas.io/v1":  PolicyYAMLAPIVersion,
+		"quicbaas.io/v1":      PolicyYAMLAPIVersion,
+		"iam/v1":              PolicyYAMLAPIVersion,
+		"v1":                  PolicyYAMLAPIVersion,
+		"other/v1":            PolicyYAMLAPIVersion,
+		"abac.quicbaas.io/v1": PolicyABACAPIVersion,
+		PolicyABACAPIVersion:  PolicyABACAPIVersion,
+	} {
+		t.Run(stored, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			kv := newMockKVStore()
+			storage := NewBackendStorage(kv)
+			key := policyKey("t-stored", "stored-eng")
+			record := strings.Replace(storedPolicyJSON, PolicyYAMLAPIVersion, stored, 1)
+			require.Contains(t, record, `"`+stored+`"`)
+			require.NoError(t, kv.Put(ctx, key, []byte(record)))
+			want := wantStoredPolicy()
+			want.APIVersion = current
+
+			got, err := storage.GetPolicy(ctx, "t-stored", "stored-eng")
+			require.NoError(t, err)
+			assert.Equal(t, want, got)
+			listed, err := storage.ListPolicies(ctx, "t-stored", ListOptions{})
+			require.NoError(t, err)
+			assert.Equal(t, []*Policy{want}, listed)
+
+			engine := NewPolicyEngine(PolicyEngineOptions{Storage: storage})
+			got.Metadata.Description = "relabelled"
+			require.NoError(t, engine.UpdatePolicy(ctx, "t-stored", got))
+			written, err := kv.Get(ctx, key)
+			require.NoError(t, err)
+			assert.Contains(t, string(written), `"apiVersion":"`+current+`"`)
+			assert.Contains(t, string(written), `"deny-delete"`, "the rewrite must keep the rules")
+		})
+	}
 }
 
 // TestBackendStorage_StoredPolicyUnknownKeysNotApplied pins the fail-closed

@@ -111,8 +111,7 @@ rules:
 	assert.Equal(t, storedPB.Description, resp.Description)
 }
 
-// The document an update sends supplies the stored apiVersion, so a record
-// stored under a retired name is corrected by sending its document again.
+// The document an update sends supplies the stored apiVersion.
 func TestGRPC_UpdatePolicyDocumentSuppliesTheAPIVersion(t *testing.T) {
 	t.Parallel()
 	server := newPolicyGRPCStack(t, "header-update")

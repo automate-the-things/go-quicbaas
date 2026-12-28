@@ -17,7 +17,8 @@ var jsonUnmarshalerType = reflect.TypeOf((*json.Unmarshaler)(nil)).Elem()
 
 // decodeStoredPolicy decodes a stored policy record strictly: a key no
 // policy field takes, trailing data, or a record that is not a policy
-// document is refused with a StoredPolicyDecodeError naming the record.
+// document is refused with a StoredPolicyDecodeError naming the record. A
+// record stored under an earlier apiVersion is read under the current one.
 func decodeStoredPolicy(tenantID, name string, data []byte) (*Policy, *StoredPolicyDecodeError) {
 	var policy Policy
 	decoder := json.NewDecoder(bytes.NewReader(data))
@@ -29,6 +30,7 @@ func decodeStoredPolicy(tenantID, name string, data []byte) (*Policy, *StoredPol
 		}
 	}
 	if err == nil {
+		policy.APIVersion = storedPolicyAPIVersion(policy.APIVersion)
 		return &policy, nil
 	}
 	return nil, &StoredPolicyDecodeError{

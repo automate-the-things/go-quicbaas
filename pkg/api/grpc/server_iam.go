@@ -1433,8 +1433,8 @@ func (s *IAMServer) UpdatePolicy(ctx context.Context, req *iampb.UpdatePolicyReq
 		if err := iam.CheckPolicyName(parsed, req.PolicyName); err != nil {
 			return nil, convertIAMError(err)
 		}
-		// The document supplies the header, as on REST, so a record stored
-		// under another apiVersion is corrected by sending its document.
+		// The document supplies the header, as on REST, so an apiVersion
+		// that is not a policy name is refused.
 		policy.APIVersion = parsed.APIVersion
 		policy.Kind = parsed.Kind
 		policy.Spec = parsed.Spec
