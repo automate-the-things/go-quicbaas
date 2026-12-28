@@ -223,7 +223,7 @@ func (r *ToolRegistry) registerKMSOpTools() {
 }
 
 func (r *ToolRegistry) executeKMSEncrypt(ctx context.Context, args map[string]interface{}) (interface{}, error) {
-	cryptoSvc, err := r.cryptoService()
+	cryptoSvc, err := r.getCryptoService()
 	if err != nil {
 		return nil, err
 	}
@@ -254,24 +254,20 @@ func (r *ToolRegistry) executeKMSEncrypt(ctx context.Context, args map[string]in
 		}
 	}
 
-	resp, err := cryptoSvc.Encrypt(ctx, &service.EncryptRequest{
-		KeyID:     keyID,
-		Plaintext: plaintext,
-		Context:   aad,
-	})
+	resp, err := cryptoSvc.Encrypt(ctx, &service.EncryptRequest{KeyID: keyID, Plaintext: plaintext, Context: aad})
 	if err != nil {
 		return nil, err
 	}
 
 	return marshalResult(map[string]interface{}{
-		"key_id":     keyID,
+		"key_id":     resp.KeyID,
 		"ciphertext": base64.StdEncoding.EncodeToString(resp.Ciphertext),
-		"timestamp":  time.Now().Unix(),
+		"timestamp":  resp.Timestamp.Unix(),
 	})
 }
 
 func (r *ToolRegistry) executeKMSDecrypt(ctx context.Context, args map[string]interface{}) (interface{}, error) {
-	cryptoSvc, err := r.cryptoService()
+	cryptoSvc, err := r.getCryptoService()
 	if err != nil {
 		return nil, err
 	}
@@ -301,19 +297,15 @@ func (r *ToolRegistry) executeKMSDecrypt(ctx context.Context, args map[string]in
 		}
 	}
 
-	resp, err := cryptoSvc.Decrypt(ctx, &service.DecryptRequest{
-		KeyID:      keyID,
-		Ciphertext: ciphertext,
-		Context:    aad,
-	})
+	resp, err := cryptoSvc.Decrypt(ctx, &service.DecryptRequest{KeyID: keyID, Ciphertext: ciphertext, Context: aad})
 	if err != nil {
 		return nil, err
 	}
 
 	return marshalResult(map[string]interface{}{
-		"key_id":    keyID,
+		"key_id":    resp.KeyID,
 		"plaintext": base64.StdEncoding.EncodeToString(resp.Plaintext),
-		"timestamp": time.Now().Unix(),
+		"timestamp": resp.Timestamp.Unix(),
 	})
 }
 
@@ -385,11 +377,11 @@ func (r *ToolRegistry) executeKMSKeyVersions(ctx context.Context, args map[strin
 	}
 
 	return marshalResult(map[string]interface{}{
-		"key_id":      keyID,
+		"key_id":      resp.KeyID,
 		"versions":    versions,
 		"has_more":    resp.HasMore,
 		"next_cursor": resp.NextCursor,
-		"timestamp":   time.Now().Unix(),
+		"timestamp":   resp.Timestamp.Unix(),
 	})
 }
 
@@ -410,26 +402,27 @@ func (r *ToolRegistry) executeKMSKeyStatusUpdate(ctx context.Context, args map[s
 	}
 
 	// The version names what is updated, so one that cannot be read is refused.
-	version, err := uint64Arg(args, "version")
-	if err != nil {
-		return nil, newIntArgError("version", err)
+	ints := newIntArgReader(args)
+	version := ints.Uint64("version")
+	if err := ints.Err(); err != nil {
+		return nil, err
 	}
-	if _, err := kmsSvc.UpdateKeyStatus(ctx, &service.UpdateKeyStatusRequest{
+
+	resp, err := kmsSvc.UpdateKeyStatus(ctx, &service.UpdateKeyStatusRequest{
 		KeyID:   keyID,
 		Version: version,
 		Status:  service.KeyStatus(status),
 		Reason:  getString(args, "reason"),
-	}); err != nil {
+	})
+	if err != nil {
 		return nil, err
 	}
 
-	now := time.Now()
-
 	return marshalResult(map[string]interface{}{
-		"key_id":    keyID,
-		"version":   version,
-		"status":    status,
-		"timestamp": now.Unix(),
+		"key_id":    resp.KeyID,
+		"version":   resp.Version,
+		"status":    string(resp.Status),
+		"timestamp": resp.Timestamp.Unix(),
 	})
 }
 

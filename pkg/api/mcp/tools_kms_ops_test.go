@@ -26,6 +26,7 @@ import (
 
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 
+	api "github.com/jeremyhahn/go-quicbaas/pkg/api"
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
 	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
@@ -44,6 +45,8 @@ type testKMSService struct {
 	listKeyVersionsErr  error
 	updateKeyStatusResp *service.UpdateKeyStatusResponse
 	updateKeyStatusErr  error
+	listKeyVersionsReq  *service.ListKeyVersionsRequest
+	updateKeyStatusReq  *service.UpdateKeyStatusRequest
 	importKeyReq        *service.ImportKeyRequest
 	importKeyResp       *service.ImportKeyResponse
 	unwrapKeyReq        *service.UnwrapKeyRequest
@@ -94,6 +97,7 @@ func (s *testKMSService) UpdateKeyMetadata(_ context.Context, _ *service.UpdateK
 }
 
 func (s *testKMSService) UpdateKeyStatus(_ context.Context, req *service.UpdateKeyStatusRequest) (*service.UpdateKeyStatusResponse, error) {
+	s.updateKeyStatusReq = req
 	if s.updateKeyStatusErr != nil {
 		return nil, s.updateKeyStatusErr
 	}
@@ -110,6 +114,7 @@ func (s *testKMSService) UpdateKeyStatus(_ context.Context, req *service.UpdateK
 }
 
 func (s *testKMSService) ListKeyVersions(_ context.Context, req *service.ListKeyVersionsRequest) (*service.ListKeyVersionsResponse, error) {
+	s.listKeyVersionsReq = req
 	if s.listKeyVersionsErr != nil {
 		return nil, s.listKeyVersionsErr
 	}
@@ -500,6 +505,84 @@ func newTestQuicBaaSWithKMSOps() *testQuicBaaSWithKMSOps {
 	}
 }
 
+// callCountingKMSManager counts the calls the KMS tools could make to the
+// manager. A call to any other method panics on the nil embedded interface.
+type callCountingKMSManager struct {
+	interfaces.KMSManager
+	calls int
+}
+
+func (m *callCountingKMSManager) Encrypt(context.Context, string, []byte, []byte) ([]byte, error) {
+	m.calls++
+	return []byte("encrypted-data"), nil
+}
+
+func (m *callCountingKMSManager) Decrypt(context.Context, string, []byte, []byte) ([]byte, error) {
+	m.calls++
+	return []byte("decrypted-data"), nil
+}
+
+func (m *callCountingKMSManager) GetKey(_ context.Context, keyID string) (interface{}, error) {
+	m.calls++
+	return &kms.KeyMetadata{KeyID: keyID, State: kms.KeyStateEnabled, Version: 1}, nil
+}
+
+func (m *callCountingKMSManager) EnableKey(context.Context, string) error {
+	m.calls++
+	return nil
+}
+
+func (m *callCountingKMSManager) DisableKey(context.Context, string) error {
+	m.calls++
+	return nil
+}
+
+// TestKMSToolsUnavailableWithoutServices proves that the encrypt, decrypt,
+// key versions and key status tools answer unavailable on a service that has
+// a KMS manager and neither a KMS nor a crypto service, and that they never
+// call the manager.
+func TestKMSToolsUnavailableWithoutServices(t *testing.T) {
+	log, err := logger.New(logger.LogConfig{
+		Level:     "error",
+		Format:    "json",
+		Output:    "stdout",
+		Component: "mcp-test",
+	})
+	require.NoError(t, err)
+
+	tests := []struct {
+		name    string
+		tool    string
+		args    map[string]interface{}
+		service string
+	}{
+		{"encrypt", "quicbaas_kms_encrypt", map[string]interface{}{"key_id": "test-key", "plaintext": "aGVsbG8="}, "crypto"},
+		{"decrypt", "quicbaas_kms_decrypt", map[string]interface{}{"key_id": "test-key", "ciphertext": "aGVsbG8="}, "crypto"},
+		{"versions", "quicbaas_kms_key_versions", map[string]interface{}{"key_id": "test-key"}, "KMS"},
+		{"enable", "quicbaas_kms_key_status_update", map[string]interface{}{"key_id": "test-key", "status": "enabled"}, "KMS"},
+		{"disable", "quicbaas_kms_key_status_update", map[string]interface{}{"key_id": "test-key", "status": "disabled"}, "KMS"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			manager := &callCountingKMSManager{}
+			registry := NewToolRegistry(&testQuicBaaSWithKMSOps{
+				MockQuicBaaS: &MockQuicBaaS{},
+				kmsManager:   manager,
+			}, log)
+
+			_, err := registry.ExecuteTool(context.Background(), tt.tool, tt.args)
+
+			assert.Zero(t, manager.calls, "%s called the KMS manager", tt.tool)
+			var unavailable *api.ServiceUnavailableError
+			require.ErrorAs(t, err, &unavailable)
+			assert.Equal(t, tt.service, unavailable.Service)
+			var qbErr *dberrors.QBError
+			require.ErrorAs(t, err, &qbErr)
+			assert.Equal(t, dberrors.ErrUnavailable, qbErr.Code)
+		})
+	}
+}
+
 func TestKMSOpTools_Registration(t *testing.T) {
 	log, err := logger.New(logger.LogConfig{
 		Level:     "error",
@@ -653,6 +736,40 @@ func TestExecuteKMSKeyVersions_LimitBounds(t *testing.T) {
 	result, err := registry.ExecuteTool(context.Background(), "quicbaas_kms_key_versions", args)
 	require.NoError(t, err)
 	require.NotNil(t, result)
+	require.NotNil(t, mockSvc.kmsSvc.listKeyVersionsReq)
+	assert.Equal(t, kmsListKeysMaxLimit, mockSvc.kmsSvc.listKeyVersionsReq.Limit)
+}
+
+// TestExecuteKMSKeyStatusUpdate_UnreadableVersion proves that a version that
+// cannot be read is refused: read as 0 it would change the whole key.
+func TestExecuteKMSKeyStatusUpdate_UnreadableVersion(t *testing.T) {
+	log, err := logger.New(logger.LogConfig{
+		Level:     "error",
+		Format:    "json",
+		Output:    "stdout",
+		Component: "mcp-test",
+	})
+	require.NoError(t, err)
+
+	for name, version := range map[string]interface{}{
+		"negative":     float64(-1),
+		"out of range": float64(1 << 63 * 2),
+		"not a number": "abc",
+	} {
+		t.Run(name, func(t *testing.T) {
+			mockSvc := newTestQuicBaaSWithKMSOps()
+			registry := NewToolRegistry(mockSvc, log)
+
+			_, err := registry.ExecuteTool(context.Background(), "quicbaas_kms_key_status_update", map[string]interface{}{
+				"key_id":  "test-key",
+				"status":  "disabled",
+				"version": version,
+			})
+
+			require.ErrorContains(t, err, "version")
+			assert.Nil(t, mockSvc.kmsSvc.updateKeyStatusReq, "the key service was called")
+		})
+	}
 }
 
 func TestExecuteKMSKeyStatusUpdate_Success(t *testing.T) {
@@ -726,7 +843,7 @@ func TestExecuteKMSBackendStatus_Success(t *testing.T) {
 	assert.Equal(t, "healthy", resultMap["status"])
 }
 
-func TestExecuteKMSEncrypt_NilCryptoService(t *testing.T) {
+func TestExecuteKMSEncrypt_NilServices(t *testing.T) {
 	log, err := logger.New(logger.LogConfig{
 		Level:     "error",
 		Format:    "json",
@@ -737,9 +854,6 @@ func TestExecuteKMSEncrypt_NilCryptoService(t *testing.T) {
 
 	mockSvc := &testQuicBaaSWithKMSOps{
 		MockQuicBaaS: &MockQuicBaaS{},
-		kmsSvc:       &testKMSService{},
-		cryptoSvc:    nil,
-		kmsManager:   &testKMSManagerForOps{},
 	}
 	registry := NewToolRegistry(mockSvc, log)
 
@@ -753,7 +867,7 @@ func TestExecuteKMSEncrypt_NilCryptoService(t *testing.T) {
 	assert.Contains(t, err.Error(), "crypto service not available")
 }
 
-func TestExecuteKMSDecrypt_NilCryptoService(t *testing.T) {
+func TestExecuteKMSDecrypt_NilServices(t *testing.T) {
 	log, err := logger.New(logger.LogConfig{
 		Level:     "error",
 		Format:    "json",
@@ -764,9 +878,6 @@ func TestExecuteKMSDecrypt_NilCryptoService(t *testing.T) {
 
 	mockSvc := &testQuicBaaSWithKMSOps{
 		MockQuicBaaS: &MockQuicBaaS{},
-		kmsSvc:       &testKMSService{},
-		cryptoSvc:    nil,
-		kmsManager:   &testKMSManagerForOps{},
 	}
 	registry := NewToolRegistry(mockSvc, log)
 
@@ -802,7 +913,7 @@ func TestExecuteKMSBackendTest_NilKMSManager(t *testing.T) {
 	assert.Contains(t, err.Error(), "KMS manager not available")
 }
 
-func TestExecuteKMSKeyVersions_NilKMSService(t *testing.T) {
+func TestExecuteKMSKeyVersions_NilServices(t *testing.T) {
 	log, err := logger.New(logger.LogConfig{
 		Level:     "error",
 		Format:    "json",
@@ -813,9 +924,6 @@ func TestExecuteKMSKeyVersions_NilKMSService(t *testing.T) {
 
 	mockSvc := &testQuicBaaSWithKMSOps{
 		MockQuicBaaS: &MockQuicBaaS{},
-		kmsSvc:       nil,
-		cryptoSvc:    &testCryptoService{},
-		kmsManager:   &testKMSManagerForOps{},
 	}
 	registry := NewToolRegistry(mockSvc, log)
 
@@ -828,7 +936,7 @@ func TestExecuteKMSKeyVersions_NilKMSService(t *testing.T) {
 	assert.Contains(t, err.Error(), "KMS service not available")
 }
 
-func TestExecuteKMSKeyStatusUpdate_NilKMSService(t *testing.T) {
+func TestExecuteKMSKeyStatusUpdate_NilServices(t *testing.T) {
 	log, err := logger.New(logger.LogConfig{
 		Level:     "error",
 		Format:    "json",
@@ -839,9 +947,6 @@ func TestExecuteKMSKeyStatusUpdate_NilKMSService(t *testing.T) {
 
 	mockSvc := &testQuicBaaSWithKMSOps{
 		MockQuicBaaS: &MockQuicBaaS{},
-		kmsSvc:       nil,
-		cryptoSvc:    &testCryptoService{},
-		kmsManager:   &testKMSManagerForOps{},
 	}
 	registry := NewToolRegistry(mockSvc, log)
 
