@@ -25,6 +25,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	"github.com/jeremyhahn/go-quicbaas/pkg/shards"
 )
@@ -98,25 +99,21 @@ func (s *Server) HandleReplaceNode(w http.ResponseWriter, r *http.Request) {
 
 	// The request names the platform shard, as the gRPC ReplaceNode handler's
 	// does; the replacement's member identity goes with it.
-	shardID := shards.PlatformShardID
-	serviceResp, err := s.service.ReplaceNode(ctx, &service.ReplaceNodeRequest{
-		ShardID:    shardID,
+	// The service refuses every node replacement, so the handler has no
+	// success answer: a reply without an error is refused the same way, and
+	// never reads as a replaced node.
+	_, err = s.service.ReplaceNode(ctx, &service.ReplaceNodeRequest{
+		ShardID:    shards.PlatformShardID,
 		OldNodeID:  failedNodeID,
 		NewNodeID:  req.ReplacementNodeID,
 		NewAddress: req.ReplacementAddress,
 		Identity:   req.ReplacementIdentity,
 	})
-	if err != nil {
-		s.handleServiceError(w, r, err)
-		return
+	if err == nil {
+		err = service.NewError(errors.ErrNotImplemented, "rest.ReplaceNode",
+			"node replacement is not implemented and the membership was not changed")
 	}
-
-	RespondJSON(w, r, http.StatusOK, ReplaceNodeResponse{
-		Success:        serviceResp.JobID != "",
-		Message:        serviceResp.Status,
-		AffectedShards: []uint64{shardID},
-		Timestamp:      time.Now(),
-	})
+	s.handleServiceError(w, r, err)
 }
 
 // validMemberIdentity reports whether id is a Raft member identity of the
