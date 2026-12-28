@@ -4818,9 +4818,18 @@ export class RestCeremonyClient {
         });
     }
 }
-// ---------------------------------------------------------------------------
-// RestClusterClient — go-qrdb's membership routes and /api/v1/cluster/migrate.
-// ---------------------------------------------------------------------------
+// requireMembershipOk returns the reply of a membership change that reports
+// success. A missing reply and any status other than ok throw: a change that
+// did not happen must not read as done.
+function requireMembershipOk(call, reply) {
+    if (reply?.status === 'ok') {
+        return { ...reply, status: reply.status };
+    }
+    const reason = reply?.message ||
+        reply?.error ||
+        (reply?.status ? `status ${reply.status}` : 'the reply has no status');
+    throw new APIError(200, `${call} did not report success: ${reason}`);
+}
 // RestClusterClient implements ClusterClient. Every call goes through the
 // shared FetchHelper, so the bearer token is attached (a raw fetch() would
 // omit it and 401).
@@ -4851,17 +4860,19 @@ export class RestClusterClient {
     }
     // Maps to POST /membership/add.
     async addMember(req) {
-        return this.http.fetchJSON('/membership/add', {
+        const resp = await this.http.fetchJSON('/membership/add', {
             method: 'POST',
             body: JSON.stringify(req),
         });
+        return requireMembershipOk('addMember', resp);
     }
     // Maps to POST /membership/remove.
     async removeMember(req) {
-        return this.http.fetchJSON('/membership/remove', {
+        const resp = await this.http.fetchJSON('/membership/remove', {
             method: 'POST',
             body: JSON.stringify(req),
         });
+        return requireMembershipOk('removeMember', resp);
     }
     // Maps to POST /api/v1/cluster/migrate/.
     async startMigration(req) {

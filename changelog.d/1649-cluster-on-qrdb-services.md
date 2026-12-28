@@ -16,6 +16,14 @@
   `WithMCPCredentials` first. Before this, a client with credentials on these
   transports got Unimplemented. On these transports the members carry no API
   endpoints, so `LeaderEndpoint` returns an endpoint-unknown error.
+- **Breaking:** node replacement is refused as not implemented:
+  `PUT /api/v1/cluster/nodes/{nodeId}/replace` answers 501, gRPC `ReplaceNode`
+  answers `Unimplemented`, and the MCP tool `quicbaas_replace_node` and the
+  embedded Go SDK return an error. Add the new member and then remove the old
+  one with the membership calls, on every shard the old node holds (#1649).
+- JavaScript and TypeScript SDK: `addNode`, `removeNode`, `addMember` and
+  `removeMember` throw unless the reply's status is `ok`. The JavaScript
+  cluster client throws for an ID above 2^53 - 1 instead of changing it.
 
 ### Removed
 
@@ -24,9 +32,13 @@
   calls, the REST cluster status, shards, leader, nodes and rebalance routes,
   and the MCP cluster tools. go-qrdb's cluster, membership and rebalance
   services replace them.
-- TypeScript SDK: `cluster` loses `listNodes`, `leader`, `shardLeader`,
-  `startRebalance`, `rebalanceStatus` and `rebalancePlan`. JavaScript SDK:
-  the cluster client loses `getNodes`, `getShards`, `rebalanceCluster` and
-  `getRebalanceProgress`. Both read and change membership through go-qrdb's
-  node routes (`/status`, `/peers`, `/admin/topology`, `/membership/add` and
-  `/membership/remove`).
+- **Breaking:** the TypeScript SDK's `cluster` client loses `listNodes`,
+  `leader`, `shardLeader`, `startRebalance`, `rebalanceStatus` and
+  `rebalancePlan`. Use `peers()` for the members and leaders, `status()` and
+  `topology()` for the node and its shards, and `addMember()` and
+  `removeMember()` to change membership.
+- **Breaking:** the JavaScript SDK's cluster client loses `getNodes`,
+  `getShards`, `rebalanceCluster` and `getRebalanceProgress`. Use `getPeers()`
+  for the members, and `clusterStatus()` and `getTopology()` for the shards.
+- Neither SDK has a rebalance call any more. Use `quicbaas rebalance`, the Go
+  SDK's `ClusterMgmt().QRDBCluster()` or go-qrdb's `/v1/rebalance` routes.

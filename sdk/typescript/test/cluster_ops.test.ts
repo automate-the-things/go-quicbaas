@@ -115,6 +115,17 @@ describe('RestClusterClient membership through go-qrdb routes', () => {
     expect(res.shards[1].peers).toEqual([]);
   });
 
+  it('hands on an id above 2^53 exactly, as its decimal string', async () => {
+    const id = '9007199254740993'; // 2^53 + 1
+    const text = `{"shards":[{"shard_id":1,"leader_id":${id},"nodes":{"${id}":"n1:7000"},"peers":[{"replica_id":${id}}]}]}`;
+    fetchMock.mockResolvedValue({ ok: true, status: 200, statusText: 'OK', text: async () => text });
+    const peers = await new RestClient(base).cluster.peers();
+    expect(peers.shards[0].leader_id).toBe(id);
+    expect(peers.shards[0].peers[0].replica_id).toBe(id);
+    const topology = await new RestClient(base).cluster.topology();
+    expect(Object.keys(topology.shards[0].nodes)).toEqual([id]);
+  });
+
   it('topology GETs /admin/topology', async () => {
     fetchMock.mockResolvedValue(
       jsonResponse(200, {
