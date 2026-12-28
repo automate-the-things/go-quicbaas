@@ -85,11 +85,10 @@ func newHTTPModule(t *testing.T, resolve RESTResolver) *Module {
 }
 
 // expectedHTTPRegistrations mirrors RegisterHTTP's dedup + bare-alias rules
-// over the module route table (restapi.ModuleRoutes, NOT restapi.Routes --
-// P3.3 excludes /api/v1/barrier/* and /api/v1/init/* from the module surface;
-// the legacy listener alone keeps serving them, see routes.go
-// moduleExcludedPathPrefixes), returning the expected
-// (method, pattern) -> lead spec map.
+// over the module route table (restapi.ModuleRoutes, NOT restapi.Routes: the
+// module surface leaves out /api/v1/init/* and the wire routes go-qrdb serves
+// itself, see routes.go moduleExcludedPathPrefixes and qrdbNativeWireRoutes),
+// returning the expected (method, pattern) -> lead spec map.
 func expectedHTTPRegistrations() map[string]restapi.RouteSpec {
 	type key struct{ m, p string }
 	table := map[key]restapi.RouteSpec{}
@@ -143,6 +142,35 @@ func TestRegisterHTTP_FullSurface(t *testing.T) {
 				"%s permission", key)
 		}
 	}
+}
+
+// TestRegisterHTTP_ServesBarrierNotInit proves which control-plane routes the
+// module registers: the /api/v1/barrier/* routes are its own, and the
+// /api/v1/init/* routes are left to the co-hosted xkms module.
+func TestRegisterHTTP_ServesBarrierNotInit(t *testing.T) {
+	m := newHTTPModule(t, func() *restapi.Server { return nil })
+
+	reg, recs := newCaptureRegistrar()
+	m.RegisterHTTP(reg)
+
+	registered := map[string]bool{}
+	for _, rec := range *recs {
+		registered[rec.method+" "+rec.pattern] = true
+	}
+	var barrier, initPlane int
+	for _, spec := range restapi.Routes() {
+		key := spec.Method + " " + spec.Pattern
+		switch {
+		case strings.HasPrefix(spec.Pattern, "/api/v1/barrier/"):
+			barrier++
+			assert.True(t, registered[key], "%s must be registered", key)
+		case strings.HasPrefix(spec.Pattern, "/api/v1/init/"):
+			initPlane++
+			assert.False(t, registered[key], "%s must not be registered", key)
+		}
+	}
+	require.NotZero(t, barrier, "the route table must carry barrier routes, or this proves nothing")
+	require.NotZero(t, initPlane, "the route table must carry init routes, or this proves nothing")
 }
 
 // TestRegisterHTTP_NoResolver proves a module constructed without a REST
