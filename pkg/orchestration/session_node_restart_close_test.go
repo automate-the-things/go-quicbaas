@@ -45,13 +45,21 @@ func useNodeBackend(h *resumeHarness, backend AgentBackend) {
 	})
 }
 
-// revokedLeases records the grants that were withdrawn.
+// revokedLeases records the grants that were withdrawn. It fails the first
+// failRevokes withdrawals.
 type revokedLeases struct {
 	AccountCredentialLeaser
-	ids []string
+	ids         []string
+	failRevokes int
 }
 
+var errRevoke = errors.New("the grant could not be withdrawn")
+
 func (l *revokedLeases) Revoke(_ context.Context, leaseID string) error {
+	if l.failRevokes > 0 {
+		l.failRevokes--
+		return errRevoke
+	}
 	l.ids = append(l.ids, leaseID)
 	return nil
 }
