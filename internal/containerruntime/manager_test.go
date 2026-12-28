@@ -16,6 +16,7 @@ package containerruntime
 import (
 	"context"
 	"log/slog"
+	"reflect"
 	"testing"
 	"time"
 
@@ -391,40 +392,17 @@ func TestManagerOption_WithManagerLogger(t *testing.T) {
 	assert.Equal(t, logger, pm.logger)
 }
 
-func TestManagerOption_WithAttestor(t *testing.T) {
-	config := DefaultManagerConfig()
-	attestor := &testAttestor{}
+// TestPodmanManager_HasNoAttestor states that the manager starts and stops
+// containers and measures none: the measured launch is pkg/orchestration's.
+func TestPodmanManager_HasNoAttestor(t *testing.T) {
+	methods := reflect.TypeFor[PodmanManager]()
+	require.NotZero(t, methods.NumMethod())
+	for i := range methods.NumMethod() {
+		assert.NotContains(t, methods.Method(i).Name, "Attest")
+	}
 
-	manager, err := NewPodmanManager(config, WithAttestor(attestor))
-	require.NoError(t, err)
-	t.Cleanup(func() {
-		if err := manager.Close(); err != nil {
-			t.Logf("cleanup: failed to close manager: %v", err)
-		}
-	})
-
-	assert.Equal(t, attestor, manager.GetAttestor())
-}
-
-func TestPodmanManager_SetAttestor(t *testing.T) {
-	config := DefaultManagerConfig()
-
-	manager, err := NewPodmanManager(config)
-	require.NoError(t, err)
-	t.Cleanup(func() {
-		if err := manager.Close(); err != nil {
-			t.Logf("cleanup: failed to close manager: %v", err)
-		}
-	})
-
-	// Initially no attestor
-	assert.Nil(t, manager.GetAttestor())
-
-	// Set attestor
-	attestor := &testAttestor{}
-	manager.SetAttestor(attestor)
-
-	assert.Equal(t, attestor, manager.GetAttestor())
+	_, found := reflect.TypeFor[podmanManager]().FieldByName("attestor")
+	assert.False(t, found, "podmanManager has an attestor field")
 }
 
 func TestPodmanManager_IsInitialized(t *testing.T) {
@@ -708,35 +686,4 @@ func TestPodmanManager_InspectImage_NotInitialized(t *testing.T) {
 	// Not initialized - should return error
 	_, err = manager.InspectImage(ctx, "alpine:latest")
 	assert.ErrorIs(t, err, ErrClientNotConnected)
-}
-
-// testAttestor is a mock attestor for testing
-type testAttestor struct {
-	startCalled bool
-	stopCalled  bool
-}
-
-func (a *testAttestor) OnContainerStart(ctx context.Context, container *Container) error {
-	a.startCalled = true
-	return nil
-}
-
-func (a *testAttestor) OnContainerStop(ctx context.Context, container *Container) error {
-	a.stopCalled = true
-	return nil
-}
-
-func (a *testAttestor) GetContainerQuote(ctx context.Context, containerID string, nonce []byte) (*ContainerQuote, error) {
-	return &ContainerQuote{
-		ContainerID: containerID,
-		Nonce:       nonce,
-	}, nil
-}
-
-func (a *testAttestor) GetMeasurementLog(ctx context.Context, containerID string) ([]*ContainerMeasurement, error) {
-	return []*ContainerMeasurement{}, nil
-}
-
-func (a *testAttestor) VerifyQuote(ctx context.Context, quote *ContainerQuote, expectedPCR []byte) error {
-	return nil
 }
