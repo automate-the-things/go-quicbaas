@@ -54,6 +54,93 @@ type vectorService struct {
 	rebuildJobs    map[string]*RebuildJobState
 	compactionJobs map[string]*CompactionJobState
 	jobMu          sync.RWMutex
+	// rebuildLogs holds, per index key, the replay logs of the rebuilds in
+	// progress. Guarded by indexMu.
+	rebuildLogs map[string]map[*vectorRebuildLog]struct{}
+}
+
+// vectorIndexOp is one write to an in-memory index: an insert, or a delete.
+type vectorIndexOp struct {
+	id        uint64
+	embedding []float32
+	delete    bool
+}
+
+// vectorRebuildLog records the index writes acknowledged while a rebuild
+// fills its replacement index, so the rebuild can replay them before it
+// publishes the replacement.
+type vectorRebuildLog struct {
+	mu  sync.Mutex
+	ops []vectorIndexOp
+}
+
+func (l *vectorRebuildLog) add(op vectorIndexOp) {
+	l.mu.Lock()
+	l.ops = append(l.ops, op)
+	l.mu.Unlock()
+}
+
+// replay applies the logged writes to index in order. A delete of an ID the
+// index does not hold is not an error.
+func (l *vectorRebuildLog) replay(index interfaces.VectorIndex) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for _, op := range l.ops {
+		if op.delete {
+			_ = index.Delete(op.id)
+			continue
+		}
+		if err := index.Insert(op.id, op.embedding); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// beginRebuildLog registers a replay log for a rebuild of the index at key.
+func (v *vectorService) beginRebuildLog(key string) *vectorRebuildLog {
+	l := &vectorRebuildLog{}
+	v.indexMu.Lock()
+	if v.rebuildLogs == nil {
+		v.rebuildLogs = make(map[string]map[*vectorRebuildLog]struct{})
+	}
+	if v.rebuildLogs[key] == nil {
+		v.rebuildLogs[key] = make(map[*vectorRebuildLog]struct{})
+	}
+	v.rebuildLogs[key][l] = struct{}{}
+	v.indexMu.Unlock()
+	return l
+}
+
+// dropRebuildLogLocked deregisters a replay log. The caller holds indexMu.
+func (v *vectorService) dropRebuildLogLocked(key string, l *vectorRebuildLog) {
+	delete(v.rebuildLogs[key], l)
+	if len(v.rebuildLogs[key]) == 0 {
+		delete(v.rebuildLogs, key)
+	}
+}
+
+// writeIndex applies one write to the live index at key (index when key has
+// none yet; no index at all is not an error) and appends it to the log of
+// every rebuild of key in progress. It holds indexMu for reading, so a rebuild
+// that publishes under the write lock sees either the whole write in its log
+// or none of it, and then the write lands in the published index.
+func (v *vectorService) writeIndex(key string, index interfaces.VectorIndex, op vectorIndexOp) error {
+	v.indexMu.RLock()
+	defer v.indexMu.RUnlock()
+	if cur, ok := v.indexes[key]; ok {
+		index = cur
+	}
+	for l := range v.rebuildLogs[key] {
+		l.add(op)
+	}
+	if index == nil {
+		return nil
+	}
+	if op.delete {
+		return index.Delete(op.id)
+	}
+	return index.Insert(op.id, op.embedding)
 }
 
 // vectorServiceMetrics holds Prometheus metrics for vector operations.
@@ -950,7 +1037,7 @@ func (v *vectorService) UpsertVector(ctx context.Context, req *UpsertVectorReque
 			"error":     indexErr,
 		}).Warn("failed to ensure index after upsert")
 	} else {
-		if insertErr := index.Insert(req.ID, req.Vector); insertErr != nil {
+		if insertErr := v.writeIndex(vectorIndexKey(tenantID, scopedNamespace), index, vectorIndexOp{id: req.ID, embedding: req.Vector}); insertErr != nil {
 			v.logger.WithFields(map[string]interface{}{
 				"namespace": req.Namespace,
 				"id":        req.ID,
@@ -1100,17 +1187,12 @@ func (v *vectorService) DeleteVector(ctx context.Context, req *DeleteVectorReque
 	}
 
 	// Update local vector index
-	v.indexMu.RLock()
-	index, exists := v.indexes[vectorIndexKey(tenantID, scopedNamespace)]
-	v.indexMu.RUnlock()
-	if exists {
-		if deleteErr := index.Delete(req.ID); deleteErr != nil {
-			v.logger.WithFields(map[string]interface{}{
-				"namespace": req.Namespace,
-				"id":        req.ID,
-				"error":     deleteErr,
-			}).Warn("failed to delete vector from local index")
-		}
+	if deleteErr := v.writeIndex(vectorIndexKey(tenantID, scopedNamespace), nil, vectorIndexOp{id: req.ID, delete: true}); deleteErr != nil {
+		v.logger.WithFields(map[string]interface{}{
+			"namespace": req.Namespace,
+			"id":        req.ID,
+			"error":     deleteErr,
+		}).Warn("failed to delete vector from local index")
 	}
 
 	if v.metrics != nil {
@@ -1203,7 +1285,7 @@ func (v *vectorService) BatchUpsert(ctx context.Context, req *BatchUpsertRequest
 		}).Warn("failed to ensure index after batch upsert")
 	} else {
 		for _, vec := range req.Vectors {
-			if insertErr := index.Insert(vec.ID, vec.Vector); insertErr != nil {
+			if insertErr := v.writeIndex(vectorIndexKey(tenantID, scopedNamespace), index, vectorIndexOp{id: vec.ID, embedding: vec.Vector}); insertErr != nil {
 				v.logger.WithFields(map[string]interface{}{
 					"namespace": req.Namespace,
 					"id":        vec.ID,
@@ -1806,6 +1888,17 @@ func (v *vectorService) performIndexRebuild(ctx context.Context, jobID, namespac
 		}
 	}
 
+	// Record the writes acknowledged from here on, so the publication below
+	// does not drop them: the scan may not see them, and they land only in
+	// the old index.
+	indexKey := vectorIndexKey(job.Tenant, namespace)
+	rebuildLog := v.beginRebuildLog(indexKey)
+	defer func() {
+		v.indexMu.Lock()
+		v.dropRebuildLogLocked(indexKey, rebuildLog)
+		v.indexMu.Unlock()
+	}()
+
 	// Scan all vectors and rebuild index; the index needs the embeddings.
 	opts := &interfaces.VectorScanOptions{
 		Limit:          1000,
@@ -1819,6 +1912,16 @@ func (v *vectorService) performIndexRebuild(ctx context.Context, jobID, namespac
 			Code: qbErrors.ErrInternal,
 			Op:   "vector.performIndexRebuild",
 			Err:  &api.OperationFailedError{Operation: "scan vectors", Cause: err},
+		}
+	}
+	insertFailed := func(err error) error {
+		job.mu.Lock()
+		job.Error = err
+		job.mu.Unlock()
+		return &qbErrors.QBError{
+			Code: qbErrors.ErrInternal,
+			Op:   "vector.performIndexRebuild",
+			Err:  &api.OperationFailedError{Operation: "insert vector", Cause: err},
 		}
 	}
 	insertAll := func(vecs []*interfaces.VectorValue) {
@@ -1868,9 +1971,15 @@ func (v *vectorService) performIndexRebuild(ctx context.Context, jobID, namespac
 		}
 	}
 
-	// Replace old index with new one
+	// Replay the writes acknowledged during the rebuild, then replace the old
+	// index with the new one, under one write lock so no write falls between.
 	v.indexMu.Lock()
-	v.indexes[vectorIndexKey(job.Tenant, namespace)] = newIndex
+	if err := rebuildLog.replay(newIndex); err != nil {
+		v.indexMu.Unlock()
+		return insertFailed(err)
+	}
+	v.indexes[indexKey] = newIndex
+	v.dropRebuildLogLocked(indexKey, rebuildLog)
 	v.indexMu.Unlock()
 
 	v.logger.WithFields(map[string]interface{}{
