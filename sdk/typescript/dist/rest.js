@@ -13,7 +13,7 @@
 import { promptPath, promptScopeQuery } from './prompts.js';
 import { parseJSONPreservingLargeIntegers } from './json.js';
 import { adoptPage, appendCSVParam, appendListParam, appendPageParams, } from './page.js';
-import { APIError, ConnectionError, NotConnectedError, DeployNotSupportedError, SSHError, SSHNotFoundError, SSHDuplicateError, SSHInvalidError, SSHUnavailableError, SSHServerError, SSHHostMismatchError, } from './errors.js';
+import { APIError, ConnectionError, NotConnectedError, DeployNotSupportedError, SSHError, SSHNotFoundError, SSHDuplicateError, SSHInvalidError, SSHUnavailableError, SSHServerError, SSHHostMismatchError, QuicBaaSError, } from './errors.js';
 import { requireTLSForSOPIN } from './so_pin.js';
 // API base path for all orchestrator endpoints.
 const API_PREFIX = '/api/v1/orchestrator';
@@ -4818,9 +4818,23 @@ export class RestCeremonyClient {
         });
     }
 }
+// requireMembershipIds refuses a shard or replica id that is not a safe
+// integer before the request is sent: JSON.stringify would send an id above
+// 2^53 already rounded, so the change would name another replica.
+function requireMembershipIds(call, req) {
+    for (const [name, id] of [
+        ['shard_id', req.shard_id],
+        ['replica_id', req.replica_id],
+    ]) {
+        if (!Number.isSafeInteger(id)) {
+            throw new QuicBaaSError(`${call}: ${name} must be a safe integer: ${String(id)}`);
+        }
+    }
+}
 // requireMembershipOk returns the reply of a membership change that reports
-// success. A missing reply and any status other than ok throw: a change that
-// did not happen must not read as done.
+// success. A missing reply and any status other than ok throw a QuicBaaSError,
+// not an APIError: the HTTP status was a success, and a caller that reads the
+// status of an APIError must not take a change that did not happen as done.
 function requireMembershipOk(call, reply) {
     if (reply?.status === 'ok') {
         return { ...reply, status: reply.status };
@@ -4828,7 +4842,7 @@ function requireMembershipOk(call, reply) {
     const reason = reply?.message ||
         reply?.error ||
         (reply?.status ? `status ${reply.status}` : 'the reply has no status');
-    throw new APIError(200, `${call} did not report success: ${reason}`);
+    throw new QuicBaaSError(`${call} did not happen: the reply did not report success: ${reason}`);
 }
 // RestClusterClient implements ClusterClient. Every call goes through the
 // shared FetchHelper, so the bearer token is attached (a raw fetch() would
@@ -4860,6 +4874,7 @@ export class RestClusterClient {
     }
     // Maps to POST /membership/add.
     async addMember(req) {
+        requireMembershipIds('addMember', req);
         const resp = await this.http.fetchJSON('/membership/add', {
             method: 'POST',
             body: JSON.stringify(req),
@@ -4868,6 +4883,7 @@ export class RestClusterClient {
     }
     // Maps to POST /membership/remove.
     async removeMember(req) {
+        requireMembershipIds('removeMember', req);
         const resp = await this.http.fetchJSON('/membership/remove', {
             method: 'POST',
             body: JSON.stringify(req),
