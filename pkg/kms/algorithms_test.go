@@ -6769,43 +6769,6 @@ func TestXKMSBackend_algorithmToHash_MoreVariants(t *testing.T) {
 }
 
 // =============================================================================
-// Additional normalizeAlgorithmForXKMS Edge Cases
-// =============================================================================
-
-func TestXKMSBackend_normalizeAlgorithmForXKMS_EdgeCases(t *testing.T) {
-	backend := &XKMSBackend{}
-
-	testCases := []struct {
-		input    string
-		expected string
-	}{
-		// Single hyphen cases
-		{"-", "-"},
-		{"a-", "a-"},
-		{"-a", "-a"},
-		// Multiple hyphens
-		{"A-B-C", "a-b-c"},
-		{"AES-256-GCM-TAG", "aes256-gcm-tag"},
-		// Numbers only
-		{"256-128", "256-128"},
-		{"128", "128"},
-		// Mixed with underscores
-		{"AES_256_GCM", "aes_256_gcm"},
-		// Long algorithm names
-		{"ECDSA-P521-SHA512", "ecdsa-p521-sha512"},
-		// Special chars preserved (except case change)
-		{"RSA-OAEP", "rsa-oaep"},
-	}
-
-	for _, tc := range testCases {
-		t.Run(tc.input, func(t *testing.T) {
-			result := backend.normalizeAlgorithmForXKMS(tc.input)
-			assert.Equal(t, tc.expected, result)
-		})
-	}
-}
-
-// =============================================================================
 // Additional attrsToAlgorithmString Edge Cases
 // =============================================================================
 
@@ -7174,34 +7137,6 @@ func TestXKMSBackend_deserializeEncryptedData_MalformedJSON(t *testing.T) {
 			// All malformed JSON should produce an error
 			assert.Error(t, err)
 			assert.Nil(t, result)
-		})
-	}
-}
-
-// =============================================================================
-// Test formatKeyID Passthrough
-// =============================================================================
-
-func TestXKMSBackend_formatKeyID_Passthrough(t *testing.T) {
-	backend := &XKMSBackend{}
-
-	testCases := []string{
-		"simple-key",
-		"key-with-dashes",
-		"key_with_underscores",
-		"key.with.dots",
-		"key:with:colons",
-		"software:encryption:aes256-gcm:my-key",
-		"",
-		"a",
-		"very-long-key-id-with-many-parts-and-segments-and-more",
-	}
-
-	for _, tc := range testCases {
-		t.Run(tc, func(t *testing.T) {
-			result := backend.formatKeyID(tc)
-			// formatKeyID should return the input unchanged
-			assert.Equal(t, tc, result)
 		})
 	}
 }

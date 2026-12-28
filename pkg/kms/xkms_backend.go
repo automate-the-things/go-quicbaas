@@ -1781,14 +1781,6 @@ func (kb *XKMSBackend) resumeRegistryCleanup(ctx context.Context, keyID string) 
 	return kb.deleteRegistryRecords(ctx, keyID, name)
 }
 
-// formatKeyID returns the key ID as stored.
-// Keys are stored using attrs.CN during generation, so we should use the same ID for lookup.
-func (kb *XKMSBackend) formatKeyID(keyID string) string {
-	// Use keyID directly - it matches the attrs.CN used during key generation.
-	// Do NOT add any prefixes as that would cause key lookup to fail.
-	return keyID
-}
-
 // xkmsKeyNameChecked is xkmsKeyName for a key ID about to be stored or
 // resolved: it refuses an ID whose stored name go-xkms would refuse
 // (checkXKMSKeyName).
@@ -2559,35 +2551,6 @@ func (kb *XKMSBackend) attrsToAlgorithmString(attrs *kctypes.KeyAttributes) stri
 
 	// Default
 	return AlgAES256GCM
-}
-
-// normalizeAlgorithmForXKMS converts algorithm names to the format expected by go-xkms.
-// go-xkms expects lowercase algorithm names without hyphens between letters and numbers.
-// Examples: "AES-256-GCM" -> "aes256-gcm", "RSA-4096" -> "rsa-4096", "ChaCha20-Poly1305" -> "chacha20-poly1305".
-func (kb *XKMSBackend) normalizeAlgorithmForXKMS(algorithm string) string {
-	alg := strings.ToLower(algorithm)
-	// Remove hyphen between letters and numbers (e.g., "aes-256" -> "aes256")
-	// but keep hyphens between words (e.g., "chacha20-poly1305")
-	result := strings.Builder{}
-	for i := 0; i < len(alg); i++ {
-		ch := alg[i]
-		if ch == '-' && i > 0 && i < len(alg)-1 {
-			prevChar := alg[i-1]
-			nextChar := alg[i+1]
-			// Skip hyphen if it's between a letter and a digit
-			if (prevChar >= 'a' && prevChar <= 'z') && (nextChar >= '0' && nextChar <= '9') {
-				continue
-			}
-			// Skip hyphen if it's between a digit and a letter that starts "gcm", "cbc", etc.
-			if (prevChar >= '0' && prevChar <= '9') && (nextChar >= 'a' && nextChar <= 'z') {
-				// Keep if this is word separator like "256-gcm" -> "256-gcm"
-				result.WriteByte(ch)
-				continue
-			}
-		}
-		result.WriteByte(ch)
-	}
-	return result.String()
 }
 
 // algorithmToHash maps algorithm strings to crypto.Hash values.
