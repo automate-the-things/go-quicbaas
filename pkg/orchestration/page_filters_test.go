@@ -15,6 +15,7 @@ package orchestration
 
 import (
 	"errors"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -133,6 +134,35 @@ func TestJobStatesFrom_RefusesAValueOutsideTheEnum(t *testing.T) {
 	}
 	if !strings.Contains(invalid.Value, "executng") {
 		t.Errorf("refusal %q does not name the offending value", invalid.Value)
+	}
+}
+
+// TestIsListParamError proves each of the three refused list parameters is
+// recognized, bare or wrapped, and nothing else is.
+func TestIsListParamError(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"page value", &InvalidPageParamError{Param: "limit", Value: "abc"}, true},
+		{"sort field", &UnknownSortFieldError{Field: "nope"}, true},
+		{"filter value", &InvalidFilterParamError{Param: "auto_spawn", Value: "maybe"}, true},
+		{"wrapped page value", fmt.Errorf("list: %w", ErrPageParamInvalid), true},
+		{"wrapped sort field", fmt.Errorf("list: %w", ErrPageSortFieldUnknown), true},
+		{"wrapped filter value", fmt.Errorf("list: %w", ErrFilterParamInvalid), true},
+		{"unrelated error", ErrTaskNotFound, false},
+		{"no error", nil, false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := IsListParamError(tc.err); got != tc.want {
+				t.Errorf("IsListParamError(%v) = %v, want %v", tc.err, got, tc.want)
+			}
+		})
 	}
 }
 
