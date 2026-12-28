@@ -43,7 +43,22 @@ type Definition struct {
 	// Watchdog is the interval within which the unit must send WATCHDOG=1
 	// (supervision.watchdogSeconds); zero disables it.
 	Watchdog time.Duration
+	// Readiness is how the supervisor learns that the unit is ready; the
+	// zero value waits for READY=1.
+	Readiness Readiness
 }
+
+// Readiness is how the supervisor learns that a launched unit is ready.
+type Readiness int
+
+const (
+	// ReadyOnNotify is a unit that sends READY=1 on its notify socket.
+	ReadyOnNotify Readiness = iota
+	// ReadyOnStart is a unit that does not notify: it is ready as soon as
+	// its process runs, and Config.WatchdogInterval does not apply to it.
+	// A Watchdog set in its own Definition does.
+	ReadyOnStart
+)
 
 // Identity is a unit's user and group ids.
 type Identity struct {

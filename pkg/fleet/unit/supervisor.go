@@ -46,6 +46,7 @@ type Config struct {
 	Units []Definition
 	// ReadyTimeout bounds the wait for a launched unit's READY=1; a unit
 	// that does not report ready in time is stopped and counted as a crash.
+	// A ReadyOnStart unit is not waited for.
 	ReadyTimeout time.Duration
 	// StopTimeout is how long a unit has to exit after SIGTERM before it is
 	// sent SIGKILL.
@@ -56,7 +57,8 @@ type Config struct {
 	RestartBudget                     int
 	RestartWindow                     time.Duration
 	// WatchdogInterval is the watchdog of a unit that sets none of its own;
-	// zero means such a unit has no watchdog.
+	// zero means such a unit has no watchdog. It does not apply to a
+	// ReadyOnStart unit, which does not notify.
 	WatchdogInterval time.Duration
 	// Clock is the time source; nil means the system clock.
 	Clock Clock
@@ -119,7 +121,7 @@ func (c Config) resolve(def Definition) Definition {
 	if def.RestartWindow == 0 {
 		def.RestartWindow = c.RestartWindow
 	}
-	if def.Watchdog == 0 {
+	if def.Watchdog == 0 && def.Readiness != ReadyOnStart {
 		def.Watchdog = c.WatchdogInterval
 	}
 	return def
@@ -131,10 +133,11 @@ type State int
 const (
 	// Stopped is a unit that is not running and is not to be restarted.
 	Stopped State = iota
-	// Starting is a unit that has not sent READY=1: its process is starting,
-	// or its last one is being ended before the next launch.
+	// Starting is a unit that is not ready: its process is starting, or its
+	// last one is being ended before the next launch.
 	Starting
-	// Running is a unit that has sent READY=1.
+	// Running is a unit that is ready: it has sent READY=1, or its process
+	// runs and its Readiness is ReadyOnStart.
 	Running
 	// Backoff is a unit waiting to be restarted after a crash.
 	Backoff
@@ -296,7 +299,7 @@ func (s *Supervisor) PID(name string) (int, error) {
 }
 
 // Start starts one unit once every unit in its After is ready, and returns
-// once the unit has sent READY=1. A dependency that is starting or
+// once the unit is ready (Running). A dependency that is starting or
 // restarting is waited for; one that is not started (never started, or
 // stopped by an operator) fails the Start with a DependencyNotReadyError:
 // Start never starts, stops or restarts another unit. StartAll starts a
@@ -628,9 +631,23 @@ func (s *Supervisor) watch(ctx context.Context, u *supervised, sock *NotifySocke
 	notified := newNotifySignals()
 	go readNotify(sock, notified)
 
-	readyTimer := s.cfg.Clock.After(s.cfg.ReadyTimeout)
-	readySignal := notified.ready
-	var watchdog <-chan time.Time
+	var readyTimer, watchdog <-chan time.Time
+	var readySignal <-chan struct{}
+	ready := func() {
+		readySignal, readyTimer = nil, nil
+		s.mu.Lock()
+		u.upSince = s.cfg.Clock.Now()
+		s.setState(u, Running)
+		s.mu.Unlock()
+		if def.Watchdog > 0 {
+			watchdog = s.cfg.Clock.After(def.Watchdog)
+		}
+	}
+	if def.Readiness == ReadyOnStart {
+		ready()
+	} else {
+		readySignal, readyTimer = notified.ready, s.cfg.Clock.After(s.cfg.ReadyTimeout)
+	}
 	for {
 		select {
 		case <-ctx.Done():
@@ -639,14 +656,7 @@ func (s *Supervisor) watch(ctx context.Context, u *supervised, sock *NotifySocke
 		case err := <-exited:
 			return &UnitExitedError{Unit: def.Name, Cause: err}
 		case <-readySignal:
-			readySignal, readyTimer = nil, nil
-			s.mu.Lock()
-			u.upSince = s.cfg.Clock.Now()
-			s.setState(u, Running)
-			s.mu.Unlock()
-			if def.Watchdog > 0 {
-				watchdog = s.cfg.Clock.After(def.Watchdog)
-			}
+			ready()
 		case <-notified.keepAlive:
 			if watchdog != nil {
 				watchdog = s.cfg.Clock.After(def.Watchdog)
