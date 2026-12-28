@@ -2,7 +2,6 @@ package processunit
 
 import (
 	"bytes"
-	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -66,10 +65,10 @@ func (p *Policy) UnmarshalJSON(data []byte) error {
 	dec.DisallowUnknownFields()
 	var w policyWire
 	if err := dec.Decode(&w); err != nil {
-		return err
+		return fieldErr("policy", "decode: %v", err)
 	}
 	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
-		return fmt.Errorf("trailing data after policy")
+		return fieldErr("policy", "trailing data after the policy")
 	}
 	*p = Policy{
 		Capabilities:         w.Capabilities,
@@ -149,47 +148,4 @@ func (p Policy) Digest() string {
 	h.Write([]byte{0})
 	h.Write(data)
 	return "sha256:" + hex.EncodeToString(h.Sum(nil))
-}
-
-// SignedPolicy is a policy's JSON with its detached signature and the
-// signer chain, PEM, leaf first.
-type SignedPolicy struct {
-	Payload            []byte
-	Signature          []byte
-	SignerChainPEM     [][]byte
-	SignatureAlgorithm string
-}
-
-// PolicyVerifier checks a signed policy's signature against the trust the
-// node holds. It is the seam a key-management backed verifier fills.
-type PolicyVerifier interface {
-	VerifyPolicySignature(ctx context.Context, sp *SignedPolicy) error
-}
-
-// VerifyPolicy returns the decoded policy only after v verified its
-// signature and the policy passed its own rules.
-func VerifyPolicy(ctx context.Context, v PolicyVerifier, sp *SignedPolicy) (Policy, error) {
-	if v == nil {
-		return Policy{}, fmt.Errorf("%w: no policy verifier", ErrPolicyUnverified)
-	}
-	if sp == nil {
-		return Policy{}, fmt.Errorf("%w: no signed policy", ErrPolicyUnverified)
-	}
-	if len(sp.Signature) == 0 {
-		return Policy{}, fmt.Errorf("%w: empty signature", ErrPolicyUnverified)
-	}
-	if len(sp.SignerChainPEM) == 0 {
-		return Policy{}, fmt.Errorf("%w: empty signer chain", ErrPolicyUnverified)
-	}
-	if err := v.VerifyPolicySignature(ctx, sp); err != nil {
-		return Policy{}, fmt.Errorf("%w: %w", ErrPolicyUnverified, err)
-	}
-	var p Policy
-	if err := json.Unmarshal(sp.Payload, &p); err != nil {
-		return Policy{}, fieldErr("policy", "decode: %v", err)
-	}
-	if err := p.Validate(); err != nil {
-		return Policy{}, err
-	}
-	return p, nil
 }

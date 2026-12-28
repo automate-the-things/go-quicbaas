@@ -1,7 +1,6 @@
 package processunit
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"strings"
@@ -19,26 +18,6 @@ func validPolicy() Policy {
 		RunAsGroup:           1000,
 		Limits:               Resources{CPUMillis: 500, MemoryBytes: 64 << 20, Pids: 64},
 		Network:              true,
-	}
-}
-
-type fakeVerifier struct {
-	err   error
-	calls int
-}
-
-func (f *fakeVerifier) VerifyPolicySignature(_ context.Context, _ *SignedPolicy) error {
-	f.calls++
-	return f.err
-}
-
-func signed(t *testing.T, payload []byte) *SignedPolicy {
-	t.Helper()
-	return &SignedPolicy{
-		Payload:            payload,
-		Signature:          []byte("sig"),
-		SignerChainPEM:     [][]byte{[]byte("leaf")},
-		SignatureAlgorithm: "ECDSA-SHA256",
 	}
 }
 
@@ -113,80 +92,24 @@ func TestPolicy_Digest(t *testing.T) {
 	}
 }
 
-func TestVerifyPolicy(t *testing.T) {
-	ctx := context.Background()
+func TestPolicy_UnknownFieldRefused(t *testing.T) {
 	payload, err := json.Marshal(validPolicy())
 	require.NoError(t, err)
-	assert.Contains(t, string(payload), `"seccomp_profile_digest"`)
-	assert.Contains(t, string(payload), `"memory_bytes"`)
 
-	t.Run("verified policy returned", func(t *testing.T) {
-		v := &fakeVerifier{}
-		p, err := VerifyPolicy(ctx, v, signed(t, payload))
-		require.NoError(t, err)
-		assert.Equal(t, 1, v.calls)
-		assert.Equal(t, validPolicy(), p)
-	})
+	var p Policy
+	require.NoError(t, json.Unmarshal(payload, &p))
+	assert.Equal(t, validPolicy(), p)
 
-	t.Run("verifier refusal", func(t *testing.T) {
-		cause := errors.New("untrusted signer")
-		v := &fakeVerifier{err: cause}
-		got, err := VerifyPolicy(ctx, v, signed(t, payload))
-		require.ErrorIs(t, err, ErrPolicyUnverified)
-		assert.ErrorIs(t, err, cause, "the verifier's error stays in the chain")
-		assert.Equal(t, Policy{}, got)
-	})
-
-	t.Run("nil verifier", func(t *testing.T) {
-		_, err := VerifyPolicy(ctx, nil, signed(t, payload))
-		assert.True(t, errors.Is(err, ErrPolicyUnverified))
-	})
-
-	t.Run("nil signed policy", func(t *testing.T) {
-		_, err := VerifyPolicy(ctx, &fakeVerifier{}, nil)
-		assert.True(t, errors.Is(err, ErrPolicyUnverified))
-	})
-
-	t.Run("empty signature", func(t *testing.T) {
-		v := &fakeVerifier{}
-		sp := signed(t, payload)
-		sp.Signature = nil
-		_, err := VerifyPolicy(ctx, v, sp)
-		assert.True(t, errors.Is(err, ErrPolicyUnverified))
-		assert.Equal(t, 0, v.calls)
-	})
-
-	t.Run("empty chain", func(t *testing.T) {
-		v := &fakeVerifier{}
-		sp := signed(t, payload)
-		sp.SignerChainPEM = nil
-		_, err := VerifyPolicy(ctx, v, sp)
-		assert.True(t, errors.Is(err, ErrPolicyUnverified))
-		assert.Equal(t, 0, v.calls)
-	})
-
-	t.Run("unknown field", func(t *testing.T) {
-		bad := strings.Replace(string(payload), `"network":true`, `"network":true,"privileged":true`, 1)
-		require.NotEqual(t, string(payload), bad)
-		_, err := VerifyPolicy(ctx, &fakeVerifier{}, signed(t, []byte(bad)))
-		require.Error(t, err)
-		assert.True(t, errors.Is(err, ErrInvalidTemplate))
-	})
-
-	t.Run("unknown nested field", func(t *testing.T) {
-		bad := strings.Replace(string(payload), `"pids":64`, `"pids":64,"gpus":1`, 1)
-		require.NotEqual(t, string(payload), bad)
-		_, err := VerifyPolicy(ctx, &fakeVerifier{}, signed(t, []byte(bad)))
-		require.Error(t, err)
-	})
-
-	t.Run("invalid policy", func(t *testing.T) {
-		p := validPolicy()
-		p.Capabilities = []string{"ALL"}
-		raw, err := json.Marshal(p)
-		require.NoError(t, err)
-		_, err = VerifyPolicy(ctx, &fakeVerifier{}, signed(t, raw))
-		require.Error(t, err)
-		assert.True(t, errors.Is(err, ErrInvalidTemplate))
-	})
+	for name, repl := range map[string][2]string{
+		"unknown field":        {`"network":true`, `"network":true,"privileged":true`},
+		"unknown nested field": {`"pids":64`, `"pids":64,"gpus":1`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			bad := strings.Replace(string(payload), repl[0], repl[1], 1)
+			require.NotEqual(t, string(payload), bad)
+			var got Policy
+			require.ErrorIs(t, json.Unmarshal([]byte(bad), &got), ErrInvalidTemplate)
+			assert.Equal(t, Policy{}, got)
+		})
+	}
 }

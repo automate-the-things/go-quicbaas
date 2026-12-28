@@ -12,8 +12,6 @@ var (
 	// ErrPolicyExceeded reports a template that asks for more than its
 	// signed policy grants.
 	ErrPolicyExceeded = errors.New("processunit: template asks for more than its policy grants")
-	// ErrPolicyUnverified reports a policy whose signature was not verified.
-	ErrPolicyUnverified = errors.New("processunit: policy signature not verified")
 	// ErrBinaryMismatch reports a binary that does not match its digest.
 	ErrBinaryMismatch = errors.New("processunit: binary does not match its digest")
 )
