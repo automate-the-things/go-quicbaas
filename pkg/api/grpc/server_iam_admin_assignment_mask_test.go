@@ -136,3 +136,90 @@ func TestUpdateAdminAssignment_MaskRefusals(t *testing.T) {
 		})
 	}
 }
+
+// TestUpdateAdminAssignment_NamedEmptyRefused: an empty tenant list is the
+// scope of the system tenant and an empty metadata map changes nothing, so a
+// mask that names either without a value is refused and nothing is stored.
+func TestUpdateAdminAssignment_NamedEmptyRefused(t *testing.T) {
+	sysCtx := tenantctx.WithSystem(context.Background())
+	for _, path := range []string{"tenant_ids", "metadata"} {
+		t.Run(path, func(t *testing.T) {
+			srv := newAdminAssignmentTenantServer(t)
+			id := seedTenantAssignment(t, srv, "1", "tenant-a")
+			_, err := srv.iamService.UpdateAdminAssignment(sysCtx, id, iam.UpdateAdminAssignmentOptions{
+				Metadata: map[string]string{"team": "a"},
+			})
+			require.NoError(t, err)
+			before, err := srv.GetAdminAssignment(sysCtx, &iampb.GetAdminAssignmentRequest{Id: id})
+			require.NoError(t, err)
+
+			_, err = srv.UpdateAdminAssignment(sysCtx,
+				assignmentUpdateWire{}.text(1, id).text(4, "user:read").mask("active", "permissions", path).decode(t))
+			requireCode(t, err, codes.InvalidArgument)
+			assert.Contains(t, err.Error(), path)
+
+			after, err := srv.GetAdminAssignment(sysCtx, &iampb.GetAdminAssignmentRequest{Id: id})
+			require.NoError(t, err)
+			assert.True(t, proto.Equal(before, after), "before %v, after %v", before, after)
+			assert.Equal(t, []string{"tenant-a"}, after.GetTenantIds())
+		})
+	}
+}
+
+// TestUpdateAdminAssignment_NamedTenantsAndMetadata: a mask with one tenant
+// replaces the stored tenants, and named metadata is merged into the stored
+// entries.
+func TestUpdateAdminAssignment_NamedTenantsAndMetadata(t *testing.T) {
+	sysCtx := tenantctx.WithSystem(context.Background())
+	srv := newAdminAssignmentTenantServer(t)
+	id := seedTenantAssignment(t, srv, "1", "tenant-a")
+	entry := func(key, value string) []byte {
+		return assignmentUpdateWire{}.text(1, key).text(2, value)
+	}
+	for _, metadata := range [][]byte{entry("team", "a"), entry("site", "b")} {
+		wire := protowire.AppendBytes(protowire.AppendTag(assignmentUpdateWire{}.text(1, id), 9, protowire.BytesType), metadata)
+		_, err := srv.UpdateAdminAssignment(sysCtx, assignmentUpdateWire(wire).mask("metadata").decode(t))
+		require.NoError(t, err)
+	}
+	_, err := srv.UpdateAdminAssignment(sysCtx, assignmentUpdateWire{}.text(1, id).text(3, "tenant-b").mask("tenant_ids").decode(t))
+	require.NoError(t, err)
+
+	stored, err := srv.GetAdminAssignment(sysCtx, &iampb.GetAdminAssignmentRequest{Id: id})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"tenant-b"}, stored.GetTenantIds())
+	assert.Equal(t, map[string]string{"team": "a", "site": "b"}, stored.GetMetadata())
+	assert.True(t, stored.GetActive())
+}
+
+// TestUpdateAdminAssignment_SystemScopeOtherFields: an assignment made without
+// tenants still has its other fields updated, with and without a mask.
+func TestUpdateAdminAssignment_SystemScopeOtherFields(t *testing.T) {
+	sysCtx := tenantctx.WithSystem(context.Background())
+	for name, wire := range map[string]func(id string) assignmentUpdateWire{
+		"mask": func(id string) assignmentUpdateWire {
+			return assignmentUpdateWire{}.text(1, id).text(5, "user:delete").mask("denied_permissions", "active")
+		},
+		"no mask": func(id string) assignmentUpdateWire {
+			return assignmentUpdateWire{}.text(1, id).text(5, "user:delete")
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv := newAdminAssignmentTenantServer(t)
+			created, err := srv.CreateAdminAssignment(sysCtx, &iampb.CreateAdminAssignmentRequest{
+				UserId:    "1",
+				AdminRole: iampb.AdminRole_ADMIN_ROLE_USER_ADMIN,
+				GrantedBy: "system",
+			})
+			require.NoError(t, err)
+
+			_, err = srv.UpdateAdminAssignment(sysCtx, wire(created.GetId()).decode(t))
+			require.NoError(t, err)
+
+			stored, err := srv.GetAdminAssignment(sysCtx, &iampb.GetAdminAssignmentRequest{Id: created.GetId()})
+			require.NoError(t, err)
+			assert.Empty(t, stored.GetTenantIds())
+			assert.Equal(t, []string{"user:delete"}, stored.GetDeniedPermissions())
+			assert.False(t, stored.GetActive())
+		})
+	}
+}

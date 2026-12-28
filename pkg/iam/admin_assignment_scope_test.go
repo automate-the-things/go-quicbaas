@@ -174,6 +174,67 @@ func TestAssignmentForCaller_EmptyThenForeignTenantIDRefused(t *testing.T) {
 	assert.Equal(t, []string{"tenant-1"}, after.TenantIDs)
 }
 
+// An empty tenant list is the scope of the system tenant, so an update that
+// carries one is refused for a system caller too, and changes nothing.
+func TestUpdateAssignment_EmptyTenantIDsRefused(t *testing.T) {
+	type updateFunc func(*AdminManager, context.Context, string, UpdateAdminAssignmentOptions) (*AdminAssignment, error)
+	sysCtx := tenantctx.WithSystem(context.Background())
+	role := AdminRoleAuditAdmin
+	inactive := false
+
+	for name, update := range map[string]updateFunc{
+		"UpdateAssignment":          (*AdminManager).UpdateAssignment,
+		"UpdateAssignmentForCaller": (*AdminManager).UpdateAssignmentForCaller,
+	} {
+		t.Run(name, func(t *testing.T) {
+			m := newTenantScopeTestManager(t)
+			a := seedAssignment(t, m, 50001, []string{"tenant-1", "tenant-2"})
+			stored, err := m.GetAssignment(sysCtx, a.ID)
+			require.NoError(t, err)
+			before := *stored
+
+			_, err = update(m, sysCtx, a.ID, UpdateAdminAssignmentOptions{
+				AdminRole: &role,
+				TenantIDs: []string{},
+				Active:    &inactive,
+				Metadata:  map[string]string{"k": "v"},
+			})
+			require.Error(t, err)
+			assert.True(t, dberrors.IsInvalidInput(err), "want an invalid-input error, got %v", err)
+			assert.ErrorContains(t, err, "tenant_ids")
+
+			after, err := m.GetAssignment(sysCtx, a.ID)
+			require.NoError(t, err)
+			assert.Equal(t, before, *after)
+
+			updated, err := update(m, sysCtx, a.ID, UpdateAdminAssignmentOptions{TenantIDs: []string{"tenant-2"}})
+			require.NoError(t, err)
+			assert.Equal(t, []string{"tenant-2"}, updated.TenantIDs)
+		})
+	}
+}
+
+// An assignment made without tenants keeps its scope while its other fields
+// are updated.
+func TestUpdateAssignment_SystemScopeOtherFields(t *testing.T) {
+	m := newTenantScopeTestManager(t)
+	a := seedAssignment(t, m, 50002, nil)
+	sysCtx := tenantctx.WithSystem(context.Background())
+	role := AdminRoleAuditAdmin
+
+	_, err := m.UpdateAssignment(sysCtx, a.ID, UpdateAdminAssignmentOptions{
+		AdminRole:         &role,
+		DeniedPermissions: []AdminPermission{PermUserDelete},
+	})
+	require.NoError(t, err)
+
+	after, err := m.GetAssignment(sysCtx, a.ID)
+	require.NoError(t, err)
+	assert.Empty(t, after.TenantIDs)
+	assert.Equal(t, AdminRoleAuditAdmin, after.AdminRole)
+	assert.Equal(t, []AdminPermission{PermUserDelete}, after.DeniedPermissions)
+}
+
 // (e) A tenant caller's list is narrowed to assignments wholly in its
 // tenant, and naming another tenant is refused.
 func TestAssignmentForCaller_ListNarrowsToCallerTenant(t *testing.T) {

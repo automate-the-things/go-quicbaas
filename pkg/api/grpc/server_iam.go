@@ -1760,7 +1760,9 @@ func (s *IAMServer) UpdateAdminAssignment(ctx context.Context, req *iampb.Update
 
 // adminAssignmentUpdateFields holds, for each field an update mask can name,
 // how the field is copied from the request. A named list is copied as a non-nil
-// slice, so an empty one clears what is stored.
+// slice, so an empty one clears what is stored. An empty tenant_ids is refused,
+// because no tenants is the scope of the system tenant, and so is an empty
+// metadata, because entries are merged and it would change nothing.
 var adminAssignmentUpdateFields = map[string]func(*iampb.UpdateAdminAssignmentRequest, *iam.UpdateAdminAssignmentOptions) error{
 	"admin_role": func(req *iampb.UpdateAdminAssignmentRequest, opts *iam.UpdateAdminAssignmentOptions) error {
 		if req.AdminRole == iampb.AdminRole_ADMIN_ROLE_UNSPECIFIED {
@@ -1771,6 +1773,9 @@ var adminAssignmentUpdateFields = map[string]func(*iampb.UpdateAdminAssignmentRe
 		return nil
 	},
 	"tenant_ids": func(req *iampb.UpdateAdminAssignmentRequest, opts *iam.UpdateAdminAssignmentOptions) error {
+		if len(req.TenantIds) == 0 {
+			return status.Error(codes.InvalidArgument, "update_mask names tenant_ids, which is empty: an update cannot clear the tenants of an assignment")
+		}
 		opts.TenantIDs = append([]string{}, req.TenantIds...)
 		return nil
 	},
@@ -1806,6 +1811,9 @@ var adminAssignmentUpdateFields = map[string]func(*iampb.UpdateAdminAssignmentRe
 		return nil
 	},
 	"metadata": func(req *iampb.UpdateAdminAssignmentRequest, opts *iam.UpdateAdminAssignmentOptions) error {
+		if len(req.Metadata) == 0 {
+			return status.Error(codes.InvalidArgument, "update_mask names metadata, which is empty: entries are merged into the stored ones")
+		}
 		opts.Metadata = req.Metadata
 		return nil
 	},
