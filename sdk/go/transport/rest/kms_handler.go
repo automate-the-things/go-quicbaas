@@ -512,11 +512,15 @@ func (h *kmsRESTHandler) handleDeleteKey(ctx context.Context, req interface{}) (
 	endpoint := "/api/v1/kms/keys/" + url.PathEscape(keyID)
 	// The server decides on a requested window; dropping it here would destroy
 	// a key the caller asked to keep for a time.
+	days, force, err := kmsDeleteOptions("rest.kms.DeleteKey", req)
+	if err != nil {
+		return nil, err
+	}
 	options := map[string]interface{}{}
-	if days, ok := extractIntField(req, "PendingWindowDays"); ok && days != 0 {
+	if days != 0 {
 		options["pending_window_days"] = days
 	}
-	if force, ok := extractBoolField(req, "Force"); ok && force {
+	if force {
 		options["force"] = true
 	}
 	var body interface{}

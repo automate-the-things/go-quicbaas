@@ -383,14 +383,15 @@ func handleKMSDeleteKey(ctx context.Context, svc service.QuicBaaS, req interface
 
 	// Dropping a requested window would destroy a key the caller asked to keep
 	// for a time.
-	deleteReq := &service.DeleteKeyRequest{KeyID: keyIDField.String()}
-	if days := reqVal.FieldByName("PendingWindowDays"); days.IsValid() && days.CanInt() {
-		deleteReq.PendingWindowDays = int(days.Int())
+	days, force, err := kmsDeleteOptions("embedded.kms.DeleteKey", req)
+	if err != nil {
+		return nil, err
 	}
-	if force := reqVal.FieldByName("Force"); force.IsValid() && force.Kind() == reflect.Bool {
-		deleteReq.Force = force.Bool()
-	}
-	return kms.DeleteKey(ctx, deleteReq)
+	return kms.DeleteKey(ctx, &service.DeleteKeyRequest{
+		KeyID:             keyIDField.String(),
+		PendingWindowDays: days,
+		Force:             force,
+	})
 }
 
 func handleKMSGetKeyMetadata(ctx context.Context, svc service.QuicBaaS, req interface{}) (interface{}, error) {
