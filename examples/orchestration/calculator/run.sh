@@ -458,15 +458,13 @@ echo ""
 
 # The CLI handles event streaming and display via --verbosity.
 # No bash log tailing needed — the Go program does it all.
-# --timeout is the limit of one request; the workflow holds the same limit for
-# the whole job.
+# The workflow names the backend and the model of each agent, so the command
+# gets neither. --timeout is the limit of one request; the workflow names the
+# same limit for the whole job.
 qb --timeout "$TOTAL_TIMEOUT" orchestrator run \
   "Create a simple calculator application in vanilla HTML5/JavaScript with add, subtract, multiply, divide operations, proper error handling for division by zero, etc. Include comprehensive unit tests with code coverage that exceeds 75%." \
   --workflow "$WORKFLOW_NAME" \
   --workflow-file "$GENERATED_WORKFLOW" \
-  --backend opencode \
-  --model "ollama/$AGENT_MODEL" \
-  --project calculator \
   --poll-interval 5s \
   --verbosity debug || true
 
