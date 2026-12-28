@@ -17,6 +17,7 @@ import (
 	"net/url"
 	"path"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -338,12 +339,13 @@ func (p *publisher) Commit(plan publishPlan) (bool, error) {
 	if err != nil || !staged {
 		return false, err
 	}
-	// The image's profile hooks are off for this commit. They tell the worker
-	// about a violation it can still correct; here a refusal would be a failed
-	// command and the end of the attempt, not a round with feedback. The
-	// pushed-diff guard judges this commit as it does any other.
-	args := append(gitConfigArgs(p.project, p.signing), "-c", "core.hooksPath=/dev/null")
-	args = append(args, "commit", "-m", plan.Message)
+	// EVERY HOOK IS OFF FOR THIS COMMIT, under every profile: the image's
+	// profile hooks and the repository's own. They tell the worker about a
+	// violation it can still correct; here a refusal would be a failed command
+	// and the end of the attempt, not a round with feedback. The pushed-diff
+	// guard judges this commit as it does any other.
+	args := slices.Concat(gitConfigArgs(p.project, p.signing),
+		[]string{"-c", "core.hooksPath=/dev/null", "commit", "-m", plan.Message})
 	if _, err := p.gitEnv(plan, signingEnv(p.signing), args...); err != nil {
 		return false, err
 	}
