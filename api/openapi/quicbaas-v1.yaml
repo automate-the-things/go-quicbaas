@@ -6689,6 +6689,64 @@ paths:
           description: Response of POST /api/v1/services/{name}/stop
       x-quicbaas-auth: permission
       x-quicbaas-permission: services:control
+  /api/v1/services/jobs:
+    get:
+      operationId: get_api_v1_services_jobs
+      tags:
+        - services
+      security:
+        - bearerAuth: []
+      responses:
+        default:
+          description: Response of GET /api/v1/services/jobs
+      x-quicbaas-auth: permission
+      x-quicbaas-permission: services:control
+    post:
+      operationId: post_api_v1_services_jobs
+      tags:
+        - services
+      security:
+        - bearerAuth: []
+      responses:
+        default:
+          description: Response of POST /api/v1/services/jobs
+      x-quicbaas-auth: permission
+      x-quicbaas-permission: services:deploy
+  /api/v1/services/jobs/{name}:
+    delete:
+      operationId: delete_api_v1_services_jobs_name
+      tags:
+        - services
+      parameters:
+        - name: name
+          in: path
+          required: true
+          schema:
+            type: string
+      security:
+        - bearerAuth: []
+      responses:
+        default:
+          description: Response of DELETE /api/v1/services/jobs/{name}
+      x-quicbaas-auth: permission
+      x-quicbaas-permission: services:deploy
+    get:
+      operationId: get_api_v1_services_jobs_name
+      tags:
+        - services
+      parameters:
+        - name: name
+          in: path
+          required: true
+          schema:
+            type: string
+      security:
+        - bearerAuth: []
+      responses:
+        default:
+          description: Response of GET /api/v1/services/jobs/{name}
+      x-quicbaas-auth: permission
+      x-quicbaas-permission: services:control
   /api/v1/ssh/authorized:
     post:
       operationId: post_api_v1_ssh_authorized
