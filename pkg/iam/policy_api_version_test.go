@@ -14,6 +14,7 @@
 package iam
 
 import (
+	"context"
 	"errors"
 	"testing"
 
@@ -94,4 +95,52 @@ func TestCheckPolicyAPIVersion(t *testing.T) {
 	assert.NoError(t, CheckPolicyAPIVersion(""), "a document without a name is given it")
 	assert.Error(t, CheckPolicyAPIVersion("iam.quicbaas.io/v1"))
 	assert.Error(t, CheckPolicyAPIVersion("abac.quicbaas.io/v1"))
+}
+
+// A batch import with a full policy is a submitted document: one under
+// another name is refused and not stored, whatever the options.
+func TestBatchProcessor_ProcessPolicies_ChecksTheAPIVersion(t *testing.T) {
+	item := func(apiVersion string) PolicyImportItem {
+		policy, err := ParsePolicyYAML(policyDocumentNamed(PolicyYAMLAPIVersion), PolicyMetadata{Tenant: "t1"})
+		require.NoError(t, err)
+		policy.APIVersion = apiVersion
+		return PolicyImportItem{Policy: policy}
+	}
+	run := func(apiVersion string, opts BatchOptions) (*BatchOperation, error) {
+		tenantMgr := newMockTenantManager()
+		bp := NewIAMBatchProcessor(newMockBatchStorage(), tenantMgr)
+		op := bp.createOperation("t1", BatchOperationTypePolicies, 1, opts)
+		bp.processPolicies(context.Background(), op, []PolicyImportItem{item(apiVersion)}, opts)
+		stored, err := tenantMgr.GetPolicy(context.Background(), "t1", "p1")
+		if err == nil {
+			assert.Equal(t, apiVersion, stored.APIVersion, "a policy keeps the name it was submitted with")
+		}
+		return op, err
+	}
+
+	for _, apiVersion := range []string{PolicyYAMLAPIVersion, PolicyYAMLABACAPIVersion} {
+		t.Run(apiVersion, func(t *testing.T) {
+			op, err := run(apiVersion, BatchOptions{})
+			require.NoError(t, err, "the policy was not stored")
+			assert.Equal(t, BatchStatusCompleted, op.Status)
+		})
+	}
+	for _, apiVersion := range []string{"iam.quicbaas.io/v1", "abac.quicbaas.io/v1", "v1"} {
+		for name, opts := range map[string]BatchOptions{
+			"import":            {},
+			"continue on error": {ContinueOnError: true},
+			"validate only":     {ValidateOnly: true},
+			"dry run":           {DryRun: true},
+		} {
+			t.Run(apiVersion+" "+name, func(t *testing.T) {
+				op, err := run(apiVersion, opts)
+				assert.Error(t, err, "a refused policy was stored")
+				assert.Equal(t, BatchStatusFailed, op.Status)
+				require.Len(t, op.Errors, 1)
+				var versionErr *PolicyAPIVersionError
+				require.True(t, errors.As(op.Errors[0].Error, &versionErr), "error = %v", op.Errors[0].Error)
+				assert.Equal(t, apiVersion, versionErr.APIVersion)
+			})
+		}
+	}
 }

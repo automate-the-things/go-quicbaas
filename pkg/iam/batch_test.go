@@ -1423,7 +1423,7 @@ func TestPolicyImportItem_Validate(t *testing.T) {
 			name: "valid with policy object",
 			item: &PolicyImportItem{
 				Policy: &Policy{
-					APIVersion: "v1",
+					APIVersion: PolicyYAMLAPIVersion,
 					Kind:       "Policy",
 				},
 			},

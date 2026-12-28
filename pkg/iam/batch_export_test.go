@@ -1647,7 +1647,7 @@ func TestBatchProcessor_ProcessPolicies_WithRateLimit(t *testing.T) {
 		{
 			Name: "policy-1",
 			Policy: &Policy{
-				APIVersion: "v1",
+				APIVersion: PolicyYAMLAPIVersion,
 				Kind:       "Policy",
 				Metadata:   PolicyMetadata{Name: "policy-1", Tenant: tenantID},
 				Spec:       PolicySpec{Rules: []Rule{{Name: "r1", Effect: EffectAllow, Actions: []string{"read"}, Resources: []string{"*"}}}},
