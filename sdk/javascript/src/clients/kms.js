@@ -563,7 +563,7 @@ export class KMSClient {
   /**
    * Delete a key permanently.
    *
-   * Note: Keys may have a scheduled deletion period before permanent removal.
+   * The key is destroyed at once; there is no recovery window.
    *
    * @param {string} keyId - Unique key identifier
    * @returns {Promise<DeleteKeyResponse>} Response indicating success
@@ -571,8 +571,7 @@ export class KMSClient {
    * @throws {NotFoundError} If key does not exist
    *
    * @example
-   * const { success, message } = await kms.deleteKey('key-12345');
-   * console.log(message); // May indicate scheduled deletion date
+   * const { success } = await kms.deleteKey('key-12345');
    */
   async deleteKey(keyId) {
     requiredString(keyId, 'keyId');
