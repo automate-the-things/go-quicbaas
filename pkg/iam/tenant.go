@@ -1203,32 +1203,31 @@ func (m *DefaultTenantManager) UpdateTenant(ctx context.Context, id string, opts
 		return nil, err
 	}
 
-	// Get existing tenant
-	tenant, err := m.GetTenant(ctx, id)
-	if err != nil {
+	if err := opts.SettingsUpdate.validate("iam.UpdateTenant"); err != nil {
 		return nil, err
 	}
 
-	// Apply updates
-	if opts.Name != nil {
-		if *opts.Name == "" {
-			return nil, dberrors.InvalidInput("iam.UpdateTenant", "tenant name cannot be empty")
+	// A missing tenant is reported before a bad name.
+	if _, err := m.GetTenant(ctx, id); err != nil {
+		return nil, err
+	}
+	if opts.Name != nil && *opts.Name == "" {
+		return nil, dberrors.InvalidInput("iam.UpdateTenant", "tenant name cannot be empty")
+	}
+
+	// The changes are applied to the record the storage swaps, so an update
+	// that runs at the same time keeps its own changes.
+	tenant, err := m.storage.ModifyTenant(ctx, id, func(stored *Tenant) {
+		setIfPresent(&stored.Name, opts.Name)
+		setIfPresent(&stored.Settings, opts.Settings)
+		opts.SettingsUpdate.applyTo(&stored.Settings)
+		setIfPresent(&stored.Quotas, opts.Quotas)
+		stored.Updated = time.Now()
+	})
+	if err != nil {
+		if dberrors.IsNotFound(err) {
+			return nil, NewTenantNotFoundError(id)
 		}
-		tenant.Name = *opts.Name
-	}
-
-	if opts.Settings != nil {
-		tenant.Settings = *opts.Settings
-	}
-
-	if opts.Quotas != nil {
-		tenant.Quotas = *opts.Quotas
-	}
-
-	tenant.Updated = time.Now()
-
-	// Store updated tenant
-	if err := m.storage.UpdateTenant(ctx, tenant); err != nil {
 		return nil, dberrors.Wrapf(err, dberrors.ErrStorage, "iam.UpdateTenant", "failed to update tenant")
 	}
 

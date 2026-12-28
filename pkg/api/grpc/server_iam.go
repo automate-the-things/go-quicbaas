@@ -74,7 +74,7 @@ type IAMService interface {
 	// Tenant would silently drop them.
 	CreateTenant(ctx context.Context, opts iam.CreateTenantOptions) (*iam.Tenant, error)
 	GetTenant(ctx context.Context, id string) (*iam.Tenant, error)
-	UpdateTenant(ctx context.Context, tenant *iam.Tenant) (*iam.Tenant, error)
+	UpdateTenant(ctx context.Context, id string, opts iam.UpdateTenantOptions) (*iam.Tenant, error)
 	DeleteTenant(ctx context.Context, id string) error
 	ListTenants(ctx context.Context, limit, offset int) ([]*iam.Tenant, int, error)
 	ProvisionTenant(ctx context.Context, req *service.IAMProvisionTenantRequest) (*service.IAMProvisionTenantResponse, error)
@@ -458,21 +458,14 @@ func (s *IAMServer) UpdateTenant(ctx context.Context, req *iampb.UpdateTenantReq
 		return nil, convertIAMError(err)
 	}
 
-	// UpdateTenant replaces the name and settings whole: start from the
-	// stored tenant so a field the request leaves unset is not lost (#1518).
-	current, err := s.iamService.GetTenant(ctx, req.Id)
-	if err != nil {
-		return nil, convertIAMError(err)
-	}
-	tenant := *current
+	// Only the fields the request sets are sent on: the tenant manager keeps
+	// the others (#1518).
+	opts := iam.UpdateTenantOptions{SettingsUpdate: tenantSettingsUpdateFromProto(req.Settings)}
 	if req.Name != "" {
-		tenant.Name = req.Name
-	}
-	if req.Settings != nil {
-		tenant.Settings = applyTenantSettingsUpdate(tenant.Settings, req.Settings)
+		opts.Name = &req.Name
 	}
 
-	updated, err := s.iamService.UpdateTenant(ctx, &tenant)
+	updated, err := s.iamService.UpdateTenant(ctx, req.Id, opts)
 	if err != nil {
 		return nil, convertIAMError(err)
 	}
@@ -480,31 +473,27 @@ func (s *IAMServer) UpdateTenant(ctx context.Context, req *iampb.UpdateTenantReq
 	return convertTenantToProto(updated)
 }
 
-// applyTenantSettingsUpdate applies the set fields of an update's settings
-// over the stored settings. The scalars are optional: a present field is
-// applied, including false and 0, and an absent one leaves the stored
-// setting unchanged.
-func applyTenantSettingsUpdate(stored iam.TenantSettings, update *iampb.TenantSettings) iam.TenantSettings {
-	settings := stored
-	if update.MaxUsers != nil {
-		settings.MaxUsers = int(update.GetMaxUsers())
+// tenantSettingsUpdateFromProto converts the settings of an update. The
+// scalars are optional: a present one is applied, including false and 0, and
+// an absent one keeps the stored setting. So does an empty network map, which
+// the wire cannot tell from an absent one.
+func tenantSettingsUpdateFromProto(update *iampb.TenantSettings) *iam.TenantSettingsUpdate {
+	if update == nil {
+		return nil
 	}
-	if update.MfaRequired != nil {
-		policy := iam.MFAPolicy{}
-		if stored.MFAPolicy != nil {
-			policy = *stored.MFAPolicy
-		}
-		policy.Required = update.GetMfaRequired()
-		settings.MFAPolicy = &policy
+	settings := &iam.TenantSettingsUpdate{
+		MFARequired: update.MfaRequired,
+		DisplayName: update.DisplayName,
+	}
+	if update.MaxUsers != nil {
+		maxUsers := int(update.GetMaxUsers())
+		settings.MaxUsers = &maxUsers
 	}
 	if len(update.NamedNetworks) > 0 {
 		settings.NamedNetworks = make(map[string][]string, len(update.NamedNetworks))
 		for name, cidr := range update.NamedNetworks {
 			settings.NamedNetworks[name] = []string{cidr}
 		}
-	}
-	if update.DisplayName != nil {
-		settings.DisplayName = update.GetDisplayName()
 	}
 	return settings
 }

@@ -58,8 +58,7 @@ func TestIAMServer_ServiceError(t *testing.T) {
 		{
 			name: "UpdateTenant",
 			setup: func(svc *mockIAMService) {
-				svc.On("GetTenant", mock.Anything, mock.Anything).Return(&iam.Tenant{ID: "t1"}, nil)
-				svc.On("UpdateTenant", mock.Anything, mock.Anything).Return(nil, internal)
+				svc.On("UpdateTenant", mock.Anything, mock.Anything, mock.Anything).Return(nil, internal)
 			},
 			call: func(srv *IAMServer) error {
 				_, err := srv.UpdateTenant(ctx, &iampb.UpdateTenantRequest{Id: "t-1", Name: "n"})

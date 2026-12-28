@@ -16,6 +16,8 @@ package iam
 import (
 	"context"
 	"log/slog"
+	"maps"
+	"time"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 )
@@ -34,6 +36,13 @@ type TenantStorage interface {
 	// UpdateTenant updates an existing tenant.
 	// Returns ErrNotFound if the tenant does not exist.
 	UpdateTenant(ctx context.Context, tenant *Tenant) error
+
+	// ModifyTenant applies change to the stored tenant and stores the result
+	// in one atomic step, so two concurrent calls keep each other's changes.
+	// change may run more than once, each time on a fresh copy, and it must
+	// not call the storage. It cannot change SelfRegistration.
+	// Returns the stored tenant, or ErrNotFound if it does not exist.
+	ModifyTenant(ctx context.Context, id string, change func(*Tenant)) (*Tenant, error)
 
 	// DeleteTenant removes a tenant.
 	// Returns ErrNotFound if the tenant does not exist.
@@ -384,11 +393,92 @@ type UpdateTenantOptions struct {
 	// Name is the tenant name
 	Name *string
 
-	// Settings contains tenant settings
+	// Settings replaces the tenant settings whole. An update that changes
+	// single settings uses SettingsUpdate, which keeps the others.
 	Settings *TenantSettings
+
+	// SettingsUpdate changes the settings it names and keeps the others. It
+	// is applied after Settings.
+	SettingsUpdate *TenantSettingsUpdate
 
 	// Quotas contains tenant quotas
 	Quotas *TenantQuotas
+}
+
+// TenantSettingsUpdate names the tenant settings an update changes. A nil
+// field was not set and keeps the stored setting; any other value is applied,
+// including 0, false, "" and an empty object. The JSON names are those of
+// TenantSettings, so an API decodes its settings object into it.
+type TenantSettingsUpdate struct {
+	MaxUsers           *int                  `json:"max_users,omitempty"`
+	DisplayName        *string               `json:"display_name,omitempty"`
+	MFARequired        *bool                 `json:"mfa_required,omitempty"`
+	MFAPolicy          *MFAPolicy            `json:"mfa_policy,omitempty"`
+	NamedNetworks      map[string][]string   `json:"named_networks,omitempty"`
+	SessionTimeout     *time.Duration        `json:"session_timeout,omitempty"`
+	SessionIdleTimeout *time.Duration        `json:"session_idle_timeout,omitempty"`
+	TokenTTL           *time.Duration        `json:"token_ttl,omitempty"`
+	RefreshTokenTTL    *time.Duration        `json:"refresh_token_ttl,omitempty"`
+	SandboxPolicy      *string               `json:"sandbox_policy,omitempty"`
+	WebAuthn           *TenantWebAuthnConfig `json:"webauthn,omitempty"`
+	OIDC               *TenantOIDCConfig     `json:"oidc,omitempty"`
+	AuthzMode          *string               `json:"authz_mode,omitempty"`
+}
+
+// applyTo sets the named settings on stored. It replaces the maps and objects
+// of stored and never writes into them.
+func (u *TenantSettingsUpdate) applyTo(stored *TenantSettings) {
+	if u == nil {
+		return
+	}
+	setIfPresent(&stored.MaxUsers, u.MaxUsers)
+	setIfPresent(&stored.DisplayName, u.DisplayName)
+	setIfPresent(&stored.SessionTimeout, u.SessionTimeout)
+	setIfPresent(&stored.SessionIdleTimeout, u.SessionIdleTimeout)
+	setIfPresent(&stored.TokenTTL, u.TokenTTL)
+	setIfPresent(&stored.RefreshTokenTTL, u.RefreshTokenTTL)
+	setIfPresent(&stored.SandboxPolicy, u.SandboxPolicy)
+	setIfPresent(&stored.AuthzMode, u.AuthzMode)
+	setIfPresent(&stored.MFARequired, u.MFARequired)
+	switch {
+	case u.MFAPolicy != nil:
+		// The policy carries its own Required, which wins over mfa_required.
+		policy := *u.MFAPolicy
+		stored.MFAPolicy = &policy
+	case u.MFARequired != nil:
+		policy := MFAPolicy{}
+		if stored.MFAPolicy != nil {
+			policy = *stored.MFAPolicy
+		}
+		policy.Required = *u.MFARequired
+		stored.MFAPolicy = &policy
+	}
+	if u.NamedNetworks != nil {
+		stored.NamedNetworks = maps.Clone(u.NamedNetworks)
+	}
+	if u.WebAuthn != nil {
+		webauthn := *u.WebAuthn
+		stored.WebAuthn = &webauthn
+	}
+	if u.OIDC != nil {
+		oidc := *u.OIDC
+		stored.OIDC = &oidc
+	}
+}
+
+// validate refuses a settings update that the stored settings would refuse.
+func (u *TenantSettingsUpdate) validate(op string) error {
+	if u == nil {
+		return nil
+	}
+	return validateTenantSettings(op, &TenantSettings{WebAuthn: u.WebAuthn})
+}
+
+// setIfPresent writes *value to dst unless value is nil.
+func setIfPresent[T any](dst *T, value *T) {
+	if value != nil {
+		*dst = *value
+	}
 }
 
 // IdentityStoreOptions contains options for creating an identity store.
