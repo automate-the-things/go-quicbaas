@@ -33,7 +33,7 @@ import (
 // (rotation_reason=scheduled); the earlier value stays the rollback target.
 func TestSecretsRotation_WritesNewValueOnKVBackend(t *testing.T) {
 	t.Parallel()
-	mgr, err := secrets.NewManager(&secrets.ManagerOptions{Backend: secrets.NewKVBackend(newTenantNamespacedKV().namespace("one-store"))})
+	mgr, err := secrets.NewManager(&secrets.ManagerOptions{Backend: secrets.NewKVBackend(newTenantNamespacedKV().namespace("one-store")), AtRestEncrypted: true})
 	require.NoError(t, err)
 	svc := newSecretsService(mgr, newMockLogger())
 	acme := tenantctx.WithTenant(context.Background(), "acme")

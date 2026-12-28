@@ -1,137 +1,73 @@
 # Ollama — User Guide
 
-> **Status: NORMATIVE** · Last verified: 2026-08-19
-> Task-oriented usage, in the order tasks are done. Feature folder: `docs/ollama/`.
+> **Status: NORMATIVE** · Last verified: 2026-12-23
 
-QuicBaaS provides native integration with Ollama for embedding generation and model management. This integration enables RAG (Retrieval-Augmented Generation) workflows by allowing QuicBaaS to generate embeddings for text data and search for similar vectors.
+Ollama runs language models on your own computers. QuicBaaS uses it to embed
+texts and [RAG](../rag/user.md) queries, and it can show which models
+an Ollama server has.
 
-## Overview
+## Prerequisites
 
-QuicBaaS acts as an Ollama API client, connecting to an external Ollama instance to generate embeddings and query model information. This separation of concerns allows:
+- An Ollama server that the QuicBaaS server can reach. Install it from
+  <https://ollama.com>.
+- A QuicBaaS server built with RAG support. The default build has it.
+- A login with `ollama:health`, `ollama:model_list`, `ollama:model_info` and
+  `ollama:embed`, as you need them.
 
-- **QuicBaaS**: Vector storage, similarity search, RAG context building
-- **Ollama**: Model inference, embedding generation, GPU handling
-- **go-trusted-platform** (optional): Container orchestration, attestation
+## First run
 
-## Features
+1. Pull an embedding model on the Ollama host:
 
-- **Embedding Generation**: Generate embeddings for single texts or batches
-- **Model Management**: List available models, get model details
-- **Health Checks**: Monitor Ollama connectivity and availability
-- **MCP Tools**: Full MCP tool support for AI agent integration
+   ```bash
+   ollama pull nomic-embed-text
+   ```
 
-## Quick Start
+2. If Ollama runs on another host, set its address and restart the server. On the
+   same host, port 11434, you need no address. A configuration file made by
+   `quicbaasd init` turns Ollama off, so set `enabled` there.
 
-### 1. Configure Ollama
+   ```yaml
+   ollama:
+     enabled: true
+     base_url: "http://ollama.example.com:11434"
+     default_embedding_model: "nomic-embed-text"
+   ```
 
-Add Ollama configuration to your QuicBaaS config file:
+3. Check it:
 
-```yaml
-ollama:
-  enabled: true
-  base_url: "http://localhost:11434"
-  default_embedding_model: "nomic-embed-text"
-  timeout: "120s"
-  max_retries: 3
-  health_check_interval: "30s"
-```
+   ```bash
+   curl https://kms.example.com/api/v1/ollama/health \
+     -H "Authorization: Bearer $TOKEN"
+   ```
 
-### 2. Start Ollama
+   `"available": true` means that the server reaches Ollama.
 
-Ensure Ollama is running with an embedding model:
+Texts go to the address in `base_url`, and Ollama has no login. Use a host and a
+network that you trust.
 
-```bash
-ollama pull nomic-embed-text
-ollama serve
-```
+## Common tasks
 
-### 3. Use the API
+Send each request with a bearer token, as above. [The API page](api.md) lists the
+fields.
 
-Generate embeddings via REST:
+| Task | Request |
+|---|---|
+| See the models | `GET /api/v1/ollama/models` |
+| Read one model | `GET /api/v1/ollama/models/nomic-embed-text` |
+| Embed a text | `POST /api/v1/ollama/embed` with `{"text": "Hello, world"}` |
+| Embed some texts | `POST /api/v1/ollama/embed/batch` with `{"texts": ["one", "two"]}` |
 
-```bash
-curl -X POST http://localhost:8080/v1/ollama/embed \
-  -H "Content-Type: application/json" \
-  -d '{"text": "Hello world"}'
-```
+The `quicbaas ollama` commands do the same, but a server with default settings
+refuses them; see [the CLI page](cli.md).
 
-Or via MCP tools:
+To pull or delete models, use Ollama itself.
 
-```json
-{
-  "tool": "quicbaas_ollama_embed",
-  "arguments": {
-    "text": "Hello world"
-  }
-}
-```
+## Troubleshooting
 
-## Architecture
-
-```
-┌─────────────────────────────────────────────────────────────┐
-│                        Application                           │
-│   (Claude Code, oterm, custom AI agents)                    │
-└────────────────────────────┬────────────────────────────────┘
-                             │
-                             │ MCP / REST / gRPC
-                             ▼
-┌─────────────────────────────────────────────────────────────┐
-│                        QuicBaaS                              │
-│                                                              │
-│  ┌───────────────┐  ┌───────────────┐  ┌──────────────────┐ │
-│  │ Ollama Client │  │ Vector Search │  │ RAG Context      │ │
-│  │               │──│               │──│ Builder          │ │
-│  │ - Embeddings  │  │ - HNSW Index  │  │ - Templating     │ │
-│  │ - Model Info  │  │ - Similarity  │  │ - Token Counting │ │
-│  │ - Health      │  │ - Hybrid      │  │ - Citations      │ │
-│  └───────────────┘  └───────────────┘  └──────────────────┘ │
-└────────────────────────────┬────────────────────────────────┘
-                             │
-                             │ HTTP API
-                             ▼
-┌─────────────────────────────────────────────────────────────┐
-│                        Ollama                                │
-│                                                              │
-│  • nomic-embed-text    • llama3.2    • Other models         │
-│  • GPU acceleration    • CPU fallback                        │
-└─────────────────────────────────────────────────────────────┘
-```
-
-## MCP Tools
-
-QuicBaaS exposes 5 Ollama-related MCP tools:
-
-| Tool | Description |
-|------|-------------|
-| `quicbaas_ollama_embed` | Generate embedding for a single text |
-| `quicbaas_ollama_embed_batch` | Generate embeddings for multiple texts |
-| `quicbaas_ollama_model_list` | List available Ollama models |
-| `quicbaas_ollama_model_info` | Get detailed information about a model |
-| `quicbaas_ollama_health` | Check Ollama connectivity |
-
-See MCP Tools Reference for detailed usage.
-
-## Service Layer
-
-The Ollama integration provides a service interface for programmatic access:
-
-```go
-type OllamaService interface {
-    Embed(ctx context.Context, req *OllamaEmbedRequest) (*OllamaEmbedResponse, error)
-    EmbedWithModel(ctx context.Context, req *OllamaEmbedWithModelRequest) (*OllamaEmbedResponse, error)
-    EmbedBatch(ctx context.Context, req *OllamaEmbedBatchRequest) (*OllamaEmbedBatchResponse, error)
-    ListModels(ctx context.Context, req *OllamaListModelsRequest) (*OllamaListModelsResponse, error)
-    GetModelInfo(ctx context.Context, req *OllamaGetModelInfoRequest) (*OllamaGetModelInfoResponse, error)
-    Health(ctx context.Context, req *OllamaHealthRequest) (*OllamaHealthResponse, error)
-    IsAvailable() bool
-    DefaultModel() string
-    BaseURL() string
-}
-```
-
-## Next Steps
-
-- [Configuration Guide](engineering.md) - Detailed configuration options
-- [API Reference](api.md) - REST API documentation
-- [RAG Integration](../rag/user.md) - Building RAG context with embeddings
+| What you see | Do this |
+|---|---|
+| A `quicbaas ollama` command says `authentication required` | Use the REST route; see [the CLI page](cli.md) |
+| Ollama is not configured | Set `ollama.enabled: true`, look for a warning about Ollama in the server's log, and restart |
+| `"available": false` with an address in `base_url` | Start Ollama and check `base_url` from the server's host |
+| The model is not found | Pull it on the Ollama host |
+| A large batch runs out of time | Send fewer texts. The REST API stops a request after 25 seconds, also when `ollama.timeout` is higher |

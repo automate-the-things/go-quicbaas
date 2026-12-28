@@ -5596,7 +5596,7 @@ jobs:
           done
           exit "$found"
 
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # the pull request's merge commit and its base (HEAD^1), the diff
           # the selection reads.
@@ -5612,7 +5612,7 @@ jobs:
       - name: Download the run's toolchain image (v1.85.0)
         id: dl_toolchain
         if: ${{ env.IT_SELECT == 'true' && needs.toolchain.outputs.artifact != '' && runner.environment == 'github-hosted' }}
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         timeout-minutes: 10       # v1.86.2: a stalled download fails the step, not the job's ceiling
         continue-on-error: true   # v1.86.3: a failed try is retried once
         with:
@@ -5621,7 +5621,7 @@ jobs:
       - name: Download the run's toolchain image (v1.85.0), retried once (v1.86.3)
         id: dl_toolchain_retry
         if: ${{ (env.IT_SELECT == 'true' && needs.toolchain.outputs.artifact != '' && runner.environment == 'github-hosted') && steps.dl_toolchain.outcome != 'success' }}
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         timeout-minutes: 10       # v1.86.2: a stalled download fails the step, not the job's ceiling
         continue-on-error: true   # v1.86.3: after a failed retry the job goes on to the registry pull
         with:
@@ -6170,12 +6170,19 @@ jobs:
           set -o pipefail
           make integration-test-containerruntime 2>&1 | tee containerruntime-test.log
 
+      - name: Run the Kubernetes CRI integration suite
+        run: |
+          set -o pipefail
+          make integration-test-kubernetes-cri 2>&1 | tee kubernetes-cri-test.log
+
       - name: Upload the container runtime test log
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: containerruntime-test-results
-          path: containerruntime-test.log
+          path: |
+            containerruntime-test.log
+            kubernetes-cri-test.log
           retention-days: 7
 
   # The single required check (devops.md §1). Every job above must appear in
