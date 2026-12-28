@@ -52,7 +52,7 @@ type Config struct {
 	// A ReadyOnStart unit is not waited for.
 	ReadyTimeout time.Duration
 	// StopTimeout is how long a unit has to exit after SIGTERM before it is
-	// sent SIGKILL.
+	// sent SIGKILL, and how long its exit hook has to return.
 	StopTimeout time.Duration
 	// RestartBackoff, RestartBackoffMax, RestartBudget and RestartWindow are
 	// the defaults of a unit that sets none of its own.
@@ -591,11 +591,11 @@ func (s *Supervisor) setState(u *supervised, state State) {
 
 // Stop stops one unit: SIGTERM to its process group, then SIGKILL after
 // StopTimeout; every process left in the group and the cgroup leaf is
-// killed, the leaf removed and the notify socket closed, and the exit hook is
-// given up to StopTimeout to return. Stop reports
-// success only once all of it is gone; a teardown that fails is returned as
-// a UnitTeardownError and leaves the unit Failed. Stop never acts on another
-// unit, including the units that depend on this one.
+// killed, the leaf removed and the notify socket closed, and the exit hook
+// gets up to StopTimeout to return. Stop reports success only once all of it
+// is gone; a teardown that fails is returned as a UnitTeardownError and leaves
+// the unit Failed. Stop never acts on another unit, including the units that
+// depend on this one.
 func (s *Supervisor) Stop(ctx context.Context, name string) error {
 	s.mu.Lock()
 	u, ok := s.units[name]
