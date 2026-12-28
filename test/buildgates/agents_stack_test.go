@@ -322,7 +322,6 @@ func TestAgentsStackIsReachedOverHTTPS(t *testing.T) {
 	}
 }
 
-
 // TestAgentsSuiteSignsInAsTheFixtureAdmin pins the files the suite signs in
 // with. It runs on the host, where the helpers' default, the container path
 // /etc/quicbaas/certs/admin.crt, does not exist: the recipe gives it the
