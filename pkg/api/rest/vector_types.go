@@ -256,6 +256,7 @@ type ListVectorsResponse struct {
 // VectorListItem represents a vector in a list response.
 type VectorListItem struct {
 	ID        string            `json:"id"`
+	Vector    []float32         `json:"vector,omitempty"`
 	Metadata  map[string]string `json:"metadata,omitempty"`
 	Version   int64             `json:"version"`
 	CreatedAt time.Time         `json:"created_at,omitempty"`

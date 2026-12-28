@@ -43,9 +43,10 @@ and userinfo, reading, updating and deleting a client registration
 refresh, WebAuthn login (`/api/v1/iam/{tenant_id}/webauthn/login/*`), fleet
 enrollment, invite lookup and activation, and the `/docs` and `/ui` pages.
 
-Entries in the REST and MCP tables use go-qrdb's `Permission*` constants,
-through `permEntry` and `toolPerm`, or a `resource:action` literal. Both forms
-are present.
+The REST and MCP tables name a permission in two ways: some entries take a
+`Permission*` constant of go-qrdb or a constant of `pkg/permission`, through
+`permEntry` (REST) and `toolPerm` (MCP); the others write the resource and the
+action as string literals.
 
 ## Roles: `quicbaas.RBAC` — SDK package `sdk/go/client/rbac`
 

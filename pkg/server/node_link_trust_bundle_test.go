@@ -206,6 +206,30 @@ func TestNodeLinkTrustBundle_LeafOnlyMemberIsNamed(t *testing.T) {
 	}
 }
 
+// A member whose published record holds a usable CA and something else is not
+// complete: the usable CA does not hide the rest, and the error names the
+// member.
+func TestNodeLinkTrustBundle_PartlyUsableMemberIsNamed(t *testing.T) {
+	for name, extra := range map[string][]byte{
+		"a leaf":          leafPEM(t),
+		"a damaged block": []byte("-----BEGIN CERTIFICATE-----\n!!!!\n-----END CERTIFICATE-----\n"),
+		"a line of text":  []byte("member 3 CA\n"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			partly := append(bytes.Clone(newFakeTrustedCA(t).bundlePEM), extra...)
+			s, _ := nodeLinkTrustTestServer(t, config.ServerModeCluster, newFakeTrustedCA(t).bundlePEM, partly)
+
+			got, err := s.NodeLinkTrustBundle(context.Background())
+			if err == nil || got != nil {
+				t.Fatalf("NodeLinkTrustBundle = (%q, %v), want no bundle and an error", got, err)
+			}
+			if !strings.Contains(err.Error(), "node-3") || strings.Contains(err.Error(), "node-2") {
+				t.Fatalf("NodeLinkTrustBundle error = %v, want only node-3 named", err)
+			}
+		})
+	}
+}
+
 // A platform CA bundle that holds no CA certificate, or no certificate at
 // all, gives no bundle.
 func TestNodeLinkTrustBundle_PlatformBundleWithoutCARefused(t *testing.T) {
