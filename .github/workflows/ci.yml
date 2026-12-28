@@ -1352,10 +1352,19 @@ jobs:
     # CI_PREFLIGHT_RUNS_ON fallback described above are withdrawn here.
     # v1.89.1 (#4318): in a merge_group run too; the merge queue runners
     # v1.89.0 gave it there lack a tool its tests need.
-    runs-on: ubuntu-latest   # v1.76; v1.89.1: in merge_group too
+    # v1.90.0: every run used to wait for a hosted runner to start. The light
+    # jobs (this one, Gitleaks, CI Gate, Queue sweep) take a self-hosted unit
+    # when CI_RUNNER_POOL is `balanced` and the repository variable
+    # CI_LIGHT_RUNNER names its pool label: `light` (small units no heavy job
+    # asks for), `bigdisk` or `bigdisk-docker`. The unit must also carry
+    # `pr-tier`. Only a push to main, a merge_group run and a pull request
+    # from this repository take it; a fork never does. Unset or any other
+    # value: as before (v1.89.1). The value picks from three literals, so it
+    # cannot add a label.
+    runs-on: ${{ github.server_url == 'https://github.com' && vars.CI_RUNNER_POOL == 'balanced' && (github.event_name == 'merge_group' || github.event_name == 'push' && github.ref == 'refs/heads/main' || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && contains(fromJSON('["light","bigdisk","bigdisk-docker"]'), vars.CI_LIGHT_RUNNER) && fromJSON(format('["self-hosted","linux","x64","{0}","pr-tier"]', vars.CI_LIGHT_RUNNER)) || 'ubuntu-latest' }}   # v1.90.0: a light job
     # v1.67: no job-level `if:`. A draft's run reaches the hold step, which
     # holds it (verdict `held`), so CI Gate reports it held, not failed.
-    timeout-minutes: 10       # v1.34: the three jobs had 5 each
+    timeout-minutes: 25       # v1.90.0: room for a slow checkout on an own unit; it was 10
     permissions:
       actions: read
       contents: read
@@ -6007,18 +6016,18 @@ jobs:
   # a mismatch fails the job. Any finding fails it, with the secret redacted
   # in the log. A repository's .gitleaks.toml and .gitleaksignore at the
   # root are read; a change to either is reviewed like code. Hosted on
-  # github.com, with a read-only token and no credentials persisted. CI Gate
+  # github.com or on a unit for light jobs (v1.90.0, see preflight's runs-on),
+  # with a read-only token and no credentials persisted. CI Gate
   # checks it as `diff`: required on pull_request and merge_group, skipped
   # on every other event.
-  # go-quicbaas (#3021): runs-on has no clause for a server other than
-  # github.com (the runner rule, ci_runners_test.go), and the `if:` has no
-  # mq_skip term: the merge-queue proof is not ported.
+  # go-quicbaas (#3021): the `if:` has no mq_skip term: the merge-queue proof
+  # is not ported.
   gitleaks:
     name: Gitleaks [pull request diff]
     needs: [preflight]
-    runs-on: ubuntu-latest   # v1.80: hosted; v1.89.1: in merge_group too
+    runs-on: ${{ github.server_url == 'https://github.com' && vars.CI_RUNNER_POOL == 'balanced' && (github.event_name == 'merge_group' || github.event_name == 'push' && github.ref == 'refs/heads/main' || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && contains(fromJSON('["light","bigdisk","bigdisk-docker"]'), vars.CI_LIGHT_RUNNER) && fromJSON(format('["self-hosted","linux","x64","{0}","pr-tier"]', vars.CI_LIGHT_RUNNER)) || github.server_url == 'https://github.com' && 'ubuntu-latest' || 'batch' }}   # v1.90.0: a light job
     if: ${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && !github.event.pull_request.draft && needs.preflight.outputs.verdict == 'run' }}
-    timeout-minutes: 10
+    timeout-minutes: 25       # v1.90.0: as preflight; it was 10
     permissions:
       contents: read
     env:
@@ -6133,9 +6142,9 @@ jobs:
   # nightly.yml (v1.9, devops.md §8a: the alpha regime).
   ci-gate:
     name: CI Gate
-    # v1.43: GitHub-hosted, like every job but the unit split; it needs no
-    # Docker.
-    runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner || '"ubuntu-latest"') || 'ci-gate' }}   # v1.48
+    # v1.90.0: a light job (see preflight's runs-on); without CI_LIGHT_RUNNER
+    # it takes the preflight `runner` output, as before. It needs no Docker.
+    runs-on: ${{ github.server_url == 'https://github.com' && vars.CI_RUNNER_POOL == 'balanced' && (github.event_name == 'merge_group' || github.event_name == 'push' && github.ref == 'refs/heads/main' || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && contains(fromJSON('["light","bigdisk","bigdisk-docker"]'), vars.CI_LIGHT_RUNNER) && fromJSON(format('["self-hosted","linux","x64","{0}","pr-tier"]', vars.CI_LIGHT_RUNNER)) || github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner || '"ubuntu-latest"') || 'ci-gate' }}   # v1.90.0: a light job
     # v1.29.3: on a schedule run the schedule guard decides; every other
     # event runs the gate.
     # v1.53 (template at 88c10e76): with main-{event} a newer push cancels
@@ -6399,7 +6408,7 @@ jobs:
   # nothing out and runs no repository code. Not in CI Gate's needs.
   queue-sweep:
     name: Queue sweep [merge_group, v1.86.0]
-    runs-on: ubuntu-latest   # v1.86.0: hosted, API calls only; v1.89.1
+    runs-on: ${{ github.server_url == 'https://github.com' && vars.CI_RUNNER_POOL == 'balanced' && (github.event_name == 'merge_group' || github.event_name == 'push' && github.ref == 'refs/heads/main' || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && contains(fromJSON('["light","bigdisk","bigdisk-docker"]'), vars.CI_LIGHT_RUNNER) && fromJSON(format('["self-hosted","linux","x64","{0}","pr-tier"]', vars.CI_LIGHT_RUNNER)) || 'ubuntu-latest' }}   # v1.90.0: a light job, API calls only
     if: ${{ github.event_name == 'merge_group' && github.server_url == 'https://github.com' }}
     timeout-minutes: 5
     permissions:
