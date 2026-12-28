@@ -2561,11 +2561,7 @@ func (kb *XKMSBackend) serializeEncryptedData(data *kctypes.EncryptedData) ([]by
 
 // deserializeEncryptedData converts bytes back to EncryptedData.
 func (kb *XKMSBackend) deserializeEncryptedData(data []byte) (*kctypes.EncryptedData, error) {
-	var encrypted kctypes.EncryptedData
-	if err := json.Unmarshal(data, &encrypted); err != nil {
-		return nil, err
-	}
-	return &encrypted, nil
+	return decodeEncryptedData(data)
 }
 
 // Ensure XKMSBackend implements Backend.
