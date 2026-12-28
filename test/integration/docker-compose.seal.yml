@@ -125,7 +125,7 @@ services:
       # Sealed-window listeners default to loopback; this opts in so remote Shamir officers can reach them.
       - QUICBAAS_SERVER_SEALED_BIND_HOST=0.0.0.0
       # System barrier: seal.strategy auto and no seal credential; with no TPM the
-      # node boots sealed and the test harness initialises it over the API.
+      # node boots sealed and the make target initialises it over the API.
     volumes:
       - tenantbarrier-data:/data
       - ./quicbaas-tenantbarrier.yaml:/etc/quicbaas/quicbaas.yaml:ro
@@ -137,9 +137,9 @@ services:
     networks:
       - seal-test-network
     healthcheck:
-      # Liveness: the node starts sealed (no TPM, no seal credential) and serves
-      # only the barrier surface; the runner unseals it over the API and waits
-      # on that (helpers.UnsealSystemBarrier), not on this check.
+      # Liveness: the node starts sealed (no TPM, no seal credential) and a
+      # sealed node refuses this route, so the make target unseals the node over
+      # the API before it starts the runner, which waits on this check.
       test: ["CMD", "curl", "-ksf", "https://localhost:8080/api/v1/health/live"]
       interval: 5s
       timeout: 5s
