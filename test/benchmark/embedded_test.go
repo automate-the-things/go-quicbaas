@@ -15,7 +15,12 @@ package benchmark
 
 import (
 	"context"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"path/filepath"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -25,6 +30,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/server"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	quicbaas "github.com/jeremyhahn/go-quicbaas/sdk/go"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/cache"
 )
 
 const (
@@ -38,6 +44,10 @@ const (
 	// populateBatchSize is the number of keys one batch of populate writes.
 	populateBatchSize = 100
 
+	// firstNewKey is the first key newKeys gives out. The keys below it are
+	// for the benchmarks that call the same keys again and again.
+	firstNewKey = 1 << 32
+
 	embeddedReadyTimeout    = 30 * time.Second
 	embeddedShutdownTimeout = 30 * time.Second
 )
@@ -46,6 +56,12 @@ const (
 // embedded transport of the Go SDK.
 type embeddedServer struct {
 	client quicbaas.Client
+	issued atomic.Uint64
+}
+
+// newKeys returns the first of count keys that no earlier call returned.
+func (s *embeddedServer) newKeys(count int) uint64 {
+	return firstNewKey + s.issued.Add(uint64(count)) - uint64(count)
 }
 
 // startEmbeddedServer starts a single-node server on tb.TempDir and returns
@@ -96,9 +112,17 @@ func (s *embeddedServer) put(ctx context.Context, id uint64, data []byte) error 
 
 // get reads the key id from the store. A missing key is an error.
 func (s *embeddedServer) get(ctx context.Context, id uint64) ([]byte, error) {
-	resp, err := s.client.KV().Get(ctx, &service.GetRequest{
-		EntityType: benchEntityType, ID: id, Consistency: service.ConsistencyLevelLinearizable,
-	})
+	return s.getAt(ctx, id, service.ConsistencyLevelLinearizable)
+}
+
+// getCached reads the key id with eventual consistency, the one level at which
+// the server answers from its cache. A key the cache lacks comes from the store.
+func (s *embeddedServer) getCached(ctx context.Context, id uint64) ([]byte, error) {
+	return s.getAt(ctx, id, service.ConsistencyLevelEventual)
+}
+
+func (s *embeddedServer) getAt(ctx context.Context, id uint64, level service.ConsistencyLevel) ([]byte, error) {
+	resp, err := s.client.KV().Get(ctx, &service.GetRequest{EntityType: benchEntityType, ID: id, Consistency: level})
 	if err != nil {
 		return nil, err
 	}
@@ -121,14 +145,50 @@ func (s *embeddedServer) putBatch(ctx context.Context, first uint64, count int, 
 	return err
 }
 
-// populate stores data under the keys 0 to count-1. It is set-up: call it
-// before the timer starts.
-func (s *embeddedServer) populate(tb testing.TB, count int, data []byte) {
+// populate stores data under count keys that start at first. It is set-up:
+// call it before the timer starts.
+func (s *embeddedServer) populate(tb testing.TB, first uint64, count int, data []byte) {
 	tb.Helper()
-	for first := 0; first < count; first += populateBatchSize {
-		size := min(populateBatchSize, count-first)
-		require.NoError(tb, s.putBatch(context.Background(), uint64(first), size, data), "store the keys from %d", first)
+	for done := 0; done < count; done += populateBatchSize {
+		size := min(populateBatchSize, count-done)
+		require.NoError(tb, s.putBatch(context.Background(), first+uint64(done), size, data), "store the keys after %d", done)
 	}
+}
+
+// clearCache empties the cache of the server.
+func (s *embeddedServer) clearCache(tb testing.TB) {
+	tb.Helper()
+	_, err := s.client.Cache().ClearCache(context.Background(), &cache.ClearCacheRequest{All: true})
+	require.NoError(tb, err, "clear the cache")
+}
+
+// cacheStats returns the counters the server keeps of its cache. They count
+// from the start of the server.
+func (s *embeddedServer) cacheStats(tb testing.TB) *cache.GetCacheStatsResponse {
+	tb.Helper()
+	stats, err := s.client.Cache().GetCacheStats(context.Background(), &cache.GetCacheStatsRequest{})
+	require.NoError(tb, err, "read the cache counters")
+	return stats
+}
+
+// measureLatency times op b.N times, reports the latencies and returns them.
+// A failed call ends the benchmark.
+func measureLatency(b *testing.B, op func(i int) error) LatencyStats {
+	b.Helper()
+	tracker := NewLatencyTracker()
+	b.ResetTimer()
+	for i := range b.N {
+		start := time.Now()
+		if err := op(i); err != nil {
+			b.Fatalf("operation %d: %v", i, err)
+		}
+		tracker.Record(time.Since(start))
+	}
+	b.StopTimer()
+
+	stats := tracker.GetStats()
+	reportLatencyStats(b, stats)
+	return stats
 }
 
 // TestEmbeddedServerServesKeyValueCalls: each call of the helper reaches the
@@ -152,7 +212,7 @@ func TestEmbeddedServerServesKeyValueCalls(t *testing.T) {
 	require.Error(t, err, "a deleted key is an error")
 
 	const count = populateBatchSize + 1
-	s.populate(t, count, []byte("batch"))
+	s.populate(t, 0, count, []byte("batch"))
 	for _, id := range []uint64{0, populateBatchSize - 1, count - 1} {
 		got, err = s.get(ctx, id)
 		require.NoError(t, err, "key %d", id)
@@ -160,4 +220,65 @@ func TestEmbeddedServerServesKeyValueCalls(t *testing.T) {
 	}
 	_, err = s.get(ctx, count)
 	require.Error(t, err, "populate stores no key after the last one")
+}
+
+// TestEmbeddedServerCountsCacheReads: a cached read counts as a miss after the
+// cache is cleared and as a hit after a write, and a read from the store does
+// not count. The cache benchmarks report these counters.
+func TestEmbeddedServerCountsCacheReads(t *testing.T) {
+	s := startEmbeddedServer(t)
+	ctx := context.Background()
+	reads := func(read func(context.Context, uint64) ([]byte, error)) (hits, misses uint64) {
+		t.Helper()
+		before := s.cacheStats(t)
+		got, err := read(ctx, 1)
+		require.NoError(t, err)
+		require.Equal(t, []byte("value"), got)
+		after := s.cacheStats(t)
+		return after.Hits - before.Hits, after.Misses - before.Misses
+	}
+
+	require.NoError(t, s.put(ctx, 1, []byte("value")))
+	hits, misses := reads(s.getCached)
+	require.Equal(t, []uint64{1, 0}, []uint64{hits, misses}, "a cached read after a write")
+
+	hits, misses = reads(s.get)
+	require.Equal(t, []uint64{0, 0}, []uint64{hits, misses}, "a read from the store")
+
+	s.clearCache(t)
+	hits, misses = reads(s.getCached)
+	require.Equal(t, []uint64{0, 1}, []uint64{hits, misses}, "a cached read after the cache is cleared")
+}
+
+// TestEmbeddedServerNewKeysAreNotReused: a benchmark that needs keys nobody
+// wrote gets others on each run.
+func TestEmbeddedServerNewKeysAreNotReused(t *testing.T) {
+	s := &embeddedServer{}
+	first := s.newKeys(3)
+	require.EqualValues(t, firstNewKey, first)
+	require.Equal(t, first+3, s.newKeys(1))
+	require.Equal(t, first+4, s.newKeys(1))
+}
+
+// TestBenchmarksCallTheServer: a benchmark that times an empty loop still
+// prints a latency, so the files that measure the server may neither leave a
+// call to be written nor use the stub, which has no operation to call.
+func TestBenchmarksCallTheServer(t *testing.T) {
+	for _, name := range []string{
+		"bench_single_key_test.go",
+	} {
+		t.Run(name, func(t *testing.T) {
+			file, err := parser.ParseFile(token.NewFileSet(), name, nil, parser.ParseComments)
+			require.NoError(t, err)
+			for _, group := range file.Comments {
+				require.False(t, strings.Contains(group.Text(), "TODO"), "a call is missing: %s", group.Text())
+			}
+			ast.Inspect(file, func(n ast.Node) bool {
+				if ident, ok := n.(*ast.Ident); ok {
+					require.NotEqual(t, "setupBenchmarkServer", ident.Name, "the stub serves no operation")
+				}
+				return true
+			})
+		})
+	}
 }
