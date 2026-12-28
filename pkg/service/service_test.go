@@ -2758,6 +2758,7 @@ type vecTransport struct {
 	deleteVectorFn       func(ctx context.Context, req *qrdbtransport.DeleteVectorRequest) (*qrdbtransport.DeleteVectorResponse, error)
 	batchUpsertFn        func(ctx context.Context, req *qrdbtransport.BatchUpsertRequest) (*qrdbtransport.BatchUpsertResponse, error)
 	batchDeleteVectorsFn func(ctx context.Context, req *qrdbtransport.BatchDeleteVectorsRequest) (*qrdbtransport.BatchDeleteVectorsResponse, error)
+	updateMetadataFn     func(*qrdbtransport.UpdateVectorMetadataRequest) (*qrdbtransport.UpdateVectorMetadataResponse, error)
 }
 
 func (v *vecTransport) CreateNamespace(ctx context.Context, req *qrdbtransport.CreateNamespaceRequest) (*qrdbtransport.CreateNamespaceResponse, error) {
@@ -2825,6 +2826,9 @@ func (v *vecTransport) ListVectors(_ context.Context, _ *qrdbtransport.ListVecto
 }
 
 func (v *vecTransport) UpdateMetadata(_ context.Context, req *qrdbtransport.UpdateVectorMetadataRequest) (*qrdbtransport.UpdateVectorMetadataResponse, error) {
+	if v.updateMetadataFn != nil {
+		return v.updateMetadataFn(req)
+	}
 	return &qrdbtransport.UpdateVectorMetadataResponse{ID: req.ID, Version: 1, Success: true}, nil
 }
 
