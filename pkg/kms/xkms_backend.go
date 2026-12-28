@@ -383,11 +383,6 @@ func (kb *XKMSBackend) ImportKey(ctx context.Context, keyID string, material []b
 	// attrs, and go-xkms interprets the material accordingly: raw bytes for a
 	// symmetric key, PKCS#8 DER for an asymmetric one, which the backend parses
 	// and checks against attrs before storing.
-	//
-	// Asymmetric material was refused here, under a comment claiming the parsing
-	// would have to be written. It was already written one layer down, so the
-	// refusal withheld a capability we owned — and the CLI's asymmetric import
-	// path terminated against it.
 	kind := "symmetric"
 	if !kb.isSymmetricAlgorithm(algorithm) {
 		kind = "asymmetric"
@@ -503,7 +498,6 @@ func xkmsProbedSymmetricAlgorithm(probed string, key kctypes.SymmetricKey) strin
 	return probed
 }
 
-// GetKeyMetadata retrieves metadata for a key.
 // KeyExportable reports whether keyID may be exported, from the
 // exportability record this backend wrote when it generated or imported the
 // key (see xkmsKeyExportableRecordPrefix for why go-xkms cannot answer). The
@@ -549,6 +543,7 @@ func (kb *XKMSBackend) listedKeyExportable(ctx context.Context, keyID string) (b
 	return false, ErrKeyNotFound
 }
 
+// GetKeyMetadata retrieves metadata for a key.
 func (kb *XKMSBackend) GetKeyMetadata(ctx context.Context, keyID string) (*KeyMetadata, error) {
 	if !kb.IsAvailable(ctx) {
 		return nil, ErrBackendNotReady
@@ -1894,7 +1889,7 @@ func (kb *XKMSBackend) Encrypt(ctx context.Context, keyID string, plaintext, aad
 
 	// Determine which key to use based on version
 	// Version 1 is the base key
-	// Version 2+ uses versioned keys (keyID:v2, keyID:v3, etc.)
+	// Version 2+ uses versioned keys (keyID_v2, keyID_v3, etc.)
 	var actualKeyID string
 	if version == 1 {
 		actualKeyID = keyID
@@ -1988,7 +1983,7 @@ func (kb *XKMSBackend) Decrypt(ctx context.Context, keyID string, ciphertext, aa
 
 	// Determine which key to use based on version
 	// Version 1 is the base key
-	// Version 2+ uses versioned keys (keyID:v2, keyID:v3, etc.)
+	// Version 2+ uses versioned keys (keyID_v2, keyID_v3, etc.)
 	var actualKeyID string
 	if version == 1 {
 		actualKeyID = keyID
