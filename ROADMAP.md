@@ -20,7 +20,6 @@ Layer 4 of the stack, one product in layers: the application-layer framework and
 - **service-registry** — lease-based service registry on every transport — [#1146](../../issues/1146), release 0.14.0-alpha — done
 - **signal-bridge** — the go-signal bridge — release 0.4.0-alpha — done
 - **peer-attestation-reexport** — go-xkms's attested-peer verifier re-exported by alias in `sdk/go/xkms` for go-trusted-platform — [#2611](../../issues/2611), release 0.7.0-alpha — done
-- **projects** — the project record serves the Software Factory on QuicBaaS — [#1679](../../issues/1679) — done
 - **provider-accounts** — one default model-provider account per frontier provider (Anthropic and OpenAI now, more later), its credential set at first login and never shown again — [#2470](../../issues/2470) — done
 - **bootstrap** — go-qrdb's first-boot and ceremony services and go-xkms trust bootstrap re-exported; first-boot re-entry delivers the admin credential — [#1651](../../issues/1651) — done
 - **allow-attribution-visibility** — a tenant caller of PEP Check gets the grant without the names of the system-tenant policy and rule — [#2944](../../issues/2944) — done
@@ -74,6 +73,7 @@ Layer 4 of the stack, one product in layers: the application-layer framework and
 - **object-storage** — objects, buckets and multipart served through go-qrdb `tenant-object-storage` over go-objstore `object-catalog`; `pkg/catalog` removed; the Object storage navigation item after Dev complete — DC: [#1673](../../issues/1673) — blocked: go-qrdb `tenant-object-storage` (go-qrdb#2745) and go-objstore `object-catalog` (go-objstore#342) in the pinned tags
 - **object-storage** — create-only writes, versioning and a retention floor per bucket for tenants, through go-qrdb `tenant-object-storage` — DC: [#4093](../../issues/4093) — blocked: go-qrdb `tenant-object-storage`, go-objstore `object-versioning`
 - **object-storage** — go-objstore's replication policies on every transport, in the CLI and in `sdk/go` — DC: [#4371](../../issues/4371) — open
+- **projects** — the project record serves the Software Factory on QuicBaaS — [milestone 2](../../milestone/2) — done
 - **rag** — re-export go-qrdb's RAG service; the own pipeline is removed — [#1321](../../pulls/1321) — blocked: held for approval
 - **ssh** — re-export the go-xkms SSH service; the own facade and key store are removed — [#1674](../../issues/1674) — blocked: see issue
 - **timeseries** — re-export go-qrdb's time-series service; the own service is removed — [#1321](../../pulls/1321) — blocked: held for approval
