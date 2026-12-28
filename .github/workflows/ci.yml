@@ -1,4 +1,16 @@
-# ci-template: v1.89.1 rules (preflight, gitleaks and queue-sweep are hosted in a merge queue run) + v1.89.0 rules (a merge queue run takes the merge queue runners first) + v1.87.0 rules (a documentation-only push to main runs only the docs checks) + v1.86.3 rules (a failed download is retried once) + v1.86.2 rules (download steps time out in ten minutes) + v1.86.1 rules (one CI_RUNNER_POOL switch: hosted, self-hosted or balanced) + v1.86.0 rules (scoped pull requests under the merge queue, queue sweep, one port of data) + v1.85.3 rules (proxies only as BuildKit secrets, image checks on every runner kind) + v1.85.2 rules (hosted-first runner pool, status functions on every need) + v1.85.1 rules (image built once per run, hosted Go cache, cache trust classes) + v1.84.0 rules (code-path scope on pull requests under the merge queue) + v1.83.0 rules (hold on a change request standing at the head) + v1.82.0 (queue runner label appended beside the pool label) + v1.81.1 rules (#3201: run-name, cancel-in-progress false on push, merge_group and schedule, failure-issue job, govulncheck when go.mod or go.sum changes) + v1.80 rules (#3009: unit-passes split, gosec to scans.yml nightly; #3022: merge queue proof) + v1.77 + v1.76 + v1.73 deltas (handbook template, delta port after go-luks2 #535) + v1.70 deltas (handbook 02f7a05, 61df783) + v1.67 deltas (handbook 9272cac) + v1.66 deltas (handbook 32e4d41) + v1.65 deltas (handbook 6d217fc) + v1.64 deltas (handbook 129788e) + v1.53 (handbook 3110a0b) + v1.59 runner selection + v1.52 + v1.51 + v1.50 + v1.48 + v1.49 (delta port onto v1.34.1 + v1.42 hermetic gate + v1.43 hosted first + v1.46 runner rule; customized)
+# ci-template: v1.90.0 rules (the runner pool follows the measured queues, light jobs can take a self-hosted unit) + v1.89.1 rules (preflight, gitleaks and queue-sweep are hosted in a merge queue run) + v1.89.0 rules (a merge queue run takes the merge queue runners first) + v1.87.0 rules (a documentation-only push to main runs only the docs checks) + v1.86.3 rules (a failed download is retried once) + v1.86.2 rules (download steps time out in ten minutes) + v1.86.1 rules (one CI_RUNNER_POOL switch: hosted, self-hosted or balanced) + v1.86.0 rules (scoped pull requests under the merge queue, queue sweep, one port of data) + v1.85.3 rules (proxies only as BuildKit secrets, image checks on every runner kind) + v1.85.2 rules (hosted-first runner pool, status functions on every need) + v1.85.1 rules (image built once per run, hosted Go cache, cache trust classes) + v1.84.0 rules (code-path scope on pull requests under the merge queue) + v1.83.0 rules (hold on a change request standing at the head) + v1.82.0 (queue runner label appended beside the pool label) + v1.81.1 rules (#3201: run-name, cancel-in-progress false on push, merge_group and schedule, failure-issue job, govulncheck when go.mod or go.sum changes) + v1.80 rules (#3009: unit-passes split, gosec to scans.yml nightly; #3022: merge queue proof) + v1.77 + v1.76 + v1.73 deltas (handbook template, delta port after go-luks2 #535) + v1.70 deltas (handbook 02f7a05, 61df783) + v1.67 deltas (handbook 9272cac) + v1.66 deltas (handbook 32e4d41) + v1.65 deltas (handbook 6d217fc) + v1.64 deltas (handbook 129788e) + v1.53 (handbook 3110a0b) + v1.59 runner selection + v1.52 + v1.51 + v1.50 + v1.48 + v1.49 (delta port onto v1.34.1 + v1.42 hermetic gate + v1.43 hosted first + v1.46 runner rule; customized)
+# v1.90.0 (delta port): under CI_RUNNER_POOL=balanced the queues of this
+# repository, measured, choose the pool. No queued job on the self-hosted
+# units this run would use: self-hosted. One queued there and no hosted job
+# queued: hosted. Both queued: the pool whose oldest job waited less, a tie
+# self-hosted. A repository that is not public goes hosted only below
+# CI_HOSTED_SHARE. The share and the two caps are still checked and printed;
+# a merge_group run with the queue label keeps its v1.89.0 choice. The light
+# jobs (preflight, gitleaks, ci-gate, queue-sweep) take a self-hosted unit
+# when the repository variable CI_LIGHT_RUNNER names one, see preflight's
+# runs-on; unset, they run where v1.89.1 put them. The Row limit of v1.89.2
+# does not apply here: this file has no such job.
+# testdata/runner-select-tests.py part N.
 # v1.89.1 (#4318, delta port): preflight, gitleaks and queue-sweep run on
 # ubuntu-latest in a merge_group run too, as before v1.89.0: the merge queue
 # runners lack a tool preflight's tests need. The rest of v1.89.0 stays.
@@ -7,8 +19,8 @@
 # first. Hosted is the overflow: only when a job of this repository that asks
 # for the queue label has waited past CI_OVERFLOW_WAIT_SECONDS and longer than
 # its oldest queued hosted job. The jobs of pull requests and pushes no longer
-# count against such a run. Preflight, Gitleaks and Queue sweep, which name
-# their runner themselves, are hosted (v1.89.1). Label unset, or
+# count against such a run. Preflight, Gitleaks, CI Gate and Queue sweep name
+# their runner themselves (v1.90.0). Label unset, or
 # another event: unchanged. testdata/runner-select-tests.py part S.
 # CI_PR_RUNNER_LABEL (#4279, ci-template v1.88.0), taken ahead of the full
 # catch-up: with the repository variable set, a self-hosted job of a pull
@@ -43,13 +55,11 @@
 # no fall-through to the registry pull.
 # v1.86.1 (owner order 12-11): one repository variable,
 # CI_RUNNER_POOL, chooses where every movable job runs, with no workflow
-# change: `hosted`, `self-hosted` or `balanced` (overflow both ways; a
-# hosted backlog at CI_HOSTED_SHARE with the self-hosted pools under
-# CI_SELF_HOSTED_BIGDISK and CI_SELF_HOSTED_BIGDISK_DOCKER now goes
-# self-hosted, which v1.86.0 forbade). Any other value fails preflight, and
+# change: `hosted`, `self-hosted` or `balanced` (the measured choice of
+# v1.90.0 above). Any other value fails preflight, and
 # under `balanced` so does a cap or share that is unset, 0 or not a whole
 # number (no default of 150, no silent hosted run). Only `Balanced runner
-# pool (ruling 1137)` changes. testdata/runner-select-tests.py T, V, C, W.
+# pool (ruling 1137)` changes. testdata/runner-select-tests.py T, V, C.
 # v1.86.0 (owner ruling 1926: ONE template update with every optimisation,
 # rolled out once; rulings 1906, 1910, 1914). Scoped pull-request CI, safe by
 # construction, under the merge queue only: the merge_group run, a push to
@@ -89,16 +99,14 @@
 # disk in the background, only when short. (8) ci-budget v1.3 reports the
 # selection beside the critical path. (9) The template tests read
 # repository data from .github/ci-template-data.json (testdata/ci_data.py):
-# a port edits no test. (10) Runner pool: v1.86.1 replaces the v1.86.0
+# a port edits no test. (10) Runner pool: v1.90.0 replaces the v1.86.0
 # rule. Under CI_RUNNER_POOL=balanced, an unset, 0 or non-integer
 # CI_HOSTED_SHARE, CI_SELF_HOSTED_BIGDISK or CI_SELF_HOSTED_BIGDISK_DOCKER
-# fails preflight; a hosted backlog at the share, with the self-hosted
-# pools under their caps and nothing of this repository queued there,
-# sends the run self-hosted. Every self-hosted pool (bigdisk, bigdisk-docker)
+# fails preflight. Every self-hosted pool (bigdisk, bigdisk-docker)
 # carries the merge-queue label, so CI_QUEUE_RUNNER_LABEL=merge-queue
 # never asks for a label pair no runner has; unset, a queue job takes any
 # unit of its pool. Carries every v1.85.x rule unchanged.
-# testdata/ci-v186-tests.py, runner-select-tests.py (W).
+# testdata/ci-v186-tests.py.
 # v1.86.0 (delta port of v1.85.2, v1.85.3 and v1.86.0 onto the v1.85.1 port;
 # owner ruling 1926). go-quicbaas DATA: CI_COMPONENTS names the JavaScript
 # SDK (sdk/javascript/, the one tracked tree no Go package reads; sdk/go is a
@@ -154,11 +162,9 @@
 # which built a second toolchain image or other images. (3) The toolchain
 # job's needs is a list. (4) The hosted Go cache key takes the content hash
 # from `ci-image-cache.sh hash toolchain` (v7), so a `<hash>-pr` local tag
-# restores main's entry. (5) Balanced runner pool: hosted first (ruling
-# 1914); the Dells count as full when S2 plus this run's RUN_D
-# bigdisk-docker jobs passes C2 or any self-hosted job of this repository is
-# queued; a hosted backlog counts only at the hosted share (H >= HS); the
-# v1.62 WAIT_LIMIT branch, now unreachable, is gone.
+# restores main's entry. (5) Balanced runner pool: the rule
+# of this version is replaced by v1.90.0; the v1.62 WAIT_LIMIT branch is
+# gone.
 # (6) ci-image-cache.sh v7: publish retries a push ghcr.io refuses (the push
 # that creates a new ci-it package) and fails with its own message, never
 # `cfg: unbound variable`.
@@ -238,8 +244,7 @@
 # has no schedule here) and govulncheck when go.mod or go.sum changes.
 # v1.74, v1.78 and v1.79 are not carried: govulncheck is v1.81's rule, the
 # template harness has no Go wrapper here, and the runner selection is
-# this repository's (#2427); v1.86.1's CI_RUNNER_POOL rule replaces
-# v1.86.0's hosted-backlog rule.
+# this repository's (#2427); `balanced` chooses as v1.90.0 says.
 # v1.80 (#3009, delta port of the rules, not the template file): the
 # unit-passes job is one matrix leg per UNIT_PASSES target (#3001:
 # COVERAGE_PASSES with the tag passes filtered) plus a checks leg, behind the aggregated `Unit tests [checks, Go SDK, tag passes,
@@ -345,18 +350,18 @@
 # the main-only runners from that step. The template's other v1.66 delta,
 # a merge_group run placed like a same-repository pull request, is taken
 # with #4279 for a run with a valid CI_QUEUE_RUNNER_LABEL, on the merge queue
-# runners alone; preflight itself stays on ubuntu-latest (v1.89.1). The
+# runners alone; preflight itself names its runner (v1.90.0). The
 # template's runner-labels lint hunk is not taken (see v1.49 below).
 # v1.60 to v1.64 (handbook 129788e, delta port; the CUSTOMIZE blocks and
 # the #2427 event rule are kept): v1.60, a selection tie goes self-hosted
 # (the template's event filter is already covered, more strictly, by
 # #2427's); v1.61, a push to main is its own concurrency group,
 # `main-push-{sha}`, so a merge never cancels the main run in progress;
-# v1.62, a public repository's run overflows to hosted when its oldest
-# queued self-hosted job has waited past WAIT_LIMIT (600 s) and hosted has a
-# free slot; v1.63, the main-only runner labels CI_MAIN_RUNNER_LABEL and
+# v1.62, a public repository's overflow to hosted past WAIT_LIMIT (600 s),
+# replaced since by v1.90.0; v1.63, the main-only runner labels CI_MAIN_RUNNER_LABEL and
 # CI_MAIN_RUNNER_LABEL_DOCKER for a push to main; v1.64, a `merge_group`
-# trigger (CI Gate keeps always() under it), preflight on ubuntu-latest,
+# trigger (CI Gate keeps always() under it), preflight on ubuntu-latest
+# (since v1.90.0 the default of a light job),
 # and the selection step outputs the hosted default unless the repository
 # variable CI_RUNNER_POOL is `balanced`. The template's runner-labels lint
 # hunks are not taken (this file never took that lint, see v1.49 below).
@@ -494,13 +499,14 @@
 # The jobs are the template's preflight, publish-images, lint, image,
 # lint-gates and ci-gate, with go-quicbaas's own unit, coverage, unit-passes
 # and integration jobs beside them. What differs from the template, and why:
-#   - Runners: publish-images, unit, coverage and unit-passes run on
-#     ubuntu-latest. preflight runs on the Dells' bigdisk pool on github.com
-#     (CI_PREFLIGHT_RUNS_ON overrides it; a fork pull request and every run
-#     off github.com take ubuntu-latest). lint, image, lint-gates, integration and ci-gate
-#     read the preflight `runner_docker`/`runner` output, which is
-#     ubuntu-latest or the Dells' labels, as the balanced selection picks. The unit, coverage and
-#     unit-passes jobs run their make target in the toolchain image.
+#   - Runners: template-tests, publish-images, toolchain, unit-passes and
+#     containerruntime-integration run on ubuntu-latest. preflight, gitleaks,
+#     ci-gate and queue-sweep are the light jobs of v1.90.0: a unit of
+#     CI_LIGHT_RUNNER, else ubuntu-latest (ci-gate: the preflight `runner`
+#     output). Every other job reads the preflight `runner_docker` output,
+#     which is ubuntu-latest or the self-hosted labels, as the balanced
+#     selection picks. The unit, coverage and unit-pass jobs run their make
+#     target in the toolchain image.
 #   - No `schedule:` trigger and no soak job. No workflow here schedules
 #     itself (owner ruling 2026-10-11, test/buildgates): the nightly full
 #     tier is a workflow_dispatch on main and nightly.yml. Soak loops the
@@ -1311,6 +1317,7 @@ jobs:
   # are its storage seam (OBJSTORE_SEAMS). Test files are exempt.
   preflight:
     name: Preflight [changed files, schedule guard, architecture gates]
+    # The current rule is v1.90.0, at the end; what comes before is history.
     # v1.49: on github.com the Dells' bigdisk pool, so no run waits in the
     # hosted queue for its first ten seconds of work; the repository variable
     # CI_PREFLIGHT_RUNS_ON, runs-on JSON, overrides it (set it to

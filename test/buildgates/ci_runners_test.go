@@ -2133,11 +2133,12 @@ func TestRunnerSelect_MeasuredChoice(t *testing.T) {
 }
 
 // TestCIHeaderNamesTemplateVersion: ci.yml's first line names the
-// ci-template version its rules follow, v1.89.1.
+// ci-template version its rules follow, v1.90.0.
 func TestCIHeaderNamesTemplateVersion(t *testing.T) {
 	first, _, _ := strings.Cut(string(readCI(t)), "\n")
-	if !strings.HasPrefix(first, "# ci-template: v1.89.1 ") {
-		t.Errorf("ci.yml's first line is %q; want it to start %q", first, "# ci-template: v1.89.1 ")
+	const want = "# ci-template: v1.90.0 rules ("
+	if !strings.HasPrefix(first, want) || !strings.Contains(first, ") + v1.89.1 rules (") {
+		t.Errorf("ci.yml's first line is %q; want it to start %q and to go on with v1.89.1's rules", first, want)
 	}
 }
 
