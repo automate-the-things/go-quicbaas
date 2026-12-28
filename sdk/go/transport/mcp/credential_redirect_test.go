@@ -241,13 +241,10 @@ func TestCredentialRedirect_BuiltClientGuarded(t *testing.T) {
 	}
 }
 
-// TestErrInsecureRedirect_AliasOfShared pins the exported name this package
-// had before the policy moved: mcp.ErrInsecureRedirect is the shared error,
-// so errors.Is matches a refusal under either name.
-func TestErrInsecureRedirect_AliasOfShared(t *testing.T) {
-	if ErrInsecureRedirect != transport.ErrInsecureRedirect {
-		t.Fatal("mcp.ErrInsecureRedirect is not transport.ErrInsecureRedirect")
-	}
+// TestCredentialRedirect_DowngradeMatchesSharedError checks that the
+// transport's client refuses a credential-carrying redirect from https to
+// http with transport.ErrInsecureRedirect.
+func TestCredentialRedirect_DowngradeMatchesSharedError(t *testing.T) {
 	tr, err := New(&transport.Config{Address: "https://127.0.0.1:1", Timeout: time.Second})
 	if err != nil {
 		t.Fatalf("New: %v", err)
@@ -256,8 +253,8 @@ func TestErrInsecureRedirect_AliasOfShared(t *testing.T) {
 	first, _ := http.NewRequest(http.MethodGet, "https://127.0.0.1:1/", nil)
 	first.Header.Set("Authorization", "Bearer tok")
 	next, _ := http.NewRequest(http.MethodGet, "http://127.0.0.1:1/", nil)
-	if err := tr.client.CheckRedirect(next, []*http.Request{first}); !stderrors.Is(err, ErrInsecureRedirect) {
-		t.Fatalf("err = %v, want mcp.ErrInsecureRedirect", err)
+	if err := tr.client.CheckRedirect(next, []*http.Request{first}); !stderrors.Is(err, transport.ErrInsecureRedirect) {
+		t.Fatalf("err = %v, want transport.ErrInsecureRedirect", err)
 	}
 }
 

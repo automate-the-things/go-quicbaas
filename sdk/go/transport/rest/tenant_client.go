@@ -64,11 +64,6 @@ func (t *Transport) Tenants(inner qrdbtransport.TenantClient) *TenantClient {
 
 const tenantClientOp = "rest.TenantClient"
 
-// ErrInsecureRedirect is transport.ErrInsecureRedirect, the shared
-// credential-redirect refusal, under the name this package exported before
-// the policy moved to sdk/go/transport. errors.Is matches either name.
-var ErrInsecureRedirect = transport.ErrInsecureRedirect
-
 // ErrPlaintextBearer is wrapped by the error a tenant barrier verb returns
 // when it refuses to send credentials (any header
 // transport.HasCredentialHeader names) on a hop that is not https, the first
