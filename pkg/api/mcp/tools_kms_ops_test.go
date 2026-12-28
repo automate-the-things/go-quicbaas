@@ -755,6 +755,11 @@ func TestExecuteKMSKeyStatusUpdate_UnreadableVersion(t *testing.T) {
 		"negative":     float64(-1),
 		"out of range": float64(1 << 63 * 2),
 		"not a number": "abc",
+		"fraction":     0.5,
+		"empty string": "",
+		"boolean":      true,
+		"list":         []interface{}{float64(1)},
+		"object":       map[string]interface{}{"version": float64(1)},
 	} {
 		t.Run(name, func(t *testing.T) {
 			mockSvc := newTestQuicBaaSWithKMSOps()
@@ -766,8 +771,47 @@ func TestExecuteKMSKeyStatusUpdate_UnreadableVersion(t *testing.T) {
 				"version": version,
 			})
 
-			require.ErrorContains(t, err, "version")
 			assert.Nil(t, mockSvc.kmsSvc.updateKeyStatusReq, "the key service was called")
+			require.ErrorContains(t, err, "version")
+			var refused *dberrors.QBError
+			require.ErrorAs(t, err, &refused)
+			assert.Equal(t, dberrors.ErrInvalidInput, refused.Code)
+		})
+	}
+}
+
+// TestExecuteKMSKeyStatusUpdate_Version proves which version a readable
+// argument names: an absent or null one names every version of the key, which
+// the service request spells 0.
+func TestExecuteKMSKeyStatusUpdate_Version(t *testing.T) {
+	log, err := logger.New(logger.LogConfig{
+		Level:     "error",
+		Format:    "json",
+		Output:    "stdout",
+		Component: "mcp-test",
+	})
+	require.NoError(t, err)
+
+	for name, tt := range map[string]struct {
+		args map[string]interface{}
+		want uint64
+	}{
+		"absent": {map[string]interface{}{}, 0},
+		"null":   {map[string]interface{}{"version": nil}, 0},
+		"number": {map[string]interface{}{"version": float64(1)}, 1},
+		"string": {map[string]interface{}{"version": "1"}, 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			mockSvc := newTestQuicBaaSWithKMSOps()
+			registry := NewToolRegistry(mockSvc, log)
+			tt.args["key_id"] = "test-key"
+			tt.args["status"] = "disabled"
+
+			_, err := registry.ExecuteTool(context.Background(), "quicbaas_kms_key_status_update", tt.args)
+
+			require.NoError(t, err)
+			require.NotNil(t, mockSvc.kmsSvc.updateKeyStatusReq)
+			assert.Equal(t, tt.want, mockSvc.kmsSvc.updateKeyStatusReq.Version)
 		})
 	}
 }
