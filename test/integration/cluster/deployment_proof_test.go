@@ -138,7 +138,7 @@ func TestDeploymentProof_OneBuildFormsAndServes(t *testing.T) {
 	// Every node lists members 1, 2 and 3 (the compose QUICBAAS_RAFT_NODE_ID
 	// values).
 	ids := []uint64{1, 2, 3}
-	members := dpOperatorClients(t, urls)
+	members := dpTenantAdminClients(t, urls)
 	for _, url := range urls {
 		shard, err := dpPlatformShard(t.Context(), members[url])
 		require.NoError(t, err, "platform shard membership of %s", url)
@@ -314,12 +314,12 @@ func dpPlatformShard(ctx context.Context, client quicbaas.Client) (*dpShard, err
 	return shard, nil
 }
 
-// dpOperatorClients opens one SDK client per node URL as the tenant
+// dpTenantAdminClients opens one SDK client per node URL as the tenant
 // admin, whose Admin role holds admin:peers, the permission membership
 // reads need. Node N's URL is QUICBAAS_NODE<N>_URL and its SDK
 // endpoint is the Nth of helpers.GetClusterEndpoints. Each client logs in at
 // its own node, so a stopped node 1 does not stop the others' logins.
-func dpOperatorClients(t *testing.T, urls []string) map[string]quicbaas.Client {
+func dpTenantAdminClients(t *testing.T, urls []string) map[string]quicbaas.Client {
 	t.Helper()
 	endpoints := helpers.GetClusterEndpoints()
 	clients := make(map[string]quicbaas.Client, len(urls))
@@ -350,7 +350,7 @@ func dpWaitForLeader(t *testing.T, urls []string, former uint64) (leaderID uint6
 	t.Helper()
 	// The leader's URL comes from the compose mapping of node IDs to URLs.
 	ids := dpNodeIDs(t)
-	members := dpOperatorClients(t, urls)
+	members := dpTenantAdminClients(t, urls)
 	pollUntil(t, 90*time.Second, "agreed platform-shard leader", func(ctx context.Context) (bool, error) {
 		var agreed uint64
 		for _, url := range urls {

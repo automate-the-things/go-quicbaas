@@ -13,14 +13,15 @@
  * - POST /admin/shards      start a shard on the node (admin:start_shard)
  *
  * Responses keep go-qrdb's ids as numbers; a leader id of 0 means the shard
- * has no leader.
+ * has no leader. An id above Number.MAX_SAFE_INTEGER has no exact number, so a
+ * reply or a call that carries one throws instead of naming another member.
  *
  * @module @quicbaas/client/clients/cluster
  * @copyright 2025 Jeremy Hahn, Automate The Things, LLC
  * @license AGPL-3.0-or-later
  */
 
-import { ValidationError } from '../errors/index.js';
+import { ServerError, ValidationError } from '../errors/index.js';
 import { required, requiredString, nonEmptyArray } from '../utils/validation.js';
 
 /**
@@ -127,13 +128,13 @@ class ClusterClient {
       nodeId: response?.node_id ?? '',
       raftAddress: response?.raft_address ?? '',
       isLeader: Boolean(response?.is_leader),
-      leaderId: response?.leader_id ?? 0,
+      leaderId: this.#parseId(response?.leader_id, 'leader_id'),
       shardCount: response?.shard_count ?? 0,
       isDraining: Boolean(response?.is_draining),
       shards: (response?.shards ?? []).map((shard) => ({
-        shardId: shard.shard_id ?? 0,
-        replicaId: shard.replica_id ?? 0,
-        leaderId: shard.leader_id ?? 0,
+        shardId: this.#parseId(shard.shard_id, 'shard_id'),
+        replicaId: this.#parseId(shard.replica_id, 'replica_id'),
+        leaderId: this.#parseId(shard.leader_id, 'leader_id'),
         term: shard.term ?? 0,
         isLeader: Boolean(shard.is_leader),
         isObserver: Boolean(shard.is_observer),
@@ -154,10 +155,10 @@ class ClusterClient {
     const response = await this.#transport.get('/peers');
     return {
       shards: (response?.shards ?? []).map((shard) => ({
-        shardId: shard.shard_id ?? 0,
-        leaderId: shard.leader_id ?? 0,
+        shardId: this.#parseId(shard.shard_id, 'shard_id'),
+        leaderId: this.#parseId(shard.leader_id, 'leader_id'),
         peers: (shard.peers ?? []).map((peer) => ({
-          replicaId: peer.replica_id ?? 0,
+          replicaId: this.#parseId(peer.replica_id, 'replica_id'),
           address: peer.address ?? '',
           isLeader: Boolean(peer.is_leader),
         })),
@@ -180,10 +181,10 @@ class ClusterClient {
       raftAddress: response?.raft_address ?? '',
       shardCount: response?.shard_count ?? 0,
       shards: (response?.shards ?? []).map((shard) => ({
-        shardId: shard.shard_id ?? 0,
-        replicaId: shard.replica_id ?? 0,
+        shardId: this.#parseId(shard.shard_id, 'shard_id'),
+        replicaId: this.#parseId(shard.replica_id, 'replica_id'),
         isLeader: Boolean(shard.is_leader),
-        leaderId: shard.leader_id ?? 0,
+        leaderId: this.#parseId(shard.leader_id, 'leader_id'),
         members: this.#parseMembers(shard.nodes),
       })),
     };
@@ -221,6 +222,7 @@ class ClusterClient {
    * @param {string} [identity] - Member identity the operator vouches for
    * @returns {Promise<void>} Resolves when the member is added
    * @throws {ValidationError} If parameters are invalid
+   * @throws {ServerError} If the reply does not report success
    */
   async addNode(shardId, nodeId, address, identity) {
     this.#validateShardId(shardId, 'shardId');
@@ -233,7 +235,7 @@ class ClusterClient {
       requiredString(identity, 'identity');
       body.identity = identity;
     }
-    await this.#transport.post('/membership/add', body);
+    this.#requireOk('addNode', await this.#transport.post('/membership/add', body));
   }
 
   /**
@@ -243,12 +245,14 @@ class ClusterClient {
    * @param {number} nodeId - Replica id of the member to remove
    * @returns {Promise<void>} Resolves when the member is removed
    * @throws {ValidationError} If parameters are invalid
+   * @throws {ServerError} If the reply does not report success
    */
   async removeNode(shardId, nodeId) {
     this.#validateShardId(shardId, 'shardId');
     this.#validateNodeId(nodeId, 'nodeId');
 
-    await this.#transport.post('/membership/remove', { shard_id: shardId, replica_id: nodeId });
+    const body = { shard_id: shardId, replica_id: nodeId };
+    this.#requireOk('removeNode', await this.#transport.post('/membership/remove', body));
   }
 
   /**
@@ -289,6 +293,39 @@ class ClusterClient {
   }
 
   /**
+   * Require a membership change's reply to report success.
+   * @private
+   * @param {string} call - Name of the call for the error message
+   * @param {{status?: string, message?: string, error?: string}|null|undefined} reply - Raw reply
+   * @throws {ServerError} If the reply is missing or its status is not ok
+   */
+  #requireOk(call, reply) {
+    if (reply?.status === 'ok') {
+      return;
+    }
+    const reason = reply?.message
+      || reply?.error
+      || (reply?.status ? `status ${reply.status}` : 'the reply has no status');
+    throw new ServerError(`${call} did not report success: ${reason}`, null, reply ?? null);
+  }
+
+  /**
+   * Parse an id of a reply; a missing one is 0.
+   * @private
+   * @param {number|string|null|undefined} raw - Raw id
+   * @param {string} name - What the id is, for the error message
+   * @returns {number} The exact id
+   * @throws {ServerError} If the id is not a safe integer
+   */
+  #parseId(raw, name) {
+    const id = Number(raw ?? 0);
+    if (!Number.isSafeInteger(id)) {
+      throw new ServerError(`the reply has a ${name} that is not a safe integer: ${raw}`, null);
+    }
+    return id;
+  }
+
+  /**
    * Parse go-quicraft's replica-id-to-address map into members.
    * @private
    * @param {Object<string, string>|null|undefined} nodes - Raw map
@@ -296,7 +333,7 @@ class ClusterClient {
    */
   #parseMembers(nodes) {
     return Object.entries(nodes ?? {})
-      .map(([id, address]) => ({ replicaId: Number(id), address: address ?? '' }))
+      .map(([id, address]) => ({ replicaId: this.#parseId(id, 'member id'), address: address ?? '' }))
       .sort((a, b) => a.replicaId - b.replicaId);
   }
 
@@ -322,8 +359,8 @@ class ClusterClient {
    */
   #validateShardId(shardId, name) {
     required(shardId, name);
-    if (typeof shardId !== 'number' || !Number.isInteger(shardId) || shardId < 0) {
-      throw new ValidationError(`${name} must be a non-negative integer`, name);
+    if (!Number.isSafeInteger(shardId) || shardId < 0) {
+      throw new ValidationError(`${name} must be a non-negative safe integer: ${shardId}`, name);
     }
   }
 
@@ -336,8 +373,8 @@ class ClusterClient {
    */
   #validateNodeId(nodeId, name) {
     required(nodeId, name);
-    if (typeof nodeId !== 'number' || !Number.isInteger(nodeId) || nodeId <= 0) {
-      throw new ValidationError(`${name} must be a positive integer`, name);
+    if (!Number.isSafeInteger(nodeId) || nodeId <= 0) {
+      throw new ValidationError(`${name} must be a positive safe integer: ${nodeId}`, name);
     }
   }
 
