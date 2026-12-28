@@ -17,13 +17,17 @@ package mcp
 
 import (
 	"context"
+	"strconv"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
 	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
+	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
+	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 )
 
 // gdprMockQuicBaaS embeds mockService and implements gdprManagerAccessor.
@@ -35,6 +39,26 @@ type gdprMockQuicBaaS struct {
 // GetGDPRManager implements the gdprManagerAccessor interface.
 func (m *gdprMockQuicBaaS) GetGDPRManager(_ context.Context) (*iam.GDPRManager, error) {
 	return m.gdprMgr, nil
+}
+
+// ResolveCallerAccount implements service.CallerAccountResolver for a
+// subject whose ID is its account id; any other subject names no account.
+func (m *gdprMockQuicBaaS) ResolveCallerAccount(_ context.Context, subject interfaces.Subject) (uint64, error) {
+	userID, err := strconv.ParseUint(subject.ID, 10, 64)
+	if err != nil {
+		return 0, &service.CallerAccountRefusedError{Reason: "the authenticated caller does not name a user account"}
+	}
+	return userID, nil
+}
+
+// gdprCallerContext authenticates the caller as the account accountID, as
+// the authorization layer leaves it for a tool handler.
+func gdprCallerContext(accountID uint64) context.Context {
+	return auth.SubjectIntoContext(context.Background(), interfaces.Subject{
+		ID:            strconv.FormatUint(accountID, 10),
+		TenantID:      "t1",
+		Authenticated: true,
+	})
 }
 
 // mockUserStorage provides a minimal in-memory user storage for GDPR tests.
@@ -409,7 +433,7 @@ func TestExecuteIAMGDPRDeletionRequest_Success(t *testing.T) {
 	mock := newGDPRMockWithManager(t)
 	reg := &ToolRegistry{service: mock, logger: log}
 
-	result, err := reg.executeIAMGDPRDeletionRequest(context.Background(), map[string]interface{}{
+	result, err := reg.executeIAMGDPRDeletionRequest(gdprCallerContext(50100), map[string]interface{}{
 		"tenant_id":    "t1",
 		"user_id":      "30001",
 		"requested_by": "50100",

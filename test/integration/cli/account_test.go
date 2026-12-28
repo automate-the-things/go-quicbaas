@@ -429,7 +429,7 @@ func TestAgentAccountInvalidInput(t *testing.T) {
 	RunForAllTransports(t, "AgentAccountInvalidInput", func(t *testing.T, runner *TestRunner) {
 		// Accounts are tenant data: act as the tenant admin, as a production
 		// caller does, not as the system admin.
-		runner.ActAsTenantAdmin(UniqueKey("acct"))
+		runner.ActAsTenantAdmin(SharedTenantKey(t, "acct"))
 		credentialPath := writeAccountCredential(t, "SECRET-ACCESS-TOKEN")
 
 		cases := []CommandDef{

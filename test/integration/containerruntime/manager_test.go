@@ -47,7 +47,7 @@ type testManager struct {
 
 // newTestManager opens a manager whose runtime keeps everything under a
 // fresh temporary directory, using the vfs storage driver.
-func newTestManager(t *testing.T) *testManager {
+func newTestManager(t *testing.T, options ...func(*containerruntime.RuntimeConfig)) *testManager {
 	t.Helper()
 
 	dir := t.TempDir()
@@ -62,6 +62,9 @@ func newTestManager(t *testing.T) *testManager {
 		GraphDriverName:     "vfs",
 		InsecureRegistries:  []string{registryHost(t)},
 		SignaturePolicyPath: policyPath,
+	}
+	for _, option := range options {
+		option(config)
 	}
 	manager, err := containerruntime.NewPodmanManager(&containerruntime.ManagerConfig{
 		Runtime:            config,

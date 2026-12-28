@@ -22,6 +22,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   rulings. A deployment whose administrative agent uses another login names
   it in `sdlc.rulers.default`.
 
+### Fixed
+
+- CLI and SDK vector commands over MCP accept string vector ids and report namespace details, as on the other transports.
+- PIV invite activation reports the activated user's ID on every transport.
+- Self-registration that requires approval or email verification no longer leaves the new account usable before it is approved.
+- An ABAC allow decision names the policy and rule the evaluator applied.
+- An MCP vector batch that mixes namespaces is rejected.
+- The MCP vector list returns the stored vectors, with paging.
+- The Go SDK's MCP transport decodes flat vector search results.
+
 ## [0.16.0-alpha] - 2026-10-18
 
 ### Fixed

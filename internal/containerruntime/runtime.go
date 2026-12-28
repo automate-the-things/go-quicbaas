@@ -72,6 +72,11 @@ type RuntimeConfig struct {
 	// SignaturePolicyPath is the containers-policy.json the image pull
 	// enforces. Empty means the host default, /etc/containers/policy.json.
 	SignaturePolicyPath string `json:"signature_policy_path,omitempty" yaml:"signature_policy_path,omitempty"`
+
+	// AppArmorProfile names an AppArmor profile already loaded on the host.
+	// It is applied to every unprivileged container when the host has
+	// AppArmor enabled. Empty means no profile.
+	AppArmorProfile string `json:"apparmor_profile,omitempty" yaml:"apparmor_profile,omitempty"`
 }
 
 // The runtime carries no TPM default.
@@ -506,6 +511,7 @@ type ociProcess struct {
 	Capabilities    *ociCapabilities `json:"capabilities,omitempty"`
 	Rlimits         []ociRlimit      `json:"rlimits,omitempty"`
 	NoNewPrivileges bool             `json:"noNewPrivileges"`
+	ApparmorProfile string           `json:"apparmorProfile,omitempty"`
 }
 
 type ociUser struct {
@@ -798,6 +804,14 @@ func (r *Runtime) generateOCIConfig(config *ContainerConfig, rootfsPath string) 
 		// podman apply it to sandboxed jobs; a privileged container gets
 		// none, as with `docker run --privileged`.
 		oci.Linux.Seccomp = defaultSeccompProfile(caps, runtime.GOARCH)
+
+		// An unprivileged container runs under the configured AppArmor
+		// profile. As with docker and podman, a host without AppArmor
+		// applies no profile, and a privileged container gets none, as
+		// with `docker run --privileged`.
+		if r.config.AppArmorProfile != "" && appArmorEnabled() {
+			oci.Process.ApparmorProfile = r.config.AppArmorProfile
+		}
 	}
 
 	return oci

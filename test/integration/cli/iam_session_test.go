@@ -52,11 +52,8 @@ func TestIAMSessionList(t *testing.T) {
 			return
 		}
 
-		tenantID := UniqueKey("sess-list")
+		tenantID := SharedTenantKey(t, "sess-list")
 		runner.ActAsTenantAdmin(tenantID)
-		defer func() {
-			runner.Run(IAMTenantDeleteCommand(tenantID))
-		}()
 
 		listCmd := forSessionUser(IAMSessionListCommand(tenantID), tenantAdminUserID(t, runner, tenantID))
 		stdout, stderr, err := runner.Run(listCmd)
@@ -75,11 +72,8 @@ func TestIAMSessionListJSON(t *testing.T) {
 			return
 		}
 
-		tenantID := UniqueKey("sess-json")
+		tenantID := SharedTenantKey(t, "sess-json")
 		runner.ActAsTenantAdmin(tenantID)
-		defer func() {
-			runner.Run(IAMTenantDeleteCommand(tenantID))
-		}()
 		adminUserID := tenantAdminUserID(t, runner, tenantID)
 
 		listCmd := CommandDef{
@@ -112,11 +106,8 @@ func TestIAMSessionListWithLimit(t *testing.T) {
 			return
 		}
 
-		tenantID := UniqueKey("sess-limit")
+		tenantID := SharedTenantKey(t, "sess-limit")
 		runner.ActAsTenantAdmin(tenantID)
-		defer func() {
-			runner.Run(IAMTenantDeleteCommand(tenantID))
-		}()
 		adminUserID := tenantAdminUserID(t, runner, tenantID)
 
 		listCmd := CommandDef{
@@ -146,11 +137,8 @@ func TestIAMSessionGetNonExistent(t *testing.T) {
 			return
 		}
 
-		tenantID := UniqueKey("sess-get-ne")
+		tenantID := SharedTenantKey(t, "sess-get-ne")
 		runner.ActAsTenantAdmin(tenantID)
-		defer func() {
-			runner.Run(IAMTenantDeleteCommand(tenantID))
-		}()
 
 		fakeSessionID := "nonexistent-session-00000000"
 		getCmd := CommandDef{
@@ -187,11 +175,8 @@ func TestIAMSessionRevokeNonExistent(t *testing.T) {
 			return
 		}
 
-		tenantID := UniqueKey("sess-rev-ne")
+		tenantID := SharedTenantKey(t, "sess-rev-ne")
 		runner.ActAsTenantAdmin(tenantID)
-		defer func() {
-			runner.Run(IAMTenantDeleteCommand(tenantID))
-		}()
 
 		fakeSessionID := "nonexistent-session-99999999"
 		revokeCmd := CommandDef{
@@ -225,11 +210,8 @@ func TestIAMSessionRevokeAll(t *testing.T) {
 			return
 		}
 
-		tenantID := UniqueKey("sess-revall")
+		tenantID := SharedTenantKey(t, "sess-revall")
 		runner.ActAsTenantAdmin(tenantID)
-		defer func() {
-			runner.Run(IAMTenantDeleteCommand(tenantID))
-		}()
 
 		revokeAllCmd := forSessionUser(IAMSessionRevokeAllCommand(tenantID), tenantAdminUserID(t, runner, tenantID))
 		stdout, stderr, err := runner.Run(revokeAllCmd)
@@ -252,11 +234,8 @@ func TestIAMSessionRevokeAllKeepCurrent(t *testing.T) {
 			return
 		}
 
-		tenantID := UniqueKey("sess-keep")
+		tenantID := SharedTenantKey(t, "sess-keep")
 		runner.ActAsTenantAdmin(tenantID)
-		defer func() {
-			runner.Run(IAMTenantDeleteCommand(tenantID))
-		}()
 		adminUserID := tenantAdminUserID(t, runner, tenantID)
 
 		revokeAllKeepCmd := CommandDef{
@@ -306,11 +285,8 @@ func TestIAMSessionLifecycle(t *testing.T) {
 			return
 		}
 
-		tenantID := UniqueKey("sess-lifecycle")
+		tenantID := SharedTenantKey(t, "sess-lifecycle")
 		runner.ActAsTenantAdmin(tenantID)
-		defer func() {
-			runner.Run(IAMTenantDeleteCommand(tenantID))
-		}()
 		adminUserID := tenantAdminUserID(t, runner, tenantID)
 
 		// Step 1: List sessions in JSON format to parse results
