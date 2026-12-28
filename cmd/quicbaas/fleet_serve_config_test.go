@@ -60,6 +60,7 @@ func withServeGlobals(t *testing.T) {
 		SandboxCapAdd []string
 		SandboxPids   int64
 		SandboxUlim   []string
+		CRIEndpoint   string
 	}{
 		ServerAddr:    serveServerAddr,
 		TenantID:      serveTenantID,
@@ -82,6 +83,7 @@ func withServeGlobals(t *testing.T) {
 		SandboxCapAdd: serveSandboxCapAdd,
 		SandboxPids:   serveSandboxPidsLimit,
 		SandboxUlim:   serveSandboxUlimits,
+		CRIEndpoint:   serveCRIEndpoint,
 	}
 	t.Cleanup(func() {
 		serveServerAddr = origs.ServerAddr
@@ -105,6 +107,7 @@ func withServeGlobals(t *testing.T) {
 		serveSandboxCapAdd = origs.SandboxCapAdd
 		serveSandboxPidsLimit = origs.SandboxPids
 		serveSandboxUlimits = origs.SandboxUlim
+		serveCRIEndpoint = origs.CRIEndpoint
 	})
 	// Reset to safe defaults so tests don't inherit residue from prior runs.
 	serveServerAddr = ""
@@ -128,6 +131,7 @@ func withServeGlobals(t *testing.T) {
 	serveSandboxCapAdd = nil
 	serveSandboxPidsLimit = 0
 	serveSandboxUlimits = nil
+	serveCRIEndpoint = ""
 	serveMaxJobs = 0
 }
 
