@@ -100,7 +100,6 @@ func TestTransport_CapabilitiesFamiliesHaveEmbeddedHandlers(t *testing.T) {
 		"batch":              "quicbaas.Batch",
 		"cache":              "quicbaas.Cache",
 		"certificate":        "quicbaas.Certificate",
-		"cluster":            "quicbaas.Cluster",
 		"crypto":             "quicbaas.Crypto",
 		"dynamicsecrets":     "quicbaas.DynamicSecrets",
 		"embedding":          "quicbaas.Embedding",
@@ -131,7 +130,9 @@ func TestTransport_CapabilitiesFamiliesHaveEmbeddedHandlers(t *testing.T) {
 		"scheduler":          "quicbaas.Scheduler",
 	}
 	// sdk/go/client/spend holds only types and has no service to dispatch.
-	typesOnly := map[string]bool{"spend": true}
+	// The cluster family is served by go-qrdb's cluster services, which the
+	// SDK re-exports, so the embedded transport has no handler for it.
+	typesOnly := map[string]bool{"spend": true, "cluster": true}
 
 	hasPrefix := func(prefix string) bool {
 		for key := range unaryHandlers {

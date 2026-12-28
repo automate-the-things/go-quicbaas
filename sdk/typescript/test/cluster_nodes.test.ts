@@ -3,8 +3,8 @@
 //
 // This file is part of go-quicbaas.
 //
-// Tests for RestClusterNodesClient (client.clusterNodes): each method's URL,
-// HTTP method and body against /api/v1/cluster/nodes/*.
+// Tests for RestClusterNodesClient (client.clusterNodes): replaceNode's URL,
+// HTTP method and body against /api/v1/cluster/nodes/{nodeId}/replace.
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { RestClient } from '../src/rest';
@@ -55,82 +55,8 @@ function lastCall(): { url: string; method: string; body: unknown } {
 }
 
 const now = '2026-11-12T00:00:00Z';
-const list = {
-  nodes: [
-    {
-      node_id: 1,
-      address: 'n1:9000',
-      raft_address: 'n1:9001',
-      is_leader: true,
-      health_status: 'healthy',
-      version: 'v1',
-      uptime_seconds: 10,
-    },
-  ],
-  total_count: 1,
-  timestamp: now,
-};
 
 describe('RestClusterNodesClient', () => {
-  it('listNodes GETs the list path with its trailing slash', async () => {
-    fetchMock.mockResolvedValue(respond(200, list));
-    const client = new RestClient('http://localhost');
-    const res = await client.clusterNodes.listNodes();
-    const call = lastCall();
-    expect(call.url).toBe('http://localhost/api/v1/cluster/nodes/');
-    expect(call.method).toBe('GET');
-    expect(call.body).toBeUndefined();
-    expect(res.nodes[0].node_id).toBe(1);
-    expect(res.total_count).toBe(1);
-  });
-
-  it('addNode POSTs the request to the path with its trailing slash', async () => {
-    fetchMock.mockResolvedValue(
-      respond(200, { success: true, message: 'added', shard_id: 2, node_id: 5, timestamp: now }),
-    );
-    const client = new RestClient('http://localhost');
-    const req = { shard_id: 2, node_id: 5, address: 'n5:9000', identity: 'spiffe://x/n5' };
-    const res = await client.clusterNodes.addNode(req);
-    const call = lastCall();
-    expect(call.url).toBe('http://localhost/api/v1/cluster/nodes/');
-    expect(call.method).toBe('POST');
-    expect(call.body).toEqual(req);
-    expect(res.success).toBe(true);
-    expect(res.node_id).toBe(5);
-  });
-
-  it('listNonLeaderNodes GETs the non-leader path', async () => {
-    fetchMock.mockResolvedValue(respond(200, { ...list, nodes: [] }));
-    const client = new RestClient('http://localhost');
-    const res = await client.clusterNodes.listNonLeaderNodes();
-    const call = lastCall();
-    expect(call.url).toBe('http://localhost/api/v1/cluster/nodes/non-leader');
-    expect(call.method).toBe('GET');
-    expect(res.nodes).toEqual([]);
-  });
-
-  it('removeNode DELETEs the node with the shard_id query', async () => {
-    fetchMock.mockResolvedValue(
-      respond(200, { success: true, message: 'removed', shard_id: 3, node_id: 7, timestamp: now }),
-    );
-    const client = new RestClient('http://localhost');
-    const res = await client.clusterNodes.removeNode(7, 3);
-    const call = lastCall();
-    expect(call.url).toBe('http://localhost/api/v1/cluster/nodes/7?shard_id=3');
-    expect(call.method).toBe('DELETE');
-    expect(call.body).toBeUndefined();
-    expect(res.shard_id).toBe(3);
-  });
-
-  it('removeNode encodes a node id and shard id containing "/"', async () => {
-    fetchMock.mockResolvedValue(
-      respond(200, { success: true, message: 'removed', shard_id: 3, node_id: 7, timestamp: now }),
-    );
-    const client = new RestClient('http://localhost');
-    await client.clusterNodes.removeNode('a/b' as unknown as number, '1/2' as unknown as number);
-    expect(lastCall().url).toBe('http://localhost/api/v1/cluster/nodes/a%2Fb?shard_id=1%2F2');
-  });
-
   it('replaceNode PUTs the request to the replace path, encoding the node id', async () => {
     fetchMock.mockResolvedValue(
       respond(200, { success: true, message: 'replaced', affected_shards: [1, 2], timestamp: now }),
@@ -157,6 +83,8 @@ describe('RestClusterNodesClient', () => {
   it('a 403 rejects', async () => {
     fetchMock.mockResolvedValue(respond(403, { error: 'forbidden' }));
     const client = new RestClient('http://localhost');
-    await expect(client.clusterNodes.listNodes()).rejects.toThrow();
+    await expect(
+      client.clusterNodes.replaceNode(4, { replacement_node_id: 9, replacement_address: 'n9:9000' }),
+    ).rejects.toThrow();
   });
 });

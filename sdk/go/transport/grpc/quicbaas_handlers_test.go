@@ -18,7 +18,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/cluster"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/service"
 )
 
@@ -93,78 +92,6 @@ func TestKVHandler_InvalidRequestTypes(t *testing.T) {
 	methods := []string{"Put", "Get", "Delete", "List", "ListEntityTypes", "BatchPut", "BatchGet", "BatchDelete", "Transaction"}
 	for _, m := range methods {
 		if _, err := h.handleRequest(context.Background(), "quicbaas.KV", m, "wrong-type"); err == nil {
-			t.Errorf("%s: expected invalid-request-type error", m)
-		}
-	}
-}
-
-// --- Cluster handler ---
-
-func TestClusterHandler_AllMethods_Success(t *testing.T) {
-	h := newClusterHandler(newQuicBaaSConn(t, false))
-	ctx := context.Background()
-	cases := []struct {
-		name   string
-		method string
-		req    interface{}
-	}{
-		{"Status", "Status", nil},
-		{"Nodes", "Nodes", nil},
-		{"AddNode", "AddNode", &cluster.AddNodeRequest{ShardID: 1, NodeID: 4, Address: "addr", Identity: "spki:ab"}},
-		{"RemoveNode", "RemoveNode", &cluster.RemoveNodeRequest{NodeID: "5"}},
-		{"Rebalance", "Rebalance", &cluster.RebalanceClusterRequest{Strategy: "even"}},
-		{"GetRebalanceStatus", "GetRebalanceStatus", &cluster.GetRebalanceProgressRequest{OperationID: "op1"}},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			if _, err := h.handleRequest(ctx, "quicbaas.Cluster", tc.method, tc.req); err != nil {
-				t.Fatalf("%s: unexpected error: %v", tc.name, err)
-			}
-		})
-	}
-}
-
-func TestClusterHandler_ServerError(t *testing.T) {
-	h := newClusterHandler(newQuicBaaSConn(t, true))
-	ctx := context.Background()
-	cases := []struct {
-		method string
-		req    interface{}
-	}{
-		{"Status", nil},
-		{"Nodes", nil},
-		{"AddNode", &cluster.AddNodeRequest{Address: "a"}},
-		{"RemoveNode", &cluster.RemoveNodeRequest{NodeID: "5"}},
-		{"Rebalance", &cluster.RebalanceClusterRequest{}},
-		{"GetRebalanceStatus", &cluster.GetRebalanceProgressRequest{}},
-	}
-	for _, tc := range cases {
-		t.Run(tc.method, func(t *testing.T) {
-			if _, err := h.handleRequest(ctx, "quicbaas.Cluster", tc.method, tc.req); err == nil {
-				t.Fatalf("%s: expected error", tc.method)
-			}
-		})
-	}
-}
-
-func TestClusterHandler_UnsupportedMethod(t *testing.T) {
-	h := newClusterHandler(nil)
-	if _, err := h.handleRequest(context.Background(), "quicbaas.Cluster", "Nope", nil); err == nil {
-		t.Fatal("expected unsupported-method error")
-	}
-}
-
-func TestClusterHandler_RemoveNode_InvalidNodeID(t *testing.T) {
-	h := newClusterHandler(newQuicBaaSConn(t, false))
-	if _, err := h.handleRequest(context.Background(), "quicbaas.Cluster", "RemoveNode", &cluster.RemoveNodeRequest{NodeID: "not-a-number"}); err == nil {
-		t.Fatal("expected invalid node ID error")
-	}
-}
-
-func TestClusterHandler_InvalidRequestTypes(t *testing.T) {
-	h := newClusterHandler(nil)
-	for _, m := range []string{"AddNode", "RemoveNode", "Rebalance", "GetRebalanceStatus"} {
-		if _, err := h.handleRequest(context.Background(), "quicbaas.Cluster", m, "wrong"); err == nil {
 			t.Errorf("%s: expected invalid-request-type error", m)
 		}
 	}

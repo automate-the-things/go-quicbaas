@@ -60,12 +60,6 @@ func TestMapToEndpointAllServices(t *testing.T) {
 		{"Query/Range", "Query", "Range", "/api/v1/query/range", http.MethodPost},
 		{"Query/default", "Query", "Count", "/api/v1/query/count", http.MethodPost},
 
-		// Cluster extra branches not covered elsewhere
-		{"Cluster/CreateShard", "Cluster", "CreateShard", "/api/v1/cluster/shards", http.MethodPost},
-		{"Cluster/Rebalance", "Cluster", "Rebalance", "/api/v1/cluster/rebalance", http.MethodPost},
-		{"Cluster/GetRebalanceStatus", "Cluster", "GetRebalanceStatus", "/api/v1/cluster/rebalance/status", http.MethodGet},
-		{"Cluster/GetRebalanceProgress", "Cluster", "GetRebalanceProgress", "/api/v1/cluster/rebalance/status", http.MethodGet},
-
 		// KMS branches not in the existing mapping table
 		{"KMS/ExportKey", "KMS", "ExportKey", "/api/v1/kms/keys/{name}/export", http.MethodPost},
 		{"KMS/RevokeKey", "KMS", "RevokeKey", "/api/v1/kms/keys/{name}/revoke", http.MethodPost},

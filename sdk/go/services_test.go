@@ -109,12 +109,6 @@ func TestClusterManagementService_DelegatesToClient(t *testing.T) {
 	c := &client{transport: mockT, opts: defaultOptions()}
 	svc := c.ClusterMgmt()
 
-	t.Run("Cluster", func(t *testing.T) {
-		if svc.Cluster() != c.Cluster() {
-			t.Error("ClusterMgmt().Cluster() should delegate to client.Cluster()")
-		}
-	})
-
 	t.Run("Health", func(t *testing.T) {
 		if svc.Health() != c.Health() {
 			t.Error("ClusterMgmt().Health() should delegate to client.Health()")
@@ -359,9 +353,6 @@ func TestBackwardCompatibility_DirectAccessors(t *testing.T) {
 	}
 	if c.Query() == nil {
 		t.Error("Query() should return non-nil client")
-	}
-	if c.Cluster() == nil {
-		t.Error("Cluster() should return non-nil client")
 	}
 	if c.Health() == nil {
 		t.Error("Health() should return non-nil client")
