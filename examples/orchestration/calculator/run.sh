@@ -12,6 +12,9 @@ QUICBAAS="$REPO_ROOT/bin/quicbaas"
 QUICBAASD="$REPO_ROOT/bin/quicbaasd"
 DATA_DIR="$SCRIPT_DIR/data"
 SOCKET="$SCRIPT_DIR/quicbaas.sock"
+SECRETS_DIR="$DATA_DIR/example-secrets"
+TENANT_ID="example"
+GRPC_PORT="${QUICBAAS_EXAMPLE_GRPC_PORT:-18443}"
 TEMPLATE="$SCRIPT_DIR/workflow-template.yaml"
 WORKSPACE_PATH="$SCRIPT_DIR/output"
 SERVER_PID=""
@@ -127,6 +130,10 @@ for bin in "$QUICBAAS" "$QUICBAASD"; do
     exit 1
   fi
 done
+if ! command -v openssl > /dev/null 2>&1; then
+  echo "ERROR: openssl not found. The script makes the tenant admin's key with it."
+  exit 1
+fi
 
 # Ensure opencode is in PATH (installed via curl -fsSL https://opencode.ai/install | bash)
 if [ -d "$HOME/.opencode/bin" ]; then
@@ -153,9 +160,32 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM
 
-# Helper: all client calls go through the local unix socket
+# Client calls. HOME is the data directory, so a login of your own is never
+# used against the example's server.
+#
+# Only the seal is handled over the local unix socket. The socket carries no
+# client certificate, so every other call uses the loopback gRPC port.
+qb_socket() {
+  HOME="$DATA_DIR" "$QUICBAAS" --address "$SOCKET" --transport grpc --data-dir "$DATA_DIR" "$@"
+}
+
+# qb_as <tenant> <certificate> <key> <command...>
+qb_as() {
+  local tenant="$1" cert="$2" key="$3"
+  shift 3
+  HOME="$DATA_DIR" "$QUICBAAS" --address "127.0.0.1:$GRPC_PORT" --transport grpc --data-dir "$DATA_DIR" \
+    --tls --tls-ca "$DATA_DIR/certs/ca-chain.crt" --tls-cert "$cert" --tls-key "$key" \
+    --tenant "$tenant" "$@"
+}
+
+# The administrator of the server, who only makes the tenant.
+qb_admin() {
+  qb_as system "$DATA_DIR/admin/admin.crt" "$DATA_DIR/admin/admin.key" "$@"
+}
+
+# The administrator of the tenant, who runs the orchestration.
 qb() {
-  $QUICBAAS --address "$SOCKET" --transport grpc --data-dir "$DATA_DIR" "$@"
+  qb_as "$TENANT_ID" "$SECRETS_DIR/tenant-admin.crt" "$SECRETS_DIR/tenant-admin.key" "$@"
 }
 
 # ---------------------------------------------------------------------------
@@ -289,12 +319,15 @@ echo ""
 # ---------------------------------------------------------------------------
 # Start the server
 # ---------------------------------------------------------------------------
-echo "Starting quicbaasd..."
 mkdir -p "$DATA_DIR"
 rm -f "$SOCKET"
 
+# The unix socket and gRPC on the loopback address are the only listeners.
 cat > "$SCRIPT_DIR/config.yaml" << EOF
 server:
+  host: localhost
+  grpc:
+    bind_address: 127.0.0.1
   quic:
     enabled: false
   mcp:
@@ -305,14 +338,53 @@ server:
     enabled: false
   stomp:
     enabled: false
+iam:
+  spiffe_trust_domain: calculator.example.test
 EOF
 
+# The first run initialises the server. Its storage is sealed with a
+# passphrase, which is needed again at every start. The passphrase and the two
+# PINs are kept in the data directory, in files only their owner can read.
+new_secret() {
+  if [ ! -s "$1" ]; then
+    (umask 077 && openssl rand -hex 16 > "$1")
+  fi
+}
+
+if [ ! -e "$DATA_DIR/.quicbaasd_init_done" ]; then
+  echo "Initialising quicbaasd..."
+  (umask 077 && mkdir -p "$SECRETS_DIR")
+  chmod 700 "$SECRETS_DIR"
+  new_secret "$SECRETS_DIR/passphrase"
+  new_secret "$SECRETS_DIR/so-pin"
+  new_secret "$SECRETS_DIR/user-pin"
+  if ! (umask 077 &&
+    QUICBAAS_SO_PIN="$(< "$SECRETS_DIR/so-pin")" \
+    QUICBAAS_USER_PIN="$(< "$SECRETS_DIR/user-pin")" \
+    "$QUICBAASD" init \
+      --data-dir "$DATA_DIR" \
+      --config "$SCRIPT_DIR/config.yaml" \
+      --hostname localhost \
+      --barrier-strategy passphrase \
+      --passphrase "$(< "$SECRETS_DIR/passphrase")" \
+      --credential-strategy barrier \
+      > "$SECRETS_DIR/init.log" 2>&1); then
+    echo "ERROR: quicbaasd init failed. Check $SECRETS_DIR/init.log"
+    exit 1
+  fi
+elif [ ! -s "$SECRETS_DIR/passphrase" ]; then
+  echo "ERROR: $DATA_DIR is initialised, but its passphrase is not in $SECRETS_DIR."
+  echo "Remove $DATA_DIR to start over."
+  exit 1
+fi
+
 # Start server from repo root so it finds the workflows/ directory.
+echo "Starting quicbaasd..."
 cd "$REPO_ROOT"
-$QUICBAASD start \
+"$QUICBAASD" start \
   --data-dir "$DATA_DIR" \
   --unix-socket "$SOCKET" \
-  --grpc-port 0 \
+  --grpc-port "$GRPC_PORT" \
   --http-port 0 \
   --config "$SCRIPT_DIR/config.yaml" \
   > "$SCRIPT_DIR/server.log" 2>&1 &
@@ -321,30 +393,48 @@ SERVER_PID=$!
 echo "Server PID: $SERVER_PID"
 echo "Server log: $SCRIPT_DIR/server.log"
 
-# Wait for server to be ready
-echo "Waiting for server to be ready..."
-WAIT=0
-MAX_WAIT=30
-while [ $WAIT -lt $MAX_WAIT ]; do
-  if qb orchestrator health > /dev/null 2>&1; then
-    echo "Server ready after ${WAIT}s"
-    break
-  fi
-  if ! kill -0 "$SERVER_PID" 2>/dev/null; then
-    echo "ERROR: Server exited unexpectedly. Check $SCRIPT_DIR/server.log"
-    tail -20 "$SCRIPT_DIR/server.log"
-    exit 1
-  fi
-  sleep 1
-  WAIT=$((WAIT + 1))
-done
+# wait_for <what> <command...>: repeat the command until it succeeds.
+MAX_WAIT=60
+wait_for() {
+  local what="$1" waited=0
+  shift
+  echo "Waiting for $what..."
+  until "$@" > /dev/null 2>&1; do
+    if ! kill -0 "$SERVER_PID" 2>/dev/null; then
+      echo "ERROR: Server exited unexpectedly. Check $SCRIPT_DIR/server.log"
+      tail -20 "$SCRIPT_DIR/server.log"
+      exit 1
+    fi
+    if [ "$waited" -ge "$MAX_WAIT" ]; then
+      echo "ERROR: No $what within ${MAX_WAIT}s. Last 20 lines of $SCRIPT_DIR/server.log:"
+      tail -20 "$SCRIPT_DIR/server.log"
+      exit 1
+    fi
+    sleep 1
+    waited=$((waited + 1))
+  done
+}
 
-if [ $WAIT -ge $MAX_WAIT ]; then
-  echo "ERROR: Server failed to start within ${MAX_WAIT}s"
-  tail -20 "$SCRIPT_DIR/server.log"
-  exit 1
+# The server starts sealed and serves nothing else until it is unsealed.
+wait_for "the sealed server" qb_socket barrier status
+qb_socket barrier unseal --passphrase-stdin < "$SECRETS_DIR/passphrase"
+wait_for "the unsealed server" qb_admin orchestrator health
+
+# Orchestration belongs to a tenant, so the first run also makes one.
+if [ ! -s "$SECRETS_DIR/tenant-admin.crt" ]; then
+  echo "Making the tenant '$TENANT_ID'..."
+  (umask 077 && openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes \
+    -subj "/CN=admin" \
+    -keyout "$SECRETS_DIR/tenant-admin.key" \
+    -out "$SECRETS_DIR/tenant-admin.csr" 2> /dev/null)
+  qb_admin iam tenant provision "$TENANT_ID" \
+    --isolation-type prefix \
+    --admin-csr "$SECRETS_DIR/tenant-admin.csr" \
+    --admin-cert-out "$SECRETS_DIR/tenant-admin.crt"
 fi
 
+echo "Server health:"
+qb orchestrator health
 echo ""
 
 # Show available backends
