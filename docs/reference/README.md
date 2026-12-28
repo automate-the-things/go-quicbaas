@@ -19,7 +19,7 @@ Each copy is the published text as fetched, with one exception: line 757 of `mqt
 | File | Standard | Revision | Implementing package |
 |---|---|---|---|
 | [rfc6749.txt](rfc6749.txt) | The OAuth 2.0 Authorization Framework | RFC 6749, October 2012 | `pkg/iam` (`oidc.go`), `pkg/api/rest` (`iam_oidc.go`) |
-| [draft-ietf-oauth-v2-1-16.txt](draft-ietf-oauth-v2-1-16.txt) | The OAuth 2.1 Authorization Framework | Internet-Draft, **pinned at -16** (2026-09-03) | `pkg/iam` (`oidc_app.go` grant profile, `oidc.go` S256-only metadata) |
+| [draft-ietf-oauth-v2-1-18.txt](draft-ietf-oauth-v2-1-18.txt) | The OAuth 2.1 Authorization Framework | Internet-Draft, **pinned at -18** (2026-12-11) | `pkg/iam` (`oidc_app.go` grant profile, `oidc.go` S256-only metadata) |
 | [rfc7636.txt](rfc7636.txt) | Proof Key for Code Exchange (PKCE) | RFC 7636, September 2015 | `pkg/iam` (`oidc_tokens.go`, `oidc_types.go`) |
 | [rfc7009.txt](rfc7009.txt) | OAuth 2.0 Token Revocation | RFC 7009, August 2013 | `pkg/iam` (`oidc.go`), `pkg/api/rest` (`iam_oidc.go`) |
 | [rfc7662.txt](rfc7662.txt) | OAuth 2.0 Token Introspection | RFC 7662, October 2015 | `pkg/iam` (`oidc.go`), `pkg/api/rest` (`iam_oidc_introspect.go`), `sdk/go/platformtoken` |
