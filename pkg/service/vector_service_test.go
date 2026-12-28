@@ -3164,6 +3164,27 @@ func TestVectorRebuild_DeleteAfterUpsertOfSameIDStaysDeleted(t *testing.T) {
 	assert.False(t, held, "the live index serves a deleted vector")
 }
 
+// TestWriteIndex_UpsertOfExistingIDReplacesEmbedding: an index that refuses a
+// duplicate Insert, as HNSW does, still ends with the new embedding after a
+// live upsert of an ID it already holds.
+func TestWriteIndex_UpsertOfExistingIDReplacesEmbedding(t *testing.T) {
+	svc, _, _, _ := newVecSvcWithSDK(t, "test-ns", 3)
+	key := vectorIndexKey("", "test-ns")
+	live := newMapVectorIndex()
+	require.NoError(t, live.Insert(7, []float32{1, 1, 1}))
+	live.insertHook = func(id uint64) error {
+		if _, held := live.ids[id]; held {
+			return errors.New("duplicate id")
+		}
+		return nil
+	}
+	svc.indexes[key] = live
+
+	err := svc.writeIndex(key, nil, vectorIndexOp{id: 7, embedding: []float32{2, 2, 2}})
+	require.NoError(t, err)
+	assert.Equal(t, []float32{2, 2, 2}, live.ids[7])
+}
+
 func TestPerformIndexRebuild_InsertErrorKeepsOldIndex(t *testing.T) {
 	const scoped = "tenant/acme/docs"
 	svc, storage, _, oldIndex := newVecSvcWithSDK(t, scoped, 3)
