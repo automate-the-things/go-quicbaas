@@ -426,6 +426,7 @@ func TestRunner_GuardsShareOneRange(t *testing.T) {
 	rig.container.scriptVerification(planChangedCommand("first-1", "docs/plans/25.md"), &orchestration.ExecResult{Stdout: "docs/plans/25.md\n"})
 	rig.container.scriptVerification(TestsLockedPathsCommand(defaultBaseHead, rigPublishedHead), &orchestration.ExecResult{})
 	rig.container.scriptVerification(TestsLockedPathsCommand(defaultBaseHead, "snapshot-1"), &orchestration.ExecResult{})
+	rig.workerWrote()
 	// Lint is the pass's last guard: it fails, so nothing after it runs.
 	rig.container.scriptVerification("make lint", &orchestration.ExecResult{ExitCode: 1})
 	turns, reads := 0, -1
@@ -436,9 +437,13 @@ func TestRunner_GuardsShareOneRange(t *testing.T) {
 			reads = len(rig.container.lsRemotes)
 		}
 	}
-	_ = rig.runner.Run(context.Background(), rig.job(t, "make lint", "make test"))
+	err := rig.runner.Run(context.Background(), rig.job(t, "make lint", "make test"))
 	if reads != 1 {
-		t.Errorf("base reads in the first pass = %d, want 1", reads)
+		t.Errorf("base reads in the first pass = %d, want 1 (Run err = %v)", reads, err)
+	}
+	// The count means nothing unless the last guard ran in that pass.
+	if audits := strings.Join(rig.auditDetails(auditVerification), "\n"); !strings.Contains(audits, "command=make lint ") {
+		t.Errorf("lint did not run:\n%s", audits)
 	}
 }
 

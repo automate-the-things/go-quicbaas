@@ -70,10 +70,10 @@ func EpicBranch(epic IssueRef) (string, error) {
 
 // RenderEpicPRBody renders the epic PR body (SF-TR-05): the Closes lines for
 // the epic and its members, sorted ascending and deduplicated; under the
-// ai-native profile, the epic's plan; the docs files changed (paths under docs/ or ending .md), sorted and
-// deduplicated; and the open questions, numbered. An empty section reads
-// "None.". The input is not modified, and the same input renders
-// byte-identical.
+// ai-native profile, the epic's plan; the docs files changed (paths under
+// docs/ or ending .md), sorted and deduplicated; and the open questions,
+// numbered. An empty section reads "None.". The input is not modified, and the
+// same input renders byte-identical.
 func RenderEpicPRBody(in EpicPRInput) string {
 	var b strings.Builder
 
