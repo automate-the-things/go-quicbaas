@@ -70,10 +70,6 @@ type XKMSBackend struct {
 	// nil means xkms.GetSymmetricKey.
 	getSymmetricKey func(ctx context.Context, kid string) (kctypes.SymmetricKey, error)
 
-	// deleteKey is a test seam for the delete that rolls back an unclaimed
-	// key; nil means xkms.DeleteKey.
-	deleteKey func(ctx context.Context, attrs *kctypes.KeyAttributes) error
-
 	// registry is the durable key registry (guarded by mu). This backend
 	// writes one kind of record to it: each key's version record, its
 	// highest rotated version. Ownership of encoded names is proved by the
@@ -1013,12 +1009,8 @@ func (kb *XKMSBackend) rollbackUnrecordedXKMSVersion(ctx context.Context, attrs 
 	// cleanup must still run, bounded on its own.
 	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), xkmsRollbackTimeout)
 	defer cancel()
-	// go-xkms resolves the backend from attrs.Backend and falls back to its
-	// default backend; delete from the backend that created the key.
-	cleanup := *attrs
-	cleanup.Backend = string(kb.backendType)
 	errs := []error{recordErr}
-	if err := kb.storeWrite(func() error { return deleteXKMSKey(cleanupCtx, &cleanup) }); err != nil &&
+	if err := kb.xkmsDeleteKey(cleanupCtx, attrs); err != nil &&
 		!stderrors.Is(err, xkms.ErrKeyNotFound) && !stderrors.Is(err, kctypes.ErrBackendKeyNotFound) {
 		errs = append(errs, fmt.Errorf("xkms: roll back version %q: delete: %w", attrs.CN, err))
 	}
@@ -1317,6 +1309,7 @@ func (kb *XKMSBackend) conflictingVersionKeys(ctx context.Context, keyID string)
 var listXKMSKeys = xkms.ListKeys
 
 // deleteXKMSKey is go-xkms's key deletion; a package variable so tests can make it fail.
+// This backend calls it only through xkmsDeleteKey.
 var deleteXKMSKey = xkms.DeleteKey
 
 // storeWrite runs write, one write of this backend to its key store, while
@@ -1418,9 +1411,7 @@ func (kb *XKMSBackend) deleteXKMSKeyVersions(ctx context.Context, keyID, algorit
 	}
 	for n := last; n >= 2; n-- {
 		attrs := kb.xkmsKeyAttributes(kb.buildVersionedKeyID(keyID, n), algorithm)
-		del := *attrs
-		del.Backend = string(kb.backendType)
-		if err := kb.storeWrite(func() error { return xkms.DeleteKey(ctx, &del) }); err != nil &&
+		if err := kb.xkmsDeleteKey(ctx, attrs); err != nil &&
 			!stderrors.Is(err, xkms.ErrKeyNotFound) && !stderrors.Is(err, kctypes.ErrBackendKeyNotFound) {
 			return api.NewKeyDeletionError("XKMSBackend.DeleteKey", err)
 		}
@@ -1567,10 +1558,7 @@ func (kb *XKMSBackend) DeleteKey(ctx context.Context, keyID string) error {
 				SymmetricAlgorithm: kctypes.SymmetricAES256GCM,
 			}
 		}
-		// As for the base key below: go-xkms resolves the backend from
-		// attrs.Backend, so delete from this backend.
-		versionAttrs.Backend = string(kb.backendType)
-		if err := kb.storeWrite(func() error { return deleteXKMSKey(ctx, versionAttrs) }); err != nil {
+		if err := kb.xkmsDeleteKey(ctx, versionAttrs); err != nil {
 			// The go-xkms backend reports a missing key with its own
 			// sentinel, which pkg/xkms passes through untranslated.
 			if stderrors.Is(err, xkms.ErrKeyNotFound) || stderrors.Is(err, kctypes.ErrBackendKeyNotFound) {
@@ -1630,11 +1618,7 @@ func (kb *XKMSBackend) DeleteKey(ctx context.Context, keyID string) error {
 	}
 
 	// Delete from go-xkms using attributes.
-	// go-xkms resolves the backend from attrs.Backend and falls back to its
-	// default backend, not to StoreType; delete from this backend.
-	del := *attrs
-	del.Backend = string(kb.backendType)
-	if err := kb.storeWrite(func() error { return xkms.DeleteKey(ctx, &del) }); err != nil {
+	if err := kb.xkmsDeleteKey(ctx, attrs); err != nil {
 		if stderrors.Is(err, xkms.ErrKeyNotFound) || stderrors.Is(err, kctypes.ErrBackendKeyNotFound) {
 			// The material is already gone: this is the retry of a delete
 			// whose release failed, or the key never existed. The record,

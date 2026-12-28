@@ -139,15 +139,14 @@ func (kb *XKMSBackend) xkmsGetSymmetricKey(ctx context.Context, kid string) (kct
 	return xkms.GetSymmetricKey(ctx, kid)
 }
 
-// xkmsDeleteKey deletes the key under attrs through the test seam when set,
-// and through xkms.DeleteKey otherwise.
+// xkmsDeleteKey deletes the key material under attrs from this backend. Every
+// deletion of key material goes through it. go-xkms resolves the backend from
+// attrs.Backend and falls back to its default backend, not to StoreType, so
+// the delete names this backend; attrs itself is not changed.
 func (kb *XKMSBackend) xkmsDeleteKey(ctx context.Context, attrs *kctypes.KeyAttributes) error {
-	return kb.storeWrite(func() error {
-		if kb.deleteKey != nil {
-			return kb.deleteKey(ctx, attrs)
-		}
-		return xkms.DeleteKey(ctx, attrs)
-	})
+	del := *attrs
+	del.Backend = string(kb.backendType)
+	return kb.storeWrite(func() error { return deleteXKMSKey(ctx, &del) })
 }
 
 // xkmsAEADOpenErrors are the errors an AEAD returns when a ciphertext does
@@ -449,12 +448,7 @@ func (kb *XKMSBackend) rollbackUnclaimedXKMSKey(ctx context.Context, attrs *kcty
 	// deadline, and is bounded on its own.
 	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), xkmsRollbackTimeout)
 	defer cancel()
-	// go-xkms resolves the backend from attrs.Backend and falls back to its
-	// default backend, not to StoreType; delete from the backend that created
-	// the key.
-	cleanup := *attrs
-	cleanup.Backend = string(kb.backendType)
-	if delErr := kb.xkmsDeleteKey(cleanupCtx, &cleanup); delErr != nil && !errors.Is(delErr, xkms.ErrKeyNotFound) {
+	if delErr := kb.xkmsDeleteKey(cleanupCtx, attrs); delErr != nil && !errors.Is(delErr, xkms.ErrKeyNotFound) {
 		return errors.Join(claimErr, &XKMSKeyOwnershipError{Op: "roll back", Name: attrs.CN, Err: delErr})
 	}
 	// The exportability record is written before the claim; a key that was
