@@ -484,6 +484,11 @@ func buildInitConfig(dataDir string, f *inlineInitFlags, barrierEnabled bool) *c
 	if operatorCfg != nil && operatorCfg.Auth.BootstrapAdminCSRPath != "" {
 		cfg.Auth.BootstrapAdminCSRPath = operatorCfg.Auth.BootstrapAdminCSRPath
 	}
+	// First boot runs once, here: dropping the path would issue an
+	// administrator, and the later start would never bind the operator's own.
+	if operatorCfg != nil && operatorCfg.Auth.BootstrapAdminPIVCertPath != "" {
+		cfg.Auth.BootstrapAdminPIVCertPath = operatorCfg.Auth.BootstrapAdminPIVCertPath
+	}
 	if f.hostname != "" {
 		cfg.Server.Host = f.hostname
 	}

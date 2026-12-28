@@ -613,6 +613,110 @@ func TestBuildInitConfig_PropagatesBootstrapAdminCSRPath(t *testing.T) {
 		"no configured CSR leaves the default")
 }
 
+// TestBuildInitConfig_PropagatesBootstrapAdminPIVCertPath: init keeps the
+// operator's administrator certificate, so first boot binds it instead of
+// issuing an administrator the later start would find and keep.
+func TestBuildInitConfig_PropagatesBootstrapAdminPIVCertPath(t *testing.T) {
+	const configured = "/etc/quicbaas/operator-admin.crt"
+
+	prev := cfg
+	t.Cleanup(func() { cfg = prev })
+	cfg = config.Default()
+	cfg.Auth.BootstrapAdminPIVCertPath = configured
+
+	got := buildInitConfig(t.TempDir(), &inlineInitFlags{barrierStrategy: "none"}, false)
+	assert.Equal(t, configured, got.Auth.BootstrapAdminPIVCertPath,
+		"init must bind the operator's administrator certificate")
+
+	cfg = config.Default()
+	cfg.Auth.BootstrapAdminPIVCertPath = ""
+	got = buildInitConfig(t.TempDir(), &inlineInitFlags{barrierStrategy: "none"}, false)
+	assert.Equal(t, config.Default().Auth.BootstrapAdminPIVCertPath, got.Auth.BootstrapAdminPIVCertPath,
+		"no configured certificate leaves the default")
+}
+
+// TestRunInlineInit_BindsConfiguredAdminCert runs init with a certificate the
+// operator made and finds it bound to the one administrator init created.
+func TestRunInlineInit_BindsConfiguredAdminCert(t *testing.T) {
+	requireTestTrustDomain(t)
+	certPath := filepath.Join(t.TempDir(), "operator-admin.crt")
+	writeTestCertFile(t, certPath, "operator-admin")
+	certPEM, err := os.ReadFile(certPath)
+	require.NoError(t, err)
+	block, _ := pem.Decode(certPEM)
+	require.NotNil(t, block)
+	cert, err := x509.ParseCertificate(block.Bytes)
+	require.NoError(t, err)
+
+	dataDir := t.TempDir()
+	f := &inlineInitFlags{
+		barrierStrategy:    "none",
+		credentialStrategy: "barrier",
+		dataDir:            dataDir,
+	}
+	cfg.Auth.BootstrapAdminPIVCertPath = certPath
+	require.NoError(t, runInlineInit(&cobra.Command{Use: "init"}, f))
+	assert.NoFileExists(t, filepath.Join(dataDir, "admin", "admin.key"),
+		"init must not deliver an administrator of its own")
+
+	// The reopened node is given no certificate path, so a binding found here
+	// was written by init.
+	cfg.Auth.BootstrapAdminPIVCertPath = ""
+	srv, err := server.NewServer(buildInitConfig(dataDir, f, false))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = srv.Shutdown(context.Background()) })
+	require.NoError(t, srv.Start())
+
+	assignments, err := iam.NewBackendAdminStorage(srv.TenantRoutedKVStore()).ListAssignments(
+		context.Background(), iam.ListAdminAssignmentsOptions{ActiveOnly: true, Limit: 10})
+	require.NoError(t, err)
+	require.Len(t, assignments, 1, "init creates one administrator")
+	assert.Equal(t, iam.AdminRoleSuperAdmin, assignments[0].AdminRole)
+
+	ctx := qrdbsdk.ContextWithTenant(context.Background(), qrdbsdk.SystemTenantID)
+	holder, err := srv.GetQRDBUserServicer().UserByCertThumbprint(ctx, qrdbsdk.ComputeSPKIThumbprint(cert))
+	require.NoError(t, err, "the configured certificate must be bound to a user")
+	assert.Equal(t, assignments[0].UserID, holder.ID, "the certificate must name the administrator")
+
+	factor, err := srv.GetQRDBUserAuthFactorServicer().LookupByCredentialKey(
+		ctx, qrdbsdk.AuthFactorMTLS, iam.MTLSCredentialKey(cert))
+	require.NoError(t, err, "the configured certificate must be a login factor")
+	assert.Equal(t, assignments[0].UserID, factor.UserID)
+}
+
+// TestRunInlineInit_UnusableAdminCertFailsInit: a configured path that names no
+// readable certificate fails the init with first boot's own error, and no
+// issued administrator takes its place.
+func TestRunInlineInit_UnusableAdminCertFailsInit(t *testing.T) {
+	notPEM := filepath.Join(t.TempDir(), "not-a-certificate.crt")
+	require.NoError(t, os.WriteFile(notPEM, []byte("not a certificate"), 0o600))
+
+	for name, path := range map[string]string{
+		"missing file": filepath.Join(t.TempDir(), "missing.crt"),
+		"not PEM":      notPEM,
+	} {
+		t.Run(name, func(t *testing.T) {
+			requireTestTrustDomain(t)
+			cfg.Auth.BootstrapAdminPIVCertPath = path
+			dataDir := t.TempDir()
+			err := runInlineInit(&cobra.Command{Use: "init"}, &inlineInitFlags{
+				barrierStrategy:    "none",
+				credentialStrategy: "barrier",
+				dataDir:            dataDir,
+			})
+
+			var noAdmin *server.NoAdministratorError
+			require.ErrorAs(t, err, &noAdmin)
+			var certErr *server.PIVBootstrapError
+			require.ErrorAs(t, err, &certErr)
+			assert.Equal(t, path, certErr.Path)
+			assert.NoFileExists(t, filepath.Join(dataDir, initDoneMarkerName))
+			assert.NoFileExists(t, filepath.Join(dataDir, "admin", "admin.crt"))
+			assert.NoFileExists(t, filepath.Join(dataDir, "admin", "admin.key"))
+		})
+	}
+}
+
 // requireTestTrustDomain sets the SPIFFE trust domain on the daemon's loaded
 // configuration for the duration of the test.
 //
