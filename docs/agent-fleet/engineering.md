@@ -423,7 +423,7 @@ committed `.pb.go` files must regenerate them in the new image.
 | Step | What happens |
 |---|---|
 | **Detect** | Read the latest Claude Code and Codex from the npm registry, once per pass, and the versions every bound image of a *managed* repository carries from its labels. An image is **stale** when a CLI is older than the registry's, or when its versions cannot be read. Nothing stale: the pass ends `current`. An image that is ahead of the registry in one CLI and behind in another is never rebuilt, because the build would downgrade one: the pass fails naming the downgrade. |
-| **Build** | The *embedded* Dockerfile, with the repository's toolchain pins and the newer CLIs, `--pull` so the base image's updates come too. A candidate already built under the same tag with the right labels is reused. The built image's labels are checked against what was asked for. |
+| **Build** | The *embedded* Dockerfile, with the repository's toolchain pins and the newer CLIs, `--pull` so the base image's updates come too. A candidate already built under the same tag with the right labels is reused; its [hooks label](worker-image.md#the-profile-hooks) must name every profile hook, or it is built again. The built image's labels are checked against what was asked for. |
 | **Gate** | (1) The [probes](#the-gates-probes), against exactly the built image ID. (2) A **smoke**: one real session per distinct agent (backend and model) the promotion would put in the image, plus the default one (`smoke_backend`, `smoke_model`). Each is spawned through the orchestrator's own path, sandboxed in the candidate, with the tenant's pooled credential, pinned to the fleet node registered from this node (or `smoke_host`), and asked to answer `READY`. (3) The candidate tag must still name the gated build. |
 | **Publish** | With `registry` set: tag, push and record the manifest digest. The reference Agents get is `<registry>:<tag>@sha256:<digest>`. Without a registry (**local mode**) it is the local tag ([Local mode and the fleet](#local-mode-and-the-fleet)). With `Config.Provenance` set (`server.WithFactoryProvenance`), every released push signs the image's SLSA provenance with the factory key and publishes it as a referrer of the pushed digest (`sdlc.PublishImageProvenance`); a failed publish fails the push, so no Agent is pointed at an image a [measured launch](../service-plane/architecture.md) would refuse. |
 | **Promote** | Every [Agent](../software-factory/agents.md) that a binding slot (worker, reviewer or triage) references, and whose image is a stale managed image, is repointed through the agent catalog (`AgentCatalogService.ReplaceAgentImage`). Bindings name Agents and are not rewritten. Each Agent gets one audit entry. |
@@ -455,6 +455,9 @@ in a named one-shot container that is force-removed if its run is cut short:
 - the toolchain, a signed commit and every agent CLI;
 - git refuses a remote URL that carries a credential, while credential helpers
   and `http.extraHeader` still authenticate;
+- each [profile hook](worker-image.md#the-profile-hooks) refuses a planted fault
+  and accepts the same commit without it, git's system configuration names no
+  `core.hooksPath`, and the spawning uid cannot change the hooks;
 - `devcache-env` changes nothing when unconfigured;
 - serena answers an MCP `initialize`, and reads one fixture project per
   language (`testdata/serena/<language>`) by symbol, with no network and an
