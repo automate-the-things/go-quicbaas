@@ -188,6 +188,7 @@ func (h *HTTPTransport) CompleteRegistration(ctx context.Context, req Registrati
 
 // UploadPreKeys implements ServerTransport.
 func (h *HTTPTransport) UploadPreKeys(ctx context.Context, account SignalAccount, bundle PreKeyBundleUpload) error {
+	const op = "signalbridge.HTTPTransport.UploadPreKeys"
 	body := map[string]any{
 		"identityKey": base64.StdEncoding.EncodeToString(bundle.IdentityKey),
 		"signedPreKey": map[string]any{
@@ -198,7 +199,10 @@ func (h *HTTPTransport) UploadPreKeys(ctx context.Context, account SignalAccount
 		"preKeys":      encodePreKeys(bundle.OneTimePreKeys),
 		"kyberPreKeys": encodeKyberPreKeys(bundle.KyberPreKeys),
 	}
-	return h.do(ctx, http.MethodPut, "/v2/keys", h.authHeaders(account), body, nil)
+	if err := h.do(ctx, http.MethodPut, "/v2/keys", h.authHeaders(account), body, nil); err != nil {
+		return wrapError(op, ErrKindTransport, err, "upload pre-keys")
+	}
+	return nil
 }
 
 // PreKeyCount implements ServerTransport.
@@ -414,13 +418,14 @@ func (h *HTTPTransport) AckInbound(ctx context.Context, account SignalAccount, e
 // =============================================================================
 
 // do executes a JSON HTTP request against baseURL+path and decodes the
-// response body into out when non-nil.
+// response body into out when non-nil. Every failure is an *Error.
 func (h *HTTPTransport) do(ctx context.Context, method, path string, headers map[string]string, body any, out any) error {
+	const op = "signalbridge.HTTPTransport.do"
 	var reader io.Reader
 	if body != nil {
 		buf, err := json.Marshal(body)
 		if err != nil {
-			return err
+			return wrapError(op, ErrKindInvalidInput, err, "encode request body")
 		}
 		reader = bytes.NewReader(buf)
 	}
@@ -428,7 +433,7 @@ func (h *HTTPTransport) do(ctx context.Context, method, path string, headers map
 	u.Path = strings.TrimSuffix(u.Path, "/") + path
 	req, err := http.NewRequestWithContext(ctx, method, u.String(), reader)
 	if err != nil {
-		return err
+		return wrapError(op, ErrKindInvalidInput, err, "build request")
 	}
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
@@ -439,20 +444,23 @@ func (h *HTTPTransport) do(ctx context.Context, method, path string, headers map
 	}
 	resp, err := h.httpClient.Do(req)
 	if err != nil {
-		return err
+		return wrapError(op, ErrKindTransport, err, "send request")
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusTooManyRequests {
-		return &Error{Op: "signalbridge.HTTPTransport.do", Kind: ErrKindRateLimited, Msg: resp.Status}
+		return &Error{Op: op, Kind: ErrKindRateLimited, Msg: resp.Status}
 	}
 	if resp.StatusCode >= 400 {
 		respBytes, _ := io.ReadAll(resp.Body)
-		return &Error{Op: "signalbridge.HTTPTransport.do", Kind: ErrKindTransport, Msg: fmt.Sprintf("http %s: %s", resp.Status, string(respBytes))}
+		return &Error{Op: op, Kind: ErrKindTransport, Msg: fmt.Sprintf("http %s: %s", resp.Status, string(respBytes))}
 	}
 	if out == nil {
 		return nil
 	}
-	return json.NewDecoder(resp.Body).Decode(out)
+	if err := json.NewDecoder(resp.Body).Decode(out); err != nil {
+		return wrapError(op, ErrKindTransport, err, "decode response body")
+	}
+	return nil
 }
 
 // authHeaders returns the HTTP Basic Authorization header for account.
