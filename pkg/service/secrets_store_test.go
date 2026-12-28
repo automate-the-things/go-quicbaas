@@ -237,7 +237,7 @@ func TestStoreSecret_KeepsTheRotationPolicy(t *testing.T) {
 // TestStoreSecret_PolicySetDuringTheStoreIsKept sets a policy between the
 // store's read and its write: the write is retried on the record that has it.
 func TestStoreSecret_PolicySetDuringTheStoreIsKept(t *testing.T) {
-	base, err := secrets.NewManager(&secrets.ManagerOptions{Backend: secrets.NewMemoryBackend()})
+	base, err := secrets.NewManager(&secrets.ManagerOptions{Backend: secrets.NewMemoryBackend(), AtRestEncrypted: true})
 	require.NoError(t, err)
 	direct := newSecretsService(base, newMockLogger())
 	ctx := tenantCtx1655("tenant-a")
