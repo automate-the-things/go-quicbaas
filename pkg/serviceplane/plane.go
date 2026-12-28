@@ -162,6 +162,18 @@ type ManifestAdmitter interface {
 	AdmitManifest(m *Manifest) error
 }
 
+// IsolationEnforcer is an optional Launcher capability. EnforcesIsolation
+// reports whether the launcher runs every unit of class, as
+// ResolveIsolationClass answers it, in that isolation or refuses it. A
+// launcher that reports true may still refuse a unit it cannot run now. The
+// plane refuses, with ErrSandboxProvider, a unit of any class other than
+// IsolationNode when its launcher does not implement this or reports false:
+// such a launcher could run the unit as a node unit. class is resolved, so it
+// carries no platform an alias named.
+type IsolationEnforcer interface {
+	EnforcesIsolation(class IsolationClass) bool
+}
+
 // DefaultStaleClaim is Config.StaleClaim's default.
 const DefaultStaleClaim = 15 * time.Minute
 
@@ -1020,18 +1032,65 @@ func admitScale(op, tenant string, m *Manifest) error {
 	return nil
 }
 
-// admitLaunch asks the launcher, when it implements ManifestAdmitter,
-// whether it would launch m at all, so a manifest it refuses is refused
-// before anything is stored or granted, as admitScale refuses one.
+// admitLaunch refuses a manifest the launcher does not admit
+// (launcherAdmits) before anything is stored or granted, as admitScale
+// refuses one.
 func (p *Plane) admitLaunch(op, tenant string, m *Manifest) error {
-	a, ok := p.launcher.(ManifestAdmitter)
-	if !ok {
-		return nil
-	}
-	if err := a.AdmitManifest(m); err != nil {
-		return &ServiceError{Op: op, Tenant: tenant, Name: m.Name, Sentinel: ErrInvalidManifest, Cause: err}
+	if err := p.launcherAdmits(m); err != nil {
+		return &ServiceError{Op: op, Tenant: tenant, Name: m.Name, Sentinel: admitSentinel(err), Cause: err}
 	}
 	return nil
+}
+
+// launcherAdmits refuses m when the launcher does not enforce its isolation
+// class, and then asks the launcher, when it implements ManifestAdmitter,
+// whether it would launch m at all.
+func (p *Plane) launcherAdmits(m *Manifest) error {
+	if err := p.isolationEnforced(m); err != nil {
+		return err
+	}
+	if a, ok := p.launcher.(ManifestAdmitter); ok {
+		return a.AdmitManifest(m)
+	}
+	return nil
+}
+
+// isolationEnforced refuses m with ErrSandboxProvider when it names a class
+// other than IsolationNode that the launcher does not declare it enforces
+// (IsolationEnforcer), and with a ManifestError when its class does not
+// resolve.
+func (p *Plane) isolationEnforced(m *Manifest) error {
+	class, err := ResolveIsolationClass(m.IsolationClass)
+	if err != nil {
+		return err
+	}
+	if class == IsolationNode {
+		return nil
+	}
+	if e, ok := p.launcher.(IsolationEnforcer); ok && e.EnforcesIsolation(class) {
+		return nil
+	}
+	return fmt.Errorf("%w: the plane's launcher does not enforce class %q", ErrSandboxProvider, class)
+}
+
+// launchEnforced launches svc, or refuses it as isolationEnforced does. Every
+// launch goes through it: a record may have been stored by a plane whose
+// launcher enforces a class this one's does not.
+func (p *Plane) launchEnforced(ctx context.Context, svc *Service) error {
+	if err := p.isolationEnforced(&svc.Manifest); err != nil {
+		return err
+	}
+	return p.launcher.Launch(ctx, svc)
+}
+
+// admitSentinel is the sentinel a launcher's admission refusal is reported
+// under: ErrSandboxProvider when the manifest is valid and this node lacks
+// the sandbox provider it needs, otherwise ErrInvalidManifest.
+func admitSentinel(err error) error {
+	if errors.Is(err, ErrSandboxProvider) {
+		return ErrSandboxProvider
+	}
+	return ErrInvalidManifest
 }
 
 // scaleServed refuses the scale and rollout fields the plane does not serve
@@ -1263,7 +1322,7 @@ func (p *Plane) launch(ctx context.Context, verb Verb, cur *stored, next *Servic
 			return nil, p.settleNext(ctx, verb, cur, next, ErrLaunch, err)
 		}
 	}
-	if err := p.held(ctx, string(verb), &cur, func(c context.Context) error { return p.launcher.Launch(c, next) }); err != nil {
+	if err := p.held(ctx, string(verb), &cur, func(c context.Context) error { return p.launchEnforced(c, next) }); err != nil {
 		if lostClaim(err) {
 			return nil, err
 		}
