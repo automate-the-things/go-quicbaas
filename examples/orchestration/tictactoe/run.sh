@@ -440,15 +440,13 @@ echo "Press Ctrl+C to cancel and stop server"
 echo ""
 
 # The CLI handles event streaming and display via --verbosity.
-# --timeout is the limit of one request; the workflow holds the same limit for
-# the whole job.
+# The workflow names the backend and the model of each agent, so the command
+# gets neither. --timeout is the limit of one request; the workflow names the
+# same limit for the whole job.
 qb --timeout "$TOTAL_TIMEOUT" orchestrator run \
   "Create a tic-tac-toe game in JavaScript with HTML/CSS frontend, game logic, win detection, and a simple AI opponent" \
   --workflow "$WORKFLOW_NAME" \
   --workflow-file "$GENERATED_WORKFLOW" \
-  --backend ollama \
-  --model "$OLLAMA_MODEL" \
-  --project tictactoe \
   --poll-interval 5s \
   --verbosity debug || true
 
