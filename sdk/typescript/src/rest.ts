@@ -646,6 +646,7 @@ import {
   SSHUnavailableError,
   SSHServerError,
   SSHHostMismatchError,
+  QuicBaaSError,
 } from './errors.js';
 import { requireTLSForSOPIN } from './so_pin.js';
 
@@ -7016,9 +7017,24 @@ export class RestCeremonyClient implements CeremonyClient {
 // change says why in message or error.
 type ClusterMembershipReply = Partial<ClusterMembershipResponse> & { message?: string; error?: string };
 
+// requireMembershipIds refuses a shard or replica id that is not a safe
+// integer before the request is sent: JSON.stringify would send an id above
+// 2^53 already rounded, so the change would name another replica.
+function requireMembershipIds(call: string, req: { shard_id: number; replica_id: number }): void {
+  for (const [name, id] of [
+    ['shard_id', req.shard_id],
+    ['replica_id', req.replica_id],
+  ] as const) {
+    if (!Number.isSafeInteger(id)) {
+      throw new QuicBaaSError(`${call}: ${name} must be a safe integer: ${String(id)}`);
+    }
+  }
+}
+
 // requireMembershipOk returns the reply of a membership change that reports
-// success. A missing reply and any status other than ok throw: a change that
-// did not happen must not read as done.
+// success. A missing reply and any status other than ok throw a QuicBaaSError,
+// not an APIError: the HTTP status was a success, and a caller that reads the
+// status of an APIError must not take a change that did not happen as done.
 function requireMembershipOk(
   call: string,
   reply: ClusterMembershipReply | null | undefined,
@@ -7030,7 +7046,7 @@ function requireMembershipOk(
     reply?.message ||
     reply?.error ||
     (reply?.status ? `status ${reply.status}` : 'the reply has no status');
-  throw new APIError(200, `${call} did not report success: ${reason}`);
+  throw new QuicBaaSError(`${call} did not happen: the reply did not report success: ${reason}`);
 }
 
 // RestClusterClient implements ClusterClient. Every call goes through the
@@ -7068,6 +7084,7 @@ export class RestClusterClient implements ClusterClient {
 
   // Maps to POST /membership/add.
   async addMember(req: ClusterAddMemberRequest): Promise<ClusterMembershipResponse> {
+    requireMembershipIds('addMember', req);
     const resp = await this.http.fetchJSON<ClusterMembershipReply | undefined>('/membership/add', {
       method: 'POST',
       body: JSON.stringify(req),
@@ -7077,6 +7094,7 @@ export class RestClusterClient implements ClusterClient {
 
   // Maps to POST /membership/remove.
   async removeMember(req: ClusterRemoveMemberRequest): Promise<ClusterMembershipResponse> {
+    requireMembershipIds('removeMember', req);
     const resp = await this.http.fetchJSON<ClusterMembershipReply | undefined>('/membership/remove', {
       method: 'POST',
       body: JSON.stringify(req),

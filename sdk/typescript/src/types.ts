@@ -3157,7 +3157,7 @@ export interface ClusterRemoveMemberRequest {
 }
 
 // ClusterMembershipResponse is the 200 body of both membership routes. The
-// client returns it only when status is ok and throws APIError otherwise.
+// client returns it only when status is ok and throws QuicBaaSError otherwise.
 export interface ClusterMembershipResponse {
   status: string;
 }

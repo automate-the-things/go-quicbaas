@@ -2536,12 +2536,12 @@ export interface ClusterClient {
   topology(): Promise<ClusterTopologyResponse>;
 
   // addMember adds a replica to a shard. Maps to POST /membership/add.
-  // It throws APIError unless the reply reports success.
+  // It throws QuicBaaSError unless the reply reports success.
   addMember(req: ClusterAddMemberRequest): Promise<ClusterMembershipResponse>;
 
   // removeMember removes a replica from a shard.
   // Maps to POST /membership/remove.
-  // It throws APIError unless the reply reports success.
+  // It throws QuicBaaSError unless the reply reports success.
   removeMember(req: ClusterRemoveMemberRequest): Promise<ClusterMembershipResponse>;
 
   // startMigration starts moving data from one shard to another.

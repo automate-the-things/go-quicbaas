@@ -8,7 +8,7 @@
 // body sent.
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { APIError } from '../src/errors';
+import { APIError, QuicBaaSError } from '../src/errors';
 import { RestClient } from '../src/rest';
 
 const originalFetch = globalThis.fetch;
@@ -174,12 +174,14 @@ describe('RestClusterClient membership through go-qrdb routes', () => {
     await expect(call()).resolves.toEqual({ status: 'ok' });
   });
 
-  it.each(changes)('%s throws APIError for any other status', async (name, call) => {
+  it.each(changes)('%s throws a QuicBaaSError, not a 200 APIError, for any other status', async (name, call) => {
     fetchMock.mockResolvedValue(jsonResponse(200, { status: 'pending' }));
     const err = await call().catch((e: unknown) => e);
-    expect(err).toBeInstanceOf(APIError);
-    expect((err as APIError).message).toContain(name);
-    expect((err as APIError).message).toContain('status pending');
+    expect(err).toBeInstanceOf(QuicBaaSError);
+    expect(err).not.toBeInstanceOf(APIError);
+    expect(err).not.toHaveProperty('status');
+    expect((err as QuicBaaSError).message).toContain(`${name} did not happen`);
+    expect((err as QuicBaaSError).message).toContain('status pending');
 
     fetchMock.mockResolvedValue(jsonResponse(200, { status: 'error', message: 'not the leader' }));
     await expect(call()).rejects.toThrow('not the leader');
@@ -188,7 +190,7 @@ describe('RestClusterClient membership through go-qrdb routes', () => {
     await expect(call()).rejects.toThrow('shard is not hosted');
   });
 
-  it.each(changes)('%s throws APIError for a missing reply', async (_name, call) => {
+  it.each(changes)('%s throws a QuicBaaSError, not a 200 APIError, for a missing reply', async (_name, call) => {
     for (const body of ['', 'null', '{}']) {
       fetchMock.mockResolvedValue({
         ok: true,
@@ -197,8 +199,31 @@ describe('RestClusterClient membership through go-qrdb routes', () => {
         json: async () => JSON.parse(body) as unknown,
         text: async () => body,
       });
-      await expect(call()).rejects.toBeInstanceOf(APIError);
+      const err = await call().catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(QuicBaaSError);
+      expect(err).not.toBeInstanceOf(APIError);
     }
+  });
+
+  const unsafe = 2 ** 53 + 2; // rounds already: 2^53 + 1 is not representable
+  const unsafeChanges: [string, () => Promise<unknown>][] = [
+    [
+      'addMember shard_id',
+      () => new RestClient(base).cluster.addMember({ shard_id: unsafe, replica_id: 4, address: 'n4:7000' }),
+    ],
+    [
+      'addMember replica_id',
+      () => new RestClient(base).cluster.addMember({ shard_id: 1, replica_id: unsafe, address: 'n4:7000' }),
+    ],
+    ['removeMember shard_id', () => new RestClient(base).cluster.removeMember({ shard_id: unsafe, replica_id: 4 })],
+    ['removeMember replica_id', () => new RestClient(base).cluster.removeMember({ shard_id: 1, replica_id: unsafe })],
+    ['removeMember fraction', () => new RestClient(base).cluster.removeMember({ shard_id: 1, replica_id: 1.5 })],
+  ];
+
+  it.each(unsafeChanges)('%s that is not a safe integer is refused before the request', async (_name, call) => {
+    fetchMock.mockResolvedValue(jsonResponse(200, { status: 'ok' }));
+    await expect(call()).rejects.toThrow('must be a safe integer');
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it('status rejects with the status on a 403', async () => {
