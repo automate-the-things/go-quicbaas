@@ -28,16 +28,21 @@ var recipeGapRe = regexp.MustCompile(`^\s*($|#|(ifeq|ifneq|ifdef|ifndef|else|end
 // lines under `target:`, joined with newlines. Some gates look for a line that
 // must be there and some for one that must not, so a recipe that could be read
 // as shorter or longer is an error: one that goes on after a blank line, a
-// comment or a conditional, and one whose continued line runs into a line
-// without a tab. A target that is missing or has no recipe is an error too.
+// comment or a conditional, one whose continued line runs into a line without
+// a tab, and one that starts on the target's own line. A target that is
+// missing or has no recipe is an error too.
 func makeRecipe(makefile, target string) (string, error) {
 	_, rest, found := strings.Cut("\n"+makefile, "\n"+target+":")
 	if !found {
 		return "", fmt.Errorf("the Makefile has no %s target", target)
 	}
+	lines := strings.Split(rest, "\n")
+	if header, _, _ := strings.Cut(lines[0], "#"); strings.Contains(header, ";") {
+		return "", fmt.Errorf("the %s recipe starts on the target's own line", target)
+	}
 	var recipe []string
 	gap := false
-	for _, line := range strings.Split(rest, "\n")[1:] {
+	for _, line := range lines[1:] {
 		if strings.HasPrefix(line, "\t") {
 			if gap {
 				return "", fmt.Errorf("the %s recipe is not one block of lines: %q follows a blank line, a comment or a conditional", target, line)
@@ -88,6 +93,8 @@ func TestMakeRecipeReadsOneBlock(t *testing.T) {
 		{name: "conditional inside the recipe", makefile: "x:\n\ta\nifdef Y\n\tb\nendif\n", wantErr: "not one block"},
 		{name: "continued into a blank line", makefile: "x:\n\ta; \\\n\n\tb\n", wantErr: "without a tab"},
 		{name: "continued without a tab", makefile: "x:\n\ta; \\\n  b\n", wantErr: "without a tab"},
+		{name: "recipe on the target's line", makefile: "x: dep; a\n\tb\n", wantErr: "own line"},
+		{name: "semicolon in the help text", makefile: "x: dep ## one; two\n\ta\n", want: "\ta"},
 		{name: "missing target", makefile: "y:\n\tc\n", wantErr: "no x target"},
 		{name: "target without a recipe", makefile: "x: dep\ny:\n\tc\n", wantErr: "no recipe"},
 	}
