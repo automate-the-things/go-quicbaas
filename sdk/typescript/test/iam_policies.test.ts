@@ -46,7 +46,7 @@ const check: IAMCheckRequest = {
 };
 
 const doc: IAMPolicyDocument = {
-  apiVersion: 'v1',
+  apiVersion: 'iam.quicbaas.automatethethings.com/v1',
   kind: 'Policy',
   metadata: { name: 'p1', tenant: 't/1' },
   spec: { subjects: {}, rules: [] },
