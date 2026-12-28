@@ -5650,6 +5650,8 @@ integration-test-agents: ## Run full E2E agent orchestration tests with real age
 		QUICBAAS_NODE1_URL=https://localhost:$$QUICBAAS_PORT \
 		QUICBAAS_INTEGRATION_CA_FILE="$$PWD/test/integration/certs/ca.crt" \
 		QUICBAAS_TEST_PIV_CA="$$PWD/test/integration/certs/ca.crt" \
+		QUICBAAS_TEST_PIV_CERT="$$PWD/test/integration/certs/admin.crt" \
+		QUICBAAS_TEST_PIV_KEY="$$PWD/test/integration/certs/admin.key" \
 		OLLAMA_URL=http://localhost:$$OLLAMA_PORT \
 		GOTOOLCHAIN=go$(GO_VERSION) \
 		$(GOTEST) -v -tags 'integration agents' -timeout 600s \
