@@ -121,6 +121,33 @@ func TestUpdateTenant_StoresAValidWebAuthnOverride(t *testing.T) {
 	assert.Equal(t, []string{"https://acme.example.com"}, stored.Settings.WebAuthn.RPOrigins)
 }
 
+// TestUpdateTenant_KeepsTheSettingsItDoesNotName proves an update of one
+// setting keeps the others, and that a present 0 is applied.
+func TestUpdateTenant_KeepsTheSettingsItDoesNotName(t *testing.T) {
+	handler, tenants := newRealTenantManagerHandler(t)
+	ctx := context.Background()
+
+	for _, body := range []string{
+		`{"settings":{"max_users":42,"mfa_required":true}}`,
+		`{"settings":{"authz_mode":"rbac"}}`,
+	} {
+		w := putTenant(handler, "acme", body)
+		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	}
+	stored, err := tenants.GetTenant(ctx, "acme")
+	require.NoError(t, err)
+	assert.Equal(t, 42, stored.Settings.MaxUsers)
+	assert.True(t, stored.Settings.MFARequired)
+	assert.Equal(t, "rbac", stored.Settings.AuthzMode)
+
+	w := putTenant(handler, "acme", `{"settings":{"max_users":0}}`)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	stored, err = tenants.GetTenant(ctx, "acme")
+	require.NoError(t, err)
+	assert.Zero(t, stored.Settings.MaxUsers)
+	assert.Equal(t, "rbac", stored.Settings.AuthzMode)
+}
+
 // TestUpdateTenant_StoresDisplayNameInSettings proves a display_name update
 // lands in the tenant's display name, leaves its Name alone and keeps the
 // other stored settings (#1518).
