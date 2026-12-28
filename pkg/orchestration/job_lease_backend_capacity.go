@@ -30,16 +30,12 @@ import (
 // once", and for a locally hosted model that is the only limit that matters:
 // it is one GPU holding one model, serving every project that names it.
 //
-// THE FAILURE IT EXISTS TO STOP, MEASURED ON THE BURN-IN FLEET 2026-09-14.
-// go-luks2 had five open pull requests, every one green and unjudged. The
-// review floor dispatched a review for each in the same pass — correctly, by
-// its own rules — and because a review is OffBudget by construction
-// (ReviewRunner.OffProjectBudget), no quota counted them. All five landed on
-// one 27B model on one GPU. Symptoms: the GPU pinned at 99%, every review
-// container idle at 0.08% CPU waiting on the model, a trivial prompt that
-// normally answers in about two seconds taking 115, and not one review
-// finished after 37 minutes. Nothing was broken; everything was queued behind
-// everything else.
+// THE FAILURE IT EXISTS TO STOP. The review floor dispatches a review for every
+// open pull request that is green and unjudged, all in the same pass, and a
+// review is OffBudget by construction (ReviewRunner.OffProjectBudget), so no
+// quota counts them. Without a bound here they all land on the one model
+// server at once, each waits behind all the others, and none finishes in
+// useful time although nothing is broken.
 //
 // WHY IT IS A LEASE DECORATOR AND NOT A CHECK IN THE DISPATCHER. The lease is
 // the one record every node reads, so a limit enforced here holds across the
