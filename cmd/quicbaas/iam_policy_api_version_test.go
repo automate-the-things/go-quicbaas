@@ -14,6 +14,7 @@
 package main
 
 import (
+	"context"
 	"strings"
 	"testing"
 
@@ -23,6 +24,7 @@ import (
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	pkgiam "github.com/jeremyhahn/go-quicbaas/pkg/iam"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
 )
 
 // TestIAMPolicyCommands_APIVersionRefusal runs each command that reads a
@@ -45,8 +47,50 @@ func TestIAMPolicyCommands_APIVersionRefusal(t *testing.T) {
 				require.Error(t, err)
 				assert.True(t, errors.IsInvalidInput(err), "error = %v, want INVALID_INPUT", err)
 				assert.Contains(t, err.Error(), pkgiam.PolicyYAMLAPIVersion)
+				assert.Contains(t, err.Error(), pkgiam.PolicyYAMLABACAPIVersion)
 			})
 		}
+	}
+}
+
+// Each command sends a file under the abac name as it is.
+func TestIAMPolicyCommands_AcceptTheABACAPIVersion(t *testing.T) {
+	content := "apiVersion: " + pkgiam.PolicyYAMLABACAPIVersion + "\n" +
+		strings.SplitN(updatePolicyYAML, "\n", 2)[1]
+	var sent []byte
+	commands := map[string]struct {
+		run  func(*cobra.Command, []string) error
+		mock func(*testMockIAMClient)
+	}{
+		"apply": {runIAMPolicyApplyCommand, func(m *testMockIAMClient) {
+			m.policyClient.CreateFunc = func(_ context.Context, tenantID string, req *iam.CreatePolicyRequest) (*iam.Policy, error) {
+				sent = req.SpecYAML
+				return &iam.Policy{Name: req.Name, TenantID: tenantID}, nil
+			}
+		}},
+		"update": {runIAMPolicyUpdateCommand, func(m *testMockIAMClient) {
+			m.policyClient.UpdateFunc = func(_ context.Context, tenantID, name string, req *iam.UpdatePolicyRequest) (*iam.Policy, error) {
+				sent = req.SpecYAML
+				return &iam.Policy{Name: name, TenantID: tenantID}, nil
+			}
+		}},
+		"validate": {runIAMPolicyValidateCommand, func(m *testMockIAMClient) {
+			m.policyClient.ValidateFunc = func(_ context.Context, _ string, policy *iam.Policy) (*iam.ValidationResult, error) {
+				sent = policy.SpecYAML
+				return &iam.ValidationResult{Valid: true}, nil
+			}
+		}},
+	}
+	for name, command := range commands {
+		t.Run(name, func(t *testing.T) {
+			sent = nil
+			mock, _ := setupPolicyUpdate(t, content)
+			command.mock(mock)
+			var err error
+			captureStdoutOutput(func() { err = command.run(policyUpdateCmd, nil) })
+			require.NoError(t, err)
+			assert.Equal(t, content, string(sent))
+		})
 	}
 }
 
