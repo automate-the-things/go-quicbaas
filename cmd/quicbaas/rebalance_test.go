@@ -14,6 +14,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -21,6 +22,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -138,6 +140,99 @@ func TestRebalanceFlags(t *testing.T) {
 	assert.Contains(t, start.Long, "ExecuteRebalance")
 	assert.Contains(t, plan.Long, "CreateRebalancePlan")
 	assert.Contains(t, status.Long, "GetImbalanceReport")
+}
+
+// TestRebalancePlanCommand checks the plan command and its flag defaults.
+func TestRebalancePlanCommand(t *testing.T) {
+	cmd := newRebalancePlanCommand()
+	require.NotNil(t, cmd)
+	assert.Equal(t, "plan", cmd.Use)
+	assert.Contains(t, cmd.Short, "plan")
+
+	assertRebalanceFlagDefaults(t, cmd, map[string]string{"target-imbalance": "0.1", "max-moves": "0", "output": "table"})
+}
+
+// TestRebalancePlanCommandHelp prints the plan command's help.
+func TestRebalancePlanCommandHelp(t *testing.T) {
+	out := rebalanceHelp(t, newRebalancePlanCommand())
+	for _, want := range []string{"plan", "--target-imbalance", "--max-moves", "--output", "global --address flag"} {
+		assert.Contains(t, out, want)
+	}
+}
+
+// TestRebalanceStartCommand checks the start command and its flag defaults.
+func TestRebalanceStartCommand(t *testing.T) {
+	cmd := newRebalanceStartCommand()
+	require.NotNil(t, cmd)
+	assert.Equal(t, "start", cmd.Use)
+	assert.Contains(t, cmd.Short, "Start")
+
+	assertRebalanceFlagDefaults(t, cmd, map[string]string{"target-imbalance": "0.1", "max-moves": "0", "dry-run": "false", "output": "table"})
+}
+
+// TestRebalanceStartCommandHelp prints the start command's help.
+func TestRebalanceStartCommandHelp(t *testing.T) {
+	out := rebalanceHelp(t, newRebalanceStartCommand())
+	for _, want := range []string{"start", "--target-imbalance", "--max-moves", "--dry-run", "--output", "global --address flag"} {
+		assert.Contains(t, out, want)
+	}
+}
+
+// TestRebalanceStartCommandWithExtraArgs runs the start command with an
+// argument it does not use.
+func TestRebalanceStartCommandWithExtraArgs(t *testing.T) {
+	f := useFakeQRDBRebalance(t)
+
+	_, err := runRebalance(t, "start", "extra-arg")
+	require.NoError(t, err)
+	assert.Len(t, f.executed, 1)
+}
+
+// TestRebalanceStatusCommand checks the status command and its flag default.
+func TestRebalanceStatusCommand(t *testing.T) {
+	cmd := newRebalanceStatusCommand()
+	require.NotNil(t, cmd)
+	assert.Equal(t, "status", cmd.Use)
+	assert.Contains(t, cmd.Short, "Check")
+
+	assertRebalanceFlagDefaults(t, cmd, map[string]string{"output": "table"})
+}
+
+// TestRebalanceStatusCommandHelp prints the status command's help.
+func TestRebalanceStatusCommandHelp(t *testing.T) {
+	out := rebalanceHelp(t, newRebalanceStatusCommand())
+	for _, want := range []string{"status", "Check", "--output", "global --address flag"} {
+		assert.Contains(t, out, want)
+	}
+}
+
+// TestRebalanceStatusCommandWithExtraArgs runs the status command with an
+// argument it does not use.
+func TestRebalanceStatusCommandWithExtraArgs(t *testing.T) {
+	useFakeQRDBRebalance(t)
+
+	out, err := runRebalance(t, "status", "extra-arg")
+	require.NoError(t, err)
+	assert.Contains(t, out, "Imbalance score")
+}
+
+func assertRebalanceFlagDefaults(t *testing.T, cmd *cobra.Command, want map[string]string) {
+	t.Helper()
+	for name, def := range want {
+		f := cmd.Flags().Lookup(name)
+		require.NotNil(t, f, "%s --%s", cmd.Name(), name)
+		assert.Equal(t, def, f.DefValue, "%s --%s", cmd.Name(), name)
+	}
+}
+
+func rebalanceHelp(t *testing.T, cmd *cobra.Command) string {
+	t.Helper()
+	var buf bytes.Buffer
+	cmd.SetOut(&buf)
+	cmd.SetErr(&buf)
+	cmd.SetArgs([]string{"--help"})
+	require.NoError(t, cmd.Execute())
+	return buf.String()
 }
 
 // TestRebalanceStartTable plans, executes the plan and prints both.
@@ -297,6 +392,18 @@ func TestRebalancePlanTable(t *testing.T) {
 	assert.Contains(t, out, "SHARD")
 	assert.Regexp(t, `4\s+node-1:7000\s+node-3:7000\s+2\.0 KB`, out)
 	assert.Regexp(t, `Current imbalance:\s+0\.4200`, out)
+}
+
+// TestRebalancePlanNoMoves prints that the cluster is balanced when the plan
+// has no move.
+func TestRebalancePlanNoMoves(t *testing.T) {
+	f := useFakeQRDBRebalance(t)
+	f.plan = &qrdbcluster.RebalancePlan{}
+
+	out, err := runRebalance(t, "plan")
+	require.NoError(t, err)
+	assert.Contains(t, out, "already balanced")
+	assert.NotContains(t, out, "SHARD")
 }
 
 // TestRebalancePlanJSON prints the plan as JSON.
