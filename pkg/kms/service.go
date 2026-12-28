@@ -20,7 +20,6 @@ import (
 	stderrors "errors"
 	"fmt"
 	"sync/atomic"
-	"time"
 
 	kctypes "github.com/jeremyhahn/go-xkms/sdk/go"
 
@@ -174,10 +173,10 @@ func NewKMSService(opts *KMSServiceOptions) (*KMSService, error) {
 	cache := opts.KeyCache
 	if cache == nil && opts.CacheKeyMaterial {
 		cache = NewKeyCache(&KeyCacheOptions{
-			DefaultTTL:      5 * time.Minute,
-			MaxTTL:          1 * time.Hour,
-			MaxEntries:      1000,
-			CleanupInterval: 1 * time.Minute,
+			DefaultTTL:      DefaultCacheTTL,
+			MaxTTL:          DefaultMaxTTL,
+			MaxEntries:      DefaultMaxEntries,
+			CleanupInterval: DefaultCleanupInterval,
 			MaxKeySize:      1024 * 1024, // 1MB max key size
 		})
 	}

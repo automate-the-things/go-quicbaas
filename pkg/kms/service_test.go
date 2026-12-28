@@ -113,7 +113,14 @@ func TestNewKMSService_WithKeyCache(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, manager)
 	assert.True(t, manager.cacheKeyMaterial)
-	assert.NotNil(t, manager.cache)
+	require.NotNil(t, manager.cache)
+	assert.Equal(t, KeyCacheOptions{
+		DefaultTTL:      DefaultCacheTTL,
+		MaxTTL:          DefaultMaxTTL,
+		MaxEntries:      DefaultMaxEntries,
+		CleanupInterval: DefaultCleanupInterval,
+		MaxKeySize:      1024 * 1024,
+	}, manager.cache.opts)
 }
 
 // TestKMSService_KeyCacheStaysEmpty tests that no key operation puts key
