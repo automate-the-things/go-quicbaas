@@ -143,6 +143,11 @@ in the SDK as `SDK().Compute().Services()`.
 | `restart` | running or halted |
 | `undeploy`, `redeploy` | any settled state |
 
+**Job verbs.** The same service has `DeployJob`, `UndeployJob`, `GetJob` and
+`ListJobs` for a tenant's signed jobs. They are served on REST (under
+`/api/v1/services/jobs`), gRPC and MCP so far. Deploy and undeploy take
+`services:deploy`; get and list take `services:control`.
+
 **Composition.** A node serves the verbs only when the program that builds it
 passes `server.WithServicePlane` a `ServicePlaneRuntime`; there is no
 configuration key for it. Its `Verifier` is the only trust in manifests.
