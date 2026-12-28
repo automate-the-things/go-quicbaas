@@ -49,3 +49,11 @@ func TestOpenAPIDirectory_HoldsOnlyTheGeneratedDocument(t *testing.T) {
 		t.Errorf("api/openapi tracks the documents %v, want only %s", files, generated)
 	}
 }
+
+// The module root is not a Go package: a test lives in the package it tests
+// or under test/ (#4069).
+func TestModuleRoot_HoldsNoGoFile(t *testing.T) {
+	if files := trackedFiles(t, ":(glob)*.go"); len(files) > 0 {
+		t.Errorf("the module root tracks Go files %v", files)
+	}
+}

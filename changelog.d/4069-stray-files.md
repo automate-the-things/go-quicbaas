@@ -6,3 +6,8 @@
 - `api/openapi/vector.yaml`, a hand-written document whose paths the server
   does not serve. The vector routes are in the generated
   `api/openapi/quicbaas-v1.yaml` (#4069).
+
+### Changed
+
+- The test of the embedded server's secret registry moves from the module root
+  to `pkg/server` (#4069).

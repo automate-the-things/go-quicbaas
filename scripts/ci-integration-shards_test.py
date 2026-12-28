@@ -143,7 +143,11 @@ class Selection(unittest.TestCase):
     def test_a_root_level_input_selects_every_shard(self):
         for f in ["VERSION", ".golangci.yml", "buf.gen.yaml", "testdata/x.json"]:
             self.assertPick([f], EVERY)
-        self.assertPick(["secret_registry_autowire_test.go"], [])
+        # The module root is no Go package, so a Go file there is in none.
+        self.assertPick(["root_test.go"], EVERY)
+
+    def test_a_unit_test_file_selects_nothing(self):
+        self.assertPick(["pkg/server/secret_registry_autowire_test.go"], [])
 
     def test_docs_select_nothing(self):
         self.assertPick(["docs/x.md", "changelog.d/x.md", "README.md", "pkg/labstrings/README.md"], [])
