@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
 	"sync"
@@ -64,8 +65,12 @@ type Config struct {
 	Clock Clock
 	// Logger receives the supervisor's log; nil means slog.Default().
 	Logger *slog.Logger
-	// Launcher starts unit processes; nil means an ExecLauncher.
+	// Launcher starts the units that name no class; nil means an
+	// ExecLauncher.
 	Launcher Launcher
+	// Launchers starts the units of each class, by Definition.Class. A unit
+	// of a class that has no launcher here is refused with a NoLauncherError.
+	Launchers map[string]Launcher
 	// Cgroups places each unit in its own leaf; nil disables placement.
 	Cgroups *CgroupManager
 	// RuntimeDir holds the units' notify sockets; empty means a fresh
@@ -77,6 +82,7 @@ func (c Config) withDefaults() Config {
 	if c.Launcher == nil {
 		c.Launcher = &ExecLauncher{}
 	}
+	c.Launchers = maps.Clone(c.Launchers)
 	if c.ReadyTimeout == 0 {
 		c.ReadyTimeout = DefaultReadyTimeout
 	}
@@ -102,6 +108,28 @@ func (c Config) withDefaults() Config {
 		c.Logger = slog.Default()
 	}
 	return c
+}
+
+// launcher returns the launcher of a unit class, nil when it has none.
+func (c Config) launcher(class string) Launcher {
+	if class == "" {
+		return c.Launcher
+	}
+	return c.Launchers[class]
+}
+
+// order checks defs as the units of one node and returns their names in
+// start order (Order).
+func (c Config) order(defs []Definition) ([]string, error) {
+	if err := validateUnits(defs); err != nil {
+		return nil, err
+	}
+	for _, def := range defs {
+		if c.launcher(def.Class) == nil {
+			return nil, &NoLauncherError{Unit: def.Name, Class: def.Class}
+		}
+	}
+	return Order(defs)
 }
 
 // resolve fills a definition's zero supervision fields from the config.
@@ -213,14 +241,12 @@ type Supervisor struct {
 }
 
 // New returns a supervisor for cfg.Units. An invalid or repeated unit name
-// (ValidateName), a dependency cycle or an unknown dependency is reported by
-// every Start.
+// (ValidateName), a class without a launcher, a dependency cycle or an unknown
+// dependency is reported by every Start.
 func New(cfg Config) *Supervisor {
 	cfg = cfg.withDefaults()
 	s := &Supervisor{cfg: cfg, units: make(map[string]*supervised, len(cfg.Units))}
-	if s.orderErr = validateUnits(cfg.Units); s.orderErr == nil {
-		s.order, s.orderErr = Order(cfg.Units)
-	}
+	s.order, s.orderErr = cfg.order(cfg.Units)
 	for _, def := range cfg.Units {
 		if _, dup := s.units[def.Name]; !dup {
 			s.units[def.Name] = &supervised{def: cfg.resolve(def), changed: make(chan struct{})}
@@ -596,7 +622,7 @@ func (s *Supervisor) runOnce(ctx context.Context, u *supervised) (cause, teardow
 	if leaf != nil {
 		cgroupFD = int(leaf.Fd())
 	}
-	child, err := s.cfg.Launcher.Launch(ctx, Spec{Definition: def, CgroupFD: cgroupFD, NotifySocket: sock.Path()})
+	child, err := s.cfg.launcher(def.Class).Launch(ctx, Spec{Definition: def, CgroupFD: cgroupFD, NotifySocket: sock.Path()})
 	if leaf != nil {
 		_ = leaf.Close()
 	}

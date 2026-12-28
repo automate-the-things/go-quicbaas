@@ -60,6 +60,16 @@ func (e *InvalidUnitNameError) Error() string {
 	return fmt.Sprintf("unit: invalid unit name %q: %s", e.Unit, e.Reason)
 }
 
+// NoLauncherError is a unit of a class the supervisor has no launcher for.
+type NoLauncherError struct {
+	Unit  string
+	Class string
+}
+
+func (e *NoLauncherError) Error() string {
+	return fmt.Sprintf("unit: %q is of class %q, which has no launcher", e.Unit, e.Class)
+}
+
 // UnitLaunchError is a unit whose process could not be started.
 type UnitLaunchError struct {
 	Unit  string

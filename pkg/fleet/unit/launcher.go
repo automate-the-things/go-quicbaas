@@ -18,6 +18,10 @@ import (
 type Definition struct {
 	// Name identifies the unit on its node.
 	Name string
+	// Class is the unit's class, which chooses the launcher that starts it
+	// (Config.Launchers). Empty means the supervisor's default launcher,
+	// Config.Launcher.
+	Class string
 	// Command is the executable; Args and Env are its arguments and the
 	// variables added to the launcher's environment.
 	Command string
@@ -142,7 +146,8 @@ type Child interface {
 }
 
 // Launcher starts unit processes. ExecLauncher is the plain one; a unit
-// class that needs more (a privilege drop, a sandbox) implements its own.
+// class that needs more (a privilege drop, a sandbox) implements its own and
+// is given to the supervisor in Config.Launchers.
 //
 // The ctx of Launch bounds the start only: once a Child is returned, a
 // cancellation of ctx does not touch it, and the supervisor alone signals it.
