@@ -18,6 +18,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/version"
@@ -152,6 +153,146 @@ func TestInstallBuf_InstallsThePinnedVersion(t *testing.T) {
 	if strings.Contains(recipe, "command -v buf") {
 		t.Errorf("make -n install-buf keeps a buf of another version:\n%s", recipe)
 	}
+}
+
+// fakeBufGo is a go command whose `install` writes a buf of the version asked
+// for into GOBIN and whose `run` runs the buf it is handed. It logs both to the
+// file FAKE_LOG names; FAKE_FAIL=1 fails the install, FAKE_LIE=1 installs
+// another version.
+const fakeBufGo = `#!/bin/sh
+case "$1" in
+install)
+    echo "install $2" >> "$FAKE_LOG"
+    [ -z "${FAKE_FAIL:-}" ] || { echo "no network" >&2; exit 1; }
+    v="${2##*@v}"
+    [ -z "${FAKE_LIE:-}" ] || v=0.0.1
+    { echo '#!/bin/sh'; sleep 0.2; echo "echo $v"; } > "$GOBIN/buf"
+    chmod 0755 "$GOBIN/buf" ;;
+run)
+    [ "$3" = -buf ] || { echo "unexpected arguments: $*" >&2; exit 3; }
+    echo "run $4 $("$4" --version)" >> "$FAKE_LOG" ;;
+esac
+`
+
+// writeExecutable writes a script its owner can run.
+func writeExecutable(t *testing.T, path, content string) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, 0o700); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestProtoBreaking_InstallsThePinnedBuf runs `make proto-breaking` with no buf
+// on PATH and a stand-in for go: it installs BUF_VERSION into BUF_DIR once,
+// replaces a buf of another version, fails when the install does, and two runs
+// at the same time both pass.
+func TestProtoBreaking_InstallsThePinnedBuf(t *testing.T) {
+	pins, err := version.Toolchain()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pin := pins["BUF_VERSION"]
+	install := "install github.com/bufbuild/buf/cmd/buf@" + pin
+	plain := strings.TrimPrefix(pin, "v")
+	const absent = "no-such-buf"
+
+	goCmd := filepath.Join(t.TempDir(), "go")
+	writeExecutable(t, goCmd, fakeBufGo)
+	type fixture struct{ dir, log string }
+	newFixture := func(t *testing.T) fixture {
+		return fixture{dir: filepath.Join(t.TempDir(), "tools"), log: filepath.Join(t.TempDir(), "log")}
+	}
+	command := func(t *testing.T, f fixture, buf string, env ...string) *exec.Cmd {
+		cmd := exec.CommandContext(t.Context(), "make", "--no-print-directory", "-C", repoRoot, "proto-breaking",
+			"GOCMD="+goCmd, "BUF="+buf, "BUF_DIR="+f.dir, "PROTO_QRDB_DIR=/qrdb")
+		cmd.Env = cleanMakeEnv(append([]string{"FAKE_LOG=" + f.log}, env...)...)
+		return cmd
+	}
+	mustRun := func(t *testing.T, f fixture, buf string) {
+		t.Helper()
+		if out, err := command(t, f, buf).CombinedOutput(); err != nil {
+			t.Fatalf("make proto-breaking: %v\n%s", err, out)
+		}
+	}
+	wantLog := func(t *testing.T, f fixture, want ...string) {
+		t.Helper()
+		if got := strings.TrimSpace(readFile(t, f.log)); got != strings.Join(want, "\n") {
+			t.Errorf("the target ran:\n%s\nwant:\n%s", got, strings.Join(want, "\n"))
+		}
+	}
+	onlyBuf := func(t *testing.T, f fixture) {
+		t.Helper()
+		entries, err := os.ReadDir(f.dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(entries) != 1 || entries[0].Name() != "buf" {
+			t.Errorf("BUF_DIR holds %v, want buf alone", entries)
+		}
+	}
+
+	t.Run("installed once and kept", func(t *testing.T) {
+		f := newFixture(t)
+		mustRun(t, f, absent)
+		mustRun(t, f, absent)
+		run := "run " + f.dir + "/buf " + plain
+		wantLog(t, f, install, run, run)
+		onlyBuf(t, f)
+	})
+	t.Run("another version is replaced", func(t *testing.T) {
+		f := newFixture(t)
+		if err := os.MkdirAll(f.dir, 0o750); err != nil {
+			t.Fatal(err)
+		}
+		writeExecutable(t, filepath.Join(f.dir, "buf"), "#!/bin/sh\necho 0.0.1\n")
+		mustRun(t, f, absent)
+		wantLog(t, f, install, "run "+f.dir+"/buf "+plain)
+	})
+	t.Run("the buf on PATH is used", func(t *testing.T) {
+		f := newFixture(t)
+		buf := filepath.Join(t.TempDir(), "buf")
+		writeExecutable(t, buf, "#!/bin/sh\necho 9.9.9\n")
+		mustRun(t, f, buf)
+		wantLog(t, f, "run "+buf+" 9.9.9")
+	})
+	for _, fault := range []string{"FAKE_FAIL=1", "FAKE_LIE=1"} {
+		t.Run("a bad install fails "+fault, func(t *testing.T) {
+			f := newFixture(t)
+			if out, err := command(t, f, absent, fault).CombinedOutput(); err == nil {
+				t.Fatalf("make proto-breaking passed without buf:\n%s", out)
+			}
+			wantLog(t, f, install)
+			if _, err := os.Stat(filepath.Join(f.dir, "buf")); !os.IsNotExist(err) {
+				t.Errorf("a failed install left a buf behind (stat: %v)", err)
+			}
+		})
+	}
+	t.Run("two at the same time", func(t *testing.T) {
+		f := newFixture(t)
+		var wg sync.WaitGroup
+		for range 2 {
+			cmd := command(t, f, absent)
+			wg.Go(func() {
+				if out, err := cmd.CombinedOutput(); err != nil {
+					t.Errorf("make proto-breaking: %v\n%s", err, out)
+				}
+			})
+		}
+		wg.Wait()
+		if got := strings.Count(readFile(t, f.log), "run "+f.dir+"/buf "+plain); got != 2 {
+			t.Errorf("%d of 2 targets ran buf %s:\n%s", got, plain, readFile(t, f.log))
+		}
+		onlyBuf(t, f)
+	})
+	t.Run("git ignores BUF_DIR", func(t *testing.T) {
+		buf := filepath.Join(makePrint(t, nil, "BUF_DIR"), "buf")
+		if out, err := exec.CommandContext(t.Context(), "git", "-C", repoRoot, "check-ignore", buf).CombinedOutput(); err != nil {
+			t.Errorf("git does not ignore %s: %v\n%s", buf, err, out)
+		}
+	})
 }
 
 func TestFloorBuildProblems_NamesEachBrokenRecipe(t *testing.T) {
