@@ -19,6 +19,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -152,11 +153,6 @@ func TestIAMAdminAssignmentLifecycle(t *testing.T) {
 		role := "tenant_admin"
 		grantedBy := "admin"
 
-		// gRPC refuses the unmapped assignment verbs; the lifecycle ends there.
-		if expectGRPCUnmappedRefusal(t, runner, IAMAdminAssignmentCreateCommand(userID, role, grantedBy, nil)) {
-			return
-		}
-
 		// Create assignment via JSON to capture ID
 		result := createAssignmentJSON(t, runner, userID, role, grantedBy)
 		assignmentID := extractAssignmentID(t, result)
@@ -215,9 +211,6 @@ func TestIAMAdminAssignmentCreate(t *testing.T) {
 		grantedBy := "admin"
 
 		createCmd := IAMAdminAssignmentCreateCommand(userID, role, grantedBy, nil)
-		if expectGRPCUnmappedRefusal(t, runner, createCmd) {
-			return
-		}
 		stdout, _, err := runner.Run(createCmd)
 		require.NoError(t, err, "create assignment should succeed")
 		assert.Contains(t, stdout, userID, "output should contain user ID")
@@ -241,9 +234,6 @@ func TestIAMAdminAssignmentCreateJSON(t *testing.T) {
 		role := "user_admin"
 		grantedBy := "admin"
 
-		if expectGRPCUnmappedRefusal(t, runner, IAMAdminAssignmentCreateCommand(userID, role, grantedBy, nil)) {
-			return
-		}
 		result := createAssignmentJSON(t, runner, userID, role, grantedBy)
 		assignmentID := extractAssignmentID(t, result)
 		defer deleteAssignment(t, runner, assignmentID)
@@ -279,9 +269,6 @@ func TestIAMAdminAssignmentCreateWithPermissions(t *testing.T) {
 			Timeout:        10 * time.Second,
 			SkipTransports: iamTransportsToSkip,
 		}
-		if expectGRPCUnmappedRefusal(t, runner, cmd) {
-			return
-		}
 		stdout, stderr, err := runner.Run(cmd)
 		require.NoError(t, err, "create with permissions should succeed: stdout=%s stderr=%s", stdout, stderr)
 
@@ -308,9 +295,6 @@ func TestIAMAdminAssignmentGet(t *testing.T) {
 		role := "policy_admin"
 		grantedBy := "admin"
 
-		if expectGRPCUnmappedRefusal(t, runner, IAMAdminAssignmentCreateCommand(userID, role, grantedBy, nil)) {
-			return
-		}
 		result := createAssignmentJSON(t, runner, userID, role, grantedBy)
 		assignmentID := extractAssignmentID(t, result)
 		defer deleteAssignment(t, runner, assignmentID)
@@ -335,9 +319,6 @@ func TestIAMAdminAssignmentGetJSON(t *testing.T) {
 		role := "audit_admin"
 		grantedBy := "admin"
 
-		if expectGRPCUnmappedRefusal(t, runner, IAMAdminAssignmentCreateCommand(userID, role, grantedBy, nil)) {
-			return
-		}
 		createResult := createAssignmentJSON(t, runner, userID, role, grantedBy)
 		assignmentID := extractAssignmentID(t, createResult)
 		defer deleteAssignment(t, runner, assignmentID)
@@ -373,9 +354,6 @@ func TestIAMAdminAssignmentUpdate(t *testing.T) {
 		updatedRole := "policy_admin"
 		grantedBy := "admin"
 
-		if expectGRPCUnmappedRefusal(t, runner, IAMAdminAssignmentCreateCommand(userID, initialRole, grantedBy, nil)) {
-			return
-		}
 		result := createAssignmentJSON(t, runner, userID, initialRole, grantedBy)
 		assignmentID := extractAssignmentID(t, result)
 		defer deleteAssignment(t, runner, assignmentID)
@@ -416,9 +394,6 @@ func TestIAMAdminAssignmentUpdateDeactivate(t *testing.T) {
 		role := "tenant_admin"
 		grantedBy := "admin"
 
-		if expectGRPCUnmappedRefusal(t, runner, IAMAdminAssignmentCreateCommand(userID, role, grantedBy, nil)) {
-			return
-		}
 		result := createAssignmentJSON(t, runner, userID, role, grantedBy)
 		assignmentID := extractAssignmentID(t, result)
 		defer deleteAssignment(t, runner, assignmentID)
@@ -468,9 +443,6 @@ func TestIAMAdminAssignmentDelete(t *testing.T) {
 		role := "read_only"
 		grantedBy := "admin"
 
-		if expectGRPCUnmappedRefusal(t, runner, IAMAdminAssignmentCreateCommand(userID, role, grantedBy, nil)) {
-			return
-		}
 		result := createAssignmentJSON(t, runner, userID, role, grantedBy)
 		assignmentID := extractAssignmentID(t, result)
 
@@ -505,9 +477,6 @@ func TestIAMAdminAssignmentList(t *testing.T) {
 		userID2 := uniqueNumericUserID()
 		grantedBy := "admin"
 
-		if expectGRPCUnmappedRefusal(t, runner, IAMAdminAssignmentCreateCommand(userID1, "tenant_admin", grantedBy, nil)) {
-			return
-		}
 		result1 := createAssignmentJSON(t, runner, userID1, "tenant_admin", grantedBy)
 		assignmentID1 := extractAssignmentID(t, result1)
 		defer deleteAssignment(t, runner, assignmentID1)
@@ -538,9 +507,6 @@ func TestIAMAdminAssignmentListActiveOnly(t *testing.T) {
 		grantedBy := "admin"
 
 		// Create active assignment
-		if expectGRPCUnmappedRefusal(t, runner, IAMAdminAssignmentCreateCommand(activeUserID, "tenant_admin", grantedBy, nil)) {
-			return
-		}
 		activeResult := createAssignmentJSON(t, runner, activeUserID, "tenant_admin", grantedBy)
 		activeID := extractAssignmentID(t, activeResult)
 		defer deleteAssignment(t, runner, activeID)
@@ -628,6 +594,97 @@ func TestIAMAdminAssignmentGetNonExistent(t *testing.T) {
 	})
 }
 
+// requireNotFound requires a refusal whose error or output says the
+// assignment was not found: another tenant's assignment is hidden, not
+// forbidden, so its existence is not disclosed.
+func requireNotFound(t *testing.T, err error, out string) {
+	t.Helper()
+	require.Error(t, err, "expected a not-found refusal: %s", out)
+	text := strings.ToLower(err.Error() + " " + out)
+	require.True(t,
+		strings.Contains(text, "not found") || strings.Contains(text, "not_found") || strings.Contains(text, "notfound"),
+		"expected a not-found refusal, got: %s", text)
+}
+
+// requireCrossTenantRefused requires a refusal naming FORBIDDEN or
+// PermissionDenied: a tenant admin naming a tenant other than its own.
+func requireCrossTenantRefused(t *testing.T, err error, out string) {
+	t.Helper()
+	require.Error(t, err, "expected a forbidden refusal: %s", out)
+	text := err.Error() + " " + out
+	require.True(t,
+		strings.Contains(text, "FORBIDDEN") || strings.Contains(text, "PermissionDenied"),
+		"expected FORBIDDEN or PermissionDenied, got: %s", text)
+}
+
+// TestIAMAdminAssignmentCrossTenant proves, end to end through the CLI, that
+// a tenant admin's assignments stay in its tenant: another tenant's admin
+// can neither see, change nor delete them, and neither admin can scope an
+// assignment to a tenant other than its own (#2861).
+func TestIAMAdminAssignmentCrossTenant(t *testing.T) {
+	RunForTransports(t, "IAMAdminAssignmentCrossTenant", iamTransportsToSkip, func(t *testing.T, runner *TestRunner) {
+		if !runner.RequireIAMAvailable() {
+			return
+		}
+
+		tenantA := UniqueKey("asga")
+		tenantB := UniqueKey("asgb")
+		runner.ActAsTenantAdmin(tenantA)
+		userID := uniqueNumericUserID()
+
+		createCmd := IAMAdminAssignmentCreateCommand(userID, "tenant_admin", "admin", []string{tenantA})
+		createCmd.Name += " json"
+		createCmd.Args = append(createCmd.Args, "--output", "json")
+		stdout, stderr, err := runner.Run(createCmd)
+		require.NoError(t, err, "owner create should succeed: stdout=%s stderr=%s", stdout, stderr)
+		var created map[string]interface{}
+		require.NoError(t, json.Unmarshal([]byte(stdout), &created),
+			"create output should be valid JSON: %s", stdout)
+		id := extractAssignmentID(t, created)
+		defer deleteAssignment(t, runner, id)
+
+		other := NewTestRunner(t, runner.transport, runner.address)
+		require.NoError(t, other.Authenticate())
+		other.ActAsTenantAdmin(tenantB)
+
+		// (a) another tenant's admin cannot see the assignment.
+		stdout, stderr, err = other.Run(IAMAdminAssignmentGetCommand(id))
+		requireNotFound(t, err, stdout+stderr)
+		assert.NotContains(t, stdout+stderr, userID, "another tenant's get must not disclose the assignment")
+
+		// (b) nor update it.
+		stdout, stderr, err = other.Run(IAMAdminAssignmentUpdateCommand(id, "policy_admin"))
+		requireNotFound(t, err, stdout+stderr)
+
+		// (c) nor delete it; the owner still reads it afterwards.
+		stdout, stderr, err = other.Run(IAMAdminAssignmentDeleteCommand(id))
+		requireNotFound(t, err, stdout+stderr)
+		stdout, stderr, err = runner.Run(IAMAdminAssignmentGetCommand(id))
+		require.NoError(t, err, "owner get after the other tenant's delete should succeed: stdout=%s stderr=%s", stdout, stderr)
+		assert.Contains(t, stdout, id, "owner get should still return the assignment")
+
+		// (d) another tenant's admin cannot create an assignment scoped to
+		// the owner's tenant.
+		stdout, stderr, err = other.Run(IAMAdminAssignmentCreateCommand(userID, "tenant_admin", "admin", []string{tenantA}))
+		requireCrossTenantRefused(t, err, stdout+stderr)
+
+		// (e) the owner cannot rescope its assignment into another tenant.
+		rescope := IAMAdminAssignmentUpdateCommand(id, "tenant_admin")
+		rescope.Name += " to " + tenantB
+		rescope.Args = append(rescope.Args, "--tenant-ids", tenantB)
+		stdout, stderr, err = runner.Run(rescope)
+		requireCrossTenantRefused(t, err, stdout+stderr)
+
+		// (f) only the owner's list shows the assignment.
+		stdout, stderr, err = other.Run(IAMAdminAssignmentListCommand())
+		require.NoError(t, err, "other tenant's list should succeed: stdout=%s stderr=%s", stdout, stderr)
+		assert.NotContains(t, stdout, id, "another tenant's list must not show the assignment")
+		stdout, stderr, err = runner.Run(IAMAdminAssignmentListCommand())
+		require.NoError(t, err, "owner list should succeed: stdout=%s stderr=%s", stdout, stderr)
+		assert.Contains(t, stdout, id, "owner list should show the assignment")
+	})
+}
+
 // =============================================================================
 // Check Permission Tests
 // =============================================================================
@@ -645,15 +702,15 @@ func TestIAMAdminCheckPermission(t *testing.T) {
 		grantedBy := "admin"
 
 		// Create an assignment so the user has a role
-		if expectGRPCUnmappedRefusal(t, runner, IAMAdminAssignmentCreateCommand(userID, "tenant_admin", grantedBy, nil)) {
-			return
-		}
 		result := createAssignmentJSON(t, runner, userID, "tenant_admin", grantedBy)
 		assignmentID := extractAssignmentID(t, result)
 		defer deleteAssignment(t, runner, assignmentID)
 
 		// Check permission
 		checkCmd := IAMAdminCheckPermissionCommand(userID, permission)
+		if expectGRPCUnmappedRefusal(t, runner, checkCmd) {
+			return
+		}
 		stdout, _, err := runner.Run(checkCmd)
 		require.NoError(t, err, "check-permission should succeed")
 		assert.Contains(t, stdout, userID, "check output should contain user ID")
@@ -674,15 +731,15 @@ func TestIAMAdminCheckPermissionWithTenant(t *testing.T) {
 		grantedBy := "admin"
 
 		// Create an assignment with tenant scope
-		if expectGRPCUnmappedRefusal(t, runner, IAMAdminAssignmentCreateCommand(userID, "tenant_admin", grantedBy, nil)) {
-			return
-		}
 		result := createAssignmentJSON(t, runner, userID, "tenant_admin", grantedBy)
 		assignmentID := extractAssignmentID(t, result)
 		defer deleteAssignment(t, runner, assignmentID)
 
 		// Check permission with tenant
 		checkCmd := IAMAdminCheckPermissionWithTenantCommand(userID, permission, tenantID)
+		if expectGRPCUnmappedRefusal(t, runner, checkCmd) {
+			return
+		}
 		stdout, _, err := runner.Run(checkCmd)
 		require.NoError(t, err, "check-permission with tenant should succeed")
 		assert.Contains(t, stdout, userID, "check output should contain user ID")
@@ -704,9 +761,6 @@ func TestIAMAdminCheckPermissionWithResource(t *testing.T) {
 		grantedBy := "admin"
 
 		// Create an assignment so the user has a role
-		if expectGRPCUnmappedRefusal(t, runner, IAMAdminAssignmentCreateCommand(userID, "tenant_admin", grantedBy, nil)) {
-			return
-		}
 		result := createAssignmentJSON(t, runner, userID, "tenant_admin", grantedBy)
 		assignmentID := extractAssignmentID(t, result)
 		defer deleteAssignment(t, runner, assignmentID)
@@ -722,6 +776,9 @@ func TestIAMAdminCheckPermissionWithResource(t *testing.T) {
 			ExpectSuccess:  true,
 			Timeout:        10 * time.Second,
 			SkipTransports: iamTransportsToSkip,
+		}
+		if expectGRPCUnmappedRefusal(t, runner, checkCmd) {
+			return
 		}
 		stdout, _, err := runner.Run(checkCmd)
 		require.NoError(t, err, "check-permission with resource should succeed")

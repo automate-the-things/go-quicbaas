@@ -1,7 +1,7 @@
 # QuicBaaS agent daemon container.
 
 # Builder stage: compile the quicbaas binary
-FROM golang:1.27.4-alpine AS builder
+FROM golang:1.27.5-alpine AS builder
 
 RUN apk add --no-cache git make
 
@@ -20,7 +20,7 @@ COPY . .
 RUN make build BIN_DIR=/build/bin
 
 # Final image: Alpine, the quicbaas binary and minimal tooling.
-FROM alpine:3.21
+FROM alpine:3.25
 
 # Install minimal runtime dependencies
 RUN apk add --no-cache \
@@ -65,6 +65,7 @@ CMD ["exec /usr/local/bin/quicbaas fleet serve \
   --node-cert \"${QUICBAAS_CREDENTIALS_DIR:-/etc/quicbaas/agent}/agent.crt\" \
   --node-key \"${QUICBAAS_CREDENTIALS_DIR:-/etc/quicbaas/agent}/agent.key\" \
   --server-ca \"${QUICBAAS_CREDENTIALS_DIR:-/etc/quicbaas/agent}/server-ca.crt\" \
+  --member-ca \"${QUICBAAS_CREDENTIALS_DIR:-/etc/quicbaas/agent}/member-ca.crt\" \
   --work-dir \"${QUICBAAS_WORK_DIR:-/var/lib/quicbaas-agent}\" \
   ${QUICBAAS_SANDBOX_NETWORK:+--sandbox-network \"${QUICBAAS_SANDBOX_NETWORK}\"} \
   ${QUICBAAS_SANDBOX_CAP_ADD:+--sandbox-cap-add \"${QUICBAAS_SANDBOX_CAP_ADD}\"} \
@@ -80,4 +81,4 @@ CMD ["exec /usr/local/bin/quicbaas fleet serve \
 LABEL org.opencontainers.image.title="QuicBaaS Agent Daemon" \
       org.opencontainers.image.description="Fleet node daemon for QuicBaaS sandbox-first execution" \
       org.opencontainers.image.vendor="QuicBaaS" \
-      org.opencontainers.image.licenses="AGPL-3.0-or-later AND Commercial"
+      org.opencontainers.image.licenses="AGPL-3.0-only"

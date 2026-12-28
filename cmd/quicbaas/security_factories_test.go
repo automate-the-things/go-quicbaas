@@ -26,8 +26,6 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-
-	quicbaas "github.com/jeremyhahn/go-quicbaas/sdk/go"
 )
 
 // =============================================================================
@@ -36,13 +34,6 @@ import (
 
 func TestSecuritySDKFactories_PropagateFactoryError(t *testing.T) {
 	sentinel := stderrors.New("factory boom")
-
-	t.Run("DEK", func(t *testing.T) {
-		withFakeSDKFactory(t, nil, sentinel)
-		c, err := createSDKDEKServiceClient()
-		require.ErrorIs(t, err, sentinel)
-		assert.Nil(t, c)
-	})
 
 	t.Run("DynamicSecrets", func(t *testing.T) {
 		withFakeSDKFactory(t, nil, sentinel)
@@ -71,22 +62,6 @@ func TestSecuritySDKFactories_PropagateFactoryError(t *testing.T) {
 		require.ErrorIs(t, err, sentinel)
 		assert.Nil(t, c)
 	})
-}
-
-func TestResetFactories_RestoresSecurityDefaults(t *testing.T) {
-	sentinel := stderrors.New("swapped")
-	sdkDEKClientFactory = func() (quicbaas.DEKClient, error) { return nil, sentinel }
-	t.Cleanup(resetFactories)
-
-	resetFactories()
-
-	// After the reset the factory must be the real SDK constructor again,
-	// which surfaces the underlying sdkClientFactory error rather than the
-	// swapped sentinel.
-	withFakeSDKFactory(t, nil, stderrors.New("factory boom"))
-	_, err := sdkDEKClientFactory()
-	require.Error(t, err)
-	assert.NotErrorIs(t, err, sentinel)
 }
 
 // =============================================================================

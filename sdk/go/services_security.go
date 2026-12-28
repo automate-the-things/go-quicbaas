@@ -712,6 +712,15 @@ type AuthService interface {
 	// for certificate-to-user resolution; the IAM user client has no
 	// thumbprint lookup of its own.
 	UserByCertThumbprint(ctx context.Context, thumbprint string) (*QRDBUser, error)
+
+	// PrincipalByCertificate resolves a certificate the caller has already
+	// verified to the go-qrdb user its SPKI thumbprint is bound to and the
+	// tenant the certificate names, by go-qrdb's rule: a SPIFFE tenant SAN
+	// in trustDomain, else the first subject OU. A certificate naming no
+	// tenant is refused with Unauthorized. trustDomain is required. It
+	// rides the qrdb client of the active transport, like
+	// UserByCertThumbprint.
+	PrincipalByCertificate(ctx context.Context, cert *x509.Certificate, trustDomain string) (*CertificatePrincipal, error)
 }
 
 // =============================================================================

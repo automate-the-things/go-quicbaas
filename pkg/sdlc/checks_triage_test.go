@@ -19,7 +19,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jeremyhahn/go-quicbaas/pkg/cifault"
+	"github.com/jeremyhahn/go-quicbaas/pkg/sdlc/cifault"
 )
 
 // The log tails below are the distinguishing lines of real Gitea Actions job

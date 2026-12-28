@@ -159,11 +159,14 @@ http_status() {
         echo 000
         return 0
     fi
-    # A TLS stack (the cluster stack) publishes its CA here; verify against it.
-    if [ -n "${QUICBAAS_INTEGRATION_CA_FILE:-}" ]; then
-        set -- --cacert "$QUICBAAS_INTEGRATION_CA_FILE" "$@"
-    fi
-    code=$(curl -s -o /dev/null -w '%{http_code}' --max-time "$limit" -X "$method" "$@" "$url" 2>/dev/null) || code=000
+    # The nodes serve TLS only: WAIT_STACK_CA names the CA that verifies them.
+    # Verification is never turned off.
+    local ca=()
+    # A stack that publishes its CA in QUICBAAS_INTEGRATION_CA_FILE is verified
+    # against it when WAIT_STACK_CA is not set.
+    local cafile="${WAIT_STACK_CA:-${QUICBAAS_INTEGRATION_CA_FILE:-}}"
+    [ -z "$cafile" ] || ca=(--cacert "$cafile")
+    code=$(curl -s -o /dev/null -w '%{http_code}' --max-time "$limit" ${ca[@]+"${ca[@]}"} -X "$method" "$@" "$url" 2>/dev/null) || code=000
     echo "${code:-000}"
 }
 
@@ -186,13 +189,20 @@ nodes_ready() {
 # node4_added URL... succeeds when one URL accepts AddNode for node4; only the
 # Raft leader does, so every node is tried.
 node4_added() {
-    local url code
+    local url code token
 
     PROGRESS="HTTP status"
     for url in "$@"; do
+        # AddNode needs admin:add_member: log in as the fixture admin first.
+        # The token is never printed; a failed login records its status.
+        if ! token=$(piv_token "$url"); then
+            PROGRESS="${PROGRESS} ${url}=login:${token}"
+            continue
+        fi
         code=$(http_status POST "${url}/api/v1/cluster/nodes" \
             -H 'Content-Type: application/json' \
-            -d '{"shard_id":1,"node_id":4,"address":"quicbaas-node4:63004"}')
+            -H "Authorization: Bearer ${token}" \
+            -d "{\"shard_id\":1,\"node_id\":4,\"address\":\"quicbaas-node4:63004\",\"identity\":\"${NODE4_IDENTITY}\"}")
         PROGRESS="${PROGRESS} ${url}=${code}"
         if [ "$code" = 200 ]; then
             echo "  AddNode accepted by ${url}"
@@ -202,8 +212,157 @@ node4_added() {
     return 1
 }
 
+# piv_token URL logs in at URL's /api/v1/iam/login/piv with the fixture admin
+# certificate (WAIT_STACK_ADMIN_CERT, WAIT_STACK_ADMIN_KEY) and prints the
+# access token; on failure it prints the HTTP status (000 for no answer) and
+# returns 1. The call is bounded by the time left.
+piv_token() {
+    local url=$1
+    local limit response status body token
+    local ca=()
+
+    if ! limit=$(probe_limit); then
+        echo 000
+        return 1
+    fi
+    local cafile="${WAIT_STACK_CA:-${QUICBAAS_INTEGRATION_CA_FILE:-}}"
+    [ -z "$cafile" ] || ca=(--cacert "$cafile")
+    response=$(curl -s --max-time "$limit" ${ca[@]+"${ca[@]}"} \
+        --cert "$WAIT_STACK_ADMIN_CERT" --key "$WAIT_STACK_ADMIN_KEY" \
+        -X POST -w '\n%{http_code}' "${url}/api/v1/iam/login/piv" 2>/dev/null) || {
+        echo 000
+        return 1
+    }
+    status=${response##*$'\n'}
+    body=${response%$'\n'*}
+    if [ "$status" != 200 ]; then
+        echo "${status:-000}"
+        return 1
+    fi
+    token=$(printf '%s' "$body" | grep -o '"access_token" *: *"[^"]*"' | cut -d'"' -f4)
+    if [ -z "$token" ]; then
+        echo "200-no-token"
+        return 1
+    fi
+    echo "$token"
+}
+
+# BARRIER_CA_PATH is the CA file inside the Compose services when the barrier
+# gate runs its calls there (unseal-services), and empty when it calls the nodes
+# from the host (unseal).
+BARRIER_CA_PATH=
+
+# barrier_curl LIMIT NODE PATH [CURL ARGS...] calls the API route PATH of NODE
+# with curl, verified against the CA and bounded by LIMIT seconds. NODE is a
+# base URL, or a Compose service when BARRIER_CA_PATH is set: curl then runs in
+# its container against https://localhost:8080, as the health checks do, so the
+# call needs no published port. It returns curl's exit code; in a container also
+# 124 when the time is up, or the exit code of a compose exec that failed.
+barrier_curl() {
+    local limit=$1
+    local node=$2
+    local path=$3
+    local ca=()
+    shift 3
+
+    if [ -n "$BARRIER_CA_PATH" ]; then
+        # shellcheck disable=SC2086 # COMPOSE is a command with its flags.
+        timeout "$limit" $COMPOSE exec -T "$node" curl -s --max-time "$limit" \
+            --cacert "$BARRIER_CA_PATH" "$@" "https://localhost:8080${path}" 2>/dev/null
+        return
+    fi
+    local cafile="${WAIT_STACK_CA:-${QUICBAAS_INTEGRATION_CA_FILE:-}}"
+    [ -z "$cafile" ] || ca=(--cacert "$cafile")
+    curl -s --max-time "$limit" ${ca[@]+"${ca[@]}"} "$@" "${node}${path}" 2>/dev/null
+}
+
+# barrier_status_body NODE prints the JSON body of NODE's
+# /api/v1/barrier/status. The sealed window serves that route to anyone; once
+# the barrier is unsealed the node boots in full and the route asks for a
+# credential, so a 401 or 403 answer returns 2: the node is unsealed. Any
+# other answer returns 1 and prints why instead: "status CODE" for its HTTP
+# status, "no-status(curl EXIT)" when barrier_curl failed. The body is not
+# printed then.
+barrier_status_body() {
+    local limit response status rc
+
+    if ! limit=$(probe_limit); then
+        echo "no-status(no time left)"
+        return 1
+    fi
+    response=$(barrier_curl "$limit" "$1" /api/v1/barrier/status -w '\n%{http_code}' </dev/null) || {
+        rc=$?
+        echo "no-status(curl ${rc})"
+        return 1
+    }
+    status=${response##*$'\n'}
+    case $status in
+    200) printf '%s' "${response%$'\n'*}" ;;
+    401 | 403) return 2 ;;
+    *)
+        echo "status ${status}"
+        return 1
+        ;;
+    esac
+}
+
+# barrier_post NODE PATH posts the JSON on stdin to NODE's route PATH and prints
+# the HTTP status, 000 when no answer arrives in the time probe_limit allows.
+barrier_post() {
+    local code limit
+
+    if ! limit=$(probe_limit); then
+        echo 000
+        return 0
+    fi
+    code=$(barrier_curl "$limit" "$1" "$2" -o /dev/null -w '%{http_code}' -X POST \
+        -H 'Content-Type: application/json' --data-binary @-) || code=000
+    echo "${code:-000}"
+}
+
+# barriers_unsealed NODE... succeeds when every NODE's system barrier reports
+# unsealed; barrier_curl says what a NODE is. A node reads no seal credential
+# (docs/SPEC.md, node-package): with no TPM it starts sealed, so this gate,
+# acting as the operator, initialises a barrier that never was with
+# WAIT_STACK_SEAL_PASSPHRASE and unseals an initialised one with it, over the
+# API. The passphrase reaches curl on stdin, never on its command line.
+barriers_unsealed() {
+    local node body code secret rc
+    local ready=0
+
+    secret=$(printf '%s' "$WAIT_STACK_SEAL_PASSPHRASE" | base64 | tr -d '\n')
+    PROGRESS="barrier"
+    for node in "$@"; do
+        rc=0
+        body=$(barrier_status_body "$node") || rc=$?
+        if [ "$rc" -eq 2 ]; then
+            ready=$((ready + 1))
+            PROGRESS="${PROGRESS} ${node}=unsealed(booted)"
+            continue
+        fi
+        if [ "$rc" -ne 0 ]; then
+            PROGRESS="${PROGRESS} ${node}=${body}"
+            continue
+        fi
+        if printf '%s' "$body" | grep -q '"sealed" *: *false'; then
+            ready=$((ready + 1))
+            PROGRESS="${PROGRESS} ${node}=unsealed"
+            continue
+        fi
+        if printf '%s' "$body" | grep -q '"initialized_at" *: *"[1-9]'; then
+            code=$(printf '{"secret":"%s"}' "$secret" | barrier_post "$node" /api/v1/barrier/unseal)
+            PROGRESS="${PROGRESS} ${node}=unseal:${code}"
+        else
+            code=$(printf '{"secret":"%s","barrier_strategy":"passphrase"}' "$secret" |
+                barrier_post "$node" /api/v1/barrier/initialize)
+            PROGRESS="${PROGRESS} ${node}=initialize:${code}"
+        fi
+    done
+    [ "$ready" -eq $# ]
+}
+
 usage() {
-    echo "usage: wait_stack.sh grpc|mcp|storage|ollama|leader|ready NAME TIMEOUT URL...|add-node TIMEOUT URL..." >&2
+    echo "usage: wait_stack.sh grpc|mcp|storage|ollama|leader|ready NAME TIMEOUT URL...|unseal NAME TIMEOUT URL...|unseal-services CA_PATH TIMEOUT SERVICE...|add-node TIMEOUT URL..." >&2
     exit 2
 }
 
@@ -223,10 +382,44 @@ ready)
     shift 2
     wait_for "${name} to report /api/v1/health/ready" "$timeout" 3 nodes_ready "$@"
     ;;
+unseal)
+    [ $# -ge 3 ] || usage
+    name=$1
+    timeout=$2
+    shift 2
+    if [ -z "${WAIT_STACK_SEAL_PASSPHRASE:-}" ]; then
+        echo "✗ unseal: WAIT_STACK_SEAL_PASSPHRASE is not set (the nodes read no seal credential; the harness unseals them over the API with it)" >&2
+        exit 1
+    fi
+    wait_for "${name} to report its system barrier unsealed" "$timeout" 3 barriers_unsealed "$@"
+    ;;
+unseal-services)
+    [ $# -ge 3 ] || usage
+    for var in COMPOSE WAIT_STACK_SEAL_PASSPHRASE; do
+        if [ -z "${!var:-}" ]; then
+            echo "✗ unseal-services: ${var} is not set" >&2
+            usage
+        fi
+    done
+    BARRIER_CA_PATH=$1
+    timeout=$2
+    shift 2
+    if [ -z "$BARRIER_CA_PATH" ]; then
+        echo "✗ unseal-services: CA_PATH is empty" >&2
+        usage
+    fi
+    wait_for "$* to report the system barrier unsealed" "$timeout" 3 barriers_unsealed "$@"
+    ;;
 add-node)
     [ $# -ge 2 ] || usage
     timeout=$1
     shift
+    for var in NODE4_IDENTITY WAIT_STACK_ADMIN_CERT WAIT_STACK_ADMIN_KEY; do
+        if [ -z "${!var:-}" ]; then
+            echo "✗ add-node: ${var} is not set (AddNode needs node4's spki: identity and the fixture admin's certificate and key)" >&2
+            exit 1
+        fi
+    done
     wait_for "a node to accept AddNode for node4" "$timeout" 3 node4_added "$@"
     ;;
 *) usage ;;

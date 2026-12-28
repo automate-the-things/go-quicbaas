@@ -1,0 +1,186 @@
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-quicbaas.
+
+package mcp
+
+import (
+	"context"
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/cluster"
+)
+
+// clusterToolNames are the cluster tools the daemon registers
+// (pkg/api/mcp/tools.go).
+var clusterToolNames = []string{"quicbaas_cluster_status", "quicbaas_add_node", "quicbaas_remove_node"}
+
+// singleNodeStatusResult is the quicbaas_cluster_status result a
+// single-node daemon returns: service.ClusterStatusResponse in JSON.
+func singleNodeStatusResult() map[string]interface{} {
+	return map[string]interface{}{
+		"cluster_id": "c1",
+		"nodes": []interface{}{map[string]interface{}{
+			"node_id": 1, "address": "127.0.0.1:63001", "is_leader": true,
+			"health_status": 1, "version": "", "uptime_seconds": 5,
+		}},
+		"shards": []interface{}{map[string]interface{}{
+			"shard_id": 1, "leader_id": 1, "replicas": []interface{}{1}, "status": 1, "data_size": 0,
+		}},
+		"timestamp": 1,
+	}
+}
+
+// TestClusterClient_MCPSingleNodeStatusAndNodes checks the cluster client
+// decodes the single-node daemon's status tool result for Status and Nodes
+// instead of rejecting it as an invalid response type.
+func TestClusterClient_MCPSingleNodeStatusAndNodes(t *testing.T) {
+	var args []map[string]interface{}
+	tr, called, done := newMultiToolMCPServer(t, clusterToolNames, func(_ *testing.T, _ string, a map[string]interface{}) map[string]interface{} {
+		args = append(args, a)
+		return singleNodeStatusResult()
+	})
+	defer done()
+	client := cluster.NewClient(tr)
+
+	status, err := client.Status(context.Background())
+	if err != nil {
+		t.Fatalf("Status: %v", err)
+	}
+	want := &cluster.ClusterStatus{
+		ClusterID: "c1",
+		LeaderID:  "1",
+		Members:   []cluster.ClusterMember{{ID: "1", Name: "127.0.0.1:63001", Address: "127.0.0.1:63001", IsLeader: true, Healthy: true}},
+		Healthy:   true,
+		Shards:    []cluster.ClusterShard{{ShardID: 1, LeaderID: 1, Replicas: []uint64{1}}},
+	}
+	if !reflect.DeepEqual(status, want) {
+		t.Fatalf("Status = %+v, want %+v", status, want)
+	}
+
+	nodes, err := client.Nodes(context.Background())
+	if err != nil {
+		t.Fatalf("Nodes: %v", err)
+	}
+	wantNodes := []cluster.NodeInfo{{ID: "1", Name: "127.0.0.1:63001", Address: "127.0.0.1:63001", State: cluster.NodeStateHealthy}}
+	if !reflect.DeepEqual(nodes.Nodes, wantNodes) {
+		t.Fatalf("Nodes = %+v, want %+v", nodes.Nodes, wantNodes)
+	}
+
+	if got := *called; !reflect.DeepEqual(got, []string{"quicbaas_cluster_status", "quicbaas_cluster_status"}) {
+		t.Fatalf("tools called = %v", got)
+	}
+	for _, a := range args {
+		if a["includeDetails"] != true {
+			t.Fatalf("status tool arguments = %v, want includeDetails", a)
+		}
+	}
+}
+
+// TestTransformClusterResponse_StatusRefusesNonObject checks a status or
+// nodes result that is not a JSON object is an error, not a raw value the
+// client cannot read.
+func TestTransformClusterResponse_StatusRefusesNonObject(t *testing.T) {
+	for _, method := range []string{"Status", "Nodes", "AddNode", "RemoveNode"} {
+		if _, err := transformClusterResponse(method, "raw"); err == nil {
+			t.Errorf("%s accepted a non-object result", method)
+		}
+		if _, err := transformClusterResponse(method, nil); err == nil {
+			t.Errorf("%s accepted a nil result", method)
+		}
+	}
+	if _, err := transformClusterResponse("Status", map[string]interface{}{"nodes": "x"}); err == nil {
+		t.Error("Status accepted a result whose nodes are not a list")
+	}
+}
+
+// TestConvertMCPClusterNodes_HealthStates maps every daemon health status.
+func TestConvertMCPClusterNodes_HealthStates(t *testing.T) {
+	result := map[string]interface{}{"nodes": []interface{}{
+		map[string]interface{}{"node_id": 1, "health_status": 0},
+		map[string]interface{}{"node_id": 2, "health_status": 1},
+		map[string]interface{}{"node_id": 3, "health_status": 2},
+		map[string]interface{}{"node_id": 4, "health_status": 3},
+	}}
+	resp, err := transformClusterResponse("Nodes", result)
+	if err != nil {
+		t.Fatalf("Nodes: %v", err)
+	}
+	var got []cluster.NodeState
+	for _, n := range resp.(*cluster.NodesResponse).Nodes {
+		got = append(got, n.State)
+	}
+	want := []cluster.NodeState{cluster.NodeStateUnknown, cluster.NodeStateHealthy, cluster.NodeStateUnhealthy, cluster.NodeStateUnhealthy}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("states = %v, want %v", got, want)
+	}
+
+	status, err := transformClusterResponse("Status", result)
+	if err != nil {
+		t.Fatalf("Status: %v", err)
+	}
+	if status.(*cluster.ClusterStatus).Healthy {
+		t.Fatal("Status is healthy with unhealthy members")
+	}
+}
+
+// TestClusterClient_MCPMembership checks AddNode and RemoveNode call the
+// daemon's membership tools with the arguments they read, take a success
+// result as success and a failure result as an error with its message.
+func TestClusterClient_MCPMembership(t *testing.T) {
+	success := true
+	var args []map[string]interface{}
+	tr, called, done := newMultiToolMCPServer(t, clusterToolNames, func(_ *testing.T, _ string, a map[string]interface{}) map[string]interface{} {
+		args = append(args, a)
+		return map[string]interface{}{"Success": success, "Message": "membership refused"}
+	})
+	defer done()
+	client := cluster.NewClient(tr)
+
+	if err := client.AddNode(context.Background(), &cluster.AddNodeRequest{ShardID: 1, NodeID: 4, Address: "node-4:63001", Identity: "spki:ab"}); err != nil {
+		t.Fatalf("AddNode: %v", err)
+	}
+	if err := client.RemoveNode(context.Background(), &cluster.RemoveNodeRequest{NodeID: "4"}); err != nil {
+		t.Fatalf("RemoveNode: %v", err)
+	}
+	if got := *called; !reflect.DeepEqual(got, []string{"quicbaas_add_node", "quicbaas_remove_node"}) {
+		t.Fatalf("tools called = %v", got)
+	}
+	wantAdd := map[string]interface{}{"shardID": float64(1), "nodeID": float64(4), "address": "node-4:63001", "identity": "spki:ab"}
+	if !reflect.DeepEqual(args[0], wantAdd) {
+		t.Fatalf("add_node arguments = %v, want %v", args[0], wantAdd)
+	}
+	wantRemove := map[string]interface{}{"shardID": float64(0), "nodeID": float64(4)}
+	if !reflect.DeepEqual(args[1], wantRemove) {
+		t.Fatalf("remove_node arguments = %v, want %v", args[1], wantRemove)
+	}
+
+	success = false
+	if err := client.AddNode(context.Background(), &cluster.AddNodeRequest{ShardID: 1, NodeID: 4, Address: "a:1"}); err == nil || !strings.Contains(err.Error(), "membership refused") {
+		t.Fatalf("AddNode on a failure result: err = %v", err)
+	}
+	if err := client.RemoveNode(context.Background(), &cluster.RemoveNodeRequest{NodeID: "4"}); err == nil || !strings.Contains(err.Error(), "membership refused") {
+		t.Fatalf("RemoveNode on a failure result: err = %v", err)
+	}
+
+	before := len(*called)
+	if err := client.RemoveNode(context.Background(), &cluster.RemoveNodeRequest{NodeID: "node-4"}); err == nil {
+		t.Fatal("RemoveNode accepted a node ID that is not a number")
+	}
+	if len(*called) != before {
+		t.Fatal("RemoveNode called a tool for an invalid node ID")
+	}
+}
+
+// TestClusterArguments_RejectsWrongRequestType checks the membership
+// argument builder refuses a request that is not the cluster client's.
+func TestClusterArguments_RejectsWrongRequestType(t *testing.T) {
+	for _, method := range []string{"AddNode", "RemoveNode"} {
+		if _, err := clusterArguments(method, "wrong", func(interface{}) map[string]interface{} { return nil }); err == nil {
+			t.Errorf("%s accepted a wrong request type", method)
+		}
+	}
+}

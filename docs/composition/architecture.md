@@ -274,6 +274,12 @@ kms:
     device: /dev/ttyUSB0
 ```
 
+An application that embeds the server through the Go SDK names the backend
+`quicbaas.KMSBackendAVR` and sets `KMSConfig.AVR` (`quicbaas.KMSAVRConfig`).
+It supplies the serial transport with `quicbaas.SetAVRPortOpener` (the SDK
+links none) and reaches the device-backed `avr-device-id` key through the
+go-xkms service `xkms.Get` returns once the server has started.
+
 ## Phase B: standalone mode embeds the real qrdb engine
 
 Since Phase B of the unified-engine refactor, **standalone mode** (the

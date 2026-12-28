@@ -25,9 +25,12 @@ import (
 	"sync"
 	"time"
 
+	qrdbservice "github.com/jeremyhahn/go-qrdb/pkg/service"
+
 	"github.com/jeremyhahn/go-quicbaas/pkg/api"
 	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
 	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
 // AdminStorage defines the interface for admin assignment persistence operations.
@@ -90,7 +93,7 @@ type AdminManager struct {
 	mu                   sync.RWMutex
 	adminStorage         AdminStorage
 	impersonationStorage ImpersonationStorage
-	auditLogger          AuditLogger // Optional audit logger (defined in audit.go)
+	auditLogger          AuditLogger // Required to store a grant; other operations run without it
 	targetResolver       ImpersonationTargetResolver
 }
 
@@ -133,7 +136,9 @@ func NewAdminManager(opts AdminManagerOptions) (*AdminManager, error) {
 	}, nil
 }
 
-// CreateAssignment creates a new admin assignment.
+// CreateAssignment creates a new admin assignment. A non-system caller may
+// grant only within its own tenant: TenantIDs must be non-empty and name
+// only that tenant, else the request is refused as forbidden.
 func (m *AdminManager) CreateAssignment(ctx context.Context, opts CreateAdminAssignmentOptions) (*AdminAssignment, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -150,6 +155,16 @@ func (m *AdminManager) CreateAssignment(ctx context.Context, opts CreateAdminAss
 	}
 	if opts.GrantedBy == "" {
 		return nil, api.NewRequiredFieldError("granted_by")
+	}
+	// A non-system caller grants only within its own tenant.
+	callerTenant, system, err := callerAssignmentTenant(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if !system {
+		if target, ok := tenantIDsWithinTenant(opts.TenantIDs, callerTenant); !ok {
+			return nil, crossTenantAssignmentError("iam.admin.assignment.create", callerTenant, target)
+		}
 	}
 
 	// Generate assignment ID
@@ -181,27 +196,23 @@ func (m *AdminManager) CreateAssignment(ctx context.Context, opts CreateAdminAss
 		return nil, err
 	}
 
-	// Mint the audit ID before the write, so an assignment never exists
-	// without the record of who granted it.
+	// The attempt is recorded BEFORE the grant is stored, and resolved
+	// once storage confirms what happened (recordAuditedGrant, #3060).
+	if m.auditLogger == nil {
+		return nil, ErrAdminAuditLoggerRequired
+	}
 	auditID, err := generateAuditLogID()
 	if err != nil {
 		return nil, err
 	}
-
-	// Store assignment
-	if err := m.adminStorage.CreateAssignment(ctx, assignment); err != nil {
-		return nil, api.NewOperationFailedError("create assignment", err)
-	}
-
-	// Audit log. A grant with no record of who made it must not stand.
-	if err := m.logAuditEvent(ctx, &AuditEvent{
+	event := &AuditEvent{
 		ID:        auditID,
 		TenantID:  SystemTenantID, // admin assignments are control-plane records
 		Timestamp: now,
 		Action:    "admin.assignment.create",
 		EventType: AuditEventUserManagement,
 		Category:  AuditCategoryAdministration,
-		Outcome:   AuditOutcomeSuccess,
+		Outcome:   AuditOutcomePending,
 		Actor: &AuditActor{
 			UserID: opts.GrantedBy,
 		},
@@ -214,24 +225,31 @@ func (m *AdminManager) CreateAssignment(ctx context.Context, opts CreateAdminAss
 			"admin_role":     string(opts.AdminRole),
 			"tenant_ids":     opts.TenantIDs,
 		},
-	}); err != nil {
-		auditErr := api.NewOperationFailedError("audit admin.assignment.create", err)
-		if rbErr := m.adminStorage.DeleteAssignment(ctx, assignment.ID); rbErr != nil {
-			return nil, errors.Join(auditErr, rbErr)
-		}
-		return nil, auditErr
 	}
-
+	err = m.recordAuditedGrant(ctx, event, "create assignment",
+		func(ctx context.Context) error { return m.adminStorage.CreateAssignment(ctx, assignment) },
+		func(ctx context.Context) (bool, error) {
+			return grantPersisted(func() (*AdminAssignment, error) { return m.adminStorage.GetAssignment(ctx, assignmentID) })
+		})
+	if err != nil {
+		return nil, err
+	}
 	return assignment, nil
 }
 
-// GetAssignment retrieves an admin assignment by ID.
+// GetAssignment retrieves an admin assignment by ID. A non-system caller
+// sees only assignments scoped wholly to its own tenant; any other ID
+// answers ErrAdminAssignmentNotFound.
 func (m *AdminManager) GetAssignment(ctx context.Context, id string) (*AdminAssignment, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 
 	if id == "" {
 		return nil, api.NewRequiredFieldError("assignment ID")
+	}
+	callerTenant, system, err := callerAssignmentTenant(ctx)
+	if err != nil {
+		return nil, err
 	}
 
 	assignment, err := m.adminStorage.GetAssignment(ctx, id)
@@ -241,17 +259,32 @@ func (m *AdminManager) GetAssignment(ctx context.Context, id string) (*AdminAssi
 		}
 		return nil, api.NewOperationFailedError("get assignment", err)
 	}
+	if !system && !assignmentWithinTenant(assignment, callerTenant) {
+		return nil, ErrAdminAssignmentNotFound
+	}
 
 	return assignment, nil
 }
 
-// UpdateAssignment updates an existing admin assignment.
+// UpdateAssignment updates an existing admin assignment. A non-system
+// caller reaches only assignments scoped wholly to its own tenant (others
+// answer ErrAdminAssignmentNotFound) and cannot rescope one outside it.
 func (m *AdminManager) UpdateAssignment(ctx context.Context, id string, opts UpdateAdminAssignmentOptions) (*AdminAssignment, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	return m.updateAssignment(ctx, id, opts, nil)
+}
 
+// updateAssignment applies opts to the stored assignment. The caller holds
+// m.mu. check, when non-nil, runs on the stored assignment right after it
+// is loaded and before anything is changed; its error is returned as is.
+func (m *AdminManager) updateAssignment(ctx context.Context, id string, opts UpdateAdminAssignmentOptions, check func(*AdminAssignment) error) (*AdminAssignment, error) {
 	if id == "" {
 		return nil, api.NewRequiredFieldError("assignment ID")
+	}
+	callerTenant, system, err := callerAssignmentTenant(ctx)
+	if err != nil {
+		return nil, err
 	}
 
 	// Get existing assignment
@@ -261,6 +294,21 @@ func (m *AdminManager) UpdateAssignment(ctx context.Context, id string, opts Upd
 			return nil, ErrAdminAssignmentNotFound
 		}
 		return nil, api.NewOperationFailedError("get assignment", err)
+	}
+	if !system {
+		if !assignmentWithinTenant(assignment, callerTenant) {
+			return nil, ErrAdminAssignmentNotFound
+		}
+		if opts.TenantIDs != nil {
+			if target, ok := tenantIDsWithinTenant(opts.TenantIDs, callerTenant); !ok {
+				return nil, crossTenantAssignmentError("iam.admin.assignment.update", callerTenant, target)
+			}
+		}
+	}
+	if check != nil {
+		if err := check(assignment); err != nil {
+			return nil, err
+		}
 	}
 
 	// Snapshot before the updates change the assignment in place, so a
@@ -345,13 +393,25 @@ func (m *AdminManager) UpdateAssignment(ctx context.Context, id string, opts Upd
 	return assignment, nil
 }
 
-// DeleteAssignment deletes an admin assignment.
+// DeleteAssignment deletes an admin assignment. A non-system caller
+// reaches only assignments scoped wholly to its own tenant; any other ID
+// answers ErrAdminAssignmentNotFound.
 func (m *AdminManager) DeleteAssignment(ctx context.Context, id string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	return m.deleteAssignment(ctx, id, nil)
+}
 
+// deleteAssignment removes the stored assignment. The caller holds m.mu.
+// check, when non-nil, runs on the stored assignment right after it is
+// loaded and before it is deleted; its error is returned as is.
+func (m *AdminManager) deleteAssignment(ctx context.Context, id string, check func(*AdminAssignment) error) error {
 	if id == "" {
 		return api.NewRequiredFieldError("assignment ID")
+	}
+	callerTenant, system, err := callerAssignmentTenant(ctx)
+	if err != nil {
+		return err
 	}
 
 	// Get assignment for audit logging
@@ -361,6 +421,14 @@ func (m *AdminManager) DeleteAssignment(ctx context.Context, id string) error {
 			return ErrAdminAssignmentNotFound
 		}
 		return api.NewOperationFailedError("get assignment", err)
+	}
+	if !system && !assignmentWithinTenant(assignment, callerTenant) {
+		return ErrAdminAssignmentNotFound
+	}
+	if check != nil {
+		if err := check(assignment); err != nil {
+			return err
+		}
 	}
 
 	auditID, err := generateAuditLogID()
@@ -410,12 +478,139 @@ func (m *AdminManager) ListAssignments(ctx context.Context, opts ListAdminAssign
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 
+	caller, unconfined, err := adminCallerScope(ctx, "iam.admin.ListAssignments")
+	if err != nil {
+		return nil, err
+	}
+	if !unconfined {
+		// A tenant caller lists its own tenant only: a filter naming another
+		// tenant is refused, and an empty filter names the caller's tenant.
+		if _, err := tenantctx.Target(ctx, "iam.admin.ListAssignments", opts.TenantID); err != nil {
+			return nil, err
+		}
+		opts.TenantID = caller
+	}
+
 	assignments, err := m.adminStorage.ListAssignments(ctx, opts)
 	if err != nil {
 		return nil, api.NewOperationFailedError("list assignments", err)
 	}
+	if unconfined {
+		return assignments, nil
+	}
 
-	return assignments, nil
+	// The storage filter matches an assignment that names the caller's
+	// tenant among others; only those wholly inside it are the caller's.
+	visible := assignments[:0]
+	for _, a := range assignments {
+		if assignmentWithinTenant(a, caller) {
+			visible = append(visible, a)
+		}
+	}
+	return visible, nil
+}
+
+// ListAssignmentsForCaller lists admin assignments bound to the caller's
+// tenant. A system-tenant caller lists as ListAssignments does; any other
+// caller lists only assignments scoped wholly to its own tenant, and a
+// TenantID filter naming another tenant is refused. For such a caller,
+// Limit and Offset page the tenant-filtered list, so a page is never short
+// because assignments outside the tenant were dropped from it.
+func (m *AdminManager) ListAssignmentsForCaller(ctx context.Context, opts ListAdminAssignmentsOptions) ([]*AdminAssignment, error) {
+	callerTenant, system, err := callerAssignmentTenant(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if system {
+		return m.ListAssignments(ctx, opts)
+	}
+
+	if opts.TenantID == "" {
+		opts.TenantID = callerTenant
+	} else if opts.TenantID != callerTenant {
+		return nil, crossTenantAssignmentError("iam.admin.assignment.list", callerTenant, opts.TenantID)
+	}
+
+	all := opts
+	all.Limit = 0
+	all.Offset = 0
+	assignments, err := m.ListAssignments(ctx, all)
+	if err != nil {
+		return nil, err
+	}
+
+	within := make([]*AdminAssignment, 0, len(assignments))
+	for _, a := range assignments {
+		if assignmentWithinTenant(a, callerTenant) {
+			within = append(within, a)
+		}
+	}
+	// Page with the admin storages' semantics: a negative offset counts as
+	// 0, an offset at or past the end gives an empty list, and a limit of 0
+	// or less means no limit.
+	offset := opts.Offset
+	if offset < 0 {
+		offset = 0
+	}
+	if offset >= len(within) {
+		return []*AdminAssignment{}, nil
+	}
+	end := len(within)
+	if opts.Limit > 0 && offset+opts.Limit < end {
+		end = offset + opts.Limit
+	}
+	return within[offset:end], nil
+}
+
+// callerAssignmentTenant resolves the caller's tenant from the request
+// context and reports whether it is the system tenant. An unbound tenant
+// fails closed with the tenantctx forbidden error.
+func callerAssignmentTenant(ctx context.Context) (tenant string, system bool, err error) {
+	tenant, err = tenantctx.FromContext(ctx, "iam.admin.assignment")
+	if err != nil {
+		return "", false, err
+	}
+	return tenant, tenantctx.IsSystem(tenant), nil
+}
+
+// assignmentWithinTenant reports whether an assignment is scoped wholly to
+// tenantID: it names at least one tenant and every entry is tenantID. An
+// empty TenantIDs is system-tenant scope, never within a customer tenant.
+func assignmentWithinTenant(a *AdminAssignment, tenantID string) bool {
+	if a == nil {
+		return false
+	}
+	_, ok := tenantIDsWithinTenant(a.TenantIDs, tenantID)
+	return ok
+}
+
+// tenantIDsWithinTenant reports whether tenantIDs is non-empty and names
+// only tenantID. When it is not, it returns the first offending entry, or
+// the system tenant for an empty set.
+func tenantIDsWithinTenant(tenantIDs []string, tenantID string) (string, bool) {
+	if len(tenantIDs) == 0 {
+		return tenantctx.SystemTenantID, false
+	}
+	for _, t := range tenantIDs {
+		if t != tenantID {
+			return t, false
+		}
+	}
+	return "", true
+}
+
+// crossTenantAssignmentError is the forbidden error for a non-system caller
+// that names a tenant other than its own in an assignment operation.
+func crossTenantAssignmentError(op, caller, target string) error {
+	return &dberrors.QBError{
+		Code: dberrors.ErrForbidden,
+		Op:   "iam.admin",
+		Err: &tenantctx.CrossTenantError{
+			Operation:    op,
+			CallerTenant: caller,
+			TargetTenant: target,
+		},
+	}
 }
 
 // CheckPermission checks if an admin user has the required permission.
@@ -691,21 +886,16 @@ func (m *AdminManager) StartImpersonation(ctx context.Context, opts *StartImpers
 		AuditLogID:     auditID,
 	}
 
-	// Store session
-	if err := m.impersonationStorage.CreateImpersonationSession(ctx, session); err != nil {
-		return nil, api.NewOperationFailedError("create impersonation session", err)
-	}
-
-	// Audit log - impersonation session start. A session with no record of
-	// who opened it must not stay open.
-	if err := m.logAuditEvent(ctx, &AuditEvent{
+	// The attempt is recorded BEFORE the session is stored, and resolved
+	// once storage confirms what happened (recordAuditedGrant, #3060).
+	event := &AuditEvent{
 		ID:                     session.AuditLogID,
 		TenantID:               opts.TenantID,
 		Timestamp:              now,
 		Action:                 "admin.impersonation.start",
 		EventType:              AuditEventSessionEvent,
 		Category:               AuditCategorySecurity,
-		Outcome:                AuditOutcomeSuccess,
+		Outcome:                AuditOutcomePending,
 		ImpersonationSessionID: sessionID,
 		CorrelationID:          sessionID, // Use session ID as correlation for all related events
 		Actor: &AuditActor{
@@ -723,14 +913,19 @@ func (m *AdminManager) StartImpersonation(ctx context.Context, opts *StartImpers
 			"duration":        duration.String(),
 			"expires_at":      session.ExpiresAt.Format(time.RFC3339),
 		},
-	}); err != nil {
-		auditErr := api.NewOperationFailedError("audit admin.impersonation.start", err)
-		if rbErr := m.impersonationStorage.EndImpersonationSession(ctx, sessionID); rbErr != nil {
-			return nil, errors.Join(auditErr, rbErr)
-		}
-		return nil, auditErr
 	}
-
+	err = m.recordAuditedGrant(ctx, event, "create impersonation session",
+		func(ctx context.Context) error {
+			return m.impersonationStorage.CreateImpersonationSession(ctx, session)
+		},
+		func(ctx context.Context) (bool, error) {
+			return grantPersisted(func() (*ImpersonationSession, error) {
+				return m.impersonationStorage.GetImpersonationSession(ctx, sessionID)
+			})
+		})
+	if err != nil {
+		return nil, err
+	}
 	return session, nil
 }
 
@@ -742,6 +937,10 @@ func (m *AdminManager) EndImpersonation(ctx context.Context, sessionID string) e
 	if sessionID == "" {
 		return api.NewRequiredFieldError("session ID")
 	}
+	caller, unconfined, err := adminCallerScope(ctx, "iam.admin.EndImpersonation")
+	if err != nil {
+		return err
+	}
 
 	// Get session for audit logging
 	session, err := m.impersonationStorage.GetImpersonationSession(ctx, sessionID)
@@ -750,6 +949,9 @@ func (m *AdminManager) EndImpersonation(ctx context.Context, sessionID string) e
 			return ErrImpersonationSessionNotFound
 		}
 		return api.NewOperationFailedError("get impersonation session", err)
+	}
+	if session, err = visibleSession(session, caller, unconfined); err != nil {
+		return err
 	}
 
 	// Check if session is already ended
@@ -821,14 +1023,23 @@ func (m *AdminManager) RecordImpersonatedOperation(ctx context.Context, sessionI
 	if operation == "" {
 		return api.NewRequiredFieldError("operation")
 	}
+	caller, unconfined, err := adminCallerScope(ctx, "iam.admin.RecordImpersonatedOperation")
+	if err != nil {
+		return err
+	}
 
-	// Get session to validate and get details
+	// Get session to validate and get details. A session in another
+	// tenant is not found: a caller cannot count operations or write
+	// audit records against another tenant's session (#2745).
 	session, err := m.impersonationStorage.GetImpersonationSession(ctx, sessionID)
 	if err != nil {
 		if dberrors.IsNotFound(err) {
 			return ErrImpersonationSessionNotFound
 		}
 		return api.NewOperationFailedError("get impersonation session", err)
+	}
+	if session, err = visibleSession(session, caller, unconfined); err != nil {
+		return err
 	}
 
 	// Check if session is still active
@@ -896,27 +1107,39 @@ func (m *AdminManager) GetActiveImpersonations(ctx context.Context, adminUserID 
 	if adminUserID == 0 {
 		return nil, api.NewRequiredFieldError("admin_user_id")
 	}
+	caller, unconfined, err := adminCallerScope(ctx, "iam.admin.GetActiveImpersonations")
+	if err != nil {
+		return nil, err
+	}
 
 	sessions, err := m.impersonationStorage.ListActiveImpersonations(ctx, adminUserID)
 	if err != nil {
 		return nil, api.NewOperationFailedError("list active impersonations", err)
 	}
 
-	return sessions, nil
+	return sessionsInTenant(sessions, caller, unconfined), nil
 }
 
 // ListImpersonations retrieves impersonation sessions with optional filters.
 func (m *AdminManager) ListImpersonations(ctx context.Context, activeOnly bool, adminUserID uint64) ([]*ImpersonationSession, error) {
+	caller, unconfined, err := adminCallerScope(ctx, "iam.admin.ListImpersonations")
+	if err != nil {
+		return nil, err
+	}
 	sessions, err := m.impersonationStorage.ListImpersonations(ctx, activeOnly, adminUserID)
 	if err != nil {
 		return nil, api.NewOperationFailedError("list impersonations", err)
 	}
 
-	return sessions, nil
+	return sessionsInTenant(sessions, caller, unconfined), nil
 }
 
 // GetImpersonationSession retrieves an impersonation session by ID.
 func (m *AdminManager) GetImpersonationSession(ctx context.Context, sessionID string) (*ImpersonationSession, error) {
+	caller, unconfined, err := adminCallerScope(ctx, "iam.admin.GetImpersonationSession")
+	if err != nil {
+		return nil, err
+	}
 	session, err := m.impersonationStorage.GetImpersonationSession(ctx, sessionID)
 	if err != nil {
 		if dberrors.IsNotFound(err) {
@@ -925,7 +1148,7 @@ func (m *AdminManager) GetImpersonationSession(ctx context.Context, sessionID st
 		return nil, api.NewOperationFailedError("get impersonation session", err)
 	}
 
-	return session, nil
+	return visibleSession(session, caller, unconfined)
 }
 
 // Helper functions
@@ -978,4 +1201,158 @@ func (m *AdminManager) logAuditEvent(ctx context.Context, event *AuditEvent) err
 		return nil
 	}
 	return m.auditLogger.Log(ctx, event)
+}
+
+// grantFollowUpTimeout bounds the reads and writes that follow a grant's
+// store. They run on a context detached from the caller's cancellation, so a
+// deadline that aborted the store cannot also abort the record of what the
+// store did.
+const grantFollowUpTimeout = 10 * time.Second
+
+// recordAuditedGrant stores an admin assignment or an impersonation session
+// under the audit-record-before-grant rule (#3060, docs/SPEC.md row
+// audit-record-before-grant):
+//
+//  1. With no audit logger nothing is stored: ErrAdminAuditLoggerRequired.
+//  2. A record of the attempt, outcome pending, is written first. If it
+//     cannot be written nothing is stored, so no grant is ever usable
+//     without a record of who made it.
+//  3. The grant is stored.
+//  4. A store error is not taken as proof the grant is absent: a write
+//     whose acknowledgement was lost may have committed, so persisted asks
+//     storage for the grant by its ID. After a store error of unknown
+//     outcome (storeOutcomeUnknown) a not-found answer is not proof either,
+//     since the write may still commit after the read: the pending record
+//     is left unresolved.
+//  5. A second record resolves the pending one with the confirmed outcome:
+//     success when the grant is persisted, failure when it is confirmed
+//     absent. When neither can be confirmed nothing more is written: the
+//     pending record stands, an indeterminate outcome rather than a false
+//     one, and the caller gets ErrAdminGrantOutcomeUnconfirmed. That error
+//     and ErrAdminGrantOutcomeUnrecorded are marked replay-unsafe
+//     (MarkReplayUnsafe), because a retry could make a second grant.
+//
+// If the process stops between the steps, the trail holds a pending record
+// and never a success for a grant that does not exist. It returns nil when
+// the grant is persisted and its success is recorded.
+func (m *AdminManager) recordAuditedGrant(
+	ctx context.Context,
+	pending *AuditEvent,
+	storeOp string,
+	store func(context.Context) error,
+	persisted func(context.Context) (bool, error),
+) error {
+	if m.auditLogger == nil {
+		return ErrAdminAuditLoggerRequired
+	}
+	pending.Outcome = AuditOutcomePending
+	if err := m.auditLogger.Log(ctx, pending); err != nil {
+		return auditWriteFailed("audit "+pending.Action, err)
+	}
+
+	storeErr := store(ctx)
+
+	followCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), grantFollowUpTimeout)
+	defer cancel()
+
+	if storeErr != nil {
+		failed := api.NewOperationFailedError(storeOp, storeErr)
+		found, lookupErr := persisted(followCtx)
+		if lookupErr != nil || (!found && storeOutcomeUnknown(storeErr)) {
+			return MarkReplayUnsafe(errors.Join(ErrAdminGrantOutcomeUnconfirmed, failed))
+		}
+		if !found {
+			// The store's error text stays with the caller's error, out
+			// of a record a tenant may query.
+			if auditErr := m.logAuditResolution(followCtx, pending, AuditOutcomeFailure,
+				"store failed after the attempt was recorded"); auditErr != nil {
+				return errors.Join(failed, auditErr)
+			}
+			return failed
+		}
+		// The write committed though its acknowledgement was lost: the
+		// grant exists and is usable, so it is reported and recorded as
+		// the success it is.
+	}
+
+	if err := m.logAuditResolution(followCtx, pending, AuditOutcomeSuccess, ""); err != nil {
+		return MarkReplayUnsafe(errors.Join(ErrAdminGrantOutcomeUnrecorded, err))
+	}
+	return nil
+}
+
+// grantPersisted reports whether get finds the grant: a not-found answer is
+// a confirmed absence, any other error leaves the question open.
+func grantPersisted[T any](get func() (T, error)) (bool, error) {
+	if _, err := get(); err != nil {
+		if dberrors.IsNotFound(err) {
+			return false, nil
+		}
+		return false, err
+	}
+	return true, nil
+}
+
+// storeOutcomeUnknown reports whether a store error leaves it open that the
+// write may still commit. An error is taken as proof that nothing was stored
+// only when the storage layer marks it ErrNotStored, or when its class
+// refuses the request before any write (invalid input, validation,
+// authorization, cross-tenant access, an existing record). Every other
+// error, a timeout, a cancellation or an unmarked one, leaves the outcome
+// open, so a not-found answer is only the state at the moment of the read,
+// not a confirmed absence.
+func storeOutcomeUnknown(err error) bool {
+	if errors.Is(err, qrdbservice.ErrNotStored) {
+		return false
+	}
+	if errors.Is(err, qrdbservice.ErrOutcomeUnknown) {
+		return true
+	}
+	var qbErr *dberrors.QBError
+	if errors.As(err, &qbErr) {
+		switch qbErr.Code {
+		case dberrors.ErrInvalidInput, dberrors.ErrValidation, dberrors.ErrUnauthorized,
+			dberrors.ErrForbidden, dberrors.ErrNotAllowed, dberrors.ErrCrossTenantAccess,
+			dberrors.ErrAlreadyExists:
+			return false
+		default:
+			return true
+		}
+	}
+	return true
+}
+
+// logAuditResolution writes the record that resolves a pending one: the same
+// action and resource, a fresh event ID, the confirmed outcome, and the
+// pending record's ID in Details["resolves_event_id"]. A failure carries a
+// fixed reason, never the store's error text.
+func (m *AdminManager) logAuditResolution(ctx context.Context, pending *AuditEvent, outcome AuditOutcome, failure string) error {
+	id, err := generateAuditLogID()
+	if err != nil {
+		return err
+	}
+	resolved := *pending
+	resolved.ID = id
+	resolved.Timestamp = time.Now().UTC()
+	resolved.Outcome = outcome
+	resolved.Details = make(map[string]interface{}, len(pending.Details)+2)
+	for k, v := range pending.Details {
+		resolved.Details[k] = v
+	}
+	resolved.Details["resolves_event_id"] = pending.ID
+	if failure != "" {
+		resolved.Details["failure"] = failure
+	}
+	if err := m.auditLogger.Log(ctx, &resolved); err != nil {
+		return auditWriteFailed("audit "+pending.Action+" "+string(outcome), err)
+	}
+	return nil
+}
+
+// auditWriteFailed reports an audit write the logger refused. It is an
+// internal error whatever class the cause has, so no transport shows the
+// audit store's text to the caller; the cause stays reachable by Unwrap.
+func auditWriteFailed(operation string, cause error) error {
+	return &dberrors.QBError{Code: dberrors.ErrInternal, Op: "iam.admin.audit",
+		Err: &api.OperationFailedError{Operation: operation, Cause: cause}}
 }

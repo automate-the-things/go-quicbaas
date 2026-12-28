@@ -61,10 +61,13 @@ func TestIAMRESTParityMCPPermissions(t *testing.T) {
 		"quicbaas_iam_gdpr_consent_get":          {"users", "read"},
 		"quicbaas_iam_gdpr_consent_list":         {"users", "read"},
 		// quicbaas_iam_gdpr_export_request is a deliberate exception to REST
-		// parity (POST .../gdpr/export takes tenants:create): the request
+		// parity (POST .../gdpr/export takes users:read): the request
 		// starts export generation in the background with no further check,
 		// so it stays dead with export_generate (TestIAMRESTParityMCPStillDead).
 		"quicbaas_iam_gdpr_deletion_request": {"users", "delete"},
+		"quicbaas_iam_gdpr_export_status":    {"tenants", "read"},
+		"quicbaas_iam_gdpr_deletion_cancel":  {"users", "delete"},
+		"quicbaas_iam_gdpr_deletion_status":  {"users", "read"},
 		"quicbaas_iam_policy_create":         {"tenants", "create"},
 		"quicbaas_iam_policy_get":            {"tenants", "read"},
 		"quicbaas_iam_policy_list":           {"tenants", "read"},
@@ -89,6 +92,46 @@ func TestIAMRESTParityMCPPermissions(t *testing.T) {
 	}
 }
 
+// TestIAMTransportParityMCPUserDeleteAndRotateSecret pins the user delete and
+// app secret rotation tools to the grant their REST route and gRPC twin take
+// (#2865): users:delete for user delete, and tenants:create for secret
+// rotation, which tenants:update no longer opens. The resolved permission and
+// the served spec carry it.
+func TestIAMTransportParityMCPUserDeleteAndRotateSecret(t *testing.T) {
+	want := map[string]qrdbToolResource{
+		// DELETE .../users/{user_id}; gRPC IAMService/DeleteUser.
+		"quicbaas_iam_user_delete": {"users", "delete"},
+		// POST .../apps/{client_id}/rotate-secret; gRPC RotateAppSecret.
+		"quicbaas_iam_app_rotate_secret": {"tenants", "create"},
+	}
+	served := map[string]bool{}
+	for _, spec := range ModuleTools() {
+		expected, ok := want[spec.Name]
+		if !ok {
+			continue
+		}
+		served[spec.Name] = true
+		if spec.Public || spec.Resource != expected.resource || spec.Action != expected.action {
+			t.Errorf("served spec for %q is public=%v %s:%s, want %s:%s",
+				spec.Name, spec.Public, spec.Resource, spec.Action, expected.resource, expected.action)
+		}
+	}
+	for tool, expected := range want {
+		resource, action, ok := getToolQRDBPermission(tool)
+		if !ok || resource != expected.resource || action != expected.action {
+			t.Errorf("tool %q resolves to %s:%s (ok=%v), want %s:%s; "+
+				"the grant must not depend on which transport carried the call",
+				tool, resource, action, ok, expected.resource, expected.action)
+		}
+		if IsPublicTool(tool) {
+			t.Errorf("tool %q must not be public", tool)
+		}
+		if !served[tool] {
+			t.Errorf("tool %q not enumerated by ModuleTools", tool)
+		}
+	}
+}
+
 // TestIAMRESTParityMCPTenantScoped pins the cross-tenant guard on every
 // mapped federation, gdpr and policy tool that reads tenant_id.
 func TestIAMRESTParityMCPTenantScoped(t *testing.T) {
@@ -101,9 +144,7 @@ func TestIAMRESTParityMCPTenantScoped(t *testing.T) {
 }
 
 // TestIAMRESTParityMCPStillDead pins the login handshake, the provider create
-// and update tools and the erasure tools as declared dead: unmapped, and not public. The gdpr export-status,
-// deletion-cancel and deletion-status tools are dead as well: they look the
-// export or deletion record up by ID with no tenant check.
+// and update tools and the erasure tools as declared dead: unmapped, and not public.
 func TestIAMRESTParityMCPStillDead(t *testing.T) {
 	for _, tool := range []string{
 		"quicbaas_iam_federation_beginlogin",
@@ -115,9 +156,6 @@ func TestIAMRESTParityMCPStillDead(t *testing.T) {
 		"quicbaas_iam_gdpr_export_generate",
 		// Starts export generation in the background with no further check.
 		"quicbaas_iam_gdpr_export_request",
-		"quicbaas_iam_gdpr_export_status",
-		"quicbaas_iam_gdpr_deletion_cancel",
-		"quicbaas_iam_gdpr_deletion_status",
 	} {
 		if _, ok := qrdbToolExactMapping[tool]; ok {
 			t.Errorf("tool %q must carry no grant", tool)
@@ -134,8 +172,9 @@ func TestIAMRESTParityMCPStillDead(t *testing.T) {
 // TestIAMMCPExportRequestRefusedForTenantsCreate pins that the export-request
 // tool carries no permission, neither exact nor by prefix, and is not public,
 // so the default-deny gate refuses it even for a caller holding
-// tenants:create, the REST export route's grant: the request would start
-// export generation in the background with no further check.
+// tenants:create, the grant the REST export route took before
+// go-quicbaas#2945: the request would start export generation in the
+// background with no further check.
 func TestIAMMCPExportRequestRefusedForTenantsCreate(t *testing.T) {
 	const tool = "quicbaas_iam_gdpr_export_request"
 	if resource, action, ok := getToolQRDBPermission(tool); ok {

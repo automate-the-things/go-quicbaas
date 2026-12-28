@@ -258,7 +258,7 @@ func TestRemoteACPBackend_AnAgentThatDoesNotAttachFailsTheSpawn(t *testing.T) {
 	reg := newDaemonRegistration()
 	reg.Capabilities = []string{"acp", FleetNodeTraitSigningRelay}
 	backend, err := NewRemoteACPBackend(RemoteACPBackendDeps{
-		Registration: reg, Backend: "acp", Logger: &agentTestLogger{}, ConnDialer: daemon.dialer(),
+		Registration: reg, Backend: "acp", Logger: &agentTestLogger{}, InProcessListener: daemon.lis,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -299,7 +299,7 @@ func TestRemoteACPBackend_ACoLocatedAgentKeepsTheDirectMount(t *testing.T) {
 	reg := newDaemonRegistration()
 	reg.Capabilities = []string{"acp", trait, FleetNodeTraitSigningRelay}
 	backend, err := NewRemoteACPBackend(RemoteACPBackendDeps{
-		Registration: reg, Backend: "acp", Logger: &agentTestLogger{}, ConnDialer: daemon.dialer(),
+		Registration: reg, Backend: "acp", Logger: &agentTestLogger{}, InProcessListener: daemon.lis,
 		SigningTrait: func() string { return trait },
 	})
 	if err != nil {

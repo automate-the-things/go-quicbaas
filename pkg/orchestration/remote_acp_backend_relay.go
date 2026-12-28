@@ -97,8 +97,12 @@ func (b *RemoteACPBackend) openSigningRelay(
 
 	handle := &signingRelayHandle{cancel: cancel}
 	b.relays.Store(sessionID, handle)
+	// The relay holds the pool open for the life of its stream (Retire). It
+	// opens inside the spawn beginOp admitted, so it is held, never refused.
+	release := b.holdOp()
 	server := newSigningRelayServer(b.registration.TenantID, sessionID, b.registration.ID, socket, keys, b.signingAudit, b.logger)
 	go func() {
+		defer release()
 		serveErr := server.serve(relayCtx, stream)
 		// serve returns only when the stream ends, and always says why: EOF is
 		// the agent closing the session, and a context cancelled before this

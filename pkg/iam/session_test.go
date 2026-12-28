@@ -2178,12 +2178,13 @@ func TestBackendStorage_DeleteExpiredTokensFinal(t *testing.T) {
 	err = storage.DeleteExpiredTokens(ctx)
 	require.NoError(t, err)
 
-	// Verify expired token is gone
-	_, err = storage.GetToken(ctx, expiredJTI)
+	// Verify expired token is gone (read under its own tenant: a token lives
+	// only under its tenant-scoped key)
+	_, err = storage.GetToken(withTokenTenant(ctx, expiredToken.TenantID), expiredJTI)
 	assert.Error(t, err)
 
 	// Verify valid token remains
-	retrieved, err := storage.GetToken(ctx, validJTI)
+	retrieved, err := storage.GetToken(withTokenTenant(ctx, validToken.TenantID), validJTI)
 	require.NoError(t, err)
 	assert.Equal(t, validJTI, retrieved.JTI)
 }
@@ -2259,7 +2260,7 @@ func TestBackendStorage_RevokeUserTokensFinal(t *testing.T) {
 
 	// Verify all tokens are revoked
 	for _, jti := range jtis {
-		token, err := storage.GetToken(ctx, jti)
+		token, err := storage.GetToken(withTokenTenant(ctx, "tenant-revoke-1"), jti)
 		require.NoError(t, err)
 		assert.True(t, token.Revoked)
 	}

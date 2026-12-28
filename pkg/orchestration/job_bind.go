@@ -75,6 +75,15 @@ func (s *agentServiceImpl) startTaskBoundJob(ctx context.Context, req *StartJobR
 	if err != nil {
 		return nil, err
 	}
+	// The job runs in the bound task's project: a request naming another one
+	// is refused before the task is claimed, so the intake policy consulted
+	// below is the one of the project the job runs in.
+	if current != nil && req.ProjectID != "" && req.ProjectID != current.ProjectID {
+		return nil, &AgentServiceError{
+			Sentinel: ErrTaskProjectMismatch,
+			Message:  "job project " + req.ProjectID + " differs from task " + current.ID + "'s project " + current.ProjectID,
+		}
+	}
 	if err := s.admitTaskDispatch(ctx, current); err != nil {
 		return nil, err
 	}
@@ -96,6 +105,9 @@ func (s *agentServiceImpl) startTaskBoundJob(ctx context.Context, req *StartJobR
 	// binding's, when the binding charged one.
 	bound := *req
 	bound.TenantID = tenantID
+	if current != nil {
+		bound.ProjectID = current.ProjectID
+	}
 	if claimed || bound.Attempt == 0 {
 		bound.Attempt = task.Attempts
 	}

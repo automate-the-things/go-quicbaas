@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -19,6 +20,7 @@ import (
 
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 
+	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
 )
 
@@ -47,10 +49,6 @@ func TestBarrierClient_MethodPathAndBearer(t *testing.T) {
 		}},
 		{"BarrierStatus", http.MethodGet, "/v1/barrier/status", func(b *BarrierClient) error {
 			_, err := b.BarrierStatus(ctx)
-			return err
-		}},
-		{"BarrierInitializeShamir", http.MethodPost, "/v1/barrier/shamir/initialize", func(b *BarrierClient) error {
-			_, err := b.BarrierInitializeShamir(ctx, &qrdbtransport.BarrierInitializeShamirRequest{})
 			return err
 		}},
 		{"BarrierUnsealWithShare", http.MethodPost, "/v1/barrier/shamir/unseal-share", func(b *BarrierClient) error {
@@ -173,6 +171,49 @@ func TestBarrierClient_MethodPathAndBearer(t *testing.T) {
 	}
 }
 
+// TestBarrierClient_InitializeShamirRemoved pins #1830:
+// go-quicbaas serves no system init-shamir route, so the SDK's REST
+// BarrierInitializeShamir fails without sending the secret or a PIN.
+func TestBarrierClient_InitializeShamirRemoved(t *testing.T) {
+	var (
+		mu   sync.Mutex
+		hits int
+	)
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/health" {
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		mu.Lock()
+		hits++
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"threshold":2,"total_shares":3,"share_count":3}`))
+	}))
+	t.Cleanup(srv.Close)
+
+	tr, err := New(&transport.Config{Address: srv.URL, TLSConfig: trustServer(srv), MaxRetries: 0})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	t.Cleanup(func() { _ = tr.Close() })
+
+	resp, err := tr.Barrier().BarrierInitializeShamir(context.Background(), &qrdbtransport.BarrierInitializeShamirRequest{
+		Secret: []byte("secret"), Threshold: 2, TotalShares: 3, SOPin: "123456", UserPin: "654321",
+	})
+	if err == nil || !strings.Contains(err.Error(), "#1830") {
+		t.Fatalf("BarrierInitializeShamir: got resp=%v err=%v, want the #1830 removal error", resp, err)
+	}
+	if resp != nil {
+		t.Errorf("BarrierInitializeShamir returned a response: %+v", resp)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if hits != 0 {
+		t.Errorf("requests reaching the server: got %d, want 0", hits)
+	}
+}
+
 // TestBarrierClient_EmptyResponseIsAnError checks that every barrier verb
 // that returns a value refuses an empty 200 or 204 body instead of
 // returning a zero value with no error (go-quicbaas#2538): a zero
@@ -187,10 +228,6 @@ func TestBarrierClient_EmptyResponseIsAnError(t *testing.T) {
 	}{
 		{"BarrierStatus", func(b *BarrierClient) error {
 			_, err := b.BarrierStatus(ctx)
-			return err
-		}},
-		{"BarrierInitializeShamir", func(b *BarrierClient) error {
-			_, err := b.BarrierInitializeShamir(ctx, &qrdbtransport.BarrierInitializeShamirRequest{})
 			return err
 		}},
 		{"BarrierUnsealWithShare", func(b *BarrierClient) error {
@@ -291,6 +328,139 @@ func TestBarrierClient_EmptyResponseIsAnError(t *testing.T) {
 	})
 }
 
+// TestBarrierClient_ErrorKeepsVerbAndStatus pins the refusal shape the CLI
+// prints: a barrier verb refused over REST reads "<verb>: status <code>:
+// <server message>", as go-qrdb's REST sub-client returned. The CLI
+// integration suite's token-less seal asserts both "401" and the server's
+// message (TestBarrierAuthPosture_DefaultDeny), and a 501 stays the
+// capability refusal every other transport returns.
+func TestBarrierClient_ErrorKeepsVerbAndStatus(t *testing.T) {
+	ctx := context.Background()
+	const msg = "Missing or invalid authorization header"
+
+	refusing := func(t *testing.T, status int) *BarrierClient {
+		t.Helper()
+		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/health" {
+				w.WriteHeader(http.StatusOK)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(status)
+			_ = json.NewEncoder(w).Encode(map[string]string{"error": msg})
+		}))
+		t.Cleanup(srv.Close)
+
+		tr, err := New(&transport.Config{Address: srv.URL, TLSConfig: trustServer(srv), MaxRetries: 0})
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+		t.Cleanup(func() { _ = tr.Close() })
+		return tr.Barrier()
+	}
+
+	cases := []struct {
+		verb string
+		call func(b *BarrierClient) error
+	}{
+		{"BarrierSeal", func(b *BarrierClient) error { return b.BarrierSeal(ctx) }},
+		{"BarrierStatus", func(b *BarrierClient) error {
+			_, err := b.BarrierStatus(ctx)
+			return err
+		}},
+		{"OfficerList", func(b *BarrierClient) error {
+			_, err := b.OfficerList(ctx)
+			return err
+		}},
+		{"RecoveryShareClaimBegin", func(b *BarrierClient) error {
+			_, err := b.RecoveryShareClaimBegin(ctx, &qrdbtransport.ShareClaimBeginRequest{Username: "ro1"})
+			return err
+		}},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.verb+"/401", func(t *testing.T) {
+			err := tc.call(refusing(t, http.StatusUnauthorized))
+			var reqErr *qrdbtransport.RequestError
+			if !errors.As(err, &reqErr) {
+				t.Fatalf("got %T (%v), want *qrdbtransport.RequestError", err, err)
+			}
+			if reqErr.Method != tc.verb || reqErr.StatusCode != http.StatusUnauthorized {
+				t.Fatalf("got method %q status %d, want %q 401", reqErr.Method, reqErr.StatusCode, tc.verb)
+			}
+			for _, want := range []string{"401", msg} {
+				if !strings.Contains(err.Error(), want) {
+					t.Fatalf("error %q does not contain %q", err.Error(), want)
+				}
+			}
+			var qbErr *sdkerrors.QBError
+			if !errors.As(err, &qbErr) || qbErr.Code != sdkerrors.CodeUnauthorized {
+				t.Fatalf("got %v, want the SDK's unauthorized error inside", err)
+			}
+		})
+	}
+
+	t.Run("BarrierSeal/501", func(t *testing.T) {
+		err := refusing(t, http.StatusNotImplemented).BarrierSeal(ctx)
+		var capErr *qrdbtransport.CapabilityUnsupportedError
+		if !errors.As(err, &capErr) || capErr.Message != msg {
+			t.Fatalf("got %v, want a CapabilityUnsupportedError carrying %q", err, msg)
+		}
+	})
+}
+
+// statusServer answers every non-health request with status and an optional
+// JSON error body; it never sets a Location header.
+func statusServer(t *testing.T, status int, body string) *BarrierClient {
+	t.Helper()
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/health" {
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(status)
+		if body != "" {
+			_, _ = w.Write([]byte(body))
+		}
+	}))
+	t.Cleanup(srv.Close)
+	tr, err := New(&transport.Config{Address: srv.URL, TLSConfig: trustServer(srv), MaxRetries: 0})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	t.Cleanup(func() { _ = tr.Close() })
+	return tr.Barrier()
+}
+
+func TestBarrierClient_RedirectIsNotSuccess(t *testing.T) {
+	err := statusServer(t, http.StatusTemporaryRedirect, "").BarrierSeal(context.Background())
+	if err == nil {
+		t.Fatal("BarrierSeal returned nil on a 307 without Location, want an error")
+	}
+	if !strings.Contains(err.Error(), "307") {
+		t.Fatalf("error %q does not name the status", err.Error())
+	}
+}
+
+func TestBarrierClient_501KeepsUnimplemented(t *testing.T) {
+	err := statusServer(t, http.StatusNotImplemented, `{"error":"no hsm"}`).BarrierSeal(context.Background())
+	var reqErr *qrdbtransport.RequestError
+	if !errors.As(err, &reqErr) || reqErr.StatusCode != http.StatusNotImplemented {
+		t.Fatalf("got %v, want a RequestError with status 501", err)
+	}
+	var capErr *qrdbtransport.CapabilityUnsupportedError
+	if !errors.As(err, &capErr) {
+		t.Fatalf("got %v, want a CapabilityUnsupportedError inside", err)
+	}
+	if got := sdkerrors.Code(err); got != sdkerrors.CodeUnimplemented {
+		t.Fatalf("Code = %v, want CodeUnimplemented", got)
+	}
+	if !sdkerrors.IsUnimplemented(err) {
+		t.Fatal("IsUnimplemented = false, want true")
+	}
+}
+
 // recordingHandler answers every barrier request with an empty JSON object
 // and counts the requests that reached it (the /health probe is not counted).
 func recordingHandler(hits *atomic.Int32) http.HandlerFunc {
@@ -387,10 +557,6 @@ var requestFieldPINCalls = []struct {
 }{
 	{"BarrierInitialize", func(ctx context.Context, b *BarrierClient) error {
 		return b.BarrierInitialize(ctx, &qrdbtransport.BarrierInitializeRequest{SOPin: "123456"})
-	}},
-	{"BarrierInitializeShamir", func(ctx context.Context, b *BarrierClient) error {
-		_, err := b.BarrierInitializeShamir(ctx, &qrdbtransport.BarrierInitializeShamirRequest{SOPin: "123456"})
-		return err
 	}},
 	{"BarrierRekey", func(ctx context.Context, b *BarrierClient) error {
 		_, err := b.BarrierRekey(ctx, &qrdbtransport.BarrierRekeyRequest{SOPin: "123456"})
@@ -966,20 +1132,6 @@ func TestBarrierClient_SOPINInBodyWire(t *testing.T) {
 			wantBody: map[string]any{
 				"secret": base64.StdEncoding.EncodeToString(secret), "so_pin": boundPIN, "user_pin": "user-pin",
 			},
-		},
-		{
-			name: "BarrierInitializeShamir", path: "/v1/barrier/shamir/initialize",
-			reply: `{"threshold":2,"total_shares":3,"share_count":3}`,
-			call: func(ctx context.Context, b *BarrierClient, pin string) (any, error) {
-				return b.BarrierInitializeShamir(ctx, &qrdbtransport.BarrierInitializeShamirRequest{
-					Secret: secret, Threshold: 2, TotalShares: 3, SOPin: pin, UserPin: "user-pin",
-				})
-			},
-			wantBody: map[string]any{
-				"secret": base64.StdEncoding.EncodeToString(secret), "threshold": float64(2),
-				"total_shares": float64(3), "so_pin": boundPIN, "user_pin": "user-pin",
-			},
-			wantResp: &qrdbtransport.BarrierInitializeShamirResponse{Threshold: 2, TotalShares: 3, ShareCount: 3},
 		},
 		{
 			name: "BarrierRekey", path: "/v1/barrier/rekey",
