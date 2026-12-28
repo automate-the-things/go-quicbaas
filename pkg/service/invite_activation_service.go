@@ -244,9 +244,12 @@ func (s *inviteActivationService) ActivateFIDO2Finish(ctx context.Context, tenan
 	// credential and a later begin excludes it); what it preserves is the
 	// invite, which keeps the account activatable by another authenticator
 	// or an admin.
+	//
+	// The ceremony completed; a replay cannot reuse it, so every failure
+	// from here on is marked replay-unsafe and never advertises a retry.
 	store, err := s.identityStore(ctx)
 	if err != nil {
-		return nil, err
+		return nil, iam.MarkReplayUnsafe(err)
 	}
 	activeState := iam.LifecycleActive
 	activation := &InviteActivation{UserID: record.UserID}
@@ -262,7 +265,7 @@ func (s *inviteActivationService) ActivateFIDO2Finish(ctx context.Context, tenan
 		// account. Let the persisted state decide; anything but active
 		// (including a failed re-read) keeps the fail-closed refusal.
 		if !userIsActive(ctx, store, record.TenantID, record.UserID) {
-			return nil, err
+			return nil, iam.MarkReplayUnsafe(err)
 		}
 		activation.Warning = InviteActivationWarningReconciled
 	}
@@ -272,7 +275,7 @@ func (s *inviteActivationService) ActivateFIDO2Finish(ctx context.Context, tenan
 	if _, err := inviteStore.Redeem(ctx, tenantID, token); err != nil {
 		s.audit(ctx, record.TenantID, "invite.mark_used",
 			&iam.AuditResource{Type: "invite", ID: strconv.FormatUint(record.UserID, 10)}, err)
-		return nil, err
+		return nil, iam.MarkReplayUnsafe(err)
 	}
 	return activation, nil
 }
