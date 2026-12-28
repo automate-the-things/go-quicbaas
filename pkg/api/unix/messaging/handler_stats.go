@@ -43,6 +43,12 @@ func (h *Handler) handleDedupStats(ctx context.Context, reqData []byte) ([]byte,
 		return nil, err
 	}
 
+	// The channel is looked up first, so another tenant's channel answers as
+	// one that does not exist, whether or not deduplication is enabled.
+	if _, err := h.service.GetChannel(ctx, req.Channel); err != nil {
+		return nil, err
+	}
+
 	// Get the concrete PushService to access the dedup store
 	msgService, ok := h.service.(*messaging.PushService)
 	if !ok {

@@ -765,7 +765,7 @@ func (ps *PushService) Publish(ctx context.Context, channel string, payload inte
 
 	// Check for duplicates if dedup is enabled
 	if ps.dedup != nil && options.dedupKey != "" {
-		dedupInfo, err := ps.dedup.CheckAndStore(ctx, key.dedupKey(), msg, options.dedupKey)
+		dedupInfo, err := ps.dedup.CheckAndStore(ctx, key.hubKey(), msg, options.dedupKey)
 		if err != nil {
 			ps.logger.WithError(err).WithField("channel", channel).Warn("dedup check failed")
 			// Continue with publish on dedup error
@@ -941,7 +941,7 @@ func (ps *PushService) GetDedupStats(ctx context.Context, channel string) (*Dedu
 	if ps.dedup == nil {
 		return &DedupStats{Channel: channel}, nil
 	}
-	stats, err := ps.dedup.GetStats(ctx, tenantKey{tenant: tenant, name: channel}.dedupKey())
+	stats, err := ps.dedup.GetStats(ctx, tenantKey{tenant: tenant, name: channel}.hubKey())
 	if err != nil {
 		var statsErr *DedupStatsError
 		if stderrors.As(err, &statsErr) {

@@ -14,7 +14,6 @@
 package messaging
 
 import (
-	"net/url"
 	"strings"
 	"time"
 )
@@ -233,13 +232,6 @@ const hubKeySeparator = "\x00"
 // hubKey returns the key the hub holds the channel under.
 func (k tenantKey) hubKey() string {
 	return k.tenant + hubKeySeparator + k.name
-}
-
-// dedupKey returns the key the deduplication entries of the channel are stored
-// under. It is part of a storage key, so it holds printable characters only,
-// and both parts are escaped: a "/" always divides the tenant from the name.
-func (k tenantKey) dedupKey() string {
-	return url.PathEscape(k.tenant) + "/" + url.PathEscape(k.name)
 }
 
 // parseHubKey returns the tenant and the channel name of a hub key. A key with

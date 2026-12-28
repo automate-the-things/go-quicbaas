@@ -134,8 +134,9 @@ func WithTTL(ttl time.Duration) ChannelOption {
 
 // HubChannel represents a named notification channel in the hub.
 type HubChannel struct {
-	// Tenant is the tenant the channel belongs to.
-	Tenant string
+	// tenant is the tenant the channel belongs to. It is set when the channel
+	// is created and a caller cannot change it.
+	tenant string
 	// Name is the channel name, unique within the tenant.
 	Name string
 	// Options contains the channel configuration.
@@ -869,7 +870,7 @@ func (h *NotificationHub) listTenantChannelsE(tenant string) ([]*HubChannel, err
 	}
 	own := make([]*HubChannel, 0, len(channels))
 	for _, channel := range channels {
-		if channel.Tenant == tenant {
+		if channel.tenant == tenant {
 			own = append(own, channel)
 		}
 	}
@@ -1169,7 +1170,7 @@ func (h *NotificationHub) handleSubscribe(req *SubscribeRequest) {
 	if _, exists := h.channelInfo[req.Channel]; !exists {
 		key := parseHubKey(req.Channel)
 		h.channelInfo[req.Channel] = &HubChannel{
-			Tenant:    key.tenant,
+			tenant:    key.tenant,
 			Name:      key.name,
 			Options:   defaultChannelOptions(),
 			CreatedAt: time.Now(),
@@ -1266,7 +1267,7 @@ func (h *NotificationHub) handleCreateChannel(req *CreateChannelRequest) {
 	// Create the channel
 	key := parseHubKey(req.Name)
 	channel := &HubChannel{
-		Tenant:    key.tenant,
+		tenant:    key.tenant,
 		Name:      key.name,
 		Options:   req.Options,
 		CreatedAt: time.Now(),
@@ -1327,7 +1328,7 @@ func (h *NotificationHub) handleGetChannel(req *getChannelRequest) {
 
 	// Return a copy to prevent external modification
 	channelCopy := &HubChannel{
-		Tenant:            channel.Tenant,
+		tenant:            channel.tenant,
 		Name:              channel.Name,
 		Options:           channel.Options,
 		CreatedAt:         channel.CreatedAt,
@@ -1349,7 +1350,7 @@ func (h *NotificationHub) handleListChannels(req *listChannelsRequest) {
 	for _, channel := range h.channelInfo {
 		// Return copies to prevent external modification
 		channelCopy := &HubChannel{
-			Tenant:            channel.Tenant,
+			tenant:            channel.tenant,
 			Name:              channel.Name,
 			Options:           channel.Options,
 			CreatedAt:         channel.CreatedAt,

@@ -117,6 +117,7 @@ func (m *Message) Clone() *Message {
 		Channel:   m.Channel,
 		Timestamp: m.Timestamp,
 		Source:    m.Source,
+		hubKey:    m.hubKey,
 	}
 
 	if m.Payload != nil {

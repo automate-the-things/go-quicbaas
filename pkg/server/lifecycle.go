@@ -3060,6 +3060,7 @@ func (s *Server) startWatchBridge() error {
 		mappings = append(mappings, watchbridge.KeyChannelMapping{
 			KeyPrefix:     m.KeyPrefix,
 			ChannelPrefix: m.ChannelPrefix,
+			TenantID:      m.TenantID,
 			Filter: watchbridge.WatchEventFilter{
 				NoPut:    m.FilterPut,
 				NoDelete: m.FilterDelete,

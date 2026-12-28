@@ -3868,6 +3868,9 @@ func (s *agentServiceImpl) CreateTask(ctx context.Context, req *CreateTaskReques
 	if req.TenantID == "" {
 		return nil, &AgentServiceError{Sentinel: ErrTenantIDRequired}
 	}
+	if err := authorizeCallerTarget(ctx, "orchestration.CreateTask", req.TenantID); err != nil {
+		return nil, err
+	}
 	if req.Subject == "" {
 		return nil, &AgentServiceError{Sentinel: ErrTaskSubjectRequired}
 	}
@@ -4816,11 +4819,20 @@ func (s *agentServiceImpl) CompleteTask(ctx context.Context, tenantID, taskID st
 // publishEvent publishes an orchestration event to both the messaging service
 // and the channel server when configured. Errors are logged but do not
 // propagate to the caller since event publishing is best-effort.
+//
+// An event raised under an authenticated tenant is published for that tenant
+// only. One raised by a background loop, whose context binds no caller, is
+// published in the tenant it speaks about.
 func (s *agentServiceImpl) publishEvent(ctx context.Context, tenantID, eventType string, metadata map[string]string) {
 	if metadata == nil {
 		metadata = make(map[string]string)
 	}
 	metadata["type"] = eventType
+
+	if err := authorizeCallerTarget(ctx, "orchestration.publishEvent", tenantID); err != nil {
+		s.logger.Warnf("event %s not published: %s", eventType, err.Error())
+		return
+	}
 
 	// Publish to messaging service
 	if s.messaging != nil {
