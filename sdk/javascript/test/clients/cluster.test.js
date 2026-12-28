@@ -481,14 +481,19 @@ describe('ClusterClient', () => {
       expect(mockTransport.post).not.toHaveBeenCalled();
     });
 
-    it('should handle null response with defaults', async () => {
+    it('should throw ServerError when the reply is missing', async () => {
       const replicas = [{ nodeId: 1, address: '192.0.2.1:5000' }];
       mockTransport.post.mockResolvedValueOnce(null);
 
-      const result = await client.createShard(1, replicas, { replicaId: 1 });
+      await expect(client.createShard(1, replicas, { replicaId: 1 })).rejects.toThrow(ServerError);
+    });
 
-      expect(result.shardId).toBe(1);
-      expect(result.created).toBe(true);
+    it('should throw ServerError when the reply does not say ok', async () => {
+      const replicas = [{ nodeId: 1, address: '192.0.2.1:5000' }];
+      mockTransport.post.mockResolvedValueOnce({ status: 'error', error: 'shard already exists' });
+
+      await expect(client.createShard(1, replicas, { replicaId: 1 }))
+        .rejects.toThrow('createShard did not report success: shard already exists');
     });
   });
 

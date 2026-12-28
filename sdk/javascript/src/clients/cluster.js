@@ -265,6 +265,7 @@ class ClusterClient {
    * @param {number} options.replicaId - This node's replica id; one of the replicas
    * @returns {Promise<{shardId: number, created: boolean}>} Start result
    * @throws {ValidationError} If parameters are invalid
+   * @throws {ServerError} If the reply does not report that the shard started
    */
   async createShard(shardId, replicas, options = {}) {
     this.#validateShardId(shardId, 'shardId');
@@ -282,12 +283,15 @@ class ClusterClient {
     for (const replica of replicas) {
       members[replica.nodeId] = replica.address;
     }
-    await this.#transport.post('/admin/shards', {
+    const reply = await this.#transport.post('/admin/shards', {
       shard_id: shardId,
       replica_id: options.replicaId,
       members,
       join: false,
     });
+    // go-qrdb answers {"status":"ok"} once the shard has started; any other
+    // reply means the shard may not be running.
+    this.#requireOk('createShard', reply);
 
     return { shardId, created: true };
   }
