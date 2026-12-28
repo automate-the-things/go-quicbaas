@@ -657,7 +657,16 @@ type (
 
 	// KeyVersionInfo represents information about a specific key version.
 	KeyVersionInfo = pkgservice.KeyVersionInfo
+
+	// KMSServiceOption configures the KMS service.
+	KMSServiceOption = pkgservice.KMSServiceOption
+
+	// KeyUseLogger records each use of a KMS key in the audit log.
+	KeyUseLogger = pkgservice.KeyUseLogger
 )
+
+// WithKeyUseLogger sets the logger that records each use of a key.
+var WithKeyUseLogger = pkgservice.WithKeyUseLogger
 
 // KeyAlgorithm constants.
 const (
