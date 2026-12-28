@@ -20,6 +20,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync"
@@ -89,14 +90,34 @@ func defaultVolumePoolPath(cfg *config.Config) string {
 	return filepath.Join(dataDir, defaultVolumePoolDirName)
 }
 
+// nodeDefaultVolumePool returns the default volume pool and whether this node
+// provides it: configures it, makes its directory and records it in the
+// catalog. A node provides it when it keeps a data directory and configured
+// names no other pool; a pool the operator names is the operator's to make and
+// to record. The answer is the same before and after the node's configuration
+// lists the default pool itself.
+func nodeDefaultVolumePool(cfg *config.Config, configured []qrdbsdk.DaemonVolumePoolConfig) (qrdbsdk.DaemonVolumePoolConfig, bool) {
+	pool := qrdbsdk.DaemonVolumePoolConfig{Name: defaultVolumePoolName, Path: defaultVolumePoolPath(cfg)}
+	if pool.Path == "" {
+		return qrdbsdk.DaemonVolumePoolConfig{}, false
+	}
+	for _, other := range configured {
+		if !reflect.DeepEqual(other, pool) {
+			return qrdbsdk.DaemonVolumePoolConfig{}, false
+		}
+	}
+	return pool, true
+}
+
 // makeDefaultVolumePoolDir makes the directory of the default volume pool,
 // closed to other users: go-qrdb opens a pool only on a directory that exists.
-func makeDefaultVolumePoolDir(cfg *config.Config) error {
-	path := defaultVolumePoolPath(cfg)
-	if path == "" {
+// A directory that exists keeps its mode and its content.
+func makeDefaultVolumePoolDir(cfg *config.Config, configured []qrdbsdk.DaemonVolumePoolConfig) error {
+	pool, ok := nodeDefaultVolumePool(cfg, configured)
+	if !ok {
 		return nil
 	}
-	if err := os.MkdirAll(path, 0o700); err != nil {
+	if err := os.MkdirAll(pool.Path, 0o700); err != nil {
 		return &QRDBNodeError{Stage: "make default volume pool directory", Cause: err}
 	}
 	return nil
@@ -109,7 +130,8 @@ func makeDefaultVolumePoolDir(cfg *config.Config) error {
 // every cluster member: a pool that is already recorded is left as it is.
 func (s *Server) recordDefaultVolumePool(ctx context.Context) error {
 	node := s.getQRDBNode()
-	if node == nil || defaultVolumePoolPath(s.config) == "" {
+	pool, ok := nodeDefaultVolumePool(s.config, s.nodeVolumePools)
+	if node == nil || !ok {
 		return nil
 	}
 	const stage = "record default volume pool"
@@ -125,7 +147,7 @@ func (s *Server) recordDefaultVolumePool(ctx context.Context) error {
 	if err != nil {
 		return &QRDBNodeError{Stage: stage, Cause: err}
 	}
-	_, err = catalog.CreatePool(ctx, volume.CreatePoolRequest{Name: defaultVolumePoolName})
+	_, err = catalog.CreatePool(ctx, volume.CreatePoolRequest{Name: pool.Name})
 	var exists *volume.PoolAlreadyExistsError
 	if err != nil && !errors.As(err, &exists) {
 		return &QRDBNodeError{Stage: stage, Cause: err}
@@ -264,10 +286,8 @@ func buildQRDBConfig(cfg *config.Config, clusterMode bool) (*qrdbsdk.DaemonConfi
 	// Without this the node returns ErrPoolNotConfigured for every per-tenant
 	// barrier registration. The pool is skipped for pure in-memory nodes
 	// (dataDir == "") because there is no durable path to anchor it to.
-	if poolPath := defaultVolumePoolPath(cfg); poolPath != "" && len(qcfg.Storage.VolumePools) == 0 {
-		qcfg.Storage.VolumePools = []qrdbsdk.DaemonVolumePoolConfig{
-			{Name: defaultVolumePoolName, Path: poolPath},
-		}
+	if pool, ok := nodeDefaultVolumePool(cfg, qcfg.Storage.VolumePools); ok {
+		qcfg.Storage.VolumePools = []qrdbsdk.DaemonVolumePoolConfig{pool}
 	}
 
 	// Unified API server: network serving runs exclusively on the embedded
@@ -1097,7 +1117,8 @@ func (s *Server) initStandaloneQRDBNode() error {
 	if qcfgErr != nil {
 		return &QRDBNodeError{Stage: "build qrdb config", Cause: qcfgErr}
 	}
-	if err := makeDefaultVolumePoolDir(s.config); err != nil {
+	s.nodeVolumePools = qcfg.Storage.VolumePools
+	if err := makeDefaultVolumePoolDir(s.config, s.nodeVolumePools); err != nil {
 		return err
 	}
 
@@ -1344,7 +1365,8 @@ func (s *Server) initClusteredQRDBNode() error {
 	if qcfgErr != nil {
 		return &QRDBNodeError{Stage: "build qrdb config", Cause: qcfgErr}
 	}
-	if err := makeDefaultVolumePoolDir(s.config); err != nil {
+	s.nodeVolumePools = qcfg.Storage.VolumePools
+	if err := makeDefaultVolumePoolDir(s.config, s.nodeVolumePools); err != nil {
 		return err
 	}
 
