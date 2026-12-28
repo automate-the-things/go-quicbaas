@@ -27,7 +27,6 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/credentials/insecure"
-	"google.golang.org/grpc/credentials/oauth"
 	"google.golang.org/grpc/metadata"
 	grpcstatus "google.golang.org/grpc/status"
 
@@ -1269,14 +1268,6 @@ func timestampAsUnixNano(ts interface{ AsTime() time.Time }) int64 {
 	}
 	return t.UnixNano()
 }
-
-// =============================================================================
-// oauth/credentials compile marker
-// =============================================================================
-
-// _ is a compile marker to ensure the oauth credentials dependency is
-// tracked — it's used by future JWT interceptors the deployment wires in.
-var _ = oauth.TokenSource{}
 
 // sessionWorkspaceToProto is the wire form of a named workspace, nil for a
 // spawn that named none. The pinned directory travels only when the pin is for

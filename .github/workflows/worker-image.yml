@@ -41,7 +41,6 @@ jobs:
         if: ${{ runner.environment == 'github-hosted' }}
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
-          docker image prune --all --force
           df -h /
 
       - name: Read the locked versions and the nightly tag
