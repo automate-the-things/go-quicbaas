@@ -141,6 +141,26 @@ func TestClusterStatusFlags(t *testing.T) {
 	assert.NotContains(t, cmd.Long, "Health")
 }
 
+// TestNewClusterStatusCommand tests the cluster status command creation.
+func TestNewClusterStatusCommand(t *testing.T) {
+	log = createTestLoggerForCluster(t)
+
+	t.Run("StatusCommandCreated", func(t *testing.T) {
+		cmd := newClusterStatusCommand()
+		require.NotNil(t, cmd)
+		assert.Equal(t, "status", cmd.Use)
+		assert.NotEmpty(t, cmd.Short)
+		assert.NotEmpty(t, cmd.Long)
+		assert.NotNil(t, cmd.Flags().Lookup("output"))
+	})
+
+	t.Run("InvalidOutputFormat", func(t *testing.T) {
+		cmd := newClusterStatusCommand()
+		cmd.SetArgs([]string{"--output", "invalid"})
+		assert.Error(t, cmd.Execute())
+	})
+}
+
 // TestClusterStatusTable prints the shard's replicas with the leader marked.
 func TestClusterStatusTable(t *testing.T) {
 	log = createTestLoggerForCluster(t)
