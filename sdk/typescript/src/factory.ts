@@ -70,13 +70,20 @@ function resolveBaseURL(config: ClientConfig): string {
 // the environment that does not need it.
 //
 // Transport support matrix:
-//   wails    — fully implemented; delegates to Go bindings over Wails IPC.
-//   rest     — fully implemented; uses fetch() for HTTP/SSE.
-//   grpc-web — stub; requires @improbable-eng/grpc-web or grpc-web npm package
-//              (not installed — see TRANSPORT_NOTES.md for operator instructions).
-//   unix     — stub; requires a Node.js net.Socket adapter; not available in browsers.
-//   mcp      — stub; pending MCP protocol client implementation.
-//   quic     — stub; pending QUIC client library integration.
+//   rest     — every family, over fetch() and Server-Sent Events.
+//   wails    — the families the desktop app binds in Go (connection,
+//              orchestrator, auth and ssh, each with some verbs refused); every
+//              other family rejects with TransportNotSupportedError.
+//   mcp      — orchestrator, projects, sdlc, accounts, prompts, barrier and
+//              ceremony call the server's MCP tools; connection and auth reject
+//              with McpNotImplementedError, every other family with
+//              TransportNotSupportedError.
+//   grpc-web — refuses every call to the daemon: the server has no gRPC-Web
+//              endpoint (see grpc_web.ts).
+//   unix     — refuses every call to the daemon: the server's Unix listener
+//              serves native gRPC, which this SDK does not speak (see unix.ts).
+//   quic     — refuses every call to the daemon: the server's QUIC listener
+//              speaks a frame protocol this SDK does not implement (see quic.ts).
 export async function createClient(config: ClientConfig = {}): Promise<Client> {
   const transport = config.transport ?? detectTransport();
 
