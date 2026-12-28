@@ -141,7 +141,7 @@ func pendingWindowArg(args map[string]interface{}) (int, error) {
 	case nil:
 		return 0, nil
 	case float64:
-		if v != math.Trunc(v) || math.Abs(v) > math.MaxInt32 {
+		if v != math.Trunc(v) || v < math.MinInt32 || v > math.MaxInt32 {
 			err = fmt.Errorf("%v is not a whole number of days", v)
 		} else {
 			days = int(v)

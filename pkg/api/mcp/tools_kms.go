@@ -124,6 +124,11 @@ func (r *ToolRegistry) registerKMSTools() {
 					"type":    "boolean",
 					"default": false,
 				},
+				"deletion_protection": map[string]interface{}{
+					"type":        "boolean",
+					"description": "Refuse every deletion of the key; needs the KMS service",
+					"default":     false,
+				},
 				"description": map[string]interface{}{
 					"type": "string",
 				},
@@ -252,7 +257,7 @@ func (r *ToolRegistry) registerKMSTools() {
 				},
 				"force": map[string]interface{}{
 					"type":        "boolean",
-					"description": "Bypass deletion protection",
+					"description": "Delete a key whose deletion protection is not known. A key with deletion protection is refused with force too",
 					"default":     false,
 				},
 			},
@@ -802,6 +807,11 @@ func mcpArgsToTags(args map[string]interface{}) map[string]string {
 // =============================================================================
 
 func (r *ToolRegistry) executeKMSGenerateKey(ctx context.Context, args map[string]interface{}) (interface{}, error) {
+	protected, err := getStrictBool(args, "deletion_protection")
+	if err != nil {
+		return nil, err
+	}
+
 	// Route through the service layer for tenant-aware key generation
 	kmsSvc, svcErr := r.getKMSService()
 	if svcErr == nil {
@@ -812,7 +822,7 @@ func (r *ToolRegistry) executeKMSGenerateKey(ctx context.Context, args map[strin
 			Description:        getString(args, "description"),
 			Usage:              mcpArgsToUsage(args),
 			Exportable:         getBool(args, "exportable"),
-			DeletionProtection: getBool(args, "deletion_protection"),
+			DeletionProtection: protected,
 			Tags:               mcpArgsToTags(args),
 			Owner:              getString(args, "owner"),
 		}
@@ -832,6 +842,10 @@ func (r *ToolRegistry) executeKMSGenerateKey(ctx context.Context, args map[strin
 	// Fallback: call KMS manager directly (no tenant isolation)
 	kmsMgr, err := r.getKMSManager()
 	if err != nil {
+		return nil, err
+	}
+
+	if err := kmsdelete.RefuseProtection(protected); err != nil {
 		return nil, err
 	}
 
@@ -878,19 +892,24 @@ func (r *ToolRegistry) executeKMSImportKey(ctx context.Context, args map[string]
 	if err != nil {
 		return nil, api.NewInvalidBase64Error("key_material", err)
 	}
+	protected, err := getStrictBool(args, "deletion_protection")
+	if err != nil {
+		return nil, err
+	}
 
 	// Route through the service layer for tenant-aware key import
 	kmsSvc, svcErr := r.getKMSService()
 	if svcErr == nil {
 		attrs := mcpArgsToKeyAttributes(args)
 		svcReq := &service.ImportKeyRequest{
-			KeyMaterial:   keyMaterial,
-			WrappingKeyID: getString(args, "wrapping_key_id"),
-			KeyAttributes: attrs,
-			Name:          getString(args, "name"),
-			Description:   getString(args, "description"),
-			Usage:         mcpArgsToUsage(args),
-			Tags:          mcpArgsToTags(args),
+			KeyMaterial:        keyMaterial,
+			WrappingKeyID:      getString(args, "wrapping_key_id"),
+			KeyAttributes:      attrs,
+			Name:               getString(args, "name"),
+			Description:        getString(args, "description"),
+			Usage:              mcpArgsToUsage(args),
+			DeletionProtection: protected,
+			Tags:               mcpArgsToTags(args),
 		}
 
 		svcResp, err := kmsSvc.ImportKey(ctx, svcReq)
@@ -908,6 +927,10 @@ func (r *ToolRegistry) executeKMSImportKey(ctx context.Context, args map[string]
 	// Fallback: call KMS manager directly (no tenant isolation)
 	kmsMgr, err := r.getKMSManager()
 	if err != nil {
+		return nil, err
+	}
+
+	if err := kmsdelete.RefuseProtection(protected); err != nil {
 		return nil, err
 	}
 
@@ -1234,10 +1257,11 @@ func (r *ToolRegistry) executeKMSDeleteKey(ctx context.Context, args map[string]
 
 	force := getBool(args, "force")
 
+	if err := kmsdelete.RefuseUnrecorded(ctx, kmsMgr, keyID, force); err != nil {
+		return nil, err
+	}
+
 	if !force {
-		if err := kmsdelete.RefuseProtected(ctx, kmsMgr, keyID); err != nil {
-			return nil, err
-		}
 		if err := kmsMgr.DisableKey(ctx, keyID); err != nil {
 			return nil, err
 		}

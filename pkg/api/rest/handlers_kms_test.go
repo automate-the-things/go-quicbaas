@@ -953,11 +953,10 @@ func TestHandleDeleteKey(t *testing.T) {
 		{
 			name:    "delete key successfully via KMS manager",
 			keyName: "test-key-123",
-			body:    map[string]interface{}{},
+			body:    map[string]interface{}{"force": true},
 			setupMock: func(m *testutil.MockQuicBaaS) {
 				mockKMSMgr := &MockKMSManager{}
 				mockKMSMgr.On("GetKey", mock.Anything, "test-key-123").Return(&kms.KeyMetadata{}, nil).Once()
-				mockKMSMgr.On("DisableKey", mock.Anything, "test-key-123").Return(nil).Once()
 				mockKMSMgr.On("DeleteKey", mock.Anything, "test-key-123").Return(nil).Once()
 				m.DisableKMS = true
 				m.On("KMSManager").Return(mockKMSMgr)
@@ -970,6 +969,7 @@ func TestHandleDeleteKey(t *testing.T) {
 			body:    map[string]interface{}{"force": true},
 			setupMock: func(m *testutil.MockQuicBaaS) {
 				mockKMSMgr := &MockKMSManager{}
+				mockKMSMgr.On("GetKey", mock.Anything, "test-key-123").Return(&kms.KeyMetadata{}, nil).Once()
 				mockKMSMgr.On("DeleteKey", mock.Anything, "test-key-123").Return(nil).Once()
 				m.DisableKMS = true
 				m.On("KMSManager").Return(mockKMSMgr)
@@ -1055,6 +1055,7 @@ func TestHandleDeleteKey(t *testing.T) {
 			body:    map[string]interface{}{"force": true},
 			setupMock: func(m *testutil.MockQuicBaaS) {
 				mockKMSMgr := &MockKMSManager{}
+				mockKMSMgr.On("GetKey", mock.Anything, mock.Anything).Return(nil, kms.ErrKeyNotFound).Once()
 				mockKMSMgr.On("DeleteKey", mock.Anything, mock.Anything).Return(&errors.QBError{
 					Code: errors.ErrNotFound,
 					Op:   "KMSService.DeleteKey",
@@ -1085,6 +1086,7 @@ func TestHandleDeleteKey(t *testing.T) {
 			body:    map[string]interface{}{"force": true},
 			setupMock: func(m *testutil.MockQuicBaaS) {
 				mockKMSMgr := &MockKMSManager{}
+				mockKMSMgr.On("GetKey", mock.Anything, mock.Anything).Return(&kms.KeyMetadata{}, nil).Once()
 				mockKMSMgr.On("DeleteKey", mock.Anything, mock.Anything).Return(&errors.QBError{
 					Code: errors.ErrInternal,
 					Op:   "DeleteKey",
@@ -1130,6 +1132,7 @@ func TestHandleDeleteKey_ReportsDeleted(t *testing.T) {
 	server, mockService, cleanup := setupMockServer(t)
 	defer cleanup()
 	mockKMSMgr := &MockKMSManager{}
+	mockKMSMgr.On("GetKey", mock.Anything, "gone-key").Return(&kms.KeyMetadata{}, nil).Once()
 	mockKMSMgr.On("DeleteKey", mock.Anything, "gone-key").Return(nil).Once()
 	mockService.DisableKMS = true
 	mockService.On("KMSManager").Return(mockKMSMgr)
@@ -1224,11 +1227,12 @@ func TestHandleDeleteKey_ManagerProtection(t *testing.T) {
 			server, mockService, cleanup := setupMockServer(t)
 			defer cleanup()
 			mgr := &MockKMSManager{}
-			mgr.On("GetKey", mock.Anything, "guarded-key").Return(tt.meta, tt.err).Once()
+			mgr.On("GetKey", mock.Anything, "guarded-key").Return(tt.meta, tt.err).Twice()
 			mockService.DisableKMS = true
 			mockService.On("KMSManager").Return(mgr)
 
 			assert.Equal(t, tt.wantCode, deleteKeyRequest(server, "", "").Code)
+			assert.Equal(t, tt.wantCode, deleteKeyRequest(server, "", `{"force":true}`).Code, "force")
 			mgr.AssertExpectations(t)
 			mgr.AssertNotCalled(t, "DisableKey", mock.Anything, mock.Anything)
 			mgr.AssertNotCalled(t, "DeleteKey", mock.Anything, mock.Anything)

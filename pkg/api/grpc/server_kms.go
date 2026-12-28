@@ -125,6 +125,9 @@ func (s *KMSServer) GenerateKey(ctx context.Context, req *pb.GenerateKeyRequest)
 	}
 
 	// Fallback: call KMS manager directly (no tenant isolation)
+	if err := kmsdelete.RefuseProtection(req.KeySpec.DeletionProtection); err != nil {
+		return nil, convertKMSError(err)
+	}
 	attrs, err := protoToKeyAttributes(keyID, req)
 	if err != nil {
 		return nil, status.Error(codes.InvalidArgument, err.Error())
@@ -177,6 +180,9 @@ func (s *KMSServer) ImportKey(ctx context.Context, req *pb.ImportKeyRequest) (*p
 	// The service layer scopes the key name to the caller's tenant. The
 	// manager takes the name verbatim, so it is never called from here.
 	if s.kmsSvc == nil {
+		if err := kmsdelete.RefuseProtection(req.KeySpec.DeletionProtection); err != nil {
+			return nil, convertKMSError(err)
+		}
 		return nil, status.Error(codes.FailedPrecondition, ErrKMSServiceRequired.Error())
 	}
 
@@ -587,11 +593,12 @@ func (s *KMSServer) DeleteKey(ctx context.Context, req *pb.DeleteKeyRequest) (*p
 		return nil, convertKMSError(err)
 	}
 
+	if err := kmsdelete.RefuseUnrecorded(ctx, s.kmsMgr, req.KeyId, req.Force); err != nil {
+		return nil, convertKMSError(err)
+	}
+
 	// Disable key first if not forcing
 	if !req.Force {
-		if err := kmsdelete.RefuseProtected(ctx, s.kmsMgr, req.KeyId); err != nil {
-			return nil, convertKMSError(err)
-		}
 		if err := s.kmsMgr.DisableKey(ctx, req.KeyId); err != nil {
 			return nil, convertKMSError(err)
 		}
