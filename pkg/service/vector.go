@@ -97,7 +97,9 @@ var errVectorNamespaceDeletedDuringRebuild = errors.New("vector namespace was de
 // replayFrom applies the logged writes not yet replayed to index in order,
 // without holding the log while it applies them, so writes can keep
 // appending; it returns how many it applied. A delete of an ID the index does
-// not hold is not an error; the first insert error ends the round and is
+// not hold is not an error. A logged upsert replaces an ID the index already
+// holds (the scan may have read the same write from storage too), so the
+// logged embedding wins; the first insert error ends the round and is
 // returned, and the ops it applied before it count as replayed.
 func (l *vectorRebuildLog) replayFrom(index interfaces.VectorIndex) (int, error) {
 	l.mu.Lock()
@@ -111,6 +113,7 @@ func (l *vectorRebuildLog) replayFrom(index interfaces.VectorIndex) (int, error)
 			applied++
 			continue
 		}
+		_ = index.Delete(op.id)
 		if err = index.Insert(op.id, op.embedding); err != nil {
 			break
 		}
