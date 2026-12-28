@@ -636,6 +636,62 @@ func TestListAllVectors_WriteInFlightIsNotAccepted(t *testing.T) {
 	}
 }
 
+// TestVectorScanSnapshots_ListsWhileWriteInFlight lists a namespace while a
+// write to it stays in flight: the listing's first and later pages are read,
+// while the strict full scan an index rebuild uses still refuses the read.
+func TestVectorScanSnapshots_ListsWhileWriteInFlight(t *testing.T) {
+	ctx := tenantctx.WithSystem(context.Background())
+	f := newFakeScanVectorClient(1500)
+	var s vectorScanSnapshots
+	req := &qrdbtransport.ListVectorsRequest{Namespace: "ns"}
+
+	done := s.beginWrite("ns")
+	all, err := s.refresh(ctx, f, req)
+	require.NoError(t, err)
+	require.Len(t, all, 1500)
+	for i, v := range all {
+		require.Equal(t, uint64(i+1), v.ID, "index %d", i)
+	}
+	all, err = s.read(ctx, f, &qrdbtransport.ListVectorsRequest{Namespace: "ns"})
+	require.NoError(t, err)
+	require.Len(t, all, 1500)
+	for i, v := range all {
+		require.Equal(t, uint64(i+1), v.ID, "index %d", i)
+	}
+	done()
+
+	done2 := s.beginWrite("ns")
+	defer done2()
+	_, err = listAllVectors(ctx, f, req, &s)
+	require.ErrorIs(t, err, errIncompleteVectorScan)
+}
+
+// TestVectorScanSnapshots_ListsUnderSustainedDirectWrites lists a namespace
+// whose stored update time a writer that bypasses the node moves on every
+// page request: the listing is read, while the strict full scan is not.
+func TestVectorScanSnapshots_ListsUnderSustainedDirectWrites(t *testing.T) {
+	ctx := tenantctx.WithSystem(context.Background())
+	newFake := func() *fakeScanVectorClient {
+		f := newFakeScanVectorClient(2500)
+		f.shuffle = rand.New(rand.NewSource(1))
+		f.mutateAt = 1
+		f.mutate = func(f *fakeScanVectorClient) { f.nsUpdated++; f.mutateAt++ }
+		return f
+	}
+	req := &qrdbtransport.ListVectorsRequest{Namespace: "ns"}
+
+	var s vectorScanSnapshots
+	all, err := s.refresh(ctx, newFake(), req)
+	require.NoError(t, err)
+	require.Len(t, all, 2500)
+	for i, v := range all {
+		require.Equal(t, uint64(i+1), v.ID, "index %d", i)
+	}
+
+	_, err = listAllVectors(ctx, newFake(), req, nil)
+	require.ErrorIs(t, err, errIncompleteVectorScan)
+}
+
 func TestVectorScanSnapshots_BeginWriteRevision(t *testing.T) {
 	var s vectorScanSnapshots
 	release := s.watch("ns")
