@@ -402,10 +402,14 @@ func (r *ToolRegistry) executeKMSKeyStatusUpdate(ctx context.Context, args map[s
 	}
 
 	// The version names what is updated, so one that cannot be read is refused.
-	ints := newIntArgReader(args)
-	version := ints.Uint64("version")
-	if err := ints.Err(); err != nil {
+	// An absent one is 0 in the request, which names every version of the key.
+	named, err := optionalVersionArg(args, "version")
+	if err != nil {
 		return nil, err
+	}
+	var version uint64
+	if named != nil {
+		version = *named
 	}
 
 	resp, err := kmsSvc.UpdateKeyStatus(ctx, &service.UpdateKeyStatusRequest{
