@@ -108,6 +108,30 @@ func (e *AppJWKSError) Unwrap() []error {
 	return []error{ErrAppJWKSInvalid, e.Cause}
 }
 
+// MTLSKeySetReadError says why a client's JWK Set could not be read from its
+// jwks_uri.
+type MTLSKeySetReadError struct {
+	Reason string
+	Cause  error
+}
+
+// Error implements the error interface.
+func (e *MTLSKeySetReadError) Error() string {
+	msg := "read jwks_uri: " + e.Reason
+	if e.Cause != nil {
+		msg += ": " + e.Cause.Error()
+	}
+	return msg
+}
+
+// Unwrap returns the coded sentinel and the cause.
+func (e *MTLSKeySetReadError) Unwrap() []error {
+	if e.Cause == nil {
+		return []error{ErrMTLSKeySetUnavailable}
+	}
+	return []error{ErrMTLSKeySetUnavailable, e.Cause}
+}
+
 // AppMetadataError marks an application register or update refused for its
 // metadata (redirect URIs, grant types, auth method, audience, fields), as
 // opposed to a failure of the store or the platform. Transports map it to a
@@ -968,6 +992,22 @@ var (
 		Code: dberrors.ErrUnauthorized,
 		Op:   "iam.oauth2.mtls.self_signed",
 		Err:  &IAMMessageError{Message: "certificate is outside its validity period"},
+	}
+
+	// ErrMTLSKeySetAddressRefused is returned when a client's jwks_uri leads to
+	// a reserved or internal address, which the server never connects to.
+	ErrMTLSKeySetAddressRefused = &dberrors.QBError{
+		Code: dberrors.ErrUnauthorized,
+		Op:   "iam.oauth2.mtls.jwks_uri",
+		Err:  &IAMMessageError{Message: "jwks_uri leads to a reserved address"},
+	}
+
+	// ErrMTLSKeySetUnavailable is the coded sentinel MTLSKeySetReadError
+	// unwraps to. It says nothing about the client's certificate.
+	ErrMTLSKeySetUnavailable = &dberrors.QBError{
+		Code: dberrors.ErrUnavailable,
+		Op:   "iam.oauth2.mtls.jwks_uri",
+		Err:  &IAMMessageError{Message: "the client's JWK Set could not be read from its jwks_uri"},
 	}
 
 	// ErrAppJWKSAndURI is returned when a client is given both jwks and

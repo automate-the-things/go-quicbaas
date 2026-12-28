@@ -40,19 +40,21 @@ const (
 // ClientCertificateVerifier decides whether a certificate is one of the
 // certificates of a self_signed_tls_client_auth client (RFC 8705 §2.2).
 type ClientCertificateVerifier struct {
-	now func() time.Time
+	now     func() time.Time
+	keySets *clientKeySets
 }
 
-// NewClientCertificateVerifier creates a ClientCertificateVerifier.
+// NewClientCertificateVerifier creates a ClientCertificateVerifier. It keeps
+// the sets it reads from a jwks_uri in memory, so callers keep one.
 func NewClientCertificateVerifier() *ClientCertificateVerifier {
-	return &ClientCertificateVerifier{now: time.Now}
+	return &ClientCertificateVerifier{now: time.Now, keySets: newClientKeySets(time.Now, nil, nil)}
 }
 
 // Verify returns nil when cert equals one of app's registered certificates and
 // is within its validity period. The certificates are those of the registered
-// jwks. A client stored with a pinned thumbprint and no set has the one
-// certificate the thumbprint names.
-func (v *ClientCertificateVerifier) Verify(_ context.Context, app *Application, cert *x509.Certificate) error {
+// jwks, or of the set read from the registered jwks_uri. A client stored with a
+// pinned thumbprint and no set has the one certificate the thumbprint names.
+func (v *ClientCertificateVerifier) Verify(ctx context.Context, app *Application, cert *x509.Certificate) error {
 	if cert == nil {
 		return ErrMTLSNoCertificate
 	}
@@ -64,6 +66,10 @@ func (v *ClientCertificateVerifier) Verify(_ context.Context, app *Application, 
 		}
 		if !slices.ContainsFunc(certs, cert.Equal) {
 			return ErrMTLSThumbprintMismatch
+		}
+	case app.JWKSURI != "":
+		if err := v.keySets.verify(ctx, app.JWKSURI, cert); err != nil {
+			return err
 		}
 	case app.MTLSCertThumbprint != "":
 		if CertThumbprintS256(cert) != app.MTLSCertThumbprint {
