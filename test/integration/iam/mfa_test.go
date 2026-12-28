@@ -188,7 +188,8 @@ func TestMFABackupCodesBeforeEnrollment(t *testing.T) {
 	assert.Equal(t, 0, status.RemainingCodes, "No remaining codes")
 }
 
-// TestMFADisableNotEnrolled tests disabling MFA when not enrolled.
+// TestMFADisableNotEnrolled tests that disabling MFA for a user who is not
+// enrolled is a no-op that succeeds.
 func TestMFADisableNotEnrolled(t *testing.T) {
 	base := setupTestCluster(t)
 	defer base.Close()
@@ -198,17 +199,20 @@ func TestMFADisableNotEnrolled(t *testing.T) {
 	tenantID, userID := setupUserForMFATests(t, cluster)
 	defer cleanupMFATests(cluster, tenantID)
 
-	// Try to disable MFA when not enrolled
-	err := cluster.deleteJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%s/mfa", tenantID, userID))
+	// The system principal is refused the tenant's data; the tenant admin acts on it.
+	admin := base.asTenantAdmin(t, tenantID)
 
-	// Should either succeed (no-op) or return error
-	// Implementation dependent - just verify it doesn't crash
-	if err != nil {
-		t.Logf("Disable MFA when not enrolled returned: %v", err)
-	}
+	err := admin.deleteJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%s/mfa", tenantID, userID))
+	require.NoError(t, err, "Disabling MFA that is not enrolled should succeed")
+
+	var status MFAStatusResponse
+	err = admin.getJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%s/mfa", tenantID, userID), &status)
+	require.NoError(t, err, "Should get MFA status")
+	assert.False(t, status.Enabled, "MFA should not be enabled")
+	assert.Empty(t, status.Method, "Method should be empty")
 }
 
-// TestMFAInvalidMethod tests enrollment with invalid method.
+// TestMFAInvalidMethod tests that enrollment with an unknown method is refused.
 func TestMFAInvalidMethod(t *testing.T) {
 	base := setupTestCluster(t)
 	defer base.Close()
@@ -224,14 +228,16 @@ func TestMFAInvalidMethod(t *testing.T) {
 
 	var enrollment MFAEnrollmentResponse
 	err := cluster.postJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%s/mfa/enroll", tenantID, userID), enrollReq, &enrollment)
+	require.Error(t, err, "An unknown MFA method should be refused")
 
-	// Should fail with invalid method
-	if err == nil && enrollment.EnrollmentID != "" {
-		t.Log("Server accepted invalid method - may default to TOTP")
-	}
+	// The message tells this refusal from a 403 for a missing permission.
+	assert.Contains(t, err.Error(), "HTTP 403")
+	assert.Contains(t, err.Error(), "only TOTP method is currently supported")
+	assert.Empty(t, enrollment.EnrollmentID, "No enrollment should be created")
 }
 
-// TestMFAStatusNonExistentUser tests getting MFA status for non-existent user.
+// TestMFAStatusNonExistentUser tests getting MFA status for a user that cannot
+// exist: user ids are decimal numbers, so the id is refused as malformed.
 func TestMFAStatusNonExistentUser(t *testing.T) {
 	base := setupTestCluster(t)
 	defer base.Close()
@@ -241,18 +247,18 @@ func TestMFAStatusNonExistentUser(t *testing.T) {
 	tenantID := sharedMFATenantID(t, cluster)
 	defer cleanupMFATests(cluster, tenantID)
 
-	var status MFAStatusResponse
-	err := cluster.getJSON(fmt.Sprintf("/api/v1/tenants/%s/users/nonexistent-user/mfa", tenantID), &status)
+	// The system principal is refused the tenant's data; the tenant admin reads it.
+	admin := base.asTenantAdmin(t, tenantID)
 
-	// Either returns error (user not found) or default disabled status
-	if err != nil {
-		t.Log("Server returned error for non-existent user (expected)")
-	} else {
-		assert.False(t, status.Enabled, "MFA should not be enabled for non-existent user")
-	}
+	var status MFAStatusResponse
+	err := admin.getJSON(fmt.Sprintf("/api/v1/tenants/%s/users/nonexistent-user/mfa", tenantID), &status)
+	require.Error(t, err, "A malformed user id should be refused")
+	assert.Contains(t, err.Error(), "HTTP 400")
+	assert.Contains(t, err.Error(), "invalid user id")
 }
 
-// TestMFAEnrollmentMultipleAttempts tests that multiple enrollments don't conflict.
+// TestMFAEnrollmentMultipleAttempts tests that a second enrollment replaces the
+// first one, which is then no longer pending.
 func TestMFAEnrollmentMultipleAttempts(t *testing.T) {
 	base := setupTestCluster(t)
 	defer base.Close()
@@ -271,17 +277,29 @@ func TestMFAEnrollmentMultipleAttempts(t *testing.T) {
 	err := cluster.postJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%s/mfa/enroll", tenantID, userID), enrollReq, &enrollment1)
 	require.NoError(t, err)
 
-	// Start second enrollment (should either fail or replace first)
+	// The second enrollment replaces the first
 	var enrollment2 MFAEnrollmentResponse
 	err = cluster.postJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%s/mfa/enroll", tenantID, userID), enrollReq, &enrollment2)
+	require.NoError(t, err, "Should begin a second enrollment")
 
-	if err != nil {
-		// Expected if concurrent enrollments not allowed
-		t.Logf("Second enrollment attempt returned: %v", err)
-	} else {
-		// If allowed, should have different ID
-		assert.NotEmpty(t, enrollment2.EnrollmentID)
-	}
+	assert.NotEmpty(t, enrollment2.EnrollmentID, "EnrollmentID should not be empty")
+	assert.NotEqual(t, enrollment1.EnrollmentID, enrollment2.EnrollmentID, "The second enrollment should have its own ID")
+	assert.NotEmpty(t, enrollment2.Secret, "Secret should not be empty")
+	// Compared as a bool so that a failure prints no secret.
+	assert.False(t, enrollment1.Secret == enrollment2.Secret, "The second enrollment should have its own secret")
+
+	// The system principal is refused the tenant's data; the tenant admin acts on it.
+	admin := base.asTenantAdmin(t, tenantID)
+
+	// The replaced enrollment is gone
+	err = admin.deleteJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%s/mfa/enroll/%s", tenantID, userID, enrollment1.EnrollmentID))
+	require.Error(t, err, "The replaced enrollment should not be pending")
+	assert.Contains(t, err.Error(), "HTTP 404")
+	assert.Contains(t, err.Error(), "MFA enrollment not found")
+
+	// The second enrollment is the pending one
+	err = admin.deleteJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%s/mfa/enroll/%s", tenantID, userID, enrollment2.EnrollmentID))
+	require.NoError(t, err, "Should cancel the second enrollment")
 }
 
 // TestMFAEndpointPaths tests that all MFA endpoint paths are valid.

@@ -1,496 +1,90 @@
 # QuicBaaS Examples
 
-This directory contains comprehensive examples demonstrating QuicBaaS's Phase 2 features: MVCC transactions, real-time watches, and memory mode usage.
+> **Status: NORMATIVE** · Last verified: 2026-12-23
 
-## Overview
+Runnable programs that call a QuicBaaS server through the Go SDK, plus a
+cluster config file and two orchestration workflows.
 
-All examples are runnable, well-documented, and demonstrate real-world usage patterns. Each example includes:
-- Clear explanations of concepts
-- Step-by-step demonstrations
-- Proper error handling
-- Resource cleanup
-- Key takeaways
+## Before you run them
 
-## Directory Structure
-
-```
-examples/
-├── mvcc/              # MVCC Transaction Examples
-│   ├── basic/         # Basic transaction usage
-│   ├── concurrent/    # Concurrent transaction handling
-│   └── isolation/     # Snapshot isolation demonstration
-├── watch/             # Watch/Event Examples
-│   ├── simple/        # Simple watch usage
-│   ├── prefix/        # Prefix watching
-│   └── filtering/     # Event filtering patterns
-└── memory/            # Memory Mode Examples
-    ├── simple/        # Basic memory mode usage
-    ├── caching/       # Cache layer pattern
-    └── testing/       # Testing patterns
-```
-
-## MVCC Examples
-
-### 1. Basic Transaction (`mvcc/basic`)
-
-Demonstrates fundamental transaction concepts:
-- Beginning and committing transactions
-- Atomic all-or-nothing semantics
-- Rollback operations
-- Transaction isolation
-
-**Key Features:**
-- Multiple operations in a single transaction
-- Automatic rollback on error
-- Change visibility after commit
-
-**Run:**
-```bash
-go run examples/mvcc/basic/main.go
-```
-
-**Concepts Demonstrated:**
-- Transaction lifecycle
-- ACID properties
-- Error handling in transactions
-
-### 2. Concurrent Transactions (`mvcc/concurrent`)
-
-Shows how multiple transactions execute concurrently:
-- Parallel transaction execution
-- Snapshot isolation between transactions
-- No read-write blocking
-- Conflict detection
-
-**Key Features:**
-- Multiple goroutines running transactions
-- Bank transfer simulation
-- Performance under concurrency
-- Transaction coordination
-
-**Run:**
-```bash
-go run examples/mvcc/concurrent/main.go
-```
-
-**Concepts Demonstrated:**
-- Concurrent transaction safety
-- Snapshot isolation guarantees
-- Write-write conflict handling
-
-### 3. Snapshot Isolation (`mvcc/isolation`)
-
-Deep dive into MVCC's snapshot isolation:
-- Point-in-time consistent views
-- Transaction independence
-- Read stability guarantees
-- Write conflict detection
-
-**Key Features:**
-- Demonstrates isolation levels
-- Shows snapshot consistency
-- Illustrates conflict scenarios
-- New transaction visibility
-
-**Run:**
-```bash
-go run examples/mvcc/isolation/main.go
-```
-
-**Concepts Demonstrated:**
-- Snapshot isolation semantics
-- Read consistency within transactions
-- Visibility of committed changes
-
-## Watch Examples
-
-### 4. Simple Watch (`watch/simple`)
-
-Basic real-time change notification:
-- Creating watches
-- Receiving PUT and DELETE events
-- Asynchronous event processing
-- Resource cleanup
-
-**Key Features:**
-- Product inventory monitoring
-- Real-time event delivery
-- Event type handling
-- Context-based cancellation
-
-**Run:**
-```bash
-go run examples/watch/simple/main.go
-```
-
-**Concepts Demonstrated:**
-- Watch lifecycle
-- Event types (PUT/DELETE)
-- Async event processing
-
-### 5. Prefix Watching (`watch/prefix`)
-
-Namespace-based monitoring:
-- Prefix-based event filtering
-- Multiple concurrent watches
-- Namespace isolation
-- Hierarchical data monitoring
-
-**Key Features:**
-- Project-based task monitoring
-- Multiple watch instances
-- Prefix matching
-- Filtered event delivery
-
-**Run:**
-```bash
-go run examples/watch/prefix/main.go
-```
-
-**Concepts Demonstrated:**
-- Prefix watch patterns
-- Multi-tenant monitoring
-- Namespace isolation
-
-### 6. Event Filtering (`watch/filtering`)
-
-Advanced event processing:
-- Application-level filtering
-- Custom event routing
-- Selective event handling
-- Event-driven workflows
-
-**Key Features:**
-- Order status monitoring
-- Priority-based routing
-- Custom filter logic
-- Multiple event handlers
-
-**Run:**
-```bash
-go run examples/watch/filtering/main.go
-```
-
-**Concepts Demonstrated:**
-- Event filtering strategies
-- Custom event routing
-- Workflow orchestration
-
-## Memory Mode Examples
-
-### 7. Simple Memory Mode (`memory/simple`)
-
-Pure in-memory database operations:
-- Fast memory-only operations
-- No disk I/O overhead
-- CRUD operations
-- Snapshot and restore
-
-**Key Features:**
-- Automatic ID generation
-- Full CRUD support
-- Performance benchmarks
-- Snapshot capabilities
-
-**Run:**
-```bash
-go run examples/memory/simple/main.go
-```
-
-**Concepts Demonstrated:**
-- Memory mode basics
-- Performance characteristics
-- Snapshot/restore functionality
-
-### 8. Caching Pattern (`memory/caching`)
-
-Using memory mode as a cache layer:
-- Read-through caching
-- Write-through caching
-- Cache invalidation
-- TTL simulation
-- Performance metrics
-
-**Key Features:**
-- Backend simulation
-- Cache statistics
-- TTL-based expiration
-- Performance comparison
-
-**Run:**
-```bash
-go run examples/memory/caching/main.go
-```
-
-**Concepts Demonstrated:**
-- Cache layer patterns
-- Read-through/write-through
-- Cache metrics and monitoring
-
-### 9. Testing Pattern (`memory/testing`)
-
-Unit testing with memory mode:
-- Fast, isolated tests
-- Transaction testing
-- Concurrency testing
-- Table-driven tests
-- Benchmarks
-
-**Key Features:**
-- No test data pollution
-- Zero cleanup overhead
-- Concurrent operation tests
-- Performance benchmarks
-
-**Run:**
-```bash
-go test -v examples/memory/testing/
-```
-
-**Run Benchmarks:**
-```bash
-go test -bench=. examples/memory/testing/
-```
-
-**Concepts Demonstrated:**
-- Test isolation
-- Fast test execution
-- Concurrent test patterns
-- Benchmark strategies
-
-## Common Patterns
-
-### Entity Types
-
-Examples use consistent entity types for clarity:
-
-```go
-// User: Basic entity with ID, name, email
-type User struct {
-    ID    uint64 `json:"id"`
-    Name  string `json:"name"`
-    Email string `json:"email"`
-}
-
-// Product: Inventory item with price and stock
-type Product struct {
-    ID    uint64  `json:"id"`
-    Name  string  `json:"name"`
-    Price float64 `json:"price"`
-    Stock int     `json:"stock"`
-}
-
-// Task: Project task with status and assignee
-type Task struct {
-    ID        uint64 `json:"id"`
-    ProjectID string `json:"project_id"`
-    Title     string `json:"title"`
-    Status    string `json:"status"`
-}
-```
-
-All entities implement the `KeyValueEntity` interface:
-```go
-type KeyValueEntity interface {
-    GetID() uint64
-    SetID(id uint64)
-}
-```
-
-### Error Handling
-
-All examples demonstrate proper error handling:
-
-```go
-// Check errors immediately
-db, err := memory.Open[*User]()
-if err != nil {
-    log.Fatal(err)
-}
-defer db.Close()
-
-// Transaction error handling with rollback
-tx, err := db.BeginTx(ctx)
-if err != nil {
-    return err
-}
-
-if err := tx.Put(key, value); err != nil {
-    tx.Rollback()
-    return err
-}
-
-if err := tx.Commit(); err != nil {
-    return err
-}
-```
-
-### Resource Cleanup
-
-All examples include proper cleanup:
-
-```go
-// Database cleanup
-db, err := memory.Open[*User]()
-if err != nil {
-    log.Fatal(err)
-}
-defer db.Close()  // Always close
-
-// Context cleanup
-ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-defer cancel()  // Always cancel
-
-// Transaction cleanup
-tx, err := db.BeginTx(ctx)
-if err != nil {
-    return err
-}
-defer tx.Rollback()  // Safe to call after commit
-```
-
-## Building and Running
-
-### Run Individual Examples
+Every program here is a client. It needs a running server that is
+initialized and unsealed (see [docs/bootstrap/](../docs/bootstrap/) and
+[docs/barrier/](../docs/barrier/)). For example:
 
 ```bash
-# MVCC examples
-go run examples/mvcc/basic/main.go
-go run examples/mvcc/concurrent/main.go
-go run examples/mvcc/isolation/main.go
-
-# Watch examples
-go run examples/watch/simple/main.go
-go run examples/watch/prefix/main.go
-go run examples/watch/filtering/main.go
-
-# Memory examples
-go run examples/memory/simple/main.go
-go run examples/memory/caching/main.go
+make build
+./bin/quicbaasd start --grpc-port 9443 --http-port 8443 --data-dir ./data
 ```
 
-### Run Tests
+The examples' built-in addresses do not match the server's ports, so always
+pass `-address`.
+
+## SDK examples
+
+Run each from the repository root:
 
 ```bash
-# Run all tests
-go test -v examples/memory/testing/
-
-# Run specific test
-go test -v examples/memory/testing/ -run TestBasicCRUD
-
-# Run benchmarks
-go test -bench=. examples/memory/testing/
-
-# Run with race detector
-go test -race examples/memory/testing/
+go run ./examples/client/kms -address localhost:9443
+go run ./examples/client/kms -transport rest -address http://localhost:8443
 ```
 
-### Build Binaries
+| Example | What it calls |
+|---------|---------------|
+| [client/abac](client/abac/main.go) | ABAC policies and permission checks |
+| [client/auth](client/auth/main.go) | Authentication |
+| [client/backup](client/backup/main.go) | Backup and restore |
+| [client/embedding](client/embedding/main.go) | Embedding generation |
+| [client/iam](client/iam/main.go) | IAM |
+| [client/kms](client/kms/main.go) | Key management and crypto |
+| [client/lease](client/lease/main.go) | Leases |
+| [client/registry](client/registry/main.go) | Service registry: register an instance under a lease, resolve it, watch it |
+| [client/secrets](client/secrets/main.go) | Secrets |
+| [timeseries](timeseries/main.go) | Time series |
+| [vector](vector/main.go) | Vector search |
+
+Flags shared by these examples:
+
+| Flag | Default | Meaning |
+|------|---------|---------|
+| `-transport` | `grpc` | `grpc`, `rest` or `quic` |
+| `-address` | `localhost:50051` | Server address; for `rest` use `http://host:port` |
+| `-service` | `payments` | Service name to register under (`client/registry` only) |
+
+The server does not serve QUIC, so `-transport quic` has nothing to connect
+to. See [docs/README.md](../docs/README.md).
+
+## MCP example
+
+[client/mcp](client/mcp/main.go) calls the MCP server as an AI agent would.
 
 ```bash
-# Build all examples
-go build -o bin/mvcc-basic examples/mvcc/basic/main.go
-go build -o bin/mvcc-concurrent examples/mvcc/concurrent/main.go
-go build -o bin/mvcc-isolation examples/mvcc/isolation/main.go
-go build -o bin/watch-simple examples/watch/simple/main.go
-go build -o bin/watch-prefix examples/watch/prefix/main.go
-go build -o bin/watch-filtering examples/watch/filtering/main.go
-go build -o bin/memory-simple examples/memory/simple/main.go
-go build -o bin/memory-caching examples/memory/caching/main.go
+go run ./examples/client/mcp -address http://localhost:11443 -token "$TOKEN"
 ```
 
-## Use Cases
+| Flag | Default | Meaning |
+|------|---------|---------|
+| `-address` | `http://localhost:8888` | MCP server address; the server's default MCP port is 11443 |
+| `-token` | none | Access token |
+| `-verbose` | `false` | Verbose output |
 
-### When to Use MVCC Transactions
+## Cluster config
 
-- Multiple related operations must succeed or fail together
-- Need ACID guarantees
-- Concurrent access to shared data
-- Complex business logic requiring consistency
-- Financial transactions
-- Multi-step workflows
+[cluster-multicast-psk.yaml](cluster-multicast-psk.yaml) is a config file for
+a cluster whose nodes find each other by multicast (group `239.255.77.77`,
+port `63777`) and authenticate discovery with a pre-shared key. Pass it to
+`quicbaasd` with `--config`.
 
-### When to Use Watches
+## Orchestration workflows
 
-- Real-time UI updates
-- Cache invalidation
-- Event-driven architectures
-- Microservices coordination
-- Monitoring and auditing
-- Reactive systems
-- Pub/sub patterns
+[orchestration/](orchestration/README.md) holds two workflows that the
+orchestration engine runs with coding agents on a local Ollama. Each folder has
+a `workflow-template.yaml`, a `run.sh` and the `output/` of one run:
 
-### When to Use Memory Mode
+- [orchestration/tictactoe](orchestration/tictactoe/README.md): a tic-tac-toe game in Go with a web front end
+- [orchestration/calculator](orchestration/calculator/README.md): a calculator web app in JavaScript
 
-- Unit testing (fast, isolated)
-- Development and prototyping
-- Session storage
-- Temporary caching
-- High-performance read workloads
-- CI/CD test environments
-- In-memory analytics
+## More
 
-## Performance Characteristics
-
-### Memory Mode
-- **Latency**: ~1-5 µs per operation
-- **Throughput**: 200K-500K ops/sec
-- **Memory**: ~100-200 bytes per entity
-- **Zero disk I/O**: All operations in RAM
-
-### MVCC Transactions
-- **Overhead**: ~50-100 µs per transaction
-- **Isolation**: Snapshot isolation (SI)
-- **Conflicts**: Detected at commit time
-- **Scalability**: High concurrent transaction support
-
-### Watches
-- **Latency**: ~150-300 ns notification overhead
-- **Memory**: ~152 bytes per watch
-- **Throughput**: Minimal impact (<5%) on writes
-- **Scalability**: 256-way sharded for low contention
-
-## Best Practices
-
-### Transaction Best Practices
-
-1. **Keep transactions short**: Long transactions increase conflict probability
-2. **Handle conflicts gracefully**: Implement retry logic
-3. **Use context for timeouts**: Prevent hanging transactions
-4. **Rollback on errors**: Always rollback failed transactions
-5. **Avoid nested transactions**: Not currently supported
-
-### Watch Best Practices
-
-1. **Use prefix watches for namespaces**: More efficient than many exact watches
-2. **Process events asynchronously**: Don't block the watch goroutine
-3. **Handle slow consumers**: Implement buffering or dropping
-4. **Cancel watches properly**: Use context cancellation
-5. **Filter at application level**: Reduce unnecessary processing
-
-### Memory Mode Best Practices
-
-1. **Perfect for testing**: Fast, isolated, no cleanup
-2. **Monitor memory usage**: No persistence means data in RAM
-3. **Use snapshots for backups**: Periodic snapshot for safety
-4. **Consider TTL for caching**: Implement expiration logic
-5. **Benchmark your workload**: Measure actual performance
-
-## Next Steps
-
-1. **Read the Documentation**: See `docs/` for detailed API documentation
-2. **Try the Examples**: Run each example to see features in action
-3. **Explore the Tests**: Review test files for more usage patterns
-4. **Check Benchmarks**: Run benchmarks to understand performance
-5. **Build Your Application**: Use these patterns in your own code
-
-## Support
-
-- **Documentation**: `/docs` directory
-- **Source Code**: `/pkg` directory
-- **Issues**: GitHub Issues
-- **Benchmarks**: See `*_bench_test.go` files
-
-## License
-
-See LICENSE file in the root directory.
+- [QUICKSTART.md](QUICKSTART.md)
+- [Go SDK documentation](../docs/go-sdk/)
+- [Documentation index](../docs/README.md)
