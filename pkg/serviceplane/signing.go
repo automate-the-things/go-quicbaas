@@ -94,13 +94,8 @@ func (k Keyring) Verify(sm *SignedManifest) (*Manifest, error) {
 		return nil, &SignatureError{KeyID: sm.KeyID, Reason: "signature mismatch"}
 	}
 	var m Manifest
-	dec := json.NewDecoder(bytes.NewReader(sm.Payload))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&m); err != nil {
-		return nil, &ManifestError{Field: "manifest", Reason: "does not decode: " + err.Error()}
-	}
-	if !errors.Is(dec.Decode(&struct{}{}), io.EOF) {
-		return nil, &ManifestError{Field: "manifest", Reason: "trailing data after the manifest"}
+	if err := decodeStrict(sm.Payload, &m, "manifest", manifestRefusal); err != nil {
+		return nil, err
 	}
 	if err := refuseNullPerNode(sm.Payload); err != nil {
 		return nil, err
@@ -112,6 +107,31 @@ func (k Keyring) Verify(sm *SignedManifest) (*Manifest, error) {
 		return nil, err
 	}
 	return &m, nil
+}
+
+// decodeStrict decodes payload, the JSON of the object called name, into v.
+// An unknown field and data after the object are refused with the error
+// refuse makes of name and the reason.
+func decodeStrict(payload []byte, v any, name string, refuse func(field, reason string) error) error {
+	dec := json.NewDecoder(bytes.NewReader(payload))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(v); err != nil {
+		return refuse(name, "does not decode: "+err.Error())
+	}
+	if !errors.Is(dec.Decode(&struct{}{}), io.EOF) {
+		return refuse(name, "trailing data after the "+name)
+	}
+	return nil
+}
+
+// manifestRefusal is a ManifestError as decodeStrict's refusal.
+func manifestRefusal(field, reason string) error {
+	return &ManifestError{Field: field, Reason: reason}
+}
+
+// releaseRefusal is a ReleaseError as decodeStrict's refusal.
+func releaseRefusal(field, reason string) error {
+	return &ReleaseError{Field: field, Reason: reason}
 }
 
 func digestFor(pub crypto.PublicKey, msg []byte) ([]byte, crypto.SignerOpts, error) {
