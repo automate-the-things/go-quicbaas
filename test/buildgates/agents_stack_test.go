@@ -321,3 +321,20 @@ func TestAgentsStackIsReachedOverHTTPS(t *testing.T) {
 		}
 	}
 }
+
+
+// TestAgentsSuiteSignsInAsTheFixtureAdmin pins the files the suite signs in
+// with. It runs on the host, where the helpers' default, the container path
+// /etc/quicbaas/certs/admin.crt, does not exist: the recipe gives it the
+// fixture administrator the node configuration names, as issued on the host.
+func TestAgentsSuiteSignsInAsTheFixtureAdmin(t *testing.T) {
+	recipe := agentsRecipe(t)
+	for name, want := range map[string]string{
+		"QUICBAAS_TEST_PIV_CERT": "$$PWD/test/integration/certs/admin.crt",
+		"QUICBAAS_TEST_PIV_KEY":  "$$PWD/test/integration/certs/admin.key",
+	} {
+		if v := recipeValue(recipe, name); v != want {
+			t.Errorf("the %s recipe gives the suite %s=%q, want the fixture admin's %s", agentsTarget, name, v, want)
+		}
+	}
+}
