@@ -16,6 +16,12 @@ package kms
 import (
 	"context"
 	"errors"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"path/filepath"
+	"reflect"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -609,9 +615,6 @@ func TestBackendRegistry_DefaultConfig(t *testing.T) {
 	if regConfig.HealthCheckInterval != 30*time.Second {
 		t.Errorf("Expected 30s health check interval, got %v", regConfig.HealthCheckInterval)
 	}
-	if regConfig.RecoveryThreshold != 2 {
-		t.Errorf("Expected recovery threshold 2, got %d", regConfig.RecoveryThreshold)
-	}
 	if regConfig.UnhealthyThreshold != 3 {
 		t.Errorf("Expected unhealthy threshold 3, got %d", regConfig.UnhealthyThreshold)
 	}
@@ -620,11 +623,101 @@ func TestBackendRegistry_DefaultConfig(t *testing.T) {
 	}
 }
 
+// packageSyntax parses the non-test files of this package.
+func packageSyntax(t *testing.T) []*ast.File {
+	t.Helper()
+
+	names, err := filepath.Glob("*.go")
+	require.NoError(t, err)
+
+	fset := token.NewFileSet()
+	var files []*ast.File
+	for _, name := range names {
+		if strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		file, err := parser.ParseFile(fset, name, nil, parser.SkipObjectResolution)
+		require.NoError(t, err)
+		files = append(files, file)
+	}
+	require.NotEmpty(t, files)
+	return files
+}
+
+// fieldsRead returns the names the package reads through a selector (x.Name).
+// A name that is only assigned, or only set in a composite literal, is not read.
+func fieldsRead(files []*ast.File) map[string]bool {
+	read := make(map[string]bool)
+	for _, file := range files {
+		assigned := make(map[ast.Node]bool)
+		ast.Inspect(file, func(n ast.Node) bool {
+			switch n := n.(type) {
+			case *ast.AssignStmt:
+				for _, lhs := range n.Lhs {
+					assigned[lhs] = true
+				}
+			case *ast.SelectorExpr:
+				if !assigned[n] {
+					read[n.Sel.Name] = true
+				}
+			}
+			return true
+		})
+	}
+	return read
+}
+
+// requireFieldsRead fails for each field of the struct type that no code of
+// the package reads: a setting nobody reads promises behavior that is not there.
+func requireFieldsRead(t *testing.T, structType reflect.Type) {
+	t.Helper()
+
+	read := fieldsRead(packageSyntax(t))
+	for i := range structType.NumField() {
+		name := structType.Field(i).Name
+		assert.True(t, read[name], "%s.%s is never read", structType.Name(), name)
+	}
+}
+
+func TestBackendRegistry_EveryFieldIsRead(t *testing.T) {
+	requireFieldsRead(t, reflect.TypeFor[RegistryConfig]())
+	requireFieldsRead(t, reflect.TypeFor[BackendRegistry]())
+}
+
+// TestBackendRegistry_EveryCounterIsCounted: a counter the registry reports is
+// also incremented, so that no statistic is always zero.
+func TestBackendRegistry_EveryCounterIsCounted(t *testing.T) {
+	counted := make(map[string]bool)
+	for _, file := range packageSyntax(t) {
+		ast.Inspect(file, func(n ast.Node) bool {
+			call, ok := n.(*ast.CallExpr)
+			if !ok {
+				return true
+			}
+			method, ok := call.Fun.(*ast.SelectorExpr)
+			if !ok || method.Sel.Name != "Add" {
+				return true
+			}
+			if counter, ok := method.X.(*ast.SelectorExpr); ok {
+				counted[counter.Sel.Name] = true
+			}
+			return true
+		})
+	}
+
+	registryType := reflect.TypeFor[BackendRegistry]()
+	for i := range registryType.NumField() {
+		field := registryType.Field(i)
+		if field.Type == reflect.TypeFor[atomic.Uint64]() {
+			assert.True(t, counted[field.Name], "%s is never incremented", field.Name)
+		}
+	}
+}
+
 func TestBackendRegistry_HealthCheckWorker(t *testing.T) {
 	regConfig := DefaultRegistryConfig()
 	regConfig.HealthCheckInterval = 50 * time.Millisecond
 	regConfig.UnhealthyThreshold = 1
-	regConfig.RecoveryThreshold = 1
 
 	registry := NewBackendRegistry(regConfig)
 	defer registry.Close()
@@ -2630,8 +2723,6 @@ func TestRegistry_Coverage_DefaultRegistryConfigValues(t *testing.T) {
 	assert.Equal(t, 30*time.Second, cfg.HealthCheckInterval)
 	assert.Equal(t, 5*time.Second, cfg.HealthCheckTimeout)
 	assert.Equal(t, 3, cfg.UnhealthyThreshold)
-	assert.Equal(t, 2, cfg.RecoveryThreshold)
-	assert.True(t, cfg.EnableFailover)
 	assert.Nil(t, cfg.Logger)
 }
 
