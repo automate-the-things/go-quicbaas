@@ -22,6 +22,11 @@ services:
       secrets:
         - gomodauth
     environment:
+      # The seal settings of docker-compose.yml and quicbaas-agents.yaml: the
+      # barrier strategy is detected from the data directory, which
+      # node-entrypoint.sh initialises with a passphrase.
+      - QUICBAAS_SEAL_ENABLED=true
+      - QUICBAAS_SEAL_STRATEGY=auto
       # Read by node-entrypoint.sh, which initialises an empty data directory
       # with it and removes it from the daemon's environment. The make target
       # sets it once, for this and for its unseal over the API.
