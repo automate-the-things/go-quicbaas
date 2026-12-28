@@ -296,26 +296,6 @@ Both are set when the tenant is created (`engine_quotas` and
 - gRPC: `TenantBarrier.UpdateQuotas` and `UpdateEntitlements`
 - MCP: `qrdb_tenant_update_quotas` and `qrdb_tenant_update_entitlements`
 
-### The user limit of a tenant
-
-`TenantSettings.MaxUsers` (`max_users`) is a second limit, separate from the
-engine quota `Quotas.MaxUsers`. QuicBaaS IAM enforces it in
-`DefaultTenantManager.CheckQuota`, which counts the tenant's users in the user
-store. No usage counter is kept.
-
-- Every path that creates a user through `pkg/iam` checks it: a create, an
-  invite, a batch import, self-registration, a first federated sign-in, and
-  the record of a fleet node or workload principal. A create over the limit
-  gets the same resource-exhausted error as the policy and app quotas.
-- Every user record counts, whatever its lifecycle state.
-- Zero means no limit.
-- A limit below the present count refuses new users and removes none.
-- The check and the write are one step within a server process. Two server
-  processes that create users in one tenant at the same moment can each take
-  the last place: the engine has no create that is conditional on the count.
-- A user created through the engine's own user service, not through
-  `pkg/iam`, is held only to the engine quota.
-
 ## Tenant Enable-Encryption
 
 A barrier in the `none` state is migrated to an encrypted one with the calls

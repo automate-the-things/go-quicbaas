@@ -32,7 +32,7 @@ requires at least one of them.
 | Flag | Default | Description |
 |---|---|---|
 | `--name` | — | Display name |
-| `--max-users` | `0` on `create` | Maximum number of users, `0` for unlimited. Creating a user over the [limit](engineering.md#the-user-limit-of-a-tenant) is refused with a `resource_exhausted` error that reads `quota exceeded for users: limit=…, current=…` |
+| `--max-users` | `0` on `create` | Maximum number of users, `0` for unlimited. Recorded in the tenant's settings; creating a user does not check it |
 | `--mfa-required` | `false` | Records in the tenant's settings that MFA is required for all users |
 
 `create` has no isolation flag: its tenants share the system barrier
