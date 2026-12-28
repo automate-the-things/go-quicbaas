@@ -37,8 +37,8 @@ const (
 	// and matches by Subject DN or SAN dNSName (RFC 8705 §2.1).
 	AuthMethodTLSClientAuth = "tls_client_auth"
 
-	// AuthMethodSelfSignedTLSClientAuth validates by pinned SHA-256 cert thumbprint
-	// without requiring a PKI chain (RFC 8705 §2.2).
+	// AuthMethodSelfSignedTLSClientAuth validates by the certificates the client
+	// has registered, without requiring a PKI chain (RFC 8705 §2.2).
 	AuthMethodSelfSignedTLSClientAuth = "self_signed_tls_client_auth"
 )
 
@@ -173,19 +173,22 @@ func (a *pkiClientAuth) matchesClient(cert *x509.Certificate, app *Application) 
 	return false
 }
 
-// selfSignedClientAuth authenticates clients by comparing the SHA-256 cert
-// thumbprint to the value pinned at registration (RFC 8705 §2.2).
-// No PKI chain validation is performed; the thumbprint alone is the binding.
+// selfSignedClientAuth authenticates clients by the certificates they have
+// registered (RFC 8705 §2.2). No PKI chain validation is performed; being one
+// of the registered certificates is the binding.
 type selfSignedClientAuth struct {
-	storage AppStorage
+	storage      AppStorage
+	certificates *ClientCertificateVerifier
 }
 
-// NewSelfSignedClientAuth creates a thumbprint-based client authenticator.
+// NewSelfSignedClientAuth creates an authenticator for clients of the method
+// self_signed_tls_client_auth.
 func NewSelfSignedClientAuth(storage AppStorage) MTLSClientAuthenticator {
-	return &selfSignedClientAuth{storage: storage}
+	return &selfSignedClientAuth{storage: storage, certificates: NewClientCertificateVerifier()}
 }
 
-// AuthenticateClient verifies the cert thumbprint against the pinned value.
+// AuthenticateClient verifies that cert is one of the client's certificates
+// and is within its validity period.
 func (a *selfSignedClientAuth) AuthenticateClient(ctx context.Context, cert *x509.Certificate, clientID string) (*Application, error) {
 	if cert == nil {
 		return nil, ErrMTLSNoCertificate
@@ -205,13 +208,8 @@ func (a *selfSignedClientAuth) AuthenticateClient(ctx context.Context, cert *x50
 		return nil, ErrMTLSAuthMethodMismatch
 	}
 
-	if app.MTLSCertThumbprint == "" {
-		return nil, ErrMTLSThumbprintNotPinned
-	}
-
-	thumbprint := CertThumbprintS256(cert)
-	if thumbprint != app.MTLSCertThumbprint {
-		return nil, ErrMTLSThumbprintMismatch
+	if err := a.certificates.Verify(ctx, app, cert); err != nil {
+		return nil, err
 	}
 
 	return app, nil

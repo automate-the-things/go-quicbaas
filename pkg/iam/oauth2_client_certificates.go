@@ -1,0 +1,240 @@
+// Copyright (c) 2025 Automate The Things, LLC
+//
+// This file is part of go-quicbaas.
+//
+// go-quicbaas is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+package iam
+
+import (
+	"context"
+	"crypto/x509"
+	"encoding/json"
+	"net/url"
+	"slices"
+	"time"
+
+	"github.com/go-jose/go-jose/v4"
+)
+
+const (
+	// clientKeySetMaxBytes bounds a client's JWK Set, registered or fetched.
+	clientKeySetMaxBytes = 64 << 10
+
+	// clientKeySetURIMaxLength bounds a registered jwks_uri.
+	clientKeySetURIMaxLength = 2048
+)
+
+// Audit actions of a client's certificates.
+const (
+	auditActionClientCertificatesSet     = "client_certificates_set"
+	auditActionClientCertificatesChanged = "client_certificates_changed"
+)
+
+// ClientCertificateVerifier decides whether a certificate is one of the
+// certificates of a self_signed_tls_client_auth client (RFC 8705 §2.2).
+type ClientCertificateVerifier struct {
+	now func() time.Time
+}
+
+// NewClientCertificateVerifier creates a ClientCertificateVerifier.
+func NewClientCertificateVerifier() *ClientCertificateVerifier {
+	return &ClientCertificateVerifier{now: time.Now}
+}
+
+// Verify returns nil when cert equals one of app's registered certificates and
+// is within its validity period. The certificates are those of the registered
+// jwks. A client stored with a pinned thumbprint and no set has the one
+// certificate the thumbprint names.
+func (v *ClientCertificateVerifier) Verify(_ context.Context, app *Application, cert *x509.Certificate) error {
+	if cert == nil {
+		return ErrMTLSNoCertificate
+	}
+	switch {
+	case app.JWKS != "":
+		certs, err := registeredKeySetCertificates(app.JWKS)
+		if err != nil {
+			return err
+		}
+		if !slices.ContainsFunc(certs, cert.Equal) {
+			return ErrMTLSThumbprintMismatch
+		}
+	case app.MTLSCertThumbprint != "":
+		if CertThumbprintS256(cert) != app.MTLSCertThumbprint {
+			return ErrMTLSThumbprintMismatch
+		}
+	default:
+		return ErrMTLSThumbprintNotPinned
+	}
+	if now := v.now(); now.Before(cert.NotBefore) || now.After(cert.NotAfter) {
+		return ErrMTLSCertOutsideValidity
+	}
+	return nil
+}
+
+// registeredKeySetCertificates returns the certificate of each key of a
+// registered jwks. A key without a certificate could never let the client in,
+// so the whole set is refused for it.
+func registeredKeySetCertificates(jwks string) ([]*x509.Certificate, error) {
+	keys, err := decodeKeySet([]byte(jwks))
+	if err != nil {
+		return nil, err
+	}
+	certs := make([]*x509.Certificate, 0, len(keys))
+	for _, raw := range keys {
+		cert, err := keyCertificate(raw)
+		if err != nil {
+			return nil, err
+		}
+		certs = append(certs, cert)
+	}
+	return certs, nil
+}
+
+// decodeKeySet splits a JWK Set into its keys, of which there is at least one.
+func decodeKeySet(raw []byte) ([]json.RawMessage, error) {
+	if len(raw) > clientKeySetMaxBytes {
+		return nil, &AppJWKSError{Reason: "the set is too large"}
+	}
+	var set struct {
+		Keys []json.RawMessage `json:"keys"`
+	}
+	if err := json.Unmarshal(raw, &set); err != nil {
+		return nil, &AppJWKSError{Reason: "not a JWK Set", Cause: err}
+	}
+	if len(set.Keys) == 0 {
+		return nil, &AppJWKSError{Reason: "the set has no keys"}
+	}
+	return set.Keys, nil
+}
+
+// keyCertificate returns the certificate of one key: the first of its x5c,
+// which RFC 7517 §4.7 requires to hold the key itself.
+func keyCertificate(raw json.RawMessage) (*x509.Certificate, error) {
+	var key jose.JSONWebKey
+	if err := json.Unmarshal(raw, &key); err != nil {
+		return nil, &AppJWKSError{Reason: "malformed key", Cause: err}
+	}
+	if !key.IsPublic() {
+		return nil, &AppJWKSError{Reason: "a key is not a public key"}
+	}
+	if len(key.Certificates) == 0 {
+		return nil, &AppJWKSError{Reason: "a key carries no certificate in x5c"}
+	}
+	return key.Certificates[0], nil
+}
+
+// validateClientKeySet checks the jwks and jwks_uri a client of the given
+// method is to be stored with.
+func validateClientKeySet(method, jwks, jwksURI string) error {
+	if jwks == "" && jwksURI == "" {
+		return nil
+	}
+	if jwks != "" && jwksURI != "" {
+		return ErrAppJWKSAndURI
+	}
+	if method != AuthMethodSelfSignedTLSClientAuth {
+		field := "jwks"
+		if jwksURI != "" {
+			field = "jwks_uri"
+		}
+		return &AppKeySetMethodError{Fields: []string{field}, Method: method}
+	}
+	if jwksURI != "" {
+		return validateJWKSURI(jwksURI)
+	}
+	_, err := registeredKeySetCertificates(jwks)
+	return err
+}
+
+// validateJWKSURI accepts an https address with a host, and without user
+// information or a fragment.
+func validateJWKSURI(raw string) error {
+	if len(raw) > clientKeySetURIMaxLength {
+		return ErrAppJWKSURIInvalid
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.Fragment != "" {
+		return ErrAppJWKSURIInvalid
+	}
+	return nil
+}
+
+// clientCertificates is the part of an application that says which
+// certificates its client has.
+type clientCertificates struct {
+	jwks       string
+	jwksURI    string
+	thumbprint string
+}
+
+func clientCertificatesOf(app *Application) clientCertificates {
+	return clientCertificates{jwks: app.JWKS, jwksURI: app.JWKSURI, thumbprint: app.MTLSCertThumbprint}
+}
+
+// changedFields names the fields in which c differs from before.
+func (c clientCertificates) changedFields(before clientCertificates) []string {
+	var fields []string
+	if c.jwks != before.jwks {
+		fields = append(fields, "jwks")
+	}
+	if c.jwksURI != before.jwksURI {
+		fields = append(fields, "jwks_uri")
+	}
+	if c.thumbprint != before.thumbprint {
+		fields = append(fields, "mtls_cert_thumbprint")
+	}
+	return fields
+}
+
+// auditClientCertificates records that the certificates of app's client were
+// set or changed. It records nothing when they are as they were before.
+func (m *AppManager) auditClientCertificates(ctx context.Context, action string, app *Application, before clientCertificates) {
+	after := clientCertificatesOf(app)
+	changed := after.changedFields(before)
+	if m.auditLogger == nil || len(changed) == 0 {
+		return
+	}
+
+	details := map[string]interface{}{
+		"changed":                    changed,
+		"token_endpoint_auth_method": app.TokenEndpointAuthMethod,
+	}
+	if app.JWKSURI != "" {
+		details["jwks_uri"] = app.JWKSURI
+	}
+	var thumbprints []string
+	if app.JWKS != "" {
+		// The set was checked before it was stored.
+		certs, _ := registeredKeySetCertificates(app.JWKS)
+		for _, cert := range certs {
+			thumbprints = append(thumbprints, CertThumbprintS256(cert))
+		}
+	} else if app.MTLSCertThumbprint != "" {
+		thumbprints = []string{app.MTLSCertThumbprint}
+	}
+	if len(thumbprints) > 0 {
+		details["certificate_thumbprints"] = thumbprints
+	}
+
+	event := &AuditEvent{
+		TenantID:  app.TenantID,
+		Timestamp: time.Now().UTC(),
+		EventType: AuditEventAppEvent,
+		Category:  AuditCategorySecurity,
+		Action:    action,
+		Outcome:   AuditOutcomeSuccess,
+		Resource:  &AuditResource{Type: "application", ID: app.ClientID},
+		Details:   details,
+	}
+	if identity := grantorIdentity(ctx); identity != nil {
+		event.Actor = &AuditActor{UserID: identity.Subject, Roles: identity.Roles}
+	}
+	m.auditLogger.LogAsync(event)
+}

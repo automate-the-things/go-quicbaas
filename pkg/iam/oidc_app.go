@@ -41,6 +41,9 @@ type AppManager struct {
 	// carries none). When nil, a bearer-token caller's update that submits
 	// permission scopes is refused.
 	grantorUsers GrantorUserLookup
+	// auditLogger records each change of a client's certificates. Nil records
+	// none.
+	auditLogger AuditLogger
 }
 
 // NewAppManager creates a new application manager.
@@ -258,6 +261,8 @@ func (m *AppManager) registerAppWithClientID(ctx context.Context, tenantID, clie
 	if app.TokenEndpointAuthMethod == "" {
 		app.TokenEndpointAuthMethod = AuthMethodClientSecretBasic
 	}
+	app.JWKS = opts.JWKS
+	app.JWKSURI = opts.JWKSURI
 
 	// Store application
 	if beforeWrite != nil {
@@ -267,6 +272,7 @@ func (m *AppManager) registerAppWithClientID(ctx context.Context, tenantID, clie
 	if err := m.storage.CreateApp(ctx, app); err != nil {
 		return nil, "", &IAMContextError{Message: "failed to store application", Cause: err}
 	}
+	m.auditClientCertificates(ctx, auditActionClientCertificatesSet, app, clientCertificates{})
 
 	// Return application with plaintext secret (only time it's visible). The
 	// registration token hash never leaves the manager.
@@ -432,6 +438,7 @@ func (m *AppManager) UpdateAppInTenant(ctx context.Context, tenantID, clientID s
 	if opts.Scopes != nil {
 		applyScopeGrant(app, *opts.Scopes)
 	}
+	certificatesBefore := clientCertificatesOf(app)
 	if err := applyMTLSUpdate(app, opts); err != nil {
 		return nil, &AppMetadataError{Cause: err}
 	}
@@ -442,16 +449,18 @@ func (m *AppManager) UpdateAppInTenant(ctx context.Context, tenantID, clientID s
 	if err := m.storage.UpdateApp(ctx, app); err != nil {
 		return nil, &IAMContextError{Message: "failed to update application", Cause: err}
 	}
+	m.auditClientCertificates(ctx, auditActionClientCertificatesChanged, app, certificatesBefore)
 
 	return redactAppSecrets(app), nil
 }
 
-// applyMTLSUpdate applies the token endpoint auth method and certificate pin
-// an update carries. The new pin replaces the old one in the same write, so
-// the old certificate stops binding at once. A self_signed_tls_client_auth
-// client may not be left without a pin.
+// applyMTLSUpdate applies the token endpoint auth method and the certificates
+// an update carries. The new certificates replace the old ones in the same
+// write, so an old certificate stops binding at once. A
+// self_signed_tls_client_auth client may not be left without a certificate.
 func applyMTLSUpdate(app *Application, opts UpdateAppOptions) error {
-	if opts.TokenEndpointAuthMethod == nil && opts.MTLSCertThumbprint == nil {
+	if opts.TokenEndpointAuthMethod == nil && opts.MTLSCertThumbprint == nil &&
+		opts.JWKS == nil && opts.JWKSURI == nil {
 		return nil
 	}
 	if opts.TokenEndpointAuthMethod != nil {
@@ -460,16 +469,54 @@ func applyMTLSUpdate(app *Application, opts UpdateAppOptions) error {
 		}
 		app.TokenEndpointAuthMethod = *opts.TokenEndpointAuthMethod
 	}
+	if err := applyKeySetUpdate(app, opts); err != nil {
+		return err
+	}
 	if opts.MTLSCertThumbprint != nil {
 		if *opts.MTLSCertThumbprint != "" {
 			if err := ValidateCertThumbprint(*opts.MTLSCertThumbprint); err != nil {
 				return err
 			}
+			if app.JWKS != "" || app.JWKSURI != "" {
+				return ErrMTLSPinWithKeySet
+			}
 		}
 		app.MTLSCertThumbprint = *opts.MTLSCertThumbprint
 	}
-	if app.TokenEndpointAuthMethod == AuthMethodSelfSignedTLSClientAuth && app.MTLSCertThumbprint == "" {
+	if app.TokenEndpointAuthMethod == AuthMethodSelfSignedTLSClientAuth &&
+		app.JWKS == "" && app.JWKSURI == "" && app.MTLSCertThumbprint == "" {
 		return ErrMTLSThumbprintRequired
+	}
+	return nil
+}
+
+// applyKeySetUpdate applies the jwks and jwks_uri an update carries. Either one
+// replaces the other and a pinned thumbprint. A client that leaves
+// self_signed_tls_client_auth leaves its set too, so the certificates do not
+// return with the method.
+func applyKeySetUpdate(app *Application, opts UpdateAppOptions) error {
+	jwks, jwksURI := app.JWKS, app.JWKSURI
+	if app.TokenEndpointAuthMethod != AuthMethodSelfSignedTLSClientAuth {
+		jwks, jwksURI = "", ""
+	}
+	if opts.JWKS != nil {
+		jwks = *opts.JWKS
+		if jwks != "" {
+			jwksURI = ""
+		}
+	}
+	if opts.JWKSURI != nil {
+		jwksURI = *opts.JWKSURI
+		if jwksURI != "" && opts.JWKS == nil {
+			jwks = ""
+		}
+	}
+	if err := validateClientKeySet(app.TokenEndpointAuthMethod, jwks, jwksURI); err != nil {
+		return err
+	}
+	app.JWKS, app.JWKSURI = jwks, jwksURI
+	if jwks != "" || jwksURI != "" {
+		app.MTLSCertThumbprint = ""
 	}
 	return nil
 }
@@ -626,19 +673,19 @@ func (m *AppManager) validateRegisterOptions(opts RegisterAppOptions) error {
 		return &IAMContextError{Message: "invalid default audience", Cause: err}
 	}
 
-	// The method is checked by the same rules an update applies. Registration
-	// carries no certificate thumbprint, so self_signed_tls_client_auth is
-	// refused here exactly as an update that leaves it unpinned is.
-	if opts.TokenEndpointAuthMethod != "" {
-		if err := ValidateTokenEndpointAuthMethod(opts.TokenEndpointAuthMethod); err != nil {
-			return err
-		}
-		if opts.TokenEndpointAuthMethod == AuthMethodSelfSignedTLSClientAuth {
-			return ErrMTLSThumbprintRequired
-		}
+	// The method and the client's certificates are checked by the same rules
+	// an update applies.
+	method := opts.TokenEndpointAuthMethod
+	if method == "" {
+		method = AuthMethodClientSecretBasic
 	}
-
-	return nil
+	if err := ValidateTokenEndpointAuthMethod(method); err != nil {
+		return err
+	}
+	if method == AuthMethodSelfSignedTLSClientAuth && opts.JWKS == "" && opts.JWKSURI == "" {
+		return ErrMTLSThumbprintRequired
+	}
+	return validateClientKeySet(method, opts.JWKS, opts.JWKSURI)
 }
 
 // appRequiresRedirectURIs reports whether any of the provided grant types is
