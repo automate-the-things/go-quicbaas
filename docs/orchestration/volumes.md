@@ -28,8 +28,9 @@ A container declares its volumes in `ContainerSpec.Volumes`, one
 ]}
 ```
 
-Service manifests (SPEC row `services`) map onto the same claims once that row
-defines the manifest.
+A service declares its volumes in the `volumes` of its `Service` manifest;
+the node's service launcher maps them onto these claims (see Service volumes
+below).
 
 ## Launch
 
@@ -101,6 +102,32 @@ gone. The agent refuses a
 volume launch whose `quicbaas.owner` label is not its work dir
 (`ErrVolumeOwnerLabel`), so every volume container is one the startup sweep
 removes before the recovered volumes are released.
+
+### Service volumes
+
+The node's own service launcher attaches the volumes a service manifest
+declares when the application that composes the service plane names a
+provider in `ServicePlaneRuntime.Volumes` (a `fleet.VolumeConfig`; there is
+no server config key for it). Its staging directory defaults to
+`<data dir>/services/volumes`, with the provider name appended; a given
+`staging_dir` must be absolute. A node without a provider refuses a service
+that declares a volume, and a broken volume configuration fails the start.
+
+- Each claim is named by the service's tenant, name and volume (`qbsvc-` and
+  a hash), not by its slot, so a relaunch or redeploy finds the same data and
+  two services that both declare `data` never share a volume.
+- A failed launch and a halt release the volumes; the data is kept, never
+  deleted.
+- Service containers run detached and outlive the server. The state file
+  names the container that holds each volume, and a restarted server takes
+  over the volumes of the services that kept running
+  (`VolumeRuntime.AdoptRecovered`): a later halt or relaunch releases them.
+- A second slot beside a running one is refused with `ErrVolumeInUse`, and
+  the running slot keeps its volume, so a rollout that runs two slots side by
+  side cannot roll a service that has a volume.
+
+Service containers carry no `quicbaas.owner` label, since a fleet daemon's
+sweep removes containers by it.
 
 Spawn requests are not volume launches: a sandboxed spawn whose
 `container_config` asks for a privilege class, a device or a volume is refused,

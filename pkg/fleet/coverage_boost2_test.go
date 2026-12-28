@@ -58,7 +58,7 @@ func TestDaemon_Start_SpawnServerFailureSetsStateFailed(t *testing.T) {
 		Runtime:     newTestRuntime(t),
 		Enroller:    &fakeEnroller{identity: &orchestration.AgentIdentity{AgentID: "a", TenantID: cfg.TenantID}},
 		SpawnServer: &fakeSpawnServer{startErr: startErr},
-		Logger:      &testLogger{t: t},
+		Logger:      newTestLogger(t),
 	})
 	if err != nil {
 		t.Fatalf("NewDaemon: %v", err)
@@ -125,7 +125,7 @@ func TestRuntime_RemovePersistedSession_MissingFilesAreIgnored(t *testing.T) {
 	workDir := t.TempDir()
 	rt, err := NewRuntime(RuntimeConfig{
 		Backends: map[string]orchestration.AgentBackend{"acp": &mockBackend{}},
-		Logger:   &testLogger{t: t},
+		Logger:   newTestLogger(t),
 		WorkDir:  workDir,
 	})
 	if err != nil {

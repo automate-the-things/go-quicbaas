@@ -13,7 +13,7 @@ FROM golang:1.27.5-alpine@sha256:116c17d8c68fa18fe4d06e6701246279c4640780f2b45d9
 
 ARG BUILD_TAGS
 
-RUN apk add --no-cache git make bash ca-certificates
+RUN apk add --no-cache git make bash ca-certificates gcc musl-dev openssl-dev
 
 WORKDIR /workspace/go-quicbaas
 
@@ -47,6 +47,16 @@ RUN --mount=type=cache,id=quicbaas-it-gobuild,target=/root/.cache/go-build \
     cp -an /tmp/gocache-seed/. /root/.cache/go-build/ && \
     CGO_ENABLED=0 GOOS=linux \
     go build -tags "${BUILD_TAGS}" -buildvcs=false -ldflags "-w -s" -o bin/quicbaas ./cmd/quicbaas
+
+# The daemon with the in-process TPM simulator, which the node-package
+# tests start as a node with a virtual TPM (#3522). The simulator needs
+# cgo; netgo and osusergo keep the pure Go resolver and user lookup of
+# the CGO_ENABLED=0 daemon above.
+RUN --mount=type=cache,id=quicbaas-it-gobuild,target=/root/.cache/go-build \
+    --mount=type=bind,from=gocache,target=/tmp/gocache-seed \
+    cp -an /tmp/gocache-seed/. /root/.cache/go-build/ && \
+    CGO_ENABLED=1 GOOS=linux \
+    go build -tags "${BUILD_TAGS} tpm_simulator netgo osusergo" -buildvcs=false -ldflags "-w -s" -o bin/quicbaasd-tpmsim ./cmd/quicbaasd
 
 # Stage 2: test runtime, the Go toolchain and the built server binary.
 FROM golang:1.27.5-alpine@sha256:116c17d8c68fa18fe4d06e6701246279c4640780f2b45d91282fa33b3bc8e3b1
@@ -123,11 +133,12 @@ COPY . .
 
 # Binaries built in stage 1.
 COPY --from=builder /workspace/go-quicbaas/bin/quicbaasd /usr/local/bin/quicbaasd
+COPY --from=builder /workspace/go-quicbaas/bin/quicbaasd-tpmsim /usr/local/bin/quicbaasd-tpmsim
 COPY --from=builder /workspace/go-quicbaas/bin/quicbaas /workspace/go-quicbaas/bin/quicbaas
 
 # Health check script comes from the project context
 COPY test/integration/health_check.sh /usr/local/bin/health_check.sh
-RUN chmod +x /usr/local/bin/health_check.sh /usr/local/bin/quicbaasd /workspace/go-quicbaas/bin/quicbaas
+RUN chmod +x /usr/local/bin/health_check.sh /usr/local/bin/quicbaasd /usr/local/bin/quicbaasd-tpmsim /workspace/go-quicbaas/bin/quicbaas
 
 # Every integration package's test binary is compiled here, once per CI run,
 # into /go-build-cache: the compose stack mounts its empty named volume there,

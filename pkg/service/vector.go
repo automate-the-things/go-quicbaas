@@ -2184,12 +2184,8 @@ func (v *vectorService) performIndexRebuild(ctx context.Context, jobID, namespac
 	if rebuildLog == nil {
 		rebuildLog = v.beginRebuildLog(indexKey)
 	}
-	defer func() {
-		v.indexMu.Lock()
-		v.dropRebuildLogLocked(indexKey, rebuildLog)
-		v.indexMu.Unlock()
-	}()
-
+	// Deferred functions run last first: the replay log is dropped before the
+	// job is reported finished, so whoever sees it finished finds no log left.
 	defer func() {
 		job.mu.Lock()
 		job.InProgress = false
@@ -2205,6 +2201,12 @@ func (v *vectorService) performIndexRebuild(ctx context.Context, jobID, namespac
 				"error":     jobErr,
 			}).Warn("index rebuild failed")
 		}
+	}()
+
+	defer func() {
+		v.indexMu.Lock()
+		v.dropRebuildLogLocked(indexKey, rebuildLog)
+		v.indexMu.Unlock()
 	}()
 
 	// If no factory is available, we cannot rebuild

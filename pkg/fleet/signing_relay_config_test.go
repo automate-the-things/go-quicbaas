@@ -103,7 +103,7 @@ func TestEnroll_AdvertisesTheSigningRelay(t *testing.T) {
 		require.NoError(t, os.MkdirAll(cfg.WorkDir, 0o700))
 		enroller := NewProductionEnroller(ProductionEnrollerDeps{
 			HTTPClient:     srv.Client(),
-			Logger:         &testLogger{t: t},
+			Logger:         newTestLogger(t),
 			ServedBackends: func() []string { return []string{"claude"} },
 			SigningRelay:   tc.relay,
 		})
@@ -126,7 +126,7 @@ func relayDaemon(t *testing.T, socketsRoot string) (*Daemon, *fakeSpawnServer) {
 	cfg := newTestConfig(t)
 	runtime, err := NewRuntime(RuntimeConfig{
 		Backends:    map[string]orchestration.AgentBackend{"mock": &mockBackend{}},
-		Logger:      &testLogger{t: t},
+		Logger:      newTestLogger(t),
 		WorkDir:     cfg.WorkDir,
 		SocketsRoot: socketsRoot,
 	})
@@ -136,7 +136,7 @@ func relayDaemon(t *testing.T, socketsRoot string) (*Daemon, *fakeSpawnServer) {
 		Runtime:     runtime,
 		Enroller:    &fakeEnroller{identity: &orchestration.AgentIdentity{AgentID: "agent-test", TenantID: cfg.TenantID}},
 		SpawnServer: spawnServer,
-		Logger:      &testLogger{t: t},
+		Logger:      newTestLogger(t),
 	})
 	require.NoError(t, err)
 	return d, spawnServer

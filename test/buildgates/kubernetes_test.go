@@ -245,16 +245,14 @@ func TestKubernetesThreeNodeRaftClusterForms(t *testing.T) {
 		}
 	}
 
-	// The seal passphrase comes from a Secret, never a literal.
+	// No seal credential reaches the node (docs/SPEC.md, node-package): it
+	// starts under seal.strategy auto, unsealed by its TPM or over the API, so
+	// the container carries no seal variable, from a Secret or a literal.
 	env, _ := dig(c, "env").([]any)
-	sealed := false
 	for _, e := range env {
-		if dig(e, "name") == "QUICBAAS_SEAL_PASSPHRASE" {
-			sealed = dig(e, "valueFrom", "secretKeyRef", "name") != nil && dig(e, "value") == nil
+		if name, _ := dig(e, "name").(string); strings.HasPrefix(name, "QUICBAAS_SEAL_") {
+			t.Errorf("container sets seal variable %s; a node reads no seal credential", name)
 		}
-	}
-	if !sealed {
-		t.Error("QUICBAAS_SEAL_PASSPHRASE is not read from a Secret")
 	}
 }
 

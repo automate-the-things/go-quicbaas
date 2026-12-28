@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log/slog"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"strconv"
@@ -47,8 +48,32 @@ func TestUnitHelperChild(t *testing.T) {
 		<-terms
 		os.Exit(0)
 	}
+	if mode == "fork" || mode == "forkcrash" {
+		// A descendant in the unit's process group, which the unit does not
+		// stop on its way out; its pid goes to the counter file.
+		descendant := exec.Command("sleep", "1000")
+		if err := descendant.Start(); err != nil {
+			os.Exit(4)
+		}
+		_ = os.WriteFile(os.Getenv(unitHelperCounter), []byte(strconv.Itoa(descendant.Process.Pid)), 0o600)
+	}
 	if err := Notify("READY=1"); err != nil {
 		os.Exit(3)
+	}
+	if mode == "forkcrash" {
+		time.Sleep(100 * time.Millisecond)
+		os.Exit(1)
+	}
+	if mode == "crashlater" {
+		// The first launch crashes after reporting ready; the counter file
+		// marks that it happened, so the next launch keeps running.
+		marker := os.Getenv(unitHelperCounter)
+		if _, err := os.Stat(marker); err != nil {
+			_ = os.WriteFile(marker, []byte("crashed"), 0o600)
+			time.Sleep(100 * time.Millisecond)
+			os.Exit(1)
+		}
+		mode = "ready"
 	}
 	tickMS, _ := strconv.Atoi(os.Getenv(unitHelperTick))
 	var tick <-chan time.Time
@@ -266,17 +291,54 @@ func TestSupervisor_ADependencyCycleRefusesEveryStart(t *testing.T) {
 	require.ErrorAs(t, s.Start(testCtx(t), "a"), &cycle)
 }
 
-func TestSupervisor_StartStartsTheUnitsInAfterFirst(t *testing.T) {
+// Every unit name is one path component of its own, used as is for its
+// notify socket and its cgroup leaf, so two units never share either: a name
+// that is not one, or one listed twice, refuses every Start (#3689).
+func TestSupervisor_ANameThatCannotOwnItsSocketAndLeafRefusesEveryStart(t *testing.T) {
+	for _, units := range [][]Definition{
+		{helperUnit("a/proxy", "ready"), helperUnit("b/proxy", "ready")},
+		{helperUnit("..", "ready")},
+		{helperUnit("proxy", "ready"), helperUnit("proxy", "ready")},
+	} {
+		s := newSupervisor(t, Config{Units: units})
+		var invalid *InvalidUnitNameError
+		require.ErrorAs(t, s.Start(testCtx(t), units[0].Name), &invalid)
+		pid, err := s.PID(units[0].Name)
+		require.NoError(t, err)
+		require.Zero(t, pid, "a refused unit was launched")
+	}
+}
+
+func TestSupervisor_StartAllStartsTheUnitsInAfterFirst(t *testing.T) {
 	db := helperUnit("db", "ready")
 	web := helperUnit("web", "ready")
 	web.After = []string{"db"}
 	s := newSupervisor(t, Config{Units: []Definition{web, db}})
-	require.NoError(t, s.Start(testCtx(t), "web"))
+	require.NoError(t, s.StartAll(testCtx(t)))
 	for _, name := range []string{"db", "web"} {
 		state, err := s.Status(name)
 		require.NoError(t, err)
 		assert.Equal(t, Running, state, name)
 	}
+}
+
+// Start acts on its unit alone: a dependency that is not started fails it,
+// and is not started by it (#3689).
+func TestSupervisor_StartNeverStartsADependency(t *testing.T) {
+	db := helperUnit("db", "ready")
+	web := helperUnit("web", "ready")
+	web.After = []string{"db"}
+	s := newSupervisor(t, Config{Units: []Definition{web, db}})
+	var notReady *DependencyNotReadyError
+	require.ErrorAs(t, s.Start(testCtx(t), "web"), &notReady)
+	assert.Equal(t, "db", notReady.Dependency)
+	for _, name := range []string{"db", "web"} {
+		state, err := s.Status(name)
+		require.NoError(t, err)
+		assert.Equal(t, Stopped, state, name)
+	}
+	require.NoError(t, s.Start(testCtx(t), "db"))
+	require.NoError(t, s.Start(testCtx(t), "web"))
 }
 
 func TestSupervisor_WrongPidNotifyIsDropped(t *testing.T) {
@@ -362,6 +424,255 @@ func TestStopUnit_KillsAChildThatIgnoresTheGracefulStop(t *testing.T) {
 	require.NoError(t, s.Stop(testCtx(t), "a"))
 	assert.Less(t, time.Since(begin), 10*time.Second)
 	assert.True(t, processGone(pid), "the unit that ignored SIGTERM was not killed")
+}
+
+// A Stop whose caller gives up during the graceful teardown still ends the
+// run: the run itself publishes the end, so the unit is Stopped once its
+// process is gone, and a later Start launches a new process rather than
+// joining the dead run or reporting it running (#3689).
+func TestStopThatTimesOut_ALaterStartLaunchesAFreshProcess(t *testing.T) {
+	s := newSupervisor(t, Config{
+		Units:       []Definition{helperUnit("a", "deaf")},
+		StopTimeout: 500 * time.Millisecond,
+	})
+	require.NoError(t, s.Start(testCtx(t), "a"))
+	first, _ := s.PID("a")
+
+	short, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	require.ErrorIs(t, s.Stop(short, "a"), context.DeadlineExceeded)
+
+	require.NoError(t, s.Start(testCtx(t), "a"))
+	second, _ := s.PID("a")
+	assert.NotZero(t, second)
+	assert.NotEqual(t, first, second, "Start joined the run a timed-out Stop was ending")
+	assert.True(t, processGone(first), "the first process outlived its teardown")
+	state, err := s.Status("a")
+	require.NoError(t, err)
+	assert.Equal(t, Running, state)
+
+	// And with no Start after it, the abandoned Stop still leaves the unit
+	// Stopped, not Running, once the process is gone.
+	short2, cancel2 := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel2()
+	require.ErrorIs(t, s.Stop(short2, "a"), context.DeadlineExceeded)
+	require.Eventually(t, func() bool {
+		state, _ := s.Status("a")
+		pid, _ := s.PID("a")
+		return state == Stopped && pid == 0
+	}, 10*time.Second, 10*time.Millisecond)
+	assert.True(t, processGone(second))
+}
+
+// Readiness belongs to one launch: a Start while the unit waits out its
+// backoff after a crash does not fail on the crashed launch's old READY=1,
+// it waits for the next launch to report ready (#3689).
+func TestStartDuringBackoff_WaitsForTheNextLaunchToBeReady(t *testing.T) {
+	marker := filepath.Join(t.TempDir(), "crashed")
+	s := newSupervisor(t, Config{
+		Units:          []Definition{helperUnit("a", "crashlater", unitHelperCounter+"="+marker)},
+		RestartBackoff: 300 * time.Millisecond,
+	})
+	require.NoError(t, s.Start(testCtx(t), "a"))
+	first, _ := s.PID("a")
+	require.Eventually(t, func() bool {
+		state, _ := s.Status("a")
+		return state == Backoff
+	}, 10*time.Second, time.Millisecond)
+
+	require.NoError(t, s.Start(testCtx(t), "a"))
+	state, err := s.Status("a")
+	require.NoError(t, err)
+	assert.Equal(t, Running, state)
+	second, _ := s.PID("a")
+	assert.NotZero(t, second)
+	assert.NotEqual(t, first, second)
+}
+
+// descendantPid reads the pid a fork-mode helper wrote.
+func descendantPid(t *testing.T, path string) int {
+	t.Helper()
+	var pid int
+	require.Eventually(t, func() bool {
+		pid = readCount(path)
+		return pid > 0
+	}, 10*time.Second, 5*time.Millisecond)
+	return pid
+}
+
+// processDead is processGone, or a zombie no longer running.
+func processDead(pid int) bool {
+	if processGone(pid) {
+		return true
+	}
+	stat, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "stat"))
+	if err != nil {
+		return true
+	}
+	fields := strings.Fields(string(stat[bytes.LastIndexByte(stat, ')')+1:]))
+	return len(fields) > 0 && (fields[0] == "Z" || fields[0] == "X")
+}
+
+// Stop ends the whole unit, not only its leader: a descendant left in the
+// unit's process group is gone when Stop reports success (#3689).
+func TestStop_EndsTheUnitsDescendants(t *testing.T) {
+	marker := filepath.Join(t.TempDir(), "descendant")
+	s := newSupervisor(t, Config{Units: []Definition{helperUnit("a", "fork", unitHelperCounter+"="+marker)}})
+	require.NoError(t, s.Start(testCtx(t), "a"))
+	descendant := descendantPid(t, marker)
+	require.False(t, processDead(descendant))
+
+	require.NoError(t, s.Stop(testCtx(t), "a"))
+	assert.True(t, processDead(descendant), "the unit's descendant outlived Stop")
+}
+
+// A leader that crashes leaves no descendant behind: the old workload is
+// gone before the unit is relaunched, so two copies never run (#3689).
+func TestCrashedLeader_DescendantsAreGoneBeforeTheRelaunch(t *testing.T) {
+	marker := filepath.Join(t.TempDir(), "descendant")
+	s := newSupervisor(t, Config{
+		Units:          []Definition{helperUnit("a", "forkcrash", unitHelperCounter+"="+marker)},
+		RestartBackoff: time.Second,
+		RestartBudget:  100,
+	})
+	require.NoError(t, s.Start(testCtx(t), "a"))
+	first := descendantPid(t, marker)
+	require.Eventually(t, func() bool {
+		state, _ := s.Status("a")
+		return state == Backoff
+	}, 10*time.Second, time.Millisecond)
+	assert.True(t, processDead(first), "the crashed leader's descendant outlived it into the backoff")
+}
+
+// noCgroupLauncher launches without the leaf descriptor, so a fake cgroup
+// tree can stand in for the kernel's.
+type noCgroupLauncher struct{ ExecLauncher }
+
+func (l *noCgroupLauncher) Launch(ctx context.Context, spec Spec) (Child, error) {
+	spec.CgroupFD = -1
+	return l.ExecLauncher.Launch(ctx, spec)
+}
+
+// A leaf that never empties is a teardown failure: Stop returns it instead
+// of reporting success, and the unit is left Failed, not Stopped (#3689).
+func TestStop_ReportsALeafThatNeverEmpties(t *testing.T) {
+	root := t.TempDir()
+	s := newSupervisor(t, Config{
+		Units:       []Definition{helperUnit("a", "ready")},
+		Launcher:    &noCgroupLauncher{},
+		Cgroups:     &CgroupManager{Root: root, Parent: "units"},
+		StopTimeout: 200 * time.Millisecond,
+	})
+	require.NoError(t, s.Start(testCtx(t), "a"))
+	leaf := filepath.Join(root, "units", "a")
+	writeLeafFile(t, leaf, "cgroup.events", "populated 1\nfrozen 0\n")
+
+	var teardown *UnitTeardownError
+	require.ErrorAs(t, s.Stop(testCtx(t), "a"), &teardown)
+	state, err := s.Status("a")
+	assert.Equal(t, Failed, state)
+	require.ErrorAs(t, err, &teardown)
+
+	// Once the leaf is gone, the next Start launches again.
+	require.NoError(t, os.RemoveAll(leaf))
+	require.NoError(t, s.Start(testCtx(t), "a"))
+}
+
+// A crashed unit is torn down before its next launch, which can take
+// StopTimeout; in that time it is Starting, and a Start waits instead of
+// reporting a unit that is gone as running.
+func TestCrashedUnit_IsNotRunningWhileItIsTornDown(t *testing.T) {
+	root := t.TempDir()
+	s := newSupervisor(t, Config{
+		Units:       []Definition{helperUnit("a", "ready")},
+		Launcher:    &noCgroupLauncher{},
+		Cgroups:     &CgroupManager{Root: root, Parent: "units"},
+		StopTimeout: 2 * time.Second,
+	})
+	require.NoError(t, s.Start(testCtx(t), "a"))
+	writeLeafFile(t, filepath.Join(root, "units", "a"), "cgroup.events", "populated 1\nfrozen 0\n")
+	pid, err := s.PID("a")
+	require.NoError(t, err)
+	require.NoError(t, syscall.Kill(pid, syscall.SIGKILL))
+
+	for {
+		pid, err = s.PID("a")
+		require.NoError(t, err)
+		if pid == 0 {
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
+	state, _ := s.Status("a")
+	require.Equal(t, Starting, state)
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	require.ErrorIs(t, s.Start(ctx, "a"), context.DeadlineExceeded)
+
+	require.Eventually(t, func() bool {
+		state, _ := s.Status("a")
+		return state == Failed
+	}, 10*time.Second, 10*time.Millisecond)
+}
+
+// identityLauncher records the notify socket a unit with its own identity
+// is given, then launches it as the test's own user.
+type identityLauncher struct {
+	ExecLauncher
+	mu       sync.Mutex
+	gid      int
+	sockMode os.FileMode
+}
+
+func (l *identityLauncher) Launch(ctx context.Context, spec Spec) (Child, error) {
+	info, err := os.Stat(spec.NotifySocket)
+	if err != nil {
+		return nil, err
+	}
+	l.mu.Lock()
+	l.gid, l.sockMode = int(info.Sys().(*syscall.Stat_t).Gid), info.Mode().Perm()
+	l.mu.Unlock()
+	spec.Definition.User = nil
+	return l.ExecLauncher.Launch(ctx, spec)
+}
+
+// A unit that runs under its own identity can reach its notify socket: the
+// runtime directory is traversable and the socket belongs to the unit's
+// group, mode 0660 (#3689).
+func TestNotifySocket_ReachableByTheUnitsOwnIdentity(t *testing.T) {
+	gid := os.Getegid()
+	if groups, err := os.Getgroups(); err == nil {
+		for _, g := range groups {
+			if g != gid {
+				gid = g
+				break
+			}
+		}
+	}
+	def := helperUnit("a", "ready")
+	def.User = &Identity{UID: uint32(os.Geteuid()), GID: uint32(gid)}
+	launcher := &identityLauncher{}
+	s := newSupervisor(t, Config{Units: []Definition{def}, Launcher: launcher})
+	require.NoError(t, s.Start(testCtx(t), "a"))
+	launcher.mu.Lock()
+	defer launcher.mu.Unlock()
+	assert.Equal(t, gid, launcher.gid)
+	assert.Equal(t, os.FileMode(0o660), launcher.sockMode)
+
+	fresh := New(Config{})
+	dir, err := fresh.runtimeDir()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	info, err := os.Stat(dir)
+	require.NoError(t, err)
+	assert.Equal(t, os.FileMode(runtimeDirMode), info.Mode().Perm())
+
+	configured := filepath.Join(t.TempDir(), "run", "units")
+	_, err = New(Config{RuntimeDir: configured}).runtimeDir()
+	require.NoError(t, err)
+	info, err = os.Stat(configured)
+	require.NoError(t, err)
+	assert.Equal(t, os.FileMode(runtimeDirMode), info.Mode().Perm())
 }
 
 func TestCrashedUnit_IsRestartedWithGrowingBackoff(t *testing.T) {
@@ -579,7 +890,7 @@ func TestShutdown_StopsEveryUnitAndRefusesLaterStarts(t *testing.T) {
 	b := helperUnit("b", "ready")
 	b.After = []string{"a"}
 	s := newSupervisor(t, Config{Units: []Definition{helperUnit("a", "ready"), b}})
-	require.NoError(t, s.Start(testCtx(t), "b"))
+	require.NoError(t, s.StartAll(testCtx(t)))
 	pa, _ := s.PID("a")
 	pb, _ := s.PID("b")
 	require.NoError(t, s.Shutdown(testCtx(t)))

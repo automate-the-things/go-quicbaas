@@ -88,7 +88,7 @@ func advertisedBackendsOnEnroll(t *testing.T, kinds []BackendKind, served func()
 
 	enroller := NewProductionEnroller(ProductionEnrollerDeps{
 		HTTPClient:     srv.Client(),
-		Logger:         &testLogger{t: t},
+		Logger:         newTestLogger(t),
 		ServedBackends: served,
 	})
 
@@ -191,7 +191,7 @@ func TestEnroll_ServingNothingStillRegisters(t *testing.T) {
 
 	enroller := NewProductionEnroller(ProductionEnrollerDeps{
 		HTTPClient:     srv.Client(),
-		Logger:         &testLogger{t: t},
+		Logger:         newTestLogger(t),
 		ServedBackends: func() []string { return nil },
 	})
 
@@ -208,7 +208,7 @@ func TestAdvertisedBackends_DoesNotAliasTheRuntimeSlice(t *testing.T) {
 
 	served := []string{"claude", "codex", "opencode"}
 	enroller := NewProductionEnroller(ProductionEnrollerDeps{
-		Logger:         &testLogger{t: t},
+		Logger:         newTestLogger(t),
 		ServedBackends: func() []string { return served },
 	})
 
@@ -238,7 +238,7 @@ func TestRuntimeBackends_IsTheOneServedTruth(t *testing.T) {
 			"claude":   &mockBackend{},
 			"codex":    &mockBackend{},
 		},
-		Logger: &testLogger{t: t},
+		Logger: newTestLogger(t),
 	})
 	require.NoError(t, err)
 
@@ -256,7 +256,7 @@ func TestRuntimeBackends_ReportsOnlyWhatConstructed(t *testing.T) {
 
 	rt, err := NewRuntime(RuntimeConfig{
 		Backends: map[string]orchestration.AgentBackend{"ollama": &mockBackend{}},
-		Logger:   &testLogger{t: t},
+		Logger:   newTestLogger(t),
 	})
 	require.NoError(t, err)
 

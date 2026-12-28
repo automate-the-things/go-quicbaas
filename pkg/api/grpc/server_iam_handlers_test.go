@@ -1477,9 +1477,9 @@ func TestIAMServer_UpdatePolicy_Success(t *testing.T) {
 	resp, err := srv.UpdatePolicy(callerContext("t1"), &iampb.UpdatePolicyRequest{
 		TenantId:    "t1",
 		PolicyName:  "my-policy",
-		Description: "Updated",
+		Description: proto.String("Updated"),
 		Labels:      map[string]string{"env": "prod"},
-		Priority:    5,
+		Priority:    proto.Int32(5),
 	})
 
 	require.NoError(t, err)
