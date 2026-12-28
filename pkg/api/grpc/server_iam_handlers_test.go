@@ -55,8 +55,8 @@ func (m *mockIAMService) GetTenant(ctx context.Context, id string) (*iam.Tenant,
 	return args.Get(0).(*iam.Tenant), args.Error(1)
 }
 
-func (m *mockIAMService) UpdateTenant(ctx context.Context, tenant *iam.Tenant) (*iam.Tenant, error) {
-	args := m.Called(ctx, tenant)
+func (m *mockIAMService) UpdateTenant(ctx context.Context, id string, opts iam.UpdateTenantOptions) (*iam.Tenant, error) {
+	args := m.Called(ctx, id, opts)
 	if args.Get(0) == nil {
 		return nil, args.Error(1)
 	}
@@ -494,8 +494,7 @@ func TestIAMServer_GetTenant_Success(t *testing.T) {
 func TestIAMServer_UpdateTenant_Success(t *testing.T) {
 	srv, svc := newTestIAMServer(t)
 
-	svc.On("GetTenant", mock.Anything, "t1").Return(&iam.Tenant{ID: "t1", Name: "Before"}, nil)
-	svc.On("UpdateTenant", mock.Anything, mock.AnythingOfType("*iam.Tenant")).
+	svc.On("UpdateTenant", mock.Anything, "t1", mock.AnythingOfType("iam.UpdateTenantOptions")).
 		Return(&iam.Tenant{ID: "t1", Name: "Updated"}, nil)
 
 	resp, err := srv.UpdateTenant(callerContext("t1"), &iampb.UpdateTenantRequest{

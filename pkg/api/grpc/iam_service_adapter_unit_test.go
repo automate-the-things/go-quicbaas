@@ -332,7 +332,7 @@ func TestIAMServiceAdapter_InvalidInput(t *testing.T) {
 			return a.CreateTenant(ctx, iam.CreateTenantOptions{})
 		}, "name cannot be nil"},
 		{"UpdateTenant nil", func(ctx context.Context, a *IAMServiceAdapter) (any, error) {
-			return a.UpdateTenant(ctx, nil)
+			return a.UpdateTenant(ctx, "", iam.UpdateTenantOptions{})
 		}, "tenant cannot be nil"},
 		{"CreateUser nil", func(ctx context.Context, a *IAMServiceAdapter) (any, error) {
 			user, _, _, err := a.CreateUser(ctx, nil, 0)
@@ -952,12 +952,13 @@ func TestAdapter91_TenantMethods(t *testing.T) {
 			assert.Nil(t, result)
 		}},
 		{"UpdateTenant success", false, func(t *testing.T, ctx context.Context, a *IAMServiceAdapter) {
-			result, err := a.UpdateTenant(ctx, &iam.Tenant{ID: "tenant-1", Name: "Updated Tenant"})
+			updatedName := "Updated Tenant"
+			result, err := a.UpdateTenant(ctx, "tenant-1", iam.UpdateTenantOptions{Name: &updatedName})
 			require.NoError(t, err)
 			assert.Equal(t, "Updated Tenant", result.Name)
 		}},
 		{"UpdateTenant error", true, func(t *testing.T, ctx context.Context, a *IAMServiceAdapter) {
-			result, err := a.UpdateTenant(ctx, &iam.Tenant{ID: "t1", Name: "X"})
+			result, err := a.UpdateTenant(ctx, "t1", iam.UpdateTenantOptions{})
 			assert.ErrorIs(t, err, errManager)
 			assert.Nil(t, result)
 		}},
