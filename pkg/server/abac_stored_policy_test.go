@@ -291,20 +291,29 @@ func TestStoredPolicy_FlaggedRecordDeniesItsTenant(t *testing.T) {
 	}
 }
 
-// TestFlaggedRecordDenyPolicy_UnknownTenantDeniesEverywhere pins that a
-// flagged record whose tenant is unknown is scoped to the system tenant,
-// whose policies apply to every tenant.
 // TestStoredPolicy_DenyUnderRetiredAPIVersionStillDenies pins that the
 // apiVersion check is on submitted documents only: a deny rule stored under
-// the retired apiVersion loads without an error and denies, over an RBAC
+// a retired apiVersion loads without an error and denies, over an RBAC
 // fallback that allows and beside an allow policy.
 func TestStoredPolicy_DenyUnderRetiredAPIVersionStillDenies(t *testing.T) {
+	for _, apiVersion := range []string{"iam.quicbaas.io/v1", "abac.quicbaas.io/v1"} {
+		t.Run(apiVersion, func(t *testing.T) {
+			assertStoredDenyApplies(t, strings.Replace(storedPolicyJSON,
+				`"apiVersion": "iam.quicbaas.io/v1"`, `"apiVersion": "`+apiVersion+`"`, 1), apiVersion)
+		})
+	}
+}
+
+// assertStoredDenyApplies stores the policy record and a copy of it whose
+// rule denies, both under the retired apiVersion, and finds a deny.
+func assertStoredDenyApplies(t *testing.T, record, apiVersion string) {
+	t.Helper()
 	ctx := context.Background()
 	kv := qrdbsdk.NewMemoryKVStore()
 	prefix := iam.KeyPrefixTenant + "t-stored" + iam.KeyPrefixPolicy
-	deny := strings.Replace(strings.Replace(storedPolicyJSON, `"effect": "allow"`, `"effect": "deny"`, 1),
+	deny := strings.Replace(strings.Replace(record, `"effect": "allow"`, `"effect": "deny"`, 1),
 		`"name": "stored-eng"`, `"name": "deny-docs"`, 1)
-	for name, body := range map[string]string{"stored-eng": storedPolicyJSON, "deny-docs": deny} {
+	for name, body := range map[string]string{"stored-eng": record, "deny-docs": deny} {
 		if err := kv.Put(ctx, prefix+name, []byte(body)); err != nil {
 			t.Fatalf("Put(%s) error = %v", name, err)
 		}
@@ -318,7 +327,7 @@ func TestStoredPolicy_DenyUnderRetiredAPIVersionStillDenies(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetPolicy() error = %v", err)
 	}
-	if stored.LoadError != nil || iam.CheckPolicyAPIVersion(stored.APIVersion) == nil {
+	if stored.LoadError != nil || stored.APIVersion != apiVersion || iam.CheckPolicyAPIVersion(stored.APIVersion) == nil {
 		t.Fatalf("stored policy: load error = %v, apiVersion = %q; want a readable record under a retired name",
 			stored.LoadError, stored.APIVersion)
 	}
@@ -350,6 +359,9 @@ func TestStoredPolicy_DenyUnderRetiredAPIVersionStillDenies(t *testing.T) {
 	}
 }
 
+// TestFlaggedRecordDenyPolicy_UnknownTenantDeniesEverywhere pins that a
+// flagged record whose tenant is unknown is scoped to the system tenant,
+// whose policies apply to every tenant.
 func TestFlaggedRecordDenyPolicy_UnknownTenantDeniesEverywhere(t *testing.T) {
 	flagged := &iam.Policy{LoadError: &iam.StoredPolicyDecodeError{Name: "lost", Reason: "bad"}}
 	converted, err := policiesToABAC([]*iam.Policy{flagged}, nil)
