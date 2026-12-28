@@ -41,6 +41,9 @@ func TestFleetPlacementSessionRole(t *testing.T) {
 		{"local", &orchestration.SessionRecord{BackendLocal: true}, ""},
 		{"local with a host", &orchestration.SessionRecord{BackendLocal: true, HostAffinity: "h1"}, ""},
 		{"remote hostless", &orchestration.SessionRecord{}, "agent"},
+		{"remote review", &orchestration.SessionRecord{HostAffinity: "h1", Role: orchestration.AgentRoleReview}, "review"},
+		{"remote coding", &orchestration.SessionRecord{HostAffinity: "h1", Role: orchestration.AgentRoleCoding}, "agent"},
+		{"local review", &orchestration.SessionRecord{BackendLocal: true, Role: orchestration.AgentRoleReview}, ""},
 	} {
 		if got := fleetPlacementSessionRole(tc.record); got != tc.want {
 			t.Fatalf("role of a %s session = %q, want %q", tc.name, got, tc.want)
@@ -228,13 +231,33 @@ func TestBindFleetPlacement_RefusesUnobservedRoleAndHostlessRemoteWork(t *testin
 
 	t.Run("unobserved role", func(t *testing.T) {
 		svc := bind(t, hosted)
+		if _, err := svc.DeclarePlacementSpec(acme, "", &orchestration.PlacementSpec{Name: "builds", Role: "ci", Hosts: []string{"h1"}}); err != nil {
+			t.Fatalf("DeclarePlacementSpec: %v", err)
+		}
+		_, err := svc.GetPlacementDrift(acme, "", "builds")
+		unobserved := wantPlacementPrecondition[*orchestration.PlacementRoleUnobservedError](t, "ci drift", err)
+		if unobserved.Role != "ci" {
+			t.Fatalf("unobserved role = %q, want ci", unobserved.Role)
+		}
+	})
+
+	t.Run("review role", func(t *testing.T) {
+		review := &orchestration.SessionRecord{SessionID: "r1", TenantID: "acme", Backend: "bot", Role: orchestration.AgentRoleReview, HostAffinity: "h2", Status: orchestration.SessionStateActive}
+		svc := bind(t, hosted, review)
 		if _, err := svc.DeclarePlacementSpec(acme, "", &orchestration.PlacementSpec{Name: "reviews", Role: "review", Hosts: []string{"h1"}}); err != nil {
 			t.Fatalf("DeclarePlacementSpec: %v", err)
 		}
-		_, err := svc.GetPlacementDrift(acme, "", "reviews")
-		unobserved := wantPlacementPrecondition[*orchestration.PlacementRoleUnobservedError](t, "review drift", err)
-		if unobserved.Role != "review" {
-			t.Fatalf("unobserved role = %q, want review", unobserved.Role)
+		report, err := svc.GetPlacementDrift(acme, "", "reviews")
+		if err != nil {
+			t.Fatalf("GetPlacementDrift: %v", err)
+		}
+		if report.ObservedWork != 1 || report.Clean() {
+			t.Fatalf("report = %+v, want the review session alone, off its host", report)
+		}
+		for _, finding := range report.Findings {
+			if finding.WorkID != "" && finding.WorkID != "r1" {
+				t.Fatalf("finding names %q, want only r1", finding.WorkID)
+			}
 		}
 	})
 
