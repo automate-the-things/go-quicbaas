@@ -17,6 +17,7 @@ package tenantsettings
 
 import (
 	"maps"
+	"net/netip"
 	"slices"
 	"strconv"
 
@@ -72,9 +73,9 @@ func (v Values) IsZero() bool {
 // Parse reads the display name and the settings of a tenant create or update
 // into typed values. The entries max_users, mfa_required and display_name are
 // settings; a non-empty displayName wins over the entry. Every other entry is
-// a named network, and its value is passed on as sent: the server stores a
-// network's name and block without a check of its own. A max_users or
-// mfa_required that does not parse is refused with a RefusedError.
+// a named network, and its value is a CIDR block such as 10.0.0.0/8. A value
+// that does not parse is refused with a RefusedError that names its entry, so
+// a setting this request cannot carry is not stored as a network.
 func Parse(displayName string, settings map[string]string) (Values, error) {
 	var values Values
 	// Sorted, so a request with two bad entries always names the same one.
@@ -97,6 +98,9 @@ func Parse(displayName string, settings map[string]string) (Values, error) {
 		case keyDisplayName:
 			values.DisplayName = &value
 		default:
+			if _, err := netip.ParsePrefix(value); err != nil {
+				return Values{}, &RefusedError{Setting: key, Reason: "it is not a known setting, and its value is not the CIDR block of a named network"}
+			}
 			if values.NamedNetworks == nil {
 				values.NamedNetworks = make(map[string]string)
 			}

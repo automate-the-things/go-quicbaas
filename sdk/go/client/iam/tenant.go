@@ -273,8 +273,9 @@ type CreateTenantRequest struct {
 
 	// Settings contains tenant-specific settings: max_users, mfa_required
 	// and display_name. The embedded and gRPC transports store any other
-	// entry as a named network, a name with its CIDR block, and refuse a
-	// max_users or mfa_required that does not parse as invalid input.
+	// entry as a named network, a name with its CIDR block. They refuse as
+	// invalid input a max_users or mfa_required that does not parse and a
+	// named network that is not a CIDR block.
 	Settings map[string]string `json:"settings,omitempty"`
 
 	// Metadata is not stored by a tenant: a create that sets it is refused
@@ -311,8 +312,9 @@ type UpdateTenantRequest struct {
 
 	// Settings contains tenant-specific settings: max_users, mfa_required
 	// and display_name. The embedded and gRPC transports store any other
-	// entry as a named network, a name with its CIDR block, and refuse a
-	// max_users or mfa_required that does not parse as invalid input.
+	// entry as a named network, a name with its CIDR block. They refuse as
+	// invalid input a max_users or mfa_required that does not parse and a
+	// named network that is not a CIDR block.
 	Settings map[string]string `json:"settings,omitempty"`
 
 	// Metadata contains additional metadata.

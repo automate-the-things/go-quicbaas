@@ -335,6 +335,27 @@ func handleIAMTenantDelete(ctx context.Context, svc service.QuicBaaS, req interf
 	return nil, nil
 }
 
+// visibleTenants returns the tenants the caller may list: a system caller lists
+// every tenant, a tenant caller its own. The caller's tenant is resolved before
+// the page is cut, so a page never counts a tenant the caller cannot see.
+func visibleTenants(ctx context.Context, mgr iam.TenantManager, pageSize int) ([]*iam.Tenant, error) {
+	_, target, err := tenantctx.AdminTarget(ctx, embeddedTenantOp, "")
+	if err != nil {
+		return nil, err
+	}
+	if tenantctx.IsSystem(target) {
+		return mgr.ListTenants(ctx, iam.ListOptions{Limit: pageSize})
+	}
+	own, err := mgr.GetTenant(ctx, target)
+	if iam.IsTenantNotFound(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return []*iam.Tenant{own}, nil
+}
+
 func handleIAMTenantList(ctx context.Context, svc service.QuicBaaS, req interface{}) (interface{}, error) {
 	mgr, err := tenantManagerFor(ctx, svc)
 	if err != nil {
@@ -344,7 +365,7 @@ func handleIAMTenantList(ctx context.Context, svc service.QuicBaaS, req interfac
 	if r, ok := req.(*iamsdk.ListTenantsRequest); ok {
 		pageSize = r.PageSize
 	}
-	tenants, err := mgr.ListTenants(ctx, iam.ListOptions{Limit: pageSize})
+	tenants, err := visibleTenants(ctx, mgr, pageSize)
 	if err != nil {
 		return nil, err
 	}
@@ -403,20 +424,18 @@ func tenantToSDK(t *iam.Tenant) *iamsdk.Tenant {
 	if t == nil {
 		return nil
 	}
-	// As on gRPC: the MFA requirement is the policy's, and a network is
-	// reported with its first CIDR block.
+	// As on gRPC, a network is reported with its first CIDR block.
 	networks := make(map[string]string, len(t.Settings.NamedNetworks))
 	for name, cidrs := range t.Settings.NamedNetworks {
 		if len(cidrs) > 0 {
 			networks[name] = cidrs[0]
 		}
 	}
-	mfaRequired := t.Settings.MFAPolicy != nil && t.Settings.MFAPolicy.Required
 	return &iamsdk.Tenant{
 		ID:          t.ID,
 		Name:        t.Name,
 		DisplayName: t.Settings.DisplayName,
-		Settings:    tenantsettings.Format(t.Settings.MaxUsers, mfaRequired, networks),
+		Settings:    tenantsettings.Format(t.Settings.MaxUsers, t.Settings.RequiresMFA(), networks),
 		CreatedAt:   t.Created,
 		UpdatedAt:   t.Updated,
 	}
