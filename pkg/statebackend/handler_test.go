@@ -215,13 +215,52 @@ func TestHandler_LockHeldAnswers423WithHolder(t *testing.T) {
 	wantStatus(t, f.do(t, "t2", methodLock, "prod", "", lockBody(t, LockInfo{ID: "c"})), http.StatusOK, "LOCK as other tenant")
 
 	wantHolder(t, f.do(t, "t1", methodUnlock, "prod", "", lockBody(t, LockInfo{ID: "b"})), "a")
-	// An empty UNLOCK (force-unlock) is refused and the holder keeps the
-	// lock (#3728, owner question 3 open).
-	wantStatus(t, f.do(t, "t1", methodUnlock, "prod", "", nil), http.StatusBadRequest, "force UNLOCK")
 	wantHolder(t, f.do(t, "t1", methodLock, "prod", "", lockBody(t, LockInfo{ID: "b"})), "a")
 	wantStatus(t, f.do(t, "t1", methodUnlock, "prod", "", lockBody(t, LockInfo{ID: "a"})), http.StatusOK, "UNLOCK by the holder")
 	wantStatus(t, f.do(t, "t1", methodUnlock, "prod", "", lockBody(t, LockInfo{ID: "a"})), http.StatusConflict, "UNLOCK of no lock")
 	wantStatus(t, f.do(t, "t1", methodLock, "prod", "", lockBody(t, LockInfo{ID: "b"})), http.StatusOK, "LOCK after release")
+}
+
+// TestHandler_EmptyUnlockReleasesTheHeldLock: an UNLOCK with an empty body,
+// which tofu force-unlock sends, frees the lock whoever took it, and the
+// apply that lost it writes nothing more.
+func TestHandler_EmptyUnlockReleasesTheHeldLock(t *testing.T) {
+	f := newFixture(t, 0)
+	wantStatus(t, f.do(t, "t1", methodUnlock, "prod", "", nil), http.StatusConflict, "empty UNLOCK of no lock")
+	wantStatus(t, f.do(t, "t1", methodLock, "prod", "", lockBody(t, LockInfo{ID: "a"})), http.StatusOK, "LOCK")
+	wantStatus(t, f.do(t, "t1", http.MethodPost, "prod", "ID=a", []byte(`{"serial":1}`)), http.StatusOK, "POST by the holder")
+
+	wantStatus(t, f.do(t, "t1", methodUnlock, "prod", "", nil), http.StatusOK, "empty UNLOCK")
+	wantStatus(t, f.do(t, "t1", http.MethodPost, "prod", "ID=a", []byte(`{"serial":2}`)), http.StatusConflict, "POST under the released lock")
+	wantStatus(t, f.do(t, "t1", http.MethodDelete, "prod", "ID=a", nil), http.StatusConflict, "DELETE under the released lock")
+
+	wantStatus(t, f.do(t, "t1", methodLock, "prod", "", lockBody(t, LockInfo{ID: "b"})), http.StatusOK, "LOCK after the release")
+	wantHolder(t, f.do(t, "t1", http.MethodPost, "prod", "ID=a", []byte(`{"serial":2}`)), "b")
+	if got := f.do(t, "t1", http.MethodGet, "prod", "", nil).Body.String(); got != `{"serial":1}` {
+		t.Fatalf("the apply that lost its lock changed the state to %q", got)
+	}
+}
+
+// TestHandler_UnlockBodyWithoutIDIsRefused: only an empty body forces the
+// release; one that is not empty and names no lock is refused and the lock
+// stays held.
+func TestHandler_UnlockBodyWithoutIDIsRefused(t *testing.T) {
+	f := newFixture(t, 0)
+	wantStatus(t, f.do(t, "t1", methodLock, "prod", "", lockBody(t, LockInfo{ID: "a"})), http.StatusOK, "LOCK")
+	for _, body := range []string{`{}`, `{"ID":""}`, `{"Who":"x"}`, `null`, ` `, `nope`} {
+		wantStatus(t, f.do(t, "t1", methodUnlock, "prod", "", []byte(body)), http.StatusBadRequest, "UNLOCK with body "+body)
+		wantHolder(t, f.do(t, "t1", methodLock, "prod", "", lockBody(t, LockInfo{ID: "b"})), "a")
+	}
+}
+
+// TestHandler_EmptyUnlockOfAnotherTenantLeavesTheLock: an empty UNLOCK
+// reaches only the caller's own tenant's lock.
+func TestHandler_EmptyUnlockOfAnotherTenantLeavesTheLock(t *testing.T) {
+	f := newFixture(t, 0)
+	wantStatus(t, f.do(t, "t1", methodLock, "prod", "", lockBody(t, LockInfo{ID: "a"})), http.StatusOK, "LOCK")
+	wantStatus(t, f.do(t, "t2", methodUnlock, "prod", "", nil), http.StatusConflict, "empty UNLOCK as another tenant")
+	wantStatus(t, f.do(t, "", methodUnlock, "prod", "", nil), http.StatusForbidden, "empty UNLOCK without a tenant")
+	wantHolder(t, f.do(t, "t1", methodLock, "prod", "", lockBody(t, LockInfo{ID: "b"})), "a")
 }
 
 func TestHandler_PostAndDeleteUnderAnotherLock423(t *testing.T) {

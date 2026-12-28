@@ -201,9 +201,10 @@ type TriageRunner struct {
 
 	issueLimit int
 
-	// unusable counts, per issue at a given default-branch head, the replies
-	// this runner has set aside as not being verdicts. See judge for why it
-	// is consulted and triageUnusableRetries for the bound.
+	// unusable counts, per issue at a given default-branch head and newest
+	// comment that is not triage's own (unusableKey), the replies this runner
+	// has set aside as not being verdicts. See judge for why it is consulted
+	// and triageUnusableRetries for the bound.
 	unusable   map[string]int
 	unusableMu sync.Mutex
 
@@ -936,7 +937,8 @@ func (s *triageRun) teardownSession(ctx context.Context) {
 // losing all of them to one bad record is the failure mode this job exists to
 // remove, not to reproduce.
 // triageUnusableRetries is how many replies the runner sets aside for one
-// issue at one head before it stops asking until something changes.
+// issue, at one head and one newest comment that is not triage's own, before it
+// stops asking until something changes.
 //
 // AN UNUSABLE REPLY LEAVES NO MARK ON THE ISSUE, which is the point of it --
 // and also means the issue is a candidate again on every pass. A model that
@@ -944,12 +946,29 @@ func (s *triageRun) teardownSession(ctx context.Context) {
 // minutes for as long as the head stands: measured on go-luks2#106 and #79,
 // 27- and 54-byte replies on three passes running. Two tries is the bound;
 // after that the issue waits for the head to move or for somebody to speak,
-// both of which change what the model is shown.
+// both of which change what the model is shown, and each of which gives the
+// issue two more tries.
 const triageUnusableRetries = 2
 
-// unusableKey names one issue at one head.
+// unusableKey names one issue at one head and one newest comment that is not
+// triage's own, so a moved head and a new comment each start a new count.
 func (s *triageRun) unusableKey(issue ForgeIssue) string {
-	return s.repo.String() + "#" + strconv.Itoa(issue.Number) + "@" + s.headSHA
+	return s.repo.String() + "#" + strconv.Itoa(issue.Number) + "@" + s.headSHA +
+		"/" + strconv.FormatInt(newestCommentNotTriages(s.discussions[issue.Number]), 10)
+}
+
+// newestCommentNotTriages returns the ID of the newest comment triage did not
+// post, or 0 when there is none. Newest is by creation time, and of two created
+// at the same time the later in the list, as in spokenToSinceTriage.
+func newestCommentNotTriages(comments []ForgeComment) int64 {
+	var newest ForgeComment
+	for _, comment := range comments {
+		if strings.Contains(comment.Body, triageCommentMarker) || comment.Created.Before(newest.Created) {
+			continue
+		}
+		newest = comment
+	}
+	return newest.ID
 }
 
 func (r *TriageRunner) unusableCount(key string) int {
