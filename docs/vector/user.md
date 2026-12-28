@@ -42,6 +42,64 @@ go-quicbaas/                         go-qrdb/
 | GPU_IVF_PQ | >10M + GPU | ~85-90% | Hardware |
 | GPU_BRUTE_FORCE | Any + GPU | 100% | Hardware |
 
+## Which client to use
+
+The Go SDK has two vector clients, and they do not share namespaces: a vector stored through one is not found by the other.
+
+| Client | Service | Vector ID |
+|---|---|---|
+| `Search().QRDBVector()` | go-qrdb's vector and HNSW service | `uint64` |
+| `Search().Vector()`, `Client.Vector()` and `quicbaas vector ...` | QuicBaaS's own vector service | text |
+
+`Search().Vector()` keeps working as before. The rest of this guide describes the own service unless a section says otherwise.
+
+### Using `Search().QRDBVector()`
+
+The client is the same on REST, gRPC, QUIC, MCP, the Unix socket and the embedded node. It carries the credentials of the SDK client it comes from, and every call acts in the caller's own tenant.
+
+```go
+vectors, err := client.Search().QRDBVector()
+if err != nil {
+    return err
+}
+_, err = vectors.CreateNamespace(ctx, &quicbaas.QRDBCreateNamespaceRequest{
+    Namespace:      "docs",
+    Dimension:      3,
+    DistanceMetric: string(quicbaas.QRDBDistanceCosine),
+    IndexType:      string(quicbaas.QRDBIndexHNSW),
+})
+if err != nil {
+    return err
+}
+_, err = vectors.UpsertVector(ctx, &quicbaas.QRDBUpsertVectorRequest{
+    Namespace: "docs", ID: 1, Vector: []float32{1, 0, 0},
+    Metadata: map[string]any{"kind": "guide"},
+})
+if err != nil {
+    return err
+}
+found, err := vectors.SearchSimilar(ctx, &quicbaas.QRDBSearchSimilarRequest{
+    Namespace: "docs", QueryVector: []float32{1, 0, 0}, K: 5,
+})
+```
+
+- `SearchSimilar` finds the vectors nearest to a query, `SearchByID` the ones nearest to a stored vector, `SearchByMetadata` the ones whose metadata matches, and `HybridSearch` the nearest among those that match.
+- `RebuildIndex` returns a job ID. The rebuild is done when `GetRebuildProgress` reports the status `completed`.
+- Each call needs its own permission, for example `vector:upsert` or `vector:search_similar`. The tenant's Operator role holds them; the tenant's Admin role does not.
+- An embedded client has no login. Name the tenant with `transport.ContextWithTenant(ctx, tenantID)`.
+
+A namespace of another tenant is reported as not found, never as forbidden. The error's type depends on the transport:
+
+| Transport | Namespace not found | Vector not found | Permission missing |
+|---|---|---|---|
+| REST, QUIC, MCP | `errors.IsNotFound` of `sdk/go/errors` | the same | `errors.IsForbidden` |
+| gRPC, Unix socket | `*quicbaas.QRDBKeyNotFoundError` | the same | gRPC status `PermissionDenied` |
+| Embedded | `*quicbaas.QRDBNamespaceNotFoundError` | `*quicbaas.QRDBVectorNotFoundError` | no login, so not checked |
+
+### What MCP does not carry
+
+go-qrdb's MCP tools take fewer options than its other transports. The searches do not take `IncludeVectors` or `IncludeMetadata`, for example, and `RebuildIndex` does not take `IndexConfig`. The client refuses such an option with an invalid-input error that names it, before the call is sent, and never drops it. It also refuses a single vector ID above 2^53, which the tool would round. [`api.md`](api.md) lists every refused option. Use another transport for these calls.
+
 ## Namespaces
 
 A namespace's index parameters and metadata cannot be changed after it is created. `UpdateNamespace` is refused on every transport (gRPC `Unimplemented`, REST 501, MCP typed error) and leaves the namespace and its vectors unchanged; to change them, create a new namespace and re-import the vectors.

@@ -64,7 +64,41 @@ MCP tools: `qrdb_vector_batch_delete`, `qrdb_vector_batch_upsert`, `qrdb_vector_
 
 ### go-qrdb's vector and HNSW service — `sdk/go/qrdb_vector.go`
 
-`QRDBClient.Vector()` returns go-qrdb's own `VectorClient`, re-exported as
+The Unix socket of a node without network serving answers go-qrdb's own
+`qrdb.v1.QRDBService/Vector*` RPCs. Each call resolves the caller's tenant and
+database through the node's scoped registry, takes the permission go-qrdb
+declares for the RPC (`vector:upsert`, `vector:search_similar`, ...) and is
+refused while the node is absent or sealed.
+
+`Search().QRDBVector()` returns go-qrdb's own `VectorClient` on all six
+transports. REST, QUIC and MCP calls ride this SDK's transport, gRPC and the
+Unix socket use go-qrdb's client with the platform bearer added to each call,
+and the embedded client calls the node in the same process for the tenant named
+with `transport.ContextWithTenant`. A closed client, or an embedded client
+without a node, returns an error and never an unauthenticated client.
+
+Over MCP, go-qrdb's tools take fewer options than its other transports. An
+option the tool cannot carry is refused with an invalid-input error that names
+it, before the call is sent:
+
+| Method | Refused over MCP |
+|---|---|
+| `CreateNamespace` | `metadata` |
+| `ListVectors` | `id_prefix`, `include_vectors`, `include_metadata`, `consistency` |
+| `UpdateMetadata` | `merge_metadata`, `delete_keys` |
+| `SearchSimilar` | `metadata_filter`, `include_vectors`, `include_metadata` |
+| `SearchByMetadata` | `filter_operator`, `include_vectors`, `include_metadata` |
+| `HybridSearch` | `include_vectors`, `include_metadata` |
+| `SearchByID` | `ef_search`, `min_score`, `metadata_filter`, `exclude_self`, `include_vectors`, `include_metadata` |
+| `RebuildIndex` | `index_config`, `async` |
+| `CompactNamespace` | `async`, `timeout_ms` |
+
+A single vector ID or shard ID above 2^53 is refused over MCP too, because the
+tool reads it as a floating-point number and would reach another vector. The
+batch methods carry every ID exactly. `GetVector` over MCP always returns the
+vector and its metadata.
+
+`QRDBClient.Vector()` returns the same `VectorClient` type, re-exported as
 `quicbaas.QRDBVectorClient`. `sdk/go/qrdb_vector.go` re-exports every type a
 call needs, so a consumer does not import go-qrdb:
 
