@@ -135,6 +135,11 @@ func (h *IAMHandler) BeginMFAEnrollment(w http.ResponseWriter, r *http.Request) 
 	if !ok {
 		return
 	}
+	// Enrolling another account's second factor hands out its TOTP secret:
+	// that keeps the tenant-admin grant (owner ruling 361c).
+	if !h.server.requireSelfOrPermissionInTenant(w, r, tenantID, "user_id", "tenants", "create") {
+		return
+	}
 
 	// Parse optional request body
 	var req MFAEnrollRequest
@@ -200,6 +205,11 @@ func (h *IAMHandler) CompleteMFAEnrollment(w http.ResponseWriter, r *http.Reques
 	if !ok {
 		return
 	}
+	// Completing another account's enrollment keeps the tenant-admin grant
+	// (owner ruling 361c).
+	if !h.server.requireSelfOrPermissionInTenant(w, r, callerTenant, "user_id", "tenants", "create") {
+		return
+	}
 
 	var req MFACompleteRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -247,6 +257,9 @@ func (h *IAMHandler) CancelMFAEnrollment(w http.ResponseWriter, r *http.Request)
 	}
 	userID, ok := requireUserIDParam(w, r)
 	if !ok {
+		return
+	}
+	if !h.server.requireSelfOrPermissionInTenant(w, r, callerTenant, "user_id", "tenants", "delete") {
 		return
 	}
 
@@ -329,6 +342,12 @@ func (h *IAMHandler) DisableMFA(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	// Removing another account's second factor keeps the tenant-admin
+	// grant main's route had; a user acting on their own account needs
+	// only the route's users:delete.
+	if !h.server.requireSelfOrPermissionInTenant(w, r, tenantID, "user_id", "tenants", "delete") {
+		return
+	}
 	userID, ok := requireUserIDParam(w, r)
 	if !ok {
 		return
@@ -366,6 +385,9 @@ func (h *IAMHandler) BeginMFAChallenge(w http.ResponseWriter, r *http.Request) {
 	}
 	userID, ok := requireUserIDParam(w, r)
 	if !ok {
+		return
+	}
+	if !h.server.requireSelfOrPermissionInTenant(w, r, tenantID, "user_id", "tenants", "create") {
 		return
 	}
 
@@ -419,6 +441,9 @@ func (h *IAMHandler) VerifyMFAChallenge(w http.ResponseWriter, r *http.Request) 
 	}
 	userID, ok := requireUserIDParam(w, r)
 	if !ok {
+		return
+	}
+	if !h.server.requireSelfOrPermissionInTenant(w, r, callerTenant, "user_id", "tenants", "create") {
 		return
 	}
 

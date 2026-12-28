@@ -191,7 +191,11 @@ func tenantArtifactPrefix(tenantID string) (string, error) {
 	return prefix, nil
 }
 
-// taskArtifactKey returns the key holding one offloaded artifact payload.
+// taskArtifactKey returns the per-name stem of the keys holding an offloaded
+// artifact's payloads. The payload itself is never written at the stem: each
+// submission writes its own key, taskArtifactPayloadKey, so a submission that
+// loses the compare-and-swap, or a second writer of the same name, can never
+// overwrite the bytes a committed record references.
 //
 // The artifact name is a key segment like any other, but unlike an identifier
 // it is a file-like label that legitimately contains the separator
@@ -214,6 +218,19 @@ func taskArtifactKey(tenantID, taskID, name string) (string, error) {
 		})
 	}
 	return prefix + base64.RawURLEncoding.EncodeToString([]byte(name)), nil
+}
+
+// taskArtifactPayloadKey returns the key one submission writes an offloaded
+// artifact payload to: the name's stem (taskArtifactKey) plus "." and the
+// submission's nonce. base64url never emits ".", so the suffix cannot collide
+// with another name's stem, and the key stays one separator-free segment
+// under the task's artifact prefix.
+func taskArtifactPayloadKey(tenantID, taskID, name, nonce string) (string, error) {
+	key, err := taskArtifactKey(tenantID, taskID, name)
+	if err != nil {
+		return "", err
+	}
+	return key + "." + nonce, nil
 }
 
 // =============================================================================
@@ -321,6 +338,13 @@ type taskStore struct {
 	// first adopter's cleanup.
 	releaser guardedDeleter
 
+	// swapper is kv's guarded-edit capability. Every record write commits
+	// through it against the bytes it read, so two nodes editing one task
+	// cannot both land (go-quicbaas#719): recordMu below is per process and
+	// arbitrates nothing between nodes. Nil when the store cannot decide a
+	// swap, in which case every edit refuses rather than overwriting blind.
+	swapper guardedSwapper
+
 	// inlineLimit is the maximum artifact size, in bytes, embedded directly in
 	// a task record. Larger artifacts are written to their own key.
 	inlineLimit int64
@@ -367,6 +391,9 @@ func NewTaskStore(kv interfaces.KVStore, arbiter TaskClaimArbiter, opts ...Store
 	}
 	if releaser, ok := kv.(guardedDeleter); ok {
 		store.releaser = releaser
+	}
+	if swapper, ok := kv.(guardedSwapper); ok {
+		store.swapper = swapper
 	}
 	return store
 }
@@ -590,20 +617,27 @@ func (s *taskStore) ready() error {
 
 // load reads and decodes one task record.
 func (s *taskStore) load(ctx context.Context, key, tenantID, taskID string) (*Task, error) {
+	task, _, err := s.loadRecord(ctx, key, tenantID, taskID)
+	return task, err
+}
+
+// loadRecord is load that also returns the stored bytes, which a guarded
+// write names as the value it expects to replace.
+func (s *taskStore) loadRecord(ctx context.Context, key, tenantID, taskID string) (*Task, []byte, error) {
 	data, err := s.kv.Get(ctx, key)
 	if err != nil {
 		if qerrors.IsNotFound(err) {
-			return nil, &TaskNotFoundError{TenantID: tenantID, TaskID: taskID}
+			return nil, nil, &TaskNotFoundError{TenantID: tenantID, TaskID: taskID}
 		}
-		return nil, backendError("failed to read task", err)
+		return nil, nil, backendError("failed to read task", err)
 	}
 	if data == nil {
-		return nil, &TaskNotFoundError{TenantID: tenantID, TaskID: taskID}
+		return nil, nil, &TaskNotFoundError{TenantID: tenantID, TaskID: taskID}
 	}
 
 	var task Task
 	if err := json.Unmarshal(data, &task); err != nil {
-		return nil, &TaskStoreError{
+		return nil, nil, &TaskStoreError{
 			Sentinel: ErrTaskStoreMarshal,
 			Message:  "failed to unmarshal task: " + err.Error(),
 		}
@@ -614,10 +648,10 @@ func (s *taskStore) load(ctx context.Context, key, tenantID, taskID string) (*Ta
 	// corrupted or bypassed. Report it as absent rather than returning another
 	// tenant's task to this caller.
 	if task.TenantID != tenantID {
-		return nil, &TaskNotFoundError{TenantID: tenantID, TaskID: taskID}
+		return nil, nil, &TaskNotFoundError{TenantID: tenantID, TaskID: taskID}
 	}
 
-	return &task, nil
+	return &task, data, nil
 }
 
 // marshalTask encodes one task record for storage.
@@ -644,16 +678,19 @@ func marshalTask(task *Task) ([]byte, error) {
 	return data, nil
 }
 
-// writeRecord encodes and stores one task record.
-func (s *taskStore) writeRecord(ctx context.Context, key string, task *Task) error {
+// commitRecord encodes task and stores it only while key still holds
+// expected, the bytes the caller read. It reports false when another writer
+// committed in between; the store, not this process, decides which one did.
+func (s *taskStore) commitRecord(ctx context.Context, key string, expected []byte, task *Task) (bool, error) {
 	data, err := marshalTask(task)
 	if err != nil {
-		return err
+		return false, err
 	}
-	if err := s.kv.Put(ctx, key, data); err != nil {
-		return backendError("failed to write task", err)
+	swapped, err := s.swapper.CompareAndSwap(ctx, key, expected, data)
+	if err != nil {
+		return false, backendError("failed to write task", err)
 	}
-	return nil
+	return swapped, nil
 }
 
 // taskMutator applies one state transition to the record loaded under the key
@@ -661,15 +698,17 @@ func (s *taskStore) writeRecord(ctx context.Context, key string, task *Task) err
 // transition, or the caller's own record for UpdateTask.
 type taskMutator func(current *Task, now int64) (*Task, error)
 
-// mutate performs the locked read-modify-write behind every transition. The
-// lock is held across load, transition and write, so the sequence is atomic
-// against other writers in this process; the version bump it applies is what
-// lets a writer on another node detect that it raced.
+// mutate performs the read-modify-write behind every transition. The record
+// is committed with a compare-and-swap against the bytes it was read as, so
+// the write lands only if no other writer, on this node or another, committed
+// in between (go-quicbaas#719). A lost swap re-reads and re-applies: the
+// mutator then sees the other writer's record, and a version check or a
+// transition guard inside it refuses what is no longer true.
 //
-// Detection is the whole contract here, and it is the right one for an edit —
-// a loser re-reads and re-applies. It is NOT sufficient for a claim, which is
-// why ClaimTask has the arbiter decide before its mutator returns a record to
-// write. Nothing in this function arbitrates.
+// The process lock only spares writers in one process from losing swaps to
+// each other; it arbitrates nothing. A claim still needs more than this,
+// which is why ClaimTask has the arbiter decide before its mutator returns a
+// record to write.
 func (s *taskStore) mutate(ctx context.Context, tenantID, taskID string, apply taskMutator) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -682,25 +721,40 @@ func (s *taskStore) mutate(ctx context.Context, tenantID, taskID string, apply t
 	if err != nil {
 		return err
 	}
+	if s.swapper == nil {
+		return &TaskStoreError{
+			Sentinel: ErrTaskStoreInvalidInput,
+			Message:  "edits need a store that can decide them; this one cannot guard a swap",
+		}
+	}
 
 	unlock := s.recordMu.lock(key)
 	defer unlock()
 
-	current, err := s.load(ctx, key, tenantID, taskID)
-	if err != nil {
-		return err
+	for attempt := 0; attempt < cas.MaxAttempts; attempt++ {
+		current, raw, err := s.loadRecord(ctx, key, tenantID, taskID)
+		if err != nil {
+			return err
+		}
+
+		now := time.Now().UnixNano()
+		next, err := apply(current, now)
+		if err != nil {
+			return err
+		}
+
+		next.UpdatedAt = now
+		next.Version = current.Version + 1
+
+		swapped, err := s.commitRecord(ctx, key, raw, next)
+		if err != nil || swapped {
+			return err
+		}
 	}
-
-	now := time.Now().UnixNano()
-	next, err := apply(current, now)
-	if err != nil {
-		return err
+	return &TaskStoreError{
+		Sentinel: ErrTaskVersionConflict,
+		Message:  "task " + taskID + " changed under every attempt to write it",
 	}
-
-	next.UpdatedAt = now
-	next.Version = current.Version + 1
-
-	return s.writeRecord(ctx, key, next)
 }
 
 // =============================================================================
@@ -1276,7 +1330,11 @@ func (s *taskStore) update(ctx context.Context, task *Task) error {
 		}
 	}
 
-	return s.mutate(ctx, task.TenantID, task.ID, func(current *Task, now int64) (*Task, error) {
+	// The mutator writes a copy, never the caller's task: mutate stamps the
+	// version on what it is handed, and a stamp left by a lost swap would let
+	// the retry pass the version check over the other writer's record.
+	var written *Task
+	err := s.mutate(ctx, task.TenantID, task.ID, func(current *Task, now int64) (*Task, error) {
 		if task.Version != current.Version {
 			return nil, &TaskVersionConflictError{
 				TaskID:          task.ID,
@@ -1284,11 +1342,18 @@ func (s *taskStore) update(ctx context.Context, task *Task) error {
 				ActualVersion:   current.Version,
 			}
 		}
-		if task.Status != current.Status {
-			task.StatusChangedAt = now
+		next := *task
+		if next.Status != current.Status {
+			next.StatusChangedAt = now
 		}
-		return task, nil
+		written = &next
+		return written, nil
 	})
+	if err != nil {
+		return err
+	}
+	*task = *written
+	return nil
 }
 
 // =============================================================================
@@ -1665,7 +1730,12 @@ func (s *taskStore) checkDependenciesResolved(ctx context.Context, tenantID stri
 // Submission is at-most-once per name: an artifact whose name already exists
 // overwrites the prior value. Artifacts whose inline Content exceeds the
 // store's inline limit are written to their own key, their Kind is rewritten to
-// kv_key and their Content is cleared.
+// kv_key and their Content is cleared. The payload key is per submission (see
+// taskArtifactPayloadKey): a payload, once referenced by a committed record, is
+// never overwritten. After the record commits, the payloads it replaced are
+// deleted; when every compare-and-swap attempt loses, the payloads this call
+// wrote are deleted instead. Both deletions are best effort: DeleteTask
+// reclaims everything under the task's artifact prefix.
 func (s *taskStore) SubmitTaskArtifacts(ctx context.Context, tenantID, taskID string, artifacts []Artifact) error {
 	ctx = taskTenantContext(ctx, tenantID)
 	err := s.submitArtifacts(ctx, tenantID, taskID, artifacts)
@@ -1692,7 +1762,25 @@ func (s *taskStore) submitArtifacts(ctx context.Context, tenantID, taskID string
 		}
 	}
 
-	return s.mutate(ctx, tenantID, taskID, func(current *Task, _ int64) (*Task, error) {
+	prefix, err := taskArtifactPrefix(tenantID, taskID)
+	if err != nil {
+		return err
+	}
+	// One nonce per call: every payload this submission offloads gets a key
+	// no other submission writes, so a losing compare-and-swap (or a second
+	// writer of the same name) cannot overwrite a committed record's payload.
+	nonce, err := GenerateTaskID()
+	if err != nil {
+		return backendError("failed to generate artifact payload nonce", err)
+	}
+
+	written := make(map[string]struct{})
+	var replaced []string
+	mutateErr := s.mutate(ctx, tenantID, taskID, func(current *Task, _ int64) (*Task, error) {
+		// Each attempt starts from a fresh read of the record, so what it
+		// replaces is recomputed from scratch.
+		replaced = replaced[:0]
+
 		// Name -> index over the stored artifacts so a resubmission overwrites
 		// instead of appending a duplicate.
 		index := make(map[string]int, len(current.OutputArtifacts))
@@ -1701,11 +1789,20 @@ func (s *taskStore) submitArtifacts(ctx context.Context, tenantID, taskID string
 		}
 
 		for _, artifact := range artifacts {
-			stored, err := s.offloadArtifact(ctx, tenantID, taskID, artifact)
+			stored, err := s.offloadArtifact(ctx, tenantID, taskID, nonce, artifact)
 			if err != nil {
 				return nil, err
 			}
+			if stored.Kind == ArtifactKindKVKey && stored.Ref.Path != artifact.Ref.Path {
+				written[stored.Ref.Path] = struct{}{}
+			}
 			if i, exists := index[stored.Name]; exists {
+				old := current.OutputArtifacts[i]
+				if old.Kind == ArtifactKindKVKey &&
+					strings.HasPrefix(old.Ref.Path, prefix) &&
+					old.Ref.Path != stored.Ref.Path {
+					replaced = append(replaced, old.Ref.Path)
+				}
 				current.OutputArtifacts[i] = stored
 				continue
 			}
@@ -1714,18 +1811,34 @@ func (s *taskStore) submitArtifacts(ctx context.Context, tenantID, taskID string
 		}
 		return current, nil
 	})
+
+	switch {
+	case mutateErr == nil:
+		// The committed record no longer references the payloads it replaced.
+		// Best effort: DeleteTask reclaims anything left under the prefix.
+		for _, key := range replaced {
+			_ = s.kv.Delete(ctx, key)
+		}
+	case errors.Is(mutateErr, ErrTaskVersionConflict):
+		// No record references what this call wrote. On any other error the
+		// write may have landed, so the payloads stay.
+		for key := range written {
+			_ = s.kv.Delete(ctx, key)
+		}
+	}
+	return mutateErr
 }
 
-// offloadArtifact writes an oversized inline artifact to its own key and
-// returns the reference form to embed in the task record. Artifacts within the
-// inline limit, and artifacts that are already references, pass through
-// unchanged.
-func (s *taskStore) offloadArtifact(ctx context.Context, tenantID, taskID string, artifact Artifact) (Artifact, error) {
+// offloadArtifact writes an oversized inline artifact to the submission's own
+// payload key (taskArtifactPayloadKey with nonce) and returns the reference
+// form to embed in the task record. Artifacts within the inline limit, and
+// artifacts that are already references, pass through unchanged.
+func (s *taskStore) offloadArtifact(ctx context.Context, tenantID, taskID, nonce string, artifact Artifact) (Artifact, error) {
 	if artifact.Kind != ArtifactKindInline || int64(len(artifact.Content)) <= s.inlineLimit {
 		return artifact, nil
 	}
 
-	key, err := taskArtifactKey(tenantID, taskID, artifact.Name)
+	key, err := taskArtifactPayloadKey(tenantID, taskID, artifact.Name, nonce)
 	if err != nil {
 		return Artifact{}, err
 	}

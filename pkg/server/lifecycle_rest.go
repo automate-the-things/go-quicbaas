@@ -267,7 +267,7 @@ func (s *Server) buildRESTServer() (*restapi.Server, error) {
 	// skips event forwarding rather than dialing the wrong port.
 	if s.config.Server.GRPC.Enabled && s.config.Server.GRPC.Port > 0 {
 		restServer.SetEventIngestURL(formatEventIngestURL(
-			s.config.Server.Host, s.config.Server.GRPC.Port))
+			eventIngestHost(s.config), s.config.Server.GRPC.Port))
 	}
 
 	// Wire the embedded TrustedCA into the REST server so the
@@ -418,14 +418,4 @@ func (s *Server) stopRESTServer(ctx context.Context) error {
 	}
 
 	return nil
-}
-
-// formatEventIngestURL builds the "https://host:port" URL the REST
-// agent-register handler advertises to enrolling daemons as the gRPC
-// PushEvents target. The host is the configured listener host
-// verbatim; if it is a wildcard (0.0.0.0 / ::) the handler rewrites
-// it per-request to the agent's view of the daemon (the request's
-// Host header) so the daemon dials a target it can reach.
-func formatEventIngestURL(host string, port int) string {
-	return fmt.Sprintf("https://%s:%d", host, port)
 }

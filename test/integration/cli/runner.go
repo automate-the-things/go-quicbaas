@@ -57,6 +57,28 @@ const (
 	integrationAdminKeyPath  = "/etc/quicbaas/certs/admin.key"
 )
 
+// runnerCAPath returns the CA the runner passes as --tls-ca: the file
+// helpers.IntegrationCAFileEnv names when that is set (a harness that starts
+// its own daemon), else the docker stack's in-container integrationCAPath.
+func runnerCAPath() string {
+	if p := os.Getenv(helpers.IntegrationCAFileEnv); p != "" {
+		return p
+	}
+	return integrationCAPath
+}
+
+// runnerAdminCertPaths returns the system admin's client certificate and key
+// the runner presents: QUICBAAS_TEST_PIV_CERT and QUICBAAS_TEST_PIV_KEY when
+// both are set (a harness that starts its own daemon), else the docker
+// stack's in-container integrationAdminCertPath and integrationAdminKeyPath.
+func runnerAdminCertPaths() (certPath, keyPath string) {
+	cert, key := os.Getenv("QUICBAAS_TEST_PIV_CERT"), os.Getenv("QUICBAAS_TEST_PIV_KEY")
+	if cert != "" && key != "" {
+		return cert, key
+	}
+	return integrationAdminCertPath, integrationAdminKeyPath
+}
+
 // presentsAdminClientCert reports whether a runner for transport presents
 // the fixture's admin client certificate. gRPC and Unix both speak gRPC to
 // the node's listeners, whose authentication chain admits the system admin
@@ -163,14 +185,15 @@ func NewTestRunner(t *testing.T, transport Transport, address string) *TestRunne
 	// Trust the integration cluster's CA explicitly. QuicBaaS bans
 	// InsecureSkipVerify and --tls-skip-verify everywhere; the integration
 	// test container mounts the cluster's CA at /etc/quicbaas/certs/ca.crt.
-	baseArgs = append(baseArgs, "--tls-ca", integrationCAPath)
+	baseArgs = append(baseArgs, "--tls-ca", runnerCAPath())
 
 	// The system admin's gRPC and Unix calls authenticate by the fixture's
 	// admin client certificate (the Unix runner speaks gRPC over the socket).
 	// Its tenant SAN is what binds the call's tenant on the unified server;
 	// with no certificate a tenant-scoped verb is refused (go-quicbaas#1699).
 	if presentsAdminClientCert(transport) {
-		baseArgs = append(baseArgs, "--tls-cert", integrationAdminCertPath, "--tls-key", integrationAdminKeyPath)
+		adminCert, adminKey := runnerAdminCertPaths()
+		baseArgs = append(baseArgs, "--tls-cert", adminCert, "--tls-key", adminKey)
 	}
 
 	return &TestRunner{

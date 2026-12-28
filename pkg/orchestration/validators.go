@@ -168,6 +168,12 @@ type ValidationResult struct {
 	// ran and judged failed. It is zero for a check that passed, for one that
 	// runs no command, and for a command refused before it ran.
 	ExitCode int `json:"exit_code,omitempty"`
+
+	// OutputBytes is the number of bytes the command wrote to stdout and
+	// stderr together, measured before redaction or bounding, so a public
+	// renderer can report how much output it withheld. It is zero for a check
+	// that ran no command.
+	OutputBytes int `json:"output_bytes,omitempty"`
 }
 
 // Validator judges work outputs against a review criterion. It is the

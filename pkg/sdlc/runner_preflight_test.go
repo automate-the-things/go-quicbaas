@@ -120,12 +120,19 @@ func TestRunner_ADeclaredContextRepositoryTheForgeWillNotServeIsRefusedBeforeAny
 	if parked == nil || parked.FaultClass != orchestration.FaultWorkspaceUnfit {
 		t.Fatalf("parked = %+v, want the workspace fault class", parked)
 	}
-	if !strings.Contains(parked.Message, theCompanyRepo.Name) {
-		t.Fatalf("the refusal does not name the repository an operator must fix: %q", parked.Message)
+	if !strings.Contains(parked.Message, "git clone") {
+		t.Fatalf("the refusal does not name the git subcommand that failed: %q", parked.Message)
 	}
-	// AND THE PROJECT'S OWN CHECKOUT WAS FINE, which is exactly why naming the
-	// repository matters: an operator told only "the workspace is unfit" would
-	// go and look at a checkout that is perfect.
+	// The public park is a structured summary (docs/SPEC.md): a context
+	// repository's URL or name would publish a private remote's host and path
+	// on the forge issue, so both stay on the job's audit trail.
+	for _, private := range []string{theCompanyRepo.RepoURL, "forge.test", theCompanyRepo.Name} {
+		if strings.Contains(parked.Message, private) {
+			t.Fatalf("the public refusal carries %q from the clone's arguments: %q", private, parked.Message)
+		}
+	}
+	// AND THE PROJECT'S OWN CHECKOUT WAS FINE: only the failing clone parked
+	// the attempt.
 	if clones := rig.container.clonesMade(); len(clones) != 2 {
 		t.Fatalf("clones = %+v, want the project and the handbook to have succeeded", clones)
 	}
@@ -407,7 +414,7 @@ func TestParkRecordHeader_RoundTripsThroughSplitParkRecord(t *testing.T) {
 // the fault's own words go into that text. A repository URL an operator typed —
 // or a remote's error message — must not be able to state a condition the engine
 // never decided, so the run fails rather than encoding it.
-func TestRunner_AWorkspaceFaultWhoseOwnTextWouldInjectAConditionIsRefusedNotEncoded(t *testing.T) {
+func TestRunner_AWorkspaceFaultWhoseURLWouldInjectAConditionParksWithoutPublishingIt(t *testing.T) {
 	rig := newRunnerRig(t)
 	rig.contextRepos = []orchestration.ContextRepo{{
 		Name: "handbook", Ref: "main",
@@ -417,10 +424,27 @@ func TestRunner_AWorkspaceFaultWhoseOwnTextWouldInjectAConditionIsRefusedNotEnco
 
 	job := rig.job(t)
 	err := rig.runner.Run(context.Background(), job)
-	if !errors.Is(err, ErrUnblockConditionMalformed) {
-		t.Fatalf("err = %v, want the injected condition refused", err)
+	var escalated *EscalatedError
+	if !errors.As(err, &escalated) {
+		t.Fatalf("err = %v, want the attempt parked", err)
 	}
 	if prompts := rig.agents.promptTexts(); len(prompts) != 0 {
-		t.Fatalf("the worker was prompted %d time(s) despite the refusal", len(prompts))
+		t.Fatalf("the worker was prompted %d time(s) on a workspace that was never fit", len(prompts))
+	}
+	parked := job.Parked()
+	if parked == nil || parked.FaultClass != orchestration.FaultWorkspaceUnfit {
+		t.Fatalf("parked = %+v, want the workspace fault class", parked)
+	}
+	// The clone's arguments never reach the public text, so the marker hidden
+	// in the URL cannot inject an unblock condition: the only marker is the
+	// park's own operator-repair one, and no part of the URL is published.
+	if n := strings.Count(parked.Message, unblockMarkerOpen); n != 1 ||
+		!strings.Contains(parked.Message, unblockMarkerOpen+"kind=operator_repair]") {
+		t.Fatalf("the public park carries %d unblock marker(s), want only its own operator repair: %q", n, parked.Message)
+	}
+	for _, private := range []string{"pipeline_green", "deadbeef", "forge.test", "acme/handbook", "handbook.git"} {
+		if strings.Contains(parked.Message, private) {
+			t.Fatalf("the public park carries %q from the clone's URL: %q", private, parked.Message)
+		}
 	}
 }

@@ -75,6 +75,24 @@ func TestDockerfile_BaseImageCarriesGcovr(t *testing.T) {
 	}
 }
 
+// TestDockerfile_BaseImageCarriesNetbootTools proves file, cpio and wget are in
+// the image's package list and asserted after the sudo proof:
+// go-trusted-platform's netboot and iso tests run them (go-quicbaas#3117).
+func TestDockerfile_BaseImageCarriesNetbootTools(t *testing.T) {
+	packages := baseAptPackages(string(Dockerfile))
+	if len(packages) == 0 {
+		t.Fatal("the Dockerfile's base apt-get install list was not found")
+	}
+	for _, tool := range []string{"file", "cpio", "wget"} {
+		if !slices.Contains(packages, tool) {
+			t.Errorf("the image's apt list %v does not carry %s", packages, tool)
+		}
+		if !strings.Contains(string(Dockerfile), "\nRUN "+tool+" --version\n") {
+			t.Errorf("the Dockerfile does not assert %s --version after the sudo proof", tool)
+		}
+	}
+}
+
 // TestDockerfile_BaseImageCarriesTheJDK proves the runtime stage installs the
 // headless JDK at the pinned major (OPENJDK_MAJOR), from Debian's archive
 // beside the other apt packages, rather than a hard-coded major the pin and

@@ -245,7 +245,7 @@ func newTrainRig(t *testing.T) *trainRig {
 	binding := testBinding()
 	binding.Reviewer = trainTestReviewer()
 	binding.Forge.Labels[LabelTrainEjected] = "factory:train-ejected"
-	if err := store.PutBinding(context.Background(), testTenant, binding); err != nil {
+	if _, err := store.PutBinding(context.Background(), testTenant, binding); err != nil {
 		t.Fatal(err)
 	}
 	forge := newFakeForge()
@@ -631,7 +631,7 @@ func TestTrain_AReviewThatCannotBeStartedFailsTheJob(t *testing.T) {
 // max_size changes and the rest ride the next train in the same job.
 func TestTrain_TheQueueIsBoundedByThePolicy(t *testing.T) {
 	rig := newTrainRig(t)
-	if err := rig.store.PutBinding(context.Background(), testTenant, func() *ProjectBinding {
+	if _, err := rig.store.PutBinding(context.Background(), testTenant, func() *ProjectBinding {
 		b := testBinding()
 		b.Reviewer = trainTestReviewer()
 		b.MergeTrain.MaxSize = 2
@@ -1126,7 +1126,7 @@ func TestTrain_AProjectThatLosesItsCountingReviewerMidTrainIsNotLanded(t *testin
 	binding := testBinding()
 	binding.Reviewer = trainTestReviewer()
 	binding.Reviewer.CountsTowardMerge = &no
-	if err := rig.store.PutBinding(context.Background(), testTenant, binding); err != nil {
+	if _, err := rig.store.PutBinding(context.Background(), testTenant, binding); err != nil {
 		t.Fatal(err)
 	}
 	if err := rig.run(TrainResumeState(orchestration.JobStateValidating)); err != nil {
@@ -1152,7 +1152,7 @@ func TestTrain_AProjectWithNoCountingReviewerIsNeverTrained(t *testing.T) {
 	binding := testBinding()
 	binding.Reviewer = trainTestReviewer()
 	binding.Reviewer.CountsTowardMerge = &no
-	if err := rig.store.PutBinding(context.Background(), testTenant, binding); err != nil {
+	if _, err := rig.store.PutBinding(context.Background(), testTenant, binding); err != nil {
 		t.Fatal(err)
 	}
 	rig.queue(101, "task-a")
@@ -1727,6 +1727,54 @@ func TestTrainRun_TheBuildsPushIsRefusedOnceTheLedgerNamesAnotherTrain(t *testin
 	}
 	if err := builder.publisher.admit(); !errors.Is(err, ErrVersionConflict) {
 		t.Fatalf("a replaced train's push = %v, want refused", err)
+	}
+}
+
+func notesRun(forge *fakeForge) *trainRun {
+	return &trainRun{
+		binding: &ProjectBinding{Forge: ForgeConfig{Labels: map[string]string{LabelNeedsInfo: "Needs-Info"}}},
+		forge:   forge,
+		repo:    RepoRef{Owner: "acme", Repo: "widgets"},
+	}
+}
+
+func TestTrainRun_NotesGatherDocsAndOpenQuestions(t *testing.T) {
+	forge := newFakeForge()
+	forge.files[101] = []ForgeChangedFile{{Path: "docs/guide.md"}, {Path: "pkg/a/a.go"}}
+	forge.files[102] = []ForgeChangedFile{{Path: "docs/guide.md"}}
+	forge.issues[1] = &ForgeIssue{Number: 1, Title: "which port?", State: "open", Labels: []string{"needs-info"}}
+	forge.issues[2] = &ForgeIssue{Number: 2, Title: "answered", State: "closed", Labels: []string{"Needs-Info"}}
+	forge.issues[3] = &ForgeIssue{Number: 3, Title: "plain", State: "open", Labels: []string{"bug"}}
+	train := planTrain(2)
+	// Issue 4 is not on the forge: it is skipped, not a failure.
+	train.Cars[1].Closes = []int{2, 3, 4}
+
+	notes, err := notesRun(forge).trainNotes(context.Background(), train.Cars)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(notes.Docs) != 1 || notes.Docs[0] != "docs/guide.md" {
+		t.Fatalf("docs = %q, want the one shared docs file", notes.Docs)
+	}
+	want := trainQuestion{Issue: 1, Label: "Needs-Info", Title: "which port?"}
+	if len(notes.Questions) != 1 || notes.Questions[0] != want {
+		t.Fatalf("questions = %+v, want only %+v", notes.Questions, want)
+	}
+}
+
+func TestTrainRun_NotesFailOnForgeError(t *testing.T) {
+	train := planTrain(1)
+
+	forge := newFakeForge()
+	forge.listFilesErr = errors.New("files unavailable")
+	if _, err := notesRun(forge).trainNotes(context.Background(), train.Cars); err == nil || !errors.Is(err, forge.listFilesErr) {
+		t.Fatalf("a files failure answered %v", err)
+	}
+
+	forge = newFakeForge()
+	forge.getIssueErr = errors.New("issues unavailable")
+	if _, err := notesRun(forge).trainNotes(context.Background(), train.Cars); err == nil || !errors.Is(err, forge.getIssueErr) {
+		t.Fatalf("an issue failure answered %v", err)
 	}
 }
 

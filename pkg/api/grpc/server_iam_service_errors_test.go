@@ -99,7 +99,8 @@ func TestIAMServer_ServiceError(t *testing.T) {
 			name:  "UpdateUser",
 			setup: func(svc *mockIAMService) { svc.On("UpdateUser", mock.Anything, mock.Anything).Return(nil, internal) },
 			call: func(srv *IAMServer) error {
-				_, err := srv.UpdateUser(ctx, &iampb.UpdateUserRequest{TenantId: "t-1", UserId: "10001", Email: "a@b.c"})
+				// An email change asks tenants:create of an authenticated caller.
+				_, err := srv.UpdateUser(authenticatedCallerContext("t-1"), &iampb.UpdateUserRequest{TenantId: "t-1", UserId: "10001", Email: "a@b.c"})
 				return err
 			},
 			want: codes.Internal,

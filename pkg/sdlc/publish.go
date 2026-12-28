@@ -14,7 +14,9 @@
 package sdlc
 
 import (
+	"net/url"
 	"path"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -135,12 +137,58 @@ var allowedSignersPath = path.Join(orchestration.WorkspaceSpecDir, orchestration
 // An empty first helper clears whatever the image configured, so the token is
 // the only credential git can offer.
 func credentialHelperArgs(repoURL string) []string {
-	if !strings.HasPrefix(repoURL, "https://") {
+	scope, ok := credentialScope(repoURL)
+	if !ok {
 		return nil
 	}
 	helper := "!f(){ echo username=" + forgeTokenUsername + "; echo \"password=$(cat " +
 		orchestration.WorkspaceForgeCredentialFile + ")\"; }; f"
-	return []string{"-c", "credential.helper=", "-c", "credential.helper=" + helper}
+	return []string{
+		"-c", "credential.helper=",
+		"-c", "credential.useHttpPath=true",
+		"-c", "credential." + scope + ".helper=" + helper,
+	}
+}
+
+// noCredentialArgs clear every credential helper the image configured and
+// add none, so git offers no credential at all. A clone of a repository the
+// binding's token was not authorised for runs with these.
+func noCredentialArgs(repoURL string) []string {
+	if _, ok := credentialScope(repoURL); !ok {
+		return nil
+	}
+	return []string{"-c", "credential.helper="}
+}
+
+// credentialScope is the origin and repository path of an HTTPS repository
+// URL, the key a URL-scoped credential helper is configured under: the
+// scheme, the host (with its port) and the path, without user information,
+// query, fragment or a trailing slash. Anything else has no scope.
+func credentialScope(repoURL string) (string, bool) {
+	if !strings.HasPrefix(repoURL, "https://") {
+		return "", false
+	}
+	u, err := url.Parse(repoURL)
+	if err != nil || u.Host == "" {
+		return "", false
+	}
+	p := strings.TrimRight(u.EscapedPath(), "/")
+	if p == "" {
+		return "", false
+	}
+	return "https://" + strings.ToLower(u.Host) + p, true
+}
+
+// sameRepository reports whether two repository URLs name the same HTTPS
+// origin and repository path, the test for whether the binding's token may
+// be offered to a clone.
+func sameRepository(a, b string) bool {
+	sa, okA := credentialScope(a)
+	sb, okB := credentialScope(b)
+	if !okA || !okB {
+		return false
+	}
+	return strings.TrimSuffix(sa, ".git") == strings.TrimSuffix(sb, ".git")
 }
 
 // forgeTokenUsername is the username a forge token is presented under. Gitea,
@@ -181,6 +229,20 @@ type publisher struct {
 	// work is being committed still stops the publication. Required: a
 	// publisher with no way to ask pushes nothing. See attempt_admission.go.
 	admit func() error
+
+	// refresh re-resolves the forge token and redelivers it to the
+	// container before a fetch or push, nil when the session's credential
+	// cannot change. The checkout delivered the token once; a push an hour
+	// later must not present one a node token command has let expire.
+	refresh func() error
+}
+
+// refreshCredential runs refresh when there is one.
+func (p *publisher) refreshCredential() error {
+	if p == nil || p.refresh == nil {
+		return nil
+	}
+	return p.refresh()
 }
 
 // git runs one git command in the checkout and refuses on a non-zero exit.
@@ -367,6 +429,122 @@ func (p *publisher) verifyRange(workDir, rangeSpec string) error {
 	return nil
 }
 
+// verifyTrailersFormat is the git log format VerifyTrailers reads: each
+// commit's SHA, a unit separator, its raw message, and a record separator,
+// so a message of several lines stays one record.
+const verifyTrailersFormat = "--format=%H%x1f%B%x1e"
+
+// coAuthoredTrailer matches a Co-Authored-By trailer, case-insensitively,
+// and captures its value; isToolCoAuthor decides whether it credits an AI
+// tool.
+var coAuthoredTrailer = regexp.MustCompile(`(?i)^[[:space:]]*co-authored-by:[[:space:]]*(.*)$`)
+
+// toolCoAuthorNames are the name words that credit an AI tool.
+var toolCoAuthorNames = map[string]bool{
+	"claude": true, "anthropic": true, "openai": true, "codex": true, "chatgpt": true,
+	"copilot": true, "gemini": true, "opencode": true, "cursor": true,
+}
+
+// toolCoAuthorDomains are the address domains that credit an AI tool, with
+// their subdomains.
+var toolCoAuthorDomains = []string{"anthropic.com", "openai.com"}
+
+// isToolCoAuthor reports whether a message line is a Co-Authored-By trailer
+// that credits an AI tool: a word of the name (split on whitespace only, so
+// "Jean-Claude" is one word) is a tool's name, or the address is at a tool
+// vendor's domain. A human whose name merely contains a tool word passes.
+func isToolCoAuthor(line string) bool {
+	m := coAuthoredTrailer.FindStringSubmatch(line)
+	if m == nil {
+		return false
+	}
+	name, address := m[1], ""
+	if i := strings.LastIndex(m[1], "<"); i >= 0 {
+		name = m[1][:i]
+		address = m[1][i+1:]
+		if j := strings.Index(address, ">"); j >= 0 {
+			address = address[:j]
+		}
+	}
+	for _, word := range strings.Fields(name) {
+		word = strings.ToLower(strings.Trim(word, `()[],.;:"'`))
+		if toolCoAuthorNames[word] || strings.HasPrefix(word, "gpt-") || strings.HasPrefix(word, "claude-") {
+			return true
+		}
+	}
+	if at := strings.LastIndex(address, "@"); at >= 0 {
+		domain := strings.ToLower(strings.TrimSpace(address[at+1:]))
+		for _, vendor := range toolCoAuthorDomains {
+			if domain == vendor || strings.HasSuffix(domain, "."+vendor) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// generatedFooter matches a "Generated with/by" footer that credits an AI
+// tool. The line itself is the footer: it may open with one marker, such as
+// the robot emoji, and then reads "Generated with" or "Generated by" and a
+// tool's name. A line that only mentions such footers, or the subject line,
+// is not one: VerifyTrailers never tests the subject against it.
+var generatedFooter = regexp.MustCompile(
+	`(?i)^[[:space:]]*(?:[^[:alnum:][:space:]]+[[:space:]]*)?generated (with|by) .*(claude|codex|chatgpt|copilot|gemini|opencode|\bai\b)`)
+
+// VerifyTrailers refuses a push whose outgoing commits carry an AI
+// attribution trailer in their messages. It reads the same range as
+// VerifySigned, ending at the ref being pushed, and runs whether or not the
+// project signs its commits. An empty range passes.
+func (p *publisher) VerifyTrailers(plan publishPlan) error {
+	return p.verifyTrailersRange(plan.WorkDir, gitRemote+"/"+plan.Base+".."+pushSource(plan))
+}
+
+// verifyTrailersRange refuses the first commit in rangeSpec whose message
+// carries an AI attribution trailer, with *AttributionTrailerError.
+func (p *publisher) verifyTrailersRange(workDir, rangeSpec string) error {
+	// THE SCAN MUST SEE EVERY OUTGOING COMMIT. The exec layer keeps only the
+	// tail of a long stdout, so a log cut short would pass a range holding a
+	// commit nobody read. The commits are counted first, and a log that does
+	// not carry exactly that many complete records refuses the push.
+	counted, err := p.git(publishPlan{WorkDir: workDir}, "rev-list", "--count", rangeSpec)
+	if err != nil {
+		return err
+	}
+	want, convErr := strconv.Atoi(strings.TrimSpace(counted.Output()))
+	if convErr != nil {
+		return &PublishCommandError{TaskID: p.taskID, Command: "rev-list --count " + rangeSpec,
+			Output: "outgoing log incomplete: the commit count did not parse"}
+	}
+	result, err := p.git(publishPlan{WorkDir: workDir}, "log", verifyTrailersFormat, rangeSpec)
+	if err != nil {
+		return err
+	}
+	records := strings.Split(result.Output(), "\x1e")
+	complete := 0
+	for _, record := range records {
+		if strings.Contains(record, "\x1f") {
+			complete++
+		}
+	}
+	if complete != want {
+		return &PublishCommandError{TaskID: p.taskID, Command: "log " + rangeSpec,
+			Output: "outgoing log incomplete: " + strconv.Itoa(complete) + " of " + strconv.Itoa(want) + " commits read"}
+	}
+	for _, record := range records {
+		sha, body, found := strings.Cut(record, "\x1f")
+		if !found {
+			continue
+		}
+		sha = strings.TrimSpace(sha)
+		for i, line := range strings.Split(body, "\n") {
+			if isToolCoAuthor(line) || (i > 0 && generatedFooter.MatchString(line)) {
+				return &AttributionTrailerError{TaskID: p.taskID, Commit: sha, Line: strings.TrimSpace(line)}
+			}
+		}
+	}
+	return nil
+}
+
 // signedCommit is one line of verifySignedFormat.
 type signedCommit struct {
 	SHA, Status, Committer, Signer string
@@ -465,17 +643,27 @@ func sshKeyFingerprint(authorizedKey string) (string, error) {
 // EVERY PUSH IS VERIFIED HERE, not by its callers: the end-of-turn publish,
 // the teardown publish of a failed attempt and anything added later share
 // this one path, so no route to the forge can carry a commit the attempt's
-// key did not sign.
+// key did not sign, nor one whose message carries an AI attribution trailer
+// (VerifyTrailers, which runs whether or not the project signs).
 //
 // THE TASK IS RE-READ LAST, immediately before the push (admit). The
-// verification runs a command in the container, and a block that lands on
+// verifications run commands in the container, and a block that lands on
 // another node while it runs must still stop the push. A read made before the
-// verification would miss that block.
+// verification would miss that block. The credential refresh can wait on the
+// node's token command and runs a delivery in the container, so it also runs
+// before the re-read: nothing that can block sits between the re-read and the
+// push.
 func (p *publisher) Push(plan publishPlan) (string, error) {
 	if p.admit == nil {
 		return "", &InvalidInputError{Field: "admit", Message: "a publisher that cannot re-read its task must not push"}
 	}
 	if err := p.VerifySigned(plan); err != nil {
+		return "", err
+	}
+	if err := p.VerifyTrailers(plan); err != nil {
+		return "", err
+	}
+	if err := p.refreshCredential(); err != nil {
 		return "", err
 	}
 	if err := p.admit(); err != nil {

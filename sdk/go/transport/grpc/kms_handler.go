@@ -258,7 +258,11 @@ func (h *kmsHandler) handleGetPublicKey(ctx context.Context, req interface{}) (i
 		return nil, errors.NewInvalidInput("kmsHandler.handleGetPublicKey",
 			"invalid request type, expected struct with KeyID field")
 	}
-	return h.client.KMSGetPublicKey(ctx, &service.GetPublicKeyRequest{KeyID: keyID})
+	svcReq := &service.GetPublicKeyRequest{KeyID: keyID}
+	if v, ok := intFieldByName(req, "Version"); ok && v > 0 {
+		svcReq.Version = uint64(v)
+	}
+	return h.client.KMSGetPublicKey(ctx, svcReq)
 }
 
 func (h *kmsHandler) handleRevokeKey(ctx context.Context, req interface{}) (interface{}, error) {

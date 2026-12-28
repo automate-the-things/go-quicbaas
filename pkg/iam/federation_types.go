@@ -15,6 +15,7 @@ package iam
 
 import (
 	"fmt"
+	"strings"
 	"time"
 
 	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
@@ -621,6 +622,36 @@ func (p *ExternalProvider) Validate() error {
 	return nil
 }
 
+// providerIDSeparator is the character a new provider ID may not contain.
+const providerIDSeparator = "/"
+
+// ProviderIDInvalidError reports that a provider ID cannot be used for a new
+// provider. Providers stored before the rule took effect stay readable and
+// updatable; only creating one is refused.
+type ProviderIDInvalidError struct {
+	ProviderID string
+	Reason     string
+}
+
+// Error implements the error interface.
+func (e *ProviderIDInvalidError) Error() string {
+	return "invalid provider ID " + e.ProviderID + ": " + e.Reason
+}
+
+// validateNewProviderID refuses an ID for a new provider that contains "/",
+// as a validation error. It runs on every create path; Validate does not run
+// it, so a stored provider whose ID predates the rule keeps working.
+func validateNewProviderID(id string) error {
+	if strings.Contains(id, providerIDSeparator) {
+		return &dberrors.QBError{
+			Code: dberrors.ErrValidation,
+			Op:   "iam.federation.provider.create",
+			Err:  &ProviderIDInvalidError{ProviderID: id, Reason: "must not contain '" + providerIDSeparator + "'"},
+		}
+	}
+	return nil
+}
+
 // ApplyDefaults applies default values to the provider configuration.
 func (p *ExternalProvider) ApplyDefaults() {
 	if p.Type == "" {
@@ -726,6 +757,10 @@ type FederatedIdentity struct {
 	// ProviderID is the external provider ID.
 	ProviderID string `json:"provider_id"`
 
+	// ProviderCreated is the Created time of the provider the link was made
+	// for. It is zero on a link made before this field existed.
+	ProviderCreated time.Time `json:"provider_created,omitempty"`
+
 	// ExternalID is the user's ID at the external provider.
 	ExternalID string `json:"external_id"`
 
@@ -790,6 +825,11 @@ type FederationCallbackState struct {
 
 	// ProviderID is the provider being used.
 	ProviderID string `json:"provider_id"`
+
+	// ProviderCreated is the Created time of the provider BeginLogin used, so
+	// the callback can refuse a provider replaced under the same ID. A zero
+	// value is a state written before this field existed.
+	ProviderCreated time.Time `json:"provider_created,omitempty"`
 
 	// TenantID is the tenant context.
 	TenantID string `json:"tenant_id"`
