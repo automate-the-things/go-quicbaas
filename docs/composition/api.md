@@ -143,8 +143,8 @@ the authentication context into key attributes for both paths.
 
 | Capability | Native (Phase 8e canonical) | Compat bridge (xkms backend forward) |
 |------------|------------------------------|--------------------------------------|
-| Barrier (status / init / unseal / seal / rekey) | Yes — `Security().Barrier()` over REST/gRPC/QUIC/MCP/Unix/embedded | n/a |
-| Ceremony (status / claim-cert / claim-share begin+complete / sign-csr / enroll-external-officer) | Yes — `Security().Ceremony()` on all six transports | n/a |
+| Barrier (status / initialize / unseal / seal / recovery keys / enable-encryption) | Yes — `Security().Barrier()` over REST/gRPC/QUIC/MCP/Unix/embedded | n/a |
+| Ceremony (status / initialize / sign-csr) | Yes — `Security().Ceremony()` on all six transports | n/a |
 | Credentials (submit/list/rotate/retrieve/versions/delete/gc) | Yes — `Security().Credentials()` on all six transports | n/a |
 | CA admin (info / bundle / list / issue / revoke / export-bundle) | Yes — `Security().Certificate()` (Phase 8e added `CAInfo` + `ListCertificates`) | Legacy `/api/v1/xkms/ca/*` routes retained for backward compatibility |
 | Auth factors (factor list/add/remove/rotate/relabel) | Yes — `Security().Auth().Factors()` (login is `Security().Auth().BeginLogin/FinishLogin`) | n/a |
@@ -156,7 +156,7 @@ the authentication context into key attributes for both paths.
 | Cryptographic (Sign / Verify / Encrypt / Decrypt) | Yes — `Security().KMS()` + `Security().Crypto()` | Wire-compatible legacy REST + MCP tools |
 | Seal / Unseal (xkms legacy, not the barrier) | No SDK accessor; the SDK seal client is removed (#1559), use `Security().Barrier()` | Wire-compatible legacy REST + MCP + gRPC |
 | Certificate store (Save/Get/Delete/List/Exists/Chain) | Yes — `Security().Certificate()` + `Security().CertificateExt()` | Legacy `/api/v1/xkms/certs/*` |
-| PIN admin (SO/User set/change/verify/lockout) | Yes — qrdb `PINBackend` composed at startup; exposed by qrdb handlers (gRPC/QUIC/MCP) | Legacy `/api/v1/xkms/pin/*` retained |
+| PIN admin (SO/User set/change/verify/lockout) | No SDK accessor; the qrdb `PINBackend` is composed at startup | `/api/v1/xkms/pin/*`, `xkms.pin.*` and the PIN RPCs of `xkms.v1.KeystoreService` |
 
 The rule: any operation that has a native `Security()` accessor
 should be reached through the SDK on any transport. The xkms-prefixed
@@ -192,14 +192,14 @@ instead of the caller computing one.
 | **Cryptographic** | Sign, Verify, Encrypt, Decrypt | `POST /keys/{id}/sign`, `POST /keys/{id}/verify`, `POST /keys/{id}/encrypt`, `POST /keys/{id}/decrypt` | `xkms.sign`, `xkms.verify`, `xkms.encrypt`, `xkms.decrypt` | `Sign`, `Verify`, `Encrypt`, `Decrypt` | `Security().KMS()` |
 | **Certificate Store** | SaveCert, GetCert, DeleteCert, ListCerts, CertExists, SaveCertChain, GetCertChain | `POST /certs`, `GET /certs/{id}`, `DELETE /certs/{id}`, `GET /certs`, `HEAD /certs/{id}` | `xkms.saveCert`, `xkms.getCert`, `xkms.deleteCert`, `xkms.listCerts`, `xkms.certExists`, `xkms.saveCertChain`, `xkms.getCertChain` | `SaveCert`, `GetCert`, `DeleteCert`, `ListCerts` | `Security().Certificate()` |
 | **Seal (xkms legacy)** | Seal, Unseal, CanSeal | `POST /seal`, `POST /unseal`, `GET /seal/capability` | `xkms.seal`, `xkms.unseal`, `xkms.canSeal` | `Seal`, `Unseal`, `CanSeal` | none (#1559); use `Security().Barrier()` |
-| **Barrier (canonical)** | Status, Initialize, Unseal, UnsealWithShare, UnsealWithShares, Seal, Rekey | `POST /api/v1/barrier/*` | `quicbaas.barrier.*` | `quicbaas.v1.BarrierService` | `Security().Barrier()` |
-| **Ceremony (canonical)** | Status, ClaimCert, BeginClaimShare/CompleteClaimShare, SignCSR, EnrollExternalOfficer, Initialize | `POST /api/v1/ceremony/*` | `quicbaas.ceremony.*` | `quicbaas.v1.CeremonyService` | `Security().Ceremony()` |
-| **Credentials (canonical)** | Submit, List, Rotate, RetrieveVersion, ListVersions, Delete, GCExpired | `POST /api/v1/credentials/*` | `quicbaas.credentials.*` | `quicbaas.v1.CredentialService` | `Security().Credentials()` |
-| **CA admin (Phase 8e canonical)** | CAInfo, GetCABundle, ListCertificates, IssueCertificate, RevokeCertificate, SignCSR | `GET /api/v1/ca/info`, `GET /api/v1/ca/bundle`, `GET /api/v1/ca/certificates`, `POST /api/v1/ca/issue`, `POST /api/v1/ca/revoke`, `POST /api/v1/ca/sign` | `quicbaas.ca.*` | `quicbaas.v1.CertificateService` | `Security().Certificate()` |
+| **Barrier (canonical)** | Status, Initialize, Unseal, Seal, recovery keys, EnableEncryption | `/api/v1/barrier/*` | `qrdb_barrier_*` | `quicbaas.barrier.v1.Barrier` | `Security().Barrier()` |
+| **Ceremony (canonical)** | Status, Initialize, SignCSR, ListOfficers | `/api/v1/init/*`, `/v1/ceremony/*` | `qrdb_ceremony_*` (no ListOfficers) | `quicbaas.ceremony.v1.Ceremony` | `Security().Ceremony()` (no ListOfficers) |
+| **Credentials (canonical)** | Store, Submit, List, Rotate, Retrieve, RetrieveVersion, ListVersions, Delete, GCExpired, Strategy | `/v1/credentials/*` | `qrdb_credential_*` | `qrdb.v1.QRDBService` (`Credential*`) | `Security().Credentials()` |
+| **CA admin (Phase 8e canonical)** | CAInfo, GetCABundle, ListCertificates, IssueCertificate, RevokeCertificate, SignCSR | `GET /api/v1/certificate/ca/info`, `GET /api/v1/certificate/ca/bundle`, `GET /api/v1/certificate/ca/list`, `POST /api/v1/certificate/issue`, `POST /api/v1/certificate/revoke`, `POST /api/v1/certificate/sign-csr` | `quicbaas_certificate_issue`, `quicbaas_certificate_revoke`, `quicbaas_certificate_sign_csr`, `quicbaas_certificate_get_ca` | `quicbaas.certificate.v1.CertificateService` (no CAInfo, GetCABundle or ListCertificates) | `Security().Certificate()` |
 | **PIV** | ListSlots, GetCert, StoreCert, DeleteCert, GenerateKey, ImportCert, ExportCert, GenerateCSR | `GET /piv/slots`, `GET /piv/slots/{slot}/cert`, `PUT /piv/slots/{slot}/cert`, `DELETE /piv/slots/{slot}/cert`, `POST /piv/slots/{slot}/key`, `POST /piv/slots/{slot}/csr` (Import maps onto `PUT .../cert`, Export onto `GET .../cert` — quicbaasd does not mount xkms's dedicated `/import` and `/export` routes) | `xkms.piv.listSlots`, `xkms.piv.getCert`, `xkms.piv.storeCert`, `xkms.piv.deleteCert`, `xkms.piv.generateKey`, `xkms.piv.importCert`, `xkms.piv.exportCert`, `xkms.piv.generateCSR` | `quicbaas.piv.v1.PIVService` | `Security().Auth().PIV()` |
 | **FIDO2** | BeginRegistration, FinishRegistration, BeginAddCredential, BeginAuthentication, FinishAuthentication | `POST /fido2/register/begin`, `POST /fido2/register/finish`, `POST /fido2/credentials/begin`, `POST /fido2/authenticate/begin`, `POST /fido2/authenticate/finish` | `xkms.fido2.beginRegistration`, `xkms.fido2.finishRegistration`, `xkms.fido2.beginAddCredential`, `xkms.fido2.beginAuthentication`, `xkms.fido2.finishAuthentication` | `quicbaas.fido2.v1.FIDO2Service` | `Security().Auth().FIDO2()` |
 | **CA (legacy compat)** | GetBundle, GetCert, SignCSR, IssueCert, RevokeCert, GenerateCRL, IsRevoked | `GET /ca/bundle`, `GET /ca/cert`, `POST /ca/sign`, `POST /ca/issue`, `POST /ca/revoke`, `POST /ca/crl`, `GET /ca/revoked/{serial}` | `xkms.ca.getBundle`, `xkms.ca.getCert`, `xkms.ca.signCSR`, `xkms.ca.issueCert`, `xkms.ca.revokeCert`, `xkms.ca.generateCRL`, `xkms.ca.isRevoked` | -- | `Security().Certificate()` (use the native surface for new code) |
-| **PIN admin** | SetSO, SetUser, ChangeSO, ChangeUser, VerifySO, VerifyUser, LockoutStatus, ResetLockout | `POST /pin/so/set`, `POST /pin/user/set`, `POST /pin/so/change`, `POST /pin/user/change`, `POST /pin/so/verify`, `POST /pin/user/verify`, `GET /pin/lockout`, `POST /pin/lockout/reset` | `xkms.pin.setSO`, `xkms.pin.setUser`, `xkms.pin.changeSO`, `xkms.pin.changeUser`, `xkms.pin.verifySO`, `xkms.pin.verifyUser`, `xkms.pin.lockoutStatus`, `xkms.pin.resetLockout` | `BarrierService.PINStatus` (selected verbs) | qrdb PINBackend (composed; no direct SDK accessor — barrier and ceremony flows manage PINs) |
+| **PIN admin** | SetSO, SetUser, ChangeSO, ChangeUser, VerifySO, VerifyUser, LockoutStatus, ResetLockout | `POST /pin/so/set`, `POST /pin/user/set`, `POST /pin/so/change`, `POST /pin/user/change`, `POST /pin/so/verify`, `POST /pin/user/verify`, `GET /pin/lockout`, `POST /pin/lockout/reset` | `xkms.pin.setSO`, `xkms.pin.setUser`, `xkms.pin.changeSO`, `xkms.pin.changeUser`, `xkms.pin.verifySO`, `xkms.pin.verifyUser`, `xkms.pin.lockoutStatus`, `xkms.pin.resetLockout` | `SetSOPIN`, `SetUserPIN`, `ChangeSOPIN`, `ChangeUserPIN`, `VerifySOPIN`, `VerifyUserPIN`, `GetLockoutStatus`, `ResetLockout` | qrdb PINBackend (composed; no direct SDK accessor — barrier and ceremony flows manage PINs) |
 
 Notes:
 
@@ -213,7 +213,7 @@ Notes:
 - The FIDO2 compat surface is tenant-scoped: pass `?tenant_id=` on
   the REST routes (or the `tenant_id` MCP tool argument); otherwise
   the authenticated principal's tenant is used.
-- All four `/api/v1/xkms/fido2/*` routes — and the matching
+- All five `/api/v1/xkms/fido2/*` routes — and the matching
   `xkms.fido2.*` MCP tools — are **authorization-gated**, including
   the authenticate legs (registration → `user_authfactors:add`,
   authentication → `user_authfactors:get`). Pre-auth passkey login
@@ -227,7 +227,7 @@ Notes:
 #### Compat-bridge xkms routes
 
 All compat routes are mounted under `/api/v1/xkms/`. Defined in
-`pkg/api/rest/routes_xkms.go`:
+[`pkg/api/rest/routes.go`](../../pkg/api/rest/routes.go):
 
 ```
 GET    /health
@@ -263,6 +263,7 @@ POST   /piv/slots/{slot}/key
 POST   /piv/slots/{slot}/csr
 POST   /fido2/register/begin
 POST   /fido2/register/finish
+POST   /fido2/credentials/begin
 POST   /fido2/authenticate/begin
 POST   /fido2/authenticate/finish
 GET    /ca/bundle
@@ -284,47 +285,57 @@ POST   /pin/lockout/reset
 
 #### Native canonical routes
 
-Native canonical operations live under `/api/v1/` (no `xkms/` prefix)
-and are the preferred path for new integrations:
+Native canonical operations live under `/api/v1/` (no `xkms/` prefix),
+and the credential routes under `/v1/`. They are the preferred path for new
+integrations:
 
 ```
 # Barrier
-POST   /api/v1/barrier/status
-POST   /api/v1/barrier/init
+GET    /api/v1/barrier/status
+POST   /api/v1/barrier/initialize
 POST   /api/v1/barrier/unseal
-POST   /api/v1/barrier/unseal-share
-POST   /api/v1/barrier/unseal-shares
 POST   /api/v1/barrier/seal
-POST   /api/v1/barrier/rekey
+POST   /api/v1/barrier/recovery/generate
+GET    /api/v1/barrier/recovery/status
+DELETE /api/v1/barrier/recovery
+POST   /api/v1/barrier/enable-encryption
 
-# Ceremony
-POST   /api/v1/ceremony/status
-POST   /api/v1/ceremony/initialize
-POST   /api/v1/ceremony/claim-cert/begin
-POST   /api/v1/ceremony/claim-cert/complete
-POST   /api/v1/ceremony/officer-share/begin
-POST   /api/v1/ceremony/officer-share/complete
-POST   /api/v1/ceremony/sign-csr
-POST   /api/v1/ceremony/enroll-external-officer
+# Shares of a Shamir barrier
+POST   /v1/barrier/officers/{username}/claim/begin
+POST   /v1/barrier/officers/{username}/claim/complete
+POST   /v1/barrier/quorum/begin
+POST   /v1/barrier/quorum/submit
+
+# Ceremony (/v1/ceremony serves the same four)
+GET    /api/v1/init/status
+POST   /api/v1/init/initialize
+GET    /api/v1/init/officers
+POST   /api/v1/init/sign-csr
 
 # Credentials
-POST   /api/v1/credentials/submit
-GET    /api/v1/credentials
-POST   /api/v1/credentials/rotate
-GET    /api/v1/credentials/{name}
-POST   /api/v1/credentials/{name}/retrieve-version
-GET    /api/v1/credentials/{name}/versions
-DELETE /api/v1/credentials/{name}
-POST   /api/v1/credentials/{name}/gc
+POST   /v1/credentials/store
+POST   /v1/credentials/submit
+GET    /v1/credentials
+GET    /v1/credentials/strategy
+GET    /v1/credentials/{name}/value
+GET    /v1/credentials/{name}/versions
+GET    /v1/credentials/{name}/versions/{version}
+POST   /v1/credentials/{name}/rotate
+POST   /v1/credentials/{name}/gc
+DELETE /v1/credentials/{name}
 
 # CA admin
-GET    /api/v1/ca/info
-GET    /api/v1/ca/bundle
-GET    /api/v1/ca/certificates
-POST   /api/v1/ca/issue
-POST   /api/v1/ca/revoke
-POST   /api/v1/ca/sign
+GET    /api/v1/certificate/ca/info
+GET    /api/v1/certificate/ca/bundle
+GET    /api/v1/certificate/ca/list
+POST   /api/v1/certificate/issue
+POST   /api/v1/certificate/revoke
+POST   /api/v1/certificate/sign-csr
 ```
+
+See [barrier](../barrier/api.md), [credentials](../credentials/api.md) and
+[certificate authority](../certificate-authority/api.md) for each capability on
+every transport.
 
 ### MCP tool names
 
@@ -345,9 +356,9 @@ Defined in [`pkg/api/mcp/tools_xkms.go`](../../pkg/api/mcp/tools_xkms.go).
 `xkms.piv.listSlots`, `xkms.piv.getCert`, `xkms.piv.storeCert`, `xkms.piv.deleteCert`, `xkms.piv.generateKey`, `xkms.piv.importCert`, `xkms.piv.exportCert`, `xkms.piv.generateCSR`
 
 **FIDO2** (tenant via `tenant_id` argument, else the authenticated
-tenant; all four tools authorization-gated — see the operations-matrix
+tenant; all five tools authorization-gated — see the operations-matrix
 notes):
-`xkms.fido2.beginRegistration`, `xkms.fido2.finishRegistration`, `xkms.fido2.beginAuthentication`, `xkms.fido2.finishAuthentication`
+`xkms.fido2.beginRegistration`, `xkms.fido2.finishRegistration`, `xkms.fido2.beginAddCredential`, `xkms.fido2.beginAuthentication`, `xkms.fido2.finishAuthentication`
 
 **CA (legacy):**
 `xkms.ca.getBundle`, `xkms.ca.getCert`, `xkms.ca.signCSR`, `xkms.ca.issueCert`, `xkms.ca.revokeCert`, `xkms.ca.generateCRL`, `xkms.ca.isRevoked`
@@ -355,40 +366,34 @@ notes):
 **PIN:**
 `xkms.pin.setSO`, `xkms.pin.setUser`, `xkms.pin.changeSO`, `xkms.pin.changeUser`, `xkms.pin.verifySO`, `xkms.pin.verifyUser`, `xkms.pin.lockoutStatus`, `xkms.pin.resetLockout`
 
-#### Native (quicbaas.* prefix)
-
-Phase 8e Barrier and Ceremony tools and Phase 8e CA admin tools:
+#### Native (`qrdb_*` and `quicbaas_*` prefixes)
 
 **Barrier:**
-`quicbaas.barrier.status`, `quicbaas.barrier.init`, `quicbaas.barrier.unseal`, `quicbaas.barrier.unsealShare`, `quicbaas.barrier.unsealShares`, `quicbaas.barrier.seal`, `quicbaas.barrier.rekey`
+`qrdb_barrier_status`, `qrdb_barrier_initialize`, `qrdb_barrier_unseal`, `qrdb_barrier_seal`, `qrdb_barrier_recovery_generate`, `qrdb_barrier_recovery_status`, `qrdb_barrier_recovery_delete`, `qrdb_barrier_enable_encryption`
 
 **Ceremony:**
-`quicbaas.ceremony.status`, `quicbaas.ceremony.initialize`, `quicbaas.ceremony.claimCertBegin`, `quicbaas.ceremony.claimCertComplete`, `quicbaas.ceremony.claimShareBegin`, `quicbaas.ceremony.claimShareComplete`, `quicbaas.ceremony.signCSR`, `quicbaas.ceremony.enrollExternalOfficer`
+`qrdb_ceremony_status`, `qrdb_ceremony_initialize`, `qrdb_ceremony_sign_csr`
 
 **Credentials:**
-`quicbaas.credentials.submit`, `quicbaas.credentials.list`, `quicbaas.credentials.rotate`, `quicbaas.credentials.retrieveVersion`, `quicbaas.credentials.listVersions`, `quicbaas.credentials.delete`, `quicbaas.credentials.gcExpired`
+`qrdb_credential_store`, `qrdb_credential_submit`, `qrdb_credential_list`, `qrdb_credential_rotate`, `qrdb_credential_retrieve`, `qrdb_credential_retrieve_version`, `qrdb_credential_list_versions`, `qrdb_credential_delete`, `qrdb_credential_gc_expired`, `qrdb_credential_strategy`
 
 **CA admin:**
-`quicbaas.ca.info`, `quicbaas.ca.bundle`, `quicbaas.ca.list`, `quicbaas.ca.issue`, `quicbaas.ca.revoke`, `quicbaas.ca.sign`
+`quicbaas_certificate_issue`, `quicbaas_certificate_sign_csr`, `quicbaas_certificate_revoke`, `quicbaas_certificate_verify`, `quicbaas_certificate_get_ca`, `quicbaas_certificate_get_tls_config`, `quicbaas_certificate_cross_sign`, `quicbaas_certificate_chain`, `quicbaas_certificate_issue_device_identity`
 
 ### gRPC services
 
-The compatibility layer registers two distinct gRPC service trees:
+The compat and the native operations are on distinct gRPC services:
 
 | Service | Module | Native or compat? | RPCs |
 |---------|--------|-------------------|------|
-| `xkms.v1.KeystoreService` | `pkg/api/grpc/server_xkms.go` | Compat | `Health`, `ListBackends`, `GetBackendInfo`, `GenerateKey`, `GetKey`, `DeleteKey`, `ListKeys`, `RotateKey`, `Sign`, `Verify`, `Encrypt`, `Decrypt`, `SaveCert`, `GetCert`, `DeleteCert`, `ListCerts`, `Seal`, `Unseal`, `CanSeal` |
-| `quicbaas.v1.BarrierService` | [`pkg/server/grpc_barrier_ceremony.go`](../../pkg/server/grpc_barrier_ceremony.go) | Native (Phase 8b/c/d) | `Status`, `Initialize`, `Unseal`, `UnsealWithShare`, `UnsealWithShares`, `Seal`, `Rekey` |
-| `quicbaas.v1.CeremonyService` | `pkg/server/grpc_barrier_ceremony.go` | Native | `Status`, `Initialize`, `ClaimCertBegin`, `ClaimCertComplete`, `BeginClaimShare`, `CompleteClaimShare`, `SignCSR`, `EnrollExternalOfficer` |
-| `quicbaas.v1.CredentialService` | qrdb proto, registered by the credential handler | Native | `Submit`, `List`, `Rotate`, `RetrieveVersion`, `ListVersions`, `Delete`, `GCExpired` |
-| `quicbaas.v1.CertificateService` | Native (Phase 8e added `CAInfo` + `ListCertificates`) | Native | `CAInfo`, `GetCABundle`, `ListCertificates`, `IssueCertificate`, `RevokeCertificate`, `SignCSR`, plus cert-store ops |
+| `xkms.v1.KeystoreService` | go-xkms, registered through [`pkg/apimodule`](../../pkg/apimodule/module.go) | Compat | `Health`, `ListBackends`, `GetBackendInfo`, `GenerateKey`, `GetKey`, `DeleteKey`, `ListKeys`, `RotateKey`, `Sign`, `Verify`, `Encrypt`, `Decrypt`, `SaveCert`, `GetCert`, `DeleteCert`, `ListCerts`, `Seal`, `Unseal`, `CanSeal` |
+| `quicbaas.barrier.v1.Barrier` | [`pkg/server/grpc_barrier_ceremony.go`](../../pkg/server/grpc_barrier_ceremony.go) | Native (Phase 8b/c/d) | `BarrierStatus`, `BarrierInitialize`, `BarrierUnseal`, `BarrierSeal`, `BarrierRecoveryGenerate`, `BarrierRecoveryStatus`, `BarrierRecoveryDelete`, `BarrierEnableEncryption` |
+| `quicbaas.ceremony.v1.Ceremony` | `pkg/server/grpc_barrier_ceremony.go` | Native | `CeremonyStatus`, `CeremonyInitialize`, `CeremonyListOfficers`, `CeremonySignCSR` |
+| `qrdb.v1.QRDBService` | go-qrdb | Native | `CredentialStore`, `CredentialSubmit`, `CredentialList`, `CredentialRotate`, `CredentialRetrieve`, `CredentialRetrieveVersion`, `CredentialListVersions`, `CredentialDelete`, `CredentialGCExpired`, `CredentialStrategy` |
+| `quicbaas.certificate.v1.CertificateService` | [`pkg/apimodule/module.go`](../../pkg/apimodule/module.go), on the Unix socket only; a TCP client uses `xkms.v1.KeystoreService` | Native | `IssueCertificate`, `SignCSR`, `RevokeCertificate`, `VerifyCertificate`, `GetCACertificate`, `GetTLSConfig`, `CrossSign`, `Chain`, `IssueDeviceIdentity` |
 
-The compat `xkms.v1.KeystoreService` declares barrier methods
-(`BarrierStatus`, `BarrierInitialize`, `BarrierUnseal`, `BarrierSeal`)
-that return `codes.Unimplemented` — the QuicBaaS native
-`quicbaas.v1.BarrierService` is the canonical barrier surface and
-the compat declaration exists only to keep the proto contract intact
-for older xkms SDK builds.
+`xkms.v1.KeystoreService` declares no barrier methods. Use
+`quicbaas.barrier.v1.Barrier`.
 
 ### Authentication
 
@@ -397,7 +402,7 @@ JWT bearer token, mTLS, or one of the canonical N-factors per
 `Security().Auth().Factors()`. The gRPC layer uses QuicBaaS's
 standard interceptors. The REST layer uses QuicBaaS's middleware
 chain. The MCP layer enforces authentication before dispatching to
-any `xkms.*` or `quicbaas.*` tool handler. The embedded transport is
+any `xkms.*`, `qrdb_*` or `quicbaas_*` tool handler. The embedded transport is
 not a security boundary — see
 [`docs/architecture/embedded-mode.md`](user.md).
 
@@ -405,9 +410,9 @@ not a security boundary — see
 
 | File | Purpose |
 |------|---------|
-| `pkg/api/rest/routes_xkms.go` | Compat REST route registration |
+| [`pkg/api/rest/routes.go`](../../pkg/api/rest/routes.go) | Compat REST route registration |
 | [`pkg/api/mcp/tools_xkms.go`](../../pkg/api/mcp/tools_xkms.go) | Compat MCP tool definitions |
-| `pkg/api/grpc/server_xkms.go` | Compat gRPC service |
+| [`pkg/apimodule/module.go`](../../pkg/apimodule/module.go) | gRPC services registered beside the go-xkms `KeystoreService` |
 | [`pkg/api/rest/handlers_kms.go`](../../pkg/api/rest/handlers_kms.go) | Native KMS handler (Security().KMS) |
 | [`pkg/server/grpc_barrier_ceremony.go`](../../pkg/server/grpc_barrier_ceremony.go) | Native gRPC Barrier + Ceremony services |
 | [`cmd/quicbaas/ca.go`](../../cmd/quicbaas/ca.go) | Native CA verb tree (CAInfo + ListCertificates verbs landed Phase 8e) |
