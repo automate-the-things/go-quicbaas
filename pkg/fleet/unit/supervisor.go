@@ -214,6 +214,10 @@ type supervised struct {
 	backoff  time.Duration
 	// upSince is when the current process reported ready; zero when down.
 	upSince time.Time
+	// lastExit is how the last launch ended, nil when none has; relaunches
+	// counts the launches the supervisor made by itself (Report).
+	lastExit   *Exit
+	relaunches int
 	// changed is closed and replaced on every state change, so a Start can
 	// wait for the current launch to report ready across the run's
 	// automatic restarts; a run is one Start until the next Stop or
@@ -670,7 +674,8 @@ func (s *Supervisor) run(ctx context.Context, u *supervised, done chan struct{})
 	defer close(done)
 	defer s.ended(u, done)
 	for {
-		cause, teardownErr := s.runOnce(ctx, u)
+		pid, cause, teardownErr := s.runOnce(ctx, u)
+		s.noteExit(ctx, u, pid, cause)
 		if teardownErr != nil {
 			// Part of the unit may still run: it is neither relaunched nor
 			// reported stopped.
@@ -693,6 +698,7 @@ func (s *Supervisor) run(ctx context.Context, u *supervised, done chan struct{})
 			return
 		case <-s.cfg.Clock.After(backoff):
 		}
+		s.noteRelaunch(u)
 	}
 }
 
@@ -716,22 +722,23 @@ func (s *Supervisor) ended(u *supervised, done chan struct{}) {
 }
 
 // runOnce launches the unit once and watches it until it exits, misses its
-// readiness or watchdog, or ctx ends; it returns why the run ended.
-func (s *Supervisor) runOnce(ctx context.Context, u *supervised) (cause, teardownErr error) {
+// readiness or watchdog, or ctx ends; it returns the process it launched, zero
+// when none, and why the launch ended.
+func (s *Supervisor) runOnce(ctx context.Context, u *supervised) (pid int, cause, teardownErr error) {
 	def := u.def
 	// Whatever a previous launch left in the leaf is gone before the next
 	// launch: a unit never runs twice side by side.
 	if err := s.clearLeaf(def.Name); err != nil {
-		return err, err
+		return 0, err, err
 	}
 	sock, err := s.listen(def)
 	if err != nil {
-		return err, nil
+		return 0, err, nil
 	}
 	defer s.closeSocket(u, sock)
 	leaf, err := s.cfg.Cgroups.Prepare(def.Name, def.Limits)
 	if err != nil {
-		return err, nil
+		return 0, err, nil
 	}
 	cgroupFD := -1
 	if leaf != nil {
@@ -742,11 +749,11 @@ func (s *Supervisor) runOnce(ctx context.Context, u *supervised) (cause, teardow
 		_ = leaf.Close()
 	}
 	if err != nil {
-		return err, s.clearLeaf(def.Name)
+		return 0, err, s.clearLeaf(def.Name)
 	}
 	cause = s.watch(ctx, u, sock, child)
 	s.clearPid(u)
-	return cause, s.teardown(def.Name, child)
+	return child.PID(), cause, s.teardown(def.Name, child)
 }
 
 // watch publishes a launched process and watches it until it exits, misses
