@@ -117,14 +117,15 @@ func TestWaitStackUnsealDoesNotTrustTheStatusAlone(t *testing.T) {
 
 // TestWaitStackUnsealReadsTheInitializedFlag runs the unseal gate of
 // wait_stack.sh against a local server. A sealed node says that it is
-// initialised with a flag and gives no time, so the gate unseals on the flag;
-// it initialises only a barrier that never was. A node of an older version
+// initialised with a flag and gives no time, so the gate unseals on the flag.
+// A barrier that never was cannot be initialised over the API: the gate then
+// calls no route, fails and names the node. A node of an older version
 // gives the time and no flag, and is unsealed as well. The cluster seal in the
 // answer of quicbaasd is not sealed, which says nothing about the node.
 func TestWaitStackUnsealReadsTheInitializedFlag(t *testing.T) {
 	const (
-		unseal     = "/api/v1/barrier/unseal"
-		initialize = "/api/v1/barrier/initialize"
+		unseal           = "/api/v1/barrier/unseal"
+		neverInitialised = ""
 	)
 	cases := []struct {
 		name string
@@ -132,11 +133,11 @@ func TestWaitStackUnsealReadsTheInitializedFlag(t *testing.T) {
 		want string
 	}{
 		{"initialized, with the cluster seal", `{"sealed":true,"initialized":true,"strategy":"","hardware_backed":false,"cluster_seal":{"active":false,"sealed":false,"epoch":0}}`, unseal},
-		{"not initialized, with the cluster seal", `{"sealed":true,"initialized":false,"strategy":"","hardware_backed":false,"cluster_seal":{"active":false,"sealed":false,"epoch":0}}`, initialize},
+		{"not initialized, with the cluster seal", `{"sealed":true,"initialized":false,"strategy":"","hardware_backed":false,"cluster_seal":{"active":false,"sealed":false,"epoch":0}}`, neverInitialised},
 		{"initialized without a time", `{"sealed":true,"initialized":true,"strategy":"","hardware_backed":false}`, unseal},
 		{"initialized, older node", `{"sealed":true,"strategy":"passphrase","initialized_at":"2026-04-30T00:00:00Z"}`, unseal},
-		{"not initialized", `{"sealed":true,"initialized":false,"strategy":"","hardware_backed":false}`, initialize},
-		{"not initialized, zero time", `{"sealed":true,"initialized":false,"initialized_at":"0001-01-01T00:00:00Z"}`, initialize},
+		{"not initialized", `{"sealed":true,"initialized":false,"strategy":"","hardware_backed":false}`, neverInitialised},
+		{"not initialized, zero time", `{"sealed":true,"initialized":false,"initialized_at":"0001-01-01T00:00:00Z"}`, neverInitialised},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -149,6 +150,18 @@ func TestWaitStackUnsealReadsTheInitializedFlag(t *testing.T) {
 
 			node.mu.Lock()
 			defer node.mu.Unlock()
+			if tc.want == neverInitialised {
+				if len(node.posts) != 0 {
+					t.Errorf("the gate called %v, want no call", node.posts)
+				}
+				if err == nil {
+					t.Error("the gate passed a node that was never initialised")
+				}
+				if want := srv.URL + ": its data directory was never initialised"; !strings.Contains(string(out), want) {
+					t.Errorf("the output does not name %q:\n%s", want, out)
+				}
+				return
+			}
 			if want := []string{tc.want}; !slices.Equal(node.posts, want) {
 				t.Errorf("the gate called %v, want %v", node.posts, want)
 			}
