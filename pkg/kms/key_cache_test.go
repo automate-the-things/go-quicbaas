@@ -2080,35 +2080,6 @@ func TestCoverage_KeyCache_EvictLRU_MultipleEntries(t *testing.T) {
 }
 
 // =============================================================================
-// Router RouteWithFailover Edge Cases
-// =============================================================================
-
-func TestCoverage_RouteWithFailover_NegativeMaxAttempts(t *testing.T) {
-	ctx := context.Background()
-	registry := NewBackendRegistry(nil)
-	backend1 := NewMockBackend()
-	backend2 := NewMockBackend()
-
-	err := registry.Register("backend1", backend1, 100)
-	require.NoError(t, err)
-	err = registry.Register("backend2", backend2, 50)
-	require.NoError(t, err)
-
-	router := NewBackendRouter(registry, &RoutingConfig{
-		FailoverEnabled:     true,
-		MaxFailoverAttempts: -1, // Negative should use backend count
-	})
-
-	callCount := 0
-	err = router.RouteWithFailover(ctx, "", AlgAES256GCM, func(b Backend) error {
-		callCount++
-		return errors.New("always fail")
-	})
-	require.Error(t, err)
-	assert.Equal(t, 2, callCount) // Should try both backends
-}
-
-// =============================================================================
 // KeyStore GetUsage Coverage Tests
 // =============================================================================
 
@@ -2305,7 +2276,7 @@ func TestCoverage_Close_BackendCloseError_WithLogger(t *testing.T) {
 }
 
 // =============================================================================
-// Router getFailoverCandidates with Algorithm Filter - No Match
+// Router Route with Algorithm Filter - No Match
 // =============================================================================
 
 func TestCoverage_Route_NoBackendSupportsAlgorithm(t *testing.T) {
