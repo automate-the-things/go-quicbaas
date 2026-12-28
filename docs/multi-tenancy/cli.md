@@ -128,19 +128,16 @@ other transport.
 | `status` | Report the tenant barrier's state |
 | `init` | Create the tenant's barrier under its chosen seal strategy |
 | `unseal` | Unseal with the tenant's credential |
-| `unseal-share` | Contribute one Shamir share toward a quorum unseal |
 | `seal` | Seal the barrier: the tenant's data is unreadable until it is unsealed |
 | `officer list` | List the tenant's Shamir officers |
-| `officer status` | Report share/quorum status |
 
 | Flag | Verbs | Description |
 |---|---|---|
 | `--tenant` | all | The tenant whose barrier to act on (required) |
-| `--output` | `status`, `init`, `unseal-share`, `officer list` and `officer status` | `table` (default) or `json`; `yaml` is accepted and prints the table |
+| `--output` | `status`, `init` and `officer list` | `table` (default) or `json`; `yaml` is accepted and prints the table |
 | `--strategy` | `init` | Required: `passphrase`, `shamir`, `pkcs11`, `tpm2`, `awskms`, `gcpkms`, `azurekv` or `vault` |
 | `--shares`, `--threshold` | `init` | Shamir share count and quorum; the threshold is at least 2 and at most the share count |
 | `--passphrase-stdin`, `--passphrase` | `init`, `unseal` | The passphrase; see below |
-| `--share-stdin`, `--share` | `unseal-share` | One Shamir share |
 | `--yes`, `-y` | `seal` | Required to seal |
 
 ### Examples
@@ -150,15 +147,18 @@ quicbaas iam tenant barrier status --tenant acme-corp
 printf '%s' "$PP" | quicbaas iam tenant barrier init --tenant acme-corp \
     --strategy passphrase --passphrase-stdin
 printf '%s' "$PP" | quicbaas iam tenant barrier unseal --tenant acme-corp --passphrase-stdin
-printf '%s' "$SHARE" | quicbaas iam tenant barrier unseal-share --tenant acme-corp --share-stdin
-quicbaas iam tenant barrier officer status --tenant acme-corp
+quicbaas iam tenant barrier officer list --tenant acme-corp
 ```
 
 `init` and `unseal` take the tenant passphrase on stdin
 (`--passphrase-stdin`, preferred), in `QUICBAAS_BARRIER_PASSPHRASE`, or on
 argv as `--passphrase`, in that precedence order. Prefer stdin: an argv
 passphrase is readable by every process on the host for the life of the
-call. See [barrier/cli.md §3a](../barrier/cli.md#3a-how-the-passphrase-gets-in).
+call. See [barrier/cli.md](../barrier/cli.md#passphrase).
+
+No verb takes the shares of a Shamir barrier. Each holder submits their own
+share with `POST /v1/tenants/{tenant_id}/barrier/quorum/begin` and
+`POST /v1/tenants/{tenant_id}/barrier/quorum/submit`.
 
 ### Behaviours to know
 

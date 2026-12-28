@@ -166,7 +166,7 @@ against the running daemon with `quicbaas init officer register`; see
 |-------|---------|---------------|--------------------------|
 | `disabled` / `none` | No encryption barrier. Data dir is plaintext on disk. Suitable only for ephemeral test environments. | No — PINs are rejected (there is no SO/User concept without a barrier) | No — the embedded server is started, IAM bootstrap runs, then it shuts down. |
 | `passphrase` | qrdb's `SoftwareStrategy`. Root key is derived from the SO/User PIN via Argon2id (PBKDF2 under FIPS) and sealed locally. (Older docs called this value `software`.) | Yes | No — same as `disabled`: embedded run, persist, shut down. |
-| `shamir` | qrdb's Shamir M-of-N strategy. Init creates **nothing** — no barrier, no first-boot, no shares. It records `--shares` / `--threshold` in the marker and stops. The next `quicbaasd start` boots SEALED on those parameters and serves the ceremony from its sealed window; officers register, the ceremony splits the secret, each officer claims their share live, and a quorum unseals. There are no `--so` flags on init: officers enrol against the running daemon. | Yes | Yes — this is the one strategy that starts no server. Starting one would boot sealed and fail with `EmbeddedSealedBootError`. |
+| `shamir` | qrdb's Shamir M-of-N strategy. Init creates **nothing** — no barrier, no first-boot, no shares. It records `--shares` / `--threshold` in the marker and stops. The next `quicbaasd start` boots SEALED on those parameters and serves the ceremony from its sealed window; officers register, the ceremony splits the secret and seals one share to each officer, each officer claims their share over the API, and a quorum unseals over the API. There are no `--so` flags on init: officers enrol against the running daemon. | Yes | Yes — this is the one strategy that starts no server. Starting one would boot sealed and fail with `EmbeddedSealedBootError`. |
 | `pkcs11` / `tpm2` / `awskms` / `gcpkms` / `azurekv` / `vault` | Hardware-backed strategies | n/a | **Rejected by `quicbaasd init`**. These run through the xkms-orchestrated flow and `xkmsd init`. |
 
 ## init `--barrier-strategy` vs runtime `seal.strategy` and the `crypto:` block
@@ -217,21 +217,20 @@ quicbaas init officer register --username alice --csr alice.csr --output alice.c
 The ceremony CA signs the CSR and binds the officer to the SHA-256 thumbprint of
 the issued certificate. Only the officer holds the matching private key, which is
 what makes their later share claim provable — and what stops the server from
-being able to impersonate them. Officers whose key material is held externally
-(a corporate CA certificate, or a public key alone) enrol with
-`quicbaas init enroll-external-officer`.
+being able to impersonate them. Every officer enrols with a CSR; there is no
+enrolment from an existing certificate or from a public key alone.
 
 ## init → start contract
 
 After a successful `quicbaasd init`:
 
 1. The data dir contains `.quicbaasd_init_done`.
-2. For **every** strategy: PebbleDB holds the system tenant, built-in
-   roles and the platform admin (created via the
+2. For every strategy except `shamir`: PebbleDB holds the system tenant,
+   built-in roles and the platform admin (created via the
    `qrdbadapter.UserAdapter`, which also serves as qrdb's `CertBinder`),
    and `<data-dir>/admin/` holds the issued admin certificate.
-3. For `shamir` additionally: the officer bundles record the
-   M-of-N resume state.
+3. For `shamir`: the marker records the M-of-N parameters, and nothing
+   else exists yet.
 
 The next `quicbaasd start` reads the marker and:
 
@@ -240,23 +239,18 @@ The next `quicbaasd start` reads the marker and:
   detects the existing admin and short-circuits.
 - `shamir`: brings up the listener stack in a "ceremony pending"
   state. Only the ceremony endpoints accept traffic until the
-  operator completes the ceremony via `quicbaas ceremony` /
-  `quicbaas init` verbs against the daemon. `firstBootBootstrap` also
-  short-circuits here, because init already established the admin.
+  ceremony is complete: `quicbaas init officer register` and
+  `quicbaas init initialize`, then the claims and the quorum unseal over
+  the API. `firstBootBootstrap` runs once the barrier is unsealed.
 
 > **Why the M-of-N ceremony does not run inside `quicbaasd init`.**
-> qrdb's `CeremonyService.Initialize` produces two artifacts that live only in
-> the process that called it: the Shamir shares (an in-memory
-> `sealedShareStore` of `secure.Secret` enclaves, never persisted) and the
-> officers' signed certificates (the in-memory `pendingCerts` map —
-> `RestoreFromRegistry` rehydrates only public metadata and rebuilds
-> `PendingCert` **without** `CertPEM`). Both are consumed by `claim-cert` /
-> `claim-share` against a **live** daemon. Running `Initialize` in the one-shot
-> init process and exiting would destroy every officer certificate and every
-> share, leaving a ceremony stuck in `Enrolling` that no officer could complete.
-> Persisting the shares to the server's disk to work around that would hand any
-> host-root the full quorum, defeating the purpose of M-of-N. So init records
-> intent plus the officers' public CSRs, and the daemon runs the ceremony.
+> The ceremony seals one share to each officer. The sealed shares live only in
+> the memory of the process that ran the ceremony, until each officer claims
+> theirs from the **live** daemon. Running the ceremony in the one-shot init
+> process and exiting would destroy every share, and no quorum could ever
+> unseal. Persisting the shares to the server's disk to work around that would
+> hand any host-root the full quorum, defeating the purpose of M-of-N. So init
+> records the parameters, and the daemon runs the ceremony.
 
 `quicbaasd start` without a marker emits a typed
 `InitMissingError` so the operator gets a precise message instead of
@@ -353,8 +347,8 @@ for who in alice bob carol dan eve; do
 done
 
 # 4. Run the ceremony. The barrier secret is split 3-of-5 and ONE SHARE IS
-#    SEALED PER OFFICER into a memguard enclave inside the daemon. Nothing is
-#    returned and nothing is written to disk.
+#    SEALED PER OFFICER. The sealed shares stay in the daemon's memory. Nothing
+#    is returned and nothing is written to disk.
 quicbaas init initialize \
   --so-pin "$SO_PIN" --user-pin "$USER_PIN" \
   --threshold 3 \
@@ -364,29 +358,23 @@ quicbaas init initialize \
   --so dan:/etc/quicbaas/officers/dan.csr \
   --so eve:/etc/quicbaas/officers/eve.csr
 
-# 5. Each officer claims their own certificate and share, from their own host,
-#    proving possession of their private key. Each share is released EXACTLY
-#    ONCE; the only way to recover it afterwards is for that officer to supply it.
-quicbaas init claim-cert  --username alice --csr-key alice.key --output alice.crt
-quicbaas init claim-share --username alice --cert alice.crt --key alice.key
-
 # Track progress at any point (never reports share bytes):
-quicbaas init officer status
-
-# 6. A quorum submits shares. The barrier unseals, the sealed window closes,
-#    and the daemon completes its boot — first-boot IAM runs behind the now
-#    unsealed barrier.
-quicbaas barrier unseal --share "$SHARE_A"
-quicbaas barrier unseal --share "$SHARE_B"
-quicbaas barrier unseal --share "$SHARE_C"
+quicbaas init officer list
+quicbaas init status
 ```
 
-### Officers whose key material is external
+Steps 5 and 6 have no CLI verb. They are API calls:
 
-An officer holding a certificate from a corporate CA — rather than submitting a
-CSR — enrols with `quicbaas init enroll-external-officer` against the running
-daemon. There is no init-time `--trusted-ca` flag; the trust decision belongs to
-the ceremony, not to a one-shot command.
+5. Each officer claims their own share, from their own host, over a connection
+   that presents their own certificate:
+   `POST /v1/barrier/officers/{username}/claim/begin`, then
+   `POST /v1/barrier/officers/{username}/claim/complete`. Each share is released
+   exactly once. A share that nobody claimed is lost when the daemon restarts.
+6. A quorum submits shares: each officer calls `POST /v1/barrier/quorum/begin`
+   and `POST /v1/barrier/quorum/submit` with `domain` and `op` set to `unseal`.
+   At the threshold the barrier unseals, the sealed window closes, and the
+   daemon completes its boot — first-boot IAM runs behind the now unsealed
+   barrier. See [Holder quorum](../barrier/api.md#holder-quorum).
 
 ### Ephemeral test (no barrier)
 
@@ -437,12 +425,10 @@ both phases succeed.
   — why init can run entirely in-process.
 - `docs/cli/auth.md` — how the admin invite is consumed
   after init completes.
-- `docs/cli/seal.md` → superseded by the canonical
-  `barrier` verb tree below.
-- `quicbaas barrier` — the operator-facing verb tree that drives the
-  post-init unseal / status / rekey workflow.
-- `quicbaas ceremony` — the ceremony state-machine driver used after
-  Shamir init.
+- [`quicbaas barrier`](../barrier/cli.md) — the operator-facing verb tree for
+  status, unseal and seal after init.
+- `quicbaas ceremony` — `status` and `sign-csr` for the ceremony of a Shamir
+  deployment.
 
 
 ---

@@ -21,13 +21,13 @@ anchor a node can verify. Everything after that is
 
 ## First run
 
-**The operator CLI does not bootstrap-initialise a remote daemon.** That is
-worth stating up front because it is the opposite of what the command names
-suggest. `quicbaas init` is an *operator-side* group with five verbs — `status`,
-`claim-cert`, `claim-share`, `sign-csr`, `enroll-external-officer`
-(`cmd/quicbaas/init.go`) — matching `xkmsctl init` verb for verb. The
-single-call bootstrap form it once had was retired; initialisation is driven on
-the daemon side by `quicbaasd init` (`cmd/quicbaas/canonical.go:25-37`).
+**A passphrase deployment is initialised on the daemon's host, not from the
+operator CLI.** `quicbaasd init` does it, before the daemon starts. `quicbaas
+init` is an *operator-side* group with five verbs — `status`, `initialize`,
+`officer register`, `officer list`, `sign-csr` (`cmd/quicbaas/init.go`). For a
+Shamir deployment `quicbaasd init` only records the parameters, and
+`quicbaas init initialize` runs the ceremony against the running, sealed daemon;
+see [Enrol officers and distribute shares](#enrol-officers-and-distribute-shares).
 
 ```bash
 # 1. Initialise, on the daemon, on the host that will hold the data.
@@ -41,7 +41,7 @@ quicbaas init status
 ```
 
 `quicbaasd init` carries the ceremony flags
-(`cmd/quicbaasd/init.go:122-151`): `--barrier-strategy` (default `passphrase`),
+(`cmd/quicbaasd/init.go:123-152`): `--barrier-strategy` (default `passphrase`),
 `--passphrase`, `--shares`, `--threshold`, `--so-pin`, `--user-pin`,
 `--credential-strategy` (default `barrier`), `--admin-factor`,
 `--passkey-device`, `--hostname`, `--sans`, `--init-data-dir`.
@@ -63,29 +63,40 @@ setting.
 ### Enrol officers and distribute shares
 
 ```bash
-quicbaas init enroll-external-officer
-quicbaas init claim-share
+# Once per officer. The answer is the officer's certificate, not a share.
+quicbaas init officer register --username alice --csr alice.csr --output alice.crt
+
+# Then run the ceremony, naming every officer.
+quicbaas init initialize --so-pin "$SO_PIN" --user-pin "$USER_PIN" --threshold 2 \
+    --so alice:alice.csr --so bob:bob.csr --so carol:carol.csr
+
+# Who is enrolled, and where the ceremony got to.
+quicbaas init officer list
+quicbaas init status
 ```
 
-These are operator-side verbs against a daemon that `quicbaasd init` has already
-initialised.
+These are operator-side verbs against a running, sealed daemon that
+`quicbaasd init --barrier-strategy shamir` has prepared. The ceremony seals one
+share to each officer.
 
-`claim-share` is two-phase on the wire (`officer-share/begin` then
-`complete`) because the officer touches a hardware credential in between. From
-the CLI it is one command; from the API it is two calls.
+No CLI verb claims or submits a share. Each officer claims their own share over
+the API, with their own certificate:
+`POST /v1/barrier/officers/{username}/claim/begin`, then `claim/complete`. It is
+two calls because the officer uses their credential in between. Claim every
+share before the daemon restarts: an unclaimed share is lost. A quorum then
+unseals through the API; see
+[Holder quorum](../barrier/api.md#holder-quorum). The full sequence is in
+[`cli.md`](cli.md#shamir-the-ceremony-flow).
 
-### Claim an operator certificate
+### Get an officer's certificate
 
-```bash
-quicbaas init claim-cert
-```
-
-Also two-phase for the same reason.
+`quicbaas init officer register` signs the officer's CSR and writes the
+certificate to `--output`. There is no separate step to claim it.
 
 ### Sign a CSR during the ceremony
 
 ```bash
-quicbaas init sign-csr
+quicbaas init sign-csr --username alice --csr alice.csr --role officer --so-pin "$SO_PIN"
 ```
 
 This is the ceremony-time path. In normal operation, certificate issuance is
@@ -94,13 +105,14 @@ This is the ceremony-time path. In normal operation, certificate issuance is
 ### Establish trust from a node that trusts nothing
 
 ```bash
-quicbaas bootstrap auto
+quicbaas bootstrap auto --server-url https://node1.example.com:8443
 ```
 
-`auto` selects among three mechanisms; you can name one instead — DANE,
-Noise_NK, or SPKI-pinned TLS. They are alternatives, not layers. Which is right
-depends on what your environment can already vouch for: DNSSEC, a pre-shared
-static key, or a pinned public key.
+`auto` tries DANE, Noise_NK, SPKI-pinned TLS and direct HTTPS, in that order;
+you can name one instead with `quicbaas bootstrap dane`, `noise`, `spki` or
+`direct`. They are alternatives, not layers. Which is right depends on what your
+environment can already vouch for: DNSSEC, a pre-shared static key, or a pinned
+public key.
 
 ## Troubleshooting
 
@@ -108,10 +120,10 @@ static key, or a pinned public key.
 |---|---|
 | Every API call 503s on a fresh server | Correct: the barrier is not initialised. Run the ceremony. |
 | A remote officer cannot reach the ceremony | `sealed_bind_host` defaults to loopback. It is separate from every other bind address. |
-| Ceremony completes but the server stays sealed | Initialisation and unseal are different steps. `quicbaas barrier unseal`. |
-| `quicbaas init` offers no way to initialise | Correct. It has five verbs and none of them bootstrap. Initialisation is `quicbaasd init`, on the daemon. |
+| Ceremony completes but the server stays sealed | Initialisation and unseal are different steps. For a passphrase, `quicbaas barrier unseal`; for Shamir, a quorum submits its shares through the [API](../barrier/api.md#holder-quorum). |
+| `quicbaas init initialize` does not suit a passphrase deployment | Correct. It runs the Shamir ceremony. A passphrase deployment is initialised by `quicbaasd init`, on the daemon's host. |
 | `quicbaasd init` says already initialised | It is once-only. You want `barrier unseal` or `barrier status`. |
-| Shamir ceremony stalls partway | A two-phase claim was begun and not completed — the officer did not touch the device. `init status` shows where it stopped. |
+| Shamir ceremony stalls partway | An officer has not enrolled, or has begun a share claim and not completed it. `quicbaas init status` shows where the ceremony stopped, and `quicbaas init officer list` who is enrolled. |
 | Data directory moved and nothing works | The barrier state lives there. Move it back or treat it as a restore. |
 
 ## What this feature does not do
