@@ -11,7 +11,8 @@ import (
 
 // docsOnlyScript is the filter ci.yml's preflight job runs. A docs-only pull
 // request skips build, unit tests, SDK tests, security scans and the
-// integration job, so a wrong "true" ships untested code (Codex 6488).
+// integration job, and a docs-only push to main skips the lint that needs the
+// toolchain image too, so a wrong "true" ships untested code (Codex 6488).
 var docsOnlyScript = filepath.Join(repoRoot, "scripts", "docs-only.sh")
 
 // gitEnv isolates git from the host: no global or system config, a HOME of
@@ -88,9 +89,10 @@ func commitChange(t *testing.T, change docsOnlyChange) (dir, baseSHA string) {
 	return dir, baseSHA
 }
 
-// runDocsOnly runs the filter in dir with the given event and base and
-// returns its stdout, stderr and whether it exited zero.
-func runDocsOnly(t *testing.T, dir, event, baseSHA string) (stdout, stderr string, ok bool) {
+// runDocsOnly runs the filter in dir with the given event, base and further
+// NAME=value variables, and returns its stdout, stderr and whether it exited
+// zero.
+func runDocsOnly(t *testing.T, dir, event, baseSHA string, env ...string) (stdout, stderr string, ok bool) {
 	t.Helper()
 	script, err := filepath.Abs(docsOnlyScript)
 	if err != nil {
@@ -100,6 +102,7 @@ func runDocsOnly(t *testing.T, dir, event, baseSHA string) (stdout, stderr strin
 	cmd.Dir = dir
 	// ci.yml always sets BASE_SHA; outside a pull request it is empty.
 	cmd.Env = append(gitEnv(dir), "EVENT="+event, "BASE_SHA="+baseSHA)
+	cmd.Env = append(cmd.Env, env...)
 	var out, errOut bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errOut
 	runErr := cmd.Run()
@@ -159,12 +162,99 @@ func TestDocsOnlyFilterClassifiesTheChangeSet(t *testing.T) {
 			if !ok {
 				t.Fatalf("docs-only.sh failed:\n%s", stderr)
 			}
-			if stdout != tc.want+"\n" {
+			if want := tc.want + "\ndocs_push=false\n"; stdout != want {
 				t.Errorf("stdout = %q, want %q. Only a pull request whose every "+
 					"changed file is documentation may skip the build, test, "+
-					"security and integration stages; stdout is appended to "+
-					"$GITHUB_OUTPUT, so it must be that one line.\nstderr:\n%s",
-					stdout, tc.want+"\n", stderr)
+					"security and integration stages, and a pull request is never "+
+					"a docs-only push; stdout is appended to $GITHUB_OUTPUT, so "+
+					"it must be those two lines.\nstderr:\n%s",
+					stdout, want, stderr)
+			}
+		})
+	}
+}
+
+// TestDocsOnlyFilterClassifiesAPush pins the push to main: docs_only and
+// docs_push are both true only when every file between the previous tip and
+// HEAD is documentation. Every doubt answers false for both and exits zero, so
+// the run tests everything (#4279).
+func TestDocsOnlyFilterClassifiesAPush(t *testing.T) {
+	const (
+		mainRef = "refs/heads/main"
+		absent  = "0123456789abcdef0123456789abcdef01234567"
+	)
+	docs := docsOnlyChange{base: []string{"docs/x.md"}, write: []string{"docs/x.md"}}
+	is := func(sha string) *string { return &sha }
+	cases := []struct {
+		name  string
+		event string // default push
+		ref   string // default refs/heads/main
+		// before replaces the push's previous commit when it is set.
+		before *string
+		change docsOnlyChange
+		// then is what a second commit of the same push writes.
+		then   []string
+		want   bool
+		notice bool
+	}{
+		{name: "docs file changed", change: docs, want: true},
+		{name: "every kind of documentation",
+			change: docsOnlyChange{write: []string{"docs/a.png", "changelog.d/x.md", "NOTES.md", "sdk/go/README.md"}}, want: true},
+		{name: "two documentation commits", change: docs, then: []string{"changelog.d/x.md"}, want: true},
+		{name: "one file is code",
+			change: docsOnlyChange{write: []string{"docs/x.md", "pkg/x/x.go"}}},
+		{name: "markdown embedded in a package",
+			change: docsOnlyChange{write: []string{"pkg/x/prompt.md"}}},
+		{name: "code commit below a documentation commit",
+			change: docsOnlyChange{write: []string{"pkg/x/x.go"}}, then: []string{"docs/x.md"}},
+		{name: "code moved into docs",
+			change: docsOnlyChange{base: []string{"pkg/x/x.go"}, moves: [][2]string{{"pkg/x/x.go", "docs/x.go"}}}},
+		{name: "no files changed", change: docsOnlyChange{}, notice: true},
+		{name: "no previous commit", change: docs, before: is(""), notice: true},
+		{name: "previous commit is all zeros", change: docs, before: is(strings.Repeat("0", 40)), notice: true},
+		{name: "previous commit is an option", change: docs, before: is("--upload-pack=x"), notice: true},
+		{name: "previous commit is a ref", change: docs, before: is("HEAD~1"), notice: true},
+		{name: "previous commit is not in the repository", change: docs, before: is(absent), notice: true},
+		{name: "push to another branch", ref: "refs/heads/feature", change: docs},
+		{name: "push of a tag named main", ref: "refs/tags/main", change: docs},
+		{name: "merge queue", event: "merge_group", change: docs},
+		{name: "schedule", event: "schedule", change: docs},
+		{name: "dispatch", event: "workflow_dispatch", change: docs},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir, before := commitChange(t, tc.change)
+			if tc.then != nil {
+				for _, path := range tc.then {
+					writeRepoFile(t, dir, path, "then\n")
+				}
+				runGit(t, dir, "add", "-A")
+				runGit(t, dir, "commit", "-q", "-m", "then")
+			}
+			if tc.before != nil {
+				before = *tc.before
+			}
+			event, ref := tc.event, tc.ref
+			if event == "" {
+				event = "push"
+			}
+			if ref == "" {
+				ref = mainRef
+			}
+			stdout, stderr, ok := runDocsOnly(t, dir, event, "", "REF="+ref, "BEFORE="+before)
+			if !ok {
+				t.Fatalf("docs-only.sh failed; a push it cannot judge must run everything, not fail:\n%s", stderr)
+			}
+			want := "docs_only=false\ndocs_push=false\n"
+			if tc.want {
+				want = "docs_only=true\ndocs_push=true\n"
+			}
+			if stdout != want {
+				t.Errorf("stdout = %q, want %q\nstderr:\n%s", stdout, want, stderr)
+			}
+			if got := strings.Contains(stderr, "::notice"); got != tc.notice {
+				t.Errorf("a ::notice in stderr = %t, want %t: the log says why a push whose "+
+					"files cannot be listed runs everything\nstderr:\n%s", got, tc.notice, stderr)
 			}
 		})
 	}
@@ -254,6 +344,9 @@ func TestPreflightRunsTheDocsOnlyScript(t *testing.T) {
 		"id: diff",
 		"EVENT: ${{ github.event_name }}",
 		"BASE_SHA: ${{ github.event.pull_request.base.sha }}",
+		"docs_push: ${{ steps.diff.outputs.docs_push }}",
+		"REF: ${{ github.ref }}",
+		"BEFORE: ${{ github.event.before }}",
 		`scripts/docs-only.sh >> "$GITHUB_OUTPUT"`,
 	} {
 		if !strings.Contains(preflight, want) {

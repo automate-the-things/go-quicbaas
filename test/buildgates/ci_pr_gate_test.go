@@ -249,8 +249,8 @@ func TestMergeGroupRunsTheFullSuite(t *testing.T) {
 
 func TestShortRunJobs(t *testing.T) {
 	for change, want := range map[string][]string{
-		"pkg/x/x.go": {"ci-gate", "gitleaks", "image", "lint", "preflight", "toolchain", "unit"},
-		"docs/x.md":  {"ci-gate", "gitleaks", "lint", "preflight", "toolchain"},
+		"pkg/x/x.go": {"ci-gate", "gitleaks", "image", "lint", "preflight", "template-tests", "toolchain", "unit"},
+		"docs/x.md":  {"ci-gate", "gitleaks", "lint", "preflight", "template-tests", "toolchain"},
 	} {
 		r := shortRun
 		r.outputs = diffOutputs(t, shortRun, change)
