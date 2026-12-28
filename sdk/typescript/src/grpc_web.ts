@@ -22,7 +22,7 @@
 // Proto definitions: api/proto/orchestrator.proto
 // gRPC service: OrchestratorService
 //   - SubscribeSessionEvents(SubscribeSessionRequest) returns (stream SessionEventEnvelope)
-//   - GetSessionHistory(GetSessionHistoryRequest) returns (GetSessionHistoryResponse)
+//   - GetSessionConversation(GetSessionConversationRequest) returns (GetSessionConversationResponse)
 
 import type {
   AuthClient,
