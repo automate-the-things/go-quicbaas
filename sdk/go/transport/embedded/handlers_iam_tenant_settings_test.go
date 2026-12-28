@@ -104,8 +104,9 @@ func TestEmbeddedIAMTenant_UpdateAppliesOnlyTheSettingsItNames(t *testing.T) {
 // the setting, and stores nothing.
 func TestEmbeddedIAMTenant_RefusesSettingsItCannotCarry(t *testing.T) {
 	cases := map[string]map[string]string{
-		"max_users":    {"max_users": "many"},
-		"mfa_required": {"mfa_required": "maybe"},
+		"max_users":      {"max_users": "many"},
+		"mfa_required":   {"mfa_required": "maybe"},
+		"sandbox_policy": {"sandbox_policy": "required"},
 	}
 	for key, settings := range cases {
 		t.Run(key, func(t *testing.T) {
@@ -127,8 +128,71 @@ func TestEmbeddedIAMTenant_RefusesSettingsItCannotCarry(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, 42, stored.Settings.MaxUsers)
 			assert.Equal(t, "Old", stored.Settings.DisplayName)
+			assert.Empty(t, stored.Settings.NamedNetworks)
 		})
 	}
+}
+
+// TestEmbeddedIAMTenant_ListsOnlyTheTenantsOfTheCaller asserts that a tenant
+// caller lists its own tenant, whatever the page size and the order of the
+// stored tenants, and that the system tenant lists every tenant.
+func TestEmbeddedIAMTenant_ListsOnlyTheTenantsOfTheCaller(t *testing.T) {
+	client, mgr := newTenantClient(t)
+	host := context.Background()
+	for _, id := range []string{"acme", "globex"} {
+		_, err := mgr.CreateTenant(host, iam.CreateTenantOptions{
+			ID: id, Name: id, Settings: &iam.TenantSettings{MaxUsers: 42},
+		})
+		require.NoError(t, err)
+	}
+	for caller, tc := range map[string]struct {
+		ctx  context.Context
+		want []string
+	}{
+		"acme":    {tenantctx.WithTenant(host, "acme"), []string{"acme"}},
+		"globex":  {tenantctx.WithTenant(host, "globex"), []string{"globex"}},
+		"unknown": {tenantctx.WithTenant(host, "initech"), []string{}},
+		"system":  {tenantctx.WithSystem(host), []string{"acme", "globex"}},
+		"host":    {host, []string{"acme", "globex"}},
+	} {
+		for _, pageSize := range []int{0, 1, 10} {
+			listed, err := client.List(tc.ctx, &iamsdk.ListTenantsRequest{PageSize: pageSize})
+			require.NoError(t, err, caller)
+			ids := make([]string, 0, len(listed.Tenants))
+			for _, tenant := range listed.Tenants {
+				ids = append(ids, tenant.ID)
+			}
+			if pageSize == 1 && len(tc.want) > 1 {
+				require.Len(t, ids, 1, caller)
+				assert.Subset(t, tc.want, ids, caller)
+				continue
+			}
+			assert.ElementsMatch(t, tc.want, ids, "%s, page size %d", caller, pageSize)
+		}
+	}
+}
+
+// TestEmbeddedIAMTenant_ReportsAnMFARequirementStoredAlone asserts that a
+// tenant stored with mfa_required and no policy, as REST and MCP store it,
+// reads as requiring MFA, and that a create stores both.
+func TestEmbeddedIAMTenant_ReportsAnMFARequirementStoredAlone(t *testing.T) {
+	client, mgr := newTenantClient(t)
+	ctx := context.Background()
+	_, err := mgr.CreateTenant(ctx, iam.CreateTenantOptions{
+		ID: "acme", Name: "acme", Settings: &iam.TenantSettings{MFARequired: true},
+	})
+	require.NoError(t, err)
+	got, err := client.Get(ctx, "acme")
+	require.NoError(t, err)
+	assert.Equal(t, "true", got.Settings["mfa_required"])
+
+	_, err = client.Create(ctx, &iamsdk.CreateTenantRequest{
+		ID: "globex", Name: "globex", Settings: map[string]string{"mfa_required": "true"},
+	})
+	require.NoError(t, err)
+	stored, err := mgr.GetTenant(ctx, "globex")
+	require.NoError(t, err)
+	assert.True(t, stored.Settings.MFARequired)
 }
 
 // TestEmbeddedIAMTenant_SettingsRoundTrip asserts that the responses of a

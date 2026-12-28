@@ -52,14 +52,16 @@ func TestParse(t *testing.T) {
 // and the named networks, and that Parse reads the same values back.
 func TestFormat(t *testing.T) {
 	t.Parallel()
-	settings := Format(7, true, map[string]string{"office": "10.0.0.0/8"})
-	assert.Equal(t, map[string]string{"max_users": "7", "mfa_required": "true", "office": "10.0.0.0/8"}, settings)
+	settings := Format(7, true, map[string]string{"office": "10.0.0.0/8", "vpn": "2001:db8::/32"})
+	assert.Equal(t, map[string]string{
+		"max_users": "7", "mfa_required": "true", "office": "10.0.0.0/8", "vpn": "2001:db8::/32",
+	}, settings)
 
 	values, err := Parse("", settings)
 	require.NoError(t, err)
 	assert.Equal(t, int32(7), *values.MaxUsers)
 	assert.True(t, *values.MFARequired)
-	assert.Equal(t, map[string]string{"office": "10.0.0.0/8"}, values.NamedNetworks)
+	assert.Equal(t, map[string]string{"office": "10.0.0.0/8", "vpn": "2001:db8::/32"}, values.NamedNetworks)
 	assert.Nil(t, values.DisplayName)
 
 	assert.Equal(t, map[string]string{"max_users": "0", "mfa_required": "false"}, Format(0, false, nil))
@@ -72,6 +74,11 @@ func TestParse_RefusesByName(t *testing.T) {
 	cases := map[string]map[string]string{
 		"max_users":    {"max_users": "2147483648", "office": "10.0.0.0/8"},
 		"mfa_required": {"mfa_required": ""},
+		// A setting the request type does not carry is not a network.
+		"sandbox_policy": {"sandbox_policy": "required", "office": "10.0.0.0/8"},
+		"authz_mode":     {"authz_mode": ""},
+		"office":         {"office": "10.0.0.0/33", "vpn": "172.16.0.0/12"},
+		"host":           {"host": "10.0.0.5"},
 	}
 	for key, settings := range cases {
 		t.Run(key, func(t *testing.T) {

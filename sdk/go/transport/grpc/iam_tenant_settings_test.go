@@ -139,6 +139,23 @@ func TestIAMHandler_TenantSettingsRoundTrip(t *testing.T) {
 	stored, err := tenants.GetTenant(tenantctx.WithTenant(ctx, "acme"), "acme")
 	require.NoError(t, err)
 	assert.Equal(t, map[string][]string{"office": {"10.0.0.0/8"}}, stored.Settings.NamedNetworks)
+	assert.True(t, stored.Settings.MFARequired, "REST and MCP return this value")
+}
+
+// TestIAMHandler_TenantReadsAnMFARequirementStoredAlone proves a tenant stored
+// with mfa_required and no policy, as REST and MCP store it, reads as
+// requiring MFA.
+func TestIAMHandler_TenantReadsAnMFARequirementStoredAlone(t *testing.T) {
+	ctx := context.Background()
+	client, tenants := newIAMServerClient(t)
+	_, err := tenants.CreateTenant(tenantctx.WithTenant(ctx, "acme"), serveriam.CreateTenantOptions{
+		ID: "acme", Name: "acme", Settings: &serveriam.TenantSettings{MFARequired: true},
+	})
+	require.NoError(t, err)
+
+	got, err := (&iamHandler{}).handleGetTenant(ctx, client, map[string]interface{}{"tenant_id": "acme"})
+	require.NoError(t, err)
+	assert.Equal(t, map[string]string{"max_users": "0", "mfa_required": "true"}, got.(*iam.Tenant).Settings)
 }
 
 // TestIAMHandler_TenantRefusesSettingsItsFieldsCannotHold proves a create or
@@ -149,6 +166,7 @@ func TestIAMHandler_TenantRefusesSettingsItsFieldsCannotHold(t *testing.T) {
 		key      string
 		settings interface{}
 	}{
+		"setting of another name":  {"sandbox_policy", map[string]string{"sandbox_policy": "required"}},
 		"network not a string":     {"office", map[string]interface{}{"office": 10}},
 		"max_users not a number":   {"max_users", map[string]string{"max_users": "many"}},
 		"max_users over the field": {"max_users", map[string]string{"max_users": "2147483648"}},
