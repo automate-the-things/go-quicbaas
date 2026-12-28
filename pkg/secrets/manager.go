@@ -355,6 +355,9 @@ func (m *Manager) StoreVersionIfCurrent(ctx context.Context, path string, expect
 // ErrWriteConflict, and nothing is stored.
 func (m *Manager) StoreVersionIfAbsent(ctx context.Context, path string, data map[string][]byte, metadata map[string]string) (int, error) {
 	const op = "Manager.StoreVersionIfAbsent"
+	if err := m.requireAtRestEncryption(op); err != nil {
+		return 0, err
+	}
 	if err := validateStoreArgs(ctx, op, path, data); err != nil {
 		return 0, err
 	}
