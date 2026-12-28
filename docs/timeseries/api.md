@@ -1,81 +1,72 @@
 # Time Series — API
 
-> **Status: NORMATIVE** · Last verified: 2026-11-14
-> The capability on every transport, with permissions. Feature folder: `docs/timeseries/`.
-
+> **Status: NORMATIVE** · Last verified: 2026-12-23
+> The capability on every transport, with permissions.
 
 ## Transport matrix
 
-Every row below is derived from source, not from prose. The columns mean:
+The SDK column names the methods of `quicbaas.TimeSeries`
+(`sdk/go/client/timeseries`). `MISSING` means that the transport has no such
+operation. All REST paths start with `/api/v1/timeseries`.
 
-- **SDK method** — the method name `sdk/go/client/<pkg>` passes to
-  `transport.Request(ctx, serviceName, "<method>", req)`.
-- **REST route (transport)** — where `sdk/go/transport/rest` sends it.
-- **Served?** — whether that exact method+path pair is registered in the
-  server's route table (`pkg/api/rest/*.go`). A **no** is a live SDK-to-server
-  mismatch, not a documentation gap.
-- **gRPC** — whether `sdk/go/transport/grpc` routes the service through a typed
-  handler. **Unix inherits this column exactly**: the Unix transport is gRPC
-  over `AF_UNIX` and delegates every `Request` to it
-  (`sdk/go/transport/unix/transport.go:114`).
-- **QUIC** is likewise not a separate column: `sdk/go/transport/quic` embeds
-  `*rest.Transport` and swaps only the `http.Client` for an `http3.Transport`
-  (`sdk/go/transport/quic/transport.go:86`), so every QUIC row is its REST row
-  carried over HTTP/3. See the caveat in
-  [../multiprotocol-api/architecture.md](../multiprotocol-api/architecture.md):
-  **no component in this repository serves HTTP/3 today.**
-- **MCP** — whether the SDK routes the service to an MCP tool; the registered
-  server-side tool names are listed above the table.
-- **Embedded** — the `service/method` key registered in
-  `sdk/go/transport/embedded/transport.go`.
-- **Permission** — `resource:action` from
-  `pkg/api/rest/routes_permissions_generated.go`.
+| Capability | SDK method | REST | gRPC and Unix socket | MCP tool | Embedded key |
+|---|---|---|---|---|---|
+| Write a point | `Write` | `POST /write` | `TSWritePoint` | `qrdb_ts_write_point` | `quicbaas.TimeSeries/Write`, `/WritePoint` |
+| Write a batch | MISSING | `POST /write-batch` | `TSWriteBatch` | `qrdb_ts_write_batch` | `quicbaas.TimeSeries/WriteBatch` |
+| Query a range | `Query` | `POST /query` | `TSQuery` | `qrdb_ts_query` | `quicbaas.TimeSeries/Query`, `/Aggregate` |
+| Set the retention policy | `SetRetention` | `PUT /retention/{metric}` | `TSSetRetentionPolicy` | `qrdb_ts_set_retention_policy` | `quicbaas.TimeSeries/SetRetention`, `/SetRetentionPolicy` |
+| Read the retention policy | `GetRetention` | `GET /retention/{metric}` | `TSGetRetentionPolicy` | `qrdb_ts_get_retention_policy` | `quicbaas.TimeSeries/GetRetention`, `/GetRetentionPolicy` |
+| Delete a series | MISSING | `DELETE /series` | `TSDeleteSeries` | `qrdb_ts_delete_series` | `quicbaas.TimeSeries/DeleteSeries` |
+| List metrics | MISSING | `GET /metrics` | `TSListMetrics` | `qrdb_ts_list_metrics` | `quicbaas.TimeSeries/ListMetrics` |
 
-### `Search().QRDBTimeSeries()` — go-qrdb's own client, re-exported
+- The Unix socket carries gRPC.
+- QUIC is the REST row over HTTP/3, on the REST port; see
+  [the multiprotocol page](../multiprotocol-api/architecture.md).
+- `GET /metrics` returns at most 100 metrics and has no parameter to change
+  that. No transport returns a cursor for a next page, and the `tags` and
+  `cursor` of a list request have no effect.
+- A write without a timestamp is refused on REST and by the SDK's `Write`. MCP
+  uses the server's current time. gRPC takes the missing value as
+  1970-01-01T00:00:00Z.
+- An empty batch is refused on REST, gRPC and MCP.
+- A delete removes points only when the request has both a start and an end
+  time.
 
-`Search().QRDBTimeSeries()` returns `QRDBTimeSeriesClient`, a type alias of
-go-qrdb's `transport.TimeSeriesClient` (`sdk/go/qrdb.go`). It is go-qrdb's
-client itself, built lazily over the transport the QuicBaaS client was built
-with, and talks straight to the go-qrdb node: `TSWrite`, `TSWriteBatch`,
-`TSWritePoint`, `TSQuery`, `TSRichQuery`, `TSAggregate`, `TSDeleteSeries`,
-`TSGetRetention`, `TSSetRetention` and `TSListMetrics`. Over REST they map to
-go-qrdb's `/v1/ts/*` routes (`/ts/write`, `/ts/query`,
-`/ts/series/{metric}/retention`, ...). A go-qrdb client that cannot be built
-(for example the embedded transport without go-qrdb servicers) is returned as
-an error. Each transport takes an authenticated path: REST and MCP ride the
-SDK's own transport, QUIC uses its REST adapter over HTTP/3 with the bearer,
-gRPC and Unix add the bearer as metadata; a selection without an
-authenticated adapter is refused rather than dialed unauthenticated. Tests:
-`sdk/go/qrdb_timeseries_reexport_test.go`, `sdk/go/qrdb_quic_h3_test.go`.
+## Permissions
 
-### `quicbaas.TimeSeries` — SDK package `sdk/go/client/timeseries`
+Each call needs the permission of the go-qrdb call it ends in, and it is the same
+on every transport. All start with `timeseries:`.
 
-Dedicated transport handlers: rest=yes, grpc=yes, mcp=yes; embedded routes registered: 11; MCP tools registered server-side: 7.
+| Capability | Permission |
+|---|---|
+| Write a point | `write_point` |
+| Write a batch | `write_batch` |
+| Query a range | `rich_query` |
+| Set the retention policy | `set_retention` |
+| Read the retention policy | `get_retention` |
+| Delete a series | `delete_series` |
+| List metrics | `list_metrics` |
 
-MCP tools: `qrdb_ts_delete_series`, `qrdb_ts_get_retention_policy`, `qrdb_ts_list_metrics`, `qrdb_ts_query`, `qrdb_ts_set_retention_policy`, `qrdb_ts_write_batch`, `qrdb_ts_write_point`
+The entity verbs `Aggregate` and `TimeSeriesQuery` read stored entities by a key
+scan and need `kv:range`. The built-in Operator holds `timeseries:write_batch` and
+`kv:range`; the built-in Admin and Owner hold the others. A call that go-qrdb
+refuses answers `403` over REST and `PermissionDenied` over gRPC.
 
-| SDK method | REST route (transport) | Served? | gRPC | MCP | Embedded | Permission |
-|---|---|---|---|---|---|---|
-| `Write` | `POST /api/v1/timeseries/write` | yes | `TSWritePoint` | `qrdb_ts_write_point` | `quicbaas.TimeSeries/Write` | `timeseries:write_point` |
-| `Query` | `POST /api/v1/timeseries/query` | yes | `TSQuery` | `qrdb_ts_query` | `quicbaas.TimeSeries/Query` | `timeseries:rich_query` |
-| `SetRetention` | `PUT /api/v1/timeseries/retention/{metric}` | yes | `TSSetRetentionPolicy` | `qrdb_ts_set_retention_policy` | `quicbaas.TimeSeries/SetRetention` | `timeseries:set_retention` |
-| `GetRetention` | `GET /api/v1/timeseries/retention/{metric}` | yes | `TSGetRetentionPolicy` | `qrdb_ts_get_retention_policy` | `quicbaas.TimeSeries/GetRetention` | `timeseries:get_retention` |
+## Retention values
 
 `SetRetention` and `GetRetention` carry a typed `RetentionPolicy` (`Duration`,
-`Resolution`, `Aggregation`). On the REST, gRPC and MCP wires durations travel
-as whole seconds and the aggregation as its lower-case name; `GetRetention`
-returns a nil `Policy` for a metric without one; a zero policy (infinite
-duration, no downsampling) is the same thing and also reads nil.
+`Resolution`, `Aggregation`). On REST, gRPC and MCP, durations travel as whole
+seconds and the aggregation as its lower-case name. `GetRetention` returns a
+nil `Policy` for a metric without a policy. A zero policy (infinite duration,
+no downsampling) also reads as nil.
 
-Each verb's gate asks the permission of the go-qrdb call the verb ends in, on
-every transport, so one grant opens both. Besides the rows above, a batch write
-needs `timeseries:write_batch`, a metrics list `timeseries:list_metrics` and a
-series delete `timeseries:delete_series`. The entity verbs `Aggregate` and
-`TimeSeriesQuery` read stored entities by a key scan and need `kv:range`. The
-built-in Operator holds `timeseries:write_batch` and `kv:range`; the built-in
-Admin and Owner hold the others. A call go-qrdb refuses answers 403 over REST
-and `PermissionDenied` over gRPC.
+## The go-qrdb client
 
-Tests: `sdk/go/client/timeseries/client_retention_test.go`;
-`sdk/go/transport/{rest,grpc,mcp}/timeseries_retention_test.go`;
-`sdk/go/transport/embedded/handlers_timeseries_{retention,query}_test.go`.
+`Search().QRDBTimeSeries()` returns `QRDBTimeSeriesClient`, an alias of
+go-qrdb's `transport.TimeSeriesClient` (`sdk/go/qrdb.go`). It speaks to the
+go-qrdb API, not to the routes above, and has `TSWrite`, `TSWriteBatch`,
+`TSWritePoint`, `TSQuery`, `TSRichQuery`, `TSAggregate`, `TSDeleteSeries`,
+`TSGetRetention`, `TSSetRetention` and `TSListMetrics`. It uses the transport
+and credential of the QuicBaaS client; a client made with `WithEmbeddedQRDB`
+calls go-qrdb in the same process. A transport without a time-series adapter
+is an invalid-input error, which the first call returns.

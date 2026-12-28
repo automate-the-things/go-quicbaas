@@ -1,23 +1,24 @@
 # Identity refactor: architecture
 
-> **Status: NORMATIVE** · Last verified: 2026-12-16
-> The design for the SPEC row `identity-refactor`. The UI route guard is
-> built; since #3459 it lives in the console's own repository,
-> quicbaas-console. The layering is future work; its order is in
+> **Status: NORMATIVE** · Last verified: 2026-12-27
+> The design for the SPEC row `identity-refactor`. The UI route guard is built,
+> in the console's own repository. The layering is mostly future work: see
+> [What the code has today](#what-the-code-has-today) and
 > [The layering plan](#the-layering-plan).
 
 ## The problem
 
-Sessions, factors, RBAC and the login handlers live in `pkg/iam`. go-qrdb
-already has overlapping primitives: `LoginResolver`, `Principal`, `Identity`,
+Sessions, session tokens, the TOTP second factor and the user and role
+administration live in `pkg/iam`. go-qrdb already has overlapping primitives: `LoginResolver`, `Principal`, `Identity`,
 `FactorStore`, `UserLookup`, the mTLS middleware and the RBAC engine. A
 downstream service that wants login, sessions and RBAC must reimplement them,
 although the primitives already exist one layer down.
 
 ## The layering
 
-Each repo owns one concern and re-exports what it builds on, so a consumer
-imports one SDK and gets everything below it.
+This is the target, not the state of the code. Each repo owns one concern and
+re-exports what it builds on, so a consumer imports one SDK and gets everything
+below it.
 
 ```
 go-quicbaas   pkg/iam: tenants, policies, OIDC, audit, IAM admin surface
@@ -45,8 +46,40 @@ go-qrdb       login resolver, factors, RBAC, session lifecycle, registration pri
 | The OAuth 2.0 / OIDC authorization server: authorization codes, the token endpoint's grants and mTLS client tokens (`OIDCProvider` over `TokenService`) | go-quicbaas |
 | The user-management UI and the IAM admin surface | go-quicbaas |
 
+Two owners in this table are not settled. The SPEC row `unified-login` makes
+go-quicbaas's OIDC provider the session authority of a node, and gives every
+sign-in route to go-xkms over go-qrdb's login ceremony. Which one holds is an
+open question of the plan ([plans/1666.md](../plans/1666.md#open-questions)).
+
 Moving a concern down to go-qrdb or go-xkms removes the go-quicbaas copy once
 the go-quicbaas side consumes the lower layer through `sdk/go`.
+
+### Rules of the layering
+
+- **An application declares its own permissions.** go-quicbaas declares the
+  permissions of its domain in `pkg/permission` and registers them in go-qrdb's
+  permission registry. A new go-quicbaas permission needs no go-qrdb release.
+- **The cross-tenant rule belongs to go-qrdb.** Only an identity of the
+  `system` tenant has cross-tenant scope. An application's role map cannot
+  grant it.
+- **WebAuthn credentials belong to go-xkms.** go-quicbaas stores none of its
+  own. The ceremony resolves the account by email, not by user id.
+
+### What the code has today
+
+| Part | State |
+|---|---|
+| WebAuthn ceremonies and credentials | go-xkms's, through a multi-tenant adapter (`webauthn_xkms_factory.go`, `webauthn_xkms_manager.go`). See [WebAuthn / FIDO2 authentication](../iam/engineering.md#webauthn--fido2-authentication) |
+| Role storage | go-qrdb's, through the adapter `qrdb_role_storage.go` |
+| User storage | go-qrdb's, through `QRDBUserStorage` (`pkg/iam/qrdbadapter/user_storage.go`); `iam.User` is a projection of the go-qrdb user |
+| Invitations | go-qrdb's tenant invite store, through `invite.go`; the activation claim and the PIV activator are go-quicbaas's |
+| Login factors (mTLS, PIV, passkey) | go-qrdb's user auth factors. A saved passkey is also enrolled there (`webauthn_factor_writethrough.go`) |
+| Login ceremony at `/api/v1/auth/login/{begin,finish}` | go-qrdb's, through `pkg/service/login_service.go`; the session it ends in is go-quicbaas's |
+| Sessions, session tokens, TOTP and backup codes, the user and role administration in `IdentityStore` | go-quicbaas's own, in `pkg/iam`; no slice of the plan below has removed one |
+
+A personal data export (`pkg/iam/gdpr.go`) does not contain the WebAuthn
+credentials, because no export hook into go-xkms exists. Erasure removes them
+through `WebAuthnCredentialReaper`.
 
 ## The layering plan
 
@@ -65,10 +98,9 @@ its own slice of the row, in this order:
 
 Each slice holds to these rules:
 
-- **Removal needs approval.** These files are part of what the `iam` row
-  calls "QuicBaaS's own user, role, token, policy, MFA and session storage: a
-  parallel implementation, removed on approval". A slice deletes a copy only
-  on that approval.
+- **Removal needs approval.** The files are a parallel implementation of a
+  lower layer. A slice deletes a copy only once the owner has approved that
+  removal.
 - **The lower layer comes first.** A slice starts only when the pinned
   go-qrdb or go-xkms tag exports the primitive through its `sdk/go`. If the tag
   lacks it, the slice is a seam row in both SPECs, never a go-quicbaas
@@ -105,11 +137,11 @@ with the tests that pin it, which pass before and after the slice.
   `TestTokenService_IssueServiceAccountTokens`.
 - **Slice 3 keeps the PIV invite activator.** `PIVActivator` (`piv.go`) is
   the invite activator `pkg/service/invite_activation_service.go` calls for
-  `ActivatePIV`. It runs the invite-based registration the `iam` row requires
-  as one workflow: it takes the user's activation claim, enrols the
-  certificate as a login factor (through `cert_login_factor.go`), records
-  `mtls` beside `piv` in the user's permitted methods, and redeems the invite,
-  undoing the factor when a later step fails. go-qrdb's `FactorStore` and
+  `ActivatePIV`. It runs the invite-based registration as one workflow: it
+  takes the user's activation claim, redeems the invite, enrols the
+  certificate as a login factor (through `cert_login_factor.go`), and marks
+  the user active with `mtls` beside `piv` in the permitted methods. When
+  that last step fails it undoes the factor; the invite stays spent. go-qrdb's `FactorStore` and
   go-xkms's hardware `auth.Factor` adapters cover only the enrolment step.
   So `piv.go` and `cert_login_factor.go` are not removed by slice 3: they
   move to slice 5 and are removed only when its replacement keeps every one
@@ -117,12 +149,13 @@ with the tests that pin it, which pass before and after the slice.
   `TestPIVActivator_FailedActivationPermitsNothing` (`pkg/iam`) and
   `TestPIVInvite_ActivatedCertLogsInThroughXKMS` (`pkg/server`).
 - **Slice 4 keeps the role-binding tenant check.** `CheckRoleBindingTenant`
-  (today in `identity_role_bindings.go`) refuses a role binding into a tenant
-  outside the one the request is authorized for, with
-  `ErrRoleBindingCrossTenant`. The IAM admin surface calls it on every
+  (today in `identity_role_bindings.go`) refuses, with
+  `ErrRoleBindingCrossTenant`, a role binding whose tenant is neither blank
+  nor the user's own. The IAM admin surface calls it on every
   transport: REST (`pkg/api/rest/iam_user_role_bindings.go`), gRPC
   (`pkg/api/grpc/server_iam_role_bindings.go`) and MCP
-  (`pkg/api/mcp/tools_iam_user_role_bindings.go`), all under `RequireAuthz`.
+  (`pkg/api/mcp/tools_iam_user_role_bindings.go`), each before it rechecks the
+  caller's grant in the user's tenant.
   go-qrdb's `Identity`, `UserLookup` and RBAC engine do not scope a binding to
   the request's tenant, so the check is go-quicbaas's IAM admin surface and
   stays in `pkg/iam`: before slice 4 removes `identity_role_bindings.go`, the
@@ -136,8 +169,9 @@ with the tests that pin it, which pass before and after the slice.
 
 ## Authentication on UI routes
 
-The web console lives in its own repository, quicbaas-console (#3459). In it,
-every route except `login`, `register` and `invite-activate` requires a valid
+The web console lives in its own repository,
+[quicbaas-console](https://github.com/automate-the-things/quicbaas-console).
+In it, every route except `login`, `register` and `invite-activate` requires a valid
 session. Those three are its `PUBLIC_ROUTES` set.
 
 - **Validating the token.** On load, the console validates the stored
@@ -158,14 +192,14 @@ go-quicbaas's half is the session plane the guard calls, and the SDK verbs:
   bearer, is answered 401 (`pkg/apimodule/module_session_verbs_e2e_test.go`);
   logout revokes the session, so the bearer no longer validates
   (`pkg/service/auth_session_test.go`).
-- `authValidate` and `logout` in the TypeScript SDK
-  (`sdk/typescript/src/interfaces.ts`) post to those two paths.
+- `authValidate` and `logout` of the TypeScript SDK's REST transport
+  (`sdk/typescript/src/rest.ts`) post to those two paths.
 - `/ui/*` (`pkg/api/rest/ui`) serves only the static console bundle, or the
   placeholder page when no bundle is built in. The bundle holds no data, so
   the route is public: the login page has to load before a session exists.
 
 ## What this does not do
 
-- QuicBaaS keeps no user model of its own; identities are go-qrdb users.
+- QuicBaaS stores no user record of its own; users are go-qrdb users.
 - The UI guard is not an authorization check. Every API call is still
   authorized on the server.

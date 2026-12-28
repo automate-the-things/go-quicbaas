@@ -147,12 +147,6 @@ func (h *IAMHandler) RegisterApp(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if len(req.RedirectURIs) == 0 {
-		RespondIAMError(w, r, http.StatusBadRequest,
-			NewIAMAPIError(ErrBadRequest, "at least one redirect URI is required"))
-		return
-	}
-
 	// Get app manager
 	appMgr, ok := h.server.service.(interface {
 		GetAppManager(ctx context.Context) (*iam.AppManager, error)

@@ -2023,7 +2023,7 @@ Shard ID allocation and cluster management are handled by the qrdb database engi
 
 ### Cross-References
 
-- [Multi-tenancy: shard allocation](../multi-tenancy/architecture.md#shard-allocation)
+- [Multi-tenancy: tenant isolation modes](../multi-tenancy/architecture.md#tenant-isolation-modes)
 
 
 ---
