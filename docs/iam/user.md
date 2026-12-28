@@ -71,6 +71,8 @@ iam:
    quicbaas iam policy apply -f basic-access.yaml --tenant acme-corp
    ```
 
+   The `apiVersion` may also be `abac.quicbaas.automatethethings.com/v1`. Both names are accepted and mean the same; any other is refused.
+
 ## Common tasks
 
 | Task | Command |
