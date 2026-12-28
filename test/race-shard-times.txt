@@ -134,7 +134,6 @@
 1.0 github.com/jeremyhahn/go-quicbaas/pkg/util/conv
 1.0 github.com/jeremyhahn/go-quicbaas/pkg/api/rest/secureio
 1.0 github.com/jeremyhahn/go-quicbaas/pkg/testutil/nsswrapper
-1.0 github.com/jeremyhahn/go-quicbaas/pkg/models
 1.0 github.com/jeremyhahn/go-quicbaas/pkg/version
 1.0 github.com/jeremyhahn/go-quicbaas/pkg/inference
 1.0 github.com/jeremyhahn/go-quicbaas/pkg/database
