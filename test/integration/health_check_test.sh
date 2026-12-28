@@ -23,8 +23,10 @@ fail() {
 mkdir "$tmp/bin"
 
 # The stub curl answers by the URL, its last argument. A login on the host in
-# STUB_LOGIN_401_HOST returns 401; STUB_EMPTY_TOKEN=1 makes every login return
-# an empty access_token. -w appends the status line, -f fails a non-200.
+# STUB_LOGIN_401_HOST returns 401, one on STUB_LOGIN_403_HOST 403, and one on
+# STUB_LOGIN_503_HOST 503 for its first STUB_LOGIN_503_TIMES logins;
+# STUB_EMPTY_TOKEN=1 makes every login return an empty access_token. Each login
+# appends its host to $STUB_LOGINS. -w appends the status line, -f fails a non-200.
 cat >"$tmp/bin/curl" <<'EOF'
 #!/bin/sh
 url=
@@ -58,7 +60,15 @@ case $url in
 	[ "$host" != "${STUB_READ_DOWN_HOST:-}" ] || code=503
 	;;
 */api/v1/iam/login/piv)
-	if [ "$host" = "${STUB_LOGIN_STALL_HOST:-}" ]; then
+	echo "$host" >>"$STUB_LOGINS"
+	if [ "$host" = "${STUB_LOGIN_503_HOST:-}" ] &&
+		[ "$(grep -cx "$host" "$STUB_LOGINS")" -le "$STUB_LOGIN_503_TIMES" ]; then
+		code=503
+		body='{"error":"unavailable"}'
+	elif [ "$host" = "${STUB_LOGIN_403_HOST:-}" ]; then
+		code=403
+		body='{"error":"forbidden"}'
+	elif [ "$host" = "${STUB_LOGIN_STALL_HOST:-}" ]; then
 		# A stalled node: a bounded request ends as curl's timeout (28);
 		# an unbounded one would hang, so it fails at once instead.
 		[ "$maxtime" = "${QUICBAAS_HEALTH_TIMEOUT:-}" ] || exit 99
@@ -104,7 +114,9 @@ done
 # run_check runs health_check.sh with the stubs and stores its output in
 # $tmp/out, returning the script's exit status.
 run_check() {
+	: >"$tmp/logins"
 	PATH="$tmp/bin:$PATH" \
+		STUB_LOGINS="$tmp/logins" \
 		QUICBAAS_NODE1_URL=https://test-node1:8080 \
 		QUICBAAS_NODE2_URL=https://test-node2:8080 \
 		QUICBAAS_NODE3_URL=https://test-node3:8080 \
@@ -123,6 +135,12 @@ no_token_printed() {
 	fi
 }
 
+# expect_logins LABEL HOST COUNT checks how many logins HOST got.
+expect_logins() {
+	logins=$(grep -cx "$2" "$tmp/logins") || logins=0
+	[ "$logins" = "$3" ] || fail "$1: $logins logins on $2, want $3"
+}
+
 # (i) Every node is healthy and returns a token: the cluster is ready.
 run_check || fail "all nodes healthy: exit $?, want 0; output: $(tail -n 5 "$tmp/out")"
 grep -q 'Cluster is ready' "$tmp/out" || fail "all nodes healthy: 'Cluster is ready' not printed"
@@ -138,6 +156,35 @@ if grep -q 'Cluster is ready' "$tmp/out"; then
 	fail "node 2 login 401: 'Cluster is ready' printed"
 fi
 no_token_printed "node 2 login 401"
+expect_logins "node 2 login 401" test-node2 1
+
+# (ii-a) One node's login returns 403: exit 1 at once, as for a 401.
+status=0
+STUB_LOGIN_403_HOST=test-node2 run_check || status=$?
+[ "$status" = 1 ] || fail "node 2 login 403: exit $status, want 1"
+grep -q 'Node 2 (https://test-node2:8080): HTTP status 403' "$tmp/out" ||
+	fail "node 2 login 403: the output does not name node 2 and status 403"
+expect_logins "node 2 login 403" test-node2 1
+
+# (ii-b) One node's login returns 503 twice, then a token: the cluster is ready.
+STUB_LOGIN_503_HOST=test-node2 STUB_LOGIN_503_TIMES=2 run_check ||
+	fail "node 2 login 503 twice: exit $?, want 0; output: $(tail -n 5 "$tmp/out")"
+grep -q 'Cluster is ready' "$tmp/out" || fail "node 2 login 503 twice: 'Cluster is ready' not printed"
+no_token_printed "node 2 login 503 twice"
+expect_logins "node 2 login 503 twice" test-node2 3
+expect_logins "node 2 login 503 twice" test-node1 1
+
+# (ii-c) One node's login never stops returning 503: the attempts are bounded by
+# the health timeout, and the check exits 1 naming that node and the status.
+status=0
+STUB_LOGIN_503_HOST=test-node2 STUB_LOGIN_503_TIMES=1000 run_check || status=$?
+[ "$status" = 1 ] || fail "node 2 login 503: exit $status, want 1"
+grep -q 'Node 2 (https://test-node2:8080): HTTP status 503' "$tmp/out" ||
+	fail "node 2 login 503: the output does not name node 2 and status 503"
+if grep -q 'Cluster is ready' "$tmp/out"; then
+	fail "node 2 login 503: 'Cluster is ready' printed"
+fi
+expect_logins "node 2 login 503" test-node2 3
 
 # (iii) Health is OK but the login returns an empty access_token: exit 1.
 status=0

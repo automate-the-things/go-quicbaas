@@ -107,9 +107,12 @@ func pivCachedTokenUsable(tok pivCachedToken, now time.Time) bool {
 // admin.key, ca.crt} (the path the test runner container mounts them at).
 // Override via the QUICBAAS_TEST_PIV_CERT / _KEY / _CA env vars when running
 // outside the Docker test environment.
+//
+// A node that has just become ready can still answer a login with 503. Only
+// that answer is tried again, for systemAdminLoginRetryTimeout at most.
 func AuthPIV(t *testing.T, baseURL string) string {
 	t.Helper()
-	bearer, _, err := authPIV(context.Background(), baseURL, pivCertPath(), pivKeyPath(), pivCAFile())
+	bearer, err := AuthSystemAdminContext(context.Background(), baseURL)
 	if err != nil {
 		t.Fatalf("PIV authentication failed: %v", err)
 	}

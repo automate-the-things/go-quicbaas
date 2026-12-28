@@ -44,10 +44,29 @@ check_node_readiness() {
 # piv_login logs in to one node with the admin PIV certificate and prints the
 # access token on stdout. On a transport error, a non-200 status or an empty
 # access_token it reports the node and the HTTP status on stderr and returns 1.
-# The token itself is never written to the log.
+# Only a 503 is tried again, for the health timeout at most: a node that has
+# just become ready answers it until its login works. The token itself is never
+# written to the log.
 piv_login() {
     local node_url=$1
     local node_name=$2
+    local waited=0 rc
+
+    while :; do
+        rc=0
+        piv_login_once "$node_url" "$node_name" "$waited" || rc=$?
+        [ "$rc" = "75" ] || return "$rc"
+        sleep "$CHECK_INTERVAL"
+        waited=$((waited + CHECK_INTERVAL))
+    done
+}
+
+# piv_login_once NODE_URL NODE_NAME WAITED is one attempt of piv_login. It
+# returns 75 for a 503 that may be tried again after WAITED seconds of waiting.
+piv_login_once() {
+    local node_url=$1
+    local node_name=$2
+    local waited=$3
     local response status body token rc=0
 
     # A node that accepts the connection and never answers must fail the check,
@@ -70,6 +89,10 @@ piv_login() {
     status=${response##*$'\n'}
     body=${response%$'\n'*}
 
+    if [ "$status" = "503" ] && [ "$waited" -lt "$MAX_RETRIES" ]; then
+        echo "  [${waited}s] ${node_name} answers the PIV login with 503, trying again..." >&2
+        return 75
+    fi
     if [ "$status" != "200" ]; then
         echo "✗ PIV login failed on ${node_name} (${node_url}): HTTP status ${status:-000}" >&2
         return 1
