@@ -613,8 +613,31 @@ func TestOrchestrator_AgentHeartbeat(t *testing.T) {
 		t.Fatalf("RegisterFleetNode: %v", err)
 	}
 
+	before, err := impl.GetFleetNode(ctx, "tenant-1", resp.Node.ID)
+	if err != nil {
+		t.Fatalf("GetFleetNode before the heartbeat: %v", err)
+	}
+	if before.Status != FleetNodeStatusRegistered {
+		t.Fatalf("status before the heartbeat = %v, want %v", before.Status, FleetNodeStatusRegistered)
+	}
+	beatAt := time.Now().UnixNano()
+
 	if err := impl.FleetNodeHeartbeat(ctx, "tenant-1", resp.Node.ID, nil); err != nil {
 		t.Fatalf("FleetNodeHeartbeat: %v", err)
+	}
+
+	after, err := impl.GetFleetNode(ctx, "tenant-1", resp.Node.ID)
+	if err != nil {
+		t.Fatalf("GetFleetNode after the heartbeat: %v", err)
+	}
+	if after.Status != FleetNodeStatusRunning {
+		t.Errorf("status after the heartbeat = %v, want %v", after.Status, FleetNodeStatusRunning)
+	}
+	if after.LastSeen < beatAt {
+		t.Errorf("last seen = %d, want the heartbeat's time, %d or later", after.LastSeen, beatAt)
+	}
+	if after.Version != before.Version+1 {
+		t.Errorf("version = %d, want %d", after.Version, before.Version+1)
 	}
 }
 
