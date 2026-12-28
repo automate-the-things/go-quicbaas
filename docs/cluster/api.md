@@ -47,6 +47,11 @@ The TypeScript and JavaScript SDKs call go-qrdb's routes directly:
 | `cluster.removeMember(req)` / `removeNode(...)` | `POST /membership/remove` | `admin:remove_member` |
 | — / `createShard(...)` | `POST /admin/shards` | `admin:start_shard` |
 
+The add and remove calls throw unless the reply's `status` is `ok`. The
+JavaScript client also throws for an ID above 2^53 - 1, which a JavaScript
+number cannot hold reliably. The TypeScript client returns such an ID as its
+decimal string.
+
 `POST /api/v1/cluster/secret` (`admin:add_member`) is QuicBaaS's own and REST
 only. It is served only when the cluster CA key strategy delivers material after
 enrollment (`tpm-kek`).
@@ -55,7 +60,7 @@ enrollment (`tpm-kek`).
 
 | Capability | REST | gRPC / Unix | QUIC | MCP tool | Embedded SDK | Permission |
 |---|---|---|---|---|---|---|
-| Replace node | `PUT /api/v1/cluster/nodes/{nodeId}/replace` | `ReplaceNode` | as REST | `quicbaas_replace_node` | `ReplaceNode` | `admin:add_member` |
+| Replace node (refused) | `PUT /api/v1/cluster/nodes/{nodeId}/replace` | `ReplaceNode` | as REST | `quicbaas_replace_node` | `ReplaceNode` | `admin:add_member` |
 | Migrate data | `POST /api/v1/cluster/migrate/` | `MigrateData` | as REST | `quicbaas_migrate_data` | `MigrateData` | `admin:drain` |
 | Migration progress | `GET /api/v1/cluster/migrate/status` | `GetMigrationProgress` | as REST | `quicbaas_migration_progress` | `GetMigrationProgress` | `admin:status` |
 | Cancel migration | `DELETE /api/v1/cluster/migrate/` | MISSING | as REST | MISSING | MISSING | `admin:drain` |
@@ -75,7 +80,7 @@ serve, and its MCP transport calls tool names the server does not have, such as
 | Add, remove a replica | Change the Raft membership of one shard through go-qrdb. |
 | Rebalance plan, balance report | Read go-qrdb's shard placement. Nothing moves. |
 | Run a rebalance plan | go-qrdb moves the shards of the plan and returns the moves completed and failed. There is no operation ID. |
-| Replace node | Records an in-memory job with status `initiated` for the platform shard. Membership does not change. |
+| Replace node | Refused on every transport as not implemented: REST and QUIC answer 501, gRPC `Unimplemented`, the MCP tool an error. No job starts and membership does not change. Add the new member, then remove the old one, on every shard the old node holds. |
 | Migrate, upgrade over REST | Check the request and answer 202 `started`. Nothing runs: the migration status is always `not_found`, the upgrade status always `not_running`. |
 | Cancel migration | Answers `cancelled: true` for any operation ID. Nothing was running. |
 | Migrate, upgrade on other transports | Record an in-memory job with status `initiated` that never advances and is lost on restart. |

@@ -79,7 +79,7 @@ type QuicBaaSService interface {
     CacheService           // Cache management
     HealthService          // Health checks
     TimeSeriesService      // Time-series aggregation
-    OperationsService      // Migration, node replacement and upgrade
+    OperationsService      // Migration and upgrade; node replacement is refused
     VectorService          // Vector similarity search
 
     Close() error          // Graceful shutdown

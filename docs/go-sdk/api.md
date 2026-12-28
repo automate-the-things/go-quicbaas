@@ -758,7 +758,9 @@ type Client interface {
 
 ### operations
 
-`client.Operations()`: Data migration, node replacement and upgrades.
+`client.Operations()`: Data migration and upgrades. `ReplaceNode` is refused as
+not implemented: add the new member, then remove the old one, with
+`ClusterMgmt().QRDBCluster()`.
 
 ```go
 type Client interface {

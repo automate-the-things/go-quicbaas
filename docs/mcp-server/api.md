@@ -286,8 +286,9 @@ base64 `value`. They have no `entityType`, `id` or `expectedVersion`.
 
 ### Cluster and operations
 
-- `quicbaas_replace_node`, `quicbaas_upgrade_node` — node replacement and
-  rolling upgrade
+- `quicbaas_replace_node` — not implemented, always an error; use
+  `qrdb_add_member`, then `qrdb_remove_member`
+- `quicbaas_upgrade_node` — rolling upgrade
 - `quicbaas_migrate_data`, `quicbaas_migration_progress` — data migration and
   its progress
 - `quicbaas_backup_*` — create, list, restore, verify and delete backups

@@ -3056,9 +3056,11 @@ export interface BootstrapBundleResponse {
 // shapes; ids are numbers and every route needs a bearer whose role holds
 // the matching admin permission (admin:status for GET /status).
 //
-// The client hands ids on as the JSON parser gives them: an id above 2^53 is
-// not exact as a number, in a reply or in a request. The keys of nodes are
-// strings and stay exact.
+// Ids above 2^53 are not exact as numbers. The client hands ids on as its JSON
+// parser gives them: such an id in a reply is its decimal string at run time,
+// although the type says number (see json.ts), and the keys of nodes are
+// strings. Do not turn either into a number, and do not write such an id as a
+// number in a request.
 
 // ClusterShardHealth is a shard's health as go-quicraft reports it.
 export type ClusterShardHealth =

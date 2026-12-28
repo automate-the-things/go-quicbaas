@@ -141,7 +141,7 @@ Health checks and liveness probes.
 
 ### Operations Service
 
-Migration, node replacement, and upgrade operations.
+Migration and upgrade operations. Node replacement is refused.
 
 **Source:** `pkg/service/service.go`
 
@@ -149,7 +149,7 @@ Migration, node replacement, and upgrade operations.
 |-----------|-------------|
 | `MigrateData` | Migrates data between shards or nodes |
 | `GetMigrationProgress` | Returns the status of an ongoing migration |
-| `ReplaceNode` | Replaces a failed node with a new node |
+| `ReplaceNode` | Refused as not implemented. Add the new member, then remove the old one ([cluster](../cluster/user.md#replace-a-failed-node)) |
 | `UpgradeNode` | Performs a rolling upgrade of a node |
 | `GetUpgradeStatus` | Returns the status of an ongoing upgrade |
 
