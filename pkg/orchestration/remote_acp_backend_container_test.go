@@ -43,10 +43,10 @@ func remoteSpawnSession(t *testing.T, resp *proto.SpawnSessionResponse) *Session
 
 	daemon := startBufconnDaemon(t, &fakeDaemonServer{spawnResp: resp})
 	backend, err := NewRemoteACPBackend(RemoteACPBackendDeps{
-		Registration: newDaemonRegistration(),
-		Backend:      "acp",
-		Logger:       &agentTestLogger{},
-		ConnDialer:   daemon.dialer(),
+		Registration:      newDaemonRegistration(),
+		Backend:           "acp",
+		Logger:            &agentTestLogger{},
+		InProcessListener: daemon.lis,
 	})
 	if err != nil {
 		t.Fatalf("NewRemoteACPBackend: %v", err)
@@ -139,10 +139,10 @@ func TestSpawnSession_RemoteDaemonsContainerReachesEveryRecord(t *testing.T) {
 				},
 			})
 			remote, err := NewRemoteACPBackend(RemoteACPBackendDeps{
-				Registration: newDaemonRegistration(),
-				Backend:      "acp",
-				Logger:       &agentTestLogger{},
-				ConnDialer:   daemon.dialer(),
+				Registration:      newDaemonRegistration(),
+				Backend:           "acp",
+				Logger:            &agentTestLogger{},
+				InProcessListener: daemon.lis,
 			})
 			if err != nil {
 				t.Fatalf("NewRemoteACPBackend: %v", err)
