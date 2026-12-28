@@ -50,9 +50,10 @@ func Refuse(op, transport string, request map[string]interface{}) error {
 
 // RefuseUnstorable returns an INVALID_INPUT error naming the first field of
 // a policy create or update request that the policy engine cannot store, or
-// nil. Unlike Refuse it admits plain structured rules: a rule's name,
-// effect, priority and its action and resource patterns. It refuses
-// policy-level conditions and targets, a rule's subjects, conditions and
+// nil. Unlike Refuse it admits structured rules: a rule's name, effect,
+// priority, its action and resource patterns and its when and unless
+// conditions, whose content the server judges. It refuses policy-level
+// conditions and targets, a rule's subjects, attribute conditions and
 // description, matcher negate, resource type and resource attributes, and a
 // policy-level effect other than deny or enabled other than true.
 func RefuseUnstorable(op, transport string, request map[string]interface{}) error {

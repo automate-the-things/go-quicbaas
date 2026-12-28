@@ -30,9 +30,10 @@ import (
 
 // grpcPolicyTransport names this transport in a policyfields refusal. The
 // IAM proto carries a policy as spec_yaml or as structured rules holding a
-// name, effect, priority and action and resource patterns. What the engine
-// cannot store (conditions, targets, rule subjects, matcher negate, resource
-// type and attributes) is refused instead of dropped.
+// name, effect, priority, action and resource patterns and the when and
+// unless conditions. What the engine cannot store (attribute conditions,
+// targets, rule subjects, matcher negate, resource type and attributes) is
+// refused instead of dropped.
 const grpcPolicyTransport = "gRPC"
 
 // handleCreatePolicy handles CreatePolicy requests.
@@ -70,6 +71,9 @@ func (h *iamHandler) handleCreatePolicy(ctx context.Context, client iampb.IAMSer
 		Priority:    priority32,
 		SpecYaml:    specYAML,
 		Rules:       rules,
+	}
+	if enabled, ok := getBool(requestData, "enabled"); ok {
+		pbReq.Enabled = &enabled
 	}
 
 	resp, err := client.CreatePolicy(ctx, pbReq)
@@ -183,7 +187,8 @@ func setUpdatePolicyMetadata(pbReq *iampb.UpdatePolicyRequest, requestData map[s
 // policyRulesToProto maps a policy request's structured rules to the proto
 // rules, or returns nil when the request carries none. Call it after
 // policyfields.RefuseUnstorable: what the engine cannot store is refused
-// there, so only names, effects, priorities and patterns are left to map.
+// there, so only names, effects, priorities, patterns and the when and unless
+// conditions are left to map.
 func policyRulesToProto(op string, requestData map[string]interface{}) ([]*iampb.PolicyRule, error) {
 	raw, ok := requestData["rules"]
 	if !ok || raw == nil {
@@ -229,9 +234,32 @@ func policyRulesToProto(op string, requestData map[string]interface{}) ([]*iampb
 			Priority:  priority,
 			Actions:   actions,
 			Resources: resources,
+			When:      ruleConditionsToProto(r.When),
+			Unless:    ruleConditionsToProto(r.Unless),
 		})
 	}
 	return rules, nil
+}
+
+// ruleConditionsToProto maps a rule's when or unless list whole. A nested or
+// empty condition is sent as it is, for the server to refuse.
+func ruleConditionsToProto(conditions []iam.RuleCondition) []*iampb.PolicyCondition {
+	if len(conditions) == 0 {
+		return nil
+	}
+	out := make([]*iampb.PolicyCondition, 0, len(conditions))
+	for _, c := range conditions {
+		pb := &iampb.PolicyCondition{
+			Expression: c.Expression,
+			And:        ruleConditionsToProto(c.And),
+			Or:         ruleConditionsToProto(c.Or),
+		}
+		if c.Not != nil {
+			pb.Not = ruleConditionsToProto([]iam.RuleCondition{*c.Not})[0]
+		}
+		out = append(out, pb)
+	}
+	return out
 }
 
 // toInt32 narrows a priority to the proto's int32. A value outside the
@@ -791,12 +819,14 @@ func parseEnabledFromSpecYAML(specYAML []byte) bool {
 
 // specRuleYAML represents a single rule in the YAML policy spec.
 type specRuleYAML struct {
-	Name        string   `yaml:"name"`
-	Effect      string   `yaml:"effect"`
-	Description string   `yaml:"description"`
-	Actions     []string `yaml:"actions"`
-	Resources   []string `yaml:"resources"`
-	Priority    int      `yaml:"priority"`
+	Name        string              `yaml:"name"`
+	Effect      string              `yaml:"effect"`
+	Description string              `yaml:"description"`
+	Actions     []string            `yaml:"actions"`
+	Resources   []string            `yaml:"resources"`
+	Priority    int                 `yaml:"priority"`
+	When        []iam.RuleCondition `yaml:"when"`
+	Unless      []iam.RuleCondition `yaml:"unless"`
 }
 
 // parseRulesFromSpecYAML extracts rules from a YAML policy specification.
@@ -825,6 +855,8 @@ func parseRulesFromSpecYAML(specYAML []byte) []iam.Rule {
 			Description: r.Description,
 			Effect:      effect,
 			Priority:    r.Priority,
+			When:        r.When,
+			Unless:      r.Unless,
 		}
 		// The stored YAML carries actions and resources as plain pattern
 		// strings; each becomes one matcher so a policy read over gRPC keeps
