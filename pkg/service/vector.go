@@ -1924,20 +1924,19 @@ func (v *vectorService) performIndexRebuild(ctx context.Context, jobID, namespac
 			Err:  &api.OperationFailedError{Operation: "insert vector", Cause: err},
 		}
 	}
-	insertAll := func(vecs []*interfaces.VectorValue) {
+	// insertAll returns the first Insert error: a partial index is never
+	// published, and VectorsProcessed counts only the vectors inserted.
+	insertAll := func(vecs []*interfaces.VectorValue) error {
 		for _, vec := range vecs {
 			if err := newIndex.Insert(vec.ID, vec.Embedding); err != nil {
-				v.logger.WithFields(map[string]interface{}{
-					"namespace": namespace,
-					"id":        vec.ID,
-					"error":     err,
-				}).Warn("failed to insert vector into new index")
+				return err
 			}
 
 			job.mu.Lock()
 			job.VectorsProcessed++
 			job.mu.Unlock()
 		}
+		return nil
 	}
 
 	if full, ok := v.storage.(interfaces.VectorFullScanner); ok {
@@ -1946,7 +1945,9 @@ func (v *vectorService) performIndexRebuild(ctx context.Context, jobID, namespac
 		if err != nil {
 			return scanFailed(err)
 		}
-		insertAll(vecs)
+		if err := insertAll(vecs); err != nil {
+			return insertFailed(err)
+		}
 	} else {
 		offset := 0
 		for {
@@ -1960,7 +1961,9 @@ func (v *vectorService) performIndexRebuild(ctx context.Context, jobID, namespac
 				break
 			}
 
-			insertAll(vecs)
+			if err := insertAll(vecs); err != nil {
+				return insertFailed(err)
+			}
 
 			offset += len(vecs)
 
