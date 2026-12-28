@@ -394,6 +394,56 @@ func TestSupervisor_StartAfterBudgetResets(t *testing.T) {
 	assert.Equal(t, 2, spent.Restarts)
 }
 
+// Report carries how the last launch ended and how often the supervisor
+// launched the unit again; both outlive a relaunch, a Stop and a Start.
+func TestSupervisor_ReportCarriesLastExitAndRestartCount(t *testing.T) {
+	s, clock, launcher := fakeNode(t, Config{Units: []Definition{fakeUnit("a")}, RestartBudget: 1})
+	report, err := s.Report("a")
+	require.NoError(t, err)
+	assert.Equal(t, Report{State: Stopped}, report)
+
+	require.NoError(t, s.Start(testCtx(t), "a"))
+	report, _ = s.Report("a")
+	assert.Equal(t, Report{State: Running}, report)
+
+	launcher.next(t, "a").exit(errFakeCrash)
+	awaitState(t, s, "a", Backoff)
+	report, _ = s.Report("a")
+	require.NotNil(t, report.LastExit)
+	assert.Equal(t, "a", report.LastExit.Unit)
+	assert.Equal(t, os.Getpid(), report.LastExit.PID)
+	assert.Equal(t, clock.Now(), report.LastExit.At)
+	var exited *UnitExitedError
+	require.ErrorAs(t, report.LastExit.Cause, &exited)
+	require.ErrorIs(t, exited, errFakeCrash)
+	assert.Zero(t, report.Restarts, "a unit waiting for its relaunch was counted")
+	report.LastExit.Unit = "changed" // the caller's copy, not the supervisor's
+
+	clock.fire(t, testBackoff)
+	child := launcher.next(t, "a")
+	awaitState(t, s, "a", Running)
+	report, _ = s.Report("a")
+	assert.Equal(t, Running, report.State)
+	assert.Equal(t, 1, report.Restarts)
+	require.NotNil(t, report.LastExit, "the last exit was lost by the relaunch")
+	assert.Equal(t, "a", report.LastExit.Unit)
+
+	child.exit(errFakeCrash)
+	awaitState(t, s, "a", Exhausted)
+	require.NoError(t, s.Start(testCtx(t), "a"))
+	launcher.next(t, "a")
+	require.NoError(t, s.Stop(testCtx(t), "a"))
+	report, _ = s.Report("a")
+	assert.Equal(t, Stopped, report.State)
+	assert.Equal(t, 1, report.Restarts, "a Start changed the restart count")
+	require.NotNil(t, report.LastExit)
+	assert.NoError(t, report.LastExit.Cause, "a unit that was asked to stop has no cause")
+
+	var unknown *UnknownUnitError
+	_, err = s.Report("x")
+	require.ErrorAs(t, err, &unknown)
+}
+
 // A Start that arrives while the run that spent the budget is still ending
 // launches the unit again; it does not report the spent budget.
 func TestSupervisor_StartWhileTheSpentRunEndsLaunchesAgain(t *testing.T) {
