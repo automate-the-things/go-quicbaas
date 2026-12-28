@@ -6371,10 +6371,13 @@ type UpdateAdminAssignmentRequest struct {
 	Active   bool              `protobuf:"varint,8,opt,name=active,proto3" json:"active,omitempty"`
 	Metadata map[string]string `protobuf:"bytes,9,rep,name=metadata,proto3" json:"metadata,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
 	// update_mask names the fields of this message the update changes, by their
-	// names here. A named list that is empty clears the stored one; a field that
-	// is not named keeps its stored value, and a mask that names nothing changes
-	// nothing. Without a mask, active is always applied and every other field is
-	// applied when it is set.
+	// names here. A named list that is empty clears the stored one, except
+	// tenant_ids, which is refused: an assignment with no tenants has the scope of
+	// the system tenant. Named metadata entries are merged into the stored ones,
+	// and naming metadata without an entry is refused. A field that is not named
+	// keeps its stored value, and a mask that names nothing changes nothing.
+	// Without a mask, active is always applied and every other field is applied
+	// when it is set.
 	UpdateMask    *fieldmaskpb.FieldMask `protobuf:"bytes,10,opt,name=update_mask,json=updateMask,proto3" json:"update_mask,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache

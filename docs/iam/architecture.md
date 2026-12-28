@@ -304,12 +304,24 @@ quicbaas iam admin assignment create \
 | `granted_by` | Admin who created the assignment |
 
 An update changes only the fields it carries. A field that is left out keeps its
-stored value, including `active`, `expires_at` and `tenant_ids`.
+stored value, including `active`, `expires_at` and `tenant_ids`. The one
+exception is `active` in a gRPC update without a mask, described below.
+
+An update cannot clear `tenant_ids`: an assignment with no tenants has the scope
+of the system tenant. An empty list is refused as invalid input, for a caller of
+the system tenant too, and the stored assignment stays as it was. `metadata`
+entries are merged into the stored ones.
 
 On gRPC, `update_mask` names the fields an update changes. A named list that is
-empty clears the stored one. The Go SDK always sends the mask. An update without
-a mask, from a client built before the mask existed, always applies `active`,
-and an absent `active` is `false`: it deactivates the assignment.
+empty clears the stored one, except `tenant_ids`, which is refused. A mask that
+names `metadata` without an entry is refused, because it would change nothing.
+The Go SDK always sends the mask. An update without a mask, from a client built
+before the mask existed, always applies `active`, and an absent `active` is
+`false`: it deactivates the assignment.
+
+Upgrade the servers before the Go SDK and the CLI. A server built before the
+mask existed ignores it and applies the absent `active` as `false`, so an
+ordinary gRPC update from a new client deactivates the assignment.
 
 The Go SDK sets `denied_permissions` and `resource_scopes` through
 `AdminConstraints.DeniedOperations` and `AdminConstraints.ResourceFilters`, and
@@ -369,8 +381,8 @@ quicbaas iam admin assignment update --assignment-id adm_abc123 \
 quicbaas iam admin assignment delete --assignment-id adm_abc123
 ```
 
-The role of an assignment cannot change: `update` refuses `--role`. Delete the
-assignment and create one with the new role. `update` also refuses an empty
+The CLI and the Go SDK do not change the role of an assignment: `update` refuses
+`--role`. Delete the assignment and create one with the new role. `update` also refuses an empty
 `--tenant-ids`, `--permissions` or `--denied-permissions`, because its request
 cannot clear a list.
 

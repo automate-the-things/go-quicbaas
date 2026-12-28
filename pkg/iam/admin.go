@@ -268,7 +268,8 @@ func (m *AdminManager) GetAssignment(ctx context.Context, id string) (*AdminAssi
 
 // UpdateAssignment updates an existing admin assignment. A non-system
 // caller reaches only assignments scoped wholly to its own tenant (others
-// answer ErrAdminAssignmentNotFound) and cannot rescope one outside it.
+// answer ErrAdminAssignmentNotFound) and cannot rescope one outside it. A nil
+// TenantIDs keeps the stored tenants; an empty one is refused for every caller.
 func (m *AdminManager) UpdateAssignment(ctx context.Context, id string, opts UpdateAdminAssignmentOptions) (*AdminAssignment, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -309,6 +310,11 @@ func (m *AdminManager) updateAssignment(ctx context.Context, id string, opts Upd
 		if err := check(assignment); err != nil {
 			return nil, err
 		}
+	}
+	// No tenants is the scope of the system tenant: an empty list would turn a
+	// tenant assignment into a system one.
+	if opts.TenantIDs != nil && len(opts.TenantIDs) == 0 {
+		return nil, api.NewInvalidInputError("tenant_ids cannot be empty: an update cannot clear the tenants of an assignment")
 	}
 
 	// Snapshot before the updates change the assignment in place, so a

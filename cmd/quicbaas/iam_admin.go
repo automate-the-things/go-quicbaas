@@ -334,8 +334,8 @@ func newIAMAdminAssignmentUpdateCommand() *cobra.Command {
 		Short: "Update an admin assignment",
 		Long: `Update an existing administrative assignment.
 
-The role of an assignment cannot change: delete the assignment and create one
-with the new role. A list replaces the stored one and cannot be empty.
+The CLI does not change the role of an assignment: delete the assignment and
+create one with the new role. A list replaces the stored one and cannot be empty.
 
 Examples:
   # Deny permissions the role would grant
@@ -350,7 +350,7 @@ Examples:
 	}
 
 	cmd.Flags().StringVar(&adminAssignmentID, "assignment-id", "", "Assignment ID (required)")
-	cmd.Flags().StringVar(&adminRole, "role", "", "Refused: the role of an assignment cannot change")
+	cmd.Flags().StringVar(&adminRole, "role", "", "Refused: the CLI does not change the role of an assignment")
 	cmd.Flags().StringSliceVar(&adminTenantIDs, "tenant-ids", nil, "Updated tenant IDs")
 	cmd.Flags().StringSliceVar(&adminPermissions, "permissions", nil, "Updated permissions")
 	cmd.Flags().StringSliceVar(&adminDeniedPermissions, "denied-permissions", nil, "Updated denied permissions")
