@@ -24,6 +24,7 @@ import (
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/kms"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
 var errProtectionPutDown = stderrors.New("protection put down")
@@ -191,7 +192,8 @@ func TestKMSService_DeleteKey_ProtectionIsPerTenant(t *testing.T) {
 	mgr := newMetadataStoreKMSManager()
 	svc := newKMSService(mgr, newMockLogger())
 	svc.SetKVStore(&mockKVStoreForKMS{data: map[string][]byte{}})
-	guarded, open := tenantCtx("tenant-a"), tenantCtx("tenant-b")
+	guarded := tenantctx.WithTenant(context.Background(), "tenant-a")
+	open := tenantctx.WithTenant(context.Background(), "tenant-b")
 	_, err := svc.GenerateKey(guarded, newProtectedGenerateRequest("shared"))
 	require.NoError(t, err)
 	_, err = svc.GenerateKey(open, newMetadataGenerateRequest("shared"))

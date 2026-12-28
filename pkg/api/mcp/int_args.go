@@ -127,6 +127,40 @@ func expectedVersionArg(args map[string]interface{}) (*uint64, error) {
 	return &version, nil
 }
 
+// pendingWindowArg reads pending_window_days of a key deletion. Absent or null
+// is 0, no window. A negative number is returned as it is, so the deletion
+// refuses it like every other window. A value that is not a whole number is
+// refused, never read as 0: that would destroy the key at once.
+func pendingWindowArg(args map[string]interface{}) (int, error) {
+	const key = "pending_window_days"
+	var (
+		days int
+		err  error
+	)
+	switch v := args[key].(type) {
+	case nil:
+		return 0, nil
+	case float64:
+		if v != math.Trunc(v) || math.Abs(v) > math.MaxInt32 {
+			err = fmt.Errorf("%v is not a whole number of days", v)
+		} else {
+			days = int(v)
+		}
+	case int:
+		days = v
+	case json.Number:
+		days, err = strconv.Atoi(string(v))
+	case string:
+		days, err = strconv.Atoi(v)
+	default:
+		err = fmt.Errorf("unsupported type %T", v)
+	}
+	if err != nil {
+		return 0, newIntArgError(key, err)
+	}
+	return days, nil
+}
+
 // newIntArgError is the invalid-input error for a whole-number tool
 // argument that cannot be read into the type its request field uses.
 func newIntArgError(key string, cause error) error {

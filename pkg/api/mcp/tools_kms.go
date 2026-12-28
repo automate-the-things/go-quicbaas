@@ -1195,9 +1195,8 @@ func (r *ToolRegistry) executeKMSDeleteKey(ctx context.Context, args map[string]
 	if keyID == "" {
 		return nil, api.NewRequiredFieldError("key_id")
 	}
-	ints := newIntArgReader(args)
-	pendingDays := ints.IntOr("pending_window_days", 0)
-	if err := ints.Err(); err != nil {
+	pendingDays, err := pendingWindowArg(args)
+	if err != nil {
 		return nil, err
 	}
 
