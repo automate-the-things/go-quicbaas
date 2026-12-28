@@ -168,6 +168,31 @@ func (c *waitingCtx) Done() <-chan struct{} {
 	return c.Context.Done()
 }
 
+// Each class has its own launcher, a unit that names none is started by the
+// default one, and a class without a launcher is refused.
+func TestSupervisor_LauncherIsChosenByClass(t *testing.T) {
+	plain, boxed := fakeUnit("plain"), fakeUnit("boxed")
+	boxed.Class = "container"
+	container := newFakeLauncher()
+	launchers := map[string]Launcher{"container": container}
+	s, _, standard := fakeNode(t, Config{Units: []Definition{plain, boxed}, Launchers: launchers})
+	delete(launchers, "container") // the supervisor keeps its own copy
+	require.NoError(t, s.StartAll(testCtx(t)))
+	standard.next(t, "plain")
+	container.next(t, "boxed")
+	standard.notLaunched(t, "boxed")
+	container.notLaunched(t, "plain")
+
+	other := fakeUnit("other")
+	other.Class = "vm"
+	refusing, _, launcher := fakeNode(t, Config{Units: []Definition{other}, Launchers: map[string]Launcher{"vm": nil}})
+	var missing *NoLauncherError
+	require.ErrorAs(t, refusing.Start(testCtx(t), "other"), &missing)
+	assert.Equal(t, NoLauncherError{Unit: "other", Class: "vm"}, *missing)
+	assert.Contains(t, missing.Error(), `class "vm"`)
+	launcher.notLaunched(t, "other")
+}
+
 // A unit whose mode says it does not notify is ready once its process runs,
 // and the node's default watchdog does not apply to it; a unit of the default
 // mode still has to send READY=1.
