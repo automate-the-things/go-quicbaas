@@ -84,15 +84,9 @@ func main() {
 	tenant, err := client.Identity().IAM().Tenant().Create(ctx, &iam.CreateTenantRequest{
 		Name:        "acme-corp",
 		DisplayName: "ACME Corporation",
-		Description: "Example tenant for ACME Corporation",
 		Settings: map[string]string{
 			"mfa_required": "true",
 			"max_sessions": "5",
-		},
-		Metadata: map[string]string{
-			"industry":   "technology",
-			"tier":       "enterprise",
-			"created_by": "admin",
 		},
 	})
 	if err != nil {
@@ -282,7 +276,6 @@ func main() {
 	// Step 10: Update tenant settings
 	fmt.Println("\nStep 10: Updating tenant settings...")
 	updatedTenant, err := client.Identity().IAM().Tenant().Update(ctx, tenantID, &iam.UpdateTenantRequest{
-		Description: "ACME Corporation - Updated description",
 		Settings: map[string]string{
 			"mfa_required":    "true",
 			"max_sessions":    "10",
@@ -293,7 +286,6 @@ func main() {
 		log.Fatalf("Failed to update tenant: %v", err)
 	}
 	fmt.Printf("  Updated tenant: %s\n", updatedTenant.Name)
-	fmt.Printf("  New description: %s\n", updatedTenant.Description)
 
 	// Step 11: Cleanup - Delete all resources
 	fmt.Println("\nStep 11: Cleaning up resources...")
