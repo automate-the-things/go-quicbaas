@@ -2013,10 +2013,13 @@ func TestCoverage_KeyCache_EvictLRU_EmptyCache(t *testing.T) {
 	})
 	defer cache.Close()
 
-	// Should not panic on empty cache
 	cache.mu.Lock()
 	cache.evictLRU()
 	cache.mu.Unlock()
+
+	stats := cache.Stats()
+	assert.Equal(t, 0, stats.Entries)
+	assert.Equal(t, uint64(0), stats.Evictions)
 }
 
 func TestCoverage_KeyCache_EvictLRU_SingleEntry(t *testing.T) {
