@@ -1288,24 +1288,31 @@ func TestCIPreflightRunsOn(t *testing.T) {
 		for _, pool := range []any{"balanced", "hosted", "self-hosted", nil} {
 			for _, e := range events {
 				for _, l := range values {
-					ctx := ghContext(githubCom, e.event, e.ref, e.head)
-					vars := map[string]any{
-						"CI_PREFLIGHT_RUNS_ON": bigdiskJSON, "CI_QUEUE_RUNNER_LABEL": "merge-queue",
-						"CI_MAIN_RUNNER_LABEL": "main-l", "CI_MAIN_RUNNER_LABEL_DOCKER": "main-ld",
-					}
-					if pool != nil {
-						vars["CI_RUNNER_POOL"] = pool
-					}
-					if l.value != nil {
-						vars["CI_LIGHT_RUNNER"] = l.value
-					}
-					ctx["vars"] = vars
 					want := hostedJSON
 					if e.light && pool == "balanced" && l.list != "" {
 						want = l.list
 					}
-					if got := eval(runsOn.Value, ctx); got != want {
-						t.Errorf("%s, %s, pool %v, CI_LIGHT_RUNNER %v: runs on %s, want %s", job, e.name, pool, l.value, got, want)
+					// CI_QUEUE_RUNNER_LABEL, unset, empty or any label, never
+					// moves a light job (v1.89.1, #4318).
+					for _, queue := range []any{"merge-queue", nil, "", "other"} {
+						ctx := ghContext(githubCom, e.event, e.ref, e.head)
+						vars := map[string]any{
+							"CI_PREFLIGHT_RUNS_ON": bigdiskJSON,
+							"CI_MAIN_RUNNER_LABEL": "main-l", "CI_MAIN_RUNNER_LABEL_DOCKER": "main-ld",
+						}
+						if pool != nil {
+							vars["CI_RUNNER_POOL"] = pool
+						}
+						if l.value != nil {
+							vars["CI_LIGHT_RUNNER"] = l.value
+						}
+						if queue != nil {
+							vars["CI_QUEUE_RUNNER_LABEL"] = queue
+						}
+						ctx["vars"] = vars
+						if got := eval(runsOn.Value, ctx); got != want {
+							t.Errorf("%s, %s, pool %v, CI_LIGHT_RUNNER %v, CI_QUEUE_RUNNER_LABEL %v: runs on %s, want %s", job, e.name, pool, l.value, queue, got, want)
+						}
 					}
 				}
 			}
