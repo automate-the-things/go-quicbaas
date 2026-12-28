@@ -17,6 +17,7 @@ import (
 	"context"
 	"encoding/json"
 	stderrors "errors"
+	"fmt"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	"github.com/jeremyhahn/go-quicbaas/pkg/serviceplane"
@@ -180,7 +181,7 @@ func handleServicesListJobs(ctx context.Context, svc service.QuicBaaS, _ interfa
 func servicesJobRecord(rec *service.JobRecord) (*servicesclient.JobRecord, error) {
 	raw, err := json.Marshal(rec.Manifest)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("encode job %s: %w", rec.Name, err)
 	}
 	return &servicesclient.JobRecord{
 		Tenant: rec.Tenant, Name: rec.Name, Generation: rec.Generation, Runs: rec.Runs,
