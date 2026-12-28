@@ -15,9 +15,11 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -102,11 +104,13 @@ func (e *EmbeddedDataDirRefusedError) Error() string {
 func (e *EmbeddedDataDirRefusedError) Unwrap() error { return e.Cause }
 
 // claimEmbeddedDataDir makes dir the embedded CLI's store, or refuses it. The
-// directory is created if missing and narrowed to 0700 either way, since it
-// holds the node's CA, admin credential and KMS keys. A non-empty directory
-// without the marker holds some other store (a server's, say) and is refused;
-// one whose marker names another trust domain is refused; and one another
-// invocation is using (its marker locked) is refused.
+// directory holds the node's CA, admin credential and KMS keys, so it is
+// created with mode 0700 if missing, and an existing one that group or others
+// can reach is refused before anything in it is read or written: its mode is
+// the owner's to change, and the refusal names the command. A non-empty
+// directory without the marker holds some other store (a server's, say) and is
+// refused; one whose marker names another trust domain is refused; and one
+// another invocation is using (its marker locked) is refused.
 func claimEmbeddedDataDir(dir string) error {
 	refuse := func(reason string, cause error) error {
 		return &EmbeddedDataDirRefusedError{Dir: dir, Reason: reason, Cause: cause}
@@ -114,18 +118,14 @@ func claimEmbeddedDataDir(dir string) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return refuse("create", err)
 	}
-	// The mode is set through the directory's own handle: an os.Root opened on
-	// it, so the change applies to the directory that was opened.
-	root, err := os.OpenRoot(dir)
+	info, err := os.Stat(dir)
 	if err != nil {
-		return refuse("restrict permissions", err)
+		return refuse("read permissions", err)
 	}
-	if err := root.Chmod(".", 0o700); err != nil {
-		_ = root.Close()
-		return refuse("restrict permissions", err)
-	}
-	if err := root.Close(); err != nil {
-		return refuse("restrict permissions", err)
+	if mode := info.Mode().Perm(); mode&0o077 != 0 {
+		// Single quotes, so the command can be pasted whatever the path holds.
+		quoted := "'" + strings.ReplaceAll(dir, "'", `'\''`) + "'"
+		return refuse(fmt.Sprintf("its mode is %04o, so group or others can reach it; run: chmod 700 %s", mode, quoted), nil)
 	}
 	marker := filepath.Join(dir, embeddedDataDirMarker)
 	content, err := os.ReadFile(marker)

@@ -121,20 +121,50 @@ func TestEmbeddedDataDir_ExplicitOnly(t *testing.T) {
 	assert.False(t, removeOnExit)
 }
 
-// A named directory is narrowed to 0700, and one that holds another store,
-// one issued under another trust domain, or one another invocation is using
-// is refused.
+// ownerOnlyDir returns an existing empty directory of mode 0700. t.TempDir()
+// itself can be open to group and others, which the embedded CLI refuses.
+func ownerOnlyDir(t *testing.T) string {
+	t.Helper()
+	dir := filepath.Join(t.TempDir(), "store")
+	require.NoError(t, os.Mkdir(dir, 0o700))
+	return dir
+}
+
+// A missing directory is made with mode 0700. An existing one that group or
+// others can reach is refused with its mode left alone, as is one that holds
+// another store, one issued under another trust domain, or one another
+// invocation is using.
 func TestEmbeddedDataDir_Refusals(t *testing.T) {
 	t.Cleanup(releaseEmbeddedDataDir)
 	var refused *EmbeddedDataDirRefusedError
 
-	loose := filepath.Join(t.TempDir(), "loose")
-	require.NoError(t, os.Mkdir(loose, 0o755))
-	_, _, err := embeddedDataDirFrom(loose)
+	created := filepath.Join(t.TempDir(), "created")
+	_, _, err := embeddedDataDirFrom(created)
 	require.NoError(t, err)
-	info, err := os.Stat(loose)
+	info, err := os.Stat(created)
 	require.NoError(t, err)
-	assert.Equal(t, os.FileMode(0o700), info.Mode().Perm(), "an existing directory is narrowed")
+	assert.Equal(t, os.FileMode(0o700), info.Mode().Perm(), "a new directory is the owner's alone")
+	releaseEmbeddedDataDir()
+
+	parent := t.TempDir()
+	loose := filepath.Join(parent, "user's loose store")
+	require.NoError(t, os.Mkdir(loose, 0o700))
+	for _, mode := range []os.FileMode{0o755, 0o750, 0o701} {
+		// Chmod, not Mkdir, sets the mode: the umask has no part in it.
+		require.NoError(t, os.Chmod(loose, mode))
+		_, _, err = embeddedDataDirFrom(loose)
+		require.ErrorAs(t, err, &refused, "a directory of mode %04o is refused", mode)
+		assert.Contains(t, refused.Reason, fmt.Sprintf("%04o", mode))
+		assert.Contains(t, refused.Reason, "chmod 700 '"+parent+`/user'\''s loose store'`, "the repair can be pasted into a shell")
+		assert.Contains(t, err.Error(), loose)
+		info, err = os.Stat(loose)
+		require.NoError(t, err)
+		assert.Equal(t, mode, info.Mode().Perm(), "a refused directory keeps its mode")
+		assert.NoFileExists(t, filepath.Join(loose, embeddedDataDirMarker))
+	}
+	require.NoError(t, os.Chmod(loose, 0o700))
+	_, _, err = embeddedDataDirFrom(loose)
+	require.NoError(t, err, "narrowed by its owner, the directory is accepted")
 
 	_, _, err = embeddedDataDirFrom(loose)
 	require.ErrorAs(t, err, &refused, "a store another invocation holds is refused")
@@ -144,13 +174,14 @@ func TestEmbeddedDataDir_Refusals(t *testing.T) {
 	require.NoError(t, err, "released, the store is the CLI's again")
 	releaseEmbeddedDataDir()
 
-	foreign := t.TempDir()
+	foreign := ownerOnlyDir(t)
 	require.NoError(t, os.MkdirAll(filepath.Join(foreign, "data"), 0o700))
 	_, _, err = embeddedDataDirFrom(foreign)
 	require.ErrorAs(t, err, &refused, "a server's store is refused")
+	assert.Contains(t, refused.Reason, "not an embedded CLI store")
 	assert.NoFileExists(t, filepath.Join(foreign, embeddedDataDirMarker))
 
-	other := t.TempDir()
+	other := ownerOnlyDir(t)
 	require.NoError(t, os.WriteFile(filepath.Join(other, embeddedDataDirMarker), []byte("example.org"), 0o600))
 	_, _, err = embeddedDataDirFrom(other)
 	require.ErrorAs(t, err, &refused, "a store of another trust domain is refused")

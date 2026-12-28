@@ -1,3 +1,3 @@
-### Fixed
+### Changed
 
-- The embedded CLI narrows its data directory to mode 0700 through the directory's own handle, and the security scan reports no finding on it (#4631)
+- The embedded CLI refuses an existing data directory that group or others can reach, instead of changing its mode, and names the `chmod 700` command to run on it (#4631)
