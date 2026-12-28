@@ -99,7 +99,7 @@ func TestKVBackend_StoreVersionAfterPrunedVersion(t *testing.T) {
 // TestManager_StoreVersionReportsTheBackendVersion covers both manager
 // entry points over a versioned backend.
 func TestManager_StoreVersionReportsTheBackendVersion(t *testing.T) {
-	m, err := NewManager(&ManagerOptions{Backend: NewMemoryBackend()})
+	m, err := NewManager(&ManagerOptions{AtRestEncrypted: true, Backend: NewMemoryBackend()})
 	require.NoError(t, err)
 	ctx := context.Background()
 	data := map[string][]byte{"pass": []byte("v")}
@@ -120,7 +120,7 @@ func TestManager_StoreVersionRefusesWhatItCannotName(t *testing.T) {
 	ctx := context.Background()
 	data := map[string][]byte{"pass": []byte("v")}
 
-	versioned, err := NewManager(&ManagerOptions{Backend: NewMemoryBackend()})
+	versioned, err := NewManager(&ManagerOptions{AtRestEncrypted: true, Backend: NewMemoryBackend()})
 	require.NoError(t, err)
 	_, err = versioned.StoreVersion(ctx, "", data, nil)
 	require.ErrorIs(t, err, ErrInvalidPath)
@@ -131,13 +131,13 @@ func TestManager_StoreVersionRefusesWhatItCannotName(t *testing.T) {
 	_, err = versioned.StoreVersion(done, "secret/pass", data, nil)
 	require.ErrorIs(t, err, context.Canceled)
 
-	unversioned, err := NewManager(&ManagerOptions{Backend: &mockBackend{secrets: make(map[string]*SecretEntry)}})
+	unversioned, err := NewManager(&ManagerOptions{AtRestEncrypted: true, Backend: &mockBackend{secrets: make(map[string]*SecretEntry)}})
 	require.NoError(t, err)
 	got, err := unversioned.StoreVersion(ctx, "secret/pass", data, nil)
 	require.ErrorIs(t, err, ErrVersionNotReported)
 	assert.Zero(t, got)
 
-	withOptions, err := NewManager(&ManagerOptions{Backend: &mockBackendWithOptions{mockBackend: &mockBackend{secrets: make(map[string]*SecretEntry)}}})
+	withOptions, err := NewManager(&ManagerOptions{AtRestEncrypted: true, Backend: &mockBackendWithOptions{mockBackend: &mockBackend{secrets: make(map[string]*SecretEntry)}}})
 	require.NoError(t, err)
 	got, err = withOptions.StoreVersionWithOptions(ctx, "secret/pass", data, nil, &interfaces.StoreOptions{KeyIdentifier: "key-1"})
 	require.ErrorIs(t, err, ErrVersionNotReported)
