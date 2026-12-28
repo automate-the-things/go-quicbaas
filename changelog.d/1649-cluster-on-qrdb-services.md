@@ -21,9 +21,11 @@
   answers `Unimplemented`, and the MCP tool `quicbaas_replace_node` and the
   embedded Go SDK return an error. Add the new member and then remove the old
   one with the membership calls, on every shard the old node holds (#1649).
-- JavaScript and TypeScript SDK: `addNode`, `removeNode`, `addMember` and
-  `removeMember` throw unless the reply's status is `ok`. The JavaScript
-  cluster client throws for an ID above 2^53 - 1 instead of changing it.
+- JavaScript and TypeScript SDK: `addNode`, `removeNode`, `addMember`,
+  `removeMember` and the JavaScript `createShard` throw unless the reply's
+  status is `ok`; the TypeScript error is a `QuicBaaSError`, not an
+  `APIError` with status 200. Both cluster clients refuse an ID above
+  2^53 - 1 before the request instead of sending it changed.
 
 ### Removed
 

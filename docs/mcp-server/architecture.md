@@ -28,7 +28,7 @@ for the server itself.
 
 `pkg/api/mcp/` holds the registry. Each tool is a `ToolDefinition` with a
 `Name`, a `Description` and a JSON-Schema `InputSchema`. `ModuleTools()`
-returns the tools QuicBaaS registers: 491 in a default build, 496 with the
+returns the tools QuicBaaS registers: 488 in a default build, 493 with the
 `rag` build tag. It leaves out two groups:
 
 - tools go-qrdb already serves under the same name (`qrdbNativeDuplicateTools`);
