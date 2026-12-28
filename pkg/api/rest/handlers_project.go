@@ -856,6 +856,7 @@ func handleProjectError(w http.ResponseWriter, r *http.Request, err error) {
 	var bound *service.ProjectBoundError
 	var deleting *service.ProjectDeleteInProgressError
 	var binding *sdlc.BindInProgressError
+	var writerRefused *writerclass.RefusedError
 	var invalid *service.ProjectInvalidError
 	var accessDenied *service.ProjectAccessDeniedError
 	var unresolved *service.ProjectUnresolvedError
@@ -876,6 +877,9 @@ func handleProjectError(w http.ResponseWriter, r *http.Request, err error) {
 		RespondError(w, r, http.StatusConflict, err)
 	case errors.As(err, &binding):
 		// Another bind or unbind of the project is in flight: retry once it settles.
+		RespondError(w, r, http.StatusConflict, err)
+	case errors.As(err, &writerRefused):
+		// Another writer class manages the project, so a retry is refused too.
 		RespondError(w, r, http.StatusConflict, err)
 	case errors.As(err, &invalid):
 		RespondError(w, r, http.StatusBadRequest, err)

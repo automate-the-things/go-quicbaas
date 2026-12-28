@@ -102,7 +102,7 @@ func (m *pruneAfterGetVersionManager) GetVersion(ctx context.Context, path strin
 
 func newPrunedSecretsManager(t *testing.T, b secrets.Backend) *secrets.Manager {
 	t.Helper()
-	mgr, err := secrets.NewManager(&secrets.ManagerOptions{Backend: b, MaxVersions: 1})
+	mgr, err := secrets.NewManager(&secrets.ManagerOptions{Backend: b, MaxVersions: 1, AtRestEncrypted: true})
 	require.NoError(t, err)
 	return mgr
 }

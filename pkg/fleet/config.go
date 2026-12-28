@@ -45,6 +45,14 @@ const (
 	ContainerRuntimeNone   ContainerRuntimeSelector = "none"
 )
 
+// PluginHostConfig switches the host for sandboxed plugins on.
+type PluginHostConfig struct {
+	// Enabled switches the plugin host on. A build without the build tag
+	// quicbaas_plugin_host refuses to start with it set.
+	// Default: false
+	Enabled bool `json:"enabled,omitempty" yaml:"enabled,omitempty"`
+}
+
 // Config captures everything needed to start a daemon. Validate() must be
 // called before use. Fields are JSON/YAML serializable for config-file use.
 type Config struct {
@@ -87,6 +95,9 @@ type Config struct {
 	// workloads that declare them. Unset (no provider) means the node attaches
 	// none and refuses a spec that claims one.
 	Volumes VolumeConfig `json:"volumes,omitempty" yaml:"volumes,omitempty"`
+
+	// PluginHost switches the host for sandboxed plugins on. Off by default.
+	PluginHost PluginHostConfig `json:"plugin_host,omitempty" yaml:"plugin_host,omitempty"`
 
 	// ImageMap maps backend name ("claude-code", "codex", "opencode") to
 	// the fully qualified image reference the daemon spawns for
