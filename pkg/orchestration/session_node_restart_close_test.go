@@ -187,6 +187,75 @@ func TestCloseSession_OnAMemberThatNeverHeldTheSession(t *testing.T) {
 	}
 }
 
+// unreadableStore fails every read of a session while err is set.
+type unreadableStore struct {
+	AgentStore
+	err error
+}
+
+func (s *unreadableStore) GetSession(ctx context.Context, tenantID, sessionID string) (*SessionRecord, error) {
+	if s.err != nil {
+		return nil, s.err
+	}
+	return s.AgentStore.GetSession(ctx, tenantID, sessionID)
+}
+
+// TestCloseSession_WaitsForANodeThatCannotBeAddressed: on a member that never
+// held the session, a store that does not answer and a node that cannot be
+// addressed both fail the close and leave the session open. The next close
+// ends the process. A node that left the fleet has none to end.
+func TestCloseSession_WaitsForANodeThatCannotBeAddressed(t *testing.T) {
+	t.Parallel()
+	h, sessionID := nodeSession(t, true)
+	h.backend.liveSessions = map[string]bool{sessionID: true}
+	other := secondMember(t, h)
+	other.service.sessions.Delete(sessionID)
+	store := &unreadableStore{AgentStore: other.store, err: errors.New("the store did not answer")}
+	other.service.store = store
+
+	if err := closeSession(other, sessionID); !errors.Is(err, store.err) {
+		t.Errorf("close without a store = %v, want the store's error", err)
+	}
+	if err := promptSession(other, sessionID); !errors.Is(err, store.err) {
+		t.Errorf("prompt without a store = %v, want the store's error", err)
+	}
+	store.err = nil
+
+	reachable := h.service.remoteResolver
+	other.service.SetRemoteBackendResolver(func(context.Context, string, string) (AgentBackend, bool) { return nil, false })
+	if err := closeSession(other, sessionID); !errors.Is(err, ErrSessionHostUnavailable) {
+		t.Errorf("close without the node = %v, want ErrSessionHostUnavailable", err)
+	}
+	if status := storedSession(t, h, sessionID).Status; status == SessionStateClosed {
+		t.Fatal("the session is closed while its process runs")
+	}
+
+	other.service.SetRemoteBackendResolver(reachable)
+	if err := closeSession(other, sessionID); err != nil {
+		t.Fatalf("the second close: %v", err)
+	}
+	if h.backend.liveSessions[sessionID] || storedSession(t, h, sessionID).Status != SessionStateClosed {
+		t.Error("the second close left the process or the session open")
+	}
+}
+
+// TestCloseSession_OfANodeThatLeftTheFleet: nothing can reach the process of a
+// node that is not enrolled any more, so the close goes through.
+func TestCloseSession_OfANodeThatLeftTheFleet(t *testing.T) {
+	t.Parallel()
+	h, sessionID := nodeSession(t, true)
+	h.service.sessions.Delete(sessionID)
+	h.service.SetRemoteBackendResolver(func(context.Context, string, string) (AgentBackend, bool) { return nil, false })
+	h.service.fleetRegistry = &staticFleetRegistry{byTenant: map[string][]*FleetNode{restartTenant: {
+		enrolledAgent(restartTenant, "node-b", "cn-node-b", "node-b.example:9090", "mock")}}}
+	if err := closeSession(h, sessionID); err != nil {
+		t.Fatalf("CloseSession: %v", err)
+	}
+	if status := storedSession(t, h, sessionID).Status; status != SessionStateClosed {
+		t.Errorf("session is %v, want closed", status)
+	}
+}
+
 // TestPromptSession_ACloseDuringTheResumeWins: a session closed while its
 // process is being started ends closed, with no process and no grant left,
 // whether the close commits before the resume or after it.

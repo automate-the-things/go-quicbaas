@@ -1684,6 +1684,12 @@ and withdraws every credential grant its record names. A session closed while
 it is being resumed stays closed: the new process is ended, its grant is
 withdrawn, and the prompt answers `ErrSessionClosed`.
 
+A cluster member that never held the session reads its record first, so a
+prompt or a close there meets the same checks. When the record cannot be read
+or the node cannot be addressed, the call fails with that error: no turn is
+accepted, and the session stays open so that the close can be sent again. Only
+a node that is no longer registered has no process left to end.
+
 The resume takes the path of a local session: the server's and the tenant's
 current policies are asked first, as for a spawn: the sandbox mode, the trust
 level, the mounts and the network. A session that ran without a container is

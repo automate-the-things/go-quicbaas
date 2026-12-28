@@ -44,8 +44,16 @@ func (noResumeBackend) Type() string { return "mock" }
 // TestPromptSession_ANodeRestartIsAFailedPrecondition: a caller of the public
 // prompt call hears that a node restart took the session's process, or that
 // the session was closed for it. Such a prompt leaves nothing in the session's
-// log. A session the node can resume is accepted, and its turn runs.
+// log. A session the node can resume is accepted, and its turn runs. All of it
+// holds on a cluster member that never held the session, whether or not the
+// caller names the backend.
 func TestPromptSession_ANodeRestartIsAFailedPrecondition(t *testing.T) {
+	t.Run("on the member that holds the session", func(t *testing.T) { checkRestartedPrompts(t, false) })
+	t.Run("on a member that never held it", func(t *testing.T) { checkRestartedPrompts(t, true) })
+}
+
+func checkRestartedPrompts(t *testing.T, neverHeld bool) {
+	t.Helper()
 	active, resumable := orchestration.SessionStateActive, orchestration.SessionStateResumable
 	for _, tc := range []struct {
 		name       string
@@ -63,14 +71,23 @@ func TestPromptSession_ANodeRestartIsAFailedPrecondition(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := orchestration.ContextWithTenant(tenantctx.WithTenant(context.Background(), restartedTenant), restartedTenant)
 			store := orchestration.NewAgentStore(kvstore.NewMemory())
-			require.NoError(t, store.PutSession(ctx, &orchestration.SessionRecord{
+			record := &orchestration.SessionRecord{
 				SessionID: restartedSession, TenantID: restartedTenant, Backend: "mock", HostAffinity: restartedNode,
-				Persistent: tc.persistent, Status: tc.state, NodeResumePending: tc.state == resumable}))
+				Persistent: tc.persistent, Status: tc.state, NodeResumePending: tc.state == resumable}
+			request := &pb.PromptSessionRequest{TenantId: restartedTenant, SessionId: restartedSession, Prompt: "still there?"}
+			if neverHeld {
+				request.Backend = "mock"
+			} else {
+				require.NoError(t, store.PutSession(ctx, record))
+			}
 			log := orchestration.NewMemorySessionEventLog()
 			control := restartControl(t, store, log)
 			attachRestartedNode(ctx, t, control, tc.backend, nil, map[string]string{
 				orchestration.FleetNodePrincipalMetadataKey:    "cn-node-a",
 				orchestration.FleetNodePrincipalKeyMetadataKey: "key-node-a"})
+			if neverHeld {
+				require.NoError(t, store.PutSession(ctx, record))
+			}
 			if tc.reported {
 				require.NoError(t, control.TakeNodeRestartReport(ctx, orchestration.NodeRestartReport{
 					TenantID: restartedTenant, SessionID: restartedSession, RunID: "run-1",
@@ -79,8 +96,7 @@ func TestPromptSession_ANodeRestartIsAFailedPrecondition(t *testing.T) {
 			before, err := log.LatestSequence(ctx, restartedTenant, restartedSession)
 			require.NoError(t, err)
 
-			ack, err := NewOrchestratorServer(control, createOrchestratorGRPCTestLogger()).PromptSession(ctx,
-				&pb.PromptSessionRequest{TenantId: restartedTenant, SessionId: restartedSession, Prompt: "still there?"})
+			ack, err := NewOrchestratorServer(control, createOrchestratorGRPCTestLogger()).PromptSession(ctx, request)
 			if tc.want == "" {
 				require.NoError(t, err)
 				require.Eventually(t, func() bool {

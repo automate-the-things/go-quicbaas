@@ -16,4 +16,5 @@
 - A session whose fleet node cannot resume it answers with an error that names the node's restart, and keeps its record. REST answers 409 and gRPC `FAILED_PRECONDITION` (#1677).
 - A prompt to a fleet node that does not run the session's backend says so. It read as a restart of the node (#1677).
 - A prompt to a session whose process a node restart took, or that is closed, answers 409 on REST and `FAILED_PRECONDITION` on gRPC. It was accepted, and its turn failed later; for a closed session the answer was an internal error (#1677).
+- A prompt that reaches a cluster member which never held the session asks the session's node before it is accepted. A close whose node cannot be looked up fails and leaves the session open for a retry; it closed the session over a running process (#1677).
 - A node's report about a session that is not bound to it ends with `PERMISSION_DENIED`, and the node's other reports are sent at once (#1677).
