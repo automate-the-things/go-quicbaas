@@ -83,6 +83,7 @@ type restartedControl interface {
 	SetSessionEventLog(orchestration.SessionEventLog)
 	SetFleetRegistry(orchestration.FleetRegistry)
 	SetRemoteBackendResolver(orchestration.RemoteBackendResolver)
+	SetForgeCredentialSource(orchestration.ForgeCredentialSource)
 	LoadPersistedSessions(context.Context) error
 	TakeNodeRestartReport(context.Context, orchestration.NodeRestartReport) error
 }
@@ -105,9 +106,11 @@ func attachRestartedNode(ctx context.Context, t *testing.T, control restartedCon
 	backend orchestration.AgentBackend, forwarder *fleet.EventForwarder, enrolled map[string]string) {
 	t.Helper()
 	logger := quiclogger.NewAdapter(createOrchestratorGRPCTestLogger())
+	containers, _ := backend.(orchestration.ContainerRuntime)
 	runtime, err := fleet.NewRuntime(fleet.RuntimeConfig{
-		Backends:      map[string]orchestration.AgentBackend{"mock": backend},
-		SandboxPolicy: orchestration.SandboxPolicyOptIn, MountPolicy: &orchestration.MountPolicy{},
+		ContainerRuntime: containers,
+		Backends:         map[string]orchestration.AgentBackend{"mock": backend},
+		SandboxPolicy:    orchestration.SandboxPolicyOptIn, MountPolicy: &orchestration.MountPolicy{},
 		Logger: logger, EventForwarder: forwarder})
 	require.NoError(t, err)
 	calls := bufconn.Listen(1 << 20)

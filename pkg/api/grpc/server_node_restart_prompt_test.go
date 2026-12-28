@@ -16,6 +16,8 @@ package grpc
 import (
 	"context"
 	"net"
+	"slices"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -41,11 +43,51 @@ type noResumeBackend struct {
 
 func (noResumeBackend) Type() string { return "mock" }
 
+// containerNode is a node's backend that resumes a session in a new container,
+// and the runtime that container runs in. The container holds what a command
+// writes to it from standard input.
+type containerNode struct {
+	toolBackend
+	orchestration.ContainerRuntime
+	held, heldAtTurn atomic.Value
+}
+
+var _ orchestration.ContainerRuntime = (*containerNode)(nil)
+
+func (*containerNode) IsAvailable() bool { return true }
+
+func (n *containerNode) Resume(_ context.Context, req *orchestration.ResumeRequest) (*orchestration.ResumeResult, error) {
+	return &orchestration.ResumeResult{Mode: orchestration.ResumeModeReplay,
+		Session: &orchestration.Session{ID: req.SessionID, ContainerID: "ctr-2"}}, nil
+}
+
+func (n *containerNode) Exec(_ context.Context, containerID string, spec *orchestration.ExecSpec) (*orchestration.ExecResult, error) {
+	if containerID != "ctr-2" || !slices.Contains(spec.Cmd, orchestration.WorkspaceForgeCredentialFile) {
+		return &orchestration.ExecResult{ExitCode: 1}, nil
+	}
+	n.held.Store(string(spec.Stdin))
+	return &orchestration.ExecResult{}, nil
+}
+
+func (n *containerNode) Prompt(ctx context.Context, req *orchestration.PromptRequest) (*orchestration.PromptResponse, error) {
+	if token := n.held.Load(); token != nil {
+		n.heldAtTurn.Store(token)
+	}
+	return n.toolBackend.Prompt(ctx, req)
+}
+
+// currentToken is a source whose forge credential is itself.
+type currentToken string
+
+func (s currentToken) ForgeCredential(context.Context, orchestration.ForgeCredentialRequest) ([]byte, error) {
+	return []byte(s), nil
+}
+
 // TestPromptSession_ANodeRestartIsAFailedPrecondition: a caller of the public
 // prompt call hears that a node restart took the session's process, or that
 // the session was closed for it. Such a prompt leaves nothing in the session's
-// log. A session the node can resume is accepted, and its turn runs. All of it
-// holds on a cluster member that never held the session, whether or not the
+// log. A session the node can resume is accepted, and its turn runs, with the
+// forge credential of its workspace if that has one. All of it holds on a cluster member that never held the session, whether or not the
 // caller names the backend.
 func TestPromptSession_ANodeRestartIsAFailedPrecondition(t *testing.T) {
 	t.Run("on the member that holds the session", func(t *testing.T) { checkRestartedPrompts(t, false) })
@@ -67,6 +109,8 @@ func checkRestartedPrompts(t *testing.T, neverHeld bool) {
 		{"closed by the node's report", false, active, toolBackend{}, true, orchestration.ErrSessionClosed.Error()},
 		{"not resumable on its node", true, resumable, noResumeBackend{}, false, orchestration.ErrSessionResumeUnsupported.Error()},
 		{"resumable", true, resumable, toolBackend{}, false, ""},
+		{"no source for its forge credential", true, resumable, &containerNode{}, false, orchestration.ErrSessionResumeUnsupported.Error()},
+		{"resumable with a forge credential", true, resumable, &containerNode{}, false, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := orchestration.ContextWithTenant(tenantctx.WithTenant(context.Background(), restartedTenant), restartedTenant)
@@ -74,6 +118,11 @@ func checkRestartedPrompts(t *testing.T, neverHeld bool) {
 			record := &orchestration.SessionRecord{
 				SessionID: restartedSession, TenantID: restartedTenant, Backend: "mock", HostAffinity: restartedNode,
 				Persistent: tc.persistent, Status: tc.state, NodeResumePending: tc.state == resumable}
+			container, contained := tc.backend.(*containerNode)
+			if contained {
+				record.WorkspaceSpecFiles = map[string][]byte{orchestration.WorkspaceSpecFile: []byte(
+					`{"forge_token_file":"` + orchestration.WorkspaceForgeCredentialFile + `"}`)}
+			}
 			request := &pb.PromptSessionRequest{TenantId: restartedTenant, SessionId: restartedSession, Prompt: "still there?"}
 			if neverHeld {
 				request.Backend = "mock"
@@ -82,6 +131,9 @@ func checkRestartedPrompts(t *testing.T, neverHeld bool) {
 			}
 			log := orchestration.NewMemorySessionEventLog()
 			control := restartControl(t, store, log)
+			if contained && tc.want == "" {
+				control.SetForgeCredentialSource(currentToken("token-of-today"))
+			}
 			attachRestartedNode(ctx, t, control, tc.backend, nil, map[string]string{
 				orchestration.FleetNodePrincipalMetadataKey:    "cn-node-a",
 				orchestration.FleetNodePrincipalKeyMetadataKey: "key-node-a"})
@@ -103,6 +155,9 @@ func checkRestartedPrompts(t *testing.T, neverHeld bool) {
 					events, _, readErr := log.Range(ctx, restartedTenant, restartedSession, before, 0)
 					return readErr == nil && turnCompleted(events, ack.GetTurnId())
 				}, 10*time.Second, 10*time.Millisecond, "the accepted turn did not complete")
+				if contained {
+					assert.Equal(t, "token-of-today", container.heldAtTurn.Load(), "the forge credential the turn ran with")
+				}
 				return
 			}
 			require.Equal(t, codes.FailedPrecondition, status.Code(err), "PromptSession = %v, %v", ack, err)

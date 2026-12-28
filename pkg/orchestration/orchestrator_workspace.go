@@ -15,7 +15,9 @@ package orchestration
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"strconv"
 	"strings"
 )
 
@@ -192,6 +194,141 @@ func (r *SessionRecord) namedWorkspace() *SessionWorkspace {
 		ws.Spec = &WorkspaceSpecFiles{Files: cloneSpecFiles(r.WorkspaceSpecFiles)}
 	}
 	return ws
+}
+
+// ForgeCredentialRequest names the session whose container needs the forge
+// credential of its checkout again.
+type ForgeCredentialRequest struct {
+	// TenantID, ProjectID and SessionID are the ones of the session's record.
+	TenantID  string
+	ProjectID string
+	SessionID string
+
+	// JobID is the job that spawned the session, "" for none, and AgentID the
+	// catalog agent the session runs as. A reviewer works under a forge
+	// identity of its own, and these say which session is one.
+	JobID   string
+	AgentID string
+}
+
+// ForgeCredentialSource answers the forge credential a session's checkout
+// authenticates with.
+type ForgeCredentialSource interface {
+	// ForgeCredential returns the token that is current now, for the forge
+	// identity the session was spawned with, or an error when it cannot tell
+	// which one that is. The caller wipes the bytes.
+	ForgeCredential(ctx context.Context, req ForgeCredentialRequest) ([]byte, error)
+}
+
+// SetForgeCredentialSource configures where the forge credential of a
+// replacement workspace comes from. Without a source, a session on a fleet
+// node whose workspace holds such a credential is not resumed.
+func (s *agentServiceImpl) SetForgeCredentialSource(source ForgeCredentialSource) {
+	s.forgeCredentials = source
+}
+
+// errForgeCredentialUndelivered reports a replacement workspace that did not
+// get its forge credential. The session stays resumable, and the next resume
+// delivers it.
+var errForgeCredentialUndelivered = errors.New(
+	"agent: the workspace did not get its forge credential after the restart of its node")
+
+// writeOwnerOnlyScript writes standard input to the file named by $1, which
+// only its owner can read from the moment it exists.
+const writeOwnerOnlyScript = `umask 077 && rm -f -- "$1" && cat > "$1" && chmod 0400 "$1"`
+
+// namesForgeCredential reports whether the session's workspace was spawned
+// with a forge credential. It was on the container's own tmpfs and is gone
+// with the container.
+func (r *SessionRecord) namesForgeCredential() (bool, error) {
+	content, ok := r.WorkspaceSpecFiles[WorkspaceSpecFile]
+	if !ok {
+		return false, nil
+	}
+	var spec struct {
+		ForgeTokenFile string `json:"forge_token_file"`
+	}
+	if err := json.Unmarshal(content, &spec); err != nil {
+		return false, err
+	}
+	return spec.ForgeTokenFile != "", nil
+}
+
+// requireForgeCredentialSource refuses the resume of a session whose workspace
+// needs a forge credential nobody here can answer. It reports whether the
+// workspace needs one.
+func (s *agentServiceImpl) requireForgeCredentialSource(record *SessionRecord) (bool, error) {
+	needed, err := record.namesForgeCredential()
+	if err != nil {
+		return false, &SessionResumeError{SessionID: record.SessionID, Cause: err}
+	}
+	if needed && s.forgeCredentials == nil {
+		return true, &SessionResumeUnsupportedError{
+			Backend:   record.Backend,
+			SessionID: record.SessionID,
+			Reason: "the node the session ran on (" + record.HostAffinity +
+				") restarted, and no source is configured for the forge credential of its workspace",
+		}
+	}
+	return needed, nil
+}
+
+// currentForgeCredential resolves the forge credential of a session's
+// workspace, nil when the workspace has none. The caller wipes it.
+func (s *agentServiceImpl) currentForgeCredential(ctx context.Context, record *SessionRecord) ([]byte, error) {
+	needed, err := s.requireForgeCredentialSource(record)
+	if err != nil || !needed {
+		return nil, err
+	}
+	token, err := s.forgeCredentials.ForgeCredential(relaunchContext(ctx, record), ForgeCredentialRequest{
+		TenantID:  record.TenantID,
+		ProjectID: record.ProjectID,
+		SessionID: record.SessionID,
+		JobID:     record.JobID,
+		AgentID:   record.ResolvedAgentID,
+	})
+	if err == nil && len(token) == 0 {
+		err = errors.New("its source answered an empty one")
+	}
+	if err != nil {
+		clear(token)
+		return nil, undeliveredForgeCredential(record.SessionID, err)
+	}
+	return token, nil
+}
+
+// deliverForgeCredential writes token to the credential tier of the container
+// backend runs the session in. The token travels on the command's standard
+// input, which is neither recorded nor visible to a process listing, and what
+// the command printed is not reported.
+func deliverForgeCredential(ctx context.Context, backend AgentBackend, sessionID string, token []byte) error {
+	if len(token) == 0 {
+		return nil
+	}
+	executor, ok := backend.(SessionContainerExecutor)
+	if !ok {
+		return undeliveredForgeCredential(sessionID, &SessionExecUnsupportedError{SessionID: sessionID})
+	}
+	result, err := executor.ExecInSession(ctx, sessionID, &ExecSpec{
+		WorkDir: WorkspaceCheckoutRoot,
+		Cmd:     []string{"sh", "-c", writeOwnerOnlyScript, "sh", WorkspaceForgeCredentialFile},
+		Stdin:   token,
+	})
+	if err != nil {
+		return undeliveredForgeCredential(sessionID, err)
+	}
+	if !result.Succeeded() {
+		status := "no result"
+		if result != nil {
+			status = "exit status " + strconv.Itoa(result.ExitCode)
+		}
+		return undeliveredForgeCredential(sessionID, errors.New(status))
+	}
+	return nil
+}
+
+func undeliveredForgeCredential(sessionID string, cause error) error {
+	return &SessionResumeError{SessionID: sessionID, Cause: errors.Join(errForgeCredentialUndelivered, cause)}
 }
 
 // cloneSpecFiles copies a spec directory's content, nil for none.

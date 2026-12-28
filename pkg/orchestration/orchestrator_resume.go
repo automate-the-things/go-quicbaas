@@ -402,6 +402,7 @@ func (s *agentServiceImpl) ensureSessionLive(ctx context.Context, backend AgentB
 		// about the conversation, and neither does a result that could not be
 		// recorded: the session keeps its record and stays resumable.
 		undecided := errors.Is(err, errResumeNotRecorded) || errors.Is(err, errResumeOutdated) ||
+			errors.Is(err, errForgeCredentialUndelivered) ||
 			remote && (errors.Is(err, ErrSessionResumeUnsupported) || resumeUnanswered(err))
 		if !undecided && !errors.Is(err, ErrSessionClosed) {
 			s.recordResumeFailure(ctx, mem, sessionID, err)
@@ -478,7 +479,14 @@ func (s *agentServiceImpl) resumeSession(
 		return launchErr
 	}
 
+	var forgeCredential []byte
 	if !mem.BackendLocal {
+		// Resolved before a process is started that would have to do without.
+		forgeCredential, err = s.currentForgeCredential(ctx, record)
+		if err != nil {
+			return err
+		}
+		defer clear(forgeCredential)
 		if beginErr := s.beginNodeResume(ctx, mem, record); beginErr != nil {
 			return beginErr
 		}
@@ -510,6 +518,13 @@ func (s *agentServiceImpl) resumeSession(
 		// The credential was delivered again, under a grant the session's
 		// ending has to withdraw with the ones before it.
 		mem.AddCredentialLease(result.Session.CredentialLeaseID)
+	}
+	// The record still says that a resume is pending, so a session that did
+	// not get its credential is resumed again by the next prompt, and a close
+	// ends the process the node started.
+	if err = deliverForgeCredential(ctx, backend, sessionID, forgeCredential); err != nil {
+		mem.resumable.Store(true)
+		return err
 	}
 	recorded, err := s.markSessionResumed(ctx, mem, record, result)
 	if err != nil {
