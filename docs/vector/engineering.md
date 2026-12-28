@@ -6,7 +6,7 @@
 
 | Part | Place |
 |---|---|
-| Service | `pkg/service/vector.go`, `pkg/service/vector_tenant.go`, `pkg/service/vector_export.go` |
+| Service | `pkg/service/vector.go`, `pkg/service/vector_tenant.go`, `pkg/service/vector_export.go`, `pkg/service/vector_export_scan.go` |
 | Start of the service | `pkg/server/lifecycle_vector.go` |
 | Index construction | `pkg/server/index_factory.go`, over go-qrdb's index code |
 | Configuration | `pkg/config/vector_config.go` |

@@ -64,7 +64,10 @@ the namespace. `MISSING` means that the transport has no working operation.
   REST they use one JSON object per vector and line, without compression. The
   two formats are not interchangeable.
 - Keep `batch_size` of a REST export at 1000 or less. With more, the export
-  stops after the first 1000 vectors.
+  stops after the first 1000 vectors. An export over gRPC returns every vector
+  once at any batch size; a batch holds at most 1000 vectors.
+- An export over gRPC of a shard that the vector service does not read is
+  refused.
 
 ## The go-qrdb client
 

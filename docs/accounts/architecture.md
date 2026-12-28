@@ -860,9 +860,11 @@ cheapest mechanism:
 
 | Spawn path | Mechanism | Cost |
 | --- | --- | --- |
-| One-shot CLI | `in_place`: `ACPBackend.RotateAccount` swaps the session's stored env map | Free; no process dies |
+| One-shot CLI, not sandboxed | `in_place`: `ACPBackend.RotateAccount` swaps the session's stored env map | Free; no process dies |
 | Persistent stream-json CLI | `resume`: close, then reconstitute with a fresh selection | One replay |
 | Sandboxed container JSON-RPC | `resume`: close, then build a new container around a freshly materialized credential directory | One replay, charged as a real prompt |
+| Sandboxed one-shot CLI, persistent | `resume`: close, then a new exec container that holds the new account's credential | One replay, charged as a real prompt |
+| Sandboxed one-shot CLI, not persistent | None: refused with `SessionNotRotatableError` | The session keeps its account |
 | Unsandboxed host JSON-RPC | None | The agent cannot restore a conversation |
 
 The in-place swap is a replacement, not a merge: the environment variables the
