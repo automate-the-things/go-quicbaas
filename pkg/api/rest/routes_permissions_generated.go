@@ -332,6 +332,7 @@ var frozenRoutePermissions = map[string]frozenPermission{
 	"GET /api/v1/vector/namespaces/":                                                   {auth: RouteAuthPermission, resource: "vector", action: "namespace_list"},
 	"GET /api/v1/vector/namespaces/{namespace}":                                        {auth: RouteAuthPermission, resource: "vector", action: "namespace_info"},
 	"GET /api/v1/vector/namespaces/{namespace}/index/progress":                         {auth: RouteAuthPermission, resource: "vector", action: "get_rebuild_progress"},
+	"GET /api/v1/vector/index/progress":                                                {auth: RouteAuthPermission, resource: "vector", action: "get_rebuild_progress"},
 	"GET /api/v1/vector/namespaces/{namespace}/stats":                                  {auth: RouteAuthPermission, resource: "vector", action: "get_index_stats"},
 	"GET /api/v1/vector/namespaces/{namespace}/vectors/":                               {auth: RouteAuthPermission, resource: "vector", action: "list"},
 	"GET /api/v1/vector/namespaces/{namespace}/vectors/{id}":                           {auth: RouteAuthPermission, resource: "vector", action: "get"},
