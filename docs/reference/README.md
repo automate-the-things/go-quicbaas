@@ -18,9 +18,9 @@ Each copy is the published text as fetched, with one exception: line 757 of `mqt
 
 | File | Standard | Revision | Implementing package |
 |---|---|---|---|
-| [rfc6749.txt](rfc6749.txt) | The OAuth 2.0 Authorization Framework | RFC 6749, October 2012 | `pkg/iam` (`oidc.go`), `pkg/api/rest` (`iam_oidc.go`) |
+| [rfc6749.txt](rfc6749.txt) | The OAuth 2.0 Authorization Framework | RFC 6749, October 2012. Updated by [RFC 8252](rfc8252.txt) (native apps), RFC 8996 (no TLS 1.0 or 1.1) and RFC 9700 (security best current practice). No verified technical erratum. [RFC Editor](https://www.rfc-editor.org/info/rfc6749) | `pkg/iam` (`oidc.go`), `pkg/api/rest` (`iam_oidc.go`) |
 | [draft-ietf-oauth-v2-1-16.txt](draft-ietf-oauth-v2-1-16.txt) | The OAuth 2.1 Authorization Framework | Internet-Draft, **pinned at -16** (2026-09-03) | `pkg/iam` (`oidc_app.go` grant profile, `oidc.go` S256-only metadata) |
-| [rfc7636.txt](rfc7636.txt) | Proof Key for Code Exchange (PKCE) | RFC 7636, September 2015 | `pkg/iam` (`oidc_tokens.go`, `oidc_types.go`) |
+| [rfc7636.txt](rfc7636.txt) | Proof Key for Code Exchange (PKCE) | RFC 7636, September 2015. No updating RFC. Verified technical erratum 5687 (section 5: the authorization request carries `code_challenge`, not `code_verifier`). [RFC Editor](https://www.rfc-editor.org/info/rfc7636) | `pkg/iam` (`oidc_tokens.go`, `oidc_types.go`) |
 | [rfc7009.txt](rfc7009.txt) | OAuth 2.0 Token Revocation | RFC 7009, August 2013 | `pkg/iam` (`oidc.go`), `pkg/api/rest` (`iam_oidc.go`) |
 | [rfc7662.txt](rfc7662.txt) | OAuth 2.0 Token Introspection | RFC 7662, October 2015 | `pkg/iam` (`oidc.go`), `pkg/api/rest` (`iam_oidc_introspect.go`), `sdk/go/platformtoken` |
 | [rfc8414.txt](rfc8414.txt) | OAuth 2.0 Authorization Server Metadata | RFC 8414, June 2018 | `pkg/iam` (`oidc.go`), `pkg/api/rest` (`iam_oauth_metadata.go`) |
@@ -43,10 +43,10 @@ Each copy is the published text as fetched, with one exception: line 757 of `mqt
 |---|---|---|---|
 | [rfc9745.txt](rfc9745.txt) | The Deprecation HTTP Response Header Field | RFC 9745, March 2025 | none: the only implementer, `pkg/api/rest/handlers_seal.go`, was removed (#1559) |
 | [rfc8594.txt](rfc8594.txt) | The Sunset HTTP Header Field | RFC 8594, May 2019 | none: the only implementer, `pkg/api/rest/handlers_seal.go`, was removed (#1559) |
-| [rfc8288.txt](rfc8288.txt) | Web Linking | RFC 8288, October 2017 | `pkg/sdlc` (`forge_http.go`, `rel="next"` parsing) |
+| [rfc8288.txt](rfc8288.txt) | Web Linking | RFC 8288, October 2017. No updating RFC. Verified technical erratum 5878 (appendix B.2: parameters whose name ends in `*` are taken from the target attributes). [RFC Editor](https://www.rfc-editor.org/info/rfc8288) | `pkg/sdlc` (`forge_http.go`, `rel="next"` parsing) |
 | [rfc6797.txt](rfc6797.txt) | HTTP Strict Transport Security (HSTS) | RFC 6797, November 2012 | `pkg/api/rest` (`middleware.go`) |
 | [rfc7617.txt](rfc7617.txt) | The 'Basic' HTTP Authentication Scheme | RFC 7617, September 2015 | `pkg/signalbridge` (`http_transport.go`) |
-| [rfc3986.txt](rfc3986.txt) | Uniform Resource Identifier (URI): Generic Syntax | RFC 3986, January 2005 | `pkg/api/rest` (`iam_dynamic_registration.go`, scheme syntax) |
+| [rfc3986.txt](rfc3986.txt) | Uniform Resource Identifier (URI): Generic Syntax | RFC 3986, January 2005. Updated by RFC 7320, which RFC 8820 replaces (URI design and ownership). Verified technical erratum 2525 (section 3.1 refers to RFC 4395 for new schemes). [RFC Editor](https://www.rfc-editor.org/info/rfc3986) | `pkg/api/rest` (`iam_dynamic_registration.go`, scheme syntax) |
 | [draft-ietf-webtrans-http3-16.txt](draft-ietf-webtrans-http3-16.txt) | WebTransport over HTTP/3 | Internet-Draft, **pinned at -16** (2026-07-06), adopted by the owner at -16 | none yet: the server endpoint and the `sdk/typescript` QUIC client land under #1534 |
 
 ## Logging, naming and messaging
@@ -54,7 +54,7 @@ Each copy is the published text as fetched, with one exception: line 757 of `mqt
 | File | Standard | Revision | Implementing package |
 |---|---|---|---|
 | [rfc5424.txt](rfc5424.txt) | The Syslog Protocol | RFC 5424, March 2009 | `pkg/security` (`audit.go`) |
-| [rfc1035.txt](rfc1035.txt) | Domain Names: Implementation and Specification (label length) | RFC 1035, November 1987 | `pkg/idp/okta` |
+| [rfc1035.txt](rfc1035.txt) | Domain Names: Implementation and Specification (label length) | RFC 1035, November 1987. Updated by, among others, RFC 2181 (a label is 1 to 63 octets), RFC 4343 (case insensitivity), RFC 7766 (DNS over TCP) and RFC 9619 (at most one question in a query). Verified technical errata 562, 2130 and 6601. [RFC Editor](https://www.rfc-editor.org/info/rfc1035) | `pkg/idp/okta` |
 | [rfc6761.txt](rfc6761.txt) | Special-Use Domain Names (`.invalid`) | RFC 6761, February 2013 | `pkg/orchestration` (`fleet_reachability.go`) |
 | [amqp0-9-1.xml](amqp0-9-1.xml) | AMQP 0-9-1, machine-readable specification | 0-9-1 | `pkg/api/websocket/subprotocol` (`amqp.go`, build tag `quicbaas_amqp`) |
 | [stomp-1.2.txt](stomp-1.2.txt) | STOMP Protocol Specification | 1.2 | `pkg/api/websocket/subprotocol` (`stomp.go`, build tag `quicbaas_stomp`) |
