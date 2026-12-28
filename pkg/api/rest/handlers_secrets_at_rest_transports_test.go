@@ -48,8 +48,18 @@ var atRestTransports = []struct {
 	{"HTTP/3 over QUIC", 3, serveOverHTTP3},
 }
 
-// atRestRequest sends one request and returns the response with its body.
-func atRestRequest(t *testing.T, client *http.Client, method, url string, body []byte) (*http.Response, string) {
+// atRestAnswer is what a test reads of a response whose body is already read
+// and closed.
+type atRestAnswer struct {
+	protoMajor int
+	status     int
+	header     http.Header
+	body       string
+}
+
+// atRestRequest sends one request, reads and closes the response body, and
+// returns the answer.
+func atRestRequest(t *testing.T, client *http.Client, method, url string, body []byte) atRestAnswer {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
@@ -60,7 +70,12 @@ func atRestRequest(t *testing.T, client *http.Client, method, url string, body [
 	defer func() { require.NoError(t, resp.Body.Close()) }()
 	answer, err := io.ReadAll(resp.Body)
 	require.NoError(t, err)
-	return resp, string(answer)
+	return atRestAnswer{
+		protoMajor: resp.ProtoMajor,
+		status:     resp.StatusCode,
+		header:     resp.Header,
+		body:       string(answer),
+	}
 }
 
 // TestSecretsRoutes_AtRestRefusesEveryValueOperation: through the node's own
@@ -99,14 +114,14 @@ func TestSecretsRoutes_AtRestRefusesEveryValueOperation(t *testing.T) {
 					refusal := &errors.QBError{Code: errors.ErrPreconditionFailed, Op: "Manager." + op.mock, Err: secrets.ErrAtRestEncryptionRequired}
 					mockService.On(op.mock, mock.Anything, mock.Anything).Return(nil, refusal).Once()
 
-					resp, body := atRestRequest(t, client, op.method, baseURL+op.target, op.body)
+					answer := atRestRequest(t, client, op.method, baseURL+op.target, op.body)
 
-					assert.Equal(t, transport.protoMajor, resp.ProtoMajor)
-					assert.Equal(t, http.StatusPreconditionFailed, resp.StatusCode)
-					assert.NotContains(t, resp.Header.Get("Content-Type"), "event-stream")
-					assert.Contains(t, body, "precondition_failed")
-					assert.Contains(t, body, "seal.enabled")
-					assert.Contains(t, body, "seal.strategy")
+					assert.Equal(t, transport.protoMajor, answer.protoMajor)
+					assert.Equal(t, http.StatusPreconditionFailed, answer.status)
+					assert.NotContains(t, answer.header.Get("Content-Type"), "event-stream")
+					assert.Contains(t, answer.body, "precondition_failed")
+					assert.Contains(t, answer.body, "seal.enabled")
+					assert.Contains(t, answer.body, "seal.strategy")
 					mockService.AssertExpectations(t)
 				})
 			}
@@ -150,14 +165,14 @@ func TestSecretsRoutes_AtRestCleanupWorks(t *testing.T) {
 							Return(&service.DeleteSecretResponse{SecretID: id, Deleted: true}, nil).Once()
 					}
 
-					resp, body := atRestRequest(t, client, op.method, baseURL+op.target, nil)
+					answer := atRestRequest(t, client, op.method, baseURL+op.target, nil)
 
-					assert.Equal(t, transport.protoMajor, resp.ProtoMajor)
-					assert.Equal(t, http.StatusOK, resp.StatusCode, body)
+					assert.Equal(t, transport.protoMajor, answer.protoMajor)
+					assert.Equal(t, http.StatusOK, answer.status, answer.body)
 					if op.list {
-						assert.Contains(t, body, `"version":7`)
+						assert.Contains(t, answer.body, `"version":7`)
 					} else {
-						assert.Contains(t, body, `"deleted":true`)
+						assert.Contains(t, answer.body, `"deleted":true`)
 					}
 					mockService.AssertExpectations(t)
 				})
