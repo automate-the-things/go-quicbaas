@@ -15,10 +15,14 @@ package server
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"slices"
+	"strconv"
 	"time"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/bootstrap"
+	"github.com/jeremyhahn/go-qrdb/pkg/clusterseal"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
@@ -38,7 +42,8 @@ const provisionRollbackTimeout = 30 * time.Second
 // admin through qrdb's bootstrap.ProvisionTenant. It composes the same seams
 // first-boot uses and adds only the invite that hands the pending admin its
 // activation token. It never initializes a tenant barrier and never holds a
-// tenant admin's private key.
+// tenant admin's private key; it only pins the key an admin CSR carried as the
+// one that may sign the first init of the tenant's barrier.
 type tenantProvisioner struct {
 	tenants  iam.TenantManager
 	identity *iam.IdentityStore
@@ -53,6 +58,11 @@ type tenantProvisioner struct {
 	// certLoginFactors enrolls the issued admin certificate as an mtls login
 	// factor; without it the certificate binds but cannot log in.
 	certLoginFactors *iam.CertLoginFactorEnroller
+
+	// barrierPins returns the node's own barrier pins, which it verifies the
+	// init of every tenant barrier against. It returns nil without an error
+	// only when the node is built with no seal and so has no tenant barrier.
+	barrierPins func() (bootstrap.FirstAdminPinner, error)
 
 	trustDomain string
 	logger      *slog.Logger
@@ -75,14 +85,30 @@ func (s *Server) newTenantProvisioner(c *iamComponents) *tenantProvisioner {
 		},
 		factors:          s.GetQRDBUserAuthFactorServicer,
 		certLoginFactors: c.certLoginFactors,
+		barrierPins:      s.tenantBarrierPins,
 		trustDomain:      s.config.IAM.SPIFFETrustDomain,
 		logger:           slog.Default(),
 	}
 }
 
+// tenantBarrierPins returns the pins the running node verifies tenant barrier
+// inits against. A node built with its seal that has no pins to offer is
+// refused: a tenant provisioned without its pin could never init its barrier.
+func (s *Server) tenantBarrierPins() (bootstrap.FirstAdminPinner, error) {
+	if svcs := s.qrdbNodeServices(); svcs != nil && svcs.BarrierInit != nil && svcs.BarrierInit.Anchors != nil {
+		return svcs.BarrierInit.Anchors, nil
+	}
+	if s.nodeSealEnabled {
+		return nil, provisionSeamUnavailable("tenant barrier pins")
+	}
+	return nil, nil
+}
+
 // Provision creates the tenant, its built-in roles and its first admin. In
-// cert mode the admin's CSR is signed and its SPKI thumbprint bound; in invite
-// mode the admin is created pending and a one-time invite is minted for it.
+// cert mode the admin's CSR is signed, its SPKI thumbprint bound, and its key
+// pinned as the signer of the tenant barrier's first init; in invite mode the
+// admin is created pending and a one-time invite is minted for it. An invited
+// admin has no key yet, so nothing is pinned.
 //
 // A failure after qrdb has provisioned is not rolled back: provisioning is
 // idempotent, so the caller re-runs it and gets the same admin back.
@@ -177,26 +203,47 @@ func (p *tenantProvisioner) enrollAdminCert(ctx context.Context, tenantID string
 // alone does not: the login resolver looks the certificate up as an mtls auth
 // factor. A freshly issued certificate is enrolled as that factor; if that
 // fails, the certificate is withheld and the admin the call created is
-// deleted, so the caller can simply retry. qrdb issues a certificate only for
+// deleted with its login factor, so the caller can simply retry. qrdb issues a certificate only for
 // an admin its own run created, so resp names that admin. A re-run issues
 // nothing and instead confirms the admin it found in place.
+//
+// The admin's key is pinned last, so a call that fails before it leaves no pin
+// of an admin that no longer exists.
 func (p *tenantProvisioner) finishCertEnrollment(ctx context.Context, certPEM []byte, resp *service.IAMProvisionTenantResponse) error {
 	if len(certPEM) == 0 {
 		return p.confirmExistingAdmin(ctx, resp)
 	}
-	err := p.enrollAdminCert(ctx, resp.TenantID, resp.AdminUserID, certPEM)
-	if err == nil {
+	var err error
+	if cause := p.enrollAdminCert(ctx, resp.TenantID, resp.AdminUserID, certPEM); cause != nil {
+		err = &TenantProvisionLoginFactorError{TenantID: resp.TenantID, AdminUserID: resp.AdminUserID, Cause: cause}
+	} else if err = p.pinBarrierAdmin(ctx, resp.TenantID, resp.AdminUserID, resp.AdminCertThumbprint); err == nil {
 		return nil
 	}
-	if rollbackErr := p.rollback(ctx, resp.TenantID, resp.AdminUserID); rollbackErr != nil {
+	if rollbackErr := p.rollbackEnrolled(ctx, resp.TenantID, resp.AdminUserID, certPEM); rollbackErr != nil {
 		return &TenantProvisionRollbackError{TenantID: resp.TenantID, AdminUserID: resp.AdminUserID, Cause: err, RollbackErr: rollbackErr}
 	}
-	return &TenantProvisionLoginFactorError{TenantID: resp.TenantID, AdminUserID: resp.AdminUserID, Cause: err}
+	return err
+}
+
+// pinBarrierAdmin pins thumbprint, the SPKI thumbprint of the admin's key, as
+// the signer of the first init of the tenant's barrier. The pin is written
+// once: the same key again succeeds, another key is refused.
+func (p *tenantProvisioner) pinBarrierAdmin(ctx context.Context, tenantID string, adminUserID uint64, thumbprint string) error {
+	pins, err := p.barrierPins()
+	if err != nil {
+		return err
+	}
+	if pins == nil {
+		return nil
+	}
+	if err := pins.PinFirstAdmin(ctx, clusterseal.TenantBarrier(tenantID), thumbprint); err != nil {
+		return &TenantProvisionBarrierPinError{TenantID: tenantID, AdminUserID: adminUserID, Cause: err}
+	}
+	return nil
 }
 
 // rollback deletes the admin a failed cert-mode call created, keyed by the id
-// the call's own create returned; its certificate binding and any factor go
-// with it. The tenant is never deleted. qrdb retires a deleted tenant id for
+// the call's own create returned; its certificate binding goes with it. The tenant is never deleted. qrdb retires a deleted tenant id for
 // good, so deleting it would refuse every retry, and the tenant may already
 // hold what a concurrent provision of the same id put there.
 //
@@ -209,10 +256,53 @@ func (p *tenantProvisioner) rollback(ctx context.Context, tenantID string, admin
 	return p.identity.DeleteUser(cleanupCtx, tenantID, adminUserID)
 }
 
+// rollbackEnrolled is rollback for an admin whose certificate may already be
+// enrolled as a login factor. Deleting an account does not delete its factors,
+// and a factor left behind keeps its certificate's key bound to the deleted
+// admin, so a retry with the same CSR would be refused. A factor that cannot be
+// deleted does not keep the account: both failures are reported.
+func (p *tenantProvisioner) rollbackEnrolled(ctx context.Context, tenantID string, adminUserID uint64, certPEM []byte) error {
+	return errors.Join(
+		p.deleteLoginFactor(ctx, tenantID, adminUserID, certPEM),
+		p.rollback(ctx, tenantID, adminUserID),
+	)
+}
+
+// deleteLoginFactor deletes the login factor of the admin's certificate, if the
+// admin has one. It is detached and bounded as rollback is.
+func (p *tenantProvisioner) deleteLoginFactor(ctx context.Context, tenantID string, adminUserID uint64, certPEM []byte) error {
+	cert, err := parseCertLoginPEM(certPEM)
+	if err != nil {
+		return err
+	}
+	factors := p.factors()
+	if factors == nil {
+		return provisionSeamUnavailable("auth-factor servicer")
+	}
+	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), provisionRollbackTimeout)
+	defer cancel()
+	tenantCtx := qrdbsdk.ContextWithTenant(cleanupCtx, tenantID)
+	factor, err := factors.LookupByCredentialKey(tenantCtx, qrdbsdk.AuthFactorMTLS, iam.MTLSCredentialKey(cert))
+	if errors.Is(err, qrdbsdk.ErrFactorNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if factor == nil || factor.UserID != adminUserID {
+		return nil
+	}
+	return factors.Delete(tenantCtx, factor.ID, true)
+}
+
 // confirmExistingAdmin fills in the admin a re-run found in place, which qrdb
 // resolves only in deferred mode, and refuses one holding no active login
 // factor. Such an admin is what a failed rollback leaves behind, and
 // reporting it as provisioned would hand back a tenant nobody can log in to.
+//
+// It then pins the key bound to that admin, never the one in the re-run's CSR,
+// which qrdb did not certify. That gives a tenant provisioned before its admin
+// was pinned the pin it lacks.
 func (p *tenantProvisioner) confirmExistingAdmin(ctx context.Context, resp *service.IAMProvisionTenantResponse) error {
 	admin, err := p.identity.GetUserByUsername(ctx, resp.TenantID, resp.AdminUsername)
 	if err != nil {
@@ -242,7 +332,14 @@ func (p *tenantProvisioner) confirmExistingAdmin(ctx context.Context, resp *serv
 	if !active {
 		return &TenantAdminLoginCredentialMissingError{TenantID: resp.TenantID, AdminUserID: admin.ID, AdminUsername: resp.AdminUsername}
 	}
-	return nil
+	thumbprint := admin.SPKIThumbprint()
+	if thumbprint == "" {
+		// An admin who joined by invite may log in without a certificate.
+		p.logger.WarnContext(ctx, "tenant admin has no certificate key to pin for the tenant barrier",
+			"tenant_id", resp.TenantID, "admin_user_id", admin.ID)
+		return nil
+	}
+	return p.pinBarrierAdmin(ctx, resp.TenantID, admin.ID, thumbprint)
 }
 
 // compensateFailedProvision deletes the admin a failed cert-mode call created.
@@ -313,11 +410,32 @@ func (p *tenantProvisioner) dependencies(mode service.IAMTenantAdminEnrollment, 
 	if p.certLoginFactors == nil {
 		return deps, provisionSeamUnavailable("certificate login factor enroller")
 	}
+	if _, err := p.barrierPins(); err != nil {
+		return deps, err
+	}
 	deps.Signer = signer
 	// qrdb names the admin's SPIFFE ID under it and refuses a cert-enrolled admin without it (bootstrap Dependencies.TrustDomain).
 	deps.TrustDomain = p.trustDomain
 	return deps, nil
 }
+
+// TenantProvisionBarrierPinError reports that the key of the tenant's admin
+// could not be pinned as the signer of the first init of the tenant's barrier.
+// An admin the call created was rolled back; one found in place was kept.
+type TenantProvisionBarrierPinError struct {
+	TenantID    string
+	AdminUserID uint64
+	Cause       error
+}
+
+// Error implements the error interface.
+func (e *TenantProvisionBarrierPinError) Error() string {
+	return "tenant provisioning: tenant " + e.TenantID + " admin " + strconv.FormatUint(e.AdminUserID, 10) +
+		" key was not pinned as the signer of the tenant barrier init (re-run with the same CSR to retry): " + e.Cause.Error()
+}
+
+// Unwrap exposes the cause for errors.Is / errors.As.
+func (e *TenantProvisionBarrierPinError) Unwrap() error { return e.Cause }
 
 // unavailable classifies a missing seam as ErrUnavailable.
 func provisionSeamUnavailable(seam string) error {
