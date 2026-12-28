@@ -177,9 +177,18 @@ func projectParityTransports(t *testing.T, svc service.ProjectService) map[strin
 }
 
 // parityCallTimeout only ends a call that hangs. It is long because a call that
-// checks a client secret derives a key, which takes seconds under the race
-// detector on a busy machine.
-const parityCallTimeout = time.Minute
+// checks a client secret derives a key, which took over 30 seconds under the
+// race detector on an overloaded machine.
+const parityCallTimeout = 3 * time.Minute
+
+// parityRESTConfig is the default REST configuration with parityCallTimeout as
+// the handler limit. The default limit of 30 seconds would end a slow call
+// before the client's own timeout does.
+func parityRESTConfig() *restapi.Config {
+	cfg := restapi.DefaultConfig()
+	cfg.RequestTimeout = parityCallTimeout
+	return cfg
+}
 
 // parityTransports builds one SDK transport per reachable transport over
 // facade: the production REST router, the gRPC services registerGRPC
@@ -198,7 +207,7 @@ func parityTransports(t *testing.T, facade service.QuicBaaS, registerGRPC func(g
 	}
 
 	// REST (and the QUIC wire, which is the same router over HTTP/3).
-	restSrv, err := restapi.NewServer(facade, restapi.DefaultConfig(), log)
+	restSrv, err := restapi.NewServer(facade, parityRESTConfig(), log)
 	require.NoError(t, err)
 	restHTTP := httptest.NewServer(parityTenantHandler(restSrv.GetRouter()))
 	t.Cleanup(restHTTP.Close)
