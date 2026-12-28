@@ -7,7 +7,9 @@ package buildgates
 // before the second one checks the survivors.
 
 import (
+	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -227,6 +229,138 @@ func TestClusterFailoverTargetReadsTheStateAsData(t *testing.T) {
 		if !strings.Contains(recipe, want) {
 			t.Errorf("%s recipe lacks %s", target, want)
 		}
+	}
+}
+
+// failoverFakeDocker logs its arguments and answers the compose calls of the
+// failover recipe. FAIL_STEP names the step that fails.
+const failoverFakeDocker = `#!/bin/bash
+printf '%s\n' "$*" >>"$FAKE_DOCKER_LOG"
+case " $* " in
+*" port "*) echo "0.0.0.0:32768" ;;
+*" ps "*) echo "fake ps output" ;;
+*" logs "*) echo "fake log of ${*: -1}" ;;
+*" up "*) [ "$FAIL_STEP" != up ] || exit 9 ;;
+*" stop "*) [ "$FAIL_STEP" != stop ] || exit 9 ;;
+esac
+`
+
+// failoverFakeGo answers the fixture generator and the two proof phases; the
+// formation phase records node 2 as the leader.
+const failoverFakeGo = `#!/bin/bash
+case "$*" in
+*OneBuildFormsAndServes*)
+	[ "$FAIL_STEP" != formation ] || exit 3
+	echo "DEPLOYMENT_PROOF_LEADER_NODE_ID=2" >"$QUICBAAS_DEPLOYMENT_PROOF_STATE"
+	;;
+*AfterLeaderStop*) [ "$FAIL_STEP" != survivors ] || exit 4 ;;
+esac
+`
+
+const failoverFakeWait = `#!/bin/bash
+[ "$FAIL_STEP" != unseal ] || exit 1
+`
+
+// TestClusterFailoverTargetPrintsNodeLogsOnFailure runs the failover recipe
+// with a fake docker and go, one failing step at a time: a failed proof prints
+// the container list and the last 200 log lines of each node before the
+// cleanup removes them, and exits with the code of the step that failed. A
+// proof that passes prints none.
+func TestClusterFailoverTargetPrintsNodeLogsOnFailure(t *testing.T) {
+	const passphrase = "WAIT_STACK_SEAL_PASSPHRASE="
+	out, err := exec.CommandContext(t.Context(), "make", "-n", "--no-print-directory", "-C", repoRoot,
+		"integration-test-cluster-failover", "DOCKER_COMPOSE=docker compose", "GOCMD=go").CombinedOutput()
+	if err != nil {
+		t.Fatalf("make -n integration-test-cluster-failover: %v\n%s", err, out)
+	}
+	recipe := string(out)
+	_, secret, ok := strings.Cut(recipe, passphrase)
+	if !ok {
+		t.Fatalf("the recipe does not set %s", passphrase)
+	}
+	secret, _, _ = strings.Cut(secret, " ")
+
+	for _, tc := range []struct {
+		failStep string
+		wantCode int
+	}{
+		{"up", 1},
+		{"unseal", 1},
+		{"formation", 3},
+		{"stop", 1},
+		{"survivors", 4},
+		{"none", 0},
+	} {
+		t.Run(tc.failStep, func(t *testing.T) {
+			binDir, workDir := t.TempDir(), t.TempDir()
+			dockerLog := filepath.Join(binDir, "docker.log")
+			script := filepath.Join(binDir, "recipe.sh")
+			if err := os.MkdirAll(filepath.Join(workDir, "test", "integration"), 0o755); err != nil {
+				t.Fatalf("create the work directory: %v", err)
+			}
+			for path, body := range map[string]string{
+				filepath.Join(binDir, "docker"):                                failoverFakeDocker,
+				filepath.Join(binDir, "go"):                                    failoverFakeGo,
+				filepath.Join(workDir, "test", "integration", "wait_stack.sh"): failoverFakeWait,
+				script: recipe,
+			} {
+				if err := os.WriteFile(path, []byte(body), 0o755); err != nil {
+					t.Fatalf("write %s: %v", path, err)
+				}
+			}
+
+			cmd := exec.CommandContext(t.Context(), "bash", script)
+			cmd.Dir = workDir
+			cmd.Env = []string{
+				"PATH=" + binDir + string(os.PathListSeparator) + os.Getenv("PATH"),
+				"HOME=" + binDir,
+				"FAKE_DOCKER_LOG=" + dockerLog,
+				"FAIL_STEP=" + tc.failStep,
+			}
+			output, err := cmd.CombinedOutput()
+			code := 0
+			var exit *exec.ExitError
+			if errors.As(err, &exit) {
+				code = exit.ExitCode()
+			} else if err != nil {
+				t.Fatalf("run the recipe: %v", err)
+			}
+			if code != tc.wantCode {
+				t.Errorf("exit code %d, want %d\n%s", code, tc.wantCode, output)
+			}
+			if strings.Contains(string(output), secret) {
+				t.Errorf("the recipe prints the seal passphrase")
+			}
+
+			raw, err := os.ReadFile(dockerLog)
+			if err != nil {
+				t.Fatalf("read the docker log: %v", err)
+			}
+			calls := string(raw)
+			up := strings.Index(calls, " up -d")
+			down := strings.LastIndex(calls, " down ")
+			if up < 0 || down < up {
+				t.Fatalf("the recipe does not clean up after the nodes start:\n%s", calls)
+			}
+			if tc.wantCode == 0 {
+				if strings.Contains(calls, " logs ") {
+					t.Errorf("a proof that passes prints node logs:\n%s", calls)
+				}
+				return
+			}
+			want := map[string]string{" ps -a\n": "fake ps output"}
+			for _, node := range clusterNodeServices[:3] {
+				want[" logs --no-color --tail=200 "+node+"\n"] = "fake log of " + node
+			}
+			for call, printed := range want {
+				if i := strings.Index(calls, call); i < up || i > down {
+					t.Errorf("docker compose%q does not run between up and the cleanup:\n%s", call, calls)
+				}
+				if !strings.Contains(string(output), printed) {
+					t.Errorf("the output lacks %q:\n%s", printed, output)
+				}
+			}
+		})
 	}
 }
 
