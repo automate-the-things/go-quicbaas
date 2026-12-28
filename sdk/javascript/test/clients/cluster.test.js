@@ -6,7 +6,7 @@
  */
 
 import { ClusterClient, ShardHealth } from '../../src/clients/cluster.js';
-import { ValidationError } from '../../src/errors/index.js';
+import { ServerError, ValidationError } from '../../src/errors/index.js';
 
 describe('ClusterClient', () => {
   let client;
@@ -215,7 +215,7 @@ describe('ClusterClient', () => {
 
   describe('addNode', () => {
     it('should add node to shard successfully', async () => {
-      mockTransport.post.mockResolvedValueOnce({});
+      mockTransport.post.mockResolvedValueOnce({ status: 'ok' });
 
       await client.addNode(1, 4, '192.0.2.4:5000');
 
@@ -314,6 +314,82 @@ describe('ClusterClient', () => {
     it('should throw ValidationError when nodeId is not positive', async () => {
       await expect(client.removeNode(1, 0)).rejects.toThrow(ValidationError);
       await expect(client.removeNode(1, -1)).rejects.toThrow(ValidationError);
+    });
+  });
+
+  describe('membership replies', () => {
+    const calls = [
+      ['addNode', () => client.addNode(1, 4, '192.0.2.4:5000')],
+      ['removeNode', () => client.removeNode(1, 4)],
+    ];
+
+    it.each(calls)('%s should resolve when the reply says ok', async (_name, call) => {
+      mockTransport.post.mockResolvedValueOnce({ status: 'ok' });
+      await expect(call()).resolves.toBeUndefined();
+    });
+
+    it.each(calls)('%s should throw ServerError for any other status', async (name, call) => {
+      mockTransport.post.mockResolvedValueOnce({ status: 'pending' });
+      const pending = await call().catch((err) => err);
+      expect(pending).toBeInstanceOf(ServerError);
+      expect(pending.message).toContain(name);
+      expect(pending.message).toContain('status pending');
+
+      mockTransport.post.mockResolvedValueOnce({ status: 'error', message: 'not the leader' });
+      await expect(call()).rejects.toThrow('not the leader');
+
+      mockTransport.post.mockResolvedValueOnce({ error: 'shard is not hosted' });
+      await expect(call()).rejects.toThrow('shard is not hosted');
+    });
+
+    it.each(calls)('%s should throw ServerError for a missing reply', async (_name, call) => {
+      for (const reply of [null, undefined, {}]) {
+        mockTransport.post.mockResolvedValueOnce(reply);
+        await expect(call()).rejects.toThrow(ServerError);
+      }
+    });
+  });
+
+  describe('ids above 2^53 - 1', () => {
+    const unsafeId = '9007199254740993'; // 2^53 + 1
+
+    it('should refuse a member id it cannot represent, and name it', async () => {
+      const shards = [{ shard_id: 1, replica_id: 1, leader_id: 1, nodes: { [unsafeId]: '192.0.2.1:7000' } }];
+
+      mockTransport.get.mockResolvedValueOnce({ shards });
+      const status = await client.clusterStatus().catch((err) => err);
+      expect(status).toBeInstanceOf(ServerError);
+      expect(status.message).toContain(unsafeId);
+
+      mockTransport.get.mockResolvedValueOnce({ shards });
+      await expect(client.getTopology()).rejects.toThrow(unsafeId);
+    });
+
+    it('should keep the largest exact member id', async () => {
+      const id = Number.MAX_SAFE_INTEGER;
+      mockTransport.get.mockResolvedValueOnce({ shards: [{ shard_id: 1, nodes: { [id]: '192.0.2.1:7000' } }] });
+      const result = await client.getTopology();
+      expect(result.shards[0].members).toEqual([{ replicaId: id, address: '192.0.2.1:7000' }]);
+    });
+
+    it('should refuse a numeric id the JSON parser already rounded', async () => {
+      const fields = ['shard_id', 'replica_id', 'leader_id'];
+      for (const field of fields) {
+        mockTransport.get.mockResolvedValueOnce(JSON.parse(`{"shards":[{"${field}":${unsafeId}}]}`));
+        await expect(client.getTopology()).rejects.toThrow(field);
+      }
+      mockTransport.get.mockResolvedValueOnce(JSON.parse(`{"shards":[{"peers":[{"replica_id":${unsafeId}}]}]}`));
+      await expect(client.getPeers()).rejects.toThrow('replica_id');
+      mockTransport.get.mockResolvedValueOnce(JSON.parse(`{"leader_id":${unsafeId}}`));
+      await expect(client.clusterStatus()).rejects.toThrow('leader_id');
+    });
+
+    it('should not send an id it cannot represent', async () => {
+      const id = Number(unsafeId);
+      await expect(client.addNode(1, id, '192.0.2.4:5000')).rejects.toThrow(ValidationError);
+      await expect(client.removeNode(1, id)).rejects.toThrow(ValidationError);
+      await expect(client.removeNode(id, 1)).rejects.toThrow(String(id));
+      expect(mockTransport.post).not.toHaveBeenCalled();
     });
   });
 

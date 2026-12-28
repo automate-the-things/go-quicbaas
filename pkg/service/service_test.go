@@ -1911,7 +1911,9 @@ func TestOperationsService_GetMigrationProgress_Success(t *testing.T) {
 	assert.Equal(t, "initiated", resp.Status)
 }
 
-func TestOperationsService_ReplaceNode_Success(t *testing.T) {
+// A node replacement changes no membership, so it is refused and leaves no job
+// that could read as progress.
+func TestOperationsService_ReplaceNode_NotImplemented(t *testing.T) {
 	mockRaft := &mockRaftNode{}
 	svc := createTestService(t, withMockRaftNode(mockRaft))
 	defer svc.Close()
@@ -1924,10 +1926,21 @@ func TestOperationsService_ReplaceNode_Success(t *testing.T) {
 	}
 
 	resp, err := svc.ReplaceNode(context.Background(), req)
-	require.NoError(t, err)
-	require.NotNil(t, resp)
-	assert.NotEmpty(t, resp.JobID)
-	assert.Equal(t, "initiated", resp.Status)
+	require.Error(t, err)
+	assert.Nil(t, resp)
+	var qbErr *dberrors.QBError
+	require.ErrorAs(t, err, &qbErr)
+	assert.Equal(t, dberrors.ErrNotImplemented, qbErr.Code)
+	assert.Contains(t, err.Error(), "membership was not changed")
+	assert.Contains(t, err.Error(), "add the new member")
+	assert.Contains(t, err.Error(), "then remove the old one")
+
+	impl, ok := svc.(*quicBaaS)
+	require.True(t, ok)
+	ops := impl.operationsService
+	ops.jobsMu.RLock()
+	defer ops.jobsMu.RUnlock()
+	assert.Empty(t, ops.jobs, "a refused replacement must not record a job")
 }
 
 func TestOperationsService_UpgradeNode_Success(t *testing.T) {

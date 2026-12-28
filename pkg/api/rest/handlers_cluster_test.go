@@ -339,9 +339,11 @@ func TestHandleReplaceNodeEmptyNodeIDTarget(t *testing.T) {
 
 // TestHandleReplaceNode proves the REST handler builds the service's
 // ReplaceNodeRequest from the URL and body, as the gRPC handler does, and
-// answers with the service's response.
+// answers the service's refusal with 501 and its code, never a success.
 func TestHandleReplaceNode(t *testing.T) {
 	t.Parallel()
+
+	refused := &errors.QBError{Code: errors.ErrNotImplemented, Op: "service.ReplaceNode"}
 
 	replace := func(t *testing.T, nodeID, body string) (*httptest.ResponseRecorder, *testutil.MockQuicBaaS, func()) {
 		t.Helper()
@@ -358,22 +360,24 @@ func TestHandleReplaceNode(t *testing.T) {
 		}
 	}
 
-	t.Run("success", func(t *testing.T) {
+	t.Run("refused", func(t *testing.T) {
 		w, mockService, run := replace(t, "3", `{"replacement_node_id": 7, "replacement_address": "192.0.2.7:5000"}`)
 		mockService.On("ReplaceNode", mock.Anything, &service.ReplaceNodeRequest{
 			ShardID:    shards.PlatformShardID,
 			OldNodeID:  3,
 			NewNodeID:  7,
 			NewAddress: "192.0.2.7:5000",
-		}).Return(&service.ReplaceNodeResponse{JobID: "job-1", Status: "replacing"}, nil).Once()
+		}).Return(nil, refused).Once()
 		run()
 
-		require.Equal(t, http.StatusOK, w.Code)
-		var resp ReplaceNodeResponse
+		require.Equal(t, http.StatusNotImplemented, w.Code)
+		var resp struct {
+			Code    string `json:"code"`
+			Success *bool  `json:"success"`
+		}
 		require.NoError(t, json.NewDecoder(w.Body).Decode(&resp))
-		assert.True(t, resp.Success)
-		assert.Equal(t, "replacing", resp.Message)
-		assert.Equal(t, []uint64{shards.PlatformShardID}, resp.AffectedShards)
+		assert.Equal(t, errors.ErrNotImplemented.String(), resp.Code)
+		assert.Nil(t, resp.Success, "a refusal carries no success field")
 		mockService.AssertExpectations(t)
 	})
 
@@ -386,10 +390,10 @@ func TestHandleReplaceNode(t *testing.T) {
 			NewNodeID:  7,
 			NewAddress: "192.0.2.7:5000",
 			Identity:   identity,
-		}).Return(&service.ReplaceNodeResponse{JobID: "job-2", Status: "replacing"}, nil).Once()
+		}).Return(nil, refused).Once()
 		run()
 
-		require.Equal(t, http.StatusOK, w.Code)
+		require.Equal(t, http.StatusNotImplemented, w.Code)
 		mockService.AssertExpectations(t)
 	})
 
@@ -433,15 +437,14 @@ func TestHandleReplaceNode_FullCoverage(t *testing.T) {
 		name           string
 		nodeID         string
 		body           string
-		resp           *service.ReplaceNodeResponse
 		err            error
 		callsService   bool
 		expectedStatus int
 	}{
 		{
-			name: "success", nodeID: "1", body: validBody, callsService: true,
-			resp:           &service.ReplaceNodeResponse{JobID: "job-1", Status: "replacing"},
-			expectedStatus: http.StatusOK,
+			name: "not implemented", nodeID: "1", body: validBody, callsService: true,
+			err:            &errors.QBError{Code: errors.ErrNotImplemented, Op: "service.ReplaceNode"},
+			expectedStatus: http.StatusNotImplemented,
 		},
 		{name: "invalid node ID", nodeID: "invalid", body: validBody, expectedStatus: http.StatusBadRequest},
 		{
@@ -470,7 +473,7 @@ func TestHandleReplaceNode_FullCoverage(t *testing.T) {
 			server, mockService, cleanup := setupMockServer(t)
 			defer cleanup()
 			if tt.callsService {
-				mockService.On("ReplaceNode", mock.Anything, mock.Anything).Return(tt.resp, tt.err).Once()
+				mockService.On("ReplaceNode", mock.Anything, mock.Anything).Return(nil, tt.err).Once()
 			}
 
 			req := httptest.NewRequest(http.MethodPut, "/api/v1/cluster/nodes/"+tt.nodeID+"/replace", strings.NewReader(tt.body))
