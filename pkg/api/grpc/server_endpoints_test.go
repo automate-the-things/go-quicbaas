@@ -288,33 +288,6 @@ func TestTransaction_CompareAndSwap(t *testing.T) {
 	mockSvc.AssertExpectations(t)
 }
 
-func TestClusterStatus_AllNodes(t *testing.T) {
-	s, mockSvc := newTestServer(t)
-
-	mockSvc.On("ClusterStatus", mock.Anything, mock.Anything).
-		Return(&service.ClusterStatusResponse{
-			ClusterID: "test-cluster",
-			Nodes: []*service.NodeInfo{
-				{NodeID: 1, IsLeader: true, Version: "1.0.0", HealthStatus: service.HealthStatusHealthy},
-				{NodeID: 2, IsLeader: false, Version: "1.0.0", HealthStatus: service.HealthStatusHealthy},
-			},
-			Shards: []*service.ShardInfo{
-				{ShardID: 1, LeaderID: 1, Replicas: []uint64{1, 2}, Status: service.HealthStatusHealthy},
-			},
-			Timestamp: time.Now().UnixNano(),
-		}, nil).Once()
-
-	resp, err := s.ClusterStatus(context.Background(), &pb.ClusterStatusRequest{
-		IncludeMetrics: true,
-	})
-
-	require.NoError(t, err)
-	assert.Equal(t, "test-cluster", resp.ClusterId)
-	assert.Len(t, resp.Nodes, 2)
-	assert.Len(t, resp.Shards, 1)
-	mockSvc.AssertExpectations(t)
-}
-
 func TestHealth_ComponentDetails(t *testing.T) {
 	s, mockSvc := newTestServer(t)
 

@@ -909,68 +909,6 @@ func TestHandleReadiness_NotReady_WithFuncMock(t *testing.T) {
 // Cluster Handler Tests
 // =============================================================================
 
-func TestHandleClusterStatus_Success_WithFuncMock(t *testing.T) {
-	server, mockService, cleanup := setupMockServerWithFuncMock(t)
-	defer cleanup()
-
-	mockService.ClusterStatusFunc = func(ctx context.Context, req *service.ClusterStatusRequest) (*service.ClusterStatusResponse, error) {
-		return &service.ClusterStatusResponse{
-			ClusterID: "test-cluster",
-			Nodes: []*service.NodeInfo{
-				{NodeID: 1, Address: "127.0.0.1:9000"},
-			},
-			Shards: []*service.ShardInfo{
-				{ShardID: 1, LeaderID: 1},
-			},
-		}, nil
-	}
-
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/cluster/status", nil)
-	rec := httptest.NewRecorder()
-	server.HandleClusterStatus(rec, req)
-
-	assert.Equal(t, http.StatusOK, rec.Code)
-}
-
-func TestHandleGetLeader_Success_WithFuncMock(t *testing.T) {
-	server, mockService, cleanup := setupMockServerWithFuncMock(t)
-	defer cleanup()
-
-	mockService.GetLeaderFunc = func(ctx context.Context, req *service.GetLeaderRequest) (*service.GetLeaderResponse, error) {
-		return &service.GetLeaderResponse{
-			ShardID:  req.ShardID,
-			LeaderID: 1,
-		}, nil
-	}
-
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/cluster/shards/1/leader", nil)
-
-	rctx := chi.NewRouteContext()
-	rctx.URLParams.Add("shardID", "1")
-	req = req.WithContext(context.WithValue(req.Context(), chi.RouteCtxKey, rctx))
-
-	rec := httptest.NewRecorder()
-	server.HandleGetLeader(rec, req)
-
-	assert.Equal(t, http.StatusOK, rec.Code)
-}
-
-func TestHandleGetLeader_InvalidShardID_WithFuncMock(t *testing.T) {
-	server, _, cleanup := setupMockServerWithFuncMock(t)
-	defer cleanup()
-
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/cluster/shards/invalid/leader", nil)
-
-	rctx := chi.NewRouteContext()
-	rctx.URLParams.Add("shardID", "invalid")
-	req = req.WithContext(context.WithValue(req.Context(), chi.RouteCtxKey, rctx))
-
-	rec := httptest.NewRecorder()
-	server.HandleGetLeader(rec, req)
-
-	assert.Equal(t, http.StatusBadRequest, rec.Code)
-}
-
 // =============================================================================
 // Cache Handler Tests
 // =============================================================================

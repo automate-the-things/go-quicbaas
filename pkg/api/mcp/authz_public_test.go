@@ -36,7 +36,7 @@ func TestIsPublicTool(t *testing.T) {
 		{"get tool is not public", "qrdb_get", false},
 		{"put tool is not public", "qrdb_put", false},
 		{"delete tool is not public", "qrdb_delete", false},
-		{"cluster_status is not public", "quicbaas_cluster_status", false},
+		{"replace_node is not public", "quicbaas_replace_node", false},
 		{"unregistered version tool is not public", "quicbaas_version", false},
 		{"unknown tool is not public", "unknown_tool", false},
 	}
