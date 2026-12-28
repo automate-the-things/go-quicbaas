@@ -268,6 +268,14 @@ func tenantCtx(ctx context.Context, m *serviceplane.Manifest) context.Context {
 // ---------------------------------------------------------------------------
 // identity
 
+// clock is now, or time.Now when now is nil.
+func clock(now func() time.Time) func() time.Time {
+	if now == nil {
+		return time.Now
+	}
+	return now
+}
+
 // Identity grants the workload identity, an X.509-SVID.
 type Identity struct {
 	CA      CA
@@ -297,11 +305,7 @@ func (g *Identity) Grant(ctx context.Context, m *serviceplane.Manifest, prior st
 		// the store, and revoke it below. The RBAC grant then rebinds the
 		// principal to the new key.
 		cert, err := storedSVID(tenantCtx(ctx, m), g.Secrets, m)
-		now := time.Now
-		if g.Now != nil {
-			now = g.Now
-		}
-		if err == nil && svidFresh(cert, held, now()) {
+		if err == nil && svidFresh(cert, held, clock(g.Now)()) {
 			return prior, nil
 		}
 	}
@@ -385,12 +389,8 @@ func (g *Certificate) Grant(ctx context.Context, m *serviceplane.Manifest, prior
 		// Keep the leaf while it is the stored one, for this name, and
 		// not yet due for renewal; otherwise issue its successor, which
 		// replaces its key and certificate in the store, and revoke it.
-		now := time.Now
-		if g.Now != nil {
-			now = g.Now
-		}
 		cert, err := storedCert(tctx, g.Secrets, tlsPath(m))
-		if err == nil && svidFresh(cert, prior, now()) && cert.Subject.CommonName == dns {
+		if err == nil && svidFresh(cert, prior, clock(g.Now)()) && cert.Subject.CommonName == dns {
 			return prior, nil
 		}
 	}
