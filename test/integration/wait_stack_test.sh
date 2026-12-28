@@ -68,7 +68,8 @@ EOF
 # The stub compose answers `exec -T NODE sh -c "nc -z localhost PORT"`,
 # `exec -T ollama ollama list` and `ps -q SERVICE`, and runs the curl stub for
 # `exec -T SERVICE curl ARGS...` as that service, its arguments recorded in
-# $STUB_EXECS. It answers no other command.
+# $STUB_EXECS. Before STUB_RUNNING_AT no container runs and every exec fails. It
+# answers no other command.
 cat >"$tmp/bin/compose" <<'EOF'
 #!/bin/sh
 while [ $# -gt 0 ] && [ "$1" != exec ] && [ "$1" != ps ]; do
@@ -77,6 +78,10 @@ done
 case $1 in
 exec)
 	"$(dirname "$0")/advance" "${STUB_PROBE_SECS:-0}" "${STUB_LIMIT:?compose exec ran without timeout}" || exit 124
+	if [ "$(cat "$STUB_CLOCK")" -lt "${STUB_RUNNING_AT:-0}" ]; then
+		echo "service \"$3\" is not running" >&2
+		exit 1
+	fi
 	if [ "$4" = curl ]; then
 		printf '%s\n' "$*" >>"$STUB_EXECS"
 		STUB_SERVICE=$3
@@ -531,6 +536,20 @@ STUB_CA_AT=3 run_gate unseal-services "$ca_path" 9 $nodes || status=$?
 grep -qF "test-node1=no-status(curl 77)" "$tmp/out" || fail "late CA: the wait line does not name curl's exit code for the missing CA"
 grep -qF 'ready after 3s' "$tmp/out" || fail "late CA: not ready at the second try"
 expect_inside "late CA"
+
+# The containers still start at the first try: the gate waits for them and then
+# unseals the nodes.
+barrier_states new sealed booted
+status=0
+# shellcheck disable=SC2086
+STUB_RUNNING_AT=3 run_gate unseal-services "$ca_path" 9 $nodes || status=$?
+[ "$status" = 0 ] || fail "starting containers: exit $status, want 0; output: $(tail -n 3 "$tmp/out")"
+grep -qF "test-node1=no-status(curl 1) test-node2=no-status(curl 1) test-node3=no-status(curl 1)" "$tmp/out" ||
+	fail "starting containers: the wait line does not name the containers that do not run yet"
+grep -qF "test-node1=initialize:200 test-node2=unseal:200 test-node3=unsealed(booted)" "$tmp/out" ||
+	fail "starting containers: the nodes were not unsealed once their containers ran"
+grep -qF 'ready after 6s' "$tmp/out" || fail "starting containers: not ready in the round after the unseal"
+expect_inside "starting containers"
 
 # A CA that never appears is a timeout, and no node is initialised or unsealed.
 barrier_states new sealed open
