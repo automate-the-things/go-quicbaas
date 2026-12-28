@@ -17,6 +17,7 @@ package rest
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -114,6 +115,77 @@ func TestListAuditEvents_TimeRangeReachesLogger(t *testing.T) {
 			require.Len(t, audit.filters, 1)
 			assert.Nil(t, audit.filters[0].StartTime)
 			assert.Nil(t, audit.filters[0].EndTime)
+		})
+	}
+}
+
+// TestListAuditEvents_UnreadablePageRefused proves a limit or offset that is
+// not a number, or is out of range, answers 400 naming the parameter, and that
+// the audit logger is not queried.
+func TestListAuditEvents_UnreadablePageRefused(t *testing.T) {
+	const (
+		limitMsg  = "limit must be a number from 1 to 1000"
+		offsetMsg = "offset must be a number of 0 or more"
+	)
+	tests := []struct {
+		name  string
+		param string
+		value string
+		want  string
+	}{
+		{"limit word", "limit", "many", limitMsg},
+		{"limit fraction", "limit", "10.5", limitMsg},
+		{"limit zero", "limit", "0", limitMsg},
+		{"limit negative", "limit", "-7", limitMsg},
+		{"limit above the maximum", "limit", "1001", limitMsg},
+		{"limit beyond an integer", "limit", "99999999999999999999", limitMsg},
+		{"offset word", "offset", "later", offsetMsg},
+		{"offset fraction", "offset", "2.5", offsetMsg},
+		{"offset negative", "offset", "-7", offsetMsg},
+		{"offset beyond an integer", "offset", "99999999999999999999", offsetMsg},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			w, audit := listAuditEventsWith(t, url.Values{tt.param: {tt.value}})
+			assert.Equal(t, http.StatusBadRequest, w.Code, "body: %s", w.Body.String())
+			var body IAMAPIError
+			require.NoError(t, json.Unmarshal(w.Body.Bytes(), &body))
+			assert.Equal(t, tt.want, body.ErrorDescription)
+			assert.Empty(t, audit.filters, "a refused query reached the audit logger")
+		})
+	}
+}
+
+// TestListAuditEvents_PageReachesLogger proves a page in range is passed on
+// and echoed, and that an absent or empty value keeps its default.
+func TestListAuditEvents_PageReachesLogger(t *testing.T) {
+	tests := []struct {
+		name       string
+		params     url.Values
+		wantLimit  int
+		wantOffset int
+	}{
+		{"absent", url.Values{}, 100, 0},
+		{"empty", url.Values{"limit": {""}, "offset": {""}}, 100, 0},
+		{"smallest limit", url.Values{"limit": {"1"}}, 1, 0},
+		{"largest limit", url.Values{"limit": {"1000"}}, 1000, 0},
+		{"zero offset", url.Values{"offset": {"0"}}, 100, 0},
+		{"limit and offset", url.Values{"limit": {"50"}, "offset": {"2000"}}, 50, 2000},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			w, audit := listAuditEventsWith(t, tt.params)
+			require.Equal(t, http.StatusOK, w.Code, "body: %s", w.Body.String())
+			require.Len(t, audit.filters, 1)
+			assert.Equal(t, tt.wantLimit, audit.filters[0].Limit)
+			assert.Equal(t, tt.wantOffset, audit.filters[0].Offset)
+			var body struct {
+				Limit  int `json:"limit"`
+				Offset int `json:"offset"`
+			}
+			require.NoError(t, json.Unmarshal(w.Body.Bytes(), &body))
+			assert.Equal(t, tt.wantLimit, body.Limit)
+			assert.Equal(t, tt.wantOffset, body.Offset)
 		})
 	}
 }
