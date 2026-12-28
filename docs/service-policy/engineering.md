@@ -221,3 +221,48 @@ name:
 
 Every path fails closed: a document that cannot be verified or validated
 decides nothing, and the decision it would have made is a deny.
+
+## 9. The `plugin-admission` kind
+
+A document says which plugin packages the platform admits. Its fields are
+those of the [capability grant](../plugin-capabilities/engineering.md) §7. A
+field left out takes the value of the built-in default, so `{}` is the
+built-in default. An unknown field, a `null`, an empty value and a name
+written twice are refused.
+
+| Field | Value | Left out |
+|---|---|---|
+| `publishers` | `classes` (`ours`, `verified`, `outside`), `certificates` and `roots` (one PEM certificate per entry). A package passes by its class or its certificate; one that is not ours must also chain to a listed root | `ours` only |
+| `transparency` | `required` or `optional`: the transparency-log entry | `required` |
+| `provenance` | `level`, 0 to 3; 0 admits a package without provenance | level 1 |
+| `sbom` | `required` or `optional` | `optional` |
+| `isolation` | The lowest class per publisher class: `container`, `vm` or `confidential-vm` | `container` |
+| `scope` | A list of `system` and `tenant` | both |
+| `tenancy` | `tenant`, or `shared` to allow both | `tenant` |
+| `ceiling` | `permissions` (`resource:action`), `devices` (paths below `/dev`), `mounts` (`path`, `mode` `ro` or `rw`) | no ceiling stated |
+| `egress` | `allow` (`host`, `port`), `privateRanges` (CIDR), `deny` (hosts). A host is a DNS name, or `*.` and one | none stated |
+| `inspection` | `mode` (`required` or `optional`), `bypass` (hosts) | none stated |
+| `conformance` | `results` (`release-pipeline`, `operator`), `suites` (versions, `v1.2.0`). A publisher's own result never counts | none stated |
+| `providers` | `class`, and `custody` `provider-envelope` for `secret-store`. `key-store`, `seal-strategy`, `verifier-format` and `storage` are refused | none stated |
+| `attestation` | `required` or `optional` | none stated |
+| `launchSet` | Plugin IDs | none stated |
+
+The evaluator (`pkg/policy/pluginadmission`) decides the first seven rows. The
+others are validated and kept in the signed document; it does not decide them.
+It decides on the facts of a verified package and verifies no signature.
+
+With no document written the built-in default decides: only a package of ours
+is admitted, with a transparency-log entry and provenance, at the isolation
+floor. A package is ours when its signature verified under a key of the
+build's anchor file, `pkg/policy/pluginadmission/anchor.pem`. No
+configuration and no document adds a key to it. It holds two keys while the
+release key changes. It holds none yet, so a build admits nothing by default.
+
+```json
+{
+  "publishers": {"classes": ["ours"]},
+  "provenance": {"level": 2},
+  "sbom": "required",
+  "isolation": {"ours": "vm"}
+}
+```
