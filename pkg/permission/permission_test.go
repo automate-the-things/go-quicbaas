@@ -694,3 +694,21 @@ func TestPolicyDocumentsGrants(t *testing.T) {
 		assert.Equalf(t, dutyOutsideSecurityOfficer, c.duty, "%s duty", tc.perm)
 	}
 }
+
+// TestWithheldFromTenantAdmin_NamesTheDeclaredExceptions pins which declared
+// permissions a host without Register keeps from Admin. A new cross-tenant
+// or Admin-less declaration joins the list by its declaration alone.
+func TestWithheldFromTenantAdmin_NamesTheDeclaredExceptions(t *testing.T) {
+	var withheld []qrdbsdk.Permission
+	for _, p := range All() {
+		if WithheldFromTenantAdmin(p) {
+			withheld = append(withheld, p)
+		}
+	}
+	assert.ElementsMatch(t, []qrdbsdk.Permission{
+		WorkerImageRead, WorkerImageRefresh, SharedStateManage,
+		AgentRuntimeSpawn, AgentRuntimePrompt, AgentRuntimeStatus, AgentRuntimeInfer,
+	}, withheld)
+	assert.False(t, WithheldFromTenantAdmin("embedding:embed"),
+		"a permission QuicBaaS does not declare is not withheld")
+}

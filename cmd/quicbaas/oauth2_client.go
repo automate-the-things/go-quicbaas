@@ -22,11 +22,13 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
+	"io"
 	"os"
 	"sort"
 	"strings"
 
 	"github.com/spf13/cobra"
+	"gopkg.in/yaml.v3"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/cli"
 	pkgerrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
@@ -163,7 +165,8 @@ secret can only be replaced with "oauth2 client rotate-secret".
 Examples:
   # Machine-to-machine client (client_credentials)
   quicbaas oauth2 client create --tenant acme --name "my-service" \
-    --grant-type client_credentials
+    --grant-type client_credentials \
+    --redirect-uri https://my-service.acme.com/callback
 
   # Web application (authorization code + refresh)
   quicbaas oauth2 client create --tenant acme --name "portal" \
@@ -173,15 +176,18 @@ Examples:
 
   # Register a self-signed mTLS client
   quicbaas oauth2 client register --tenant acme --name "gpu-agent" \
-    --auth-method self_signed_tls_client_auth --cert-pem /path/to/client.pem
+    --auth-method self_signed_tls_client_auth --cert-pem /path/to/client.pem \
+    --redirect-uri https://gpu-agent.acme.com/callback
 
   # Register a PKI mTLS client by thumbprint
   quicbaas oauth2 client register --tenant acme --name "fleet-agent" \
-    --auth-method tls_client_auth --cert-pem /path/to/client.pem
+    --auth-method tls_client_auth --cert-pem /path/to/client.pem \
+    --redirect-uri https://fleet-agent.acme.com/callback
 
   # Scope the client to a resource namespace
   quicbaas oauth2 client register --tenant acme --name "order-service" \
-    --resource-prefix "orders://" --scope read --scope write`,
+    --resource-prefix "orders://" --scope read --scope write \
+    --redirect-uri https://order-service.acme.com/callback`,
 		RunE: runOAuth2ClientRegisterCommand,
 	}
 
@@ -208,7 +214,7 @@ func addOAuth2ClientMetadataFlags(cmd *cobra.Command) {
 	// to client_credentials, while update treats it as "leave unchanged". A
 	// cobra-level default would make those two meanings indistinguishable.
 	cmd.Flags().StringArrayVar(&oauth2ClientGrantTypes, "grant-type", nil,
-		"Allowed OAuth2 grant type (repeatable, default client_credentials): "+
+		"Allowed OAuth2 grant type (repeatable; when omitted, register uses client_credentials and update leaves the stored list): "+
 			strings.Join(oauth2GrantTypeNames(), ", "))
 	cmd.Flags().StringArrayVar(&oauth2ClientRedirectURIs, "redirect-uri", nil,
 		"Allowed redirect URI (repeatable; required for authorization_code clients)")
@@ -230,6 +236,12 @@ func runOAuth2ClientRegisterCommand(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
+	// Refuse an unknown --output before the server is asked to change anything
+	format, err := cli.ParseOutputFormat(iamOutputFormat)
+	if err != nil {
+		return err
+	}
+
 	iamClient, err := createIAMClient()
 	if err != nil {
 		return err
@@ -243,38 +255,30 @@ func runOAuth2ClientRegisterCommand(cmd *cobra.Command, args []string) error {
 		return formatError(err)
 	}
 
-	format, err := cli.ParseOutputFormat(iamOutputFormat)
-	if err != nil {
+	if done, err := writeClientStructured(app, format, os.Stdout); done || err != nil {
 		return err
 	}
 
-	switch format {
-	case cli.OutputFormatJSON:
-		enc := json.NewEncoder(os.Stdout)
-		enc.SetIndent("", "  ")
-		return enc.Encode(app)
-	default:
-		fmt.Println("OAuth2 client registered successfully:")
-		fmt.Printf("  Client ID: %s\n", app.ClientID)
-		fmt.Printf("  Auth Method: %s\n", authMethod)
-		fmt.Printf("  Tenant: %s\n", app.TenantID)
-		if len(app.GrantTypes) > 0 {
-			fmt.Printf("  Grant Types: %s\n", strings.Join(grantTypeNames(app.GrantTypes), ", "))
-		}
-		if len(app.RedirectURIs) > 0 {
-			fmt.Printf("  Redirect URIs: %s\n", strings.Join(app.RedirectURIs, ", "))
-		}
-		if app.ResourcePrefix != "" {
-			fmt.Printf("  Resource Prefix: %s\n", app.ResourcePrefix)
-		}
-		if len(app.Scopes) > 0 {
-			fmt.Printf("  Scopes: %s\n", strings.Join(app.Scopes, ", "))
-		}
-		if app.MTLSCertThumbprint != "" {
-			fmt.Printf("  Cert Thumbprint (SHA-256): %s\n", app.MTLSCertThumbprint)
-		}
-		printOAuth2ClientSecret(app.ClientSecret)
+	fmt.Println("OAuth2 client registered successfully:")
+	fmt.Printf("  Client ID: %s\n", app.ClientID)
+	fmt.Printf("  Auth Method: %s\n", authMethod)
+	fmt.Printf("  Tenant: %s\n", app.TenantID)
+	if len(app.GrantTypes) > 0 {
+		fmt.Printf("  Grant Types: %s\n", strings.Join(grantTypeNames(app.GrantTypes), ", "))
 	}
+	if len(app.RedirectURIs) > 0 {
+		fmt.Printf("  Redirect URIs: %s\n", strings.Join(app.RedirectURIs, ", "))
+	}
+	if app.ResourcePrefix != "" {
+		fmt.Printf("  Resource Prefix: %s\n", app.ResourcePrefix)
+	}
+	if len(app.Scopes) > 0 {
+		fmt.Printf("  Scopes: %s\n", strings.Join(app.Scopes, ", "))
+	}
+	if app.MTLSCertThumbprint != "" {
+		fmt.Printf("  Cert Thumbprint (SHA-256): %s\n", app.MTLSCertThumbprint)
+	}
+	printOAuth2ClientSecret(app.ClientSecret)
 
 	return nil
 }
@@ -417,27 +421,24 @@ func runOAuth2ClientListCommand(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
-	switch format {
-	case cli.OutputFormatJSON:
-		enc := json.NewEncoder(os.Stdout)
-		enc.SetIndent("", "  ")
-		return enc.Encode(resp.Applications)
-	default:
-		if len(resp.Applications) == 0 {
-			fmt.Println("No OAuth2 clients found")
-			return nil
-		}
-		fmt.Printf("%-36s %-30s %-34s %s\n", "CLIENT ID", "NAME", "AUTH METHOD", "CREATED")
-		fmt.Println(strings.Repeat("-", 120))
-		for _, app := range resp.Applications {
-			fmt.Printf("%-36s %-30s %-34s %s\n",
-				app.ClientID,
-				app.Name,
-				app.TokenEndpointAuthMethod.String(),
-				app.CreatedAt.Format("2006-01-02 15:04"))
-		}
-		fmt.Printf("\nTotal: %d clients\n", len(resp.Applications))
+	if done, err := writeClientStructured(resp.Applications, format, os.Stdout); done || err != nil {
+		return err
 	}
+
+	if len(resp.Applications) == 0 {
+		fmt.Println("No OAuth2 clients found")
+		return nil
+	}
+	fmt.Printf("%-36s %-30s %-34s %s\n", "CLIENT ID", "NAME", "AUTH METHOD", "CREATED")
+	fmt.Println(strings.Repeat("-", 120))
+	for _, app := range resp.Applications {
+		fmt.Printf("%-36s %-30s %-34s %s\n",
+			app.ClientID,
+			app.Name,
+			app.TokenEndpointAuthMethod.String(),
+			app.CreatedAt.Format("2006-01-02 15:04"))
+	}
+	fmt.Printf("\nTotal: %d clients\n", len(resp.Applications))
 
 	return nil
 }
@@ -479,32 +480,29 @@ func runOAuth2ClientShowCommand(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
-	switch format {
-	case cli.OutputFormatJSON:
-		enc := json.NewEncoder(os.Stdout)
-		enc.SetIndent("", "  ")
-		return enc.Encode(app)
-	default:
-		fmt.Println("OAuth2 Client Details:")
-		fmt.Printf("  Client ID:   %s\n", app.ClientID)
-		fmt.Printf("  Name:        %s\n", app.Name)
-		fmt.Printf("  Tenant:      %s\n", app.TenantID)
-		fmt.Printf("  Auth Method: %s\n", app.TokenEndpointAuthMethod.String())
-		if app.MTLSCertThumbprint != "" {
-			fmt.Printf("  Cert Thumbprint (SHA-256): %s\n", app.MTLSCertThumbprint)
-		}
-		if app.MTLSSubjectDN != "" {
-			fmt.Printf("  Subject DN:  %s\n", app.MTLSSubjectDN)
-		}
-		if app.MTLSSANDNS != "" {
-			fmt.Printf("  SAN DNS:     %s\n", app.MTLSSANDNS)
-		}
-		if len(app.Scopes) > 0 {
-			fmt.Printf("  Scopes:      %s\n", strings.Join(app.Scopes, ", "))
-		}
-		fmt.Printf("  Created:     %s\n", app.CreatedAt.Format("2006-01-02 15:04:05"))
-		fmt.Printf("  Updated:     %s\n", app.UpdatedAt.Format("2006-01-02 15:04:05"))
+	if done, err := writeClientStructured(app, format, os.Stdout); done || err != nil {
+		return err
 	}
+
+	fmt.Println("OAuth2 Client Details:")
+	fmt.Printf("  Client ID:   %s\n", app.ClientID)
+	fmt.Printf("  Name:        %s\n", app.Name)
+	fmt.Printf("  Tenant:      %s\n", app.TenantID)
+	fmt.Printf("  Auth Method: %s\n", app.TokenEndpointAuthMethod.String())
+	if app.MTLSCertThumbprint != "" {
+		fmt.Printf("  Cert Thumbprint (SHA-256): %s\n", app.MTLSCertThumbprint)
+	}
+	if app.MTLSSubjectDN != "" {
+		fmt.Printf("  Subject DN:  %s\n", app.MTLSSubjectDN)
+	}
+	if app.MTLSSANDNS != "" {
+		fmt.Printf("  SAN DNS:     %s\n", app.MTLSSANDNS)
+	}
+	if len(app.Scopes) > 0 {
+		fmt.Printf("  Scopes:      %s\n", strings.Join(app.Scopes, ", "))
+	}
+	fmt.Printf("  Created:     %s\n", app.CreatedAt.Format("2006-01-02 15:04:05"))
+	fmt.Printf("  Updated:     %s\n", app.UpdatedAt.Format("2006-01-02 15:04:05"))
 
 	return nil
 }
@@ -643,6 +641,31 @@ func runOAuth2ClientPinCertCommand(cmd *cobra.Command, args []string) error {
 // Shared Output Helpers
 // =============================================================================
 
+// writeClientStructured writes v to w as JSON or YAML and reports whether it
+// did; any other format is left to the caller's text output. The YAML is built
+// from the JSON form because the SDK enums name themselves only in JSON, so
+// both formats carry the same keys and enum names.
+func writeClientStructured(v interface{}, format cli.OutputFormat, w io.Writer) (bool, error) {
+	switch format {
+	case cli.OutputFormatJSON:
+		enc := json.NewEncoder(w)
+		enc.SetIndent("", "  ")
+		return true, enc.Encode(v)
+	case cli.OutputFormatYAML:
+		data, err := json.Marshal(v)
+		if err != nil {
+			return true, err
+		}
+		var doc interface{}
+		if err := yaml.Unmarshal(data, &doc); err != nil {
+			return true, err
+		}
+		return true, yaml.NewEncoder(w).Encode(doc)
+	default:
+		return false, nil
+	}
+}
+
 // printOAuth2ClientSecret prints a freshly issued client secret exactly once,
 // with an unmissable warning. The server persists only a hash of the secret, so
 // this is the operator's single opportunity to capture it.
@@ -709,6 +732,12 @@ func runOAuth2ClientUpdateCommand(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
+	// Refuse an unknown --output before the server is asked to change anything
+	format, err := cli.ParseOutputFormat(iamOutputFormat)
+	if err != nil {
+		return err
+	}
+
 	iamClient, err := createIAMClient()
 	if err != nil {
 		return err
@@ -722,30 +751,22 @@ func runOAuth2ClientUpdateCommand(cmd *cobra.Command, args []string) error {
 		return formatError(err)
 	}
 
-	format, err := cli.ParseOutputFormat(iamOutputFormat)
-	if err != nil {
+	if done, err := writeClientStructured(app, format, os.Stdout); done || err != nil {
 		return err
 	}
 
-	switch format {
-	case cli.OutputFormatJSON:
-		enc := json.NewEncoder(os.Stdout)
-		enc.SetIndent("", "  ")
-		return enc.Encode(app)
-	default:
-		fmt.Printf("OAuth2 client '%s' updated successfully\n", app.ClientID)
-		if app.Name != "" {
-			fmt.Printf("  Name: %s\n", app.Name)
-		}
-		if len(app.GrantTypes) > 0 {
-			fmt.Printf("  Grant Types: %s\n", strings.Join(grantTypeNames(app.GrantTypes), ", "))
-		}
-		if len(app.RedirectURIs) > 0 {
-			fmt.Printf("  Redirect URIs: %s\n", strings.Join(app.RedirectURIs, ", "))
-		}
-		if app.ResourcePrefix != "" {
-			fmt.Printf("  Resource Prefix: %s\n", app.ResourcePrefix)
-		}
+	fmt.Printf("OAuth2 client '%s' updated successfully\n", app.ClientID)
+	if app.Name != "" {
+		fmt.Printf("  Name: %s\n", app.Name)
+	}
+	if len(app.GrantTypes) > 0 {
+		fmt.Printf("  Grant Types: %s\n", strings.Join(grantTypeNames(app.GrantTypes), ", "))
+	}
+	if len(app.RedirectURIs) > 0 {
+		fmt.Printf("  Redirect URIs: %s\n", strings.Join(app.RedirectURIs, ", "))
+	}
+	if app.ResourcePrefix != "" {
+		fmt.Printf("  Resource Prefix: %s\n", app.ResourcePrefix)
 	}
 
 	return nil
@@ -796,6 +817,12 @@ Examples:
 func runOAuth2ClientRotateSecretCommand(cmd *cobra.Command, args []string) error {
 	clientID := args[0]
 
+	// Refuse an unknown --output before the server is asked to change anything
+	format, err := cli.ParseOutputFormat(iamOutputFormat)
+	if err != nil {
+		return err
+	}
+
 	if !iamForce {
 		fmt.Printf("Rotating the secret for '%s' immediately invalidates the current one. Continue? (y/N): ", clientID)
 		var response string
@@ -822,21 +849,13 @@ func runOAuth2ClientRotateSecretCommand(cmd *cobra.Command, args []string) error
 		return formatError(err)
 	}
 
-	format, err := cli.ParseOutputFormat(iamOutputFormat)
-	if err != nil {
+	if done, err := writeClientStructured(resp, format, os.Stdout); done || err != nil {
 		return err
 	}
 
-	switch format {
-	case cli.OutputFormatJSON:
-		enc := json.NewEncoder(os.Stdout)
-		enc.SetIndent("", "  ")
-		return enc.Encode(resp)
-	default:
-		fmt.Println("OAuth2 client secret rotated:")
-		fmt.Printf("  Client ID: %s\n", resp.ClientID)
-		printOAuth2ClientSecret(resp.ClientSecret)
-	}
+	fmt.Println("OAuth2 client secret rotated:")
+	fmt.Printf("  Client ID: %s\n", resp.ClientID)
+	printOAuth2ClientSecret(resp.ClientSecret)
 
 	return nil
 }
