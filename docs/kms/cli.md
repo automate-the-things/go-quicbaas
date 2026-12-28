@@ -27,7 +27,7 @@ over the configured transport; the route and permission for each call are in
 | `key get` | `<key-name>` | `--version` (0 = current) |
 | `key list` | `[prefix]` | `--limit` (default 100) |
 | `key rotate` | `<key-name>` | `--grace-period` (e.g. `24h`), after which the old version is disabled |
-| `key delete` | `<key-name>` | `--force` (bypass deletion protection), `--purge` (no further effect). The key is destroyed at once; there is no recovery window. A key with deletion protection is refused and kept unless `--force` is given |
+| `key delete` | `<key-name>` | `--force` (delete a key whose deletion protection is not known), `--purge` (no further effect). The key is destroyed at once; there is no recovery window. A key with deletion protection is refused and kept, with `--force` too. A key without a protection record, such as one made by an earlier release, is refused and kept unless `--force` is given. A server without the KMS service keeps no records, so it needs `--force` for every key |
 | `key import` | `<key-name>` | `--algorithm`, `--material` (base64), `--description` |
 | `key enable` | `<key-name>` | `--version` (0 = all versions) |
 | `key disable` | `<key-name>` | `--version` (0 = all versions) |
