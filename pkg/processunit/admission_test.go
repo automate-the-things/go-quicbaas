@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"testing"
 
-	specs "github.com/opencontainers/runtime-spec/specs-go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -24,7 +23,7 @@ func TestAdmit_RefusesWiderAsk(t *testing.T) {
 		{"seccomp differs", func(t *Template) { t.Security.SeccompProfileDigest = testDigest512 }, "securityContext.seccompProfileDigest"},
 		{"seccomp digest is another profile's", func(t *Template) {
 			other := validPolicy()
-			other.SeccompProfile.DefaultAction = specs.ActAllow
+			other.SeccompProfile.DefaultAction = "SCMP_ACT_ALLOW"
 			t.Security.SeccompProfileDigest = other.SeccompProfileDigest()
 		}, "securityContext.seccompProfileDigest"},
 		{"uid differs", func(t *Template) { t.Security.RunAsUser = &other }, "securityContext.runAsUser"},

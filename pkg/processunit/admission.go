@@ -5,8 +5,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-
-	specs "github.com/opencontainers/runtime-spec/specs-go"
 )
 
 // Launch is an admitted process unit: what the supervisor starts. Its
@@ -19,7 +17,7 @@ type Launch struct {
 	Env                  map[string]string
 	WorkingDir           string
 	Capabilities         []string
-	SeccompProfile       *specs.LinuxSeccomp
+	SeccompProfile       *SeccompProfile
 	SeccompProfileDigest string
 	RunAsUser            int64
 	RunAsGroup           int64
@@ -109,7 +107,7 @@ func Admit(t *Template, p Policy) (*Launch, error) {
 
 // cloneSeccompProfile copies the profile so that a launch shares nothing
 // with the policy it came from.
-func cloneSeccompProfile(sp *specs.LinuxSeccomp) *specs.LinuxSeccomp {
+func cloneSeccompProfile(sp *SeccompProfile) *SeccompProfile {
 	c := *sp
 	c.DefaultErrnoRet = cloneUint(sp.DefaultErrnoRet)
 	c.Architectures = slices.Clone(sp.Architectures)
