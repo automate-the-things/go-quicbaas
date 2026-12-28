@@ -54,6 +54,10 @@ also fails a case whose curl command line carries the token.
   P. ci-template v1.64: unless CI_RUNNER_POOL is `balanced`, every event
      takes the hosted default with a ::notice and no call; under `balanced`
      A to M hold, and a merge_group event goes hosted by the #2427 refusal.
+  Q. ci-template v1.68: CI_QUEUE_RUNNER_LABEL replaces the pool label on a
+     merge_group run only, and #2427 keeps merge_group hosted here, so no
+     list takes it: a push to main (main-only lists included), a pull
+     request and a hosted selection are unchanged, with no notice or warning.
 
 Run: python3 -I software/templates/github-actions/testdata/runner-select-tests.py
 """
@@ -141,7 +145,7 @@ def jobs(*js, total=None):
 
 
 def run(resp, server="https://github.com", hs="10", c1="10", c2="10", event="push", head="", ref="refs/heads/main", private="false",
-        pool="balanced", ml="", mld=""):
+        pool="balanced", ml="", mld="", ql=None):
     with tempfile.TemporaryDirectory() as d:
         d = pathlib.Path(d)
         (d / "bin").mkdir()
@@ -163,6 +167,8 @@ def run(resp, server="https://github.com", hs="10", c1="10", c2="10", event="pus
             "PRIVATE": private, "WAIT_LIMIT": "600",
             "POOL": pool, "ML": ml, "MLD": mld,
         }
+        if ql is not None:
+            env["QL"] = ql
         p = subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", str(d / "step.sh")],
                            env=env, capture_output=True, text=True, timeout=60)
         outs = dict(l.split("=", 1) for l in (d / "out").read_text().splitlines() if "=" in l)
@@ -455,6 +461,42 @@ case("P6 POOL=balanced: a merge_group event goes hosted by the #2427 refusal, no
      event="merge_group", ref="refs/heads/gh-readonly-queue/main/pr-7-abc")
 case("P7 off github.com the forge labels hold whatever POOL is",
      [], HOSTED, HOSTED, ["not github.com"], [V164], calls=0, server="gitea", pool="")
+
+# Q. v1.68 (it replaces v1.67's append): CI_QUEUE_RUNNER_LABEL replaces the
+# pool label on a merge_group run only; a push to main never takes it, and
+# here #2427 keeps a merge_group run hosted, so no list ever takes it. A
+# push to main does not read it at all: no notice and no warning, even for
+# an invalid value; a pull request never takes it.
+V67 = "ci-template v1.67"
+V68 = "ci-template v1.68"
+QREF = "refs/heads/gh-readonly-queue/main/pr-1-0123456789abcdef0123456789abcdef01234567"
+QNONE = [V67, V68, "merge-queue"]
+case("Q1 push to main, CI_QUEUE_RUNNER_LABEL set: the pool lists, unchanged, no queue notice",
+     WIN, SELF, SELF_D, ["run on the Dells"], QNONE + ["::warning::"], ql="merge-queue")
+case("Q2 push to main, CI_QUEUE_RUNNER_LABEL unset: unchanged",
+     WIN, SELF, SELF_D, ["run on the Dells"], QNONE)
+case("Q3 push to main, CI_QUEUE_RUNNER_LABEL empty: unchanged",
+     WIN, SELF, SELF_D, ["run on the Dells"], QNONE, ql="")
+case("Q4 merge_group, label set: hosted by the #2427 refusal, no label",
+     WIN, HOSTED, HOSTED, ["a merge_group event", REFUSED], QNONE, calls=0,
+     event="merge_group", ref=QREF, ql="merge-queue")
+case("Q5 same-repository pull request, label set: never taken",
+     WIN, SELF, SELF_D, ["run on the Dells"], QNONE, event="pull_request", head="o/r",
+     ref="refs/pull/7/merge", ql="merge-queue")
+case("Q6 push to main, label set, hosted by the balance: hosted, no label",
+     pool(h=2, s1=5), HOSTED, HOSTED, [], QNONE, ql="merge-queue")
+case("Q7 push to main, label set, CI_RUNNER_POOL unset: hosted, no label",
+     WIN, HOSTED, HOSTED, [], QNONE, calls=0, pool="", ql="merge-queue")
+case("Q8 push to main with the main-only labels and the queue label: the main lists, unchanged (v1.67 appended it and no runner matched)",
+     WIN, '["self-hosted","linux","x64","main-a"]', '["self-hosted","linux","x64","main-b"]',
+     [MAIN_ONLY], QNONE, calls=0, ml="main-a", mld="main-b", ql="merge-queue")
+case("Q9 push to main, an invalid CI_QUEUE_RUNNER_LABEL: not read, no warning",
+     WIN, SELF, SELF_D, ["run on the Dells"], QNONE + ["::warning::"], ql='bad"x')
+case("Q10 a fork's pull request, label set: hosted, no label",
+     WIN, HOSTED, HOSTED, ["a fork"], QNONE, calls=0, event="pull_request", head="f/r",
+     ref="refs/pull/7/merge", ql="merge-queue")
+case("Q11 off github.com, label set: no selection, no label",
+     [], HOSTED, HOSTED, ["not github.com"], QNONE, calls=0, server="gitea", ql="merge-queue")
 
 print(f"{'ALL PASS' if not FAILS else f'{FAILS} FAILED'}")
 sys.exit(1 if FAILS else 0)

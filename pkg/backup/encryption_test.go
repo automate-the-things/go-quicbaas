@@ -15,6 +15,9 @@ package backup
 
 import (
 	"bytes"
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/fips140"
 	"errors"
 	"io"
 	"testing"
@@ -165,6 +168,57 @@ func TestEncryption_InsufficientNonce(t *testing.T) {
 	// Others fail on read
 	_, err = io.ReadAll(reader)
 	assert.Error(t, err)
+}
+
+// TestAES256GCM_WriterSealsAtCloseAndRoundTrips checks that the encrypting
+// writer writes nothing before Close, then writes nonce||ciphertext||tag,
+// and that the stream decrypts.
+func TestAES256GCM_WriterSealsAtCloseAndRoundTrips(t *testing.T) {
+	key := bytes.Repeat([]byte{0x5a}, 32)
+	plaintext := []byte("backup stream contents")
+	enc, err := NewAES256GCMEncryptor(key)
+	require.NoError(t, err)
+
+	var stream bytes.Buffer
+	w, err := enc.Encrypt(&stream)
+	require.NoError(t, err)
+	_, err = w.Write(plaintext)
+	require.NoError(t, err)
+	require.Zero(t, stream.Len(), "nothing is written before Close")
+	require.NoError(t, w.Close())
+	require.Len(t, stream.Bytes(), 12+len(plaintext)+16)
+
+	r, err := enc.Decrypt(bytes.NewReader(stream.Bytes()))
+	require.NoError(t, err)
+	got, err := io.ReadAll(r)
+	require.NoError(t, err)
+	require.NoError(t, r.Close())
+	require.Equal(t, plaintext, got)
+}
+
+// TestAES256GCM_DecryptsLegacyStream checks that a nonce||ciphertext||tag
+// stream sealed by the earlier cipher.NewGCM code path still decrypts.
+func TestAES256GCM_DecryptsLegacyStream(t *testing.T) {
+	if fips140.Enabled() {
+		t.Skip("cipher.NewGCM with a caller-chosen nonce is not available in FIPS 140-only mode")
+	}
+	key := bytes.Repeat([]byte{0x5a}, 32)
+	nonce := []byte{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12}
+	plaintext := []byte("backup stream contents")
+	block, err := aes.NewCipher(key)
+	require.NoError(t, err)
+	legacy, err := cipher.NewGCM(block)
+	require.NoError(t, err)
+	stream := append(append([]byte(nil), nonce...), legacy.Seal(nil, nonce, plaintext, nil)...)
+
+	enc, err := NewAES256GCMEncryptor(key)
+	require.NoError(t, err)
+	r, err := enc.Decrypt(bytes.NewReader(stream))
+	require.NoError(t, err)
+	got, err := io.ReadAll(r)
+	require.NoError(t, err)
+	require.NoError(t, r.Close())
+	require.Equal(t, plaintext, got)
 }
 
 func TestNoneEncryptor(t *testing.T) {

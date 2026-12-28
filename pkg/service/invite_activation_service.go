@@ -66,9 +66,7 @@ type InviteMetadata struct {
 
 // InviteActivation is the outcome of a successful activation.
 type InviteActivation struct {
-	// UserID is the activated user. It is zero when PIV activation
-	// succeeded but the consumed invite could no longer be resolved to read
-	// it back; the activation itself committed.
+	// UserID is the activated user.
 	UserID uint64
 
 	// Warning records a non-fatal irregularity behind an otherwise
@@ -299,26 +297,18 @@ func (s *inviteActivationService) ActivatePIV(ctx context.Context, tenantID, tok
 
 // pivInviteActivator is the part of *iam.PIVActivator that ActivatePIV uses.
 type pivInviteActivator interface {
-	Activate(ctx context.Context, tenantID, token string, certPEM []byte) error
+	ActivateUser(ctx context.Context, tenantID, token string, certPEM []byte) (uint64, error)
 }
 
 // activatePIV runs a PIV activation through activator and reports the
 // activated user's id.
 func (s *inviteActivationService) activatePIV(ctx context.Context, activator pivInviteActivator, tenantID, token string, certPEM []byte) (*InviteActivation, error) {
-	// Activation consumes the invite, after which it is no longer found, so
-	// the user id is read first. The read is only for the response: the
-	// activator stays the authority on whether the invite is usable, so a
-	// failed read leaves Activate to give its own answer.
-	var userID uint64
-	if inviteStore, storeErr := s.inviteStore(ctx); storeErr == nil {
-		if record, lookupErr := inviteStore.Lookup(ctx, tenantID, token); lookupErr == nil && record != nil {
-			userID = record.UserID
-		}
-	}
-
 	// PIVActivator resolves the invite before it parses the certificate and
-	// consumes it last, so the lookup, validation and redeem are its own.
-	if err := activator.Activate(ctx, tenantID, token, certPEM); err != nil {
+	// consumes it last, so the lookup, validation and redeem are its own. The
+	// user ID comes from the invite it resolved before consuming it: a
+	// consumed invite no longer resolves, so it cannot be read back here.
+	userID, err := activator.ActivateUser(ctx, tenantID, token, certPEM)
+	if err != nil {
 		return nil, err
 	}
 	return &InviteActivation{UserID: userID}, nil

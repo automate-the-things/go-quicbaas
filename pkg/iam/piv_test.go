@@ -1269,3 +1269,40 @@ func TestPIVActivator_UserNotPending(t *testing.T) {
 		t.Fatalf("expected ErrUserNotPending, got %v", err)
 	}
 }
+
+// TestPIVActivator_ActivateUserReportsInvitedUser covers the ID ActivateUser
+// returns: the invited user's on success, read from the invite it resolved
+// before consuming it, and zero on a refused activation, which writes nothing.
+func TestPIVActivator_ActivateUserReportsInvitedUser(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("success", func(t *testing.T) {
+		rt := newPIVRollbackTest(t, newMockUserStorage(), nil)
+		_, certPEM := rt.leaf(t)
+
+		userID, err := rt.act.ActivateUser(ctx, "t1", rt.token, certPEM)
+		if err != nil {
+			t.Fatalf("ActivateUser: %v", err)
+		}
+		if userID != 1 {
+			t.Errorf("user ID = %d, want the invited user 1", userID)
+		}
+		rt.assertInviteUsed(t, true)
+	})
+
+	t.Run("refused", func(t *testing.T) {
+		rt := newPIVRollbackTest(t, newMockUserStorage(), nil)
+		otherCA, otherKey := pivTestCA(t)
+		_, untrustedPEM := pivTestLeaf(t, otherCA, otherKey, true)
+
+		userID, err := rt.act.ActivateUser(ctx, "t1", rt.token, untrustedPEM)
+		if !errors.Is(err, ErrPIVCertRejected) {
+			t.Fatalf("ActivateUser: err = %v, want ErrPIVCertRejected", err)
+		}
+		if userID != 0 {
+			t.Errorf("user ID = %d, want 0 for a refused activation", userID)
+		}
+		rt.assertNotActivated(t)
+		rt.assertInviteUsed(t, false)
+	})
+}

@@ -298,9 +298,15 @@ func TestOnlyLintRunsForADocsOnlyPullRequest(t *testing.T) {
 		if nonGatingJobs[name] {
 			continue
 		}
-		if tiers[name] != "code" {
+		// Integration is the full tier (TestIntegrationRunsOnTheFullTierOnly);
+		// every other job here is gated as `code`.
+		want := "code"
+		if name == "integration" {
+			want = "full"
+		}
+		if tiers[name] != want {
 			t.Errorf("job %q skips on a docs-only pull request, so its check line "+
-				"in %s must be `code`, not %q", name, gateJobName, tiers[name])
+				"in %s must be `%s`, not %q", name, gateJobName, want, tiers[name])
 		}
 	}
 }
@@ -324,12 +330,20 @@ func TestLintBuildsTheToolchainImageAlone(t *testing.T) {
 	}
 }
 
-func TestIntegrationSkipsOnlyForADocsOnlyPullRequest(t *testing.T) {
+// TestIntegrationRunsOnTheFullTierOnly pins the integration job to the
+// ci-template's (v1.67) full tier: merge_group, a push to main and a dispatch
+// on main run it; a pull request runs it only when labelled ci:full, and a
+// docs-only pull request never. CI Gate checks it as `full`, so its skip
+// passes only when the full tier is not selected.
+func TestIntegrationRunsOnTheFullTierOnly(t *testing.T) {
 	_, jobs := ciJobs(t, readFile(t, ciWorkflowPath))
-	const cond = "if: ${{ !github.event.pull_request.draft && needs.preflight.outputs.verdict == 'run' && " + docsOnlySkip + " }}"
+	const cond = "if: ${{ (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/ci/deps-bump') && " + fullTierIf + " && " + docsOnlySkip + " }}"
 	if !strings.Contains(jobs["integration"], "\n    "+cond+"\n") {
-		t.Errorf("integration job lacks %q. It must skip for a docs-only pull "+
-			"request and run for every other change.", cond)
+		t.Errorf("integration job lacks %q. It runs on the full tier only: "+
+			"merge_group, a push or dispatch on main, and a pull request labelled ci:full.", cond)
+	}
+	if tier := gateChecks(jobs[gateJobName])["integration"]; tier != "full" {
+		t.Errorf("%s checks integration as %q, want full", gateJobName, tier)
 	}
 	needs := gateNeeds(t, jobs[gateJobName])
 	if missing([]string{"preflight"}, needs) != nil {
