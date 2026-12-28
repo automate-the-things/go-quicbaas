@@ -237,15 +237,10 @@ type IAMServiceClient interface {
 	// ListUserConsents mirrors REST GET /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/consents and takes its users:read grant.
 	ListUserConsents(ctx context.Context, in *ListUserConsentsRequest, opts ...grpc.CallOption) (*ConsentList, error)
 	// GDPR Data Export
-	// RequestExport declares tenants:create, the grant of REST
-	// POST /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/export, and is
-	// refused on every transport: it starts export generation in the
-	// background with no further check.
+	// RequestExport declares tenants:create and is refused on every transport:
+	// it starts export generation in the background with no further check.
 	RequestExport(ctx context.Context, in *RequestExportRequest, opts ...grpc.CallOption) (*DataExportRequest, error)
-	// GetExportStatus declares tenants:read, the grant of REST
-	// GET /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/export/{export_id},
-	// and is refused on every transport: its handler looks the export request
-	// up by ID with no tenant check.
+	// GetExportStatus mirrors REST GET /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/export/{export_id} and takes its tenants:read grant. The GDPR manager finds only records of the caller's tenant.
 	GetExportStatus(ctx context.Context, in *GetExportStatusRequest, opts ...grpc.CallOption) (*DataExportRequest, error)
 	// GenerateExport declares tenants:create, the grant that requests an
 	// export, and is refused on every transport: export generation is refused
@@ -254,19 +249,13 @@ type IAMServiceClient interface {
 	// GDPR Data Deletion
 	// RequestDeletion mirrors REST POST /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/deletion and takes its users:delete grant.
 	RequestDeletion(ctx context.Context, in *RequestDeletionRequest, opts ...grpc.CallOption) (*DataDeletionRequest, error)
-	// CancelDeletion declares users:delete, the grant of REST
-	// DELETE /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/deletion/{deletion_id},
-	// and is refused on every transport: its handler looks the deletion request
-	// up by ID with no tenant check.
+	// CancelDeletion mirrors REST DELETE /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/deletion/{deletion_id} and takes its users:delete grant. The GDPR manager finds only records of the caller's tenant.
 	CancelDeletion(ctx context.Context, in *CancelDeletionRequest, opts ...grpc.CallOption) (*CancelDeletionResponse, error)
 	// ProcessDeletion declares users:delete, the grant that requests a
 	// deletion, and is refused on every transport: erasure processing is
 	// refused everywhere.
 	ProcessDeletion(ctx context.Context, in *ProcessDeletionRequest, opts ...grpc.CallOption) (*DeletionSummary, error)
-	// GetDeletionStatus declares users:read, the grant of REST
-	// GET /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/deletion/{deletion_id},
-	// and is refused on every transport: its handler looks the deletion request
-	// up by ID with no tenant check.
+	// GetDeletionStatus mirrors REST GET /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/deletion/{deletion_id} and takes its users:read grant. The GDPR manager finds only records of the caller's tenant.
 	GetDeletionStatus(ctx context.Context, in *GetDeletionStatusRequest, opts ...grpc.CallOption) (*DataDeletionRequest, error)
 }
 
@@ -1070,15 +1059,10 @@ type IAMServiceServer interface {
 	// ListUserConsents mirrors REST GET /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/consents and takes its users:read grant.
 	ListUserConsents(context.Context, *ListUserConsentsRequest) (*ConsentList, error)
 	// GDPR Data Export
-	// RequestExport declares tenants:create, the grant of REST
-	// POST /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/export, and is
-	// refused on every transport: it starts export generation in the
-	// background with no further check.
+	// RequestExport declares tenants:create and is refused on every transport:
+	// it starts export generation in the background with no further check.
 	RequestExport(context.Context, *RequestExportRequest) (*DataExportRequest, error)
-	// GetExportStatus declares tenants:read, the grant of REST
-	// GET /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/export/{export_id},
-	// and is refused on every transport: its handler looks the export request
-	// up by ID with no tenant check.
+	// GetExportStatus mirrors REST GET /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/export/{export_id} and takes its tenants:read grant. The GDPR manager finds only records of the caller's tenant.
 	GetExportStatus(context.Context, *GetExportStatusRequest) (*DataExportRequest, error)
 	// GenerateExport declares tenants:create, the grant that requests an
 	// export, and is refused on every transport: export generation is refused
@@ -1087,19 +1071,13 @@ type IAMServiceServer interface {
 	// GDPR Data Deletion
 	// RequestDeletion mirrors REST POST /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/deletion and takes its users:delete grant.
 	RequestDeletion(context.Context, *RequestDeletionRequest) (*DataDeletionRequest, error)
-	// CancelDeletion declares users:delete, the grant of REST
-	// DELETE /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/deletion/{deletion_id},
-	// and is refused on every transport: its handler looks the deletion request
-	// up by ID with no tenant check.
+	// CancelDeletion mirrors REST DELETE /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/deletion/{deletion_id} and takes its users:delete grant. The GDPR manager finds only records of the caller's tenant.
 	CancelDeletion(context.Context, *CancelDeletionRequest) (*CancelDeletionResponse, error)
 	// ProcessDeletion declares users:delete, the grant that requests a
 	// deletion, and is refused on every transport: erasure processing is
 	// refused everywhere.
 	ProcessDeletion(context.Context, *ProcessDeletionRequest) (*DeletionSummary, error)
-	// GetDeletionStatus declares users:read, the grant of REST
-	// GET /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/deletion/{deletion_id},
-	// and is refused on every transport: its handler looks the deletion request
-	// up by ID with no tenant check.
+	// GetDeletionStatus mirrors REST GET /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/deletion/{deletion_id} and takes its users:read grant. The GDPR manager finds only records of the caller's tenant.
 	GetDeletionStatus(context.Context, *GetDeletionStatusRequest) (*DataDeletionRequest, error)
 }
 

@@ -22,6 +22,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **The daemon image starts a node from `/etc/quicbaas/config.yaml`.** The
+  default command of the released images (standard and FIPS) is now
+  `quicbaasd node --config /etc/quicbaas/config.yaml`; before, it was
+  `quicbaasd --config /data/config.yaml`. Mount the configuration file at the
+  new path: a file left in `/data` is no longer read. `/data` holds the node's
+  state alone and may start empty, with no `quicbaasd init`. `node` finds its
+  peers by multicast unless the command sets `--discovery`. A container that
+  sets its own command is unchanged (#3522).
+
 - **A binding must set its open-PR cap.** `ProjectBinding` gains the required
   `open_pr_cap`: the most non-draft open pull requests the repository may hold
   (SF-TR-01). It has no default. A bind without a positive value is refused on

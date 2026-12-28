@@ -33,11 +33,8 @@ var declaredRefusedIAMMethods = []string{
 	"/quicbaas.iam.v1.IAMService/EndImpersonation",
 	"/quicbaas.iam.v1.IAMService/GetActiveImpersonations",
 	"/quicbaas.iam.v1.IAMService/RequestExport",
-	"/quicbaas.iam.v1.IAMService/GetExportStatus",
 	"/quicbaas.iam.v1.IAMService/GenerateExport",
-	"/quicbaas.iam.v1.IAMService/CancelDeletion",
 	"/quicbaas.iam.v1.IAMService/ProcessDeletion",
-	"/quicbaas.iam.v1.IAMService/GetDeletionStatus",
 }
 
 // TestRegisterGRPC_EveryUnaryMethodDeclaresAPermissionOrIsPublic pins what
@@ -55,9 +52,10 @@ func TestRegisterGRPC_EveryUnaryMethodDeclaresAPermissionOrIsPublic(t *testing.T
 	}
 }
 
-// servedRoleMethods are the IAMService role methods, each served under the
-// grant its REST twin requires, which iam.proto declares.
-var servedRoleMethods = map[string]string{
+// servedIAMMethods are the IAMService role methods and the GDPR by-ID
+// methods, each served under the grant its REST twin requires, which
+// iam.proto declares.
+var servedIAMMethods = map[string]string{
 	"/quicbaas.iam.v1.IAMService/CreateRole": "tenants:create",
 	"/quicbaas.iam.v1.IAMService/GetRole":    "tenants:read",
 	"/quicbaas.iam.v1.IAMService/UpdateRole": "tenants:create",
@@ -65,14 +63,18 @@ var servedRoleMethods = map[string]string{
 	"/quicbaas.iam.v1.IAMService/ListRoles":  "tenants:read",
 	"/quicbaas.iam.v1.IAMService/AssignRole": "roles:assign",
 	"/quicbaas.iam.v1.IAMService/RevokeRole": "roles:unassign",
+
+	"/quicbaas.iam.v1.IAMService/GetExportStatus":   "tenants:read",
+	"/quicbaas.iam.v1.IAMService/CancelDeletion":    "users:delete",
+	"/quicbaas.iam.v1.IAMService/GetDeletionStatus": "users:read",
 }
 
-// TestAuthorizeRequestFields_ServesTheRoleMethods pins that each role method
+// TestAuthorizeRequestFields_ServesTheRESTTwinMethods pins that each method
 // declares its REST twin's grant and that the module adds no refusal after
 // that grant passed, so the derived gRPC, REST and MCP entry points serve it.
-func TestAuthorizeRequestFields_ServesTheRoleMethods(t *testing.T) {
+func TestAuthorizeRequestFields_ServesTheRESTTwinMethods(t *testing.T) {
 	m := &Module{}
-	for full, grant := range servedRoleMethods {
+	for full, grant := range servedIAMMethods {
 		perm, declared := authmw.LookupGRPCFromDescriptor(full)
 		assert.True(t, declared, "%s declares no permission", full)
 		assert.Equal(t, grant, fmt.Sprint(perm), "%s declares its REST twin's grant", full)
