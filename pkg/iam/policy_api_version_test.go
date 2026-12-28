@@ -42,6 +42,7 @@ func TestParsePolicyYAML_RefusesAnotherAPIVersion(t *testing.T) {
 		"abac.quicbaas.io/v1",
 		"v1",
 		PolicyYAMLAPIVersion + "beta1",
+		PolicyYAMLABACAPIVersion + "beta1",
 	} {
 		t.Run(apiVersion, func(t *testing.T) {
 			policy, err := ParsePolicyYAML(policyDocumentNamed(apiVersion), PolicyMetadata{Tenant: "t1"})
@@ -52,7 +53,8 @@ func TestParsePolicyYAML_RefusesAnotherAPIVersion(t *testing.T) {
 			require.True(t, errors.As(err, &versionErr), "error = %v", err)
 			assert.Equal(t, apiVersion, versionErr.APIVersion)
 			assert.True(t, errors.Is(err, ErrPolicyInvalid), "error = %v", err)
-			assert.Contains(t, err.Error(), PolicyYAMLAPIVersion, "the error must state the name it needs")
+			assert.Contains(t, err.Error(), PolicyYAMLAPIVersion, "the error must state the names it accepts")
+			assert.Contains(t, err.Error(), PolicyYAMLABACAPIVersion, "the error must state the names it accepts")
 		})
 	}
 }
@@ -66,9 +68,16 @@ func TestParsePolicyYAML_RefusesAnotherAPIVersionWithoutKind(t *testing.T) {
 }
 
 func TestParsePolicyYAML_AcceptsTheAPIVersion(t *testing.T) {
-	policy, err := ParsePolicyYAML(policyDocumentNamed(PolicyYAMLAPIVersion), PolicyMetadata{Tenant: "t1"})
+	want, err := ParsePolicyYAML(policyDocumentNamed(PolicyYAMLAPIVersion), PolicyMetadata{Tenant: "t1"})
 	require.NoError(t, err)
-	assert.Equal(t, PolicyYAMLAPIVersion, policy.APIVersion)
+	assert.Equal(t, PolicyYAMLAPIVersion, want.APIVersion)
+
+	// The abac name is kept, and nothing else in the policy differs.
+	got, err := ParsePolicyYAML(policyDocumentNamed(PolicyYAMLABACAPIVersion), PolicyMetadata{Tenant: "t1"})
+	require.NoError(t, err)
+	assert.Equal(t, PolicyYAMLABACAPIVersion, got.APIVersion)
+	want.APIVersion = PolicyYAMLABACAPIVersion
+	assert.Equal(t, want, got)
 }
 
 func TestParsePolicyYAML_GivesTheAPIVersionToABareSpec(t *testing.T) {
@@ -78,7 +87,11 @@ func TestParsePolicyYAML_GivesTheAPIVersionToABareSpec(t *testing.T) {
 }
 
 func TestCheckPolicyAPIVersion(t *testing.T) {
+	assert.Equal(t, "iam.quicbaas.automatethethings.com/v1", PolicyYAMLAPIVersion)
+	assert.Equal(t, "abac.quicbaas.automatethethings.com/v1", PolicyYAMLABACAPIVersion)
 	assert.NoError(t, CheckPolicyAPIVersion(PolicyYAMLAPIVersion))
+	assert.NoError(t, CheckPolicyAPIVersion(PolicyYAMLABACAPIVersion))
 	assert.NoError(t, CheckPolicyAPIVersion(""), "a document without a name is given it")
 	assert.Error(t, CheckPolicyAPIVersion("iam.quicbaas.io/v1"))
+	assert.Error(t, CheckPolicyAPIVersion("abac.quicbaas.io/v1"))
 }
