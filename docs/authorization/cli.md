@@ -1,31 +1,68 @@
 # Authorization — CLI
 
-> **Status: NORMATIVE** · Last verified: 2026-10-16
+> **Status: NORMATIVE** · Last verified: 2026-12-23
 > Every verb and flag, with runnable examples. Feature folder: `docs/authorization/`.
 
 Roles are managed with `quicbaas iam role`; there is no top-level
-`quicbaas role`. Every verb and flag is in [iam/cli.md](../iam/cli.md#role-management).
+`quicbaas role`. The full IAM command set is in
+[iam/cli.md](../iam/cli.md#role).
+
+## Roles
+
+Every role verb requires `--tenant`.
 
 | Task | Command |
 |------|---------|
-| Create a custom role | `quicbaas iam role create <id> --name <name> [--description <text>]` |
-| Show, update, delete, list | `quicbaas iam role get <id>`, `update <id>`, `delete <id>`, `list` |
-| Assign a role to a user | `quicbaas iam role assign <user-id> <role-id>` |
-| Remove a role from a user | `quicbaas iam role revoke <user-id> <role-id>` |
-| Converge built-in roles onto this build | `quicbaas iam role reconcile` |
+| Create a custom role | `quicbaas iam role create <id> --name <name> [--description <text>]` (`--name` is required) |
+| Show a role | `quicbaas iam role get <id>` |
+| Rename or redescribe a role | `quicbaas iam role update <id> [--name <name>] [--description <text>]` (at least one flag) |
+| Delete a role | `quicbaas iam role delete <id>` |
+| List roles | `quicbaas iam role list` |
+| Assign a role to a user | `quicbaas iam role assign <user-id> <role-id>`, or `--user <user-id> --role <role-id>` |
+| Remove a role from a user | `quicbaas iam role revoke <user-id> <role-id>`, or `--user <user-id> --role <role-id>` |
+| Converge built-in roles onto this build's definitions | `quicbaas iam role reconcile` |
 
-All take `--tenant` and the `iam` flags `--output` and `--yes`. The CLI has no
-verb to grant or revoke individual permissions on a role; ABAC rules are
-managed with `quicbaas iam policy` and tested with `quicbaas iam policy test`.
+```bash
+quicbaas iam role create team-lead --tenant acme-corp --name "Team Lead"
+quicbaas iam role assign user_abc123 team-lead --tenant acme-corp
+```
 
-Policy verbs (`cmd/quicbaas/iam_policy.go`): `apply`, `get`, `delete`, `list`,
-`validate`, `test`. The policy document is go-qrdb's ABAC schema; see
+The CLI has no verb to grant or revoke individual permissions on a role; ABAC
+rules are managed with `quicbaas iam policy`.
+
+## Policies
+
+| Task | Command |
+|------|---------|
+| Store a policy from a file | `quicbaas iam policy apply -f <file>` |
+| Replace a stored policy from a file | `quicbaas iam policy update -f <file>` |
+| Check a policy file without storing it | `quicbaas iam policy validate -f <file>` |
+| Show a policy | `quicbaas iam policy get <name> --tenant <tenant>` |
+| Delete a policy | `quicbaas iam policy delete <name> --tenant <tenant>` |
+| List policies | `quicbaas iam policy list --tenant <tenant>` |
+| Simulate a decision | `quicbaas iam policy test --tenant <tenant> --subject <json> --action <action> --resource <resource>` |
+
+`apply`, `validate` and `update` read the tenant from the document's `metadata.tenant`,
+and fail when it is missing. `apply` creates the policy; a name already stored
+for the tenant fails. The policy document is go-qrdb's ABAC schema; see
 [engineering.md](engineering.md).
+
+## Decision checks
+
+| Task | Command |
+|------|---------|
+| Ask the policy enforcement point for one decision | `quicbaas iam pep check --tenant <tenant> --subject <json> --action <action> --resource <resource> [--context <json>]` |
+| Ask for many decisions | `quicbaas iam pep check-batch --tenant <tenant> -f <requests.json>` |
+
+## Common flags
+
+The `iam` command group adds `--output` (`json`, `yaml` or `table`, default
+`table`) and `--yes` / `-y` (skip confirmation prompts) to every verb above.
 
 ## Permissions and roles
 
 Permissions are go-qrdb's `resource:action` strings, plus the families
 go-quicbaas contributes ([api.md](api.md#permissions-go-quicbaas-contributes-to-go-qrdb)).
 Built-in roles, their permissions and which may be modified are go-qrdb's; see
-[roles](../../../go-qrdb/docs/auth/roles.md) and
-[built-in roles](../../../go-qrdb/docs/identity-rbac/architecture.md#built-in-roles).
+[roles](https://github.com/automate-the-things/go-qrdb/blob/main/docs/auth/roles.md) and
+[built-in roles](https://github.com/automate-the-things/go-qrdb/blob/main/docs/identity-rbac/architecture.md#built-in-roles).

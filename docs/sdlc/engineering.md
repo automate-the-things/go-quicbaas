@@ -108,7 +108,7 @@ the work, and how its pull requests are judged. It is `sdlc.ProjectBinding`
 | `project_id` | The orchestration Project the binding attaches to | — |
 | `forge` | The repository and how the module reaches it | [below](#forge-fields) |
 | `strategy` | The registered SDLC the project follows; resolved fail-closed | [The SDLC strategy](architecture.md#the-sdlc-strategy) |
-| `worker` | The Agent or pool that writes the code; every Agent it resolves to declares the coding role | [Agents](../software-factory/agents.md) |
+| `worker` | The Agent or pool that writes the code; every Agent it resolves to declares the coding role | [Agents](../software-factory/engineering.md#agents) |
 | `worker_prompt_append` | Run-time prompt material after the worker's charter | below |
 | `verification` | Shell commands that must pass before review, run in the worker's checkout | [Verification](architecture.md#verification-judges-the-merge-result-not-the-branch-tree) |
 | `review`, `reviewer`, `reviewers` | The review gate, the default review seat and the alternate profiles | [Review](#review) |
@@ -117,7 +117,7 @@ the work, and how its pull requests are judged. It is `sdlc.ProjectBinding`
 | `ranking` | The project's contribution to task ordering | [Issue priority](architecture.md#issue-priority-blast-radius-shifted-by-priority-labels) |
 | `triage`, `triage_prompt_append`, `triage_may_close` | The triage Agent (empty takes `sdlc.triage_agent`, then the worker), its prompt material, and whether it may close an already-done issue | [Triage](#triage) |
 | `discovery` | `poll`, `webhook` or `both` (the default) | [Discovery modes](#discovery-modes--poll-webhook-both) |
-| `readiness` | What an issue must satisfy before it becomes a Task | [Admission and readiness](../software-factory/admission-and-readiness.md) |
+| `readiness` | What an issue must satisfy before it becomes a Task | [Admission and readiness](../software-factory/architecture.md#admission-and-readiness) |
 | `onboarding` | What provisioning writes to the forge and what conformance checks | [Onboarding a repository](architecture.md#onboarding-a-repository) |
 | `clustering` | Whether triage adopts related ready issues as one task; on by default | [Clustering](#clustering--related-ready-issues-become-one-task) |
 | `open_pr_cap` | Required, no default: the most non-draft open pull requests the repository may hold; a bind without a positive value is refused | [The open-PR cap](architecture.md#the-open-pr-cap) |
@@ -147,7 +147,7 @@ to every review that seat runs, so it follows the seat through a failover. The
 charter itself is never replaced. Each block is bounded at 64 KiB, and an
 oversized block is refused at bind time with `400` (`InvalidArgument`) naming
 the field. The rules for composing these blocks are in
-[Run-time prompt material](../software-factory/agents.md#run-time-prompt-material).
+[Run-time prompt material](../software-factory/engineering.md#run-time-prompt-material).
 
 ### `forge:` fields
 
@@ -573,7 +573,7 @@ The same map also refuses the removed
 | `sdlc.max_webhook_body` | `sdlc.webhook.max_body` |
 | `sdlc.stage_event_flush_timeout` | nothing; job events are the engine's own stream |
 | `sdlc.agent_config_dir` | `orchestration.agent_config_dir` — the ONE knob; the engine puts it on every session it spawns (`JobLifecyclePolicy.AgentConfigDir`) |
-| `sdlc.worktree_root`, `sdlc.companions` | nothing; the daemon does no clone, copy or worktree. The worker's container clones the project and the project's `context_repos` itself — see [Autonomous projects](../orchestration/autonomy-and-dispatch.md#autonomous-projects--the-switch-the-dispatcher-and-the-workers-workspace) |
+| `sdlc.worktree_root`, `sdlc.companions` | nothing; the daemon does no clone, copy or worktree. The worker's container clones the project and the project's `context_repos` itself — see [Autonomous projects](../orchestration/engineering.md#autonomous-projects) |
 
 The binding's retired `merge_train` setting is not refused: a stored binding or
 a client that still carries it is read without error, and the field is dropped
@@ -581,7 +581,7 @@ on the next write.
 
 ### The worker image
 
-The worker's [Agent](../software-factory/agents.md) names the container image the job's one worker
+The worker's [Agent](../software-factory/engineering.md#agents) names the container image the job's one worker
 session runs in. Naming one requires the sandbox for that project's workers.
 
 This repository builds one, and the daemon keeps it current by itself — see
@@ -680,7 +680,7 @@ targets are `make image-build`, `image-build-dev`, `image-build-fips`,
 `image-run`, `image-run-fips`, `image-stop` and `image-push`.
 
 The build mounts the empty `gomodauth` secret (see
-[private-modules.md](../testing/private-modules.md#private-modules-in-the-docker-test-builds)) and uses
+[private-modules.md](../testing/engineering.md#private-modules-in-the-docker-test-builds)) and uses
 `DEVCACHE_GOPROXY` when the caller sets it. Both images
 run with `GOPROXY=off`.
 
@@ -768,7 +768,7 @@ to the lead-driven `workflow` runner, and an `sdlc` job has no workflow.
 The daemon puts the `context_repos` list in the workspace spec it hands the container, and the runner clones
 each entry beside the project checkout, inside that container. The spec's
 shape and the checkout's obligations are in
-[Autonomous projects](../orchestration/autonomy-and-dispatch.md#autonomous-projects--the-switch-the-dispatcher-and-the-workers-workspace).
+[Autonomous projects](../orchestration/engineering.md#autonomous-projects).
 
 ## Review
 
@@ -1196,7 +1196,7 @@ Triage decides which open issues are ready to be worked and marks them. The
 
 The charter is `pkg/sdlc/prompts/triage.md`; `triage_prompt_append` adds a
 project's own text after it. How a job runner works is in
-[the job runners](../orchestration/job-runners.md).
+[the job runners](../orchestration/engineering.md#job-runners).
 
 ### The verdicts
 

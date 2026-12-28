@@ -827,7 +827,7 @@ SDK reports it as the retryable `rate_limited` code on both transports.
 }
 ```
 
-See [Rate Limiting Middleware](../security-hardening/api.md#rate-limiting-middleware).
+See [Rate Limiting Middleware](../security-hardening/api.md#rate-limiting).
 
 ## Examples
 
@@ -2308,12 +2308,12 @@ fmt.Printf("Tokens: %d, Results: %d\n", resp.Tokens, resp.ResultCount)
 
 ## QUIC API
 
-> **No component in this repository serves HTTP/3 today.** There is no QUIC
-> server, no `pkg/api/quic` package, no `--quic-port` on `quicbaasd` and no
-> `http3.Server` anywhere under `pkg/`. See the caveat in
+> **QUIC is REST over HTTP/3, on the REST port.** go-qrdb's REST server serves
+> it. This repository has no QUIC listener of its own: no `pkg/api/quic`
+> package and no `--quic-port` on `quicbaasd`. See
 > [architecture.md](architecture.md#quic-sdk-client-only).
 
-QUIC exists only on the client side, as the SDK transport
+In this repository QUIC exists only on the client side, as the SDK transport
 `sdk/go/transport/quic`. It is not a separate protocol: it has no binary wire
 format, no opcodes and no status-code table of its own. It speaks the REST
 dialect documented above over HTTP/3.

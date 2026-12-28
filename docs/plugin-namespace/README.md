@@ -1,13 +1,22 @@
 # Plugin namespace
 
-> **Status: NORMATIVE** · Scope: go-quicbaas · Last verified: 2026-12-19
-> Conflicts with this document are defects. Fix them here first.
+> **Status: NORMATIVE** · Last verified: 2026-12-23
+> Planned. Only the part under [On main](#on-main) exists. Plan: [3555](../plans/3555.md).
 
 ## Scope
 
 The names a plugin may use are reserved before any plugin exists, so no built-in route, package, tool, permission, storage name or key name can later be found inside them. A guard test holds the line in both directions.
 
+## On main
+
+- `pkg/pluginns` holds the reservation table (`Reservations`), derives a plugin's names from its id (`Derive`) and refuses a core name inside a reservation (`ReservedNameError`) and a plugin name outside its own (`OutsideNamespaceError`).
+- `pkg/server/module_host.go` applies it to host modules, and `pkg/serviceplane` refuses a tenant's manifest whose namespace begins `sys-` or `ext-`.
+- `make integration-test-plugin-namespace` runs its suite.
+- Not on main: reading the publisher from a package's signature, since there is no package.
+
 ## Acceptance
+
+This feature is done when all of the following hold.
 
 Built-in routes, gRPC packages, MCP tools, permissions, storage and key names never fall inside the reserved plugin namespaces, and a plugin's never fall outside its own; a guard test fails the build on either
 

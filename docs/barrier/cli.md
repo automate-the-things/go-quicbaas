@@ -112,7 +112,7 @@ text. `shamir` here takes one passphrase and seals no share to an officer.
 
 The split between officers is chosen on the server host, before the first start,
 with `quicbaasd init --barrier-strategy shamir --shares 5 --threshold 3`; see
-[the Shamir flow](../bootstrap/cli.md#shamir-the-ceremony-flow). The `barrier init-shamir`
+[the Shamir flow](../bootstrap/cli.md#shamir-flow). The `barrier init-shamir`
 verb was removed (#1830).
 
 ### unseal

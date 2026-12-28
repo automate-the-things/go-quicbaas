@@ -472,7 +472,7 @@ RUN --mount=type=secret,id=gomodauth \
 ```
 
 `make stage-gomodauth` creates that file, empty. See
-[private-modules.md](../testing/private-modules.md).
+[private-modules.md](../testing/engineering.md#private-modules-in-the-docker-test-builds).
 
 Two rules the test harness depends on:
 

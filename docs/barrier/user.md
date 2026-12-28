@@ -44,7 +44,7 @@ quicbaasd init --barrier-strategy shamir --shares 5 --threshold 3
 ```
 
 This records the split, and the server then starts sealed; see
-[the Shamir flow](../bootstrap/cli.md#shamir-the-ceremony-flow). The `barrier init-shamir`
+[the Shamir flow](../bootstrap/cli.md#shamir-flow). The `barrier init-shamir`
 verb was removed (#1830).
 
 ## Common tasks

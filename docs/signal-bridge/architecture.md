@@ -1,150 +1,72 @@
 # Signal Bridge — Architecture
 
-> **Status: NORMATIVE** · Last verified: 2026-08-19
+> **Status: NORMATIVE** · Last verified: 2026-12-23
 > Design, component boundaries and data flow. Feature folder: `docs/signal-bridge/`.
 
-## Design Principles
+Two separate parts use Signal. The `quicbaas signalbridge` command and
+`pkg/signal` compile only with the `quicbaas_signal` build tag; the package
+`pkg/signalbridge` has no build tag.
 
-The Signal integration follows QuicBaaS conventions: service-layer abstraction,
-typed errors, lock-free preference, and context-based tenant routing. A single
-`SignalService` instance serves all tenants without per-tenant goroutines or
-long-lived state.
+| Part | Package | Runs as |
+|---|---|---|
+| Orchestrator bot | `pkg/signalbridge`, `cmd/quicbaas/signalbridge.go` | `quicbaas signalbridge serve`, its own process |
+| Signal service | `pkg/signal` | A Go library. The server does not construct it and no transport exposes it |
 
-## Component Diagram
+## Orchestrator bot
 
-```
-    Request (with tenant in ctx)
-              |
-    +---------v-----------+
-    |   SignalService      |  Single instance, all tenants
-    |   (service.go)       |
-    +---------+-----------+
-              |
-              | getTenantStores(ctx)
-              |
-    +---------v-----------+
-    | iam.TenantFromContext|  Extract tenant ID
-    +---------+-----------+
-              |
-    +---------v-----------+
-    | qrdbtransport       |
-    | .WithTenant()       |  Wrap base KVClient with tenant prefix
-    +---------+-----------+
-              |
-    +---------v-----------+
-    |   KVAdapter          |  Bridge qrdb KVClient -> signal store.KVClient
-    |   (kv_adapter.go)    |
-    +---------+-----------+
-              |
-    +---------v-----------+
-    | go-signal Managers   |  AccountsManager, MessagesManager,
-    | (per-request scope)  |  KeysManager, ProfileStore
-    +---------------------+
+The bot is an ordinary client account on a go-signal server. It receives
+encrypted messages, turns them into orchestrator calls and sends the session
+events back as Signal messages.
+
+```mermaid
+graph LR
+    O[Signal user] <--> G[go-signal server]
+    G <--> B[signalbridge serve]
+    B <--> Q[QuicBaaS orchestrator service]
 ```
 
-## Single Instance, Context-Based Routing
+| Component | File | Responsibility |
+|---|---|---|
+| `HTTPTransport` | `http_transport.go` | REST and WebSocket client of the go-signal server |
+| `LibSignalAdapter` | `libsignal_adapter.go` | Encryption through go-libsignal; direct messages only |
+| `SignalClient` | `client.go` | Login, receive, send with retries, pre-key rotation |
+| `AuthBridge` | `auth_bridge.go` | Maps a sender to an operator and tenant |
+| `IntentParser` | `intent_parser.go` | Parses chat commands |
+| `SessionManager`, `FileStateStore` | `session_manager.go`, `state_store.go` | Conversations, attached sessions, delivery watermarks |
+| `EventTranslator` | `event_translator.go` | Session events to Signal messages |
+| `OrchestratorBot` | `bot.go` | Ties the parts together |
 
-`signalService` holds a single go-qrdb `KVClient` and an in-memory cache of
-tenant configurations (`map[string]*SignalTenantConfig`). There is no per-tenant
-service instance.
+State is one file, `state.json`, in the state directory: the account, the
+conversations and the last delivered event sequence of each. After a restart the
+bot subscribes again to each attached session from that sequence. Signal ratchet
+sessions are in memory only.
 
-On each request, `getTenantStores(ctx)`:
+## Signal service library
 
-1. Extracts the tenant ID from `ctx` via `iam.TenantFromContext`.
-2. Looks up the tenant configuration from the in-memory cache.
-3. Wraps the base KV client with `qrdbtransport.WithTenant(kvClient, tenantID)`,
-   which produces a `TenantKVClient` that prefixes all keys with the tenant
-   namespace.
-4. Wraps the tenant KV client in a `kvAdapter` to satisfy go-signal's
-   `store.KVClient` interface.
-5. Creates go-signal managers (`AccountsManager`, `MessagesManager`,
-   `KeysManager`, profile store) backed by the adapted client.
+One `SignalService` serves every tenant. For each call it:
 
-These managers are request-scoped -- they are created per call, not cached.
-This avoids cross-tenant state leaks and eliminates the need for per-tenant
-connection pooling.
+1. reads the tenant ID bound to the context (`tenantctx.Lookup`);
+2. finds the tenant's configuration in memory;
+3. builds a tenant-scoped store with `NewTenantKVAdapter`, which prefixes every
+   key with `{tenantID}/`;
+4. creates go-signal's account, message, key and profile managers on it.
 
-## KV Adapter Pattern
+The managers live for one call. The configuration map is loaded by `Start` and
+guarded by a `sync.RWMutex`.
 
-go-qrdb's `qrdbtransport.KVClient` and go-signal's `store.KVClient` have
-similar but incompatible interfaces. The differences:
+go-signal consumes a one-time pre-key with `DeleteIfPresent`. The adapter runs it
+as a go-qrdb transaction that deletes the key only if it exists, so two callers
+never get the same key. Without a transaction client the adapter returns
+`ErrNoTransactions`.
 
-| Operation | go-qrdb                          | go-signal                              |
-|-----------|----------------------------------|----------------------------------------|
-| `Put`     | Variadic options                 | Plain `(key, value)` params            |
-| `Get`     | Variadic options                 | Plain `(key)` params                   |
-| `Scan`    | Returns `map[string][]byte`      | Callback-based `fn(key, value) error`  |
+| Key | Content |
+|---|---|
+| `{tenantID}/signal/accounts/…` | Accounts and the phone number index |
+| `{tenantID}/signal/messages/…` | Message envelopes |
+| `{tenantID}/signal/keys/…` | Pre-key bundles |
+| `{tenantID}/signal/profiles/…` | Profiles |
+| `signal/tenants/{tenantID}/config` | Tenant configuration, outside the tenant prefix |
 
-`kvAdapter` (in `kv_adapter.go`) bridges these by:
-
-- Dropping variadic options on `Put`, `Get`, `Delete`, `List`, `Exists`.
-- Converting `Scan` from map-return to callback-based iteration.
-
-```go
-adapter := signal.NewKVAdapter(tenantKV)
-// adapter satisfies signalstore.KVClient
-```
-
-A compile-time interface check ensures the adapter stays in sync:
-
-```go
-var _ signalstore.KVClient = (*kvAdapter)(nil)
-```
-
-## Key Prefix Convention
-
-Within a tenant namespace (already prefixed by `TenantKVClient`), Signal data
-follows the go-signal key hierarchy:
-
-```
-signal/{domain}/{resource-type}/{identifier}
-```
-
-Concrete prefixes used by go-signal managers:
-
-| Prefix                   | Owner              |
-|--------------------------|--------------------|
-| `signal/accounts/`       | Account records    |
-| `signal/accounts/by-number/` | Phone number index |
-| `signal/messages/`       | Message envelopes  |
-| `signal/keys/`           | Pre-key bundles    |
-| `signal/profiles/`       | User profiles      |
-| `signal/fido2/`          | FIDO2 credentials  |
-
-Tenant configuration is stored outside the tenant namespace at the global
-level:
-
-```
-signal/tenants/{tenantID}/config
-```
-
-## Event Bridge
-
-`EventBridge` publishes Signal protocol events to QuicBaaS messaging channels,
-enabling real-time push to connected clients.
-
-| Channel Pattern                      | Event                        |
-|--------------------------------------|------------------------------|
-| `signal:messages:{accountUUID}`      | New message received         |
-| `signal:accounts:{eventType}`        | Account lifecycle (registered, deleted, updated) |
-
-The bridge wraps the `messaging.Service` interface and publishes structured
-JSON payloads. It is decoupled from `SignalService` and can be attached
-independently.
-
-## Tenant Configuration Lifecycle
-
-On startup, `SignalService.Start` loads all persisted tenant configurations
-from the KV store by listing keys under `signal/tenants/` and unmarshalling
-each into a `SignalTenantConfig`. These are cached in a `sync.RWMutex`-protected
-map for fast lookup during request processing.
-
-Provisioning and deprovisioning update both the KV store (for persistence
-across restarts) and the in-memory cache (for immediate effect).
-
-## Concurrency Model
-
-- The tenant config cache uses `sync.RWMutex` for read-heavy access patterns.
-- go-signal managers are created per-request, eliminating shared mutable state
-  across concurrent requests.
-- The underlying KV client handles its own concurrency via Raft consensus.
+`EventBridge` publishes to the messaging channels
+`signal:messages:{accountUUID}` and `signal:accounts:{eventType}`. The service
+does not call it; the embedding program does.

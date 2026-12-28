@@ -1,6 +1,6 @@
 # Projects — Architecture
 
-> **Status: NORMATIVE** · Last verified: 2026-10-11
+> **Status: NORMATIVE** · Last verified: 2026-12-23
 > The Project record: what it is, which components own it, how a project is
 > created and resolved, and the design choices behind its identity, naming,
 > parking, permission matrix and signing history. Conflicts with this
@@ -42,11 +42,11 @@ the task-source poller and task dispatcher (gated by `Autonomous`), job
 admission (`Quotas.MaxConcurrency`), the SDLC module (binding, workspace,
 publish), and the worker runtime (storage tier, context repositories, session
 rotation). Their mechanics are documented with them:
-[orchestration](../orchestration/), [SDLC](../sdlc/architecture.md),
-[agent fleet](../agent-fleet/architecture.md), and in the software factory's
-[autonomy and dispatch](../orchestration/autonomy-and-dispatch.md) and
-[storage tiers](../software-factory/storage-tiers.md), and in the accounts
-folder's [job admission](../accounts/architecture.md#the-lease) and
+[orchestration](../orchestration/),
+[autonomy and dispatch](../orchestration/engineering.md#autonomous-projects),
+[SDLC](../sdlc/architecture.md), [agent fleet](../agent-fleet/architecture.md),
+[storage tiers](../software-factory/architecture.md#workspace-storage-tiers),
+[job admission](../accounts/architecture.md#the-lease) and
 [cost enforcement](../accounts/architecture.md#spend-limits).
 
 ## Data flow
@@ -55,7 +55,7 @@ folder's [job admission](../accounts/architecture.md#the-lease) and
 
 ```
 transport ─▶ ProjectService.CreateProject
-               1. validateWorkspaceRequest      (managed vs path, credentials)
+               1. validateWorkspaceRequest      (managed or path, credentials)
                2. default_workflow              (registered in the tenant)
                3. default_lead_agent            (an agent or pool that exists)
                4. context_repos                 (ValidateContextRepos)
@@ -64,8 +64,9 @@ transport ─▶ ProjectService.CreateProject
                7. reference fields              (KMS keys, host_affinity, secret ref)
                8. mint ID (UUID v4)
                9. managed? → provision workspace dir, state = pending
+                  (ready at once when there is no repository to clone)
               10. ProjectStore.Create           (record, then name reservation)
-              11. managed? → background clone   (cloning → ready | failed)
+              11. repository? → background clone (cloning → ready | failed)
 ```
 
 Validation runs before anything is written, so a refused create leaves no
@@ -93,8 +94,10 @@ nothing changes.
 
 ### Delete
 
-Delete removes the record and its name reservation. A managed project's
-workspace directory is torn down with it.
+Delete removes the record and its name reservation. A managed project is
+marked as being deleted, then its workspace directory is torn down, then the
+record goes; an update that arrives after the mark is refused with
+`service.ProjectDeleteInProgressError`. A workspace the operator named is never touched.
 
 A project with an SDLC binding is refused with `ProjectBoundError`, before
 anything is torn down. Delete never cascades into offboarding: unbind first
@@ -106,7 +109,7 @@ or not the SDLC module is enabled. A node without a resolver has no binding
 store, so no binding can exist, and the delete goes ahead.
 
 The check and the delete are separate writes, so a delete **fences** the
-project first (go-quicbaas#1303). It writes a delete fence into the tenant's
+project first. It writes a delete fence into the tenant's
 SDLC store, beside the bindings, then checks for a binding, then tears down
 and deletes. One delete runs at a time: while another delete's live fence is
 held, a second delete is refused with `service.ProjectDeleteInProgressError`
@@ -301,7 +304,7 @@ cannot substitute an identity.
 A key rotation must not orphan the commits the old key signed: the factory
 never rewrites a pushed branch. `CommitSigning.Retired` is the project's
 **trusted signing history** — the public half of each earlier key and the
-moment it was retired. The publisher (`VerifySigned`, `pkg/sdlc/publish.go`)
+moment it was retired. The publisher (`pkg/sdlc/publish.go`)
 accepts a commit when git reports a good signature and the signer is
 
 - the current key, for any commit; or
@@ -327,8 +330,9 @@ against the project before it is ready is refused with
 without a provisioner, or one that cannot clone, refuses a managed create with
 `ProjectProvisioningUnavailableError`.
 
-Every transport's create request carries `workspace_managed` and
-`git_credential_secret_ref`.
+Every transport's create request carries `workspace_managed`,
+`git_credential_secret_ref` and `git_credential_username`, and every
+transport's read carries the provisioning state and error.
 
 ## Rejected alternatives
 

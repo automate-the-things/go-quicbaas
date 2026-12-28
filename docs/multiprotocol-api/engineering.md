@@ -460,21 +460,12 @@ func TestE2E_gRPC(t *testing.T) {
 - **Service Facade** - `pkg/service/quicbaas.go`
 - **Vector Service** - `pkg/service/vector.go`
 - **qrdb Client Provider** - `pkg/server/sharded_client.go`
-- **Storage Adapter** - `pkg/storage/qrdb/adapter.go`
-- **TimeSeries Adapter** - `pkg/storage/qrdb/timeseries_adapter.go`
-- **Vector Adapter** - `pkg/server/vector_adapter.go`
 
 ### API Integration
 - **gRPC Server** - `pkg/api/grpc/server.go`
 - **REST Server** - `pkg/api/rest/server.go`
 - **QUIC client transport** - `sdk/go/transport/quic/transport.go` (no server; see [architecture.md](architecture.md#quic-sdk-client-only))
 - **MCP Server** - `pkg/api/mcp/server.go`
-
----
-
-**Last Updated:** 2026-02-26
-**Version:** 0.4.0
-
 
 ---
 
@@ -762,7 +753,23 @@ QuicBaaS uses Go build tags for modular compilation. This allows you to customiz
 | `unix` | OFF | Unix socket server |
 | `otel` | OFF | OpenTelemetry tracing |
 | `l2_redis` | OFF | Redis L2 cache backend |
-| `fips` | OFF | FIPS 140-3 compliant cryptography |
+| `quicbaas_mqtt` | ON | MQTT 3.1.1 and 5.0 over WebSocket |
+| `quicbaas_amqp` | ON | AMQP 0-9-1 over WebSocket |
+| `quicbaas_stomp` | ON | STOMP 1.2 over WebSocket |
+| `quicbaas_signal` | OFF | Signal bridge (`pkg/signal`, `quicbaas signalbridge`); the Makefile sets it only in the test tag list |
+| `kubernetes` | OFF | CRI endpoint and Kubernetes adapters (`pkg/kubernetes`); `GO_BUILD_TAGS=kubernetes` adds it |
+| `gpu` | OFF | Leaves out the stub that refuses GPU vector indexes; also gates the GPU agent tests |
+| `desktop` | client only | Desktop GUI in the client binary; `make build-cli` always sets it (requires CGO) |
+| `production` | client only | Leaves out the mock helpers of `pkg/secrets`; `make build-cli` always sets it |
+| `qrdb_ts` | ON | go-qrdb's time series engine (paired with `timeseries`) |
+| `qrdb_vector` | ON | go-qrdb's vector engine (paired with `vector` and `rag`) |
+| `local` | always | Local filesystem storage backend |
+| `hashicorpmetrics` | always | Uses `hashicorp/go-metrics` instead of `armon/go-metrics` |
+| `containers_image_openpgp` | agent only | Agent container runtime: OpenPGP signature checks in Go instead of gpgme |
+| `exclude_graphdriver_btrfs` | agent only | Agent container runtime: no btrfs graph driver |
+
+FIPS 140-3 mode is not a build tag. `make build-fips` sets `GOFIPS140=latest`
+and adds no tag to the Makefile's `BUILD_TAGS`.
 
 #### KMS Backend Tags
 
@@ -795,6 +802,8 @@ QuicBaaS uses Go build tags for modular compilation. This allows you to customiz
 | `gcpstorage` | OFF | GCP Cloud Storage |
 | `azureblob` | OFF | Azure Blob Storage |
 | `minio` | OFF | MinIO object storage |
+| `glacier` | OFF | AWS Glacier archive target (not a backup store) |
+| `azurearchive` | OFF | Azure Archive target (not a backup store) |
 
 #### Test Tags
 
@@ -802,6 +811,20 @@ QuicBaaS uses Go build tags for modular compilation. This allows you to customiz
 |-----|-------------|
 | `integration` | Integration tests (run in Docker) |
 | `benchmark` | Performance benchmark tests |
+| `agents` | Agent orchestration end-to-end tests (with `integration`) |
+| `canary` | Memory-scrubbing check of the password field (Linux) |
+| `coverage` | `quicbaasd` writes its coverage profile to `GOCOVERDIR` |
+| `deployment_proof` | Three-node deployment test (with `integration`) |
+| `docker_host` | Tests of the Docker helpers; they need the Docker CLI |
+| `fleet_runtime` | Fleet agent runtime tests (with `integration`) |
+| `grpc` | Two cluster tests need it (with `integration`, `rest` and `quic`); it does not gate the gRPC server |
+| `ollama` | Tests that use an Ollama server (with `integration`) |
+| `openvino_live` | Tests against a live OpenVINO server |
+| `persistent` | Persistent agent session tests (with `integration` and `rag`) |
+| `scheduler_proof` | Leader-only scheduler tests on three nodes (with `integration`) |
+| `swtpm` | TPM tests of `pkg/server` against an swtpm emulator |
+| `tpm2` | TPM2 seal round trip against an swtpm emulator (with `integration`) |
+| `tpm_simulator` | TPM tests with the in-process simulator (requires CGO) |
 
 ### IAM Is Always Compiled
 
@@ -864,7 +887,7 @@ go build -tags "raft vector rag rest quic mcp codec_json" ./cmd/quicbaas
 go build -tags "raft vector rag rest quic mcp awskms gcpkms azurekv" ./cmd/quicbaas
 
 # With FIPS mode
-GOFIPS140=latest go build -tags "fips raft rest quic mcp codec_json" ./cmd/quicbaas
+GOFIPS140=latest go build -tags "raft rest quic mcp codec_json" ./cmd/quicbaas
 ```
 
 ### Build Profiles Matrix
@@ -984,8 +1007,9 @@ go test -tags=timeseries ./cmd/quicbaas/... -run TimeSeries
 # Run integration tests (requires Docker)
 make integration-test
 
-# Run benchmarks
-make bench-cmd
+# Run the benchmarks of ./pkg, ./cmd and ./internal
+# (BENCHTIME sets the time per benchmark; the default is 100ms)
+make benchmark
 ```
 
 ## Interop claims audit

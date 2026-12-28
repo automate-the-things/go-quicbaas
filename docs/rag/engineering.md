@@ -18,7 +18,7 @@ These keys change what a caller gets:
 | `rag.enabled` | | Use `rag.embedding` for the [embedding service](../embeddings/engineering.md) |
 | `rag.embedding.*` | `QUICBAAS_RAG_EMBEDDING_API_URL`, `--rag-embedding-api-url` for `api_url` | Provider of the embedding service |
 | `rag.ingest_root` | `QUICBAAS_RAG_INGEST_ROOT` | The folder that the MCP index tools may read. Empty refuses them. It works also when `rag.enabled` is false |
-| `ollama.*` | | [The Ollama service](../ollama/engineering.md#configuration-options) that embeds questions |
+| `ollama.*` | | [The Ollama service](../ollama/engineering.md#configuration) that embeds questions |
 
 An empty `rag.embedding.api_url` gives the provider's own address:
 

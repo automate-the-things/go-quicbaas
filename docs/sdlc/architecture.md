@@ -24,7 +24,7 @@ What it does own is the **shape** of an issue-driven job: the `sdlc`
 through one branch with one worker session. A delivery pipeline is not a
 Workflow — a Workflow is a lead agent decomposing work into a DAG — and the
 seam that makes that distinction real is
-[job-runners.md](../orchestration/job-runners.md).
+[job-runners.md](../orchestration/engineering.md#job-runners).
 
 The module registers one task source, two validators, four job runners (`sdlc`,
 `review`, `triage` and `preflight`) and one conclusion observer.
@@ -42,7 +42,7 @@ Where the rest of the module is documented:
 | Epic pull requests and the open-PR cap | [Epic pull requests](#epic-pull-requests-and-the-open-pr-cap) |
 | How a red check is classified before a round is spent | [CI-failure classification](#ci-failure-classification) |
 | The prompts the worker and the reviewer are given | [Prompt sets](../software-factory/engineering.md#prompt-sets) |
-| The agents and pools a binding's `worker` and `triage` name | [Agents](../software-factory/agents.md) |
+| The agents and pools a binding's `worker` and `triage` name | [Agents](../software-factory/engineering.md#agents) |
 | The engine's Project → Task → Job → Session model | [../orchestration/](../orchestration/) |
 
 ## Design rationale and rejected alternatives
@@ -62,7 +62,7 @@ is the index of what was chosen and what was turned down.
 | A `Strategy` owns branching, merging and follow-ups as one decision ([the SDLC strategy](#the-sdlc-strategy)) | Choosing branching and merging separately | It permits combinations no SDLC describes, such as gitflow branches with squash merges |
 | Strategy and forge registration are fail-closed ([the SDLC strategy](#the-sdlc-strategy)) | Falling back to a default | A project run under a strategy it did not choose pushes to the wrong ref, and retrying cannot undo it |
 | The reviewer is decided on the binding ([engineering.md](engineering.md#who-reviews--project-configuration-never-a-label)) | Routing review by forge label | A label is mutable, forgeable display state |
-| The binding names agents and pools (`orchestration.AgentRef`) for `worker` and `triage` ([Agents](../software-factory/agents.md)) | Backend, model and image fields on the binding itself | One fleet record serves every project; those keys are refused, not ignored ([engineering.md](engineering.md#configuration)) |
+| The binding names agents and pools (`orchestration.AgentRef`) for `worker` and `triage` ([Agents](../software-factory/engineering.md#agents)) | Backend, model and image fields on the binding itself | One fleet record serves every project; those keys are refused, not ignored ([engineering.md](engineering.md#configuration)) |
 | The binding stores secret references ([engineering.md](engineering.md#invariants)) | Secret values on the record | The values stay in the tenant's secret store, and `Bind` proves each reference resolves before writing |
 | Onboarding is idempotent provisioning plus a read-only conformance report ([onboarding](#onboarding-a-repository)) | Committing configuration into the repository | Nothing lands in the repository, and running `onboard` again is the repair |
 
@@ -200,7 +200,7 @@ runtime, so it runs first; `startSDLC` attaches what the runner drives with.
 
    | state | what happens |
    |---|---|
-   | `initializing` | `Prepare` plans the branch, writes the `Delivery` and labels the issue; the ONE worker session is spawned in the worker Agent's `image` with the workspace spec mounted read-only. The runner delivers the forge token to the container's tmpfs credential tier ([the forge credential](../orchestration/autonomy-and-dispatch.md#the-forge-credential)), then clones the project and its `context_repos` INSIDE that container, through the runtime's exec seam (`checkout.go`), and puts the planned branch on the checkout; the host that runs the session — this daemon or a fleet node — makes only the directory the checkout is mounted through, under its own projects root ([sandbox](../orchestration/sandbox.md#agent-local-workspaces)). A **pre-flight** then proves that checkout (`preflight.go`) before anything is prompted: an unfit workspace parks the task for an operator at zero token cost — see [Autonomous projects](../orchestration/autonomy-and-dispatch.md#the-pre-flight--the-workspace-is-proved-before-anything-is-prompted). |
+   | `initializing` | `Prepare` plans the branch, writes the `Delivery` and labels the issue; the ONE worker session is spawned in the worker Agent's `image` with the workspace spec mounted read-only. The runner delivers the forge token to the container's tmpfs credential tier ([the forge credential](../orchestration/engineering.md#the-forge-credential)), then clones the project and its `context_repos` INSIDE that container, through the runtime's exec seam (`checkout.go`), and puts the planned branch on the checkout; the host that runs the session — this daemon or a fleet node — makes only the directory the checkout is mounted through, under its own projects root ([sandbox](../orchestration/architecture.md#agent-local-workspaces)). A **pre-flight** then proves that checkout (`preflight.go`) before anything is prompted: an unfit workspace parks the task for an operator at zero token cost — see [Autonomous projects](../orchestration/engineering.md#the-pre-flight--the-workspace-is-proved-before-anything-is-prompted). |
    | `executing` | the worker is prompted with the issue contract verbatim, plus the previous round's findings from job memory and, when the last attempt changed nothing, that attempt's turn. The answer is recorded on the job as an `sdlc:agent_turn` event whatever it was, and what the run does next is decided by whether the checkout moved — see [the worker's turn](#the-workers-turn). |
    | `validating` | reached ONLY when the turn changed something. The binding's `verification` commands, in order, through the module's `container_command` validator: the operator's `ExecutionGuard` admits each command on the DAEMON, and the command then runs INSIDE the worker's container, in the checkout its entrypoint made (`ContainerRuntime.Exec`, the same seam the delivery's git uses). Nothing verifies on the daemon; a job with no container is refused. A failure goes back to `executing` with the command's output — both streams — and counts a round. A branch BEHIND its base is verified on the merge result instead, and the round says so first (below). The daemon's own checks, the binding's `hooks` among them, run before these commands (below). |
    | `reviewing` | the container pushes, then the worker's session and container are CLOSED for the wait (`releaseWorker`; audited `sdlc:worker_released`). On a project whose `session_rotation` is `resume` (the default) the session's conversation is read first, and the audit records `replayed_turns=` (or `resume_unavailable=`). `Reviewable` publishes; then the `forge_review` gate. `request_changes` → `re-delegating`; a plan needing no pull request (the trunk-based carve-out) goes straight to `completing`. |
@@ -241,7 +241,7 @@ runtime, so it runs first; `startSDLC` attaches what the runner drives with.
    `reviewing` is NOT declared: the run holds no worker there. A job waiting
    on a verdict runs no worker turn, so it holds no container, no project
    slot and no fleet or backend slot (its lease is `Dormant`, see
-   the [admission rules](../software-factory/admission-and-readiness.md)). A verdict that
+   the [admission rules](../software-factory/architecture.md#admission-and-readiness)). A verdict that
    never arrives is reported, and no worker exists whose death could strand
    it.
    `validating` is NOT declared even though its commands run in the
@@ -295,7 +295,7 @@ runtime, so it runs first; `startSDLC` attaches what the runner drives with.
 
    | moment | what the module does |
    |---|---|
-   | `Prepare` (initializing) | the [launch gates](#the-launch-gates) run, the attempt's branch is planned (`issue/<n>-<slug>` from the binding's strategy, based on `Project.Git.DefaultBranch`), the `Delivery` records it, the issue is labelled `in_progress`. A later attempt continues a branch an earlier one pushed. **Nothing is materialised on the daemon's filesystem** and the returned work directory is empty: the worker's container clones the project and the project's `context_repos` itself — see [Autonomous projects](../orchestration/autonomy-and-dispatch.md#autonomous-projects--the-switch-the-dispatcher-and-the-workers-workspace). |
+   | `Prepare` (initializing) | the [launch gates](#the-launch-gates) run, the attempt's branch is planned (`issue/<n>-<slug>` from the binding's strategy, based on `Project.Git.DefaultBranch`), the `Delivery` records it, the issue is labelled `in_progress`. A later attempt continues a branch an earlier one pushed. **Nothing is materialised on the daemon's filesystem** and the returned work directory is empty: the worker's container clones the project and the project's `context_repos` itself — see [Autonomous projects](../orchestration/engineering.md#autonomous-projects). |
    | `Reviewable` (reviewing) | the pull request opened (or refreshed on a later round) against the head the CONTAINER already published, recorded on the `Delivery` and published as Task artifacts (`url` `pull_request`, `commit` `head`), issue labelled `in_review`. A readmitted task's attempt that refreshes an open pull request takes off the park labels an earlier `Blocked` put on it; labels a person added stay. No head recorded → `NoPublishedHeadError`; the container publishes before the forge is written. |
    | `Complete` (completing) | merge as the binding's strategy plans, **bound to the head the review approved**: the forge refuses a merge whose head moved (`HeadMovedError`), retried only while the forge says not-ready (`merge_attempts`), issue labelled `merged`. When the retries are spent, one more read of the pull request decides between `MergeNotReadyExhaustedError` and `MergeConflictError`; see [a merge conflict is a merge round](#a-merge-conflict-is-a-merge-round). A merge the forge never answered is settled by reading the pull request back — see [Forge transport](#forge-transport-deadlines-retries-and-unanswered-writes). |
    | `Discard` (cleanup, detached context) | no filesystem work — the container that made the checkout is gone with it; the `Delivery` stays as the record of the attempt. The runner publishes the branch before the container ends on every non-completed exit. |
@@ -498,7 +498,7 @@ Three properties the argument vectors carry deliberately:
   a fleet node on another host is served the same agent over the agent's
   FleetRuntime link rather than a mount — the key and the socket stay here,
   `StopSigning` still closes the window, and every relayed signature is
-  audited ([sandbox.md](../orchestration/sandbox.md#agent-local-workspaces)).
+  audited ([sandbox.md](../orchestration/architecture.md#agent-local-workspaces)).
 - **The forge token never travels either.** For an `https://` remote the push
   carries a credential helper that READS the token file on the session's tmpfs
   credential tier when git asks;
@@ -559,7 +559,7 @@ signs commits; the seam resolves the token, starts the ssh agent when one is
 needed, **checks the credentials against the spec**, and puts the named
 workspace, its decided spec and every container path on the spawn request. The
 host that runs the session provisions the workspace and writes the spec — see
-[sandbox.md § Agent-local workspaces](../orchestration/sandbox.md#agent-local-workspaces).
+[sandbox.md § Agent-local workspaces](../orchestration/architecture.md#agent-local-workspaces).
 
 | runner | scope | what the agent serves |
 | --- | --- | --- |
@@ -592,7 +592,7 @@ would turn one issue into many work items. The `JobRunner` seam and the
 `sdlc` runner carry the pipeline instead. The module registers **no workflow at all**,
 `Bind` neither reads nor sets `Project.DefaultWorkflow`, and no `sdlc`
 `JobLifecycleHooks` set is registered. The engine's side of the seam is
-   [job-runners.md](../orchestration/job-runners.md).
+   [job-runners.md](../orchestration/engineering.md#job-runners).
 
 ## The worker's turn
 
