@@ -60,6 +60,17 @@ func (e *InvalidUnitNameError) Error() string {
 	return fmt.Sprintf("unit: invalid unit name %q: %s", e.Unit, e.Reason)
 }
 
+// UnitInUseError is a unit that was not removed because other units name it
+// in their After; Dependents are those units.
+type UnitInUseError struct {
+	Unit       string
+	Dependents []string
+}
+
+func (e *UnitInUseError) Error() string {
+	return fmt.Sprintf("unit: %q is not removed: %s start after it", e.Unit, strings.Join(e.Dependents, ", "))
+}
+
 // NoLauncherError is a unit of a class the supervisor has no launcher for.
 type NoLauncherError struct {
 	Unit  string
