@@ -10,7 +10,7 @@ A unit that runs to completion. Completions, parallelism and a retry limit are d
 ## On main
 
 - `pkg/serviceplane/job.go` has the signed `JobManifest`, `SignJob`, `VerifyJob` and the job's `PlacementRequest`.
-- `pkg/serviceplane/job_run.go` has `DeployJob`, `UndeployJob`, `GetJob`, `ListJobs` and `RunJob`. `DeployJob` files a scheduler job, and the built-in `service-job` handler (`pkg/scheduler/handlers/service_job.go`) runs it and records the unit's result. No transport or CLI command serves these verbs.
+- `pkg/serviceplane/job_run.go` has `DeployJob`, `UndeployJob`, `GetJob`, `ListJobs` and `RunJob`. `DeployJob` files a scheduler job, and the built-in `service-job` handler (`pkg/scheduler/handlers/service_job.go`) runs it and records the unit's result. REST (under `/api/v1/services/jobs`), gRPC and MCP serve the deploy, undeploy, get and list verbs; `sdk/go` has only the request type, and the CLI has none of them.
 
 ## Acceptance
 
