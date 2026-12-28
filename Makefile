@@ -476,6 +476,9 @@ export QUICBAAS_E2E_SANDBOX_IMAGE ?= $(DOCKER_IMAGE)-e2e-sandbox-agent:$(DOCKER_
 PROTOC := protoc
 PROTOC_PREFIX ?= $(HOME)/.local
 BUF := buf
+# BUF_DIR is where `make proto-breaking` keeps the buf it installs when none is
+# on PATH; .gitignore covers it.
+BUF_DIR := $(CURDIR)/.tmp/tools
 
 # PROTO_QRDB_DIR points at a go-qrdb source tree so the quicbaas protos can
 # import pkg/api/grpc/proto/qrdbv1/authz.proto (the qrdb.v1.permission method
@@ -694,13 +697,38 @@ proto-lint: ## Lint proto files
 	@echo "$(GREEN)Proto files linted successfully$(NC)"
 
 .PHONY: proto-breaking
-proto-breaking: ## Check for breaking changes in proto files
+# The gRPC protos guard of the public-surface table (#3527): fails without a
+# baseline or the go-qrdb protos, never skips. PROTO_BREAKING_BASE names the
+# baseline; empty takes the merge base of HEAD and main, or a merge HEAD's first
+# parent (scripts/verifyprotobreaking).
+#
+# It runs the buf on PATH. Without one it installs buf at BUF_VERSION into
+# BUF_DIR, keeps it for the next run and replaces one of another version; a
+# failed install fails the target. The install goes to a directory of its own
+# and is renamed into place, so targets that run at the same time never see half
+# a binary.
+PROTO_BREAKING_BASE ?=
+proto-breaking: ## Check api/proto for breaking changes against main with buf (installs the pinned buf when none is on PATH)
 	@echo "$(BLUE)Checking for breaking changes...$(NC)"
-	@if ! command -v buf > /dev/null; then \
-		echo "$(YELLOW)buf not installed, skipping breaking change detection$(NC)"; \
-	else \
-		$(BUF) breaking --against '.git#branch=main'; \
-	fi
+	@set -eu; \
+	buf='$(BUF)'; want='$(BUF_VERSION:v%=%)'; \
+	if ! command -v "$$buf" > /dev/null; then \
+		buf='$(BUF_DIR)/buf'; \
+		if [ "$$("$$buf" --version 2> /dev/null || true)" != "$$want" ]; then \
+			echo "$(YELLOW)buf is not on PATH; installing buf $(BUF_VERSION) into $(BUF_DIR)...$(NC)"; \
+			mkdir -p '$(BUF_DIR)'; \
+			tmp="$$(mktemp -d '$(BUF_DIR)/install.XXXXXX')"; \
+			trap 'rm -rf "$${tmp:?}"' EXIT; \
+			CGO_ENABLED=0 GOBIN="$$tmp" $(GOCMD) install github.com/bufbuild/buf/cmd/buf@$(BUF_VERSION); \
+			got="$$("$$tmp/buf" --version)"; \
+			if [ "$$got" != "$$want" ]; then \
+				echo "$(RED)the installed buf is version $$got, not $$want$(NC)" >&2; \
+				exit 1; \
+			fi; \
+			mv -f "$$tmp/buf" "$$buf"; \
+		fi; \
+	fi; \
+	$(GOCMD) run ./scripts/verifyprotobreaking -buf "$$buf" -qrdb-dir '$(PROTO_QRDB_DIR)' $(if $(PROTO_BREAKING_BASE),-base '$(PROTO_BREAKING_BASE)',)
 
 .PHONY: proto-format
 proto-format: ## Format proto files
@@ -3840,7 +3868,7 @@ lint: lint-pre ## Run linters (naming gate + golangci-lint)
 # check-nolint about 1 s each, secure-analyzer-self-test 89 s (now three stage
 # targets; its hardware stage runs only secure-analyzer-integration). secure-analyzer
 # took 616 s, so it is split per tag set; see the times above its targets.
-lint-pre: fmt-check vet-integration verify-naming check-nolint secure-analyzer secure-analyzer-self-test actionlint check-cloud-free ## Run the lint prerequisites (fmt-check, vet-integration, naming, nolint, secure-analyzer, actionlint, cloud-free deps)
+lint-pre: fmt-check vet-integration verify-naming check-nolint secure-analyzer secure-analyzer-self-test actionlint check-cloud-free verify-public-surface ## Run the lint prerequisites (fmt-check, vet-integration, naming, nolint, secure-analyzer, actionlint, cloud-free deps, public-surface guards)
 
 .PHONY: actionlint
 # actionlint with shellcheck over the workflows (ci-template v1.21 make lint;
@@ -3867,7 +3895,7 @@ endif
 # #3000: CI's Lint job runs this; the vet and secure-analyzer passes of
 # lint-pre run in their own jobs, so `lint-core` plus those jobs run exactly
 # the checks of `make lint`.
-lint-core: fmt-check verify-naming check-nolint actionlint check-cloud-free ## Run the text checks, actionlint and golangci-lint (the Lint job's part of make lint)
+lint-core: fmt-check verify-naming check-nolint actionlint check-cloud-free verify-public-surface ## Run the text checks, actionlint, the public-surface guards and golangci-lint (the Lint job's part of make lint)
 	$(GOLANGCI_LINT_RECIPE)
 
 # The cgroup v2 file the lint recipe reads its memory cap from; tests point
@@ -6220,6 +6248,15 @@ verify-cli-flags: ## Diff the init flag set of xkmsctl against quicbaas (STRICT=
 verify-api-shapes: ## Diff QuicBaaS Barrier*/Ceremony*/Bootstrap* TS types against go-qrdb canonical Go types
 	@echo "$(BLUE)verify-api-shapes: comparing TypeScript types against go-qrdb canonical Go types...$(NC)"
 	@$(GOCMD) run ./scripts/verifyapishapes
+
+.PHONY: verify-public-surface
+# The public-surface table's gate (SPEC row public-surface-stability, #3527):
+# runs the guard of every surface and extension contract in pkg/publicsurface
+# (route goldens, proto-breaking, verify-api-shapes, verify-cli-flags STRICT=1).
+# A guard that fails, is skipped or does not run fails the target.
+verify-public-surface: ## Run every guard of the public-surface table (pkg/publicsurface); a skipped guard fails
+	@echo "$(BLUE)verify-public-surface: running the guard of every public surface and extension contract...$(NC)"
+	@$(GOCMD) run ./scripts/verifypublicsurface
 
 # Read a Makefile variable from a gate: `make print-DOCKER_LOCAL_IMAGES`. The
 # gates under scripts/ ask make for the variables a producer may name, because
