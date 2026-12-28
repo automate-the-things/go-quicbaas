@@ -526,6 +526,9 @@ func TestKMSServer_DeleteKey_NonForce(t *testing.T) {
 	deleteCalled := false
 
 	mockMgr := &mockKMSManager{
+		getKeyFunc: func(context.Context, string) (interface{}, error) {
+			return &kms.KeyMetadata{}, nil
+		},
 		disableKeyFunc: func(ctx context.Context, keyID string) error {
 			disableCalled = true
 			return nil

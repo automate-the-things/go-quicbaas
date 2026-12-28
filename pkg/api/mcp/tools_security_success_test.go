@@ -958,7 +958,7 @@ func createTestKeyMetadataForSuccessTests(keyID, name, algorithm string) *kms.Ke
 		State:              kms.KeyStateEnabled,
 		Version:            1,
 		Exportable:         false,
-		DeletionProtection: true,
+		DeletionProtection: false,
 		Created:            now,
 		Updated:            now,
 		Usage:              []kms.KeyUsage{kms.KeyUsageEncrypt, kms.KeyUsageDecrypt},

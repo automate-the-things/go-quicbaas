@@ -5,6 +5,7 @@ package mcp
 import (
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"testing"
 	"time"
@@ -1885,6 +1886,34 @@ func TestExecuteKMSDeleteKey_WindowRefused(t *testing.T) {
 
 // A protected key, or one whose protection cannot be read, is neither disabled
 // nor deleted.
+// A window that cannot be read is refused, not taken for "no window".
+func TestExecuteKMSDeleteKey_UnreadableWindow(t *testing.T) {
+	for _, window := range []interface{}{0.5, 1e300, "", "week", true, []interface{}{7}, json.Number("7.5")} {
+		mockKMS := NewMockKMSManager()
+		registry := newTestRegistryWithMockKMS(t, mockKMS)
+
+		_, err := registry.executeKMSDeleteKey(context.Background(), map[string]interface{}{
+			"key_id": "key-1", "pending_window_days": window, "force": true,
+		})
+
+		var qbErr *dberrors.QBError
+		require.ErrorAs(t, err, &qbErr, "window %v", window)
+		assert.Equal(t, dberrors.ErrInvalidInput, qbErr.Code, "window %v", window)
+		mockKMS.AssertNotCalled(t, "DeleteKey", mock.Anything, mock.Anything)
+	}
+}
+
+func TestPendingWindowArg_Forms(t *testing.T) {
+	for _, window := range []interface{}{float64(-7), -7, "-7", json.Number("-7")} {
+		days, err := pendingWindowArg(map[string]interface{}{"pending_window_days": window})
+		require.NoError(t, err)
+		assert.Equal(t, -7, days, "%T", window)
+	}
+	days, err := pendingWindowArg(map[string]interface{}{"pending_window_days": nil})
+	require.NoError(t, err)
+	assert.Zero(t, days)
+}
+
 func TestExecuteKMSDeleteKey_ProtectionRefused(t *testing.T) {
 	protected := createTestKeyMetadata("key-1", "test", "AES-256-GCM")
 	protected.DeletionProtection = true
