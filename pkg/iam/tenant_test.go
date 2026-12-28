@@ -116,15 +116,6 @@ func (m *mockTenantStorage) UpdateTenant(ctx context.Context, tenant *Tenant) er
 	return nil
 }
 
-func (m *mockTenantStorage) ModifyTenant(ctx context.Context, id string, change func(*Tenant)) (*Tenant, error) {
-	tenant, err := m.GetTenant(ctx, id)
-	if err != nil {
-		return nil, err
-	}
-	change(tenant)
-	return tenant, m.UpdateTenant(ctx, tenant)
-}
-
 func (m *mockTenantStorage) DeleteTenant(ctx context.Context, id string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()

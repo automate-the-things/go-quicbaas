@@ -488,7 +488,8 @@ func (s *BackendStorage) ModifyTenant(ctx context.Context, id string, change fun
 		if err := json.Unmarshal(raw, &next); err != nil {
 			return nil, &dberrors.QBError{Code: dberrors.ErrInternal, Op: op, Err: err}
 		}
-		selfRegistration := next.SelfRegistration
+		// A copy, so a change made in place does not reach it.
+		selfRegistration := copySelfRegTenant(&next).SelfRegistration
 		change(&next)
 		next.SelfRegistration = selfRegistration
 		data, err := json.Marshal(&next)

@@ -15,6 +15,7 @@ package iam
 
 import (
 	"context"
+	"encoding/json"
 	"log/slog"
 	"maps"
 	"time"
@@ -36,13 +37,6 @@ type TenantStorage interface {
 	// UpdateTenant updates an existing tenant.
 	// Returns ErrNotFound if the tenant does not exist.
 	UpdateTenant(ctx context.Context, tenant *Tenant) error
-
-	// ModifyTenant applies change to the stored tenant and stores the result
-	// in one atomic step, so two concurrent calls keep each other's changes.
-	// change may run more than once, each time on a fresh copy, and it must
-	// not call the storage. It cannot change SelfRegistration.
-	// Returns the stored tenant, or ErrNotFound if it does not exist.
-	ModifyTenant(ctx context.Context, id string, change func(*Tenant)) (*Tenant, error)
 
 	// DeleteTenant removes a tenant.
 	// Returns ErrNotFound if the tenant does not exist.
@@ -408,7 +402,8 @@ type UpdateTenantOptions struct {
 // TenantSettingsUpdate names the tenant settings an update changes. A nil
 // field was not set and keeps the stored setting; any other value is applied,
 // including 0, false, "" and an empty object. The JSON names are those of
-// TenantSettings, so an API decodes its settings object into it.
+// TenantSettings, so an API decodes its settings object into it. In JSON an
+// omitted setting is kept and a null one is cleared.
 type TenantSettingsUpdate struct {
 	MaxUsers           *int                  `json:"max_users,omitempty"`
 	DisplayName        *string               `json:"display_name,omitempty"`
@@ -423,6 +418,95 @@ type TenantSettingsUpdate struct {
 	WebAuthn           *TenantWebAuthnConfig `json:"webauthn,omitempty"`
 	OIDC               *TenantOIDCConfig     `json:"oidc,omitempty"`
 	AuthzMode          *string               `json:"authz_mode,omitempty"`
+
+	// cleared records the objects a JSON update sent as null, which a nil
+	// field cannot tell from an omitted one.
+	cleared clearedTenantSettings
+}
+
+// clearedTenantSettings are the settings with an object or map value that an
+// update removes.
+type clearedTenantSettings struct {
+	MFAPolicy     jsonNull `json:"mfa_policy"`
+	NamedNetworks jsonNull `json:"named_networks"`
+	WebAuthn      jsonNull `json:"webauthn"`
+	OIDC          jsonNull `json:"oidc"`
+}
+
+// nulledTenantScalars are the settings with a scalar value that a JSON update
+// sent as null.
+type nulledTenantScalars struct {
+	MaxUsers           jsonNull `json:"max_users"`
+	DisplayName        jsonNull `json:"display_name"`
+	MFARequired        jsonNull `json:"mfa_required"`
+	SessionTimeout     jsonNull `json:"session_timeout"`
+	SessionIdleTimeout jsonNull `json:"session_idle_timeout"`
+	TokenTTL           jsonNull `json:"token_ttl"`
+	RefreshTokenTTL    jsonNull `json:"refresh_token_ttl"`
+	SandboxPolicy      jsonNull `json:"sandbox_policy"`
+	AuthzMode          jsonNull `json:"authz_mode"`
+}
+
+// jsonNull is true when the JSON value it is decoded from is null.
+type jsonNull bool
+
+// UnmarshalJSON implements json.Unmarshaler. It is called for null too.
+func (n *jsonNull) UnmarshalJSON(data []byte) error {
+	*n = string(data) == "null"
+	return nil
+}
+
+// UnmarshalJSON implements json.Unmarshaler. A setting sent as null is
+// cleared: a scalar is set to its zero value, an object is removed.
+func (u *TenantSettingsUpdate) UnmarshalJSON(data []byte) error {
+	type fields TenantSettingsUpdate // without this method
+	next := fields(*u)
+	if err := json.Unmarshal(data, &next); err != nil {
+		return err
+	}
+	if err := json.Unmarshal(data, &next.cleared); err != nil {
+		return err
+	}
+	var nulled nulledTenantScalars
+	if err := json.Unmarshal(data, &nulled); err != nil {
+		return err
+	}
+	zeroIfNull(&next.MaxUsers, nulled.MaxUsers)
+	zeroIfNull(&next.DisplayName, nulled.DisplayName)
+	zeroIfNull(&next.MFARequired, nulled.MFARequired)
+	zeroIfNull(&next.SessionTimeout, nulled.SessionTimeout)
+	zeroIfNull(&next.SessionIdleTimeout, nulled.SessionIdleTimeout)
+	zeroIfNull(&next.TokenTTL, nulled.TokenTTL)
+	zeroIfNull(&next.RefreshTokenTTL, nulled.RefreshTokenTTL)
+	zeroIfNull(&next.SandboxPolicy, nulled.SandboxPolicy)
+	zeroIfNull(&next.AuthzMode, nulled.AuthzMode)
+	*u = TenantSettingsUpdate(next)
+	return nil
+}
+
+// zeroIfNull points field at the zero value when its JSON value was null.
+func zeroIfNull[T any](field **T, null jsonNull) {
+	if null {
+		*field = new(T)
+	}
+}
+
+// removeCleared removes the objects the update sent as null from stored. The
+// MFA requirement belongs to the policy, so it is removed with it.
+func (u *TenantSettingsUpdate) removeCleared(stored *TenantSettings) {
+	if u.cleared.MFAPolicy {
+		stored.MFAPolicy = nil
+		stored.MFARequired = false
+	}
+	if u.cleared.NamedNetworks {
+		stored.NamedNetworks = nil
+	}
+	if u.cleared.WebAuthn {
+		stored.WebAuthn = nil
+	}
+	if u.cleared.OIDC {
+		stored.OIDC = nil
+	}
 }
 
 // applyTo sets the named settings on stored. It replaces the maps and objects
@@ -431,6 +515,7 @@ func (u *TenantSettingsUpdate) applyTo(stored *TenantSettings) {
 	if u == nil {
 		return
 	}
+	u.removeCleared(stored)
 	setIfPresent(&stored.MaxUsers, u.MaxUsers)
 	setIfPresent(&stored.DisplayName, u.DisplayName)
 	setIfPresent(&stored.SessionTimeout, u.SessionTimeout)
