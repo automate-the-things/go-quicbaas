@@ -143,6 +143,12 @@ type SessionEvent struct {
 	// Sequence is the per-session event counter, starting at 1.
 	Sequence uint64 `json:"sequence"`
 
+	// EventID is the producer's own name for the event, set when the producer
+	// may send the same event again. A session's log holds one event per ID, so
+	// a client can use it to recognise an event it has already seen. It is empty
+	// for most events; order and resume by Sequence, which every stored event has.
+	EventID string `json:"event_id,omitempty"`
+
 	// SessionID is the session this event belongs to.
 	SessionID string `json:"session_id"`
 
