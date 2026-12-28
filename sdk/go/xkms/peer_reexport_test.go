@@ -131,3 +131,15 @@ func TestPeerVerifierClock_IsUpstreamOption(t *testing.T) {
 		})
 	}
 }
+
+// TestPeerAttestationVerifier_IsUpstreamType proves the verifier interface is
+// the go-xkms type itself. Assignability cannot show it: an interface accepts
+// any other interface with the same methods.
+func TestPeerAttestationVerifier_IsUpstreamType(t *testing.T) {
+	got := reflect.TypeOf((*xkms.PeerAttestationVerifier)(nil)).Elem()
+	want := reflect.TypeOf((*xkmssdk.PeerAttestationVerifier)(nil)).Elem()
+	if got != want {
+		t.Fatalf("PeerAttestationVerifier is %v from %s, want the go-xkms type %v from %s",
+			got, got.PkgPath(), want, want.PkgPath())
+	}
+}
