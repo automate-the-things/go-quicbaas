@@ -1298,8 +1298,8 @@ var grpcMethodPermissions = map[string]methodPermission{
 	// gate is not in force and the sealed-window allowlist governs instead.
 
 	// ---- qrdb.v1.QRDBService: admin status ----
-	// Health is public (see publicGRPCMethods). Status mirrors both qrdb's
-	// AdminStatus entry and the broker's own ClusterStatus mapping.
+	// Health is public (see publicGRPCMethods). Status mirrors qrdb's
+	// AdminStatus entry.
 	"/qrdb.v1.QRDBService/Status": {"admin", "status"},
 
 	// ---- qrdb.v1.QRDBService: cluster membership and rebalance ----
