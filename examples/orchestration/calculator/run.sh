@@ -42,8 +42,8 @@ while [ $# -gt 0 ]; do
       echo "Usage: $0 [--gpu-profile <cpu|gpu-lite|gpu-power|gpu-max>] [--model-family <llama|qwen|deepseek>]"
       echo ""
       echo "GPU Profiles:"
-      echo "  cpu        - CPU-only inference (tinyllama, ~0 GB VRAM)"
-      echo "  gpu-lite   - Lightweight GPU models (~8 GB VRAM)"
+      echo "  cpu        - CPU-only inference (qwen3:1.7b, ~2 GB of memory)"
+      echo "  gpu-lite   - Lightweight GPU models (~2 GB VRAM)"
       echo "  gpu-power  - High-performance GPU models (~48 GB VRAM)"
       echo "  gpu-max    - Maximum GPU models with extended limits (~90 GB VRAM)"
       echo ""
@@ -65,8 +65,8 @@ declare -A MODEL_MATRIX
 # Model selection per GPU tier:
 #   cpu       — qwen3:1.7b (smallest reliable tool-calling model, ~2 GB)
 #   gpu-lite  — qwen3:1.7b (fast iteration, ~2 GB VRAM)
-#   gpu-power — llama3.3:70b (high quality, ~48 GB VRAM)
-#   gpu-max   — llama3.3:70b (same model, extended limits)
+#   gpu-power — llama3.3:70b, or qwen2.5:32b for qwen (high quality, ~48 GB VRAM)
+#   gpu-max   — llama3.3:70b, or qwen2.5:72b for qwen (extended limits, ~90 GB VRAM)
 MODEL_MATRIX["cpu:llama"]="qwen3:1.7b"
 MODEL_MATRIX["cpu:qwen"]="qwen3:1.7b"
 MODEL_MATRIX["cpu:deepseek"]="qwen3:1.7b"
@@ -100,7 +100,7 @@ TIER_TIMEOUT["gpu-max"]="60m"
 
 declare -A PROFILE_DESC
 PROFILE_DESC["cpu"]="CPU-only inference"
-PROFILE_DESC["gpu-lite"]="lightweight GPU (~8 GB VRAM)"
+PROFILE_DESC["gpu-lite"]="lightweight GPU (~2 GB VRAM)"
 PROFILE_DESC["gpu-power"]="high-performance GPU (~48 GB VRAM)"
 PROFILE_DESC["gpu-max"]="maximum GPU (~90 GB VRAM, extended limits)"
 

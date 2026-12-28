@@ -26,7 +26,7 @@ Options:
 GPU Profiles:
   cpu        0 GB VRAM  - tinyllama (all families)
   gpu-lite   ~8 GB VRAM - llama3 / qwen2.5-coder:7b / deepseek-coder-v2:16b
-  gpu-power  ~48 GB VRAM - llama3.3:70b / qwen2.5-coder:72b / deepseek-coder-v2:236b
+  gpu-power  ~48 GB VRAM - llama3.3:70b / qwen2.5-coder:72b / deepseek-r1:70b
   gpu-max    ~90 GB VRAM - same models as gpu-power, higher limits
 
 Examples:
