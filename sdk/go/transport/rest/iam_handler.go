@@ -1606,16 +1606,21 @@ func (h *iamRESTHandler) handleIdentityRequest(ctx context.Context, method strin
 	}
 }
 
-// invalidClientCredentialsMessage is what doRequest reports for the
-// validate-client route's own refusal of a client ID and secret.
-const invalidClientCredentialsMessage = "unauthorized: invalid client credentials"
+// invalidClientCredentialsCode is the error code of the validate-client
+// route's own refusal of a client ID and secret.
+const invalidClientCredentialsCode = "invalid_client"
 
 // isInvalidClientCredentials reports whether err is the validate-client
 // route's verdict on the checked pair. The route answers 401 for it, as the
-// server does for a caller it cannot authenticate; only the text tells the two
-// apart, and any other 401 stays an error.
+// server does for a caller it cannot authenticate; the error code tells the
+// two apart (a refused caller gets "unauthorized"), and any other 401 stays an
+// error. doRequest reports the code, then ": " and the description if any.
 func isInvalidClientCredentials(err error) bool {
-	return errors.IsUnauthorized(err) && errors.Message(err) == invalidClientCredentialsMessage
+	if !errors.IsUnauthorized(err) {
+		return false
+	}
+	msg := errors.Message(err)
+	return msg == invalidClientCredentialsCode || strings.HasPrefix(msg, invalidClientCredentialsCode+": ")
 }
 
 // doRequest performs an HTTP request with the given method, path, and body.

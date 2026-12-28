@@ -100,7 +100,7 @@ func TestValidateClient_RefusalsAreOneAnswer(t *testing.T) {
 			// The SDK's REST transport reads this body as "not valid".
 			var answer IAMAPIError
 			require.NoError(t, json.Unmarshal(w.Body.Bytes(), &answer), "body: %s", w.Body.String())
-			assert.Equal(t, *NewIAMAPIError(ErrUnauthorized, "invalid client credentials"), answer)
+			assert.Equal(t, *NewIAMAPIError(ErrInvalidClient, "invalid client credentials"), answer)
 		})
 	}
 }
