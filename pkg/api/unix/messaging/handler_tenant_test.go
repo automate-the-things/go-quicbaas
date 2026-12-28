@@ -26,6 +26,7 @@ import (
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
 	"github.com/jeremyhahn/go-quicbaas/pkg/messaging"
+	"github.com/jeremyhahn/go-quicbaas/pkg/storage/file"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
@@ -125,6 +126,28 @@ func TestMessaging_OtherTenantNotFound_PerProtocol(t *testing.T) {
 			requireOwnerUntouched(t, svc)
 		})
 	}
+
+	// The service above keeps no duplicates; one that does refuses alike.
+	t.Run("dedup statistics with deduplication", func(t *testing.T) {
+		log, err := logger.New(logger.LogConfig{Level: "error", Format: "json", Output: "stdout"})
+		require.NoError(t, err)
+		config := file.DefaultConfig()
+		config.DataDir = t.TempDir()
+		stor, err := file.New(config, log)
+		require.NoError(t, err)
+		t.Cleanup(func() { assert.NoError(t, stor.Close()) })
+		svc := messaging.NewPushService(log, stor, messaging.WithDedup(true))
+		require.NoError(t, svc.Start(context.Background()))
+		t.Cleanup(func() { assert.NoError(t, svc.Stop(context.Background())) })
+		_, err = svc.CreateChannel(owner, ownedChannel)
+		require.NoError(t, err)
+		h, err := NewHandler(svc, newTestLogger())
+		require.NoError(t, err)
+
+		stats := operations["dedup statistics"]
+		require.NoError(t, stats.call(t, "tenant-a", h, ownedChannel, ""))
+		assert.Equal(t, StatusNotFound, ErrorToStatus(stats.call(t, "tenant-b", h, ownedChannel, "")))
+	})
 
 	// A subscribe to a name nobody has opens a channel of that name, so one to
 	// another tenant's channel opens the caller's own.
