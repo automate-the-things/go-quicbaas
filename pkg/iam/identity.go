@@ -399,11 +399,7 @@ func (s *IdentityStore) CreateUser(ctx context.Context, tenantID string, opts Cr
 		}
 	}
 
-	// Check the tenant's user limit. The lock is held until the user is
-	// written, so creates that run together cannot pass the limit.
-	createLock := userCreateLock(tenantID)
-	createLock.Lock()
-	defer createLock.Unlock()
+	// Check tenant quota
 	if s.tenants != nil {
 		if err := s.tenants.CheckQuota(ctx, tenantID, QuotaResourceUsers); err != nil {
 			return nil, err

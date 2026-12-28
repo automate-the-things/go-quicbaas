@@ -174,7 +174,6 @@ cache is not separated by tenant; see
 | `iam tenant create` fails | `--name` is required. |
 | A tenant's data is unreachable after a restart | Its dedicated barrier is sealed. Unseal it. |
 | Unseal fails with a correct passphrase | The tenant's strategy is Shamir, not passphrase. Check `officer status` and collect a quorum with `unseal-share`. |
-| Creating or inviting a user, or a first federated sign-in, fails with a `users` quota error | The tenant holds as many users as its `max_users` setting allows. Remove users or raise the limit; `0` means no limit. Existing users are not affected. |
 | A deleted tenant's ID is refused | A deleted ID is retired for good. Use another one. |
 
 ## What this feature does not do
