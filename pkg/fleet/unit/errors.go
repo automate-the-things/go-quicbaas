@@ -93,6 +93,18 @@ func (e *UnitLaunchError) Error() string {
 
 func (e *UnitLaunchError) Unwrap() error { return e.Cause }
 
+// ExitHookError is an exit hook that failed or did not return in time.
+type ExitHookError struct {
+	Unit  string
+	Cause error
+}
+
+func (e *ExitHookError) Error() string {
+	return fmt.Sprintf("unit: exit hook of %q: %v", e.Unit, e.Cause)
+}
+
+func (e *ExitHookError) Unwrap() error { return e.Cause }
+
 // UnitExitedError is a unit whose process exited while the supervisor
 // expected it to run; Cause is the wait status, nil for a clean exit.
 type UnitExitedError struct {
