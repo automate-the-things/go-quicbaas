@@ -265,33 +265,6 @@ func newSvcBoostMockQRDBProviderWithGet(getData []byte, getErr error) *svcBoostM
 	}
 }
 
-// newSvcBoostMockQRDBProviderWithTopology creates a QRDBClientProvider that
-// returns canned Scan results and a canned GetTopology response. This is
-// used by ClusterStatus tests that call client.Admin().GetTopology().
-func newSvcBoostMockQRDBProviderWithTopology(
-	scanData map[string][]byte,
-	scanErr error,
-	topology *transport.TopologyResponse,
-	topologyErr error,
-) *svcBoostMockQRDBProvider {
-	mockTransport := &svcBoostMockTransport{
-		scanResult:     scanData,
-		scanErr:        scanErr,
-		topologyResult: topology,
-		topologyErr:    topologyErr,
-	}
-	client, err := qrdbsdk.NewClient(mockTransport)
-	if err != nil {
-		panic(fmt.Sprintf("failed to create mock qrdb client: %v", err))
-	}
-	return &svcBoostMockQRDBProvider{
-		scanResult: scanData,
-		scanErr:    scanErr,
-		client:     client,
-		transport:  mockTransport,
-	}
-}
-
 // newSvcBoostMockQRDBProviderWithErrors creates a QRDBClientProvider where
 // Put, Delete, and ExecuteBatch return the specified errors. Use this for
 // tests that verify error propagation through the SDK path.

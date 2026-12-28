@@ -1715,10 +1715,6 @@ func TestGRPCRemaining91_Client_GetUpgradeStatus_Closed(t *testing.T) {
 }
 
 // =============================================================================
-// Client - RebalanceCluster and GetRebalanceProgress with closed client
-// =============================================================================
-
-// =============================================================================
 // Server Vector - Enum conversion coverage (low coverage areas: 33-50%)
 // =============================================================================
 
