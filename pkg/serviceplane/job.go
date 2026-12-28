@@ -13,8 +13,6 @@ import (
 	"time"
 
 	"github.com/robfig/cron/v3"
-
-	"github.com/jeremyhahn/go-quicbaas/pkg/scheduler/placement"
 )
 
 // RestartPolicy says what becomes of a failed instance. For a job, an
@@ -51,7 +49,9 @@ const jobDomain = "quicbaas.serviceplane.job.v1\n"
 var jobCron = cron.NewParser(cron.Minute | cron.Hour | cron.Dom | cron.Month | cron.Dow | cron.Descriptor)
 
 // JobManifest is what a tenant signs to deploy a job: the unit a service
-// manifest describes, and how many times and how widely it runs.
+// manifest describes, and how many times and how widely it runs. The unit's
+// FullName is the group every instance of every run is placed in, so spread
+// and anti-affinity count every instance of the job.
 type JobManifest struct {
 	// Manifest is the unit: its tenant, name, namespace, image, policies,
 	// resources, volumes, role and placement, checked as a service's are.
@@ -106,19 +106,6 @@ func (j *JobManifest) restartPolicyOrDefault() RestartPolicy {
 		return RestartOnFailure
 	}
 	return j.RestartPolicy
-}
-
-// FullName is the job's name qualified by its namespace, <name>.<namespace>:
-// the group every instance of every run is placed in.
-func (j *JobManifest) FullName() string {
-	return j.Manifest.FullName()
-}
-
-// PlacementRequest is the request that places one instance of a run: the
-// unit's resources and placement, with the job's full name as the group,
-// so spread and anti-affinity count every instance of the job.
-func (j *JobManifest) PlacementRequest(instance string) (*placement.PlacementRequest, error) {
-	return j.Manifest.PlacementRequest(instance)
 }
 
 // Validate refuses the service-only scale and rollout, checks the unit as
