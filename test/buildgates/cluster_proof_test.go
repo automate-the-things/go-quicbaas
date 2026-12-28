@@ -352,12 +352,12 @@ func TestClusterFailoverTargetPrintsNodeLogsOnFailure(t *testing.T) {
 			for _, node := range clusterNodeServices[:3] {
 				want[" logs --no-color --tail=200 "+node+"\n"] = "fake log of " + node
 			}
-			for call, printed := range want {
+			for call, wantLine := range want {
 				if i := strings.Index(calls, call); i < up || i > down {
 					t.Errorf("docker compose%q does not run between up and the cleanup:\n%s", call, calls)
 				}
-				if !strings.Contains(string(output), printed) {
-					t.Errorf("the output lacks %q:\n%s", printed, output)
+				if !strings.Contains(string(output), wantLine) {
+					t.Errorf("the output lacks %q:\n%s", wantLine, output)
 				}
 			}
 		})
