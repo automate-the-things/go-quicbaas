@@ -114,7 +114,17 @@ func claimEmbeddedDataDir(dir string) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return refuse("create", err)
 	}
-	if err := os.Chmod(dir, 0o700); err != nil {
+	// The mode is set through the directory's own handle: an os.Root opened on
+	// it, so the change applies to the directory that was opened.
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return refuse("restrict permissions", err)
+	}
+	if err := root.Chmod(".", 0o700); err != nil {
+		_ = root.Close()
+		return refuse("restrict permissions", err)
+	}
+	if err := root.Close(); err != nil {
 		return refuse("restrict permissions", err)
 	}
 	marker := filepath.Join(dir, embeddedDataDirMarker)
