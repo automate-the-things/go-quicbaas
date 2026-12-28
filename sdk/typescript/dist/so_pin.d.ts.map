@@ -1,1 +1,1 @@
-{"version":3,"file":"so_pin.d.ts","sourceRoot":"","sources":["../src/so_pin.ts"],"names":[],"mappings":"AAeA;;;;;;GAMG;AACH,wBAAgB,kBAAkB,CAAC,SAAS,EAAE,MAAM,EAAE,QAAQ,EAAE,MAAM,EAAE,KAAK,CAAC,EAAE,MAAM,GAAG,IAAI,CAI5F"}
+{"version":3,"file":"so_pin.d.ts","sources":["../src/so_pin.ts"],"names":[],"mappings":"AAeA;;;;;;GAMG;AACH,wBAAgB,kBAAkB,CAAC,SAAS,EAAE,MAAM,EAAE,QAAQ,EAAE,MAAM,EAAE,KAAK,CAAC,EAAE,MAAM,GAAG,IAAI,CAI5F"}

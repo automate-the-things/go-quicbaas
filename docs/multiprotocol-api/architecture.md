@@ -36,6 +36,7 @@ The API layer provides clean separation between network protocols and business l
 │  • BatchService                               │
 │  • TransactionService                         │
 │  • QueryService                               │
+│  • OperationsService                          │
 │  • VectorService                              │
 │  • OllamaService                              │
 │  • RAGService                                 │
@@ -740,7 +741,7 @@ QuicBaaS is a high-performance, distributed key-value database with native vecto
                                        |
 +--------------------------------------+--------------------------------------+
 |                        Service Facade Layer                              |
-|   KVService | VectorService | TransactionService | QueryService         |
+|   KVService | VectorService | TransactionService | OperationsService    |
 +--------------------------------------+--------------------------------------+
                                        |
 +--------------------------------------+--------------------------------------+

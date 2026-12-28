@@ -79,7 +79,7 @@ type QuicBaaSService interface {
     CacheService           // Cache management
     HealthService          // Health checks
     TimeSeriesService      // Time-series aggregation
-    OperationsService      // Migration and rebalancing
+    OperationsService      // Migration, node replacement and upgrade
     VectorService          // Vector similarity search
 
     Close() error          // Graceful shutdown
@@ -117,6 +117,12 @@ Secondary index queries:
 
 - **Query** - Search entities using secondary indexes (streaming)
 - **ScanIndex** - Full index scan (streaming)
+
+### Cluster membership and rebalancing
+
+The service layer has no cluster service. Membership and rebalancing are
+go-qrdb's, reached through the Go SDK's `ClusterMgmt().QRDBCluster()`. See
+[cluster/api.md](../cluster/api.md).
 
 ### BackupService (5 operations)
 
@@ -382,15 +388,14 @@ func (s *kvServiceImpl) List(ctx context.Context, req *ListRequest, ch chan<- *L
 Mock backend components for each sub-service:
 
 ```go
-func TestKVService_Get(t *testing.T) {
-    mockStorage := &MockStorage{}
-    mockStorage.On("Get", key).Return(value, nil)
+func TestOperationsService_ReplaceNode_NilRequest(t *testing.T) {
+    svc := createTestService(t)
+    defer svc.Close()
 
-    service := &kvServiceImpl{storage: mockStorage}
-    resp, err := service.Get(ctx, &GetRequest{...})
+    resp, err := svc.ReplaceNode(context.Background(), nil)
 
-    assert.NoError(t, err)
-    mockStorage.AssertExpectations(t)
+    require.Error(t, err)
+    assert.Nil(t, resp)
 }
 ```
 

@@ -24,3 +24,9 @@
   calls, the REST cluster status, shards, leader, nodes and rebalance routes,
   and the MCP cluster tools. go-qrdb's cluster, membership and rebalance
   services replace them.
+- TypeScript SDK: `cluster` loses `listNodes`, `leader`, `shardLeader`,
+  `startRebalance`, `rebalanceStatus` and `rebalancePlan`. JavaScript SDK:
+  the cluster client loses `getNodes`, `getShards`, `rebalanceCluster` and
+  `getRebalanceProgress`. Both read and change membership through go-qrdb's
+  node routes (`/status`, `/peers`, `/admin/topology`, `/membership/add` and
+  `/membership/remove`).

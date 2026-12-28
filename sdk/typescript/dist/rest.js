@@ -4099,32 +4099,13 @@ export class RestPIVClient {
     }
 }
 /**
- * RestClusterNodesClient manages cluster node membership over REST.
- * Distinct from RestClusterClient (client.cluster).
+ * RestClusterNodesClient replaces a node over REST. Membership reads and
+ * replica changes are client.cluster's (go-qrdb's own routes).
  */
 export class RestClusterNodesClient {
     http;
     constructor(baseUrl, config = {}) {
         this.http = newFetchHelper(baseUrl, config);
-    }
-    // Maps to GET /api/v1/cluster/nodes/ (the trailing slash is part of the route).
-    async listNodes() {
-        return this.http.fetchJSON('/api/v1/cluster/nodes/');
-    }
-    // Maps to POST /api/v1/cluster/nodes/ (the trailing slash is part of the route).
-    async addNode(req) {
-        return this.http.fetchJSON('/api/v1/cluster/nodes/', {
-            method: 'POST',
-            body: JSON.stringify(req),
-        });
-    }
-    // Maps to GET /api/v1/cluster/nodes/non-leader.
-    async listNonLeaderNodes() {
-        return this.http.fetchJSON('/api/v1/cluster/nodes/non-leader');
-    }
-    // Maps to DELETE /api/v1/cluster/nodes/{nodeId}?shard_id= (shard_id is required).
-    async removeNode(nodeId, shardId) {
-        return this.http.fetchJSON(`/api/v1/cluster/nodes/${encodeURIComponent(String(nodeId))}?shard_id=${encodeURIComponent(String(shardId))}`, { method: 'DELETE' });
     }
     // Maps to PUT /api/v1/cluster/nodes/{nodeId}/replace.
     async replaceNode(nodeId, req) {
@@ -4838,48 +4819,48 @@ export class RestCeremonyClient {
     }
 }
 // ---------------------------------------------------------------------------
-// RestClusterClient — /api/v1/cluster surface.
+// RestClusterClient — go-qrdb's membership routes and /api/v1/cluster/migrate.
 // ---------------------------------------------------------------------------
-// RestClusterClient implements ClusterClient against the QuicBaaS Raft cluster
-// REST endpoints. status() issues an authenticated GET so the bearer token is
-// attached via the shared FetchHelper (the same auth path every other
-// authenticated client uses) — a raw fetch() would omit the token and 401.
+// RestClusterClient implements ClusterClient. Every call goes through the
+// shared FetchHelper, so the bearer token is attached (a raw fetch() would
+// omit it and 401).
 export class RestClusterClient {
     http;
     constructor(baseUrl, config = {}) {
         this.http = newFetchHelper(baseUrl, config);
     }
+    // Maps to GET /status.
     async status() {
-        return this.http.fetchJSON('/api/v1/cluster/status', {
+        const resp = await this.http.fetchJSON('/status', { method: 'GET' });
+        // A node that hosts no shard encodes a nil Go slice as null.
+        return { ...resp, shards: resp.shards ?? [] };
+    }
+    // Maps to GET /peers.
+    async peers() {
+        const resp = await this.http.fetchJSON('/peers', { method: 'GET' });
+        return {
+            shards: (resp.shards ?? []).map((s) => ({ ...s, peers: s.peers ?? [] })),
+        };
+    }
+    // Maps to GET /admin/topology.
+    async topology() {
+        const resp = await this.http.fetchJSON('/admin/topology', {
             method: 'GET',
         });
+        return { ...resp, shards: resp.shards ?? [] };
     }
-    // Maps to GET /api/v1/cluster/leader.
-    async leader() {
-        return this.http.fetchJSON('/api/v1/cluster/leader', {
-            method: 'GET',
-        });
-    }
-    // Maps to GET /api/v1/cluster/leader/{shardID}.
-    async shardLeader(shardID) {
-        return this.http.fetchJSON(`/api/v1/cluster/leader/${encodeURIComponent(String(shardID))}`, { method: 'GET' });
-    }
-    // Maps to POST /api/v1/cluster/rebalance/.
-    async startRebalance(req) {
-        return this.http.fetchJSON('/api/v1/cluster/rebalance/', {
+    // Maps to POST /membership/add.
+    async addMember(req) {
+        return this.http.fetchJSON('/membership/add', {
             method: 'POST',
-            body: JSON.stringify(req ?? {}),
+            body: JSON.stringify(req),
         });
     }
-    // Maps to GET /api/v1/cluster/rebalance/status[?operation_id=].
-    async rebalanceStatus(operationID) {
-        const query = operationID ? `?operation_id=${encodeURIComponent(operationID)}` : '';
-        return this.http.fetchJSON(`/api/v1/cluster/rebalance/status${query}`, { method: 'GET' });
-    }
-    // Maps to GET /api/v1/cluster/rebalance/plan.
-    async rebalancePlan() {
-        return this.http.fetchJSON('/api/v1/cluster/rebalance/plan', {
-            method: 'GET',
+    // Maps to POST /membership/remove.
+    async removeMember(req) {
+        return this.http.fetchJSON('/membership/remove', {
+            method: 'POST',
+            body: JSON.stringify(req),
         });
     }
     // Maps to POST /api/v1/cluster/migrate/.
@@ -4896,14 +4877,6 @@ export class RestClusterClient {
     // Maps to DELETE /api/v1/cluster/migrate/?operation_id=.
     async cancelMigration(operationID) {
         return this.http.fetchJSON(`/api/v1/cluster/migrate/?operation_id=${encodeURIComponent(operationID)}`, { method: 'DELETE' });
-    }
-    // Maps to GET /api/v1/cluster/nodes.
-    async listNodes() {
-        const resp = await this.http.fetchJSON('/api/v1/cluster/nodes', {
-            method: 'GET',
-        });
-        // A nil Go slice encodes as null; callers always get an array.
-        return { ...resp, nodes: resp.nodes ?? [] };
     }
 }
 // RestBackupClient implements BackupClient against /api/v1/backups.
