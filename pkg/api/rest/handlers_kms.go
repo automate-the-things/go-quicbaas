@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -33,6 +34,7 @@ import (
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/api"
 	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
+	"github.com/jeremyhahn/go-quicbaas/pkg/internal/kmsdelete"
 	"github.com/jeremyhahn/go-quicbaas/pkg/kms"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	"github.com/jeremyhahn/go-quicbaas/pkg/util/conv"
@@ -996,6 +998,17 @@ func (s *Server) HandleDeleteKey(w http.ResponseWriter, r *http.Request) {
 		pendingDays = reqBody.PendingWindowDays
 	}
 
+	// Older clients ask for the window in the query string. Dropping it would
+	// destroy a key the caller asked to keep for a time.
+	queryDays, err := queryPendingWindowDays(r)
+	if err != nil {
+		RespondBadRequest(w, r, "pending_window_days must be an integer")
+		return
+	}
+	if queryDays != 0 {
+		pendingDays = queryDays
+	}
+
 	// Route through the service layer for tenant-aware key deletion
 	if kmsSvc := s.service.KMS(); kmsSvc != nil {
 		svcReq := &service.DeleteKeyRequest{
@@ -1026,12 +1039,16 @@ func (s *Server) HandleDeleteKey(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := service.RefuseDeletionWindow(pendingDays); err != nil {
+	if err := kmsdelete.RefuseWindow(pendingDays); err != nil {
 		s.handleKMSError(w, r, err)
 		return
 	}
 
 	if !force {
+		if err := kmsdelete.RefuseProtected(ctx, kmsMgr, keyID); err != nil {
+			s.handleKMSError(w, r, err)
+			return
+		}
 		if err := kmsMgr.DisableKey(ctx, keyID); err != nil {
 			s.handleKMSError(w, r, err)
 			return
@@ -1054,6 +1071,27 @@ func (s *Server) HandleDeleteKey(w http.ResponseWriter, r *http.Request) {
 	}
 
 	RespondJSON(w, r, http.StatusOK, resp)
+}
+
+// queryPendingWindowDays returns the first nonzero pending_window_days of the
+// query string, or 0 when it asks for no window. A query or a value that cannot
+// be parsed is an error, so it is never taken for "no window".
+func queryPendingWindowDays(r *http.Request) (int, error) {
+	query, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		return 0, err
+	}
+	window := 0
+	for _, value := range query["pending_window_days"] {
+		days, err := strconv.Atoi(value)
+		if err != nil {
+			return 0, err
+		}
+		if window == 0 {
+			window = days
+		}
+	}
+	return window, nil
 }
 
 // HandleUpdateKeyStatus handles PUT /v1/kms/keys/{name}/status - Update key status.

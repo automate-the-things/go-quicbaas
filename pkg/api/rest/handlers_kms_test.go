@@ -25,6 +25,7 @@ import (
 	stderrors "errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -955,6 +956,7 @@ func TestHandleDeleteKey(t *testing.T) {
 			body:    map[string]interface{}{},
 			setupMock: func(m *testutil.MockQuicBaaS) {
 				mockKMSMgr := &MockKMSManager{}
+				mockKMSMgr.On("GetKey", mock.Anything, "test-key-123").Return(&kms.KeyMetadata{}, nil).Once()
 				mockKMSMgr.On("DisableKey", mock.Anything, "test-key-123").Return(nil).Once()
 				mockKMSMgr.On("DeleteKey", mock.Anything, "test-key-123").Return(nil).Once()
 				m.DisableKMS = true
@@ -999,7 +1001,7 @@ func TestHandleDeleteKey(t *testing.T) {
 			setupMock: func(m *testutil.MockQuicBaaS) {
 				m.On("DeleteKey", mock.Anything, mock.MatchedBy(func(req *service.DeleteKeyRequest) bool {
 					return req.PendingWindowDays == 14
-				})).Return(nil, service.RefuseDeletionWindow(14)).Once()
+				})).Return(nil, errors.New(errors.ErrNotImplemented, "kms.DeleteKey", "no window")).Once()
 			},
 			expectedStatus: http.StatusNotImplemented,
 		},
@@ -1145,6 +1147,93 @@ func TestHandleDeleteKey_ReportsDeleted(t *testing.T) {
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
 	assert.Equal(t, string(service.KeyStatusDeleted), resp.Status)
 	assert.Equal(t, resp.Timestamp, resp.DeletionDate)
+}
+
+// deleteKeyRequest sends DELETE for guarded-key with a query and a body.
+func deleteKeyRequest(server *Server, query, body string) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(http.MethodDelete, "/api/v1/kms/keys/guarded-key"+query, strings.NewReader(body))
+	rctx := chi.NewRouteContext()
+	rctx.URLParams.Add("name", "guarded-key")
+	req = req.WithContext(context.WithValue(req.Context(), chi.RouteCtxKey, rctx))
+	w := httptest.NewRecorder()
+	server.HandleDeleteKey(w, req)
+	return w
+}
+
+// TestHandleDeleteKey_Window sends a window in every form the endpoint has
+// accepted, on both paths. The query string with an empty body is the form
+// older clients use. The manager mock expects no call, so a request that
+// touches the key panics.
+func TestHandleDeleteKey_Window(t *testing.T) {
+	tests := []struct {
+		name     string
+		query    string
+		body     string
+		wantDays int // passed to the service; 0 means the request is refused before it
+		wantCode int
+	}{
+		{name: "query, empty body", query: "?pending_window_days=7", wantDays: 7, wantCode: http.StatusNotImplemented},
+		{name: "query with force", query: "?pending_window_days=7", body: `{"force":true}`, wantDays: 7, wantCode: http.StatusNotImplemented},
+		{name: "query and body", query: "?pending_window_days=7", body: `{"pending_window_days":14}`, wantDays: 7, wantCode: http.StatusNotImplemented},
+		{name: "query and zero in body", query: "?pending_window_days=7", body: `{"pending_window_days":0}`, wantDays: 7, wantCode: http.StatusNotImplemented},
+		{name: "zero in query, window in body", query: "?pending_window_days=0", body: `{"pending_window_days":14}`, wantDays: 14, wantCode: http.StatusNotImplemented},
+		{name: "repeated in query", query: "?pending_window_days=0&pending_window_days=7", wantDays: 7, wantCode: http.StatusNotImplemented},
+		{name: "query over 30", query: "?pending_window_days=31", wantDays: 31, wantCode: http.StatusNotImplemented},
+		{name: "query negative", query: "?pending_window_days=-1", wantDays: -1, wantCode: http.StatusNotImplemented},
+		{name: "body over 30", body: `{"pending_window_days":31}`, wantDays: 31, wantCode: http.StatusNotImplemented},
+		{name: "body negative", body: `{"pending_window_days":-1}`, wantDays: -1, wantCode: http.StatusNotImplemented},
+		{name: "query not a number", query: "?pending_window_days=week", wantCode: http.StatusBadRequest},
+		{name: "query empty value", query: "?pending_window_days=", wantCode: http.StatusBadRequest},
+		{name: "query malformed", query: "?pending_window_days=7;x=1", wantCode: http.StatusBadRequest},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name+"/service", func(t *testing.T) {
+			server, mockService, cleanup := setupMockServer(t)
+			defer cleanup()
+			if tt.wantDays != 0 {
+				mockService.On("DeleteKey", mock.Anything, mock.MatchedBy(func(req *service.DeleteKeyRequest) bool {
+					return req.KeyID == "guarded-key" && req.PendingWindowDays == tt.wantDays
+				})).Return(nil, errors.New(errors.ErrNotImplemented, "kms.DeleteKey", "no window")).Once()
+			}
+			assert.Equal(t, tt.wantCode, deleteKeyRequest(server, tt.query, tt.body).Code)
+		})
+		t.Run(tt.name+"/manager", func(t *testing.T) {
+			server, mockService, cleanup := setupMockServer(t)
+			defer cleanup()
+			mockService.DisableKMS = true
+			mockService.On("KMSManager").Return(&MockKMSManager{}).Maybe()
+			assert.Equal(t, tt.wantCode, deleteKeyRequest(server, tt.query, tt.body).Code)
+		})
+	}
+}
+
+// TestHandleDeleteKey_ManagerProtection: on the manager path a protected key,
+// or one whose protection cannot be read, is neither disabled nor deleted.
+func TestHandleDeleteKey_ManagerProtection(t *testing.T) {
+	tests := []struct {
+		name     string
+		meta     interface{}
+		err      error
+		wantCode int
+	}{
+		{name: "protected", meta: &kms.KeyMetadata{DeletionProtection: true}, wantCode: http.StatusForbidden},
+		{name: "lookup fails", err: assert.AnError, wantCode: http.StatusInternalServerError},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			server, mockService, cleanup := setupMockServer(t)
+			defer cleanup()
+			mgr := &MockKMSManager{}
+			mgr.On("GetKey", mock.Anything, "guarded-key").Return(tt.meta, tt.err).Once()
+			mockService.DisableKMS = true
+			mockService.On("KMSManager").Return(mgr)
+
+			assert.Equal(t, tt.wantCode, deleteKeyRequest(server, "", "").Code)
+			mgr.AssertExpectations(t)
+			mgr.AssertNotCalled(t, "DisableKey", mock.Anything, mock.Anything)
+			mgr.AssertNotCalled(t, "DeleteKey", mock.Anything, mock.Anything)
+		})
+	}
 }
 
 func TestHandleKMSEncrypt(t *testing.T) {
@@ -2357,6 +2446,7 @@ func TestHandleDeleteKeyNotFound(t *testing.T) {
 	defer cleanup()
 
 	mockKMSMgr := &MockKMSManager{}
+	mockKMSMgr.On("GetKey", mock.Anything, "test-key").Return(nil, kms.ErrKeyNotFound).Once()
 	// DisableKey is called first before DeleteKey
 	mockKMSMgr.On("DisableKey", mock.Anything, "test-key").Return(nil).Once()
 	mockKMSMgr.On("DeleteKey", mock.Anything, "test-key").Return(&errors.QBError{

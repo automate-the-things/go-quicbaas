@@ -159,6 +159,7 @@ func TestKMSToolsSuccess(t *testing.T) {
 				"force":  false,
 			},
 			setupMock: func(m *MockKMSManager) {
+				m.On("GetKey", mock.Anything, "key-123").Return(createTestKeyMetadata("key-123", "test", "AES-256-GCM"), nil)
 				m.On("DisableKey", mock.Anything, "key-123").Return(nil)
 				m.On("DeleteKey", mock.Anything, "key-123").Return(nil)
 			},

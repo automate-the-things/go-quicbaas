@@ -206,7 +206,13 @@ func (h *kmsHandler) handleDeleteKey(ctx context.Context, req interface{}) (inte
 		return nil, errors.NewInvalidInput("kmsHandler.handleDeleteKey",
 			"invalid request type, expected struct with KeyID field")
 	}
-	return h.client.KMSDeleteKey(ctx, &service.DeleteKeyRequest{KeyID: keyID})
+	days, _ := int64FieldByName(req, "PendingWindowDays")
+	force, _ := boolFieldByName(req, "Force")
+	return h.client.KMSDeleteKey(ctx, &service.DeleteKeyRequest{
+		KeyID:             keyID,
+		PendingWindowDays: int(days),
+		Force:             force,
+	})
 }
 
 func (h *kmsHandler) handleUpdateKeyStatus(ctx context.Context, req interface{}) (interface{}, error) {
