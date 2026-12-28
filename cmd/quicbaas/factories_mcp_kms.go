@@ -167,7 +167,7 @@ func (c *mcpKMSClient) KMSDeleteKey(ctx context.Context, req *service.DeleteKeyR
 	args := map[string]interface{}{
 		"key_id": req.KeyID,
 	}
-	if req.PendingWindowDays > 0 {
+	if req.PendingWindowDays != 0 {
 		args["pending_window_days"] = req.PendingWindowDays
 	}
 	if req.Force {

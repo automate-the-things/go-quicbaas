@@ -671,9 +671,8 @@ func TestDeleteKey(t *testing.T) {
 		{
 			name: "successful_key_deletion",
 			request: &pb.DeleteKeyRequest{
-				KeyId:             "key-12345",
-				PendingWindowDays: 7,
-				Force:             false,
+				KeyId: "key-12345",
+				Force: false,
 			},
 			disableFunc: func(ctx context.Context, keyID string) error {
 				return nil
@@ -709,7 +708,7 @@ func TestDeleteKey(t *testing.T) {
 			} else {
 				require.NoError(t, err)
 				require.NotNil(t, resp)
-				assert.Equal(t, pb.KeyStatus_KEY_STATUS_PENDING_DELETION, resp.Status)
+				assert.Equal(t, pb.KeyStatus_KEY_STATUS_DELETED, resp.Status)
 			}
 		})
 	}

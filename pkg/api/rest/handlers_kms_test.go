@@ -977,19 +977,42 @@ func TestHandleDeleteKey(t *testing.T) {
 		{
 			name:    "delete key via KMS service layer",
 			keyName: "svc-del-key",
-			body:    map[string]interface{}{"force": true, "pending_window_days": 14},
+			body:    map[string]interface{}{"force": true},
 			setupMock: func(m *testutil.MockQuicBaaS) {
 				now := time.Now()
 				m.On("DeleteKey", mock.Anything, mock.MatchedBy(func(req *service.DeleteKeyRequest) bool {
-					return req.KeyID == "svc-del-key" && req.Force && req.PendingWindowDays == 14
+					return req.KeyID == "svc-del-key" && req.Force && req.PendingWindowDays == 0
 				})).Return(&service.DeleteKeyResponse{
 					KeyID:        "svc-del-key",
-					Status:       service.KeyStatusPendingDeletion,
-					DeletionDate: now.AddDate(0, 0, 14),
+					Status:       service.KeyStatusDeleted,
+					DeletionDate: now,
 					Timestamp:    now,
 				}, nil).Once()
 			},
 			expectedStatus: http.StatusOK,
+		},
+		{
+			// The service decides on the window, so the handler must pass it on.
+			name:    "window refused by the KMS service layer returns 501",
+			keyName: "svc-window-key",
+			body:    map[string]interface{}{"pending_window_days": 14},
+			setupMock: func(m *testutil.MockQuicBaaS) {
+				m.On("DeleteKey", mock.Anything, mock.MatchedBy(func(req *service.DeleteKeyRequest) bool {
+					return req.PendingWindowDays == 14
+				})).Return(nil, service.RefuseDeletionWindow(14)).Once()
+			},
+			expectedStatus: http.StatusNotImplemented,
+		},
+		{
+			// The manager mock expects no call: touching the key panics.
+			name:    "window refused on the KMS manager path returns 501",
+			keyName: "mgr-window-key",
+			body:    map[string]interface{}{"pending_window_days": 14},
+			setupMock: func(m *testutil.MockQuicBaaS) {
+				m.DisableKMS = true
+				m.On("KMSManager").Return(&MockKMSManager{})
+			},
+			expectedStatus: http.StatusNotImplemented,
 		},
 		{
 			name:    "delete key via KMS service layer - error",
@@ -1097,6 +1120,31 @@ func TestHandleDeleteKey(t *testing.T) {
 			assert.Equal(t, tt.expectedStatus, w.Code)
 		})
 	}
+}
+
+// TestHandleDeleteKey_ReportsDeleted checks the reply of the KMS manager path:
+// the key is gone when it is sent, so it must not promise a later date.
+func TestHandleDeleteKey_ReportsDeleted(t *testing.T) {
+	server, mockService, cleanup := setupMockServer(t)
+	defer cleanup()
+	mockKMSMgr := &MockKMSManager{}
+	mockKMSMgr.On("DeleteKey", mock.Anything, "gone-key").Return(nil).Once()
+	mockService.DisableKMS = true
+	mockService.On("KMSManager").Return(mockKMSMgr)
+
+	req := httptest.NewRequest(http.MethodDelete, "/api/v1/kms/keys/gone-key", bytes.NewReader([]byte(`{"force":true}`)))
+	rctx := chi.NewRouteContext()
+	rctx.URLParams.Add("name", "gone-key")
+	req = req.WithContext(context.WithValue(req.Context(), chi.RouteCtxKey, rctx))
+	w := httptest.NewRecorder()
+
+	server.HandleDeleteKey(w, req)
+
+	require.Equal(t, http.StatusOK, w.Code)
+	var resp DeleteKeyRESTResponse
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
+	assert.Equal(t, string(service.KeyStatusDeleted), resp.Status)
+	assert.Equal(t, resp.Timestamp, resp.DeletionDate)
 }
 
 func TestHandleKMSEncrypt(t *testing.T) {

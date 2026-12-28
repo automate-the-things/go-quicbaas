@@ -236,7 +236,7 @@ func (r *ToolRegistry) registerKMSTools() {
 
 	r.addTool(ToolDefinition{
 		Name:        "quicbaas_kms_delete_key",
-		Description: "Permanently remove a key and all its versions",
+		Description: "Permanently remove a key and all its versions, at once",
 		InputSchema: map[string]interface{}{
 			"type": "object",
 			"properties": map[string]interface{}{
@@ -246,10 +246,10 @@ func (r *ToolRegistry) registerKMSTools() {
 				},
 				"pending_window_days": map[string]interface{}{
 					"type":        "integer",
-					"description": "Days before permanent deletion (7-30)",
-					"minimum":     7,
+					"description": "Recovery window in days. Not implemented: any value but 0 is refused and the key is kept",
+					"minimum":     0,
 					"maximum":     30,
-					"default":     30,
+					"default":     0,
 				},
 				"force": map[string]interface{}{
 					"type":        "boolean",
@@ -1188,7 +1188,7 @@ func (r *ToolRegistry) executeKMSDeleteKey(ctx context.Context, args map[string]
 		return nil, api.NewRequiredFieldError("key_id")
 	}
 	ints := newIntArgReader(args)
-	pendingDays := ints.IntOr("pending_window_days", 7)
+	pendingDays := ints.IntOr("pending_window_days", 0)
 	if err := ints.Err(); err != nil {
 		return nil, err
 	}
@@ -1221,6 +1221,10 @@ func (r *ToolRegistry) executeKMSDeleteKey(ctx context.Context, args map[string]
 		return nil, err
 	}
 
+	if err := service.RefuseDeletionWindow(pendingDays); err != nil {
+		return nil, err
+	}
+
 	force := getBool(args, "force")
 
 	if !force {
@@ -1235,12 +1239,11 @@ func (r *ToolRegistry) executeKMSDeleteKey(ctx context.Context, args map[string]
 	}
 
 	now := time.Now()
-	deletionDate := now.AddDate(0, 0, pendingDays)
 
 	return marshalResult(map[string]interface{}{
 		"key_id":        keyID,
-		"status":        string(kms.KeyStatePendingDeletion),
-		"deletion_date": deletionDate.Unix(),
+		"status":        string(kms.KeyStateDeleted),
+		"deletion_date": now.Unix(),
 		"timestamp":     now.Unix(),
 	})
 }

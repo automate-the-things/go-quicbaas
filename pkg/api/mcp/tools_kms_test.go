@@ -264,10 +264,7 @@ func TestKMSToolsDeleteKey(t *testing.T) {
 	mockSvc := newTestQuicBaaSWithKMSManager(mockKMS)
 	registry := NewToolRegistry(mockSvc, log)
 
-	args := map[string]interface{}{
-		"key_id":              "key-123",
-		"pending_window_days": float64(7),
-	}
+	args := map[string]interface{}{"key_id": "key-123"}
 
 	result, err := registry.ExecuteTool(context.Background(), "quicbaas_kms_delete_key", args)
 	require.NoError(t, err)
@@ -276,9 +273,8 @@ func TestKMSToolsDeleteKey(t *testing.T) {
 	resultMap, ok := result.(map[string]interface{})
 	require.True(t, ok, "result should be a map")
 	assert.Equal(t, "key-123", resultMap["key_id"])
-	// DeleteKey returns status and deletion_date, not "deleted"
-	assert.Equal(t, string(kms.KeyStatePendingDeletion), resultMap["status"])
-	assert.NotNil(t, resultMap["deletion_date"])
+	assert.Equal(t, string(kms.KeyStateDeleted), resultMap["status"])
+	assert.Equal(t, resultMap["timestamp"], resultMap["deletion_date"])
 
 	mockKMS.AssertExpectations(t)
 }
@@ -1862,19 +1858,26 @@ func TestExecuteKMSRevokeKey_MissingKeyID(t *testing.T) {
 	assert.Contains(t, err.Error(), "key_id is required")
 }
 
-func TestExecuteKMSDeleteKey_WithPendingWindowAndForce(t *testing.T) {
-	svc := newTestQuicBaaSWithKMSOps()
-	log := newTestLogger(t)
-	registry := NewToolRegistry(svc, log)
-	ctx := context.Background()
+// A window is refused whether or not force is set, and before the manager is
+// asked to disable or delete the key.
+func TestExecuteKMSDeleteKey_WindowRefused(t *testing.T) {
+	for _, force := range []bool{false, true} {
+		mockKMS := NewMockKMSManager()
+		registry := newTestRegistryWithMockKMS(t, mockKMS)
 
-	result, err := registry.ExecuteTool(ctx, "quicbaas_kms_delete_key", map[string]interface{}{
-		"key_id":              "key-1",
-		"pending_window_days": float64(14),
-		"force":               true,
-	})
-	require.NoError(t, err)
-	require.NotNil(t, result)
+		result, err := registry.executeKMSDeleteKey(context.Background(), map[string]interface{}{
+			"key_id":              "key-1",
+			"pending_window_days": float64(14),
+			"force":               force,
+		})
+
+		assert.Nil(t, result)
+		var qbErr *dberrors.QBError
+		require.ErrorAs(t, err, &qbErr)
+		assert.Equal(t, dberrors.ErrNotImplemented, qbErr.Code)
+		mockKMS.AssertNotCalled(t, "DisableKey", mock.Anything, mock.Anything)
+		mockKMS.AssertNotCalled(t, "DeleteKey", mock.Anything, mock.Anything)
+	}
 }
 
 func TestExecuteKMSDeleteKey_MissingKeyID(t *testing.T) {
@@ -2480,9 +2483,8 @@ func TestMCPCoverage91_KMSDeleteKey_FallbackForce(t *testing.T) {
 	registry := newTestRegistryWithMockKMS(t, mockKMS)
 
 	result, err := registry.executeKMSDeleteKey(context.Background(), map[string]interface{}{
-		"key_id":              "del-key",
-		"force":               true,
-		"pending_window_days": float64(14),
+		"key_id": "del-key",
+		"force":  true,
 	})
 	require.NoError(t, err)
 	require.NotNil(t, result)

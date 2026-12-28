@@ -706,19 +706,21 @@ type RevokeKeyResponse struct {
 	Timestamp time.Time `json:"timestamp"`
 }
 
-// DeleteKeyRequest requests key deletion.
+// DeleteKeyRequest requests key deletion. The key is destroyed at once.
 type DeleteKeyRequest struct {
 	// KeyID is the key to delete
 	KeyID string `json:"key_id"`
 
-	// PendingWindowDays is days before permanent deletion (7-30)
+	// PendingWindowDays asks for a recovery window before the key is
+	// destroyed. No window is implemented: any value but 0 is refused and the
+	// key is kept.
 	PendingWindowDays int `json:"pending_window_days,omitempty"`
 
 	// Force bypasses deletion protection (requires elevated privileges)
 	Force bool `json:"force"`
 }
 
-// DeleteKeyResponse confirms key deletion scheduling.
+// DeleteKeyResponse confirms that the key was destroyed.
 type DeleteKeyResponse struct {
 	// KeyID is the key identifier
 	KeyID string `json:"key_id"`
@@ -726,10 +728,10 @@ type DeleteKeyResponse struct {
 	// Status is the new key status
 	Status KeyStatus `json:"status"`
 
-	// DeletionDate is when permanent deletion will occur
+	// DeletionDate is when the key was destroyed
 	DeletionDate time.Time `json:"deletion_date"`
 
-	// Timestamp is when deletion was scheduled
+	// Timestamp is when the reply was made
 	Timestamp time.Time `json:"timestamp"`
 }
 

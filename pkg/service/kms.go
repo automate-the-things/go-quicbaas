@@ -1455,6 +1455,14 @@ func (k *kmsServiceImpl) DeleteKey(ctx context.Context, req *DeleteKeyRequest) (
 		return nil, err
 	}
 
+	// The deletion below is immediate, so a window is refused before it.
+	if err := RefuseDeletionWindow(req.PendingWindowDays); err != nil {
+		if k.metrics != nil {
+			k.metrics.errorsByType.With("not_implemented", "delete_key").Inc()
+		}
+		return nil, err
+	}
+
 	// Extract tenant context for multi-tenant isolation
 	tenantID, err := prepareTenantContext(ctx)
 	if err != nil {
@@ -1484,25 +1492,14 @@ func (k *kmsServiceImpl) DeleteKey(ctx context.Context, req *DeleteKeyRequest) (
 	// the same name keeps its entry.
 	k.keyNames.Delete(scopedKeyID)
 
-	// Calculate deletion date based on pending window
-	pendingDays := req.PendingWindowDays
-	if pendingDays == 0 {
-		pendingDays = 7 // Default to 7 days
-	}
-	if pendingDays < 7 {
-		pendingDays = 7 // Minimum 7 days
-	}
-	if pendingDays > 30 {
-		pendingDays = 30 // Maximum 30 days
-	}
-
-	deletionDate := time.Now().Add(time.Duration(pendingDays) * 24 * time.Hour)
+	// The key is already destroyed: report that, not a future date.
+	now := time.Now()
 
 	resp := &DeleteKeyResponse{
 		KeyID:        req.KeyID,
-		Status:       KeyStatusPendingDeletion,
-		DeletionDate: deletionDate,
-		Timestamp:    time.Now(),
+		Status:       KeyStatusDeleted,
+		DeletionDate: now,
+		Timestamp:    now,
 	}
 
 	if k.metrics != nil {
@@ -1512,9 +1509,9 @@ func (k *kmsServiceImpl) DeleteKey(ctx context.Context, req *DeleteKeyRequest) (
 	if k.logger != nil {
 		k.logger.WithFields(map[string]interface{}{
 			"key_id":        req.KeyID,
-			"deletion_date": deletionDate,
+			"deletion_date": now,
 			"force":         req.Force,
-		}).Warn("Scheduled key for deletion")
+		}).Warn("Deleted key")
 	}
 
 	return resp, nil
@@ -2180,6 +2177,17 @@ func (k *kmsServiceImpl) validateDeleteKeyRequest(req *DeleteKeyRequest) error {
 	}
 
 	return nil
+}
+
+// RefuseDeletionWindow refuses a key deletion that asks for a pending window.
+// Deletion destroys the key at once, so accepting a window would promise a
+// recovery period that does not exist. Every path that deletes a KMS key calls
+// it before it changes anything.
+func RefuseDeletionWindow(pendingWindowDays int) error {
+	if pendingWindowDays == 0 {
+		return nil
+	}
+	return NewError(errors.ErrNotImplemented, "kms.DeleteKey", "a pending deletion window is not implemented; the key was not deleted, omit pending_window_days to destroy it at once")
 }
 
 func (k *kmsServiceImpl) validateGetKeyMetadataRequest(req *GetKeyMetadataRequest) error {

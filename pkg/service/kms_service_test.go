@@ -976,26 +976,22 @@ func TestKMSService_DeleteKey_Success(t *testing.T) {
 		status:    "enabled",
 		createdAt: time.Now(),
 	}
-	logger := newMockLogger()
-	svc := newKMSService(mockManager, logger)
+	svc := newKMSService(mockManager, newMockLogger())
 
-	req := &DeleteKeyRequest{
-		KeyID:             "test-key-123",
-		PendingWindowDays: 14,
-	}
-
-	resp, err := svc.DeleteKey(systemTenantCtx(), req)
+	before := time.Now()
+	resp, err := svc.DeleteKey(systemTenantCtx(), &DeleteKeyRequest{KeyID: "test-key-123"})
 
 	require.NoError(t, err)
-	assert.NotNil(t, resp)
+	require.NotNil(t, resp)
 	assert.Equal(t, "test-key-123", resp.KeyID)
-	assert.Equal(t, KeyStatusPendingDeletion, resp.Status)
-	// Check deletion date is ~14 days in the future
-	expectedDate := time.Now().Add(14 * 24 * time.Hour)
-	assert.WithinDuration(t, expectedDate, resp.DeletionDate, time.Minute)
+	assert.Equal(t, KeyStatusDeleted, resp.Status)
+	assert.WithinRange(t, resp.DeletionDate, before, time.Now())
+	assert.NotContains(t, mockManager.keys, "test-key-123")
 }
 
-func TestKMSService_DeleteKey_DefaultPendingWindow(t *testing.T) {
+// TestKMSService_DeleteKey_ReplyMatchesKeyState holds the reply to what happened
+// to the key: a pending deletion means the key is still there.
+func TestKMSService_DeleteKey_ReplyMatchesKeyState(t *testing.T) {
 	mockManager := newMockKMSManager()
 	mockManager.keys["test-key-123"] = &mockKeyData{
 		keyID:     "test-key-123",
@@ -1004,47 +1000,52 @@ func TestKMSService_DeleteKey_DefaultPendingWindow(t *testing.T) {
 		status:    "enabled",
 		createdAt: time.Now(),
 	}
-	logger := newMockLogger()
-	svc := newKMSService(mockManager, logger)
+	svc := newKMSService(mockManager, newMockLogger())
 
-	req := &DeleteKeyRequest{
+	resp, err := svc.DeleteKey(systemTenantCtx(), &DeleteKeyRequest{
 		KeyID:             "test-key-123",
-		PendingWindowDays: 0, // Should default to 7 days
+		PendingWindowDays: 7,
+	})
+
+	if err != nil {
+		var qbErr *quicbaasErrors.QBError
+		require.True(t, stderrors.As(err, &qbErr), "expected a QBError, got %v", err)
+		assert.Equal(t, quicbaasErrors.ErrNotImplemented, qbErr.Code)
+		assert.Nil(t, resp)
+		assert.Contains(t, mockManager.keys, "test-key-123", "a refused deletion must keep the key")
+		return
 	}
-
-	resp, err := svc.DeleteKey(systemTenantCtx(), req)
-
-	require.NoError(t, err)
-	assert.NotNil(t, resp)
-	// Check deletion date is ~7 days in the future
-	expectedDate := time.Now().Add(7 * 24 * time.Hour)
-	assert.WithinDuration(t, expectedDate, resp.DeletionDate, time.Minute)
+	require.NotNil(t, resp)
+	if resp.Status == KeyStatusPendingDeletion {
+		assert.Contains(t, mockManager.keys, "test-key-123", "reply says pending deletion, but the key is gone")
+		return
+	}
+	assert.Equal(t, KeyStatusDeleted, resp.Status)
 }
 
-func TestKMSService_DeleteKey_MinimumPendingWindow(t *testing.T) {
-	mockManager := newMockKMSManager()
-	mockManager.keys["test-key-123"] = &mockKeyData{
-		keyID:     "test-key-123",
-		algorithm: "AES-256-GCM",
-		version:   1,
-		status:    "enabled",
-		createdAt: time.Now(),
+// TestKMSService_DeleteKey_WindowRefused pins the refusal for every valid
+// window, and that it comes before the manager is called.
+func TestKMSService_DeleteKey_WindowRefused(t *testing.T) {
+	for _, days := range []int{1, 7, 30} {
+		mockManager := newMockKMSManager()
+		called := false
+		mockManager.deleteKeyFn = func(context.Context, string) error {
+			called = true
+			return nil
+		}
+		svc := newKMSService(mockManager, newMockLogger())
+
+		resp, err := svc.DeleteKey(systemTenantCtx(), &DeleteKeyRequest{
+			KeyID:             "test-key-123",
+			PendingWindowDays: days,
+		})
+
+		assert.Nil(t, resp)
+		var qbErr *quicbaasErrors.QBError
+		require.True(t, stderrors.As(err, &qbErr), "window %d: expected a QBError, got %v", days, err)
+		assert.Equal(t, quicbaasErrors.ErrNotImplemented, qbErr.Code, "window %d", days)
+		assert.False(t, called, "window %d: the manager was asked to delete", days)
 	}
-	logger := newMockLogger()
-	svc := newKMSService(mockManager, logger)
-
-	req := &DeleteKeyRequest{
-		KeyID:             "test-key-123",
-		PendingWindowDays: 3, // Should be clamped to minimum of 7 days
-	}
-
-	resp, err := svc.DeleteKey(systemTenantCtx(), req)
-
-	require.NoError(t, err)
-	assert.NotNil(t, resp)
-	// Check deletion date is ~7 days in the future (minimum)
-	expectedDate := time.Now().Add(7 * 24 * time.Hour)
-	assert.WithinDuration(t, expectedDate, resp.DeletionDate, time.Minute)
 }
 
 func TestKMSService_DeleteKey_NilRequest(t *testing.T) {
@@ -4437,10 +4438,7 @@ func TestKMSService_DeleteKey_ManagerError(t *testing.T) {
 	logger := newMockLogger()
 	svc := newKMSService(mockManager, logger)
 
-	req := &DeleteKeyRequest{
-		KeyID:             "test-key",
-		PendingWindowDays: 7,
-	}
+	req := &DeleteKeyRequest{KeyID: "test-key"}
 
 	resp, err := svc.DeleteKey(systemTenantCtx(), req)
 
@@ -4463,10 +4461,7 @@ func TestKMSService_DeleteKey_NotFoundPreservesCode(t *testing.T) {
 		}
 		svc := newKMSService(mockManager, logger)
 
-		resp, err := svc.DeleteKey(systemTenantCtx(), &DeleteKeyRequest{
-			KeyID:             "already-deleted",
-			PendingWindowDays: 7,
-		})
+		resp, err := svc.DeleteKey(systemTenantCtx(), &DeleteKeyRequest{KeyID: "already-deleted"})
 
 		require.Error(t, err)
 		assert.Nil(t, resp)
@@ -4482,10 +4477,7 @@ func TestKMSService_DeleteKey_NotFoundPreservesCode(t *testing.T) {
 		}
 		svc := newKMSService(mockManager, logger)
 
-		resp, err := svc.DeleteKey(systemTenantCtx(), &DeleteKeyRequest{
-			KeyID:             "boom",
-			PendingWindowDays: 7,
-		})
+		resp, err := svc.DeleteKey(systemTenantCtx(), &DeleteKeyRequest{KeyID: "boom"})
 
 		require.Error(t, err)
 		assert.Nil(t, resp)

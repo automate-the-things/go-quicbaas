@@ -582,6 +582,10 @@ func (s *KMSServer) DeleteKey(ctx context.Context, req *pb.DeleteKeyRequest) (*p
 	}
 
 	// Fallback: call KMS manager directly (no tenant isolation).
+	if err := service.RefuseDeletionWindow(int(req.PendingWindowDays)); err != nil {
+		return nil, convertKMSError(err)
+	}
+
 	// Disable key first if not forcing
 	if !req.Force {
 		if err := s.kmsMgr.DisableKey(ctx, req.KeyId); err != nil {
@@ -597,17 +601,10 @@ func (s *KMSServer) DeleteKey(ctx context.Context, req *pb.DeleteKeyRequest) (*p
 
 	now := time.Now()
 
-	// Calculate deletion date based on pending window
-	pendingDays := int(req.PendingWindowDays)
-	if pendingDays == 0 {
-		pendingDays = 7 // Default pending window
-	}
-	deletionDate := now.AddDate(0, 0, pendingDays)
-
 	return &pb.DeleteKeyResponse{
 		KeyId:        req.KeyId,
-		Status:       pb.KeyStatus_KEY_STATUS_PENDING_DELETION,
-		DeletionDate: deletionDate.Unix(),
+		Status:       pb.KeyStatus_KEY_STATUS_DELETED,
+		DeletionDate: now.Unix(),
 		Timestamp:    now.Unix(),
 	}, nil
 }
