@@ -17,6 +17,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -186,21 +187,11 @@ func TestJobStateValid_IncludesTheRunnersOwnStates(t *testing.T) {
 	}
 	names := JobStateNames()
 	for _, spec := range declared {
-		if !containsString(names, string(spec.State)) {
+		if !slices.Contains(names, string(spec.State)) {
 			t.Errorf("JobStateNames() omits the registered runner state %q", spec.State)
 		}
 	}
 	if JobState("not-a-state").Valid() {
 		t.Error("an invented state reported itself valid")
 	}
-}
-
-// containsString reports whether values holds want.
-func containsString(values []string, want string) bool {
-	for _, value := range values {
-		if value == want {
-			return true
-		}
-	}
-	return false
 }
