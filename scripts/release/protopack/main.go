@@ -387,7 +387,7 @@ func readTarball(data []byte) (map[string][]byte, error) {
 		if _, dup := entries[hdr.Name]; dup {
 			return nil, fmt.Errorf("artifact carries %s twice", hdr.Name)
 		}
-		body, err := io.ReadAll(tr)
+		body, err := io.ReadAll(tr) // #nosec G110 -- a release tool reading the artifact it built or its operator named.
 		if err != nil {
 			return nil, fmt.Errorf("read artifact entry %s: %w", hdr.Name, err)
 		}

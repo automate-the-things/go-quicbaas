@@ -15,7 +15,7 @@ import (
 func TestManager_StaleStoreVersionIfCurrentIsAConflict(t *testing.T) {
 	ctx := context.Background()
 	b := NewMemoryBackend()
-	m, err := NewManager(&ManagerOptions{Backend: b})
+	m, err := NewManager(&ManagerOptions{Backend: b, AtRestEncrypted: true})
 	require.NoError(t, err)
 
 	require.NoError(t, m.Store(ctx, "app/s", map[string][]byte{"k": []byte("v1")}, nil))
