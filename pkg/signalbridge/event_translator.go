@@ -22,18 +22,18 @@ import (
 	orchestratorSDK "github.com/jeremyhahn/go-quicbaas/sdk/go/client/orchestrator"
 )
 
-// attachmentPromotionThreshold is the byte size above which a tool
-// result is uploaded as a Signal attachment instead of inlined. 2 MB
-// matches the requirements document.
-const attachmentPromotionThreshold = 2 * 1024 * 1024
+// maxToolResult is the byte size above which nothing of a tool result is
+// shown: the message gives its size and says that it is not sent. The bridge
+// sends text only, so there is no attachment to put it in.
+const maxToolResult = 2 * 1024 * 1024
 
 // maxInlineToolArgs bounds the length of rendered tool arguments in a
 // "🔧 <tool>(<args>)" line. Longer blobs are truncated with an ellipsis.
 const maxInlineToolArgs = 256
 
-// maxInlineToolResult bounds the inline rendering of successful tool
-// results. Applies even when the raw result is smaller than
-// attachmentPromotionThreshold — keeps conversations readable.
+// maxInlineToolResult bounds how much of a tool result of at most
+// maxToolResult bytes is shown. A longer one is cut there and ends with an
+// ellipsis, which keeps conversations readable.
 const maxInlineToolResult = 1024
 
 // maxInlineThought bounds the inline rendering of an agent
@@ -240,8 +240,9 @@ func handleToolInvocation(ctx context.Context, t *EventTranslator, conversationI
 	return t.manager.RecordInvocation(conversationID, inv.InvocationID, ts)
 }
 
-// handleToolResult replies to the invocation marker, promotes > 2MB
-// results to attachments, and prefixes errors with ❌.
+// handleToolResult replies to the invocation marker with the start of the
+// result, or with its size alone when it is over maxToolResult, and prefixes
+// errors with ❌.
 func handleToolResult(ctx context.Context, t *EventTranslator, conversationID string, kind ConversationKind, prefs VerbosityPrefs, evt *orchestratorSDK.SessionEvent) error {
 	if !prefs.ToolDetails || evt.ToolResult == nil {
 		return nil
@@ -261,14 +262,8 @@ func handleToolResult(ctx context.Context, t *EventTranslator, conversationID st
 		prefix = "❌ ERROR "
 	}
 
-	if len(content) > attachmentPromotionThreshold {
-		msg.Body = prefix + fmt.Sprintf("(%d bytes, attached)", len(content))
-		msg.Attachments = []Attachment{{
-			ContentType: "text/plain",
-			Filename:    "tool_result.txt",
-			Bytes:       []byte(content),
-			Size:        int64(len(content)),
-		}}
+	if len(content) > maxToolResult {
+		msg.Body = prefix + fmt.Sprintf("(%d bytes, not sent: over the %d MiB limit)", len(content), maxToolResult>>20)
 	} else {
 		inline := content
 		if len(inline) > maxInlineToolResult {
