@@ -132,6 +132,11 @@ var qrdbToolExactMapping = map[string]qrdbToolResource{
 	"quicbaas_services_resume":   toolPerm(quicbaaspermission.ServicesControl),
 	"quicbaas_services_restart":  toolPerm(quicbaaspermission.ServicesControl),
 
+	"quicbaas_services_deploy_job":   toolPerm(quicbaaspermission.ServicesDeploy),
+	"quicbaas_services_undeploy_job": toolPerm(quicbaaspermission.ServicesDeploy),
+	"quicbaas_services_get_job":      toolPerm(quicbaaspermission.ServicesControl),
+	"quicbaas_services_list_jobs":    toolPerm(quicbaaspermission.ServicesControl),
+
 	// KV. The quicbaas_ names here are the ones the registry actually
 	// registers; the quicbaas_get / quicbaas_put / quicbaas_set /
 	// quicbaas_scan / quicbaas_list / quicbaas_delete aliases that used to sit

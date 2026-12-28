@@ -22,7 +22,9 @@ import (
 	"google.golang.org/grpc/status"
 
 	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
+	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
+	"github.com/jeremyhahn/go-quicbaas/pkg/pluginset"
 	"github.com/jeremyhahn/go-quicbaas/pkg/rag/ragservice"
 )
 
@@ -102,19 +104,41 @@ func (s *RAGServer) BuildContext(ctx context.Context, req *pb.RAGBuildContextReq
 	}, nil
 }
 
-// ragError maps a ragservice error to the status ToGRPCError picks. A server
-// side failure (internal, unknown, unavailable) can carry a backend URL or
-// response body, so its cause is logged here and the caller gets msg; a client
-// error (invalid argument, not found, permission denied, unauthenticated)
-// keeps its message.
+// ragError maps a ragservice error to the status ToGRPCError picks. An error
+// whose class describes the server (internal, unavailable, storage, data
+// loss, resource exhaustion and any class not named a request class) can
+// carry a backend URL or response body, so its cause is logged here and the
+// caller gets msg with the status code kept; an error describing the
+// caller's request keeps its message.
 func (s *RAGServer) ragError(method, msg string, err error) error {
 	st := status.Convert(ToGRPCError(err))
-	switch st.Code() {
-	case codes.Internal, codes.Unknown, codes.Unavailable:
-		s.logger.WithError(err).Errorf("RAGService.%s failed", method)
-		return status.Error(st.Code(), msg)
-	default:
+	if ragErrorDescribesRequest(err, st.Code()) {
 		return st.Err()
+	}
+	s.logger.WithError(err).Errorf("RAGService.%s failed", method)
+	return status.Error(st.Code(), msg)
+}
+
+// ragErrorDescribesRequest applies the repository's disclosure rule
+// (errors.DescribesRequest, go-quicbaas#427): a classified error keeps its
+// message only when its class describes the caller's request. An error with
+// no class keeps it only when its status is a client error. A plugin this
+// build lacks keeps its message, since it names only the plugin and its build
+// tag.
+func ragErrorDescribesRequest(err error, code codes.Code) bool {
+	if pluginset.AsNotCompiled(err) != nil {
+		return true
+	}
+	var qb *errors.QBError
+	if errors.As(err, &qb) {
+		return errors.DescribesRequest(qb.Code)
+	}
+	switch code {
+	case codes.InvalidArgument, codes.NotFound, codes.PermissionDenied,
+		codes.Unauthenticated, codes.AlreadyExists:
+		return true
+	default:
+		return false
 	}
 }
 
