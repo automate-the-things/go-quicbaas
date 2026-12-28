@@ -2213,6 +2213,54 @@ func TestCov91_HandleSetKeyPolicy_InvalidJSON(t *testing.T) {
 	assert.Equal(t, http.StatusBadRequest, w.Code)
 }
 
+func TestCov91_HandleReplaceNode_InvalidJSON(t *testing.T) {
+	server, _, cleanup := setupMockServerWithFuncMock(t)
+	defer cleanup()
+
+	rctx := chi.NewRouteContext()
+	rctx.URLParams.Add("nodeId", "1")
+	req := httptest.NewRequest(http.MethodPut, "/api/v1/cluster/nodes/1/replace", strings.NewReader("{bad"))
+	req = req.WithContext(context.WithValue(req.Context(), chi.RouteCtxKey, rctx))
+	w := httptest.NewRecorder()
+	server.HandleReplaceNode(w, req)
+
+	assert.Equal(t, http.StatusBadRequest, w.Code)
+}
+
+func TestCov91_HandleReplaceNode_InvalidShardID(t *testing.T) {
+	server, _, cleanup := setupMockServerWithFuncMock(t)
+	defer cleanup()
+
+	rctx := chi.NewRouteContext()
+	rctx.URLParams.Add("nodeId", "invalid")
+	body := `{"old_node_id": 1, "new_node_id": 2, "new_address": "localhost:9001"}`
+	req := httptest.NewRequest(http.MethodPut, "/api/v1/cluster/nodes/invalid/replace", strings.NewReader(body))
+	req = req.WithContext(context.WithValue(req.Context(), chi.RouteCtxKey, rctx))
+	w := httptest.NewRecorder()
+	server.HandleReplaceNode(w, req)
+
+	assert.Equal(t, http.StatusBadRequest, w.Code)
+}
+
+func TestCov91_HandleReplaceNode_ServiceError(t *testing.T) {
+	server, mockService, cleanup := setupMockServerWithFuncMock(t)
+	defer cleanup()
+
+	mockService.ReplaceNodeFunc = func(context.Context, *service.ReplaceNodeRequest) (*service.ReplaceNodeResponse, error) {
+		return nil, &errors.QBError{Code: errors.ErrInternal, Op: "ReplaceNode", Err: stderrors.New("cluster error")}
+	}
+
+	rctx := chi.NewRouteContext()
+	rctx.URLParams.Add("nodeId", "1")
+	body := `{"replacement_node_id": 2, "replacement_address": "localhost:9001"}`
+	req := httptest.NewRequest(http.MethodPut, "/api/v1/cluster/nodes/1/replace", strings.NewReader(body))
+	req = req.WithContext(context.WithValue(req.Context(), chi.RouteCtxKey, rctx))
+	w := httptest.NewRecorder()
+	server.HandleReplaceNode(w, req)
+
+	assert.Equal(t, http.StatusInternalServerError, w.Code)
+}
+
 type cacheTestLogger struct {
 	*logger.Logger
 }

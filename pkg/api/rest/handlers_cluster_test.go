@@ -37,22 +37,6 @@ import (
 )
 
 // =============================================================================
-// Node Management Tests
-// =============================================================================
-
-// =============================================================================
-// Non-Leader Nodes Tests
-// =============================================================================
-
-// =============================================================================
-// Cluster Leader Tests
-// =============================================================================
-
-// =============================================================================
-// Rebalance Tests
-// =============================================================================
-
-// =============================================================================
 // Migration Tests
 // =============================================================================
 
@@ -438,4 +422,67 @@ func TestHandleReplaceNode(t *testing.T) {
 			})
 		}
 	})
+}
+
+// TestHandleReplaceNode_FullCoverage sends the replace request through the
+// router, so the route itself is part of the test.
+func TestHandleReplaceNode_FullCoverage(t *testing.T) {
+	const validBody = `{"replacement_node_id": 4, "replacement_address": "localhost:5004"}`
+
+	tests := []struct {
+		name           string
+		nodeID         string
+		body           string
+		resp           *service.ReplaceNodeResponse
+		err            error
+		callsService   bool
+		expectedStatus int
+	}{
+		{
+			name: "success", nodeID: "1", body: validBody, callsService: true,
+			resp:           &service.ReplaceNodeResponse{JobID: "job-1", Status: "replacing"},
+			expectedStatus: http.StatusOK,
+		},
+		{name: "invalid node ID", nodeID: "invalid", body: validBody, expectedStatus: http.StatusBadRequest},
+		{
+			name: "missing replacement node ID", nodeID: "1",
+			body: `{"replacement_address": "localhost:5004"}`, expectedStatus: http.StatusBadRequest,
+		},
+		{
+			name: "missing replacement address", nodeID: "1",
+			body: `{"replacement_node_id": 4}`, expectedStatus: http.StatusBadRequest,
+		},
+		{name: "invalid JSON body", nodeID: "1", body: "invalid json", expectedStatus: http.StatusBadRequest},
+		{
+			name: "service error", nodeID: "1", body: validBody, callsService: true,
+			err:            &errors.QBError{Code: errors.ErrInternal, Op: "ReplaceNode"},
+			expectedStatus: http.StatusInternalServerError,
+		},
+		{
+			name: "node not found", nodeID: "99", body: validBody, callsService: true,
+			err:            &errors.QBError{Code: errors.ErrNotFound, Op: "ReplaceNode"},
+			expectedStatus: http.StatusNotFound,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			server, mockService, cleanup := setupMockServer(t)
+			defer cleanup()
+			if tt.callsService {
+				mockService.On("ReplaceNode", mock.Anything, mock.Anything).Return(tt.resp, tt.err).Once()
+			}
+
+			req := httptest.NewRequest(http.MethodPut, "/api/v1/cluster/nodes/"+tt.nodeID+"/replace", strings.NewReader(tt.body))
+			req.Header.Set("Content-Type", "application/json")
+			w := httptest.NewRecorder()
+			server.GetRouter().ServeHTTP(w, req)
+
+			assert.Equal(t, tt.expectedStatus, w.Code)
+			mockService.AssertExpectations(t)
+			if !tt.callsService {
+				mockService.AssertNotCalled(t, "ReplaceNode", mock.Anything, mock.Anything)
+			}
+		})
+	}
 }
