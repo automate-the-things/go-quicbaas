@@ -58,7 +58,7 @@ Each copy is the published text as fetched, with one exception: line 757 of `mqt
 | [rfc6761.txt](rfc6761.txt) | Special-Use Domain Names (`.invalid`) | RFC 6761, February 2013 | `pkg/orchestration` (`fleet_reachability.go`) |
 | [amqp0-9-1.xml](amqp0-9-1.xml) | AMQP 0-9-1, machine-readable specification | 0-9-1 | `pkg/api/websocket/subprotocol` (`amqp.go`, build tag `quicbaas_amqp`) |
 | [stomp-1.2.txt](stomp-1.2.txt) | STOMP Protocol Specification | 1.2 | `pkg/api/websocket/subprotocol` (`stomp.go`, build tag `quicbaas_stomp`) |
-| [mqtt-v3.1.1-os.html](mqtt-v3.1.1-os.html) | MQTT Version 3.1.1 | OASIS Standard, 29 October 2014 | `pkg/api/websocket/subprotocol` (`mqtt.go`, build tag `quicbaas_mqtt`; the packet codec is mochi-mqtt's) |
+| [mqtt-v3.1.1-errata01-os-complete.html](mqtt-v3.1.1-errata01-os-complete.html) | MQTT Version 3.1.1 Plus Errata 01 | OASIS Standard Incorporating Approved Errata 01, 10 December 2015. MQTT 5.0 is the later standard; 3.1.1 stays for 3.1.1 clients | `pkg/api/websocket/subprotocol` (`mqtt.go`, build tag `quicbaas_mqtt`; the packet codec is mochi-mqtt's) |
 | [mqtt-v5.0-os.html](mqtt-v5.0-os.html) | MQTT Version 5.0 | OASIS Standard, 7 March 2019 | `pkg/api/websocket/subprotocol` (`mqtt.go`, build tag `quicbaas_mqtt`) |
 
 ## Model Context Protocol
