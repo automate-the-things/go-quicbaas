@@ -63,8 +63,8 @@ func TestBindFleetPlacement(t *testing.T) {
 	}
 
 	registry := orchestration.NewInMemoryFleetRegistry()
-	if err := registry.RegisterFleetNode(ctx, &orchestration.FleetNode{
-		ID: "n1", TenantID: "acme", Name: "n1", Host: "h1", NodeType: "worker", Status: orchestration.FleetNodeStatusRunning,
+	if err := registry.RegisterFleetNode(ctx, &fleetregistry.FleetNode{
+		ID: "n1", TenantID: "acme", Name: "n1", Host: "h1", NodeType: "worker", Status: fleetregistry.FleetNodeStatusRunning,
 	}); err != nil {
 		t.Fatalf("RegisterFleetNode: %v", err)
 	}
@@ -170,8 +170,8 @@ func TestBindFleetPlacement_RefusesAnUnreadableFleetRecord(t *testing.T) {
 
 	kv := orchestration.NewMemoryTaskKV()
 	registry := orchestration.NewFleetRegistry(kv)
-	if err := registry.RegisterFleetNode(ctx, &orchestration.FleetNode{
-		ID: "n1", TenantID: "acme", Name: "n1", Host: "h1", NodeType: "worker", Status: orchestration.FleetNodeStatusRunning,
+	if err := registry.RegisterFleetNode(ctx, &fleetregistry.FleetNode{
+		ID: "n1", TenantID: "acme", Name: "n1", Host: "h1", NodeType: "worker", Status: fleetregistry.FleetNodeStatusRunning,
 	}); err != nil {
 		t.Fatalf("RegisterFleetNode: %v", err)
 	}
@@ -210,8 +210,8 @@ func TestBindFleetPlacement_RefusesUnobservedRoleAndHostlessRemoteWork(t *testin
 	bind := func(t *testing.T, records ...*orchestration.SessionRecord) service.FleetPlacementService {
 		t.Helper()
 		registry := orchestration.NewInMemoryFleetRegistry()
-		if err := registry.RegisterFleetNode(ctx, &orchestration.FleetNode{
-			ID: "n1", TenantID: "acme", Name: "n1", Host: "h1", NodeType: "worker", Status: orchestration.FleetNodeStatusRunning,
+		if err := registry.RegisterFleetNode(ctx, &fleetregistry.FleetNode{
+			ID: "n1", TenantID: "acme", Name: "n1", Host: "h1", NodeType: "worker", Status: fleetregistry.FleetNodeStatusRunning,
 		}); err != nil {
 			t.Fatalf("RegisterFleetNode: %v", err)
 		}

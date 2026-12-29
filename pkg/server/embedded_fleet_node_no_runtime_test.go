@@ -22,7 +22,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 )
 
 // Containers run in the fleet node agent co-located with quicbaasd, which
@@ -92,9 +92,9 @@ func thisHostEmbeddedID() string {
 }
 
 // registerIdleFleetNode writes an idle registration as a previous run left it.
-func registerIdleFleetNode(t *testing.T, registry orchestration.FleetRegistry, id string, kind orchestration.FleetNodeKind) {
+func registerIdleFleetNode(t *testing.T, registry fleetregistry.FleetRegistry, id string, kind fleetregistry.FleetNodeKind) {
 	t.Helper()
-	require.NoError(t, registry.RegisterFleetNode(context.Background(), &orchestration.FleetNode{
+	require.NoError(t, registry.RegisterFleetNode(context.Background(), &fleetregistry.FleetNode{
 		ID:           id,
 		TenantID:     embeddedFleetNodeTenantID,
 		Name:         id,
@@ -102,7 +102,7 @@ func registerIdleFleetNode(t *testing.T, registry orchestration.FleetRegistry, i
 		Backend:      "claude",
 		NodeType:     "embedded",
 		Kind:         kind,
-		Status:       orchestration.FleetNodeStatusIdle,
+		Status:       fleetregistry.FleetNodeStatusIdle,
 		Capabilities: []string{"claude"},
 	}))
 }
@@ -112,15 +112,15 @@ func TestStartEmbeddedFleetNode_StartsNothingRemovesThePreviousRegistration(t *t
 	srv.config.Server.EmbeddedFleetNode.SandboxPolicy = "required"
 	srv.config.Server.EmbeddedFleetNode.Backends = []string{"claude"}
 	other := embeddedFleetNodeID("another-host")
-	registerIdleFleetNode(t, srv.fleetRegistry, thisHostEmbeddedID(), orchestration.FleetNodeKindEmbedded)
-	registerIdleFleetNode(t, srv.fleetRegistry, other, orchestration.FleetNodeKindEmbedded)
+	registerIdleFleetNode(t, srv.fleetRegistry, thisHostEmbeddedID(), fleetregistry.FleetNodeKindEmbedded)
+	registerIdleFleetNode(t, srv.fleetRegistry, other, fleetregistry.FleetNodeKindEmbedded)
 
 	require.NoError(t, srv.startEmbeddedFleetNode())
 
 	require.Nil(t, srv.embeddedFleetNodeState)
 	ctx := context.Background()
 	_, err := srv.fleetRegistry.GetFleetNode(ctx, embeddedFleetNodeTenantID, thisHostEmbeddedID())
-	require.ErrorIs(t, err, orchestration.ErrFleetNodeNotFound)
+	require.ErrorIs(t, err, fleetregistry.ErrFleetNodeNotFound)
 	_, err = srv.fleetRegistry.GetFleetNode(ctx, embeddedFleetNodeTenantID, other)
 	require.NoError(t, err, "another host's registration is not this node's")
 }
@@ -129,7 +129,7 @@ func TestStartEmbeddedFleetNode_StartsNothingKeepsAnotherKindUnderTheID(t *testi
 	srv := embeddedFleetNodeServer(t, t.TempDir())
 	srv.config.Server.EmbeddedFleetNode.SandboxPolicy = "required"
 	srv.config.Server.EmbeddedFleetNode.Backends = []string{"claude"}
-	registerIdleFleetNode(t, srv.fleetRegistry, thisHostEmbeddedID(), orchestration.FleetNodeKindDaemon)
+	registerIdleFleetNode(t, srv.fleetRegistry, thisHostEmbeddedID(), fleetregistry.FleetNodeKindDaemon)
 
 	require.NoError(t, srv.startEmbeddedFleetNode())
 
@@ -142,7 +142,7 @@ func TestStartEmbeddedFleetNode_StartsNothingFailsWhenTheRegistrationCannotBeRem
 	srv := embeddedFleetNodeServer(t, workDir)
 	srv.config.Server.EmbeddedFleetNode.SandboxPolicy = "required"
 	srv.config.Server.EmbeddedFleetNode.Backends = []string{"claude"}
-	registerIdleFleetNode(t, srv.fleetRegistry, thisHostEmbeddedID(), orchestration.FleetNodeKindEmbedded)
+	registerIdleFleetNode(t, srv.fleetRegistry, thisHostEmbeddedID(), fleetregistry.FleetNodeKindEmbedded)
 	srv.fleetRegistry = removeErrRegistry{srv.fleetRegistry}
 
 	err := srv.startEmbeddedFleetNode()

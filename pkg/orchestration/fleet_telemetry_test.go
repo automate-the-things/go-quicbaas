@@ -97,12 +97,12 @@ func TestFleetNodeHeartbeat_FilesDeviceTelemetryUnderTheNodesHost(t *testing.T) 
 	impl.SetFleetTelemetryStore(store)
 	ctx := context.Background()
 
-	resp, err := impl.RegisterFleetNode(ctx, &RegisterFleetNodeRequest{
+	resp, err := impl.RegisterFleetNode(ctx, &fleetregistry.RegisterFleetNodeRequest{
 		TenantID: "tenant-1", Name: "gpu-01", Host: "gpu-01:9091", NodeType: "agent-runtime",
 	})
 	require.NoError(t, err)
 
-	observed := &FleetNodeObservation{Backends: []string{"ollama"}, Devices: []fleetregistry.DeviceSample{gpuSample("GPU-1", 420)}}
+	observed := &fleetregistry.FleetNodeObservation{Backends: []string{"ollama"}, Devices: []fleetregistry.DeviceSample{gpuSample("GPU-1", 420)}}
 	require.NoError(t, impl.FleetNodeHeartbeat(ctx, "tenant-1", resp.Node.ID, observed))
 
 	points := series.points["tenant-1"]
@@ -122,11 +122,11 @@ func TestFleetNodeHeartbeat_TelemetryFailureDoesNotFailTheHeartbeat(t *testing.T
 	impl.SetFleetTelemetryStore(store)
 	ctx := context.Background()
 
-	resp, err := impl.RegisterFleetNode(ctx, &RegisterFleetNodeRequest{
+	resp, err := impl.RegisterFleetNode(ctx, &fleetregistry.RegisterFleetNodeRequest{
 		TenantID: "tenant-1", Name: "n", Host: "n:1", NodeType: "agent-runtime",
 	})
 	require.NoError(t, err)
-	observed := &FleetNodeObservation{Backends: []string{"ollama"}, Devices: []fleetregistry.DeviceSample{gpuSample("GPU-1", 1)}}
+	observed := &fleetregistry.FleetNodeObservation{Backends: []string{"ollama"}, Devices: []fleetregistry.DeviceSample{gpuSample("GPU-1", 1)}}
 	assert.NoError(t, impl.FleetNodeHeartbeat(ctx, "tenant-1", resp.Node.ID, observed),
 		"a heartbeat is a liveness signal first; telemetry storage must not report the node dead")
 

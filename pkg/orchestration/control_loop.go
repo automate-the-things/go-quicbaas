@@ -23,6 +23,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration/prompts"
 )
@@ -1173,8 +1174,8 @@ func (cl *ControlLoop) isConstrainedWorkflowMode() bool {
 // workflow's AgentRoleSpec entries. This allows matchFleetNodeForTask to resolve
 // agents when the fleet registry is empty but the workflow defines agent roles.
 // The lead role is excluded because it handles decomposition, not work execution.
-func (cl *ControlLoop) synthesizeWorkflowAgents() ([]*FleetNode, error) {
-	agents := make([]*FleetNode, 0, len(cl.workflow.Agents))
+func (cl *ControlLoop) synthesizeWorkflowAgents() ([]*fleetregistry.FleetNode, error) {
+	agents := make([]*fleetregistry.FleetNode, 0, len(cl.workflow.Agents))
 	for i := range cl.workflow.Agents {
 		spec := &cl.workflow.Agents[i]
 		if spec.Role == "lead" {
@@ -1192,14 +1193,14 @@ func (cl *ControlLoop) synthesizeWorkflowAgents() ([]*FleetNode, error) {
 				return nil, err
 			}
 
-			agents = append(agents, &FleetNode{
+			agents = append(agents, &fleetregistry.FleetNode{
 				ID:           agentID,
 				TenantID:     cl.job.Config.TenantID,
 				Name:         spec.Role,
 				Backend:      spec.Backend,
 				Model:        spec.Model,
 				NodeType:     "workflow",
-				Status:       FleetNodeStatusIdle,
+				Status:       fleetregistry.FleetNodeStatusIdle,
 				Capabilities: spec.Capabilities,
 			})
 		}
@@ -1480,7 +1481,7 @@ func (cl *ControlLoop) pollTaskCompletion(ctx context.Context) (bool, error) {
 // instead of "no agents".
 func (cl *ControlLoop) matchFleetNodeForTask(
 	item *WorkItem,
-	agents []*FleetNode,
+	agents []*fleetregistry.FleetNode,
 	backends []*AgentBackendInfo,
 ) (agentID string, backendName string, matchErr error) {
 	// Build a backend capabilities lookup map.
@@ -1573,8 +1574,8 @@ func workItemRequiresGPU(item *WorkItem) bool {
 //
 // When at least one agent matches, returns (filtered, true) regardless of
 // strictness; strictness only changes the empty-set behavior.
-func filterFleetNodesByHostAffinity(agents []*FleetNode, affinity string, strict bool) (out []*FleetNode, ok bool) {
-	out = make([]*FleetNode, 0, len(agents))
+func filterFleetNodesByHostAffinity(agents []*fleetregistry.FleetNode, affinity string, strict bool) (out []*fleetregistry.FleetNode, ok bool) {
+	out = make([]*fleetregistry.FleetNode, 0, len(agents))
 	for _, a := range agents {
 		if a == nil {
 			continue
@@ -1594,8 +1595,8 @@ func filterFleetNodesByHostAffinity(agents []*FleetNode, affinity string, strict
 
 // filterFleetNodesByCapability returns the subset of agents whose Capabilities
 // slice contains the named capability.
-func filterFleetNodesByCapability(agents []*FleetNode, capability string) []*FleetNode {
-	out := make([]*FleetNode, 0, len(agents))
+func filterFleetNodesByCapability(agents []*fleetregistry.FleetNode, capability string) []*fleetregistry.FleetNode {
+	out := make([]*fleetregistry.FleetNode, 0, len(agents))
 	for _, a := range agents {
 		if a == nil {
 			continue
@@ -1614,7 +1615,7 @@ func filterFleetNodesByCapability(agents []*FleetNode, capability string) []*Fle
 // capability in required. When none does, it returns a NoMatchingFleetNodeError
 // naming the capabilities no agent advertises, or all of them when each is
 // advertised somewhere but no single agent holds the set.
-func filterFleetNodesByCapabilities(agents []*FleetNode, required []string) ([]*FleetNode, error) {
+func filterFleetNodesByCapabilities(agents []*fleetregistry.FleetNode, required []string) ([]*fleetregistry.FleetNode, error) {
 	candidates := agents
 	for _, capability := range required {
 		candidates = filterFleetNodesByCapability(candidates, capability)
@@ -1656,14 +1657,14 @@ func requiredFleetNodeCapabilities(item *WorkItem) []string {
 // expose multiple backends (e.g. ollama + claude + codex).
 func (cl *ControlLoop) findFleetNodeByBackend(
 	backend string,
-	agents []*FleetNode,
+	agents []*fleetregistry.FleetNode,
 ) (agentID string, backendName string) {
-	var fallback *FleetNode
+	var fallback *fleetregistry.FleetNode
 	for _, agent := range agents {
-		if !FleetNodeServesBackend(agent, backend) {
+		if !fleetregistry.FleetNodeServesBackend(agent, backend) {
 			continue
 		}
-		if agent.Status == FleetNodeStatusIdle {
+		if agent.Status == fleetregistry.FleetNodeStatusIdle {
 			return agent.ID, backend
 		}
 		if fallback == nil {
@@ -1678,16 +1679,16 @@ func (cl *ControlLoop) findFleetNodeByBackend(
 
 // findAgentWithPersistentSessions finds an agent whose backend supports persistent sessions.
 func (cl *ControlLoop) findAgentWithPersistentSessions(
-	agents []*FleetNode,
+	agents []*fleetregistry.FleetNode,
 	backendCaps map[string]BackendCapabilities,
 ) (agentID string, backendName string) {
-	var fallback *FleetNode
+	var fallback *fleetregistry.FleetNode
 	for _, agent := range agents {
 		caps, exists := backendCaps[agent.Backend]
 		if !exists || !caps.PersistentSessions {
 			continue
 		}
-		if agent.Status == FleetNodeStatusIdle {
+		if agent.Status == fleetregistry.FleetNodeStatusIdle {
 			return agent.ID, agent.Backend
 		}
 		if fallback == nil {
@@ -1702,11 +1703,11 @@ func (cl *ControlLoop) findAgentWithPersistentSessions(
 
 // findBestAvailableFleetNode returns the best available agent, preferring idle status.
 func (cl *ControlLoop) findBestAvailableFleetNode(
-	agents []*FleetNode,
+	agents []*fleetregistry.FleetNode,
 ) (agentID string, backendName string) {
-	var fallback *FleetNode
+	var fallback *fleetregistry.FleetNode
 	for _, agent := range agents {
-		if agent.Status == FleetNodeStatusIdle {
+		if agent.Status == fleetregistry.FleetNodeStatusIdle {
 			return agent.ID, agent.Backend
 		}
 		if fallback == nil {

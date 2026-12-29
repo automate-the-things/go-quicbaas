@@ -19,6 +19,7 @@ import (
 	"testing"
 
 	qerrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 )
 
 // errStoreSealed stands in for a store that cannot answer.
@@ -31,11 +32,11 @@ func (failingWorkflowGetter) Get(string, string) (*WorkflowDefinition, error) {
 }
 
 type fakeFleetNodes struct {
-	agents []*FleetNode
+	agents []*fleetregistry.FleetNode
 	err    error
 }
 
-func (f fakeFleetNodes) ListFleetNodes(context.Context, string, *FleetNodeFilter) ([]*FleetNode, error) {
+func (f fakeFleetNodes) ListFleetNodes(context.Context, string, *fleetregistry.FleetNodeFilter) ([]*fleetregistry.FleetNode, error) {
 	return f.agents, f.err
 }
 
@@ -102,7 +103,7 @@ func TestRequireWorkflow(t *testing.T) {
 }
 
 func TestRequireFleetNode(t *testing.T) {
-	fleet := fakeFleetNodes{agents: []*FleetNode{
+	fleet := fakeFleetNodes{agents: []*fleetregistry.FleetNode{
 		nil,
 		{ID: "agent-1", Name: "worker", Host: "worker-host"},
 	}}
@@ -189,7 +190,7 @@ func TestRegisterFleetNode_TenantReference(t *testing.T) {
 			if tt.resolver != nil {
 				impl.SetTenantResolver(tt.resolver)
 			}
-			_, err := impl.RegisterFleetNode(context.Background(), &RegisterFleetNodeRequest{
+			_, err := impl.RegisterFleetNode(context.Background(), &fleetregistry.RegisterFleetNodeRequest{
 				TenantID: tt.tenantID, Name: "worker", Host: "worker-host", NodeType: "claude-code",
 			})
 			assertReferenceOutcome(t, err, tt.want)

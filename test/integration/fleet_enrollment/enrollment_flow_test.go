@@ -33,8 +33,8 @@ import (
 	qrdbrbac "github.com/jeremyhahn/go-qrdb/pkg/auth/rbac"
 	qrdbpermission "github.com/jeremyhahn/go-qrdb/pkg/permission"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
-	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
 
 const (
@@ -210,12 +210,12 @@ func (f *enrollmentFixture) dispatchQuery(t *testing.T, tenantID, backend string
 	t.Helper()
 
 	ids := make([]string, 0, 2)
-	for _, status := range []orchestration.FleetNodeStatus{
-		orchestration.FleetNodeStatusRunning,
-		orchestration.FleetNodeStatusIdle,
-		orchestration.FleetNodeStatusRegistered,
+	for _, status := range []fleetregistry.FleetNodeStatus{
+		fleetregistry.FleetNodeStatusRunning,
+		fleetregistry.FleetNodeStatusIdle,
+		fleetregistry.FleetNodeStatusRegistered,
 	} {
-		agents, err := f.registry.ListFleetNodes(context.Background(), tenantID, &orchestration.FleetNodeFilter{
+		agents, err := f.registry.ListFleetNodes(context.Background(), tenantID, &fleetregistry.FleetNodeFilter{
 			Backend: backend,
 			Status:  status,
 		})
@@ -258,7 +258,7 @@ func TestE2E_AgentEnrollment_RegisterHeartbeatDispatch(t *testing.T) {
 
 	// 4. Dispatch's own read: the task's tenant as a parameter, from a loop
 	//    context that names no tenant of its own.
-	agents, err := f.registry.ListFleetNodes(context.Background(), enrollTenant, &orchestration.FleetNodeFilter{})
+	agents, err := f.registry.ListFleetNodes(context.Background(), enrollTenant, &fleetregistry.FleetNodeFilter{})
 	require.NoError(t, err)
 	require.Len(t, agents, 1, "dispatch cannot route work to an agent it cannot list")
 	require.Equal(t, "claude", agents[0].Backend, "the primary is a backend, not the transport kind")

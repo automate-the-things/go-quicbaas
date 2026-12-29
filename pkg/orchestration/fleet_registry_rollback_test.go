@@ -18,6 +18,7 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 )
 
@@ -132,7 +133,7 @@ func TestRegisterFleetNode_UnreadableRecordRefuses(t *testing.T) {
 	registry := NewFleetRegistry(store)
 
 	err = registry.RegisterFleetNode(ctx, reserveTestNode("node-one", "shared.fleet.test"))
-	if !errors.Is(err, ErrFleetRegistryMarshal) {
+	if !errors.Is(err, fleetregistry.ErrFleetRegistryMarshal) {
 		t.Fatalf("err = %v, want ErrFleetRegistryMarshal", err)
 	}
 	recordKey, err := fleetNodeKey(reserveTestTenant, "node-one")
@@ -147,7 +148,7 @@ func TestRegisterFleetNode_UnreadableRecordRefuses(t *testing.T) {
 			t.Fatalf("%s held by %q after the refused registration", name, holder)
 		}
 	}
-	if _, err := registry.(FleetNodeNameReserver).ReserveFleetNodeNames(ctx, reserveTestNode("node-one", "shared.fleet.test")); !errors.Is(err, ErrFleetRegistryMarshal) {
+	if _, err := registry.(FleetNodeNameReserver).ReserveFleetNodeNames(ctx, reserveTestNode("node-one", "shared.fleet.test")); !errors.Is(err, fleetregistry.ErrFleetRegistryMarshal) {
 		t.Fatalf("ReserveFleetNodeNames err = %v, want ErrFleetRegistryMarshal", err)
 	}
 }

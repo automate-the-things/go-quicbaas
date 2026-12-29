@@ -17,11 +17,13 @@ import (
 	"encoding/json"
 	"reflect"
 	"testing"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 )
 
 // renderFleetNode marshals one view the way a JSON transport would, so the
 // assertions are about the bytes an operator actually receives.
-func renderFleetNode(t *testing.T, node *FleetNode) map[string]any {
+func renderFleetNode(t *testing.T, node *fleetregistry.FleetNode) map[string]any {
 	t.Helper()
 	raw, err := json.Marshal(NewFleetNodeView(node))
 	if err != nil {
@@ -42,7 +44,7 @@ func renderFleetNode(t *testing.T, node *FleetNode) map[string]any {
 func TestFleetNodeView_RendersTheServedBackends(t *testing.T) {
 	t.Parallel()
 
-	got := renderFleetNode(t, &FleetNode{
+	got := renderFleetNode(t, &fleetregistry.FleetNode{
 		ID:           "agent-04",
 		TenantID:     "automatethethings",
 		Backend:      "claude",
@@ -70,27 +72,27 @@ func TestFleetNode_ServedBackendsShape(t *testing.T) {
 	t.Parallel()
 
 	tests := map[string]struct {
-		node *FleetNode
+		node *fleetregistry.FleetNode
 		want []string
 	}{
 		"gpu trait rides beside the backend": {
-			&FleetNode{Backend: "ollama", Capabilities: []string{"ollama", "gpu"}},
+			&fleetregistry.FleetNode{Backend: "ollama", Capabilities: []string{"ollama", "gpu"}},
 			[]string{"ollama", "gpu"},
 		},
 		"primary absent from capabilities is still first": {
-			&FleetNode{Backend: "claude", Capabilities: []string{"gpu"}},
+			&fleetregistry.FleetNode{Backend: "claude", Capabilities: []string{"gpu"}},
 			[]string{"claude", "gpu"},
 		},
 		"no capabilities at all": {
-			&FleetNode{Backend: "ollama"},
+			&fleetregistry.FleetNode{Backend: "ollama"},
 			[]string{"ollama"},
 		},
 		"a repeated capability is reported once": {
-			&FleetNode{Backend: "claude", Capabilities: []string{"codex", "codex", ""}},
+			&fleetregistry.FleetNode{Backend: "claude", Capabilities: []string{"codex", "codex", ""}},
 			[]string{"claude", "codex"},
 		},
 		"a record naming nothing serves an empty list": {
-			&FleetNode{ID: "unknown"},
+			&fleetregistry.FleetNode{ID: "unknown"},
 			[]string{},
 		},
 		"a nil node serves an empty list": {
@@ -115,7 +117,7 @@ func TestFleetNode_ServedBackendsShape(t *testing.T) {
 func TestFleetNodeView_NeverRendersNull(t *testing.T) {
 	t.Parallel()
 
-	if got := renderFleetNode(t, &FleetNode{ID: "unknown"})["backends"]; !reflect.DeepEqual(got, []any{}) {
+	if got := renderFleetNode(t, &fleetregistry.FleetNode{ID: "unknown"})["backends"]; !reflect.DeepEqual(got, []any{}) {
 		t.Fatalf("backends = %#v, want []", got)
 	}
 	raw, err := json.Marshal(FleetNodeViews(nil))
@@ -130,7 +132,7 @@ func TestFleetNodeView_NeverRendersNull(t *testing.T) {
 func TestFleetNodeViews_RendersEveryNode(t *testing.T) {
 	t.Parallel()
 
-	views := FleetNodeViews([]*FleetNode{
+	views := FleetNodeViews([]*fleetregistry.FleetNode{
 		{ID: "agent-04", Backend: "claude", Capabilities: []string{"claude", "codex"}},
 		{ID: "gpu-01", Backend: "ollama", Capabilities: []string{"ollama", "gpu"}},
 	})

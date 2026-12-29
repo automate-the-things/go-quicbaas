@@ -30,7 +30,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 )
 
 // TestHeartbeatBody_ObservationDistinguishesAbsentFromEmpty is the whole
@@ -43,7 +43,7 @@ func TestHeartbeatBody_ObservationDistinguishesAbsentFromEmpty(t *testing.T) {
 
 	tests := map[string]struct {
 		body string
-		want *orchestration.FleetNodeObservation
+		want *fleetregistry.FleetNodeObservation
 	}{
 		"no backends key": {
 			body: `{"bind_addr":"10.0.0.5:9091"}`,
@@ -51,7 +51,7 @@ func TestHeartbeatBody_ObservationDistinguishesAbsentFromEmpty(t *testing.T) {
 		},
 		"an empty served list": {
 			body: `{"backends":[]}`,
-			want: &orchestration.FleetNodeObservation{Backends: []string{}},
+			want: &fleetregistry.FleetNodeObservation{Backends: []string{}},
 		},
 		"a null served list": {
 			body: `{"backends":null}`,
@@ -59,7 +59,7 @@ func TestHeartbeatBody_ObservationDistinguishesAbsentFromEmpty(t *testing.T) {
 		},
 		"the served list": {
 			body: `{"backends":["claude","codex","opencode"]}`,
-			want: &orchestration.FleetNodeObservation{Backends: []string{"claude", "codex", "opencode"}},
+			want: &fleetregistry.FleetNodeObservation{Backends: []string{"claude", "codex", "opencode"}},
 		},
 	}
 
@@ -155,8 +155,8 @@ func TestHandleOrchestratorAgentHeartbeat_CarriesTheServedList(t *testing.T) {
 	srv, agentSvc, cleanup := setupOrchestratorMockServer(t)
 	defer cleanup()
 
-	observations := make(chan *orchestration.FleetNodeObservation, 1)
-	agentSvc.agentHeartbeatFunc = func(_ context.Context, _, _ string, observed *orchestration.FleetNodeObservation) error {
+	observations := make(chan *fleetregistry.FleetNodeObservation, 1)
+	agentSvc.agentHeartbeatFunc = func(_ context.Context, _, _ string, observed *fleetregistry.FleetNodeObservation) error {
 		observations <- observed
 		return nil
 	}
@@ -176,8 +176,8 @@ func TestHandleOrchestratorAgentHeartbeat_NoServedListObservesNothing(t *testing
 	srv, agentSvc, cleanup := setupOrchestratorMockServer(t)
 	defer cleanup()
 
-	observations := make(chan *orchestration.FleetNodeObservation, 1)
-	agentSvc.agentHeartbeatFunc = func(_ context.Context, _, _ string, observed *orchestration.FleetNodeObservation) error {
+	observations := make(chan *fleetregistry.FleetNodeObservation, 1)
+	agentSvc.agentHeartbeatFunc = func(_ context.Context, _, _ string, observed *fleetregistry.FleetNodeObservation) error {
 		observations <- observed
 		return nil
 	}
@@ -196,7 +196,7 @@ func TestHandleOrchestratorAgentHeartbeat_ServingNothingIsABadRequest(t *testing
 	srv, agentSvc, cleanup := setupOrchestratorMockServer(t)
 	defer cleanup()
 
-	agentSvc.agentHeartbeatFunc = func(_ context.Context, _, _ string, observed *orchestration.FleetNodeObservation) error {
+	agentSvc.agentHeartbeatFunc = func(_ context.Context, _, _ string, observed *fleetregistry.FleetNodeObservation) error {
 		return observed.Validate()
 	}
 
@@ -284,8 +284,8 @@ func TestHandleOrchestratorAgentHeartbeat_CarriesHostMetrics(t *testing.T) {
 	srv, agentSvc, cleanup := setupOrchestratorMockServer(t)
 	defer cleanup()
 
-	observations := make(chan *orchestration.FleetNodeObservation, 1)
-	agentSvc.agentHeartbeatFunc = func(_ context.Context, _, _ string, observed *orchestration.FleetNodeObservation) error {
+	observations := make(chan *fleetregistry.FleetNodeObservation, 1)
+	agentSvc.agentHeartbeatFunc = func(_ context.Context, _, _ string, observed *fleetregistry.FleetNodeObservation) error {
 		observations <- observed
 		return nil
 	}

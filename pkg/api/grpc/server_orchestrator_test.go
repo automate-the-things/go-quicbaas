@@ -24,6 +24,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
@@ -49,7 +50,7 @@ type grpcTestAgentService struct {
 
 	// listAgents is what ListFleetNodes answers with; listAgentsErr, when
 	// set, is the error it refuses with instead.
-	listAgents    []*orchestration.FleetNode
+	listAgents    []*fleetregistry.FleetNode
 	listAgentsErr error
 
 	createTaskFunc    func(ctx context.Context, req *orchestration.CreateTaskRequest) (*orchestration.Task, error)
@@ -223,9 +224,9 @@ func (m *grpcTestAgentService) DeleteTask(ctx context.Context, tenantID, taskID 
 
 func (m *grpcTestAgentService) SetTenantGuard(guard *orchestration.TenantGuard) {}
 
-func (m *grpcTestAgentService) RegisterFleetNode(ctx context.Context, req *orchestration.RegisterFleetNodeRequest) (*orchestration.RegisterFleetNodeResponse, error) {
-	return &orchestration.RegisterFleetNodeResponse{
-		Node: &orchestration.FleetNode{
+func (m *grpcTestAgentService) RegisterFleetNode(ctx context.Context, req *fleetregistry.RegisterFleetNodeRequest) (*fleetregistry.RegisterFleetNodeResponse, error) {
+	return &fleetregistry.RegisterFleetNodeResponse{
+		Node: &fleetregistry.FleetNode{
 			ID:       "agent-1",
 			TenantID: req.TenantID,
 			Name:     req.Name,
@@ -233,14 +234,14 @@ func (m *grpcTestAgentService) RegisterFleetNode(ctx context.Context, req *orche
 	}, nil
 }
 
-func (m *grpcTestAgentService) GetFleetNode(ctx context.Context, tenantID, agentID string) (*orchestration.FleetNode, error) {
-	return &orchestration.FleetNode{
+func (m *grpcTestAgentService) GetFleetNode(ctx context.Context, tenantID, agentID string) (*fleetregistry.FleetNode, error) {
+	return &fleetregistry.FleetNode{
 		ID:       agentID,
 		TenantID: tenantID,
 	}, nil
 }
 
-func (m *grpcTestAgentService) ListFleetNodes(ctx context.Context, tenantID string, filter *orchestration.FleetNodeFilter) ([]*orchestration.FleetNode, error) {
+func (m *grpcTestAgentService) ListFleetNodes(ctx context.Context, tenantID string, filter *fleetregistry.FleetNodeFilter) ([]*fleetregistry.FleetNode, error) {
 	if m.listAgentsErr != nil {
 		return nil, m.listAgentsErr
 	}
@@ -251,7 +252,7 @@ func (m *grpcTestAgentService) RemoveFleetNode(ctx context.Context, tenantID, ag
 	return nil
 }
 
-func (m *grpcTestAgentService) FleetNodeHeartbeat(ctx context.Context, tenantID, agentID string, _ *orchestration.FleetNodeObservation) error {
+func (m *grpcTestAgentService) FleetNodeHeartbeat(ctx context.Context, tenantID, agentID string, _ *fleetregistry.FleetNodeObservation) error {
 	return nil
 }
 
@@ -1085,7 +1086,7 @@ func (m *grpcTestAgentService) ListTasksPage(ctx context.Context, tenantID strin
 	return orchestration.ApplyPage(tasks, page, orchestration.TaskPageSpec())
 }
 
-func (m *grpcTestAgentService) ListFleetNodesPage(ctx context.Context, tenantID string, filter *orchestration.FleetNodeFilter, page *orchestration.Page) (*orchestration.PageResult[*orchestration.FleetNode], error) {
+func (m *grpcTestAgentService) ListFleetNodesPage(ctx context.Context, tenantID string, filter *fleetregistry.FleetNodeFilter, page *orchestration.Page) (*orchestration.PageResult[*fleetregistry.FleetNode], error) {
 	agents, err := m.ListFleetNodes(ctx, tenantID, filter)
 	if err != nil {
 		return nil, err

@@ -27,6 +27,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service/mocks"
@@ -483,10 +484,10 @@ func TestListSessions_SearchComposesWithTheBackendFilter(t *testing.T) {
 // Agents
 // =============================================================================
 
-func pagedAgents(n int) []*orchestration.FleetNode {
-	agents := make([]*orchestration.FleetNode, 0, n)
+func pagedAgents(n int) []*fleetregistry.FleetNode {
+	agents := make([]*fleetregistry.FleetNode, 0, n)
 	for i := range n {
-		agents = append(agents, &orchestration.FleetNode{
+		agents = append(agents, &fleetregistry.FleetNode{
 			ID:           "agent-" + strconv.Itoa(i),
 			Name:         "burnin-" + strconv.Itoa(i),
 			Backend:      "claude",

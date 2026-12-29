@@ -23,6 +23,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 )
 
@@ -44,7 +45,7 @@ type controlLoopMockService struct {
 	backendErr error
 
 	// ListFleetNodes behavior
-	agents    []*FleetNode
+	agents    []*fleetregistry.FleetNode
 	agentsErr error
 
 	// CreateTask behavior
@@ -173,15 +174,15 @@ func (m *controlLoopMockService) HealthCheck(_ context.Context) (*HealthCheckRep
 	return &HealthCheckReport{}, nil
 }
 
-func (m *controlLoopMockService) RegisterFleetNode(_ context.Context, _ *RegisterFleetNodeRequest) (*RegisterFleetNodeResponse, error) {
-	return &RegisterFleetNodeResponse{}, nil
+func (m *controlLoopMockService) RegisterFleetNode(_ context.Context, _ *fleetregistry.RegisterFleetNodeRequest) (*fleetregistry.RegisterFleetNodeResponse, error) {
+	return &fleetregistry.RegisterFleetNodeResponse{}, nil
 }
 
-func (m *controlLoopMockService) GetFleetNode(_ context.Context, _, _ string) (*FleetNode, error) {
+func (m *controlLoopMockService) GetFleetNode(_ context.Context, _, _ string) (*fleetregistry.FleetNode, error) {
 	return nil, nil
 }
 
-func (m *controlLoopMockService) ListFleetNodes(_ context.Context, _ string, _ *FleetNodeFilter) ([]*FleetNode, error) {
+func (m *controlLoopMockService) ListFleetNodes(_ context.Context, _ string, _ *fleetregistry.FleetNodeFilter) ([]*fleetregistry.FleetNode, error) {
 	if m.agentsErr != nil {
 		return nil, m.agentsErr
 	}
@@ -192,7 +193,7 @@ func (m *controlLoopMockService) RemoveFleetNode(_ context.Context, _, _ string)
 	return nil
 }
 
-func (m *controlLoopMockService) FleetNodeHeartbeat(_ context.Context, _, _ string, _ *FleetNodeObservation) error {
+func (m *controlLoopMockService) FleetNodeHeartbeat(_ context.Context, _, _ string, _ *fleetregistry.FleetNodeObservation) error {
 	return nil
 }
 
@@ -604,14 +605,14 @@ func newTestBackendsWithPersistent() []*AgentBackendInfo {
 }
 
 // newTestAgents creates a basic agent list.
-func newTestAgents() []*FleetNode {
-	return []*FleetNode{
+func newTestAgents() []*fleetregistry.FleetNode {
+	return []*fleetregistry.FleetNode{
 		{
 			ID:       "agent-1",
 			TenantID: "test-tenant",
 			Name:     "worker-1",
 			Backend:  "ollama",
-			Status:   FleetNodeStatusIdle,
+			Status:   fleetregistry.FleetNodeStatusIdle,
 		},
 	}
 }
@@ -912,7 +913,7 @@ func TestRun_NoAgentsAvailable(t *testing.T) {
 
 	svc := &controlLoopMockService{
 		backends: newTestBackends(),
-		agents:   []*FleetNode{}, // No agents!
+		agents:   []*fleetregistry.FleetNode{}, // No agents!
 		decomposeResponse: &DecomposeTaskResponse{
 			WorkItems: []*WorkItem{
 				{ID: "w1", Title: "Task 1", Description: "Do it"},
@@ -1261,13 +1262,13 @@ func TestHandleAssign_WithPersistentBackend_SpawnsSession(t *testing.T) {
 
 	svc := &controlLoopMockService{
 		backends: newTestBackendsWithPersistent(),
-		agents: []*FleetNode{
+		agents: []*fleetregistry.FleetNode{
 			{
 				ID:       "agent-1",
 				TenantID: "test-tenant",
 				Name:     "claude-worker",
 				Backend:  "claude",
-				Status:   FleetNodeStatusIdle,
+				Status:   fleetregistry.FleetNodeStatusIdle,
 			},
 		},
 	}
@@ -2220,9 +2221,9 @@ func TestMatchAgentForTask_ByBackend(t *testing.T) {
 
 	cl := NewControlLoop(&controlLoopMockService{}, &controlLoopMockLogger{})
 
-	agents := []*FleetNode{
-		{ID: "a1", Backend: "ollama", Status: FleetNodeStatusIdle},
-		{ID: "a2", Backend: "claude", Status: FleetNodeStatusIdle},
+	agents := []*fleetregistry.FleetNode{
+		{ID: "a1", Backend: "ollama", Status: fleetregistry.FleetNodeStatusIdle},
+		{ID: "a2", Backend: "claude", Status: fleetregistry.FleetNodeStatusIdle},
 	}
 	backends := newTestBackendsWithPersistent()
 
@@ -2241,9 +2242,9 @@ func TestMatchAgentForTask_PersistentRequired(t *testing.T) {
 
 	cl := NewControlLoop(&controlLoopMockService{}, &controlLoopMockLogger{})
 
-	agents := []*FleetNode{
-		{ID: "a1", Backend: "ollama", Status: FleetNodeStatusIdle},
-		{ID: "a2", Backend: "claude", Status: FleetNodeStatusIdle},
+	agents := []*fleetregistry.FleetNode{
+		{ID: "a1", Backend: "ollama", Status: fleetregistry.FleetNodeStatusIdle},
+		{ID: "a2", Backend: "claude", Status: fleetregistry.FleetNodeStatusIdle},
 	}
 	backends := newTestBackendsWithPersistent()
 
@@ -2259,9 +2260,9 @@ func TestMatchAgentForTask_BestAvailable(t *testing.T) {
 
 	cl := NewControlLoop(&controlLoopMockService{}, &controlLoopMockLogger{})
 
-	agents := []*FleetNode{
-		{ID: "a1", Backend: "ollama", Status: FleetNodeStatusRunning},
-		{ID: "a2", Backend: "ollama", Status: FleetNodeStatusIdle},
+	agents := []*fleetregistry.FleetNode{
+		{ID: "a1", Backend: "ollama", Status: fleetregistry.FleetNodeStatusRunning},
+		{ID: "a2", Backend: "ollama", Status: fleetregistry.FleetNodeStatusIdle},
 	}
 
 	item := &WorkItem{Title: "anything"}
@@ -2277,7 +2278,7 @@ func TestMatchAgentForTask_NoMatch(t *testing.T) {
 	cl := NewControlLoop(&controlLoopMockService{}, &controlLoopMockLogger{})
 
 	item := &WorkItem{Backend: "nonexistent"}
-	agentID, _, _ := cl.matchFleetNodeForTask(item, []*FleetNode{}, nil)
+	agentID, _, _ := cl.matchFleetNodeForTask(item, []*fleetregistry.FleetNode{}, nil)
 	if agentID != "" {
 		t.Fatalf("expected empty agent ID, got %q", agentID)
 	}
@@ -3238,10 +3239,10 @@ func TestBuildWorkerPrompt_WithoutToolGuidance(t *testing.T) {
 func TestFilterFleetNodesByHostAffinity(t *testing.T) {
 	t.Parallel()
 
-	agents := []*FleetNode{
-		{ID: "a1", Name: "general-1", Host: "alpha", Backend: "ollama", Status: FleetNodeStatusIdle},
-		{ID: "a2", Name: "gpu-01", Host: "gpu-01.local", Backend: "ollama", Status: FleetNodeStatusIdle},
-		{ID: "a3", Name: "general-2", Host: "beta", Backend: "ollama", Status: FleetNodeStatusIdle},
+	agents := []*fleetregistry.FleetNode{
+		{ID: "a1", Name: "general-1", Host: "alpha", Backend: "ollama", Status: fleetregistry.FleetNodeStatusIdle},
+		{ID: "a2", Name: "gpu-01", Host: "gpu-01.local", Backend: "ollama", Status: fleetregistry.FleetNodeStatusIdle},
+		{ID: "a3", Name: "general-2", Host: "beta", Backend: "ollama", Status: fleetregistry.FleetNodeStatusIdle},
 	}
 	tests := []struct {
 		name     string
@@ -3274,9 +3275,9 @@ func TestControlLoop_HostAffinityFromWorkflow_FiltersAgents(t *testing.T) {
 
 	cl := NewControlLoop(&controlLoopMockService{}, &controlLoopMockLogger{})
 
-	agents := []*FleetNode{
-		{ID: "a-generic", Name: "generic-node", Host: "server-x", Backend: "ollama", Status: FleetNodeStatusIdle},
-		{ID: "a-gpu", Name: "gpu-01", Host: "gpu-01.cluster", Backend: "ollama", Status: FleetNodeStatusIdle},
+	agents := []*fleetregistry.FleetNode{
+		{ID: "a-generic", Name: "generic-node", Host: "server-x", Backend: "ollama", Status: fleetregistry.FleetNodeStatusIdle},
+		{ID: "a-gpu", Name: "gpu-01", Host: "gpu-01.cluster", Backend: "ollama", Status: fleetregistry.FleetNodeStatusIdle},
 	}
 
 	item := &WorkItem{
@@ -3541,7 +3542,7 @@ func (m *controlLoopMockService) ListTasksPage(ctx context.Context, tenantID str
 	return ApplyPage(tasks, page, TaskPageSpec())
 }
 
-func (m *controlLoopMockService) ListFleetNodesPage(ctx context.Context, tenantID string, filter *FleetNodeFilter, page *Page) (*PageResult[*FleetNode], error) {
+func (m *controlLoopMockService) ListFleetNodesPage(ctx context.Context, tenantID string, filter *fleetregistry.FleetNodeFilter, page *Page) (*PageResult[*fleetregistry.FleetNode], error) {
 	agents, err := m.ListFleetNodes(ctx, tenantID, filter)
 	if err != nil {
 		return nil, err

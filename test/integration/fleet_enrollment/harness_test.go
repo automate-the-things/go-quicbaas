@@ -36,6 +36,7 @@ import (
 	qrdbuser "github.com/jeremyhahn/go-qrdb/pkg/user"
 
 	restapi "github.com/jeremyhahn/go-quicbaas/pkg/api/rest"
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam/iamtest"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam/qrdbadapter"
@@ -283,7 +284,7 @@ func (r *enrolledRoles) ResolvePermissions(ctx context.Context, roleIDs []string
 // store, and the IAM records both write through.
 type enrollmentFixture struct {
 	server   *restapi.Server
-	registry orchestration.FleetRegistry
+	registry fleetregistry.FleetRegistry
 	identity *iam.MemoryStorage
 	store    *tenantRoutingStore
 
@@ -324,7 +325,7 @@ func newEnrollmentFixture(t *testing.T) *enrollmentFixture {
 	)
 	require.NoError(t, err)
 	wirer, ok := agentSvc.(interface {
-		SetFleetRegistry(orchestration.FleetRegistry)
+		SetFleetRegistry(fleetregistry.FleetRegistry)
 	})
 	require.True(t, ok, "the agent service must accept a fleet registry, as server lifecycle wires it")
 	wirer.SetFleetRegistry(registry)

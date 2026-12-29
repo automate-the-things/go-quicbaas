@@ -24,6 +24,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service/mocks"
@@ -112,7 +113,7 @@ func pagedRPCs() map[string]pagedRPC {
 		"ListFleetNodes": func(t *testing.T, q pageQuestion) (pageAnswer, error) {
 			svc := &grpcTestAgentService{}
 			for i, r := range pagedFixture {
-				svc.listAgents = append(svc.listAgents, &orchestration.FleetNode{
+				svc.listAgents = append(svc.listAgents, &fleetregistry.FleetNode{
 					ID: r.id, Name: r.name, RegisteredAt: base.Add(time.Duration(i) * time.Minute).UnixNano(),
 				})
 			}

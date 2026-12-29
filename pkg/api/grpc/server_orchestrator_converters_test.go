@@ -25,6 +25,7 @@ import (
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
@@ -83,14 +84,14 @@ func TestProtoAgentStatusToService(t *testing.T) {
 	tests := []struct {
 		name     string
 		input    pb.FleetNodeStatus
-		expected orchestration.FleetNodeStatus
+		expected fleetregistry.FleetNodeStatus
 	}{
-		{"online_running", pb.FleetNodeStatus_FLEET_NODE_STATUS_ONLINE, orchestration.FleetNodeStatusRunning},
-		{"offline", pb.FleetNodeStatus_FLEET_NODE_STATUS_OFFLINE, orchestration.FleetNodeStatusOffline},
-		{"busy_running", pb.FleetNodeStatus_FLEET_NODE_STATUS_BUSY, orchestration.FleetNodeStatusRunning},
-		{"error", pb.FleetNodeStatus_FLEET_NODE_STATUS_ERROR, orchestration.FleetNodeStatusError},
-		{"draining_idle", pb.FleetNodeStatus_FLEET_NODE_STATUS_DRAINING, orchestration.FleetNodeStatusIdle},
-		{"unspecified_empty", pb.FleetNodeStatus_FLEET_NODE_STATUS_UNSPECIFIED, orchestration.FleetNodeStatus("")},
+		{"online_running", pb.FleetNodeStatus_FLEET_NODE_STATUS_ONLINE, fleetregistry.FleetNodeStatusRunning},
+		{"offline", pb.FleetNodeStatus_FLEET_NODE_STATUS_OFFLINE, fleetregistry.FleetNodeStatusOffline},
+		{"busy_running", pb.FleetNodeStatus_FLEET_NODE_STATUS_BUSY, fleetregistry.FleetNodeStatusRunning},
+		{"error", pb.FleetNodeStatus_FLEET_NODE_STATUS_ERROR, fleetregistry.FleetNodeStatusError},
+		{"draining_idle", pb.FleetNodeStatus_FLEET_NODE_STATUS_DRAINING, fleetregistry.FleetNodeStatusIdle},
+		{"unspecified_empty", pb.FleetNodeStatus_FLEET_NODE_STATUS_UNSPECIFIED, fleetregistry.FleetNodeStatus("")},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -102,15 +103,15 @@ func TestProtoAgentStatusToService(t *testing.T) {
 func TestServiceAgentStatusToProto(t *testing.T) {
 	tests := []struct {
 		name     string
-		input    orchestration.FleetNodeStatus
+		input    fleetregistry.FleetNodeStatus
 		expected pb.FleetNodeStatus
 	}{
-		{"registered_online", orchestration.FleetNodeStatusRegistered, pb.FleetNodeStatus_FLEET_NODE_STATUS_ONLINE},
-		{"running_busy", orchestration.FleetNodeStatusRunning, pb.FleetNodeStatus_FLEET_NODE_STATUS_BUSY},
-		{"idle_online", orchestration.FleetNodeStatusIdle, pb.FleetNodeStatus_FLEET_NODE_STATUS_ONLINE},
-		{"offline", orchestration.FleetNodeStatusOffline, pb.FleetNodeStatus_FLEET_NODE_STATUS_OFFLINE},
-		{"error", orchestration.FleetNodeStatusError, pb.FleetNodeStatus_FLEET_NODE_STATUS_ERROR},
-		{"unknown_unspecified", orchestration.FleetNodeStatus("bogus"), pb.FleetNodeStatus_FLEET_NODE_STATUS_UNSPECIFIED},
+		{"registered_online", fleetregistry.FleetNodeStatusRegistered, pb.FleetNodeStatus_FLEET_NODE_STATUS_ONLINE},
+		{"running_busy", fleetregistry.FleetNodeStatusRunning, pb.FleetNodeStatus_FLEET_NODE_STATUS_BUSY},
+		{"idle_online", fleetregistry.FleetNodeStatusIdle, pb.FleetNodeStatus_FLEET_NODE_STATUS_ONLINE},
+		{"offline", fleetregistry.FleetNodeStatusOffline, pb.FleetNodeStatus_FLEET_NODE_STATUS_OFFLINE},
+		{"error", fleetregistry.FleetNodeStatusError, pb.FleetNodeStatus_FLEET_NODE_STATUS_ERROR},
+		{"unknown_unspecified", fleetregistry.FleetNodeStatus("bogus"), pb.FleetNodeStatus_FLEET_NODE_STATUS_UNSPECIFIED},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -507,7 +508,7 @@ func TestServiceAgentRegistrationToProtoInstantsAreNanoseconds(t *testing.T) {
 	const nanos = int64(1700000000_123456789)
 
 	t.Run("last_seen_and_registered_at_read_back_as_the_same_moment", func(t *testing.T) {
-		out := serviceFleetNodeToProto(&orchestration.FleetNode{
+		out := serviceFleetNodeToProto(&fleetregistry.FleetNode{
 			ID:           "agent-1",
 			TenantID:     "tenant-a",
 			Name:         "agent-04",
@@ -525,7 +526,7 @@ func TestServiceAgentRegistrationToProtoInstantsAreNanoseconds(t *testing.T) {
 	// An agent registered but never seen is not an agent last seen in 1970:
 	// the heartbeat view reads this to decide whether a daemon is alive.
 	t.Run("unset_instants_stay_unset", func(t *testing.T) {
-		out := serviceFleetNodeToProto(&orchestration.FleetNode{ID: "agent-2"})
+		out := serviceFleetNodeToProto(&fleetregistry.FleetNode{ID: "agent-2"})
 		require.NotNil(t, out)
 		assert.Nil(t, out.LastSeen)
 		assert.Nil(t, out.RegisteredAt)

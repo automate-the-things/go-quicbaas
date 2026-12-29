@@ -10,6 +10,7 @@ import (
 	"reflect"
 	"testing"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/kvstore"
 )
 
@@ -585,7 +586,7 @@ func TestDriftReport_HostCountCountsHostsNotDaemonEndpoints(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	docker := []string{"docker"}
-	inventory, err := NewFleetInventory(&staticFleetRegistry{byTenant: map[string][]*FleetNode{"tenant-a": {
+	inventory, err := NewFleetInventory(&staticFleetRegistry{byTenant: map[string][]*fleetregistry.FleetNode{"tenant-a": {
 		{ID: "n1", TenantID: "tenant-a", Host: "worker:9091", Capabilities: docker},
 		{ID: "n2", TenantID: "tenant-a", Host: "worker:9092", Capabilities: docker},
 		{ID: "n3", TenantID: "tenant-a", Host: "other:9091", Capabilities: docker},

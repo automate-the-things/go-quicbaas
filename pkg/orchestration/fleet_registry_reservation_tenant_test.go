@@ -23,6 +23,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	qerrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 )
 
 // A stored record whose tenant field is missing, or names another tenant than
@@ -68,10 +69,10 @@ func TestRegisterFleetNode_RefusesWhenAStoredRecordsTenantFieldDisagrees(t *test
 			err = registry.RegisterFleetNode(ctx,
 				certAgent(refusedID, "agent-node-2.example", "198.51.100.8:9091", "node-2.example"))
 			require.Error(t, err)
-			assert.True(t, errors.Is(err, ErrFleetRegistryMarshal), "err = %v, want ErrFleetRegistryMarshal", err)
+			assert.True(t, errors.Is(err, fleetregistry.ErrFleetRegistryMarshal), "err = %v, want ErrFleetRegistryMarshal", err)
 
 			_, getErr := registry.GetFleetNode(ctx, "acme", refusedID)
-			assert.True(t, errors.Is(getErr, ErrFleetNodeNotFound), "the refused node was registered: %v", getErr)
+			assert.True(t, errors.Is(getErr, fleetregistry.ErrFleetNodeNotFound), "the refused node was registered: %v", getErr)
 			for _, name := range []string{"agent-node-2.example", "node-2.example", "198.51.100.8"} {
 				nameKey, keyErr := fleetNodeNameKey("acme", name)
 				require.NoError(t, keyErr)

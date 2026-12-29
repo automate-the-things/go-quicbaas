@@ -22,7 +22,7 @@ import (
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/fleet/deploy"
-	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 )
 
@@ -38,7 +38,7 @@ func (p *reservedNamesProfile) ValidateTemplate(template *x509.Certificate) erro
 	for _, name := range append([]string{template.Subject.CommonName}, template.DNSNames...) {
 		for _, taken := range p.reserved {
 			if strings.EqualFold(name, taken) {
-				return &orchestration.FleetNodeNameTakenError{Name: name, Holder: orchestration.FleetNodeNameHolderControlPlane}
+				return &fleetregistry.FleetNodeNameTakenError{Name: name, Holder: fleetregistry.FleetNodeNameHolderControlPlane}
 			}
 		}
 	}
@@ -94,7 +94,7 @@ func TestFleetDeploy_LocalReservedNameRefused(t *testing.T) {
 
 	err := runFleetDeploy(cmd, nil)
 
-	var taken *orchestration.FleetNodeNameTakenError
+	var taken *fleetregistry.FleetNodeNameTakenError
 	if !errors.As(err, &taken) || taken.Name != "agent-node02.internal" {
 		t.Fatalf("runFleetDeploy = %v, want the control-plane name agent-node02.internal refused", err)
 	}

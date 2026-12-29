@@ -24,7 +24,7 @@ import (
 )
 
 // fleetRegistrarAdapter bridges the narrow iam.FleetRegistrar interface to
-// the richer orchestration.FleetRegistry. The iam package deliberately does
+// the richer fleetregistry.FleetRegistry. The iam package deliberately does
 // not import pkg/orchestration to keep layer boundaries clean; this adapter
 // lives in pkg/server where both packages meet.
 //
@@ -34,14 +34,14 @@ import (
 // dispatch sees the daemon the moment enrollment completes — no waiting
 // for the first heartbeat.
 type fleetRegistrarAdapter struct {
-	registry orchestration.FleetRegistry
+	registry fleetregistry.FleetRegistry
 }
 
 // Compile-time interface check.
 var _ iam.FleetRegistrar = (*fleetRegistrarAdapter)(nil)
 
 // newFleetRegistrarAdapter constructs an adapter over the given registry.
-func newFleetRegistrarAdapter(registry orchestration.FleetRegistry) *fleetRegistrarAdapter {
+func newFleetRegistrarAdapter(registry fleetregistry.FleetRegistry) *fleetRegistrarAdapter {
 	return &fleetRegistrarAdapter{registry: registry}
 }
 
@@ -51,12 +51,12 @@ func newFleetRegistrarAdapter(registry orchestration.FleetRegistry) *fleetRegist
 // Exported so an end-to-end scenario drives the REGISTRAR THIS SERVER USES
 // rather than a copy of it. A test that forks this translation cannot fail
 // when the translation is wrong, which is exactly what it exists to catch.
-func NewFleetRegistrar(registry orchestration.FleetRegistry) iam.FleetRegistrar {
+func NewFleetRegistrar(registry fleetregistry.FleetRegistry) iam.FleetRegistrar {
 	return newFleetRegistrarAdapter(registry)
 }
 
 // RegisterFleetNode translates the flat iam.FleetRegistrarRequest into a proper
-// orchestration.FleetNode and publishes it to the fleet registry.
+// fleetregistry.FleetNode and publishes it to the fleet registry.
 //
 // Multiple backends on a single daemon yield a single registration whose
 // Backend field holds the primary backend name plus a Capabilities list of
@@ -85,7 +85,7 @@ func (a *fleetRegistrarAdapter) RegisterFleetNode(ctx context.Context, req *iam.
 
 	reg := fleetNodeFromRegistrarRequest(req)
 	err := a.registry.RegisterFleetNode(ctx, reg)
-	var exists *orchestration.FleetNodeAlreadyExistsError
+	var exists *fleetregistry.FleetNodeAlreadyExistsError
 	if !errors.As(err, &exists) {
 		return err
 	}
@@ -101,7 +101,7 @@ func (a *fleetRegistrarAdapter) RegisterFleetNode(ctx context.Context, req *iam.
 // ReserveFleetNodeNames reserves the names on the certificate req registers
 // for req.NodeID (orchestration.FleetNodeNameReserver), refusing a name the
 // control plane or another node holds with
-// *orchestration.FleetNodeNameTakenError. The enrolment handler calls it
+// *fleetregistry.FleetNodeNameTakenError. The enrolment handler calls it
 // before it writes to IAM, and the release it returns when the enrolment
 // fails after the reservation. A registry that reserves no names accepts,
 // with a release that does nothing.
@@ -115,14 +115,14 @@ func (a *fleetRegistrarAdapter) ReserveFleetNodeNames(ctx context.Context, req *
 
 // fleetNodeFromRegistrarRequest is the fleet record a registrar request
 // describes.
-func fleetNodeFromRegistrarRequest(req *iam.FleetRegistrarRequest) *orchestration.FleetNode {
+func fleetNodeFromRegistrarRequest(req *iam.FleetRegistrarRequest) *fleetregistry.FleetNode {
 	now := time.Now().UnixNano()
 	primary := ""
 	if len(req.Backends) > 0 {
 		primary = req.Backends[0]
 	}
 
-	return &orchestration.FleetNode{
+	return &fleetregistry.FleetNode{
 		ID:                req.NodeID,
 		TenantID:          req.TenantID,
 		Name:              req.Name,
@@ -131,8 +131,8 @@ func fleetNodeFromRegistrarRequest(req *iam.FleetRegistrarRequest) *orchestratio
 		Reachability:      fleetregistry.FleetNodeReachability(req.Reachability),
 		Backend:           primary,
 		NodeType:          req.NodeType,
-		Kind:              orchestration.FleetNodeKind(req.Kind),
-		Status:            orchestration.FleetNodeStatusRegistered,
+		Kind:              fleetregistry.FleetNodeKind(req.Kind),
+		Status:            fleetregistry.FleetNodeStatusRegistered,
 		Capabilities:      req.Backends,
 		LastSeen:          now,
 		RegisteredAt:      now,

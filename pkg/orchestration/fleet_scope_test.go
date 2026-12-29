@@ -19,6 +19,7 @@ import (
 	"testing"
 
 	qerrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
@@ -38,7 +39,7 @@ func fleetScopeService(t *testing.T) AgentService {
 	registry := NewFleetRegistry(NewMemoryTaskKV())
 	svc.SetFleetRegistry(registry)
 	ctx := ContextWithTenant(context.Background(), "tenant-1")
-	if err := registry.RegisterFleetNode(ctx, &FleetNode{ID: "a1", TenantID: "tenant-1", Name: "one"}); err != nil {
+	if err := registry.RegisterFleetNode(ctx, &fleetregistry.FleetNode{ID: "a1", TenantID: "tenant-1", Name: "one"}); err != nil {
 		t.Fatalf("RegisterFleetNode() error = %v", err)
 	}
 	return svc

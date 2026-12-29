@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
 
@@ -98,10 +99,10 @@ type LanePlaceConfig struct {
 	HoldTTL time.Duration `json:"hold_ttl"`
 }
 
-// LaneNodeReader reads one fleet node record; orchestration.FleetRegistry
+// LaneNodeReader reads one fleet node record; fleetregistry.FleetRegistry
 // satisfies it.
 type LaneNodeReader interface {
-	GetFleetNode(ctx context.Context, tenantID, nodeID string) (*orchestration.FleetNode, error)
+	GetFleetNode(ctx context.Context, tenantID, nodeID string) (*fleetregistry.FleetNode, error)
 }
 
 // LaneHostEvidence returns the attestation evidence of a host for the

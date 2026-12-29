@@ -146,8 +146,8 @@ func TestReconcileAgentBackends_SigningRelayTrait(t *testing.T) {
 		"silent, never had it":     {[]string{"codex"}, nil, false},
 		"reported twice is once":   {[]string{"codex", fleetregistry.FleetNodeTraitSigningRelay}, &on, true},
 	} {
-		agent := &FleetNode{Backend: "codex", Capabilities: tc.registered}
-		reconcileFleetNodeBackends(agent, &FleetNodeObservation{Backends: []string{"codex"}, SigningRelay: tc.relay})
+		agent := &fleetregistry.FleetNode{Backend: "codex", Capabilities: tc.registered}
+		reconcileFleetNodeBackends(agent, &fleetregistry.FleetNodeObservation{Backends: []string{"codex"}, SigningRelay: tc.relay})
 		count := 0
 		for _, capability := range agent.Capabilities {
 			if capability == fleetregistry.FleetNodeTraitSigningRelay {

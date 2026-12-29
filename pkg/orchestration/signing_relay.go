@@ -129,8 +129,8 @@ func WithoutSigningMount(mounts []ContainerMount) []ContainerMount {
 // embedded in this daemon nor by advertising this daemon's signing-agent trait,
 // but does advertise the relay. An agent that can do none of these is left to
 // refuse the mount itself — placement should never have chosen it.
-func relaySigningFor(reg *FleetNode, localTrait string) bool {
-	if reg == nil || reg.EffectiveKind() == FleetNodeKindEmbedded {
+func relaySigningFor(reg *fleetregistry.FleetNode, localTrait string) bool {
+	if reg == nil || reg.EffectiveKind() == fleetregistry.FleetNodeKindEmbedded {
 		return false
 	}
 	if localTrait != "" && slices.Contains(reg.Capabilities, localTrait) {

@@ -170,7 +170,7 @@ installed on the node.
 Registration refuses a node whose certificate names the control plane or a
 name another registered node of the tenant holds (its certificate's names or
 the host it is dialed at): the enrolment answers `409 agent_name_conflict`
-(`orchestration.ErrFleetNodeNameTaken`). The same node enrolling again keeps
+(`fleetregistry.ErrFleetNodeNameTaken`). The same node enrolling again keeps
 its own names. A node whose certificate lacks `serverAuth` is refused; deploy
 it again with `quicbaas fleet deploy`.
 
