@@ -25,6 +25,7 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
 
@@ -36,7 +37,7 @@ type erroringRegistry struct {
 	err error
 }
 
-func (e *erroringRegistry) ListFleetNodes(context.Context, string, *orchestration.FleetNodeFilter) ([]*orchestration.FleetNode, error) {
+func (e *erroringRegistry) ListFleetNodes(context.Context, string, *fleetregistry.FleetNodeFilter) ([]*fleetregistry.FleetNode, error) {
 	return nil, e.err
 }
 
@@ -86,7 +87,7 @@ func TestPickDaemon_SkipsNilAndBackendMismatch(t *testing.T) {
 
 	pool := newStrictTestPool(config.HostAffinityModeSoft)
 
-	regs := []*orchestration.FleetNode{
+	regs := []*fleetregistry.FleetNode{
 		nil, // skipped: nil entry
 		onlineDaemon("beta", "10.0.0.2:9090", "vllm"), // skipped: different backend
 	}

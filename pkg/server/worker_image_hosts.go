@@ -20,7 +20,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/sdlc/workerimage"
 )
 
@@ -35,7 +35,7 @@ import (
 // with a port. Resolving the registration and answering with its name is what
 // makes the affinity match the agent that actually exists.
 type localFleetNodeHosts struct {
-	registry orchestration.FleetRegistry
+	registry fleetregistry.FleetRegistry
 	hostname func() (string, error)
 }
 
@@ -46,7 +46,7 @@ var (
 
 // newLocalFleetNodeHosts resolves against registry; nil yields a resolver that
 // always refuses, so a node without a fleet registry fails its smokes loudly.
-func newLocalFleetNodeHosts(registry orchestration.FleetRegistry) *localFleetNodeHosts {
+func newLocalFleetNodeHosts(registry fleetregistry.FleetRegistry) *localFleetNodeHosts {
 	return &localFleetNodeHosts{registry: registry, hostname: os.Hostname}
 }
 
@@ -62,7 +62,7 @@ func (h *localFleetNodeHosts) LocalFleetNodeHost(ctx context.Context, tenantID, 
 	if err != nil {
 		return "", &LocalAgentNotFoundError{Backend: backend, Cause: err}
 	}
-	agents, err := h.registry.ListFleetNodes(ctx, tenantID, &orchestration.FleetNodeFilter{Backend: backend})
+	agents, err := h.registry.ListFleetNodes(ctx, tenantID, &fleetregistry.FleetNodeFilter{Backend: backend})
 	if err != nil {
 		return "", &LocalAgentNotFoundError{Backend: backend, Hostname: hostname, Cause: err}
 	}
@@ -76,7 +76,7 @@ func (h *localFleetNodeHosts) LocalFleetNodeHost(ctx context.Context, tenantID, 
 		if !isLocalFleetNode(a, hostname, ownEmbedded) {
 			continue
 		}
-		if a.EffectiveKind() == orchestration.FleetNodeKindEmbedded {
+		if a.EffectiveKind() == fleetregistry.FleetNodeKindEmbedded {
 			return a.Name, nil
 		}
 		if daemon == "" {
@@ -137,8 +137,8 @@ func (h *localFleetNodeHosts) identity() (string, string, error) {
 // registration carrying the id this node's embedded agent registers under is
 // ours, whatever host it claims. A daemon is ours when its registered host is
 // this node's hostname.
-func isLocalFleetNode(node *orchestration.FleetNode, hostname, ownEmbedded string) bool {
-	if node.EffectiveKind() == orchestration.FleetNodeKindEmbedded {
+func isLocalFleetNode(node *fleetregistry.FleetNode, hostname, ownEmbedded string) bool {
+	if node.EffectiveKind() == fleetregistry.FleetNodeKindEmbedded {
 		return node.ID == ownEmbedded || node.Name == ownEmbedded
 	}
 	return hostOnly(node.Host) == hostname

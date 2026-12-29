@@ -18,7 +18,7 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	orchestratorSDK "github.com/jeremyhahn/go-quicbaas/sdk/go/client/orchestrator"
 )
 
@@ -28,7 +28,7 @@ import (
 // =============================================================================
 
 func TestEmbeddedListFleetNodes_CarriesTheServedBackends(t *testing.T) {
-	svc := &orchMock{agent: &fakeAgentService{fleetNodes: []*orchestration.FleetNode{
+	svc := &orchMock{agent: &fakeAgentService{fleetNodes: []*fleetregistry.FleetNode{
 		{ID: "agent-04", Backend: "claude", Capabilities: []string{"claude", "codex", "opencode"}},
 		{ID: "unknown"},
 	}}}

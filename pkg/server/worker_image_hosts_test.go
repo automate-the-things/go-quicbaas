@@ -19,12 +19,12 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 )
 
-func hostsFor(t *testing.T, hostname string, agents ...*orchestration.FleetNode) *localFleetNodeHosts {
+func hostsFor(t *testing.T, hostname string, agents ...*fleetregistry.FleetNode) *localFleetNodeHosts {
 	t.Helper()
-	registry := orchestration.NewInMemoryFleetRegistry()
+	registry := fleetregistry.NewInMemoryFleetRegistry()
 	for _, a := range agents {
 		if err := registry.RegisterFleetNode(context.Background(), a); err != nil {
 			t.Fatalf("RegisterFleetNode: %v", err)
@@ -35,51 +35,51 @@ func hostsFor(t *testing.T, hostname string, agents ...*orchestration.FleetNode)
 	return h
 }
 
-func agentReg(id, name, host string, kind orchestration.FleetNodeKind) *orchestration.FleetNode {
-	return &orchestration.FleetNode{ID: id, TenantID: "acme", Name: name, Host: host, Backend: "claude",
-		Kind: kind, Status: orchestration.FleetNodeStatusIdle}
+func agentReg(id, name, host string, kind fleetregistry.FleetNodeKind) *fleetregistry.FleetNode {
+	return &fleetregistry.FleetNode{ID: id, TenantID: "acme", Name: name, Host: host, Backend: "claude",
+		Kind: kind, Status: fleetregistry.FleetNodeStatusIdle}
 }
 
 func TestLocalAgentHosts_ResolvesTheAgentRegisteredFromThisNode(t *testing.T) {
 	cases := map[string]struct {
-		agents []*orchestration.FleetNode
+		agents []*fleetregistry.FleetNode
 		want   string
 	}{
 		"a daemon registered with a port": {
-			agents: []*orchestration.FleetNode{
-				agentReg("a1", "agent-09", "agent-09:9443", orchestration.FleetNodeKindDaemon),
-				agentReg("a2", "agent-04-agent", "agent-04:9443", orchestration.FleetNodeKindDaemon),
+			agents: []*fleetregistry.FleetNode{
+				agentReg("a1", "agent-09", "agent-09:9443", fleetregistry.FleetNodeKindDaemon),
+				agentReg("a2", "agent-04-agent", "agent-04:9443", fleetregistry.FleetNodeKindDaemon),
 			},
 			want: "agent-04-agent",
 		},
 		"the embedded agent wins": {
-			agents: []*orchestration.FleetNode{
-				agentReg("a1", "agent-04", "agent-04", orchestration.FleetNodeKindDaemon),
-				agentReg("a2", "embedded-agent-04", "agent-04", orchestration.FleetNodeKindEmbedded),
+			agents: []*fleetregistry.FleetNode{
+				agentReg("a1", "agent-04", "agent-04", fleetregistry.FleetNodeKindDaemon),
+				agentReg("a2", "embedded-agent-04", "agent-04", fleetregistry.FleetNodeKindEmbedded),
 			},
 			want: "embedded-agent-04",
 		},
 		// The fleet registry is shared: every node lists every node's
 		// embedded agent, and only the one carrying this node's id is local.
 		"this node's embedded agent among several": {
-			agents: []*orchestration.FleetNode{
-				agentReg("embedded-agent-09", "embedded-agent-09", "agent-09", orchestration.FleetNodeKindEmbedded),
-				agentReg("embedded-sigma", "embedded-sigma", "sigma", orchestration.FleetNodeKindEmbedded),
-				agentReg("embedded-agent-04", "embedded-agent-04", "agent-04", orchestration.FleetNodeKindEmbedded),
+			agents: []*fleetregistry.FleetNode{
+				agentReg("embedded-agent-09", "embedded-agent-09", "agent-09", fleetregistry.FleetNodeKindEmbedded),
+				agentReg("embedded-sigma", "embedded-sigma", "sigma", fleetregistry.FleetNodeKindEmbedded),
+				agentReg("embedded-agent-04", "embedded-agent-04", "agent-04", fleetregistry.FleetNodeKindEmbedded),
 			},
 			want: "embedded-agent-04",
 		},
 		"another node's embedded agent never beats a local daemon": {
-			agents: []*orchestration.FleetNode{
-				agentReg("embedded-agent-09", "embedded-agent-09", "agent-09", orchestration.FleetNodeKindEmbedded),
-				agentReg("d1", "agent-04-agent", "agent-04:9443", orchestration.FleetNodeKindDaemon),
+			agents: []*fleetregistry.FleetNode{
+				agentReg("embedded-agent-09", "embedded-agent-09", "agent-09", fleetregistry.FleetNodeKindEmbedded),
+				agentReg("d1", "agent-04-agent", "agent-04:9443", fleetregistry.FleetNodeKindDaemon),
 			},
 			want: "agent-04-agent",
 		},
 		"another node's embedded agent with this node's host affinity": {
-			agents: []*orchestration.FleetNode{
-				agentReg("embedded-agent-09", "embedded-agent-09", "agent-04", orchestration.FleetNodeKindEmbedded),
-				agentReg("d1", "agent-04-agent", "agent-04", orchestration.FleetNodeKindDaemon),
+			agents: []*fleetregistry.FleetNode{
+				agentReg("embedded-agent-09", "embedded-agent-09", "agent-04", fleetregistry.FleetNodeKindEmbedded),
+				agentReg("d1", "agent-04-agent", "agent-04", fleetregistry.FleetNodeKindDaemon),
 			},
 			want: "agent-04-agent",
 		},
@@ -95,7 +95,7 @@ func TestLocalAgentHosts_ResolvesTheAgentRegisteredFromThisNode(t *testing.T) {
 }
 
 func TestLocalAgentHosts_RefusesWhenNoAgentIsLocal(t *testing.T) {
-	h := hostsFor(t, "agent-04", agentReg("a1", "agent-09", "agent-09:9443", orchestration.FleetNodeKindDaemon))
+	h := hostsFor(t, "agent-04", agentReg("a1", "agent-09", "agent-09:9443", fleetregistry.FleetNodeKindDaemon))
 	_, err := h.LocalFleetNodeHost(context.Background(), "acme", "claude")
 	var notFound *LocalAgentNotFoundError
 	if !errors.As(err, &notFound) || !strings.Contains(err.Error(), "agent-09@agent-09:9443") ||
@@ -104,8 +104,8 @@ func TestLocalAgentHosts_RefusesWhenNoAgentIsLocal(t *testing.T) {
 	}
 
 	onlyRemoteEmbedded := hostsFor(t, "agent-04",
-		agentReg("embedded-agent-09", "embedded-agent-09", "agent-09", orchestration.FleetNodeKindEmbedded),
-		agentReg("embedded-sigma", "embedded-sigma", "sigma", orchestration.FleetNodeKindEmbedded))
+		agentReg("embedded-agent-09", "embedded-agent-09", "agent-09", fleetregistry.FleetNodeKindEmbedded),
+		agentReg("embedded-sigma", "embedded-sigma", "sigma", fleetregistry.FleetNodeKindEmbedded))
 	if got, err := onlyRemoteEmbedded.LocalFleetNodeHost(context.Background(), "acme", "claude"); !errors.As(err, &notFound) {
 		t.Fatalf("only other nodes' embedded agents: got %q, err %v; want LocalAgentNotFoundError", got, err)
 	}
@@ -121,13 +121,13 @@ func TestLocalAgentHosts_RefusesWhenNoAgentIsLocal(t *testing.T) {
 }
 
 func TestRemoteFleetNodes_ListsEveryNodeThatIsNotThisOne(t *testing.T) {
-	disabled := agentReg("d9", "build-host", "build-host:9443", orchestration.FleetNodeKindDaemon)
+	disabled := agentReg("d9", "build-host", "build-host:9443", fleetregistry.FleetNodeKindDaemon)
 	disabled.DisabledAt = 1
 	h := hostsFor(t, "agent-04",
-		agentReg("embedded-agent-04", "embedded-agent-04", "agent-04", orchestration.FleetNodeKindEmbedded),
-		agentReg("d1", "agent-04-agent", "agent-04:9443", orchestration.FleetNodeKindDaemon),
-		agentReg("embedded-agent-09", "embedded-agent-09", "agent-04", orchestration.FleetNodeKindEmbedded),
-		agentReg("d2", "worker-host-2", "worker-host-2:9443", orchestration.FleetNodeKindDaemon),
+		agentReg("embedded-agent-04", "embedded-agent-04", "agent-04", fleetregistry.FleetNodeKindEmbedded),
+		agentReg("d1", "agent-04-agent", "agent-04:9443", fleetregistry.FleetNodeKindDaemon),
+		agentReg("embedded-agent-09", "embedded-agent-09", "agent-04", fleetregistry.FleetNodeKindEmbedded),
+		agentReg("d2", "worker-host-2", "worker-host-2:9443", fleetregistry.FleetNodeKindDaemon),
 		disabled,
 	)
 
@@ -143,8 +143,8 @@ func TestRemoteFleetNodes_ListsEveryNodeThatIsNotThisOne(t *testing.T) {
 
 func TestRemoteFleetNodes_ASingleHostFleetHasNone(t *testing.T) {
 	h := hostsFor(t, "agent-04",
-		agentReg("embedded-agent-04", "embedded-agent-04", "agent-04", orchestration.FleetNodeKindEmbedded),
-		agentReg("d1", "agent-04-agent", "agent-04:9443", orchestration.FleetNodeKindDaemon))
+		agentReg("embedded-agent-04", "embedded-agent-04", "agent-04", fleetregistry.FleetNodeKindEmbedded),
+		agentReg("d1", "agent-04-agent", "agent-04:9443", fleetregistry.FleetNodeKindDaemon))
 	if got, err := h.RemoteFleetNodes(context.Background(), "acme"); err != nil || len(got) != 0 {
 		t.Fatalf("RemoteFleetNodes = %v, %v; want none", got, err)
 	}

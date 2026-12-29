@@ -11,15 +11,13 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-package orchestration
+package fleetregistry
 
 import (
 	"context"
 	"errors"
 	"strconv"
 	"strings"
-
-	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 )
 
 // FleetNodeStatus represents the lifecycle state of a registered fleet node.
@@ -105,7 +103,7 @@ type FleetNode struct {
 
 	// Reachability is whether the control plane dialed Host when it last
 	// registered the node. Empty on a record that predates the field.
-	Reachability fleetregistry.FleetNodeReachability `json:"reachability,omitempty"`
+	Reachability FleetNodeReachability `json:"reachability,omitempty"`
 
 	// MaxConcurrentJobs is how many orchestration jobs this daemon can run at
 	// once -- its contribution to the fleet's worker-slot capacity.
@@ -139,7 +137,7 @@ type FleetNode struct {
 	// CPU, load, memory and disk — that the fleet health verdict is formed
 	// from (FleetHealthJudge). NIL MEANS NEVER MEASURED, and a node never
 	// measured is unhealthy.
-	HostMetrics *fleetregistry.HostMetrics `json:"host_metrics,omitempty"`
+	HostMetrics *HostMetrics `json:"host_metrics,omitempty"`
 
 	WorkDir      string            `json:"work_dir,omitempty"`
 	LastSeen     int64             `json:"last_seen"`
@@ -451,7 +449,7 @@ const FleetNodeTraitGPU = "gpu"
 // else. pkg/fleet appends the gpu trait on the REGISTER payload alone
 // (enrollment.go bootstrap), so a reconciliation that took the served list
 // wholesale would silently un-advertise a GPU on the first heartbeat.
-var fleetNodeCapabilityTraits = map[string]struct{}{FleetNodeTraitGPU: {}, fleetregistry.FleetNodeTraitSigningRelay: {}}
+var fleetNodeCapabilityTraits = map[string]struct{}{FleetNodeTraitGPU: {}, FleetNodeTraitSigningRelay: {}}
 
 // FleetNodeObservation is what a daemon reports about ITSELF on a heartbeat.
 //
@@ -501,7 +499,7 @@ type FleetNodeObservation struct {
 	SigningAgents []string
 
 	// SigningRelay reports whether the fleet node can serve a session's signing
-	// socket from a relay over its FleetRuntime link (fleetregistry.FleetNodeTraitSigningRelay,
+	// socket from a relay over its FleetRuntime link (FleetNodeTraitSigningRelay,
 	// go-quicbaas#1013), re-read on every heartbeat so the trait follows an
 	// fleet node that lost or gained its relay sockets root.
 	//
@@ -519,7 +517,7 @@ type FleetNodeObservation struct {
 	// series and used to measure local turns' energy (pkg/fleetregistry
 	// telemetry.go). It reconciles nothing on the registration. NIL REPORTS
 	// NOTHING; an empty list is a node with no device it can read.
-	Devices []fleetregistry.DeviceSample
+	Devices []DeviceSample
 
 	// HostMetrics is the node's host-wide sample on this heartbeat (CPU,
 	// load, memory, disk), which replaces the one on the record.
@@ -529,7 +527,7 @@ type FleetNodeObservation struct {
 	// sample, which the health verdict ages from its collection time, so a
 	// node that stops sampling turns stale at the stale bound rather than
 	// staying healthy on old news.
-	HostMetrics *fleetregistry.HostMetrics
+	HostMetrics *HostMetrics
 }
 
 // Validate rejects an observation that reports no served backend, or one whose
@@ -563,7 +561,7 @@ func (o *FleetNodeObservation) Validate() error {
 		}
 	}
 	for _, id := range o.SigningAgents {
-		if !fleetregistry.ValidSigningRootID(id) {
+		if !ValidSigningRootID(id) {
 			return &FleetRegistryError{
 				Sentinel: ErrFleetRegistryInvalidInput,
 				Message:  "heartbeat reported a malformed signing-root identifier " + strconv.Quote(id),

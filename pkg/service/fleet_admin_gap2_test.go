@@ -25,8 +25,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
-	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
 
 // =============================================================================
@@ -89,21 +89,21 @@ func (m *mockAuditLogger) Close() error {
 // Helpers
 // =============================================================================
 
-func newAgentWithMeta(tenantID, nodeID string, meta map[string]string) *orchestration.FleetNode {
-	return &orchestration.FleetNode{
+func newAgentWithMeta(tenantID, nodeID string, meta map[string]string) *fleetregistry.FleetNode {
+	return &fleetregistry.FleetNode{
 		ID:       nodeID,
 		TenantID: tenantID,
 		Name:     "agent-" + nodeID,
 		Host:     "localhost:9001",
 		NodeType: "worker",
-		Status:   orchestration.FleetNodeStatusRunning,
+		Status:   fleetregistry.FleetNodeStatusRunning,
 		Metadata: meta,
 	}
 }
 
-func buildAdminSvcInternal(t *testing.T, agent *orchestration.FleetNode) *fleetAdminService {
+func buildAdminSvcInternal(t *testing.T, agent *fleetregistry.FleetNode) *fleetAdminService {
 	t.Helper()
-	registry := orchestration.NewInMemoryFleetRegistry()
+	registry := fleetregistry.NewInMemoryFleetRegistry()
 	if agent != nil {
 		if err := registry.RegisterFleetNode(context.Background(), agent); err != nil {
 			t.Fatalf("buildAdminSvcInternal: register: %v", err)
@@ -291,7 +291,7 @@ func TestDisableAgent_AuditEvent_Emitted(t *testing.T) {
 // event is emitted after a successful enable.
 func TestEnableAgent_AuditEvent_Emitted(t *testing.T) {
 	agent := newAgentWithMeta("t1", "agent-en", nil)
-	agent.Status = orchestration.FleetNodeStatusDisabled
+	agent.Status = fleetregistry.FleetNodeStatusDisabled
 	svc := buildAdminSvcInternal(t, agent)
 	logger := &mockAuditLogger{}
 	svc.SetAuditLogger(logger)

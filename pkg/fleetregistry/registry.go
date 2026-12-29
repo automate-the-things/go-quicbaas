@@ -11,7 +11,7 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-package orchestration
+package fleetregistry
 
 import (
 	"context"
@@ -25,9 +25,10 @@ import (
 	"sync"
 	"time"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qerrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
-	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
 // =============================================================================
@@ -77,7 +78,7 @@ var errFleetScanDone = errors.New("agent registry: scan complete")
 // under which one tenant can address another tenant's fleet node.
 type fleetRegistry struct {
 	kv      interfaces.KVStore
-	auditor StoreAuditor
+	auditor Auditor
 
 	// creator is kv's guarded-create capability, asserted once at construction.
 	// Nil when the backing store cannot decide a contested create, in which
@@ -95,7 +96,7 @@ type fleetRegistry struct {
 	locks keyedMutex
 
 	// controlPlaneNames lists the names on the control plane's certificate
-	// (WithFleetControlPlaneNames); nil when none were given.
+	// (WithControlPlaneNames); nil when none were given.
 	controlPlaneNames func() ([]string, error)
 }
 
@@ -103,8 +104,8 @@ type fleetRegistry struct {
 var _ FleetRegistry = (*fleetRegistry)(nil)
 
 // NewFleetRegistry returns a FleetRegistry backed by kv.
-func NewFleetRegistry(kv interfaces.KVStore, opts ...StoreOption) FleetRegistry {
-	cfg := newStoreConfig(opts...)
+func NewFleetRegistry(kv interfaces.KVStore, opts ...Option) FleetRegistry {
+	cfg := newConfig(opts...)
 	registry := &fleetRegistry{kv: kv, auditor: cfg.auditor, controlPlaneNames: cfg.controlPlaneNames}
 	// Asserted once: the capability is a static property of the injected store,
 	// so probing it per registration would ask the same question forever.
@@ -123,7 +124,7 @@ func NewInMemoryFleetRegistry() FleetRegistry {
 	// a guarded create, and that adapter wraps a raw storage engine with no
 	// conditional write to delegate to. Its atomicity is a mutex rather than
 	// consensus, which is honest and sufficient for one process.
-	return NewFleetRegistry(NewMemoryTaskKV())
+	return NewFleetRegistry(qrdbsdk.NewMemoryKVStore())
 }
 
 // =============================================================================
@@ -154,7 +155,7 @@ func fleetNodePrefix(tenantID string) (string, error) {
 // FleetRegistry
 // =============================================================================
 
-// fleetTenantContext binds tenantID to ctx when the context names no tenant.
+// TenantContext binds tenantID to ctx when the context names no tenant.
 //
 // The store underneath this registry routes every read and write by the tenant
 // bound to the CONTEXT, never by the tenant segment in the key (pkg/server
@@ -179,11 +180,11 @@ func fleetNodePrefix(tenantID string) (string, error) {
 // caller was not admitted to. go-qrdb folds the empty tenant onto the system
 // tenant (tenant.IdentityNamespace), so a system-tenant record -- the embedded
 // fleet node's -- occupies the namespace an unscoped write always used.
-func fleetTenantContext(ctx context.Context, tenantID string) context.Context {
-	if tenantID == "" || TenantFromContext(ctx) != "" {
+func TenantContext(ctx context.Context, tenantID string) context.Context {
+	if tenantID == "" || tenantctx.RoutingTenant(ctx) != "" {
 		return ctx
 	}
-	return ContextWithTenant(ctx, tenantID)
+	return tenantctx.WithRoutingTenant(ctx, tenantID)
 }
 
 // RegisterFleetNode registers a new fleet node in the fleet registry. The fleet node's
@@ -206,7 +207,7 @@ func (r *fleetRegistry) RegisterFleetNode(ctx context.Context, agent *FleetNode)
 		}
 	}
 
-	ctx = fleetTenantContext(ctx, agent.TenantID)
+	ctx = TenantContext(ctx, agent.TenantID)
 
 	key, err := fleetNodeKey(agent.TenantID, agent.ID)
 	if err != nil {
@@ -336,7 +337,7 @@ func (r *fleetRegistry) ReserveFleetNodeNames(ctx context.Context, agent *FleetN
 		}
 	}
 	tenantID, nodeID := agent.TenantID, agent.ID
-	created, err := r.reserveNames(fleetTenantContext(ctx, tenantID), agent)
+	created, err := r.reserveNames(TenantContext(ctx, tenantID), agent)
 	if err != nil {
 		return nil, err
 	}
@@ -344,7 +345,7 @@ func (r *fleetRegistry) ReserveFleetNodeNames(ctx context.Context, agent *FleetN
 	release := func(releaseCtx context.Context) error {
 		var releaseErr error
 		once.Do(func() {
-			releaseErr = r.rollbackNameKeys(fleetTenantContext(releaseCtx, tenantID), created, nodeID)
+			releaseErr = r.rollbackNameKeys(TenantContext(releaseCtx, tenantID), created, nodeID)
 		})
 		return releaseErr
 	}
@@ -613,7 +614,7 @@ func (r *fleetRegistry) GetFleetNode(ctx context.Context, tenantID, nodeID strin
 		return nil, err
 	}
 
-	ctx = fleetTenantContext(ctx, tenantID)
+	ctx = TenantContext(ctx, tenantID)
 
 	key, err := fleetNodeKey(tenantID, nodeID)
 	if err != nil {
@@ -639,7 +640,7 @@ func (r *fleetRegistry) ListFleetNodes(ctx context.Context, tenantID string, fil
 		return nil, err
 	}
 
-	ctx = fleetTenantContext(ctx, tenantID)
+	ctx = TenantContext(ctx, tenantID)
 
 	prefix, err := fleetNodePrefix(tenantID)
 	if err != nil {
@@ -678,12 +679,12 @@ func (r *fleetRegistry) ListFleetNodes(ctx context.Context, tenantID string, fil
 	return agents, nil
 }
 
-// observeTenantFleetNodes returns every record under tenantID's subtree with
+// ObserveTenantFleetNodes returns every record under tenantID's subtree with
 // each body tenant exactly as stored. Unlike ListFleetNodes it skips nothing:
 // a record that does not decode fails the scan, and a record whose body names
 // another tenant is returned, so a caller that must not under-report (the
 // placement drift report) can refuse it.
-func (r *fleetRegistry) observeTenantFleetNodes(ctx context.Context, tenantID string) ([]*FleetNode, error) {
+func (r *fleetRegistry) ObserveTenantFleetNodes(ctx context.Context, tenantID string) ([]*FleetNode, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -691,7 +692,7 @@ func (r *fleetRegistry) observeTenantFleetNodes(ctx context.Context, tenantID st
 		return nil, err
 	}
 
-	ctx = fleetTenantContext(ctx, tenantID)
+	ctx = TenantContext(ctx, tenantID)
 
 	prefix, err := fleetNodePrefix(tenantID)
 	if err != nil {
@@ -705,7 +706,7 @@ func (r *fleetRegistry) observeTenantFleetNodes(ctx context.Context, tenantID st
 		}
 		node := &FleetNode{}
 		if unmarshalErr := json.Unmarshal(value, node); unmarshalErr != nil {
-			decodeErr = &fleetregistry.PlacementInventoryInvalidError{
+			decodeErr = &PlacementInventoryInvalidError{
 				TenantID: tenantID,
 				NodeID:   strings.TrimPrefix(key, prefix),
 				Reason:   "does not decode",
@@ -741,7 +742,7 @@ func (r *fleetRegistry) UpdateFleetNode(ctx context.Context, agent *FleetNode) e
 		}
 	}
 
-	ctx = fleetTenantContext(ctx, agent.TenantID)
+	ctx = TenantContext(ctx, agent.TenantID)
 	// Update reports an unusable fleet node ID before an unusable tenant ID, which
 	// is the order this method has always validated in.
 	if err := validateKeySegment("agent_id", agent.ID); err != nil {
@@ -833,7 +834,7 @@ func (r *fleetRegistry) RefreshFleetNode(ctx context.Context, agent *FleetNode) 
 		}
 	}
 
-	ctx = fleetTenantContext(ctx, agent.TenantID)
+	ctx = TenantContext(ctx, agent.TenantID)
 
 	key, err := fleetNodeKey(agent.TenantID, agent.ID)
 	if err != nil {
@@ -925,7 +926,7 @@ func (r *fleetRegistry) RemoveFleetNode(ctx context.Context, tenantID, nodeID st
 		return err
 	}
 
-	ctx = fleetTenantContext(ctx, tenantID)
+	ctx = TenantContext(ctx, tenantID)
 
 	key, err := fleetNodeKey(tenantID, nodeID)
 	if err != nil {
@@ -994,7 +995,7 @@ func (r *fleetRegistry) Heartbeat(ctx context.Context, tenantID, nodeID string, 
 		return err
 	}
 
-	ctx = fleetTenantContext(ctx, tenantID)
+	ctx = TenantContext(ctx, tenantID)
 
 	key, err := fleetNodeKey(tenantID, nodeID)
 	if err != nil {
@@ -1064,9 +1065,9 @@ func reconcileFleetNodeBackends(agent *FleetNode, observed *FleetNodeObservation
 		_, isTrait := fleetNodeCapabilityTraits[capability]
 		// A signing-agent trait survives only an observation that says
 		// nothing about it; one that reports the list replaces it below.
-		keepSigning := fleetregistry.IsSigningAgentTrait(capability) && observed.SigningAgents == nil
+		keepSigning := IsSigningAgentTrait(capability) && observed.SigningAgents == nil
 		// The relay trait likewise survives only an observation silent on it.
-		if capability == fleetregistry.FleetNodeTraitSigningRelay && observed.SigningRelay != nil {
+		if capability == FleetNodeTraitSigningRelay && observed.SigningRelay != nil {
 			continue
 		}
 		if isTrait || keepSigning {
@@ -1074,10 +1075,10 @@ func reconcileFleetNodeBackends(agent *FleetNode, observed *FleetNodeObservation
 		}
 	}
 	for _, id := range observed.SigningAgents {
-		traits = append(traits, fleetregistry.SigningAgentTrait(id))
+		traits = append(traits, SigningAgentTrait(id))
 	}
 	if observed.SigningRelay != nil && *observed.SigningRelay {
-		traits = append(traits, fleetregistry.FleetNodeTraitSigningRelay)
+		traits = append(traits, FleetNodeTraitSigningRelay)
 	}
 
 	capabilities := make([]string, 0, len(observed.Backends)+len(traits))
@@ -1188,7 +1189,7 @@ func (r *fleetRegistry) DeleteTenantFleetNodes(ctx context.Context, tenantID str
 		return err
 	}
 
-	ctx = fleetTenantContext(ctx, tenantID)
+	ctx = TenantContext(ctx, tenantID)
 
 	prefix, err := fleetNodePrefix(tenantID)
 	if err != nil {
@@ -1359,9 +1360,35 @@ func FleetNodeServesBackend(agent *FleetNode, backend string) bool {
 	return false
 }
 
+// FacetBase returns a copy of the filter narrowed to its base half — host,
+// type and model, which no facet counts.
+func (filter *FleetNodeFilter) FacetBase() *FleetNodeFilter {
+	if filter == nil {
+		return nil
+	}
+	return &FleetNodeFilter{Host: filter.Host, NodeType: filter.NodeType, Model: filter.Model, Limit: filter.Limit}
+}
+
+// MatchesFacets reports whether agent satisfies the filter's faceted half.
+func (filter *FleetNodeFilter) MatchesFacets(agent *FleetNode) bool {
+	if agent == nil {
+		return false
+	}
+	if filter == nil {
+		return true
+	}
+	if filter.Status != "" && agent.Status != filter.Status {
+		return false
+	}
+	return filter.Backend == "" || FleetNodeServesBackend(agent, filter.Backend)
+}
+
 // audit records one store mutation. Reads and heartbeats never call it.
 func (r *fleetRegistry) audit(ctx context.Context, tenantID, nodeID, action string, success bool) {
-	emitStoreAudit(ctx, r.auditor, StoreAuditEvent{
+	if r.auditor == nil {
+		return
+	}
+	r.auditor.RecordFleetNodeEvent(ctx, AuditEvent{
 		TenantID:   tenantID,
 		Resource:   AuditResourceFleetNode,
 		ResourceID: nodeID,

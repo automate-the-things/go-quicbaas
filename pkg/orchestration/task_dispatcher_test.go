@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/cas"
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 )
 
 // =============================================================================
@@ -1006,10 +1007,10 @@ func TestTaskDispatcher_LeaseCountFailureSkipsTheProject(t *testing.T) {
 func newSpawnerService(t *testing.T, tenantID string) (*agentServiceImpl, TaskStore) {
 	t.Helper()
 	taskStore := NewInMemoryTaskStore()
-	registry := NewInMemoryFleetRegistry()
-	if err := registry.RegisterFleetNode(context.Background(), &FleetNode{
+	registry := fleetregistry.NewInMemoryFleetRegistry()
+	if err := registry.RegisterFleetNode(context.Background(), &fleetregistry.FleetNode{
 		ID: "agent-idle", TenantID: tenantID, Name: "worker", Host: "host-1",
-		Backend: "ollama", NodeType: "worker", Status: FleetNodeStatusIdle,
+		Backend: "ollama", NodeType: "worker", Status: fleetregistry.FleetNodeStatusIdle,
 	}); err != nil {
 		t.Fatalf("register agent: %v", err)
 	}

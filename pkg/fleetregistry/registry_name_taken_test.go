@@ -11,13 +11,14 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-package orchestration
+package fleetregistry
 
 import (
 	"context"
 	"errors"
 	"testing"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -25,7 +26,7 @@ import (
 // nameTakenRegistry returns an in-memory fleet registry whose control plane
 // serves a certificate for control.example and 192.0.2.1.
 func nameTakenRegistry() FleetRegistry {
-	return NewFleetRegistry(NewMemoryTaskKV(), WithFleetControlPlaneNames(func() ([]string, error) {
+	return NewFleetRegistry(qrdbsdk.NewMemoryKVStore(), WithControlPlaneNames(func() ([]string, error) {
 		return []string{"control.example", "192.0.2.1"}, nil
 	}))
 }
@@ -128,7 +129,7 @@ func TestRegisterFleetNode_NameCheckScope(t *testing.T) {
 	require.NoError(t, registry.RegisterFleetNode(ctx, operator))
 
 	want := errors.New("server certificate unreadable")
-	failing := NewFleetRegistry(NewMemoryTaskKV(), WithFleetControlPlaneNames(func() ([]string, error) { return nil, want }))
+	failing := NewFleetRegistry(qrdbsdk.NewMemoryKVStore(), WithControlPlaneNames(func() ([]string, error) { return nil, want }))
 	err := failing.RegisterFleetNode(ctx, certAgent("agent-acme-node-5", "agent-node-5", "198.51.100.11:9091", ""))
 	assert.True(t, errors.Is(err, want), "err = %v, want %v", err, want)
 }

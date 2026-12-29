@@ -27,7 +27,6 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/internal/fleetnodecert"
-	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
 
 // recoverLogger is the narrow logging surface the recoverer uses. The
@@ -358,8 +357,8 @@ func isFleetNodeAlreadyExistsError(err error) bool {
 	if err == nil {
 		return false
 	}
-	var existing *orchestration.FleetNodeAlreadyExistsError
-	return errors.Is(err, orchestration.ErrFleetNodeAlreadyExists) || errors.As(err, &existing)
+	var existing *fleetregistry.FleetNodeAlreadyExistsError
+	return errors.Is(err, fleetregistry.ErrFleetNodeAlreadyExists) || errors.As(err, &existing)
 }
 
 // =============================================================================

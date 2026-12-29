@@ -23,6 +23,7 @@ import (
 
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
 
@@ -587,18 +588,18 @@ func TestAttentionService_Resolve_DoesNotReadmitWhenTheForgeCommentFails(t *test
 
 // fakeAttentionFleet is an AttentionFleetReader over a fixed list.
 type fakeAttentionFleet struct {
-	agents []*orchestration.FleetNode
+	agents []*fleetregistry.FleetNode
 }
 
-func (f *fakeAttentionFleet) ListFleetNodesPage(_ context.Context, _ string, filter *orchestration.FleetNodeFilter, _ *orchestration.Page) (*orchestration.PageResult[*orchestration.FleetNode], error) {
-	var items []*orchestration.FleetNode
+func (f *fakeAttentionFleet) ListFleetNodesPage(_ context.Context, _ string, filter *fleetregistry.FleetNodeFilter, _ *orchestration.Page) (*orchestration.PageResult[*fleetregistry.FleetNode], error) {
+	var items []*fleetregistry.FleetNode
 	for _, agent := range f.agents {
 		if filter != nil && filter.Status != "" && agent.Status != filter.Status {
 			continue
 		}
 		items = append(items, agent)
 	}
-	return &orchestration.PageResult[*orchestration.FleetNode]{Items: items, Total: len(items)}, nil
+	return &orchestration.PageResult[*fleetregistry.FleetNode]{Items: items, Total: len(items)}, nil
 }
 
 // fakeAttentionAccounts is an AttentionAccountReader over a fixed list.
@@ -629,9 +630,9 @@ func (f *fakeAttentionBarrier) TenantBarrierStatus(_ context.Context, req *qrdbt
 
 func TestAttentionService_List_ReportsAgentOfflineAlert(t *testing.T) {
 	f := newAttentionFixture(t)
-	f.service.fleet = &fakeAttentionFleet{agents: []*orchestration.FleetNode{
-		{ID: "agent-1", Name: "agent-04", Host: "agent-04.local", Status: orchestration.FleetNodeStatusOffline},
-		{ID: "agent-2", Name: "gpu-01", Host: "gpu-01.local", Status: orchestration.FleetNodeStatusIdle},
+	f.service.fleet = &fakeAttentionFleet{agents: []*fleetregistry.FleetNode{
+		{ID: "agent-1", Name: "agent-04", Host: "agent-04.local", Status: fleetregistry.FleetNodeStatusOffline},
+		{ID: "agent-2", Name: "gpu-01", Host: "gpu-01.local", Status: fleetregistry.FleetNodeStatusIdle},
 	}}
 
 	page, err := f.service.List(context.Background(), testTenant, AttentionFilter{}, &orchestration.Page{})

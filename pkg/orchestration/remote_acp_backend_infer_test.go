@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -57,14 +58,14 @@ func startInferBufconnDaemon(t *testing.T, svc *inferDaemonServer) func(ctx cont
 // newInferBackend constructs a RemoteACPBackend wired to the given dialer.
 func newInferBackend(t *testing.T, dialer func(ctx context.Context, target string) (*grpc.ClientConn, error)) *RemoteACPBackend {
 	t.Helper()
-	reg := &FleetNode{
+	reg := &fleetregistry.FleetNode{
 		ID:       "infer-agent",
 		TenantID: "tenant-infer",
 		Name:     "infer-daemon",
 		Host:     "daemon.infer:9091",
 		Backend:  "ollama",
-		Kind:     FleetNodeKindDaemon,
-		Status:   FleetNodeStatusRunning,
+		Kind:     fleetregistry.FleetNodeKindDaemon,
+		Status:   fleetregistry.FleetNodeStatusRunning,
 	}
 	b, err := NewRemoteACPBackend(RemoteACPBackendDeps{
 		Registration: reg,

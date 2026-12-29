@@ -18,6 +18,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/stretchr/testify/require"
 )
 
@@ -26,16 +27,16 @@ import (
 func TestRegisterFleetNode_StoresNoCallerCertMetadata(t *testing.T) {
 	t.Parallel()
 	impl := newTestService(t)
-	registry := NewInMemoryFleetRegistry()
+	registry := fleetregistry.NewInMemoryFleetRegistry()
 	impl.SetFleetRegistry(registry)
 	ctx := context.Background()
 
-	resp, err := impl.RegisterFleetNode(ctx, &RegisterFleetNodeRequest{
+	resp, err := impl.RegisterFleetNode(ctx, &fleetregistry.RegisterFleetNodeRequest{
 		TenantID: "tenant-1", Name: "n", Host: "n:1", NodeType: "agent-runtime",
 		Metadata: map[string]string{
-			FleetNodePrincipalMetadataKey: "agent-forged",
-			"cert_fingerprint":            "forged",
-			"zone":                        "a",
+			fleetregistry.FleetNodePrincipalMetadataKey: "agent-forged",
+			"cert_fingerprint":                          "forged",
+			"zone":                                      "a",
 		},
 	})
 	require.NoError(t, err)

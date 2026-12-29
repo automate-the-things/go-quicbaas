@@ -22,6 +22,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
@@ -43,7 +44,7 @@ func (f *sharedRegistryFacade) Agent() orchestration.AgentService { return f.age
 // newOrchestratorService builds a real orchestrator AgentService bound to the
 // supplied fleet registry. This is the same registry the FleetAdminService must
 // resolve disable/enable against.
-func newOrchestratorService(t *testing.T, registry orchestration.FleetRegistry) orchestration.AgentService {
+func newOrchestratorService(t *testing.T, registry fleetregistry.FleetRegistry) orchestration.AgentService {
 	t.Helper()
 	log, err := logger.New(logger.LogConfig{Level: "error", Output: "stdout", Format: "console"})
 	if err != nil {
@@ -54,7 +55,7 @@ func newOrchestratorService(t *testing.T, registry orchestration.FleetRegistry) 
 		t.Fatalf("NewAgentService: %v", err)
 	}
 	svc.(interface {
-		SetFleetRegistry(orchestration.FleetRegistry)
+		SetFleetRegistry(fleetregistry.FleetRegistry)
 	}).SetFleetRegistry(registry)
 	return svc
 }
@@ -72,7 +73,7 @@ func registerFleetNode(t *testing.T, router http.Handler, tenantID string) strin
 		t.Fatalf("register agent: got status %d, want 201; body=%s", w.Code, w.Body.String())
 	}
 	var resp struct {
-		Node *orchestration.FleetNode `json:"node"`
+		Node *fleetregistry.FleetNode `json:"node"`
 	}
 	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
 		t.Fatalf("decode register response: %v; body=%s", err, w.Body.String())
@@ -93,7 +94,7 @@ func registerFleetNode(t *testing.T, router http.Handler, tenantID string) strin
 func TestRegisterThenDisable_SharedRegistry(t *testing.T) {
 	const tenantID = "system"
 
-	registry := orchestration.NewInMemoryFleetRegistry()
+	registry := fleetregistry.NewInMemoryFleetRegistry()
 
 	// Both services share the one registry — exactly what the server's
 	// composition root now guarantees.
@@ -132,8 +133,8 @@ func TestRegisterThenDisable_SharedRegistry(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetFleetNode after disable: %v", err)
 	}
-	if agent.Status != orchestration.FleetNodeStatusDisabled {
-		t.Fatalf("agent status = %q, want %q", agent.Status, orchestration.FleetNodeStatusDisabled)
+	if agent.Status != fleetregistry.FleetNodeStatusDisabled {
+		t.Fatalf("agent status = %q, want %q", agent.Status, fleetregistry.FleetNodeStatusDisabled)
 	}
 }
 
@@ -144,8 +145,8 @@ func TestRegisterThenDisable_SharedRegistry(t *testing.T) {
 func TestRegisterThenDisable_SeparateRegistries(t *testing.T) {
 	const tenantID = "system"
 
-	fleetRegistry := orchestration.NewInMemoryFleetRegistry()
-	adminRegistry := orchestration.NewInMemoryFleetRegistry() // the throwaway store — the bug
+	fleetRegistry := fleetregistry.NewInMemoryFleetRegistry()
+	adminRegistry := fleetregistry.NewInMemoryFleetRegistry() // the throwaway store — the bug
 
 	orchSvc := newOrchestratorService(t, fleetRegistry)
 	adminSvc := service.NewFleetAdminService(adminRegistry)

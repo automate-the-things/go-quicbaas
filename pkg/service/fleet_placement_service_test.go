@@ -22,6 +22,7 @@ import (
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
 	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
@@ -32,10 +33,10 @@ import (
 func newBoundFleetPlacement(t *testing.T) (FleetPlacementService, orchestration.AgentStore) {
 	t.Helper()
 	ctx := context.Background()
-	registry := orchestration.NewInMemoryFleetRegistry()
-	for _, node := range []*orchestration.FleetNode{
-		{ID: "n1", TenantID: "acme", Name: "n1", Host: "h1", NodeType: "worker", Status: orchestration.FleetNodeStatusRunning, Capabilities: []string{"gpu"}},
-		{ID: "n2", TenantID: "acme", Name: "n2", Host: "h2", NodeType: "worker", Status: orchestration.FleetNodeStatusRunning},
+	registry := fleetregistry.NewInMemoryFleetRegistry()
+	for _, node := range []*fleetregistry.FleetNode{
+		{ID: "n1", TenantID: "acme", Name: "n1", Host: "h1", NodeType: "worker", Status: fleetregistry.FleetNodeStatusRunning, Capabilities: []string{"gpu"}},
+		{ID: "n2", TenantID: "acme", Name: "n2", Host: "h2", NodeType: "worker", Status: fleetregistry.FleetNodeStatusRunning},
 	} {
 		if err := registry.RegisterFleetNode(ctx, node); err != nil {
 			t.Fatalf("RegisterFleetNode(%s): %v", node.ID, err)

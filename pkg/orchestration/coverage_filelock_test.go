@@ -18,6 +18,7 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 )
 
@@ -256,7 +257,7 @@ func TestFileLock_ListLocks_SkipsStaleAndEmpty(t *testing.T) {
 // =============================================================================
 
 func TestFilterAgentsByCapability(t *testing.T) {
-	agents := []*FleetNode{
+	agents := []*fleetregistry.FleetNode{
 		{ID: "a1", Capabilities: []string{"claude", "ollama"}},
 		{ID: "a2", Capabilities: []string{"codex"}},
 		nil, // must be skipped without panicking
@@ -276,17 +277,17 @@ func TestFilterAgentsByCapability(t *testing.T) {
 
 func TestAgentExposesBackend(t *testing.T) {
 	// Primary backend match.
-	primary := &FleetNode{ID: "a1", Backend: "claude"}
-	if !FleetNodeServesBackend(primary, "claude") {
+	primary := &fleetregistry.FleetNode{ID: "a1", Backend: "claude"}
+	if !fleetregistry.FleetNodeServesBackend(primary, "claude") {
 		t.Fatal("expected primary backend match")
 	}
 	// Capability match.
-	viaCap := &FleetNode{ID: "a2", Backend: "claude", Capabilities: []string{"ollama"}}
-	if !FleetNodeServesBackend(viaCap, "ollama") {
+	viaCap := &fleetregistry.FleetNode{ID: "a2", Backend: "claude", Capabilities: []string{"ollama"}}
+	if !fleetregistry.FleetNodeServesBackend(viaCap, "ollama") {
 		t.Fatal("expected capability backend match")
 	}
 	// No match.
-	if FleetNodeServesBackend(viaCap, "codex") {
+	if fleetregistry.FleetNodeServesBackend(viaCap, "codex") {
 		t.Fatal("expected no match for codex")
 	}
 }

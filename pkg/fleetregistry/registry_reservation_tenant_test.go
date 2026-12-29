@@ -11,7 +11,7 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-package orchestration
+package fleetregistry
 
 import (
 	"context"
@@ -22,6 +22,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qerrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 )
 
@@ -40,8 +41,8 @@ func TestRegisterFleetNode_RefusesWhenAStoredRecordsTenantFieldDisagrees(t *test
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			kv := NewMemoryTaskKV()
-			registry := NewFleetRegistry(kv, WithFleetControlPlaneNames(func() ([]string, error) {
+			kv := qrdbsdk.NewMemoryKVStore()
+			registry := NewFleetRegistry(kv, WithControlPlaneNames(func() ([]string, error) {
 				return []string{"control.example"}, nil
 			}))
 			ctx := context.Background()

@@ -24,6 +24,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 )
@@ -71,7 +72,7 @@ func TestProjectAccessEnforcement_OnClaimTask(t *testing.T) {
 	projectID := createResp.Project.ID
 
 	// Step 2: register an agent so subsequent task ops are valid.
-	regResp, err := testService.Agent().RegisterFleetNode(ctx, &orchestration.RegisterFleetNodeRequest{
+	regResp, err := testService.Agent().RegisterFleetNode(ctx, &fleetregistry.RegisterFleetNodeRequest{
 		TenantID: tenantID,
 		Name:     projectAgentName,
 		Host:     "host-pae",
@@ -186,7 +187,7 @@ func TestProjectAccessEnforcement_EmptyMatrixFailsClosed(t *testing.T) {
 	projectID := createResp.Project.ID
 
 	// Register an agent that is *not* in the role matrix.
-	regResp, err := testService.Agent().RegisterFleetNode(ctx, &orchestration.RegisterFleetNodeRequest{
+	regResp, err := testService.Agent().RegisterFleetNode(ctx, &fleetregistry.RegisterFleetNodeRequest{
 		TenantID: tenantID,
 		Name:     "agent-emptymatrix-" + uniqueSuffix(),
 		Host:     "host-emptymatrix",

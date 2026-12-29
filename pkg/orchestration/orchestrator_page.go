@@ -13,7 +13,11 @@
 
 package orchestration
 
-import "context"
+import (
+	"context"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
+)
 
 // =============================================================================
 // Paged Listings
@@ -158,7 +162,7 @@ func (s *agentServiceImpl) resolveTaskAgents(ctx context.Context, tenantID strin
 
 // ListFleetNodesPage returns one page of the tenant's matching agents, with the
 // facet counts for its status and served backends.
-func (s *agentServiceImpl) ListFleetNodesPage(ctx context.Context, tenantID string, filter *FleetNodeFilter, page *Page) (*PageResult[*FleetNode], error) {
+func (s *agentServiceImpl) ListFleetNodesPage(ctx context.Context, tenantID string, filter *fleetregistry.FleetNodeFilter, page *Page) (*PageResult[*fleetregistry.FleetNode], error) {
 	agents, err := s.ListFleetNodes(ctx, tenantID, filter.FacetBase())
 	if err != nil {
 		return nil, err

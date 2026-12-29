@@ -26,8 +26,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
-	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
 
 // enrollmentRequest builds the registrar request the mTLS register handler
@@ -42,7 +42,7 @@ func enrollmentRequest(nodeID, principal, host string, backends ...string) *iam.
 		NodeType: "agent-runtime",
 		Kind:     "daemon",
 		Metadata: map[string]string{
-			orchestration.FleetNodePrincipalMetadataKey: principal,
+			fleetregistry.FleetNodePrincipalMetadataKey: principal,
 		},
 	}
 }
@@ -57,7 +57,7 @@ func enrollmentRequest(nodeID, principal, host string, backends ...string) *iam.
 // spawn fell to the central's in-process backend and the sdlc runner refused
 // it for having no container.
 func TestAgentRegistrarAdapter_ReRegistrationRefreshesTheRecord(t *testing.T) {
-	registry := orchestration.NewInMemoryFleetRegistry()
+	registry := fleetregistry.NewInMemoryFleetRegistry()
 	adapter := newFleetRegistrarAdapter(registry)
 	ctx := context.Background()
 
@@ -73,7 +73,7 @@ func TestAgentRegistrarAdapter_ReRegistrationRefreshesTheRecord(t *testing.T) {
 			"claude", "codex", "opencode")),
 		"a daemon already in the registry must be refreshed, not refused")
 
-	matched, err := registry.ListFleetNodes(ctx, "automatethethings", &orchestration.FleetNodeFilter{Backend: "claude"})
+	matched, err := registry.ListFleetNodes(ctx, "automatethethings", &fleetregistry.FleetNodeFilter{Backend: "claude"})
 	require.NoError(t, err)
 	require.Len(t, matched, 1, "the resolver's own filter must find the daemon")
 	assert.Equal(t, "10.0.0.9:9091", matched[0].Host)
@@ -81,7 +81,7 @@ func TestAgentRegistrarAdapter_ReRegistrationRefreshesTheRecord(t *testing.T) {
 	assert.Equal(t, []string{"claude", "codex", "opencode"}, matched[0].Capabilities)
 	assert.Equal(t, first.RegisteredAt, matched[0].RegisteredAt, "a re-registration is not a new join")
 
-	stale, err := registry.ListFleetNodes(ctx, "automatethethings", &orchestration.FleetNodeFilter{Backend: "acp"})
+	stale, err := registry.ListFleetNodes(ctx, "automatethethings", &fleetregistry.FleetNodeFilter{Backend: "acp"})
 	require.NoError(t, err)
 	assert.Empty(t, stale)
 }
@@ -90,7 +90,7 @@ func TestAgentRegistrarAdapter_ReRegistrationRefreshesTheRecord(t *testing.T) {
 // bounded to the identity the certificate proves. The agent ID is a sanitised
 // derivation of the CommonName, so distinct subjects can address one record.
 func TestAgentRegistrarAdapter_RefusesADifferentPrincipal(t *testing.T) {
-	registry := orchestration.NewInMemoryFleetRegistry()
+	registry := fleetregistry.NewInMemoryFleetRegistry()
 	adapter := newFleetRegistrarAdapter(registry)
 	ctx := context.Background()
 
@@ -99,7 +99,7 @@ func TestAgentRegistrarAdapter_RefusesADifferentPrincipal(t *testing.T) {
 
 	err := adapter.RegisterFleetNode(ctx,
 		enrollmentRequest("agent-att-a-b", "a b", "10.6.6.6:9090", "codex"))
-	require.ErrorIs(t, err, orchestration.ErrFleetNodePrincipalMismatch)
+	require.ErrorIs(t, err, fleetregistry.ErrFleetNodePrincipalMismatch)
 
 	stored, getErr := registry.GetFleetNode(ctx, "automatethethings", "agent-att-a-b")
 	require.NoError(t, getErr)
@@ -111,7 +111,7 @@ func TestAgentRegistrarAdapter_RefusesADifferentPrincipal(t *testing.T) {
 // rather than registering the record back into existence: a removal is a
 // deliberate operator act and the registrar must not undo it.
 func TestAgentRegistrarAdapter_RemovedBetweenCreateAndRefresh(t *testing.T) {
-	registry := orchestration.NewInMemoryFleetRegistry()
+	registry := fleetregistry.NewInMemoryFleetRegistry()
 	adapter := newFleetRegistrarAdapter(registry)
 	ctx := context.Background()
 
@@ -121,9 +121,9 @@ func TestAgentRegistrarAdapter_RemovedBetweenCreateAndRefresh(t *testing.T) {
 
 	// Drive the refresh branch directly: the record the create would lose to
 	// is gone by the time the refresh reads it.
-	refreshErr := registry.RefreshFleetNode(ctx, &orchestration.FleetNode{
+	refreshErr := registry.RefreshFleetNode(ctx, &fleetregistry.FleetNode{
 		ID: "ghost", TenantID: "automatethethings",
-		Metadata: map[string]string{orchestration.FleetNodePrincipalMetadataKey: "cn-1"},
+		Metadata: map[string]string{fleetregistry.FleetNodePrincipalMetadataKey: "cn-1"},
 	})
-	require.ErrorIs(t, refreshErr, orchestration.ErrFleetNodeNotFound)
+	require.ErrorIs(t, refreshErr, fleetregistry.ErrFleetNodeNotFound)
 }

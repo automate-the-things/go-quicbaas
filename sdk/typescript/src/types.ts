@@ -403,7 +403,7 @@ export interface ListTasksResponse {
 
 // =============================================================================
 // Agent Registry Types
-// Mirrors pkg/orchestration/fleet_registry_types.go
+// Mirrors pkg/fleetregistry/registry_types.go
 // =============================================================================
 
 // FleetNodeStatus represents the lifecycle state of a registered fleet node.
@@ -416,7 +416,7 @@ export type FleetNodeStatus =
   | 'disabled';
 
 // FleetNode represents a node registered in the fleet registry.
-// Mirrors orchestration.FleetNode.
+// Mirrors fleetregistry.FleetNode.
 export interface FleetNode {
   id: string;
   tenant_id: string;

@@ -26,6 +26,7 @@ import (
 	"github.com/mark3labs/mcp-go/server/servertest"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
@@ -103,14 +104,14 @@ func requireTypedError(t *testing.T, err error) {
 }
 
 func TestNameDrift_RegisterFleetNode(t *testing.T) {
-	var got *orchestration.RegisterFleetNodeRequest
+	var got *fleetregistry.RegisterFleetNodeRequest
 	svc := &fleetMockAgentService{
-		registerFn: func(_ context.Context, req *orchestration.RegisterFleetNodeRequest) (*orchestration.RegisterFleetNodeResponse, error) {
+		registerFn: func(_ context.Context, req *fleetregistry.RegisterFleetNodeRequest) (*fleetregistry.RegisterFleetNodeResponse, error) {
 			got = req
-			return &orchestration.RegisterFleetNodeResponse{Node: &orchestration.FleetNode{
+			return &fleetregistry.RegisterFleetNodeResponse{Node: &fleetregistry.FleetNode{
 				ID: "node-1", TenantID: req.TenantID, Name: req.Name, Host: req.Host,
 				Backend: req.Backend, Model: req.Model, NodeType: req.NodeType,
-				Status: orchestration.FleetNodeStatus("online"),
+				Status: fleetregistry.FleetNodeStatus("online"),
 			}}, nil
 		},
 	}
@@ -146,7 +147,7 @@ func TestNameDrift_RegisterFleetNode(t *testing.T) {
 
 func TestNameDrift_RegisterFleetNode_ServiceRefusal(t *testing.T) {
 	svc := &fleetMockAgentService{
-		registerFn: func(context.Context, *orchestration.RegisterFleetNodeRequest) (*orchestration.RegisterFleetNodeResponse, error) {
+		registerFn: func(context.Context, *fleetregistry.RegisterFleetNodeRequest) (*fleetregistry.RegisterFleetNodeResponse, error) {
 			return nil, errDriftServiceRefused
 		},
 	}

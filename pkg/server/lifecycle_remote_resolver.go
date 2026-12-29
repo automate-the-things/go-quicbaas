@@ -293,7 +293,7 @@ func (s *Server) platformCABundle() ([]byte, error) {
 // backing registration goes offline (via heartbeat expiry detected on next
 // resolve call) or is replaced by a new registration on the same host.
 type remoteBackendPool struct {
-	registry    orchestration.FleetRegistry
+	registry    fleetregistry.FleetRegistry
 	centralCred *OrchestratorDaemonClient
 	tokenURL    string
 	caCertPath  string
@@ -469,7 +469,7 @@ func retireBackends(entry *pooledDaemon) {
 }
 
 func newRemoteBackendPool(
-	registry orchestration.FleetRegistry,
+	registry fleetregistry.FleetRegistry,
 	cred *OrchestratorDaemonClient,
 	tokenURL string,
 	caCertPath string,
@@ -494,7 +494,7 @@ func newRemoteBackendPool(
 //
 // Filtering rules applied in order:
 //  1. Backend filter: agent must serve the named backend, primary or capability
-//     (orchestration.FleetNodeServesBackend — the one predicate every backend
+//     (fleetregistry.FleetNodeServesBackend — the one predicate every backend
 //     filter in the stack shares).
 //  2. Host-affinity filter (when non-empty): Name, Host exact match, or Host prefix match.
 //  3. GPU filter (when GpuRequired): agent Capabilities must contain "gpu".
@@ -511,7 +511,7 @@ func (p *remoteBackendPool) resolve(ctx context.Context, backend, projectID stri
 	// runs again from the registry with the same constraints (status, host
 	// affinity, capability, spawn admission), so a node disabled or moved
 	// meanwhile is not sent the call.
-	var lost *orchestration.FleetNode
+	var lost *fleetregistry.FleetNode
 	for attempt := 0; attempt < remoteBackendBindAttempts; attempt++ {
 		built, ok, superseded := p.resolveOnce(ctx, backend, projectID)
 		if superseded != nil {
@@ -539,7 +539,7 @@ func (p *remoteBackendPool) resolve(ctx context.Context, backend, projectID stri
 
 // resolveOnce selects a node for backend and binds its backend; superseded
 // reports that the selected registration changed while it was being bound.
-func (p *remoteBackendPool) resolveOnce(ctx context.Context, backend, projectID string) (orchestration.AgentBackend, bool, *orchestration.FleetNode) {
+func (p *remoteBackendPool) resolveOnce(ctx context.Context, backend, projectID string) (orchestration.AgentBackend, bool, *fleetregistry.FleetNode) {
 	tenantID := orchestration.TenantFromContext(ctx)
 	hostAffinity := orchestration.HostAffinityFromContext(ctx)
 	gpuRequired := orchestration.GpuRequiredFromContext(ctx)
@@ -548,13 +548,13 @@ func (p *remoteBackendPool) resolveOnce(ctx context.Context, backend, projectID 
 	// Pull all tenant+backend matches across multiple status values; a
 	// just-enrolled daemon is in FleetNodeStatusRegistered until its first
 	// heartbeat, which would otherwise hide it from dispatch.
-	var allRegs []*orchestration.FleetNode
-	for _, status := range []orchestration.FleetNodeStatus{
-		orchestration.FleetNodeStatusRunning,
-		orchestration.FleetNodeStatusIdle,
-		orchestration.FleetNodeStatusRegistered,
+	var allRegs []*fleetregistry.FleetNode
+	for _, status := range []fleetregistry.FleetNodeStatus{
+		fleetregistry.FleetNodeStatusRunning,
+		fleetregistry.FleetNodeStatusIdle,
+		fleetregistry.FleetNodeStatusRegistered,
 	} {
-		regs, err := p.registry.ListFleetNodes(ctx, tenantID, &orchestration.FleetNodeFilter{
+		regs, err := p.registry.ListFleetNodes(ctx, tenantID, &fleetregistry.FleetNodeFilter{
 			Backend: backend,
 			Status:  status,
 		})
@@ -630,14 +630,14 @@ func (p *remoteBackendPool) resolveOnce(ctx context.Context, backend, projectID 
 // any concurrent placement can rank. When place is set the choice must also
 // pass fleet admission; the refusals it returns are why no agent was chosen.
 func (p *remoteBackendPool) chooseDaemon(
-	regs []*orchestration.FleetNode,
+	regs []*fleetregistry.FleetNode,
 	backend, hostAffinity string,
 	gpuRequired bool,
 	signingTrait string,
 	image string,
 	slots orchestration.JobSlotHosts,
 	place bool,
-) (*orchestration.FleetNode, string, []orchestration.FleetNodeRefusal) {
+) (*fleetregistry.FleetNode, string, []orchestration.FleetNodeRefusal) {
 	p.placeMu.Lock()
 	defer p.placeMu.Unlock()
 	reg, constraint, refusals := p.pickDaemonLocked(regs, backend, hostAffinity, gpuRequired, signingTrait, image, slots, place)
@@ -670,11 +670,11 @@ func (p *remoteBackendPool) chooseDaemon(
 // whichever agent the registry listed first while the rest of the fleet sat
 // registered, online and idle. See leastLoaded for the ranking.
 func (p *remoteBackendPool) pickDaemon(
-	regs []*orchestration.FleetNode,
+	regs []*fleetregistry.FleetNode,
 	backend, hostAffinity string,
 	gpuRequired bool,
 	signingTrait string,
-) (reg *orchestration.FleetNode, failedConstraint string) {
+) (reg *fleetregistry.FleetNode, failedConstraint string) {
 	reg, failedConstraint, _ = p.chooseDaemon(regs, backend, hostAffinity, gpuRequired, signingTrait, "", nil, false)
 	return reg, failedConstraint
 }
@@ -682,29 +682,29 @@ func (p *remoteBackendPool) pickDaemon(
 // pickDaemonLocked is pickDaemon, applying fleet admission when admit is set;
 // the caller holds placeMu.
 func (p *remoteBackendPool) pickDaemonLocked(
-	regs []*orchestration.FleetNode,
+	regs []*fleetregistry.FleetNode,
 	backend, hostAffinity string,
 	gpuRequired bool,
 	signingTrait string,
 	image string,
 	slots orchestration.JobSlotHosts,
 	admit bool,
-) (reg *orchestration.FleetNode, failedConstraint string, refusals []orchestration.FleetNodeRefusal) {
+) (reg *fleetregistry.FleetNode, failedConstraint string, refusals []orchestration.FleetNodeRefusal) {
 	passedBackend := false
 	passedAffinity := false
 	passedGPU := false
 	passedSigning := false
-	eligible := make([]*orchestration.FleetNode, 0, len(regs))
+	eligible := make([]*fleetregistry.FleetNode, 0, len(regs))
 
 	for _, r := range regs {
 		if r == nil {
 			continue
 		}
 		kind := r.EffectiveKind()
-		if kind != orchestration.FleetNodeKindDaemon && kind != orchestration.FleetNodeKindEmbedded {
+		if kind != fleetregistry.FleetNodeKindDaemon && kind != fleetregistry.FleetNodeKindEmbedded {
 			continue
 		}
-		if !orchestration.FleetNodeServesBackend(r, backend) {
+		if !fleetregistry.FleetNodeServesBackend(r, backend) {
 			continue
 		}
 		passedBackend = true
@@ -728,7 +728,7 @@ func (p *remoteBackendPool) pickDaemonLocked(
 		// are loaded onto hosts rather than pulled, so an agent without the
 		// spawn's image fails it at image pull (measured 2026-09-23: every
 		// review placed on a fleet node without the reviewer image failed).
-		if !orchestration.FleetNodeHasImage(r, image) {
+		if !fleetregistry.FleetNodeHasImage(r, image) {
 			continue
 		}
 		eligible = append(eligible, r)
@@ -762,8 +762,8 @@ func (p *remoteBackendPool) pickDaemonLocked(
 // sockets root); a daemon-kind agent either proves it reaches the root — this
 // daemon's signing-agent trait — or serves the socket from a relay over its
 // FleetRuntime link.
-func canServeSigningSocket(r *orchestration.FleetNode, signingTrait string) bool {
-	return r.EffectiveKind() == orchestration.FleetNodeKindEmbedded ||
+func canServeSigningSocket(r *fleetregistry.FleetNode, signingTrait string) bool {
+	return r.EffectiveKind() == fleetregistry.FleetNodeKindEmbedded ||
 		capabilityContains(r.Capabilities, signingTrait) ||
 		capabilityContains(r.Capabilities, fleetregistry.FleetNodeTraitSigningRelay)
 }
@@ -800,11 +800,11 @@ const recentPlacementWindow = 10 * time.Minute
 //
 // The caller holds placeMu.
 func (p *remoteBackendPool) leastLoaded(
-	eligible []*orchestration.FleetNode,
+	eligible []*fleetregistry.FleetNode,
 	pinned bool,
 	slots orchestration.JobSlotHosts,
 	admit bool,
-) (*orchestration.FleetNode, []orchestration.FleetNodeRefusal) {
+) (*fleetregistry.FleetNode, []orchestration.FleetNodeRefusal) {
 	load := map[string]int{}
 	if p.liveLoad != nil {
 		load = p.liveLoad()
@@ -822,7 +822,7 @@ func (p *remoteBackendPool) leastLoaded(
 		p.recalibrateLocked(admission, eligible, load)
 	}
 
-	var best *orchestration.FleetNode
+	var best *fleetregistry.FleetNode
 	var refusals []orchestration.FleetNodeRefusal
 	for _, r := range eligible {
 		if admission != nil {
@@ -869,7 +869,7 @@ func (p *remoteBackendPool) admissionLocked() (*orchestration.FleetAdmission, er
 // the jobs live on them, passing the spawns placed on each since its sample so
 // a sample is never divided by jobs it predates. A refused measurement keeps
 // the profile it had. The caller holds placeMu.
-func (p *remoteBackendPool) recalibrateLocked(admission *orchestration.FleetAdmission, nodes []*orchestration.FleetNode, live map[string]int) {
+func (p *remoteBackendPool) recalibrateLocked(admission *orchestration.FleetAdmission, nodes []*fleetregistry.FleetNode, live map[string]int) {
 	loads := make(map[string]orchestration.FleetNodeLoad, len(nodes))
 	for _, node := range nodes {
 		if node == nil {
@@ -899,7 +899,7 @@ func (p *remoteBackendPool) recalibrateLocked(admission *orchestration.FleetAdmi
 // placeMu.
 func (p *remoteBackendPool) admitLocked(
 	admission *orchestration.FleetAdmission,
-	node *orchestration.FleetNode,
+	node *fleetregistry.FleetNode,
 	live int,
 	holdsSlot bool,
 ) *orchestration.FleetNodeRefusal {
@@ -916,7 +916,7 @@ func (p *remoteBackendPool) admitLocked(
 // placedSinceSampleLocked counts the spawns placed on node's host after its
 // latest host sample was collected: work that sample cannot show. The caller
 // holds placeMu.
-func (p *remoteBackendPool) placedSinceSampleLocked(node *orchestration.FleetNode) int {
+func (p *remoteBackendPool) placedSinceSampleLocked(node *fleetregistry.FleetNode) int {
 	if node == nil || node.HostMetrics == nil {
 		return 0
 	}
@@ -931,7 +931,7 @@ func (p *remoteBackendPool) placedSinceSampleLocked(node *orchestration.FleetNod
 
 // unavailableAdmissionRefusals refuses every eligible agent when admission
 // itself could not be built: placing unjudged would be failing open.
-func unavailableAdmissionRefusals(eligible []*orchestration.FleetNode, err error) []orchestration.FleetNodeRefusal {
+func unavailableAdmissionRefusals(eligible []*fleetregistry.FleetNode, err error) []orchestration.FleetNodeRefusal {
 	refusals := make([]orchestration.FleetNodeRefusal, 0, len(eligible))
 	for _, r := range eligible {
 		refusals = append(refusals, orchestration.FleetNodeRefusal{
@@ -948,15 +948,15 @@ func unavailableAdmissionRefusals(eligible []*orchestration.FleetNode, err error
 // embedded agent is this process and heartbeats nothing, so its registration
 // carries no sample of its own; without a sampler it stays unmeasured, which
 // admission refuses.
-func (p *remoteBackendPool) measureEmbedded(ctx context.Context, regs []*orchestration.FleetNode) []*orchestration.FleetNode {
+func (p *remoteBackendPool) measureEmbedded(ctx context.Context, regs []*fleetregistry.FleetNode) []*fleetregistry.FleetNode {
 	if p.embeddedMetrics == nil {
 		return regs
 	}
-	measured := make([]*orchestration.FleetNode, len(regs))
+	measured := make([]*fleetregistry.FleetNode, len(regs))
 	var sample *fleetregistry.HostMetrics
 	for i, r := range regs {
 		measured[i] = r
-		if r == nil || r.EffectiveKind() != orchestration.FleetNodeKindEmbedded {
+		if r == nil || r.EffectiveKind() != fleetregistry.FleetNodeKindEmbedded {
 			continue
 		}
 		if sample == nil {
@@ -971,7 +971,7 @@ func (p *remoteBackendPool) measureEmbedded(ctx context.Context, regs []*orchest
 }
 
 // lessLoaded reports whether a ranks before b. See leastLoaded.
-func lessLoaded(a, b *orchestration.FleetNode, load, recent map[string]int) bool {
+func lessLoaded(a, b *fleetregistry.FleetNode, load, recent map[string]int) bool {
 	left := load[a.Host] * rankingCapacity(b)
 	right := load[b.Host] * rankingCapacity(a)
 	if left != right {
@@ -988,7 +988,7 @@ func lessLoaded(a, b *orchestration.FleetNode, load, recent map[string]int) bool
 
 // rankingCapacity is the capacity an agent is ranked against: its advertised
 // MaxConcurrentJobs, or one when it advertises none.
-func rankingCapacity(r *orchestration.FleetNode) int {
+func rankingCapacity(r *fleetregistry.FleetNode) int {
 	if r.MaxConcurrentJobs > 0 {
 		return r.MaxConcurrentJobs
 	}
@@ -1058,17 +1058,17 @@ func (p *remoteBackendPool) clock() time.Time {
 // dispatcher routed the remote fleet node's reviews to a daemon that had been dead for hours,
 // and every one failed on a refused connection. The same predicate the fleet's
 // capacity sum uses decides it here (orchestration.FleetNodeAlive).
-func (p *remoteBackendPool) liveRegistrations(regs []*orchestration.FleetNode) []*orchestration.FleetNode {
+func (p *remoteBackendPool) liveRegistrations(regs []*fleetregistry.FleetNode) []*fleetregistry.FleetNode {
 	staleAfter := p.staleAfter
 	if staleAfter <= 0 {
 		staleAfter = orchestration.DefaultFleetHeartbeatTimeout
 	}
 	now := p.clock()
-	live := make([]*orchestration.FleetNode, 0, len(regs))
+	live := make([]*fleetregistry.FleetNode, 0, len(regs))
 	for _, r := range regs {
 		// An embedded agent is this process: it is alive exactly when the
 		// resolver asking is, and it heartbeats nothing to prove it.
-		if r != nil && r.EffectiveKind() == orchestration.FleetNodeKindEmbedded {
+		if r != nil && r.EffectiveKind() == fleetregistry.FleetNodeKindEmbedded {
 			live = append(live, r)
 			continue
 		}
@@ -1148,7 +1148,7 @@ func buildNoMatchError(backend, hostAffinity string, gpuRequired bool, constrain
 
 // capabilityContains reports whether the capabilities slice advertises the
 // named trait. The backend axis is answered by
-// orchestration.FleetNodeServesBackend; this is the trait axis — "gpu" — which a
+// fleetregistry.FleetNodeServesBackend; this is the trait axis — "gpu" — which a
 // registration carries beside its backends rather than as one of them.
 func capabilityContains(caps []string, backend string) bool {
 	for _, c := range caps {
@@ -1174,7 +1174,7 @@ func capabilityContains(caps []string, backend string) bool {
 // surfaces the refusal instead of silently falling through to a local backend.
 func (p *remoteBackendPool) backendFor(
 	ctx context.Context,
-	reg *orchestration.FleetNode,
+	reg *fleetregistry.FleetNode,
 	backend string,
 ) (orchestration.AgentBackend, bool) {
 	built, ok, superseded := p.bindBackend(ctx, reg, backend)
@@ -1203,7 +1203,7 @@ func (p *remoteBackendPool) backendFor(
 // backend of a newer one.
 func (p *remoteBackendPool) bindBackend(
 	ctx context.Context,
-	reg *orchestration.FleetNode,
+	reg *fleetregistry.FleetNode,
 	backend string,
 ) (built orchestration.AgentBackend, ok bool, superseded bool) {
 	for attempt := 0; attempt < remoteBackendBindAttempts; attempt++ {
@@ -1224,7 +1224,7 @@ func (p *remoteBackendPool) bindBackend(
 // made again after reg is checked against the registry once more.
 func (p *remoteBackendPool) bindBackendOnce(
 	ctx context.Context,
-	reg *orchestration.FleetNode,
+	reg *fleetregistry.FleetNode,
 	backend string,
 ) (built orchestration.AgentBackend, ok bool, superseded bool, retry bool) {
 	cached, binding, observed, hit := p.cachedBackend(reg, backend)
@@ -1301,7 +1301,7 @@ func (p *remoteBackendPool) bindBackendOnce(
 // registrationCurrent reports whether reg is still its node's registration as
 // the registry holds it now: same host, same binding. With no registry wired
 // the snapshot is the only record there is.
-func (p *remoteBackendPool) registrationCurrent(ctx context.Context, reg *orchestration.FleetNode, binding string) (bool, error) {
+func (p *remoteBackendPool) registrationCurrent(ctx context.Context, reg *fleetregistry.FleetNode, binding string) (bool, error) {
 	if p.registry == nil {
 		return true, nil
 	}
@@ -1310,7 +1310,7 @@ func (p *remoteBackendPool) registrationCurrent(ctx context.Context, reg *orches
 		// The fleet registry reports a missing node as FleetNodeNotFoundError
 		// (ErrFleetNodeNotFound); a node removed since selection is
 		// superseded, not a registry failure.
-		if errors.Is(err, orchestration.ErrFleetNodeNotFound) || dberrors.IsNotFound(err) {
+		if errors.Is(err, fleetregistry.ErrFleetNodeNotFound) || dberrors.IsNotFound(err) {
 			return false, nil
 		}
 		return false, err
@@ -1324,9 +1324,9 @@ func (p *remoteBackendPool) registrationCurrent(ctx context.Context, reg *orches
 // dispatchableStatus reports whether a node in status may be sent a call: the
 // statuses resolveOnce selects from. A node disabled (or gone offline or in
 // error) since selection no longer qualifies, whatever its key.
-func dispatchableStatus(status orchestration.FleetNodeStatus) bool {
+func dispatchableStatus(status fleetregistry.FleetNodeStatus) bool {
 	switch status {
-	case orchestration.FleetNodeStatusRunning, orchestration.FleetNodeStatusIdle, orchestration.FleetNodeStatusRegistered:
+	case fleetregistry.FleetNodeStatusRunning, fleetregistry.FleetNodeStatusIdle, fleetregistry.FleetNodeStatusRegistered:
 		return true
 	default:
 		return false
@@ -1338,7 +1338,7 @@ func dispatchableStatus(status orchestration.FleetNodeStatus) bool {
 // confirmed: operations already admitted drain, new ones are refused and
 // resolve again. A change of trust alone is not enough: a backend whose link
 // is still verified keeps working (revalidateLinks decides that).
-func (p *remoteBackendPool) retireObsolete(reg *orchestration.FleetNode, observed *pooledDaemon) {
+func (p *remoteBackendPool) retireObsolete(reg *fleetregistry.FleetNode, observed *pooledDaemon) {
 	if observed == nil {
 		return
 	}
@@ -1366,7 +1366,7 @@ var errRemoteBindingChanged = errors.New("the node's binding changed while its b
 // buildBackend constructs the *RemoteACPBackend for the (daemon, backend)
 // pair.
 func (p *remoteBackendPool) buildBackend(
-	reg *orchestration.FleetNode,
+	reg *fleetregistry.FleetNode,
 	backend string,
 ) (*orchestration.RemoteACPBackend, error) {
 	// For embedded agents, use the in-memory listener so RPCs stay
@@ -1439,15 +1439,15 @@ func (p *remoteBackendPool) buildBackend(
 // built: a handshake verified only under a CA that has since left the trust
 // is refused. When the node's certificate also names the identity and key
 // reg records, the CA is written to link. Nil stays nil.
-func (p *remoteBackendPool) recordingLinkTLS(cfg *tls.Config, reg *orchestration.FleetNode, link *nodeLinkRecord) *tls.Config {
+func (p *remoteBackendPool) recordingLinkTLS(cfg *tls.Config, reg *fleetregistry.FleetNode, link *nodeLinkRecord) *tls.Config {
 	if cfg == nil {
 		return nil
 	}
 	host := reg.Host
-	principal := strings.TrimSpace(orchestration.FleetNodePrincipal(reg))
+	principal := strings.TrimSpace(fleetregistry.FleetNodePrincipal(reg))
 	key := ""
 	if reg.Metadata != nil {
-		key = strings.TrimSpace(reg.Metadata[orchestration.FleetNodePrincipalKeyMetadataKey])
+		key = strings.TrimSpace(reg.Metadata[fleetregistry.FleetNodePrincipalKeyMetadataKey])
 	}
 	out := cfg.Clone()
 	prev := out.VerifyConnection
@@ -1543,12 +1543,12 @@ func nodeLinkLeafNamesIdentity(leaf *x509.Certificate, identity string) bool {
 // nodeIdentity names the node a backend for reg is dialed against: the
 // registration id and the principal and key it records (which the dial's
 // TLS check pins).
-func nodeIdentity(reg *orchestration.FleetNode) string {
+func nodeIdentity(reg *fleetregistry.FleetNode) string {
 	key := ""
 	if reg.Metadata != nil {
-		key = reg.Metadata[orchestration.FleetNodePrincipalKeyMetadataKey]
+		key = reg.Metadata[fleetregistry.FleetNodePrincipalKeyMetadataKey]
 	}
-	return strings.Join([]string{reg.ID, orchestration.FleetNodePrincipal(reg), key}, "\x00")
+	return strings.Join([]string{reg.ID, fleetregistry.FleetNodePrincipal(reg), key}, "\x00")
 }
 
 // backendBinding names what a backend for reg is dialed against: the node's
@@ -1559,7 +1559,7 @@ func nodeIdentity(reg *orchestration.FleetNode) string {
 // under a CA that is still trusted (retainVerifiedBackends). An embedded
 // agent's binding carries no trust generation: only its registration binds
 // it.
-func (p *remoteBackendPool) backendBinding(reg *orchestration.FleetNode) string {
+func (p *remoteBackendPool) backendBinding(reg *fleetregistry.FleetNode) string {
 	trust := ""
 	if p.embeddedHost(reg.Host) {
 		// An embedded agent's in-process link has no TLS chain to
@@ -1699,7 +1699,7 @@ func (p *remoteBackendPool) forgetBackends(entry *pooledDaemon) {
 // retired instance closes its pool when its last operation ends
 // (RemoteACPBackend.Retire), so no conn pool outlives its use.
 func (p *remoteBackendPool) cachedBackend(
-	reg *orchestration.FleetNode,
+	reg *fleetregistry.FleetNode,
 	backend string,
 ) (*orchestration.RemoteACPBackend, string, *pooledDaemon, bool) {
 	var evicted []*orchestration.RemoteACPBackend
@@ -1742,7 +1742,7 @@ func (p *remoteBackendPool) cachedBackend(
 // nor returned (false), and the caller resolves again, so an older
 // registration snapshot never retires the backend of a newer one.
 func (p *remoteBackendPool) storeBackend(
-	reg *orchestration.FleetNode,
+	reg *fleetregistry.FleetNode,
 	backend string,
 	binding string,
 	observed *pooledDaemon,

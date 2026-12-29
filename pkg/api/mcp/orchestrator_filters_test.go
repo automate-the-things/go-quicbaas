@@ -23,6 +23,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
@@ -130,9 +131,9 @@ func TestMCPListJobs_AcceptsAStateTheEngineHas(t *testing.T) {
 // equality — a daemon serving claude as a capability must match.
 func TestMCPFleetList_NarrowsOnServedBackend(t *testing.T) {
 	svc := &fleetMockAgentService{}
-	svc.listAgents = []*orchestration.FleetNode{
-		{ID: "a1", Name: "one", Backend: "acp", Capabilities: []string{"claude", "codex"}, Status: orchestration.FleetNodeStatusRunning},
-		{ID: "a2", Name: "two", Backend: "codex", Status: orchestration.FleetNodeStatusOffline},
+	svc.listAgents = []*fleetregistry.FleetNode{
+		{ID: "a1", Name: "one", Backend: "acp", Capabilities: []string{"claude", "codex"}, Status: fleetregistry.FleetNodeStatusRunning},
+		{ID: "a2", Name: "two", Backend: "codex", Status: fleetregistry.FleetNodeStatusOffline},
 	}
 	reg := newFleetRegistry(t, svc)
 

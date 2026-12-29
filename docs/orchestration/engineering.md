@@ -3603,7 +3603,7 @@ Using precise terms prevents miscommunication in docs, code reviews, incident re
 
 #### QuicBaaS Agent (Infrastructure)
 
-- `pkg/orchestration/fleet_registry.go` -- Fleet registry for QuicBaaS agent instances
+- `pkg/fleetregistry/registry.go` -- Fleet registry for QuicBaaS agent instances
 - `pkg/orchestration/agent_identity.go` -- Agent identity and attestation
 - REST API: `/api/v1/fleet` -- Register/deregister QuicBaaS agents
 - MCP tools: `quicbaas_fleet_*` prefix -- Operations on the infrastructure layer

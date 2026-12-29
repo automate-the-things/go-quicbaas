@@ -11,7 +11,7 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-package orchestration
+package fleetregistry
 
 import (
 	"context"
@@ -24,6 +24,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qerrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 )
@@ -35,21 +36,21 @@ import (
 // agentAuditRecorder captures the store audit trail for assertions.
 type agentAuditRecorder struct {
 	mu     sync.Mutex
-	events []StoreAuditEvent
+	events []AuditEvent
 }
 
-// RecordStoreEvent implements StoreAuditor.
-func (a *agentAuditRecorder) RecordStoreEvent(_ context.Context, event StoreAuditEvent) {
+// RecordFleetNodeEvent implements Auditor.
+func (a *agentAuditRecorder) RecordFleetNodeEvent(_ context.Context, event AuditEvent) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.events = append(a.events, event)
 }
 
 // snapshot returns a copy of the recorded events.
-func (a *agentAuditRecorder) snapshot() []StoreAuditEvent {
+func (a *agentAuditRecorder) snapshot() []AuditEvent {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	out := make([]StoreAuditEvent, len(a.events))
+	out := make([]AuditEvent, len(a.events))
 	copy(out, a.events)
 	return out
 }
@@ -81,7 +82,7 @@ type failingAgentKV struct {
 
 // newFailingAgentKV returns a memory-backed store whose fault verb always errors.
 func newFailingAgentKV(fault agentKVFault) *failingAgentKV {
-	return &failingAgentKV{KVStore: NewMemoryTaskKV(), fault: fault}
+	return &failingAgentKV{KVStore: qrdbsdk.NewMemoryKVStore(), fault: fault}
 }
 
 // PutIfAbsent forwards the guarded create, honouring the injected write
@@ -162,7 +163,7 @@ func TestNewInMemoryAgentRegistry(t *testing.T) {
 func TestNewAgentRegistry_InjectedStore(t *testing.T) {
 	t.Parallel()
 
-	kv := NewMemoryTaskKV()
+	kv := qrdbsdk.NewMemoryKVStore()
 	registry := NewFleetRegistry(kv)
 	require.NotNil(t, registry)
 
@@ -224,7 +225,7 @@ func TestNewAgentRegistry_NilStore(t *testing.T) {
 func TestAgentRegistry_RestartDurability(t *testing.T) {
 	t.Parallel()
 
-	kv := NewMemoryTaskKV()
+	kv := qrdbsdk.NewMemoryKVStore()
 	first := NewFleetRegistry(kv)
 	ctx := context.Background()
 
@@ -444,7 +445,7 @@ func TestGetAgent_Success(t *testing.T) {
 func TestGetAgent_CorruptRecord(t *testing.T) {
 	t.Parallel()
 
-	kv := NewMemoryTaskKV()
+	kv := qrdbsdk.NewMemoryKVStore()
 	registry := NewFleetRegistry(kv)
 	ctx := context.Background()
 
@@ -538,7 +539,7 @@ func TestListAgents_Empty(t *testing.T) {
 func TestListAgents_SkipsCorruptRecords(t *testing.T) {
 	t.Parallel()
 
-	kv := NewMemoryTaskKV()
+	kv := qrdbsdk.NewMemoryKVStore()
 	registry := NewFleetRegistry(kv)
 	ctx := context.Background()
 
@@ -943,7 +944,7 @@ func TestAgentRegistry_TenantIsolation(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			kv := NewMemoryTaskKV()
+			kv := qrdbsdk.NewMemoryKVStore()
 			registry := NewFleetRegistry(kv)
 			ctx := context.Background()
 
@@ -1012,7 +1013,7 @@ func TestAgentRegistry_TenantIsolation(t *testing.T) {
 func TestAgentRegistry_ForeignRecordAtTenantKey(t *testing.T) {
 	t.Parallel()
 
-	kv := NewMemoryTaskKV()
+	kv := qrdbsdk.NewMemoryKVStore()
 	registry := NewFleetRegistry(kv)
 	ctx := context.Background()
 
@@ -1116,7 +1117,7 @@ func TestAgentRegistry_AuditsMutations(t *testing.T) {
 	t.Parallel()
 
 	auditor := &agentAuditRecorder{}
-	registry := NewFleetRegistry(NewMemoryTaskKV(), WithStoreAuditor(auditor))
+	registry := NewFleetRegistry(qrdbsdk.NewMemoryKVStore(), WithAuditor(auditor))
 	ctx := context.Background()
 
 	agent := &FleetNode{
@@ -1147,7 +1148,7 @@ func TestAgentRegistry_DoesNotAuditReadsOrHeartbeats(t *testing.T) {
 	t.Parallel()
 
 	auditor := &agentAuditRecorder{}
-	registry := NewFleetRegistry(NewMemoryTaskKV(), WithStoreAuditor(auditor))
+	registry := NewFleetRegistry(qrdbsdk.NewMemoryKVStore(), WithAuditor(auditor))
 	ctx := context.Background()
 
 	seedAgent(t, registry, "tenant-a", "agent-quiet")
@@ -1167,7 +1168,7 @@ func TestAgentRegistry_AuditsCascadeDeletePerAgent(t *testing.T) {
 	t.Parallel()
 
 	auditor := &agentAuditRecorder{}
-	registry := NewFleetRegistry(NewMemoryTaskKV(), WithStoreAuditor(auditor))
+	registry := NewFleetRegistry(qrdbsdk.NewMemoryKVStore(), WithAuditor(auditor))
 	ctx := context.Background()
 
 	seedAgent(t, registry, "tenant-a", "cascade-1")
@@ -1176,7 +1177,7 @@ func TestAgentRegistry_AuditsCascadeDeletePerAgent(t *testing.T) {
 
 	require.NoError(t, registry.DeleteTenantFleetNodes(ctx, "tenant-a"))
 
-	deletes := make([]StoreAuditEvent, 0, 2)
+	deletes := make([]AuditEvent, 0, 2)
 	for _, event := range auditor.snapshot() {
 		if event.Action == AuditActionDelete {
 			deletes = append(deletes, event)
@@ -1236,7 +1237,7 @@ func TestAgentRegistry_AuditsFailedMutations(t *testing.T) {
 			t.Parallel()
 
 			auditor := &agentAuditRecorder{}
-			registry := NewFleetRegistry(NewMemoryTaskKV(), WithStoreAuditor(auditor))
+			registry := NewFleetRegistry(qrdbsdk.NewMemoryKVStore(), WithAuditor(auditor))
 			seedAgent(t, registry, "tenant-a", "dup")
 
 			require.Error(t, tc.mutate(registry))
@@ -1502,7 +1503,7 @@ func TestRegisterAgent_NineNodesRegisteringOneAgentProduceOneRecord(t *testing.T
 	const nodes = 9
 
 	ctx := context.Background()
-	shared := NewMemoryTaskKV()
+	shared := qrdbsdk.NewMemoryKVStore()
 	key, err := fleetNodeKey("tenant-a", "agent-contested")
 	if err != nil {
 		t.Fatalf("fleetNodeKey: %v", err)
@@ -1596,12 +1597,5 @@ func TestAgentHasImage(t *testing.T) {
 	}
 	if !FleetNodeHasImage(&FleetNode{Images: []string{"x:1"}}, "x:1") || !FleetNodeHasImage(&FleetNode{Images: []string{}}, "") {
 		t.Fatal("a listed image, or no image named, is a match")
-	}
-}
-
-func TestParseImageList(t *testing.T) {
-	got := parseImageList("worker:0.11.0\n<none>:<none>\n\n  worker:0.10.0  \n")
-	if len(got) != 2 || got[0] != "worker:0.11.0" || got[1] != "worker:0.10.0" {
-		t.Fatalf("parseImageList = %v", got)
 	}
 }

@@ -19,6 +19,7 @@ import (
 	"testing"
 
 	qerrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
@@ -35,10 +36,10 @@ func fleetScopeService(t *testing.T) AgentService {
 	t.Helper()
 
 	svc := pagedTestService(t)
-	registry := NewFleetRegistry(NewMemoryTaskKV())
+	registry := fleetregistry.NewFleetRegistry(NewMemoryTaskKV())
 	svc.SetFleetRegistry(registry)
 	ctx := ContextWithTenant(context.Background(), "tenant-1")
-	if err := registry.RegisterFleetNode(ctx, &FleetNode{ID: "a1", TenantID: "tenant-1", Name: "one"}); err != nil {
+	if err := registry.RegisterFleetNode(ctx, &fleetregistry.FleetNode{ID: "a1", TenantID: "tenant-1", Name: "one"}); err != nil {
 		t.Fatalf("RegisterFleetNode() error = %v", err)
 	}
 	return svc
@@ -121,7 +122,10 @@ func TestListFleetNodes_StoreDenialPropagatesAsForbidden(t *testing.T) {
 	t.Parallel()
 
 	svc := pagedTestService(t)
-	svc.SetFleetRegistry(NewFleetRegistry(newFailingAgentKV(agentFaultDenyScan)))
+	svc.SetFleetRegistry(fleetregistry.NewFleetRegistry(&scanDeniedKV{
+		KVStore: NewMemoryTaskKV(),
+		err:     qerrors.New(qerrors.ErrForbidden, "fleet.ListFleetNodes", "scope denied"),
+	}))
 
 	nodes, err := svc.ListFleetNodes(callerContext("tenant-1"), "tenant-1", nil)
 	if qerrors.Code(err) != qerrors.ErrForbidden {

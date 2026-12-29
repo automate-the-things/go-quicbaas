@@ -18,6 +18,7 @@ import (
 	"errors"
 
 	qerrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 )
 
 // =============================================================================
@@ -37,10 +38,10 @@ type WorkflowGetter interface {
 	Get(tenantID, name string) (*WorkflowDefinition, error)
 }
 
-// FleetNodeLister lists a tenant's registered fleet nodes; FleetRegistry
+// FleetNodeLister lists a tenant's registered fleet nodes; fleetregistry.FleetRegistry
 // satisfies it.
 type FleetNodeLister interface {
-	ListFleetNodes(ctx context.Context, tenantID string, filter *FleetNodeFilter) ([]*FleetNode, error)
+	ListFleetNodes(ctx context.Context, tenantID string, filter *fleetregistry.FleetNodeFilter) ([]*fleetregistry.FleetNode, error)
 }
 
 // TenantResolver answers whether a tenant exists.

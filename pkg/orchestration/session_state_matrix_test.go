@@ -58,6 +58,7 @@ import (
 	grpccodes "google.golang.org/grpc/codes"
 	grpcstatus "google.golang.org/grpc/status"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/kvstore"
 )
 
@@ -80,7 +81,7 @@ type matrixCase struct {
 func newMatrixHarness(t *testing.T, state SessionState, jobID string) (*agentServiceImpl, AgentStore) {
 	t.Helper()
 	svc, store := reconcileHarness(t)
-	svc.SetFleetRegistry(NewFleetRegistry(kvstore.NewMemory()))
+	svc.SetFleetRegistry(fleetregistry.NewFleetRegistry(kvstore.NewMemory()))
 	// Every idle bound is zero, so the sweep's quiet gate admits the record and
 	// the verdict below it is what decides. The record is stamped old anyway.
 	seedSession(t, store, &SessionRecord{
@@ -146,7 +147,7 @@ func TestSessionStateMatrix_EveryStateAgainstEveryConclusionPath(t *testing.T) {
 			run: func(t *testing.T, svc *agentServiceImpl, tenantID, jobID string) {
 				if _, err := svc.ConcludeSessionsForFleetNode(
 					ContextWithTenant(context.Background(), tenantID), tenantID,
-					&FleetNode{ID: "a1", Name: "daemon-gone", Host: "daemon-gone"},
+					&fleetregistry.FleetNode{ID: "a1", Name: "daemon-gone", Host: "daemon-gone"},
 					"the daemon left the fleet"); err != nil {
 					t.Fatalf("ConcludeSessionsForFleetNode: %v", err)
 				}

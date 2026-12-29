@@ -7,7 +7,7 @@
 
 ## Registry
 
-`fleetRegistry` (`pkg/orchestration/fleet_registry.go`) is the one
+`fleetRegistry` (`pkg/fleetregistry/registry.go`) is the one
 implementation, over an injected `interfaces.KVStore`. The server wires the
 qrdb-backed store (durable, replicated, encrypted); `NewInMemoryFleetRegistry`
 binds the same code to a memory store for tests.

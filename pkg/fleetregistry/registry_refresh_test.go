@@ -11,13 +11,14 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-package orchestration
+package fleetregistry
 
 import (
 	"context"
 	"errors"
 	"testing"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -270,7 +271,7 @@ func TestRefreshAgent_Audits(t *testing.T) {
 	t.Parallel()
 
 	recorder := &agentAuditRecorder{}
-	registry := NewFleetRegistry(NewMemoryTaskKV(), WithStoreAuditor(recorder))
+	registry := NewFleetRegistry(qrdbsdk.NewMemoryKVStore(), WithAuditor(recorder))
 	ctx := context.Background()
 
 	require.NoError(t, registry.RegisterFleetNode(ctx, enrolledAgent("t", "agent-1", "cn-1", "h1", "acp")))
@@ -356,7 +357,7 @@ func TestHeartbeat_IdenticalListWritesNoBackendChange(t *testing.T) {
 	t.Parallel()
 
 	recorder := &agentAuditRecorder{}
-	registry := NewFleetRegistry(NewMemoryTaskKV(), WithStoreAuditor(recorder))
+	registry := NewFleetRegistry(qrdbsdk.NewMemoryKVStore(), WithAuditor(recorder))
 	ctx := context.Background()
 
 	require.NoError(t, registry.RegisterFleetNode(ctx,

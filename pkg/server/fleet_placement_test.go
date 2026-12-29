@@ -62,9 +62,9 @@ func TestBindFleetPlacement(t *testing.T) {
 		t.Fatalf("bind on a facade without fleet placement = %v, want nil", err)
 	}
 
-	registry := orchestration.NewInMemoryFleetRegistry()
-	if err := registry.RegisterFleetNode(ctx, &orchestration.FleetNode{
-		ID: "n1", TenantID: "acme", Name: "n1", Host: "h1", NodeType: "worker", Status: orchestration.FleetNodeStatusRunning,
+	registry := fleetregistry.NewInMemoryFleetRegistry()
+	if err := registry.RegisterFleetNode(ctx, &fleetregistry.FleetNode{
+		ID: "n1", TenantID: "acme", Name: "n1", Host: "h1", NodeType: "worker", Status: fleetregistry.FleetNodeStatusRunning,
 	}); err != nil {
 		t.Fatalf("RegisterFleetNode: %v", err)
 	}
@@ -120,7 +120,7 @@ func TestBindFleetPlacement_BindsActuationLedger(t *testing.T) {
 	}
 
 	kv := orchestration.NewMemoryTaskKV()
-	if err := bindFleetPlacement(facade, kv, orchestration.NewInMemoryFleetRegistry(), orchestration.NewInMemoryAgentStore()); err != nil {
+	if err := bindFleetPlacement(facade, kv, fleetregistry.NewInMemoryFleetRegistry(), orchestration.NewInMemoryAgentStore()); err != nil {
 		t.Fatalf("bindFleetPlacement: %v", err)
 	}
 	empty, err := facade.FleetPlacement().ListActuations(acme, "", "")
@@ -169,9 +169,9 @@ func TestBindFleetPlacement_RefusesAnUnreadableFleetRecord(t *testing.T) {
 	ctx := context.Background()
 
 	kv := orchestration.NewMemoryTaskKV()
-	registry := orchestration.NewFleetRegistry(kv)
-	if err := registry.RegisterFleetNode(ctx, &orchestration.FleetNode{
-		ID: "n1", TenantID: "acme", Name: "n1", Host: "h1", NodeType: "worker", Status: orchestration.FleetNodeStatusRunning,
+	registry := fleetregistry.NewFleetRegistry(kv)
+	if err := registry.RegisterFleetNode(ctx, &fleetregistry.FleetNode{
+		ID: "n1", TenantID: "acme", Name: "n1", Host: "h1", NodeType: "worker", Status: fleetregistry.FleetNodeStatusRunning,
 	}); err != nil {
 		t.Fatalf("RegisterFleetNode: %v", err)
 	}
@@ -209,9 +209,9 @@ func TestBindFleetPlacement_RefusesUnobservedRoleAndHostlessRemoteWork(t *testin
 	ctx := context.Background()
 	bind := func(t *testing.T, records ...*orchestration.SessionRecord) service.FleetPlacementService {
 		t.Helper()
-		registry := orchestration.NewInMemoryFleetRegistry()
-		if err := registry.RegisterFleetNode(ctx, &orchestration.FleetNode{
-			ID: "n1", TenantID: "acme", Name: "n1", Host: "h1", NodeType: "worker", Status: orchestration.FleetNodeStatusRunning,
+		registry := fleetregistry.NewInMemoryFleetRegistry()
+		if err := registry.RegisterFleetNode(ctx, &fleetregistry.FleetNode{
+			ID: "n1", TenantID: "acme", Name: "n1", Host: "h1", NodeType: "worker", Status: fleetregistry.FleetNodeStatusRunning,
 		}); err != nil {
 			t.Fatalf("RegisterFleetNode: %v", err)
 		}

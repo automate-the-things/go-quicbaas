@@ -17,8 +17,8 @@ import (
 	"context"
 	"testing"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/measure"
-	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
 
 // The parity tests are only as strong as the reference: if the REST decoding
@@ -68,7 +68,7 @@ func TestReference_CarriesEveryHeartbeatField(t *testing.T) {
 
 func TestRecorder_ObservedReturnsWhatTheHeartbeatDelivered(t *testing.T) {
 	recorder := NewRecorder()
-	want := &orchestration.FleetNodeObservation{Backends: []string{"claude"}}
+	want := &fleetregistry.FleetNodeObservation{Backends: []string{"claude"}}
 	if err := recorder.Agent().FleetNodeHeartbeat(context.Background(), "t", "n", want); err != nil {
 		t.Fatalf("FleetNodeHeartbeat: %v", err)
 	}

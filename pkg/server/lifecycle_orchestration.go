@@ -219,7 +219,7 @@ func (s *Server) startOrchestration() error {
 		SetTaskStore(store orchestration.TaskStore)
 		SetTenantGuard(guard *orchestration.TenantGuard)
 		SetContainerRuntime(runtime orchestration.ContainerRuntime)
-		SetFleetRegistry(registry orchestration.FleetRegistry)
+		SetFleetRegistry(registry fleetregistry.FleetRegistry)
 		SetLeadAgent(config *orchestration.LeadAgentConfig)
 		SetLeadSessionID(id string)
 		SetKVStore(kv interfaces.KVStore)
@@ -399,8 +399,9 @@ func (s *Server) startOrchestration() error {
 		// registrations are immediately visible to dispatch. Builds one over
 		// the same durable store only if IAM init never ran.
 		if s.fleetRegistry == nil {
-			s.fleetRegistry = orchestration.NewFleetRegistry(orchKV,
-				append(orchStoreOpts, orchestration.WithFleetControlPlaneNames(s.controlPlaneCertNames))...)
+			s.fleetRegistry = fleetregistry.NewFleetRegistry(orchKV,
+				fleetregistry.WithAuditor(newFleetRegistryAuditor(s.auditLoggerForStores)),
+				fleetregistry.WithControlPlaneNames(s.controlPlaneCertNames))
 		}
 		wirer.SetFleetRegistry(s.fleetRegistry)
 		s.logger.Info("Fleet registry attached to orchestration service")
@@ -413,7 +414,7 @@ func (s *Server) startOrchestration() error {
 		// the concrete setter (no-op for alternate implementations).
 		if s.quicBaaSService != nil {
 			if rebinder, rebindOK := s.quicBaaSService.FleetAdmin().(interface {
-				SetFleetRegistry(orchestration.FleetRegistry)
+				SetFleetRegistry(fleetregistry.FleetRegistry)
 			}); rebindOK {
 				rebinder.SetFleetRegistry(s.fleetRegistry)
 				s.logger.Info("Agent admin service bound to shared fleet registry")

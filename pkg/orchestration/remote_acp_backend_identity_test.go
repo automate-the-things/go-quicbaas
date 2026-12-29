@@ -25,6 +25,7 @@ import (
 	"time"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"golang.org/x/oauth2"
 )
 
@@ -69,16 +70,16 @@ func TestRemoteBackend_NodeRegisteredByAddressVerifiesByIdentity(t *testing.T) {
 	node, addr := serveRecordingNode(t, served, pool)
 
 	b, err := NewRemoteACPBackend(RemoteACPBackendDeps{
-		Registration: &FleetNode{
+		Registration: &fleetregistry.FleetNode{
 			ID:       "agent-node-b",
 			TenantID: "tenant-a",
 			Name:     "agent-node-b",
 			Host:     addr,
 			Backend:  "acp",
-			Kind:     FleetNodeKindDaemon,
+			Kind:     fleetregistry.FleetNodeKindDaemon,
 			Metadata: map[string]string{
-				FleetNodePrincipalMetadataKey:    "agent-node-b",
-				FleetNodePrincipalKeyMetadataKey: qrdbsdk.ComputeSPKIThumbprint(served.Leaf),
+				fleetregistry.FleetNodePrincipalMetadataKey:    "agent-node-b",
+				fleetregistry.FleetNodePrincipalKeyMetadataKey: qrdbsdk.ComputeSPKIThumbprint(served.Leaf),
 			},
 		},
 		Backend:     "acp",
@@ -112,7 +113,7 @@ func TestRemoteBackend_NodeRegisteredByAddressVerifiesByIdentity(t *testing.T) {
 func TestNodeLinkClientTLS_ServerNameIsTheRegisteredIdentity(t *testing.T) {
 	_, _, pool := mintLinkCA(t)
 	base := &tls.Config{GetClientCertificate: func(*tls.CertificateRequestInfo) (*tls.Certificate, error) { return &tls.Certificate{}, nil }, RootCAs: pool}
-	reg := &FleetNode{Host: "192.0.2.10:7443", Metadata: map[string]string{FleetNodePrincipalMetadataKey: "agent-node-c"}}
+	reg := &fleetregistry.FleetNode{Host: "192.0.2.10:7443", Metadata: map[string]string{fleetregistry.FleetNodePrincipalMetadataKey: "agent-node-c"}}
 	cfg, err := nodeLinkClientTLS(reg, base, nil)
 	if err != nil {
 		t.Fatalf("nodeLinkClientTLS: %v", err)

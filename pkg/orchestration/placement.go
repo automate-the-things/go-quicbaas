@@ -7,7 +7,7 @@ package orchestration
 //
 // A PlacementSpec is written by an operator and says which hosts a workload
 // class is permitted on. It is not the fleet registry: the registry
-// (FleetRegistry, FleetNode) is OBSERVED state, one record per enrolled
+// (fleetregistry.FleetRegistry, fleetregistry.FleetNode) is OBSERVED state, one record per enrolled
 // daemon, and several records can name one host. Placement compares a spec
 // against the registry only through a PlacementInventory, which groups the
 // records by host first (placement_inventory.go).

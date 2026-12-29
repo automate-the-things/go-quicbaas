@@ -37,6 +37,7 @@ import (
 	"google.golang.org/grpc/credentials"
 
 	proto "github.com/jeremyhahn/go-quicbaas/api/proto"
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
@@ -166,13 +167,13 @@ func statusThroughRecoveredRecord(t *testing.T, got *iam.FleetRegistrarRequest, 
 	}
 	controlPlane := ca.leaf(t, "control-plane", "control-plane.quicbaas.test")
 	b, err := orchestration.NewRemoteACPBackend(orchestration.RemoteACPBackendDeps{
-		Registration: &orchestration.FleetNode{
+		Registration: &fleetregistry.FleetNode{
 			ID:       got.NodeID,
 			TenantID: got.TenantID,
 			Name:     got.NodeID,
 			Host:     addr,
 			Backend:  "acp",
-			Kind:     orchestration.FleetNodeKindDaemon,
+			Kind:     fleetregistry.FleetNodeKindDaemon,
 			Metadata: got.Metadata,
 		},
 		Backend:     "acp",
@@ -215,9 +216,9 @@ func TestHeartbeat_RecoveredRecordReachesTheNodesOwnKey(t *testing.T) {
 		t.Fatalf("expected exactly 1 registrar call, got %d", len(calls))
 	}
 	got := calls[0]
-	if want := qrdbsdk.ComputeSPKIThumbprint(nodeCert.Leaf); got.Metadata[orchestration.FleetNodePrincipalKeyMetadataKey] != want {
+	if want := qrdbsdk.ComputeSPKIThumbprint(nodeCert.Leaf); got.Metadata[fleetregistry.FleetNodePrincipalKeyMetadataKey] != want {
 		t.Fatalf("recovered key = %q, want the presented certificate's %q",
-			got.Metadata[orchestration.FleetNodePrincipalKeyMetadataKey], want)
+			got.Metadata[fleetregistry.FleetNodePrincipalKeyMetadataKey], want)
 	}
 
 	t.Run("node's own certificate", func(t *testing.T) {
