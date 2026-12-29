@@ -866,7 +866,7 @@ func (c *client) qrdbVector() (QRDBVectorClient, error) {
 	}
 	vc := qrdbClient.Vector()
 	if embedded {
-		return newQRDBVectorEmbedded(vc, c.opts.tenantID), nil
+		return newQRDBVectorEmbedded(vc, c.opts.tenantID, &c.qrdb.closed), nil
 	}
 	if c.opts.authToken != "" &&
 		(c.opts.transportType == TransportGRPC || c.opts.transportType == TransportUnix) {
