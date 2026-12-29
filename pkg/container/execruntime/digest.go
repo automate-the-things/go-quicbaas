@@ -11,7 +11,7 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-package orchestration
+package execruntime
 
 import (
 	"bytes"
@@ -50,7 +50,7 @@ import (
 // interchangeable across hosts.
 func (r *ExecContainerRuntime) ResolveImageDigest(ctx context.Context, image string) (string, error) {
 	if image == "" {
-		return "", &InputValidationError{Field: "image", Message: "cannot be empty"}
+		return "", &container.InputValidationError{Field: "image", Message: "cannot be empty"}
 	}
 
 	// A reference that already carries a digest needs no lookup.
@@ -128,7 +128,7 @@ func selectRepoDigest(out, image string) string {
 // other than that digest.
 func (r *ExecContainerRuntime) VerifyPinnedImage(ctx context.Context, spec *container.ContainerSpec, containerID string) error {
 	if spec == nil {
-		return &InputValidationError{Field: "spec", Message: "cannot be nil"}
+		return &container.InputValidationError{Field: "spec", Message: "cannot be nil"}
 	}
 	if !spec.IsPinned() || containerID == "" {
 		return nil

@@ -11,7 +11,7 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-package orchestration
+package execruntime
 
 import (
 	"bytes"
@@ -65,7 +65,7 @@ type ExecContainerRuntime struct {
 	inspect inspectFunc
 
 	// runImageCommand runs the image lifecycle's engine invocations (see
-	// container_image.go). A field for the same reason inspect is one; nil
+	// image.go). A field for the same reason inspect is one; nil
 	// means exec the real engine.
 	runImageCommand imageCommandRunner
 
@@ -108,7 +108,7 @@ func NewExecContainerRuntime(logger interfaces.Logger) (*ExecContainerRuntime, e
 // NewExecContainerRuntimeWithCommand creates a runtime with a specific command.
 func NewExecContainerRuntimeWithCommand(command string, logger interfaces.Logger) (*ExecContainerRuntime, error) {
 	if command == "" {
-		return nil, &InputValidationError{Field: "command", Message: "cannot be empty"}
+		return nil, &container.InputValidationError{Field: "command", Message: "cannot be empty"}
 	}
 	rt := &ExecContainerRuntime{
 		command: command,
@@ -130,7 +130,7 @@ func (r *ExecContainerRuntime) Command() string {
 // Run creates and starts a detached container. Returns the container ID.
 func (r *ExecContainerRuntime) Run(ctx context.Context, spec *container.ContainerSpec) (string, error) {
 	if spec == nil {
-		return "", &InputValidationError{Field: "spec", Message: "cannot be nil"}
+		return "", &container.InputValidationError{Field: "spec", Message: "cannot be nil"}
 	}
 	if err := spec.Validate(); err != nil {
 		return "", err
@@ -147,7 +147,7 @@ func (r *ExecContainerRuntime) Run(ctx context.Context, spec *container.Containe
 		defer envFile.Cleanup()
 	}
 
-	args := r.buildRunArgs(spec, envFile.Path)
+	args := r.BuildRunArgs(spec, envFile.Path)
 	r.logger.Debugf("container run: %s %s", r.command, redactRunArgs(args))
 
 	cmd := exec.CommandContext(ctx, r.command, args...)
@@ -191,7 +191,7 @@ func (r *ExecContainerRuntime) Run(ctx context.Context, spec *container.Containe
 // entrypoint. A unique container name is generated if spec.Name is empty.
 func (r *ExecContainerRuntime) RunInteractive(ctx context.Context, spec *container.ContainerSpec) (*container.InteractiveProcess, error) {
 	if spec == nil {
-		return nil, &InputValidationError{Field: "spec", Message: "cannot be nil"}
+		return nil, &container.InputValidationError{Field: "spec", Message: "cannot be nil"}
 	}
 	if err := spec.Validate(); err != nil {
 		return nil, err
@@ -225,7 +225,7 @@ func (r *ExecContainerRuntime) RunInteractive(ctx context.Context, spec *contain
 		}
 	}
 
-	args := r.buildInteractiveRunArgs(spec, containerName, envFile.Path)
+	args := r.BuildInteractiveRunArgs(spec, containerName, envFile.Path)
 	r.logger.Debugf("container run interactive: %s %s", r.command, redactRunArgs(args))
 
 	cmd := exec.CommandContext(ctx, r.command, args...)
@@ -343,7 +343,7 @@ func (w *interactiveExitWaiter) wait(ctx context.Context) container.ContainerExi
 // Stop stops a running container.
 func (r *ExecContainerRuntime) Stop(ctx context.Context, containerID string) error {
 	if containerID == "" {
-		return &InputValidationError{Field: "containerID", Message: "cannot be empty"}
+		return &container.InputValidationError{Field: "containerID", Message: "cannot be empty"}
 	}
 
 	r.logger.Debugf("container stop: %s", container.TruncateID(containerID))
@@ -385,7 +385,7 @@ const containerRemovalPollInterval = 250 * time.Millisecond
 // container, and only a container still there at the bound is a failure.
 func (r *ExecContainerRuntime) Remove(ctx context.Context, containerID string) error {
 	if containerID == "" {
-		return &InputValidationError{Field: "containerID", Message: "cannot be empty"}
+		return &container.InputValidationError{Field: "containerID", Message: "cannot be empty"}
 	}
 
 	r.logger.Debugf("container remove: %s", container.TruncateID(containerID))
@@ -442,7 +442,7 @@ func isRemovalInProgressOutput(stderr string) bool {
 // Logs returns the container's stdout/stderr logs.
 func (r *ExecContainerRuntime) Logs(ctx context.Context, containerID string) (io.ReadCloser, error) {
 	if containerID == "" {
-		return nil, &InputValidationError{Field: "containerID", Message: "cannot be empty"}
+		return nil, &container.InputValidationError{Field: "containerID", Message: "cannot be empty"}
 	}
 
 	cmd := exec.CommandContext(ctx, r.command, "logs", containerID)
@@ -459,7 +459,7 @@ func (r *ExecContainerRuntime) Logs(ctx context.Context, containerID string) (io
 		if isNotFoundOutput(stderrStr) {
 			return nil, &container.ContainerNotFoundError{ContainerID: containerID}
 		}
-		return nil, &TransportError{
+		return nil, &container.TransportError{
 			Operation: "logs",
 			Cause:     &CommandError{Command: r.command, Op: "logs", Output: stderrStr},
 		}
@@ -471,7 +471,7 @@ func (r *ExecContainerRuntime) Logs(ctx context.Context, containerID string) (io
 // IsRunning checks if a container is running.
 func (r *ExecContainerRuntime) IsRunning(ctx context.Context, containerID string) (bool, error) {
 	if containerID == "" {
-		return false, &InputValidationError{Field: "containerID", Message: "cannot be empty"}
+		return false, &container.InputValidationError{Field: "containerID", Message: "cannot be empty"}
 	}
 
 	cmd := exec.CommandContext(ctx, r.command, "inspect",
@@ -485,7 +485,7 @@ func (r *ExecContainerRuntime) IsRunning(ctx context.Context, containerID string
 		if isNotFoundOutput(stderrStr) {
 			return false, &container.ContainerNotFoundError{ContainerID: containerID}
 		}
-		return false, &TransportError{
+		return false, &container.TransportError{
 			Operation: "inspect",
 			Cause:     &CommandError{Command: r.command, Op: "inspect", Output: stderrStr},
 		}
@@ -502,7 +502,7 @@ func (r *ExecContainerRuntime) IsRunning(ctx context.Context, containerID string
 // is neither answers a TransportError.
 func (r *ExecContainerRuntime) ExitCode(ctx context.Context, containerID string) (code int, exited bool, err error) {
 	if containerID == "" {
-		return 0, false, &InputValidationError{Field: "containerID", Message: "cannot be empty"}
+		return 0, false, &container.InputValidationError{Field: "containerID", Message: "cannot be empty"}
 	}
 	result, runErr := r.imageRunner()(ctx, r.command, imageCommand{
 		Args: []string{"container", "inspect", "--format", "{{.State.Status}} {{.State.ExitCode}}", containerID},
@@ -516,13 +516,13 @@ func (r *ExecContainerRuntime) ExitCode(ctx context.Context, containerID string)
 		if runErr != nil {
 			cause = errors.Join(runErr, cause)
 		}
-		return 0, false, &TransportError{Operation: "inspect", Cause: cause}
+		return 0, false, &container.TransportError{Operation: "inspect", Cause: cause}
 	}
 	out := strings.TrimSpace(result.Stdout)
 	status, codeText, ok := strings.Cut(out, " ")
 	n, convErr := strconv.Atoi(codeText)
 	if !ok || convErr != nil {
-		return 0, false, &TransportError{Operation: "inspect", Cause: fmt.Errorf("container %s: unreadable state %q", containerID, out)}
+		return 0, false, &container.TransportError{Operation: "inspect", Cause: fmt.Errorf("container %s: unreadable state %q", containerID, out)}
 	}
 	switch status {
 	case "exited", "stopped", "dead":
@@ -530,7 +530,7 @@ func (r *ExecContainerRuntime) ExitCode(ctx context.Context, containerID string)
 	case "created", "configured", "running", "paused", "restarting", "removing":
 		return 0, false, nil
 	}
-	return 0, false, &TransportError{Operation: "inspect", Cause: fmt.Errorf("container %s: unknown state %q", containerID, status)}
+	return 0, false, &container.TransportError{Operation: "inspect", Cause: fmt.Errorf("container %s: unknown state %q", containerID, status)}
 }
 
 // IsAvailable checks if the container runtime (docker/podman) is installed.
@@ -543,7 +543,7 @@ func (r *ExecContainerRuntime) IsAvailable() bool {
 // ContainerImagePullError with the command stderr on failure.
 func (r *ExecContainerRuntime) Pull(ctx context.Context, image string) error {
 	if image == "" {
-		return &InputValidationError{Field: "image", Message: "cannot be empty"}
+		return &container.InputValidationError{Field: "image", Message: "cannot be empty"}
 	}
 
 	r.logger.Debugf("container pull: %s %s", r.command, image)
@@ -593,11 +593,11 @@ func parseImageList(out string) []string {
 	return images
 }
 
-// buildRunArgs constructs the argument list for a detached docker/podman run
+// BuildRunArgs constructs the argument list for a detached docker/podman run
 // command. envFile is the path of the private file holding spec.Env, as
 // produced by writeContainerEnvFile; it is empty for a spec with no
 // environment.
-func (r *ExecContainerRuntime) buildRunArgs(spec *container.ContainerSpec, envFile string) []string {
+func (r *ExecContainerRuntime) BuildRunArgs(spec *container.ContainerSpec, envFile string) []string {
 	args := []string{"run", "-d"}
 
 	if spec.Name != "" {
@@ -613,11 +613,11 @@ func (r *ExecContainerRuntime) buildRunArgs(spec *container.ContainerSpec, envFi
 	return args
 }
 
-// buildInteractiveRunArgs constructs the argument list for an interactive
+// BuildInteractiveRunArgs constructs the argument list for an interactive
 // docker/podman run command. Interactive containers use -i (stdin open)
 // and --rm (auto-remove on exit) instead of -d (detached). envFile carries
 // spec.Env exactly as it does for the detached form.
-func (r *ExecContainerRuntime) buildInteractiveRunArgs(spec *container.ContainerSpec, containerName, envFile string) []string {
+func (r *ExecContainerRuntime) BuildInteractiveRunArgs(spec *container.ContainerSpec, containerName, envFile string) []string {
 	args := []string{"run", "-i", "--rm"}
 
 	args = append(args, "--name", containerName)
@@ -632,7 +632,7 @@ func (r *ExecContainerRuntime) buildInteractiveRunArgs(spec *container.Container
 // labels, GPU, image, command, and args.
 //
 // envFile is referenced by path; no environment VALUE is ever placed in the
-// argument vector. See container_env_file.go for why.
+// argument vector. See env_file.go for why.
 func (r *ExecContainerRuntime) appendCommonRunArgs(args []string, spec *container.ContainerSpec, envFile string) []string {
 	if spec.User != "" {
 		args = append(args, "--user", spec.User)

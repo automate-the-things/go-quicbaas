@@ -34,7 +34,7 @@ import (
 )
 
 // Engine is the image lifecycle a refresh drives;
-// orchestration.ExecContainerRuntime satisfies it.
+// execruntime.ExecContainerRuntime satisfies it.
 type Engine interface {
 	ImageRunner
 	BuildImage(ctx context.Context, spec *container.ImageBuildSpec) (string, error)

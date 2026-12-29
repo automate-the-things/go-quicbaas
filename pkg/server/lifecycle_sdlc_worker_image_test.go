@@ -27,6 +27,7 @@ import (
 
 	softwarefactoryworker "github.com/jeremyhahn/go-quicbaas/deployments/agents/software-factory-worker"
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
+	"github.com/jeremyhahn/go-quicbaas/pkg/container/execruntime"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/provenance"
@@ -73,7 +74,7 @@ func TestStartSDLCWorkerImage_ANodeThatCannotRunItCarriesOn(t *testing.T) {
 	cases := map[string]func(*Server){
 		"disabled":         func(s *Server) { s.config.SDLC.WorkerImage.Enabled = false },
 		"no engine":        func(s *Server) { s.orchContainerRuntime = nil },
-		"no tenant source": func(s *Server) { s.orchContainerRuntime = &orchestration.ExecContainerRuntime{} },
+		"no tenant source": func(s *Server) { s.orchContainerRuntime = &execruntime.ExecContainerRuntime{} },
 	}
 	for name, mutate := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -125,7 +126,7 @@ func workerImageTestPins() softwarefactoryworker.Pins {
 
 func workerImageTestDeps() workerimage.Deps {
 	return workerimage.Deps{
-		Engine:   &orchestration.ExecContainerRuntime{},
+		Engine:   &execruntime.ExecContainerRuntime{},
 		Tenants:  staticTenants{},
 		Bindings: nilBindings{},
 		Agents:   nilAgents{},

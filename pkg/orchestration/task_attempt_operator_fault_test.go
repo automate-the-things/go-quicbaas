@@ -15,6 +15,7 @@ package orchestration
 
 import (
 	"errors"
+	"github.com/jeremyhahn/go-quicbaas/pkg/testutil/recordlog"
 	"strings"
 	"testing"
 	"time"
@@ -401,10 +402,10 @@ func TestLogAttribution_SaysWhoseFaultItWas(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			logger := newRecordingLogger()
+			logger := recordlog.New()
 			svc := &agentServiceImpl{logger: logger}
 			svc.logAttribution(tc.status, tc.loopErr, nil)
-			joined := logger.atLevel("DEBUG")
+			joined := logger.AtLevel("DEBUG")
 			if !strings.Contains(joined, tc.want) {
 				t.Fatalf("log = %q, want it to say %q", joined, tc.want)
 			}
@@ -443,10 +444,10 @@ func TestLogAttribution_SaysNothingWhenThereIsNothingToAttribute(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			logger := newRecordingLogger()
+			logger := recordlog.New()
 			svc := &agentServiceImpl{logger: logger}
 			svc.logAttribution(tc.status, tc.loopErr, tc.concludeEr)
-			if lines := logger.all(); lines != "" {
+			if lines := logger.All(); lines != "" {
 				t.Fatalf("log = %q, want nothing attributed", lines)
 			}
 		})

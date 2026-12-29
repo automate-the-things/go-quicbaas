@@ -23,6 +23,7 @@ import (
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
 	"github.com/jeremyhahn/go-quicbaas/pkg/container"
+	"github.com/jeremyhahn/go-quicbaas/pkg/container/execruntime"
 	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/kvstore"
@@ -571,7 +572,7 @@ func (s *Server) startOrchestration() error {
 		// The worker image refresh keeps an engine for image builds alone,
 		// until those run in-process too.
 		if s.config.SDLC.WorkerImage.Enabled {
-			if engine, rtErr := orchestration.NewExecContainerRuntime(logAdapter); rtErr == nil {
+			if engine, rtErr := execruntime.NewExecContainerRuntime(logAdapter); rtErr == nil {
 				s.orchContainerRuntime = engine
 			}
 		}

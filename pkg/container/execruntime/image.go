@@ -11,7 +11,7 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-package orchestration
+package execruntime
 
 import (
 	"bytes"
@@ -20,10 +20,12 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -299,15 +301,15 @@ var errImageBuildNoID = errors.New("the engine reported success but wrote no ima
 func validateImageBuildSpec(spec *container.ImageBuildSpec) error {
 	switch {
 	case spec == nil:
-		return &InputValidationError{Field: "spec", Message: "cannot be nil"}
+		return &container.InputValidationError{Field: "spec", Message: "cannot be nil"}
 	case len(bytes.TrimSpace(spec.Dockerfile)) == 0:
-		return &InputValidationError{Field: "dockerfile", Message: "cannot be empty"}
+		return &container.InputValidationError{Field: "dockerfile", Message: "cannot be empty"}
 	case len(spec.Tags) == 0:
-		return &InputValidationError{Field: "tags", Message: "at least one tag is required; an untagged image is pruned"}
+		return &container.InputValidationError{Field: "tags", Message: "at least one tag is required; an untagged image is pruned"}
 	}
 	for _, tag := range spec.Tags {
 		if strings.TrimSpace(tag) == "" {
-			return &InputValidationError{Field: "tags", Message: "a tag cannot be empty"}
+			return &container.InputValidationError{Field: "tags", Message: "a tag cannot be empty"}
 		}
 	}
 	return nil
@@ -324,10 +326,10 @@ func buildImageArgs(spec *container.ImageBuildSpec, iidFile, contextDir, buildRe
 	// build has pinned its image by ID, so a concurrent build moving them
 	// cannot leave the private tag as the image's last reference.
 	args = append(args, "--tag", buildRef)
-	for _, key := range sortedKeys(spec.BuildArgs) {
+	for _, key := range slices.Sorted(maps.Keys(spec.BuildArgs)) {
 		args = append(args, "--build-arg", key+"="+spec.BuildArgs[key])
 	}
-	for _, key := range sortedKeys(spec.Labels) {
+	for _, key := range slices.Sorted(maps.Keys(spec.Labels)) {
 		args = append(args, "--label", key+"="+spec.Labels[key])
 	}
 	return append(args, contextDir)
@@ -388,7 +390,7 @@ func (r *ExecContainerRuntime) removeRef(parent context.Context, ref, what strin
 // image this host does not hold is an ImageNotFoundError.
 func (r *ExecContainerRuntime) InspectImage(ctx context.Context, image string) (*container.ImageInfo, error) {
 	if strings.TrimSpace(image) == "" {
-		return nil, &InputValidationError{Field: "image", Message: "cannot be empty"}
+		return nil, &container.InputValidationError{Field: "image", Message: "cannot be empty"}
 	}
 	result, err := r.imageRunner()(ctx, r.command, imageCommand{Args: []string{"image", "inspect", image}})
 	if err != nil {
@@ -467,10 +469,10 @@ func classifyTagFailure(stderr string) string {
 // TagImage adds target as a reference to the image source names.
 func (r *ExecContainerRuntime) TagImage(ctx context.Context, source, target string) error {
 	if strings.TrimSpace(source) == "" {
-		return &InputValidationError{Field: "source", Message: "cannot be empty"}
+		return &container.InputValidationError{Field: "source", Message: "cannot be empty"}
 	}
 	if strings.TrimSpace(target) == "" {
-		return &InputValidationError{Field: "target", Message: "cannot be empty"}
+		return &container.InputValidationError{Field: "target", Message: "cannot be empty"}
 	}
 	result, err := r.imageRunner()(ctx, r.command, imageCommand{Args: []string{"tag", source, target}})
 	if err != nil {
@@ -495,7 +497,7 @@ func (r *ExecContainerRuntime) TagImage(ctx context.Context, source, target stri
 // engine's own configuration already holds for the registry.
 func (r *ExecContainerRuntime) PushImage(ctx context.Context, image string, auth *container.RegistryAuth) (string, error) {
 	if strings.TrimSpace(image) == "" {
-		return "", &InputValidationError{Field: "image", Message: "cannot be empty"}
+		return "", &container.InputValidationError{Field: "image", Message: "cannot be empty"}
 	}
 	dialect, ok := registryDialects[r.command]
 	if !ok {
@@ -547,7 +549,7 @@ func (r *ExecContainerRuntime) PushImage(ctx context.Context, image string, auth
 // returns the arguments that point a later invocation at that configuration.
 func (r *ExecContainerRuntime) registryLogin(ctx context.Context, dialect registryDialect, dir, host string, auth *container.RegistryAuth) ([]string, error) {
 	if strings.TrimSpace(auth.Username) == "" || len(auth.Secret) == 0 {
-		return nil, &InputValidationError{Field: "auth", Message: "a registry login needs a username and a secret"}
+		return nil, &container.InputValidationError{Field: "auth", Message: "a registry login needs a username and a secret"}
 	}
 	configArgs := dialect.configArgs(dir)
 	args := dialect.loginArgs(configArgs, host, auth.Username)
@@ -638,17 +640,17 @@ func parsePushDigest(stdout string) (string, error) {
 // not be made at all.
 func (r *ExecContainerRuntime) RunImage(ctx context.Context, spec *container.ImageRunSpec) (*container.ExecResult, error) {
 	if spec == nil {
-		return nil, &InputValidationError{Field: "spec", Message: "cannot be nil"}
+		return nil, &container.InputValidationError{Field: "spec", Message: "cannot be nil"}
 	}
 	if strings.TrimSpace(spec.Image) == "" {
-		return nil, &InputValidationError{Field: "image", Message: "cannot be empty"}
+		return nil, &container.InputValidationError{Field: "image", Message: "cannot be empty"}
 	}
 	if len(spec.Command) == 0 {
-		return nil, &InputValidationError{Field: "command", Message: "cannot be empty"}
+		return nil, &container.InputValidationError{Field: "command", Message: "cannot be empty"}
 	}
 	for i, m := range spec.Mounts {
 		if err := m.Validate(); err != nil {
-			return nil, &InputValidationError{Field: "mounts[" + strconv.Itoa(i) + "]", Message: err.Error()}
+			return nil, &container.InputValidationError{Field: "mounts[" + strconv.Itoa(i) + "]", Message: err.Error()}
 		}
 	}
 	boundary, err := sandboxRunArgs(spec.Security)

@@ -22,7 +22,7 @@ import (
 // The running reaper
 // =============================================================================
 //
-// The startup sweep (container_sweep.go) removes everything a previous run of
+// The startup sweep (execruntime/sweep.go) removes everything a previous run of
 // the daemon left, because at startup nothing can be live. A RUNNING daemon
 // needs the narrower question: which of MY containers does no live session of
 // mine hold? A container can come loose from its session while the daemon

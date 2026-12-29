@@ -19,8 +19,8 @@ import (
 
 	"github.com/jeremyhahn/go-quicbaas/internal/inprocessruntime"
 	"github.com/jeremyhahn/go-quicbaas/pkg/container"
+	"github.com/jeremyhahn/go-quicbaas/pkg/container/execruntime"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
-	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
 
 // containerRuntimeFactory builds container runtimes for one host. It exists so
@@ -106,14 +106,14 @@ func (factory containerRuntimeFactory) withInProcess(root string) containerRunti
 // pkg/orchestration's exec-based docker/podman driver.
 var execContainerRuntimeFactory = containerRuntimeFactory{
 	withCommand: func(command string, logger interfaces.Logger) (container.ContainerRuntime, error) {
-		rt, err := orchestration.NewExecContainerRuntimeWithCommand(command, logger)
+		rt, err := execruntime.NewExecContainerRuntimeWithCommand(command, logger)
 		if err != nil {
 			return nil, err
 		}
 		return rt, nil
 	},
 	detect: func(logger interfaces.Logger) (container.ContainerRuntime, error) {
-		rt, err := orchestration.NewExecContainerRuntime(logger)
+		rt, err := execruntime.NewExecContainerRuntime(logger)
 		if err != nil {
 			return nil, err
 		}
@@ -185,8 +185,8 @@ var containerRuntimeResolvers = map[ContainerRuntimeSelector]containerRuntimeRes
 	ContainerRuntimeNone:      resolveNoContainerRuntime,
 	containerRuntimeInProcess: resolveInProcessContainerRuntime,
 	ContainerRuntimeAuto:      resolveDetectedContainerRuntime,
-	ContainerRuntimeDocker:    resolveNamedContainerRuntime(orchestration.RuntimeDocker),
-	ContainerRuntimePodman:    resolveNamedContainerRuntime(orchestration.RuntimePodman),
+	ContainerRuntimeDocker:    resolveNamedContainerRuntime(execruntime.RuntimeDocker),
+	ContainerRuntimePodman:    resolveNamedContainerRuntime(execruntime.RuntimePodman),
 }
 
 // resolveContainerRuntime is ResolveContainerRuntime with the factory injected.

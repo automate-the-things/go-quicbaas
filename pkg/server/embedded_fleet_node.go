@@ -369,7 +369,7 @@ func (s *Server) startEmbeddedFleetNode() error {
 
 	// Sweep the worker containers a previous run of THIS daemon left behind,
 	// before anything can spawn one of its own — see
-	// orchestration/container_sweep.go and go-quicbaas#750. A sweep that
+	// pkg/container/execruntime/sweep.go and go-quicbaas#750. A sweep that
 	// cannot be completed is a startup failure for the reason the
 	// signing-socket sweep gives (#676): an orphan that survives its sweep
 	// accumulates without bound.
@@ -380,7 +380,7 @@ func (s *Server) startEmbeddedFleetNode() error {
 	if len(sweep.Removed) > 0 {
 		log.Infof("Embedded agent: swept %d orphaned worker container(s) left by a previous run", len(sweep.Removed))
 	}
-	reaper, reapErr := runtime.ContainerReaper(orchestration.DefaultContainerReapGrace)
+	reaper, reapErr := runtime.ContainerReaper(container.DefaultContainerReapGrace)
 	if reapErr != nil {
 		return &ServerCauseError{Message: "embedded agent: container reaper", Cause: reapErr}
 	}
@@ -419,7 +419,7 @@ func (s *Server) startEmbeddedFleetNode() error {
 	// came loose from its session while the daemon kept running.
 	if reaper != nil {
 		go func() {
-			ticker := time.NewTicker(orchestration.DefaultContainerReapInterval)
+			ticker := time.NewTicker(container.DefaultContainerReapInterval)
 			defer ticker.Stop()
 			reaper.Run(bgCtx, ticker.C, func(sweep container.ContainerSweep, err error) {
 				if err != nil && bgCtx.Err() == nil {

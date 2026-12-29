@@ -59,7 +59,7 @@ type ContainerRuntime interface {
 	// Exec runs one command inside a container that is already running and
 	// returns what it did. A non-zero exit status is reported on the result,
 	// not raised as an error; an error means the command could not be run.
-	// See container_exec.go — it is the engine's own publish path, and no
+	// See execruntime/exec.go — it is the engine's own publish path, and no
 	// transport exposes it.
 	Exec(ctx context.Context, containerID string, spec *ExecSpec) (*ExecResult, error)
 
@@ -155,7 +155,7 @@ type InteractiveProcess struct {
 
 	// Cleanup releases the private files the launch needed — currently the
 	// 0600 --env-file that carries the container's environment (see
-	// container_env_file.go). The runtime process reads that file at its own
+	// execruntime/env_file.go). The runtime process reads that file at its own
 	// pace, so the runtime cannot delete it itself; the OWNER of the returned
 	// process is responsible for calling Cleanup exactly once when the
 	// container is torn down. Nil when the spec carried no environment.

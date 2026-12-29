@@ -279,7 +279,7 @@ func (d *Daemon) Start(ctx context.Context) error {
 		// AND THE RUNNING REAPER, started once the daemon is running: the
 		// sweep above covers a daemon that died, the reaper a container that
 		// came loose from its session while the daemon kept running.
-		reaper, reapErr := d.runtime.ContainerReaper(orchestration.DefaultContainerReapGrace)
+		reaper, reapErr := d.runtime.ContainerReaper(container.DefaultContainerReapGrace)
 		if reapErr != nil {
 			d.state.Store(int32(stateFailed))
 			d.recordRunErr(&OpError{Op: "container reaper", Cause: reapErr})
@@ -344,7 +344,7 @@ func (d *Daemon) Start(ctx context.Context) error {
 }
 
 // containerReapLoop runs the container reaper on its interval until Stop.
-func (d *Daemon) containerReapLoop(reaper *orchestration.ContainerReaper) {
+func (d *Daemon) containerReapLoop(reaper *container.ContainerReaper) {
 	defer d.wg.Done()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -355,7 +355,7 @@ func (d *Daemon) containerReapLoop(reaper *orchestration.ContainerReaper) {
 		case <-ctx.Done():
 		}
 	}()
-	ticker := time.NewTicker(orchestration.DefaultContainerReapInterval)
+	ticker := time.NewTicker(container.DefaultContainerReapInterval)
 	defer ticker.Stop()
 	reaper.Run(ctx, ticker.C, func(sweep container.ContainerSweep, err error) {
 		if err != nil && ctx.Err() == nil {

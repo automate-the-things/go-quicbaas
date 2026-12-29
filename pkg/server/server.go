@@ -49,6 +49,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/cache"
 	"github.com/jeremyhahn/go-quicbaas/pkg/catalog"
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
+	"github.com/jeremyhahn/go-quicbaas/pkg/container/execruntime"
 	"github.com/jeremyhahn/go-quicbaas/pkg/credentials"
 	"github.com/jeremyhahn/go-quicbaas/pkg/embedding"
 	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
@@ -567,7 +568,7 @@ type Server struct {
 	// tags and pushes images on. It is nil on a node without docker or podman
 	// or with the refresh disabled. No session runs on it: sessions run in
 	// containers only on the co-located fleet node agent.
-	orchContainerRuntime *orchestration.ExecContainerRuntime
+	orchContainerRuntime *execruntime.ExecContainerRuntime
 
 	// gitProvisioner is the managed-workspace git path wireProjectWorkspaces
 	// composed (secrets-store tokens, xkms-held SSH keys and host-key pins).

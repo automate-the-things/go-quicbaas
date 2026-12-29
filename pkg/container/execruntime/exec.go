@@ -11,7 +11,7 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-package orchestration
+package execruntime
 
 import (
 	"bytes"
@@ -31,7 +31,7 @@ import (
 // means it ran, whatever it exited with.
 func (r *ExecContainerRuntime) Exec(ctx context.Context, containerID string, spec *container.ExecSpec) (*container.ExecResult, error) {
 	if containerID == "" {
-		return nil, &InputValidationError{Field: "containerID", Message: "cannot be empty"}
+		return nil, &container.InputValidationError{Field: "containerID", Message: "cannot be empty"}
 	}
 	if err := spec.Validate(); err != nil {
 		return nil, err

@@ -26,7 +26,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 )
 
-// ImageRunner runs a one-shot container; orchestration.ExecContainerRuntime
+// ImageRunner runs a one-shot container; execruntime.ExecContainerRuntime
 // satisfies it.
 type ImageRunner interface {
 	RunImage(ctx context.Context, spec *container.ImageRunSpec) (*container.ExecResult, error)

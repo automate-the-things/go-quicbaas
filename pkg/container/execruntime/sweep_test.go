@@ -11,7 +11,7 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-package orchestration
+package execruntime
 
 import (
 	"errors"
@@ -261,51 +261,5 @@ func TestSweepOwned_ReportsAnOrphanItCouldNotRemove(t *testing.T) {
 	}
 	if got := strings.Join(fake.remaining(), ","); got != "quicbaas-acp-aaaa" {
 		t.Fatalf("the orphan is gone after a removal that failed; left = %s", got)
-	}
-}
-
-// TestSandboxSpec_StampsTheOwnerLabelOnEverySandboxContainer: the sweep can
-// only be exact if the launch is labelled, and the label has to be on the SPEC
-// rather than added at launch — ContainerConfigDigest measures spec.Labels, so
-// a label the runtime injected below the measurement would make an attested
-// container disagree with the configuration that was attested.
-func TestSandboxSpec_StampsTheOwnerLabelOnEverySandboxContainer(t *testing.T) {
-	backend := NewACPBackend(ACPBackendConfig{Command: "claude", CLIMode: true})
-	backend.SetSandboxOwner("  /var/lib/quicbaas-agent  ")
-
-	spec, err := backend.sandboxSpec(&SpawnRequest{WorkDir: WorkDirCurrent}, testContainerIdentity, "worker:1", []string{"claude"})
-	if err != nil {
-		t.Fatalf("sandboxSpec: %v", err)
-	}
-	if got := spec.Labels[container.ContainerOwnerLabel]; got != "/var/lib/quicbaas-agent" {
-		t.Fatalf("owner label = %q, want the trimmed work directory", got)
-	}
-	if spec.Labels["quicbaas.agent"] == "" {
-		t.Error("the owner label displaced the agent label")
-	}
-
-	digest, digestErr := container.ContainerConfigDigest(spec)
-	if digestErr != nil {
-		t.Fatalf("ContainerConfigDigest: %v", digestErr)
-	}
-	if digest == "" {
-		t.Fatal("the labelled spec does not measure")
-	}
-}
-
-// TestSandboxSpec_AnUnownedBackendStampsNoOwnerLabel is the bad-input twin: a
-// backend nothing told which daemon it serves must leave the label off, so no
-// sweep can ever claim its containers. An unswept container is an operator's
-// problem; a container the wrong process sweeps is a running worker killed
-// under someone else.
-func TestSandboxSpec_AnUnownedBackendStampsNoOwnerLabel(t *testing.T) {
-	backend := NewACPBackend(ACPBackendConfig{Command: "claude", CLIMode: true})
-
-	spec, err := backend.sandboxSpec(&SpawnRequest{WorkDir: WorkDirCurrent}, testContainerIdentity, "worker:1", []string{"claude"})
-	if err != nil {
-		t.Fatalf("sandboxSpec: %v", err)
-	}
-	if _, ok := spec.Labels[container.ContainerOwnerLabel]; ok {
-		t.Fatalf("an unowned backend stamped %q", spec.Labels[container.ContainerOwnerLabel])
 	}
 }

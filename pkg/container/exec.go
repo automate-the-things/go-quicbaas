@@ -53,7 +53,7 @@ type ExecSpec struct {
 	// Env is added to the environment the container already has. It travels
 	// in a private 0600 --env-file exactly as a launch environment does —
 	// never as "-e KEY=VALUE" in the argument vector, where every local user
-	// can read it out of /proc/<pid>/cmdline. See container_env_file.go.
+	// can read it out of /proc/<pid>/cmdline. See execruntime/env_file.go.
 	Env map[string]string `json:"env,omitempty"`
 
 	// WorkDir is the directory inside the CONTAINER the command runs in.

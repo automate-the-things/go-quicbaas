@@ -11,7 +11,7 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-package orchestration
+package execruntime
 
 import (
 	"context"
@@ -40,11 +40,11 @@ func TestExecContainerRuntime_ExitCode(t *testing.T) {
 		{name: "gone", result: imageCommandResult{ExitCode: 1, Stderr: "Error: No such container: qbsvc-x"},
 			wantErr: func(err error) bool { var nf *container.ContainerNotFoundError; return errors.As(err, &nf) }},
 		{name: "engine failure", result: imageCommandResult{ExitCode: 1, Stderr: "Cannot connect to the Docker daemon"},
-			wantErr: func(err error) bool { var te *TransportError; return errors.As(err, &te) }},
+			wantErr: func(err error) bool { var te *container.TransportError; return errors.As(err, &te) }},
 		{name: "unknown state", result: imageCommandResult{Stdout: "sideways 0\n"},
-			wantErr: func(err error) bool { var te *TransportError; return errors.As(err, &te) }},
+			wantErr: func(err error) bool { var te *container.TransportError; return errors.As(err, &te) }},
 		{name: "unreadable", result: imageCommandResult{Stdout: "exited\n"},
-			wantErr: func(err error) bool { var te *TransportError; return errors.As(err, &te) }},
+			wantErr: func(err error) bool { var te *container.TransportError; return errors.As(err, &te) }},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

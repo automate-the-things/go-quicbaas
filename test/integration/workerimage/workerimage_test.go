@@ -36,6 +36,7 @@ import (
 
 	softwarefactoryworker "github.com/jeremyhahn/go-quicbaas/deployments/agents/software-factory-worker"
 	"github.com/jeremyhahn/go-quicbaas/pkg/container"
+	"github.com/jeremyhahn/go-quicbaas/pkg/container/execruntime"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/sdlc"
@@ -58,11 +59,11 @@ import (
 // images built from alpine, and the npm registry — a third-party API — is an
 // httptest double, as the integration contract requires.
 
-func engine(t *testing.T) *orchestration.ExecContainerRuntime {
+func engine(t *testing.T) *execruntime.ExecContainerRuntime {
 	t.Helper()
 	log, err := logger.New(logger.LogConfig{Level: "error", Format: "json"})
 	require.NoError(t, err)
-	rt, err := orchestration.NewExecContainerRuntimeWithCommand(orchestration.RuntimeDocker, logger.NewAdapter(log))
+	rt, err := execruntime.NewExecContainerRuntimeWithCommand(execruntime.RuntimeDocker, logger.NewAdapter(log))
 	require.NoError(t, err, "docker is required for the worker image refresh scenarios")
 	return rt
 }
@@ -126,7 +127,7 @@ const dockerOutputLimit = 2 << 10
 // CommandError keeps off its Error() string. This registry is a throwaway
 // with no credential, so its push output is safe to print.
 func dockerOutput(err error) string {
-	var cmdErr *orchestration.CommandError
+	var cmdErr *execruntime.CommandError
 	if !errors.As(err, &cmdErr) {
 		return ""
 	}

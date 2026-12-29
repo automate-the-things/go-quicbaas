@@ -11,7 +11,7 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-package orchestration
+package execruntime
 
 import (
 	"context"
@@ -156,7 +156,7 @@ func TestExecContainerRuntime_AutoDetect(t *testing.T) {
 		if err == nil {
 			t.Fatal("expected error for empty command")
 		}
-		var validErr *InputValidationError
+		var validErr *container.InputValidationError
 		if !errors.As(err, &validErr) {
 			t.Fatalf("expected InputValidationError, got %T: %v", err, err)
 		}
@@ -182,7 +182,7 @@ func TestExecContainerRuntime_BuildRunArgs(t *testing.T) {
 			Image: "alpine:latest",
 		}
 
-		args := rt.buildRunArgs(spec, "")
+		args := rt.BuildRunArgs(spec, "")
 		joined := strings.Join(args, " ")
 
 		if !strings.HasPrefix(joined, "run -d") {
@@ -205,7 +205,7 @@ func TestExecContainerRuntime_BuildRunArgs(t *testing.T) {
 			Args:       []string{"-g", "daemon off;"},
 		}
 
-		args := rt.buildRunArgs(spec, "")
+		args := rt.BuildRunArgs(spec, "")
 		joined := strings.Join(args, " ")
 
 		expectations := []string{
@@ -235,7 +235,7 @@ func TestExecContainerRuntime_BuildRunArgs_WithGPU(t *testing.T) {
 			GPUEnabled: true,
 		}
 
-		args := rt.buildRunArgs(spec, "")
+		args := rt.BuildRunArgs(spec, "")
 		joined := strings.Join(args, " ")
 
 		if !strings.Contains(joined, "--gpus all") {
@@ -250,7 +250,7 @@ func TestExecContainerRuntime_BuildRunArgs_WithGPU(t *testing.T) {
 			GPUEnabled: true,
 		}
 
-		args := rt.buildRunArgs(spec, "")
+		args := rt.BuildRunArgs(spec, "")
 		joined := strings.Join(args, " ")
 
 		if !strings.Contains(joined, "--device nvidia.com/gpu=all") {
@@ -265,7 +265,7 @@ func TestExecContainerRuntime_BuildRunArgs_WithGPU(t *testing.T) {
 			GPUEnabled: false,
 		}
 
-		args := rt.buildRunArgs(spec, "")
+		args := rt.BuildRunArgs(spec, "")
 		joined := strings.Join(args, " ")
 
 		if strings.Contains(joined, "--gpus") || strings.Contains(joined, "--device") {
@@ -284,7 +284,7 @@ func TestExecContainerRuntime_BuildRunArgs_WithMounts(t *testing.T) {
 			},
 		}
 
-		args := rt.buildRunArgs(spec, "")
+		args := rt.BuildRunArgs(spec, "")
 		joined := strings.Join(args, " ")
 
 		if !strings.Contains(joined, "-v /host/data:/container/data") {
@@ -301,7 +301,7 @@ func TestExecContainerRuntime_BuildRunArgs_WithMounts(t *testing.T) {
 			},
 		}
 
-		args := rt.buildRunArgs(spec, "")
+		args := rt.BuildRunArgs(spec, "")
 		joined := strings.Join(args, " ")
 
 		if !strings.Contains(joined, "-v /host/config:/etc/config:ro") {
@@ -319,7 +319,7 @@ func TestExecContainerRuntime_BuildRunArgs_WithMounts(t *testing.T) {
 			},
 		}
 
-		args := rt.buildRunArgs(spec, "")
+		args := rt.BuildRunArgs(spec, "")
 		joined := strings.Join(args, " ")
 
 		if !strings.Contains(joined, "-v /data:/mnt/data") {
@@ -333,7 +333,7 @@ func TestExecContainerRuntime_BuildRunArgs_WithMounts(t *testing.T) {
 
 func TestExecContainerRuntime_BuildRunArgs_WithEnv(t *testing.T) {
 	// The environment is referenced by file path, never inlined: see
-	// container_env_file.go and TestContainerEnv_ValueNeverReachesArgv.
+	// env_file.go and TestContainerEnv_ValueNeverReachesArgv.
 	t.Run("EnvFileIsReferencedByPath", func(t *testing.T) {
 		rt := &ExecContainerRuntime{command: RuntimeDocker, logger: newContainerTestLogger(t)}
 		spec := &container.ContainerSpec{
@@ -341,7 +341,7 @@ func TestExecContainerRuntime_BuildRunArgs_WithEnv(t *testing.T) {
 			Env:   map[string]string{"MY_VAR": "hello"},
 		}
 
-		joined := strings.Join(rt.buildRunArgs(spec, "/run/secrets/env"), " ")
+		joined := strings.Join(rt.BuildRunArgs(spec, "/run/secrets/env"), " ")
 
 		if !strings.Contains(joined, envFileFlag+" /run/secrets/env") {
 			t.Errorf("expected %s reference, got %q", envFileFlag, joined)
@@ -358,7 +358,7 @@ func TestExecContainerRuntime_BuildRunArgs_WithEnv(t *testing.T) {
 			Env:   map[string]string{},
 		}
 
-		joined := strings.Join(rt.buildRunArgs(spec, ""), " ")
+		joined := strings.Join(rt.BuildRunArgs(spec, ""), " ")
 
 		if strings.Contains(joined, envFileFlag) {
 			t.Errorf("expected no %s flag for empty env, got %q", envFileFlag, joined)
@@ -377,7 +377,7 @@ func TestExecContainerRuntime_BuildRunArgs_WithNetwork(t *testing.T) {
 			Network: "host",
 		}
 
-		args := rt.buildRunArgs(spec, "")
+		args := rt.BuildRunArgs(spec, "")
 		joined := strings.Join(args, " ")
 
 		if !strings.Contains(joined, "--network host") {
@@ -392,7 +392,7 @@ func TestExecContainerRuntime_BuildRunArgs_WithNetwork(t *testing.T) {
 			Network: "my-custom-net",
 		}
 
-		args := rt.buildRunArgs(spec, "")
+		args := rt.BuildRunArgs(spec, "")
 		joined := strings.Join(args, " ")
 
 		if !strings.Contains(joined, "--network my-custom-net") {
@@ -406,7 +406,7 @@ func TestExecContainerRuntime_BuildRunArgs_WithNetwork(t *testing.T) {
 			Image: "alpine:latest",
 		}
 
-		args := rt.buildRunArgs(spec, "")
+		args := rt.BuildRunArgs(spec, "")
 		joined := strings.Join(args, " ")
 
 		if strings.Contains(joined, "--network") {
@@ -427,7 +427,7 @@ func TestExecContainerRuntime_BuildRunArgs_WithMemory(t *testing.T) {
 			MemoryBytes: 4 * 1024 * 1024 * 1024,
 		}
 
-		args := rt.buildRunArgs(spec, "")
+		args := rt.BuildRunArgs(spec, "")
 		joined := strings.Join(args, " ")
 
 		if !strings.Contains(joined, "--memory 4294967296") {
@@ -441,7 +441,7 @@ func TestExecContainerRuntime_BuildRunArgs_WithMemory(t *testing.T) {
 			Image: "alpine:latest",
 		}
 
-		args := rt.buildRunArgs(spec, "")
+		args := rt.BuildRunArgs(spec, "")
 		joined := strings.Join(args, " ")
 
 		if strings.Contains(joined, "--memory") {
@@ -458,7 +458,7 @@ func TestExecContainerRuntime_BuildRunArgs_WithPorts(t *testing.T) {
 			Ports: []string{"8080:80"},
 		}
 
-		args := rt.buildRunArgs(spec, "")
+		args := rt.BuildRunArgs(spec, "")
 		joined := strings.Join(args, " ")
 
 		if !strings.Contains(joined, "-p 8080:80") {
@@ -473,7 +473,7 @@ func TestExecContainerRuntime_BuildRunArgs_WithPorts(t *testing.T) {
 			Ports: []string{"8080:80", "8443:443"},
 		}
 
-		args := rt.buildRunArgs(spec, "")
+		args := rt.BuildRunArgs(spec, "")
 		joined := strings.Join(args, " ")
 
 		if !strings.Contains(joined, "-p 8080:80") {
@@ -493,7 +493,7 @@ func TestExecContainerRuntime_BuildRunArgs_WithLabels(t *testing.T) {
 			Labels: map[string]string{"app": "quicbaas"},
 		}
 
-		args := rt.buildRunArgs(spec, "")
+		args := rt.BuildRunArgs(spec, "")
 		joined := strings.Join(args, " ")
 
 		if !strings.Contains(joined, "--label app=quicbaas") {
@@ -511,7 +511,7 @@ func TestExecContainerRuntime_BuildRunArgs_WithLabels(t *testing.T) {
 			},
 		}
 
-		args := rt.buildRunArgs(spec, "")
+		args := rt.BuildRunArgs(spec, "")
 		joined := strings.Join(args, " ")
 
 		aIdx := strings.Index(joined, "aaa=first")
@@ -584,7 +584,7 @@ func TestExecContainerRuntime_RunValidation(t *testing.T) {
 		if err == nil {
 			t.Fatal("expected error for nil spec")
 		}
-		var validErr *InputValidationError
+		var validErr *container.InputValidationError
 		if !errors.As(err, &validErr) {
 			t.Fatalf("expected InputValidationError, got %T: %v", err, err)
 		}
@@ -596,7 +596,7 @@ func TestExecContainerRuntime_RunValidation(t *testing.T) {
 		if err == nil {
 			t.Fatal("expected error for empty image")
 		}
-		var validErr *InputValidationError
+		var validErr *container.InputValidationError
 		if !errors.As(err, &validErr) {
 			t.Fatalf("expected InputValidationError, got %T: %v", err, err)
 		}
@@ -610,7 +610,7 @@ func TestExecContainerRuntime_StopValidation(t *testing.T) {
 		if err == nil {
 			t.Fatal("expected error for empty container ID")
 		}
-		var validErr *InputValidationError
+		var validErr *container.InputValidationError
 		if !errors.As(err, &validErr) {
 			t.Fatalf("expected InputValidationError, got %T: %v", err, err)
 		}
@@ -624,7 +624,7 @@ func TestExecContainerRuntime_RemoveValidation(t *testing.T) {
 		if err == nil {
 			t.Fatal("expected error for empty container ID")
 		}
-		var validErr *InputValidationError
+		var validErr *container.InputValidationError
 		if !errors.As(err, &validErr) {
 			t.Fatalf("expected InputValidationError, got %T: %v", err, err)
 		}
@@ -638,7 +638,7 @@ func TestExecContainerRuntime_LogsValidation(t *testing.T) {
 		if err == nil {
 			t.Fatal("expected error for empty container ID")
 		}
-		var validErr *InputValidationError
+		var validErr *container.InputValidationError
 		if !errors.As(err, &validErr) {
 			t.Fatalf("expected InputValidationError, got %T: %v", err, err)
 		}
@@ -652,7 +652,7 @@ func TestExecContainerRuntime_IsRunningValidation(t *testing.T) {
 		if err == nil {
 			t.Fatal("expected error for empty container ID")
 		}
-		var validErr *InputValidationError
+		var validErr *container.InputValidationError
 		if !errors.As(err, &validErr) {
 			t.Fatalf("expected InputValidationError, got %T: %v", err, err)
 		}
@@ -673,7 +673,7 @@ func TestExecContainerRuntime_BuildRunArgs_Privilege(t *testing.T) {
 			CapDrop:    []string{"CAP_MKNOD"},
 		}
 
-		joined := strings.Join(rt.buildRunArgs(spec, ""), " ")
+		joined := strings.Join(rt.BuildRunArgs(spec, ""), " ")
 		for _, want := range []string{
 			"--privileged",
 			"--cap-add CAP_NET_RAW",
@@ -693,8 +693,8 @@ func TestExecContainerRuntime_BuildRunArgs_Privilege(t *testing.T) {
 		forward := &container.ContainerSpec{Image: "alpine", CapAdd: []string{"CAP_SYS_ADMIN", "CAP_CHOWN"}}
 		shuffled := &container.ContainerSpec{Image: "alpine", CapAdd: []string{"CAP_CHOWN", "CAP_SYS_ADMIN"}}
 
-		a := rt.buildRunArgs(forward, "")
-		b := rt.buildRunArgs(shuffled, "")
+		a := rt.BuildRunArgs(forward, "")
+		b := rt.BuildRunArgs(shuffled, "")
 		if !reflect.DeepEqual(a, b) {
 			t.Fatalf("capability order leaked into the command line:\n%v\n%v", a, b)
 		}
@@ -703,7 +703,7 @@ func TestExecContainerRuntime_BuildRunArgs_Privilege(t *testing.T) {
 		}
 		// The caller's slice must survive the launch unmodified.
 		if !reflect.DeepEqual(forward.CapAdd, []string{"CAP_SYS_ADMIN", "CAP_CHOWN"}) {
-			t.Fatalf("buildRunArgs mutated the caller's CapAdd: %v", forward.CapAdd)
+			t.Fatalf("BuildRunArgs mutated the caller's CapAdd: %v", forward.CapAdd)
 		}
 	})
 
@@ -714,7 +714,7 @@ func TestExecContainerRuntime_BuildRunArgs_Privilege(t *testing.T) {
 			Mounts: []container.ContainerMount{{Source: "/host", Target: "/container"}},
 		}
 
-		joined := strings.Join(rt.buildRunArgs(spec, ""), " ")
+		joined := strings.Join(rt.BuildRunArgs(spec, ""), " ")
 		for _, unwanted := range []string{"--privileged", "--cap-add", "--cap-drop", "--mount"} {
 			if strings.Contains(joined, unwanted) {
 				t.Errorf("unexpected %q in args for a zero-valued spec: %q", unwanted, joined)
@@ -735,7 +735,7 @@ func TestExecContainerRuntime_BuildRunArgs_Privilege(t *testing.T) {
 			},
 		}
 
-		joined := strings.Join(rt.buildRunArgs(spec, ""), " ")
+		joined := strings.Join(rt.BuildRunArgs(spec, ""), " ")
 		for _, want := range []string{
 			"--mount type=tmpfs,destination=/scratch",
 			"--mount type=bind,source=/host,destination=/container,readonly",
@@ -750,7 +750,7 @@ func TestExecContainerRuntime_BuildRunArgs_Privilege(t *testing.T) {
 		rt := &ExecContainerRuntime{command: RuntimeDocker, logger: newContainerTestLogger(t)}
 		spec := &container.ContainerSpec{Image: "alpine", Privileged: true, CapDrop: []string{"ALL"}}
 
-		joined := strings.Join(rt.buildInteractiveRunArgs(spec, "agent-1", ""), " ")
+		joined := strings.Join(rt.BuildInteractiveRunArgs(spec, "agent-1", ""), " ")
 		if !strings.Contains(joined, "--privileged") || !strings.Contains(joined, "--cap-drop ALL") {
 			t.Fatalf("interactive launch dropped the privilege flags: %q", joined)
 		}
@@ -870,7 +870,7 @@ func TestExecContainerRuntime_RunInteractiveValidation(t *testing.T) {
 		if err == nil {
 			t.Fatal("expected error for nil spec")
 		}
-		var validErr *InputValidationError
+		var validErr *container.InputValidationError
 		if !errors.As(err, &validErr) {
 			t.Fatalf("expected InputValidationError, got %T: %v", err, err)
 		}
@@ -882,7 +882,7 @@ func TestExecContainerRuntime_RunInteractiveValidation(t *testing.T) {
 		if err == nil {
 			t.Fatal("expected error for empty image")
 		}
-		var validErr *InputValidationError
+		var validErr *container.InputValidationError
 		if !errors.As(err, &validErr) {
 			t.Fatalf("expected InputValidationError, got %T: %v", err, err)
 		}
@@ -898,7 +898,7 @@ func TestExecContainerRuntime_RunInteractiveValidation(t *testing.T) {
 		if err == nil {
 			t.Fatal("expected error for invalid mount")
 		}
-		var validErr *InputValidationError
+		var validErr *container.InputValidationError
 		if !errors.As(err, &validErr) {
 			t.Fatalf("expected InputValidationError, got %T: %v", err, err)
 		}
@@ -917,14 +917,14 @@ func TestExecContainerRuntime_RunInteractive_StartsProcess(t *testing.T) {
 
 		// We cannot use docker here (unit test, no container runtime needed).
 		// Instead, test the pipe mechanics by calling cat directly.
-		// buildInteractiveRunArgs produces: run -i --rm --name test-interactive unused-image
+		// BuildInteractiveRunArgs produces: run -i --rm --name test-interactive unused-image
 		// When command is "cat", this becomes: cat run -i --rm --name test-interactive unused-image
 		// cat will try to open those as files and fail.
 		// Instead, directly test the pipe setup using a known working command.
 
 		// For unit testing, we test the argument building and validation.
 		// The actual process start is tested with a real binary.
-		args := rt.buildInteractiveRunArgs(spec, "test-interactive", "")
+		args := rt.BuildInteractiveRunArgs(spec, "test-interactive", "")
 		joined := strings.Join(args, " ")
 
 		if !strings.HasPrefix(joined, "run -i --rm") {
@@ -1024,7 +1024,7 @@ func TestExecContainerRuntime_RunInteractive_StartsProcess(t *testing.T) {
 			Command: []string{}, // no extra commands
 		}
 
-		// buildInteractiveRunArgs will produce:
+		// BuildInteractiveRunArgs will produce:
 		// run -i --rm --name echo-test alpine:latest
 		// When command is /bin/sh, this becomes: /bin/sh run -i --rm --name echo-test alpine:latest
 		// /bin/sh will try to execute "run" as a script, which fails.
@@ -1107,7 +1107,7 @@ func TestExecContainerRuntime_BuildInteractiveRunArgs(t *testing.T) {
 			Image: "alpine:latest",
 		}
 
-		args := rt.buildInteractiveRunArgs(spec, "quicbaas-acp-abc123", "")
+		args := rt.BuildInteractiveRunArgs(spec, "quicbaas-acp-abc123", "")
 		joined := strings.Join(args, " ")
 
 		if !strings.HasPrefix(joined, "run -i --rm") {
@@ -1148,7 +1148,7 @@ func TestExecContainerRuntime_BuildInteractiveRunArgs(t *testing.T) {
 			GPUEnabled: true,
 		}
 
-		args := rt.buildInteractiveRunArgs(spec, "quicbaas-acp-deadbeef", "/run/secrets/env")
+		args := rt.BuildInteractiveRunArgs(spec, "quicbaas-acp-deadbeef", "/run/secrets/env")
 		joined := strings.Join(args, " ")
 
 		expectations := []string{
@@ -1182,7 +1182,7 @@ func TestExecContainerRuntime_BuildInteractiveRunArgs(t *testing.T) {
 			AutoRemove: true, // should be ignored; interactive always uses --rm
 		}
 
-		args := rt.buildInteractiveRunArgs(spec, "test-container", "")
+		args := rt.BuildInteractiveRunArgs(spec, "test-container", "")
 		for _, arg := range args {
 			if arg == "-d" {
 				t.Error("interactive args must not contain -d")
@@ -1196,7 +1196,7 @@ func TestExecContainerRuntime_BuildInteractiveRunArgs(t *testing.T) {
 			Image: "alpine:latest",
 		}
 
-		args := rt.buildInteractiveRunArgs(spec, "test-container", "")
+		args := rt.BuildInteractiveRunArgs(spec, "test-container", "")
 		joined := strings.Join(args, " ")
 
 		if !strings.Contains(joined, "--rm") {
@@ -1211,7 +1211,7 @@ func TestExecContainerRuntime_BuildInteractiveRunArgs(t *testing.T) {
 			GPUEnabled: true,
 		}
 
-		args := rt.buildInteractiveRunArgs(spec, "test-gpu", "")
+		args := rt.BuildInteractiveRunArgs(spec, "test-gpu", "")
 		joined := strings.Join(args, " ")
 
 		if !strings.Contains(joined, "--device nvidia.com/gpu=all") {
@@ -1256,12 +1256,6 @@ func TestGenerateContainerID(t *testing.T) {
 	})
 }
 
-// errNoExecInThisTest is what a fake container runtime answers when a test
-// that arranged no container command is asked to run one. Answering an empty
-// success instead would let a caller's command silently do nothing and the
-// test pass on it.
-var errNoExecInThisTest = errors.New("this fake runs no container commands")
-
 // TestContainerErrors_WithholdCommandOutput proves a container error built on a
 // failed command names the command and never renders what the container printed.
 func TestContainerErrors_WithholdCommandOutput(t *testing.T) {
@@ -1287,3 +1281,9 @@ func TestContainerErrors_WithholdCommandOutput(t *testing.T) {
 		})
 	}
 }
+
+// testDigest is a well-formed SHA-256 OCI content digest.
+const testDigest = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+
+// otherDigest is a second, distinct well-formed digest.
+const otherDigest = "sha256:fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"

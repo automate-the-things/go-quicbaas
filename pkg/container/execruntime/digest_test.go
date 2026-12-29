@@ -11,7 +11,7 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-package orchestration
+package execruntime
 
 import (
 	"context"
@@ -238,7 +238,7 @@ func TestExecContainerRuntime_RunArgsUsePinnedReference(t *testing.T) {
 			ImageDigest: testDigest,
 			TrustLevel:  container.TrustLevelPinned,
 		}
-		args := strings.Join(rt.buildRunArgs(spec, ""), " ")
+		args := strings.Join(rt.BuildRunArgs(spec, ""), " ")
 		want := "alpine:3.20@" + testDigest
 		if !strings.Contains(args, want) {
 			t.Fatalf("run args %q do not carry the pinned reference %q", args, want)
@@ -251,7 +251,7 @@ func TestExecContainerRuntime_RunArgsUsePinnedReference(t *testing.T) {
 			ImageDigest: testDigest,
 			TrustLevel:  container.TrustLevelPinned,
 		}
-		args := strings.Join(rt.buildInteractiveRunArgs(spec, "agent", ""), " ")
+		args := strings.Join(rt.BuildInteractiveRunArgs(spec, "agent", ""), " ")
 		want := "alpine:3.20@" + testDigest
 		if !strings.Contains(args, want) {
 			t.Fatalf("interactive run args %q do not carry the pinned reference %q", args, want)
@@ -260,7 +260,7 @@ func TestExecContainerRuntime_RunArgsUsePinnedReference(t *testing.T) {
 
 	t.Run("UnpinnedSpecUnchanged", func(t *testing.T) {
 		spec := &container.ContainerSpec{Name: "agent", Image: "alpine:3.20"}
-		args := strings.Join(rt.buildRunArgs(spec, ""), " ")
+		args := strings.Join(rt.BuildRunArgs(spec, ""), " ")
 		if strings.Contains(args, "@sha256:") {
 			t.Fatalf("unpinned run args must not gain a digest: %q", args)
 		}

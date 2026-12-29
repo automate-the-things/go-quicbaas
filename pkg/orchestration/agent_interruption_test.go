@@ -16,6 +16,7 @@ package orchestration
 import (
 	"context"
 	"errors"
+	"github.com/jeremyhahn/go-quicbaas/pkg/testutil/recordlog"
 	"strconv"
 	"strings"
 	"testing"
@@ -397,12 +398,12 @@ func TestFaultOutcome_OtherRequeueingClassesAreStillChargedAtTheBound(t *testing
 func TestLogAttribution_AnInterruptionNamesItsHost(t *testing.T) {
 	t.Parallel()
 
-	logger := newRecordingLogger()
+	logger := recordlog.New()
 	svc := &agentServiceImpl{logger: logger}
 	loopErr := &AgentInterruptedError{Op: "Prompt", Host: "daemon.test:9091", AgentID: "agent-remote", Code: codes.Unavailable}
 	svc.logAttribution(&JobStatus{JobID: "job-1", State: JobStateFailed, FailureClass: FaultAgentInterrupted}, loopErr, nil)
 
-	lines := logger.all()
+	lines := logger.All()
 	if !strings.Contains(lines, "daemon.test:9091") || !strings.Contains(lines, "not the work") {
 		t.Fatalf("log = %q, want the host and the attribution", lines)
 	}

@@ -18,6 +18,7 @@ import (
 
 	"github.com/jeremyhahn/go-quicbaas/internal/containerruntime/attesting"
 	"github.com/jeremyhahn/go-quicbaas/pkg/container"
+	"github.com/jeremyhahn/go-quicbaas/pkg/container/execruntime"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
@@ -106,7 +107,7 @@ var serviceHostName = func() (string, error) {
 // services on. Tests replace it with a fake; production detects docker or
 // podman.
 var newServiceContainers = func(log interfaces.Logger) (serviceContainers, error) {
-	return orchestration.NewExecContainerRuntime(log)
+	return execruntime.NewExecContainerRuntime(log)
 }
 
 // composedServicePlaneRuntime returns the service plane the node was

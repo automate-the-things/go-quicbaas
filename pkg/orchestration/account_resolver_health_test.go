@@ -16,6 +16,7 @@ package orchestration
 import (
 	"context"
 	"errors"
+	"github.com/jeremyhahn/go-quicbaas/pkg/testutil/recordlog"
 	"strings"
 	"sync"
 	"testing"
@@ -142,7 +143,7 @@ func TestAccountResolver_TouchFailureIsReported(t *testing.T) {
 		err:          &AccountStoreError{Message: "kv unavailable"},
 	}
 	tokens := NewAccountTokenManager(secretStore, store, 60*time.Second)
-	logger := newRecordingLogger()
+	logger := recordlog.New()
 	resolver := NewAccountResolver(store, tokens,
 		NewAccountStrategyRegistry(nil), WithStoreLogger(logger))
 
@@ -169,7 +170,7 @@ func TestAccountResolver_TouchFailureIsReported(t *testing.T) {
 	if store.touchCalls() == 0 {
 		t.Fatal("Touch was never attempted")
 	}
-	warnings := logger.atLevel("WARN")
+	warnings := logger.AtLevel("WARN")
 	if !strings.Contains(warnings, "acct-1") || !strings.Contains(warnings, "kv unavailable") {
 		t.Fatalf("a failed usage stamp was discarded instead of reported; warnings = %q", warnings)
 	}

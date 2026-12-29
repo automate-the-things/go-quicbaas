@@ -18,7 +18,7 @@ import (
 	"strings"
 )
 
-// Sentinel errors for the image lifecycle (container_image.go).
+// Sentinel errors for the image lifecycle (execruntime/image.go).
 var (
 	// ErrImageBuild indicates an image could not be built.
 	ErrImageBuild = errors.New("container: image build failed")

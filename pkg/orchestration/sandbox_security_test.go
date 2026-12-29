@@ -21,6 +21,7 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/container"
+	"github.com/jeremyhahn/go-quicbaas/pkg/container/execruntime"
 	sandboxpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/sandbox"
 )
 
@@ -53,16 +54,14 @@ func defaultSecurityRunArgs() []string {
 // interactive (CLI and JSON-RPC) session.
 func interactiveRunArgs(t *testing.T, spec *container.ContainerSpec) []string {
 	t.Helper()
-	rt := &ExecContainerRuntime{command: RuntimeDocker, logger: newContainerTestLogger(t)}
-	return rt.buildInteractiveRunArgs(spec, "quicbaas-acp-test", "")
+	return new(execruntime.ExecContainerRuntime).BuildInteractiveRunArgs(spec, "quicbaas-acp-test", "")
 }
 
 // detachedRunArgs renders spec exactly as the docker runtime launches a
 // detached container (the orchestrator's sandbox, the tool container).
 func detachedRunArgs(t *testing.T, spec *container.ContainerSpec) []string {
 	t.Helper()
-	rt := &ExecContainerRuntime{command: RuntimeDocker, logger: newContainerTestLogger(t)}
-	return rt.buildRunArgs(spec, "")
+	return new(execruntime.ExecContainerRuntime).BuildRunArgs(spec, "")
 }
 
 // requireSecureRunArgs fails unless args carry want as one contiguous run and

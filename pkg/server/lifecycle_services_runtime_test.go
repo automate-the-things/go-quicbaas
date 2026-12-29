@@ -629,7 +629,7 @@ func TestContainerLauncher_WaitExitCode(t *testing.T) {
 }
 
 // rejectedImage starts the container and then reports the pinned-image check
-// failing, as orchestration.ExecContainerRuntime.Run does after a detached
+// failing, as execruntime.ExecContainerRuntime.Run does after a detached
 // start.
 type rejectedImage struct{ fakeServiceContainers }
 

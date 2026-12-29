@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/container"
+	"github.com/jeremyhahn/go-quicbaas/pkg/container/execruntime"
 	sandboxpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/sandbox"
 )
 
@@ -709,7 +710,7 @@ func TestSpawnContainerCLI_StatusRefusesToGuessWhenTheRuntimeCannotAnswer(t *tes
 
 	rt.isRunningErr = &TransportError{
 		Operation: "inspect",
-		Cause:     &CommandError{Command: "docker", Op: "inspect", Output: "daemon socket unavailable"},
+		Cause:     &execruntime.CommandError{Command: "docker", Op: "inspect", Output: "daemon socket unavailable"},
 	}
 
 	got, err := backend.Status(t.Context(), sess.ID)
