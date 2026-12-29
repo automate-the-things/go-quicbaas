@@ -42,6 +42,15 @@ const (
 	AuthMethodSelfSignedTLSClientAuth = "self_signed_tls_client_auth"
 )
 
+// methodAcceptsSecret reports whether a client registered with method may
+// authenticate with its client secret. A client registered or switched to a
+// certificate method is refused a secret on every path that takes one, so a
+// secret it was once issued never outlives its certificates. A record with no
+// method (written before the method was recorded) keeps its secret.
+func methodAcceptsSecret(method string) bool {
+	return method != AuthMethodTLSClientAuth && method != AuthMethodSelfSignedTLSClientAuth
+}
+
 // MTLSClientAuthenticator authenticates a confidential OAuth2 client that
 // presents an X.509 client certificate at the token endpoint (RFC 8705).
 type MTLSClientAuthenticator interface {

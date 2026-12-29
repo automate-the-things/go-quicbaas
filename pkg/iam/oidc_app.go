@@ -275,9 +275,14 @@ func (m *AppManager) registerAppWithClientID(ctx context.Context, tenantID, clie
 	m.auditClientCertificates(ctx, auditActionClientCertificatesSet, app, clientCertificates{})
 
 	// Return application with plaintext secret (only time it's visible). The
-	// registration token hash never leaves the manager.
+	// registration token hash never leaves the manager. A client registered to
+	// authenticate with a certificate gets no secret: the store refuses one for
+	// it, and the digest kept is of a value nobody holds.
 	result := *app
 	result.ClientSecret = clientSecret
+	if !methodAcceptsSecret(app.TokenEndpointAuthMethod) {
+		result.ClientSecret = ""
+	}
 	result.RegistrationTokenHash = ""
 
 	return &result, registrationToken, nil
