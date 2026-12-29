@@ -31,6 +31,10 @@ SHELLCHECK_VERSION := v0.11.0
 SHELLCHECK_SHA256_X86_64 := 8c3be12b05d5c177a04c29e3c78ce89ac86f1595681cab149b65b97c4e227198
 SHELLCHECK_SHA256_AARCH64 := 12b331c1d2db6b9eb13cfca64306b1b157a86eb69db83023e261eaa7e7c14588
 SHELLCHECK_HELD_RELEASE := v0.12.0
+# OpenTofu, for the node module and its tests; test/integration/Dockerfile names the same version.
+OPENTOFU_VERSION := v1.13.13
+OPENTOFU_SHA256_X86_64 := a3abfbe70027d0fe860b3c47d8fb4cdc7c306a74cc7ffaf1761cd7a99234088f
+OPENTOFU_SHA256_AARCH64 := 379df860e3b0961bb78d25762a6ef2b670a461cf40df4da9684221b4d9625a8e
 # opencode, the ACP agent CLI the worker image carries; the SHA-256s of its release tarballs change with its version.
 OPENCODE_VERSION := v2.6.7
 OPENCODE_SHA256_X86_64 := 528ca8f31e1260ac12e3a1898227637fec5254fd0286f0b56dbe740b8ba87217
