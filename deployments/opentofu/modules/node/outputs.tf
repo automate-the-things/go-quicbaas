@@ -81,3 +81,8 @@ output "ports" {
     }
   ]
 }
+
+output "cloud_init_user_data" {
+  description = "Cloud-init user data, one rendering for every host: it places the files, /etc/quicbaas/node.env and the unit quicbaasd.service, installs container_engine_packages and starts the unit. It holds no private key."
+  value       = local.cloud_init_user_data
+}

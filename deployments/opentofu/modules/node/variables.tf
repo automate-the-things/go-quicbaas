@@ -161,3 +161,28 @@ variable "seed_base64" {
     error_message = "seed_base64 must be the seed file in standard base64 and not empty."
   }
 }
+
+# The cloud-init user data and the host's unit.
+
+variable "container_engine_packages" {
+  description = "Packages of the container engine the cloud-init user data installs. An empty list installs none, for a host image that has an engine."
+  type        = list(string)
+  default     = ["docker.io"]
+  nullable    = false
+
+  validation {
+    condition     = alltrue([for p in var.container_engine_packages : can(regex("^[a-z0-9][a-z0-9+.:=~-]*$", p))])
+    error_message = "container_engine_packages must hold package names."
+  }
+}
+
+variable "tpm_device" {
+  description = "Path on the host of the TPM device passed into the container, for example /dev/tpmrm0. Without it no device is passed."
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.tpm_device == null || can(regex("^/dev/[^[:space:]]+$", var.tpm_device))
+    error_message = "tpm_device must be a device path under /dev."
+  }
+}
