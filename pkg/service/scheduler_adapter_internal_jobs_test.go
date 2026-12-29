@@ -91,7 +91,8 @@ func fileJob(t *testing.T, handler, tenantID string, status scheduler.JobStatus)
 
 // TestSchedulerAdapter_InternalJobVerbs: every verb of the scheduler API
 // refuses a tenant the internal job a service filed for it, with one error,
-// and leaves the job as it was. The tenant's own job takes every verb, and
+// and leaves the job as it was, except the cancel of the tenant's own
+// kms.grace_period job, which succeeds. The tenant's own job takes every verb, and
 // the system caller still pauses, resumes, cancels and deletes a platform job.
 func TestSchedulerAdapter_InternalJobVerbs(t *testing.T) {
 	const tenantID = "tenant-a"
@@ -118,6 +119,15 @@ func TestSchedulerAdapter_InternalJobVerbs(t *testing.T) {
 				engine, job := fileJob(t, handler, tenantID, verb.from)
 
 				err := verb.call(NewSchedulerAdapter(engine), tenant, job.ID)
+				if verb.name == "cancel" && handler == schedulerhandlers.HandlerKMSGracePeriod {
+					// The one exception: a tenant cancels its own
+					// grace-period job, so the old key version stays enabled.
+					require.NoError(t, err)
+					after, err := engine.GetJobWithTenant(context.Background(), job.ID, tenantID)
+					require.NoError(t, err, "the job is still stored")
+					assert.Equal(t, scheduler.JobStatusCanceled, after.Status)
+					return
+				}
 				assertGraceJobRefused(t, err)
 
 				after, err := engine.GetJobWithTenant(context.Background(), job.ID, tenantID)
@@ -160,6 +170,46 @@ func TestSchedulerAdapter_VerbOfAnotherTenantsJob(t *testing.T) {
 			assert.Equal(t, verb.from, after.Status)
 		})
 	}
+}
+
+// TestSchedulerAdapter_CancelOfAGracePeriodJob: a tenant cancels its own
+// kms.grace_period job; another tenant finds no such job, and the cancel
+// exception does not reach the service plane's service-job.
+func TestSchedulerAdapter_CancelOfAGracePeriodJob(t *testing.T) {
+	cancel := func(a *SchedulerAdapter, ctx context.Context, id uint64) error {
+		_, err := a.CancelJob(ctx, &CancelSchedulerJobRequest{JobID: id, Reason: "keep the old version"})
+		return err
+	}
+
+	t.Run("own job", func(t *testing.T) {
+		engine, job := fileJob(t, schedulerhandlers.HandlerKMSGracePeriod, "tenant-a", scheduler.JobStatusPending)
+		require.NoError(t, cancel(NewSchedulerAdapter(engine), tenantctx.WithTenant(context.Background(), "tenant-a"), job.ID))
+
+		after, err := engine.GetJobWithTenant(context.Background(), job.ID, "tenant-a")
+		require.NoError(t, err)
+		assert.Equal(t, scheduler.JobStatusCanceled, after.Status)
+	})
+
+	t.Run("another tenant's job", func(t *testing.T) {
+		engine, job := fileJob(t, schedulerhandlers.HandlerKMSGracePeriod, "tenant-a", scheduler.JobStatusPending)
+		err := cancel(NewSchedulerAdapter(engine), tenantctx.WithTenant(context.Background(), "tenant-b"), job.ID)
+		var missing *scheduler.JobNotFoundError
+		require.ErrorAs(t, err, &missing)
+
+		after, err := engine.GetJobWithTenant(context.Background(), job.ID, "tenant-a")
+		require.NoError(t, err)
+		assert.Equal(t, scheduler.JobStatusPending, after.Status)
+	})
+
+	t.Run("service job", func(t *testing.T) {
+		engine, job := fileJob(t, schedulerhandlers.ServiceJobHandlerName, "tenant-a", scheduler.JobStatusPending)
+		err := cancel(NewSchedulerAdapter(engine), tenantctx.WithTenant(context.Background(), "tenant-a"), job.ID)
+		assertGraceJobRefused(t, err)
+
+		after, err := engine.GetJobWithTenant(context.Background(), job.ID, "tenant-a")
+		require.NoError(t, err)
+		assert.Equal(t, scheduler.JobStatusPending, after.Status)
+	})
 }
 
 // TestServicePlane_DeletesTheJobItFiled: the service plane removes a tenant's
