@@ -29,6 +29,14 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
+// grpcAllowAllTargetResolver resolves every user as a user of the tenant
+// asked about, so the tenant-scope tests exercise the assignment checks.
+type grpcAllowAllTargetResolver struct{}
+
+func (grpcAllowAllTargetResolver) GetUser(_ context.Context, tenantID string, userID uint64) (*iam.User, error) {
+	return &iam.User{ID: userID, TenantID: tenantID}, nil
+}
+
 // newAdminAssignmentTenantServer serves the IAM gRPC verbs over an in-memory
 // admin manager.
 func newAdminAssignmentTenantServer(t *testing.T) *IAMServer {
@@ -36,6 +44,7 @@ func newAdminAssignmentTenantServer(t *testing.T) *IAMServer {
 	adminMgr, err := iam.NewAdminManager(iam.AdminManagerOptions{
 		AdminStorage:         iam.NewMemoryAdminStorage(),
 		ImpersonationStorage: iam.NewMemoryImpersonationStorage(),
+		TargetResolver:       grpcAllowAllTargetResolver{},
 		AuditLogger:          iam.NewNodeAuditLogger(qrdbsdk.NewAuditRingBuffer(1000)),
 	})
 	require.NoError(t, err)
