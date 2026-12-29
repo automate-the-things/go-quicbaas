@@ -779,6 +779,7 @@ func TestP10_Initialize_StartGRPCError(t *testing.T) {
 
 	srv, err := NewServer(cfg)
 	require.NoError(t, err)
+	t.Cleanup(func() { closeStartedService(t, srv) })
 
 	err = srv.initialize()
 	assert.Error(t, err) // startGRPCServer's Unix-socket listenFunc fails => initialize must propagate it
@@ -1318,6 +1319,7 @@ func TestP15_StartService_CacheManagerPath(t *testing.T) {
 
 	srv, err := NewServer(cfg)
 	require.NoError(t, err)
+	t.Cleanup(func() { closeStartedService(t, srv) })
 
 	err = srv.initialize()
 	if err != nil {
