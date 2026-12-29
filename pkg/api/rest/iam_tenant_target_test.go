@@ -319,6 +319,69 @@ func TestUpdateRole_SystemAdminCannotReachAnotherTenantsRole(t *testing.T) {
 	}
 }
 
+
+// TestRoleByID_SystemCallerOnItsOwnTenantGetsNotFoundForAForeignRole: the
+// role store admits a system-tenant context to every tenant's role, so a
+// system caller on the role-by-ID routes of its own tenant that names a role
+// of another tenant is answered not found by GET, PUT and DELETE, and the
+// stored role is unchanged.
+func TestRoleByID_SystemCallerOnItsOwnTenantGetsNotFoundForAForeignRole(t *testing.T) {
+	server, mockService, memStorage, handler, cleanup := setupIAMTestServer(t)
+	defer cleanup()
+	server.SetBarrierScopeAuthorizer(&scopeAuthorizerStub{})
+	ctx := context.Background()
+	require.NoError(t, memStorage.CreateTenant(ctx, &iam.Tenant{ID: "globex", Name: "Globex"}))
+	require.NoError(t, memStorage.CreateRole(ctx, &iam.Role{ID: "role-globex", Name: "globex-ops",
+		TenantID: "globex", Permissions: []string{"users:read"}}))
+
+	roles := &ownerFollowingRoleStorage{
+		MemoryStorage: memStorage,
+		owners:        map[string]string{"role-globex": "globex"},
+	}
+	mockService.identityStore = iam.NewIdentityStore(iam.IdentityStoreOptions{
+		UserStorage: memStorage,
+		RoleStorage: roles,
+		Tenants:     mockService.tenantManager,
+	})
+
+	system := tenantctx.SystemTenantID
+	cases := []struct {
+		method string
+		action string
+		body   string
+		serve  http.HandlerFunc
+	}{
+		{http.MethodGet, "read", "", handler.GetRole},
+		{http.MethodPut, "update", `{"name":"renamed","permissions":["users:delete"]}`, handler.UpdateRole},
+		{http.MethodDelete, "delete", "", handler.DeleteRole},
+	}
+	for _, c := range cases {
+		t.Run(c.method, func(t *testing.T) {
+			rctx := chi.NewRouteContext()
+			rctx.URLParams.Add("tenant_id", system)
+			rctx.URLParams.Add("role_id", "role-globex")
+			rctx.RoutePatterns = []string{"/api/v1/tenants/{tenant_id}/roles/{role_id}"}
+			req := httptest.NewRequest(c.method, "/api/v1/tenants/"+system+"/roles/role-globex",
+				strings.NewReader(c.body))
+			req = req.WithContext(context.WithValue(tenantctx.WithSystem(req.Context()), chi.RouteCtxKey, rctx))
+			req = systemAdminLiftRequest(t, req, "roles", c.action)
+			roles.seen = nil
+			w := httptest.NewRecorder()
+
+			c.serve(w, req)
+
+			assert.Equal(t, http.StatusNotFound, w.Code, "body: %s", w.Body.String())
+			assert.NotContains(t, w.Body.String(), "globex-ops", "the foreign role was answered")
+			assert.Contains(t, roles.seen, system, "the handler did not reach the role store")
+		})
+	}
+
+	role, err := memStorage.GetRole(ctx, "globex", "role-globex")
+	require.NoError(t, err, "the foreign role was deleted")
+	assert.Equal(t, "globex-ops", role.Name, "the foreign role was renamed")
+	assert.Equal(t, []string{"users:read"}, role.Permissions, "the foreign role's permissions changed")
+}
+
 // systemOnlyTenantManager answers GetTenant the way production storage does:
 // the tenant catalog lives in the system namespace, so a read under any other
 // tenant binding misses.
