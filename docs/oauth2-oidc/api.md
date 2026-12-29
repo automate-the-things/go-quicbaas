@@ -38,17 +38,17 @@ Paths under `/api/v1/tenants/{tenant_id}` are written `…/`. `IAM()` is
 
 | Capability | REST and QUIC (HTTP/3) | gRPC and Unix socket | MCP tool | SDK, every form including embedded | Permission |
 |---|---|---|---|---|---|
-| Register a client | `POST …/apps/` | `IAMService/RegisterApp` | `quicbaas_iam_app_register` | `IAM().App().Register` | `tenants:create` |
-| Read a client | `GET …/apps/{client_id}` | `IAMService/GetApp` | `quicbaas_iam_app_get` | `IAM().App().Get` | `tenants:read` |
-| List clients | `GET …/apps/` | `IAMService/ListApps` | `quicbaas_iam_app_list` | `IAM().App().List` | `tenants:read`; MCP `tenants:list` |
-| Update a client | `PUT …/apps/{client_id}` | `IAMService/UpdateApp` | `quicbaas_iam_app_update` | `IAM().App().Update` | `tenants:create`; MCP `tenants:update` |
+| Register a client | `POST …/apps/` | `IAMService/RegisterApp` | `quicbaas_iam_app_register` | `IAM().App().Register` | `apps:create` |
+| Read a client | `GET …/apps/{client_id}` | `IAMService/GetApp` | `quicbaas_iam_app_get` | `IAM().App().Get` | `apps:read` |
+| List clients | `GET …/apps/` | `IAMService/ListApps` | `quicbaas_iam_app_list` | `IAM().App().List` | `apps:list` |
+| Update a client | `PUT …/apps/{client_id}` | `IAMService/UpdateApp` | `quicbaas_iam_app_update` | `IAM().App().Update` | `apps:update` |
 | Rotate a client secret | `POST …/apps/{client_id}/rotate-secret` | `IAMService/RotateAppSecret` | `quicbaas_iam_app_rotate_secret` | `IAM().App().RotateSecret` | `tenants:create` |
-| Delete a client | `DELETE …/apps/{client_id}` | `IAMService/DeleteApp` | `quicbaas_iam_app_delete` | `IAM().App().Delete` | `tenants:delete` |
-| Create a provider | `POST …/providers/` | `FederationService/CreateProvider` | `MISSING` | `IAM().CreateProvider` | `tenants:create` |
-| Read a provider | `GET …/providers/{provider_id}` | `FederationService/GetProvider` | `quicbaas_iam_federation_getprovider` | `IAM().GetProvider` | `tenants:read` |
-| List providers | `GET …/providers/` | `FederationService/ListProviders` | `quicbaas_iam_federation_listproviders` | `IAM().ListProviders` | `tenants:read` |
-| Update a provider | `PUT …/providers/{provider_id}` | `FederationService/UpdateProvider` | `MISSING` | `IAM().UpdateProvider` | `tenants:create` |
-| Delete a provider | `DELETE …/providers/{provider_id}` | `FederationService/DeleteProvider` | `quicbaas_iam_federation_deleteprovider` | `IAM().DeleteProvider` | `tenants:delete` |
+| Delete a client | `DELETE …/apps/{client_id}` | `IAMService/DeleteApp` | `quicbaas_iam_app_delete` | `IAM().App().Delete` | `apps:delete` |
+| Create a provider | `POST …/providers/` | `FederationService/CreateProvider` | `MISSING` | `IAM().CreateProvider` | `identity_providers:create` |
+| Read a provider | `GET …/providers/{provider_id}` | `FederationService/GetProvider` | `quicbaas_iam_federation_getprovider` | `IAM().GetProvider` | `identity_providers:read` |
+| List providers | `GET …/providers/` | `FederationService/ListProviders` | `quicbaas_iam_federation_listproviders` | `IAM().ListProviders` | `identity_providers:list` |
+| Update a provider | `PUT …/providers/{provider_id}` | `FederationService/UpdateProvider` | `MISSING` | `IAM().UpdateProvider` | `identity_providers:update` |
+| Delete a provider | `DELETE …/providers/{provider_id}` | `FederationService/DeleteProvider` | `quicbaas_iam_federation_deleteprovider` | `IAM().DeleteProvider` | `identity_providers:delete` |
 | Link an identity | `POST …/users/{user_id}/links/` | `FederationService/LinkAccount` | `quicbaas_iam_federation_linkaccount` | `IAM().LinkIdentity` | `tenants:create` |
 | List linked identities | `GET …/users/{user_id}/links/` | `FederationService/GetUserLinks` | `quicbaas_iam_federation_getuserlinks` | `IAM().ListUserIdentities` | `users:read` |
 | Unlink an identity | `DELETE …/users/{user_id}/links/{provider_id}` | `FederationService/UnlinkAccount` | `quicbaas_iam_federation_unlinkaccount` | `IAM().UnlinkIdentity` | `users:update`; gRPC `tenants:delete` |

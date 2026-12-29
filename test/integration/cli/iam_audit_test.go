@@ -290,9 +290,6 @@ func TestIAMAuditQueryAfterOperations(t *testing.T) {
 
 		tenantID := SharedTenantKey(t, "audit-ops")
 		runner.ActAsTenantAdmin(tenantID)
-		if appRegisterRefusedOnMCP(t, runner, tenantID) {
-			return
-		}
 
 		// Perform IAM operations that should generate audit events
 		clientID := extractClientID(t, registerAppJSON(t, runner, tenantID, UniqueKey("audit-app")))
