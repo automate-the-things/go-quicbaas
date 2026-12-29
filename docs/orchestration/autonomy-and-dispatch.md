@@ -49,7 +49,7 @@ Both outer loops walk every tenant, then every autonomous project, on the
 `DefaultOrchestrationSweepInterval` tick (`pkg/config/config.go`). A verified
 webhook delivery runs them at once ([Nudges](#nudges)); the SDLC module's
 `discovery` setting chooses between polling, webhooks and both
-([review.md](../sdlc/review.md#discovery-modes--poll-webhook-both)).
+([sdlc/engineering.md](../sdlc/engineering.md#discovery-modes--poll-webhook-both)).
 
 What the loops deliberately do not do:
 
@@ -57,7 +57,7 @@ What the loops deliberately do not do:
 - merge the two outer loops into one: they serve different stages, and the
   second exists to retry what the first missed;
 - ask an agent for work Go can do: classifying a red check
-  ([ci-failure-classification.md](../sdlc/ci-failure-classification.md)),
+  ([sdlc/architecture.md](../sdlc/architecture.md#ci-failure-classification)),
   admission ([admission-and-readiness.md](../software-factory/admission-and-readiness.md)),
   the merge ([sdlc architecture](../sdlc/architecture.md)) and the credential
   tier ([the forge credential](#the-forge-credential)) are the engine's.

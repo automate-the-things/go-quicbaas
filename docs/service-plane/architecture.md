@@ -41,7 +41,9 @@ agent's cgo build does not affect it, and `nsenter` links no crypto.
 Plan: [docs/plans/1682.md](../plans/1682.md).
 
 **One runtime.** `ExecContainerRuntime`, the Docker and Podman selector and
-every call to a host container command are removed.
+every call to a host container command are removed by the row
+`exec-runtime-removal`, once the agent runs units and sessions on this runtime
+and carries their connections (`unit-network`).
 
 **Sandbox first.** The runtime creates a sandbox, then containers that join
 it. A sandbox holds:
@@ -168,6 +170,11 @@ writes go through a `Guard` (go-qrdb's `cas.Writer`), and the `Plane`.
 - A failed grant on deploy revokes the grants already made and releases the
   name.
 
+**Job verbs.** The same service has `DeployJob`, `UndeployJob`, `GetJob` and
+`ListJobs` for a tenant's signed jobs. They are served on REST (under
+`/api/v1/services/jobs`), gRPC and MCP so far. Deploy and undeploy take
+`services:deploy`; get and list take `services:control`.
+
 **On deploy, the platform grants the service** five things, in this order.
 `pkg/serviceplane/grants` implements them, and `grants.All` builds them.
 
@@ -212,6 +219,24 @@ placement group. It does not use the fleet `PlacementSpec` of row
 `declarative-placement`, which places workload classes on hosts.
 `FleetDeployService`, the SSH install of the node agent, is node bootstrap; its
 verbs are not service verbs.
+
+### A sandbox provider that is gone
+
+A unit of the `confidential-vm` class runs on the sandbox provider of its node.
+The aliases `kata-qemu-snp` and `kata-qemu-tdx` are not a platform requirement: such a unit runs on the provider of whatever platform its node has.
+If the node starts without that provider while such units still run, the server
+cannot reach them: `Halt` and `Remove` refuse with `no sandbox provider`, and so
+does an undeploy, because it cannot tell that the unit has stopped. The refusal
+keeps the record of the unit, so nothing that still runs is forgotten.
+
+To recover:
+
+1. Register the provider for the same platform class on that node again, and
+   start the server with it.
+2. Repeat the halt or the undeploy. It now reaches the unit.
+
+Do not delete the record by another way before the unit has stopped: the
+confidential VM would keep running with nothing that names it.
 
 ### Releases, generations and rollout
 
