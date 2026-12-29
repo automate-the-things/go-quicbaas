@@ -21,7 +21,8 @@
 // Run by `make integration-test-node-package`, which builds the binaries and
 // sets QUICBAASD_BINARY (the release build), QUICBAASD_TPMSIM_BINARY (the same
 // daemon with the in-process TPM simulator) and QUICBAAS_BINARY (the CLI).
-// The image tests (image_test.go) also need a docker engine with buildx.
+// The image tests (image_test.go) also need a docker engine with buildx, and
+// the module tests (module_docker_test.go) the tofu program.
 // The integration stack's test runner also runs these tests, with the
 // binaries test/integration/Dockerfile builds into its image.
 package nodepackage
@@ -79,6 +80,7 @@ type node struct {
 
 	dir     string // the node's root: config.yaml, the data dir, HOME
 	dataDir string
+	ca      string // the CA the CLI trusts; empty: the chain of the node's own CA
 	rest    int
 	grpc    int
 	mcp     int
@@ -246,7 +248,13 @@ func (n *node) dumpLog(t *testing.T) {
 	t.Logf("node log tail:\n%s", strings.Join(lines, "\n"))
 }
 
-func (n *node) caPath() string    { return filepath.Join(n.dataDir, "certs", "ca-chain.crt") }
+func (n *node) caPath() string {
+	if n.ca != "" {
+		return n.ca
+	}
+	return filepath.Join(n.dataDir, "certs", "ca-chain.crt")
+}
+
 func (n *node) adminCert() string { return filepath.Join(n.dataDir, "admin", "admin.crt") }
 func (n *node) adminKey() string  { return filepath.Join(n.dataDir, "admin", "admin.key") }
 
@@ -277,7 +285,7 @@ type client struct {
 func (n *node) admin() client { return client{home: n.dir, cert: n.adminCert(), key: n.adminKey()} }
 
 // cli runs the quicbaas CLI against the node over transport, trusting only
-// the node's own CA chain.
+// the CA at caPath.
 func (n *node) cli(t *testing.T, c client, transport string, args ...string) (string, error) {
 	t.Helper()
 	full := append([]string{"--transport", transport, "--address", n.address(transport), "--tls-ca", n.caPath()}, args...)
