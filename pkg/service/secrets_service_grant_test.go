@@ -34,7 +34,7 @@ import (
 func TestSecretsService_TheBoundWorkloadReadsItsGrantedSVID(t *testing.T) {
 	t.Parallel()
 
-	mgr, err := secrets.NewManager(&secrets.ManagerOptions{Backend: secrets.NewMemoryBackend()})
+	mgr, err := secrets.NewManager(&secrets.ManagerOptions{AtRestEncrypted: true, Backend: secrets.NewMemoryBackend()})
 	require.NoError(t, err)
 	ca := xkmsca.New(t, "secrets service grant "+t.Name())
 	m := serviceplanetest.Manifest("acme", "web")

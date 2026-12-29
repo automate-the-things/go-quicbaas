@@ -137,6 +137,7 @@ var (
 	_ scheduler.FiringClaimer = (*ClusteredStorage)(nil)
 
 	_ scheduler.ReconcileErrorReporter = (*Storage)(nil)
+	_ scheduler.RunningJobLister       = (*Storage)(nil)
 )
 
 // NewStorage creates a single-node QuicBaaS-backed job storage.
@@ -646,6 +647,47 @@ func (s *Storage) GetJobsDueForExecution(ctx context.Context, before time.Time, 
 	}
 
 	return dueJobs, nil
+}
+
+// ListRunningJobs returns every job recorded as running: the system
+// namespace's and, through the tenant job index, every tenant's.
+func (s *Storage) ListRunningJobs(ctx context.Context) ([]*scheduler.Job, error) {
+	seen := make(map[string]struct{})
+	owners := []string{""}
+	err := s.kv.Scan(ctx, TenantJobIndexPrefix, func(key string, value []byte) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if _, ok := parseTenantJobIndexKey(key); !ok || len(value) == 0 {
+			return nil
+		}
+		tenantID := string(value)
+		if _, ok := seen[tenantID]; !ok {
+			seen[tenantID] = struct{}{}
+			owners = append(owners, tenantID)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, &scheduler.ErrStorageError{Op: "ListRunningJobs.index_scan", Cause: err}
+	}
+
+	var running []*scheduler.Job
+	for _, owner := range owners {
+		query := &scheduler.JobQuery{OwnerID: owner, Status: scheduler.JobStatusRunning}
+		for {
+			jobs, cursor, err := s.ListJobs(ctx, query)
+			if err != nil {
+				return nil, err
+			}
+			running = append(running, jobs...)
+			if cursor == "" {
+				break
+			}
+			query.Cursor = cursor
+		}
+	}
+	return running, nil
 }
 
 // reconcileDue reports whether reconcileInterval has passed since the tenant
