@@ -92,23 +92,42 @@ func shardScript(t *testing.T, stdin string, args ...string) string {
 	return string(out)
 }
 
-// TestIntegrationShardsPartitionTodaysSuite proves the eight integration
-// shards (#3002) run today's suite exactly once: every package in exactly one
-// shard except the cli package, which cli-1, cli-2 and cli-3 share and split
-// by test file (checked by cli_shards_test.go), and each shard drawn from one
-// of the four former shards.
+// TestIntegrationShardsPartitionTodaysSuite proves the eighteen integration
+// shards (#3002, #3054, #3482) run today's suite exactly once: every package
+// in exactly one shard except the file-split packages (cli, iam, secrets),
+// each shared by its own shards and split by test file (checked by
+// cli_shards_test.go), and each shard drawn from one of the four former
+// shards.
 func TestIntegrationShardsPartitionTodaysSuite(t *testing.T) {
 	pkgs := integrationPackages(t)
-	cliPkg := integrationModule + "/test/integration/cli"
 
 	names := strings.Fields(shardScript(t, "", "--list"))
-	wantNames := []string{"cli-1", "cli-2", "cli-3", "iam", "core", "secrets", "rest1", "rest2"}
+	wantNames := []string{
+		"cli-1", "cli-2", "cli-3", "cli-4", "cli-5", "cli-6", "cli-7",
+		"iam-1", "iam-2", "core-1", "core-2", "secrets-1", "secrets-2",
+		"rest1-1", "rest1-2", "rest2-1", "rest2-2", "rest2-3",
+	}
 	if !slices.Equal(names, wantNames) {
 		t.Fatalf("shard_packages.sh --list = %v; want %v", names, wantNames)
 	}
 	from := map[string]string{
-		"cli-1": "cli", "cli-2": "cli", "cli-3": "cli", "iam": "iam", "core": "core",
-		"secrets": "rest", "rest1": "rest", "rest2": "rest",
+		"cli-1": "cli", "cli-2": "cli", "cli-3": "cli", "cli-4": "cli", "cli-5": "cli", "cli-6": "cli", "cli-7": "cli",
+		"iam-1": "iam", "iam-2": "iam", "core-1": "core", "core-2": "core",
+		"secrets-1": "rest", "secrets-2": "rest",
+		"rest1-1": "rest", "rest1-2": "rest", "rest2-1": "rest", "rest2-2": "rest", "rest2-3": "rest",
+	}
+	// splitShards maps each file-split package to the shards that share it.
+	splitShards := map[string][]string{}
+	for _, sp := range fileSplitPackages {
+		pkg := integrationModule + "/test/integration/" + sp.dir
+		for _, name := range names {
+			if strings.HasPrefix(name, sp.prefix) {
+				splitShards[pkg] = append(splitShards[pkg], name)
+			}
+		}
+		if len(splitShards[pkg]) < 2 {
+			t.Errorf("file-split package %s has shards %v; want at least two", sp.dir, splitShards[pkg])
+		}
 	}
 
 	input := strings.Join(pkgs, "\n") + "\n"
@@ -127,9 +146,9 @@ func TestIntegrationShardsPartitionTodaysSuite(t *testing.T) {
 	}
 	for _, p := range pkgs {
 		got := selectedBy[p]
-		if p == cliPkg {
-			if !slices.Equal(got, []string{"cli-1", "cli-2", "cli-3"}) {
-				t.Errorf("%s is selected by %v; want exactly [cli-1 cli-2 cli-3]", p, got)
+		if want, ok := splitShards[p]; ok {
+			if !slices.Equal(got, want) {
+				t.Errorf("%s is selected by %v; want exactly %v", p, got, want)
 			}
 			continue
 		}
@@ -144,11 +163,14 @@ func TestIntegrationShardsPartitionTodaysSuite(t *testing.T) {
 	}
 
 	for _, name := range names {
-		if strings.HasPrefix(name, "cli-") {
+		if fileSplitPackageOf(name) != nil {
 			continue
 		}
 		if f := strings.TrimSpace(shardScript(t, "", "--run", name)); f != "" {
 			t.Errorf("--run %s = %q; want none", name, f)
+		}
+		if f := strings.TrimSpace(shardScript(t, "", "--files", name)); f != "" {
+			t.Errorf("--files %s = %q; want none", name, f)
 		}
 	}
 }

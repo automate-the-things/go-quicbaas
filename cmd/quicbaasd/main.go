@@ -350,6 +350,8 @@ func initConfig() {
 
 	// Unmarshal config into struct, through the decode the Loader shares, so
 	// a bare bootstrap.seed or seed_trust key stays present and is refused.
+	// A list the file sets replaces the shipped one whole, as in the Loader.
+	config.ReplaceSetLists(viper.GetViper(), cfg)
 	if err := bootstrapdecode.Decode(viper.GetViper(), cfg, &cfg.Bootstrap.Seed, &cfg.Bootstrap.SeedTrust); err != nil {
 		fmt.Fprintf(os.Stderr, "Failed to unmarshal configuration: %v\n", err)
 		os.Exit(1)
@@ -442,6 +444,10 @@ func bindEnvVars() {
 	_ = viper.BindEnv("server.mcp.port")
 	_ = viper.BindEnv("server.unix.enabled")
 	_ = viper.BindEnv("server.unix.socket")
+	// Listen host of a sealed node, so one in a container can be unsealed from
+	// outside it. AutomaticEnv alone reaches the decode only for a key the
+	// file sets.
+	_ = viper.BindEnv("server.sealed_bind_host")
 	// NOTE: server.shards and server.entity_shard_pins are NOT bound to viper
 	// because viper cannot parse comma-separated strings to []uint64 or key:value
 	// format to map[string]uint64. These are handled by parseSpecialEnvVars().
@@ -536,6 +542,9 @@ func bindEnvVars() {
 	_ = viper.BindEnv("messaging.dedup_enabled")
 	_ = viper.BindEnv("messaging.dedup_window")
 	_ = viper.BindEnv("messaging.watch_bridge.enabled")
+
+	// Plugin host configuration.
+	_ = viper.BindEnv("plugin_host.enabled")
 
 	// Orchestration configuration.
 	_ = viper.BindEnv("orchestration.enabled")
