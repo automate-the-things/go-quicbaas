@@ -17,6 +17,7 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
 
@@ -33,14 +34,14 @@ func newPool() *remoteBackendPool {
 }
 
 // daemonReg constructs a minimal daemon-kind FleetNode for tests.
-func daemonReg(name, host, backend string, caps ...string) *orchestration.FleetNode {
-	return &orchestration.FleetNode{
+func daemonReg(name, host, backend string, caps ...string) *fleetregistry.FleetNode {
+	return &fleetregistry.FleetNode{
 		ID:           name + "-id",
 		Name:         name,
 		Host:         host,
 		Backend:      backend,
-		Kind:         orchestration.FleetNodeKindDaemon,
-		Status:       orchestration.FleetNodeStatusIdle,
+		Kind:         fleetregistry.FleetNodeKindDaemon,
+		Status:       fleetregistry.FleetNodeStatusIdle,
 		Capabilities: caps,
 	}
 }
@@ -59,7 +60,7 @@ func TestPickAgent_GpuRequired_FiltersOutCpuOnlyAgents(t *testing.T) {
 	cpuAgent := daemonReg("cpu-host", "192.0.2.10:9090", "ollama", "ollama")
 	gpuAgent := daemonReg("gpu-01", "192.0.2.20:9090", "ollama", "ollama", "gpu")
 
-	regs := []*orchestration.FleetNode{cpuAgent, gpuAgent}
+	regs := []*fleetregistry.FleetNode{cpuAgent, gpuAgent}
 
 	got, constraint := pool.pickDaemon(regs, "ollama", "", true, "")
 	if got == nil {
@@ -80,7 +81,7 @@ func TestPickAgent_GpuRequired_NoCpuAgentsReturnsGpuConstraint(t *testing.T) {
 	pool := newPool()
 
 	cpuAgent := daemonReg("cpu-host", "192.0.2.10:9090", "ollama", "ollama")
-	regs := []*orchestration.FleetNode{cpuAgent}
+	regs := []*fleetregistry.FleetNode{cpuAgent}
 
 	got, constraint := pool.pickDaemon(regs, "ollama", "", true, "")
 	if got != nil {
@@ -99,7 +100,7 @@ func TestPickAgent_HostAffinity_PrefersExactMatch(t *testing.T) {
 
 	agentA := daemonReg("gpu-01", "192.0.2.10:9090", "ollama", "ollama")
 	agentB := daemonReg("other", "192.0.2.20:9090", "ollama", "ollama")
-	regs := []*orchestration.FleetNode{agentB, agentA} // B first to ensure affinity wins
+	regs := []*fleetregistry.FleetNode{agentB, agentA} // B first to ensure affinity wins
 
 	// Match by Name.
 	got, constraint := pool.pickDaemon(regs, "ollama", "gpu-01", false, "")
@@ -118,7 +119,7 @@ func TestPickAgent_HostAffinity_PrefixMatch(t *testing.T) {
 	pool := newPool()
 
 	agent := daemonReg("node1", "192.0.2.50:9090", "ollama", "ollama")
-	regs := []*orchestration.FleetNode{agent}
+	regs := []*fleetregistry.FleetNode{agent}
 
 	got, constraint := pool.pickDaemon(regs, "ollama", "192.0.2.50", false, "")
 	if got == nil {
@@ -138,7 +139,7 @@ func TestPickAgent_NoMatchingAgent_ReturnsTypedError(t *testing.T) {
 	pool := newPool()
 
 	agent := daemonReg("existing", "10.0.0.1:9090", "ollama", "ollama")
-	regs := []*orchestration.FleetNode{agent}
+	regs := []*fleetregistry.FleetNode{agent}
 
 	got, constraint := pool.pickDaemon(regs, "ollama", "nonexistent-host", false, "")
 	if got != nil {
@@ -171,7 +172,7 @@ func TestPickAgent_GpuRequiredAndHostAffinity_CombineCorrectly(t *testing.T) {
 	// Different host, has GPU — should not be selected.
 	wrongHostGPU := daemonReg("other-gpu", "10.0.0.2:9090", "ollama", "ollama", "gpu")
 
-	regs := []*orchestration.FleetNode{rightHostNoCPU, wrongHostGPU, rightHostGPU}
+	regs := []*fleetregistry.FleetNode{rightHostNoCPU, wrongHostGPU, rightHostGPU}
 
 	got, constraint := pool.pickDaemon(regs, "ollama", "target-gpu", true, "")
 	if got == nil {
@@ -191,16 +192,16 @@ func TestPickAgent_BackendFilter_SkipsNonDaemonKind(t *testing.T) {
 	t.Parallel()
 	pool := newPool()
 
-	external := &orchestration.FleetNode{
+	external := &fleetregistry.FleetNode{
 		ID:           "ext-1",
 		Name:         "external-agent",
 		Host:         "10.0.0.5:9090",
 		Backend:      "ollama",
-		Kind:         orchestration.FleetNodeKindExternal,
-		Status:       orchestration.FleetNodeStatusIdle,
+		Kind:         fleetregistry.FleetNodeKindExternal,
+		Status:       fleetregistry.FleetNodeStatusIdle,
 		Capabilities: []string{"ollama", "gpu"},
 	}
-	regs := []*orchestration.FleetNode{external}
+	regs := []*fleetregistry.FleetNode{external}
 
 	got, constraint := pool.pickDaemon(regs, "ollama", "", false, "")
 	if got != nil {

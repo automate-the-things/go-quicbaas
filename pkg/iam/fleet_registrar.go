@@ -25,14 +25,14 @@ import "context"
 // here (not imported from pkg/orchestration) to keep the iam package
 // free of the orchestration dependency; the glue at
 // pkg/server/fleet_registrar_adapter.go supplies an adapter that
-// forwards to the real orchestration.FleetRegistry.
+// forwards to the real fleetregistry.FleetRegistry.
 
 // FleetRegistrar publishes newly-registered fleet nodes into the fleet
 // registry. Called once per successful registration redemption at the
 // mTLS register endpoint.
 type FleetRegistrar interface {
 	// RegisterFleetNode publishes a fleet node into the fleet registry. The
-	// request shape mirrors orchestration.FleetNode via string
+	// request shape mirrors fleetregistry.FleetNode via string
 	// / string-map fields so this interface carries no cross-package
 	// dependency.
 	RegisterFleetNode(ctx context.Context, req *FleetRegistrarRequest) error
@@ -40,7 +40,7 @@ type FleetRegistrar interface {
 
 // FleetRegistrarRequest is the data the register handler hands to the
 // registrar. It is a flat struct designed to be trivially translatable
-// into orchestration.FleetNode by the adapter in pkg/server.
+// into fleetregistry.FleetNode by the adapter in pkg/server.
 type FleetRegistrarRequest struct {
 	// AgentID is the opaque identifier assigned to the daemon when its
 	// OAuth2 application was registered.

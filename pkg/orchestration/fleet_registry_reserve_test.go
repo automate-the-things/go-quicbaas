@@ -21,22 +21,24 @@ import (
 	"errors"
 	"sync"
 	"testing"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 )
 
 const reserveTestTenant = "tenant-a"
 
 // reserveTestNode returns a registration whose certificate is issued to id
 // and also names name.
-func reserveTestNode(id, name string) *FleetNode {
-	return &FleetNode{
+func reserveTestNode(id, name string) *fleetregistry.FleetNode {
+	return &fleetregistry.FleetNode{
 		ID:       id,
 		TenantID: reserveTestTenant,
 		Name:     id,
 		Host:     id + ".fleet.test:9091",
 		NodeType: "claude-code",
 		Metadata: map[string]string{
-			FleetNodePrincipalMetadataKey: id + ".principal.test",
-			FleetNodeCertNamesMetadataKey: name,
+			fleetregistry.FleetNodePrincipalMetadataKey: id + ".principal.test",
+			fleetregistry.FleetNodeCertNamesMetadataKey: name,
 		},
 	}
 }
@@ -80,7 +82,7 @@ func TestRegisterFleetNode_ConcurrentSharedNameOneWins(t *testing.T) {
 				t.Fatalf("both registrations succeeded: %v", verdicts)
 			}
 			winner = i
-		case errors.Is(err, ErrFleetNodeNameTaken):
+		case errors.Is(err, fleetregistry.ErrFleetNodeNameTaken):
 			loser = i
 		default:
 			t.Fatalf("registration %s: unexpected error %v", ids[i], err)
@@ -102,7 +104,7 @@ func TestRegisterFleetNode_ConcurrentSharedNameOneWins(t *testing.T) {
 	// The winner re-registering keeps its name: the create reports the
 	// existing record, never a taken name.
 	err = registry.RegisterFleetNode(ctx, reserveTestNode(ids[winner], shared))
-	var exists *FleetNodeAlreadyExistsError
+	var exists *fleetregistry.FleetNodeAlreadyExistsError
 	if !errors.As(err, &exists) {
 		t.Fatalf("re-registration of %s: err = %v, want *FleetNodeAlreadyExistsError", ids[winner], err)
 	}
@@ -111,7 +113,7 @@ func TestRegisterFleetNode_ConcurrentSharedNameOneWins(t *testing.T) {
 	}
 
 	// The loser is still refused while the winner holds the name.
-	if err := registry.RegisterFleetNode(ctx, reserveTestNode(ids[loser], shared)); !errors.Is(err, ErrFleetNodeNameTaken) {
+	if err := registry.RegisterFleetNode(ctx, reserveTestNode(ids[loser], shared)); !errors.Is(err, fleetregistry.ErrFleetNodeNameTaken) {
 		t.Fatalf("second attempt of %s: err = %v, want ErrFleetNodeNameTaken", ids[loser], err)
 	}
 
@@ -136,7 +138,7 @@ func TestReserveFleetNodeNames_RefusedReservationWritesNothing(t *testing.T) {
 	}
 	// node-two's principal is reserved first and is free; its second name is taken.
 	_, err := registry.(FleetNodeNameReserver).ReserveFleetNodeNames(ctx, reserveTestNode("node-two", "shared.fleet.test"))
-	if !errors.Is(err, ErrFleetNodeNameTaken) {
+	if !errors.Is(err, fleetregistry.ErrFleetNodeNameTaken) {
 		t.Fatalf("err = %v, want ErrFleetNodeNameTaken", err)
 	}
 	principalKey, err := fleetNodeNameKey(reserveTestTenant, "node-two.principal.test")
@@ -161,7 +163,7 @@ func TestReserveFleetNodeNames_ReleaseFreesTheNames(t *testing.T) {
 	if err != nil {
 		t.Fatalf("reservation of node-one: %v", err)
 	}
-	if _, err := reserver.ReserveFleetNodeNames(ctx, reserveTestNode("node-two", "shared.fleet.test")); !errors.Is(err, ErrFleetNodeNameTaken) {
+	if _, err := reserver.ReserveFleetNodeNames(ctx, reserveTestNode("node-two", "shared.fleet.test")); !errors.Is(err, fleetregistry.ErrFleetNodeNameTaken) {
 		t.Fatalf("node-two while node-one holds the name: err = %v, want ErrFleetNodeNameTaken", err)
 	}
 
@@ -181,7 +183,7 @@ func TestReserveFleetNodeNames_ReleaseFreesTheNames(t *testing.T) {
 	if err := again(ctx); err != nil {
 		t.Fatalf("release of the re-reservation: %v", err)
 	}
-	if _, err := reserver.ReserveFleetNodeNames(ctx, reserveTestNode("node-three", "shared.fleet.test")); !errors.Is(err, ErrFleetNodeNameTaken) {
+	if _, err := reserver.ReserveFleetNodeNames(ctx, reserveTestNode("node-three", "shared.fleet.test")); !errors.Is(err, fleetregistry.ErrFleetNodeNameTaken) {
 		t.Fatalf("node-three after node-two re-reserved: err = %v, want ErrFleetNodeNameTaken", err)
 	}
 }

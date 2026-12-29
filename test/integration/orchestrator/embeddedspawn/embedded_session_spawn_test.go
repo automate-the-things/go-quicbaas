@@ -46,6 +46,7 @@ import (
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/server"
 	"github.com/jeremyhahn/go-quicbaas/pkg/testutil/netport"
@@ -244,13 +245,13 @@ func TestEmbeddedSessionSpawn_EmbeddedAgentIsRegistered(t *testing.T) {
 
 	ctx := orchestration.ContextWithTenant(context.Background(), qrdbsdk.SystemTenantID)
 
-	agents, err := agentSvc.ListFleetNodes(ctx, qrdbsdk.SystemTenantID, &orchestration.FleetNodeFilter{})
+	agents, err := agentSvc.ListFleetNodes(ctx, qrdbsdk.SystemTenantID, &fleetregistry.FleetNodeFilter{})
 	require.NoError(t, err)
 	require.NotNil(t, agents)
 
-	var embeddedFleetNode *orchestration.FleetNode
+	var embeddedFleetNode *fleetregistry.FleetNode
 	for _, a := range agents {
-		if a.Kind == orchestration.FleetNodeKindEmbedded {
+		if a.Kind == fleetregistry.FleetNodeKindEmbedded {
 			embeddedFleetNode = a
 			break
 		}

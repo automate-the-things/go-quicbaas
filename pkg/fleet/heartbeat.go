@@ -290,7 +290,7 @@ func (s *HTTPHeartbeatSender) buildEndpoint(nodeID string) (string, error) {
 // Every field the control plane reconciles a registration against travels here,
 // and a field the daemon holds but never sends is a fact the fleet does not
 // have: max_concurrent_jobs is summed into the fleet's worker-slot capacity
-// (orchestration.FleetNode.MaxConcurrentJobs), so it is the one most
+// (fleetregistry.FleetNode.MaxConcurrentJobs), so it is the one most
 // easily lost to a body that drifted from the struct.
 func heartbeatRequestBody(status HeartbeatStatus) string {
 	// Images travel only when the host listed them: an absent field is

@@ -18,6 +18,7 @@ import (
 	"encoding/json"
 	"testing"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/kvstore"
 )
 
@@ -240,9 +241,9 @@ func TestListAgentsPage_NarrowsOnServedBackendAndCountsThemAll(t *testing.T) {
 	registry := NewFleetRegistry(NewMemoryTaskKV())
 	svc.SetFleetRegistry(registry)
 	ctx := ContextWithTenant(context.Background(), "tenant-1")
-	agents := []*FleetNode{
-		{ID: "a1", TenantID: "tenant-1", Name: "one", Backend: "acp", Capabilities: []string{"claude", "codex"}, Status: FleetNodeStatusRunning},
-		{ID: "a2", TenantID: "tenant-1", Name: "two", Backend: "codex", Status: FleetNodeStatusOffline},
+	agents := []*fleetregistry.FleetNode{
+		{ID: "a1", TenantID: "tenant-1", Name: "one", Backend: "acp", Capabilities: []string{"claude", "codex"}, Status: fleetregistry.FleetNodeStatusRunning},
+		{ID: "a2", TenantID: "tenant-1", Name: "two", Backend: "codex", Status: fleetregistry.FleetNodeStatusOffline},
 	}
 	for _, agent := range agents {
 		if err := registry.RegisterFleetNode(ctx, agent); err != nil {
@@ -250,7 +251,7 @@ func TestListAgentsPage_NarrowsOnServedBackendAndCountsThemAll(t *testing.T) {
 		}
 	}
 
-	page, err := svc.ListFleetNodesPage(ctx, "tenant-1", &FleetNodeFilter{Backend: "codex"}, &Page{})
+	page, err := svc.ListFleetNodesPage(ctx, "tenant-1", &fleetregistry.FleetNodeFilter{Backend: "codex"}, &Page{})
 	if err != nil {
 		t.Fatalf("ListFleetNodesPage() error = %v, want nil", err)
 	}
@@ -265,7 +266,7 @@ func TestListAgentsPage_NarrowsOnServedBackendAndCountsThemAll(t *testing.T) {
 	}
 
 	offline, err := svc.ListFleetNodesPage(ctx, "tenant-1",
-		&FleetNodeFilter{Backend: "codex", Status: FleetNodeStatusOffline}, &Page{})
+		&fleetregistry.FleetNodeFilter{Backend: "codex", Status: fleetregistry.FleetNodeStatusOffline}, &Page{})
 	if err != nil {
 		t.Fatalf("ListFleetNodesPage() error = %v, want nil", err)
 	}

@@ -19,6 +19,7 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 )
 
@@ -381,8 +382,8 @@ func TestCreateTask_AutoSpawn_BindsJobToTaskAndProject(t *testing.T) {
 
 	taskStore := NewInMemoryTaskStore()
 	registry := NewInMemoryFleetRegistry()
-	if err := registry.RegisterFleetNode(context.Background(), &FleetNode{
-		ID: "agent-idle", TenantID: "tenant-1", Name: "worker", Host: "host", Backend: "ollama", NodeType: "worker", Status: FleetNodeStatusIdle,
+	if err := registry.RegisterFleetNode(context.Background(), &fleetregistry.FleetNode{
+		ID: "agent-idle", TenantID: "tenant-1", Name: "worker", Host: "host", Backend: "ollama", NodeType: "worker", Status: fleetregistry.FleetNodeStatusIdle,
 	}); err != nil {
 		t.Fatalf("register agent: %v", err)
 	}
@@ -581,8 +582,8 @@ func autoSpawnFixture(t *testing.T) (AgentService, *agentServiceImpl, ProjectSto
 	t.Helper()
 	taskStore := NewInMemoryTaskStore()
 	registry := NewInMemoryFleetRegistry()
-	if err := registry.RegisterFleetNode(context.Background(), &FleetNode{
-		ID: "agent-idle", TenantID: "tenant-1", Name: "worker", Host: "host", Backend: "ollama", NodeType: "worker", Status: FleetNodeStatusIdle,
+	if err := registry.RegisterFleetNode(context.Background(), &fleetregistry.FleetNode{
+		ID: "agent-idle", TenantID: "tenant-1", Name: "worker", Host: "host", Backend: "ollama", NodeType: "worker", Status: fleetregistry.FleetNodeStatusIdle,
 	}); err != nil {
 		t.Fatalf("register agent: %v", err)
 	}

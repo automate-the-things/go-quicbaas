@@ -30,9 +30,9 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/fleet/deploy"
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/internal/fleetnodecert"
-	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 	orchestratorSDK "github.com/jeremyhahn/go-quicbaas/sdk/go/client/orchestrator"
 )
@@ -616,7 +616,7 @@ func (s *fleetDeployService) reservedNodeCertNames(ctx context.Context, tenant, 
 				}
 				nodes = append(nodes, RegisteredFleetNodeName{
 					Host:     node.Host,
-					Identity: node.Metadata[orchestration.FleetNodePrincipalMetadataKey],
+					Identity: node.Metadata[fleetregistry.FleetNodePrincipalMetadataKey],
 				})
 			}
 			if resp.NextOffset <= req.Offset {

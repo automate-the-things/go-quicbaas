@@ -23,15 +23,16 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
 
 // registerOnlineAgent registers an agent so the auto-spawn matcher can find
 // it. The agent's status remains "registered" by default which counts as
 // online. Returns the registered agent.
-func registerOnlineAgent(t *testing.T, ctx context.Context, tenantID, name, backend string, capabilities []string) *orchestration.FleetNode {
+func registerOnlineAgent(t *testing.T, ctx context.Context, tenantID, name, backend string, capabilities []string) *fleetregistry.FleetNode {
 	t.Helper()
-	resp, err := testService.Agent().RegisterFleetNode(ctx, &orchestration.RegisterFleetNodeRequest{
+	resp, err := testService.Agent().RegisterFleetNode(ctx, &fleetregistry.RegisterFleetNodeRequest{
 		TenantID:     tenantID,
 		Name:         name,
 		Host:         "host-" + name,

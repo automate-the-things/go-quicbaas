@@ -22,6 +22,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/orchestrator"
 )
@@ -31,18 +32,18 @@ import (
 // own not-found sentinels for anything else.
 type fleetModelsService struct {
 	fleetMockAgentService
-	nodes  map[string]*orchestration.FleetNode
+	nodes  map[string]*fleetregistry.FleetNode
 	models map[string][]string
 
 	gotTenant   string
 	gotAffinity string
 }
 
-func (s *fleetModelsService) GetFleetNode(_ context.Context, tenantID, nodeID string) (*orchestration.FleetNode, error) {
+func (s *fleetModelsService) GetFleetNode(_ context.Context, tenantID, nodeID string) (*fleetregistry.FleetNode, error) {
 	s.gotTenant = tenantID
 	node, ok := s.nodes[nodeID]
 	if !ok {
-		return nil, fmt.Errorf("get %s: %w", nodeID, orchestration.ErrFleetNodeNotFound)
+		return nil, fmt.Errorf("get %s: %w", nodeID, fleetregistry.ErrFleetNodeNotFound)
 	}
 	return node, nil
 }
@@ -59,7 +60,7 @@ func (s *fleetModelsService) ListBackendModels(ctx context.Context, backendName 
 
 func newFleetModelsService() *fleetModelsService {
 	return &fleetModelsService{
-		nodes: map[string]*orchestration.FleetNode{
+		nodes: map[string]*fleetregistry.FleetNode{
 			"node-1": {
 				ID:           "node-1",
 				TenantID:     "t1",
@@ -68,7 +69,7 @@ func newFleetModelsService() *fleetModelsService {
 				Backend:      "claude",
 				Model:        "opus",
 				NodeType:     "agent",
-				Status:       orchestration.FleetNodeStatus("online"),
+				Status:       fleetregistry.FleetNodeStatus("online"),
 				Capabilities: []string{"codex"},
 				WorkDir:      "/srv/work",
 				LastSeen:     1700000002,

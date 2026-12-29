@@ -23,6 +23,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 )
 
@@ -2114,15 +2115,15 @@ func TestBackendDispatcher_SpawnSessionRoutesThroughResolver(t *testing.T) {
 	// remote backend when the names match. This mirrors the production
 	// wiring: the orchestrator inspects the FleetRegistry and routes
 	// daemon-kind entries through RemoteACPBackend.
-	reg := &FleetNode{
+	reg := &fleetregistry.FleetNode{
 		ID:       "agent-1",
 		TenantID: "tenant-a",
 		Backend:  "acp",
-		Kind:     FleetNodeKindDaemon,
+		Kind:     fleetregistry.FleetNodeKindDaemon,
 		Host:     "daemon:9091",
 	}
 	svcImpl.SetRemoteBackendResolver(func(ctx context.Context, name, projectID string) (AgentBackend, bool) {
-		if reg.Backend == name && reg.EffectiveKind() == FleetNodeKindDaemon {
+		if reg.Backend == name && reg.EffectiveKind() == fleetregistry.FleetNodeKindDaemon {
 			return remote, true
 		}
 		return nil, false

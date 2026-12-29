@@ -22,6 +22,7 @@ import (
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
 	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
@@ -42,9 +43,9 @@ func newFleetPlacementRegistry(t *testing.T) *ToolRegistry {
 	t.Helper()
 	ctx := context.Background()
 	registry := orchestration.NewInMemoryFleetRegistry()
-	for _, node := range []*orchestration.FleetNode{
-		{ID: "n1", TenantID: "acme", Name: "n1", Host: "h1", NodeType: "worker", Status: orchestration.FleetNodeStatusRunning},
-		{ID: "n2", TenantID: "acme", Name: "n2", Host: "h2", NodeType: "worker", Status: orchestration.FleetNodeStatusRunning},
+	for _, node := range []*fleetregistry.FleetNode{
+		{ID: "n1", TenantID: "acme", Name: "n1", Host: "h1", NodeType: "worker", Status: fleetregistry.FleetNodeStatusRunning},
+		{ID: "n2", TenantID: "acme", Name: "n2", Host: "h2", NodeType: "worker", Status: fleetregistry.FleetNodeStatusRunning},
 	} {
 		if err := registry.RegisterFleetNode(ctx, node); err != nil {
 			t.Fatalf("RegisterFleetNode: %v", err)

@@ -35,6 +35,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
 
@@ -49,24 +50,24 @@ func liveFleetPool(t *testing.T) *remoteBackendPool {
 	registry := orchestration.NewInMemoryFleetRegistry()
 	ctx := context.Background()
 
-	require.NoError(t, registry.RegisterFleetNode(ctx, &orchestration.FleetNode{
+	require.NoError(t, registry.RegisterFleetNode(ctx, &fleetregistry.FleetNode{
 		ID:           "agent-04-id",
 		TenantID:     servedBackendsTenant,
 		Name:         "agent-04",
 		Host:         "198.51.100.91:9091",
 		Backend:      "claude",
-		Kind:         orchestration.FleetNodeKindDaemon,
-		Status:       orchestration.FleetNodeStatusRunning,
+		Kind:         fleetregistry.FleetNodeKindDaemon,
+		Status:       fleetregistry.FleetNodeStatusRunning,
 		Capabilities: []string{"claude", "codex", "opencode"},
 	}))
-	require.NoError(t, registry.RegisterFleetNode(ctx, &orchestration.FleetNode{
+	require.NoError(t, registry.RegisterFleetNode(ctx, &fleetregistry.FleetNode{
 		ID:           "gpu-01-id",
 		TenantID:     servedBackendsTenant,
 		Name:         "gpu-01",
 		Host:         "198.51.100.92:9091",
 		Backend:      "ollama",
-		Kind:         orchestration.FleetNodeKindDaemon,
-		Status:       orchestration.FleetNodeStatusRunning,
+		Kind:         fleetregistry.FleetNodeKindDaemon,
+		Status:       fleetregistry.FleetNodeStatusRunning,
 		Capabilities: []string{"ollama", "gpu"},
 	}))
 

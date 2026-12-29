@@ -27,6 +27,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
@@ -70,7 +71,7 @@ func (b *countingLocalBackend) Type() string { return "codex" }
 func (b *countingLocalBackend) ToolGuidance() string { return "" }
 
 // requireUnusableNode asserts err is the typed refusal for reg.
-func requireUnusableNode(t *testing.T, err error, reg *orchestration.FleetNode) {
+func requireUnusableNode(t *testing.T, err error, reg *fleetregistry.FleetNode) {
 	t.Helper()
 	var unusable *orchestration.RemoteNodeUnusableError
 	if !errors.As(err, &unusable) {
@@ -203,9 +204,9 @@ func TestBackendFor_OlderSnapshotFindingTheNewerBindingCachedIsSuperseded(t *tes
 
 	const host = "10.0.0.18:9090"
 	regA := remoteDaemonReg("daemon-rekeyed-2", host, "claude")
-	regA.Metadata = map[string]string{orchestration.FleetNodePrincipalKeyMetadataKey: "key-a"}
+	regA.Metadata = map[string]string{fleetregistry.FleetNodePrincipalKeyMetadataKey: "key-a"}
 	regB := remoteDaemonReg("daemon-rekeyed-2", host, "claude")
-	regB.Metadata = map[string]string{orchestration.FleetNodePrincipalKeyMetadataKey: "key-b"}
+	regB.Metadata = map[string]string{fleetregistry.FleetNodePrincipalKeyMetadataKey: "key-b"}
 	pool := cachePool(regB)
 	current := remoteBackendOrFail(t, pool, regB, "claude")
 
@@ -235,10 +236,10 @@ func TestBackendFor_OlderSnapshotFindingTheNewerBindingCachedIsSuperseded(t *tes
 type disablingRegistry struct {
 	*strictMockRegistry
 	once sync.Once
-	next *orchestration.FleetNode
+	next *fleetregistry.FleetNode
 }
 
-func (r *disablingRegistry) GetFleetNode(ctx context.Context, tenantID, nodeID string) (*orchestration.FleetNode, error) {
+func (r *disablingRegistry) GetFleetNode(ctx context.Context, tenantID, nodeID string) (*fleetregistry.FleetNode, error) {
 	r.once.Do(func() {
 		for i, a := range r.agents {
 			if a.ID == r.next.ID {
@@ -259,8 +260,8 @@ func TestResolve_NodeDisabledWhileBindingIsNotDispatchedTo(t *testing.T) {
 	agent := seenAgo("agent-rekey", "vs07:9091", time.Second)
 	pool := balancingPool(map[string]int{}, agent)
 	disabled := *agent
-	disabled.Status = orchestration.FleetNodeStatusDisabled
-	disabled.Metadata = map[string]string{orchestration.FleetNodePrincipalKeyMetadataKey: "rekeyed"}
+	disabled.Status = fleetregistry.FleetNodeStatusDisabled
+	disabled.Metadata = map[string]string{fleetregistry.FleetNodePrincipalKeyMetadataKey: "rekeyed"}
 	reg := &disablingRegistry{strictMockRegistry: pool.registry.(*strictMockRegistry), next: &disabled}
 	pool.registry = reg
 

@@ -21,6 +21,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 )
 
@@ -186,7 +187,7 @@ func TestAgentRegistry_RegisterAgent_LandsInRecordTenant(t *testing.T) {
 
 	// Registration exactly as the public register route makes it: a context
 	// that names no tenant, and a record that names its own.
-	require.NoError(t, registry.RegisterFleetNode(context.Background(), &FleetNode{
+	require.NoError(t, registry.RegisterFleetNode(context.Background(), &fleetregistry.FleetNode{
 		ID:       "agent-automatethethings-agent-agent-04",
 		TenantID: "automatethethings",
 		Name:     "agent-automatethethings-agent-agent-04",
@@ -202,14 +203,14 @@ func TestAgentRegistry_RegisterAgent_LandsInRecordTenant(t *testing.T) {
 	require.NotNil(t, agent)
 	assert.Equal(t, "automatethethings", agent.TenantID)
 
-	agents, err := registry.ListFleetNodes(tenantCtx, "automatethethings", &FleetNodeFilter{})
+	agents, err := registry.ListFleetNodes(tenantCtx, "automatethethings", &fleetregistry.FleetNodeFilter{})
 	require.NoError(t, err)
 	require.Len(t, agents, 1, "the tenant's agent listing must contain the registered agent")
 
 	// And it landed in that tenant's namespace ONLY: a system-tenant listing
 	// must not see it, which is the second half of the live observation.
 	systemCtx := ContextWithTenant(context.Background(), "system")
-	systemAgents, err := registry.ListFleetNodes(systemCtx, "system", &FleetNodeFilter{})
+	systemAgents, err := registry.ListFleetNodes(systemCtx, "system", &fleetregistry.FleetNodeFilter{})
 	require.NoError(t, err)
 	assert.Empty(t, systemAgents, "a tenant's agent must not appear in the system tenant")
 
@@ -225,7 +226,7 @@ func TestAgentRegistry_Heartbeat_AfterPublicRouteRegistration(t *testing.T) {
 	t.Parallel()
 
 	registry := NewFleetRegistry(newTenantRoutingKV())
-	require.NoError(t, registry.RegisterFleetNode(context.Background(), &FleetNode{
+	require.NoError(t, registry.RegisterFleetNode(context.Background(), &fleetregistry.FleetNode{
 		ID:       "agent-acme-runner",
 		TenantID: "acme",
 		Name:     "agent-acme-runner",
@@ -238,7 +239,7 @@ func TestAgentRegistry_Heartbeat_AfterPublicRouteRegistration(t *testing.T) {
 
 	agent, err := registry.GetFleetNode(tenantCtx, "acme", "agent-acme-runner")
 	require.NoError(t, err)
-	assert.Equal(t, FleetNodeStatusRunning, agent.Status)
+	assert.Equal(t, fleetregistry.FleetNodeStatusRunning, agent.Status)
 }
 
 // TestAgentRegistry_TenantScoping_NeverRedirectsAnAdmittedCaller proves the
@@ -255,7 +256,7 @@ func TestAgentRegistry_TenantScoping_NeverRedirectsAnAdmittedCaller(t *testing.T
 	// A caller admitted as tenant "acme" registers a record that names
 	// "other". The write stays in the caller's namespace.
 	callerCtx := ContextWithTenant(context.Background(), "acme")
-	require.NoError(t, registry.RegisterFleetNode(callerCtx, &FleetNode{
+	require.NoError(t, registry.RegisterFleetNode(callerCtx, &fleetregistry.FleetNode{
 		ID:       "agent-x",
 		TenantID: "other",
 		Name:     "agent-x",
@@ -275,13 +276,13 @@ func TestAgentRegistry_TenantScoping_SystemTenantUnchanged(t *testing.T) {
 	kv := newTenantRoutingKV()
 	registry := NewFleetRegistry(kv)
 
-	require.NoError(t, registry.RegisterFleetNode(context.Background(), &FleetNode{
+	require.NoError(t, registry.RegisterFleetNode(context.Background(), &fleetregistry.FleetNode{
 		ID:       "embedded-fleet-node",
 		TenantID: "system",
 		Name:     "embedded-fleet-node",
 	}))
 
-	agents, err := registry.ListFleetNodes(context.Background(), "system", &FleetNodeFilter{})
+	agents, err := registry.ListFleetNodes(context.Background(), "system", &fleetregistry.FleetNodeFilter{})
 	require.NoError(t, err)
 	assert.Len(t, agents, 1)
 	assert.Equal(t, []string{"system"}, kv.namespaces())
@@ -295,7 +296,7 @@ func TestAgentRegistry_DispatchSeesARegisteredAgent(t *testing.T) {
 	t.Parallel()
 
 	registry := NewFleetRegistry(newTenantRoutingKV())
-	require.NoError(t, registry.RegisterFleetNode(context.Background(), &FleetNode{
+	require.NoError(t, registry.RegisterFleetNode(context.Background(), &fleetregistry.FleetNode{
 		ID:       "agent-automatethethings-agent-agent-04",
 		TenantID: "automatethethings",
 		Name:     "agent-automatethethings-agent-agent-04",
@@ -306,7 +307,7 @@ func TestAgentRegistry_DispatchSeesARegisteredAgent(t *testing.T) {
 
 	// The dispatcher's own call shape: a background context, the task's tenant
 	// as the parameter.
-	agents, err := registry.ListFleetNodes(context.Background(), "automatethethings", &FleetNodeFilter{})
+	agents, err := registry.ListFleetNodes(context.Background(), "automatethethings", &fleetregistry.FleetNodeFilter{})
 	require.NoError(t, err)
 	require.Len(t, agents, 1, "dispatch cannot route work to an agent it cannot list")
 	assert.Equal(t, "acp", agents[0].Backend)

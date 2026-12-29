@@ -18,6 +18,8 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 )
 
 // The fleet shapes these tests use are the ones the burn-in produced
@@ -28,30 +30,30 @@ import (
 //     codex and opencode; the registrar records the first as the primary.
 //   - gpuDaemonShape: a daemon started with --backends ollama on a GPU host. It
 //     serves ollama and advertises the gpu trait beside it.
-func acpDaemonShape(tenantID string) *FleetNode {
-	return &FleetNode{
+func acpDaemonShape(tenantID string) *fleetregistry.FleetNode {
+	return &fleetregistry.FleetNode{
 		ID:           "agent-04",
 		TenantID:     tenantID,
 		Name:         "agent-04",
 		Host:         "198.51.100.91:9091",
 		Backend:      "claude",
 		NodeType:     "agent-runtime",
-		Kind:         FleetNodeKindDaemon,
-		Status:       FleetNodeStatusRunning,
+		Kind:         fleetregistry.FleetNodeKindDaemon,
+		Status:       fleetregistry.FleetNodeStatusRunning,
 		Capabilities: []string{"claude", "codex", "opencode"},
 	}
 }
 
-func gpuDaemonShape(tenantID string) *FleetNode {
-	return &FleetNode{
+func gpuDaemonShape(tenantID string) *fleetregistry.FleetNode {
+	return &fleetregistry.FleetNode{
 		ID:           "gpu-01",
 		TenantID:     tenantID,
 		Name:         "gpu-01",
 		Host:         "198.51.100.92:9091",
 		Backend:      "ollama",
 		NodeType:     "agent-runtime",
-		Kind:         FleetNodeKindDaemon,
-		Status:       FleetNodeStatusRunning,
+		Kind:         fleetregistry.FleetNodeKindDaemon,
+		Status:       fleetregistry.FleetNodeStatusRunning,
 		Capabilities: []string{"ollama", "gpu"},
 	}
 }
@@ -62,7 +64,7 @@ func TestAgentServesBackend(t *testing.T) {
 	t.Parallel()
 
 	tests := map[string]struct {
-		agent   *FleetNode
+		agent   *fleetregistry.FleetNode
 		backend string
 		want    bool
 	}{
@@ -75,17 +77,17 @@ func TestAgentServesBackend(t *testing.T) {
 		"unserved backend":                {gpuDaemonShape("t"), "claude", false},
 		"empty name matches nothing":      {acpDaemonShape("t"), "", false},
 		"no capabilities at all": {
-			&FleetNode{Backend: "ollama"}, "ollama", true,
+			&fleetregistry.FleetNode{Backend: "ollama"}, "ollama", true,
 		},
 		"no capabilities, wrong primary": {
-			&FleetNode{Backend: "ollama"}, "codex", false,
+			&fleetregistry.FleetNode{Backend: "ollama"}, "codex", false,
 		},
 	}
 
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			require.Equal(t, tc.want, FleetNodeServesBackend(tc.agent, tc.backend))
+			require.Equal(t, tc.want, fleetregistry.FleetNodeServesBackend(tc.agent, tc.backend))
 		})
 	}
 }
@@ -121,7 +123,7 @@ func TestListAgents_BackendFilterMatchesServedList(t *testing.T) {
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			got, err := registry.ListFleetNodes(ctx, tenantID, &FleetNodeFilter{Backend: tc.backend})
+			got, err := registry.ListFleetNodes(ctx, tenantID, &fleetregistry.FleetNodeFilter{Backend: tc.backend})
 			require.NoError(t, err)
 
 			ids := make([]string, 0, len(got))
@@ -146,14 +148,14 @@ func TestListAgents_BackendFilterCombinesWithOtherCriteria(t *testing.T) {
 	offline := acpDaemonShape(tenantID)
 	offline.ID = "agent-05"
 	offline.Host = "198.51.100.93:9091"
-	offline.Status = FleetNodeStatusOffline
+	offline.Status = fleetregistry.FleetNodeStatusOffline
 
 	require.NoError(t, registry.RegisterFleetNode(ctx, acpDaemonShape(tenantID)))
 	require.NoError(t, registry.RegisterFleetNode(ctx, offline))
 
 	t.Run("host narrows a served backend", func(t *testing.T) {
 		t.Parallel()
-		got, err := registry.ListFleetNodes(ctx, tenantID, &FleetNodeFilter{
+		got, err := registry.ListFleetNodes(ctx, tenantID, &fleetregistry.FleetNodeFilter{
 			Backend: "codex",
 			Host:    "198.51.100.93:9091",
 		})
@@ -164,9 +166,9 @@ func TestListAgents_BackendFilterCombinesWithOtherCriteria(t *testing.T) {
 
 	t.Run("status narrows a served backend", func(t *testing.T) {
 		t.Parallel()
-		got, err := registry.ListFleetNodes(ctx, tenantID, &FleetNodeFilter{
+		got, err := registry.ListFleetNodes(ctx, tenantID, &fleetregistry.FleetNodeFilter{
 			Backend: "codex",
-			Status:  FleetNodeStatusRunning,
+			Status:  fleetregistry.FleetNodeStatusRunning,
 		})
 		require.NoError(t, err)
 		require.Len(t, got, 1)
@@ -175,7 +177,7 @@ func TestListAgents_BackendFilterCombinesWithOtherCriteria(t *testing.T) {
 
 	t.Run("host that serves no such backend stays empty", func(t *testing.T) {
 		t.Parallel()
-		got, err := registry.ListFleetNodes(ctx, tenantID, &FleetNodeFilter{
+		got, err := registry.ListFleetNodes(ctx, tenantID, &fleetregistry.FleetNodeFilter{
 			Backend: "ollama",
 			Host:    "198.51.100.93:9091",
 		})
@@ -191,7 +193,7 @@ func TestMatchAgentForTask_ServedBackends(t *testing.T) {
 	t.Parallel()
 
 	const tenantID = "automatethethings"
-	fleet := []*FleetNode{acpDaemonShape(tenantID), gpuDaemonShape(tenantID)}
+	fleet := []*fleetregistry.FleetNode{acpDaemonShape(tenantID), gpuDaemonShape(tenantID)}
 	loop := NewControlLoop(nil, nil)
 
 	tests := map[string]struct {
@@ -240,7 +242,7 @@ func TestMatchAgentForTask_GpuRoutingExcludesTheAcpDaemon(t *testing.T) {
 	t.Parallel()
 
 	const tenantID = "automatethethings"
-	fleet := []*FleetNode{acpDaemonShape(tenantID), gpuDaemonShape(tenantID)}
+	fleet := []*fleetregistry.FleetNode{acpDaemonShape(tenantID), gpuDaemonShape(tenantID)}
 	loop := NewControlLoop(nil, nil)
 
 	agentID, _, err := loop.matchFleetNodeForTask(&WorkItem{

@@ -16,6 +16,8 @@ package orchestration
 import (
 	"context"
 	"testing"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 )
 
 // newProvenanceRun is a run with nothing wired but a config: the stage history
@@ -127,7 +129,7 @@ func TestJobRunRecordAgentIgnoresAnEmptyID(t *testing.T) {
 func TestSpawnAgentIDReadsABackendBoundToAFleetAgent(t *testing.T) {
 	t.Parallel()
 
-	backend := &RemoteACPBackend{registration: &FleetNode{ID: "agent-7", Host: "node-a"}}
+	backend := &RemoteACPBackend{registration: &fleetregistry.FleetNode{ID: "agent-7", Host: "node-a"}}
 	if got := spawnAgentID(backend); got != "agent-7" {
 		t.Errorf("spawnAgentID = %q, want agent-7", got)
 	}

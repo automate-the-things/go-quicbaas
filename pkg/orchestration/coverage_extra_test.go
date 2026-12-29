@@ -21,6 +21,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/kvstore"
 )
@@ -770,23 +771,23 @@ func TestAgentRegistry_CorruptRecord(t *testing.T) {
 
 	cases := []struct {
 		name   string
-		invoke func(context.Context, FleetRegistry) error
+		invoke func(context.Context, fleetregistry.FleetRegistry) error
 	}{
 		{
 			name: "UpdateFleetNode",
-			invoke: func(ctx context.Context, reg FleetRegistry) error {
-				return reg.UpdateFleetNode(ctx, &FleetNode{ID: agentID, TenantID: tenantID})
+			invoke: func(ctx context.Context, reg fleetregistry.FleetRegistry) error {
+				return reg.UpdateFleetNode(ctx, &fleetregistry.FleetNode{ID: agentID, TenantID: tenantID})
 			},
 		},
 		{
 			name: "RemoveFleetNode",
-			invoke: func(ctx context.Context, reg FleetRegistry) error {
+			invoke: func(ctx context.Context, reg fleetregistry.FleetRegistry) error {
 				return reg.RemoveFleetNode(ctx, tenantID, agentID)
 			},
 		},
 		{
 			name: "Heartbeat",
-			invoke: func(ctx context.Context, reg FleetRegistry) error {
+			invoke: func(ctx context.Context, reg fleetregistry.FleetRegistry) error {
 				return reg.Heartbeat(ctx, tenantID, agentID, nil)
 			},
 		},
@@ -798,8 +799,8 @@ func TestAgentRegistry_CorruptRecord(t *testing.T) {
 			seedCorruptAgent(t, kv, tenantID, agentID)
 
 			err := tc.invoke(context.Background(), NewFleetRegistry(kv))
-			var re *FleetRegistryError
-			if !errors.As(err, &re) || !errors.Is(re, ErrFleetRegistryMarshal) {
+			var re *fleetregistry.FleetRegistryError
+			if !errors.As(err, &re) || !errors.Is(re, fleetregistry.ErrFleetRegistryMarshal) {
 				t.Fatalf("want FleetRegistryError(marshal), got %T: %v", err, err)
 			}
 		})

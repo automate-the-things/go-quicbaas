@@ -68,7 +68,7 @@ type FleetHeartbeatReport struct {
 // reported nothing at all. An empty served list is carried through rather
 // than dropped, because refusing it is the point: the registry decides that,
 // not the decoder.
-func (r *FleetHeartbeatReport) Observation() *FleetNodeObservation {
+func (r *FleetHeartbeatReport) Observation() *fleetregistry.FleetNodeObservation {
 	if r == nil || r.Backends == nil {
 		return nil
 	}
@@ -77,7 +77,7 @@ func (r *FleetHeartbeatReport) Observation() *FleetNodeObservation {
 	// (FleetNodeObservation.Validate), so a report carrying a capacity and no
 	// backends key would be rejected rather than reconciled — and there is
 	// no such report: pkg/fleet writes every field in one payload.
-	observation := &FleetNodeObservation{
+	observation := &fleetregistry.FleetNodeObservation{
 		Backends:          append([]string{}, (*r.Backends)...),
 		MaxConcurrentJobs: r.MaxConcurrentJobs,
 		Devices:           r.Devices,
@@ -102,7 +102,7 @@ func (r *FleetHeartbeatReport) Observation() *FleetNodeObservation {
 
 // ParseFleetHeartbeatReport decodes a FleetHeartbeatReport's JSON into the
 // observation it carries. Empty input is a bare heartbeat and returns nil.
-func ParseFleetHeartbeatReport(data []byte) (*FleetNodeObservation, error) {
+func ParseFleetHeartbeatReport(data []byte) (*fleetregistry.FleetNodeObservation, error) {
 	if len(data) == 0 {
 		return nil, nil
 	}
@@ -117,7 +117,7 @@ func ParseFleetHeartbeatReport(data []byte) (*FleetNodeObservation, error) {
 // FleetHeartbeatReport — an MCP tool's decoded arguments, or an SDK
 // observation — through the same path a REST body takes. Nil is a bare
 // heartbeat and returns nil.
-func DecodeFleetHeartbeatReport(report interface{}) (*FleetNodeObservation, error) {
+func DecodeFleetHeartbeatReport(report interface{}) (*fleetregistry.FleetNodeObservation, error) {
 	if report == nil {
 		return nil, nil
 	}

@@ -10,6 +10,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 )
 
 // listOnlyPlacementStore answers ListPlacements; any other call panics.
@@ -202,7 +204,7 @@ func TestPlacementSweep_ListErrorFailsTheSweep(t *testing.T) {
 func realSweep(t *testing.T, drift PlacementDriftSource, specs ...string) (*PlacementSweep, *fakeRelocator) {
 	t.Helper()
 	now := time.Now()
-	registry := &staticFleetRegistry{byTenant: map[string][]*FleetNode{
+	registry := &staticFleetRegistry{byTenant: map[string][]*fleetregistry.FleetNode{
 		actuationTenant: {admissionNode(actuationTenant, "n1", "host-b", 4, now)},
 	}}
 	admission := newTestPlacementAdmission(t, registry, staticLoad{}, now)

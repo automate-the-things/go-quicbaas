@@ -19,6 +19,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 )
 
 // =============================================================================
@@ -697,7 +699,7 @@ func (s *agentServiceImpl) concludeJobSessions(tenantID, jobID string) {
 // A session with no pin ran here, and this node's own restarts are the startup
 // path's business rather than this one's.
 func (s *agentServiceImpl) ConcludeSessionsForFleetNode(
-	ctx context.Context, tenantID string, agent *FleetNode, evidence string) (SessionReconcileReport, error) {
+	ctx context.Context, tenantID string, agent *fleetregistry.FleetNode, evidence string) (SessionReconcileReport, error) {
 	var report SessionReconcileReport
 	if agent == nil {
 		return report, &AgentServiceError{
@@ -730,7 +732,7 @@ func (s *agentServiceImpl) ConcludeSessionsForFleetNode(
 // agent. Both identifiers are accepted because both are what a spawn may have
 // resolved the host to: the operator names an agent by Name, the dispatcher
 // resolves it to Host.
-func sessionPinnedToAgent(record *SessionRecord, agent *FleetNode) bool {
+func sessionPinnedToAgent(record *SessionRecord, agent *fleetregistry.FleetNode) bool {
 	if record.HostAffinity == "" {
 		return false
 	}
@@ -979,7 +981,7 @@ func (s *agentServiceImpl) sessionHostAbsent(
 		if !sessionPinnedToAgent(record, agent) {
 			continue
 		}
-		if agent.Status == FleetNodeStatusOffline {
+		if agent.Status == fleetregistry.FleetNodeStatusOffline {
 			continue
 		}
 		if requireRecentHeartbeat && agent.LastSeen > 0 && now.Sub(time.Unix(0, agent.LastSeen)) > timeout {
@@ -1092,7 +1094,7 @@ func (s *agentServiceImpl) logSessionSweep(report SessionReconcileReport) {
 // paths, which have nowhere to return a report to and must not fail an
 // operator's request because a session record would not close.
 func (s *agentServiceImpl) concludeAgentSessions(
-	ctx context.Context, tenantID string, agent *FleetNode, evidence string) {
+	ctx context.Context, tenantID string, agent *fleetregistry.FleetNode, evidence string) {
 	if s.store == nil || agent == nil {
 		return
 	}

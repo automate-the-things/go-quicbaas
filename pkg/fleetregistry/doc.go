@@ -14,5 +14,6 @@
 // Package fleetregistry holds the fleet node types that core and the agent base
 // share: the host and device samples a node reports on its heartbeat, the signing
 // traits it advertises, its reachability, and the error for an inventory record
-// that cannot be trusted. It imports neither.
+// that cannot be trusted; and the fleet node record, its filter, the registry
+// interface, its inputs and its typed errors. It imports neither.
 package fleetregistry

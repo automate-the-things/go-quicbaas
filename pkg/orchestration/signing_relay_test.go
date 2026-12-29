@@ -106,13 +106,13 @@ func (a *recordingRelayAuditor) RecordSigningRelaySign(_ context.Context, event 
 // neither is left to refuse the mount.
 func TestRelaySigningFor_RelaysOnlyWhereTheSocketCannotBeMounted(t *testing.T) {
 	trait := fleetregistry.SigningAgentTrait("0123456789abcdef0123456789abcdef")
-	embedded := &FleetNode{Kind: FleetNodeKindEmbedded, Capabilities: []string{fleetregistry.FleetNodeTraitSigningRelay}}
-	colocated := &FleetNode{Kind: FleetNodeKindDaemon, Capabilities: []string{trait, fleetregistry.FleetNodeTraitSigningRelay}}
-	remote := &FleetNode{Kind: FleetNodeKindDaemon, Capabilities: []string{fleetregistry.FleetNodeTraitSigningRelay}}
-	neither := &FleetNode{Kind: FleetNodeKindDaemon}
+	embedded := &fleetregistry.FleetNode{Kind: fleetregistry.FleetNodeKindEmbedded, Capabilities: []string{fleetregistry.FleetNodeTraitSigningRelay}}
+	colocated := &fleetregistry.FleetNode{Kind: fleetregistry.FleetNodeKindDaemon, Capabilities: []string{trait, fleetregistry.FleetNodeTraitSigningRelay}}
+	remote := &fleetregistry.FleetNode{Kind: fleetregistry.FleetNodeKindDaemon, Capabilities: []string{fleetregistry.FleetNodeTraitSigningRelay}}
+	neither := &fleetregistry.FleetNode{Kind: fleetregistry.FleetNodeKindDaemon}
 
 	for name, tc := range map[string]struct {
-		reg   *FleetNode
+		reg   *fleetregistry.FleetNode
 		trait string
 		want  bool
 	}{

@@ -205,7 +205,7 @@ func (a *FleetAdmission) MeasuredRoom(sample *fleetregistry.HostMetrics) int {
 // job already holding a slot there, such as the job's reviewer pinned to its
 // lead's host. The job's slot was counted when it was admitted, so only the
 // health gate applies: a node unhealthy, unmeasured or stale takes nothing.
-func (a *FleetAdmission) AdmitContinuation(node *FleetNode, now time.Time) *FleetNodeRefusal {
+func (a *FleetAdmission) AdmitContinuation(node *fleetregistry.FleetNode, now time.Time) *FleetNodeRefusal {
 	verdict := a.judge.Judge(node, now)
 	if verdict.Healthy {
 		return nil
@@ -221,7 +221,7 @@ func (a *FleetAdmission) AdmitContinuation(node *FleetNode, now time.Time) *Flee
 	return refusal
 }
 
-func (a *FleetAdmission) Admit(node *FleetNode, load FleetNodeLoad, now time.Time) *FleetNodeRefusal {
+func (a *FleetAdmission) Admit(node *fleetregistry.FleetNode, load FleetNodeLoad, now time.Time) *FleetNodeRefusal {
 	if refusal := a.AdmitContinuation(node, now); refusal != nil {
 		return refusal
 	}
@@ -263,7 +263,7 @@ func (a *FleetAdmission) Admit(node *FleetNode, load FleetNodeLoad, now time.Tim
 // It returns false, nil when fewer than minimumJobs jobs were measured: a
 // quiet fleet is not a fault. A measurement of zero cost is refused, since
 // adopting it would divide every node's room by nothing.
-func (a *FleetAdmission) Recalibrate(nodes []*FleetNode, loadByHost map[string]FleetNodeLoad, minimumJobs int, now time.Time) (bool, error) {
+func (a *FleetAdmission) Recalibrate(nodes []*fleetregistry.FleetNode, loadByHost map[string]FleetNodeLoad, minimumJobs int, now time.Time) (bool, error) {
 	if minimumJobs < 1 {
 		return false, &FleetJobProfileError{
 			Field:   "minimum_jobs",

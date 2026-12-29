@@ -102,7 +102,7 @@ enrollment handler:
 4. publishes the node into the registry so the dispatcher can use it at once.
    The registry refuses a node whose certificate names the control plane or
    a name another registered node of the tenant holds (409
-   `agent_name_conflict`, `orchestration.ErrFleetNodeNameTaken`), since the
+   `agent_name_conflict`, `fleetregistry.ErrFleetNodeNameTaken`), since the
    node link verifies a dialed node by name; the same node enrolling again
    keeps its own names.
 

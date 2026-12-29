@@ -29,6 +29,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 	"github.com/jeremyhahn/go-quicbaas/pkg/testutil"
@@ -59,7 +60,7 @@ type mockAgentService struct {
 	// listAgents, listWorkflows and listSessions back the fleet, workflow
 	// and session listings the same way listJobs backs the job listing, so
 	// a paging test has records to page through.
-	listAgents    []*orchestration.FleetNode
+	listAgents    []*fleetregistry.FleetNode
 	listAgentsErr error
 	listWorkflows []*orchestration.WorkflowDefinition
 	listSessions  []*orchestration.SessionInfo
@@ -71,7 +72,7 @@ type mockAgentService struct {
 	registerProjectFunc  func(ctx context.Context, req *orchestration.RegisterProjectRequest) (*orchestration.RegisterProjectResponse, error)
 	listProjectsFunc     func(ctx context.Context, req *orchestration.ListProjectsRequest) (*orchestration.ListProjectsResponse, error)
 	spawnSessionFunc     func(ctx context.Context, req *orchestration.SpawnSessionRequest) (*orchestration.SpawnSessionResponse, error)
-	agentHeartbeatFunc   func(ctx context.Context, tenantID, agentID string, observed *orchestration.FleetNodeObservation) error
+	agentHeartbeatFunc   func(ctx context.Context, tenantID, agentID string, observed *fleetregistry.FleetNodeObservation) error
 	promptSessionFunc    func(ctx context.Context, req *orchestration.PromptSessionRequest) (*orchestration.PromptSessionResponse, error)
 	promptAsyncFunc      func(ctx context.Context, req *orchestration.PromptSessionRequest) (*orchestration.PromptTurnAck, error)
 	sessionStatusFunc    func(ctx context.Context, req *orchestration.SessionStatusRequest) (*orchestration.SessionStatusResponse, error)
@@ -307,22 +308,22 @@ func (m *mockAgentService) CompleteTask(ctx context.Context, tenantID, taskID st
 	return nil
 }
 
-func (m *mockAgentService) FleetNodeHeartbeat(ctx context.Context, tenantID, agentID string, observed *orchestration.FleetNodeObservation) error {
+func (m *mockAgentService) FleetNodeHeartbeat(ctx context.Context, tenantID, agentID string, observed *fleetregistry.FleetNodeObservation) error {
 	if m.agentHeartbeatFunc != nil {
 		return m.agentHeartbeatFunc(ctx, tenantID, agentID, observed)
 	}
 	return nil
 }
 
-func (m *mockAgentService) RegisterFleetNode(ctx context.Context, req *orchestration.RegisterFleetNodeRequest) (*orchestration.RegisterFleetNodeResponse, error) {
+func (m *mockAgentService) RegisterFleetNode(ctx context.Context, req *fleetregistry.RegisterFleetNodeRequest) (*fleetregistry.RegisterFleetNodeResponse, error) {
 	return nil, nil
 }
 
-func (m *mockAgentService) GetFleetNode(ctx context.Context, tenantID, agentID string) (*orchestration.FleetNode, error) {
+func (m *mockAgentService) GetFleetNode(ctx context.Context, tenantID, agentID string) (*fleetregistry.FleetNode, error) {
 	return nil, nil
 }
 
-func (m *mockAgentService) ListFleetNodes(_ context.Context, _ string, _ *orchestration.FleetNodeFilter) ([]*orchestration.FleetNode, error) {
+func (m *mockAgentService) ListFleetNodes(_ context.Context, _ string, _ *fleetregistry.FleetNodeFilter) ([]*fleetregistry.FleetNode, error) {
 	if m.listAgentsErr != nil {
 		return nil, m.listAgentsErr
 	}
@@ -1817,7 +1818,7 @@ func (m *mockAgentService) ListTasksPage(ctx context.Context, tenantID string, f
 		orchestration.TaskFacetSpec(), filter.MatchesFacets)
 }
 
-func (m *mockAgentService) ListFleetNodesPage(ctx context.Context, tenantID string, filter *orchestration.FleetNodeFilter, page *orchestration.Page) (*orchestration.PageResult[*orchestration.FleetNode], error) {
+func (m *mockAgentService) ListFleetNodesPage(ctx context.Context, tenantID string, filter *fleetregistry.FleetNodeFilter, page *orchestration.Page) (*orchestration.PageResult[*fleetregistry.FleetNode], error) {
 	agents, err := m.ListFleetNodes(ctx, tenantID, filter.FacetBase())
 	if err != nil {
 		return nil, err

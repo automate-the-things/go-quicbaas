@@ -214,7 +214,7 @@ func (s *Server) buildRESTServer() (*restapi.Server, error) {
 
 	// Wire the agent registrar so the mTLS register handler can
 	// publish freshly-registered daemons into the fleet registry.
-	// The adapter forwards to the same orchestration.FleetRegistry
+	// The adapter forwards to the same fleetregistry.FleetRegistry
 	// the dispatcher consults for routing.
 	if s.fleetRegistry != nil {
 		registrar := newFleetRegistrarAdapter(s.fleetRegistry)

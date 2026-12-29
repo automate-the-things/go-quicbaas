@@ -26,6 +26,7 @@ import (
 
 	api "github.com/jeremyhahn/go-quicbaas/pkg/api"
 	qberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
@@ -239,11 +240,11 @@ type mockAgentService struct {
 	// tool built, before the service splits off the counted half: a tool that
 	// dropped a counted narrowing would look identical in listJobsFilter.
 	listJobsPageFilter       *orchestration.JobFilter
-	listFleetNodesPageFilter *orchestration.FleetNodeFilter
+	listFleetNodesPageFilter *fleetregistry.FleetNodeFilter
 
 	// listAgents backs the fleet listing the way listJobs backs the job one;
 	// listAgentsErr, when set, is the error the listing refuses with instead.
-	listAgents    []*orchestration.FleetNode
+	listAgents    []*fleetregistry.FleetNode
 	listAgentsErr error
 
 	blockTaskFn       func(ctx context.Context, tenantID, taskID string, kind orchestration.TaskBlockKind, reason string) error
@@ -401,26 +402,26 @@ func (m *mockAgentService) DeleteTask(ctx context.Context, tenantID, taskID stri
 
 func (m *mockAgentService) SetTenantGuard(guard *orchestration.TenantGuard) {}
 
-func (m *mockAgentService) FleetNodeHeartbeat(ctx context.Context, tenantID, agentID string, _ *orchestration.FleetNodeObservation) error {
+func (m *mockAgentService) FleetNodeHeartbeat(ctx context.Context, tenantID, agentID string, _ *fleetregistry.FleetNodeObservation) error {
 	return nil
 }
 
-func (m *mockAgentService) RegisterFleetNode(ctx context.Context, req *orchestration.RegisterFleetNodeRequest) (*orchestration.RegisterFleetNodeResponse, error) {
+func (m *mockAgentService) RegisterFleetNode(ctx context.Context, req *fleetregistry.RegisterFleetNodeRequest) (*fleetregistry.RegisterFleetNodeResponse, error) {
 	return nil, nil
 }
 
-func (m *mockAgentService) GetFleetNode(ctx context.Context, tenantID, agentID string) (*orchestration.FleetNode, error) {
+func (m *mockAgentService) GetFleetNode(ctx context.Context, tenantID, agentID string) (*fleetregistry.FleetNode, error) {
 	return nil, nil
 }
 
 // ListFleetNodes answers the canned fleet, narrowed by the REAL filter rather
 // than handed back whole: a tool that drops the caller's narrowing must fail
 // the test, and the narrowing that decides is the shipped one.
-func (m *mockAgentService) ListFleetNodes(ctx context.Context, tenantID string, filter *orchestration.FleetNodeFilter) ([]*orchestration.FleetNode, error) {
+func (m *mockAgentService) ListFleetNodes(ctx context.Context, tenantID string, filter *fleetregistry.FleetNodeFilter) ([]*fleetregistry.FleetNode, error) {
 	if m.listAgentsErr != nil {
 		return nil, m.listAgentsErr
 	}
-	matched := make([]*orchestration.FleetNode, 0, len(m.listAgents))
+	matched := make([]*fleetregistry.FleetNode, 0, len(m.listAgents))
 	for _, agent := range m.listAgents {
 		if filter.Matches(agent) {
 			matched = append(matched, agent)
@@ -572,7 +573,7 @@ func (m *mockAgentService) ListTasksPage(ctx context.Context, tenantID string, f
 		orchestration.TaskFacetSpec(), filter.MatchesFacets)
 }
 
-func (m *mockAgentService) ListFleetNodesPage(ctx context.Context, tenantID string, filter *orchestration.FleetNodeFilter, page *orchestration.Page) (*orchestration.PageResult[*orchestration.FleetNode], error) {
+func (m *mockAgentService) ListFleetNodesPage(ctx context.Context, tenantID string, filter *fleetregistry.FleetNodeFilter, page *orchestration.Page) (*orchestration.PageResult[*fleetregistry.FleetNode], error) {
 	m.listFleetNodesPageFilter = filter
 	agents, err := m.ListFleetNodes(ctx, tenantID, filter.FacetBase())
 	if err != nil {

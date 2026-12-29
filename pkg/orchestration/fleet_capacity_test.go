@@ -21,6 +21,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 )
 
 // fleetClock is the fixed instant every capacity measurement in this file is
@@ -32,11 +34,11 @@ var fleetClock = time.Date(2026, 9, 12, 12, 0, 0, 0, time.UTC)
 // undecidable case: a registry that cannot be read has not reported an empty
 // fleet.
 type erroringFleetRegistry struct {
-	FleetRegistry
+	fleetregistry.FleetRegistry
 	err error
 }
 
-func (r *erroringFleetRegistry) ListFleetNodes(context.Context, string, *FleetNodeFilter) ([]*FleetNode, error) {
+func (r *erroringFleetRegistry) ListFleetNodes(context.Context, string, *fleetregistry.FleetNodeFilter) ([]*fleetregistry.FleetNode, error) {
 	return nil, r.err
 }
 
@@ -47,27 +49,27 @@ func (r *erroringFleetRegistry) ListFleetNodes(context.Context, string, *FleetNo
 // whose heartbeat age is the thing under test cannot be written through them.
 // The liveness rule is what these cases exercise, and it reads the field.
 type staticFleetRegistry struct {
-	FleetRegistry
-	byTenant map[string][]*FleetNode
+	fleetregistry.FleetRegistry
+	byTenant map[string][]*fleetregistry.FleetNode
 }
 
-func (r *staticFleetRegistry) ListFleetNodes(_ context.Context, tenantID string, _ *FleetNodeFilter) ([]*FleetNode, error) {
+func (r *staticFleetRegistry) ListFleetNodes(_ context.Context, tenantID string, _ *fleetregistry.FleetNodeFilter) ([]*fleetregistry.FleetNode, error) {
 	return r.byTenant[tenantID], nil
 }
 
 // fleetDaemonRecord is one daemon's registration with a reported slot count and
 // a heartbeat age relative to fleetClock.
-func fleetDaemonRecord(tenantID, nodeID string, slots int, lastSeenAgo time.Duration) *FleetNode {
+func fleetDaemonRecord(tenantID, nodeID string, slots int, lastSeenAgo time.Duration) *fleetregistry.FleetNode {
 	agent := enrolledAgent(tenantID, nodeID, "cn-"+nodeID, "10.0.0.1:9090", "claude")
 	agent.MaxConcurrentJobs = slots
-	agent.Status = FleetNodeStatusIdle
+	agent.Status = fleetregistry.FleetNodeStatusIdle
 	agent.LastSeen = fleetClock.Add(-lastSeenAgo).UnixNano()
 	return agent
 }
 
 // staticFleet assembles a registry over the records given, keyed by tenant.
-func staticFleet(agents ...*FleetNode) FleetRegistry {
-	byTenant := make(map[string][]*FleetNode, len(agents))
+func staticFleet(agents ...*fleetregistry.FleetNode) fleetregistry.FleetRegistry {
+	byTenant := make(map[string][]*fleetregistry.FleetNode, len(agents))
 	for _, agent := range agents {
 		byTenant[agent.TenantID] = append(byTenant[agent.TenantID], agent)
 	}
@@ -192,13 +194,13 @@ func TestAgentFleetCapacity_AnEmptyRegistryIsUndeclaredNotZero(t *testing.T) {
 func TestAgentFleetCapacity_StopsCountingADaemonThatLeft(t *testing.T) {
 	t.Parallel()
 
-	cases := map[string]func(*FleetNode){
-		"stale heartbeat": func(a *FleetNode) { a.LastSeen = fleetClock.Add(-time.Hour).UnixNano() },
-		"never seen":      func(a *FleetNode) { a.LastSeen = 0 },
-		"disabled":        func(a *FleetNode) { a.Status = FleetNodeStatusDisabled },
-		"disabled_at":     func(a *FleetNode) { a.DisabledAt = fleetClock.UnixNano() },
-		"offline":         func(a *FleetNode) { a.Status = FleetNodeStatusOffline },
-		"errored":         func(a *FleetNode) { a.Status = FleetNodeStatusError },
+	cases := map[string]func(*fleetregistry.FleetNode){
+		"stale heartbeat": func(a *fleetregistry.FleetNode) { a.LastSeen = fleetClock.Add(-time.Hour).UnixNano() },
+		"never seen":      func(a *fleetregistry.FleetNode) { a.LastSeen = 0 },
+		"disabled":        func(a *fleetregistry.FleetNode) { a.Status = fleetregistry.FleetNodeStatusDisabled },
+		"disabled_at":     func(a *fleetregistry.FleetNode) { a.DisabledAt = fleetClock.UnixNano() },
+		"offline":         func(a *fleetregistry.FleetNode) { a.Status = fleetregistry.FleetNodeStatusOffline },
+		"errored":         func(a *fleetregistry.FleetNode) { a.Status = fleetregistry.FleetNodeStatusError },
 	}
 	for name, leave := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -428,7 +430,7 @@ func TestHeartbeat_ReconcilesTheReportedCapacity(t *testing.T) {
 	require.NoError(t, registry.RegisterFleetNode(ctx, agent))
 
 	require.NoError(t, registry.Heartbeat(ctx, "t", "agent-1",
-		&FleetNodeObservation{Backends: []string{"claude"}, MaxConcurrentJobs: 5}))
+		&fleetregistry.FleetNodeObservation{Backends: []string{"claude"}, MaxConcurrentJobs: 5}))
 
 	stored, err := registry.GetFleetNode(ctx, "t", "agent-1")
 	require.NoError(t, err)
@@ -449,7 +451,7 @@ func TestHeartbeat_AnUnreportedCapacityLeavesTheRecordAlone(t *testing.T) {
 	require.NoError(t, registry.RegisterFleetNode(ctx, agent))
 
 	require.NoError(t, registry.Heartbeat(ctx, "t", "agent-1",
-		&FleetNodeObservation{Backends: []string{"claude"}}))
+		&fleetregistry.FleetNodeObservation{Backends: []string{"claude"}}))
 
 	stored, err := registry.GetFleetNode(ctx, "t", "agent-1")
 	require.NoError(t, err)
@@ -462,12 +464,12 @@ func TestHeartbeat_AnUnreportedCapacityLeavesTheRecordAlone(t *testing.T) {
 func TestReconcileAgentCapacity_IgnoresWhatItCannotAct(t *testing.T) {
 	t.Parallel()
 
-	assert.False(t, reconcileFleetNodeCapacity(nil, &FleetNodeObservation{MaxConcurrentJobs: 4}))
-	assert.False(t, reconcileFleetNodeCapacity(&FleetNode{}, nil))
-	assert.False(t, reconcileFleetNodeCapacity(&FleetNode{MaxConcurrentJobs: 4},
-		&FleetNodeObservation{MaxConcurrentJobs: -1}), "a negative count is not a capacity")
-	assert.False(t, reconcileFleetNodeCapacity(&FleetNode{MaxConcurrentJobs: 4},
-		&FleetNodeObservation{MaxConcurrentJobs: 4}), "reporting the count already held changes nothing")
+	assert.False(t, reconcileFleetNodeCapacity(nil, &fleetregistry.FleetNodeObservation{MaxConcurrentJobs: 4}))
+	assert.False(t, reconcileFleetNodeCapacity(&fleetregistry.FleetNode{}, nil))
+	assert.False(t, reconcileFleetNodeCapacity(&fleetregistry.FleetNode{MaxConcurrentJobs: 4},
+		&fleetregistry.FleetNodeObservation{MaxConcurrentJobs: -1}), "a negative count is not a capacity")
+	assert.False(t, reconcileFleetNodeCapacity(&fleetregistry.FleetNode{MaxConcurrentJobs: 4},
+		&fleetregistry.FleetNodeObservation{MaxConcurrentJobs: 4}), "reporting the count already held changes nothing")
 }
 
 // TestAgentObservation_RefusesANegativeCapacity: the contract's own refusal. A
@@ -476,8 +478,8 @@ func TestReconcileAgentCapacity_IgnoresWhatItCannotAct(t *testing.T) {
 func TestAgentObservation_RefusesANegativeCapacity(t *testing.T) {
 	t.Parallel()
 
-	observed := &FleetNodeObservation{Backends: []string{"claude"}, MaxConcurrentJobs: -2}
-	assert.ErrorIs(t, observed.Validate(), ErrFleetRegistryInvalidInput)
+	observed := &fleetregistry.FleetNodeObservation{Backends: []string{"claude"}, MaxConcurrentJobs: -2}
+	assert.ErrorIs(t, observed.Validate(), fleetregistry.ErrFleetRegistryInvalidInput)
 }
 
 // TestAgentObservation_AcceptsAnUnreportedCapacity is the other half: zero is the
@@ -485,7 +487,7 @@ func TestAgentObservation_RefusesANegativeCapacity(t *testing.T) {
 func TestAgentObservation_AcceptsAnUnreportedCapacity(t *testing.T) {
 	t.Parallel()
 
-	observed := &FleetNodeObservation{Backends: []string{"claude"}}
+	observed := &fleetregistry.FleetNodeObservation{Backends: []string{"claude"}}
 	assert.NoError(t, observed.Validate())
 }
 

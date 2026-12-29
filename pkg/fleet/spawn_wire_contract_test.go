@@ -24,6 +24,7 @@ import (
 	"google.golang.org/grpc/test/bufconn"
 
 	proto "github.com/jeremyhahn/go-quicbaas/api/proto"
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
 
@@ -355,14 +356,14 @@ func newContractBoundary(
 	}
 
 	remote, err := orchestration.NewRemoteACPBackend(orchestration.RemoteACPBackendDeps{
-		Registration: &orchestration.FleetNode{
+		Registration: &fleetregistry.FleetNode{
 			ID:       "agent-contract",
 			TenantID: "tenant-a",
 			Name:     "contract-daemon",
 			Host:     "bufnet",
 			Backend:  "acp",
-			Kind:     orchestration.FleetNodeKindDaemon,
-			Status:   orchestration.FleetNodeStatusRunning,
+			Kind:     fleetregistry.FleetNodeKindDaemon,
+			Status:   fleetregistry.FleetNodeStatusRunning,
 		},
 		Backend:           "acp",
 		Logger:            newTestLogger(t),
