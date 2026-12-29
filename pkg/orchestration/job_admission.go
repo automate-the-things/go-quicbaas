@@ -35,9 +35,24 @@ import (
 // loop's return.
 const jobConcludeTimeout = 30 * time.Second
 
-// SetNode names this daemon on every lease and job status it writes.
+// SetNode names this daemon on every lease and job status it writes, and
+// starts a new incarnation of it: the turn admissions it holds name the
+// incarnation, so a node restarted under the same name is not mistaken for
+// the one that held them (account_admission_orphans.go).
 func (s *agentServiceImpl) SetNode(node string) {
 	s.node = node
+	s.incarnation = newNodeIncarnation()
+}
+
+// SetStoreAuditor routes the service's own audited actions, such as
+// clearing an orphaned turn admission, to auditor. Nil disables them.
+func (s *agentServiceImpl) SetStoreAuditor(auditor StoreAuditor) {
+	s.auditor = auditor
+}
+
+// storeAuditor is the service's audit sink, or nil when none is wired.
+func (s *agentServiceImpl) storeAuditor() StoreAuditor {
+	return s.auditor
 }
 
 // SetJobLeaseStore replaces the lease store, and the TTL leases are judged
@@ -296,6 +311,13 @@ type JobSweepReport struct {
 // Sweep runs the reaper and the stall detector once. Both are no-ops when
 // nothing is bound: no unreleased leases, no running task-bound loops.
 func (s *agentServiceImpl) Sweep(ctx context.Context) (JobSweepReport, error) {
+	// This node's presence is what keeps the turn admissions it holds from
+	// being cleared as orphans. A failed beat is logged, not fatal: a node
+	// that misses it only lets its EXPIRED admissions be cleared, and an
+	// admission its running turn renews never expires.
+	if err := s.beatNodePresence(ctx, time.Now().UTC()); err != nil {
+		s.logger.Warnf("orchestration: node presence beat failed: %s", err.Error())
+	}
 	if err := s.buildSweepers(); err != nil {
 		return JobSweepReport{}, err
 	}

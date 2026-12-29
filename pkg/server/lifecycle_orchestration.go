@@ -243,6 +243,7 @@ func (s *Server) startOrchestration() error {
 		SetAccountCredentialLeaser(leases orchestration.AccountCredentialLeaser)
 		SetJobLifecyclePolicy(policy orchestration.JobLifecyclePolicy)
 		SetNode(node string)
+		SetStoreAuditor(auditor orchestration.StoreAuditor)
 		SetJobLeaseStore(store orchestration.JobLeaseStore, ttl time.Duration)
 		SetIdleThresholds(thresholds orchestration.JobIdleThresholds)
 		SetFleetHeartbeatTimeout(timeout time.Duration)
@@ -540,6 +541,7 @@ func (s *Server) startOrchestration() error {
 		s.orchJobLeaseStore = admitted
 		s.orchLeaseTTL = leaseTTL
 		wirer.SetNode(node)
+		wirer.SetStoreAuditor(storeAuditor)
 		wirer.SetJobLeaseStore(admitted, leaseTTL)
 		wirer.SetIdleThresholds(idle)
 		// The age past which a registered agent's silence counts as absence.
