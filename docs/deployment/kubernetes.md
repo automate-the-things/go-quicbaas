@@ -220,10 +220,11 @@ printf '%s' "$PP" | kubectl -n quicbaas exec -i quicbaas-<n> -- \
 `$PP` holds the seal passphrase. On the first start run `barrier init` the same way first.
 
 After the unseal the node closes the sealed listeners and boots in full, and it
-listens again only when that boot is complete, which needs a quorum of the Raft
-group. The liveness probe allows 5 minutes for it. When the whole cluster is
-sealed, unseal all three replicas within 5 minutes of the first; a replica that
-waits longer for its peers is restarted and is sealed again.
+listens again only when that boot is complete. The liveness probe allows
+5 minutes for it. The boot needs a Raft leader, so a quorum of unsealed
+replicas, and a node that finds no leader within 90 seconds exits; its container
+is then restarted and sealed again. When the whole cluster is sealed, unseal a
+second replica within 90 seconds of the first.
 
 ## Failover
 
