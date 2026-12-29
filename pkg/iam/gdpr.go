@@ -601,7 +601,10 @@ func (m *GDPRManager) collectUserData(ctx context.Context, request *DataExportRe
 	// Get sessions
 	if m.shouldIncludeCategory("sessions", request) && m.deps.SessionStorage != nil {
 		sessions, err := m.deps.SessionStorage.GetSessionsByUser(ctx, request.TenantID, request.UserID)
-		if err == nil && len(sessions) > 0 {
+		if err != nil {
+			return nil, api.NewOperationFailedError("list user sessions", err)
+		}
+		if len(sessions) > 0 {
 			export.Sessions = make([]*SessionExport, 0, len(sessions))
 			for _, session := range sessions {
 				export.Sessions = append(export.Sessions, &SessionExport{
@@ -620,7 +623,10 @@ func (m *GDPRManager) collectUserData(ctx context.Context, request *DataExportRe
 	// Get consents
 	if m.shouldIncludeCategory("consents", request) {
 		consents, err := m.deps.ConsentStorage.GetUserConsents(ctx, request.TenantID, request.UserID)
-		if err == nil && len(consents) > 0 {
+		if err != nil {
+			return nil, api.NewOperationFailedError("list user consents", err)
+		}
+		if len(consents) > 0 {
 			export.Consents = make([]*ConsentExport, 0, len(consents))
 			for _, consent := range consents {
 				export.Consents = append(export.Consents, &ConsentExport{

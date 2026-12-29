@@ -17,6 +17,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -84,6 +85,13 @@ var (
 	// at /etc/quicbaas/certs. Resolved (and generated when absent) by
 	// ensureFixtureCerts during setup.
 	certsFixtureDir string
+
+	// releaseSuiteTenants deletes the tenants the suite provisioned through
+	// test/integration/helpers. That package exists only under the integration
+	// build tag and this file is built without it too, so
+	// scheduler_operator_test.go sets the real function; without the tag no
+	// test provisions a tenant.
+	releaseSuiteTenants = func() error { return nil }
 )
 
 // suiteTLS returns the TLS client configuration that pins trust to the
@@ -125,13 +133,49 @@ func resetSuiteTLS() {
 // shared integration CA fixture (test/integration/certs/ca.crt, mounted into
 // the container by docker-compose.yml) is read from the host checkout.
 func fetchServerCA() ([]byte, error) {
+	path, err := serverCAFile()
+	if err != nil {
+		return nil, err
+	}
+	return os.ReadFile(path) // #nosec G304 - operator-supplied test CA path or repo fixture
+}
+
+// serverCAFile returns the path of the CA file fetchServerCA reads.
+func serverCAFile() (string, error) {
 	if path := os.Getenv("QUICBAAS_TEST_CA"); path != "" {
-		return os.ReadFile(path) // #nosec G304 - operator-supplied test CA path
+		return path, nil
 	}
 	if certsFixtureDir == "" {
-		return nil, &qberrors.MessageError{Message: "cert fixture directory not resolved (setup has not run)"}
+		return "", &qberrors.MessageError{Message: "cert fixture directory not resolved (setup has not run)"}
 	}
-	return os.ReadFile(filepath.Join(certsFixtureDir, "ca.crt")) // #nosec G304 - path rooted at repo fixture dir
+	return filepath.Join(certsFixtureDir, "ca.crt"), nil
+}
+
+// exportHelperEnv points test/integration/helpers at this suite's server and
+// cert fixtures. The helpers read both from environment variables whose
+// defaults fit only the main suite's containers. A variable that is already
+// set keeps its value.
+func exportHelperEnv(restAddress string) error {
+	caFile, err := serverCAFile()
+	if err != nil {
+		return err
+	}
+	for _, v := range []struct{ key, value string }{
+		{"QUICBAAS_NODE1_URL", restAddress},
+		{"QUICBAAS_INTEGRATION_CA_FILE", caFile},
+		{"QUICBAAS_TEST_CERTS_DIR", certsFixtureDir},
+		{"QUICBAAS_TEST_PIV_CERT", filepath.Join(certsFixtureDir, "admin.crt")},
+		{"QUICBAAS_TEST_PIV_KEY", filepath.Join(certsFixtureDir, "admin.key")},
+		{"QUICBAAS_TEST_PIV_CA", caFile},
+	} {
+		if os.Getenv(v.key) != "" {
+			continue
+		}
+		if err := os.Setenv(v.key, v.value); err != nil {
+			return &qberrors.WrappedMessageError{Message: "set " + v.key, Cause: err}
+		}
+	}
+	return nil
 }
 
 // ensureFixtureCerts resolves the shared integration cert fixture directory
@@ -273,6 +317,9 @@ func setup() error {
 	if err := ensureFixtureCerts(dir); err != nil {
 		return &qberrors.WrappedMessageError{Message: "failed to prepare cert fixtures", Cause: err}
 	}
+	if err := exportHelperEnv(env.RESTAddress); err != nil {
+		return &qberrors.WrappedMessageError{Message: "failed to set the helpers' environment", Cause: err}
+	}
 
 	// Check if server is already running
 	if isServerHealthy() {
@@ -322,16 +369,23 @@ func teardown() error {
 		return nil
 	}
 
+	// The server must still be running for this. A failure is reported but
+	// does not keep the containers from being stopped.
+	var releaseErr error
+	if err := releaseSuiteTenants(); err != nil {
+		releaseErr = &qberrors.WrappedMessageError{Message: "failed to release the suite's tenants", Cause: err}
+	}
+
 	// Only stop containers if we started them
 	if testEnv.ContainersStarted {
 		fmt.Println("Stopping test containers...")
 		if err := stopContainers(testEnv.DockerComposeDir); err != nil {
-			return &qberrors.WrappedMessageError{Message: "failed to stop containers", Cause: err}
+			return errors.Join(releaseErr, &qberrors.WrappedMessageError{Message: "failed to stop containers", Cause: err})
 		}
 		fmt.Println("Test containers stopped")
 	}
 
-	return nil
+	return releaseErr
 }
 
 // isDockerAvailable checks if Docker is available.

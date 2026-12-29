@@ -106,4 +106,4 @@ CMD ["--config", "/data/config.yaml"]
 LABEL org.opencontainers.image.title="QuicBaaS" \
       org.opencontainers.image.description="High-performance distributed key-value database" \
       org.opencontainers.image.vendor="QuicBaaS" \
-      org.opencontainers.image.licenses="Apache-2.0"
+      org.opencontainers.image.licenses="AGPL-3.0-only"

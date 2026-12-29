@@ -552,12 +552,6 @@ raft:
     cert_file: /etc/quicbaas/certs/raft.crt
     key_file: /etc/quicbaas/certs/raft.key
     ca_file: /etc/quicbaas/certs/ca.crt
-    min_version: "1.2"
-
-    # Optional cipher suites
-    cipher_suites:
-      - TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384
-      - TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256
 
   addresses:
     - "node1.example.com:5001"

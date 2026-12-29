@@ -66,6 +66,10 @@ func (m *rotatingMockAgentService) RotateSessionAccount(
 	}, nil
 }
 
+// SupportsSessionRotation answers the capabilities report: this fake stands
+// for a service that can rotate.
+func (m *rotatingMockAgentService) SupportsSessionRotation() bool { return true }
+
 var _ orchestration.SessionAccountRotationService = (*rotatingMockAgentService)(nil)
 
 // setupRotatingOrchestratorServer wires a server whose agent service can

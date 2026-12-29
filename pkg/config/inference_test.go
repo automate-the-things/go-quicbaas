@@ -17,7 +17,7 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration/inference"
+	"github.com/jeremyhahn/go-quicbaas/pkg/inference"
 )
 
 func TestDefaultInferenceConfig(t *testing.T) {

@@ -387,6 +387,8 @@ type Module struct {
 	// resolveFieldAuthz yields the authorizer for request-field permissions
 	// and caller grants.
 	resolveFieldAuthz RequestFieldAuthorizer
+	// resolveSORoles carries the WithSecurityOfficerRoles option.
+	resolveSORoles SecurityOfficerRoles
 
 	// servers memoizes the lazily-constructed gRPC server bundle. Lock-free:
 	// concurrent first calls may both construct, and CompareAndSwap keeps
@@ -610,7 +612,7 @@ func (m *Module) PublicGRPCMethods() []string {
 // never a nil dereference.
 func (m *Module) RegisterGRPC(reg grpc.ServiceRegistrar) {
 	for _, entry := range grpcRegistrations {
-		desc := lazyServiceDesc(entry.desc, m.server(entry), m.trustDomain, m.authorizeRequestFields, m.bindCallerGrant)
+		desc := lazyServiceDesc(entry.desc, m.server(entry), m.trustDomain, m.gateRequest, m.bindCallerGrant)
 		if entry.unixOnly {
 			desc = unixPeerOnly(desc)
 		}
@@ -628,7 +630,7 @@ func (m *Module) RegisterQUIC(reg grpc.ServiceRegistrar) {
 		if entry.grpcOnly || entry.unixOnly {
 			continue
 		}
-		reg.RegisterService(lazyServiceDesc(entry.desc, m.server(entry), m.trustDomain, m.authorizeRequestFields, m.bindCallerGrant), nil)
+		reg.RegisterService(lazyServiceDesc(entry.desc, m.server(entry), m.trustDomain, m.gateRequest, m.bindCallerGrant), nil)
 	}
 }
 
