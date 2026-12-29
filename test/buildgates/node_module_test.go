@@ -16,6 +16,8 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
@@ -88,5 +90,62 @@ func TestOpenTofuPinsAgree(t *testing.T) {
 		if a, b := value(mk, pin.mk), value(image, pin.arg); a != b {
 			t.Errorf("%s%s, but %s%s", pin.mk, a, pin.arg, b)
 		}
+	}
+}
+
+
+// TestNodeModuleClusterConfigIsAccepted: the render of a cluster member that
+// `tofu test` compares with tests/testdata/cluster.yaml loads and validates
+// as a daemon's configuration, with the raft and server.mode keys the cluster
+// inputs name.
+func TestNodeModuleClusterConfigIsAccepted(t *testing.T) {
+	file := filepath.Join(repoRoot, "deployments", "opentofu", "modules", "node", "tests", "testdata", "cluster.yaml")
+	// The image names the data directory in its environment.
+	data := t.TempDir()
+	t.Setenv("QUICBAAS_STORAGE_DATA_DIR", data)
+	t.Setenv("QUICBAAS_STORAGE_WAL_DIR", data)
+	cfg, err := config.LoadFromFile(file)
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+
+	if cfg.Server.Mode != config.ServerModeCluster {
+		t.Errorf("server.mode = %q, want %q", cfg.Server.Mode, config.ServerModeCluster)
+	}
+	r := cfg.Raft
+	if r.NodeID != 2 || r.DeploymentID != 42 || r.RaftAddress != "node-2:63001" || r.Join {
+		t.Errorf("raft node_id %d, deployment_id %d, raft_address %q, join %v: not the inputs of the render",
+			r.NodeID, r.DeploymentID, r.RaftAddress, r.Join)
+	}
+	wantMembers := []string{"1=node-1:63001", "2=node-2:63001", "3=node-3:63001"}
+	if !slices.Equal(r.JoinAddresses, wantMembers) {
+		t.Errorf("raft.join_addresses = %q, want %q", r.JoinAddresses, wantMembers)
+	}
+	wantIdentities := []string{
+		"1=spki:" + strings.Repeat("a1", 32),
+		"2=spki:" + strings.Repeat("b2", 32),
+		"3=spki:" + strings.Repeat("c3", 32),
+	}
+	if !slices.Equal(r.MemberIdentities, wantIdentities) {
+		t.Errorf("raft.member_identities = %q, want %q", r.MemberIdentities, wantIdentities)
+	}
+	wantFiles := []string{"/etc/quicbaas/raft/node.crt", "/etc/quicbaas/raft/node.key", "/etc/quicbaas/raft/ca.crt"}
+	if got := []string{r.TLSCertFile, r.TLSKeyFile, r.TLSCAFile}; !slices.Equal(got, wantFiles) {
+		t.Errorf("raft TLS files = %q, want %q", got, wantFiles)
+	}
+	if cfg.Seal.Strategy != "auto" || cfg.IAM.SPIFFETrustDomain != "example.org" {
+		t.Errorf("seal strategy %q, trust domain %q: not the module's", cfg.Seal.Strategy, cfg.IAM.SPIFFETrustDomain)
+	}
+
+	// Validation may want the Raft TLS files to exist: stand-ins for the ones
+	// the host has at those paths.
+	for _, path := range []*string{&cfg.Raft.TLSCertFile, &cfg.Raft.TLSKeyFile, &cfg.Raft.TLSCAFile} {
+		*path = filepath.Join(data, filepath.Base(*path))
+		if err := os.WriteFile(*path, nil, 0o600); err != nil {
+			t.Fatalf("write %s: %v", *path, err)
+		}
+	}
+	if err := config.Validate(cfg); err != nil {
+		t.Fatalf("validate: %v", err)
 	}
 }
