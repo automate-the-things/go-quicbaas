@@ -3506,6 +3506,22 @@ func TestIAMAuditQuery_WithFailureOutcome(t *testing.T) {
 	iamAuditOutcome = ""
 }
 
+func TestIAMAuditQuery_PendingOutcome(t *testing.T) {
+	_, cleanup := setupIAMMock(t)
+	defer cleanup()
+	cleanupLog := testInitLogger(t)
+	defer cleanupLog()
+
+	cmd := newIAMAuditQueryCommand()
+	globalTenantID = "tenant_test"
+	iamAuditOutcome = "pending"
+	iamOutputFormat = "table"
+
+	err := runIAMAuditQueryCommand(cmd, []string{})
+	assert.NoError(t, err)
+	iamAuditOutcome = ""
+}
+
 func TestIAMAuditQuery_InvalidOutcome(t *testing.T) {
 	_, cleanup := setupIAMMock(t)
 	defer cleanup()

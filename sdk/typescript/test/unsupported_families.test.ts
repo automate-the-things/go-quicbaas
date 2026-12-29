@@ -88,7 +88,19 @@ const wailsUnboundFamilies: Array<[string, string]> = [
   wailsUnbound('tenantBarrier', 'tenantBarrierStatus'),
   wailsUnbound('ceremony', 'claimCertComplete'),
   wailsUnbound('cluster', 'status'),
-  wailsUnbound('seal', 'status'),
+  wailsUnbound('entities', 'list'),
+  wailsUnbound('attestation', 'listEndorsements'),
+  wailsUnbound('xkmsKeys', 'listKeys'),
+  wailsUnbound('piv', 'listSlots'),
+  wailsUnbound('xkms', 'listBackends'),
+  wailsUnbound('clusterNodes', 'listNodes'),
+  wailsUnbound('kmsAdmin', 'getKeyMetadata'),
+  wailsUnbound('objectStorageAdmin', 'storageStats'),
+  wailsUnbound('parameters', 'list'),
+  wailsUnbound('vectorAdmin', 'getGlobalStats'),
+  wailsUnbound('xkmsFido2', 'beginAddCredential'),
+  wailsUnbound('registry', 'resolve'),
+  wailsUnbound('cache', 'stats'),
 ];
 
 describe('wails transport — families without a binding', () => {

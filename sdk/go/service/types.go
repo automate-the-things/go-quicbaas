@@ -129,6 +129,30 @@ type (
 	// SDLCService is the SDLC module's binding service.
 	SDLCService = pkgservice.SDLCService
 
+	// ServicesService deploys and manages a tenant's signed services.
+	ServicesService = pkgservice.ServicesService
+
+	// DeployServiceRequest carries a signed manifest to Deploy.
+	DeployServiceRequest = pkgservice.DeployServiceRequest
+	// RedeployServiceRequest carries the signed release a redeploy rolls out.
+	RedeployServiceRequest = pkgservice.RedeployServiceRequest
+
+	// DeployJobRequest carries a signed job manifest to DeployJob.
+	DeployJobRequest = pkgservice.DeployJobRequest
+
+	// ServiceNameRequest names one of the caller tenant's services.
+	ServiceNameRequest = pkgservice.ServiceNameRequest
+
+	// ServiceRecord is one service's state, manifest and grant references.
+	ServiceRecord = pkgservice.ServiceRecord
+
+	// JobRecord is one job's state, manifest and grant references.
+	JobRecord = pkgservice.JobRecord
+
+	// ServicePlaneResolver answers the node's plane, built on first use, or
+	// why it cannot be built yet.
+	ServicePlaneResolver = pkgservice.ServicePlaneResolver
+
 	// PromptService serves the prompt-set verbs: list, get, effective,
 	// diff, history, put, rollback and reset.
 	PromptService = pkgservice.PromptService
@@ -879,19 +903,6 @@ type (
 )
 
 // =============================================================================
-// Seal Types
-// =============================================================================
-
-type (
-	GenerateRecoveryKeyRequest  = pkgservice.GenerateRecoveryKeyRequest
-	GenerateRecoveryKeyResponse = pkgservice.GenerateRecoveryKeyResponse
-	DeleteRecoveryKeyRequest    = pkgservice.DeleteRecoveryKeyRequest
-	DeleteRecoveryKeyResponse   = pkgservice.DeleteRecoveryKeyResponse
-	GenerateRootTokenRequest    = pkgservice.GenerateRootTokenRequest
-	GenerateRootTokenResponse   = pkgservice.GenerateRootTokenResponse
-)
-
-// =============================================================================
 // DEK Types and Constants
 // =============================================================================
 
@@ -1266,6 +1277,11 @@ type (
 	// AttestContainer returns ErrAttestationNoAttestor.
 	ContainerAttestor = pkgservice.ContainerAttestor
 
+	// AttestationVerifier is the Verifier the attestation service's
+	// Verifier verbs delegate to when one is injected; the go-xkms Verifier
+	// is supplied through it.
+	AttestationVerifier = pkgservice.AttestationVerifier
+
 	// VerifyAttestationRequest carries a wire-portable attestation
 	// statement plus the options governing its verification.
 	VerifyAttestationRequest = pkgservice.VerifyAttestationRequest
@@ -1319,6 +1335,10 @@ var (
 	// WithAttestationStore gives the Verifier its endorsement and
 	// reference-value store.
 	WithAttestationStore = pkgservice.WithAttestationStore
+
+	// WithAttestationVerifier injects the Verifier the Verifier verbs
+	// delegate to; nil leaves the in-tree appraisal answering.
+	WithAttestationVerifier = pkgservice.WithAttestationVerifier
 
 	// WithAttestationClock sets the appraisal clock.
 	WithAttestationClock = pkgservice.WithAttestationClock
@@ -1647,15 +1667,6 @@ type (
 )
 
 // =============================================================================
-// KMS Root Key Rotation
-// =============================================================================
-
-type (
-	RotateRootKeyRequest  = pkgservice.RotateRootKeyRequest
-	RotateRootKeyResponse = pkgservice.RotateRootKeyResponse
-)
-
-// =============================================================================
 // Login Service
 // =============================================================================
 
@@ -1784,6 +1795,7 @@ type (
 	GrantFleetNodeRoleResponse  = pkgservice.GrantFleetNodeRoleResponse
 	ListProjectsRequest         = pkgservice.ListProjectsRequest
 	ListProjectsResponse        = pkgservice.ListProjectsResponse
+	ProjectInUseChecker         = pkgservice.ProjectInUseChecker
 	ProjectService              = pkgservice.ProjectService
 	RevokeFleetNodeRoleRequest  = pkgservice.RevokeFleetNodeRoleRequest
 	RevokeFleetNodeRoleResponse = pkgservice.RevokeFleetNodeRoleResponse

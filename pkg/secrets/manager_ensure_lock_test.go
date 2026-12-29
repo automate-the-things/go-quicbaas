@@ -33,10 +33,12 @@ type fakeLocker struct {
 	unlockErr   error // returned from Unlock when non-nil
 	lockCalls   int
 	unlockCalls int
+	lastOpts    qrdbsdk.LockOptions // the options of the latest Lock call
 }
 
 func (f *fakeLocker) Lock(_ context.Context, opts qrdbsdk.LockOptions) (*qrdbsdk.Lock, error) {
 	f.lockCalls++
+	f.lastOpts = opts
 	if f.lockErr != nil {
 		return nil, f.lockErr
 	}
@@ -66,7 +68,7 @@ func (f *fakeLocker) List(context.Context, string) ([]*qrdbsdk.Lock, error) {
 
 func newManagerWithLocker(t *testing.T, l qrdbsdk.Locker) *Manager {
 	t.Helper()
-	m, err := NewManager(&ManagerOptions{Backend: NewMemoryBackend(), Locker: l})
+	m, err := NewManager(&ManagerOptions{AtRestEncrypted: true, Backend: NewMemoryBackend(), Locker: l})
 	require.NoError(t, err)
 	return m
 }
@@ -141,9 +143,23 @@ func (s *stubBackend) Store(_ context.Context, _ string, _ map[string][]byte, _ 
 	return s.storeErr
 }
 
+func (s *stubBackend) StoreVersion(_ context.Context, _ string, _ map[string][]byte, _ map[string]string) (int, error) {
+	if s.storeErr != nil {
+		return 0, s.storeErr
+	}
+	return 1, nil
+}
+
+func (s *stubBackend) StoreVersionIfAbsent(_ context.Context, _ string, _ map[string][]byte, _ map[string]string) (int, error) {
+	if s.storeErr != nil {
+		return 0, s.storeErr
+	}
+	return 1, nil
+}
+
 func newStubManager(t *testing.T, b Backend) *Manager {
 	t.Helper()
-	m, err := NewManager(&ManagerOptions{Backend: b})
+	m, err := NewManager(&ManagerOptions{AtRestEncrypted: true, Backend: b})
 	require.NoError(t, err)
 	return m
 }

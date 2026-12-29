@@ -39,7 +39,11 @@ type fakeBackupServer struct {
 	lastCreate  *pb.CreateBackupRequest
 	lastList    *pb.ListBackupsRequest
 	lastRestore *pb.RestoreBackupRequest
+	lastDelete  *pb.DeleteBackupRequest
+	lastVerify  *pb.VerifyBackupRequest
 	backups     []*pb.BackupInfo
+	deleteResp  *pb.DeleteBackupResponse
+	verifyResp  *pb.VerifyBackupResponse
 }
 
 func (f *fakeBackupServer) fail() error {
@@ -76,6 +80,28 @@ func (f *fakeBackupServer) RestoreBackup(_ context.Context, req *pb.RestoreBacku
 		KeysRestored: 7,
 		Duration:     int64(3 * time.Second),
 	}, nil
+}
+
+func (f *fakeBackupServer) DeleteBackup(_ context.Context, req *pb.DeleteBackupRequest) (*pb.DeleteBackupResponse, error) {
+	f.lastDelete = req
+	if err := f.fail(); err != nil {
+		return nil, err
+	}
+	if f.deleteResp != nil {
+		return f.deleteResp, nil
+	}
+	return &pb.DeleteBackupResponse{Success: true}, nil
+}
+
+func (f *fakeBackupServer) VerifyBackup(_ context.Context, req *pb.VerifyBackupRequest) (*pb.VerifyBackupResponse, error) {
+	f.lastVerify = req
+	if err := f.fail(); err != nil {
+		return nil, err
+	}
+	if f.verifyResp != nil {
+		return f.verifyResp, nil
+	}
+	return &pb.VerifyBackupResponse{Valid: true, ChecksumValid: true, Message: "ok"}, nil
 }
 
 // newBackupClient serves fake on a bufconn listener and returns the real SDK
@@ -238,5 +264,91 @@ func TestBackupHandler_CarriesEveryVerb(t *testing.T) {
 	}
 	if isBackupService("quicbaas.Cache") {
 		t.Error("isBackupService claims the Cache service")
+	}
+}
+
+func TestBackupHandler_DeleteCarriesTheBackupID(t *testing.T) {
+	fake := &fakeBackupServer{}
+	client, _ := newBackupClient(t, fake)
+
+	resp, err := client.Delete(context.Background(), &backup.DeleteRequest{BackupID: "b-42"})
+	if err != nil {
+		t.Fatalf("Delete: %v", err)
+	}
+	if got := fake.lastDelete.GetBackupId(); got != "b-42" {
+		t.Errorf("DeleteBackup backup_id = %q, want b-42", got)
+	}
+	if want := (&backup.DeleteResponse{Deleted: true}); !reflect.DeepEqual(resp, want) {
+		t.Errorf("Delete = %+v, want %+v", resp, want)
+	}
+}
+
+func TestBackupHandler_DeleteNotDeletedReachesTheCaller(t *testing.T) {
+	fake := &fakeBackupServer{deleteResp: &pb.DeleteBackupResponse{Success: false}}
+	client, _ := newBackupClient(t, fake)
+
+	resp, err := client.Delete(context.Background(), &backup.DeleteRequest{BackupID: "b-42"})
+	if err != nil {
+		t.Fatalf("Delete: %v", err)
+	}
+	if resp.Deleted {
+		t.Errorf("Delete = %+v, want Deleted false", resp)
+	}
+}
+
+func TestBackupHandler_VerifyCarriesTheBackupID(t *testing.T) {
+	fake := &fakeBackupServer{}
+	client, _ := newBackupClient(t, fake)
+
+	resp, err := client.Verify(context.Background(), &backup.VerifyRequest{BackupID: "b-42"})
+	if err != nil {
+		t.Fatalf("Verify: %v", err)
+	}
+	if got := fake.lastVerify.GetBackupId(); got != "b-42" {
+		t.Errorf("VerifyBackup backup_id = %q, want b-42", got)
+	}
+	// A valid backup reports no issues, whatever the message says.
+	if want := (&backup.VerifyResponse{Valid: true, ChecksumMatch: true}); !reflect.DeepEqual(resp, want) {
+		t.Errorf("Verify = %+v, want %+v", resp, want)
+	}
+}
+
+func TestBackupHandler_VerifyInvalidReachesTheCaller(t *testing.T) {
+	fake := &fakeBackupServer{verifyResp: &pb.VerifyBackupResponse{Valid: false, ChecksumValid: false, Message: "checksum mismatch"}}
+	client, _ := newBackupClient(t, fake)
+
+	resp, err := client.Verify(context.Background(), &backup.VerifyRequest{BackupID: "b-42"})
+	if err != nil {
+		t.Fatalf("Verify of an invalid backup: %v, want an answer", err)
+	}
+	want := &backup.VerifyResponse{Valid: false, ChecksumMatch: false, Issues: []string{"checksum mismatch"}}
+	if !reflect.DeepEqual(resp, want) {
+		t.Errorf("Verify = %+v, want %+v", resp, want)
+	}
+
+	fake.verifyResp = &pb.VerifyBackupResponse{Valid: false, ChecksumValid: true}
+	resp, err = client.Verify(context.Background(), &backup.VerifyRequest{BackupID: "b-42"})
+	if err != nil {
+		t.Fatalf("Verify of an invalid backup with no message: %v", err)
+	}
+	if want := (&backup.VerifyResponse{ChecksumMatch: true}); !reflect.DeepEqual(resp, want) {
+		t.Errorf("Verify = %+v, want %+v", resp, want)
+	}
+}
+
+func TestBackupHandler_DeleteVerifyMapServerRefusals(t *testing.T) {
+	codesToPredicates := map[codes.Code]func(error) bool{
+		codes.InvalidArgument:  errors.IsInvalidInput,
+		codes.NotFound:         errors.IsNotFound,
+		codes.PermissionDenied: errors.IsForbidden,
+	}
+	for code, is := range codesToPredicates {
+		client, _ := newBackupClient(t, &fakeBackupServer{code: code})
+		if _, err := client.Delete(context.Background(), &backup.DeleteRequest{BackupID: "b-1"}); !is(err) {
+			t.Errorf("Delete answering %s gave %v", code, err)
+		}
+		if _, err := client.Verify(context.Background(), &backup.VerifyRequest{BackupID: "b-1"}); !is(err) {
+			t.Errorf("Verify answering %s gave %v", code, err)
+		}
 	}
 }

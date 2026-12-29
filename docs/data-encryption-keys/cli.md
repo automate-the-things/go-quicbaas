@@ -1,148 +1,99 @@
 # Data Encryption Keys — CLI
 
-> **Status: NORMATIVE** · Last verified: 2026-08-19
+> **Status: NORMATIVE** · Last verified: 2026-12-23
 > Every verb and flag, with runnable examples. Feature folder: `docs/data-encryption-keys/`.
 
 Data Encryption Key (DEK) management against the active QuicBaaS daemon.
 
 ## Overview
 
-DEKs provide envelope encryption with hierarchical, path-based namespacing and
-multi-tenant isolation: data is encrypted with a DEK, and the DEK itself is
-wrapped by a KMS master key.
+`quicbaas dek tenant` drives go-qrdb's per-tenant DEK keyring through
+`Security().TenantDEK()` over the active transport (REST, gRPC, QUIC, MCP,
+Unix or embedded). Every verb acts on the caller's own tenant. The `dek`
+group has no other subcommand.
 
-The `dek` verb tree wires directly to `Security().DEK()` over the active SDK
-transport (REST / gRPC / QUIC / MCP / Unix / embedded). The verb set mirrors
-the SDK client interface (`sdk/go/client/dek`) one-for-one — eleven methods,
-no invented verbs.
-
-Source: [`cmd/quicbaas/dek.go`](../../cmd/quicbaas/dek.go).
-
-> **Relationship to `quicbaas kms dek`.** `kms dek` used to be a separate
-> eight-verb subtree backed by a gRPC-pinned client. That fork is gone:
-> `kms dek` is now a deprecated alias that mounts this exact tree, so it
-> inherits all eleven verbs and the SDK transport selection. The one renamed
-> verb, `generate`, survives as an alias of `create`. Use `quicbaas dek` for
-> new work; the alias will be removed in a future release.
+Source: [`cmd/quicbaas/dek_tenant.go`](../../cmd/quicbaas/dek_tenant.go)
+(the `dek` group itself is in [`cmd/quicbaas/dek.go`](../../cmd/quicbaas/dek.go)).
 
 ## Verb summary
 
 | Verb | Purpose |
 |------|---------|
-| `create <path>` | Create a DEK at a path |
-| `get <path>` | Show DEK metadata |
-| `list` | List DEKs under a path prefix |
-| `rotate <path>` | Create a new version of a DEK |
-| `delete <path>` | Remove a DEK |
-| `status <path>` | Show detailed status including AEAD usage |
-| `set-default <path>` | Mark a DEK as the default for its path level |
-| `set-safety <path>` | Configure AEAD safety limits |
-| `clear-safety <path>` | Remove custom AEAD safety limits |
-| `reencrypt <path>` | Refused: re-encryption of existing data is not implemented |
-| `reencrypt-progress <path>` | Show re-encryption state |
+| `dek tenant status` | Show the keyring's algorithm, current version and versions |
+| `dek tenant rotate` | Create a new current keyring version |
+| `dek tenant retire --version N` | Retire one keyring version |
+| `dek tenant encrypt` | Seal data under the current version |
+| `dek tenant decrypt` | Open a ciphertext sealed under the keyring |
+| `dek tenant rewrap` | Re-seal a ciphertext under the current version |
 
 ## Flags
 
 `dek` accepts `--output <json|yaml|table>` (default `table`) as a persistent
 flag. The global flags (`--tenant`, `--transport`, `--address`, `--timeout`,
-TLS flags) are inherited from the root command.
+`--tls`, `--tls-ca`, `--tls-cert`, `--tls-key`) are inherited from the root
+command.
 
-## create
+## status / rotate
 
 ```bash
-quicbaas dek create /tenants/acme --algorithm AES-256-GCM
-quicbaas dek create /tenants/acme/db \
-  --description "customer database" \
-  --max-bytes 1099511627776 \
-  --warning-percent 80
+quicbaas dek tenant status
+quicbaas dek tenant rotate
+```
+
+## retire
+
+```bash
+quicbaas dek tenant retire --version 2
 ```
 
 | Flag | Meaning |
 |------|---------|
-| `--algorithm` | Encryption algorithm (e.g. `AES-256-GCM`) |
-| `--description` | Human-readable description |
-| `--max-operations` | Maximum encrypt operations before rotation is required |
-| `--max-bytes` | Maximum bytes encrypted before rotation is required |
-| `--warning-percent` | Percent of the safety limit that triggers a warning (0–100) |
+| `--version` | Keyring version to retire (required, > 0) |
 
-## get / status
+## encrypt
 
 ```bash
-quicbaas dek get /tenants/acme
-quicbaas dek status /tenants/acme --output yaml
+printf 'card 4111' | quicbaas dek tenant encrypt --plaintext-stdin --aad order-42
 ```
 
-`status` adds the AEAD usage counters and, when one is running, the current
-re-encryption progress.
+| Flag | Meaning |
+|------|---------|
+| `--plaintext` | Data to seal; visible in shell history, prefer `--plaintext-stdin` or `--plaintext-file` |
+| `--plaintext-stdin` | Read the data to seal from stdin |
+| `--plaintext-file` | Read the data to seal from a file |
+| `--aad` | Associated data bound into the ciphertext |
 
-## list
+`--plaintext`, `--plaintext-stdin` and `--plaintext-file` are mutually
+exclusive. The ciphertext is printed as base64.
+
+## decrypt / rewrap
 
 ```bash
-quicbaas dek list
-quicbaas dek list --prefix /tenants/ --recursive
-quicbaas dek list --limit 25 --output json
+quicbaas dek tenant decrypt --ciphertext <base64> --aad order-42 > plain.bin
+quicbaas dek tenant rewrap --ciphertext <base64> --aad order-42
 ```
 
-## rotate
+| Flag | Meaning |
+|------|---------|
+| `--ciphertext` | Base64 ciphertext from `dek tenant encrypt` |
+| `--ciphertext-stdin` | Read the base64 ciphertext from stdin |
+| `--ciphertext-file` | Read the base64 ciphertext from a file |
+| `--aad` | Associated data the ciphertext was sealed with |
 
-```bash
-quicbaas dek rotate /tenants/acme
-quicbaas dek rotate /tenants/acme --background
-```
+`--ciphertext`, `--ciphertext-stdin` and `--ciphertext-file` are mutually
+exclusive.
 
-Rotate replaces the key material and keeps no earlier version, so data
-encrypted under the earlier version cannot be decrypted after a rotate.
-Re-encryption of existing data is not implemented.
-
-## delete
-
-```bash
-quicbaas dek delete /tenants/acme
-quicbaas dek delete /tenants/acme --migrate-to /tenants/acme-v2
-quicbaas dek delete /tenants/acme --force
-```
-
-The server refuses deletion while data is still encrypted under the DEK unless
-`--force` is supplied or `--migrate-to` names a replacement.
-
-## set-default
-
-```bash
-quicbaas dek set-default /tenants/acme
-```
-
-## set-safety / clear-safety
-
-AEAD safety limits force a DEK to rotate before nonce reuse becomes
-statistically possible. At least one of `--max-operations` / `--max-bytes`
-must be supplied to `set-safety`.
-
-```bash
-quicbaas dek set-safety /tenants/acme --max-operations 4294967296
-quicbaas dek set-safety /tenants/acme --max-bytes 1099511627776 --warning-percent 80
-quicbaas dek clear-safety /tenants/acme
-```
-
-## reencrypt / reencrypt-progress
-
-```bash
-quicbaas dek reencrypt /tenants/acme --from-version 1 --to-version 2
-quicbaas dek reencrypt /tenants/acme --from-version 1 --to-version 2 --batch-size 500 --force
-quicbaas dek reencrypt-progress /tenants/acme --operation-id op_abc123
-```
-
-`--from-version` and `--to-version` are required, must be positive, and must
-differ.
-
-The server refuses `reencrypt` with not-implemented after it validates the
-flags and the tenant: nothing is rewritten, and `reencrypt-progress` reports an
-idle state.
+`encrypt` and `rewrap` refuse the embedded transport: by default the CLI's
+embedded node keeps its keyring in a temporary directory removed when the
+command exits, so a ciphertext it seals could never be opened again. They
+refuse it also when `--data-dir` keeps the directory.
 
 ## Errors
 
-All validation failures are typed:
-
 | Type | Condition |
 |------|-----------|
-| `DEKArgRequiredError` | The positional `<path>` argument is missing or blank |
-| `DEKFlagInvalidError` | A flag carries an out-of-range or contradictory value |
+| `DEKFlagInvalidError` | A required flag is missing or zero, a file or stdin cannot be read, or the ciphertext is not base64 |
+| `DEKTenantEmbeddedRefusedError` | `encrypt` or `rewrap` was run on the embedded transport |
+
+An unknown `--output` format and two flags that exclude each other are also
+refused before any call is made, with other errors.

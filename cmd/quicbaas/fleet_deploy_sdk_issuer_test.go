@@ -28,6 +28,7 @@ import (
 	"math/big"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"testing"
@@ -71,6 +72,26 @@ func TestResolveServerBaseURL_Happy(t *testing.T) {
 	got, err := resolveServerBaseURL()
 	require.NoError(t, err)
 	assert.Equal(t, "https://example.com:8443", got)
+}
+
+// A bare host:port is the CA's https origin; any other scheme, plain http
+// included, is refused.
+func TestResolveServerBaseURL_HTTPSOnly(t *testing.T) {
+	for in, want := range map[string]string{
+		"example.com:8443":          "https://example.com:8443",
+		"https://example.com:8443/": "https://example.com:8443",
+	} {
+		withAddress(t, in)
+		got, err := resolveServerBaseURL()
+		require.NoError(t, err, in)
+		assert.Equal(t, want, got, in)
+	}
+	for _, in := range []string{"http://example.com:8080", "quic://example.com:4433", "https://user@example.com:8443"} {
+		withAddress(t, in)
+		_, err := resolveServerBaseURL()
+		var refused *issuerAddressError
+		assert.ErrorAs(t, err, &refused, in)
+	}
 }
 
 // =============================================================================
@@ -304,7 +325,7 @@ func TestSDKAgentCertIssuer_IssueAgentCertificate_HappyPathWithChain(t *testing.
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/v1/xkms/ca/sign", func(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(&xkmsSignCSRResponse{
-			CertificatePEM: leafPEMForTest(t),
+			CertificatePEM: serviceLeafPEMForTest(t, "tenant"),
 			ChainPEM:       chainPEMForTest(t),
 		})
 	})
@@ -322,6 +343,31 @@ func TestSDKAgentCertIssuer_IssueAgentCertificate_HappyPathWithChain(t *testing.
 	require.NotNil(t, out)
 	assert.NotEmpty(t, out.CertPEM)
 	assert.NotNil(t, out.PrivateKey)
+}
+
+// The standalone issuer requests no wildcard name: a wildcard hostname, extra
+// name or common name is refused before any CSR reaches the CA.
+func TestSDKAgentCertIssuer_IssueAgentCertificate_RefusesWildcard(t *testing.T) {
+	var signed bool
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/v1/xkms/ca/sign", func(w http.ResponseWriter, r *http.Request) {
+		signed = true
+		_ = json.NewEncoder(w).Encode(&xkmsSignCSRResponse{CertificatePEM: leafPEMForTest(t), ChainPEM: chainPEMForTest(t)})
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	i := &sdkFleetNodeCertIssuer{baseURL: srv.URL, httpClient: srv.Client()}
+	for label, req := range map[string]*pkgservice.FleetNodeCertificateRequest{
+		"hostname":    {TenantID: "tenant", Hostname: "*.example.com"},
+		"extra name":  {TenantID: "tenant", Hostname: "agent01.example.com", ExtraDNSNames: []string{"*.example.com"}},
+		"common name": {TenantID: "tenant", Hostname: "agent01.example.com", Subject: pkgservice.FleetNodeCertificateSubject{CommonName: "*.agents.example.com"}},
+	} {
+		_, err := i.IssueFleetNodeCertificate(context.Background(), req)
+		var wildcard *fleetNodeWildcardNameError
+		assert.ErrorAs(t, err, &wildcard, label)
+	}
+	assert.False(t, signed, "a CSR naming a wildcard reached the CA")
 }
 
 // =============================================================================
@@ -384,6 +430,26 @@ func leafPEMForTest(t *testing.T) []byte {
 		Subject:      pkix.Name{CommonName: "leaf"},
 		NotBefore:    time.Now().Add(-time.Hour),
 		NotAfter:     time.Now().Add(time.Hour),
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &priv.PublicKey, priv)
+	require.NoError(t, err)
+	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+}
+
+// serviceLeafPEMForTest is leafPEMForTest with the svc-kind tenant SPIFFE SAN
+// the fleet enrollment endpoint requires, so the issuer accepts it.
+func serviceLeafPEMForTest(t *testing.T, tenant string) []byte {
+	t.Helper()
+	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		// The CA stamps the tenant into the subject OU, as enrollment
+		// reads it there and the issuer refuses a leaf without it.
+		Subject:   pkix.Name{CommonName: "leaf", OrganizationalUnit: []string{tenant}},
+		NotBefore: time.Now().Add(-time.Hour),
+		NotAfter:  time.Now().Add(time.Hour),
+		URIs:      []*url.URL{{Scheme: "spiffe", Host: "quicbaas.test", Path: "/tenant/" + tenant + "/svc/leaf"}},
 	}
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &priv.PublicKey, priv)
 	require.NoError(t, err)

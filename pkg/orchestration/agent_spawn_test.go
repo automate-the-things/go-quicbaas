@@ -281,7 +281,7 @@ func TestJobLead_ResolvesTheRequestThenTheProjectDefault(t *testing.T) {
 	}
 
 	projects := NewInMemoryProjectStore()
-	if err := projects.Create(ctx, &Project{
+	if err := projects.Create(asAPIWriter(ctx), &Project{
 		ID: "proj-1", TenantID: SystemTenantID, Name: "p",
 		DefaultLeadAgent: AgentRefTo("second"),
 	}); err != nil {

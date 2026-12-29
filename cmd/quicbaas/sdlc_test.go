@@ -21,6 +21,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -189,15 +190,16 @@ func (m *mockSDLCClient) ListForges(_ context.Context) (*sdlcSDK.ListForgesRespo
 
 func withSDLCMock(t *testing.T, mc *mockSDLCClient) {
 	t.Helper()
-	origFactory, origTimeout, origTenant, origOutput, origFile, origPaused := sdlcClientFactory, globalTimeout, globalTenantID, sdlcOutputFmt, sdlcFile, sdlcPaused
+	origFactory, origTimeout, origTenant, origOutput, origFile, origPaused, origAutonomy := sdlcClientFactory, globalTimeout, globalTenantID, sdlcOutputFmt, sdlcFile, sdlcPaused, sdlcAutonomy
 	sdlcClientFactory = func() (sdlcSDK.Client, error) { return mc, nil }
 	globalTimeout = time.Second
 	globalTenantID = "tenant-a"
 	sdlcOutputFmt = "json"
 	sdlcFile = ""
 	sdlcPaused = false
+	sdlcAutonomy = ""
 	t.Cleanup(func() {
-		sdlcClientFactory, globalTimeout, globalTenantID, sdlcOutputFmt, sdlcFile, sdlcPaused = origFactory, origTimeout, origTenant, origOutput, origFile, origPaused
+		sdlcClientFactory, globalTimeout, globalTenantID, sdlcOutputFmt, sdlcFile, sdlcPaused, sdlcAutonomy = origFactory, origTimeout, origTenant, origOutput, origFile, origPaused, origAutonomy
 	})
 }
 
@@ -236,6 +238,40 @@ func TestSDLCBind_PausedFlag(t *testing.T) {
 			require.NoError(t, cmd.Execute())
 			require.NotNil(t, mc.bound)
 			assert.Equal(t, tc.want, mc.bound.Paused)
+		})
+	}
+}
+
+// TestSDLCBind_AutonomyFlag: the tier comes from the file, --autonomy replaces
+// it, and the binding is printed with the tier it holds.
+func TestSDLCBind_AutonomyFlag(t *testing.T) {
+	dir := t.TempDir()
+	plain, tiered := filepath.Join(dir, "plain.yaml"), filepath.Join(dir, "tiered.yaml")
+	require.NoError(t, os.WriteFile(plain, []byte("forge:\n  type: gitea\n"), 0o600))
+	require.NoError(t, os.WriteFile(tiered, []byte("forge:\n  type: gitea\nautonomy: review\n"), 0o600))
+	for name, tc := range map[string]struct {
+		args  []string
+		want  string
+		label string
+	}{
+		"neither":            {args: []string{"-f", plain}, want: "", label: "not set (merges)"},
+		"the file":           {args: []string{"-f", tiered}, want: "review", label: "review"},
+		"the flag":           {args: []string{"-f", plain, "--autonomy", "production"}, want: "production", label: "production"},
+		"flag over the file": {args: []string{"-f", tiered, "--autonomy", "merge"}, want: "merge", label: "merge"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			mc := &mockSDLCClient{}
+			withSDLCMock(t, mc)
+			cmd := newSDLCCommand()
+			cmd.SetArgs(append([]string{"bind", "proj-1"}, tc.args...))
+			cmd.SetOut(io.Discard)
+			require.NoError(t, cmd.Execute())
+			require.NotNil(t, mc.bound)
+			assert.Equal(t, tc.want, mc.bound.Binding.Autonomy)
+
+			var out strings.Builder
+			require.NoError(t, formatSDLCBinding(&mc.bound.Binding, "table", &out))
+			assert.Regexp(t, `(?m)^Autonomy:\s+`+regexp.QuoteMeta(tc.label)+`$`, out.String())
 		})
 	}
 }
@@ -350,6 +386,92 @@ func TestFormatSDLCBinding_NamesTheProfile(t *testing.T) {
 	out.Reset()
 	require.NoError(t, formatSDLCBinding(binding, "json", &out))
 	assert.Contains(t, out.String(), `"profile": "ai-native"`)
+}
+
+func TestFormatSDLCBinding_NamesTheOpenPRCap(t *testing.T) {
+	mc := &mockSDLCClient{}
+	binding, err := mc.Binding(context.Background(), "t", "proj-1")
+	require.NoError(t, err)
+	binding.OpenPRCap = 0
+	var out bytes.Buffer
+	require.NoError(t, formatSDLCBinding(binding, "table", &out))
+	assert.Regexp(t, `Open-PR cap:\s+not set \(required\)`, out.String())
+
+	binding.OpenPRCap = 3
+	out.Reset()
+	require.NoError(t, formatSDLCBinding(binding, "table", &out))
+	assert.Regexp(t, `Open-PR cap:\s+3 non-draft`, out.String())
+	out.Reset()
+	require.NoError(t, formatSDLCBinding(binding, "json", &out))
+	assert.Contains(t, out.String(), `"open_pr_cap": 3`)
+}
+
+func TestFormatSDLCBinding_NamesTheHooks(t *testing.T) {
+	mc := &mockSDLCClient{}
+	binding, err := mc.Binding(context.Background(), "t", "proj-1")
+	require.NoError(t, err)
+	all := sdlcSDK.HookConfig{
+		Format:    []string{"make fmt", "gofmt -l ."},
+		Lint:      []string{"make lint"},
+		BugLabels: []string{"type:defect", "bug"},
+		TestPaths: []string{"test/"},
+	}
+	for _, tc := range []struct {
+		name  string
+		hooks sdlcSDK.HookConfig
+		want  string
+	}{
+		{"unset", sdlcSDK.HookConfig{}, `(?m)^Hooks:\s+not set$`},
+		{"partly set", sdlcSDK.HookConfig{Lint: all.Lint, TestPaths: all.TestPaths}, `(?m)^Hooks:\s+lint: make lint \| test paths: test/$`},
+		{"all set", all, `(?m)^Hooks:\s+format: make fmt; gofmt -l \. \| lint: make lint \| bug labels: type:defect, bug \| test paths: test/$`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			binding.Hooks = tc.hooks
+			var out bytes.Buffer
+			require.NoError(t, formatSDLCBinding(binding, "table", &out))
+			assert.Regexp(t, tc.want, out.String())
+		})
+	}
+
+	binding.Hooks = all
+	var out bytes.Buffer
+	require.NoError(t, formatSDLCBinding(binding, "json", &out))
+	var printed struct {
+		Hooks map[string][]string `json:"hooks"`
+	}
+	require.NoError(t, json.Unmarshal(out.Bytes(), &printed))
+	assert.Equal(t, map[string][]string{
+		"format": all.Format, "lint": all.Lint, "bug_labels": all.BugLabels, "test_paths": all.TestPaths,
+	}, printed.Hooks)
+}
+
+func TestReadBindingFile_CarriesTheHooks(t *testing.T) {
+	want := sdlcSDK.HookConfig{
+		Format:    []string{"make fmt", "gofmt -l ."},
+		Lint:      []string{"make lint"},
+		BugLabels: []string{"type:defect", "bug"},
+		TestPaths: []string{"test/"},
+	}
+	for name, content := range map[string]string{
+		"binding.yaml": `hooks:
+  format: ["make fmt", "gofmt -l ."]
+  lint:
+    - make lint
+  bug_labels: ["type:defect", "bug"]
+  test_paths:
+    - test/
+`,
+		"binding.json": `{"hooks": {"format": ["make fmt", "gofmt -l ."], "lint": ["make lint"],
+ "bug_labels": ["type:defect", "bug"], "test_paths": ["test/"]}}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), name)
+			require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
+			binding, err := readBindingFile(path)
+			require.NoError(t, err)
+			assert.Equal(t, want, binding.Hooks)
+		})
+	}
 }
 
 func TestSDLCCommand_Shape(t *testing.T) {
@@ -549,36 +671,16 @@ func TestDiscoveryLabel_NamesTheDefault(t *testing.T) {
 	}
 }
 
-// TestMergeTrainLabel_SaysWhyATrainIsOff keeps a train that is on in the
-// binding but cannot run from reading as running: a train's pull request lands
-// only on a verdict from a reviewer profile that counts toward merge, so a
-// project with none cannot run one.
-func TestMergeTrainLabel_SaysWhyATrainIsOff(t *testing.T) {
-	no, yes := false, true
-	reviewer := sdlcSDK.ReviewerConfig{Agent: "codex-reviewer", Login: "codex"}
-	advisory := sdlcSDK.ReviewerConfig{Agent: "codex-reviewer", Login: "codex", CountsTowardMerge: &no}
-	counting := sdlcSDK.ReviewerConfig{Name: "qwen", Agent: "vllm-reviewer", Login: "qwen", CountsTowardMerge: &yes}
-	const off = "off (no reviewer profile that counts toward merge to review a train)"
-	cases := []struct {
-		name       string
-		policy     sdlcSDK.MergeTrainPolicy
-		reviewer   sdlcSDK.ReviewerConfig
-		alternates []sdlcSDK.ReviewerConfig
-		want       string
-	}{
-		{"default size", sdlcSDK.MergeTrainPolicy{}, reviewer, nil, "on, default size"},
-		{"bounded", sdlcSDK.MergeTrainPolicy{MaxSize: 3}, reviewer, nil, "on, up to 3 change(s)"},
-		{"disabled", sdlcSDK.MergeTrainPolicy{Disabled: true}, reviewer, nil, "off"},
-		{"no reviewer", sdlcSDK.MergeTrainPolicy{}, sdlcSDK.ReviewerConfig{}, nil, off},
-		{"advisory only", sdlcSDK.MergeTrainPolicy{}, advisory, []sdlcSDK.ReviewerConfig{{Name: "other", Agent: "vllm-reviewer"}}, off},
-		{"counting alternate", sdlcSDK.MergeTrainPolicy{}, advisory, []sdlcSDK.ReviewerConfig{counting}, "on, default size"},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := mergeTrainLabel(tc.policy, tc.reviewer, tc.alternates); got != tc.want {
-				t.Fatalf("mergeTrainLabel(%+v) = %q, want %q", tc.policy, got, tc.want)
-			}
-		})
+// TestFormatSDLCBinding_NoMergeTrainRow proves the binding view no longer
+// shows a merge-train row: the train is retired with its setting (SF-TR-01),
+// and every verified lane lands on its epic's one pull request.
+func TestFormatSDLCBinding_NoMergeTrainRow(t *testing.T) {
+	binding := &sdlcSDK.ProjectBinding{ProjectID: "proj-1", Reviewer: sdlcSDK.ReviewerConfig{Agent: "codex-reviewer", Login: "codex"}}
+	for _, format := range []string{"table", "json", "yaml"} {
+		var out bytes.Buffer
+		require.NoError(t, formatSDLCBinding(binding, format, &out), format)
+		assert.NotContains(t, strings.ToLower(out.String()), "merge train", format)
+		assert.NotContains(t, out.String(), "merge_train", format)
 	}
 }
 

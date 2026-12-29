@@ -30,7 +30,6 @@ import (
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
-	"github.com/jeremyhahn/go-quicbaas/pkg/kvstore"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
@@ -210,7 +209,7 @@ func TestQRDBABACSync_allPolicies(t *testing.T) {
 // and the system policies in the system namespace, and each tenant's
 // policies in that tenant's own namespace.
 func TestQRDBABACSync_allPolicies_TenantRoutedStorage(t *testing.T) {
-	r := newFakeStoreResolver(kvstore.NewMemory())
+	r := newFakeStoreResolver(qrdbsdk.NewMemoryKVStore())
 	r.barrierTenant("acme")
 	bs := iam.NewBackendStorage(newTenantRoutingKVStore(r))
 	tm := iam.NewDefaultTenantManager(bs)

@@ -20,6 +20,8 @@ import (
 	"time"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+
+	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 )
 
 // RBACAuthorizer is the SINGLE decision point PolicyEngine.Evaluate
@@ -151,6 +153,22 @@ func (e *PolicyEngine) CreatePolicy(ctx context.Context, tenantID string, policy
 	if policy.Metadata.Tenant != tenantID {
 		return &InvalidPolicyError{
 			Reason: "policy tenant does not match request tenant",
+		}
+	}
+
+	// The tenant's write gate: its policy limit, and the fence of an
+	// abandoned self-registration whose cleanup removes the tenant. The
+	// limit is applied to the policies the tenant holds, counted here under
+	// the engine's lock: no policy write keeps a usage counter, so a gate
+	// that read one would admit every create.
+	if e.opts.Quota != nil {
+		stored, err := e.storage.ListPolicies(ctx, tenantID, ListOptions{})
+		if err != nil {
+			return dberrors.Wrapf(err, dberrors.ErrStorage, "iam.CreatePolicy",
+				"count the policies of tenant %q for its policy limit", tenantID)
+		}
+		if err := e.opts.Quota.CheckPolicyQuota(ctx, tenantID, int64(len(stored))); err != nil {
+			return err
 		}
 	}
 

@@ -28,6 +28,7 @@ import (
 
 	mcpgo "github.com/mark3labs/mcp-go/mcp"
 	mcpserver "github.com/mark3labs/mcp-go/server"
+	"github.com/mark3labs/mcp-go/server/servertest"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
@@ -42,12 +43,12 @@ type toolResultFn func(t *testing.T, tool string, args map[string]interface{}) m
 // newMultiToolMCPServer starts a real in-process MCP server registering
 // every name in tools, delegating each call's result to fn. It records the
 // tool names that were called for assertion.
-func newMultiToolMCPServer(t *testing.T, tools []string, fn toolResultFn) (*Transport, *[]string, func()) {
+func newMultiToolMCPServer(t *testing.T, tools []string, fn toolResultFn, opts ...Option) (*Transport, *[]string, func()) {
 	t.Helper()
 	srv, called := newMultiToolServer(t, tools, fn)
-	httpSrv := mcpserver.NewTestStreamableHTTPServer(srv)
+	httpSrv := servertest.NewTestStreamableHTTPServer(srv)
 
-	tr, err := New(&transport.Config{Address: httpSrv.URL, Timeout: 5 * time.Second})
+	tr, err := New(&transport.Config{Address: httpSrv.URL, Timeout: 5 * time.Second}, opts...)
 	if err != nil {
 		httpSrv.Close()
 		t.Fatalf("New: %v", err)
@@ -106,7 +107,6 @@ var barrierToolNames = []string{
 	"qrdb_barrier_unseal",
 	"qrdb_barrier_seal",
 	"qrdb_barrier_status",
-	"qrdb_barrier_shamir_initialize",
 	"qrdb_barrier_shamir_unseal_share",
 	"qrdb_barrier_shamir_unseal_shares",
 	"qrdb_barrier_rekey",
@@ -123,8 +123,6 @@ func TestBarrierMethodsEndToEnd(t *testing.T) {
 		switch tool {
 		case "qrdb_barrier_status":
 			return map[string]interface{}{"sealed": false, "strategy": "shamir", "hardware_backed": true}
-		case "qrdb_barrier_shamir_initialize":
-			return map[string]interface{}{"threshold": 2, "total_shares": 3, "share_count": 3}
 		case "qrdb_barrier_shamir_unseal_share":
 			return map[string]interface{}{"required": 2, "submitted": 1, "complete": false}
 		case "qrdb_barrier_rekey":
@@ -138,7 +136,7 @@ func TestBarrierMethodsEndToEnd(t *testing.T) {
 		default:
 			return map[string]interface{}{"ok": true}
 		}
-	})
+	}, WithInsecurePlaintextCredentials()) // the barrier tools' arguments carry a secret (#3153)
 	defer cleanup()
 
 	if err := tr.BarrierInitialize(ctx, &qrdbtransport.BarrierInitializeRequest{Secret: []byte("pw")}); err != nil {
@@ -157,15 +155,6 @@ func TestBarrierMethodsEndToEnd(t *testing.T) {
 	}
 	if status.Sealed || status.Strategy != "shamir" || !status.HardwareBacked {
 		t.Errorf("status mismatch: %+v", status)
-	}
-
-	shamir, err := tr.BarrierInitializeShamir(ctx, &qrdbtransport.BarrierInitializeShamirRequest{
-		Secret: []byte("pw"), Threshold: 2, TotalShares: 3})
-	if err != nil {
-		t.Fatalf("BarrierInitializeShamir: %v", err)
-	}
-	if shamir.ShareCount != 3 || shamir.Threshold != 2 || shamir.TotalShares != 3 {
-		t.Errorf("shamir mismatch: %+v", shamir)
 	}
 
 	share, err := tr.BarrierUnsealWithShare(ctx, &qrdbtransport.BarrierUnsealShareRequest{Share: "s1"})
@@ -419,7 +408,7 @@ func TestCeremonyEnrollExternalOfficer_ShareBytesTravelBase64(t *testing.T) {
 					got, sent = args["share_bytes"]
 				}
 				return map[string]interface{}{"sealed_share": "sealed"}
-			})
+			}, WithInsecurePlaintextCredentials())
 			defer cleanup()
 
 			if _, err := tr.CeremonyEnrollExternalOfficer(context.Background(), &qrdbtransport.EnrollExternalOfficerRequest{
@@ -526,13 +515,8 @@ func TestBarrierCredentialsCrossAsPlaintext(t *testing.T) {
 			}
 			received[tool] = s
 		}
-		switch tool {
-		case "qrdb_barrier_shamir_initialize":
-			return map[string]interface{}{"threshold": 2, "total_shares": 3, "share_count": 3}
-		default:
-			return map[string]interface{}{"ok": true}
-		}
-	})
+		return map[string]interface{}{"ok": true}
+	}, WithInsecurePlaintextCredentials()) // the barrier tools' arguments carry a secret (#3153)
 	defer cleanup()
 
 	const passphrase = "correct horse battery staple"
@@ -543,12 +527,7 @@ func TestBarrierCredentialsCrossAsPlaintext(t *testing.T) {
 	if err := tr.BarrierUnseal(ctx, &qrdbtransport.BarrierUnsealRequest{Secret: []byte(passphrase)}); err != nil {
 		t.Fatalf("BarrierUnseal: %v", err)
 	}
-	if _, err := tr.BarrierInitializeShamir(ctx, &qrdbtransport.BarrierInitializeShamirRequest{
-		Secret: []byte(passphrase), Threshold: 2, TotalShares: 3}); err != nil {
-		t.Fatalf("BarrierInitializeShamir: %v", err)
-	}
-
-	for _, tool := range []string{"qrdb_barrier_initialize", "qrdb_barrier_unseal", "qrdb_barrier_shamir_initialize"} {
+	for _, tool := range []string{"qrdb_barrier_initialize", "qrdb_barrier_unseal"} {
 		got, ok := received[tool]
 		if !ok {
 			t.Errorf("%s: no secret argument reached the server", tool)

@@ -44,7 +44,6 @@ func TestBarrierRoutesAreRegistered(t *testing.T) {
 		{"initialize", http.MethodPost, "/api/v1/barrier/initialize"},
 		{"unseal", http.MethodPost, "/api/v1/barrier/unseal"},
 		{"seal", http.MethodPost, "/api/v1/barrier/seal"},
-		{"shamir/initialize", http.MethodPost, "/api/v1/barrier/shamir/initialize"},
 		{"shamir/unseal-share", http.MethodPost, "/api/v1/barrier/shamir/unseal-share"},
 		{"shamir/unseal-shares", http.MethodPost, "/api/v1/barrier/shamir/unseal-shares"},
 		{"rekey", http.MethodPost, "/api/v1/barrier/rekey"},
