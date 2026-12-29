@@ -188,3 +188,46 @@ run "cloud_init_mounts_a_key_given_by_path" {
     error_message = "A key given by path is not mounted, or the user data names a placed key."
   }
 }
+
+run "cloud_init_user_data_is_null_with_a_key_by_contents" {
+  command = plan
+
+  variables {
+    tls_certificate_pem = "-----BEGIN CERTIFICATE-----\ncert\n-----END CERTIFICATE-----\n"
+    tls_private_key_pem = "-----BEGIN PLACEHOLDER-----\nno key\n-----END PLACEHOLDER-----\n"
+  }
+
+  assert {
+    condition     = output.cloud_init_user_data == null
+    error_message = "With tls_private_key_pem set the user data is rendered, and the host would start with a certificate and no key."
+  }
+
+  assert {
+    condition     = !issensitive(output.cloud_init_user_data)
+    error_message = "With tls_private_key_pem set the user data output is sensitive."
+  }
+
+  assert {
+    condition     = output.secret_files["/etc/quicbaas/server.key"].mode == "0600"
+    error_message = "The other outputs of a call that sets tls_private_key_pem are not rendered."
+  }
+}
+
+run "cloud_init_user_data_with_a_key_by_path" {
+  command = plan
+
+  variables {
+    tls_certificate_pem  = "-----BEGIN CERTIFICATE-----\ncert\n-----END CERTIFICATE-----\n"
+    tls_private_key_path = "/run/certs/node.key"
+  }
+
+  assert {
+    condition     = output.cloud_init_user_data != null && strcontains(output.cloud_init_user_data, "/etc/quicbaas/server.crt")
+    error_message = "With the key given by path the user data is not rendered."
+  }
+
+  assert {
+    condition     = !issensitive(output.cloud_init_user_data)
+    error_message = "With the key given by path the user data output is sensitive."
+  }
+}
