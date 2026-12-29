@@ -165,7 +165,10 @@ func hasPrefixOrBase(name, prefix string) bool {
 // pattern it cannot read, such as one with a "{" that no "}" closes, counts as
 // inside too. chi routes on the escaped path when a request has one, so a
 // pattern is read both as written and with its escapes decoded: /api/v1%2Fext
-// serves a path whose decoded form lies under /api/v1/ext/.
+// serves a path whose decoded form lies under /api/v1/ext/. Each reading is
+// tried once more with its empty, "." and ".." segments resolved, as a client
+// or proxy that cleans the path would send it: /api//v1/ext and
+// /api/v1/x/../ext count as inside.
 func restInPrefix(pattern, prefix string) bool {
 	if unclosedParam(pattern) {
 		return true
@@ -176,11 +179,30 @@ func restInPrefix(pattern, prefix string) bool {
 	}
 	want := strings.Split(strings.Trim(prefix, "/"), "/")
 	for _, p := range []string{pattern, decoded} {
-		if segmentsInPrefix(splitPattern(strings.TrimPrefix(p, "/")), want) {
+		got := splitPattern(strings.TrimPrefix(p, "/"))
+		if segmentsInPrefix(got, want) || segmentsInPrefix(cleanSegments(got), want) {
 			return true
 		}
 	}
 	return false
+}
+
+// cleanSegments resolves the empty, "." and ".." segments of a split pattern
+// as path.Clean would; a ".." at the root is dropped.
+func cleanSegments(segments []string) []string {
+	clean := make([]string, 0, len(segments))
+	for _, seg := range segments {
+		switch seg {
+		case "", ".":
+		case "..":
+			if len(clean) > 0 {
+				clean = clean[:len(clean)-1]
+			}
+		default:
+			clean = append(clean, seg)
+		}
+	}
+	return clean
 }
 
 // unescapeLiterals decodes the percent escapes of pattern outside its
