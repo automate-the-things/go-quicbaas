@@ -117,9 +117,11 @@ pkg/orchestration/
     health.go                  AgentHealthMonitor
 
     sandbox_*.go, mount_policy.go          Sandbox axis
-    container_*.go                         Docker/Podman runtime, reaper
+    container_*.go                         Device passthrough, container labels, build-cache errors
 
 pkg/container/                 The container contract: runtime, spec, trust axis, errors, measurement log
+pkg/container/execruntime/     Docker/Podman runtime
+pkg/container/reap/            Container reaper
 internal/containerruntime/     The in-process runtime; attesting/ adds host attestation and measured launch
 
 pkg/api/mcp/                   MCP tools (orchestrator, fleet, cache, RAG, account, project)
@@ -1440,7 +1442,7 @@ section below for how they interact.
 
 Source: `pkg/container/trust_policy.go`, `image_trust.go`, `attestation.go`;
 `internal/containerruntime/attesting/runtime.go`;
-`pkg/orchestration/container_runtime_digest.go`.
+`pkg/container/execruntime/digest.go`.
 
 ### Trust Levels
 
@@ -1906,9 +1908,9 @@ but it is a separate decision throughout.
 
 | Dimension | Type | File | Question |
 |-----------|------|------|----------|
-| Containment | `SandboxMode` / `SandboxPolicy` | `sandbox_policy.go` | Is the agent in a container at all? |
-| Network | `SandboxNetwork` | `sandbox_network.go` | Can the agent reach the host's loopback services? |
-| Privilege | `SandboxSecurity` | `sandbox_security.go` | What does root inside the container hold, and how many processes may it run? |
+| Containment | `SandboxMode` / `SandboxPolicy` | `pkg/policy/sandbox/policy.go` | Is the agent in a container at all? |
+| Network | `SandboxNetwork` | `pkg/container/sandbox_network.go` | Can the agent reach the host's loopback services? |
+| Privilege | `SandboxSecurity` | `pkg/container/sandbox_security.go` | What does root inside the container hold, and how many processes may it run? |
 | Filesystem | mount allowlist | `mount_policy.go` | Which host paths may be bind-mounted in? |
 
 Network isolation is worth calling out because it is easy to lose: a container
@@ -2210,9 +2212,9 @@ A sandboxed agent session is isolated along three independent dimensions:
 
 | Dimension | Control | Default |
 |---|---|---|
-| Process/filesystem | `sandbox_policy` (`pkg/orchestration/sandbox_policy.go`) | container-sandboxed on fleet node daemons |
-| Network namespace | `sandbox_network` (`pkg/orchestration/sandbox_network.go`) | `bridge` — own namespace with egress |
-| Privilege | `sandbox_cap_add` / `sandbox_pids_limit` / `sandbox_ulimits` (`pkg/orchestration/sandbox_security.go`) | `--cap-drop ALL` + CHOWN, DAC_OVERRIDE, FOWNER, SETGID, SETUID; `--pids-limit 4096`; `--ulimit memlock=4294967296:4294967296` |
+| Process/filesystem | `sandbox_policy` (`pkg/policy/sandbox/policy.go`) | container-sandboxed on fleet node daemons |
+| Network namespace | `sandbox_network` (`pkg/container/sandbox_network.go`) | `bridge` — own namespace with egress |
+| Privilege | `sandbox_cap_add` / `sandbox_pids_limit` / `sandbox_ulimits` (`pkg/container/sandbox_security.go`) | `--cap-drop ALL` + CHOWN, DAC_OVERRIDE, FOWNER, SETGID, SETUID; `--pids-limit 4096`; `--ulimit memlock=4294967296:4294967296` |
 
 No dimension is caller-selectable in the unsafe direction: a spawn request
 can ask for a *stricter* sandbox mode but carries no network field at all, so no
