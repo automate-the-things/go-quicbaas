@@ -13,8 +13,6 @@
 
 package orchestration
 
-import ()
-
 // This file adds the trust axis that sits alongside the sandbox axis in
 // sandbox_policy.go.
 //
