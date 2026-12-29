@@ -177,3 +177,28 @@ func TestXKMSTCGCAServicer_BareKeyIsRefused(t *testing.T) {
 	assert.Nil(t, ca.gotReq, "the CA was reached without evidence")
 	assert.Nil(t, ca.gotPub, "the CA was reached without evidence")
 }
+
+
+// TestTCGRefusalHelpers: the pre-checks return the servicer's own refusals,
+// tenant and evidence, and nil for everything the servicer answers otherwise.
+func TestTCGRefusalHelpers(t *testing.T) {
+	pubDER, _ := tcgTestKeyAndCert(t)
+	system := tenantctx.WithTenant(context.Background(), tenantctx.SystemTenantID)
+	tenant := tenantctx.WithTenant(context.Background(), "tenant-a")
+
+	assert.NoError(t, TCGTenantRefusal(system, "enroll device", "", ""))
+	assert.ErrorIs(t, TCGTenantRefusal(tenant, "enroll device", "", ""), ErrXKMSCATCGTenantUnsupported)
+	assert.ErrorIs(t, TCGTenantRefusal(tenant, "enroll device", "example.test", "tenant-a"), ErrXKMSCATCGTenantUnsupported)
+	// A tenant the caller may not act for, and an unbound caller, are
+	// answered by the servicer's tenant refusal: no pre-check refusal.
+	assert.NoError(t, TCGTenantRefusal(tenant, "enroll device", "", "tenant-b"))
+	assert.NoError(t, TCGTenantRefusal(context.Background(), "enroll device", "", ""))
+
+	var evidence *XKMSCATCGEvidenceRequiredError
+	assert.ErrorAs(t, BareKeyRefusal(system, "issue ek certificate", "", "", pubDER), &evidence)
+	assert.Equal(t, qberrors.ErrUnimplemented, evidence.ErrorCode())
+	assert.ErrorIs(t, BareKeyRefusal(tenant, "issue ek certificate", "", "", pubDER), ErrXKMSCATCGTenantUnsupported)
+	assert.NoError(t, BareKeyRefusal(tenant, "issue ek certificate", "", "tenant-b", pubDER))
+	assert.NoError(t, BareKeyRefusal(system, "issue ak certificate", "", "", nil))
+	assert.NoError(t, BareKeyRefusal(system, "issue ak certificate", "", "", []byte("not der")))
+}
