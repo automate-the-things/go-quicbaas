@@ -16,7 +16,6 @@ package orchestration
 import (
 	"context"
 	"errors"
-	"github.com/jeremyhahn/go-quicbaas/pkg/testutil/recordlog"
 	"strconv"
 	"strings"
 	"testing"
@@ -28,6 +27,7 @@ import (
 
 	proto "github.com/jeremyhahn/go-quicbaas/api/proto"
 	"github.com/jeremyhahn/go-quicbaas/pkg/container"
+	"github.com/jeremyhahn/go-quicbaas/pkg/testutil/recordlog"
 )
 
 // =============================================================================

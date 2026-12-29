@@ -15,10 +15,11 @@ package orchestration
 
 import (
 	"errors"
-	"github.com/jeremyhahn/go-quicbaas/pkg/testutil/recordlog"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/testutil/recordlog"
 )
 
 // =============================================================================
