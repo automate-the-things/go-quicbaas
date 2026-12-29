@@ -31,10 +31,8 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration/policy/communication"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration/policy/lifecycle"
 	"github.com/jeremyhahn/go-quicbaas/pkg/policy"
-	"github.com/jeremyhahn/go-quicbaas/pkg/policy/mount"
 	mountpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/mount"
 	"github.com/jeremyhahn/go-quicbaas/pkg/policy/network"
-	"github.com/jeremyhahn/go-quicbaas/pkg/policy/sandbox"
 	sandboxpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/sandbox"
 	"github.com/jeremyhahn/go-quicbaas/pkg/policy/trust"
 )
@@ -121,7 +119,7 @@ func (p *Provider) LookupSandboxPolicy(ctx context.Context, tenantID string) (*s
 	if err != nil || l == nil {
 		return nil, err
 	}
-	sp, err := sandbox.ParseSpec(l.Document().Spec)
+	sp, err := sandboxpolicy.ParseSpec(l.Document().Spec)
 	if err != nil {
 		return nil, err
 	}
@@ -180,7 +178,7 @@ func (p *Provider) DecideMounts(ctx context.Context, tenantID string, daemon *mo
 		_, err := p.read(ctx, tenantID, policy.KindMount)
 		return nil, err
 	}
-	d, err := p.store.Evaluate(ctx, tenantID, policy.KindMount, DocumentName, mount.Request{
+	d, err := p.store.Evaluate(ctx, tenantID, policy.KindMount, DocumentName, mountpolicy.Request{
 		Daemon: daemon, TenantID: storageTenant, Field: field, Mounts: mounts,
 	})
 	if errors.Is(err, policy.ErrNotFound) {
