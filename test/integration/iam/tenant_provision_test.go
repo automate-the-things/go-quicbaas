@@ -191,6 +191,7 @@ func TestTenantProvision_SystemPrincipalLifecycleOnly(t *testing.T) {
 				"email":    generateUniqueEmail(),
 				"username": generateUniqueUsername(),
 				"name":     "System Reach User",
+				"roles":    []string{resp.AdminRoleID},
 			},
 		},
 		{
@@ -229,6 +230,27 @@ func TestTenantProvision_SystemPrincipalLifecycleOnly(t *testing.T) {
 	defer cancel()
 	ownerBearer, err := helpers.LoginWithCert(ctx, cluster.httpEndpoint, []byte(resp.AdminCertPEM), keyPEM)
 	require.NoError(t, err, "the provisioned owner certificate must log in over mTLS")
+
+	// Role writes need roles:create, which belongs to the tenant's built-in
+	// security officer role and not to the Admin role the owner holds. The
+	// owner enrolls a second user of the tenant with that role, before it
+	// revokes its own sessions, and that user's role create proves the route
+	// serves the tenant's own people.
+	ownerView := pivUserView(t, cluster, pivUser{id: resp.AdminUserID, certPEM: []byte(resp.AdminCertPEM), keyPEM: keyPEM})
+	officer := enrollPIVUser(t, ownerView, tenantID, "role-creator",
+		builtInRoleID(t, tenantID, qrdbsdk.RoleNameSO))
+	officerBearer, err := helpers.LoginWithCert(ctx, cluster.httpEndpoint, officer.certPEM, officer.keyPEM)
+	require.NoError(t, err, "the security officer of tenant %s must log in over mTLS", tenantID)
+	t.Run("role create by the security officer", func(t *testing.T) {
+		status, got := doBearerRequest(t, cluster, http.MethodPost, "/api/v1/tenants/"+tenantID+"/roles", officerBearer,
+			map[string]interface{}{
+				"name":        "Officer Created Role",
+				"permissions": []string{"kv:get"},
+			})
+		assert.True(t, status >= 200 && status < 300,
+			"the security officer of tenant %s creates a role: status %d: %s", tenantID, status, got)
+	})
+
 	ordered := refused[:0:0]
 	revoke := -1
 	for i, tc := range refused {
@@ -248,9 +270,16 @@ func TestTenantProvision_SystemPrincipalLifecycleOnly(t *testing.T) {
 					"email":    generateUniqueEmail(),
 					"username": generateUniqueUsername(),
 					"name":     "Owner Created User",
+					"roles":    []string{resp.AdminRoleID},
 				}
 			}
 			status, got := doBearerRequest(t, cluster, tc.method, tc.path, ownerBearer, body)
+			if tc.name == "role create" {
+				// The owner holds the Admin role, which has no roles:create.
+				assert.Equal(t, http.StatusForbidden, status,
+					"the owner of tenant %s may not create roles: %s", tenantID, got)
+				return
+			}
 			assert.True(t, status >= 200 && status < 300 || status == http.StatusConflict,
 				"the owner of tenant %s reaches %s: status %d: %s", tenantID, tc.name, status, got)
 		})
