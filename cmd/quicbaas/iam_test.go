@@ -3466,6 +3466,7 @@ func TestIAMAuditQuery_WithAllFilters(t *testing.T) {
 	cmd := newIAMAuditQueryCommand()
 	globalTenantID = "tenant_test"
 	iamAuditEventType = "authentication"
+	iamAuditCategory = "authentication"
 	iamAuditOutcome = "success"
 	iamAuditActor = "user_abc"
 	iamAuditResource = "session_001"
@@ -3479,6 +3480,7 @@ func TestIAMAuditQuery_WithAllFilters(t *testing.T) {
 	assert.NoError(t, err)
 
 	iamAuditEventType = ""
+	iamAuditCategory = ""
 	iamAuditOutcome = ""
 	iamAuditActor = ""
 	iamAuditResource = ""

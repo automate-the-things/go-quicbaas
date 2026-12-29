@@ -88,7 +88,7 @@ func TestIAMAuditQueryWithEventType(t *testing.T) {
 		tenantID := PackageTenantKey("audit-tenant")
 		runner.ActAsTenantAdmin(tenantID)
 
-		queryCmd := IAMAuditQueryWithFiltersCommand(tenantID, "authentication", "")
+		queryCmd := IAMAuditQueryWithFiltersCommand(tenantID, "authentication", "", "")
 		stdout, _, err := runner.Run(queryCmd)
 		require.NoError(t, err)
 		assert.NotNil(t, stdout, "audit query with event type filter should return output")
@@ -97,6 +97,24 @@ func TestIAMAuditQueryWithEventType(t *testing.T) {
 
 // TestIAMAuditQueryWithOutcome tests querying audit events filtered by outcome
 // (success, failure and denied) across all supported transports.
+// TestIAMAuditQueryWithCategory tests querying audit events filtered by
+// category across all supported transports.
+func TestIAMAuditQueryWithCategory(t *testing.T) {
+	RunForTransports(t, "AuditQueryCategory", iamTransportsToSkip, func(t *testing.T, runner *TestRunner) {
+		if !runner.RequireIAMAvailable() {
+			return
+		}
+
+		tenantID := PackageTenantKey("audit-tenant")
+		runner.ActAsTenantAdmin(tenantID)
+
+		queryCmd := IAMAuditQueryWithFiltersCommand(tenantID, "", "authentication", "")
+		stdout, _, err := runner.Run(queryCmd)
+		require.NoError(t, err)
+		assert.NotNil(t, stdout, "audit query with category filter should return output")
+	})
+}
+
 func TestIAMAuditQueryWithOutcome(t *testing.T) {
 	RunForTransports(t, "AuditQueryOutcome", iamTransportsToSkip, func(t *testing.T, runner *TestRunner) {
 		if !runner.RequireIAMAvailable() {
@@ -107,19 +125,19 @@ func TestIAMAuditQueryWithOutcome(t *testing.T) {
 		runner.ActAsTenantAdmin(tenantID)
 
 		// Query with outcome=success
-		successCmd := IAMAuditQueryWithFiltersCommand(tenantID, "", "success")
+		successCmd := IAMAuditQueryWithFiltersCommand(tenantID, "", "", "success")
 		stdout, _, err := runner.Run(successCmd)
 		require.NoError(t, err)
 		assert.NotNil(t, stdout, "audit query with outcome=success should return output")
 
 		// Query with outcome=failure
-		failureCmd := IAMAuditQueryWithFiltersCommand(tenantID, "", "failure")
+		failureCmd := IAMAuditQueryWithFiltersCommand(tenantID, "", "", "failure")
 		stdout, _, err = runner.Run(failureCmd)
 		require.NoError(t, err)
 		assert.NotNil(t, stdout, "audit query with outcome=failure should return output")
 
 		// Query with outcome=denied
-		deniedCmd := IAMAuditQueryWithFiltersCommand(tenantID, "", "denied")
+		deniedCmd := IAMAuditQueryWithFiltersCommand(tenantID, "", "", "denied")
 		stdout, _, err = runner.Run(deniedCmd)
 		require.NoError(t, err)
 		assert.NotNil(t, stdout, "audit query with outcome=denied should return output")
@@ -202,6 +220,7 @@ func TestIAMAuditQueryCombinedFilters(t *testing.T) {
 				"iam", "audit", "query",
 				"--tenant", tenantID,
 				"--event-type", "authentication",
+				"--category", "authentication",
 				"--outcome", "success",
 				"--start-time", startTime,
 				"--end-time", endTime,
