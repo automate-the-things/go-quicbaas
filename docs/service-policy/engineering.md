@@ -103,7 +103,11 @@ Rules:
 - Labels and namespace come from the instance record the service plane
   writes from the signed descriptor. A unit cannot set or change its own.
 - A selector never crosses tenants. A peer outside the tenant is named by
-  CIDR or, in an egress rule, by host name (§4).
+  CIDR or, in an egress rule, by host name (§4). Planned ([4721](../plans/4721.md)):
+  a service of another tenant is named by the grant both tenants wrote
+  (go-qrdb `cross-tenant-grants`), in the source's egress and the target's
+  ingress. No other form reaches a unit of another tenant that the tenant does
+  not expose to outside.
 - An attested attribute (platform class, processor generation, TCB level) is
   never a label. The platform class is a value from go-xkms's registry of
   evidence formats, not a closed list. It is written by go-xkms's Verifier from appraised evidence
