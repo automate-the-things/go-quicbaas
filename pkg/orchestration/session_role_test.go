@@ -6,6 +6,7 @@ package orchestration
 import (
 	"testing"
 
+	sandboxpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/sandbox"
 	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 )
 
@@ -18,7 +19,7 @@ func TestNewDurableSessionRecord_KeepsTheRole(t *testing.T) {
 	if err != nil {
 		t.Fatalf("forAgent: %v", err)
 	}
-	record := newDurableSessionRecord(candidate, "acme", "/w", "", SandboxModeRequired, container.TrustLevelDefault, "h1:9443", false)
+	record := newDurableSessionRecord(candidate, "acme", "/w", "", sandboxpolicy.SandboxModeRequired, container.TrustLevelDefault, "h1:9443", false)
 	if record.Role != AgentRoleReview {
 		t.Fatalf("record role = %q, want %q", record.Role, AgentRoleReview)
 	}

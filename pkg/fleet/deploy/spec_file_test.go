@@ -23,8 +23,8 @@ import (
 	"testing"
 	"time"
 
+	sandboxpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/sandbox"
 	"github.com/jeremyhahn/go-quicbaas/pkg/fleet"
-	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
 
 // updateGolden rewrites the golden files from the current renderers:
@@ -79,7 +79,7 @@ func TestGolden_AgentConfig(t *testing.T) {
 	if err := got.Validate(); err != nil {
 		t.Fatalf("rendered config would not start: %v", err)
 	}
-	if got.MaxConcurrentJobs != 4 || got.SandboxPolicy != orchestration.SandboxPolicyRequired {
+	if got.MaxConcurrentJobs != 4 || got.SandboxPolicy != sandboxpolicy.SandboxPolicyRequired {
 		t.Fatalf("capacity or sandbox policy lost in rendering: %+v", got)
 	}
 }
@@ -106,7 +106,7 @@ func TestLoadSpecFile_ReadsEverySection(t *testing.T) {
 		t.Fatalf("agent section not read: %+v", spec.Node)
 	}
 	// The fixture says nothing about sandboxing, so the seeded default stands.
-	if spec.Node.SandboxPolicy != orchestration.SandboxPolicyRequired {
+	if spec.Node.SandboxPolicy != sandboxpolicy.SandboxPolicyRequired {
 		t.Fatalf("sandbox policy = %v, want the required default", spec.Node.SandboxPolicy)
 	}
 	if err := spec.ValidateDaemonConfig(); err != nil {

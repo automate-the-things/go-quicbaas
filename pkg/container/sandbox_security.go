@@ -20,7 +20,7 @@ import (
 )
 
 // This file holds the PRIVILEGE dimension of the sandbox axis
-// (sandbox_policy.go decides whether the agent is in a container at all,
+// (pkg/policy/sandbox/policy.go decides whether the agent is in a container at all,
 // sandbox_network.go which network namespace it gets).
 //
 // A worker has passwordless sudo inside its container (#927): it installs its

@@ -26,6 +26,8 @@ import (
 
 	"github.com/google/uuid"
 
+	sandboxpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/sandbox"
+	mountpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/mount"
 	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
@@ -49,7 +51,7 @@ type Runtime struct {
 	// mountPolicy authorizes every host path a spawn would bind-mount into a
 	// sandbox container on THIS host. Nil denies every mount, which is what an
 	// unconfigured daemon must do — see Runtime.authorizeMounts.
-	mountPolicy *orchestration.MountPolicy
+	mountPolicy *mountpolicy.MountPolicy
 
 	// workspaces provisions the named workspaces spawns ask for, under this
 	// daemon's own projects root. Nil refuses every spawn that names one.
@@ -108,7 +110,7 @@ type Runtime struct {
 type RuntimeConfig struct {
 	Backends         map[string]orchestration.AgentBackend
 	ContainerRuntime container.ContainerRuntime
-	SandboxPolicy    orchestration.SandboxPolicy
+	SandboxPolicy    sandboxpolicy.SandboxPolicy
 	ImageMap         map[string]string
 	ImageRegistry    string
 	Logger           interfaces.Logger
@@ -126,7 +128,7 @@ type RuntimeConfig struct {
 
 	// MountPolicy authorizes the host bind mounts a spawn request asks for.
 	// It is the SAME type the control plane enforces
-	// (orchestration.MountPolicy), so both enforcement points resolve
+	// (mountpolicy.MountPolicy), so both enforcement points resolve
 	// symlinks, refuse a nonexistent source, and compare roots on segment
 	// boundaries identically.
 	//
@@ -134,7 +136,7 @@ type RuntimeConfig struct {
 	// policy is the operator's allowlist (Config.AllowedMountRoots). Leaving
 	// this nil is deny-by-default, not permissive: a sandboxed spawn naming
 	// any work directory is refused.
-	MountPolicy *orchestration.MountPolicy
+	MountPolicy *mountpolicy.MountPolicy
 
 	// Workspaces provisions the named workspaces the control plane's spawns
 	// ask for (go-quicbaas#981): the spawn names tenant, project and key, and
@@ -198,7 +200,7 @@ func NewRuntime(cfg RuntimeConfig) (*Runtime, error) {
 	// task's error (go-quicbaas#732). Both the `fleet serve` daemon and the
 	// embedded agent construct their runtime here, so the rule is enforced
 	// once for both.
-	if cfg.SandboxPolicy == orchestration.SandboxPolicyRequired && !hasRT {
+	if cfg.SandboxPolicy == sandboxpolicy.SandboxPolicyRequired && !hasRT {
 		return nil, ErrRuntimeSandboxRequiredNoRuntime
 	}
 
@@ -350,7 +352,7 @@ func (r *Runtime) forgetSessionBackend(sessionID string) {
 
 // Spawn dispatches to the named backend after resolving the SandboxMode
 // against the active policy and the tenant override.
-func (r *Runtime) Spawn(ctx context.Context, tenantID string, tenantOverride *orchestration.SandboxPolicy, backendName string, req *orchestration.SpawnRequest) (*orchestration.Session, error) {
+func (r *Runtime) Spawn(ctx context.Context, tenantID string, tenantOverride *sandboxpolicy.SandboxPolicy, backendName string, req *orchestration.SpawnRequest) (*orchestration.Session, error) {
 	if req == nil {
 		return nil, &orchestration.InputValidationError{Field: "request", Message: "cannot be nil"}
 	}
@@ -367,7 +369,7 @@ func (r *Runtime) Spawn(ctx context.Context, tenantID string, tenantOverride *or
 	}
 
 	req.SandboxMode = effective
-	req.Sandboxed = effective == orchestration.SandboxModeRequired
+	req.Sandboxed = effective == sandboxpolicy.SandboxModeRequired
 
 	// A NAMED WORKSPACE IS MADE HERE, ON THIS HOST, before the mounts are
 	// authorized — so the directory and spec this daemon wrote go through the
@@ -407,13 +409,13 @@ func (r *Runtime) Spawn(ctx context.Context, tenantID string, tenantOverride *or
 	// didn't set one explicitly. This keeps the wire protocol simple:
 	// control plane supplies the backend name; the daemon decides which image
 	// to pull.
-	if effective == orchestration.SandboxModeRequired && req.ContainerImage == "" {
+	if effective == sandboxpolicy.SandboxModeRequired && req.ContainerImage == "" {
 		if img, ok := r.imageFor(backendName); ok {
 			req.ContainerImage = img
 		} else {
 			return nil, &SentinelDetailError{Sentinel: ErrRuntimeNoImage, Detail: fmt.Sprintf("backend %q has no image mapping", backendName)}
 		}
-	} else if effective == orchestration.SandboxModeRequired && r.autoPull {
+	} else if effective == sandboxpolicy.SandboxModeRequired && r.autoPull {
 		if pullErr := r.ensureImage(ctx, req.ContainerImage); pullErr != nil {
 			return nil, pullErr
 		}
@@ -598,7 +600,7 @@ func (r *Runtime) provisionWorkspace(tenantID string, req *orchestration.SpawnRe
 func (r *Runtime) authorizeMounts(
 	tenantID string,
 	req *orchestration.SpawnRequest,
-	mode orchestration.SandboxMode,
+	mode sandboxpolicy.SandboxMode,
 ) error {
 	if len(req.ExtraMounts) > 0 {
 		if err := r.mountPolicy.Authorize(
@@ -606,7 +608,7 @@ func (r *Runtime) authorizeMounts(
 			return err
 		}
 	}
-	if mode != orchestration.SandboxModeRequired {
+	if mode != sandboxpolicy.SandboxModeRequired {
 		return nil
 	}
 	if req.WorkDir != "" && req.WorkDir != orchestration.WorkDirCurrent {

@@ -30,6 +30,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	sandboxpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/sandbox"
 	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/fleet"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
@@ -389,7 +390,7 @@ func TestStartEventForwarder_UnusableTLSFileRefusesStart(t *testing.T) {
 			})
 			rt, err := fleet.NewRuntime(fleet.RuntimeConfig{
 				Backends:      map[string]orchestration.AgentBackend{"stub": &serveStubBackend{}},
-				SandboxPolicy: orchestration.SandboxPolicyOptIn,
+				SandboxPolicy: sandboxpolicy.SandboxPolicyOptIn,
 				Logger:        newFleetServeLogger(),
 				WorkDir:       cfg.WorkDir,
 			})
@@ -581,7 +582,7 @@ func TestAgentServe_ProjectsRoot(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, filepath.Join("/var/lib/quicbaas-agent", "projects"), cfg.EffectiveProjectsRoot())
 
-	relative := serveRuntimeConfig(fleet.ContainerRuntimeNone, orchestration.SandboxPolicyOptIn, "relative/work")
+	relative := serveRuntimeConfig(fleet.ContainerRuntimeNone, sandboxpolicy.SandboxPolicyOptIn, "relative/work")
 	_, err = buildFleetRuntime(relative, map[string]orchestration.AgentBackend{"stub": &serveStubBackend{}}, newCaptureLogger())
 	var rootErr *orchestration.WorkspaceRootError
 	require.ErrorAs(t, err, &rootErr, "a relative projects root must refuse the daemon at start")

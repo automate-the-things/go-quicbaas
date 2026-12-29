@@ -11,10 +11,11 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-package orchestration
+package sandbox
 
 import (
 	"errors"
+	"strings"
 	"testing"
 )
 
@@ -208,66 +209,8 @@ func TestSandboxModeViolationError_Message(t *testing.T) {
 	}
 	msg := err.Error()
 	for _, want := range []string{"required", "opt-in", "no container runtime"} {
-		if !contains(msg, want) {
+		if !strings.Contains(msg, want) {
 			t.Errorf("error message %q missing %q", msg, want)
 		}
 	}
-}
-
-// TestSpawnRequest_EffectiveSandboxMode verifies the backend-level request
-// helper maps legacy Sandboxed bool to the new mode.
-func TestSpawnRequest_EffectiveSandboxMode(t *testing.T) {
-	cases := []struct {
-		name string
-		req  SpawnRequest
-		want SandboxMode
-	}{
-		{"explicit_required_wins", SpawnRequest{SandboxMode: SandboxModeRequired, Sandboxed: false}, SandboxModeRequired},
-		{"explicit_none_wins_over_sandboxed_true", SpawnRequest{SandboxMode: SandboxModeNone, Sandboxed: true}, SandboxModeNone},
-		{"legacy_sandboxed_true_becomes_required", SpawnRequest{Sandboxed: true}, SandboxModeRequired},
-		{"legacy_sandboxed_false_stays_default", SpawnRequest{}, SandboxModeDefault},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := tc.req.EffectiveSandboxMode(); got != tc.want {
-				t.Errorf("EffectiveSandboxMode() = %v, want %v", got, tc.want)
-			}
-		})
-	}
-}
-
-// TestSpawnSessionRequest_EffectiveSandboxMode mirrors the backend-level
-// check for the orchestrator-facing request type.
-func TestSpawnSessionRequest_EffectiveSandboxMode(t *testing.T) {
-	cases := []struct {
-		name string
-		req  SpawnSessionRequest
-		want SandboxMode
-	}{
-		{"explicit_required", SpawnSessionRequest{SandboxMode: SandboxModeRequired}, SandboxModeRequired},
-		{"explicit_none_overrides_legacy", SpawnSessionRequest{SandboxMode: SandboxModeNone, Sandboxed: true}, SandboxModeNone},
-		{"legacy_sandboxed_true", SpawnSessionRequest{Sandboxed: true}, SandboxModeRequired},
-		{"zero_value", SpawnSessionRequest{}, SandboxModeDefault},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := tc.req.EffectiveSandboxMode(); got != tc.want {
-				t.Errorf("EffectiveSandboxMode() = %v, want %v", got, tc.want)
-			}
-		})
-	}
-}
-
-// contains is a local substring helper that avoids pulling in strings just
-// for test assertions.
-func contains(haystack, needle string) bool {
-	if len(needle) == 0 {
-		return true
-	}
-	for i := 0; i+len(needle) <= len(haystack); i++ {
-		if haystack[i:i+len(needle)] == needle {
-			return true
-		}
-	}
-	return false
 }

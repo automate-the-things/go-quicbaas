@@ -9,7 +9,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/policy"
 )
 
@@ -57,17 +56,17 @@ func TestSandboxKindDecisions(t *testing.T) {
 		reason string
 	}{
 		{"opt-in default runs raw", `{"policy":"opt-in"}`,
-			Request{orchestration.SandboxModeDefault, orchestration.SandboxPolicyOptIn, true}, true, "mode " + orchestration.SandboxModeNone.String()},
+			Request{SandboxModeDefault, SandboxPolicyOptIn, true}, true, "mode " + SandboxModeNone.String()},
 		{"tenant required tightens default", `{"policy":"required"}`,
-			Request{orchestration.SandboxModeDefault, orchestration.SandboxPolicyOptIn, true}, true, "mode " + orchestration.SandboxModeRequired.String()},
+			Request{SandboxModeDefault, SandboxPolicyOptIn, true}, true, "mode " + SandboxModeRequired.String()},
 		{"tenant required denies raw exec", `{"policy":"required"}`,
-			Request{orchestration.SandboxModeNone, orchestration.SandboxPolicyOptIn, true}, false, "raw exec forbidden"},
+			Request{SandboxModeNone, SandboxPolicyOptIn, true}, false, "raw exec forbidden"},
 		{"tenant required, no runtime", `{"policy":"required"}`,
-			Request{orchestration.SandboxModeDefault, orchestration.SandboxPolicyOptIn, false}, false, "runtime is unavailable"},
+			Request{SandboxModeDefault, SandboxPolicyOptIn, false}, false, "runtime is unavailable"},
 		{"tenant opt-in cannot loosen daemon required", `{"policy":"opt-in"}`,
-			Request{orchestration.SandboxModeNone, orchestration.SandboxPolicyRequired, true}, false, "raw exec forbidden"},
+			Request{SandboxModeNone, SandboxPolicyRequired, true}, false, "raw exec forbidden"},
 		{"preferred falls back without runtime", `{"policy":"preferred"}`,
-			Request{orchestration.SandboxModeDefault, orchestration.SandboxPolicyOptIn, false}, true, "mode " + orchestration.SandboxModeNone.String()},
+			Request{SandboxModeDefault, SandboxPolicyOptIn, false}, true, "mode " + SandboxModeNone.String()},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

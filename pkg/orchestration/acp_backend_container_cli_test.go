@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	sandboxpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/sandbox"
 	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 )
 
@@ -201,7 +202,7 @@ func requiredCLISpawn(workDir string) *SpawnRequest {
 		ProjectID:      "proj-1",
 		WorkDir:        workDir,
 		Persistent:     true,
-		SandboxMode:    SandboxModeRequired,
+		SandboxMode:    sandboxpolicy.SandboxModeRequired,
 		ContainerImage: "quicbaas-software-factory-worker:0.3.0-alpha",
 		SystemPrompt:   "# SDLC worker charter",
 		Env:            map[string]string{"CLAUDE_CODE_OAUTH_TOKEN": "sk-secret-value"},

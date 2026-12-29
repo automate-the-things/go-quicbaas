@@ -17,6 +17,7 @@ import (
 	"errors"
 	"testing"
 
+	sandboxpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/sandbox"
 	"github.com/jeremyhahn/go-quicbaas/internal/inprocessruntime"
 	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/fleet"
@@ -53,7 +54,7 @@ func registerNoneOnlyRuntime(t *testing.T) {
 func TestBuildFleetRuntime_LibcontainerSelectorIsRefused(t *testing.T) {
 	registerNoneOnlyRuntime(t)
 	backends := map[string]orchestration.AgentBackend{"stub": &serveStubBackend{}}
-	cfg := serveRuntimeConfig(fleet.ContainerRuntimeSelector("libcontainer"), orchestration.SandboxPolicyOptIn, t.TempDir())
+	cfg := serveRuntimeConfig(fleet.ContainerRuntimeSelector("libcontainer"), sandboxpolicy.SandboxPolicyOptIn, t.TempDir())
 	cfg.SandboxNetwork = "none"
 
 	rt, err := buildFleetRuntime(cfg, backends, newCaptureLogger())

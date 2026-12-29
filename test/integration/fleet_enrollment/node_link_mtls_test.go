@@ -49,6 +49,7 @@ import (
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 
+	sandboxpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/sandbox"
 	proto "github.com/jeremyhahn/go-quicbaas/api/proto"
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
 	"github.com/jeremyhahn/go-quicbaas/pkg/fleet"
@@ -205,7 +206,7 @@ func TestNodeLinkMTLS_FleetNodeProcess(t *testing.T) {
 
 	rt, err := fleet.NewRuntime(fleet.RuntimeConfig{
 		Backends:      map[string]orchestration.AgentBackend{nodeLinkBackend: &nodeLinkBackendStub{}},
-		SandboxPolicy: orchestration.SandboxPolicyOptIn,
+		SandboxPolicy: sandboxpolicy.SandboxPolicyOptIn,
 		Logger:        newTestLogger(t),
 	})
 	require.NoError(t, err)

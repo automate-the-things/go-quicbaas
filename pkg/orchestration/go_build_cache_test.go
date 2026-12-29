@@ -19,6 +19,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	mountpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/mount"
 	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 )
 
@@ -91,7 +92,7 @@ func TestGoBuildCache_DisabledIsANoOp(t *testing.T) {
 // TestGoBuildCache_ValidateRefusesARootAPolicyGrantReaches is the mount-policy
 // half: no request may be able to name a cache path as its own bind mount.
 func TestGoBuildCache_ValidateRefusesARootAPolicyGrantReaches(t *testing.T) {
-	policy := &MountPolicy{
+	policy := &mountpolicy.MountPolicy{
 		ProjectsRoot: "/srv/quicbaas/projects",
 		AllowedRoots: []string{"/srv/shared"},
 		SocketsRoot:  "/run/quicbaas",
@@ -118,7 +119,7 @@ func TestGoBuildCache_PolicyAdmitsNoRequestMountOfTheCache(t *testing.T) {
 	base := t.TempDir()
 	projects := filepath.Join(base, "projects")
 	cache := GoBuildCache{Root: filepath.Join(base, "cache", "go")}
-	policy := &MountPolicy{ProjectsRoot: projects}
+	policy := &mountpolicy.MountPolicy{ProjectsRoot: projects}
 	if err := cache.Validate(policy); err != nil {
 		t.Fatalf("Validate: %v", err)
 	}
@@ -128,7 +129,7 @@ func TestGoBuildCache_PolicyAdmitsNoRequestMountOfTheCache(t *testing.T) {
 	}
 	for _, tenant := range []string{"acme", "other"} {
 		err := policy.Authorize(tenant, MountFieldExtraMounts, spec.Mounts)
-		var denied *MountNotAllowedError
+		var denied *mountpolicy.MountNotAllowedError
 		if !errors.As(err, &denied) {
 			t.Fatalf("tenant %s could mount the cache as an extra mount: %v", tenant, err)
 		}

@@ -169,7 +169,7 @@ func runnerFinishesStartedWork(runner JobRunner) bool {
 // charges it an attempt; nil for a job bound to no task, which is then judged
 // by its runner.
 // AdmitIntake is the intake gate admitIntake, exported for the service-policy
-// engine's admission kind (pkg/policy/admission). It decides exactly as the
+// engine's admission kind (pkg/orchestration/policy/admission). It decides exactly as the
 // agent service's dispatch paths do: nil admits, a *ProjectParkedError
 // refuses.
 func AdmitIntake(project *Project, runner JobRunner, task *Task) error {
@@ -179,7 +179,7 @@ func AdmitIntake(project *Project, runner JobRunner, task *Task) error {
 // IntakePolicy decides intake through the service-policy engine: the
 // tenant's signed admission document for the project, or the Go default
 // admitIntake when the project has none. nil admits. The production one is
-// pkg/policy/admission's Gate; it is set with SetIntakePolicy.
+// pkg/orchestration/policy/admission's Gate; it is set with SetIntakePolicy.
 type IntakePolicy interface {
 	AdmitIntake(ctx context.Context, tenantID, projectID string, project *Project, runner JobRunner, task *Task) error
 }

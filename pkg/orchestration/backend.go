@@ -20,6 +20,7 @@ import (
 	"context"
 	"sort"
 
+	sandboxpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/sandbox"
 	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 )
 
@@ -127,10 +128,10 @@ type SpawnRequest struct {
 	// SandboxMode is the authoritative sandbox selector for new callers. It
 	// takes precedence over Sandboxed when non-Default. Sandboxed is retained
 	// for backward compatibility with existing callers: when SandboxMode is
-	// Default and Sandboxed is true, it is treated as SandboxModeRequired.
-	SandboxMode    SandboxMode `json:"sandbox_mode,omitempty"`
-	Sandboxed      bool        `json:"sandboxed,omitempty"`
-	ContainerImage string      `json:"container_image,omitempty"`
+	// Default and Sandboxed is true, it is treated as sandboxpolicy.SandboxModeRequired.
+	SandboxMode    sandboxpolicy.SandboxMode `json:"sandbox_mode,omitempty"`
+	Sandboxed      bool                      `json:"sandboxed,omitempty"`
+	ContainerImage string                    `json:"container_image,omitempty"`
 
 	// ExtraMounts are additional, policy-authorized host bind mounts for the
 	// sandbox container. The orchestrator validates them against its
@@ -160,7 +161,7 @@ type SpawnRequest struct {
 
 	// TrustLevel is the integrity tier required of this session. The
 	// orchestrator resolves TrustLevelDefault against its TrustPolicy before
-	// dispatching, the same way it resolves SandboxModeDefault.
+	// dispatching, the same way it resolves sandboxpolicy.SandboxModeDefault.
 	TrustLevel container.TrustLevel `json:"trust_level,omitempty"`
 
 	// TrustLabel is the operator-assigned workload identity folded into the
@@ -232,14 +233,14 @@ type SpawnRequest struct {
 // EffectiveSandboxMode returns the sandbox mode the backend should honor,
 // accounting for legacy callers that set Sandboxed=true without populating
 // SandboxMode.
-func (r *SpawnRequest) EffectiveSandboxMode() SandboxMode {
-	if r.SandboxMode != SandboxModeDefault {
+func (r *SpawnRequest) EffectiveSandboxMode() sandboxpolicy.SandboxMode {
+	if r.SandboxMode != sandboxpolicy.SandboxModeDefault {
 		return r.SandboxMode
 	}
 	if r.Sandboxed {
-		return SandboxModeRequired
+		return sandboxpolicy.SandboxModeRequired
 	}
-	return SandboxModeDefault
+	return sandboxpolicy.SandboxModeDefault
 }
 
 // SessionEventCallback receives structured transcript events emitted by a

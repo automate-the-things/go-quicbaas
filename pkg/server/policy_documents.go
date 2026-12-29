@@ -27,9 +27,9 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/crypto"
 	qberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/kms"
+	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration/policy/agentkinds"
 	"github.com/jeremyhahn/go-quicbaas/pkg/policy"
 	"github.com/jeremyhahn/go-quicbaas/pkg/policy/documents"
-	"github.com/jeremyhahn/go-quicbaas/pkg/policy/kinds"
 	"github.com/jeremyhahn/go-quicbaas/pkg/policy/xkmssign"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 )
@@ -260,13 +260,13 @@ func (s *Server) policyDocumentService() (*documents.Service, error) {
 }
 
 // newPolicyDocumentService builds the documents service over the KMS manager
-// and the tenant stores: the engine holds every kind kinds.Evaluators names.
+// and the tenant stores: the engine holds the core kinds and the agent base's.
 func newPolicyDocumentService(km *kms.KMSService, stores qrdbsdk.TenantStoreResolver, cluster bool) (*documents.Service, error) {
 	adapter, err := xkmssign.New(policyKeyOps{MemoryCryptoManager: crypto.NewMemoryCryptoManager(km), kms: km}, nil)
 	if err != nil {
 		return nil, documents.ErrUnavailable
 	}
-	engine, err := kinds.New(adapter)
+	engine, err := agentkinds.NewEngine(adapter)
 	if err != nil {
 		return nil, documents.ErrUnavailable
 	}

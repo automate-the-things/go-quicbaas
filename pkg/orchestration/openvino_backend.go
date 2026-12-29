@@ -25,6 +25,7 @@ import (
 	"sync"
 	"time"
 
+	sandboxpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/sandbox"
 	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 )
 
@@ -277,7 +278,7 @@ func (b *OpenVINOBackend) Spawn(ctx context.Context, req *SpawnRequest) (*Sessio
 	// before the first prompt — and a session that silently had none would
 	// answer from the issue text alone, confidently and without evidence,
 	// which is the failure mode triage exists to prevent.
-	if req.SandboxMode == SandboxModeRequired || strings.TrimSpace(req.ContainerImage) != "" {
+	if req.SandboxMode == sandboxpolicy.SandboxModeRequired || strings.TrimSpace(req.ContainerImage) != "" {
 		if b.containerRuntime == nil {
 			return nil, &InputValidationError{
 				Field:   "container_runtime",

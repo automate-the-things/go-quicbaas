@@ -22,6 +22,7 @@ import (
 	"testing"
 	"time"
 
+	sandboxpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/sandbox"
 	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 )
 
@@ -143,7 +144,7 @@ func TestACPBackend_ResumeContainer_MaterializesAFreshCredentialDir(t *testing.T
 	spawnReq := &SpawnRequest{
 		WorkDir:        "/tmp",
 		Persistent:     true,
-		SandboxMode:    SandboxModeRequired,
+		SandboxMode:    sandboxpolicy.SandboxModeRequired,
 		ContainerImage: "opencode:test",
 		AccountID:      "acct-a",
 	}
@@ -171,7 +172,7 @@ func TestACPBackend_ResumeContainer_MaterializesAFreshCredentialDir(t *testing.T
 
 	rotation := rotationSpawnRequestFromRecord(&SessionRecord{
 		SessionID: sess.ID, WorkDir: "/tmp", Persistent: true,
-		SandboxMode: SandboxModeRequired, ContainerImage: "opencode:test",
+		SandboxMode: sandboxpolicy.SandboxModeRequired, ContainerImage: "opencode:test",
 		AccountID: "acct-a", AccountAuto: true,
 	}, "acct-a")
 
@@ -239,7 +240,7 @@ func TestACPBackend_ResumeContainer_KeepsTheOperatorsSessionID(t *testing.T) {
 		SessionID: "operator-session-id",
 		Spawn: &SpawnRequest{
 			WorkDir: "/tmp", Persistent: true,
-			SandboxMode: SandboxModeRequired, ContainerImage: "opencode:test",
+			SandboxMode: sandboxpolicy.SandboxModeRequired, ContainerImage: "opencode:test",
 			AccountID: "acct-a",
 		},
 		Transcript: &ReplayTranscript{
@@ -307,7 +308,7 @@ func TestACPBackend_Resume_SandboxedWithoutARuntimeIsRefused(t *testing.T) {
 		SessionID: "s1",
 		Spawn: &SpawnRequest{
 			WorkDir: "/tmp", Persistent: true,
-			SandboxMode: SandboxModeRequired, ContainerImage: "opencode:test",
+			SandboxMode: sandboxpolicy.SandboxModeRequired, ContainerImage: "opencode:test",
 		},
 	})
 	var unsupported *SessionResumeUnsupportedError

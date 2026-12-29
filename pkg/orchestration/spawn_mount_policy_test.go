@@ -20,6 +20,8 @@ import (
 	"path/filepath"
 	"testing"
 
+	mountpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/mount"
+	networkpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/network"
 	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 )
 
@@ -71,7 +73,7 @@ func newSpawnMountHarness(t *testing.T) spawnMountHarness {
 		t.Fatal("agent service is not the package implementation")
 	}
 	impl.SetContainerRuntime(runtime)
-	impl.SetMountPolicy(&MountPolicy{ProjectsRoot: projectsRoot})
+	impl.SetMountPolicy(&mountpolicy.MountPolicy{ProjectsRoot: projectsRoot})
 
 	return spawnMountHarness{
 		svc:      svc,
@@ -135,9 +137,9 @@ func TestSpawnSession_WorkDirOutsidePolicy_Denied(t *testing.T) {
 				ContainerImage: "ghcr.io/example/agent:v1",
 				WorkDir:        tc.workDir,
 			})
-			var denied *MountNotAllowedError
+			var denied *mountpolicy.MountNotAllowedError
 			if !errors.As(err, &denied) {
-				t.Fatalf("expected MountNotAllowedError for work_dir %q, got %T: %v",
+				t.Fatalf("expected mountpolicy.MountNotAllowedError for work_dir %q, got %T: %v",
 					tc.workDir, err, err)
 			}
 			if denied.Field != MountFieldWorkDir {
@@ -169,9 +171,9 @@ func TestSpawnSession_WorkDirCrossTenant_Denied(t *testing.T) {
 		ContainerImage: "ghcr.io/example/agent:v1",
 		WorkDir:        victim,
 	})
-	var denied *MountNotAllowedError
+	var denied *mountpolicy.MountNotAllowedError
 	if !errors.As(err, &denied) {
-		t.Fatalf("expected MountNotAllowedError, got %T: %v", err, err)
+		t.Fatalf("expected mountpolicy.MountNotAllowedError, got %T: %v", err, err)
 	}
 	h.assertNoSideEffects(t)
 }
@@ -194,9 +196,9 @@ func TestSpawnSession_WorkDirSymlinkEscape_Denied(t *testing.T) {
 		ContainerImage: "ghcr.io/example/agent:v1",
 		WorkDir:        escape,
 	})
-	var denied *MountNotAllowedError
+	var denied *mountpolicy.MountNotAllowedError
 	if !errors.As(err, &denied) {
-		t.Fatalf("expected MountNotAllowedError, got %T: %v", err, err)
+		t.Fatalf("expected mountpolicy.MountNotAllowedError, got %T: %v", err, err)
 	}
 	h.assertNoSideEffects(t)
 }
@@ -246,9 +248,9 @@ func TestSpawnSession_ContainerConfigMounts_Authorized(t *testing.T) {
 			Mounts: []container.ContainerMount{{Source: "/", Target: "/host"}},
 		},
 	})
-	var denied *MountNotAllowedError
+	var denied *mountpolicy.MountNotAllowedError
 	if !errors.As(err, &denied) {
-		t.Fatalf("expected MountNotAllowedError, got %T: %v", err, err)
+		t.Fatalf("expected mountpolicy.MountNotAllowedError, got %T: %v", err, err)
 	}
 	if denied.Field != MountFieldContainerConfig {
 		t.Errorf("denied.Field = %q, want %q", denied.Field, MountFieldContainerConfig)
@@ -312,9 +314,9 @@ func TestSpawnSession_SandboxedWithoutPolicy_Denied(t *testing.T) {
 		ContainerImage: "ghcr.io/example/agent:v1",
 		WorkDir:        h.workspacePath(),
 	})
-	var denied *MountNotAllowedError
+	var denied *mountpolicy.MountNotAllowedError
 	if !errors.As(err, &denied) {
-		t.Fatalf("expected MountNotAllowedError, got %T: %v", err, err)
+		t.Fatalf("expected mountpolicy.MountNotAllowedError, got %T: %v", err, err)
 	}
 	h.assertNoSideEffects(t)
 }
@@ -334,9 +336,9 @@ func TestSpawnSession_ExtraMountsScopedToTenant(t *testing.T) {
 		Backend:     "mock",
 		ExtraMounts: []container.ContainerMount{{Source: victim, Target: "/peek"}},
 	})
-	var denied *MountNotAllowedError
+	var denied *mountpolicy.MountNotAllowedError
 	if !errors.As(err, &denied) {
-		t.Fatalf("expected MountNotAllowedError, got %T: %v", err, err)
+		t.Fatalf("expected mountpolicy.MountNotAllowedError, got %T: %v", err, err)
 	}
 	if denied.Field != MountFieldExtraMounts {
 		t.Errorf("denied.Field = %q, want %q", denied.Field, MountFieldExtraMounts)
@@ -387,9 +389,9 @@ func TestSpawnSession_ContainerConfigHostNetwork_Refused(t *testing.T) {
 					Network: requested,
 				},
 			})
-			var denied *SandboxNetworkNotAllowedError
+			var denied *networkpolicy.SandboxNetworkNotAllowedError
 			if !errors.As(err, &denied) {
-				t.Fatalf("expected SandboxNetworkNotAllowedError, got %T: %v", err, err)
+				t.Fatalf("expected networkpolicy.SandboxNetworkNotAllowedError, got %T: %v", err, err)
 			}
 			if denied.Effective != container.SandboxNetworkDefault {
 				t.Errorf("denied.Effective = %q, want the isolated default %q",

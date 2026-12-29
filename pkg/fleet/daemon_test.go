@@ -24,6 +24,7 @@ import (
 	"testing"
 	"time"
 
+	sandboxpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/sandbox"
 	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
@@ -697,7 +698,7 @@ func TestRuntime_Spawn_ResolvesSandboxMode(t *testing.T) {
 	t.Parallel()
 	rt, err := NewRuntime(RuntimeConfig{
 		Backends:      map[string]orchestration.AgentBackend{"mock": &mockBackend{}},
-		SandboxPolicy: orchestration.SandboxPolicyOptIn,
+		SandboxPolicy: sandboxpolicy.SandboxPolicyOptIn,
 		Logger:        newTestLogger(t),
 	})
 	if err != nil {
@@ -709,14 +710,14 @@ func TestRuntime_Spawn_ResolvesSandboxMode(t *testing.T) {
 	if _, err := rt.Spawn(context.Background(), "t1", nil, "mock", req); err != nil {
 		t.Fatalf("spawn: %v", err)
 	}
-	if req.SandboxMode != orchestration.SandboxModeNone {
+	if req.SandboxMode != sandboxpolicy.SandboxModeNone {
 		t.Errorf("effective mode: got %v, want NONE", req.SandboxMode)
 	}
 
 	// REQUIRED with no container runtime → violation.
-	req = &orchestration.SpawnRequest{WorkDir: "/tmp/x", SandboxMode: orchestration.SandboxModeRequired}
+	req = &orchestration.SpawnRequest{WorkDir: "/tmp/x", SandboxMode: sandboxpolicy.SandboxModeRequired}
 	_, err = rt.Spawn(context.Background(), "t1", nil, "mock", req)
-	var v *orchestration.SandboxModeViolationError
+	var v *sandboxpolicy.SandboxModeViolationError
 	if !errors.As(err, &v) {
 		t.Fatalf("expected SandboxModeViolationError, got %T: %v", err, err)
 	}

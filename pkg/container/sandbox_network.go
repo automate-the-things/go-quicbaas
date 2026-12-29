@@ -17,7 +17,7 @@ import (
 	"strings"
 )
 
-// This file holds the NETWORK dimension of the sandbox axis (sandbox_policy.go
+// This file holds the NETWORK dimension of the sandbox axis (pkg/policy/sandbox/policy.go
 // holds the other: is the agent in a container at all?).
 //
 // Sandboxing an agent has two independent isolation dimensions, and running a

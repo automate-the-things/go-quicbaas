@@ -42,7 +42,7 @@ const bytesPerMB int64 = 1024 * 1024
 //   - SHARED PERSISTENT: caches worth keeping across attempts — a module
 //     cache, an npm cache, a layer cache. THIS IS ALREADY BUILT AND IS NOT
 //     REBUILT HERE: it is SpawnSessionRequest.ExtraMounts, authorized against
-//     the operator's MountPolicy before any side effect (mount_policy.go). A
+//     the operator's MountPolicy before any side effect (pkg/policy/mount). A
 //     second mount path for the same job would be a second policy surface to
 //     get wrong, and the tmpfs checkout deliberately leaves those mounts
 //     untouched — an ephemeral workspace with an ephemeral module cache would

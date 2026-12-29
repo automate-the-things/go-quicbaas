@@ -17,6 +17,7 @@ import (
 	"context"
 	"fmt"
 
+	mountpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/mount"
 	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 )
 
@@ -38,7 +39,7 @@ type MountDecision struct {
 // stands; an error refuses the spawn, since a policy that cannot be read or
 // verified is never treated as no policy.
 type TenantMountLookup interface {
-	DecideMounts(ctx context.Context, tenantID string, daemon *MountPolicy, storageTenant, field string, mounts []container.ContainerMount) (*MountDecision, error)
+	DecideMounts(ctx context.Context, tenantID string, daemon *mountpolicy.MountPolicy, storageTenant, field string, mounts []container.ContainerMount) (*MountDecision, error)
 }
 
 // TenantMountDeniedError reports a spawn mount the operator's policy admits

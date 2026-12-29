@@ -11,9 +11,13 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-package orchestration
+package sandbox
 
-import "gopkg.in/yaml.v3"
+import (
+	"gopkg.in/yaml.v3"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
+)
 
 // This file holds the SANDBOX axis: is the agent isolated from the host?
 //
@@ -66,7 +70,7 @@ func ParseSandboxMode(s string) (SandboxMode, error) {
 	case "none":
 		return SandboxModeNone, nil
 	default:
-		return SandboxModeDefault, &InputValidationError{
+		return SandboxModeDefault, &container.InputValidationError{
 			Field:   "sandbox_mode",
 			Message: "must be one of: default, required, none",
 		}
@@ -128,7 +132,7 @@ func ParseSandboxPolicy(s string) (SandboxPolicy, error) {
 	case "required":
 		return SandboxPolicyRequired, nil
 	default:
-		return SandboxPolicyOptIn, &InputValidationError{
+		return SandboxPolicyOptIn, &container.InputValidationError{
 			Field:   "sandbox_policy",
 			Message: "must be one of: required, preferred, opt-in",
 		}
@@ -149,7 +153,7 @@ func (p SandboxPolicy) MarshalYAML() (interface{}, error) {
 // policy there is.
 func (p *SandboxPolicy) UnmarshalYAML(value *yaml.Node) error {
 	if value.Kind != yaml.ScalarNode {
-		return &InputValidationError{Field: "sandbox_policy", Message: "must be one of: required, preferred, opt-in"}
+		return &container.InputValidationError{Field: "sandbox_policy", Message: "must be one of: required, preferred, opt-in"}
 	}
 	parsed, err := ParseSandboxPolicy(value.Value)
 	if err != nil {
@@ -172,22 +176,6 @@ func (e *SandboxModeViolationError) Error() string {
 	return "sandbox mode " + e.Requested.String() + " not permitted under policy " +
 		e.Policy.String() + ": " + e.Reason
 }
-
-// Reasons a backend refuses a spawn that demands a sandbox. They are constants
-// rather than literals at the raise sites because they are ASSERTED ON: the
-// tests that pin the fail-closed guard (#741) check which refusal was given,
-// and a refusal whose wording drifts is a test that stops testing anything.
-const (
-	// sandboxReasonNoRuntime: the backend was never given a container runtime,
-	// so it has nothing to build a sandbox with.
-	sandboxReasonNoRuntime = "backend has no container runtime configured"
-
-	// sandboxReasonCLIMode: the backend drives its agent over a CLI process's
-	// stdio and the only process it can start is a host process. Refusing
-	// keeps `required` fail-closed instead of degrading to an unsandboxed exec
-	// on the daemon with the tenant's provider credential in its environment.
-	sandboxReasonCLIMode = "CLI-mode backend cannot run its agent in a container"
-)
 
 // ResolveSandboxMode resolves the effective sandbox mode for a request given
 // the server's policy, an optional tenant-level policy override, and whether

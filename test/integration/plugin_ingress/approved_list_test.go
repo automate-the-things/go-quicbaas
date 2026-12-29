@@ -16,11 +16,11 @@ import (
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration/policy/agentkinds"
 	"github.com/jeremyhahn/go-quicbaas/pkg/pluginingress"
 	"github.com/jeremyhahn/go-quicbaas/pkg/pluginingress/approval"
 	"github.com/jeremyhahn/go-quicbaas/pkg/policy"
 	"github.com/jeremyhahn/go-quicbaas/pkg/policy/documents"
-	"github.com/jeremyhahn/go-quicbaas/pkg/policy/kinds"
 	"github.com/jeremyhahn/go-quicbaas/pkg/policy/workloadnetwork"
 )
 
@@ -99,9 +99,9 @@ func TestListenerOpensOnlyTheSignedApprovedList(t *testing.T) {
 		t.Fatalf("GenerateKey: %v", err)
 	}
 	key := &tenantKey{priv: priv}
-	engine, err := kinds.New(key)
+	engine, err := agentkinds.NewEngine(key)
 	if err != nil {
-		t.Fatalf("kinds.New: %v", err)
+		t.Fatalf("NewEngine: %v", err)
 	}
 	store, err := policy.NewStore(&tenantStores{kv: map[string]qrdbsdk.KVStore{}}, engine)
 	if err != nil {

@@ -11,7 +11,7 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-package orchestration
+package mount
 
 import (
 	"os"
@@ -21,21 +21,10 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 )
 
-// Request fields a bind-mount source can arrive on. They name the offending
-// field in a MountNotAllowedError so an operator reading the denial knows
-// which part of the spawn request to fix.
-const (
-	// MountFieldWorkDir is the resolved work directory, which the sandbox
-	// spawn paths bind-mount into the container.
-	MountFieldWorkDir = "work_dir"
-
-	// MountFieldExtraMounts is SpawnSessionRequest.ExtraMounts.
-	MountFieldExtraMounts = "extra_mounts"
-
-	// MountFieldContainerConfig is SpawnSessionRequest.ContainerConfig.Mounts,
-	// the caller-supplied full container spec.
-	MountFieldContainerConfig = "container_config.mounts"
-)
+// SigningAgentSocketFile is the file name of a session's signing-agent socket
+// in its own directory under SocketsRoot. The sockets-root grant admits this
+// name and no other.
+const SigningAgentSocketFile = "agent.sock"
 
 // MountNotAllowedError reports a host bind-mount source that is outside every
 // permitted root, or that cannot be proven to stay inside one. Bind mounts are
@@ -43,8 +32,9 @@ const (
 // managed projects root or under an operator-configured allowlist root are
 // permitted.
 type MountNotAllowedError struct {
-	// Field names the spawn-request field the source arrived on. One of the
-	// MountField* constants.
+	// Field names the request field the source arrived on, as the caller
+	// spelled it when it asked for the decision, so an operator reading the
+	// denial knows which part of the request to fix.
 	Field string
 
 	// TenantID is the tenant the mount was authorized for. Empty when the
@@ -247,7 +237,7 @@ func (p *MountPolicy) socketsRootPermits(source string, readOnly bool) bool {
 	if !readOnly || p.SocketsRoot == "" || !filepath.IsAbs(p.SocketsRoot) {
 		return false
 	}
-	if filepath.Base(source) != WorkspaceSigningAgentSocketFile {
+	if filepath.Base(source) != SigningAgentSocketFile {
 		return false
 	}
 	sessionDir := filepath.Dir(source)
@@ -282,7 +272,7 @@ func (p *MountPolicy) tenantRootPermits(tenantID, source string) bool {
 	if p.ProjectsRoot == "" || !filepath.IsAbs(p.ProjectsRoot) {
 		return false
 	}
-	if err := validateWorkspaceSegment("tenant_id", tenantID); err != nil {
+	if SegmentFault(tenantID) != "" {
 		return false
 	}
 	tenantRoot := filepath.Join(filepath.Clean(p.ProjectsRoot), tenantID)
@@ -295,22 +285,22 @@ func (p *MountPolicy) tenantRootPermits(tenantID, source string) bool {
 // whose data directory is reached through a symlinked parent would otherwise
 // have every one of its own workspaces denied.
 func rootPermits(root, source string) bool {
-	if pathWithinRoot(root, source) {
+	if WithinRoot(root, source) {
 		return true
 	}
 	resolvedRoot, err := filepath.EvalSymlinks(root)
 	if err != nil || resolvedRoot == root {
 		return false
 	}
-	return pathWithinRoot(resolvedRoot, source)
+	return WithinRoot(resolvedRoot, source)
 }
 
-// grantReaching names the first grant of this policy that could admit a path
+// GrantReaching names the first grant of this policy that could admit a path
 // at or under root as a bind-mount source, or returns "" when none can. A root
 // that contains a grant's directory is reached too, because the grant admits
 // that part of it. The sockets-root grant admits only live signing sockets and
 // never reaches a directory tree. A nil policy grants nothing.
-func (p *MountPolicy) grantReaching(root string) string {
+func (p *MountPolicy) GrantReaching(root string) string {
 	if p == nil {
 		return ""
 	}
@@ -319,7 +309,7 @@ func (p *MountPolicy) grantReaching(root string) string {
 			return false
 		}
 		grant = filepath.Clean(grant)
-		return pathWithinRoot(grant, root) || pathWithinRoot(root, grant)
+		return WithinRoot(grant, root) || WithinRoot(root, grant)
 	}
 	if overlaps(p.ProjectsRoot) {
 		return "projects root " + strconv.Quote(p.ProjectsRoot)

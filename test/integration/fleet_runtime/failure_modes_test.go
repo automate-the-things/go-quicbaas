@@ -27,6 +27,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	sandboxpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/sandbox"
 	"github.com/jeremyhahn/go-quicbaas/pkg/fleet"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
@@ -89,7 +90,7 @@ func TestIntegration_FailureModes(t *testing.T) {
 				"acp": &stubAgentBackend{backendType: "acp"},
 			},
 			ContainerRuntime: &stubContainerRuntime{available: false},
-			SandboxPolicy:    orchestration.SandboxPolicyOptIn,
+			SandboxPolicy:    sandboxpolicy.SandboxPolicyOptIn,
 			Logger:           &testLogger{t: t},
 		})
 		require.NoError(t, err)
@@ -171,7 +172,7 @@ func TestIntegration_FailureModes(t *testing.T) {
 
 		session, err := d.Runtime().Spawn(ctx, tenantID, nil, "acp", &orchestration.SpawnRequest{
 			WorkDir:     t.TempDir(),
-			SandboxMode: orchestration.SandboxModeNone,
+			SandboxMode: sandboxpolicy.SandboxModeNone,
 		})
 		require.NoError(t, err)
 		sessionID := session.ID
@@ -248,7 +249,7 @@ func TestIntegration_FailureModes(t *testing.T) {
 				"acp": &stubAgentBackend{backendType: "acp"},
 			},
 			ContainerRuntime: &stubContainerRuntime{available: false},
-			SandboxPolicy:    orchestration.SandboxPolicyOptIn,
+			SandboxPolicy:    sandboxpolicy.SandboxPolicyOptIn,
 			Logger:           &testLogger{t: t},
 		})
 		require.NoError(t, err)
@@ -316,7 +317,7 @@ func TestIntegration_FailureModes(t *testing.T) {
 				"acp": &stubAgentBackend{backendType: "acp"},
 			},
 			ContainerRuntime: &stubContainerRuntime{available: false},
-			SandboxPolicy:    orchestration.SandboxPolicyOptIn,
+			SandboxPolicy:    sandboxpolicy.SandboxPolicyOptIn,
 			Logger:           &testLogger{t: t},
 		})
 		require.NoError(t, err)

@@ -16,10 +16,6 @@
 // a requested mode against a signed sandbox policy document.
 package sandbox
 
-import (
-	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
-)
-
 // Resolver resolves a client-supplied SandboxMode into an effective
 // mode, honoring the daemon's SandboxPolicy and any tenant-level override
 // surfaced by the control plane during enrollment.
@@ -28,35 +24,35 @@ import (
 // OllamaBackend. A SandboxModeViolationError returned here is sent back to
 // the control plane as a PERMISSION_DENIED gRPC status code.
 type Resolver struct {
-	policy         orchestration.SandboxPolicy
-	tenantOverride *orchestration.SandboxPolicy
+	policy         SandboxPolicy
+	tenantOverride *SandboxPolicy
 	hasContainerRT bool
 }
 
 // NewResolver builds a resolver from the daemon's effective policy.
 // hasContainerRT reflects whether the daemon could actually start a
 // containerized session right now.
-func NewResolver(policy orchestration.SandboxPolicy, hasContainerRT bool) *Resolver {
+func NewResolver(policy SandboxPolicy, hasContainerRT bool) *Resolver {
 	return &Resolver{policy: policy, hasContainerRT: hasContainerRT}
 }
 
 // WithTenantOverride returns a resolver copy with the given tenant-level
 // override applied. Pass nil to clear a previously-set override.
-func (r *Resolver) WithTenantOverride(override *orchestration.SandboxPolicy) *Resolver {
+func (r *Resolver) WithTenantOverride(override *SandboxPolicy) *Resolver {
 	clone := *r
 	clone.tenantOverride = override
 	return &clone
 }
 
 // Resolve turns a requested mode into an effective mode. Returns a
-// *orchestration.SandboxModeViolationError when the request cannot be
+// *SandboxModeViolationError when the request cannot be
 // honored under the current policy.
-func (r *Resolver) Resolve(requested orchestration.SandboxMode) (orchestration.SandboxMode, error) {
-	return orchestration.ResolveSandboxMode(requested, r.policy, r.tenantOverride, r.hasContainerRT)
+func (r *Resolver) Resolve(requested SandboxMode) (SandboxMode, error) {
+	return ResolveSandboxMode(requested, r.policy, r.tenantOverride, r.hasContainerRT)
 }
 
 // Policy returns the daemon's configured policy (no tenant override applied).
-func (r *Resolver) Policy() orchestration.SandboxPolicy {
+func (r *Resolver) Policy() SandboxPolicy {
 	return r.policy
 }
 

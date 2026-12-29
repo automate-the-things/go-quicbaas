@@ -13,7 +13,11 @@
 
 package orchestration
 
-import "context"
+import (
+	"context"
+
+	sandboxpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/sandbox"
+)
 
 // Compile-time interface check: the ACP backend can reconstitute persistent
 // CLI-mode sessions.
@@ -120,7 +124,7 @@ func (b *ACPBackend) resumeStarter(ctx context.Context, req *ResumeRequest) (fun
 	// about CLI mode ahead of the sandbox is what let a required-mode session
 	// come back as a bare host process (#741). A resume reconstitutes the
 	// session's ORIGINAL isolation or it does not happen.
-	if req.Spawn.EffectiveSandboxMode() == SandboxModeRequired {
+	if req.Spawn.EffectiveSandboxMode() == sandboxpolicy.SandboxModeRequired {
 		if b.containerRuntime == nil {
 			return nil, &SessionResumeUnsupportedError{
 				Backend:   b.Type(),
@@ -170,7 +174,7 @@ func (b *ACPBackend) planResume(req *ResumeRequest) (spawnPlan, *ResumeResult, e
 	// the ID it is registered under is the one QuicBaaS assigned before the
 	// launch rather than the CLI's own (newContainerIdentity), so a
 	// sandboxed session always replays — whichever protocol it speaks.
-	sandboxed := req.Spawn != nil && req.Spawn.EffectiveSandboxMode() == SandboxModeRequired
+	sandboxed := req.Spawn != nil && req.Spawn.EffectiveSandboxMode() == sandboxpolicy.SandboxModeRequired
 	if b.config.NativeSessionResume && b.config.isStreamJSON() && !sandboxed {
 		plan.resumeID = req.SessionID
 		return plan, &ResumeResult{Mode: ResumeModeNative}, nil

@@ -23,6 +23,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	sandboxpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/sandbox"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
@@ -295,7 +296,7 @@ func TestSpawnToolDispatch(t *testing.T) {
 	assert.Equal(t, "opus", gotReq.Model)
 	assert.Equal(t, "you are a test agent", gotReq.SystemPrompt)
 	assert.Equal(t, "/srv/proj-1", gotReq.WorkDir)
-	assert.Equal(t, orchestration.SandboxModeRequired, gotReq.SandboxMode)
+	assert.Equal(t, sandboxpolicy.SandboxModeRequired, gotReq.SandboxMode)
 	assert.Equal(t, "gpu-box", gotReq.HostAffinity)
 	assert.True(t, gotReq.HostAffinityStrict)
 	assert.True(t, gotReq.GpuRequired)

@@ -30,6 +30,8 @@ import (
 	"google.golang.org/grpc/test/bufconn"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
+	sandboxpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/sandbox"
+	mountpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/mount"
 	proto "github.com/jeremyhahn/go-quicbaas/api/proto"
 	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
@@ -395,7 +397,7 @@ func (s *GRPCSpawnServer) Spawn(ctx context.Context, req *proto.SpawnSessionRequ
 		SystemPrompt:   req.GetSystemPrompt(),
 		Env:            req.GetEnv(),
 		MCPServers:     protoMCPServersToRuntime(req.GetMcpServers()),
-		SandboxMode:    orchestration.SandboxMode(req.GetSandboxMode()),
+		SandboxMode:    sandboxpolicy.SandboxMode(req.GetSandboxMode()),
 		Sandboxed:      req.GetSandboxed(),
 		ContainerImage: req.GetContainerImage(),
 		Persistent:     req.GetPersistent(),
@@ -1143,7 +1145,7 @@ func mapRuntimeError(err error) error {
 	if err == nil {
 		return nil
 	}
-	var violation *orchestration.SandboxModeViolationError
+	var violation *sandboxpolicy.SandboxModeViolationError
 	if errors.As(err, &violation) {
 		return status.Errorf(codes.FailedPrecondition, "sandbox policy violation: %s", violation.Error())
 	}
@@ -1151,7 +1153,7 @@ func mapRuntimeError(err error) error {
 	// caller sent, not a fault on this host: PermissionDenied, carrying the
 	// message that names the offending field and root. The control plane
 	// re-surfaces that code as 403 rather than a bare 500.
-	var mountDenied *orchestration.MountNotAllowedError
+	var mountDenied *mountpolicy.MountNotAllowedError
 	if errors.As(err, &mountDenied) {
 		return status.Error(codes.PermissionDenied, mountDenied.Error())
 	}

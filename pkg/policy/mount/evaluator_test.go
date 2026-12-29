@@ -12,7 +12,6 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/container"
-	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/policy"
 )
 
@@ -83,7 +82,7 @@ func specFor(t *testing.T, allowed ...string) string {
 
 func TestMountKindDecisions(t *testing.T) {
 	a, b, c := roots(t)
-	daemon := &orchestration.MountPolicy{AllowedRoots: []string{a, b}}
+	daemon := &MountPolicy{AllowedRoots: []string{a, b}}
 	mountOf := func(root string) []container.ContainerMount {
 		return []container.ContainerMount{{Source: filepath.Join(root, "src"), Target: "/work", ReadOnly: true}}
 	}
@@ -95,15 +94,15 @@ func TestMountKindDecisions(t *testing.T) {
 		reason string
 	}{
 		{"root both list is allowed", specFor(t, a, c),
-			Request{daemon, "acme", orchestration.MountFieldExtraMounts, mountOf(a)}, true, ""},
+			Request{daemon, "acme", "extra_mounts", mountOf(a)}, true, ""},
 		{"daemon-only root denied once the document omits it", specFor(t, a, c),
-			Request{daemon, "acme", orchestration.MountFieldExtraMounts, mountOf(b)}, false, "outside"},
+			Request{daemon, "acme", "extra_mounts", mountOf(b)}, false, "outside"},
 		{"document-only root is never added", specFor(t, a, c),
-			Request{daemon, "acme", orchestration.MountFieldExtraMounts, mountOf(c)}, false, "outside"},
+			Request{daemon, "acme", "extra_mounts", mountOf(c)}, false, "outside"},
 		{"empty list keeps no operator roots", specFor(t),
-			Request{daemon, "acme", orchestration.MountFieldExtraMounts, mountOf(a)}, false, "outside"},
+			Request{daemon, "acme", "extra_mounts", mountOf(a)}, false, "outside"},
 		{"nil daemon policy denies", specFor(t, a),
-			Request{nil, "acme", orchestration.MountFieldExtraMounts, mountOf(a)}, false, "no mount policy"},
+			Request{nil, "acme", "extra_mounts", mountOf(a)}, false, "no mount policy"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

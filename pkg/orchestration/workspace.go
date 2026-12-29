@@ -17,8 +17,9 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
-	"strings"
 	"sync"
+
+	mountpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/mount"
 )
 
 // workspaceDirName is the leaf directory holding the project's working tree:
@@ -110,7 +111,7 @@ type WorkspaceManager struct {
 
 	// policy, when set, is the mount policy every removal is checked against
 	// before anything is removed (SetMountPolicy).
-	policy *MountPolicy
+	policy *mountpolicy.MountPolicy
 
 	// held counts the live sessions provisioned into each workspace directory,
 	// so a removal never takes a checkout a running container still mounts.
@@ -204,7 +205,7 @@ func (m *WorkspaceManager) projectDir(tenantID, projectID string) (string, error
 	// Defence in depth: the segment validation above already forbids every
 	// construct that could redirect the join, so a path outside the root here
 	// means that validation was broken — refuse rather than operate on it.
-	if !pathWithinRoot(m.root, dir) {
+	if !mountpolicy.WithinRoot(m.root, dir) {
 		return "", &WorkspaceSegmentError{
 			Field:  "project_id",
 			Value:  projectID,
@@ -218,24 +219,8 @@ func (m *WorkspaceManager) projectDir(tenantID, projectID string) (string, error
 // single path element: empty strings, path separators, traversal elements and
 // hidden-file prefixes.
 func validateWorkspaceSegment(field, value string) error {
-	switch {
-	case value == "":
-		return &WorkspaceSegmentError{Field: field, Value: value, Reason: "must not be empty"}
-	case value == "." || value == "..":
-		return &WorkspaceSegmentError{Field: field, Value: value, Reason: "must not be a path traversal element"}
-	case strings.ContainsAny(value, `/\`):
-		return &WorkspaceSegmentError{Field: field, Value: value, Reason: "must not contain path separators"}
-	case strings.ContainsRune(value, 0):
-		return &WorkspaceSegmentError{Field: field, Value: value, Reason: "must not contain NUL bytes"}
+	if fault := mountpolicy.SegmentFault(value); fault != "" {
+		return &WorkspaceSegmentError{Field: field, Value: value, Reason: fault}
 	}
 	return nil
-}
-
-// pathWithinRoot reports whether path is root itself or a descendant of root.
-// Both inputs must already be cleaned absolute paths.
-func pathWithinRoot(root, path string) bool {
-	if path == root {
-		return true
-	}
-	return strings.HasPrefix(path, root+string(filepath.Separator))
 }

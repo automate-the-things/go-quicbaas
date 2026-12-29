@@ -22,6 +22,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	sandboxpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/sandbox"
 	"github.com/jeremyhahn/go-quicbaas/pkg/fleet"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
@@ -58,7 +59,7 @@ func TestIntegration_ACPBackendFlow(t *testing.T) {
 			runtime, err := fleet.NewRuntime(fleet.RuntimeConfig{
 				Backends:         map[string]orchestration.AgentBackend{bc.name: stub},
 				ContainerRuntime: &stubContainerRuntime{available: false},
-				SandboxPolicy:    orchestration.SandboxPolicyOptIn,
+				SandboxPolicy:    sandboxpolicy.SandboxPolicyOptIn,
 				Logger:           &testLogger{t: t},
 			})
 			require.NoError(t, err)
@@ -68,7 +69,7 @@ func TestIntegration_ACPBackendFlow(t *testing.T) {
 			t.Run("spawn", func(t *testing.T) {
 				session, err := runtime.Spawn(ctx, "tenant-acp", nil, bc.name, &orchestration.SpawnRequest{
 					WorkDir:     t.TempDir(),
-					SandboxMode: orchestration.SandboxModeNone,
+					SandboxMode: sandboxpolicy.SandboxModeNone,
 				})
 				require.NoError(t, err)
 				require.NotEmpty(t, session.ID)
@@ -78,7 +79,7 @@ func TestIntegration_ACPBackendFlow(t *testing.T) {
 
 			session, err := runtime.Spawn(ctx, "tenant-acp", nil, bc.name, &orchestration.SpawnRequest{
 				WorkDir:     t.TempDir(),
-				SandboxMode: orchestration.SandboxModeNone,
+				SandboxMode: sandboxpolicy.SandboxModeNone,
 			})
 			require.NoError(t, err)
 
@@ -114,14 +115,14 @@ func TestIntegration_ACPBackendFlow_UnknownBackend(t *testing.T) {
 			"claude": &stubAgentBackend{backendType: "acp"},
 		},
 		ContainerRuntime: &stubContainerRuntime{available: false},
-		SandboxPolicy:    orchestration.SandboxPolicyOptIn,
+		SandboxPolicy:    sandboxpolicy.SandboxPolicyOptIn,
 		Logger:           &testLogger{t: t},
 	})
 	require.NoError(t, err)
 
 	_, err = runtime.Spawn(context.Background(), "tenant-x", nil, "nonexistent", &orchestration.SpawnRequest{
 		WorkDir:     t.TempDir(),
-		SandboxMode: orchestration.SandboxModeNone,
+		SandboxMode: sandboxpolicy.SandboxModeNone,
 	})
 	require.Error(t, err)
 	assert.ErrorIs(t, err, fleet.ErrRuntimeUnknownBackend)
@@ -138,7 +139,7 @@ func TestIntegration_ACPBackendFlow_SandboxedSpawn(t *testing.T) {
 			"claude": stub,
 		},
 		ContainerRuntime: &stubContainerRuntime{available: true},
-		SandboxPolicy:    orchestration.SandboxPolicyOptIn,
+		SandboxPolicy:    sandboxpolicy.SandboxPolicyOptIn,
 		ImageMap:         map[string]string{"claude": "ghcr.io/test/claude:latest"},
 		Logger:           &testLogger{t: t},
 	})
@@ -146,14 +147,14 @@ func TestIntegration_ACPBackendFlow_SandboxedSpawn(t *testing.T) {
 
 	spawnReq := &orchestration.SpawnRequest{
 		WorkDir:     t.TempDir(),
-		SandboxMode: orchestration.SandboxModeRequired,
+		SandboxMode: sandboxpolicy.SandboxModeRequired,
 	}
 
 	session, err := runtime.Spawn(context.Background(), "tenant-x", nil, "claude", spawnReq)
 	require.NoError(t, err)
 	require.NotEmpty(t, session.ID)
 
-	assert.Equal(t, orchestration.SandboxModeRequired, spawnReq.SandboxMode,
+	assert.Equal(t, sandboxpolicy.SandboxModeRequired, spawnReq.SandboxMode,
 		"spawn request mode must be updated to Required")
 	assert.True(t, spawnReq.Sandboxed,
 		"spawn request Sandboxed flag must be set for Required mode")
@@ -175,7 +176,7 @@ func TestIntegration_ACPBackendFlow_MultipleBackends(t *testing.T) {
 			"opencode": stubOpencode,
 		},
 		ContainerRuntime: &stubContainerRuntime{available: false},
-		SandboxPolicy:    orchestration.SandboxPolicyOptIn,
+		SandboxPolicy:    sandboxpolicy.SandboxPolicyOptIn,
 		Logger:           &testLogger{t: t},
 	})
 	require.NoError(t, err)
@@ -185,7 +186,7 @@ func TestIntegration_ACPBackendFlow_MultipleBackends(t *testing.T) {
 	for _, name := range []string{"claude", "codex", "opencode"} {
 		_, err := runtime.Spawn(ctx, "tenant-multi", nil, name, &orchestration.SpawnRequest{
 			WorkDir:     t.TempDir(),
-			SandboxMode: orchestration.SandboxModeNone,
+			SandboxMode: sandboxpolicy.SandboxModeNone,
 		})
 		require.NoError(t, err, "spawn for %q must succeed", name)
 	}
@@ -241,7 +242,7 @@ func TestIntegration_OllamaBackendFlow(t *testing.T) {
 				"ollama": ollamaBackend,
 			},
 			ContainerRuntime: &stubContainerRuntime{available: false},
-			SandboxPolicy:    orchestration.SandboxPolicyOptIn,
+			SandboxPolicy:    sandboxpolicy.SandboxPolicyOptIn,
 			Logger:           &testLogger{t: t},
 		})
 		require.NoError(t, err)
@@ -263,14 +264,14 @@ func TestIntegration_OllamaBackendFlow(t *testing.T) {
 				"ollama": ollamaBackend,
 			},
 			ContainerRuntime: &stubContainerRuntime{available: false},
-			SandboxPolicy:    orchestration.SandboxPolicyOptIn,
+			SandboxPolicy:    sandboxpolicy.SandboxPolicyOptIn,
 			Logger:           &testLogger{t: t},
 		})
 		require.NoError(t, err)
 
 		_, err = runtime.Spawn(context.Background(), "tenant-ollama", nil, "ollama", &orchestration.SpawnRequest{
 			WorkDir:     t.TempDir(),
-			SandboxMode: orchestration.SandboxModeNone,
+			SandboxMode: sandboxpolicy.SandboxModeNone,
 		})
 		require.Error(t, err, "Ollama Spawn must return an error (stateless)")
 	})

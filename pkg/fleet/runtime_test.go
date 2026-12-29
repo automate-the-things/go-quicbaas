@@ -23,6 +23,8 @@ import (
 	"sync/atomic"
 	"testing"
 
+	sandboxpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/sandbox"
+	mountpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/mount"
 	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
@@ -162,7 +164,7 @@ func TestRuntime_Spawn_MissingImageMappingErrors(t *testing.T) {
 
 	rt, err := NewRuntime(RuntimeConfig{
 		Backends:         map[string]orchestration.AgentBackend{"acp": &mockBackend{}},
-		SandboxPolicy:    orchestration.SandboxPolicyRequired,
+		SandboxPolicy:    sandboxpolicy.SandboxPolicyRequired,
 		ContainerRuntime: &fakeContainerRuntime{available: true},
 		Logger:           newTestLogger(t),
 	})
@@ -170,7 +172,7 @@ func TestRuntime_Spawn_MissingImageMappingErrors(t *testing.T) {
 		t.Fatalf("NewRuntime: %v", err)
 	}
 	_, spawnErr := rt.Spawn(context.Background(), "tenant-a", nil, "acp", &orchestration.SpawnRequest{
-		SandboxMode: orchestration.SandboxModeRequired,
+		SandboxMode: sandboxpolicy.SandboxModeRequired,
 	})
 	if !errors.Is(spawnErr, ErrRuntimeNoImage) {
 		t.Fatalf("expected ErrRuntimeNoImage, got %v", spawnErr)
@@ -362,7 +364,7 @@ func TestNewRuntime_SandboxRequiredWithoutRuntime(t *testing.T) {
 			rt, err := NewRuntime(RuntimeConfig{
 				Backends:         map[string]orchestration.AgentBackend{"acp": &mockBackend{}},
 				ContainerRuntime: tc.containerRuntime,
-				SandboxPolicy:    orchestration.SandboxPolicyRequired,
+				SandboxPolicy:    sandboxpolicy.SandboxPolicyRequired,
 				Logger:           newTestLogger(t),
 			})
 			if rt != nil {
@@ -381,9 +383,9 @@ func TestNewRuntime_SandboxRequiredWithoutRuntime(t *testing.T) {
 func TestNewRuntime_SandboxNotRequiredWithoutRuntimeStarts(t *testing.T) {
 	t.Parallel()
 
-	for _, policy := range []orchestration.SandboxPolicy{
-		orchestration.SandboxPolicyOptIn,
-		orchestration.SandboxPolicyPreferred,
+	for _, policy := range []sandboxpolicy.SandboxPolicy{
+		sandboxpolicy.SandboxPolicyOptIn,
+		sandboxpolicy.SandboxPolicyPreferred,
 	} {
 		t.Run(policy.String(), func(t *testing.T) {
 			t.Parallel()
@@ -415,10 +417,10 @@ func TestRuntime_Spawn_ContainerRuntimeReachesResolver(t *testing.T) {
 	rt, err := NewRuntime(RuntimeConfig{
 		Backends:         map[string]orchestration.AgentBackend{"acp": backend},
 		ContainerRuntime: &fakeContainerRuntime{available: true},
-		SandboxPolicy:    orchestration.SandboxPolicyRequired,
+		SandboxPolicy:    sandboxpolicy.SandboxPolicyRequired,
 		ImageMap:         map[string]string{"acp": "quicbaas/acp:test"},
 		Logger:           newTestLogger(t),
-		MountPolicy:      &orchestration.MountPolicy{AllowedRoots: []string{t.TempDir()}},
+		MountPolicy:      &mountpolicy.MountPolicy{AllowedRoots: []string{t.TempDir()}},
 	})
 	if err != nil {
 		t.Fatalf("NewRuntime: %v", err)
@@ -428,7 +430,7 @@ func TestRuntime_Spawn_ContainerRuntimeReachesResolver(t *testing.T) {
 	}
 
 	sess, spawnErr := rt.Spawn(context.Background(), "tenant-a", nil, "acp", &orchestration.SpawnRequest{
-		SandboxMode: orchestration.SandboxModeRequired,
+		SandboxMode: sandboxpolicy.SandboxModeRequired,
 	})
 	if spawnErr != nil {
 		t.Fatalf("Spawn: %v", spawnErr)
@@ -440,7 +442,7 @@ func TestRuntime_Spawn_ContainerRuntimeReachesResolver(t *testing.T) {
 		t.Fatalf("backend spawns = %d, want 1", len(backend.spawns))
 	}
 	got := backend.spawns[0]
-	if got.SandboxMode != orchestration.SandboxModeRequired {
+	if got.SandboxMode != sandboxpolicy.SandboxModeRequired {
 		t.Fatalf("resolved sandbox mode = %v, want required", got.SandboxMode)
 	}
 	if !got.Sandboxed {

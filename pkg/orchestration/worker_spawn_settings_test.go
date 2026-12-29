@@ -20,6 +20,8 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
+
+	sandboxpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/sandbox"
 )
 
 // readWorkerAllow parses the allow list out of a rendered settings file.
@@ -207,7 +209,7 @@ func TestApplyWorkerSpawnEnvironment_SandboxedSpawnIgnoresTheSettings(t *testing
 	if _, err := WriteWorkerSettings(dir, []string{"go"}, []string{"make test"}); err != nil {
 		t.Fatalf("WriteWorkerSettings: %v", err)
 	}
-	req := &SpawnSessionRequest{Backend: "claude", SandboxMode: SandboxModeRequired}
+	req := &SpawnSessionRequest{Backend: "claude", SandboxMode: sandboxpolicy.SandboxModeRequired}
 	ApplyWorkerSpawnEnvironment(req, dir)
 	if !slices.Contains(req.ExtraArgs, WorkerFullControlFlag) {
 		t.Fatalf("sandboxed spawn args = %q, want %s", req.ExtraArgs, WorkerFullControlFlag)

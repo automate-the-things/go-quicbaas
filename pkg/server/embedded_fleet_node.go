@@ -45,6 +45,8 @@ import (
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
+	sandboxpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/sandbox"
+	mountpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/mount"
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
 	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/fleet"
@@ -277,7 +279,7 @@ func (s *Server) startEmbeddedFleetNode() error {
 
 	// Resolve the sandbox policy (how SandboxModeDefault is interpreted and
 	// whether an explicit Required is honored). Empty maps to opt-in.
-	sandboxPolicy, policyErr := orchestration.ParseSandboxPolicy(cfg.SandboxPolicy)
+	sandboxPolicy, policyErr := sandboxpolicy.ParseSandboxPolicy(cfg.SandboxPolicy)
 	if policyErr != nil {
 		return &ServerCauseError{Message: "embedded agent: invalid sandbox_policy", Cause: policyErr}
 	}
@@ -295,7 +297,7 @@ func (s *Server) startEmbeddedFleetNode() error {
 	// it and keeps every backend and the configured policy.
 	measuredRuntime := s.embeddedMeasuredLaunchRuntime()
 	kinds := cfg.Backends
-	if sandboxPolicy != orchestration.SandboxPolicyOptIn && measuredRuntime == nil {
+	if sandboxPolicy != sandboxpolicy.SandboxPolicyOptIn && measuredRuntime == nil {
 		kinds = containerFreeEmbeddedBackends(kinds)
 		if len(kinds) == 0 {
 			if err := s.removeStaleEmbeddedRegistration(context.Background(), nodeID); err != nil {
@@ -307,7 +309,7 @@ func (s *Server) startEmbeddedFleetNode() error {
 		}
 		log.Infof("Embedded agent: sandbox policy %q: sandboxed sessions run on the co-located fleet node agent; this node keeps %v",
 			sandboxPolicy, kinds)
-		sandboxPolicy = orchestration.SandboxPolicyOptIn
+		sandboxPolicy = sandboxpolicy.SandboxPolicyOptIn
 	}
 	imageMap := buildEmbeddedFleetNodeImageMap(cfg)
 
@@ -349,7 +351,7 @@ func (s *Server) startEmbeddedFleetNode() error {
 		// managed projects root (tenant-scoped) plus the operator's allowlist.
 		// Without it a spawn dispatched over the bufconn would bypass the
 		// control plane's mount check entirely.
-		MountPolicy: &orchestration.MountPolicy{
+		MountPolicy: &mountpolicy.MountPolicy{
 			ProjectsRoot: projectsRoot,
 			AllowedRoots: s.config.Orchestration.Sandbox.AllowedMountRoots,
 			SocketsRoot:  socketsRoot,

@@ -14,6 +14,8 @@ import (
 	"github.com/google/go-tpm/tpm2"
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 
+	sandboxpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/sandbox"
+	mountpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/mount"
 	"github.com/jeremyhahn/go-quicbaas/internal/containerruntime/attesting"
 	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
@@ -170,11 +172,11 @@ func TestRuntime_MeasuredLaunch_SandboxedSpawnExtendsTheTPM(t *testing.T) {
 	})
 	runtime, err := NewRuntime(RuntimeConfig{
 		Backends:         map[string]orchestration.AgentBackend{"claude": backend},
-		SandboxPolicy:    orchestration.SandboxPolicyRequired,
+		SandboxPolicy:    sandboxpolicy.SandboxPolicyRequired,
 		ContainerRuntime: measured,
 		ImageMap:         map[string]string{"claude": "quicbaas-software-factory-worker@" + measuredLaunchDigest},
 		Logger:           newTestLogger(t),
-		MountPolicy:      &orchestration.MountPolicy{AllowedRoots: []string{root}},
+		MountPolicy:      &mountpolicy.MountPolicy{AllowedRoots: []string{root}},
 	})
 	if err != nil {
 		t.Fatalf("NewRuntime: %v", err)

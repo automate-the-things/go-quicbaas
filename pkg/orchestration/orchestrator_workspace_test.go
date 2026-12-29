@@ -30,6 +30,7 @@ import (
 	"sync"
 	"testing"
 
+	mountpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/mount"
 	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 )
 
@@ -183,7 +184,7 @@ func workspaceSvc(t *testing.T, local *workspaceBackend, f *fleet) (*agentServic
 	impl := svc.(*agentServiceImpl)
 	daemonRoot := newTestWorkspaceManager(t)
 	impl.SetWorkspaceProvisioner(daemonRoot)
-	impl.SetMountPolicy(&MountPolicy{ProjectsRoot: daemonRoot.Root()})
+	impl.SetMountPolicy(&mountpolicy.MountPolicy{ProjectsRoot: daemonRoot.Root()})
 	if f != nil {
 		impl.SetRemoteBackendResolver(f.resolve)
 	}

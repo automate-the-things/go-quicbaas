@@ -23,6 +23,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	sandboxpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/sandbox"
 	"github.com/jeremyhahn/go-quicbaas/pkg/fleet"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
@@ -36,9 +37,9 @@ import (
 //
 // For each combination the test asserts either:
 //   - The spawn succeeds and the resolved SandboxMode matches the expected value.
-//   - The spawn fails with *orchestration.SandboxModeViolationError.
+//   - The spawn fails with *sandboxpolicy.SandboxModeViolationError.
 func TestIntegration_SandboxPolicy(t *testing.T) {
-	req := func(mode orchestration.SandboxMode) *orchestration.SpawnRequest {
+	req := func(mode sandboxpolicy.SandboxMode) *orchestration.SpawnRequest {
 		return &orchestration.SpawnRequest{
 			WorkDir:        t.TempDir(),
 			SandboxMode:    mode,
@@ -48,9 +49,9 @@ func TestIntegration_SandboxPolicy(t *testing.T) {
 
 	type tc struct {
 		name           string
-		daemonPolicy   orchestration.SandboxPolicy
-		requestMode    orchestration.SandboxMode
-		tenantOverride *orchestration.SandboxPolicy
+		daemonPolicy   sandboxpolicy.SandboxPolicy
+		requestMode    sandboxpolicy.SandboxMode
+		tenantOverride *sandboxpolicy.SandboxPolicy
 		hasContainerRT bool
 
 		// wantBootRefusal is true when the daemon cannot even be built:
@@ -62,55 +63,55 @@ func TestIntegration_SandboxPolicy(t *testing.T) {
 		// wantErr is true when a SandboxModeViolationError is expected.
 		wantErr bool
 		// wantMode is the resolved mode expected on success.
-		wantMode orchestration.SandboxMode
+		wantMode sandboxpolicy.SandboxMode
 	}
 
-	policyOptIn := orchestration.SandboxPolicyOptIn
-	policyPref := orchestration.SandboxPolicyPreferred
-	policyRequired := orchestration.SandboxPolicyRequired
+	policyOptIn := sandboxpolicy.SandboxPolicyOptIn
+	policyPref := sandboxpolicy.SandboxPolicyPreferred
+	policyRequired := sandboxpolicy.SandboxPolicyRequired
 
 	cases := []tc{
 		// ── SandboxPolicyOptIn ──────────────────────────────────────────────
 		{
 			name:         "optin/default/no-override/no-rt",
-			daemonPolicy: policyOptIn, requestMode: orchestration.SandboxModeDefault,
+			daemonPolicy: policyOptIn, requestMode: sandboxpolicy.SandboxModeDefault,
 			tenantOverride: nil, hasContainerRT: false,
-			wantErr: false, wantMode: orchestration.SandboxModeNone,
+			wantErr: false, wantMode: sandboxpolicy.SandboxModeNone,
 		},
 		{
 			name:         "optin/default/no-override/has-rt",
-			daemonPolicy: policyOptIn, requestMode: orchestration.SandboxModeDefault,
+			daemonPolicy: policyOptIn, requestMode: sandboxpolicy.SandboxModeDefault,
 			tenantOverride: nil, hasContainerRT: true,
-			wantErr: false, wantMode: orchestration.SandboxModeNone,
+			wantErr: false, wantMode: sandboxpolicy.SandboxModeNone,
 		},
 		{
 			name:         "optin/required/no-override/has-rt",
-			daemonPolicy: policyOptIn, requestMode: orchestration.SandboxModeRequired,
+			daemonPolicy: policyOptIn, requestMode: sandboxpolicy.SandboxModeRequired,
 			tenantOverride: nil, hasContainerRT: true,
-			wantErr: false, wantMode: orchestration.SandboxModeRequired,
+			wantErr: false, wantMode: sandboxpolicy.SandboxModeRequired,
 		},
 		{
 			name:         "optin/required/no-override/no-rt",
-			daemonPolicy: policyOptIn, requestMode: orchestration.SandboxModeRequired,
+			daemonPolicy: policyOptIn, requestMode: sandboxpolicy.SandboxModeRequired,
 			tenantOverride: nil, hasContainerRT: false,
 			wantErr: true, // no container runtime → violation
 		},
 		{
 			name:         "optin/none/no-override/no-rt",
-			daemonPolicy: policyOptIn, requestMode: orchestration.SandboxModeNone,
+			daemonPolicy: policyOptIn, requestMode: sandboxpolicy.SandboxModeNone,
 			tenantOverride: nil, hasContainerRT: false,
-			wantErr: false, wantMode: orchestration.SandboxModeNone,
+			wantErr: false, wantMode: sandboxpolicy.SandboxModeNone,
 		},
 		// tenant override tightens to Required
 		{
 			name:         "optin/default/tenant-required/has-rt",
-			daemonPolicy: policyOptIn, requestMode: orchestration.SandboxModeDefault,
+			daemonPolicy: policyOptIn, requestMode: sandboxpolicy.SandboxModeDefault,
 			tenantOverride: &policyRequired, hasContainerRT: true,
-			wantErr: false, wantMode: orchestration.SandboxModeRequired,
+			wantErr: false, wantMode: sandboxpolicy.SandboxModeRequired,
 		},
 		{
 			name:         "optin/none/tenant-required/has-rt",
-			daemonPolicy: policyOptIn, requestMode: orchestration.SandboxModeNone,
+			daemonPolicy: policyOptIn, requestMode: sandboxpolicy.SandboxModeNone,
 			tenantOverride: &policyRequired, hasContainerRT: true,
 			wantErr: true, // override requires sandbox; NONE is forbidden
 		},
@@ -118,39 +119,39 @@ func TestIntegration_SandboxPolicy(t *testing.T) {
 		// ── SandboxPolicyPreferred ──────────────────────────────────────────
 		{
 			name:         "preferred/default/no-override/has-rt",
-			daemonPolicy: policyPref, requestMode: orchestration.SandboxModeDefault,
+			daemonPolicy: policyPref, requestMode: sandboxpolicy.SandboxModeDefault,
 			tenantOverride: nil, hasContainerRT: true,
-			wantErr: false, wantMode: orchestration.SandboxModeRequired,
+			wantErr: false, wantMode: sandboxpolicy.SandboxModeRequired,
 		},
 		{
 			name:         "preferred/default/no-override/no-rt",
-			daemonPolicy: policyPref, requestMode: orchestration.SandboxModeDefault,
+			daemonPolicy: policyPref, requestMode: sandboxpolicy.SandboxModeDefault,
 			tenantOverride: nil, hasContainerRT: false,
 			// Preferred falls back to None when no runtime available.
-			wantErr: false, wantMode: orchestration.SandboxModeNone,
+			wantErr: false, wantMode: sandboxpolicy.SandboxModeNone,
 		},
 		{
 			name:         "preferred/required/no-override/has-rt",
-			daemonPolicy: policyPref, requestMode: orchestration.SandboxModeRequired,
+			daemonPolicy: policyPref, requestMode: sandboxpolicy.SandboxModeRequired,
 			tenantOverride: nil, hasContainerRT: true,
-			wantErr: false, wantMode: orchestration.SandboxModeRequired,
+			wantErr: false, wantMode: sandboxpolicy.SandboxModeRequired,
 		},
 		{
 			name:         "preferred/none/no-override/has-rt",
-			daemonPolicy: policyPref, requestMode: orchestration.SandboxModeNone,
+			daemonPolicy: policyPref, requestMode: sandboxpolicy.SandboxModeNone,
 			tenantOverride: nil, hasContainerRT: true,
-			wantErr: false, wantMode: orchestration.SandboxModeNone,
+			wantErr: false, wantMode: sandboxpolicy.SandboxModeNone,
 		},
 		{
 			name:         "preferred/default/tenant-optin/has-rt",
-			daemonPolicy: policyPref, requestMode: orchestration.SandboxModeDefault,
+			daemonPolicy: policyPref, requestMode: sandboxpolicy.SandboxModeDefault,
 			tenantOverride: &policyOptIn, hasContainerRT: true,
 			// Tenant override drops policy to OptIn → default resolves to None.
-			wantErr: false, wantMode: orchestration.SandboxModeNone,
+			wantErr: false, wantMode: sandboxpolicy.SandboxModeNone,
 		},
 		{
 			name:         "preferred/none/tenant-required/has-rt",
-			daemonPolicy: policyPref, requestMode: orchestration.SandboxModeNone,
+			daemonPolicy: policyPref, requestMode: sandboxpolicy.SandboxModeNone,
 			tenantOverride: &policyRequired, hasContainerRT: true,
 			wantErr: true, // tenant required policy; NONE forbidden
 		},
@@ -158,47 +159,47 @@ func TestIntegration_SandboxPolicy(t *testing.T) {
 		// ── SandboxPolicyRequired ───────────────────────────────────────────
 		{
 			name:         "required/default/no-override/has-rt",
-			daemonPolicy: policyRequired, requestMode: orchestration.SandboxModeDefault,
+			daemonPolicy: policyRequired, requestMode: sandboxpolicy.SandboxModeDefault,
 			tenantOverride: nil, hasContainerRT: true,
-			wantErr: false, wantMode: orchestration.SandboxModeRequired,
+			wantErr: false, wantMode: sandboxpolicy.SandboxModeRequired,
 		},
 		{
 			name:         "required/default/no-override/no-rt",
-			daemonPolicy: policyRequired, requestMode: orchestration.SandboxModeDefault,
+			daemonPolicy: policyRequired, requestMode: sandboxpolicy.SandboxModeDefault,
 			tenantOverride: nil, hasContainerRT: false,
 			wantBootRefusal: true, // required policy + no runtime → refuse at boot
 		},
 		{
 			name:         "required/required/no-override/has-rt",
-			daemonPolicy: policyRequired, requestMode: orchestration.SandboxModeRequired,
+			daemonPolicy: policyRequired, requestMode: sandboxpolicy.SandboxModeRequired,
 			tenantOverride: nil, hasContainerRT: true,
-			wantErr: false, wantMode: orchestration.SandboxModeRequired,
+			wantErr: false, wantMode: sandboxpolicy.SandboxModeRequired,
 		},
 		{
 			name:         "required/none/no-override/has-rt",
-			daemonPolicy: policyRequired, requestMode: orchestration.SandboxModeNone,
+			daemonPolicy: policyRequired, requestMode: sandboxpolicy.SandboxModeNone,
 			tenantOverride: nil, hasContainerRT: true,
 			wantErr: true, // NONE forbidden under Required policy
 		},
 		{
 			name:         "required/none/no-override/no-rt",
-			daemonPolicy: policyRequired, requestMode: orchestration.SandboxModeNone,
+			daemonPolicy: policyRequired, requestMode: sandboxpolicy.SandboxModeNone,
 			tenantOverride: nil, hasContainerRT: false,
 			wantBootRefusal: true,
 		},
 		// tenant override relaxes to Preferred
 		{
 			name:         "required/none/tenant-preferred/has-rt",
-			daemonPolicy: policyRequired, requestMode: orchestration.SandboxModeNone,
+			daemonPolicy: policyRequired, requestMode: sandboxpolicy.SandboxModeNone,
 			tenantOverride: &policyPref, hasContainerRT: true,
 			// Override wins: Preferred allows explicit None.
-			wantErr: false, wantMode: orchestration.SandboxModeNone,
+			wantErr: false, wantMode: sandboxpolicy.SandboxModeNone,
 		},
 		{
 			name:         "required/default/tenant-optin/has-rt",
-			daemonPolicy: policyRequired, requestMode: orchestration.SandboxModeDefault,
+			daemonPolicy: policyRequired, requestMode: sandboxpolicy.SandboxModeDefault,
 			tenantOverride: &policyOptIn, hasContainerRT: true,
-			wantErr: false, wantMode: orchestration.SandboxModeNone,
+			wantErr: false, wantMode: sandboxpolicy.SandboxModeNone,
 		},
 	}
 
@@ -236,7 +237,7 @@ func TestIntegration_SandboxPolicy(t *testing.T) {
 
 			if tc.wantErr {
 				require.Error(t, spawnErr, "expected a violation error but got nil")
-				var violation *orchestration.SandboxModeViolationError
+				var violation *sandboxpolicy.SandboxModeViolationError
 				assert.True(t, errors.As(spawnErr, &violation),
 					"error must be *SandboxModeViolationError, got %T: %v", spawnErr, spawnErr)
 			} else {
@@ -262,6 +263,6 @@ func TestIntegration_SandboxPolicy_DefaultDaemonPolicy(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	assert.Equal(t, orchestration.SandboxPolicyOptIn, runtime.SandboxResolver().Policy(),
+	assert.Equal(t, sandboxpolicy.SandboxPolicyOptIn, runtime.SandboxResolver().Policy(),
 		"default policy must be SandboxPolicyOptIn")
 }

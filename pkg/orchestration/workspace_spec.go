@@ -22,6 +22,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	mountpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/mount"
 	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 )
 
@@ -105,7 +106,7 @@ const WorkspaceSigningAgentSocket = "/run/quicbaas/ssh-agent.sock"
 // per-session directory the daemon binds it in. It is fixed by the go-xkms
 // SDK, which is why the mount policy can recognise a signing socket by its
 // shape without being told about any one session.
-const WorkspaceSigningAgentSocketFile = "agent.sock"
+const WorkspaceSigningAgentSocketFile = mountpolicy.SigningAgentSocketFile
 
 // WorkspaceSigningAgentEnv names the environment variable git and ssh read
 // the signing agent's socket path from.

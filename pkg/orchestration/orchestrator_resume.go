@@ -18,6 +18,7 @@ import (
 	"strconv"
 	"time"
 
+	sandboxpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/sandbox"
 	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 )
 
@@ -35,7 +36,7 @@ import (
 func newDurableSessionRecord(
 	req *SpawnSessionRequest,
 	tenantID, workDir, model string,
-	sandboxMode SandboxMode,
+	sandboxMode sandboxpolicy.SandboxMode,
 	trustLevel container.TrustLevel,
 	hostAffinity string,
 	backendLocal bool,
@@ -113,7 +114,7 @@ func spawnRequestFromRecord(record *SessionRecord) *SpawnRequest {
 		ExtraArgs:      append([]string(nil), record.ExtraArgs...),
 		Persistent:     record.Persistent,
 		SandboxMode:    record.SandboxMode,
-		Sandboxed:      record.SandboxMode == SandboxModeRequired,
+		Sandboxed:      record.SandboxMode == sandboxpolicy.SandboxModeRequired,
 		TrustLevel:     record.TrustLevel,
 		ContainerImage: record.ContainerImage,
 		ExtraMounts:    append([]container.ContainerMount(nil), record.ExtraMounts...),

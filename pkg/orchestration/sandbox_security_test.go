@@ -20,6 +20,7 @@ import (
 	"strconv"
 	"testing"
 
+	sandboxpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/sandbox"
 	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 )
 
@@ -170,7 +171,7 @@ func TestSpawnContainerJSONRPC_RunArgsDropEveryCapability(t *testing.T) {
 		ProjectID:      "p",
 		WorkDir:        "/tmp",
 		Model:          "test-model",
-		SandboxMode:    SandboxModeRequired,
+		SandboxMode:    sandboxpolicy.SandboxModeRequired,
 		ContainerImage: "img:latest",
 	})
 	if err != nil {
@@ -258,7 +259,7 @@ func TestOpenVINOBackend_TheToolContainerGetsThePolicy(t *testing.T) {
 
 	if _, err := backend.Spawn(context.Background(), &SpawnRequest{
 		Model:          "qwen3-8b",
-		SandboxMode:    SandboxModeRequired,
+		SandboxMode:    sandboxpolicy.SandboxModeRequired,
 		ContainerImage: "worker:test",
 	}); err != nil {
 		t.Fatalf("Spawn: %v", err)

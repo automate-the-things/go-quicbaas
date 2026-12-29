@@ -27,6 +27,7 @@ import (
 	"testing"
 	"time"
 
+	sandboxpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/sandbox"
 	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
@@ -1376,7 +1377,7 @@ func TestRunner_WorkspaceSpecNamesTheProjectAndItsContextRepos(t *testing.T) {
 	if spawn.ContainerImage != "" {
 		t.Errorf("a binding naming no image asked for one: %q", spawn.ContainerImage)
 	}
-	if spawn.SandboxMode != orchestration.SandboxModeDefault {
+	if spawn.SandboxMode != sandboxpolicy.SandboxModeDefault {
 		t.Errorf("sandbox mode = %v, want the operator's own policy", spawn.SandboxMode)
 	}
 }

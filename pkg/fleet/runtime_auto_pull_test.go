@@ -21,6 +21,8 @@ import (
 	"sync"
 	"testing"
 
+	sandboxpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/sandbox"
+	mountpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/mount"
 	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
@@ -74,11 +76,11 @@ func newAutoPullRuntime(t *testing.T, engine *pullingContainer, autoPull bool) (
 	})
 	runtime, err := NewRuntime(RuntimeConfig{
 		Backends:         map[string]orchestration.AgentBackend{"claude": backend},
-		SandboxPolicy:    orchestration.SandboxPolicyRequired,
+		SandboxPolicy:    sandboxpolicy.SandboxPolicyRequired,
 		ContainerRuntime: engine,
 		AutoPull:         autoPull,
 		Logger:           newTestLogger(t),
-		MountPolicy:      &orchestration.MountPolicy{AllowedRoots: []string{root}},
+		MountPolicy:      &mountpolicy.MountPolicy{AllowedRoots: []string{root}},
 	})
 	if err != nil {
 		t.Fatalf("NewRuntime: %v", err)

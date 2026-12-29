@@ -17,6 +17,7 @@ import (
 	"context"
 	"testing"
 
+	sandboxpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/sandbox"
 	proto "github.com/jeremyhahn/go-quicbaas/api/proto"
 	"github.com/jeremyhahn/go-quicbaas/pkg/kvstore"
 )
@@ -168,7 +169,7 @@ func TestSpawnSession_RemoteDaemonsContainerReachesEveryRecord(t *testing.T) {
 			ctx := ContextWithTenant(context.Background(), execSessionTenant)
 			resp, spawnErr := impl.SpawnSession(ctx, &SpawnSessionRequest{
 				Backend:     "acp",
-				SandboxMode: SandboxModeRequired,
+				SandboxMode: sandboxpolicy.SandboxModeRequired,
 			})
 			if spawnErr != nil {
 				t.Fatalf("SpawnSession: %v", spawnErr)

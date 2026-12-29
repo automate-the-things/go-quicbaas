@@ -24,6 +24,7 @@ import (
 	"google.golang.org/protobuf/encoding/protowire"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
+	sandboxpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/sandbox"
 	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
 	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
@@ -83,7 +84,7 @@ func (s *OrchestratorServer) SpawnSession(ctx context.Context, req *pb.SpawnSess
 		MCPServers:         protoMCPServersToService(req.McpServers),
 		Env:                req.Env,
 		WorkDir:            req.WorkDir,
-		SandboxMode:        orchestration.SandboxMode(req.SandboxMode),
+		SandboxMode:        sandboxpolicy.SandboxMode(req.SandboxMode),
 		Sandboxed:          req.Sandboxed,
 		ContainerImage:     req.ContainerImage,
 		ContainerConfig:    protoContainerSpecToService(req.ContainerConfig),

@@ -22,6 +22,8 @@ import (
 	"sync"
 	"testing"
 
+	sandboxpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/sandbox"
+	mountpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/mount"
 	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 )
 
@@ -333,7 +335,7 @@ func TestSpawnSession_AnACPBackendOwnsItsContainerAndStillGetsTheTier(t *testing
 	// is that it is never asked to launch anything.
 	orchestratorRuntime := &mockContainerRuntime{available: true, runID: "orchestrator-container"}
 	impl.SetContainerRuntime(orchestratorRuntime)
-	impl.SetMountPolicy(&MountPolicy{ProjectsRoot: projectsRoot})
+	impl.SetMountPolicy(&mountpolicy.MountPolicy{ProjectsRoot: projectsRoot})
 
 	store := NewInMemoryProjectStore()
 	if err := store.Create(asAPIWriter(context.Background()),
@@ -347,7 +349,7 @@ func TestSpawnSession_AnACPBackendOwnsItsContainerAndStillGetsTheTier(t *testing
 		Backend:        "acp",
 		ProjectID:      "proj-1",
 		Model:          "test-model",
-		SandboxMode:    SandboxModeRequired,
+		SandboxMode:    sandboxpolicy.SandboxModeRequired,
 		ContainerImage: "worker:1",
 		WorkDir:        workspace,
 	})

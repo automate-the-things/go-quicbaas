@@ -16,6 +16,9 @@ package orchestration
 import (
 	"errors"
 
+	sandboxpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/sandbox"
+	mountpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/mount"
+	networkpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/network"
 	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 )
 
@@ -29,11 +32,11 @@ import (
 // Internal error that an operator cannot tell apart from a server fault. The
 // six denials are the axes SpawnSession resolves before any side effect:
 //
-//   - MountNotAllowedError            host bind-mount source outside every root
+//   - mountpolicy.MountNotAllowedError            host bind-mount source outside every root
 //   - TenantMountDeniedError          mount outside the roots the tenant keeps
-//   - SandboxModeViolationError       isolation level the policy forbids
+//   - sandboxpolicy.SandboxModeViolationError       isolation level the policy forbids
 //   - TrustLevelViolationError        integrity tier below the operator's floor
-//   - SandboxNetworkNotAllowedError   network namespace the policy forbids
+//   - networkpolicy.SandboxNetworkNotAllowedError   network namespace the policy forbids
 //   - TenantSandboxNetworkDeniedError network the tenant's signed policy omits
 //
 // Each carries an actionable message naming the offending field and the
@@ -42,10 +45,10 @@ func IsPolicyDenial(err error) bool {
 	if err == nil {
 		return false
 	}
-	var mount *MountNotAllowedError
-	var mode *SandboxModeViolationError
+	var mount *mountpolicy.MountNotAllowedError
+	var mode *sandboxpolicy.SandboxModeViolationError
 	var trust *container.TrustLevelViolationError
-	var network *SandboxNetworkNotAllowedError
+	var network *networkpolicy.SandboxNetworkNotAllowedError
 	var tenantNetwork *TenantSandboxNetworkDeniedError
 	var tenantMount *TenantMountDeniedError
 	return errors.As(err, &mount) ||

@@ -138,7 +138,7 @@ func TestCodexExecBackendSessionInstantsAreNanoseconds(t *testing.T) {
 //
 // The host ACP backend has five spawn paths. Two already used UnixNano
 // (spawnContainerJSONRPC, spawnOneShotCLI); three used Unix — spawnJSONRPC,
-// which is the dispatcher's default for SandboxModeNone, spawnCLI, and
+// which is the dispatcher's default for sandboxpolicy.SandboxModeNone, spawnCLI, and
 // spawnContainerCLI.
 //
 // Converting Prompt's lastActivity to nanoseconds WITHOUT those three was

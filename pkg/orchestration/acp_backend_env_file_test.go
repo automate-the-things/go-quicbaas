@@ -21,6 +21,7 @@ import (
 	"testing"
 	"time"
 
+	sandboxpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/sandbox"
 	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 )
 
@@ -107,7 +108,7 @@ func TestACPBackend_SpawnContainer_EnvFileReleasedOnClose(t *testing.T) {
 
 	sess, err := backend.Spawn(ctx, &SpawnRequest{
 		WorkDir:        "/tmp",
-		SandboxMode:    SandboxModeRequired,
+		SandboxMode:    sandboxpolicy.SandboxModeRequired,
 		ContainerImage: "opencode:test",
 		Env:            map[string]string{"ANTHROPIC_API_KEY": credentialFixture},
 	})
@@ -145,7 +146,7 @@ func TestACPBackend_SpawnContainer_EnvFileReleasedOnFailedHandshake(t *testing.T
 
 	_, err := backend.Spawn(ctx, &SpawnRequest{
 		WorkDir:        "/tmp",
-		SandboxMode:    SandboxModeRequired,
+		SandboxMode:    sandboxpolicy.SandboxModeRequired,
 		ContainerImage: "opencode:test",
 		Env:            map[string]string{"ANTHROPIC_API_KEY": credentialFixture},
 	})

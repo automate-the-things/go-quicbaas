@@ -20,7 +20,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
-	"github.com/jeremyhahn/go-quicbaas/pkg/policy/admission"
+	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration/policy/admission"
 )
 
 // A task-bound job naming another project than the task's is the caller's to

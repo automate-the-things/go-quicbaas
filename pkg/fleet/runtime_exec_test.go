@@ -22,6 +22,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	sandboxpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/sandbox"
+	mountpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/mount"
 	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
@@ -66,7 +68,7 @@ func containerBackend() *spawnBackend {
 func TestExecSession_TheControlPlaneRunsCommandsInTheAgentsContainer(t *testing.T) {
 	t.Parallel()
 	agentRuntime := &execRuntime{fakeContainerRuntime: &fakeContainerRuntime{available: true}, stdout: "cloned"}
-	remote, cleanup := newContractBoundary(t, containerBackend(), &orchestration.MountPolicy{}, agentRuntime, nil)
+	remote, cleanup := newContractBoundary(t, containerBackend(), &mountpolicy.MountPolicy{}, agentRuntime, nil)
 	defer cleanup()
 
 	sess, err := remote.Spawn(context.Background(), &orchestration.SpawnRequest{ProjectID: "proj-1"})
@@ -100,9 +102,9 @@ func TestExecSession_RefusesWhatTheCallerDoesNotOwn(t *testing.T) {
 	agentRuntime := &execRuntime{fakeContainerRuntime: &fakeContainerRuntime{available: true}}
 	rt, err := NewRuntime(RuntimeConfig{
 		Backends:         map[string]orchestration.AgentBackend{"acp": containerBackend()},
-		SandboxPolicy:    orchestration.SandboxPolicyOptIn,
+		SandboxPolicy:    sandboxpolicy.SandboxPolicyOptIn,
 		ContainerRuntime: agentRuntime,
-		MountPolicy:      &orchestration.MountPolicy{},
+		MountPolicy:      &mountpolicy.MountPolicy{},
 		Logger:           newTestLogger(t),
 	})
 	if err != nil {
@@ -138,8 +140,8 @@ func TestExecSession_RefusesWhatTheCallerDoesNotOwn(t *testing.T) {
 
 	hostProcess := &spawnBackend{}
 	bare, err := NewRuntime(RuntimeConfig{
-		Backends: map[string]orchestration.AgentBackend{"acp": hostProcess}, SandboxPolicy: orchestration.SandboxPolicyOptIn,
-		MountPolicy: &orchestration.MountPolicy{}, Logger: newTestLogger(t),
+		Backends: map[string]orchestration.AgentBackend{"acp": hostProcess}, SandboxPolicy: sandboxpolicy.SandboxPolicyOptIn,
+		MountPolicy: &mountpolicy.MountPolicy{}, Logger: newTestLogger(t),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -172,7 +174,7 @@ func TestExecSession_OutputIsBounded(t *testing.T) {
 func execOverTheWire(t *testing.T, stdout string) *container.ExecResult {
 	t.Helper()
 	agentRuntime := &execRuntime{fakeContainerRuntime: &fakeContainerRuntime{available: true}, stdout: stdout}
-	remote, cleanup := newContractBoundary(t, containerBackend(), &orchestration.MountPolicy{}, agentRuntime, nil)
+	remote, cleanup := newContractBoundary(t, containerBackend(), &mountpolicy.MountPolicy{}, agentRuntime, nil)
 	t.Cleanup(cleanup)
 	sess, err := remote.Spawn(context.Background(), &orchestration.SpawnRequest{ProjectID: "proj-1"})
 	if err != nil {

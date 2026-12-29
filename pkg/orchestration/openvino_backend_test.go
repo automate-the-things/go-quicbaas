@@ -22,6 +22,7 @@ import (
 	"strings"
 	"testing"
 
+	sandboxpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/sandbox"
 	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 )
 
@@ -350,7 +351,7 @@ func TestOpenVINOBackend_SpawnReportsItsContainer(t *testing.T) {
 
 	session, err := backend.Spawn(context.Background(), &SpawnRequest{
 		Model:          "qwen3-8b",
-		SandboxMode:    SandboxModeRequired,
+		SandboxMode:    sandboxpolicy.SandboxModeRequired,
 		ContainerImage: "worker:test",
 	})
 	if err != nil {
@@ -407,7 +408,7 @@ func TestOpenVINOBackend_TheKeepAliveCommandSurvivesTheRuntimeMapping(t *testing
 
 	if _, err := backend.Spawn(context.Background(), &SpawnRequest{
 		Model:          "qwen3-8b",
-		SandboxMode:    SandboxModeRequired,
+		SandboxMode:    sandboxpolicy.SandboxModeRequired,
 		ContainerImage: "worker:test",
 	}); err != nil {
 		t.Fatalf("Spawn: %v", err)
@@ -447,7 +448,7 @@ func TestOpenVINOBackend_TheSpawnEnvironmentReachesTheContainer(t *testing.T) {
 
 	if _, err := backend.Spawn(context.Background(), &SpawnRequest{
 		Model:          "qwen3-8b",
-		SandboxMode:    SandboxModeRequired,
+		SandboxMode:    sandboxpolicy.SandboxModeRequired,
 		ContainerImage: "worker:test",
 		Env:            map[string]string{"SSH_AUTH_SOCK": "/run/agent.sock"},
 	}); err != nil {

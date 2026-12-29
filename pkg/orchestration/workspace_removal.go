@@ -20,6 +20,8 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+
+	mountpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/mount"
 )
 
 // =============================================================================
@@ -44,7 +46,7 @@ import (
 // SetMountPolicy installs the policy every removal is checked against. Without
 // one, removal is confined by the tenant's root alone. Call it before the host
 // accepts a spawn; it is not safe against a concurrent removal.
-func (m *WorkspaceManager) SetMountPolicy(policy *MountPolicy) { m.policy = policy }
+func (m *WorkspaceManager) SetMountPolicy(policy *mountpolicy.MountPolicy) { m.policy = policy }
 
 // RemoveSessionWorkspace removes the named session workspace and the checkout
 // in it, reporting whether there was one to remove. An absent workspace is not
