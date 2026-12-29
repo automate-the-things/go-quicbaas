@@ -23,6 +23,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+
 	qerrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 )
 
