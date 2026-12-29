@@ -16,6 +16,7 @@ import (
 	"context"
 	"crypto/x509"
 	"encoding/json"
+	"maps"
 	"net/url"
 	"slices"
 	"time"
@@ -199,13 +200,14 @@ func (c clientCertificates) changedFields(before clientCertificates) []string {
 	return fields
 }
 
-// auditClientCertificates records that the certificates of app's client were
-// set or changed. It records nothing when they are as they were before.
-func (m *AppManager) auditClientCertificates(ctx context.Context, action string, app *Application, before clientCertificates) {
+// clientCertificatesEvent returns the audit event that the certificates of
+// app's client are set or changed, or nil when they are as they were before or
+// no audit logger is configured.
+func (m *AppManager) clientCertificatesEvent(ctx context.Context, action string, app *Application, before clientCertificates) *AuditEvent {
 	after := clientCertificatesOf(app)
 	changed := after.changedFields(before)
 	if m.auditLogger == nil || len(changed) == 0 {
-		return
+		return nil
 	}
 
 	details := map[string]interface{}{
@@ -242,5 +244,36 @@ func (m *AppManager) auditClientCertificates(ctx context.Context, action string,
 	if identity := grantorIdentity(ctx); identity != nil {
 		event.Actor = &AuditActor{UserID: identity.Subject, Roles: identity.Roles}
 	}
-	m.auditLogger.LogAsync(event)
+	return event
+}
+
+// recordClientCertificates writes event, when there is one, to the audit
+// sink before the change it records is committed. A credential change is
+// never committed without its event: a sink failure is returned, nothing is
+// written, and a retry writes the event and the change again.
+func (m *AppManager) recordClientCertificates(ctx context.Context, event *AuditEvent) error {
+	if event == nil {
+		return nil
+	}
+	if err := m.auditLogger.Log(ctx, event); err != nil {
+		return &IAMContextError{Message: "the certificate change was not made: its audit event was not recorded", Cause: err}
+	}
+	return nil
+}
+
+// recordClientCertificatesNotApplied follows a recorded event whose change was
+// then not committed with a failure event naming why, so the chain does not
+// read as if the change had been made. It is best effort: the caller already
+// returns the cause.
+func (m *AppManager) recordClientCertificatesNotApplied(ctx context.Context, event *AuditEvent, cause string) {
+	if event == nil {
+		return
+	}
+	failed := *event
+	failed.ID = ""
+	failed.Timestamp = time.Now().UTC()
+	failed.Outcome = AuditOutcomeFailure
+	failed.Details = maps.Clone(event.Details)
+	failed.Details["not_applied"] = cause
+	_ = m.auditLogger.Log(ctx, &failed)
 }

@@ -418,17 +418,38 @@ func TestUpdateApp_AnotherMethodDropsTheSet(t *testing.T) {
 	}
 }
 
-// recordingAuditLogger keeps the events it is given.
+// recordingAuditLogger keeps the events written to it durably, through Log.
+// An event given to LogAsync, which reports no failure, is kept apart: a
+// certificate change must not be recorded that way. While fail is set, Log
+// refuses every event, as a sink that is down.
 type recordingAuditLogger struct {
 	AuditLogger
 	mu     sync.Mutex
 	events []*AuditEvent
+	async  []*AuditEvent
+	fail   error
+}
+
+func (l *recordingAuditLogger) Log(_ context.Context, event *AuditEvent) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.fail != nil {
+		return l.fail
+	}
+	l.events = append(l.events, event)
+	return nil
 }
 
 func (l *recordingAuditLogger) LogAsync(event *AuditEvent) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	l.events = append(l.events, event)
+	l.async = append(l.async, event)
+}
+
+func (l *recordingAuditLogger) failWith(err error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.fail = err
 }
 
 func (l *recordingAuditLogger) take() []*AuditEvent {
@@ -494,4 +515,75 @@ func TestUpdateApp_JWKSChangeIsAudited(t *testing.T) {
 		t.Fatalf("UpdateAppInTenant(jwks_uri): %v", err)
 	}
 	requireEvent(auditActionClientCertificatesChanged, app.ClientID, "jwks", nil)
+}
+
+// TestRegisterApp_AuditSinkFailureRefusesRegistration: a client whose
+// certificates cannot be recorded is not registered, and a retry after the
+// sink recovers records the event and registers it.
+func TestRegisterApp_AuditSinkFailureRefusesRegistration(t *testing.T) {
+	t.Parallel()
+	ctx := grantorContext("app-admin")
+	log := &recordingAuditLogger{}
+	mgr := NewAppManager(NewMemoryStorage(), nil, WithAppAuditLogger(log))
+	cert := validClientCert(t, "svc")
+
+	sinkDown := errors.New("audit sink down")
+	log.failWith(sinkDown)
+	if _, err := mgr.RegisterApp(ctx, "tenant-1", selfSignedOptions(jwksOf(t, cert), "")); !errors.Is(err, sinkDown) {
+		t.Fatalf("RegisterApp with the sink down: err = %v, want the sink failure", err)
+	}
+	requireNoApps(t, mgr)
+
+	log.failWith(nil)
+	app, err := mgr.RegisterApp(ctx, "tenant-1", selfSignedOptions(jwksOf(t, cert), ""))
+	if err != nil {
+		t.Fatalf("RegisterApp after the sink recovered: %v", err)
+	}
+	events := log.take()
+	if len(events) != 1 || events[0].Action != auditActionClientCertificatesSet || events[0].Resource.ID != app.ClientID {
+		t.Fatalf("the retried registration recorded %d events, want its one", len(events))
+	}
+}
+
+// TestUpdateApp_AuditSinkFailureRefusesRotation: a rotation whose event cannot
+// be recorded leaves the old certificates in place, and a retry after the sink
+// recovers records the event and rotates.
+func TestUpdateApp_AuditSinkFailureRefusesRotation(t *testing.T) {
+	t.Parallel()
+	ctx := grantorContext("app-admin")
+	log := &recordingAuditLogger{}
+	storage := NewMemoryStorage()
+	mgr := NewAppManager(storage, nil, WithAppAuditLogger(log))
+	oldCert, newCert := validClientCert(t, "old"), validClientCert(t, "new")
+	app, err := mgr.RegisterApp(ctx, "tenant-1", selfSignedOptions(jwksOf(t, oldCert), ""))
+	if err != nil {
+		t.Fatalf("RegisterApp: %v", err)
+	}
+	log.take()
+
+	sinkDown := errors.New("audit sink down")
+	log.failWith(sinkDown)
+	jwks := jwksOf(t, newCert)
+	if _, err := mgr.UpdateAppInTenant(ctx, "tenant-1", app.ClientID, UpdateAppOptions{JWKS: &jwks}); !errors.Is(err, sinkDown) {
+		t.Fatalf("rotation with the sink down: err = %v, want the sink failure", err)
+	}
+	stored, err := storage.GetApp(ctx, app.ClientID)
+	if err != nil {
+		t.Fatalf("GetApp: %v", err)
+	}
+	if stored.JWKS == jwks {
+		t.Fatal("a rotation whose event was not recorded was written")
+	}
+
+	log.failWith(nil)
+	if _, err := mgr.UpdateAppInTenant(ctx, "tenant-1", app.ClientID, UpdateAppOptions{JWKS: &jwks}); err != nil {
+		t.Fatalf("rotation after the sink recovered: %v", err)
+	}
+	events := log.take()
+	if len(events) != 1 || events[0].Action != auditActionClientCertificatesChanged {
+		t.Fatalf("the retried rotation recorded %d events, want its one", len(events))
+	}
+	if n := len(log.async); n != 0 {
+		t.Fatalf("%d certificate events went to LogAsync", n)
+	}
 }
