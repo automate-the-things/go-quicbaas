@@ -21,6 +21,8 @@ import (
 	"time"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/kvstore"
 )
 
 // holdExpiryFixture is a store with two live projects, p and q, on a fixed
@@ -222,7 +224,7 @@ func (k *stallingKV) CommitIfCurrent(ctx context.Context, guards, puts map[strin
 func forwardCommitIfCurrent(ctx context.Context, inner any, guards, puts map[string][]byte) (bool, error) {
 	transactor, ok := inner.(guardedTransactor)
 	if !ok {
-		return false, ErrNoTransaction
+		return false, kvstore.ErrNoTransaction
 	}
 	return transactor.CommitIfCurrent(ctx, guards, puts)
 }

@@ -1543,7 +1543,7 @@ func TestProjectStore_RenameOnAStoreWithoutTransactionIsRefused(t *testing.T) {
 	}
 
 	err := store.Update(asAPIWriter(ctx), newTestProject("id-1", "tenant-1", "renamed"))
-	if !errors.Is(err, ErrNoTransaction) {
+	if !errors.Is(err, kvstore.ErrNoTransaction) {
 		t.Fatalf("rename on a store without a transaction = %v; want ErrNoTransaction", err)
 	}
 	got, err := store.Get(ctx, "tenant-1", "id-1")
