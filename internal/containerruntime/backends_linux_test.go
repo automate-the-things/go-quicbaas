@@ -30,7 +30,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 )
 
 // newStorageBackends opens the production backends over an empty vfs store in
@@ -222,7 +222,7 @@ func TestStorageImageStore_ResolvesAndRunsByImageID(t *testing.T) {
 
 	// Without the registry a pull attempt fails differently.
 	server.Close()
-	result, err := jr.RunImage(ctx, &orchestration.ImageRunSpec{
+	result, err := jr.RunImage(ctx, &container.ImageRunSpec{
 		Image:       "sha256:" + rec.ID,
 		Command:     []string{"true"},
 		NetworkNone: true,
@@ -231,12 +231,12 @@ func TestStorageImageStore_ResolvesAndRunsByImageID(t *testing.T) {
 	assert.Equal(t, 0, result.ExitCode)
 	assert.Equal(t, "ok\n", result.Stdout)
 
-	_, err = jr.RunImage(ctx, &orchestration.ImageRunSpec{
+	_, err = jr.RunImage(ctx, &container.ImageRunSpec{
 		Image:       missing,
 		Command:     []string{"true"},
 		NetworkNone: true,
 	})
-	var notFound *orchestration.ImageNotFoundError
+	var notFound *container.ImageNotFoundError
 	require.ErrorAs(t, err, &notFound)
 }
 

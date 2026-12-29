@@ -6,13 +6,14 @@ import (
 	"fmt"
 	"sync"
 
-	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
+	"github.com/jeremyhahn/go-quicbaas/internal/containerruntime/attesting"
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	"github.com/jeremyhahn/go-quicbaas/pkg/serviceplane"
 )
 
 // serviceExits is the exit-code call of serviceContainers, which
-// orchestration.ContainerRuntime, and so the measuring runtime, lacks.
+// container.ContainerRuntime, and so the measuring runtime, lacks.
 type serviceExits interface {
 	ExitCode(ctx context.Context, containerID string) (code int, exited bool, err error)
 }
@@ -21,7 +22,7 @@ type serviceExits interface {
 // has it put the measured tier on the instance's base spec, which every
 // container's spec copies.
 type serviceMeasurer interface {
-	requireMeasured(svc *serviceplane.Service, spec *orchestration.ContainerSpec) error
+	requireMeasured(svc *serviceplane.Service, spec *container.ContainerSpec) error
 }
 
 // joinSandboxKey carries, in a launch's context, the sandbox the container
@@ -33,15 +34,15 @@ type joinSandboxKey struct{}
 // host's runtime has sandboxes: a Run whose context names a sandbox starts
 // the container in it, and any other call is the host runtime's own.
 type sandboxJoiner struct {
-	orchestration.ContainerRuntime
+	container.ContainerRuntime
 	sandboxes serviceSandboxes
 }
 
-// Unwrap answers the host's runtime (orchestration.RuntimeUnwrapper).
-func (j *sandboxJoiner) Unwrap() orchestration.ContainerRuntime { return j.ContainerRuntime }
+// Unwrap answers the host's runtime (container.RuntimeUnwrapper).
+func (j *sandboxJoiner) Unwrap() container.ContainerRuntime { return j.ContainerRuntime }
 
 // Run starts the container, in the sandbox its context names if any.
-func (j *sandboxJoiner) Run(ctx context.Context, spec *orchestration.ContainerSpec) (string, error) {
+func (j *sandboxJoiner) Run(ctx context.Context, spec *container.ContainerSpec) (string, error) {
 	if sandboxID, ok := ctx.Value(joinSandboxKey{}).(string); ok {
 		return j.sandboxes.RunInSandbox(ctx, sandboxID, spec)
 	}
@@ -50,13 +51,13 @@ func (j *sandboxJoiner) Run(ctx context.Context, spec *orchestration.ContainerSp
 
 // measuredContainers is the launcher's engine on a node with measured
 // launch (WithMeasuredLaunch): every container starts through the service's
-// one orchestration.TPMAttestingRuntime, which extends the launch register
+// one attesting.TPMAttestingRuntime, which extends the launch register
 // and appends the log entry before the start, and starts nothing when the
 // measurement fails.
 type measuredContainers struct {
 	// runtime answers the measuring runtime. It is resolved per call: the
 	// service that builds it is built after the service plane.
-	runtime func() *orchestration.TPMAttestingRuntime
+	runtime func() *attesting.TPMAttestingRuntime
 	exits   serviceExits
 	// references names the reference values of a service whose release
 	// names none (service.MeasuredLaunchConfig.ReferenceValues).
@@ -77,7 +78,7 @@ type measuredSandboxes struct {
 
 // RunInSandbox starts a container joined to the sandbox as one measured
 // launch.
-func (e *measuredSandboxes) RunInSandbox(ctx context.Context, sandboxID string, spec *orchestration.ContainerSpec) (string, error) {
+func (e *measuredSandboxes) RunInSandbox(ctx context.Context, sandboxID string, spec *container.ContainerSpec) (string, error) {
 	return e.Run(context.WithValue(ctx, joinSandboxKey{}, sandboxID), spec)
 }
 
@@ -87,7 +88,7 @@ func (e *measuredSandboxes) RunInSandbox(ctx context.Context, sandboxID string, 
 // handed to the service builder afterwards. A nil cfg.Runtime is the host's
 // Docker or Podman, whose exit codes engine answers.
 func newMeasuredContainers(cfg *service.MeasuredLaunchConfig, engine func() (serviceContainers, error),
-	runtime func() *orchestration.TPMAttestingRuntime) (serviceContainers, error) {
+	runtime func() *attesting.TPMAttestingRuntime) (serviceContainers, error) {
 	e := &measuredContainers{runtime: runtime, references: cfg.ReferenceValues, ids: map[string]string{}}
 	if cfg.Runtime == nil {
 		host, err := engine()
@@ -97,7 +98,7 @@ func newMeasuredContainers(cfg *service.MeasuredLaunchConfig, engine func() (ser
 		e.exits = host
 		return e, nil
 	}
-	exits, ok := orchestration.RuntimeAs[serviceExits](cfg.Runtime)
+	exits, ok := container.RuntimeAs[serviceExits](cfg.Runtime)
 	if !ok {
 		return nil, errors.New("the measured-launch runtime reports no container exit codes")
 	}
@@ -117,7 +118,7 @@ func newMeasuredContainers(cfg *service.MeasuredLaunchConfig, engine func() (ser
 
 // measuring answers the measuring runtime, or refuses: a node configured to
 // measure its launches never starts a container without it.
-func (e *measuredContainers) measuring() (*orchestration.TPMAttestingRuntime, error) {
+func (e *measuredContainers) measuring() (*attesting.TPMAttestingRuntime, error) {
 	if e.runtime != nil {
 		if rt := e.runtime(); rt != nil {
 			return rt, nil
@@ -127,14 +128,14 @@ func (e *measuredContainers) measuring() (*orchestration.TPMAttestingRuntime, er
 }
 
 // ResolvesConfigAfterMeasure reports that the measuring runtime resolves a
-// spec's configuration references itself (orchestration.ConfigResolvingRuntime).
+// spec's configuration references itself (container.ConfigResolvingRuntime).
 func (e *measuredContainers) ResolvesConfigAfterMeasure() bool { return true }
 
 // requireMeasured asks for the measured tier on spec, labelled with the
 // service's name and appraised against the one set of reference values its
 // release names, or the node's when it names none. With neither, or with
 // more than one, the launch is refused.
-func (e *measuredContainers) requireMeasured(svc *serviceplane.Service, spec *orchestration.ContainerSpec) error {
+func (e *measuredContainers) requireMeasured(svc *serviceplane.Service, spec *container.ContainerSpec) error {
 	if _, err := e.measuring(); err != nil {
 		return err
 	}
@@ -148,7 +149,7 @@ func (e *measuredContainers) requireMeasured(svc *serviceplane.Service, spec *or
 	if references == "" {
 		return fmt.Errorf("%w: neither the release nor the node names the reference values of a measured launch", errServiceUnenforceable)
 	}
-	spec.TrustLevel = orchestration.TrustLevelMeasured
+	spec.TrustLevel = container.TrustLevelMeasured
 	spec.TrustLabel = svc.Name
 	spec.ReferenceValues = references
 	return nil
@@ -164,7 +165,7 @@ func (e *measuredContainers) Pull(ctx context.Context, image string) error {
 }
 
 // Run starts the container as one measured launch.
-func (e *measuredContainers) Run(ctx context.Context, spec *orchestration.ContainerSpec) (string, error) {
+func (e *measuredContainers) Run(ctx context.Context, spec *container.ContainerSpec) (string, error) {
 	rt, err := e.measuring()
 	if err != nil {
 		return "", err

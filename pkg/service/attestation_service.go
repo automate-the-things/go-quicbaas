@@ -22,8 +22,8 @@ import (
 
 	xkmsattestation "github.com/jeremyhahn/go-xkms/pkg/attestation"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
-	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
@@ -140,7 +140,7 @@ type AttestationVerifier interface {
 //
 // Two implementations are expected:
 //
-//   - The standalone one, built from an orchestration.AttestingContainerRuntime
+//   - The standalone one, built from an container.AttestingContainerRuntime
 //     by NewRuntimeContainerAttestor. It attests the local host, which is all
 //     a single-node deployment needs.
 //   - A fleet one, supplied by go-trusted-platform, which resolves DeviceID
@@ -334,8 +334,8 @@ type AttestContainerResponse struct {
 	PCRBank string `json:"pcr_bank,omitempty"`
 	// MeasurementLog is the node measurement log the Verifier replayed
 	// against the quoted MeasurementPCR. Empty below the measured tier.
-	MeasurementLog []orchestration.MeasurementLogEntry `json:"measurement_log,omitempty"`
-	AttestedAt     time.Time                           `json:"attested_at"`
+	MeasurementLog []container.MeasurementLogEntry `json:"measurement_log,omitempty"`
+	AttestedAt     time.Time                       `json:"attested_at"`
 }
 
 // =============================================================================
@@ -452,7 +452,7 @@ func NewAttestationService(trustAnchors []*x509.Certificate, attestor ContainerA
 //
 // Returns nil when rt is nil, so callers can pass an optional runtime through
 // without a nil check and get the "not configured" contract for free.
-func NewRuntimeContainerAttestor(rt orchestration.AttestingContainerRuntime) ContainerAttestor {
+func NewRuntimeContainerAttestor(rt container.AttestingContainerRuntime) ContainerAttestor {
 	if rt == nil {
 		return nil
 	}
@@ -462,21 +462,21 @@ func NewRuntimeContainerAttestor(rt orchestration.AttestingContainerRuntime) Con
 // runtimeContainerAttestor bridges the AttestingContainerRuntime seam in
 // pkg/orchestration to the ContainerAttestor seam in the service layer.
 type runtimeContainerAttestor struct {
-	rt orchestration.AttestingContainerRuntime
+	rt container.AttestingContainerRuntime
 }
 
 // AttestContainer reconstructs a ContainerSpec from the request and delegates
 // to the runtime's Attest.
 func (a *runtimeContainerAttestor) AttestContainer(ctx context.Context, req *AttestContainerRequest) (*AttestContainerResponse, error) {
-	level, err := orchestration.ParseTrustLevel(req.TrustLevel)
+	level, err := container.ParseTrustLevel(req.TrustLevel)
 	if err != nil {
 		return nil, &errors.QBError{Code: errors.ErrInvalidInput, Op: "AttestationService.AttestContainer", Err: err}
 	}
-	if level == orchestration.TrustLevelDefault {
-		level = orchestration.TrustLevelAttested
+	if level == container.TrustLevelDefault {
+		level = container.TrustLevelAttested
 	}
 
-	spec := &orchestration.ContainerSpec{
+	spec := &container.ContainerSpec{
 		Image:           req.Image,
 		ImageDigest:     req.ImageDigest,
 		ReferenceValues: req.ReferenceValues,

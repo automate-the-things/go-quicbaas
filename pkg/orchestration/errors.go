@@ -19,6 +19,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 )
 
 // Sentinel errors for the acp package.
@@ -27,7 +29,7 @@ var (
 	ErrSessionNotFound = errors.New("acp: session not found")
 
 	// ErrTransportFailed indicates a transport-level failure.
-	ErrTransportFailed = errors.New("acp: transport failed")
+	ErrTransportFailed = container.ErrTransportFailed
 
 	// ErrProtocolViolation indicates an ACP protocol violation.
 	ErrProtocolViolation = errors.New("acp: protocol violation")
@@ -48,7 +50,7 @@ var (
 	ErrPromptFailed = errors.New("acp: prompt failed")
 
 	// ErrInvalidInput indicates invalid input was provided.
-	ErrInvalidInput = errors.New("acp: invalid input")
+	ErrInvalidInput = container.ErrInvalidInput
 
 	// ErrOneShotExecution indicates a one-shot CLI execution failure.
 	ErrOneShotExecution = errors.New("acp: one-shot execution failed")
@@ -110,21 +112,9 @@ func (e *SessionClosedError) Unwrap() error {
 	return ErrSessionClosed
 }
 
-// TransportError indicates a transport-level failure.
-type TransportError struct {
-	Operation string
-	Cause     error
-}
-
-// Error implements the error interface.
-func (e *TransportError) Error() string {
-	return ErrTransportFailed.Error() + ": " + e.Operation + ": " + e.Cause.Error()
-}
-
-// Unwrap returns both the sentinel and cause for errors.Is/As support.
-func (e *TransportError) Unwrap() []error {
-	return []error{ErrTransportFailed, e.Cause}
-}
+// TransportError is the transport failure the container contract and the agent
+// base share.
+type TransportError = container.TransportError
 
 // ProtocolError indicates an ACP protocol violation THIS PACKAGE diagnosed.
 //
@@ -257,22 +247,6 @@ func (e *PromptError) Error() string {
 // Unwrap returns both the sentinel and cause for errors.Is/As support.
 func (e *PromptError) Unwrap() []error {
 	return []error{ErrPromptFailed, e.Cause}
-}
-
-// InputValidationError indicates invalid input was provided.
-type InputValidationError struct {
-	Field   string
-	Message string
-}
-
-// Error implements the error interface.
-func (e *InputValidationError) Error() string {
-	return ErrInvalidInput.Error() + ": " + e.Field + ": " + e.Message
-}
-
-// Unwrap returns the sentinel error for errors.Is support.
-func (e *InputValidationError) Unwrap() error {
-	return ErrInvalidInput
 }
 
 // OneShotExecutionError indicates a failure when executing a CLI agent in
@@ -1185,3 +1159,7 @@ func (e *CredentialDirMissingError) Error() string {
 		source + " does not exist, so " + e.Target + " would be empty; " +
 		"a pooled account's files must be keyed under " + e.Rel + "/"
 }
+
+// InputValidationError is the invalid-input error the container contract and
+// the agent base share.
+type InputValidationError = container.InputValidationError

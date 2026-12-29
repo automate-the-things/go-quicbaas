@@ -16,13 +16,13 @@ package orchestration
 import (
 	"context"
 	"errors"
-	"io"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 )
 
@@ -141,11 +141,11 @@ func TestExecContainerRuntime_AutoDetect(t *testing.T) {
 		if err == nil {
 			t.Fatal("expected error when no container runtime is on PATH")
 		}
-		var notAvail *ContainerRuntimeNotAvailableError
+		var notAvail *container.ContainerRuntimeNotAvailableError
 		if !errors.As(err, &notAvail) {
 			t.Fatalf("expected ContainerRuntimeNotAvailableError, got %T: %v", err, err)
 		}
-		if !errors.Is(err, ErrContainerRuntimeNotAvailable) {
+		if !errors.Is(err, container.ErrContainerRuntimeNotAvailable) {
 			t.Error("expected errors.Is(err, ErrContainerRuntimeNotAvailable)")
 		}
 	})
@@ -168,7 +168,7 @@ func TestExecContainerRuntime_AutoDetect(t *testing.T) {
 		if err == nil {
 			t.Fatal("expected error for nonexistent command")
 		}
-		var notAvail *ContainerRuntimeNotAvailableError
+		var notAvail *container.ContainerRuntimeNotAvailableError
 		if !errors.As(err, &notAvail) {
 			t.Fatalf("expected ContainerRuntimeNotAvailableError, got %T: %v", err, err)
 		}
@@ -178,7 +178,7 @@ func TestExecContainerRuntime_AutoDetect(t *testing.T) {
 func TestExecContainerRuntime_BuildRunArgs(t *testing.T) {
 	t.Run("MinimalSpec", func(t *testing.T) {
 		rt := &ExecContainerRuntime{command: RuntimeDocker, logger: newContainerTestLogger(t)}
-		spec := &ContainerSpec{
+		spec := &container.ContainerSpec{
 			Image: "alpine:latest",
 		}
 
@@ -195,7 +195,7 @@ func TestExecContainerRuntime_BuildRunArgs(t *testing.T) {
 
 	t.Run("FullSpec", func(t *testing.T) {
 		rt := &ExecContainerRuntime{command: RuntimeDocker, logger: newContainerTestLogger(t)}
-		spec := &ContainerSpec{
+		spec := &container.ContainerSpec{
 			Name:       "test-container",
 			Image:      "nginx:1.25",
 			AutoRemove: true,
@@ -230,7 +230,7 @@ func TestExecContainerRuntime_BuildRunArgs(t *testing.T) {
 func TestExecContainerRuntime_BuildRunArgs_WithGPU(t *testing.T) {
 	t.Run("DockerGPU", func(t *testing.T) {
 		rt := &ExecContainerRuntime{command: RuntimeDocker, logger: newContainerTestLogger(t)}
-		spec := &ContainerSpec{
+		spec := &container.ContainerSpec{
 			Image:      "nvidia/cuda:12.0-base",
 			GPUEnabled: true,
 		}
@@ -245,7 +245,7 @@ func TestExecContainerRuntime_BuildRunArgs_WithGPU(t *testing.T) {
 
 	t.Run("PodmanGPU", func(t *testing.T) {
 		rt := &ExecContainerRuntime{command: RuntimePodman, logger: newContainerTestLogger(t)}
-		spec := &ContainerSpec{
+		spec := &container.ContainerSpec{
 			Image:      "nvidia/cuda:12.0-base",
 			GPUEnabled: true,
 		}
@@ -260,7 +260,7 @@ func TestExecContainerRuntime_BuildRunArgs_WithGPU(t *testing.T) {
 
 	t.Run("GPUDisabled", func(t *testing.T) {
 		rt := &ExecContainerRuntime{command: RuntimeDocker, logger: newContainerTestLogger(t)}
-		spec := &ContainerSpec{
+		spec := &container.ContainerSpec{
 			Image:      "alpine:latest",
 			GPUEnabled: false,
 		}
@@ -277,9 +277,9 @@ func TestExecContainerRuntime_BuildRunArgs_WithGPU(t *testing.T) {
 func TestExecContainerRuntime_BuildRunArgs_WithMounts(t *testing.T) {
 	t.Run("ReadWriteMount", func(t *testing.T) {
 		rt := &ExecContainerRuntime{command: RuntimeDocker, logger: newContainerTestLogger(t)}
-		spec := &ContainerSpec{
+		spec := &container.ContainerSpec{
 			Image: "alpine:latest",
-			Mounts: []ContainerMount{
+			Mounts: []container.ContainerMount{
 				{Source: "/host/data", Target: "/container/data", ReadOnly: false},
 			},
 		}
@@ -294,9 +294,9 @@ func TestExecContainerRuntime_BuildRunArgs_WithMounts(t *testing.T) {
 
 	t.Run("ReadOnlyMount", func(t *testing.T) {
 		rt := &ExecContainerRuntime{command: RuntimeDocker, logger: newContainerTestLogger(t)}
-		spec := &ContainerSpec{
+		spec := &container.ContainerSpec{
 			Image: "alpine:latest",
-			Mounts: []ContainerMount{
+			Mounts: []container.ContainerMount{
 				{Source: "/host/config", Target: "/etc/config", ReadOnly: true},
 			},
 		}
@@ -311,9 +311,9 @@ func TestExecContainerRuntime_BuildRunArgs_WithMounts(t *testing.T) {
 
 	t.Run("MultipleMounts", func(t *testing.T) {
 		rt := &ExecContainerRuntime{command: RuntimeDocker, logger: newContainerTestLogger(t)}
-		spec := &ContainerSpec{
+		spec := &container.ContainerSpec{
 			Image: "alpine:latest",
-			Mounts: []ContainerMount{
+			Mounts: []container.ContainerMount{
 				{Source: "/data", Target: "/mnt/data"},
 				{Source: "/logs", Target: "/mnt/logs", ReadOnly: true},
 			},
@@ -336,7 +336,7 @@ func TestExecContainerRuntime_BuildRunArgs_WithEnv(t *testing.T) {
 	// container_env_file.go and TestContainerEnv_ValueNeverReachesArgv.
 	t.Run("EnvFileIsReferencedByPath", func(t *testing.T) {
 		rt := &ExecContainerRuntime{command: RuntimeDocker, logger: newContainerTestLogger(t)}
-		spec := &ContainerSpec{
+		spec := &container.ContainerSpec{
 			Image: "alpine:latest",
 			Env:   map[string]string{"MY_VAR": "hello"},
 		}
@@ -353,7 +353,7 @@ func TestExecContainerRuntime_BuildRunArgs_WithEnv(t *testing.T) {
 
 	t.Run("EmptyEnvMap", func(t *testing.T) {
 		rt := &ExecContainerRuntime{command: RuntimeDocker, logger: newContainerTestLogger(t)}
-		spec := &ContainerSpec{
+		spec := &container.ContainerSpec{
 			Image: "alpine:latest",
 			Env:   map[string]string{},
 		}
@@ -372,7 +372,7 @@ func TestExecContainerRuntime_BuildRunArgs_WithEnv(t *testing.T) {
 func TestExecContainerRuntime_BuildRunArgs_WithNetwork(t *testing.T) {
 	t.Run("HostNetwork", func(t *testing.T) {
 		rt := &ExecContainerRuntime{command: RuntimeDocker, logger: newContainerTestLogger(t)}
-		spec := &ContainerSpec{
+		spec := &container.ContainerSpec{
 			Image:   "alpine:latest",
 			Network: "host",
 		}
@@ -387,7 +387,7 @@ func TestExecContainerRuntime_BuildRunArgs_WithNetwork(t *testing.T) {
 
 	t.Run("CustomNetwork", func(t *testing.T) {
 		rt := &ExecContainerRuntime{command: RuntimeDocker, logger: newContainerTestLogger(t)}
-		spec := &ContainerSpec{
+		spec := &container.ContainerSpec{
 			Image:   "alpine:latest",
 			Network: "my-custom-net",
 		}
@@ -402,7 +402,7 @@ func TestExecContainerRuntime_BuildRunArgs_WithNetwork(t *testing.T) {
 
 	t.Run("NoNetwork", func(t *testing.T) {
 		rt := &ExecContainerRuntime{command: RuntimeDocker, logger: newContainerTestLogger(t)}
-		spec := &ContainerSpec{
+		spec := &container.ContainerSpec{
 			Image: "alpine:latest",
 		}
 
@@ -422,7 +422,7 @@ func TestExecContainerRuntime_BuildRunArgs_WithNetwork(t *testing.T) {
 func TestExecContainerRuntime_BuildRunArgs_WithMemory(t *testing.T) {
 	t.Run("MemoryLimitSet", func(t *testing.T) {
 		rt := &ExecContainerRuntime{command: RuntimeDocker, logger: newContainerTestLogger(t)}
-		spec := &ContainerSpec{
+		spec := &container.ContainerSpec{
 			Image:       "alpine:latest",
 			MemoryBytes: 4 * 1024 * 1024 * 1024,
 		}
@@ -437,7 +437,7 @@ func TestExecContainerRuntime_BuildRunArgs_WithMemory(t *testing.T) {
 
 	t.Run("NoMemoryLimit", func(t *testing.T) {
 		rt := &ExecContainerRuntime{command: RuntimeDocker, logger: newContainerTestLogger(t)}
-		spec := &ContainerSpec{
+		spec := &container.ContainerSpec{
 			Image: "alpine:latest",
 		}
 
@@ -453,7 +453,7 @@ func TestExecContainerRuntime_BuildRunArgs_WithMemory(t *testing.T) {
 func TestExecContainerRuntime_BuildRunArgs_WithPorts(t *testing.T) {
 	t.Run("SinglePort", func(t *testing.T) {
 		rt := &ExecContainerRuntime{command: RuntimeDocker, logger: newContainerTestLogger(t)}
-		spec := &ContainerSpec{
+		spec := &container.ContainerSpec{
 			Image: "nginx:latest",
 			Ports: []string{"8080:80"},
 		}
@@ -468,7 +468,7 @@ func TestExecContainerRuntime_BuildRunArgs_WithPorts(t *testing.T) {
 
 	t.Run("MultiplePorts", func(t *testing.T) {
 		rt := &ExecContainerRuntime{command: RuntimeDocker, logger: newContainerTestLogger(t)}
-		spec := &ContainerSpec{
+		spec := &container.ContainerSpec{
 			Image: "nginx:latest",
 			Ports: []string{"8080:80", "8443:443"},
 		}
@@ -488,7 +488,7 @@ func TestExecContainerRuntime_BuildRunArgs_WithPorts(t *testing.T) {
 func TestExecContainerRuntime_BuildRunArgs_WithLabels(t *testing.T) {
 	t.Run("SingleLabel", func(t *testing.T) {
 		rt := &ExecContainerRuntime{command: RuntimeDocker, logger: newContainerTestLogger(t)}
-		spec := &ContainerSpec{
+		spec := &container.ContainerSpec{
 			Image:  "alpine:latest",
 			Labels: map[string]string{"app": "quicbaas"},
 		}
@@ -503,7 +503,7 @@ func TestExecContainerRuntime_BuildRunArgs_WithLabels(t *testing.T) {
 
 	t.Run("LabelsSorted", func(t *testing.T) {
 		rt := &ExecContainerRuntime{command: RuntimeDocker, logger: newContainerTestLogger(t)}
-		spec := &ContainerSpec{
+		spec := &container.ContainerSpec{
 			Image: "alpine:latest",
 			Labels: map[string]string{
 				"zzz": "last",
@@ -592,7 +592,7 @@ func TestExecContainerRuntime_RunValidation(t *testing.T) {
 
 	t.Run("EmptyImage", func(t *testing.T) {
 		rt := &ExecContainerRuntime{command: "echo", logger: newContainerTestLogger(t)}
-		_, err := rt.Run(t.Context(), &ContainerSpec{})
+		_, err := rt.Run(t.Context(), &container.ContainerSpec{})
 		if err == nil {
 			t.Fatal("expected error for empty image")
 		}
@@ -659,296 +659,6 @@ func TestExecContainerRuntime_IsRunningValidation(t *testing.T) {
 	})
 }
 
-func TestContainerSpec_Validation(t *testing.T) {
-	t.Run("ValidSpec", func(t *testing.T) {
-		spec := &ContainerSpec{
-			Image: "alpine:latest",
-		}
-		if err := spec.Validate(); err != nil {
-			t.Fatalf("expected no error, got %v", err)
-		}
-	})
-
-	t.Run("EmptyImage", func(t *testing.T) {
-		spec := &ContainerSpec{}
-		err := spec.Validate()
-		if err == nil {
-			t.Fatal("expected error for empty image")
-		}
-		var validErr *InputValidationError
-		if !errors.As(err, &validErr) {
-			t.Fatalf("expected InputValidationError, got %T: %v", err, err)
-		}
-		if validErr.Field != "image" {
-			t.Errorf("expected field 'image', got %q", validErr.Field)
-		}
-	})
-
-	t.Run("InvalidMount_EmptySource", func(t *testing.T) {
-		spec := &ContainerSpec{
-			Image: "alpine:latest",
-			Mounts: []ContainerMount{
-				{Source: "", Target: "/data"},
-			},
-		}
-		err := spec.Validate()
-		if err == nil {
-			t.Fatal("expected error for empty mount source")
-		}
-		var validErr *InputValidationError
-		if !errors.As(err, &validErr) {
-			t.Fatalf("expected InputValidationError, got %T: %v", err, err)
-		}
-	})
-
-	t.Run("InvalidMount_EmptyTarget", func(t *testing.T) {
-		spec := &ContainerSpec{
-			Image: "alpine:latest",
-			Mounts: []ContainerMount{
-				{Source: "/host", Target: ""},
-			},
-		}
-		err := spec.Validate()
-		if err == nil {
-			t.Fatal("expected error for empty mount target")
-		}
-	})
-
-	t.Run("ValidMounts", func(t *testing.T) {
-		spec := &ContainerSpec{
-			Image: "alpine:latest",
-			Mounts: []ContainerMount{
-				{Source: "/host/a", Target: "/container/a"},
-				{Source: "/host/b", Target: "/container/b", ReadOnly: true},
-			},
-		}
-		if err := spec.Validate(); err != nil {
-			t.Fatalf("expected no error, got %v", err)
-		}
-	})
-
-	t.Run("FullSpec", func(t *testing.T) {
-		spec := &ContainerSpec{
-			Name:       "full-test",
-			Image:      "nginx:1.25",
-			Env:        map[string]string{"FOO": "bar"},
-			Mounts:     []ContainerMount{{Source: "/a", Target: "/b"}},
-			Ports:      []string{"8080:80"},
-			WorkDir:    "/app",
-			Command:    []string{"nginx"},
-			Args:       []string{"-g", "daemon off;"},
-			Labels:     map[string]string{"app": "test"},
-			AutoRemove: true,
-			Network:    "bridge",
-			GPUEnabled: true,
-		}
-		if err := spec.Validate(); err != nil {
-			t.Fatalf("expected no error, got %v", err)
-		}
-	})
-
-	t.Run("PositiveMemoryBytesIsValid", func(t *testing.T) {
-		spec := &ContainerSpec{Image: "alpine:latest", MemoryBytes: 1024}
-		if err := spec.Validate(); err != nil {
-			t.Fatalf("expected no error, got %v", err)
-		}
-	})
-
-	t.Run("NegativeMemoryBytesIsRejected", func(t *testing.T) {
-		spec := &ContainerSpec{Image: "alpine:latest", MemoryBytes: -1}
-		err := spec.Validate()
-		var validErr *InputValidationError
-		if !errors.As(err, &validErr) {
-			t.Fatalf("expected InputValidationError, got %T: %v", err, err)
-		}
-		if validErr.Field != "memory_bytes" {
-			t.Errorf("Field = %q, want memory_bytes", validErr.Field)
-		}
-	})
-}
-
-func TestContainerMount_Format(t *testing.T) {
-	t.Run("ReadWrite", func(t *testing.T) {
-		m := ContainerMount{Source: "/host", Target: "/container", ReadOnly: false}
-		got := m.Format()
-		want := "/host:/container"
-		if got != want {
-			t.Errorf("Format() = %q, want %q", got, want)
-		}
-	})
-
-	t.Run("ReadOnly", func(t *testing.T) {
-		m := ContainerMount{Source: "/host", Target: "/container", ReadOnly: true}
-		got := m.Format()
-		want := "/host:/container:ro"
-		if got != want {
-			t.Errorf("Format() = %q, want %q", got, want)
-		}
-	})
-
-	t.Run("PathsWithSpaces", func(t *testing.T) {
-		m := ContainerMount{Source: "/host/my data", Target: "/container/my data"}
-		got := m.Format()
-		want := "/host/my data:/container/my data"
-		if got != want {
-			t.Errorf("Format() = %q, want %q", got, want)
-		}
-	})
-}
-
-func TestContainerMount_Validate(t *testing.T) {
-	t.Run("Valid", func(t *testing.T) {
-		m := &ContainerMount{Source: "/a", Target: "/b"}
-		if err := m.Validate(); err != nil {
-			t.Fatalf("expected no error, got %v", err)
-		}
-	})
-
-	t.Run("EmptySource", func(t *testing.T) {
-		m := &ContainerMount{Source: "", Target: "/b"}
-		err := m.Validate()
-		if err == nil {
-			t.Fatal("expected error")
-		}
-		var validErr *InputValidationError
-		if !errors.As(err, &validErr) {
-			t.Fatalf("expected InputValidationError, got %T", err)
-		}
-	})
-
-	t.Run("EmptyTarget", func(t *testing.T) {
-		m := &ContainerMount{Source: "/a", Target: ""}
-		err := m.Validate()
-		if err == nil {
-			t.Fatal("expected error")
-		}
-	})
-
-	t.Run("EveryMountKindIsAccepted", func(t *testing.T) {
-		for _, m := range []*ContainerMount{
-			{Source: "/a", Target: "/b", Type: MountTypeBind},
-			{Source: "app-data", Target: "/b", Type: MountTypeVolume},
-			{Target: "/scratch", Type: MountTypeTmpfs},
-		} {
-			if err := m.Validate(); err != nil {
-				t.Fatalf("Validate(%+v): %v", m, err)
-			}
-		}
-	})
-
-	t.Run("UnknownMountKindIsRejected", func(t *testing.T) {
-		m := &ContainerMount{Source: "/a", Target: "/b", Type: "overlay"}
-		err := m.Validate()
-		var validErr *InputValidationError
-		if !errors.As(err, &validErr) {
-			t.Fatalf("expected InputValidationError, got %T (%v)", err, err)
-		}
-		if validErr.Field != "type" {
-			t.Errorf("Field = %q, want type", validErr.Field)
-		}
-	})
-
-	// A tmpfs has no host source. Accepting one and dropping it at launch
-	// would let a measured field vanish from the running container.
-	t.Run("TmpfsRejectsASource", func(t *testing.T) {
-		m := &ContainerMount{Source: "/a", Target: "/scratch", Type: MountTypeTmpfs}
-		if err := m.Validate(); err == nil {
-			t.Fatal("expected a tmpfs mount with a host source to be rejected")
-		}
-	})
-
-	t.Run("NonTmpfsStillRequiresASource", func(t *testing.T) {
-		m := &ContainerMount{Target: "/b", Type: MountTypeBind}
-		if err := m.Validate(); err == nil {
-			t.Fatal("expected a bind mount without a source to be rejected")
-		}
-	})
-
-	t.Run("PositiveTmpfsSizeOnATmpfsMountIsAccepted", func(t *testing.T) {
-		m := &ContainerMount{Target: "/scratch", Type: MountTypeTmpfs, TmpfsSizeBytes: 4096}
-		if err := m.Validate(); err != nil {
-			t.Fatalf("expected no error, got %v", err)
-		}
-	})
-
-	t.Run("NegativeTmpfsSizeIsRejected", func(t *testing.T) {
-		m := &ContainerMount{Target: "/scratch", Type: MountTypeTmpfs, TmpfsSizeBytes: -1}
-		err := m.Validate()
-		var validErr *InputValidationError
-		if !errors.As(err, &validErr) {
-			t.Fatalf("expected InputValidationError, got %T: %v", err, err)
-		}
-		if validErr.Field != "tmpfs_size_bytes" {
-			t.Errorf("Field = %q, want tmpfs_size_bytes", validErr.Field)
-		}
-	})
-
-	t.Run("TmpfsSizeOnANonTmpfsMountIsRejected", func(t *testing.T) {
-		m := &ContainerMount{Source: "/a", Target: "/b", Type: MountTypeBind, TmpfsSizeBytes: 4096}
-		err := m.Validate()
-		var validErr *InputValidationError
-		if !errors.As(err, &validErr) {
-			t.Fatalf("expected InputValidationError, got %T: %v", err, err)
-		}
-		if validErr.Field != "tmpfs_size_bytes" {
-			t.Errorf("Field = %q, want tmpfs_size_bytes", validErr.Field)
-		}
-	})
-}
-
-func TestContainerMount_RunArgs(t *testing.T) {
-	// An untyped mount must emit exactly what it always did, so specs
-	// written before Type existed produce a byte-identical command line.
-	t.Run("UntypedMountKeepsTheShortForm", func(t *testing.T) {
-		m := ContainerMount{Source: "/host", Target: "/container", ReadOnly: true}
-		want := []string{"-v", "/host:/container:ro"}
-		if got := m.RunArgs(); !reflect.DeepEqual(got, want) {
-			t.Fatalf("RunArgs() = %v, want %v", got, want)
-		}
-	})
-
-	t.Run("TypedMountUsesMountFlag", func(t *testing.T) {
-		cases := []struct {
-			name  string
-			mount ContainerMount
-			want  []string
-		}{
-			{
-				name:  "Bind",
-				mount: ContainerMount{Source: "/host", Target: "/container", Type: MountTypeBind},
-				want:  []string{"--mount", "type=bind,source=/host,destination=/container"},
-			},
-			{
-				name:  "BindReadOnly",
-				mount: ContainerMount{Source: "/host", Target: "/container", ReadOnly: true, Type: MountTypeBind},
-				want:  []string{"--mount", "type=bind,source=/host,destination=/container,readonly"},
-			},
-			{
-				name:  "Volume",
-				mount: ContainerMount{Source: "app-data", Target: "/data", Type: MountTypeVolume},
-				want:  []string{"--mount", "type=volume,source=app-data,destination=/data"},
-			},
-			{
-				name:  "TmpfsHasNoSource",
-				mount: ContainerMount{Target: "/scratch", Type: MountTypeTmpfs},
-				want:  []string{"--mount", "type=tmpfs,destination=/scratch"},
-			},
-			{
-				name:  "TmpfsWithSizeAddsTmpfsSize",
-				mount: ContainerMount{Target: "/scratch", Type: MountTypeTmpfs, TmpfsSizeBytes: 4294967296},
-				want:  []string{"--mount", "type=tmpfs,destination=/scratch,tmpfs-size=4294967296"},
-			},
-		}
-		for _, tc := range cases {
-			t.Run(tc.name, func(t *testing.T) {
-				if got := tc.mount.RunArgs(); !reflect.DeepEqual(got, tc.want) {
-					t.Fatalf("RunArgs() = %v, want %v", got, tc.want)
-				}
-			})
-		}
-	})
-}
-
 // TestExecContainerRuntime_BuildRunArgs_Privilege proves the launched
 // container carries the privilege the spec measured. If these flags were
 // missing, ContainerConfigDigest would attest to a configuration the runtime
@@ -956,7 +666,7 @@ func TestContainerMount_RunArgs(t *testing.T) {
 func TestExecContainerRuntime_BuildRunArgs_Privilege(t *testing.T) {
 	t.Run("PrivilegedAndCapabilitiesAreApplied", func(t *testing.T) {
 		rt := &ExecContainerRuntime{command: RuntimeDocker, logger: newContainerTestLogger(t)}
-		spec := &ContainerSpec{
+		spec := &container.ContainerSpec{
 			Image:      "alpine:latest",
 			Privileged: true,
 			CapAdd:     []string{"CAP_SYS_ADMIN", "CAP_NET_RAW"},
@@ -980,8 +690,8 @@ func TestExecContainerRuntime_BuildRunArgs_Privilege(t *testing.T) {
 	// or a spec could measure one way and launch another.
 	t.Run("CapabilityOrderMatchesTheMeasuredOrder", func(t *testing.T) {
 		rt := &ExecContainerRuntime{command: RuntimeDocker, logger: newContainerTestLogger(t)}
-		forward := &ContainerSpec{Image: "alpine", CapAdd: []string{"CAP_SYS_ADMIN", "CAP_CHOWN"}}
-		shuffled := &ContainerSpec{Image: "alpine", CapAdd: []string{"CAP_CHOWN", "CAP_SYS_ADMIN"}}
+		forward := &container.ContainerSpec{Image: "alpine", CapAdd: []string{"CAP_SYS_ADMIN", "CAP_CHOWN"}}
+		shuffled := &container.ContainerSpec{Image: "alpine", CapAdd: []string{"CAP_CHOWN", "CAP_SYS_ADMIN"}}
 
 		a := rt.buildRunArgs(forward, "")
 		b := rt.buildRunArgs(shuffled, "")
@@ -999,9 +709,9 @@ func TestExecContainerRuntime_BuildRunArgs_Privilege(t *testing.T) {
 
 	t.Run("ZeroValuesEmitNothing", func(t *testing.T) {
 		rt := &ExecContainerRuntime{command: RuntimeDocker, logger: newContainerTestLogger(t)}
-		spec := &ContainerSpec{
+		spec := &container.ContainerSpec{
 			Image:  "alpine:latest",
-			Mounts: []ContainerMount{{Source: "/host", Target: "/container"}},
+			Mounts: []container.ContainerMount{{Source: "/host", Target: "/container"}},
 		}
 
 		joined := strings.Join(rt.buildRunArgs(spec, ""), " ")
@@ -1017,11 +727,11 @@ func TestExecContainerRuntime_BuildRunArgs_Privilege(t *testing.T) {
 
 	t.Run("TypedMountIsApplied", func(t *testing.T) {
 		rt := &ExecContainerRuntime{command: RuntimeDocker, logger: newContainerTestLogger(t)}
-		spec := &ContainerSpec{
+		spec := &container.ContainerSpec{
 			Image: "alpine:latest",
-			Mounts: []ContainerMount{
-				{Target: "/scratch", Type: MountTypeTmpfs},
-				{Source: "/host", Target: "/container", Type: MountTypeBind, ReadOnly: true},
+			Mounts: []container.ContainerMount{
+				{Target: "/scratch", Type: container.MountTypeTmpfs},
+				{Source: "/host", Target: "/container", Type: container.MountTypeBind, ReadOnly: true},
 			},
 		}
 
@@ -1038,34 +748,11 @@ func TestExecContainerRuntime_BuildRunArgs_Privilege(t *testing.T) {
 
 	t.Run("InteractiveLaunchCarriesPrivilegeToo", func(t *testing.T) {
 		rt := &ExecContainerRuntime{command: RuntimeDocker, logger: newContainerTestLogger(t)}
-		spec := &ContainerSpec{Image: "alpine", Privileged: true, CapDrop: []string{"ALL"}}
+		spec := &container.ContainerSpec{Image: "alpine", Privileged: true, CapDrop: []string{"ALL"}}
 
 		joined := strings.Join(rt.buildInteractiveRunArgs(spec, "agent-1", ""), " ")
 		if !strings.Contains(joined, "--privileged") || !strings.Contains(joined, "--cap-drop ALL") {
 			t.Fatalf("interactive launch dropped the privilege flags: %q", joined)
-		}
-	})
-}
-
-func TestTruncateID(t *testing.T) {
-	t.Run("LongID", func(t *testing.T) {
-		got := truncateID("abcdef1234567890abcdef")
-		if len(got) != 12 {
-			t.Errorf("expected 12 chars, got %d: %q", len(got), got)
-		}
-	})
-
-	t.Run("ShortID", func(t *testing.T) {
-		got := truncateID("abc")
-		if got != "abc" {
-			t.Errorf("expected 'abc', got %q", got)
-		}
-	})
-
-	t.Run("ExactlyTwelve", func(t *testing.T) {
-		got := truncateID("123456789012")
-		if got != "123456789012" {
-			t.Errorf("expected '123456789012', got %q", got)
 		}
 	})
 }
@@ -1172,28 +859,6 @@ func TestGPUFlag(t *testing.T) {
 	})
 }
 
-func TestIntToStr(t *testing.T) {
-	tests := []struct {
-		input int
-		want  string
-	}{
-		{0, "0"},
-		{1, "1"},
-		{42, "42"},
-		{-1, "-1"},
-		{100, "100"},
-		{-999, "-999"},
-	}
-	for _, tt := range tests {
-		t.Run(tt.want, func(t *testing.T) {
-			got := intToStr(tt.input)
-			if got != tt.want {
-				t.Errorf("intToStr(%d) = %q, want %q", tt.input, got, tt.want)
-			}
-		})
-	}
-}
-
 // =============================================================================
 // RunInteractive Tests
 // =============================================================================
@@ -1213,7 +878,7 @@ func TestExecContainerRuntime_RunInteractiveValidation(t *testing.T) {
 
 	t.Run("EmptyImage", func(t *testing.T) {
 		rt := &ExecContainerRuntime{command: "echo", logger: newContainerTestLogger(t)}
-		_, err := rt.RunInteractive(t.Context(), &ContainerSpec{})
+		_, err := rt.RunInteractive(t.Context(), &container.ContainerSpec{})
 		if err == nil {
 			t.Fatal("expected error for empty image")
 		}
@@ -1225,9 +890,9 @@ func TestExecContainerRuntime_RunInteractiveValidation(t *testing.T) {
 
 	t.Run("InvalidMount", func(t *testing.T) {
 		rt := &ExecContainerRuntime{command: "echo", logger: newContainerTestLogger(t)}
-		spec := &ContainerSpec{
+		spec := &container.ContainerSpec{
 			Image:  "alpine:latest",
-			Mounts: []ContainerMount{{Source: "", Target: "/data"}},
+			Mounts: []container.ContainerMount{{Source: "", Target: "/data"}},
 		}
 		_, err := rt.RunInteractive(t.Context(), spec)
 		if err == nil {
@@ -1245,7 +910,7 @@ func TestExecContainerRuntime_RunInteractive_StartsProcess(t *testing.T) {
 		// Use 'cat' as a simple interactive process that echoes stdin to stdout.
 		rt := &ExecContainerRuntime{command: "cat", logger: newContainerTestLogger(t)}
 
-		spec := &ContainerSpec{
+		spec := &container.ContainerSpec{
 			Image: "unused-image", // cat ignores this; it becomes a positional arg
 			Name:  "test-interactive",
 		}
@@ -1279,7 +944,7 @@ func TestExecContainerRuntime_RunInteractive_StartsProcess(t *testing.T) {
 		// /bin/cat will receive: run -i --rm --name quicbaas-acp-<hex> alpine:latest
 		// cat will try to read those as files/stdin - it will read from stdin pipe.
 		// We just verify the process starts and pipes are usable.
-		spec := &ContainerSpec{
+		spec := &container.ContainerSpec{
 			Image: "alpine:latest",
 		}
 
@@ -1321,7 +986,7 @@ func TestExecContainerRuntime_RunInteractive_StartsProcess(t *testing.T) {
 	t.Run("WithExplicitName", func(t *testing.T) {
 		rt := &ExecContainerRuntime{command: "/bin/cat", logger: newContainerTestLogger(t)}
 
-		spec := &ContainerSpec{
+		spec := &container.ContainerSpec{
 			Image: "alpine:latest",
 			Name:  "my-acp-agent",
 		}
@@ -1353,7 +1018,7 @@ func TestExecContainerRuntime_RunInteractive_StartsProcess(t *testing.T) {
 		// Use /bin/sh -c 'cat' to avoid arg issues.
 		rt := &ExecContainerRuntime{command: "/bin/sh", logger: newContainerTestLogger(t)}
 
-		spec := &ContainerSpec{
+		spec := &container.ContainerSpec{
 			Image:   "alpine:latest",
 			Name:    "echo-test",
 			Command: []string{}, // no extra commands
@@ -1384,7 +1049,7 @@ func TestExecContainerRuntime_RunInteractive_StartFailure(t *testing.T) {
 			logger:  newContainerTestLogger(t),
 		}
 
-		spec := &ContainerSpec{
+		spec := &container.ContainerSpec{
 			Image: "alpine:latest",
 			Name:  "fail-test",
 		}
@@ -1394,7 +1059,7 @@ func TestExecContainerRuntime_RunInteractive_StartFailure(t *testing.T) {
 			t.Fatal("expected error for nonexistent command")
 		}
 
-		var interactiveErr *ContainerInteractiveStartError
+		var interactiveErr *container.ContainerInteractiveStartError
 		if !errors.As(err, &interactiveErr) {
 			t.Fatalf("expected ContainerInteractiveStartError, got %T: %v", err, err)
 		}
@@ -1404,7 +1069,7 @@ func TestExecContainerRuntime_RunInteractive_StartFailure(t *testing.T) {
 		if interactiveErr.Operation != "start" {
 			t.Errorf("Operation = %q, want %q", interactiveErr.Operation, "start")
 		}
-		if !errors.Is(err, ErrContainerInteractiveStart) {
+		if !errors.Is(err, container.ErrContainerInteractiveStart) {
 			t.Error("errors.Is should match ErrContainerInteractiveStart")
 		}
 	})
@@ -1421,16 +1086,16 @@ func TestExecContainerRuntime_RunInteractive_PostLaunchFailureNamesContainer(t *
 		t.Fatalf("write runtime script: %v", err)
 	}
 	rt := &ExecContainerRuntime{command: script, logger: newContainerTestLogger(t)}
-	spec := &ContainerSpec{Image: "alpine", ImageDigest: testDigest, Name: "pinned-agent"}
+	spec := &container.ContainerSpec{Image: "alpine", ImageDigest: testDigest, Name: "pinned-agent"}
 
 	p, err := rt.RunInteractive(t.Context(), spec)
 	if p != nil {
 		t.Fatalf("RunInteractive process = %+v, want nil on a post-launch failure", p)
 	}
-	if !errors.Is(err, ErrImageDigestUnresolved) {
+	if !errors.Is(err, container.ErrImageDigestUnresolved) {
 		t.Fatalf("RunInteractive = %v, want ErrImageDigestUnresolved", err)
 	}
-	if got := launchedContainerID(err); got != "pinned-agent" {
+	if got := container.LaunchedContainerID(err); got != "pinned-agent" {
 		t.Fatalf("launched container = %q, want %q", got, "pinned-agent")
 	}
 }
@@ -1438,7 +1103,7 @@ func TestExecContainerRuntime_RunInteractive_PostLaunchFailureNamesContainer(t *
 func TestExecContainerRuntime_BuildInteractiveRunArgs(t *testing.T) {
 	t.Run("MinimalSpec", func(t *testing.T) {
 		rt := &ExecContainerRuntime{command: RuntimeDocker, logger: newContainerTestLogger(t)}
-		spec := &ContainerSpec{
+		spec := &container.ContainerSpec{
 			Image: "alpine:latest",
 		}
 
@@ -1462,7 +1127,7 @@ func TestExecContainerRuntime_BuildInteractiveRunArgs(t *testing.T) {
 
 	t.Run("FullSpec", func(t *testing.T) {
 		rt := &ExecContainerRuntime{command: RuntimeDocker, logger: newContainerTestLogger(t)}
-		spec := &ContainerSpec{
+		spec := &container.ContainerSpec{
 			Image:   "quicbaas-agent:latest",
 			Network: "host",
 			WorkDir: "/workspace",
@@ -1470,7 +1135,7 @@ func TestExecContainerRuntime_BuildInteractiveRunArgs(t *testing.T) {
 				"MODEL":   "ollama/llama3",
 				"API_KEY": "test-key",
 			},
-			Mounts: []ContainerMount{
+			Mounts: []container.ContainerMount{
 				{Source: "/home/user/.claude", Target: "/home/agent/.claude", ReadOnly: true},
 				{Source: "/workspace", Target: "/workspace"},
 			},
@@ -1512,7 +1177,7 @@ func TestExecContainerRuntime_BuildInteractiveRunArgs(t *testing.T) {
 
 	t.Run("NoDetachedFlag", func(t *testing.T) {
 		rt := &ExecContainerRuntime{command: RuntimeDocker, logger: newContainerTestLogger(t)}
-		spec := &ContainerSpec{
+		spec := &container.ContainerSpec{
 			Image:      "alpine:latest",
 			AutoRemove: true, // should be ignored; interactive always uses --rm
 		}
@@ -1527,7 +1192,7 @@ func TestExecContainerRuntime_BuildInteractiveRunArgs(t *testing.T) {
 
 	t.Run("AlwaysHasRemoveFlag", func(t *testing.T) {
 		rt := &ExecContainerRuntime{command: RuntimeDocker, logger: newContainerTestLogger(t)}
-		spec := &ContainerSpec{
+		spec := &container.ContainerSpec{
 			Image: "alpine:latest",
 		}
 
@@ -1541,7 +1206,7 @@ func TestExecContainerRuntime_BuildInteractiveRunArgs(t *testing.T) {
 
 	t.Run("PodmanGPU", func(t *testing.T) {
 		rt := &ExecContainerRuntime{command: RuntimePodman, logger: newContainerTestLogger(t)}
-		spec := &ContainerSpec{
+		spec := &container.ContainerSpec{
 			Image:      "agent:latest",
 			GPUEnabled: true,
 		}
@@ -1591,39 +1256,34 @@ func TestGenerateContainerID(t *testing.T) {
 	})
 }
 
-func TestInteractiveProcess_Fields(t *testing.T) {
-	t.Run("AllFieldsSet", func(t *testing.T) {
-		r, w := io.Pipe()
-		proc := &InteractiveProcess{
-			ContainerID: "quicbaas-acp-test123",
-			Stdin:       w,
-			Stdout:      r,
-		}
-
-		if proc.ContainerID != "quicbaas-acp-test123" {
-			t.Errorf("ContainerID = %q, want %q", proc.ContainerID, "quicbaas-acp-test123")
-		}
-		if proc.Stdin == nil {
-			t.Error("Stdin should not be nil")
-		}
-		if proc.Stdout == nil {
-			t.Error("Stdout should not be nil")
-		}
-
-		// Clean up.
-		closeErr := w.Close()
-		if closeErr != nil {
-			t.Fatalf("failed to close writer: %v", closeErr)
-		}
-		closeErr = r.Close()
-		if closeErr != nil {
-			t.Fatalf("failed to close reader: %v", closeErr)
-		}
-	})
-}
-
 // errNoExecInThisTest is what a fake container runtime answers when a test
 // that arranged no container command is asked to run one. Answering an empty
 // success instead would let a caller's command silently do nothing and the
 // test pass on it.
 var errNoExecInThisTest = errors.New("this fake runs no container commands")
+
+// TestContainerErrors_WithholdCommandOutput proves a container error built on a
+// failed command names the command and never renders what the container printed.
+func TestContainerErrors_WithholdCommandOutput(t *testing.T) {
+	cause := &CommandError{Command: "docker", Op: "run", Output: "token=hunter2"}
+	for name, err := range map[string]error{
+		"start":             &container.ContainerStartError{Image: "img", Cause: cause},
+		"stop":              &container.ContainerStopError{ContainerID: "abc", Cause: cause},
+		"image pull":        &container.ContainerImagePullError{Image: "img", Cause: cause},
+		"interactive start": &container.ContainerInteractiveStartError{Image: "img", Operation: "start", Cause: cause},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got := err.Error()
+			if strings.Contains(got, "hunter2") {
+				t.Errorf("Error() = %q renders the captured output", got)
+			}
+			if !strings.Contains(got, "docker run failed (13 bytes of output withheld)") {
+				t.Errorf("Error() = %q, want the command and the withheld size", got)
+			}
+			var cmdErr *CommandError
+			if !errors.As(err, &cmdErr) || cmdErr != cause {
+				t.Errorf("errors.As(%v) did not find the command error", err)
+			}
+		})
+	}
+}

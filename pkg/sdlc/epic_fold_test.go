@@ -20,7 +20,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 )
 
 // foldForge holds pull requests by number and records the fold's writes.
@@ -286,7 +286,7 @@ func TestSF_TR_03_FoldMemberPRCloseFailureIsAnError(t *testing.T) {
 // push. Nothing is rebased, reset, amended or force-pushed, and no train ref
 // is named.
 func TestSF_TR_03_FoldMemberPRMergeIsSignedNoFastForward(t *testing.T) {
-	git := &scriptedGit{answers: map[string]*orchestration.ExecResult{
+	git := &scriptedGit{answers: map[string]*container.ExecResult{
 		"rev-parse FETCH_HEAD":                   {Stdout: "abc123\n"},
 		"rev-parse HEAD":                         {Stdout: "merged1\n"},
 		"rev-parse refs/heads/" + foldEpicBranch: {Stdout: "merged1\n"},
@@ -299,7 +299,7 @@ func TestSF_TR_03_FoldMemberPRMergeIsSignedNoFastForward(t *testing.T) {
 	if err != nil || !got.Folded || got.MergeSHA != "merged1" {
 		t.Fatalf("result %+v err %v, want folded at merged1", got, err)
 	}
-	var mergeSpec *orchestration.ExecSpec
+	var mergeSpec *container.ExecSpec
 	for i, args := range git.ran {
 		if len(args) > 0 && args[0] == "merge" {
 			mergeSpec = git.specs[i]

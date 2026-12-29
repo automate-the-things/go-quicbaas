@@ -26,34 +26,34 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 )
 
 // oneShotNamePrefix names the containers RunImage starts.
 const oneShotNamePrefix = "quicbaas-run-"
 
 var (
-	_ orchestration.ContainerOwnerSweeper = (*JobRuntime)(nil)
-	_ orchestration.OwnedContainerLister  = (*JobRuntime)(nil)
+	_ container.ContainerOwnerSweeper = (*JobRuntime)(nil)
+	_ container.OwnedContainerLister  = (*JobRuntime)(nil)
 )
 
-// ListOwned returns every container labelled orchestration.ContainerOwnerLabel
+// ListOwned returns every container labelled container.ContainerOwnerLabel
 // = owner, running or exited: this process's own and those an earlier agent
 // left on disk. The running agent's ContainerReaper removes the ones whose
 // session has ended through Remove, which reclaims a leftover as well.
-func (j *JobRuntime) ListOwned(ctx context.Context, owner string) ([]orchestration.OwnedContainer, error) {
+func (j *JobRuntime) ListOwned(ctx context.Context, owner string) ([]container.OwnedContainer, error) {
 	owner = strings.TrimSpace(owner)
 	if owner == "" {
-		return nil, &orchestration.InputValidationError{Field: "owner", Message: "cannot be empty"}
+		return nil, &container.InputValidationError{Field: "owner", Message: "cannot be empty"}
 	}
 
 	states, err := j.runtime.ListContainers(ctx, true)
 	if err != nil {
 		return nil, err
 	}
-	var owned []orchestration.OwnedContainer
+	var owned []container.OwnedContainer
 	for _, state := range states {
-		if state.Config == nil || state.Config.Labels[orchestration.ContainerOwnerLabel] != owner {
+		if state.Config == nil || state.Config.Labels[container.ContainerOwnerLabel] != owner {
 			continue
 		}
 		owned = append(owned, ownedContainer(state.ID, state.Config.Name, state.CreatedAt, state.Config.Labels))
@@ -64,39 +64,39 @@ func (j *JobRuntime) ListOwned(ctx context.Context, owner string) ([]orchestrati
 		return nil, err
 	}
 	for _, leftover := range leftovers {
-		if leftover.Labels[orchestration.ContainerOwnerLabel] != owner {
+		if leftover.Labels[container.ContainerOwnerLabel] != owner {
 			continue
 		}
 		owned = append(owned, ownedContainer(leftover.ID, leftover.Name, leftover.CreatedAt, leftover.Labels))
 	}
 
-	slices.SortFunc(owned, func(a, b orchestration.OwnedContainer) int {
+	slices.SortFunc(owned, func(a, b container.OwnedContainer) int {
 		return cmp.Or(a.CreatedAt.Compare(b.CreatedAt), strings.Compare(a.ID, b.ID))
 	})
 	return owned, nil
 }
 
 // ownedContainer describes a container for the reaper by its identity labels.
-func ownedContainer(id, name string, createdAt time.Time, labels map[string]string) orchestration.OwnedContainer {
-	return orchestration.OwnedContainer{
+func ownedContainer(id, name string, createdAt time.Time, labels map[string]string) container.OwnedContainer {
+	return container.OwnedContainer{
 		ID:        id,
 		Name:      name,
 		CreatedAt: createdAt,
-		SessionID: labels[orchestration.ContainerSessionLabel],
-		JobID:     labels[orchestration.ContainerJobLabel],
-		TenantID:  labels[orchestration.ContainerTenantLabel],
+		SessionID: labels[container.ContainerSessionLabel],
+		JobID:     labels[container.ContainerJobLabel],
+		TenantID:  labels[container.ContainerTenantLabel],
 	}
 }
 
-// SweepOwned removes every container labelled orchestration.ContainerOwnerLabel
+// SweepOwned removes every container labelled container.ContainerOwnerLabel
 // = owner, oldest first, and reports what it removed. A container already gone
 // counts as removed; any other refusal ends the sweep with a
 // ContainerSweepError. An empty owner is refused: it could only be a sweep of
 // everything.
-func (j *JobRuntime) SweepOwned(ctx context.Context, owner string) (orchestration.ContainerSweep, error) {
+func (j *JobRuntime) SweepOwned(ctx context.Context, owner string) (container.ContainerSweep, error) {
 	owner = strings.TrimSpace(owner)
 	if owner == "" {
-		return orchestration.ContainerSweep{}, &orchestration.ContainerSweepRefusedError{
+		return container.ContainerSweep{}, &container.ContainerSweepRefusedError{
 			Reason: "the sweep claims containers by owner label and was given no owner; " +
 				"an unowned sweep could only be a sweep of everything",
 		}
@@ -104,21 +104,21 @@ func (j *JobRuntime) SweepOwned(ctx context.Context, owner string) (orchestratio
 
 	states, err := j.runtime.ListContainers(ctx, true)
 	if err != nil {
-		return orchestration.ContainerSweep{}, &orchestration.ContainerSweepError{Owner: owner, Cause: err}
+		return container.ContainerSweep{}, &container.ContainerSweepError{Owner: owner, Cause: err}
 	}
 	owned := slices.DeleteFunc(states, func(state *containerState) bool {
-		return state.Config == nil || state.Config.Labels[orchestration.ContainerOwnerLabel] != owner
+		return state.Config == nil || state.Config.Labels[container.ContainerOwnerLabel] != owner
 	})
 	slices.SortFunc(owned, func(a, b *containerState) int {
 		return cmp.Or(a.CreatedAt.Compare(b.CreatedAt), strings.Compare(a.ID, b.ID))
 	})
 
-	sweep := orchestration.ContainerSweep{Owner: owner}
+	sweep := container.ContainerSweep{Owner: owner}
 	for _, state := range owned {
 		if err := j.Remove(ctx, state.ID); err != nil {
-			var notFound *orchestration.ContainerNotFoundError
+			var notFound *container.ContainerNotFoundError
 			if !errors.As(err, &notFound) {
-				return sweep, &orchestration.ContainerSweepError{Owner: owner, ContainerID: state.ID, Cause: err}
+				return sweep, &container.ContainerSweepError{Owner: owner, ContainerID: state.ID, Cause: err}
 			}
 		}
 		sweep.Removed = append(sweep.Removed, state.ID)
@@ -130,14 +130,14 @@ func (j *JobRuntime) SweepOwned(ctx context.Context, owner string) (orchestratio
 	// registered them, so only their bundle records name them.
 	leftovers, err := j.runtime.ListLeftovers()
 	if err != nil {
-		return sweep, &orchestration.ContainerSweepError{Owner: owner, Cause: err}
+		return sweep, &container.ContainerSweepError{Owner: owner, Cause: err}
 	}
 	for _, leftover := range leftovers {
-		if leftover.Labels[orchestration.ContainerOwnerLabel] != owner {
+		if leftover.Labels[container.ContainerOwnerLabel] != owner {
 			continue
 		}
 		if err := j.runtime.ReclaimLeftover(leftover.ID); err != nil {
-			return sweep, &orchestration.ContainerSweepError{Owner: owner, ContainerID: leftover.ID, Cause: err}
+			return sweep, &container.ContainerSweepError{Owner: owner, ContainerID: leftover.ID, Cause: err}
 		}
 		sweep.Removed = append(sweep.Removed, leftover.ID)
 		j.runtime.logger.Info("container sweep: reclaimed an orphan left by an earlier agent", "id", leftover.ID, "owner", owner)
@@ -147,16 +147,16 @@ func (j *JobRuntime) SweepOwned(ctx context.Context, owner string) (orchestratio
 
 // InspectImage reports the stored image: its ID, its configuration labels
 // (never nil) and the repository digests it is known by.
-func (j *JobRuntime) InspectImage(ctx context.Context, image string) (*orchestration.ImageInfo, error) {
+func (j *JobRuntime) InspectImage(ctx context.Context, image string) (*container.ImageInfo, error) {
 	if strings.TrimSpace(image) == "" {
-		return nil, &orchestration.InputValidationError{Field: "image", Message: "cannot be empty"}
+		return nil, &container.InputValidationError{Field: "image", Message: "cannot be empty"}
 	}
 	record, err := j.runtime.backends.images.Inspect(ctx, image)
 	if err != nil {
 		if errors.Is(err, ErrImageNotFound) {
-			return nil, &orchestration.ImageNotFoundError{Image: image}
+			return nil, &container.ImageNotFoundError{Image: image}
 		}
-		return nil, &orchestration.ImageInspectError{Image: image, Cause: err}
+		return nil, &container.ImageInspectError{Image: image, Cause: err}
 	}
 
 	id := record.ID
@@ -167,20 +167,20 @@ func (j *JobRuntime) InspectImage(ctx context.Context, image string) (*orchestra
 	if labels == nil {
 		labels = map[string]string{}
 	}
-	return &orchestration.ImageInfo{ID: id, Labels: labels, RepoDigests: repoDigests(record)}, nil
+	return &container.ImageInfo{ID: id, Labels: labels, RepoDigests: repoDigests(record)}, nil
 }
 
 // TagImage gives the stored image source, a reference or a "sha256:" ID, the
 // name target as well, as `docker tag` does, in-process.
 func (j *JobRuntime) TagImage(ctx context.Context, source, target string) error {
 	if strings.TrimSpace(source) == "" {
-		return &orchestration.InputValidationError{Field: "source", Message: "cannot be empty"}
+		return &container.InputValidationError{Field: "source", Message: "cannot be empty"}
 	}
 	if strings.TrimSpace(target) == "" {
-		return &orchestration.InputValidationError{Field: "target", Message: "cannot be empty"}
+		return &container.InputValidationError{Field: "target", Message: "cannot be empty"}
 	}
 	if err := j.runtime.backends.images.Tag(ctx, source, target); err != nil {
-		return &orchestration.ImageTagError{Source: source, Target: target, Cause: err}
+		return &container.ImageTagError{Source: source, Target: target, Cause: err}
 	}
 	return nil
 }
@@ -189,19 +189,19 @@ func (j *JobRuntime) TagImage(ctx context.Context, source, target string) error 
 // tags the image with every spec tag and returns its ID as "sha256:<hex>".
 // RUN steps run in containers of this runtime with no network; COPY takes
 // heredocs and files of earlier stages only. Any failure is an
-// *orchestration.ImageBuildError.
-func (j *JobRuntime) BuildImage(ctx context.Context, spec *orchestration.ImageBuildSpec) (string, error) {
+// *container.ImageBuildError.
+func (j *JobRuntime) BuildImage(ctx context.Context, spec *container.ImageBuildSpec) (string, error) {
 	switch {
 	case spec == nil:
-		return "", &orchestration.InputValidationError{Field: "spec", Message: "cannot be nil"}
+		return "", &container.InputValidationError{Field: "spec", Message: "cannot be nil"}
 	case len(bytes.TrimSpace(spec.Dockerfile)) == 0:
-		return "", &orchestration.InputValidationError{Field: "dockerfile", Message: "cannot be empty"}
+		return "", &container.InputValidationError{Field: "dockerfile", Message: "cannot be empty"}
 	case len(spec.Tags) == 0:
-		return "", &orchestration.InputValidationError{Field: "tags", Message: "at least one tag is required; an untagged image is pruned"}
+		return "", &container.InputValidationError{Field: "tags", Message: "at least one tag is required; an untagged image is pruned"}
 	}
 	for _, tag := range spec.Tags {
 		if strings.TrimSpace(tag) == "" {
-			return "", &orchestration.InputValidationError{Field: "tags", Message: "a tag cannot be empty"}
+			return "", &container.InputValidationError{Field: "tags", Message: "a tag cannot be empty"}
 		}
 	}
 	image, err := j.runtime.buildImage(ctx, spec.Dockerfile, buildOptions{
@@ -211,7 +211,7 @@ func (j *JobRuntime) BuildImage(ctx context.Context, spec *orchestration.ImageBu
 		Pull:   spec.Pull,
 	})
 	if err != nil {
-		return "", &orchestration.ImageBuildError{Tags: slices.Clone(spec.Tags), Cause: err}
+		return "", &container.ImageBuildError{Tags: slices.Clone(spec.Tags), Cause: err}
 	}
 	return "sha256:" + image.ID, nil
 }
@@ -219,16 +219,16 @@ func (j *JobRuntime) BuildImage(ctx context.Context, spec *orchestration.ImageBu
 // PushImage copies the stored image to the registry its reference names,
 // in-process, signing in with auth when it is set, and returns the digest
 // of the manifest the registry holds. Any failure is an ImagePushError.
-func (j *JobRuntime) PushImage(ctx context.Context, image string, auth *orchestration.RegistryAuth) (string, error) {
+func (j *JobRuntime) PushImage(ctx context.Context, image string, auth *container.RegistryAuth) (string, error) {
 	if strings.TrimSpace(image) == "" {
-		return "", &orchestration.InputValidationError{Field: "image", Message: "cannot be empty"}
+		return "", &container.InputValidationError{Field: "image", Message: "cannot be empty"}
 	}
 	digest, err := j.runtime.backends.images.Push(ctx, image, auth)
 	if err != nil {
-		return "", &orchestration.ImagePushError{Image: image, Cause: err}
+		return "", &container.ImagePushError{Image: image, Cause: err}
 	}
-	if err := orchestration.ValidateImageDigest(digest); err != nil {
-		return "", &orchestration.ImagePushError{Image: image, Cause: err}
+	if err := container.ValidateImageDigest(digest); err != nil {
+		return "", &container.ImagePushError{Image: image, Cause: err}
 	}
 	return digest, nil
 }
@@ -303,7 +303,7 @@ func imageIDReference(ref string) (string, bool) {
 // completion and reports its exit status and output, as `run --rm` does. The
 // container is removed afterwards; when ctx ends first it is killed and
 // removed, and the run reports ctx's error.
-func (j *JobRuntime) RunImage(ctx context.Context, spec *orchestration.ImageRunSpec) (*orchestration.ExecResult, error) {
+func (j *JobRuntime) RunImage(ctx context.Context, spec *container.ImageRunSpec) (*container.ExecResult, error) {
 	containerSpec, err := imageRunContainerSpec(spec)
 	if err != nil {
 		return nil, err
@@ -333,38 +333,38 @@ func (j *JobRuntime) RunImage(ctx context.Context, spec *orchestration.ImageRunS
 		if stopErr := j.runtime.StopContainer(background, id, 0); stopErr != nil {
 			err = errors.Join(err, stopErr)
 		}
-		return nil, &orchestration.ContainerStartError{Image: spec.Image, Cause: err}
+		return nil, &container.ContainerStartError{Image: spec.Image, Cause: err}
 	}
 	stdout, stderr, err := j.runtime.Logs(id)
 	if err != nil {
-		return nil, &orchestration.TransportError{Operation: "logs", Cause: err}
+		return nil, &container.TransportError{Operation: "logs", Cause: err}
 	}
-	return &orchestration.ExecResult{ExitCode: int(code), Stdout: string(stdout), Stderr: string(stderr)}, nil
+	return &container.ExecResult{ExitCode: int(code), Stdout: string(stdout), Stderr: string(stderr)}, nil
 }
 
 // imageRunContainerSpec validates spec and maps it onto the container spec a
 // launch takes, with the sandbox policy applied exactly as a spawn applies it.
-func imageRunContainerSpec(spec *orchestration.ImageRunSpec) (*orchestration.ContainerSpec, error) {
+func imageRunContainerSpec(spec *container.ImageRunSpec) (*container.ContainerSpec, error) {
 	if spec == nil {
-		return nil, &orchestration.InputValidationError{Field: "spec", Message: "cannot be nil"}
+		return nil, &container.InputValidationError{Field: "spec", Message: "cannot be nil"}
 	}
 	if strings.TrimSpace(spec.Image) == "" {
-		return nil, &orchestration.InputValidationError{Field: "image", Message: "cannot be empty"}
+		return nil, &container.InputValidationError{Field: "image", Message: "cannot be empty"}
 	}
 	if len(spec.Command) == 0 {
-		return nil, &orchestration.InputValidationError{Field: "command", Message: "cannot be empty"}
+		return nil, &container.InputValidationError{Field: "command", Message: "cannot be empty"}
 	}
 	for i, m := range spec.Mounts {
 		if err := m.Validate(); err != nil {
-			return nil, &orchestration.InputValidationError{Field: "mounts[" + strconv.Itoa(i) + "]", Message: err.Error()}
+			return nil, &container.InputValidationError{Field: "mounts[" + strconv.Itoa(i) + "]", Message: err.Error()}
 		}
 	}
 
 	suffix := make([]byte, 8)
 	if _, err := rand.Read(suffix); err != nil {
-		return nil, &orchestration.ContainerStartError{Image: spec.Image, Cause: err}
+		return nil, &container.ContainerStartError{Image: spec.Image, Cause: err}
 	}
-	containerSpec := &orchestration.ContainerSpec{
+	containerSpec := &container.ContainerSpec{
 		Name:    oneShotNamePrefix + hex.EncodeToString(suffix),
 		Image:   spec.Image,
 		User:    spec.User,

@@ -20,6 +20,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
 
@@ -295,7 +296,7 @@ func TestRuntime_Spawn_ExtraMountsAuthorizedOnEveryPath(t *testing.T) {
 
 	_, spawnErr := rt.Spawn(context.Background(), "tenant-a", nil, "acp",
 		&orchestration.SpawnRequest{
-			ExtraMounts: []orchestration.ContainerMount{{Source: outside, Target: "/data"}},
+			ExtraMounts: []container.ContainerMount{{Source: outside, Target: "/data"}},
 		})
 
 	var denied *orchestration.MountNotAllowedError

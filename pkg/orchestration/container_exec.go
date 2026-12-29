@@ -19,103 +19,9 @@ import (
 	"errors"
 	"os/exec"
 	"strings"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 )
-
-// =============================================================================
-// Running a command inside a container that is already running
-// =============================================================================
-//
-// The interface had Run, RunInteractive, Stop, Remove, Logs, IsRunning and
-// Pull: everything about a container's LIFECYCLE and nothing about its
-// inside. The only channel into a live sandboxed session was the agent's own
-// stdio pipe — which means the only way to make something happen in a worker's
-// container was to ask the worker to do it, in its own conversation.
-//
-// That is the wrong instrument for a step the SYSTEM owns. A delivery's commit
-// and push are not the worker's judgement to exercise: they must happen once,
-// with the identity the project configured, whatever the agent decided to say
-// that turn. So the runtime grows one verb for them.
-//
-// WHAT THIS IS NOT. It is not a general remote-execution surface. No transport
-// exposes it — a caller that could name a container and a command would have
-// arbitrary code execution inside another tenant's sandbox — and it takes a
-// container id, not a session id, so reaching it at all means already holding
-// the engine's own handle on a running container.
-
-// ExecSpec is one command run inside a container that is already running.
-//
-// It carries no image, no mounts and no network: those are the LAUNCH
-// configuration, they were measured when the container started
-// (ContainerConfigDigest), and a command that could change them would be a
-// second, unmeasured launch wearing an exec's clothes.
-type ExecSpec struct {
-	// Cmd is the argument vector, entry point first. It is executed
-	// directly, never through a shell: a caller that wants shell semantics
-	// asks for a shell by name.
-	Cmd []string `json:"cmd"`
-
-	// Env is added to the environment the container already has. It travels
-	// in a private 0600 --env-file exactly as a launch environment does —
-	// never as "-e KEY=VALUE" in the argument vector, where every local user
-	// can read it out of /proc/<pid>/cmdline. See container_env_file.go.
-	Env map[string]string `json:"env,omitempty"`
-
-	// WorkDir is the directory inside the CONTAINER the command runs in.
-	// Empty takes the container's own working directory.
-	WorkDir string `json:"work_dir,omitempty"`
-
-	// Stdin is fed to the command. Empty leaves stdin closed, which is what
-	// a non-interactive command should see.
-	Stdin []byte `json:"-"`
-}
-
-// Validate checks that the ExecSpec names a command that can be run.
-func (s *ExecSpec) Validate() error {
-	if s == nil {
-		return &InputValidationError{Field: "spec", Message: "cannot be nil"}
-	}
-	if len(s.Cmd) == 0 {
-		return &InputValidationError{Field: "cmd", Message: "cannot be empty"}
-	}
-	if strings.TrimSpace(s.Cmd[0]) == "" {
-		return &InputValidationError{Field: "cmd[0]", Message: "cannot be blank"}
-	}
-	return validateContainerEnv(s.Env)
-}
-
-// ExecResult is what one command did.
-//
-// A NON-ZERO ExitCode IS NOT AN ERROR. The command ran and answered; whether
-// its answer is a failure is the caller's judgement, and callers routinely
-// want the non-zero one — "git rev-parse --verify" answers a question by its
-// exit status. An error from Exec means the command could not be run at all.
-type ExecResult struct {
-	// ExitCode is the command's exit status.
-	ExitCode int `json:"exit_code"`
-
-	// Stdout is everything the command wrote to standard output.
-	Stdout string `json:"stdout,omitempty"`
-
-	// Stderr is everything it wrote to standard error.
-	//
-	// Like CommandError.Output this is evidence, not a message: a build step
-	// that echoes a token before dying puts that token here. Nothing renders
-	// it into an error string; a caller with somewhere safe to put it asks
-	// for it by name.
-	Stderr string `json:"stderr,omitempty"`
-}
-
-// Succeeded reports whether the command exited zero.
-func (r *ExecResult) Succeeded() bool { return r != nil && r.ExitCode == 0 }
-
-// Output is the command's stdout with surrounding whitespace removed, which
-// is what a caller reading a one-line answer (a SHA, a count) wants.
-func (r *ExecResult) Output() string {
-	if r == nil {
-		return ""
-	}
-	return strings.TrimSpace(r.Stdout)
-}
 
 // Exec runs one command inside a container that is already running.
 //
@@ -123,7 +29,7 @@ func (r *ExecResult) Output() string {
 // not raised: a returned error means the command could not be run — no such
 // container, the runtime refused, the context ended — and a returned result
 // means it ran, whatever it exited with.
-func (r *ExecContainerRuntime) Exec(ctx context.Context, containerID string, spec *ExecSpec) (*ExecResult, error) {
+func (r *ExecContainerRuntime) Exec(ctx context.Context, containerID string, spec *container.ExecSpec) (*container.ExecResult, error) {
 	if containerID == "" {
 		return nil, &InputValidationError{Field: "containerID", Message: "cannot be empty"}
 	}
@@ -154,7 +60,7 @@ func (r *ExecContainerRuntime) Exec(ctx context.Context, containerID string, spe
 	}
 
 	runErr := cmd.Run()
-	result := &ExecResult{Stdout: stdout.String(), Stderr: stderr.String()}
+	result := &container.ExecResult{Stdout: stdout.String(), Stderr: stderr.String()}
 	if runErr == nil {
 		return result, nil
 	}
@@ -163,17 +69,17 @@ func (r *ExecContainerRuntime) Exec(ctx context.Context, containerID string, spe
 	// says nothing about the command. Report the cancellation, not a exit
 	// status the command never chose.
 	if ctxErr := ctx.Err(); ctxErr != nil {
-		return nil, &ContainerExecError{ContainerID: containerID, Cause: ctxErr}
+		return nil, &container.ContainerExecError{ContainerID: containerID, Cause: ctxErr}
 	}
 
 	var exitErr *exec.ExitError
 	if errors.As(runErr, &exitErr) {
 		trimmed := strings.TrimSpace(result.Stderr)
 		if isNotFoundOutput(trimmed) {
-			return nil, &ContainerNotFoundError{ContainerID: containerID}
+			return nil, &container.ContainerNotFoundError{ContainerID: containerID}
 		}
 		if refusal, stopped := notRunningRefusal(result); stopped {
-			return nil, &ContainerNotRunningError{ContainerID: containerID, Message: refusal}
+			return nil, &container.ContainerNotRunningError{ContainerID: containerID, Message: refusal}
 		}
 		// A negative code means the process was signalled rather than
 		// exiting; there is no status to report and it is not the command's
@@ -184,7 +90,7 @@ func (r *ExecContainerRuntime) Exec(ctx context.Context, containerID string, spe
 		}
 		// The runtime ran and died. Its stderr is the evidence, and it stays
 		// on the field rather than in the message.
-		return nil, &ContainerExecError{
+		return nil, &container.ContainerExecError{
 			ContainerID: containerID,
 			Cause:       &CommandError{Command: r.command, Op: "exec", Output: trimmed},
 		}
@@ -194,7 +100,7 @@ func (r *ExecContainerRuntime) Exec(ctx context.Context, containerID string, spe
 	// to carry and the OS error IS the diagnosis, so it is the cause: an
 	// operator gets "no such file or directory" instead of a bare "exec
 	// failed", and errors.Is against fs.ErrNotExist works.
-	return nil, &ContainerExecError{ContainerID: containerID, Cause: runErr}
+	return nil, &container.ContainerExecError{ContainerID: containerID, Cause: runErr}
 }
 
 // notRunningPrefixes pair the line a runtime begins its refusal to exec into a
@@ -215,7 +121,7 @@ var notRunningPrefixes = []struct{ prefix, says string }{
 // very words about a container of its own. A refusal is the FIRST thing on
 // stderr and nothing is on stdout, because no process ran to write either; a
 // command that said anything before these words ran.
-func notRunningRefusal(result *ExecResult) (string, bool) {
+func notRunningRefusal(result *container.ExecResult) (string, bool) {
 	if strings.TrimSpace(result.Stdout) != "" {
 		return "", false
 	}
@@ -233,7 +139,7 @@ func notRunningRefusal(result *ExecResult) (string, bool) {
 // buildExecArgs constructs the argument list for a docker/podman exec.
 // envFile is referenced by path; no environment VALUE is ever placed in the
 // argument vector.
-func buildExecArgs(containerID string, spec *ExecSpec, envFile string) []string {
+func buildExecArgs(containerID string, spec *container.ExecSpec, envFile string) []string {
 	args := make([]string, 0, 8+len(spec.Cmd))
 	args = append(args, "exec")
 	if len(spec.Stdin) > 0 {

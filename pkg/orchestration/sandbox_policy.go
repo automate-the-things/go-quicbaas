@@ -18,7 +18,7 @@ import "gopkg.in/yaml.v3"
 // This file holds the SANDBOX axis: is the agent isolated from the host?
 //
 // The orthogonal TRUST axis — is the agent the code we approved, and can the
-// host prove it? — lives in trust_policy.go as TrustLevel / TrustPolicy /
+// host prove it? — lives in pkg/container/trust_policy.go as TrustLevel / TrustPolicy /
 // ResolveTrustLevel, which mirror the SandboxMode / SandboxPolicy /
 // ResolveSandboxMode shapes below. Neither axis subsumes the other and both
 // deny by default when a required level cannot be satisfied.

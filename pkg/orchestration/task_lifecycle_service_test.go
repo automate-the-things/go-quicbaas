@@ -19,6 +19,7 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 )
@@ -546,7 +547,7 @@ func TestSessionRecord_JobID_RoundTrip(t *testing.T) {
 
 	record := newDurableSessionRecord(
 		&SpawnSessionRequest{Backend: "mock", ProjectID: testProjectID, JobID: "job-9"},
-		"tenant-1", "/work", "m", SandboxModeNone, TrustLevelDefault, "", true,
+		"tenant-1", "/work", "m", SandboxModeNone, container.TrustLevelDefault, "", true,
 	)
 	if record.JobID != "job-9" {
 		t.Fatalf("record JobID = %q", record.JobID)
@@ -568,7 +569,7 @@ func TestSessionRecord_JobID_RoundTrip(t *testing.T) {
 		t.Fatal("Clone dropped JobID")
 	}
 
-	unbound := newDurableSessionRecord(&SpawnSessionRequest{Backend: "mock"}, "tenant-1", "/work", "m", SandboxModeNone, TrustLevelDefault, "", true)
+	unbound := newDurableSessionRecord(&SpawnSessionRequest{Backend: "mock"}, "tenant-1", "/work", "m", SandboxModeNone, container.TrustLevelDefault, "", true)
 	if unbound.JobID != "" {
 		t.Fatalf("a session spawned outside a job must carry no JobID, got %q", unbound.JobID)
 	}

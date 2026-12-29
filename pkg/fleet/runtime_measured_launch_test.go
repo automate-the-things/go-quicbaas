@@ -14,6 +14,8 @@ import (
 	"github.com/google/go-tpm/tpm2"
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 
+	"github.com/jeremyhahn/go-quicbaas/internal/containerruntime/attesting"
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service/attestationtest"
 )
@@ -98,25 +100,25 @@ func (verifiedHost) ReferencePCRs(context.Context, string, crypto.Hash) ([]uint3
 	return []uint32{7}, nil
 }
 
-func (verifiedHost) AppraiseHost(context.Context, *orchestration.HostEvidence) (*orchestration.HostAppraisal, error) {
-	return &orchestration.HostAppraisal{Verified: true}, nil
+func (verifiedHost) AppraiseHost(context.Context, *container.HostEvidence) (*container.HostAppraisal, error) {
+	return &container.HostAppraisal{Verified: true}, nil
 }
 
 type acceptingImages struct{}
 
-func (acceptingImages) VerifyImageSignature(context.Context, *orchestration.ImageSignature) error {
+func (acceptingImages) VerifyImageSignature(context.Context, *container.ImageSignature) error {
 	return nil
 }
 
 type acceptingProvenance struct{}
 
-func (acceptingProvenance) VerifyImageProvenance(context.Context, *orchestration.ContainerSpec) error {
+func (acceptingProvenance) VerifyImageProvenance(context.Context, *container.ContainerSpec) error {
 	return nil
 }
 
 type listingRelease struct{}
 
-func (listingRelease) CheckRelease(context.Context, *orchestration.ContainerSpec) error {
+func (listingRelease) CheckRelease(context.Context, *container.ContainerSpec) error {
 	return nil
 }
 
@@ -124,7 +126,7 @@ func (listingRelease) CheckRelease(context.Context, *orchestration.ContainerSpec
 // sandbox spawn path carries no image signature of its own.
 type grantingUnsigned struct{}
 
-func (grantingUnsigned) AllowUnsigned(context.Context, *orchestration.ContainerSpec) (string, bool) {
+func (grantingUnsigned) AllowUnsigned(context.Context, *container.ContainerSpec) (string, bool) {
 	return "tenant-1/fleet-worker", true
 }
 
@@ -146,11 +148,11 @@ func TestRuntime_MeasuredLaunch_SandboxedSpawnExtendsTheTPM(t *testing.T) {
 	tpm := &measuredLaunchTPM{ak: ak}
 
 	engine := &streamJSONContainer{containerID: "quicbaas-agent-measured"}
-	measured, err := orchestration.NewTPMAttestingRuntime(engine, tpm, verifiedHost{}, newTestLogger(t),
-		orchestration.WithImageVerifier(acceptingImages{}),
-		orchestration.WithProvenanceVerifier(acceptingProvenance{}),
-		orchestration.WithClusterManifest(listingRelease{}),
-		orchestration.WithUnsignedImagePolicy(grantingUnsigned{}))
+	measured, err := attesting.NewTPMAttestingRuntime(engine, tpm, verifiedHost{}, newTestLogger(t),
+		attesting.WithImageVerifier(acceptingImages{}),
+		attesting.WithProvenanceVerifier(acceptingProvenance{}),
+		attesting.WithClusterManifest(listingRelease{}),
+		attesting.WithUnsignedImagePolicy(grantingUnsigned{}))
 	if err != nil {
 		t.Fatalf("NewTPMAttestingRuntime: %v", err)
 	}
@@ -182,7 +184,7 @@ func TestRuntime_MeasuredLaunch_SandboxedSpawnExtendsTheTPM(t *testing.T) {
 		ProjectID:       "proj-1",
 		WorkDir:         workDir,
 		Persistent:      true,
-		TrustLevel:      orchestration.TrustLevelMeasured,
+		TrustLevel:      container.TrustLevelMeasured,
 		TrustLabel:      "fleet-worker",
 		ReferenceValues: "golden",
 	})
@@ -204,7 +206,7 @@ func TestRuntime_MeasuredLaunch_SandboxedSpawnExtendsTheTPM(t *testing.T) {
 	// itself is the one launch entry.
 	launches := 0
 	for _, e := range measured.MeasurementLog().Entries() {
-		if e.Kind == orchestration.MeasurementLogLaunch {
+		if e.Kind == container.MeasurementLogLaunch {
 			launches++
 			if e.Image != "quicbaas-software-factory-worker@"+measuredLaunchDigest {
 				t.Errorf("launch entry image = %q, want the mapped worker image", e.Image)

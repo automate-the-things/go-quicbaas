@@ -21,6 +21,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	qerrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/kvstore"
@@ -190,7 +191,7 @@ type SessionRecord struct {
 	// resume path re-resolves it, so a floor the operator has raised since
 	// applies there too. Absent on records written before the trust axis
 	// existed, which decode to TrustLevelDefault and resolve to the floor.
-	TrustLevel TrustLevel `json:"trust_level,omitempty"`
+	TrustLevel container.TrustLevel `json:"trust_level,omitempty"`
 
 	// ContainerImage is the sandbox image, when one applies.
 	ContainerImage string `json:"container_image,omitempty"`
@@ -198,7 +199,7 @@ type SessionRecord struct {
 	// ExtraMounts are the policy-authorized extra bind mounts the session
 	// was spawned with, replayed verbatim on resume. They were validated
 	// against the mount policy in force at spawn time.
-	ExtraMounts []ContainerMount `json:"extra_mounts,omitempty"`
+	ExtraMounts []container.ContainerMount `json:"extra_mounts,omitempty"`
 
 	// ContainerID is the container the session was launched in, when the
 	// orchestrator (rather than the backend) owns the container lifecycle.
@@ -565,7 +566,7 @@ func (r *SessionRecord) Clone() *SessionRecord {
 		out.MCPServers = append([]MCPServerConfig(nil), r.MCPServers...)
 	}
 	if r.ExtraMounts != nil {
-		out.ExtraMounts = append([]ContainerMount(nil), r.ExtraMounts...)
+		out.ExtraMounts = append([]container.ContainerMount(nil), r.ExtraMounts...)
 	}
 	if r.AccountAllow != nil {
 		out.AccountAllow = append([]string(nil), r.AccountAllow...)

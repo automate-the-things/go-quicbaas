@@ -1,6 +1,6 @@
 // Package trust is the policy engine's trust kind: a tenant's signed trust
 // document decides a spawn's integrity tier as the tenant override of
-// orchestration.ResolveTrustLevel, which only ever tightens the server's
+// container.ResolveTrustLevel, which only ever tightens the server's
 // policy.
 package trust
 
@@ -11,7 +11,7 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/policy"
 )
 
@@ -24,9 +24,9 @@ type Spec struct {
 // Request is the trust kind's input: the level a spawn asks for, the
 // server's own policy, and what the target host can prove.
 type Request struct {
-	Requested    orchestration.TrustLevel
-	ServerPolicy orchestration.TrustPolicy
-	Caps         orchestration.TrustCapabilities
+	Requested    container.TrustLevel
+	ServerPolicy container.TrustPolicy
+	Caps         container.TrustCapabilities
 }
 
 // Evaluator decides trust requests for the policy engine.
@@ -38,7 +38,7 @@ var _ policy.Evaluator = Evaluator{}
 func (Evaluator) Kind() policy.Kind { return policy.KindTrust }
 
 // ParseSpec decodes a trust document's spec into the tenant's trust policy; an empty or unknown policy name is an error.
-func ParseSpec(raw json.RawMessage) (orchestration.TrustPolicy, error) {
+func ParseSpec(raw json.RawMessage) (container.TrustPolicy, error) {
 	var s Spec
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
@@ -50,7 +50,7 @@ func ParseSpec(raw json.RawMessage) (orchestration.TrustPolicy, error) {
 	if s.Policy == "" {
 		return 0, errors.New("policy required (opt-in, pinned, attested or measured)")
 	}
-	return orchestration.ParseTrustPolicy(s.Policy)
+	return container.ParseTrustPolicy(s.Policy)
 }
 
 // Validate accepts a spec naming a known trust policy.
@@ -72,8 +72,8 @@ func (Evaluator) Evaluate(_ context.Context, raw json.RawMessage, input any) (po
 	if !ok {
 		return policy.Decision{}, fmt.Errorf("trust: input is %T, want trust.Request", input)
 	}
-	level, err := orchestration.ResolveTrustLevel(req.Requested, req.ServerPolicy, &tenant, req.Caps)
-	var v *orchestration.TrustLevelViolationError
+	level, err := container.ResolveTrustLevel(req.Requested, req.ServerPolicy, &tenant, req.Caps)
+	var v *container.TrustLevelViolationError
 	switch {
 	case errors.As(err, &v):
 		return policy.Decision{Reason: v.Error()}, nil

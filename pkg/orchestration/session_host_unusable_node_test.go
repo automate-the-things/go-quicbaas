@@ -5,6 +5,8 @@ import (
 	"errors"
 	"sync/atomic"
 	"testing"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 )
 
 // A session pinned to a fleet node whose node is now unusable keeps the
@@ -59,7 +61,7 @@ func TestPinnedSessionVerbs_UnusableNodeKeepsSessionHostUnavailable(t *testing.T
 	check("prompt", err)
 	_, err = impl.SessionStatus(ctx, &SessionStatusRequest{SessionID: sessionID})
 	check("status", err)
-	_, err = impl.ExecSession(ctx, &ExecSessionRequest{SessionID: sessionID, Spec: &ExecSpec{Cmd: []string{"true"}}})
+	_, err = impl.ExecSession(ctx, &ExecSessionRequest{SessionID: sessionID, Spec: &container.ExecSpec{Cmd: []string{"true"}}})
 	check("exec", err)
 	_, err = impl.CloseSession(ctx, &CloseSessionRequest{SessionID: sessionID})
 	check("close", err)

@@ -18,8 +18,9 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
+	"github.com/jeremyhahn/go-quicbaas/pkg/container/measurementlogtest"
 	pkgorch "github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
-	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration/measurementlogtest"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 	sdkorch "github.com/jeremyhahn/go-quicbaas/sdk/go/orchestration"
 )
@@ -41,7 +42,7 @@ func TestSpecCrossesBoundaryUnconverted(t *testing.T) {
 		},
 	}
 
-	var upstream *pkgorch.ContainerSpec = spec
+	var upstream *container.ContainerSpec = spec
 	if err := upstream.Validate(); err != nil {
 		t.Fatalf("Validate() on a pinned spec: %v", err)
 	}
@@ -76,7 +77,7 @@ func TestConfigDigestMatchesUpstream(t *testing.T) {
 	if err != nil {
 		t.Fatalf("sdk ContainerConfigDigest: %v", err)
 	}
-	viaPkg, err := pkgorch.ContainerConfigDigest(spec)
+	viaPkg, err := container.ContainerConfigDigest(spec)
 	if err != nil {
 		t.Fatalf("pkg ContainerConfigDigest: %v", err)
 	}
@@ -106,7 +107,7 @@ func TestMeasurementLogAcrossBoundary(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LaunchPolicyDigest: %v", err)
 	}
-	upstreamPolicy, err := pkgorch.LaunchPolicyDigest(spec)
+	upstreamPolicy, err := container.LaunchPolicyDigest(spec)
 	if err != nil || policy != upstreamPolicy {
 		t.Fatalf("policy digest diverged: sdk %q, pkg %q (%v)", policy, upstreamPolicy, err)
 	}
@@ -127,14 +128,14 @@ func TestMeasurementLogAcrossBoundary(t *testing.T) {
 		{Kind: sdkorch.MeasurementLogLaunch, Image: spec.Image, ImageDigest: testDigest, ConfigDigest: configDigest,
 			PolicyDigest: policy, TrustLabel: spec.TrustLabel, PCR: pcr, Bank: "sha256", Measurement: measurement},
 	})
-	if err := pkgorch.VerifyMeasurementLog(log); err != nil {
+	if err := container.VerifyMeasurementLog(log); err != nil {
 		t.Fatalf("upstream rejected an SDK-chained log: %v", err)
 	}
 	viaSDK, err := sdkorch.ReplayMeasurementLog(log, pcr, "sha256")
 	if err != nil {
 		t.Fatalf("ReplayMeasurementLog: %v", err)
 	}
-	viaPkg, err := pkgorch.ReplayMeasurementLog(log, pcr, "sha256")
+	viaPkg, err := container.ReplayMeasurementLog(log, pcr, "sha256")
 	if err != nil || !bytes.Equal(viaSDK, viaPkg) {
 		t.Fatalf("replay diverged: sdk %x, pkg %x (%v)", viaSDK, viaPkg, err)
 	}
@@ -171,7 +172,7 @@ func TestDefaultDenyAcrossBoundary(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LaunchMeasurementUnder: %v", err)
 	}
-	viaPkg, err := pkgorch.LaunchMeasurementUnder(spec, policy)
+	viaPkg, err := container.LaunchMeasurementUnder(spec, policy)
 	if err != nil || !bytes.Equal(viaSDK, viaPkg) {
 		t.Fatalf("granted measurement diverged: sdk %x, pkg %x (%v)", viaSDK, viaPkg, err)
 	}
@@ -253,13 +254,13 @@ func TestErrorIdentityAcrossBoundary(t *testing.T) {
 	if !errors.Is(err, sdkorch.ErrImageNotPinned) {
 		t.Errorf("errors.Is(err, sdk.ErrImageNotPinned) = false for %v", err)
 	}
-	if !errors.Is(err, pkgorch.ErrImageNotPinned) {
+	if !errors.Is(err, container.ErrImageNotPinned) {
 		t.Errorf("errors.Is(err, pkg.ErrImageNotPinned) = false for %v", err)
 	}
 
-	var notPinned *pkgorch.ImageNotPinnedError
+	var notPinned *container.ImageNotPinnedError
 	if !errors.As(err, &notPinned) {
-		t.Fatalf("errors.As to *pkgorch.ImageNotPinnedError failed for %v", err)
+		t.Fatalf("errors.As to *container.ImageNotPinnedError failed for %v", err)
 	}
 	if notPinned.TrustLevel != sdkorch.TrustLevelPinned {
 		t.Errorf("TrustLevel = %v, want %v", notPinned.TrustLevel, sdkorch.TrustLevelPinned)
@@ -296,7 +297,7 @@ func TestPrivilegeFieldsCrossBoundaryAndMeasure(t *testing.T) {
 
 	// The spec is the upstream type, so upstream validation and measurement
 	// see the new fields without conversion.
-	var upstream *pkgorch.ContainerSpec = privileged
+	var upstream *container.ContainerSpec = privileged
 	if err := upstream.Validate(); err != nil {
 		t.Fatalf("Validate() on a privileged spec: %v", err)
 	}
@@ -305,7 +306,7 @@ func TestPrivilegeFieldsCrossBoundaryAndMeasure(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ContainerConfigDigest(safe): %v", err)
 	}
-	privilegedDigest, err := pkgorch.ContainerConfigDigest(privileged)
+	privilegedDigest, err := container.ContainerConfigDigest(privileged)
 	if err != nil {
 		t.Fatalf("ContainerConfigDigest(privileged): %v", err)
 	}
@@ -313,9 +314,9 @@ func TestPrivilegeFieldsCrossBoundaryAndMeasure(t *testing.T) {
 		t.Fatal("a privileged spec must not measure the same as a safe one")
 	}
 
-	if sdkorch.MountTypeBind != pkgorch.MountTypeBind ||
-		sdkorch.MountTypeVolume != pkgorch.MountTypeVolume ||
-		sdkorch.MountTypeTmpfs != pkgorch.MountTypeTmpfs {
+	if sdkorch.MountTypeBind != container.MountTypeBind ||
+		sdkorch.MountTypeVolume != container.MountTypeVolume ||
+		sdkorch.MountTypeTmpfs != container.MountTypeTmpfs {
 		t.Fatal("mount kind constants diverged from upstream")
 	}
 }
@@ -367,16 +368,16 @@ func TestQuoteBindingErrorsCrossBoundary(t *testing.T) {
 	if !errors.Is(mismatch, sdkorch.ErrQuotedPCRDigestMismatch) {
 		t.Error("errors.Is(err, sdk.ErrQuotedPCRDigestMismatch) = false")
 	}
-	if !errors.Is(mismatch, pkgorch.ErrQuoteNotBound) {
+	if !errors.Is(mismatch, container.ErrQuoteNotBound) {
 		t.Error("errors.Is(err, pkg.ErrQuoteNotBound) = false")
 	}
-	var upstreamMismatch *pkgorch.QuotedPCRDigestMismatchError
+	var upstreamMismatch *container.QuotedPCRDigestMismatchError
 	if !errors.As(mismatch, &upstreamMismatch) {
-		t.Fatal("errors.As to *pkgorch.QuotedPCRDigestMismatchError failed")
+		t.Fatal("errors.As to *container.QuotedPCRDigestMismatchError failed")
 	}
 
 	var binding error = &sdkorch.QuoteBindingError{Image: "agent", Reason: "stale nonce"}
-	if !errors.Is(binding, pkgorch.ErrQuoteNotBound) {
+	if !errors.Is(binding, container.ErrQuoteNotBound) {
 		t.Error("errors.Is(binding, pkg.ErrQuoteNotBound) = false")
 	}
 

@@ -175,7 +175,7 @@ exposes it. Its place in the design is in
   package.
 - **The agent registers it but runs no job through it.**
   `containerruntime.JobRuntime` serves
-  `orchestration.ContainerRuntime` in-process. The agent's `main` registers
+  `container.ContainerRuntime` in-process. The agent's `main` registers
   it through `internal/inprocessruntime`; `pkg/fleet` never imports the
   runtime, because `quicbaasd` links `pkg/fleet`. No
   `--container-runtime` value selects it. `auto` probes Docker, then Podman,

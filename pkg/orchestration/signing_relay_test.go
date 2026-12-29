@@ -31,6 +31,7 @@ import (
 	sshagent "golang.org/x/crypto/ssh/agent"
 
 	"github.com/jeremyhahn/go-quicbaas/api/proto"
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 )
 
@@ -132,7 +133,7 @@ func TestRelaySigningFor_RelaysOnlyWhereTheSocketCannotBeMounted(t *testing.T) {
 // TestWithoutSigningMount_DropsOnlyTheSigningSocket keeps every other mount in
 // order.
 func TestWithoutSigningMount_DropsOnlyTheSigningSocket(t *testing.T) {
-	mounts := []ContainerMount{
+	mounts := []container.ContainerMount{
 		{Source: "/a", Target: "/mnt/a"},
 		{Source: "/s/agent.sock", Target: WorkspaceSigningAgentSocket, ReadOnly: true},
 		{Source: "/b", Target: "/mnt/b"},
@@ -270,7 +271,7 @@ func TestRemoteACPBackend_AnAgentThatDoesNotAttachFailsTheSpawn(t *testing.T) {
 		}
 	})
 
-	_, err = backend.Spawn(context.Background(), &SpawnRequest{ExtraMounts: []ContainerMount{{
+	_, err = backend.Spawn(context.Background(), &SpawnRequest{ExtraMounts: []container.ContainerMount{{
 		Source: socket, Target: WorkspaceSigningAgentSocket, ReadOnly: true,
 	}}})
 	var openErr *SigningRelayOpenError
@@ -312,7 +313,7 @@ func TestRemoteACPBackend_ACoLocatedAgentKeepsTheDirectMount(t *testing.T) {
 		}
 	})
 
-	if _, err := backend.Spawn(context.Background(), &SpawnRequest{ExtraMounts: []ContainerMount{{
+	if _, err := backend.Spawn(context.Background(), &SpawnRequest{ExtraMounts: []container.ContainerMount{{
 		Source: "/run/quicbaas/x/agent.sock", Target: WorkspaceSigningAgentSocket, ReadOnly: true,
 	}}}); err != nil {
 		t.Fatalf("spawn: %v", err)

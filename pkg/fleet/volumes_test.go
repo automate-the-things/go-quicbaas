@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
 
@@ -17,7 +18,7 @@ import (
 type nopVolumeProvider struct{ orchestration.VolumeProvider }
 
 // nopRuntime satisfies ContainerRuntime for wiring tests.
-type nopRuntime struct{ orchestration.ContainerRuntime }
+type nopRuntime struct{ container.ContainerRuntime }
 
 func stubVolumeProvider(t *testing.T, gotName *string) {
 	t.Helper()
@@ -221,7 +222,7 @@ func TestWrapVolumeRuntimeLocksAVolumeAcrossWorkDirs(t *testing.T) {
 	}
 	stubSharedVolumeProvider(t)
 	locks := t.TempDir()
-	wrap := func(node, workDir string) orchestration.ContainerRuntime {
+	wrap := func(node, workDir string) container.ContainerRuntime {
 		t.Helper()
 		inner := &capableContainerRuntime{}
 		inner.available = true
@@ -322,7 +323,7 @@ func TestWrapVolumeRuntimeLocksAcrossOperationalSettings(t *testing.T) {
 	}
 	stubSharedVolumeProvider(t)
 	locks := t.TempDir()
-	wrap := func(node, workDir string, settings map[string]string) orchestration.ContainerRuntime {
+	wrap := func(node, workDir string, settings map[string]string) container.ContainerRuntime {
 		t.Helper()
 		inner := &capableContainerRuntime{}
 		inner.available = true
@@ -353,9 +354,9 @@ func TestWrapVolumeRuntimeLocksAcrossOperationalSettings(t *testing.T) {
 }
 
 // ownedVolumeSvcSpec is volumeSvcSpec labelled with the owner workDir.
-func ownedVolumeSvcSpec(workDir string) *orchestration.ContainerSpec {
+func ownedVolumeSvcSpec(workDir string) *container.ContainerSpec {
 	spec := volumeSvcSpec()
-	spec.Labels = map[string]string{orchestration.ContainerOwnerLabel: workDir}
+	spec.Labels = map[string]string{container.ContainerOwnerLabel: workDir}
 	return spec
 }
 

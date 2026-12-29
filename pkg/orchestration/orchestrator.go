@@ -30,6 +30,7 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	qerrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
@@ -46,7 +47,7 @@ type agentServiceImpl struct {
 	tenantGuard      *TenantGuard
 	taskStore        TaskStore                   // distributed task store
 	channelServer    *ChannelServer              // MCP channel for Claude Code events
-	containerRuntime ContainerRuntime            // OCI container runtime
+	containerRuntime container.ContainerRuntime  // OCI container runtime
 	messaging        MessagingPublisher          // pub/sub for cross-host coordination
 	leadAgent        *LeadAgentConfig            // optional lead agent for auto-orchestration
 	leadSessionID    string                      // session ID for the lead agent
@@ -63,7 +64,7 @@ type agentServiceImpl struct {
 	logger           interfaces.Logger
 	eventSubscribers sync.Map // map[string]*subscriberList keyed by tenantID/jobID
 	sandboxPolicy    SandboxPolicy
-	trustPolicy      TrustPolicy                        // integrity floor every spawn resolves against
+	trustPolicy      container.TrustPolicy              // integrity floor every spawn resolves against
 	tenantPolicies   TenantPolicyProvider               // optional resolver for per-tenant overrides
 	remoteResolver   RemoteBackendResolver              // optional: routes daemon-kind registrations to RemoteACPBackend
 	sessionLog       SessionEventLog                    // optional: append-only per-session event log for attach/replay
@@ -242,7 +243,7 @@ type TenantPolicyProvider interface {
 type TenantTrustPolicyProvider interface {
 	// TrustPolicy returns the tenant's trust policy override if one is
 	// configured, or nil to defer to the server-level policy.
-	TrustPolicy(tenantID string) *TrustPolicy
+	TrustPolicy(tenantID string) *container.TrustPolicy
 }
 
 // TenantPolicyLookup is the context-aware, fallible form of TenantPolicyProvider
@@ -252,7 +253,7 @@ type TenantTrustPolicyProvider interface {
 // treated as no override. A nil policy with a nil error defers to the server.
 type TenantPolicyLookup interface {
 	LookupSandboxPolicy(ctx context.Context, tenantID string) (*SandboxPolicy, error)
-	LookupTrustPolicy(ctx context.Context, tenantID string) (*TrustPolicy, error)
+	LookupTrustPolicy(ctx context.Context, tenantID string) (*container.TrustPolicy, error)
 }
 
 // RemoteBackendResolver lets the BackendDispatcher route a backend name to a
@@ -723,7 +724,7 @@ func (s *agentServiceImpl) SetChannelServer(cs *ChannelServer) {
 // SetContainerRuntime configures the OCI container runtime for sandboxed
 // agent sessions. When set, SpawnSession requests with Sandboxed=true
 // will launch containers instead of spawning directly via the backend.
-func (s *agentServiceImpl) SetContainerRuntime(rt ContainerRuntime) {
+func (s *agentServiceImpl) SetContainerRuntime(rt container.ContainerRuntime) {
 	s.containerRuntime = rt
 }
 
@@ -1029,12 +1030,12 @@ func (s *agentServiceImpl) SetMountPolicy(policy *MountPolicy) {
 // TrustLevelDefault to TrustLevelNone and rejects nothing; a stricter policy
 // raises the floor for every request, including the ones that name no level at
 // all, and refuses a level the target host cannot prove.
-func (s *agentServiceImpl) SetTrustPolicy(policy TrustPolicy) {
+func (s *agentServiceImpl) SetTrustPolicy(policy container.TrustPolicy) {
 	s.trustPolicy = policy
 }
 
 // TrustPolicy returns the configured integrity floor.
-func (s *agentServiceImpl) TrustPolicy() TrustPolicy {
+func (s *agentServiceImpl) TrustPolicy() container.TrustPolicy {
 	return s.trustPolicy
 }
 
@@ -1223,20 +1224,20 @@ func (s *agentServiceImpl) resolveSandboxMode(
 // spawn instead of silently degrading to no integrity guarantee at all.
 func (s *agentServiceImpl) resolveTrustLevel(
 	ctx context.Context,
-	requested TrustLevel,
+	requested container.TrustLevel,
 	backend AgentBackend,
-) (TrustLevel, error) {
-	var tenantOverride *TrustPolicy
+) (container.TrustLevel, error) {
+	var tenantOverride *container.TrustPolicy
 	if lookup, ok := s.tenantPolicies.(TenantPolicyLookup); ok {
 		p, err := lookup.LookupTrustPolicy(ctx, TenantFromContext(ctx))
 		if err != nil {
-			return TrustLevelDefault, fmt.Errorf("orchestration: tenant trust policy: %w", err)
+			return container.TrustLevelDefault, fmt.Errorf("orchestration: tenant trust policy: %w", err)
 		}
 		tenantOverride = p
 	} else if provider, ok := s.tenantPolicies.(TenantTrustPolicyProvider); ok {
 		tenantOverride = provider.TrustPolicy(TenantFromContext(ctx))
 	}
-	return ResolveTrustLevel(requested, s.trustPolicy, tenantOverride, s.trustCapabilities(backend))
+	return container.ResolveTrustLevel(requested, s.trustPolicy, tenantOverride, s.trustCapabilities(backend))
 }
 
 // trustCapabilities reports what the runtime that will launch this spawn can
@@ -1247,7 +1248,7 @@ func (s *agentServiceImpl) resolveTrustLevel(
 // The zero value — no capability at all — is returned for a remote spawn and
 // for a spawn with no runtime, so a required tier fails closed rather than
 // resolving to an unprovable claim.
-func (s *agentServiceImpl) trustCapabilities(backend AgentBackend) TrustCapabilities {
+func (s *agentServiceImpl) trustCapabilities(backend AgentBackend) container.TrustCapabilities {
 	if acp, ok := backend.(*ACPBackend); ok && acp.containerRuntime != nil {
 		return runtimeTrustCapabilities(acp.containerRuntime)
 	}
@@ -1259,23 +1260,23 @@ func (s *agentServiceImpl) trustCapabilities(backend AgentBackend) TrustCapabili
 // the pinned content digest. ExecContainerRuntime satisfies it; a runtime that
 // does not is not credited with digest pinning it cannot enforce.
 type pinVerifyingRuntime interface {
-	VerifyPinnedImage(ctx context.Context, spec *ContainerSpec, containerID string) error
+	VerifyPinnedImage(ctx context.Context, spec *container.ContainerSpec, containerID string) error
 }
 
 // runtimeTrustCapabilities reports the tiers one runtime can satisfy.
-func runtimeTrustCapabilities(runtime ContainerRuntime) TrustCapabilities {
+func runtimeTrustCapabilities(runtime container.ContainerRuntime) container.TrustCapabilities {
 	if runtime == nil || !runtime.IsAvailable() {
-		return TrustCapabilities{}
+		return container.TrustCapabilities{}
 	}
 	// An attesting runtime answers for itself across all three tiers.
 	// A wrapper (VolumeRuntime) answers with the runtime it wraps.
-	if attesting, ok := RuntimeAs[AttestingContainerRuntime](runtime); ok {
+	if attesting, ok := container.RuntimeAs[container.AttestingContainerRuntime](runtime); ok {
 		return attesting.TrustCapabilities()
 	}
-	if _, ok := RuntimeAs[pinVerifyingRuntime](runtime); ok {
-		return TrustCapabilities{DigestPinning: true}
+	if _, ok := container.RuntimeAs[pinVerifyingRuntime](runtime); ok {
+		return container.TrustCapabilities{DigestPinning: true}
 	}
-	return TrustCapabilities{}
+	return container.TrustCapabilities{}
 }
 
 // validateTenant checks tenant access if the guard is configured.
@@ -1698,7 +1699,7 @@ func (s *agentServiceImpl) SpawnSession(ctx context.Context, req *SpawnSessionRe
 		provisioned = p
 		workDir = p.Dir
 		local := *req
-		local.ExtraMounts = append(append([]ContainerMount(nil), req.ExtraMounts...),
+		local.ExtraMounts = append(append([]container.ContainerMount(nil), req.ExtraMounts...),
 			WorkspaceSpecMounts(p.SpecDir, "")...)
 		req = &local
 	case req.Workspace != nil:
@@ -1776,7 +1777,7 @@ func (s *agentServiceImpl) SpawnSession(ctx context.Context, req *SpawnSessionRe
 	// signed policies, which only narrow them. Deny-by-default: with no mount
 	// policy wired every host mount is refused. A resumed session is launched
 	// through the same check (resumeSession). See authorizeSandboxLaunch.
-	var containerMounts []ContainerMount
+	var containerMounts []container.ContainerMount
 	if req.ContainerConfig != nil {
 		containerMounts = req.ContainerConfig.Mounts
 	}
@@ -1867,7 +1868,7 @@ func (s *agentServiceImpl) SpawnSession(ctx context.Context, req *SpawnSessionRe
 		}
 
 		s.logger.Debugf("spawned sandboxed session: id=%s backend=%s container=%s",
-			sessionID, req.Backend, truncateID(containerID))
+			sessionID, req.Backend, container.TruncateID(containerID))
 
 		s.publishEvent(ctx, tenantID, "session_spawned", map[string]string{
 			"session_id":   sessionID,
@@ -1902,7 +1903,7 @@ func (s *agentServiceImpl) SpawnSession(ctx context.Context, req *SpawnSessionRe
 		SystemPrompt:    ComposePrompt(req.SystemPrompt, req.PromptAppend),
 		Env:             req.Env,
 		ExtraArgs:       req.ExtraArgs,
-		ExtraMounts:     append([]ContainerMount(nil), req.ExtraMounts...),
+		ExtraMounts:     append([]container.ContainerMount(nil), req.ExtraMounts...),
 		Persistent:      req.Persistent,
 		SandboxMode:     effectiveMode,
 		Sandboxed:       effectiveMode == SandboxModeRequired,
@@ -2231,7 +2232,7 @@ func (s *agentServiceImpl) authorizeSandboxMounts(ctx context.Context, launch sa
 		return nil
 	}
 	if launch.workDir != "" && launch.workDir != WorkDirCurrent {
-		if err := s.authorizeMounts(ctx, tenantID, MountFieldWorkDir, []ContainerMount{{Source: launch.workDir}}); err != nil {
+		if err := s.authorizeMounts(ctx, tenantID, MountFieldWorkDir, []container.ContainerMount{{Source: launch.workDir}}); err != nil {
 			return err
 		}
 	}
@@ -2248,9 +2249,9 @@ func (s *agentServiceImpl) authorizeSandboxMounts(ctx context.Context, launch sa
 // the request, a resume from the session's durable record, so both are
 // authorized on what the replacement container really gets.
 type sandboxLaunch struct {
-	extraMounts      []ContainerMount
+	extraMounts      []container.ContainerMount
 	workDir          string
-	containerMounts  []ContainerMount
+	containerMounts  []container.ContainerMount
 	mode             SandboxMode
 	requestedNetwork string
 }
@@ -2264,13 +2265,13 @@ type sandboxLaunch struct {
 // sandbox_network_policy.go), and the tenant's signed sandbox-network policy
 // can only refuse the network the operator configured, never pick another.
 // It returns the network the container is launched in.
-func (s *agentServiceImpl) authorizeSandboxLaunch(ctx context.Context, backend AgentBackend, launch sandboxLaunch) (SandboxNetwork, error) {
+func (s *agentServiceImpl) authorizeSandboxLaunch(ctx context.Context, backend AgentBackend, launch sandboxLaunch) (container.SandboxNetwork, error) {
 	if err := s.authorizeSandboxMounts(ctx, launch); err != nil {
-		return SandboxNetworkDefault, err
+		return container.SandboxNetworkDefault, err
 	}
 	network, err := s.resolveSandboxNetwork(backend, launch.requestedNetwork)
 	if err != nil {
-		return SandboxNetworkDefault, err
+		return container.SandboxNetworkDefault, err
 	}
 	// The sandbox-network kind governs a container's network mode: a launch
 	// in SandboxModeNone starts no container, so the tenant's network list has
@@ -2280,7 +2281,7 @@ func (s *agentServiceImpl) authorizeSandboxLaunch(ctx context.Context, backend A
 		return network, nil
 	}
 	if err := s.authorizeTenantSandboxNetwork(ctx, network, launch.requestedNetwork); err != nil {
-		return SandboxNetworkDefault, err
+		return container.SandboxNetworkDefault, err
 	}
 	return network, nil
 }
@@ -2288,7 +2289,7 @@ func (s *agentServiceImpl) authorizeSandboxLaunch(ctx context.Context, backend A
 // refuseSpawnPrivileges refuses a spawn caller's ContainerConfig that asks
 // for the broker class, a host device or a volume claim. Those are granted
 // only to an operator-configured service launch, never to a spawn caller.
-func refuseSpawnPrivileges(cfg *ContainerSpec) error {
+func refuseSpawnPrivileges(cfg *container.ContainerSpec) error {
 	switch {
 	case cfg.PrivilegeClass != "":
 		return &InputValidationError{Field: "container_config.privilege_class", Message: "not accepted on a spawn request"}
@@ -2312,13 +2313,13 @@ func (s *agentServiceImpl) spawnSandboxedSession(
 	req *SpawnSessionRequest,
 	workDir string,
 	model string,
-	trustLevel TrustLevel,
-	network SandboxNetwork,
-	security SandboxSecurity,
+	trustLevel container.TrustLevel,
+	network container.SandboxNetwork,
+	security container.SandboxSecurity,
 	storage WorkspaceStoragePlan,
 ) (string, error) {
 	// Use the provided container config, or build one from request fields.
-	var spec *ContainerSpec
+	var spec *container.ContainerSpec
 	if req.ContainerConfig != nil {
 		// Broker access, host devices and volumes are granted only to an
 		// operator-configured service launch, never to a spawn caller.
@@ -2334,7 +2335,7 @@ func (s *agentServiceImpl) spawnSandboxedSession(
 				Message:  "sandboxed session requires a container image",
 			}
 		}
-		spec = &ContainerSpec{
+		spec = &container.ContainerSpec{
 			Image:      image,
 			Env:        req.Env,
 			WorkDir:    workDir,
@@ -2366,7 +2367,7 @@ func (s *agentServiceImpl) spawnSandboxedSession(
 	// "." fallback names the daemon's own directory and is carried as the
 	// container's WorkDir alone.
 	if filepath.IsAbs(workDir) && len(spec.Mounts) == 0 {
-		spec.Mounts = []ContainerMount{{
+		spec.Mounts = []container.ContainerMount{{
 			Source: workDir,
 			Target: workDir,
 		}}
@@ -4486,7 +4487,7 @@ func (s *agentServiceImpl) reconcileSpawnedContainerState(
 	switch {
 	case err == nil && running:
 		return false, nil
-	case err != nil && !errors.As(err, new(*ContainerNotFoundError)):
+	case err != nil && !errors.As(err, new(*container.ContainerNotFoundError)):
 		// The probe could not answer. Nothing is known; nothing is written.
 		return false, nil
 	}
@@ -4504,7 +4505,7 @@ func (s *agentServiceImpl) reconcileSpawnedContainerState(
 	if record, err := s.store.GetSession(ctx, storageTenant, sessionID); err != nil || record.Status != SessionStateClosed {
 		return true, &AgentServiceError{
 			Sentinel: ErrAgentServiceUnavailable,
-			Message: "container " + truncateID(containerID) + " for session " + sessionID +
+			Message: "container " + container.TruncateID(containerID) + " for session " + sessionID +
 				" exited before its record was persisted and the record could not be closed",
 		}
 	}

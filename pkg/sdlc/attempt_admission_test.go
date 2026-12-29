@@ -19,6 +19,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
 
@@ -198,18 +199,18 @@ func TestPublisher_PushRefusesWhenTheTaskIsNoLongerTheAttempts(t *testing.T) {
 // runs a command in the container, and a block can land on another node while
 // it does. The task is re-read after the verification, so no push follows.
 func TestPublisher_ABlockDuringVerificationStopsThePush(t *testing.T) {
-	container := &fakeContainer{ahead: true}
-	pub := newTestPublisher(container, &SigningSession{PublicKey: testSigningKey})
+	worker := &fakeContainer{ahead: true}
+	pub := newTestPublisher(worker, &SigningSession{PublicKey: testSigningKey})
 	blocked := false
 	verifying := false
-	pub.exec = func(spec *orchestration.ExecSpec) (*orchestration.ExecResult, error) {
+	pub.exec = func(spec *container.ExecSpec) (*container.ExecResult, error) {
 		for _, arg := range spec.Cmd {
 			if strings.HasPrefix(arg, "gpg.ssh.allowedSignersFile=") {
 				// The block lands while the verification runs.
 				verifying, blocked = true, true
 			}
 		}
-		return container.exec("container-1", spec)
+		return worker.exec("container-1", spec)
 	}
 	pub.admit = func() error {
 		if blocked {
@@ -224,7 +225,7 @@ func TestPublisher_ABlockDuringVerificationStopsThePush(t *testing.T) {
 	if !verifying {
 		t.Fatal("precondition: the signature verification never ran")
 	}
-	for _, command := range container.commandsRun() {
+	for _, command := range worker.commandsRun() {
 		if strings.Contains(command, " push") {
 			t.Fatalf("a task blocked during verification was pushed: %q", command)
 		}

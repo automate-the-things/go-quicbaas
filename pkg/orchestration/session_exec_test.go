@@ -19,6 +19,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 )
 
 // =============================================================================
@@ -125,8 +127,8 @@ func (r *execSessionRig) assertNothingRan(t *testing.T) {
 
 // commitSpec is the shape of command this door exists for: the delivery's
 // commit, with the identity the project configured and the message on stdin.
-func commitSpec() *ExecSpec {
-	return &ExecSpec{
+func commitSpec() *container.ExecSpec {
+	return &container.ExecSpec{
 		Cmd:     []string{"git", "commit", "-F", "-"},
 		Env:     map[string]string{"GIT_AUTHOR_NAME": "agent-quicbaas"},
 		WorkDir: "/workspace",
@@ -169,7 +171,7 @@ func TestAgentService_ExecSession_RunsInTheSessionsOwnContainer(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			want := &ExecResult{ExitCode: 0, Stdout: "6f2c1ab\n"}
+			want := &container.ExecResult{ExitCode: 0, Stdout: "6f2c1ab\n"}
 			rig := newExecSessionRig(t, &mockContainerRuntime{available: true, execResult: want})
 
 			spec := commitSpec()
@@ -326,14 +328,14 @@ func TestAgentService_ExecSession_RejectsUnrunnableRequests(t *testing.T) {
 		},
 		{
 			name:        "EmptyCmd",
-			req:         &ExecSessionRequest{SessionID: liveContainerSession, Spec: &ExecSpec{}},
+			req:         &ExecSessionRequest{SessionID: liveContainerSession, Spec: &container.ExecSpec{}},
 			wantInvalid: true,
 		},
 		{
 			name: "UnrepresentableEnv",
 			req: &ExecSessionRequest{
 				SessionID: liveContainerSession,
-				Spec:      &ExecSpec{Cmd: []string{"git"}, Env: map[string]string{"T": "a\nSMUGGLED=1"}},
+				Spec:      &container.ExecSpec{Cmd: []string{"git"}, Env: map[string]string{"T": "a\nSMUGGLED=1"}},
 			},
 			wantInvalid: true,
 		},
@@ -395,14 +397,14 @@ func TestAgentService_ExecSession_NoContainerRuntime(t *testing.T) {
 func TestAgentService_ExecSession_RuntimeFailurePropagates(t *testing.T) {
 	t.Parallel()
 
-	want := &ContainerNotFoundError{ContainerID: liveContainerID}
+	want := &container.ContainerNotFoundError{ContainerID: liveContainerID}
 	rig := newExecSessionRig(t, &mockContainerRuntime{available: true, execErr: want})
 
 	_, err := rig.service.ExecSession(rig.ctx, &ExecSessionRequest{
 		SessionID: liveContainerSession,
 		Spec:      commitSpec(),
 	})
-	var notFound *ContainerNotFoundError
+	var notFound *container.ContainerNotFoundError
 	if !errors.As(err, &notFound) {
 		t.Fatalf("ExecSession() error = %T (%v), want *ContainerNotFoundError", err, err)
 	}
@@ -422,7 +424,7 @@ func TestAgentService_ExecSession_RuntimeFailurePropagates(t *testing.T) {
 func TestJobRun_Exec_DelegatesToTheEngine(t *testing.T) {
 	t.Parallel()
 
-	want := &ExecResult{ExitCode: 1, Stderr: "nothing to commit"}
+	want := &container.ExecResult{ExitCode: 1, Stderr: "nothing to commit"}
 	rig := newExecSessionRig(t, &mockContainerRuntime{available: true, execResult: want})
 
 	run := NewJobRun(JobRunConfig{

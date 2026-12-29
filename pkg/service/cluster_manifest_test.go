@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/provenance"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service/attestationtest"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
@@ -56,7 +56,7 @@ func TestClusterManifests(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	spec := &orchestration.ContainerSpec{Image: "registry.example.com/team/app@" + imageTestDigest}
+	spec := &container.ContainerSpec{Image: "registry.example.com/team/app@" + imageTestDigest}
 	other := "sha256:2222222222222222222222222222222222222222222222222222222222222222"
 	app := Release{Service: "app", Image: "registry.example.com/team/app", Digest: imageTestDigest}
 
@@ -78,17 +78,17 @@ func TestClusterManifests(t *testing.T) {
 		if err := manifests.CheckRelease(ctx, spec); err != nil {
 			t.Fatalf("CheckRelease: %v", err)
 		}
-		tagged := &orchestration.ContainerSpec{Image: "other.example.com:5000/team/app:v1", ImageDigest: imageTestDigest}
+		tagged := &container.ContainerSpec{Image: "other.example.com:5000/team/app:v1", ImageDigest: imageTestDigest}
 		if err := manifests.CheckRelease(ctx, tagged); err != nil {
 			t.Fatalf("CheckRelease ignores host and tag: %v", err)
 		}
 	})
 
 	t.Run("UnlistedDigestIsRefused", func(t *testing.T) {
-		if err := manifests.CheckRelease(ctx, &orchestration.ContainerSpec{Image: "registry.example.com/team/app@" + other}); err == nil {
+		if err := manifests.CheckRelease(ctx, &container.ContainerSpec{Image: "registry.example.com/team/app@" + other}); err == nil {
 			t.Fatal("a digest the manifest does not list must be refused")
 		}
-		if err := manifests.CheckRelease(ctx, &orchestration.ContainerSpec{Image: "registry.example.com/team/other@" + imageTestDigest}); err == nil {
+		if err := manifests.CheckRelease(ctx, &container.ContainerSpec{Image: "registry.example.com/team/other@" + imageTestDigest}); err == nil {
 			t.Fatal("a listed digest under another repository must be refused")
 		}
 	})
@@ -109,7 +109,7 @@ func TestClusterManifests(t *testing.T) {
 		if err := manifests.CheckRelease(ctx, spec); err == nil {
 			t.Fatal("a release dropped from the manifest must be refused")
 		}
-		if err := manifests.CheckRelease(ctx, &orchestration.ContainerSpec{Image: "registry.example.com/team/app@" + other}); err != nil {
+		if err := manifests.CheckRelease(ctx, &container.ContainerSpec{Image: "registry.example.com/team/app@" + other}); err != nil {
 			t.Fatalf("CheckRelease: %v", err)
 		}
 	})
@@ -207,7 +207,7 @@ func TestClusterManifests_SignerRotation(t *testing.T) {
 	if _, err := manifests.Put(ctx, signManifest(t, rotatedCA, 2, next)); err != nil {
 		t.Fatalf("Put version 2 from the rotated signer: %v", err)
 	}
-	if err := manifests.CheckRelease(ctx, &orchestration.ContainerSpec{Image: "registry.example.com/team/app@" + other}); err != nil {
+	if err := manifests.CheckRelease(ctx, &container.ContainerSpec{Image: "registry.example.com/team/app@" + other}); err != nil {
 		t.Fatalf("CheckRelease: %v", err)
 	}
 	if _, err := manifests.Put(ctx, signManifest(t, rotatedCA, 2, next)); !stderrors.Is(err, ErrClusterManifestRollback) {

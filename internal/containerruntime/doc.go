@@ -43,8 +43,8 @@
 //     (RuntimeConfig.SignaturePolicyPath, else the system default
 //     /etc/containers/policy.json). A digest-pinned reference must resolve to
 //     the pinned digest, at pull and again at create; the check reuses
-//     pkg/orchestration's image digest rules and fails with
-//     orchestration.ErrImageDigestMismatch.
+//     pkg/container's image digest rules and fails with
+//     container.ErrImageDigestMismatch.
 //   - Root filesystems: go.podman.io/storage unpacks the image into a
 //     read-write container layer under the runtime's storage root and mounts
 //     it.

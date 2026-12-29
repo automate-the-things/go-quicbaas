@@ -26,6 +26,7 @@ import (
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/policy"
 	"github.com/jeremyhahn/go-quicbaas/pkg/policy/kinds"
@@ -144,7 +145,7 @@ func TestUnverifiedProviderRefusesStoredDocument(t *testing.T) {
 	if _, err := p.LookupTrustPolicy(ctx, "acme"); !errors.Is(err, ErrUnverifiable) {
 		t.Fatalf("LookupTrustPolicy with one stored error = %v, want ErrUnverifiable", err)
 	}
-	if got := p.TrustPolicy("acme"); got == nil || *got != orchestration.TrustPolicyMeasured {
+	if got := p.TrustPolicy("acme"); got == nil || *got != container.TrustPolicyMeasured {
 		t.Fatalf("TrustPolicy = %v, want the strictest", got)
 	}
 	r.err = errors.New("store down")
@@ -185,14 +186,14 @@ func TestLookupReadsSignedDocuments(t *testing.T) {
 	putSigned(t, store, policy.KindSandbox, `{"policy":"required"}`)
 
 	tp, err := p.LookupTrustPolicy(ctx, "acme")
-	if err != nil || tp == nil || *tp != orchestration.TrustPolicyPinned {
+	if err != nil || tp == nil || *tp != container.TrustPolicyPinned {
 		t.Fatalf("LookupTrustPolicy = %v, %v; want pinned", tp, err)
 	}
 	sp, err := p.LookupSandboxPolicy(ctx, "acme")
 	if err != nil || sp == nil || *sp != orchestration.SandboxPolicyRequired {
 		t.Fatalf("LookupSandboxPolicy = %v, %v; want required", sp, err)
 	}
-	if got := p.TrustPolicy("acme"); got == nil || *got != orchestration.TrustPolicyPinned {
+	if got := p.TrustPolicy("acme"); got == nil || *got != container.TrustPolicyPinned {
 		t.Fatalf("TrustPolicy(acme) = %v, want pinned", got)
 	}
 	if got := p.SandboxPolicy("acme"); got == nil || *got != orchestration.SandboxPolicyRequired {
@@ -232,7 +233,7 @@ func TestLookupRefusesUnverifiedDocument(t *testing.T) {
 	if sp, err := p.LookupSandboxPolicy(ctx, "acme"); err == nil || sp != nil {
 		t.Fatalf("LookupSandboxPolicy = %v, %v; want nil and an error", sp, err)
 	}
-	if got := p.TrustPolicy("acme"); got == nil || *got != orchestration.TrustPolicyMeasured {
+	if got := p.TrustPolicy("acme"); got == nil || *got != container.TrustPolicyMeasured {
 		t.Fatalf("TrustPolicy(acme) = %v, want the strictest, measured", got)
 	}
 	if got := p.SandboxPolicy("acme"); got == nil || *got != orchestration.SandboxPolicyRequired {
@@ -247,23 +248,23 @@ func TestDecideSandboxNetworkThroughTheEngine(t *testing.T) {
 	p, store, _ := newProvider(t)
 	ctx := context.Background()
 
-	if d, err := p.DecideSandboxNetwork(ctx, "acme", orchestration.SandboxNetworkBridge, ""); d != nil || err != nil {
+	if d, err := p.DecideSandboxNetwork(ctx, "acme", container.SandboxNetworkBridge, ""); d != nil || err != nil {
 		t.Fatalf("DecideSandboxNetwork with none stored = %v, %v; want nil, nil", d, err)
 	}
-	if d, err := p.DecideSandboxNetwork(ctx, "", orchestration.SandboxNetworkBridge, ""); d != nil || err != nil {
+	if d, err := p.DecideSandboxNetwork(ctx, "", container.SandboxNetworkBridge, ""); d != nil || err != nil {
 		t.Fatalf("DecideSandboxNetwork for no tenant = %v, %v; want nil, nil", d, err)
 	}
 
 	putSigned(t, store, policy.KindNetwork, `{"networks":["none"]}`)
-	d, err := p.DecideSandboxNetwork(ctx, "acme", orchestration.SandboxNetworkNone, "")
+	d, err := p.DecideSandboxNetwork(ctx, "acme", container.SandboxNetworkNone, "")
 	if err != nil || d == nil || !d.Allow {
 		t.Fatalf("DecideSandboxNetwork(none) = %+v, %v; want allow", d, err)
 	}
-	d, err = p.DecideSandboxNetwork(ctx, "acme", orchestration.SandboxNetworkBridge, "")
+	d, err = p.DecideSandboxNetwork(ctx, "acme", container.SandboxNetworkBridge, "")
 	if err != nil || d == nil || d.Allow || d.Reason == "" {
 		t.Fatalf("DecideSandboxNetwork(bridge) = %+v, %v; want a deny with a reason", d, err)
 	}
-	d, err = p.DecideSandboxNetwork(ctx, "acme", orchestration.SandboxNetworkNone, "host")
+	d, err = p.DecideSandboxNetwork(ctx, "acme", container.SandboxNetworkNone, "host")
 	if err != nil || d == nil || d.Allow {
 		t.Fatalf("DecideSandboxNetwork(requested host) = %+v, %v; want a deny", d, err)
 	}
@@ -276,11 +277,11 @@ func TestDecideSandboxNetworkRefusesUnverifiedDocument(t *testing.T) {
 		t.Fatalf("NewUnverified: %v", err)
 	}
 	ctx := context.Background()
-	if d, err := unverified.DecideSandboxNetwork(ctx, "acme", orchestration.SandboxNetworkBridge, ""); d != nil || err != nil {
+	if d, err := unverified.DecideSandboxNetwork(ctx, "acme", container.SandboxNetworkBridge, ""); d != nil || err != nil {
 		t.Fatalf("unverified DecideSandboxNetwork with none stored = %v, %v; want nil, nil", d, err)
 	}
 	putSigned(t, store, policy.KindNetwork, `{"networks":["bridge"]}`)
-	if d, err := unverified.DecideSandboxNetwork(ctx, "acme", orchestration.SandboxNetworkBridge, ""); d != nil || !errors.Is(err, ErrUnverifiable) {
+	if d, err := unverified.DecideSandboxNetwork(ctx, "acme", container.SandboxNetworkBridge, ""); d != nil || !errors.Is(err, ErrUnverifiable) {
 		t.Fatalf("unverified DecideSandboxNetwork with one stored = %v, %v; want ErrUnverifiable", d, err)
 	}
 
@@ -303,12 +304,12 @@ func TestDecideSandboxNetworkRefusesUnverifiedDocument(t *testing.T) {
 	if err := kv.Put(ctx, "policy/"+string(policy.KindNetwork)+"/"+DocumentName, raw); err != nil {
 		t.Fatalf("kv.Put: %v", err)
 	}
-	if d, err := p.DecideSandboxNetwork(ctx, "acme", orchestration.SandboxNetworkBridge, ""); d != nil || err == nil {
+	if d, err := p.DecideSandboxNetwork(ctx, "acme", container.SandboxNetworkBridge, ""); d != nil || err == nil {
 		t.Fatalf("DecideSandboxNetwork on a forged document = %v, %v; want nil and an error", d, err)
 	}
 
 	r2.err = errors.New("store unavailable")
-	if _, err := p.DecideSandboxNetwork(ctx, "acme", orchestration.SandboxNetworkBridge, ""); !errors.Is(err, r2.err) {
+	if _, err := p.DecideSandboxNetwork(ctx, "acme", container.SandboxNetworkBridge, ""); !errors.Is(err, r2.err) {
 		t.Fatalf("DecideSandboxNetwork error = %v, want the resolver's", err)
 	}
 }
@@ -326,8 +327,8 @@ func TestDecideMountsThroughTheEngine(t *testing.T) {
 		}
 	}
 	daemon := &orchestration.MountPolicy{AllowedRoots: []string{kept, dropped}}
-	at := func(root string) []orchestration.ContainerMount {
-		return []orchestration.ContainerMount{{Source: filepath.Join(root, "data"), Target: "/data"}}
+	at := func(root string) []container.ContainerMount {
+		return []container.ContainerMount{{Source: filepath.Join(root, "data"), Target: "/data"}}
 	}
 
 	if d, err := p.DecideMounts(ctx, "acme", daemon, "acme", orchestration.MountFieldExtraMounts, at(dropped)); d != nil || err != nil {

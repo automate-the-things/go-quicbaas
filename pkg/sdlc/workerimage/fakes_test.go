@@ -26,6 +26,7 @@ import (
 	"time"
 
 	softwarefactoryworker "github.com/jeremyhahn/go-quicbaas/deployments/agents/software-factory-worker"
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/sdlc"
 )
@@ -86,36 +87,36 @@ func labelsFor(claude, codex string) map[string]string {
 // fakeEngine is an image store in memory.
 type fakeEngine struct {
 	mu     sync.Mutex
-	images map[string]*orchestration.ImageInfo
-	builds []*orchestration.ImageBuildSpec
-	runs   []*orchestration.ImageRunSpec
+	images map[string]*container.ImageInfo
+	builds []*container.ImageBuildSpec
+	runs   []*container.ImageRunSpec
 	tags   [][2]string
 	pushes []string
 	// released records each ReleaseImage ID, and pushesAtRelease how many
 	// pushes had run when it was released.
 	released        []string
 	pushesAtRelease []int
-	pushAuth        []*orchestration.RegistryAuth
+	pushAuth        []*container.RegistryAuth
 	failProbe       string
 	buildErr        error
 	pushErr         error
-	inspectFn       func(ref string) (*orchestration.ImageInfo, error)
+	inspectFn       func(ref string) (*container.ImageInfo, error)
 
 	// builtLabels overrides the labels a build produces.
 	builtLabels map[string]string
 }
 
 func newFakeEngine() *fakeEngine {
-	return &fakeEngine{images: map[string]*orchestration.ImageInfo{}}
+	return &fakeEngine{images: map[string]*container.ImageInfo{}}
 }
 
 func (e *fakeEngine) hold(ref, id string, labels map[string]string) {
-	info := &orchestration.ImageInfo{ID: id, Labels: labels}
+	info := &container.ImageInfo{ID: id, Labels: labels}
 	e.images[ref] = info
 	e.images[id] = info
 }
 
-func (e *fakeEngine) BuildImage(_ context.Context, spec *orchestration.ImageBuildSpec) (string, error) {
+func (e *fakeEngine) BuildImage(_ context.Context, spec *container.ImageBuildSpec) (string, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.builds = append(e.builds, spec)
@@ -140,7 +141,7 @@ func (e *fakeEngine) ReleaseImage(_ context.Context, id string) {
 	e.pushesAtRelease = append(e.pushesAtRelease, len(e.pushes))
 }
 
-func (e *fakeEngine) InspectImage(_ context.Context, ref string) (*orchestration.ImageInfo, error) {
+func (e *fakeEngine) InspectImage(_ context.Context, ref string) (*container.ImageInfo, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if e.inspectFn != nil {
@@ -148,7 +149,7 @@ func (e *fakeEngine) InspectImage(_ context.Context, ref string) (*orchestration
 	}
 	info, ok := e.images[ref]
 	if !ok {
-		return nil, &orchestration.ImageNotFoundError{Image: ref}
+		return nil, &container.ImageNotFoundError{Image: ref}
 	}
 	return info, nil
 }
@@ -161,7 +162,7 @@ func (e *fakeEngine) TagImage(_ context.Context, source, target string) error {
 	return nil
 }
 
-func (e *fakeEngine) PushImage(_ context.Context, ref string, auth *orchestration.RegistryAuth) (string, error) {
+func (e *fakeEngine) PushImage(_ context.Context, ref string, auth *container.RegistryAuth) (string, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.pushes = append(e.pushes, ref)
@@ -174,14 +175,14 @@ func (e *fakeEngine) PushImage(_ context.Context, ref string, auth *orchestratio
 
 // RunImage passes every probe except failProbe, writing the workspace file a
 // mounted probe is expected to leave.
-func (e *fakeEngine) RunImage(_ context.Context, spec *orchestration.ImageRunSpec) (*orchestration.ExecResult, error) {
+func (e *fakeEngine) RunImage(_ context.Context, spec *container.ImageRunSpec) (*container.ExecResult, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.runs = append(e.runs, spec)
 	script := spec.Command[len(spec.Command)-1]
 	for _, probe := range softwarefactoryworker.Probes() {
 		if probe.Script == script && probe.Name == e.failProbe {
-			return &orchestration.ExecResult{ExitCode: 1, Stderr: "probe failed"}, nil
+			return &container.ExecResult{ExitCode: 1, Stderr: "probe failed"}, nil
 		}
 	}
 	for _, m := range spec.Mounts {
@@ -189,7 +190,7 @@ func (e *fakeEngine) RunImage(_ context.Context, spec *orchestration.ImageRunSpe
 			return nil, err
 		}
 	}
-	return &orchestration.ExecResult{Stdout: "ok"}, nil
+	return &container.ExecResult{Stdout: "ok"}, nil
 }
 
 // fakeVersions answers from a map.
@@ -364,11 +365,11 @@ func (o *fakeObserver) ObserveRefresh(outcome Outcome, _ time.Time) {
 // fakeCredential returns a fixed credential.
 type fakeCredential struct{ err error }
 
-func (c fakeCredential) Credential(context.Context) (*orchestration.RegistryAuth, error) {
+func (c fakeCredential) Credential(context.Context) (*container.RegistryAuth, error) {
 	if c.err != nil {
 		return nil, c.err
 	}
-	return &orchestration.RegistryAuth{Username: "agent", Secret: []byte("token")}, nil
+	return &container.RegistryAuth{Username: "agent", Secret: []byte("token")}, nil
 }
 
 // fakeFleet answers each tenant's remote fleet nodes from a map.

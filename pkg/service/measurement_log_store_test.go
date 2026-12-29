@@ -11,14 +11,14 @@ import (
 	"github.com/google/go-tpm/tpm2"
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 
-	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service/attestationtest"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
 // extendingTPM is a HostTPM whose sha256 PCRs extend as a TPM's do.
 type extendingTPM struct {
-	orchestration.HostTPM
+	container.HostTPM
 	mu   sync.Mutex
 	pcrs map[int][]byte
 	ak   *attestationtest.AttestationKey
@@ -83,7 +83,7 @@ func trustHost(t *testing.T, ctx context.Context, store AttestationStore, akRoot
 	}
 	digests := []attestationtest.PCRDigest{{Index: 7, Hash: crypto.SHA256, Value: make([]byte, sha256.Size)}}
 	for _, value := range launches {
-		digests = append(digests, attestationtest.PCRDigest{Index: uint32(orchestration.MeasurementPCRDefault), Hash: crypto.SHA256, Value: value})
+		digests = append(digests, attestationtest.PCRDigest{Index: uint32(container.MeasurementPCRDefault), Hash: crypto.SHA256, Value: value})
 	}
 	signerCert, signerKey, err := attestationtest.SignerUnder(rvCA)
 	if err != nil {
@@ -111,9 +111,9 @@ func (f *extendingTPM) ExtendPCR(pcr int, _ string, data []byte) error {
 }
 
 // startingRuntime is a ContainerRuntime that starts every container.
-type startingRuntime struct{ orchestration.ContainerRuntime }
+type startingRuntime struct{ container.ContainerRuntime }
 
-func (startingRuntime) Run(context.Context, *orchestration.ContainerSpec) (string, error) {
+func (startingRuntime) Run(context.Context, *container.ContainerSpec) (string, error) {
 	return "c1", nil
 }
 
@@ -141,33 +141,33 @@ func TestMeasuredLaunchRuntime_PersistsTheLog(t *testing.T) {
 	cfg := MeasuredLaunchConfig{
 		TPM:      tpm,
 		Runtime:  startingRuntime{},
-		Unsigned: orchestration.UnsignedImageGrants{"acme/dev": "TICKET-7"},
+		Unsigned: container.UnsignedImageGrants{"acme/dev": "TICKET-7"},
 		Node:     "node-a",
 	}
-	spec := &orchestration.ContainerSpec{
+	spec := &container.ContainerSpec{
 		Image:           "registry.example.com/team/app@" + imageTestDigest,
-		TrustLevel:      orchestration.TrustLevelMeasured,
+		TrustLevel:      container.TrustLevelMeasured,
 		TrustLabel:      "dev",
 		ReferenceValues: "golden",
 	}
 	// The launch register after the first launch and after the restarted
 	// one, each the measurement under the granted policy.
-	policy, err := orchestration.LaunchPolicyOf(spec)
+	policy, err := container.LaunchPolicyOf(spec)
 	if err != nil {
 		t.Fatal(err)
 	}
 	policy.AllowUnsigned = "TICKET-7"
-	granted, err := orchestration.LaunchMeasurementUnder(spec, policy)
+	granted, err := container.LaunchMeasurementUnder(spec, policy)
 	if err != nil {
 		t.Fatal(err)
 	}
 	scratch := &extendingTPM{}
 	var launches [][]byte
 	for range 2 {
-		if err := scratch.ExtendPCR(orchestration.MeasurementPCRDefault, "sha256", granted); err != nil {
+		if err := scratch.ExtendPCR(container.MeasurementPCRDefault, "sha256", granted); err != nil {
 			t.Fatal(err)
 		}
-		launches = append(launches, scratch.value(orchestration.MeasurementPCRDefault))
+		launches = append(launches, scratch.value(container.MeasurementPCRDefault))
 	}
 	trustHost(t, ctx, store, akRoot, launches)
 
@@ -190,7 +190,7 @@ func TestMeasuredLaunchRuntime_PersistsTheLog(t *testing.T) {
 	if len(stored) != 2 || stored[1].AllowUnsigned != "TICKET-7" {
 		t.Fatalf("stored log = %+v", stored)
 	}
-	if err := orchestration.VerifyMeasurementLog(stored); err != nil {
+	if err := container.VerifyMeasurementLog(stored); err != nil {
 		t.Fatalf("the stored log must verify after the round trip: %v", err)
 	}
 
@@ -227,31 +227,31 @@ func TestRuntimeContainerAttestor_AttestsALaunchWithConfiguration(t *testing.T) 
 	cfg := MeasuredLaunchConfig{
 		TPM:      &extendingTPM{ak: ak},
 		Runtime:  startingRuntime{},
-		Unsigned: orchestration.UnsignedImageGrants{"acme/dev": "TICKET-7"},
+		Unsigned: container.UnsignedImageGrants{"acme/dev": "TICKET-7"},
 		Node:     "node-a",
 	}
-	spec := &orchestration.ContainerSpec{
+	spec := &container.ContainerSpec{
 		Image:           "registry.example.com/team/app@" + imageTestDigest,
-		TrustLevel:      orchestration.TrustLevelMeasured,
+		TrustLevel:      container.TrustLevelMeasured,
 		TrustLabel:      "dev",
 		ReferenceValues: "golden",
 		Env:             map[string]string{"MODE": "prod"},
 		Command:         []string{"/app", "serve"},
 	}
-	policy, err := orchestration.LaunchPolicyOf(spec)
+	policy, err := container.LaunchPolicyOf(spec)
 	if err != nil {
 		t.Fatal(err)
 	}
 	policy.AllowUnsigned = "TICKET-7"
-	granted, err := orchestration.LaunchMeasurementUnder(spec, policy)
+	granted, err := container.LaunchMeasurementUnder(spec, policy)
 	if err != nil {
 		t.Fatal(err)
 	}
 	scratch := &extendingTPM{}
-	if err := scratch.ExtendPCR(orchestration.MeasurementPCRDefault, "sha256", granted); err != nil {
+	if err := scratch.ExtendPCR(container.MeasurementPCRDefault, "sha256", granted); err != nil {
 		t.Fatal(err)
 	}
-	trustHost(t, ctx, store, akRoot, [][]byte{scratch.value(orchestration.MeasurementPCRDefault)})
+	trustHost(t, ctx, store, akRoot, [][]byte{scratch.value(container.MeasurementPCRDefault)})
 
 	rt, err := NewMeasuredLaunchRuntime(store, cfg, quietLogger{})
 	if err != nil {
@@ -272,7 +272,7 @@ func TestRuntimeContainerAttestor_AttestsALaunchWithConfiguration(t *testing.T) 
 	if err != nil {
 		t.Fatalf("AttestContainer: %v", err)
 	}
-	want, err := orchestration.ContainerConfigDigest(spec)
+	want, err := container.ContainerConfigDigest(spec)
 	if err != nil {
 		t.Fatal(err)
 	}

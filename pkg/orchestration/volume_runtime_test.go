@@ -12,15 +12,17 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 )
 
 // launchRecorder is a ContainerRuntime that records the specs it is handed
 // and the containers it is asked to stop or remove.
 type launchRecorder struct {
-	ContainerRuntime // nil: only the methods below are used
+	container.ContainerRuntime // nil: only the methods below are used
 
 	mu        sync.Mutex
-	specs     []*ContainerSpec
+	specs     []*container.ContainerSpec
 	runErr    error
 	stopErr   error  // returned by Stop after recording
 	removeErr error  // returned by Remove after recording
@@ -29,7 +31,7 @@ type launchRecorder struct {
 	removed   []string
 }
 
-func (r *launchRecorder) Run(_ context.Context, spec *ContainerSpec) (string, error) {
+func (r *launchRecorder) Run(_ context.Context, spec *container.ContainerSpec) (string, error) {
 	if r.onRun != nil {
 		r.onRun()
 	}
@@ -42,7 +44,7 @@ func (r *launchRecorder) Run(_ context.Context, spec *ContainerSpec) (string, er
 	return "ctr-" + spec.Name, nil
 }
 
-func (r *launchRecorder) RunInteractive(_ context.Context, spec *ContainerSpec) (*InteractiveProcess, error) {
+func (r *launchRecorder) RunInteractive(_ context.Context, spec *container.ContainerSpec) (*container.InteractiveProcess, error) {
 	if r.onRun != nil {
 		r.onRun()
 	}
@@ -52,7 +54,7 @@ func (r *launchRecorder) RunInteractive(_ context.Context, spec *ContainerSpec) 
 	if r.runErr != nil {
 		return nil, r.runErr
 	}
-	return &InteractiveProcess{ContainerID: "ctr-" + spec.Name}, nil
+	return &container.InteractiveProcess{ContainerID: "ctr-" + spec.Name}, nil
 }
 
 func (r *launchRecorder) Stop(_ context.Context, id string) error {
@@ -86,12 +88,12 @@ func newTestVolumeRuntime(t *testing.T) (*VolumeRuntime, *launchRecorder, *fakeV
 	return vr, inner, prov, staging
 }
 
-func volumeSpec() *ContainerSpec {
-	return &ContainerSpec{
+func volumeSpec() *container.ContainerSpec {
+	return &container.ContainerSpec{
 		Name:   "svc",
 		Image:  "registry.example.com/svc:1",
-		Mounts: []ContainerMount{{Source: "/etc/svc", Target: "/etc/svc", ReadOnly: true}},
-		Volumes: []VolumeClaim{
+		Mounts: []container.ContainerMount{{Source: "/etc/svc", Target: "/etc/svc", ReadOnly: true}},
+		Volumes: []container.VolumeClaim{
 			{Name: "data", SizeBytes: 1 << 30, FSType: "ext4", Target: "/var/lib/svc"},
 			{Name: "logs", SizeBytes: 1 << 20, FSType: "xfs", Target: "/var/log/svc", ReadOnly: true},
 		},
@@ -137,10 +139,10 @@ func TestVolumeRuntimeAttachesBeforeRun(t *testing.T) {
 	if len(ran.Volumes) != 0 {
 		t.Errorf("inner spec still carries %d unresolved volumes", len(ran.Volumes))
 	}
-	want := []ContainerMount{
+	want := []container.ContainerMount{
 		{Source: "/etc/svc", Target: "/etc/svc", ReadOnly: true},
-		{Source: staging + "/data", Target: "/var/lib/svc", Type: MountTypeBind},
-		{Source: staging + "/logs", Target: "/var/log/svc", ReadOnly: true, Type: MountTypeBind},
+		{Source: staging + "/data", Target: "/var/lib/svc", Type: container.MountTypeBind},
+		{Source: staging + "/logs", Target: "/var/log/svc", ReadOnly: true, Type: container.MountTypeBind},
 	}
 	if !reflect.DeepEqual(ran.Mounts, want) {
 		t.Errorf("mounts = %+v\nwant %+v", ran.Mounts, want)
@@ -178,7 +180,7 @@ type idAndErrRuntime struct {
 	err error
 }
 
-func (r *idAndErrRuntime) Run(ctx context.Context, spec *ContainerSpec) (string, error) {
+func (r *idAndErrRuntime) Run(ctx context.Context, spec *container.ContainerSpec) (string, error) {
 	id, err := r.launchRecorder.Run(ctx, spec)
 	if err != nil {
 		return "", err
@@ -186,7 +188,7 @@ func (r *idAndErrRuntime) Run(ctx context.Context, spec *ContainerSpec) (string,
 	return id, r.err
 }
 
-func (r *idAndErrRuntime) RunInteractive(ctx context.Context, spec *ContainerSpec) (*InteractiveProcess, error) {
+func (r *idAndErrRuntime) RunInteractive(ctx context.Context, spec *container.ContainerSpec) (*container.InteractiveProcess, error) {
 	p, err := r.launchRecorder.RunInteractive(ctx, spec)
 	if err != nil {
 		return nil, err
@@ -194,7 +196,7 @@ func (r *idAndErrRuntime) RunInteractive(ctx context.Context, spec *ContainerSpe
 	if r.err != nil {
 		// As ExecContainerRuntime does when a post-launch check fails: no
 		// process, and the started container named only by the error.
-		return nil, &ContainerLaunchedError{ContainerID: p.ContainerID, Cause: r.err}
+		return nil, &container.ContainerLaunchedError{ContainerID: p.ContainerID, Cause: r.err}
 	}
 	return p, nil
 }
@@ -306,7 +308,7 @@ func TestVolumeRuntimeReleasesOnStopAndRemove(t *testing.T) {
 
 func TestVolumeRuntimePassesSpecsWithoutVolumes(t *testing.T) {
 	vr, inner, prov, _ := newTestVolumeRuntime(t)
-	spec := &ContainerSpec{Name: "plain", Image: "registry.example.com/p:1"}
+	spec := &container.ContainerSpec{Name: "plain", Image: "registry.example.com/p:1"}
 	if _, err := vr.Run(context.Background(), spec); err != nil {
 		t.Fatalf("Run: %v", err)
 	}
@@ -315,9 +317,9 @@ func TestVolumeRuntimePassesSpecsWithoutVolumes(t *testing.T) {
 	}
 }
 
-func rawSpec(class string) *ContainerSpec {
-	return &ContainerSpec{Name: "nbd", Image: "registry.example.com/nbd:1", PrivilegeClass: class,
-		Volumes: []VolumeClaim{
+func rawSpec(class string) *container.ContainerSpec {
+	return &container.ContainerSpec{Name: "nbd", Image: "registry.example.com/nbd:1", PrivilegeClass: class,
+		Volumes: []container.VolumeClaim{
 			{Name: "root", SizeBytes: 1 << 30, Target: "/dev/vol/root"},
 			{Name: "seed", SizeBytes: 1 << 20, Target: "/dev/vol/seed", ReadOnly: true},
 		}}
@@ -327,7 +329,7 @@ func rawSpec(class string) *ContainerSpec {
 // runtime sees it.
 func TestVolumeRuntimeRefusesRawClaimsOutsideBroker(t *testing.T) {
 	vr, inner, prov, _ := newTestVolumeRuntime(t)
-	if _, err := vr.Run(context.Background(), rawSpec("")); !errors.Is(err, ErrDevicePassthroughDenied) {
+	if _, err := vr.Run(context.Background(), rawSpec("")); !errors.Is(err, container.ErrDevicePassthroughDenied) {
 		t.Errorf("Run(raw, ordinary class) = %v, want ErrDevicePassthroughDenied", err)
 	}
 	if len(inner.specs) != 0 || len(prov.calls) != 0 {
@@ -339,7 +341,7 @@ func TestVolumeRuntimeRefusesRawClaimsOutsideBroker(t *testing.T) {
 // devices at their targets, and the resolved spec validates.
 func TestVolumeRuntimePassesRawClaimsToBroker(t *testing.T) {
 	vr, inner, prov, _ := newTestVolumeRuntime(t)
-	id, err := vr.Run(context.Background(), rawSpec(PrivilegeClassBroker))
+	id, err := vr.Run(context.Background(), rawSpec(container.PrivilegeClassBroker))
 	if err != nil {
 		t.Fatalf("Run: %v", err)
 	}
@@ -351,7 +353,7 @@ func TestVolumeRuntimePassesRawClaimsToBroker(t *testing.T) {
 		t.Fatalf("Attached = %d volumes, want 2", len(vols))
 	}
 	ran := inner.specs[0]
-	want := []ContainerDevice{
+	want := []container.ContainerDevice{
 		{HostPath: vols[0].DevicePath, ContainerPath: "/dev/vol/root", Permissions: "rw"},
 		{HostPath: vols[1].DevicePath, ContainerPath: "/dev/vol/seed", Permissions: "r"},
 	}
@@ -376,7 +378,7 @@ func TestContainerSpecValidateRefusesUnresolvedVolumes(t *testing.T) {
 	}
 }
 
-func wrapInVolumeRuntime(t *testing.T, inner ContainerRuntime) *VolumeRuntime {
+func wrapInVolumeRuntime(t *testing.T, inner container.ContainerRuntime) *VolumeRuntime {
 	t.Helper()
 	att, err := NewVolumeAttacher(newFakeVolumeProvider(), "node-1", t.TempDir())
 	if err != nil {
@@ -392,23 +394,23 @@ func wrapInVolumeRuntime(t *testing.T, inner ContainerRuntime) *VolumeRuntime {
 func TestRuntimeAsWalksTheWrapperChain(t *testing.T) {
 	inner := &pinningContainerRuntime{mockContainerRuntime: &mockContainerRuntime{available: true}}
 	vr := wrapInVolumeRuntime(t, inner)
-	if got, ok := RuntimeAs[pinVerifyingRuntime](vr); !ok || got != pinVerifyingRuntime(inner) {
+	if got, ok := container.RuntimeAs[pinVerifyingRuntime](vr); !ok || got != pinVerifyingRuntime(inner) {
 		t.Errorf("RuntimeAs[pinVerifyingRuntime] = %v, %v; want the inner runtime", got, ok)
 	}
-	if _, ok := RuntimeAs[ImageLister](vr); ok {
+	if _, ok := container.RuntimeAs[container.ImageLister](vr); ok {
 		t.Error("RuntimeAs[ImageLister] found a capability neither runtime has")
 	}
-	if got, ok := RuntimeAs[*VolumeRuntime](vr); !ok || got != vr {
+	if got, ok := container.RuntimeAs[*VolumeRuntime](vr); !ok || got != vr {
 		t.Errorf("RuntimeAs[*VolumeRuntime] = %v, %v; want the wrapper itself", got, ok)
 	}
-	if _, ok := RuntimeAs[ImageLister](nil); ok {
+	if _, ok := container.RuntimeAs[container.ImageLister](nil); ok {
 		t.Error("RuntimeAs over nil reported a capability")
 	}
 }
 
 func TestVolumeRuntimeKeepsTrustCapabilities(t *testing.T) {
 	pinning := wrapInVolumeRuntime(t, &pinningContainerRuntime{mockContainerRuntime: &mockContainerRuntime{available: true}})
-	if got := runtimeTrustCapabilities(pinning); got != (TrustCapabilities{DigestPinning: true}) {
+	if got := runtimeTrustCapabilities(pinning); got != (container.TrustCapabilities{DigestPinning: true}) {
 		t.Errorf("pinning runtime behind the wrapper: %+v, want digest pinning", got)
 	}
 	attesting := &attestingContainerRuntime{mockContainerRuntime: &mockContainerRuntime{available: true}}
@@ -427,8 +429,8 @@ func TestVolumeRuntimeReleasesAfterContainerAlreadyGone(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Run: %v", err)
 	}
-	inner.removeErr = &ContainerNotFoundError{ContainerID: id}
-	var notFound *ContainerNotFoundError
+	inner.removeErr = &container.ContainerNotFoundError{ContainerID: id}
+	var notFound *container.ContainerNotFoundError
 	if err := vr.Remove(ctx, id); !errors.As(err, &notFound) {
 		t.Errorf("Remove = %v, want the not-found error", err)
 	}
@@ -443,7 +445,7 @@ func TestVolumeRuntimeReleasesAfterContainerAlreadyGone(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RunInteractive: %v", err)
 	}
-	inner.stopErr = &ContainerNotFoundError{ContainerID: p.ContainerID}
+	inner.stopErr = &container.ContainerNotFoundError{ContainerID: p.ContainerID}
 	if err := vr.Stop(ctx, p.ContainerID); !errors.As(err, &notFound) {
 		t.Errorf("Stop = %v, want the not-found error", err)
 	}
@@ -461,7 +463,7 @@ func TestVolumeRuntimeReleasesAfterContainerAlreadyGone(t *testing.T) {
 		t.Fatalf("Run: %v", err)
 	}
 	busy := errors.New("busy")
-	inner.removeErr = &ContainerNotFoundError{ContainerID: id}
+	inner.removeErr = &container.ContainerNotFoundError{ContainerID: id}
 	prov.failOn["detach data"] = busy
 	err = vr.Remove(ctx, id)
 	if !errors.Is(err, busy) || errors.As(err, &notFound) {
@@ -595,11 +597,11 @@ func TestVolumeRuntimeRetriesPendingRollback(t *testing.T) {
 }
 
 // dataSpec is a second container claiming volumeSpec's "data" volume.
-func dataSpec(name string) *ContainerSpec {
-	return &ContainerSpec{
+func dataSpec(name string) *container.ContainerSpec {
+	return &container.ContainerSpec{
 		Name:    name,
 		Image:   "registry.example.com/other:1",
-		Volumes: []VolumeClaim{{Name: "data", SizeBytes: 1 << 30, FSType: "ext4", Target: "/data"}},
+		Volumes: []container.VolumeClaim{{Name: "data", SizeBytes: 1 << 30, FSType: "ext4", Target: "/data"}},
 	}
 }
 
@@ -808,7 +810,7 @@ func TestVolumeRuntimeRecoversAttachmentsAfterRestart(t *testing.T) {
 
 // restartAndAdopt closes vr and starts a new runtime on its attacher, then
 // adopts the recovered volumes.
-func restartAndAdopt(t *testing.T, vr *VolumeRuntime, inner ContainerRuntime) *VolumeRuntime {
+func restartAndAdopt(t *testing.T, vr *VolumeRuntime, inner container.ContainerRuntime) *VolumeRuntime {
 	t.Helper()
 	if err := vr.Close(); err != nil {
 		t.Fatalf("Close: %v", err)
@@ -831,7 +833,7 @@ func TestVolumeRuntimeAdoptsRecoveredVolumesByContainerName(t *testing.T) {
 		removeErr error
 	}{
 		{name: "removed"},
-		{name: "already gone", removeErr: &ContainerNotFoundError{ContainerID: "svc"}},
+		{name: "already gone", removeErr: &container.ContainerNotFoundError{ContainerID: "svc"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
@@ -860,7 +862,7 @@ func TestVolumeRuntimeAdoptsRecoveredVolumesByContainerName(t *testing.T) {
 			if tc.removeErr == nil && err != nil {
 				t.Fatalf("Remove: %v", err)
 			}
-			var notFound *ContainerNotFoundError
+			var notFound *container.ContainerNotFoundError
 			if tc.removeErr != nil && !errors.As(err, &notFound) {
 				t.Fatalf("Remove = %v, want the not-found error", err)
 			}
@@ -888,10 +890,10 @@ func TestVolumeRuntimeAdoptedContainersReleaseSeparately(t *testing.T) {
 	if _, err := vr.Run(ctx, dataSpec("a")); err != nil {
 		t.Fatalf("Run a: %v", err)
 	}
-	other := &ContainerSpec{
+	other := &container.ContainerSpec{
 		Name:    "b",
 		Image:   "registry.example.com/other:1",
-		Volumes: []VolumeClaim{{Name: "cache", SizeBytes: 1 << 20, FSType: "ext4", Target: "/cache"}},
+		Volumes: []container.VolumeClaim{{Name: "cache", SizeBytes: 1 << 20, FSType: "ext4", Target: "/cache"}},
 	}
 	if _, err := vr.Run(ctx, other); err != nil {
 		t.Fatalf("Run b: %v", err)
@@ -1233,7 +1235,7 @@ func TestVolumeRuntimeRefusesAVolumeAnotherRuntimeHolds(t *testing.T) {
 		t.Fatalf("attach data calls = %d, want %d (calls %v)", got, attaches, prov.calls)
 	}
 	other := dataSpec("b-other")
-	other.Volumes = []VolumeClaim{{Name: "other", SizeBytes: 1 << 30, FSType: "ext4", Target: "/data"}}
+	other.Volumes = []container.VolumeClaim{{Name: "other", SizeBytes: 1 << 30, FSType: "ext4", Target: "/data"}}
 	if _, err := b.Run(ctx, other); err != nil {
 		t.Fatalf("b.Run of another volume: %v", err)
 	}
@@ -1447,7 +1449,7 @@ func TestVolumeRuntimeRefusesAVolumeLaunchWithoutTheOwnerLabel(t *testing.T) {
 		t.Fatalf("Run without a label = %v, want ErrVolumeOwnerLabel", err)
 	}
 	foreign := dataSpec("a")
-	foreign.Labels = map[string]string{ContainerOwnerLabel: "/srv/other"}
+	foreign.Labels = map[string]string{container.ContainerOwnerLabel: "/srv/other"}
 	if _, err := vr.Run(ctx, foreign); !errors.Is(err, ErrVolumeOwnerLabel) {
 		t.Fatalf("Run with a foreign label = %v, want ErrVolumeOwnerLabel", err)
 	}
@@ -1458,11 +1460,11 @@ func TestVolumeRuntimeRefusesAVolumeLaunchWithoutTheOwnerLabel(t *testing.T) {
 		t.Fatalf("provider calls = %v, want none", prov.calls)
 	}
 	owned := dataSpec("a")
-	owned.Labels = map[string]string{ContainerOwnerLabel: "/srv/agent"}
+	owned.Labels = map[string]string{container.ContainerOwnerLabel: "/srv/agent"}
 	if _, err := vr.Run(ctx, owned); err != nil {
 		t.Fatalf("Run with the owner label: %v", err)
 	}
-	plain := &ContainerSpec{Name: "plain", Image: "registry.example.com/plain:1"}
+	plain := &container.ContainerSpec{Name: "plain", Image: "registry.example.com/plain:1"}
 	if _, err := vr.Run(ctx, plain); err != nil {
 		t.Fatalf("Run without volumes: %v", err)
 	}

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"strconv"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
 
@@ -114,7 +115,7 @@ func (c *forgeCredential) Deliver(exec sessionExecFunc, taskID, sessionID string
 	}
 	stdin := make([]byte, len(c.token))
 	copy(stdin, c.token)
-	result, err := exec(&orchestration.ExecSpec{
+	result, err := exec(&container.ExecSpec{
 		WorkDir: orchestration.WorkspaceCheckoutRoot,
 		Cmd:     []string{"sh", "-c", deliverForgeCredentialScript, "sh", orchestration.WorkspaceForgeCredentialFile},
 		Stdin:   stdin,
@@ -144,7 +145,7 @@ func (c *forgeCredential) Revoke(exec sessionExecFunc, sessionID string) error {
 	if c == nil {
 		return nil
 	}
-	result, err := exec(&orchestration.ExecSpec{
+	result, err := exec(&container.ExecSpec{
 		WorkDir: orchestration.WorkspaceCheckoutRoot,
 		Cmd:     []string{removeCommand, "-f", "--", orchestration.WorkspaceForgeCredentialFile},
 	})

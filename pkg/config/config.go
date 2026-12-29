@@ -839,13 +839,13 @@ type EmbeddedFleetNodeConfig struct {
 	SandboxCapAdd []string `mapstructure:"sandbox_cap_add"`
 
 	// SandboxPidsLimit bounds processes plus threads in a sandboxed container
-	// (--pids-limit). Zero takes orchestration.DefaultSandboxPidsLimit;
+	// (--pids-limit). Zero takes container.DefaultSandboxPidsLimit;
 	// negative is refused.
 	SandboxPidsLimit int64 `mapstructure:"sandbox_pids_limit"`
 
 	// SandboxUlimits overrides or adds a sandboxed container's resource
 	// limits, each in the runtime's own "name=soft[:hard]" form. The default
-	// is a memlock of orchestration.DefaultSandboxMemlockBytes (4 GiB, what
+	// is a memlock of container.DefaultSandboxMemlockBytes (4 GiB, what
 	// the CI runners give); an entry naming memlock replaces it. An unknown
 	// name, a negative value or a resource named twice is refused at startup.
 	SandboxUlimits []string `mapstructure:"sandbox_ulimits"`
@@ -1697,7 +1697,7 @@ type OrchestrationConfig struct {
 	// naming a WEAKER level is refused rather than honored. A tier the target
 	// host cannot prove is also refused, never silently downgraded: raising
 	// this beyond what the deployment's container runtime supports fails
-	// spawns closed. See orchestration.TrustPolicy / ResolveTrustLevel.
+	// spawns closed. See container.TrustPolicy / ResolveTrustLevel.
 	TrustPolicy string `mapstructure:"trust_policy"`
 
 	// AccountProviders defines, or overrides, the OAuth defaults applied to
@@ -1935,7 +1935,7 @@ func (c OrchestrationSandboxConfig) EffectiveGoCacheDir(dataDir string) string {
 }
 
 // OrchestrationTrustPolicies lists the accepted orchestration.trust_policy
-// values. It mirrors orchestration.ParseTrustPolicy, which is the authority;
+// values. It mirrors container.ParseTrustPolicy, which is the authority;
 // pkg/config cannot import pkg/orchestration (that package's tests import this
 // one), so the vocabulary is restated here for early config validation and the
 // two are kept in step by TestValidateOrchestration_TrustPolicy.

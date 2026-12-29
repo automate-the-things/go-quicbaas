@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"os"
 
+	"github.com/jeremyhahn/go-quicbaas/internal/containerruntime/attesting"
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
@@ -16,11 +18,11 @@ import (
 // NewMeasuredLaunchRuntime over the Verifier's own store.
 type MeasuredLaunchConfig struct {
 	// TPM records and extends each launch measurement. Required.
-	TPM orchestration.HostTPM
+	TPM container.HostTPM
 
 	// Runtime is the container runtime the launches run on. Nil selects
 	// the host's Docker or Podman (orchestration.NewExecContainerRuntime).
-	Runtime orchestration.ContainerRuntime
+	Runtime container.ContainerRuntime
 
 	// Provenance fetches the software-factory provenance referrers of an
 	// image. Nil refuses every signed launch for want of provenance.
@@ -32,7 +34,7 @@ type MeasuredLaunchConfig struct {
 
 	// Unsigned is the audited allow-unsigned policy. Nil is default deny:
 	// every unsigned image is refused.
-	Unsigned orchestration.UnsignedImagePolicy
+	Unsigned container.UnsignedImagePolicy
 
 	// ReferenceValues names the signed reference values a service's
 	// containers are appraised against when its release names none. Empty
@@ -45,7 +47,7 @@ type MeasuredLaunchConfig struct {
 
 	// LogStore persists the node measurement log. Nil selects the
 	// Verifier's go-qrdb store (NewMeasurementLogStore) under Node.
-	LogStore orchestration.MeasurementLogStore
+	LogStore container.MeasurementLogStore
 }
 
 // ErrMeasuredLaunchConfig is returned by NewMeasuredLaunchRuntime when the
@@ -61,7 +63,7 @@ var ErrMeasuredLaunchWithAttestor = stderrors.New("measured launch and a contain
 // the measured-launch runtime over store when WithMeasuredLaunch was set,
 // else the application's own attestor (or none), and the runtime it built
 // (nil without measured launch).
-func (b *serviceBuilder) resolveContainerAttestor(store AttestationStore, logger interfaces.Logger) (ContainerAttestor, *orchestration.TPMAttestingRuntime, error) {
+func (b *serviceBuilder) resolveContainerAttestor(store AttestationStore, logger interfaces.Logger) (ContainerAttestor, *attesting.TPMAttestingRuntime, error) {
 	if b.measuredLaunch == nil {
 		return b.containerAttestor, nil, nil
 	}
@@ -82,12 +84,12 @@ func (b *serviceBuilder) resolveContainerAttestor(store AttestationStore, logger
 type MeasuredLaunchRuntimeProvider interface {
 	// MeasuredLaunchRuntime returns the runtime, or nil without
 	// WithMeasuredLaunch.
-	MeasuredLaunchRuntime() *orchestration.TPMAttestingRuntime
+	MeasuredLaunchRuntime() *attesting.TPMAttestingRuntime
 }
 
 // MeasuredLaunchRuntime returns the measured-launch runtime this service
 // attests containers through, or nil when WithMeasuredLaunch was not set.
-func (s *quicBaaS) MeasuredLaunchRuntime() *orchestration.TPMAttestingRuntime {
+func (s *quicBaaS) MeasuredLaunchRuntime() *attesting.TPMAttestingRuntime {
 	return s.measuredLaunchRuntime
 }
 
@@ -100,9 +102,9 @@ func (s *quicBaaS) MeasuredLaunchRuntime() *orchestration.TPMAttestingRuntime {
 // (NewClusterManifests), or when cfg.Unsigned grants an audited exception.
 // The runtime's trust floor is TrustLevelMeasured: every launch through it
 // must ask for the measured tier, and a spec asking for a lower tier (or
-// TrustLevelDefault) is refused with orchestration.LaunchTrustFloorError
+// TrustLevelDefault) is refused with container.LaunchTrustFloorError
 // instead of running unmeasured.
-func NewMeasuredLaunchRuntime(store AttestationStore, cfg MeasuredLaunchConfig, logger interfaces.Logger, opts ...AttestationOption) (*orchestration.TPMAttestingRuntime, error) {
+func NewMeasuredLaunchRuntime(store AttestationStore, cfg MeasuredLaunchConfig, logger interfaces.Logger, opts ...AttestationOption) (*attesting.TPMAttestingRuntime, error) {
 	if store == nil || cfg.TPM == nil || logger == nil {
 		return nil, ErrMeasuredLaunchConfig
 	}
@@ -126,20 +128,20 @@ func NewMeasuredLaunchRuntime(store AttestationStore, cfg MeasuredLaunchConfig, 
 	if err != nil {
 		return nil, err
 	}
-	runtimeOpts := []orchestration.TPMAttestingOption{
-		orchestration.WithImageVerifier(images),
-		orchestration.WithClusterManifest(manifests),
-		orchestration.WithMinimumTrustLevel(orchestration.TrustLevelMeasured),
+	runtimeOpts := []attesting.TPMAttestingOption{
+		attesting.WithImageVerifier(images),
+		attesting.WithClusterManifest(manifests),
+		attesting.WithMinimumTrustLevel(container.TrustLevelMeasured),
 	}
 	if cfg.Provenance != nil {
 		prov, err := NewProvenanceVerifier(store, cfg.Provenance, cfg.Builders, opts...)
 		if err != nil {
 			return nil, err
 		}
-		runtimeOpts = append(runtimeOpts, orchestration.WithProvenanceVerifier(prov))
+		runtimeOpts = append(runtimeOpts, attesting.WithProvenanceVerifier(prov))
 	}
 	if cfg.Unsigned != nil {
-		runtimeOpts = append(runtimeOpts, orchestration.WithUnsignedImagePolicy(cfg.Unsigned))
+		runtimeOpts = append(runtimeOpts, attesting.WithUnsignedImagePolicy(cfg.Unsigned))
 	}
 	logStore := cfg.LogStore
 	if logStore == nil {
@@ -153,6 +155,6 @@ func NewMeasuredLaunchRuntime(store AttestationStore, cfg MeasuredLaunchConfig, 
 			return nil, err
 		}
 	}
-	runtimeOpts = append(runtimeOpts, orchestration.WithMeasurementLogStore(logStore))
-	return orchestration.NewTPMAttestingRuntime(base, cfg.TPM, appraiser, logger, runtimeOpts...)
+	runtimeOpts = append(runtimeOpts, attesting.WithMeasurementLogStore(logStore))
+	return attesting.NewTPMAttestingRuntime(base, cfg.TPM, appraiser, logger, runtimeOpts...)
 }

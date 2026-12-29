@@ -16,6 +16,8 @@ package orchestration
 import (
 	"os"
 	"path/filepath"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 )
 
 // =============================================================================
@@ -95,7 +97,7 @@ func (c GoBuildCache) Validate(policy *MountPolicy) error {
 // Apply mounts tenantID's caches into spec and points the Go toolchain at them
 // through env, creating the host directories on first use. env is the spawn's
 // environment map, which spec.Env shares.
-func (c GoBuildCache) Apply(spec *ContainerSpec, env map[string]string, tenantID string) error {
+func (c GoBuildCache) Apply(spec *container.ContainerSpec, env map[string]string, tenantID string) error {
 	if !c.Enabled() {
 		return nil
 	}
@@ -115,8 +117,8 @@ func (c GoBuildCache) Apply(spec *ContainerSpec, env map[string]string, tenantID
 		if err := os.MkdirAll(source, 0o700); err != nil {
 			return &GoBuildCacheError{Root: c.Root, Reason: "cannot create " + source, Cause: err}
 		}
-		spec.Mounts = append(spec.Mounts, ContainerMount{
-			Type:   MountTypeBind,
+		spec.Mounts = append(spec.Mounts, container.ContainerMount{
+			Type:   container.MountTypeBind,
 			Source: source,
 			Target: cache.target,
 		})

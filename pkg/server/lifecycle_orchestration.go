@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/kvstore"
@@ -218,7 +219,7 @@ func (s *Server) startOrchestration() error {
 	wirer, ok := agentSvc.(interface {
 		SetTaskStore(store orchestration.TaskStore)
 		SetTenantGuard(guard *orchestration.TenantGuard)
-		SetContainerRuntime(runtime orchestration.ContainerRuntime)
+		SetContainerRuntime(runtime container.ContainerRuntime)
 		SetFleetRegistry(registry fleetregistry.FleetRegistry)
 		SetLeadAgent(config *orchestration.LeadAgentConfig)
 		SetLeadSessionID(id string)
@@ -230,7 +231,7 @@ func (s *Server) startOrchestration() error {
 		SetProjectStore(store orchestration.ProjectStore)
 		SetMountPolicy(policy *orchestration.MountPolicy)
 		SetWorkspaceProvisioner(p orchestration.WorkspaceProvisioner)
-		SetTrustPolicy(policy orchestration.TrustPolicy)
+		SetTrustPolicy(policy container.TrustPolicy)
 		SetTranscriptReplayBudget(budget int)
 		SetCostTracker(tracker orchestration.CostTracker)
 		SetConsumptionLedger(ledger orchestration.ConsumptionLedger)
@@ -338,7 +339,7 @@ func (s *Server) startOrchestration() error {
 		// spawn resolves TrustLevelDefault against. An unparsable value is
 		// FATAL rather than a warning — falling back would install the
 		// weakest policy under an operator who asked for the strictest.
-		trustPolicy, trustErr := orchestration.ParseTrustPolicy(s.config.Orchestration.TrustPolicy)
+		trustPolicy, trustErr := container.ParseTrustPolicy(s.config.Orchestration.TrustPolicy)
 		if trustErr != nil {
 			return trustErr
 		}

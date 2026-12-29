@@ -24,6 +24,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
@@ -92,7 +93,7 @@ func TestListLeftovers_NamesOnlyWhatThisProcessDidNotCreate(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, leftovers, 1)
 	assert.Equal(t, id, leftovers[0].ID)
-	assert.Equal(t, "daemon-a", leftovers[0].Labels[orchestration.ContainerOwnerLabel])
+	assert.Equal(t, "daemon-a", leftovers[0].Labels[container.ContainerOwnerLabel])
 }
 
 // A bundle whose create never wrote its record holds nothing that runs and
@@ -165,7 +166,7 @@ func TestSweepOwned_ReportsAnEnumerationItCouldNotMake(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(bundle, containerRecordFile), []byte("{"), 0600))
 
 	_, err := jr.SweepOwned(t.Context(), "daemon-a")
-	var swept *orchestration.ContainerSweepError
+	var swept *container.ContainerSweepError
 	require.ErrorAs(t, err, &swept)
 	assert.Empty(t, swept.ContainerID, "an enumeration failure named a container")
 }
@@ -180,7 +181,7 @@ func TestSweepOwned_ReportsALeftoverItCouldNotReclaim(t *testing.T) {
 	engine.reclaimErr = errors.New("still running after SIGKILL")
 
 	_, err := after.SweepOwned(t.Context(), "daemon-a")
-	var swept *orchestration.ContainerSweepError
+	var swept *container.ContainerSweepError
 	require.ErrorAs(t, err, &swept)
 	assert.Equal(t, mine, swept.ContainerID)
 	assert.True(t, bundleExists(t, after, mine), "a leftover that was not reclaimed lost its record")
@@ -200,14 +201,14 @@ func TestReclaimLeftover_RefusesAPathOrAContainerOfItsOwn(t *testing.T) {
 // runSession runs a container for session, owned by owner, and returns its ID.
 func runSession(t *testing.T, jr *JobRuntime, owner, session string) string {
 	t.Helper()
-	id, err := jr.Run(t.Context(), &orchestration.ContainerSpec{
+	id, err := jr.Run(t.Context(), &container.ContainerSpec{
 		Network: "none",
 		Image:   "alpine:latest",
 		Labels: map[string]string{
-			orchestration.ContainerOwnerLabel:   owner,
-			orchestration.ContainerSessionLabel: session,
-			orchestration.ContainerJobLabel:     "job-" + session,
-			orchestration.ContainerTenantLabel:  "tenant-a",
+			container.ContainerOwnerLabel:   owner,
+			container.ContainerSessionLabel: session,
+			container.ContainerJobLabel:     "job-" + session,
+			container.ContainerTenantLabel:  "tenant-a",
 		},
 	})
 	require.NoError(t, err)
@@ -224,7 +225,7 @@ func TestJobRuntime_ListOwned(t *testing.T) {
 	owned, err := after.ListOwned(t.Context(), " agent-a ")
 	require.NoError(t, err)
 	require.Len(t, owned, 2)
-	byID := map[string]orchestration.OwnedContainer{}
+	byID := map[string]container.OwnedContainer{}
 	for _, c := range owned {
 		assert.False(t, c.CreatedAt.IsZero(), "container %s has no creation time", c.ID)
 		byID[c.ID] = c
@@ -247,7 +248,7 @@ func TestJobRuntime_ServesTheContainerReaper(t *testing.T) {
 	unheld := runSession(t, after, "agent-a", "s-gone")
 	held := runSession(t, after, "agent-a", "s-live")
 
-	var lister orchestration.OwnedContainerLister = after
+	var lister container.OwnedContainerLister = after
 	reaper, err := orchestration.NewContainerReaper(orchestration.ContainerReaperConfig{
 		Runtime: lister,
 		Owner:   "agent-a",
@@ -270,7 +271,7 @@ func TestJobRuntime_ServesTheContainerReaper(t *testing.T) {
 	again, err := reaper.Reap(t.Context())
 	require.NoError(t, err)
 	assert.Empty(t, again.Removed)
-	var notFound *orchestration.ContainerNotFoundError
+	var notFound *container.ContainerNotFoundError
 	require.ErrorAs(t, after.Remove(t.Context(), leftover), &notFound)
 }
 

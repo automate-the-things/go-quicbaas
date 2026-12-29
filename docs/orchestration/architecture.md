@@ -117,7 +117,10 @@ pkg/orchestration/
     health.go                  AgentHealthMonitor
 
     sandbox_*.go, mount_policy.go          Sandbox axis
-    trust_policy.go, container_*.go        Trust axis, runtime, attestation
+    container_*.go                         Docker/Podman runtime, reaper
+
+pkg/container/                 The container contract: runtime, spec, trust axis, errors, measurement log
+internal/containerruntime/     The in-process runtime; attesting/ adds host attestation and measured launch
 
 pkg/api/mcp/                   MCP tools (orchestrator, fleet, cache, RAG, account, project)
 sdk/go/client/orchestrator/    Go SDK client
@@ -1435,8 +1438,9 @@ axis; see [Sandbox Policy](../agent-fleet/engineering.md#policy) for the
 other one, and the [orthogonal sandbox axis](#the-orthogonal-sandbox-axis)
 section below for how they interact.
 
-Source: `pkg/orchestration/trust_policy.go`, `container_trust.go`,
-`container_attestation.go`, `container_runtime_digest.go`.
+Source: `pkg/container/trust_policy.go`, `image_trust.go`, `attestation.go`;
+`internal/containerruntime/attesting/runtime.go`;
+`pkg/orchestration/container_runtime_digest.go`.
 
 ### Trust Levels
 
@@ -1602,7 +1606,7 @@ primitive.
 `HostTPM` is the narrow capability the attesting runtime needs — `Quote`,
 `ReadPCRs`, `ExtendPCR`, `IAKCertificate` and `IAKAttributes`. go-xkms
 `*tpm2.TPM2` satisfies it as-is, which a compile-time assertion in
-`container_attestation.go` keeps true; `IAKCertificate` returns the
+`internal/containerruntime/attesting/runtime.go` keeps true; `IAKCertificate` returns the
 certificate of the attestation key that signs the quote, which the Verifier
 needs to check the signature, and `IAKAttributes` names the PCR bank that
 key quotes, so the runtime asks only for reference registers in that bank.
@@ -1869,9 +1873,9 @@ that belongs in QuicBaaS.
 
 Two seams exist for it to fill:
 
-- **`AttestingContainerRuntime`** (`pkg/orchestration/container_attestation.go`),
+- **`AttestingContainerRuntime`** (`pkg/container/attestation.go`),
   re-exported for SDK-bound consumers as `sdk/go/orchestration`. That package is
-  pure type aliases with no behavior, so a value produced by `pkg/orchestration`
+  pure type aliases with no behavior, so a value produced by `pkg/container`
   is the same value there and `errors.Is`, `errors.As` and type assertions work
   across the boundary unchanged. Its completeness contract is closure, not
   totality:
@@ -2132,7 +2136,7 @@ Container isolation has a second dimension: a container run with
 `--network host` joins the host's own network namespace and can dial every
 loopback-bound service on it, so a "sandboxed" agent is only half sandboxed.
 Sandboxed sessions therefore default to an isolated namespace with egress
-(`bridge` -- see `orchestration.SandboxNetwork`), and host networking is
+(`bridge` -- see `container.SandboxNetwork`), and host networking is
 reachable only as an explicit operator decision
 (`ACPBackendConfig.SandboxNetwork`).
 

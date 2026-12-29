@@ -38,6 +38,7 @@ import (
 	"google.golang.org/grpc/test/bufconn"
 
 	"github.com/jeremyhahn/go-quicbaas/api/proto"
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
@@ -208,7 +209,7 @@ func (h *relayHarness) signingSpawn() *orchestration.SpawnRequest {
 	return &orchestration.SpawnRequest{
 		ProjectID: "proj-relay",
 		Env:       map[string]string{orchestration.WorkspaceSigningAgentEnv: orchestration.WorkspaceSigningAgentSocket},
-		ExtraMounts: []orchestration.ContainerMount{{
+		ExtraMounts: []container.ContainerMount{{
 			Source: h.daemonAgent.SockPath, Target: orchestration.WorkspaceSigningAgentSocket, ReadOnly: true,
 		}},
 	}

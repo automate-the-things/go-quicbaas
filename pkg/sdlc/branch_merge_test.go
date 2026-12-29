@@ -19,7 +19,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 )
 
 // =============================================================================
@@ -34,15 +34,15 @@ import (
 // scriptedGit answers git commands by their subcommand line, configuration
 // stripped. A command with no script succeeds with no output.
 type scriptedGit struct {
-	answers map[string]*orchestration.ExecResult
+	answers map[string]*container.ExecResult
 	ran     [][]string
 
 	// specs are the commands exactly as they were run, configuration and
 	// environment included.
-	specs []*orchestration.ExecSpec
+	specs []*container.ExecSpec
 }
 
-func (g *scriptedGit) exec(spec *orchestration.ExecSpec) (*orchestration.ExecResult, error) {
+func (g *scriptedGit) exec(spec *container.ExecSpec) (*container.ExecResult, error) {
 	_, args := splitGitConfig(spec.Cmd[1:])
 	g.ran = append(g.ran, args)
 	g.specs = append(g.specs, spec)
@@ -55,9 +55,9 @@ func (g *scriptedGit) exec(spec *orchestration.ExecSpec) (*orchestration.ExecRes
 	// the scripted trailer log for the same range (0 when that log is not
 	// scripted). A test that models a log cut short scripts the count itself.
 	if len(args) == 3 && args[0] == "rev-list" && args[1] == "--count" {
-		return &orchestration.ExecResult{Stdout: itoa(g.loggedCommits(args[2])) + "\n"}, nil
+		return &container.ExecResult{Stdout: itoa(g.loggedCommits(args[2])) + "\n"}, nil
 	}
-	return &orchestration.ExecResult{}, nil
+	return &container.ExecResult{}, nil
 }
 
 // loggedCommits is how many complete records the scripted trailer log for
@@ -102,7 +102,7 @@ func newScriptedBuilder(git *scriptedGit) *branchMerger {
 var buildSource = mergeSource{PullRequest: 101, Title: "Fix the widget", Branch: "issue/1-widget", HeadSHA: "abc123"}
 
 func TestBranchMerge_AChangeIsMergedAtItsApprovedHead(t *testing.T) {
-	git := &scriptedGit{answers: map[string]*orchestration.ExecResult{
+	git := &scriptedGit{answers: map[string]*container.ExecResult{
 		"rev-parse FETCH_HEAD": {Stdout: "abc123\n"},
 		"rev-parse HEAD":       {Stdout: "merged1\n"},
 	}}
@@ -135,7 +135,7 @@ func TestBranchMerge_AChangeIsMergedAtItsApprovedHead(t *testing.T) {
 }
 
 func TestBranchMerge_ABranchThatMovedIsEjectedNotMerged(t *testing.T) {
-	git := &scriptedGit{answers: map[string]*orchestration.ExecResult{
+	git := &scriptedGit{answers: map[string]*container.ExecResult{
 		"rev-parse FETCH_HEAD": {Stdout: "def456\n"},
 	}}
 	_, refusal, err := newScriptedBuilder(git).Merge(buildSource)
@@ -151,7 +151,7 @@ func TestBranchMerge_ABranchThatMovedIsEjectedNotMerged(t *testing.T) {
 }
 
 func TestBranchMerge_AConflictIsAbortedAndNamed(t *testing.T) {
-	git := &scriptedGit{answers: map[string]*orchestration.ExecResult{
+	git := &scriptedGit{answers: map[string]*container.ExecResult{
 		"rev-parse FETCH_HEAD": {Stdout: "abc123\n"},
 		"merge --no-ff --no-edit -m Merge #101: Fix the widget abc123": {ExitCode: 1, Stdout: "CONFLICT (content)"},
 		"diff --name-only --diff-filter=U":                             {Stdout: "pkg/widget.go\ndocs/widget.md\n"},
@@ -173,7 +173,7 @@ func TestBranchMerge_AConflictIsAbortedAndNamed(t *testing.T) {
 // that is not a conflict is not blamed on the change: with nothing to abort,
 // the abort fails and the build reports it.
 func TestBranchMerge_AMergeThatFailsForAnotherReasonIsAnError(t *testing.T) {
-	git := &scriptedGit{answers: map[string]*orchestration.ExecResult{
+	git := &scriptedGit{answers: map[string]*container.ExecResult{
 		"rev-parse FETCH_HEAD": {Stdout: "abc123\n"},
 		"merge --no-ff --no-edit -m Merge #101: Fix the widget abc123": {ExitCode: 128, Stderr: "error: gpg failed to sign the data"},
 		"merge --abort": {ExitCode: 128, Stderr: "fatal: There is no merge to abort"},
@@ -185,7 +185,7 @@ func TestBranchMerge_AMergeThatFailsForAnotherReasonIsAnError(t *testing.T) {
 }
 
 func TestBranchMerge_AFailedFetchIsAnError(t *testing.T) {
-	git := &scriptedGit{answers: map[string]*orchestration.ExecResult{
+	git := &scriptedGit{answers: map[string]*container.ExecResult{
 		"fetch origin refs/heads/issue/1-widget": {ExitCode: 128, Stderr: "fatal: unable to access"},
 	}}
 	if _, _, err := newScriptedBuilder(git).Merge(buildSource); err == nil {
@@ -197,7 +197,7 @@ func TestBranchMerge_AFailedFetchIsAnError(t *testing.T) {
 // branch is published by a plain push of the branch merged into, never a
 // force-push, and no train/ or queue/ branch is made.
 func TestBranchMerge_PushIsAPlainPushOfTheTarget(t *testing.T) {
-	git := &scriptedGit{answers: map[string]*orchestration.ExecResult{
+	git := &scriptedGit{answers: map[string]*container.ExecResult{
 		"rev-parse refs/heads/issue/2362-epic": {Stdout: "merged2\n"},
 	}}
 	builder := newScriptedBuilder(git)
@@ -234,7 +234,7 @@ func TestBranchMerge_PushRefusedByAdmissionPushesNothing(t *testing.T) {
 }
 
 func TestBranchMerge_BaseIsTheCheckoutsHead(t *testing.T) {
-	git := &scriptedGit{answers: map[string]*orchestration.ExecResult{"rev-parse HEAD": {Stdout: "base9\n"}}}
+	git := &scriptedGit{answers: map[string]*container.ExecResult{"rev-parse HEAD": {Stdout: "base9\n"}}}
 	base, err := newScriptedBuilder(git).Base()
 	if err != nil || base != "base9" {
 		t.Fatalf("Base = %q %v", base, err)

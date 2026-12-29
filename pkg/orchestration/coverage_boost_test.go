@@ -26,13 +26,14 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/test/bufconn"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	proto "github.com/jeremyhahn/go-quicbaas/api/proto"
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 )
 
 // =============================================================================
@@ -1426,7 +1427,7 @@ func TestExecContainerRuntime_EmptyInput(t *testing.T) {
 		{
 			name: "Run",
 			call: func(ctx context.Context, rt *ExecContainerRuntime) error {
-				_, err := rt.Run(ctx, &ContainerSpec{Image: ""})
+				_, err := rt.Run(ctx, &container.ContainerSpec{Image: ""})
 				return err
 			},
 		},
@@ -2824,7 +2825,7 @@ func TestExecContainerRuntime_Run_CommandFails(t *testing.T) {
 	t.Parallel()
 
 	rt := newFalseBinaryRuntime(t)
-	spec := &ContainerSpec{
+	spec := &container.ContainerSpec{
 		Image: "my-image:latest",
 	}
 	_, err := rt.Run(context.Background(), spec)
@@ -3192,7 +3193,7 @@ func TestNewExecContainerRuntimeWithCommand_InvalidBinary(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected error for non-existent binary")
 	}
-	var notAvailErr *ContainerRuntimeNotAvailableError
+	var notAvailErr *container.ContainerRuntimeNotAvailableError
 	if !errors.As(err, &notAvailErr) {
 		t.Errorf("expected ContainerRuntimeNotAvailableError, got %T: %v", err, err)
 	}

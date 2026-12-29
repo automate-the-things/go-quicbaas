@@ -18,6 +18,8 @@ import (
 	"errors"
 	"strings"
 	"testing"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 )
 
 // fakeInspect builds an inspectFunc that answers from a table keyed on the
@@ -105,7 +107,7 @@ func TestExecContainerRuntime_ResolveImageDigest(t *testing.T) {
 		if err == nil {
 			t.Fatal("expected an error for an image with no repository digest")
 		}
-		if !errors.Is(err, ErrImageDigestUnresolved) {
+		if !errors.Is(err, container.ErrImageDigestUnresolved) {
 			t.Fatalf("error %v does not wrap ErrImageDigestUnresolved", err)
 		}
 	})
@@ -116,7 +118,7 @@ func TestExecContainerRuntime_ResolveImageDigest(t *testing.T) {
 		if err == nil {
 			t.Fatal("expected an error when inspect fails")
 		}
-		if !errors.Is(err, ErrImageDigestUnresolved) {
+		if !errors.Is(err, container.ErrImageDigestUnresolved) {
 			t.Fatalf("error %v does not wrap ErrImageDigestUnresolved", err)
 		}
 	})
@@ -140,7 +142,7 @@ func TestExecContainerRuntime_VerifyPinnedImage(t *testing.T) {
 			"inspect --format {{.Image}} container-1":     imageID,
 		})
 
-		spec := &ContainerSpec{Image: pinnedRef, TrustLevel: TrustLevelPinned}
+		spec := &container.ContainerSpec{Image: pinnedRef, TrustLevel: container.TrustLevelPinned}
 		if err := rt.VerifyPinnedImage(t.Context(), spec, "container-1"); err != nil {
 			t.Fatalf("VerifyPinnedImage: %v", err)
 		}
@@ -152,15 +154,15 @@ func TestExecContainerRuntime_VerifyPinnedImage(t *testing.T) {
 			"inspect --format {{.Image}} container-1":     substitutedID,
 		})
 
-		spec := &ContainerSpec{Image: pinnedRef, TrustLevel: TrustLevelPinned}
+		spec := &container.ContainerSpec{Image: pinnedRef, TrustLevel: container.TrustLevelPinned}
 		err := rt.VerifyPinnedImage(t.Context(), spec, "container-1")
 		if err == nil {
 			t.Fatal("expected a digest mismatch to be rejected")
 		}
-		if !errors.Is(err, ErrImageDigestMismatch) {
+		if !errors.Is(err, container.ErrImageDigestMismatch) {
 			t.Fatalf("error %v does not wrap ErrImageDigestMismatch", err)
 		}
-		var mismatch *ContainerImageDigestMismatchError
+		var mismatch *container.ContainerImageDigestMismatchError
 		if !errors.As(err, &mismatch) {
 			t.Fatalf("expected *ContainerImageDigestMismatchError, got %T", err)
 		}
@@ -172,7 +174,7 @@ func TestExecContainerRuntime_VerifyPinnedImage(t *testing.T) {
 	t.Run("UnpinnedSpecIsSkipped", func(t *testing.T) {
 		// An empty table proves no inspect happened.
 		rt := newPinTestRuntime(t, map[string]string{})
-		spec := &ContainerSpec{Image: "alpine:3.20"}
+		spec := &container.ContainerSpec{Image: "alpine:3.20"}
 		if err := rt.VerifyPinnedImage(t.Context(), spec, "container-1"); err != nil {
 			t.Fatalf("unpinned spec must skip verification, got %v", err)
 		}
@@ -180,7 +182,7 @@ func TestExecContainerRuntime_VerifyPinnedImage(t *testing.T) {
 
 	t.Run("EmptyContainerIDIsSkipped", func(t *testing.T) {
 		rt := newPinTestRuntime(t, map[string]string{})
-		spec := &ContainerSpec{Image: pinnedRef, TrustLevel: TrustLevelPinned}
+		spec := &container.ContainerSpec{Image: pinnedRef, TrustLevel: container.TrustLevelPinned}
 		if err := rt.VerifyPinnedImage(t.Context(), spec, ""); err != nil {
 			t.Fatalf("empty container id must skip verification, got %v", err)
 		}
@@ -199,12 +201,12 @@ func TestExecContainerRuntime_VerifyPinnedImage(t *testing.T) {
 		rt := newPinTestRuntime(t, map[string]string{
 			"inspect --format {{.Image}} container-1": imageID,
 		})
-		spec := &ContainerSpec{Image: pinnedRef, TrustLevel: TrustLevelPinned}
+		spec := &container.ContainerSpec{Image: pinnedRef, TrustLevel: container.TrustLevelPinned}
 		err := rt.VerifyPinnedImage(t.Context(), spec, "container-1")
 		if err == nil {
 			t.Fatal("expected an error when the pinned reference cannot be resolved")
 		}
-		if !errors.Is(err, ErrImageDigestUnresolved) {
+		if !errors.Is(err, container.ErrImageDigestUnresolved) {
 			t.Fatalf("error %v does not wrap ErrImageDigestUnresolved", err)
 		}
 	})
@@ -216,7 +218,7 @@ func TestExecContainerRuntime_VerifyPinnedImage(t *testing.T) {
 		rt := newPinTestRuntime(t, map[string]string{
 			"image inspect --format {{.Id}} " + pinnedRef: imageID,
 		})
-		spec := &ContainerSpec{Image: pinnedRef, TrustLevel: TrustLevelPinned}
+		spec := &container.ContainerSpec{Image: pinnedRef, TrustLevel: container.TrustLevelPinned}
 		if err := rt.VerifyPinnedImage(t.Context(), spec, "not-created-yet"); err != nil {
 			t.Fatalf("an uninspectable container must not fail the pin check, got %v", err)
 		}
@@ -230,11 +232,11 @@ func TestExecContainerRuntime_RunArgsUsePinnedReference(t *testing.T) {
 	rt := &ExecContainerRuntime{command: RuntimeDocker, logger: newContainerTestLogger(t)}
 
 	t.Run("PinnedSpec", func(t *testing.T) {
-		spec := &ContainerSpec{
+		spec := &container.ContainerSpec{
 			Name:        "agent",
 			Image:       "alpine:3.20",
 			ImageDigest: testDigest,
-			TrustLevel:  TrustLevelPinned,
+			TrustLevel:  container.TrustLevelPinned,
 		}
 		args := strings.Join(rt.buildRunArgs(spec, ""), " ")
 		want := "alpine:3.20@" + testDigest
@@ -244,10 +246,10 @@ func TestExecContainerRuntime_RunArgsUsePinnedReference(t *testing.T) {
 	})
 
 	t.Run("InteractivePinnedSpec", func(t *testing.T) {
-		spec := &ContainerSpec{
+		spec := &container.ContainerSpec{
 			Image:       "alpine:3.20",
 			ImageDigest: testDigest,
-			TrustLevel:  TrustLevelPinned,
+			TrustLevel:  container.TrustLevelPinned,
 		}
 		args := strings.Join(rt.buildInteractiveRunArgs(spec, "agent", ""), " ")
 		want := "alpine:3.20@" + testDigest
@@ -257,7 +259,7 @@ func TestExecContainerRuntime_RunArgsUsePinnedReference(t *testing.T) {
 	})
 
 	t.Run("UnpinnedSpecUnchanged", func(t *testing.T) {
-		spec := &ContainerSpec{Name: "agent", Image: "alpine:3.20"}
+		spec := &container.ContainerSpec{Name: "agent", Image: "alpine:3.20"}
 		args := strings.Join(rt.buildRunArgs(spec, ""), " ")
 		if strings.Contains(args, "@sha256:") {
 			t.Fatalf("unpinned run args must not gain a digest: %q", args)
@@ -274,12 +276,12 @@ func TestExecContainerRuntime_RunArgsUsePinnedReference(t *testing.T) {
 func TestExecContainerRuntime_RunRejectsUnpinnedAtPinnedLevel(t *testing.T) {
 	rt := &ExecContainerRuntime{command: "/nonexistent-runtime", logger: newContainerTestLogger(t)}
 
-	spec := &ContainerSpec{Image: "alpine:3.20", TrustLevel: TrustLevelPinned}
+	spec := &container.ContainerSpec{Image: "alpine:3.20", TrustLevel: container.TrustLevelPinned}
 
-	if _, err := rt.Run(t.Context(), spec); !errors.Is(err, ErrImageNotPinned) {
+	if _, err := rt.Run(t.Context(), spec); !errors.Is(err, container.ErrImageNotPinned) {
 		t.Fatalf("Run error %v does not wrap ErrImageNotPinned", err)
 	}
-	if _, err := rt.RunInteractive(t.Context(), spec); !errors.Is(err, ErrImageNotPinned) {
+	if _, err := rt.RunInteractive(t.Context(), spec); !errors.Is(err, container.ErrImageNotPinned) {
 		t.Fatalf("RunInteractive error %v does not wrap ErrImageNotPinned", err)
 	}
 }

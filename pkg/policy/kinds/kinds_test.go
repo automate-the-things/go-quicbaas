@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/policy"
 	"github.com/jeremyhahn/go-quicbaas/pkg/policy/sandbox"
@@ -92,9 +93,9 @@ func TestNewLoadsAndDispatches(t *testing.T) {
 	}
 
 	d, err := e.Evaluate(ctx, tl, trust.Request{
-		Requested:    orchestration.TrustLevelDefault,
-		ServerPolicy: orchestration.TrustPolicyOptIn,
-		Caps:         orchestration.TrustCapabilities{DigestPinning: true},
+		Requested:    container.TrustLevelDefault,
+		ServerPolicy: container.TrustPolicyOptIn,
+		Caps:         container.TrustCapabilities{DigestPinning: true},
 	})
 	if err != nil {
 		t.Fatalf("Evaluate trust: %v", err)

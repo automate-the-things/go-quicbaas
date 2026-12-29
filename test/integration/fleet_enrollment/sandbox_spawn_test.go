@@ -30,6 +30,7 @@ import (
 	"google.golang.org/grpc/test/bufconn"
 
 	proto "github.com/jeremyhahn/go-quicbaas/api/proto"
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/fleet"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
@@ -96,16 +97,16 @@ var _ orchestration.AgentBackend = (*stubSandboxBackend)(nil)
 // launch a container, because no test here runs one.
 type availableContainerRuntime struct{}
 
-func (r *availableContainerRuntime) Run(context.Context, *orchestration.ContainerSpec) (string, error) {
-	return "", &orchestration.ContainerRuntimeNotAvailableError{Message: "this test launches no container"}
+func (r *availableContainerRuntime) Run(context.Context, *container.ContainerSpec) (string, error) {
+	return "", &container.ContainerRuntimeNotAvailableError{Message: "this test launches no container"}
 }
 
-func (r *availableContainerRuntime) RunInteractive(context.Context, *orchestration.ContainerSpec) (*orchestration.InteractiveProcess, error) {
-	return nil, &orchestration.ContainerRuntimeNotAvailableError{Message: "this test launches no container"}
+func (r *availableContainerRuntime) RunInteractive(context.Context, *container.ContainerSpec) (*container.InteractiveProcess, error) {
+	return nil, &container.ContainerRuntimeNotAvailableError{Message: "this test launches no container"}
 }
 
-func (r *availableContainerRuntime) Exec(context.Context, string, *orchestration.ExecSpec) (*orchestration.ExecResult, error) {
-	return nil, &orchestration.ContainerRuntimeNotAvailableError{Message: "this test runs nothing in a container"}
+func (r *availableContainerRuntime) Exec(context.Context, string, *container.ExecSpec) (*container.ExecResult, error) {
+	return nil, &container.ContainerRuntimeNotAvailableError{Message: "this test runs nothing in a container"}
 }
 
 func (r *availableContainerRuntime) Stop(context.Context, string) error   { return nil }
@@ -123,7 +124,7 @@ func (r *availableContainerRuntime) IsAvailable() bool                  { return
 func (r *availableContainerRuntime) Pull(context.Context, string) error { return nil }
 func (r *availableContainerRuntime) Command() string                    { return "docker" }
 
-var _ orchestration.ContainerRuntime = (*availableContainerRuntime)(nil)
+var _ container.ContainerRuntime = (*availableContainerRuntime)(nil)
 
 // spawnClientFor serves the runtime over an in-process FleetRuntime gRPC
 // service — the same server `fleet serve` binds — and returns a client for it.

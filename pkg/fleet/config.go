@@ -31,6 +31,7 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
 
@@ -209,27 +210,27 @@ type Config struct {
 	EnrollRetryMax time.Duration `json:"enroll_retry_max,omitempty" yaml:"enroll_retry_max,omitempty"`
 
 	// SandboxNetwork is the container network sandboxed sessions run in.
-	// Empty resolves to orchestration.SandboxNetworkDefault: an isolated
+	// Empty resolves to container.SandboxNetworkDefault: an isolated
 	// namespace with egress, so an agent reaches its provider API but not the
 	// host's loopback-bound services. Setting it to "host" is the explicit
 	// operator decision that removes network isolation entirely; see
-	// orchestration.ParseSandboxNetwork.
+	// container.ParseSandboxNetwork.
 	SandboxNetwork string `json:"sandbox_network,omitempty" yaml:"sandbox_network,omitempty"`
 
 	// SandboxCapAdd is the capability set a sandboxed container is given back
-	// after --cap-drop ALL. Empty takes orchestration.DefaultSandboxCapAdd
+	// after --cap-drop ALL. Empty takes container.DefaultSandboxCapAdd
 	// (CHOWN, DAC_OVERRIDE, FOWNER, SETGID, SETUID: what sudo and apk need).
 	// A non-empty list REPLACES the default; "ALL" is refused.
 	SandboxCapAdd []string `json:"sandbox_cap_add,omitempty" yaml:"sandbox_cap_add,omitempty"`
 
 	// SandboxPidsLimit bounds processes plus threads in a sandboxed
 	// container (--pids-limit). Zero takes
-	// orchestration.DefaultSandboxPidsLimit; negative is refused.
+	// container.DefaultSandboxPidsLimit; negative is refused.
 	SandboxPidsLimit int64 `json:"sandbox_pids_limit,omitempty" yaml:"sandbox_pids_limit,omitempty"`
 
 	// SandboxUlimits overrides or adds a sandboxed container's resource
 	// limits, each in the runtime's own "name=soft[:hard]" form. The default
-	// is a memlock of orchestration.DefaultSandboxMemlockBytes (4 GiB, what
+	// is a memlock of container.DefaultSandboxMemlockBytes (4 GiB, what
 	// the CI runners give); an entry naming memlock replaces it.
 	SandboxUlimits []string `json:"sandbox_ulimits,omitempty" yaml:"sandbox_ulimits,omitempty"`
 
@@ -395,7 +396,7 @@ func (c *Config) Validate() error {
 	default:
 		return &SentinelDetailError{Sentinel: ErrConfigUnknownRuntime, Detail: fmt.Sprintf("%q", c.ContainerRuntime)}
 	}
-	if _, err := orchestration.ParseSandboxNetwork(c.SandboxNetwork); err != nil {
+	if _, err := container.ParseSandboxNetwork(c.SandboxNetwork); err != nil {
 		return &SentinelDetailError{
 			Sentinel: ErrConfigUnknownNetwork,
 			Detail:   fmt.Sprintf("%q", c.SandboxNetwork),
@@ -538,34 +539,34 @@ func (c *Config) MountPolicy() *orchestration.MountPolicy {
 // EffectiveSandboxNetwork returns the configured container network for
 // sandboxed sessions, resolved to the isolated default when unset. A value
 // that fails validation cannot reach here: Validate rejects it.
-func (c *Config) EffectiveSandboxNetwork() orchestration.SandboxNetwork {
-	network, err := orchestration.ParseSandboxNetwork(c.SandboxNetwork)
+func (c *Config) EffectiveSandboxNetwork() container.SandboxNetwork {
+	network, err := container.ParseSandboxNetwork(c.SandboxNetwork)
 	if err != nil {
-		return orchestration.SandboxNetworkDefault
+		return container.SandboxNetworkDefault
 	}
 	return network
 }
 
 // EffectiveSandboxSecurity returns the privilege policy every sandboxed
 // container this agent launches runs under, validated. Its zero fields resolve
-// to the secure defaults inside orchestration.SandboxSecurity. A policy that
+// to the secure defaults inside container.SandboxSecurity. A policy that
 // cannot be applied — including a SandboxUlimits entry that does not parse —
 // is reported as ErrConfigInvalidSandboxSecurity.
-func (c *Config) EffectiveSandboxSecurity() (orchestration.SandboxSecurity, error) {
-	ulimits, err := orchestration.ParseContainerUlimits(c.SandboxUlimits)
+func (c *Config) EffectiveSandboxSecurity() (container.SandboxSecurity, error) {
+	ulimits, err := container.ParseContainerUlimits(c.SandboxUlimits)
 	if err != nil {
-		return orchestration.SandboxSecurity{}, &SentinelDetailError{
+		return container.SandboxSecurity{}, &SentinelDetailError{
 			Sentinel: ErrConfigInvalidSandboxSecurity,
 			Detail:   err.Error(),
 		}
 	}
-	policy := orchestration.SandboxSecurity{
+	policy := container.SandboxSecurity{
 		CapAdd:    c.SandboxCapAdd,
 		PidsLimit: c.SandboxPidsLimit,
 		Ulimits:   ulimits,
 	}
 	if err := policy.Validate(); err != nil {
-		return orchestration.SandboxSecurity{}, &SentinelDetailError{
+		return container.SandboxSecurity{}, &SentinelDetailError{
 			Sentinel: ErrConfigInvalidSandboxSecurity,
 			Detail:   err.Error(),
 		}

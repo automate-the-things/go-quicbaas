@@ -11,18 +11,18 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
-	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 )
 
 // fakeProvenanceRunner answers each argv from a table keyed by the argv
 // joined with spaces, and records every argv it is asked to run.
 type fakeProvenanceRunner struct {
-	results map[string]*orchestration.ExecResult
+	results map[string]*container.ExecResult
 	errs    map[string]error
 	calls   [][]string
 }
 
-func (f *fakeProvenanceRunner) Exec(_ context.Context, cmd []string) (*orchestration.ExecResult, error) {
+func (f *fakeProvenanceRunner) Exec(_ context.Context, cmd []string) (*container.ExecResult, error) {
 	f.calls = append(f.calls, append([]string(nil), cmd...))
 	key := strings.Join(cmd, " ")
 	if err, ok := f.errs[key]; ok {
@@ -31,7 +31,7 @@ func (f *fakeProvenanceRunner) Exec(_ context.Context, cmd []string) (*orchestra
 	if res, ok := f.results[key]; ok {
 		return res, nil
 	}
-	return &orchestration.ExecResult{ExitCode: 0}, nil
+	return &container.ExecResult{ExitCode: 0}, nil
 }
 
 func provenanceTestKey(t *testing.T) (authorized, fingerprint string) {
@@ -91,8 +91,8 @@ func TestSF_VG_02_Provenance(t *testing.T) {
 	sigLine := func(sha, g, email, fp string) string {
 		return sha + "\x1f" + g + "\x1f" + email + "\x1f" + fp
 	}
-	cleanResults := func() map[string]*orchestration.ExecResult {
-		return map[string]*orchestration.ExecResult{
+	cleanResults := func() map[string]*container.ExecResult {
+		return map[string]*container.ExecResult{
 			key(argvConfig):    {Stdout: "core.repositoryformatversion\ncore.filemode\ncore.bare\ncore.logallrefupdates\nremote.origin.url\nremote.origin.fetch\nbranch.main.remote\nbranch.main.merge\n"},
 			key(argvShallow):   {Stdout: "false\n"},
 			key(argvHead):      {Stdout: strings.ToUpper(tip) + "\n"},
@@ -135,7 +135,7 @@ func TestSF_VG_02_Provenance(t *testing.T) {
 
 	t.Run("a shallow clone is refused before any history is read", func(t *testing.T) {
 		res := cleanResults()
-		res[key(argvShallow)] = &orchestration.ExecResult{Stdout: "true\n"}
+		res[key(argvShallow)] = &container.ExecResult{Stdout: "true\n"}
 		r := &fakeProvenanceRunner{results: res}
 		v, err := VerifyLaneProvenance(context.Background(), r, input())
 		if err != nil {
@@ -151,7 +151,7 @@ func TestSF_VG_02_Provenance(t *testing.T) {
 
 	t.Run("a human co-author passes", func(t *testing.T) {
 		res := cleanResults()
-		res[key(argvBody)] = &orchestration.ExecResult{Stdout: tip +
+		res[key(argvBody)] = &container.ExecResult{Stdout: tip +
 			"\x1ffeat: one\n\nCo-Authored-By: Jane Doe <jane@example.test>\nRefs #1\n\x00" +
 			c2 + "\x1ffeat: two\n\x00"}
 		v, err := VerifyLaneProvenance(context.Background(), &fakeProvenanceRunner{results: res}, input())
@@ -162,65 +162,65 @@ func TestSF_VG_02_Provenance(t *testing.T) {
 
 	refusals := []struct {
 		name   string
-		mutate func(map[string]*orchestration.ExecResult)
+		mutate func(map[string]*container.ExecResult)
 		check  LaneProvenanceCheck
 		commit string
 		calls  int
 	}{
-		{"HEAD not the tip", func(m map[string]*orchestration.ExecResult) {
-			m[key(argvHead)] = &orchestration.ExecResult{Stdout: c2 + "\n"}
+		{"HEAD not the tip", func(m map[string]*container.ExecResult) {
+			m[key(argvHead)] = &container.ExecResult{Stdout: c2 + "\n"}
 		}, LaneProvenanceCleanClone, "", 3},
-		{"dirty file", func(m map[string]*orchestration.ExecResult) {
-			m[key(argvStatus)] = &orchestration.ExecResult{Stdout: " M pkg/x.go\n"}
+		{"dirty file", func(m map[string]*container.ExecResult) {
+			m[key(argvStatus)] = &container.ExecResult{Stdout: " M pkg/x.go\n"}
 		}, LaneProvenanceCleanClone, "", 4},
-		{"untracked file", func(m map[string]*orchestration.ExecResult) {
-			m[key(argvStatus)] = &orchestration.ExecResult{Stdout: "?? scratch.txt\n"}
+		{"untracked file", func(m map[string]*container.ExecResult) {
+			m[key(argvStatus)] = &container.ExecResult{Stdout: "?? scratch.txt\n"}
 		}, LaneProvenanceCleanClone, "", 4},
-		{"ignored file", func(m map[string]*orchestration.ExecResult) {
-			m[key(argvStatus)] = &orchestration.ExecResult{Stdout: "!! hidden_test.go\n"}
+		{"ignored file", func(m map[string]*container.ExecResult) {
+			m[key(argvStatus)] = &container.ExecResult{Stdout: "!! hidden_test.go\n"}
 		}, LaneProvenanceCleanClone, "", 4},
-		{"assume-unchanged file", func(m map[string]*orchestration.ExecResult) {
-			m[key(argvIndex)] = &orchestration.ExecResult{Stdout: "h pkg/x.go\nX 0 2\n"}
+		{"assume-unchanged file", func(m map[string]*container.ExecResult) {
+			m[key(argvIndex)] = &container.ExecResult{Stdout: "h pkg/x.go\nX 0 2\n"}
 		}, LaneProvenanceCleanClone, "", 7},
-		{"skip-worktree file", func(m map[string]*orchestration.ExecResult) {
-			m[key(argvIndex)] = &orchestration.ExecResult{Stdout: "S go.mod\nX 0 2\n"}
+		{"skip-worktree file", func(m map[string]*container.ExecResult) {
+			m[key(argvIndex)] = &container.ExecResult{Stdout: "S go.mod\nX 0 2\n"}
 		}, LaneProvenanceCleanClone, "", 7},
-		{"assume-unchanged and skip-worktree file", func(m map[string]*orchestration.ExecResult) {
-			m[key(argvIndex)] = &orchestration.ExecResult{Stdout: "s pkg/x.go\nX 0 2\n"}
+		{"assume-unchanged and skip-worktree file", func(m map[string]*container.ExecResult) {
+			m[key(argvIndex)] = &container.ExecResult{Stdout: "s pkg/x.go\nX 0 2\n"}
 		}, LaneProvenanceCleanClone, "", 7},
-		{"zero commits", func(m map[string]*orchestration.ExecResult) {
-			m[key(argvCount)] = &orchestration.ExecResult{Stdout: "0\n"}
+		{"zero commits", func(m map[string]*container.ExecResult) {
+			m[key(argvCount)] = &container.ExecResult{Stdout: "0\n"}
 		}, LaneProvenanceEmptyRange, "", 8},
-		{"signature not good", func(m map[string]*orchestration.ExecResult) {
-			m[key(argvSig)] = &orchestration.ExecResult{Stdout: sigLine(tip, "G", agent, trustedFP) + "\n" +
+		{"signature not good", func(m map[string]*container.ExecResult) {
+			m[key(argvSig)] = &container.ExecResult{Stdout: sigLine(tip, "G", agent, trustedFP) + "\n" +
 				sigLine(c2, "U", agent, trustedFP) + "\n"}
 		}, LaneProvenanceSignature, c2, 9},
-		{"unsigned", func(m map[string]*orchestration.ExecResult) {
-			m[key(argvSig)] = &orchestration.ExecResult{Stdout: sigLine(tip, "N", agent, "") + "\n" +
+		{"unsigned", func(m map[string]*container.ExecResult) {
+			m[key(argvSig)] = &container.ExecResult{Stdout: sigLine(tip, "N", agent, "") + "\n" +
 				sigLine(c2, "G", agent, trustedFP) + "\n"}
 		}, LaneProvenanceSignature, tip, 9},
-		{"signer key not trusted", func(m map[string]*orchestration.ExecResult) {
-			m[key(argvSig)] = &orchestration.ExecResult{Stdout: sigLine(tip, "G", agent, trustedFP) + "\n" +
+		{"signer key not trusted", func(m map[string]*container.ExecResult) {
+			m[key(argvSig)] = &container.ExecResult{Stdout: sigLine(tip, "G", agent, trustedFP) + "\n" +
 				sigLine(c2, "G", agent, otherFP) + "\n"}
 		}, LaneProvenanceSignature, c2, 9},
-		{"author not the agent", func(m map[string]*orchestration.ExecResult) {
-			m[key(argvSig)] = &orchestration.ExecResult{Stdout: sigLine(tip, "G", "human@example.test", trustedFP) + "\n" +
+		{"author not the agent", func(m map[string]*container.ExecResult) {
+			m[key(argvSig)] = &container.ExecResult{Stdout: sigLine(tip, "G", "human@example.test", trustedFP) + "\n" +
 				sigLine(c2, "G", agent, trustedFP) + "\n"}
 		}, LaneProvenanceAuthor, tip, 9},
-		{"signature checked before author", func(m map[string]*orchestration.ExecResult) {
-			m[key(argvSig)] = &orchestration.ExecResult{Stdout: sigLine(tip, "B", "human@example.test", trustedFP) + "\n" +
+		{"signature checked before author", func(m map[string]*container.ExecResult) {
+			m[key(argvSig)] = &container.ExecResult{Stdout: sigLine(tip, "B", "human@example.test", trustedFP) + "\n" +
 				sigLine(c2, "G", agent, trustedFP) + "\n"}
 		}, LaneProvenanceSignature, tip, 9},
-		{"co-author naming Claude", func(m map[string]*orchestration.ExecResult) {
-			m[key(argvBody)] = &orchestration.ExecResult{Stdout: tip + "\x1ffeat: one\n\x00" +
+		{"co-author naming Claude", func(m map[string]*container.ExecResult) {
+			m[key(argvBody)] = &container.ExecResult{Stdout: tip + "\x1ffeat: one\n\x00" +
 				c2 + "\x1ffeat: two\n\nCo-Authored-By: Claude <noreply@example.test>\n\x00"}
 		}, LaneProvenanceAttributionTrailer, c2, 10},
-		{"generated-with footer", func(m map[string]*orchestration.ExecResult) {
-			m[key(argvBody)] = &orchestration.ExecResult{Stdout: tip +
+		{"generated-with footer", func(m map[string]*container.ExecResult) {
+			m[key(argvBody)] = &container.ExecResult{Stdout: tip +
 				"\x1ffeat: one\n\nGenerated with Claude Code\n\x00" + c2 + "\x1ffeat: two\n\x00"}
 		}, LaneProvenanceAttributionTrailer, tip, 10},
-		{"a record separator in the message hides no trailer", func(m map[string]*orchestration.ExecResult) {
-			m[key(argvBody)] = &orchestration.ExecResult{Stdout: tip +
+		{"a record separator in the message hides no trailer", func(m map[string]*container.ExecResult) {
+			m[key(argvBody)] = &container.ExecResult{Stdout: tip +
 				"\x1ffeat: one\n\x1e\nCo-Authored-By: Claude <noreply@example.test>\n\x00" + c2 + "\x1ffeat: two\n\x00"}
 		}, LaneProvenanceAttributionTrailer, tip, 10},
 	}
@@ -275,7 +275,7 @@ func TestSF_VG_02_Provenance(t *testing.T) {
 	for _, configKey := range repoConfigRefusals {
 		t.Run("repo config "+configKey+" is refused", func(t *testing.T) {
 			res := cleanResults()
-			res[key(argvConfig)] = &orchestration.ExecResult{Stdout: "core.bare\n" + configKey + "\nremote.origin.url\n"}
+			res[key(argvConfig)] = &container.ExecResult{Stdout: "core.bare\n" + configKey + "\nremote.origin.url\n"}
 			r := &fakeProvenanceRunner{results: res}
 			v, err := VerifyLaneProvenance(context.Background(), r, input())
 			if err != nil {
@@ -292,7 +292,7 @@ func TestSF_VG_02_Provenance(t *testing.T) {
 
 	t.Run("the keys a fresh clone writes pass", func(t *testing.T) {
 		res := cleanResults()
-		res[key(argvConfig)] = &orchestration.ExecResult{Stdout: "core.repositoryformatversion\ncore.filemode\n" +
+		res[key(argvConfig)] = &container.ExecResult{Stdout: "core.repositoryformatversion\ncore.filemode\n" +
 			"core.bare\ncore.logallrefupdates\ncore.ignorecase\ncore.precomposeunicode\ncore.symlinks\n" +
 			"extensions.objectformat\nremote.Origin.url\nremote.Origin.fetch\n" +
 			"branch.row/1.fix.remote\nbranch.row/1.fix.merge\n\n"}
@@ -324,13 +324,13 @@ func TestSF_VG_02_Provenance(t *testing.T) {
 	}
 	checkoutOrder := []string{"user.name", "user.email", "gpg.format", "user.signingkey", "commit.gpgsign", "gpg.ssh.allowedSignersFile"}
 	argvGetAll := func(k string) []string { return pinned("config", "--local", "--null", "--get-all", k) }
-	checkoutResults := func() map[string]*orchestration.ExecResult {
+	checkoutResults := func() map[string]*container.ExecResult {
 		res := cleanResults()
-		res[key(argvConfig)] = &orchestration.ExecResult{Stdout: "core.repositoryformatversion\ncore.filemode\ncore.bare\ncore.logallrefupdates\n" +
+		res[key(argvConfig)] = &container.ExecResult{Stdout: "core.repositoryformatversion\ncore.filemode\ncore.bare\ncore.logallrefupdates\n" +
 			"remote.origin.url\nremote.origin.fetch\nuser.name\nuser.email\ngpg.format\nuser.signingkey\ncommit.gpgsign\n" +
 			"gpg.ssh.allowedsignersfile\nbranch.issue/25-fix-the-thing.remote\nbranch.issue/25-fix-the-thing.merge\n"}
 		for k, v := range checkoutValues {
-			res[key(argvGetAll(k))] = &orchestration.ExecResult{Stdout: v + "\x00"}
+			res[key(argvGetAll(k))] = &container.ExecResult{Stdout: v + "\x00"}
 		}
 		return res
 	}
@@ -363,30 +363,30 @@ func TestSF_VG_02_Provenance(t *testing.T) {
 
 	checkoutRefusals := []struct {
 		name, configKey string
-		mutate          func(map[string]*orchestration.ExecResult)
+		mutate          func(map[string]*container.ExecResult)
 	}{
-		{"a different author email", "user.email", func(m map[string]*orchestration.ExecResult) {
-			m[key(argvGetAll("user.email"))] = &orchestration.ExecResult{Stdout: "human@example.test\x00"}
+		{"a different author email", "user.email", func(m map[string]*container.ExecResult) {
+			m[key(argvGetAll("user.email"))] = &container.ExecResult{Stdout: "human@example.test\x00"}
 		}},
-		{"a different signing key", "user.signingkey", func(m map[string]*orchestration.ExecResult) {
-			m[key(argvGetAll("user.signingkey"))] = &orchestration.ExecResult{Stdout: "key::ssh-ed25519 AAAAother\x00"}
+		{"a different signing key", "user.signingkey", func(m map[string]*container.ExecResult) {
+			m[key(argvGetAll("user.signingkey"))] = &container.ExecResult{Stdout: "key::ssh-ed25519 AAAAother\x00"}
 		}},
-		{"a second value for a key", "gpg.format", func(m map[string]*orchestration.ExecResult) {
-			m[key(argvGetAll("gpg.format"))] = &orchestration.ExecResult{Stdout: "ssh\x00openpgp\x00"}
+		{"a second value for a key", "gpg.format", func(m map[string]*container.ExecResult) {
+			m[key(argvGetAll("gpg.format"))] = &container.ExecResult{Stdout: "ssh\x00openpgp\x00"}
 		}},
-		{"a value with no NUL", "user.name", func(m map[string]*orchestration.ExecResult) {
-			m[key(argvGetAll("user.name"))] = &orchestration.ExecResult{Stdout: checkoutName + "\n"}
+		{"a value with no NUL", "user.name", func(m map[string]*container.ExecResult) {
+			m[key(argvGetAll("user.name"))] = &container.ExecResult{Stdout: checkoutName + "\n"}
 		}},
-		{"a listed key the expected name does not read", "commit.gpgsign", func(m map[string]*orchestration.ExecResult) {
-			m[key(argvGetAll("commit.gpgsign"))] = &orchestration.ExecResult{ExitCode: 1}
+		{"a listed key the expected name does not read", "commit.gpgsign", func(m map[string]*container.ExecResult) {
+			m[key(argvGetAll("commit.gpgsign"))] = &container.ExecResult{ExitCode: 1}
 		}},
-		{"gpg.program beside the identity", "gpg.program", func(m map[string]*orchestration.ExecResult) {
+		{"gpg.program beside the identity", "gpg.program", func(m map[string]*container.ExecResult) {
 			m[key(argvConfig)].Stdout += "gpg.program\n"
 		}},
-		{"gpg.ssh.program beside the identity", "gpg.ssh.program", func(m map[string]*orchestration.ExecResult) {
+		{"gpg.ssh.program beside the identity", "gpg.ssh.program", func(m map[string]*container.ExecResult) {
 			m[key(argvConfig)].Stdout += "gpg.ssh.program\n"
 		}},
-		{"core.hookspath beside the identity", "core.hookspath", func(m map[string]*orchestration.ExecResult) {
+		{"core.hookspath beside the identity", "core.hookspath", func(m map[string]*container.ExecResult) {
 			m[key(argvConfig)].Stdout += "core.hookspath\n"
 		}},
 	}
@@ -417,7 +417,7 @@ func TestSF_VG_02_Provenance(t *testing.T) {
 
 	t.Run("a config that cannot be read is an error", func(t *testing.T) {
 		res := cleanResults()
-		res[key(argvConfig)] = &orchestration.ExecResult{ExitCode: 1, Stderr: "fatal: not in a git directory"}
+		res[key(argvConfig)] = &container.ExecResult{ExitCode: 1, Stderr: "fatal: not in a git directory"}
 		r := &fakeProvenanceRunner{results: res}
 		v, err := VerifyLaneProvenance(context.Background(), r, input())
 		var pe *LaneProvenanceError
@@ -428,7 +428,7 @@ func TestSF_VG_02_Provenance(t *testing.T) {
 
 	t.Run("a flagged entry's detail names its path and flag", func(t *testing.T) {
 		res := cleanResults()
-		res[key(argvIndex)] = &orchestration.ExecResult{Stdout: "h pkg/x_test.go\nX 0 2\n"}
+		res[key(argvIndex)] = &container.ExecResult{Stdout: "h pkg/x_test.go\nX 0 2\n"}
 		v, err := VerifyLaneProvenance(context.Background(), &fakeProvenanceRunner{results: res}, input())
 		if err != nil || v.Passed || v.Detail != "pkg/x_test.go is flagged assume-unchanged in the index" {
 			t.Fatalf("verdict = %+v, err = %v", v, err)
@@ -437,8 +437,8 @@ func TestSF_VG_02_Provenance(t *testing.T) {
 
 	t.Run("a tip with no file passes on an empty index", func(t *testing.T) {
 		res := cleanResults()
-		res[key(argvTreeStat)] = &orchestration.ExecResult{Stdout: ""}
-		res[key(argvIndex)] = &orchestration.ExecResult{Stdout: "X 0 0\n"}
+		res[key(argvTreeStat)] = &container.ExecResult{Stdout: ""}
+		res[key(argvIndex)] = &container.ExecResult{Stdout: "X 0 0\n"}
 		v, err := VerifyLaneProvenance(context.Background(), &fakeProvenanceRunner{results: res}, input())
 		if err != nil || !v.Passed {
 			t.Fatalf("verdict = %+v, err = %v; want pass", v, err)
@@ -447,7 +447,7 @@ func TestSF_VG_02_Provenance(t *testing.T) {
 
 	t.Run("dirty detail is the first line", func(t *testing.T) {
 		res := cleanResults()
-		res[key(argvStatus)] = &orchestration.ExecResult{Stdout: "\n M a.go\n?? b.txt\n"}
+		res[key(argvStatus)] = &container.ExecResult{Stdout: "\n M a.go\n?? b.txt\n"}
 		v, _ := VerifyLaneProvenance(context.Background(), &fakeProvenanceRunner{results: res}, input())
 		if !strings.Contains(v.Detail, "M a.go") || strings.Contains(v.Detail, "b.txt") {
 			t.Fatalf("detail = %q", v.Detail)
@@ -456,56 +456,56 @@ func TestSF_VG_02_Provenance(t *testing.T) {
 
 	errorCases := []struct {
 		name   string
-		mutate func(map[string]*orchestration.ExecResult)
+		mutate func(map[string]*container.ExecResult)
 	}{
-		{"fewer signature records than counted", func(m map[string]*orchestration.ExecResult) {
-			m[key(argvSig)] = &orchestration.ExecResult{Stdout: sigLine(c2, "G", agent, trustedFP) + "\n"}
+		{"fewer signature records than counted", func(m map[string]*container.ExecResult) {
+			m[key(argvSig)] = &container.ExecResult{Stdout: sigLine(c2, "G", agent, trustedFP) + "\n"}
 		}},
-		{"fewer body records than counted", func(m map[string]*orchestration.ExecResult) {
-			m[key(argvBody)] = &orchestration.ExecResult{Stdout: c2 + "\x1ffeat: two\n\x00"}
+		{"fewer body records than counted", func(m map[string]*container.ExecResult) {
+			m[key(argvBody)] = &container.ExecResult{Stdout: c2 + "\x1ffeat: two\n\x00"}
 		}},
-		{"a body record with no SHA is malformed, not skipped", func(m map[string]*orchestration.ExecResult) {
-			m[key(argvBody)] = &orchestration.ExecResult{Stdout: tip + "\x1ffeat: one\n\x00" +
+		{"a body record with no SHA is malformed, not skipped", func(m map[string]*container.ExecResult) {
+			m[key(argvBody)] = &container.ExecResult{Stdout: tip + "\x1ffeat: one\n\x00" +
 				"Co-Authored-By: Claude <noreply@example.test>\n\x00" + c2 + "\x1ffeat: two\n\x00"}
 		}},
-		{"an index listing shorter than the tip's files", func(m map[string]*orchestration.ExecResult) {
-			m[key(argvIndex)] = &orchestration.ExecResult{Stdout: "X 0 1\n"}
+		{"an index listing shorter than the tip's files", func(m map[string]*container.ExecResult) {
+			m[key(argvIndex)] = &container.ExecResult{Stdout: "X 0 1\n"}
 		}},
-		{"an index listing longer than the tip's files", func(m map[string]*orchestration.ExecResult) {
-			m[key(argvIndex)] = &orchestration.ExecResult{Stdout: "X 0 3\n"}
+		{"an index listing longer than the tip's files", func(m map[string]*container.ExecResult) {
+			m[key(argvIndex)] = &container.ExecResult{Stdout: "X 0 3\n"}
 		}},
-		{"an index answer with no X line", func(m map[string]*orchestration.ExecResult) {
-			m[key(argvIndex)] = &orchestration.ExecResult{Stdout: ""}
+		{"an index answer with no X line", func(m map[string]*container.ExecResult) {
+			m[key(argvIndex)] = &container.ExecResult{Stdout: ""}
 		}},
-		{"an index listing that exited non-zero", func(m map[string]*orchestration.ExecResult) {
-			m[key(argvIndex)] = &orchestration.ExecResult{Stdout: "X 128 2\n"}
+		{"an index listing that exited non-zero", func(m map[string]*container.ExecResult) {
+			m[key(argvIndex)] = &container.ExecResult{Stdout: "X 128 2\n"}
 		}},
-		{"an index record that does not parse", func(m map[string]*orchestration.ExecResult) {
-			m[key(argvIndex)] = &orchestration.ExecResult{Stdout: "go.mod\nX 0 2\n"}
+		{"an index record that does not parse", func(m map[string]*container.ExecResult) {
+			m[key(argvIndex)] = &container.ExecResult{Stdout: "go.mod\nX 0 2\n"}
 		}},
-		{"an index entry with another tag", func(m map[string]*orchestration.ExecResult) {
-			m[key(argvIndex)] = &orchestration.ExecResult{Stdout: "M pkg/x.go\nX 0 2\n"}
+		{"an index entry with another tag", func(m map[string]*container.ExecResult) {
+			m[key(argvIndex)] = &container.ExecResult{Stdout: "M pkg/x.go\nX 0 2\n"}
 		}},
-		{"a plain cached entry in the index answer", func(m map[string]*orchestration.ExecResult) {
-			m[key(argvIndex)] = &orchestration.ExecResult{Stdout: "H go.mod\nX 0 2\n"}
+		{"a plain cached entry in the index answer", func(m map[string]*container.ExecResult) {
+			m[key(argvIndex)] = &container.ExecResult{Stdout: "H go.mod\nX 0 2\n"}
 		}},
-		{"an X line with no count", func(m map[string]*orchestration.ExecResult) {
-			m[key(argvIndex)] = &orchestration.ExecResult{Stdout: "X 0\n"}
+		{"an X line with no count", func(m map[string]*container.ExecResult) {
+			m[key(argvIndex)] = &container.ExecResult{Stdout: "X 0\n"}
 		}},
-		{"an X line whose count does not parse", func(m map[string]*orchestration.ExecResult) {
-			m[key(argvIndex)] = &orchestration.ExecResult{Stdout: "X 0 two\n"}
+		{"an X line whose count does not parse", func(m map[string]*container.ExecResult) {
+			m[key(argvIndex)] = &container.ExecResult{Stdout: "X 0 two\n"}
 		}},
-		{"an X line after a blank line", func(m map[string]*orchestration.ExecResult) {
-			m[key(argvIndex)] = &orchestration.ExecResult{Stdout: "\nX 0 2\n"}
+		{"an X line after a blank line", func(m map[string]*container.ExecResult) {
+			m[key(argvIndex)] = &container.ExecResult{Stdout: "\nX 0 2\n"}
 		}},
-		{"a file count that does not parse", func(m map[string]*orchestration.ExecResult) {
-			m[key(argvTreeStat)] = &orchestration.ExecResult{Stdout: " 2 Dateien geändert\n"}
+		{"a file count that does not parse", func(m map[string]*container.ExecResult) {
+			m[key(argvTreeStat)] = &container.ExecResult{Stdout: " 2 Dateien geändert\n"}
 		}},
-		{"an empty tree that is not an object name", func(m map[string]*orchestration.ExecResult) {
-			m[key(argvEmptyTree)] = &orchestration.ExecResult{Stdout: "--output=/tmp/x\n"}
+		{"an empty tree that is not an object name", func(m map[string]*container.ExecResult) {
+			m[key(argvEmptyTree)] = &container.ExecResult{Stdout: "--output=/tmp/x\n"}
 		}},
-		{"count not an integer", func(m map[string]*orchestration.ExecResult) {
-			m[key(argvCount)] = &orchestration.ExecResult{Stdout: "two\n"}
+		{"count not an integer", func(m map[string]*container.ExecResult) {
+			m[key(argvCount)] = &container.ExecResult{Stdout: "two\n"}
 		}},
 	}
 	for _, tc := range errorCases {
@@ -524,7 +524,7 @@ func TestSF_VG_02_Provenance(t *testing.T) {
 		// Split so a secret scanner does not flag the fixture; the value is still JWT-shaped.
 		const secret = "eyJ" + "hbGciOiJIUzI1NiJ9" + "." + "eyJ" + "zdWIiOiJsYW5lIn0" + "." + "c2lnbmF0dXJlLXZhbHVl"
 		res := cleanResults()
-		res[key(argvCount)] = &orchestration.ExecResult{ExitCode: 128,
+		res[key(argvCount)] = &container.ExecResult{ExitCode: 128,
 			Stderr: "fatal: bad revision, token " + secret + "\n"}
 		_, err := VerifyLaneProvenance(context.Background(), &fakeProvenanceRunner{results: res}, input())
 		var pe *LaneProvenanceError

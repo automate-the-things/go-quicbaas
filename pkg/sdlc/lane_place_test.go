@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/measure"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
@@ -108,14 +109,14 @@ func (lpAppraiser) ReferencePCRs(context.Context, string, crypto.Hash) ([]uint32
 	return nil, nil
 }
 
-func (lpAppraiser) AppraiseHost(_ context.Context, ev *orchestration.HostEvidence) (*orchestration.HostAppraisal, error) {
+func (lpAppraiser) AppraiseHost(_ context.Context, ev *container.HostEvidence) (*container.HostAppraisal, error) {
 	switch ev.ReferenceValues {
 	case "good":
-		return &orchestration.HostAppraisal{Verified: true}, nil
+		return &container.HostAppraisal{Verified: true}, nil
 	case "error":
 		return nil, errors.New("post https://attest.internal:9443/appraise: 503")
 	default:
-		return &orchestration.HostAppraisal{Failures: []orchestration.HostAppraisalFailure{{Check: "baseline"}}}, nil
+		return &container.HostAppraisal{Failures: []container.HostAppraisalFailure{{Check: "baseline"}}}, nil
 	}
 }
 
@@ -420,7 +421,7 @@ func TestSF_PL_05_UnpreparedHostIsRefused(t *testing.T) {
 			}
 			placer := newLPPlacer(t, fleet, LanePlaceConfig{}, 0, func(src *LanePlacerSources) {
 				src.Appraiser = lpAppraiser{}
-				src.Evidence = func(_ context.Context, _, host string) (*orchestration.HostEvidence, error) {
+				src.Evidence = func(_ context.Context, _, host string) (*container.HostEvidence, error) {
 					ref, ok := tt.evidence[host]
 					if !ok {
 						return nil, nil
@@ -428,7 +429,7 @@ func TestSF_PL_05_UnpreparedHostIsRefused(t *testing.T) {
 					if ref == "evidence-error" {
 						return nil, errors.New("dial tcp 10.0.0.9:8443: connection refused")
 					}
-					return &orchestration.HostEvidence{ReferenceValues: ref}, nil
+					return &container.HostEvidence{ReferenceValues: ref}, nil
 				}
 			})
 			got, err := placer.Place(context.Background(), lpTenant, LanePlaceRequest{LaneID: "l1"})
@@ -733,7 +734,7 @@ func TestSF_PL_02_LaneIsPlacedOnce(t *testing.T) {
 		var mu sync.Mutex
 		placer := newLPPlacer(t, newLPFleet(lpNode("a", 32, 100)), LanePlaceConfig{}, 0, func(src *LanePlacerSources) {
 			src.Appraiser = lpAppraiser{}
-			src.Evidence = func(context.Context, string, string) (*orchestration.HostEvidence, error) {
+			src.Evidence = func(context.Context, string, string) (*container.HostEvidence, error) {
 				mu.Lock()
 				calls++
 				n := calls
@@ -743,7 +744,7 @@ func TestSF_PL_02_LaneIsPlacedOnce(t *testing.T) {
 				}
 				once.Do(func() { close(entered) })
 				<-release
-				return &orchestration.HostEvidence{ReferenceValues: "good"}, nil
+				return &container.HostEvidence{ReferenceValues: "good"}, nil
 			}
 		})
 		if p, err := placer.Place(ctx, lpTenant, LanePlaceRequest{LaneID: "l1"}); err != nil || !p.Parked {
@@ -784,12 +785,12 @@ func TestSF_PL_05_SlowAppraisalBlocksNoOtherPlacement(t *testing.T) {
 	var once sync.Once
 	placer := newLPPlacer(t, newLPFleet(lpNode("a", 32, 100), other), LanePlaceConfig{}, 0, func(src *LanePlacerSources) {
 		src.Appraiser = lpAppraiser{}
-		src.Evidence = func(_ context.Context, tenantID, _ string) (*orchestration.HostEvidence, error) {
+		src.Evidence = func(_ context.Context, tenantID, _ string) (*container.HostEvidence, error) {
 			if tenantID == lpTenant {
 				once.Do(func() { close(entered) })
 				<-release
 			}
-			return &orchestration.HostEvidence{ReferenceValues: "good"}, nil
+			return &container.HostEvidence{ReferenceValues: "good"}, nil
 		}
 	})
 	ctx := context.Background()

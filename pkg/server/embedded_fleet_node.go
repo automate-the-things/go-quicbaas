@@ -46,6 +46,7 @@ import (
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/fleet"
 	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
@@ -132,7 +133,7 @@ func (ea *embeddedFleetNode) stop(ctx context.Context) error {
 // runtime, or nil when there is none. The service's own instance is used,
 // not a fresh wrapper: AttestContainer reads the launch bindings recorded
 // on it.
-func (s *Server) embeddedMeasuredLaunchRuntime() orchestration.ContainerRuntime {
+func (s *Server) embeddedMeasuredLaunchRuntime() container.ContainerRuntime {
 	provider, ok := s.quicBaaSService.(service.MeasuredLaunchRuntimeProvider)
 	if !ok {
 		return nil
@@ -253,7 +254,7 @@ func (s *Server) startEmbeddedFleetNode() error {
 	// via the dispatch table below.
 	// The container network sandboxed sessions run in. Empty resolves to the
 	// isolated default; "host" is honored only because an operator set it.
-	sandboxNetwork, networkErr := orchestration.ParseSandboxNetwork(cfg.SandboxNetwork)
+	sandboxNetwork, networkErr := container.ParseSandboxNetwork(cfg.SandboxNetwork)
 	if networkErr != nil {
 		return &ServerCauseError{Message: "embedded agent: invalid sandbox_network", Cause: networkErr}
 	}
@@ -261,11 +262,11 @@ func (s *Server) startEmbeddedFleetNode() error {
 	// The privilege policy every sandboxed container runs under: --cap-drop
 	// ALL, the add-back set, the pids bound and the ulimits. Refused here
 	// rather than at the first spawn, which it would fail.
-	sandboxUlimits, ulimitErr := orchestration.ParseContainerUlimits(cfg.SandboxUlimits)
+	sandboxUlimits, ulimitErr := container.ParseContainerUlimits(cfg.SandboxUlimits)
 	if ulimitErr != nil {
 		return &ServerCauseError{Message: "embedded agent: invalid sandbox security policy", Cause: ulimitErr}
 	}
-	sandboxSecurity := orchestration.SandboxSecurity{
+	sandboxSecurity := container.SandboxSecurity{
 		CapAdd:    cfg.SandboxCapAdd,
 		PidsLimit: cfg.SandboxPidsLimit,
 		Ulimits:   sandboxUlimits,
@@ -418,7 +419,7 @@ func (s *Server) startEmbeddedFleetNode() error {
 		go func() {
 			ticker := time.NewTicker(orchestration.DefaultContainerReapInterval)
 			defer ticker.Stop()
-			reaper.Run(bgCtx, ticker.C, func(sweep orchestration.ContainerSweep, err error) {
+			reaper.Run(bgCtx, ticker.C, func(sweep container.ContainerSweep, err error) {
 				if err != nil && bgCtx.Err() == nil {
 					log.Warnf("Embedded agent: container reap: %v", err)
 				}
@@ -752,8 +753,8 @@ func (s *Server) agentSessionIdentityStore(ctx context.Context) (AgentSessionIde
 func buildEmbeddedFleetNodeBackends(
 	kinds []string,
 	ollamaURL string,
-	sandboxNetwork orchestration.SandboxNetwork,
-	sandboxSecurity orchestration.SandboxSecurity,
+	sandboxNetwork container.SandboxNetwork,
+	sandboxSecurity container.SandboxSecurity,
 	mcpResolver orchestration.MCPPresetResolver,
 	log interfaces.Logger,
 ) (map[string]orchestration.AgentBackend, error) {
@@ -899,7 +900,7 @@ func buildEmbeddedFleetNodeCapabilities(kinds []string, gpuAvailable bool) []str
 // buildEmbeddedFleetNodeMetadata assembles the registration metadata map. We
 // include the cert PEM fingerprint for auditability and mark the fleet node as
 // embedded so operators can identify it in fleet listings.
-func buildEmbeddedFleetNodeMetadata(hostname string, certPEM []byte, network orchestration.SandboxNetwork) map[string]string {
+func buildEmbeddedFleetNodeMetadata(hostname string, certPEM []byte, network container.SandboxNetwork) map[string]string {
 	m := map[string]string{
 		"embedded": "true",
 		"hostname": hostname,

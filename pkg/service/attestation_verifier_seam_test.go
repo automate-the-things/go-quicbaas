@@ -25,8 +25,8 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
-	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service/attestationtest"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
@@ -478,7 +478,7 @@ func TestAttestationVerifierSeam_RevocationHonouredByLaunchCheck(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := appraiser.AppraiseHost(ctx, &orchestration.HostEvidence{ReferenceValues: "golden"}); !stderrors.Is(err, ErrHostAppraiserExternalVerifier) {
+	if _, err := appraiser.AppraiseHost(ctx, &container.HostEvidence{ReferenceValues: "golden"}); !stderrors.Is(err, ErrHostAppraiserExternalVerifier) {
 		t.Fatalf("AppraiseHost after revocation = %v, want ErrHostAppraiserExternalVerifier", err)
 	}
 	if err := appraiser.(*hostAppraiser).ApproveLaunch(ctx, "golden", 9, crypto.SHA256, make([]byte, 32)); !stderrors.Is(err, ErrHostAppraiserExternalVerifier) {

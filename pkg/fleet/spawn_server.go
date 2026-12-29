@@ -31,6 +31,7 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	proto "github.com/jeremyhahn/go-quicbaas/api/proto"
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/security"
@@ -440,7 +441,7 @@ func (s *GRPCSpawnServer) Spawn(ctx context.Context, req *proto.SpawnSessionRequ
 		// no matter what the control plane's policy had decided.
 		ExtraMounts:     protoMountsToRuntime(req.GetExtraMounts()),
 		ImageDigest:     req.GetImageDigest(),
-		TrustLevel:      orchestration.TrustLevel(req.GetTrustLevel()),
+		TrustLevel:      container.TrustLevel(req.GetTrustLevel()),
 		TrustLabel:      req.GetTrustLabel(),
 		ReferenceValues: req.GetReferenceValues(),
 
@@ -556,7 +557,7 @@ func (s *GRPCSpawnServer) ExecSession(ctx context.Context, req *proto.ExecSessio
 		observeRPC("exec", authErr, begin)
 		return nil, authErr
 	}
-	result, truncated, err := s.runtime.ExecSession(ctx, identity.TenantID, req.GetSessionId(), &orchestration.ExecSpec{
+	result, truncated, err := s.runtime.ExecSession(ctx, identity.TenantID, req.GetSessionId(), &container.ExecSpec{
 		Cmd:     req.GetCmd(),
 		Env:     req.GetEnv(),
 		WorkDir: req.GetWorkDir(),
@@ -1124,7 +1125,7 @@ func (s *GRPCSpawnServer) mapPromptError(err error) error {
 	if s.draining.Load() {
 		return status.Error(codes.Unavailable, errNodeDraining.Error()+": "+err.Error())
 	}
-	var closed *orchestration.ContainerStreamClosedError
+	var closed *container.ContainerStreamClosedError
 	if errors.As(err, &closed) && !closed.WorkerCrashed() {
 		return status.Error(codes.Unavailable, errContainerTransportLost.Error()+": "+err.Error())
 	}
@@ -1265,13 +1266,13 @@ func protoMCPServersToRuntime(in []*proto.MCPServerConfig) []orchestration.MCPSe
 // protoMountsToRuntime converts proto container mounts to the orchestration
 // shape. Nil for an empty repeated field, so "no extra mounts" stays
 // indistinguishable from a caller that predates the field.
-func protoMountsToRuntime(in []*proto.ContainerMount) []orchestration.ContainerMount {
+func protoMountsToRuntime(in []*proto.ContainerMount) []container.ContainerMount {
 	if len(in) == 0 {
 		return nil
 	}
-	out := make([]orchestration.ContainerMount, len(in))
+	out := make([]container.ContainerMount, len(in))
 	for i, m := range in {
-		out[i] = orchestration.ContainerMount{
+		out[i] = container.ContainerMount{
 			Source:         m.GetSource(),
 			Target:         m.GetTarget(),
 			ReadOnly:       m.GetReadOnly(),

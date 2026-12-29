@@ -17,6 +17,8 @@ import (
 	"errors"
 	"strings"
 	"testing"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 )
 
 // =============================================================================
@@ -142,11 +144,11 @@ func TestProjectStorage_Plan_AnUnconfiguredRecordPlansNothing(t *testing.T) {
 // every existing spawn depends on: with no storage configuration the launched
 // container is the one it has always been, down to the mounts and the digest.
 func TestApplyWorkspaceStorage_AnInertPlanLeavesTheSpecUntouched(t *testing.T) {
-	spec := &ContainerSpec{
+	spec := &container.ContainerSpec{
 		Image:  "worker:1",
-		Mounts: []ContainerMount{{Source: "/srv/work/api", Target: "/workspace"}},
+		Mounts: []container.ContainerMount{{Source: "/srv/work/api", Target: "/workspace"}},
 	}
-	before, err := ContainerConfigDigest(spec)
+	before, err := container.ContainerConfigDigest(spec)
 	if err != nil {
 		t.Fatalf("ContainerConfigDigest: %v", err)
 	}
@@ -161,7 +163,7 @@ func TestApplyWorkspaceStorage_AnInertPlanLeavesTheSpecUntouched(t *testing.T) {
 	if spec.MemoryBytes != 0 {
 		t.Errorf("MemoryBytes = %d, want the runtime's own default", spec.MemoryBytes)
 	}
-	after, err := ContainerConfigDigest(spec)
+	after, err := container.ContainerConfigDigest(spec)
 	if err != nil {
 		t.Fatalf("ContainerConfigDigest: %v", err)
 	}
@@ -175,9 +177,9 @@ func TestApplyWorkspaceStorage_AnInertPlanLeavesTheSpecUntouched(t *testing.T) {
 // limit is still honoured on it: bounding a container's memory is useful
 // whether or not its workspace is in RAM.
 func TestApplyWorkspaceStorage_ThePersistentTierKeepsTheHostBindMount(t *testing.T) {
-	spec := &ContainerSpec{
+	spec := &container.ContainerSpec{
 		Image:  "worker:1",
-		Mounts: []ContainerMount{{Source: "/srv/work/api", Target: "/workspace"}},
+		Mounts: []container.ContainerMount{{Source: "/srv/work/api", Target: "/workspace"}},
 	}
 	plan := ProjectStorage{
 		WorkspaceTier:     WorkspaceTierPersistent,
@@ -191,7 +193,7 @@ func TestApplyWorkspaceStorage_ThePersistentTierKeepsTheHostBindMount(t *testing
 	if len(spec.Mounts) != 1 || spec.Mounts[0].Source != "/srv/work/api" {
 		t.Fatalf("mounts = %+v, want the host bind mount kept", spec.Mounts)
 	}
-	if spec.Mounts[0].Type == MountTypeTmpfs {
+	if spec.Mounts[0].Type == container.MountTypeTmpfs {
 		t.Fatal("the persistent tier mounted a tmpfs")
 	}
 	if spec.MemoryBytes != 2048*testMB {
@@ -204,9 +206,9 @@ func TestApplyWorkspaceStorage_ThePersistentTierKeepsTheHostBindMount(t *testing
 // REPLACE, not accompany — a tmpfs beside the bind mount would leave the
 // operator's disk carrying the writes.
 func TestApplyWorkspaceStorage_TheEphemeralTierReplacesTheBindMount(t *testing.T) {
-	spec := &ContainerSpec{
+	spec := &container.ContainerSpec{
 		Image:  "worker:1",
-		Mounts: []ContainerMount{{Source: "/srv/work/api", Target: "/workspace"}},
+		Mounts: []container.ContainerMount{{Source: "/srv/work/api", Target: "/workspace"}},
 	}
 	plan := ProjectStorage{
 		WorkspaceTier:     WorkspaceTierEphemeral,
@@ -222,8 +224,8 @@ func TestApplyWorkspaceStorage_TheEphemeralTierReplacesTheBindMount(t *testing.T
 		t.Fatalf("mounts = %+v, want exactly the tmpfs workspace", spec.Mounts)
 	}
 	got := spec.Mounts[0]
-	if got.Type != MountTypeTmpfs {
-		t.Errorf("Type = %q, want %q", got.Type, MountTypeTmpfs)
+	if got.Type != container.MountTypeTmpfs {
+		t.Errorf("Type = %q, want %q", got.Type, container.MountTypeTmpfs)
 	}
 	if got.Source != "" {
 		t.Errorf("Source = %q, want no host source at all", got.Source)
@@ -249,9 +251,9 @@ func TestApplyWorkspaceStorage_TheEphemeralTierReplacesTheBindMount(t *testing.T
 // covers the spec that carried no workspace mount — a "." work directory, or a
 // caller-supplied ContainerConfig — where there is nothing to replace.
 func TestApplyWorkspaceStorage_TheEphemeralTierMountsAWorkspaceThatWasNotThere(t *testing.T) {
-	spec := &ContainerSpec{
+	spec := &container.ContainerSpec{
 		Image:  "worker:1",
-		Mounts: []ContainerMount{{Source: "/srv/cache/go", Target: "/cache", ReadOnly: true}},
+		Mounts: []container.ContainerMount{{Source: "/srv/cache/go", Target: "/cache", ReadOnly: true}},
 	}
 	plan := ProjectStorage{
 		WorkspaceTier:    WorkspaceTierEphemeral,
@@ -265,7 +267,7 @@ func TestApplyWorkspaceStorage_TheEphemeralTierMountsAWorkspaceThatWasNotThere(t
 	if len(spec.Mounts) != 2 {
 		t.Fatalf("mounts = %+v, want the tmpfs workspace added", spec.Mounts)
 	}
-	if spec.Mounts[0].Target != "/workspace" || spec.Mounts[0].Type != MountTypeTmpfs {
+	if spec.Mounts[0].Target != "/workspace" || spec.Mounts[0].Type != container.MountTypeTmpfs {
 		t.Errorf("mounts[0] = %+v, want the tmpfs workspace first", spec.Mounts[0])
 	}
 	if spec.Mounts[1].Source != "/srv/cache/go" {
@@ -279,9 +281,9 @@ func TestApplyWorkspaceStorage_TheEphemeralTierMountsAWorkspaceThatWasNotThere(t
 // an npm cache — and an ephemeral CHECKOUT must not make them ephemeral too: a
 // cold download per attempt costs more than the writes the tmpfs saves.
 func TestApplyWorkspaceStorage_TheEphemeralTierKeepsTheSharedPersistentMounts(t *testing.T) {
-	spec := &ContainerSpec{
+	spec := &container.ContainerSpec{
 		Image: "worker:1",
-		Mounts: []ContainerMount{
+		Mounts: []container.ContainerMount{
 			{Source: "/srv/work/api", Target: "/workspace"},
 			{Source: "/srv/cache/gomodcache", Target: "/home/agent/go/pkg/mod"},
 			{Source: "/srv/cache/npm", Target: "/home/agent/.npm"},
@@ -300,11 +302,11 @@ func TestApplyWorkspaceStorage_TheEphemeralTierKeepsTheSharedPersistentMounts(t 
 	if len(spec.Mounts) != 3 {
 		t.Fatalf("mounts = %+v, want three", spec.Mounts)
 	}
-	if spec.Mounts[0].Type != MountTypeTmpfs {
+	if spec.Mounts[0].Type != container.MountTypeTmpfs {
 		t.Errorf("the checkout is not on a tmpfs: %+v", spec.Mounts[0])
 	}
 	for _, cache := range spec.Mounts[1:] {
-		if cache.Type == MountTypeTmpfs {
+		if cache.Type == container.MountTypeTmpfs {
 			t.Errorf("a shared cache became ephemeral: %+v", cache)
 		}
 		if cache.Source == "" {
@@ -317,9 +319,9 @@ func TestApplyWorkspaceStorage_TheEphemeralTierKeepsTheSharedPersistentMounts(t 
 // fail-closed requirement, and the message is part of it: the refusal names the
 // shortfall so an operator can act on it without reading this code.
 func TestApplyWorkspaceStorage_RefusesAnUnderProvisionedMemoryBudget(t *testing.T) {
-	spec := &ContainerSpec{
+	spec := &container.ContainerSpec{
 		Image:  "worker:1",
-		Mounts: []ContainerMount{{Source: "/srv/work/api", Target: "/workspace"}},
+		Mounts: []container.ContainerMount{{Source: "/srv/work/api", Target: "/workspace"}},
 	}
 	// 4 GiB of tmpfs inside a 4 GiB container: every byte of the limit is the
 	// scratch space, so the build that runs there has nowhere to live.
@@ -330,11 +332,11 @@ func TestApplyWorkspaceStorage_RefusesAnUnderProvisionedMemoryBudget(t *testing.
 	}.Plan()
 
 	err := ApplyWorkspaceStorage(spec, "/workspace", plan)
-	var budget *MemoryBudgetError
+	var budget *container.MemoryBudgetError
 	if !errors.As(err, &budget) {
 		t.Fatalf("ApplyWorkspaceStorage() = %T %v, want a MemoryBudgetError", err, err)
 	}
-	if want := WorkspaceBuildHeadroomBytes; budget.ShortfallBytes() != want {
+	if want := container.WorkspaceBuildHeadroomBytes; budget.ShortfallBytes() != want {
 		t.Errorf("ShortfallBytes() = %d, want %d", budget.ShortfallBytes(), want)
 	}
 	message := budget.Error()
@@ -352,7 +354,7 @@ func TestApplyWorkspaceStorage_RefusesAnUnderProvisionedMemoryBudget(t *testing.
 // twin: the sizing an operator SHOULD write is accepted, and the container has
 // room for the build the tmpfs exists to hold.
 func TestApplyWorkspaceStorage_ATmpfsWorkspacePlusAFullBuildFitsTheLimit(t *testing.T) {
-	spec := &ContainerSpec{Image: "worker:1"}
+	spec := &container.ContainerSpec{Image: "worker:1"}
 	// 4 GiB of checkout plus the build headroom, inside 6 GiB.
 	plan := ProjectStorage{
 		WorkspaceTier:     WorkspaceTierEphemeral,
@@ -363,13 +365,13 @@ func TestApplyWorkspaceStorage_ATmpfsWorkspacePlusAFullBuildFitsTheLimit(t *test
 	if err := ApplyWorkspaceStorage(spec, "/workspace", plan); err != nil {
 		t.Fatalf("ApplyWorkspaceStorage: %v", err)
 	}
-	if err := ValidateMemoryBudget(spec); err != nil {
+	if err := container.ValidateMemoryBudget(spec); err != nil {
 		t.Fatalf("ValidateMemoryBudget: %v", err)
 	}
 	free := spec.MemoryBytes - spec.Mounts[0].TmpfsSizeBytes
-	if free < WorkspaceBuildHeadroomBytes {
+	if free < container.WorkspaceBuildHeadroomBytes {
 		t.Fatalf("the accepted spec leaves %d bytes for a build, want at least %d",
-			free, WorkspaceBuildHeadroomBytes)
+			free, container.WorkspaceBuildHeadroomBytes)
 	}
 }
 
@@ -385,7 +387,7 @@ func TestApplyWorkspaceStorage_RefusesBadInput(t *testing.T) {
 		}
 	})
 	t.Run("UnknownTier", func(t *testing.T) {
-		err := ApplyWorkspaceStorage(&ContainerSpec{Image: "w:1"}, "/workspace",
+		err := ApplyWorkspaceStorage(&container.ContainerSpec{Image: "w:1"}, "/workspace",
 			WorkspaceStoragePlan{Tier: "ram"})
 		var invalid *InputValidationError
 		if !errors.As(err, &invalid) || invalid.Field != "storage.workspace_tier" {
@@ -393,7 +395,7 @@ func TestApplyWorkspaceStorage_RefusesBadInput(t *testing.T) {
 		}
 	})
 	t.Run("NegativeTmpfsSize", func(t *testing.T) {
-		err := ApplyWorkspaceStorage(&ContainerSpec{Image: "w:1"}, "/workspace",
+		err := ApplyWorkspaceStorage(&container.ContainerSpec{Image: "w:1"}, "/workspace",
 			WorkspaceStoragePlan{Tier: WorkspaceTierEphemeral, TmpfsSizeBytes: -1})
 		var invalid *InputValidationError
 		if !errors.As(err, &invalid) || invalid.Field != "storage.tmpfs_size_bytes" {
@@ -401,7 +403,7 @@ func TestApplyWorkspaceStorage_RefusesBadInput(t *testing.T) {
 		}
 	})
 	t.Run("NegativeMemoryLimit", func(t *testing.T) {
-		err := ApplyWorkspaceStorage(&ContainerSpec{Image: "w:1"}, "/workspace",
+		err := ApplyWorkspaceStorage(&container.ContainerSpec{Image: "w:1"}, "/workspace",
 			WorkspaceStoragePlan{Tier: WorkspaceTierEphemeral, MemoryBytes: -1})
 		var invalid *InputValidationError
 		if !errors.As(err, &invalid) || invalid.Field != "storage.memory_bytes" {
@@ -409,103 +411,11 @@ func TestApplyWorkspaceStorage_RefusesBadInput(t *testing.T) {
 		}
 	})
 	t.Run("EphemeralTierWithNoContainerPath", func(t *testing.T) {
-		err := ApplyWorkspaceStorage(&ContainerSpec{Image: "w:1"}, "",
+		err := ApplyWorkspaceStorage(&container.ContainerSpec{Image: "w:1"}, "",
 			WorkspaceStoragePlan{Tier: WorkspaceTierEphemeral, TmpfsSizeBytes: 1024})
 		var invalid *InputValidationError
 		if !errors.As(err, &invalid) || invalid.Field != "target" {
 			t.Fatalf("err = %T %v, want an InputValidationError on the target", err, err)
 		}
 	})
-}
-
-// TestValidateMemoryBudget_TheUncheckedSpecs documents the two shapes that are
-// deliberately not refused, both of which are correct configurations today.
-func TestValidateMemoryBudget_TheUncheckedSpecs(t *testing.T) {
-	t.Run("NoMemoryLimitHasNoBudgetToExceed", func(t *testing.T) {
-		spec := &ContainerSpec{
-			Image:  "worker:1",
-			Mounts: []ContainerMount{{Target: "/workspace", Type: MountTypeTmpfs, TmpfsSizeBytes: 64 << 30}},
-		}
-		if err := ValidateMemoryBudget(spec); err != nil {
-			t.Fatalf("ValidateMemoryBudget: %v", err)
-		}
-	})
-	t.Run("ALimitedContainerWithNoTmpfsIsNotUnderProvisioned", func(t *testing.T) {
-		spec := &ContainerSpec{Image: "sidecar:1", MemoryBytes: 64 * testMB}
-		if err := ValidateMemoryBudget(spec); err != nil {
-			t.Fatalf("ValidateMemoryBudget: %v", err)
-		}
-	})
-	t.Run("AnUnsizedTmpfsIsBoundedByTheCgroupItself", func(t *testing.T) {
-		spec := &ContainerSpec{
-			Image:       "worker:1",
-			MemoryBytes: 64 * testMB,
-			Mounts:      []ContainerMount{{Target: "/workspace", Type: MountTypeTmpfs}},
-		}
-		if err := ValidateMemoryBudget(spec); err != nil {
-			t.Fatalf("ValidateMemoryBudget: %v", err)
-		}
-	})
-	t.Run("NilSpecIsRefused", func(t *testing.T) {
-		err := ValidateMemoryBudget(nil)
-		var invalid *InputValidationError
-		if !errors.As(err, &invalid) || invalid.Field != "spec" {
-			t.Fatalf("err = %T %v, want an InputValidationError on spec", err, err)
-		}
-	})
-}
-
-// TestValidateMemoryBudget_EveryTmpfsCounts proves the budget is a property of
-// the whole container rather than of the workspace: a second tmpfs mount is
-// memory too, and a check that measured only the checkout would approve a
-// container whose combined scratch space cannot fit.
-func TestValidateMemoryBudget_EveryTmpfsCounts(t *testing.T) {
-	spec := &ContainerSpec{
-		Image:       "worker:1",
-		MemoryBytes: 2560 * testMB,
-		Mounts: []ContainerMount{
-			{Target: "/workspace", Type: MountTypeTmpfs, TmpfsSizeBytes: 1024 * testMB},
-			{Target: "/tmp", Type: MountTypeTmpfs, TmpfsSizeBytes: 1024 * testMB},
-		},
-	}
-	err := ValidateMemoryBudget(spec)
-	var budget *MemoryBudgetError
-	if !errors.As(err, &budget) {
-		t.Fatalf("ValidateMemoryBudget() = %T %v, want a MemoryBudgetError", err, err)
-	}
-	if budget.TmpfsBytes != 2048*testMB {
-		t.Errorf("TmpfsBytes = %d, want both tmpfs mounts summed", budget.TmpfsBytes)
-	}
-	if budget.ShortfallBytes() != 512*testMB {
-		t.Errorf("ShortfallBytes() = %d, want %d", budget.ShortfallBytes(), 512*testMB)
-	}
-	// Either mount alone fits; only their SUM does not. That is the whole
-	// point of measuring the container rather than the checkout.
-	spec.Mounts = spec.Mounts[:1]
-	if err := ValidateMemoryBudget(spec); err != nil {
-		t.Fatalf("one tmpfs mount alone was refused: %v", err)
-	}
-}
-
-// TestContainerSpecValidate_EnforcesTheMemoryBudget is the fail-closed wiring
-// itself: the check lives on the path every launch already takes, so no caller
-// can build a spec that skips it. ExecContainerRuntime.Run and RunInteractive
-// both call Validate.
-func TestContainerSpecValidate_EnforcesTheMemoryBudget(t *testing.T) {
-	spec := &ContainerSpec{
-		Image:       "worker:1",
-		MemoryBytes: 1024 * testMB,
-		Mounts: []ContainerMount{
-			{Target: "/workspace", Type: MountTypeTmpfs, TmpfsSizeBytes: 1024 * testMB},
-		},
-	}
-	var budget *MemoryBudgetError
-	if err := spec.Validate(); !errors.As(err, &budget) {
-		t.Fatalf("Validate() = %T %v, want a MemoryBudgetError", err, err)
-	}
-
-	spec.MemoryBytes = 1024*testMB + WorkspaceBuildHeadroomBytes
-	if err := spec.Validate(); err != nil {
-		t.Fatalf("Validate() refused a spec inside its budget: %v", err)
-	}
 }

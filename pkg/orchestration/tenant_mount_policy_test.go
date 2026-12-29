@@ -17,6 +17,8 @@ import (
 	"context"
 	"errors"
 	"testing"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 )
 
 // mountLookupPolicies adds the mount decision to lookupPolicies and records
@@ -30,7 +32,7 @@ type mountLookupPolicies struct {
 	gotDaemon *MountPolicy
 }
 
-func (l *mountLookupPolicies) DecideMounts(_ context.Context, tenantID string, daemon *MountPolicy, _ string, field string, _ []ContainerMount) (*MountDecision, error) {
+func (l *mountLookupPolicies) DecideMounts(_ context.Context, tenantID string, daemon *MountPolicy, _ string, field string, _ []container.ContainerMount) (*MountDecision, error) {
 	l.fields = append(l.fields, field)
 	l.gotTenant, l.gotDaemon = tenantID, daemon
 	return l.decision, l.err

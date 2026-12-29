@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 )
 
@@ -15,7 +15,7 @@ func TestAttestContainerWireResponse_MeasurementLog(t *testing.T) {
 	resp := attestContainerWireResponse(&service.AttestContainerResponse{
 		Attested: true,
 		PCRBank:  "sha256",
-		MeasurementLog: []orchestration.MeasurementLogEntry{
+		MeasurementLog: []container.MeasurementLogEntry{
 			{Sequence: 0, Kind: "anchor", PCR: 11, Bank: "sha256"},
 			{Sequence: 1, Kind: "launch", Image: "alpine", AllowUnsigned: "grant-1", PCR: 11, RecordedAt: at},
 		},

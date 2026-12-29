@@ -22,7 +22,7 @@ import (
 	"testing"
 
 	softwarefactoryworker "github.com/jeremyhahn/go-quicbaas/deployments/agents/software-factory-worker"
-	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 )
 
 func probeBuild() softwarefactoryworker.Build {
@@ -113,8 +113,8 @@ func TestRunProbes_AFailingProbeIsAResultNotAnError(t *testing.T) {
 // workspace file the ownership probe must leave.
 type ownerlessEngine struct{}
 
-func (ownerlessEngine) RunImage(context.Context, *orchestration.ImageRunSpec) (*orchestration.ExecResult, error) {
-	return &orchestration.ExecResult{}, nil
+func (ownerlessEngine) RunImage(context.Context, *container.ImageRunSpec) (*container.ExecResult, error) {
+	return &container.ExecResult{}, nil
 }
 
 func TestRunProbes_AMissingWorkspaceWriteIsReported(t *testing.T) {
@@ -142,7 +142,7 @@ func TestCheckWorkspaceOwner_FailsAForeignOwner(t *testing.T) {
 // failingRunner cannot run anything.
 type failingRunner struct{}
 
-func (failingRunner) RunImage(context.Context, *orchestration.ImageRunSpec) (*orchestration.ExecResult, error) {
+func (failingRunner) RunImage(context.Context, *container.ImageRunSpec) (*container.ExecResult, error) {
 	return nil, errFake
 }
 
@@ -175,8 +175,8 @@ func TestTail_KeepsTheEndOnARuneBoundary(t *testing.T) {
 // environment every other probe shares.
 func TestSandboxedProbeEnv_FollowsThePolicyAndLeavesTheSharedEnvAlone(t *testing.T) {
 	shared := map[string]string{"HOME": "/tmp"}
-	policy := orchestration.SandboxSecurity{Ulimits: []orchestration.ContainerUlimit{
-		{Name: orchestration.UlimitMemlock, Soft: 1 << 30, Hard: 2 << 30},
+	policy := container.SandboxSecurity{Ulimits: []container.ContainerUlimit{
+		{Name: container.UlimitMemlock, Soft: 1 << 30, Hard: 2 << 30},
 	}}
 	got := sandboxedProbeEnv(shared, policy)
 	if got[softwarefactoryworker.EnvExpectedMemlockKiB] != "1048576" || got["HOME"] != "/tmp" {

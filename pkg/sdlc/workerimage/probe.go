@@ -23,13 +23,13 @@ import (
 	"unicode/utf8"
 
 	softwarefactoryworker "github.com/jeremyhahn/go-quicbaas/deployments/agents/software-factory-worker"
-	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 )
 
 // ImageRunner runs a one-shot container; orchestration.ExecContainerRuntime
 // satisfies it.
 type ImageRunner interface {
-	RunImage(ctx context.Context, spec *orchestration.ImageRunSpec) (*orchestration.ExecResult, error)
+	RunImage(ctx context.Context, spec *container.ImageRunSpec) (*container.ExecResult, error)
 }
 
 // maxDetail bounds the output a check result keeps: enough for the last lines
@@ -66,7 +66,7 @@ func RunProbes(ctx context.Context, runner ImageRunner, image string, build soft
 // for one.
 func runProbe(ctx context.Context, runner ImageRunner, image, user string, uid int, env map[string]string,
 	probe softwarefactoryworker.Probe) (result CheckResult, err error) {
-	spec := &orchestration.ImageRunSpec{
+	spec := &container.ImageRunSpec{
 		Image:       image,
 		User:        user,
 		Env:         env,
@@ -77,7 +77,7 @@ func runProbe(ctx context.Context, runner ImageRunner, image, user string, uid i
 	if probe.Sandboxed {
 		// The default policy — the one a spawn applies — with only the process
 		// bound lowered when the probe asks, so a fork probe reaches it quickly.
-		policy := orchestration.SandboxSecurity{PidsLimit: probe.PidsLimit}
+		policy := container.SandboxSecurity{PidsLimit: probe.PidsLimit}
 		spec.Security = &policy
 		spec.Env = sandboxedProbeEnv(env, policy)
 	}
@@ -96,7 +96,7 @@ func runProbe(ctx context.Context, runner ImageRunner, image, user string, uid i
 			}
 		}()
 		workspace = dir
-		spec.Mounts = []orchestration.ContainerMount{{Source: dir, Target: "/workspace"}}
+		spec.Mounts = []container.ContainerMount{{Source: dir, Target: "/workspace"}}
 	}
 	res, err := runner.RunImage(ctx, spec)
 	if err != nil {
@@ -114,10 +114,10 @@ func runProbe(ctx context.Context, runner ImageRunner, image, user string, uid i
 // it. The expectation is DERIVED from the policy the probe is launched under,
 // never restated, so the probe cannot pass against a limit production does not
 // set.
-func sandboxedProbeEnv(env map[string]string, policy orchestration.SandboxSecurity) map[string]string {
+func sandboxedProbeEnv(env map[string]string, policy container.SandboxSecurity) map[string]string {
 	out := maps.Clone(env)
 	for _, u := range policy.EffectiveUlimits() {
-		if u.Name == orchestration.UlimitMemlock {
+		if u.Name == container.UlimitMemlock {
 			out[softwarefactoryworker.EnvExpectedMemlockKiB] = strconv.FormatInt(u.Soft/1024, 10)
 		}
 	}

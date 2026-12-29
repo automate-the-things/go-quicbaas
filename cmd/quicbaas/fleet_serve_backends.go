@@ -18,6 +18,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/fleet"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/ollama"
@@ -29,8 +30,8 @@ import (
 // ollama backend the daemon serves, if it serves one.
 type agentBackendDeps struct {
 	cfg             *fleet.Config
-	sandboxNetwork  orchestration.SandboxNetwork
-	sandboxSecurity orchestration.SandboxSecurity
+	sandboxNetwork  container.SandboxNetwork
+	sandboxSecurity container.SandboxSecurity
 	mcpResolver     orchestration.MCPPresetResolver
 
 	// ollama is the "ollama" backend when this daemon serves it, and nil

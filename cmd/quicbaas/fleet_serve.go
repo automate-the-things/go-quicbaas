@@ -31,6 +31,7 @@ import (
 	"github.com/spf13/cobra"
 	oauthpkg "golang.org/x/oauth2"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/fleet"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
@@ -139,8 +140,8 @@ Examples:
 	cmd.Flags().StringVar(&serveSandboxPolicy, "sandbox-policy", "required", "Sandbox policy: required | preferred | opt-in")
 	cmd.Flags().StringVar(&serveSandboxNetwork, "sandbox-network", "", "Container network for sandboxed sessions: bridge (default) | none | host | <network name>. \"host\" removes network isolation and exposes this host's loopback services to the agent.")
 	cmd.Flags().StringSliceVar(&serveSandboxCapAdd, "sandbox-cap-add", nil, "Capabilities given back to sandboxed containers after --cap-drop ALL; comma-separated or repeatable. Empty keeps the default CHOWN,DAC_OVERRIDE,FOWNER,SETGID,SETUID (what sudo and apk need); a value REPLACES that set. ALL is refused.")
-	cmd.Flags().Int64Var(&serveSandboxPidsLimit, "sandbox-pids-limit", 0, fmt.Sprintf("Maximum processes plus threads in a sandboxed container (--pids-limit). Zero takes the default %d.", orchestration.DefaultSandboxPidsLimit))
-	cmd.Flags().StringSliceVar(&serveSandboxUlimits, "sandbox-ulimit", nil, fmt.Sprintf("Resource limit for sandboxed containers as name=soft[:hard]; comma-separated or repeatable. The default is memlock=%d (4 GiB, what the CI runners give); an entry naming memlock replaces it.", orchestration.DefaultSandboxMemlockBytes))
+	cmd.Flags().Int64Var(&serveSandboxPidsLimit, "sandbox-pids-limit", 0, fmt.Sprintf("Maximum processes plus threads in a sandboxed container (--pids-limit). Zero takes the default %d.", container.DefaultSandboxPidsLimit))
+	cmd.Flags().StringSliceVar(&serveSandboxUlimits, "sandbox-ulimit", nil, fmt.Sprintf("Resource limit for sandboxed containers as name=soft[:hard]; comma-separated or repeatable. The default is memlock=%d (4 GiB, what the CI runners give); an entry naming memlock replaces it.", container.DefaultSandboxMemlockBytes))
 	cmd.Flags().StringVar(&serveContainerRT, "container-runtime", "auto", "OCI runtime: docker | podman | auto | none")
 	cmd.Flags().StringVar(&serveOllamaBaseURL, "ollama-url", "", "Base URL of the ollama server the \"ollama\" backend uses, without /v1. Also OLLAMA_URL; empty takes http://localhost:11434.")
 	cmd.Flags().StringVar(&serveOpenVINOURL, "openvino-url", "", "OpenVINO Model Server base URL, without /v3 (e.g. http://inference.example:9000). Registers the \"openvino\" backend; empty leaves it unregistered.")

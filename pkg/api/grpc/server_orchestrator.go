@@ -25,6 +25,7 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
@@ -1759,11 +1760,11 @@ func protoMCPServersToService(servers []*pb.MCPServerConfig) []orchestration.MCP
 }
 
 // protoContainerSpecToService converts a proto ContainerSpec to the domain type.
-func protoContainerSpecToService(spec *pb.ContainerSpec) *orchestration.ContainerSpec {
+func protoContainerSpecToService(spec *pb.ContainerSpec) *container.ContainerSpec {
 	if spec == nil {
 		return nil
 	}
-	return &orchestration.ContainerSpec{
+	return &container.ContainerSpec{
 		Name:    spec.Name,
 		Image:   spec.Image,
 		Env:     spec.Env,

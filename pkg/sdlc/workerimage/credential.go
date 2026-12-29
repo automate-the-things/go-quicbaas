@@ -18,6 +18,7 @@ import (
 	"context"
 	"strings"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
 
@@ -58,7 +59,7 @@ func NewSecretCredential(resolver orchestration.AccountSecretResolver, tenantID,
 }
 
 // Credential reads the token from the tenant's secrets.
-func (c *SecretCredential) Credential(ctx context.Context) (*orchestration.RegistryAuth, error) {
+func (c *SecretCredential) Credential(ctx context.Context) (*container.RegistryAuth, error) {
 	source := c.tenantID + ":" + c.ref
 	value, err := c.resolver.ResolveAccountSecret(ctx, c.tenantID, c.ref)
 	if err != nil {
@@ -71,5 +72,5 @@ func (c *SecretCredential) Credential(ctx context.Context) (*orchestration.Regis
 	if len(token) == 0 {
 		return nil, &CredentialError{Source: source, Message: "is empty"}
 	}
-	return &orchestration.RegistryAuth{Username: c.username, Secret: bytes.Clone(token)}, nil
+	return &container.RegistryAuth{Username: c.username, Secret: bytes.Clone(token)}, nil
 }

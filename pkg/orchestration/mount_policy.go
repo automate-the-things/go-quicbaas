@@ -17,6 +17,8 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 )
 
 // Request fields a bind-mount source can arrive on. They name the offending
@@ -115,7 +117,7 @@ type MountPolicy struct {
 // Authorize validates every requested mount for tenantID and returns the first
 // violation as a MountNotAllowedError. A nil policy denies every mount, which
 // is what an unwired orchestrator must do.
-func (p *MountPolicy) Authorize(tenantID, field string, mounts []ContainerMount) error {
+func (p *MountPolicy) Authorize(tenantID, field string, mounts []container.ContainerMount) error {
 	for i := range mounts {
 		if err := p.authorizeMount(tenantID, field, mounts[i]); err != nil {
 			return err
@@ -128,13 +130,13 @@ func (p *MountPolicy) Authorize(tenantID, field string, mounts []ContainerMount)
 // single decision point for every path this package hands to a container
 // runtime as a bind-mount source.
 func (p *MountPolicy) AuthorizeSource(tenantID, field, source string) error {
-	return p.authorizeMount(tenantID, field, ContainerMount{Source: source})
+	return p.authorizeMount(tenantID, field, container.ContainerMount{Source: source})
 }
 
 // authorizeMount is the decision itself. It takes the whole mount rather than
 // just its source because one grant — the daemon's sockets root — is
 // conditioned on the mount being read-only.
-func (p *MountPolicy) authorizeMount(tenantID, field string, mount ContainerMount) error {
+func (p *MountPolicy) authorizeMount(tenantID, field string, mount container.ContainerMount) error {
 	source := mount.Source
 	if p == nil {
 		return &MountNotAllowedError{
@@ -148,7 +150,7 @@ func (p *MountPolicy) authorizeMount(tenantID, field string, mount ContainerMoun
 	// is admitted as it is; ContainerMount.Validate refuses one that names a
 	// source. It is how secret material reaches a container without touching
 	// a disk (WorkspaceCredentialDir, go-quicbaas#899).
-	if mount.Type == MountTypeTmpfs && source == "" {
+	if mount.Type == container.MountTypeTmpfs && source == "" {
 		return nil
 	}
 	if source == "" {

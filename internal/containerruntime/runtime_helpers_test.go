@@ -25,6 +25,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
 
@@ -239,8 +240,8 @@ func TestWrappedError_Unwrap(t *testing.T) {
 }
 
 func TestGenerateOCIConfig_SandboxDropsAllCapabilities(t *testing.T) {
-	spec := &orchestration.ContainerSpec{Network: "none", Image: "alpine:latest", User: "1000:1000"}
-	require.NoError(t, orchestration.SandboxSecurity{}.Apply(spec))
+	spec := &container.ContainerSpec{Network: "none", Image: "alpine:latest", User: "1000:1000"}
+	require.NoError(t, container.SandboxSecurity{}.Apply(spec))
 	config, err := jobContainerConfig(spec)
 	require.NoError(t, err)
 	oci := newTestRuntime(t).generateOCIConfig(config, "/rootfs")
@@ -261,9 +262,9 @@ func TestGenerateOCIConfig_SandboxDropsAllCapabilities(t *testing.T) {
 }
 
 func TestGenerateOCIConfig_SandboxSecuritySeccomp(t *testing.T) {
-	ociFor := func(policy orchestration.SandboxSecurity) *ociConfig {
+	ociFor := func(policy container.SandboxSecurity) *ociConfig {
 		t.Helper()
-		spec := &orchestration.ContainerSpec{Network: "none", Image: "alpine:latest", User: "1000:1000"}
+		spec := &container.ContainerSpec{Network: "none", Image: "alpine:latest", User: "1000:1000"}
 		require.NoError(t, policy.Apply(spec))
 		config, err := jobContainerConfig(spec)
 		require.NoError(t, err)
@@ -273,11 +274,11 @@ func TestGenerateOCIConfig_SandboxSecuritySeccomp(t *testing.T) {
 	}
 
 	// CAP_SYS_CHROOT and CAP_SYS_ADMIN are dropped, so are their syscalls.
-	sandboxed := ociFor(orchestration.SandboxSecurity{})
+	sandboxed := ociFor(container.SandboxSecurity{})
 	assert.False(t, allowed(sandboxed.Linux.Seccomp, "chroot"))
 	assert.False(t, allowed(sandboxed.Linux.Seccomp, "mount"))
 
-	withChroot := ociFor(orchestration.SandboxSecurity{CapAdd: []string{"SYS_CHROOT"}})
+	withChroot := ociFor(container.SandboxSecurity{CapAdd: []string{"SYS_CHROOT"}})
 	assert.True(t, allowed(withChroot.Linux.Seccomp, "chroot"))
 }
 
@@ -346,10 +347,10 @@ func TestGenerateOCIConfig_HostNetworkSharesTheHostNamespace(t *testing.T) {
 }
 
 func TestJobContainerConfig_HostMountsAreBound(t *testing.T) {
-	config, err := jobContainerConfig(&orchestration.ContainerSpec{
+	config, err := jobContainerConfig(&container.ContainerSpec{
 		Network: "none",
 		Image:   "alpine:latest",
-		Mounts: []orchestration.ContainerMount{
+		Mounts: []container.ContainerMount{
 			{Source: "/srv/workspace", Target: "/workspace"},
 			{Source: "/srv/creds", Target: "/home/agent/.creds", Type: "bind", ReadOnly: true},
 			{Target: "/tmp", Type: "tmpfs", TmpfsSizeBytes: 1024},
@@ -371,10 +372,10 @@ func TestJobContainerConfig_HostMountsAreBound(t *testing.T) {
 // mount reaches the OCI configuration with its source naming the filesystem,
 // as the default /dev mount does, and with only the size the spec gives it.
 func TestJobContainerConfig_TmpfsMountHasATmpfsSource(t *testing.T) {
-	config, err := jobContainerConfig(&orchestration.ContainerSpec{
+	config, err := jobContainerConfig(&container.ContainerSpec{
 		Network: "none",
 		Image:   "alpine:latest",
-		Mounts: []orchestration.ContainerMount{
+		Mounts: []container.ContainerMount{
 			{Target: "/workspace", Type: "tmpfs", TmpfsSizeBytes: 8 << 20},
 		},
 	})
@@ -391,11 +392,11 @@ func TestJobContainerConfig_TmpfsMountHasATmpfsSource(t *testing.T) {
 // bind left, the shared module cache stays a bind, and the memory limit is the
 // plan's.
 func TestJobContainerConfig_EphemeralWorkspaceTier(t *testing.T) {
-	newSpec := func() *orchestration.ContainerSpec {
-		return &orchestration.ContainerSpec{
+	newSpec := func() *container.ContainerSpec {
+		return &container.ContainerSpec{
 			Network: "none",
 			Image:   "alpine:latest",
-			Mounts: []orchestration.ContainerMount{
+			Mounts: []container.ContainerMount{
 				{Source: "/srv/checkout", Target: "/workspace"},
 				{Source: "/srv/gomodcache", Target: "/go/pkg/mod", Type: "bind"},
 			},
@@ -438,12 +439,12 @@ func TestJobContainerConfig_EphemeralWorkspaceTier(t *testing.T) {
 		err := orchestration.ApplyWorkspaceStorage(spec, "/workspace", orchestration.ProjectStorage{
 			WorkspaceTier:     orchestration.WorkspaceTierEphemeral,
 			WorkspaceTmpfsMB:  64,
-			ContainerMemoryMB: int(orchestration.WorkspaceBuildHeadroomBytes>>20) + 63,
+			ContainerMemoryMB: int(container.WorkspaceBuildHeadroomBytes>>20) + 63,
 		}.Plan())
-		var budget *orchestration.MemoryBudgetError
+		var budget *container.MemoryBudgetError
 		require.ErrorAs(t, err, &budget)
 		assert.Equal(t, int64(64)<<20, budget.TmpfsBytes)
-		assert.Equal(t, orchestration.WorkspaceBuildHeadroomBytes, budget.HeadroomBytes)
+		assert.Equal(t, container.WorkspaceBuildHeadroomBytes, budget.HeadroomBytes)
 	})
 }
 
@@ -452,11 +453,11 @@ func TestJobContainerConfig_EphemeralWorkspaceTier(t *testing.T) {
 // source, and the signing socket is a read-only bind. Neither carries a
 // secret in the configuration.
 func TestJobContainerConfig_CredentialTier(t *testing.T) {
-	spec := &orchestration.ContainerSpec{
+	spec := &container.ContainerSpec{
 		Network: "none",
 		Image:   "alpine:latest",
 		Env:     map[string]string{orchestration.WorkspaceSigningAgentEnv: orchestration.WorkspaceSigningAgentSocket},
-		Mounts: []orchestration.ContainerMount{
+		Mounts: []container.ContainerMount{
 			orchestration.WorkspaceCredentialMount(),
 			{Source: "/run/q/s1/agent.sock", Target: orchestration.WorkspaceSigningAgentSocket, ReadOnly: true},
 		},
@@ -489,10 +490,10 @@ func TestJobContainerConfig_CredentialTier(t *testing.T) {
 }
 
 func TestJobContainerConfig_UntypedNamedSourceIsAVolume(t *testing.T) {
-	config, err := jobContainerConfig(&orchestration.ContainerSpec{
+	config, err := jobContainerConfig(&container.ContainerSpec{
 		Network: "none",
 		Image:   "alpine:latest",
-		Mounts: []orchestration.ContainerMount{
+		Mounts: []container.ContainerMount{
 			{Source: "cache", Target: "/cache"},
 			{Source: "/srv/x", Target: "/x"},
 			{Source: "cache", Target: "/c2", Type: "bind"},

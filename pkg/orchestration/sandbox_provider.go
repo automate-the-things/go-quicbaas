@@ -19,6 +19,8 @@ import (
 	"fmt"
 	"reflect"
 	"sync"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 )
 
 // ErrSandboxProviderRegistration is what SandboxProviderRegistry.Register
@@ -41,7 +43,7 @@ type SandboxProvider interface {
 	// its ID. Whenever a container was created its ID is answered, with the
 	// error if there is one; an empty ID with an error means nothing was
 	// created.
-	Run(ctx context.Context, spec *ContainerSpec) (string, error)
+	Run(ctx context.Context, spec *container.ContainerSpec) (string, error)
 	// Stop stops the container, named by its ID or the name it was run with.
 	Stop(ctx context.Context, containerID string) error
 	// Remove removes the container, running or not, and its confidential VM.

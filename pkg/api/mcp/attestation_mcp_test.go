@@ -26,7 +26,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 )
 
@@ -90,9 +90,9 @@ func (f *fakeAttestationService) AttestContainer(_ context.Context, req *service
 		PCRs:              map[uint32][]byte{7: {0x01}},
 		PCRBank:           "sha256",
 		LaunchMeasurement: []byte("launch"),
-		MeasurementLog: []orchestration.MeasurementLogEntry{
-			{Sequence: 0, Kind: orchestration.MeasurementLogAnchor, Base: make([]byte, 32), PCR: 16, Bank: "sha256", Chain: "chain-0"},
-			{Sequence: 1, Kind: orchestration.MeasurementLogLaunch, Image: req.Image, ImageDigest: req.ImageDigest, PCR: 16, Bank: "sha256", Measurement: []byte("launch"), RecordedAt: time.Date(2026, 8, 9, 11, 0, 0, 0, time.UTC), Chain: "chain-1"},
+		MeasurementLog: []container.MeasurementLogEntry{
+			{Sequence: 0, Kind: container.MeasurementLogAnchor, Base: make([]byte, 32), PCR: 16, Bank: "sha256", Chain: "chain-0"},
+			{Sequence: 1, Kind: container.MeasurementLogLaunch, Image: req.Image, ImageDigest: req.ImageDigest, PCR: 16, Bank: "sha256", Measurement: []byte("launch"), RecordedAt: time.Date(2026, 8, 9, 11, 0, 0, 0, time.UTC), Chain: "chain-1"},
 		},
 		AttestedAt: time.Date(2026, 8, 9, 12, 0, 0, 0, time.UTC),
 	}, nil
@@ -262,8 +262,8 @@ func TestExecuteAttestationTool_AttestContainer(t *testing.T) {
 	log, ok := out["measurement_log"].([]map[string]interface{})
 	require.True(t, ok, "the measurement log must be rendered as a list of entries")
 	require.Len(t, log, 2)
-	assert.Equal(t, orchestration.MeasurementLogAnchor, log[0]["kind"])
-	assert.Equal(t, orchestration.MeasurementLogLaunch, log[1]["kind"])
+	assert.Equal(t, container.MeasurementLogAnchor, log[0]["kind"])
+	assert.Equal(t, container.MeasurementLogLaunch, log[1]["kind"])
 	assert.Equal(t, "chain-0", log[0]["chain"])
 	assert.Equal(t, "chain-1", log[1]["chain"])
 	assert.Equal(t, base64.StdEncoding.EncodeToString([]byte("launch")), log[1]["measurement"])

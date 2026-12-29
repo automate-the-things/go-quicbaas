@@ -16,6 +16,8 @@ package orchestration
 import (
 	"context"
 	"errors"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 )
 
 // =============================================================================
@@ -45,7 +47,7 @@ type SessionExecutor interface {
 	// ExecSession runs one command inside the container the named session's
 	// agent runs in. A session with no container is refused, never run
 	// somewhere else.
-	ExecSession(ctx context.Context, req *ExecSessionRequest) (*ExecResult, error)
+	ExecSession(ctx context.Context, req *ExecSessionRequest) (*container.ExecResult, error)
 }
 
 // ExecSessionRequest names the session and the command.
@@ -55,7 +57,7 @@ type ExecSessionRequest struct {
 
 	// Spec is the command, its environment, its working directory inside the
 	// container, and its stdin.
-	Spec *ExecSpec `json:"spec"`
+	Spec *container.ExecSpec `json:"spec"`
 }
 
 // ErrSessionNotContainerized indicates a session that runs as a host process,
@@ -110,7 +112,7 @@ var _ SessionExecutor = (*agentServiceImpl)(nil)
 // The container is resolved from the session's own record — the live one
 // first, the durable one after a resume rebuilt neither — so the caller names
 // a SESSION and never a container id it could have guessed.
-func (s *agentServiceImpl) ExecSession(ctx context.Context, req *ExecSessionRequest) (*ExecResult, error) {
+func (s *agentServiceImpl) ExecSession(ctx context.Context, req *ExecSessionRequest) (*container.ExecResult, error) {
 	if err := s.validateTenant(ctx); err != nil {
 		return nil, err
 	}
@@ -144,7 +146,7 @@ func (s *agentServiceImpl) ExecSession(ctx context.Context, req *ExecSessionRequ
 // RemoteACPBackend implements it over the agent's authenticated FleetRuntime
 // link.
 type SessionContainerExecutor interface {
-	ExecInSession(ctx context.Context, sessionID string, spec *ExecSpec) (*ExecResult, error)
+	ExecInSession(ctx context.Context, sessionID string, spec *container.ExecSpec) (*container.ExecResult, error)
 }
 
 // remoteSessionHost reports whether a session lives on a fleet node, and
@@ -169,7 +171,7 @@ func (s *agentServiceImpl) remoteSessionHost(ctx context.Context, sessionID stri
 // execOnAgent runs the command on the agent that owns the session's
 // container, through the backend routed to that agent. It reaches that agent
 // or fails; there is no other host the container could be on.
-func (s *agentServiceImpl) execOnAgent(ctx context.Context, req *ExecSessionRequest, host string) (*ExecResult, error) {
+func (s *agentServiceImpl) execOnAgent(ctx context.Context, req *ExecSessionRequest, host string) (*container.ExecResult, error) {
 	backendName, err := s.findSessionBackend(req.SessionID)
 	if err != nil {
 		record, storeErr := s.store.GetSession(ctx, StorageTenant(ctx), req.SessionID)
@@ -185,7 +187,7 @@ func (s *agentServiceImpl) execOnAgent(ctx context.Context, req *ExecSessionRequ
 	}
 	result, _, err := callResolvingRetired(backend,
 		func() (AgentBackend, error) { return s.lookupBackendCtx(routed, backendName, "") },
-		func(b AgentBackend) (*ExecResult, error) {
+		func(b AgentBackend) (*container.ExecResult, error) {
 			executor, ok := b.(SessionContainerExecutor)
 			if !ok {
 				return nil, &SessionExecUnsupportedError{SessionID: req.SessionID}

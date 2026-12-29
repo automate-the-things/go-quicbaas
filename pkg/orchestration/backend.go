@@ -19,6 +19,8 @@ package orchestration
 import (
 	"context"
 	"sort"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 )
 
 // AgentBackend defines the interface for any agent backend.
@@ -134,7 +136,7 @@ type SpawnRequest struct {
 	// sandbox container. The orchestrator validates them against its
 	// MountPolicy before the backend ever sees the request; backends append
 	// them to the container spec verbatim.
-	ExtraMounts []ContainerMount `json:"extra_mounts,omitempty"`
+	ExtraMounts []container.ContainerMount `json:"extra_mounts,omitempty"`
 
 	// Storage is the project's RESOLVED workspace storage tier — which
 	// filesystem the checkout is mounted on and how much memory the
@@ -145,7 +147,7 @@ type SpawnRequest struct {
 	// project with no storage configuration builds the spec it always did.
 	Storage WorkspaceStoragePlan `json:"storage,omitempty"`
 
-	// Trust dimension (see container_trust.go and trust_policy.go). These
+	// Trust dimension (see pkg/container). These
 	// mirror the ContainerSpec trust fields and are copied onto the spec by
 	// the sandbox spawn path. Every one is inert at its zero value, so a
 	// spawn that does not ask for trusted computing behaves exactly as it did
@@ -159,7 +161,7 @@ type SpawnRequest struct {
 	// TrustLevel is the integrity tier required of this session. The
 	// orchestrator resolves TrustLevelDefault against its TrustPolicy before
 	// dispatching, the same way it resolves SandboxModeDefault.
-	TrustLevel TrustLevel `json:"trust_level,omitempty"`
+	TrustLevel container.TrustLevel `json:"trust_level,omitempty"`
 
 	// TrustLabel is the operator-assigned workload identity folded into the
 	// launch measurement.

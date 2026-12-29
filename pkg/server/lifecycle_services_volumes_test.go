@@ -11,6 +11,7 @@ import (
 
 	bscommon "github.com/jeremyhahn/go-blockstore/pkg/common"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/fleet"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
@@ -174,11 +175,11 @@ func (p *serviceVolumeProvider) Delete(_ context.Context, id string) error {
 	return p.record("delete", id)
 }
 
-// volumeTestEngine is a full orchestration.ContainerRuntime over the
+// volumeTestEngine is a full container.ContainerRuntime over the
 // behaviour of fakeServiceContainers. runErr fails Run, after starting the
 // container startedID when that is set.
 type volumeTestEngine struct {
-	orchestration.ContainerRuntime // nil: only the methods below are used
+	container.ContainerRuntime // nil: only the methods below are used
 
 	fake      *fakeServiceContainers
 	runErr    error
@@ -193,7 +194,7 @@ func (e *volumeTestEngine) Pull(ctx context.Context, image string) error {
 	return e.fake.Pull(ctx, image)
 }
 
-func (e *volumeTestEngine) Run(ctx context.Context, spec *orchestration.ContainerSpec) (string, error) {
+func (e *volumeTestEngine) Run(ctx context.Context, spec *container.ContainerSpec) (string, error) {
 	if e.runErr != nil {
 		e.fake.runs = append(e.fake.runs, spec)
 		return e.startedID, e.runErr
@@ -237,7 +238,7 @@ func newVolumeRig(t *testing.T) *volumeRig {
 	t.Helper()
 	r := &volumeRig{t: t, prov: newServiceVolumeProvider(), staging: t.TempDir()}
 	prev := wrapServiceVolumes
-	wrapServiceVolumes = func(cfg fleet.VolumeConfig, workDir string, inner orchestration.ContainerRuntime) (orchestration.ContainerRuntime, error) {
+	wrapServiceVolumes = func(cfg fleet.VolumeConfig, workDir string, inner container.ContainerRuntime) (container.ContainerRuntime, error) {
 		r.cfgs = append(r.cfgs, cfg)
 		r.workDirs = append(r.workDirs, workDir)
 		att, err := orchestration.NewVolumeAttacher(r.prov, "node-1", filepath.Join(cfg.StagingDir, cfg.Provider))
@@ -293,7 +294,7 @@ func TestServiceVolumes_LaunchAttaches(t *testing.T) {
 	if len(run.Volumes) != 0 {
 		t.Fatalf("the engine was handed claims %+v", run.Volumes)
 	}
-	var mounts []orchestration.ContainerMount
+	var mounts []container.ContainerMount
 	for _, m := range run.Mounts {
 		if m.Target == "/var/lib/web" {
 			mounts = append(mounts, m)
@@ -502,12 +503,12 @@ func TestServiceVolumes_AdapterExitCodeAndMeasure(t *testing.T) {
 	if code, exited, err := engine.ExitCode(context.Background(), "x"); err != nil || !exited || code != 3 {
 		t.Fatalf("ExitCode = %d, %t, %v; want 3, true, nil", code, exited, err)
 	}
-	if orchestration.ResolvesConfig(engine) {
+	if container.ResolvesConfig(engine) {
 		t.Fatal("ResolvesConfig is true for an engine that does not measure")
 	}
 	rig.staging = t.TempDir()
 	measured, _ := rig.engine(measuringVolumeEngine{newVolumeTestEngine()})
-	if !orchestration.ResolvesConfig(measured) {
+	if !container.ResolvesConfig(measured) {
 		t.Fatal("ResolvesConfig is false through the adapter for an engine that measures")
 	}
 }

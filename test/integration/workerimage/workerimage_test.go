@@ -35,6 +35,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	softwarefactoryworker "github.com/jeremyhahn/go-quicbaas/deployments/agents/software-factory-worker"
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/sdlc"
@@ -144,7 +145,7 @@ func TestE2E_BuildInspectTagPushAndPullByDigest(t *testing.T) {
 	local := "quicbaas-worker-image-it:" + strings.ToLower(strings.ReplaceAll(t.Name(), "_", "-"))
 	labels := map[string]string{softwarefactoryworker.LabelClaudeCodeVersion: "2.1.280"}
 
-	id, err := rt.BuildImage(ctx, &orchestration.ImageBuildSpec{Dockerfile: []byte(tinyDockerfile), Tags: []string{local}, Labels: labels})
+	id, err := rt.BuildImage(ctx, &container.ImageBuildSpec{Dockerfile: []byte(tinyDockerfile), Tags: []string{local}, Labels: labels})
 	require.NoError(t, err)
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
@@ -165,7 +166,7 @@ func TestE2E_BuildInspectTagPushAndPullByDigest(t *testing.T) {
 	removeImages(t, remote)
 	digest, err := rt.PushImage(ctx, remote, nil)
 	require.NoError(t, err, "docker output: %s", dockerOutput(err))
-	require.NoError(t, orchestration.ValidateImageDigest(digest))
+	require.NoError(t, container.ValidateImageDigest(digest))
 
 	// A node that never held the image fetches it by digest — the reference
 	// a promotion binds projects to — and gets exactly the build that was
@@ -173,7 +174,7 @@ func TestE2E_BuildInspectTagPushAndPullByDigest(t *testing.T) {
 	pinned := registry + "/it/software-factory-worker@" + digest
 	docker(t, "rmi", "-f", remote)
 	_, err = rt.InspectImage(ctx, pinned)
-	require.ErrorIs(t, err, orchestration.ErrImageNotFound)
+	require.ErrorIs(t, err, container.ErrImageNotFound)
 	require.NoError(t, rt.Pull(ctx, pinned))
 	removeImages(t, pinned)
 	pulled, err := rt.InspectImage(ctx, pinned)
@@ -185,7 +186,7 @@ func TestE2E_RunImageReportsTheExitAndWritesAsTheSpawnUID(t *testing.T) {
 	rt := engine(t)
 	ctx := context.Background()
 	local := "quicbaas-worker-image-it:run"
-	id, err := rt.BuildImage(ctx, &orchestration.ImageBuildSpec{Dockerfile: []byte(tinyDockerfile), Tags: []string{local}})
+	id, err := rt.BuildImage(ctx, &container.ImageBuildSpec{Dockerfile: []byte(tinyDockerfile), Tags: []string{local}})
 	require.NoError(t, err)
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
@@ -194,7 +195,7 @@ func TestE2E_RunImageReportsTheExitAndWritesAsTheSpawnUID(t *testing.T) {
 	})
 	removeImages(t, local)
 
-	res, err := rt.RunImage(ctx, &orchestration.ImageRunSpec{
+	res, err := rt.RunImage(ctx, &container.ImageRunSpec{
 		Image: local, NetworkNone: true, Env: map[string]string{"PROBE": "value"},
 		Command: []string{"sh", "-c", `echo "$PROBE"; exit 3`},
 	})
@@ -314,7 +315,7 @@ func TestE2E_ACandidateThatFailsItsProbesIsNeverPromoted(t *testing.T) {
 
 	oldBuild := build
 	oldBuild.Agents = softwarefactoryworker.Agents{ClaudeCode: "1.0.0", Codex: "1.0.0", Gemini: "1.0.0"}
-	staleID, err := rt.BuildImage(ctx, &orchestration.ImageBuildSpec{Dockerfile: []byte(tinyDockerfile), Tags: []string{stale}, Labels: oldBuild.Labels()})
+	staleID, err := rt.BuildImage(ctx, &container.ImageBuildSpec{Dockerfile: []byte(tinyDockerfile), Tags: []string{stale}, Labels: oldBuild.Labels()})
 	require.NoError(t, err)
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
@@ -327,7 +328,7 @@ func TestE2E_ACandidateThatFailsItsProbesIsNeverPromoted(t *testing.T) {
 	// fail it.
 	candidateLabels := build.Labels()
 	candidateLabels[softwarefactoryworker.LabelLanguages] = "go"
-	candidateID, err := rt.BuildImage(ctx, &orchestration.ImageBuildSpec{Dockerfile: []byte(tinyDockerfile), Tags: []string{candidate}, Labels: candidateLabels})
+	candidateID, err := rt.BuildImage(ctx, &container.ImageBuildSpec{Dockerfile: []byte(tinyDockerfile), Tags: []string{candidate}, Labels: candidateLabels})
 	require.NoError(t, err)
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)

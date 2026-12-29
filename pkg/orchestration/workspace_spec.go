@@ -21,6 +21,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 )
 
 // =============================================================================
@@ -463,10 +465,10 @@ const allowedSignersTimeLayout = "20060102150405Z"
 // WorkspaceSpecMounts are the read-only mounts a container needs to act on a
 // written spec: the spec directory, and the signing agent's socket when one
 // was started for this spawn.
-func WorkspaceSpecMounts(specDir, signingAgentSocket string) []ContainerMount {
-	mounts := make([]ContainerMount, 0, 2)
+func WorkspaceSpecMounts(specDir, signingAgentSocket string) []container.ContainerMount {
+	mounts := make([]container.ContainerMount, 0, 2)
 	if specDir != "" {
-		mounts = append(mounts, ContainerMount{Source: specDir, Target: WorkspaceSpecDir, ReadOnly: true})
+		mounts = append(mounts, container.ContainerMount{Source: specDir, Target: WorkspaceSpecDir, ReadOnly: true})
 	}
 	if signingAgentSocket != "" {
 		// READ-ONLY: the container asks the agent for signatures, and never
@@ -475,7 +477,7 @@ func WorkspaceSpecMounts(specDir, signingAgentSocket string) []ContainerMount {
 		// (sb_permission covers regular files, directories and symlinks only),
 		// so connect() still works — and it is the condition on which the
 		// mount policy admits the daemon's sockets root at all.
-		mounts = append(mounts, ContainerMount{Source: signingAgentSocket, Target: WorkspaceSigningAgentSocket, ReadOnly: true})
+		mounts = append(mounts, container.ContainerMount{Source: signingAgentSocket, Target: WorkspaceSigningAgentSocket, ReadOnly: true})
 	}
 	return mounts
 }
@@ -524,10 +526,10 @@ func ApplyWorkspaceSpec(req *SpawnSessionRequest, files *WorkspaceSpecFiles, sig
 
 // WorkspaceCredentialMount is the credential tier's mount: a sized tmpfs at
 // WorkspaceCredentialDir with no host source.
-func WorkspaceCredentialMount() ContainerMount {
-	return ContainerMount{
+func WorkspaceCredentialMount() container.ContainerMount {
+	return container.ContainerMount{
 		Target:         WorkspaceCredentialDir,
-		Type:           MountTypeTmpfs,
+		Type:           container.MountTypeTmpfs,
 		TmpfsSizeBytes: WorkspaceCredentialTmpfsBytes,
 	}
 }

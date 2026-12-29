@@ -35,6 +35,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-quicbaas/internal/containerruntime"
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
 
@@ -71,12 +72,12 @@ func TestJobRuntime_CredentialTierKeepsTheTokenOffDiskAndOutOfTheRecords(t *test
 	token := []byte("qbtok-" + hex.EncodeToString(raw))
 	sum := sha256.Sum256(token)
 
-	spec := &orchestration.ContainerSpec{
+	spec := &container.ContainerSpec{
 		Network: "none",
 		Image:   image,
 		Command: []string{"/bin/sh", "-c", "exec /bin/busybox sleep 600"},
 		Env:     map[string]string{orchestration.WorkspaceSigningAgentEnv: orchestration.WorkspaceSigningAgentSocket},
-		Mounts: []orchestration.ContainerMount{
+		Mounts: []container.ContainerMount{
 			orchestration.WorkspaceCredentialMount(),
 			{Source: sockPath, Target: orchestration.WorkspaceSigningAgentSocket, ReadOnly: true},
 		},
@@ -85,9 +86,9 @@ func TestJobRuntime_CredentialTierKeepsTheTokenOffDiskAndOutOfTheRecords(t *test
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = jr.Remove(context.Background(), id) })
 
-	sh := func(script string) *orchestration.ExecResult {
+	sh := func(script string) *container.ExecResult {
 		t.Helper()
-		res, err := jr.Exec(ctx, id, &orchestration.ExecSpec{Cmd: []string{"/bin/sh", "-c", script}})
+		res, err := jr.Exec(ctx, id, &container.ExecSpec{Cmd: []string{"/bin/sh", "-c", script}})
 		require.NoError(t, err)
 		return res
 	}
@@ -116,7 +117,7 @@ func TestJobRuntime_CredentialTierKeepsTheTokenOffDiskAndOutOfTheRecords(t *test
 
 	// Deliver the token as the runner does: on the exec's stdin only.
 	file := orchestration.WorkspaceForgeCredentialFile
-	res, err = jr.Exec(ctx, id, &orchestration.ExecSpec{
+	res, err = jr.Exec(ctx, id, &container.ExecSpec{
 		Cmd: []string{
 			"/bin/sh", "-c",
 			"umask 077 && /bin/busybox rm -f -- \"$1\" && /bin/busybox cat > \"$1\" && /bin/busybox chmod 0400 \"$1\"",
@@ -196,7 +197,7 @@ func TestJobRuntime_CredentialTierKeepsTheTokenOffDiskAndOutOfTheRecords(t *test
 	assertNoToken("revoked", true)
 
 	require.NoError(t, jr.Remove(ctx, id))
-	_, err = jr.Exec(ctx, id, &orchestration.ExecSpec{Cmd: []string{"/bin/busybox", "true"}})
+	_, err = jr.Exec(ctx, id, &container.ExecSpec{Cmd: []string{"/bin/busybox", "true"}})
 	require.Error(t, err)
 	assertNoToken("removed", false)
 }

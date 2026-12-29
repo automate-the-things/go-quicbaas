@@ -25,6 +25,7 @@ import (
 	"sync"
 	"time"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"golang.org/x/oauth2"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -34,9 +35,8 @@ import (
 	grpcstatus "google.golang.org/grpc/status"
 	"google.golang.org/grpc/test/bufconn"
 
-	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
-
 	proto "github.com/jeremyhahn/go-quicbaas/api/proto"
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 )
@@ -1089,7 +1089,7 @@ var _ SessionContainerExecutor = (*RemoteACPBackend)(nil)
 // holds, for this backend's tenant. The daemon resolves the container from
 // the session; a session it does not hold, of another tenant, or with no
 // container is refused there.
-func (b *RemoteACPBackend) ExecInSession(ctx context.Context, sessionID string, spec *ExecSpec) (*ExecResult, error) {
+func (b *RemoteACPBackend) ExecInSession(ctx context.Context, sessionID string, spec *container.ExecSpec) (*container.ExecResult, error) {
 	if err := spec.Validate(); err != nil {
 		return nil, err
 	}
@@ -1125,7 +1125,7 @@ func (b *RemoteACPBackend) ExecInSession(ctx context.Context, sessionID string, 
 	}
 	// The bytes the command wrote, as the local exec path returns them: no
 	// encoding is assumed or repaired.
-	return &ExecResult{
+	return &container.ExecResult{
 		ExitCode: int(resp.GetExitCode()),
 		Stdout:   string(resp.GetStdout()),
 		Stderr:   string(resp.GetStderr()),
@@ -1731,7 +1731,7 @@ func runtimeMCPServersToProto(in []MCPServerConfig) []*proto.MCPServerConfig {
 // runtimeMountsToProto converts orchestration container mounts to the proto
 // shape. Nil for an empty slice, so a spawn that authorized no extra mount
 // sends no repeated field rather than an empty one.
-func runtimeMountsToProto(in []ContainerMount) []*proto.ContainerMount {
+func runtimeMountsToProto(in []container.ContainerMount) []*proto.ContainerMount {
 	if len(in) == 0 {
 		return nil
 	}

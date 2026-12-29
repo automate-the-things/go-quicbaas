@@ -21,6 +21,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 )
 
 // =============================================================================
@@ -77,7 +79,7 @@ func (f *fakeRuntimeCLI) write() {
 		"    if [ \"$1\" = '--filter' ]; then shift; filter=\"$1\"; fi\n" +
 		"    shift\n" +
 		"  done\n" +
-		"  want=${filter#label=" + ContainerOwnerLabel + "=}\n" +
+		"  want=${filter#label=" + container.ContainerOwnerLabel + "=}\n" +
 		"  [ \"$want\" = \"$filter\" ] && { echo 'unexpected filter' >&2; exit 2; }\n" +
 		"  for entry in \"$ROOT\"/*; do\n" +
 		"    [ -e \"$entry\" ] || continue\n" +
@@ -205,11 +207,11 @@ func TestSweepOwned_RefusesAnEmptyOwner(t *testing.T) {
 
 	for _, owner := range []string{"", "   ", "\t\n"} {
 		sweep, err := fake.runtime().SweepOwned(t.Context(), owner)
-		var refused *ContainerSweepRefusedError
+		var refused *container.ContainerSweepRefusedError
 		if !errors.As(err, &refused) {
 			t.Fatalf("SweepOwned(%q) err = %v, want ContainerSweepRefusedError", owner, err)
 		}
-		if !errors.Is(err, ErrContainerSweep) {
+		if !errors.Is(err, container.ErrContainerSweep) {
 			t.Fatalf("SweepOwned(%q) does not unwrap to ErrContainerSweep", owner)
 		}
 		if len(sweep.Removed) != 0 {
@@ -230,7 +232,7 @@ func TestSweepOwned_ReportsAnEnumerationItCouldNotMake(t *testing.T) {
 	fake.write()
 
 	_, err := fake.runtime().SweepOwned(t.Context(), "/var/lib/quicbaas-agent")
-	var swept *ContainerSweepError
+	var swept *container.ContainerSweepError
 	if !errors.As(err, &swept) {
 		t.Fatalf("err = %v, want ContainerSweepError", err)
 	}
@@ -250,7 +252,7 @@ func TestSweepOwned_ReportsAnOrphanItCouldNotRemove(t *testing.T) {
 	fake.write()
 
 	_, err := fake.runtime().SweepOwned(t.Context(), owner)
-	var swept *ContainerSweepError
+	var swept *container.ContainerSweepError
 	if !errors.As(err, &swept) {
 		t.Fatalf("err = %v, want ContainerSweepError", err)
 	}
@@ -275,14 +277,14 @@ func TestSandboxSpec_StampsTheOwnerLabelOnEverySandboxContainer(t *testing.T) {
 	if err != nil {
 		t.Fatalf("sandboxSpec: %v", err)
 	}
-	if got := spec.Labels[ContainerOwnerLabel]; got != "/var/lib/quicbaas-agent" {
+	if got := spec.Labels[container.ContainerOwnerLabel]; got != "/var/lib/quicbaas-agent" {
 		t.Fatalf("owner label = %q, want the trimmed work directory", got)
 	}
 	if spec.Labels["quicbaas.agent"] == "" {
 		t.Error("the owner label displaced the agent label")
 	}
 
-	digest, digestErr := ContainerConfigDigest(spec)
+	digest, digestErr := container.ContainerConfigDigest(spec)
 	if digestErr != nil {
 		t.Fatalf("ContainerConfigDigest: %v", digestErr)
 	}
@@ -303,7 +305,7 @@ func TestSandboxSpec_AnUnownedBackendStampsNoOwnerLabel(t *testing.T) {
 	if err != nil {
 		t.Fatalf("sandboxSpec: %v", err)
 	}
-	if _, ok := spec.Labels[ContainerOwnerLabel]; ok {
-		t.Fatalf("an unowned backend stamped %q", spec.Labels[ContainerOwnerLabel])
+	if _, ok := spec.Labels[container.ContainerOwnerLabel]; ok {
+		t.Fatalf("an unowned backend stamped %q", spec.Labels[container.ContainerOwnerLabel])
 	}
 }

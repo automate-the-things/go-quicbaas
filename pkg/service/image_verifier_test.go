@@ -16,7 +16,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service/attestationtest"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
@@ -25,7 +25,7 @@ const imageTestDigest = "sha256:111111111111111111111111111111111111111111111111
 
 // signImage signs digest as an image signer issued by ca. The signer chain
 // runs leaf to root, as the go-xkms anchored chain check requires.
-func signImage(t *testing.T, ca *attestationtest.Authority, digest string) *orchestration.ImageSignature {
+func signImage(t *testing.T, ca *attestationtest.Authority, digest string) *container.ImageSignature {
 	t.Helper()
 	cert, key, err := attestationtest.SignerUnder(ca)
 	if err != nil {
@@ -36,7 +36,7 @@ func signImage(t *testing.T, ca *attestationtest.Authority, digest string) *orch
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &orchestration.ImageSignature{
+	return &container.ImageSignature{
 		Digest:    digest,
 		Signature: sig,
 		SignerChainPEM: [][]byte{
@@ -108,7 +108,7 @@ func issueImageLeaf(t *testing.T, parent *x509.Certificate, parentKey crypto.Sig
 
 // signImageWith signs digest with key over hash and returns the signature
 // with leaf's chain up to ca and the named algorithm (empty for none).
-func signImageWith(t *testing.T, leaf *x509.Certificate, key *ecdsa.PrivateKey, ca *x509.Certificate, hash crypto.Hash, algName string) *orchestration.ImageSignature {
+func signImageWith(t *testing.T, leaf *x509.Certificate, key *ecdsa.PrivateKey, ca *x509.Certificate, hash crypto.Hash, algName string) *container.ImageSignature {
 	t.Helper()
 	var hashed []byte
 	switch hash {
@@ -125,7 +125,7 @@ func signImageWith(t *testing.T, leaf *x509.Certificate, key *ecdsa.PrivateKey, 
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &orchestration.ImageSignature{
+	return &container.ImageSignature{
 		Digest:             imageTestDigest,
 		Signature:          sig,
 		SignatureAlgorithm: algName,

@@ -5,8 +5,9 @@ import (
 	stderrors "errors"
 	"testing"
 
+	"github.com/jeremyhahn/go-quicbaas/internal/containerruntime/attesting"
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
-	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/provenance"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service/attestationtest"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
@@ -32,7 +33,7 @@ func (l quietLogger) WithError(error) interfaces.Logger { return l }
 // untouchedTPM is a HostTPM that fails the test if a refused launch
 // reaches it.
 type untouchedTPM struct {
-	orchestration.HostTPM
+	container.HostTPM
 	t *testing.T
 }
 
@@ -44,11 +45,11 @@ func (u untouchedTPM) ExtendPCR(int, string, []byte) error {
 // unstartedRuntime is a ContainerRuntime that fails the test if a refused
 // launch reaches it.
 type unstartedRuntime struct {
-	orchestration.ContainerRuntime
+	container.ContainerRuntime
 	t *testing.T
 }
 
-func (u unstartedRuntime) Run(context.Context, *orchestration.ContainerSpec) (string, error) {
+func (u unstartedRuntime) Run(context.Context, *container.ContainerSpec) (string, error) {
 	u.t.Fatal("a refused launch must not start a container")
 	return "", nil
 }
@@ -68,10 +69,10 @@ func TestNewMeasuredLaunchRuntime(t *testing.T) {
 		t.Fatalf("PutEndorsement: %v", err)
 	}
 	cfg := MeasuredLaunchConfig{TPM: untouchedTPM{t: t}, Runtime: unstartedRuntime{t: t}}
-	spec := func(signed bool) *orchestration.ContainerSpec {
-		s := &orchestration.ContainerSpec{
+	spec := func(signed bool) *container.ContainerSpec {
+		s := &container.ContainerSpec{
 			Image:           "registry.example.com/team/app@" + imageTestDigest,
-			TrustLevel:      orchestration.TrustLevelMeasured,
+			TrustLevel:      container.TrustLevelMeasured,
 			TrustLabel:      "prod",
 			ReferenceValues: "golden",
 		}
@@ -98,7 +99,7 @@ func TestNewMeasuredLaunchRuntime(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := rt.Run(ctx, spec(false)); !stderrors.Is(err, orchestration.ErrImageUnsigned) {
+		if _, err := rt.Run(ctx, spec(false)); !stderrors.Is(err, container.ErrImageUnsigned) {
 			t.Fatalf("an unsigned image must be refused: %v", err)
 		}
 	})
@@ -110,10 +111,10 @@ func TestNewMeasuredLaunchRuntime(t *testing.T) {
 		}
 		forged := spec(true)
 		forged.ImageSignature.Signature[0] ^= 0xff
-		if _, err := rt.Run(ctx, forged); !stderrors.Is(err, orchestration.ErrImageSignatureRejected) {
+		if _, err := rt.Run(ctx, forged); !stderrors.Is(err, container.ErrImageSignatureRejected) {
 			t.Fatalf("a forged signature must be refused: %v", err)
 		}
-		if _, err := rt.Run(ctx, spec(true)); !stderrors.Is(err, orchestration.ErrImageProvenance) {
+		if _, err := rt.Run(ctx, spec(true)); !stderrors.Is(err, container.ErrImageProvenance) {
 			t.Fatalf("a verified signature with no provenance source must be refused for provenance: %v", err)
 		}
 	})
@@ -128,7 +129,7 @@ func TestNewMeasuredLaunchRuntime(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := rt.Run(ctx, spec(true)); !stderrors.Is(err, orchestration.ErrReleaseNotListed) {
+		if _, err := rt.Run(ctx, spec(true)); !stderrors.Is(err, container.ErrReleaseNotListed) {
 			t.Fatalf("a release no signed manifest lists must be refused: %v", err)
 		}
 	})
@@ -139,8 +140,8 @@ func TestNewMeasuredLaunchRuntime(t *testing.T) {
 			t.Fatal(err)
 		}
 		attested := spec(true)
-		attested.TrustLevel = orchestration.TrustLevelAttested
-		var floor *orchestration.LaunchTrustFloorError
+		attested.TrustLevel = container.TrustLevelAttested
+		var floor *container.LaunchTrustFloorError
 		if _, err := rt.Run(ctx, attested); !stderrors.As(err, &floor) {
 			t.Fatalf("a launch below the measured tier must be refused: %v", err)
 		}
@@ -174,7 +175,7 @@ func TestResolveContainerAttestor(t *testing.T) {
 	if !ok {
 		t.Fatalf("attestor is %T", got)
 	}
-	if p, ok := ra.rt.(*orchestration.TPMAttestingRuntime); !ok || p != rt {
+	if p, ok := ra.rt.(*attesting.TPMAttestingRuntime); !ok || p != rt {
 		t.Fatalf("the attestor must attest through the returned runtime, got %T", ra.rt)
 	}
 
@@ -226,7 +227,7 @@ func TestQuicBaaS_MeasuredLaunchRuntime(t *testing.T) {
 		if !ok {
 			t.Fatalf("container attestor is %T", as.attestor)
 		}
-		if ra.rt != orchestration.ContainerRuntime(rt) {
+		if ra.rt != container.ContainerRuntime(rt) {
 			t.Fatal("the container attestor must attest through the exposed runtime")
 		}
 	})
@@ -234,20 +235,20 @@ func TestQuicBaaS_MeasuredLaunchRuntime(t *testing.T) {
 
 // evidenceRuntime attests with a fixed node measurement log.
 type evidenceRuntime struct {
-	orchestration.ContainerRuntime
+	container.ContainerRuntime
 }
 
-func (*evidenceRuntime) TrustCapabilities() orchestration.TrustCapabilities {
-	return orchestration.TrustCapabilities{}
+func (*evidenceRuntime) TrustCapabilities() container.TrustCapabilities {
+	return container.TrustCapabilities{}
 }
 
-func (*evidenceRuntime) Attest(_ context.Context, spec *orchestration.ContainerSpec, id string) (*orchestration.ContainerAttestation, error) {
-	return &orchestration.ContainerAttestation{
+func (*evidenceRuntime) Attest(_ context.Context, spec *container.ContainerSpec, id string) (*container.ContainerAttestation, error) {
+	return &container.ContainerAttestation{
 		ContainerID: id,
 		Image:       spec.Image,
 		TrustLevel:  spec.TrustLevel,
 		PCRBank:     "sha256",
-		MeasurementLog: []orchestration.MeasurementLogEntry{
+		MeasurementLog: []container.MeasurementLogEntry{
 			{Sequence: 0, Image: spec.Image},
 			{Sequence: 1, Image: spec.Image},
 		},

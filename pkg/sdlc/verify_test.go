@@ -20,6 +20,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
 
@@ -31,8 +32,8 @@ import (
 // which is the whole world the validator has.
 type verifyRig struct {
 	job     *orchestration.JobContext
-	execs   []*orchestration.ExecSpec
-	result  *orchestration.ExecResult
+	execs   []*container.ExecSpec
+	result  *container.ExecResult
 	execErr error
 }
 
@@ -44,9 +45,9 @@ func newVerifyRig(t *testing.T, checkout string, allowed ...string) *verifyRig {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rig := &verifyRig{result: &orchestration.ExecResult{}}
+	rig := &verifyRig{result: &container.ExecResult{}}
 	container, err := orchestration.NewJobContainer("session-1", checkout,
-		func(_ context.Context, spec *orchestration.ExecSpec) (*orchestration.ExecResult, error) {
+		func(_ context.Context, spec *container.ExecSpec) (*container.ExecResult, error) {
 			rig.execs = append(rig.execs, spec)
 			if rig.execErr != nil {
 				return nil, rig.execErr
@@ -65,7 +66,7 @@ func newVerifyRig(t *testing.T, checkout string, allowed ...string) *verifyRig {
 // directory the CONTAINER calls its checkout — never a daemon path.
 func TestValidateInContainer_RunsTheCommandInTheContainersCheckout(t *testing.T) {
 	rig := newVerifyRig(t, "/workspace/api", "make build")
-	rig.result = &orchestration.ExecResult{Stdout: "build ok\n"}
+	rig.result = &container.ExecResult{Stdout: "build ok\n"}
 
 	result, err := ValidateInContainer(context.Background(), rig.job,
 		orchestration.ReviewCriterion{Name: "make build", Validator: ValidatorKindContainerCommand, Config: "make build"})
@@ -93,7 +94,7 @@ func TestValidateInContainer_RunsTheCommandInTheContainersCheckout(t *testing.T)
 // send the worker an exit code and nothing else.
 func TestValidateInContainer_AFailureCarriesBothStreamsAsEvidence(t *testing.T) {
 	rig := newVerifyRig(t, "/workspace/api", "make test")
-	rig.result = &orchestration.ExecResult{
+	rig.result = &container.ExecResult{
 		ExitCode: 2,
 		Stdout:   "--- FAIL: TestThing\n",
 		Stderr:   "make: *** [test] Error 1\n",
@@ -133,7 +134,7 @@ func TestValidateInContainer_TheEvidenceIsBoundedToTheOutputsTail(t *testing.T) 
 		out.WriteString("ok  \tpkg/thing" + strconv.Itoa(i) + "\t0.01s\n")
 	}
 	out.WriteString("FAIL\nmake: *** [test] Error 1\n")
-	rig.result = &orchestration.ExecResult{ExitCode: 2, Stdout: out.String(), Stderr: "make: *** [test] Error 1\n"}
+	rig.result = &container.ExecResult{ExitCode: 2, Stdout: out.String(), Stderr: "make: *** [test] Error 1\n"}
 
 	result, err := ValidateInContainer(context.Background(), rig.job,
 		orchestration.ReviewCriterion{Name: "make test", Config: "make test"})
@@ -171,7 +172,7 @@ func TestValidateInContainer_AFailureMeasuresItsWholeOutput(t *testing.T) {
 	out.WriteString("FAIL\n")
 	stdout := out.String()
 	const stderr = "make: *** [test] Error 1\n"
-	rig.result = &orchestration.ExecResult{ExitCode: 2, Stdout: stdout, Stderr: stderr}
+	rig.result = &container.ExecResult{ExitCode: 2, Stdout: stdout, Stderr: stderr}
 
 	result, err := ValidateInContainer(context.Background(), rig.job,
 		orchestration.ReviewCriterion{Name: "make test", Config: "make test"})
@@ -191,7 +192,7 @@ func TestValidateInContainer_AFailureMeasuresItsWholeOutput(t *testing.T) {
 // bound is touched or annotated.
 func TestValidateInContainer_ShortOutputIsHandedOverWhole(t *testing.T) {
 	rig := newVerifyRig(t, "/workspace/api", "make lint")
-	rig.result = &orchestration.ExecResult{ExitCode: 1, Stdout: "pkg/a.go:1:1: unused variable\n"}
+	rig.result = &container.ExecResult{ExitCode: 1, Stdout: "pkg/a.go:1:1: unused variable\n"}
 	result, err := ValidateInContainer(context.Background(), rig.job,
 		orchestration.ReviewCriterion{Name: "make lint", Config: "make lint"})
 	if err != nil {
@@ -302,11 +303,11 @@ func TestValidateInContainer_RefusesANilJob(t *testing.T) {
 // about a container that is gone.
 func TestValidateInContainer_AContainerThatCouldNotRunTheCommandIsAnError(t *testing.T) {
 	rig := newVerifyRig(t, "/workspace/api", "make build")
-	rig.execErr = &orchestration.ContainerNotFoundError{ContainerID: "container-1"}
+	rig.execErr = &container.ContainerNotFoundError{ContainerID: "container-1"}
 
 	result, err := ValidateInContainer(context.Background(), rig.job,
 		orchestration.ReviewCriterion{Name: "make build", Config: "make build"})
-	var missing *orchestration.ContainerNotFoundError
+	var missing *container.ContainerNotFoundError
 	if !errors.As(err, &missing) {
 		t.Fatalf("err = %v, want the runtime's own error", err)
 	}
@@ -440,7 +441,7 @@ func TestValidateInContainer_ASummaryKeepsAMidLineErrorBeyondTheEvidenceTail(t *
 	for out.Len() < 2*VerificationEvidenceBytes {
 		out.WriteString("cc -O2 -c src/other.c -o build/other.o\n")
 	}
-	rig.result = &orchestration.ExecResult{ExitCode: 2, Stdout: out.String(), Stderr: "make: *** [build] Error 2\n"}
+	rig.result = &container.ExecResult{ExitCode: 2, Stdout: out.String(), Stderr: "make: *** [build] Error 2\n"}
 
 	result, err := ValidateInContainer(context.Background(), rig.job,
 		orchestration.ReviewCriterion{Name: "make test", Config: "make test"})

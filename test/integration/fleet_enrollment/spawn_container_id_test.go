@@ -29,6 +29,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/test/bufconn"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/fleet"
 	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
@@ -75,7 +76,7 @@ type recordingContainerRuntime struct {
 
 	mu      sync.Mutex
 	created []string
-	specs   []*orchestration.ContainerSpec
+	specs   []*container.ContainerSpec
 
 	seq int
 }
@@ -88,7 +89,7 @@ func (r *recordingContainerRuntime) containers() []string {
 }
 
 // lastSpec returns the spec of the most recently launched container.
-func (r *recordingContainerRuntime) lastSpec() *orchestration.ContainerSpec {
+func (r *recordingContainerRuntime) lastSpec() *container.ContainerSpec {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if len(r.specs) == 0 {
@@ -98,8 +99,8 @@ func (r *recordingContainerRuntime) lastSpec() *orchestration.ContainerSpec {
 }
 
 func (r *recordingContainerRuntime) RunInteractive(
-	ctx context.Context, spec *orchestration.ContainerSpec,
-) (*orchestration.InteractiveProcess, error) {
+	ctx context.Context, spec *container.ContainerSpec,
+) (*container.InteractiveProcess, error) {
 	// The stdio the agent inside the container would own. os.Pipe rather than
 	// io.Pipe because the production transport reads with a bufio.Scanner over
 	// an io.ReadCloser and closes it on teardown.
@@ -130,14 +131,14 @@ func (r *recordingContainerRuntime) RunInteractive(
 		_ = serverWrite.Close()
 	}()
 
-	return &orchestration.InteractiveProcess{
+	return &container.InteractiveProcess{
 		ContainerID: containerID,
 		Stdin:       clientWrite,
 		Stdout:      clientRead,
 	}, nil
 }
 
-func (r *recordingContainerRuntime) Run(_ context.Context, spec *orchestration.ContainerSpec) (string, error) {
+func (r *recordingContainerRuntime) Run(_ context.Context, spec *container.ContainerSpec) (string, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.seq++
@@ -151,8 +152,8 @@ func (r *recordingContainerRuntime) Run(_ context.Context, spec *orchestration.C
 // container — that path has no remote seam at all yet (go-quicbaas#743) — so an
 // answer here would be the test asserting behaviour it never arranged.
 func (r *recordingContainerRuntime) Exec(
-	context.Context, string, *orchestration.ExecSpec,
-) (*orchestration.ExecResult, error) {
+	context.Context, string, *container.ExecSpec,
+) (*container.ExecResult, error) {
 	r.t.Fatal("Exec is not part of this scenario")
 	return nil, nil
 }
@@ -168,7 +169,7 @@ func (r *recordingContainerRuntime) IsRunning(context.Context, string) (bool, er
 func (r *recordingContainerRuntime) IsAvailable() bool                  { return true }
 func (r *recordingContainerRuntime) Pull(context.Context, string) error { return nil }
 
-var _ orchestration.ContainerRuntime = (*recordingContainerRuntime)(nil)
+var _ container.ContainerRuntime = (*recordingContainerRuntime)(nil)
 
 // serveACPHandshake answers the two JSON-RPC calls ACPBackend makes against a
 // freshly launched container — initialize, then session/new — so the spawn

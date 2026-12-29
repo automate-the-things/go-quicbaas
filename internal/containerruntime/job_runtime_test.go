@@ -26,7 +26,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 )
 
 // The JobRuntime tests are the contract tests the row container-runtime names
@@ -42,7 +42,7 @@ func newTestJobRuntime(t *testing.T) (*JobRuntime, *testBackends) {
 
 func requireInputValidation(t *testing.T, err error, field string) {
 	t.Helper()
-	var validErr *orchestration.InputValidationError
+	var validErr *container.InputValidationError
 	require.ErrorAs(t, err, &validErr)
 	if field != "" {
 		assert.True(t, strings.HasPrefix(validErr.Field, field), "field %q, want %q", validErr.Field, field)
@@ -55,7 +55,7 @@ func TestJobRuntime_RunValidation(t *testing.T) {
 	_, err := jr.Run(t.Context(), nil)
 	requireInputValidation(t, err, "spec")
 
-	_, err = jr.Run(t.Context(), &orchestration.ContainerSpec{})
+	_, err = jr.Run(t.Context(), &container.ContainerSpec{})
 	requireInputValidation(t, err, "")
 }
 
@@ -74,12 +74,12 @@ func TestJobRuntime_ContainerIDValidation(t *testing.T) {
 
 func TestJobRuntime_RunRejectsUnpinnedAtPinnedLevel(t *testing.T) {
 	jr, doubles := newTestJobRuntime(t)
-	spec := &orchestration.ContainerSpec{Network: "none", Image: "alpine:latest", TrustLevel: orchestration.TrustLevelPinned}
+	spec := &container.ContainerSpec{Network: "none", Image: "alpine:latest", TrustLevel: container.TrustLevelPinned}
 
 	_, err := jr.Run(t.Context(), spec)
-	require.ErrorIs(t, err, orchestration.ErrImageNotPinned)
+	require.ErrorIs(t, err, container.ErrImageNotPinned)
 	_, err = jr.RunInteractive(t.Context(), spec)
-	require.ErrorIs(t, err, orchestration.ErrImageNotPinned)
+	require.ErrorIs(t, err, container.ErrImageNotPinned)
 	assert.Empty(t, doubles.engine.created, "nothing is created for a refused spec")
 }
 
@@ -88,7 +88,7 @@ func TestJobRuntime_VerifyPinnedImage(t *testing.T) {
 		jr, doubles := newTestJobRuntime(t)
 		doubles.images.pullDigests = []string{testImageDigest}
 
-		id, err := jr.Run(t.Context(), &orchestration.ContainerSpec{Network: "none", Image: "alpine@" + testImageDigest})
+		id, err := jr.Run(t.Context(), &container.ContainerSpec{Network: "none", Image: "alpine@" + testImageDigest})
 		require.NoError(t, err)
 		assert.NotEmpty(t, id)
 		assert.Equal(t, []string{"alpine@" + testImageDigest}, doubles.images.pulls)
@@ -99,8 +99,8 @@ func TestJobRuntime_VerifyPinnedImage(t *testing.T) {
 		const other = "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 		doubles.images.images["alpine@"+testImageDigest] = testImageRecord("alpine", []string{other})
 
-		_, err := jr.Run(t.Context(), &orchestration.ContainerSpec{Network: "none", Image: "alpine@" + testImageDigest})
-		var mismatch *orchestration.ImageDigestMismatchError
+		_, err := jr.Run(t.Context(), &container.ContainerSpec{Network: "none", Image: "alpine@" + testImageDigest})
+		var mismatch *container.ImageDigestMismatchError
 		require.ErrorAs(t, err, &mismatch)
 		assert.Equal(t, other, mismatch.Actual)
 		assert.Empty(t, doubles.engine.created)
@@ -112,7 +112,7 @@ func TestJobRuntime_Lifecycle(t *testing.T) {
 	ctx := t.Context()
 	require.True(t, jr.IsAvailable())
 
-	id, err := jr.Run(ctx, &orchestration.ContainerSpec{
+	id, err := jr.Run(ctx, &container.ContainerSpec{
 		Network:     "none",
 		Image:       "alpine:latest",
 		Command:     []string{"sleep"},
@@ -144,7 +144,7 @@ func TestJobRuntime_Lifecycle(t *testing.T) {
 	require.NoError(t, logs.Close())
 
 	require.NoError(t, jr.Remove(ctx, id))
-	var notFound *orchestration.ContainerNotFoundError
+	var notFound *container.ContainerNotFoundError
 	_, err = jr.IsRunning(ctx, id)
 	require.ErrorAs(t, err, &notFound)
 	require.ErrorAs(t, jr.Stop(ctx, id), &notFound)
@@ -155,12 +155,12 @@ func TestJobRuntime_Lifecycle(t *testing.T) {
 
 func TestJobRuntime_RemoveRetriesAPartialRemoval(t *testing.T) {
 	jr, doubles := newTestJobRuntime(t)
-	id, err := jr.Run(t.Context(), &orchestration.ContainerSpec{Network: "none", Image: "alpine:latest"})
+	id, err := jr.Run(t.Context(), &container.ContainerSpec{Network: "none", Image: "alpine:latest"})
 	require.NoError(t, err)
 
 	doubles.rootfs.removeErr = errTestBackend
 	err = jr.Remove(t.Context(), id)
-	var stopErr *orchestration.ContainerStopError
+	var stopErr *container.ContainerStopError
 	require.ErrorAs(t, err, &stopErr)
 	require.ErrorIs(t, err, errTestBackend)
 	assert.Len(t, doubles.engine.destroyed, 1)
@@ -171,7 +171,7 @@ func TestJobRuntime_RemoveRetriesAPartialRemoval(t *testing.T) {
 	assert.Contains(t, doubles.rootfs.removed, id)
 	assert.False(t, bundleExists(t, jr, id))
 
-	var notFound *orchestration.ContainerNotFoundError
+	var notFound *container.ContainerNotFoundError
 	require.ErrorAs(t, jr.Remove(t.Context(), id), &notFound)
 }
 
@@ -187,8 +187,8 @@ func TestJobRuntime_RunFailures(t *testing.T) {
 		jr, doubles := newTestJobRuntime(t)
 		doubles.images.pullErr = errTestBackend
 
-		_, err := jr.Run(t.Context(), &orchestration.ContainerSpec{Network: "none", Image: "busybox:latest"})
-		var pullErr *orchestration.ContainerImagePullError
+		_, err := jr.Run(t.Context(), &container.ContainerSpec{Network: "none", Image: "busybox:latest"})
+		var pullErr *container.ContainerImagePullError
 		require.ErrorAs(t, err, &pullErr)
 		require.ErrorIs(t, err, errTestBackend)
 	})
@@ -197,8 +197,8 @@ func TestJobRuntime_RunFailures(t *testing.T) {
 		jr, doubles := newTestJobRuntime(t)
 		doubles.engine.startErr = errTestBackend
 
-		_, err := jr.Run(t.Context(), &orchestration.ContainerSpec{Network: "none", Image: "alpine:latest"})
-		var startErr *orchestration.ContainerStartError
+		_, err := jr.Run(t.Context(), &container.ContainerSpec{Network: "none", Image: "alpine:latest"})
+		var startErr *container.ContainerStartError
 		require.ErrorAs(t, err, &startErr)
 		require.ErrorIs(t, err, errTestBackend)
 		assert.Len(t, doubles.engine.destroyed, 1, "the created container is removed")
@@ -206,46 +206,46 @@ func TestJobRuntime_RunFailures(t *testing.T) {
 
 	t.Run("UnsupportedFieldsAreRefused", func(t *testing.T) {
 		jr, _ := newTestJobRuntime(t)
-		_, err := jr.Run(t.Context(), &orchestration.ContainerSpec{Network: "none", Image: "alpine:latest", GPUEnabled: true})
+		_, err := jr.Run(t.Context(), &container.ContainerSpec{Network: "none", Image: "alpine:latest", GPUEnabled: true})
 		requireInputValidation(t, err, "gpu_enabled")
 		require.ErrorContains(t, err, ErrJobSpecUnsupported.Error())
 	})
 
 	t.Run("BadPortIsRefused", func(t *testing.T) {
 		jr, _ := newTestJobRuntime(t)
-		_, err := jr.Run(t.Context(), &orchestration.ContainerSpec{Network: "none", Image: "alpine:latest", Ports: []string{"80"}})
+		_, err := jr.Run(t.Context(), &container.ContainerSpec{Network: "none", Image: "alpine:latest", Ports: []string{"80"}})
 		requireInputValidation(t, err, "")
 	})
 
 	t.Run("PullFailureIsTyped", func(t *testing.T) {
 		jr, doubles := newTestJobRuntime(t)
 		doubles.images.pullErr = errTestBackend
-		var pullErr *orchestration.ContainerImagePullError
+		var pullErr *container.ContainerImagePullError
 		require.ErrorAs(t, jr.Pull(t.Context(), "busybox:latest"), &pullErr)
 	})
 }
 
 func TestJobRuntime_RunAppliesUlimits(t *testing.T) {
 	jr, doubles := newTestJobRuntime(t)
-	id, err := jr.Run(t.Context(), &orchestration.ContainerSpec{
+	id, err := jr.Run(t.Context(), &container.ContainerSpec{
 		Network: "none",
 		Image:   "alpine:latest",
-		Ulimits: []orchestration.ContainerUlimit{{Name: "nofile", Soft: 1024, Hard: 4096}},
+		Ulimits: []container.ContainerUlimit{{Name: "nofile", Soft: 1024, Hard: 4096}},
 	})
 	require.NoError(t, err)
 	assert.Equal(t, []ociRlimit{{Type: "RLIMIT_NOFILE", Soft: 1024, Hard: 4096}}, doubles.engine.created[id].Process.Rlimits)
 
-	for _, bad := range []orchestration.ContainerUlimit{
+	for _, bad := range []container.ContainerUlimit{
 		{Name: "bogus", Soft: 1, Hard: 1},
 		{Name: "nofile", Soft: 2, Hard: 1},
 		{Name: "nofile", Soft: -1, Hard: 1},
 	} {
-		_, err := jr.Run(t.Context(), &orchestration.ContainerSpec{
+		_, err := jr.Run(t.Context(), &container.ContainerSpec{
 			Network: "none",
 			Image:   "alpine:latest",
-			Ulimits: []orchestration.ContainerUlimit{bad},
+			Ulimits: []container.ContainerUlimit{bad},
 		})
-		var validErr *orchestration.InputValidationError
+		var validErr *container.InputValidationError
 		require.ErrorAs(t, err, &validErr, "%+v", bad)
 	}
 }
@@ -254,7 +254,7 @@ func TestJobRuntime_RefusesUnsupportedNetwork(t *testing.T) {
 	for _, network := range []string{"bridge", "", "jobs-net"} {
 		t.Run("network="+network, func(t *testing.T) {
 			jr, doubles := newTestJobRuntime(t)
-			_, err := jr.Run(t.Context(), &orchestration.ContainerSpec{Network: network, Image: "alpine:latest"})
+			_, err := jr.Run(t.Context(), &container.ContainerSpec{Network: network, Image: "alpine:latest"})
 			require.ErrorIs(t, err, ErrNetworkUnsupported)
 			assert.Empty(t, doubles.engine.created, "no container is created")
 		})
@@ -265,7 +265,7 @@ func TestJobRuntime_RefusesPublishedPorts(t *testing.T) {
 	for _, network := range []string{"none", "host"} {
 		t.Run("network="+network, func(t *testing.T) {
 			jr, doubles := newTestJobRuntime(t)
-			_, err := jr.Run(t.Context(), &orchestration.ContainerSpec{
+			_, err := jr.Run(t.Context(), &container.ContainerSpec{
 				Network: network,
 				Image:   "alpine:latest",
 				Ports:   []string{"127.0.0.1:8080:80/udp"},
@@ -278,14 +278,14 @@ func TestJobRuntime_RefusesPublishedPorts(t *testing.T) {
 
 func TestJobRuntime_NetworkNoneRuns(t *testing.T) {
 	jr, doubles := newTestJobRuntime(t)
-	id, err := jr.Run(t.Context(), &orchestration.ContainerSpec{Network: "none", Image: "alpine:latest"})
+	id, err := jr.Run(t.Context(), &container.ContainerSpec{Network: "none", Image: "alpine:latest"})
 	require.NoError(t, err)
 	assert.Contains(t, doubles.engine.created, id)
 }
 
 func TestJobRuntime_NetworkHostRuns(t *testing.T) {
 	jr, doubles := newTestJobRuntime(t)
-	id, err := jr.Run(t.Context(), &orchestration.ContainerSpec{Network: "host", Image: "alpine:latest"})
+	id, err := jr.Run(t.Context(), &container.ContainerSpec{Network: "host", Image: "alpine:latest"})
 	require.NoError(t, err)
 
 	var types []string
@@ -314,7 +314,7 @@ func TestParsePortMapping(t *testing.T) {
 
 func startJob(t *testing.T, jr *JobRuntime) string {
 	t.Helper()
-	id, err := jr.Run(t.Context(), &orchestration.ContainerSpec{Network: "none", Image: "alpine:latest", WorkDir: "/srv"})
+	id, err := jr.Run(t.Context(), &container.ContainerSpec{Network: "none", Image: "alpine:latest", WorkDir: "/srv"})
 	require.NoError(t, err)
 	return id
 }
@@ -324,16 +324,16 @@ func TestJobRuntime_Exec_ReportsExitStatus(t *testing.T) {
 	id := startJob(t, jr)
 	doubles.engine.execResult = fakeResult{stdout: "out", stderr: "err", exitCode: 3}
 
-	result, err := jr.Exec(t.Context(), id, &orchestration.ExecSpec{Cmd: []string{"false"}})
+	result, err := jr.Exec(t.Context(), id, &container.ExecSpec{Cmd: []string{"false"}})
 	require.NoError(t, err)
-	assert.Equal(t, &orchestration.ExecResult{ExitCode: 3, Stdout: "out", Stderr: "err"}, result)
+	assert.Equal(t, &container.ExecResult{ExitCode: 3, Stdout: "out", Stderr: "err"}, result)
 }
 
 func TestJobRuntime_Exec_WorkDirEnvAndStdin(t *testing.T) {
 	jr, doubles := newTestJobRuntime(t)
 	id := startJob(t, jr)
 
-	_, err := jr.Exec(t.Context(), id, &orchestration.ExecSpec{
+	_, err := jr.Exec(t.Context(), id, &container.ExecSpec{
 		Cmd:     []string{"git", "apply"},
 		Env:     map[string]string{"TOKEN": "secret"},
 		WorkDir: "/work",
@@ -350,7 +350,7 @@ func TestJobRuntime_Exec_WorkDirEnvAndStdin(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "patch", string(stdin))
 
-	_, err = jr.Exec(t.Context(), id, &orchestration.ExecSpec{Cmd: []string{"true"}})
+	_, err = jr.Exec(t.Context(), id, &container.ExecSpec{Cmd: []string{"true"}})
 	require.NoError(t, err)
 	exec = doubles.engine.lastExec()
 	assert.Equal(t, "/srv", exec.Cwd, "an exec without a work dir takes the container's")
@@ -359,10 +359,10 @@ func TestJobRuntime_Exec_WorkDirEnvAndStdin(t *testing.T) {
 
 func TestJobRuntime_Exec_MissingContainer(t *testing.T) {
 	jr, _ := newTestJobRuntime(t)
-	_, err := jr.Exec(t.Context(), "nope", &orchestration.ExecSpec{Cmd: []string{"true"}})
-	var notFound *orchestration.ContainerNotFoundError
+	_, err := jr.Exec(t.Context(), "nope", &container.ExecSpec{Cmd: []string{"true"}})
+	var notFound *container.ContainerNotFoundError
 	require.ErrorAs(t, err, &notFound)
-	require.ErrorIs(t, err, orchestration.ErrContainerNotFound)
+	require.ErrorIs(t, err, container.ErrContainerNotFound)
 }
 
 func TestJobRuntime_Exec_StoppedContainer(t *testing.T) {
@@ -370,10 +370,10 @@ func TestJobRuntime_Exec_StoppedContainer(t *testing.T) {
 	id := startJob(t, jr)
 	require.NoError(t, jr.Stop(t.Context(), id))
 
-	_, err := jr.Exec(t.Context(), id, &orchestration.ExecSpec{Cmd: []string{"true"}})
-	var stopped *orchestration.ContainerNotRunningError
+	_, err := jr.Exec(t.Context(), id, &container.ExecSpec{Cmd: []string{"true"}})
+	var stopped *container.ContainerNotRunningError
 	require.ErrorAs(t, err, &stopped)
-	require.ErrorIs(t, err, orchestration.ErrContainerNotRunning)
+	require.ErrorIs(t, err, container.ErrContainerNotRunning)
 	assert.Empty(t, doubles.engine.execs)
 }
 
@@ -381,14 +381,14 @@ func TestJobRuntime_Exec_RejectsUnrunnableRequests(t *testing.T) {
 	cases := []struct {
 		name        string
 		containerID string
-		spec        *orchestration.ExecSpec
+		spec        *container.ExecSpec
 		wantField   string
 	}{
-		{name: "EmptyContainerID", spec: &orchestration.ExecSpec{Cmd: []string{"git"}}, wantField: "containerID"},
+		{name: "EmptyContainerID", spec: &container.ExecSpec{Cmd: []string{"git"}}, wantField: "containerID"},
 		{name: "NilSpec", containerID: "ctr-1", wantField: "spec"},
-		{name: "NilCmd", containerID: "ctr-1", spec: &orchestration.ExecSpec{}, wantField: "cmd"},
-		{name: "EmptyCmd", containerID: "ctr-1", spec: &orchestration.ExecSpec{Cmd: []string{}}, wantField: "cmd"},
-		{name: "BlankEntryPoint", containerID: "ctr-1", spec: &orchestration.ExecSpec{Cmd: []string{""}}, wantField: "cmd"},
+		{name: "NilCmd", containerID: "ctr-1", spec: &container.ExecSpec{}, wantField: "cmd"},
+		{name: "EmptyCmd", containerID: "ctr-1", spec: &container.ExecSpec{Cmd: []string{}}, wantField: "cmd"},
+		{name: "BlankEntryPoint", containerID: "ctr-1", spec: &container.ExecSpec{Cmd: []string{""}}, wantField: "cmd"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -408,12 +408,12 @@ func TestJobRuntime_Exec_ContextCancelled(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
 	defer cancel()
-	result, err := jr.Exec(ctx, id, &orchestration.ExecSpec{Cmd: []string{"sleep", "60"}})
+	result, err := jr.Exec(ctx, id, &container.ExecSpec{Cmd: []string{"sleep", "60"}})
 	assert.Nil(t, result)
-	var execErr *orchestration.ContainerExecError
+	var execErr *container.ContainerExecError
 	require.ErrorAs(t, err, &execErr)
 	require.ErrorIs(t, err, context.DeadlineExceeded)
-	require.ErrorIs(t, err, orchestration.ErrContainerExec)
+	require.ErrorIs(t, err, container.ErrContainerExec)
 }
 
 func TestJobRuntime_Exec_EngineFailure(t *testing.T) {
@@ -421,8 +421,8 @@ func TestJobRuntime_Exec_EngineFailure(t *testing.T) {
 	id := startJob(t, jr)
 	doubles.engine.execErr = errTestBackend
 
-	_, err := jr.Exec(t.Context(), id, &orchestration.ExecSpec{Cmd: []string{"true"}})
-	var execErr *orchestration.ContainerExecError
+	_, err := jr.Exec(t.Context(), id, &container.ExecSpec{Cmd: []string{"true"}})
+	var execErr *container.ContainerExecError
 	require.ErrorAs(t, err, &execErr)
 	require.ErrorIs(t, err, errTestBackend)
 }
@@ -444,7 +444,7 @@ func TestJobRuntime_RunInteractive_StreamsStdoutAndReportsExit(t *testing.T) {
 	jr, doubles := newTestJobRuntime(t)
 	doubles.engine.initResult = &fakeResult{stdout: "{\"jsonrpc\":\"2.0\"}\n", stderr: "noise", exitCode: 7}
 
-	proc, err := jr.RunInteractive(t.Context(), &orchestration.ContainerSpec{
+	proc, err := jr.RunInteractive(t.Context(), &container.ContainerSpec{
 		Network: "none",
 		Image:   "alpine:latest",
 		Env:     map[string]string{"TOKEN": "secret"},
@@ -463,11 +463,11 @@ func TestJobRuntime_RunInteractive_StreamsStdoutAndReportsExit(t *testing.T) {
 	assert.Equal(t, "{\"jsonrpc\":\"2.0\"}\n", string(out), "stdout carries only the entrypoint's output")
 
 	exit := proc.Wait(t.Context())
-	assert.Equal(t, orchestration.ContainerExit{Known: true, Code: 7}, exit)
+	assert.Equal(t, container.ContainerExit{Known: true, Code: 7}, exit)
 	assert.Equal(t, exit, proc.Wait(t.Context()), "Wait is safe to call again")
 
 	_, err = jr.IsRunning(t.Context(), proc.ContainerID)
-	require.ErrorIs(t, err, orchestration.ErrContainerNotFound, "an exited interactive container is removed")
+	require.ErrorIs(t, err, container.ErrContainerNotFound, "an exited interactive container is removed")
 	require.NoError(t, proc.Stdin.Close())
 	require.NoError(t, proc.Stdout.Close())
 }
@@ -479,7 +479,7 @@ func TestJobRuntime_RunInteractive_FastExitWithAutoRemoveReportsItsCode(t *testi
 	doubles.engine.initResult = &fakeResult{exitCode: 7}
 
 	for i := range 50 {
-		proc, err := jr.RunInteractive(t.Context(), &orchestration.ContainerSpec{
+		proc, err := jr.RunInteractive(t.Context(), &container.ContainerSpec{
 			Network:    "none",
 			Image:      "alpine:latest",
 			AutoRemove: true,
@@ -488,10 +488,10 @@ func TestJobRuntime_RunInteractive_FastExitWithAutoRemoveReportsItsCode(t *testi
 
 		_, err = io.ReadAll(proc.Stdout)
 		require.NoError(t, err)
-		require.Equal(t, orchestration.ContainerExit{Known: true, Code: 7}, proc.Wait(t.Context()), "launch %d", i)
+		require.Equal(t, container.ContainerExit{Known: true, Code: 7}, proc.Wait(t.Context()), "launch %d", i)
 
 		_, err = jr.IsRunning(t.Context(), proc.ContainerID)
-		require.ErrorIs(t, err, orchestration.ErrContainerNotFound, "launch %d: the exited container is removed", i)
+		require.ErrorIs(t, err, container.ErrContainerNotFound, "launch %d: the exited container is removed", i)
 		require.NoError(t, proc.Stdin.Close())
 		require.NoError(t, proc.Stdout.Close())
 	}
@@ -503,7 +503,7 @@ func TestJobRuntime_RunInteractive_SupervisorOwnsRemoval(t *testing.T) {
 	jr, _ := newTestJobRuntime(t)
 	ctx, cancel := context.WithCancel(t.Context())
 
-	spec := &orchestration.ContainerSpec{Network: "none", Image: "alpine:latest", AutoRemove: true}
+	spec := &container.ContainerSpec{Network: "none", Image: "alpine:latest", AutoRemove: true}
 	proc, err := jr.RunInteractive(ctx, spec)
 	require.NoError(t, err)
 	assert.True(t, spec.AutoRemove, "the caller's spec is left as it was")
@@ -522,10 +522,10 @@ func TestJobRuntime_RunInteractive_SupervisorOwnsRemoval(t *testing.T) {
 func TestJobRuntime_RunWithNamedVolume(t *testing.T) {
 	jr, doubles := newTestJobRuntime(t)
 
-	id, err := jr.Run(t.Context(), &orchestration.ContainerSpec{
+	id, err := jr.Run(t.Context(), &container.ContainerSpec{
 		Network: "none",
 		Image:   "alpine:latest",
-		Mounts:  []orchestration.ContainerMount{{Type: orchestration.MountTypeVolume, Source: "work", Target: "/work"}},
+		Mounts:  []container.ContainerMount{{Type: container.MountTypeVolume, Source: "work", Target: "/work"}},
 	})
 	require.NoError(t, err)
 
@@ -539,10 +539,10 @@ func TestJobRuntime_RunWithNamedVolume(t *testing.T) {
 func TestJobRuntime_RunWithUntypedNamedVolume(t *testing.T) {
 	jr, doubles := newTestJobRuntime(t)
 
-	id, err := jr.Run(t.Context(), &orchestration.ContainerSpec{
+	id, err := jr.Run(t.Context(), &container.ContainerSpec{
 		Network: "none",
 		Image:   "alpine:latest",
-		Mounts:  []orchestration.ContainerMount{{Source: "cache", Target: "/cache"}},
+		Mounts:  []container.ContainerMount{{Source: "cache", Target: "/cache"}},
 	})
 	require.NoError(t, err)
 
@@ -556,10 +556,10 @@ func TestJobRuntime_RunWithUntypedNamedVolume(t *testing.T) {
 func TestJobRuntime_RunRefusesUntypedBadVolumeName(t *testing.T) {
 	jr, _ := newTestJobRuntime(t)
 
-	_, err := jr.Run(t.Context(), &orchestration.ContainerSpec{
+	_, err := jr.Run(t.Context(), &container.ContainerSpec{
 		Network: "none",
 		Image:   "alpine:latest",
-		Mounts:  []orchestration.ContainerMount{{Source: "../x", Target: "/x"}},
+		Mounts:  []container.ContainerMount{{Source: "../x", Target: "/x"}},
 	})
 	require.ErrorIs(t, err, ErrInvalidVolumeName)
 }
@@ -567,11 +567,11 @@ func TestJobRuntime_RunRefusesUntypedBadVolumeName(t *testing.T) {
 func TestJobRuntime_SupportsNetworksNoneAndHost(t *testing.T) {
 	jr, _ := newTestJobRuntime(t)
 
-	assert.True(t, jr.SupportsSandboxNetwork(orchestration.SandboxNetworkNone))
-	assert.True(t, jr.SupportsSandboxNetwork(orchestration.SandboxNetworkHost))
-	for _, network := range []orchestration.SandboxNetwork{
-		orchestration.SandboxNetworkBridge,
-		orchestration.SandboxNetwork("custom"),
+	assert.True(t, jr.SupportsSandboxNetwork(container.SandboxNetworkNone))
+	assert.True(t, jr.SupportsSandboxNetwork(container.SandboxNetworkHost))
+	for _, network := range []container.SandboxNetwork{
+		container.SandboxNetworkBridge,
+		container.SandboxNetwork("custom"),
 		"",
 	} {
 		assert.False(t, jr.SupportsSandboxNetwork(network), "network %q", network)
@@ -582,7 +582,7 @@ func TestJobRuntime_RunInteractive_ContextEndKillsAndRemoves(t *testing.T) {
 	jr, doubles := newTestJobRuntime(t)
 	ctx, cancel := context.WithCancel(t.Context())
 
-	proc, err := jr.RunInteractive(ctx, &orchestration.ContainerSpec{Network: "none", Image: "alpine:latest"})
+	proc, err := jr.RunInteractive(ctx, &container.ContainerSpec{Network: "none", Image: "alpine:latest"})
 	require.NoError(t, err)
 	running, err := jr.IsRunning(t.Context(), proc.ContainerID)
 	require.NoError(t, err)
@@ -590,13 +590,13 @@ func TestJobRuntime_RunInteractive_ContextEndKillsAndRemoves(t *testing.T) {
 
 	expired, expire := context.WithCancel(t.Context())
 	expire()
-	assert.Equal(t, orchestration.ContainerExit{}, proc.Wait(expired), "Wait gives up when its own ctx ends")
+	assert.Equal(t, container.ContainerExit{}, proc.Wait(expired), "Wait gives up when its own ctx ends")
 
 	cancel()
-	assert.Equal(t, orchestration.ContainerExit{}, proc.Wait(t.Context()), "a killed container has no exit of its own")
+	assert.Equal(t, container.ContainerExit{}, proc.Wait(t.Context()), "a killed container has no exit of its own")
 	assert.NotEmpty(t, doubles.engine.lastProcess().receivedSignals(), "the container was signalled")
 	_, err = jr.IsRunning(t.Context(), proc.ContainerID)
-	require.ErrorIs(t, err, orchestration.ErrContainerNotFound)
+	require.ErrorIs(t, err, container.ErrContainerNotFound)
 	require.NoError(t, proc.Stdin.Close())
 	require.NoError(t, proc.Stdout.Close())
 }
@@ -605,9 +605,9 @@ func TestJobRuntime_RunInteractive_StartFailure(t *testing.T) {
 	jr, doubles := newTestJobRuntime(t)
 	doubles.engine.startErr = errTestBackend
 
-	proc, err := jr.RunInteractive(t.Context(), &orchestration.ContainerSpec{Network: "none", Image: "alpine:latest"})
+	proc, err := jr.RunInteractive(t.Context(), &container.ContainerSpec{Network: "none", Image: "alpine:latest"})
 	assert.Nil(t, proc)
-	var startErr *orchestration.ContainerStartError
+	var startErr *container.ContainerStartError
 	require.ErrorAs(t, err, &startErr)
 	require.ErrorIs(t, err, errTestBackend)
 	assert.Len(t, doubles.engine.destroyed, 1, "the created container is removed")

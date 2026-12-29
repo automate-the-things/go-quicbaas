@@ -24,7 +24,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 )
 
 // epicGit runs git in one directory of the epic-branch fixture, with the
@@ -179,14 +179,14 @@ func TestEpicBranch_TwoLanesLandOnOnePRWithMainMergedIn(t *testing.T) {
 
 // localGitExec runs a container exec spec as a local command, so the branch
 // merger's git steps run against real repositories.
-func localGitExec(spec *orchestration.ExecSpec) (*orchestration.ExecResult, error) {
+func localGitExec(spec *container.ExecSpec) (*container.ExecResult, error) {
 	cmd := exec.Command(spec.Cmd[0], spec.Cmd[1:]...)
 	cmd.Dir = spec.WorkDir
 	cmd.Env = snapshotGitEnv(spec.Env)
 	var stdout, stderr strings.Builder
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	err := cmd.Run()
-	result := &orchestration.ExecResult{Stdout: stdout.String(), Stderr: stderr.String()}
+	result := &container.ExecResult{Stdout: stdout.String(), Stderr: stderr.String()}
 	var exitErr *exec.ExitError
 	if errors.As(err, &exitErr) {
 		result.ExitCode = exitErr.ExitCode()

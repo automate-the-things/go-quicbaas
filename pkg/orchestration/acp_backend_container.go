@@ -17,6 +17,8 @@ import (
 	"context"
 	"errors"
 	"time"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 )
 
 // containerReleaseTimeout bounds the removal a teardown issues. It runs on a
@@ -81,7 +83,7 @@ func newContainerIdentity(ctx context.Context, req *SpawnRequest, registerID str
 //
 // The removal runs on a context detached from ctx's cancellation and bounded
 // by containerReleaseTimeout. A container already gone is success.
-func (b *ACPBackend) releaseContainer(ctx context.Context, containerID string, procCancel context.CancelFunc, wait func(context.Context) ContainerExit) error {
+func (b *ACPBackend) releaseContainer(ctx context.Context, containerID string, procCancel context.CancelFunc, wait func(context.Context) container.ContainerExit) error {
 	var releaseErr error
 	if containerID != "" && b.containerRuntime != nil {
 		removeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), containerReleaseTimeout)
@@ -96,7 +98,7 @@ func (b *ACPBackend) releaseContainer(ctx context.Context, containerID string, p
 	// the teardown's answer. Reaping it is the point: the wait reaps the
 	// client in the background even when the bound below ends first.
 	if exit := readContainerExit(wait); !exit.Known && b.logger != nil {
-		b.logger.Debugf("container %s: runtime client exit not reported within %s", truncateID(containerID), containerExitWaitBound)
+		b.logger.Debugf("container %s: runtime client exit not reported within %s", container.TruncateID(containerID), containerExitWaitBound)
 	}
 	return releaseErr
 }
@@ -109,13 +111,13 @@ func containerRemovalOutcome(containerID string, err error) error {
 	if err == nil {
 		return nil
 	}
-	var notFound *ContainerNotFoundError
+	var notFound *container.ContainerNotFoundError
 	if errors.As(err, &notFound) {
 		return nil
 	}
-	var stopErr *ContainerStopError
+	var stopErr *container.ContainerStopError
 	if errors.As(err, &stopErr) {
 		return err
 	}
-	return &ContainerStopError{ContainerID: containerID, Cause: err}
+	return &container.ContainerStopError{ContainerID: containerID, Cause: err}
 }

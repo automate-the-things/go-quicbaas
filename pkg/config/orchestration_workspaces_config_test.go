@@ -406,7 +406,7 @@ func TestValidateOrchestration_ProjectsRootAndMountRoots(t *testing.T) {
 // TestValidateOrchestration_TrustPolicy pins the trust-policy vocabulary. An
 // unrecognized value must FAIL the config: the fallback is the weakest policy,
 // so a typo would silently disable the integrity floor the operator configured.
-// It also guards the restatement of orchestration.ParseTrustPolicy's vocabulary
+// It also guards the restatement of container.ParseTrustPolicy's vocabulary
 // in this package — a policy added there and not here would be rejected as a
 // config value while being perfectly valid to the orchestrator.
 func TestValidateOrchestration_TrustPolicy(t *testing.T) {

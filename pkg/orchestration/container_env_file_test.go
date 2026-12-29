@@ -21,6 +21,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 )
 
@@ -95,8 +96,8 @@ var _ interfaces.Logger = (*recordingLogger)(nil)
 
 // credentialEnvSpec is a sandbox spec carrying a pooled account credential in
 // its environment, as spawnContainerJSONRPC builds it.
-func credentialEnvSpec() *ContainerSpec {
-	return &ContainerSpec{
+func credentialEnvSpec() *container.ContainerSpec {
+	return &container.ContainerSpec{
 		Image: "quicbaas-agent:latest",
 		Name:  "leak-canary",
 		Env: map[string]string{
@@ -377,7 +378,7 @@ func TestWriteContainerEnvFile_UnwritableTempDirFailsClosed(t *testing.T) {
 	t.Setenv("TMPDIR", "/nonexistent-quicbaas-envfile-dir")
 
 	_, err := writeContainerEnvFile(map[string]string{"TOKEN": credentialFixture})
-	var envErr *ContainerEnvFileError
+	var envErr *container.ContainerEnvFileError
 	if !errors.As(err, &envErr) {
 		t.Fatalf("expected ContainerEnvFileError, got %T: %v", err, err)
 	}
@@ -389,7 +390,7 @@ func TestWriteContainerEnvFile_UnwritableTempDirFailsClosed(t *testing.T) {
 	}
 
 	rt := &ExecContainerRuntime{command: "/bin/true", logger: newRecordingLogger()}
-	spec := &ContainerSpec{Image: "alpine:latest", Env: map[string]string{"TOKEN": credentialFixture}}
+	spec := &container.ContainerSpec{Image: "alpine:latest", Env: map[string]string{"TOKEN": credentialFixture}}
 	if _, runErr := rt.Run(t.Context(), spec); !errors.As(runErr, &envErr) {
 		t.Fatalf("Run() must fail closed, got %T: %v", runErr, runErr)
 	}
@@ -398,54 +399,12 @@ func TestWriteContainerEnvFile_UnwritableTempDirFailsClosed(t *testing.T) {
 	}
 }
 
-// TestValidateEnvEntry covers the entries the line-oriented env-file format
-// cannot carry. The newline case is the important one: it would inject a
-// variable the spec never declared and the configuration digest never measured.
-func TestValidateEnvEntry(t *testing.T) {
-	t.Parallel()
-
-	cases := []struct {
-		name    string
-		key     string
-		value   string
-		wantErr bool
-	}{
-		{name: "OrdinaryEntry", key: "ANTHROPIC_API_KEY", value: credentialFixture},
-		{name: "EmptyValueIsFine", key: "EMPTY", value: ""},
-		{name: "ValueWithEqualsAndHashIsFine", key: "JSON", value: `{"a":"b=c#d"}`},
-		{name: "EmptyKey", key: "", value: "x", wantErr: true},
-		{name: "KeyWithEquals", key: "A=B", value: "x", wantErr: true},
-		{name: "KeyWithSpace", key: "A B", value: "x", wantErr: true},
-		{name: "KeyWithNewline", key: "A\nB", value: "x", wantErr: true},
-		{name: "CommentKey", key: "#A", value: "x", wantErr: true},
-		{name: "ValueWithNewline", key: "A", value: "x\nB=y", wantErr: true},
-		{name: "ValueWithCarriageReturn", key: "A", value: "x\rB=y", wantErr: true},
-		{name: "ValueWithNUL", key: "A", value: "x\x00y", wantErr: true},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			err := validateEnvEntry(tc.key, tc.value)
-			if tc.wantErr {
-				var validErr *InputValidationError
-				if !errors.As(err, &validErr) {
-					t.Fatalf("expected InputValidationError, got %T: %v", err, err)
-				}
-				return
-			}
-			if err != nil {
-				t.Fatalf("unexpected error: %v", err)
-			}
-		})
-	}
-}
-
 // TestContainerSpec_Validate_RejectsUnsafeEnv proves the guard is reached
 // through the launch path's own validation, not only by direct call.
 func TestContainerSpec_Validate_RejectsUnsafeEnv(t *testing.T) {
 	t.Parallel()
 
-	spec := &ContainerSpec{
+	spec := &container.ContainerSpec{
 		Image: "alpine:latest",
 		Env:   map[string]string{"TOKEN": "a\nSMUGGLED=1"},
 	}
@@ -516,25 +475,5 @@ func TestRedactRunArgs(t *testing.T) {
 				t.Errorf("redactRunArgs() published the credential: %q", got)
 			}
 		})
-	}
-}
-
-func TestContainerEnvFileError(t *testing.T) {
-	t.Parallel()
-
-	err := &ContainerEnvFileError{Operation: "write", Cause: os.ErrPermission}
-	if !errors.Is(err, ErrContainerEnvFile) {
-		t.Error("expected errors.Is(err, ErrContainerEnvFile)")
-	}
-	if !errors.Is(err, os.ErrPermission) {
-		t.Error("expected the cause to be unwrapped")
-	}
-	if !strings.Contains(err.Error(), "write") {
-		t.Errorf("Error() = %q, want it to name the failed operation", err.Error())
-	}
-
-	bare := &ContainerEnvFileError{}
-	if !errors.Is(bare, ErrContainerEnvFile) {
-		t.Error("expected a causeless error to still match the sentinel")
 	}
 }

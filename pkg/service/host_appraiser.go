@@ -23,8 +23,8 @@ import (
 	"slices"
 	"time"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
-	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
 
 var (
@@ -55,14 +55,14 @@ type hostAppraiser struct {
 	svc *attestationService
 }
 
-var _ orchestration.LaunchApprover = (*hostAppraiser)(nil)
+var _ container.LaunchApprover = (*hostAppraiser)(nil)
 
 // NewHostAppraiser returns the Verifier over store as an
-// orchestration.HostAppraiser, for NewTPMAttestingRuntime. store must hold
+// container.HostAppraiser, for NewTPMAttestingRuntime. store must hold
 // the tenant's ak-root and reference-signer endorsements and the reference
 // values a ContainerSpec names; pass the same store the server's Verifier
 // uses so the records an operator stores are the ones appraised against.
-func NewHostAppraiser(store AttestationStore, opts ...AttestationOption) (orchestration.HostAppraiser, error) {
+func NewHostAppraiser(store AttestationStore, opts ...AttestationOption) (container.HostAppraiser, error) {
 	if store == nil {
 		return nil, ErrHostAppraiserNoStore
 	}
@@ -104,7 +104,7 @@ func (a *hostAppraiser) ReferencePCRs(ctx context.Context, name string, bank cry
 		}
 	}
 	if len(digests) == 0 {
-		return nil, verifierError(op, errors.ErrInvalidInput, &orchestration.ReferenceBankUncoveredError{ReferenceValues: name, Bank: bank})
+		return nil, verifierError(op, errors.ErrInvalidInput, &container.ReferenceBankUncoveredError{ReferenceValues: name, Bank: bank})
 	}
 	pcrs := make([]uint32, 0, len(digests))
 	for idx := range digests {
@@ -114,7 +114,7 @@ func (a *hostAppraiser) ReferencePCRs(ctx context.Context, name string, bank cry
 	return pcrs, nil
 }
 
-// ApproveLaunch implements orchestration.LaunchApprover. It loads and
+// ApproveLaunch implements container.LaunchApprover. It loads and
 // re-verifies the named signed reference values as the baseline appraisal
 // does, and approves the launch only when they list the from-reset value of
 // measurement on pcr in bank. Reference values that do not name pcr, or
@@ -124,7 +124,7 @@ func (a *hostAppraiser) ApproveLaunch(ctx context.Context, name string, pcr int,
 	if a.svc.appraiser != nil {
 		return ErrHostAppraiserExternalVerifier
 	}
-	refused := &orchestration.LaunchNotApprovedError{ReferenceValues: name, PCR: pcr}
+	refused := &container.LaunchNotApprovedError{ReferenceValues: name, PCR: pcr}
 	if name == "" || validateAttestationName(name) != nil {
 		return refused
 	}
@@ -164,7 +164,7 @@ func (a *hostAppraiser) ApproveLaunch(ctx context.Context, name string, pcr int,
 
 // AppraiseHost appraises the host evidence with AppraiseQuote and reports
 // every check that did not pass, with the divergent PCRs on the baseline.
-func (a *hostAppraiser) AppraiseHost(ctx context.Context, ev *orchestration.HostEvidence) (*orchestration.HostAppraisal, error) {
+func (a *hostAppraiser) AppraiseHost(ctx context.Context, ev *container.HostEvidence) (*container.HostAppraisal, error) {
 	if ev == nil {
 		return nil, ErrAttestationNilRequest
 	}
@@ -189,7 +189,7 @@ func (a *hostAppraiser) AppraiseHost(ctx context.Context, ev *orchestration.Host
 		return nil, err
 	}
 
-	appraisal := &orchestration.HostAppraisal{
+	appraisal := &container.HostAppraisal{
 		Verified:             result.Verified,
 		CryptographicFailure: result.CryptographicFailure,
 	}
@@ -197,14 +197,14 @@ func (a *hostAppraiser) AppraiseHost(ctx context.Context, ev *orchestration.Host
 		if check.Outcome != AppraisalForged && check.Outcome != AppraisalAbsent {
 			continue
 		}
-		failure := orchestration.HostAppraisalFailure{
+		failure := container.HostAppraisalFailure{
 			Check:   check.Name,
 			Outcome: string(check.Outcome),
 			Reason:  check.Reason,
 		}
 		if check.Name == AppraisalCheckBaseline {
 			for _, d := range divergences {
-				failure.PCRs = append(failure.PCRs, orchestration.PCRDivergence{
+				failure.PCRs = append(failure.PCRs, container.PCRDivergence{
 					Index:    uint32(d.Index),
 					Expected: d.Expected,
 					Quoted:   d.Quoted,
@@ -225,11 +225,11 @@ func (a *hostAppraiser) AppraiseHost(ctx context.Context, ev *orchestration.Host
 // reproduce the quoted register is forged, truncated or padded. It returns
 // nil when the evidence carries no log (below the measured tier) or every
 // register replays.
-func appraiseLaunchLog(ev *orchestration.HostEvidence) *orchestration.HostAppraisalFailure {
+func appraiseLaunchLog(ev *container.HostEvidence) *container.HostAppraisalFailure {
 	if ev.LaunchLog == nil {
 		return nil
 	}
-	failure := &orchestration.HostAppraisalFailure{
+	failure := &container.HostAppraisalFailure{
 		Check:   AppraisalCheckLaunchLog,
 		Outcome: string(AppraisalForged),
 	}
@@ -249,14 +249,14 @@ func appraiseLaunchLog(ev *orchestration.HostEvidence) *orchestration.HostApprai
 			failure.Reason = fmt.Sprintf("launch PCR %d is not quoted", index)
 			return failure
 		}
-		replayed, err := orchestration.ReplayMeasurementLog(ev.LaunchLog, int(index), ev.PCRBank)
+		replayed, err := container.ReplayMeasurementLog(ev.LaunchLog, int(index), ev.PCRBank)
 		if err != nil {
 			failure.Reason = err.Error()
 			return failure
 		}
 		if !bytes.Equal(replayed, quoted) {
 			failure.Reason = fmt.Sprintf("measurement log does not reproduce quoted PCR %d", index)
-			failure.PCRs = append(failure.PCRs, orchestration.PCRDivergence{
+			failure.PCRs = append(failure.PCRs, container.PCRDivergence{
 				Index:    index,
 				Expected: [][]byte{replayed},
 				Quoted:   quoted,

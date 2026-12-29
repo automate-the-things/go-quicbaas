@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/policy"
 )
@@ -83,8 +84,8 @@ func specFor(t *testing.T, allowed ...string) string {
 func TestMountKindDecisions(t *testing.T) {
 	a, b, c := roots(t)
 	daemon := &orchestration.MountPolicy{AllowedRoots: []string{a, b}}
-	mountOf := func(root string) []orchestration.ContainerMount {
-		return []orchestration.ContainerMount{{Source: filepath.Join(root, "src"), Target: "/work", ReadOnly: true}}
+	mountOf := func(root string) []container.ContainerMount {
+		return []container.ContainerMount{{Source: filepath.Join(root, "src"), Target: "/work", ReadOnly: true}}
 	}
 	cases := []struct {
 		name   string

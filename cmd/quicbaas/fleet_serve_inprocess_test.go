@@ -18,6 +18,7 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-quicbaas/internal/inprocessruntime"
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/fleet"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
@@ -26,13 +27,13 @@ import (
 // noneOnlyRuntime is an in-process runtime that can give a sandbox only the
 // "none" network, as the libcontainer runtime can.
 type noneOnlyRuntime struct {
-	orchestration.ContainerRuntime
+	container.ContainerRuntime
 }
 
 func (noneOnlyRuntime) IsAvailable() bool { return true }
 
-func (noneOnlyRuntime) SupportsSandboxNetwork(n orchestration.SandboxNetwork) bool {
-	return n == orchestration.SandboxNetworkNone
+func (noneOnlyRuntime) SupportsSandboxNetwork(n container.SandboxNetwork) bool {
+	return n == container.SandboxNetworkNone
 }
 
 // registerNoneOnlyRuntime registers noneOnlyRuntime as the in-process
@@ -40,7 +41,7 @@ func (noneOnlyRuntime) SupportsSandboxNetwork(n orchestration.SandboxNetwork) bo
 // using it are not parallel.
 func registerNoneOnlyRuntime(t *testing.T) {
 	t.Helper()
-	inprocessruntime.Register(func(string, interfaces.Logger) (orchestration.ContainerRuntime, error) {
+	inprocessruntime.Register(func(string, interfaces.Logger) (container.ContainerRuntime, error) {
 		return noneOnlyRuntime{}, nil
 	})
 	t.Cleanup(func() { inprocessruntime.Register(nil) })

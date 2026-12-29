@@ -19,6 +19,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
 
@@ -140,7 +141,7 @@ func ValidateInContainer(ctx context.Context, job *orchestration.JobContext, cri
 // orchestration.MaxValidationTextBytes.
 const VerificationEvidenceBytes = 16 * 1024
 
-func verificationEvidence(result *orchestration.ExecResult) string {
+func verificationEvidence(result *container.ExecResult) string {
 	evidence := "exit code: " + strconv.Itoa(result.ExitCode)
 	stdout, truncated := boundedTail(result.Stdout, VerificationEvidenceBytes)
 	if stdout == "" {

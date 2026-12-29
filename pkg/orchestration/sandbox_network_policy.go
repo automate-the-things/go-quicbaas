@@ -17,6 +17,8 @@ import (
 	"context"
 	"fmt"
 	"strings"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 )
 
 // This file is the ORCHESTRATOR-LAYER enforcement point for the sandbox network
@@ -47,7 +49,7 @@ type SandboxNetworkNotAllowedError struct {
 
 	// Effective is the network the spawn would have run in, resolved from
 	// operator configuration.
-	Effective SandboxNetwork
+	Effective container.SandboxNetwork
 }
 
 // Error implements the error interface.
@@ -62,7 +64,7 @@ func (e *SandboxNetworkNotAllowedError) Error() string {
 // whitespace-tolerant: only the runtime decides how it canonicalizes a network
 // name, and a guard that a different spelling walks past is not a guard.
 func requestsHostNetwork(name string) bool {
-	return strings.EqualFold(strings.TrimSpace(name), string(SandboxNetworkHost))
+	return strings.EqualFold(strings.TrimSpace(name), string(container.SandboxNetworkHost))
 }
 
 // resolveSandboxNetwork returns the network a sandboxed spawn must run in, and
@@ -77,8 +79,8 @@ func requestsHostNetwork(name string) bool {
 func (s *agentServiceImpl) resolveSandboxNetwork(
 	backend AgentBackend,
 	requested string,
-) (SandboxNetwork, error) {
-	effective := SandboxNetworkDefault
+) (container.SandboxNetwork, error) {
+	effective := container.SandboxNetworkDefault
 	switch b := backend.(type) {
 	case *ACPBackend:
 		effective = b.sandboxNetwork()
@@ -101,17 +103,17 @@ const FleetNodeSandboxNetworkMetadataKey = "sandbox_network"
 // or one that is not a valid network name, is taken to run the widest
 // network, SandboxNetworkHost: a tenant policy that does not list host then
 // refuses the spawn rather than approving a network the node may not use.
-func (b *RemoteACPBackend) launchNodeSandboxNetwork() SandboxNetwork {
+func (b *RemoteACPBackend) launchNodeSandboxNetwork() container.SandboxNetwork {
 	if b == nil || b.registration == nil {
-		return SandboxNetworkHost
+		return container.SandboxNetworkHost
 	}
 	raw, ok := b.registration.Metadata[FleetNodeSandboxNetworkMetadataKey]
 	if !ok || strings.TrimSpace(raw) == "" {
-		return SandboxNetworkHost
+		return container.SandboxNetworkHost
 	}
-	network, err := ParseSandboxNetwork(raw)
+	network, err := container.ParseSandboxNetwork(raw)
 	if err != nil {
-		return SandboxNetworkHost
+		return container.SandboxNetworkHost
 	}
 	return network
 }
@@ -121,7 +123,7 @@ func (b *RemoteACPBackend) launchNodeSandboxNetwork() SandboxNetwork {
 // with *SandboxNetworkNotAllowedError (host networking is an operator
 // decision, never a caller's), and otherwise the effective network stands.
 // The effective network is returned in both cases.
-func ResolveSandboxNetwork(effective SandboxNetwork, requested string) (SandboxNetwork, error) {
+func ResolveSandboxNetwork(effective container.SandboxNetwork, requested string) (container.SandboxNetwork, error) {
 	if requestsHostNetwork(requested) {
 		return effective, &SandboxNetworkNotAllowedError{Requested: requested, Effective: effective}
 	}
@@ -153,7 +155,7 @@ type SandboxNetworkDecision struct {
 // stands; an error refuses the spawn, since a policy that cannot be read or
 // verified is never treated as no policy.
 type TenantSandboxNetworkLookup interface {
-	DecideSandboxNetwork(ctx context.Context, tenantID string, effective SandboxNetwork, requested string) (*SandboxNetworkDecision, error)
+	DecideSandboxNetwork(ctx context.Context, tenantID string, effective container.SandboxNetwork, requested string) (*SandboxNetworkDecision, error)
 }
 
 // TenantSandboxNetworkDeniedError reports a spawn whose network, resolved from
@@ -162,7 +164,7 @@ type TenantSandboxNetworkLookup interface {
 // it refuses one.
 type TenantSandboxNetworkDeniedError struct {
 	// Network is the network the spawn would have run in.
-	Network SandboxNetwork
+	Network container.SandboxNetwork
 
 	// Reason is the tenant policy's explanation.
 	Reason string
@@ -177,7 +179,7 @@ func (e *TenantSandboxNetworkDeniedError) Error() string {
 // policy, when the registered tenant policy provider can answer, whether the
 // spawn may run in network. It runs on the same pre-side-effect chokepoint as
 // resolveSandboxNetwork, after it.
-func (s *agentServiceImpl) authorizeTenantSandboxNetwork(ctx context.Context, network SandboxNetwork, requested string) error {
+func (s *agentServiceImpl) authorizeTenantSandboxNetwork(ctx context.Context, network container.SandboxNetwork, requested string) error {
 	lookup, ok := s.tenantPolicies.(TenantSandboxNetworkLookup)
 	if !ok {
 		return nil

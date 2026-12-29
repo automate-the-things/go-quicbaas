@@ -29,6 +29,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 )
 
 // workspaceBackend is a backend instance that records the spawn it was handed.
@@ -58,14 +60,14 @@ type workspaceBackend struct {
 
 // ExecInSession runs a command in a session container on THIS host — the
 // agent's own container runtime, as a fleet node's ExecSession RPC does.
-func (b *workspaceBackend) ExecInSession(_ context.Context, sessionID string, spec *ExecSpec) (*ExecResult, error) {
+func (b *workspaceBackend) ExecInSession(_ context.Context, sessionID string, spec *container.ExecSpec) (*container.ExecResult, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if _, held := b.sessions[sessionID]; !held {
 		return nil, &SessionNotFoundError{SessionID: sessionID}
 	}
 	b.execs = append(b.execs, sessionID+":"+strings.Join(spec.Cmd, " "))
-	return &ExecResult{Stdout: b.label}, nil
+	return &container.ExecResult{Stdout: b.label}, nil
 }
 
 func newWorkspaceBackend(label, host string, agentRoot *WorkspaceManager) *workspaceBackend {
@@ -817,7 +819,7 @@ func TestExecSession_ARemoteSessionRunsOnTheAgentThatOwnsItsContainer(t *testing
 		t.Fatalf("Spawn: %v", err)
 	}
 	result, err := run.Exec(tenantCtx("t1"), &ExecSessionRequest{
-		SessionID: resp.SessionID, Spec: &ExecSpec{Cmd: []string{"git", "clone", "repo"}},
+		SessionID: resp.SessionID, Spec: &container.ExecSpec{Cmd: []string{"git", "clone", "repo"}},
 	})
 	if err != nil {
 		t.Fatalf("Exec: %v", err)
@@ -835,7 +837,7 @@ func TestExecSession_ARemoteSessionRunsOnTheAgentThatOwnsItsContainer(t *testing
 	// ANOTHER TENANT'S SESSION IS NOT FOUND, never run.
 	var notFound *SessionNotFoundError
 	if _, err := impl.ExecSession(tenantCtx("t2"), &ExecSessionRequest{
-		SessionID: resp.SessionID, Spec: &ExecSpec{Cmd: []string{"id"}},
+		SessionID: resp.SessionID, Spec: &container.ExecSpec{Cmd: []string{"id"}},
 	}); !errors.As(err, &notFound) {
 		t.Fatalf("another tenant's exec: %v, want SessionNotFoundError", err)
 	}
@@ -846,7 +848,7 @@ func TestExecSession_ARemoteSessionRunsOnTheAgentThatOwnsItsContainer(t *testing
 	f.mu.Unlock()
 	var unavailable *SessionHostUnavailableError
 	if _, err := impl.ExecSession(tenantCtx("t1"), &ExecSessionRequest{
-		SessionID: resp.SessionID, Spec: &ExecSpec{Cmd: []string{"git", "status"}},
+		SessionID: resp.SessionID, Spec: &container.ExecSpec{Cmd: []string{"git", "status"}},
 	}); !errors.As(err, &unavailable) {
 		t.Fatalf("exec with the agent unreachable: %v, want SessionHostUnavailableError", err)
 	}

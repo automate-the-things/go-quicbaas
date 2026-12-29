@@ -20,6 +20,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration/prompts"
 )
@@ -419,7 +420,7 @@ func (r *JobRun) SetWorkDir(dir string) {
 // the same exec seam the delivery's git goes through, instead of on the
 // daemon.
 func (r *JobRun) SetContainer(sessionID, workDir string) error {
-	container, err := NewJobContainer(sessionID, workDir, func(ctx context.Context, spec *ExecSpec) (*ExecResult, error) {
+	container, err := NewJobContainer(sessionID, workDir, func(ctx context.Context, spec *container.ExecSpec) (*container.ExecResult, error) {
 		return r.Exec(ctx, &ExecSessionRequest{SessionID: sessionID, Spec: spec})
 	})
 	if err != nil {
@@ -978,7 +979,7 @@ func (r *JobRun) Prompt(ctx context.Context, req *PromptSessionRequest) (*Prompt
 // commands with an exit status. The agent service must be a SessionExecutor —
 // the engine's own is; a remote or embedded client is not — and a session
 // with no container is refused rather than run on the daemon.
-func (r *JobRun) Exec(ctx context.Context, req *ExecSessionRequest) (*ExecResult, error) {
+func (r *JobRun) Exec(ctx context.Context, req *ExecSessionRequest) (*container.ExecResult, error) {
 	if req == nil || req.SessionID == "" {
 		return nil, &AgentServiceError{Sentinel: ErrSessionIDRequired}
 	}

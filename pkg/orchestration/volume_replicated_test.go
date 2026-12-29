@@ -6,6 +6,8 @@ import (
 	"testing"
 
 	bscommon "github.com/jeremyhahn/go-blockstore/pkg/common"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 )
 
 // roleProvider is a replicated fake that tracks each volume's local role:
@@ -77,12 +79,12 @@ func newReplicatedVolumeRuntime(t *testing.T) (*VolumeRuntime, *launchRecorder, 
 	return vr, inner, prov, staging
 }
 
-var dataClaim = VolumeClaim{Name: "data", SizeBytes: 100, FSType: "xfs", Target: "/d"}
+var dataClaim = container.VolumeClaim{Name: "data", SizeBytes: 100, FSType: "xfs", Target: "/d"}
 
 func TestReplicatedVolumeAttachPromotesBeforeMount(t *testing.T) {
 	p := newRoleProvider()
 	a := newTestAttacher(t, p)
-	vols, err := a.Attach(context.Background(), []VolumeClaim{dataClaim})
+	vols, err := a.Attach(context.Background(), []container.VolumeClaim{dataClaim})
 	if err != nil {
 		t.Fatalf("Attach: %v", err)
 	}
@@ -96,7 +98,7 @@ func TestReplicatedVolumeReleaseDemotesBeforeDetach(t *testing.T) {
 	ctx := context.Background()
 	p := newRoleProvider()
 	a := newTestAttacher(t, p)
-	vols, err := a.Attach(ctx, []VolumeClaim{dataClaim})
+	vols, err := a.Attach(ctx, []container.VolumeClaim{dataClaim})
 	if err != nil {
 		t.Fatalf("Attach: %v", err)
 	}
@@ -114,8 +116,8 @@ func TestReplicatedVolumeRawClaimIsPromoted(t *testing.T) {
 	ctx := context.Background()
 	p := newRoleProvider()
 	a := newTestAttacher(t, p)
-	raw := VolumeClaim{Name: "dev", SizeBytes: 100, Target: "/dev/xvdb"}
-	vols, err := a.Attach(ctx, []VolumeClaim{raw})
+	raw := container.VolumeClaim{Name: "dev", SizeBytes: 100, Target: "/dev/xvdb"}
+	vols, err := a.Attach(ctx, []container.VolumeClaim{raw})
 	if err != nil {
 		t.Fatalf("Attach: %v", err)
 	}
@@ -135,7 +137,7 @@ func TestReplicatedVolumePromoteFailureRollsBack(t *testing.T) {
 	p := newRoleProvider()
 	p.failOn["promote data"] = errors.New("peer is primary")
 	a := newTestAttacher(t, p)
-	vols, held, err := a.attach(context.Background(), []VolumeClaim{dataClaim}, nil)
+	vols, held, err := a.attach(context.Background(), []container.VolumeClaim{dataClaim}, nil)
 	if err == nil {
 		t.Fatalf("attach succeeded with %+v, want the promote error", vols)
 	}
@@ -152,7 +154,7 @@ func TestReplicatedVolumeDemoteFailureKeepsItHeld(t *testing.T) {
 	ctx := context.Background()
 	p := newRoleProvider()
 	a := newTestAttacher(t, p)
-	vols, err := a.Attach(ctx, []VolumeClaim{dataClaim})
+	vols, err := a.Attach(ctx, []container.VolumeClaim{dataClaim})
 	if err != nil {
 		t.Fatalf("Attach: %v", err)
 	}
@@ -184,7 +186,7 @@ func TestReplicatedVolumeDemoteFailureOnASecondaryCountsAsDemoted(t *testing.T) 
 	ctx := context.Background()
 	p := newRoleProvider()
 	a := newTestAttacher(t, p)
-	vols, err := a.Attach(ctx, []VolumeClaim{dataClaim})
+	vols, err := a.Attach(ctx, []container.VolumeClaim{dataClaim})
 	if err != nil {
 		t.Fatalf("Attach: %v", err)
 	}
@@ -202,7 +204,7 @@ func TestReplicatedVolumeGrowRunsAfterPromote(t *testing.T) {
 	p := newRoleProvider()
 	p.sizes["data"] = 50
 	a := newTestAttacher(t, p)
-	if _, err := a.Attach(context.Background(), []VolumeClaim{dataClaim}); err != nil {
+	if _, err := a.Attach(context.Background(), []container.VolumeClaim{dataClaim}); err != nil {
 		t.Fatalf("Attach: %v", err)
 	}
 	promote := callIndex(p.calls, "promote data")
@@ -270,7 +272,7 @@ func TestEncryptedReplicatedVolumeGrowsBeforePromote(t *testing.T) {
 	p.sizes["data"] = 50
 	a := newTestAttacher(t, p)
 	a.SetEncrypted(true)
-	vols, err := a.Attach(ctx, []VolumeClaim{dataClaim})
+	vols, err := a.Attach(ctx, []container.VolumeClaim{dataClaim})
 	if err != nil {
 		t.Fatalf("Attach = %v, want the larger claim served (calls %v)", err, p.calls)
 	}
@@ -291,7 +293,7 @@ func TestEncryptedReplicatedVolumeGrowsBeforePromote(t *testing.T) {
 	p.mapping = map[string]int64{} // no mapping guard without encryption
 	plain := &plainDRBDProvider{p}
 	a = newTestAttacher(t, plain)
-	if _, err := a.Attach(ctx, []VolumeClaim{dataClaim}); err != nil {
+	if _, err := a.Attach(ctx, []container.VolumeClaim{dataClaim}); err != nil {
 		t.Fatalf("unencrypted Attach: %v", err)
 	}
 	assertOrder(t, p.calls, "attach data", "promote data", "resize data", "mount data")
@@ -309,7 +311,7 @@ func TestVolumeAttacherAttachNeverPromotesANonReplicatedVolume(t *testing.T) {
 	ctx := context.Background()
 	p := newFakeVolumeProvider()
 	a := newTestAttacher(t, p)
-	vols, err := a.Attach(ctx, []VolumeClaim{dataClaim})
+	vols, err := a.Attach(ctx, []container.VolumeClaim{dataClaim})
 	if err != nil {
 		t.Fatalf("Attach: %v", err)
 	}

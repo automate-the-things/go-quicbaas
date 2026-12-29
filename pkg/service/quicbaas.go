@@ -40,6 +40,7 @@ import (
 	qrdbsecret "github.com/jeremyhahn/go-qrdb/sdk/go/secret"
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 
+	"github.com/jeremyhahn/go-quicbaas/internal/containerruntime/attesting"
 	api "github.com/jeremyhahn/go-quicbaas/pkg/api"
 	"github.com/jeremyhahn/go-quicbaas/pkg/backup"
 	"github.com/jeremyhahn/go-quicbaas/pkg/cache"
@@ -176,7 +177,7 @@ type quicBaaS struct {
 	certificateService        CertificateService
 	trustService              TrustService
 	attestationService        AttestationService
-	measuredLaunchRuntime     *orchestration.TPMAttestingRuntime
+	measuredLaunchRuntime     *attesting.TPMAttestingRuntime
 	registryService           RegistryService
 	servicesService           ServicesService
 	pivService                PIVService

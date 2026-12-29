@@ -5,7 +5,7 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/serviceplane"
 	"github.com/jeremyhahn/go-quicbaas/pkg/serviceplane/serviceplanetest"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
@@ -47,10 +47,10 @@ func TestServicePlane_BrokerClassThroughTheNodeLauncher(t *testing.T) {
 		t.Fatalf("runs = %d, want 1", len(fake.runs))
 	}
 	spec := fake.runs[0]
-	if spec.PrivilegeClass != orchestration.PrivilegeClassBroker {
+	if spec.PrivilegeClass != container.PrivilegeClassBroker {
 		t.Fatalf("privilege class = %q, want broker", spec.PrivilegeClass)
 	}
-	if spec.Network != string(orchestration.SandboxNetworkHost) {
+	if spec.Network != string(container.SandboxNetworkHost) {
 		t.Fatalf("network = %q, want host", spec.Network)
 	}
 	if !reflect.DeepEqual(spec.CapDrop, []string{"ALL"}) {

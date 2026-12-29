@@ -25,6 +25,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 )
 
 // tagStoreEngine models an engine's image store the way docker keeps it: a
@@ -126,8 +128,8 @@ func (e *tagStoreEngine) state() (builds int, tags map[string]string, images map
 func TestBuildImage_ConcurrentBuildOfTheSameTagKeepsTheReturnedImage(t *testing.T) {
 	engine := newTagStoreEngine()
 	rt := &ExecContainerRuntime{command: RuntimeDocker, logger: newContainerTestLogger(t), runImageCommand: engine.run}
-	spec := func() *ImageBuildSpec {
-		return &ImageBuildSpec{Dockerfile: []byte("FROM a"), Tags: []string{"w:local"}}
+	spec := func() *container.ImageBuildSpec {
+		return &container.ImageBuildSpec{Dockerfile: []byte("FROM a"), Tags: []string{"w:local"}}
 	}
 
 	var (
@@ -250,8 +252,8 @@ func TestBuildImage_FailedBuildAfterTaggingRemovesTheTemporaryTag(t *testing.T) 
 					cancel() // the caller's context is gone by cleanup time
 				}
 			}
-			_, err := rt.BuildImage(ctx, &ImageBuildSpec{Dockerfile: []byte("FROM a"), Tags: []string{"w:local"}})
-			if !errors.Is(err, ErrImageBuild) {
+			_, err := rt.BuildImage(ctx, &container.ImageBuildSpec{Dockerfile: []byte("FROM a"), Tags: []string{"w:local"}})
+			if !errors.Is(err, container.ErrImageBuild) {
 				t.Fatalf("err = %v, want ErrImageBuild", err)
 			}
 			_, tags, _ := engine.state()
@@ -276,8 +278,8 @@ func TestBuildImage_RefusedRequestedTagReleasesTheIDReference(t *testing.T) {
 		return engine.run(ctx, command, cmd)
 	}
 	rt := &ExecContainerRuntime{command: RuntimeDocker, logger: newContainerTestLogger(t), runImageCommand: run}
-	_, err := rt.BuildImage(t.Context(), &ImageBuildSpec{Dockerfile: []byte("FROM a"), Tags: []string{"w:local", "w:refused"}})
-	if !errors.Is(err, ErrImageBuild) {
+	_, err := rt.BuildImage(t.Context(), &container.ImageBuildSpec{Dockerfile: []byte("FROM a"), Tags: []string{"w:local", "w:refused"}})
+	if !errors.Is(err, container.ErrImageBuild) {
 		t.Fatalf("err = %v, want ErrImageBuild", err)
 	}
 	_, tags, _ := engine.state()
@@ -303,7 +305,7 @@ func TestBuildImage_FailedIDTagTheEngineAppliedIsRemoved(t *testing.T) {
 		return rec.run(ctx, command, cmd)
 	}
 	rt := &ExecContainerRuntime{command: RuntimeDocker, logger: newContainerTestLogger(t), runImageCommand: run}
-	_, err := rt.BuildImage(t.Context(), &ImageBuildSpec{Dockerfile: []byte("FROM a"), Tags: []string{"w:local"}})
+	_, err := rt.BuildImage(t.Context(), &container.ImageBuildSpec{Dockerfile: []byte("FROM a"), Tags: []string{"w:local"}})
 	if err == nil {
 		t.Fatal("BuildImage succeeded, want the failed ID tag's error")
 	}
@@ -357,8 +359,8 @@ func TestBuildImage_IndependentProcessMovingTheTagKeepsTheReturnedImage(t *testi
 	daemonB := &ExecContainerRuntime{command: RuntimeDocker, logger: newContainerTestLogger(t), runImageCommand: func(_ context.Context, _ string, cmd imageCommand) (imageCommandResult, error) {
 		return engine.apply(cmd.Args) // B's commands do not reach A's hook
 	}}
-	spec := func() *ImageBuildSpec {
-		return &ImageBuildSpec{Dockerfile: []byte("FROM a"), Tags: []string{"w:local"}}
+	spec := func() *container.ImageBuildSpec {
+		return &container.ImageBuildSpec{Dockerfile: []byte("FROM a"), Tags: []string{"w:local"}}
 	}
 
 	var (
@@ -464,7 +466,7 @@ func (r *imageRmRecorder) removedCount(ref string) int {
 func TestBuildImage_NextBuildKeepsEarlierIDUntilReleaseImage(t *testing.T) {
 	rec := &imageRmRecorder{engine: newTagStoreEngine()}
 	rt := &ExecContainerRuntime{command: RuntimeDocker, logger: newContainerTestLogger(t), runImageCommand: rec.run}
-	spec := &ImageBuildSpec{Dockerfile: []byte("FROM a"), Tags: []string{"w:local"}}
+	spec := &container.ImageBuildSpec{Dockerfile: []byte("FROM a"), Tags: []string{"w:local"}}
 	first, err := rt.BuildImage(t.Context(), spec)
 	if err != nil {
 		t.Fatalf("first BuildImage: %v", err)
@@ -506,7 +508,7 @@ func TestReleaseImage_SameIDFromTwoBuildsReleasesOnlyItsOwnRef(t *testing.T) {
 	rt := &ExecContainerRuntime{command: RuntimeDocker, logger: newContainerTestLogger(t), runImageCommand: cachedBuild(engine, id, rec.run)}
 	var own []string
 	for _, name := range []string{"A", "B"} {
-		got, err := rt.BuildImage(t.Context(), &ImageBuildSpec{Dockerfile: []byte("FROM a"), Tags: []string{"w:" + name}})
+		got, err := rt.BuildImage(t.Context(), &container.ImageBuildSpec{Dockerfile: []byte("FROM a"), Tags: []string{"w:" + name}})
 		if err != nil || got != id {
 			t.Fatalf("build %s: id %q, err %v", name, got, err)
 		}
@@ -573,7 +575,7 @@ func TestReleaseImage_FailedRemovalIsRetriedOnTheNextRelease(t *testing.T) {
 		return rec.run(ctx, command, cmd)
 	}
 	rt := &ExecContainerRuntime{command: RuntimeDocker, logger: newContainerTestLogger(t), runImageCommand: run}
-	spec := &ImageBuildSpec{Dockerfile: []byte("FROM a"), Tags: []string{"w:local"}}
+	spec := &container.ImageBuildSpec{Dockerfile: []byte("FROM a"), Tags: []string{"w:local"}}
 	first, err := rt.BuildImage(t.Context(), spec)
 	if err != nil {
 		t.Fatalf("first BuildImage: %v", err)
@@ -623,7 +625,7 @@ func TestBuildImage_RefusedTemporaryTagRemovalIsRetried(t *testing.T) {
 				return rec.run(ctx, command, cmd)
 			}
 			rt := &ExecContainerRuntime{command: RuntimeDocker, logger: newContainerTestLogger(t), runImageCommand: run}
-			spec := &ImageBuildSpec{Dockerfile: []byte("FROM a"), Tags: []string{"w:local"}}
+			spec := &container.ImageBuildSpec{Dockerfile: []byte("FROM a"), Tags: []string{"w:local"}}
 			id, err := rt.BuildImage(t.Context(), spec)
 			if err != nil {
 				t.Fatalf("first BuildImage: %v", err)
@@ -686,7 +688,7 @@ func TestBuildImage_TwoBuildsOfOneImageEachKeepTheirOwnIDReference(t *testing.T)
 	var runtimes []*ExecContainerRuntime
 	for _, name := range []string{"A", "B"} {
 		rt := &ExecContainerRuntime{command: RuntimeDocker, logger: newContainerTestLogger(t), runImageCommand: cached}
-		got, err := rt.BuildImage(t.Context(), &ImageBuildSpec{Dockerfile: []byte("FROM a"), Tags: []string{"w:" + name}})
+		got, err := rt.BuildImage(t.Context(), &container.ImageBuildSpec{Dockerfile: []byte("FROM a"), Tags: []string{"w:" + name}})
 		if err != nil || got != id {
 			t.Fatalf("build %s: id %q, err %v", name, got, err)
 		}
@@ -741,8 +743,8 @@ func TestBuildIDRef(t *testing.T) {
 func TestBuildImage_IDThatIsNoDigestIsABuildError(t *testing.T) {
 	engine := &fakeImageEngine{answer: builtImageEngine("sha256:1", "sha256:1")}
 	rt := newImageTestRuntime(t, RuntimeDocker, engine)
-	_, err := rt.BuildImage(t.Context(), &ImageBuildSpec{Dockerfile: []byte("FROM a"), Tags: []string{"w:local"}})
-	if !errors.Is(err, ErrImageBuild) || !errors.Is(err, errImageIDNotDigest) {
+	_, err := rt.BuildImage(t.Context(), &container.ImageBuildSpec{Dockerfile: []byte("FROM a"), Tags: []string{"w:local"}})
+	if !errors.Is(err, container.ErrImageBuild) || !errors.Is(err, errImageIDNotDigest) {
 		t.Fatalf("err = %v, want ErrImageBuild wrapping errImageIDNotDigest", err)
 	}
 	ref := buildRefOf(t, engine.calls)

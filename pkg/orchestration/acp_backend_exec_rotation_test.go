@@ -24,6 +24,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 )
 
 // =============================================================================
@@ -86,7 +88,7 @@ func (r *execRotationRuntime) execs() []mockExecCall {
 }
 
 // script sets the id the next container gets and what its commands answer.
-func (r *execRotationRuntime) script(runID string, result *ExecResult, execErr error) {
+func (r *execRotationRuntime) script(runID string, result *container.ExecResult, execErr error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.runID, r.execResult, r.execErr = runID, result, execErr
@@ -100,7 +102,7 @@ func newSandboxedExecAccountBackend(t *testing.T, cfg ACPBackendConfig) (*ACPBac
 		available:         true,
 		runID:             "ctr-1",
 		runInteractiveErr: errNotAnExecPath,
-		execResult:        &ExecResult{Stdout: codexRealStream},
+		execResult:        &container.ExecResult{Stdout: codexRealStream},
 	}}
 	cfg.CredentialDir = CredentialDirSpec{Rel: ".codex", Target: execRotationCodexHome, HomeEnv: "CODEX_HOME"}
 	backend := NewACPBackend(cfg)
@@ -232,7 +234,7 @@ func TestACPBackend_ResumeExecContainer_ReplaysIntoAFreshContainer(t *testing.T)
 	sessionID, firstDir := spawnExecSessionOnA(ctx, t, backend, runtime, true)
 	closeOnA(ctx, t, backend, sessionID, firstDir)
 
-	runtime.script("ctr-2", &ExecResult{Stdout: codexRealStream}, nil)
+	runtime.script("ctr-2", &container.ExecResult{Stdout: codexRealStream}, nil)
 	result, err := backend.Resume(ctx, &ResumeRequest{
 		SessionID:  sessionID,
 		Spawn:      execRotationSpawn(sessionID, true),
@@ -351,7 +353,7 @@ func TestACPBackend_ResumeExecContainer_FailedReplayLeavesNothing(t *testing.T) 
 
 	cases := []struct {
 		name    string
-		result  *ExecResult
+		result  *container.ExecResult
 		execErr error
 		cause   func(error) bool
 	}{
@@ -362,7 +364,7 @@ func TestACPBackend_ResumeExecContainer_FailedReplayLeavesNothing(t *testing.T) 
 		},
 		{
 			name:   "the turn names no thread",
-			result: &ExecResult{Stdout: noThreadStream},
+			result: &container.ExecResult{Stdout: noThreadStream},
 			cause: func(err error) bool {
 				var protocol *ProtocolError
 				return errors.As(err, &protocol)
@@ -482,7 +484,7 @@ func TestACPBackend_RotateAccount_SandboxedExecSessionMovesByResume(t *testing.T
 	}
 	closeOnA(ctx, t, backend, sessionID, firstDir)
 
-	runtime.script("ctr-2", &ExecResult{Stdout: codexRealStream}, nil)
+	runtime.script("ctr-2", &container.ExecResult{Stdout: codexRealStream}, nil)
 	if _, err := backend.Resume(ctx, &ResumeRequest{
 		SessionID:  sessionID,
 		Spawn:      spawn,

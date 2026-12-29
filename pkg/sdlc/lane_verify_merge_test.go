@@ -7,18 +7,18 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 )
 
 // fakeLaneRunner records every argv it is asked to run and answers with a
 // canned result.
 type fakeLaneRunner struct {
-	result *orchestration.ExecResult
+	result *container.ExecResult
 	err    error
 	calls  [][]string
 }
 
-func (f *fakeLaneRunner) Exec(_ context.Context, cmd []string) (*orchestration.ExecResult, error) {
+func (f *fakeLaneRunner) Exec(_ context.Context, cmd []string) (*container.ExecResult, error) {
 	f.calls = append(f.calls, append([]string(nil), cmd...))
 	return f.result, f.err
 }
@@ -37,7 +37,7 @@ func TestSF_VG_03_MergeTree(t *testing.T) {
 	tests := []struct {
 		name        string
 		base, tip   string
-		result      *orchestration.ExecResult
+		result      *container.ExecResult
 		runErr      error
 		want        LaneMergeTreeVerdict
 		wantErr     bool
@@ -52,21 +52,21 @@ func TestSF_VG_03_MergeTree(t *testing.T) {
 			name:   "clean merge with 40-char tip",
 			base:   base,
 			tip:    tip40,
-			result: &orchestration.ExecResult{ExitCode: 0, Stdout: tree + "\n"},
+			result: &container.ExecResult{ExitCode: 0, Stdout: tree + "\n"},
 			want:   LaneMergeTreeVerdict{Clean: true, Tree: tree},
 		},
 		{
 			name:   "clean merge with 64-char tip",
 			base:   base,
 			tip:    tip64,
-			result: &orchestration.ExecResult{ExitCode: 0, Stdout: tree + "\n"},
+			result: &container.ExecResult{ExitCode: 0, Stdout: tree + "\n"},
 			want:   LaneMergeTreeVerdict{Clean: true, Tree: tree},
 		},
 		{
 			name:   "conflict lists paths in order, blank lines dropped",
 			base:   base,
 			tip:    tip40,
-			result: &orchestration.ExecResult{ExitCode: 1, Stdout: tree + "\npkg/b.go\n\npkg/a.go\n\n"},
+			result: &container.ExecResult{ExitCode: 1, Stdout: tree + "\npkg/b.go\n\npkg/a.go\n\n"},
 			want: LaneMergeTreeVerdict{
 				Clean:     false,
 				Tree:      tree,
@@ -77,7 +77,7 @@ func TestSF_VG_03_MergeTree(t *testing.T) {
 			name:        "git failure is a typed error with exit code and redacted stderr",
 			base:        base,
 			tip:         tip40,
-			result:      &orchestration.ExecResult{ExitCode: 128, Stderr: "fatal: auth failed token=" + leakTok + " " + leakTok},
+			result:      &container.ExecResult{ExitCode: 128, Stderr: "fatal: auth failed token=" + leakTok + " " + leakTok},
 			wantErr:     true,
 			wantTyped:   true,
 			wantExitErr: 128,

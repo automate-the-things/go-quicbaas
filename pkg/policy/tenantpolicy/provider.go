@@ -26,6 +26,7 @@ import (
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/policy"
 	"github.com/jeremyhahn/go-quicbaas/pkg/policy/communication"
@@ -127,7 +128,7 @@ func (p *Provider) LookupSandboxPolicy(ctx context.Context, tenantID string) (*o
 
 // LookupTrustPolicy returns the tenant's signed trust override, nil, nil when
 // it has none, or the error that kept it from being read or verified.
-func (p *Provider) LookupTrustPolicy(ctx context.Context, tenantID string) (*orchestration.TrustPolicy, error) {
+func (p *Provider) LookupTrustPolicy(ctx context.Context, tenantID string) (*container.TrustPolicy, error) {
 	l, err := p.read(ctx, tenantID, policy.KindTrust)
 	if err != nil || l == nil {
 		return nil, err
@@ -144,7 +145,7 @@ func (p *Provider) LookupTrustPolicy(ctx context.Context, tenantID string) (*orc
 // the engine's sandbox-network evaluator. It returns nil, nil when the tenant
 // has no such document, and the error that kept a stored one from being read
 // or verified otherwise.
-func (p *Provider) DecideSandboxNetwork(ctx context.Context, tenantID string, effective orchestration.SandboxNetwork, requested string) (*orchestration.SandboxNetworkDecision, error) {
+func (p *Provider) DecideSandboxNetwork(ctx context.Context, tenantID string, effective container.SandboxNetwork, requested string) (*orchestration.SandboxNetworkDecision, error) {
 	if tenantID == "" {
 		return nil, nil
 	}
@@ -169,7 +170,7 @@ func (p *Provider) DecideSandboxNetwork(ctx context.Context, tenantID string, ef
 // authorizes them under the daemon's policy narrowed to the roots the
 // document keeps. It returns nil, nil when the tenant has no such document,
 // and the error that kept a stored one from being read or verified otherwise.
-func (p *Provider) DecideMounts(ctx context.Context, tenantID string, daemon *orchestration.MountPolicy, storageTenant, field string, mounts []orchestration.ContainerMount) (*orchestration.MountDecision, error) {
+func (p *Provider) DecideMounts(ctx context.Context, tenantID string, daemon *orchestration.MountPolicy, storageTenant, field string, mounts []container.ContainerMount) (*orchestration.MountDecision, error) {
 	if tenantID == "" {
 		return nil, nil
 	}
@@ -206,10 +207,10 @@ func (p *Provider) SandboxPolicy(tenantID string) *orchestration.SandboxPolicy {
 // orchestrator asks through TenantPolicyLookup; this exists only for the
 // interface, and it fails closed: a document that cannot be read or verified
 // gives the strictest policy.
-func (p *Provider) TrustPolicy(tenantID string) *orchestration.TrustPolicy {
+func (p *Provider) TrustPolicy(tenantID string) *container.TrustPolicy {
 	tp, err := p.LookupTrustPolicy(context.Background(), tenantID)
 	if err != nil {
-		strictest := orchestration.TrustPolicyMeasured
+		strictest := container.TrustPolicyMeasured
 		return &strictest
 	}
 	return tp

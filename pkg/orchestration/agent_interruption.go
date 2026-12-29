@@ -19,6 +19,8 @@ import (
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 )
 
 // =============================================================================
@@ -155,7 +157,7 @@ func wrapAgentInterruption(ctx context.Context, op, host, agentID string, rpcErr
 // whose backend ran in this process. A stream that closed with the worker's
 // non-zero exit is a crash, and is not matched here.
 func isContainerTransportLoss(err error) bool {
-	var closed *ContainerStreamClosedError
+	var closed *container.ContainerStreamClosedError
 	return errors.As(err, &closed) && !closed.WorkerCrashed()
 }
 

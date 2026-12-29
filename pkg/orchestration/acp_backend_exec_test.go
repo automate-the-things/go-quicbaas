@@ -18,6 +18,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 )
 
 // codexRealStream is a VERBATIM capture from codex-cli 0.154.0 run as
@@ -375,7 +377,7 @@ func TestCredentialDirSpec_ReadOnlyIsTheDefaultAndWritableIsOptIn(t *testing.T) 
 // container runtime that answers every turn with codexRealStream.
 func codexExecRig(t *testing.T, cfg ACPBackendConfig) (*ACPBackend, *acpSession, *mockContainerRuntime) {
 	t.Helper()
-	runtime := &mockContainerRuntime{available: true, execResult: &ExecResult{Stdout: codexRealStream}}
+	runtime := &mockContainerRuntime{available: true, execResult: &container.ExecResult{Stdout: codexRealStream}}
 	b := NewACPBackend(cfg)
 	b.SetContainerRuntime(runtime)
 	sess := &acpSession{

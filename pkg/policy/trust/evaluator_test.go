@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/policy"
 )
 
@@ -49,8 +49,8 @@ func load(t *testing.T, spec string) (*policy.Engine, *policy.Loaded, error) {
 }
 
 var (
-	allCaps = orchestration.TrustCapabilities{DigestPinning: true, HostTPM: true, MeasuredLaunch: true}
-	noTPM   = orchestration.TrustCapabilities{DigestPinning: true}
+	allCaps = container.TrustCapabilities{DigestPinning: true, HostTPM: true, MeasuredLaunch: true}
+	noTPM   = container.TrustCapabilities{DigestPinning: true}
 )
 
 func TestTrustKindDecisions(t *testing.T) {
@@ -62,25 +62,25 @@ func TestTrustKindDecisions(t *testing.T) {
 		reason string
 	}{
 		{"pinned tenant denies an explicit none under an opt-in server", `{"policy":"pinned"}`,
-			Request{Requested: orchestration.TrustLevelNone, ServerPolicy: orchestration.TrustPolicyOptIn, Caps: allCaps},
+			Request{Requested: container.TrustLevelNone, ServerPolicy: container.TrustPolicyOptIn, Caps: allCaps},
 			false, "requires at least trust level pinned"},
 		{"opt-in tenant never loosens a measured server", `{"policy":"opt-in"}`,
-			Request{Requested: orchestration.TrustLevelAttested, ServerPolicy: orchestration.TrustPolicyMeasured, Caps: allCaps},
+			Request{Requested: container.TrustLevelAttested, ServerPolicy: container.TrustPolicyMeasured, Caps: allCaps},
 			false, "requires at least trust level measured"},
 		{"a level the host cannot prove is a deny", `{"policy":"attested"}`,
-			Request{Requested: orchestration.TrustLevelDefault, ServerPolicy: orchestration.TrustPolicyOptIn, Caps: noTPM},
+			Request{Requested: container.TrustLevelDefault, ServerPolicy: container.TrustPolicyOptIn, Caps: noTPM},
 			false, "does not support"},
 		{"default resolves to the server's tighter floor", `{"policy":"pinned"}`,
-			Request{Requested: orchestration.TrustLevelDefault, ServerPolicy: orchestration.TrustPolicyAttested, Caps: allCaps},
+			Request{Requested: container.TrustLevelDefault, ServerPolicy: container.TrustPolicyAttested, Caps: allCaps},
 			true, "trust level attested"},
 		{"default resolves to the tenant's tighter floor", `{"policy":"measured"}`,
-			Request{Requested: orchestration.TrustLevelDefault, ServerPolicy: orchestration.TrustPolicyOptIn, Caps: allCaps},
+			Request{Requested: container.TrustLevelDefault, ServerPolicy: container.TrustPolicyOptIn, Caps: allCaps},
 			true, "trust level measured"},
 		{"opt-in allows none without host capabilities", `{"policy":"opt-in"}`,
-			Request{Requested: orchestration.TrustLevelNone, ServerPolicy: orchestration.TrustPolicyOptIn},
+			Request{Requested: container.TrustLevelNone, ServerPolicy: container.TrustPolicyOptIn},
 			true, "trust level none"},
 		{"an explicit higher level is kept", `{"policy":"pinned"}`,
-			Request{Requested: orchestration.TrustLevelMeasured, ServerPolicy: orchestration.TrustPolicyOptIn, Caps: allCaps},
+			Request{Requested: container.TrustLevelMeasured, ServerPolicy: container.TrustPolicyOptIn, Caps: allCaps},
 			true, "trust level measured"},
 	}
 	for _, tc := range cases {

@@ -19,7 +19,7 @@ import (
 	"os"
 	"time"
 
-	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 )
 
 // The Runtime drives three in-process backends through the narrow interfaces
@@ -151,7 +151,7 @@ type imageStore interface {
 	// Push copies the stored image ref to the registry it names, signing in
 	// with auth when it is set, and returns the pushed manifest's digest. An
 	// image that is not stored is an error matching ErrImageNotFound.
-	Push(ctx context.Context, ref string, auth *orchestration.RegistryAuth) (string, error)
+	Push(ctx context.Context, ref string, auth *container.RegistryAuth) (string, error)
 }
 
 // rootfsStore unpacks an image's layers into a container root filesystem.
