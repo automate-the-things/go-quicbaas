@@ -150,8 +150,9 @@ func TestTenantProvision_SystemPrincipalDeniedTenantData(t *testing.T) {
 		"admin_csr_pem":    string(csrPEM),
 	})
 
+	// The route is registered, so the refusal is the authorization answer.
 	status, body := doBearerRequest(t, cluster, http.MethodGet, tenantUsersPath(tenantID), systemBearer, nil)
-	assert.Contains(t, []int{http.StatusForbidden, http.StatusNotFound}, status,
+	assert.Equal(t, http.StatusForbidden, status,
 		"system principal reading tenant %s users must be refused: %s", tenantID, body)
 }
 
@@ -165,7 +166,7 @@ func TestTenantProvision_SystemPrincipalLifecycleOnly(t *testing.T) {
 	systemBearer := helpers.AuthPIV(t, cluster.httpEndpoint)
 
 	tenantID := generateUniqueTenantID()
-	csrPEM, _ := newAdminCSR(t)
+	csrPEM, keyPEM := newAdminCSR(t)
 	resp := provisionTenant(t, cluster, systemBearer, tenantID, map[string]interface{}{
 		"isolation_type":   "prefix",
 		"admin_enrollment": "cert",
@@ -213,11 +214,45 @@ func TestTenantProvision_SystemPrincipalLifecycleOnly(t *testing.T) {
 			},
 		},
 	}
+	// Every route is registered, so the refusal is the authorization answer.
 	for _, tc := range refused {
 		t.Run(tc.name+" refused", func(t *testing.T) {
 			status, body := doBearerRequest(t, cluster, tc.method, tc.path, systemBearer, tc.body)
-			assert.Contains(t, []int{http.StatusForbidden, http.StatusNotFound}, status,
+			assert.Equal(t, http.StatusForbidden, status,
 				"system principal %s in owned tenant %s must be refused: %s", tc.name, tenantID, body)
+		})
+	}
+
+	// The tenant's own owner reaches the same routes; it revokes its own
+	// sessions last, since that ends its bearer.
+	ctx, cancel := context.WithTimeout(context.Background(), defaultTimeout)
+	defer cancel()
+	ownerBearer, err := helpers.LoginWithCert(ctx, cluster.httpEndpoint, []byte(resp.AdminCertPEM), keyPEM)
+	require.NoError(t, err, "the provisioned owner certificate must log in over mTLS")
+	ordered := refused[:0:0]
+	revoke := -1
+	for i, tc := range refused {
+		if tc.name == "session revoke" {
+			revoke = i
+			continue
+		}
+		ordered = append(ordered, tc)
+	}
+	require.NotEqual(t, -1, revoke, "the owner checks include the session revoke")
+	ordered = append(ordered, refused[revoke])
+	for _, tc := range ordered {
+		t.Run(tc.name+" by the owner", func(t *testing.T) {
+			body := tc.body
+			if tc.name == "user create" {
+				body = map[string]interface{}{
+					"email":    generateUniqueEmail(),
+					"username": generateUniqueUsername(),
+					"name":     "Owner Created User",
+				}
+			}
+			status, got := doBearerRequest(t, cluster, tc.method, tc.path, ownerBearer, body)
+			assert.True(t, status >= 200 && status < 300 || status == http.StatusConflict,
+				"the owner of tenant %s reaches %s: status %d: %s", tenantID, tc.name, status, got)
 		})
 	}
 

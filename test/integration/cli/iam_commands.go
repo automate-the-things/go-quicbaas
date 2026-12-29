@@ -662,7 +662,7 @@ func IAMMFAEnrollCommand(tenantID, userID string) CommandDef {
 func IAMMFAVerifyCommand(enrollmentID, code string) CommandDef {
 	return CommandDef{
 		Name:           fmt.Sprintf("iam mfa verify %s", enrollmentID),
-		Args:           []string{"iam", "mfa", "verify", "--enrollment-id", enrollmentID, "--code", code},
+		Args:           []string{"iam", "mfa", "verify", enrollmentID, "--code", code},
 		ExpectSuccess:  true,
 		ExpectOutput:   []string{enrollmentID},
 		Timeout:        10 * time.Second,
