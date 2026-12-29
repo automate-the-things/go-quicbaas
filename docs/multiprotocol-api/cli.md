@@ -44,7 +44,7 @@ quicbaas data delete user john --yes
 | `data` | Entity operations with a consistency level | `delete`, `get`, `list`, `put`, `query` |
 | `txn` | Compare-and-swap transactions | `compare`, `execute`, `failure`, `reset`, `show`, `success` |
 | `cluster` | Cluster status and monitoring | `status` |
-| `node` | Cluster node management; there is no `node replace`, see [Replace a node](../cluster/cli.md#replace-a-node) | `add`, `list`, `remove` |
+| `node` | Cluster node management | `add`, `list`, `remove`, `replace` |
 | `rebalance` | Shard rebalancing | `plan`, `start`, `status` |
 | `upgrade` | Rolling upgrades | `start`, `status` |
 | `version` | Version of this binary | - |

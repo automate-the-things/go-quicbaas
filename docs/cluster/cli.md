@@ -12,6 +12,7 @@ global connection flags: `--address`, `--transport` (`grpc`, `rest`, `quic`,
 |---|---|
 | `cluster status` | Reads the live cluster from the server. |
 | `node add`, `remove`, `list` | Change and read the membership the server holds. |
+| `node replace` | Works on an empty list inside the CLI process. It never contacts a server and changes no cluster. |
 | `rebalance start`, `plan` | Ask the server to start a rebalance. The server returns an operation ID and moves nothing. |
 | `rebalance status` | Always answers not found. |
 | `upgrade start`, `status` | Record and read a job. No node is upgraded. |
@@ -35,20 +36,26 @@ quicbaas cluster status --address kms.example.com:9443 --output json --timeout 1
 
 ## quicbaas node
 
-The server holds the membership. These verbs ask it for the members, add a
-member and remove one, on every transport.
+The server holds the membership. `add`, `remove` and `list` ask it for the
+members, add a member and remove one, on every transport. `replace` keeps its
+nodes in the memory of one CLI process, so nothing survives from one command to
+the next.
 
 | Command | Result |
 |---|---|
 | `quicbaas node add <node-id> <address>` | Adds the node to every shard that lacks it. Fails if no shard does. |
 | `quicbaas node remove <node-id>` | Removes the node from every shard it is a member of. Fails if there is none. Moves no data. |
 | `quicbaas node list` | Prints the node ID, address and status of each member. The status is always `HEALTHY`: health is not measured. |
+| `quicbaas node replace <old-id> <new-id> <address>` | Prints success; no cluster changes. |
 
-A node ID is a number greater than 0. An address is the node's Raft address,
-`host:port`, not the address of its API.
+For `add` and `remove`, a node ID is a number greater than 0 and an address is
+the node's Raft address, `host:port`, not the address of its API.
 
 | Flag | Verbs | Type | Default |
 |---|---|---|---|
+| `--evacuation-timeout` | `replace` | duration | `30m` |
+| `--verify-data` | `replace` | bool | `true` |
+| `--auto-replace` | `replace` | bool | `false` |
 | `--output` | all | string | `table` (`table` or `json`) |
 
 ```bash
@@ -68,8 +75,8 @@ the API: see [Add a node](user.md#add-a-node).
 
 ### Replace a node
 
-There is no `node replace` command. Use the REST replace route, see
-[Replace a failed node](user.md#replace-a-failed-node), or do it in steps:
+`quicbaas node replace` does not reach the server. Use the REST replace route,
+see [Replace a failed node](user.md#replace-a-failed-node), or do it in steps:
 
 1. [Add the new node](user.md#add-a-node) under a number the cluster has not
    used.

@@ -103,6 +103,7 @@ curl -X PUT https://kms.example.com:8443/api/v1/cluster/nodes/2/replace \
 
 ## Not available yet
 
+`quicbaas node replace` does not reach a server.
 Rebalance, data migration and node upgrade calls are accepted and do no work.
 See [cli.md](cli.md) and [api.md](api.md).
 
