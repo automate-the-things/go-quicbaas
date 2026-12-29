@@ -1,378 +1,125 @@
 # Multiprotocol API — Engineering
 
-> **Status: NORMATIVE** · Last verified: 2026-08-19
+> **Status: NORMATIVE** · Last verified: 2026-12-27
 > Implementation contract: exported surface, invariants, errors, configuration, tests. Feature folder: `docs/multiprotocol-api/`.
 
-The service facade layer provides a unified interface for all database operations across all API protocols (gRPC, REST, QUIC, MCP, CLI), abstracting business logic from protocol details.
+The service facade (`service.QuicBaaS`, `pkg/service`) is the one Go interface the API transports call. It keeps the business logic out of the transports.
 
 ## Architecture
 
-QuicBaaS delegates core database primitives (KV, MVCC, Batch, Transaction, Lease, Watch, TimeSeries, Index, Vector) to [go-qrdb](https://github.com/jeremyhahn/go-qrdb) via the qrdb SDK embedded transport. QuicBaaS adds higher-level concerns: multi-tenancy, IAM, KMS, secrets, backup, cache, object storage, and application-specific services.
+QuicBaaS delegates the core database primitives (KV, batch, transaction, query, time series, vector) to [go-qrdb](https://github.com/jeremyhahn/go-qrdb) through the qrdb SDK client. QuicBaaS adds the higher-level concerns: multi-tenancy, IAM, KMS, secrets, backup, cache, object storage, and application-specific services.
 
 ```
 ┌─────────────────────────────────────────────────────────┐
 │                     API Transports                      │
-│  gRPC │ REST │ QUIC │ MCP │ CLI                        │
+│  gRPC │ REST (HTTP/1.1, HTTP/2, HTTP/3) │ MCP │ Unix    │
+│  authentication, authorization, transport metrics       │
 └────────────────────┬────────────────────────────────────┘
                      │
 ┌────────────────────▼────────────────────────────────────┐
-│              QuicBaaSService (Facade)                   │
-│  • Authentication/Authorization                         │
-│  • Metrics Collection                                   │
-│  • Logging & Tracing                                    │
-│  • Error Translation                                    │
+│               service.QuicBaaS (facade)                 │
+│  validation, tenant key prefixes, typed errors,         │
+│  service metrics                                        │
 └────────────────────┬────────────────────────────────────┘
                      │
-    ┌────────────────┼────────────────┐
-    │                │                │
-┌───▼────┐  ┌───────▼───┐  ┌────────▼──────┐
-│ KV     │  │  Cluster  │  │    Backup     │
-│Service │  │  Service  │  │    Service    │
-└───┬────┘  └─────┬─────┘  └────────┬──────┘
-    │             │                 │
-┌───▼─────────────▼─────────────────▼────────┐
-│        qrdb SDK (Embedded Transport)       │
-│  KV │ MVCC │ Batch │ Txn │ Lease │ Watch  │
-│  TimeSeries │ Index │ Vector │ Admin      │
-└────────────────────┬───────────────────────┘
+┌────────────────────▼────────────────────────────────────┐
+│                   qrdb SDK client                       │
+└────────────────────┬────────────────────────────────────┘
                      │
-┌────────────────────▼───────────────────────┐
-│     qrdb FastStateMachine + Raft           │
-│  PebbleDB │ HNSW │ Protocol Dispatch      │
-└────────────────────────────────────────────┘
+┌────────────────────▼────────────────────────────────────┐
+│              go-qrdb (Raft, storage engines)            │
+└─────────────────────────────────────────────────────────┘
 ```
+
+The CLI is a client of these transports. QUIC has no listener of its own; see [architecture.md](architecture.md#quic-sdk-client-only).
 
 ### qrdb SDK Delegation
 
-Core data-plane operations are delegated through a per-shard `ShardedClient` that creates embedded qrdb SDK clients:
+The facade gets its client from the provider that `WithQRDBClient` injects:
 
 ```go
-// Per-shard qrdb client (zero-overhead in-process transport)
 client, err := svc.qrdbForShard(shardID)
 if err != nil { return err }
 
-// KV delegation
-err = client.KV().Put(ctx, key, value)
-
-// TimeSeries delegation
-err = client.TimeSeries().TSWritePoint(ctx, point)
-
-// Vector delegation (with recursion prevention)
-resp, err = client.Vector().UpsertVector(ctx, req)
+err = client.KV().Put(ctx, string(key), value)
 ```
 
-The embedded transport calls qrdb services directly in-process with zero serialization overhead.
+The server injects `ShardedClient` (`pkg/server/sharded_client.go`). It holds the node's one SDK client and returns it for every shard ID; go-qrdb routes a key to its shard. A shard ID of 0 is read as 1.
+
+The KV, batch, transaction and query services build their keys with the keyspace resolver, from the tenant in the context, the entity type and the ID.
 
 ## Service Interface
 
-The `QuicBaaSService` interface composes multiple sub-service interfaces:
+`QuicBaaS` (`pkg/service/service.go`) embeds twelve sub-service interfaces:
 
-```go
-type QuicBaaSService interface {
-    KVService              // Basic key-value operations
-    BatchService           // Atomic batch operations
-    TransactionService     // Compare-and-swap transactions
-    QueryService           // Secondary index queries
-    ClusterService         // Cluster management
-    BackupService          // Backup and restore
-    AuthService            // Authentication
-    RBACService            // User and role management
-    CacheService           // Cache management
-    HealthService          // Health checks
-    TimeSeriesService      // Time-series aggregation
-    OperationsService      // Migration and rebalancing
-    VectorService          // Vector similarity search
+| Interface | Methods |
+|-----------|---------|
+| `KVService` | `Put`, `Get`, `Delete`, `List`, `Watch`, `ListEntityTypes` |
+| `BatchService` | `BatchPut`, `BatchGet`, `BatchDelete`, `BatchExecute` |
+| `TransactionService` | `Transaction` |
+| `QueryService` | `Query`, `ScanIndex` |
+| `ClusterService` | `ClusterStatus`, `GetLeader`, `AddNode`, `RemoveNode`, `CreateShard`, `RebalanceCluster`, `GetRebalanceProgress` |
+| `BackupService` | `CreateBackup`, `ListBackups`, `RestoreBackup`, `DeleteBackup`, `VerifyBackup` |
+| `AuthService` | `Login`, `Logout`, `RefreshToken`, `ValidateToken`, `IntrospectToken` |
+| `RBACService` | `CreateAuthRole`, `DeleteAuthRole`, `ListAuthRoles`, `AssignRole`, `RevokeRole` |
+| `CacheService` | `GetCacheStats`, `ClearCache`, `GetCacheConfig`, `UpdateCacheConfig` |
+| `HealthService` | `Health`, `Liveness`, `Readiness` |
+| `TimeSeriesService` | `Aggregate`, `TimeSeriesQuery`, `WritePoint`, `WriteBatch`, `TSQuery`, `DeleteSeries`, `GetRetentionPolicy`, `SetRetentionPolicy`, `ListMetrics` |
+| `OperationsService` | `MigrateData`, `GetMigrationProgress`, `ReplaceNode`, `UpgradeNode`, `GetUpgradeStatus` |
 
-    Close() error          // Graceful shutdown
-}
-```
-
-## Sub-Services
-
-### KVService (4 operations)
-
-Basic key-value operations:
-
-- **Put** - Store key-value pair with consistency guarantees
-- **Get** - Retrieve value with configurable consistency
-- **Delete** - Remove key-value pair
-- **List** - Stream all entities of a type with pagination
-
-### BatchService (3 operations)
-
-Batch operations for improved performance:
-
-- **BatchPut** - Atomic multi-put operation
-- **BatchGet** - Multi-get operation (independent requests)
-- **BatchDelete** - Atomic multi-delete operation
-
-### TransactionService (1 operation)
-
-ACID transaction support:
-
-- **Transaction** - Atomic compare-and-swap with conditional operations
-
-### QueryService (2 operations)
-
-Secondary index queries:
-
-- **Query** - Search entities using secondary indexes (streaming)
-- **ScanIndex** - Full index scan (streaming)
-
-### ClusterService (6 operations)
-
-Cluster management and topology:
-
-- **ClusterStatus** - Get current cluster state
-- **GetLeader** - Get leader for specific shard
-- **AddNode** - Add node to Raft shard
-- **RemoveNode** - Remove node from Raft shard
-- **CreateShard** - Create new Raft shard
-- **RebalanceCluster** - Redistribute data across shards
-
-### BackupService (5 operations)
-
-Backup and restore functionality:
-
-- **CreateBackup** - Create consistent backup
-- **ListBackups** - List available backups
-- **RestoreBackup** - Restore from backup
-- **DeleteBackup** - Remove backup
-- **VerifyBackup** - Check backup integrity
-
-### VectorService (5 operations)
-
-Vector similarity search:
-
-- **UpsertVector** - Insert or update vector
-- **SearchVectors** - Find similar vectors
-- **DeleteVector** - Remove vector
-- **ListNamespaces** - List vector namespaces
-- **GetVectorMetadata** - Retrieve vector metadata
+Every other service has an accessor method, for example `Vector()`, `KMSManager()`, `Secrets()`, `Crypto()`, `Certificate()`, `Scheduler()`, `ObjectStorageService()`, `ParameterStoreService()`, `Agent()` and `SDLC()`. Many accessors return `nil` when the service is not configured, so a caller checks the result before it uses it.
 
 ## Cross-Cutting Concerns
 
-### Authentication Flow
+### Authentication and Authorization
 
-```
-1. Client sends request with JWT token in metadata
-2. Service extracts token from context
-3. AuthService.ValidateToken() called
-4. Token signature verified, expiration checked
-5. User info and roles extracted
-6. Permissions checked against required permissions
-7. If authorized, add user info to context
-8. Call actual service method
-9. Return response (or auth error)
-```
+The transports authenticate and authorize a request before they call the facade. On gRPC this is the interceptor chain of `startGRPCServer` (`pkg/server/lifecycle.go`) with `UnaryAuthorizationInterceptor` and `StreamAuthorizationInterceptor` (`pkg/api/grpc/authz_interceptor.go`). [Authentication & Authorization](architecture.md#authentication--authorization) describes the credentials each transport accepts.
 
 ### Metrics Collection
 
-All operations emit Prometheus metrics:
+The KV, batch, transaction, query and time-series read methods record these metrics when `ServiceConfig.EnableMetrics` is set:
 
-```
-# Request count by method and status
-quicbaas_service_requests_total{method="Get", status="ok"}
+| Metric | Type | Labels |
+|--------|------|--------|
+| `quicbaas_service_requests_total` | counter | `operation`, `status` |
+| `quicbaas_service_request_duration_seconds` | histogram | `operation` |
+| `quicbaas_service_active_requests` | gauge | none |
+| `quicbaas_service_consistency_level_total` | counter | `level` |
+| `quicbaas_service_errors_total` | counter | `error_type` |
 
-# Request latency histogram
-quicbaas_service_request_duration_seconds{method="Get", quantile="0.99"}
-
-# Active requests
-quicbaas_service_active_requests{method="Get"}
-
-# Error rate by type
-quicbaas_service_errors_total{method="Get", error="not_found"}
-```
+Other services register metrics under names of their own. The transports have separate metrics; see [Metrics & Monitoring](architecture.md#metrics--monitoring).
 
 ### Error Translation
 
-Consistent error handling across all APIs:
+The facade returns `errors.QBError` (`pkg/errors`), an alias of go-qrdb's error type with a code, the operation and the wrapped error. Each transport maps the code:
 
-```go
-type ServiceError struct {
-    Code       ErrorCode
-    Op         string
-    Message    string
-    Underlying error
-    Retryable  bool
-    HTTPStatus int        // For REST API
-    GRPCStatus codes.Code // For gRPC API
-}
+- **gRPC** - `errorCodeToGRPCCode` in `pkg/api/grpc/errors.go`; a code without an entry becomes `Internal`
+- **REST** - `ToHTTPStatus` in `pkg/service/errors.go`, written by `RespondError` in `pkg/api/rest/response.go`
 
-// Error mapping
-var errorMapping = map[ErrorCode]struct {
-    HTTPStatus int
-    GRPCStatus codes.Code
-}{
-    ErrInvalidInput:        {400, codes.InvalidArgument},
-    ErrNotFound:            {404, codes.NotFound},
-    ErrAlreadyExists:       {409, codes.AlreadyExists},
-    ErrUnauthorized:        {401, codes.Unauthenticated},
-    ErrForbidden:           {403, codes.PermissionDenied},
-    ErrTimeout:             {408, codes.DeadlineExceeded},
-    ErrLeaderNotAvailable:  {503, codes.Unavailable},
-    ErrInternal:            {500, codes.Internal},
-}
-```
-
-## Benefits
-
-### Protocol Independence
-
-Add new protocols without changing business logic:
-
-```go
-// gRPC integration
-type ServerV2 struct {
-    service QuicBaaSService
-}
-
-func (s *ServerV2) Put(ctx context.Context, req *pb.PutRequest) (*pb.PutResponse, error) {
-    serviceReq := protoToServicePutRequest(req)
-    serviceResp, err := s.service.Put(ctx, serviceReq)
-    if err != nil {
-        return nil, serviceErrorToGRPC(err)
-    }
-    return serviceToProtoPutResponse(serviceResp), nil
-}
-
-// REST integration
-type HandlerV2 struct {
-    service QuicBaaSService
-}
-
-func (h *HandlerV2) HandlePut(w http.ResponseWriter, r *http.Request) {
-    var serviceReq PutRequest
-    json.NewDecoder(r.Body).Decode(&serviceReq)
-
-    serviceResp, err := h.service.Put(r.Context(), &serviceReq)
-    if err != nil {
-        serviceErrorToHTTP(w, err)
-        return
-    }
-
-    json.NewEncoder(w).Encode(serviceResp)
-}
-```
-
-### Code Reuse
-
-All protocols share the same service implementations, ensuring consistent behavior.
-
-### Easy Testing
-
-Mock individual sub-services for unit testing:
-
-```go
-func TestKVService_Put(t *testing.T) {
-    mockRaftNode := &MockRaftNode{}
-    mockRaftNode.On("ProposeWithMode", mock.Anything).Return(nil)
-
-    kvService := &kvServiceImpl{
-        raftNode: mockRaftNode,
-        logger:   logger.New(),
-    }
-
-    resp, err := kvService.Put(ctx, &PutRequest{...})
-    assert.NoError(t, err)
-    mockRaftNode.AssertExpectations(t)
-}
-```
-
-### Observability
-
-Unified metrics, logging, and tracing across all transports:
-
-- Request rates and latencies per method
-- Error rates by type and method
-- Authentication success/failure rates
-- Cache hit rates
-- Backend operation metrics
+[Error Handling](api.md#error-handling) has the table of codes.
 
 ## Implementation
 
+`quicBaaS` in `pkg/service/quicbaas.go` implements the interface. It is not exported and holds one struct per sub-service (`kvService`, `batchService` and so on).
+
 ### Service Builder Pattern
 
-```go
-type ServiceBuilder struct {
-    config        *ServiceConfig
-    raftNode      RaftNodeAPI
-    storage       StorageAPI
-    indexManager  IndexManagerAPI
-    cacheManager  CacheManagerAPI
-    authManager   AuthManagerAPI
-    backupManager BackupManagerAPI
-}
-
-func NewServiceBuilder() *ServiceBuilder {
-    return &ServiceBuilder{}
-}
-
-func (b *ServiceBuilder) WithRaftNode(node RaftNodeAPI) *ServiceBuilder {
-    b.raftNode = node
-    return b
-}
-
-func (b *ServiceBuilder) Build() (QuicBaaSService, error) {
-    // Validate required components
-    if b.raftNode == nil {
-        return nil, errors.New("raftNode is required")
-    }
-
-    // Create service implementation
-    return &serviceImpl{
-        raftNode:     b.raftNode,
-        storage:      b.storage,
-        indexManager: b.indexManager,
-        // ... initialize sub-services
-    }, nil
-}
-```
-
-### Context-Based Metadata
-
-Use `context.Context` for timeouts, cancellation, and metadata propagation:
+`NewServiceBuilder` returns the `ServiceBuilder` interface. The server uses it in `pkg/server/lifecycle.go`:
 
 ```go
-func (s *kvServiceImpl) Put(ctx context.Context, req *PutRequest) (*PutResponse, error) {
-    // Extract user info from context
-    userInfo := UserInfoFromContext(ctx)
-
-    // Check timeout
-    if deadline, ok := ctx.Deadline(); ok {
-        if time.Until(deadline) < 0 {
-            return nil, ErrTimeout
-        }
-    }
-
-    // Perform operation
-    result, err := s.raftNode.ProposeWithMode(ctx, ...)
-    return result, err
-}
+svc, err := service.NewServiceBuilder().
+    WithConfig(cfg).
+    WithLogger(log).
+    WithRaftNode(raftNode).
+    WithQRDBClient(shardedClient).
+    Build()
 ```
+
+Many `With*` methods take an `interface{}`. `Build` checks the types and returns an error for a value of the wrong type. It also returns an error when there is neither a Raft node nor a qrdb client provider.
 
 ### Streaming with Channels
 
-Stream large result sets efficiently:
-
-```go
-func (s *kvServiceImpl) List(ctx context.Context, req *ListRequest, ch chan<- *ListResponse) error {
-    defer close(ch)
-
-    iterator := s.storage.NewIterator(...)
-    defer iterator.Close()
-
-    for iterator.Next() {
-        select {
-        case <-ctx.Done():
-            return ctx.Err()
-        case ch <- &ListResponse{Data: iterator.Value()}:
-        }
-    }
-
-    return nil
-}
-```
+`List`, `Watch`, `Query`, `ScanIndex` and `TimeSeriesQuery` send their results on a channel that the caller passes in, and close the channel when they return (`Watch` closes it when the watch ends). The transport reads the channel and writes each item to its own stream.
 
 ## Design Decisions
 
@@ -389,69 +136,10 @@ func (s *kvServiceImpl) List(ctx context.Context, req *ListRequest, ch chan<- *L
 
 ## Testing Strategy
 
-### Unit Tests
-
-Mock backend components for each sub-service:
-
-```go
-func TestClusterService_AddNode(t *testing.T) {
-    mockRaft := &MockRaftNode{}
-    mockRaft.On("AddNode", uint64(1), uint64(2), "addr").Return(nil)
-
-    service := &clusterServiceImpl{raftNode: mockRaft}
-    resp, err := service.AddNode(ctx, &AddNodeRequest{...})
-
-    assert.NoError(t, err)
-    mockRaft.AssertExpectations(t)
-}
-```
-
-### Integration Tests
-
-Use real backend components:
-
-```go
-func TestServiceIntegration(t *testing.T) {
-    raftNode := node.NewNode(raftConfig)
-    storage := pebble.NewStorage(storageConfig)
-
-    service, _ := NewServiceBuilder().
-        WithRaftNode(raftNode).
-        WithStorage(storage).
-        Build()
-
-    putResp, _ := service.Put(ctx, &PutRequest{...})
-    getResp, _ := service.Get(ctx, &GetRequest{...})
-
-    assert.Equal(t, putResp.Data, getResp.Data)
-}
-```
-
-### End-to-End Tests
-
-Test through API transports:
-
-```go
-func TestE2E_gRPC(t *testing.T) {
-    server := startTestServer(t)
-    defer server.Stop()
-
-    client := pb.NewQuicBaaSClient(conn)
-    putResp, _ := client.Put(ctx, &pb.PutRequest{...})
-    getResp, _ := client.Get(ctx, &pb.GetRequest{...})
-
-    assert.Equal(t, putResp.Data, getResp.Data)
-}
-```
-
-## Performance Considerations
-
-- **Caching** - Service layer caches frequently accessed data
-- **Batching** - Batch operations reduce Raft overhead by 5-10x
-- **Streaming** - Prevents memory issues with large result sets
-- **Connection Pooling** - Backend connections reused across requests
-- **Metrics Overhead** - Metrics add <1ms per request
-- **Auth Overhead** - JWT validation adds ~0.5ms per request
+- **Unit tests** are next to the code in `pkg/service`. They build the facade with fake backends.
+- **Transport tests** use a mock of the whole facade: `NewMockQuicBaaS` in `pkg/testutil/mocks.go` or in `pkg/service/mocks/mock_quicbaas.go`.
+- **Integration tests** are in `test/integration` and carry the `integration` tag. `make integration-test` runs them in Docker. The CLI tests run each command on every transport that supports it.
+- **Benchmarks** run with `make benchmark`; more are in `test/benchmark` and `test/performance`.
 
 ## References
 
@@ -471,273 +159,23 @@ func TestE2E_gRPC(t *testing.T) {
 
 ## Binary Protocol
 
-### Overview
+QuicBaaS has no binary write protocol of its own on the wire. Every transport carries its normal request (protobuf on gRPC, JSON on REST), the facade passes the operation to the qrdb SDK client, and go-qrdb encodes the Raft command.
 
-QuicBaaS uses a high-performance binary protocol for internal state machine operations, achieving 8.7x faster encoding/decoding compared to JSON with 77% fewer allocations. The system maintains a hybrid architecture that accepts both JSON and binary from external clients while always using binary encoding internally.
+`pkg/api/rest/encoding.go` holds three encoders, `encodePutBinary`, `encodeDeleteBinary` and `encodeBatchBinary`. No request handler calls them. Their format, with big-endian lengths, is:
 
-### Protocol Format
+| Operation | Format |
+|-----------|--------|
+| PUT | `[0x01][keyLen:2][key][valueLen:4][value]` |
+| DELETE | `[0x02][keyLen:2][key]` |
+| BATCH | `[0x03][op1][op2]...[opN]` |
 
-#### Single Operations
-
-**PUT Operation**:
-```
-[0x01][keyLen:uint16][key bytes][valueLen:uint32][value bytes]
-```
-
-**DELETE Operation**:
-```
-[0x02][keyLen:uint16][key bytes]
-```
-
-#### Batch Operations
-
-**BATCH Format**:
-```
-[0x03][op1][op2]...[opN]
-```
-
-Each operation within a batch is a complete PUT or DELETE operation including its opcode.
-
-#### Format Example
-
-PUT operation for key="user:123", value="John Doe":
-```
-01 00 08 75 73 65 72 3A 31 32 33 00 00 00 08 4A 6F 68 6E 20 44 6F 65
-^  ^---- ^---------------------- ^---------- ^-----------------------
-|  len   key                     len         value
-op
-```
-
-### Architecture
-
-```
-┌─────────────────────────────────────────────────────┐
-│                  External Clients                    │
-│         (Can use JSON or Binary protocol)            │
-└─────────────────────────────────────────────────────┘
-                          │
-                ┌─────────▼──────────┐
-                │  Protocol Header   │
-                │ x-quicbaas-protocol│
-                │   (json|binary)    │
-                └─────────┬──────────┘
-                          │
-┌─────────────────────────▼─────────────────────────┐
-│              gRPC Server (Conversion Layer)        │
-│  • Accepts JSON or Binary from clients             │
-│  • ALWAYS converts to Binary for FastStateMachine  │
-│  • Key format: "entityType:id"                     │
-└─────────────────────────┬─────────────────────────┘
-                          │
-                ┌─────────▼──────────┐
-                │  Binary Protocol   │
-                │ [op][keyLen][key]  │
-                │ [valueLen][value]  │
-                └─────────┬──────────┘
-                          │
-┌─────────────────────────▼─────────────────────────┐
-│           Raft Consensus (QuicRaft)              │
-│  • WAL durability                                  │
-│  • Leader election                                 │
-│  • Log replication                                 │
-└─────────────────────────┬─────────────────────────┘
-                          │
-┌─────────────────────────▼─────────────────────────┐
-│         FastStateMachine (Binary Only)             │
-│  • 256-way cache sharding                          │
-│  • Zero-copy string operations                     │
-│  • Async PebbleDB writes                           │
-│  • Binary protocol parser                          │
-└─────────────────────────┬─────────────────────────┘
-                          │
-┌─────────────────────────▼─────────────────────────┐
-│              PebbleDB Storage                      │
-│  • LSM-tree storage engine                         │
-│  • Durable persistence                             │
-└────────────────────────────────────────────────────┘
-```
-
-### Implementation
-
-#### Encoding Functions
-
-Location: `pkg/api/grpc/optimized_encoding.go`
-
-```go
-// Core encoding functions
-encodePutBinary(key, value []byte) []byte
-encodeDeleteBinary(key []byte) []byte
-encodeBatchBinary(operations [][]byte) []byte
-```
-
-#### Batch Encoding
-
-The batch encoding format matches FastStateMachine's expectations:
-
-```go
-func encodeBatchBinary(operations [][]byte) []byte {
-    // Calculate total size: 1 byte for batch opcode + all operations
-    totalSize := 1 // 1 byte for opBatch (0x03)
-    for _, op := range operations {
-        totalSize += len(op)
-    }
-
-    buf := make([]byte, totalSize)
-    buf[0] = 0x03 // opBatch
-
-    // Write each operation (keeping their opcodes: 0x01 or 0x02)
-    offset := 1
-    for _, op := range operations {
-        copy(buf[offset:], op)
-        offset += len(op)
-    }
-
-    return buf
-}
-```
-
-#### State Machine Integration
-
-The FastStateMachine (managed by the qrdb engine) handles all binary operations:
-
-```go
-// Binary operations supported
-case opPut:    return f.handlePut(data[1:])
-case opDelete: return f.handleDelete(data[1:])
-case opBatch:  return f.handleBatch(data[1:])
-```
-
-#### Server Integration
-
-Location: `pkg/api/grpc/server.go`
-
-Operations using binary protocol:
-- Put (lines 260-270)
-- Delete (lines 447-455)
-- BatchPut (lines 936-958)
-- BatchDelete (lines 1126-1171)
-- Transaction PUT (executeProtoPutOp, lines 1429-1448)
-- Transaction DELETE (executeProtoDeleteOp, lines 1450-1469)
-
-### Performance Results
-
-#### Benchmark Configuration
-
-- Duration: 30 seconds
-- Workers: 50 concurrent workers
-- Value Size: 100 bytes per operation
-- Protocol: Binary
-- Write Mode: WAL (Write-Ahead Log)
-- Connection Pool: 20 connections
-
-#### Results
-
-| Metric | Value |
-|--------|-------|
-| Total Operations | 475,972 |
-| Successful Operations | 475,922 (99.99%) |
-| Throughput | 15,865 ops/sec |
-| Average Latency | 3.15 ms |
-| P50 Latency | 2.52 ms |
-| P95 Latency | 6.81 ms |
-| P99 Latency | 11.64 ms |
-| Failures | 50 (0.01%) |
-
-#### Performance Improvements
-
-| Implementation | Throughput | Improvement |
-|----------------|-----------|-------------|
-| MinimalStateMachine (JSON) | ~280 ops/sec | Baseline |
-| FastStateMachine (Binary) | 15,865 ops/sec | 56.6x faster |
-
-### Key Optimizations
-
-#### Binary Protocol Benefits
-
-- 77% fewer allocations vs JSON
-- 8.7x faster encoding/decoding
-- 65% smaller message size
-
-#### FastStateMachine Features
-
-1. Cache Sharding
-   - 256 independent cache shards
-   - Reduces lock contention by 256x
-   - Parallel access across shards
-
-2. Zero-Copy Operations
-   - Uses `unsafe.Pointer` for []byte to string conversion
-   - Eliminates memory allocations
-   - Reduces GC pressure
-
-3. Async PebbleDB Writes
-   - Non-blocking state machine updates
-   - Raft WAL provides durability guarantee
-   - Higher throughput, lower latency
-
-### Stability and Reliability
-
-Test Results:
-- Zero crashes during sustained load testing
-- No panics with binary protocol
-- 99.99% success rate
-- Stable throughput maintained throughout tests
-- Zero data loss - all successful operations persisted
-
-### Production Readiness
-
-Completed Features:
-- Binary protocol implementation across all operations
-- FastStateMachine integration complete
-- Hybrid protocol architecture (supports both JSON and binary externally)
-- Backwards compatibility maintained
-- 15,865 ops/sec throughput achieved
-- Sub-12ms P99 latency
-- 99.99% success rate
-- No crashes during testing
-
-Status: Production-ready for single-node deployments. Multi-node cluster testing recommended before production use.
-
-### Technical Notes
-
-#### Critical Fix: Batch Format Alignment
-
-Initial implementation used incorrect batch format:
-```go
-// INCORRECT:
-[numOps:4bytes][op1][op2]...[opN]
-```
-
-FastStateMachine expected:
-```go
-// CORRECT:
-[0x03][0x01][keyLen][key][valueLen][value][0x02][keyLen][key]...
-```
-
-The `encodeBatchBinary()` function was updated to match FastStateMachine's expectations by including operation opcodes within the batch payload.
-
-#### Protocol Negotiation
-
-The system supports protocol negotiation via the `x-quicbaas-protocol` header:
-- Clients can request `json` or `binary` protocol
-- Server always converts to binary for FastStateMachine
-- Responses can be optimized based on client's preferred protocol
-- Default is JSON for backwards compatibility
-
-### References
-
-Implementation files:
-- `pkg/api/grpc/optimized_encoding.go` - Binary encoding functions
-- `pkg/api/grpc/server.go` - Server-side protocol handling
-- FastStateMachine binary parser is managed by the qrdb engine
-- `pkg/server/lifecycle.go` - Server initialization
-
+There is no protocol negotiation: the gRPC server ignores the `x-quicbaas-protocol` metadata key. [Encoding](architecture.md#encoding) describes what each transport sends.
 
 ---
 
 ## Build Tags Reference
 
-QuicBaaS uses Go build tags for modular compilation. This allows you to customize the binary size, attack surface, and feature set for your deployment.
+QuicBaaS uses Go build tags to choose the features of a binary. The Makefile sets them from its `WITH_*` variables. `make -s print-BUILD_TAGS` prints the resulting list. "ON" and "OFF" below are the Makefile defaults; a plain `go build` sets no tag.
 
 ### Quick Reference
 
@@ -750,7 +188,7 @@ QuicBaaS uses Go build tags for modular compilation. This allows you to customiz
 | `rest` | ON | REST/HTTP API server |
 | `quic` | ON | QUIC protocol support |
 | `mcp` | ON | Model Context Protocol (AI agent tools) |
-| `unix` | OFF | Unix socket server |
+| `unix` | platform | Set by the Go toolchain on Unix systems, not by the Makefile; the Unix socket handlers in `pkg/api/unix` need it |
 | `otel` | OFF | OpenTelemetry tracing |
 | `l2_redis` | OFF | Redis L2 cache backend |
 | `quicbaas_mqtt` | ON | MQTT 3.1.1 and 5.0 over WebSocket |
@@ -758,13 +196,15 @@ QuicBaaS uses Go build tags for modular compilation. This allows you to customiz
 | `quicbaas_stomp` | ON | STOMP 1.2 over WebSocket |
 | `quicbaas_signal` | OFF | Signal bridge (`pkg/signal`, `quicbaas signalbridge`); the Makefile sets it only in the test tag list |
 | `kubernetes` | OFF | CRI endpoint and Kubernetes adapters (`pkg/kubernetes`); `GO_BUILD_TAGS=kubernetes` adds it |
+| `quicbaas_plugin_host` | OFF | Plugin host (`pkg/pluginhost`); the Makefile sets it only in the test tag list |
 | `gpu` | OFF | Leaves out the stub that refuses GPU vector indexes; also gates the GPU agent tests |
-| `desktop` | client only | Desktop GUI in the client binary; `make build-cli` always sets it (requires CGO) |
+| `desktop`, `webkit2_41` | client only | Desktop GUI in the client binary, on WebKitGTK 4.1; `make build-cli` always sets both (requires CGO) |
 | `production` | client only | Leaves out the mock helpers of `pkg/secrets`; `make build-cli` always sets it |
 | `qrdb_ts` | ON | go-qrdb's time series engine (paired with `timeseries`) |
 | `qrdb_vector` | ON | go-qrdb's vector engine (paired with `vector` and `rag`) |
 | `local` | always | Local filesystem storage backend |
 | `hashicorpmetrics` | always | Uses `hashicorp/go-metrics` instead of `armon/go-metrics` |
+| `gms_pure_go` | always | Pure-Go regular expressions in the embedded SQL engine; the daemon, built without CGO, does not compile without it |
 | `containers_image_openpgp` | agent only | Agent container runtime: OpenPGP signature checks in Go instead of gpgme |
 | `exclude_graphdriver_btrfs` | agent only | Agent container runtime: no btrfs graph driver |
 
@@ -780,9 +220,11 @@ and adds no tag to the Makefile's `BUILD_TAGS`.
 | `azurekv` | OFF | Azure Key Vault integration |
 | `vault` | OFF | HashiCorp Vault integration |
 | `pkcs11` | OFF | PKCS#11 HSM support (requires CGO) |
-| `quantum` | OFF | Quantum-safe cryptography (ML-DSA, ML-KEM) |
+| `quantum` | OFF | Set by `WITH_QUANTUM=1`; no Go file of the daemon build tests it, so it changes nothing |
 
 #### Codec Tags
+
+The codecs are in the go-codec dependency. In this repository only `codec_json` occurs in a build constraint.
 
 | Tag | Default | Description |
 |-----|---------|-------------|
@@ -820,7 +262,6 @@ and adds no tag to the Makefile's `BUILD_TAGS`.
 | `grpc` | Two cluster tests need it (with `integration`, `rest` and `quic`); it does not gate the gRPC server |
 | `ollama` | Tests that use an Ollama server (with `integration`) |
 | `openvino_live` | Tests against a live OpenVINO server |
-| `persistent` | Persistent agent session tests (with `integration` and `rag`) |
 | `scheduler_proof` | Leader-only scheduler tests on three nodes (with `integration`) |
 | `swtpm` | TPM tests of `pkg/server` against an swtpm emulator |
 | `tpm2` | TPM2 seal round trip against an swtpm emulator (with `integration`) |
@@ -832,12 +273,12 @@ QuicBaaS is the central identity broker for the stack. The IAM subsystem
 (ABAC, multi-tenant identity, OIDC/OAuth2, federation, GDPR, audit) is always
 compiled into every binary; there is no `iam` build tag and a no-IAM artifact
 is not supported. The IAM CLI surface (`quicbaas iam tenant|user|group|role|
-app|policy|mfa|session|pep|audit|admin|gdpr|provider|identity`) is always
+app|policy|mfa|webauthn|session|pep|audit|admin|gdpr|invite|provider|identity`) is always
 available.
 
 ### Excluded Commands by Tag
 
-#### Without `timeseries` tag (~7 commands excluded)
+#### Without `timeseries` tag (7 commands excluded)
 
 - `quicbaas timeseries write` - Write single data point
 - `quicbaas timeseries write-batch` - Write batch data points
@@ -852,7 +293,7 @@ available.
 #### Using Makefile (Recommended)
 
 ```bash
-# Full-featured build (default)
+# Default build: daemon, client and git signing helper
 make build
 
 # Build without specific features
@@ -861,11 +302,11 @@ make build WITH_VECTOR=0 WITH_RAG=0  # Exclude vector/RAG
 
 # Pre-configured build profiles
 make build-minimal   # Core + gRPC only
-make build-embedded  # Single-node, gRPC only
-make build-standard  # Cluster, no AI features
+make build-embedded  # Same flags as build-minimal
+make build-standard  # Cluster; no vector, RAG or MCP
 make build-cluster   # All features, no cloud KMS
 make build-enterprise  # All features + cloud KMS
-make build-full      # Everything including HSM, quantum
+make build-full      # build-enterprise + PKCS#11, quantum tag, Redis L2
 
 # FIPS 140-3 compliant build
 make build-fips
@@ -873,21 +314,20 @@ make build-fips
 
 #### Using go build directly
 
+The Makefile resolves the tag list, so take it from there:
+
 ```bash
-# Full-featured build (IAM is always compiled)
-go build -tags "raft timeseries vector rag rest quic mcp codec_json" ./cmd/quicbaas
+# The daemon, with the default tags
+CGO_ENABLED=0 go build -tags "$(make -s print-BUILD_TAGS)" ./cmd/quicbaasd
 
-# Minimal core (KV + gRPC only; IAM still compiled)
-go build ./cmd/quicbaas
+# The client without the desktop GUI
+CGO_ENABLED=0 go build -tags "$(make -s print-BUILD_TAGS)" ./cmd/quicbaas
 
-# Without time series
-go build -tags "raft vector rag rest quic mcp codec_json" ./cmd/quicbaas
-
-# With cloud KMS backends
-go build -tags "raft vector rag rest quic mcp awskms gcpkms azurekv" ./cmd/quicbaas
+# Without time series, with cloud KMS backends
+CGO_ENABLED=0 go build -tags "$(make -s print-BUILD_TAGS WITH_TIMESERIES=0 WITH_AWS_KMS=1 WITH_GCP_KMS=1 WITH_AZURE_KV=1)" ./cmd/quicbaasd
 
 # With FIPS mode
-GOFIPS140=latest go build -tags "raft rest quic mcp codec_json" ./cmd/quicbaas
+CGO_ENABLED=0 GOFIPS140=latest go build -tags "$(make -s print-BUILD_TAGS)" ./cmd/quicbaasd
 ```
 
 ### Build Profiles Matrix
@@ -901,7 +341,10 @@ GOFIPS140=latest go build -tags "raft rest quic mcp codec_json" ./cmd/quicbaas
 | `enterprise` | Y | Y | Y | Y | Y | Y | Y | Y |
 | `full` | Y | Y | Y | Y | Y | Y | Y | Y + HSM |
 
-Legend: Y = included, - = excluded, ts = timeseries. IAM is always compiled.
+Legend: Y = included, - = excluded, ts = timeseries. IAM, gRPC, the codecs and
+the MQTT, AMQP and STOMP subprotocols are in every profile. The cloud umbrellas
+of `enterprise` and `full` also turn on the provider's object storage tags, and
+both profiles include Vault.
 
 ### Makefile Variables
 
@@ -916,13 +359,23 @@ Control features via environment or make arguments:
 | `WITH_REST` | 1 | Include REST API |
 | `WITH_QUIC` | 1 | Include QUIC protocol |
 | `WITH_MCP` | 1 | Include MCP protocol |
+| `WITH_MQTT` | 1 | Include MQTT over WebSocket |
+| `WITH_AMQP` | 1 | Include AMQP over WebSocket |
+| `WITH_STOMP` | 1 | Include STOMP over WebSocket |
 | `WITH_L2_REDIS` | 0 | Include Redis L2 cache |
 | `WITH_AWS` | unset | 1 = AWS KMS, S3 and Glacier on; 0 = all off |
 | `WITH_GCP` | unset | 1 = GCP KMS and Storage on; 0 = all off |
 | `WITH_AZURE` | unset | 1 = Azure Key Vault, Blob and Archive on; 0 = all off |
 | `WITH_VAULT` | 0 | Include HashiCorp Vault |
 | `WITH_PKCS11` | 0 | Include PKCS#11 (CGO) |
-| `WITH_QUANTUM` | 0 | Include quantum-safe crypto |
+| `WITH_QUANTUM` | 0 | Set the `quantum` tag |
+| `WITH_AWS_KMS`, `WITH_GCP_KMS`, `WITH_AZURE_KV` | 0 | One cloud KMS backend each |
+| `WITH_AWS_S3`, `WITH_GCP_STORAGE`, `WITH_AZURE_BLOB`, `WITH_MINIO` | 0 | One object storage backend each |
+| `WITH_GLACIER`, `WITH_AZURE_ARCHIVE` | 0 | One archive target each |
+| `WITH_GUI` | 0 | Add `desktop webkit2_41` to the tags of every binary |
+| `GO_BUILD_TAGS` | empty | Further tags, for example `kubernetes` |
+
+`WITH_AWS`, `WITH_GCP` and `WITH_AZURE` override the variables of the single services.
 
 #### Codec Variables
 
@@ -948,8 +401,8 @@ cmd/quicbaas/
   tracing_no_otel.go      # //go:build !otel
 ```
 
-Stub files provide placeholder commands that inform users an optional feature
-is disabled. IAM has no stub: it is always compiled, so `quicbaas iam ...` is
+The time series stub keeps the `quicbaas timeseries` command; it prints that the
+feature is not in this build. IAM has no stub: it is always compiled, so `quicbaas iam ...` is
 always present.
 
 ### Dependencies
@@ -960,11 +413,10 @@ Some build tags have dependencies:
 |-----|----------|
 | `rag` | `vector` |
 | `pkcs11` | CGO_ENABLED=1 |
-| `awskms` | AWS credentials |
-| `gcpkms` | GCP credentials |
-| `azurekv` | Azure credentials |
+| `desktop` | CGO_ENABLED=1, GTK 3 and WebKitGTK 4.1 |
 
-The Makefile validates dependencies at build time:
+The cloud KMS tags need no credentials to build; the backends need them at run
+time. The Makefile checks one dependency and stops when it is not met:
 
 ```makefile
 ifeq ($(WITH_RAG),1)
@@ -972,25 +424,6 @@ ifeq ($(WITH_RAG),1)
     $(error WITH_RAG=1 requires WITH_VECTOR=1)
   endif
 endif
-```
-
-### Binary Size Impact
-
-Approximate binary size by profile (Linux amd64):
-
-| Profile | Size | Reduction |
-|---------|------|-----------|
-| full | ~95 MB | baseline |
-| enterprise | ~85 MB | ~10% |
-| cluster | ~75 MB | ~20% |
-| standard | ~55 MB | ~40% |
-| embedded | ~45 MB | ~50% |
-| minimal | ~35 MB | ~60% |
-
-Use `-ldflags="-s -w"` for additional ~20% reduction by stripping debug info:
-
-```bash
-go build -ldflags="-s -w" -tags "raft rest" ./cmd/quicbaas
 ```
 
 ### Testing with Build Tags

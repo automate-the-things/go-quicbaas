@@ -87,6 +87,15 @@ sum(rate(quicbaas_http_requests_total{status=~"5.."}[5m]))
   `quicbaas_`: no code records them. The files in `deployments/prometheus` and
   `deployments/grafana` still name some of them.
 
+## Alerting
+
+The alert rules are `deployments/prometheus/alerts.yml`. Load the file through
+`rule_files` in `prometheus.yml`; it selects nodes scraped as job `quicbaas`, and
+its host memory and disk rules need `node_exporter` on the same hosts. The
+[production checklist](../deployment/production-checklist.md#53-recommended-alert-thresholds)
+lists each alert with its threshold, and has a scrape configuration with
+credentials.
+
 ## Logging configuration
 
 | Key | Default | Values the server starts with |
