@@ -388,7 +388,10 @@ and its tests. The registry is served at `/v2/` and in the SDK as
 - **Storage.** Blobs and metadata go through the go-quicbaas object-storage
   service, which re-exports go-objstore. go-objstore owns all object storage;
   go-qrdb owns nothing there.
-- **At rest.** Blobs are protected at rest by the object store's tenant DEK.
+- **At rest.** A repository rests in the object storage of the tenant that
+  owns it, the first component of its name: blobs, manifests, tags and
+  referrers, under that tenant's data keys. No blob is shared between tenants,
+  and while a tenant is sealed its repositories answer a typed error.
   The registry encrypts no layer itself: the registry-side layer encryptor and
   the file-backed `LocalKMSClient` are not moved.
 - **Manifests.** A manifest is stored and served as the exact bytes pushed,
