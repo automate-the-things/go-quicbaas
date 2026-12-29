@@ -60,3 +60,34 @@ The configuration does not name it: this release of the daemon does not apply a 
 ## Tests
 
 `tofu init && tofu test` in this directory checks the render. `make integration-test-node-package` runs that and starts the released image from the module's outputs.
+
+## Cloud-init and the host's unit
+
+`cloud_init_user_data` is the user data of a host that runs the node, one rendering for every cloud. It places the files of the `files` output, `/etc/quicbaas/node.env` and the unit `/etc/systemd/system/quicbaasd.service`, installs the container engine's packages, and starts the unit.
+The host brings systemd, cloud-init and a package manager. The unit is also `deployments/node/quicbaasd.service`, for a host set up without cloud-init.
+
+| Input | Default | Meaning |
+|---|---|---|
+| `container_engine_packages` | `["docker.io"]` | Packages of the container engine the user data installs; an empty list installs none, for a host image that has an engine |
+| `tpm_device` | none | Host path of the TPM device passed into the container, for example `/dev/tpmrm0`; without it no device is passed |
+
+| Output | Meaning |
+|---|---|
+| `cloud_init_user_data` | The cloud-init user data; it holds no private key |
+
+The unit runs the image named by `QUICBAAS_IMAGE` in `node.env`, by its digest or its tag, with the arguments in `QUICBAAS_RUN_ARGS`: the volume `quicbaas-data` at `/data`, `/etc/quicbaas` read-only, any TLS file given by `_path` read-only at the same path, the module's ports published on the host, and the TPM device where `tpm_device` names it. It restarts the container when it fails (`Restart=on-failure`) and names no seal variable. The image's user is uid 1000: a key given by `tls_private_key_path`, and a TPM device, must be readable by it.
+
+User data can be read through a cloud's metadata service and API, so it never carries a private key. Leave the certificate out, and the node's own CA issues one on the first start, or place the key on the host before the node starts and name it with `tls_private_key_path`. Do not read `cloud_init_user_data` in a call that sets `tls_private_key_pem`: the user data does not place that key.
+
+### Unsealing such a host
+
+With a TPM passed in by `tpm_device`, the node unseals on every start with no person. Without one it starts sealed, and its listeners bind `sealed_bind_host`, by default the loopback address inside the container. The operator logs in to the host and unseals with the CLI the image carries:
+
+```sh
+sudo docker exec quicbaasd quicbaas --transport grpc --address 127.0.0.1:9090 \
+  --tls-ca /data/certs/ca-chain.crt barrier init --barrier-strategy passphrase ...  # the first start
+sudo docker exec quicbaasd quicbaas --transport rest --address https://127.0.0.1:8080 \
+  --tls-ca /data/certs/ca-chain.crt barrier unseal --passphrase ...                  # every later start
+```
+
+The volume keeps the node's state across restarts of the unit and of the host; a restarted node is sealed again until it is unsealed.
