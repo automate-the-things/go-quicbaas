@@ -1,0 +1,266 @@
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-quicbaas.
+//
+// go-quicbaas is dual-licensed:
+//
+//  1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//     See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+//  2. Commercial License
+//     Contact licensing@automatethethings.com for commercial licensing options.
+
+//go:build integration
+
+package nodepackage
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+)
+
+const (
+	// imageConfigPath is where the released image reads its configuration.
+	imageConfigPath = "/etc/quicbaas/config.yaml"
+
+	imageBuildTimeout = 5 * time.Minute
+	dockerTimeout     = time.Minute
+
+	// imageConfig is the node's one configuration file. It names no data
+	// directory and no socket: the image sets both.
+	imageConfig = `server:
+  host: 0.0.0.0
+  rest:
+    port: 8080
+  grpc:
+    enabled: true
+    port: 9090
+  unix:
+    enabled: true
+  mcp:
+    enabled: true
+    port: 8888
+storage:
+  backend: pebble
+seal:
+  enabled: true
+  strategy: auto
+iam:
+  spiffe_trust_domain: ` + trustDomain + `
+`
+)
+
+// docker runs one docker command and returns its trimmed output.
+func docker(t *testing.T, timeout time.Duration, args ...string) string {
+	t.Helper()
+	out, err := tryDocker(timeout, args...)
+	if err != nil {
+		t.Fatalf("docker %s: %v\noutput:\n%s", args[0], err, out)
+	}
+	return out
+}
+
+func tryDocker(timeout time.Duration, args ...string) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, "docker", args...).CombinedOutput() // #nosec G204 - test-controlled
+	return strings.TrimSpace(string(out)), err
+}
+
+// buildReleasedImage builds the image the release publishes, from the
+// repository's Dockerfile. Its runtime stage, which is the image, is built as
+// written; the builder stage is replaced by a directory that holds the two
+// binaries the target already compiled, so nothing is compiled a second time.
+func buildReleasedImage(t *testing.T) string {
+	t.Helper()
+	builder := t.TempDir()
+	if err := os.Mkdir(filepath.Join(builder, "build"), 0o755); err != nil { // #nosec G301 - a build context
+		t.Fatalf("make the builder context: %v", err)
+	}
+	copyBinary(t, requireBinary(t, "QUICBAASD_BINARY"), filepath.Join(builder, "build", "quicbaasd"))
+	copyBinary(t, requireBinary(t, "QUICBAAS_BINARY"), filepath.Join(builder, "build", "quicbaas"))
+
+	tag := "quicbaas-node-package-test:" + strconv.FormatInt(time.Now().UnixNano(), 36)
+	docker(t, imageBuildTimeout, "buildx", "build", "--load",
+		"--build-context", "builder="+builder,
+		"--file", filepath.Join("..", "..", "..", "Dockerfile"),
+		"--tag", tag, t.TempDir())
+	t.Cleanup(func() {
+		if out, err := tryDocker(dockerTimeout, "rmi", "-f", tag); err != nil {
+			t.Logf("remove image %s: %v: %s", tag, err, out)
+		}
+	})
+	return tag
+}
+
+func copyBinary(t *testing.T, from, to string) {
+	t.Helper()
+	src, err := os.Open(from) // #nosec G304 - test-controlled
+	if err != nil {
+		t.Fatalf("open %s: %v", from, err)
+	}
+	defer func() { _ = src.Close() }()
+	dst, err := os.OpenFile(to, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0o755) // #nosec G302 G304 - an executable in the test's dir
+	if err != nil {
+		t.Fatalf("create %s: %v", to, err)
+	}
+	_, err = io.Copy(dst, src)
+	if closeErr := dst.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		t.Fatalf("copy %s: %v", from, err)
+	}
+}
+
+// startImageNode starts the released image with its default command, one
+// configuration file at imageConfigPath and an empty data volume. No init
+// runs, no TPM and no seal credential reach the container.
+func startImageNode(t *testing.T) *node {
+	t.Helper()
+	image := buildReleasedImage(t)
+	n := &node{
+		container: "quicbaas-node-package-" + strconv.FormatInt(time.Now().UnixNano(), 36),
+		dir:       "/home/quicbaas",
+		dataDir:   "/data",
+		rest:      8080,
+		grpc:      9090,
+		mcp:       8888,
+		socket:    "/var/run/quicbaas/quicbaas.sock",
+	}
+	docker(t, dockerTimeout, "create", "--name", n.container, image)
+	t.Cleanup(func() {
+		if t.Failed() {
+			out, err := tryDocker(dockerTimeout, "logs", "--tail", "80", n.container)
+			t.Logf("node log tail (err=%v):\n%s", err, out)
+		}
+		// --volumes removes the anonymous data volume with the container.
+		if out, err := tryDocker(dockerTimeout, "rm", "--force", "--volumes", n.container); err != nil {
+			t.Logf("remove container %s: %v: %s", n.container, err, out)
+		}
+	})
+	n.copyIn(t, imageConfig, imageConfigPath)
+	n.startContainer(t)
+	return n
+}
+
+// copyIn writes content to path in the container, readable by the node's user.
+func (n *node) copyIn(t *testing.T, content, path string) {
+	t.Helper()
+	file := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(file, []byte(content), 0o644); err != nil { // #nosec G306 - the image's non-root user reads it
+		t.Fatalf("write %s: %v", path, err)
+	}
+	docker(t, dockerTimeout, "cp", file, n.container+":"+path)
+}
+
+// startContainer starts the node's container and watches for its exit, which
+// closes n.done as the exit of a process does.
+func (n *node) startContainer(t *testing.T) {
+	t.Helper()
+	docker(t, dockerTimeout, "start", n.container)
+	done := make(chan struct{})
+	n.done = done
+	n.waitErr = nil
+	go func() {
+		// No timeout: it ends when the container stops or is removed.
+		out, err := exec.Command("docker", "wait", n.container).CombinedOutput() // #nosec G204 - test-controlled
+		n.waitErr = fmt.Errorf("the container stopped: exit code %s (docker wait: %v)", strings.TrimSpace(string(out)), err)
+		close(done)
+	}()
+}
+
+// restartContainer stops the container and starts it again on its volume.
+func (n *node) restartContainer(t *testing.T) {
+	t.Helper()
+	docker(t, dockerTimeout, "stop", "-t", strconv.Itoa(int(stopTimeout.Seconds())), n.container)
+	<-n.done
+	n.startContainer(t)
+}
+
+// initImageBarrier unseals a first-started image node over the API. The
+// container has no TPM, so the operator's init is its one way out of the
+// sealed window.
+func (n *node) initImageBarrier(t *testing.T, operator client) {
+	t.Helper()
+	const soPINFile, userPINFile = "/tmp/so-pin", "/tmp/user-pin"
+	n.copyIn(t, testSOPin, soPINFile)
+	n.copyIn(t, testUserPin, userPINFile)
+	n.initBarrier(t, operator, soPINFile, userPINFile)
+}
+
+// TestNodePackage_ImageFirstStart: the released image, run with its default
+// command, starts a node from one configuration file at
+// /etc/quicbaas/config.yaml on an empty data volume. With no TPM it starts
+// sealed; once unsealed over the API it serves with mTLS on every transport,
+// in the same start, and refuses a caller with no client certificate.
+func TestNodePackage_ImageFirstStart(t *testing.T) {
+	requireGate(t)
+	n := startImageNode(t)
+	anonymous := client{home: "/tmp"}
+
+	if st := n.barrierStatus(t, anonymous, "grpc"); !st.Sealed || st.initialized() {
+		t.Fatalf("the image did not start sealed and uninitialised on an empty volume: %+v", st)
+	}
+	if err := n.stat(n.adminCert()); err == nil {
+		t.Fatal("a sealed node ran first boot: the admin certificate exists")
+	}
+
+	n.initImageBarrier(t, anonymous)
+	n.serveEveryTransport(t)
+
+	for _, transport := range transports {
+		t.Run("no client certificate/"+transport, func(t *testing.T) {
+			key, value := storedValue(transport)
+			out, err := n.cli(t, anonymous, transport, "data", "get", "nodepackage", key, "--output", "json")
+			if err == nil {
+				t.Errorf("data get over %s was served:\n%s", transport, out)
+			}
+			if strings.Contains(strings.ReplaceAll(out, `\"`, `"`), value) || strings.Contains(out, base64Std(value)) {
+				t.Errorf("data get over %s returned the value:\n%s", transport, out)
+			}
+		})
+	}
+}
+
+// TestNodePackage_ImageRestartKeepsState: a restarted image node comes back on
+// its volume as the same node. It is initialised and, holding no seal
+// credential, sealed; after the unseal its administrator's certificate is the
+// one first boot issued and every value written before the restart is read
+// back over the transport that wrote it.
+func TestNodePackage_ImageRestartKeepsState(t *testing.T) {
+	requireGate(t)
+	n := startImageNode(t)
+	anonymous := client{home: "/tmp"}
+
+	n.barrierStatus(t, anonymous, "grpc") // the sealed window serves
+	n.initImageBarrier(t, anonymous)
+	n.serveEveryTransport(t)
+	adminCert := docker(t, dockerTimeout, "exec", n.container, "cat", n.adminCert())
+
+	n.restartContainer(t)
+	if st := n.barrierStatus(t, anonymous, "rest"); !st.Sealed || !st.initialized() || st.Strategy != "passphrase" {
+		t.Fatalf("after a restart the barrier is %+v; want initialised and sealed under passphrase", st)
+	}
+	if out, err := n.cli(t, anonymous, "rest", "barrier", "unseal", "--passphrase", testPassphrase); err != nil {
+		t.Fatalf("barrier unseal over REST: %v\noutput:\n%s", err, out)
+	}
+
+	for _, transport := range transports {
+		t.Run("after the restart/"+transport, func(t *testing.T) {
+			n.login(t, transport)
+			n.readBack(t, transport)
+		})
+	}
+	if got := docker(t, dockerTimeout, "exec", n.container, "cat", n.adminCert()); got != adminCert {
+		t.Error("the restart issued a new administrator certificate; first boot ran again")
+	}
+}
