@@ -524,3 +524,38 @@ func TestMCPQRDBVectorClient_UnsupportedOptionRefused(t *testing.T) {
 		}
 	}
 }
+
+// TestMCPQRDBVectorClient_GetVectorOmitsUnrequestedFields pins that GetVector
+// returns the embedding only when IncludeVector is set and the metadata only
+// when IncludeMetadata is set, whatever the tool answers.
+func TestMCPQRDBVectorClient_GetVectorOmitsUnrequestedFields(t *testing.T) {
+	reply := qrdbservice.GetVectorResponse{ID: 7, Vector: []float32{1, 0.5}, Metadata: map[string]any{"k": "v"}, Version: 2, CreatedAt: 3, UpdatedAt: 4, Found: true}
+	url, _ := newQTSServer(t, []string{"qrdb_vector_get"}, func(string, map[string]interface{}) string {
+		return string(mustMarshalJSON(reply))
+	})
+	c := newQVecClient(t, url, "t")
+	for _, tc := range []struct {
+		name                           string
+		includeVector, includeMetadata bool
+		wantVector                     []float32
+		wantMetadata                   map[string]any
+	}{
+		{"neither", false, false, nil, nil},
+		{"vector only", true, false, []float32{1, 0.5}, nil},
+		{"metadata only", false, true, nil, map[string]any{"k": "v"}},
+		{"both", true, true, []float32{1, 0.5}, map[string]any{"k": "v"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := c.GetVector(context.Background(), &qrdbtransport.GetVectorRequest{
+				Namespace: "n", ID: 7, IncludeVector: tc.includeVector, IncludeMetadata: tc.includeMetadata,
+			})
+			if err != nil {
+				t.Fatalf("GetVector: %v", err)
+			}
+			want := &qrdbtransport.GetVectorResponse{ID: 7, Vector: tc.wantVector, Metadata: tc.wantMetadata, Version: 2, CreatedAt: 3, UpdatedAt: 4, Found: true}
+			if !reflect.DeepEqual(got, want) {
+				t.Errorf("response: got %+v, want %+v", got, want)
+			}
+		})
+	}
+}
