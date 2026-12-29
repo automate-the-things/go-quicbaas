@@ -1406,6 +1406,9 @@ func (s *IAMServer) UpdatePolicy(ctx context.Context, req *iampb.UpdatePolicyReq
 	if len(req.SpecYaml) > 0 && len(req.Rules) > 0 {
 		return nil, status.Error(codes.InvalidArgument, "set spec_yaml or rules, not both")
 	}
+	if req.ClearLabels && len(req.Labels) > 0 {
+		return nil, status.Error(codes.InvalidArgument, "set labels or clear_labels, not both")
+	}
 	var rules []iam.Rule
 	if len(req.Rules) > 0 {
 		var err error
@@ -1431,13 +1434,25 @@ func (s *IAMServer) UpdatePolicy(ctx context.Context, req *iampb.UpdatePolicyReq
 			return nil, convertIAMError(err)
 		}
 		policy.Spec = parsed.Spec
+		if existing.LoadError != nil {
+			// A flagged record's stored header did not decode, so the
+			// corrected document supplies it. The name, tenant and
+			// creation time stay those of the stored record.
+			policy.APIVersion = parsed.APIVersion
+			policy.Kind = parsed.Kind
+			policy.Metadata.Description = parsed.Metadata.Description
+			policy.Metadata.Labels = parsed.Metadata.Labels
+			policy.Metadata.Priority = parsed.Metadata.Priority
+		}
+		// A document that parsed strictly repairs a flagged record.
+		policy.LoadError = nil
 	}
 	if rules != nil {
 		// Structured rules replace the stored rules; the stored subjects
 		// and variables stay.
 		policy.Spec.Rules = rules
 	}
-	applyPolicyMetadata(&policy.Metadata, req.Description, req.Labels, req.Priority)
+	applyPolicyMetadata(&policy.Metadata, req)
 
 	updated, err := s.iamService.UpdatePolicy(ctx, &policy)
 	if err != nil {
@@ -1480,18 +1495,22 @@ func parsePolicyDocument(specYAML []byte) (*iam.Policy, error) {
 	return policy, nil
 }
 
-// applyPolicyMetadata overlays the request's metadata fields that are set.
-// proto3 cannot tell an unset field from a zero one, so zero values keep the
-// existing metadata.
-func applyPolicyMetadata(meta *iam.PolicyMetadata, description string, labels map[string]string, priority int32) {
-	if description != "" {
-		meta.Description = description
+// applyPolicyMetadata overlays the request's metadata fields that are
+// present. A present description or priority replaces the stored one, also
+// when empty or zero; non-empty labels replace the stored labels and
+// clear_labels removes them. The caller refuses clear_labels with labels.
+func applyPolicyMetadata(meta *iam.PolicyMetadata, req *iampb.UpdatePolicyRequest) {
+	if req.Description != nil {
+		meta.Description = req.GetDescription()
 	}
-	if len(labels) > 0 {
-		meta.Labels = labels
+	if len(req.Labels) > 0 {
+		meta.Labels = req.Labels
 	}
-	if priority != 0 {
-		meta.Priority = int(priority)
+	if req.ClearLabels {
+		meta.Labels = nil
+	}
+	if req.Priority != nil {
+		meta.Priority = int(req.GetPriority())
 	}
 }
 
@@ -1694,6 +1713,10 @@ func (s *IAMServer) CreateAdminAssignment(ctx context.Context, req *iampb.Create
 		Metadata:          req.Metadata,
 	}
 
+	if err := iam.AuthorizeAdminAssignmentTenants(ctx, "grpc.IAM.CreateAdminAssignment", opts.TenantIDs); err != nil {
+		return nil, convertIAMError(err)
+	}
+
 	assignment, err := s.iamService.CreateAdminAssignment(ctx, opts)
 	if err != nil {
 		return nil, convertIAMError(err)
@@ -1712,6 +1735,9 @@ func (s *IAMServer) GetAdminAssignment(ctx context.Context, req *iampb.GetAdminA
 
 	assignment, err := s.iamService.GetAdminAssignment(ctx, req.Id)
 	if err != nil {
+		return nil, convertIAMError(err)
+	}
+	if err := iam.AuthorizeAdminAssignment(ctx, "grpc.IAM.GetAdminAssignment", assignment); err != nil {
 		return nil, convertIAMError(err)
 	}
 
@@ -1778,6 +1804,15 @@ func (s *IAMServer) UpdateAdminAssignment(ctx context.Context, req *iampb.Update
 		Metadata:          req.Metadata,
 	}
 
+	if err := s.authorizeAdminAssignmentByID(ctx, "grpc.IAM.UpdateAdminAssignment", req.Id); err != nil {
+		return nil, err
+	}
+	if opts.TenantIDs != nil {
+		if err := iam.AuthorizeAdminAssignmentTenants(ctx, "grpc.IAM.UpdateAdminAssignment", opts.TenantIDs); err != nil {
+			return nil, convertIAMError(err)
+		}
+	}
+
 	assignment, err := s.iamService.UpdateAdminAssignment(ctx, req.Id, opts)
 	if err != nil {
 		return nil, convertIAMError(err)
@@ -1794,12 +1829,30 @@ func (s *IAMServer) DeleteAdminAssignment(ctx context.Context, req *iampb.Delete
 		return nil, status.Error(codes.InvalidArgument, "id is required")
 	}
 
+	if err := s.authorizeAdminAssignmentByID(ctx, "grpc.IAM.DeleteAdminAssignment", req.Id); err != nil {
+		return nil, err
+	}
+
 	err := s.iamService.DeleteAdminAssignment(ctx, req.Id)
 	if err != nil {
 		return nil, convertIAMError(err)
 	}
 
 	return &iampb.DeleteAdminAssignmentResponse{Success: true}, nil
+}
+
+// authorizeAdminAssignmentByID loads an admin assignment and refuses it
+// unless it lies wholly in the caller's tenant; a system caller reaches
+// every assignment (#2745).
+func (s *IAMServer) authorizeAdminAssignmentByID(ctx context.Context, op, id string) error {
+	assignment, err := s.iamService.GetAdminAssignment(ctx, id)
+	if err != nil {
+		return convertIAMError(err)
+	}
+	if err := iam.AuthorizeAdminAssignment(ctx, op, assignment); err != nil {
+		return convertIAMError(err)
+	}
+	return nil
 }
 
 // ListAdminAssignments lists admin assignments with filters.
@@ -1823,7 +1876,16 @@ func (s *IAMServer) ListAdminAssignments(ctx context.Context, req *iampb.ListAdm
 		opts.Limit = 100
 	}
 
+	opts, err = iam.ScopeAdminAssignmentList(ctx, "grpc.IAM.ListAdminAssignments", opts)
+	if err != nil {
+		return nil, convertIAMError(err)
+	}
+
 	assignments, err := s.iamService.ListAdminAssignments(ctx, opts)
+	if err != nil {
+		return nil, convertIAMError(err)
+	}
+	assignments, err = iam.FilterAdminAssignments(ctx, "grpc.IAM.ListAdminAssignments", assignments)
 	if err != nil {
 		return nil, convertIAMError(err)
 	}
@@ -1862,10 +1924,14 @@ func (s *IAMServer) CheckAdminPermission(ctx context.Context, req *iampb.CheckAd
 	if err != nil {
 		return nil, err
 	}
+	checkTenant, err := iam.ScopeAdminTenant(ctx, "grpc.IAM.CheckAdminPermission", req.TenantId)
+	if err != nil {
+		return nil, convertIAMError(err)
+	}
 	checkReq := &iam.AdminCheckRequest{
 		UserID:       userID,
 		Permission:   iam.AdminPermission(req.Permission),
-		TenantID:     req.TenantId,
+		TenantID:     checkTenant,
 		ResourceType: req.ResourceType,
 		ResourceID:   req.ResourceId,
 	}
@@ -1959,6 +2025,10 @@ func (s *IAMServer) GetActiveImpersonations(ctx context.Context, req *iampb.GetA
 		return nil, err
 	}
 	sessions, err := s.iamService.GetActiveImpersonations(ctx, adminUserID)
+	if err != nil {
+		return nil, convertIAMError(err)
+	}
+	sessions, err = iam.FilterImpersonationSessions(ctx, "grpc.IAM.GetActiveImpersonations", sessions)
 	if err != nil {
 		return nil, convertIAMError(err)
 	}
@@ -2393,7 +2463,7 @@ func convertIAMError(err error) error {
 		return status.Error(codes.Internal, errMsgServerFailure)
 	}
 	message := dErr.Error()
-	if !requestErrorCodes[dErr.Code] {
+	if !echoesErrorText(dErr.Code) {
 		message = errMsgServerFailure
 	}
 

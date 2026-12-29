@@ -308,3 +308,99 @@ func TestSDLCTransportParity_UnknownProject(t *testing.T) {
 		})
 	}
 }
+
+// TestSDLCParity_BindingHooksRoundTrip binds the hook settings through every
+// transport to the real service, reads them back, binds what it read and
+// requires them unchanged, then requires a bind without them to clear them.
+func TestSDLCParity_BindingHooksRoundTrip(t *testing.T) {
+	svc, forgeURL := sdlcParityService(t)
+	ctx := context.Background()
+
+	for name, tr := range sdlcParityTransports(t, svc) {
+		t.Run(name, func(t *testing.T) {
+			client := sdlcclient.NewClient(tr)
+			bind := func(binding sdlcclient.ProjectBinding) {
+				t.Helper()
+				_, err := client.Bind(ctx, &sdlcclient.BindRequest{
+					TenantID: parityProjectTenant, ProjectID: sdlcParityProject, Binding: binding,
+				})
+				require.NoError(t, err, "Bind")
+			}
+			read := func() *sdlcclient.ProjectBinding {
+				t.Helper()
+				binding, err := client.Binding(ctx, parityProjectTenant, sdlcParityProject)
+				require.NoError(t, err, "Binding")
+				return binding
+			}
+			defer func() {
+				assert.NoError(t, client.Unbind(ctx, parityProjectTenant, sdlcParityProject), "Unbind")
+			}()
+
+			want := sdlcclient.HookConfig{
+				Format:    []string{"make fmt", "gofmt -l ."},
+				Lint:      []string{"make vet", "make lint"},
+				BugLabels: []string{"type:defect", "bug"},
+				TestPaths: []string{"test/", "pkg/sdlc/testdata/"},
+			}
+			binding := sdlcParityBinding(forgeURL)
+			binding.Hooks = want
+			bind(binding)
+			first := read()
+			require.Equal(t, want, first.Hooks, "read back")
+			bind(*first)
+			require.Equal(t, want, read().Hooks, "after a rebind")
+
+			bind(sdlcParityBinding(forgeURL))
+			require.Equal(t, sdlcclient.HookConfig{}, read().Hooks, "after a bind without hooks")
+		})
+	}
+}
+
+// TestSDLCParity_BindingAutonomyRoundTrips binds each tier through every
+// transport to the real service, reads it back and binds what it read. An
+// unknown tier is the same typed refusal from each and leaves the stored
+// binding as it was, and a bind without a tier clears it.
+func TestSDLCParity_BindingAutonomyRoundTrips(t *testing.T) {
+	svc, forgeURL := sdlcParityService(t)
+	ctx := context.Background()
+
+	for name, tr := range sdlcParityTransports(t, svc) {
+		t.Run(name, func(t *testing.T) {
+			client := sdlcclient.NewClient(tr)
+			bind := func(binding sdlcclient.ProjectBinding) error {
+				_, err := client.Bind(ctx, &sdlcclient.BindRequest{
+					TenantID: parityProjectTenant, ProjectID: sdlcParityProject, Binding: binding,
+				})
+				return err
+			}
+			read := func() *sdlcclient.ProjectBinding {
+				t.Helper()
+				binding, err := client.Binding(ctx, parityProjectTenant, sdlcParityProject)
+				require.NoError(t, err, "Binding")
+				return binding
+			}
+			defer func() {
+				assert.NoError(t, client.Unbind(ctx, parityProjectTenant, sdlcParityProject), "Unbind")
+			}()
+
+			binding := sdlcParityBinding(forgeURL)
+			for _, tier := range []string{"review", "merge", "production"} {
+				binding.Autonomy = tier
+				require.NoError(t, bind(binding), "Bind %s", tier)
+				first := read()
+				require.Equal(t, tier, first.Autonomy, "read back")
+				require.NoError(t, bind(*first), "rebind %s", tier)
+				require.Equal(t, tier, read().Autonomy, "after a rebind")
+			}
+
+			binding.Autonomy = "deploy"
+			err := bind(binding)
+			require.Error(t, err, "an unknown tier")
+			assert.Equal(t, sdkerrors.CodeInvalidInput, sdkerrors.Code(err), "an unknown tier: %v", err)
+			require.Equal(t, "production", read().Autonomy, "after the refused bind")
+
+			require.NoError(t, bind(sdlcParityBinding(forgeURL)), "Bind without a tier")
+			require.Empty(t, read().Autonomy, "after a bind without a tier")
+		})
+	}
+}

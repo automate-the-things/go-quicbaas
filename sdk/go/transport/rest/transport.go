@@ -31,6 +31,7 @@ import (
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/query"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/internal/bodysecret"
 
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/images"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
@@ -365,6 +366,10 @@ func closeRequestBody(req *http.Request) {
 
 // Request sends a unary request and returns the response.
 func (t *Transport) Request(ctx context.Context, service, method string, req interface{}) (interface{}, error) {
+	if requestCarriesBodySecret(service, method) {
+		ctx = bodysecret.With(ctx)
+	}
+
 	// Route Auth requests through the Auth handler
 	if isAuthService(service) {
 		return t.authHandler.handleRequest(ctx, service, method, req)
@@ -540,6 +545,12 @@ func (t *Transport) Request(ctx context.Context, service, method string, req int
 		return t.handleObjectStorageAdminRequest(ctx, method, req)
 	}
 
+	// The cache client's methods go to the /api/v1/cache routes with typed
+	// replies; other Cache method names keep the generic mapping.
+	if handler, ok := cacheMethods[method]; ok && isCacheService(service) {
+		return handler(t, ctx, req)
+	}
+
 	if err := refuseQueryPaging(service, method, req); err != nil {
 		return nil, err
 	}
@@ -650,6 +661,7 @@ func (t *Transport) doRequest(ctx context.Context, service, method string, reqBo
 	// Execute request
 	resp, err := t.client.Do(httpReq)
 	if err != nil {
+		err = bodysecret.SanitizeError(httpReq.Context(), err)
 		return nil, t.convertHTTPError(err, "rest.doRequest")
 	}
 	defer resp.Body.Close()
@@ -782,6 +794,7 @@ func (t *Transport) doRawRequestAnyStatus(ctx context.Context, httpMethod, endpo
 
 	resp, err := t.client.Do(httpReq)
 	if err != nil {
+		err = bodysecret.SanitizeError(httpReq.Context(), err)
 		return nil, t.convertHTTPError(err, "rest.doRawRequest")
 	}
 	defer resp.Body.Close()

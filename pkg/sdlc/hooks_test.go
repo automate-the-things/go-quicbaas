@@ -554,6 +554,116 @@ func reviewedForMerge(t *testing.T, rig *hooksRig) *orchestration.JobContext {
 	return job
 }
 
+// TestHooks_Complete_TierBelowMergeLeavesThePullRequestOpen: under review the
+// approved pull request is where the pipeline stops. Nothing is merged, the
+// issue stays open and in review, and the delivery records what is true.
+func TestHooks_Complete_TierBelowMergeLeavesThePullRequestOpen(t *testing.T) {
+	rig := newHooksRig(t)
+	ctx := context.Background()
+	if err := rig.rebind(ctx, func(b *ProjectBinding) { b.Autonomy = AutonomyReview }); err != nil {
+		t.Fatal(err)
+	}
+	job := reviewedForMerge(t, rig)
+
+	// The head gate holds under every tier: a head nobody reviewed is not a
+	// reviewed pull request.
+	rig.forge.prs[100].HeadSHA = "moved"
+	if err := rig.hooks.Complete(ctx, job); !errors.Is(err, ErrHeadMoved) {
+		t.Fatalf("Complete on a moved head: %v, want ErrHeadMoved", err)
+	}
+	rig.forge.prs[100].HeadSHA = testPublishedHead
+
+	// Twice, because a resumed job runs Complete again.
+	for range 2 {
+		if err := rig.hooks.Complete(ctx, job); err != nil {
+			t.Fatalf("Complete: %v", err)
+		}
+	}
+	if len(rig.forge.merges) != 0 {
+		t.Fatalf("merges = %+v, want none", rig.forge.merges)
+	}
+	if pr := rig.forge.prs[100]; pr.Merged || pr.State != "open" {
+		t.Fatalf("pull request = %+v, want it open", pr)
+	}
+	if len(rig.forge.closed) != 0 || len(issueClosedComments(rig.forge, 25)) != 0 {
+		t.Fatalf("closed = %v, want the issue left open", rig.forge.closed)
+	}
+	delivery, err := rig.store.GetDelivery(ctx, testTenant, testTask)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if delivery.PullRequest.State != PullRequestOpen {
+		t.Fatalf("recorded state = %s, want open", delivery.PullRequest.State)
+	}
+	if labels := rig.forge.issueLabels(25); strings.Join(labels, ",") != "bug,factory:in-review" {
+		t.Fatalf("labels = %v, want the issue in review", labels)
+	}
+
+	// A person merges it; the next Complete records that as it does today.
+	rig.forge.prs[100].Merged = true
+	rig.forge.prs[100].State = "closed"
+	if err := rig.hooks.Complete(ctx, job); err != nil {
+		t.Fatalf("Complete after a person merged: %v", err)
+	}
+	if labels := rig.forge.issueLabels(25); len(rig.forge.merges) != 0 || strings.Join(labels, ",") != "bug,factory:merged" {
+		t.Fatalf("merges = %v labels = %v, want the person's merge recorded", rig.forge.merges, labels)
+	}
+}
+
+// TestHooks_Complete_EmptyTierMergesAsToday: an untiered binding, and the two
+// tiers that merge, issue the same merge.
+func TestHooks_Complete_EmptyTierMergesAsToday(t *testing.T) {
+	merge := func(tier AutonomyTier) []mergeCall {
+		rig := newHooksRig(t)
+		if err := rig.rebind(context.Background(), func(b *ProjectBinding) { b.Autonomy = tier }); err != nil {
+			t.Fatal(err)
+		}
+		job := reviewedForMerge(t, rig)
+		if err := rig.hooks.Complete(context.Background(), job); err != nil {
+			t.Fatalf("Complete under %q: %v", tier, err)
+		}
+		if labels := rig.forge.issueLabels(25); strings.Join(labels, ",") != "bug,factory:merged" {
+			t.Fatalf("labels under %q = %v", tier, labels)
+		}
+		return rig.forge.merges
+	}
+	untiered := merge("")
+	if len(untiered) != 1 || untiered[0].head != testPublishedHead {
+		t.Fatalf("merges = %+v, want one bound to the reviewed head", untiered)
+	}
+	for _, tier := range []AutonomyTier{AutonomyMerge, AutonomyProduction} {
+		if got := merge(tier); !reflect.DeepEqual(got, untiered) {
+			t.Errorf("merges under %q = %+v, want the untiered %+v", tier, got, untiered)
+		}
+	}
+}
+
+// TestHooks_Prepare_TierWithdrawsTheDirectPushCarveOut: trunk-based lands a
+// docs change without a pull request. A tier that stops at the reviewed pull
+// request, or waits on the merged commit, has no such exemption.
+func TestHooks_Prepare_TierWithdrawsTheDirectPushCarveOut(t *testing.T) {
+	for tier, want := range map[AutonomyTier]bool{
+		"": false, AutonomyMerge: false, AutonomyReview: true, AutonomyProduction: true,
+	} {
+		rig := newHooksRig(t)
+		ctx := context.Background()
+		if err := rig.rebind(ctx, func(b *ProjectBinding) { b.Strategy, b.Autonomy = TrunkBasedName, tier }); err != nil {
+			t.Fatal(err)
+		}
+		rig.forge.putIssue(25, "Fix the thing", "task:ready", "docs")
+		if _, err := rig.hooks.Prepare(ctx, testJob(1)); err != nil {
+			t.Fatal(err)
+		}
+		delivery, err := rig.store.GetDelivery(ctx, testTenant, testTask)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if delivery.RequiresPullRequest != want {
+			t.Errorf("tier %q: RequiresPullRequest = %v, want %v", tier, delivery.RequiresPullRequest, want)
+		}
+	}
+}
+
 // issueClosedComments returns the confirm-closed comments on number's thread.
 func issueClosedComments(f *fakeForge, number int) []string {
 	f.mu.Lock()

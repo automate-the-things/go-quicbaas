@@ -579,6 +579,10 @@ func rawRouteSpecs() []RouteSpec {
 		{Method: "POST", Pattern: "/api/v1/services/{name}/stop", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleServicesStop }},
 		{Method: "POST", Pattern: "/api/v1/services/{name}/resume", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleServicesResume }},
 		{Method: "POST", Pattern: "/api/v1/services/{name}/restart", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleServicesRestart }},
+		{Method: "POST", Pattern: "/api/v1/services/jobs", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleServicesDeployJob }},
+		{Method: "DELETE", Pattern: "/api/v1/services/jobs/{name}", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleServicesUndeployJob }},
+		{Method: "GET", Pattern: "/api/v1/services/jobs/{name}", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleServicesGetJob }},
+		{Method: "GET", Pattern: "/api/v1/services/jobs", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleServicesListJobs }},
 		{Method: "GET", Pattern: "/api/v1/scheduler/jobs", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleListSchedulerJobs }},
 		{Method: "POST", Pattern: "/api/v1/scheduler/jobs", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleCreateSchedulerJob }},
 		{Method: "DELETE", Pattern: "/api/v1/scheduler/jobs/{id}", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleDeleteSchedulerJob }},
@@ -940,9 +944,9 @@ func stateBackendRouteSpecs() []RouteSpec {
 	return []RouteSpec{
 		{Method: http.MethodDelete, Pattern: pattern, Group: GroupAPIUpload, Handler: state},
 		{Method: http.MethodGet, Pattern: pattern, Group: GroupAPIUpload, Handler: state},
-		{Method: MethodLock, Pattern: pattern, Group: GroupAPIUpload, Handler: state},
+		{Method: methodLock, Pattern: pattern, Group: GroupAPIUpload, Handler: state},
 		{Method: http.MethodPost, Pattern: pattern, Group: GroupAPIUpload, Handler: state},
-		{Method: MethodUnlock, Pattern: pattern, Group: GroupAPIUpload, Handler: state},
+		{Method: methodUnlock, Pattern: pattern, Group: GroupAPIUpload, Handler: state},
 	}
 }
 

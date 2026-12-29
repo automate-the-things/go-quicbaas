@@ -39,8 +39,10 @@ service IdentityProvider {
   // federation provider.
   rpc OnboardTenant(OnboardTenantRequest) returns (OnboardTenantResponse);
 
-  // OffboardTenant removes the tenant's application and groups at the
-  // provider.
+  // OffboardTenant removes the tenant's application and the groups created
+  // for it at the provider. A group marked existed, or one another
+  // application uses, is kept. A client ID that names no application is
+  // refused; a call that failed part way can be sent again.
   rpc OffboardTenant(OffboardTenantRequest) returns (OffboardTenantResponse);
 
   // Health reports whether the provider can serve the tenant's organisation.
@@ -145,6 +147,10 @@ message OnboardTenantRequest {
 message ProvisionedGroup {
   string name = 1;
   string id = 2;
+  // existed is set on a group the provider found instead of creating it for
+  // this tenant, or cannot tell which. It may hold members and serve uses
+  // the tenant does not own, so OffboardTenant never deletes it.
+  bool existed = 3;
 }
 
 message OnboardTenantResponse {
@@ -160,7 +166,7 @@ message OffboardTenantRequest {
   string org = 2;
   // client_id names the application onboarding created.
   string client_id = 3;
-  // groups are the groups onboarding created.
+  // groups are the groups onboarding returned, with existed as returned.
   repeated ProvisionedGroup groups = 4;
   ProviderCredential credential = 5;
 }

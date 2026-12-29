@@ -99,7 +99,13 @@ func newTestCA(t *testing.T, serverName string) testCA {
 // returns its address.
 func startTLSServer(t *testing.T, cert tls.Certificate) string {
 	t.Helper()
-	l, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12})
+	return startTLSServerConfig(t, &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS13})
+}
+
+// startTLSServerConfig is startTLSServer with the server's whole TLS config.
+func startTLSServerConfig(t *testing.T, cfg *tls.Config) string {
+	t.Helper()
+	l, err := tls.Listen("tcp", "127.0.0.1:0", cfg)
 	if err != nil {
 		t.Fatalf("tls listen: %v", err)
 	}
@@ -405,6 +411,20 @@ func TestRunPreflight_ControlPlaneWrongCA(t *testing.T) {
 	unreachable := assertOnlyFailure[*ControlPlaneUnreachableError](t, f.run(t), CheckControlPlane)
 	if unreachable.Stage != "tls" {
 		t.Fatalf("stage = %q, want tls", unreachable.Stage)
+	}
+}
+
+// TestRunPreflight_ControlPlaneTLS12: a control plane that stops at TLS 1.2
+// fails the check, though its certificate is the deploy CA's.
+func TestRunPreflight_ControlPlaneTLS12(t *testing.T) {
+	f := newPreflightFixture(t)
+	f.srv.setForward(preflightCPAddr, startTLSServerConfig(t, &tls.Config{
+		Certificates: []tls.Certificate{f.ca.server},
+		MaxVersion:   tls.VersionTLS12,
+	}))
+	unreachable := assertOnlyFailure[*ControlPlaneUnreachableError](t, f.run(t), CheckControlPlane)
+	if unreachable.Stage != "tls" || !strings.Contains(unreachable.Cause.Error(), "protocol version") {
+		t.Fatalf("want a protocol version failure at the tls stage, got %+v", unreachable)
 	}
 }
 
