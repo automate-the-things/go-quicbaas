@@ -343,11 +343,12 @@ func TestNodePackage_ImageAnswersTheProbeWhileSealed(t *testing.T) {
 	chain := docker(t, dockerTimeout, "exec", n.container, "cat", n.caPath())
 	for _, probe := range probes {
 		command, caFile := manifestProbe(t, probe)
+		// Readable by all: the image runs as a non-root user.
 		mount := filepath.Join(t.TempDir(), "mount")
-		if err := os.Mkdir(mount, 0o755); err != nil { // #nosec G301 - the image's non-root user reads it
+		if err := os.Mkdir(mount, 0o755); err != nil {
 			t.Fatalf("make the CA directory: %v", err)
 		}
-		if err := os.WriteFile(filepath.Join(mount, filepath.Base(caFile)), []byte(chain+"\n"), 0o644); err != nil { // #nosec G306 - a public certificate
+		if err := os.WriteFile(filepath.Join(mount, filepath.Base(caFile)), []byte(chain+"\n"), 0o644); err != nil {
 			t.Fatalf("write the CA: %v", err)
 		}
 		if err := n.stat(filepath.Dir(caFile)); err != nil {
