@@ -242,26 +242,31 @@ func (p *tenantProvisioner) refuseIfOwnerActivated(ctx context.Context, tenantID
 // is enrolled as a login factor: when an owner other than the admin this call
 // created is active, or the lookup fails, it rolls the created admin back
 // (dropping its role binding and login factor, and with them the
-// certificate's use) and refuses as refuseOwnedTenant does, so no certificate
-// reaches the response.
+// certificate's use), so no certificate reaches the response. An active owner
+// is refused as refuseOwnedTenant does; a failed lookup is reported as itself,
+// so the caller can retry it. A rollback that fails too is reported with
+// either.
 func (p *tenantProvisioner) refuseIfOwnerActivatedCert(ctx context.Context, tenantID string, adminUserID uint64) error {
 	owned, err := p.identity.HasActiveOwnerOtherThan(ctx, tenantID, adminUserID)
 	if err == nil && !owned {
 		return nil
 	}
-	caller, _ := tenantctx.FromContext(ctx, tenantProvisionOp)
-	refusal := &dberrors.QBError{
-		Code: dberrors.ErrForbidden,
-		Op:   tenantProvisionOp,
-		Err:  &tenantctx.CrossTenantError{Operation: tenantProvisionOp, CallerTenant: caller, TargetTenant: tenantID},
+	cause := err
+	if cause == nil {
+		caller, _ := tenantctx.FromContext(ctx, tenantProvisionOp)
+		cause = &dberrors.QBError{
+			Code: dberrors.ErrForbidden,
+			Op:   tenantProvisionOp,
+			Err:  &tenantctx.CrossTenantError{Operation: tenantProvisionOp, CallerTenant: caller, TargetTenant: tenantID},
+		}
 	}
 	if rollbackErr := p.rollback(ctx, tenantID, adminUserID); rollbackErr != nil {
-		return errors.Join(refusal, rollbackErr)
+		return &TenantProvisionRollbackError{TenantID: tenantID, AdminUserID: adminUserID, Cause: cause, RollbackErr: rollbackErr}
 	}
 	if err != nil {
-		return errors.Join(refusal, err)
+		return &TenantProvisionError{TenantID: tenantID, Cause: err}
 	}
-	return refusal
+	return cause
 }
 
 // enrollAdminCert enrolls the certificate qrdb issued for the tenant admin as

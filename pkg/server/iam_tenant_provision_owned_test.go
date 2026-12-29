@@ -200,6 +200,91 @@ func TestTenantProvisioner_CertModeRefusesWhenAnOwnerActivatesDuringEnrollment(t
 }
 
 // irrevocableFactors fails every factor removal.
+// unlistableUserStorage fails every user listing while err is set.
+type unlistableUserStorage struct {
+	iam.UserStorage
+	err error
+}
+
+func (s *unlistableUserStorage) ListUsers(ctx context.Context, tenantID string, opts iam.ListOptions) ([]*iam.User, error) {
+	if s.err != nil {
+		return nil, s.err
+	}
+	return s.UserStorage.ListUsers(ctx, tenantID, opts)
+}
+
+// An ownership recheck that cannot be answered hands out no certificate and
+// deletes the administrator, but it is reported as the failed lookup it is,
+// never as the refusal of an owned tenant: a retry may succeed.
+func TestTenantProvisioner_CertModeRecheckFailureIsNotAnOwner(t *testing.T) {
+	cause := errors.New("user directory unavailable")
+	provision := func(t *testing.T, f *provisionFixture, users *unlistableUserStorage) (*service.IAMProvisionTenantResponse, uint64, error) {
+		t.Helper()
+		ctx := context.Background()
+		var created uint64
+		enroller, err := iam.NewCertLoginFactorEnroller(&ownerActivatingFactors{
+			UserAuthFactorServicer: f.factors,
+			activate: func() {
+				admin, err := f.c.identityStore.GetUserByUsername(ctx, provisionTenantID, "admin")
+				require.NoError(t, err)
+				created = admin.ID
+				users.err = cause
+			},
+		})
+		require.NoError(t, err)
+		f.p.certLoginFactors = enroller
+		resp, err := f.p.Provision(ctx, &service.IAMProvisionTenantRequest{
+			IsolationType: qrdbsdk.TenantIsolationPrefix,
+			TenantID:      provisionTenantID,
+			AdminCSRPEM:   string(makeCSRPEM(t, "admin")),
+		})
+		require.NotZero(t, created, "the lookup fails only after the enrollment")
+		return resp, created, err
+	}
+
+	t.Run("the administrator is rolled back", func(t *testing.T) {
+		storage := iam.NewMemoryStorage()
+		users := &unlistableUserStorage{UserStorage: storage}
+		f := newProvisionFixtureOver(t, storage, users)
+		enroller := f.p.certLoginFactors
+
+		resp, created, err := provision(t, f, users)
+		assert.Nil(t, resp, "no certificate is handed out")
+		require.ErrorIs(t, err, cause)
+		var provisionErr *TenantProvisionError
+		require.ErrorAs(t, err, &provisionErr)
+		var cross *tenantctx.CrossTenantError
+		assert.False(t, errors.As(err, &cross), "a failed lookup is not an owner: %v", err)
+
+		_, err = f.c.identityStore.GetUser(context.Background(), provisionTenantID, created)
+		require.Error(t, err, "the admin this call created is deleted")
+		left, err := f.factors.List(context.Background(), created)
+		require.NoError(t, err)
+		require.Len(t, left, 1)
+		assert.False(t, left[0].IsActive(), "its login factor is revoked")
+
+		users.err = nil
+		f.p.certLoginFactors = enroller
+		retried, _ := provisionCertTenant(t, f, provisionTenantID)
+		assert.NotEmpty(t, retried.AdminCertPEM, "a retry provisions the tenant")
+	})
+
+	t.Run("a failed rollback is reported with the lookup failure", func(t *testing.T) {
+		storage := iam.NewMemoryStorage()
+		users := &unlistableUserStorage{UserStorage: undeletableUserStorage{storage}}
+		f := newProvisionFixtureOver(t, storage, users)
+
+		resp, created, err := provision(t, f, users)
+		assert.Nil(t, resp)
+		var rollbackErr *TenantProvisionRollbackError
+		require.ErrorAs(t, err, &rollbackErr)
+		assert.Equal(t, created, rollbackErr.AdminUserID)
+		require.ErrorIs(t, err, cause)
+		require.ErrorIs(t, err, errUserDelete)
+		assert.True(t, iam.IsReplayUnsafe(err), "the administrator is left behind")
+	})
+}
+
 type irrevocableFactors struct {
 	qrdbsdk.UserAuthFactorServicer
 	err error
