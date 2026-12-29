@@ -132,6 +132,145 @@ func TestTenantProvisioner_CertModeRefusesWhenAnOwnerActivatesMidProvision(t *te
 	assert.Equal(t, iam.LifecycleActive, owner.Lifecycle, "the activated owner is untouched")
 }
 
+// ownerActivatingFactors activates the tenant's pending owner while the
+// certificate of another administrator is enrolled.
+type ownerActivatingFactors struct {
+	qrdbsdk.UserAuthFactorServicer
+	activate func()
+}
+
+func (s *ownerActivatingFactors) Add(ctx context.Context, userID uint64, factor *qrdbsdk.AuthFactor) error {
+	if err := s.UserAuthFactorServicer.Add(ctx, userID, factor); err != nil {
+		return err
+	}
+	s.activate()
+	return nil
+}
+
+// An owner that activates while the new administrator's certificate is being
+// enrolled is seen as well: the call is refused, and the administrator it
+// created is deleted with the login factor.
+func TestTenantProvisioner_CertModeRefusesWhenAnOwnerActivatesDuringEnrollment(t *testing.T) {
+	f := newProvisionFixture(t)
+	ctx := context.Background()
+
+	pending, err := f.p.Provision(ctx, inviteRequest())
+	require.NoError(t, err)
+	require.True(t, pending.AdminPending, "the seeded owner starts pending")
+
+	var enrolled []uint64
+	f.p.certLoginFactors, err = iam.NewCertLoginFactorEnroller(&ownerActivatingFactors{
+		UserAuthFactorServicer: f.factors,
+		activate: func() {
+			second, err := f.c.identityStore.GetUserByUsername(ctx, provisionTenantID, "second")
+			require.NoError(t, err)
+			enrolled = append(enrolled, second.ID)
+			owner, err := f.c.identityStore.GetUser(ctx, provisionTenantID, pending.AdminUserID)
+			require.NoError(t, err)
+			owner.Lifecycle = iam.LifecycleActive
+			require.NoError(t, f.storage.UpdateUser(ctx, owner))
+		},
+	})
+	require.NoError(t, err)
+
+	resp, err := f.p.Provision(ctx, &service.IAMProvisionTenantRequest{
+		IsolationType: qrdbsdk.TenantIsolationPrefix,
+		TenantID:      provisionTenantID,
+		AdminUsername: "second",
+		AdminCSRPEM:   string(makeCSRPEM(t, "second")),
+	})
+	require.Len(t, enrolled, 1, "the owner activated during the enrollment")
+	assert.Nil(t, resp, "a refused provision returns no admin or certificate")
+	var qe *dberrors.QBError
+	require.ErrorAs(t, err, &qe)
+	assert.Equal(t, dberrors.ErrForbidden, qe.Code)
+	var cross *tenantctx.CrossTenantError
+	require.ErrorAs(t, err, &cross)
+	assert.Equal(t, provisionTenantID, cross.TargetTenant)
+
+	_, err = f.c.identityStore.GetUser(ctx, provisionTenantID, enrolled[0])
+	require.Error(t, err, "the admin this call created is deleted")
+	left, err := f.factors.List(ctx, enrolled[0])
+	require.NoError(t, err)
+	require.Len(t, left, 1, "the certificate was enrolled before the refusal")
+	assert.False(t, left[0].IsActive(), "the deleted admin's login factor is revoked")
+	owner, err := f.c.identityStore.GetUser(ctx, provisionTenantID, pending.AdminUserID)
+	require.NoError(t, err)
+	assert.Equal(t, iam.LifecycleActive, owner.Lifecycle, "the activated owner is untouched")
+}
+
+// irrevocableFactors fails every factor removal.
+type irrevocableFactors struct {
+	qrdbsdk.UserAuthFactorServicer
+	err error
+}
+
+func (s *irrevocableFactors) Remove(context.Context, string, bool) error { return s.err }
+
+// A login factor that cannot be revoked is reported, and the administrator is
+// deleted all the same.
+func TestTenantProvisioner_RollbackReportsAFactorItCannotRevoke(t *testing.T) {
+	f := newProvisionFixture(t)
+	ctx := context.Background()
+	resp, _ := provisionCertTenant(t, f, provisionTenantID)
+	cause := errors.New("factor store unavailable")
+	f.p.factors = func() qrdbsdk.UserAuthFactorServicer {
+		return &irrevocableFactors{UserAuthFactorServicer: f.factors, err: cause}
+	}
+
+	err := f.p.rollback(ctx, provisionTenantID, resp.AdminUserID)
+	require.ErrorIs(t, err, cause)
+	var removeErr *iam.CertLoginFactorRemoveError
+	require.ErrorAs(t, err, &removeErr)
+	assert.NotEmpty(t, removeErr.FactorID)
+	_, err = f.c.identityStore.GetUser(ctx, provisionTenantID, resp.AdminUserID)
+	require.Error(t, err, "the admin is deleted")
+}
+
+// An active owner who holds the administrator role only through a role
+// binding owns the tenant: provisioning it again is refused in either mode.
+func TestTenantProvisioner_BindingOnlyOwnerIsRefused(t *testing.T) {
+	for name, request := range map[string]func(t *testing.T) *service.IAMProvisionTenantRequest{
+		"certificate mode": func(t *testing.T) *service.IAMProvisionTenantRequest {
+			return &service.IAMProvisionTenantRequest{
+				IsolationType: qrdbsdk.TenantIsolationPrefix,
+				TenantID:      provisionTenantID,
+				AdminUsername: "intruder",
+				AdminCSRPEM:   string(makeCSRPEM(t, "intruder")),
+			}
+		},
+		"invite mode": func(*testing.T) *service.IAMProvisionTenantRequest {
+			req := inviteRequest()
+			req.AdminUsername = "intruder"
+			return req
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newProvisionFixture(t)
+			ctx := context.Background()
+			pending, err := f.p.Provision(ctx, inviteRequest())
+			require.NoError(t, err)
+			owner, err := f.c.identityStore.CreateUser(ctx, provisionTenantID, iam.CreateUserOptions{
+				Email: "bound@acme.test", Username: "bound", Lifecycle: iam.LifecycleActive,
+			})
+			require.NoError(t, err)
+			bound, err := f.c.identityStore.UpdateUser(ctx, provisionTenantID, owner.ID, iam.UpdateUserOptions{
+				RoleBindings: &[]qrdbsdk.RoleBinding{{RoleID: pending.AdminRoleID, TenantID: provisionTenantID}},
+			})
+			require.NoError(t, err)
+			require.NotContains(t, bound.Roles, pending.AdminRoleID, "the owner holds the role by its binding only")
+
+			resp, err := f.p.Provision(ctx, request(t))
+			assert.Nil(t, resp)
+			var qe *dberrors.QBError
+			require.ErrorAs(t, err, &qe)
+			assert.Equal(t, dberrors.ErrForbidden, qe.Code)
+			_, err = f.c.identityStore.GetUserByUsername(ctx, provisionTenantID, "intruder")
+			require.Error(t, err, "no administrator is created")
+		})
+	}
+}
+
 // A tenant whose ownership cannot be established is treated as owned: the
 // provisioner refuses before any write.
 func TestTenantProvisioner_UnknownOwnershipIsRefused(t *testing.T) {

@@ -151,16 +151,19 @@ func (p *tenantProvisioner) Provision(ctx context.Context, req *service.IAMProvi
 		Timestamp:           time.Now(),
 	}
 	if mode != service.IAMTenantAdminEnrollInvite {
+		if err := p.finishCertEnrollment(ctx, res.AdminCertPEM, resp); err != nil {
+			return nil, err
+		}
 		// An owner that activated after refuseOwnedTenant must not see the
-		// system issue a second administrator certificate, so the check runs
-		// again and leaves out the administrator just created.
+		// system issue a second administrator certificate. The check runs
+		// once the certificate can log in, so no owner that activated during
+		// the enrollment is missed, and leaves out the administrator just
+		// created. On refusal that administrator is deleted and its factor
+		// revoked.
 		if len(res.AdminCertPEM) > 0 {
 			if err := p.refuseIfOwnerActivatedCert(ctx, res.TenantID, res.AdminUserID); err != nil {
 				return nil, err
 			}
-		}
-		if err := p.finishCertEnrollment(ctx, res.AdminCertPEM, resp); err != nil {
-			return nil, err
 		}
 		return resp, nil
 	}
@@ -181,12 +184,6 @@ func (p *tenantProvisioner) Provision(ctx context.Context, req *service.IAMProvi
 	return resp, nil
 }
 
-// refuseIfOwnerActivated rechecks the tenant's ownership after the invite was
-// minted. The ownership check before provisioning cannot be atomic with the
-// write, so an owner that activated in between refuses the call and the token
-// is spent before anything is returned: the system tenant may only invite a
-// tenant's first owner. The pending admin and the tenant stay, since a pending
-// user is not an owner.
 // refuseOwnedTenant refuses provisioning of a tenant that already has an
 // active owner, in either enrollment mode and before the bootstrap reads or
 // writes anything. It runs in the provisioner every transport shares, so a
@@ -218,6 +215,12 @@ func (p *tenantProvisioner) tenantHasOwner(ctx context.Context, tenantID string)
 	return err != nil || owned
 }
 
+// refuseIfOwnerActivated rechecks the tenant's ownership after the invite was
+// minted. The ownership check before provisioning cannot be atomic with the
+// write, so an owner that activated in between refuses the call and the token
+// is spent before anything is returned: the system tenant may only invite a
+// tenant's first owner. The pending admin and the tenant stay, since a pending
+// user is not an owner.
 func (p *tenantProvisioner) refuseIfOwnerActivated(ctx context.Context, tenantID, token string) error {
 	owned, err := p.identity.HasActiveOwner(ctx, tenantID)
 	if err == nil && !owned {
@@ -235,11 +238,12 @@ func (p *tenantProvisioner) refuseIfOwnerActivated(ctx context.Context, tenantID
 	return cause
 }
 
-// refuseIfOwnerActivatedCert is the cert-mode recheck after the tenant is
-// written: when an owner other than the admin this call created is active,
-// or the lookup fails, it rolls the created admin back (dropping its role
-// binding, and with it the certificate's use) and refuses as
-// refuseOwnedTenant does, so no certificate reaches the response.
+// refuseIfOwnerActivatedCert is the cert-mode recheck after the certificate
+// is enrolled as a login factor: when an owner other than the admin this call
+// created is active, or the lookup fails, it rolls the created admin back
+// (dropping its role binding and login factor, and with them the
+// certificate's use) and refuses as refuseOwnedTenant does, so no certificate
+// reaches the response.
 func (p *tenantProvisioner) refuseIfOwnerActivatedCert(ctx context.Context, tenantID string, adminUserID uint64) error {
 	owned, err := p.identity.HasActiveOwnerOtherThan(ctx, tenantID, adminUserID)
 	if err == nil && !owned {
@@ -298,8 +302,9 @@ func (p *tenantProvisioner) finishCertEnrollment(ctx context.Context, certPEM []
 }
 
 // rollback deletes the admin a failed cert-mode call created, keyed by the id
-// the call's own create returned; its certificate binding and any factor go
-// with it. The tenant is never deleted. qrdb retires a deleted tenant id for
+// the call's own create returned; its certificate binding goes with it, and
+// its login factors, which the user record does not hold, are revoked first. A
+// failed revocation is reported, but does not keep the admin. The tenant is never deleted. qrdb retires a deleted tenant id for
 // good, so deleting it would refuse every retry, and the tenant may already
 // hold what a concurrent provision of the same id put there.
 //
@@ -309,7 +314,32 @@ func (p *tenantProvisioner) finishCertEnrollment(ctx context.Context, certPEM []
 func (p *tenantProvisioner) rollback(ctx context.Context, tenantID string, adminUserID uint64) error {
 	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), provisionRollbackTimeout)
 	defer cancel()
-	return p.identity.DeleteUser(cleanupCtx, tenantID, adminUserID)
+	revokeErr := p.revokeLoginFactors(cleanupCtx, tenantID, adminUserID)
+	return errors.Join(revokeErr, p.identity.DeleteUser(cleanupCtx, tenantID, adminUserID))
+}
+
+// revokeLoginFactors revokes every active login factor of the admin, its last
+// one included, so the certificate enrolled for it no longer resolves.
+func (p *tenantProvisioner) revokeLoginFactors(ctx context.Context, tenantID string, adminUserID uint64) error {
+	servicer := p.factors()
+	if servicer == nil {
+		return provisionSeamUnavailable("auth-factor servicer")
+	}
+	ctx = qrdbsdk.ContextWithTenant(ctx, tenantID)
+	factors, err := servicer.List(ctx, adminUserID)
+	if err != nil {
+		return &iam.CertLoginFactorRemoveError{Cause: err}
+	}
+	var errs []error
+	for _, factor := range factors {
+		if factor == nil || !factor.IsActive() {
+			continue
+		}
+		if err := servicer.Remove(ctx, factor.ID, true); err != nil {
+			errs = append(errs, &iam.CertLoginFactorRemoveError{FactorID: factor.ID, Cause: err})
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // confirmExistingAdmin fills in the admin a re-run found in place, which qrdb
