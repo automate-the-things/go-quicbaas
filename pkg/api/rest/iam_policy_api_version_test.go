@@ -28,21 +28,33 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 )
 
-const retiredPolicyAPIVersion = "iam.quicbaas.io/v1"
+// retiredPolicyAPIVersions are the names no submitted document may carry any
+// more.
+var retiredPolicyAPIVersions = []string{"iam.quicbaas.io/v1", "abac.quicbaas.io/v1"}
 
-// TestPolicyAPIVersionRefusal submits a document under the retired
-// apiVersion in every form the REST policy routes read, and finds a 400
-// naming the apiVersion it needs and an unchanged store.
-func TestPolicyAPIVersionRefusal(t *testing.T) {
+// policyAPIVersionCase submits a document in one form a REST policy route
+// reads.
+type policyAPIVersionCase struct {
+	name   string
+	body   interface{}
+	stored bool // the policy exists before the request
+	writes bool // an accepted request stores the policy
+	handle func(*IAMHandler) http.HandlerFunc
+}
+
+// policyAPIVersionCases returns every form the REST policy routes read, each
+// with a document under apiVersion.
+func policyAPIVersionCases(apiVersion string) []policyAPIVersionCase {
 	document := validPolicyDoc("p1")
-	document.APIVersion = retiredPolicyAPIVersion
-	document.Metadata.Description = "must not land"
+	document.APIVersion = apiVersion
+	document.Metadata.Description = "submitted"
 	sdkBody := map[string]interface{}{
 		"name": "p1",
-		"spec_yaml": []byte("apiVersion: " + retiredPolicyAPIVersion + `
+		"spec_yaml": []byte("apiVersion: " + apiVersion + `
 kind: Policy
 metadata:
   name: p1
+  description: submitted
 spec:
   rules:
     - name: r1
@@ -55,46 +67,71 @@ spec:
 		"policy":        document,
 		"check_request": map[string]interface{}{"action": "read", "resource": "/test/x"},
 	}
-
-	tests := []struct {
-		name   string
-		body   interface{}
-		stored bool
-		handle func(*IAMHandler) http.HandlerFunc
-	}{
-		{"create document", document, false, func(h *IAMHandler) http.HandlerFunc { return h.CreatePolicy }},
-		{"create spec_yaml", sdkBody, false, func(h *IAMHandler) http.HandlerFunc { return h.CreatePolicy }},
-		{"update document", document, true, func(h *IAMHandler) http.HandlerFunc { return h.UpdatePolicy }},
-		{"update spec_yaml", sdkBody, true, func(h *IAMHandler) http.HandlerFunc { return h.UpdatePolicy }},
-		{"simulate document", simulation, false, func(h *IAMHandler) http.HandlerFunc { return h.SimulatePolicy }},
+	return []policyAPIVersionCase{
+		{"create document", document, false, true, func(h *IAMHandler) http.HandlerFunc { return h.CreatePolicy }},
+		{"create spec_yaml", sdkBody, false, true, func(h *IAMHandler) http.HandlerFunc { return h.CreatePolicy }},
+		{"update document", document, true, true, func(h *IAMHandler) http.HandlerFunc { return h.UpdatePolicy }},
+		{"update spec_yaml", sdkBody, true, true, func(h *IAMHandler) http.HandlerFunc { return h.UpdatePolicy }},
+		{"simulate document", simulation, false, false, func(h *IAMHandler) http.HandlerFunc { return h.SimulatePolicy }},
 	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			engine := iam.NewPolicyEngine(iam.PolicyEngineOptions{
-				Storage:   iam.NewMemoryStorage(),
-				Simulator: testPolicySimulator{},
+}
+
+// run sends the request and returns the response and the policy then stored.
+func (tt policyAPIVersionCase) run(t *testing.T) (*httptest.ResponseRecorder, *iam.Policy, error) {
+	t.Helper()
+	engine := iam.NewPolicyEngine(iam.PolicyEngineOptions{
+		Storage:   iam.NewMemoryStorage(),
+		Simulator: testPolicySimulator{},
+	})
+	handler, cleanup := setupPolicyHandlerWithEngine(t, engine)
+	defer cleanup()
+	params := map[string]string{"tenant_id": policyTenant, "policy_name": "p1"}
+	if tt.stored {
+		w := httptest.NewRecorder()
+		handler.CreatePolicy(w, policyRequest(t, http.MethodPost, "/x", validPolicyDoc("p1"), params))
+		require.Equal(t, http.StatusCreated, w.Code, "body: %s", w.Body.String())
+	}
+	w := httptest.NewRecorder()
+	tt.handle(handler)(w, policyRequest(t, http.MethodPost, "/x", tt.body, params))
+	stored, err := engine.GetPolicy(context.Background(), policyTenant, "p1")
+	return w, stored, err
+}
+
+// TestPolicyAPIVersionRefusal submits a document under each retired
+// apiVersion in every form the REST policy routes read, and finds a 400
+// naming the ones it accepts and an unchanged store.
+func TestPolicyAPIVersionRefusal(t *testing.T) {
+	for _, apiVersion := range retiredPolicyAPIVersions {
+		for _, tt := range policyAPIVersionCases(apiVersion) {
+			t.Run(apiVersion+" "+tt.name, func(t *testing.T) {
+				w, stored, err := tt.run(t)
+				assert.Equal(t, http.StatusBadRequest, w.Code, "body: %s", w.Body.String())
+				assert.Contains(t, w.Body.String(), iam.PolicyYAMLAPIVersion)
+				assert.Contains(t, w.Body.String(), iam.PolicyYAMLABACAPIVersion)
+				if !tt.stored {
+					assert.Error(t, err, "a refused document was stored")
+					return
+				}
+				require.NoError(t, err)
+				assert.Empty(t, stored.Metadata.Description, "a refused document changed the stored policy")
 			})
-			handler, cleanup := setupPolicyHandlerWithEngine(t, engine)
-			defer cleanup()
-			params := map[string]string{"tenant_id": policyTenant, "policy_name": "p1"}
-			if tt.stored {
-				w := httptest.NewRecorder()
-				handler.CreatePolicy(w, policyRequest(t, http.MethodPost, "/x", validPolicyDoc("p1"), params))
-				require.Equal(t, http.StatusCreated, w.Code, "body: %s", w.Body.String())
-			}
+		}
+	}
+}
 
-			w := httptest.NewRecorder()
-			tt.handle(handler)(w, policyRequest(t, http.MethodPost, "/x", tt.body, params))
-			assert.Equal(t, http.StatusBadRequest, w.Code, "body: %s", w.Body.String())
-			assert.Contains(t, w.Body.String(), iam.PolicyYAMLAPIVersion)
-
-			stored, err := engine.GetPolicy(context.Background(), policyTenant, "p1")
-			if !tt.stored {
-				assert.Error(t, err, "a refused document was stored")
+// A document under the abac name is accepted in every form, and stored with
+// that name.
+func TestPolicyAcceptsTheABACAPIVersion(t *testing.T) {
+	for _, tt := range policyAPIVersionCases(iam.PolicyYAMLABACAPIVersion) {
+		t.Run(tt.name, func(t *testing.T) {
+			w, stored, err := tt.run(t)
+			require.Less(t, w.Code, http.StatusMultipleChoices, "body: %s", w.Body.String())
+			if !tt.writes {
 				return
 			}
 			require.NoError(t, err)
-			assert.Empty(t, stored.Metadata.Description, "a refused document changed the stored policy")
+			assert.Equal(t, iam.PolicyYAMLABACAPIVersion, stored.APIVersion)
+			assert.Equal(t, "submitted", stored.Metadata.Description)
 		})
 	}
 }
@@ -104,12 +141,19 @@ spec:
 func TestValidatePolicyReportsAPIVersion(t *testing.T) {
 	handler, cleanup := setupPolicyHandler(t)
 	defer cleanup()
-	document := validPolicyDoc("p1")
-	document.APIVersion = retiredPolicyAPIVersion
+	validate := func(apiVersion string) string {
+		document := validPolicyDoc("p1")
+		document.APIVersion = apiVersion
+		w := httptest.NewRecorder()
+		handler.ValidatePolicy(w, policyRequest(t, http.MethodPost, "/x", document,
+			map[string]string{"tenant_id": policyTenant}))
+		return w.Body.String()
+	}
 
-	w := httptest.NewRecorder()
-	handler.ValidatePolicy(w, policyRequest(t, http.MethodPost, "/x", document,
-		map[string]string{"tenant_id": policyTenant}))
-	assert.Contains(t, w.Body.String(), iam.PolicyYAMLAPIVersion)
-	assert.False(t, strings.Contains(w.Body.String(), `"valid":true`), "body: %s", w.Body.String())
+	for _, apiVersion := range retiredPolicyAPIVersions {
+		body := validate(apiVersion)
+		assert.Contains(t, body, iam.PolicyYAMLAPIVersion)
+		assert.False(t, strings.Contains(body, `"valid":true`), "body: %s", body)
+	}
+	assert.Contains(t, validate(iam.PolicyYAMLABACAPIVersion), `"valid":true`)
 }
