@@ -675,7 +675,7 @@ func newQuicBaaS(b *serviceBuilder) (QuicBaaS, error) {
 	// Initialize Certificate service if CA service is provided
 	if b.caService != nil {
 		if caService, ok := b.caService.(xkmstransport.Client); ok {
-			svc.certificateService = NewCertificateService(caService)
+			svc.certificateService = NewCertificateService(caService, WithCertificateAudit(svc))
 		}
 		// Wire the Trust composition service when the CA adapter exposes
 		// the cross-sign / AIA capability. The adapter (pkg/server) is the
