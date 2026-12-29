@@ -2385,7 +2385,13 @@ func (s *Server) startService() error {
 	// Checked before the facade serves a project delete: without the profile
 	// that uses a project, the project would look free.
 	if err := s.checkRecordedProfiles(context.Background()); err != nil {
-		return err
+		// Build started the facade's scheduler engine, and a facade that is
+		// never published is out of Shutdown's reach: close it here. Its
+		// Close also closes the SSH client and the cache manager. Shutdown
+		// closes a cache manager left without a facade, and closing one
+		// twice panics, so the server drops its reference.
+		s.cacheManager = nil
+		return errors.Join(err, svc.Close())
 	}
 
 	// Publish the facade under s.mu so unified-server request goroutines
