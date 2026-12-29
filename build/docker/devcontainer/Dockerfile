@@ -142,13 +142,21 @@ FROM base AS toolchain
 
 # jq, make, bash and git for the Makefile's recipes; the golang image carries make, bash, git and gcc.
 # libssl-dev because the tests link against libcrypto (-lcrypto).
+# QEMU (and its arm64 firmware) because integration-test-node-package boots a
+# released cloud image from the node module's cloud-init user data under KVM.
 RUN --mount=type=secret,id=devcache_apt_proxy \
     set -eux; \
     export DEBIAN_FRONTEND=noninteractive; \
     if [ -s /run/secrets/devcache_apt_proxy ]; then { printf 'Acquire::http::Proxy "'; cat /run/secrets/devcache_apt_proxy; printf '";\n'; } > /etc/apt/apt.conf.d/99devcache-proxy; fi; \
+    case "$(dpkg --print-architecture)" in \
+        amd64) qemu="qemu-system-x86" ;; \
+        arm64) qemu="qemu-system-arm qemu-efi-aarch64" ;; \
+        *) echo "no QEMU package for $(dpkg --print-architecture)" >&2; exit 1 ;; \
+    esac; \
     apt-get update; \
     apt-get install -y --no-install-recommends jq xz-utils libnss-wrapper \
-        rsync pkg-config libgtk-3-dev libwebkit2gtk-4.1-dev libssl-dev; \
+        rsync pkg-config libgtk-3-dev libwebkit2gtk-4.1-dev libssl-dev \
+        qemu-utils $qemu; \
     rm -rf /var/lib/apt/lists/*; \
     rm -f /etc/apt/apt.conf.d/99devcache-proxy
 

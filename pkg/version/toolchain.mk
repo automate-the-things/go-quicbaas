@@ -35,6 +35,11 @@ SHELLCHECK_HELD_RELEASE := v0.12.0
 OPENTOFU_VERSION := v1.13.13
 OPENTOFU_SHA256_X86_64 := a3abfbe70027d0fe860b3c47d8fb4cdc7c306a74cc7ffaf1761cd7a99234088f
 OPENTOFU_SHA256_AARCH64 := 379df860e3b0961bb78d25762a6ef2b670a461cf40df4da9684221b4d9625a8e
+# The released cloud image the node module's cloud-init tests boot under QEMU, with the SHA-256s of the publisher's SHA256SUMS for that release.
+NODE_CLOUD_IMAGE_RELEASE := noble/release-20261213
+NODE_CLOUD_IMAGE_NAME := ubuntu-24.04-server-cloudimg
+NODE_CLOUD_IMAGE_SHA256_X86_64 := ce8aacfc51dca2628edf87901336f21d0443bb9961d8523e727f33d76c2c77e2
+NODE_CLOUD_IMAGE_SHA256_AARCH64 := ea34206e23c020547e9545654f3ac9369bfd6e02b5d29e0686b143a14cbe73a7
 # opencode, the ACP agent CLI the worker image carries; the SHA-256s of its release tarballs change with its version.
 OPENCODE_VERSION := v2.6.7
 OPENCODE_SHA256_X86_64 := 528ca8f31e1260ac12e3a1898227637fec5254fd0286f0b56dbe740b8ba87217
