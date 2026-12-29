@@ -155,8 +155,37 @@ func trustedCATransformResponse(method string, result interface{}) (interface{},
 	if s := strings.TrimSpace(string(data)); s == "" || s == "null" {
 		return nil, errors.New(errors.CodeInternal, op, "empty tool result")
 	}
+	if method == "IsRevoked" {
+		var reply isRevokedReply
+		if err := json.Unmarshal(data, &reply); err != nil {
+			return nil, errors.Wrap(err, errors.CodeInternal, op, "failed to decode tool result")
+		}
+		resp, err := reply.response(op)
+		if err != nil {
+			return nil, err
+		}
+		return resp, nil
+	}
 	if err := json.Unmarshal(data, out); err != nil {
 		return nil, errors.Wrap(err, errors.CodeInternal, op, "failed to decode tool result")
 	}
 	return out, nil
+}
+
+// isRevokedReply decodes an IsRevoked reply and tells an explicit
+// revoked=false from a reply with no verdict, which must not read as "not
+// revoked".
+type isRevokedReply struct {
+	xkmstransport.IsRevokedResponse
+	Verdict *bool `json:"revoked"`
+}
+
+// response returns the reply, or an error when it carries no verdict.
+func (r *isRevokedReply) response(op string) (*xkmstransport.IsRevokedResponse, error) {
+	if r.Verdict == nil {
+		return nil, errors.New(errors.CodeInternal, op, "response has no revoked field")
+	}
+	out := r.IsRevokedResponse
+	out.Revoked = *r.Verdict
+	return &out, nil
 }

@@ -160,6 +160,9 @@ func TestTrustedCAIsRevoked_EmptyResultIsInternal(t *testing.T) {
 		"nil":      nil,
 		"raw-null": json.RawMessage("null"),
 		"nil-map":  map[string]interface{}(nil),
+		"empty":    map[string]interface{}{},
+		"no-field": map[string]interface{}{"reason": 1},
+		"null":     map[string]interface{}{"revoked": nil},
 	} {
 		t.Run(name, func(t *testing.T) {
 			out, err := trustedCATransformResponse("IsRevoked", result)

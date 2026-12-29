@@ -82,17 +82,17 @@ func TestCertificateExtensionsRouteThroughCertificateService(t *testing.T) {
 }
 
 // iakCertClient answers IssueDeviceIdentity with an IDevID and its IAK.
-type iakCertClient struct{ pb.CertificateServiceClient }
+type iakCertClient struct{ pb.TrustedCAServiceClient }
 
-func (iakCertClient) IssueDeviceIdentity(context.Context, *pb.IssueDeviceIdentityRequest, ...grpc.CallOption) (*pb.IssueDeviceIdentityResponse, error) {
-	return &pb.IssueDeviceIdentityResponse{
+func (iakCertClient) IssueDeviceIdentity(context.Context, *pb.TrustedCAIssueDeviceIdentityRequest, ...grpc.CallOption) (*pb.TrustedCAIssueDeviceIdentityResponse, error) {
+	return &pb.TrustedCAIssueDeviceIdentityResponse{
 		CertificatePem:    []byte("idevid-cert"),
 		IakCertificatePem: []byte("iak-cert"),
 	}, nil
 }
 
 func TestHandleIssueDeviceIdentity_CarriesTheIAK(t *testing.T) {
-	resp, err := (&certificateHandler{}).handleIssueDeviceIdentity(context.Background(), iakCertClient{},
+	resp, err := issueIDevID(context.Background(), iakCertClient{},
 		&certificate.DeviceIdentityRequest{
 			Type:     certificate.DeviceIdentityIDevID,
 			DeviceID: "dev",

@@ -294,8 +294,10 @@ func (t *Transport) requestWithRetry(ctx context.Context, service, method string
 
 		// A failure after the caller's context is done cannot succeed on
 		// retry; return it as classified (canceled or timeout) instead of
-		// masking a deadline as "canceled during retry".
-		if !errors.IsRetryable(err) || ctx.Err() != nil {
+		// masking a deadline as "canceled during retry". A failed issuance may
+		// still have issued, so it is never retried: a retry would mint a
+		// second certificate.
+		if !errors.IsRetryable(err) || ctx.Err() != nil || transport.IsCertificateIssuance(service, method) {
 			return nil, err
 		}
 	}
