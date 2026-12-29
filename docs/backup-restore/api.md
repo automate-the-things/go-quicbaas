@@ -25,9 +25,9 @@ transport and the permission it checks.
 |---|---|---|---|---|---|---|---|
 | Create a backup | `POST /api/v1/backups` | `CreateBackup` | `POST /api/v1/backups` | `quicbaas_backup_create` | `CreateBackup` | `quicbaas.Backup/Create` | `backup:create` |
 | List backups | `GET /api/v1/backups` | `ListBackups` | `GET /api/v1/backups` | `quicbaas_backup_list` | `ListBackups` | `quicbaas.Backup/List` | `backup:list` |
-| Restore a backup | `POST /api/v1/backups/{id}/restore` | `RestoreBackup` | `POST /api/v1/backups/{id}/restore` | `quicbaas_backup_restore` | `RestoreBackup` | `quicbaas.Backup/Restore` | REST and QUIC: `backup:create`; gRPC, Unix and MCP: `backup:restore` |
+| Restore a backup | `POST /api/v1/backups/{id}/restore` | `RestoreBackup` | `POST /api/v1/backups/{id}/restore` | `quicbaas_backup_restore` | `RestoreBackup` | `quicbaas.Backup/Restore` | `backup:restore` |
 | Delete a backup | `DELETE /api/v1/backups/{id}` | `DeleteBackup` | `DELETE /api/v1/backups/{id}` | `quicbaas_backup_delete` | `DeleteBackup` | `quicbaas.Backup/Delete` | `backup:delete` |
-| Verify a backup | `POST /api/v1/backups/{id}/verify` | `VerifyBackup` | `POST /api/v1/backups/{id}/verify` | `quicbaas_backup_verify` | `VerifyBackup` | `quicbaas.Backup/Verify` | REST and QUIC: `backup:create`; gRPC, Unix and MCP: `backup:verify` |
+| Verify a backup | `POST /api/v1/backups/{id}/verify` | `VerifyBackup` | `POST /api/v1/backups/{id}/verify` | `quicbaas_backup_verify` | `VerifyBackup` | `quicbaas.Backup/Verify` | `backup:verify` |
 | Backup status | `GET /api/v1/backups/{id}/status` | MISSING | `GET /api/v1/backups/{id}/status` | MISSING | MISSING | MISSING | `backup:read` |
 
 ## Go SDK — `sdk/go/client/backup`

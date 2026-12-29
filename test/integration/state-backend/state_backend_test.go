@@ -216,7 +216,7 @@ func newLockInfo(id string) lockInfo {
 		ID:        id,
 		Operation: "OperationTypeApply",
 		Who:       "integration@state-backend",
-		Version:   "1.13.13",
+		Version:   "1.13.14",
 		Created:   time.Now().UTC().Format(time.RFC3339Nano),
 	}
 }
