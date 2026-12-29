@@ -98,8 +98,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   users, roles, sessions, secrets or certificates on any transport; suspend,
   delete and quotas remain.
 - REST tenant IAM routes require the same resource permission as their gRPC
-  twins, from one shared table; tenant-level permissions remain only on tenant
-  lifecycle routes. The MCP policy and identity-provider tools take the same
+  twins, from one shared table; tenant-level permissions remain on tenant
+  lifecycle routes and on these exceptions: app secret rotation and manual
+  account-link creation need tenants:create, and GDPR export status and
+  download need tenants:read. The MCP policy and identity-provider tools take the same
   policies:* and identity_providers:* grants from that table.
 
 ## [0.16.0-alpha] - 2026-10-18
