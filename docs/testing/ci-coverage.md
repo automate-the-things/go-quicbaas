@@ -99,7 +99,8 @@ tag does not compile in a shard, so no shard runs it.
 | `test/integration/mcp` | Shard `rest1-2`, except the `ollama` file, which no CI job compiles. |
 | `test/integration/node-package` | Shard `rest1-2` compiles it, but its first-start tests skip there: they need Docker and a daemon with a simulated TPM (`make integration-test-node-package`). |
 | `test/integration/fleet_runtime` | None. It needs an Ollama model, qwen3:1.7b (`make integration-test-fleet-runtime`). |
-| `test/integration/containerruntime` | ci.yml and nightly `containerruntime-integration` (`make integration-test-containerruntime`). It holds the compose file of that job and tests of its own; the job also runs the `internal/containerruntime` suite. |
+| `test/integration/containerruntime` | ci.yml and nightly `containerruntime-integration` (`make integration-test-containerruntime`). It needs cgo and a privileged container with a local registry, so the shards drop it. The package holds the compose file of that job and tests of its own; the job also runs the root-only `TestStorageLayerCommitter_` and `TestBuildImage_` tests of `internal/containerruntime`. |
+| `test/integration/kubernetes-cri` | ci.yml `containerruntime-integration` (`make integration-test-kubernetes-cri`), as a second step after the container runtime tests; nightly does not run it. It needs cgo and a privileged container, so the shards drop it. |
 | `test/integration/signalbridge` | Shard `rest1-2` compiles it, but its tests skip there: they need the go-signal stack (`make integration-test-signalbridge`), which no CI job starts. |
 | `test/integration/orchestration_gpu` | None. It needs an NVIDIA GPU and Ollama (`make integration-test-orchestration-gpu`). |
 
