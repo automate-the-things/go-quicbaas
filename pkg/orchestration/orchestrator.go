@@ -29,6 +29,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	sandboxpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/sandbox"
+	mountpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/mount"
 	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
 	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	qerrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
@@ -63,7 +65,7 @@ type agentServiceImpl struct {
 	intakePolicy     IntakePolicy       // the intake decision through the policy engine; nil = Go default
 	logger           interfaces.Logger
 	eventSubscribers sync.Map // map[string]*subscriberList keyed by tenantID/jobID
-	sandboxPolicy    SandboxPolicy
+	sandboxPolicy    sandboxpolicy.SandboxPolicy
 	trustPolicy      container.TrustPolicy              // integrity floor every spawn resolves against
 	tenantPolicies   TenantPolicyProvider               // optional resolver for per-tenant overrides
 	remoteResolver   RemoteBackendResolver              // optional: routes daemon-kind registrations to RemoteACPBackend
@@ -79,7 +81,7 @@ type agentServiceImpl struct {
 	agentDirectory   *AgentDirectory                    // optional: the tenant agent catalog a spawn naming an Agent or pool resolves against
 	lifecyclePolicy  JobLifecyclePolicy                 // operator command allowlist + per-stage bounds handed to every control loop
 	projectStore     ProjectStore                       // optional: durable project records for managed workspaces
-	mountPolicy      *MountPolicy                       // optional: bind-mount policy; nil denies every host mount
+	mountPolicy      *mountpolicy.MountPolicy           // optional: bind-mount policy; nil denies every host mount
 	workspaces       WorkspaceProvisioner               // optional: provisions named workspaces for in-process spawns; nil refuses them
 
 	// accountStore is the pooled provider account metadata store. Optional:
@@ -228,7 +230,7 @@ type agentServiceImpl struct {
 type TenantPolicyProvider interface {
 	// SandboxPolicy returns the tenant's sandbox policy override if one is
 	// configured, or nil to defer to the server-level policy.
-	SandboxPolicy(tenantID string) *SandboxPolicy
+	SandboxPolicy(tenantID string) *sandboxpolicy.SandboxPolicy
 }
 
 // TenantTrustPolicyProvider is the trust-axis counterpart of
@@ -252,7 +254,7 @@ type TenantTrustPolicyProvider interface {
 // refuses the spawn: a tenant override that cannot be read or verified is never
 // treated as no override. A nil policy with a nil error defers to the server.
 type TenantPolicyLookup interface {
-	LookupSandboxPolicy(ctx context.Context, tenantID string) (*SandboxPolicy, error)
+	LookupSandboxPolicy(ctx context.Context, tenantID string) (*sandboxpolicy.SandboxPolicy, error)
 	LookupTrustPolicy(ctx context.Context, tenantID string) (*container.TrustPolicy, error)
 }
 
@@ -977,9 +979,9 @@ func (s *agentServiceImpl) ListTaskArtifacts(ctx context.Context, tenantID, task
 }
 
 // SetSandboxPolicy sets the server-level policy that governs how
-// SandboxModeDefault is resolved and which explicit SandboxMode values are
-// permitted. Unset policies default to SandboxPolicyRequired.
-func (s *agentServiceImpl) SetSandboxPolicy(policy SandboxPolicy) {
+// sandboxpolicy.SandboxModeDefault is resolved and which explicit SandboxMode values are
+// permitted. Unset policies default to sandboxpolicy.SandboxPolicyRequired.
+func (s *agentServiceImpl) SetSandboxPolicy(policy sandboxpolicy.SandboxPolicy) {
 	s.sandboxPolicy = policy
 }
 
@@ -1021,7 +1023,7 @@ func (s *agentServiceImpl) ProjectStore() ProjectStore {
 // spawn request would place in an agent sandbox — the resolved work directory,
 // any caller-supplied container-spec mounts, and ExtraMounts. Bind mounts are
 // deny-by-default: with no policy wired, every one of them is refused.
-func (s *agentServiceImpl) SetMountPolicy(policy *MountPolicy) {
+func (s *agentServiceImpl) SetMountPolicy(policy *mountpolicy.MountPolicy) {
 	s.mountPolicy = policy
 }
 
@@ -1200,12 +1202,12 @@ func (s *agentServiceImpl) resolveSandboxMode(
 	ctx context.Context,
 	req *SpawnSessionRequest,
 	backendHasRuntime bool,
-) (SandboxMode, error) {
-	var tenantOverride *SandboxPolicy
+) (sandboxpolicy.SandboxMode, error) {
+	var tenantOverride *sandboxpolicy.SandboxPolicy
 	if lookup, ok := s.tenantPolicies.(TenantPolicyLookup); ok {
 		p, err := lookup.LookupSandboxPolicy(ctx, TenantFromContext(ctx))
 		if err != nil {
-			return SandboxModeDefault, fmt.Errorf("orchestration: tenant sandbox policy: %w", err)
+			return sandboxpolicy.SandboxModeDefault, fmt.Errorf("orchestration: tenant sandbox policy: %w", err)
 		}
 		tenantOverride = p
 	} else if s.tenantPolicies != nil {
@@ -1213,7 +1215,7 @@ func (s *agentServiceImpl) resolveSandboxMode(
 	}
 	hasRuntime := backendHasRuntime ||
 		(s.containerRuntime != nil && s.containerRuntime.IsAvailable())
-	return ResolveSandboxMode(req.EffectiveSandboxMode(), s.sandboxPolicy, tenantOverride, hasRuntime)
+	return sandboxpolicy.ResolveSandboxMode(req.EffectiveSandboxMode(), s.sandboxPolicy, tenantOverride, hasRuntime)
 }
 
 // resolveTrustLevel turns a requested TrustLevel into the effective integrity
@@ -1812,7 +1814,7 @@ func (s *agentServiceImpl) SpawnSession(ctx context.Context, req *SpawnSessionRe
 	durable := newDurableSessionRecord(
 		req, storageTenant, workDir, model, effectiveMode, effectiveTrust, sessionHost, backendLocal)
 
-	if effectiveMode == SandboxModeRequired && !backendHandlesContainers && s.containerRuntime != nil && s.containerRuntime.IsAvailable() {
+	if effectiveMode == sandboxpolicy.SandboxModeRequired && !backendHandlesContainers && s.containerRuntime != nil && s.containerRuntime.IsAvailable() {
 		containerID, spawnErr := s.spawnSandboxedSession(
 			ctx, req, workDir, model, effectiveTrust, effectiveNetwork, sandboxSecurityFor(backend), effectiveStorage)
 		if spawnErr != nil {
@@ -1906,7 +1908,7 @@ func (s *agentServiceImpl) SpawnSession(ctx context.Context, req *SpawnSessionRe
 		ExtraMounts:     append([]container.ContainerMount(nil), req.ExtraMounts...),
 		Persistent:      req.Persistent,
 		SandboxMode:     effectiveMode,
-		Sandboxed:       effectiveMode == SandboxModeRequired,
+		Sandboxed:       effectiveMode == sandboxpolicy.SandboxModeRequired,
 		TrustLevel:      effectiveTrust,
 		Storage:         effectiveStorage,
 		ContainerImage:  req.ContainerImage,
@@ -2228,7 +2230,7 @@ func (s *agentServiceImpl) authorizeSandboxMounts(ctx context.Context, launch sa
 			return err
 		}
 	}
-	if launch.mode != SandboxModeRequired {
+	if launch.mode != sandboxpolicy.SandboxModeRequired {
 		return nil
 	}
 	if launch.workDir != "" && launch.workDir != WorkDirCurrent {
@@ -2252,7 +2254,7 @@ type sandboxLaunch struct {
 	extraMounts      []container.ContainerMount
 	workDir          string
 	containerMounts  []container.ContainerMount
-	mode             SandboxMode
+	mode             sandboxpolicy.SandboxMode
 	requestedNetwork string
 }
 
@@ -2274,10 +2276,10 @@ func (s *agentServiceImpl) authorizeSandboxLaunch(ctx context.Context, backend A
 		return container.SandboxNetworkDefault, err
 	}
 	// The sandbox-network kind governs a container's network mode: a launch
-	// in SandboxModeNone starts no container, so the tenant's network list has
+	// in sandboxpolicy.SandboxModeNone starts no container, so the tenant's network list has
 	// nothing to decide. A request for host networking was refused above for
 	// every mode.
-	if launch.mode == SandboxModeNone {
+	if launch.mode == sandboxpolicy.SandboxModeNone {
 		return network, nil
 	}
 	if err := s.authorizeTenantSandboxNetwork(ctx, network, launch.requestedNetwork); err != nil {

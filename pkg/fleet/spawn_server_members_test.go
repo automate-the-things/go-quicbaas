@@ -21,6 +21,7 @@ import (
 
 	"google.golang.org/grpc/credentials"
 
+	sandboxpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/sandbox"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
 
@@ -55,7 +56,7 @@ func startClusterNodeLink(t *testing.T) *clusterNodeLink {
 
 	rt, err := NewRuntime(RuntimeConfig{
 		Backends:      map[string]orchestration.AgentBackend{"acp": &spawnBackend{}},
-		SandboxPolicy: orchestration.SandboxPolicyOptIn,
+		SandboxPolicy: sandboxpolicy.SandboxPolicyOptIn,
 		Logger:        newTestLogger(t),
 	})
 	if err != nil {

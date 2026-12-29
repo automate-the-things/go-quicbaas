@@ -21,6 +21,7 @@ import (
 	"strings"
 	"time"
 
+	sandboxpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/sandbox"
 	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	qerrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
@@ -182,7 +183,7 @@ type SessionRecord struct {
 	MCPServers []MCPServerConfig `json:"mcp_servers,omitempty"`
 
 	// SandboxMode is the resolved sandbox mode the session runs under.
-	SandboxMode SandboxMode `json:"sandbox_mode,omitempty"`
+	SandboxMode sandboxpolicy.SandboxMode `json:"sandbox_mode,omitempty"`
 
 	// TrustLevel is the integrity tier the spawn RESOLVED to against the
 	// operator's TrustPolicy — not the tier the caller asked for. It is

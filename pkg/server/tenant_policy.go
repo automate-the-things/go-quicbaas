@@ -20,9 +20,9 @@ import (
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/crypto"
 	"github.com/jeremyhahn/go-quicbaas/pkg/kms"
+	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration/policy/agentkinds"
+	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration/policy/tenantpolicy"
 	"github.com/jeremyhahn/go-quicbaas/pkg/policy"
-	"github.com/jeremyhahn/go-quicbaas/pkg/policy/kinds"
-	"github.com/jeremyhahn/go-quicbaas/pkg/policy/tenantpolicy"
 	"github.com/jeremyhahn/go-quicbaas/pkg/policy/xkmssign"
 )
 
@@ -54,7 +54,7 @@ func newTenantPolicyProvider(km *kms.KMSService, stores qrdbsdk.TenantStoreResol
 	if err != nil {
 		return nil, fmt.Errorf("tenant policy provider: %w", err)
 	}
-	engine, err := kinds.New(adapter)
+	engine, err := agentkinds.NewEngine(adapter)
 	if err != nil {
 		return nil, fmt.Errorf("tenant policy provider: %w", err)
 	}

@@ -25,6 +25,7 @@ import (
 	"testing"
 	"time"
 
+	sandboxpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/sandbox"
 	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 )
 
@@ -143,7 +144,7 @@ func spawnExecSessionOnA(
 	sess, err := backend.Spawn(ctx, &SpawnRequest{
 		WorkDir:        "/tmp",
 		Persistent:     persistent,
-		SandboxMode:    SandboxModeRequired,
+		SandboxMode:    sandboxpolicy.SandboxModeRequired,
 		ContainerImage: "codex:test",
 		AccountID:      "acct-a",
 	})
@@ -206,7 +207,7 @@ func assertDirGone(t *testing.T, dir string) {
 func execRotationSpawn(sessionID string, persistent bool) *SpawnRequest {
 	return rotationSpawnRequestFromRecord(&SessionRecord{
 		SessionID: sessionID, WorkDir: "/tmp", Persistent: persistent,
-		SandboxMode: SandboxModeRequired, ContainerImage: "codex:test",
+		SandboxMode: sandboxpolicy.SandboxModeRequired, ContainerImage: "codex:test",
 		AccountID: "acct-a", AccountAuto: true,
 	}, "acct-a")
 }
@@ -408,7 +409,7 @@ func rotateOffA(ctx context.Context, backend *ACPBackend, sessionID string, pers
 		Spawn: &SpawnRequest{
 			WorkDir:        "/tmp",
 			Persistent:     persistent,
-			SandboxMode:    SandboxModeRequired,
+			SandboxMode:    sandboxpolicy.SandboxModeRequired,
 			ContainerImage: "codex:test",
 			AccountAuto:    true,
 			AccountExclude: []string{"acct-a"},

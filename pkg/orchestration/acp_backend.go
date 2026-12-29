@@ -31,6 +31,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	sandboxpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/sandbox"
 	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 )
@@ -1037,13 +1038,13 @@ func (b *ACPBackend) attachAccount(sessionID string, account *resolvedSpawnAccou
 func (b *ACPBackend) dispatchSpawn(ctx context.Context, req *SpawnRequest) (*Session, error) {
 	// Legacy Sandboxed=true callers are mapped onto a mode by
 	// EffectiveSandboxMode(); the orchestrator layer has already resolved
-	// SandboxModeDefault against policy before dispatching.
+	// sandboxpolicy.SandboxModeDefault against policy before dispatching.
 	switch req.EffectiveSandboxMode() {
-	case SandboxModeRequired:
+	case sandboxpolicy.SandboxModeRequired:
 		if b.containerRuntime == nil {
-			return nil, &SandboxModeViolationError{
-				Requested: SandboxModeRequired,
-				Policy:    SandboxPolicyRequired,
+			return nil, &sandboxpolicy.SandboxModeViolationError{
+				Requested: sandboxpolicy.SandboxModeRequired,
+				Policy:    sandboxpolicy.SandboxPolicyRequired,
 				Reason:    sandboxReasonNoRuntime,
 			}
 		}
@@ -1059,7 +1060,7 @@ func (b *ACPBackend) dispatchSpawn(ctx context.Context, req *SpawnRequest) (*Ses
 		}
 		return b.spawnContainerJSONRPC(ctx, req, spawnPlan{})
 
-	case SandboxModeNone, SandboxModeDefault:
+	case sandboxpolicy.SandboxModeNone, sandboxpolicy.SandboxModeDefault:
 		// CLI mode (stream-json) is used when the backend supports it AND the
 		// request explicitly asks for a persistent session.
 		if b.config.isStreamJSON() && req.Persistent {

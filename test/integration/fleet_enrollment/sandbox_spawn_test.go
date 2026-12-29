@@ -29,6 +29,8 @@ import (
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/test/bufconn"
 
+	sandboxpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/sandbox"
+	mountpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/mount"
 	proto "github.com/jeremyhahn/go-quicbaas/api/proto"
 	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/fleet"
@@ -184,10 +186,10 @@ func TestE2E_AgentSpawn_SandboxResolverSeesTheContainerRuntime(t *testing.T) {
 	runtime, err := fleet.NewRuntime(fleet.RuntimeConfig{
 		Backends:         map[string]orchestration.AgentBackend{"claude": backend},
 		ContainerRuntime: &availableContainerRuntime{},
-		SandboxPolicy:    orchestration.SandboxPolicyRequired,
+		SandboxPolicy:    sandboxpolicy.SandboxPolicyRequired,
 		ImageMap:         map[string]string{"claude": "quicbaas/claude-code:v1"},
 		Logger:           newTestLogger(t),
-		MountPolicy:      &orchestration.MountPolicy{AllowedRoots: []string{t.TempDir()}},
+		MountPolicy:      &mountpolicy.MountPolicy{AllowedRoots: []string{t.TempDir()}},
 	})
 	require.NoError(t, err)
 	require.True(t, runtime.SandboxResolver().HasContainerRuntime(),
@@ -208,7 +210,7 @@ func TestE2E_AgentSpawn_SandboxResolverSeesTheContainerRuntime(t *testing.T) {
 
 	select {
 	case req := <-backend.spawned:
-		require.Equal(t, orchestration.SandboxModeRequired, req.SandboxMode)
+		require.Equal(t, sandboxpolicy.SandboxModeRequired, req.SandboxMode)
 		require.True(t, req.Sandboxed, "the spawn reached the backend unsandboxed")
 		require.Equal(t, "quicbaas/claude-code:v1", req.ContainerImage,
 			"the daemon's image map must name the image for the backend")
@@ -231,7 +233,7 @@ func TestE2E_AgentSpawn_SandboxRequiredWithoutRuntimeIsRefusedAtBoot(t *testing.
 	runtime, err := fleet.NewRuntime(fleet.RuntimeConfig{
 		Backends:         map[string]orchestration.AgentBackend{"claude": newStubSandboxBackend()},
 		ContainerRuntime: containerRuntime,
-		SandboxPolicy:    orchestration.SandboxPolicyRequired,
+		SandboxPolicy:    sandboxpolicy.SandboxPolicyRequired,
 		Logger:           logger,
 	})
 	require.Nil(t, runtime)

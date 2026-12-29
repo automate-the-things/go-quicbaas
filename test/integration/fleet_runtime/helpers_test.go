@@ -27,6 +27,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	sandboxpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/sandbox"
 	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/fleet"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
@@ -408,7 +409,7 @@ func (mc *mockCentral) waitEnrolled(ctx context.Context) bool {
 type testDaemonConfig struct {
 	centralURL     string
 	tenantID       string
-	sandboxPolicy  orchestration.SandboxPolicy
+	sandboxPolicy  sandboxpolicy.SandboxPolicy
 	hasContainerRT bool
 	enrollErr      error
 }

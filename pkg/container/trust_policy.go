@@ -14,7 +14,7 @@
 package container
 
 // This file adds the trust axis that sits alongside the sandbox axis in
-// sandbox_policy.go.
+// pkg/policy/sandbox/policy.go.
 //
 // The two axes answer different questions and neither subsumes the other:
 //

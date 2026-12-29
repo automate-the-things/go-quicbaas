@@ -17,6 +17,7 @@ import (
 	"os"
 	"path/filepath"
 
+	mountpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/mount"
 	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 )
 
@@ -77,14 +78,14 @@ func (c GoBuildCache) Enabled() bool {
 // Validate refuses a root that is relative, or that any grant of policy could
 // admit as a request's bind mount. A nil policy grants nothing, so any
 // absolute root passes against it.
-func (c GoBuildCache) Validate(policy *MountPolicy) error {
+func (c GoBuildCache) Validate(policy *mountpolicy.MountPolicy) error {
 	if !c.Enabled() {
 		return nil
 	}
 	if !filepath.IsAbs(c.Root) {
 		return &GoBuildCacheError{Root: c.Root, Reason: "must be an absolute path"}
 	}
-	if grant := policy.grantReaching(filepath.Clean(c.Root)); grant != "" {
+	if grant := policy.GrantReaching(filepath.Clean(c.Root)); grant != "" {
 		return &GoBuildCacheError{
 			Root: c.Root,
 			Reason: "overlaps the mount policy's " + grant +

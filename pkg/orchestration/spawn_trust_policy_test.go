@@ -19,6 +19,8 @@ import (
 	"slices"
 	"testing"
 
+	sandboxpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/sandbox"
+	mountpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/mount"
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
 	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 )
@@ -61,11 +63,11 @@ var (
 // tenant. It implements both policy provider interfaces so the orchestrator's
 // optional-interface probe is exercised.
 type fixedTenantPolicies struct {
-	sandbox *SandboxPolicy
+	sandbox *sandboxpolicy.SandboxPolicy
 	trust   *container.TrustPolicy
 }
 
-func (p *fixedTenantPolicies) SandboxPolicy(string) *SandboxPolicy { return p.sandbox }
+func (p *fixedTenantPolicies) SandboxPolicy(string) *sandboxpolicy.SandboxPolicy { return p.sandbox }
 
 func (p *fixedTenantPolicies) TrustPolicy(string) *container.TrustPolicy { return p.trust }
 
@@ -235,7 +237,7 @@ func TestSpawnSession_ResolvedTrustLevelOnContainerSpec(t *testing.T) {
 	base := &mockContainerRuntime{available: true, runID: "container-trust"}
 	runtime := &attestingContainerRuntime{mockContainerRuntime: base}
 	svc, impl, _ := newTrustHarness(t, container.TrustPolicyPinned, runtime)
-	impl.SetMountPolicy(&MountPolicy{})
+	impl.SetMountPolicy(&mountpolicy.MountPolicy{})
 
 	if _, err := svc.SpawnSession(context.Background(), &SpawnSessionRequest{
 		Backend:   "mock",
@@ -327,23 +329,23 @@ func TestResolveTrustLevel_TenantOverrideOnlyTightens(t *testing.T) {
 func TestResolveSandboxMode_TenantOverrideOnlyTightens(t *testing.T) {
 	t.Parallel()
 
-	optIn := SandboxPolicyOptIn
-	required := SandboxPolicyRequired
+	optIn := sandboxpolicy.SandboxPolicyOptIn
+	required := sandboxpolicy.SandboxPolicyRequired
 
 	// A weaker override cannot buy raw exec out of a Required deployment.
-	if _, err := ResolveSandboxMode(SandboxModeNone, SandboxPolicyRequired, &optIn, true); err == nil {
+	if _, err := sandboxpolicy.ResolveSandboxMode(sandboxpolicy.SandboxModeNone, sandboxpolicy.SandboxPolicyRequired, &optIn, true); err == nil {
 		t.Fatal("a weaker override must not permit raw exec under a required policy")
 	}
-	mode, err := ResolveSandboxMode(SandboxModeDefault, SandboxPolicyRequired, &optIn, true)
+	mode, err := sandboxpolicy.ResolveSandboxMode(sandboxpolicy.SandboxModeDefault, sandboxpolicy.SandboxPolicyRequired, &optIn, true)
 	if err != nil {
 		t.Fatalf("ResolveSandboxMode error: %v", err)
 	}
-	if mode != SandboxModeRequired {
-		t.Fatalf("mode = %s, want %s", mode, SandboxModeRequired)
+	if mode != sandboxpolicy.SandboxModeRequired {
+		t.Fatalf("mode = %s, want %s", mode, sandboxpolicy.SandboxModeRequired)
 	}
 
 	// A stricter override still tightens an opt-in deployment.
-	if _, err := ResolveSandboxMode(SandboxModeNone, SandboxPolicyOptIn, &required, true); err == nil {
+	if _, err := sandboxpolicy.ResolveSandboxMode(sandboxpolicy.SandboxModeNone, sandboxpolicy.SandboxPolicyOptIn, &required, true); err == nil {
 		t.Fatal("a stricter override must forbid raw exec")
 	}
 }

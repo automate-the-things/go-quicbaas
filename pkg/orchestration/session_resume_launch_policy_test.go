@@ -18,6 +18,9 @@ import (
 	"errors"
 	"testing"
 
+	sandboxpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/sandbox"
+	mountpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/mount"
+	networkpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/network"
 	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 )
@@ -32,13 +35,13 @@ import (
 func recordContainerSandbox(t *testing.T, svc *agentServiceImpl, tenantID, sessionID string) {
 	t.Helper()
 	root := t.TempDir()
-	svc.SetMountPolicy(&MountPolicy{AllowedRoots: []string{root}})
+	svc.SetMountPolicy(&mountpolicy.MountPolicy{AllowedRoots: []string{root}})
 	ctx := context.Background()
 	record, err := svc.store.GetSession(ctx, tenantID, sessionID)
 	if err != nil {
 		t.Fatalf("GetSession: %v", err)
 	}
-	record.SandboxMode = SandboxModeRequired
+	record.SandboxMode = sandboxpolicy.SandboxModeRequired
 	record.WorkDir = root
 	if err := svc.store.PutSession(ctx, record); err != nil {
 		t.Fatalf("PutSession: %v", err)
@@ -78,7 +81,7 @@ func TestPromptSession_ResumeAppliesTenantMountPolicy(t *testing.T) {
 	t.Parallel()
 
 	root := t.TempDir()
-	daemon := &MountPolicy{AllowedRoots: []string{root}}
+	daemon := &mountpolicy.MountPolicy{AllowedRoots: []string{root}}
 	mounts := []container.ContainerMount{{Source: root, Target: "/data", ReadOnly: true}}
 
 	first := newResumeHarness(t, nil)
@@ -169,7 +172,7 @@ func TestAuthorizeSandboxLaunch_NoSandboxSkipsTenantNetwork(t *testing.T) {
 	}
 
 	svc, policies := deny()
-	if _, err := svc.authorizeSandboxLaunch(ctx, nil, sandboxLaunch{mode: SandboxModeNone}); err != nil {
+	if _, err := svc.authorizeSandboxLaunch(ctx, nil, sandboxLaunch{mode: sandboxpolicy.SandboxModeNone}); err != nil {
 		t.Fatalf("SandboxModeNone launch: %v, want no network decision", err)
 	}
 	if policies.gotTenant != "" {
@@ -177,14 +180,14 @@ func TestAuthorizeSandboxLaunch_NoSandboxSkipsTenantNetwork(t *testing.T) {
 	}
 
 	svc, _ = deny()
-	_, err := svc.authorizeSandboxLaunch(ctx, nil, sandboxLaunch{mode: SandboxModeNone, requestedNetwork: "host"})
-	var hostRefused *SandboxNetworkNotAllowedError
+	_, err := svc.authorizeSandboxLaunch(ctx, nil, sandboxLaunch{mode: sandboxpolicy.SandboxModeNone, requestedNetwork: "host"})
+	var hostRefused *networkpolicy.SandboxNetworkNotAllowedError
 	if !errors.As(err, &hostRefused) {
-		t.Fatalf("SandboxModeNone host request error = %v, want *SandboxNetworkNotAllowedError", err)
+		t.Fatalf("SandboxModeNone host request error = %v, want *networkpolicy.SandboxNetworkNotAllowedError", err)
 	}
 
 	svc, policies = deny()
-	_, err = svc.authorizeSandboxLaunch(ctx, nil, sandboxLaunch{mode: SandboxModeRequired})
+	_, err = svc.authorizeSandboxLaunch(ctx, nil, sandboxLaunch{mode: sandboxpolicy.SandboxModeRequired})
 	var denied *TenantSandboxNetworkDeniedError
 	if !errors.As(err, &denied) {
 		t.Fatalf("SandboxModeRequired launch error = %v, want *TenantSandboxNetworkDeniedError", err)
@@ -216,7 +219,7 @@ func TestAuthorizeSandboxLaunch_FleetSpawnDecidesTheLaunchNodeNetwork(t *testing
 		svc.tenantPolicies = policies
 		backend := &RemoteACPBackend{registration: &fleetregistry.FleetNode{ID: "agent-01", Metadata: tc.metadata}}
 
-		_, err := svc.authorizeSandboxLaunch(ctx, backend, sandboxLaunch{mode: SandboxModeRequired})
+		_, err := svc.authorizeSandboxLaunch(ctx, backend, sandboxLaunch{mode: sandboxpolicy.SandboxModeRequired})
 		var denied *TenantSandboxNetworkDeniedError
 		if !errors.As(err, &denied) {
 			t.Fatalf("%s: error = %v, want *TenantSandboxNetworkDeniedError", name, err)

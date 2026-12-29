@@ -31,6 +31,7 @@ import (
 	"google.golang.org/grpc/test/bufconn"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
+	sandboxpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/sandbox"
 	proto "github.com/jeremyhahn/go-quicbaas/api/proto"
 	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
@@ -271,10 +272,10 @@ func newTestService(t *testing.T) *agentServiceImpl {
 
 // mockTenantPolicyProvider implements TenantPolicyProvider for tests.
 type mockTenantPolicyProvider struct {
-	policy *SandboxPolicy
+	policy *sandboxpolicy.SandboxPolicy
 }
 
-func (m *mockTenantPolicyProvider) SandboxPolicy(_ string) *SandboxPolicy {
+func (m *mockTenantPolicyProvider) SandboxPolicy(_ string) *sandboxpolicy.SandboxPolicy {
 	return m.policy
 }
 
@@ -4220,10 +4221,10 @@ func TestOrchestrator_PromptSession_NoBackend(t *testing.T) {
 // =============================================================================
 
 type fakeTenantPolicyProvider struct {
-	policy *SandboxPolicy
+	policy *sandboxpolicy.SandboxPolicy
 }
 
-func (f *fakeTenantPolicyProvider) SandboxPolicy(_ string) *SandboxPolicy {
+func (f *fakeTenantPolicyProvider) SandboxPolicy(_ string) *sandboxpolicy.SandboxPolicy {
 	return f.policy
 }
 
@@ -4231,7 +4232,7 @@ func TestOrchestrator_ResolveSandboxMode_WithTenantPolicy(t *testing.T) {
 	t.Parallel()
 
 	impl := newTestService(t)
-	sp := SandboxPolicyRequired
+	sp := sandboxpolicy.SandboxPolicyRequired
 	impl.SetTenantPolicyProvider(&fakeTenantPolicyProvider{
 		policy: &sp,
 	})
@@ -4245,12 +4246,12 @@ func TestOrchestrator_ResolveSandboxMode_WithTenantPolicy(t *testing.T) {
 	// The tenant override raises the policy to Required; with no container
 	// runtime a default-mode spawn must be refused.
 	_, err := impl.resolveSandboxMode(ctx, req, false)
-	var violation *SandboxModeViolationError
+	var violation *sandboxpolicy.SandboxModeViolationError
 	if !errors.As(err, &violation) {
-		t.Fatalf("expected *SandboxModeViolationError, got %T: %v", err, err)
+		t.Fatalf("expected *sandboxpolicy.SandboxModeViolationError, got %T: %v", err, err)
 	}
-	if violation.Policy != SandboxPolicyRequired {
-		t.Errorf("Policy = %v, want SandboxPolicyRequired", violation.Policy)
+	if violation.Policy != sandboxpolicy.SandboxPolicyRequired {
+		t.Errorf("Policy = %v, want sandboxpolicy.SandboxPolicyRequired", violation.Policy)
 	}
 }
 

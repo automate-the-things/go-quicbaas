@@ -23,6 +23,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	sandboxpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/sandbox"
 	"github.com/jeremyhahn/go-quicbaas/pkg/fleet"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
@@ -143,7 +144,7 @@ func TestBuildAgentRuntime_OpenVINOBackendReceivesTheContainerRuntime(t *testing
 	})
 	backends := map[string]orchestration.AgentBackend{"openvino": ov}
 	logger := newCaptureLogger()
-	cfg := serveRuntimeConfig(fleet.ContainerRuntimeDocker, orchestration.SandboxPolicyOptIn, t.TempDir())
+	cfg := serveRuntimeConfig(fleet.ContainerRuntimeDocker, sandboxpolicy.SandboxPolicyOptIn, t.TempDir())
 
 	if _, err := buildFleetRuntime(cfg, backends, logger); err != nil {
 		t.Fatalf("buildFleetRuntime: %v", err)

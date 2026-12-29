@@ -711,7 +711,7 @@ type SessionEventEnvelope struct {
 
 // Session management types
 
-// SandboxMode mirrors orchestration.SandboxMode for SDK callers so the SDK
+// SandboxMode mirrors pkg/policy/sandbox.SandboxMode for SDK callers so the SDK
 // does not force a dependency on the server-side orchestration package.
 type SandboxMode int32
 

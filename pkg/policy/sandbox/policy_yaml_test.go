@@ -11,7 +11,7 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-package orchestration
+package sandbox
 
 import (
 	"errors"
@@ -19,6 +19,8 @@ import (
 	"testing"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 )
 
 type sandboxPolicyDoc struct {
@@ -58,7 +60,7 @@ func TestSandboxPolicy_YAMLRefusesUnknown(t *testing.T) {
 		if err == nil {
 			t.Fatalf("unmarshal %q: expected an error, got policy %v", doc, got.Policy)
 		}
-		var invalid *InputValidationError
+		var invalid *container.InputValidationError
 		if !errors.As(err, &invalid) && !strings.Contains(err.Error(), "sandbox_policy") {
 			t.Fatalf("unmarshal %q: error %v does not name the field", doc, err)
 		}

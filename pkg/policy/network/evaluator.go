@@ -1,7 +1,7 @@
 // Package network is the sandbox-network policy kind: a tenant document
 // lists the sandbox networks its sessions may run on. Host networking is
 // an operator decision, never a tenant's: a document cannot list it, and a
-// request for it is refused through orchestration.ResolveSandboxNetwork.
+// request for it is refused through ResolveSandboxNetwork.
 package network
 
 import (
@@ -12,7 +12,6 @@ import (
 	"strings"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/container"
-	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/policy"
 )
 
@@ -89,8 +88,8 @@ func (Evaluator) Evaluate(_ context.Context, raw json.RawMessage, input any) (po
 			return policy.Decision{}, err
 		}
 	}
-	effective, err = orchestration.ResolveSandboxNetwork(effective, req.Requested)
-	var v *orchestration.SandboxNetworkNotAllowedError
+	effective, err = ResolveSandboxNetwork(effective, req.Requested)
+	var v *SandboxNetworkNotAllowedError
 	switch {
 	case errors.As(err, &v):
 		return policy.Decision{Reason: v.Error()}, nil

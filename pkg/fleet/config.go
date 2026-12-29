@@ -30,6 +30,8 @@ import (
 	"strings"
 	"time"
 
+	sandboxpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/sandbox"
+	mountpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/mount"
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
 	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
@@ -85,8 +87,8 @@ type Config struct {
 
 	// SandboxPolicy governs how SandboxModeDefault is resolved and which
 	// explicit modes are accepted. Daemons default to
-	// orchestration.SandboxPolicyRequired for compliance-first operation.
-	SandboxPolicy orchestration.SandboxPolicy `json:"sandbox_policy" yaml:"sandbox_policy"`
+	// sandboxpolicy.SandboxPolicyRequired for compliance-first operation.
+	SandboxPolicy sandboxpolicy.SandboxPolicy `json:"sandbox_policy" yaml:"sandbox_policy"`
 
 	// ContainerRuntime selects which OCI runtime to use for sandboxed
 	// sessions. "auto" probes docker then podman.
@@ -522,11 +524,11 @@ const defaultProjectsDirName = "projects"
 // admits it on the daemon.
 //
 // It admits the relayed signing sockets bound under EffectiveSocketsRoot, and
-// only those (orchestration.MountPolicy.SocketsRoot). A root that cannot be
+// only those (mountpolicy.MountPolicy.SocketsRoot). A root that cannot be
 // resolved grants no socket at all — Validate refuses such a configuration
 // before a daemon starts.
-func (c *Config) MountPolicy() *orchestration.MountPolicy {
-	policy := &orchestration.MountPolicy{
+func (c *Config) MountPolicy() *mountpolicy.MountPolicy {
+	policy := &mountpolicy.MountPolicy{
 		ProjectsRoot: c.EffectiveProjectsRoot(),
 		AllowedRoots: c.AllowedMountRoots,
 	}

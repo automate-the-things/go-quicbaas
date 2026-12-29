@@ -22,7 +22,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
+	sandboxpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/sandbox"
 )
 
 func writeConfigFile(t *testing.T, body string) string {
@@ -42,7 +42,7 @@ func TestLoadConfigFile_OverridesOnlyWhatItStates(t *testing.T) {
 	cfg := &Config{
 		BindAddr:      "127.0.0.1:9091",
 		TenantID:      "seeded",
-		SandboxPolicy: orchestration.SandboxPolicyRequired,
+		SandboxPolicy: sandboxpolicy.SandboxPolicyRequired,
 	}
 	if err := LoadConfigFile(path, cfg); err != nil {
 		t.Fatalf("LoadConfigFile: %v", err)
@@ -50,7 +50,7 @@ func TestLoadConfigFile_OverridesOnlyWhatItStates(t *testing.T) {
 	if cfg.TenantID != "acme" || cfg.MaxConcurrentJobs != 4 {
 		t.Fatalf("file values not applied: %+v", cfg)
 	}
-	if cfg.SandboxPolicy != orchestration.SandboxPolicyPreferred {
+	if cfg.SandboxPolicy != sandboxpolicy.SandboxPolicyPreferred {
 		t.Fatalf("sandbox_policy = %v, want preferred", cfg.SandboxPolicy)
 	}
 	if cfg.HeartbeatInterval != 15*time.Second {
@@ -113,7 +113,7 @@ func TestMarshalConfig_RoundTrips(t *testing.T) {
 		TenantID:          "acme",
 		BindAddr:          "0.0.0.0:9091",
 		Backends:          []BackendKind{BackendACP},
-		SandboxPolicy:     orchestration.SandboxPolicyRequired,
+		SandboxPolicy:     sandboxpolicy.SandboxPolicyRequired,
 		ImageMap:          map[string]string{"claude-code": "quicbaas/claude-code:v1"},
 		WorkDir:           "/srv/agent/work",
 		MaxConcurrentJobs: 3,

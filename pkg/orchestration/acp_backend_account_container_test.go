@@ -23,6 +23,7 @@ import (
 	"testing"
 	"time"
 
+	sandboxpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/sandbox"
 	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 )
 
@@ -127,7 +128,7 @@ func TestACPBackend_SpawnContainer_FileBasedAccount_MountsIsolatedDir(t *testing
 	sess, err := backend.Spawn(spawnCtx, &SpawnRequest{
 		WorkDir:        "/tmp",
 		AccountID:      "acct-1",
-		SandboxMode:    SandboxModeRequired,
+		SandboxMode:    sandboxpolicy.SandboxModeRequired,
 		ContainerImage: "opencode:test",
 	})
 	if err != nil {
@@ -206,7 +207,7 @@ func TestACPBackend_SpawnContainer_RefusesWhenTheCredentialDirDidNotMount(t *tes
 	_, err := backend.Spawn(spawnCtx, &SpawnRequest{
 		WorkDir:        "/tmp",
 		AccountID:      "acct-2",
-		SandboxMode:    SandboxModeRequired,
+		SandboxMode:    sandboxpolicy.SandboxModeRequired,
 		ContainerImage: "worker:test",
 	})
 	if err == nil {

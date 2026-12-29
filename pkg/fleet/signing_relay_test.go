@@ -37,6 +37,8 @@ import (
 	"google.golang.org/grpc/status"
 	"google.golang.org/grpc/test/bufconn"
 
+	sandboxpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/sandbox"
+	mountpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/mount"
 	"github.com/jeremyhahn/go-quicbaas/api/proto"
 	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
@@ -145,8 +147,8 @@ func newRelayHarness(t *testing.T) *relayHarness {
 	}}
 	h.runtime, err = NewRuntime(RuntimeConfig{
 		Backends:      map[string]orchestration.AgentBackend{"acp": backend},
-		SandboxPolicy: orchestration.SandboxPolicyOptIn,
-		MountPolicy:   &orchestration.MountPolicy{SocketsRoot: h.agentRoot},
+		SandboxPolicy: sandboxpolicy.SandboxPolicyOptIn,
+		MountPolicy:   &mountpolicy.MountPolicy{SocketsRoot: h.agentRoot},
 		Logger:        logger,
 		SocketsRoot:   h.agentRoot,
 	})

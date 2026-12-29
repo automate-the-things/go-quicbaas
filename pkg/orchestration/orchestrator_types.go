@@ -19,6 +19,7 @@ import (
 	"slices"
 	"time"
 
+	sandboxpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/sandbox"
 	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration/prompts"
@@ -831,15 +832,15 @@ type SpawnSessionRequest struct {
 	// ContextTokens the Agent declares its model accepts.
 	ContextTokens int `json:"context_tokens,omitempty"`
 
-	MCPServers      []MCPServerConfig        `json:"mcp_servers,omitempty"`
-	Env             map[string]string        `json:"env,omitempty"`              // env vars for agent
-	WorkDir         string                   `json:"work_dir,omitempty"`         // explicit work directory
-	SandboxMode     SandboxMode              `json:"sandbox_mode,omitempty"`     // sandbox-first policy selector; takes precedence over Sandboxed
-	Sandboxed       bool                     `json:"sandboxed,omitempty"`        // deprecated: use SandboxMode. true = SandboxModeRequired
-	ContainerImage  string                   `json:"container_image,omitempty"`  // container image override
-	ContainerConfig *container.ContainerSpec `json:"container_config,omitempty"` // full container spec override
-	Persistent      bool                     `json:"persistent,omitempty"`       // persistent session with context across prompts
-	ExtraArgs       []string                 `json:"extra_args,omitempty"`       // Additional CLI args for the agent command
+	MCPServers      []MCPServerConfig         `json:"mcp_servers,omitempty"`
+	Env             map[string]string         `json:"env,omitempty"`              // env vars for agent
+	WorkDir         string                    `json:"work_dir,omitempty"`         // explicit work directory
+	SandboxMode     sandboxpolicy.SandboxMode `json:"sandbox_mode,omitempty"`     // sandbox-first policy selector; takes precedence over Sandboxed
+	Sandboxed       bool                      `json:"sandboxed,omitempty"`        // deprecated: use SandboxMode. true = sandboxpolicy.SandboxModeRequired
+	ContainerImage  string                    `json:"container_image,omitempty"`  // container image override
+	ContainerConfig *container.ContainerSpec  `json:"container_config,omitempty"` // full container spec override
+	Persistent      bool                      `json:"persistent,omitempty"`       // persistent session with context across prompts
+	ExtraArgs       []string                  `json:"extra_args,omitempty"`       // Additional CLI args for the agent command
 
 	// Keep marks a session bound to no job as one the operator means to keep,
 	// and is persisted on its record (SessionRecord.Keep). Reconciliation
@@ -915,7 +916,7 @@ type SpawnSessionRequest struct {
 	// session's sandbox container. Every source is validated against the
 	// server's mount policy (managed projects root + operator allowlist)
 	// before any side effects; a source outside every permitted root fails
-	// the spawn with MountNotAllowedError. Ignored for non-sandboxed spawns.
+	// the spawn with mountpolicy.MountNotAllowedError. Ignored for non-sandboxed spawns.
 	ExtraMounts []container.ContainerMount `json:"extra_mounts,omitempty"`
 
 	// Workspace NAMES the directory the session works in, instead of WorkDir
@@ -944,15 +945,15 @@ func (r *SpawnSessionRequest) AgentRef() AgentRef {
 
 // EffectiveSandboxMode returns the sandbox mode to be resolved against the
 // active SandboxPolicy. Legacy callers that set Sandboxed=true without a
-// SandboxMode are mapped to SandboxModeRequired.
-func (r *SpawnSessionRequest) EffectiveSandboxMode() SandboxMode {
-	if r.SandboxMode != SandboxModeDefault {
+// SandboxMode are mapped to sandboxpolicy.SandboxModeRequired.
+func (r *SpawnSessionRequest) EffectiveSandboxMode() sandboxpolicy.SandboxMode {
+	if r.SandboxMode != sandboxpolicy.SandboxModeDefault {
 		return r.SandboxMode
 	}
 	if r.Sandboxed {
-		return SandboxModeRequired
+		return sandboxpolicy.SandboxModeRequired
 	}
-	return SandboxModeDefault
+	return sandboxpolicy.SandboxModeDefault
 }
 
 // SpawnSessionResponse contains the result of spawning a session.

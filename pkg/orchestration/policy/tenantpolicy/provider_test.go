@@ -26,10 +26,12 @@ import (
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
+	sandboxpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/sandbox"
+	mountpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/mount"
 	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
+	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration/policy/agentkinds"
 	"github.com/jeremyhahn/go-quicbaas/pkg/policy"
-	"github.com/jeremyhahn/go-quicbaas/pkg/policy/kinds"
 )
 
 // memResolver gives each tenant its own in-memory go-qrdb KV store; err, when
@@ -81,9 +83,9 @@ var testKey = hmacKey("tenantpolicy-test-key")
 
 func newProvider(t *testing.T) (*Provider, *policy.Store, *memResolver) {
 	t.Helper()
-	engine, err := kinds.New(testKey)
+	engine, err := agentkinds.NewEngine(testKey)
 	if err != nil {
-		t.Fatalf("kinds.New: %v", err)
+		t.Fatalf("NewEngine: %v", err)
 	}
 	r := newMemResolver()
 	store, err := policy.NewStore(r, engine)
@@ -190,13 +192,13 @@ func TestLookupReadsSignedDocuments(t *testing.T) {
 		t.Fatalf("LookupTrustPolicy = %v, %v; want pinned", tp, err)
 	}
 	sp, err := p.LookupSandboxPolicy(ctx, "acme")
-	if err != nil || sp == nil || *sp != orchestration.SandboxPolicyRequired {
+	if err != nil || sp == nil || *sp != sandboxpolicy.SandboxPolicyRequired {
 		t.Fatalf("LookupSandboxPolicy = %v, %v; want required", sp, err)
 	}
 	if got := p.TrustPolicy("acme"); got == nil || *got != container.TrustPolicyPinned {
 		t.Fatalf("TrustPolicy(acme) = %v, want pinned", got)
 	}
-	if got := p.SandboxPolicy("acme"); got == nil || *got != orchestration.SandboxPolicyRequired {
+	if got := p.SandboxPolicy("acme"); got == nil || *got != sandboxpolicy.SandboxPolicyRequired {
 		t.Fatalf("SandboxPolicy(acme) = %v, want required", got)
 	}
 }
@@ -236,7 +238,7 @@ func TestLookupRefusesUnverifiedDocument(t *testing.T) {
 	if got := p.TrustPolicy("acme"); got == nil || *got != container.TrustPolicyMeasured {
 		t.Fatalf("TrustPolicy(acme) = %v, want the strictest, measured", got)
 	}
-	if got := p.SandboxPolicy("acme"); got == nil || *got != orchestration.SandboxPolicyRequired {
+	if got := p.SandboxPolicy("acme"); got == nil || *got != sandboxpolicy.SandboxPolicyRequired {
 		t.Fatalf("SandboxPolicy(acme) = %v, want the strictest, required", got)
 	}
 }
@@ -326,7 +328,7 @@ func TestDecideMountsThroughTheEngine(t *testing.T) {
 			t.Fatalf("Mkdir: %v", err)
 		}
 	}
-	daemon := &orchestration.MountPolicy{AllowedRoots: []string{kept, dropped}}
+	daemon := &mountpolicy.MountPolicy{AllowedRoots: []string{kept, dropped}}
 	at := func(root string) []container.ContainerMount {
 		return []container.ContainerMount{{Source: filepath.Join(root, "data"), Target: "/data"}}
 	}

@@ -30,11 +30,11 @@ import (
 	secure "github.com/jeremyhahn/go-xkms/sdk/go/secure"
 	"golang.org/x/crypto/ssh"
 
+	sandboxpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/sandbox"
 	qberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/fleet"
 	"github.com/jeremyhahn/go-quicbaas/pkg/fleet/deploy"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
-	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 	orchestratorSDK "github.com/jeremyhahn/go-quicbaas/sdk/go/client/orchestrator"
 )
@@ -269,7 +269,7 @@ func validSpec() *deploy.Spec {
 		NodeBind:        "0.0.0.0:9091",
 		Backends:        []string{"acp"},
 		Binary:          "/tmp/bin/quicbaas",
-		Node:            fleet.Config{MaxConcurrentJobs: 2, SandboxPolicy: orchestration.SandboxPolicyRequired},
+		Node:            fleet.Config{MaxConcurrentJobs: 2, SandboxPolicy: sandboxpolicy.SandboxPolicyRequired},
 	}
 }
 

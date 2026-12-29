@@ -23,6 +23,8 @@ import (
 	"testing"
 	"time"
 
+	sandboxpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/sandbox"
+	mountpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/mount"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
 
@@ -61,7 +63,7 @@ func newWorkspaceRuntimeFixture(t *testing.T, withWorkspaces bool) *workspaceRun
 	}}
 	rc := RuntimeConfig{
 		Backends:         map[string]orchestration.AgentBackend{"acp": f.backend},
-		SandboxPolicy:    orchestration.SandboxPolicyRequired,
+		SandboxPolicy:    sandboxpolicy.SandboxPolicyRequired,
 		ContainerRuntime: &fakeContainerRuntime{available: true},
 		ImageMap:         map[string]string{"acp": "quicbaas/acp:test"},
 		Logger:           newTestLogger(t),
@@ -257,12 +259,12 @@ func TestSpawnWireContract_ANamedWorkspaceIsProvisionedOnTheDaemon(t *testing.T)
 		received <- req
 		return &orchestration.Session{ID: "sess-wire", Backend: "acp", WorkDir: req.WorkDir, CreatedAt: time.Now().UnixNano()}, nil
 	}}
-	remote, cleanup := newContractBoundary(t, backend, &orchestration.MountPolicy{ProjectsRoot: root},
+	remote, cleanup := newContractBoundary(t, backend, &mountpolicy.MountPolicy{ProjectsRoot: root},
 		&fakeContainerRuntime{available: true}, manager)
 	defer cleanup()
 
 	sess, err := remote.Spawn(context.Background(), &orchestration.SpawnRequest{
-		ProjectID: "proj-1", SandboxMode: orchestration.SandboxModeRequired,
+		ProjectID: "proj-1", SandboxMode: sandboxpolicy.SandboxModeRequired,
 		ContainerImage: "quicbaas/acp:test", Workspace: agentWorkspace(),
 	})
 	if err != nil {
@@ -288,11 +290,11 @@ func TestSpawnWireContract_ANamedWorkspaceIsProvisionedOnTheDaemon(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	blockedRemote, blockedCleanup := newContractBoundary(t, backend, &orchestration.MountPolicy{ProjectsRoot: root},
+	blockedRemote, blockedCleanup := newContractBoundary(t, backend, &mountpolicy.MountPolicy{ProjectsRoot: root},
 		&fakeContainerRuntime{available: true}, blockedManager)
 	defer blockedCleanup()
 	_, err = blockedRemote.Spawn(context.Background(), &orchestration.SpawnRequest{
-		ProjectID: "proj-1", SandboxMode: orchestration.SandboxModeRequired,
+		ProjectID: "proj-1", SandboxMode: sandboxpolicy.SandboxModeRequired,
 		ContainerImage: "quicbaas/acp:test", Workspace: agentWorkspace(),
 	})
 	if !errors.Is(err, orchestration.ErrSessionWorkspace) {
@@ -303,7 +305,7 @@ func TestSpawnWireContract_ANamedWorkspaceIsProvisionedOnTheDaemon(t *testing.T)
 	stale := agentWorkspace()
 	stale.Pin = &orchestration.WorkspacePlacement{AgentHost: "bufnet", Key: "task-a1", Dir: "/not/here"}
 	_, err = remote.Spawn(context.Background(), &orchestration.SpawnRequest{
-		ProjectID: "proj-1", SandboxMode: orchestration.SandboxModeRequired,
+		ProjectID: "proj-1", SandboxMode: sandboxpolicy.SandboxModeRequired,
 		ContainerImage: "quicbaas/acp:test", Workspace: stale,
 	})
 	if !errors.Is(err, orchestration.ErrSessionWorkspace) {
@@ -364,12 +366,12 @@ func TestRuntime_ARestartLeavesNoSpecOnDisk(t *testing.T) {
 		}
 		rt, err := NewRuntime(RuntimeConfig{
 			Backends:         map[string]orchestration.AgentBackend{"acp": &spawnBackend{}},
-			SandboxPolicy:    orchestration.SandboxPolicyRequired,
+			SandboxPolicy:    sandboxpolicy.SandboxPolicyRequired,
 			ContainerRuntime: &fakeContainerRuntime{available: true},
 			ImageMap:         map[string]string{"acp": "quicbaas/acp:test"},
 			Logger:           newTestLogger(t),
 			WorkDir:          workDir,
-			MountPolicy:      &orchestration.MountPolicy{ProjectsRoot: projects},
+			MountPolicy:      &mountpolicy.MountPolicy{ProjectsRoot: projects},
 			Workspaces:       manager,
 		})
 		if err != nil {

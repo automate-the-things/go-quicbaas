@@ -1,6 +1,6 @@
 // Package mount is the service-policy engine's mount kind: a tenant's signed
 // document that narrows the daemon's operator mount roots, evaluated over
-// orchestration.MountPolicy.Authorize.
+// MountPolicy.Authorize.
 package mount
 
 import (
@@ -11,7 +11,6 @@ import (
 	"path/filepath"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/container"
-	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/policy"
 )
 
@@ -25,7 +24,7 @@ type Spec struct {
 // Request is the mount kind's input: the daemon's own mount policy and the
 // mounts a spawn asks for on one request field.
 type Request struct {
-	Daemon   *orchestration.MountPolicy
+	Daemon   *MountPolicy
 	TenantID string
 	Field    string
 	Mounts   []container.ContainerMount
@@ -98,7 +97,7 @@ func (Evaluator) Evaluate(_ context.Context, raw json.RawMessage, input any) (po
 		}
 	}
 	err = narrowed.Authorize(req.TenantID, req.Field, req.Mounts)
-	var v *orchestration.MountNotAllowedError
+	var v *MountNotAllowedError
 	switch {
 	case errors.As(err, &v):
 		return policy.Decision{Reason: v.Error()}, nil

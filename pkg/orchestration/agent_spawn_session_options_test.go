@@ -19,6 +19,7 @@ import (
 	"slices"
 	"testing"
 
+	sandboxpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/sandbox"
 	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 )
 
@@ -173,7 +174,7 @@ func TestSpawnSessionRequest_SessionOptionsSurviveResume(t *testing.T) {
 	if err != nil {
 		t.Fatalf("withSessionOptions: %v", err)
 	}
-	record := newDurableSessionRecord(applied, SystemTenantID, "/work", "gpt-5.5", SandboxModeNone, container.TrustLevelDefault, "", true)
+	record := newDurableSessionRecord(applied, SystemTenantID, "/work", "gpt-5.5", sandboxpolicy.SandboxModeNone, container.TrustLevelDefault, "", true)
 	resumed := spawnRequestFromRecord(record)
 	if !slices.Equal(argValues(resumed.ExtraArgs, codexEffortArg), []string{`"medium"`}) ||
 		!slices.Equal(argValues(resumed.ExtraArgs, codexContextArg), []string{"64000"}) {

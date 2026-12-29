@@ -29,7 +29,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
-	"github.com/jeremyhahn/go-quicbaas/pkg/policy/admission"
+	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration/policy/admission"
 )
 
 func orchReq(method, target string, body []byte, params map[string]string) *http.Request {

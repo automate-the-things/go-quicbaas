@@ -23,6 +23,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	sandboxpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/sandbox"
 	"github.com/jeremyhahn/go-quicbaas/pkg/fleet"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
@@ -81,7 +82,7 @@ func TestIntegration_DaemonLifecycle(t *testing.T) {
 		// runtime layer that the spawn server delegates to.
 		session, err := d.Runtime().Spawn(ctx, tenantID, nil, "acp", &orchestration.SpawnRequest{
 			WorkDir:     t.TempDir(),
-			SandboxMode: orchestration.SandboxModeNone,
+			SandboxMode: sandboxpolicy.SandboxModeNone,
 		})
 		require.NoError(t, err, "Spawn must succeed")
 		require.NotEmpty(t, session.ID, "Session must have an ID")
@@ -124,7 +125,7 @@ func TestIntegration_DaemonLifecycle(t *testing.T) {
 					"acp": &stubAgentBackend{backendType: "acp"},
 				},
 				ContainerRuntime: &stubContainerRuntime{available: false},
-				SandboxPolicy:    orchestration.SandboxPolicyOptIn,
+				SandboxPolicy:    sandboxpolicy.SandboxPolicyOptIn,
 				Logger:           &testLogger{t: t},
 			})
 			require.NoError(t, err)
@@ -240,7 +241,7 @@ func TestIntegration_DaemonLifecycle(t *testing.T) {
 				"acp": &stubAgentBackend{backendType: "acp"},
 			},
 			ContainerRuntime: &stubContainerRuntime{available: false},
-			SandboxPolicy:    orchestration.SandboxPolicyOptIn,
+			SandboxPolicy:    sandboxpolicy.SandboxPolicyOptIn,
 			Logger:           &testLogger{t: t},
 		})
 		require.NoError(t, err)
@@ -269,7 +270,7 @@ func TestIntegration_DaemonLifecycle(t *testing.T) {
 		// Wait for at least one heartbeat via channel (no time.Sleep).
 		select {
 		case beat := <-hb.beatsCh:
-			assert.Equal(t, orchestration.SandboxPolicyOptIn, beat.SandboxPolicy,
+			assert.Equal(t, sandboxpolicy.SandboxPolicyOptIn, beat.SandboxPolicy,
 				"heartbeat must carry the daemon's sandbox policy")
 			assert.Greater(t, beat.SequenceNumber, uint64(0))
 		case <-ctx.Done():

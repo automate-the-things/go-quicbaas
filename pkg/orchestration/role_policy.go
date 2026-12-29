@@ -107,7 +107,7 @@ type RoleDemandReader interface {
 }
 
 // Admits is admits, exported for the policy engine's role kind
-// (pkg/policy/role): the same decision, unchanged.
+// (pkg/orchestration/policy/role): the same decision, unchanged.
 func (p RolePolicy) Admits(ctx context.Context, demand RoleDemandReader, tenantID string, role AgentRole, capacity, live int) (bool, string) {
 	return p.admits(ctx, demand, tenantID, role, capacity, live)
 }

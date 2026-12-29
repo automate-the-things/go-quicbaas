@@ -27,6 +27,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"golang.org/x/oauth2"
 
+	sandboxpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/sandbox"
 	"github.com/jeremyhahn/go-quicbaas/pkg/fleet"
 	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
@@ -108,7 +109,7 @@ func startDialNode(t *testing.T, srv *Server, clientCAs *x509.CertPool) *dialNod
 
 	rt, err := fleet.NewRuntime(fleet.RuntimeConfig{
 		Backends:      map[string]orchestration.AgentBackend{dialNodeBackend: dialNodeBackendStub{}},
-		SandboxPolicy: orchestration.SandboxPolicyOptIn,
+		SandboxPolicy: sandboxpolicy.SandboxPolicyOptIn,
 		Logger:        strictNoopLogger{},
 	})
 	require.NoError(t, err)

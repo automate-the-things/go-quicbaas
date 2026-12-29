@@ -23,6 +23,7 @@ import (
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
+	sandboxpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/sandbox"
 	api "github.com/jeremyhahn/go-quicbaas/pkg/api"
 	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
@@ -1624,7 +1625,7 @@ func (r *ToolRegistry) executeAgentSpawn(ctx context.Context, args map[string]in
 	// sandbox_mode: "default" | "required" | "none". Empty/missing defers
 	// to the server-side SandboxPolicy.
 	if raw := getString(args, "sandbox_mode"); raw != "" {
-		mode, parseErr := orchestration.ParseSandboxMode(raw)
+		mode, parseErr := sandboxpolicy.ParseSandboxMode(raw)
 		if parseErr != nil {
 			return nil, parseErr
 		}

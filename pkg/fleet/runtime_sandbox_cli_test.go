@@ -25,6 +25,8 @@ import (
 	"sync"
 	"testing"
 
+	sandboxpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/sandbox"
+	mountpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/mount"
 	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
@@ -160,11 +162,11 @@ func newRequiredCLIRuntime(t *testing.T, rt *streamJSONContainer) (*Runtime, str
 
 	runtime, err := NewRuntime(RuntimeConfig{
 		Backends:         map[string]orchestration.AgentBackend{"claude": backend},
-		SandboxPolicy:    orchestration.SandboxPolicyRequired,
+		SandboxPolicy:    sandboxpolicy.SandboxPolicyRequired,
 		ContainerRuntime: rt,
 		ImageMap:         map[string]string{"claude": "quicbaas-software-factory-worker:0.3.0-alpha"},
 		Logger:           newTestLogger(t),
-		MountPolicy:      &orchestration.MountPolicy{AllowedRoots: []string{root}},
+		MountPolicy:      &mountpolicy.MountPolicy{AllowedRoots: []string{root}},
 	})
 	if err != nil {
 		t.Fatalf("NewRuntime: %v", err)
@@ -231,9 +233,9 @@ func TestRuntime_RequiredSpawnOfACLIBackend_WithoutRuntimeIsRefusedAtConstructio
 	})
 	_, err := NewRuntime(RuntimeConfig{
 		Backends:      map[string]orchestration.AgentBackend{"claude": backend},
-		SandboxPolicy: orchestration.SandboxPolicyRequired,
+		SandboxPolicy: sandboxpolicy.SandboxPolicyRequired,
 		Logger:        newTestLogger(t),
-		MountPolicy:   &orchestration.MountPolicy{AllowedRoots: []string{t.TempDir()}},
+		MountPolicy:   &mountpolicy.MountPolicy{AllowedRoots: []string{t.TempDir()}},
 	})
 	if !errors.Is(err, ErrRuntimeSandboxRequiredNoRuntime) {
 		t.Fatalf("NewRuntime error = %v, want ErrRuntimeSandboxRequiredNoRuntime — "+

@@ -18,19 +18,20 @@ import (
 	"errors"
 	"testing"
 
+	sandboxpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/sandbox"
 	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 )
 
 // lookupPolicies implements TenantPolicyLookup; its legacy provider methods
 // panic, so a test passing with it proves the orchestrator asked the lookup.
 type lookupPolicies struct {
-	sandbox    *SandboxPolicy
+	sandbox    *sandboxpolicy.SandboxPolicy
 	trust      *container.TrustPolicy
 	sandboxErr error
 	trustErr   error
 }
 
-func (l *lookupPolicies) LookupSandboxPolicy(context.Context, string) (*SandboxPolicy, error) {
+func (l *lookupPolicies) LookupSandboxPolicy(context.Context, string) (*sandboxpolicy.SandboxPolicy, error) {
 	return l.sandbox, l.sandboxErr
 }
 
@@ -52,7 +53,7 @@ func (l *networkLookupPolicies) DecideSandboxNetwork(_ context.Context, tenantID
 	return l.decision, l.err
 }
 
-func (l *lookupPolicies) SandboxPolicy(string) *SandboxPolicy {
+func (l *lookupPolicies) SandboxPolicy(string) *sandboxpolicy.SandboxPolicy {
 	panic("legacy provider method called")
 }
 
@@ -106,7 +107,7 @@ func TestSpawnSession_TenantSandboxNetworkPolicyDeniesRefuses(t *testing.T) {
 	impl.SetTenantPolicyProvider(policies)
 
 	ctx := ContextWithTenant(context.Background(), "acme")
-	_, err := svc.SpawnSession(ctx, &SpawnSessionRequest{Backend: "mock", SandboxMode: SandboxModeRequired})
+	_, err := svc.SpawnSession(ctx, &SpawnSessionRequest{Backend: "mock", SandboxMode: sandboxpolicy.SandboxModeRequired})
 	var denied *TenantSandboxNetworkDeniedError
 	if !errors.As(err, &denied) {
 		t.Fatalf("SpawnSession error = %v, want *TenantSandboxNetworkDeniedError", err)
@@ -133,7 +134,7 @@ func TestSpawnSession_TenantSandboxNetworkPolicyErrorRefuses(t *testing.T) {
 	sentinel := errors.New("store unavailable")
 	impl.SetTenantPolicyProvider(&networkLookupPolicies{err: sentinel})
 
-	_, err := svc.SpawnSession(context.Background(), &SpawnSessionRequest{Backend: "mock", SandboxMode: SandboxModeRequired})
+	_, err := svc.SpawnSession(context.Background(), &SpawnSessionRequest{Backend: "mock", SandboxMode: sandboxpolicy.SandboxModeRequired})
 	if !errors.Is(err, sentinel) {
 		t.Fatalf("SpawnSession error = %v, want the lookup error", err)
 	}
@@ -221,7 +222,7 @@ func TestSpawnSession_ReplacementNodeNetworkIsDecidedAgain(t *testing.T) {
 			reportSandboxNetwork(resolver.next.Load(), tc.replacement)
 
 			ctx := ContextWithTenant(context.Background(), "tenant-a")
-			_, err := impl.SpawnSession(ctx, &SpawnSessionRequest{Backend: "claude", SandboxMode: SandboxModeRequired})
+			_, err := impl.SpawnSession(ctx, &SpawnSessionRequest{Backend: "claude", SandboxMode: sandboxpolicy.SandboxModeRequired})
 			if tc.denied {
 				var denied *TenantSandboxNetworkDeniedError
 				if !errors.As(err, &denied) {

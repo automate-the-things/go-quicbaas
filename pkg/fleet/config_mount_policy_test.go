@@ -23,6 +23,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	mountpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/mount"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
 
@@ -129,7 +130,7 @@ func TestConfig_MountPolicy_DeniesByDefault(t *testing.T) {
 func TestMapRuntimeError_MountDeniedMapsToPermissionDenied(t *testing.T) {
 	t.Parallel()
 
-	err := &orchestration.MountNotAllowedError{
+	err := &mountpolicy.MountNotAllowedError{
 		Field:    orchestration.MountFieldWorkDir,
 		TenantID: "tenant-a",
 		Source:   "/etc",

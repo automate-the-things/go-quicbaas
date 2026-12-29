@@ -11,7 +11,7 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-package orchestration
+package mount
 
 import (
 	"errors"
@@ -22,6 +22,22 @@ import (
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 )
+
+// workspaceDirName is the leaf directory a managed workspace keeps its
+// working tree in.
+const workspaceDirName = "workspace"
+
+// shortSocketDir returns a directory whose path leaves room for a unix socket
+// address, which t.TempDir's does not under a long TMPDIR.
+func shortSocketDir(t *testing.T) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("/tmp", "qbs")
+	if err != nil {
+		t.Fatalf("MkdirTemp: %v", err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	return dir
+}
 
 // mountPolicyFixture builds a projects root with two tenant subtrees and one
 // operator allowlist root on a temporary filesystem. Every path the policy is
@@ -101,7 +117,7 @@ func TestMountPolicy_AuthorizeSource(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			err := f.policy.AuthorizeSource(tt.tenant, MountFieldExtraMounts, tt.source)
+			err := f.policy.AuthorizeSource(tt.tenant, "extra_mounts", tt.source)
 			if tt.allowed {
 				if err != nil {
 					t.Fatalf("AuthorizeSource(%q, %q): expected allowed, got %v",
@@ -119,8 +135,8 @@ func TestMountPolicy_AuthorizeSource(t *testing.T) {
 			if denied.Source != tt.source {
 				t.Errorf("denied.Source = %q, want %q", denied.Source, tt.source)
 			}
-			if denied.Field != MountFieldExtraMounts {
-				t.Errorf("denied.Field = %q, want %q", denied.Field, MountFieldExtraMounts)
+			if denied.Field != "extra_mounts" {
+				t.Errorf("denied.Field = %q, want %q", denied.Field, "extra_mounts")
 			}
 		})
 	}
@@ -152,7 +168,7 @@ func TestMountPolicy_SymlinkEscapeDenied(t *testing.T) {
 		"symlink named through the target": filepath.Join(f.tenantA, "escape") + string(filepath.Separator),
 	} {
 		t.Run(name, func(t *testing.T) {
-			err := f.policy.AuthorizeSource("tenant-a", MountFieldWorkDir, source)
+			err := f.policy.AuthorizeSource("tenant-a", "work_dir", source)
 			var denied *MountNotAllowedError
 			if !errors.As(err, &denied) {
 				t.Fatalf("expected MountNotAllowedError for %q, got %T: %v", source, err, err)
@@ -169,7 +185,7 @@ func TestMountPolicy_SymlinkEscapeDenied(t *testing.T) {
 	if err := os.Symlink(filepath.Join(f.tenantA, "src"), inside); err != nil {
 		t.Fatalf("Symlink: %v", err)
 	}
-	if err := f.policy.AuthorizeSource("tenant-a", MountFieldWorkDir, inside); err != nil {
+	if err := f.policy.AuthorizeSource("tenant-a", "work_dir", inside); err != nil {
 		t.Fatalf("in-subtree symlink: expected allowed, got %v", err)
 	}
 }
@@ -194,12 +210,12 @@ func TestMountPolicy_SymlinkedRootStillMatches(t *testing.T) {
 	// Root configured as the symlink, source named through the symlink.
 	policy := &MountPolicy{ProjectsRoot: link}
 	viaLink := filepath.Join(link, "tenant-a", "proj-1", workspaceDirName)
-	if err := policy.AuthorizeSource("tenant-a", MountFieldWorkDir, viaLink); err != nil {
+	if err := policy.AuthorizeSource("tenant-a", "work_dir", viaLink); err != nil {
 		t.Fatalf("symlinked root, symlinked source: expected allowed, got %v", err)
 	}
 
 	// Root configured as the symlink, source named by its real path.
-	if err := policy.AuthorizeSource("tenant-a", MountFieldWorkDir, workspace); err != nil {
+	if err := policy.AuthorizeSource("tenant-a", "work_dir", workspace); err != nil {
 		t.Fatalf("symlinked root, real source: expected allowed, got %v", err)
 	}
 
@@ -208,7 +224,7 @@ func TestMountPolicy_SymlinkedRootStillMatches(t *testing.T) {
 	if err := os.MkdirAll(other, 0o700); err != nil {
 		t.Fatalf("MkdirAll: %v", err)
 	}
-	if err := policy.AuthorizeSource("tenant-a", MountFieldWorkDir,
+	if err := policy.AuthorizeSource("tenant-a", "work_dir",
 		filepath.Join(link, "tenant-b", "proj-2", workspaceDirName)); err == nil {
 		t.Fatal("cross-tenant path through a symlinked root: expected denial, got nil")
 	}
@@ -222,23 +238,23 @@ func TestMountPolicy_Authorize_DenyByDefault(t *testing.T) {
 
 	// A nil policy denies everything.
 	var nilPolicy *MountPolicy
-	if err := nilPolicy.Authorize("tenant-a", MountFieldExtraMounts, mounts); err == nil {
+	if err := nilPolicy.Authorize("tenant-a", "extra_mounts", mounts); err == nil {
 		t.Fatal("nil policy: expected denial, got nil")
 	}
 
 	// An empty policy denies everything.
-	if err := (&MountPolicy{}).Authorize("tenant-a", MountFieldExtraMounts, mounts); err == nil {
+	if err := (&MountPolicy{}).Authorize("tenant-a", "extra_mounts", mounts); err == nil {
 		t.Fatal("empty policy: expected denial, got nil")
 	}
 
 	// Relative roots can never widen the policy.
 	relPolicy := &MountPolicy{ProjectsRoot: "projects", AllowedRoots: []string{"data"}}
-	if err := relPolicy.Authorize("tenant-a", MountFieldExtraMounts, mounts); err == nil {
+	if err := relPolicy.Authorize("tenant-a", "extra_mounts", mounts); err == nil {
 		t.Fatal("relative-roots policy: expected denial, got nil")
 	}
 
 	// No mounts is always fine, even with no policy.
-	if err := nilPolicy.Authorize("tenant-a", MountFieldExtraMounts, nil); err != nil {
+	if err := nilPolicy.Authorize("tenant-a", "extra_mounts", nil); err != nil {
 		t.Fatalf("nil policy with no mounts: expected nil, got %v", err)
 	}
 }
@@ -252,7 +268,9 @@ func TestMountPolicy_AdmitsASourcelessTmpfs(t *testing.T) {
 	t.Parallel()
 
 	f := newMountPolicyFixture(t)
-	if err := f.policy.Authorize("tenant-a", MountFieldExtraMounts, []container.ContainerMount{WorkspaceCredentialMount()}); err != nil {
+	if err := f.policy.Authorize("tenant-a", "extra_mounts", []container.ContainerMount{
+		{Type: container.MountTypeTmpfs, Target: "/run/credentials"},
+	}); err != nil {
 		t.Fatalf("the credential tier was refused: %v", err)
 	}
 
@@ -262,7 +280,7 @@ func TestMountPolicy_AdmitsASourcelessTmpfs(t *testing.T) {
 	}
 	for name, mount := range refused {
 		var denied *MountNotAllowedError
-		if err := f.policy.Authorize("tenant-a", MountFieldExtraMounts, []container.ContainerMount{mount}); !errors.As(err, &denied) {
+		if err := f.policy.Authorize("tenant-a", "extra_mounts", []container.ContainerMount{mount}); !errors.As(err, &denied) {
 			t.Errorf("%s: err = %v, want *MountNotAllowedError", name, err)
 		}
 	}
@@ -272,7 +290,7 @@ func TestMountPolicy_Authorize_FirstViolationWins(t *testing.T) {
 	t.Parallel()
 
 	f := newMountPolicyFixture(t)
-	err := f.policy.Authorize("tenant-a", MountFieldExtraMounts, []container.ContainerMount{
+	err := f.policy.Authorize("tenant-a", "extra_mounts", []container.ContainerMount{
 		{Source: f.tenantA, Target: "/a"},
 		{Source: "/etc", Target: "/b"},
 	})
@@ -289,7 +307,7 @@ func TestMountNotAllowedError_Message(t *testing.T) {
 	t.Parallel()
 
 	err := &MountNotAllowedError{
-		Field:    MountFieldWorkDir,
+		Field:    "work_dir",
 		TenantID: "tenant-a",
 		Source:   "/",
 		Reason:   "nope",
@@ -331,7 +349,7 @@ func newSocketsRootFixture(t *testing.T) socketsRootFixture {
 	if err := os.Mkdir(session, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	socket := filepath.Join(session, WorkspaceSigningAgentSocketFile)
+	socket := filepath.Join(session, SigningAgentSocketFile)
 	listener, err := net.Listen("unix", socket)
 	if err != nil {
 		t.Fatalf("bind the session socket: %v", err)
@@ -350,18 +368,12 @@ func newSocketsRootFixture(t *testing.T) socketsRootFixture {
 // socket is the daemon's, not the tenant's.
 func TestMountPolicy_AdmitsTheSigningSocketUnderTheSocketsRoot(t *testing.T) {
 	f := newSocketsRootFixture(t)
-	mount := container.ContainerMount{Source: f.socket, Target: WorkspaceSigningAgentSocket, ReadOnly: true}
-	if err := f.policy.Authorize("tenant-a", MountFieldExtraMounts, []container.ContainerMount{mount}); err != nil {
+	mount := container.ContainerMount{Source: f.socket, Target: "/run/agent.sock", ReadOnly: true}
+	if err := f.policy.Authorize("tenant-a", "extra_mounts", []container.ContainerMount{mount}); err != nil {
 		t.Fatalf("the signing socket was denied: %v", err)
 	}
-	if err := f.policy.Authorize("", MountFieldExtraMounts, []container.ContainerMount{mount}); err != nil {
+	if err := f.policy.Authorize("", "extra_mounts", []container.ContainerMount{mount}); err != nil {
 		t.Errorf("the socket is the daemon's, not a tenant's, yet an untenanted spawn was denied: %v", err)
-	}
-	// The mount the runner actually builds is the one that has to pass.
-	req := &SpawnSessionRequest{Workspace: &SessionWorkspace{TenantID: "tenant-a", ProjectID: "p1", Key: "k"}}
-	ApplyWorkspaceSpec(req, &WorkspaceSpecFiles{}, f.socket)
-	if err := f.policy.Authorize("tenant-a", MountFieldExtraMounts, req.ExtraMounts); err != nil {
-		t.Errorf("the mount ApplyWorkspaceSpec builds was denied: %v", err)
 	}
 }
 
@@ -382,7 +394,7 @@ func TestMountPolicy_TheSocketsRootGrantIsOnlyTheSocket(t *testing.T) {
 	if err := os.Mkdir(impostorDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	impostor := filepath.Join(impostorDir, WorkspaceSigningAgentSocketFile)
+	impostor := filepath.Join(impostorDir, SigningAgentSocketFile)
 	if err := os.WriteFile(impostor, []byte("not a socket"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -390,7 +402,7 @@ func TestMountPolicy_TheSocketsRootGrantIsOnlyTheSocket(t *testing.T) {
 	if err := os.Mkdir(deepDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	deep := filepath.Join(deepDir, WorkspaceSigningAgentSocketFile)
+	deep := filepath.Join(deepDir, SigningAgentSocketFile)
 	if err := os.WriteFile(deep, []byte("two levels down"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -403,7 +415,7 @@ func TestMountPolicy_TheSocketsRootGrantIsOnlyTheSocket(t *testing.T) {
 		"a socket name two levels down":      {Source: deep, ReadOnly: true},
 		"the socket, writable":               {Source: f.socket, ReadOnly: false},
 	} {
-		err := f.policy.Authorize("tenant-a", MountFieldExtraMounts, []container.ContainerMount{mount})
+		err := f.policy.Authorize("tenant-a", "extra_mounts", []container.ContainerMount{mount})
 		var denied *MountNotAllowedError
 		if !errors.As(err, &denied) {
 			t.Errorf("%s: err = %v, want *MountNotAllowedError", name, err)
@@ -412,19 +424,19 @@ func TestMountPolicy_TheSocketsRootGrantIsOnlyTheSocket(t *testing.T) {
 
 	// AuthorizeSource is the work-directory door and cannot express
 	// read-only, so it never opens the sockets root either.
-	if err := f.policy.AuthorizeSource("tenant-a", MountFieldWorkDir, f.socket); err == nil {
+	if err := f.policy.AuthorizeSource("tenant-a", "work_dir", f.socket); err == nil {
 		t.Error("the signing socket was admitted as a work directory")
 	}
 
 	// An unset sockets root grants nothing, which is what an unwired daemon
 	// must do.
 	f.policy.SocketsRoot = ""
-	if err := f.policy.Authorize("tenant-a", MountFieldExtraMounts,
+	if err := f.policy.Authorize("tenant-a", "extra_mounts",
 		[]container.ContainerMount{{Source: f.socket, ReadOnly: true}}); err == nil {
 		t.Error("a policy with no sockets root admitted a socket anyway")
 	}
 	f.policy.SocketsRoot = "relative/sockets"
-	if err := f.policy.Authorize("tenant-a", MountFieldExtraMounts,
+	if err := f.policy.Authorize("tenant-a", "extra_mounts",
 		[]container.ContainerMount{{Source: f.socket, ReadOnly: true}}); err == nil {
 		t.Error("a relative sockets root admitted a socket anyway")
 	}
@@ -441,8 +453,8 @@ func TestMountPolicy_SymlinkedSocketsRootStillMatches(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.policy.SocketsRoot = link
-	linked := filepath.Join(link, filepath.Base(f.session), WorkspaceSigningAgentSocketFile)
-	if err := f.policy.Authorize("tenant-a", MountFieldExtraMounts,
+	linked := filepath.Join(link, filepath.Base(f.session), SigningAgentSocketFile)
+	if err := f.policy.Authorize("tenant-a", "extra_mounts",
 		[]container.ContainerMount{{Source: linked, ReadOnly: true}}); err != nil {
 		t.Fatalf("a socket under a symlinked sockets root was denied: %v", err)
 	}

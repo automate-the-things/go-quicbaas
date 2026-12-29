@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	sandboxpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/sandbox"
 	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 )
 
@@ -95,7 +96,7 @@ func TestSpawnContainerJSONRPC_DetachesContainerFromRequestCtx(t *testing.T) {
 		ProjectID:      "p",
 		WorkDir:        "/tmp",
 		Model:          "test-model",
-		SandboxMode:    SandboxModeRequired,
+		SandboxMode:    sandboxpolicy.SandboxModeRequired,
 		ContainerImage: "img:latest",
 	})
 	if err != nil {

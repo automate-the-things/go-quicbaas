@@ -25,6 +25,9 @@ import (
 	grpccodes "google.golang.org/grpc/codes"
 	grpcstatus "google.golang.org/grpc/status"
 
+	sandboxpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/sandbox"
+	mountpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/mount"
+	networkpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/network"
 	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	qerrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
@@ -65,7 +68,7 @@ func TestHandleOrchestratorError_Dispatch(t *testing.T) {
 		// a mount-allowlist misconfiguration from a server fault.
 		{
 			"mount_not_allowed",
-			&orchestration.MountNotAllowedError{
+			&mountpolicy.MountNotAllowedError{
 				Field:    orchestration.MountFieldWorkDir,
 				TenantID: "tenant-a",
 				Source:   "/etc",
@@ -75,9 +78,9 @@ func TestHandleOrchestratorError_Dispatch(t *testing.T) {
 		},
 		{
 			"sandbox_mode_violation",
-			&orchestration.SandboxModeViolationError{
-				Requested: orchestration.SandboxModeNone,
-				Policy:    orchestration.SandboxPolicyRequired,
+			&sandboxpolicy.SandboxModeViolationError{
+				Requested: sandboxpolicy.SandboxModeNone,
+				Policy:    sandboxpolicy.SandboxPolicyRequired,
 				Reason:    "raw exec forbidden under this policy",
 			},
 			http.StatusForbidden,
@@ -93,7 +96,7 @@ func TestHandleOrchestratorError_Dispatch(t *testing.T) {
 		},
 		{
 			"sandbox_network_not_allowed",
-			&orchestration.SandboxNetworkNotAllowedError{
+			&networkpolicy.SandboxNetworkNotAllowedError{
 				Requested: "host",
 				Effective: container.SandboxNetworkDefault,
 			},
@@ -139,7 +142,7 @@ func TestIsOrchForbiddenError(t *testing.T) {
 func TestHandleOrchestratorError_PolicyDenialKeepsMessage(t *testing.T) {
 	w := httptest.NewRecorder()
 	r := httptest.NewRequest(http.MethodPost, "/api/v1/orchestrator/sessions", nil)
-	handleOrchestratorError(w, r, &orchestration.MountNotAllowedError{
+	handleOrchestratorError(w, r, &mountpolicy.MountNotAllowedError{
 		Field:    orchestration.MountFieldWorkDir,
 		TenantID: "tenant-a",
 		Source:   "/etc/shadow",

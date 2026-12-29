@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	sandboxpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/sandbox"
 	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 )
 
@@ -98,7 +99,7 @@ func TestACPBackend_SandboxNetwork_RequestCannotSelectHost(t *testing.T) {
 	defer cancel()
 	sess, err := backend.Spawn(ctx, &SpawnRequest{
 		WorkDir:        "/tmp",
-		SandboxMode:    SandboxModeRequired,
+		SandboxMode:    sandboxpolicy.SandboxModeRequired,
 		ContainerImage: "opencode:test",
 		// Everything a caller can express about the container.
 		Env:         map[string]string{"NETWORK": "host", "QUICBAAS_NETWORK": "host"},
@@ -137,7 +138,7 @@ func spawnSandboxSpecWithLogger(t *testing.T, cfg ACPBackendConfig, logger *reco
 
 	sess, err := backend.Spawn(ctx, &SpawnRequest{
 		WorkDir:        "/tmp",
-		SandboxMode:    SandboxModeRequired,
+		SandboxMode:    sandboxpolicy.SandboxModeRequired,
 		ContainerImage: "opencode:test",
 	})
 	if err != nil {

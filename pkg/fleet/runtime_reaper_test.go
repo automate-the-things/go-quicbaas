@@ -21,6 +21,7 @@ import (
 	"testing"
 	"time"
 
+	mountpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/mount"
 	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
@@ -130,7 +131,7 @@ func TestNewRuntime_RefusesAGoCacheTheMountPolicyReaches(t *testing.T) {
 		ContainerRuntime: &fakeContainerRuntime{available: true},
 		Logger:           newTestLogger(t),
 		WorkDir:          t.TempDir(),
-		MountPolicy:      &orchestration.MountPolicy{ProjectsRoot: projects},
+		MountPolicy:      &mountpolicy.MountPolicy{ProjectsRoot: projects},
 		GoBuildCache:     orchestration.GoBuildCache{Root: filepath.Join(projects, "cache")},
 	})
 	if !errors.Is(err, orchestration.ErrGoBuildCache) {

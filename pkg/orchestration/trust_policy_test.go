@@ -16,6 +16,7 @@ package orchestration
 import (
 	"testing"
 
+	sandboxpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/sandbox"
 	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 )
 
@@ -26,11 +27,11 @@ var pinOnlyCapabilities = container.TrustCapabilities{DigestPinning: true}
 // axes do not interfere: an unsandboxed execution can still be digest-pinned,
 // and a sandboxed one can carry no trust requirement.
 func TestTrustAxisIsIndependentOfSandboxAxis(t *testing.T) {
-	sandboxMode, err := ResolveSandboxMode(SandboxModeNone, SandboxPolicyOptIn, nil, false)
+	sandboxMode, err := sandboxpolicy.ResolveSandboxMode(sandboxpolicy.SandboxModeNone, sandboxpolicy.SandboxPolicyOptIn, nil, false)
 	if err != nil {
 		t.Fatalf("unexpected sandbox error: %v", err)
 	}
-	if sandboxMode != SandboxModeNone {
+	if sandboxMode != sandboxpolicy.SandboxModeNone {
 		t.Fatalf("sandbox mode = %v, want none", sandboxMode)
 	}
 

@@ -23,6 +23,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	sandboxpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/sandbox"
 	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
@@ -47,7 +48,7 @@ type HeartbeatSender interface {
 // HeartbeatStatus captures the state reported on each heartbeat tick.
 type HeartbeatStatus struct {
 	ActiveSessions int
-	SandboxPolicy  orchestration.SandboxPolicy
+	SandboxPolicy  sandboxpolicy.SandboxPolicy
 	Backends       []string
 	HasContainerRT bool
 	SequenceNumber uint64

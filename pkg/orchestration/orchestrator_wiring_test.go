@@ -23,6 +23,8 @@ import (
 	"sync"
 	"testing"
 
+	sandboxpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/sandbox"
+	mountpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/mount"
 	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 )
 
@@ -775,7 +777,7 @@ func TestOrchestrator_SpawnSession_Sandboxed(t *testing.T) {
 	if mkErr := os.MkdirAll(workspace, 0o700); mkErr != nil {
 		t.Fatalf("MkdirAll: %v", mkErr)
 	}
-	impl.SetMountPolicy(&MountPolicy{ProjectsRoot: projectsRoot})
+	impl.SetMountPolicy(&mountpolicy.MountPolicy{ProjectsRoot: projectsRoot})
 
 	resp, spawnErr := svc.SpawnSession(context.Background(), &SpawnSessionRequest{
 		Backend:        "mock",
@@ -885,10 +887,10 @@ func TestOrchestrator_SpawnSession_Sandboxed_RuntimeUnavailable(t *testing.T) {
 	t.Parallel()
 
 	// Under sandbox-first semantics (Phase 1), an explicit sandboxed=true
-	// request (SandboxModeRequired) MUST be rejected when no container
+	// request (sandboxpolicy.SandboxModeRequired) MUST be rejected when no container
 	// runtime is available. Legacy silent fallback to raw exec is removed
-	// by design — callers wanting fallback should use SandboxModeDefault
-	// under SandboxPolicyPreferred.
+	// by design — callers wanting fallback should use sandboxpolicy.SandboxModeDefault
+	// under sandboxpolicy.SandboxPolicyPreferred.
 	rt := &mockContainerRuntime{available: false}
 	backends := map[string]AgentBackend{
 		"mock": &mockAgentBackend{},
@@ -905,18 +907,18 @@ func TestOrchestrator_SpawnSession_Sandboxed_RuntimeUnavailable(t *testing.T) {
 		Sandboxed:      true,
 		ContainerImage: "quicbaas/agent:latest",
 	})
-	var violation *SandboxModeViolationError
+	var violation *sandboxpolicy.SandboxModeViolationError
 	if !errors.As(spawnErr, &violation) {
-		t.Fatalf("expected SandboxModeViolationError, got %T: %v", spawnErr, spawnErr)
+		t.Fatalf("expected sandboxpolicy.SandboxModeViolationError, got %T: %v", spawnErr, spawnErr)
 	}
-	if violation.Requested != SandboxModeRequired {
-		t.Errorf("violation.Requested = %v, want SandboxModeRequired", violation.Requested)
+	if violation.Requested != sandboxpolicy.SandboxModeRequired {
+		t.Errorf("violation.Requested = %v, want sandboxpolicy.SandboxModeRequired", violation.Requested)
 	}
 }
 
 // TestOrchestrator_SpawnSession_DefaultPreferred_FallsBack verifies the
 // fallback path that the legacy test above used to exercise: a caller with
-// SandboxModeDefault under SandboxPolicyPreferred degrades to raw exec when
+// sandboxpolicy.SandboxModeDefault under sandboxpolicy.SandboxPolicyPreferred degrades to raw exec when
 // no runtime is available. This is how operators opt into "try container,
 // but don't fail if impossible" behavior.
 func TestOrchestrator_SpawnSession_DefaultPreferred_FallsBack(t *testing.T) {
@@ -932,7 +934,7 @@ func TestOrchestrator_SpawnSession_DefaultPreferred_FallsBack(t *testing.T) {
 	}
 	impl := svc.(*agentServiceImpl)
 	impl.SetContainerRuntime(rt)
-	impl.SetSandboxPolicy(SandboxPolicyPreferred)
+	impl.SetSandboxPolicy(sandboxpolicy.SandboxPolicyPreferred)
 
 	resp, spawnErr := svc.SpawnSession(context.Background(), &SpawnSessionRequest{
 		Backend:        "mock",

@@ -31,6 +31,7 @@ import (
 	"github.com/spf13/cobra"
 	oauthpkg "golang.org/x/oauth2"
 
+	sandboxpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/sandbox"
 	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/fleet"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
@@ -746,7 +747,7 @@ func buildFleetHTTPClient(cfg *fleet.Config) (*http.Client, error) {
 
 // buildServeConfig converts CLI flag values into a validated Config.
 func buildServeConfig() (*fleet.Config, error) {
-	policy, err := orchestration.ParseSandboxPolicy(serveSandboxPolicy)
+	policy, err := sandboxpolicy.ParseSandboxPolicy(serveSandboxPolicy)
 	if err != nil {
 		return nil, err
 	}

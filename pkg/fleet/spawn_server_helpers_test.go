@@ -22,6 +22,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	sandboxpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/sandbox"
 	proto "github.com/jeremyhahn/go-quicbaas/api/proto"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
@@ -39,8 +40,8 @@ func TestMapRuntimeError_NilReturnsNil(t *testing.T) {
 
 func TestMapRuntimeError_SandboxViolationMapsToFailedPrecondition(t *testing.T) {
 	t.Parallel()
-	err := &orchestration.SandboxModeViolationError{
-		Requested: orchestration.SandboxModeRequired,
+	err := &sandboxpolicy.SandboxModeViolationError{
+		Requested: sandboxpolicy.SandboxModeRequired,
 	}
 	got := mapRuntimeError(err)
 	st, ok := status.FromError(got)

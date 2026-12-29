@@ -14,7 +14,7 @@
 // Package tenantpolicy gives the orchestrator each tenant's sandbox, trust,
 // sandbox-network and mount policy from the tenant's signed policy documents in its
 // go-qrdb store, verified through the policy engine on every read. An override can only
-// tighten the server's policy (orchestration.ResolveSandboxMode and
+// tighten the server's policy (sandboxpolicy.ResolveSandboxMode and
 // ResolveTrustLevel decide that); a document that cannot be read or verified is
 // an error, never a missing override.
 package tenantpolicy
@@ -26,11 +26,13 @@ import (
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
+	sandboxpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/sandbox"
+	mountpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/mount"
 	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
+	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration/policy/communication"
+	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration/policy/lifecycle"
 	"github.com/jeremyhahn/go-quicbaas/pkg/policy"
-	"github.com/jeremyhahn/go-quicbaas/pkg/policy/communication"
-	"github.com/jeremyhahn/go-quicbaas/pkg/policy/lifecycle"
 	"github.com/jeremyhahn/go-quicbaas/pkg/policy/mount"
 	"github.com/jeremyhahn/go-quicbaas/pkg/policy/network"
 	"github.com/jeremyhahn/go-quicbaas/pkg/policy/sandbox"
@@ -114,7 +116,7 @@ func (p *Provider) read(ctx context.Context, tenantID string, kind policy.Kind) 
 
 // LookupSandboxPolicy returns the tenant's signed sandbox override, nil, nil
 // when it has none, or the error that kept it from being read or verified.
-func (p *Provider) LookupSandboxPolicy(ctx context.Context, tenantID string) (*orchestration.SandboxPolicy, error) {
+func (p *Provider) LookupSandboxPolicy(ctx context.Context, tenantID string) (*sandboxpolicy.SandboxPolicy, error) {
 	l, err := p.read(ctx, tenantID, policy.KindSandbox)
 	if err != nil || l == nil {
 		return nil, err
@@ -170,7 +172,7 @@ func (p *Provider) DecideSandboxNetwork(ctx context.Context, tenantID string, ef
 // authorizes them under the daemon's policy narrowed to the roots the
 // document keeps. It returns nil, nil when the tenant has no such document,
 // and the error that kept a stored one from being read or verified otherwise.
-func (p *Provider) DecideMounts(ctx context.Context, tenantID string, daemon *orchestration.MountPolicy, storageTenant, field string, mounts []container.ContainerMount) (*orchestration.MountDecision, error) {
+func (p *Provider) DecideMounts(ctx context.Context, tenantID string, daemon *mountpolicy.MountPolicy, storageTenant, field string, mounts []container.ContainerMount) (*orchestration.MountDecision, error) {
 	if tenantID == "" {
 		return nil, nil
 	}
@@ -194,10 +196,10 @@ func (p *Provider) DecideMounts(ctx context.Context, tenantID string, daemon *or
 // asks through TenantPolicyLookup; this exists only for the interface, and it
 // fails closed: a document that cannot be read or verified gives the strictest
 // policy.
-func (p *Provider) SandboxPolicy(tenantID string) *orchestration.SandboxPolicy {
+func (p *Provider) SandboxPolicy(tenantID string) *sandboxpolicy.SandboxPolicy {
 	sp, err := p.LookupSandboxPolicy(context.Background(), tenantID)
 	if err != nil {
-		strictest := orchestration.SandboxPolicyRequired
+		strictest := sandboxpolicy.SandboxPolicyRequired
 		return &strictest
 	}
 	return sp

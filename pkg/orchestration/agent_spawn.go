@@ -20,6 +20,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	sandboxpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/sandbox"
 )
 
 // =============================================================================
@@ -149,7 +151,7 @@ func (r *SpawnSessionRequest) forAgent(agent Agent) (*SpawnSessionRequest, error
 	candidate.Env = maps.Clone(r.Env)
 	if image := strings.TrimSpace(agent.Image); image != "" && strings.TrimSpace(candidate.ContainerImage) == "" {
 		candidate.ContainerImage = image
-		candidate.SandboxMode = SandboxModeRequired
+		candidate.SandboxMode = sandboxpolicy.SandboxModeRequired
 	}
 	if strings.TrimSpace(candidate.SystemPrompt) == "" {
 		prompt, err := agent.resolvePrompt(r.Role)

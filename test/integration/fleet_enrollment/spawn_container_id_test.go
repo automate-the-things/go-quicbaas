@@ -29,6 +29,8 @@ import (
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/test/bufconn"
 
+	sandboxpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/sandbox"
+	mountpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/mount"
 	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/fleet"
 	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
@@ -229,8 +231,8 @@ func spawnBoundary(t *testing.T, workDir string) (*orchestration.RemoteACPBacken
 
 	daemonRuntime, err := fleet.NewRuntime(fleet.RuntimeConfig{
 		Backends:         map[string]orchestration.AgentBackend{"acp": backend},
-		SandboxPolicy:    orchestration.SandboxPolicyRequired,
-		MountPolicy:      &orchestration.MountPolicy{AllowedRoots: []string{workDir}},
+		SandboxPolicy:    sandboxpolicy.SandboxPolicyRequired,
+		MountPolicy:      &mountpolicy.MountPolicy{AllowedRoots: []string{workDir}},
 		ContainerRuntime: runtimeDouble,
 		ImageMap:         map[string]string{"acp": spawnContainerImage},
 		Logger:           spawnLogger(t),
@@ -300,7 +302,7 @@ func TestE2E_RemoteSpawn_ReturnsTheContainerTheDaemonCreated(t *testing.T) {
 	session, err := central.Spawn(context.Background(), &orchestration.SpawnRequest{
 		ProjectID:   "proj-burnin",
 		WorkDir:     workDir,
-		SandboxMode: orchestration.SandboxModeRequired,
+		SandboxMode: sandboxpolicy.SandboxModeRequired,
 	})
 	require.NoError(t, err, "the sandboxed remote spawn failed")
 
@@ -336,7 +338,7 @@ func TestE2E_RemoteSpawn_AnUnsandboxedSessionReportsNoContainer(t *testing.T) {
 	_, err := central.Spawn(context.Background(), &orchestration.SpawnRequest{
 		ProjectID:   "proj-burnin",
 		WorkDir:     workDir,
-		SandboxMode: orchestration.SandboxModeNone,
+		SandboxMode: sandboxpolicy.SandboxModeNone,
 	})
 	require.Error(t, err, "the daemon's required policy accepted an unsandboxed spawn")
 	require.Empty(t, runtimeDouble.containers(),
