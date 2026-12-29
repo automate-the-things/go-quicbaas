@@ -154,7 +154,10 @@ Client certificates must:
 operator's own or self-issued. That same composed set, the platform CA and
 the `tls_ca_file` certificates together, anchors the RFC 8705
 `tls_client_auth` authenticator, PIV smartcard login and PIV invite
-activation, so a client the handshake accepts is one they accept too.
+activation, so a client the handshake accepts is one they accept too. The
+embedded go-qrdb node holds the platform CA and the `tls_ca_file` certificates
+in its static client pool, so API requests, the OCI registry's included,
+accept them as well.
 
 - A configured `tls_ca_file` that cannot be read, or holds no certificate,
   stops the boot with a `ClientTrustAnchorsError`.

@@ -61,6 +61,9 @@ func (s *Server) loadOperatorClientTrustAnchors() error {
 	anchors := &clientTrustAnchors{certs: certs, pool: x509.NewCertPool()}
 	anchors.appendTo(anchors.pool)
 	s.clientTrustAnchors = anchors
+	// The qrdb node verifies a request's certificate against its own static
+	// pool, not against the handshake's ClientCAs.
+	anchors.appendTo(s.qrdbStaticClientCAs())
 	s.logger.Infof("client trust anchors loaded from security.tls_ca_file %s", path)
 	return nil
 }

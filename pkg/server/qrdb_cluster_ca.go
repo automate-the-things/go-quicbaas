@@ -166,6 +166,8 @@ func (s *Server) bindQRDBClusterCA(ca xkmssdk.TrustedCA) {
 // admin and user certificates from its xkms CA, which is adopted after the
 // node is built, so the pool is created empty with the node and the CA is
 // added to it when adoptCA binds it (bindQRDBClusterCA); it is never removed.
+// The operator's security.tls_ca_file anchors are added when they are loaded
+// (loadOperatorClientTrustAnchors).
 func (s *Server) qrdbStaticClientCAs() *x509.CertPool {
 	s.qrdbClientCAsOnce.Do(func() {
 		s.qrdbClientCAs = x509.NewCertPool()
