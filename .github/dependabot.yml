@@ -73,6 +73,7 @@ updates:
       - /test/integration/containers/opencode
       - /test/integration/docker/softhsm
       - /test/integration/docker/swtpm
+      - /test/integration/kubernetes-cri
     schedule:
       interval: weekly
     open-pull-requests-limit: 2
