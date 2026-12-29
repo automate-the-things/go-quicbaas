@@ -485,6 +485,9 @@ type runnerRun struct {
 
 	// failedChecks are the failed checks of this run's latest verification.
 	failedChecks []orchestration.ValidationResult
+
+	// judged is the base and head the current validation pass judges.
+	judged judgedRange
 }
 
 // handler drives one state and answers the next.
@@ -2390,21 +2393,15 @@ func (s *runnerRun) validate(ctx context.Context) (orchestration.JobState, error
 			return "", err
 		}
 	}
+	// Each pass judges the branch and the base as they are now.
+	s.judged = judgedRange{}
 	// THE DAEMON'S GATE COMES FIRST (owner decision F5 (b)): under a profile
 	// that protects paths, a pushed diff that touches one or carries a
 	// credential never reaches verification or review; see diff_guard.go.
 	if state, done, err := s.guardPushedDiff(ctx); done {
 		return state, err
 	}
-	// THE BINDING'S HOOK SETTINGS ARE PROVED HERE, not trusted to the worker
-	// image: each check only adds a refusal, and an empty setting runs nothing.
-	if state, done, err := s.guardLockedTests(ctx); done {
-		return state, err
-	}
-	if state, done, err := s.checkFormat(ctx); done {
-		return state, err
-	}
-	if state, done, err := s.checkLint(ctx); done {
+	if state, done, err := s.guardChain(ctx); done {
 		return state, err
 	}
 	criteria := verificationCriteria(s.attempt.binding.Verification)
@@ -2614,8 +2611,16 @@ func (s *runnerRun) checkLint(ctx context.Context) (state orchestration.JobState
 	if len(criteria) == 0 {
 		return "", false, nil
 	}
-	merged, err := s.mergeResultForVerification(ctx)
+	// On the base the pass's other guards were held to.
+	merged, err := s.prepareMergeResult(ctx, func(pub *publisher, plan publishPlan) (*mergeResult, error) {
+		base, err := s.judgedBase(ctx)
+		if err != nil {
+			return nil, err
+		}
+		return pub.mergeResultOn(plan, base)
+	})
 	if err != nil {
+		s.job.Audit(auditVerification, "lint: failed: "+err.Error())
 		return "", true, err
 	}
 	// Released before the verification commands prepare a merge result of
@@ -2678,10 +2683,16 @@ func verificationCriteria(commands []string) []orchestration.ReviewCriterion {
 // session or a checkout there is no branch to count and no container to count
 // it in; verification then answers for itself, exactly as it did before.
 func (s *runnerRun) mergeResultForVerification(ctx context.Context) (*mergeResult, error) {
+	return s.prepareMergeResult(ctx, (*publisher).MergeResult)
+}
+
+// prepareMergeResult is mergeResultForVerification with the merge result made
+// by merge, which picks the base.
+func (s *runnerRun) prepareMergeResult(ctx context.Context, merge func(*publisher, publishPlan) (*mergeResult, error)) (*mergeResult, error) {
 	if s.delivery == nil || s.sessionID == "" || s.containerDir == "" {
 		return &mergeResult{}, nil
 	}
-	merged, err := s.publisher(ctx).MergeResult(s.publishPlan())
+	merged, err := merge(s.publisher(ctx), s.publishPlan())
 	if err != nil {
 		return nil, err
 	}

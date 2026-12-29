@@ -221,8 +221,10 @@ runtime, so it runs first; `startSDLC` attaches what the runner drives with.
    image. The binding cannot change these rules.
 
    **`validating` checks in one order**: the pushed-diff guard
-   (`diff_guard.go`), the locked tests, the format commands, the lint commands,
-   then the `verification` commands. The first refusal ends the pass, goes back to `executing` with its findings and counts
+   (`diff_guard.go`), the [plan of an epic branch](#the-sdlc-strategy) under
+   `ai-native` (`plan_guard.go`), the locked tests, the format commands, the
+   lint commands, then the `verification` commands. The guards of one pass judge
+   one range: the branch head and the fetched base are each read once. The first refusal ends the pass, goes back to `executing` with its findings and counts
    a round. The locked tests, format and lint are the binding's
    [`hooks`](api.md#the-sdlc-module), and an unset one runs nothing. The format
    commands run in a clean throwaway worktree made from the work, uncommitted
@@ -968,6 +970,17 @@ trunk-based strategy with a different carve-out for a build that wants one —
 registered under its own name, never mutating the one other projects already
 selected. A binding on the `ai-native` profile has no carve-out: whatever its
 strategy, every change, `docs` and `ci` included, goes through a pull request.
+
+The same profile adds the plan to the artifact chain, between the issue and
+the branch: issue, plan, branch, commit, verification, pull request, review,
+checks, merge, issue closed. When the issue a branch names
+(`issue/<n>-<slug>`) is labelled `epic` on the forge, the first commit of the
+branch past its base must add or change `docs/plans/<n>.md`
+(`pkg/sdlc/plan_guard.go`). A plan added in a later commit does not count. While
+that first commit is not pushed, the branch goes back to the worker to replace
+it. Once it is pushed the task escalates at once, with no further round: the
+factory never force-pushes, so that branch needs a person. The standard profile runs no such
+check.
 
 Gitflow's **release branches** — cutting `release/<version>` off `develop`,
 tagging the release merge and the double back-merge behind it — are not
@@ -2024,11 +2037,14 @@ name a GitHub-flow issue branch gets, never a train branch. `EpicPR`
 spec `EpicPullRequestSpec` builds:
 
 - **Head and base.** The head is the epic branch. The spec is refused unless a
-  base is named and a backup ref holds the head.
-- **Body** (`RenderEpicPRBody`). It has three sections. The first
+  base is named and a backup ref holds the head, a full commit ID.
+- **Body** (`RenderEpicPRBody`). The first section
   holds the Closes lines for the epic and its members, sorted and
-  deduplicated. The second lists the docs files changed: paths under `docs/`
-  or ending `.md`, sorted and deduplicated. The third numbers the open
+  deduplicated. Under the `ai-native` profile the next one links the epic's
+  plan, `docs/plans/<n>.md`, at the head commit by its absolute address; a spec
+  whose repository address or forge makes no such link is refused. Then come
+  the docs files changed: paths under `docs/`
+  or ending `.md`, sorted and deduplicated. The last section numbers the open
   questions. An empty section reads `None.`, and the same input always
   renders the same bytes.
 - **Draft** (`EpicPRIsDraft`). The pull request stays draft until it is
