@@ -179,10 +179,6 @@ func runIAMPolicyApplyCommand(cmd *cobra.Command, args []string) error {
 	return nil
 }
 
-// buildPolicyRequest builds a CreatePolicyRequest that carries the policy as
-// spec_yaml only. The server parses the YAML, and the gRPC and MCP transports
-// refuse structured rules rather than drop them
-// (sdk/go/transport/internal/policyfields), so the CLI never sets Rules.
 // checkPolicyFileAPIVersion refuses a policy file with an apiVersion the
 // server would refuse, before anything is sent.
 func checkPolicyFileAPIVersion(op string, policyData map[string]interface{}) error {
@@ -196,6 +192,10 @@ func checkPolicyFileAPIVersion(op string, policyData map[string]interface{}) err
 	return nil
 }
 
+// buildPolicyRequest builds a CreatePolicyRequest that carries the policy as
+// spec_yaml only. The server parses the YAML, and the gRPC and MCP transports
+// refuse structured rules rather than drop them
+// (sdk/go/transport/internal/policyfields), so the CLI never sets Rules.
 func buildPolicyRequest(policyData map[string]interface{}, name string, rawYAML []byte) *iam.CreatePolicyRequest {
 	req := &iam.CreatePolicyRequest{
 		Name:     name,
