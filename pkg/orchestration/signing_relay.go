@@ -26,6 +26,7 @@ import (
 	sshagent "golang.org/x/crypto/ssh/agent"
 
 	"github.com/jeremyhahn/go-quicbaas/api/proto"
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 )
 
@@ -55,12 +56,7 @@ import (
 //
 // Placement prefers a direct mount where one exists — an embedded agent, or one
 // advertising this daemon's signing-agent:<id> trait — and relays only to an
-// agent that advertises FleetNodeTraitSigningRelay.
-
-// FleetNodeTraitSigningRelay marks a fleet node that can serve a session's
-// signing socket from a relay over its FleetRuntime link. Like FleetNodeTraitGPU it
-// rides in Capabilities and names a property of the agent, never a backend.
-const FleetNodeTraitSigningRelay = "signing-relay"
+// agent that advertises fleetregistry.FleetNodeTraitSigningRelay.
 
 // SigningRelaySpec asks the executing agent to serve the session's signing
 // socket from a relay. It is set only on the agent link — by RemoteACPBackend
@@ -140,7 +136,7 @@ func relaySigningFor(reg *FleetNode, localTrait string) bool {
 	if localTrait != "" && slices.Contains(reg.Capabilities, localTrait) {
 		return false
 	}
-	return slices.Contains(reg.Capabilities, FleetNodeTraitSigningRelay)
+	return slices.Contains(reg.Capabilities, fleetregistry.FleetNodeTraitSigningRelay)
 }
 
 // dialSigningAgent connects to the ssh agent at socket.
