@@ -65,6 +65,9 @@ func TestIAMRESTParityMCPPermissions(t *testing.T) {
 		// starts export generation in the background with no further check,
 		// so it stays dead with export_generate (TestIAMRESTParityMCPStillDead).
 		"quicbaas_iam_gdpr_deletion_request": {"users", "delete"},
+		"quicbaas_iam_gdpr_export_status":    {"tenants", "read"},
+		"quicbaas_iam_gdpr_deletion_cancel":  {"users", "delete"},
+		"quicbaas_iam_gdpr_deletion_status":  {"users", "read"},
 		"quicbaas_iam_policy_create":         {"tenants", "create"},
 		"quicbaas_iam_policy_get":            {"tenants", "read"},
 		"quicbaas_iam_policy_list":           {"tenants", "read"},
@@ -141,9 +144,7 @@ func TestIAMRESTParityMCPTenantScoped(t *testing.T) {
 }
 
 // TestIAMRESTParityMCPStillDead pins the login handshake, the provider create
-// and update tools and the erasure tools as declared dead: unmapped, and not public. The gdpr export-status,
-// deletion-cancel and deletion-status tools are dead as well: they look the
-// export or deletion record up by ID with no tenant check.
+// and update tools and the erasure tools as declared dead: unmapped, and not public.
 func TestIAMRESTParityMCPStillDead(t *testing.T) {
 	for _, tool := range []string{
 		"quicbaas_iam_federation_beginlogin",
@@ -155,9 +156,6 @@ func TestIAMRESTParityMCPStillDead(t *testing.T) {
 		"quicbaas_iam_gdpr_export_generate",
 		// Starts export generation in the background with no further check.
 		"quicbaas_iam_gdpr_export_request",
-		"quicbaas_iam_gdpr_export_status",
-		"quicbaas_iam_gdpr_deletion_cancel",
-		"quicbaas_iam_gdpr_deletion_status",
 	} {
 		if _, ok := qrdbToolExactMapping[tool]; ok {
 			t.Errorf("tool %q must carry no grant", tool)
