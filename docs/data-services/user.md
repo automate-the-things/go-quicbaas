@@ -18,8 +18,8 @@ and [Databases guide](https://github.com/automate-the-things/go-qrdb/blob/main/d
   `$HOME/quicbaas.sock`; give another address with `--address` and a
   transport with `--transport`.
 - A caller with the permissions for the task: `kv:put`, `kv:get` and
-  `kv:delete` for single entities, `kv:range` or `index:scan` for
-  queries, `batch:execute` for batches and `transaction:execute` for
+  `kv:delete` for single entities, `kv:list` to list a type (`kv:get` on
+  REST, `kv:range` on MCP), `kv:range` for queries, `batch:execute` for batches and `transaction:execute` for
   transactions.
 
 ## First run
@@ -58,11 +58,14 @@ quicbaas data list user --limit 50
 quicbaas data list user --limit 50 --cursor "<cursor from the previous page>"
 ```
 
-### Find entities by an indexed field
+### Find entities by a field
 
 ```bash
-quicbaas data query user --index email --value "john@example.com"
+quicbaas data query user --index email --value "john@example.com" --limit 0
 ```
+
+`--index` names a top-level field of the stored JSON. `--limit 0` is
+needed: a query with a limit is refused, and the default is 100.
 
 ### Use another tenant or server
 
@@ -84,8 +87,9 @@ DAO is go-qrdb's. Every call and its permission is in the
 | Symptom | Cause and fix |
 |---|---|
 | `get` finds nothing after `put user alice ...` | A key that is not a number is hashed to a numeric ID. Read it back with the same key string, not with a number. |
+| `data query` is refused because of its limit | Give `--limit 0`. |
 | `data query` fails on `--transport rest`, `quic` or `mcp` | Those transports do not reach the query service. Use `unix` (the default), `grpc` or `embedded`. |
-| `quicbaas txn execute` reports no operations | The transaction is cleared each time a `txn` command starts, so steps run as separate shell commands are lost. Send `POST /api/v1/transaction` with the REST API, or use the SDK. See the [CLI reference](cli.md#quicbaas-txn). |
+| `quicbaas txn execute` reports no operations | The transaction lives in the memory of one process, so steps run as separate shell commands are lost. Send `POST /api/v1/transaction` with the REST API. See the [CLI reference](cli.md#quicbaas-txn). |
 | The CLI cannot connect | Check that the server is running and that `--address` and `--transport` match a listener it serves. Over TCP, give `--tls` and `--tls-ca` when the listener uses TLS. |
 | A call is refused as not permitted | The caller lacks the permission listed under Prerequisites for the task. |
 

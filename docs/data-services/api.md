@@ -32,8 +32,9 @@ the Go SDK, `QRDBCreateIfAbsent`, and the QuicBaaS entity services
 - **Embedded**: whether `sdk/go/transport/embedded` registers the
   `service/method` key.
 - **Permission**: `resource:action` from
-  `pkg/api/rest/routes_permissions_generated.go` (REST) and
-  `pkg/api/mcp/authz_qrdb.go` (MCP).
+  `pkg/api/rest/routes_permissions_generated.go` (REST),
+  `pkg/api/grpc/authz_mapping.go` (gRPC) and `pkg/api/mcp/authz_qrdb.go`
+  (MCP). One value means all three agree.
 
 ## go-qrdb data services: `Client.QRDBData()`
 
@@ -51,7 +52,16 @@ with `WithEmbeddedQRDB`):
 | `Collections()` | `QRDBCollectionClient` (`CollectionClient`) |
 | `Index()` | `QRDBIndexClient` (`IndexClient`) |
 
-go-quicbaas wraps none of them. Their methods and permissions are go-qrdb's.
+Their methods and permissions are go-qrdb's. go-quicbaas adds only the
+caller's credentials and tenant to a call:
+
+- Over gRPC and Unix, a token set with `WithAuthToken` rides each call.
+- Over REST, QUIC and MCP, `QRDBData()` returns Unimplemented when the
+  client has a token (`WithAuthToken`; on MCP also `WithMCPAuthToken` and
+  `WithMCPCredentials`).
+- The embedded client refuses (Forbidden) a call for a tenant other than
+  the system tenant, unless the data service it was given resolves tenants
+  (`QRDBTenantResolvingData`).
 
 Over a Unix socket with TLS (`WithUnix` and `WithTLSConfig`), `QRDBData()`
 dials gRPC's `unix://` target, whose default TLS verification name is
@@ -104,7 +114,7 @@ and the key holds the winner's value.
 | `Put` | `PUT /api/v1/kv/{type}/{id}` | as REST | `Put` | as gRPC | `quicbaas_kv_put` | yes | `kv:put` |
 | `Get` | `GET /api/v1/kv/{type}/{id}` | as REST | `Get` | as gRPC | `quicbaas_kv_get` | yes | `kv:get` |
 | `Delete` | `DELETE /api/v1/kv/{type}/{id}` | as REST | `Delete` | as gRPC | `quicbaas_kv_delete` | yes | `kv:delete` |
-| `List` | `GET /api/v1/kv/{type}` (the server's route is `GET /api/v1/kv/{type}/`) | as REST | `List` | as gRPC | `quicbaas_kv_list` | yes | REST `kv:get`, MCP `kv:range` |
+| `List` | `GET /api/v1/kv/{type}` (the server serves it with and without a trailing slash) | as REST | `List` | as gRPC | `quicbaas_kv_list` | yes | REST `kv:get`, gRPC `kv:list`, MCP `kv:range` |
 | `Watch`, `WatchPrefix` (stream) | MISSING | MISSING | MISSING: the SDK opens `/quicbaas.KV/Watch`, which the server does not register; the server's method is `QuicBaaS.Watch` | as gRPC | MISSING | yes | — |
 
 The server also serves the entity routes `GET`, `PUT` and `DELETE
@@ -131,13 +141,17 @@ use them.
 
 | SDK method | REST | QUIC | gRPC (`QuicBaaS`) | Unix | MCP tool | Embedded | Permission |
 |---|---|---|---|---|---|---|---|
-| `Execute` | MISSING: the SDK sends `POST /api/v1/query/execute`; the server serves `GET /api/v1/query/{type}/{index}` and `POST /api/v1/query/range` | as REST | `Query` | as gRPC | MISSING: the server's tool is `quicbaas_query`, which the SDK does not call | yes | REST `kv:range` (`GET /api/v1/query/{type}/{index}`), `index:scan` (`POST /api/v1/query/range`); MCP `kv:range` |
+| `Execute` | MISSING: the SDK sends `POST /api/v1/query/execute`; the server serves `GET /api/v1/query/{type}/{index}` and `POST /api/v1/query/range` | as REST | `Query` | as gRPC | MISSING: the server's tool is `quicbaas_query`, which the SDK does not call | yes | REST `kv:range` (`GET /api/v1/query/{type}/{index}`), `index:scan` (`POST /api/v1/query/range`); gRPC and MCP `kv:range` |
 
-The REST transport refuses a query that sets `Limit` or `Cursor`
-(Unimplemented): the REST query routes serve no paging. The embedded
-transport also serves the streams `quicbaas.Query/Query` and
-`quicbaas.Query/ScanIndex`, and the server's MCP registry serves
-`quicbaas_scan_index` (`index:scan`).
+The REST, gRPC, Unix and embedded transports refuse a query that sets
+`Limit` or `Cursor`: the query service serves no paging. gRPC, Unix and
+embedded also refuse every operator but equality.
+
+Index scans are routed but not implemented: `POST /api/v1/query/range`,
+`QuicBaaS.ScanIndex`, the MCP tool `quicbaas_scan_index` (`index:scan`)
+and the embedded stream `quicbaas.Query/ScanIndex` all answer with a
+not-implemented error. The embedded transport also serves the stream
+`quicbaas.Query/Query`.
 
 ## Related
 

@@ -4,8 +4,8 @@
 > Implementation contract: exported surface, invariants, errors, configuration, tests. Feature folder: `docs/data-services/`.
 
 This page gives the request bodies and rules of the QuicBaaS entity
-services on REST (`pkg/api/rest`). The other transports carry the same
-fields. The routes and permissions are in the [API reference](api.md).
+services on REST (`pkg/api/rest`). gRPC and the Unix socket name some
+fields differently (`api/proto/quicbaas.proto`). The routes and permissions are in the [API reference](api.md).
 The entity DAO, codecs, optimistic locking, distributed transactions,
 streaming internals and storage backends are go-qrdb's; see go-qrdb's
 [Key-Value engineering](https://github.com/automate-the-things/go-qrdb/blob/main/docs/key-value/engineering.md)
@@ -22,7 +22,12 @@ A request's `consistency_level` is `strong`, `linearizable` or
 "..."}` or the raw value as the whole body. The key is URL-decoded,
 `<type>:<key>` is hashed with FNV-1a to the entity ID, and the value is
 stored as `{"_key": "<key>", "_value": <value>}`. An empty type or key
-is refused with 400.
+is refused with 400. The value must be JSON; a raw body that is not JSON
+is not stored and is answered with 500.
+
+`GET /api/v1/kv/{type}` lists a type. Its query parameters are `limit` (1
+to 1000, default 100, anything else is refused with 400), `cursor` and
+`consistency`.
 
 ## Batch: `/api/v1/batch/*`
 
@@ -37,6 +42,10 @@ is refused with 400.
 `batch/execute` mixes puts and deletes and commits them atomically, in
 order. Its `type` is `PUT` or `DELETE`; `value` is bytes, sent in JSON as
 base64, and a delete ignores it. `id` is a numeric entity ID.
+
+A batch with no operations is refused with 400, as is a `batch/put`
+operation without an `entity_type` or with an `id` of 0, and a
+`batch/execute` operation whose `type` is neither `PUT` nor `DELETE`.
 
 ## Transaction: `POST /api/v1/transaction`
 
@@ -76,10 +85,16 @@ which the transaction committed.
 
 ## Query
 
-`GET /api/v1/query/{type}/{index}` finds entities by an indexed field;
-`POST /api/v1/query/range` scans an index range. The REST routes serve
-no paging; the SDK's REST transport refuses a query with `Limit` or
-`Cursor`.
+`GET /api/v1/query/{type}/{index}?value=<value>` returns the entities whose
+stored JSON has a top-level field `{index}` equal to `value`, compared as
+text. It scans every entity of the type in the caller's tenant and returns
+all matches at once, without paging. An empty `value` is refused with 400;
+`consistency` is optional. An entity stored through `/api/v1/kv` is wrapped
+in `_key` and `_value`, so its own fields are not found this way.
+
+`POST /api/v1/query/range` takes `entity_type`, `index`, `start`, `end`,
+`limit` and `consistency_level`, and answers with a not-implemented error:
+the service has no index scan.
 
 ## Related
 
