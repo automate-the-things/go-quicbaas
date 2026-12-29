@@ -539,6 +539,10 @@ func applyMTLSUpdate(app *Application, opts UpdateAppOptions) error {
 		}
 		app.TokenEndpointAuthMethod = *opts.TokenEndpointAuthMethod
 	}
+	// A client with a registered set refuses a pin, and the set it has
+	// before this update counts: clearing it in the same update must not
+	// make a new pin authoritative.
+	hadKeySet := app.JWKS != "" || app.JWKSURI != ""
 	if err := applyKeySetUpdate(app, opts); err != nil {
 		return err
 	}
@@ -547,7 +551,7 @@ func applyMTLSUpdate(app *Application, opts UpdateAppOptions) error {
 			if err := ValidateCertThumbprint(*opts.MTLSCertThumbprint); err != nil {
 				return err
 			}
-			if app.JWKS != "" || app.JWKSURI != "" {
+			if hadKeySet || app.JWKS != "" || app.JWKSURI != "" {
 				return ErrMTLSPinWithKeySet
 			}
 		}

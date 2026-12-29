@@ -383,6 +383,7 @@ func TestUpdateApp_JWKSRefused(t *testing.T) {
 		"plain http":          {UpdateAppOptions{JWKSURI: &plain}, ErrAppJWKSURIInvalid},
 		"last set removed":    {UpdateAppOptions{JWKS: &empty}, ErrMTLSThumbprintRequired},
 		"pin beside a set":    {UpdateAppOptions{MTLSCertThumbprint: &pin}, ErrMTLSPinWithKeySet},
+		"pin as the set goes": {UpdateAppOptions{JWKS: &empty, MTLSCertThumbprint: &pin}, ErrMTLSPinWithKeySet},
 		"with another method": {UpdateAppOptions{JWKS: &other, TokenEndpointAuthMethod: &basic}, ErrAppFieldNotStored},
 	}
 	for name, tc := range cases {
@@ -400,6 +401,26 @@ func TestUpdateApp_JWKSRefused(t *testing.T) {
 	}
 	if stored.JWKS != jwks || stored.TokenEndpointAuthMethod != AuthMethodSelfSignedTLSClientAuth {
 		t.Fatalf("a refused update changed the record: jwks = %q, method = %q", stored.JWKS, stored.TokenEndpointAuthMethod)
+	}
+}
+
+// TestUpdateApp_PinRefusedAsTheURIGoes: an update that clears a registered
+// jwks_uri and sends a pin in the same call is refused; the address stays.
+func TestUpdateApp_PinRefusedAsTheURIGoes(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	mgr, storage, app := registerSelfSigned(t, "", testJWKSURI)
+	empty, pin := "", CertThumbprintS256(validClientCert(t, "client"))
+	_, err := mgr.UpdateAppInTenant(ctx, "tenant-1", app.ClientID, UpdateAppOptions{JWKSURI: &empty, MTLSCertThumbprint: &pin})
+	if !errors.Is(err, ErrMTLSPinWithKeySet) {
+		t.Fatalf("err = %v, want ErrMTLSPinWithKeySet", err)
+	}
+	stored, err := storage.GetApp(ctx, app.ClientID)
+	if err != nil {
+		t.Fatalf("GetApp: %v", err)
+	}
+	if stored.JWKSURI != testJWKSURI || stored.MTLSCertThumbprint != "" {
+		t.Fatalf("a refused update changed the record: jwks_uri = %q, pin = %q", stored.JWKSURI, stored.MTLSCertThumbprint)
 	}
 }
 
