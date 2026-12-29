@@ -109,13 +109,16 @@ func clusterStatusRefused(err error) bool {
 
 // standaloneMode asks the named nodes in order for their cluster status and
 // reports whether the deployment is standalone: at least one node gave a
-// status and none names a leader. The first status that names a leader
-// settles that it is not. A refusal says nothing about the mode and is
-// returned at once; when no node gave a status, the error lists what each
-// answered.
+// status and none names a leader. The first status that names a leader, as a
+// member or only through LeaderID, settles that it is not. A refusal says
+// nothing about the mode and is returned at once; when no node gave a status,
+// the error lists what each answered. A status that lists several members and
+// names no leader is a cluster without a quorum, which proves nothing either:
+// unless a later node names a leader, it is an error.
 func standaloneMode(names []string, probe func(i int) (*cluster.ClusterStatus, error)) (bool, error) {
 	answered := false
 	errs := make([]error, 0, len(names))
+	var leaderless error
 	for i, name := range names {
 		status, err := probe(i)
 		switch {
@@ -129,10 +132,17 @@ func standaloneMode(names []string, probe func(i int) (*cluster.ClusterStatus, e
 			return false, nil
 		default:
 			answered = true
+			if len(status.Members) > 1 && leaderless == nil {
+				leaderless = fmt.Errorf("%s lists %d members but no leader: quorum loss or an inconclusive probe",
+					name, len(status.Members))
+			}
 		}
 	}
 	if !answered {
 		return false, fmt.Errorf("none of the %d endpoints gave a cluster status: %w", len(names), errors.Join(errs...))
+	}
+	if leaderless != nil {
+		return false, leaderless
 	}
 	return true, nil
 }

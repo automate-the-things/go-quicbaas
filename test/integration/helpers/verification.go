@@ -948,8 +948,11 @@ func contains(slice []uint64, val uint64) bool {
 }
 
 // IsStandaloneMode probes the cluster to determine if it is running in
-// standalone/embedded mode (no real Raft consensus): the nodes answer the
-// cluster status and none of them names a leader. standaloneMode decides.
+// standalone/embedded mode (no real Raft consensus): at least one node
+// answers the cluster status and no answer names a leader. A node that cannot
+// be reached or returns a status error is skipped, but the test fails when no
+// node answers, or when an answer lists several members and no leader.
+// standaloneMode decides.
 //
 // The probe acts as the system administrator: ClusterStatus requires
 // admin:topology, which no tenant role opens. An error is not an answer, so a
