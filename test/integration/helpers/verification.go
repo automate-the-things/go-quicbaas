@@ -949,9 +949,11 @@ func contains(slice []uint64, val uint64) bool {
 
 // IsStandaloneMode probes the cluster to determine if it is running in
 // standalone/embedded mode (no real Raft consensus). It queries each node's
-// cluster status and checks whether any node reports a leader. If no leader is
-// found across all nodes or the cluster status API returns errors, the cluster
-// is considered to be in standalone mode.
+// cluster status and checks whether any node reports a leader. If at least one
+// node answers and no answer names a leader, the cluster is considered to be in
+// standalone mode. A node that cannot be reached or returns a status error is
+// skipped, but the test fails when no node answers, or when an answer lists
+// several members and no leader (see standaloneVerdict).
 //
 // The probe acts as the tenant operator, whose Operator role holds
 // admin:status, the permission ClusterStatus requires. A node that refuses
@@ -964,11 +966,13 @@ func IsStandaloneMode(t *testing.T, endpoints []string) bool {
 
 	bearer := tenantOperatorAuth.mustBearer(t, GetRESTEndpoints()[0])
 
+	probes := make([]standaloneProbe, 0, len(endpoints))
 	for _, endpoint := range endpoints {
 		client, err := connectToNode(context.Background(), endpoint, 10*time.Second, 1, 500*time.Millisecond,
 			quicbaas.WithAuthToken(bearer))
 		if err != nil {
 			t.Logf("IsStandaloneMode: could not connect to %s: %v", endpoint, err)
+			probes = append(probes, standaloneProbe{endpoint: endpoint, err: fmt.Errorf("connect: %w", err)})
 			continue
 		}
 
@@ -982,23 +986,72 @@ func IsStandaloneMode(t *testing.T, endpoints []string) bool {
 		}
 		if err != nil {
 			t.Logf("IsStandaloneMode: cluster status error from %s: %v", endpoint, err)
+			probes = append(probes, standaloneProbe{endpoint: endpoint, err: fmt.Errorf("cluster status: %w", err)})
 			continue
 		}
 
-		// Check if any member reports as leader
+		// The LeaderID field is a fallback for a member that reports as leader.
+		hasLeader := status.LeaderID != "" && status.LeaderID != "0"
 		for _, member := range status.Members {
 			if member.IsLeader {
-				return false
+				hasLeader = true
 			}
 		}
 
-		// Check the LeaderID field as a fallback
-		if status.LeaderID != "" && status.LeaderID != "0" {
+		probes = append(probes, standaloneProbe{endpoint: endpoint, hasLeader: hasLeader, members: len(status.Members)})
+		if hasLeader {
 			return false
 		}
 	}
 
-	return true
+	standalone, err := standaloneVerdict(probes)
+	if err != nil {
+		t.Fatalf("IsStandaloneMode: %v", err)
+	}
+	return standalone
+}
+
+// standaloneProbe is one node's answer to the cluster status probe.
+type standaloneProbe struct {
+	endpoint  string
+	err       error // connect or status error; nil when the node answered
+	hasLeader bool  // the answer named a leader
+	members   int   // how many members the answer listed
+}
+
+// standaloneVerdict decides from the nodes' answers whether the cluster runs
+// in standalone mode. One answer that names a leader means a cluster. When no
+// answer names one, the cluster is standalone, except in two cases that prove
+// nothing and return an error: no node answered, or an answer lists more than
+// one member, which is a cluster without a quorum.
+func standaloneVerdict(probes []standaloneProbe) (standalone bool, err error) {
+	if len(probes) == 0 {
+		return false, errors.New("no endpoints to probe")
+	}
+
+	answered := false
+	var errs []error
+	for _, p := range probes {
+		if p.err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", p.endpoint, p.err))
+			continue
+		}
+		if p.hasLeader {
+			return false, nil
+		}
+		answered = true
+	}
+	if !answered {
+		return false, fmt.Errorf("no node answered the cluster status probe: %w", errors.Join(errs...))
+	}
+
+	for _, p := range probes {
+		if p.err == nil && p.members > 1 {
+			return false, fmt.Errorf("%s lists %d members but no leader: quorum loss or an inconclusive probe",
+				p.endpoint, p.members)
+		}
+	}
+	return true, nil
 }
 
 // IsStandaloneModeFromCluster probes an already-connected TestCluster to

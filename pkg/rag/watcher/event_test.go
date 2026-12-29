@@ -16,6 +16,7 @@
 package watcher
 
 import (
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -27,7 +28,98 @@ import (
 	"github.com/fsnotify/fsnotify"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/testutil/poll"
 )
+
+// eventWait bounds each wait for a watcher state.
+const eventWait = 20 * time.Second
+
+// awaitEvent reads w's events until one for path arrives, and returns every
+// event it read, that one last.
+func awaitEvent(t *testing.T, w Watcher, path string) []Event {
+	t.Helper()
+	timeout := time.NewTimer(eventWait)
+	defer timeout.Stop()
+
+	var events []Event
+	for {
+		select {
+		case event, ok := <-w.Events():
+			require.True(t, ok, "events channel closed before the event for %s", path)
+			events = append(events, event)
+			if event.Path == path {
+				return events
+			}
+		case <-timeout.C:
+			t.Fatalf("no event for %s within %v; got %v", path, eventWait, events)
+		}
+	}
+}
+
+// awaitAllEvents returns every event w delivers for the changes made before
+// the call. It writes two marker files in dir, a watched directory, and leaves
+// their events out of the result.
+//
+// The kernel queues changes in order, so an event for an earlier change is
+// flushed no later than the first marker's. One flush has no order, but the
+// second marker is written after the first arrived and so belongs to a later
+// flush: once it arrives, nothing earlier is outstanding.
+func awaitAllEvents(t *testing.T, w Watcher, dir string) []Event {
+	t.Helper()
+	var events []Event
+	for _, name := range []string{"marker-1.txt", "marker-2.txt"} {
+		marker := filepath.Join(dir, name)
+		require.NoError(t, os.WriteFile(marker, []byte("marker"), 0644))
+		events = append(events, awaitEvent(t, w, marker)...)
+	}
+
+	var others []Event
+	for _, event := range events {
+		switch filepath.Base(event.Path) {
+		case "marker-1.txt", "marker-2.txt":
+		default:
+			others = append(others, event)
+		}
+	}
+	return others
+}
+
+// awaitRunning waits until w delivers an event for a new file in dir.
+func awaitRunning(t *testing.T, w Watcher, dir string) {
+	t.Helper()
+	file := filepath.Join(dir, "running.txt")
+	require.NoError(t, os.WriteFile(file, []byte("running"), 0644))
+	awaitEvent(t, w, file)
+}
+
+// awaitClosed reads w's events until the channel is closed, which the watcher
+// does only after its goroutines have returned.
+func awaitClosed(t *testing.T, w Watcher) {
+	t.Helper()
+	timeout := time.NewTimer(eventWait)
+	defer timeout.Stop()
+
+	for {
+		select {
+		case _, ok := <-w.Events():
+			if !ok {
+				return
+			}
+		case <-timeout.C:
+			t.Fatalf("events channel was not closed within %v", eventWait)
+		}
+	}
+}
+
+// eventPaths returns the path of each event.
+func eventPaths(events []Event) []string {
+	paths := make([]string, 0, len(events))
+	for _, event := range events {
+		paths = append(paths, event.Path)
+	}
+	return paths
+}
 
 func TestEventType_String(t *testing.T) {
 	tests := []struct {
@@ -326,10 +418,6 @@ func TestProcessEvents_ExcludeInEvent(t *testing.T) {
 	err = w.Start(ctx)
 	require.NoError(t, err)
 
-	// Wait for watcher to initialize using timer pattern
-	initTimer := time.NewTimer(500 * time.Millisecond)
-	<-initTimer.C
-
 	// Create files that should be excluded
 	tmpFile := filepath.Join(tmpDir, "test.tmp")
 	err = os.WriteFile(tmpFile, []byte("temp"), 0644)
@@ -344,40 +432,11 @@ func TestProcessEvents_ExcludeInEvent(t *testing.T) {
 	err = os.WriteFile(txtFile, []byte("text"), 0644)
 	require.NoError(t, err)
 
-	// Wait for at least 2 batch intervals to ensure events are flushed
-	// BatchInterval is 100ms, so wait 250ms to be safe
-	batchTimer := time.NewTimer(250 * time.Millisecond)
-	<-batchTimer.C
-
-	// Check events channel - wait generously for the expected event
-	events := w.Events()
-	foundTxt := false
-
-	timeout := time.After(5 * time.Second)
-loop:
-	for {
-		select {
-		case e, ok := <-events:
-			if !ok {
-				break loop
-			}
-			// Should only see the txt file
-			if filepath.Base(e.Path) == "test.txt" {
-				foundTxt = true
-			}
-			// Should NOT see tmp or log files
-			assert.NotEqual(t, "test.tmp", filepath.Base(e.Path))
-			assert.NotEqual(t, "test.log", filepath.Base(e.Path))
-			if foundTxt {
-				break loop
-			}
-		case <-timeout:
-			break loop
-		}
-	}
-
-	// The txt file event should have been received
-	assert.True(t, foundTxt, "expected to receive event for test.txt")
+	// Only the txt file has an event, never the tmp or log file.
+	paths := eventPaths(awaitAllEvents(t, w, tmpDir))
+	assert.Contains(t, paths, txtFile)
+	assert.NotContains(t, paths, tmpFile)
+	assert.NotContains(t, paths, logFile)
 }
 
 // TestProcessEvents_HiddenFilesFiltered tests that hidden files are filtered when IgnoreHidden is true.
@@ -402,9 +461,6 @@ func TestProcessEvents_HiddenFilesFiltered(t *testing.T) {
 	err = w.Start(ctx)
 	require.NoError(t, err)
 
-	// Give watcher time to initialize
-	time.Sleep(500 * time.Millisecond)
-
 	// Create a hidden file
 	hiddenFile := filepath.Join(tmpDir, ".hidden")
 	err = os.WriteFile(hiddenFile, []byte("hidden"), 0644)
@@ -415,29 +471,10 @@ func TestProcessEvents_HiddenFilesFiltered(t *testing.T) {
 	err = os.WriteFile(visibleFile, []byte("visible"), 0644)
 	require.NoError(t, err)
 
-	events := w.Events()
-	foundVisible := false
-
-	timeout := time.After(5 * time.Second)
-loop:
-	for {
-		select {
-		case e, ok := <-events:
-			if !ok {
-				break loop
-			}
-			// Should only see visible file
-			if filepath.Base(e.Path) == "visible.txt" {
-				foundVisible = true
-			}
-			// Should NOT see hidden files
-			assert.False(t, filepath.Base(e.Path)[0] == '.', "should not see hidden file: %s", e.Path)
-		case <-timeout:
-			break loop
-		}
-	}
-
-	assert.True(t, foundVisible, "expected to receive event for visible.txt")
+	// Only the visible file has an event.
+	paths := eventPaths(awaitAllEvents(t, w, tmpDir))
+	assert.Contains(t, paths, visibleFile)
+	assert.NotContains(t, paths, hiddenFile)
 }
 
 // TestStop_IdempotentMultipleCalls tests Stop is idempotent.
@@ -526,14 +563,15 @@ func TestFlushEvents_SmallBuffer(t *testing.T) {
 	require.NoError(t, err)
 	defer w.Stop()
 
+	fw := w.(*fsWatcher)
+	var debounced atomic.Int32
+	fw.onDebounce = func() { debounced.Add(1) }
+
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
 	err = w.Start(ctx)
 	require.NoError(t, err)
-
-	// Give watcher time to initialize
-	time.Sleep(500 * time.Millisecond)
 
 	// Create many files quickly to overflow the buffer
 	for i := 0; i < 10; i++ {
@@ -542,9 +580,26 @@ func TestFlushEvents_SmallBuffer(t *testing.T) {
 		require.NoError(t, err)
 	}
 
-	// Wait for processing using timer
-	timer := time.NewTimer(1 * time.Second)
-	<-timer.C
+	// Nobody reads, so one event fills the buffer and the others are dropped.
+	// A file has at most two events here, so ten events are at least five
+	// files.
+	poll.Until(t, eventWait, func() bool {
+		return debounced.Load() >= 10 && len(fw.events) == 1 && fw.debouncer.Count() == 0
+	}, "the overflow was never flushed")
+
+	// The overflow does not block the watcher: with the buffer read again, a
+	// new change is delivered. Its event can be dropped while late events of
+	// the files above still fill the buffer, so write until it arrives.
+	after := filepath.Join(tmpDir, "after.txt")
+	poll.Until(t, eventWait, func() bool {
+		require.NoError(t, os.WriteFile(after, []byte("content"), 0644))
+		select {
+		case event := <-w.Events():
+			return event.Path == after
+		default:
+			return false
+		}
+	}, "no event delivered after the overflow")
 }
 
 func TestNew_GitIgnoreMatcherError(t *testing.T) {
@@ -727,39 +782,32 @@ func TestFlushEvents_StopChannel(t *testing.T) {
 	w, err := New(config)
 	require.NoError(t, err)
 
+	var debounced atomic.Int32
+	w.(*fsWatcher).onDebounce = func() { debounced.Add(1) }
+
 	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 
 	err = w.Start(ctx)
 	require.NoError(t, err)
 
-	time.Sleep(500 * time.Millisecond)
+	// Before the stop, events are delivered.
+	awaitRunning(t, w, tmpDir)
 
-	// Create some events
+	// Create some events, and stop once the watcher holds them
+	before := debounced.Load()
 	for i := 0; i < 3; i++ {
 		testFile := filepath.Join(tmpDir, "test_"+string(rune('a'+i))+".txt")
-		os.WriteFile(testFile, []byte("test"), 0644)
-		time.Sleep(10 * time.Millisecond)
+		require.NoError(t, os.WriteFile(testFile, []byte("test"), 0644))
 	}
+	poll.Until(t, eventWait, func() bool { return debounced.Load() >= before+3 },
+		"the new files never reached the debouncer")
 
 	// Cancel context to trigger stop
 	cancel()
 
-	// Wait for shutdown
-	time.Sleep(500 * time.Millisecond)
-
-	// Try to drain any remaining events (channel should be closed or empty)
-	timeout := time.After(500 * time.Millisecond)
-	for {
-		select {
-		case _, ok := <-w.Events():
-			if !ok {
-				// Channel closed, good
-				return
-			}
-		case <-timeout:
-			return
-		}
-	}
+	// The final flush ends and the channel is closed.
+	awaitClosed(t, w)
 }
 
 // TestFlushEvents_ChannelFull tests flushEvents when output channel is full.
@@ -768,12 +816,15 @@ func TestFlushEvents_ChannelFull(t *testing.T) {
 
 	config := Config{
 		Paths:         []string{tmpDir},
-		BatchInterval: 40 * time.Millisecond,
-		BufferSize:    2, // Small buffer
+		BatchInterval: time.Hour, // The test flushes
+		BufferSize:    2,         // Small buffer
 	}
 
 	w, err := New(config)
 	require.NoError(t, err)
+
+	fw := w.(*fsWatcher)
+	fw.manualFlush = make(chan struct{})
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
@@ -782,27 +833,33 @@ func TestFlushEvents_ChannelFull(t *testing.T) {
 	require.NoError(t, err)
 	defer w.Stop()
 
-	time.Sleep(500 * time.Millisecond)
-
-	// Create many files quickly to overflow buffer
+	// Create more files than the buffer holds
 	for i := 0; i < 10; i++ {
 		testFile := filepath.Join(tmpDir, "overflow_"+string(rune('a'+i))+".txt")
-		os.WriteFile(testFile, []byte("test"), 0644)
+		require.NoError(t, os.WriteFile(testFile, []byte("test"), 0644))
 	}
+	poll.Until(t, eventWait, func() bool { return fw.debouncer.Count() == 10 },
+		"the debouncer never held all the files")
 
-	// Don't read from events channel to let it fill up
-	time.Sleep(500 * time.Millisecond)
+	// Don't read from the events channel, to let it fill up. The second flush
+	// is taken only when the first has ended.
+	assert.Empty(t, fw.events, "nothing is delivered before a flush")
+	fw.manualFlush <- struct{}{}
+	fw.manualFlush <- struct{}{}
+	assert.Len(t, fw.events, 2, "only the buffered events are delivered")
 
-	// Now drain with timeout
-	timeout := time.After(1 * time.Second)
-	for {
-		select {
-		case <-w.Events():
-			// Drain events
-		case <-timeout:
-			return
+	// With the buffer drained, a new change is delivered.
+	after := filepath.Join(tmpDir, "after.txt")
+	require.NoError(t, os.WriteFile(after, []byte("content"), 0644))
+	poll.Until(t, eventWait, func() bool {
+		for _, event := range drainEvents(w) {
+			if event.Path == after {
+				return true
+			}
 		}
-	}
+		fw.manualFlush <- struct{}{}
+		return false
+	}, "no event delivered after the overflow")
 }
 
 // TestConvertEvent_DeletedFile tests convertEvent when file is deleted.
@@ -831,21 +888,16 @@ func TestConvertEvent_DeletedFile(t *testing.T) {
 	require.NoError(t, err)
 	defer w.Stop()
 
-	time.Sleep(500 * time.Millisecond)
-
 	// Delete the file - this triggers delete event where os.Stat will fail
 	err = os.Remove(testFile)
 	require.NoError(t, err)
 
-	// Should receive delete event with size 0
-	select {
-	case event := <-w.Events():
-		assert.Equal(t, EventDelete, event.Type)
-		assert.Equal(t, testFile, event.Path)
-		assert.Equal(t, int64(0), event.Size)
-	case <-time.After(5 * time.Second):
-		t.Fatal("timeout waiting for delete event")
-	}
+	// Should receive one event, a delete with size 0
+	events := awaitAllEvents(t, w, tmpDir)
+	require.Len(t, events, 1)
+	assert.Equal(t, EventDelete, events[0].Type)
+	assert.Equal(t, testFile, events[0].Path)
+	assert.Equal(t, int64(0), events[0].Size)
 }
 
 // TestConvertEvent_RenameAsDelete tests rename events treated as delete.
@@ -873,27 +925,17 @@ func TestConvertEvent_RenameAsDelete(t *testing.T) {
 	require.NoError(t, err)
 	defer w.Stop()
 
-	time.Sleep(500 * time.Millisecond)
-
 	// Rename the file
 	newName := filepath.Join(tmpDir, "renamed.txt")
 	err = os.Rename(testFile, newName)
 	require.NoError(t, err)
 
-	// Should receive events (delete for old name, create for new name)
-	timeout := time.After(5 * time.Second)
-	eventCount := 0
-	for eventCount < 2 {
-		select {
-		case event := <-w.Events():
-			eventCount++
-			// Either delete or create is acceptable
-			assert.True(t, event.Type == EventDelete || event.Type == EventCreate)
-		case <-timeout:
-			// May only get one event on some systems
-			return
-		}
+	// Should receive a delete for the old name and a create for the new name
+	types := make(map[string]EventType)
+	for _, event := range awaitAllEvents(t, w, tmpDir) {
+		types[event.Path] = event.Type
 	}
+	assert.Equal(t, map[string]EventType{testFile: EventDelete, newName: EventCreate}, types)
 }
 
 // TestGitIgnoreMatcher_Negation tests negated patterns.
@@ -1069,10 +1111,11 @@ func TestWatcher_Stop_NormalClose(t *testing.T) {
 	err = w.Start(ctx)
 	require.NoError(t, err)
 
-	time.Sleep(500 * time.Millisecond)
+	awaitRunning(t, w, tmpDir)
 
 	err = w.Stop()
 	assert.NoError(t, err)
+	awaitClosed(t, w)
 }
 
 // TestRemovePath_WatcherRemoveError tests RemovePath when the watched path exists.
@@ -1095,8 +1138,6 @@ func TestRemovePath_WatcherRemoveError(t *testing.T) {
 	err = w.Start(ctx)
 	require.NoError(t, err)
 	defer w.Stop()
-
-	time.Sleep(500 * time.Millisecond)
 
 	// Add a second path
 	err = w.AddPath(tmpDir2)
@@ -1130,18 +1171,20 @@ func TestProcessEvents_WatcherClosed(t *testing.T) {
 	err = w.Start(ctx)
 	require.NoError(t, err)
 
-	time.Sleep(500 * time.Millisecond)
+	awaitRunning(t, w, tmpDir)
 
-	// Stop immediately - this closes the watcher
+	// Stop - this closes the watcher
 	err = w.Stop()
 	require.NoError(t, err)
 
-	// Channels should be closed
+	// Stop returns with the events channel closed
 	select {
 	case _, ok := <-w.Events():
-		assert.False(t, ok, "events channel should be closed")
+		for ok { // Events of the last flush
+			_, ok = <-w.Events()
+		}
 	default:
-		// Channel might already be drained
+		t.Fatal("events channel should be closed")
 	}
 }
 
@@ -1190,21 +1233,17 @@ func TestWatcher_ContextDone(t *testing.T) {
 	err = w.Start(ctx)
 	require.NoError(t, err)
 
-	// Wait for context to timeout
-	<-ctx.Done()
-
-	// Give time for cleanup
-	time.Sleep(500 * time.Millisecond)
-
-	// Events channel should be closed or drained
-	select {
-	case _, ok := <-w.Events():
-		if ok {
-			// Still have some events, that's OK
+	// The events channel stays open until the context ends, and is closed
+	// after it.
+	poll.Until(t, eventWait, func() bool {
+		select {
+		case _, ok := <-w.Events():
+			return !ok
+		default:
+			return false
 		}
-	default:
-		// No events, that's OK too
-	}
+	}, "events channel was not closed after the context ended")
+	assert.ErrorIs(t, ctx.Err(), context.DeadlineExceeded, "events channel closed before the context ended")
 }
 
 // TestWatcher_ErrorChannel tests error channel handling.
@@ -1227,20 +1266,14 @@ func TestWatcher_ErrorChannel(t *testing.T) {
 	require.NoError(t, err)
 	defer w.Stop()
 
-	time.Sleep(500 * time.Millisecond)
-
 	// Create normal file operation
 	testFile := filepath.Join(tmpDir, "test.txt")
 	err = os.WriteFile(testFile, []byte("content"), 0644)
 	require.NoError(t, err)
 
-	// Wait for event
-	select {
-	case <-w.Events():
-		// Got event, no errors expected
-	case <-time.After(5 * time.Second):
-		// Timeout, but that's OK for this test
-	}
+	// The event arrives and no error is reported
+	awaitEvent(t, w, testFile)
+	assert.Empty(t, w.(*fsWatcher).errors)
 }
 
 // TestAddPath_FileNotDirectory tests adding a file path instead of directory.
@@ -1315,22 +1348,17 @@ func TestWatcher_AddRecursive_WithSymlinks(t *testing.T) {
 	require.NoError(t, err)
 	defer w.Stop()
 
-	time.Sleep(500 * time.Millisecond)
-
 	// Create file in symlinked directory via symlink path - should NOT be watched
 	testFile := filepath.Join(linkDir, "test.txt")
 	err = os.WriteFile(testFile, []byte("content"), 0644)
 	require.NoError(t, err)
 
-	// The real directory is being watched, so we'll get an event
-	// This test verifies that the symlink directory itself is not added to the watcher
-	// Even though the real directory generates events
-	select {
-	case <-w.Events():
-		// OK - the real directory is watched, just not via the symlink
-	case <-time.After(5 * time.Second):
-		// Also OK - system dependent
-	}
+	// The real directory is watched, so the file has an event under its real
+	// path. The symlink itself was not added to the watcher, so there is none
+	// under the link.
+	paths := eventPaths(awaitAllEvents(t, w, tmpDir))
+	assert.Contains(t, paths, filepath.Join(realDir, "test.txt"))
+	assert.NotContains(t, paths, testFile)
 }
 
 // TestWatcher_AddRecursive_FollowSymlinks tests recursive watching following symlinks.
@@ -1365,20 +1393,13 @@ func TestWatcher_AddRecursive_FollowSymlinks(t *testing.T) {
 	require.NoError(t, err)
 	defer w.Stop()
 
-	time.Sleep(500 * time.Millisecond)
-
 	// Create file in symlinked directory - should be watched
 	testFile := filepath.Join(realDir, "test.txt")
 	err = os.WriteFile(testFile, []byte("content"), 0644)
 	require.NoError(t, err)
 
 	// Should receive event
-	select {
-	case event := <-w.Events():
-		assert.Contains(t, event.Path, "test.txt")
-	case <-time.After(5 * time.Second):
-		t.Fatal("timeout waiting for symlink watch event on Linux")
-	}
+	awaitEvent(t, w, testFile)
 }
 
 // TestWatcher_RemovePath_WithError tests removing a path that fails.
@@ -1431,32 +1452,19 @@ func TestWatcher_NonRecursive(t *testing.T) {
 	require.NoError(t, err)
 	defer w.Stop()
 
-	time.Sleep(500 * time.Millisecond)
-
 	// Create file in subdirectory - should NOT be watched
 	testFile := filepath.Join(subDir, "test.txt")
 	err = os.WriteFile(testFile, []byte("content"), 0644)
 	require.NoError(t, err)
-
-	// Should not receive event
-	select {
-	case event := <-w.Events():
-		t.Fatalf("unexpected event from subdirectory in non-recursive mode: %+v", event)
-	case <-time.After(1 * time.Second):
-		// Expected - no event
-	}
 
 	// But file in root should be watched
 	rootFile := filepath.Join(tmpDir, "root.txt")
 	err = os.WriteFile(rootFile, []byte("content"), 0644)
 	require.NoError(t, err)
 
-	select {
-	case event := <-w.Events():
-		assert.Equal(t, rootFile, event.Path)
-	case <-time.After(5 * time.Second):
-		t.Fatal("timeout waiting for event from root directory")
-	}
+	paths := eventPaths(awaitAllEvents(t, w, tmpDir))
+	assert.Contains(t, paths, rootFile)
+	assert.NotContains(t, paths, testFile, "unexpected event from subdirectory in non-recursive mode")
 }
 
 // TestWatcher_AddPath_AlreadyWatched tests adding a path that's already watched.
@@ -1506,20 +1514,16 @@ func TestWatcher_CreateDirectory(t *testing.T) {
 	require.NoError(t, err)
 	defer w.Stop()
 
-	time.Sleep(500 * time.Millisecond)
-
 	// Create a new directory
 	newDir := filepath.Join(tmpDir, "newdir")
 	err = os.Mkdir(newDir, 0755)
 	require.NoError(t, err)
 
-	// May or may not receive an event depending on OS
-	select {
-	case <-w.Events():
-		// Got event, that's fine
-	case <-time.After(1 * time.Second):
-		// No event, also fine - directories might not trigger events
-	}
+	// The new directory has a create event
+	events := awaitAllEvents(t, w, tmpDir)
+	require.Len(t, events, 1)
+	assert.Equal(t, EventCreate, events[0].Type)
+	assert.Equal(t, newDir, events[0].Path)
 }
 
 // TestConvertEvent_ChmodIgnored tests that chmod events are ignored.
@@ -1546,20 +1550,12 @@ func TestConvertEvent_ChmodIgnored(t *testing.T) {
 	require.NoError(t, err)
 	defer w.Stop()
 
-	time.Sleep(500 * time.Millisecond)
-
 	// Change file permissions
 	err = os.Chmod(testFile, 0600)
 	require.NoError(t, err)
 
 	// Chmod events should be filtered out
-	select {
-	case event := <-w.Events():
-		// Some systems might send write events along with chmod
-		_ = event
-	case <-time.After(1 * time.Second):
-		// Expected - no event for chmod
-	}
+	assert.Empty(t, awaitAllEvents(t, w, tmpDir))
 }
 
 // TestGitIgnoreMatcher_Wildcard tests wildcard matching.
@@ -1608,7 +1604,8 @@ func TestWatcher_ErrorHandling(t *testing.T) {
 	defer w.Stop()
 
 	// Just verify the watcher handles normal operations without errors
-	time.Sleep(500 * time.Millisecond)
+	awaitRunning(t, w, tmpDir)
+	assert.Empty(t, w.(*fsWatcher).errors)
 }
 
 func TestAddRecursive_SymlinkToDirectory(t *testing.T) {
@@ -1723,27 +1720,18 @@ func TestProcessEvents_ContextCancellation(t *testing.T) {
 	require.NoError(t, err)
 
 	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 
 	err = w.Start(ctx)
 	require.NoError(t, err)
 
-	time.Sleep(500 * time.Millisecond)
+	awaitRunning(t, w, tmpDir)
 
-	// Cancel context immediately
+	// Cancel context
 	cancel()
 
-	// Give time for goroutines to exit
-	time.Sleep(500 * time.Millisecond)
-
-	// Events channel should eventually be closed
-	select {
-	case _, ok := <-w.Events():
-		if !ok {
-			// Good, channel is closed
-		}
-	default:
-		// Also OK
-	}
+	// The goroutines exit and the events channel is closed
+	awaitClosed(t, w)
 }
 
 // TestNew_WithMaxDepthZero tests New with MaxDepth set to 0 (unlimited).
@@ -1858,14 +1846,14 @@ func TestProcessEvents_StopCh(t *testing.T) {
 	err = w.Start(ctx)
 	require.NoError(t, err)
 
-	time.Sleep(500 * time.Millisecond)
+	awaitRunning(t, w, tmpDir)
 
 	// Stop the watcher - this closes stopCh
 	err = w.Stop()
 	require.NoError(t, err)
 
-	// Give time for goroutines to exit
-	time.Sleep(500 * time.Millisecond)
+	// The goroutines exit and the events channel is closed
+	awaitClosed(t, w)
 }
 
 // TestAddRecursive_HiddenDirSkipped tests skipping hidden directories.
@@ -1972,8 +1960,6 @@ func TestRemovePath_AlreadyRemoved(t *testing.T) {
 	err = w.Start(ctx)
 	require.NoError(t, err)
 	defer w.Stop()
-
-	time.Sleep(500 * time.Millisecond)
 
 	// Add a path
 	err = w.AddPath(tmpDir2)
