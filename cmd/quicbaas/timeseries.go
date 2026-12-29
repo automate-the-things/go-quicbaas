@@ -346,6 +346,7 @@ func newTSDeleteCommand() *cobra.Command {
 		Use:   "delete",
 		Short: "Delete time series data",
 		Long: `Delete time series data for a metric.
+--start and --end go together: giving only one is an error.
 
 Examples:
   # Delete all data for a metric
@@ -361,8 +362,8 @@ Examples:
 
 	cmd.Flags().StringVar(&tsMetric, "metric", "", "Metric name (required)")
 	cmd.Flags().StringToStringVar(&tsTags, "tags", nil, "Filter by tags")
-	cmd.Flags().StringVar(&tsStartTime, "start", "", "Start time (RFC3339 format)")
-	cmd.Flags().StringVar(&tsEndTime, "end", "", "End time (RFC3339 format)")
+	cmd.Flags().StringVar(&tsStartTime, "start", "", "Start time (RFC3339 format, needs --end)")
+	cmd.Flags().StringVar(&tsEndTime, "end", "", "End time (RFC3339 format, needs --start)")
 
 	if err := cmd.MarkFlagRequired("metric"); err != nil {
 		stdlog.Fatalf("failed to mark 'metric' flag as required: %v", err)
@@ -373,6 +374,10 @@ Examples:
 
 // runTSDeleteCommand executes the delete command.
 func runTSDeleteCommand(cmd *cobra.Command, args []string) error {
+	if (tsStartTime == "") != (tsEndTime == "") {
+		return errors.Newf(errors.ErrInvalidInput, "delete", "--start and --end must be given together")
+	}
+
 	client, err := timeSeriesClientFactory()
 	if err != nil {
 		return err

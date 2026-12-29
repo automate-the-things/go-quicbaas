@@ -18,6 +18,8 @@ import (
 	"reflect"
 	"slices"
 	"testing"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 )
 
 // TestLiveJobsByHost_CountsJobsPerAgentHost: a job's several sessions on one
@@ -139,20 +141,20 @@ func TestReconcileAgentBackends_SigningRelayTrait(t *testing.T) {
 		want       bool
 	}{
 		"reported, not registered": {[]string{"codex"}, &on, true},
-		"withdrawn":                {[]string{"codex", FleetNodeTraitSigningRelay}, &off, false},
-		"silent keeps it":          {[]string{"codex", FleetNodeTraitSigningRelay}, nil, true},
+		"withdrawn":                {[]string{"codex", fleetregistry.FleetNodeTraitSigningRelay}, &off, false},
+		"silent keeps it":          {[]string{"codex", fleetregistry.FleetNodeTraitSigningRelay}, nil, true},
 		"silent, never had it":     {[]string{"codex"}, nil, false},
-		"reported twice is once":   {[]string{"codex", FleetNodeTraitSigningRelay}, &on, true},
+		"reported twice is once":   {[]string{"codex", fleetregistry.FleetNodeTraitSigningRelay}, &on, true},
 	} {
 		agent := &FleetNode{Backend: "codex", Capabilities: tc.registered}
 		reconcileFleetNodeBackends(agent, &FleetNodeObservation{Backends: []string{"codex"}, SigningRelay: tc.relay})
 		count := 0
 		for _, capability := range agent.Capabilities {
-			if capability == FleetNodeTraitSigningRelay {
+			if capability == fleetregistry.FleetNodeTraitSigningRelay {
 				count++
 			}
 		}
-		if got := slices.Contains(agent.Capabilities, FleetNodeTraitSigningRelay); got != tc.want || count > 1 {
+		if got := slices.Contains(agent.Capabilities, fleetregistry.FleetNodeTraitSigningRelay); got != tc.want || count > 1 {
 			t.Errorf("%s: capabilities = %v, want relay=%v once", name, agent.Capabilities, tc.want)
 		}
 	}
