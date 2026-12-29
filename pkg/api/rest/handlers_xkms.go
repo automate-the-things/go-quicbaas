@@ -1491,22 +1491,42 @@ func (s *Server) xkmsCAHandle(w http.ResponseWriter, r *http.Request, serve func
 
 // HandleXKMSIssueEKCertificate handles POST /api/v1/xkms/ca/tcg/ek (#1330).
 func (s *Server) HandleXKMSIssueEKCertificate(w http.ResponseWriter, r *http.Request) {
-	s.xkmsCAHandle(w, r, caHandlerSet.HandleIssueEKCertificate)
+	s.xkmsCAHandle(w, r, func(h caHandlerSet, w http.ResponseWriter, r *http.Request) {
+		if s.refuseXKMSCATCG(w, r, "issue ek certificate", issueEKRefusal) {
+			return
+		}
+		h.HandleIssueEKCertificate(w, r)
+	})
 }
 
 // HandleXKMSIssueAKCertificate handles POST /api/v1/xkms/ca/tcg/ak (#1330).
 func (s *Server) HandleXKMSIssueAKCertificate(w http.ResponseWriter, r *http.Request) {
-	s.xkmsCAHandle(w, r, caHandlerSet.HandleIssueAKCertificate)
+	s.xkmsCAHandle(w, r, func(h caHandlerSet, w http.ResponseWriter, r *http.Request) {
+		if s.refuseXKMSCATCG(w, r, "issue ak certificate", issueAKRefusal) {
+			return
+		}
+		h.HandleIssueAKCertificate(w, r)
+	})
 }
 
 // HandleXKMSSignTCGCSR handles POST /api/v1/xkms/ca/tcg/sign-csr (#1330).
 func (s *Server) HandleXKMSSignTCGCSR(w http.ResponseWriter, r *http.Request) {
-	s.xkmsCAHandle(w, r, caHandlerSet.HandleSignTCGCSR)
+	s.xkmsCAHandle(w, r, func(h caHandlerSet, w http.ResponseWriter, r *http.Request) {
+		if s.refuseXKMSCATCG(w, r, "sign tcg csr", signTCGCSRRefusal) {
+			return
+		}
+		h.HandleSignTCGCSR(w, r)
+	})
 }
 
 // HandleXKMSEnrollDevice handles POST /api/v1/xkms/ca/tcg/enroll (#1330).
 func (s *Server) HandleXKMSEnrollDevice(w http.ResponseWriter, r *http.Request) {
-	s.xkmsCAHandle(w, r, caHandlerSet.HandleEnrollDevice)
+	s.xkmsCAHandle(w, r, func(h caHandlerSet, w http.ResponseWriter, r *http.Request) {
+		if s.refuseXKMSCATCG(w, r, "enroll device", enrollDeviceRefusal) {
+			return
+		}
+		h.HandleEnrollDevice(w, r)
+	})
 }
 
 // XKMSCANotConfiguredError is returned when a CA endpoint is hit before

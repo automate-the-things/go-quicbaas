@@ -69,14 +69,27 @@ func (a *xkmsCAServicer) tcgRequest(ctx context.Context, op, commonName, organiz
 	if commonName == "" {
 		return nil, nil, ErrXKMSCAMissingCommonName
 	}
+	tenantID, err := a.tcgTenant(ctx, op, tenant)
+	if err != nil {
+		return nil, nil, err
+	}
+	return tcg, &xkmssdk.TrustedCACertificateRequest{
+		Subject:  xkmssdk.TrustedCASubject{CommonName: commonName, Organization: organization},
+		TenantID: tenantID,
+	}, nil
+}
+
+// tcgTenant resolves the tenant a TCG request issues in and refuses every
+// tenant but the system tenant.
+func (a *xkmsCAServicer) tcgTenant(ctx context.Context, op, tenant string) (string, error) {
 	tenantID, err := a.resolveTenant(ctx, op, tenant)
 	if err != nil {
 		// An unbound caller is no system tenant either: refuse it as one.
 		var missing *tenantctx.MissingTenantError
 		if errors.As(err, &missing) {
-			return nil, nil, fmt.Errorf("%w: %w", ErrXKMSCATCGTenantUnsupported, err)
+			return "", fmt.Errorf("%w: %w", ErrXKMSCATCGTenantUnsupported, err)
 		}
-		return nil, nil, err
+		return "", err
 	}
 	// The pinned go-xkms TCG issuers record no issuing tenant on EK, AK,
 	// TCG-CSR or IDevID certificates, so BindToIssuingTenant would refuse
@@ -84,12 +97,48 @@ func (a *xkmsCAServicer) tcgRequest(ctx context.Context, op, commonName, organiz
 	// the system tenant may issue them, as CertificateService.IssueDeviceIdentity
 	// already requires.
 	if !tenantctx.IsSystem(tenantID) {
-		return nil, nil, ErrXKMSCATCGTenantUnsupported
+		return "", ErrXKMSCATCGTenantUnsupported
 	}
-	return tcg, &xkmssdk.TrustedCACertificateRequest{
-		Subject:  xkmssdk.TrustedCASubject{CommonName: commonName, Organization: organization},
-		TenantID: tenantID,
-	}, nil
+	return tenantID, nil
+}
+
+// TCGTenantRefusal returns ErrXKMSCATCGTenantUnsupported when the servicer
+// would refuse a TCG request with it: the caller's tenant resolves and is not
+// the system tenant. Every other outcome returns nil, a tenant the caller may
+// not act for or no bound tenant included, so the caller hands the request on
+// and the servicer answers it. The CA is not called. spiffeTrustDomain is the
+// one the servicer was built with. A transport whose error mapping cannot
+// carry the refusal (the go-xkms REST CA handlers) calls it before it hands
+// the request on, as it calls ServiceKindRefusal.
+func TCGTenantRefusal(ctx context.Context, op, spiffeTrustDomain, tenant string) error {
+	a := &xkmsCAServicer{spiffeTrustDomain: spiffeTrustDomain}
+	if _, err := a.resolveTenant(ctx, op, tenant); err != nil {
+		return nil
+	}
+	if _, err := a.tcgTenant(ctx, op, tenant); errors.Is(err, ErrXKMSCATCGTenantUnsupported) {
+		return err
+	}
+	return nil
+}
+
+// BareKeyRefusal returns the refusal the servicer answers an EK or AK request
+// with before it calls the CA: TCGTenantRefusal's, or, in the system tenant
+// and for a public key that parses, an XKMSCATCGEvidenceRequiredError. Every
+// other outcome returns nil, so the caller hands the request on. The CA is
+// not called.
+func BareKeyRefusal(ctx context.Context, op, spiffeTrustDomain, tenant string, pubDER []byte) error {
+	if err := TCGTenantRefusal(ctx, op, spiffeTrustDomain, tenant); err != nil {
+		return err
+	}
+	a := &xkmsCAServicer{spiffeTrustDomain: spiffeTrustDomain}
+	if _, err := a.tcgTenant(ctx, op, tenant); err != nil {
+		return nil
+	}
+	var evidence *XKMSCATCGEvidenceRequiredError
+	if err := bareKeyRefusal(op, pubDER); errors.As(err, &evidence) {
+		return err
+	}
+	return nil
 }
 
 // XKMSCATCGEvidenceRequiredError refuses a direct EK or AK certificate
@@ -107,6 +156,12 @@ func (a *xkmsCAServicer) refuseBareKey(ctx context.Context, op, commonName, orga
 	if _, _, err := a.tcgRequest(ctx, op, commonName, organization, tenant); err != nil {
 		return err
 	}
+	return bareKeyRefusal(op, pubDER)
+}
+
+// bareKeyRefusal checks the public key of an EK or AK request and refuses
+// the request: see XKMSCATCGEvidenceRequiredError.
+func bareKeyRefusal(op string, pubDER []byte) error {
 	if len(pubDER) == 0 {
 		return ErrXKMSCAMissingPublicKey
 	}

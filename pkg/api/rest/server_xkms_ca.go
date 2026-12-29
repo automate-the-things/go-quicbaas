@@ -17,12 +17,15 @@ package rest
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/api/xkmsca"
+	qberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
@@ -112,19 +115,31 @@ func (s *Server) caHandlers() caHandlerSet {
 // The body is bounded by the route group's configured limit
 // (Config.MaxBodySize); a body over it is answered 413. r.Body is restored
 // for the handler that follows.
-func (s *Server) refuseXKMSCAServiceKind(w http.ResponseWriter, r *http.Request, op string, profileOf func([]byte) (string, string, error)) bool {
+// readXKMSCABody reads the body of a CA request for a pre-check and restores
+// r.Body for the handler that follows. The body is bounded by the route
+// group's configured limit (Config.MaxBodySize): a body over it is answered
+// 413, a body that cannot be read 400, and ok is false.
+func readXKMSCABody(w http.ResponseWriter, r *http.Request, op string) (body []byte, ok bool) {
 	body, err := io.ReadAll(r.Body)
 	_ = r.Body.Close()
 	if err != nil {
 		if IsMaxBytesError(err) {
 			respondXKMSError(w, http.StatusRequestEntityTooLarge,
 				fmt.Errorf("xkms ca %s: request body exceeds the configured limit: %w", op, err))
-			return true
+			return nil, false
 		}
 		respondXKMSError(w, http.StatusBadRequest, fmt.Errorf("xkms ca %s: read request body: %w", op, err))
-		return true
+		return nil, false
 	}
 	r.Body = io.NopCloser(bytes.NewReader(body))
+	return body, true
+}
+
+func (s *Server) refuseXKMSCAServiceKind(w http.ResponseWriter, r *http.Request, op string, profileOf func([]byte) (string, string, error)) bool {
+	body, ok := readXKMSCABody(w, r, op)
+	if !ok {
+		return true
+	}
 
 	profile, tenantID, err := profileOf(body)
 	if err != nil {
@@ -160,4 +175,91 @@ func issueCertificateProfile(body []byte) (profile, tenantID string, err error) 
 		return "", "", err
 	}
 	return req.Profile, req.TenantID, nil
+}
+
+// xkmsCATCGRefusalFunc decodes a TCG request body and returns the refusal
+// the servicer answers it with before the CA is called, or nil.
+type xkmsCATCGRefusalFunc func(ctx context.Context, spiffeTrustDomain string, body []byte) error
+
+// refuseXKMSCATCG answers the refusal of a TCG request (EK, AK, TCG-CSR,
+// enroll) and reports true. go-xkms's CA error mapping knows neither refusal,
+// so it would answer 500 and withhold the text; the refusal is made here,
+// before the request is handed on, with its own status (xkmsCATCGRefusalStatus).
+// A body that cannot be decoded, a missing common name or key, and a tenant
+// the caller may not act for are handed on, so go-xkms and the servicer answer
+// them as before. The CA is not called for a refused request. The body is
+// bounded as readXKMSCABody describes and restored for the handler that
+// follows.
+func (s *Server) refuseXKMSCATCG(w http.ResponseWriter, r *http.Request, op string, refusalOf xkmsCATCGRefusalFunc) bool {
+	body, ok := readXKMSCABody(w, r, op)
+	if !ok {
+		return true
+	}
+	refusal := refusalOf(r.Context(), s.config.SPIFFETrustDomain, body)
+	if refusal == nil {
+		return false
+	}
+	status, ok := xkmsCATCGRefusalStatus(refusal)
+	if !ok {
+		return false
+	}
+	respondXKMSError(w, status, refusal)
+	return true
+}
+
+// xkmsCATCGRefusalStatus returns the status of a TCG refusal, chosen from the
+// error's identity or classification: 403 for a tenant other than the system
+// tenant, 501 for a refusal no caller can satisfy (an EK or AK request without
+// evidence). Any other error reports false and is handed on.
+func xkmsCATCGRefusalStatus(err error) (int, bool) {
+	if errors.Is(err, xkmsca.ErrXKMSCATCGTenantUnsupported) {
+		return http.StatusForbidden, true
+	}
+	if code, ok := xkmsErrorCode(err); ok && code == qberrors.ErrUnimplemented {
+		return http.StatusNotImplemented, true
+	}
+	return 0, false
+}
+
+// decodeXKMSCATCGBody decodes a TCG request body as go-xkms's handlers do.
+func decodeXKMSCATCGBody(body []byte, target any) error {
+	return json.NewDecoder(bytes.NewReader(body)).Decode(target)
+}
+
+// issueEKRefusal is the xkmsCATCGRefusalFunc of POST /api/v1/xkms/ca/tcg/ek.
+func issueEKRefusal(ctx context.Context, spiffeTrustDomain string, body []byte) error {
+	var req xkmstransport.IssueEKCertificateRequest
+	if decodeXKMSCATCGBody(body, &req) != nil || req.CommonName == "" || len(req.EKPublicKey) == 0 {
+		return nil
+	}
+	return xkmsca.BareKeyRefusal(ctx, "issue ek certificate", spiffeTrustDomain, req.TenantID, req.EKPublicKey)
+}
+
+// issueAKRefusal is the xkmsCATCGRefusalFunc of POST /api/v1/xkms/ca/tcg/ak.
+func issueAKRefusal(ctx context.Context, spiffeTrustDomain string, body []byte) error {
+	var req xkmstransport.IssueAKCertificateRequest
+	if decodeXKMSCATCGBody(body, &req) != nil || req.CommonName == "" || len(req.PublicKey) == 0 {
+		return nil
+	}
+	return xkmsca.BareKeyRefusal(ctx, "issue ak certificate", spiffeTrustDomain, req.TenantID, req.PublicKey)
+}
+
+// signTCGCSRRefusal is the xkmsCATCGRefusalFunc of
+// POST /api/v1/xkms/ca/tcg/sign-csr.
+func signTCGCSRRefusal(ctx context.Context, spiffeTrustDomain string, body []byte) error {
+	var req xkmstransport.SignTCGCSRRequest
+	if decodeXKMSCATCGBody(body, &req) != nil || req.CommonName == "" || len(req.TCGCSR) == 0 {
+		return nil
+	}
+	return xkmsca.TCGTenantRefusal(ctx, "sign tcg csr", spiffeTrustDomain, req.TenantID)
+}
+
+// enrollDeviceRefusal is the xkmsCATCGRefusalFunc of
+// POST /api/v1/xkms/ca/tcg/enroll.
+func enrollDeviceRefusal(ctx context.Context, spiffeTrustDomain string, body []byte) error {
+	var req xkmstransport.EnrollDeviceRequest
+	if decodeXKMSCATCGBody(body, &req) != nil || req.CommonName == "" || len(req.PackedCSR) == 0 {
+		return nil
+	}
+	return xkmsca.TCGTenantRefusal(ctx, "enroll device", spiffeTrustDomain, req.TenantID)
 }
