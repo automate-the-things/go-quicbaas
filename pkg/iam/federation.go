@@ -226,7 +226,11 @@ func WithFederationAuditLogger(logger AuditLogger) FederationManagerOption {
 	}
 }
 
-// WithFederationHTTPClient sets the HTTP client for OIDC discovery.
+// WithFederationHTTPClient replaces the HTTP client federation sends every
+// request with (discovery, token exchange, userinfo and JWKS). The default
+// client refuses connections to loopback, private, link-local and other
+// reserved addresses; a replacement carries no such check, so it is meant for
+// tests only.
 func WithFederationHTTPClient(client *http.Client) FederationManagerOption {
 	return func(m *DefaultFederationManager) {
 		m.httpClient = client
@@ -281,7 +285,7 @@ func WithFederationBootstrapGate(gate AdminPresenceChecker) FederationManagerOpt
 // NewFederationManager creates a new federation manager.
 func NewFederationManager(opts ...FederationManagerOption) (*DefaultFederationManager, error) {
 	m := &DefaultFederationManager{
-		httpClient:        http.DefaultClient,
+		httpClient:        newFederationHTTPClient(),
 		clientCache:       make(map[string]*oauthClientCacheEntry),
 		idTokenValidators: make(map[string]*idTokenValidatorEntry),
 		cacheTTL:          1 * time.Hour,
