@@ -18,6 +18,7 @@ package pluginns
 
 import (
 	"fmt"
+	"net/url"
 	"strings"
 )
 
@@ -162,13 +163,52 @@ func hasPrefixOrBase(name, prefix string) bool {
 // as inside. A regular expression is not evaluated: it counts as any text, so
 // a pattern may be refused that chi would never match, never the reverse. A
 // pattern it cannot read, such as one with a "{" that no "}" closes, counts as
-// inside too.
+// inside too. chi routes on the escaped path when a request has one, so a
+// pattern is read both as written and with its escapes decoded: /api/v1%2Fext
+// serves a path whose decoded form lies under /api/v1/ext/.
 func restInPrefix(pattern, prefix string) bool {
 	if unclosedParam(pattern) {
 		return true
 	}
+	decoded, ok := unescapeLiterals(pattern)
+	if !ok {
+		return true
+	}
 	want := strings.Split(strings.Trim(prefix, "/"), "/")
-	return segmentsInPrefix(splitPattern(strings.TrimPrefix(pattern, "/")), want)
+	for _, p := range []string{pattern, decoded} {
+		if segmentsInPrefix(splitPattern(strings.TrimPrefix(p, "/")), want) {
+			return true
+		}
+	}
+	return false
+}
+
+// unescapeLiterals decodes the percent escapes of pattern outside its
+// parameters, whose regular expressions are kept as written. ok is false when
+// an escape is malformed.
+func unescapeLiterals(pattern string) (decoded string, ok bool) {
+	var b strings.Builder
+	start := 0
+	flush := func(end int) bool {
+		text, err := url.PathUnescape(pattern[start:end])
+		b.WriteString(text)
+		return err == nil
+	}
+	for i := 0; i < len(pattern); i++ {
+		end := paramEnd(pattern, i)
+		if end < 0 {
+			continue
+		}
+		if !flush(i) {
+			return "", false
+		}
+		b.WriteString(pattern[i : end+1])
+		start, i = end+1, end
+	}
+	if !flush(len(pattern)) {
+		return "", false
+	}
+	return b.String(), true
 }
 
 // segmentsInPrefix reports whether the pattern segments got can serve a path
