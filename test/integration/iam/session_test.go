@@ -21,6 +21,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -498,26 +499,30 @@ func TestSessionTenantIsolation(t *testing.T) {
 	cluster := setupTestCluster(t)
 	defer cluster.Close()
 
-	// Create two separate tenants and users
-	tenant1ID, user1ID := setupUserForSessionTests(t, cluster)
+	// Two tenants, each with a user that calls as itself.
+	tenant1ID, user1ID, self1 := setupSessionSelf(t, cluster)
+	tenant2ID, user2ID, self2 := setupSessionSelf(t, cluster)
+	require.NotEqual(t, tenant1ID, tenant2ID)
 
-	tenant2ID, user2ID := setupUserForSessionTests(t, cluster)
-
-	// Create session for user in tenant 1
 	session1 := createMockSession(t, cluster, tenant1ID, user1ID)
 	require.NotNil(t, session1)
-
-	// Create session for user in tenant 2
 	session2 := createMockSession(t, cluster, tenant2ID, user2ID)
 	require.NotNil(t, session2)
 
-	// Try to access tenant1's session from tenant2's user context
-	// This should fail due to tenant isolation
-	var retrievedSession SessionResponse
-	err := cluster.inTenant(t, tenant2ID).getJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%s/sessions/%s", tenant2ID, user2ID, session1.ID), &retrievedSession)
+	// GET /api/v1/iam/sessions/{id} is the registered read of one session:
+	// its owner reads it, which shows the route answers.
+	var own SessionResponse
+	require.NoError(t, self1.getJSON(fmt.Sprintf("/api/v1/iam/sessions/%s", session1.ID), &own),
+		"the owner reads its own session")
+	require.Equal(t, session1.ID, own.ID)
 
-	// Should fail with forbidden or not found
-	assert.Error(t, err, "Should not be able to access session from different tenant")
+	// The user of the other tenant is refused the same session.
+	var foreign SessionResponse
+	err := self2.getJSON(fmt.Sprintf("/api/v1/iam/sessions/%s", session1.ID), &foreign)
+	require.Error(t, err, "a user of another tenant must not read the session")
+	assert.True(t, strings.Contains(err.Error(), "HTTP 403") || strings.Contains(err.Error(), "HTTP 404"),
+		"the refusal is the route's answer: %v", err)
+	assert.Empty(t, foreign.ID, "the refused read returns no session")
 }
 
 // TestSessionMultipleConcurrent tests handling multiple concurrent sessions.

@@ -227,11 +227,9 @@ func TestIAMMFAVerifyInvalidCode(t *testing.T) {
 			skipIfNoMFAService(t, err, stdout+enrollStderr)
 			require.NoError(t, err, "iam mfa enroll should succeed before verify test")
 
-			// Extract enrollment ID from output; use a placeholder if extraction fails
+			// The verify step runs against the enrollment the server issued.
 			enrollmentID := extractEnrollmentID(stdout)
-			if enrollmentID == "" {
-				enrollmentID = "unknown-enrollment"
-			}
+			require.NotEmpty(t, enrollmentID, "iam mfa enroll must print the issued enrollment ID: %s", stdout)
 
 			// Attempt verification with an invalid code
 			verifyCmd := IAMMFAVerifyCommand(enrollmentID, "000000")
@@ -246,14 +244,15 @@ func TestIAMMFAVerifyInvalidCode(t *testing.T) {
 				"iam mfa verify with invalid code should fail: stdout=%s stderr=%s",
 				verifyStdout, verifyStderr)
 
-			combined := verifyStdout + verifyStderr
-			hasErrorIndication := strings.Contains(strings.ToLower(combined), "invalid") ||
-				strings.Contains(strings.ToLower(combined), "fail") ||
-				strings.Contains(strings.ToLower(combined), "error") ||
-				strings.Contains(strings.ToLower(combined), "incorrect") ||
-				verifyErr != nil
-			assert.True(t, hasErrorIndication,
-				"MFA verify with invalid code should indicate failure, got: %s", combined)
+			// The refusal is the server's answer to the wrong code, not the
+			// command line parser's refusal of its arguments.
+			combined := strings.ToLower(verifyStdout + verifyStderr)
+			assert.NotContains(t, combined, "unknown flag",
+				"iam mfa verify must reach the server: %s", combined)
+			assert.NotContains(t, combined, "accepts 1 arg",
+				"iam mfa verify must reach the server: %s", combined)
+			assert.Contains(t, combined, "invalid",
+				"MFA verify must report the code as invalid, got: %s", combined)
 		})
 	})
 }

@@ -22,7 +22,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"os"
 	"strings"
 	"testing"
 	"time"
@@ -54,13 +53,11 @@ func appRegistrarClient(t *testing.T) *http.Client {
 }
 
 // appTenantID returns the tenant the OAuth2 application is registered in:
-// QUICBAAS_TEST_TENANT_ID when set, otherwise the suite's tenant principal's
-// own tenant, the one appRegistrarClient administers.
+// the suite's tenant principal's own tenant, the one appRegistrarClient
+// administers, so the URL tenant and the registrar's bearer come from the
+// same fixture.
 func appTenantID(t *testing.T) string {
 	t.Helper()
-	if id := os.Getenv("QUICBAAS_TEST_TENANT_ID"); id != "" {
-		return id
-	}
 	return helpers.TenantPrincipalID(t, env.quicbaasURL)
 }
 
