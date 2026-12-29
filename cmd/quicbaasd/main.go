@@ -444,6 +444,10 @@ func bindEnvVars() {
 	_ = viper.BindEnv("server.mcp.port")
 	_ = viper.BindEnv("server.unix.enabled")
 	_ = viper.BindEnv("server.unix.socket")
+	// Listen host of a sealed node, so one in a container can be unsealed from
+	// outside it. AutomaticEnv alone reaches the decode only for a key the
+	// file sets.
+	_ = viper.BindEnv("server.sealed_bind_host")
 	// NOTE: server.shards and server.entity_shard_pins are NOT bound to viper
 	// because viper cannot parse comma-separated strings to []uint64 or key:value
 	// format to map[string]uint64. These are handled by parseSpecialEnvVars().
