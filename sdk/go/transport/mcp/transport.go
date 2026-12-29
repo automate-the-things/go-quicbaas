@@ -479,7 +479,7 @@ func (t *Transport) doRequest(ctx context.Context, service, method string, reqBo
 	if verb, ok := healthVerbs[method]; ok && isMCPHealthService(service) {
 		return t.requestToolVerb(ctx, "mcp.health."+method, verb, reqBody)
 	}
-	// ClearCache decodes into the cache client's response type.
+	// Every cache verb decodes into the cache client's response types.
 	if verb, ok := cacheVerbs[method]; ok && isMCPCacheService(service) {
 		return t.requestToolVerb(ctx, "mcp.cache."+method, verb, reqBody)
 	}
@@ -1228,7 +1228,7 @@ func (t *Transport) sendRPC(ctx context.Context, method string, params interface
 	ctx, rec := withStatusRecorder(ctx)
 	resp, err := raw.SendRequest(ctx, req)
 	if err != nil {
-		return nil, t.convertCallError(rec, err, "mcp.sendRPC")
+		return nil, t.convertCallError(rec, markMissingSession(raw, err), "mcp.sendRPC")
 	}
 
 	if resp.Error != nil {
