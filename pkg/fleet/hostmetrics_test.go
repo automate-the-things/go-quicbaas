@@ -26,6 +26,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/measure"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
@@ -217,7 +218,7 @@ func TestHostMetricsSampler_SerialisesCollectionWithItsState(t *testing.T) {
 		sampler := newHostMetricsSampler(procfs, fixedDisk(1000, 400), "/work", &telemetryLogger{}, time.Now)
 		sampler.Sample(context.Background())
 
-		var first, second *orchestration.HostMetrics
+		var first, second *fleetregistry.HostMetrics
 		firstDone, secondDone := make(chan struct{}), make(chan struct{})
 		go func() {
 			first = sampler.Sample(context.Background())
@@ -277,13 +278,13 @@ func TestHeartbeatRequestBody_CarriesHostMetricsOnlyWhenSampled(t *testing.T) {
 
 	with := heartbeatRequestBody(HeartbeatStatus{
 		Backends: []string{"ollama"},
-		HostMetrics: &orchestration.HostMetrics{
+		HostMetrics: &fleetregistry.HostMetrics{
 			CollectedAt:   telemetryT0,
 			MemTotalBytes: measure.Measured(1 << 30),
 		},
 	})
 	var decoded struct {
-		HostMetrics *orchestration.HostMetrics `json:"host_metrics"`
+		HostMetrics *fleetregistry.HostMetrics `json:"host_metrics"`
 	}
 	require.NoError(t, json.Unmarshal([]byte(with), &decoded))
 	require.NotNil(t, decoded.HostMetrics)
@@ -295,15 +296,15 @@ func TestHeartbeatRequestBody_CarriesHostMetricsOnlyWhenSampled(t *testing.T) {
 }
 
 // stubHostMetrics is a HostMetricsSampler returning a fixed sample.
-type stubHostMetrics struct{ sample *orchestration.HostMetrics }
+type stubHostMetrics struct{ sample *fleetregistry.HostMetrics }
 
-func (s stubHostMetrics) Sample(context.Context) *orchestration.HostMetrics { return s.sample }
+func (s stubHostMetrics) Sample(context.Context) *fleetregistry.HostMetrics { return s.sample }
 
 func TestDaemon_SendHeartbeatCarriesHostMetrics(t *testing.T) {
 	t.Parallel()
 	cfg := newTestConfig(t)
 	identity := &orchestration.AgentIdentity{AgentID: "hb-host-metrics", TenantID: cfg.TenantID}
-	sampled := stubHostMetrics{&orchestration.HostMetrics{CollectedAt: telemetryT0, Load1: measure.Measured(3)}}
+	sampled := stubHostMetrics{&fleetregistry.HostMetrics{CollectedAt: telemetryT0, Load1: measure.Measured(3)}}
 
 	for name, sampler := range map[string]HostMetricsSampler{"sampled": sampled, "no sampler": nil} {
 		t.Run(name, func(t *testing.T) {

@@ -59,7 +59,7 @@ require (
 	github.com/quic-go/quic-go v0.65.0 // held: v0.64.0 released 2026-10-16, under 7 days old (#1704)
 	github.com/redis/go-redis/v9 v9.24.1
 	github.com/robfig/cron/v3 v3.0.1
-	github.com/spf13/afero v1.15.0
+	github.com/spf13/afero v1.16.1
 	github.com/spf13/cobra v1.10.2
 	github.com/spf13/pflag v1.1.0
 	github.com/spf13/viper v1.21.0
@@ -76,7 +76,7 @@ require (
 	go.opentelemetry.io/otel/trace v1.48.0
 	go.podman.io/image/v5 v5.42.1 // held: v5.42.0 released 2026-10-20, under 7 days old (#1704)
 	go.podman.io/storage v1.65.1
-	golang.org/x/crypto v0.61.0
+	golang.org/x/crypto v0.62.0
 	golang.org/x/mod v0.44.0
 	golang.org/x/net v0.65.0
 	golang.org/x/oauth2 v0.38.0

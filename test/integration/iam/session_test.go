@@ -452,6 +452,14 @@ func TestSessionExpiration(t *testing.T) {
 	tenantID, userID, self := sharedSessionSelf(t, cluster)
 	defer cleanupSessionTests(cluster, tenantID)
 
+	// The same caller reads an unexpired session by its stored ID, so the
+	// refusal below is the expiry's, not the caller's or the ID's.
+	live := createMockSession(t, cluster, tenantID, userID)
+	var liveSession SessionResponse
+	require.NoError(t, self.getJSON(fmt.Sprintf("/api/v1/iam/sessions/%s", live.ID), &liveSession),
+		"the caller reads its own unexpired session")
+	require.Equal(t, live.ID, liveSession.ID)
+
 	// Create a session with short expiration
 	sessionID := uuid.New().String()
 	token := uuid.New().String()
@@ -472,13 +480,17 @@ func TestSessionExpiration(t *testing.T) {
 	var session SessionResponse
 	err := cluster.asTenantAdmin(t, tenantID).postJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%s/sessions", tenantID, userID), sessionReq, &session)
 	require.NoError(t, err, "tenant admin creates an already-expired session")
+	require.NotEmpty(t, session.ID, "created session has an ID")
 
-	// Try to get expired session
+	// Read it by the stored ID, which carries the tenant prefix: the bare
+	// sessionID names no record and would answer not found.
 	var retrievedSession SessionResponse
-	getErr := self.getJSON(fmt.Sprintf("/api/v1/iam/sessions/%s", sessionID), &retrievedSession)
+	getErr := self.getJSON(fmt.Sprintf("/api/v1/iam/sessions/%s", session.ID), &retrievedSession)
 
-	// Should fail because session is expired
-	assert.Error(t, getErr, "Should not be able to retrieve expired session")
+	// Refused because the session is expired
+	require.Error(t, getErr, "Should not be able to retrieve expired session")
+	assert.Contains(t, getErr.Error(), "HTTP 403")
+	assert.Contains(t, getErr.Error(), "session expired")
 }
 
 // TestSessionTenantIsolation tests that sessions are properly isolated by tenant.

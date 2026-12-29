@@ -25,6 +25,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/measure"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
@@ -67,7 +68,7 @@ func TestParseNVIDIAQuery(t *testing.T) {
 	require.Len(t, samples, 2)
 
 	gpu := samples[0]
-	assert.Equal(t, orchestration.DeviceGPU, gpu.Kind)
+	assert.Equal(t, fleetregistry.DeviceGPU, gpu.Kind)
 	assert.Equal(t, "GPU-a5fb", gpu.ID)
 	assert.Equal(t, "NVIDIA RTX PRO 6000", gpu.Name)
 	watts, ok := gpu.PowerWatts.Value()
@@ -119,7 +120,7 @@ func TestNPUSource_DerivesBusyFractionFromTheCounter(t *testing.T) {
 
 	first := source.sample(context.Background(), telemetryT0)
 	require.Len(t, first, 1, "an accel node with no busy counter is not an NPU this source reads")
-	assert.Equal(t, orchestration.DeviceNPU, first[0].Kind)
+	assert.Equal(t, fleetregistry.DeviceNPU, first[0].Kind)
 	assert.Equal(t, "accel0", first[0].ID)
 	assert.False(t, first[0].Utilization.Known(), "the first reading has nothing to difference against")
 	mem, ok := first[0].MemoryUsedBytes.Value()
@@ -173,7 +174,7 @@ func TestRAPLSource_DerivesPackagePower(t *testing.T) {
 
 	first := source.sample(context.Background(), telemetryT0)
 	require.Len(t, first, 1, "subzones and the MMIO mirror would count the package twice")
-	assert.Equal(t, orchestration.DeviceCPU, first[0].Kind)
+	assert.Equal(t, fleetregistry.DeviceCPU, first[0].Kind)
 	assert.Equal(t, "package-0", first[0].ID)
 	assert.False(t, first[0].PowerWatts.Known())
 
@@ -216,17 +217,17 @@ func TestRAPLSource_UnreadableCounterIsLoggedOnceAndReportedUnread(t *testing.T)
 }
 
 // stubSource is a deviceSource returning fixed samples.
-type stubSource struct{ samples []orchestration.DeviceSample }
+type stubSource struct{ samples []fleetregistry.DeviceSample }
 
-func (s stubSource) sample(context.Context, time.Time) []orchestration.DeviceSample { return s.samples }
+func (s stubSource) sample(context.Context, time.Time) []fleetregistry.DeviceSample { return s.samples }
 
 func TestHostDeviceSampler_CombinesSources(t *testing.T) {
 	t.Parallel()
 	sampler := &hostDeviceSampler{
 		sources: []deviceSource{
-			stubSource{[]orchestration.DeviceSample{{Kind: orchestration.DeviceGPU, ID: "g"}}},
+			stubSource{[]fleetregistry.DeviceSample{{Kind: fleetregistry.DeviceGPU, ID: "g"}}},
 			stubSource{},
-			stubSource{[]orchestration.DeviceSample{{Kind: orchestration.DeviceNPU, ID: "n"}}},
+			stubSource{[]fleetregistry.DeviceSample{{Kind: fleetregistry.DeviceNPU, ID: "n"}}},
 		},
 		now: func() time.Time { return telemetryT0 },
 	}
@@ -249,12 +250,12 @@ func TestHeartbeatRequestBody_CarriesDevicesOnlyWhenSampled(t *testing.T) {
 
 	with := heartbeatRequestBody(HeartbeatStatus{
 		Backends: []string{"ollama"},
-		Devices: []orchestration.DeviceSample{{
-			Kind: orchestration.DeviceGPU, ID: "GPU-1", PowerWatts: measure.Measured(300),
+		Devices: []fleetregistry.DeviceSample{{
+			Kind: fleetregistry.DeviceGPU, ID: "GPU-1", PowerWatts: measure.Measured(300),
 		}},
 	})
 	var decoded struct {
-		Devices []orchestration.DeviceSample `json:"devices"`
+		Devices []fleetregistry.DeviceSample `json:"devices"`
 	}
 	require.NoError(t, json.Unmarshal([]byte(with), &decoded))
 	require.Len(t, decoded.Devices, 1)
@@ -278,7 +279,7 @@ func TestDaemon_SendHeartbeatCarriesDeviceTelemetry(t *testing.T) {
 	cfg := newTestConfig(t)
 	identity := &orchestration.AgentIdentity{AgentID: "hb-devices", TenantID: cfg.TenantID}
 	sampler := &hostDeviceSampler{
-		sources: []deviceSource{stubSource{[]orchestration.DeviceSample{{Kind: orchestration.DeviceGPU, ID: "GPU-1"}}}},
+		sources: []deviceSource{stubSource{[]fleetregistry.DeviceSample{{Kind: fleetregistry.DeviceGPU, ID: "GPU-1"}}}},
 		now:     func() time.Time { return telemetryT0 },
 	}
 

@@ -53,11 +53,6 @@ func rotationKeep(metadata map[string]string) int {
 	return retain + 1
 }
 
-// rotationDeadlineToKeep is the deadline an enabled policy whose caller
-// named none is written with. When the stored policy is already enabled at
-// interval with a readable deadline, that deadline is kept, so an edit that
-// changes only retention never moves the next rotation; otherwise the first
-// deadline is one interval from now.
 // rotationPolicyEnabled reports whether metadata carries an enabled rotation
 // policy. It is the one reading of rotation_enabled: the scan rotates exactly
 // the policies a policy edit treats as enabled.
@@ -66,6 +61,11 @@ func rotationPolicyEnabled(metadata map[string]string) bool {
 	return err == nil && enabled
 }
 
+// rotationDeadlineToKeep is the deadline an enabled policy whose caller
+// named none is written with. When the stored policy is already enabled at
+// interval with a readable deadline, that deadline is kept, so an edit that
+// changes only retention never moves the next rotation; otherwise the first
+// deadline is one interval from now.
 func rotationDeadlineToKeep(metadata map[string]string, interval time.Duration) time.Time {
 	if rotationPolicyEnabled(metadata) {
 		if stored, err := time.ParseDuration(metadata[secretRotationIntervalKey]); err == nil && stored == interval {

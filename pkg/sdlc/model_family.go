@@ -36,7 +36,7 @@ import "strings"
 // ModelFamily returns the family of a backend/model pair under the installed
 // inference configuration, or empty when neither identifies one.
 func ModelFamily(backend, model string) string {
-	return currentInference().Family(backend, model)
+	return currentInference().family(backend, model)
 }
 
 // bareModelName strips a provider prefix ("<provider>/<model>" →

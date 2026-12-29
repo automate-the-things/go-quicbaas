@@ -357,7 +357,7 @@ func TestInstallEmbeddedBackendDialer_InitializesMap(t *testing.T) {
 func TestBuildEmbeddedAgentMetadata_WithCert(t *testing.T) {
 	t.Parallel()
 
-	m := buildEmbeddedFleetNodeMetadata("myhost", []byte("fake-cert-pem"))
+	m := buildEmbeddedFleetNodeMetadata("myhost", []byte("fake-cert-pem"), orchestration.SandboxNetworkDefault)
 	assert.Equal(t, "true", m["embedded"])
 	assert.Equal(t, "myhost", m["hostname"])
 	assert.Equal(t, "true", m["cert_issued"], "cert_issued must be set when certPEM is non-empty")
@@ -366,8 +366,10 @@ func TestBuildEmbeddedAgentMetadata_WithCert(t *testing.T) {
 func TestBuildEmbeddedAgentMetadata_WithoutCert(t *testing.T) {
 	t.Parallel()
 
-	m := buildEmbeddedFleetNodeMetadata("myhost", nil)
+	m := buildEmbeddedFleetNodeMetadata("myhost", nil, orchestration.SandboxNetworkHost)
 	assert.Equal(t, "true", m["embedded"])
+	assert.Equal(t, "host", m[orchestration.FleetNodeSandboxNetworkMetadataKey],
+		"the node reports the network its sandboxed containers join")
 	_, hasCert := m["cert_issued"]
 	assert.False(t, hasCert, "cert_issued must be absent when certPEM is empty")
 }

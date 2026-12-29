@@ -9,7 +9,11 @@ name: Release on push
 #
 # A commit that already carries a v* tag (a hand tag) is not tagged again,
 # nor is a commit the highest tag already contains (an older push whose CI
-# finished late). The push names each tag once and never forces, so a tag
+# finished late). Nor is a commit that changes documentation only: its green
+# run ran only the docs checks and says nothing about the code before it, so
+# the next green code commit is tagged instead. scripts/docs-only.sh decides
+# it from the commit and its first parent; a commit with no parent is not
+# documentation only. The push names each tag once and never forces, so a tag
 # that already exists on the remote fails the push rather than move it; the
 # concurrency group runs one tagging at a time and cancels none.
 
@@ -49,6 +53,13 @@ jobs:
           SUBMODULE_TAGS: sdk/go
         run: |
           set -eu
+          before=$(git rev-parse --verify -q "$HEAD_SHA^1") || before=
+          docs=$(EVENT=push REF=refs/heads/main BEFORE="$before" sh scripts/docs-only.sh)
+          if printf '%s\n' "$docs" | grep -qx 'docs_push=true'; then
+            echo "${HEAD_SHA} changes documentation only, so its CI run tested no code; nothing to tag"
+            echo "next=" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           existing=$(git tag --points-at "$HEAD_SHA" --list 'v*')
           if [ -n "$existing" ]; then
             echo "${HEAD_SHA} already carries ${existing}; nothing to tag"
