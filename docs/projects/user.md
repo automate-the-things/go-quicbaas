@@ -132,7 +132,7 @@ is not the work's:
 
 | Value | The replacement session |
 | --- | --- |
-| `resume` (default) | continues the same conversation; the old transcript is carried into its first prompt; if it cannot be read, the session starts as `fresh` does |
+| `resume` (default) | continues the same conversation; the old transcript is carried into its first prompt; if the service keeps no session log, or the log does not answer, the session starts as `fresh` does |
 | `fresh` | starts a new conversation on the same branch, told only why it is new |
 
 ```bash
