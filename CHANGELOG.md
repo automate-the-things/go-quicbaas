@@ -101,8 +101,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   twins, from one shared table; tenant-level permissions remain on tenant
   lifecycle routes and on these exceptions: app secret rotation and manual
   account-link creation need tenants:create, and GDPR export status and
-  download need tenants:read. The MCP policy and identity-provider tools take the same
-  policies:* and identity_providers:* grants from that table.
+  download need tenants:read. Outside the tenant routes, OAuth client
+  validation (POST /api/v1/iam/validate-client) keeps tenants:read and OAuth
+  dynamic client registration (POST /oauth2/register/) keeps tenants:create.
+  The MCP policy and identity-provider tools take the same policies:* and
+  identity_providers:* grants from that table.
 
 ## [0.16.0-alpha] - 2026-10-18
 
