@@ -15,7 +15,6 @@
 package helpers
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -27,6 +26,7 @@ import (
 	"time"
 
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
+	qrdbrest "github.com/jeremyhahn/go-qrdb/sdk/go/transport/rest"
 )
 
 // SealPassphraseEnv names the passphrase a Docker harness initialises and
@@ -36,11 +36,12 @@ import (
 // supplies the passphrase over the API.
 const SealPassphraseEnv = "QUICBAAS_TEST_SEAL_PASSPHRASE"
 
-// errBarrierBooted reports that /api/v1/barrier/status asked for a
-// credential. The sealed window serves that route to anyone; once the barrier
-// is unsealed the node boots in full and the route needs a credential, so the
-// answer means the node is unsealed.
-var errBarrierBooted = errors.New("barrier status asks for a credential: the node is unsealed and booted")
+// bootedPath is the route whose answer says a node is unsealed and booted in
+// full. It is public, so it needs no credential, and it is not on the sealed
+// window's allowlist: the gate of a sealed node answers it 503 before any
+// handler runs. A readiness or health route cannot say it, because the sealed
+// window serves those too.
+const bootedPath = "/api/v1/version"
 
 // unsealRetryInterval is how long UnsealSystemBarrier waits between attempts.
 const unsealRetryInterval = time.Second
@@ -56,36 +57,128 @@ func SealPassphrase() ([]byte, error) {
 }
 
 // UnsealSystemBarrier brings the node at baseURL out of its sealed window over
-// REST: a barrier that was never initialised is initialised with passphrase
-// (which unseals it), and an initialised, sealed one is unsealed with it. It
-// retries until the node reports its barrier unsealed (or, booted in full,
-// asks for a credential on the status route) or ctx ends, and then returns the
-// last failure.
+// REST, with go-qrdb's barrier client: a barrier that was never initialised is
+// initialised with passphrase (which unseals it), and an initialised, sealed
+// one is unsealed with it. Only a positive answer means unsealed: bootedPath
+// answered, or a barrier status that says so. A refusal is no such answer. It
+// retries until then or until ctx ends, and then returns the last failure.
 func UnsealSystemBarrier(ctx context.Context, client *http.Client, baseURL string, passphrase []byte) error {
-	var last error
+	opts, err := barrierClientOptions(client, baseURL)
+	if err != nil {
+		return fmt.Errorf("unseal %s over the API: %w", baseURL, err)
+	}
 	for {
-		st, err := barrierStatus(ctx, client, baseURL)
-		switch {
-		case errors.Is(err, errBarrierBooted):
+		booted := nodeBooted(ctx, client, baseURL)
+		if booted == nil {
 			return nil
-		case err != nil:
-			last = err
-		case !st.Sealed:
+		}
+		unsealed, err := unsealAttempt(ctx, opts, passphrase)
+		if unsealed {
 			return nil
-		case !barrierInitialized(st):
-			last = postBarrier(ctx, client, baseURL+"/api/v1/barrier/initialize", qrdbtransport.BarrierInitializeRequest{
-				Secret: passphrase, BarrierStrategy: "passphrase",
-			})
-		default:
-			last = postBarrier(ctx, client, baseURL+"/api/v1/barrier/unseal", qrdbtransport.BarrierUnsealRequest{
-				Secret: passphrase,
-			})
 		}
 		select {
 		case <-ctx.Done():
-			return fmt.Errorf("unseal %s over the API: %w (last: %v)", baseURL, ctx.Err(), last)
+			return fmt.Errorf("unseal %s over the API: %w (last: %v; %v)", baseURL, ctx.Err(), booted, err)
 		case <-time.After(unsealRetryInterval):
 		}
+	}
+}
+
+// nodeBooted returns nil when the node at baseURL answers bootedPath with its
+// version, which a sealed node cannot do.
+func nodeBooted(ctx context.Context, client *http.Client, baseURL string) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+bootedPath, nil)
+	if err != nil {
+		return fmt.Errorf("GET %s: build request: %w", bootedPath, err)
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return fmt.Errorf("GET %s: %w", bootedPath, err)
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return fmt.Errorf("GET %s: read body: %w", bootedPath, err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("GET %s: HTTP %d: %s", bootedPath, resp.StatusCode, body)
+	}
+	var v struct {
+		Version string `json:"version"`
+	}
+	if err := json.Unmarshal(body, &v); err != nil {
+		return fmt.Errorf("GET %s: decode %q: %w", bootedPath, body, err)
+	}
+	if v.Version == "" {
+		return fmt.Errorf("GET %s: no version in %q", bootedPath, body)
+	}
+	return nil
+}
+
+// unsealAttempt asks the node for its barrier status once, and initialises or
+// unseals a sealed barrier. It reports true only for a status that says the
+// barrier is unsealed; what the initialise or unseal led to is for the next
+// attempt to see.
+func unsealAttempt(ctx context.Context, opts []qrdbtransport.Option, passphrase []byte) (bool, error) {
+	barrier, err := qrdbrest.New(opts...)
+	if err != nil {
+		return false, fmt.Errorf("barrier client: %w", err)
+	}
+	defer barrier.Close()
+	if err := barrier.Connect(ctx); err != nil {
+		return false, fmt.Errorf("barrier client: %w", err)
+	}
+	st, err := barrier.BarrierStatus(ctx)
+	switch {
+	case err != nil:
+		return false, fmt.Errorf("barrier status: %w", err)
+	case !st.Sealed:
+		return true, nil
+	case !barrierInitialized(*st):
+		return false, withoutAnswer("barrier initialize", barrier.BarrierInitialize(ctx, &qrdbtransport.BarrierInitializeRequest{
+			Secret: passphrase, BarrierStrategy: "passphrase",
+		}))
+	default:
+		return false, withoutAnswer("barrier unseal", barrier.BarrierUnseal(ctx, &qrdbtransport.BarrierUnsealRequest{
+			Secret: passphrase,
+		}))
+	}
+}
+
+// withoutAnswer is the error of a call that carried the secret. When the node
+// answered, it names the status only: the answer's text is the node's, and may
+// repeat the request.
+func withoutAnswer(op string, err error) error {
+	if err == nil {
+		return nil
+	}
+	var refused *qrdbtransport.RequestError
+	if errors.As(err, &refused) && refused.StatusCode != 0 {
+		return fmt.Errorf("%s: HTTP %d", op, refused.StatusCode)
+	}
+	return fmt.Errorf("%s: %w", op, err)
+}
+
+// barrierClientOptions configures go-qrdb's REST client to trust what client
+// trusts and to wait as long as it does.
+func barrierClientOptions(client *http.Client, baseURL string) ([]qrdbtransport.Option, error) {
+	opts := []qrdbtransport.Option{qrdbtransport.WithAddress(baseURL), qrdbtransport.WithTimeout(client.Timeout)}
+	rt := client.Transport
+	if retry, ok := rt.(*LeaderRetryTransport); ok {
+		rt = retry.Base
+	}
+	switch base := rt.(type) {
+	case nil:
+		return opts, nil
+	case *http.Transport:
+		if base.TLSClientConfig != nil {
+			opts = append(opts, qrdbtransport.WithTLSConfig(base.TLSClientConfig.Clone()))
+		}
+		return opts, nil
+	case errorRoundTripper:
+		return nil, base.err
+	default:
+		return nil, fmt.Errorf("the HTTP client's %T has no TLS configuration to take over", rt)
 	}
 }
 
@@ -93,53 +186,4 @@ func UnsealSystemBarrier(ctx context.Context, client *http.Client, baseURL strin
 // uninitialised barrier reports no time or the zero time.
 func barrierInitialized(st qrdbtransport.BarrierStatusResponse) bool {
 	return st.InitializedAt != "" && !strings.HasPrefix(st.InitializedAt, "0001-01-01")
-}
-
-func barrierStatus(ctx context.Context, client *http.Client, baseURL string) (qrdbtransport.BarrierStatusResponse, error) {
-	var st qrdbtransport.BarrierStatusResponse
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+"/api/v1/barrier/status", nil)
-	if err != nil {
-		return st, fmt.Errorf("barrier status %s: build request: %w", baseURL, err)
-	}
-	resp, err := client.Do(req)
-	if err != nil {
-		return st, fmt.Errorf("barrier status %s: %w", baseURL, err)
-	}
-	defer resp.Body.Close()
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return st, fmt.Errorf("barrier status %s: read body: %w", baseURL, err)
-	}
-	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
-		return st, fmt.Errorf("barrier status %s: HTTP %d: %w", baseURL, resp.StatusCode, errBarrierBooted)
-	}
-	if resp.StatusCode != http.StatusOK {
-		return st, fmt.Errorf("barrier status %s: HTTP %d: %s", baseURL, resp.StatusCode, body)
-	}
-	if err := json.Unmarshal(body, &st); err != nil {
-		return st, fmt.Errorf("barrier status %s: decode %q: %w", baseURL, body, err)
-	}
-	return st, nil
-}
-
-func postBarrier(ctx context.Context, client *http.Client, url string, body any) error {
-	data, err := json.Marshal(body)
-	if err != nil {
-		return fmt.Errorf("POST %s: marshal body: %w", url, err)
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(data))
-	if err != nil {
-		return fmt.Errorf("POST %s: build request: %w", url, err)
-	}
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := client.Do(req)
-	if err != nil {
-		return fmt.Errorf("POST %s: %w", url, err)
-	}
-	defer resp.Body.Close()
-	out, _ := io.ReadAll(resp.Body)
-	if resp.StatusCode/100 != 2 {
-		return fmt.Errorf("POST %s: HTTP %d: %s", url, resp.StatusCode, out)
-	}
-	return nil
 }
