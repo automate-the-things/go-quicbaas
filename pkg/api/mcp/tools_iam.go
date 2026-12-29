@@ -31,6 +31,7 @@ import (
 	qberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 	iamsdk "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
 )
 
@@ -2519,6 +2520,12 @@ func (r *ToolRegistry) executeIAMPolicyTest(ctx context.Context, args map[string
 	if err := parseJSONObject(checkRaw, check); err != nil {
 		return nil, api.NewInvalidFormatError("check", err)
 	}
+	// The decision is answered only for a subject of the caller's own
+	// tenant: both subject tenant fields are checked, as the REST PEP check
+	// does.
+	if err := policyTestSubjectTenant(ctx, &check.Subject); err != nil {
+		return nil, err
+	}
 
 	req := &service.TestPolicyRequest{
 		Policy: policy,
@@ -2530,6 +2537,24 @@ func (r *ToolRegistry) executeIAMPolicyTest(ctx context.Context, args map[string
 		return nil, err
 	}
 	return marshalResult(resp)
+}
+
+// policyTestSubjectTenant confines a policy test to the caller's own tenant:
+// it resolves subject.TenantID and the legacy alias subject.Tenant with
+// tenantctx.Target, returns the first refusal, and sets both fields to the
+// resolved tenant. An empty tenant means the caller's own.
+func policyTestSubjectTenant(ctx context.Context, subject *iam.Subject) error {
+	const op = "mcp.IAMPolicyTest"
+	tenantID, err := tenantctx.Target(ctx, op, subject.TenantID)
+	if err != nil {
+		return err
+	}
+	if _, err := tenantctx.Target(ctx, op, subject.Tenant); err != nil {
+		return err
+	}
+	subject.TenantID = tenantID
+	subject.Tenant = tenantID
+	return nil
 }
 
 // executeIAMPolicySimulate handles the simulate/evaluate format where the SDK
