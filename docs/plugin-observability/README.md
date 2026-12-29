@@ -13,7 +13,11 @@ Every log line, metric, trace and audit record of a plugin carries its id, versi
 
 A plugin sends logs, metrics and traces to the host on its channel in the OpenTelemetry protocol; the host writes those labels and drops any the plugin set; limits per instance bound the volume. Audit records are written by the host
 
-Acceptance: tests show a label a plugin set replaced by the host's, a flood cut at the limit, and a shared instance's records with the tenant of their call
+A tenant's log lines and traces go to that tenant, to its own store or to a destination its administrator names, and never into the daemon's own log, which gets the plugin's id, the instance and counts. What waits on a node's disk is encrypted under a key of the tenant. A record of a shared instance that no call explains carries no content
+
+The daemon's metrics route shows a plugin's series under the host's labels and the metric names its package declares; every other series or label goes to the tenant alone
+
+Acceptance: tests show a label a plugin set replaced by the host's, a flood cut at the limit, a shared instance's records with the tenant of their call, a line of a tenant's plugin in that tenant's store and in neither the daemon's log nor a file on the node's disk, and a label or a metric name that is not declared absent from the daemon's metrics route
 
 Depends on `plugin-host` and `plugin-call-context`
 

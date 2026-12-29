@@ -119,6 +119,7 @@ published the package: the publisher is read from the signature (§5).
 | `configuration` | go-quicbaas | A schema for the configuration document | Closed; secrets only by handle |
 | `data` | go-quicbaas | The retention after a tenant removes the plugin; optionally an export of the plugin's own, its format and its job; `returnable`, `true` by default, `false` when the earlier version cannot read what this one writes | Read by `plugin-lifecycle`. An upgrade to a version with `returnable: false` needs the installer's confirmation. The host's own export needs no declaration ([extension host](../plugin-host/engineering.md) §12) |
 | `metering` | go-quicbaas | The usage dimensions reported | An undeclared one is refused (`plugin-metering`) |
+| `metrics` | go-quicbaas | The names of the series the daemon's metrics route shows | A series of another name goes to the tenant alone (`plugin-observability`) |
 
 - The `units` field is a list of paths to service descriptors in the
   package. The slices that build placement per unit are in the plan of row
