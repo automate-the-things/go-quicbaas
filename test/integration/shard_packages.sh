@@ -81,7 +81,7 @@ unknown() {
 cli_files() {
 	case "$1" in
 	cli-1)
-		echo account_test.go attestation_measured_launch_test.go attestation_verifier_test.go \
+		echo account_test.go agent_catalog_test.go attestation_measured_launch_test.go attestation_verifier_test.go \
 			barrier_start_config_test.go ca_test.go call_deadline_test.go \
 			ceremony_test.go cli_e2e_test.go command_output_test.go \
 			credential_probe_test.go \
@@ -89,7 +89,7 @@ cli_files() {
 			iam_audit_test.go \
 			iam_federation_test.go iam_policy_test.go iam_session_test.go iam_tenant_test.go \
 			orchestrator_inference_test.go orchestrator_test.go \
-			runner_admin_cert_test.go runner_trust_paths_test.go \
+			runner_admin_cert_test.go runner_tenant_admin_test.go runner_trust_paths_test.go \
 			scheduler_test.go session_token_write_test.go vector_test.go
 		;;
 	cli-2)

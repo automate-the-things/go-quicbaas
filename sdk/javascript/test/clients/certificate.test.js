@@ -87,6 +87,7 @@ describe('CertificateClient', () => {
     });
   });
 
+
   // ===========================================================================
   // issueCertificate Tests
   // ===========================================================================
@@ -698,6 +699,15 @@ describe('CertificateClient', () => {
       expect(result).not.toHaveProperty('minVersion');
     });
 
+    it('should not surface a version from the response', async () => {
+      mockTransport.post.mockResolvedValueOnce({ ...mockResponse, min_version: '1.2', minVersion: '1.2' });
+
+      const result = await client.getTLSConfig();
+
+      expect(result).not.toHaveProperty('minVersion');
+      expect(result).not.toHaveProperty('min_version');
+    });
+
     it('should get TLS config with all options', async () => {
       mockTransport.post.mockResolvedValueOnce(mockResponse);
 
@@ -717,6 +727,7 @@ describe('CertificateClient', () => {
           is_server: true,
         },
       );
+      expect(mockTransport.post.mock.calls[0][1]).not.toHaveProperty('min_version');
     });
 
     it('should handle partial options', async () => {
@@ -745,6 +756,14 @@ describe('CertificateClient', () => {
       await expect(client.getTLSConfig({ isServer: 'true' })).rejects.toThrow(/isServer must be a boolean/);
     });
 
+    it('should throw ValidationError for any minVersion', async () => {
+      for (const minVersion of ['1.1', '1.2', '1.3']) {
+        await expect(client.getTLSConfig({ minVersion })).rejects.toThrow(ValidationError);
+        await expect(client.getTLSConfig({ minVersion })).rejects.toThrow(/TLS 1\.3 only/);
+      }
+      expect(mockTransport.post).not.toHaveBeenCalled();
+    });
+
     it('should handle null response with defaults', async () => {
       mockTransport.post.mockResolvedValueOnce(null);
 
@@ -753,6 +772,7 @@ describe('CertificateClient', () => {
       expect(result.serverName).toBeNull();
       expect(result.requireClientCert).toBe(false);
       expect(result.isServer).toBe(false);
+      expect(result).not.toHaveProperty('minVersion');
     });
 
     it('should handle empty response with defaults', async () => {
@@ -763,6 +783,7 @@ describe('CertificateClient', () => {
       expect(result.serverName).toBeNull();
       expect(result.requireClientCert).toBe(false);
       expect(result.isServer).toBe(false);
+      expect(result).not.toHaveProperty('minVersion');
     });
 
     it('should handle camelCase response format', async () => {

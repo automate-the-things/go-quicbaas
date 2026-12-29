@@ -1098,6 +1098,13 @@ and a batch request carries a list of `checks` and an optional `stop_on_deny`
 boolean. The `quicbaas_pep_check_batch` MCP tool takes the same two
 arguments.
 
+A check is answered only for the caller's own tenant. The tenant it names
+(`subject.tenant_id`, the older `subject.tenant`, or the MCP tool's
+`tenant_id`) must be the caller's; any other is refused with 403 over REST
+and a forbidden error over MCP, for a system-tenant caller too, and one such
+check refuses the whole batch. A REST check that names no tenant is answered
+for the caller's own.
+
 ---
 
 ## Error Responses

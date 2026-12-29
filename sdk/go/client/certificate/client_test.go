@@ -1282,7 +1282,6 @@ func TestValidationErrorContext(t *testing.T) {
 			t.Errorf("expected key_algorithm='invalid' in context, got %v", qbErr.Context["key_algorithm"])
 		}
 	})
-
 }
 
 // =============================================================================

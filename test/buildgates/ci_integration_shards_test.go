@@ -96,6 +96,21 @@ func TestIntegrationMatrixNamesEveryShard(t *testing.T) {
 	}
 }
 
+// TestIntegrationShardsGetNinetyMinutes checks that every integration shard
+// has the same 90-minute limit (#3173): iam at 60 minutes was cancelled on a
+// loaded self-hosted runner.
+func TestIntegrationShardsGetNinetyMinutes(t *testing.T) {
+	shards, _ := integrationShards(t)
+	if len(shards) == 0 {
+		t.Fatal("integration-shards' IT_SHARDS names no shard")
+	}
+	for _, e := range shards {
+		if e.Minutes != 90 {
+			t.Errorf("shard %q has minutes %d; want 90 (#3173)", e.Shard, e.Minutes)
+		}
+	}
+}
+
 // TestIntegrationShardsGetTheirOwnRunID checks that the Makefile's CI run id
 // differs per integration shard. The shards share GITHUB_JOB and may share a
 // host, and the run id names host-side files (/tmp/quicbaas-<id>-*: the module

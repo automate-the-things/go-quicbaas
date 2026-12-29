@@ -127,6 +127,8 @@ func (r *Runtime) ReclaimLeftover(id string) error {
 	if id == "" || id == "." || id == ".." || filepath.Base(id) != id {
 		return NewContainerError(id, "reclaim", ErrContainerNotFound)
 	}
+	r.leftoverMu.Lock()
+	defer r.leftoverMu.Unlock()
 	if _, ok := r.containers.Load(id); ok {
 		return NewContainerError(id, "reclaim", errors.New("the container belongs to this process"))
 	}
@@ -167,6 +169,8 @@ func (r *Runtime) AdoptLeftover(id string) error {
 	if id == "" || id == "." || id == ".." || filepath.Base(id) != id {
 		return NewContainerError(id, "adopt", ErrContainerNotFound)
 	}
+	r.leftoverMu.Lock()
+	defer r.leftoverMu.Unlock()
 	if _, ok := r.containers.Load(id); ok {
 		return NewContainerError(id, "adopt", errors.New("the container belongs to this process"))
 	}
@@ -242,7 +246,7 @@ func readContainerRecord(bundleDir, id string) (LeftoverContainer, error) {
 // the bundle, never through a symbolic link.
 func readBundleConfig(bundleDir string) (*ociConfig, error) {
 	path := filepath.Join(bundleDir, "config.json")
-	file, err := openBundleFile(path, os.O_RDONLY, 0)
+	file, err := openBundleFileForRead(path)
 	if err != nil {
 		return nil, fmt.Errorf("open %s: %w", path, err)
 	}

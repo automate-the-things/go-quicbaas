@@ -569,24 +569,45 @@ func TestCertificateService_GetTLSConfig(t *testing.T) {
 	svc := NewCertificateService(caServiceMock)
 	ctx := systemTenantCtx()
 
-	for name, req := range map[string]*GetTLSConfigRequest{
-		"nil request": nil,
-		"server":      {ServerName: "test.example.com", IsServer: true},
-		"client":      {RequireClientCert: true},
-	} {
-		t.Run("TLS 1.3 for "+name, func(t *testing.T) {
-			resp, err := svc.GetTLSConfig(ctx, req)
-			if err != nil {
-				t.Fatalf("unexpected error: %v", err)
-			}
-			if resp.Config == nil {
-				t.Fatal("expected TLS config")
-			}
-			if resp.Config.MinVersion != tls.VersionTLS13 {
-				t.Errorf("min version = %#x, want TLS 1.3", resp.Config.MinVersion)
-			}
-		})
+	assertTLS13 := func(t *testing.T, resp *GetTLSConfigResponse) {
+		t.Helper()
+		if resp.Config == nil {
+			t.Fatal("expected TLS config")
+		}
+		if resp.Config.MinVersion != tls.VersionTLS13 {
+			t.Errorf("MinVersion = %#x, want TLS 1.3 (%#x)", resp.Config.MinVersion, tls.VersionTLS13)
+		}
 	}
+
+	t.Run("success with nil request", func(t *testing.T) {
+		resp, err := svc.GetTLSConfig(ctx, nil)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		assertTLS13(t, resp)
+	})
+
+	t.Run("success with server request", func(t *testing.T) {
+		resp, err := svc.GetTLSConfig(ctx, &GetTLSConfigRequest{
+			ServerName: "test.example.com",
+			IsServer:   true,
+		})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		assertTLS13(t, resp)
+	})
+
+	t.Run("success with client request", func(t *testing.T) {
+		resp, err := svc.GetTLSConfig(ctx, &GetTLSConfigRequest{
+			ServerName:        "test.example.com",
+			RequireClientCert: true,
+		})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		assertTLS13(t, resp)
+	})
 
 	t.Run("ca service error", func(t *testing.T) {
 		errMock := &mockCAService{

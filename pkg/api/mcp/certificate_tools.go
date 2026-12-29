@@ -169,7 +169,7 @@ var (
 	// CertificateGetTLSConfigTool retrieves TLS configuration.
 	CertificateGetTLSConfigTool = Tool{
 		Name:        "quicbaas_certificate_get_tls_config",
-		Description: "Get TLS 1.3 configuration parameters",
+		Description: "Get TLS configuration parameters",
 		InputSchema: InputSchema{
 			Type: "object",
 			Properties: map[string]Property{

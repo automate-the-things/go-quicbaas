@@ -122,6 +122,9 @@ export const KeyAlgorithm = Object.freeze({
  * @property {string} [serverName] - Server name for SNI
  * @property {boolean} [requireClientCert] - Whether to require client certificates
  * @property {boolean} [isServer] - Whether this is for a server configuration
+ *
+ * The configuration is TLS 1.3 only, so the options name no version; a
+ * minVersion option is refused.
  */
 
 /**
@@ -426,7 +429,7 @@ class CertificateClient {
    * Get TLS configuration.
    *
    * Returns TLS configuration parameters suitable for
-   * configuring TLS 1.3 connections. Note that in JavaScript
+   * configuring TLS connections. Note that in JavaScript
    * environments, this returns configuration options rather
    * than a native TLS config object.
    *
@@ -582,6 +585,15 @@ class CertificateClient {
 
     if (options.isServer !== undefined && typeof options.isServer !== 'boolean') {
       throw new ValidationError('isServer must be a boolean', 'options.isServer');
+    }
+
+    // The configuration is TLS 1.3 only and the server refuses min_version:
+    // refuse the option here rather than drop it in silence.
+    if (options.minVersion !== undefined) {
+      throw new ValidationError(
+        'minVersion is not supported: the TLS configuration is TLS 1.3 only',
+        'options.minVersion',
+      );
     }
   }
 

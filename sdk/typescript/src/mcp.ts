@@ -69,8 +69,6 @@ import type {
   BarrierRekeyRequest,
   BarrierRekeyResponse,
   BarrierRootTokenResponse,
-  BarrierShamirInitRequest,
-  BarrierShamirInitResponse,
   BarrierStatusResponse,
   BarrierUnsealRequest,
   BarrierSealRequest,
@@ -922,17 +920,6 @@ export class McpBarrierClient implements BarrierClient {
     await this.session.callTool<Record<string, unknown>>('qrdb_barrier_seal', req?.so_pin ? { so_pin: req.so_pin } : {});
   }
 
-  // The MCP tool never returns share material (officers claim shares through
-  // the qrdb share-claim flow), so shares is empty unless the server sends it.
-  async initializeShamir(req: BarrierShamirInitRequest): Promise<BarrierShamirInitResponse> {
-    const reply = await this.session.callTool<Partial<BarrierShamirInitResponse>>('qrdb_barrier_shamir_initialize', {
-      secret: secretArg(req.secret),
-      threshold: req.threshold,
-      total_shares: req.total_shares,
-    });
-    return { threshold: reply.threshold ?? 0, total_shares: reply.total_shares ?? 0, share_count: reply.share_count ?? 0 };
-  }
-
   async unsealWithShare(req: BarrierUnsealShareRequest): Promise<BarrierUnsealShareResponse> {
     return this.session.callTool<BarrierUnsealShareResponse>('qrdb_barrier_shamir_unseal_share', { share: req.share });
   }
@@ -941,7 +928,8 @@ export class McpBarrierClient implements BarrierClient {
     await this.session.callTool<Record<string, unknown>>('qrdb_barrier_shamir_unseal_shares', { shares: req.shares });
   }
 
-  // Like initializeShamir, the rekey tool reports the new quorum but no shares.
+  // The rekey tool reports the new quorum but never returns share material:
+  // officers claim shares through the qrdb share-claim flow.
   async rekey(req: BarrierRekeyRequest): Promise<BarrierRekeyResponse> {
     requireTLSForSOPIN('mcp', this.session.endpoint, req.so_pin);
     const reply = await this.session.callTool<Partial<BarrierRekeyResponse>>('qrdb_barrier_rekey', {
@@ -987,7 +975,7 @@ export class McpBarrierClient implements BarrierClient {
   // the scope, so it is the scope of the tool that was called.
   async enableEncryption(req: BarrierEnableEncryptionRequest): Promise<BarrierEnableEncryptionResponse> {
     const args: Record<string, unknown> = {
-      target_strategy: req.strategy,
+      strategy: req.strategy,
       mechanism: req.mechanism ?? '',
       availability: req.availability ?? '',
       passphrase: req.passphrase === undefined ? '' : secretArg(req.passphrase),

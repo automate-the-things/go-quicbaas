@@ -160,6 +160,7 @@ type Runtime struct {
 	initialized atomic.Bool
 	closed      atomic.Bool
 	volumeMu    sync.Mutex // serializes first-use initialization of named volumes
+	leftoverMu  sync.Mutex // serializes the adoption and the reclaim of leftovers
 }
 
 // namedVolume is a named volume a container mounts: its name, its directory

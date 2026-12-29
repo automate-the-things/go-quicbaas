@@ -213,6 +213,26 @@ Configures the client to use QUIC transport.
 func WithQUIC() Option
 ```
 
+### WithHostSocket
+
+Configures the client for the unit's host socket from the unit's environment: the Unix transport with mutual TLS. Units and plugins use it to reach the host API under their own identity. The quicbaas transport and the go-qrdb sub-client both dial the socket with it.
+
+```go
+func WithHostSocket() Option
+
+client, err := quicbaas.NewClient("host", quicbaas.WithHostSocket())
+```
+
+| Variable | Holds |
+|----------|-------|
+| `QUICBAAS_HOST_SOCKET` (`HostSocketEnv`) | The path of the unit's host socket |
+| `QUICBAAS_IDENTITY_CERT` (`IdentityCertEnv`) | The unit's certificate chain (PEM, leaf first) |
+| `QUICBAAS_IDENTITY_KEY` (`IdentityKeyEnv`) | The unit's private key (PEM) |
+| `QUICBAAS_IDENTITY_CA` (`IdentityCAEnv`) | The trust bundle the host's certificate is verified against (PEM) |
+| `QUICBAAS_HOST_SERVER_NAME` (`HostServerNameEnv`) | Optional: the server name the host's certificate is verified for; unset, gRPC's authority for a Unix target (`localhost`) is used |
+
+The certificate and key are read again on every TLS handshake, so an identity the node agent renews in place is presented on the next connection without rebuilding the client. The trust bundle is read once. An unset variable, a missing or unreadable file, a socket path that is not a socket, a certificate that does not match its key or a bundle with no certificate is a `*HostEnvError` whose `Variable` names the variable and whose `Path` is its value. `WithHostSocket` replaces any `WithUnix` or `WithTLS` given before it.
+
 ---
 
 ## KVClient

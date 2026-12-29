@@ -75,7 +75,7 @@ other.
 
 | Subject | Form | Matches |
 |---|---|---|
-| Service identity | The SPIFFE ID `spiffe://<tenant>/svc/<name>.<namespace>` | Every instance of that service. The identity is proven by the instance's certificate, never by a label |
+| Service identity | The SPIFFE ID `spiffe://<trust domain>/svc/<name>.<namespace>`, naming a service of the document's tenant, or the issued spelling `spiffe://<trust domain>/tenant/<tenant>/svc/<name>.<namespace>` (`grants.SPIFFEID`), whose tenant must be the document's | Every instance of that service of the document's tenant: both spellings match the issued certificate URI. The identity is proven by the instance's certificate, never by a label |
 | Selector | `{matchLabels, namespace}` | Every unit instance of the tenant whose labels contain every pair in `matchLabels` and, when `namespace` is set, that is in that namespace |
 
 Rules:
@@ -112,12 +112,16 @@ Rules:
 | `selector` | selector (§3) | required | The units the document applies to |
 | `ingress`, `egress` | list of rule | empty | An absent or empty direction allows nothing in that direction |
 | rule `peers` | list of peer | required, not empty | A rule allows traffic with any listed peer |
-| rule `ports` | list of port range | every port | |
+| rule `ports` | list of port range | every port | Absent only: `null` or an empty list is refused. The default applies to a valid flow only: a flow port outside 1 to 65535 or a protocol other than `TCP` or `UDP` is refused |
 | peer `selector` | selector (§3) | | Exactly one of `selector`, `identity`, `cidr` per peer |
 | peer `identity` | SPIFFE ID of this tenant | | |
 | peer `cidr` | IPv4 or IPv6 prefix | | The only form that names a peer outside the tenant |
 | port `protocol` | string | `TCP` | `TCP` or `UDP` |
-| port `port`, `endPort` | integer | | 1 to 65535; `endPort` not below `port`; a single port when `endPort` is absent |
+| port `port`, `endPort` | integer | | 1 to 65535; `endPort` not below `port`; a single port when `endPort` is absent (a present `endPort`, `0` included, is validated) |
+
+A default applies only to an absent field: `null` is refused for every field.
+Every decision is bound to the verified document's tenant: the selected unit
+and every selector or identity peer must be the tenant's.
 
 Semantics:
 
