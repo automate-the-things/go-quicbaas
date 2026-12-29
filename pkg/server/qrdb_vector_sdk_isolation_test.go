@@ -88,3 +88,71 @@ func TestEmbeddedSDKVector_TenantIsolation(t *testing.T) {
 		require.Len(t, found.Results, 1, "acme's index after %s deleted its own namespace", name)
 	}
 }
+
+// TestEmbeddedSDKVector_SealedRefusesHeldHandle pins that a vector handle
+// that works while the server is unsealed is refused on every verb once the
+// server is sealed, and works again, on its stored data, after unseal.
+func TestEmbeddedSDKVector_SealedRefusesHeldHandle(t *testing.T) {
+	srv := server.NewScopedTimeSeriesTestServer(t)
+	c, err := quicbaassdk.NewClient("embedded",
+		quicbaassdk.WithEmbedded(&testutil.MockQuicBaaS{}),
+		quicbaassdk.WithEmbeddedQRDB(quicbaassdk.QRDBEmbeddedServicers{
+			KV:     srv.GetQRDBKVServicer(),
+			Admin:  srv.GetQRDBAdminServicer(),
+			Vector: srv.QRDBVectorServicer(),
+		}))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = c.Close() })
+	vc, err := c.Search().QRDBVector()
+	require.NoError(t, err)
+
+	acme := sdktransport.ContextWithTenant(context.Background(), "acme")
+	const ns = "docs"
+	_, err = vc.CreateNamespace(acme, &qrdbtransport.CreateNamespaceRequest{
+		Namespace: ns, Dimension: 3,
+		DistanceMetric: string(qrdbtransport.DistanceCosine), IndexType: string(qrdbtransport.IndexHNSW),
+	})
+	require.NoError(t, err)
+	_, err = vc.UpsertVector(acme, &qrdbtransport.UpsertVectorRequest{Namespace: ns, ID: 1, Vector: []float32{1, 0, 0}})
+	require.NoError(t, err)
+	get := &qrdbtransport.GetVectorRequest{Namespace: ns, ID: 1, IncludeVector: true}
+	got, err := vc.GetVector(acme, get)
+	require.NoError(t, err, "GetVector before seal")
+	require.Equal(t, []float32{1, 0, 0}, got.Vector)
+
+	server.SetSealedForTest(srv, true)
+	for name, call := range map[string]func() error{
+		"GetVector": func() error { _, err := vc.GetVector(acme, get); return err },
+		"ListNamespaces": func() error {
+			_, err := vc.ListNamespaces(acme, &qrdbtransport.ListNamespacesRequest{})
+			return err
+		},
+		"UpsertVector": func() error {
+			_, err := vc.UpsertVector(acme, &qrdbtransport.UpsertVectorRequest{Namespace: ns, ID: 2, Vector: []float32{0, 1, 0}})
+			return err
+		},
+		"SearchSimilar": func() error {
+			_, err := vc.SearchSimilar(acme, &qrdbtransport.SearchSimilarRequest{Namespace: ns, QueryVector: []float32{1, 0, 0}, K: 5})
+			return err
+		},
+		"DeleteVector": func() error {
+			_, err := vc.DeleteVector(acme, &qrdbtransport.DeleteVectorRequest{Namespace: ns, ID: 1})
+			return err
+		},
+		"DeleteNamespace": func() error {
+			_, err := vc.DeleteNamespace(acme, &qrdbtransport.DeleteNamespaceRequest{Namespace: ns})
+			return err
+		},
+	} {
+		err := call()
+		require.Error(t, err, "%s while sealed", name)
+		require.Contains(t, err.Error(), "vector", "%s while sealed: %v", name, err)
+	}
+
+	server.SetSealedForTest(srv, false)
+	got, err = vc.GetVector(acme, get)
+	require.NoError(t, err, "GetVector after unseal")
+	require.Equal(t, []float32{1, 0, 0}, got.Vector, "the vector stored before seal")
+	_, err = vc.GetVector(acme, &qrdbtransport.GetVectorRequest{Namespace: ns, ID: 2})
+	require.Error(t, err, "an upsert refused while sealed was stored")
+}
