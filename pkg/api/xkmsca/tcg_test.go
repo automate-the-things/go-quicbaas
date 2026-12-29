@@ -178,7 +178,6 @@ func TestXKMSTCGCAServicer_BareKeyIsRefused(t *testing.T) {
 	assert.Nil(t, ca.gotPub, "the CA was reached without evidence")
 }
 
-
 // TestTCGRefusalHelpers: the pre-checks return the servicer's own refusals,
 // tenant and evidence, and nil for everything the servicer answers otherwise.
 func TestTCGRefusalHelpers(t *testing.T) {
