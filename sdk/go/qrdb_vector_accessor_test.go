@@ -27,6 +27,8 @@ import (
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 
+	qbauth "github.com/jeremyhahn/go-quicbaas/pkg/auth"
+	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport/mcp"
@@ -484,6 +486,113 @@ func TestSearchQRDBVector_EmbeddedNoTenantRefused(t *testing.T) {
 	for _, verb := range everyQVecCall(context.Background(), vc) {
 		if err := verb.call(); !sdkerrors.IsInvalidInput(err) {
 			t.Errorf("%s: got %T: %v, want InvalidInput", verb.name, err, err)
+		}
+	}
+	if got := stub.seen(); len(got) != 0 {
+		t.Errorf("calls that reached the servicer: %q, want none", got)
+	}
+}
+
+// subjectCtx returns a context carrying an authenticated QuicBaaS subject
+// with the given tenant (none when tenant is empty).
+func subjectCtx(parent context.Context, tenant string) context.Context {
+	return qbauth.SubjectIntoContext(parent, interfaces.Subject{ID: "u-1670", TenantID: tenant, Authenticated: true})
+}
+
+// TestSearchQRDBVector_EmbeddedTenantlessSubjectRefused pins that an
+// authenticated QuicBaaS subject without a tenant never inherits the
+// client's WithTenant default, the system tenant included: every verb is
+// refused as forbidden and none reaches the servicer.
+func TestSearchQRDBVector_EmbeddedTenantlessSubjectRefused(t *testing.T) {
+	for _, tenant := range []string{"acme", "system", ""} {
+		t.Run("WithTenant="+tenant, func(t *testing.T) {
+			stub := &tenantVectorStub{}
+			vc := embeddedTenantVector(t, stub, tenant)
+			for _, verb := range everyQVecCall(subjectCtx(context.Background(), ""), vc) {
+				if err := verb.call(); !sdkerrors.IsForbidden(err) {
+					t.Errorf("%s: got %T: %v, want Forbidden", verb.name, err, err)
+				}
+			}
+			if got := stub.seen(); len(got) != 0 {
+				t.Errorf("calls that reached the servicer: %q, want none", got)
+			}
+		})
+	}
+}
+
+// TestSearchQRDBVector_EmbeddedSubjectTenant pins that an authenticated
+// QuicBaaS subject's tenant is the tenant the call acts for, with or without
+// a WithTenant default; that a tenantless subject on a call that binds its
+// tenant itself acts for that binding; and that a subject whose tenant
+// differs from the call's binding is refused as forbidden.
+func TestSearchQRDBVector_EmbeddedSubjectTenant(t *testing.T) {
+	req := &qrdbtransport.DeleteVectorRequest{Namespace: "n", ID: 1}
+	for _, tc := range []struct {
+		name, def string
+		ctx       context.Context
+		want      string
+	}{
+		{"subject tenant, no default", "", subjectCtx(context.Background(), "globex"), "globex"},
+		{"subject tenant over the default", "acme", subjectCtx(context.Background(), "globex"), "globex"},
+		{"subject and binding agree", "acme", subjectCtx(transport.ContextWithTenant(context.Background(), "globex"), "globex"), "globex"},
+		{"tenantless subject, call binds its tenant", "acme", subjectCtx(qrdbsdk.ContextWithTenant(context.Background(), "globex"), ""), "globex"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stub := &tenantVectorStub{}
+			vc := embeddedTenantVector(t, stub, tc.def)
+			if _, err := vc.DeleteVector(tc.ctx, req); err != nil {
+				t.Fatalf("DeleteVector: %v", err)
+			}
+			if got := strings.Join(stub.seen(), ","); got != tc.want {
+				t.Errorf("tenants the servicer ran as: got %q, want %q", got, tc.want)
+			}
+		})
+	}
+	for name, ctx := range map[string]context.Context{
+		"subject and SDK binding disagree":     subjectCtx(transport.ContextWithTenant(context.Background(), "acme"), "globex"),
+		"subject and go-qrdb binding disagree": subjectCtx(qrdbsdk.ContextWithTenant(context.Background(), "acme"), "globex"),
+		"subject and identity disagree": subjectCtx(qrdbsdk.WithIdentity(context.Background(),
+			&qrdbsdk.Identity{Subject: "u", TenantID: "acme"}), "globex"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			stub := &tenantVectorStub{}
+			vc := embeddedTenantVector(t, stub, "acme")
+			for _, verb := range everyQVecCall(ctx, vc) {
+				if err := verb.call(); !sdkerrors.IsForbidden(err) {
+					t.Errorf("%s: got %T: %v, want Forbidden", verb.name, err, err)
+				}
+			}
+			if got := stub.seen(); len(got) != 0 {
+				t.Errorf("calls that reached the servicer: %q, want none", got)
+			}
+		})
+	}
+}
+
+// TestSearchQRDBVector_EmbeddedClosedBeforeTenant pins that a handle used
+// after Client.Close() reports *transport.ClosedError on every verb even
+// when its context would be refused for its tenant: a plain context on a
+// client without a default, conflicting bindings, and a tenantless subject.
+func TestSearchQRDBVector_EmbeddedClosedBeforeTenant(t *testing.T) {
+	stub := &tenantVectorStub{}
+	c := buildEmbeddedQRDBClient(t, QRDBEmbeddedServicers{KV: stubKVService{}, Admin: stubAdminService{}, Vector: stub})
+	vc, err := c.Search().QRDBVector()
+	if err != nil {
+		t.Fatalf("Search().QRDBVector(): %v", err)
+	}
+	if err := c.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	for name, ctx := range map[string]context.Context{
+		"plain context": context.Background(),
+		"conflicting bindings": transport.ContextWithTenant(
+			qrdbsdk.ContextWithTenant(context.Background(), "acme"), "other"),
+		"tenantless subject": subjectCtx(context.Background(), ""),
+	} {
+		for _, verb := range everyQVecCall(ctx, vc) {
+			if err := verb.call(); !errors.As(err, new(*qrdbtransport.ClosedError)) {
+				t.Errorf("%s, %s after Close: got %T: %v, want a *transport.ClosedError", name, verb.name, err, err)
+			}
 		}
 	}
 	if got := stub.seen(); len(got) != 0 {

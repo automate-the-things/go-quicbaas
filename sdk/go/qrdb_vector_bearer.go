@@ -5,12 +5,15 @@ package quicbaas
 
 import (
 	"context"
+	"sync/atomic"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	"google.golang.org/grpc/metadata"
 
+	qbauth "github.com/jeremyhahn/go-quicbaas/pkg/auth"
 	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
+	qbtransport "github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
 )
 
 // qrdbVectorBound forwards every go-qrdb vector RPC after binding the call's
@@ -46,19 +49,27 @@ func withSingleAuthorization(ctx context.Context, bearer string) context.Context
 	return metadata.NewOutgoingContext(ctx, md)
 }
 
-// newQRDBVectorEmbedded binds the tenant an embedded vector call acts for,
-// by the rules of the embedded tenant DEK client: the tenant the call's
-// context binds (its go-qrdb tenant, its QuicBaaS SDK tenant from
-// transport.ContextWithTenant, or its authenticated identity's tenant;
-// sources that disagree are refused as forbidden), else tenant, the client's
-// WithTenant default. An authenticated identity that carries no tenant is
-// refused whatever else the context binds. A call with no tenant at all is
-// refused with an invalid-input error.
-func newQRDBVectorEmbedded(next qrdbtransport.VectorClient, tenant string) *qrdbVectorBound {
+// newQRDBVectorEmbedded binds the tenant an embedded vector call acts for.
+// A handle used after Client.Close() is refused with *transport.ClosedError
+// before any tenant is read, as the embedded time-series client is. The
+// tenant is the one the call's context carries: its go-qrdb tenant, its
+// QuicBaaS SDK tenant from transport.ContextWithTenant, its go-qrdb
+// identity's tenant or its authenticated QuicBaaS subject's tenant; carriers
+// that disagree are refused as forbidden. Only a context that carries none of
+// them falls back to tenant, the client's WithTenant default. A go-qrdb
+// identity without a tenant is refused as forbidden, and so is an
+// authenticated QuicBaaS subject without one unless the call binds a tenant
+// itself (qrdbsdk.ContextWithTenant or transport.ContextWithTenant): the
+// default never stands in for the tenant a credential does not name. A call
+// with no tenant at all is refused with an invalid-input error.
+func newQRDBVectorEmbedded(next qrdbtransport.VectorClient, tenant string, closed *atomic.Bool) *qrdbVectorBound {
 	if tenant != "" {
 		tenant = qrdbsdk.NormalizeTenantID(tenant)
 	}
 	return &qrdbVectorBound{next: next, bind: func(ctx context.Context) (context.Context, error) {
+		if closed != nil && closed.Load() {
+			return nil, &qrdbtransport.ClosedError{}
+		}
 		if identity := qrdbsdk.IdentityFromContext(ctx); identity != nil && identity.TenantID == "" {
 			return nil, sdkerrors.NewForbidden("Search().QRDBVector",
 				"the call's authenticated identity carries no tenant")
@@ -66,6 +77,19 @@ func newQRDBVectorEmbedded(next qrdbtransport.VectorClient, tenant string) *qrdb
 		id, bound, err := qrdbCallTenant(ctx)
 		if err != nil {
 			return nil, err
+		}
+		if subject, ok := qbauth.SubjectFromContext(ctx); ok {
+			switch {
+			case subject.TenantID != "" && bound &&
+				qrdbsdk.NormalizeTenantID(subject.TenantID) != qrdbsdk.NormalizeTenantID(id):
+				return nil, sdkerrors.NewForbidden("Search().QRDBVector",
+					"the call's context binds tenant "+id+" but its authenticated subject's tenant is "+subject.TenantID)
+			case subject.TenantID != "" && !bound:
+				id, bound = subject.TenantID, true
+			case subject.TenantID == "" && subject.Authenticated && !qrdbCallNamesTenant(ctx):
+				return nil, sdkerrors.NewForbidden("Search().QRDBVector",
+					"the call's authenticated subject carries no tenant and the call binds none")
+			}
 		}
 		if bound {
 			return qrdbsdk.ContextWithTenant(ctx, qrdbsdk.NormalizeTenantID(id)), nil
@@ -76,6 +100,16 @@ func newQRDBVectorEmbedded(next qrdbtransport.VectorClient, tenant string) *qrdb
 		return nil, sdkerrors.NewInvalidInput("Search().QRDBVector",
 			"an embedded vector call names no tenant; bind one with qrdbsdk.ContextWithTenant, transport.ContextWithTenant or WithTenant")
 	}}
+}
+
+// qrdbCallNamesTenant reports whether the call itself binds a tenant, through
+// go-qrdb's binding or the QuicBaaS SDK's, as opposed to carrying one only on
+// a credential.
+func qrdbCallNamesTenant(ctx context.Context) bool {
+	if id, ok := qrdbsdk.TenantFromContext(ctx); ok && id != "" {
+		return true
+	}
+	return qbtransport.TenantFromContext(ctx) != ""
 }
 
 func (b *qrdbVectorBound) CreateNamespace(ctx context.Context, req *qrdbtransport.CreateNamespaceRequest) (*qrdbtransport.CreateNamespaceResponse, error) {
