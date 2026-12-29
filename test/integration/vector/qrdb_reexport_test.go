@@ -9,6 +9,7 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
+	"path/filepath"
 	"strconv"
 	"testing"
 	"time"
@@ -18,7 +19,11 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
+	"github.com/jeremyhahn/go-quicbaas/pkg/config"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
+	"github.com/jeremyhahn/go-quicbaas/pkg/server"
+	"github.com/jeremyhahn/go-quicbaas/pkg/service"
+	"github.com/jeremyhahn/go-quicbaas/pkg/testutil/netport"
 	quicbaas "github.com/jeremyhahn/go-quicbaas/sdk/go"
 	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
@@ -126,16 +131,54 @@ func networkCallers(ctx context.Context, t *testing.T, bearer string) map[string
 	return callers
 }
 
+// bootIsolatedEmbedded boots an embedded server of this test's own, configured
+// as helpers.SetupEmbeddedServer configures one, and shuts it down when the
+// test ends. Unlike that helper it registers nothing: the service the
+// package's TestMain registered for helpers.GetEmbeddedService stays the one
+// later tests reach, and a server stopped here is never handed to them.
+func bootIsolatedEmbedded(t *testing.T) (service.QuicBaaS, *server.Server) {
+	t.Helper()
+	ports, err := netport.Reserve(1)
+	require.NoError(t, err, "reserve a raft port")
+	dir := t.TempDir()
+	cfg := config.EmbeddedConfig()
+	cfg.IAM.SPIFFETrustDomain = helpers.SPIFFETrustDomain
+	cfg.Storage.DataDir = filepath.Join(dir, "data")
+	cfg.Storage.WALDir = filepath.Join(dir, "wal")
+	cfg.Raft.NodeID = 1
+	cfg.Raft.RaftAddress = "127.0.0.1:" + strconv.Itoa(ports[0])
+	cfg.Raft.ListenAddress = cfg.Raft.RaftAddress
+	cfg.Logging.Level = "error"
+	cfg.Server.Embedded = true
+	cfg.KMS.Enabled = true
+	cfg.Secrets.Enabled = true
+	cfg.Secrets.Versioning = config.SecretsVersioningConfig{Enabled: true}
+	cfg.Vector.Enabled = true
+	cfg.Scheduler.Enabled = true
+	cfg.Messaging.Enabled = true
+
+	srv, err := server.NewServer(cfg)
+	require.NoError(t, err, "create the embedded server")
+	require.NoError(t, srv.Start(), "start the embedded server")
+	t.Cleanup(func() { helpers.TeardownEmbeddedServer(srv) })
+	require.Eventually(t, srv.IsStarted, 30*time.Second, 100*time.Millisecond, "the embedded server starts")
+	// Let the single-node Raft leader election settle, as the shared
+	// helper does.
+	<-time.NewTimer(2 * time.Second).C
+	svc := srv.Service()
+	require.NotNil(t, svc, "the embedded server's service")
+	return svc, srv
+}
+
 // embeddedCallers boots a node in this process and returns the embedded
 // vector client once per tenant ID, each tenant created first. The embedded
 // client runs inside the server's process and has no login: the tenant is the
-// one its caller names.
+// one its caller names. The node is the test's own (bootIsolatedEmbedded), so
+// the package's shared embedded registration is left as it was.
 func embeddedCallers(ctx context.Context, t *testing.T, tenantIDs ...string) []reexportCaller {
 	t.Helper()
 	t.Setenv("QUICBAAS_EMBEDDED_ENABLED", "true")
-	svc, srv, err := helpers.SetupEmbeddedServer()
-	require.NoError(t, err, "boot the embedded node")
-	t.Cleanup(func() { helpers.TeardownEmbeddedServer(srv) })
+	svc, srv := bootIsolatedEmbedded(t)
 
 	plane, ok := svc.(interface {
 		GetTenantManager(ctx context.Context) (iam.TenantManager, error)
