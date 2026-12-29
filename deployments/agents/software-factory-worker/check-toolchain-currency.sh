@@ -48,6 +48,7 @@ declare -A SOURCES=(
 	[TRIVY_VERSION]="github:aquasecurity/trivy"
 	[NODE_VERSION]="node:"
 	[NPM_VERSION]="npm:npm"
+	[NPM_TAR_VERSION]="npm:tar"
 	[PYRIGHT_VERSION]="npm:pyright"
 	[TYPESCRIPT_LANGUAGE_SERVER_VERSION]="npm:typescript-language-server"
 	[BASH_LANGUAGE_SERVER_VERSION]="npm:bash-language-server"
