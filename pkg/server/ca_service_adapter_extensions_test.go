@@ -515,8 +515,12 @@ func TestIssueDeviceIdentityCert_EK_RealCA(t *testing.T) {
 // pinned XKMS TCG issuers stamp the request's tenant into the certificate and
 // refuse none, so the facade must name the literal system tenant, not the
 // services' "" platform scope, and the adapter must forward it to the CA.
+//
+// An EK or AK request carries a bare public key, which is no evidence that
+// the key is held by a TPM: the facade refuses it, the system tenant
+// included, and nothing reaches the CA. An IDevID still issues.
 func TestCertificateService_IssueDeviceIdentity_SystemTenantRealCA(t *testing.T) {
-	cases := []struct {
+	refused := []struct {
 		name string
 		req  *service.IssueDeviceIdentityRequest
 	}{
@@ -531,7 +535,7 @@ func TestCertificateService_IssueDeviceIdentity_SystemTenantRealCA(t *testing.T)
 			AKPub:    newPKIXPublicKeyPEM(t),
 		}},
 	}
-	for _, tc := range cases {
+	for _, tc := range refused {
 		t.Run(tc.name, func(t *testing.T) {
 			realCA := newRealSoftwareCA(t)
 			recorder := &tenantRecordingCA{TrustedCA: realCA, tcg: realCA.(tcgIssuer)}
@@ -540,6 +544,35 @@ func TestCertificateService_IssueDeviceIdentity_SystemTenantRealCA(t *testing.T)
 			certs := service.NewCertificateService(adapter)
 
 			resp, err := certs.IssueDeviceIdentity(tenantctx.WithSystem(context.Background()), tc.req)
+			var evidence *service.DeviceIdentityEvidenceRequiredError
+			require.True(t, errors.As(err, &evidence), "err = %v, want *service.DeviceIdentityEvidenceRequiredError", err)
+			assert.Nil(t, resp)
+			assert.Empty(t, recorder.tenants, "a refused request must not reach the CA")
+		})
+	}
+
+	for _, tc := range []struct {
+		name string
+		req  func(t *testing.T) *service.IssueDeviceIdentityRequest
+	}{
+		{"IDevID", func(t *testing.T) *service.IssueDeviceIdentityRequest {
+			csr, err := xkmssdk.PackIDevIDCSR(&xkmssdk.TCG_CSR_IDEVID{})
+			require.NoError(t, err)
+			return &service.IssueDeviceIdentityRequest{
+				Type:     service.DeviceIdentityTypeIDevID,
+				DeviceID: "device-idevid-system",
+				CSRPEM:   csr,
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			realCA := newRealSoftwareCA(t)
+			recorder := &idevidTenantRecordingCA{iakIssuingCA: &iakIssuingCA{TrustedCA: realCA, tcg: realCA.(tcgIssuer)}}
+			adapter, err := newCAServiceAdapter(recorder)
+			require.NoError(t, err)
+			certs := service.NewCertificateService(adapter)
+
+			resp, err := certs.IssueDeviceIdentity(tenantctx.WithSystem(context.Background()), tc.req(t))
 			require.NoError(t, err)
 
 			block, _ := pem.Decode(resp.CertificatePEM)
@@ -556,6 +589,18 @@ func TestCertificateService_IssueDeviceIdentity_SystemTenantRealCA(t *testing.T)
 				"the CA must be asked to issue in the literal system tenant")
 		})
 	}
+}
+
+// idevidTenantRecordingCA is an iakIssuingCA that records the tenant of every
+// IDevID signing request it is handed.
+type idevidTenantRecordingCA struct {
+	*iakIssuingCA
+	tenants []string
+}
+
+func (r *idevidTenantRecordingCA) SignTCGCSRIDevID(ctx context.Context, csr *xkmssdk.TCG_CSR_IDEVID, req *xkmssdk.TrustedCACertificateRequest) ([]byte, []byte, error) {
+	r.tenants = append(r.tenants, req.TenantID)
+	return r.iakIssuingCA.SignTCGCSRIDevID(ctx, csr, req)
 }
 
 // tenantRecordingCA is a real CA that records the tenant of every TCG
