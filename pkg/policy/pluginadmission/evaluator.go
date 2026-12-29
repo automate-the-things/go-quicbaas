@@ -59,17 +59,6 @@ const (
 	ClassOutside  Class = "outside"
 )
 
-// Isolation is the isolation class a package's units run in. There is no
-// class for a bare process: a plugin never runs as one.
-type Isolation string
-
-// The isolation classes, weakest first.
-const (
-	IsolationContainer      Isolation = "container"
-	IsolationVM             Isolation = "vm"
-	IsolationConfidentialVM Isolation = "confidential-vm"
-)
-
 // Requirement is whether a package must carry a fact to be admitted.
 type Requirement string
 
@@ -201,6 +190,11 @@ type Facts struct {
 	Isolation Isolation
 	Scope     string
 	Tenancy   string
+	// Units are the templates of the package's units, every one of them.
+	Units []Unit
+	// DedicatedNodes is whether the units run only on nodes that carry no
+	// other tenant's units. Unset is the stricter answer: the nodes are shared.
+	DedicatedNodes bool
 }
 
 // Evaluator decides plugin admission documents against the anchors of the
@@ -267,9 +261,8 @@ func (e Evaluator) decide(r rules, f Facts) (policy.Decision, error) {
 	if r.sbom && !f.SBOM {
 		return refuse("SBOM: the package has no verified SBOM")
 	}
-	floor := r.floors[class]
-	if have := isolationRank(f.Isolation); have < 0 || have < isolationRank(floor) {
-		return refuse("isolation: %q is below the floor %s of publisher class %s", f.Isolation, floor, class)
+	if reason := r.refuseIsolation(class, f); reason != "" {
+		return policy.Decision{Reason: reason}, nil
 	}
 	if !slices.Contains(r.scopes, f.Scope) {
 		return refuse("scope: %q is not allowed", f.Scope)
@@ -302,11 +295,6 @@ func (e Evaluator) classOf(f Facts) (Class, error) {
 	return ClassOutside, nil
 }
 
-// isolationRank orders the isolation classes; an unknown class is -1.
-func isolationRank(i Isolation) int {
-	return slices.Index([]Isolation{IsolationContainer, IsolationVM, IsolationConfidentialVM}, i)
-}
-
 // rules is a validated spec with the built-in default in place of every
 // field left out, in the form decide reads.
 type rules struct {
@@ -327,10 +315,8 @@ func defaultRules() rules {
 		classes:    []Class{ClassOurs},
 		logProof:   true,
 		provenance: 1,
-		floors: map[Class]Isolation{
-			ClassOurs: IsolationContainer, ClassVerified: IsolationContainer, ClassOutside: IsolationContainer,
-		},
-		scopes: []string{ScopeSystem, ScopeTenant},
+		floors:     defaultFloors(),
+		scopes:     []string{ScopeSystem, ScopeTenant},
 	}
 }
 
