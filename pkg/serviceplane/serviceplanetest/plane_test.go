@@ -60,6 +60,36 @@ func TestRuntime_ThePlaneServesEveryVerbOfASignedManifest(t *testing.T) {
 	}
 }
 
+// TestLauncher_Report: a report reaches the plane for an active instance
+// only.
+func TestLauncher_Report(t *testing.T) {
+	ctx := apiCtx()
+	rt := NewRuntime(t)
+	p := rt.Plane(t)
+	svc := deploy(t, rt, p, "web")
+	unready := func(want string) {
+		t.Helper()
+		got, err := p.Get(ctx, "acme", "web")
+		if err != nil || got.Unready != want {
+			t.Fatalf("unready %q, %v; want %q", got.Unready, err, want)
+		}
+	}
+	if err := rt.Launcher.Report(ctx, p, svc, false, "down"); err != nil {
+		t.Fatal(err)
+	}
+	unready("down")
+	if err := rt.Launcher.Report(ctx, p, svc, true, ""); err != nil {
+		t.Fatal(err)
+	}
+	unready("")
+	if _, err := p.Stop(ctx, "acme", "web"); err != nil {
+		t.Fatal(err)
+	}
+	if err := rt.Launcher.Report(ctx, p, svc, true, ""); !errors.Is(err, serviceplane.ErrInstanceGone) {
+		t.Fatalf("report of a halted instance: %v, want ErrInstanceGone", err)
+	}
+}
+
 // TestRuntime_SignIsolationClassSignsWhatSignRefuses: for a class Sign
 // accepts, the result is Sign's own; for an unknown one the signature holds
 // and the manifest is what the verifier refuses.
@@ -191,43 +221,6 @@ func TestLauncher_FailFailsLaunchAndRefreshUntilFailNil(t *testing.T) {
 	if v, ok := rt.Launcher.ServingAt(svc.Endpoint); !ok || v != "v3" {
 		t.Fatalf("serving %q (%v) at the endpoint, want v3", v, ok)
 	}
-}
-
-func TestLauncher_ReportGatesTheNameOfALaunchedInstance(t *testing.T) {
-	ctx := apiCtx()
-	rt := NewRuntime(t)
-	p := rt.Plane(t)
-	m := Manifest("acme", "web")
-	m.Containers[0].ReadinessProbe = &serviceplane.Probe{Exec: &serviceplane.ExecProbe{Command: []string{"/bin/ready"}}}
-	sm, err := serviceplane.Sign(m, KeyID, rt.Key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := rt.Launcher.Report(ctx, p, "acme", "web", "", true, ""); !errors.Is(err, serviceplane.ErrInstanceGone) {
-		t.Fatalf("Report before the launch = %v, want ErrInstanceGone", err)
-	}
-	if _, err := p.Deploy(ctx, "acme", sm); err != nil {
-		t.Fatal(err)
-	}
-	want := func(named bool, unready string) {
-		t.Helper()
-		svc, err := p.Get(ctx, "acme", "web")
-		if err != nil {
-			t.Fatal(err)
-		}
-		if got := svc.Grants[serviceplane.GrantName] != ""; got != named || (unready != "" && svc.Unready != unready) {
-			t.Fatalf("named %t, unready %q; want %t, %q", got, svc.Unready, named, unready)
-		}
-	}
-	want(false, "")
-	if err := rt.Launcher.Report(ctx, p, "acme", "web", "", true, ""); err != nil {
-		t.Fatal(err)
-	}
-	want(true, "")
-	if err := rt.Launcher.Report(ctx, p, "acme", "web", "", false, "refused"); err != nil {
-		t.Fatal(err)
-	}
-	want(false, "refused")
 }
 
 func TestEndpoint_AnEmptySlotIsTheDeployedInstance(t *testing.T) {

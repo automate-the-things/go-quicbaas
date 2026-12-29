@@ -228,8 +228,7 @@ func (e *measuredContainers) IsRunning(ctx context.Context, containerID string) 
 	return rt.IsRunning(ctx, containerID)
 }
 
-// Exec runs a command in the running container. It is not a launch, so
-// nothing is measured.
+// Exec runs a command in the running container.
 func (e *measuredContainers) Exec(ctx context.Context, containerID string, spec *orchestration.ExecSpec) (*orchestration.ExecResult, error) {
 	rt, err := e.measuring()
 	if err != nil {

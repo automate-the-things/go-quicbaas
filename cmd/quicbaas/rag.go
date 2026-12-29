@@ -161,11 +161,17 @@ func runRAGQueryCommand(cmd *cobra.Command, args []string) error {
 		Namespace:        ragNamespace,
 		TopK:             ragTopK,
 		MaxTokens:        ragMaxTokens,
-		MinScore:         ragMinScore,
-		MinScoreSet:      cmd.Flags().Changed("min-score"),
 		Model:            ragModel,
 		Template:         ragTemplate,
 		IncludeCitations: ragIncludeCitations,
+	}
+	// The flag's 0.7 is only its help-text default: the REST and gRPC
+	// adapters send any nonzero MinScore, so the value is assigned only
+	// when the user set the flag, and an omitted flag leaves the server's
+	// default in force.
+	if cmd.Flags().Changed("min-score") {
+		req.MinScore = ragMinScore
+		req.MinScoreSet = true
 	}
 
 	resp, err := ragClient.Query(ctx, req)
