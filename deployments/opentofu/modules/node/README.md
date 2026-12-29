@@ -16,6 +16,23 @@ module "node" {
 
 A complete root for the docker provider is `test/integration/node-package/testdata/docker/main.tf`.
 
+The docker provider reads a container's ports back sorted by port number only, so `8080/tcp` and `8080/udp` come back in either order, and a plan would replace a healthy container.
+A root that publishes `ports` with `docker_container` ignores that order and is replaced through a resource that holds the module's ports:
+
+```hcl
+resource "terraform_data" "ports" {
+  input = module.node.ports
+}
+
+resource "docker_container" "node" {
+  # ...
+  lifecycle {
+    ignore_changes       = [ports]
+    replace_triggered_by = [terraform_data.ports]
+  }
+}
+```
+
 ## Inputs
 
 | Name | Default | Meaning |
