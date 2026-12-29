@@ -620,6 +620,24 @@ func serviceStatsToProto(stats *service.SchedulerStats) *pb.SchedulerStats {
 // Error Handling
 // =============================================================================
 
+// asSchedulerError finds a scheduler error of type T in err's chain, whether
+// it was returned by value, as the engine does, or by pointer.
+func asSchedulerError[T error, P interface {
+	*T
+	error
+}](err error) (T, bool) {
+	var value T
+	if stderrors.As(err, &value) {
+		return value, true
+	}
+	var pointer P
+	if stderrors.As(err, &pointer) && pointer != nil {
+		return *pointer, true
+	}
+	var none T
+	return none, false
+}
+
 // convertSchedulerError converts internal errors to gRPC status errors.
 func convertSchedulerError(err error) error {
 	if err == nil {
@@ -627,28 +645,23 @@ func convertSchedulerError(err error) error {
 	}
 
 	// Check scheduler-specific error types first
-	var notFoundError *scheduler.JobNotFoundError
-	if stderrors.As(err, &notFoundError) {
+	if notFoundError, ok := asSchedulerError[scheduler.JobNotFoundError](err); ok {
 		return status.Error(codes.NotFound, notFoundError.Error())
 	}
 
-	var alreadyExistsErr *scheduler.JobAlreadyExistsError
-	if stderrors.As(err, &alreadyExistsErr) {
+	if alreadyExistsErr, ok := asSchedulerError[scheduler.JobAlreadyExistsError](err); ok {
 		return status.Error(codes.AlreadyExists, alreadyExistsErr.Error())
 	}
 
-	var invalidJobErr *scheduler.InvalidJobError
-	if stderrors.As(err, &invalidJobErr) {
+	if invalidJobErr, ok := asSchedulerError[scheduler.InvalidJobError](err); ok {
 		return status.Error(codes.InvalidArgument, invalidJobErr.Error())
 	}
 
-	var invalidScheduleErr *scheduler.InvalidScheduleError
-	if stderrors.As(err, &invalidScheduleErr) {
+	if invalidScheduleErr, ok := asSchedulerError[scheduler.InvalidScheduleError](err); ok {
 		return status.Error(codes.InvalidArgument, invalidScheduleErr.Error())
 	}
 
-	var handlerNotFoundErr *scheduler.HandlerNotFoundError
-	if stderrors.As(err, &handlerNotFoundErr) {
+	if handlerNotFoundErr, ok := asSchedulerError[scheduler.HandlerNotFoundError](err); ok {
 		return status.Error(codes.NotFound, handlerNotFoundErr.Error())
 	}
 
@@ -657,23 +670,19 @@ func convertSchedulerError(err error) error {
 		return status.Error(codes.Internal, handlerFailedErr.Error())
 	}
 
-	var timeoutErr *scheduler.JobTimeoutError
-	if stderrors.As(err, &timeoutErr) {
+	if timeoutErr, ok := asSchedulerError[scheduler.JobTimeoutError](err); ok {
 		return status.Error(codes.DeadlineExceeded, timeoutErr.Error())
 	}
 
-	var maxRetriesErr *scheduler.MaxRetriesExceededError
-	if stderrors.As(err, &maxRetriesErr) {
+	if maxRetriesErr, ok := asSchedulerError[scheduler.MaxRetriesExceededError](err); ok {
 		return status.Error(codes.ResourceExhausted, maxRetriesErr.Error())
 	}
 
-	var stoppedErr *scheduler.SchedulerStoppedError
-	if stderrors.As(err, &stoppedErr) {
+	if stoppedErr, ok := asSchedulerError[scheduler.SchedulerStoppedError](err); ok {
 		return status.Error(codes.Unavailable, stoppedErr.Error())
 	}
 
-	var unauthorizedErr *scheduler.UnauthorizedError
-	if stderrors.As(err, &unauthorizedErr) {
+	if unauthorizedErr, ok := asSchedulerError[scheduler.UnauthorizedError](err); ok {
 		return status.Error(codes.PermissionDenied, unauthorizedErr.Error())
 	}
 

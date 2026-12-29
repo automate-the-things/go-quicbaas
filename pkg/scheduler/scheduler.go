@@ -131,6 +131,13 @@ type SchedulerEngine struct {
 	// outcome is concluded through the guard.
 	startedRuns sync.Map // runKey -> RunConclusion
 
+	// ownRuns holds, per job, when the last run this engine started began. A
+	// single-node engine keeps it until earlierRunsSettled, to tell its own
+	// runs from those an earlier process left running (see
+	// recoverRunsOfEarlierProcess); a clustered engine keeps none.
+	ownRuns            sync.Map // runKey -> time.Time
+	earlierRunsSettled atomic.Bool
+
 	// remoteRuns holds, per job (tenant and ID), the open run of a remote
 	// handler this node fired and is waiting on (see remote_handler.go).
 	remoteRuns sync.Map // runKey -> *remoteWaiter
@@ -1164,6 +1171,7 @@ func (s *SchedulerEngine) StorageErrorCount() uint64 {
 func (s *SchedulerEngine) run() {
 	defer s.wg.Done()
 
+	s.recoverRunsOfEarlierProcess(s.ctx)
 	for {
 		select {
 		case <-s.ctx.Done():
@@ -1171,6 +1179,7 @@ func (s *SchedulerEngine) run() {
 
 		case t := <-s.tickCh:
 			s.lastTickTime.Store(&t)
+			s.recoverRunsOfEarlierProcess(s.ctx)
 			s.installSystemJobs(s.ctx)
 			s.processDueJobs(s.ctx)
 
@@ -1580,6 +1589,7 @@ func (s *SchedulerEngine) executeJob(ctx context.Context, job *Job, claimedFirin
 		// names now, and the payload it starts with.
 		next.RunHandler = job.Handler
 		next.RunPayload = current.Payload
+		s.noteOwnRun(&next)
 		return &next, nil
 	})
 	if errors.Is(err, errNoJobWrite) {
