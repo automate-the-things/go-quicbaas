@@ -121,6 +121,8 @@ RUN --mount=type=secret,id=goproxy \
     git -c advice.detachedHead=false checkout -q FETCH_HEAD; \
     [ "$(git rev-parse HEAD)" = "${tofu_commit}" ] || { echo "OpenTofu checkout is not ${tofu_commit}" >&2; exit 1; }; \
     [ "$(cat version/VERSION)" = "${tofu_version#v}" ] || { echo "OpenTofu ${tofu_commit} is not ${tofu_version}" >&2; exit 1; }; \
+    # Go stamps the binary with the tag; untagged it reads v0.0.0, and the scan reports advisories the release fixed.
+    git tag "${tofu_version}"; \
     floors=""; \
     for floor in $(pin GO_TOOL_DEPENDENCY_FLOORS); do \
         if go list -m "${floor%@*}" >/dev/null 2>&1; then floors="$floors $floor"; fi; \
