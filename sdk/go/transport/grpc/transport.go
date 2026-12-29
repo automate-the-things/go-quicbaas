@@ -252,8 +252,9 @@ func (t *Transport) requestWithRetry(ctx context.Context, service, method string
 		err = typedError(err)
 		lastErr = err
 
-		// Check if error is retryable
-		if !isRetryableError(err) {
+		// A failed issuance may still have issued: a retry would mint a
+		// second certificate.
+		if !isRetryableError(err) || transport.IsCertificateIssuance(service, method) {
 			return nil, err
 		}
 	}

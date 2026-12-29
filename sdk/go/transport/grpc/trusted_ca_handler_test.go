@@ -17,15 +17,20 @@ import (
 	"context"
 	stderrors "errors"
 	"net"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/status"
 	"google.golang.org/grpc/test/bufconn"
 
 	xkmstransport "github.com/jeremyhahn/go-xkms/sdk/go/transport"
 
 	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/certificate"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
 )
 
@@ -92,7 +97,7 @@ func (s *recordingTrustedCAServer) EnrollDevice(_ context.Context, r *pb.Trusted
 // IsRevoked is left to UnimplementedTrustedCAServiceServer so the error path
 // is exercised.
 
-func startTrustedCAServer(t *testing.T, srv *recordingTrustedCAServer) *grpc.ClientConn {
+func startTrustedCAServer(t *testing.T, srv pb.TrustedCAServiceServer) *grpc.ClientConn {
 	t.Helper()
 	lis := bufconn.Listen(1 << 20)
 	server := grpc.NewServer()
@@ -257,5 +262,77 @@ func TestTrustedCAHandler_Errors(t *testing.T) {
 	}
 	if _, err := h.handleRequest(ctx, trustedCAServicePrefix, "IsRevoked", &xkmstransport.IsRevokedRequest{SerialNumber: "0a"}); err == nil {
 		t.Fatal("unimplemented server method: want error")
+	}
+}
+
+// failingCAServer fails every call with Unavailable after counting it, as a
+// node does whose answer is lost once the certificate is issued.
+type failingCAServer struct {
+	pb.UnimplementedTrustedCAServiceServer
+	calls atomic.Int32
+}
+
+func (s *failingCAServer) SignCSR(context.Context, *pb.TrustedCASignCSRRequest) (*pb.TrustedCASignCSRResponse, error) {
+	s.calls.Add(1)
+	return nil, status.Error(codes.Unavailable, "lost")
+}
+
+func (s *failingCAServer) IsRevoked(context.Context, *pb.TrustedCAIsRevokedRequest) (*pb.TrustedCAIsRevokedResponse, error) {
+	s.calls.Add(1)
+	return nil, status.Error(codes.Unavailable, "lost")
+}
+
+// TestIssuanceIsNotRetried pins that a call whose outcome is unknown mints at
+// most one certificate, while a read is still retried.
+func TestIssuanceIsNotRetried(t *testing.T) {
+	for _, tc := range []struct {
+		method string
+		req    interface{}
+		want   int32
+	}{
+		{"SignCSR", &xkmstransport.SignCSRRequest{CSRPEM: []byte("CSR")}, 1},
+		{"IsRevoked", &xkmstransport.IsRevokedRequest{SerialNumber: "0a"}, 3},
+	} {
+		t.Run(tc.method, func(t *testing.T) {
+			srv := &failingCAServer{}
+			tr := &Transport{conn: startTrustedCAServer(t, srv), cfg: &transport.Config{
+				MaxRetries: 2, RetryBackoff: time.Millisecond, MaxRetryBackoff: time.Millisecond,
+			}}
+			if _, err := tr.Request(context.Background(), "quicbaas.TrustedCA", tc.method, tc.req); err == nil {
+				t.Fatal("want the server's failure")
+			}
+			if got := srv.calls.Load(); got != tc.want {
+				t.Fatalf("server saw %d calls, want %d", got, tc.want)
+			}
+		})
+	}
+}
+
+// deviceIdentityServer answers IssueDeviceIdentity on TrustedCAService alone,
+// as a node does for a TCP peer: CertificateService is not registered.
+type deviceIdentityServer struct {
+	pb.UnimplementedTrustedCAServiceServer
+	got *pb.TrustedCAIssueDeviceIdentityRequest
+}
+
+func (s *deviceIdentityServer) IssueDeviceIdentity(_ context.Context, r *pb.TrustedCAIssueDeviceIdentityRequest) (*pb.TrustedCAIssueDeviceIdentityResponse, error) {
+	s.got = r
+	return &pb.TrustedCAIssueDeviceIdentityResponse{CertificatePem: []byte("IDEVID"), IakCertificatePem: []byte("IAK")}, nil
+}
+
+func TestIssueDeviceIdentity_ReachesTheTCPService(t *testing.T) {
+	srv := &deviceIdentityServer{}
+	tr := &Transport{conn: startTrustedCAServer(t, srv), cfg: &transport.Config{}}
+	resp, err := tr.Request(context.Background(), "quicbaas.Certificate", "IssueDeviceIdentity", &certificate.DeviceIdentityRequest{
+		Type: certificate.DeviceIdentityIDevID, DeviceID: "dev", CSRPEM: []byte("CSR"), TenantID: "t1", ValidityDays: 7,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r, ok := resp.(*certificate.DeviceIdentityResponse); !ok || string(r.IAKCertificatePEM) != "IAK" || string(r.CertificatePEM) != "IDEVID" {
+		t.Fatalf("response %#v, want the IDevID and its IAK", resp)
+	}
+	if srv.got.DeviceId != "dev" || string(srv.got.CsrPem) != "CSR" || srv.got.TenantId != "t1" || srv.got.ValidityDays != 7 {
+		t.Fatalf("server saw %v", srv.got)
 	}
 }

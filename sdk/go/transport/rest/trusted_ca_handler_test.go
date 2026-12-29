@@ -113,7 +113,7 @@ func TestTrustedCA_RoutesToXKMSCAMount(t *testing.T) {
 // response body is an internal error, never a successful Revoked=false reply
 // that would let a revoked certificate pass a check.
 func TestTrustedCA_IsRevokedEmptyBodyIsInternal(t *testing.T) {
-	for name, body := range map[string]string{"empty": "", "whitespace": " \n", "null": "null", "null-padded": " null\n"} {
+	for name, body := range map[string]string{"empty": "", "whitespace": " \n", "null": "null", "null-padded": " null\n", "no-field": "{}", "other-field": `{"message":"ok"}`, "null-field": `{"revoked":null}`} {
 		t.Run(name, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
@@ -127,6 +127,25 @@ func TestTrustedCA_IsRevokedEmptyBodyIsInternal(t *testing.T) {
 				t.Fatalf("IsRevoked on body %q = %#v, %v; want an internal error", body, resp, err)
 			}
 		})
+	}
+}
+
+// TestTrustedCA_IsRevokedExplicitFalse pins that a stated verdict of false is
+// returned, with the reply's other fields.
+func TestTrustedCA_IsRevokedExplicitFalse(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"revoked":false,"message":"good"}`))
+	}))
+	defer server.Close()
+	tr := newSecurityTestTransport(t, server, "")
+
+	resp, err := tr.Request(context.Background(), securityServiceTrustedCA, "IsRevoked", &xkmstransport.IsRevokedRequest{SerialNumber: "0a"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r, ok := resp.(*xkmstransport.IsRevokedResponse); !ok || r.Revoked || r.Message != "good" {
+		t.Fatalf("IsRevoked = %#v, want Revoked=false, Message=good", resp)
 	}
 }
 

@@ -145,7 +145,15 @@ func (h *securityRESTHandler) handleTrustedCA(ctx context.Context, method string
 		q := url.Values{}
 		setIfNotEmpty(q, "tenant_id", r.TenantID)
 		path := withQuery(trustedCAPathPrefix+"/revoked/"+url.PathEscape(r.SerialNumber), q)
-		return trustedCADo[xkmstransport.IsRevokedResponse](ctx, h, op, http.MethodGet, path, nil)
+		reply, err := trustedCADo[isRevokedReply](ctx, h, op, http.MethodGet, path, nil)
+		if err != nil {
+			return nil, err
+		}
+		resp, err := reply.response(op)
+		if err != nil {
+			return nil, err
+		}
+		return resp, nil
 	default:
 		return nil, errors.NewUnimplemented(op, "unsupported TrustedCA method: "+method)
 	}
@@ -189,4 +197,22 @@ func withQuery(path string, q url.Values) string {
 		return path
 	}
 	return path + "?" + q.Encode()
+}
+
+// isRevokedReply decodes an IsRevoked reply and tells an explicit
+// revoked=false from a reply with no verdict, which must not read as "not
+// revoked".
+type isRevokedReply struct {
+	xkmstransport.IsRevokedResponse
+	Verdict *bool `json:"revoked"`
+}
+
+// response returns the reply, or an error when it carries no verdict.
+func (r *isRevokedReply) response(op string) (*xkmstransport.IsRevokedResponse, error) {
+	if r.Verdict == nil {
+		return nil, errors.New(errors.CodeInternal, op, "response has no revoked field")
+	}
+	out := r.IsRevokedResponse
+	out.Revoked = *r.Verdict
+	return &out, nil
 }
