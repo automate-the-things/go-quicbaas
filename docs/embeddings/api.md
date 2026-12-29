@@ -25,6 +25,10 @@ The calls that turn text into vectors and manage the embedding providers.
   [the multiprotocol page](../multiprotocol-api/architecture.md).
 - `ClearCache` removes nothing. It returns the number of entries that the
   cache holds.
+- The SDK method names `Search`, `Upsert`, `Delete` and `Get` have no REST
+  route. The REST transport, and QUIC with it, refuses them with an
+  unimplemented error and sends no request. Vector search is the vector
+  service's.
 
 ## Requests and answers
 
@@ -55,7 +59,10 @@ Limits of the answers:
 - `cache_bypass` is accepted and has no effect. `input_type`, `source`,
   `language` and `metadata` do not change the vector.
 - `cache_hit` is always false in a batch.
-- A provider that is turned off is still listed as available.
+- A provider that is turned off has the status `unavailable` and the last error
+  `disabled`. The provider list leaves it out unless the request sets
+  `include_unavailable`; the read of one provider always answers. Turned on
+  again, it is `available`.
 - The cache figures always report 0 for capacity and evictions, and false for
   compression.
 

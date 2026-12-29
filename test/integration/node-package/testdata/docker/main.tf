@@ -54,6 +54,12 @@ variable "seed_base64" {
   default     = null
 }
 
+variable "mcp_port" {
+  description = "Port of MCP; null keeps the module's default."
+  type        = number
+  default     = null
+}
+
 module "node" {
   source = "../../../../../deployments/opentofu/modules/node"
 
@@ -63,6 +69,7 @@ module "node" {
   tls_private_key_pem = var.tls_private_key_pem
   tls_ca_pem          = var.tls_ca_pem
   seed_base64         = var.seed_base64
+  mcp_port            = var.mcp_port
 }
 
 resource "docker_image" "node" {
@@ -74,6 +81,13 @@ resource "docker_volume" "node" {
   for_each = { for m in module.node.mounts : m.name => m }
 
   name = "${var.name}-${each.key}"
+}
+
+# The docker provider reads ports back sorted by number only, so 8080/tcp and
+# 8080/udp come back in either order and a plan would replace the container.
+# The container ignores that order and is replaced when the module's ports change.
+resource "terraform_data" "ports" {
+  input = module.node.ports
 }
 
 resource "docker_container" "node" {
@@ -118,5 +132,10 @@ resource "docker_container" "node" {
       protocol = ports.value.protocol
       ip       = "127.0.0.1"
     }
+  }
+
+  lifecycle {
+    ignore_changes       = [ports]
+    replace_triggered_by = [terraform_data.ports]
   }
 }
