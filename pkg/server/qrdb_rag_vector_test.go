@@ -531,6 +531,9 @@ type fakeRAGVectors struct {
 	lastFilter map[string]interface{}
 	// failDeleteOnce is returned by the next DeleteVectors, once.
 	failDeleteOnce error
+	// failAfterUpsertOnce is returned by the next UpsertVector of each ID,
+	// once, after the vector is stored.
+	failAfterUpsertOnce map[uint64]error
 	// upsertHook, when set, runs at the start of each UpsertVector, outside
 	// the lock.
 	upsertHook func(ctx context.Context, id uint64)
@@ -561,6 +564,10 @@ func (f *fakeRAGVectors) UpsertVector(ctx context.Context, req *qrdbrag.UpsertVe
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.vecs[req.ID] = fakeRAGVector{vec: req.Vector, meta: req.Metadata}
+	if err, ok := f.failAfterUpsertOnce[req.ID]; ok {
+		delete(f.failAfterUpsertOnce, req.ID)
+		return nil, err
+	}
 	return &qrdbrag.UpsertVecResponse{Success: true}, nil
 }
 

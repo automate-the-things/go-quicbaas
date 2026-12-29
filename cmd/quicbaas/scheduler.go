@@ -858,8 +858,10 @@ type schedulerExecutionView struct {
 	EndedAt   time.Time     `json:"ended_at,omitempty"`
 	Duration  time.Duration `json:"duration,omitempty"`
 	Error     string        `json:"error,omitempty"`
-	Output    string        `json:"output,omitempty"`
-	Result    []byte        `json:"result,omitempty"`
+	// Output is the handler's message; Result is its output bytes,
+	// base64-encoded in JSON and YAML (#3163).
+	Output string `json:"output,omitempty"`
+	Result []byte `json:"result,omitempty"`
 }
 
 // schedulerJobHistoryView is the CLI's rendering of a history response.

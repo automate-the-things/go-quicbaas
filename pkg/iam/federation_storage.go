@@ -121,13 +121,11 @@ type StateStorage interface {
 	// SaveState stores a callback state.
 	SaveState(ctx context.Context, state *LoginState) error
 
-	// GetState retrieves a state by token.
-	// Returns ErrStateNotFound if the state does not exist.
-	// Returns ErrStateExpired if the state has expired.
-	GetState(ctx context.Context, token string) (*LoginState, error)
-
-	// DeleteState removes a state.
-	DeleteState(ctx context.Context, token string) error
+	// TakeState removes a state and returns it, in one guarded operation:
+	// of concurrent takes of one token exactly one gets the state, and every
+	// other gets ErrStateNotFound. The state is returned even when expired
+	// (it is consumed either way); the caller checks expiry.
+	TakeState(ctx context.Context, token string) (*LoginState, error)
 
 	// CleanupExpired removes all expired states and returns the count.
 	CleanupExpired(ctx context.Context) (int, error)
@@ -643,32 +641,20 @@ func (m *MemoryStateStorage) SaveState(ctx context.Context, state *LoginState) e
 	return nil
 }
 
-// GetState retrieves a state by token.
-func (m *MemoryStateStorage) GetState(ctx context.Context, token string) (*LoginState, error) {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
+// TakeState removes a state and returns it under the store's lock, so of
+// concurrent takes of one token exactly one gets it.
+func (m *MemoryStateStorage) TakeState(ctx context.Context, token string) (*LoginState, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 
 	state, exists := m.states[token]
 	if !exists {
 		return nil, ErrStateNotFound
 	}
+	delete(m.states, token)
 
-	if state.IsExpired() {
-		return nil, ErrStateExpired
-	}
-
-	// Return a copy
 	s := *state
 	return &s, nil
-}
-
-// DeleteState removes a state.
-func (m *MemoryStateStorage) DeleteState(ctx context.Context, token string) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
-	delete(m.states, token)
-	return nil
 }
 
 // CleanupExpired removes all expired states and returns the count.

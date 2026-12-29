@@ -18,6 +18,7 @@ import (
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/fips140"
+	"encoding/hex"
 	"errors"
 	"io"
 	"testing"
@@ -199,17 +200,21 @@ func TestAES256GCM_WriterSealsAtCloseAndRoundTrips(t *testing.T) {
 // TestAES256GCM_DecryptsLegacyStream checks that a nonce||ciphertext||tag
 // stream sealed by the earlier cipher.NewGCM code path still decrypts.
 func TestAES256GCM_DecryptsLegacyStream(t *testing.T) {
-	if fips140.Enabled() {
-		t.Skip("cipher.NewGCM with a caller-chosen nonce is not available in FIPS 140-only mode")
-	}
 	key := bytes.Repeat([]byte{0x5a}, 32)
 	nonce := []byte{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12}
 	plaintext := []byte("backup stream contents")
-	block, err := aes.NewCipher(key)
+	// Sealed by cipher.NewGCM. It is fixed here because FIPS 140-only mode
+	// refuses to seal with a caller-chosen nonce, and must still open it.
+	sealed, err := hex.DecodeString("b082e20867c252d719b17106e5e80345a5dde22b8cf480f62c120517fcc5621d9223d28f83c4")
 	require.NoError(t, err)
-	legacy, err := cipher.NewGCM(block)
-	require.NoError(t, err)
-	stream := append(append([]byte(nil), nonce...), legacy.Seal(nil, nonce, plaintext, nil)...)
+	if !fips140.Enabled() {
+		block, err := aes.NewCipher(key)
+		require.NoError(t, err)
+		legacy, err := cipher.NewGCM(block)
+		require.NoError(t, err)
+		require.Equal(t, legacy.Seal(nil, nonce, plaintext, nil), sealed)
+	}
+	stream := append(append([]byte(nil), nonce...), sealed...)
 
 	enc, err := NewAES256GCMEncryptor(key)
 	require.NoError(t, err)

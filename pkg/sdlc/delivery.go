@@ -241,6 +241,12 @@ type Delivery struct {
 	// DeleteAfterMerge records whether the branch goes once it has landed.
 	DeleteAfterMerge bool `json:"delete_after_merge,omitempty"`
 
+	// HoldDraft records that the launch gate found the repository at its
+	// open-PR cap, so the pull request is opened draft. Unlike
+	// DeliveryPullRequest.Draft it is the factory's, not the author's, and
+	// does not gate landing.
+	HoldDraft bool `json:"hold_draft,omitempty"`
+
 	// HeadSHA is the last head pushed; empty until Reviewable ran.
 	HeadSHA string `json:"head_sha,omitempty"`
 
@@ -291,6 +297,11 @@ type Delivery struct {
 	// It is cleared the moment a turn reaches the checkout: a turn that
 	// changed a file is not something to warn the next worker about.
 	LastTurn *AgentTurn `json:"last_turn,omitempty"`
+
+	// Production is the authorization the production tier waits for, and the
+	// ruler's answer once there is one. It is on the record so the wait
+	// survives a restart without asking twice.
+	Production *ProductionRecord `json:"production,omitempty"`
 
 	// Version is the optimistic-concurrency token every update compares
 	// against; a write that finds it moved is refused.

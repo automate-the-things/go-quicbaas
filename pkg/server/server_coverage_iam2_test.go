@@ -29,7 +29,6 @@ import (
 	"encoding/base64"
 	"errors"
 	"math/big"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -40,8 +39,6 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"google.golang.org/grpc"
-	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/test/bufconn"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
@@ -266,14 +263,7 @@ func TestRemoteBackendPool_BackendFor_CachesBackend(t *testing.T) {
 	pool.embeddedDialers = NewEmbeddedDialerRegistry()
 	bufListener := bufconn.Listen(1024 * 1024)
 	t.Cleanup(func() { _ = bufListener.Close() })
-	pool.embeddedDialers.Register("agent-host-1", func(ctx context.Context, _ string) (*grpc.ClientConn, error) {
-		return grpc.NewClient("passthrough:///bufconn",
-			grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) {
-				return bufListener.DialContext(ctx)
-			}),
-			grpc.WithTransportCredentials(insecure.NewCredentials()),
-		)
-	})
+	pool.embeddedDialers.Register("agent-host-1", bufListener)
 
 	reg := &orchestration.FleetNode{
 		ID:      "reg-1",

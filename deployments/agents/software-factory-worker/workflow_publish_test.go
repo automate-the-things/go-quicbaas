@@ -1099,6 +1099,7 @@ func TestWorkflowBuildPublish_DevcacheArgsMustBeEmpty(t *testing.T) {
 		{name: "none set", wantOK: true},
 		{name: "goproxy set", extra: []string{"DEVCACHE_GOPROXY=http://cache.invalid:3000"}},
 		{name: "npm registry set", extra: []string{"DEVCACHE_NPM_REGISTRY=http://cache.invalid:4873"}},
+		{name: "apt proxy set", extra: []string{"DEVCACHE_APT_PROXY=http://cache.invalid:3142"}},
 		{name: "goproxy empty", extra: []string{"DEVCACHE_GOPROXY="}, wantOK: true},
 	}
 	for _, tc := range cases {

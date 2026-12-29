@@ -16,6 +16,7 @@ package iam
 import (
 	"context"
 	"errors"
+	"fmt"
 	"time"
 
 	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
@@ -36,6 +37,9 @@ type SessionIdentity struct {
 	Roles []string
 	// Groups are the domain groups resolved for the principal.
 	Groups []string
+	// UserID is the qrdb user id go-qrdb bound to the verified login factor
+	// (the factor record's owner). Zero when the login carries no factor.
+	UserID uint64
 	// AuthMethod records the factor used (mtls, fido2, piv).
 	AuthMethod string
 	// MFAVerified reports whether the login satisfied multi-factor assurance.
@@ -209,40 +213,35 @@ func (p *OIDCProvider) resolveSessionPrincipal(ctx context.Context, identity Ses
 // or a nil user when nothing does. A store failure is returned as an error so
 // the caller fails closed rather than treating an outage as "no such user".
 //
-// The two lookups are now applied to DISJOINT subject shapes, which is what
-// makes the ambiguity this used to refuse impossible rather than merely caught.
-// An email-shaped subject is resolved by the email index and nothing else; a
-// subject that is not email-shaped cannot be in that index at all, so it is
-// resolved by username. Neither can produce a second, different record for one
-// subject, because a user that HAS an email has that email as its qrdb username
-// too (qrdbadapter.CoreUsername) and usernames are tenant-unique — the two
-// indexes name the same record whenever both would answer.
+// The email index is the only subject login key (go-quicbaas#377). A username
+// is never a second authentication key: an email-shaped username could
+// otherwise resolve as another user's account.
 //
-// Both are tenant-scoped. The email index used to be global, with the owning
-// tenant checked afterwards; scoping the lookup itself means a foreign-tenant
-// record is never read, rather than read and then discarded.
+// The lookup is tenant-scoped. The email index used to be global, with the
+// owning tenant checked afterwards; scoping the lookup itself means a
+// foreign-tenant record is never read, rather than read and then discarded.
 func (p *OIDCProvider) resolveSubject(ctx context.Context, identity SessionIdentity) (*User, error) {
-	// Email: how the ceremony keys the login. A non-email-shaped subject is a
-	// shape mismatch rather than a lookup failure, so it falls through to the
-	// username index instead of contributing an absent candidate.
-	if validateEmail(identity.Subject) == nil {
-		byEmail, err := p.identityStore.GetUserByEmail(ctx, identity.TenantID, identity.Subject)
-		switch {
-		case err == nil:
-			return byEmail, nil
-		case isPrincipalLookupMiss(err):
-			return nil, nil
-		default:
-			return nil, err
-		}
+	// A go-qrdb-verified factor login names its user by the id go-qrdb bound
+	// to the factor, so the subject (a username for a passkey) is never the
+	// key (ruling 254 option 1). The lookup stays inside the login's tenant.
+	if identity.UserID != 0 {
+		return principalOrMiss(p.identityStore.GetUser(ctx, identity.TenantID, identity.UserID))
 	}
+	// A non-email subject is unresolvable, not a cue to try another index: a
+	// username is the handle an administrator types for RBAC, never a
+	// credential.
+	if validateEmail(identity.Subject) != nil {
+		return nil, nil
+	}
+	return principalOrMiss(p.identityStore.GetUserByEmail(ctx, identity.TenantID, identity.Subject))
+}
 
-	// Not an email: a system or bootstrap identity, which authenticates by a
-	// username and carries no email login key.
-	byName, err := p.identityStore.GetUserByUsername(ctx, identity.TenantID, identity.Subject)
+// principalOrMiss maps a principal lookup's not-found to (nil, nil), so the
+// caller reports an unresolved principal rather than a store failure.
+func principalOrMiss(user *User, err error) (*User, error) {
 	switch {
 	case err == nil:
-		return byName, nil
+		return user, nil
 	case isPrincipalLookupMiss(err):
 		return nil, nil
 	default:
@@ -272,23 +271,81 @@ func (p *OIDCProvider) RevokeSessionToken(ctx context.Context, token string) err
 	return p.tokenService.RevokeToken(ctx, token)
 }
 
-// RevokeSubjectBearers revokes the subject's unrevoked access and refresh
-// tokens in tenantID, except those minted for keepSessionID (none kept when
-// it is empty), and returns how many it revoked. The first revoke error is
-// returned.
-func (p *OIDCProvider) RevokeSubjectBearers(ctx context.Context, tenantID, subject, keepSessionID string) (int, error) {
-	if tenantID == "" || subject == "" {
-		return 0, errors.New("iam.OIDCProvider.RevokeSubjectBearers: tenant and subject are required")
+// SessionLogoutRefusedError reports that a logout presented a refresh
+// credential it may not revoke: not an opaque session refresh credential this
+// provider issued, or one minted for another tenant, subject or session than
+// the authenticated bearer's. Nothing is revoked.
+type SessionLogoutRefusedError struct {
+	// Reason says which check refused the credential.
+	Reason string
+}
+
+func (e *SessionLogoutRefusedError) Error() string {
+	return "iam.OIDCProvider.RevokeSessionRefreshForBearer: refresh credential refused: " + e.Reason
+}
+
+// RevokeSessionRefreshForBearer revokes refresh, the session refresh
+// credential a logout presents, only when it belongs to the session of the
+// authenticated bearer: it must be a refresh credential a session login minted
+// (never an access token or an OAuth grant's refresh token), and its tenant,
+// subject and session id must equal the bearer's. Anything else answers
+// *SessionLogoutRefusedError and revokes nothing; a token store failure is
+// returned wrapped. A credential already revoked answers nil, so a retried
+// logout succeeds.
+func (p *OIDCProvider) RevokeSessionRefreshForBearer(ctx context.Context, refresh string, bearer *Claims) error {
+	if p.tokenService == nil {
+		return &SessionRefreshUnavailableError{}
+	}
+	if refresh == "" || bearer == nil || bearer.TenantID == "" || bearer.Subject == "" || bearer.SessionID == "" {
+		return &SessionLogoutRefusedError{Reason: "no refresh credential or no bearer session"}
+	}
+	stored, err := p.tokenService.storage.GetTokenByValue(withTokenTenant(ctx, bearer.TenantID), refresh)
+	switch {
+	case err != nil && dberrors.IsNotFound(err):
+		return &SessionLogoutRefusedError{Reason: "unknown refresh credential"}
+	case err != nil:
+		return fmt.Errorf("iam.OIDCProvider.RevokeSessionRefreshForBearer: look up refresh credential: %w", err)
+	case stored == nil:
+		return &SessionLogoutRefusedError{Reason: "unknown refresh credential"}
+	}
+	if stored.TokenType != TokenTypeRefresh || stored.Session == nil || stored.Session.Origin != sessionRefreshOrigin {
+		return &SessionLogoutRefusedError{Reason: "not a session refresh credential"}
+	}
+	sid := stored.SessionID
+	if sid == "" {
+		sid = stored.Session.SessionID
+	}
+	if stored.TenantID != bearer.TenantID || stored.Subject != bearer.Subject || sid != bearer.SessionID {
+		return &SessionLogoutRefusedError{Reason: "refresh credential belongs to another session"}
+	}
+	if stored.Revoked {
+		return nil
+	}
+	if err := p.tokenService.storage.RevokeToken(withTokenTenant(ctx, stored.TenantID), stored.JTI); err != nil {
+		return fmt.Errorf("iam.OIDCProvider.RevokeSessionRefreshForBearer: revoke refresh credential %s: %w", stored.JTI, err)
+	}
+	return nil
+}
+
+// RevokeOwnerBearers revokes the unrevoked access and refresh tokens owned by
+// account uid in tenantID, except those minted for keepSessionID (none kept
+// when it is empty), and returns how many it revoked. Tokens are matched on
+// their recorded owner (see tokenOwner), never on the subject string, which
+// differs by login method and can name another account or principal. The
+// first revoke error is returned.
+func (p *OIDCProvider) RevokeOwnerBearers(ctx context.Context, tenantID string, uid uint64, keepSessionID string) (int, error) {
+	if tenantID == "" || uid == 0 {
+		return 0, errors.New("iam.OIDCProvider.RevokeOwnerBearers: tenant and account are required")
 	}
 	ctx = withTokenTenant(ctx, tenantID)
 	storage := p.tokenService.storage
-	tokens, err := storage.ListTokensByUser(ctx, subject)
+	tokens, err := storage.ListTokensByOwner(ctx, tenantID, uid)
 	if err != nil {
 		return 0, err
 	}
 	revoked := 0
 	for _, token := range tokens {
-		if token == nil || token.Revoked || token.TenantID != tenantID || token.Subject != subject {
+		if token == nil || token.Revoked || !tokenOwnedBy(token, tenantID, uid) {
 			continue
 		}
 		sid := token.SessionID

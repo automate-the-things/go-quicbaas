@@ -103,4 +103,25 @@ type Record struct {
 
 	// Manifest is the verified manifest, as JSON.
 	Manifest json.RawMessage `json:"manifest,omitempty"`
+
+	// Writer is the service's writer-class record: the class that manages
+	// it (api for a service the verbs deployed) and, for class controller,
+	// its owner. A write from another class is refused with
+	// *errors.WriterClassRefusedError.
+	Writer *WriterRecord `json:"writer,omitempty"`
+}
+
+// WriterRecord is the writer-class record stored with an object.
+type WriterRecord struct {
+	// Class is seed, api, descriptor or controller.
+	Class string `json:"class"`
+
+	// Owner names the object that owns this one, for class controller.
+	Owner *WriterOwner `json:"owner,omitempty"`
+}
+
+// WriterOwner names the owner of an object a controller created.
+type WriterOwner struct {
+	Kind string `json:"kind"`
+	Name string `json:"name"`
 }

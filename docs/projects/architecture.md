@@ -100,7 +100,8 @@ A project with an SDLC binding is refused with `ProjectBoundError`, before
 anything is torn down. Delete never cascades into offboarding: unbind first
 (`quicbaas sdlc unbind <project-id>`), then delete. A binding store that
 cannot be read also refuses the delete (`ProjectBindingCheckError`). The
-binding reader is wired on every node with a tenant store resolver, whether
+project service asks a neutral `service.ProjectInUseChecker`, never an SDLC
+type; the SDLC binding store is that checker, and it is wired on every node with a tenant store resolver, whether
 or not the SDLC module is enabled. A node without a resolver has no binding
 store, so no binding can exist, and the delete goes ahead.
 
@@ -108,8 +109,8 @@ The check and the delete are separate writes, so a delete **fences** the
 project first (go-quicbaas#1303). It writes a delete fence into the tenant's
 SDLC store, beside the bindings, then checks for a binding, then tears down
 and deletes. One delete runs at a time: while another delete's live fence is
-held, a second delete is refused with `sdlc.DeleteInProgressError`, a version
-conflict (`409`). A refused or failed delete clears its own fence; a completed
+held, a second delete is refused with `service.ProjectDeleteInProgressError`
+(an SDLC version conflict too), `409`. A refused or failed delete clears its own fence; a completed
 delete turns its fence into a **tombstone**, which never goes stale and is
 never cleared (project IDs are uuids and never reused).
 

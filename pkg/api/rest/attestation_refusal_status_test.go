@@ -17,6 +17,7 @@ package rest
 
 import (
 	"context"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -101,6 +102,8 @@ func selfRegistrationFixture(t *testing.T, finishErr error) (*activationFixture,
 	f.webauthn.finishErr = finishErr
 
 	sessionID := "reg-session-" + t.Name()
+	// A stored registration holds a pending slot, as begin reserves one.
+	globalRegSessionStore.reserve(math.MaxInt64)
 	globalRegSessionStore.put(sessionID, &registrationSession{
 		tenantID:   "acme-new",
 		tenantName: "Acme New",

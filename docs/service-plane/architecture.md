@@ -61,6 +61,17 @@ MAC. go-trusted-platform implements the seam on its SDN and supplies it to the
 agent at startup, as it supplies `HostTPM`. With no attacher supplied a sandbox
 has loopback only, and any other network request is refused with a typed error.
 
+**Default network path.** On a node with no attacher the node agent carries a
+unit's connections (row `unit-network`). A service's name resolves inside the
+unit to a loopback address the agent listens on. The agent checks the tenant's
+`workload-network` documents for the calling unit, carries the connection over
+the mutually authenticated link between nodes, and the far agent hands it to a
+ready instance. `loadBalancer` ports and HTTP routes are served by the host's
+listener, and outbound connections leave through the host's egress path. The
+runtime still contains no network code and the unit still has no interface but
+loopback. An attacher replaces this path whole: a node has one or the other,
+never both.
+
 **Privileges.** A unit container runs with no-new-privileges and never as host
 uid 0 outside a privilege class.
 
@@ -98,7 +109,9 @@ argv-building tests leave with the old exec core: `TestExecContainerRuntime_Buil
   - `TestExecContainerRuntime_Exec_*` and `TestExecContainerRuntime_RunInteractive_*`;
   - `TestSweepOwned_*`, `TestInspectImage_*` and `TestRunImage_*`.
 
-Once these tests pass, two pieces are removed:
+Two pieces are removed by the row `exec-runtime-removal`, once the agent
+runs units and sessions on this runtime and carries their connections
+(`unit-network`):
 
 - `ExecContainerRuntime`: `pkg/orchestration/container_runtime*.go`,
   `container_exec.go`, `container_sweep.go`, `container_reaper.go`, and the
@@ -179,6 +192,11 @@ than one replica is `service-scale`.
 on REST, gRPC, QUIC, MCP, Unix and embedded, and in the SDK as
 `SDK().Compute().Services()`.
 
+**Job verbs.** The same service has `DeployJob`, `UndeployJob`, `GetJob` and
+`ListJobs` for a tenant's signed jobs. They are served on REST (under
+`/api/v1/services/jobs`), gRPC and MCP so far. Deploy and undeploy take
+`services:deploy`; get and list take `services:control`.
+
 **Built: the core.** `pkg/serviceplane` holds the model and the rules the
 service serves: the `Manifest` and its validation (the role is a go-qrdb
 built-in role other than `so`), `Sign` and the `Keyring` verifier (Ed25519,
@@ -253,6 +271,24 @@ its names under `ServicePlaneRuntime.Domain` (default: the trust domain).
 **Placement** reuses `pkg/scheduler/placement`. `FleetDeployService`, the SSH
 install of the daemon itself, stays as node bootstrap. Its verbs are not
 service verbs.
+
+### A sandbox provider that is gone
+
+A unit of the `confidential-vm` class runs on the sandbox provider of its node.
+The aliases `kata-qemu-snp` and `kata-qemu-tdx` are not a platform requirement: such a unit runs on the provider of whatever platform its node has.
+If the node starts without that provider while such units still run, the server
+cannot reach them: `Halt` and `Remove` refuse with `no sandbox provider`, and so
+does an undeploy, because it cannot tell that the unit has stopped. The refusal
+keeps the record of the unit, so nothing that still runs is forgotten.
+
+To recover:
+
+1. Register the provider for the same platform class on that node again, and
+   start the server with it.
+2. Repeat the halt or the undeploy. It now reaches the unit.
+
+Do not delete the record by another way before the unit has stopped: the
+confidential VM would keep running with nothing that names it.
 
 ### Releases, generations and rollout
 

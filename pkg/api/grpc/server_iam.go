@@ -265,6 +265,12 @@ func (s *IAMServer) callerAccountID(ctx context.Context) (uint64, error) {
 	if !ok || !subject.Authenticated || subject.ID == "" {
 		return 0, status.Error(codes.Unauthenticated, "caller is not authenticated")
 	}
+	// A service token names no account: its subject may equal a username or
+	// email in the tenant, and resolving it would record that user as the
+	// actor of what the service did.
+	if auth.IsUnboundTokenSubject(qrdbsdk.IdentityFromContext(ctx)) {
+		return 0, status.Error(codes.PermissionDenied, "caller is not a user")
+	}
 	if s.callers == nil {
 		return 0, status.Error(codes.Internal, "caller account resolution not available")
 	}
@@ -1303,24 +1309,48 @@ func (s *IAMServer) CreatePolicy(ctx context.Context, req *iampb.CreatePolicyReq
 	if req.Name == "" {
 		return nil, status.Error(codes.InvalidArgument, "policy name is required")
 	}
-	if len(req.SpecYaml) == 0 {
-		return nil, status.Error(codes.InvalidArgument, "spec_yaml is required")
+	if len(req.SpecYaml) > 0 && len(req.Rules) > 0 {
+		return nil, status.Error(codes.InvalidArgument, "set spec_yaml or rules, not both")
+	}
+	if len(req.SpecYaml) == 0 && len(req.Rules) == 0 {
+		return nil, status.Error(codes.InvalidArgument, "spec_yaml or rules is required")
 	}
 
-	// Parse without the request's name so a full document keeps its own
-	// metadata.name for the check below.
-	policy, err := iam.ParsePolicyYAML(req.SpecYaml, iam.PolicyMetadata{
-		Tenant:      req.TenantId,
-		Description: req.Description,
-		Labels:      req.Labels,
-		Priority:    int(req.Priority),
-	})
-	if err != nil {
-		return nil, status.Errorf(codes.InvalidArgument, "invalid spec_yaml: %v", err)
-	}
-	// The request selects the name; the document may not name another policy.
-	if err := iam.CheckPolicyName(policy, req.Name); err != nil {
-		return nil, convertIAMError(err)
+	var policy *iam.Policy
+	if len(req.Rules) > 0 {
+		rules, err := policyRulesFromProto(req.Rules)
+		if err != nil {
+			return nil, err
+		}
+		policy = &iam.Policy{
+			APIVersion: "v1",
+			Kind:       "Policy",
+			Metadata: iam.PolicyMetadata{
+				Name:        req.Name,
+				Tenant:      req.TenantId,
+				Description: req.Description,
+				Labels:      req.Labels,
+				Priority:    int(req.Priority),
+			},
+			Spec: iam.PolicySpec{Rules: rules},
+		}
+	} else {
+		// Parse without the request's name so a full document keeps its own
+		// metadata.name for the check below.
+		parsed, err := iam.ParsePolicyYAML(req.SpecYaml, iam.PolicyMetadata{
+			Tenant:      req.TenantId,
+			Description: req.Description,
+			Labels:      req.Labels,
+			Priority:    int(req.Priority),
+		})
+		if err != nil {
+			return nil, status.Errorf(codes.InvalidArgument, "invalid spec_yaml: %v", err)
+		}
+		// The request selects the name; the document may not name another policy.
+		if err := iam.CheckPolicyName(parsed, req.Name); err != nil {
+			return nil, convertIAMError(err)
+		}
+		policy = parsed
 	}
 
 	created, err := s.iamService.CreatePolicy(ctx, policy)
@@ -1373,6 +1403,19 @@ func (s *IAMServer) UpdatePolicy(ctx context.Context, req *iampb.UpdatePolicyReq
 	if req.PolicyName == "" {
 		return nil, status.Error(codes.InvalidArgument, "policy_name is required")
 	}
+	if len(req.SpecYaml) > 0 && len(req.Rules) > 0 {
+		return nil, status.Error(codes.InvalidArgument, "set spec_yaml or rules, not both")
+	}
+	if req.ClearLabels && len(req.Labels) > 0 {
+		return nil, status.Error(codes.InvalidArgument, "set labels or clear_labels, not both")
+	}
+	var rules []iam.Rule
+	if len(req.Rules) > 0 {
+		var err error
+		if rules, err = policyRulesFromProto(req.Rules); err != nil {
+			return nil, err
+		}
+	}
 
 	// Read-modify-write: the stored policy is the base, so a metadata-only
 	// update keeps the stored spec rather than replacing it with an empty one.
@@ -1391,8 +1434,25 @@ func (s *IAMServer) UpdatePolicy(ctx context.Context, req *iampb.UpdatePolicyReq
 			return nil, convertIAMError(err)
 		}
 		policy.Spec = parsed.Spec
+		if existing.LoadError != nil {
+			// A flagged record's stored header did not decode, so the
+			// corrected document supplies it. The name, tenant and
+			// creation time stay those of the stored record.
+			policy.APIVersion = parsed.APIVersion
+			policy.Kind = parsed.Kind
+			policy.Metadata.Description = parsed.Metadata.Description
+			policy.Metadata.Labels = parsed.Metadata.Labels
+			policy.Metadata.Priority = parsed.Metadata.Priority
+		}
+		// A document that parsed strictly repairs a flagged record.
+		policy.LoadError = nil
 	}
-	applyPolicyMetadata(&policy.Metadata, req.Description, req.Labels, req.Priority)
+	if rules != nil {
+		// Structured rules replace the stored rules; the stored subjects
+		// and variables stay.
+		policy.Spec.Rules = rules
+	}
+	applyPolicyMetadata(&policy.Metadata, req)
 
 	updated, err := s.iamService.UpdatePolicy(ctx, &policy)
 	if err != nil {
@@ -1401,6 +1461,28 @@ func (s *IAMServer) UpdatePolicy(ctx context.Context, req *iampb.UpdatePolicyReq
 
 	// The response describes the stored policy, never the request's spec_yaml.
 	return convertPolicyToProto(updated)
+}
+
+// policyRulesFromProto maps structured request rules to engine rules. A
+// rule's effect must be exactly "allow" or "deny"; anything else is
+// InvalidArgument naming the rule, so nothing is stored.
+func policyRulesFromProto(in []*iampb.PolicyRule) ([]iam.Rule, error) {
+	rules := make([]iam.Rule, 0, len(in))
+	for i, r := range in {
+		effect := iam.Effect(r.GetEffect())
+		if effect != iam.EffectAllow && effect != iam.EffectDeny {
+			return nil, status.Errorf(codes.InvalidArgument,
+				"rules[%d].effect must be %q or %q, got %q", i, iam.EffectAllow, iam.EffectDeny, r.GetEffect())
+		}
+		rules = append(rules, iam.Rule{
+			Name:      r.GetName(),
+			Effect:    effect,
+			Priority:  int(r.GetPriority()),
+			Actions:   append([]string(nil), r.GetActions()...),
+			Resources: append([]string(nil), r.GetResources()...),
+		})
+	}
+	return rules, nil
 }
 
 // parsePolicyDocument parses a spec_yaml document. A document that names its
@@ -1413,18 +1495,22 @@ func parsePolicyDocument(specYAML []byte) (*iam.Policy, error) {
 	return policy, nil
 }
 
-// applyPolicyMetadata overlays the request's metadata fields that are set.
-// proto3 cannot tell an unset field from a zero one, so zero values keep the
-// existing metadata.
-func applyPolicyMetadata(meta *iam.PolicyMetadata, description string, labels map[string]string, priority int32) {
-	if description != "" {
-		meta.Description = description
+// applyPolicyMetadata overlays the request's metadata fields that are
+// present. A present description or priority replaces the stored one, also
+// when empty or zero; non-empty labels replace the stored labels and
+// clear_labels removes them. The caller refuses clear_labels with labels.
+func applyPolicyMetadata(meta *iam.PolicyMetadata, req *iampb.UpdatePolicyRequest) {
+	if req.Description != nil {
+		meta.Description = req.GetDescription()
 	}
-	if len(labels) > 0 {
-		meta.Labels = labels
+	if len(req.Labels) > 0 {
+		meta.Labels = req.Labels
 	}
-	if priority != 0 {
-		meta.Priority = int(priority)
+	if req.ClearLabels {
+		meta.Labels = nil
+	}
+	if req.Priority != nil {
+		meta.Priority = int(req.GetPriority())
 	}
 }
 
@@ -1627,6 +1713,10 @@ func (s *IAMServer) CreateAdminAssignment(ctx context.Context, req *iampb.Create
 		Metadata:          req.Metadata,
 	}
 
+	if err := iam.AuthorizeAdminAssignmentTenants(ctx, "grpc.IAM.CreateAdminAssignment", opts.TenantIDs); err != nil {
+		return nil, convertIAMError(err)
+	}
+
 	assignment, err := s.iamService.CreateAdminAssignment(ctx, opts)
 	if err != nil {
 		return nil, convertIAMError(err)
@@ -1645,6 +1735,9 @@ func (s *IAMServer) GetAdminAssignment(ctx context.Context, req *iampb.GetAdminA
 
 	assignment, err := s.iamService.GetAdminAssignment(ctx, req.Id)
 	if err != nil {
+		return nil, convertIAMError(err)
+	}
+	if err := iam.AuthorizeAdminAssignment(ctx, "grpc.IAM.GetAdminAssignment", assignment); err != nil {
 		return nil, convertIAMError(err)
 	}
 
@@ -1711,6 +1804,15 @@ func (s *IAMServer) UpdateAdminAssignment(ctx context.Context, req *iampb.Update
 		Metadata:          req.Metadata,
 	}
 
+	if err := s.authorizeAdminAssignmentByID(ctx, "grpc.IAM.UpdateAdminAssignment", req.Id); err != nil {
+		return nil, err
+	}
+	if opts.TenantIDs != nil {
+		if err := iam.AuthorizeAdminAssignmentTenants(ctx, "grpc.IAM.UpdateAdminAssignment", opts.TenantIDs); err != nil {
+			return nil, convertIAMError(err)
+		}
+	}
+
 	assignment, err := s.iamService.UpdateAdminAssignment(ctx, req.Id, opts)
 	if err != nil {
 		return nil, convertIAMError(err)
@@ -1727,12 +1829,30 @@ func (s *IAMServer) DeleteAdminAssignment(ctx context.Context, req *iampb.Delete
 		return nil, status.Error(codes.InvalidArgument, "id is required")
 	}
 
+	if err := s.authorizeAdminAssignmentByID(ctx, "grpc.IAM.DeleteAdminAssignment", req.Id); err != nil {
+		return nil, err
+	}
+
 	err := s.iamService.DeleteAdminAssignment(ctx, req.Id)
 	if err != nil {
 		return nil, convertIAMError(err)
 	}
 
 	return &iampb.DeleteAdminAssignmentResponse{Success: true}, nil
+}
+
+// authorizeAdminAssignmentByID loads an admin assignment and refuses it
+// unless it lies wholly in the caller's tenant; a system caller reaches
+// every assignment (#2745).
+func (s *IAMServer) authorizeAdminAssignmentByID(ctx context.Context, op, id string) error {
+	assignment, err := s.iamService.GetAdminAssignment(ctx, id)
+	if err != nil {
+		return convertIAMError(err)
+	}
+	if err := iam.AuthorizeAdminAssignment(ctx, op, assignment); err != nil {
+		return convertIAMError(err)
+	}
+	return nil
 }
 
 // ListAdminAssignments lists admin assignments with filters.
@@ -1756,7 +1876,16 @@ func (s *IAMServer) ListAdminAssignments(ctx context.Context, req *iampb.ListAdm
 		opts.Limit = 100
 	}
 
+	opts, err = iam.ScopeAdminAssignmentList(ctx, "grpc.IAM.ListAdminAssignments", opts)
+	if err != nil {
+		return nil, convertIAMError(err)
+	}
+
 	assignments, err := s.iamService.ListAdminAssignments(ctx, opts)
+	if err != nil {
+		return nil, convertIAMError(err)
+	}
+	assignments, err = iam.FilterAdminAssignments(ctx, "grpc.IAM.ListAdminAssignments", assignments)
 	if err != nil {
 		return nil, convertIAMError(err)
 	}
@@ -1795,10 +1924,14 @@ func (s *IAMServer) CheckAdminPermission(ctx context.Context, req *iampb.CheckAd
 	if err != nil {
 		return nil, err
 	}
+	checkTenant, err := iam.ScopeAdminTenant(ctx, "grpc.IAM.CheckAdminPermission", req.TenantId)
+	if err != nil {
+		return nil, convertIAMError(err)
+	}
 	checkReq := &iam.AdminCheckRequest{
 		UserID:       userID,
 		Permission:   iam.AdminPermission(req.Permission),
-		TenantID:     req.TenantId,
+		TenantID:     checkTenant,
 		ResourceType: req.ResourceType,
 		ResourceID:   req.ResourceId,
 	}
@@ -1892,6 +2025,10 @@ func (s *IAMServer) GetActiveImpersonations(ctx context.Context, req *iampb.GetA
 		return nil, err
 	}
 	sessions, err := s.iamService.GetActiveImpersonations(ctx, adminUserID)
+	if err != nil {
+		return nil, convertIAMError(err)
+	}
+	sessions, err = iam.FilterImpersonationSessions(ctx, "grpc.IAM.GetActiveImpersonations", sessions)
 	if err != nil {
 		return nil, convertIAMError(err)
 	}
@@ -2099,7 +2236,13 @@ func (s *IAMServer) RequestExport(ctx context.Context, req *iampb.RequestExportR
 	if err != nil {
 		return nil, err
 	}
-	requestedBy, err := parseUserID("requested_by", req.RequestedBy)
+	// requested_by must still be a user id, but it never names the
+	// requester: that is the authenticated caller, recorded as the actor of
+	// the export's audit events.
+	if _, err := parseUserID("requested_by", req.RequestedBy); err != nil {
+		return nil, err
+	}
+	requestedBy, err := s.callerAccountID(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -2320,7 +2463,7 @@ func convertIAMError(err error) error {
 		return status.Error(codes.Internal, errMsgServerFailure)
 	}
 	message := dErr.Error()
-	if !requestErrorCodes[dErr.Code] {
+	if !echoesErrorText(dErr.Code) {
 		message = errMsgServerFailure
 	}
 

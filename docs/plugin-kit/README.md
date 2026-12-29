@@ -1,18 +1,26 @@
 # Plugin kit
 
-> **Status: NORMATIVE** · Scope: go-quicbaas · Last verified: 2026-12-10
+> **Status: NORMATIVE** · Scope: go-quicbaas · Last verified: 2026-12-19
 > Conflicts with this document are defects. Fix them here first.
 
 ## Scope
 
-`sdk/go/plugin` is what a plugin author imports: manifest types and validation, a host client configured from the unit's host socket and identity files, a server helper that verifies the call context, a reconciler helper and the remote-handler worker, with a test harness that runs a plugin against an in-process host.
+`sdk/go/plugin` is what a plugin author imports. The contract (the manifest schema, `plugin.v1`, the plugin and host types, the test host) is go-qrdb's and is re-exported here; go-quicbaas adds a host client configured from the plugin channel and the plugin's identity, with a test harness that runs a plugin against the test host. The helpers for kinds, change feeds and the call context arrive with their own rows.
 
 ## Acceptance
 
-`sdk/go/plugin` builds a plugin that passes the conformance suite using only `sdk/go` imports; the harness runs it against an in-process host with no privileges; the reference plugin passes on every merge
+`sdk/go/plugin` re-exports go-qrdb's plugin contract and adds what go-quicbaas serves. It builds a plugin that passes the conformance suite using only `sdk/go` imports, and the same source runs in process or sandboxed; the harness runs it against the test host with no privileges; the reference plugin passes on every merge
 
-An architecture test in the kit's template refuses an import outside `sdk/go`; the contract protos are published as their own versioned artifact, so a plugin in another language needs only gRPC over a Unix socket or TCP with mutual TLS, the identity files, the call-context token and the notify-socket readiness line
+An architecture test in the kit's template refuses an import outside `sdk/go`. The manifest schema and the `plugin.v1` protos are go-qrdb's and are published as their own versioned artifact, so a plugin in another language needs only gRPC on the plugin channel, its identity, the call-context token and the `plugin.v1` handshake, and no SDK of ours; go-qrdb `plugin-contract` proves it with a reference plugin in a language we ship no SDK for. The TypeScript SDK is the second kit
 
-`quicbaas plugin init`, `plugin run` (against an all-in-one node), `plugin package` and `plugin conformance`
+`quicbaas plugin init`, `plugin run` (against the test host), `plugin package` and `plugin conformance`
 
-Depends on `plugin-manifest`, `plugin-host`, `plugin-call-context`, `plugin-kinds` and `plugin-events`
+The helpers for kinds, change feeds and the call context are added to the kit by `plugin-kinds`, `plugin-events` and `plugin-call-context`
+
+## API proto artifact
+
+The release's API proto artifact is `go-quicbaas-protos-<version>.tgz` with its `.sha256`: every `.proto` under `api/proto` and the go-qrdb protos they import (`pkg/api/grpc/proto/qrdbv1/authz.proto`), each at its import path, with `descriptor_set.binpb` (imports and source info included) and `VERSION`. The well-known types are left out because protoc ships them. A plugin in any language compiles its own proto against the unpacked artifact alone (`protoc -I <unpacked>`). `make proto-publish` builds it through `scripts/release/protopack`, which refuses an artifact that is missing a file one of its protos imports, whose descriptor set does not list exactly its protos, or that carries anything else; `go run ./scripts/release/protopack -check <artifact>` checks one alone. `make integration-test-plugin-kit` packs the tree and compiles a fixture plugin proto against the artifact.
+
+Seam (consumer row): go-qrdb `plugin-contract`
+
+Depends on `plugin-manifest` and `plugin-namespace`

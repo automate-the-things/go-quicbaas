@@ -18,6 +18,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -117,12 +118,13 @@ func makePrint(t *testing.T, env []string, variable string, vars ...string) stri
 	return strings.TrimSpace(string(out))
 }
 
-// cleanMakeEnv is the process environment without the names that steer the
-// CPU budget (GOMAXPROCS, TEST_CPU_BUDGET, TEST_P, TEST_CPU_MAX_FILE) or
+// strippedMakeEnv is the process environment without the names that steer
+// the CPU budget (GOMAXPROCS, TEST_CPU_BUDGET, TEST_P, TEST_CPU_MAX_FILE) or
 // that carry a calling make's command-line variables into a nested make
-// (MAKEFLAGS, MFLAGS, MAKELEVEL), plus GOPROXY=off and extra.
-func cleanMakeEnv(extra ...string) []string {
-	strip := []string{"GOMAXPROCS=", "TEST_CPU_BUDGET=", "TEST_P=", "TEST_CPU_MAX_FILE=", "MAKEFLAGS=", "MFLAGS=", "MAKELEVEL="}
+// (MAKEFLAGS, MFLAGS, GNUMAKEFLAGS, MAKELEVEL), plus extra. It keeps the
+// caller's module proxy: use it for a make or command that runs go list.
+func strippedMakeEnv(extra ...string) []string {
+	strip := []string{"GOMAXPROCS=", "TEST_CPU_BUDGET=", "TEST_P=", "TEST_CPU_MAX_FILE=", "MAKEFLAGS=", "MFLAGS=", "GNUMAKEFLAGS=", "MAKELEVEL="}
 	var cmdEnv []string
 	for _, kv := range os.Environ() {
 		keep := true
@@ -136,8 +138,50 @@ func cleanMakeEnv(extra ...string) []string {
 			cmdEnv = append(cmdEnv, kv)
 		}
 	}
-	cmdEnv = append(cmdEnv, "GOPROXY=off")
 	return append(cmdEnv, extra...)
+}
+
+// cleanMakeEnv is strippedMakeEnv plus GOPROXY=off and extra: use it for a
+// make that only parses the Makefile or prints a value, never for one that
+// runs go list.
+func cleanMakeEnv(extra ...string) []string {
+	return strippedMakeEnv(append([]string{"GOPROXY=off"}, extra...)...)
+}
+
+// TestStrippedMakeEnvKeepsTheModuleProxy checks that strippedMakeEnv keeps the
+// caller's GOPROXY and drops a calling make's variables, and that
+// cleanMakeEnv still turns the proxy off.
+func TestStrippedMakeEnvKeepsTheModuleProxy(t *testing.T) {
+	const proxy = "GOPROXY=https://proxy.example.invalid"
+	t.Setenv("GOPROXY", "https://proxy.example.invalid")
+	t.Setenv("MAKEFLAGS", " -- SHARD=1 SHARDS=2")
+	t.Setenv("MAKELEVEL", "1")
+	env := strippedMakeEnv("GOWORK=off")
+	if !slices.Contains(env, proxy) {
+		t.Errorf("strippedMakeEnv lacks %s", proxy)
+	}
+	if slices.Contains(env, "GOPROXY=off") {
+		t.Error("strippedMakeEnv contains GOPROXY=off")
+	}
+	for _, kv := range env {
+		for _, prefix := range []string{"MAKEFLAGS=", "MFLAGS=", "GNUMAKEFLAGS=", "MAKELEVEL="} {
+			if strings.HasPrefix(kv, prefix) {
+				t.Errorf("strippedMakeEnv keeps %s", kv)
+			}
+		}
+	}
+	if len(env) == 0 || env[len(env)-1] != "GOWORK=off" {
+		t.Error("strippedMakeEnv does not end with GOWORK=off")
+	}
+	last := ""
+	for _, kv := range cleanMakeEnv() {
+		if strings.HasPrefix(kv, "GOPROXY=") {
+			last = kv
+		}
+	}
+	if last != "GOPROXY=off" {
+		t.Errorf("cleanMakeEnv's last GOPROXY entry is %q, want GOPROXY=off", last)
+	}
 }
 
 // TestCPUBudgetDerivation pins how the Makefile derives the test CPU budget:
