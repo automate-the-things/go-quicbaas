@@ -16,6 +16,7 @@ import (
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/server"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 	"github.com/jeremyhahn/go-quicbaas/pkg/testutil"
 	quicbaassdk "github.com/jeremyhahn/go-quicbaas/sdk/go"
 	sdktransport "github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
@@ -51,6 +52,10 @@ func TestEmbeddedSDKVector_TenantIsolation(t *testing.T) {
 	get := &qrdbtransport.GetVectorRequest{Namespace: ns, ID: 1, IncludeVector: true}
 	search := &qrdbtransport.SearchSimilarRequest{Namespace: ns, QueryVector: []float32{1, 0, 0}, K: 5}
 
+	// A call with no tenant is refused, never served as the system scope.
+	_, err = vc.ListNamespaces(context.Background(), &qrdbtransport.ListNamespacesRequest{})
+	require.Error(t, err, "a call with no tenant reaches the system scope")
+
 	acme := sdktransport.ContextWithTenant(context.Background(), "acme")
 	create(acme)
 	_, err = vc.UpsertVector(acme, &qrdbtransport.UpsertVectorRequest{Namespace: ns, ID: 1, Vector: []float32{1, 0, 0}})
@@ -58,7 +63,7 @@ func TestEmbeddedSDKVector_TenantIsolation(t *testing.T) {
 
 	for name, ctx := range map[string]context.Context{
 		"globex": sdktransport.ContextWithTenant(context.Background(), "globex"),
-		"system": context.Background(),
+		"system": tenantctx.WithSystem(context.Background()),
 	} {
 		// Without a namespace of that name, acme's does not exist here.
 		_, err := vc.GetVector(ctx, get)
