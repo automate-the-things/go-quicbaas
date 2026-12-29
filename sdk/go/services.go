@@ -822,8 +822,15 @@ func (c *client) qrdbTimeSeries() (QRDBTimeSeriesClient, error) {
 // authenticates the vector verbs as qrdbTimeSeries does the time-series ones:
 // REST, QUIC and MCP through the SDK's own transport, gRPC and Unix through
 // the go-qrdb sub-client with the WithAuthToken bearer on every RPC, and
-// WithEmbeddedQRDB in-process. Any other selection is refused with
+// WithEmbeddedQRDB in-process. Any other selection, and a transport installed
+// by NewClientWithTransport that is not REST, QUIC or MCP, is refused with
 // InvalidInput rather than dialed through an unauthenticated go-qrdb client.
+//
+// An embedded call acts for the tenant its context binds (its go-qrdb
+// tenant, its QuicBaaS SDK tenant from transport.ContextWithTenant, or its
+// authenticated identity's tenant), else WithTenant's; bindings that
+// disagree, or an identity without a tenant, are refused as forbidden, and a
+// call with no tenant is refused as invalid input before it reaches go-qrdb.
 func (c *client) qrdbVector() (QRDBVectorClient, error) {
 	if c.qrdb.closed.Load() {
 		return nil, errQRDBClientClosed()
@@ -838,6 +845,14 @@ func (c *client) qrdbVector() (QRDBVectorClient, error) {
 		case *quic.Transport:
 			return t.Transport.QRDBVector(), nil
 		}
+		// A transport injected by NewClientWithTransport carries no address,
+		// so a go-qrdb sub-client dialled on its behalf would bypass the
+		// supplied connection and its credentials: refuse it before any
+		// sub-client is built.
+		if c.transport != nil && c.address == "" {
+			return nil, sdkerrors.NewInvalidInput("Search().QRDBVector",
+				"the transport installed by NewClientWithTransport has no vector adapter; use REST, QUIC or MCP, or NewClient for gRPC and Unix")
+		}
 		if c.opts == nil || (c.opts.transportType != TransportGRPC &&
 			c.opts.transportType != TransportUnix &&
 			c.opts.transportType != TransportEmbedded) {
@@ -850,9 +865,12 @@ func (c *client) qrdbVector() (QRDBVectorClient, error) {
 		return nil, err
 	}
 	vc := qrdbClient.Vector()
-	if !embedded && c.opts.authToken != "" &&
+	if embedded {
+		return newQRDBVectorEmbedded(vc, c.opts.tenantID), nil
+	}
+	if c.opts.authToken != "" &&
 		(c.opts.transportType == TransportGRPC || c.opts.transportType == TransportUnix) {
-		return &qrdbVectorBearer{next: vc, token: c.opts.authToken}, nil
+		return newQRDBVectorBearer(vc, c.opts.authToken), nil
 	}
 	return vc, nil
 }
