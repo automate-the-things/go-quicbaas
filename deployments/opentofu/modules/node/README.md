@@ -60,3 +60,58 @@ The configuration does not name it: this release of the daemon does not apply a 
 ## Tests
 
 `tofu init && tofu test` in this directory checks the render. `make integration-test-node-package` runs that and starts the released image from the module's outputs.
+
+## Cluster
+
+Without `node_id` the node is standalone and the file has no `raft` block. With it, the module renders `server.mode: cluster` and the `raft` block from these inputs:
+
+| Name | Default | Renders | Meaning |
+|---|---|---|---|
+| `node_id` | none | `raft.node_id` | This node's number, a key of `members` |
+| `deployment_id` | none | `raft.deployment_id` | One number for every node of the cluster; set with `node_id` |
+| `members` | `{}` | `raft.join_addresses`, and this node's entry as `raft.raft_address` | Raft address (`host:port`) of every member by node number |
+| `join` | `false` | `raft.join` | The node joins a running cluster instead of forming it with the other members |
+| `member_identities` | `{}` | `raft.member_identities` | Identity of every member by node number, `spki:<sha256-hex>` of its Raft certificate's public key (`qrdbd node-identity --cert` prints it) |
+| `raft_tls_certificate_path` | none | `raft.tls_cert_file` | Path on the node of its Raft certificate |
+| `raft_tls_private_key_path` | none | `raft.tls_key_file` | Path on the node of that certificate's private key |
+| `raft_tls_ca_path` | none | `raft.tls_ca_file` | Path on the node of the CA of the members' Raft certificates |
+
+Every node of a cluster gets the same `members` and `member_identities`: the module decides nothing about who founds the cluster.
+A plan refuses a `node_id` that is not a key of `members`, members without an identity each when there is more than one, and a Raft certificate, key and CA that are not set together.
+The Raft private key is a path only. The module takes no key contents, so the key is never an input, an output or a part of the state; the host places it.
+The output `raft_ports` names the Raft listener (UDP) the other members must reach.
+
+Three nodes:
+
+```hcl
+locals {
+  members = {
+    "1" = "node-1.example.org:63001"
+    "2" = "node-2.example.org:63001"
+    "3" = "node-3.example.org:63001"
+  }
+  member_identities = {
+    "1" = "spki:<sha256-hex of node 1>"
+    "2" = "spki:<sha256-hex of node 2>"
+    "3" = "spki:<sha256-hex of node 3>"
+  }
+}
+
+module "node" {
+  source   = "./deployments/opentofu/modules/node"
+  for_each = local.members
+
+  image        = "registry.example/quicbaasd:v1.2.3"
+  trust_domain = "example.org"
+
+  node_id                   = tonumber(each.key)
+  deployment_id             = 42
+  members                   = local.members
+  member_identities         = local.member_identities
+  raft_tls_certificate_path = "/etc/quicbaas/raft/node.crt"
+  raft_tls_private_key_path = "/etc/quicbaas/raft/node.key"
+  raft_tls_ca_path          = "/etc/quicbaas/raft/ca.crt"
+}
+```
+
+Each member starts sealed unless it has a TPM, and is unsealed over the API. A complete root for the docker provider is `test/integration/node-package/testdata/cluster/main.tf`.
