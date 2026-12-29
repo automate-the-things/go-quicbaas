@@ -133,9 +133,10 @@ pages.
 
 ## Work for a sealed tenant
 
-A tenant whose key its owner holds is sealed on every node while the owner is
-away, and nothing on the system side opens it. This section is the one rule for
-what QuicBaaS does for tenants outside a tenant's own request: scheduled jobs,
+A tenant whose key its owner holds serves like any other once it has been
+opened, also while the owner is away. After a restart of its nodes, or after a
+seal, it is sealed and stays sealed until a holder opens it, and nothing on the
+system side can. This section is the one rule for what QuicBaaS does for tenants outside a tenant's own request: scheduled jobs,
 controllers, recovery, upgrades and deletions. The plan of each feature states
 its own part and refers here.
 
@@ -147,7 +148,7 @@ other tenants keep serving. The seal stops no workload:
 |---|---|
 | A unit that runs | It goes on as it was admitted, with the secrets and credentials it was given. QuicBaaS does not stop it, restart it or mark it failed because of the seal. Its calls that need the tenant's store are refused as `sealed` |
 | A credential the unit holds | It is valid until its own end. One whose renewal needs the tenant's store is renewed when the tenant opens |
-| A start, a move or an upgrade that needs a secret, a key or a grant of the tenant | It waits |
+| A start, a move or an upgrade that needs a secret, a key or a grant of the tenant, the start after a restart of the unit's node among them | It waits |
 | A scheduled act in the tenant | It waits, and runs once when the tenant opens, however many times it was due |
 
 - **Sealed is a state of its own.** Work that meets a sealed tenant is recorded
