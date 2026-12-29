@@ -152,7 +152,10 @@ launcher refuses more than one container when the engine has no sandbox. It
 refuses a `secret` volume and an environment variable that references a secret.
 It refuses a reference to a parameter (as a variable or a volume) when the node
 does not measure its launches, and in a unit of more than one container. It
-refuses a probe and a restart policy. It attaches a service's volumes through the provider in
+runs the readiness and startup probes of each instance, and refuses an
+`httpGet` or `tcpSocket` probe that does not name the service's first port or
+whose network policy is `egress-none`. It refuses a liveness probe and a restart
+policy. It attaches a service's volumes through the provider in
 `ServicePlaneRuntime.Volumes`: see
 [Service volumes](../orchestration/volumes.md#service-volumes).
 
