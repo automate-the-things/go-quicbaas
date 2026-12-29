@@ -10,7 +10,6 @@ Layer 4 of the stack, one product in layers: the application-layer framework and
 - [Transport parity](../../milestone/7) — target: every service from one proto and one implementation on all six transports — due 2027-03-17
 
 ## Complete
-- **cache** — L1 in-memory cache with optional L2 Redis — release 1.0.0 — done
 - **credentials** — versioned named-credential rotation — release 0.8.0-alpha — done
 - **embeddings** — re-export of go-qrdb's embedding service (`EmbeddingClient`) through `sdk/go` — [#2506](../../pulls/2506) — done
 - **messaging** — channel pub/sub, delta publishing and deduplication — release 1.0.0 — done
@@ -28,23 +27,28 @@ Layer 4 of the stack, one product in layers: the application-layer framework and
 - **sdk-tenant-context** — `sdk/go` alone sets the tenant that the IAM and policy layers read — [#2987](../../issues/2987) — done
 - **federation-provider-name-release** — deleting a federation provider always frees its name — [#3161](../../issues/3161) — done
 - **secrets-at-rest-barrier** — a node with no at-rest barrier refuses to write, rotate or read a secret — [#2751](../../issues/2751) — done
+- **accounts** — pooled provider accounts, the spend cap checked per turn, cost enforcement and job admission — [#1678](../../issues/1678) — done
+- **kubernetes-build-tag** — the Kubernetes surface behind the shared `kubernetes` build tag, off by default — [#3545](../../issues/3545) — done
+- **mcp-kv-expected-version** — compare-and-set put and conditional delete on the MCP key-value tools — [#2715](../../issues/2715) — done
+- **sdlc-merge-queue-runs** — the SDLC engine never cancels a merge queue run — [#2982](../../issues/2982) — done
+- **scheduler-kms-tenant-guards** — a tenant can neither move the run time of its own KMS grace job nor trigger it early — [#3061](../../issues/3061) — done
+- **removed-config-env-refusal** — a removed configuration key is refused at load, from a file and from an environment variable — [#3158](../../issues/3158) — done
+- **scheduler-execution-result** — a job execution's text message and its output bytes are two separately named fields — [#3163](../../issues/3163) — done
+- **mcp-unauthorized-code** — an MCP request refused with HTTP 401 returns an `sdk/go` error for which `IsUnauthorized` is true — [#3423](../../issues/3423) — done
 
 ## Now
 - **iam** — account administration over go-qrdb's users, roles, tenants and auth factors on six transports and the CLI: suspension and separation of duties from go-qrdb, role administration through go-qrdb's role service, own user, role and policy storage removed as each replacement is pinned, the second factor re-exported from go-xkms, the GDPR records and login routing behind go-qrdb — DC: [#1657](../../issues/1657) — blocked: #3027 (pins), row `authorization` (role and user storage), go-qrdb #2761 `abac-policy-paging-quota` (policy storage), go-xkms #3543 `second-factor` (TOTP)
 - **scheduler** — guarded (CAS) writes for abandoned-run recovery and triage release — [#1676](../../issues/1676) — open
 - **orchestration** — RPCs always authenticated and gated by the role matrix; the session log neither overwrites events nor strands a conclusion; a pending task is claimed once across nodes — [#1677](../../issues/1677), [docs/plans/1677.md](docs/plans/1677.md) — open
-- **accounts** — the spend cap is checked per turn — [#1678](../../issues/1678) — open
 - **agent-fleet** — agent images published to the registry — [#1680](../../issues/1680) — open
 - **sdlc** — webhook reviews, one-verb onboarding, adoption mode, the e2e gate and transport parity — [#1688](../../issues/1688) — open
 - **mcp-server** — the public MCP tool set matches its specification and is guarded — [#1692](../../issues/1692) — open
 - **software-factory** — triage, workers, review and merge run on QuicBaaS; company agents as standing MCP principals; MCP signing replaces the signing socket — [#1694](../../issues/1694); parity: [#2358](../../issues/2358), [#2359](../../issues/2359), [#2360](../../issues/2360), [#2361](../../issues/2361), [#2362](../../issues/2362), [#2363](../../issues/2363), [#2364](../../issues/2364), [#2365](../../issues/2365), [#2366](../../issues/2366), [#2367](../../issues/2367), [#2368](../../issues/2368); exit gate: [#2369](../../issues/2369) — open
 - **software-factory** — the deterministic steps run in one timed pass of the daemon — [#4381](../../issues/4381) — blocked: waits on the plan page of [#4257](../../pulls/4257)
 - **acme** — re-export the go-xkms ACME service; the own `/api/v1/acme/*` verbs are removed — DC: [#1662](../../issues/1662) — blocked: waits on the pin move ([#3027](../../pulls/3027))
-- **audit-logging** — the audit signing key is held in protected memory — DC: [#23](../../issues/23) — blocked: see issue
+- **audit-logging** — the own audit model and store go once go-qrdb holds everything they do; the SDK and the CLI carry every field and filter of an audit event — DC: [#1659](../../issues/1659) — open
 - **authorization** — REST permissions derive from the operation; every local role, permission and check is replaced by go-qrdb's — DC: [#1658](../../issues/1658) — open
-- **builtin-roles-reexport** — go-qrdb's `BuiltInRoles` re-exported by alias in `sdk/go`, for go-trusted-platform — DC: [#2611](../../issues/2611) — open
 - **certificate-authority** — re-export the go-xkms CA, with device identity issued by it; the CA is built by the go-xkms host entry point and kept in the database; the own certificate service is removed — DC: [#1661](../../issues/1661) — open
-- **ca-sign-csr-permission** — CSR signing through the CA authorized by the `ca:sign-csr` permission, tenant-scoped, on all six transports, for go-trusted-platform — DC: [#2611](../../issues/2611) — open
 - **composition** — the node starts through the go-xkms host entry point, with no node, seal, sealed window, cluster transport, CA or first boot built here; the module route-collision guard does not depend on registration order — DC: [#1648](../../issues/1648) — blocked: waits on go-xkms `host-node`
 - **oauth2-oidc** — `acr` / `amr` emitted as documented; an xkms-issued FIDO2 login token verifies against the published JWKS — DC: [#1665](../../issues/1665) — open
 - **object-storage** — object storage and dynamic secrets are tenant-isolated as the compliance model claims — DC: [#1673](../../issues/1673) — open
@@ -52,12 +56,12 @@ Layer 4 of the stack, one product in layers: the application-layer framework and
 - **security-hardening** — the scoped FIPS gate runs on push — DC: [#1660](../../issues/1660) — open
 - **release-readiness** — no private host, path or lab value in the published tree; docs meet the handbook rules; CI mounts no host Docker socket — DC: [#1697](../../issues/1697) — open
 - **maintenance** — the standing maintenance row: dependency updates and CI configuration, never gating a release date — [#2713](../../issues/2713) — open
-- **mcp-kv-expected-version** — compare-and-set put and conditional delete on the MCP key-value tools — [#2715](../../issues/2715)
 
 ## Next
 - **attestation** — go-xkms's Verifier re-exported on every transport; the own verifier, endorsement store and reference-values store are removed — DC: [#1663](../../issues/1663) — blocked: waits on the pin move ([#3027](../../pulls/3027))
 - **backup-restore** — go-qrdb's backup service re-exported; the own backup manager, its targets and the MinIO name are removed — [#1668](../../issues/1668), [#4184](../../issues/4184) — blocked: the manager's removal waits on go-qrdb#3120
-- **barrier** — passphrases, shares, recovery keys and PINs off argv and out of plain strings — DC: [#1650](../../issues/1650) — open
+- **barrier** — passphrases, shares, recovery keys and PINs off argv and out of plain strings; the share holders' commands — DC: [#1650](../../issues/1650), [#4654](../../issues/4654), [docs/plans/4654.md](docs/plans/4654.md) — open
+- **cache** — the L2 Redis cache reaches a running node — DC: [#4180](../../issues/4180) — open
 - **cluster** — no hardcoded bind, advertise or upstream addresses — DC: [#1649](../../issues/1649) — open
 - **cluster**, cluster start with one founder — the first node founds alone, the others join and are added by go-qrdb's RaftOperator; compose, Kubernetes, the samples and the dev cluster start this way; the own failover manager, partition detector, node table and replace verb go — DC: [#4325](../../issues/4325), [docs/plans/4325.md](docs/plans/4325.md) — blocked: slice `own-membership-goes` waits on nothing; the rest waits on go-qrdb `raft-operator`, go-xkms `clustering` (go-xkms#4117) and `composition`
 - **codec** — the unused own codec package is removed — [#1647](../../issues/1647) — open
@@ -76,11 +80,11 @@ Layer 4 of the stack, one product in layers: the application-layer framework and
 - **object-storage** — objects, buckets and multipart served through go-qrdb `tenant-object-storage` over go-objstore `object-catalog`; `pkg/catalog` removed; the Object storage navigation item after Dev complete — DC: [#1673](../../issues/1673) — blocked: go-qrdb `tenant-object-storage` (go-qrdb#2745) and go-objstore `object-catalog` (go-objstore#342) in the pinned tags
 - **object-storage** — create-only writes, versioning and a retention floor per bucket for tenants, through go-qrdb `tenant-object-storage` — DC: [#4093](../../issues/4093) — blocked: go-qrdb `tenant-object-storage`, go-objstore `object-versioning`
 - **object-storage** — go-objstore's replication policies on every transport, in the CLI and in `sdk/go` — DC: [#4371](../../issues/4371) — open
-- **projects** — the project record serves the Software Factory on QuicBaaS — [milestone 2](../../milestone/2) — done
-- **rag** — re-export go-qrdb's RAG service; the own pipeline is removed — [#1321](../../pulls/1321) — blocked: held for approval
+- **projects** — the project record serves the Software Factory on QuicBaaS — [#1679](../../issues/1679), [#4212](../../issues/4212) — open
+- **rag** — re-export go-qrdb's RAG service; document ingest and delete on a clustered node; the own pipeline is removed on approval — [#3447](../../issues/3447), [#3622](../../issues/3622) — open
 - **ssh** — re-export the go-xkms SSH service; the own facade and key store are removed — [#1674](../../issues/1674) — blocked: see issue
-- **timeseries** — re-export go-qrdb's time-series service; the own service is removed — [#1321](../../pulls/1321) — blocked: held for approval
-- **vector** — re-export go-qrdb's vector service; the own service and local index are removed — [#1321](../../pulls/1321) — blocked: held for approval
+- **timeseries** — re-export go-qrdb's time-series service; write, query and retention — [#4194](../../issues/4194) — open
+- **vector** — re-export go-qrdb's vector service; the own service and local index are removed on approval — [#1670](../../issues/1670), [#2996](../../issues/2996) — open
 - **iac-contract-extended** — the infrastructure-as-code contract for keys, CA definitions, object-storage backends, quotas, parameters and secret references — DC: [#3549](../../issues/3549), [docs/plans/3549.md](docs/plans/3549.md) — open
 - **tls13-only** — TLS 1.3 only, from go-qrdb's constructor; the `min_version` field of the certificate API and the registry setting removed — DC: [#3912](../../issues/3912), [docs/plans/3912.md](docs/plans/3912.md) — blocked: waits on go-qrdb `tls13-only`
 - **plugin-namespace** — the plugin namespaces reserved on every surface and guarded in both directions — DC: [#3555](../../issues/3555), [docs/plugin-namespace/](docs/plugin-namespace/) — open
@@ -116,6 +120,11 @@ Layer 4 of the stack, one product in layers: the application-layer framework and
 - **backup-store-format** — the backup store is go-qrdb's object-storage engine in layout version 2; a store without its format marker is refused — DC: [docs/SPEC.md](docs/SPEC.md) — blocked: waits on the pin move ([#3027](../../pulls/3027))
 - **engine-profiles** — the engine carries profiles and the SDLC is the first; a server without it serves no SDLC surface — DC: [#2694](../../issues/2694) — open
 - **unit-supervision** — the node agent supervises every unit; each stops, starts and restarts alone, with one runtime contract (notify socket, identity files, host socket) — DC: [#3366](../../issues/3366) — open
+- **tenant-create-retry** — a tenant create that a leader election interrupts is retried with the same tenant ID — DC: [#3010](../../issues/3010) — open
+- **iam-unique-principal** — within a tenant a username and an email each name at most one user — DC: [#3152](../../issues/3152) — open
+- **registry-https-only** — the npm and provenance registry clients accept only an `https` base URL, and the configuration reference says so — DC: [#4616](../../pulls/4616) — in review
+- **credential-redirect-policy** — one shared redirect policy for credential-carrying requests on REST and MCP, with one exported error — DC: [#3153](../../issues/3153), [#4395](../../issues/4395) — open
+- **transaction-single-commit** — compares and writes in one go-qrdb datastore transaction; the reply reports the real versions and revision — [#3755](../../issues/3755) — blocked: see issue
 
 ## Later
 - **hardware-backend-composition** — device backend adapters registered in the composition, the trusted-firmware go-xkms adapter first — DC: [#1660](../../issues/1660) — open
@@ -150,7 +159,6 @@ Layer 4 of the stack, one product in layers: the application-layer framework and
 - **unit-config** — parameters and secrets as environment or files, resolved at launch — DC: [docs/unit-config/](docs/unit-config/) — open
 - **unit-isolation** — an isolation class per unit; the confidential-vm class through a sandbox provider, with the Confidential Containers class names as aliases — DC: [#3540](../../issues/3540) — open
 - **image-encryption** — images encrypted per layer in the ocicrypt format with layer keys in go-xkms, decrypted only inside the node agent — DC: [#3542](../../issues/3542) — blocked: waits on go-xkms `image-key-wrap`
-- **kubernetes-build-tag** — the Kubernetes surface behind the shared `kubernetes` build tag, off by default — DC: [docs/kubernetes-build-tag/](docs/kubernetes-build-tag/) — open
 - **kubernetes-cri** — the CRI runtime and image services, stats and the streaming server over the node agent's runtime; `critest` passes — DC: [#3543](../../issues/3543) — open
 - **single-descriptor-services** — every service this project owns is served from its descriptor through the go-qrdb module seam, with no per-transport handler, route table, tool table or permission table here — DC: [#3802](../../issues/3802) — blocked: waits on go-qrdb `module-single-descriptor`, `module-shared-request-policy` and `module-transport-coverage-assert`, and on row `composition`
 - **single-descriptor-clients** — the SDK and the CLI call every service through its generated client over go-qrdb's connections, with no per-transport client here — DC: [#3803](../../issues/3803) — blocked: waits on go-qrdb `module-client-connections` and `module-embedded-derivation`, and on row `composition`
@@ -213,6 +221,20 @@ Layer 4 of the stack, one product in layers: the application-layer framework and
 - **pre-handshake-rate-limit** — new QUIC connections limited per source and prefix before the handshake, on go-qrdb's limiter — DC: [#3455](../../issues/3455) — blocked: waits on an admission check in go-qrdb's and go-quicraft's QUIC listeners
 - **reproducible-builds** — two builds of one commit are byte-identical; CI builds twice and compares — DC: [#3809](../../issues/3809) — open
 - **websocket** — folded into `extract-websocket` ([#3818](../../issues/3818)): the server is the plugin `quicbaas.websocket`, served through the host's listener — [docs/plans/3818.md](docs/plans/3818.md) — open
+- **builtin-roles-reexport** — go-qrdb's `BuiltInRoles` re-exported by alias in `sdk/go`, for go-trusted-platform — DC: [#4614](../../issues/4614) — open
+- **ca-sign-csr-permission** — CSR signing through the CA authorized by the `ca:sign-csr` permission, tenant-scoped, on all six transports, for go-trusted-platform — DC: [#4615](../../issues/4615) — open
+- **typescript-ceremony-admin-credential** — the TypeScript SDK's `CeremonyInitializeResponse` carries the optional administrator credential fields — DC: [#1844](../../issues/1844) — blocked: waits on the pin move ([#3027](../../pulls/3027))
+- **iam-admin-tenant-target** — a system-tenant administrator names another tenant on the IAM administration operations, under one rule on every transport — DC: [#1658](../../issues/1658) — blocked: waits on a decision of the project owner
+- **fips-ecdh-es-key-wrap** — ECDH-ES key wrapping and unwrapping complete their round trip in a FIPS 140-only process — DC: [#4650](../../issues/4650) — blocked: waits on the pin move ([#3027](../../pulls/3027))
+- **bootstrap-admin-email** — the first-boot admin's email is set by the config key `iam.bootstrap_admin_email` — DC: [#2992](../../issues/2992) — open
+- **catalog-versioned-update** — an update of an object-storage catalog entry compares and writes in one go-qrdb transaction — DC: [#1673](../../issues/1673) — open
+- **login-store-unavailable** — a certificate login answers 503, never 401, when the user store is unavailable — DC: [#1688](../../issues/1688) — open
+- **device-identity-evidence** — an EK certificate only for an authorized EK, and an AK certificate only after verified TPM residency — DC: [#1661](../../issues/1661) — blocked: waits on the go-xkms release that carries the trust-anchor configuration
+- **backup-store-credentials** — a backup configuration gives object-store credentials only as paths to owner-only files — [#3428](../../issues/3428) — blocked: waits on the pin move ([#3027](../../pulls/3027))
+- **first-boot-role-seeding** — a fresh install on an embedded node ends with an administrator, its roles made from the signed seed — [#3431](../../issues/3431) — blocked: see issue
+- **unit-tests-flake** — the unit test job never fails on main and passes on a re-run — DC: [#3318](../../issues/3318) — blocked: waits on a decision of the project owner
+- **factory-draft-rows** — a draft change proposes SPEC row text for the owner's review — DC: [#3170](../../issues/3170) — blocked: see issue
+- **p2p-control-plane-design** — a design page states go-quicbaas's part of pass 1 of the P2P control plane — DC: [#2946](../../issues/2946) — blocked: waits on go-qrdb's network-model design page
 
 ## Future
 - **tenant-agent** — a Tenant Agent: a tenant-level agent that works as the coordinator for its tenant; configuring a tenant creates its default Tenant Agent on its provider's default account — [milestone 2](../../milestone/2) — open
