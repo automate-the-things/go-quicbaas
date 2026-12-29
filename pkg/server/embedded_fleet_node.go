@@ -47,6 +47,7 @@ import (
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
 	"github.com/jeremyhahn/go-quicbaas/pkg/container"
+	"github.com/jeremyhahn/go-quicbaas/pkg/container/reap"
 	"github.com/jeremyhahn/go-quicbaas/pkg/fleet"
 	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
@@ -380,7 +381,7 @@ func (s *Server) startEmbeddedFleetNode() error {
 	if len(sweep.Removed) > 0 {
 		log.Infof("Embedded agent: swept %d orphaned worker container(s) left by a previous run", len(sweep.Removed))
 	}
-	reaper, reapErr := runtime.ContainerReaper(container.DefaultContainerReapGrace)
+	reaper, reapErr := runtime.ContainerReaper(reap.DefaultContainerReapGrace)
 	if reapErr != nil {
 		return &ServerCauseError{Message: "embedded agent: container reaper", Cause: reapErr}
 	}
@@ -419,7 +420,7 @@ func (s *Server) startEmbeddedFleetNode() error {
 	// came loose from its session while the daemon kept running.
 	if reaper != nil {
 		go func() {
-			ticker := time.NewTicker(container.DefaultContainerReapInterval)
+			ticker := time.NewTicker(reap.DefaultContainerReapInterval)
 			defer ticker.Stop()
 			reaper.Run(bgCtx, ticker.C, func(sweep container.ContainerSweep, err error) {
 				if err != nil && bgCtx.Err() == nil {

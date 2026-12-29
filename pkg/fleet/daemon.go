@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/container"
+	"github.com/jeremyhahn/go-quicbaas/pkg/container/reap"
 	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
@@ -279,7 +280,7 @@ func (d *Daemon) Start(ctx context.Context) error {
 		// AND THE RUNNING REAPER, started once the daemon is running: the
 		// sweep above covers a daemon that died, the reaper a container that
 		// came loose from its session while the daemon kept running.
-		reaper, reapErr := d.runtime.ContainerReaper(container.DefaultContainerReapGrace)
+		reaper, reapErr := d.runtime.ContainerReaper(reap.DefaultContainerReapGrace)
 		if reapErr != nil {
 			d.state.Store(int32(stateFailed))
 			d.recordRunErr(&OpError{Op: "container reaper", Cause: reapErr})
@@ -344,7 +345,7 @@ func (d *Daemon) Start(ctx context.Context) error {
 }
 
 // containerReapLoop runs the container reaper on its interval until Stop.
-func (d *Daemon) containerReapLoop(reaper *container.ContainerReaper) {
+func (d *Daemon) containerReapLoop(reaper *reap.ContainerReaper) {
 	defer d.wg.Done()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -355,7 +356,7 @@ func (d *Daemon) containerReapLoop(reaper *container.ContainerReaper) {
 		case <-ctx.Done():
 		}
 	}()
-	ticker := time.NewTicker(container.DefaultContainerReapInterval)
+	ticker := time.NewTicker(reap.DefaultContainerReapInterval)
 	defer ticker.Stop()
 	reaper.Run(ctx, ticker.C, func(sweep container.ContainerSweep, err error) {
 		if err != nil && ctx.Err() == nil {

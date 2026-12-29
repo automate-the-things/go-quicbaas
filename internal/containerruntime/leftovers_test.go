@@ -25,6 +25,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/container"
+	"github.com/jeremyhahn/go-quicbaas/pkg/container/reap"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 )
 
@@ -248,7 +249,7 @@ func TestJobRuntime_ServesTheContainerReaper(t *testing.T) {
 	held := runSession(t, after, "agent-a", "s-live")
 
 	var lister container.OwnedContainerLister = after
-	reaper, err := container.NewContainerReaper(container.ContainerReaperConfig{
+	reaper, err := reap.NewContainerReaper(reap.ContainerReaperConfig{
 		Runtime: lister,
 		Owner:   "agent-a",
 		Live:    func(session string) bool { return session == "s-live" },
