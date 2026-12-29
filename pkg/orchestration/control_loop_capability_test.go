@@ -3,8 +3,9 @@ package orchestration
 import (
 	"testing"
 
-	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 )
 
 // capabilityFleet is ordered so that a matcher which ignores, or only
