@@ -1740,7 +1740,7 @@ repository at the launched digest. Without one, or when the image is not
 listed, the launch fails with `ErrReleaseNotListed`. The Verifier's is
 `service.ClusterManifests`: one current manifest per tenant, a DSSE envelope
 (payload type `application/vnd.quicbaas.cluster-manifest.v1+json`, made by
-`service.SignClusterManifest`) stored in the Verifier's go-qrdb store. `Put`
+`service.SignClusterManifest`) stored in the launch store. `Put`
 anchors the signer at the tenant's `manifest-signer` endorsements (CA
 certificates) with the go-xkms attestation verifier and refuses a version
 that does not advance the stored one, so an old manifest cannot be replayed.
@@ -1887,9 +1887,9 @@ Two seams exist for it to fill:
   deployments that do not need a fleet. `quicbaas.WithMeasuredLaunch` fills
   it with the measured-launch runtime instead (`service.NewMeasuredLaunchRuntime`):
   the host supplies its `HostTPM` and runtime, and the Verifier's appraiser,
-  image verifier, provenance verifier and signed cluster manifest run over the
-  server's go-qrdb attestation store, default deny. The two options are
-  exclusive. The response carries the quoted PCR bank and the node measurement
+  image verifier and provenance verifier run over the server's go-qrdb
+  attestation store, the measurement log and the signed cluster manifest over
+  the launch store, default deny. The two options are exclusive. The response carries the quoted PCR bank and the node measurement
   log. Implementations **must** fail closed: a host that cannot prove its state
   returns an error, never an unattested success.
 
