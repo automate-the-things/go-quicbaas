@@ -406,10 +406,13 @@ func (m *AppManager) UpdateAppInTenant(ctx context.Context, tenantID, clientID s
 		// Get the current application. A try that lost its write to another
 		// writer reads again and applies the requested fields to that record,
 		// so a change committed meanwhile (a certificate rotation) is kept.
-		app, err := m.resolveApp(ctx, tenantID, clientID)
+		stored, err := m.resolveApp(ctx, tenantID, clientID)
 		if err != nil {
 			return nil, err
 		}
+		// Fields are applied to a copy, so a store that hands out its own
+		// record is not changed before the guarded write decides.
+		app := cloneApplication(stored)
 
 		// The grantor gate runs before any field is applied: a submitted
 		// scope the caller cannot grant refuses the whole update.
@@ -448,6 +451,16 @@ func (m *AppManager) UpdateAppInTenant(ctx context.Context, tenantID, clientID s
 		return redactAppSecrets(app), nil
 	}
 	return nil, &AppUpdateConflictError{ClientID: clientID, Tries: appUpdateTries}
+}
+
+// cloneApplication returns a copy of app that shares no slice with it.
+func cloneApplication(app *Application) *Application {
+	c := *app
+	c.RedirectURIs = slices.Clone(app.RedirectURIs)
+	c.Scopes = slices.Clone(app.Scopes)
+	c.GrantTypes = slices.Clone(app.GrantTypes)
+	c.ResponseTypes = slices.Clone(app.ResponseTypes)
+	return &c
 }
 
 // appUpdateTries bounds the tries of an application update that loses its

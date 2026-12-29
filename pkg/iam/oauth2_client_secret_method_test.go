@@ -21,7 +21,7 @@ import (
 func secretMethodStores() map[string]func() AppStorage {
 	return map[string]func() AppStorage{
 		"memory":  func() AppStorage { return NewMemoryStorage() },
-		"backend": func() AppStorage { return NewBackendStorage(newMockKVStore()) },
+		"backend": func() AppStorage { return NewBackendStorage(newMockKVStore91()) },
 	}
 }
 
