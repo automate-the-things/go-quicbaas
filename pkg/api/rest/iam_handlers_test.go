@@ -66,6 +66,18 @@ type testTenantManager struct {
 	onFinish func(id string)
 }
 
+// ClaimTenantOwner takes the first-owner claim through the memory storage,
+// as DefaultTenantManager takes it through its storage.
+func (m *testTenantManager) ClaimTenantOwner(ctx context.Context, tenantID, holder string, ttl time.Duration) (*iam.TenantOwnerClaim, error) {
+	return m.storage.ClaimTenantOwner(ctx, tenantID, holder, ttl)
+}
+
+// ResumeTenantOwnerClaim resumes the first-owner claim through the memory
+// storage, as DefaultTenantManager resumes it through its storage.
+func (m *testTenantManager) ResumeTenantOwnerClaim(ctx context.Context, tenantID, holder string) (*iam.TenantOwnerClaim, error) {
+	return m.storage.ResumeTenantOwnerClaim(ctx, tenantID, holder)
+}
+
 // FinishSelfRegistration and DiscardSelfRegistration run production's fenced
 // swap over the same storage, so the REST finish and cleanup are refused
 // exactly as DefaultTenantManager refuses a holder whose claim was taken over.
