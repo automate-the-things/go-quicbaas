@@ -6,8 +6,8 @@ package orchestration
 import (
 	"testing"
 
-	sandboxpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/sandbox"
 	"github.com/jeremyhahn/go-quicbaas/pkg/container"
+	sandboxpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/sandbox"
 )
 
 // The role a session was spawned for is on its durable record, and survives

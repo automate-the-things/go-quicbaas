@@ -21,11 +21,11 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
-	sandboxpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/sandbox"
-	mountpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/mount"
-	networkpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/network"
 	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
+	mountpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/mount"
+	networkpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/network"
+	sandboxpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/sandbox"
 )
 
 // TestConvertOrchestratorError_PolicyDenials asserts every spawn-policy

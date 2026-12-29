@@ -18,8 +18,8 @@ import (
 	"fmt"
 	"strings"
 
-	networkpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/network"
 	"github.com/jeremyhahn/go-quicbaas/pkg/container"
+	networkpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/network"
 )
 
 // This file is the ORCHESTRATOR-LAYER enforcement point for the sandbox network

@@ -17,8 +17,8 @@ import (
 	"context"
 	"fmt"
 
-	mountpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/mount"
 	"github.com/jeremyhahn/go-quicbaas/pkg/container"
+	mountpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/mount"
 )
 
 // MountDecision is a tenant's signed mount policy's answer for the mounts of

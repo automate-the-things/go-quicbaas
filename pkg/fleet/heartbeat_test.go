@@ -27,8 +27,8 @@ import (
 	"testing"
 	"time"
 
-	sandboxpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/sandbox"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
+	sandboxpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/sandbox"
 )
 
 // staticToken is a TokenSource that returns a canned token and lets tests

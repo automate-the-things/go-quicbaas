@@ -18,11 +18,11 @@ import (
 	"errors"
 	"testing"
 
-	sandboxpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/sandbox"
-	mountpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/mount"
-	networkpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/network"
 	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
+	mountpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/mount"
+	networkpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/network"
+	sandboxpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/sandbox"
 )
 
 // TestPromptSession_ResumeAppliesTenantNetworkPolicy pins that a resumed

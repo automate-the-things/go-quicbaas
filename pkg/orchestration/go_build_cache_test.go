@@ -19,8 +19,8 @@ import (
 	"path/filepath"
 	"testing"
 
-	mountpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/mount"
 	"github.com/jeremyhahn/go-quicbaas/pkg/container"
+	mountpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/mount"
 )
 
 // TestGoBuildCache_ApplyMountsTheTenantsOwnCaches: each tenant gets its own

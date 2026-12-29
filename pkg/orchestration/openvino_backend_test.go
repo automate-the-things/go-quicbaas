@@ -22,8 +22,8 @@ import (
 	"strings"
 	"testing"
 
-	sandboxpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/sandbox"
 	"github.com/jeremyhahn/go-quicbaas/pkg/container"
+	sandboxpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/sandbox"
 )
 
 // ovServer is a stand-in OpenVINO Model Server. It answers a scripted sequence

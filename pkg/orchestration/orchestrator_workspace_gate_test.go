@@ -20,8 +20,8 @@ import (
 	"path/filepath"
 	"testing"
 
-	mountpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/mount"
 	"github.com/jeremyhahn/go-quicbaas/pkg/container"
+	mountpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/mount"
 )
 
 // newWorkspaceGateService builds an agent service with a mock backend, a
