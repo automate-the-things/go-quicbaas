@@ -242,7 +242,7 @@ func (h *IAMHandler) GetRole(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Get role
-	role, err := store.GetRole(ctx, tenantID, roleID)
+	role, err := roleOfTenant(ctx, store, tenantID, roleID)
 	if err != nil {
 		h.server.handleServiceError(w, r, err)
 		return
@@ -323,6 +323,11 @@ func (h *IAMHandler) UpdateRole(w http.ResponseWriter, r *http.Request) {
 		Attributes:  req.Attributes,
 	}
 
+	if _, err := roleOfTenant(ctx, store, tenantID, roleID); err != nil {
+		h.server.handleServiceError(w, r, err)
+		return
+	}
+
 	role, err := store.UpdateRole(ctx, tenantID, roleID, opts)
 	if err != nil {
 		h.server.handleServiceError(w, r, err)
@@ -373,6 +378,11 @@ func (h *IAMHandler) DeleteRole(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if _, err := roleOfTenant(ctx, store, tenantID, roleID); err != nil {
+		h.server.handleServiceError(w, r, err)
+		return
+	}
+
 	// Delete role
 	if err := store.DeleteRole(ctx, tenantID, roleID); err != nil {
 		h.server.handleServiceError(w, r, err)
@@ -380,6 +390,23 @@ func (h *IAMHandler) DeleteRole(w http.ResponseWriter, r *http.Request) {
 	}
 
 	RespondNoContent(w, r)
+}
+
+// roleOfTenant reads the role a role-by-ID route names and answers it only
+// when it belongs to tenantID, the tenant the route was authorized for. Role
+// IDs are globally unique and the role store admits a system-tenant context
+// to every tenant's role, so the URL tenant alone does not confine the
+// lookup. A role of another tenant answers as not found, the same answer as
+// an absent role.
+func roleOfTenant(ctx context.Context, store *iam.IdentityStore, tenantID, roleID string) (*iam.Role, error) {
+	role, err := store.GetRole(ctx, tenantID, roleID)
+	if err != nil {
+		return nil, err
+	}
+	if role == nil || role.TenantID != tenantID {
+		return nil, iam.ErrRoleNotFound
+	}
+	return role, nil
 }
 
 // ReconcileRoles handles POST /api/v1/tenants/{tenant_id}/roles/reconcile -
