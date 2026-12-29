@@ -122,6 +122,41 @@ func TestDynamicClient_KeySetLifecycle(t *testing.T) {
 	assert.Empty(t, apps[0].JWKS)
 }
 
+// TestUpdateDynamicClient_OmittedCertificatesAreReplaced: the RFC 7592 PUT is
+// the client's whole metadata. One that keeps self_signed_tls_client_auth but
+// sends neither jwks nor jwks_uri would leave the method without a
+// certificate, so it is refused, and the registered set is left as it was
+// rather than silently kept authorized by an update that dropped it.
+func TestUpdateDynamicClient_OmittedCertificatesAreReplaced(t *testing.T) {
+	handler, cleanup := setupDCRLifecycleHandler(t)
+	defer cleanup()
+	first := dcrKeySet(t)
+
+	w := httptest.NewRecorder()
+	handler.RegisterDynamicClient(w, dcrRegisterRequest(string(dcrSelfSignedBody(t, map[string]any{"jwks": first}))))
+	require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
+	var created DynamicClientResponse
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &created))
+
+	w = httptest.NewRecorder()
+	handler.UpdateDynamicClient(w, dcrManagementRequest(http.MethodPut, created.ClientID, created.RegistrationAccessToken, dcrSelfSignedBody(t, nil)))
+	assert.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
+	assert.Contains(t, w.Body.String(), "invalid_client_metadata")
+	apps := dcrStoredApps(t, handler)
+	require.Len(t, apps, 1)
+	assert.JSONEq(t, string(first), apps[0].JWKS)
+
+	// Moving to a secret method without the certificates removes them.
+	w = httptest.NewRecorder()
+	handler.UpdateDynamicClient(w, dcrManagementRequest(http.MethodPut, created.ClientID, created.RegistrationAccessToken,
+		dcrSelfSignedBody(t, map[string]any{"token_endpoint_auth_method": iam.AuthMethodClientSecretBasic})))
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	apps = dcrStoredApps(t, handler)
+	require.Len(t, apps, 1)
+	assert.Empty(t, apps[0].JWKS)
+	assert.Empty(t, apps[0].JWKSURI)
+}
+
 // TestRegisterDynamicClient_KeySetRefusals: metadata the registration rules
 // refuse answers invalid_client_metadata and stores nothing.
 func TestRegisterDynamicClient_KeySetRefusals(t *testing.T) {

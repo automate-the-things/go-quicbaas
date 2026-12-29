@@ -681,11 +681,21 @@ func (h *IAMHandler) UpdateDynamicClient(w http.ResponseWriter, r *http.Request)
 	if req.TokenEndpointAuthMethod != "" {
 		opts.TokenEndpointAuthMethod = &req.TokenEndpointAuthMethod
 	}
-	if req.JWKSURI != "" {
-		opts.JWKSURI = &req.JWKSURI
+	// RFC 7592 §2.2: the PUT carries the client's whole metadata, so the
+	// certificates it names replace the registered ones and an omitted field
+	// removes its value. A certificate that is no longer sent is no longer
+	// authorized. (The management API keeps partial updates.)
+	jwks := req.keySet()
+	opts.JWKS = &jwks
+	opts.JWKSURI = &req.JWKSURI
+	method := req.TokenEndpointAuthMethod
+	if method == "" {
+		method = current.TokenEndpointAuthMethod
 	}
-	if jwks := req.keySet(); jwks != "" {
-		opts.JWKS = &jwks
+	if method == iam.AuthMethodSelfSignedTLSClientAuth && jwks == "" && req.JWKSURI == "" {
+		respondDCRError(w, http.StatusBadRequest, DCRErrorInvalidClientMetadata,
+			"token_endpoint_auth_method "+iam.AuthMethodSelfSignedTLSClientAuth+" requires jwks or jwks_uri")
+		return
 	}
 
 	// Update the application, scoped to the tenant that owns it.
