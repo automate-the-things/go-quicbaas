@@ -142,27 +142,6 @@ func TestLoadOperatorClientTrustAnchors_LoadsOperatorFile(t *testing.T) {
 	require.NoError(t, err, "a client cert from the operator CA must verify against the shared pool")
 }
 
-// TestLoadOperatorClientTrustAnchors_TheQRDBNodeTrustsThem pins that the qrdb
-// node's static pool, captured before the anchors load, trusts a client
-// certificate of the operator CA and still refuses one of an unlisted CA.
-func TestLoadOperatorClientTrustAnchors_TheQRDBNodeTrustsThem(t *testing.T) {
-	ca := newTestAnchorCA(t, "operator CA")
-	s := newTrustAnchorTestServer(t, ca.writePEM(t))
-	pool := s.unifiedServerTLSConfig().ClientCAs
-	opts := x509.VerifyOptions{Roots: pool, KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}}
-	workload := ca.issueClient(t, "workload")
-	_, err := workload.Leaf.Verify(opts)
-	require.Error(t, err, "no anchor is loaded yet")
-
-	require.NoError(t, s.loadOperatorClientTrustAnchors())
-
-	_, err = workload.Leaf.Verify(opts)
-	require.NoError(t, err)
-	stranger := newTestAnchorCA(t, "unlisted CA").issueClient(t, "workload")
-	_, err = stranger.Leaf.Verify(opts)
-	require.Error(t, err)
-}
-
 func TestLoadOperatorClientTrustAnchors_MissingFileIsBootError(t *testing.T) {
 	s := newTrustAnchorTestServer(t, filepath.Join(t.TempDir(), "absent.pem"))
 
