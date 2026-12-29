@@ -12,7 +12,8 @@
 ### Fixed
 
 - `ca.tcg.trust_anchor_paths` reaches the CA a node builds, standalone and in a cluster (#1661).
-- After a node adopts another CA, every transport serves the adopted CA (#1661).
+- After a node adopts another CA, every transport serves the adopted CA, also when two adoptions run at the same time (#1661).
+- A node that adopts a CA the gRPC `KeystoreService` cannot use no longer keeps signing with the replaced CA there (#1661).
 - The Go SDK no longer retries a certificate-minting call over gRPC or MCP, which could issue a second certificate (#1661).
 - The MCP `xkms.ca.issueCert` tool accepts a request with no `profile` (#1661).
 - A tenant that lists scheduler jobs with no owner type also sees the system-owned jobs that target it (#1661).

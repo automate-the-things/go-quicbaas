@@ -4,6 +4,7 @@
 package server
 
 import (
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -18,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	xkmstransport "github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/stretchr/testify/require"
 
@@ -104,6 +106,51 @@ func TestInitializeCA_SeedsTheEKTrustAnchors(t *testing.T) {
 	require.NotContains(t, verify(t, []string{anchor}, ek).Error(), untrusted)
 	require.Contains(t, verify(t, []string{anchor}, foreignEK).Error(), untrusted)
 	require.Contains(t, verify(t, nil, ek).Error(), untrusted)
+}
+
+// TestInitializeCA_RotatedCAKeepsTheEKTrustAnchors: when the node builds
+// another CA, that CA has the configured anchors as well, and the adapter the
+// transports hold since before the rotation serves it.
+func TestInitializeCA_RotatedCAKeepsTheEKTrustAnchors(t *testing.T) {
+	const untrusted = "not chained to a trusted tpm manufacturer root"
+	root, ek := ekManufacturer(t, "Trusted TPM")
+	_, foreignEK := ekManufacturer(t, "Other TPM")
+	anchor := filepath.Join(t.TempDir(), "tpm-root.pem")
+	require.NoError(t, os.WriteFile(anchor, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: root.Raw}), 0o600))
+
+	cfg := createTestConfig(t)
+	t.Cleanup(func() { cleanupTestData(t, cfg) })
+	cfg.Security.TLSEnabled = true
+	cfg.CA.TCG.TrustAnchorPaths = []string{anchor}
+	srv, err := NewServer(cfg)
+	require.NoError(t, err)
+	require.NoError(t, srv.initializeCA())
+	first := srv.CA()
+	held := srv.trustedCAService()
+	require.NotNil(t, held)
+
+	cfg.Storage.DataDir = filepath.Join(t.TempDir(), "data")
+	cfg.Security.TLSCertFile, cfg.Security.TLSKeyFile, cfg.Security.TLSCAFile = "", "", ""
+	require.NoError(t, srv.initializeCA())
+	require.NotSame(t, first, srv.CA(), "the node built no second CA")
+
+	rotated, err := srv.CA().CACertificate()
+	require.NoError(t, err)
+	served, err := held.GetCACertificate(context.Background(), &xkmstransport.GetCACertificateRequest{})
+	require.NoError(t, err)
+	block, _ := pem.Decode(served.CertificatePEM)
+	require.NotNil(t, block)
+	require.Equal(t, rotated.Raw, block.Bytes, "the adapter serves the replaced CA")
+
+	ca, ok := srv.CA().(ekVerifier)
+	require.True(t, ok, "the node CA is %T", srv.CA())
+	verify := func(ek *x509.Certificate) error {
+		_, _, _, err := ca.VerifyTCG_CSR_IDevIDBytes(packedEKCSR(t, ek), x509.UnknownSignatureAlgorithm)
+		require.Error(t, err)
+		return err
+	}
+	require.NotContains(t, verify(ek).Error(), untrusted)
+	require.Contains(t, verify(foreignEK).Error(), untrusted)
 }
 
 // TestBuildClusterCAMultiIdentityConfig_CarriesTheEKTrustAnchors: the CA of a

@@ -15,9 +15,14 @@ package server
 
 import (
 	"context"
+	"encoding/pem"
+	"strings"
+	"sync"
 	"testing"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
+	xkmstransport "github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/ca/provider"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -127,4 +132,110 @@ func TestXKMSModule_SignsAfterLateCAAdoption(t *testing.T) {
 	require.True(t, ok, "got %T", resp)
 	require.NotEmpty(t, got.CertificatePem)
 	require.True(t, got.IsCa)
+}
+
+// TestXKMSModule_FollowsACARotation: the KeystoreService the module serves
+// answers with the CA the node adopted last, not the one it was first called
+// under.
+func TestXKMSModule_FollowsACARotation(t *testing.T) {
+	initOIDCSigningDefault(t)
+	t.Cleanup(dbxkms.Reset)
+
+	srv := &Server{config: &config.Config{}}
+	module, err := xkmssdk.NewServiceModule(
+		srv.xkmsServiceForModule,
+		xkmssdk.WithServiceModuleQRDBClient(srv.GetQRDBNodeClient),
+		xkmssdk.WithServiceModuleSession(&xkmssdk.ServiceModuleSessionOptions{}),
+	)
+	require.NoError(t, err)
+	services := capturedGRPCServices{}
+	module.RegisterGRPC(services)
+	served := func() string {
+		t.Helper()
+		resp, err := services.call(t, "xkms.v1.KeystoreService", "GetCACertificate", &xkmsv1.GetCACertificateRequest{})
+		require.NoError(t, err)
+		got, ok := resp.(*xkmsv1.GetCACertificateResponse)
+		require.True(t, ok, "got %T", resp)
+		return strings.TrimSpace(string(got.CertificatePem))
+	}
+	current := func() string {
+		t.Helper()
+		cert, err := srv.CA().CACertificate()
+		require.NoError(t, err)
+		return strings.TrimSpace(string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert.Raw})))
+	}
+
+	srv.adoptCA(newRealSoftwareCA(t))
+	srv.caSettled.Store(true)
+	first := current()
+	require.Equal(t, first, served())
+
+	srv.adoptCA(newRealSoftwareCA(t))
+	require.NotEqual(t, first, current(), "the fixture CAs differ")
+	require.Equal(t, current(), served(), "the KeystoreService still serves the replaced CA")
+}
+
+// TestAdoptCA_NonProviderCALeavesNoReplacedCA: a CA the XKMS service cannot
+// issue through replaces the bound one all the same: the service is left with
+// no CA, never with the replaced one.
+func TestAdoptCA_NonProviderCALeavesNoReplacedCA(t *testing.T) {
+	initOIDCSigningDefault(t)
+	t.Cleanup(dbxkms.Reset)
+
+	srv := &Server{config: &config.Config{}}
+	srv.adoptCA(newRealSoftwareCA(t))
+	svc, err := xkmssdk.Get()
+	require.NoError(t, err)
+	require.NotNil(t, svc.CA())
+
+	srv.adoptCA(newFakeTrustedCA(t))
+	require.Nil(t, svc.CA(), "the XKMS service still issues through the replaced CA")
+}
+
+// TestAdoptCA_ConcurrentRotationsAgreeOnOneCA: whatever order rotations made
+// at the same time finish in, every holder of the CA ends on the one the node
+// adopted last. The CA adapter (certificate service, MCP), the XKMS service
+// (KeystoreService) and the TrustedCA facade are each compared with it.
+func TestAdoptCA_ConcurrentRotationsAgreeOnOneCA(t *testing.T) {
+	initOIDCSigningDefault(t)
+	t.Cleanup(dbxkms.Reset)
+	svc, err := xkmssdk.Get()
+	require.NoError(t, err)
+
+	srv := &Server{config: &config.Config{}, caAdapter: newPendingCAServiceAdapter()}
+	cas := make([]xkmssdk.TrustedCA, 8)
+	for i := range cas {
+		cas[i] = newRealSoftwareCA(t)
+	}
+	srv.adoptCA(cas[0])
+	facade := srv.trustedCAService()
+	require.NotNil(t, facade)
+
+	for round := range 200 {
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		for _, ca := range cas {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				<-start
+				srv.adoptCA(ca)
+			}()
+		}
+		close(start)
+		wg.Wait()
+
+		current := srv.CA()
+		require.Same(t, current, srv.caAdapter.getCA(), "round %d: the CA adapter holds a replaced CA", round)
+		bound, ok := svc.CA().(interface{ Unwrap() provider.CA })
+		require.True(t, ok, "the XKMS service holds %T", svc.CA())
+		require.Same(t, current, bound.Unwrap(), "round %d: the XKMS service holds a replaced CA", round)
+		cert, err := current.CACertificate()
+		require.NoError(t, err)
+		served, err := facade.GetCACertificate(context.Background(), &xkmstransport.GetCACertificateRequest{})
+		require.NoError(t, err)
+		block, _ := pem.Decode([]byte(served.CertificatePEM))
+		require.NotNil(t, block)
+		require.Equal(t, cert.Raw, block.Bytes, "round %d: the facade serves a replaced CA", round)
+	}
 }

@@ -875,11 +875,21 @@ func (s *Server) adoptCA(ca xkmssdk.TrustedCA) {
 		// the CA's typed profile-not-found error; nothing else depends on it.
 		s.logger.Warnf("Fleet node certificate profile not registered: %v", err)
 	}
-	if s.caAdapter != nil {
-		s.caAdapter.SetCA(ca)
-	}
+	s.publishCAToAdapter()
 	s.bindCAToXKMSService()
 	s.wireTrustedCA()
+}
+
+// publishCAToAdapter hands the CA current now to the CA adapter. The CA is
+// read under caPublishMu, never taken from the caller: a rotation overtaken by
+// a later one then publishes the later CA, not the one it was called with.
+func (s *Server) publishCAToAdapter() {
+	if s.caAdapter == nil {
+		return
+	}
+	s.caPublishMu.Lock()
+	defer s.caPublishMu.Unlock()
+	s.caAdapter.SetCA(s.clientCASnapshot().ca)
 }
 
 // wireTrustedCA hands the QuicBaaS facade the go-xkms CA adapter the REST
@@ -913,21 +923,27 @@ func (s *Server) wireTrustedCA() {
 // service, and the CA is wrapped by withCallerTenant: issuance is bound to the
 // authenticated caller's tenant, TCG issuance is refused to all but the system
 // tenant, and a tenant's certificate carries its SPIFFE SAN under the
-// configured trust domain.
+// configured trust domain. The CA is read under caPublishMu, so of two
+// concurrent calls the later one binds the CA current at its read. An adopted
+// CA that is no XKMS CA provider clears the binding, so the service never
+// signs with the CA it replaced.
 func (s *Server) bindCAToXKMSService() {
+	s.caPublishMu.Lock()
+	defer s.caPublishMu.Unlock()
 	ca := s.clientCASnapshot().ca
 	if ca == nil {
+		return
+	}
+	x, err := xkmssdk.Get()
+	if err != nil || x == nil {
 		return
 	}
 	pc, ok := ca.(xkmscaprovider.CA)
 	if !ok {
 		if s.logger != nil {
-			s.logger.Warn("adopted CA does not implement the XKMS CA provider; canonical KeystoreService CA RPCs stay unconfigured")
+			s.logger.Warn("adopted CA does not implement the XKMS CA provider; canonical KeystoreService CA RPCs are unconfigured")
 		}
-		return
-	}
-	x, err := xkmssdk.Get()
-	if err != nil || x == nil {
+		x.SetCA(nil)
 		return
 	}
 	trustDomain := ""
