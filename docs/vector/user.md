@@ -86,7 +86,11 @@ found, err := vectors.SearchSimilar(ctx, &quicbaas.QRDBSearchSimilarRequest{
 - `SearchSimilar` finds the vectors nearest to a query, `SearchByID` the ones nearest to a stored vector, `SearchByMetadata` the ones whose metadata matches, and `HybridSearch` the nearest among those that match.
 - `RebuildIndex` returns a job ID. The rebuild is done when `GetRebuildProgress` reports the status `completed`.
 - Each call needs its own permission, for example `vector:upsert` or `vector:search_similar`. The tenant's Operator role holds them; the tenant's Admin role does not.
-- An embedded client has no login. Name the tenant with `transport.ContextWithTenant(ctx, tenantID)`.
+- An embedded client has no login. A call acts for the tenant its context names with `transport.ContextWithTenant(ctx, tenantID)`, else for the client's `WithTenant` tenant. A context that names two different tenants is refused as forbidden, and a call with no tenant at all is refused as invalid input.
+- Over gRPC and the Unix socket the call carries only the client's own bearer, even when the context you pass already holds another `authorization` value.
+- While the server is sealed every call is refused, also on a client you took before the seal; after unseal it works again.
+- A client built with `NewClientWithTransport` gets a vector client only from a REST, QUIC or MCP transport; any other is refused with an invalid-input error.
+- `GetVector` returns the vector only with `IncludeVector` and the metadata only with `IncludeMetadata`, on every transport.
 
 A namespace of another tenant is reported as not found, never as forbidden. The error's type depends on the transport:
 

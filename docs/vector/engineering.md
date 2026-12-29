@@ -40,8 +40,16 @@ is not a second implementation: go-qrdb serves the calls and holds the index.
 |---|---|
 | REST, QUIC | `sdk/go/transport/rest/qrdb_vector_client.go` keeps go-qrdb's routes and bodies and rides this SDK's transport |
 | MCP | `sdk/go/transport/mcp/qrdb_vector_client.go` calls the `qrdb_vector_*` tools and refuses what they cannot carry |
-| gRPC, Unix socket | go-qrdb's client, with the platform bearer added to each call (`sdk/go/qrdb_vector_bearer.go`) |
-| Embedded | `Server.QRDBVectorServicer()`, which resolves the node's scoped registry on each call from the caller's tenant |
+| gRPC, Unix socket | go-qrdb's client, with the platform bearer as each call's only `authorization` value (`sdk/go/qrdb_vector_bearer.go`) |
+| Embedded | `Server.QRDBVectorServicer()`, which resolves the node's scoped registry on each call from the caller's tenant and refuses every call while the server is sealed |
+
+On the embedded transport the SDK binds the tenant before the call reaches the
+servicer: the tenant the call's context names, else the client's `WithTenant`
+tenant. Conflicting bindings and a tenantless identity are refused as
+forbidden, and a call with no tenant as invalid input. A transport installed
+by `NewClientWithTransport` without a vector adapter is refused before any
+go-qrdb client is built. The MCP adapter clears the vector and the metadata of
+a `GetVector` answer unless the request asks for them.
 
 `Search().Vector()` stays the own service described in this document, with its
 text IDs. The two name their namespaces under different scopes, so neither
