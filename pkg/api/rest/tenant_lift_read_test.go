@@ -168,28 +168,85 @@ func serveAsSystemAdmin(t *testing.T, router http.Handler, method, path string) 
 // caller naming another tenant is refused every route that answers with that
 // tenant's data, before any authorization decision is made in it.
 func TestReadsTenantData_SystemCallerIsRefusedOnProductionRoutes(t *testing.T) {
-	router, server, _ := productionRouter(t)
+	router, server, specs := productionRouter(t)
+	const prefix = "/api/v1/tenants/{tenant_id}"
 	base := "/api/v1/tenants/" + liftTenant
 
 	for _, tc := range []struct {
-		name   string
-		method string
-		path   string
+		name    string
+		method  string
+		pattern string
+		path    string
 	}{
-		{"a read", http.MethodGet, base + "/users"},
-		{"a policy evaluation", http.MethodPost, base + "/policies/test"},
-		{"MFA enrollment", http.MethodPost, base + "/users/u-1/mfa/enroll"},
-		{"an unknown route", http.MethodPost, base + "/no-such-route"},
+		{"a read", http.MethodGet, prefix + "/users/", base + "/users/"},
+		{"a policy evaluation", http.MethodPost, prefix + "/policies/test", base + "/policies/test"},
+		{"MFA enrollment", http.MethodPost, prefix + "/users/{user_id}/mfa/enroll", base + "/users/1/mfa/enroll"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			require.Contains(t, specs, tc.method+" "+tc.pattern, "the route is missing from the production table")
 			authz := &scopeAuthorizerStub{}
 			server.SetBarrierScopeAuthorizer(authz)
 
 			rec := serveAsSystemAdmin(t, router, tc.method, tc.path)
 
-			assert.Contains(t, []int{http.StatusForbidden, http.StatusNotFound, http.StatusMethodNotAllowed}, rec.Code,
-				"body: %s", rec.Body.String())
+			assert.Equal(t, http.StatusForbidden, rec.Code, "body: %s", rec.Body.String())
 			assert.Empty(t, authz.made(), "a refused request must not reach the authorizer")
+		})
+	}
+
+	t.Run("an unknown route is not found", func(t *testing.T) {
+		authz := &scopeAuthorizerStub{}
+		server.SetBarrierScopeAuthorizer(authz)
+
+		rec := serveAsSystemAdmin(t, router, http.MethodPost, base+"/no-such-route")
+
+		assert.Equal(t, http.StatusNotFound, rec.Code, "body: %s", rec.Body.String())
+		assert.Empty(t, authz.made(), "an unknown route must not reach the authorizer")
+	})
+}
+
+// TestIsOwnerInvite_OnlyTheTenantsOwnAdministratorRole: the role store finds
+// a role by its ID whatever tenant is named, so a first-owner invite naming
+// another tenant's administrator role must be told from the tenant's own by
+// the tenant the role belongs to.
+func TestIsOwnerInvite_OnlyTheTenantsOwnAdministratorRole(t *testing.T) {
+	_, mockService, memStorage, _, cleanup := setupIAMTestServer(t)
+	defer cleanup()
+	ctx := tenantctx.WithSystem(context.Background())
+	for _, tenantID := range []string{"acme", "globex"} {
+		require.NoError(t, memStorage.CreateTenant(ctx, &iam.Tenant{ID: tenantID, Name: tenantID}))
+		require.NoError(t, memStorage.CreateRole(ctx, &iam.Role{
+			ID: "owner-" + tenantID, Name: string(iam.AdminRoleTenantAdmin), TenantID: tenantID,
+		}))
+	}
+	require.NoError(t, memStorage.CreateRole(ctx, &iam.Role{ID: "reader-acme", Name: "reader", TenantID: "acme"}))
+	store := iam.NewIdentityStore(iam.IdentityStoreOptions{
+		UserStorage: memStorage,
+		RoleStorage: &ownerFollowingRoleStorage{
+			MemoryStorage: memStorage,
+			owners:        map[string]string{"owner-acme": "acme", "owner-globex": "globex", "reader-acme": "acme"},
+		},
+		Tenants: mockService.tenantManager,
+	})
+	foreign, err := store.GetRole(ctx, "acme", "owner-globex")
+	require.NoError(t, err)
+	require.Equal(t, "globex", foreign.TenantID, "the store returns another tenant's role for acme")
+
+	for _, tc := range []struct {
+		name  string
+		roles []string
+		want  bool
+	}{
+		{"the tenant's administrator role", []string{"owner-acme"}, true},
+		{"another tenant's administrator role", []string{"owner-globex"}, false},
+		{"both administrator roles", []string{"owner-acme", "owner-globex"}, false},
+		{"another role of the tenant", []string{"reader-acme"}, false},
+		{"an unknown role", []string{"no-such-role"}, false},
+		{"no role", nil, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			opts := iam.CreateUserOptions{Email: "a@acme.test", Username: "a", Lifecycle: iam.LifecyclePending, Roles: tc.roles}
+			assert.Equal(t, tc.want, isOwnerInvite(ctx, store, "acme", opts))
 		})
 	}
 }

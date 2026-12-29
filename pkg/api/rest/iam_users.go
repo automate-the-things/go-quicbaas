@@ -21,6 +21,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -343,16 +344,20 @@ func (h *IAMHandler) CreateUser(w http.ResponseWriter, r *http.Request) {
 }
 
 // isOwnerInvite reports whether opts describe a first owner invite into
-// tenantID: a pending account whose every role is one of the tenant's owner
-// roles, with at least one role named. A role that cannot be read is not an
-// owner role.
+// tenantID: a pending account whose every role is the tenant's own
+// administrator role, with at least one role named. Roles are matched by the
+// IDs the tenant's administrator roles are stored under, so another tenant's
+// role of the same name is refused; IDs that cannot be resolved refuse all.
 func isOwnerInvite(ctx context.Context, store *iam.IdentityStore, tenantID string, opts iam.CreateUserOptions) bool {
 	if opts.EffectiveLifecycle() != iam.LifecyclePending || len(opts.Roles) == 0 {
 		return false
 	}
+	ownerRoleIDs, err := store.TenantOwnerRoleIDs(ctx, tenantID)
+	if err != nil {
+		return false
+	}
 	for _, roleID := range opts.Roles {
-		role, err := store.GetRole(ctx, tenantID, roleID)
-		if err != nil || !iam.IsTenantOwnerRole(role) {
+		if !slices.Contains(ownerRoleIDs, roleID) {
 			return false
 		}
 	}
