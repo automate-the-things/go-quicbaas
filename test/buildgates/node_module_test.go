@@ -93,7 +93,6 @@ func TestOpenTofuPinsAgree(t *testing.T) {
 	}
 }
 
-
 // TestNodeModuleClusterConfigIsAccepted: the render of a cluster member that
 // `tofu test` compares with tests/testdata/cluster.yaml loads and validates
 // as a daemon's configuration, with the raft and server.mode keys the cluster
