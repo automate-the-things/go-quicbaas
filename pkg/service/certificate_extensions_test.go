@@ -24,7 +24,10 @@ import (
 
 	xkmstransport "github.com/jeremyhahn/go-xkms/sdk/go/transport"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
 	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
+	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
+	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
@@ -187,18 +190,24 @@ func TestCertificateService_IssueDeviceIdentity(t *testing.T) {
 	cases := []struct {
 		name string
 		req  *IssueDeviceIdentityRequest
+		// refused: a bare EK or AK public key is no evidence that the key
+		// is held by a TPM, so the service refuses it and the CA is not
+		// called.
+		refused bool
 	}{
 		{
 			name: "ek",
 			req: &IssueDeviceIdentityRequest{
 				Type: DeviceIdentityTypeEK, DeviceID: "dev-1", EKPub: []byte("ek"),
 			},
+			refused: true,
 		},
 		{
 			name: "ak",
 			req: &IssueDeviceIdentityRequest{
 				Type: DeviceIdentityTypeAK, DeviceID: "dev-2", AKPub: []byte("ak"),
 			},
+			refused: true,
 		},
 		{
 			name: "idevid",
@@ -220,6 +229,12 @@ func TestCertificateService_IssueDeviceIdentity(t *testing.T) {
 			svc := newExtService(t, stub)
 
 			resp, err := svc.IssueDeviceIdentity(systemTenantCtx(), tc.req)
+			if tc.refused {
+				assertEvidenceRefusal(t, err, "issue "+tc.req.Type+" certificate")
+				assert.Nil(t, resp)
+				assert.Nil(t, stub.issuedReq, "a refused request must not reach the CA")
+				return
+			}
 			require.NoError(t, err)
 			require.NotNil(t, resp)
 
@@ -237,6 +252,63 @@ func TestCertificateService_IssueDeviceIdentity(t *testing.T) {
 			assert.Equal(t, tc.req.AKPub, stub.issuedReq.AKPub)
 		})
 	}
+}
+
+// assertEvidenceRefusal checks err is the evidence refusal of op: the typed
+// error the trusted CA routes use, classified unimplemented.
+func assertEvidenceRefusal(t *testing.T, err error, op string) {
+	t.Helper()
+	var evidence *DeviceIdentityEvidenceRequiredError
+	require.True(t, stderrors.As(err, &evidence), "err = %v, want *DeviceIdentityEvidenceRequiredError", err)
+	assert.Equal(t, op, evidence.Op)
+	assert.Equal(t, errors.ErrUnimplemented, evidence.ErrorCode())
+	var qb *errors.QBError
+	require.True(t, stderrors.As(err, &qb), "err = %v, want *errors.QBError", err)
+	assert.Equal(t, errors.ErrUnimplemented, qb.Code)
+}
+
+// Every EK or AK refusal writes an audit event naming the principal, the
+// device and the flavor; an IDevID issuance writes none.
+func TestCertificateService_IssueDeviceIdentity_AuditsTheRefusal(t *testing.T) {
+	logger := &mockAuditLogger{}
+	stub := &extCAStub{issued: &IssuedDeviceIdentity{CertificatePEM: []byte("cert")}}
+	svc := NewCertificateService(stub, WithCertificateAudit(auditSource{logger: logger}))
+	ctx := auth.SubjectIntoContext(systemTenantCtx(), interfaces.Subject{
+		ID: "admin-7", Username: "admin", UserID: 7, TenantID: tenantctx.SystemTenantID,
+		Roles: []string{"admin"}, Authenticated: true,
+	})
+
+	_, err := svc.IssueDeviceIdentity(ctx, &IssueDeviceIdentityRequest{
+		Type: DeviceIdentityTypeAK, DeviceID: "dev-audit", AKPub: []byte("ak"),
+	})
+	assertEvidenceRefusal(t, err, "issue ak certificate")
+
+	require.Len(t, logger.events, 1)
+	event := logger.events[0]
+	assert.Equal(t, deviceIdentityRefusedAuditAction, event.Action)
+	assert.Equal(t, iam.AuditOutcomeDenied, event.Outcome)
+	assert.Equal(t, iam.AuditCategorySecurity, event.Category)
+	assert.Equal(t, tenantctx.SystemTenantID, event.TenantID)
+	require.NotNil(t, event.Actor)
+	assert.Equal(t, "admin", event.Actor.Username)
+	assert.Equal(t, "7", event.Actor.UserID)
+	require.NotNil(t, event.Resource)
+	assert.Equal(t, "dev-audit", event.Resource.ID)
+	assert.Equal(t, DeviceIdentityTypeAK, event.Resource.Name)
+	assert.Equal(t, DeviceIdentityTypeAK, event.Details["type"])
+
+	_, err = svc.IssueDeviceIdentity(ctx, &IssueDeviceIdentityRequest{
+		Type: DeviceIdentityTypeIDevID, DeviceID: "dev-audit", CSRPEM: []byte("tcg-csr"),
+	})
+	require.NoError(t, err)
+	assert.Len(t, logger.events, 1, "an IDevID issuance is not a refusal")
+
+	// An unavailable audit log never lifts or changes the refusal.
+	failing := NewCertificateService(stub, WithCertificateAudit(auditSource{err: errAuditUnavailable}))
+	_, err = failing.IssueDeviceIdentity(ctx, &IssueDeviceIdentityRequest{
+		Type: DeviceIdentityTypeEK, DeviceID: "dev-audit", EKPub: []byte("ek"),
+	})
+	assertEvidenceRefusal(t, err, "issue ek certificate")
 }
 
 func TestCertificateService_IssueDeviceIdentityReturnsTheIAK(t *testing.T) {
@@ -275,6 +347,12 @@ func TestCertificateService_IssueDeviceIdentity_IsConfinedToTheCallerTenant(t *t
 
 	systemReq := req()
 	systemReq.TenantID = ""
+	refusedStub := &extCAStub{issued: &IssuedDeviceIdentity{CertificatePEM: []byte("cert")}}
+	_, err = newExtService(t, refusedStub).IssueDeviceIdentity(systemTenantCtx(), systemReq)
+	assertEvidenceRefusal(t, err, "issue ek certificate")
+	assert.Nil(t, refusedStub.issuedReq, "the system tenant's bare-key EK request must not reach the CA")
+
+	systemReq = &IssueDeviceIdentityRequest{Type: DeviceIdentityTypeIDevID, DeviceID: "dev-tenant", CSRPEM: []byte("tcg-csr")}
 	systemStub := &extCAStub{issued: &IssuedDeviceIdentity{CertificatePEM: []byte("cert")}}
 	_, err = newExtService(t, systemStub).IssueDeviceIdentity(systemTenantCtx(), systemReq)
 	require.NoError(t, err, "the system tenant still issues device identities")
