@@ -14,6 +14,8 @@ import (
 	"github.com/opencontainers/go-digest"
 	"github.com/opencontainers/image-spec/specs-go"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
+
+	sdktransport "github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
 )
 
 // maxReferrerBytes bounds every manifest, index and blob the client reads.
@@ -31,7 +33,7 @@ type Registry struct {
 
 // NewRegistry returns a client for the registry at baseURL
 // ("https://registry.example.com"). client carries the transport and the
-// registry credentials; nil is http.DefaultClient. Because the transport adds
+// registry credentials; nil is a client that accepts TLS 1.3 only. Because the transport adds
 // the credentials to every request the client sends, the Registry uses a
 // shallow copy of client whose CheckRedirect refuses (with ErrLeavesRegistry)
 // any redirect to another host:port or scheme than baseURL's, then defers to
@@ -49,7 +51,7 @@ func NewRegistry(baseURL string, client *http.Client) (*Registry, error) {
 		return nil, fmt.Errorf("%w: registry base URL must be an absolute https URL", ErrInvalidConfig)
 	}
 	if client == nil {
-		client = http.DefaultClient
+		client = sdktransport.NewTLS13Client(0)
 	}
 	r := &Registry{base: base}
 	c := *client

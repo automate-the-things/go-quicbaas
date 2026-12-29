@@ -17,7 +17,9 @@ package rest
 
 import (
 	"crypto/tls"
+	"crypto/x509"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
@@ -26,6 +28,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
+	"github.com/jeremyhahn/go-quicbaas/pkg/testutil/tls12peer"
 )
 
 func TestWithTLS(t *testing.T) {
@@ -37,14 +40,11 @@ func TestWithTLS(t *testing.T) {
 	require.NoError(t, err)
 
 	t.Run("sets up TLS without certificates", func(t *testing.T) {
-		client, err := NewRESTClient("http://localhost:8080", log, WithTLS("", "", ""))
+		peer := tls12peer.Start(t)
+		client, err := NewRESTClient(peer.URL, log, WithTLS("", "", ""))
 		require.NoError(t, err)
 		defer client.Close()
-
-		transport, ok := client.httpClient.Transport.(*http.Transport)
-		require.True(t, ok)
-		assert.NotNil(t, transport.TLSClientConfig)
-		assert.Equal(t, uint16(tls.VersionTLS13), transport.TLSClientConfig.MinVersion)
+		peer.RequireClientRefuses(t, client.httpClient)
 	})
 
 	t.Run("returns error for non-existent cert file", func(t *testing.T) {
@@ -87,18 +87,22 @@ func TestWithTLSConfig(t *testing.T) {
 	})
 
 	t.Run("sets TLS config correctly", func(t *testing.T) {
-		tlsConfig := &tls.Config{
-			MinVersion:             tls.VersionTLS13,
-			SessionTicketsDisabled: true,
-		}
-		client, err := NewRESTClient("http://localhost:8080", log, WithTLSConfig(tlsConfig))
+		var version uint16
+		srv := httptest.NewTLSServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+			version = r.TLS.Version
+		}))
+		defer srv.Close()
+		roots := x509.NewCertPool()
+		roots.AddCert(srv.Certificate())
+		client, err := NewRESTClient(srv.URL, log, WithTLSConfig(&tls.Config{MinVersion: tls.VersionTLS13, RootCAs: roots}))
 		require.NoError(t, err)
 		defer client.Close()
 
-		transport, ok := client.httpClient.Transport.(*http.Transport)
-		require.True(t, ok)
-		assert.Equal(t, uint16(tls.VersionTLS13), transport.TLSClientConfig.MinVersion)
-		assert.True(t, transport.TLSClientConfig.SessionTicketsDisabled)
+		// The server's certificate verifies only against the caller's roots.
+		resp, err := client.httpClient.Get(srv.URL)
+		require.NoError(t, err)
+		require.NoError(t, resp.Body.Close())
+		assert.Equal(t, uint16(tls.VersionTLS13), version)
 	})
 }
 

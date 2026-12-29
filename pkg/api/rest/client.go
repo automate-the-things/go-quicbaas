@@ -36,6 +36,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
+	sdktransport "github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
 )
 
 // RESTClient implements the QuicBaaS SDK client interfaces using REST API.
@@ -61,11 +62,9 @@ func NewRESTClient(baseURL string, log *logger.Logger, opts ...ClientOption) (*R
 	}
 
 	client := &RESTClient{
-		baseURL: baseURL,
-		httpClient: &http.Client{
-			Timeout: 30 * time.Second,
-		},
-		logger: log,
+		baseURL:    baseURL,
+		httpClient: sdktransport.NewTLS13Client(30 * time.Second),
+		logger:     log,
 	}
 
 	// Apply options
@@ -89,15 +88,16 @@ func WithTimeout(timeout time.Duration) ClientOption {
 	}
 }
 
-// WithTLSConfig sets custom TLS configuration.
+// WithTLSConfig sets custom TLS configuration. The client accepts TLS 1.3
+// only, whatever version tlsConfig names.
 func WithTLSConfig(tlsConfig *tls.Config) ClientOption {
 	return func(c *RESTClient) error {
 		if tlsConfig == nil {
 			return api.NewNilInputError("rest.WithTLSConfig", "tlsConfig")
 		}
-		c.httpClient.Transport = &http.Transport{
-			TLSClientConfig: tlsConfig,
-		}
+		c.httpClient.Transport = sdktransport.RefuseBelowTLS13(&http.Transport{
+			TLSClientConfig: sdktransport.TLS13ClientConfig(tlsConfig),
+		})
 		return nil
 	}
 }
@@ -167,9 +167,9 @@ func WithTLS(certFile, keyFile, caFile string) ClientOption {
 			tlsConfig.RootCAs = caCertPool
 		}
 
-		c.httpClient.Transport = &http.Transport{
+		c.httpClient.Transport = sdktransport.RefuseBelowTLS13(&http.Transport{
 			TLSClientConfig: tlsConfig,
-		}
+		})
 		return nil
 	}
 }
