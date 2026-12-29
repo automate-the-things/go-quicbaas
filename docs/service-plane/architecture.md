@@ -278,7 +278,7 @@ interface; there is never a second controller.
 The node builds the controller only when its `ServicePlaneRuntime` supplies an
 `Appraiser` and a `Keyring` verifier that holds a key; otherwise a release
 redeploy is refused. Without a `TransparencyLog` the switch is refused
-(`ErrNoReceipt`).
+(`transparency.ErrNoReceipt`).
 
 *Planned:* a release redeploy on the transports, and staged node upgrades by
 releases of kind `node`.
@@ -386,11 +386,16 @@ validates its spec before anything in it is used.
 
 The rollout controller appends a record to its `TransparencyLog` for each
 release deployment and slot switch, and fails closed: with no receipt the slot
-does not switch. `pkg/security` `AuditLogger` remains the operational audit.
+does not switch. The deployment record holds the digest of the signed release.
+`pkg/security` `AuditLogger` remains the operational audit.
 
-The log is an interface the composing program supplies; no node wires one by
-default. *Planned* (row `transparency-log`): the go-xkms log behind it, and
-records of admission decisions, policy changes and cluster-manifest versions.
+The log is the interface `transparency.Log` (`pkg/transparency`), which the
+composing program supplies; no node wires one by default. `transparency.Audited`
+wraps a log so that each append also writes the record, its digest and its
+receipt to the audit trail, and is refused when either fails. The package also
+defines the records of admission decisions, policy changes and cluster-manifest
+versions, but nothing appends them yet. *Planned* (row `transparency-log`): the
+go-xkms log behind the interface, and those appends.
 
 ## Rejected alternatives
 

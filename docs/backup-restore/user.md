@@ -17,9 +17,8 @@ backup stay in place; a restore does not delete them.
 - To encrypt backups, `backup.encryption_key` set to a 32-byte key. Without it
   the node writes unencrypted backups and logs a warning.
 - A token with the permission for each task: `backup:create`, `backup:list`,
-  `backup:read` (status), `backup:delete`, and for restore and verify
-  `backup:create` over REST or `backup:restore` / `backup:verify` over gRPC and
-  MCP. See [api.md](api.md).
+  `backup:read` (status), `backup:delete`, `backup:restore` and
+  `backup:verify`. See [api.md](api.md).
 
 ## First run
 

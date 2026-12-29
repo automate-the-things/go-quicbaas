@@ -338,8 +338,8 @@ and the responses of the `failure` operations.
 | `POST /api/v1/backups` | `backup:create` |
 | `GET /api/v1/backups` | `backup:list` |
 | `DELETE /api/v1/backups/{id}` | `backup:delete` |
-| `POST /api/v1/backups/{id}/restore` | `backup:create` |
-| `POST /api/v1/backups/{id}/verify` | `backup:create` |
+| `POST /api/v1/backups/{id}/restore` | `backup:restore` |
+| `POST /api/v1/backups/{id}/verify` | `backup:verify` |
 | `GET /api/v1/backups/{id}/status` | `backup:read` |
 
 Errors on these routes are plain text, not the JSON object of

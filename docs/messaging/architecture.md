@@ -94,7 +94,7 @@ What the changes hold depends on how the states reach the service:
 
 | Transport | Changes |
 |-----------|---------|
-| REST, MCP | One for each field that differs |
+| REST, MCP | One for each field that differs. A nested value whose type changed, for example from an object to a string, is one `set` with the whole new value |
 | gRPC, Unix socket | The states are compared as bytes: one `set` with an empty `path` and the whole new state, or none |
 
 For these transports `entity_id` is empty, and `version` and `prev_version` are 0.
