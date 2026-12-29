@@ -388,9 +388,13 @@ func (m *AppManager) UpdateAppInTenant(ctx context.Context, tenantID, clientID s
 	}
 
 	// The grantor gate runs before any field is applied: a submitted scope
-	// the caller cannot grant refuses the whole update.
-	if opts.Scopes != nil {
-		if err := m.authorizeScopeGrant(ctx, app.TenantID, app.ClientID, *opts.Scopes); err != nil {
+	// the caller cannot grant refuses the whole update. A change of the
+	// client's authentication method or certificate binding hands the caller
+	// the client's authority, so it runs the same gate over the scopes the
+	// client holds after the update: the submitted ones, or else the stored
+	// ones.
+	if gated, ok := grantorGatedScopes(app, opts); ok {
+		if err := m.authorizeScopeGrant(ctx, app.TenantID, app.ClientID, gated); err != nil {
 			return nil, err
 		}
 	}
@@ -472,6 +476,24 @@ func applyMTLSUpdate(app *Application, opts UpdateAppOptions) error {
 		return ErrMTLSThumbprintRequired
 	}
 	return nil
+}
+
+// grantorGatedScopes answers the scopes the grantor gate checks for an update
+// and whether the gate runs at all. It runs when the update submits scopes,
+// and when it changes the client's credential: its token endpoint auth method
+// or its certificate pin, to a value other than the stored one. A credential
+// change without submitted scopes is checked against the client's stored
+// scopes.
+func grantorGatedScopes(app *Application, opts UpdateAppOptions) ([]string, bool) {
+	if opts.Scopes != nil {
+		return *opts.Scopes, true
+	}
+	methodChanged := opts.TokenEndpointAuthMethod != nil && *opts.TokenEndpointAuthMethod != app.TokenEndpointAuthMethod
+	pinChanged := opts.MTLSCertThumbprint != nil && *opts.MTLSCertThumbprint != app.MTLSCertThumbprint
+	if methodChanged || pinChanged {
+		return app.Scopes, true
+	}
+	return nil, false
 }
 
 // newInvalidGrantTypeError codes an unsupported grant type as invalid input,
