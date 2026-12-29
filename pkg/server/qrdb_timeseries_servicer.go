@@ -91,8 +91,15 @@ func (h *qrdbScopedRegistryHolder) timeSeriesService(tenantID, db string) (times
 }
 
 // vectorService resolves the vector servicer of one (tenant, database) scope
-// through the registry.
+// through the registry. A populated node does not establish that the server
+// is unsealed (a seal-disabled node can sit beside a sealed data-plane
+// barrier, and an embedded call passes no transport gate), so it first
+// consults the server's canonical seal state, as the DEK proxy does, and fails
+// closed while that reports sealed.
 func (h *qrdbScopedRegistryHolder) vectorService(tenantID, db string) (qrdbservice.VectorServicer, error) {
+	if h == nil || h.s == nil || h.s.SealedWindowProbe().IsSealed() {
+		return nil, &QRDBUserServiceUnavailableError{Surface: qrdbVectorSurface}
+	}
 	reg, err := h.current(qrdbVectorSurface)
 	if err != nil {
 		return nil, err

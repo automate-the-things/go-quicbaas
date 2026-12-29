@@ -10,7 +10,15 @@ import (
 	"testing"
 
 	qrdbservice "github.com/jeremyhahn/go-qrdb/pkg/service"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
+	qberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
+	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
+	sdktransport "github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
 )
 
 // TestQRDBVectorServicer_NoNodeUnavailable pins that the embedded vector
@@ -18,7 +26,8 @@ import (
 // is absent, instead of panicking or answering empty.
 func TestQRDBVectorServicer_NoNodeUnavailable(t *testing.T) {
 	svc := (&Server{}).QRDBVectorServicer()
-	ctx := context.Background()
+	// A bound tenant passes the tenant step, so the node's absence answers.
+	ctx := tenantctx.WithTenant(context.Background(), "acme")
 	for name, call := range map[string]func() error{
 		"CreateNamespace": func() error {
 			_, err := svc.CreateNamespace(ctx, &qrdbservice.CreateNamespaceRequest{})
@@ -104,5 +113,73 @@ func TestQRDBVectorServicer_NoNodeUnavailable(t *testing.T) {
 		var unavailable *QRDBUserServiceUnavailableError
 		require.ErrorAs(t, call(), &unavailable, name)
 		require.Equal(t, "vector", unavailable.Surface, name)
+	}
+}
+
+// TestQRDBVectorCallContext_EmbeddedTenantRules pins the tenant an embedded
+// vector call acts for: the one tenant its carriers name, an explicit system
+// binding for system data, and a forbidden refusal for a call that carries no
+// tenant, carriers that disagree, or a tenantless identity or subject.
+func TestQRDBVectorCallContext_EmbeddedTenantRules(t *testing.T) {
+	bg := context.Background()
+	identity := func(ctx context.Context, id string) context.Context {
+		return qrdbsdk.WithIdentity(ctx, &qrdbsdk.Identity{Subject: "user-" + id, TenantID: id})
+	}
+	subject := func(ctx context.Context, id string) context.Context {
+		return auth.SubjectIntoContext(ctx, interfaces.Subject{ID: "u-" + id, TenantID: id, Authenticated: true})
+	}
+	admitted := map[string]struct {
+		ctx  context.Context
+		want string
+	}{
+		"bound tenant":                   {tenantctx.WithTenant(bg, "acme"), "acme"},
+		"explicit system":                {tenantctx.WithSystem(bg), tenantctx.SystemTenantID},
+		"SDK tenant":                     {sdktransport.ContextWithTenant(bg, "acme"), "acme"},
+		"identity":                       {identity(bg, "acme"), "acme"},
+		"subject":                        {subject(bg, "acme"), "acme"},
+		"agreeing carriers":              {subject(identity(sdktransport.ContextWithTenant(tenantctx.WithTenant(bg, "acme"), "acme"), "acme"), "acme"), "acme"},
+		"tenantless subject, SDK tenant": {auth.SubjectIntoContext(sdktransport.ContextWithTenant(bg, "acme"), interfaces.Subject{ID: "u", Authenticated: true}), "acme"},
+	}
+	for name, tc := range admitted {
+		ctx, err := qrdbVectorCallContext(tc.ctx)
+		require.NoError(t, err, name)
+		got, ok := tenantctx.Lookup(ctx)
+		require.True(t, ok, name)
+		require.Equal(t, tc.want, got, name)
+		require.Equal(t, tc.want, tenant.FromContext(ctx), "%s: the scope go-qrdb resolves", name)
+	}
+
+	refused := map[string]context.Context{
+		"no carrier":                      bg,
+		"bound and SDK tenants disagree":  sdktransport.ContextWithTenant(tenantctx.WithTenant(bg, "acme"), "globex"),
+		"subject and SDK tenant disagree": subject(sdktransport.ContextWithTenant(bg, "globex"), "acme"),
+		"identity and bound disagree":     identity(tenantctx.WithTenant(bg, "acme"), "globex"),
+		"system binding, tenant subject":  subject(tenantctx.WithSystem(bg), "acme"),
+		"tenantless identity":             qrdbsdk.WithIdentity(sdktransport.ContextWithTenant(bg, "acme"), &qrdbsdk.Identity{Subject: "u"}),
+		"tenantless subject":              auth.SubjectIntoContext(bg, interfaces.Subject{ID: "u", Authenticated: true}),
+	}
+	for name, ctx := range refused {
+		_, err := qrdbVectorCallContext(ctx)
+		var qe *qberrors.QBError
+		require.ErrorAs(t, err, &qe, name)
+		require.Equal(t, qberrors.ErrForbidden, qe.Code, name)
+	}
+}
+
+// TestQRDBVectorServicer_NoTenantRefusedBeforeDispatch pins that the embedded
+// servicer refuses a call with no tenant as forbidden, never as the system
+// tenant, and that a call whose carriers disagree is refused the same way.
+func TestQRDBVectorServicer_NoTenantRefusedBeforeDispatch(t *testing.T) {
+	svc := (&Server{}).QRDBVectorServicer()
+	for name, ctx := range map[string]context.Context{
+		"no tenant":   context.Background(),
+		"conflicting": sdktransport.ContextWithTenant(tenantctx.WithTenant(context.Background(), "acme"), "globex"),
+	} {
+		_, err := svc.ListNamespaces(ctx, &qrdbservice.ListNamespacesRequest{})
+		var qe *qberrors.QBError
+		require.ErrorAs(t, err, &qe, name)
+		require.Equal(t, qberrors.ErrForbidden, qe.Code, name)
+		var unavailable *QRDBUserServiceUnavailableError
+		require.NotErrorAs(t, err, &unavailable, "%s is refused before the registry resolves", name)
 	}
 }
