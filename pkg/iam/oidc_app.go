@@ -14,10 +14,12 @@
 package iam
 
 import (
+	"bytes"
 	"context"
 	"crypto/subtle"
 	"encoding/base32"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"net/url"
 	"slices"
@@ -392,24 +394,70 @@ func (m *AppManager) UpdateAppInTenant(ctx context.Context, tenantID, clientID s
 		}
 	}
 
-	// Get existing application
-	app, err := m.resolveApp(ctx, tenantID, clientID)
-	if err != nil {
-		return nil, err
+	// The whole record is written, so the write is guarded: a store without
+	// a conditional replace is refused, never written over.
+	guarded, ok := m.storage.(ConditionalAppStorage)
+	if !ok {
+		return nil, &IAMContextError{Message: "failed to update application", Cause: &guardedDeleteUnsupportedError{op: "iam.app.update"}}
 	}
 
-	// The grantor gate runs before any field is applied: a submitted scope
-	// the caller cannot grant refuses the whole update.
-	if opts.Scopes != nil {
-		if err := m.authorizeScopeGrant(ctx, app.TenantID, app.ClientID, *opts.Scopes); err != nil {
+	authorized := false
+	for try := 0; try < appUpdateTries; try++ {
+		// Get the current application. A try that lost its write to another
+		// writer reads again and applies the requested fields to that record,
+		// so a change committed meanwhile (a certificate rotation) is kept.
+		app, err := m.resolveApp(ctx, tenantID, clientID)
+		if err != nil {
 			return nil, err
 		}
-	}
 
-	// Apply updates. Every field, the scope grant included, is applied to
-	// this in-memory copy and committed by the single storage write below,
-	// so an update is either refused before that write with the application
-	// unchanged, or lands whole.
+		// The grantor gate runs before any field is applied: a submitted
+		// scope the caller cannot grant refuses the whole update.
+		if opts.Scopes != nil && !authorized {
+			if err := m.authorizeScopeGrant(ctx, app.TenantID, app.ClientID, *opts.Scopes); err != nil {
+				return nil, err
+			}
+			authorized = true
+		}
+
+		read, err := json.Marshal(app)
+		if err != nil {
+			return nil, &IAMContextError{Message: "failed to update application", Cause: err}
+		}
+		certificatesBefore := clientCertificatesOf(app)
+		if err := applyAppUpdate(app, opts); err != nil {
+			return nil, err
+		}
+		app.Updated = time.Now()
+
+		// Every field is applied to this in-memory copy and committed by
+		// this single write, which lands only while the store still holds
+		// the record this try read.
+		unchanged := func(current *Application) bool {
+			raw, err := json.Marshal(current)
+			return err == nil && bytes.Equal(raw, read)
+		}
+		won, err := guarded.ReplaceAppIf(ctx, app.TenantID, app.ClientID, unchanged, app)
+		if err != nil {
+			return nil, &IAMContextError{Message: "failed to update application", Cause: err}
+		}
+		if !won {
+			continue
+		}
+		m.auditClientCertificates(ctx, auditActionClientCertificatesChanged, app, certificatesBefore)
+		return redactAppSecrets(app), nil
+	}
+	return nil, &AppUpdateConflictError{ClientID: clientID, Tries: appUpdateTries}
+}
+
+// appUpdateTries bounds the tries of an application update that loses its
+// conditional write to another writer.
+const appUpdateTries = 4
+
+// applyAppUpdate applies the requested fields of opts to app. A refused field
+// returns an error with app possibly part-changed: the caller then writes
+// nothing.
+func applyAppUpdate(app *Application, opts UpdateAppOptions) error {
 	if opts.Name != nil {
 		app.Name = *opts.Name
 	}
@@ -421,14 +469,14 @@ func (m *AppManager) UpdateAppInTenant(ctx context.Context, tenantID, clientID s
 	}
 	if opts.DefaultAudience != nil {
 		if err := ValidateDefaultAudience(*opts.DefaultAudience); err != nil {
-			return nil, &AppMetadataError{Cause: &IAMContextError{Message: "invalid default audience", Cause: err}}
+			return &AppMetadataError{Cause: &IAMContextError{Message: "invalid default audience", Cause: err}}
 		}
 		app.DefaultAudience = *opts.DefaultAudience
 	}
 	if opts.GrantTypes != nil {
 		for _, gt := range *opts.GrantTypes {
 			if !isValidGrantType(gt) {
-				return nil, &AppMetadataError{Cause: newInvalidGrantTypeError(gt)}
+				return &AppMetadataError{Cause: newInvalidGrantTypeError(gt)}
 			}
 		}
 		app.GrantTypes = *opts.GrantTypes
@@ -436,27 +484,17 @@ func (m *AppManager) UpdateAppInTenant(ctx context.Context, tenantID, clientID s
 	if opts.ResponseTypes != nil {
 		// app.GrantTypes already holds any grant types this update sets.
 		if err := validateResponseTypes(*opts.ResponseTypes, app.GrantTypes); err != nil {
-			return nil, &AppMetadataError{Cause: err}
+			return &AppMetadataError{Cause: err}
 		}
 		app.ResponseTypes = *opts.ResponseTypes
 	}
 	if opts.Scopes != nil {
 		applyScopeGrant(app, *opts.Scopes)
 	}
-	certificatesBefore := clientCertificatesOf(app)
 	if err := applyMTLSUpdate(app, opts); err != nil {
-		return nil, &AppMetadataError{Cause: err}
+		return &AppMetadataError{Cause: err}
 	}
-
-	app.Updated = time.Now()
-
-	// Update storage
-	if err := m.storage.UpdateApp(ctx, app); err != nil {
-		return nil, &IAMContextError{Message: "failed to update application", Cause: err}
-	}
-	m.auditClientCertificates(ctx, auditActionClientCertificatesChanged, app, certificatesBefore)
-
-	return redactAppSecrets(app), nil
+	return nil
 }
 
 // applyMTLSUpdate applies the token endpoint auth method and the certificates

@@ -85,6 +85,25 @@ func (e *AppKeySetMethodError) Unwrap() error {
 	return &AppFieldNotStoredError{Fields: e.Fields}
 }
 
+// AppUpdateConflictError reports an application update that lost its
+// conditional write to another writer on every try. Nothing was written; the
+// caller may send the update again.
+type AppUpdateConflictError struct {
+	ClientID string
+	Tries    int
+}
+
+// Error implements the error interface.
+func (e *AppUpdateConflictError) Error() string {
+	return "application " + e.ClientID + " kept changing during the update (" +
+		strconv.Itoa(e.Tries) + " tries); nothing was written"
+}
+
+// Unwrap returns a conflict, so callers that map error codes answer 409.
+func (e *AppUpdateConflictError) Unwrap() error {
+	return &dberrors.QBError{Code: dberrors.ErrConflict, Op: "iam.app.update"}
+}
+
 // AppJWKSError says why a JWK Set holds no usable client certificates.
 type AppJWKSError struct {
 	Reason string
