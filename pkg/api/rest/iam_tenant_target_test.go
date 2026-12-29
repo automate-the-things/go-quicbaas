@@ -319,7 +319,6 @@ func TestUpdateRole_SystemAdminCannotReachAnotherTenantsRole(t *testing.T) {
 	}
 }
 
-
 // TestRoleByID_SystemCallerOnItsOwnTenantGetsNotFoundForAForeignRole: the
 // role store admits a system-tenant context to every tenant's role, so a
 // system caller on the role-by-ID routes of its own tenant that names a role
