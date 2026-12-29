@@ -623,9 +623,6 @@ func TestListAllVectors_VerifyStopsOnCanceledContext(t *testing.T) {
 	require.Nil(t, all)
 }
 
-// TestListAllVectors_VectorGoneEveryPassFails lists a vector that storage
-// never returns by ID: every verification fails, and the scan refuses with
-// errIncompleteVectorScan instead of returning the set.
 // TestListAllVectors_DeletedDuringVerifyRestarts deletes a listed vector while
 // the scan re-reads its vectors. Whichever not-found error the client answers
 // with, the scan starts again and returns the set without that vector.
@@ -653,6 +650,9 @@ func TestListAllVectors_DeletedDuringVerifyRestarts(t *testing.T) {
 	}
 }
 
+// TestListAllVectors_VectorGoneEveryPassFails lists a vector that storage
+// never returns by ID: every verification fails, and the scan refuses with
+// errIncompleteVectorScan instead of returning the set.
 func TestListAllVectors_VectorGoneEveryPassFails(t *testing.T) {
 	f := newFakeScanVectorClient(1500)
 	f.gone = map[uint64]bool{7: true}
