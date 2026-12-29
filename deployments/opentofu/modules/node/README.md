@@ -73,11 +73,11 @@ The host brings systemd, cloud-init and a package manager. The unit is also `dep
 
 | Output | Meaning |
 |---|---|
-| `cloud_init_user_data` | The cloud-init user data; it holds no private key |
+| `cloud_init_user_data` | The cloud-init user data; it holds no private key, and it is null when `tls_private_key_pem` is set |
 
 The unit runs the image named by `QUICBAAS_IMAGE` in `node.env`, by its digest or its tag, with the arguments in `QUICBAAS_RUN_ARGS`: the volume `quicbaas-data` at `/data`, `/etc/quicbaas` read-only, any TLS file given by `_path` read-only at the same path, the module's ports published on the host, and the TPM device where `tpm_device` names it. It restarts the container when it fails (`Restart=on-failure`) and names no seal variable. The image's user is uid 1000: a key given by `tls_private_key_path`, and a TPM device, must be readable by it.
 
-User data can be read through a cloud's metadata service and API, so it never carries a private key. Leave the certificate out, and the node's own CA issues one on the first start, or place the key on the host before the node starts and name it with `tls_private_key_path`. Do not read `cloud_init_user_data` in a call that sets `tls_private_key_pem`: the user data does not place that key.
+User data can be read through a cloud's metadata service and API, so it never carries a private key. Leave the certificate out, and the node's own CA issues one on the first start, or place the key on the host before the node starts and name it with `tls_private_key_path`. A call that sets `tls_private_key_pem` gets `null` for `cloud_init_user_data`, so that no host starts with a certificate and no key: passing it on, for example to `base64encode`, fails in that call. Its other outputs are rendered as before.
 
 ### Unsealing such a host
 
