@@ -69,6 +69,10 @@ func (f *fakeServiceContainers) IsRunning(_ context.Context, id string) (bool, e
 	return !f.exited, f.inspectErr
 }
 
+func (*fakeServiceContainers) Exec(context.Context, string, *container.ExecSpec) (*container.ExecResult, error) {
+	return &container.ExecResult{}, nil
+}
+
 func (f *fakeServiceContainers) ExitCode(_ context.Context, id string) (int, bool, error) {
 	f.inspected = append(f.inspected, id)
 	if err := f.notFound(id); err != nil {

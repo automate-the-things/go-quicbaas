@@ -46,6 +46,10 @@ func (p *registryProvider) ExitCode(context.Context, string) (int, bool, error) 
 	return 0, false, nil
 }
 
+func (p *registryProvider) Exec(context.Context, string, *container.ExecSpec) (*container.ExecResult, error) {
+	return &container.ExecResult{}, nil
+}
+
 // The provider types below can hold nil and still answer their methods, so
 // only the check for nil refuses a nil value of one.
 type (
@@ -62,6 +66,9 @@ func (mapProvider) Stop(context.Context, string) error                          
 func (mapProvider) Remove(context.Context, string) error                          { return nil }
 func (mapProvider) IsRunning(context.Context, string) (bool, error)               { return true, nil }
 func (mapProvider) ExitCode(context.Context, string) (int, bool, error)           { return 0, false, nil }
+func (mapProvider) Exec(context.Context, string, *container.ExecSpec) (*container.ExecResult, error) {
+	return &container.ExecResult{}, nil
+}
 
 func (funcProvider) PlatformClass() string                                         { return "platform-func" }
 func (funcProvider) Pull(context.Context, string) error                            { return nil }
@@ -70,6 +77,9 @@ func (funcProvider) Stop(context.Context, string) error                         
 func (funcProvider) Remove(context.Context, string) error                          { return nil }
 func (funcProvider) IsRunning(context.Context, string) (bool, error)               { return true, nil }
 func (funcProvider) ExitCode(context.Context, string) (int, bool, error)           { return 0, false, nil }
+func (funcProvider) Exec(context.Context, string, *container.ExecSpec) (*container.ExecResult, error) {
+	return &container.ExecResult{}, nil
+}
 
 func (chanProvider) PlatformClass() string                                         { return "platform-chan" }
 func (chanProvider) Pull(context.Context, string) error                            { return nil }
@@ -78,6 +88,9 @@ func (chanProvider) Stop(context.Context, string) error                         
 func (chanProvider) Remove(context.Context, string) error                          { return nil }
 func (chanProvider) IsRunning(context.Context, string) (bool, error)               { return true, nil }
 func (chanProvider) ExitCode(context.Context, string) (int, bool, error)           { return 0, false, nil }
+func (chanProvider) Exec(context.Context, string, *container.ExecSpec) (*container.ExecResult, error) {
+	return &container.ExecResult{}, nil
+}
 
 func (sliceProvider) PlatformClass() string                                         { return "platform-slice" }
 func (sliceProvider) Pull(context.Context, string) error                            { return nil }
@@ -86,6 +99,9 @@ func (sliceProvider) Stop(context.Context, string) error                        
 func (sliceProvider) Remove(context.Context, string) error                          { return nil }
 func (sliceProvider) IsRunning(context.Context, string) (bool, error)               { return true, nil }
 func (sliceProvider) ExitCode(context.Context, string) (int, bool, error)           { return 0, false, nil }
+func (sliceProvider) Exec(context.Context, string, *container.ExecSpec) (*container.ExecResult, error) {
+	return &container.ExecResult{}, nil
+}
 
 func TestSandboxProviderRegistry_RegisterAndFor(t *testing.T) {
 	none := func(t *testing.T, r *SandboxProviderRegistry, class string) {
