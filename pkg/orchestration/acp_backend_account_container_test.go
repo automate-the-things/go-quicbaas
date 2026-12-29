@@ -22,6 +22,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 )
 
 // specCapturingContainerRuntime is a minimal ContainerRuntime fake that
@@ -33,10 +35,10 @@ import (
 // test's regression fixture.
 type specCapturingContainerRuntime struct {
 	t       *testing.T
-	gotSpec *ContainerSpec
+	gotSpec *container.ContainerSpec
 }
 
-func (r *specCapturingContainerRuntime) RunInteractive(ctx context.Context, spec *ContainerSpec) (*InteractiveProcess, error) {
+func (r *specCapturingContainerRuntime) RunInteractive(ctx context.Context, spec *container.ContainerSpec) (*container.InteractiveProcess, error) {
 	r.gotSpec = spec
 
 	serverRead, clientWrite, err := os.Pipe()
@@ -58,10 +60,10 @@ func (r *specCapturingContainerRuntime) RunInteractive(ctx context.Context, spec
 		_ = clientWrite.Close()
 		_ = clientRead.Close()
 	}()
-	return &InteractiveProcess{ContainerID: "test-ctr", Stdin: clientWrite, Stdout: clientRead}, nil
+	return &container.InteractiveProcess{ContainerID: "test-ctr", Stdin: clientWrite, Stdout: clientRead}, nil
 }
 
-func (r *specCapturingContainerRuntime) Run(context.Context, *ContainerSpec) (string, error) {
+func (r *specCapturingContainerRuntime) Run(context.Context, *container.ContainerSpec) (string, error) {
 	return "test-ctr", nil
 }
 func (r *specCapturingContainerRuntime) Stop(context.Context, string) error { return nil }
@@ -69,8 +71,8 @@ func (r *specCapturingContainerRuntime) Stop(context.Context, string) error { re
 // Exec satisfies the runtime seam. Nothing in this test runs a command
 // inside a container; a call would be a test asserting behaviour it never
 // arranged, so it refuses rather than answering.
-func (r *specCapturingContainerRuntime) Exec(context.Context, string, *ExecSpec) (*ExecResult, error) {
-	return nil, &ContainerExecError{ContainerID: "fake", Cause: errNoExecInThisTest}
+func (r *specCapturingContainerRuntime) Exec(context.Context, string, *container.ExecSpec) (*container.ExecResult, error) {
+	return nil, &container.ContainerExecError{ContainerID: "fake", Cause: errNoExecInThisTest}
 }
 func (r *specCapturingContainerRuntime) Remove(context.Context, string) error { return nil }
 func (r *specCapturingContainerRuntime) Logs(context.Context, string) (io.ReadCloser, error) {
@@ -82,7 +84,7 @@ func (r *specCapturingContainerRuntime) IsRunning(context.Context, string) (bool
 func (r *specCapturingContainerRuntime) IsAvailable() bool                  { return true }
 func (r *specCapturingContainerRuntime) Pull(context.Context, string) error { return nil }
 
-func mountTarget(spec *ContainerSpec, target string) (string, bool) {
+func mountTarget(spec *container.ContainerSpec, target string) (string, bool) {
 	for _, m := range spec.Mounts {
 		if m.Target == target {
 			return m.Source, true

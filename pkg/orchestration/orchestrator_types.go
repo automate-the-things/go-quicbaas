@@ -19,6 +19,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration/prompts"
 )
@@ -830,15 +831,15 @@ type SpawnSessionRequest struct {
 	// ContextTokens the Agent declares its model accepts.
 	ContextTokens int `json:"context_tokens,omitempty"`
 
-	MCPServers      []MCPServerConfig `json:"mcp_servers,omitempty"`
-	Env             map[string]string `json:"env,omitempty"`              // env vars for agent
-	WorkDir         string            `json:"work_dir,omitempty"`         // explicit work directory
-	SandboxMode     SandboxMode       `json:"sandbox_mode,omitempty"`     // sandbox-first policy selector; takes precedence over Sandboxed
-	Sandboxed       bool              `json:"sandboxed,omitempty"`        // deprecated: use SandboxMode. true = SandboxModeRequired
-	ContainerImage  string            `json:"container_image,omitempty"`  // container image override
-	ContainerConfig *ContainerSpec    `json:"container_config,omitempty"` // full container spec override
-	Persistent      bool              `json:"persistent,omitempty"`       // persistent session with context across prompts
-	ExtraArgs       []string          `json:"extra_args,omitempty"`       // Additional CLI args for the agent command
+	MCPServers      []MCPServerConfig        `json:"mcp_servers,omitempty"`
+	Env             map[string]string        `json:"env,omitempty"`              // env vars for agent
+	WorkDir         string                   `json:"work_dir,omitempty"`         // explicit work directory
+	SandboxMode     SandboxMode              `json:"sandbox_mode,omitempty"`     // sandbox-first policy selector; takes precedence over Sandboxed
+	Sandboxed       bool                     `json:"sandboxed,omitempty"`        // deprecated: use SandboxMode. true = SandboxModeRequired
+	ContainerImage  string                   `json:"container_image,omitempty"`  // container image override
+	ContainerConfig *container.ContainerSpec `json:"container_config,omitempty"` // full container spec override
+	Persistent      bool                     `json:"persistent,omitempty"`       // persistent session with context across prompts
+	ExtraArgs       []string                 `json:"extra_args,omitempty"`       // Additional CLI args for the agent command
 
 	// Keep marks a session bound to no job as one the operator means to keep,
 	// and is persisted on its record (SessionRecord.Keep). Reconciliation
@@ -848,12 +849,12 @@ type SpawnSessionRequest struct {
 	Keep bool `json:"keep,omitempty"`
 
 	// TrustLevel is the integrity tier the caller requires of this session
-	// (see trust_policy.go). It is the trust-axis counterpart of SandboxMode:
+	// (see container.TrustPolicy). It is the trust-axis counterpart of SandboxMode:
 	// TrustLevelDefault — the zero value every legacy caller sends — resolves
 	// against the server's orchestration.trust_policy and any tenant override,
 	// and a level BELOW that floor is refused rather than honored. A caller can
 	// therefore only ever raise its own tier, never opt out of the operator's.
-	TrustLevel TrustLevel `json:"trust_level,omitempty"`
+	TrustLevel container.TrustLevel `json:"trust_level,omitempty"`
 
 	// HostAffinity pins the session to a specific daemon host (Name or Host
 	// field on the fleetregistry.FleetNode). Empty means "any available daemon"
@@ -915,7 +916,7 @@ type SpawnSessionRequest struct {
 	// server's mount policy (managed projects root + operator allowlist)
 	// before any side effects; a source outside every permitted root fails
 	// the spawn with MountNotAllowedError. Ignored for non-sandboxed spawns.
-	ExtraMounts []ContainerMount `json:"extra_mounts,omitempty"`
+	ExtraMounts []container.ContainerMount `json:"extra_mounts,omitempty"`
 
 	// Workspace NAMES the directory the session works in, instead of WorkDir
 	// giving a host path. The host that executes the session — this daemon's

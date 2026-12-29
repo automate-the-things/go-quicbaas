@@ -20,6 +20,7 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 )
 
 // pinningContainerRuntime is a Tier 0 runtime: it satisfies the same
@@ -29,7 +30,7 @@ type pinningContainerRuntime struct {
 	*mockContainerRuntime
 }
 
-func (r *pinningContainerRuntime) VerifyPinnedImage(_ context.Context, _ *ContainerSpec, _ string) error {
+func (r *pinningContainerRuntime) VerifyPinnedImage(_ context.Context, _ *container.ContainerSpec, _ string) error {
 	return nil
 }
 
@@ -39,21 +40,21 @@ type attestingContainerRuntime struct {
 	*mockContainerRuntime
 }
 
-func (r *attestingContainerRuntime) TrustCapabilities() TrustCapabilities {
-	return TrustCapabilities{DigestPinning: true, HostTPM: true, MeasuredLaunch: true}
+func (r *attestingContainerRuntime) TrustCapabilities() container.TrustCapabilities {
+	return container.TrustCapabilities{DigestPinning: true, HostTPM: true, MeasuredLaunch: true}
 }
 
 func (r *attestingContainerRuntime) Attest(
-	_ context.Context, spec *ContainerSpec, containerID string) (*ContainerAttestation, error) {
-	return &ContainerAttestation{ContainerID: containerID, TrustLevel: spec.TrustLevel}, nil
+	_ context.Context, spec *container.ContainerSpec, containerID string) (*container.ContainerAttestation, error) {
+	return &container.ContainerAttestation{ContainerID: containerID, TrustLevel: spec.TrustLevel}, nil
 }
 
 // Compile-time interface checks.
 var (
-	_ pinVerifyingRuntime       = (*pinningContainerRuntime)(nil)
-	_ AttestingContainerRuntime = (*attestingContainerRuntime)(nil)
-	_ TenantTrustPolicyProvider = (*fixedTenantPolicies)(nil)
-	_ TenantPolicyProvider      = (*fixedTenantPolicies)(nil)
+	_ pinVerifyingRuntime                 = (*pinningContainerRuntime)(nil)
+	_ container.AttestingContainerRuntime = (*attestingContainerRuntime)(nil)
+	_ TenantTrustPolicyProvider           = (*fixedTenantPolicies)(nil)
+	_ TenantPolicyProvider                = (*fixedTenantPolicies)(nil)
 )
 
 // fixedTenantPolicies returns one pair of per-tenant overrides for every
@@ -61,20 +62,20 @@ var (
 // optional-interface probe is exercised.
 type fixedTenantPolicies struct {
 	sandbox *SandboxPolicy
-	trust   *TrustPolicy
+	trust   *container.TrustPolicy
 }
 
 func (p *fixedTenantPolicies) SandboxPolicy(string) *SandboxPolicy { return p.sandbox }
 
-func (p *fixedTenantPolicies) TrustPolicy(string) *TrustPolicy { return p.trust }
+func (p *fixedTenantPolicies) TrustPolicy(string) *container.TrustPolicy { return p.trust }
 
 // newTrustHarness builds a SpawnSession fixture with the given server trust
 // policy and container runtime, and records what reached the runtime and the
 // backend.
 func newTrustHarness(
 	t *testing.T,
-	policy TrustPolicy,
-	runtime ContainerRuntime,
+	policy container.TrustPolicy,
+	runtime container.ContainerRuntime,
 ) (AgentService, *agentServiceImpl, *[]*SpawnRequest) {
 	t.Helper()
 
@@ -114,7 +115,7 @@ func TestSpawnSession_TrustPolicyFloorApplies(t *testing.T) {
 	t.Parallel()
 
 	runtime := &pinningContainerRuntime{mockContainerRuntime: &mockContainerRuntime{available: true}}
-	svc, _, spawns := newTrustHarness(t, TrustPolicyPinned, runtime)
+	svc, _, spawns := newTrustHarness(t, container.TrustPolicyPinned, runtime)
 
 	if _, err := svc.SpawnSession(context.Background(), &SpawnSessionRequest{
 		Backend: "mock",
@@ -124,9 +125,9 @@ func TestSpawnSession_TrustPolicyFloorApplies(t *testing.T) {
 	if len(*spawns) != 1 {
 		t.Fatalf("backend spawn calls = %d, want 1", len(*spawns))
 	}
-	if got := (*spawns)[0].TrustLevel; got != TrustLevelPinned {
+	if got := (*spawns)[0].TrustLevel; got != container.TrustLevelPinned {
 		t.Fatalf("backend TrustLevel = %s, want %s (the configured floor)",
-			got, TrustLevelPinned)
+			got, container.TrustLevelPinned)
 	}
 }
 
@@ -136,21 +137,21 @@ func TestSpawnSession_TrustPolicyRejectsWeakerRequest(t *testing.T) {
 	t.Parallel()
 
 	runtime := &pinningContainerRuntime{mockContainerRuntime: &mockContainerRuntime{available: true}}
-	svc, _, spawns := newTrustHarness(t, TrustPolicyPinned, runtime)
+	svc, _, spawns := newTrustHarness(t, container.TrustPolicyPinned, runtime)
 
 	_, err := svc.SpawnSession(context.Background(), &SpawnSessionRequest{
 		Backend:    "mock",
-		TrustLevel: TrustLevelNone,
+		TrustLevel: container.TrustLevelNone,
 	})
-	var violation *TrustLevelViolationError
+	var violation *container.TrustLevelViolationError
 	if !errors.As(err, &violation) {
 		t.Fatalf("expected TrustLevelViolationError, got %T: %v", err, err)
 	}
-	if violation.Requested != TrustLevelNone {
-		t.Errorf("violation.Requested = %s, want %s", violation.Requested, TrustLevelNone)
+	if violation.Requested != container.TrustLevelNone {
+		t.Errorf("violation.Requested = %s, want %s", violation.Requested, container.TrustLevelNone)
 	}
-	if violation.Policy != TrustPolicyPinned {
-		t.Errorf("violation.Policy = %s, want %s", violation.Policy, TrustPolicyPinned)
+	if violation.Policy != container.TrustPolicyPinned {
+		t.Errorf("violation.Policy = %s, want %s", violation.Policy, container.TrustPolicyPinned)
 	}
 	if len(*spawns) != 0 {
 		t.Error("backend spawn was called despite the policy violation")
@@ -166,27 +167,27 @@ func TestSpawnSession_TrustLevelUnprovable_Refused(t *testing.T) {
 
 	cases := []struct {
 		name    string
-		policy  TrustPolicy
-		runtime ContainerRuntime
+		policy  container.TrustPolicy
+		runtime container.ContainerRuntime
 	}{
 		{
 			name:    "attested floor on a pin-only host",
-			policy:  TrustPolicyAttested,
+			policy:  container.TrustPolicyAttested,
 			runtime: &pinningContainerRuntime{mockContainerRuntime: &mockContainerRuntime{available: true}},
 		},
 		{
 			name:    "pinned floor on a host that cannot verify a pin",
-			policy:  TrustPolicyPinned,
+			policy:  container.TrustPolicyPinned,
 			runtime: &mockContainerRuntime{available: true},
 		},
 		{
 			name:    "pinned floor with no runtime at all",
-			policy:  TrustPolicyPinned,
+			policy:  container.TrustPolicyPinned,
 			runtime: nil,
 		},
 		{
 			name:    "pinned floor with an unavailable runtime",
-			policy:  TrustPolicyPinned,
+			policy:  container.TrustPolicyPinned,
 			runtime: &pinningContainerRuntime{mockContainerRuntime: &mockContainerRuntime{available: false}},
 		},
 	}
@@ -196,7 +197,7 @@ func TestSpawnSession_TrustLevelUnprovable_Refused(t *testing.T) {
 
 			svc, _, spawns := newTrustHarness(t, tc.policy, tc.runtime)
 			_, err := svc.SpawnSession(context.Background(), &SpawnSessionRequest{Backend: "mock"})
-			var violation *TrustLevelViolationError
+			var violation *container.TrustLevelViolationError
 			if !errors.As(err, &violation) {
 				t.Fatalf("expected TrustLevelViolationError, got %T: %v", err, err)
 			}
@@ -214,14 +215,14 @@ func TestSpawnSession_TrustLevelUnprovable_Refused(t *testing.T) {
 func TestSpawnSession_TrustPolicyOptIn_Unchanged(t *testing.T) {
 	t.Parallel()
 
-	svc, _, spawns := newTrustHarness(t, TrustPolicyOptIn, nil)
+	svc, _, spawns := newTrustHarness(t, container.TrustPolicyOptIn, nil)
 	if _, err := svc.SpawnSession(context.Background(), &SpawnSessionRequest{
 		Backend: "mock",
 	}); err != nil {
 		t.Fatalf("SpawnSession error: %v", err)
 	}
-	if got := (*spawns)[0].TrustLevel; got != TrustLevelNone {
-		t.Fatalf("backend TrustLevel = %s, want %s", got, TrustLevelNone)
+	if got := (*spawns)[0].TrustLevel; got != container.TrustLevelNone {
+		t.Fatalf("backend TrustLevel = %s, want %s", got, container.TrustLevelNone)
 	}
 }
 
@@ -233,15 +234,15 @@ func TestSpawnSession_ResolvedTrustLevelOnContainerSpec(t *testing.T) {
 
 	base := &mockContainerRuntime{available: true, runID: "container-trust"}
 	runtime := &attestingContainerRuntime{mockContainerRuntime: base}
-	svc, impl, _ := newTrustHarness(t, TrustPolicyPinned, runtime)
+	svc, impl, _ := newTrustHarness(t, container.TrustPolicyPinned, runtime)
 	impl.SetMountPolicy(&MountPolicy{})
 
 	if _, err := svc.SpawnSession(context.Background(), &SpawnSessionRequest{
 		Backend:   "mock",
 		Sandboxed: true,
-		ContainerConfig: &ContainerSpec{
+		ContainerConfig: &container.ContainerSpec{
 			Image:      "ghcr.io/example/agent@" + testDigest,
-			TrustLevel: TrustLevelNone,
+			TrustLevel: container.TrustLevelNone,
 		},
 	}); err != nil {
 		t.Fatalf("SpawnSession error: %v", err)
@@ -249,8 +250,8 @@ func TestSpawnSession_ResolvedTrustLevelOnContainerSpec(t *testing.T) {
 	if len(base.runCalls) != 1 {
 		t.Fatalf("container runtime run calls = %d, want 1", len(base.runCalls))
 	}
-	if got := base.runCalls[0].Spec.TrustLevel; got != TrustLevelPinned {
-		t.Fatalf("container spec TrustLevel = %s, want the resolved %s", got, TrustLevelPinned)
+	if got := base.runCalls[0].Spec.TrustLevel; got != container.TrustLevelPinned {
+		t.Fatalf("container spec TrustLevel = %s, want the resolved %s", got, container.TrustLevelPinned)
 	}
 }
 
@@ -270,7 +271,7 @@ func TestSpawnSession_TrustLevelPersistedForResume(t *testing.T) {
 	if !ok {
 		t.Fatal("agent service is not the package implementation")
 	}
-	impl.SetTrustPolicy(TrustPolicyPinned)
+	impl.SetTrustPolicy(container.TrustPolicyPinned)
 	impl.SetContainerRuntime(runtime)
 
 	resp, err := svc.SpawnSession(context.Background(), &SpawnSessionRequest{Backend: "mock"})
@@ -281,11 +282,11 @@ func TestSpawnSession_TrustLevelPersistedForResume(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetSession error: %v", err)
 	}
-	if record.TrustLevel != TrustLevelPinned {
-		t.Fatalf("record.TrustLevel = %s, want %s", record.TrustLevel, TrustLevelPinned)
+	if record.TrustLevel != container.TrustLevelPinned {
+		t.Fatalf("record.TrustLevel = %s, want %s", record.TrustLevel, container.TrustLevelPinned)
 	}
-	if replayed := spawnRequestFromRecord(record); replayed.TrustLevel != TrustLevelPinned {
-		t.Fatalf("replayed TrustLevel = %s, want %s", replayed.TrustLevel, TrustLevelPinned)
+	if replayed := spawnRequestFromRecord(record); replayed.TrustLevel != container.TrustLevelPinned {
+		t.Fatalf("replayed TrustLevel = %s, want %s", replayed.TrustLevel, container.TrustLevelPinned)
 	}
 }
 
@@ -295,29 +296,29 @@ func TestSpawnSession_TrustLevelPersistedForResume(t *testing.T) {
 func TestResolveTrustLevel_TenantOverrideOnlyTightens(t *testing.T) {
 	t.Parallel()
 
-	caps := TrustCapabilities{DigestPinning: true, HostTPM: true, MeasuredLaunch: true}
-	optIn := TrustPolicyOptIn
-	measured := TrustPolicyMeasured
+	caps := container.TrustCapabilities{DigestPinning: true, HostTPM: true, MeasuredLaunch: true}
+	optIn := container.TrustPolicyOptIn
+	measured := container.TrustPolicyMeasured
 
 	// A weaker tenant override is ignored: the server floor still applies.
-	level, err := ResolveTrustLevel(TrustLevelDefault, TrustPolicyAttested, &optIn, caps)
+	level, err := container.ResolveTrustLevel(container.TrustLevelDefault, container.TrustPolicyAttested, &optIn, caps)
 	if err != nil {
 		t.Fatalf("ResolveTrustLevel error: %v", err)
 	}
-	if level != TrustLevelAttested {
-		t.Fatalf("level = %s, want the server floor %s", level, TrustLevelAttested)
+	if level != container.TrustLevelAttested {
+		t.Fatalf("level = %s, want the server floor %s", level, container.TrustLevelAttested)
 	}
-	if _, err := ResolveTrustLevel(TrustLevelNone, TrustPolicyAttested, &optIn, caps); err == nil {
+	if _, err := container.ResolveTrustLevel(container.TrustLevelNone, container.TrustPolicyAttested, &optIn, caps); err == nil {
 		t.Fatal("a weaker override must not let a request drop below the server floor")
 	}
 
 	// A stricter tenant override raises the floor.
-	level, err = ResolveTrustLevel(TrustLevelDefault, TrustPolicyOptIn, &measured, caps)
+	level, err = container.ResolveTrustLevel(container.TrustLevelDefault, container.TrustPolicyOptIn, &measured, caps)
 	if err != nil {
 		t.Fatalf("ResolveTrustLevel error: %v", err)
 	}
-	if level != TrustLevelMeasured {
-		t.Fatalf("level = %s, want the tenant floor %s", level, TrustLevelMeasured)
+	if level != container.TrustLevelMeasured {
+		t.Fatalf("level = %s, want the tenant floor %s", level, container.TrustLevelMeasured)
 	}
 }
 
@@ -353,8 +354,8 @@ func TestSpawnSession_TenantTrustOverrideTightens(t *testing.T) {
 	t.Parallel()
 
 	runtime := &pinningContainerRuntime{mockContainerRuntime: &mockContainerRuntime{available: true}}
-	svc, impl, spawns := newTrustHarness(t, TrustPolicyOptIn, runtime)
-	pinned := TrustPolicyPinned
+	svc, impl, spawns := newTrustHarness(t, container.TrustPolicyOptIn, runtime)
+	pinned := container.TrustPolicyPinned
 	impl.SetTenantPolicyProvider(&fixedTenantPolicies{trust: &pinned})
 
 	if _, err := svc.SpawnSession(context.Background(), &SpawnSessionRequest{
@@ -362,8 +363,8 @@ func TestSpawnSession_TenantTrustOverrideTightens(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("SpawnSession error: %v", err)
 	}
-	if got := (*spawns)[0].TrustLevel; got != TrustLevelPinned {
-		t.Fatalf("backend TrustLevel = %s, want the tenant floor %s", got, TrustLevelPinned)
+	if got := (*spawns)[0].TrustLevel; got != container.TrustLevelPinned {
+		t.Fatalf("backend TrustLevel = %s, want the tenant floor %s", got, container.TrustLevelPinned)
 	}
 }
 
@@ -373,7 +374,7 @@ func TestSpawnSession_TenantTrustOverrideTightens(t *testing.T) {
 func TestTrustCapabilities_BackendRuntimeWins(t *testing.T) {
 	t.Parallel()
 
-	svc, impl, _ := newTrustHarness(t, TrustPolicyPinned, nil)
+	svc, impl, _ := newTrustHarness(t, container.TrustPolicyPinned, nil)
 	if svc == nil {
 		t.Fatal("nil service")
 	}
@@ -402,7 +403,7 @@ func TestTrustPolicyVocabularyMatchesConfig(t *testing.T) {
 
 	// Every value the config accepts parses here, and round-trips.
 	for _, name := range config.OrchestrationTrustPolicies {
-		policy, err := ParseTrustPolicy(name)
+		policy, err := container.ParseTrustPolicy(name)
 		if err != nil {
 			t.Fatalf("ParseTrustPolicy(%q) error = %v; config accepts a policy this package does not",
 				name, err)
@@ -414,7 +415,7 @@ func TestTrustPolicyVocabularyMatchesConfig(t *testing.T) {
 	}
 
 	// Every policy this package defines is a value the config accepts.
-	for policy := TrustPolicyOptIn; policy <= TrustPolicyMeasured; policy++ {
+	for policy := container.TrustPolicyOptIn; policy <= container.TrustPolicyMeasured; policy++ {
 		if !slices.Contains(config.OrchestrationTrustPolicies, policy.String()) {
 			t.Errorf("trust policy %q is missing from config.OrchestrationTrustPolicies",
 				policy.String())

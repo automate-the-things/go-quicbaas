@@ -9,24 +9,24 @@ import (
 
 	xkmsattestation "github.com/jeremyhahn/go-xkms/pkg/attestation"
 
-	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 )
 
 // ErrImageVerifierNoStore is returned by NewImageVerifier without a store.
 var ErrImageVerifierNoStore = stderrors.New("image verifier: an attestation store is required")
 
-// imageVerifier is the Verifier's orchestration.ImageVerifier: it judges a
+// imageVerifier is the Verifier's container.ImageVerifier: it judges a
 // container image signature against the tenant's image-signer
 // endorsements with the go-xkms attestation verifier.
 type imageVerifier struct {
 	svc *attestationService
 }
 
-// NewImageVerifier returns the orchestration.ImageVerifier a measured
+// NewImageVerifier returns the container.ImageVerifier a measured
 // launch checks image signatures with. The signer chain of a signature
 // must terminate at an image-signer endorsement in store, and the leaf must
 // have signed the image digest; there is no trust on first use.
-func NewImageVerifier(store AttestationStore, opts ...AttestationOption) (orchestration.ImageVerifier, error) {
+func NewImageVerifier(store AttestationStore, opts ...AttestationOption) (container.ImageVerifier, error) {
 	if store == nil {
 		return nil, ErrImageVerifierNoStore
 	}
@@ -38,8 +38,8 @@ func NewImageVerifier(store AttestationStore, opts ...AttestationOption) (orches
 	return &imageVerifier{svc: svc}, nil
 }
 
-// VerifyImageSignature implements orchestration.ImageVerifier.
-func (v *imageVerifier) VerifyImageSignature(ctx context.Context, sig *orchestration.ImageSignature) error {
+// VerifyImageSignature implements container.ImageVerifier.
+func (v *imageVerifier) VerifyImageSignature(ctx context.Context, sig *container.ImageSignature) error {
 	if sig == nil {
 		return stderrors.New("image signature is required")
 	}

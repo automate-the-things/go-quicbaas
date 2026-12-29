@@ -23,6 +23,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
@@ -355,7 +356,7 @@ func (d *Daemon) containerReapLoop(reaper *orchestration.ContainerReaper) {
 	}()
 	ticker := time.NewTicker(orchestration.DefaultContainerReapInterval)
 	defer ticker.Stop()
-	reaper.Run(ctx, ticker.C, func(sweep orchestration.ContainerSweep, err error) {
+	reaper.Run(ctx, ticker.C, func(sweep container.ContainerSweep, err error) {
 		if err != nil && ctx.Err() == nil {
 			d.logger.Warnf("fleet node daemon: container reap: %v", err)
 		}

@@ -24,15 +24,15 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
-	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service/attestationtest"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
 // newHostAppraiserWorld returns an endorsed verifier world and a host
 // appraiser over the same store.
-func newHostAppraiserWorld(t *testing.T) (*verifierWorld, orchestration.HostAppraiser) {
+func newHostAppraiserWorld(t *testing.T) (*verifierWorld, container.HostAppraiser) {
 	t.Helper()
 	w := newVerifierWorld(t)
 	w.endorse(t)
@@ -45,14 +45,14 @@ func newHostAppraiserWorld(t *testing.T) (*verifierWorld, orchestration.HostAppr
 
 // hostEvidence signs pcrs with the world's attestation key and returns the
 // evidence a TPMAttestingRuntime would hand over.
-func (w *verifierWorld) hostEvidence(t *testing.T, pcrs map[uint32][]byte, referenceValues string) *orchestration.HostEvidence {
+func (w *verifierWorld) hostEvidence(t *testing.T, pcrs map[uint32][]byte, referenceValues string) *container.HostEvidence {
 	t.Helper()
 	nonce := []byte("host-appraiser-nonce")
 	quote, err := attestationtest.SignQuote(w.ak, pcrs, nonce)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &orchestration.HostEvidence{
+	return &container.HostEvidence{
 		ReferenceValues: referenceValues,
 		AKCertificate:   w.ak.Certificate,
 		Nonce:           nonce,
@@ -167,9 +167,9 @@ func TestHostAppraiser_ReferencePCRs(t *testing.T) {
 // values that hold no digest in bank.
 func assertBankUncovered(t *testing.T, err error, name string, bank crypto.Hash) {
 	t.Helper()
-	var uncovered *orchestration.ReferenceBankUncoveredError
-	if !stderrors.As(err, &uncovered) || !stderrors.Is(err, orchestration.ErrReferenceBankUncovered) {
-		t.Fatalf("ReferencePCRs(%s, %s) = %v, want *orchestration.ReferenceBankUncoveredError", name, bank, err)
+	var uncovered *container.ReferenceBankUncoveredError
+	if !stderrors.As(err, &uncovered) || !stderrors.Is(err, container.ErrReferenceBankUncovered) {
+		t.Fatalf("ReferencePCRs(%s, %s) = %v, want *container.ReferenceBankUncoveredError", name, bank, err)
 	}
 	if uncovered.ReferenceValues != name || uncovered.Bank != bank {
 		t.Fatalf("uncovered = %+v, want %s in %s", uncovered, name, bank)
@@ -281,7 +281,7 @@ func (w *verifierWorld) putReferenceDigests(t *testing.T, name string, digests [
 }
 
 // failureOf returns the appraisal failure of check, or nil when it did not fail.
-func failureOf(appraisal *orchestration.HostAppraisal, check string) *orchestration.HostAppraisalFailure {
+func failureOf(appraisal *container.HostAppraisal, check string) *container.HostAppraisalFailure {
 	for i := range appraisal.Failures {
 		if appraisal.Failures[i].Check == check {
 			return &appraisal.Failures[i]
@@ -297,7 +297,7 @@ func failureOf(appraisal *orchestration.HostAppraisal, check string) *orchestrat
 // measurement PCR.
 func TestHostAppraiser_EventLogLeavesTheLaunchPCROut(t *testing.T) {
 	w, appraiser := newHostAppraiserWorld(t)
-	const launchPCR = uint32(orchestration.MeasurementPCRDefault)
+	const launchPCR = uint32(container.MeasurementPCRDefault)
 	digest := func(b byte) []byte { return bytes.Repeat([]byte{b}, sha256.Size) }
 	bootLog, boot := attestationtest.BootEventLog([]attestationtest.LogEvent{
 		{PCR: 0, Digest: digest(0x01)},
@@ -310,7 +310,7 @@ func TestHostAppraiser_EventLogLeavesTheLaunchPCROut(t *testing.T) {
 	}
 	w.putReferenceValues(t, "measured", measured())
 
-	appraise := func(t *testing.T, pcrs map[uint32][]byte, eventLog []byte, launchPCRs []uint32) *orchestration.HostAppraisal {
+	appraise := func(t *testing.T, pcrs map[uint32][]byte, eventLog []byte, launchPCRs []uint32) *container.HostAppraisal {
 		t.Helper()
 		ev := w.hostEvidence(t, pcrs, "measured")
 		ev.EventLog = eventLog

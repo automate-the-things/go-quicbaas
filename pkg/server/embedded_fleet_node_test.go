@@ -25,6 +25,7 @@ import (
 	"google.golang.org/grpc/test/bufconn"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
@@ -242,7 +243,7 @@ func TestBuildEmbeddedAgentBackends_DefaultsToOllama(t *testing.T) {
 	t.Parallel()
 
 	log := makeNoopLogger()
-	backends, err := buildEmbeddedFleetNodeBackends(nil, "http://127.0.0.1:11434", orchestration.SandboxNetworkDefault, orchestration.SandboxSecurity{}, nil, log)
+	backends, err := buildEmbeddedFleetNodeBackends(nil, "http://127.0.0.1:11434", container.SandboxNetworkDefault, container.SandboxSecurity{}, nil, log)
 	require.NoError(t, err)
 	_, ok := backends["ollama"]
 	assert.True(t, ok, "default backend must be ollama")
@@ -253,7 +254,7 @@ func TestBuildEmbeddedAgentBackends_UnknownKindSkipped(t *testing.T) {
 
 	log := makeNoopLogger()
 	// Mixing a valid backend with an unknown one: should succeed with just the valid backend.
-	backends, err := buildEmbeddedFleetNodeBackends([]string{"ollama", "unknown-kind"}, config.DefaultOllamaBaseURL, orchestration.SandboxNetworkDefault, orchestration.SandboxSecurity{}, nil, log)
+	backends, err := buildEmbeddedFleetNodeBackends([]string{"ollama", "unknown-kind"}, config.DefaultOllamaBaseURL, container.SandboxNetworkDefault, container.SandboxSecurity{}, nil, log)
 	require.NoError(t, err)
 	_, ok := backends["ollama"]
 	assert.True(t, ok)
@@ -263,7 +264,7 @@ func TestBuildEmbeddedAgentBackends_AllUnknownReturnsError(t *testing.T) {
 	t.Parallel()
 
 	log := makeNoopLogger()
-	_, err := buildEmbeddedFleetNodeBackends([]string{"unsupported-a", "unsupported-b"}, "", orchestration.SandboxNetworkDefault, orchestration.SandboxSecurity{}, nil, log)
+	_, err := buildEmbeddedFleetNodeBackends([]string{"unsupported-a", "unsupported-b"}, "", container.SandboxNetworkDefault, container.SandboxSecurity{}, nil, log)
 	require.Error(t, err, "all-unknown backends must return error")
 }
 
@@ -361,7 +362,7 @@ func TestInstallEmbeddedBackendDialer_InitializesMap(t *testing.T) {
 func TestBuildEmbeddedAgentMetadata_WithCert(t *testing.T) {
 	t.Parallel()
 
-	m := buildEmbeddedFleetNodeMetadata("myhost", []byte("fake-cert-pem"), orchestration.SandboxNetworkDefault)
+	m := buildEmbeddedFleetNodeMetadata("myhost", []byte("fake-cert-pem"), container.SandboxNetworkDefault)
 	assert.Equal(t, "true", m["embedded"])
 	assert.Equal(t, "myhost", m["hostname"])
 	assert.Equal(t, "true", m["cert_issued"], "cert_issued must be set when certPEM is non-empty")
@@ -370,7 +371,7 @@ func TestBuildEmbeddedAgentMetadata_WithCert(t *testing.T) {
 func TestBuildEmbeddedAgentMetadata_WithoutCert(t *testing.T) {
 	t.Parallel()
 
-	m := buildEmbeddedFleetNodeMetadata("myhost", nil, orchestration.SandboxNetworkHost)
+	m := buildEmbeddedFleetNodeMetadata("myhost", nil, container.SandboxNetworkHost)
 	assert.Equal(t, "true", m["embedded"])
 	assert.Equal(t, "host", m[orchestration.FleetNodeSandboxNetworkMetadataKey],
 		"the node reports the network its sandboxed containers join")
@@ -500,7 +501,7 @@ func TestBuildEmbeddedAgentBackends_ACPKinds(t *testing.T) {
 
 	log := makeNoopLogger()
 	backends, err := buildEmbeddedFleetNodeBackends(
-		[]string{"ollama", "claude", "codex", "opencode"}, config.DefaultOllamaBaseURL, orchestration.SandboxNetworkDefault, orchestration.SandboxSecurity{}, nil, log)
+		[]string{"ollama", "claude", "codex", "opencode"}, config.DefaultOllamaBaseURL, container.SandboxNetworkDefault, container.SandboxSecurity{}, nil, log)
 	require.NoError(t, err)
 
 	for _, name := range []string{"ollama", "claude", "codex", "opencode"} {
@@ -518,7 +519,7 @@ func TestBuildEmbeddedAgentBackends_ClaudeRunsTheCodingTierByDefault(t *testing.
 	t.Parallel()
 
 	backends, err := buildEmbeddedFleetNodeBackends(
-		[]string{"claude"}, "", orchestration.SandboxNetworkDefault, orchestration.SandboxSecurity{}, nil, makeNoopLogger())
+		[]string{"claude"}, "", container.SandboxNetworkDefault, container.SandboxSecurity{}, nil, makeNoopLogger())
 	require.NoError(t, err)
 
 	claude, ok := backends["claude"].(*orchestration.ACPBackend)

@@ -19,6 +19,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 )
 
 // testKnownHosts is the pinned forge host key a test spec carries.
@@ -367,7 +369,7 @@ func TestSessionWorkspacePath_RefusesABadKey(t *testing.T) {
 // and the caller's mounts kept.
 func TestProvisionedWorkspace_ApplyTo(t *testing.T) {
 	t.Parallel()
-	req := &SpawnRequest{ExtraMounts: []ContainerMount{{Source: "/sock", Target: "/run/x", ReadOnly: true}}}
+	req := &SpawnRequest{ExtraMounts: []container.ContainerMount{{Source: "/sock", Target: "/run/x", ReadOnly: true}}}
 	(&ProvisionedWorkspace{Dir: "/root/t/p/workspace/k", SpecDir: "/root/t/p/workspace/quicbaas-workspace-1"}).ApplyTo(req)
 	if req.WorkDir != "/root/t/p/workspace/k" {
 		t.Fatalf("WorkDir = %q", req.WorkDir)

@@ -16,6 +16,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jeremyhahn/go-quicbaas/internal/containerruntime/attesting"
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
@@ -34,15 +36,15 @@ var errServicesConfig = errors.New("services config")
 // launcher uses.
 type serviceContainers interface {
 	Pull(ctx context.Context, image string) error
-	Run(ctx context.Context, spec *orchestration.ContainerSpec) (string, error)
+	Run(ctx context.Context, spec *container.ContainerSpec) (string, error)
 	Stop(ctx context.Context, containerID string) error
 	Remove(ctx context.Context, containerID string) error
 	// IsRunning reports whether the container runs; a container that is
-	// gone answers orchestration.ErrContainerNotFound.
+	// gone answers container.ErrContainerNotFound.
 	IsRunning(ctx context.Context, containerID string) (bool, error)
 	// ExitCode reports the container's exit code once it has exited, and
 	// exited false while it has not; a container that is gone answers
-	// orchestration.ErrContainerNotFound.
+	// container.ErrContainerNotFound.
 	ExitCode(ctx context.Context, containerID string) (code int, exited bool, err error)
 }
 
@@ -56,7 +58,7 @@ type serviceContainers interface {
 // touched.
 type serviceSandboxes interface {
 	// CreateSandbox creates the instance's sandbox and answers its ID. The
-	// spec sets only Name, Network (an orchestration.SandboxNetwork), Ports
+	// spec sets only Name, Network (an container.SandboxNetwork), Ports
 	// ("host:container[/proto]"), MemoryBytes and MilliCPU (the limits on
 	// the unit's cgroup parent), Labels and Volumes; every other field is
 	// zero. The sandbox owns the volume claims, holding each once for the
@@ -65,19 +67,19 @@ type serviceSandboxes interface {
 	// none. Whenever a sandbox was created its ID is answered, with the
 	// error if there is one; an empty ID with an error means nothing was
 	// created.
-	CreateSandbox(ctx context.Context, spec *orchestration.ContainerSpec) (string, error)
+	CreateSandbox(ctx context.Context, spec *container.ContainerSpec) (string, error)
 	// RunInSandbox starts a container joined to the sandbox: it shares the
 	// sandbox's network, IPC and UTS namespaces and its volumes, and has no
 	// network, published ports or volume claims of its own. Whenever a
 	// container was created its ID is answered, with the error if there is
 	// one; an empty ID with an error means nothing was created.
-	RunInSandbox(ctx context.Context, sandboxID string, spec *orchestration.ContainerSpec) (string, error)
+	RunInSandbox(ctx context.Context, sandboxID string, spec *container.ContainerSpec) (string, error)
 	// Wait blocks until the container exits and answers its exit code. It
 	// returns when its context ends, with the context's error.
 	Wait(ctx context.Context, containerID string) (int, error)
 	// RemoveSandbox removes the sandbox, named by its ID or the name it was
 	// created with; one that is gone answers
-	// orchestration.ErrContainerNotFound.
+	// container.ErrContainerNotFound.
 	RemoveSandbox(ctx context.Context, sandboxID string) error
 }
 
@@ -181,7 +183,7 @@ func (s *Server) serviceEngine() (serviceContainers, error) {
 	if s.opts.measuredLaunch == nil {
 		return plain()
 	}
-	return newMeasuredContainers(s.opts.measuredLaunch, plain, func() *orchestration.TPMAttestingRuntime {
+	return newMeasuredContainers(s.opts.measuredLaunch, plain, func() *attesting.TPMAttestingRuntime {
 		provider, ok := s.quicBaaSService.(service.MeasuredLaunchRuntimeProvider)
 		if !ok {
 			return nil
@@ -320,7 +322,7 @@ const (
 // read-only into spec. The workload authenticates with what it finds
 // there; nothing is injected on its behalf. It answers the delivery's
 // number, which a launch that fails passes to dropCredentials.
-func (l *containerLauncher) deliverIdentity(ctx context.Context, svc *serviceplane.Service, spec *orchestration.ContainerSpec) (uint64, error) {
+func (l *containerLauncher) deliverIdentity(ctx context.Context, svc *serviceplane.Service, spec *container.ContainerSpec) (uint64, error) {
 	var store grants.SecretStore
 	if l.credentials != nil {
 		store = l.credentials()
@@ -340,11 +342,11 @@ func (l *containerLauncher) deliverIdentity(ctx context.Context, svc *servicepla
 	if err != nil {
 		return 0, err
 	}
-	spec.Mounts = append(spec.Mounts, orchestration.ContainerMount{
+	spec.Mounts = append(spec.Mounts, container.ContainerMount{
 		Source:   dir,
 		Target:   serviceIdentityMount,
 		ReadOnly: true,
-		Type:     orchestration.MountTypeBind,
+		Type:     container.MountTypeBind,
 	})
 	if spec.Env == nil {
 		spec.Env = map[string]string{}
@@ -694,7 +696,7 @@ func (l *containerLauncher) Launch(ctx context.Context, svc *serviceplane.Servic
 	sort.Strings(ports)
 	// base is what every container of the instance shares; each container's
 	// spec is a copy of it (unitContainerSpec).
-	base := &orchestration.ContainerSpec{
+	base := &container.ContainerSpec{
 		Ports:       ports,
 		MemoryBytes: m.Resources.MemoryBytes,
 		Labels: map[string]string{
@@ -722,9 +724,9 @@ func (l *containerLauncher) Launch(ctx context.Context, svc *serviceplane.Servic
 	// that does not measure one cannot start a unit that references any.
 	// The refusal comes before the prior instance's identity and container
 	// are touched.
-	if referencesParameters(&m) && !orchestration.ResolvesConfig(engine) {
+	if referencesParameters(&m) && !container.ResolvesConfig(engine) {
 		return fmt.Errorf("launch %s/%s: %w: the engine does not measure the launch its parameters need: %w",
-			svc.Tenant, svc.Name, errServiceUnenforceable, orchestration.ErrConfigUnresolved)
+			svc.Tenant, svc.Name, errServiceUnenforceable, container.ErrConfigUnresolved)
 	}
 	// An instance's parameter files live in one directory, which each
 	// resolution replaces: only a unit of one container takes parameters.
@@ -770,7 +772,7 @@ func (l *containerLauncher) Launch(ctx context.Context, svc *serviceplane.Servic
 // holds the files of the instance this launch replaces, which still runs
 // when the pull or the removal fails: neither failure removes them; a Run
 // that fails does (cfg).
-func launchOne(ctx context.Context, engine serviceContainers, svc *serviceplane.Service, base *orchestration.ContainerSpec, c serviceplane.Container,
+func launchOne(ctx context.Context, engine serviceContainers, svc *serviceplane.Service, base *container.ContainerSpec, c serviceplane.Container,
 	cfg *serviceConfig) error {
 	spec := unitContainerSpec(base, svc, c, false)
 	if err := engine.Pull(ctx, containerImage(c)); err != nil {
@@ -807,7 +809,7 @@ func launchOne(ctx context.Context, engine serviceContainers, svc *serviceplane.
 // start fails after its parameters were resolved removes their files (cfg),
 // as launchOne does.
 func launchUnit(ctx context.Context, engine serviceContainers, sandboxes serviceSandboxes, svc *serviceplane.Service,
-	base *orchestration.ContainerSpec, unit serviceUnit, initLimit time.Duration, cfg *serviceConfig) error {
+	base *container.ContainerSpec, unit serviceUnit, initLimit time.Duration, cfg *serviceConfig) error {
 	pulled := map[string]bool{}
 	for _, c := range append(append([]serviceplane.Container(nil), unit.inits...), unit.running()...) {
 		image := containerImage(c)
@@ -825,14 +827,14 @@ func launchUnit(ctx context.Context, engine serviceContainers, sandboxes service
 	}
 	// The sandbox holds the unit's network, ports, limits, labels and
 	// volume claims, and nothing else.
-	box := &orchestration.ContainerSpec{
+	box := &container.ContainerSpec{
 		Name:        serviceInstanceName(svc),
 		Network:     base.Network,
 		Ports:       append([]string(nil), base.Ports...),
 		MemoryBytes: base.MemoryBytes,
 		MilliCPU:    base.MilliCPU,
 		Labels:      copyStringMap(base.Labels),
-		Volumes:     append([]orchestration.VolumeClaim(nil), base.Volumes...),
+		Volumes:     append([]container.VolumeClaim(nil), base.Volumes...),
 	}
 	sandboxID, err := sandboxes.CreateSandbox(ctx, box)
 	if err == nil && sandboxID == "" {
@@ -966,19 +968,19 @@ func containerImage(c serviceplane.Container) string {
 // unitContainerSpec is one container's spec: a copy of the instance's base
 // spec, its slices and maps not shared, with the container's name
 // (unitContainerName) and image.
-func unitContainerSpec(base *orchestration.ContainerSpec, svc *serviceplane.Service, c serviceplane.Container, sandboxed bool) *orchestration.ContainerSpec {
+func unitContainerSpec(base *container.ContainerSpec, svc *serviceplane.Service, c serviceplane.Container, sandboxed bool) *container.ContainerSpec {
 	spec := *base
 	spec.Name = unitContainerName(svc, c.Name, sandboxed)
 	spec.Image = c.Image.Reference
 	spec.ImageDigest = c.Image.Digest
 	spec.Ports = append([]string(nil), base.Ports...)
-	spec.Mounts = append([]orchestration.ContainerMount(nil), base.Mounts...)
-	spec.Volumes = append([]orchestration.VolumeClaim(nil), base.Volumes...)
-	spec.Devices = append([]orchestration.ContainerDevice(nil), base.Devices...)
+	spec.Mounts = append([]container.ContainerMount(nil), base.Mounts...)
+	spec.Volumes = append([]container.VolumeClaim(nil), base.Volumes...)
+	spec.Devices = append([]container.ContainerDevice(nil), base.Devices...)
 	spec.CapAdd = append([]string(nil), base.CapAdd...)
 	spec.CapDrop = append([]string(nil), base.CapDrop...)
-	spec.Ulimits = append([]orchestration.ContainerUlimit(nil), base.Ulimits...)
-	spec.ConfigRefs = append([]orchestration.ContainerConfigRef(nil), base.ConfigRefs...)
+	spec.Ulimits = append([]container.ContainerUlimit(nil), base.Ulimits...)
+	spec.ConfigRefs = append([]container.ContainerConfigRef(nil), base.ConfigRefs...)
 	spec.Env = copyStringMap(base.Env)
 	spec.Labels = copyStringMap(base.Labels)
 	return &spec
@@ -1020,11 +1022,11 @@ const (
 // without a volume attacher refuses a spec that carries them rather than
 // launch the service without its storage. A manifest without a tenant or a
 // name cannot scope its claims and is refused.
-func applyServiceIsolation(m *serviceplane.Manifest, spec *orchestration.ContainerSpec) error {
+func applyServiceIsolation(m *serviceplane.Manifest, spec *container.ContainerSpec) error {
 	switch m.Policy.Sandbox {
 	case serviceSandboxDefault:
 		spec.CapDrop = []string{"ALL"}
-		spec.PidsLimit = orchestration.DefaultSandboxPidsLimit
+		spec.PidsLimit = container.DefaultSandboxPidsLimit
 	default:
 		return fmt.Errorf("%w: sandbox policy %q", errServiceUnenforceable, m.Policy.Sandbox)
 	}
@@ -1037,9 +1039,9 @@ func applyServiceIsolation(m *serviceplane.Manifest, spec *orchestration.Contain
 	}
 	switch m.Policy.Network {
 	case serviceNetworkNone:
-		spec.Network = string(orchestration.SandboxNetworkNone)
+		spec.Network = string(container.SandboxNetworkNone)
 	case serviceNetworkEgress:
-		spec.Network = string(orchestration.SandboxNetworkBridge)
+		spec.Network = string(container.SandboxNetworkBridge)
 	default:
 		return fmt.Errorf("%w: network policy %q", errServiceUnenforceable, m.Policy.Network)
 	}
@@ -1080,7 +1082,7 @@ func applyServiceIsolation(m *serviceplane.Manifest, spec *orchestration.Contain
 		if m.Tenant == "" || m.Name == "" {
 			return fmt.Errorf("%w: volume %q: the manifest names no tenant or service to scope it by", errServiceUnenforceable, v.Name)
 		}
-		spec.Volumes = append(spec.Volumes, orchestration.VolumeClaim{
+		spec.Volumes = append(spec.Volumes, container.VolumeClaim{
 			Name:      serviceVolumeName(m.Tenant, m.Name, v.Name),
 			SizeBytes: v.SizeBytes,
 			FSType:    fsType,
@@ -1154,13 +1156,13 @@ var brokerCapabilities = []string{"NET_BIND_SERVICE", "NET_RAW"}
 // The plane admits the class only for its broker tenants. A broker whose
 // network policy is none cannot be enforced on the host network and is
 // refused.
-func applyBrokerClass(m *serviceplane.Manifest, spec *orchestration.ContainerSpec) error {
+func applyBrokerClass(m *serviceplane.Manifest, spec *container.ContainerSpec) error {
 	if m.Policy.Network != serviceNetworkEgress {
 		return fmt.Errorf("%w: a broker-class service runs on the host network, not under network policy %q",
 			errServiceUnenforceable, m.Policy.Network)
 	}
-	spec.PrivilegeClass = orchestration.PrivilegeClassBroker
-	spec.Network = string(orchestration.SandboxNetworkHost)
+	spec.PrivilegeClass = container.PrivilegeClassBroker
+	spec.Network = string(container.SandboxNetworkHost)
 	spec.CapAdd = append([]string(nil), brokerCapabilities...)
 	spec.Ports = nil
 	return nil
@@ -1217,7 +1219,7 @@ func (l *containerLauncher) Running(ctx context.Context, svc *serviceplane.Servi
 		// The instance is the one container named after it, whatever the
 		// manifest lists.
 		running, err := engine.IsRunning(ctx, unitContainerName(svc, "", false))
-		if errors.Is(err, orchestration.ErrContainerNotFound) {
+		if errors.Is(err, container.ErrContainerNotFound) {
 			return false, nil
 		}
 		if err != nil {
@@ -1231,7 +1233,7 @@ func (l *containerLauncher) Running(ctx context.Context, svc *serviceplane.Servi
 	}
 	for _, c := range containers {
 		running, err := engine.IsRunning(ctx, unitContainerName(svc, c.Name, true))
-		if errors.Is(err, orchestration.ErrContainerNotFound) {
+		if errors.Is(err, container.ErrContainerNotFound) {
 			return false, nil
 		}
 		if err != nil {
@@ -1261,7 +1263,7 @@ func (l *containerLauncher) Wait(ctx context.Context, svc *serviceplane.Service)
 	}
 	if _, sandboxed := engine.(serviceSandboxes); !sandboxed {
 		code, exited, err := engine.ExitCode(ctx, unitContainerName(svc, "", false))
-		if errors.Is(err, orchestration.ErrContainerNotFound) {
+		if errors.Is(err, container.ErrContainerNotFound) {
 			return serviceplane.ExitStatus{}, gone(err)
 		}
 		if err != nil {
@@ -1276,7 +1278,7 @@ func (l *containerLauncher) Wait(ctx context.Context, svc *serviceplane.Service)
 	status := serviceplane.ExitStatus{Exited: true}
 	for _, c := range mains {
 		code, exited, err := engine.ExitCode(ctx, unitContainerName(svc, c.Name, true))
-		if errors.Is(err, orchestration.ErrContainerNotFound) {
+		if errors.Is(err, container.ErrContainerNotFound) {
 			return serviceplane.ExitStatus{}, gone(fmt.Errorf("container %q: %w", c.Name, err))
 		}
 		if err != nil {
@@ -1297,7 +1299,7 @@ func (l *containerLauncher) Wait(ctx context.Context, svc *serviceplane.Service)
 }
 
 func ignoreContainerNotFound(err error) error {
-	if errors.Is(err, orchestration.ErrContainerNotFound) {
+	if errors.Is(err, container.ErrContainerNotFound) {
 		return nil
 	}
 	return err

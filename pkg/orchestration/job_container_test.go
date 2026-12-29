@@ -17,6 +17,8 @@ import (
 	"context"
 	"errors"
 	"testing"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 )
 
 // =============================================================================
@@ -29,7 +31,9 @@ import (
 func TestNewJobContainer_RefusesAnIncompleteContainer(t *testing.T) {
 	t.Parallel()
 
-	run := func(_ context.Context, _ *ExecSpec) (*ExecResult, error) { return &ExecResult{}, nil }
+	run := func(_ context.Context, _ *container.ExecSpec) (*container.ExecResult, error) {
+		return &container.ExecResult{}, nil
+	}
 	cases := map[string]struct {
 		sessionID string
 		workDir   string
@@ -58,11 +62,11 @@ func TestNewJobContainer_RefusesAnIncompleteContainer(t *testing.T) {
 func TestJobContainer_ExecPinsTheContainersCheckout(t *testing.T) {
 	t.Parallel()
 
-	var seen []*ExecSpec
+	var seen []*container.ExecSpec
 	container, err := NewJobContainer("session-1", "/workspace/api",
-		func(_ context.Context, spec *ExecSpec) (*ExecResult, error) {
+		func(_ context.Context, spec *container.ExecSpec) (*container.ExecResult, error) {
 			seen = append(seen, spec)
-			return &ExecResult{ExitCode: 3, Stdout: "out", Stderr: "err"}, nil
+			return &container.ExecResult{ExitCode: 3, Stdout: "out", Stderr: "err"}, nil
 		})
 	if err != nil {
 		t.Fatal(err)
@@ -119,7 +123,7 @@ func TestJobContainer_ExecOnNoContainerIsRefused(t *testing.T) {
 func TestJobRun_SetContainer_RoutesThroughTheSessionsExecSeam(t *testing.T) {
 	t.Parallel()
 
-	want := &ExecResult{Stdout: "verified"}
+	want := &container.ExecResult{Stdout: "verified"}
 	rig := newExecSessionRig(t, &mockContainerRuntime{available: true, execResult: want})
 	run := NewJobRun(JobRunConfig{
 		JobID:  "job-1",

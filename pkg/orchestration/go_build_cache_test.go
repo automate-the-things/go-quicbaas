@@ -18,6 +18,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 )
 
 // TestGoBuildCache_ApplyMountsTheTenantsOwnCaches: each tenant gets its own
@@ -26,7 +28,7 @@ import (
 func TestGoBuildCache_ApplyMountsTheTenantsOwnCaches(t *testing.T) {
 	root := t.TempDir()
 	cache := GoBuildCache{Root: root}
-	spec := &ContainerSpec{}
+	spec := &container.ContainerSpec{}
 	env := map[string]string{}
 
 	if err := cache.Apply(spec, env, "acme"); err != nil {
@@ -43,7 +45,7 @@ func TestGoBuildCache_ApplyMountsTheTenantsOwnCaches(t *testing.T) {
 		t.Fatalf("mounts = %+v, want exactly the two caches", spec.Mounts)
 	}
 	for _, m := range spec.Mounts {
-		if want[m.Source] != m.Target || m.Type != MountTypeBind || m.ReadOnly {
+		if want[m.Source] != m.Target || m.Type != container.MountTypeBind || m.ReadOnly {
 			t.Errorf("unexpected mount %+v", m)
 		}
 		info, err := os.Stat(m.Source)
@@ -61,7 +63,7 @@ func TestGoBuildCache_ApplyMountsTheTenantsOwnCaches(t *testing.T) {
 func TestGoBuildCache_ApplyRefusesATenantThatCannotKeyADirectory(t *testing.T) {
 	cache := GoBuildCache{Root: t.TempDir()}
 	for _, tenant := range []string{"", "..", "a/b"} {
-		spec := &ContainerSpec{}
+		spec := &container.ContainerSpec{}
 		if err := cache.Apply(spec, map[string]string{}, tenant); !errors.Is(err, ErrGoBuildCache) {
 			t.Fatalf("Apply(%q) = %v, want ErrGoBuildCache", tenant, err)
 		}
@@ -73,7 +75,7 @@ func TestGoBuildCache_ApplyRefusesATenantThatCannotKeyADirectory(t *testing.T) {
 
 // TestGoBuildCache_DisabledIsANoOp: the zero value leaves the spec alone.
 func TestGoBuildCache_DisabledIsANoOp(t *testing.T) {
-	spec := &ContainerSpec{}
+	spec := &container.ContainerSpec{}
 	env := map[string]string{}
 	if err := (GoBuildCache{}).Apply(spec, env, "acme"); err != nil {
 		t.Fatalf("Apply: %v", err)
@@ -120,7 +122,7 @@ func TestGoBuildCache_PolicyAdmitsNoRequestMountOfTheCache(t *testing.T) {
 	if err := cache.Validate(policy); err != nil {
 		t.Fatalf("Validate: %v", err)
 	}
-	spec := &ContainerSpec{}
+	spec := &container.ContainerSpec{}
 	if err := cache.Apply(spec, map[string]string{}, "acme"); err != nil {
 		t.Fatalf("Apply: %v", err)
 	}

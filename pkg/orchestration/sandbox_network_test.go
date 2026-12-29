@@ -15,87 +15,12 @@ package orchestration
 
 import (
 	"context"
-	"errors"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 )
-
-func TestParseSandboxNetwork(t *testing.T) {
-	t.Parallel()
-
-	t.Run("EmptyResolvesToTheIsolatedDefault", func(t *testing.T) {
-		t.Parallel()
-		got, err := ParseSandboxNetwork("")
-		if err != nil {
-			t.Fatalf("ParseSandboxNetwork(\"\") error = %v", err)
-		}
-		if got != SandboxNetworkBridge {
-			t.Errorf("default network = %q, want %q", got, SandboxNetworkBridge)
-		}
-		if !got.IsolatesHost() {
-			t.Error("the default network must isolate the host network namespace")
-		}
-	})
-
-	t.Run("NamedModesAndCustomNetworks", func(t *testing.T) {
-		t.Parallel()
-		cases := map[string]SandboxNetwork{
-			"bridge":            SandboxNetworkBridge,
-			"none":              SandboxNetworkNone,
-			"host":              SandboxNetworkHost,
-			"  bridge  ":        SandboxNetworkBridge,
-			"quicbaas-agents":   SandboxNetwork("quicbaas-agents"),
-			"agents_net.v1":     SandboxNetwork("agents_net.v1"),
-			"0123456789abcdef0": SandboxNetwork("0123456789abcdef0"),
-		}
-		for input, want := range cases {
-			got, err := ParseSandboxNetwork(input)
-			if err != nil {
-				t.Fatalf("ParseSandboxNetwork(%q) error = %v", input, err)
-			}
-			if got != want {
-				t.Errorf("ParseSandboxNetwork(%q) = %q, want %q", input, got, want)
-			}
-		}
-	})
-
-	t.Run("InvalidNamesAreRejected", func(t *testing.T) {
-		t.Parallel()
-		for _, input := range []string{
-			"-leading-dash",
-			"_leading-underscore",
-			"has space",
-			"--privileged",
-			"container:other",
-			"net;rm -rf /",
-			"net\n--privileged",
-		} {
-			got, err := ParseSandboxNetwork(input)
-			var validErr *InputValidationError
-			if !errors.As(err, &validErr) {
-				t.Fatalf("ParseSandboxNetwork(%q): expected InputValidationError, got %T: %v", input, err, err)
-			}
-			// A rejected value must still resolve to the safe default, never
-			// to the caller's string.
-			if got != SandboxNetworkDefault {
-				t.Errorf("ParseSandboxNetwork(%q) = %q on error, want %q", input, got, SandboxNetworkDefault)
-			}
-		}
-	})
-
-	t.Run("OnlyHostSharesTheHostNamespace", func(t *testing.T) {
-		t.Parallel()
-		if SandboxNetworkHost.IsolatesHost() {
-			t.Error("host networking must not report host isolation")
-		}
-		for _, n := range []SandboxNetwork{SandboxNetworkBridge, SandboxNetworkNone, SandboxNetwork("custom")} {
-			if !n.IsolatesHost() {
-				t.Errorf("%q must report host isolation", n)
-			}
-		}
-	})
-}
 
 // TestACPBackend_SandboxNetwork_DefaultsToIsolated is the regression guard for
 // the audit finding: every sandboxed ACP session used to launch with
@@ -104,10 +29,10 @@ func TestParseSandboxNetwork(t *testing.T) {
 func TestACPBackend_SandboxNetwork_DefaultsToIsolated(t *testing.T) {
 	spec := spawnSandboxSpec(t, ACPBackendConfig{Command: "opencode"})
 
-	if spec.Network != SandboxNetworkBridge.String() {
-		t.Fatalf("sandboxed session network = %q, want %q", spec.Network, SandboxNetworkBridge)
+	if spec.Network != container.SandboxNetworkBridge.String() {
+		t.Fatalf("sandboxed session network = %q, want %q", spec.Network, container.SandboxNetworkBridge)
 	}
-	if !SandboxNetwork(spec.Network).IsolatesHost() {
+	if !container.SandboxNetwork(spec.Network).IsolatesHost() {
 		t.Fatalf("sandboxed session shares the host network namespace: %q", spec.Network)
 	}
 }
@@ -119,11 +44,11 @@ func TestACPBackend_SandboxNetwork_HostRequiresOperatorConfig(t *testing.T) {
 	logger := newRecordingLogger()
 	spec := spawnSandboxSpecWithLogger(t, ACPBackendConfig{
 		Command:        "opencode",
-		SandboxNetwork: SandboxNetworkHost,
+		SandboxNetwork: container.SandboxNetworkHost,
 	}, logger)
 
-	if spec.Network != SandboxNetworkHost.String() {
-		t.Fatalf("configured network = %q, want %q", spec.Network, SandboxNetworkHost)
+	if spec.Network != container.SandboxNetworkHost.String() {
+		t.Fatalf("configured network = %q, want %q", spec.Network, container.SandboxNetworkHost)
 	}
 	if warn := logger.atLevel("WARN"); !strings.Contains(warn, "host network namespace") {
 		t.Errorf("expected a warning about host networking, got:\n%s", warn)
@@ -135,7 +60,7 @@ func TestACPBackend_SandboxNetwork_HostRequiresOperatorConfig(t *testing.T) {
 func TestACPBackend_SandboxNetwork_CustomNetworkIsHonored(t *testing.T) {
 	spec := spawnSandboxSpec(t, ACPBackendConfig{
 		Command:        "opencode",
-		SandboxNetwork: SandboxNetwork("quicbaas-agents"),
+		SandboxNetwork: container.SandboxNetwork("quicbaas-agents"),
 	})
 
 	if spec.Network != "quicbaas-agents" {
@@ -150,11 +75,11 @@ func TestACPBackend_SandboxNetwork_InvalidConfigFailsSafe(t *testing.T) {
 	logger := newRecordingLogger()
 	spec := spawnSandboxSpecWithLogger(t, ACPBackendConfig{
 		Command:        "opencode",
-		SandboxNetwork: SandboxNetwork("--privileged"),
+		SandboxNetwork: container.SandboxNetwork("--privileged"),
 	}, logger)
 
-	if spec.Network != SandboxNetworkDefault.String() {
-		t.Fatalf("network = %q, want the safe default %q", spec.Network, SandboxNetworkDefault)
+	if spec.Network != container.SandboxNetworkDefault.String() {
+		t.Fatalf("network = %q, want the safe default %q", spec.Network, container.SandboxNetworkDefault)
 	}
 	if warn := logger.atLevel("WARN"); !strings.Contains(warn, "invalid sandbox_network") {
 		t.Errorf("expected an invalid-network warning, got:\n%s", warn)
@@ -178,28 +103,28 @@ func TestACPBackend_SandboxNetwork_RequestCannotSelectHost(t *testing.T) {
 		// Everything a caller can express about the container.
 		Env:         map[string]string{"NETWORK": "host", "QUICBAAS_NETWORK": "host"},
 		ExtraArgs:   []string{"--network", "host"},
-		ExtraMounts: []ContainerMount{{Source: "/tmp", Target: "/mnt/tmp"}},
+		ExtraMounts: []container.ContainerMount{{Source: "/tmp", Target: "/mnt/tmp"}},
 	})
 	if err != nil {
 		t.Fatalf("Spawn() error = %v", err)
 	}
 	defer func() { _ = backend.Close(context.Background(), sess.ID) }()
 
-	if !SandboxNetwork(runtime.gotSpec.Network).IsolatesHost() {
+	if !container.SandboxNetwork(runtime.gotSpec.Network).IsolatesHost() {
 		t.Fatalf("a caller moved the session onto the host namespace: %q", runtime.gotSpec.Network)
 	}
 }
 
 // spawnSandboxSpec spawns one sandboxed session against a capturing runtime and
 // returns the ContainerSpec the backend built.
-func spawnSandboxSpec(t *testing.T, cfg ACPBackendConfig) *ContainerSpec {
+func spawnSandboxSpec(t *testing.T, cfg ACPBackendConfig) *container.ContainerSpec {
 	t.Helper()
 	return spawnSandboxSpecWithLogger(t, cfg, newRecordingLogger())
 }
 
 // spawnSandboxSpecWithLogger is spawnSandboxSpec with a caller-supplied logger
 // so a test can assert on the advisories the spawn emitted.
-func spawnSandboxSpecWithLogger(t *testing.T, cfg ACPBackendConfig, logger *recordingLogger) *ContainerSpec {
+func spawnSandboxSpecWithLogger(t *testing.T, cfg ACPBackendConfig, logger *recordingLogger) *container.ContainerSpec {
 	t.Helper()
 
 	runtime := &specCapturingContainerRuntime{t: t}

@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	softwarefactoryworker "github.com/jeremyhahn/go-quicbaas/deployments/agents/software-factory-worker"
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
 
@@ -178,8 +179,8 @@ func CheckPushedDiff(exec sessionExecFunc, workDir, baseCommit, headCommit strin
 	if !diffGuardCommit.MatchString(headCommit) || headCommit == "HEAD" {
 		return &InvalidInputError{Field: "head", Message: "the pushed head commit is not one the diff guard runs against"}
 	}
-	run := func(line string) (*orchestration.ExecResult, error) {
-		result, err := exec(&orchestration.ExecSpec{Cmd: []string{verificationShell, "-c", line}, WorkDir: workDir})
+	run := func(line string) (*container.ExecResult, error) {
+		result, err := exec(&container.ExecSpec{Cmd: []string{verificationShell, "-c", line}, WorkDir: workDir})
 		if err != nil {
 			return nil, err
 		}
@@ -360,7 +361,7 @@ func CheckTestsLocked(exec sessionExecFunc, workDir, baseCommit, headCommit stri
 		return &InvalidInputError{Field: "head", Message: "the head commit is not one the locked-test check runs against"}
 	}
 	line := TestsLockedPathsCommand(baseCommit, headCommit)
-	listed, err := exec(&orchestration.ExecSpec{Cmd: []string{verificationShell, "-c", line}, WorkDir: workDir})
+	listed, err := exec(&container.ExecSpec{Cmd: []string{verificationShell, "-c", line}, WorkDir: workDir})
 	if err != nil {
 		return fmt.Errorf("the locked-test check could not list the changed files: %w", err)
 	}

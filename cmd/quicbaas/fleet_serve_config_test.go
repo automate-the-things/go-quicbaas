@@ -30,6 +30,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/fleet"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
@@ -166,8 +167,8 @@ func TestBuildServeConfig_SandboxSecurityFlags(t *testing.T) {
 	policy, err := cfg.EffectiveSandboxSecurity()
 	require.NoError(t, err)
 	assert.Equal(t, int64(1024), policy.EffectivePidsLimit())
-	assert.Equal(t, []orchestration.ContainerUlimit{
-		{Name: orchestration.UlimitMemlock, Soft: 1 << 30, Hard: 1 << 30},
+	assert.Equal(t, []container.ContainerUlimit{
+		{Name: container.UlimitMemlock, Soft: 1 << 30, Hard: 1 << 30},
 		{Name: "nofile", Soft: 1024, Hard: 4096},
 	}, policy.EffectiveUlimits())
 }
@@ -180,14 +181,14 @@ func TestBuildServeConfig_SandboxSecurityDefaults(t *testing.T) {
 	require.NoError(t, err)
 	policy, err := cfg.EffectiveSandboxSecurity()
 	require.NoError(t, err)
-	assert.Equal(t, orchestration.DefaultSandboxPidsLimit, policy.EffectivePidsLimit())
+	assert.Equal(t, container.DefaultSandboxPidsLimit, policy.EffectivePidsLimit())
 	capAdd, err := policy.EffectiveCapAdd()
 	require.NoError(t, err)
 	assert.Equal(t, []string{"CHOWN", "DAC_OVERRIDE", "FOWNER", "SETGID", "SETUID"}, capAdd)
-	assert.Equal(t, []orchestration.ContainerUlimit{{
-		Name: orchestration.UlimitMemlock,
-		Soft: orchestration.DefaultSandboxMemlockBytes,
-		Hard: orchestration.DefaultSandboxMemlockBytes,
+	assert.Equal(t, []container.ContainerUlimit{{
+		Name: container.UlimitMemlock,
+		Soft: container.DefaultSandboxMemlockBytes,
+		Hard: container.DefaultSandboxMemlockBytes,
 	}}, policy.EffectiveUlimits())
 }
 

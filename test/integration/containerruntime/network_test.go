@@ -26,7 +26,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-quicbaas/internal/containerruntime"
-	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 )
 
 // TestJobRuntime_HostNetworkSharesTheHostNamespace runs a host-network job on
@@ -51,7 +51,7 @@ func TestJobRuntime_HostNetworkSharesTheHostNamespace(t *testing.T) {
 
 	start := func(network string) string {
 		t.Helper()
-		id, err := jr.Run(ctx, &orchestration.ContainerSpec{
+		id, err := jr.Run(ctx, &container.ContainerSpec{
 			Network: network,
 			Image:   image,
 			Command: []string{"/bin/sh", "-c", "exec /bin/busybox sleep 600"},
@@ -60,9 +60,9 @@ func TestJobRuntime_HostNetworkSharesTheHostNamespace(t *testing.T) {
 		t.Cleanup(func() { _ = jr.Remove(context.Background(), id) })
 		return id
 	}
-	sh := func(id, script string) *orchestration.ExecResult {
+	sh := func(id, script string) *container.ExecResult {
 		t.Helper()
-		res, err := jr.Exec(ctx, id, &orchestration.ExecSpec{Cmd: []string{"/bin/sh", "-c", script}})
+		res, err := jr.Exec(ctx, id, &container.ExecSpec{Cmd: []string{"/bin/sh", "-c", script}})
 		require.NoError(t, err)
 		return res
 	}
@@ -93,7 +93,7 @@ func TestJobRuntime_HostNetworkSharesTheHostNamespace(t *testing.T) {
 	assert.NotEqual(t, hostNS, strings.TrimSpace(res.Stdout), "the none-network job shares the host's network namespace")
 
 	// Published ports are refused on the host network too.
-	_, err = jr.Run(ctx, &orchestration.ContainerSpec{
+	_, err = jr.Run(ctx, &container.ContainerSpec{
 		Network: "host",
 		Image:   image,
 		Command: []string{"/bin/sh", "-c", "exec /bin/busybox sleep 600"},

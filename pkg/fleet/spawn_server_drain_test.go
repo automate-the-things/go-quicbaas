@@ -23,6 +23,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	proto "github.com/jeremyhahn/go-quicbaas/api/proto"
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
 
@@ -39,15 +40,15 @@ import (
 // stdio ends mid-turn and the runtime reports no exit of the worker's own —
 // the container was killed or its pipe cut.
 func streamClosed() error {
-	return &orchestration.ContainerStreamClosedError{ContainerID: "c0ffee", Image: "claude-code", Operation: "prompt"}
+	return &container.ContainerStreamClosedError{ContainerID: "c0ffee", Image: "claude-code", Operation: "prompt"}
 }
 
 // workerExited is what the ACP backend returns when a containerized worker's
 // stdio ends because the process inside it exited non-zero.
 func workerExited() error {
-	return &orchestration.ContainerStreamClosedError{
+	return &container.ContainerStreamClosedError{
 		ContainerID: "c0ffee", Image: "claude-code", Operation: "prompt",
-		Exit: orchestration.ContainerExit{Known: true, Code: 1},
+		Exit: container.ContainerExit{Known: true, Code: 1},
 	}
 }
 
@@ -214,9 +215,9 @@ func TestGRPCSpawnServer_AContainerStreamLostOutsideADrainIsUnavailable(t *testi
 
 	lost := map[string]error{
 		"no exit reported": streamClosed(),
-		"runtime failure": &orchestration.ContainerStreamClosedError{
+		"runtime failure": &container.ContainerStreamClosedError{
 			ContainerID: "c0ffee", Image: "claude-code", Operation: "prompt",
-			Exit: orchestration.ContainerExit{Known: true, Code: 125},
+			Exit: container.ContainerExit{Known: true, Code: 125},
 		},
 	}
 	for name, promptErr := range lost {

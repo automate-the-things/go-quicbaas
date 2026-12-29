@@ -21,6 +21,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
 
@@ -637,15 +638,15 @@ func removedPath(removals []string, want string) bool {
 func TestMergeResult_ABaseTheContainerCannotResolveIsRefused(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
-		result *orchestration.ExecResult
+		result *container.ExecResult
 	}{
-		{"an unresolvable base", &orchestration.ExecResult{ExitCode: 128, Stderr: "fatal: ambiguous argument 'origin/main'\n"}},
-		{"a count that is not a number", &orchestration.ExecResult{Stdout: "no idea\n"}},
+		{"an unresolvable base", &container.ExecResult{ExitCode: 128, Stderr: "fatal: ambiguous argument 'origin/main'\n"}},
+		{"a count that is not a number", &container.ExecResult{Stdout: "no idea\n"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			counted := false
 			pub := &publisher{
-				exec: func(spec *orchestration.ExecSpec) (*orchestration.ExecResult, error) {
+				exec: func(spec *container.ExecSpec) (*container.ExecResult, error) {
 					if len(spec.Cmd) > 1 && spec.Cmd[1] == "rev-list" {
 						counted = true
 						return tc.result, nil
@@ -655,9 +656,9 @@ func TestMergeResult_ABaseTheContainerCannotResolveIsRefused(t *testing.T) {
 					// would refuse in FetchBase, and this test would pass
 					// without the count ever running.
 					if n := len(spec.Cmd); n > 4 && spec.Cmd[n-4] == "ls-remote" {
-						return &orchestration.ExecResult{Stdout: defaultBaseHead + "\t" + spec.Cmd[len(spec.Cmd)-1] + "\n"}, nil
+						return &container.ExecResult{Stdout: defaultBaseHead + "\t" + spec.Cmd[len(spec.Cmd)-1] + "\n"}, nil
 					}
-					return &orchestration.ExecResult{}, nil
+					return &container.ExecResult{}, nil
 				},
 				project: testOrchProject(),
 				taskID:  testTask,
@@ -769,31 +770,31 @@ func TestMergeResult_TheBaseIsRefreshedBeforeItIsCounted(t *testing.T) {
 func TestMergeResult_ABaseThatCannotBeRefreshedIsRefused(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
-		result *orchestration.ExecResult
+		result *container.ExecResult
 		cmd    string
 	}{
 		{
 			name:   "a fetch that failed",
 			cmd:    "fetch",
-			result: &orchestration.ExecResult{ExitCode: 128, Stderr: "fatal: could not read from remote repository\n"},
+			result: &container.ExecResult{ExitCode: 128, Stderr: "fatal: could not read from remote repository\n"},
 		},
 		{
 			name:   "a fetch that landed on no commit",
 			cmd:    "rev-parse",
-			result: &orchestration.ExecResult{},
+			result: &container.ExecResult{},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			counted := false
 			pub := &publisher{
-				exec: func(spec *orchestration.ExecSpec) (*orchestration.ExecResult, error) {
+				exec: func(spec *container.ExecSpec) (*container.ExecResult, error) {
 					switch {
 					case containsArg(spec.Cmd, tc.cmd):
 						return tc.result, nil
 					case containsArg(spec.Cmd, "rev-list"):
 						counted = true
 					}
-					return &orchestration.ExecResult{Stdout: "0\n"}, nil
+					return &container.ExecResult{Stdout: "0\n"}, nil
 				},
 				project: testOrchProject(),
 				taskID:  testTask,
@@ -820,20 +821,20 @@ func TestMergeResult_ABaseThatCannotBeRefreshedIsRefused(t *testing.T) {
 // OUTLIVES the job on a persistent workspace tier and the next attempt on
 // that node finds it in the way.
 func TestMergeResult_TheWorktreeIsRemovedEvenWhenTheAttemptWasCancelled(t *testing.T) {
-	container := &fakeContainer{checkout: path.Join(orchestration.WorkspaceCheckoutRoot, "api"), ahead: true, behind: 1}
+	ctr := &fakeContainer{checkout: path.Join(orchestration.WorkspaceCheckoutRoot, "api"), ahead: true, behind: 1}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	pub := newTestPublisher(container, nil)
+	pub := newTestPublisher(ctr, nil)
 	// exec carries the stage's context, the way the runner binds it; cleanup
 	// is the detached seam, which by construction outlives it.
-	pub.exec = func(spec *orchestration.ExecSpec) (*orchestration.ExecResult, error) {
+	pub.exec = func(spec *container.ExecSpec) (*container.ExecResult, error) {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		return container.exec("container-1", spec)
+		return ctr.exec("container-1", spec)
 	}
-	pub.cleanup = func(spec *orchestration.ExecSpec) (*orchestration.ExecResult, error) {
-		return container.exec("container-1", spec)
+	pub.cleanup = func(spec *container.ExecSpec) (*container.ExecResult, error) {
+		return ctr.exec("container-1", spec)
 	}
 
 	merged, err := pub.MergeResult(testPublishPlan())
@@ -845,8 +846,8 @@ func TestMergeResult_TheWorktreeIsRemovedEvenWhenTheAttemptWasCancelled(t *testi
 	if err := merged.Release(); err != nil {
 		t.Fatalf("Release after cancellation: %v", err)
 	}
-	if len(container.worktrees) != 0 {
-		t.Errorf("a cancelled attempt left its worktree behind: %v", container.worktrees)
+	if len(ctr.worktrees) != 0 {
+		t.Errorf("a cancelled attempt left its worktree behind: %v", ctr.worktrees)
 	}
 }
 
@@ -856,14 +857,14 @@ func TestMergeResult_TheWorktreeIsRemovedEvenWhenTheAttemptWasCancelled(t *testi
 // because a worktree left behind with nobody told is how the next attempt
 // inherits it.
 func TestMergeResult_ACancelledAttemptWithNoCleanupSeamSaysSo(t *testing.T) {
-	container := &fakeContainer{checkout: path.Join(orchestration.WorkspaceCheckoutRoot, "api"), ahead: true, behind: 1}
+	ctr := &fakeContainer{checkout: path.Join(orchestration.WorkspaceCheckoutRoot, "api"), ahead: true, behind: 1}
 	ctx, cancel := context.WithCancel(context.Background())
 	pub := &publisher{
-		exec: func(spec *orchestration.ExecSpec) (*orchestration.ExecResult, error) {
+		exec: func(spec *container.ExecSpec) (*container.ExecResult, error) {
 			if err := ctx.Err(); err != nil {
 				return nil, err
 			}
-			return container.exec("container-1", spec)
+			return ctr.exec("container-1", spec)
 		},
 		project: testOrchProject(),
 		taskID:  testTask,

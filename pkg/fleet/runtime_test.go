@@ -23,10 +23,11 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
 
-// fakeContainerRuntime is a local test double for orchestration.ContainerRuntime.
+// fakeContainerRuntime is a local test double for container.ContainerRuntime.
 // It records Pull invocations and can be seeded to return errors or simulate
 // missing-runtime states.
 type fakeContainerRuntime struct {
@@ -36,11 +37,11 @@ type fakeContainerRuntime struct {
 	available bool
 }
 
-func (f *fakeContainerRuntime) Run(_ context.Context, _ *orchestration.ContainerSpec) (string, error) {
+func (f *fakeContainerRuntime) Run(_ context.Context, _ *container.ContainerSpec) (string, error) {
 	return "", nil
 }
 
-func (f *fakeContainerRuntime) RunInteractive(_ context.Context, _ *orchestration.ContainerSpec) (*orchestration.InteractiveProcess, error) {
+func (f *fakeContainerRuntime) RunInteractive(_ context.Context, _ *container.ContainerSpec) (*container.InteractiveProcess, error) {
 	return nil, nil
 }
 
@@ -49,8 +50,8 @@ func (f *fakeContainerRuntime) Stop(_ context.Context, _ string) error { return 
 // Exec satisfies the runtime seam. Nothing in this test runs a command
 // inside a container; a call would be a test asserting behaviour it never
 // arranged, so it refuses rather than answering.
-func (f *fakeContainerRuntime) Exec(context.Context, string, *orchestration.ExecSpec) (*orchestration.ExecResult, error) {
-	return nil, &orchestration.ContainerExecError{ContainerID: "fake", Cause: errNoExecInThisTest}
+func (f *fakeContainerRuntime) Exec(context.Context, string, *container.ExecSpec) (*container.ExecResult, error) {
+	return nil, &container.ContainerExecError{ContainerID: "fake", Cause: errNoExecInThisTest}
 }
 func (f *fakeContainerRuntime) Remove(_ context.Context, _ string) error { return nil }
 func (f *fakeContainerRuntime) Logs(_ context.Context, _ string) (io.ReadCloser, error) {
@@ -348,7 +349,7 @@ func TestNewRuntime_SandboxRequiredWithoutRuntime(t *testing.T) {
 
 	cases := []struct {
 		name             string
-		containerRuntime orchestration.ContainerRuntime
+		containerRuntime container.ContainerRuntime
 	}{
 		{name: "no runtime configured", containerRuntime: nil},
 		{name: "runtime configured but unusable", containerRuntime: &fakeContainerRuntime{available: false}},

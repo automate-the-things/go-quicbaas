@@ -18,6 +18,7 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 )
 
@@ -78,7 +79,7 @@ func TestPromptSession_ResumeAppliesTenantMountPolicy(t *testing.T) {
 
 	root := t.TempDir()
 	daemon := &MountPolicy{AllowedRoots: []string{root}}
-	mounts := []ContainerMount{{Source: root, Target: "/data", ReadOnly: true}}
+	mounts := []container.ContainerMount{{Source: root, Target: "/data", ReadOnly: true}}
 
 	first := newResumeHarness(t, nil)
 	first.service.SetMountPolicy(daemon)
@@ -203,12 +204,12 @@ func TestAuthorizeSandboxLaunch_FleetSpawnDecidesTheLaunchNodeNetwork(t *testing
 	ctx := ContextWithTenant(context.Background(), "tenant-a")
 	for name, tc := range map[string]struct {
 		metadata map[string]string
-		want     SandboxNetwork
+		want     container.SandboxNetwork
 	}{
-		"host node":       {map[string]string{FleetNodeSandboxNetworkMetadataKey: "host"}, SandboxNetworkHost},
-		"named network":   {map[string]string{FleetNodeSandboxNetworkMetadataKey: "agents"}, SandboxNetwork("agents")},
-		"unreported":      {nil, SandboxNetworkHost},
-		"invalid network": {map[string]string{FleetNodeSandboxNetworkMetadataKey: "no such/net"}, SandboxNetworkHost},
+		"host node":       {map[string]string{FleetNodeSandboxNetworkMetadataKey: "host"}, container.SandboxNetworkHost},
+		"named network":   {map[string]string{FleetNodeSandboxNetworkMetadataKey: "agents"}, container.SandboxNetwork("agents")},
+		"unreported":      {nil, container.SandboxNetworkHost},
+		"invalid network": {map[string]string{FleetNodeSandboxNetworkMetadataKey: "no such/net"}, container.SandboxNetworkHost},
 	} {
 		policies := &networkLookupPolicies{decision: &SandboxNetworkDecision{Reason: "only bridge is kept"}}
 		svc := &agentServiceImpl{}

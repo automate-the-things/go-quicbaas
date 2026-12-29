@@ -25,6 +25,7 @@ import (
 	grpccodes "google.golang.org/grpc/codes"
 	grpcstatus "google.golang.org/grpc/status"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	qerrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
@@ -83,9 +84,9 @@ func TestHandleOrchestratorError_Dispatch(t *testing.T) {
 		},
 		{
 			"trust_level_violation",
-			&orchestration.TrustLevelViolationError{
-				Requested: orchestration.TrustLevelPinned,
-				Policy:    orchestration.TrustPolicyAttested,
+			&container.TrustLevelViolationError{
+				Requested: container.TrustLevelPinned,
+				Policy:    container.TrustPolicyAttested,
 				Reason:    "below the operator's integrity floor",
 			},
 			http.StatusForbidden,
@@ -94,7 +95,7 @@ func TestHandleOrchestratorError_Dispatch(t *testing.T) {
 			"sandbox_network_not_allowed",
 			&orchestration.SandboxNetworkNotAllowedError{
 				Requested: "host",
-				Effective: orchestration.SandboxNetworkDefault,
+				Effective: container.SandboxNetworkDefault,
 			},
 			http.StatusForbidden,
 		},

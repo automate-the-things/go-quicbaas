@@ -24,7 +24,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 )
 
 // =============================================================================
@@ -92,12 +92,12 @@ func (r *guardGitRepo) plainDiff(t *testing.T) []string {
 
 // guardGitExec runs every guard line for real in spec.WorkDir, except the
 // credential scan, which it answers clean without running.
-func guardGitExec(spec *orchestration.ExecSpec) (*orchestration.ExecResult, error) {
+func guardGitExec(spec *container.ExecSpec) (*container.ExecResult, error) {
 	if len(spec.Cmd) == 0 {
 		return nil, &InvalidInputError{Field: "cmd", Message: "nothing to run"}
 	}
 	if strings.Contains(spec.Cmd[len(spec.Cmd)-1], "gitleaks git ") {
-		return &orchestration.ExecResult{}, nil
+		return &container.ExecResult{}, nil
 	}
 	cmd := exec.Command(spec.Cmd[0], spec.Cmd[1:]...)
 	cmd.Dir = spec.WorkDir
@@ -105,7 +105,7 @@ func guardGitExec(spec *orchestration.ExecSpec) (*orchestration.ExecResult, erro
 	var stdout, stderr strings.Builder
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
-	result := &orchestration.ExecResult{}
+	result := &container.ExecResult{}
 	if err := cmd.Run(); err != nil {
 		var exitErr *exec.ExitError
 		if !errors.As(err, &exitErr) {

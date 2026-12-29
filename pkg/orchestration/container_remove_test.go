@@ -19,6 +19,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 )
 
 const removeTestID = "quicbaas-acp-607f30739433edd7"
@@ -33,7 +35,7 @@ func TestExecContainerRuntime_Remove_AlreadyRemovedIsDone(t *testing.T) {
 	rt := newImageTestRuntime(t, RuntimeDocker, engine)
 
 	err := rt.Remove(t.Context(), removeTestID)
-	var notFound *ContainerNotFoundError
+	var notFound *container.ContainerNotFoundError
 	if !errors.As(err, &notFound) {
 		t.Fatalf("Remove = %v, want ContainerNotFoundError", err)
 	}
@@ -89,7 +91,7 @@ func TestExecContainerRuntime_Remove_InProgressRemovalThatNeverEndsFails(t *test
 	ctx, cancel := context.WithTimeout(t.Context(), 600*time.Millisecond)
 	defer cancel()
 	err := rt.Remove(ctx, removeTestID)
-	var stopErr *ContainerStopError
+	var stopErr *container.ContainerStopError
 	if !errors.As(err, &stopErr) {
 		t.Fatalf("Remove = %v, want ContainerStopError", err)
 	}
@@ -105,15 +107,15 @@ func TestExecContainerRuntime_Remove_RealFailureIsTypedAndWrappedOnce(t *testing
 	rt := newImageTestRuntime(t, RuntimeDocker, engine)
 
 	err := containerRemovalOutcome(removeTestID, rt.Remove(t.Context(), removeTestID))
-	if !errors.Is(err, ErrContainerStop) {
+	if !errors.Is(err, container.ErrContainerStop) {
 		t.Fatalf("outcome = %v, want ErrContainerStop", err)
 	}
 	var cmdErr *CommandError
 	if !errors.As(err, &cmdErr) || cmdErr.Op != "rm" {
 		t.Fatalf("outcome = %v, want the rm CommandError as its cause", err)
 	}
-	if n := strings.Count(err.Error(), ErrContainerStop.Error()); n != 1 {
-		t.Fatalf("Error() = %q names %q %d times, want once", err.Error(), ErrContainerStop.Error(), n)
+	if n := strings.Count(err.Error(), container.ErrContainerStop.Error()); n != 1 {
+		t.Fatalf("Error() = %q names %q %d times, want once", err.Error(), container.ErrContainerStop.Error(), n)
 	}
 	if strings.Contains(err.Error(), "permission denied") {
 		t.Fatalf("Error() = %q renders the runtime's output", err.Error())
@@ -125,7 +127,7 @@ func TestExecContainerRuntime_Remove_RealFailureIsTypedAndWrappedOnce(t *testing
 func TestContainerRemovalOutcome_WrapsAForeignErrorOnce(t *testing.T) {
 	cause := errors.New("transport closed")
 	err := containerRemovalOutcome(removeTestID, cause)
-	if !errors.Is(err, ErrContainerStop) || !errors.Is(err, cause) {
+	if !errors.Is(err, container.ErrContainerStop) || !errors.Is(err, cause) {
 		t.Fatalf("outcome = %v, want ErrContainerStop wrapping the cause", err)
 	}
 }
@@ -139,7 +141,7 @@ func TestExecContainerRuntime_Stop_RunsStopThroughTheRunner(t *testing.T) {
 	rt := newImageTestRuntime(t, RuntimeDocker, engine)
 
 	err := rt.Stop(t.Context(), removeTestID)
-	var notFound *ContainerNotFoundError
+	var notFound *container.ContainerNotFoundError
 	if !errors.As(err, &notFound) {
 		t.Fatalf("Stop = %v, want ContainerNotFoundError", err)
 	}

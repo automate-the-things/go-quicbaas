@@ -22,8 +22,8 @@ import (
 
 	"github.com/jeremyhahn/go-quicbaas/internal/containerruntime"
 	"github.com/jeremyhahn/go-quicbaas/internal/inprocessruntime"
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
-	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
 
 // registerInProcessContainerRuntime registers internal/containerruntime as the
@@ -62,7 +62,7 @@ func sharedInProcessRuntime(root string) (*containerruntime.Runtime, error) {
 
 // newInProcessContainerRuntime serves the shared in-process runtime under root
 // as the orchestration contract.
-func newInProcessContainerRuntime(root string, _ interfaces.Logger) (orchestration.ContainerRuntime, error) {
+func newInProcessContainerRuntime(root string, _ interfaces.Logger) (container.ContainerRuntime, error) {
 	rt, err := sharedInProcessRuntime(root)
 	if err != nil {
 		return nil, err

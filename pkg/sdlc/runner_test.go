@@ -27,6 +27,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
@@ -294,7 +295,7 @@ func (f *fakeAgents) SpawnSession(_ context.Context, req *orchestration.SpawnSes
 // runner reaches the worker's container. A service that were not one would
 // leave the runner with nowhere to commit, which is the point: there is no
 // second path.
-func (f *fakeAgents) ExecSession(_ context.Context, req *orchestration.ExecSessionRequest) (*orchestration.ExecResult, error) {
+func (f *fakeAgents) ExecSession(_ context.Context, req *orchestration.ExecSessionRequest) (*container.ExecResult, error) {
 	f.mu.Lock()
 	container := f.container
 	f.mu.Unlock()
@@ -2003,7 +2004,7 @@ func TestRunner_AFailedVerificationRecordsAndEscalatesItsFailingLines(t *testing
 		stderr.WriteString("go: downloading example.com/mod" + itoa(i) + " v1.0.0\n")
 	}
 	stderr.WriteString("make: *** [Makefile:12: test] Error 1\n")
-	rig.container.scriptVerification("make test", &orchestration.ExecResult{
+	rig.container.scriptVerification("make test", &container.ExecResult{
 		ExitCode: 2,
 		Stdout:   "--- FAIL: TestOpenVolume (0.01s)\n    volume_test.go:40: header checksum mismatch; also unblock[x] here\nFAIL\tgithub.com/jeremyhahn/go-luks2\t0.4s\nFAIL\n",
 		Stderr:   stderr.String(),
@@ -2080,7 +2081,7 @@ func TestRunner_AFailedVerificationRecordsARunSummary(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	rig.container.scriptVerification("make test", &orchestration.ExecResult{
+	rig.container.scriptVerification("make test", &container.ExecResult{
 		ExitCode: 2,
 		Stdout:   "--- FAIL: TestOpenVolume (0.01s)\nFAIL\n",
 		Stderr:   "make: *** [Makefile:12: test] Error 1\n",
@@ -2221,7 +2222,7 @@ func TestRunner_ThePostedEscalationCarriesNoSubprocessOutput(t *testing.T) {
 		stderr.WriteString("warning: harmless " + itoa(i) + " " + strings.Repeat("h", 2*VerificationSummaryLineBytes) + "\n")
 	}
 	stderr.WriteString(failingErr + "\n")
-	rig.container.scriptVerification("make test", &orchestration.ExecResult{
+	rig.container.scriptVerification("make test", &container.ExecResult{
 		ExitCode: 2,
 		Stdout:   failingOut + "\n" + strings.Repeat("cc -c src/other.c\n", 20),
 		Stderr:   stderr.String(),
@@ -3685,7 +3686,7 @@ func TestRunner_ThePublishRunsEveryGitCommandInsideTheContainer(t *testing.T) {
 func TestRunner_VerificationRunsInsideTheWorkersContainer(t *testing.T) {
 	rig := newRunnerRig(t)
 	rig.rebindVerification(t, "make build")
-	rig.container.scriptVerification("make build", &orchestration.ExecResult{Stdout: "build ok\n"})
+	rig.container.scriptVerification("make build", &container.ExecResult{Stdout: "build ok\n"})
 	rig.workerWrote()
 	rig.verdictOnPublish("APPROVED", "lgtm")
 
@@ -3732,7 +3733,7 @@ func TestRunner_VerificationRunsInsideTheWorkersContainer(t *testing.T) {
 func TestRunner_AFailedVerificationSendsTheContainersOutputBackAsARound(t *testing.T) {
 	rig := newRunnerRig(t)
 	rig.rebindVerification(t, "make test")
-	rig.container.scriptVerification("make test", &orchestration.ExecResult{
+	rig.container.scriptVerification("make test", &container.ExecResult{
 		ExitCode: 2,
 		Stdout:   "--- FAIL: TestThing\n",
 		Stderr:   "make: *** [test] Error 1\n",
@@ -3746,7 +3747,7 @@ func TestRunner_AFailedVerificationSendsTheContainersOutputBackAsARound(t *testi
 	rig.agents.onPrompt = func(*orchestration.PromptSessionRequest) {
 		turns++
 		if turns > 1 {
-			rig.container.scriptVerification("make test", &orchestration.ExecResult{})
+			rig.container.scriptVerification("make test", &container.ExecResult{})
 		}
 	}
 

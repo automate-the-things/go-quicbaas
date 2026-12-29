@@ -21,7 +21,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/serviceplane"
 	"github.com/jeremyhahn/go-quicbaas/pkg/serviceplane/serviceplanetest"
 )
@@ -89,7 +89,7 @@ func (l *configLauncher) Launch(ctx context.Context, svc *serviceplane.Service) 
 			return
 		}
 		svc.Config = append(svc.Config, serviceplane.ConfigResolution{
-			Kind: orchestration.ConfigSourceParameter, Path: ref.Path, Version: l.store.lookup(ref.Path),
+			Kind: container.ConfigSourceParameter, Path: ref.Path, Version: l.store.lookup(ref.Path),
 		})
 	}
 	for _, e := range svc.Manifest.Env {

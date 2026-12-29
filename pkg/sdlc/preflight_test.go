@@ -19,6 +19,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
 
@@ -53,11 +54,11 @@ func materializedCheckout(spec orchestration.WorkspaceSpec) *fakeContainer {
 }
 
 // testPreflight builds the pre-flight over a fake container.
-func testPreflight(container *fakeContainer, spec orchestration.WorkspaceSpec) *preflight {
+func testPreflight(ctr *fakeContainer, spec orchestration.WorkspaceSpec) *preflight {
 	return &preflight{
 		gitSteps: gitSteps{
-			exec: func(s *orchestration.ExecSpec) (*orchestration.ExecResult, error) {
-				return container.exec("container-1", s)
+			exec: func(s *container.ExecSpec) (*container.ExecResult, error) {
+				return ctr.exec("container-1", s)
 			},
 			taskID: testTask,
 		},
@@ -325,7 +326,7 @@ func TestPreflight_AnExecThatCouldNotRunIsReturnedAsItIs(t *testing.T) {
 	spec := testWorkspaceSpec(t, true)
 	p := &preflight{
 		gitSteps: gitSteps{
-			exec:   func(*orchestration.ExecSpec) (*orchestration.ExecResult, error) { return nil, gone },
+			exec:   func(*container.ExecSpec) (*container.ExecResult, error) { return nil, gone },
 			taskID: testTask,
 		},
 		spec: spec,
@@ -449,7 +450,7 @@ func TestPreflight_AnExecThatDiesPartWayThroughIsReturnedAsItIs(t *testing.T) {
 	gone := errors.New("no such container")
 	spec := testWorkspaceSpec(t, true,
 		orchestration.ContextRepo{Name: "handbook", RepoURL: "https://forge.test/acme/handbook.git", Ref: "main"})
-	container := materializedCheckout(spec)
+	ctr := materializedCheckout(spec)
 
 	// Each iteration lets one more probe succeed before the container is lost,
 	// so every probe in the sequence is the one that dies exactly once.
@@ -457,12 +458,12 @@ func TestPreflight_AnExecThatDiesPartWayThroughIsReturnedAsItIs(t *testing.T) {
 		remaining := after
 		p := &preflight{
 			gitSteps: gitSteps{
-				exec: func(s *orchestration.ExecSpec) (*orchestration.ExecResult, error) {
+				exec: func(s *container.ExecSpec) (*container.ExecResult, error) {
 					if remaining == 0 {
 						return nil, gone
 					}
 					remaining--
-					return container.exec("container-1", s)
+					return ctr.exec("container-1", s)
 				},
 				taskID: testTask,
 			},

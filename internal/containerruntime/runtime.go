@@ -38,7 +38,7 @@ import (
 	securejoin "github.com/cyphar/filepath-securejoin"
 	"github.com/moby/sys/user"
 
-	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 )
 
 // RuntimeConfig holds configuration for the embedded container runtime.
@@ -1272,11 +1272,11 @@ func (r *Runtime) RemoveImage(ctx context.Context, imageRef string, force bool) 
 // ("name@sha256:...") resolved to an image carrying that digest. An unpinned
 // reference passes.
 func verifyPinnedDigest(imageRef string, digests []string) error {
-	_, pinned, isPinned := orchestration.SplitImageReference(imageRef)
+	_, pinned, isPinned := container.SplitImageReference(imageRef)
 	if !isPinned {
 		return nil
 	}
-	if err := orchestration.ValidateImageDigest(pinned); err != nil {
+	if err := container.ValidateImageDigest(pinned); err != nil {
 		return err
 	}
 	if slices.Contains(digests, pinned) {
@@ -1287,7 +1287,7 @@ func verifyPinnedDigest(imageRef string, digests []string) error {
 	if len(digests) > 0 {
 		actual = digests[0]
 	}
-	return &orchestration.ImageDigestMismatchError{Image: imageRef, Expected: pinned, Actual: actual}
+	return &container.ImageDigestMismatchError{Image: imageRef, Expected: pinned, Actual: actual}
 }
 
 // RuntimeError represents errors from the embedded runtime.

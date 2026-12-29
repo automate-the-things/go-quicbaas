@@ -6,6 +6,8 @@ import (
 	"os"
 	"testing"
 	"time"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 )
 
 // ctxBoundContainerRuntime is a ContainerRuntime fake whose interactive
@@ -21,7 +23,7 @@ type ctxBoundContainerRuntime struct {
 	gotCtx context.Context
 }
 
-func (r *ctxBoundContainerRuntime) RunInteractive(ctx context.Context, _ *ContainerSpec) (*InteractiveProcess, error) {
+func (r *ctxBoundContainerRuntime) RunInteractive(ctx context.Context, _ *container.ContainerSpec) (*container.InteractiveProcess, error) {
 	r.gotCtx = ctx
 
 	// Pipe pair wiring a mock ACP responder to the client transport, mirroring
@@ -50,10 +52,10 @@ func (r *ctxBoundContainerRuntime) RunInteractive(ctx context.Context, _ *Contai
 		_ = clientRead.Close()
 	}()
 
-	return &InteractiveProcess{ContainerID: "test-ctr", Stdin: clientWrite, Stdout: clientRead}, nil
+	return &container.InteractiveProcess{ContainerID: "test-ctr", Stdin: clientWrite, Stdout: clientRead}, nil
 }
 
-func (r *ctxBoundContainerRuntime) Run(context.Context, *ContainerSpec) (string, error) {
+func (r *ctxBoundContainerRuntime) Run(context.Context, *container.ContainerSpec) (string, error) {
 	return "test-ctr", nil
 }
 func (r *ctxBoundContainerRuntime) Stop(context.Context, string) error { return nil }
@@ -61,8 +63,8 @@ func (r *ctxBoundContainerRuntime) Stop(context.Context, string) error { return 
 // Exec satisfies the runtime seam. Nothing in this test runs a command
 // inside a container; a call would be a test asserting behaviour it never
 // arranged, so it refuses rather than answering.
-func (r *ctxBoundContainerRuntime) Exec(context.Context, string, *ExecSpec) (*ExecResult, error) {
-	return nil, &ContainerExecError{ContainerID: "fake", Cause: errNoExecInThisTest}
+func (r *ctxBoundContainerRuntime) Exec(context.Context, string, *container.ExecSpec) (*container.ExecResult, error) {
+	return nil, &container.ContainerExecError{ContainerID: "fake", Cause: errNoExecInThisTest}
 }
 func (r *ctxBoundContainerRuntime) Remove(context.Context, string) error { return nil }
 func (r *ctxBoundContainerRuntime) Logs(context.Context, string) (io.ReadCloser, error) {

@@ -16,8 +16,9 @@ package orchestration
 import (
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 )
 
 // =============================================================================
@@ -91,25 +92,25 @@ type containerEnvFile struct {
 // Keys are emitted in sorted order so a launch is byte-reproducible, matching
 // the ordering ContainerConfigDigest measures. An entry that cannot be
 // represented in the line-oriented file format is rejected rather than
-// truncated or inlined — see validateContainerEnv.
+// truncated or inlined — see ValidateContainerEnv.
 func writeContainerEnvFile(env map[string]string) (containerEnvFile, error) {
 	if len(env) == 0 {
 		return containerEnvFile{}, nil
 	}
-	if err := validateContainerEnv(env); err != nil {
+	if err := container.ValidateContainerEnv(env); err != nil {
 		return containerEnvFile{}, err
 	}
 
 	dir, mkErr := os.MkdirTemp("", envFileDirPrefix)
 	if mkErr != nil {
-		return containerEnvFile{}, &ContainerEnvFileError{Operation: "mkdir", Cause: mkErr}
+		return containerEnvFile{}, &container.ContainerEnvFileError{Operation: "mkdir", Cause: mkErr}
 	}
 	cleanup := func() { _ = os.RemoveAll(dir) }
 
 	path := filepath.Join(dir, envFileName)
 	if writeErr := os.WriteFile(path, []byte(renderEnvFile(env)), envFileMode); writeErr != nil {
 		cleanup()
-		return containerEnvFile{}, &ContainerEnvFileError{Operation: "write", Cause: writeErr}
+		return containerEnvFile{}, &container.ContainerEnvFileError{Operation: "write", Cause: writeErr}
 	}
 
 	return containerEnvFile{Path: path, Cleanup: cleanup}, nil
@@ -119,87 +120,13 @@ func writeContainerEnvFile(env map[string]string) (containerEnvFile, error) {
 // "KEY=VALUE" line per entry, in sorted key order.
 func renderEnvFile(env map[string]string) string {
 	var b strings.Builder
-	for _, k := range sortedEnvKeys(env) {
+	for _, k := range container.SortedEnvKeys(env) {
 		b.WriteString(k)
 		b.WriteByte('=')
 		b.WriteString(env[k])
 		b.WriteByte('\n')
 	}
 	return b.String()
-}
-
-// sortedEnvKeys returns env's keys in ascending order. Go randomizes map
-// iteration, so every consumer that must be reproducible (the env file, the
-// argument vector, the configuration digest) goes through a sorted key list.
-func sortedEnvKeys(env map[string]string) []string {
-	keys := make([]string, 0, len(env))
-	for k := range env {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	return keys
-}
-
-// validateContainerEnv checks that every entry can be represented faithfully
-// in the env-file format. It is called from ContainerSpec.Validate, so an
-// unrepresentable entry fails the launch before any file is written.
-func validateContainerEnv(env map[string]string) error {
-	for _, k := range sortedEnvKeys(env) {
-		if err := validateEnvEntry(k, env[k]); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// validateEnvEntry rejects a single environment entry the env-file format
-// cannot carry.
-//
-// These are not cosmetic rules. A value containing a newline would be parsed
-// as a second "KEY=VALUE" line, which is an environment-injection primitive:
-// a credential store (or a caller-supplied env map) could otherwise smuggle
-// variables the spec never declared — and the digest never measured — into the
-// container. A key containing "=" or whitespace, or one starting with "#",
-// would be silently dropped or mis-split by the runtime's parser. Failing
-// closed is the only honest option: there is no argv fallback, by design.
-func validateEnvEntry(key, value string) error {
-	field := "env[" + key + "]"
-	switch {
-	case key == "":
-		return &InputValidationError{Field: "env", Message: "environment variable name cannot be empty"}
-	case strings.ContainsRune(key, '='):
-		return &InputValidationError{Field: field, Message: "environment variable name cannot contain '='"}
-	case strings.HasPrefix(key, "#"):
-		return &InputValidationError{
-			Field:   field,
-			Message: "environment variable name cannot start with '#': the runtime env-file parser would treat it as a comment",
-		}
-	case containsEnvFileControlChar(key):
-		return &InputValidationError{
-			Field:   field,
-			Message: "environment variable name cannot contain whitespace or control characters",
-		}
-	case strings.ContainsAny(value, "\n\r"):
-		return &InputValidationError{
-			Field:   field,
-			Message: "environment variable value cannot contain a newline: the runtime env-file format is line-oriented and a second line would inject an undeclared variable",
-		}
-	case strings.ContainsRune(value, 0):
-		return &InputValidationError{Field: field, Message: "environment variable value cannot contain a NUL byte"}
-	}
-	return nil
-}
-
-// containsEnvFileControlChar reports whether s holds any byte the env-file
-// parser treats as a separator or cannot round-trip: space, tab, CR, LF, NUL
-// or any other ASCII control character.
-func containsEnvFileControlChar(s string) bool {
-	for i := 0; i < len(s); i++ {
-		if s[i] <= ' ' || s[i] == 0x7f {
-			return true
-		}
-	}
-	return false
 }
 
 // redactRunArgs renders a docker/podman argument vector for a log line with

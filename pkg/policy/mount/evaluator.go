@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"path/filepath"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/policy"
 )
@@ -27,7 +28,7 @@ type Request struct {
 	Daemon   *orchestration.MountPolicy
 	TenantID string
 	Field    string
-	Mounts   []orchestration.ContainerMount
+	Mounts   []container.ContainerMount
 }
 
 // Evaluator decides mount requests for the policy engine.

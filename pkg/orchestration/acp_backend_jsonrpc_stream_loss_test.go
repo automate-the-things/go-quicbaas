@@ -19,6 +19,8 @@ import (
 	"errors"
 	"io"
 	"testing"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 )
 
 // =============================================================================
@@ -33,7 +35,7 @@ import (
 // jsonRPCContainerSession returns a containerized JSON-RPC session whose agent
 // reads one request and then closes its stdout, the way a container does when
 // its stream is cut mid-prompt. exit is what the runtime reports afterwards.
-func jsonRPCContainerSession(t *testing.T, exit ContainerExit) (*acpSession, *bool) {
+func jsonRPCContainerSession(t *testing.T, exit container.ContainerExit) (*acpSession, *bool) {
 	t.Helper()
 	stdinR, stdinW := io.Pipe()
 	stdoutR, stdoutW := io.Pipe()
@@ -56,7 +58,7 @@ func jsonRPCContainerSession(t *testing.T, exit ContainerExit) (*acpSession, *bo
 		containerID:    "c0ffee",
 		containerImage: "opencode",
 		procCancel:     func() { *cancelled = true },
-		containerExit: func(context.Context) ContainerExit {
+		containerExit: func(context.Context) container.ContainerExit {
 			if *cancelled {
 				t.Error("the exit was read after the container was torn down")
 			}
@@ -79,10 +81,10 @@ func promptJSONRPCStreamLoss(t *testing.T, sess *acpSession) error {
 // and the runtime could not say the worker exited non-zero — transport loss.
 func TestPromptJSONRPC_ContainerStreamLossIsRefundedAndRequeued(t *testing.T) {
 	t.Parallel()
-	sess, cancelled := jsonRPCContainerSession(t, ContainerExit{})
+	sess, cancelled := jsonRPCContainerSession(t, container.ContainerExit{})
 
 	err := promptJSONRPCStreamLoss(t, sess)
-	var closed *ContainerStreamClosedError
+	var closed *container.ContainerStreamClosedError
 	if !errors.As(err, &closed) {
 		t.Fatalf("err = %T(%v), want *ContainerStreamClosedError", err, err)
 	}
@@ -107,10 +109,10 @@ func TestPromptJSONRPC_ContainerStreamLossIsRefundedAndRequeued(t *testing.T) {
 // the worker itself exited non-zero. That is the work's failure, as today.
 func TestPromptJSONRPC_ContainerWorkerCrashIsCharged(t *testing.T) {
 	t.Parallel()
-	sess, _ := jsonRPCContainerSession(t, ContainerExit{Known: true, Code: 1})
+	sess, _ := jsonRPCContainerSession(t, container.ContainerExit{Known: true, Code: 1})
 
 	err := promptJSONRPCStreamLoss(t, sess)
-	var closed *ContainerStreamClosedError
+	var closed *container.ContainerStreamClosedError
 	if !errors.As(err, &closed) || !closed.WorkerCrashed() {
 		t.Fatalf("err = %T(%v), want a crashed *ContainerStreamClosedError", err, err)
 	}
@@ -159,7 +161,7 @@ func TestPromptJSONRPC_ClosedByBackendKeepsItsError(t *testing.T) {
 		}
 
 		err := promptJSONRPCStreamLoss(t, sess)
-		if errors.Is(err, ErrContainerStreamClosed) {
+		if errors.Is(err, container.ErrContainerStreamClosed) {
 			t.Errorf("%s: err = %v, want the transport's own error", name, err)
 		}
 	}

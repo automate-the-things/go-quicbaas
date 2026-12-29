@@ -16,6 +16,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 )
 
 // retiringResolver hands out current and, when armed, retires the instance
@@ -175,7 +177,7 @@ func TestExecSession_RetiredBetweenLookupAndAdmissionIsResolvedAgain(t *testing.
 	hosts = nil
 	mu.Unlock()
 	if _, err := impl.ExecSession(ctx, &ExecSessionRequest{
-		SessionID: spawned.SessionID, Spec: &ExecSpec{Cmd: []string{"true"}},
+		SessionID: spawned.SessionID, Spec: &container.ExecSpec{Cmd: []string{"true"}},
 	}); err != nil {
 		t.Fatalf("ExecSession: %v", err)
 	}

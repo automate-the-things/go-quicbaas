@@ -24,6 +24,7 @@ import (
 	"testing"
 
 	softwarefactoryworker "github.com/jeremyhahn/go-quicbaas/deployments/agents/software-factory-worker"
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/sdlc"
 )
@@ -131,13 +132,13 @@ func (f smokerFunc) Smoke(ctx context.Context, req SmokeRequest) (string, error)
 func TestRefresh_SmokesTheBuiltImageIDNotTheTag(t *testing.T) {
 	h := newHarness(t, testConfig())
 	smoking := false
-	h.engine.inspectFn = func(ref string) (*orchestration.ImageInfo, error) {
+	h.engine.inspectFn = func(ref string) (*container.ImageInfo, error) {
 		info, ok := h.engine.images[ref]
 		if !ok {
-			return nil, &orchestration.ImageNotFoundError{Image: ref}
+			return nil, &container.ImageNotFoundError{Image: ref}
 		}
 		if ref == candidateTag && smoking {
-			return &orchestration.ImageInfo{ID: "sha256:someone-else", Labels: info.Labels}, nil
+			return &container.ImageInfo{ID: "sha256:someone-else", Labels: info.Labels}, nil
 		}
 		return info, nil
 	}
@@ -413,7 +414,7 @@ func withCredentialError(cfg *Config) {
 	cfg.Credential = fakeCredential{err: errFake}
 }
 
-func brokenInspect(string) (*orchestration.ImageInfo, error) { return nil, errFake }
+func brokenInspect(string) (*container.ImageInfo, error) { return nil, errFake }
 
 func TestRefresh_AFailedGatePublishesNothing(t *testing.T) {
 	cfg := testConfig()
@@ -486,15 +487,15 @@ func TestRefresh_LocalModeSmokesTheBuiltIDAndPushesNothing(t *testing.T) {
 func TestRefresh_ATagMovedDuringTheGateFailsIt(t *testing.T) {
 	h := newHarness(t, testConfig())
 	inspections := 0
-	h.engine.inspectFn = func(ref string) (*orchestration.ImageInfo, error) {
+	h.engine.inspectFn = func(ref string) (*container.ImageInfo, error) {
 		info, ok := h.engine.images[ref]
 		if !ok {
-			return nil, &orchestration.ImageNotFoundError{Image: ref}
+			return nil, &container.ImageNotFoundError{Image: ref}
 		}
 		if ref == candidateTag {
 			inspections++
 			if inspections >= 1 {
-				return &orchestration.ImageInfo{ID: "sha256:someone-else", Labels: info.Labels}, nil
+				return &container.ImageInfo{ID: "sha256:someone-else", Labels: info.Labels}, nil
 			}
 		}
 		return info, nil

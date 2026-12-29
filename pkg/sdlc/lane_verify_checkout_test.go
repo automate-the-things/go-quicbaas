@@ -25,6 +25,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/testutil/nsswrapper"
 )
@@ -40,17 +41,17 @@ type hostLaneRunner struct {
 	calls [][]string
 }
 
-func (h *hostLaneRunner) Exec(ctx context.Context, argv []string) (*orchestration.ExecResult, error) {
+func (h *hostLaneRunner) Exec(ctx context.Context, argv []string) (*container.ExecResult, error) {
 	h.calls = append(h.calls, append([]string(nil), argv...))
 	if h.drop != nil && h.drop(argv) {
-		return &orchestration.ExecResult{}, nil
+		return &container.ExecResult{}, nil
 	}
 	return runOnHost(ctx, h.dir, nil, argv, h.keep)
 }
 
 // runOnHost runs argv in dir with env added and returns what it did; a
 // command that could not start is an error.
-func runOnHost(ctx context.Context, dir string, env []string, argv []string, keep int) (*orchestration.ExecResult, error) {
+func runOnHost(ctx context.Context, dir string, env []string, argv []string, keep int) (*container.ExecResult, error) {
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
 	cmd.Dir = dir
 	cmd.Env = append(os.Environ(), env...)
@@ -68,7 +69,7 @@ func runOnHost(ctx context.Context, dir string, env []string, argv []string, kee
 	if keep > 0 && len(out) > keep {
 		out = out[len(out)-keep:]
 	}
-	return &orchestration.ExecResult{ExitCode: code, Stdout: out, Stderr: stderr.String()}, nil
+	return &container.ExecResult{ExitCode: code, Stdout: out, Stderr: stderr.String()}, nil
 }
 
 // requireLanePrograms skips the test when a program it runs is absent.
@@ -160,7 +161,7 @@ func newLaneCheckoutFixture(t *testing.T) laneCheckoutFixture {
 	project := testOrchProject()
 	c := &cloner{
 		gitSteps: gitSteps{
-			exec: func(s *orchestration.ExecSpec) (*orchestration.ExecResult, error) {
+			exec: func(s *container.ExecSpec) (*container.ExecResult, error) {
 				dir := s.WorkDir
 				if dir == containerRoot || strings.HasPrefix(dir, containerRoot+"/") {
 					dir = filepath.Join(work, strings.TrimPrefix(dir, containerRoot))

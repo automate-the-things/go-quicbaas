@@ -25,6 +25,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
 
@@ -51,13 +52,13 @@ type streamJSONContainer struct {
 	containerID string
 
 	mu    sync.Mutex
-	specs []*orchestration.ContainerSpec
+	specs []*container.ContainerSpec
 }
 
 func (c *streamJSONContainer) RunInteractive(
 	ctx context.Context,
-	spec *orchestration.ContainerSpec,
-) (*orchestration.InteractiveProcess, error) {
+	spec *container.ContainerSpec,
+) (*container.InteractiveProcess, error) {
 	c.mu.Lock()
 	c.specs = append(c.specs, spec)
 	c.mu.Unlock()
@@ -106,30 +107,30 @@ func (c *streamJSONContainer) RunInteractive(
 		_ = agentOut.Close()
 	}()
 
-	return &orchestration.InteractiveProcess{
+	return &container.InteractiveProcess{
 		ContainerID: c.containerID,
 		Stdin:       backendOut,
 		Stdout:      backendIn,
 	}, nil
 }
 
-func (c *streamJSONContainer) launchedSpecs() []*orchestration.ContainerSpec {
+func (c *streamJSONContainer) launchedSpecs() []*container.ContainerSpec {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	out := make([]*orchestration.ContainerSpec, len(c.specs))
+	out := make([]*container.ContainerSpec, len(c.specs))
 	copy(out, c.specs)
 	return out
 }
 
-func (c *streamJSONContainer) Run(context.Context, *orchestration.ContainerSpec) (string, error) {
+func (c *streamJSONContainer) Run(context.Context, *container.ContainerSpec) (string, error) {
 	return c.containerID, nil
 }
 func (c *streamJSONContainer) Stop(context.Context, string) error   { return nil }
 func (c *streamJSONContainer) Remove(context.Context, string) error { return nil }
 func (c *streamJSONContainer) Exec(
-	context.Context, string, *orchestration.ExecSpec,
-) (*orchestration.ExecResult, error) {
-	return nil, &orchestration.ContainerExecError{ContainerID: c.containerID, Cause: errNoExecInThisTest}
+	context.Context, string, *container.ExecSpec,
+) (*container.ExecResult, error) {
+	return nil, &container.ContainerExecError{ContainerID: c.containerID, Cause: errNoExecInThisTest}
 }
 func (c *streamJSONContainer) Logs(context.Context, string) (io.ReadCloser, error) {
 	return io.NopCloser(bytes.NewReader(nil)), nil

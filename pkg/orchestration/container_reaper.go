@@ -21,46 +21,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
-)
-
-// =============================================================================
-// The running reaper
-// =============================================================================
-//
-// The startup sweep (container_sweep.go) removes everything a previous run of
-// the daemon left, because at startup nothing can be live. A RUNNING daemon
-// needs the narrower question: which of MY containers does no live session of
-// mine hold? A container can come loose from its session while the daemon
-// keeps running — a Close whose removal failed, a spawn torn down after its
-// container started, a session the backend forgot — and on 2026-09-24 the
-// burn-in node's disk filled with sandbox containers of 10-15 GB each. The
-// reaper is the backstop for all of those.
-//
-// WHAT MAKES IT SAFE IS THE SESSION LABEL. Every sandbox container carries the
-// session ID it was launched for (ContainerSessionLabel), assigned BEFORE the
-// launch so the label is never a placeholder. A container whose session the
-// daemon's backends still hold is never touched. A container whose session is
-// not held is removed only once it is older than the grace period, because a
-// spawn launches its container before the handshake that registers the
-// session — the grace is what keeps an in-flight spawn from being reaped.
-
-// Labels every sandbox container carries besides ContainerOwnerLabel. They
-// are what lets the reaper and an operator map a container back to the
-// session, job and tenant it serves.
-const (
-	// ContainerAgentLabel names the backend type that launched the container.
-	ContainerAgentLabel = "quicbaas.agent"
-
-	// ContainerSessionLabel is the ID of the session the container runs.
-	ContainerSessionLabel = "quicbaas.session"
-
-	// ContainerJobLabel is the ID of the job that spawned the session. Empty
-	// for a session no job spawned.
-	ContainerJobLabel = "quicbaas.job"
-
-	// ContainerTenantLabel is the tenant the session belongs to.
-	ContainerTenantLabel = "quicbaas.tenant"
 )
 
 // Reaper defaults. The grace period must exceed the longest spawn: the image
@@ -88,62 +50,25 @@ type containerIdentity struct {
 // type and, when set, the owning daemon.
 func (id containerIdentity) labels(agent, owner string) map[string]string {
 	labels := map[string]string{
-		ContainerAgentLabel:   agent,
-		ContainerSessionLabel: id.SessionID,
+		container.ContainerAgentLabel:   agent,
+		container.ContainerSessionLabel: id.SessionID,
 	}
 	if id.JobID != "" {
-		labels[ContainerJobLabel] = id.JobID
+		labels[container.ContainerJobLabel] = id.JobID
 	}
 	if id.TenantID != "" {
-		labels[ContainerTenantLabel] = id.TenantID
+		labels[container.ContainerTenantLabel] = id.TenantID
 	}
 	if owner != "" {
-		labels[ContainerOwnerLabel] = owner
+		labels[container.ContainerOwnerLabel] = owner
 	}
 	return labels
-}
-
-// OwnedContainer is one container a daemon's owner label claims, as the
-// runtime reports it.
-type OwnedContainer struct {
-	// ID is the runtime's full container ID.
-	ID string
-
-	// Name is the container name, without the runtime's leading slash.
-	Name string
-
-	// CreatedAt is when the runtime created the container. Zero when the
-	// runtime reported a time that could not be read.
-	CreatedAt time.Time
-
-	// SessionID, JobID and TenantID are the container's identity labels.
-	SessionID string
-	JobID     string
-	TenantID  string
-}
-
-// OwnedContainerLister is a container runtime that can enumerate the
-// containers an owner label claims, with their identity, and remove one.
-type OwnedContainerLister interface {
-	// ListOwned returns every container, running or exited, labelled with
-	// owner.
-	ListOwned(ctx context.Context, owner string) ([]OwnedContainer, error)
-
-	// Remove force-removes a container.
-	Remove(ctx context.Context, containerID string) error
-}
-
-// ContainerRemoval records one container a reaper removed and why. It is the
-// audit record of the removal.
-type ContainerRemoval struct {
-	Container OwnedContainer
-	Reason    string
 }
 
 // ContainerReaperConfig configures a ContainerReaper.
 type ContainerReaperConfig struct {
 	// Runtime enumerates and removes containers. Required.
-	Runtime OwnedContainerLister
+	Runtime container.OwnedContainerLister
 
 	// Owner is the ContainerOwnerLabel value the reaper claims containers
 	// by. Required: an unowned reaper could only reap everything.
@@ -168,7 +93,7 @@ type ContainerReaperConfig struct {
 // ContainerReaper removes the sandbox containers of one daemon that no live
 // session of that daemon holds. See the file comment.
 type ContainerReaper struct {
-	runtime OwnedContainerLister
+	runtime container.OwnedContainerLister
 	owner   string
 	live    func(sessionID string) bool
 	grace   time.Duration
@@ -181,7 +106,7 @@ func NewContainerReaper(cfg ContainerReaperConfig) (*ContainerReaper, error) {
 	owner := strings.TrimSpace(cfg.Owner)
 	switch {
 	case owner == "":
-		return nil, &ContainerSweepRefusedError{
+		return nil, &container.ContainerSweepRefusedError{
 			Reason: "the reaper claims containers by owner label and was given no owner; " +
 				"an unowned reaper could only reap everything",
 		}
@@ -217,8 +142,8 @@ func NewContainerReaper(cfg ContainerReaperConfig) (*ContainerReaper, error) {
 //
 // A removal that fails does not stop the pass: every other orphan is still
 // removed, and the first failure is returned alongside the report.
-func (r *ContainerReaper) Reap(ctx context.Context) (ContainerSweep, error) {
-	sweep := ContainerSweep{Owner: r.owner}
+func (r *ContainerReaper) Reap(ctx context.Context) (container.ContainerSweep, error) {
+	sweep := container.ContainerSweep{Owner: r.owner}
 	containers, err := r.runtime.ListOwned(ctx, r.owner)
 	if err != nil {
 		return sweep, err
@@ -231,25 +156,25 @@ func (r *ContainerReaper) Reap(ctx context.Context) (ContainerSweep, error) {
 			continue
 		}
 		if removeErr := r.runtime.Remove(ctx, c.ID); removeErr != nil {
-			var notFound *ContainerNotFoundError
+			var notFound *container.ContainerNotFoundError
 			if !errors.As(removeErr, &notFound) {
 				if firstErr == nil {
-					firstErr = &ContainerSweepError{Owner: r.owner, ContainerID: c.ID, Cause: removeErr}
+					firstErr = &container.ContainerSweepError{Owner: r.owner, ContainerID: c.ID, Cause: removeErr}
 				}
 				continue
 			}
 		}
 		sweep.Removed = append(sweep.Removed, c.ID)
-		sweep.Removals = append(sweep.Removals, ContainerRemoval{Container: c, Reason: reason})
+		sweep.Removals = append(sweep.Removals, container.ContainerRemoval{Container: c, Reason: reason})
 		r.logger.Warnf("container reaper: removed %s (name=%s session=%s job=%s tenant=%s age=%s): %s",
-			truncateID(c.ID), c.Name, c.SessionID, c.JobID, c.TenantID,
+			container.TruncateID(c.ID), c.Name, c.SessionID, c.JobID, c.TenantID,
 			now.Sub(c.CreatedAt).Round(time.Second), reason)
 	}
 	return sweep, firstErr
 }
 
 // verdict decides one container: the reason it is reaped, or false to keep it.
-func (r *ContainerReaper) verdict(c OwnedContainer, now time.Time) (string, bool) {
+func (r *ContainerReaper) verdict(c container.OwnedContainer, now time.Time) (string, bool) {
 	session := strings.TrimSpace(c.SessionID)
 	if session != "" && r.live(session) {
 		return "", false
@@ -266,7 +191,7 @@ func (r *ContainerReaper) verdict(c OwnedContainer, now time.Time) (string, bool
 
 // Run reaps on every tick until ctx ends. report, when non-nil, receives every
 // pass's outcome; it is how the caller logs and how a test observes a pass.
-func (r *ContainerReaper) Run(ctx context.Context, ticks <-chan time.Time, report func(ContainerSweep, error)) {
+func (r *ContainerReaper) Run(ctx context.Context, ticks <-chan time.Time, report func(container.ContainerSweep, error)) {
 	for {
 		select {
 		case <-ctx.Done():
@@ -283,10 +208,10 @@ func (r *ContainerReaper) Run(ctx context.Context, ticks <-chan time.Time, repor
 // ListOwned returns the containers carrying the owner label with their
 // identity labels and creation time. One ps names them and one inspect
 // describes them all.
-func (r *ExecContainerRuntime) ListOwned(ctx context.Context, owner string) ([]OwnedContainer, error) {
+func (r *ExecContainerRuntime) ListOwned(ctx context.Context, owner string) ([]container.OwnedContainer, error) {
 	owner = strings.TrimSpace(owner)
 	if owner == "" {
-		return nil, &ContainerSweepRefusedError{Reason: "no owner label to list containers by"}
+		return nil, &container.ContainerSweepRefusedError{Reason: "no owner label to list containers by"}
 	}
 	ids, err := r.ownedContainers(ctx, owner)
 	if err != nil || len(ids) == 0 {
@@ -301,7 +226,7 @@ func (r *ExecContainerRuntime) ListOwned(ctx context.Context, owner string) ([]O
 		// A container removed between the ps and the inspect is the one
 		// ordinary race here; the next pass sees a consistent host.
 		if !isNotFoundOutput(stderr.String()) {
-			return nil, &ContainerSweepError{
+			return nil, &container.ContainerSweepError{
 				Owner: owner,
 				Cause: &CommandError{Command: r.command, Op: "inspect", Output: strings.TrimSpace(stderr.String())},
 			}
@@ -313,20 +238,20 @@ func (r *ExecContainerRuntime) ListOwned(ctx context.Context, owner string) ([]O
 // ownedContainerFormat is the inspect template ListOwned reads: one
 // tab-separated line per container. A label the container lacks renders empty.
 const ownedContainerFormat = `{{.Id}}	{{.Name}}	{{.Created}}	` +
-	`{{index .Config.Labels "` + ContainerSessionLabel + `"}}	` +
-	`{{index .Config.Labels "` + ContainerJobLabel + `"}}	` +
-	`{{index .Config.Labels "` + ContainerTenantLabel + `"}}`
+	`{{index .Config.Labels "` + container.ContainerSessionLabel + `"}}	` +
+	`{{index .Config.Labels "` + container.ContainerJobLabel + `"}}	` +
+	`{{index .Config.Labels "` + container.ContainerTenantLabel + `"}}`
 
 // parseOwnedContainers reads ownedContainerFormat output. A line with too few
 // fields is skipped: it describes nothing the reaper could act on safely.
-func parseOwnedContainers(out string) []OwnedContainer {
-	var containers []OwnedContainer
+func parseOwnedContainers(out string) []container.OwnedContainer {
+	var containers []container.OwnedContainer
 	for _, line := range strings.Split(out, "\n") {
 		fields := strings.Split(strings.TrimRight(line, "\r"), "\t")
 		if len(fields) < 6 || strings.TrimSpace(fields[0]) == "" {
 			continue
 		}
-		containers = append(containers, OwnedContainer{
+		containers = append(containers, container.OwnedContainer{
 			ID:        strings.TrimSpace(fields[0]),
 			Name:      strings.TrimPrefix(strings.TrimSpace(fields[1]), "/"),
 			CreatedAt: parseContainerCreated(strings.TrimSpace(fields[2])),

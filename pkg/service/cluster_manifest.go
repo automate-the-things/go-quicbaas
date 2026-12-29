@@ -11,7 +11,7 @@ import (
 
 	"github.com/opencontainers/go-digest"
 
-	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/provenance"
 )
 
@@ -103,7 +103,7 @@ var (
 
 // ClusterManifests stores the signed cluster manifest in the Verifier's
 // go-qrdb store, one current manifest per tenant, and is the
-// orchestration.ClusterManifest a measured launch checks. The signature is
+// container.ClusterManifest a measured launch checks. The signature is
 // verified with the go-xkms attestation verifier against the tenant's
 // manifest-signer endorsements when the manifest is stored and again each
 // time it is read, so a record altered in the store is refused.
@@ -112,7 +112,7 @@ type ClusterManifests struct {
 	store AtomicAttestationStore
 }
 
-var _ orchestration.ClusterManifest = (*ClusterManifests)(nil)
+var _ container.ClusterManifest = (*ClusterManifests)(nil)
 
 // clusterManifestPutAttempts bounds how often Put retries a conditional
 // write it lost to a concurrent writer.
@@ -235,9 +235,9 @@ func (c *ClusterManifests) stored(ctx context.Context, key string) ([]byte, *Clu
 	return raw, m, nil
 }
 
-// CheckRelease implements orchestration.ClusterManifest: the spec's pinned
+// CheckRelease implements container.ClusterManifest: the spec's pinned
 // image must be a release listed in the tenant's verified manifest.
-func (c *ClusterManifests) CheckRelease(ctx context.Context, spec *orchestration.ContainerSpec) error {
+func (c *ClusterManifests) CheckRelease(ctx context.Context, spec *container.ContainerSpec) error {
 	if spec == nil {
 		return stderrors.New("a container spec is required")
 	}

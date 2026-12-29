@@ -19,6 +19,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 )
 
 // spawnMountHarness is a SpawnSession fixture wired the way the daemon wires
@@ -239,9 +241,9 @@ func TestSpawnSession_ContainerConfigMounts_Authorized(t *testing.T) {
 	_, err := h.svc.SpawnSession(h.ctx(), &SpawnSessionRequest{
 		Backend:   "mock",
 		Sandboxed: true,
-		ContainerConfig: &ContainerSpec{
+		ContainerConfig: &container.ContainerSpec{
 			Image:  "ghcr.io/example/agent:v1",
-			Mounts: []ContainerMount{{Source: "/", Target: "/host"}},
+			Mounts: []container.ContainerMount{{Source: "/", Target: "/host"}},
 		},
 	})
 	var denied *MountNotAllowedError
@@ -257,9 +259,9 @@ func TestSpawnSession_ContainerConfigMounts_Authorized(t *testing.T) {
 	if _, err := h.svc.SpawnSession(h.ctx(), &SpawnSessionRequest{
 		Backend:   "mock",
 		Sandboxed: true,
-		ContainerConfig: &ContainerSpec{
+		ContainerConfig: &container.ContainerSpec{
 			Image:  "ghcr.io/example/agent:v1",
-			Mounts: []ContainerMount{{Source: h.workspacePath(), Target: "/workspace"}},
+			Mounts: []container.ContainerMount{{Source: h.workspacePath(), Target: "/workspace"}},
 		},
 	}); err != nil {
 		t.Fatalf("SpawnSession error: %v", err)
@@ -330,7 +332,7 @@ func TestSpawnSession_ExtraMountsScopedToTenant(t *testing.T) {
 
 	_, err := h.svc.SpawnSession(h.ctx(), &SpawnSessionRequest{
 		Backend:     "mock",
-		ExtraMounts: []ContainerMount{{Source: victim, Target: "/peek"}},
+		ExtraMounts: []container.ContainerMount{{Source: victim, Target: "/peek"}},
 	})
 	var denied *MountNotAllowedError
 	if !errors.As(err, &denied) {
@@ -347,7 +349,7 @@ func TestSpawnSession_ExtraMountsScopedToTenant(t *testing.T) {
 	// The tenant's own workspace passes and reaches the backend verbatim.
 	if _, spawnErr := h.svc.SpawnSession(h.ctx(), &SpawnSessionRequest{
 		Backend:     "mock",
-		ExtraMounts: []ContainerMount{{Source: h.workspacePath(), Target: "/extra", ReadOnly: true}},
+		ExtraMounts: []container.ContainerMount{{Source: h.workspacePath(), Target: "/extra", ReadOnly: true}},
 	}); spawnErr != nil {
 		t.Fatalf("SpawnSession error: %v", spawnErr)
 	}
@@ -380,7 +382,7 @@ func TestSpawnSession_ContainerConfigHostNetwork_Refused(t *testing.T) {
 			_, err := h.svc.SpawnSession(h.ctx(), &SpawnSessionRequest{
 				Backend:   "mock",
 				Sandboxed: true,
-				ContainerConfig: &ContainerSpec{
+				ContainerConfig: &container.ContainerSpec{
 					Image:   "ghcr.io/example/agent:v1",
 					Network: requested,
 				},
@@ -389,9 +391,9 @@ func TestSpawnSession_ContainerConfigHostNetwork_Refused(t *testing.T) {
 			if !errors.As(err, &denied) {
 				t.Fatalf("expected SandboxNetworkNotAllowedError, got %T: %v", err, err)
 			}
-			if denied.Effective != SandboxNetworkDefault {
+			if denied.Effective != container.SandboxNetworkDefault {
 				t.Errorf("denied.Effective = %q, want the isolated default %q",
-					denied.Effective, SandboxNetworkDefault)
+					denied.Effective, container.SandboxNetworkDefault)
 			}
 			h.assertNoSideEffects(t)
 		})
@@ -408,7 +410,7 @@ func TestSpawnSession_ContainerConfigNetwork_ReplacedByOperatorValue(t *testing.
 	if _, err := h.svc.SpawnSession(h.ctx(), &SpawnSessionRequest{
 		Backend:   "mock",
 		Sandboxed: true,
-		ContainerConfig: &ContainerSpec{
+		ContainerConfig: &container.ContainerSpec{
 			Image:   "ghcr.io/example/agent:v1",
 			Network: "caller-chosen-net",
 		},
@@ -418,9 +420,9 @@ func TestSpawnSession_ContainerConfigNetwork_ReplacedByOperatorValue(t *testing.
 	if len(h.runtime.runCalls) != 1 {
 		t.Fatalf("container runtime run calls = %d, want 1", len(h.runtime.runCalls))
 	}
-	if got := h.runtime.runCalls[0].Spec.Network; got != SandboxNetworkDefault.String() {
+	if got := h.runtime.runCalls[0].Spec.Network; got != container.SandboxNetworkDefault.String() {
 		t.Fatalf("container network = %q, want the operator default %q",
-			got, SandboxNetworkDefault)
+			got, container.SandboxNetworkDefault)
 	}
 }
 
@@ -440,7 +442,7 @@ func TestSpawnSession_SandboxedNetworkIsIsolatedByDefault(t *testing.T) {
 		t.Fatalf("SpawnSession error: %v", err)
 	}
 	spec := h.runtime.runCalls[0].Spec
-	if !SandboxNetwork(spec.Network).IsolatesHost() {
+	if !container.SandboxNetwork(spec.Network).IsolatesHost() {
 		t.Fatalf("container network = %q, want a host-isolating network", spec.Network)
 	}
 }
@@ -460,14 +462,14 @@ func TestResolveSandboxNetwork_HonorsBackendConfiguration(t *testing.T) {
 
 	operatorHost := NewACPBackend(ACPBackendConfig{
 		Command:        "true",
-		SandboxNetwork: SandboxNetworkHost,
+		SandboxNetwork: container.SandboxNetworkHost,
 	})
 	network, err := impl.resolveSandboxNetwork(operatorHost, "")
 	if err != nil {
 		t.Fatalf("resolveSandboxNetwork error: %v", err)
 	}
-	if network != SandboxNetworkHost {
-		t.Fatalf("network = %q, want the operator-configured %q", network, SandboxNetworkHost)
+	if network != container.SandboxNetworkHost {
+		t.Fatalf("network = %q, want the operator-configured %q", network, container.SandboxNetworkHost)
 	}
 
 	// The same backend still refuses a caller that names it.
@@ -481,7 +483,7 @@ func TestResolveSandboxNetwork_HonorsBackendConfiguration(t *testing.T) {
 	if err != nil {
 		t.Fatalf("resolveSandboxNetwork error: %v", err)
 	}
-	if network != SandboxNetworkDefault {
-		t.Fatalf("network = %q, want %q", network, SandboxNetworkDefault)
+	if network != container.SandboxNetworkDefault {
+		t.Fatalf("network = %q, want %q", network, container.SandboxNetworkDefault)
 	}
 }

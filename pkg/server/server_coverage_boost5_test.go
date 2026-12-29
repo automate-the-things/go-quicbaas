@@ -28,7 +28,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
-	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 )
 
 // =============================================================================
@@ -43,7 +43,7 @@ func TestBoost5_BuildEmbeddedAgentBackends_ClaudeFactory(t *testing.T) {
 	t.Parallel()
 
 	log := makeNoopLogger()
-	backends, err := buildEmbeddedFleetNodeBackends([]string{"claude"}, "", orchestration.SandboxNetworkDefault, orchestration.SandboxSecurity{}, nil, log)
+	backends, err := buildEmbeddedFleetNodeBackends([]string{"claude"}, "", container.SandboxNetworkDefault, container.SandboxSecurity{}, nil, log)
 	require.NoError(t, err)
 	_, ok := backends["claude"]
 	assert.True(t, ok, "claude factory must register a 'claude' backend")
@@ -53,7 +53,7 @@ func TestBoost5_BuildEmbeddedAgentBackends_CodexFactory(t *testing.T) {
 	t.Parallel()
 
 	log := makeNoopLogger()
-	backends, err := buildEmbeddedFleetNodeBackends([]string{"codex"}, "", orchestration.SandboxNetworkDefault, orchestration.SandboxSecurity{}, nil, log)
+	backends, err := buildEmbeddedFleetNodeBackends([]string{"codex"}, "", container.SandboxNetworkDefault, container.SandboxSecurity{}, nil, log)
 	require.NoError(t, err)
 	_, ok := backends["codex"]
 	assert.True(t, ok, "codex factory must register a 'codex' backend")
@@ -63,7 +63,7 @@ func TestBoost5_BuildEmbeddedAgentBackends_OpenCodeFactory(t *testing.T) {
 	t.Parallel()
 
 	log := makeNoopLogger()
-	backends, err := buildEmbeddedFleetNodeBackends([]string{"opencode"}, "", orchestration.SandboxNetworkDefault, orchestration.SandboxSecurity{}, nil, log)
+	backends, err := buildEmbeddedFleetNodeBackends([]string{"opencode"}, "", container.SandboxNetworkDefault, container.SandboxSecurity{}, nil, log)
 	require.NoError(t, err)
 	_, ok := backends["opencode"]
 	assert.True(t, ok, "opencode factory must register an 'opencode' backend")
@@ -76,8 +76,8 @@ func TestBoost5_BuildEmbeddedAgentBackends_AllSupportedKinds(t *testing.T) {
 	backends, err := buildEmbeddedFleetNodeBackends(
 		[]string{"ollama", "claude", "codex", "opencode"},
 		"http://127.0.0.1:11434",
-		orchestration.SandboxNetworkDefault,
-		orchestration.SandboxSecurity{},
+		container.SandboxNetworkDefault,
+		container.SandboxSecurity{},
 		nil,
 		log,
 	)
@@ -97,7 +97,7 @@ func TestBoost5_BuildEmbeddedAgentBackends_OllamaBlankURLRefused(t *testing.T) {
 
 	log := makeNoopLogger()
 	for _, blank := range []string{"", "   "} {
-		_, err := buildEmbeddedFleetNodeBackends([]string{"ollama"}, blank, orchestration.SandboxNetworkDefault, orchestration.SandboxSecurity{}, nil, log)
+		_, err := buildEmbeddedFleetNodeBackends([]string{"ollama"}, blank, container.SandboxNetworkDefault, container.SandboxSecurity{}, nil, log)
 		require.ErrorIs(t, err, config.ErrUpstreamEndpointMissing)
 		var missing *config.UpstreamEndpointMissingError
 		require.ErrorAs(t, err, &missing)

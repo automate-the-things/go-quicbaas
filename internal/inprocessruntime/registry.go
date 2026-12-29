@@ -20,13 +20,13 @@ package inprocessruntime
 import (
 	"sync/atomic"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
-	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
 
 // Builder builds the in-process container runtime with all of its state
 // under root, a directory no other runtime uses.
-type Builder func(root string, logger interfaces.Logger) (orchestration.ContainerRuntime, error)
+type Builder func(root string, logger interfaces.Logger) (container.ContainerRuntime, error)
 
 // registered is the registered Builder, nil until the agent's main
 // registers one.

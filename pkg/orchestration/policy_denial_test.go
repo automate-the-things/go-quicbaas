@@ -17,6 +17,8 @@ import (
 	"errors"
 	"fmt"
 	"testing"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 )
 
 // TestIsPolicyDenial_ClassifiesEveryPolicyAxis asserts the classifier every
@@ -40,11 +42,11 @@ func TestIsPolicyDenial_ClassifiesEveryPolicyAxis(t *testing.T) {
 		},
 		{
 			name: "trust level violation",
-			err:  &TrustLevelViolationError{Requested: TrustLevelPinned, Policy: TrustPolicyAttested},
+			err:  &container.TrustLevelViolationError{Requested: container.TrustLevelPinned, Policy: container.TrustPolicyAttested},
 		},
 		{
 			name: "sandbox network not allowed",
-			err:  &SandboxNetworkNotAllowedError{Requested: "host", Effective: SandboxNetworkDefault},
+			err:  &SandboxNetworkNotAllowedError{Requested: "host", Effective: container.SandboxNetworkDefault},
 		},
 		{
 			name: "tenant mount denied",
@@ -52,7 +54,7 @@ func TestIsPolicyDenial_ClassifiesEveryPolicyAxis(t *testing.T) {
 		},
 		{
 			name: "tenant sandbox network denied",
-			err:  &TenantSandboxNetworkDeniedError{Network: SandboxNetworkBridge, Reason: "not listed"},
+			err:  &TenantSandboxNetworkDeniedError{Network: container.SandboxNetworkBridge, Reason: "not listed"},
 		},
 	}
 	for _, tc := range cases {

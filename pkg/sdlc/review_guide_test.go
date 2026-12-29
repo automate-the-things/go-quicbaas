@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
 
@@ -130,8 +131,8 @@ func TestLoadReviewGuide_OverTheLimitIsRefused(t *testing.T) {
 	big := strings.Repeat("x", orchestration.MaxPromptAppendBytes+1)
 
 	steps := &gitSteps{
-		exec: func(spec *orchestration.ExecSpec) (*orchestration.ExecResult, error) {
-			return &orchestration.ExecResult{Stdout: big}, nil
+		exec: func(spec *container.ExecSpec) (*container.ExecResult, error) {
+			return &container.ExecResult{Stdout: big}, nil
 		},
 		taskID: "acme/api#41",
 	}
@@ -178,8 +179,8 @@ func TestLoadReviewGuide_OnlyAMissingPathIsNoGuide(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			steps := &gitSteps{
-				exec: func(spec *orchestration.ExecSpec) (*orchestration.ExecResult, error) {
-					return &orchestration.ExecResult{ExitCode: tc.exit, Stderr: tc.stderr}, nil
+				exec: func(spec *container.ExecSpec) (*container.ExecResult, error) {
+					return &container.ExecResult{ExitCode: tc.exit, Stderr: tc.stderr}, nil
 				},
 				taskID: "acme/api#41",
 			}

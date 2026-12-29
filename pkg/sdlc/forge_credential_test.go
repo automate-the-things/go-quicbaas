@@ -11,6 +11,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
@@ -54,13 +55,13 @@ func TestForgeAccess_TheForgeTokenReachesNoSpawnSurface(t *testing.T) {
 		t.Error("the encoded spawn request carries the forge token")
 	}
 
-	var tier *orchestration.ContainerMount
+	var tier *container.ContainerMount
 	for i := range req.ExtraMounts {
 		if req.ExtraMounts[i].Target == orchestration.WorkspaceCredentialDir {
 			tier = &req.ExtraMounts[i]
 		}
 	}
-	if tier == nil || tier.Type != orchestration.MountTypeTmpfs || tier.Source != "" {
+	if tier == nil || tier.Type != container.MountTypeTmpfs || tier.Source != "" {
 		t.Fatalf("credential tier = %+v, want a tmpfs at %s", tier, orchestration.WorkspaceCredentialDir)
 	}
 	if tier.TmpfsSizeBytes <= 0 {
@@ -75,14 +76,14 @@ func TestForgeAccess_TheForgeTokenReachesNoSpawnSurface(t *testing.T) {
 // command it is sent, and the answer the test chose.
 type credentialExec struct {
 	mu    sync.Mutex
-	specs []orchestration.ExecSpec
+	specs []container.ExecSpec
 
 	// result and err are what every exec answers.
-	result *orchestration.ExecResult
+	result *container.ExecResult
 	err    error
 }
 
-func (c *credentialExec) exec(spec *orchestration.ExecSpec) (*orchestration.ExecResult, error) {
+func (c *credentialExec) exec(spec *container.ExecSpec) (*container.ExecResult, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	recorded := *spec
@@ -94,13 +95,13 @@ func (c *credentialExec) exec(spec *orchestration.ExecSpec) (*orchestration.Exec
 	if c.result != nil {
 		return c.result, nil
 	}
-	return &orchestration.ExecResult{}, nil
+	return &container.ExecResult{}, nil
 }
 
-func (c *credentialExec) sent() []orchestration.ExecSpec {
+func (c *credentialExec) sent() []container.ExecSpec {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return append([]orchestration.ExecSpec(nil), c.specs...)
+	return append([]container.ExecSpec(nil), c.specs...)
 }
 
 // TestForgeCredential_DeliversOnStdinToAPrivateFileOnTheTmpfs: the token is
@@ -242,7 +243,7 @@ func TestForgeCredential_NoTokenDeliversAndRevokesNothing(t *testing.T) {
 // that cannot write its own tmpfs is unfit, and says so without the token.
 func TestForgeCredential_ADeliveryRefusedIsTypedAndCarriesNoSecret(t *testing.T) {
 	cases := map[string]*credentialExec{
-		"non-zero exit":   {result: &orchestration.ExecResult{ExitCode: 1, Stderr: "cat: t0ken-x: read-only file system"}},
+		"non-zero exit":   {result: &container.ExecResult{ExitCode: 1, Stderr: "cat: t0ken-x: read-only file system"}},
 		"runtime refusal": {err: &orchestration.SessionNotContainerizedError{SessionID: "session-1"}},
 	}
 	for name, container := range cases {
@@ -264,8 +265,8 @@ func TestForgeCredential_ADeliveryRefusedIsTypedAndCarriesNoSecret(t *testing.T)
 // revocation from one has already happened, because its tmpfs went with it.
 func TestForgeCredential_AContainerGoneIsGoneNotRefused(t *testing.T) {
 	for name, cause := range map[string]error{
-		"stopped": &orchestration.ContainerNotRunningError{ContainerID: "c-1"},
-		"removed": &orchestration.ContainerNotFoundError{ContainerID: "c-1"},
+		"stopped": &container.ContainerNotRunningError{ContainerID: "c-1"},
+		"removed": &container.ContainerNotFoundError{ContainerID: "c-1"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			container := &credentialExec{err: cause}
@@ -305,7 +306,7 @@ func TestForgeCredential_RevokeRemovesTheFile(t *testing.T) {
 // returned typed, not swallowed, and names no secret.
 func TestForgeCredential_ARevocationRefusedIsSurfaced(t *testing.T) {
 	cases := map[string]*credentialExec{
-		"non-zero exit":   {result: &orchestration.ExecResult{ExitCode: 1}},
+		"non-zero exit":   {result: &container.ExecResult{ExitCode: 1}},
 		"runtime refusal": {err: &orchestration.SessionNotContainerizedError{SessionID: "session-1"}},
 	}
 	for name, container := range cases {
@@ -381,10 +382,10 @@ type closeAgents struct {
 
 	mu     sync.Mutex
 	calls  []string
-	execFn func(*orchestration.ExecSpec) (*orchestration.ExecResult, error)
+	execFn func(*container.ExecSpec) (*container.ExecResult, error)
 }
 
-func (a *closeAgents) ExecSession(_ context.Context, req *orchestration.ExecSessionRequest) (*orchestration.ExecResult, error) {
+func (a *closeAgents) ExecSession(_ context.Context, req *orchestration.ExecSessionRequest) (*container.ExecResult, error) {
 	a.mu.Lock()
 	a.calls = append(a.calls, "exec "+strings.Join(req.Spec.Cmd, " "))
 	a.mu.Unlock()
@@ -450,8 +451,8 @@ func closeJob(agents *closeAgents, log *warnLogger) (*orchestration.JobRun, func
 // TestCloseSession_RevokesBeforeTheContainerGoes: the revocation is an exec
 // into the container, so it runs before the close that removes it.
 func TestCloseSession_RevokesBeforeTheContainerGoes(t *testing.T) {
-	agents := &closeAgents{execFn: func(*orchestration.ExecSpec) (*orchestration.ExecResult, error) {
-		return &orchestration.ExecResult{}, nil
+	agents := &closeAgents{execFn: func(*container.ExecSpec) (*container.ExecResult, error) {
+		return &container.ExecResult{}, nil
 	}}
 	log := &warnLogger{}
 	job, audits := closeJob(agents, log)
@@ -481,8 +482,8 @@ func TestCloseSession_RevokesBeforeTheContainerGoes(t *testing.T) {
 // the failure reaches the operator — in the log and on the job — with no
 // secret in it, and the container is still closed, which frees the tier.
 func TestCloseSession_ARevocationFailureIsLoggedAndAuditedAndTheCloseGoesAhead(t *testing.T) {
-	agents := &closeAgents{execFn: func(*orchestration.ExecSpec) (*orchestration.ExecResult, error) {
-		return &orchestration.ExecResult{ExitCode: 1}, nil
+	agents := &closeAgents{execFn: func(*container.ExecSpec) (*container.ExecResult, error) {
+		return &container.ExecResult{ExitCode: 1}, nil
 	}}
 	log := &warnLogger{}
 	job, audits := closeJob(agents, log)

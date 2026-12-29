@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
 
@@ -26,7 +27,7 @@ import (
 // is reported in the result, not as an error; the error is for a command that
 // could not be run at all.
 type LaneCommandRunner interface {
-	Exec(ctx context.Context, cmd []string) (*orchestration.ExecResult, error)
+	Exec(ctx context.Context, cmd []string) (*container.ExecResult, error)
 }
 
 var _ LaneCommandRunner = (*orchestration.JobContainer)(nil)

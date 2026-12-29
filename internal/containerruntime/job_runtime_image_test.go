@@ -24,7 +24,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 )
 
 func TestWithImageDefaults(t *testing.T) {
@@ -84,7 +84,7 @@ func TestWithImageDefaults(t *testing.T) {
 		got := withImageDefaults(&ContainerConfig{Entrypoint: []string{}, Command: []string{"agent", "--acp"}}, image)
 		assert.Equal(t, []string{"agent", "--acp"}, got.Command)
 
-		spec := &orchestration.ContainerSpec{Network: "none", Image: "alpine:latest", Entrypoint: []string{}, Command: []string{"agent"}}
+		spec := &container.ContainerSpec{Network: "none", Image: "alpine:latest", Entrypoint: []string{}, Command: []string{"agent"}}
 		config, err := jobContainerConfig(spec)
 		require.NoError(t, err)
 		require.NotNil(t, config.Entrypoint, "the job adapter lost the explicit clear")
@@ -108,7 +108,7 @@ func TestJobRuntime_RunUsesTheImageConfiguration(t *testing.T) {
 	}
 	doubles.images.images["alpine:latest"] = record
 
-	id, err := jr.Run(t.Context(), &orchestration.ContainerSpec{Network: "none", Image: "alpine:latest", Env: map[string]string{"TOKEN": "x"}})
+	id, err := jr.Run(t.Context(), &container.ContainerSpec{Network: "none", Image: "alpine:latest", Env: map[string]string{"TOKEN": "x"}})
 	require.NoError(t, err)
 
 	process := doubles.engine.created[id].Process
@@ -147,7 +147,7 @@ func TestJobRuntime_InspectImage(t *testing.T) {
 		requireInputValidation(t, err, "image")
 
 		_, err = jr.InspectImage(t.Context(), "missing:latest")
-		var notFound *orchestration.ImageNotFoundError
+		var notFound *container.ImageNotFoundError
 		require.ErrorAs(t, err, &notFound)
 	})
 }
@@ -187,7 +187,7 @@ func TestJobRuntime_TagImage(t *testing.T) {
 	t.Run("AMissingSourceIsATagError", func(t *testing.T) {
 		jr, _ := newTestJobRuntime(t)
 		err := jr.TagImage(t.Context(), "missing:latest", "reg/o/w:1")
-		require.ErrorIs(t, err, orchestration.ErrImageTag)
+		require.ErrorIs(t, err, container.ErrImageTag)
 		require.ErrorIs(t, err, ErrImageNotFound)
 	})
 }
@@ -195,7 +195,7 @@ func TestJobRuntime_TagImage(t *testing.T) {
 func TestJobRuntime_BuildImage(t *testing.T) {
 	t.Run("BuildsAndTags", func(t *testing.T) {
 		jr, doubles := newTestJobRuntime(t)
-		id, err := jr.BuildImage(t.Context(), &orchestration.ImageBuildSpec{
+		id, err := jr.BuildImage(t.Context(), &container.ImageBuildSpec{
 			Dockerfile: []byte("FROM alpine:latest\nARG V\nLABEL v=$V\n"),
 			Tags:       []string{"reg/o/w:1", "reg/o/w:latest"},
 			BuildArgs:  map[string]string{"V": "7"},
@@ -218,7 +218,7 @@ func TestJobRuntime_BuildImage(t *testing.T) {
 
 	t.Run("Pull", func(t *testing.T) {
 		jr, doubles := newTestJobRuntime(t)
-		_, err := jr.BuildImage(t.Context(), &orchestration.ImageBuildSpec{
+		_, err := jr.BuildImage(t.Context(), &container.ImageBuildSpec{
 			Dockerfile: []byte("FROM alpine:latest\nLABEL a=b\n"),
 			Tags:       []string{"reg/o/w:1"},
 			Pull:       true,
@@ -232,12 +232,12 @@ func TestJobRuntime_BuildImage(t *testing.T) {
 		doubles.engine.onStart = func(processSpec, string) fakeResult {
 			return fakeResult{stderr: "no such program", exitCode: 127}
 		}
-		_, err := jr.BuildImage(t.Context(), &orchestration.ImageBuildSpec{
+		_, err := jr.BuildImage(t.Context(), &container.ImageBuildSpec{
 			Dockerfile: []byte("FROM alpine:latest\nRUN missing\n"),
 			Tags:       []string{"reg/o/w:1"},
 		})
-		require.ErrorIs(t, err, orchestration.ErrImageBuild)
-		var buildErr *orchestration.ImageBuildError
+		require.ErrorIs(t, err, container.ErrImageBuild)
+		var buildErr *container.ImageBuildError
 		require.ErrorAs(t, err, &buildErr)
 		assert.Equal(t, []string{"reg/o/w:1"}, buildErr.Tags)
 		assert.Contains(t, err.Error(), "no such program")
@@ -245,11 +245,11 @@ func TestJobRuntime_BuildImage(t *testing.T) {
 
 	t.Run("ADockerfileErrorIsABuildError", func(t *testing.T) {
 		jr, _ := newTestJobRuntime(t)
-		_, err := jr.BuildImage(t.Context(), &orchestration.ImageBuildSpec{
+		_, err := jr.BuildImage(t.Context(), &container.ImageBuildSpec{
 			Dockerfile: []byte("RUN true\n"),
 			Tags:       []string{"reg/o/w:1"},
 		})
-		require.ErrorIs(t, err, orchestration.ErrImageBuild)
+		require.ErrorIs(t, err, container.ErrImageBuild)
 		var dockerfileErr *DockerfileError
 		require.ErrorAs(t, err, &dockerfileErr)
 	})
@@ -261,11 +261,11 @@ func TestJobRuntime_BuildImage_Validation(t *testing.T) {
 
 	_, err := jr.BuildImage(t.Context(), nil)
 	requireInputValidation(t, err, "spec")
-	_, err = jr.BuildImage(t.Context(), &orchestration.ImageBuildSpec{Dockerfile: []byte(" \n"), Tags: []string{"t"}})
+	_, err = jr.BuildImage(t.Context(), &container.ImageBuildSpec{Dockerfile: []byte(" \n"), Tags: []string{"t"}})
 	requireInputValidation(t, err, "dockerfile")
-	_, err = jr.BuildImage(t.Context(), &orchestration.ImageBuildSpec{Dockerfile: dockerfile})
+	_, err = jr.BuildImage(t.Context(), &container.ImageBuildSpec{Dockerfile: dockerfile})
 	requireInputValidation(t, err, "tags")
-	_, err = jr.BuildImage(t.Context(), &orchestration.ImageBuildSpec{Dockerfile: dockerfile, Tags: []string{"t", " "}})
+	_, err = jr.BuildImage(t.Context(), &container.ImageBuildSpec{Dockerfile: dockerfile, Tags: []string{"t", " "}})
 	requireInputValidation(t, err, "tags")
 	assert.Empty(t, doubles.commit.recorded(), "an invalid spec builds nothing")
 }
@@ -277,7 +277,7 @@ func TestJobRuntime_PushImage(t *testing.T) {
 		jr, doubles := newTestJobRuntime(t)
 		doubles.images.images["reg/o/w:1"] = testImageRecord("reg/o/w:1", nil)
 		doubles.images.pushDigest = digest
-		auth := &orchestration.RegistryAuth{Username: "u", Secret: []byte("s")}
+		auth := &container.RegistryAuth{Username: "u", Secret: []byte("s")}
 
 		got, err := jr.PushImage(t.Context(), "reg/o/w:1", auth)
 		require.NoError(t, err)
@@ -294,7 +294,7 @@ func TestJobRuntime_PushImage(t *testing.T) {
 	t.Run("AMissingImageIsAPushError", func(t *testing.T) {
 		jr, _ := newTestJobRuntime(t)
 		_, err := jr.PushImage(t.Context(), "reg/o/w:1", nil)
-		require.ErrorIs(t, err, orchestration.ErrImagePush)
+		require.ErrorIs(t, err, container.ErrImagePush)
 		require.ErrorIs(t, err, ErrImageNotFound)
 	})
 
@@ -303,7 +303,7 @@ func TestJobRuntime_PushImage(t *testing.T) {
 		doubles.images.images["reg/o/w:1"] = testImageRecord("reg/o/w:1", nil)
 		doubles.images.pushErr = errors.New("denied")
 		_, err := jr.PushImage(t.Context(), "reg/o/w:1", nil)
-		require.ErrorIs(t, err, orchestration.ErrImagePush)
+		require.ErrorIs(t, err, container.ErrImagePush)
 	})
 
 	t.Run("AnInvalidDigestIsAPushError", func(t *testing.T) {
@@ -311,7 +311,7 @@ func TestJobRuntime_PushImage(t *testing.T) {
 		doubles.images.images["reg/o/w:1"] = testImageRecord("reg/o/w:1", nil)
 		doubles.images.pushDigest = "not-a-digest"
 		_, err := jr.PushImage(t.Context(), "reg/o/w:1", nil)
-		require.ErrorIs(t, err, orchestration.ErrImagePush)
+		require.ErrorIs(t, err, container.ErrImagePush)
 	})
 }
 
@@ -329,9 +329,9 @@ func TestImageRepository(t *testing.T) {
 
 func runOwned(t *testing.T, jr *JobRuntime, owner string) string {
 	t.Helper()
-	spec := &orchestration.ContainerSpec{Network: "none", Image: "alpine:latest"}
+	spec := &container.ContainerSpec{Network: "none", Image: "alpine:latest"}
 	if owner != "" {
-		spec.Labels = map[string]string{orchestration.ContainerOwnerLabel: owner}
+		spec.Labels = map[string]string{container.ContainerOwnerLabel: owner}
 	}
 	id, err := jr.Run(t.Context(), spec)
 	require.NoError(t, err)
@@ -357,7 +357,7 @@ func TestJobRuntime_SweepOwned(t *testing.T) {
 			assert.True(t, running)
 		}
 		_, err = jr.IsRunning(t.Context(), first)
-		require.ErrorIs(t, err, orchestration.ErrContainerNotFound)
+		require.ErrorIs(t, err, container.ErrContainerNotFound)
 	})
 
 	t.Run("AHostWithNothingOfItsOwnIsANoOp", func(t *testing.T) {
@@ -372,7 +372,7 @@ func TestJobRuntime_SweepOwned(t *testing.T) {
 		jr, doubles := newTestJobRuntime(t)
 		runOwned(t, jr, "")
 		_, err := jr.SweepOwned(t.Context(), "  ")
-		var refused *orchestration.ContainerSweepRefusedError
+		var refused *container.ContainerSweepRefusedError
 		require.ErrorAs(t, err, &refused)
 		assert.Empty(t, doubles.engine.destroyed)
 	})
@@ -383,7 +383,7 @@ func TestJobRuntime_SweepOwned(t *testing.T) {
 		doubles.engine.destroyErr = errTestBackend
 
 		_, err := jr.SweepOwned(t.Context(), "daemon-a")
-		var sweepErr *orchestration.ContainerSweepError
+		var sweepErr *container.ContainerSweepError
 		require.ErrorAs(t, err, &sweepErr)
 		assert.Equal(t, id, sweepErr.ContainerID)
 		require.ErrorIs(t, err, errTestBackend)
@@ -395,12 +395,12 @@ func TestJobRuntime_RunImageByAMissingIDNeverPulls(t *testing.T) {
 	for _, ref := range []string{"sha256:" + id, id} {
 		t.Run(ref[:8], func(t *testing.T) {
 			jr, doubles := newTestJobRuntime(t)
-			_, err := jr.RunImage(context.Background(), &orchestration.ImageRunSpec{
+			_, err := jr.RunImage(context.Background(), &container.ImageRunSpec{
 				Image:       ref,
 				Command:     []string{"true"},
 				NetworkNone: true,
 			})
-			var notFound *orchestration.ImageNotFoundError
+			var notFound *container.ImageNotFoundError
 			require.ErrorAs(t, err, &notFound)
 			assert.Empty(t, doubles.images.pulls, "an image ID was pulled")
 			assert.Empty(t, doubles.engine.created, "a container was created for a missing image")
@@ -437,7 +437,7 @@ func TestJobRuntime_RunImage(t *testing.T) {
 		jr, doubles := newTestJobRuntime(t)
 		doubles.engine.initResult = &fakeResult{stdout: "probe ok\n", stderr: "warn\n", exitCode: 2}
 
-		result, err := jr.RunImage(t.Context(), &orchestration.ImageRunSpec{
+		result, err := jr.RunImage(t.Context(), &container.ImageRunSpec{
 			Image:       "alpine:latest",
 			Command:     []string{"probe", "--once"},
 			Env:         map[string]string{"KEY": "v"},
@@ -446,7 +446,7 @@ func TestJobRuntime_RunImage(t *testing.T) {
 			Stdin:       []byte("input"),
 		})
 		require.NoError(t, err)
-		assert.Equal(t, &orchestration.ExecResult{ExitCode: 2, Stdout: "probe ok\n", Stderr: "warn\n"}, result)
+		assert.Equal(t, &container.ExecResult{ExitCode: 2, Stdout: "probe ok\n", Stderr: "warn\n"}, result)
 
 		start := doubles.engine.lastStart()
 		assert.Equal(t, []string{"probe", "--once"}, start.Args)
@@ -461,7 +461,7 @@ func TestJobRuntime_RunImage(t *testing.T) {
 	t.Run("NoStdinLeavesItClosed", func(t *testing.T) {
 		jr, doubles := newTestJobRuntime(t)
 		doubles.engine.initResult = &fakeResult{}
-		_, err := jr.RunImage(t.Context(), &orchestration.ImageRunSpec{NetworkNone: true, Image: "alpine:latest", Command: []string{"true"}})
+		_, err := jr.RunImage(t.Context(), &container.ImageRunSpec{NetworkNone: true, Image: "alpine:latest", Command: []string{"true"}})
 		require.NoError(t, err)
 		assert.Nil(t, doubles.engine.lastStart().Stdin)
 	})
@@ -473,11 +473,11 @@ func TestJobRuntime_RunImage(t *testing.T) {
 		// the run was created with in view.
 		doubles.engine.destroyErr = errTestBackend
 		id := ""
-		_, err := jr.RunImage(t.Context(), &orchestration.ImageRunSpec{
+		_, err := jr.RunImage(t.Context(), &container.ImageRunSpec{
 			Image:       "alpine:latest",
 			Command:     []string{"true"},
 			NetworkNone: true,
-			Security:    &orchestration.SandboxSecurity{Ulimits: []orchestration.ContainerUlimit{{Name: "nofile", Soft: 64, Hard: 64}}},
+			Security:    &container.SandboxSecurity{Ulimits: []container.ContainerUlimit{{Name: "nofile", Soft: 64, Hard: 64}}},
 		})
 		require.NoError(t, err)
 		for created := range doubles.engine.created {
@@ -491,19 +491,19 @@ func TestJobRuntime_RunImage(t *testing.T) {
 		jr, doubles := newTestJobRuntime(t)
 		_, err := jr.RunImage(t.Context(), nil)
 		requireInputValidation(t, err, "spec")
-		_, err = jr.RunImage(t.Context(), &orchestration.ImageRunSpec{Command: []string{"true"}})
+		_, err = jr.RunImage(t.Context(), &container.ImageRunSpec{Command: []string{"true"}})
 		requireInputValidation(t, err, "image")
-		_, err = jr.RunImage(t.Context(), &orchestration.ImageRunSpec{Image: "alpine:latest"})
+		_, err = jr.RunImage(t.Context(), &container.ImageRunSpec{Image: "alpine:latest"})
 		requireInputValidation(t, err, "command")
-		_, err = jr.RunImage(t.Context(), &orchestration.ImageRunSpec{
-			Image: "alpine:latest", Command: []string{"true"}, Mounts: []orchestration.ContainerMount{{}},
+		_, err = jr.RunImage(t.Context(), &container.ImageRunSpec{
+			Image: "alpine:latest", Command: []string{"true"}, Mounts: []container.ContainerMount{{}},
 		})
 		requireInputValidation(t, err, "mounts[0]")
 		assert.Empty(t, doubles.engine.created, "nothing is created for a refused run")
 
 		doubles.engine.startErr = errTestBackend
-		_, err = jr.RunImage(t.Context(), &orchestration.ImageRunSpec{NetworkNone: true, Image: "alpine:latest", Command: []string{"true"}})
-		var startErr *orchestration.ContainerStartError
+		_, err = jr.RunImage(t.Context(), &container.ImageRunSpec{NetworkNone: true, Image: "alpine:latest", Command: []string{"true"}})
+		var startErr *container.ContainerStartError
 		require.ErrorAs(t, err, &startErr)
 		require.ErrorIs(t, err, errTestBackend)
 	})
@@ -513,9 +513,9 @@ func TestJobRuntime_RunImage(t *testing.T) {
 		ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
 		defer cancel()
 
-		result, err := jr.RunImage(ctx, &orchestration.ImageRunSpec{NetworkNone: true, Image: "alpine:latest", Command: []string{"sleep", "60"}})
+		result, err := jr.RunImage(ctx, &container.ImageRunSpec{NetworkNone: true, Image: "alpine:latest", Command: []string{"sleep", "60"}})
 		assert.Nil(t, result)
-		var startErr *orchestration.ContainerStartError
+		var startErr *container.ContainerStartError
 		require.ErrorAs(t, err, &startErr)
 		require.ErrorIs(t, err, context.DeadlineExceeded)
 		assert.NotEmpty(t, doubles.engine.lastProcess().receivedSignals())
@@ -528,7 +528,7 @@ func TestJobRuntime_RunImage(t *testing.T) {
 		jr, doubles := newTestJobRuntime(t)
 		doubles.engine.initResult = &fakeResult{exitCode: 1}
 		for range 2 {
-			result, err := jr.RunImage(t.Context(), &orchestration.ImageRunSpec{NetworkNone: true, Image: "alpine:latest", Command: []string{"false"}})
+			result, err := jr.RunImage(t.Context(), &container.ImageRunSpec{NetworkNone: true, Image: "alpine:latest", Command: []string{"false"}})
 			require.NoError(t, err)
 			assert.Equal(t, 1, result.ExitCode)
 		}
@@ -549,7 +549,7 @@ func TestJobRuntime_RunImage(t *testing.T) {
 		ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
 		defer cancel()
 
-		_, err := jr.RunImage(ctx, &orchestration.ImageRunSpec{NetworkNone: true, Image: "alpine:latest", Command: []string{"sleep", "60"}})
+		_, err := jr.RunImage(ctx, &container.ImageRunSpec{NetworkNone: true, Image: "alpine:latest", Command: []string{"sleep", "60"}})
 		require.ErrorIs(t, err, context.DeadlineExceeded, "the run's error was lost")
 		assert.NotErrorIs(t, err, errTestBackend, "the removal's error replaced the run's")
 		assert.Empty(t, doubles.engine.destroyed, "the removal was refused, yet recorded")

@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 )
 
 // TestMeasurementLogToProto proves the node measurement log crosses the
@@ -15,7 +15,7 @@ func TestMeasurementLogToProto(t *testing.T) {
 		t.Fatalf("an empty log maps to nil, got %v", got)
 	}
 	at := time.Date(2026, 11, 14, 12, 0, 0, 0, time.UTC)
-	log := []orchestration.MeasurementLogEntry{
+	log := []container.MeasurementLogEntry{
 		{Sequence: 0, Kind: "anchor", PCR: 11, Bank: "sha256", Base: []byte{1}},
 		{Sequence: 1, Kind: "launch", Image: "alpine@sha256:aa", ImageDigest: "sha256:aa", TrustLabel: "prod",
 			AllowUnsigned: "grant-1", PCR: 11, Bank: "sha256", Measurement: []byte{2, 3}, RecordedAt: at},

@@ -141,7 +141,7 @@ configured exactly the under-provisioned container the check exists to reject.
 
 The check lives in `ContainerSpec.Validate()`, which every launch path already
 calls (`ExecContainerRuntime.Run` and `RunInteractive` both do), so no caller can
-skip it. The refusal is a typed `*orchestration.MemoryBudgetError` naming the
+skip it. The refusal is a typed `*container.MemoryBudgetError` naming the
 shortfall and every term that produced it:
 
 ```

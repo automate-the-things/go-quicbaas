@@ -7,7 +7,7 @@ import (
 	"slices"
 	"time"
 
-	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/provenance"
 )
 
@@ -21,14 +21,14 @@ type ProvenanceSource interface {
 // a store or a source.
 var ErrProvenanceVerifierConfig = stderrors.New("provenance verifier: an attestation store and a provenance source are required")
 
-// provenanceVerifier is the Verifier's orchestration.ProvenanceVerifier.
+// provenanceVerifier is the Verifier's container.ProvenanceVerifier.
 type provenanceVerifier struct {
 	svc      *attestationService
 	source   ProvenanceSource
 	builders []string
 }
 
-// NewProvenanceVerifier returns the orchestration.ProvenanceVerifier a
+// NewProvenanceVerifier returns the container.ProvenanceVerifier a
 // measured launch checks provenance with. An image passes when one of its
 // provenance referrers in source is a DSSE envelope signed by a chain that
 // terminates at the tenant's image-signer endorsements (checked with the
@@ -36,7 +36,7 @@ type provenanceVerifier struct {
 // v1 provenance covers the image digest. builders, when not empty, lists
 // the SLSA builder IDs accepted; empty accepts any builder the endorsed
 // signer vouches for.
-func NewProvenanceVerifier(store AttestationStore, source ProvenanceSource, builders []string, opts ...AttestationOption) (orchestration.ProvenanceVerifier, error) {
+func NewProvenanceVerifier(store AttestationStore, source ProvenanceSource, builders []string, opts ...AttestationOption) (container.ProvenanceVerifier, error) {
 	if store == nil || source == nil {
 		return nil, ErrProvenanceVerifierConfig
 	}
@@ -48,8 +48,8 @@ func NewProvenanceVerifier(store AttestationStore, source ProvenanceSource, buil
 	return &provenanceVerifier{svc: svc, source: source, builders: slices.Clone(builders)}, nil
 }
 
-// VerifyImageProvenance implements orchestration.ProvenanceVerifier.
-func (v *provenanceVerifier) VerifyImageProvenance(ctx context.Context, spec *orchestration.ContainerSpec) error {
+// VerifyImageProvenance implements container.ProvenanceVerifier.
+func (v *provenanceVerifier) VerifyImageProvenance(ctx context.Context, spec *container.ContainerSpec) error {
 	if spec == nil {
 		return stderrors.New("a container spec is required")
 	}

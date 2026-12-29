@@ -291,7 +291,7 @@ runtime, so it runs first; `startSDLC` attaches what the runner drives with.
 5. **The lifecycle moments** (`hooks.go`). They are the FORGE half and only
    that: the module holds no git port at all. The git half is `publish.go`,
    an argument vector the runner runs in the worker's container through
-   `orchestration.ContainerRuntime.Exec` — see [the publish](#the-publish).
+   `container.ContainerRuntime.Exec` — see [the publish](#the-publish).
 
    | moment | what the module does |
    |---|---|

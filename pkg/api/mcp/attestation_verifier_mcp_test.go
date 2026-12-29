@@ -27,7 +27,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service/attestationtest"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
@@ -163,7 +163,7 @@ func TestAttestationVerifierTools_AppraiseQuoteLaunchLog(t *testing.T) {
 	fake.mu.Unlock()
 	require.NotNil(t, got)
 	assert.Equal(t, "sha256", got.PCRBank)
-	assert.Equal(t, []orchestration.MeasurementLogEntry{
+	assert.Equal(t, []container.MeasurementLogEntry{
 		{Sequence: 1, Kind: "anchor", Base: []byte("base-1"), PCR: 23, Bank: "sha256", Measurement: []byte("m-1"), Chain: "chain-1"},
 		{
 			Sequence: 2, Kind: "launch", Base: []byte("base-2"), Image: "img", ImageDigest: "sha256:img",

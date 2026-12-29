@@ -13,7 +13,11 @@
 
 package orchestration
 
-import "errors"
+import (
+	"errors"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
+)
 
 // IsPolicyDenial reports whether err is a spawn-policy refusal: the request
 // was well-formed and the caller was authenticated, but the operator's policy
@@ -40,7 +44,7 @@ func IsPolicyDenial(err error) bool {
 	}
 	var mount *MountNotAllowedError
 	var mode *SandboxModeViolationError
-	var trust *TrustLevelViolationError
+	var trust *container.TrustLevelViolationError
 	var network *SandboxNetworkNotAllowedError
 	var tenantNetwork *TenantSandboxNetworkDeniedError
 	var tenantMount *TenantMountDeniedError

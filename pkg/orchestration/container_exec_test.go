@@ -23,6 +23,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 )
 
 // =============================================================================
@@ -123,114 +125,6 @@ func stubArgv(t *testing.T, path string) []string {
 }
 
 // =============================================================================
-// ExecSpec.Validate
-// =============================================================================
-
-// TestExecSpec_Validate covers the commands that cannot be run at all. The
-// environment cases matter for the same reason they do at launch: the spec's
-// environment is written to a line-oriented --env-file, so an entry that file
-// cannot carry has to be refused before one is written.
-func TestExecSpec_Validate(t *testing.T) {
-	t.Parallel()
-
-	cases := []struct {
-		name    string
-		spec    *ExecSpec
-		wantErr bool
-	}{
-		{name: "PlainCommand", spec: &ExecSpec{Cmd: []string{"git", "push"}}},
-		{
-			name: "FullSpec",
-			spec: &ExecSpec{
-				Cmd:     []string{"git", "commit", "-m", "subject"},
-				Env:     map[string]string{"GIT_TOKEN": execCanary},
-				WorkDir: "/workspace",
-				Stdin:   []byte("body"),
-			},
-		},
-		{name: "NilSpec", spec: nil, wantErr: true},
-		{name: "NilCmd", spec: &ExecSpec{}, wantErr: true},
-		{name: "EmptyCmd", spec: &ExecSpec{Cmd: []string{}}, wantErr: true},
-		{name: "BlankEntryPoint", spec: &ExecSpec{Cmd: []string{"  "}}, wantErr: true},
-		{
-			name:    "EnvValueWithNewline",
-			spec:    &ExecSpec{Cmd: []string{"git"}, Env: map[string]string{"T": execCanary + "\nINJECTED=1"}},
-			wantErr: true,
-		},
-		{
-			name:    "EnvNameWithEquals",
-			spec:    &ExecSpec{Cmd: []string{"git"}, Env: map[string]string{"A=B": "x"}},
-			wantErr: true,
-		},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-
-			err := tc.spec.Validate()
-			if !tc.wantErr {
-				if err != nil {
-					t.Fatalf("Validate() error = %v, want nil", err)
-				}
-				return
-			}
-			var validErr *InputValidationError
-			if !errors.As(err, &validErr) {
-				t.Fatalf("Validate() error = %T (%v), want *InputValidationError", err, err)
-			}
-			if strings.Contains(err.Error(), execCanary) {
-				t.Errorf("the rejection message quoted the credential: %v", err)
-			}
-		})
-	}
-}
-
-// =============================================================================
-// ExecResult
-// =============================================================================
-
-// TestExecResult_SucceededAndOutput pins the two readings of a result a caller
-// makes: whether the command agreed, and the one-line answer it gave. Both
-// must tolerate a nil result, because an Exec that errored returns one.
-func TestExecResult_SucceededAndOutput(t *testing.T) {
-	t.Parallel()
-
-	cases := []struct {
-		name      string
-		result    *ExecResult
-		succeeded bool
-		output    string
-	}{
-		{name: "NilResult", result: nil},
-		{name: "CleanExit", result: &ExecResult{}, succeeded: true},
-		{
-			name:      "AnswerIsTrimmed",
-			result:    &ExecResult{Stdout: "  6f2c1ab\n"},
-			succeeded: true,
-			output:    "6f2c1ab",
-		},
-		{
-			name:   "NonZeroExitStillCarriesItsAnswer",
-			result: &ExecResult{ExitCode: 1, Stdout: "no\n", Stderr: "fatal: bad revision"},
-			output: "no",
-		},
-		{name: "NegativeExitIsNotSuccess", result: &ExecResult{ExitCode: -1}},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-
-			if got := tc.result.Succeeded(); got != tc.succeeded {
-				t.Errorf("Succeeded() = %v, want %v", got, tc.succeeded)
-			}
-			if got := tc.result.Output(); got != tc.output {
-				t.Errorf("Output() = %q, want %q", got, tc.output)
-			}
-		})
-	}
-}
-
-// =============================================================================
 // Exec: the command's answer
 // =============================================================================
 
@@ -246,7 +140,7 @@ func TestExecContainerRuntime_Exec_ReportsExitStatus(t *testing.T) {
 
 		rt := execStubRuntime(t, "echo '  6f2c1ab  '\nexit 0\n")
 
-		result, err := rt.Exec(t.Context(), "ctr-1", &ExecSpec{Cmd: []string{"git", "rev-parse", "HEAD"}})
+		result, err := rt.Exec(t.Context(), "ctr-1", &container.ExecSpec{Cmd: []string{"git", "rev-parse", "HEAD"}})
 		if err != nil {
 			t.Fatalf("Exec() error = %v", err)
 		}
@@ -268,7 +162,7 @@ func TestExecContainerRuntime_Exec_ReportsExitStatus(t *testing.T) {
 		// "not found" would be classified as a missing container instead.
 		rt := execStubRuntime(t, "echo refused >&2\nexit 7\n")
 
-		result, err := rt.Exec(t.Context(), "ctr-1", &ExecSpec{Cmd: []string{"git", "push"}})
+		result, err := rt.Exec(t.Context(), "ctr-1", &container.ExecSpec{Cmd: []string{"git", "push"}})
 		if err != nil {
 			t.Fatalf("Exec() error = %v, want the status reported on the result", err)
 		}
@@ -297,7 +191,7 @@ func TestExecContainerRuntime_Exec_AFailedBuildIsAnExitStatus(t *testing.T) {
 	rt := execStubRuntime(t,
 		"echo 'pkg/server/server.go:1091:9: undefined: kmsCache (symbol not found)' >&2\nexit 2\n")
 
-	result, err := rt.Exec(t.Context(), "ctr-alive", &ExecSpec{Cmd: []string{"sh", "-c", "make build"}})
+	result, err := rt.Exec(t.Context(), "ctr-alive", &container.ExecSpec{Cmd: []string{"sh", "-c", "make build"}})
 	if err != nil {
 		t.Fatalf("Exec() error = %v, want the command's exit status, not an error", err)
 	}
@@ -315,18 +209,18 @@ func TestExecContainerRuntime_Exec_MissingContainer(t *testing.T) {
 	rt := execStubRuntime(t,
 		"echo 'Error response from daemon: No such container: ctr-gone' >&2\nexit 1\n")
 
-	result, err := rt.Exec(t.Context(), "ctr-gone", &ExecSpec{Cmd: []string{"git", "status"}})
+	result, err := rt.Exec(t.Context(), "ctr-gone", &container.ExecSpec{Cmd: []string{"git", "status"}})
 	if result != nil {
 		t.Errorf("Exec() result = %+v, want nil when nothing ran", result)
 	}
-	var notFound *ContainerNotFoundError
+	var notFound *container.ContainerNotFoundError
 	if !errors.As(err, &notFound) {
 		t.Fatalf("Exec() error = %T (%v), want *ContainerNotFoundError", err, err)
 	}
 	if notFound.ContainerID != "ctr-gone" {
 		t.Errorf("ContainerID = %q, want the container the caller named", notFound.ContainerID)
 	}
-	if !errors.Is(err, ErrContainerNotFound) {
+	if !errors.Is(err, container.ErrContainerNotFound) {
 		t.Error("expected errors.Is(err, ErrContainerNotFound)")
 	}
 }
@@ -362,11 +256,11 @@ func TestExecContainerRuntime_Exec_StoppedContainer(t *testing.T) {
 
 			rt := execStubRuntime(t, "echo '"+tc.stderr+"' >&2\nexit "+tc.code+"\n")
 
-			result, err := rt.Exec(t.Context(), "41b0eedc", &ExecSpec{Cmd: []string{"git", "rev-parse", "--git-dir"}})
+			result, err := rt.Exec(t.Context(), "41b0eedc", &container.ExecSpec{Cmd: []string{"git", "rev-parse", "--git-dir"}})
 			if result != nil {
 				t.Errorf("Exec() result = %+v, want nil when nothing ran", result)
 			}
-			var stopped *ContainerNotRunningError
+			var stopped *container.ContainerNotRunningError
 			if !errors.As(err, &stopped) {
 				t.Fatalf("Exec() error = %T (%v), want *ContainerNotRunningError", err, err)
 			}
@@ -376,7 +270,7 @@ func TestExecContainerRuntime_Exec_StoppedContainer(t *testing.T) {
 			if stopped.Message != tc.stderr {
 				t.Errorf("Message = %q, want the runtime's own words %q", stopped.Message, tc.stderr)
 			}
-			if !errors.Is(err, ErrContainerNotRunning) {
+			if !errors.Is(err, container.ErrContainerNotRunning) {
 				t.Error("expected errors.Is(err, ErrContainerNotRunning)")
 			}
 			if !strings.Contains(err.Error(), tc.stderr) {
@@ -405,7 +299,7 @@ func TestExecContainerRuntime_Exec_CommandSayingNotRunningIsAnExitStatus(t *test
 
 			rt := execStubRuntime(t, script)
 
-			result, err := rt.Exec(t.Context(), "ctr-alive", &ExecSpec{Cmd: []string{"make", "integration-test"}})
+			result, err := rt.Exec(t.Context(), "ctr-alive", &container.ExecSpec{Cmd: []string{"make", "integration-test"}})
 			if err != nil {
 				t.Fatalf("Exec() error = %v, want the command's exit status", err)
 			}
@@ -428,15 +322,15 @@ func TestExecContainerRuntime_Exec_RuntimeUnrunnable(t *testing.T) {
 		logger:  newContainerTestLogger(t),
 	}
 
-	result, err := rt.Exec(t.Context(), "ctr-1", &ExecSpec{Cmd: []string{"git", "push"}})
+	result, err := rt.Exec(t.Context(), "ctr-1", &container.ExecSpec{Cmd: []string{"git", "push"}})
 	if result != nil {
 		t.Errorf("Exec() result = %+v, want nil", result)
 	}
-	var execErr *ContainerExecError
+	var execErr *container.ContainerExecError
 	if !errors.As(err, &execErr) {
 		t.Fatalf("Exec() error = %T (%v), want *ContainerExecError", err, err)
 	}
-	if !errors.Is(err, ErrContainerExec) {
+	if !errors.Is(err, container.ErrContainerExec) {
 		t.Error("expected errors.Is(err, ErrContainerExec)")
 	}
 	if execErr.ContainerID != "ctr-1" {
@@ -454,11 +348,11 @@ func TestExecContainerRuntime_Exec_SignalledProcessIsNotAnAnswer(t *testing.T) {
 
 	rt := execStubRuntime(t, "echo '"+execCanary+"' >&2\nkill -KILL $$\n")
 
-	result, err := rt.Exec(t.Context(), "ctr-1", &ExecSpec{Cmd: []string{"git", "push"}})
+	result, err := rt.Exec(t.Context(), "ctr-1", &container.ExecSpec{Cmd: []string{"git", "push"}})
 	if result != nil {
 		t.Errorf("Exec() result = %+v, want nil for a signalled process", result)
 	}
-	var execErr *ContainerExecError
+	var execErr *container.ContainerExecError
 	if !errors.As(err, &execErr) {
 		t.Fatalf("Exec() error = %T (%v), want *ContainerExecError", err, err)
 	}
@@ -491,14 +385,14 @@ func TestExecContainerRuntime_Exec_RejectsUnrunnableRequests(t *testing.T) {
 	cases := []struct {
 		name        string
 		containerID string
-		spec        *ExecSpec
+		spec        *container.ExecSpec
 		wantField   string
 	}{
-		{name: "EmptyContainerID", spec: &ExecSpec{Cmd: []string{"git"}}, wantField: "containerID"},
+		{name: "EmptyContainerID", spec: &container.ExecSpec{Cmd: []string{"git"}}, wantField: "containerID"},
 		{name: "NilSpec", containerID: "ctr-1", wantField: "spec"},
-		{name: "NilCmd", containerID: "ctr-1", spec: &ExecSpec{}, wantField: "cmd"},
-		{name: "EmptyCmd", containerID: "ctr-1", spec: &ExecSpec{Cmd: []string{}}, wantField: "cmd"},
-		{name: "BlankEntryPoint", containerID: "ctr-1", spec: &ExecSpec{Cmd: []string{""}}, wantField: "cmd"},
+		{name: "NilCmd", containerID: "ctr-1", spec: &container.ExecSpec{}, wantField: "cmd"},
+		{name: "EmptyCmd", containerID: "ctr-1", spec: &container.ExecSpec{Cmd: []string{}}, wantField: "cmd"},
+		{name: "BlankEntryPoint", containerID: "ctr-1", spec: &container.ExecSpec{Cmd: []string{""}}, wantField: "cmd"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -546,7 +440,7 @@ func TestExecContainerRuntime_Exec_ContextCancelled(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		cancel()
 
-		result, err := rt.Exec(ctx, "ctr-1", &ExecSpec{Cmd: []string{"git", "push"}})
+		result, err := rt.Exec(ctx, "ctr-1", &container.ExecSpec{Cmd: []string{"git", "push"}})
 		if result != nil {
 			t.Errorf("Exec() result = %+v, want nil", result)
 		}
@@ -572,14 +466,14 @@ func TestExecContainerRuntime_Exec_ContextCancelled(t *testing.T) {
 		rt := execStubRuntime(t, "echo started > "+fifo+"\nexec cat "+fifo+"\n")
 
 		type outcome struct {
-			result *ExecResult
+			result *container.ExecResult
 			err    error
 		}
 		done := make(chan outcome, 1)
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		go func() {
-			result, err := rt.Exec(ctx, "ctr-1", &ExecSpec{Cmd: []string{"git", "push"}})
+			result, err := rt.Exec(ctx, "ctr-1", &container.ExecSpec{Cmd: []string{"git", "push"}})
 			done <- outcome{result: result, err: err}
 		}()
 
@@ -608,7 +502,7 @@ func TestExecContainerRuntime_Exec_ContextCancelled(t *testing.T) {
 func assertCancelledExec(t *testing.T, err error, containerID string, cause error) {
 	t.Helper()
 
-	var execErr *ContainerExecError
+	var execErr *container.ContainerExecError
 	if !errors.As(err, &execErr) {
 		t.Fatalf("Exec() error = %T (%v), want *ContainerExecError", err, err)
 	}
@@ -618,7 +512,7 @@ func assertCancelledExec(t *testing.T, err error, containerID string, cause erro
 	if !errors.Is(err, cause) {
 		t.Errorf("expected errors.Is(err, %v), got %v", cause, err)
 	}
-	if !errors.Is(err, ErrContainerExec) {
+	if !errors.Is(err, container.ErrContainerExec) {
 		t.Error("expected errors.Is(err, ErrContainerExec)")
 	}
 }
@@ -648,7 +542,7 @@ func TestExecContainerRuntime_Exec_EnvNeverReachesArgv(t *testing.T) {
 		"done\n")
 
 	env := map[string]string{"GIT_TOKEN": execCanary, "GIT_AUTHOR_NAME": "agent"}
-	if _, err := rt.Exec(t.Context(), "ctr-1", &ExecSpec{
+	if _, err := rt.Exec(t.Context(), "ctr-1", &container.ExecSpec{
 		Cmd: []string{"git", "push"},
 		Env: env,
 	}); err != nil {
@@ -707,7 +601,7 @@ func TestExecContainerRuntime_Exec_CredentialNeverLogged(t *testing.T) {
 	rt := execStubRuntime(t, "exit 0\n")
 	rt.logger = logger
 
-	if _, err := rt.Exec(t.Context(), "ctr-1", &ExecSpec{
+	if _, err := rt.Exec(t.Context(), "ctr-1", &container.ExecSpec{
 		Cmd: []string{"git", "push"},
 		Env: map[string]string{"GIT_TOKEN": execCanary},
 	}); err != nil {
@@ -740,7 +634,7 @@ func TestExecContainerRuntime_Exec_WorkDirAndStdin(t *testing.T) {
 	rt := execStubRuntime(t, "printf '%s\\n' \"$@\" > "+argvDump+"\ncat > "+stdinDump+"\n")
 
 	body := "the commit message\nsecond line\n"
-	if _, err := rt.Exec(t.Context(), "ctr-1", &ExecSpec{
+	if _, err := rt.Exec(t.Context(), "ctr-1", &container.ExecSpec{
 		Cmd:     []string{"git", "commit", "-F", "-"},
 		WorkDir: "/workspace/repo",
 		Stdin:   []byte(body),
@@ -769,34 +663,34 @@ func TestBuildExecArgs(t *testing.T) {
 
 	cases := []struct {
 		name    string
-		spec    *ExecSpec
+		spec    *container.ExecSpec
 		envFile string
 		want    []string
 	}{
 		{
 			name: "MinimalSpec",
-			spec: &ExecSpec{Cmd: []string{"git", "status"}},
+			spec: &container.ExecSpec{Cmd: []string{"git", "status"}},
 			want: []string{"exec", "ctr-1", "git", "status"},
 		},
 		{
 			name:    "FullSpec",
-			spec:    &ExecSpec{Cmd: []string{"git", "commit"}, WorkDir: "/w", Stdin: []byte("x")},
+			spec:    &container.ExecSpec{Cmd: []string{"git", "commit"}, WorkDir: "/w", Stdin: []byte("x")},
 			envFile: "/run/env",
 			want:    []string{"exec", "-i", "--workdir", "/w", envFileFlag, "/run/env", "ctr-1", "git", "commit"},
 		},
 		{
 			name: "EmptyStdinIsNotInteractive",
-			spec: &ExecSpec{Cmd: []string{"true"}, Stdin: []byte{}},
+			spec: &container.ExecSpec{Cmd: []string{"true"}, Stdin: []byte{}},
 			want: []string{"exec", "ctr-1", "true"},
 		},
 		{
 			name: "NoEnvFileMeansNoFlag",
-			spec: &ExecSpec{Cmd: []string{"true"}, Env: map[string]string{"A": "b"}},
+			spec: &container.ExecSpec{Cmd: []string{"true"}, Env: map[string]string{"A": "b"}},
 			want: []string{"exec", "ctr-1", "true"},
 		},
 		{
 			name: "CommandFlagsStayOnTheCommandSide",
-			spec: &ExecSpec{Cmd: []string{"git", "--workdir", "/not-the-runtimes"}},
+			spec: &container.ExecSpec{Cmd: []string{"git", "--workdir", "/not-the-runtimes"}},
 			want: []string{"exec", "ctr-1", "git", "--workdir", "/not-the-runtimes"},
 		},
 	}
@@ -827,11 +721,11 @@ func TestExecContainerRuntime_Exec_EnvFileFailsClosed(t *testing.T) {
 	// of the environment test above.
 	t.Setenv("TMPDIR", "/nonexistent-quicbaas-exec-envfile-dir")
 
-	_, err := rt.Exec(t.Context(), "ctr-1", &ExecSpec{
+	_, err := rt.Exec(t.Context(), "ctr-1", &container.ExecSpec{
 		Cmd: []string{"git", "push"},
 		Env: map[string]string{"GIT_TOKEN": execCanary},
 	})
-	var envErr *ContainerEnvFileError
+	var envErr *container.ContainerEnvFileError
 	if !errors.As(err, &envErr) {
 		t.Fatalf("Exec() error = %T (%v), want *ContainerEnvFileError", err, err)
 	}

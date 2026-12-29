@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/policy"
 )
 
@@ -58,15 +58,15 @@ func TestNetworkKindDecisions(t *testing.T) {
 		reason string
 	}{
 		{"bridge listed and effective bridge allowed", bridge,
-			Request{Effective: orchestration.SandboxNetworkBridge}, true, "sandbox network bridge"},
+			Request{Effective: container.SandboxNetworkBridge}, true, "sandbox network bridge"},
 		{"requested host denied", bridge,
-			Request{Effective: orchestration.SandboxNetworkBridge, Requested: "host"}, false, "host"},
+			Request{Effective: container.SandboxNetworkBridge, Requested: "host"}, false, "host"},
 		{"requested host any case, padded, denied", bridge,
-			Request{Effective: orchestration.SandboxNetworkBridge, Requested: "  HoSt "}, false, "host"},
+			Request{Effective: container.SandboxNetworkBridge, Requested: "  HoSt "}, false, "host"},
 		{"effective none not listed denied", bridge,
-			Request{Effective: orchestration.SandboxNetworkNone}, false, "none"},
+			Request{Effective: container.SandboxNetworkNone}, false, "none"},
 		{"effective none listed allowed", `{"networks":["bridge","none"]}`,
-			Request{Effective: orchestration.SandboxNetworkNone}, true, "sandbox network none"},
+			Request{Effective: container.SandboxNetworkNone}, true, "sandbox network none"},
 		{"empty effective resolves to bridge", bridge,
 			Request{}, true, "sandbox network bridge"},
 		{"empty effective resolves to bridge, not listed", `{"networks":["none"]}`,

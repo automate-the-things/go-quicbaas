@@ -19,6 +19,8 @@ import (
 	"errors"
 	"os/exec"
 	"strings"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 )
 
 // =============================================================================
@@ -52,8 +54,8 @@ func (r *ExecContainerRuntime) ResolveImageDigest(ctx context.Context, image str
 	}
 
 	// A reference that already carries a digest needs no lookup.
-	if _, digest, pinned := SplitImageReference(image); pinned {
-		if err := ValidateImageDigest(digest); err != nil {
+	if _, digest, pinned := container.SplitImageReference(image); pinned {
+		if err := container.ValidateImageDigest(digest); err != nil {
 			return "", err
 		}
 		return digest, nil
@@ -62,18 +64,18 @@ func (r *ExecContainerRuntime) ResolveImageDigest(ctx context.Context, image str
 	out, err := r.runInspect(ctx, "image", "inspect", "--format",
 		"{{range .RepoDigests}}{{println .}}{{end}}", image)
 	if err != nil {
-		return "", &ImageDigestUnresolvedError{Image: image, Cause: err}
+		return "", &container.ImageDigestUnresolvedError{Image: image, Cause: err}
 	}
 
 	digest := selectRepoDigest(out, image)
 	if digest == "" {
-		return "", &ImageDigestUnresolvedError{
+		return "", &container.ImageDigestUnresolvedError{
 			Image: image,
 			Cause: errImageNoRepoDigest,
 		}
 	}
-	if err := ValidateImageDigest(digest); err != nil {
-		return "", &ImageDigestUnresolvedError{Image: image, Cause: err}
+	if err := container.ValidateImageDigest(digest); err != nil {
+		return "", &container.ImageDigestUnresolvedError{Image: image, Cause: err}
 	}
 	return digest, nil
 }
@@ -84,7 +86,7 @@ func (r *ExecContainerRuntime) ResolveImageDigest(ctx context.Context, image str
 // used, since every RepoDigest of an image refers to the same manifest
 // content.
 func selectRepoDigest(out, image string) string {
-	repository := ImageRepository(image)
+	repository := container.ImageRepository(image)
 	if idx := strings.LastIndex(repository, ":"); idx > strings.LastIndex(repository, "/") {
 		repository = repository[:idx] // strip the tag
 	}
@@ -95,7 +97,7 @@ func selectRepoDigest(out, image string) string {
 		if line == "" {
 			continue
 		}
-		entryRepo, digest, pinned := SplitImageReference(line)
+		entryRepo, digest, pinned := container.SplitImageReference(line)
 		if !pinned {
 			continue
 		}
@@ -124,7 +126,7 @@ func selectRepoDigest(out, image string) string {
 // the container would be a false positive. The command-line pin still applies
 // in that window — the runtime cannot resolve repository@digest to anything
 // other than that digest.
-func (r *ExecContainerRuntime) VerifyPinnedImage(ctx context.Context, spec *ContainerSpec, containerID string) error {
+func (r *ExecContainerRuntime) VerifyPinnedImage(ctx context.Context, spec *container.ContainerSpec, containerID string) error {
 	if spec == nil {
 		return &InputValidationError{Field: "spec", Message: "cannot be nil"}
 	}
@@ -136,11 +138,11 @@ func (r *ExecContainerRuntime) VerifyPinnedImage(ctx context.Context, spec *Cont
 
 	expectedID, err := r.runInspect(ctx, "image", "inspect", "--format", "{{.Id}}", pinnedRef)
 	if err != nil {
-		return &ImageDigestUnresolvedError{Image: pinnedRef, Cause: err}
+		return &container.ImageDigestUnresolvedError{Image: pinnedRef, Cause: err}
 	}
 	expectedID = firstLine(expectedID)
 	if expectedID == "" {
-		return &ImageDigestUnresolvedError{
+		return &container.ImageDigestUnresolvedError{
 			Image: pinnedRef,
 			Cause: errImagePinnedIDMissing,
 		}
@@ -151,7 +153,7 @@ func (r *ExecContainerRuntime) VerifyPinnedImage(ctx context.Context, spec *Cont
 		// The container is not inspectable yet (or at all). See the doc
 		// comment: this is not a pin failure.
 		r.logger.Debugf("container trust: skipping post-launch digest check for %s: %v",
-			truncateID(containerID), err)
+			container.TruncateID(containerID), err)
 		return nil
 	}
 	actualID = firstLine(actualID)
@@ -160,7 +162,7 @@ func (r *ExecContainerRuntime) VerifyPinnedImage(ctx context.Context, spec *Cont
 	}
 
 	if actualID != expectedID {
-		return &ContainerImageDigestMismatchError{
+		return &container.ContainerImageDigestMismatchError{
 			ContainerID:     containerID,
 			Image:           pinnedRef,
 			ExpectedImageID: expectedID,
@@ -169,7 +171,7 @@ func (r *ExecContainerRuntime) VerifyPinnedImage(ctx context.Context, spec *Cont
 	}
 
 	r.logger.Debugf("container trust: %s verified against pinned image %s",
-		truncateID(containerID), pinnedRef)
+		container.TruncateID(containerID), pinnedRef)
 	return nil
 }
 
@@ -229,25 +231,4 @@ func firstLine(s string) string {
 		}
 	}
 	return ""
-}
-
-// ContainerImageDigestMismatchError indicates a container was created from an
-// image other than the one its spec pinned.
-type ContainerImageDigestMismatchError struct {
-	ContainerID     string
-	Image           string
-	ExpectedImageID string
-	ActualImageID   string
-}
-
-// Error implements the error interface.
-func (e *ContainerImageDigestMismatchError) Error() string {
-	return ErrImageDigestMismatch.Error() + ": container " + truncateID(e.ContainerID) +
-		" was created from image " + truncateID(e.ActualImageID) +
-		" but its spec pins " + e.Image + " (" + truncateID(e.ExpectedImageID) + ")"
-}
-
-// Unwrap returns the sentinel error for errors.Is support.
-func (e *ContainerImageDigestMismatchError) Unwrap() error {
-	return ErrImageDigestMismatch
 }

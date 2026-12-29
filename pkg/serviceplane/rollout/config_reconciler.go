@@ -24,7 +24,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/serviceplane"
 )
 
@@ -270,7 +270,7 @@ func followedParameters(m *serviceplane.Manifest) []string {
 func recordedVersions(svc *serviceplane.Service, path string) []string {
 	var versions []string
 	for _, c := range svc.Config {
-		if c.Kind == orchestration.ConfigSourceParameter && c.Path == path {
+		if c.Kind == container.ConfigSourceParameter && c.Path == path {
 			versions = append(versions, c.Version)
 		}
 	}

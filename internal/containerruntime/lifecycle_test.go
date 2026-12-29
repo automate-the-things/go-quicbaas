@@ -23,7 +23,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 )
 
 // otherImageDigest is a well-formed digest no test image has.
@@ -191,7 +191,7 @@ func TestRuntime_CreateChecksThePinnedDigest(t *testing.T) {
 	moved := "registry.local/app@" + otherImageDigest
 	doubles.images.images[moved] = testImageRecord(moved, []string{testImageDigest})
 	_, err = rt.CreateContainer(context.Background(), &ContainerConfig{Name: "moved", Image: moved})
-	require.ErrorIs(t, err, orchestration.ErrImageDigestMismatch)
+	require.ErrorIs(t, err, container.ErrImageDigestMismatch)
 }
 
 func TestRuntime_StartFailure(t *testing.T) {
@@ -435,14 +435,14 @@ func TestRuntime_PullChecksThePinnedDigest(t *testing.T) {
 	require.NoError(t, rt.PullImage(context.Background(), "registry.local/app@"+testImageDigest))
 
 	err := rt.PullImage(context.Background(), "registry.local/app@"+otherImageDigest)
-	var mismatch *orchestration.ImageDigestMismatchError
+	var mismatch *container.ImageDigestMismatchError
 	require.ErrorAs(t, err, &mismatch)
 	assert.Equal(t, otherImageDigest, mismatch.Expected)
 	assert.Equal(t, testImageDigest, mismatch.Actual)
 
 	doubles.images.pullDigests = []string{}
 	err = rt.PullImage(context.Background(), "registry.local/app@"+testImageDigest)
-	require.ErrorIs(t, err, orchestration.ErrImageDigestMismatch)
+	require.ErrorIs(t, err, container.ErrImageDigestMismatch)
 
 	err = rt.PullImage(context.Background(), "registry.local/app@sha256:short")
 	require.Error(t, err)

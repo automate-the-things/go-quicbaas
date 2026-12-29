@@ -16,6 +16,8 @@ package orchestration
 import (
 	"context"
 	"strings"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 )
 
 // =============================================================================
@@ -41,7 +43,7 @@ import (
 
 // ContainerExecFunc runs one command inside a session's container. JobRun
 // binds one to its own Exec; a test binds one to its scripted container.
-type ContainerExecFunc func(ctx context.Context, spec *ExecSpec) (*ExecResult, error)
+type ContainerExecFunc func(ctx context.Context, spec *container.ExecSpec) (*container.ExecResult, error)
 
 // JobContainer is the containerized worker session a job's work lives in.
 type JobContainer struct {
@@ -81,9 +83,9 @@ func NewJobContainer(sessionID, workDir string, exec ContainerExecFunc) (*JobCon
 // it — which is the entire property this type exists to hold. A non-zero
 // exit is reported on the result exactly as ContainerRuntime.Exec reports
 // it; an error means the command could not be run.
-func (c *JobContainer) Exec(ctx context.Context, cmd []string) (*ExecResult, error) {
+func (c *JobContainer) Exec(ctx context.Context, cmd []string) (*container.ExecResult, error) {
 	if c == nil || c.exec == nil {
 		return nil, &InputValidationError{Field: "container", Message: "this job spawned no containerized session"}
 	}
-	return c.exec(ctx, &ExecSpec{Cmd: cmd, WorkDir: c.WorkDir})
+	return c.exec(ctx, &container.ExecSpec{Cmd: cmd, WorkDir: c.WorkDir})
 }

@@ -21,6 +21,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 )
 
@@ -131,11 +132,11 @@ func TestSigningAgentPlacementPrimitives(t *testing.T) {
 	if !SigningAgentRequiredFromContext(WithSigningAgentRequired(context.Background())) {
 		t.Fatal("the mark did not survive")
 	}
-	signing := &SpawnSessionRequest{ExtraMounts: []ContainerMount{{Source: "/s/agent.sock", Target: WorkspaceSigningAgentSocket}}}
+	signing := &SpawnSessionRequest{ExtraMounts: []container.ContainerMount{{Source: "/s/agent.sock", Target: WorkspaceSigningAgentSocket}}}
 	if !spawnNeedsSigningAgent(signing) {
 		t.Fatal("a spawn mounting the signing socket needs the signing agent")
 	}
-	if spawnNeedsSigningAgent(&SpawnSessionRequest{ExtraMounts: []ContainerMount{{Source: "/d", Target: WorkspaceSpecDir}}}) {
+	if spawnNeedsSigningAgent(&SpawnSessionRequest{ExtraMounts: []container.ContainerMount{{Source: "/d", Target: WorkspaceSpecDir}}}) {
 		t.Fatal("a spawn mounting no signing socket needs none")
 	}
 	err := &SigningAgentUnavailableError{Backend: "claude", Cause: errors.New("no backend")}
@@ -157,7 +158,7 @@ func TestSpawnSession_ASigningSpawnIsPlacedWhereTheSocketIs(t *testing.T) {
 	signingSpawn := func(backend string) *SpawnSessionRequest {
 		return &SpawnSessionRequest{
 			Backend:     backend,
-			ExtraMounts: []ContainerMount{{Source: "/run/q/s1/agent.sock", Target: WorkspaceSigningAgentSocket, ReadOnly: true}},
+			ExtraMounts: []container.ContainerMount{{Source: "/run/q/s1/agent.sock", Target: WorkspaceSigningAgentSocket, ReadOnly: true}},
 		}
 	}
 

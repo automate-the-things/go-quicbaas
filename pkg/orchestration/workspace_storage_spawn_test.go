@@ -21,6 +21,8 @@ import (
 	"path/filepath"
 	"sync"
 	"testing"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 )
 
 // =============================================================================
@@ -93,8 +95,8 @@ func TestSandboxSpec_TheEphemeralTierReachesTheACPWorkerContainer(t *testing.T) 
 		t.Fatalf("mounts = %+v, want exactly the tmpfs checkout", spec.Mounts)
 	}
 	got := spec.Mounts[0]
-	if got.Type != MountTypeTmpfs {
-		t.Errorf("Type = %q, want %q — the worker's checkout is still on the host disk", got.Type, MountTypeTmpfs)
+	if got.Type != container.MountTypeTmpfs {
+		t.Errorf("Type = %q, want %q — the worker's checkout is still on the host disk", got.Type, container.MountTypeTmpfs)
 	}
 	if got.Source != "" {
 		t.Errorf("Source = %q, want no host source at all", got.Source)
@@ -150,12 +152,12 @@ func TestSandboxSpec_RefusesAnUnderProvisionedBudget(t *testing.T) {
 		}.Plan(),
 	}, testContainerIdentity, "worker:1", []string{"claude"})
 
-	var budget *MemoryBudgetError
+	var budget *container.MemoryBudgetError
 	if !errors.As(err, &budget) {
 		t.Fatalf("sandboxSpec() = %T %v, want a MemoryBudgetError", err, err)
 	}
-	if budget.ShortfallBytes() != WorkspaceBuildHeadroomBytes {
-		t.Errorf("ShortfallBytes() = %d, want %d", budget.ShortfallBytes(), WorkspaceBuildHeadroomBytes)
+	if budget.ShortfallBytes() != container.WorkspaceBuildHeadroomBytes {
+		t.Errorf("ShortfallBytes() = %d, want %d", budget.ShortfallBytes(), container.WorkspaceBuildHeadroomBytes)
 	}
 }
 
@@ -183,7 +185,7 @@ func TestSpawnSession_TheEphemeralTierReachesTheOrchestratorSandboxPath(t *testi
 	if len(spec.Mounts) != 1 {
 		t.Fatalf("mounts = %+v, want exactly the tmpfs checkout", spec.Mounts)
 	}
-	if spec.Mounts[0].Type != MountTypeTmpfs || spec.Mounts[0].Source != "" {
+	if spec.Mounts[0].Type != container.MountTypeTmpfs || spec.Mounts[0].Source != "" {
 		t.Fatalf("mounts[0] = %+v, want an unsourced tmpfs", spec.Mounts[0])
 	}
 	if spec.Mounts[0].TmpfsSizeBytes != 2048*testMB {
@@ -212,7 +214,7 @@ func TestSpawnSession_AnUnderProvisionedProjectIsRefusedBeforeAnyContainer(t *te
 		ContainerImage: "ghcr.io/example/agent:v1",
 		WorkDir:        h.workspacePath(),
 	})
-	var budget *MemoryBudgetError
+	var budget *container.MemoryBudgetError
 	if !errors.As(err, &budget) {
 		t.Fatalf("SpawnSession() = %T %v, want a MemoryBudgetError", err, err)
 	}
@@ -254,17 +256,17 @@ type specCapturingRuntime struct {
 	inner *ctxBoundContainerRuntime
 
 	mu    sync.Mutex
-	specs []*ContainerSpec
+	specs []*container.ContainerSpec
 }
 
-func (r *specCapturingRuntime) RunInteractive(ctx context.Context, spec *ContainerSpec) (*InteractiveProcess, error) {
+func (r *specCapturingRuntime) RunInteractive(ctx context.Context, spec *container.ContainerSpec) (*container.InteractiveProcess, error) {
 	r.mu.Lock()
 	r.specs = append(r.specs, spec)
 	r.mu.Unlock()
 	return r.inner.RunInteractive(ctx, spec)
 }
 
-func (r *specCapturingRuntime) Run(ctx context.Context, spec *ContainerSpec) (string, error) {
+func (r *specCapturingRuntime) Run(ctx context.Context, spec *container.ContainerSpec) (string, error) {
 	r.mu.Lock()
 	r.specs = append(r.specs, spec)
 	r.mu.Unlock()
@@ -274,7 +276,7 @@ func (r *specCapturingRuntime) Run(ctx context.Context, spec *ContainerSpec) (st
 func (r *specCapturingRuntime) Stop(ctx context.Context, id string) error {
 	return r.inner.Stop(ctx, id)
 }
-func (r *specCapturingRuntime) Exec(ctx context.Context, id string, spec *ExecSpec) (*ExecResult, error) {
+func (r *specCapturingRuntime) Exec(ctx context.Context, id string, spec *container.ExecSpec) (*container.ExecResult, error) {
 	return r.inner.Exec(ctx, id, spec)
 }
 func (r *specCapturingRuntime) Remove(ctx context.Context, id string) error {
@@ -290,10 +292,10 @@ func (r *specCapturingRuntime) IsAvailable() bool                        { retur
 func (r *specCapturingRuntime) Pull(ctx context.Context, i string) error { return r.inner.Pull(ctx, i) }
 
 // captured returns the specs launched so far.
-func (r *specCapturingRuntime) captured() []*ContainerSpec {
+func (r *specCapturingRuntime) captured() []*container.ContainerSpec {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return append([]*ContainerSpec(nil), r.specs...)
+	return append([]*container.ContainerSpec(nil), r.specs...)
 }
 
 // TestSpawnSession_AnACPBackendOwnsItsContainerAndStillGetsTheTier is the
@@ -365,7 +367,7 @@ func TestSpawnSession_AnACPBackendOwnsItsContainerAndStillGetsTheTier(t *testing
 	// The checkout is found by its container-side path rather than by
 	// position: the JSON-RPC path appends its own credential-configuration
 	// mount, and this test is about the checkout, not about that.
-	var checkout *ContainerMount
+	var checkout *container.ContainerMount
 	for i := range specs[0].Mounts {
 		if specs[0].Mounts[i].Target == containerWorkDir {
 			checkout = &specs[0].Mounts[i]
@@ -374,7 +376,7 @@ func TestSpawnSession_AnACPBackendOwnsItsContainerAndStillGetsTheTier(t *testing
 	if checkout == nil {
 		t.Fatalf("mounts = %+v, want one at %q", specs[0].Mounts, containerWorkDir)
 	}
-	if checkout.Type != MountTypeTmpfs || checkout.Source != "" {
+	if checkout.Type != container.MountTypeTmpfs || checkout.Source != "" {
 		t.Fatalf("the checkout mount is %+v: the worker's work is still on the host disk", *checkout)
 	}
 	if checkout.TmpfsSizeBytes != 2048*testMB {
@@ -384,7 +386,7 @@ func TestSpawnSession_AnACPBackendOwnsItsContainerAndStillGetsTheTier(t *testing
 	// shared-persistent mounts a spawn carries ephemeral too.
 	for i := range specs[0].Mounts {
 		m := specs[0].Mounts[i]
-		if m.Target != containerWorkDir && m.Type == MountTypeTmpfs {
+		if m.Target != containerWorkDir && m.Type == container.MountTypeTmpfs {
 			t.Errorf("mount %+v became ephemeral with the checkout", m)
 		}
 	}

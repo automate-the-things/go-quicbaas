@@ -20,6 +20,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
 
@@ -34,11 +35,11 @@ import (
 // commit would live.
 
 // newTestPublisher wires the real publisher to a scripted container.
-func newTestPublisher(container *fakeContainer, signing *SigningSession) *publisher {
+func newTestPublisher(ctr *fakeContainer, signing *SigningSession) *publisher {
 	project := testOrchProject()
 	return &publisher{
-		exec: func(spec *orchestration.ExecSpec) (*orchestration.ExecResult, error) {
-			return container.exec("container-1", spec)
+		exec: func(spec *container.ExecSpec) (*container.ExecResult, error) {
+			return ctr.exec("container-1", spec)
 		},
 		project: project,
 		signing: signing,
@@ -689,7 +690,7 @@ func TestPublisher_ARefusedCommandIsTypedAndScrubsItsOutput(t *testing.T) {
 func TestPublisher_AnUnreachableContainerIsNotAnEmptyAttempt(t *testing.T) {
 	gone := &orchestration.SessionNotContainerizedError{SessionID: "session-1"}
 	pub := &publisher{
-		exec:    func(*orchestration.ExecSpec) (*orchestration.ExecResult, error) { return nil, gone },
+		exec:    func(*container.ExecSpec) (*container.ExecResult, error) { return nil, gone },
 		project: testOrchProject(),
 		taskID:  testTask,
 	}
@@ -702,13 +703,13 @@ func TestPublisher_AnUnreachableContainerIsNotAnEmptyAttempt(t *testing.T) {
 // exiting non-zero on the rev-list is not "zero commits". Reading it that way
 // would let a real delivery be discarded as empty.
 func TestPublisher_AnUnresolvableBaseIsRefusedRatherThanReadAsNotAhead(t *testing.T) {
-	container := &fakeContainer{}
+	ctr := &fakeContainer{}
 	pub := &publisher{
-		exec: func(spec *orchestration.ExecSpec) (*orchestration.ExecResult, error) {
+		exec: func(spec *container.ExecSpec) (*container.ExecResult, error) {
 			if len(spec.Cmd) > 1 && spec.Cmd[1] == "rev-list" {
-				return &orchestration.ExecResult{ExitCode: 128, Stderr: "unknown revision"}, nil
+				return &container.ExecResult{ExitCode: 128, Stderr: "unknown revision"}, nil
 			}
-			return container.exec("container-1", spec)
+			return ctr.exec("container-1", spec)
 		},
 		project: testOrchProject(),
 		taskID:  testTask,
@@ -724,8 +725,8 @@ func TestPublisher_AnUnresolvableBaseIsRefusedRatherThanReadAsNotAhead(t *testin
 // not a number means the probe did not measure what it claims to.
 func TestPublisher_AnUncountableAnswerIsRefused(t *testing.T) {
 	pub := &publisher{
-		exec: func(*orchestration.ExecSpec) (*orchestration.ExecResult, error) {
-			return &orchestration.ExecResult{Stdout: "many\n"}, nil
+		exec: func(*container.ExecSpec) (*container.ExecResult, error) {
+			return &container.ExecResult{Stdout: "many\n"}, nil
 		},
 		project: testOrchProject(),
 		taskID:  testTask,

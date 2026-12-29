@@ -9,6 +9,7 @@ import (
 	"io"
 	"path/filepath"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/fleet"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
@@ -46,7 +47,7 @@ func serviceVolumeEngine(engine serviceContainers, cfg fleet.VolumeConfig, dataD
 	if !cfg.Enabled() {
 		return engine, nil, nil
 	}
-	runtime, ok := engine.(orchestration.ContainerRuntime)
+	runtime, ok := engine.(container.ContainerRuntime)
 	if !ok {
 		return nil, nil, fmt.Errorf("service volumes: the container engine %T cannot attach volumes", engine)
 	}
@@ -67,7 +68,7 @@ func serviceVolumeEngine(engine serviceContainers, cfg fleet.VolumeConfig, dataD
 	if err != nil {
 		return nil, nil, fmt.Errorf("service volumes: %w", err)
 	}
-	volumes, ok := orchestration.RuntimeAs[*orchestration.VolumeRuntime](wrapped)
+	volumes, ok := container.RuntimeAs[*orchestration.VolumeRuntime](wrapped)
 	if !ok {
 		return nil, nil, fmt.Errorf("service volumes: provider %q gave no volume runtime", cfg.Provider)
 	}
@@ -76,10 +77,10 @@ func serviceVolumeEngine(engine serviceContainers, cfg fleet.VolumeConfig, dataD
 }
 
 // serviceVolumeContainers is the service engine wrapped in the volume
-// runtime. It answers ExitCode, which orchestration.ContainerRuntime does not
+// runtime. It answers ExitCode, which container.ContainerRuntime does not
 // carry, from the engine it wraps.
 type serviceVolumeContainers struct {
-	orchestration.ContainerRuntime
+	container.ContainerRuntime
 	exits serviceContainers
 }
 
@@ -88,9 +89,9 @@ func (c *serviceVolumeContainers) ExitCode(ctx context.Context, containerID stri
 	return c.exits.ExitCode(ctx, containerID)
 }
 
-// Unwrap returns the volume runtime, so orchestration.ResolvesConfig and
-// orchestration.RuntimeAs see through the adapter to the engine.
-func (c *serviceVolumeContainers) Unwrap() orchestration.ContainerRuntime {
+// Unwrap returns the volume runtime, so container.ResolvesConfig and
+// container.RuntimeAs see through the adapter to the engine.
+func (c *serviceVolumeContainers) Unwrap() container.ContainerRuntime {
 	return c.ContainerRuntime
 }
 

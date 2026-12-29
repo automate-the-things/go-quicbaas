@@ -17,7 +17,7 @@ import (
 	"testing"
 
 	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
-	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 )
 
 // TestProtoContainerSpecToService_NeverMapsPrivilegeFields is a deliberate
@@ -73,7 +73,7 @@ func TestProtoContainerSpecToService_NeverMapsPrivilegeFields(t *testing.T) {
 	// The fields that ARE mapped, asserted so this test also pins the exact
 	// caller-controlled surface: a widening of that surface has to be a
 	// deliberate edit here.
-	want := orchestration.ContainerSpec{
+	want := container.ContainerSpec{
 		Name:    "caller-named",
 		Image:   "evil:latest",
 		Env:     map[string]string{"K": "v"},

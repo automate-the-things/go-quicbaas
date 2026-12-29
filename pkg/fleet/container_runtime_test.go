@@ -18,8 +18,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
-	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
 
 // namedContainerRuntime is a fakeContainerRuntime that also names the engine
@@ -50,7 +50,7 @@ type recordingRuntimeFactory struct {
 // factory returns the injectable factory backed by this recorder.
 func (r *recordingRuntimeFactory) factory() containerRuntimeFactory {
 	return containerRuntimeFactory{
-		withCommand: func(command string, _ interfaces.Logger) (orchestration.ContainerRuntime, error) {
+		withCommand: func(command string, _ interfaces.Logger) (container.ContainerRuntime, error) {
 			r.commands = append(r.commands, command)
 			for _, have := range r.available {
 				if have == command {
@@ -59,7 +59,7 @@ func (r *recordingRuntimeFactory) factory() containerRuntimeFactory {
 			}
 			return nil, errEngineMissing
 		},
-		detect: func(_ interfaces.Logger) (orchestration.ContainerRuntime, error) {
+		detect: func(_ interfaces.Logger) (container.ContainerRuntime, error) {
 			r.detectCalls++
 			if len(r.available) == 0 {
 				return nil, errEngineMissing
@@ -265,8 +265,8 @@ type noneOnlyContainerRuntime struct {
 	fakeContainerRuntime
 }
 
-func (*noneOnlyContainerRuntime) SupportsSandboxNetwork(network orchestration.SandboxNetwork) bool {
-	return network == orchestration.SandboxNetworkNone
+func (*noneOnlyContainerRuntime) SupportsSandboxNetwork(network container.SandboxNetwork) bool {
+	return network == container.SandboxNetworkNone
 }
 
 func TestCheckContainerRuntimeNetwork(t *testing.T) {
@@ -274,14 +274,14 @@ func TestCheckContainerRuntimeNetwork(t *testing.T) {
 
 	cases := []struct {
 		name    string
-		rt      orchestration.ContainerRuntime
-		network orchestration.SandboxNetwork
+		rt      container.ContainerRuntime
+		network container.SandboxNetwork
 		wantErr bool
 	}{
-		{name: "no runtime", rt: nil, network: orchestration.SandboxNetworkBridge},
-		{name: "runtime without the interface", rt: &fakeContainerRuntime{available: true}, network: orchestration.SandboxNetworkBridge},
-		{name: "supported network", rt: &noneOnlyContainerRuntime{}, network: orchestration.SandboxNetworkNone},
-		{name: "unsupported network", rt: &noneOnlyContainerRuntime{}, network: orchestration.SandboxNetworkBridge, wantErr: true},
+		{name: "no runtime", rt: nil, network: container.SandboxNetworkBridge},
+		{name: "runtime without the interface", rt: &fakeContainerRuntime{available: true}, network: container.SandboxNetworkBridge},
+		{name: "supported network", rt: &noneOnlyContainerRuntime{}, network: container.SandboxNetworkNone},
+		{name: "unsupported network", rt: &noneOnlyContainerRuntime{}, network: container.SandboxNetworkBridge, wantErr: true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

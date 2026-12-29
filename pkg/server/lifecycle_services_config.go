@@ -14,9 +14,9 @@ import (
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
-	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/serviceplane"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
@@ -50,7 +50,7 @@ type serviceParameterReader interface {
 
 // ConfigUnresolvedError reports a configuration reference of a service the
 // launcher could not resolve. The launch fails with it and nothing starts.
-// It matches orchestration.ErrConfigUnresolved.
+// It matches container.ErrConfigUnresolved.
 type ConfigUnresolvedError struct {
 	Tenant  string
 	Service string
@@ -64,9 +64,9 @@ func (e *ConfigUnresolvedError) Error() string {
 	return fmt.Sprintf("service %s/%s: %s %q not resolved: %v", e.Tenant, e.Service, e.Source, e.Path, e.Err)
 }
 
-// Unwrap answers orchestration.ErrConfigUnresolved and the cause.
+// Unwrap answers container.ErrConfigUnresolved and the cause.
 func (e *ConfigUnresolvedError) Unwrap() []error {
-	return []error{orchestration.ErrConfigUnresolved, e.Err}
+	return []error{container.ErrConfigUnresolved, e.Err}
 }
 
 // serviceConfig is one launch's configuration delivery: the references the
@@ -107,10 +107,10 @@ func referencesParameters(m *serviceplane.Manifest) bool {
 // onto the spec: literal values into its environment, parameter references
 // as configuration references the runtime resolves after it measures the
 // launch. Secret references were refused by applyServiceIsolation.
-func (l *containerLauncher) deliverConfig(svc *serviceplane.Service, spec *orchestration.ContainerSpec) (*serviceConfig, error) {
+func (l *containerLauncher) deliverConfig(svc *serviceplane.Service, spec *container.ContainerSpec) (*serviceConfig, error) {
 	cfg := &serviceConfig{launcher: l, svc: svc}
 	m := &svc.Manifest
-	var refs []orchestration.ContainerConfigRef
+	var refs []container.ContainerConfigRef
 	for _, e := range m.Env {
 		if _, taken := spec.Env[e.Name]; taken {
 			return nil, fmt.Errorf("%w: environment variable %q is set by the platform", errServiceUnenforceable, e.Name)
@@ -122,8 +122,8 @@ func (l *containerLauncher) deliverConfig(svc *serviceplane.Service, spec *orche
 			}
 			spec.Env[e.Name] = *e.Value
 		case e.ValueFrom != nil && e.ValueFrom.ParameterRef != nil && e.ValueFrom.SecretRef == nil:
-			refs = append(refs, orchestration.ContainerConfigRef{
-				Source: orchestration.ConfigSourceParameter,
+			refs = append(refs, container.ContainerConfigRef{
+				Source: container.ConfigSourceParameter,
 				Path:   e.ValueFrom.ParameterRef.Path,
 				Env:    e.Name,
 			})
@@ -135,8 +135,8 @@ func (l *containerLauncher) deliverConfig(svc *serviceplane.Service, spec *orche
 		if v.Parameters == nil {
 			continue
 		}
-		refs = append(refs, orchestration.ContainerConfigRef{
-			Source:    orchestration.ConfigSourceParameter,
+		refs = append(refs, container.ContainerConfigRef{
+			Source:    container.ConfigSourceParameter,
 			Path:      v.Parameters.Path,
 			MountPath: v.MountPath,
 		})
@@ -162,7 +162,7 @@ func (l *containerLauncher) deliverConfig(svc *serviceplane.Service, spec *orche
 // named by the parameter path's last segment into a private directory
 // mounted read-only at the volume's mount path. Any reference that does
 // not resolve fails the whole launch and removes what was written.
-func (c *serviceConfig) ResolveConfig(ctx context.Context, refs []orchestration.ContainerConfigRef) (*orchestration.ResolvedConfig, error) {
+func (c *serviceConfig) ResolveConfig(ctx context.Context, refs []container.ContainerConfigRef) (*container.ResolvedConfig, error) {
 	c.resolved = nil
 	resolved, err := c.resolve(ctx, refs)
 	if err != nil {
@@ -172,9 +172,9 @@ func (c *serviceConfig) ResolveConfig(ctx context.Context, refs []orchestration.
 	return resolved, nil
 }
 
-func (c *serviceConfig) resolve(ctx context.Context, refs []orchestration.ContainerConfigRef) (*orchestration.ResolvedConfig, error) {
+func (c *serviceConfig) resolve(ctx context.Context, refs []container.ContainerConfigRef) (*container.ResolvedConfig, error) {
 	if len(refs) == 0 {
-		return &orchestration.ResolvedConfig{}, nil
+		return &container.ResolvedConfig{}, nil
 	}
 	reader, readerErr := c.reader()
 	var subject *iam.Subject
@@ -185,13 +185,13 @@ func (c *serviceConfig) resolve(ctx context.Context, refs []orchestration.Contai
 	if err := c.cleanup(); err != nil {
 		return nil, err
 	}
-	out := &orchestration.ResolvedConfig{Env: map[string]string{}}
+	out := &container.ResolvedConfig{Env: map[string]string{}}
 	tenantCtx := tenantctx.WithTenant(ctx, c.svc.Tenant)
 	for i, ref := range refs {
 		unresolved := func(err error) error {
 			return &ConfigUnresolvedError{Tenant: c.svc.Tenant, Service: c.svc.Name, Source: ref.Source, Path: ref.Path, Err: err}
 		}
-		if ref.Source != orchestration.ConfigSourceParameter {
+		if ref.Source != container.ConfigSourceParameter {
 			return nil, unresolved(fmt.Errorf("%w: %s references are not delivered on this node", errServiceUnenforceable, ref.Source))
 		}
 		if subjectErr != nil {
@@ -304,23 +304,23 @@ func (c *serviceConfig) subject() (*iam.Subject, error) {
 
 // writeFile writes one parameter file into the reference's own private
 // subdirectory and answers its read-only mount.
-func (c *serviceConfig) writeFile(i int, ref orchestration.ContainerConfigRef, value []byte) (orchestration.ContainerMount, error) {
+func (c *serviceConfig) writeFile(i int, ref container.ContainerConfigRef, value []byte) (container.ContainerMount, error) {
 	name := path.Base(path.Clean("/" + ref.Path))
 	if name == "/" || name == "." || name == ".." {
-		return orchestration.ContainerMount{}, fmt.Errorf("parameter path %q names no file", ref.Path)
+		return container.ContainerMount{}, fmt.Errorf("parameter path %q names no file", ref.Path)
 	}
 	dir := filepath.Join(c.dir, strconv.Itoa(i))
 	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return orchestration.ContainerMount{}, err
+		return container.ContainerMount{}, err
 	}
 	if err := os.WriteFile(filepath.Join(dir, name), value, 0o400); err != nil {
-		return orchestration.ContainerMount{}, err
+		return container.ContainerMount{}, err
 	}
-	return orchestration.ContainerMount{
+	return container.ContainerMount{
 		Source:   dir,
 		Target:   ref.MountPath,
 		ReadOnly: true,
-		Type:     orchestration.MountTypeBind,
+		Type:     container.MountTypeBind,
 	}, nil
 }
 

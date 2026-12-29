@@ -64,6 +64,8 @@ package orchestration
 import (
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 
+	"github.com/jeremyhahn/go-quicbaas/internal/containerruntime/attesting"
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	pkgorch "github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
@@ -74,73 +76,73 @@ import (
 
 // TrustLevel selects the integrity tier required of an agent execution on a
 // per-request basis. It is the trust-axis counterpart of SandboxMode.
-type TrustLevel = pkgorch.TrustLevel
+type TrustLevel = container.TrustLevel
 
 // Trust levels, lowest tier first. TrustLevelDefault is the zero value and
 // defers to the server's TrustPolicy.
 const (
 	// TrustLevelDefault lets the server resolve the effective level from its
 	// configured TrustPolicy and any tenant override.
-	TrustLevelDefault = pkgorch.TrustLevelDefault
+	TrustLevelDefault = container.TrustLevelDefault
 
 	// TrustLevelNone requires no integrity guarantee.
-	TrustLevelNone = pkgorch.TrustLevelNone
+	TrustLevelNone = container.TrustLevelNone
 
 	// TrustLevelPinned is Tier 0: launch and verify by immutable content
 	// digest. Requires no hardware.
-	TrustLevelPinned = pkgorch.TrustLevelPinned
+	TrustLevelPinned = container.TrustLevelPinned
 
 	// TrustLevelAttested is Tier 1: Tier 0 plus a host TPM quote verified
 	// against the expected PCR set.
-	TrustLevelAttested = pkgorch.TrustLevelAttested
+	TrustLevelAttested = container.TrustLevelAttested
 
 	// TrustLevelMeasured is Tier 2: Tier 1 plus measured launch.
-	TrustLevelMeasured = pkgorch.TrustLevelMeasured
+	TrustLevelMeasured = container.TrustLevelMeasured
 )
 
 // ParseTrustLevel decodes a string (as produced by TrustLevel.String) back
 // into a TrustLevel. Empty string maps to TrustLevelDefault.
-var ParseTrustLevel = pkgorch.ParseTrustLevel
+var ParseTrustLevel = container.ParseTrustLevel
 
 // TrustPolicy is the server-side policy governing how TrustLevelDefault
 // resolves and which explicit levels are permitted.
-type TrustPolicy = pkgorch.TrustPolicy
+type TrustPolicy = container.TrustPolicy
 
 // Trust policies. TrustPolicyOptIn is the zero value.
 const (
 	// TrustPolicyOptIn resolves DEFAULT to TrustLevelNone and rejects
 	// nothing.
-	TrustPolicyOptIn = pkgorch.TrustPolicyOptIn
+	TrustPolicyOptIn = container.TrustPolicyOptIn
 
 	// TrustPolicyPinned resolves DEFAULT to TrustLevelPinned and forbids
 	// TrustLevelNone.
-	TrustPolicyPinned = pkgorch.TrustPolicyPinned
+	TrustPolicyPinned = container.TrustPolicyPinned
 
 	// TrustPolicyAttested resolves DEFAULT to TrustLevelAttested and forbids
 	// anything below it.
-	TrustPolicyAttested = pkgorch.TrustPolicyAttested
+	TrustPolicyAttested = container.TrustPolicyAttested
 
 	// TrustPolicyMeasured resolves DEFAULT to TrustLevelMeasured and forbids
 	// anything below it.
-	TrustPolicyMeasured = pkgorch.TrustPolicyMeasured
+	TrustPolicyMeasured = container.TrustPolicyMeasured
 )
 
 // ParseTrustPolicy decodes a string (as produced by TrustPolicy.String) back
 // into a TrustPolicy. Empty string maps to TrustPolicyOptIn.
-var ParseTrustPolicy = pkgorch.ParseTrustPolicy
+var ParseTrustPolicy = container.ParseTrustPolicy
 
 // TrustCapabilities describes what the target host can actually prove. The
 // zero value advertises no capability, so a required tier fails closed.
-type TrustCapabilities = pkgorch.TrustCapabilities
+type TrustCapabilities = container.TrustCapabilities
 
 // ResolveTrustLevel resolves the effective trust level for a request given the
 // server policy, an optional tenant override, and the host's capabilities.
 // Resolution is deny-by-default in both directions.
-var ResolveTrustLevel = pkgorch.ResolveTrustLevel
+var ResolveTrustLevel = container.ResolveTrustLevel
 
 // TrustLevelViolationError signals that a requested TrustLevel cannot be
 // satisfied under the active TrustPolicy or on the target host.
-type TrustLevelViolationError = pkgorch.TrustLevelViolationError
+type TrustLevelViolationError = container.TrustLevelViolationError
 
 // =============================================================================
 // Tier 0 — container spec, image identity and configuration digest
@@ -148,24 +150,24 @@ type TrustLevelViolationError = pkgorch.TrustLevelViolationError
 
 // ContainerSpec defines a container to run, including the trust fields. Every
 // trust field is inert at its zero value.
-type ContainerSpec = pkgorch.ContainerSpec
+type ContainerSpec = container.ContainerSpec
 
 // ContainerMount defines a mount between host and container. Its Type field
 // names the mount kind and participates in ContainerConfigDigest, so a
 // consumer does not need to smuggle the kind through a label to have it
 // measured.
-type ContainerMount = pkgorch.ContainerMount
+type ContainerMount = container.ContainerMount
 
 // ContainerDevice is a host device node passed into a broker-class container.
-type ContainerDevice = pkgorch.ContainerDevice
+type ContainerDevice = container.ContainerDevice
 
 // PrivilegeClassBroker is the privilege class that may carry devices: the
 // boot node and its NBD export, which reach raw volumes through them.
-const PrivilegeClassBroker = pkgorch.PrivilegeClassBroker
+const PrivilegeClassBroker = container.PrivilegeClassBroker
 
 // ErrDevicePassthroughDenied reports devices or a raw volume outside the
 // broker class.
-var ErrDevicePassthroughDenied = pkgorch.ErrDevicePassthroughDenied
+var ErrDevicePassthroughDenied = container.ErrDevicePassthroughDenied
 
 // ContainerDevices returns the device passthrough for the raw volumes among
 // the attached ones.
@@ -209,40 +211,40 @@ var (
 // ContainerUlimit is one per-process resource limit inside a container
 // (ContainerSpec.Ulimits, emitted as --ulimit name=soft:hard). Ulimits
 // participate in ContainerConfigDigest, sorted by name.
-type ContainerUlimit = pkgorch.ContainerUlimit
+type ContainerUlimit = container.ContainerUlimit
 
 // Mount kinds accepted by ContainerMount.Type. The empty string keeps the
 // untyped short form (-v source:target[:ro]).
 const (
 	// MountTypeBind mounts a host path into the container.
-	MountTypeBind = pkgorch.MountTypeBind
+	MountTypeBind = container.MountTypeBind
 
 	// MountTypeVolume mounts a runtime-managed named volume.
-	MountTypeVolume = pkgorch.MountTypeVolume
+	MountTypeVolume = container.MountTypeVolume
 
 	// MountTypeTmpfs mounts a kernel tmpfs, which has no host source.
-	MountTypeTmpfs = pkgorch.MountTypeTmpfs
+	MountTypeTmpfs = container.MountTypeTmpfs
 )
 
 // ImageSignature carries detached endorsement material for a pinned image
 // digest: a signature over the canonical digest string plus the signer chain.
-type ImageSignature = pkgorch.ImageSignature
+type ImageSignature = container.ImageSignature
 
 // DigestAlgorithmSHA256 is the only OCI content-digest algorithm the trust
 // layer accepts.
-const DigestAlgorithmSHA256 = pkgorch.DigestAlgorithmSHA256
+const DigestAlgorithmSHA256 = container.DigestAlgorithmSHA256
 
 // ValidateImageDigest checks that digest is a canonical OCI SHA-256 content
 // digest of the form "sha256:<64 lowercase hex characters>".
-var ValidateImageDigest = pkgorch.ValidateImageDigest
+var ValidateImageDigest = container.ValidateImageDigest
 
 // SplitImageReference splits an OCI image reference into its repository part
 // and its content digest, reporting whether the reference was pinned.
-var SplitImageReference = pkgorch.SplitImageReference
+var SplitImageReference = container.SplitImageReference
 
 // ImageRepository returns the repository portion of an image reference with
 // any content digest removed. The tag, when present, is preserved.
-var ImageRepository = pkgorch.ImageRepository
+var ImageRepository = container.ImageRepository
 
 // ContainerConfigDigest returns a deterministic SHA-256 digest over the parts
 // of a spec that determine what the container executes, what it can see and
@@ -251,28 +253,28 @@ var ImageRepository = pkgorch.ImageRepository
 // measured launch, so it must be reproducible across launches of the same
 // approved configuration; capability lists are sorted before hashing so their
 // order is not significant.
-var ContainerConfigDigest = pkgorch.ContainerConfigDigest
+var ContainerConfigDigest = container.ContainerConfigDigest
 
 // =============================================================================
 // Tiers 1 and 2 — host attestation and measured launch
 // =============================================================================
 
 // MaxPCRIndex is the highest PCR index a TCG PC Client TPM exposes.
-const MaxPCRIndex = pkgorch.MaxPCRIndex
+const MaxPCRIndex = container.MaxPCRIndex
 
 // MeasurementPCRDefault is the PCR index used for measured launch when a spec
 // does not name one. PCR 23 is the TCG PC Client application-support
 // register, which provisioning leaves at its reset value.
-const MeasurementPCRDefault = pkgorch.MeasurementPCRDefault
+const MeasurementPCRDefault = container.MeasurementPCRDefault
 
 // DefaultMeasurementBank is the PCR bank used for measured launch when a spec
 // does not name one.
-const DefaultMeasurementBank = pkgorch.DefaultMeasurementBank
+const DefaultMeasurementBank = container.DefaultMeasurementBank
 
 // HostTPM is the narrow TPM capability the attesting container runtime needs:
 // Quote, ReadPCRs and ExtendPCR. It is satisfied as-is by go-xkms *tpm2.TPM2
 // and by its software simulator.
-type HostTPM = pkgorch.HostTPM
+type HostTPM = container.HostTPM
 
 // TPMQuote is the go-xkms TPM 2.0 quote returned by HostTPM.Quote. Re-exported
 // so a consumer can implement HostTPM without importing go-xkms directly.
@@ -287,157 +289,157 @@ type PCR = xkmssdk.PCR
 // ContainerAttestation is the self-contained evidence produced by
 // AttestingContainerRuntime.Attest: quote, nonce, PCR values and the identity
 // of what was launched.
-type ContainerAttestation = pkgorch.ContainerAttestation
+type ContainerAttestation = container.ContainerAttestation
 
 // LaunchMeasurement returns the byte string extended into the measurement PCR
 // for a spec, binding image digest, configuration digest and trust label.
-var LaunchMeasurement = pkgorch.LaunchMeasurement
+var LaunchMeasurement = container.LaunchMeasurement
 
 // LaunchPolicy is the policy a measured launch ran under; its digest is the
 // policy hash bound into LaunchMeasurement.
-type LaunchPolicy = pkgorch.LaunchPolicy
+type LaunchPolicy = container.LaunchPolicy
 
 // LaunchPolicyOf returns the launch policy a spec runs under.
-var LaunchPolicyOf = pkgorch.LaunchPolicyOf
+var LaunchPolicyOf = container.LaunchPolicyOf
 
 // LaunchPolicyDigest returns the policy hash of a spec's launch.
-var LaunchPolicyDigest = pkgorch.LaunchPolicyDigest
+var LaunchPolicyDigest = container.LaunchPolicyDigest
 
 // MeasurementLog is the node's append-only, hash-chained log of measured
 // launches; TPMAttestingRuntime.MeasurementLog returns the runtime's log.
-type MeasurementLog = pkgorch.MeasurementLog
+type MeasurementLog = attesting.MeasurementLog
 
 // MeasurementLogEntry is one entry of a MeasurementLog. A measured
 // ContainerAttestation carries the node's entries in MeasurementLog.
-type MeasurementLogEntry = pkgorch.MeasurementLogEntry
+type MeasurementLogEntry = container.MeasurementLogEntry
 
 // MeasurementLogError reports a log that fails verification or replay.
-type MeasurementLogError = pkgorch.MeasurementLogError
+type MeasurementLogError = container.MeasurementLogError
 
 // Measurement log entry kinds.
 const (
-	MeasurementLogLaunch = pkgorch.MeasurementLogLaunch
-	MeasurementLogAnchor = pkgorch.MeasurementLogAnchor
+	MeasurementLogLaunch = container.MeasurementLogLaunch
+	MeasurementLogAnchor = container.MeasurementLogAnchor
 )
 
 // NewMeasurementLog returns an empty node measurement log.
-var NewMeasurementLog = pkgorch.NewMeasurementLog
+var NewMeasurementLog = attesting.NewMeasurementLog
 
 // VerifyMeasurementLog checks a log's numbering and hash chain.
-var VerifyMeasurementLog = pkgorch.VerifyMeasurementLog
+var VerifyMeasurementLog = container.VerifyMeasurementLog
 
 // ReplayMeasurementLog verifies a log and returns the value it replays to
 // for one PCR register; the Verifier compares it with the quoted value.
-var ReplayMeasurementLog = pkgorch.ReplayMeasurementLog
+var ReplayMeasurementLog = container.ReplayMeasurementLog
 
 // MeasurementLogStore persists a node's measurement log across agent
 // restarts; WithMeasurementLogStore attaches one to the attesting runtime.
-type MeasurementLogStore = pkgorch.MeasurementLogStore
+type MeasurementLogStore = container.MeasurementLogStore
 
 // WithMeasurementLogStore persists the node measurement log: written before
 // each measured launch returns, restored only while it replays to the TPM.
-var WithMeasurementLogStore = pkgorch.WithMeasurementLogStore
+var WithMeasurementLogStore = attesting.WithMeasurementLogStore
 
 // AttestingContainerRuntime is the trusted-computing seam: a ContainerRuntime
 // that can additionally prove what it launched and where. Callers detect it
 // with a type assertion rather than requiring every runtime to carry a TPM.
-type AttestingContainerRuntime = pkgorch.AttestingContainerRuntime
+type AttestingContainerRuntime = container.AttestingContainerRuntime
 
 // TPMAttestingRuntime is the standalone Tier 1 / Tier 2 runtime: it delegates
 // container operations to a base runtime and adds host attestation and
 // measured launch by composing the go-xkms SDK's TPM.
-type TPMAttestingRuntime = pkgorch.TPMAttestingRuntime
+type TPMAttestingRuntime = attesting.TPMAttestingRuntime
 
 // NewTPMAttestingRuntime wraps base with TPM-backed attestation. base supplies
 // Tier 0, tpm supplies Tiers 1 and 2, and appraiser is the Verifier the host
 // quote is appraised by (service.NewHostAppraiser); all four arguments are
 // required.
-var NewTPMAttestingRuntime = pkgorch.NewTPMAttestingRuntime
+var NewTPMAttestingRuntime = attesting.NewTPMAttestingRuntime
 
 // LaunchMeasurementUnder is LaunchMeasurement under an explicit launch
 // policy, such as one carrying an allow-unsigned grant.
-var LaunchMeasurementUnder = pkgorch.LaunchMeasurementUnder
+var LaunchMeasurementUnder = container.LaunchMeasurementUnder
 
 // TPMAttestingOption configures a TPMAttestingRuntime.
-type TPMAttestingOption = pkgorch.TPMAttestingOption
+type TPMAttestingOption = attesting.TPMAttestingOption
 
 // ImageVerifier verifies a measured launch's image signature (default deny).
-type ImageVerifier = pkgorch.ImageVerifier
+type ImageVerifier = container.ImageVerifier
 
 // UnsignedImagePolicy may grant an unsigned image a measured launch; the
 // grant is folded into the launch policy and recorded in the log.
-type UnsignedImagePolicy = pkgorch.UnsignedImagePolicy
+type UnsignedImagePolicy = container.UnsignedImagePolicy
 
 // UnsignedImageGrants is an UnsignedImagePolicy keyed by "<tenant>/<trust
 // label>": a grant admits only the authenticated tenant's workloads with that
 // label, and a request without a tenant is refused.
-type UnsignedImageGrants = pkgorch.UnsignedImageGrants
+type UnsignedImageGrants = container.UnsignedImageGrants
 
 // ImageUnsignedError reports an unsigned image refused at launch.
-type ImageUnsignedError = pkgorch.ImageUnsignedError
+type ImageUnsignedError = container.ImageUnsignedError
 
 // ImageSignatureRejectedError reports an image signature that did not verify.
-type ImageSignatureRejectedError = pkgorch.ImageSignatureRejectedError
+type ImageSignatureRejectedError = container.ImageSignatureRejectedError
 
 // WithImageVerifier sets the runtime's ImageVerifier.
-var WithImageVerifier = pkgorch.WithImageVerifier
+var WithImageVerifier = attesting.WithImageVerifier
 
 // WithUnsignedImagePolicy sets the runtime's allow-unsigned policy.
-var WithUnsignedImagePolicy = pkgorch.WithUnsignedImagePolicy
+var WithUnsignedImagePolicy = attesting.WithUnsignedImagePolicy
 
 // ProvenanceVerifier checks a signed image's software-factory provenance
 // (a signed DSSE referrer) at a measured launch.
-type ProvenanceVerifier = pkgorch.ProvenanceVerifier
+type ProvenanceVerifier = container.ProvenanceVerifier
 
 // ImageProvenanceError reports a signed image refused for its provenance.
-type ImageProvenanceError = pkgorch.ImageProvenanceError
+type ImageProvenanceError = container.ImageProvenanceError
 
 // WithProvenanceVerifier sets the runtime's ProvenanceVerifier.
-var WithProvenanceVerifier = pkgorch.WithProvenanceVerifier
+var WithProvenanceVerifier = attesting.WithProvenanceVerifier
 
 // ErrImageProvenance is the refusal of a signed image without provenance
 // that verifies.
-var ErrImageProvenance = pkgorch.ErrImageProvenance
+var ErrImageProvenance = container.ErrImageProvenance
 
 // ClusterManifest is the signed cluster manifest a measured launch's image
 // must be listed in.
-type ClusterManifest = pkgorch.ClusterManifest
+type ClusterManifest = container.ClusterManifest
 
 // ReleaseNotListedError reports a signed image the cluster manifest does
 // not list.
-type ReleaseNotListedError = pkgorch.ReleaseNotListedError
+type ReleaseNotListedError = container.ReleaseNotListedError
 
 // WithClusterManifest sets the runtime's ClusterManifest.
-var WithClusterManifest = pkgorch.WithClusterManifest
+var WithClusterManifest = attesting.WithClusterManifest
 
 // ErrReleaseNotListed is the refusal of a signed image the signed cluster
 // manifest does not list.
-var ErrReleaseNotListed = pkgorch.ErrReleaseNotListed
+var ErrReleaseNotListed = container.ErrReleaseNotListed
 
 // ErrImageUnsigned and ErrImageSignatureRejected are the default-deny
 // refusals of a measured launch.
 var (
-	ErrImageUnsigned          = pkgorch.ErrImageUnsigned
-	ErrImageSignatureRejected = pkgorch.ErrImageSignatureRejected
+	ErrImageUnsigned          = container.ErrImageUnsigned
+	ErrImageSignatureRejected = container.ErrImageSignatureRejected
 )
 
 // HostAppraiser is the seam through which a TPMAttestingRuntime hands bound
 // host evidence to the Verifier, which appraises it against reference values
 // stored by name.
-type HostAppraiser = pkgorch.HostAppraiser
+type HostAppraiser = container.HostAppraiser
 
 // HostEvidence is the bound host evidence handed to a HostAppraiser.
-type HostEvidence = pkgorch.HostEvidence
+type HostEvidence = container.HostEvidence
 
 // HostAppraisal is the Verifier's verdict on a HostEvidence.
-type HostAppraisal = pkgorch.HostAppraisal
+type HostAppraisal = container.HostAppraisal
 
 // HostAppraisalFailure is one appraisal check that did not pass.
-type HostAppraisalFailure = pkgorch.HostAppraisalFailure
+type HostAppraisalFailure = container.HostAppraisalFailure
 
 // PCRDivergence is one PCR whose quoted value the reference values do not
 // admit.
-type PCRDivergence = pkgorch.PCRDivergence
+type PCRDivergence = container.PCRDivergence
 
 // =============================================================================
 // Container runtime seam
@@ -445,20 +447,20 @@ type PCRDivergence = pkgorch.PCRDivergence
 
 // ContainerRuntime abstracts OCI container operations. It covers Tier 0 and
 // nothing above it; attestation lives on AttestingContainerRuntime.
-type ContainerRuntime = pkgorch.ContainerRuntime
+type ContainerRuntime = container.ContainerRuntime
 
 // InteractiveProcess is a running interactive container with stdio pipes,
 // returned by ContainerRuntime.RunInteractive.
-type InteractiveProcess = pkgorch.InteractiveProcess
+type InteractiveProcess = container.InteractiveProcess
 
 // ExecSpec is one command run inside a container that is already running:
 // the argument vector, an environment added to the container's own, the
 // working directory inside the container, and stdin.
-type ExecSpec = pkgorch.ExecSpec
+type ExecSpec = container.ExecSpec
 
 // ExecResult is what one command did. A non-zero ExitCode is the command's
 // answer, not an error — an error from Exec means it could not be run.
-type ExecResult = pkgorch.ExecResult
+type ExecResult = container.ExecResult
 
 // ExecContainerRuntime is the default runtime; it shells out to docker or
 // podman and implements Tier 0.
@@ -511,7 +513,7 @@ type VolumeMountOptions = pkgorch.VolumeMountOptions
 type VolumeNodeID = pkgorch.VolumeNodeID
 
 // VolumeClaim is a workload's request for one block volume.
-type VolumeClaim = pkgorch.VolumeClaim
+type VolumeClaim = container.VolumeClaim
 
 // AttachedVolume is a claim attached on a node: its device path and, for a
 // filesystem claim, its host mount.
@@ -539,7 +541,7 @@ var (
 	ErrVolumeUnsupported     = pkgorch.ErrVolumeUnsupported
 	ErrVolumeInvalidArgument = pkgorch.ErrVolumeInvalidArgument
 	ErrVolumeShrink          = pkgorch.ErrVolumeShrink
-	ErrVolumeClaim           = pkgorch.ErrVolumeClaim
+	ErrVolumeClaim           = container.ErrVolumeClaim
 )
 
 // Volume signatures and aliases, checked in both directions.
@@ -549,8 +551,8 @@ var (
 	_ func([]AttachedVolume) []ContainerMount                             = ContainerMounts
 	_ pkgorch.VolumeProvider                                              = (VolumeProvider)(nil)
 	_ VolumeProvider                                                      = (pkgorch.VolumeProvider)(nil)
-	_ *pkgorch.VolumeClaim                                                = (*VolumeClaim)(nil)
-	_ *VolumeClaim                                                        = (*pkgorch.VolumeClaim)(nil)
+	_ *container.VolumeClaim                                              = (*VolumeClaim)(nil)
+	_ *VolumeClaim                                                        = (*container.VolumeClaim)(nil)
 	_ *pkgorch.AttachedVolume                                             = (*AttachedVolume)(nil)
 	_ *AttachedVolume                                                     = (*pkgorch.AttachedVolume)(nil)
 )
@@ -577,76 +579,76 @@ type Logger = interfaces.Logger
 var (
 	// ErrImageNotPinned indicates a spec requires a content-digest pin but
 	// supplies only a mutable tag.
-	ErrImageNotPinned = pkgorch.ErrImageNotPinned
+	ErrImageNotPinned = container.ErrImageNotPinned
 
 	// ErrImageDigestMismatch indicates the image a runtime resolved does not
 	// match the pinned content digest.
-	ErrImageDigestMismatch = pkgorch.ErrImageDigestMismatch
+	ErrImageDigestMismatch = container.ErrImageDigestMismatch
 
 	// ErrImageDigestUnresolved indicates the runtime could not determine the
 	// content digest of an image.
-	ErrImageDigestUnresolved = pkgorch.ErrImageDigestUnresolved
+	ErrImageDigestUnresolved = container.ErrImageDigestUnresolved
 
 	// ErrAttestationUnavailable indicates the attestation capability a trust
 	// tier requires is not present on this host.
-	ErrAttestationUnavailable = pkgorch.ErrAttestationUnavailable
+	ErrAttestationUnavailable = container.ErrAttestationUnavailable
 
 	// ErrPCRMismatch indicates a quoted PCR does not match its expected value.
-	ErrPCRMismatch = pkgorch.ErrPCRMismatch
+	ErrPCRMismatch = container.ErrPCRMismatch
 
 	// ErrHostNotVerified indicates the Verifier did not verify the host
 	// evidence against the named reference values.
-	ErrHostNotVerified = pkgorch.ErrHostNotVerified
+	ErrHostNotVerified = container.ErrHostNotVerified
 
 	// ErrMeasurementFailed indicates the measured-launch PCR extension failed.
-	ErrMeasurementFailed = pkgorch.ErrMeasurementFailed
+	ErrMeasurementFailed = container.ErrMeasurementFailed
 
 	// ErrMeasurementRegisterNotReset indicates a measured launch found its register not at reset.
-	ErrMeasurementRegisterNotReset = pkgorch.ErrMeasurementRegisterNotReset
+	ErrMeasurementRegisterNotReset = container.ErrMeasurementRegisterNotReset
 
 	// ErrQuoteNotBound indicates the PCR values read back from the TPM could
 	// not be bound to the signed quote body.
-	ErrQuoteNotBound = pkgorch.ErrQuoteNotBound
+	ErrQuoteNotBound = container.ErrQuoteNotBound
 
 	// ErrQuotedPCRDigestMismatch indicates the PCR digest inside the signed
 	// quote does not match a recomputation over the reported PCR values.
-	ErrQuotedPCRDigestMismatch = pkgorch.ErrQuotedPCRDigestMismatch
+	ErrQuotedPCRDigestMismatch = container.ErrQuotedPCRDigestMismatch
 
 	// ErrPCRBankUnavailable indicates the PCR bank a verification step needs
 	// is not among the banks the TPM reported.
-	ErrPCRBankUnavailable = pkgorch.ErrPCRBankUnavailable
+	ErrPCRBankUnavailable = container.ErrPCRBankUnavailable
 
 	// ErrQuoteFailed indicates the host TPM refused or failed to produce a
 	// quote.
-	ErrQuoteFailed = pkgorch.ErrQuoteFailed
+	ErrQuoteFailed = container.ErrQuoteFailed
 )
 
 // Container runtime sentinels.
 var (
 	// ErrContainerRuntimeNotAvailable indicates no docker or podman binary
 	// was found.
-	ErrContainerRuntimeNotAvailable = pkgorch.ErrContainerRuntimeNotAvailable
+	ErrContainerRuntimeNotAvailable = container.ErrContainerRuntimeNotAvailable
 
 	// ErrContainerStart indicates a failure to start a container.
-	ErrContainerStart = pkgorch.ErrContainerStart
+	ErrContainerStart = container.ErrContainerStart
 
 	// ErrContainerStop indicates a failure to stop a container.
-	ErrContainerStop = pkgorch.ErrContainerStop
+	ErrContainerStop = container.ErrContainerStop
 
 	// ErrContainerNotFound indicates the container does not exist.
-	ErrContainerNotFound = pkgorch.ErrContainerNotFound
+	ErrContainerNotFound = container.ErrContainerNotFound
 
 	// ErrContainerImagePull indicates the image could not be pulled.
-	ErrContainerImagePull = pkgorch.ErrContainerImagePull
+	ErrContainerImagePull = container.ErrContainerImagePull
 
 	// ErrContainerInteractiveStart indicates a failure to start an
 	// interactive container.
-	ErrContainerInteractiveStart = pkgorch.ErrContainerInteractiveStart
+	ErrContainerInteractiveStart = container.ErrContainerInteractiveStart
 
 	// ErrContainerExec indicates a command could not be RUN inside a running
 	// container. A command that ran and exited non-zero is not this error;
 	// its status is on ExecResult.
-	ErrContainerExec = pkgorch.ErrContainerExec
+	ErrContainerExec = container.ErrContainerExec
 
 	// ErrSandboxProviderRegistration is what
 	// SandboxProviderRegistry.Register refuses with.
@@ -659,73 +661,73 @@ var ErrInvalidInput = pkgorch.ErrInvalidInput
 
 // ImageNotPinnedError indicates a spec requires a content-digest pin but the
 // image reference carries only a mutable tag.
-type ImageNotPinnedError = pkgorch.ImageNotPinnedError
+type ImageNotPinnedError = container.ImageNotPinnedError
 
 // ImageDigestMismatchError indicates the content digest resolved for an image
 // does not match the digest the spec pinned.
-type ImageDigestMismatchError = pkgorch.ImageDigestMismatchError
+type ImageDigestMismatchError = container.ImageDigestMismatchError
 
 // ImageDigestUnresolvedError indicates the runtime could not determine the
 // content digest of an image, so the pin cannot be verified.
-type ImageDigestUnresolvedError = pkgorch.ImageDigestUnresolvedError
+type ImageDigestUnresolvedError = container.ImageDigestUnresolvedError
 
 // ContainerImageDigestMismatchError indicates a container was created from an
 // image other than the one its spec pinned.
-type ContainerImageDigestMismatchError = pkgorch.ContainerImageDigestMismatchError
+type ContainerImageDigestMismatchError = container.ContainerImageDigestMismatchError
 
 // AttestationUnavailableError indicates the attestation capability a trust
 // tier requires is not present.
-type AttestationUnavailableError = pkgorch.AttestationUnavailableError
+type AttestationUnavailableError = container.AttestationUnavailableError
 
 // HostAppraisalError indicates the Verifier did not verify the host evidence
 // against the named reference values. It carries the failing checks and, for
 // a divergent PCR, its expected and quoted digests.
-type HostAppraisalError = pkgorch.HostAppraisalError
+type HostAppraisalError = container.HostAppraisalError
 
 // ContainerMeasurementError indicates the measured-launch PCR extension
 // failed, so the container was not started.
-type ContainerMeasurementError = pkgorch.ContainerMeasurementError
+type ContainerMeasurementError = container.ContainerMeasurementError
 
 // QuoteBindingError indicates the PCR values read from the TPM could not be
 // tied to the signed quote body, so they are not evidence.
-type QuoteBindingError = pkgorch.QuoteBindingError
+type QuoteBindingError = container.QuoteBindingError
 
 // QuotedPCRDigestMismatchError indicates the pcrDigest inside the signed quote
 // disagrees with a recomputation over the PCR values the TPM reported.
-type QuotedPCRDigestMismatchError = pkgorch.QuotedPCRDigestMismatchError
+type QuotedPCRDigestMismatchError = container.QuotedPCRDigestMismatchError
 
 // PCRBankUnavailableError indicates the PCR bank a verification step requires
 // is not one the TPM reported.
-type PCRBankUnavailableError = pkgorch.PCRBankUnavailableError
+type PCRBankUnavailableError = container.PCRBankUnavailableError
 
 // ContainerQuoteError indicates the host TPM refused or failed to produce a
 // quote.
-type ContainerQuoteError = pkgorch.ContainerQuoteError
+type ContainerQuoteError = container.ContainerQuoteError
 
 // ContainerExecError indicates a command could not be run inside a running
 // container: the runtime refused, the container was unreachable, or the
 // context ended before the command answered.
-type ContainerExecError = pkgorch.ContainerExecError
+type ContainerExecError = container.ContainerExecError
 
 // ContainerRuntimeNotAvailableError indicates no docker or podman binary was
 // found.
-type ContainerRuntimeNotAvailableError = pkgorch.ContainerRuntimeNotAvailableError
+type ContainerRuntimeNotAvailableError = container.ContainerRuntimeNotAvailableError
 
 // ContainerStartError indicates a failure to start a container.
-type ContainerStartError = pkgorch.ContainerStartError
+type ContainerStartError = container.ContainerStartError
 
 // ContainerStopError indicates a failure to stop a container.
-type ContainerStopError = pkgorch.ContainerStopError
+type ContainerStopError = container.ContainerStopError
 
 // ContainerNotFoundError indicates the container does not exist.
-type ContainerNotFoundError = pkgorch.ContainerNotFoundError
+type ContainerNotFoundError = container.ContainerNotFoundError
 
 // ContainerImagePullError indicates the image could not be pulled.
-type ContainerImagePullError = pkgorch.ContainerImagePullError
+type ContainerImagePullError = container.ContainerImagePullError
 
 // ContainerInteractiveStartError indicates a failure to start an interactive
 // container.
-type ContainerInteractiveStartError = pkgorch.ContainerInteractiveStartError
+type ContainerInteractiveStartError = container.ContainerInteractiveStartError
 
 // InputValidationError indicates invalid input was provided. It is the
 // concrete type behind most validation failures in this package.
@@ -746,44 +748,44 @@ type CommandError = pkgorch.CommandError
 // Interfaces alias in both directions — an alias, unlike a defined type, is
 // mutually assignable with its target.
 var (
-	_ pkgorch.ContainerRuntime          = (ContainerRuntime)(nil)
-	_ ContainerRuntime                  = (pkgorch.ContainerRuntime)(nil)
-	_ pkgorch.AttestingContainerRuntime = (AttestingContainerRuntime)(nil)
-	_ AttestingContainerRuntime         = (pkgorch.AttestingContainerRuntime)(nil)
-	_ pkgorch.HostTPM                   = (HostTPM)(nil)
-	_ HostTPM                           = (pkgorch.HostTPM)(nil)
-	_ pkgorch.HostAppraiser             = (HostAppraiser)(nil)
-	_ HostAppraiser                     = (pkgorch.HostAppraiser)(nil)
-	_ pkgorch.SandboxProvider           = (SandboxProvider)(nil)
-	_ SandboxProvider                   = (pkgorch.SandboxProvider)(nil)
-	_ interfaces.Logger                 = (Logger)(nil)
-	_ Logger                            = (interfaces.Logger)(nil)
+	_ container.ContainerRuntime          = (ContainerRuntime)(nil)
+	_ ContainerRuntime                    = (container.ContainerRuntime)(nil)
+	_ container.AttestingContainerRuntime = (AttestingContainerRuntime)(nil)
+	_ AttestingContainerRuntime           = (container.AttestingContainerRuntime)(nil)
+	_ container.HostTPM                   = (HostTPM)(nil)
+	_ HostTPM                             = (container.HostTPM)(nil)
+	_ container.HostAppraiser             = (HostAppraiser)(nil)
+	_ HostAppraiser                       = (container.HostAppraiser)(nil)
+	_ pkgorch.SandboxProvider             = (SandboxProvider)(nil)
+	_ SandboxProvider                     = (pkgorch.SandboxProvider)(nil)
+	_ interfaces.Logger                   = (Logger)(nil)
+	_ Logger                              = (interfaces.Logger)(nil)
 )
 
 // Structs alias in both directions.
 var (
-	_ *pkgorch.ContainerSpec            = (*ContainerSpec)(nil)
-	_ *ContainerSpec                    = (*pkgorch.ContainerSpec)(nil)
-	_ *pkgorch.ContainerMount           = (*ContainerMount)(nil)
-	_ *ContainerMount                   = (*pkgorch.ContainerMount)(nil)
-	_ *pkgorch.ContainerUlimit          = (*ContainerUlimit)(nil)
-	_ *ContainerUlimit                  = (*pkgorch.ContainerUlimit)(nil)
-	_ *pkgorch.ImageSignature           = (*ImageSignature)(nil)
-	_ *pkgorch.ContainerAttestation     = (*ContainerAttestation)(nil)
-	_ *ContainerAttestation             = (*pkgorch.ContainerAttestation)(nil)
-	_ *pkgorch.InteractiveProcess       = (*InteractiveProcess)(nil)
-	_ *pkgorch.ExecSpec                 = (*ExecSpec)(nil)
-	_ *ExecSpec                         = (*pkgorch.ExecSpec)(nil)
-	_ *pkgorch.ExecResult               = (*ExecResult)(nil)
-	_ *ExecResult                       = (*pkgorch.ExecResult)(nil)
-	_ *pkgorch.TPMAttestingRuntime      = (*TPMAttestingRuntime)(nil)
-	_ *pkgorch.ExecContainerRuntime     = (*ExecContainerRuntime)(nil)
-	_ *pkgorch.SandboxProviderRegistry  = (*SandboxProviderRegistry)(nil)
-	_ *SandboxProviderRegistry          = (*pkgorch.SandboxProviderRegistry)(nil)
-	_ *pkgorch.TrustCapabilities        = (*TrustCapabilities)(nil)
-	_ pkgorch.TrustLevel                = TrustLevelMeasured
-	_ pkgorch.TrustPolicy               = TrustPolicyMeasured
-	_ *pkgorch.TrustLevelViolationError = (*TrustLevelViolationError)(nil)
+	_ *container.ContainerSpec            = (*ContainerSpec)(nil)
+	_ *ContainerSpec                      = (*container.ContainerSpec)(nil)
+	_ *container.ContainerMount           = (*ContainerMount)(nil)
+	_ *ContainerMount                     = (*container.ContainerMount)(nil)
+	_ *container.ContainerUlimit          = (*ContainerUlimit)(nil)
+	_ *ContainerUlimit                    = (*container.ContainerUlimit)(nil)
+	_ *container.ImageSignature           = (*ImageSignature)(nil)
+	_ *container.ContainerAttestation     = (*ContainerAttestation)(nil)
+	_ *ContainerAttestation               = (*container.ContainerAttestation)(nil)
+	_ *container.InteractiveProcess       = (*InteractiveProcess)(nil)
+	_ *container.ExecSpec                 = (*ExecSpec)(nil)
+	_ *ExecSpec                           = (*container.ExecSpec)(nil)
+	_ *container.ExecResult               = (*ExecResult)(nil)
+	_ *ExecResult                         = (*container.ExecResult)(nil)
+	_ *attesting.TPMAttestingRuntime      = (*TPMAttestingRuntime)(nil)
+	_ *pkgorch.ExecContainerRuntime       = (*ExecContainerRuntime)(nil)
+	_ *pkgorch.SandboxProviderRegistry    = (*SandboxProviderRegistry)(nil)
+	_ *SandboxProviderRegistry            = (*pkgorch.SandboxProviderRegistry)(nil)
+	_ *container.TrustCapabilities        = (*TrustCapabilities)(nil)
+	_ container.TrustLevel                = TrustLevelMeasured
+	_ container.TrustPolicy               = TrustPolicyMeasured
+	_ *container.TrustLevelViolationError = (*TrustLevelViolationError)(nil)
 )
 
 // The reference implementations still satisfy the seams they are exported for.
@@ -842,16 +844,16 @@ var (
 	_ error = (*CommandError)(nil)
 	_ error = (*TrustLevelViolationError)(nil)
 
-	_ *pkgorch.ImageNotPinnedError               = (*ImageNotPinnedError)(nil)
-	_ *pkgorch.ImageDigestMismatchError          = (*ImageDigestMismatchError)(nil)
-	_ *pkgorch.ImageDigestUnresolvedError        = (*ImageDigestUnresolvedError)(nil)
-	_ *pkgorch.ContainerImageDigestMismatchError = (*ContainerImageDigestMismatchError)(nil)
-	_ *pkgorch.AttestationUnavailableError       = (*AttestationUnavailableError)(nil)
-	_ *pkgorch.HostAppraisalError                = (*HostAppraisalError)(nil)
-	_ *pkgorch.ContainerMeasurementError         = (*ContainerMeasurementError)(nil)
-	_ *pkgorch.ContainerQuoteError               = (*ContainerQuoteError)(nil)
-	_ *pkgorch.InputValidationError              = (*InputValidationError)(nil)
-	_ *pkgorch.CommandError                      = (*CommandError)(nil)
+	_ *container.ImageNotPinnedError               = (*ImageNotPinnedError)(nil)
+	_ *container.ImageDigestMismatchError          = (*ImageDigestMismatchError)(nil)
+	_ *container.ImageDigestUnresolvedError        = (*ImageDigestUnresolvedError)(nil)
+	_ *container.ContainerImageDigestMismatchError = (*ContainerImageDigestMismatchError)(nil)
+	_ *container.AttestationUnavailableError       = (*AttestationUnavailableError)(nil)
+	_ *container.HostAppraisalError                = (*HostAppraisalError)(nil)
+	_ *container.ContainerMeasurementError         = (*ContainerMeasurementError)(nil)
+	_ *container.ContainerQuoteError               = (*ContainerQuoteError)(nil)
+	_ *pkgorch.InputValidationError                = (*InputValidationError)(nil)
+	_ *pkgorch.CommandError                        = (*CommandError)(nil)
 )
 
 // go-xkms types named by HostTPM.

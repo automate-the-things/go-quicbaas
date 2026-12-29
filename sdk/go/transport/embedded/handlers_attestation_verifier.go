@@ -17,7 +17,7 @@ import (
 	"context"
 	"time"
 
-	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	attestationclient "github.com/jeremyhahn/go-quicbaas/sdk/go/client/attestation"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
@@ -193,10 +193,10 @@ func appraiseQuoteServiceRequest(r *attestationclient.AppraiseQuoteRequest) (*se
 	if len(r.LaunchLog) == 0 {
 		return out, nil
 	}
-	out.LaunchLog = make([]orchestration.MeasurementLogEntry, 0, len(r.LaunchLog))
+	out.LaunchLog = make([]container.MeasurementLogEntry, 0, len(r.LaunchLog))
 	for i := range r.LaunchLog {
 		e := &r.LaunchLog[i]
-		entry := orchestration.MeasurementLogEntry{
+		entry := container.MeasurementLogEntry{
 			Sequence:      e.Sequence,
 			Kind:          e.Kind,
 			Base:          e.Base,

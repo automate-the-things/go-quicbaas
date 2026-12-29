@@ -24,6 +24,7 @@ import (
 	"google.golang.org/grpc/test/bufconn"
 
 	proto "github.com/jeremyhahn/go-quicbaas/api/proto"
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
@@ -143,15 +144,15 @@ func sentinelSpawnRequest(mountRoot string) *orchestration.SpawnRequest {
 		SandboxMode:    orchestration.SandboxModeRequired,
 		Sandboxed:      true,
 		ContainerImage: "registry.sentinel.test/agent:v1",
-		ExtraMounts: []orchestration.ContainerMount{{
+		ExtraMounts: []container.ContainerMount{{
 			Source:   filepath.Join(mountRoot, "mount"),
 			Target:   "/mnt/sentinel",
 			ReadOnly: true,
-			Type:     orchestration.MountTypeBind,
+			Type:     container.MountTypeBind,
 		}},
 
 		ImageDigest:     "sha256:0000000000000000000000000000000000000000000000000000000000000001",
-		TrustLevel:      orchestration.TrustLevelAttested,
+		TrustLevel:      container.TrustLevelAttested,
 		TrustLabel:      "trust-label-sentinel",
 		ReferenceValues: "reference-values-sentinel",
 
@@ -323,7 +324,7 @@ func newContractBoundary(
 	t *testing.T,
 	backend orchestration.AgentBackend,
 	mountPolicy *orchestration.MountPolicy,
-	containerRuntime orchestration.ContainerRuntime,
+	containerRuntime container.ContainerRuntime,
 	workspaces orchestration.WorkspaceProvisioner,
 ) (*orchestration.RemoteACPBackend, func()) {
 	t.Helper()
