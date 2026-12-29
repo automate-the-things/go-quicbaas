@@ -14,6 +14,7 @@ package iam
 
 import (
 	"context"
+	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
 	"errors"
@@ -288,5 +289,30 @@ func TestClientKeySets_ForgetsUnusedAddresses(t *testing.T) {
 	sets.entry("https://c.example/")
 	if got := len(sets.entries); got != 1 {
 		t.Fatalf("kept %d addresses, want 1", got)
+	}
+}
+
+// TestSelfSignedAuth_JWKSURITLS12Refused: a host that offers only TLS 1.2
+// cannot supply a client's certificates; the read is refused at the handshake.
+func TestSelfSignedAuth_JWKSURITLS12Refused(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	cert := validClientCert(t, "svc")
+	server := &keySetServer{status: http.StatusOK, body: jwksOf(t, cert)}
+	server.Server = httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		server.reads.Add(1)
+		_, _ = w.Write([]byte(server.body))
+	}))
+	server.TLS = &tls.Config{MinVersion: tls.VersionTLS12, MaxVersion: tls.VersionTLS12}
+	server.StartTLS()
+	t.Cleanup(server.Close)
+
+	_, storage, app := registerSelfSigned(t, "", server.URL)
+	auth := keySetAuth(storage, server, &testClock{})
+	if _, err := auth.AuthenticateClient(ctx, cert, app.ClientID); err == nil {
+		t.Fatal("a TLS 1.2 host supplied the certificates of a client")
+	}
+	if got := server.reads.Load(); got != 0 {
+		t.Fatalf("the TLS 1.2 host answered %d reads, want 0", got)
 	}
 }

@@ -75,7 +75,15 @@ func newClientKeySets(now func() time.Time, allow netguard.AllowFunc, roots *x50
 		MaxIdleConns:           clientKeySetMaxIdleConns,
 		IdleConnTimeout:        clientKeySetTTL,
 	})
-	transport.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: roots}
+	// Outgoing connections are TLS 1.3 only, as every other client of the
+	// project: a host that offers less cannot supply a client's certificates.
+	tlsConfig := &tls.Config{}
+	if transport.TLSClientConfig != nil {
+		tlsConfig = transport.TLSClientConfig.Clone()
+	}
+	tlsConfig.MinVersion = tls.VersionTLS13
+	tlsConfig.RootCAs = roots
+	transport.TLSClientConfig = tlsConfig
 	return &clientKeySets{
 		now: now,
 		client: &http.Client{
