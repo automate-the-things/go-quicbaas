@@ -11,7 +11,9 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-package container
+// Package reap removes the sandbox containers of one daemon that no live
+// session of that daemon holds, over any runtime that lists owned containers.
+package reap
 
 import (
 	"context"
@@ -19,6 +21,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 )
 
@@ -38,7 +41,7 @@ const (
 // ContainerReaperConfig configures a ContainerReaper.
 type ContainerReaperConfig struct {
 	// Runtime enumerates and removes containers. Required.
-	Runtime OwnedContainerLister
+	Runtime container.OwnedContainerLister
 
 	// Owner is the ContainerOwnerLabel value the reaper claims containers
 	// by. Required: an unowned reaper could only reap everything.
@@ -61,9 +64,9 @@ type ContainerReaperConfig struct {
 }
 
 // ContainerReaper removes the sandbox containers of one daemon that no live
-// session of that daemon holds. See the file comment.
+// session of that daemon holds. See the package comment.
 type ContainerReaper struct {
-	runtime OwnedContainerLister
+	runtime container.OwnedContainerLister
 	owner   string
 	live    func(sessionID string) bool
 	grace   time.Duration
@@ -76,18 +79,18 @@ func NewContainerReaper(cfg ContainerReaperConfig) (*ContainerReaper, error) {
 	owner := strings.TrimSpace(cfg.Owner)
 	switch {
 	case owner == "":
-		return nil, &ContainerSweepRefusedError{
+		return nil, &container.ContainerSweepRefusedError{
 			Reason: "the reaper claims containers by owner label and was given no owner; " +
 				"an unowned reaper could only reap everything",
 		}
 	case cfg.Runtime == nil:
-		return nil, &InputValidationError{Field: "runtime", Message: "cannot be nil"}
+		return nil, &container.InputValidationError{Field: "runtime", Message: "cannot be nil"}
 	case cfg.Live == nil:
-		return nil, &InputValidationError{Field: "live", Message: "cannot be nil"}
+		return nil, &container.InputValidationError{Field: "live", Message: "cannot be nil"}
 	case cfg.Logger == nil:
-		return nil, &InputValidationError{Field: "logger", Message: "cannot be nil"}
+		return nil, &container.InputValidationError{Field: "logger", Message: "cannot be nil"}
 	case cfg.Grace < 0:
-		return nil, &InputValidationError{Field: "grace", Message: "cannot be negative"}
+		return nil, &container.InputValidationError{Field: "grace", Message: "cannot be negative"}
 	}
 	grace := cfg.Grace
 	if grace == 0 {
@@ -112,8 +115,8 @@ func NewContainerReaper(cfg ContainerReaperConfig) (*ContainerReaper, error) {
 //
 // A removal that fails does not stop the pass: every other orphan is still
 // removed, and the first failure is returned alongside the report.
-func (r *ContainerReaper) Reap(ctx context.Context) (ContainerSweep, error) {
-	sweep := ContainerSweep{Owner: r.owner}
+func (r *ContainerReaper) Reap(ctx context.Context) (container.ContainerSweep, error) {
+	sweep := container.ContainerSweep{Owner: r.owner}
 	containers, err := r.runtime.ListOwned(ctx, r.owner)
 	if err != nil {
 		return sweep, err
@@ -126,25 +129,25 @@ func (r *ContainerReaper) Reap(ctx context.Context) (ContainerSweep, error) {
 			continue
 		}
 		if removeErr := r.runtime.Remove(ctx, c.ID); removeErr != nil {
-			var notFound *ContainerNotFoundError
+			var notFound *container.ContainerNotFoundError
 			if !errors.As(removeErr, &notFound) {
 				if firstErr == nil {
-					firstErr = &ContainerSweepError{Owner: r.owner, ContainerID: c.ID, Cause: removeErr}
+					firstErr = &container.ContainerSweepError{Owner: r.owner, ContainerID: c.ID, Cause: removeErr}
 				}
 				continue
 			}
 		}
 		sweep.Removed = append(sweep.Removed, c.ID)
-		sweep.Removals = append(sweep.Removals, ContainerRemoval{Container: c, Reason: reason})
+		sweep.Removals = append(sweep.Removals, container.ContainerRemoval{Container: c, Reason: reason})
 		r.logger.Warnf("container reaper: removed %s (name=%s session=%s job=%s tenant=%s age=%s): %s",
-			TruncateID(c.ID), c.Name, c.SessionID, c.JobID, c.TenantID,
+			container.TruncateID(c.ID), c.Name, c.SessionID, c.JobID, c.TenantID,
 			now.Sub(c.CreatedAt).Round(time.Second), reason)
 	}
 	return sweep, firstErr
 }
 
 // verdict decides one container: the reason it is reaped, or false to keep it.
-func (r *ContainerReaper) verdict(c OwnedContainer, now time.Time) (string, bool) {
+func (r *ContainerReaper) verdict(c container.OwnedContainer, now time.Time) (string, bool) {
 	session := strings.TrimSpace(c.SessionID)
 	if session != "" && r.live(session) {
 		return "", false
@@ -161,7 +164,7 @@ func (r *ContainerReaper) verdict(c OwnedContainer, now time.Time) (string, bool
 
 // Run reaps on every tick until ctx ends. report, when non-nil, receives every
 // pass's outcome; it is how the caller logs and how a test observes a pass.
-func (r *ContainerReaper) Run(ctx context.Context, ticks <-chan time.Time, report func(ContainerSweep, error)) {
+func (r *ContainerReaper) Run(ctx context.Context, ticks <-chan time.Time, report func(container.ContainerSweep, error)) {
 	for {
 		select {
 		case <-ctx.Done():

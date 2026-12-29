@@ -11,7 +11,7 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-package container
+package reap
 
 import (
 	"context"
@@ -22,6 +22,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/testutil/recordlog"
 )
 
@@ -31,20 +32,20 @@ var reaperClock = time.Date(2026, 9, 24, 12, 0, 0, 0, time.UTC)
 // fakeOwnedRuntime is an OwnedContainerLister over an in-memory host.
 type fakeOwnedRuntime struct {
 	mu         sync.Mutex
-	containers []OwnedContainer
+	containers []container.OwnedContainer
 	listErr    error
 	// removeErrs fails Remove for the named containers.
 	removeErrs map[string]error
 	removed    []string
 }
 
-func (f *fakeOwnedRuntime) ListOwned(_ context.Context, _ string) ([]OwnedContainer, error) {
+func (f *fakeOwnedRuntime) ListOwned(_ context.Context, _ string) ([]container.OwnedContainer, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.listErr != nil {
 		return nil, f.listErr
 	}
-	return append([]OwnedContainer(nil), f.containers...), nil
+	return append([]container.OwnedContainer(nil), f.containers...), nil
 }
 
 func (f *fakeOwnedRuntime) Remove(_ context.Context, id string) error {
@@ -65,7 +66,7 @@ func (f *fakeOwnedRuntime) removedIDs() []string {
 	return out
 }
 
-func newTestReaper(t *testing.T, rt OwnedContainerLister, live ...string) (*ContainerReaper, *recordlog.Logger) {
+func newTestReaper(t *testing.T, rt container.OwnedContainerLister, live ...string) (*ContainerReaper, *recordlog.Logger) {
 	t.Helper()
 	held := make(map[string]bool, len(live))
 	for _, id := range live {
@@ -91,7 +92,7 @@ func newTestReaper(t *testing.T, rt OwnedContainerLister, live ...string) (*Cont
 // container may still be registering, and everything else is an orphan.
 func TestContainerReaper_RemovesOnlyUnheldContainersPastGrace(t *testing.T) {
 	old := reaperClock.Add(-3 * time.Hour)
-	rt := &fakeOwnedRuntime{containers: []OwnedContainer{
+	rt := &fakeOwnedRuntime{containers: []container.OwnedContainer{
 		{ID: "live", Name: "quicbaas-acp-live", CreatedAt: old, SessionID: "ses-live", JobID: "job-1"},
 		{ID: "closed", Name: "quicbaas-acp-closed", CreatedAt: old, SessionID: "ses-closed", JobID: "job-2", TenantID: "acme"},
 		{ID: "young", Name: "quicbaas-acp-young", CreatedAt: reaperClock.Add(-time.Minute), SessionID: "ses-registering"},
@@ -128,22 +129,22 @@ func TestContainerReaper_RemovesOnlyUnheldContainersPastGrace(t *testing.T) {
 func TestContainerReaper_KeepsGoingPastARemovalThatFails(t *testing.T) {
 	old := reaperClock.Add(-time.Hour)
 	rt := &fakeOwnedRuntime{
-		containers: []OwnedContainer{
+		containers: []container.OwnedContainer{
 			{ID: "stuck", CreatedAt: old, SessionID: "a"},
 			{ID: "gone", CreatedAt: old, SessionID: "b"},
 			{ID: "fine", CreatedAt: old, SessionID: "c"},
 		},
 		removeErrs: map[string]error{
-			"stuck": &ContainerStopError{ContainerID: "stuck", Cause: errors.New("busy")},
-			"gone":  &ContainerNotFoundError{ContainerID: "gone"},
+			"stuck": &container.ContainerStopError{ContainerID: "stuck", Cause: errors.New("busy")},
+			"gone":  &container.ContainerNotFoundError{ContainerID: "gone"},
 		},
 	}
 	reaper, _ := newTestReaper(t, rt)
 
 	sweep, err := reaper.Reap(t.Context())
-	var sweepErr *ContainerSweepError
+	var sweepErr *container.ContainerSweepError
 	if !errors.As(err, &sweepErr) || sweepErr.ContainerID != "stuck" {
-		t.Fatalf("err = %v, want a ContainerSweepError naming the stuck container", err)
+		t.Fatalf("err = %v, want a container.ContainerSweepError naming the stuck container", err)
 	}
 	// A container already gone is the outcome asked for.
 	got := append([]string(nil), sweep.Removed...)
@@ -156,10 +157,10 @@ func TestContainerReaper_KeepsGoingPastARemovalThatFails(t *testing.T) {
 // TestContainerReaper_ReportsAnEnumerationFailure: a runtime that will not
 // list is a pass that did not run, not a pass that found nothing.
 func TestContainerReaper_ReportsAnEnumerationFailure(t *testing.T) {
-	listErr := &ContainerSweepError{Owner: "x", Cause: errors.New("daemon down")}
+	listErr := &container.ContainerSweepError{Owner: "x", Cause: errors.New("daemon down")}
 	reaper, _ := newTestReaper(t, &fakeOwnedRuntime{listErr: listErr})
-	if _, err := reaper.Reap(t.Context()); !errors.Is(err, ErrContainerSweep) {
-		t.Fatalf("err = %v, want ErrContainerSweep", err)
+	if _, err := reaper.Reap(t.Context()); !errors.Is(err, container.ErrContainerSweep) {
+		t.Fatalf("err = %v, want container.ErrContainerSweep", err)
 	}
 }
 
@@ -201,18 +202,18 @@ func TestNewContainerReaper_RefusesAnIncompleteConfiguration(t *testing.T) {
 // TestContainerReaper_RunReapsOnEveryTickUntilCancelled drives the loop with a
 // tick channel the test owns, so nothing sleeps.
 func TestContainerReaper_RunReapsOnEveryTickUntilCancelled(t *testing.T) {
-	rt := &fakeOwnedRuntime{containers: []OwnedContainer{
+	rt := &fakeOwnedRuntime{containers: []container.OwnedContainer{
 		{ID: "orphan", CreatedAt: reaperClock.Add(-time.Hour), SessionID: "ses-gone"},
 	}}
 	reaper, _ := newTestReaper(t, rt)
 
 	ctx, cancel := context.WithCancel(t.Context())
 	ticks := make(chan time.Time)
-	reports := make(chan ContainerSweep)
+	reports := make(chan container.ContainerSweep)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		reaper.Run(ctx, ticks, func(sweep ContainerSweep, err error) {
+		reaper.Run(ctx, ticks, func(sweep container.ContainerSweep, err error) {
 			if err != nil {
 				t.Errorf("pass failed: %v", err)
 			}

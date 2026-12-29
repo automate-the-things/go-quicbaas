@@ -27,6 +27,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/container"
+	"github.com/jeremyhahn/go-quicbaas/pkg/container/reap"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	mountpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/mount"
@@ -1036,11 +1037,11 @@ func (r *Runtime) SweepLegacyContainers(ctx context.Context, owners []string) []
 }
 
 // ContainerReaper returns the running reaper for this daemon's sandbox
-// containers (container.ContainerReaper): every container carrying this
+// containers (reap.ContainerReaper): every container carrying this
 // daemon's owner label that none of its backends holds a live session for,
 // once past the grace period. It returns nil, nil for a daemon that launches
 // no containers, or whose runtime cannot enumerate them.
-func (r *Runtime) ContainerReaper(grace time.Duration) (*container.ContainerReaper, error) {
+func (r *Runtime) ContainerReaper(grace time.Duration) (*reap.ContainerReaper, error) {
 	if r.containerRuntime == nil || r.workDir == "" {
 		return nil, nil
 	}
@@ -1048,7 +1049,7 @@ func (r *Runtime) ContainerReaper(grace time.Duration) (*container.ContainerReap
 	if !ok {
 		return nil, nil
 	}
-	return container.NewContainerReaper(container.ContainerReaperConfig{
+	return reap.NewContainerReaper(reap.ContainerReaperConfig{
 		Runtime: &ownedListerVia{OwnedContainerLister: lister, rt: r.containerRuntime, logger: r.logger},
 		Owner:   r.workDir,
 		Live:    r.HoldsSession,
