@@ -430,10 +430,10 @@ func withRouteParams(r *http.Request, params map[string]string) *http.Request {
 // TestIAMHandler_UpdateUserRolesConfinedToCallerTenant pins how a role
 // write over REST is authorized when the URL names a tenant other than the
 // caller's own. The caller's tenant is bound from its identity, as the
-// middleware does, never from the URL: a delegated tenant1 admin is
-// refused 403 by the handler's tenant check before any authorization or
-// write, and a system caller's roles:assign check is decided in the tenant
-// the URL names.
+// middleware does, never from the URL: a delegated tenant1 admin and a
+// system caller are each refused 403 by the handler's tenant check before any
+// authorization or write, and a tenant2 caller's roles:assign check is decided
+// in tenant2.
 func TestIAMHandler_UpdateUserRolesConfinedToCallerTenant(t *testing.T) {
 	setup := func(t *testing.T) (*Server, *iam.MemoryStorage, *IAMHandler) {
 		server, _, memStorage, handler, cleanup := setupIAMTestServer(t)
@@ -474,13 +474,30 @@ func TestIAMHandler_UpdateUserRolesConfinedToCallerTenant(t *testing.T) {
 		assert.Empty(t, authz.made(), "the tenant check must refuse before any authorization")
 	})
 
-	t.Run("system caller's roles:assign decided in the target tenant", func(t *testing.T) {
+	t.Run("system caller refused before any write", func(t *testing.T) {
 		server, memStorage, handler := setup(t)
 		authz := &roleAssignAuthorizer{grantRolesAssign: true}
 		server.SetBarrierScopeAuthorizer(authz)
 
 		req := request(tenantctx.WithSystem(context.Background()),
 			&qrdbsdk.Identity{Subject: "system-admin", TenantID: tenantctx.SystemTenantID})
+		w := httptest.NewRecorder()
+		handler.UpdateUser(w, req)
+
+		assert.Equal(t, http.StatusForbidden, w.Code, "body: %s", w.Body.String())
+		u, err := memStorage.GetUser(context.Background(), "tenant2", 21)
+		require.NoError(t, err)
+		assert.Empty(t, u.Roles, "a system caller assigned a role in tenant2")
+		assert.Empty(t, authz.made(), "the tenant check must refuse before any authorization")
+	})
+
+	t.Run("target tenant caller's roles:assign decided in that tenant", func(t *testing.T) {
+		server, memStorage, handler := setup(t)
+		authz := &roleAssignAuthorizer{grantRolesAssign: true}
+		server.SetBarrierScopeAuthorizer(authz)
+
+		req := request(tenantctx.WithTenant(context.Background(), "tenant2"),
+			&qrdbsdk.Identity{Subject: "tenant2-admin", TenantID: "tenant2"})
 		w := httptest.NewRecorder()
 		handler.UpdateUser(w, req)
 
@@ -491,6 +508,6 @@ func TestIAMHandler_UpdateUserRolesConfinedToCallerTenant(t *testing.T) {
 		made := authz.made()
 		assert.Contains(t, made, roleAssignDecision{resource: "roles", action: "assign", tenant: "tenant2"})
 		assert.NotContains(t, made, roleAssignDecision{resource: "roles", action: "assign", tenant: tenantctx.SystemTenantID},
-			"roles:assign must be decided in the target tenant, not the caller's")
+			"roles:assign must be decided in the target tenant, not the system tenant")
 	})
 }
