@@ -61,6 +61,12 @@ Each copy is the published text as fetched, with one exception: line 757 of `mqt
 | [mqtt-v3.1.1-os.html](mqtt-v3.1.1-os.html) | MQTT Version 3.1.1 | OASIS Standard, 29 October 2014 | `pkg/api/websocket/subprotocol` (`mqtt.go`, build tag `quicbaas_mqtt`; the packet codec is mochi-mqtt's) |
 | [mqtt-v5.0-os.html](mqtt-v5.0-os.html) | MQTT Version 5.0 | OASIS Standard, 7 March 2019 | `pkg/api/websocket/subprotocol` (`mqtt.go`, build tag `quicbaas_mqtt`) |
 
+## Device statements
+
+| File | Standard | Revision | Implementing package |
+|---|---|---|---|
+| [dmtf.md](dmtf.md) | Security Protocol and Data Model (SPDM), DMTF DSP0274, and Data Object Exchange of the PCI Express Base Specification: named by version, a description and not a copy | DSP0274 1.1.5, 1.2.4, 1.3.3 and 1.4.1; PCI Express 6.0, section 6.30 | planned, row `device-attestation` |
+
 ## Model Context Protocol
 
 | File | Standard | Revision | Implementing package |
