@@ -478,6 +478,7 @@ These are stored records, written by the service plane, never by a descriptor.
 | `policies` | The digest of every policy document in force for the service |
 | `referenceValues` | The names of the reference values its launch measurements are appraised against |
 | `provenance` | The provenance digest of every image |
+| `descriptor` | The signed envelope of the document the release was made from, unchanged. When the platform's controller makes the release, the signature over the whole object is the controller's own and names it; the tenant's approval is this envelope |
 
 One `Release` object serves service redeploys and node upgrades. The cluster
 manifest lists the releases a cluster may run.
