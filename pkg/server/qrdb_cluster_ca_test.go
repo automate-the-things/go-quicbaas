@@ -207,42 +207,36 @@ func issueClusterCAFakeLeaf(t *testing.T, ca *clusterCAFake) *x509.Certificate {
 }
 
 // TestServer_AdoptCATrustsTheXKMSCAOnTheQRDBTransports proves the qrdb
-// node's unified transports carry a static ClientCAs pool that trusts no
-// certificate the xkms CA issued until adoptCA binds that CA, and trusts
-// them afterwards through the same pool (go-qrdb captures it once).
+// node's client trust accepts no certificate the xkms CA issued until
+// adoptCA binds that CA, and accepts them afterwards, while the unified
+// transports carry no static ClientCAs pool adoptCA could write.
 func TestServer_AdoptCATrustsTheXKMSCAOnTheQRDBTransports(t *testing.T) {
-	s := &Server{logger: buildTestLogger(t)}
-	pool := s.unifiedServerTLSConfig().ClientCAs
-	if pool == nil {
-		t.Fatal("the unified transports have no static ClientCAs pool")
+	srv := newClusterCATrustServer(t, t.TempDir(), false)
+	defer stopClusterCATrustServer(t, srv)
+	if pool := srv.unifiedServerTLSConfig().ClientCAs; pool != nil {
+		t.Fatal("the unified transports carry a static ClientCAs pool")
 	}
 	ca := newClusterCAFake(t)
-	leaf := issueClusterCAFakeLeaf(t, ca)
-	opts := x509.VerifyOptions{Roots: pool, KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}}
-	if _, err := leaf.Verify(opts); err == nil {
-		t.Fatal("a leaf of a CA not yet adopted verifies against the static pool")
-	}
+	requireClusterCARefused(t, srv, ca)
 
-	s.bindQRDBClusterCA(ca)
-	if _, err := leaf.Verify(opts); err != nil {
-		t.Fatalf("a leaf of the adopted CA does not verify against the static pool: %v", err)
-	}
-	if s.unifiedServerTLSConfig().ClientCAs != pool {
-		t.Fatal("a rebuilt unified TLS config does not share the static pool")
+	srv.bindQRDBClusterCA(ca)
+	requireClusterCATrusted(t, srv, ca)
+	if pool := srv.unifiedServerTLSConfig().ClientCAs; pool != nil {
+		t.Fatal("adoptCA gave the unified transports a static ClientCAs pool")
 	}
 }
 
 // TestServer_AdoptCAWithUnreadableCertificateTrustsNothing proves a CA whose
-// certificate cannot be read adds nothing to the static pool.
+// certificate cannot be read gives the node's client trust nothing to
+// accept.
 func TestServer_AdoptCAWithUnreadableCertificateTrustsNothing(t *testing.T) {
-	s := &Server{logger: buildTestLogger(t)}
+	srv := newClusterCATrustServer(t, t.TempDir(), false)
+	defer stopClusterCATrustServer(t, srv)
 	ca := newClusterCAFake(t)
-	leaf := issueClusterCAFakeLeaf(t, ca)
 	unreadable := &clusterCAFake{signer: ca.signer, certErr: errors.New("store unreachable")}
 
-	s.bindQRDBClusterCA(unreadable)
-	opts := x509.VerifyOptions{Roots: s.qrdbStaticClientCAs(), KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}}
-	if _, err := leaf.Verify(opts); err == nil {
+	srv.bindQRDBClusterCA(unreadable)
+	if err := clusterCAChainVerdict(t, srv, ca); err == nil {
 		t.Fatal("a CA with an unreadable certificate was trusted")
 	}
 }
