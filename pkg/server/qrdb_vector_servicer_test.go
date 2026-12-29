@@ -183,3 +183,11 @@ func TestQRDBVectorServicer_NoTenantRefusedBeforeDispatch(t *testing.T) {
 		require.NotErrorAs(t, err, &unavailable, "%s is refused before the registry resolves", name)
 	}
 }
+
+// SetSealedForTest holds srv's sealed-window probe in its sealed state (true)
+// or releases it (false), the way a seal-disabled boot holds it until the
+// data-plane barrier is published. The external server_test package uses it
+// to seal a node its SDK handle already reaches.
+func SetSealedForTest(srv *Server, sealed bool) {
+	srv.dataPlaneBarrierPending.Store(sealed)
+}
