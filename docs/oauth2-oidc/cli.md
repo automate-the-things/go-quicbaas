@@ -65,7 +65,10 @@ certificate either.
 ### A client with its own certificate
 
 A `self_signed_tls_client_auth` client (RFC 8705) registers the certificates that it
-authenticates with. Give one of `--cert-pem`, `--jwks` and `--jwks-uri`:
+authenticates with. Give one of `--cert-pem`, `--jwks` and `--jwks-uri`. The
+server's listener must trust the certificate, or its issuer, as a client CA. Otherwise
+the TLS handshake refuses the certificate before the token endpoint sees it.
+Such a client gets no secret.
 
 ```bash
 # One certificate

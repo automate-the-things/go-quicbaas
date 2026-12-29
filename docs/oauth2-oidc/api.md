@@ -90,6 +90,9 @@ form, is always refused: QuicBaaS has no password login.
 A management registration carries `name`, `redirect_uris`, `resource_prefix`,
 `grant_types`, `response_types`, `token_endpoint_auth_method`, and `jwks` or
 `jwks_uri`. The response returns the `client_secret` once; the server keeps only a digest of it.
+A client registered with `tls_client_auth` or `self_signed_tls_client_auth` gets no
+secret, and the server refuses a secret from it on every grant, at introspection and at
+revocation. A record from before the method was stored keeps its secret.
 
 - A client id has the form `app_<tenant>_<suffix>`.
 - Grant types are `authorization_code`, `client_credentials`, `refresh_token`
@@ -112,6 +115,13 @@ it already has.
 
 ### Client certificates
 
+**Limit: the listener must trust the certificate.** The TLS handshake comes before
+the token endpoint. A listener closes a connection whose client certificate does not
+chain to one of its trusted client CAs, so the certificate that a client registers, or
+its issuer, must be among those CAs. Otherwise the token endpoint never sees it. A
+certificate that a client makes itself and that no trusted CA signed is refused at the
+handshake.
+
 A `self_signed_tls_client_auth` client (RFC 8705, section 2.2) registers the
 certificates that it authenticates with. It sends one of two members, never both, and
 a client with another method can send neither:
@@ -126,8 +136,13 @@ a client with another method can send neither:
 An update with `jwks` or `jwks_uri` replaces the client's certificates; a change to
 another method removes them. `mtls_cert_thumbprint`, the unpadded base64url SHA-256 of
 one certificate, is the earlier form. It works for a client that has no set and no
-address, and is refused for any other. The server writes each change of a client's
-certificates to the audit log.
+address, and is refused for any other, including an update that clears the set or the
+address in the same request. The server writes each change of a client's certificates
+to the audit log before it stores the change. If the audit log cannot record it, the
+change is refused. The event names the changed field, and of an address it keeps only
+the scheme, host and path, plus a SHA-256 digest of the whole address. An update that
+races another update of the same client is applied again to the newer record. After a
+few such conflicts it is refused with a conflict error.
 
 ## Dynamic client registration
 
@@ -157,7 +172,11 @@ and `registration_client_uri`. Keep the registration access token: it is the onl
 credential for reading, changing or deleting the registration.
 
 The body also takes `jwks`, here as a JSON object, or `jwks_uri`: see
-[client certificates](#client-certificates).
+[client certificates](#client-certificates). The listener must trust the client's
+certificate, or its issuer, before the token endpoint sees it. A `PUT` to the
+registration client URI replaces the registration: a `jwks` or `jwks_uri` that the
+body leaves out is removed, and a `self_signed_tls_client_auth` body with neither is
+refused with `invalid_client_metadata`. The management API keeps partial updates.
 
 A requested `scope` is returned in the response but is not granted. The errors are
 `invalid_redirect_uri`, `invalid_client_metadata`, `invalid_token` and

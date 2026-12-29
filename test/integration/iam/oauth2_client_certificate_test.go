@@ -48,7 +48,8 @@ import (
 // TestCLIOAuth2ClientCertificateToken registers a self_signed_tls_client_auth
 // client from the command line and lets it ask for a token over its own TLS
 // connection. The client's certificate is the fixture administrator's: the
-// listener accepts only certificates its client CAs signed, and the token
+// listener must trust a client's certificate, or its issuer, before the token
+// endpoint sees it, and only the fixture's client CA is trusted. The token
 // endpoint takes the tenant from the certificate, so the client belongs to the
 // system tenant.
 func TestCLIOAuth2ClientCertificateToken(t *testing.T) {

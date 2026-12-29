@@ -637,7 +637,7 @@ quicbaas oauth2 client register --tenant acme --name "my-app" \
   --response-type code
 ```
 
-Every mTLS connection must present a registered certificate. Access tokens carry its unpadded base64url SHA-256 thumbprint as `cnf.x5t#S256` (RFC 8705 §3.1). The other ways to register certificates are in [`../oauth2-oidc/api.md`](../oauth2-oidc/api.md#client-certificates).
+The listener must trust the certificate, or its issuer, as a client CA: the TLS handshake refuses any other before the token endpoint sees it. Such a client gets no client secret. Every mTLS connection must present a registered certificate. Access tokens carry its unpadded base64url SHA-256 thumbprint as `cnf.x5t#S256` (RFC 8705 §3.1). The other ways to register certificates are in [`../oauth2-oidc/api.md`](../oauth2-oidc/api.md#client-certificates).
 
 #### Known limits
 
