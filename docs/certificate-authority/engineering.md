@@ -162,6 +162,31 @@ activation, so a client the handshake accepts is one they accept too.
   (`<data_dir>/certs/ca-chain.crt`). It never overwrites an operator
   `tls_ca_file`.
 
+### The qrdb Node's Cluster CA
+
+The embedded qrdb node accepts a client certificate only when its direct
+issuer is the node's cluster CA or the claimed tenant's registered CA. The
+cluster CA is this server's own xkms CA, and it is the only CA accepted for
+any tenant. Nothing is added to the listeners' `ClientCAs` for it, and
+`tls_ca_file` plays no part in it (`pkg/server/qrdb_cluster_ca.go`).
+
+- Every node is built with one cluster CA provider
+  (`WithClusterCAKeyProvider`). It holds no CA until `adoptCA` binds the
+  adopted xkms CA to it; until then it answers that the CA key is not
+  initialized.
+- On a boot with sealing on, go-qrdb wires that provider into the node's
+  client trust itself (`ClusterCAProv` is set). The server then sets nothing.
+- On every other boot go-qrdb leaves the node's client trust without a
+  cluster CA. The server sets the bound provider as the cluster CA of the
+  node's client trust pool (`SetClusterCA` on the node's `IssuerVerifier`).
+  It does so when the node is built, if a CA is already bound, and every time
+  `adoptCA` binds a CA. Nothing is set while no CA is bound.
+- A rotated CA goes through `adoptCA` again. The provider swaps to the new CA
+  atomically. On a boot without
+  sealing the server sets the cluster CA again, so the pool drops its trust
+  snapshot and rebuilds it. On a sealed boot go-qrdb reads the provider on
+  each use, and the pool's snapshot takes the new CA at its next rebuild.
+
 ### Raft Inter-Node mTLS
 
 Secure cluster communication with mutual TLS:
