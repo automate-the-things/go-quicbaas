@@ -44,9 +44,12 @@ is not a second implementation: go-qrdb serves the calls and holds the index.
 | Embedded | `Server.QRDBVectorServicer()`, which resolves the node's scoped registry on each call from the caller's tenant and refuses every call while the server is sealed |
 
 On the embedded transport the SDK binds the tenant before the call reaches the
-servicer: the tenant the call's context names, else the client's `WithTenant`
-tenant. Conflicting bindings and a tenantless identity are refused as
-forbidden, and a call with no tenant as invalid input. A transport installed
+servicer: the tenant the call's context carries (its go-qrdb or SDK binding,
+its go-qrdb identity or its authenticated QuicBaaS subject), else the client's
+`WithTenant` tenant. Conflicting carriers, a tenantless identity, and an
+authenticated subject without a tenant on a call that binds none are refused
+as forbidden, and a call with no tenant as invalid input. A handle used after
+`Close()` returns `*transport.ClosedError` before any tenant is read. A transport installed
 by `NewClientWithTransport` without a vector adapter is refused before any
 go-qrdb client is built. The MCP adapter clears the vector and the metadata of
 a `GetVector` answer unless the request asks for them.

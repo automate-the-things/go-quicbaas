@@ -81,12 +81,16 @@ MCP return an invalid-input or unavailable error, never an unauthenticated
 client.
 
 The embedded client calls the node in the same process. A call acts for the
-tenant its context names (`transport.ContextWithTenant`, go-qrdb's own tenant
-binding or the authenticated identity's tenant), else for the client's
-`WithTenant` tenant. A context whose bindings name different tenants, or whose
-identity carries no tenant, is refused as forbidden; a call that names no
-tenant and has no `WithTenant` is refused as invalid input. Neither reaches the
-node. While the server is sealed every call, including one on a handle taken
+tenant its context carries (`transport.ContextWithTenant`, go-qrdb's own tenant
+binding, the go-qrdb identity's tenant or the authenticated QuicBaaS subject's
+tenant), else for the client's `WithTenant` tenant. A context whose carriers
+name different tenants, or whose go-qrdb identity carries no tenant, is refused
+as forbidden. An authenticated subject without a tenant is refused as forbidden
+too unless the call binds its tenant itself: the `WithTenant` tenant never
+stands in for it. A call that names no tenant and has no `WithTenant` is
+refused as invalid input. None of them reaches the node. A handle used after
+`Close()` returns `*transport.ClosedError` on every call, whatever its context
+carries. While the server is sealed every call, including one on a handle taken
 before the seal, is refused; after unseal the same handle works
 again.
 
