@@ -107,8 +107,29 @@ func (p *tenantProvisioner) Provision(ctx context.Context, req *service.IAMProvi
 	if err != nil {
 		return nil, err
 	}
-	// The seams are checked first, so the ownership lookup below has both
-	// stores; it runs before the bootstrap reads or writes the tenant.
+	// The seams are checked first, so the claim and the ownership lookup
+	// below have both stores; they run before the bootstrap reads or writes
+	// the tenant. The tenant's first-owner claim is taken before ownership is
+	// checked, so no other provisioning, first-owner invite or administrator
+	// activation of the tenant runs meanwhile on any node: of two concurrent
+	// provisionings one is refused here, and the other's administrator is
+	// the only one that can become the owner. Every end of the call but an
+	// invite handed to its admin gives the claim back, so a failed or rolled
+	// back provisioning never leaves the tenant without a way to get an owner.
+	holder, err := iam.NewTenantOwnerHolder("provision")
+	if err != nil {
+		return nil, err
+	}
+	claim, err := p.identity.ClaimTenantOwner(ctx, req.TenantID, holder, iam.TenantOwnerTransitionTTL)
+	if err != nil {
+		return nil, err
+	}
+	handedOver := false
+	defer func() {
+		if !handedOver {
+			iam.EndTenantOwnerClaim(ctx, claim, false)
+		}
+	}()
 	if err := p.refuseOwnedTenant(ctx, req.TenantID); err != nil {
 		return nil, err
 	}
@@ -178,6 +199,17 @@ func (p *tenantProvisioner) Provision(ctx context.Context, req *service.IAMProvi
 	if err := p.refuseIfOwnerActivated(ctx, res.TenantID, token); err != nil {
 		return nil, err
 	}
+	// The claim passes to the pending admin until its invite expires, so its
+	// activation is the tenant's one first-owner transition meanwhile.
+	if err := claim.HandOver(ctx, iam.TenantOwnerInviteHolder(resp.AdminUserID), record.ExpiresAt); err != nil {
+		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), provisionRollbackTimeout)
+		defer cancel()
+		if _, redeemErr := p.invites.Redeem(cleanupCtx, res.TenantID, token); redeemErr != nil {
+			return nil, errors.Join(err, redeemErr)
+		}
+		return nil, err
+	}
+	handedOver = true
 	resp.InviteToken = token
 	expiresAt := record.ExpiresAt
 	resp.InviteExpiresAt = &expiresAt

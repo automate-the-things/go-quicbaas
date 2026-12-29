@@ -231,6 +231,16 @@ func (s *inviteActivationService) ActivateFIDO2Finish(ctx context.Context, tenan
 		return nil, err
 	}
 
+	// An administrator's activation can make the tenant's first owner, so it
+	// runs under the tenant's first-owner claim, the one PIV activation,
+	// first-owner invites and provisioning take too.
+	claim, err := s.holdOwnerActivation(ctx, record)
+	if err != nil {
+		return nil, err
+	}
+	activated := false
+	defer func() { iam.EndTenantOwnerClaim(ctx, claim, activated) }()
+
 	// Invite activation does not mint a session: it transitions the account
 	// to active and the user logs in afterwards. The gate has already refused
 	// the ceremony if this account's policy required hardware.
@@ -269,6 +279,7 @@ func (s *inviteActivationService) ActivateFIDO2Finish(ctx context.Context, tenan
 		}
 		activation.Warning = InviteActivationWarningReconciled
 	}
+	activated = true
 
 	// A one-time token that cannot be recorded as spent stays redeemable, so
 	// a failed redeem is reported rather than treated as success.
@@ -306,6 +317,20 @@ type pivInviteActivator interface {
 // activatePIV runs a PIV activation through activator and reports the
 // activated user's id.
 func (s *inviteActivationService) activatePIV(ctx context.Context, activator pivInviteActivator, tenantID, token string, certPEM []byte) (*InviteActivation, error) {
+	// The invite is resolved first only to learn whose activation this is:
+	// an administrator's runs under the tenant's first-owner claim, the one
+	// WebAuthn activation, first-owner invites and provisioning take too.
+	_, record, err := s.usableInvite(ctx, tenantID, token)
+	if err != nil {
+		return nil, err
+	}
+	claim, err := s.holdOwnerActivation(ctx, record)
+	if err != nil {
+		return nil, err
+	}
+	activated := false
+	defer func() { iam.EndTenantOwnerClaim(ctx, claim, activated) }()
+
 	// PIVActivator resolves the invite before it parses the certificate and
 	// consumes it last, so the lookup, validation and redeem are its own. The
 	// user ID comes from the invite it resolved before consuming it: a
@@ -314,7 +339,19 @@ func (s *inviteActivationService) activatePIV(ctx context.Context, activator piv
 	if err != nil {
 		return nil, err
 	}
+	activated = true
 	return &InviteActivation{UserID: userID}, nil
+}
+
+// holdOwnerActivation takes the tenant's first-owner claim for the activation
+// of the invite's user when that user is one of the tenant's administrators,
+// and returns nil when it is not.
+func (s *inviteActivationService) holdOwnerActivation(ctx context.Context, record *iam.InviteRecord) (*iam.TenantOwnerClaim, error) {
+	store, err := s.identityStore(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return store.HoldOwnerActivation(ctx, record.TenantID, record.UserID)
 }
 
 // usableInvite validates the scope and resolves the token to an invite that
