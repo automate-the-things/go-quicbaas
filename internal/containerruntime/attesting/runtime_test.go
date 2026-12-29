@@ -1,5 +1,5 @@
-// Copyright (c) 2025 Jeremy Hahn
-// Copyright (c) 2025 Automate The Things, LLC
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
 // This file is part of go-quicbaas.
 //
@@ -634,6 +634,70 @@ func TestAttest_LaunchBindingIsAttestedOnlyToItsLaunchingTenant(t *testing.T) {
 	}
 	if _, err := rt.Attest(ctxA, spec, "container-a"); err != nil {
 		t.Fatalf("tenant A attesting its own container: %v", err)
+	}
+}
+
+// TestAttest_RoutingTenantLaunchIsAttestedOnlyToItsLaunchingTenant checks the
+// launch binding when the caller carries only a routing tenant (the agent
+// base binds its tenant that way): the binding records the routing tenant, a
+// caller routed to another tenant is refused, and the launching tenant is
+// attested.
+func TestAttest_RoutingTenantLaunchIsAttestedOnlyToItsLaunchingTenant(t *testing.T) {
+	spec := measuredTestSpec("legacy")
+	signed, err := container.LaunchMeasurement(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	zero := make([]byte, sha256.Size)
+	pcr := uint32(container.MeasurementPCRDefault)
+	rt, base := newAttestingTestRuntimeDigests(t, newFakeHostTPM(), []attestationtest.PCRDigest{
+		{Index: 7, Hash: crypto.SHA256, Value: zero},
+		{Index: pcr, Hash: crypto.SHA256, Value: expectedExtend(zero, signed)},
+	})
+	ctxA := tenantctx.WithRoutingTenant(t.Context(), "tenant-a")
+	base.nextID = "container-a"
+	if _, err := rt.Run(ctxA, spec); err != nil {
+		t.Fatalf("Run A: %v", err)
+	}
+	rt.launchedMu.Lock()
+	bound := rt.launched["container-a"].Tenant
+	rt.launchedMu.Unlock()
+	if bound != "tenant-a" {
+		t.Fatalf("launch binding tenant = %q, want the routing tenant %q", bound, "tenant-a")
+	}
+
+	_, err = rt.Attest(tenantctx.WithRoutingTenant(t.Context(), "tenant-b"), spec, "container-a")
+	var unavailable *container.AttestationUnavailableError
+	if !errors.As(err, &unavailable) {
+		t.Fatalf("routing tenant B attesting A's container: err = %v, want AttestationUnavailableError", err)
+	}
+	if _, err := rt.Attest(ctxA, spec, "container-a"); err != nil {
+		t.Fatalf("routing tenant A attesting its own container: %v", err)
+	}
+}
+
+// TestLaunchTenant_Precedence checks the tenant a launch or attest acts for:
+// the authenticated tenant first, then the routing tenant, then the system
+// tenant, the same fallback the orchestration storage tenant used.
+func TestLaunchTenant_Precedence(t *testing.T) {
+	routed := tenantctx.WithRoutingTenant(t.Context(), "tenant-r")
+	cases := []struct {
+		name string
+		ctx  context.Context
+		want string
+	}{
+		{"NoTenantIsSystem", t.Context(), tenantctx.SystemTenantID},
+		{"EmptyRoutingTenantIsSystem", tenantctx.WithRoutingTenant(t.Context(), ""), tenantctx.SystemTenantID},
+		{"RoutingTenantOnly", routed, "tenant-r"},
+		{"AuthenticatedTenantOnly", tenantctx.WithTenant(t.Context(), "tenant-a"), "tenant-a"},
+		{"AuthenticatedBeatsRouting", tenantctx.WithTenant(routed, "tenant-a"), "tenant-a"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := launchTenant(tc.ctx); got != tc.want {
+				t.Fatalf("launchTenant = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }
 

@@ -81,7 +81,7 @@ last three are set only when the stored reference values verify.
 Orchestration's Tier 1 (`attested`, see
 [Orchestration — Tier 1](../orchestration/architecture.md#tier-1--the-host-quote))
 is an `AppraiseQuote` consumer. `service.NewHostAppraiser(store)` exposes the
-Verifier over an `AttestationStore` as an `container.HostAppraiser`, which
+Verifier over an `AttestationStore` as a `container.HostAppraiser`, which
 `NewTPMAttestingRuntime` requires. The runtime quotes the registers the named
 reference values cover in the bank its IAK quotes (the IAK's TPM hash
 algorithm, from `IAKAttributes`), binds the PCR read to the signed quote, and

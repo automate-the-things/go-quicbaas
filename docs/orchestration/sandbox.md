@@ -172,7 +172,7 @@ was Docker's whole default capability set and no process bound
 `apk add docker` and start `dockerd` inside itself (go-quicbaas#1040).
 
 Every sandboxed container now runs under one privilege policy,
-`container.SandboxSecurity` (`pkg/orchestration/sandbox_security.go`):
+`container.SandboxSecurity` (`pkg/container/sandbox_security.go`):
 
 ```
 --cap-drop ALL
