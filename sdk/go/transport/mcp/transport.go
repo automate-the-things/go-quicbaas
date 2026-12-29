@@ -1229,7 +1229,7 @@ func (t *Transport) sendRPC(ctx context.Context, method string, params interface
 	ctx, rec := withStatusRecorder(ctx)
 	resp, err := raw.SendRequest(ctx, req)
 	if err != nil {
-		return nil, t.convertCallError(rec, err, "mcp.sendRPC")
+		return nil, t.convertCallError(rec, markMissingSession(raw, err), "mcp.sendRPC")
 	}
 
 	if resp.Error != nil {

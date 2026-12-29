@@ -14,12 +14,10 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/json"
-	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
@@ -256,7 +254,9 @@ Preflight:
   container runtime and docker group, free disk, the worker images and
   their AGENT_UID, and that the node reaches the control plane over TLS
   verified by the deploy's CA. Each failure names its fix. --preflight
-  runs only the checks; --skip-preflight deploys without them.
+  runs only the checks; --skip-preflight deploys without them. A build
+  without the CA's fleet-node profile ends --local --preflight with an
+  error that the node certificate names were not checked.
 
 Local install:
   --local installs on this host with no ssh and no sshd: commands run
@@ -332,8 +332,10 @@ func runFleetDeploy(cmd *cobra.Command, args []string) error {
 	spec.SkipPreflight = deploySkipPreflight
 
 	// A local deploy is checked against the CA's fleet-node profile before
-	// anything is issued or written.
-	if err := checkLocalDeployNames(spec); err != nil {
+	// anything is issued or written. Without a profile the deploy goes on, as
+	// the CA checks the names when it signs; a preflight reports them unchecked.
+	var unchecked *LocalNamesUncheckedError
+	if err := checkLocalDeployNames(spec); err != nil && !errors.As(err, &unchecked) {
 		return formatError(err)
 	}
 
@@ -367,6 +369,9 @@ func runFleetDeploy(cmd *cobra.Command, args []string) error {
 		}
 		if err != nil {
 			return formatError(err)
+		}
+		if unchecked != nil {
+			return formatError(unchecked)
 		}
 		return nil
 	}
@@ -622,35 +627,11 @@ func (e *deployNodeLinkTrustInvalidError) Error() string {
 	return "the control plane's member-CA set is not usable: " + e.Reason
 }
 
-// checkMemberCAs reports whether bundle is a nonempty set of PEM-encoded CA
-// certificates and nothing else: every block a CERTIFICATE that parses and
-// is a CA, no text outside the blocks.
+// checkMemberCAs refuses a bundle that is not a set of CA certificates alone.
+// service.CheckMemberCABundle holds the rule, the one the server applies.
 func checkMemberCAs(bundle []byte) error {
-	rest := bundle
-	n := 0
-	for {
-		block, next := pem.Decode(rest)
-		if block == nil {
-			break
-		}
-		rest = next
-		n++
-		if block.Type != "CERTIFICATE" {
-			return &deployNodeLinkTrustInvalidError{Reason: fmt.Sprintf("block %d is a %s, not a CERTIFICATE", n, block.Type)}
-		}
-		cert, err := x509.ParseCertificate(block.Bytes)
-		if err != nil {
-			return &deployNodeLinkTrustInvalidError{Reason: fmt.Sprintf("certificate %d does not parse: %v", n, err)}
-		}
-		if !cert.BasicConstraintsValid || !cert.IsCA {
-			return &deployNodeLinkTrustInvalidError{Reason: fmt.Sprintf("certificate %d (%s) is not a CA", n, cert.Subject)}
-		}
-	}
-	if len(bytes.TrimSpace(rest)) != 0 {
-		return &deployNodeLinkTrustInvalidError{Reason: "it holds text outside its certificates"}
-	}
-	if n == 0 {
-		return &deployNodeLinkTrustInvalidError{Reason: "it holds no CA certificate"}
+	if err := service.CheckMemberCABundle(bundle); err != nil {
+		return &deployNodeLinkTrustInvalidError{Reason: err.Error()}
 	}
 	return nil
 }
@@ -660,16 +641,30 @@ func checkMemberCAs(bundle []byte) error {
 // before it signs a fleet node certificate, which refuses a wildcard name and
 // a name on the control plane's certificate. The default returns none: the
 // CLI-only build has no in-process CA, and the remote CA runs the check when
-// it signs. The desktop build overrides this seam to read the embedded CA's
+// it signs; --preflight, which signs nothing, then reports the names as
+// unchecked. The desktop build overrides this seam to read the embedded CA's
 // profile registry.
 var resolveDeployFleetNodeProfile = func() (xkmssdk.TemplateValidator, error) { return nil, nil }
+
+// LocalNamesUncheckedError reports that this build has no fleet-node profile
+// to check the names of a local node's certificate against. The CA that signs
+// the certificate runs the check, so a deploy goes on; a preflight signs
+// nothing and cannot report these names as checked.
+type LocalNamesUncheckedError struct{}
+
+// Error implements the error interface.
+func (e *LocalNamesUncheckedError) Error() string {
+	return "the node certificate names were not checked: this build does not hold the CA's fleet-node profile; " +
+		"the CA checks them when it signs the certificate during the deploy, or run the preflight with the desktop build on the control plane"
+}
 
 // checkLocalDeployNames refuses a local deploy whose node certificate would
 // carry a name the CA's fleet-node profile refuses. The template holds the
 // names the deploy requests: the node identity as common name and the DNS
 // names service.FleetNodeDNSNames gives for the target host, the hostname
 // left out where the control plane holds it. It runs before anything is
-// issued or written.
+// issued or written. A build without the profile gets a
+// *LocalNamesUncheckedError: the names were not checked.
 func checkLocalDeployNames(spec *deploy.Spec) error {
 	if spec == nil || !spec.Local {
 		return nil
@@ -679,7 +674,7 @@ func checkLocalDeployNames(spec *deploy.Spec) error {
 		return &OpError{Op: "agent deploy: read the fleet node profile", Cause: err}
 	}
 	if profile == nil {
-		return nil
+		return &LocalNamesUncheckedError{}
 	}
 	hostname := deploy.Hostname(spec.Host)
 	cn := "agent-" + hostname

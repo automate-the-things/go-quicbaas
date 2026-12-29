@@ -15,6 +15,7 @@ package scheduler
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -36,6 +37,13 @@ import (
 // daemon that no longer knows the session — and the scheduler has no such
 // authority. The caller does. So the caller brings the proof, and the engine
 // contributes what only it can: the lock, the guards, and the conclusion.
+//
+// THE ONE EXCEPTION IS A SINGLE-NODE ENGINE. Its store belongs to its process
+// alone, so a run it finds running and did not start itself was left by a
+// process that no longer exists; recoverRunsOfEarlierProcess ends those. A
+// clustered engine has no such sign: neither the job nor the store says which
+// node holds a run or whether that node is alive, so it recovers nothing on
+// its own.
 
 // Error codes for recovery refusals.
 const (
@@ -71,6 +79,12 @@ type AbandonedRunAttestation struct {
 	// different record. A missing timestamp is a formatting gap rather than
 	// missing evidence, so it is filled, not refused.
 	ObservedAt time.Time
+
+	// startedAt, when set, binds the attestation to the run that started
+	// then as well. A job canceled and triggered again can run a second time
+	// under the same firing, and the engine's own recovery must not end that
+	// second run on what it saw of the first.
+	startedAt time.Time
 }
 
 // RecoveryRefusal names why a recovery was declined.
@@ -288,7 +302,8 @@ func (s *SchedulerEngine) RecoverAbandonedRun(
 			Status:  current.Status,
 		}
 	}
-	if !current.NextRun.Equal(att.Firing) {
+	if !current.NextRun.Equal(att.Firing) ||
+		(!att.startedAt.IsZero() && !runStartedAt(current).Equal(att.startedAt)) {
 		return current.Status, RecoveryRefusedError{
 			JobID:    job.ID,
 			Refusal:  RefusedFiringMoved,
@@ -371,6 +386,106 @@ func (s *SchedulerEngine) RecoverAbandonedRun(
 	s.failureCount.Add(1)
 
 	return current.Status, nil
+}
+
+// RunningJobLister is a JobStorage that can name every running job, whichever
+// tenant owns it. ListJobs answers for one namespace at a time, so it cannot.
+type RunningJobLister interface {
+	ListRunningJobs(ctx context.Context) ([]*Job, error)
+}
+
+// recoverRunsOfEarlierProcess ends every run an earlier process of this
+// single-node scheduler left running, so its job is retried or moves on.
+//
+// The run loop calls it when it starts and on each tick. The process that held
+// such a run is gone by construction: the store is open in one process at a
+// time, and this engine knows the runs it started itself (noteOwnRun), however
+// slow they are. No clock and no deadline takes part in the decision.
+//
+// Once a pass has settled every run it found, no later pass can find another,
+// so the rest return at once. A pass that failed is repeated on the next tick.
+func (s *SchedulerEngine) recoverRunsOfEarlierProcess(ctx context.Context) {
+	if s.claims != nil || s.earlierRunsSettled.Load() {
+		return
+	}
+	lister, ok := s.storage.(RunningJobLister)
+	if !ok {
+		s.logWarn("runs left by an earlier process are not recovered: %T cannot list running jobs", s.storage)
+		s.settleEarlierRuns()
+		return
+	}
+
+	storageCtx, cancel := context.WithTimeout(ctx, s.config.DefaultTimeout)
+	defer cancel()
+	jobs, err := lister.ListRunningJobs(storageCtx)
+	if err != nil {
+		s.storageErrors.Add(1)
+		s.logWarn("runs left by an earlier process not listed, retrying next tick: %v", err)
+		return
+	}
+
+	settled := true
+	for _, job := range jobs {
+		if s.isOwnRun(job) {
+			continue
+		}
+		status, err := s.RecoverAbandonedRun(ctx, job, AbandonedRunAttestation{
+			Firing:    job.NextRun,
+			Detector:  "scheduler start",
+			Detail:    "the scheduler process that held this run ended without concluding it",
+			startedAt: runStartedAt(job),
+		})
+		var (
+			refused  RecoveryRefusedError
+			notFound JobNotFoundError
+			invalid  InvalidAttestationError
+		)
+		switch {
+		case err == nil:
+			s.logWarn("Job %d (%s): the run an earlier process left running is ended; the job is now %s",
+				job.ID, job.Name, status)
+		case errors.As(err, &refused), errors.As(err, &notFound):
+			// Canceled, or deleted, since the listing: nothing is left running.
+		case errors.As(err, &invalid):
+			// The record itself cannot be recovered; a retry reads the same.
+			s.logError("Job %d (%s): the run an earlier process left running cannot be ended: %v",
+				job.ID, job.Name, err)
+		default:
+			settled = false
+			s.logWarn("Job %d (%s): the run an earlier process left running is not ended, retrying next tick: %v",
+				job.ID, job.Name, err)
+		}
+	}
+	if settled {
+		s.settleEarlierRuns()
+	}
+}
+
+// settleEarlierRuns ends the search for runs of an earlier process, and with it
+// the need to remember which runs are this engine's own.
+func (s *SchedulerEngine) settleEarlierRuns() {
+	s.earlierRunsSettled.Store(true)
+	s.ownRuns.Clear()
+}
+
+// noteOwnRun remembers that this engine starts the run job records. It is
+// called before the running record is written, so a run listed as running is
+// already known.
+func (s *SchedulerEngine) noteOwnRun(job *Job) {
+	if s.claims != nil || s.earlierRunsSettled.Load() {
+		return
+	}
+	s.ownRuns.Store(runKeyOf(job), runStartedAt(job))
+}
+
+// isOwnRun reports whether this engine started the run job records.
+func (s *SchedulerEngine) isOwnRun(job *Job) bool {
+	v, ok := s.ownRuns.Load(runKeyOf(job))
+	if !ok {
+		return false
+	}
+	startedAt, ok := v.(time.Time)
+	return ok && startedAt.Equal(runStartedAt(job))
 }
 
 // recoverThroughGuard concludes an abandoned run on a clustered engine.
