@@ -196,13 +196,21 @@ func (s *agentServiceImpl) launchJob(ctx context.Context, config *JobConfig, job
 	// cancellation that arrives immediately finds the job rather than a gap.
 	// The run rewrites this snapshot as it enters the state for real.
 	run.snapshot(run.StartState)
-	s.jobs.Store(tenantID+"/"+jobID, &runningJob{run: run, cancel: cancel})
+	job := &runningJob{run: run, cancel: cancel}
+	s.jobs.Store(tenantID+"/"+jobID, job)
 
-	// The goroutine is counted BEFORE it is started, so a drain that begins
-	// between these two statements still waits for it.
+	// The goroutine is named and counted BEFORE it is started, so a drain that
+	// begins between these statements still waits for it and can name it.
+	s.jobGoroutines.Store(job, tenantID+"/"+jobID)
 	s.jobsInFlight.Add(1)
 	go func() {
 		defer s.jobsInFlight.Done()
+		// The entry goes first and the subscribers second: a subscriber that
+		// saw the entry is ended by the cleanup that follows the delete.
+		defer func() {
+			s.jobGoroutines.Delete(job)
+			s.cleanupJobSubscribers(tenantID, jobID)
+		}()
 		runErr := run.execute(jobCtx, runner)
 		if runErr != nil {
 			s.logger.Warnf("orchestration: job %s completed with error: %s", jobID, runErr.Error())
