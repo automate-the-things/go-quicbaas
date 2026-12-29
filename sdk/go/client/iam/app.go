@@ -339,10 +339,13 @@ type RegisterAppRequest struct {
 	// TOSURI is the URL to the application terms of service.
 	TOSURI string `json:"tos_uri,omitempty"`
 
-	// JWKSURI is the URL to the application's JWKS.
+	// JWKSURI is the https address at which a self_signed_tls_client_auth
+	// client publishes the JWK Set of its certificates (RFC 7591 §2). Never
+	// sent together with JWKS.
 	JWKSURI string `json:"jwks_uri,omitempty"`
 
-	// JWKS is the inline JWKS for the application.
+	// JWKS is the JWK Set itself, as JSON; each key carries its certificate
+	// in x5c.
 	JWKS string `json:"jwks,omitempty"`
 
 	// AccessTokenTTL is the access token lifetime.
@@ -416,10 +419,11 @@ type UpdateAppRequest struct {
 	// TOSURI is the new terms of service URL.
 	TOSURI string `json:"tos_uri,omitempty"`
 
-	// JWKSURI is the new JWKS URL.
+	// JWKSURI replaces the registered client certificates with the JWK Set
+	// at this https address.
 	JWKSURI string `json:"jwks_uri,omitempty"`
 
-	// JWKS is the new inline JWKS.
+	// JWKS replaces the registered client certificates with this JWK Set.
 	JWKS string `json:"jwks,omitempty"`
 
 	// AccessTokenTTL is the new access token lifetime.
@@ -502,8 +506,11 @@ type Application struct {
 	// TOSURI is the terms of service URL.
 	TOSURI string `json:"tos_uri,omitempty"`
 
-	// JWKSURI is the JWKS URL.
+	// JWKSURI is the registered address of the client's JWK Set.
 	JWKSURI string `json:"jwks_uri,omitempty"`
+
+	// JWKS is the registered JWK Set, as JSON.
+	JWKS string `json:"jwks,omitempty"`
 
 	// AccessTokenTTL is the access token lifetime.
 	AccessTokenTTL time.Duration `json:"access_token_ttl,omitempty"`

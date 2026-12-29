@@ -115,6 +115,14 @@ type DynamicClientRequest struct {
 	SoftwareStatement string `json:"software_statement,omitempty"`
 }
 
+// keySet returns the client's JWK Set, "" when the request has none.
+func (r *DynamicClientRequest) keySet() string {
+	if string(r.JWKS) == "null" {
+		return ""
+	}
+	return string(r.JWKS)
+}
+
 // DynamicClientResponse represents an RFC 7591 Dynamic Client Registration response.
 type DynamicClientResponse struct {
 	// ClientID is the unique client identifier issued by the server
@@ -152,6 +160,9 @@ type DynamicClientResponse struct {
 	JWKSURI                 string   `json:"jwks_uri,omitempty"`
 	SoftwareID              string   `json:"software_id,omitempty"`
 	SoftwareVersion         string   `json:"software_version,omitempty"`
+
+	// JWKS is the registered JWK Set with the client's certificates.
+	JWKS json.RawMessage `json:"jwks,omitempty"`
 }
 
 // DCRError represents an RFC 7591 Dynamic Client Registration error.
@@ -224,6 +235,8 @@ func (h *IAMHandler) RegisterDynamicClient(w http.ResponseWriter, r *http.Reques
 
 		// Register validates the method and defaults it to client_secret_basic.
 		TokenEndpointAuthMethod: req.TokenEndpointAuthMethod,
+		JWKSURI:                 req.JWKSURI,
+		JWKS:                    req.keySet(),
 	}
 
 	// Set defaults
@@ -262,7 +275,8 @@ func (h *IAMHandler) RegisterDynamicClient(w http.ResponseWriter, r *http.Reques
 		Contacts:                req.Contacts,
 		TOSURI:                  req.TOSURI,
 		PolicyURI:               req.PolicyURI,
-		JWKSURI:                 req.JWKSURI,
+		JWKSURI:                 app.JWKSURI,
+		JWKS:                    json.RawMessage(app.JWKS),
 		SoftwareID:              req.SoftwareID,
 		SoftwareVersion:         req.SoftwareVersion,
 	}
@@ -608,6 +622,8 @@ func (h *IAMHandler) GetDynamicClient(w http.ResponseWriter, r *http.Request) {
 		GrantTypes:              app.GrantTypes,
 		ResponseTypes:           app.ResponseTypes,
 		ClientName:              app.Name,
+		JWKSURI:                 app.JWKSURI,
+		JWKS:                    json.RawMessage(app.JWKS),
 	}
 
 	w.Header().Set("Content-Type", "application/json")
@@ -665,6 +681,12 @@ func (h *IAMHandler) UpdateDynamicClient(w http.ResponseWriter, r *http.Request)
 	if req.TokenEndpointAuthMethod != "" {
 		opts.TokenEndpointAuthMethod = &req.TokenEndpointAuthMethod
 	}
+	if req.JWKSURI != "" {
+		opts.JWKSURI = &req.JWKSURI
+	}
+	if jwks := req.keySet(); jwks != "" {
+		opts.JWKS = &jwks
+	}
 
 	// Update the application, scoped to the tenant that owns it.
 	app, err := appManager.UpdateAppInTenant(ctx, current.TenantID, clientID, opts)
@@ -698,7 +720,8 @@ func (h *IAMHandler) UpdateDynamicClient(w http.ResponseWriter, r *http.Request)
 		Contacts:                req.Contacts,
 		TOSURI:                  req.TOSURI,
 		PolicyURI:               req.PolicyURI,
-		JWKSURI:                 req.JWKSURI,
+		JWKSURI:                 app.JWKSURI,
+		JWKS:                    json.RawMessage(app.JWKS),
 		SoftwareID:              req.SoftwareID,
 		SoftwareVersion:         req.SoftwareVersion,
 	}

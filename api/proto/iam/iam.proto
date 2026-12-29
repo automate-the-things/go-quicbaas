@@ -431,6 +431,10 @@ message Application {
   google.protobuf.Timestamp updated_at = 10;
   // token_endpoint_auth_method is the RFC 7591 §2 client authentication method.
   string token_endpoint_auth_method = 11;
+  // The registered certificates of a self_signed_tls_client_auth client: the
+  // address of its JWK Set, or the set itself as JSON.
+  string jwks_uri = 12;
+  string jwks = 13;
 }
 
 message Policy {
@@ -920,6 +924,11 @@ message RegisterAppRequest {
   // token_endpoint_auth_method is the RFC 7591 §2 client authentication
   // method; empty registers the default, client_secret_basic.
   string token_endpoint_auth_method = 7;
+  // jwks_uri is the https address of the JWK Set with the certificates of a
+  // self_signed_tls_client_auth client; jwks is the set itself, as JSON.
+  // Never both (RFC 7591 §2).
+  string jwks_uri = 8;
+  string jwks = 9;
 }
 
 message GetAppRequest {
