@@ -397,6 +397,10 @@ type Server struct {
 	// at startService() time. Keeping a reference allows UpdateCA() to swap
 	// the backing CA post-start without rebuilding the service.
 	caAdapter *caServiceAdapter
+	// caPublishMu serialises handing the current CA to caAdapter and to the
+	// XKMS service. Each publisher reads the CA under it, so of two rotations
+	// at once the last one to publish hands on the CA current by then.
+	caPublishMu sync.Mutex
 	// serviceGrantIssuers keeps, by issuer ID, every CA the service plane's
 	// grants signed with, so a revoke after UpdateCA reaches the issuer.
 	serviceGrantIssuers     *serviceGrantIssuers
