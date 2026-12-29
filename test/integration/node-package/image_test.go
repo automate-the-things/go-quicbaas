@@ -128,8 +128,30 @@ func copyBinary(t *testing.T, from, to string) {
 // runs, no TPM and no seal credential reach the container.
 func startImageNode(t *testing.T) *node {
 	t.Helper()
-	image := buildReleasedImage(t)
-	n := &node{
+	return startNodeOfImage(t, buildReleasedImage(t))
+}
+
+// startNodeOfImage is startImageNode for an image that is already built.
+func startNodeOfImage(t *testing.T, image string) *node {
+	t.Helper()
+	n := newContainerNode(image)
+	docker(t, dockerTimeout, "create", "--name", n.container, image)
+	t.Cleanup(func() {
+		n.dumpContainerLog(t)
+		// --volumes removes the anonymous data volume with the container.
+		if out, err := tryDocker(dockerTimeout, "rm", "--force", "--volumes", n.container); err != nil {
+			t.Logf("remove container %s: %v: %s", n.container, err, out)
+		}
+	})
+	n.copyIn(t, imageConfig, imageConfigPath)
+	n.startContainer(t)
+	return n
+}
+
+// newContainerNode describes a node of image, the released image: a container
+// name of its own, and the paths and ports the image serves on.
+func newContainerNode(image string) *node {
+	return &node{
 		container: "quicbaas-node-package-" + strconv.FormatInt(time.Now().UnixNano(), 36),
 		image:     image,
 		dir:       "/home/quicbaas",
@@ -139,20 +161,16 @@ func startImageNode(t *testing.T) *node {
 		mcp:       8888,
 		socket:    "/var/run/quicbaas/quicbaas.sock",
 	}
-	docker(t, dockerTimeout, "create", "--name", n.container, image)
-	t.Cleanup(func() {
-		if t.Failed() {
-			out, err := tryDocker(dockerTimeout, "logs", "--tail", "80", n.container)
-			t.Logf("node log tail (err=%v):\n%s", err, out)
-		}
-		// --volumes removes the anonymous data volume with the container.
-		if out, err := tryDocker(dockerTimeout, "rm", "--force", "--volumes", n.container); err != nil {
-			t.Logf("remove container %s: %v: %s", n.container, err, out)
-		}
-	})
-	n.copyIn(t, imageConfig, imageConfigPath)
-	n.startContainer(t)
-	return n
+}
+
+// dumpContainerLog logs the tail of the node's log when the test failed.
+func (n *node) dumpContainerLog(t *testing.T) {
+	t.Helper()
+	if !t.Failed() {
+		return
+	}
+	out, err := tryDocker(dockerTimeout, "logs", "--tail", "80", n.container)
+	t.Logf("node log tail (err=%v):\n%s", err, out)
 }
 
 // copyIn writes content to path in the container, readable by the node's user.
@@ -165,11 +183,16 @@ func (n *node) copyIn(t *testing.T, content, path string) {
 	docker(t, dockerTimeout, "cp", file, n.container+":"+path)
 }
 
-// startContainer starts the node's container and watches for its exit, which
-// closes n.done as the exit of a process does.
+// startContainer starts the node's container and watches for its exit.
 func (n *node) startContainer(t *testing.T) {
 	t.Helper()
 	docker(t, dockerTimeout, "start", n.container)
+	n.watchContainer()
+}
+
+// watchContainer closes n.done when the node's container stops, as the exit of
+// a process does.
+func (n *node) watchContainer() {
 	done := make(chan struct{})
 	n.done = done
 	n.waitErr = nil
@@ -195,7 +218,7 @@ func (n *node) restartContainer(t *testing.T) {
 }
 
 // imageInit runs the image's `quicbaasd init` once, on the data volume of the
-// stopped node and with the node's configuration file.
+// stopped node and with a copy of the node's own configuration file.
 func (n *node) imageInit(t *testing.T) {
 	t.Helper()
 	once := &node{container: n.container + "-init"}
@@ -206,7 +229,9 @@ func (n *node) imageInit(t *testing.T) {
 	docker(t, dockerTimeout, append(append(args, n.image), initArgs(imageConfigPath)...)...)
 	// Not --volumes: the data volume belongs to the node.
 	defer func() { _, _ = tryDocker(dockerTimeout, "rm", "--force", once.container) }()
-	once.copyIn(t, imageConfig, imageConfigPath)
+	config := filepath.Join(t.TempDir(), "config.yaml")
+	docker(t, dockerTimeout, "cp", n.container+":"+imageConfigPath, config)
+	docker(t, dockerTimeout, "cp", config, once.container+":"+imageConfigPath)
 	docker(t, firstStartTimeout, "start", "--attach", once.container)
 }
 
