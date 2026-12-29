@@ -207,20 +207,6 @@ func (e *errorStateStorage) SaveState(ctx context.Context, state *LoginState) er
 	return e.saveErr
 }
 
-func (e *errorStateStorage) GetState(ctx context.Context, token string) (*LoginState, error) {
-	if e.getErr != nil {
-		return nil, e.getErr
-	}
-	if e.state != nil {
-		return e.state, nil
-	}
-	return nil, ErrStateNotFound
-}
-
-func (e *errorStateStorage) DeleteState(ctx context.Context, token string) error {
-	return e.deleteErr
-}
-
 func (e *errorStateStorage) TakeState(ctx context.Context, token string) (*LoginState, error) {
 	if e.getErr != nil {
 		return nil, e.getErr
@@ -3449,7 +3435,7 @@ func TestHandleCallback_RefusesReplacedProviderBeforeExchange(t *testing.T) {
 		require.NoError(t, err)
 		stored, err := ps.GetProvider(ctx, "tenant1", provider.ID)
 		require.NoError(t, err)
-		state, err := ss.GetState(ctx, redirect.State)
+		state, err := ss.TakeState(ctx, redirect.State)
 		require.NoError(t, err)
 		require.False(t, state.ProviderCreated.IsZero())
 		assert.True(t, state.ProviderCreated.Equal(stored.Created),
