@@ -489,6 +489,41 @@ func TestServicePlaneRecovery_ProbesTheNodesInstances(t *testing.T) {
 	}
 }
 
+// TestServiceHealth_ResumeProbesAFilledSlot: a resume probes the instance of
+// a filled slot the service does not run yet, and reports it for that slot,
+// which a switch waits for; one whose slot was drained meanwhile is not.
+func TestServiceHealth_ResumeProbesAFilledSlot(t *testing.T) {
+	svc := probedUnit()
+	svc.Slot = "b"
+	engine := newProbedEngine(svc)
+	plane := &healthPlane{}
+	l := probingLauncher(t, engine, plane)
+	svc.State, svc.Node = serviceplane.StateRunning, l.node
+	stored := *svc
+	stored.Slot, stored.Slots = "", map[string]serviceplane.Release{"b": {Manifest: svc.Manifest}}
+	plane.running, plane.stored = []*serviceplane.Service{svc}, &stored
+	if err := l.health.resume(context.Background(), l); err != nil {
+		t.Fatal(err)
+	}
+	if monitorOf(l.health, svc) == nil {
+		t.Fatal("the filled slot's instance is not probed")
+	}
+	eventually(t, "a report", func() bool { return len(plane.taken()) > 0 })
+	if r := plane.taken()[0]; r.slot != "b" {
+		t.Fatalf("report %+v, want one for slot b", r)
+	}
+	l.health.stopAll()
+	drained := stored
+	drained.Slots = nil
+	plane.stored = &drained
+	if err := l.health.resume(context.Background(), l); err != nil {
+		t.Fatal(err)
+	}
+	if monitorOf(l.health, svc) != nil {
+		t.Fatal("a drained slot's instance is probed")
+	}
+}
+
 // execHost is a host runtime that runs commands in its containers.
 type execHost struct {
 	hostRuntime
