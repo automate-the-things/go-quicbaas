@@ -25,8 +25,9 @@ import (
 	"time"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
-	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"golang.org/x/oauth2"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 )
 
 // mintNameOnlyLeaf mints a node certificate that names cn as its subject and

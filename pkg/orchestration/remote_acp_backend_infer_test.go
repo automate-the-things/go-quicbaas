@@ -11,10 +11,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 
 	proto "github.com/jeremyhahn/go-quicbaas/api/proto"
 )

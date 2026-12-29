@@ -30,11 +30,12 @@ import (
 	"time"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
-	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"golang.org/x/oauth2"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/metadata"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 
 	proto "github.com/jeremyhahn/go-quicbaas/api/proto"
 )

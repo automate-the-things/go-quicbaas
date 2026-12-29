@@ -1,10 +1,11 @@
 package orchestration
 
 import (
-	"github.com/jeremyhahn/go-quicbaas/pkg/testutil/recordlog"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/testutil/recordlog"
 )
 
 func TestScanTimerReportsSlowScan(t *testing.T) {
