@@ -69,14 +69,13 @@ func TestNodeModuleRendersAcceptedConfig(t *testing.T) {
 }
 
 // TestOpenTofuPinsAgree: the toolchain image and the integration image install
-// the same OpenTofu release with the same checksums.
+// the same OpenTofu release; the toolchain image builds it from source, so only
+// the integration image pins the release's checksums.
 func TestOpenTofuPinsAgree(t *testing.T) {
 	mk := readFile(t, filepath.Join(repoRoot, "pkg", "version", "toolchain.mk"))
 	image := readFile(t, filepath.Join(repoRoot, "test", "integration", "Dockerfile"))
 	for _, pin := range []struct{ mk, arg string }{
 		{`OPENTOFU_VERSION := v`, `ARG TOFU_VERSION=`},
-		{`OPENTOFU_SHA256_X86_64 := `, `ARG TOFU_SHA256_amd64=`},
-		{`OPENTOFU_SHA256_AARCH64 := `, `ARG TOFU_SHA256_arm64=`},
 	} {
 		value := func(body, prefix string) string {
 			m := regexp.MustCompile(`(?m)^` + regexp.QuoteMeta(prefix) + `(\S+)$`).FindStringSubmatch(body)
