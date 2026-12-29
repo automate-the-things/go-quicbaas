@@ -247,6 +247,18 @@ written twice are refused.
 | `attestation` | `required` or `optional` | none stated |
 | `launchSet` | Plugin IDs | none stated |
 
+A document raises an isolation floor and never lowers one:
+
+- `container` is the lowest class for every publisher, ours included.
+- A plugin of scope `system` from any other publisher, verified or not, needs
+  `confidential-vm` on shared nodes, whatever the document says. Nodes count
+  as shared unless they are stated to be dedicated.
+- The class a package states must be the one its units run in. A unit of class
+  `process` is refused, and so is a package that states no unit. `container`
+  is a container unit of isolation class `node` or stronger. A unit template
+  names no plain VM, so `vm` and `confidential-vm` both need units of
+  isolation class `confidential-vm`.
+
 The evaluator (`pkg/policy/pluginadmission`) decides the first seven rows. The
 others are validated and kept in the signed document; it does not decide them.
 It decides on the facts of a verified package and verifies no signature.

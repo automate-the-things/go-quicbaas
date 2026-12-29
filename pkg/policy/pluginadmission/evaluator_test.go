@@ -29,6 +29,8 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/policy"
+	"github.com/jeremyhahn/go-quicbaas/pkg/processunit"
+	"github.com/jeremyhahn/go-quicbaas/pkg/serviceplane"
 )
 
 // newKey makes a key at run time and returns its DER public key. No key of
@@ -83,6 +85,7 @@ func ourFacts(key []byte) Facts {
 	return Facts{
 		Plugin: "hello", Key: key, LogProof: true, ProvenanceLevel: 1,
 		Isolation: IsolationContainer, Scope: ScopeTenant, Tenancy: TenancyTenant,
+		Units: []Unit{{Class: processunit.ClassContainer, IsolationClass: serviceplane.IsolationNode}},
 	}
 }
 
@@ -391,7 +394,7 @@ func TestEvaluate_EachRequirement(t *testing.T) {
 		{"SBOM missing", `{"sbom":"required"}`, func(*Facts) {}, "SBOM"},
 		{"SBOM there", `{"sbom":"required"}`, func(f *Facts) { f.SBOM = true }, ""},
 		{"floor raised", `{"isolation":{"ours":"vm"}}`, func(*Facts) {}, "isolation"},
-		{"floor reached", `{"isolation":{"ours":"vm"}}`, func(f *Facts) { f.Isolation = IsolationConfidentialVM }, ""},
+		{"floor reached", `{"isolation":{"ours":"vm"}}`, func(f *Facts) { *f = runsAs(*f, IsolationConfidentialVM) }, ""},
 		{"floor of another class", `{"isolation":{"outside":"vm"}}`, func(*Facts) {}, ""},
 		{"scope narrowed", `{"scope":["system"]}`, func(*Facts) {}, "scope"},
 		{"scope kept", `{"scope":["system"]}`, func(f *Facts) { f.Scope = ScopeSystem }, ""},
