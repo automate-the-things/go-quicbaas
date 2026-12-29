@@ -233,7 +233,7 @@ func TestLockWorkDir_EmptyWorkDirIsRefused(t *testing.T) {
 func TestAcquireWorkDirLock_CreatesTheWorkDirThenLocks(t *testing.T) {
 	t.Parallel()
 	dir := filepath.Join(t.TempDir(), "fresh")
-	lock, err := AcquireWorkDirLock(dir, &testLogger{t: t})
+	lock, err := AcquireWorkDirLock(dir, newTestLogger(t))
 	if err != nil {
 		t.Fatalf("AcquireWorkDirLock: %v", err)
 	}
@@ -251,7 +251,7 @@ func TestAcquireWorkDirLock_HeldWorkDirIsRefused(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	mustLockWorkDir(t, dir)
-	if _, err := AcquireWorkDirLock(dir, &testLogger{t: t}); !errors.Is(err, ErrWorkDirLocked) {
+	if _, err := AcquireWorkDirLock(dir, newTestLogger(t)); !errors.Is(err, ErrWorkDirLocked) {
 		t.Fatalf("err = %v; want ErrWorkDirLocked", err)
 	}
 }

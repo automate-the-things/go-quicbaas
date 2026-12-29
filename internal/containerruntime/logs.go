@@ -65,7 +65,7 @@ func (l *containerLogs) close() error {
 // Like openContainerLog it reads only a regular file in the bundle, never
 // through a symbolic link.
 func readContainerLog(path string) ([]byte, error) {
-	file, err := openBundleFile(path, os.O_RDONLY, 0)
+	file, err := openBundleFileForRead(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
 	}

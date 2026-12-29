@@ -348,7 +348,7 @@ func TestE2E_ACandidateThatFailsItsProbesIsNeverPromoted(t *testing.T) {
 	audit := &auditLog{}
 	seen := &outcomes{}
 	refresher, err := workerimage.NewRefresher(workerimage.Config{
-		Repository: repository, SmokeModel: "claude-opus-5-5", SmokeHost: "never-reached", Base: build.Base, Pins: pins, UID: build.UID, GID: build.GID,
+		Repository: repository, SmokeBackend: "claude", SmokeModel: "claude-opus-5-5", SmokeHost: "never-reached", Base: build.Base, Pins: pins, UID: build.UID, GID: build.GID,
 	}, workerimage.Deps{
 		Engine: rt, Versions: versions, Tenants: oneTenant{}, Bindings: bindings, Agents: agents, Smoker: smoker,
 		Auditor: audit, Observer: seen, Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),

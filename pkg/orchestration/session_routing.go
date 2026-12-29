@@ -110,6 +110,66 @@ func remoteSessionPinFrom(ctx context.Context) (remoteSessionPin, bool) {
 	return pin, ok
 }
 
+// placementMaskedContext hides the resolution hints its mask names from the
+// resolver, keeping every other value (tenant, auth, the resolve-error
+// holder) and the parent's deadline and cancellation.
+type placementMaskedContext struct {
+	context.Context
+	masked func(key any) bool
+}
+
+// Value answers nil for a masked key.
+func (c placementMaskedContext) Value(key any) any {
+	if c.masked(key) {
+		return nil
+	}
+	return c.Context.Value(key)
+}
+
+// isSpawnAdmissionKey names the hints that make a resolution a new
+// placement: admission, its reservation, and the slots a job already holds.
+func isSpawnAdmissionKey(key any) bool {
+	switch key.(type) {
+	case spawnPlacementKey, jobSlotHostsKey:
+		return true
+	default:
+		return false
+	}
+}
+
+// isPlacementKey names every hint that selects where a new session may go:
+// admission, and the requirements (image, GPU, signing socket, host, a
+// workspace's pin) a node must meet to take one.
+func isPlacementKey(key any) bool {
+	if isSpawnAdmissionKey(key) {
+		return true
+	}
+	switch key.(type) {
+	case containerImageKey, gpuRequiredKey, signingAgentRequiredKey,
+		hostAffinityKey, hostAffinityStrictKey, localBackendPinKey, remoteSessionPinKey:
+		return true
+	default:
+		return false
+	}
+}
+
+// withoutSpawnAdmission returns ctx with the new-placement hints hidden: a
+// lookup that rebinds a spawn already placed (and reserved) is neither
+// admitted nor recorded again, while the node must still meet the spawn's
+// requirements.
+func withoutSpawnAdmission(ctx context.Context) context.Context {
+	return placementMaskedContext{Context: ctx, masked: isSpawnAdmissionKey}
+}
+
+// sessionCleanupContext routes an operation that tears down sessionID on
+// host, the node already running it: by tenant, node and host only. What
+// selected the node for the spawn (its image inventory, GPU, signing trait,
+// admission) does not decide whether its running session can be closed.
+func sessionCleanupContext(ctx context.Context, sessionID, host string) context.Context {
+	bare := placementMaskedContext{Context: ctx, masked: isPlacementKey}
+	return withRemoteSessionPin(WithHostAffinityStrict(WithHostAffinity(bare, host)), sessionID, host)
+}
+
 // ErrSessionHostUnavailable is the sentinel for an operation on a remote
 // session whose host cannot be reached.
 var ErrSessionHostUnavailable = errors.New("orchestration: the session's host is unavailable")

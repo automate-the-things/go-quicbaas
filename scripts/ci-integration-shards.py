@@ -35,7 +35,9 @@ The rule, in order, for each changed file:
   - A file under test/integration/<dir>/ selects the shard that runs its
     package (`shard_packages.sh --select`). A test file of
     test/integration/cli selects the one cli shard whose cli_files lists it
-    when no other file of the package names what it declares (#3499); every
+    when no other file of the package names what it declares, at head or in
+    the base revision $SHARD_SELECT_BASE names (#3499; with no readable
+    base, every cli shard); every
     other file of test/integration/cli selects every cli shard, which share
     one package, its TestMain and its helpers.
   - A file of a package cmd/quicbaasd or test/integration/certfixture/cmd

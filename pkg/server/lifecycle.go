@@ -883,10 +883,11 @@ func (s *Server) adoptCA(ca xkmssdk.TrustedCA) {
 // whichever comes last. The CA is wrapped so a CSR signed or a certificate
 // issued with no tenant is recorded for the authenticated caller's tenant.
 func (s *Server) bindCAToXKMSService() {
-	if s.xkmsCA == nil {
+	ca := s.clientCASnapshot().ca
+	if ca == nil {
 		return
 	}
-	pc, ok := s.xkmsCA.(xkmscaprovider.CA)
+	pc, ok := ca.(xkmscaprovider.CA)
 	if !ok {
 		if s.logger != nil {
 			s.logger.Warn("adopted CA does not implement the XKMS CA provider; canonical KeystoreService CA RPCs stay unconfigured")
@@ -1155,19 +1156,7 @@ func (s *Server) startKMS() error {
 	// hardware-prefer auto-detection (TPM2 if present, else software). With no
 	// hardware the resolved backend is software — byte-for-byte the historical
 	// behavior, so existing deployments are unaffected.
-	kmsSpec := BackendSpec{
-		Backend: s.config.Crypto.Subsystems.KMS.Backend,
-		KeyRef:  s.config.Crypto.Subsystems.KMS.KeyRef,
-	}
-	if config.IsAutoBackend(kmsSpec.Backend) && s.config.Crypto.Backend != "" {
-		kmsSpec.Backend = s.config.Crypto.Backend
-	}
-	if kmsSpec.Backend == "" {
-		kmsSpec.Backend = s.config.KMS.Backend
-	}
-	if kmsSpec.KeyRef == "" {
-		kmsSpec.KeyRef = s.config.Crypto.KeyRef
-	}
+	kmsSpec := kmsBackendSpec(s.config)
 
 	resolver := NewBackendResolver(s.config)
 	resolvedBackend, err := resolver.Resolve(kmsSpec)
@@ -1273,6 +1262,26 @@ func (s *Server) startKMS() error {
 	return nil
 }
 
+// kmsBackendSpec is the KMS crypto backend cfg selects, by the precedence
+// startKMS documents: crypto.subsystems.kms, then crypto.backend, then the
+// legacy kms.backend when no crypto.* backend is set.
+func kmsBackendSpec(cfg *config.Config) BackendSpec {
+	spec := BackendSpec{
+		Backend: cfg.Crypto.Subsystems.KMS.Backend,
+		KeyRef:  cfg.Crypto.Subsystems.KMS.KeyRef,
+	}
+	if config.IsAutoBackend(spec.Backend) && cfg.Crypto.Backend != "" {
+		spec.Backend = cfg.Crypto.Backend
+	}
+	if spec.Backend == "" {
+		spec.Backend = cfg.KMS.Backend
+	}
+	if spec.KeyRef == "" {
+		spec.KeyRef = cfg.Crypto.KeyRef
+	}
+	return spec
+}
+
 // kmsKeyOwnerStores returns the chooser that picks each registered KMS
 // backend's XKMS ownership proofs and key-name markers store from where that
 // backend's key material lives: the node-local store for backends whose key
@@ -1285,8 +1294,7 @@ func (s *Server) startKMS() error {
 func kmsKeyOwnerStores(local xkmssdk.StorageBackend, replicated func() (xkmssdk.StorageBackend, error)) func(backendName string) (xkmssdk.StorageBackend, error) {
 	var shared xkmssdk.StorageBackend
 	return func(backendName string) (xkmssdk.StorageBackend, error) {
-		switch backendName {
-		case "software", "tpm2", "quantum":
+		if backendName != "" && kmsBackendNodeLocal(config.BackendType(backendName)) {
 			return local, nil
 		}
 		if shared != nil {
@@ -1352,11 +1360,22 @@ func (s *Server) startSecrets() error {
 	// process-local sync.Mutex keyed by secret path, which is correct for
 	// single-node deployments. Distributed locking via qrdb's lock.Service
 	// can be wired here in a future phase for multi-node cluster mode.
+	atRestEncrypted, err := secretsAtRestEncrypted(context.Background(), s.nodeBarrier())
+	if err != nil {
+		return api.NewOperationFailedError("resolve secrets seal state", err)
+	}
+	if !atRestEncrypted {
+		s.logger.Warn("Secrets require a configured seal: secret reads and writes are refused until seal.enabled is true with a strategy other than none")
+	}
 	logAdapter := logger.NewAdapter(s.logger)
 	secretsMgr, err := newSecretsMgr(&secrets.ManagerOptions{
 		Backend: backend,
 		Logger:  logAdapter,
 		Locker:  nil,
+		// Bounds the versions each secret keeps; scheduled rotations
+		// write a version per interval, so without it they grow forever.
+		MaxVersions:     secretsMaxVersions(s.config),
+		AtRestEncrypted: atRestEncrypted,
 	})
 	if err != nil {
 		return api.NewOperationFailedError("create secrets manager", err)
@@ -1366,6 +1385,17 @@ func (s *Server) startSecrets() error {
 	s.logger.Info("Secrets manager initialized")
 
 	return nil
+}
+
+// secretsMaxVersions is the secrets.versioning.max_versions bound the
+// Manager prunes to; 0 (keep every version) when it is unset or the
+// configuration is absent. The backends version every write whatever
+// versioning.enabled says, so the bound applies either way.
+func secretsMaxVersions(cfg *config.Config) int {
+	if cfg == nil || cfg.Secrets.Versioning.MaxVersions < 0 {
+		return 0
+	}
+	return cfg.Secrets.Versioning.MaxVersions
 }
 
 // startCatalogManager initializes the catalog manager, backend manager, and background workers
@@ -1446,6 +1476,9 @@ func (s *Server) startCatalogManager() error {
 	}
 
 	s.catalogManager = catalogMgr
+	s.mu.Lock()
+	s.catalogKV = catalogKV
+	s.mu.Unlock()
 	s.logger.Info("Catalog manager initialized")
 
 	// Create backend manager for storage backends
@@ -1650,12 +1683,21 @@ func (s *Server) stopCatalogManager() error {
 		return nil
 	}
 
+	// The state backend's locks are in the catalog's KV, and the REST
+	// listeners are still up: no lock is granted from here on.
+	if !s.stateBackendGate.close(stateGateGrace, stateGateLimit) {
+		s.logger.Warn("state backend requests still running while the catalog manager closes")
+	}
+
 	s.logger.Debug("Closing catalog manager...")
 	if err := s.catalogManager.Close(); err != nil {
 		return api.NewOperationFailedError("close catalog manager", err)
 	}
 
 	s.catalogManager = nil
+	s.mu.Lock()
+	s.catalogKV = nil
+	s.mu.Unlock()
 	s.logger.Debug("Catalog manager closed")
 	return nil
 }
@@ -1963,6 +2005,10 @@ func (s *Server) startService() error {
 		builder = builder.WithRaftNode(s.raftNode)
 	}
 
+	// A secret read for a caller, as for a backend's credential references,
+	// is decided by the node authorizer with the stored-user re-check.
+	builder = builder.WithSecretReadAuthorizer(s.secretReadAuthorizer())
+
 	// Add KMS manager if initialized
 	if s.kmsManager != nil {
 		builder = builder.WithKMSManager(s.kmsManager)
@@ -2090,10 +2136,14 @@ func (s *Server) startService() error {
 		if svcs := node.Services(); svcs != nil && svcs.Barrier != nil {
 			s.ceremonyServices = &CeremonyServices{
 				Barrier:    svcs.Barrier,
-				Credential: svcs.Credential,
+				Credential: s.guardCredentialServicer(svcs.Credential),
 				Ceremony:   svcs.Ceremony,
 			}
 			s.publishBarrierServicer(svcs.Barrier)
+			// The native listeners serve credentials through the proxy
+			// nodeBarrierServerOptions(true) installs: publish the node's
+			// service to it, so native reads carry the lease check too.
+			s.publishCredentialServicer(svcs.Credential)
 			s.logger.Info("Node barrier/ceremony/credential services wired from qrdb node")
 		} else {
 			// Seal is disabled: the node exposes no seal-layer services and
@@ -2158,6 +2208,8 @@ func (s *Server) startService() error {
 				}
 			}
 
+			// Every direct credential read checks a generated credential's lease.
+			bootstrapServices.Credential = s.guardCredentialServicer(bootstrapServices.Credential)
 			bootstrapClient, clientErr := newBootstrapCeremonyClient(
 				s.GetQRDBKVServicer(), s.GetQRDBAdminServicer(), bootstrapServices, s.pinBackend)
 			if clientErr != nil {
@@ -2244,13 +2296,16 @@ func (s *Server) startService() error {
 	if err != nil {
 		return fmt.Errorf("service plane: %w", err)
 	}
+	var resolve service.ServicePlaneResolver
 	if servicePlane != nil {
-		resolve := s.servicePlaneResolver(*servicePlane)
+		resolve = s.servicePlaneResolver(*servicePlane)
 		builder = builder.WithServicePlane(resolve)
 		// Abandoned claims (a crash mid-verb, a lost settlement) are
 		// settled halted, so their owners can act on them again.
 		s.startServicePlaneRecovery(resolve)
 	}
+	serviceJobs := serviceJobHandler(resolve)
+	builder = builder.WithSchedulerHandler(serviceJobs.Name(), serviceJobs.Handler())
 	if s.opts.measuredLaunch != nil {
 		builder = builder.WithMeasuredLaunch(*s.opts.measuredLaunch)
 		s.logger.Info("Measured launch attached to service builder")
@@ -2297,7 +2352,7 @@ func (s *Server) startService() error {
 			// it is reachable over REST + the embedded transport only. A nil
 			// servicer (ACME not configured) is benign; a construction error
 			// is logged but does not abort startup.
-			acmeSvc, acmeErr := s.buildACMEService(caAdapter)
+			acmeSvc, acmeErr := s.buildACMEService(s.clientCASnapshot().ca, caAdapter)
 			if acmeErr != nil {
 				s.logger.Warnf("Failed to compose ACME service: %v", acmeErr)
 			} else if acmeSvc != nil {
@@ -2325,6 +2380,12 @@ func (s *Server) startService() error {
 			}
 		}
 		return api.NewOperationFailedError("create QuicBaaS", err)
+	}
+
+	// Checked before the facade serves a project delete: without the profile
+	// that uses a project, the project would look free.
+	if err := s.checkRecordedProfiles(context.Background()); err != nil {
+		return err
 	}
 
 	// Publish the facade under s.mu so unified-server request goroutines

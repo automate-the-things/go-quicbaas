@@ -19,9 +19,12 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"sync"
 	"testing"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/serviceplane"
+	"github.com/jeremyhahn/go-quicbaas/pkg/serviceplane/serviceplanetest"
 	servicesclient "github.com/jeremyhahn/go-quicbaas/sdk/go/client/services"
 )
 
@@ -141,5 +144,67 @@ func TestRESTServices_RefusesUnknownMethodsAndWrongTypes(t *testing.T) {
 	}
 	if _, err := tr.handleServicesRequest(context.Background(), "Redeploy", &servicesclient.RedeployRequest{}); err == nil {
 		t.Fatal("a redeploy without a release was sent")
+	}
+}
+
+func TestServicesHandler_DeployKeepsProbes(t *testing.T) {
+	rt := serviceplanetest.NewRuntime(t)
+	// The server verifies the posted manifest with the runtime's keyring and
+	// answers a record that carries the manifest as verified.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req servicesclient.DeployRequest
+		if r.Method != http.MethodPost || r.URL.Path != "/api/v1/services" || json.NewDecoder(r.Body).Decode(&req) != nil || req.Manifest == nil {
+			http.Error(w, `{"error":"bad request"}`, http.StatusBadRequest)
+			return
+		}
+		verified, err := rt.Verifier.Verify(&serviceplane.SignedManifest{Payload: req.Manifest.Payload, KeyID: req.Manifest.KeyID, Signature: req.Manifest.Signature})
+		if err != nil {
+			http.Error(w, `{"error":"refused"}`, http.StatusBadRequest)
+			return
+		}
+		raw, err := json.Marshal(verified)
+		if err != nil {
+			http.Error(w, `{"error":"encode"}`, http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusCreated)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"tenant": verified.Tenant, "name": verified.Name, "state": "running", "revision": 1,
+			"key_id": req.Manifest.KeyID, "manifest": json.RawMessage(raw),
+		})
+	}))
+	t.Cleanup(srv.Close)
+	client := servicesclient.NewClient(newTestTransport(t, srv))
+	n := func(v int) *int { return &v }
+	m := serviceplanetest.Manifest("acme", "web")
+	m.Ports = []serviceplane.Port{{Name: "http", Port: 8080, Protocol: "tcp"}}
+	m.Containers[0].LivenessProbe = &serviceplane.Probe{
+		HTTPGet:       &serviceplane.HTTPGetProbe{Path: "/healthz", Port: "http"},
+		PeriodSeconds: n(7), TimeoutSeconds: n(2), FailureThreshold: n(4), SuccessThreshold: n(1), InitialDelaySeconds: n(3),
+	}
+	m.Containers[0].ReadinessProbe = &serviceplane.Probe{
+		Exec:          &serviceplane.ExecProbe{Command: []string{"/bin/ready", "--quick"}},
+		PeriodSeconds: n(5), TimeoutSeconds: n(1), FailureThreshold: n(2), SuccessThreshold: n(2), InitialDelaySeconds: n(0),
+	}
+	m.Containers[0].StartupProbe = &serviceplane.Probe{
+		TCPSocket:     &serviceplane.TCPSocketProbe{Port: "http"},
+		PeriodSeconds: n(1), TimeoutSeconds: n(3), FailureThreshold: n(30), SuccessThreshold: n(1), InitialDelaySeconds: n(4),
+	}
+	m.RestartPolicy = serviceplane.RestartOnFailure
+	sm, err := serviceplane.Sign(m, serviceplanetest.KeyID, rt.Key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec, err := client.Deploy(context.Background(), &servicesclient.SignedManifest{Payload: sm.Payload, KeyID: sm.KeyID, Signature: sm.Signature})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got serviceplane.Manifest
+	if err := json.Unmarshal(rec.Manifest, &got); err != nil {
+		t.Fatalf("manifest %s: %v", rec.Manifest, err)
+	}
+	if !reflect.DeepEqual(got.Containers, m.Containers) || got.RestartPolicy != m.RestartPolicy {
+		t.Fatalf("deployed containers = %+v, policy %q; want %+v, %q", got.Containers, got.RestartPolicy, m.Containers, m.RestartPolicy)
 	}
 }

@@ -137,11 +137,17 @@ type (
 	// RedeployServiceRequest carries the signed release a redeploy rolls out.
 	RedeployServiceRequest = pkgservice.RedeployServiceRequest
 
+	// DeployJobRequest carries a signed job manifest to DeployJob.
+	DeployJobRequest = pkgservice.DeployJobRequest
+
 	// ServiceNameRequest names one of the caller tenant's services.
 	ServiceNameRequest = pkgservice.ServiceNameRequest
 
 	// ServiceRecord is one service's state, manifest and grant references.
 	ServiceRecord = pkgservice.ServiceRecord
+
+	// JobRecord is one job's state, manifest and grant references.
+	JobRecord = pkgservice.JobRecord
 
 	// ServicePlaneResolver answers the node's plane, built on first use, or
 	// why it cannot be built yet.
@@ -1789,6 +1795,7 @@ type (
 	GrantFleetNodeRoleResponse  = pkgservice.GrantFleetNodeRoleResponse
 	ListProjectsRequest         = pkgservice.ListProjectsRequest
 	ListProjectsResponse        = pkgservice.ListProjectsResponse
+	ProjectInUseChecker         = pkgservice.ProjectInUseChecker
 	ProjectService              = pkgservice.ProjectService
 	RevokeFleetNodeRoleRequest  = pkgservice.RevokeFleetNodeRoleRequest
 	RevokeFleetNodeRoleResponse = pkgservice.RevokeFleetNodeRoleResponse

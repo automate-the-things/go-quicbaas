@@ -32,6 +32,9 @@ import (
 type MemoryStorage struct {
 	mu sync.RWMutex
 
+	// fleetClaims holds the fleet enrolment claims, under its own lock.
+	fleetClaims memoryFleetClaimStore
+
 	// revocationGenerations holds each account's revocation generation,
 	// keyed by tenant and uid.
 	revocationGenerations map[string]uint64
@@ -1102,6 +1105,55 @@ func (m *MemoryStorage) DeleteApp(ctx context.Context, clientID string) error {
 	return nil
 }
 
+// ReplaceAppIf stores a copy of next over (tenantID, clientID) while owned
+// accepts a copy of the stored record, checked and written in one hold of the
+// storage lock.
+func (m *MemoryStorage) ReplaceAppIf(_ context.Context, tenantID, clientID string, owned func(*Application) bool, next *Application) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	current, ok := m.apps[clientID]
+	if !ok || current.TenantID != tenantID {
+		return false, nil
+	}
+	shown := *current
+	if !owned(&shown) {
+		return false, nil
+	}
+	stored := *next
+	m.apps[clientID] = &stored
+	return true, nil
+}
+
+// DeleteAppIf removes (tenantID, clientID) under the same condition as
+// ReplaceAppIf.
+func (m *MemoryStorage) DeleteAppIf(_ context.Context, tenantID, clientID string, owned func(*Application) bool) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	current, ok := m.apps[clientID]
+	if !ok || current.TenantID != tenantID {
+		return false, nil
+	}
+	shown := *current
+	if !owned(&shown) {
+		return false, nil
+	}
+	delete(m.apps, clientID)
+	return true, nil
+}
+
+// ClaimFleetEnrolment takes the enrolment claim of (tenantID, nodeName) for
+// ttl. It returns ErrFleetEnrolmentClaimed while another enrolment holds it.
+func (m *MemoryStorage) ClaimFleetEnrolment(ctx context.Context, tenantID, nodeName string, ttl time.Duration) (*FleetEnrolmentClaim, error) {
+	return acquireFleetEnrolmentClaim(ctx, &m.fleetClaims, fleetEnrolmentClaimKey(tenantID, nodeName), ttl, time.Now)
+}
+
+// Compile-time checks: MemoryStorage decides conditional application writes
+// and fleet enrolment claims under its locks.
+var (
+	_ ConditionalAppStorage = (*MemoryStorage)(nil)
+	_ FleetEnrolmentClaimer = (*MemoryStorage)(nil)
+)
+
 func (m *MemoryStorage) ListApps(ctx context.Context, tenantID string, opts ListOptions) ([]*Application, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
@@ -1191,28 +1243,6 @@ func (m *MemoryStorage) StoreAuthCode(ctx context.Context, code *AuthCodeData) e
 	return nil
 }
 
-func (m *MemoryStorage) GetAuthCode(ctx context.Context, code string) (*AuthCodeData, error) {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-
-	authCode, exists := m.authCodes[code]
-	if !exists {
-		return nil, &dberrors.QBError{Code: dberrors.ErrNotFound, Op: "iam.authcode.get"}
-	}
-
-	// Return a copy
-	c := *authCode
-	return &c, nil
-}
-
-func (m *MemoryStorage) DeleteAuthCode(ctx context.Context, code string) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
-	delete(m.authCodes, code)
-	return nil
-}
-
 // TakeAuthCode removes an authorization code and returns it under the store's
 // lock, so of concurrent takes of one code exactly one gets it.
 func (m *MemoryStorage) TakeAuthCode(ctx context.Context, code string) (*AuthCodeData, error) {
@@ -1288,10 +1318,10 @@ func (m *MemoryStorage) RevokeToken(ctx context.Context, jti string) error {
 	return nil
 }
 
-// ConsumeRefreshToken revokes the credential jti only if it is still live,
-// as one check-and-set under m.mu, and reports whether this call revoked it:
-// of concurrent redemptions of one refresh credential exactly one wins.
-func (m *MemoryStorage) ConsumeRefreshToken(ctx context.Context, jti string) (bool, error) {
+// RevokeTokenIfLive marks a token revoked only if it is not already, and
+// reports whether this call did it. The check and the write happen under one
+// lock, so of two concurrent calls exactly one returns true.
+func (m *MemoryStorage) RevokeTokenIfLive(ctx context.Context, jti string) (bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
@@ -1302,6 +1332,12 @@ func (m *MemoryStorage) ConsumeRefreshToken(ctx context.Context, jti string) (bo
 	m.revokedTokens[jti] = true
 	token.Revoked = true
 	return true, nil
+}
+
+// ConsumeRefreshToken is the earlier name of RevokeTokenIfLive, kept for
+// callers that use it.
+func (m *MemoryStorage) ConsumeRefreshToken(ctx context.Context, jti string) (bool, error) {
+	return m.RevokeTokenIfLive(ctx, jti)
 }
 
 func (m *MemoryStorage) IsTokenRevoked(ctx context.Context, jti string) (bool, error) {

@@ -165,10 +165,6 @@ func newMemTokenStorage() iam.TokenStorage {
 }
 
 func (m *memTokenStorage) StoreAuthCode(_ context.Context, _ *iam.AuthCodeData) error { return nil }
-func (m *memTokenStorage) GetAuthCode(_ context.Context, _ string) (*iam.AuthCodeData, error) {
-	return nil, iam.ErrMTLSClientNotFound
-}
-func (m *memTokenStorage) DeleteAuthCode(_ context.Context, _ string) error { return nil }
 func (m *memTokenStorage) TakeAuthCode(_ context.Context, _ string) (*iam.AuthCodeData, error) {
 	return nil, iam.ErrMTLSClientNotFound
 }
@@ -180,6 +176,9 @@ func (m *memTokenStorage) GetTokenByValue(_ context.Context, _ string) (*iam.Tok
 	return nil, iam.ErrMTLSClientNotFound
 }
 func (m *memTokenStorage) RevokeToken(_ context.Context, _ string) error { return nil }
+func (m *memTokenStorage) RevokeTokenIfLive(_ context.Context, _ string) (bool, error) {
+	return true, nil
+}
 func (m *memTokenStorage) IsTokenRevoked(_ context.Context, _ string) (bool, error) {
 	return false, nil
 }

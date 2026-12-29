@@ -20,6 +20,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -52,6 +53,9 @@ type mockTokenStorage struct {
 	tokens      map[string]*Token
 	authCodes   map[string]*AuthCodeData
 	tokenValues map[string]*Token // For refresh tokens
+
+	// revokeMu serialises RevokeTokenIfLive's check and write.
+	revokeMu sync.Mutex
 }
 
 func newMockTokenStorage() *mockTokenStorage {
@@ -64,19 +68,6 @@ func newMockTokenStorage() *mockTokenStorage {
 
 func (m *mockTokenStorage) StoreAuthCode(ctx context.Context, code *AuthCodeData) error {
 	m.authCodes[code.Code] = code
-	return nil
-}
-
-func (m *mockTokenStorage) GetAuthCode(ctx context.Context, code string) (*AuthCodeData, error) {
-	authCode, ok := m.authCodes[code]
-	if !ok {
-		return nil, ErrUserNotFound
-	}
-	return authCode, nil
-}
-
-func (m *mockTokenStorage) DeleteAuthCode(ctx context.Context, code string) error {
-	delete(m.authCodes, code)
 	return nil
 }
 
@@ -117,10 +108,11 @@ func (m *mockTokenStorage) RevokeToken(ctx context.Context, jti string) error {
 	return nil
 }
 
-// ConsumeRefreshToken revokes jti only if it is known and still live and
-// reports whether this call revoked it. Like the mock's other methods it
-// takes no lock: concurrent redemption tests run on MemoryStorage.
-func (m *mockTokenStorage) ConsumeRefreshToken(ctx context.Context, jti string) (bool, error) {
+// RevokeTokenIfLive marks the token revoked only on the first call, checking
+// and writing under one lock.
+func (m *mockTokenStorage) RevokeTokenIfLive(ctx context.Context, jti string) (bool, error) {
+	m.revokeMu.Lock()
+	defer m.revokeMu.Unlock()
 	token, ok := m.tokens[jti]
 	if !ok || token.Revoked {
 		return false, nil
@@ -388,9 +380,9 @@ func TestTokenService_GenerateAuthCode(t *testing.T) {
 	}
 
 	// Verify code is stored
-	authCode, err := service.storage.GetAuthCode(ctx, code)
+	authCode, err := service.storage.TakeAuthCode(ctx, code)
 	if err != nil {
-		t.Fatalf("GetAuthCode() error = %v", err)
+		t.Fatalf("TakeAuthCode() error = %v", err)
 	}
 
 	if authCode.UserID != 1000123 {
@@ -435,7 +427,7 @@ func TestTokenService_ValidateAuthCode(t *testing.T) {
 	}
 
 	// Verify code is deleted after validation (one-time use)
-	_, err = service.storage.GetAuthCode(ctx, code)
+	_, err = service.storage.TakeAuthCode(ctx, code)
 	if err == nil {
 		t.Error("auth code should be deleted after validation")
 	}

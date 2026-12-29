@@ -17,12 +17,14 @@ This page states what `bootstrap.seed` and `bootstrap.seed_trust` are in the one
 ## The two keys in the one system
 - Both are node keys: scope `node`, apply `restart`. They are read on every start from the file, the environment (`QUICBAAS_BOOTSTRAP_SEED`, `QUICBAAS_BOOTSTRAP_SEED_TRUST` in quicbaasd) and their generated flags, in the one order: flag, environment, file, default. Neither has a default.
 - Neither is ever stored. The pin is what a node trusts before a store exists.
+- The pinned seed key is go-qrdb's setting `bootstrap.seed_trust` (go-qrdb `service-principals`): one public key, or two for a hybrid seed, one for each signature of its scheme. go-quicbaas declares the key of that name only until the go-qrdb release it takes has it; from then on it is a lower layer's key ([3854.md](3854.md)): it leaves `Config`, the file keeps the name, and go-qrdb validates the value. `bootstrap.seed` stays go-quicbaas's.
 - Presence: a present key, null or blank included, is validated the same way whichever source supplied it. An absent key is no seed and no pin. An empty environment variable is no value.
 - Validation is `seedguard.Validate`, called from the struct's `Validate`: a blank seed, a seed without a pin, and a pin that is not exactly one PEM `PUBLIC KEY` block are each a typed error, reported with every other configuration error.
 - A host supplies the two keys through the same three sources under its own prefix. `Loader`'s host layers (`GetViper().Set`, `MergeConfigMap`, `MergeConfig`, `ReadConfig`) and `SaveToFile` go with `Loader`.
 
 ## The settings a seed carries
 - The cluster-wide settings in a signed seed are cluster keys of go-qrdb `stored-configuration`. The first-boot apply (go-qrdb `firstboot-seed`, slice 3 of [3523.md](3523.md)) writes each one once, put-if-absent, into the replicated system store.
+- A cluster key that the signed seed carries and a node's file also sets: the seed's value is written at the first start. A node's file that gives a different value for that key is a start error that names the key; nothing is written and the node does not start.
 - From then on the stored value is the value on every node. It is changed through the settings API, never by presenting a seed again: a different seed presented to an initialised cluster is refused with a typed error and no write.
 
 ## Slices
@@ -31,9 +33,9 @@ This page states what `bootstrap.seed` and `bootstrap.seed_trust` are in the one
 
 ## Tests
 - On the one loader, by each source (file, environment, flag): a present seed with no pin is refused; a bare `seed:` key in a file is present and refused as blank; a pin that is not one public key is refused; a block with neither key is valid.
+- At the first start with a signed seed: a cluster key the seed carries is stored with the seed's value; a node's file that gives the same key a different value stops the start with a typed error that names the key, and no record is written.
 - `internal/seedguard`'s tests stay as they are.
 - The tests in `pkg/config` that exercise `Loader` go with it.
 
 ## Open questions
-1. A cluster key that a signed seed carries and a node's file also sets: which is written at the first start. The row says the seed writes its settings once and the stored value is then the value; the order against the per-key seeding from the file is not stated.
-2. Whether any host must supply `bootstrap.seed` in process, not through the file, the environment or a flag. No caller in this repository does.
+1. Whether any host must supply `bootstrap.seed` in process, not through the file, the environment or a flag. No caller in this repository does.

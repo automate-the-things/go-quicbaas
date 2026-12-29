@@ -64,10 +64,6 @@ type (
 	// POST /api/v1/barrier/unseal. Secret is base64 on the wire.
 	barrierUnsealRequest = qrdbtransport.BarrierUnsealRequest
 
-	// barrierShamirInitializeRequest is the JSON payload for
-	// POST /api/v1/barrier/shamir/initialize. Secret is base64 on the wire.
-	barrierShamirInitializeRequest = qrdbtransport.BarrierInitializeShamirRequest
-
 	// barrierShamirUnsealShareRequest is the JSON payload for
 	// POST /api/v1/barrier/shamir/unseal-share.
 	barrierShamirUnsealShareRequest = qrdbtransport.BarrierUnsealShareRequest
@@ -328,39 +324,6 @@ func (s *Server) HandleBarrierSeal(w http.ResponseWriter, r *http.Request) {
 	}
 
 	w.WriteHeader(http.StatusNoContent)
-}
-
-// HandleBarrierShamirInitialize handles POST /api/v1/barrier/shamir/initialize.
-func (s *Server) HandleBarrierShamirInitialize(w http.ResponseWriter, r *http.Request) {
-	if !s.requireBarrierService(w, r) {
-		return
-	}
-
-	var req barrierShamirInitializeRequest
-	defer wipeCredential(&req.Secret)()
-	if !readBarrierJSON(w, r, &req) {
-		return
-	}
-	if req.Threshold <= 0 {
-		RespondBadRequest(w, r, "threshold must be greater than 0")
-		return
-	}
-	if req.TotalShares <= 0 {
-		RespondBadRequest(w, r, "total_shares must be greater than 0")
-		return
-	}
-	if req.Threshold > req.TotalShares {
-		RespondBadRequest(w, r, "threshold cannot exceed total_shares")
-		return
-	}
-
-	info, err := s.barrierSvc.BarrierInitializeShamir(r.Context(), &req)
-	if err != nil {
-		s.handleServiceError(w, r, err)
-		return
-	}
-
-	RespondJSON(w, r, http.StatusOK, info)
 }
 
 // HandleBarrierShamirUnsealShare handles POST /api/v1/barrier/shamir/unseal-share.

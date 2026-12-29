@@ -192,7 +192,7 @@ instead of the caller computing one.
 | **Cryptographic** | Sign, Verify, Encrypt, Decrypt | `POST /keys/{id}/sign`, `POST /keys/{id}/verify`, `POST /keys/{id}/encrypt`, `POST /keys/{id}/decrypt` | `xkms.sign`, `xkms.verify`, `xkms.encrypt`, `xkms.decrypt` | `Sign`, `Verify`, `Encrypt`, `Decrypt` | `Security().KMS()` |
 | **Certificate Store** | SaveCert, GetCert, DeleteCert, ListCerts, CertExists, SaveCertChain, GetCertChain | `POST /certs`, `GET /certs/{id}`, `DELETE /certs/{id}`, `GET /certs`, `HEAD /certs/{id}` | `xkms.saveCert`, `xkms.getCert`, `xkms.deleteCert`, `xkms.listCerts`, `xkms.certExists`, `xkms.saveCertChain`, `xkms.getCertChain` | `SaveCert`, `GetCert`, `DeleteCert`, `ListCerts` | `Security().Certificate()` |
 | **Seal (xkms legacy)** | Seal, Unseal, CanSeal | `POST /seal`, `POST /unseal`, `GET /seal/capability` | `xkms.seal`, `xkms.unseal`, `xkms.canSeal` | `Seal`, `Unseal`, `CanSeal` | none (#1559); use `Security().Barrier()` |
-| **Barrier (canonical)** | Status, Initialize, InitializeShamir, Unseal, UnsealWithShare, UnsealWithShares, Seal, Rekey | `POST /api/v1/barrier/*` | `quicbaas.barrier.*` | `quicbaas.v1.BarrierService` | `Security().Barrier()` |
+| **Barrier (canonical)** | Status, Initialize, Unseal, UnsealWithShare, UnsealWithShares, Seal, Rekey | `POST /api/v1/barrier/*` | `quicbaas.barrier.*` | `quicbaas.v1.BarrierService` | `Security().Barrier()` |
 | **Ceremony (canonical)** | Status, ClaimCert, BeginClaimShare/CompleteClaimShare, SignCSR, EnrollExternalOfficer, Initialize | `POST /api/v1/ceremony/*` | `quicbaas.ceremony.*` | `quicbaas.v1.CeremonyService` | `Security().Ceremony()` |
 | **Credentials (canonical)** | Submit, List, Rotate, RetrieveVersion, ListVersions, Delete, GCExpired | `POST /api/v1/credentials/*` | `quicbaas.credentials.*` | `quicbaas.v1.CredentialService` | `Security().Credentials()` |
 | **CA admin (Phase 8e canonical)** | CAInfo, GetCABundle, ListCertificates, IssueCertificate, RevokeCertificate, SignCSR | `GET /api/v1/ca/info`, `GET /api/v1/ca/bundle`, `GET /api/v1/ca/certificates`, `POST /api/v1/ca/issue`, `POST /api/v1/ca/revoke`, `POST /api/v1/ca/sign` | `quicbaas.ca.*` | `quicbaas.v1.CertificateService` | `Security().Certificate()` |
@@ -291,7 +291,6 @@ and are the preferred path for new integrations:
 # Barrier
 POST   /api/v1/barrier/status
 POST   /api/v1/barrier/init
-POST   /api/v1/barrier/init-shamir
 POST   /api/v1/barrier/unseal
 POST   /api/v1/barrier/unseal-share
 POST   /api/v1/barrier/unseal-shares
@@ -361,7 +360,7 @@ notes):
 Phase 8e Barrier and Ceremony tools and Phase 8e CA admin tools:
 
 **Barrier:**
-`quicbaas.barrier.status`, `quicbaas.barrier.init`, `quicbaas.barrier.initShamir`, `quicbaas.barrier.unseal`, `quicbaas.barrier.unsealShare`, `quicbaas.barrier.unsealShares`, `quicbaas.barrier.seal`, `quicbaas.barrier.rekey`
+`quicbaas.barrier.status`, `quicbaas.barrier.init`, `quicbaas.barrier.unseal`, `quicbaas.barrier.unsealShare`, `quicbaas.barrier.unsealShares`, `quicbaas.barrier.seal`, `quicbaas.barrier.rekey`
 
 **Ceremony:**
 `quicbaas.ceremony.status`, `quicbaas.ceremony.initialize`, `quicbaas.ceremony.claimCertBegin`, `quicbaas.ceremony.claimCertComplete`, `quicbaas.ceremony.claimShareBegin`, `quicbaas.ceremony.claimShareComplete`, `quicbaas.ceremony.signCSR`, `quicbaas.ceremony.enrollExternalOfficer`
@@ -379,7 +378,7 @@ The compatibility layer registers two distinct gRPC service trees:
 | Service | Module | Native or compat? | RPCs |
 |---------|--------|-------------------|------|
 | `xkms.v1.KeystoreService` | `pkg/api/grpc/server_xkms.go` | Compat | `Health`, `ListBackends`, `GetBackendInfo`, `GenerateKey`, `GetKey`, `DeleteKey`, `ListKeys`, `RotateKey`, `Sign`, `Verify`, `Encrypt`, `Decrypt`, `SaveCert`, `GetCert`, `DeleteCert`, `ListCerts`, `Seal`, `Unseal`, `CanSeal` |
-| `quicbaas.v1.BarrierService` | [`pkg/server/grpc_barrier_ceremony.go`](../../pkg/server/grpc_barrier_ceremony.go) | Native (Phase 8b/c/d) | `Status`, `Initialize`, `InitializeShamir`, `Unseal`, `UnsealWithShare`, `UnsealWithShares`, `Seal`, `Rekey` |
+| `quicbaas.v1.BarrierService` | [`pkg/server/grpc_barrier_ceremony.go`](../../pkg/server/grpc_barrier_ceremony.go) | Native (Phase 8b/c/d) | `Status`, `Initialize`, `Unseal`, `UnsealWithShare`, `UnsealWithShares`, `Seal`, `Rekey` |
 | `quicbaas.v1.CeremonyService` | `pkg/server/grpc_barrier_ceremony.go` | Native | `Status`, `Initialize`, `ClaimCertBegin`, `ClaimCertComplete`, `BeginClaimShare`, `CompleteClaimShare`, `SignCSR`, `EnrollExternalOfficer` |
 | `quicbaas.v1.CredentialService` | qrdb proto, registered by the credential handler | Native | `Submit`, `List`, `Rotate`, `RetrieveVersion`, `ListVersions`, `Delete`, `GCExpired` |
 | `quicbaas.v1.CertificateService` | Native (Phase 8e added `CAInfo` + `ListCertificates`) | Native | `CAInfo`, `GetCABundle`, `ListCertificates`, `IssueCertificate`, `RevokeCertificate`, `SignCSR`, plus cert-store ops |

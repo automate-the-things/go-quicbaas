@@ -74,6 +74,26 @@ func TestResolveServerBaseURL_Happy(t *testing.T) {
 	assert.Equal(t, "https://example.com:8443", got)
 }
 
+// A bare host:port is the CA's https origin; any other scheme, plain http
+// included, is refused.
+func TestResolveServerBaseURL_HTTPSOnly(t *testing.T) {
+	for in, want := range map[string]string{
+		"example.com:8443":          "https://example.com:8443",
+		"https://example.com:8443/": "https://example.com:8443",
+	} {
+		withAddress(t, in)
+		got, err := resolveServerBaseURL()
+		require.NoError(t, err, in)
+		assert.Equal(t, want, got, in)
+	}
+	for _, in := range []string{"http://example.com:8080", "quic://example.com:4433", "https://user@example.com:8443"} {
+		withAddress(t, in)
+		_, err := resolveServerBaseURL()
+		var refused *issuerAddressError
+		assert.ErrorAs(t, err, &refused, in)
+	}
+}
+
 // =============================================================================
 // buildIssuerTLSConfig
 // =============================================================================

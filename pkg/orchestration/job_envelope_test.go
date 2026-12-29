@@ -16,7 +16,6 @@ package orchestration
 import (
 	"context"
 	"errors"
-	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -180,7 +179,6 @@ func TestJobEnvelope_PanicIsClassifiedWithoutLeakingAGoroutine(t *testing.T) {
 		Leases: store, Node: "node-a", LeaseTTL: envelopeTestTTL, Hooks: hooks, HooksName: "recording",
 	})
 
-	before := runtime.NumGoroutine()
 	err := run.execute(context.Background(), &fakeRunner{name: "fake", run: func(context.Context, *JobRun) error {
 		panic("the runner blew up")
 	}})
@@ -199,9 +197,15 @@ func TestJobEnvelope_PanicIsClassifiedWithoutLeakingAGoroutine(t *testing.T) {
 	if calls := hooks.Calls(); calls[len(calls)-1] != "discard(not completed)" {
 		t.Fatalf("Discard runs after a panic: %v", calls)
 	}
-	// stopHeartbeat waited for the ticker goroutine, so the count is settled.
-	if after := runtime.NumGoroutine(); after > before {
-		t.Fatalf("a panicking run leaked goroutines: %d -> %d", before, after)
+	// The ticker goroutine's only exit closes heartbeatDone, and stopHeartbeat
+	// has already waited for it, so the receive must not block.
+	if run.heartbeatDone == nil {
+		t.Fatal("the run started no heartbeat")
+	}
+	select {
+	case <-run.heartbeatDone:
+	default:
+		t.Fatal("a panicking run left its heartbeat goroutine running")
 	}
 }
 
