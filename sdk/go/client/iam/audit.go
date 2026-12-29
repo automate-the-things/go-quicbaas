@@ -207,6 +207,11 @@ type AuditFilter struct {
 	// EventTypes filters by multiple event types.
 	EventTypes []AuditEventType `json:"event_types,omitempty"`
 
+	// Categories filters by the service's event categories. It takes the
+	// service's names, not AuditCategory: authentication, authorization,
+	// administration and security.
+	Categories []string `json:"categories,omitempty"`
+
 	// Action filters by specific action name.
 	Action string `json:"action,omitempty"`
 
