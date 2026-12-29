@@ -11,7 +11,10 @@ import (
 	"bytes"
 	"context"
 	"crypto/ed25519"
+	"encoding/json"
 	"errors"
+	"maps"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -20,6 +23,7 @@ import (
 
 	qberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/kvstore"
+	"github.com/jeremyhahn/go-quicbaas/pkg/scheduler"
 	"github.com/jeremyhahn/go-quicbaas/pkg/serviceplane"
 	dbxkms "github.com/jeremyhahn/go-quicbaas/pkg/xkms"
 )
@@ -48,6 +52,23 @@ type Launcher struct {
 	maxActive int
 	// exits answers a job instance's status at a Wait.
 	exits func(svc *serviceplane.Service, waits int) serviceplane.ExitStatus
+	// enforced are the isolation classes EnforcesIsolation reports.
+	enforced []serviceplane.IsolationClass
+}
+
+// Enforce makes the launcher declare that it enforces classes, and no other;
+// without it, a plane over the launcher runs node units only.
+func (l *Launcher) Enforce(classes ...serviceplane.IsolationClass) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.enforced = slices.Clone(classes)
+}
+
+// EnforcesIsolation reports whether Enforce named class.
+func (l *Launcher) EnforcesIsolation(class serviceplane.IsolationClass) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return slices.Contains(l.enforced, class)
 }
 
 func instanceKey(svc *serviceplane.Service) string {
@@ -224,9 +245,11 @@ func Grants() []serviceplane.Grant {
 // stub grants and the keyring that trusts Key.
 type Runtime struct {
 	Launcher *Launcher
-	Grants   []serviceplane.Grant
-	Verifier serviceplane.Keyring
-	Key      ed25519.PrivateKey
+	// Scheduler records the scheduler jobs a JobPlane files.
+	Scheduler JobScheduler
+	Grants    []serviceplane.Grant
+	Verifier  serviceplane.Keyring
+	Key       ed25519.PrivateKey
 	// Now is the clock of the planes Plane builds; nil is time.Now.
 	Now func() time.Time
 	// writes is how many more store swaps land before every later one is
@@ -310,6 +333,25 @@ func (r *Runtime) Sign(t testing.TB, tenant, name string) *serviceplane.SignedMa
 		t.Fatal(err)
 	}
 	return sm
+}
+
+// SignIsolationClass signs Manifest(tenant, name) naming the isolation class
+// given with the runtime's key. serviceplane.Sign refuses an unknown class
+// before it signs; this signs any class, so a test can send what a server
+// must refuse.
+func (r *Runtime) SignIsolationClass(t testing.TB, tenant, name string, class serviceplane.IsolationClass) *serviceplane.SignedManifest {
+	t.Helper()
+	m := Manifest(tenant, name)
+	m.IsolationClass = class
+	payload, err := json.Marshal(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &serviceplane.SignedManifest{
+		Payload:   payload,
+		KeyID:     KeyID,
+		Signature: ed25519.Sign(r.Key, append([]byte(serviceplane.ManifestDomain), payload...)),
+	}
 }
 
 // guard arbitrates writes over an in-memory store, as cas.Writer does over
@@ -404,6 +446,60 @@ func Store(t testing.TB) *serviceplane.Store {
 	return store
 }
 
+// JobScheduler is a serviceplane.JobScheduler that holds the jobs filed on
+// it and runs none.
+type JobScheduler struct {
+	// OnSchedule, when set, is called with each job once it is filed; its
+	// error is ScheduleJob's.
+	OnSchedule func(*scheduler.Job) error
+	// DeleteErr, when set, is what DeleteJob answers.
+	DeleteErr error
+
+	mu   sync.Mutex
+	last uint64
+	jobs map[uint64]scheduler.Job
+}
+
+// ScheduleJob implements serviceplane.JobScheduler.
+func (f *JobScheduler) ScheduleJob(_ context.Context, job *scheduler.Job) error {
+	if f.OnSchedule != nil {
+		if err := f.OnSchedule(job); err != nil {
+			return err
+		}
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.jobs == nil {
+		f.jobs = map[uint64]scheduler.Job{}
+	}
+	f.last++
+	job.ID = f.last
+	f.jobs[job.ID] = *job
+	return nil
+}
+
+// DeleteJob implements serviceplane.JobScheduler. A job it does not hold is
+// answered as the engine over its storage answers it.
+func (f *JobScheduler) DeleteJob(_ context.Context, id uint64, tenant string, _ bool) error {
+	if f.DeleteErr != nil {
+		return f.DeleteErr
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if job, ok := f.jobs[id]; !ok || job.OwnerID != tenant {
+		return scheduler.ErrStorageError{Op: "GetJob", Cause: &scheduler.JobNotFoundError{JobID: id}}
+	}
+	delete(f.jobs, id)
+	return nil
+}
+
+// Jobs answers the jobs filed and not deleted.
+func (f *JobScheduler) Jobs() []scheduler.Job {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Collect(maps.Values(f.jobs))
+}
+
 // JobPoll is how often a JobPlane's RunJob reads its run.
 const JobPoll = 5 * time.Millisecond
 
@@ -414,7 +510,7 @@ func (r *Runtime) JobPlane(t testing.TB, placer serviceplane.Placer, node string
 	t.Helper()
 	plane, err := serviceplane.NewPlane(serviceplane.Config{
 		Store: r.store(t), Verifier: r.Verifier, Launcher: r.Launcher, Grants: r.Grants,
-		Now: r.Now, Placer: placer, Node: node, JobPoll: JobPoll,
+		Now: r.Now, Placer: placer, Node: node, JobPoll: JobPoll, Scheduler: &r.Scheduler,
 	})
 	if err != nil {
 		t.Fatal(err)

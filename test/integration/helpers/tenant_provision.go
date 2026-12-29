@@ -81,9 +81,9 @@ type ProvisionedTenant struct {
 	AdminBearerExpiresAt time.Time
 }
 
-// tenantProvisionRetryTimeout bounds ProvisionTenant's 503 retries when the
-// caller's context has no deadline of its own. It is a var so a test can
-// shorten it.
+// tenantProvisionRetryTimeout bounds the 503 retries of ProvisionTenant and
+// DeleteTenant when the caller's context has no deadline of its own. It is a
+// var so a test can shorten it.
 var tenantProvisionRetryTimeout = 2 * time.Minute
 
 // ProvisionTenant provisions tenantID the way an operator does and logs in
@@ -180,30 +180,40 @@ func (e *TenantDeleteError) Unwrap() error { return e.Cause }
 // DeleteTenant deletes tenantID the way an operator does: a DELETE on the
 // tenant, made with a system-admin bearer, on the node tenantWriteEndpoint
 // picks. A tenant that no longer exists is not an error.
+//
+// A 503 is retried under the caller's deadline, or under
+// tenantProvisionRetryTimeout when ctx has none. No other failure is retried.
 func DeleteTenant(ctx context.Context, baseURL, tenantID, systemBearer string) error {
+	ctx, cancel := withDefaultDeadline(ctx, tenantProvisionRetryTimeout)
+	defer cancel()
 	endpoint := tenantWriteEndpoint(ctx, baseURL, systemBearer) +
 		"/api/v1/tenants/" + url.PathEscape(tenantID)
-	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, endpoint, nil)
-	if err != nil {
-		return &TenantDeleteError{TenantID: tenantID, Cause: err}
-	}
-	req.Header.Set("Authorization", "Bearer "+systemBearer)
+	_, err := retryUnavailable(ctx, "delete tenant", func() error {
+		req, err := http.NewRequestWithContext(ctx, http.MethodDelete, endpoint, nil)
+		if err != nil {
+			return err
+		}
+		req.Header.Set("Authorization", "Bearer "+systemBearer)
 
-	resp, err := NewHTTPClient(tenantSetupTimeout).Do(req)
-	if err != nil {
-		return &TenantDeleteError{TenantID: tenantID, Cause: err}
-	}
-	defer resp.Body.Close()
+		resp, err := NewHTTPClient(tenantSetupTimeout).Do(req)
+		if err != nil {
+			return err
+		}
+		defer resp.Body.Close()
 
-	if resp.StatusCode == http.StatusNotFound || (resp.StatusCode >= 200 && resp.StatusCode <= 299) {
-		return nil
-	}
-	body, err := io.ReadAll(resp.Body)
+		if resp.StatusCode == http.StatusNotFound || (resp.StatusCode >= 200 && resp.StatusCode <= 299) {
+			return nil
+		}
+		body, err := io.ReadAll(resp.Body)
+		if err != nil {
+			return err
+		}
+		return &AuthBadStatusError{URL: endpoint, Status: resp.StatusCode, Body: string(body)}
+	})
 	if err != nil {
 		return &TenantDeleteError{TenantID: tenantID, Cause: err}
 	}
-	return &TenantDeleteError{TenantID: tenantID,
-		Cause: &AuthBadStatusError{URL: endpoint, Status: resp.StatusCode, Body: string(body)}}
+	return nil
 }
 
 // newTenantAdminCSR generates a P-256 key and a CSR for it. The server sets
