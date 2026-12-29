@@ -339,7 +339,12 @@ slot running, since the name may still route to it. `rollout.PlaneRoller`
 drives the plane's own slot
 verbs. `FillSlot` and `DrainSlot` are the slot runtime (over the plane's launcher),
 `SwitchSlot` is the name switch (it moves the name grant), and the plane
-fences each with the claim's epoch. The node builds the one controller over
+fences each with the claim's epoch. A filled slot whose release sets a
+readiness or a startup probe is not ready until its node reports it ready
+(`Service.SlotUnready`); that report only records, and calls no grant.
+`SwitchSlot` waits up to five minutes for the slot to be ready, holding no
+claim, and otherwise refuses with `ErrTransition`, leaving the active
+instance and its name untouched. The node builds the one controller over
 the platform shard, gated by the shard's leader, when its
 `ServicePlaneRuntime` supplies an `Appraiser` and a `Keyring` verifier;
 otherwise a release redeploy is refused. Not built: a node appraiser over
