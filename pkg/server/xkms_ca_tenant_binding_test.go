@@ -246,9 +246,14 @@ func TestCallerTenantCA_TCGRefusesNonSystem(t *testing.T) {
 	require.Zero(t, calls.Load(), "a refused TCG call never reaches the CA")
 
 	for i, err := range calls4(systemCtx) {
+		if i < 2 {
+			var evidence *xkmsca.XKMSCATCGEvidenceRequiredError
+			require.ErrorAs(t, err, &evidence, "system call %d has no evidence", i)
+			continue
+		}
 		require.NoError(t, err, "system call %d", i)
 	}
-	require.Equal(t, int32(4), calls.Load(), "the system tenant reaches the CA")
+	require.Equal(t, int32(2), calls.Load(), "the system tenant reaches the CA with a TCG CSR only")
 }
 
 // newKeystoreHarness mounts the go-xkms service module the way the server
@@ -300,17 +305,54 @@ func TestKeystoreCA_TCGRefusesNonSystemTenant(t *testing.T) {
 	}
 }
 
-// TestKeystoreCA_TCGSystemTenantIssues: the guard admits the system tenant,
-// so an EK certificate is issued over the TCP KeystoreService.
-func TestKeystoreCA_TCGSystemTenantIssues(t *testing.T) {
+// TestKeystoreCA_BareKeyIsRefused: an EK or AK request over the TCP
+// KeystoreService carries no evidence for its key, so even the system tenant
+// is refused.
+func TestKeystoreCA_BareKeyIsRefused(t *testing.T) {
 	services := newKeystoreHarness(t, &Server{config: &config.Config{}})
 	systemCtx := qrdbsdk.WithIdentity(context.Background(), &qrdbsdk.Identity{Subject: "platform-admin", TenantID: qrdbsdk.SystemTenantID})
-	resp, err := callAs(t, services, systemCtx, "xkms.v1.KeystoreService", "IssueEKCertificate",
-		&xkmsv1.IssueEKCertificateRequest{CommonName: "ek-device", EkPublicKey: tcgPublicKeyDER(t)})
-	require.NoError(t, err)
-	got, ok := resp.(*xkmsv1.IssueEKCertificateResponse)
-	require.True(t, ok, "got %T", resp)
-	require.NotEmpty(t, got.CertificateDer)
+	for method, req := range map[string]proto.Message{
+		"IssueEKCertificate": &xkmsv1.IssueEKCertificateRequest{CommonName: "ek", EkPublicKey: tcgPublicKeyDER(t)},
+		"IssueAKCertificate": &xkmsv1.IssueAKCertificateRequest{CommonName: "ak", PublicKey: tcgPublicKeyDER(t)},
+	} {
+		_, err := callAs(t, services, systemCtx, "xkms.v1.KeystoreService", method, req)
+		require.ErrorContains(t, err, "evidence", method)
+	}
+}
+
+// TestKeystoreCA_RefusesServiceKind: with a SPIFFE trust domain, a tenant
+// caller over the TCP KeystoreService cannot obtain a service-kind identity
+// through either verb, by profile, by omission or by naming the kind. The
+// client profile and the system tenant are still served.
+func TestKeystoreCA_RefusesServiceKind(t *testing.T) {
+	srv := &Server{config: &config.Config{}}
+	srv.config.IAM.SPIFFETrustDomain = "example.com"
+	services := newKeystoreHarness(t, srv)
+	const keystore = "xkms.v1.KeystoreService"
+	acmeCtx := qrdbsdk.WithIdentity(context.Background(), &qrdbsdk.Identity{Subject: "acme-user", TenantID: "acme"})
+	systemCtx := qrdbsdk.WithIdentity(context.Background(), &qrdbsdk.Identity{Subject: "platform-admin", TenantID: qrdbsdk.SystemTenantID})
+
+	for _, profile := range []string{"server", ""} {
+		t.Run("profile="+profile, func(t *testing.T) {
+			_, err := callAs(t, services, acmeCtx, keystore, "SignCSR",
+				&xkmsv1.SignCSRRequest{CsrPem: newCSR(t, "acme-svc"), Profile: profile})
+			require.ErrorContains(t, err, "service")
+			_, err = callAs(t, services, acmeCtx, keystore, "IssueCertificate",
+				&xkmsv1.IssueCertificateRequest{CommonName: "acme-svc", Profile: profile})
+			require.ErrorContains(t, err, "service")
+		})
+	}
+	_, err := callAs(t, services, systemCtx, keystore, "IssueCertificate",
+		&xkmsv1.IssueCertificateRequest{CommonName: "platform-svc", Profile: "server"})
+	require.NoError(t, err, "a platform certificate carries no tenant identity")
+
+	raw := newRealSoftwareCA(t)
+	inner, ok := raw.(provider.CA)
+	require.True(t, ok)
+	_, err = withCallerTenant(inner, raw, "example.com").SignCSRWithSPIFFE(
+		acmeCtx, newCSR(t, "acme-svc"), "client", 0, "", "", qrdbspiffe.KindService, "acme-svc")
+	var refused *xkmsca.XKMSCAServiceKindRefusedError
+	require.ErrorAs(t, err, &refused, "naming the service kind with the client profile")
 }
 
 // requireLeafKey fails when leaf's public key is not on curve or, when curve is nil, an RSA key of rsaBits bits.
@@ -362,7 +404,7 @@ func TestKeystoreCA_IssueCertificateHonoursAlgorithm(t *testing.T) {
 				for _, alg := range algorithms {
 					t.Run(caller.name+"/"+alg.name, func(t *testing.T) {
 						resp, err := callAs(t, services, ctx, keystore, "IssueCertificate", &xkmsv1.IssueCertificateRequest{
-							CommonName: caller.name + "-" + alg.name + "-svc", Profile: "server", Algorithm: alg.algorithm,
+							CommonName: caller.name + "-" + alg.name + "-svc", Profile: "client", Algorithm: alg.algorithm,
 						})
 						require.NoError(t, err)
 						got, ok := resp.(*xkmsv1.IssueCertificateResponse)
@@ -380,12 +422,12 @@ func TestKeystoreCA_IssueCertificateHonoursAlgorithm(t *testing.T) {
 						id, err := qrdbspiffe.TenantFromCert(leaf, trustDomain)
 						require.NoError(t, err)
 						require.Equal(t, caller.owner, id.TenantID)
-						require.Equal(t, qrdbspiffe.KindService, id.Kind)
+						require.Equal(t, qrdbspiffe.KindUser, id.Kind)
 					})
 				}
 				t.Run(caller.name+"/unknown", func(t *testing.T) {
 					_, err := callAs(t, services, ctx, keystore, "IssueCertificate", &xkmsv1.IssueCertificateRequest{
-						CommonName: caller.name + "-unknown-svc", Profile: "server", Algorithm: "no-such-algorithm",
+						CommonName: caller.name + "-unknown-svc", Profile: "client", Algorithm: "no-such-algorithm",
 					})
 					require.Error(t, err)
 				})
@@ -425,7 +467,7 @@ func TestCallerTenantCA_UnprefixedIPSANStaysAnIP(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			wrapped := withCallerTenant(inner, raw, tc.trustDomain)
-			certPEM, _, _, _, err := wrapped.IssueCertificateRaw(acmeCtx, "ip-"+tc.name, "", addresses, 0, "server", tc.algorithm, "")
+			certPEM, _, _, _, err := wrapped.IssueCertificateRaw(acmeCtx, "ip-"+tc.name, "", addresses, 0, "client", tc.algorithm, "")
 			require.NoError(t, err)
 			leaf := parseLeaf(t, certPEM)
 			// go-xkms lists each address twice, so compare the sets.
@@ -476,9 +518,9 @@ func TestKeystoreCA_StampsConfiguredSPIFFETrustDomain(t *testing.T) {
 			require.True(t, ok, "got %T", resp)
 			return got.CertificatePem
 		}},
-		{name: "IssueCertificate", wantKind: qrdbspiffe.KindService, issue: func(t *testing.T) []byte {
+		{name: "IssueCertificate", wantKind: qrdbspiffe.KindUser, issue: func(t *testing.T) []byte {
 			resp, err := callAs(t, services, acmeCtx, keystore, "IssueCertificate",
-				&xkmsv1.IssueCertificateRequest{CommonName: "acme-svc", Profile: "server"})
+				&xkmsv1.IssueCertificateRequest{CommonName: "acme-svc", Profile: "client"})
 			require.NoError(t, err)
 			got, ok := resp.(*xkmsv1.IssueCertificateResponse)
 			require.True(t, ok, "got %T", resp)

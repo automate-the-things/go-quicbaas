@@ -150,23 +150,14 @@ func TestTrustedCAIssue(t *testing.T) {
 	})
 }
 
-// TestTCGCAIssueEK issues an EK certificate through Security().TCGCA().
-//
-// The server issues TCG certificates in the system tenant only. Every
-// transport in this suite authenticates as the system admin (see
-// RunForTransports and TestRunner.Authenticate), so the caller is the system
-// tenant and the issuance succeeds.
+// TestTCGCAIssueEK: an EK request carries only a public key, no evidence that
+// the key is in a TPM, so the server refuses it on every transport, for the
+// system tenant this suite authenticates as too.
 func TestTCGCAIssueEK(t *testing.T) {
 	RunForAllTransports(t, "TCGCAIssueEK", func(t *testing.T, runner *TestRunner) {
-		commonName := uniqueTrustedCAName("ek")
-		stdout, stderr, err := runner.Run(TCGCAIssueEKCommand(commonName, writeTrustedCAPublicKey(t)))
-		require.NoError(t, err, "trusted-ca tcg ek should succeed for the system tenant: %s", stderr)
-		var issued xkmstransport.IssueEKCertificateResponse
-		require.NoError(t, json.Unmarshal([]byte(stdout), &issued), "tcg ek json should parse")
-		cert, perr := x509.ParseCertificate(issued.CertificateDER)
-		require.NoError(t, perr, "the EK certificate should parse")
-		assert.NotNil(t, cert)
-		assert.NotEmpty(t, issued.SerialNumber)
+		stdout, stderr, err := runner.Run(TCGCAIssueEKCommand(uniqueTrustedCAName("ek"), writeTrustedCAPublicKey(t)))
+		require.Error(t, err, "trusted-ca tcg ek must be refused")
+		assert.Contains(t, stdout+stderr, "evidence")
 	})
 }
 

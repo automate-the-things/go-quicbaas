@@ -20,6 +20,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 
 	clusterenroll "github.com/jeremyhahn/go-qrdb/sdk/go/clusterenroll"
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
@@ -301,7 +302,7 @@ func (s *Server) buildClusterCAMultiIdentityConfig(caStoreType xkmssdk.StoreType
 		intermediateValid = 5
 	}
 
-	return &xkmssdk.TrustedCAMultiIdentityConfig{
+	cfg := &xkmssdk.TrustedCAMultiIdentityConfig{
 		Identity: []xkmssdk.TrustedCAIdentity{
 			{
 				Subject: xkmssdk.TrustedCASubject{
@@ -332,7 +333,17 @@ func (s *Server) buildClusterCAMultiIdentityConfig(caStoreType xkmssdk.StoreType
 		DefaultValidityDays: s.config.CA.DefaultValidityDays,
 		HomeDir:             standaloneQRDBDataDir(s.config),
 	}
+	if anchors := s.config.CA.TCG.TrustAnchorPaths; len(anchors) > 0 {
+		cfg.TCGConfig = newOf(cfg.TCGConfig)
+		cfg.TCGConfig.TrustAnchors = newOf(cfg.TCGConfig.TrustAnchors)
+		cfg.TCGConfig.TrustAnchors.ExternalRootPaths = slices.Clone(anchors)
+	}
+	return cfg
 }
+
+// newOf allocates a zero value of the type the nil pointer names: the go-xkms
+// SDK exposes the TCG trust-anchor fields but not the names of their types.
+func newOf[T any](*T) *T { return new(T) }
 
 // adoptStagedClusterCACerts imports the full CA certificate set the cluster ACME
 // first-node pre-stage persisted (clustercasdk.StagedCACertsPath) into the

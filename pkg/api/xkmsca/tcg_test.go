@@ -30,8 +30,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	qberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
-	testca "github.com/jeremyhahn/go-quicbaas/pkg/testutil/xkmsca"
 )
 
 // fakeTCGCA answers the TCG verbs; every other TCGCA method is the nil
@@ -80,29 +80,15 @@ func tcgTestKeyAndCert(t *testing.T) ([]byte, *x509.Certificate) {
 // TestXKMSTCGCAServicer_DelegatesToTheTCGCA pins #1330's TCGCAService: each
 // verb parses its wire input and delegates to the wired TCGCA.
 func TestXKMSTCGCAServicer_DelegatesToTheTCGCA(t *testing.T) {
-	pubDER, cert := tcgTestKeyAndCert(t)
-	ca := &fakeTCGCA{cert: cert, enrollment: &xkmssdk.TCGEnrollmentResult{IAKCertDER: []byte("IAK"), CredentialBlob: []byte("BLOB")}}
+	ca := &fakeTCGCA{enrollment: &xkmssdk.TCGEnrollmentResult{IAKCertDER: []byte("IAK"), CredentialBlob: []byte("BLOB")}}
 	svc := NewTCG(ca, "")
 	require.NotNil(t, svc)
 	ctx := tenantctx.WithTenant(context.Background(), tenantctx.SystemTenantID)
 
-	ek, err := svc.IssueEKCertificate(ctx, &xkmstransport.IssueEKCertificateRequest{CommonName: "dev-1", Organization: "acme", EKPublicKey: pubDER})
-	require.NoError(t, err)
-	assert.Equal(t, cert.Raw, ek.CertificateDER)
-	assert.Contains(t, string(ek.CertificatePEM), "BEGIN CERTIFICATE")
-	assert.Equal(t, "2a", ek.SerialNumber)
-	assert.Equal(t, "dev-1", ca.gotReq.Subject.CommonName)
-	assert.Equal(t, "acme", ca.gotReq.Subject.Organization)
-	assert.IsType(t, &ecdsa.PublicKey{}, ca.gotPub)
-
-	ak, err := svc.IssueAKCertificate(ctx, &xkmstransport.IssueAKCertificateRequest{CommonName: "ak-1", PublicKey: pubDER})
-	require.NoError(t, err)
-	assert.Equal(t, "2a", ak.SerialNumber)
-	assert.Equal(t, "ak-1", ca.gotReq.Subject.CommonName)
-
 	enrolled, err := svc.EnrollDevice(ctx, &xkmstransport.EnrollDeviceRequest{CommonName: "dev-1", PackedCSR: []byte("PACKED")})
 	require.NoError(t, err)
 	assert.Equal(t, []byte("PACKED"), ca.gotPacked)
+	assert.Equal(t, "dev-1", ca.gotReq.Subject.CommonName)
 	assert.Equal(t, []byte("IAK"), enrolled.IAKCertDER)
 	assert.Equal(t, []byte("BLOB"), enrolled.CredentialBlob)
 }
@@ -170,28 +156,24 @@ func TestXKMSTCGCAServicer_RefusesNonSystemTenants(t *testing.T) {
 	}
 }
 
-// TestXKMSTCGCAServicer_SystemIssuedEKIsRevocable issues an EK certificate
-// through the real go-xkms CA as the system tenant and revokes it through the
-// same adapter: the issuance the tenant guard still admits stays revocable.
-func TestXKMSTCGCAServicer_SystemIssuedEKIsRevocable(t *testing.T) {
-	ca := testca.New(t, "xkmsca-tcg-revoke-ca")
-	if _, ok := ca.(xkmssdk.TCGCA); !ok {
-		t.Fatalf("the go-xkms test CA is not a TCGCA (%T)", ca)
-	}
+// TestXKMSTCGCAServicer_BareKeyIsRefused: an EK or AK request carries only a
+// public key, no evidence that the key is in a TPM. Even the system tenant is
+// refused, and the CA signs nothing.
+func TestXKMSTCGCAServicer_BareKeyIsRefused(t *testing.T) {
+	pubDER, cert := tcgTestKeyAndCert(t)
+	ca := &fakeTCGCA{cert: cert}
 	svc := NewTCG(ca, "")
-	require.NotNil(t, svc)
 	ctx := tenantctx.WithTenant(context.Background(), tenantctx.SystemTenantID)
-	pubDER, _ := tcgTestKeyAndCert(t)
 
-	ek, err := svc.IssueEKCertificate(ctx, &xkmstransport.IssueEKCertificateRequest{CommonName: "dev-revoke", EKPublicKey: pubDER})
-	require.NoError(t, err)
-	require.NotEmpty(t, ek.SerialNumber)
-
-	_, err = NewTCG(ca, "").IssueEKCertificate(tenantctx.WithTenant(context.Background(), "tenant-a"),
-		&xkmstransport.IssueEKCertificateRequest{CommonName: "dev-tenant", EKPublicKey: pubDER})
-	require.ErrorIs(t, err, ErrXKMSCATCGTenantUnsupported)
-
-	revoked, err := newXKMSCAServicer(ca, "").RevokeCertificate(ctx, &xkmstransport.RevokeCertificateRequest{SerialNumber: ek.SerialNumber})
-	require.NoError(t, err)
-	assert.True(t, revoked.Success)
+	ek, ekErr := svc.IssueEKCertificate(ctx, &xkmstransport.IssueEKCertificateRequest{CommonName: "dev-1", EKPublicKey: pubDER})
+	assert.Nil(t, ek)
+	ak, akErr := svc.IssueAKCertificate(ctx, &xkmstransport.IssueAKCertificateRequest{CommonName: "ak-1", PublicKey: pubDER})
+	assert.Nil(t, ak)
+	for _, err := range []error{ekErr, akErr} {
+		var evidence *XKMSCATCGEvidenceRequiredError
+		require.ErrorAs(t, err, &evidence)
+		assert.Equal(t, qberrors.ErrUnimplemented, evidence.ErrorCode())
+	}
+	assert.Nil(t, ca.gotReq, "the CA was reached without evidence")
+	assert.Nil(t, ca.gotPub, "the CA was reached without evidence")
 }

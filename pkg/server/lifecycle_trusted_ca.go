@@ -14,6 +14,8 @@
 package server
 
 import (
+	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
+
 	"github.com/jeremyhahn/go-quicbaas/pkg/api/xkmsca"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 )
@@ -22,12 +24,16 @@ import (
 // the REST /api/v1/xkms/ca/* routes, the MCP xkms.ca.* tools and the embedded
 // transport's Security().TrustedCA() (#1330). The adapter lives in the
 // untagged pkg/api/xkmsca, so a build without the rest tag still serves
-// the CA. It returns nil before a CA is adopted. The CA is read once through
-// CA(), under the lock UpdateCA replaces it under.
+// the CA. It returns nil before a CA is adopted. Each operation resolves the
+// CA again through CA(), under the lock UpdateCA replaces it under, so an
+// adapter wired before a rotation never serves the retired CA. A tenant-bound
+// issuance that would stamp a service-kind SPIFFE identity is refused.
 func (s *Server) trustedCAService() service.TrustedCAService {
 	ca := s.CA()
 	if ca == nil {
 		return nil
 	}
-	return xkmsca.New(ca, s.config.IAM.SPIFFETrustDomain)
+	return xkmsca.New(ca, s.config.IAM.SPIFFETrustDomain,
+		xkmsca.RefuseServiceKind(),
+		xkmsca.WithCAResolver(func() xkmssdk.TrustedCA { return s.CA() }))
 }

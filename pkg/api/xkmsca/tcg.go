@@ -16,13 +16,13 @@ package xkmsca
 import (
 	"context"
 	"crypto/x509"
-	"encoding/pem"
 	"errors"
 	"fmt"
 
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 	xkmstransport "github.com/jeremyhahn/go-xkms/sdk/go/transport"
 
+	qberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
@@ -92,62 +92,57 @@ func (a *xkmsCAServicer) tcgRequest(ctx context.Context, op, commonName, organiz
 	}, nil
 }
 
-// issuedKeyCertificate parses a DER public key, has issue sign a certificate
-// for it, and returns the certificate as DER, PEM and hex serial.
-func issuedKeyCertificate(op string, pubDER []byte, issue func(pub any) (*x509.Certificate, error)) (der, pemBytes []byte, serial string, err error) {
-	if len(pubDER) == 0 {
-		return nil, nil, "", ErrXKMSCAMissingPublicKey
-	}
-	pub, err := x509.ParsePKIXPublicKey(pubDER)
-	if err != nil {
-		return nil, nil, "", &XKMSCAOperationError{Op: op, Err: err}
-	}
-	cert, err := issue(pub)
-	if err != nil {
-		return nil, nil, "", &XKMSCAOperationError{Op: op, Err: err}
-	}
-	if cert == nil {
-		return nil, nil, "", &XKMSCAOperationError{Op: op, Err: errors.New("ca returned nil certificate")}
-	}
-	return cert.Raw, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert.Raw}), cert.SerialNumber.Text(16), nil
+// XKMSCATCGEvidenceRequiredError refuses a direct EK or AK certificate
+// request. The go-xkms wire request carries only a public key: no manufacturer
+// EK chain and no credential-activation or certify proof, so nothing shows the
+// key lives in a TPM. Device enrollment (EnrollDevice, SignTCGCSR) carries a
+// TCG-CSR-IDEVID instead and stays available.
+type XKMSCATCGEvidenceRequiredError struct {
+	// Op is the short operation label ("issue ek certificate", ...).
+	Op string
 }
 
-// IssueEKCertificate issues an Endorsement Key certificate for a DER EK
-// public key.
+// Error implements error.
+func (e *XKMSCATCGEvidenceRequiredError) Error() string {
+	return "xkms ca: " + e.Op + ": unavailable: the request carries no evidence that the key is held by a TPM; use device enrollment"
+}
+
+// ErrorCode classifies the refusal as unimplemented: no caller can satisfy it.
+func (e *XKMSCATCGEvidenceRequiredError) ErrorCode() qberrors.ErrorCode {
+	return qberrors.ErrUnimplemented
+}
+
+// refuseBareKey checks an EK or AK request like every TCG verb and then
+// refuses it: see XKMSCATCGEvidenceRequiredError.
+func (a *xkmsCAServicer) refuseBareKey(ctx context.Context, op, commonName, organization, tenant string, pubDER []byte) error {
+	if _, _, err := a.tcgRequest(ctx, op, commonName, organization, tenant); err != nil {
+		return err
+	}
+	if len(pubDER) == 0 {
+		return ErrXKMSCAMissingPublicKey
+	}
+	if _, err := x509.ParsePKIXPublicKey(pubDER); err != nil {
+		return &XKMSCAOperationError{Op: op, Err: err}
+	}
+	return &XKMSCATCGEvidenceRequiredError{Op: op}
+}
+
+// IssueEKCertificate validates the request and refuses it: a bare EK public
+// key is no evidence of a TPM. The CA is not called.
 func (a *xkmsCAServicer) IssueEKCertificate(ctx context.Context, req *xkmstransport.IssueEKCertificateRequest) (*xkmstransport.IssueEKCertificateResponse, error) {
 	if req == nil {
 		return nil, ErrXKMSCANilRequest
 	}
-	tcg, certReq, err := a.tcgRequest(ctx, "issue ek certificate", req.CommonName, req.Organization, req.TenantID)
-	if err != nil {
-		return nil, err
-	}
-	der, p, serial, err := issuedKeyCertificate("issue ek certificate", req.EKPublicKey, func(pub any) (*x509.Certificate, error) {
-		return tcg.IssueEKCertificate(ctx, certReq, pub)
-	})
-	if err != nil {
-		return nil, err
-	}
-	return &xkmstransport.IssueEKCertificateResponse{CertificateDER: der, CertificatePEM: p, SerialNumber: serial}, nil
+	return nil, a.refuseBareKey(ctx, "issue ek certificate", req.CommonName, req.Organization, req.TenantID, req.EKPublicKey)
 }
 
-// IssueAKCertificate issues an Attestation Key certificate for a DER AK
-// public key.
+// IssueAKCertificate validates the request and refuses it: a bare AK public
+// key is no evidence of a TPM. The CA is not called.
 func (a *xkmsCAServicer) IssueAKCertificate(ctx context.Context, req *xkmstransport.IssueAKCertificateRequest) (*xkmstransport.IssueAKCertificateResponse, error) {
 	if req == nil {
 		return nil, ErrXKMSCANilRequest
 	}
-	tcg, certReq, err := a.tcgRequest(ctx, "issue ak certificate", req.CommonName, req.Organization, req.TenantID)
-	if err != nil {
-		return nil, err
-	}
-	der, p, serial, err := issuedKeyCertificate("issue ak certificate", req.PublicKey, func(pub any) (*x509.Certificate, error) {
-		return tcg.IssueAKCertificate(ctx, certReq, pub)
-	})
-	if err != nil {
-		return nil, err
-	}
-	return &xkmstransport.IssueAKCertificateResponse{CertificateDER: der, CertificatePEM: p, SerialNumber: serial}, nil
+	return nil, a.refuseBareKey(ctx, "issue ak certificate", req.CommonName, req.Organization, req.TenantID, req.PublicKey)
 }
 
 // SignTCGCSR signs a packed TCG-CSR-IDEVID and returns the IAK and IDevID

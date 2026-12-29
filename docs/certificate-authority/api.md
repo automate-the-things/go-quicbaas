@@ -147,10 +147,48 @@ and [Certificate types](../../../go-xkms/docs/ca/certificate-types.md).
 
 ### Service-kind SPIFFE identities
 
-The REST `POST /api/v1/xkms/ca/issue` and `POST /api/v1/xkms/ca/sign` routes
-and the MCP `xkms.ca.issueCert` and `xkms.ca.signCSR` tools need only
-`certs:generate`, which is no grant to mint a workload identity. When a SPIFFE
-trust domain is configured, a request whose profile would stamp a service-kind
-(`svc`) SPIFFE ID, such as `server`, is refused with 403 (MCP: forbidden)
-before the CA is called. User-kind (`client`) leaves still issue. Service
-identities are issued by the service plane's grant path (go-quicbaas#3108).
+Issuing and CSR signing need only `certs:generate`, which is no grant to mint a
+workload identity. When a SPIFFE trust domain is configured, a request whose
+profile would stamp a service-kind (`svc`) SPIFFE ID, such as `server` or an
+empty profile, is refused before the CA is called. User-kind (`client`) leaves
+still issue. Service identities are issued by the service plane's grant path
+(go-quicbaas#3108). The refusal is the same on every path:
+
+| Path | Refusal |
+|---|---|
+| REST and QUIC `POST /api/v1/xkms/ca/issue`, `/sign` | 403 |
+| MCP `xkms.ca.issueCert`, `xkms.ca.signCSR` | forbidden |
+| gRPC and Unix `TrustedCAService` `IssueCertificate`, `SignCSR` | `PermissionDenied` |
+| gRPC `xkms.v1.KeystoreService` issuance, for a tenant caller | refused |
+| Embedded `Security().TrustedCA()` | forbidden |
+
+The `profile` argument of `xkms.ca.issueCert` is optional. Without a SPIFFE
+trust domain an empty profile gets the CA's default.
+
+### Naming a tenant
+
+A request that names a tenant other than the caller's is refused, a revocation
+included, and the CA is not called: `PermissionDenied` on gRPC, not found on
+MCP.
+
+## TPM identities
+
+- **EK and AK certificates are unavailable** through `TCGCAService`
+  (`/api/v1/xkms/ca/tcg/ek` and `/ak`, `xkms.ca.tcg.issueEKCert` and
+  `issueAKCert`, `TrustedCAService`, embedded) and `KeystoreService`. The
+  request carries only a public key, which is no evidence that a TPM holds it,
+  so it is refused as unimplemented for every caller. Issuance with evidence is
+  SPEC row `device-identity-evidence`.
+- **Device enrollment and TCG-CSR signing** are available to the system tenant.
+- **`TrustedCAService/IssueDeviceIdentity`** (gRPC, `certs:generate`) issues an
+  `idevid` certificate for the system tenant and returns the IAK certificate
+  with it. An `ek` or `ak` request is refused as unimplemented.
+- **EK trust anchors.** `ca.tcg.trust_anchor_paths` lists PEM files of TPM
+  manufacturer roots. The node's CA takes them at start, standalone and in a
+  cluster. With none configured, EK verification refuses every certificate.
+
+## Retries
+
+The SDK never retries a call that mints a certificate over gRPC or MCP: a lost
+reply does not show that nothing was issued. An `IsRevoked` reply that carries
+no `revoked` field is an error, never "not revoked".

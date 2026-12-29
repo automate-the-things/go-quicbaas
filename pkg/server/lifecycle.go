@@ -572,6 +572,11 @@ func (s *Server) initializeCA() error {
 		StoreType:               issuingIdentity.GetStoreType(),
 		DefaultCertValidityDays: caConfig.GetDefaultValidityDays(),
 	}
+	if anchors := s.config.CA.TCG.TrustAnchorPaths; len(anchors) > 0 {
+		caCAConfig.TCGConfig = newOf(caCAConfig.TCGConfig)
+		caCAConfig.TCGConfig.TrustAnchors = newOf(caCAConfig.TCGConfig.TrustAnchors)
+		caCAConfig.TCGConfig.TrustAnchors.ExternalRootPaths = slices.Clone(anchors)
+	}
 	// Revocation state and the CRL derived from it are persisted beside the
 	// CA's certificates. go-xkms requires a durable store and has no in-memory
 	// fallback, so a revocation survives a restart.

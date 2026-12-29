@@ -1,0 +1,18 @@
+### Security
+
+- The gRPC, Unix and embedded CA service and the gRPC `KeystoreService` refuse a tenant's request for a service-kind SPIFFE identity, as REST and MCP already did (#1661).
+- An EK or AK certificate request that carries only a public key is refused on every CA service transport, because it is no evidence that a TPM holds the key (#1661).
+- Revoking a certificate while naming another tenant is refused (#1661).
+- The Go SDK reports an error when an `IsRevoked` reply has no `revoked` field, instead of "not revoked" (#1661).
+
+### Added
+
+- `TrustedCAService/IssueDeviceIdentity` on gRPC issues an IDevID certificate and returns the IAK certificate with it (#1661).
+
+### Fixed
+
+- `ca.tcg.trust_anchor_paths` reaches the CA a node builds, standalone and in a cluster (#1661).
+- After a node adopts another CA, every transport serves the adopted CA (#1661).
+- The Go SDK no longer retries a certificate-minting call over gRPC or MCP, which could issue a second certificate (#1661).
+- The MCP `xkms.ca.issueCert` tool accepts a request with no `profile` (#1661).
+- A tenant that lists scheduler jobs with no owner type also sees the system-owned jobs that target it (#1661).

@@ -216,6 +216,48 @@ func TestXKMSCAIssueCert_RefusesServiceKind(t *testing.T) {
 	require.NotNil(t, out)
 }
 
+// TestXKMSCAIssueCert_ProfileIsOptional: with no profile the adapter decides.
+// Without a SPIFFE trust domain the CA applies its default; with one, the
+// identity would be a service one, which certs:generate does not grant.
+func TestXKMSCAIssueCert_ProfileIsOptional(t *testing.T) {
+	ctx := tenantctx.WithTenant(context.Background(), "tenant-a")
+	args := map[string]interface{}{"common_name": "bob", "validity_days": 1}
+	issue := func(trustDomain string) (interface{}, error) {
+		registry := NewToolRegistry(newMinimalMockService(), newTestLogger(t))
+		registry.SetCAService(xkmsca.New(testca.New(t, "mcp-ca-profile"), trustDomain, xkmsca.RefuseServiceKind()))
+		return registry.ExecuteTool(ctx, "xkms.ca.issueCert", args)
+	}
+
+	out, err := issue("")
+	require.NoError(t, err)
+	assert.NotEmpty(t, caResultField(t, out, "certificate_pem"))
+
+	_, err = issue("example.test")
+	require.Error(t, err)
+	assert.Equal(t, toolErrorCodeOf(qberrors.ErrForbidden), toolErrorCode(err), "%v", err)
+}
+
+// TestXKMSCARevokeCert_RefusesANamedForeignTenant: a revoke that names another
+// tenant is refused even for the caller's own certificate, which stays valid.
+func TestXKMSCARevokeCert_RefusesANamedForeignTenant(t *testing.T) {
+	registry := NewToolRegistry(newMinimalMockService(), newTestLogger(t))
+	registry.SetCAService(xkmsca.New(testca.New(t, "mcp-ca-revoke"), "example.test"))
+	ctx := tenantctx.WithTenant(context.Background(), "tenant-a")
+	issued, err := registry.ExecuteTool(ctx, "xkms.ca.issueCert", map[string]interface{}{"profile": "client", "common_name": "bob", "validity_days": 1})
+	require.NoError(t, err)
+	serial := caResultField(t, issued, "serial_number")
+
+	_, err = registry.ExecuteTool(ctx, "xkms.ca.revokeCert", map[string]interface{}{"serial_number": serial, "reason": 1, "tenant_id": "tenant-b"})
+	require.Error(t, err)
+	assert.Equal(t, toolErrorCodeOf(qberrors.ErrNotFound), toolErrorCode(err), "%v", err)
+	is, err := registry.ExecuteTool(ctx, "xkms.ca.isRevoked", map[string]interface{}{"serial_number": serial})
+	require.NoError(t, err)
+	assert.Equal(t, false, caResultField(t, is, "revoked"))
+
+	_, err = registry.ExecuteTool(ctx, "xkms.ca.revokeCert", map[string]interface{}{"serial_number": serial, "reason": 1, "tenant_id": "tenant-a"})
+	require.NoError(t, err)
+}
+
 func mustMarshalResult(t *testing.T, v interface{}) interface{} {
 	t.Helper()
 	out, err := marshalResult(v)
