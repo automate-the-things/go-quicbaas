@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
 
@@ -355,7 +356,7 @@ func TestWrapVolumeRuntimeLocksAcrossOperationalSettings(t *testing.T) {
 // ownedVolumeSvcSpec is volumeSvcSpec labelled with the owner workDir.
 func ownedVolumeSvcSpec(workDir string) *orchestration.ContainerSpec {
 	spec := volumeSvcSpec()
-	spec.Labels = map[string]string{orchestration.ContainerOwnerLabel: workDir}
+	spec.Labels = map[string]string{container.ContainerOwnerLabel: workDir}
 	return spec
 }
 

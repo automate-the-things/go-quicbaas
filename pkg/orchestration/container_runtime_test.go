@@ -23,6 +23,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 )
 
@@ -141,11 +142,11 @@ func TestExecContainerRuntime_AutoDetect(t *testing.T) {
 		if err == nil {
 			t.Fatal("expected error when no container runtime is on PATH")
 		}
-		var notAvail *ContainerRuntimeNotAvailableError
+		var notAvail *container.ContainerRuntimeNotAvailableError
 		if !errors.As(err, &notAvail) {
 			t.Fatalf("expected ContainerRuntimeNotAvailableError, got %T: %v", err, err)
 		}
-		if !errors.Is(err, ErrContainerRuntimeNotAvailable) {
+		if !errors.Is(err, container.ErrContainerRuntimeNotAvailable) {
 			t.Error("expected errors.Is(err, ErrContainerRuntimeNotAvailable)")
 		}
 	})
@@ -168,7 +169,7 @@ func TestExecContainerRuntime_AutoDetect(t *testing.T) {
 		if err == nil {
 			t.Fatal("expected error for nonexistent command")
 		}
-		var notAvail *ContainerRuntimeNotAvailableError
+		var notAvail *container.ContainerRuntimeNotAvailableError
 		if !errors.As(err, &notAvail) {
 			t.Fatalf("expected ContainerRuntimeNotAvailableError, got %T: %v", err, err)
 		}
@@ -1049,21 +1050,21 @@ func TestExecContainerRuntime_BuildRunArgs_Privilege(t *testing.T) {
 
 func TestTruncateID(t *testing.T) {
 	t.Run("LongID", func(t *testing.T) {
-		got := truncateID("abcdef1234567890abcdef")
+		got := container.TruncateID("abcdef1234567890abcdef")
 		if len(got) != 12 {
 			t.Errorf("expected 12 chars, got %d: %q", len(got), got)
 		}
 	})
 
 	t.Run("ShortID", func(t *testing.T) {
-		got := truncateID("abc")
+		got := container.TruncateID("abc")
 		if got != "abc" {
 			t.Errorf("expected 'abc', got %q", got)
 		}
 	})
 
 	t.Run("ExactlyTwelve", func(t *testing.T) {
-		got := truncateID("123456789012")
+		got := container.TruncateID("123456789012")
 		if got != "123456789012" {
 			t.Errorf("expected '123456789012', got %q", got)
 		}
@@ -1394,7 +1395,7 @@ func TestExecContainerRuntime_RunInteractive_StartFailure(t *testing.T) {
 			t.Fatal("expected error for nonexistent command")
 		}
 
-		var interactiveErr *ContainerInteractiveStartError
+		var interactiveErr *container.ContainerInteractiveStartError
 		if !errors.As(err, &interactiveErr) {
 			t.Fatalf("expected ContainerInteractiveStartError, got %T: %v", err, err)
 		}
@@ -1404,7 +1405,7 @@ func TestExecContainerRuntime_RunInteractive_StartFailure(t *testing.T) {
 		if interactiveErr.Operation != "start" {
 			t.Errorf("Operation = %q, want %q", interactiveErr.Operation, "start")
 		}
-		if !errors.Is(err, ErrContainerInteractiveStart) {
+		if !errors.Is(err, container.ErrContainerInteractiveStart) {
 			t.Error("errors.Is should match ErrContainerInteractiveStart")
 		}
 	})
@@ -1430,7 +1431,7 @@ func TestExecContainerRuntime_RunInteractive_PostLaunchFailureNamesContainer(t *
 	if !errors.Is(err, ErrImageDigestUnresolved) {
 		t.Fatalf("RunInteractive = %v, want ErrImageDigestUnresolved", err)
 	}
-	if got := launchedContainerID(err); got != "pinned-agent" {
+	if got := container.LaunchedContainerID(err); got != "pinned-agent" {
 		t.Fatalf("launched container = %q, want %q", got, "pinned-agent")
 	}
 }

@@ -23,6 +23,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 )
 
 // =============================================================================
@@ -319,14 +321,14 @@ func TestExecContainerRuntime_Exec_MissingContainer(t *testing.T) {
 	if result != nil {
 		t.Errorf("Exec() result = %+v, want nil when nothing ran", result)
 	}
-	var notFound *ContainerNotFoundError
+	var notFound *container.ContainerNotFoundError
 	if !errors.As(err, &notFound) {
 		t.Fatalf("Exec() error = %T (%v), want *ContainerNotFoundError", err, err)
 	}
 	if notFound.ContainerID != "ctr-gone" {
 		t.Errorf("ContainerID = %q, want the container the caller named", notFound.ContainerID)
 	}
-	if !errors.Is(err, ErrContainerNotFound) {
+	if !errors.Is(err, container.ErrContainerNotFound) {
 		t.Error("expected errors.Is(err, ErrContainerNotFound)")
 	}
 }
@@ -366,7 +368,7 @@ func TestExecContainerRuntime_Exec_StoppedContainer(t *testing.T) {
 			if result != nil {
 				t.Errorf("Exec() result = %+v, want nil when nothing ran", result)
 			}
-			var stopped *ContainerNotRunningError
+			var stopped *container.ContainerNotRunningError
 			if !errors.As(err, &stopped) {
 				t.Fatalf("Exec() error = %T (%v), want *ContainerNotRunningError", err, err)
 			}
@@ -376,7 +378,7 @@ func TestExecContainerRuntime_Exec_StoppedContainer(t *testing.T) {
 			if stopped.Message != tc.stderr {
 				t.Errorf("Message = %q, want the runtime's own words %q", stopped.Message, tc.stderr)
 			}
-			if !errors.Is(err, ErrContainerNotRunning) {
+			if !errors.Is(err, container.ErrContainerNotRunning) {
 				t.Error("expected errors.Is(err, ErrContainerNotRunning)")
 			}
 			if !strings.Contains(err.Error(), tc.stderr) {
@@ -432,11 +434,11 @@ func TestExecContainerRuntime_Exec_RuntimeUnrunnable(t *testing.T) {
 	if result != nil {
 		t.Errorf("Exec() result = %+v, want nil", result)
 	}
-	var execErr *ContainerExecError
+	var execErr *container.ContainerExecError
 	if !errors.As(err, &execErr) {
 		t.Fatalf("Exec() error = %T (%v), want *ContainerExecError", err, err)
 	}
-	if !errors.Is(err, ErrContainerExec) {
+	if !errors.Is(err, container.ErrContainerExec) {
 		t.Error("expected errors.Is(err, ErrContainerExec)")
 	}
 	if execErr.ContainerID != "ctr-1" {
@@ -458,7 +460,7 @@ func TestExecContainerRuntime_Exec_SignalledProcessIsNotAnAnswer(t *testing.T) {
 	if result != nil {
 		t.Errorf("Exec() result = %+v, want nil for a signalled process", result)
 	}
-	var execErr *ContainerExecError
+	var execErr *container.ContainerExecError
 	if !errors.As(err, &execErr) {
 		t.Fatalf("Exec() error = %T (%v), want *ContainerExecError", err, err)
 	}
@@ -608,7 +610,7 @@ func TestExecContainerRuntime_Exec_ContextCancelled(t *testing.T) {
 func assertCancelledExec(t *testing.T, err error, containerID string, cause error) {
 	t.Helper()
 
-	var execErr *ContainerExecError
+	var execErr *container.ContainerExecError
 	if !errors.As(err, &execErr) {
 		t.Fatalf("Exec() error = %T (%v), want *ContainerExecError", err, err)
 	}
@@ -618,7 +620,7 @@ func assertCancelledExec(t *testing.T, err error, containerID string, cause erro
 	if !errors.Is(err, cause) {
 		t.Errorf("expected errors.Is(err, %v), got %v", cause, err)
 	}
-	if !errors.Is(err, ErrContainerExec) {
+	if !errors.Is(err, container.ErrContainerExec) {
 		t.Error("expected errors.Is(err, ErrContainerExec)")
 	}
 }
@@ -831,7 +833,7 @@ func TestExecContainerRuntime_Exec_EnvFileFailsClosed(t *testing.T) {
 		Cmd: []string{"git", "push"},
 		Env: map[string]string{"GIT_TOKEN": execCanary},
 	})
-	var envErr *ContainerEnvFileError
+	var envErr *container.ContainerEnvFileError
 	if !errors.As(err, &envErr) {
 		t.Fatalf("Exec() error = %T (%v), want *ContainerEnvFileError", err, err)
 	}

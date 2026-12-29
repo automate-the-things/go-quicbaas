@@ -27,6 +27,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
 
@@ -98,13 +99,13 @@ func (j *JobRuntime) launch(ctx context.Context, spec *orchestration.ContainerSp
 
 	state, err := j.runtime.CreateContainer(ctx, config)
 	if err != nil {
-		return "", &orchestration.ContainerStartError{Image: spec.Image, Cause: err}
+		return "", &container.ContainerStartError{Image: spec.Image, Cause: err}
 	}
 	if err := start(state.ID); err != nil {
 		if rmErr := j.runtime.RemoveContainer(context.WithoutCancel(ctx), state.ID, true); rmErr != nil {
 			err = errors.Join(err, rmErr)
 		}
-		return "", &orchestration.ContainerStartError{Image: spec.Image, Cause: err}
+		return "", &container.ContainerStartError{Image: spec.Image, Cause: err}
 	}
 	return state.ID, nil
 }
@@ -146,17 +147,17 @@ type interactiveSession struct {
 
 	// done is closed once exit is set and the container is removed.
 	done chan struct{}
-	exit orchestration.ContainerExit
+	exit container.ContainerExit
 }
 
 func (s *interactiveSession) supervise(ctx context.Context) {
 	defer close(s.done)
 	background := context.WithoutCancel(ctx)
 
-	exited := make(chan orchestration.ContainerExit, 1)
+	exited := make(chan container.ContainerExit, 1)
 	go func() {
 		code, err := s.runtime.WaitContainer(background, s.id)
-		exited <- orchestration.ContainerExit{Known: err == nil && code >= 0, Code: int(code)}
+		exited <- container.ContainerExit{Known: err == nil && code >= 0, Code: int(code)}
 	}()
 
 	select {
@@ -176,12 +177,12 @@ func (s *interactiveSession) supervise(ctx context.Context) {
 
 // wait reports how the container ended: an unknown exit when ctx ends first,
 // or when the runtime killed the container because its launch context ended.
-func (s *interactiveSession) wait(ctx context.Context) orchestration.ContainerExit {
+func (s *interactiveSession) wait(ctx context.Context) container.ContainerExit {
 	select {
 	case <-s.done:
 		return s.exit
 	case <-ctx.Done():
-		return orchestration.ContainerExit{}
+		return container.ContainerExit{}
 	}
 }
 
@@ -200,7 +201,7 @@ func (j *JobRuntime) Exec(ctx context.Context, containerID string, spec *orchest
 		return nil, err
 	}
 	if !running {
-		return nil, &orchestration.ContainerNotRunningError{ContainerID: containerID, Message: "container is not running"}
+		return nil, &container.ContainerNotRunningError{ContainerID: containerID, Message: "container is not running"}
 	}
 
 	opts := ExecOptions{
@@ -214,12 +215,12 @@ func (j *JobRuntime) Exec(ctx context.Context, containerID string, spec *orchest
 	result, err := j.runtime.Exec(ctx, containerID, opts)
 	if err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
-			return nil, &orchestration.ContainerExecError{ContainerID: containerID, Cause: ctxErr}
+			return nil, &container.ContainerExecError{ContainerID: containerID, Cause: ctxErr}
 		}
 		if errors.Is(err, ErrContainerNotFound) {
-			return nil, &orchestration.ContainerNotFoundError{ContainerID: containerID}
+			return nil, &container.ContainerNotFoundError{ContainerID: containerID}
 		}
-		return nil, &orchestration.ContainerExecError{ContainerID: containerID, Cause: err}
+		return nil, &container.ContainerExecError{ContainerID: containerID, Cause: err}
 	}
 	return &orchestration.ExecResult{
 		ExitCode: result.ExitCode,
@@ -235,9 +236,9 @@ func (j *JobRuntime) Stop(ctx context.Context, containerID string) error {
 	}
 	if err := j.runtime.StopContainer(ctx, containerID, jobStopTimeoutSeconds); err != nil {
 		if errors.Is(err, ErrContainerNotFound) {
-			return &orchestration.ContainerNotFoundError{ContainerID: containerID}
+			return &container.ContainerNotFoundError{ContainerID: containerID}
 		}
-		return &orchestration.ContainerStopError{ContainerID: containerID, Cause: err}
+		return &container.ContainerStopError{ContainerID: containerID, Cause: err}
 	}
 	return nil
 }
@@ -254,15 +255,15 @@ func (j *JobRuntime) Remove(ctx context.Context, containerID string) error {
 		// those through here too.
 		reclaimed, reclaimErr := j.reclaimLeftover(containerID)
 		if reclaimErr != nil {
-			return &orchestration.ContainerStopError{ContainerID: containerID, Cause: reclaimErr}
+			return &container.ContainerStopError{ContainerID: containerID, Cause: reclaimErr}
 		}
 		if !reclaimed {
-			return &orchestration.ContainerNotFoundError{ContainerID: containerID}
+			return &container.ContainerNotFoundError{ContainerID: containerID}
 		}
 		return nil
 	}
 	if err != nil {
-		return &orchestration.ContainerStopError{ContainerID: containerID, Cause: err}
+		return &container.ContainerStopError{ContainerID: containerID, Cause: err}
 	}
 	return nil
 }
@@ -297,7 +298,7 @@ func (j *JobRuntime) Logs(_ context.Context, containerID string) (io.ReadCloser,
 	stdout, stderr, err := j.runtime.Logs(containerID)
 	if err != nil {
 		if errors.Is(err, ErrContainerNotFound) {
-			return nil, &orchestration.ContainerNotFoundError{ContainerID: containerID}
+			return nil, &container.ContainerNotFoundError{ContainerID: containerID}
 		}
 		return nil, &orchestration.TransportError{Operation: "logs", Cause: err}
 	}
@@ -312,7 +313,7 @@ func (j *JobRuntime) IsRunning(ctx context.Context, containerID string) (bool, e
 	state, err := j.runtime.InspectContainer(ctx, containerID)
 	if err != nil {
 		if errors.Is(err, ErrContainerNotFound) {
-			return false, &orchestration.ContainerNotFoundError{ContainerID: containerID}
+			return false, &container.ContainerNotFoundError{ContainerID: containerID}
 		}
 		return false, &orchestration.TransportError{Operation: "inspect", Cause: err}
 	}
@@ -340,14 +341,14 @@ func (j *JobRuntime) Pull(ctx context.Context, image string) error {
 		return &orchestration.InputValidationError{Field: "image", Message: "cannot be empty"}
 	}
 	if err := j.runtime.PullImage(ctx, image); err != nil {
-		return &orchestration.ContainerImagePullError{Image: image, Cause: err}
+		return &container.ContainerImagePullError{Image: image, Cause: err}
 	}
 	return nil
 }
 
 // ensureImage pulls ref unless the runtime already stores it. An image ID
 // is never pulled, since no registry serves it: a missing ID is an
-// orchestration.ImageNotFoundError.
+// container.ImageNotFoundError.
 func (j *JobRuntime) ensureImage(ctx context.Context, ref string) error {
 	_, err := j.runtime.backends.images.Inspect(ctx, ref)
 	if err == nil {
@@ -355,9 +356,9 @@ func (j *JobRuntime) ensureImage(ctx context.Context, ref string) error {
 	}
 	if _, byID := imageIDReference(ref); byID {
 		if errors.Is(err, ErrImageNotFound) {
-			return &orchestration.ImageNotFoundError{Image: ref}
+			return &container.ImageNotFoundError{Image: ref}
 		}
-		return &orchestration.ImageInspectError{Image: ref, Cause: err}
+		return &container.ImageInspectError{Image: ref, Cause: err}
 	}
 	return j.Pull(ctx, ref)
 }

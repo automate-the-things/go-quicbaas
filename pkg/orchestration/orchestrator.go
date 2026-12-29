@@ -30,6 +30,7 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	qerrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
@@ -1867,7 +1868,7 @@ func (s *agentServiceImpl) SpawnSession(ctx context.Context, req *SpawnSessionRe
 		}
 
 		s.logger.Debugf("spawned sandboxed session: id=%s backend=%s container=%s",
-			sessionID, req.Backend, truncateID(containerID))
+			sessionID, req.Backend, container.TruncateID(containerID))
 
 		s.publishEvent(ctx, tenantID, "session_spawned", map[string]string{
 			"session_id":   sessionID,
@@ -4486,7 +4487,7 @@ func (s *agentServiceImpl) reconcileSpawnedContainerState(
 	switch {
 	case err == nil && running:
 		return false, nil
-	case err != nil && !errors.As(err, new(*ContainerNotFoundError)):
+	case err != nil && !errors.As(err, new(*container.ContainerNotFoundError)):
 		// The probe could not answer. Nothing is known; nothing is written.
 		return false, nil
 	}
@@ -4504,7 +4505,7 @@ func (s *agentServiceImpl) reconcileSpawnedContainerState(
 	if record, err := s.store.GetSession(ctx, storageTenant, sessionID); err != nil || record.Status != SessionStateClosed {
 		return true, &AgentServiceError{
 			Sentinel: ErrAgentServiceUnavailable,
-			Message: "container " + truncateID(containerID) + " for session " + sessionID +
+			Message: "container " + container.TruncateID(containerID) + " for session " + sessionID +
 				" exited before its record was persisted and the record could not be closed",
 		}
 	}

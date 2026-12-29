@@ -33,6 +33,7 @@ import (
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"golang.org/x/crypto/ssh"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
 
@@ -1991,14 +1992,14 @@ func (c *fakeContainer) exec(containerID string, spec *orchestration.ExecSpec) (
 		ContainerID: containerID, WorkDir: spec.WorkDir, Cmd: append([]string(nil), spec.Cmd...), Env: spec.Env,
 	})
 	if root := path.Dir(c.checkout); c.checkout != "" && spec.WorkDir != root && !strings.HasPrefix(spec.WorkDir, root+"/") {
-		return nil, &orchestration.ContainerExecError{
+		return nil, &container.ContainerExecError{
 			ContainerID: containerID,
 			Cause: &InvalidInputError{Field: "work_dir", Message: "the command named " + spec.WorkDir +
 				", which is outside this container's checkout root " + root},
 		}
 	}
 	if c.stopped {
-		return nil, &orchestration.ContainerNotRunningError{
+		return nil, &container.ContainerNotRunningError{
 			ContainerID: containerID,
 			Message:     "Error response from daemon: container " + containerID + " is not running",
 		}
@@ -2454,7 +2455,7 @@ func (c *fakeContainer) credentialTier(containerID string, spec *orchestration.E
 		return false, nil, nil
 	}
 	if c.stopped {
-		return true, nil, &orchestration.ContainerNotRunningError{
+		return true, nil, &container.ContainerNotRunningError{
 			ContainerID: containerID,
 			Message:     "Error response from daemon: container " + containerID + " is not running",
 		}

@@ -26,6 +26,7 @@ import (
 	"time"
 
 	softwarefactoryworker "github.com/jeremyhahn/go-quicbaas/deployments/agents/software-factory-worker"
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/sdlc"
 )
@@ -148,7 +149,7 @@ func (e *fakeEngine) InspectImage(_ context.Context, ref string) (*orchestration
 	}
 	info, ok := e.images[ref]
 	if !ok {
-		return nil, &orchestration.ImageNotFoundError{Image: ref}
+		return nil, &container.ImageNotFoundError{Image: ref}
 	}
 	return info, nil
 }

@@ -30,6 +30,7 @@ import (
 	"google.golang.org/grpc/test/bufconn"
 
 	proto "github.com/jeremyhahn/go-quicbaas/api/proto"
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/fleet"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
@@ -97,15 +98,15 @@ var _ orchestration.AgentBackend = (*stubSandboxBackend)(nil)
 type availableContainerRuntime struct{}
 
 func (r *availableContainerRuntime) Run(context.Context, *orchestration.ContainerSpec) (string, error) {
-	return "", &orchestration.ContainerRuntimeNotAvailableError{Message: "this test launches no container"}
+	return "", &container.ContainerRuntimeNotAvailableError{Message: "this test launches no container"}
 }
 
 func (r *availableContainerRuntime) RunInteractive(context.Context, *orchestration.ContainerSpec) (*orchestration.InteractiveProcess, error) {
-	return nil, &orchestration.ContainerRuntimeNotAvailableError{Message: "this test launches no container"}
+	return nil, &container.ContainerRuntimeNotAvailableError{Message: "this test launches no container"}
 }
 
 func (r *availableContainerRuntime) Exec(context.Context, string, *orchestration.ExecSpec) (*orchestration.ExecResult, error) {
-	return nil, &orchestration.ContainerRuntimeNotAvailableError{Message: "this test runs nothing in a container"}
+	return nil, &container.ContainerRuntimeNotAvailableError{Message: "this test runs nothing in a container"}
 }
 
 func (r *availableContainerRuntime) Stop(context.Context, string) error   { return nil }

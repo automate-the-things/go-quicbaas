@@ -6,15 +6,17 @@ import (
 	"slices"
 	"testing"
 	"time"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 )
 
 // stubOwnedLister returns a fixed listing.
 type stubOwnedLister struct {
-	cs  []OwnedContainer
+	cs  []container.OwnedContainer
 	err error
 }
 
-func (l *stubOwnedLister) ListOwned(context.Context, string) ([]OwnedContainer, error) {
+func (l *stubOwnedLister) ListOwned(context.Context, string) ([]container.OwnedContainer, error) {
 	return l.cs, l.err
 }
 
@@ -40,7 +42,7 @@ func newOwnedVolumeRuntime(t *testing.T, opts ...VolumeRuntimeOption) (*VolumeRu
 // ownedDataSpec is dataSpec carrying the owner label "/srv/agent".
 func ownedDataSpec(name string) *ContainerSpec {
 	s := dataSpec(name)
-	s.Labels = map[string]string{ContainerOwnerLabel: "/srv/agent"}
+	s.Labels = map[string]string{container.ContainerOwnerLabel: "/srv/agent"}
 	return s
 }
 
@@ -93,11 +95,11 @@ func TestVolumeRuntimeReconcileKeepsListedContainers(t *testing.T) {
 		name        string
 		interactive bool
 		spec        string
-		listed      OwnedContainer
+		listed      container.OwnedContainer
 	}{
-		{"by name", true, "a", OwnedContainer{ID: "0123456789abcdef", Name: "ctr-a"}},
-		{"by full ID", false, "a", OwnedContainer{ID: "ctr-a", Name: "other"}},
-		{"by short ID", false, "abcdef012345", OwnedContainer{ID: "ctr-abcdef012345ffffffff", Name: "other"}},
+		{"by name", true, "a", container.OwnedContainer{ID: "0123456789abcdef", Name: "ctr-a"}},
+		{"by full ID", false, "a", container.OwnedContainer{ID: "ctr-a", Name: "other"}},
+		{"by short ID", false, "abcdef012345", container.OwnedContainer{ID: "ctr-abcdef012345ffffffff", Name: "other"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -116,7 +118,7 @@ func TestVolumeRuntimeReconcileKeepsListedContainers(t *testing.T) {
 					t.Fatalf("Run: %v", err)
 				}
 			}
-			listing := []OwnedContainer{tc.listed}
+			listing := []container.OwnedContainer{tc.listed}
 			cs, err := vr.ReconcileVolumes(ctx, "/srv/agent", &stubOwnedLister{cs: listing})
 			if err != nil {
 				t.Fatalf("ReconcileVolumes: %v", err)
@@ -189,7 +191,7 @@ func TestVolumeRuntimeReconcileNeedsTheOwnerLabel(t *testing.T) {
 		if err != nil {
 			t.Fatalf("RunInteractive: %v", err)
 		}
-		listing := []OwnedContainer{{ID: "zzz", Name: "other"}}
+		listing := []container.OwnedContainer{{ID: "zzz", Name: "other"}}
 		cs, err := vr.ReconcileVolumes(ctx, "/srv/other", &stubOwnedLister{cs: listing})
 		if err != nil {
 			t.Fatalf("ReconcileVolumes: %v", err)

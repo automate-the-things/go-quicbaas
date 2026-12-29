@@ -16,10 +16,9 @@ package orchestration
 import (
 	"context"
 	"errors"
+	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration/prompts"
 	"slices"
 	"time"
-
-	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration/prompts"
 )
 
 // =============================================================================

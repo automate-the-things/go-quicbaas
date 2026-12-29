@@ -19,16 +19,15 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path"
 	"path/filepath"
-	"regexp"
 	"slices"
-	"strings"
 	"time"
 
 	bscommon "github.com/jeremyhahn/go-blockstore/pkg/common"
 	bsfactory "github.com/jeremyhahn/go-blockstore/pkg/factory"
 	bslocal "github.com/jeremyhahn/go-blockstore/pkg/local"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 )
 
 type (
@@ -81,9 +80,6 @@ var (
 	// size. Volumes are grow-only: a shrink would cut the filesystem on it.
 	ErrVolumeShrink = errors.New("volume: resize is grow-only")
 
-	// ErrVolumeClaim is returned when a VolumeClaim is malformed.
-	ErrVolumeClaim = errors.New("volume: invalid claim")
-
 	// ErrVolumeInUse is returned when a launch claims a volume another owner
 	// holds, another container on this runtime or another volume runtime on
 	// the host: a volume has one owner at a time.
@@ -111,75 +107,7 @@ func NewVolumeProvider(name string, settings map[string]string) (VolumeProvider,
 	return p, nil
 }
 
-// volumeNamePattern bounds a claim's name. The name becomes the volume's name
-// in the backend (an LVM logical volume, a DRBD resource) and a directory
-// under the staging root, so it is kept to a portable, path-safe set.
-var volumeNamePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9_.-]{0,62}$`)
-
-// VolumeClaim is a workload's request for one block volume.
-//
-// A claim with FSType is mounted on the host and reaches the container as a
-// bind mount at Target. A claim without FSType is a raw block device: the
-// attacher reports its device path, and a broker-class launch passes it
-// through as a device at Target (or at the host's device path).
-type VolumeClaim struct {
-	// Name identifies the volume. The attacher looks the volume up under this
-	// name and provisions it when it does not exist, so a relaunch reattaches
-	// the same volume.
-	Name string `json:"name"`
-
-	// SizeBytes is the usable capacity. A volume found smaller than this is
-	// grown to it; one found larger is left as it is.
-	SizeBytes int64 `json:"size_bytes"`
-
-	// FSType is the filesystem the volume is created with ("ext4", "xfs").
-	// Empty means a raw block device.
-	FSType string `json:"fs_type,omitempty"`
-
-	// Target is the absolute path inside the container: the mount point with
-	// FSType (required), the device node's path without it (optional).
-	Target string `json:"target,omitempty"`
-
-	// ReadOnly mounts the volume read-only.
-	ReadOnly bool `json:"readonly,omitempty"`
-
-	// Replicas is passed to the provider; zero means the provider's natural
-	// count.
-	Replicas int `json:"replicas,omitempty"`
-
-	// Labels are passed to the provider as the volume's labels.
-	Labels map[string]string `json:"labels,omitempty"`
-}
-
-// Validate reports whether the claim is well-formed. It checks only what the
-// orchestration side owns; the provider validates the rest (the filesystem
-// type against its allowlist, the name against its backend's rules).
-func (c VolumeClaim) Validate() error {
-	if !volumeNamePattern.MatchString(c.Name) {
-		return fmt.Errorf("%w: name %q must match %s", ErrVolumeClaim, c.Name, volumeNamePattern)
-	}
-	if c.SizeBytes <= 0 {
-		return fmt.Errorf("%w: volume %q: size_bytes must be positive", ErrVolumeClaim, c.Name)
-	}
-	if c.Replicas < 0 {
-		return fmt.Errorf("%w: volume %q: replicas must not be negative", ErrVolumeClaim, c.Name)
-	}
-	if c.FSType == "" {
-		// A raw volume's target is the device node's path in the container
-		// (optional: empty keeps the host's device path). It lands in a
-		// colon-separated --device value, so a colon is refused.
-		if c.Target != "" && (!path.IsAbs(c.Target) || path.Clean(c.Target) != c.Target || c.Target == "/" || strings.Contains(c.Target, ":")) {
-			return fmt.Errorf("%w: volume %q: raw target %q must be a clean absolute device path", ErrVolumeClaim, c.Name, c.Target)
-		}
-		return nil
-	}
-	if c.Target == "" || !path.IsAbs(c.Target) || path.Clean(c.Target) != c.Target || c.Target == "/" {
-		return fmt.Errorf("%w: volume %q: target %q must be a clean absolute path other than /", ErrVolumeClaim, c.Name, c.Target)
-	}
-	return nil
-}
-
-func (c VolumeClaim) spec() VolumeSpec {
+func volumeSpecOf(c container.VolumeClaim) VolumeSpec {
 	return VolumeSpec{
 		Name:      c.Name,
 		SizeBytes: c.SizeBytes,
@@ -192,7 +120,7 @@ func (c VolumeClaim) spec() VolumeSpec {
 // AttachedVolume is a claim attached on this node.
 type AttachedVolume struct {
 	// Claim is the claim the volume was attached for.
-	Claim VolumeClaim `json:"claim"`
+	Claim container.VolumeClaim `json:"claim"`
 
 	// VolumeID is the provider's identifier for the volume.
 	VolumeID string `json:"volume_id"`
@@ -268,20 +196,20 @@ func (a *VolumeAttacher) Encrypted() bool { return a.encrypted }
 
 // Ensure returns the ID of the claim's volume, provisioning it when it does not
 // exist and growing it when it is smaller than the claim.
-func (a *VolumeAttacher) Ensure(ctx context.Context, claim VolumeClaim) (string, error) {
+func (a *VolumeAttacher) Ensure(ctx context.Context, claim container.VolumeClaim) (string, error) {
 	id, _, _, _, err := a.ensure(ctx, claim, false)
 	return id, err
 }
 
 // ensure is Ensure, also reporting the volume's size afterwards and whether
 // the volume existed before this call.
-func (a *VolumeAttacher) ensure(ctx context.Context, claim VolumeClaim, growAfterAttach bool) (id string, size int64, existed, grow bool, err error) {
+func (a *VolumeAttacher) ensure(ctx context.Context, claim container.VolumeClaim, growAfterAttach bool) (id string, size int64, existed, grow bool, err error) {
 	if err := claim.Validate(); err != nil {
 		return "", 0, false, false, err
 	}
 	st, err := a.provider.Status(ctx, claim.Name)
 	if errors.Is(err, bscommon.ErrNotFound) {
-		vol, perr := a.provider.Provision(ctx, claim.spec())
+		vol, perr := a.provider.Provision(ctx, volumeSpecOf(claim))
 		if perr != nil {
 			return "", 0, false, false, fmt.Errorf("volume %q: provision: %w", claim.Name, perr)
 		}
@@ -366,7 +294,7 @@ func (a *VolumeAttacher) Demote(ctx context.Context, volID string) error {
 // released again and the error is returned, so a failed launch leaves nothing
 // attached. A replicated volume is promoted to primary after Attach, before
 // any grow and Mount.
-func (a *VolumeAttacher) Attach(ctx context.Context, claims []VolumeClaim) ([]AttachedVolume, error) {
+func (a *VolumeAttacher) Attach(ctx context.Context, claims []container.VolumeClaim) ([]AttachedVolume, error) {
 	vols, _, err := a.attach(ctx, claims, nil)
 	return vols, err
 }
@@ -376,7 +304,7 @@ func (a *VolumeAttacher) Attach(ctx context.Context, claims []VolumeClaim) ([]At
 // the replicated device, which holds the ciphertext; its plaintext mapping is
 // not exposed, so a raw claim would hand the container the encrypted bytes
 // (and let it overwrite the encryption header).
-func (a *VolumeAttacher) refuseUnservable(claims []VolumeClaim) error {
+func (a *VolumeAttacher) refuseUnservable(claims []container.VolumeClaim) error {
 	if !a.encrypted {
 		return nil
 	}
@@ -397,7 +325,7 @@ func (a *VolumeAttacher) refuseUnservable(claims []VolumeClaim) error {
 // volume before its Attach and again after it (see attachOne), so a caller can
 // record what a launch killed part way left on the node. The entry after
 // Attach carries the promotion of a replicated volume, recorded before Promote.
-func (a *VolumeAttacher) attach(ctx context.Context, claims []VolumeClaim, journal func(AttachedVolume) error) (vols, held []AttachedVolume, err error) {
+func (a *VolumeAttacher) attach(ctx context.Context, claims []container.VolumeClaim, journal func(AttachedVolume) error) (vols, held []AttachedVolume, err error) {
 	if err := validateClaims(claims); err != nil {
 		return nil, nil, err
 	}
@@ -435,7 +363,7 @@ func (a *VolumeAttacher) attach(ctx context.Context, claims []VolumeClaim, journ
 // volume are both harmless); and after Attach, with its DevicePath. A journal
 // error before Attach returns nothing to release; after it, the attached
 // volume, so the rollback detaches it.
-func (a *VolumeAttacher) attachOne(ctx context.Context, claim VolumeClaim, journal func(AttachedVolume) error) (AttachedVolume, error) {
+func (a *VolumeAttacher) attachOne(ctx context.Context, claim container.VolumeClaim, journal func(AttachedVolume) error) (AttachedVolume, error) {
 	id, size, existed, grow, err := a.ensure(ctx, claim, true)
 	if err != nil {
 		return AttachedVolume{}, err
@@ -623,7 +551,7 @@ func ContainerMounts(vols []AttachedVolume) []ContainerMount {
 	return out
 }
 
-func validateClaims(claims []VolumeClaim) error {
+func validateClaims(claims []container.VolumeClaim) error {
 	names := make(map[string]struct{}, len(claims))
 	targets := make(map[string]struct{}, len(claims))
 	for _, c := range claims {
@@ -631,14 +559,14 @@ func validateClaims(claims []VolumeClaim) error {
 			return err
 		}
 		if _, dup := names[c.Name]; dup {
-			return fmt.Errorf("%w: volume %q claimed twice", ErrVolumeClaim, c.Name)
+			return fmt.Errorf("%w: volume %q claimed twice", container.ErrVolumeClaim, c.Name)
 		}
 		names[c.Name] = struct{}{}
 		if c.Target == "" {
 			continue
 		}
 		if _, dup := targets[c.Target]; dup {
-			return fmt.Errorf("%w: two volumes target %q", ErrVolumeClaim, c.Target)
+			return fmt.Errorf("%w: two volumes target %q", container.ErrVolumeClaim, c.Target)
 		}
 		targets[c.Target] = struct{}{}
 	}

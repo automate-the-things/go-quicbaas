@@ -21,6 +21,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 )
 
 // =============================================================================
@@ -77,7 +79,7 @@ func (r *multiSpecContainerRuntime) Stop(context.Context, string) error { return
 // inside a container; a call would be a test asserting behaviour it never
 // arranged, so it refuses rather than answering.
 func (r *multiSpecContainerRuntime) Exec(context.Context, string, *ExecSpec) (*ExecResult, error) {
-	return nil, &ContainerExecError{ContainerID: "fake", Cause: errNoExecInThisTest}
+	return nil, &container.ContainerExecError{ContainerID: "fake", Cause: errNoExecInThisTest}
 }
 func (r *multiSpecContainerRuntime) Remove(context.Context, string) error { return nil }
 func (r *multiSpecContainerRuntime) Logs(context.Context, string) (io.ReadCloser, error) {

@@ -10,6 +10,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 )
 
 // =============================================================================
@@ -54,7 +56,7 @@ type containerCLIRuntime struct {
 	// exit, when set, is what the launched process's Wait reports. Nil
 	// reports an unknown exit, as a runtime that cannot say how its
 	// container ended does.
-	exit *ContainerExit
+	exit *container.ContainerExit
 
 	mu      sync.Mutex
 	specs   []*ContainerSpec
@@ -110,12 +112,12 @@ func (r *containerCLIRuntime) RunInteractive(ctx context.Context, spec *Containe
 		ContainerID: r.containerID,
 		Stdin:       backendStdin,
 		Stdout:      backendStdout,
-		Wait: func(context.Context) ContainerExit {
+		Wait: func(context.Context) container.ContainerExit {
 			r.mu.Lock()
 			defer r.mu.Unlock()
 			r.waits++
 			if r.exit == nil {
-				return ContainerExit{}
+				return container.ContainerExit{}
 			}
 			return *r.exit
 		},
@@ -160,10 +162,10 @@ func (r *containerCLIRuntime) Remove(_ context.Context, id string) error {
 	return r.removeErr
 }
 func (r *containerCLIRuntime) Exec(context.Context, string, *ExecSpec) (*ExecResult, error) {
-	return nil, &ContainerExecError{ContainerID: r.containerID, Cause: errNoExecInThisTest}
+	return nil, &container.ContainerExecError{ContainerID: r.containerID, Cause: errNoExecInThisTest}
 }
 func (r *containerCLIRuntime) Logs(context.Context, string) (io.ReadCloser, error) {
-	return nil, &ContainerNotFoundError{ContainerID: r.containerID}
+	return nil, &container.ContainerNotFoundError{ContainerID: r.containerID}
 }
 func (r *containerCLIRuntime) IsRunning(context.Context, string) (bool, error) {
 	if r.isRunningErr != nil {
@@ -426,7 +428,7 @@ func TestSpawnContainerCLI_CloseReportsAContainerThatWouldNotGo(t *testing.T) {
 		t.Fatalf("required CLI spawn failed: %v", err)
 	}
 	closeErr := backend.Close(t.Context(), sess.ID)
-	var stopErr *ContainerStopError
+	var stopErr *container.ContainerStopError
 	if !errors.As(closeErr, &stopErr) || stopErr.ContainerID != "ctr-stuck" {
 		t.Fatalf("Close = %v, want a ContainerStopError naming the container", closeErr)
 	}
@@ -452,15 +454,15 @@ func TestSpawnContainerCLI_LabelsTheContainerWithItsRealSession(t *testing.T) {
 		t.Fatalf("required CLI spawn failed: %v", err)
 	}
 	labels := rt.lastSpec().Labels
-	if labels[ContainerSessionLabel] != sess.ID || sess.ID == "" || sess.ID == "pending" {
+	if labels[container.ContainerSessionLabel] != sess.ID || sess.ID == "" || sess.ID == "pending" {
 		t.Fatalf("session label = %q, session = %q; the label must be the registered ID",
-			labels[ContainerSessionLabel], sess.ID)
+			labels[container.ContainerSessionLabel], sess.ID)
 	}
-	if labels[ContainerJobLabel] != "job-42" {
-		t.Errorf("job label = %q, want job-42", labels[ContainerJobLabel])
+	if labels[container.ContainerJobLabel] != "job-42" {
+		t.Errorf("job label = %q, want job-42", labels[container.ContainerJobLabel])
 	}
-	if labels[ContainerTenantLabel] != "acme" {
-		t.Errorf("tenant label = %q, want acme", labels[ContainerTenantLabel])
+	if labels[container.ContainerTenantLabel] != "acme" {
+		t.Errorf("tenant label = %q, want acme", labels[container.ContainerTenantLabel])
 	}
 	if !backend.HoldsSession(sess.ID) {
 		t.Fatal("the backend does not hold the session its container is labelled with")
@@ -550,14 +552,14 @@ func TestSpawnContainerCLI_SilentContainer_ReportsTheContainerNotAnExitCode(t *t
 	if err == nil {
 		t.Fatal("a spawn whose container never spoke returned a session")
 	}
-	var closed *ContainerStreamClosedError
+	var closed *container.ContainerStreamClosedError
 	if !errors.As(err, &closed) {
 		t.Fatalf("error %[1]T(%[1]v) is not *ContainerStreamClosedError", err)
 	}
 	if closed.ContainerID != rt.containerID {
 		t.Errorf("ContainerStreamClosedError.ContainerID = %q, want %q", closed.ContainerID, rt.containerID)
 	}
-	if !errors.Is(err, ErrContainerStreamClosed) {
+	if !errors.Is(err, container.ErrContainerStreamClosed) {
 		t.Error("the error does not wrap ErrContainerStreamClosed")
 	}
 	var exited *StreamJSONProcessExitedError
@@ -570,11 +572,11 @@ func TestSpawnContainerCLI_SilentContainer_ReportsTheContainerNotAnExitCode(t *t
 // runtime can say how the container ended, the report carries it, so a worker
 // that crashed is told apart from a stream that was cut (go-quicbaas#1064).
 func TestSpawnContainerCLI_SilentContainer_CarriesTheRuntimesExit(t *testing.T) {
-	rt := &containerCLIRuntime{t: t, containerID: "ctr-crashed", silent: true, exit: &ContainerExit{Known: true, Code: 1}}
+	rt := &containerCLIRuntime{t: t, containerID: "ctr-crashed", silent: true, exit: &container.ContainerExit{Known: true, Code: 1}}
 	backend := newContainerCLIBackend(t, rt)
 
 	_, err := backend.Spawn(t.Context(), requiredCLISpawn(t.TempDir()))
-	var closed *ContainerStreamClosedError
+	var closed *container.ContainerStreamClosedError
 	if !errors.As(err, &closed) {
 		t.Fatalf("error %[1]T(%[1]v) is not *ContainerStreamClosedError", err)
 	}
@@ -595,7 +597,7 @@ func TestSpawnContainerCLI_DeadContainer_ReportsTheContainerNotABrokenPipe(t *te
 	if err == nil {
 		t.Fatal("a spawn into a dead container returned a session")
 	}
-	var closed *ContainerStreamClosedError
+	var closed *container.ContainerStreamClosedError
 	if !errors.As(err, &closed) {
 		t.Fatalf("error %[1]T(%[1]v) is not *ContainerStreamClosedError", err)
 	}
@@ -655,7 +657,7 @@ func TestSpawnContainerCLI_StatusReportsADeadContainerAsClosed(t *testing.T) {
 	for name, kill := range map[string]func(rt *containerCLIRuntime){
 		"the container stopped": func(rt *containerCLIRuntime) { rt.notRunning = true },
 		"the container was removed by --rm": func(rt *containerCLIRuntime) {
-			rt.isRunningErr = &ContainerNotFoundError{ContainerID: rt.containerID}
+			rt.isRunningErr = &container.ContainerNotFoundError{ContainerID: rt.containerID}
 		},
 	} {
 		t.Run(name, func(t *testing.T) {

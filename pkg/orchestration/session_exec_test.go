@@ -19,6 +19,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 )
 
 // =============================================================================
@@ -395,14 +397,14 @@ func TestAgentService_ExecSession_NoContainerRuntime(t *testing.T) {
 func TestAgentService_ExecSession_RuntimeFailurePropagates(t *testing.T) {
 	t.Parallel()
 
-	want := &ContainerNotFoundError{ContainerID: liveContainerID}
+	want := &container.ContainerNotFoundError{ContainerID: liveContainerID}
 	rig := newExecSessionRig(t, &mockContainerRuntime{available: true, execErr: want})
 
 	_, err := rig.service.ExecSession(rig.ctx, &ExecSessionRequest{
 		SessionID: liveContainerSession,
 		Spec:      commitSpec(),
 	})
-	var notFound *ContainerNotFoundError
+	var notFound *container.ContainerNotFoundError
 	if !errors.As(err, &notFound) {
 		t.Fatalf("ExecSession() error = %T (%v), want *ContainerNotFoundError", err, err)
 	}

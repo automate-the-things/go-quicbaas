@@ -31,6 +31,7 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	proto "github.com/jeremyhahn/go-quicbaas/api/proto"
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/security"
@@ -1124,7 +1125,7 @@ func (s *GRPCSpawnServer) mapPromptError(err error) error {
 	if s.draining.Load() {
 		return status.Error(codes.Unavailable, errNodeDraining.Error()+": "+err.Error())
 	}
-	var closed *orchestration.ContainerStreamClosedError
+	var closed *container.ContainerStreamClosedError
 	if errors.As(err, &closed) && !closed.WorkerCrashed() {
 		return status.Error(codes.Unavailable, errContainerTransportLost.Error()+": "+err.Error())
 	}

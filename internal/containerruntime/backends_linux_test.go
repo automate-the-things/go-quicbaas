@@ -30,6 +30,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
 
@@ -236,7 +237,7 @@ func TestStorageImageStore_ResolvesAndRunsByImageID(t *testing.T) {
 		Command:     []string{"true"},
 		NetworkNone: true,
 	})
-	var notFound *orchestration.ImageNotFoundError
+	var notFound *container.ImageNotFoundError
 	require.ErrorAs(t, err, &notFound)
 }
 

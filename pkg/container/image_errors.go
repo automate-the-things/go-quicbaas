@@ -11,14 +11,14 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-package orchestration
+package container
 
 import (
 	"errors"
 	"strings"
 )
 
-// Sentinel errors for the image lifecycle (container_image.go).
+// Sentinel errors for the image lifecycle (pkg/orchestration/container_image.go).
 var (
 	// ErrImageBuild indicates an image could not be built.
 	ErrImageBuild = errors.New("container: image build failed")

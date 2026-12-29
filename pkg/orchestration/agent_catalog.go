@@ -15,11 +15,10 @@ package orchestration
 
 import (
 	"context"
+	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration/prompts"
 	"strconv"
 	"strings"
 	"time"
-
-	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration/prompts"
 )
 
 // =============================================================================

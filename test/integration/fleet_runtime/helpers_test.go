@@ -27,6 +27,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/fleet"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/ollama"
@@ -225,7 +226,7 @@ func (r *stubContainerRuntime) Stop(_ context.Context, _ string) error { return 
 // inside a container; a call would be a test asserting behaviour it never
 // arranged, so it refuses rather than answering.
 func (r *stubContainerRuntime) Exec(context.Context, string, *orchestration.ExecSpec) (*orchestration.ExecResult, error) {
-	return nil, &orchestration.ContainerExecError{ContainerID: "fake", Cause: errNoExecInThisTest}
+	return nil, &container.ContainerExecError{ContainerID: "fake", Cause: errNoExecInThisTest}
 }
 func (r *stubContainerRuntime) Remove(_ context.Context, _ string) error { return nil }
 func (r *stubContainerRuntime) Logs(_ context.Context, _ string) (io.ReadCloser, error) {

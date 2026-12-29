@@ -22,6 +22,8 @@ import (
 	"reflect"
 	"strconv"
 	"strings"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 )
 
 // ContainerRuntime abstracts OCI container operations.
@@ -115,7 +117,7 @@ type PendingVolumeReleaser interface {
 // releases the volumes of the containers it launched that the listing no
 // longer shows; the fleet reaper lists through it each pass.
 type ContainerVolumeReconciler interface {
-	ReconcileVolumes(ctx context.Context, owner string, lister OwnedContainerLister) ([]OwnedContainer, error)
+	ReconcileVolumes(ctx context.Context, owner string, lister container.OwnedContainerLister) ([]container.OwnedContainer, error)
 }
 
 // RuntimeAs returns the first runtime in rt's wrapper chain, rt itself
@@ -168,30 +170,7 @@ type InteractiveProcess struct {
 	// It is what tells a worker that crashed apart from a container stream the
 	// infrastructure closed (go-quicbaas#1064): only the former has an exit
 	// code of its own.
-	Wait func(ctx context.Context) ContainerExit
-}
-
-// ContainerExit is how a container's entrypoint process ended, as far as the
-// runtime could tell.
-type ContainerExit struct {
-	// Known is set when the runtime's foreground process exited on its own
-	// with a status. It is unset when the process was killed by a signal, when
-	// the wait failed, or when it did not finish within the caller's bound.
-	Known bool
-
-	// Code is the exit status, meaningful only when Known.
-	Code int
-}
-
-// containerRuntimeFailureExitCode is the status docker and podman give their
-// own failure — the runtime lost its daemon, or could not run the container —
-// as opposed to a status the container's process chose.
-const containerRuntimeFailureExitCode = 125
-
-// WorkerCrashed reports whether the exit is the worker's own non-zero exit: a
-// known status that is neither success nor the runtime's own failure.
-func (e ContainerExit) WorkerCrashed() bool {
-	return e.Known && e.Code != 0 && e.Code != containerRuntimeFailureExitCode
+	Wait func(ctx context.Context) container.ContainerExit
 }
 
 // ContainerSpec defines a container to run. No external library dependencies.
@@ -339,7 +318,7 @@ type ContainerSpec struct {
 	// Mounts (which is what ContainerConfigDigest measures). Any other
 	// runtime refuses a spec that still carries volumes, through Validate,
 	// rather than launch the workload without its storage.
-	Volumes []VolumeClaim `json:"volumes,omitempty"`
+	Volumes []container.VolumeClaim `json:"volumes,omitempty"`
 
 	// ConfigRefs are the parameters and secrets the instance receives,
 	// by reference: ContainerConfigDigest measures the references, and a

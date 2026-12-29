@@ -35,6 +35,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	softwarefactoryworker "github.com/jeremyhahn/go-quicbaas/deployments/agents/software-factory-worker"
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/sdlc"
@@ -173,7 +174,7 @@ func TestE2E_BuildInspectTagPushAndPullByDigest(t *testing.T) {
 	pinned := registry + "/it/software-factory-worker@" + digest
 	docker(t, "rmi", "-f", remote)
 	_, err = rt.InspectImage(ctx, pinned)
-	require.ErrorIs(t, err, orchestration.ErrImageNotFound)
+	require.ErrorIs(t, err, container.ErrImageNotFound)
 	require.NoError(t, rt.Pull(ctx, pinned))
 	removeImages(t, pinned)
 	pulled, err := rt.InspectImage(ctx, pinned)

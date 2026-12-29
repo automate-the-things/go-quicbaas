@@ -26,6 +26,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
 
@@ -144,7 +145,7 @@ func TestJobRuntime_Lifecycle(t *testing.T) {
 	require.NoError(t, logs.Close())
 
 	require.NoError(t, jr.Remove(ctx, id))
-	var notFound *orchestration.ContainerNotFoundError
+	var notFound *container.ContainerNotFoundError
 	_, err = jr.IsRunning(ctx, id)
 	require.ErrorAs(t, err, &notFound)
 	require.ErrorAs(t, jr.Stop(ctx, id), &notFound)
@@ -160,7 +161,7 @@ func TestJobRuntime_RemoveRetriesAPartialRemoval(t *testing.T) {
 
 	doubles.rootfs.removeErr = errTestBackend
 	err = jr.Remove(t.Context(), id)
-	var stopErr *orchestration.ContainerStopError
+	var stopErr *container.ContainerStopError
 	require.ErrorAs(t, err, &stopErr)
 	require.ErrorIs(t, err, errTestBackend)
 	assert.Len(t, doubles.engine.destroyed, 1)
@@ -171,7 +172,7 @@ func TestJobRuntime_RemoveRetriesAPartialRemoval(t *testing.T) {
 	assert.Contains(t, doubles.rootfs.removed, id)
 	assert.False(t, bundleExists(t, jr, id))
 
-	var notFound *orchestration.ContainerNotFoundError
+	var notFound *container.ContainerNotFoundError
 	require.ErrorAs(t, jr.Remove(t.Context(), id), &notFound)
 }
 
@@ -188,7 +189,7 @@ func TestJobRuntime_RunFailures(t *testing.T) {
 		doubles.images.pullErr = errTestBackend
 
 		_, err := jr.Run(t.Context(), &orchestration.ContainerSpec{Network: "none", Image: "busybox:latest"})
-		var pullErr *orchestration.ContainerImagePullError
+		var pullErr *container.ContainerImagePullError
 		require.ErrorAs(t, err, &pullErr)
 		require.ErrorIs(t, err, errTestBackend)
 	})
@@ -198,7 +199,7 @@ func TestJobRuntime_RunFailures(t *testing.T) {
 		doubles.engine.startErr = errTestBackend
 
 		_, err := jr.Run(t.Context(), &orchestration.ContainerSpec{Network: "none", Image: "alpine:latest"})
-		var startErr *orchestration.ContainerStartError
+		var startErr *container.ContainerStartError
 		require.ErrorAs(t, err, &startErr)
 		require.ErrorIs(t, err, errTestBackend)
 		assert.Len(t, doubles.engine.destroyed, 1, "the created container is removed")
@@ -220,7 +221,7 @@ func TestJobRuntime_RunFailures(t *testing.T) {
 	t.Run("PullFailureIsTyped", func(t *testing.T) {
 		jr, doubles := newTestJobRuntime(t)
 		doubles.images.pullErr = errTestBackend
-		var pullErr *orchestration.ContainerImagePullError
+		var pullErr *container.ContainerImagePullError
 		require.ErrorAs(t, jr.Pull(t.Context(), "busybox:latest"), &pullErr)
 	})
 }
@@ -360,9 +361,9 @@ func TestJobRuntime_Exec_WorkDirEnvAndStdin(t *testing.T) {
 func TestJobRuntime_Exec_MissingContainer(t *testing.T) {
 	jr, _ := newTestJobRuntime(t)
 	_, err := jr.Exec(t.Context(), "nope", &orchestration.ExecSpec{Cmd: []string{"true"}})
-	var notFound *orchestration.ContainerNotFoundError
+	var notFound *container.ContainerNotFoundError
 	require.ErrorAs(t, err, &notFound)
-	require.ErrorIs(t, err, orchestration.ErrContainerNotFound)
+	require.ErrorIs(t, err, container.ErrContainerNotFound)
 }
 
 func TestJobRuntime_Exec_StoppedContainer(t *testing.T) {
@@ -371,9 +372,9 @@ func TestJobRuntime_Exec_StoppedContainer(t *testing.T) {
 	require.NoError(t, jr.Stop(t.Context(), id))
 
 	_, err := jr.Exec(t.Context(), id, &orchestration.ExecSpec{Cmd: []string{"true"}})
-	var stopped *orchestration.ContainerNotRunningError
+	var stopped *container.ContainerNotRunningError
 	require.ErrorAs(t, err, &stopped)
-	require.ErrorIs(t, err, orchestration.ErrContainerNotRunning)
+	require.ErrorIs(t, err, container.ErrContainerNotRunning)
 	assert.Empty(t, doubles.engine.execs)
 }
 
@@ -410,10 +411,10 @@ func TestJobRuntime_Exec_ContextCancelled(t *testing.T) {
 	defer cancel()
 	result, err := jr.Exec(ctx, id, &orchestration.ExecSpec{Cmd: []string{"sleep", "60"}})
 	assert.Nil(t, result)
-	var execErr *orchestration.ContainerExecError
+	var execErr *container.ContainerExecError
 	require.ErrorAs(t, err, &execErr)
 	require.ErrorIs(t, err, context.DeadlineExceeded)
-	require.ErrorIs(t, err, orchestration.ErrContainerExec)
+	require.ErrorIs(t, err, container.ErrContainerExec)
 }
 
 func TestJobRuntime_Exec_EngineFailure(t *testing.T) {
@@ -422,7 +423,7 @@ func TestJobRuntime_Exec_EngineFailure(t *testing.T) {
 	doubles.engine.execErr = errTestBackend
 
 	_, err := jr.Exec(t.Context(), id, &orchestration.ExecSpec{Cmd: []string{"true"}})
-	var execErr *orchestration.ContainerExecError
+	var execErr *container.ContainerExecError
 	require.ErrorAs(t, err, &execErr)
 	require.ErrorIs(t, err, errTestBackend)
 }
@@ -463,11 +464,11 @@ func TestJobRuntime_RunInteractive_StreamsStdoutAndReportsExit(t *testing.T) {
 	assert.Equal(t, "{\"jsonrpc\":\"2.0\"}\n", string(out), "stdout carries only the entrypoint's output")
 
 	exit := proc.Wait(t.Context())
-	assert.Equal(t, orchestration.ContainerExit{Known: true, Code: 7}, exit)
+	assert.Equal(t, container.ContainerExit{Known: true, Code: 7}, exit)
 	assert.Equal(t, exit, proc.Wait(t.Context()), "Wait is safe to call again")
 
 	_, err = jr.IsRunning(t.Context(), proc.ContainerID)
-	require.ErrorIs(t, err, orchestration.ErrContainerNotFound, "an exited interactive container is removed")
+	require.ErrorIs(t, err, container.ErrContainerNotFound, "an exited interactive container is removed")
 	require.NoError(t, proc.Stdin.Close())
 	require.NoError(t, proc.Stdout.Close())
 }
@@ -488,10 +489,10 @@ func TestJobRuntime_RunInteractive_FastExitWithAutoRemoveReportsItsCode(t *testi
 
 		_, err = io.ReadAll(proc.Stdout)
 		require.NoError(t, err)
-		require.Equal(t, orchestration.ContainerExit{Known: true, Code: 7}, proc.Wait(t.Context()), "launch %d", i)
+		require.Equal(t, container.ContainerExit{Known: true, Code: 7}, proc.Wait(t.Context()), "launch %d", i)
 
 		_, err = jr.IsRunning(t.Context(), proc.ContainerID)
-		require.ErrorIs(t, err, orchestration.ErrContainerNotFound, "launch %d: the exited container is removed", i)
+		require.ErrorIs(t, err, container.ErrContainerNotFound, "launch %d: the exited container is removed", i)
 		require.NoError(t, proc.Stdin.Close())
 		require.NoError(t, proc.Stdout.Close())
 	}
@@ -590,13 +591,13 @@ func TestJobRuntime_RunInteractive_ContextEndKillsAndRemoves(t *testing.T) {
 
 	expired, expire := context.WithCancel(t.Context())
 	expire()
-	assert.Equal(t, orchestration.ContainerExit{}, proc.Wait(expired), "Wait gives up when its own ctx ends")
+	assert.Equal(t, container.ContainerExit{}, proc.Wait(expired), "Wait gives up when its own ctx ends")
 
 	cancel()
-	assert.Equal(t, orchestration.ContainerExit{}, proc.Wait(t.Context()), "a killed container has no exit of its own")
+	assert.Equal(t, container.ContainerExit{}, proc.Wait(t.Context()), "a killed container has no exit of its own")
 	assert.NotEmpty(t, doubles.engine.lastProcess().receivedSignals(), "the container was signalled")
 	_, err = jr.IsRunning(t.Context(), proc.ContainerID)
-	require.ErrorIs(t, err, orchestration.ErrContainerNotFound)
+	require.ErrorIs(t, err, container.ErrContainerNotFound)
 	require.NoError(t, proc.Stdin.Close())
 	require.NoError(t, proc.Stdout.Close())
 }
@@ -607,7 +608,7 @@ func TestJobRuntime_RunInteractive_StartFailure(t *testing.T) {
 
 	proc, err := jr.RunInteractive(t.Context(), &orchestration.ContainerSpec{Network: "none", Image: "alpine:latest"})
 	assert.Nil(t, proc)
-	var startErr *orchestration.ContainerStartError
+	var startErr *container.ContainerStartError
 	require.ErrorAs(t, err, &startErr)
 	require.ErrorIs(t, err, errTestBackend)
 	assert.Len(t, doubles.engine.destroyed, 1, "the created container is removed")

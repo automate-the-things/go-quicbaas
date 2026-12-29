@@ -19,11 +19,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/jeremyhahn/go-quicbaas/pkg/ollama"
 	"net/http"
 	"net/http/httptest"
 	"testing"
-
-	"github.com/jeremyhahn/go-quicbaas/pkg/ollama"
 )
 
 // newMockOllamaBackend creates an OllamaBackend backed by a mock HTTP server.

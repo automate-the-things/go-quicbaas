@@ -25,6 +25,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
 
@@ -129,7 +130,7 @@ func (c *streamJSONContainer) Remove(context.Context, string) error { return nil
 func (c *streamJSONContainer) Exec(
 	context.Context, string, *orchestration.ExecSpec,
 ) (*orchestration.ExecResult, error) {
-	return nil, &orchestration.ContainerExecError{ContainerID: c.containerID, Cause: errNoExecInThisTest}
+	return nil, &container.ContainerExecError{ContainerID: c.containerID, Cause: errNoExecInThisTest}
 }
 func (c *streamJSONContainer) Logs(context.Context, string) (io.ReadCloser, error) {
 	return io.NopCloser(bytes.NewReader(nil)), nil

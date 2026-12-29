@@ -19,6 +19,8 @@ import (
 	"errors"
 	"os/exec"
 	"strings"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 )
 
 // =============================================================================
@@ -151,7 +153,7 @@ func (r *ExecContainerRuntime) VerifyPinnedImage(ctx context.Context, spec *Cont
 		// The container is not inspectable yet (or at all). See the doc
 		// comment: this is not a pin failure.
 		r.logger.Debugf("container trust: skipping post-launch digest check for %s: %v",
-			truncateID(containerID), err)
+			container.TruncateID(containerID), err)
 		return nil
 	}
 	actualID = firstLine(actualID)
@@ -169,7 +171,7 @@ func (r *ExecContainerRuntime) VerifyPinnedImage(ctx context.Context, spec *Cont
 	}
 
 	r.logger.Debugf("container trust: %s verified against pinned image %s",
-		truncateID(containerID), pinnedRef)
+		container.TruncateID(containerID), pinnedRef)
 	return nil
 }
 
@@ -242,9 +244,9 @@ type ContainerImageDigestMismatchError struct {
 
 // Error implements the error interface.
 func (e *ContainerImageDigestMismatchError) Error() string {
-	return ErrImageDigestMismatch.Error() + ": container " + truncateID(e.ContainerID) +
-		" was created from image " + truncateID(e.ActualImageID) +
-		" but its spec pins " + e.Image + " (" + truncateID(e.ExpectedImageID) + ")"
+	return ErrImageDigestMismatch.Error() + ": container " + container.TruncateID(e.ContainerID) +
+		" was created from image " + container.TruncateID(e.ActualImageID) +
+		" but its spec pins " + e.Image + " (" + container.TruncateID(e.ExpectedImageID) + ")"
 }
 
 // Unwrap returns the sentinel error for errors.Is support.

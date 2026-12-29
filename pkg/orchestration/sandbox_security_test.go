@@ -19,6 +19,8 @@ import (
 	"slices"
 	"strconv"
 	"testing"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 )
 
 // =============================================================================
@@ -352,7 +354,7 @@ func TestSpawnSession_TheOrchestratorsSandboxGetsThePolicy(t *testing.T) {
 		cases := map[string]*ContainerSpec{
 			"broker class": {Image: "ghcr.io/example/agent:v1", PrivilegeClass: PrivilegeClassBroker},
 			"host device":  {Image: "ghcr.io/example/agent:v1", Devices: []ContainerDevice{{HostPath: "/dev/sda"}}},
-			"volume claim": {Image: "ghcr.io/example/agent:v1", Volumes: []VolumeClaim{
+			"volume claim": {Image: "ghcr.io/example/agent:v1", Volumes: []container.VolumeClaim{
 				{Name: "data", SizeBytes: 1 << 30, FSType: "ext4", Target: "/data"}}},
 		}
 		for name, cfg := range cases {

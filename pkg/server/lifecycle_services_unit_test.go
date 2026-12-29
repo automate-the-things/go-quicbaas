@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/serviceplane"
 )
@@ -109,7 +110,7 @@ func (e *sandboxEngine) IsRunning(_ context.Context, id string) (bool, error) {
 	name := e.short(id)
 	e.record("inspect %s", name)
 	if e.gone[name] {
-		return false, &orchestration.ContainerNotFoundError{ContainerID: id}
+		return false, &container.ContainerNotFoundError{ContainerID: id}
 	}
 	if e.inspectErr != nil {
 		return false, e.inspectErr
@@ -121,7 +122,7 @@ func (e *sandboxEngine) ExitCode(_ context.Context, id string) (int, bool, error
 	name := e.short(id)
 	e.record("exit-code %s", name)
 	if e.gone[name] {
-		return 0, false, &orchestration.ContainerNotFoundError{ContainerID: id}
+		return 0, false, &container.ContainerNotFoundError{ContainerID: id}
 	}
 	if e.inspectErr != nil {
 		return 0, false, e.inspectErr

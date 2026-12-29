@@ -19,6 +19,7 @@ import (
 	"path"
 	"strings"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
 
@@ -380,11 +381,11 @@ func (c *gitSteps) probeEnv(workDir string, env map[string]string, args ...strin
 // because the session's container has stopped or no longer exists, and nil
 // for every other exec failure, which is returned as it is.
 func (c *gitSteps) containerGone(err error) *SessionContainerGoneError {
-	var stopped *orchestration.ContainerNotRunningError
+	var stopped *container.ContainerNotRunningError
 	if errors.As(err, &stopped) {
 		return &SessionContainerGoneError{TaskID: c.taskID, SessionID: c.sessionID, ContainerID: stopped.ContainerID, Cause: err}
 	}
-	var missing *orchestration.ContainerNotFoundError
+	var missing *container.ContainerNotFoundError
 	if errors.As(err, &missing) {
 		return &SessionContainerGoneError{TaskID: c.taskID, SessionID: c.sessionID, ContainerID: missing.ContainerID, Cause: err}
 	}

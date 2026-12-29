@@ -16,11 +16,10 @@ package fleet
 import (
 	"context"
 	"errors"
+	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"os"
 	"path/filepath"
 	"testing"
-
-	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
 
 // recordingBackend records the spawn requests it is handed so a test can

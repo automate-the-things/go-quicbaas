@@ -12,6 +12,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 )
 
 // launchRecorder is a ContainerRuntime that records the specs it is handed
@@ -91,7 +93,7 @@ func volumeSpec() *ContainerSpec {
 		Name:   "svc",
 		Image:  "registry.example.com/svc:1",
 		Mounts: []ContainerMount{{Source: "/etc/svc", Target: "/etc/svc", ReadOnly: true}},
-		Volumes: []VolumeClaim{
+		Volumes: []container.VolumeClaim{
 			{Name: "data", SizeBytes: 1 << 30, FSType: "ext4", Target: "/var/lib/svc"},
 			{Name: "logs", SizeBytes: 1 << 20, FSType: "xfs", Target: "/var/log/svc", ReadOnly: true},
 		},
@@ -194,7 +196,7 @@ func (r *idAndErrRuntime) RunInteractive(ctx context.Context, spec *ContainerSpe
 	if r.err != nil {
 		// As ExecContainerRuntime does when a post-launch check fails: no
 		// process, and the started container named only by the error.
-		return nil, &ContainerLaunchedError{ContainerID: p.ContainerID, Cause: r.err}
+		return nil, &container.ContainerLaunchedError{ContainerID: p.ContainerID, Cause: r.err}
 	}
 	return p, nil
 }
@@ -317,7 +319,7 @@ func TestVolumeRuntimePassesSpecsWithoutVolumes(t *testing.T) {
 
 func rawSpec(class string) *ContainerSpec {
 	return &ContainerSpec{Name: "nbd", Image: "registry.example.com/nbd:1", PrivilegeClass: class,
-		Volumes: []VolumeClaim{
+		Volumes: []container.VolumeClaim{
 			{Name: "root", SizeBytes: 1 << 30, Target: "/dev/vol/root"},
 			{Name: "seed", SizeBytes: 1 << 20, Target: "/dev/vol/seed", ReadOnly: true},
 		}}
@@ -427,8 +429,8 @@ func TestVolumeRuntimeReleasesAfterContainerAlreadyGone(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Run: %v", err)
 	}
-	inner.removeErr = &ContainerNotFoundError{ContainerID: id}
-	var notFound *ContainerNotFoundError
+	inner.removeErr = &container.ContainerNotFoundError{ContainerID: id}
+	var notFound *container.ContainerNotFoundError
 	if err := vr.Remove(ctx, id); !errors.As(err, &notFound) {
 		t.Errorf("Remove = %v, want the not-found error", err)
 	}
@@ -443,7 +445,7 @@ func TestVolumeRuntimeReleasesAfterContainerAlreadyGone(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RunInteractive: %v", err)
 	}
-	inner.stopErr = &ContainerNotFoundError{ContainerID: p.ContainerID}
+	inner.stopErr = &container.ContainerNotFoundError{ContainerID: p.ContainerID}
 	if err := vr.Stop(ctx, p.ContainerID); !errors.As(err, &notFound) {
 		t.Errorf("Stop = %v, want the not-found error", err)
 	}
@@ -461,7 +463,7 @@ func TestVolumeRuntimeReleasesAfterContainerAlreadyGone(t *testing.T) {
 		t.Fatalf("Run: %v", err)
 	}
 	busy := errors.New("busy")
-	inner.removeErr = &ContainerNotFoundError{ContainerID: id}
+	inner.removeErr = &container.ContainerNotFoundError{ContainerID: id}
 	prov.failOn["detach data"] = busy
 	err = vr.Remove(ctx, id)
 	if !errors.Is(err, busy) || errors.As(err, &notFound) {
@@ -599,7 +601,7 @@ func dataSpec(name string) *ContainerSpec {
 	return &ContainerSpec{
 		Name:    name,
 		Image:   "registry.example.com/other:1",
-		Volumes: []VolumeClaim{{Name: "data", SizeBytes: 1 << 30, FSType: "ext4", Target: "/data"}},
+		Volumes: []container.VolumeClaim{{Name: "data", SizeBytes: 1 << 30, FSType: "ext4", Target: "/data"}},
 	}
 }
 
@@ -831,7 +833,7 @@ func TestVolumeRuntimeAdoptsRecoveredVolumesByContainerName(t *testing.T) {
 		removeErr error
 	}{
 		{name: "removed"},
-		{name: "already gone", removeErr: &ContainerNotFoundError{ContainerID: "svc"}},
+		{name: "already gone", removeErr: &container.ContainerNotFoundError{ContainerID: "svc"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
@@ -860,7 +862,7 @@ func TestVolumeRuntimeAdoptsRecoveredVolumesByContainerName(t *testing.T) {
 			if tc.removeErr == nil && err != nil {
 				t.Fatalf("Remove: %v", err)
 			}
-			var notFound *ContainerNotFoundError
+			var notFound *container.ContainerNotFoundError
 			if tc.removeErr != nil && !errors.As(err, &notFound) {
 				t.Fatalf("Remove = %v, want the not-found error", err)
 			}
@@ -891,7 +893,7 @@ func TestVolumeRuntimeAdoptedContainersReleaseSeparately(t *testing.T) {
 	other := &ContainerSpec{
 		Name:    "b",
 		Image:   "registry.example.com/other:1",
-		Volumes: []VolumeClaim{{Name: "cache", SizeBytes: 1 << 20, FSType: "ext4", Target: "/cache"}},
+		Volumes: []container.VolumeClaim{{Name: "cache", SizeBytes: 1 << 20, FSType: "ext4", Target: "/cache"}},
 	}
 	if _, err := vr.Run(ctx, other); err != nil {
 		t.Fatalf("Run b: %v", err)
@@ -1233,7 +1235,7 @@ func TestVolumeRuntimeRefusesAVolumeAnotherRuntimeHolds(t *testing.T) {
 		t.Fatalf("attach data calls = %d, want %d (calls %v)", got, attaches, prov.calls)
 	}
 	other := dataSpec("b-other")
-	other.Volumes = []VolumeClaim{{Name: "other", SizeBytes: 1 << 30, FSType: "ext4", Target: "/data"}}
+	other.Volumes = []container.VolumeClaim{{Name: "other", SizeBytes: 1 << 30, FSType: "ext4", Target: "/data"}}
 	if _, err := b.Run(ctx, other); err != nil {
 		t.Fatalf("b.Run of another volume: %v", err)
 	}
@@ -1447,7 +1449,7 @@ func TestVolumeRuntimeRefusesAVolumeLaunchWithoutTheOwnerLabel(t *testing.T) {
 		t.Fatalf("Run without a label = %v, want ErrVolumeOwnerLabel", err)
 	}
 	foreign := dataSpec("a")
-	foreign.Labels = map[string]string{ContainerOwnerLabel: "/srv/other"}
+	foreign.Labels = map[string]string{container.ContainerOwnerLabel: "/srv/other"}
 	if _, err := vr.Run(ctx, foreign); !errors.Is(err, ErrVolumeOwnerLabel) {
 		t.Fatalf("Run with a foreign label = %v, want ErrVolumeOwnerLabel", err)
 	}
@@ -1458,7 +1460,7 @@ func TestVolumeRuntimeRefusesAVolumeLaunchWithoutTheOwnerLabel(t *testing.T) {
 		t.Fatalf("provider calls = %v, want none", prov.calls)
 	}
 	owned := dataSpec("a")
-	owned.Labels = map[string]string{ContainerOwnerLabel: "/srv/agent"}
+	owned.Labels = map[string]string{container.ContainerOwnerLabel: "/srv/agent"}
 	if _, err := vr.Run(ctx, owned); err != nil {
 		t.Fatalf("Run with the owner label: %v", err)
 	}
