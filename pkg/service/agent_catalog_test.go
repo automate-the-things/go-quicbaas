@@ -16,9 +16,10 @@ package service
 import (
 	"context"
 	"errors"
+	"testing"
+
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
-	"testing"
 )
 
 func newCatalogService(t *testing.T) *AgentCatalogService {

@@ -13,9 +13,7 @@
 
 package orchestration
 
-import (
-	"context"
-)
+import "context"
 
 // =============================================================================
 // In-place account rotation

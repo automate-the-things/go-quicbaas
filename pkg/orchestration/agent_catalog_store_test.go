@@ -17,8 +17,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"github.com/jeremyhahn/go-quicbaas/pkg/kvstore"
 	"testing"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/kvstore"
 )
 
 // auditActions filters an auditor's trail to one action.

@@ -16,8 +16,9 @@ package orchestration
 import (
 	"context"
 	"errors"
-	"github.com/jeremyhahn/go-quicbaas/pkg/inference"
 	"testing"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/inference"
 )
 
 // stubInferenceBackend is an in-test implementation of
