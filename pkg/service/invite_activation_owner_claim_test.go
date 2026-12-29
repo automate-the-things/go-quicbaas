@@ -32,14 +32,14 @@ type ownerClaimFixture struct {
 	token    string
 }
 
-const ownerClaimTenant = "t1"
+const ownerClaimTenant = "acme"
 
 func newOwnerClaimFixture(t *testing.T) *ownerClaimFixture {
 	t.Helper()
 	ctx := context.Background()
 	mem := iam.NewMemoryStorage()
 	tenants := iam.NewDefaultTenantManager(mem)
-	if _, err := tenants.CreateTenant(ctx, iam.CreateTenantOptions{ID: ownerClaimTenant, Name: "T1"}); err != nil {
+	if _, err := tenants.CreateTenant(ctx, iam.CreateTenantOptions{ID: ownerClaimTenant, Name: "Acme"}); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	identity := iam.NewIdentityStore(iam.IdentityStoreOptions{UserStorage: mem, RoleStorage: mem, Tenants: tenants})
