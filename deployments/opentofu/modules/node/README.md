@@ -50,7 +50,8 @@ A `_pem` input holds the contents, and the module places the file. A `_path` inp
 ## Seal
 
 The configuration sets `seal.strategy: auto`, and the module has no input for a seal credential.
-A node with a TPM or a virtual TPM unseals with no person. A node with none starts sealed and is unsealed over the API; with the default `sealed_bind_host` that call is made on the node, for example with `docker exec`.
+A node with a TPM or a virtual TPM unseals with no person. A node with none starts sealed. An operator initialises it once: stop the node, run `quicbaasd init` with this configuration file on its data volume, and start it again. `server.mode: cluster` is the mode the image's default command runs in, and `quicbaasd init` reads it from the file.
+After that the node is unsealed over the API at each start; with the default `sealed_bind_host` that call is made on the node, for example with `docker exec`.
 
 ## Seed
 

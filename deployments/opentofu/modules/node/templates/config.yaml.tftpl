@@ -1,6 +1,7 @@
 # Rendered by the OpenTofu module deployments/opentofu/modules/node.
 # The image sets the data directory and the Unix socket.
 server:
+  mode: cluster
   host: ${jsonencode(host)}
   sealed_bind_host: ${jsonencode(sealed_bind_host)}
   rest:
