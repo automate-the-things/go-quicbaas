@@ -42,9 +42,11 @@ config_flag() {
 }
 
 # init_barrier DAEMON PASSPHRASE CONFIG runs "quicbaasd init" on the data
-# directory. The daemon itself does the first boot, which binds the fixture
-# admin; init would create an administrator of its own. A cluster member's init
-# is therefore given one identity for all its peers: it initialises the barrier,
+# directory. Where init runs the first boot, it binds the administrator
+# certificate the configuration names (auth.bootstrap_admin_piv_cert_path), and
+# with none named it issues an administrator of its own, whose certificate and
+# key it writes under the data directory. A cluster member's init runs no first
+# boot: it is given one identity for all its peers, so it initialises the barrier,
 # refuses that member list and exits 1 before it writes any Raft state. That
 # exit counts only with both texts below: the log line of the initialised
 # barrier and the refusal. A failure names the text that is missing, because a

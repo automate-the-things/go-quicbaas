@@ -52,6 +52,20 @@ func (e *InvalidAdminFactorError) Error() string {
 // Unwrap returns the wrapped error.
 func (e *InvalidAdminFactorError) Unwrap() error { return e.Cause }
 
+// AdminFactorWithAdminCertError reports --admin-factor given beside a
+// configured administrator certificate (auth.bootstrap_admin_piv_cert_path).
+// First boot binds that certificate to the administrator and returns without
+// enrolling any login factor, so init refuses the pair rather than drop the flag.
+type AdminFactorWithAdminCertError struct {
+	CertPath string
+}
+
+// Error returns a human-readable description naming the flag and the setting.
+func (e *AdminFactorWithAdminCertError) Error() string {
+	return "init: --admin-factor cannot be used with auth.bootstrap_admin_piv_cert_path (" + e.CertPath +
+		"): first boot binds that certificate to the administrator and enrolls no login factor"
+}
+
 // barrierStrategyShamir is the operator-facing name of the M-of-N Shamir
 // barrier strategy. Its barrier is never initialized inline: qrdb's bootstrap
 // orchestrator defers it to the ceremony, so init treats it as the one
@@ -182,6 +196,14 @@ func validateInlineInitFlags(f *inlineInitFlags) error {
 	if len(f.adminFactors) > 0 {
 		if _, err := qrdbsdk.ParseAdminFactors(f.adminFactors); err != nil {
 			return &InvalidAdminFactorError{Cause: err}
+		}
+		// A configured administrator certificate is what first boot binds, and
+		// it returns there without enrolling a login factor: refuse the pair
+		// here, before any state exists, rather than drop the flag in silence.
+		// cfg is the loaded configuration, file and environment both, and it is
+		// the value buildInitConfig hands to first boot.
+		if path := cfg.Auth.BootstrapAdminPIVCertPath; path != "" {
+			return &AdminFactorWithAdminCertError{CertPath: path}
 		}
 	}
 

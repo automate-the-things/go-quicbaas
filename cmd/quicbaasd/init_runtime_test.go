@@ -717,6 +717,96 @@ func TestRunInlineInit_UnusableAdminCertFailsInit(t *testing.T) {
 	}
 }
 
+// adminCertConfigSources loads the daemon configuration through quicbaasd's own
+// entry point (initConfig), naming the administrator certificate once in the
+// config file and once in the environment, so init's refusal is held against
+// both places an operator sets it.
+func adminCertConfigSources(certPath string) map[string]func(t *testing.T) {
+	const trustDomain = "iam:\n  spiffe_trust_domain: quicbaas.test\n"
+	return map[string]func(t *testing.T){
+		"config file": func(t *testing.T) {
+			withDaemonConfigFile(t, trustDomain+"auth:\n  bootstrap_admin_piv_cert_path: "+certPath+"\n")
+		},
+		// quicbaasd decodes an environment value for a key its file names, so
+		// the file names another path and the environment's value wins.
+		"environment": func(t *testing.T) {
+			t.Setenv("QUICBAAS_AUTH_BOOTSTRAP_ADMIN_PIV_CERT_PATH", certPath)
+			withDaemonConfigFile(t, trustDomain+"auth:\n  bootstrap_admin_piv_cert_path: /nonexistent/file-admin.crt\n")
+		},
+	}
+}
+
+// TestRunInlineInit_RefusesAdminFactorWithConfiguredAdminCert: first boot binds
+// a configured administrator certificate and enrolls no login factor, so init
+// refuses --admin-factor beside one rather than dropping the flag, and refuses
+// it before the data directory exists.
+func TestRunInlineInit_RefusesAdminFactorWithConfiguredAdminCert(t *testing.T) {
+	certPath := filepath.Join(t.TempDir(), "operator-admin.crt")
+	writeTestCertFile(t, certPath, "operator-admin")
+
+	for source, load := range adminCertConfigSources(certPath) {
+		t.Run(source, func(t *testing.T) {
+			load(t)
+			require.Equal(t, certPath, cfg.Auth.BootstrapAdminPIVCertPath)
+
+			dataDir := filepath.Join(t.TempDir(), "data")
+			err := runInlineInit(&cobra.Command{Use: "init"}, &inlineInitFlags{
+				barrierStrategy:    "none",
+				credentialStrategy: "barrier",
+				dataDir:            dataDir,
+				adminFactors:       []string{"mtls"},
+			})
+
+			var refused *AdminFactorWithAdminCertError
+			require.ErrorAs(t, err, &refused)
+			assert.Equal(t, certPath, refused.CertPath)
+			assert.Contains(t, err.Error(), "--admin-factor")
+			assert.Contains(t, err.Error(), "auth.bootstrap_admin_piv_cert_path")
+			assert.NoDirExists(t, dataDir, "init must refuse before it writes to the data directory")
+		})
+	}
+}
+
+// TestValidateInlineInitFlags_AdminFactorOrAdminCertAlone: --admin-factor
+// without a configured certificate, and a configured certificate without
+// --admin-factor, each pass the validation seam.
+func TestValidateInlineInitFlags_AdminFactorOrAdminCertAlone(t *testing.T) {
+	t.Run("admin factor alone", func(t *testing.T) {
+		requireTestTrustDomain(t)
+		cfg.Auth.BootstrapAdminPIVCertPath = ""
+		require.NoError(t, validateInlineInitFlags(&inlineInitFlags{
+			barrierStrategy:    "none",
+			credentialStrategy: "barrier",
+			adminFactors:       []string{"mtls", "fido2"},
+		}))
+	})
+	t.Run("admin certificate alone", func(t *testing.T) {
+		requireTestTrustDomain(t)
+		cfg.Auth.BootstrapAdminPIVCertPath = filepath.Join(t.TempDir(), "operator-admin.crt")
+		require.NoError(t, validateInlineInitFlags(&inlineInitFlags{
+			barrierStrategy:    "none",
+			credentialStrategy: "barrier",
+		}))
+	})
+}
+
+// TestRunInlineInit_AdminFactorWithoutAdminCert: with no certificate
+// configured, init runs with --admin-factor and delivers the administrator it
+// issues.
+func TestRunInlineInit_AdminFactorWithoutAdminCert(t *testing.T) {
+	requireTestTrustDomain(t)
+	cfg.Auth.BootstrapAdminPIVCertPath = ""
+	dataDir := t.TempDir()
+	require.NoError(t, runInlineInit(&cobra.Command{Use: "init"}, &inlineInitFlags{
+		barrierStrategy:    "none",
+		credentialStrategy: "barrier",
+		dataDir:            dataDir,
+		adminFactors:       []string{"mtls"},
+	}))
+	assert.FileExists(t, filepath.Join(dataDir, initDoneMarkerName))
+	assert.FileExists(t, filepath.Join(dataDir, "admin", "admin.key"))
+}
+
 // requireTestTrustDomain sets the SPIFFE trust domain on the daemon's loaded
 // configuration for the duration of the test.
 //
