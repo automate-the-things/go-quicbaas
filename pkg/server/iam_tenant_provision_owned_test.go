@@ -132,6 +132,18 @@ func TestTenantProvisioner_CertModeRefusesWhenAnOwnerActivatesMidProvision(t *te
 	assert.Equal(t, iam.LifecycleActive, owner.Lifecycle, "the activated owner is untouched")
 }
 
+// endInviteClaim ends the first-owner claim the invite of the pending admin
+// adminUserID holds, as the end of its lease does.
+func endInviteClaim(t *testing.T, f *provisionFixture, adminUserID uint64) {
+	t.Helper()
+	ctx := context.Background()
+	claimer, ok := f.c.tenantManager.(iam.TenantOwnerClaimer)
+	require.True(t, ok, "the fixture's tenant manager takes first-owner claims")
+	claim, err := claimer.ResumeTenantOwnerClaim(ctx, provisionTenantID, iam.TenantOwnerInviteHolder(adminUserID))
+	require.NoError(t, err)
+	require.NoError(t, claim.Release(ctx))
+}
+
 // ownerActivatingFactors activates the tenant's pending owner while the
 // certificate of another administrator is enrolled.
 type ownerActivatingFactors struct {
@@ -157,6 +169,11 @@ func TestTenantProvisioner_CertModeRefusesWhenAnOwnerActivatesDuringEnrollment(t
 	pending, err := f.p.Provision(ctx, inviteRequest())
 	require.NoError(t, err)
 	require.True(t, pending.AdminPending, "the seeded owner starts pending")
+	// The owner below activates by a direct write, past the first-owner
+	// claim its invite holds; the claim is ended, as its lease ending does,
+	// so this provisioning reaches the enrollment and its post-enrollment
+	// check is what refuses it.
+	endInviteClaim(t, f, pending.AdminUserID)
 
 	var enrolled []uint64
 	f.p.certLoginFactors, err = iam.NewCertLoginFactorEnroller(&ownerActivatingFactors{
