@@ -444,6 +444,10 @@ func (m *mockBackendManager) RegisterBackend(name string, cfg *BackendConfig) er
 	return nil
 }
 
+func (m *mockBackendManager) ReplaceBackend(string, *BackendConfig) error { return nil }
+
+func (m *mockBackendManager) SetBackendAttributes(string, bool, StorageTier) error { return nil }
+
 func (m *mockBackendManager) UnregisterBackend(name string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -4577,11 +4581,14 @@ func TestReplicateToTarget_DestBackendNotFound(t *testing.T) {
 
 	time.Sleep(200 * time.Millisecond)
 
-	// Should complete (logs warning, continues with other targets if any)
+	// The only target failed and there are no retries, so the task is counted
+	// as failed, not as processed.
 	metrics := w.Metrics()
-	// Task processed but replication to target failed
-	if metrics.TasksProcessed.Load() < 1 {
-		t.Error("expected task to be processed")
+	if got := metrics.TasksFailed.Load(); got != 1 {
+		t.Errorf("TasksFailed = %d, want 1", got)
+	}
+	if got := metrics.TasksProcessed.Load(); got != 0 {
+		t.Errorf("TasksProcessed = %d, want 0", got)
 	}
 }
 
@@ -4632,10 +4639,14 @@ func TestReplicateToTarget_WriteError(t *testing.T) {
 
 	time.Sleep(200 * time.Millisecond)
 
-	// Should complete (logs warning, continues with other targets if any)
+	// The only target failed and there are no retries, so the task is counted
+	// as failed, not as processed.
 	metrics := w.Metrics()
-	if metrics.TasksProcessed.Load() < 1 {
-		t.Error("expected task to be processed")
+	if got := metrics.TasksFailed.Load(); got != 1 {
+		t.Errorf("TasksFailed = %d, want 1", got)
+	}
+	if got := metrics.TasksProcessed.Load(); got != 0 {
+		t.Errorf("TasksProcessed = %d, want 0", got)
 	}
 }
 

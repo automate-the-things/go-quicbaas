@@ -31,6 +31,7 @@ import (
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
 	qerrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/internal/fleetnodecert"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration/prompts"
@@ -62,23 +63,23 @@ type agentServiceImpl struct {
 	logger           interfaces.Logger
 	eventSubscribers sync.Map // map[string]*subscriberList keyed by tenantID/jobID
 	sandboxPolicy    SandboxPolicy
-	trustPolicy      TrustPolicy            // integrity floor every spawn resolves against
-	tenantPolicies   TenantPolicyProvider   // optional resolver for per-tenant overrides
-	remoteResolver   RemoteBackendResolver  // optional: routes daemon-kind registrations to RemoteACPBackend
-	sessionLog       SessionEventLog        // optional: append-only per-session event log for attach/replay
-	projectAuthz     *ProjectAuthz          // optional: enforces per-project agent role matrix
-	costTracker      CostTracker            // optional: per-tenant/account/project/job token counters
-	ledger           ConsumptionLedger      // optional: the append-only spend authority every cap is decided from
-	telemetry        *FleetTelemetryStore   // optional: fleet device telemetry turn energy is measured from; nil estimates every turn
-	occupancy        turnOccupancy          // which turns shared which device, for splitting measured energy
-	prices           *PriceBook             // optional: the list-price table every ledger entry is stamped from; nil prices nothing
-	tenantSpend      TenantSpendPolicyStore // optional: each tenant's own spend limits; nil means none are wired
-	costSettings     CostSettingsStore      // optional: each tenant's runtime electricity rate and engine draws
-	agentDirectory   *AgentDirectory        // optional: the tenant agent catalog a spawn naming an Agent or pool resolves against
-	lifecyclePolicy  JobLifecyclePolicy     // operator command allowlist + per-stage bounds handed to every control loop
-	projectStore     ProjectStore           // optional: durable project records for managed workspaces
-	mountPolicy      *MountPolicy           // optional: bind-mount policy; nil denies every host mount
-	workspaces       WorkspaceProvisioner   // optional: provisions named workspaces for in-process spawns; nil refuses them
+	trustPolicy      TrustPolicy                        // integrity floor every spawn resolves against
+	tenantPolicies   TenantPolicyProvider               // optional resolver for per-tenant overrides
+	remoteResolver   RemoteBackendResolver              // optional: routes daemon-kind registrations to RemoteACPBackend
+	sessionLog       SessionEventLog                    // optional: append-only per-session event log for attach/replay
+	projectAuthz     *ProjectAuthz                      // optional: enforces per-project agent role matrix
+	costTracker      CostTracker                        // optional: per-tenant/account/project/job token counters
+	ledger           ConsumptionLedger                  // optional: the append-only spend authority every cap is decided from
+	telemetry        *fleetregistry.FleetTelemetryStore // optional: fleet device telemetry turn energy is measured from; nil estimates every turn
+	occupancy        turnOccupancy                      // which turns shared which device, for splitting measured energy
+	prices           *PriceBook                         // optional: the list-price table every ledger entry is stamped from; nil prices nothing
+	tenantSpend      TenantSpendPolicyStore             // optional: each tenant's own spend limits; nil means none are wired
+	costSettings     CostSettingsStore                  // optional: each tenant's runtime electricity rate and engine draws
+	agentDirectory   *AgentDirectory                    // optional: the tenant agent catalog a spawn naming an Agent or pool resolves against
+	lifecyclePolicy  JobLifecyclePolicy                 // operator command allowlist + per-stage bounds handed to every control loop
+	projectStore     ProjectStore                       // optional: durable project records for managed workspaces
+	mountPolicy      *MountPolicy                       // optional: bind-mount policy; nil denies every host mount
+	workspaces       WorkspaceProvisioner               // optional: provisions named workspaces for in-process spawns; nil refuses them
 
 	// accountStore is the pooled provider account metadata store. Optional:
 	// without it rotation still selects a replacement, but the limit hold on
@@ -145,6 +146,11 @@ type agentServiceImpl struct {
 	// have not yet concluded. Shutdown waits on it so the stores a control
 	// loop writes to do not go away underneath it; see shutdown.go.
 	jobsInFlight sync.WaitGroup
+
+	// jobGoroutines names those goroutines: key *runningJob, value the string
+	// "tenant/job", present from before the goroutine starts until its run is
+	// concluded.
+	jobGoroutines sync.Map
 
 	// draining is set by Shutdown and never cleared: the service refuses to
 	// start work it has no time left to do.
@@ -348,8 +354,45 @@ type runningJob struct {
 
 // eventSubscriber holds a subscriber channel and its done signal.
 type eventSubscriber struct {
-	ch   chan *JobEvent
-	done chan struct{}
+	ch      chan *JobEvent
+	done    chan struct{}
+	endOnce sync.Once
+
+	// mu guards closed and every send on and close of ch, so an event never
+	// meets a closed channel.
+	mu     sync.Mutex
+	closed bool
+}
+
+// send delivers evt without blocking. The event is dropped when the
+// subscriber is slow or its channel is closed.
+func (e *eventSubscriber) send(evt *JobEvent) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.closed {
+		return
+	}
+	select {
+	case e.ch <- evt:
+	default:
+	}
+}
+
+// closeChannel closes the subscriber's channel; events sent after it are
+// dropped.
+func (e *eventSubscriber) closeChannel() {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.closed {
+		return
+	}
+	e.closed = true
+	close(e.ch)
+}
+
+// end closes the done signal, once however many callers end the subscriber.
+func (e *eventSubscriber) end() {
+	e.endOnce.Do(func() { close(e.done) })
 }
 
 // subscriberList wraps a slice of event subscribers. Using a pointer to this
@@ -1727,22 +1770,26 @@ func (s *agentServiceImpl) SpawnSession(ctx context.Context, req *SpawnSessionRe
 		return nil, trustErr
 	}
 
-	// Every host path this spawn would bind-mount into the sandbox is
-	// authorized against the operator's mount policy before any side effect
-	// (container spawn or backend call). Deny-by-default: with no policy wired
-	// every host mount is refused.
-	if mountErr := s.authorizeSandboxMounts(ctx, req, workDir, effectiveMode); mountErr != nil {
-		return nil, mountErr
+	// Every host path this spawn would bind-mount into the sandbox, and the
+	// network it would join, are authorized before any side effect (container
+	// spawn or backend call): the operator's policies first, then the tenant's
+	// signed policies, which only narrow them. Deny-by-default: with no mount
+	// policy wired every host mount is refused. A resumed session is launched
+	// through the same check (resumeSession). See authorizeSandboxLaunch.
+	var containerMounts []ContainerMount
+	if req.ContainerConfig != nil {
+		containerMounts = req.ContainerConfig.Mounts
 	}
-
-	// Network isolation is the sandbox axis's second dimension: a container that
-	// still shares the host's network namespace can dial every loopback-bound
-	// service on it. Like the trust tier, the network is resolved from operator
-	// configuration and a caller that asked for the host namespace is refused —
-	// see sandbox_network_policy.go.
-	effectiveNetwork, networkErr := s.resolveSandboxNetwork(backend, containerConfigNetwork(req))
-	if networkErr != nil {
-		return nil, networkErr
+	launch := sandboxLaunch{
+		extraMounts:      req.ExtraMounts,
+		workDir:          workDir,
+		containerMounts:  containerMounts,
+		mode:             effectiveMode,
+		requestedNetwork: containerConfigNetwork(req),
+	}
+	effectiveNetwork, launchErr := s.authorizeSandboxLaunch(ctx, backend, launch)
+	if launchErr != nil {
+		return nil, launchErr
 	}
 
 	// The storage tier is resolved on the same pre-side-effect chokepoint, and
@@ -1873,7 +1920,16 @@ func (s *agentServiceImpl) SpawnSession(ctx context.Context, req *SpawnSessionRe
 
 	session, backend, err := callResolvingRetired(backend,
 		func() (AgentBackend, error) {
-			return s.resolveRetiredSpawnBackend(ctx, req, sessionHost, spawnedOnAgent)
+			next, resolveErr := s.resolveRetiredSpawnBackend(ctx, req, sessionHost, spawnedOnAgent)
+			if resolveErr != nil {
+				return nil, resolveErr
+			}
+			// The node enrolled again and may report another sandbox network,
+			// which the tenant's policy has not decided yet.
+			if _, authErr := s.authorizeSandboxLaunch(ctx, next, launch); authErr != nil {
+				return nil, authErr
+			}
+			return next, nil
 		},
 		func(b AgentBackend) (*Session, error) { return b.Spawn(ctx, spawnReq) })
 	if err != nil {
@@ -2155,39 +2211,78 @@ const WorkDirCurrent = "."
 //   - container_config.mounts, the caller-supplied full container spec.
 //   - extra_mounts.
 //
+// Each field is authorized against the daemon's mount policy and then the
+// tenant's signed mount policy, which can only narrow it (authorizeMounts).
+//
 // The work directory and the container spec's mounts are authorized when the
 // spawn will actually be containerized, which is exactly when they become host
 // bind mounts; extra_mounts is authorized on every path, since it exists only
 // to be mounted and a request carrying it under a non-sandboxed mode is a
 // request the operator should hear about either way.
-func (s *agentServiceImpl) authorizeSandboxMounts(
-	ctx context.Context,
-	req *SpawnSessionRequest,
-	workDir string,
-	mode SandboxMode,
-) error {
+func (s *agentServiceImpl) authorizeSandboxMounts(ctx context.Context, launch sandboxLaunch) error {
 	tenantID := StorageTenant(ctx)
 
-	if len(req.ExtraMounts) > 0 {
-		if err := s.mountPolicy.Authorize(tenantID, MountFieldExtraMounts, req.ExtraMounts); err != nil {
+	if len(launch.extraMounts) > 0 {
+		if err := s.authorizeMounts(ctx, tenantID, MountFieldExtraMounts, launch.extraMounts); err != nil {
 			return err
 		}
 	}
-	if mode != SandboxModeRequired {
+	if launch.mode != SandboxModeRequired {
 		return nil
 	}
-	if workDir != "" && workDir != WorkDirCurrent {
-		if err := s.mountPolicy.AuthorizeSource(tenantID, MountFieldWorkDir, workDir); err != nil {
+	if launch.workDir != "" && launch.workDir != WorkDirCurrent {
+		if err := s.authorizeMounts(ctx, tenantID, MountFieldWorkDir, []ContainerMount{{Source: launch.workDir}}); err != nil {
 			return err
 		}
 	}
-	if req.ContainerConfig != nil && len(req.ContainerConfig.Mounts) > 0 {
-		if err := s.mountPolicy.Authorize(
-			tenantID, MountFieldContainerConfig, req.ContainerConfig.Mounts); err != nil {
+	if len(launch.containerMounts) > 0 {
+		if err := s.authorizeMounts(ctx, tenantID, MountFieldContainerConfig, launch.containerMounts); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// sandboxLaunch is what a session's container is launched with: the host
+// paths it binds and the network the caller asked for. A spawn builds it from
+// the request, a resume from the session's durable record, so both are
+// authorized on what the replacement container really gets.
+type sandboxLaunch struct {
+	extraMounts      []ContainerMount
+	workDir          string
+	containerMounts  []ContainerMount
+	mode             SandboxMode
+	requestedNetwork string
+}
+
+// authorizeSandboxLaunch is the one check a session's container passes before
+// it is launched, on spawn and on resume: its host mounts (authorizeSandboxMounts),
+// then its network. Network isolation is the sandbox axis's second dimension:
+// a container that still shares the host's network namespace can dial every
+// loopback-bound service on it, so the network is resolved from operator
+// configuration, a caller that asked for the host namespace is refused (see
+// sandbox_network_policy.go), and the tenant's signed sandbox-network policy
+// can only refuse the network the operator configured, never pick another.
+// It returns the network the container is launched in.
+func (s *agentServiceImpl) authorizeSandboxLaunch(ctx context.Context, backend AgentBackend, launch sandboxLaunch) (SandboxNetwork, error) {
+	if err := s.authorizeSandboxMounts(ctx, launch); err != nil {
+		return SandboxNetworkDefault, err
+	}
+	network, err := s.resolveSandboxNetwork(backend, launch.requestedNetwork)
+	if err != nil {
+		return SandboxNetworkDefault, err
+	}
+	// The sandbox-network kind governs a container's network mode: a launch
+	// in SandboxModeNone starts no container, so the tenant's network list has
+	// nothing to decide. A request for host networking was refused above for
+	// every mode.
+	if launch.mode == SandboxModeNone {
+		return network, nil
+	}
+	if err := s.authorizeTenantSandboxNetwork(ctx, network, launch.requestedNetwork); err != nil {
+		return SandboxNetworkDefault, err
+	}
+	return network, nil
 }
 
 // refuseSpawnPrivileges refuses a spawn caller's ContainerConfig that asks
@@ -3173,6 +3268,15 @@ func (s *agentServiceImpl) CloseSession(ctx context.Context, req *CloseSessionRe
 			return nil, err
 		}
 		if record.Status == SessionStateClosed {
+			// Satisfied only once the log agrees: a closed record over a log
+			// that never ended is finished here rather than reported as done
+			// (#201).
+			if record.TenantID == "" {
+				record.TenantID = tenantID
+			}
+			if repairErr := s.repairConcludedLog(ctx, record); repairErr != nil {
+				return nil, repairErr
+			}
 			return &CloseSessionResponse{
 				SessionID: req.SessionID,
 				Timestamp: time.Now().UnixNano(),
@@ -4779,11 +4883,7 @@ func (s *agentServiceImpl) publishEvent(ctx context.Context, tenantID, eventType
 				Timestamp: time.Now().UnixNano(),
 			}
 			for _, sub := range sl.subs {
-				select {
-				case sub.ch <- evt:
-				default:
-					// Drop if subscriber is slow; non-blocking.
-				}
+				sub.send(evt)
 			}
 		}
 	}
@@ -6049,17 +6149,28 @@ func (s *agentServiceImpl) startJob(ctx context.Context, req *StartJobRequest, j
 
 	// A workflow file is a request-level convenience: it registers the
 	// definition with the loader so the envelope's name-based resolution
-	// finds it.
-	if req.WorkflowFile != "" && s.workflowLoader != nil {
-		wf, wfErr := s.workflowLoader.LoadFromFile(tenantID, req.WorkflowFile)
-		if wfErr == nil {
-			if req.WorkflowName == "" {
-				req.WorkflowName = wf.Name
-			}
-			s.logger.Infof("orchestration: loaded workflow from file %q (name=%s)", req.WorkflowFile, wf.Name)
-		} else {
-			s.logger.Warnf("orchestration: failed to load workflow file %q: %s", req.WorkflowFile, wfErr.Error())
+	// finds it. A file the loader rejects (a removed mode such as canned, a
+	// missing role) refuses the job before anything starts: running on with
+	// another inferred workflow would drop the requested definition's role
+	// restrictions.
+	if req.WorkflowFile != "" && s.workflowLoader == nil {
+		return nil, &AgentServiceError{
+			Sentinel: ErrInvalidInput,
+			Message:  fmt.Sprintf("workflow file %q: this service has no workflow loader", req.WorkflowFile),
 		}
+	}
+	if req.WorkflowFile != "" {
+		wf, wfErr := s.workflowLoader.LoadFromFile(tenantID, req.WorkflowFile)
+		if wfErr != nil {
+			return nil, fmt.Errorf("%w: %w", &AgentServiceError{
+				Sentinel: ErrInvalidInput,
+				Message:  fmt.Sprintf("workflow file %q", req.WorkflowFile),
+			}, wfErr)
+		}
+		if req.WorkflowName == "" {
+			req.WorkflowName = wf.Name
+		}
+		s.logger.Infof("orchestration: loaded workflow from file %q (name=%s)", req.WorkflowFile, wf.Name)
 	}
 
 	lead, err := s.jobLead(ctx, tenantID, req)
@@ -6334,7 +6445,54 @@ func (s *agentServiceImpl) resolveJobFacts(ctx context.Context, tenantID string,
 	return facts
 }
 
+// recordJobCancelled marks the stored record of a job that was cancelled while
+// it ran as failed, best-effort. The rest of the record is kept, and a record
+// that says the job completed while it was being cancelled is left unchanged.
+func (s *agentServiceImpl) recordJobCancelled(tenantID, jobID string, run *JobRun) {
+	if s.kvStore == nil {
+		return
+	}
+
+	const reason = "cancelled by user"
+	err := s.updateJobStatus(tenantID, jobID, func(status *JobStatus) bool {
+		if status.State == JobStateCompleted {
+			return false
+		}
+		status.State = JobStateFailed
+		status.Error = reason
+		status.UpdatedAt = time.Now().UnixNano()
+		return true
+	})
+	if err == nil {
+		return
+	}
+	if !jobStatusAbsent(err) {
+		s.logger.Warnf("orchestration: failed to record job cancellation: job=%s: %s",
+			jobID, err.Error())
+		return
+	}
+
+	// The store holds no record yet: write one from what the run published.
+	cancelledStatus := &JobStatus{
+		JobID:     jobID,
+		TenantID:  tenantID,
+		State:     JobStateFailed,
+		Error:     reason,
+		UpdatedAt: time.Now().UnixNano(),
+	}
+	if existing := run.Status(); existing != nil {
+		cancelledStatus.Iteration = existing.Iteration
+		cancelledStatus.TaskCount = existing.TaskCount
+		cancelledStatus.Completed = existing.Completed
+		cancelledStatus.Failed = existing.Failed
+		cancelledStatus.Description = existing.Description
+		cancelledStatus.StartedAt = existing.StartedAt
+	}
+	s.persistJobStatus(tenantID, cancelledStatus)
+}
+
 // CancelJob cancels a running orchestration job and removes it from the jobs map.
+// Cancelling a job that has already ended leaves its record unchanged.
 func (s *agentServiceImpl) CancelJob(ctx context.Context, tenantID, jobID string) error {
 	if err := s.validateTenant(ctx); err != nil {
 		return err
@@ -6367,6 +6525,10 @@ func (s *agentServiceImpl) CancelJob(ctx context.Context, tenantID, jobID string
 		}
 	}
 
+	// Read before the cancel: a cancelled run writes its own failure.
+	status := job.run.Status()
+	ended := status != nil && IsTerminalJobState(status.State)
+
 	job.cancel()
 	s.jobs.Delete(jobKey)
 
@@ -6379,24 +6541,8 @@ func (s *agentServiceImpl) CancelJob(ctx context.Context, tenantID, jobID string
 	s.cleanupJobSubscribers(tenantID, jobID)
 
 	// Persist final cancelled status (best-effort).
-	if s.kvStore != nil {
-		cancelledStatus := &JobStatus{
-			JobID:     jobID,
-			TenantID:  tenantID,
-			State:     JobStateFailed,
-			Error:     "cancelled by user",
-			UpdatedAt: time.Now().UnixNano(),
-		}
-		// Preserve existing status fields if available.
-		if existing := job.run.Status(); existing != nil {
-			cancelledStatus.Iteration = existing.Iteration
-			cancelledStatus.TaskCount = existing.TaskCount
-			cancelledStatus.Completed = existing.Completed
-			cancelledStatus.Failed = existing.Failed
-			cancelledStatus.Description = existing.Description
-			cancelledStatus.StartedAt = existing.StartedAt
-		}
-		s.persistJobStatus(tenantID, cancelledStatus)
+	if !ended {
+		s.recordJobCancelled(tenantID, jobID, job.run)
 	}
 
 	return nil
@@ -6407,7 +6553,8 @@ func (s *agentServiceImpl) CancelJob(ctx context.Context, tenantID, jobID string
 // =============================================================================
 
 // SubscribeJobEvents returns a channel of real-time events for a running job.
-// The channel is closed when the context is cancelled or the job completes.
+// The channel is closed when the context is cancelled or the job completes. The
+// channel of a job that is already over is closed at once.
 func (s *agentServiceImpl) SubscribeJobEvents(ctx context.Context, tenantID, jobID string) (<-chan *JobEvent, error) {
 	if err := s.validateTenant(ctx); err != nil {
 		return nil, err
@@ -6427,9 +6574,12 @@ func (s *agentServiceImpl) SubscribeJobEvents(ctx context.Context, tenantID, job
 
 	// Verify the job exists in memory or in the KV store.
 	jobKey := tenantID + "/" + jobID
-	if _, ok := s.jobs.Load(jobKey); !ok {
+	record, inMemory := s.jobs.Load(jobKey)
+	var stored *JobStatus
+	if !inMemory {
 		if s.kvStore != nil {
-			if _, kvErr := s.loadJobStatus(tenantID, jobID); kvErr != nil {
+			var kvErr error
+			if stored, kvErr = s.loadJobStatus(tenantID, jobID); kvErr != nil {
 				return nil, &JobNotFoundError{JobID: jobID}
 			}
 		} else {
@@ -6476,10 +6626,34 @@ func (s *agentServiceImpl) SubscribeJobEvents(ctx context.Context, tenantID, job
 		case <-sub.done:
 		}
 		s.removeSubscriber(jobKey, sub)
-		close(sub.ch)
+		sub.closeChannel()
 	}()
 
+	// The job may have ended its subscribers before this one was added.
+	if s.jobIsOver(record, stored) {
+		sub.end()
+	}
+
 	return sub.ch, nil
+}
+
+// jobIsOver reports whether a job will publish nothing more, from its
+// in-memory record or, when it has none, its stored status.
+//
+// A finished run is not enough: the job's goroutine still publishes the task's
+// last events after it. The run is read first and the goroutine's entry
+// second, so an entry that is still there is one whose removal, and the
+// subscriber cleanup after it, are yet to come.
+func (s *agentServiceImpl) jobIsOver(record any, stored *JobStatus) bool {
+	if stored != nil {
+		return IsTerminalJobState(stored.State)
+	}
+	job, ok := record.(*runningJob)
+	if !ok || job.run == nil || !job.run.Finished() {
+		return false
+	}
+	_, running := s.jobGoroutines.Load(job)
+	return !running
 }
 
 // removeSubscriber removes a subscriber from the per-job subscriber list.
@@ -6525,10 +6699,6 @@ func (s *agentServiceImpl) cleanupJobSubscribers(tenantID, jobID string) {
 		return
 	}
 	for _, sub := range sl.subs {
-		select {
-		case <-sub.done:
-		default:
-			close(sub.done)
-		}
+		sub.end()
 	}
 }

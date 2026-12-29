@@ -171,9 +171,11 @@ func TestCallTenant_TenantlessSubjectRefusedOnEveryOrchestratorMethod(t *testing
 }
 
 // TestCallTenant_TenantlessSubjectWithANamedTenantIsAccepted asserts a
-// tenantless authenticated subject is still accepted when another carrier or
-// the transport's default tenant names the call, and that an unauthenticated
-// tenantless subject is not refused.
+// tenantless authenticated subject is still accepted when another carrier
+// names the call, that the transport's default tenant does not stand in for
+// the tenant its credential lacks (it is refused, as
+// TestEmbeddedOrchestrator_TenantlessSubjectIsRefused proves end to end), and
+// that an unauthenticated tenantless subject is not refused.
 func TestCallTenant_TenantlessSubjectWithANamedTenantIsAccepted(t *testing.T) {
 	subject := interfaces.Subject{ID: "agent", Username: "agent", Authenticated: true}
 
@@ -187,11 +189,11 @@ func TestCallTenant_TenantlessSubjectWithANamedTenantIsAccepted(t *testing.T) {
 		_, err := (&Transport{}).callTenant(ctx, "op")
 		require.NoError(t, err)
 	})
-	t.Run("default-tenant", func(t *testing.T) {
+	t.Run("default-tenant-refused", func(t *testing.T) {
 		ctx := auth.SubjectIntoContext(context.Background(), subject)
 		got, err := (&Transport{defaultTenant: "tenant-default"}).callTenant(ctx, "op")
-		require.NoError(t, err)
-		assert.Equal(t, "tenant-default", transport.TenantFromContext(got))
+		assert.ErrorContains(t, err, "forbidden")
+		assert.Nil(t, got)
 	})
 	t.Run("unauthenticated", func(t *testing.T) {
 		ctx := auth.SubjectIntoContext(context.Background(), interfaces.Subject{ID: "agent"})

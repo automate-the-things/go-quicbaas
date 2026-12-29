@@ -91,8 +91,9 @@ var unmappedToolGroups = []unmappedToolGroup{
 		},
 	},
 	{
-		// The consent and deletion-request tools take their REST route's
-		// grant (authz_qrdb.go). By owner ruling, irreversible erasure
+		// The consent, deletion-request, export-status, deletion-cancel and
+		// deletion-status tools take their REST route's grant
+		// (authz_qrdb.go). By owner ruling, irreversible erasure
 		// processing and export generation are refused on every transport;
 		// gRPC leaves GenerateExport, ProcessDeletion and RequestExport
 		// unmapped. The export-request tool stays dead with them: the request
@@ -105,20 +106,6 @@ var unmappedToolGroups = []unmappedToolGroup{
 			"quicbaas_iam_gdpr_deletion_process",
 			"quicbaas_iam_gdpr_export_generate",
 			"quicbaas_iam_gdpr_export_request",
-		},
-	},
-	{
-		// The gdpr export-status, deletion-cancel and deletion-status handlers
-		// look the export or deletion request up by ID with no tenant check
-		// after authorization, so a grant would let a caller read or cancel
-		// another tenant's request.
-		reason: "the handler looks the export or deletion request up by ID with no tenant " +
-			"check, so any grant would reach another tenant's record",
-		resolution: "a tenant check in the handler, then the REST route's grant",
-		tools: []string{
-			"quicbaas_iam_gdpr_export_status",
-			"quicbaas_iam_gdpr_deletion_cancel",
-			"quicbaas_iam_gdpr_deletion_status",
 		},
 	},
 	{

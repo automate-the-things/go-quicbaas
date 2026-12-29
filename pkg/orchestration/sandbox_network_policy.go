@@ -13,7 +13,11 @@
 
 package orchestration
 
-import "strings"
+import (
+	"context"
+	"fmt"
+	"strings"
+)
 
 // This file is the ORCHESTRATOR-LAYER enforcement point for the sandbox network
 // dimension defined in sandbox_network.go. That file establishes the policy —
@@ -65,8 +69,9 @@ func requestsHostNetwork(name string) bool {
 // refuses a request that asked for host networking.
 //
 // The effective network comes from the backend that will run the session — an
-// ACP backend carries the operator's ACPBackendConfig.SandboxNetwork — and
-// falls back to SandboxNetworkDefault for the backends whose containers the
+// ACP backend carries the operator's ACPBackendConfig.SandboxNetwork, and a
+// fleet backend the network its launch node reports at registration
+// (FleetNodeSandboxNetworkMetadataKey) — and falls back to SandboxNetworkDefault for the backends whose containers the
 // orchestrator launches itself. A caller-supplied value never contributes: the
 // only thing the request can do with the network is fail the spawn.
 func (s *agentServiceImpl) resolveSandboxNetwork(
@@ -74,10 +79,41 @@ func (s *agentServiceImpl) resolveSandboxNetwork(
 	requested string,
 ) (SandboxNetwork, error) {
 	effective := SandboxNetworkDefault
-	if acp, ok := backend.(*ACPBackend); ok {
-		effective = acp.sandboxNetwork()
+	switch b := backend.(type) {
+	case *ACPBackend:
+		effective = b.sandboxNetwork()
+	case *RemoteACPBackend:
+		effective = b.launchNodeSandboxNetwork()
 	}
 	return ResolveSandboxNetwork(effective, requested)
+}
+
+// FleetNodeSandboxNetworkMetadataKey is the registration metadata key under
+// which a fleet node reports the container network its sandboxed sessions run
+// in: the node's own operator configuration, resolved (pkg/fleet
+// Config.EffectiveSandboxNetwork). The control plane decides a fleet spawn's
+// network against it, because that node, not the control plane, launches the
+// container.
+const FleetNodeSandboxNetworkMetadataKey = "sandbox_network"
+
+// launchNodeSandboxNetwork returns the network the fleet node this backend
+// dispatches to runs its sandboxed containers in. A node that reports none,
+// or one that is not a valid network name, is taken to run the widest
+// network, SandboxNetworkHost: a tenant policy that does not list host then
+// refuses the spawn rather than approving a network the node may not use.
+func (b *RemoteACPBackend) launchNodeSandboxNetwork() SandboxNetwork {
+	if b == nil || b.registration == nil {
+		return SandboxNetworkHost
+	}
+	raw, ok := b.registration.Metadata[FleetNodeSandboxNetworkMetadataKey]
+	if !ok || strings.TrimSpace(raw) == "" {
+		return SandboxNetworkHost
+	}
+	network, err := ParseSandboxNetwork(raw)
+	if err != nil {
+		return SandboxNetworkHost
+	}
+	return network
 }
 
 // ResolveSandboxNetwork is the sandbox-network decision over an effective
@@ -99,4 +135,59 @@ func containerConfigNetwork(req *SpawnSessionRequest) string {
 		return ""
 	}
 	return req.ContainerConfig.Network
+}
+
+// SandboxNetworkDecision is a tenant's signed sandbox-network policy's answer
+// for one spawn.
+type SandboxNetworkDecision struct {
+	// Allow reports whether the tenant's policy lists the network.
+	Allow bool
+
+	// Reason is the policy's explanation, for the denial message.
+	Reason string
+}
+
+// TenantSandboxNetworkLookup decides the network a sandboxed spawn runs in
+// against the tenant's signed sandbox-network policy. A nil decision with a
+// nil error means the tenant has no such policy and the operator's network
+// stands; an error refuses the spawn, since a policy that cannot be read or
+// verified is never treated as no policy.
+type TenantSandboxNetworkLookup interface {
+	DecideSandboxNetwork(ctx context.Context, tenantID string, effective SandboxNetwork, requested string) (*SandboxNetworkDecision, error)
+}
+
+// TenantSandboxNetworkDeniedError reports a spawn whose network, resolved from
+// operator configuration, is not one the tenant's signed sandbox-network
+// policy lists. A tenant policy only tightens: it never selects a network,
+// it refuses one.
+type TenantSandboxNetworkDeniedError struct {
+	// Network is the network the spawn would have run in.
+	Network SandboxNetwork
+
+	// Reason is the tenant policy's explanation.
+	Reason string
+}
+
+// Error implements the error interface.
+func (e *TenantSandboxNetworkDeniedError) Error() string {
+	return "sandbox network " + e.Network.String() + " not permitted by the tenant's sandbox-network policy: " + e.Reason
+}
+
+// authorizeTenantSandboxNetwork asks the tenant's signed sandbox-network
+// policy, when the registered tenant policy provider can answer, whether the
+// spawn may run in network. It runs on the same pre-side-effect chokepoint as
+// resolveSandboxNetwork, after it.
+func (s *agentServiceImpl) authorizeTenantSandboxNetwork(ctx context.Context, network SandboxNetwork, requested string) error {
+	lookup, ok := s.tenantPolicies.(TenantSandboxNetworkLookup)
+	if !ok {
+		return nil
+	}
+	decision, err := lookup.DecideSandboxNetwork(ctx, TenantFromContext(ctx), network, requested)
+	if err != nil {
+		return fmt.Errorf("orchestration: tenant sandbox-network policy: %w", err)
+	}
+	if decision == nil || decision.Allow {
+		return nil
+	}
+	return &TenantSandboxNetworkDeniedError{Network: network, Reason: decision.Reason}
 }

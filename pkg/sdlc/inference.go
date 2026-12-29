@@ -110,6 +110,12 @@ func (inf Inference) Validate() error {
 		if provider.Local && strings.TrimSpace(provider.ReviewerBackend) == "" {
 			return &InvalidInputError{Field: field + ".reviewer_backend", Message: "must name the CLI a reviewer on this local provider runs on"}
 		}
+		// A seat on this provider is handed its endpoint as the provider its
+		// model names, which only a CLI that routes a turn by that prefix
+		// honors; any other would accept the seat and answer elsewhere.
+		if provider.Local && !orchestration.RoutesByModelProvider(provider.ReviewerBackend) {
+			return &InvalidInputError{Field: field + ".reviewer_backend", Message: strconv.Quote(provider.ReviewerBackend) + " does not route a turn by its model's provider, so it cannot be handed a reviewer's endpoint"}
+		}
 		if !provider.Local && strings.TrimSpace(provider.ReviewerBackend) != "" {
 			return &InvalidInputError{Field: field + ".reviewer_backend", Message: "only a local provider is handed a reviewer's endpoint"}
 		}
@@ -144,8 +150,10 @@ func (inf Inference) validateFamilies() error {
 			}
 			backends[backend] = name
 		}
-		if slices.Contains(family.Prefixes, "") {
-			return &InvalidInputError{Field: field + ".prefixes", Message: "must not hold an empty prefix, which would match every model"}
+		for _, prefix := range family.Prefixes {
+			if strings.TrimSpace(prefix) == "" {
+				return &InvalidInputError{Field: field + ".prefixes", Message: "must not hold an empty prefix, which would match every model"}
+			}
 		}
 	}
 	return nil
@@ -155,8 +163,11 @@ func (inf Inference) validateFamilies() error {
 var installedInference atomic.Pointer[Inference]
 
 // UseInference validates inf and installs it as the factory's inference
-// configuration. The factory's start-up calls it before anything reads a
-// family or a provider; a refusal is a start-up failure.
+// configuration, and its local providers as the ones the engine spawns on with
+// no account (orchestration.UseLocalModelProviders). The factory's start-up
+// validates the configuration first and calls this as the module goes live,
+// before anything reads a family or a provider; a refusal is a start-up
+// failure and leaves the installed configuration as it was.
 func UseInference(inf Inference) error {
 	if err := inf.Validate(); err != nil {
 		return err
@@ -165,15 +176,35 @@ func UseInference(inf Inference) error {
 		Providers: slices.Clone(inf.Providers),
 		Families:  make([]ModelFamilyRule, len(inf.Families)),
 	}
+	// Installed as validated: a backend and a prefix are compared trimmed
+	// there, so each is stored trimmed, and the session's backend and model
+	// find their family. Fresh slices: the caller's are not written.
 	for i, family := range inf.Families {
+		backends := make([]string, len(family.Backends))
+		for j, backend := range family.Backends {
+			backends[j] = strings.TrimSpace(backend)
+		}
+		prefixes := make([]string, len(family.Prefixes))
+		for j, prefix := range family.Prefixes {
+			prefixes[j] = strings.TrimSpace(prefix)
+		}
 		installed.Families[i] = ModelFamilyRule{
 			Name:          strings.TrimSpace(family.Name),
-			Backends:      slices.Clone(family.Backends),
-			Prefixes:      slices.Clone(family.Prefixes),
+			Backends:      backends,
+			Prefixes:      prefixes,
 			RefusesReview: family.RefusesReview,
 		}
 	}
+	// The engine spawns on exactly these local providers with no account, so
+	// a seat this configuration hands an endpoint draws on no pool.
+	local := make([]orchestration.ModelProvider, 0, len(installed.Providers))
+	for _, provider := range installed.Providers {
+		if provider.Local {
+			local = append(local, orchestration.ModelProvider(normalizeProviderID(provider.ID)))
+		}
+	}
 	installedInference.Store(&installed)
+	orchestration.UseLocalModelProviders(local)
 	return nil
 }
 
@@ -187,10 +218,10 @@ func currentInference() *Inference {
 	return &Inference{}
 }
 
-// Family returns the family of a backend/model pair, or empty when neither
+// family returns the family of a backend/model pair, or empty when neither
 // identifies one. The backend decides first, then the model reference, then
 // its bare name.
-func (inf *Inference) Family(backend, model string) string {
+func (inf *Inference) family(backend, model string) string {
 	backend = strings.TrimSpace(backend)
 	for _, family := range inf.Families {
 		if slices.Contains(family.Backends, backend) {
@@ -216,8 +247,8 @@ func (inf *Inference) familyByPrefix(model string) string {
 	return ""
 }
 
-// RefusesReview reports whether family reviews nothing in this fleet.
-func (inf *Inference) RefusesReview(family string) bool {
+// refusesReview reports whether family reviews nothing in this fleet.
+func (inf *Inference) refusesReview(family string) bool {
 	if family == "" {
 		return false
 	}
