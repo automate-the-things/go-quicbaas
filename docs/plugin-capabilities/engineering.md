@@ -168,7 +168,6 @@ launch. Admission is the operator's act. Each refusal is typed.
 | scope | Whether `system`, `tenant` or both are allowed |
 | tenancy | Whether `tenancy: shared` is allowed |
 | egress | The hosts and ports approved for the package, exact or by pattern: the ceiling for what a tenant may name. Optionally the private address ranges the package may reach; without one a private address is refused. Optionally a deny list of hosts, which wins over every allow |
-| inspection | Whether outbound traffic must be inspected for the deployment, and the operator's bypass list; a tenant's `inspection` document only tightens ([traffic inspection](../traffic-inspection/engineering.md) §2) |
 | conformance | Whose conformance results count, and which versions of the suite. By default: for a package of ours, the run in our release pipeline; for an outside publisher's, the operator's own run at install. A publisher's own result is its claim and never counts |
 | providers | A package that provides a provider point is admitted only from a verified publisher and with a counted result of that class's suite; a secret-store provider only with custody class `provider-envelope`; a key-store, seal-strategy, verifier-format or storage provider never (`plugin-providers`) |
 | attestation | Whether instances must run on an attested node; a tenant's policy may require it for every plugin it enables |
