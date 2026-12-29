@@ -90,13 +90,25 @@ func TestWatchdogInterval_MalformedIsAnError(t *testing.T) {
 	}
 }
 
-// startKeepAlive runs KeepAlive until the returned cancel or the test's end.
+// startKeepAlive runs KeepAlive until the returned cancel or the test's end,
+// which waits for it to return, so that no test sees another's.
 func startKeepAlive(t *testing.T) (cancel context.CancelFunc, done <-chan error) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(cancel)
 	result := make(chan error, 1)
-	go func() { result <- KeepAlive(ctx) }()
+	returned := make(chan struct{})
+	go func() {
+		defer close(returned)
+		result <- KeepAlive(ctx)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		select {
+		case <-returned:
+		case <-time.After(receiveTimeout):
+			t.Error("KeepAlive did not return after its context ended")
+		}
+	})
 	return cancel, result
 }
 
