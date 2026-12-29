@@ -1,6 +1,6 @@
 # Plugin observability
 
-> **Status: NORMATIVE** · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Last verified: 2026-12-29
 > Planned: nothing on this page is on main yet.
 
 ## Scope
