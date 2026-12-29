@@ -10,7 +10,6 @@ Layer 4 of the stack, one product in layers: the application-layer framework and
 - [Transport parity](../../milestone/7) — target: every service from one proto and one implementation on all six transports — due 2027-03-17
 
 ## Complete
-- **cache** — L1 in-memory cache with optional L2 Redis — release 1.0.0 — done
 - **credentials** — versioned named-credential rotation — release 0.8.0-alpha — done
 - **embeddings** — re-export of go-qrdb's embedding service (`EmbeddingClient`) through `sdk/go` — [#2506](../../pulls/2506) — done
 - **messaging** — channel pub/sub, delta publishing and deduplication — release 1.0.0 — done
@@ -62,6 +61,7 @@ Layer 4 of the stack, one product in layers: the application-layer framework and
 - **attestation** — go-xkms's Verifier re-exported on every transport; the own verifier, endorsement store and reference-values store are removed — DC: [#1663](../../issues/1663) — blocked: waits on the pin move ([#3027](../../pulls/3027))
 - **backup-restore** — go-qrdb's backup service re-exported; the own backup manager, its targets and the MinIO name are removed — [#1668](../../issues/1668), [#4184](../../issues/4184) — blocked: the manager's removal waits on go-qrdb#3120
 - **barrier** — passphrases, shares, recovery keys and PINs off argv and out of plain strings — DC: [#1650](../../issues/1650) — open
+- **cache** — the L2 Redis cache reaches a running node — DC: [#4180](../../issues/4180) — open
 - **cluster** — no hardcoded bind, advertise or upstream addresses — DC: [#1649](../../issues/1649) — open
 - **cluster**, cluster start with one founder — the first node founds alone, the others join and are added by go-qrdb's RaftOperator; compose, Kubernetes, the samples and the dev cluster start this way; the own failover manager, partition detector, node table and replace verb go — DC: [#4325](../../issues/4325), [docs/plans/4325.md](docs/plans/4325.md) — blocked: slice `own-membership-goes` waits on nothing; the rest waits on go-qrdb `raft-operator`, go-xkms `clustering` (go-xkms#4117) and `composition`
 - **codec** — the unused own codec package is removed — [#1647](../../issues/1647) — open
