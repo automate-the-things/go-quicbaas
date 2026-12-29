@@ -14,7 +14,9 @@ package iam
 
 import (
 	"context"
+	"crypto/sha256"
 	"crypto/x509"
+	"encoding/hex"
 	"encoding/json"
 	"maps"
 	"net/url"
@@ -173,6 +175,20 @@ func validateJWKSURI(raw string) error {
 	return nil
 }
 
+// redactJWKSURI returns raw without user information, query and fragment, and
+// the hex SHA-256 digest of raw whole. An address that does not parse is
+// recorded by its digest alone.
+func redactJWKSURI(raw string) (address, digest string) {
+	sum := sha256.Sum256([]byte(raw))
+	digest = hex.EncodeToString(sum[:])
+	u, err := url.Parse(raw)
+	if err != nil {
+		return "", digest
+	}
+	redacted := url.URL{Scheme: u.Scheme, Host: u.Host, Path: u.Path, RawPath: u.RawPath}
+	return redacted.String(), digest
+}
+
 // clientCertificates is the part of an application that says which
 // certificates its client has.
 type clientCertificates struct {
@@ -215,7 +231,10 @@ func (m *AppManager) clientCertificatesEvent(ctx context.Context, action string,
 		"token_endpoint_auth_method": app.TokenEndpointAuthMethod,
 	}
 	if app.JWKSURI != "" {
-		details["jwks_uri"] = app.JWKSURI
+		// The address may carry a credential in its query (a signed URL, an
+		// access token): the event keeps the address without it, and a digest
+		// that tells one full address from another.
+		details["jwks_uri"], details["jwks_uri_sha256"] = redactJWKSURI(app.JWKSURI)
 	}
 	var thumbprints []string
 	if app.JWKS != "" {

@@ -608,3 +608,37 @@ func TestUpdateApp_AuditSinkFailureRefusesRotation(t *testing.T) {
 		t.Fatalf("%d certificate events went to LogAsync", n)
 	}
 }
+
+// TestRegisterApp_AuditOmitsJWKSURIQuery: the certificate event names the
+// address of a jwks_uri without its query, which may carry a credential, and
+// a digest of the whole address.
+func TestRegisterApp_AuditOmitsJWKSURIQuery(t *testing.T) {
+	t.Parallel()
+	log := &recordingAuditLogger{}
+	mgr := NewAppManager(NewMemoryStorage(), nil, WithAppAuditLogger(log))
+	const secret = "sig-0123456789abcdef"
+	uri := "https://client.example/keys/jwks.json?X-Amz-Signature=" + secret + "&token=" + secret
+	if _, err := mgr.RegisterApp(context.Background(), "tenant-1", selfSignedOptions("", uri)); err != nil {
+		t.Fatalf("RegisterApp: %v", err)
+	}
+	events := log.take()
+	if len(events) != 1 {
+		t.Fatalf("recorded %d events, want 1", len(events))
+	}
+	raw, err := json.Marshal(events[0])
+	if err != nil {
+		t.Fatalf("marshal event: %v", err)
+	}
+	if strings.Contains(string(raw), secret) {
+		t.Fatalf("the event carries the query of the jwks_uri: %s", raw)
+	}
+	if got := events[0].Details["jwks_uri"]; got != "https://client.example/keys/jwks.json" {
+		t.Fatalf("jwks_uri = %v, want the address without its query", got)
+	}
+	if fields, _ := events[0].Details["changed"].([]string); len(fields) != 1 || fields[0] != "jwks_uri" {
+		t.Fatalf("changed = %v, want [jwks_uri]", events[0].Details["changed"])
+	}
+	if digest, _ := events[0].Details["jwks_uri_sha256"].(string); len(digest) != 64 {
+		t.Fatalf("jwks_uri_sha256 = %q, want a hex SHA-256 digest", digest)
+	}
+}
