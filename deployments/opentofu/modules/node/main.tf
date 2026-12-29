@@ -46,3 +46,30 @@ locals {
   # The key is placed when a certificate is supplied and its key has no path.
   secret_paths = local.tls_supplied && var.tls_private_key_path == null ? [local.private_key_path] : []
 }
+
+# What the cloud-init user data and the host's unit need.
+locals {
+  # Paths outside the configuration directory are mounted one by one.
+  host_file_paths = [
+    for path in [var.tls_certificate_path, var.tls_private_key_path, var.tls_ca_path] : path
+    if path != null && !startswith(coalesce(path, "/"), "${local.config_dir}/")
+  ]
+
+  # The container engine's arguments: the module's mounts and ports, and the
+  # TPM device only where tpm_device names it.
+  unit_run_args = join(" ", concat(
+    ["--volume quicbaas-data:/data", "--volume ${local.config_dir}:${local.config_dir}:ro"],
+    [for path in local.host_file_paths : "--volume ${path}:${path}:ro"],
+    [for key in local.listeners : format("--publish %d:%d/%s", tonumber(split("/", key)[0]), tonumber(split("/", key)[0]), split("/", key)[1])],
+    var.tpm_device == null ? [] : ["--device ${var.tpm_device}"],
+  ))
+
+  cloud_init_user_data = templatefile("${path.module}/templates/cloud-init.yaml.tftpl", {
+    packages = var.container_engine_packages
+    files    = { for path, content in local.public_contents : path => content if content != null }
+    image    = var.image
+    run_args = local.unit_run_args
+    uid      = 1000
+    gid      = 1000
+  })
+}
