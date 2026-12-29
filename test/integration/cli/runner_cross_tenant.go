@@ -52,6 +52,46 @@ func expectCrossTenantRefusal(t *testing.T, runner *TestRunner, cmd CommandDef, 
 	return true
 }
 
+// dataOutRefusers lists every transport the IAM suites run on. Generating
+// backup codes and requesting a data export are the tenant's own: REST
+// refuses them to a system caller in another tenant (go-quicbaas#2945), and
+// gRPC and MCP leave them unmapped, so every transport refuses the system
+// admin.
+var dataOutRefusers = []Transport{TransportREST, TransportGRPC, TransportUnix, TransportMCP}
+
+// expectDataOutRefusedToSystemAdmin runs cmd, which generates backup codes
+// or requests a data export for a user of the runner's tenant, as the system
+// admin, selected explicitly, on every transport (dataOutRefusers), and
+// requires FORBIDDEN: another tenant's recovery codes and data export are
+// that tenant's own (go-quicbaas#2945). It runs independently of any setup
+// the transport refuses, so the refusal is asserted on every transport.
+// Backup codes use expectBackupCodesRefusedToSystemAdmin instead: a node with
+// no MFA manager answers gRPC and the Unix socket with UNIMPLEMENTED.
+func expectDataOutRefusedToSystemAdmin(t *testing.T, runner *TestRunner, cmd CommandDef) {
+	t.Helper()
+	runner.AsSystemAdmin(func() {
+		expectCrossTenantRefusal(t, runner, cmd, dataOutRefusers...)
+	})
+}
+
+// runDataOutAsTenantAdminOnREST runs cmd on REST only, as the tenant admin
+// for every command (AsTenantAdminOnly), and returns its result for the
+// caller to assert on; ran is false on any other transport, where nothing
+// runs. Another account's recovery codes or data export keep the
+// tenant-admin grant, tenants:delete, which the tenant's own admin holds in
+// its tenant (owner ruling 361c, go-quicbaas#3864), so the tenant admin
+// passes it. The runner must act as a tenant admin.
+func runDataOutAsTenantAdminOnREST(runner *TestRunner, cmd CommandDef) (stdout, stderr string, ran bool, err error) {
+	runner.t.Helper()
+	if runner.transport != TransportREST {
+		return "", "", false, nil
+	}
+	runner.AsTenantAdminOnly(func() {
+		stdout, stderr, err = runner.Run(cmd)
+	})
+	return stdout, stderr, true, err
+}
+
 // ExpectCrossTenantRefusal is expectCrossTenantRefusal for the tests of other
 // packages: on gRPC, the Unix socket and MCP it requires cmd, a system-admin
 // command for another tenant, to be refused with FORBIDDEN and returns true,

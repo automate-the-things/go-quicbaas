@@ -29,6 +29,7 @@ import (
 	"regexp"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/catalog"
+	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/internal/objectscope"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 )
@@ -79,6 +80,9 @@ type Config struct {
 	Name func(r *http.Request) string
 	// MaxStateBytes bounds a POST body; zero means DefaultMaxStateBytes.
 	MaxStateBytes int64
+	// Logger, when set, receives one error line for each request answered
+	// with a 5xx status, naming its cause; nil logs nothing.
+	Logger interfaces.Logger
 }
 
 // handler serves the OpenTofu http state backend protocol for one state.
@@ -88,6 +92,7 @@ type handler struct {
 	tenant   tenantFunc
 	name     func(r *http.Request) string
 	maxState int64
+	logger   interfaces.Logger
 }
 
 // NewHandler returns the http.Handler of the OpenTofu http state backend
@@ -128,6 +133,7 @@ func newHandler(cfg Config, locks LockStore) (*handler, error) {
 		tenant:   cfg.Tenant,
 		name:     cfg.Name,
 		maxState: maxState,
+		logger:   cfg.Logger,
 	}, nil
 }
 
@@ -141,12 +147,12 @@ func objectKey(name string) string {
 func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	name := h.name(r)
 	if !validName.MatchString(name) {
-		writeError(w, errInvalidName)
+		h.writeError(w, r, errInvalidName)
 		return
 	}
 	tenant, err := h.tenant(r)
 	if err != nil || tenant == "" {
-		writeError(w, errNoTenant)
+		h.writeError(w, r, errNoTenant)
 		return
 	}
 	switch r.Method {
@@ -172,7 +178,7 @@ func (h *handler) get(w http.ResponseWriter, r *http.Request, tenant, name strin
 		TenantID: tenant,
 	})
 	if err != nil {
-		writeError(w, err)
+		h.writeError(w, r, err)
 		return
 	}
 	w.Header().Set("Content-Type", stateContentType)
@@ -186,7 +192,7 @@ func (h *handler) post(w http.ResponseWriter, r *http.Request, tenant, name stri
 	// check open while another apply takes the lock.
 	body, err := readLimited(r.Body, h.maxState, errStateTooLarge)
 	if err != nil {
-		writeError(w, err)
+		h.writeError(w, r, err)
 		return
 	}
 	id := r.URL.Query().Get(lockIDParam)
@@ -205,7 +211,7 @@ func (h *handler) post(w http.ResponseWriter, r *http.Request, tenant, name stri
 		return err
 	})
 	if err != nil {
-		writeError(w, err)
+		h.writeError(w, r, err)
 		return
 	}
 	w.WriteHeader(http.StatusOK)
@@ -229,7 +235,7 @@ func (h *handler) delete(w http.ResponseWriter, r *http.Request, tenant, name st
 		return nil
 	})
 	if err != nil {
-		writeError(w, err)
+		h.writeError(w, r, err)
 		return
 	}
 	w.WriteHeader(http.StatusOK)
@@ -238,19 +244,19 @@ func (h *handler) delete(w http.ResponseWriter, r *http.Request, tenant, name st
 func (h *handler) lock(w http.ResponseWriter, r *http.Request, tenant, name string) {
 	body, err := readLimited(r.Body, maxLockInfoBytes, errInvalidLockInfo)
 	if err != nil {
-		writeError(w, err)
+		h.writeError(w, r, err)
 		return
 	}
 	info, err := parseLockInfo(body)
 	if err != nil {
-		writeError(w, err)
+		h.writeError(w, r, err)
 		return
 	}
 	err = h.locks.serialize(r.Context(), tenant, name, func(ctx context.Context) error {
 		return h.locks.acquire(ctx, tenant, name, info)
 	})
 	if err != nil {
-		writeError(w, err)
+		h.writeError(w, r, err)
 		return
 	}
 	w.WriteHeader(http.StatusOK)
@@ -263,23 +269,23 @@ func (h *handler) lock(w http.ResponseWriter, r *http.Request, tenant, name stri
 func (h *handler) unlock(w http.ResponseWriter, r *http.Request, tenant, name string) {
 	body, err := readLimited(r.Body, maxLockInfoBytes, errInvalidLockInfo)
 	if err != nil {
-		writeError(w, err)
+		h.writeError(w, r, err)
 		return
 	}
 	if len(body) == 0 {
-		writeError(w, fmt.Errorf("%w: no lock info (force-unlock is not enabled)", errInvalidLockInfo))
+		h.writeError(w, r, fmt.Errorf("%w: no lock info (force-unlock is not enabled)", errInvalidLockInfo))
 		return
 	}
 	info, err := parseLockInfo(body)
 	if err != nil {
-		writeError(w, err)
+		h.writeError(w, r, err)
 		return
 	}
 	err = h.locks.serialize(r.Context(), tenant, name, func(ctx context.Context) error {
 		return h.locks.release(ctx, tenant, name, info.ID)
 	})
 	if err != nil {
-		writeError(w, err)
+		h.writeError(w, r, err)
 		return
 	}
 	w.WriteHeader(http.StatusOK)
@@ -301,9 +307,11 @@ func readLimited(body io.Reader, limit int64, tooLarge error) ([]byte, error) {
 	return data, nil
 }
 
-// writeError answers err with its status: 423 with the holder's lock info
-// for a held lock, and a status without internal detail for the rest.
-func writeError(w http.ResponseWriter, err error) {
+// writeError answers r with err's status: 423 with the holder's lock info
+// for a held lock, and a status without internal detail for the rest. A 5xx
+// answer is logged once with its cause; the client gets only the status
+// text.
+func (h *handler) writeError(w http.ResponseWriter, r *http.Request, err error) {
 	var locked *lockedError
 	if errors.As(err, &locked) {
 		holder := locked.Holder
@@ -316,7 +324,26 @@ func writeError(w http.ResponseWriter, err error) {
 		return
 	}
 	status := statusOf(err)
+	if status >= http.StatusInternalServerError {
+		h.logFailure(r, status, err)
+	}
 	http.Error(w, http.StatusText(status), status)
+}
+
+// logFailure logs a request answered with a 5xx status: its method, state
+// name, tenant, status and error. No body, lock id, query or header is
+// logged.
+func (h *handler) logFailure(r *http.Request, status int, err error) {
+	if h.logger == nil {
+		return
+	}
+	tenant, _ := h.tenant(r)
+	h.logger.Error("state backend request failed",
+		"method", r.Method,
+		"state", h.name(r),
+		"tenant", tenant,
+		"status", status,
+		"error", err.Error())
 }
 
 // statusOf returns the HTTP status of a handler error.

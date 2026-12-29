@@ -28,6 +28,7 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/catalog"
+	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/internal/objectscope"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 )
@@ -273,6 +274,114 @@ func TestHandler_StoreErrorsAreInternal(t *testing.T) {
 	wantStatus(t, rec, http.StatusInternalServerError, "LOCK on failing store")
 	if strings.Contains(rec.Body.String(), "secret detail") {
 		t.Fatalf("error body leaks the store error: %q", rec.Body.String())
+	}
+}
+
+// logLine is one line a recordingLogger received.
+type logLine struct {
+	level string
+	msg   string
+	args  []any
+}
+
+// recordingLogger records the lines logged through it.
+type recordingLogger struct {
+	mu    sync.Mutex
+	lines []logLine
+}
+
+func (l *recordingLogger) add(level, msg string, args ...any) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.lines = append(l.lines, logLine{level: level, msg: msg, args: args})
+}
+
+func (l *recordingLogger) recorded() []logLine {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return append([]logLine(nil), l.lines...)
+}
+
+func (l *recordingLogger) Debug(msg string, args ...any) { l.add("debug", msg, args...) }
+func (l *recordingLogger) Debugf(format string, args ...interface{}) {
+	l.add("debug", fmt.Sprintf(format, args...))
+}
+func (l *recordingLogger) Info(msg string, args ...any) { l.add("info", msg, args...) }
+func (l *recordingLogger) Infof(format string, args ...interface{}) {
+	l.add("info", fmt.Sprintf(format, args...))
+}
+func (l *recordingLogger) Warn(msg string, args ...any) { l.add("warn", msg, args...) }
+func (l *recordingLogger) Warnf(format string, args ...interface{}) {
+	l.add("warn", fmt.Sprintf(format, args...))
+}
+func (l *recordingLogger) Error(msg string, args ...any) { l.add("error", msg, args...) }
+func (l *recordingLogger) Errorf(format string, args ...interface{}) {
+	l.add("error", fmt.Sprintf(format, args...))
+}
+func (l *recordingLogger) Fatal(msg string) { l.add("fatal", msg) }
+func (l *recordingLogger) Fatalf(format string, args ...interface{}) {
+	l.add("fatal", fmt.Sprintf(format, args...))
+}
+func (l *recordingLogger) WithField(string, interface{}) interfaces.Logger     { return l }
+func (l *recordingLogger) WithFields(map[string]interface{}) interfaces.Logger { return l }
+func (l *recordingLogger) WithError(error) interfaces.Logger                   { return l }
+
+// field returns the value logged under key in line, and whether it is there.
+func (line logLine) field(key string) (any, bool) {
+	for i := 0; i+1 < len(line.args); i += 2 {
+		if k, ok := line.args[i].(string); ok && k == key {
+			return line.args[i+1], true
+		}
+	}
+	return nil, false
+}
+
+// TestHandler_ServerErrorIsLoggedWithCause proves a GET that fails in the
+// object store is logged once at error level with its method, state,
+// tenant, status and underlying error, while the client gets only the
+// status text.
+func TestHandler_ServerErrorIsLoggedWithCause(t *testing.T) {
+	log := &recordingLogger{}
+	objects := &lookupFailObjects{memObjects: newMemObjects(), err: errors.New("catalog lookup: kv detail")}
+	h, err := newHandler(Config{Objects: objects, Tenant: headerTenant, Name: headerName, Logger: log}, newMemLockStore())
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := &fixture{h: h}
+	rec := f.do(t, "t1", http.MethodGet, "prod", "", nil)
+	wantStatus(t, rec, http.StatusInternalServerError, "GET on a failing object store")
+	if strings.Contains(rec.Body.String(), "kv detail") {
+		t.Fatalf("error body leaks the store error: %q", rec.Body.String())
+	}
+	lines := log.recorded()
+	if len(lines) != 1 || lines[0].level != "error" {
+		t.Fatalf("logged %+v, want one error line", lines)
+	}
+	want := map[string]any{"method": http.MethodGet, "state": "prod", "tenant": "t1", "status": http.StatusInternalServerError}
+	for key, value := range want {
+		if got, ok := lines[0].field(key); !ok || got != value {
+			t.Errorf("logged %s = %v, want %v", key, got, value)
+		}
+	}
+	if got, _ := lines[0].field("error"); !strings.Contains(fmt.Sprint(got), "catalog lookup: kv detail") {
+		t.Errorf("logged error = %v, want the underlying error", got)
+	}
+}
+
+// TestHandler_ClientErrorsAreNotLogged proves a missing state (404) and a
+// held lock (423) are answered without a log line.
+func TestHandler_ClientErrorsAreNotLogged(t *testing.T) {
+	log := &recordingLogger{}
+	h, err := newHandler(Config{Objects: newMemObjects(), Tenant: headerTenant, Name: headerName, Logger: log}, newMemLockStore())
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := &fixture{h: h}
+	wantStatus(t, f.do(t, "t1", http.MethodGet, "prod", "", nil), http.StatusNotFound, "GET of a missing state")
+	wantStatus(t, f.do(t, "t1", methodLock, "prod", "", lockBody(t, LockInfo{ID: "a"})), http.StatusOK, "LOCK")
+	wantStatus(t, f.do(t, "t1", methodLock, "prod", "", lockBody(t, LockInfo{ID: "b"})), http.StatusLocked, "LOCK held")
+	if lines := log.recorded(); len(lines) != 0 {
+		t.Fatalf("logged %+v, want nothing", lines)
 	}
 }
 

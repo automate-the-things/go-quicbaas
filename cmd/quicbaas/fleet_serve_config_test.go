@@ -19,6 +19,7 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/pem"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -222,6 +223,37 @@ func TestBuildServeConfig_Happy(t *testing.T) {
 // buildFleetTLSConfig
 // =============================================================================
 
+func TestBuildAgentTLSConfig_NoCert(t *testing.T) {
+	tc, err := buildFleetTLSConfig(&fleet.Config{})
+	require.Error(t, err)
+	assert.Nil(t, tc)
+}
+
+func TestBuildAgentTLSConfig_LoadsCA(t *testing.T) {
+	dir := t.TempDir()
+	caPath := filepath.Join(dir, "ca.pem")
+	certPath := filepath.Join(dir, "client.crt")
+	keyPath := filepath.Join(dir, "client.key")
+	writeSelfSignedCertPEM(t, caPath)
+	writeSelfSignedKeyPair(t, certPath, keyPath)
+	tc, err := buildFleetTLSConfig(&fleet.Config{NodeCertFile: certPath, NodeKeyFile: keyPath, ServerCAFile: caPath})
+	require.NoError(t, err)
+	require.NotNil(t, tc)
+	assert.NotNil(t, tc.RootCAs)
+	assert.Equal(t, uint16(tls.VersionTLS13), tc.MinVersion)
+}
+
+func TestBuildAgentTLSConfig_LoadsClientCert(t *testing.T) {
+	dir := t.TempDir()
+	certPath := filepath.Join(dir, "client.crt")
+	keyPath := filepath.Join(dir, "client.key")
+	writeSelfSignedKeyPair(t, certPath, keyPath)
+	tc, err := buildFleetTLSConfig(&fleet.Config{NodeCertFile: certPath, NodeKeyFile: keyPath})
+	require.NoError(t, err)
+	require.NotNil(t, tc)
+	assert.Len(t, tc.Certificates, 1)
+}
+
 func TestBuildAgentTLSConfig_LoadsCAAndClientCert(t *testing.T) {
 	dir := t.TempDir()
 	certPath := filepath.Join(dir, "client.crt")
@@ -240,34 +272,116 @@ func TestBuildAgentTLSConfig_LoadsCAAndClientCert(t *testing.T) {
 	assert.Equal(t, uint16(tls.VersionTLS13), tc.MinVersion)
 }
 
-// TestStartEventForwarder_UnusableTLSFileRefusesStart: a certificate, key or
-// CA file the event stream cannot use stops it from starting. It never dials
-// without the client certificate or against other roots.
-func TestStartEventForwarder_UnusableTLSFileRefusesStart(t *testing.T) {
+func TestBuildAgentTLSConfig_UnreadableCARefused(t *testing.T) {
 	dir := t.TempDir()
 	certPath := filepath.Join(dir, "client.crt")
 	keyPath := filepath.Join(dir, "client.key")
 	writeSelfSignedKeyPair(t, certPath, keyPath)
-	garbage := filepath.Join(dir, "garbage.pem")
-	require.NoError(t, os.WriteFile(garbage, []byte("not a PEM"), 0o600))
-	missing := filepath.Join(dir, "missing.pem")
+	tc, err := buildFleetTLSConfig(&fleet.Config{
+		NodeCertFile: certPath,
+		NodeKeyFile:  keyPath,
+		ServerCAFile: filepath.Join(dir, "no-such-ca.pem"),
+	})
+	require.Error(t, err)
+	assert.Nil(t, tc)
+	assert.True(t, errors.Is(err, os.ErrNotExist), "err = %v", err)
+}
 
-	for _, tc := range []struct {
-		name          string
-		cert, key, ca string
-		want          string
+// TestStartEventForwarder_UnusableTLSFileRefusesStart asserts that a
+// certificate, key or CA file the event stream cannot use stops the node
+// with an error naming it, and the forwarder never starts. It never dials
+// without the client certificate or against other roots.
+func TestStartEventForwarder_UnusableTLSFileRefusesStart(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name  string
+		setup func(t *testing.T, dir, certPath, keyPath, caPath string)
+		unset func(cfg *fleet.Config)
+		want  string
 	}{
-		{name: "no certificate configured", want: "load agent key pair"},
-		{name: "certificate without key", cert: certPath, want: "load agent key pair"},
-		{name: "missing certificate", cert: missing, key: keyPath, want: "load agent key pair"},
-		{name: "unparseable certificate", cert: garbage, key: keyPath, want: "load agent key pair"},
-		{name: "missing CA", cert: certPath, key: keyPath, ca: missing, want: "read server CA"},
-		{name: "unparseable CA", cert: certPath, key: keyPath, ca: garbage, want: "no PEM certificates parsed"},
-	} {
+		{
+			name: "no certificate configured",
+			unset: func(cfg *fleet.Config) {
+				cfg.NodeCertFile, cfg.NodeKeyFile, cfg.ServerCAFile = "", "", ""
+			},
+			want: "load agent key pair",
+		},
+		{
+			name: "certificate without key",
+			unset: func(cfg *fleet.Config) {
+				cfg.NodeKeyFile, cfg.ServerCAFile = "", ""
+			},
+			want: "load agent key pair",
+		},
+		{
+			name: "certificate file missing",
+			setup: func(t *testing.T, dir, certPath, keyPath, caPath string) {
+				require.NoError(t, os.Remove(certPath))
+			},
+			want: "load agent key pair",
+		},
+		{
+			name: "certificate file not PEM",
+			setup: func(t *testing.T, dir, certPath, keyPath, caPath string) {
+				require.NoError(t, os.WriteFile(certPath, []byte("not a certificate"), 0o600))
+			},
+			want: "load agent key pair",
+		},
+		{
+			name: "key file missing",
+			setup: func(t *testing.T, dir, certPath, keyPath, caPath string) {
+				require.NoError(t, os.Remove(keyPath))
+			},
+			want: "load agent key pair",
+		},
+		{
+			name: "CA file missing",
+			setup: func(t *testing.T, dir, certPath, keyPath, caPath string) {
+				require.NoError(t, os.Remove(caPath))
+			},
+			want: "read server CA",
+		},
+		{
+			name: "CA file empty",
+			setup: func(t *testing.T, dir, certPath, keyPath, caPath string) {
+				require.NoError(t, os.WriteFile(caPath, nil, 0o600))
+			},
+			want: "no PEM certificates parsed",
+		},
+		{
+			name: "CA file not PEM",
+			setup: func(t *testing.T, dir, certPath, keyPath, caPath string) {
+				require.NoError(t, os.WriteFile(caPath, []byte("not a certificate"), 0o600))
+			},
+			want: "no PEM certificates parsed",
+		},
+	}
+
+	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
 			cfg := writeTestCredentialsForServe(t, "https://127.0.0.1:1")
-			cfg.NodeCertFile, cfg.NodeKeyFile, cfg.ServerCAFile = tc.cert, tc.key, tc.ca
-			enroller := fleet.NewProductionEnroller(fleet.ProductionEnrollerDeps{Logger: newFleetServeLogger()})
+			dir := t.TempDir()
+			certPath := filepath.Join(dir, "node.crt")
+			keyPath := filepath.Join(dir, "node.key")
+			caPath := filepath.Join(dir, "ca.pem")
+			writeSelfSignedKeyPair(t, certPath, keyPath)
+			writeSelfSignedCertPEM(t, caPath)
+			if tc.setup != nil {
+				tc.setup(t, dir, certPath, keyPath, caPath)
+			}
+			cfg.NodeCertFile = certPath
+			cfg.NodeKeyFile = keyPath
+			cfg.ServerCAFile = caPath
+			if tc.unset != nil {
+				tc.unset(cfg)
+			}
+
+			enroller := fleet.NewProductionEnroller(fleet.ProductionEnrollerDeps{
+				Logger: newFleetServeLogger(),
+			})
 			rt, err := fleet.NewRuntime(fleet.RuntimeConfig{
 				Backends:      map[string]orchestration.AgentBackend{"stub": &serveStubBackend{}},
 				SandboxPolicy: orchestration.SandboxPolicyOptIn,
@@ -275,11 +389,17 @@ func TestStartEventForwarder_UnusableTLSFileRefusesStart(t *testing.T) {
 				WorkDir:       cfg.WorkDir,
 			})
 			require.NoError(t, err)
+
 			ctx, cancel := context.WithCancel(context.Background())
-			defer cancel()
-			err = startEventForwarder(ctx, enroller, cfg, rt, &noopTokenSource{}, newCaptureLogger())
+			t.Cleanup(cancel)
+
+			logger := newCaptureLogger()
+			err = startEventForwarder(ctx, enroller, cfg, rt, &noopTokenSource{}, logger)
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), tc.want)
+			for _, line := range *logger.infos.Load() {
+				assert.NotContains(t, line, "event forwarder started")
+			}
 		})
 	}
 }

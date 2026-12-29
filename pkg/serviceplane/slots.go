@@ -121,7 +121,7 @@ func (p *Plane) redeployManager(ctx context.Context, tenant string, sr *SignedRe
 }
 
 // AdmitRelease runs the admission FillSlot runs (the manifest's class,
-// scale and rollout) on rel, a release of tenant's that verified against
+// scale and rollout, and the launcher's ManifestAdmitter) on rel, a release of tenant's that verified against
 // the caller's keyring. The rollout controller calls it as it plans a
 // rollout, before any slot is filled: a release refused here never reaches
 // a slot, so no rollback drains what the inactive slot holds. A nil
@@ -135,7 +135,10 @@ func (p *Plane) AdmitRelease(tenant string, rel *Release) error {
 	if err := p.classAllowed(string(VerbRedeploy), m); err != nil {
 		return err
 	}
-	return admitScale(string(VerbRedeploy), tenant, m)
+	if err := admitScale(string(VerbRedeploy), tenant, m); err != nil {
+		return err
+	}
+	return p.admitLaunch(string(VerbRedeploy), tenant, m)
 }
 
 // FillSlot starts rel in slot beside the service's active instance,
@@ -159,6 +162,9 @@ func (p *Plane) FillSlot(ctx context.Context, epoch uint64, slot string, rel *Re
 		return err
 	}
 	if err := admitScale("fill", m.Tenant, m); err != nil {
+		return err
+	}
+	if err := p.admitLaunch("fill", m.Tenant, m); err != nil {
 		return err
 	}
 	cur, prior, err := p.slotClaim(ctx, "fill", m.Tenant, m.Name, epoch)

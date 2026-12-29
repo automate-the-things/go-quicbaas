@@ -2628,9 +2628,6 @@ func transactionOpResponses(ctx context.Context, mvccOf func() (qrdbtransport.MV
 	return responses
 }
 
-// committedKeyVersion reads key's per-key version at the transaction's commit
-// revision. A revision that is not positive, or a read that finds no key,
-// is an error: a committed put always leaves its key at its revision.
 // mvccClient returns client's MVCC client. qrdb's Client.MVCC panics when the
 // transport does not implement MVCC; that is returned as an error, so the
 // transaction that has already committed is not lost to a panic.
@@ -2643,6 +2640,12 @@ func mvccClient(client *qrdbsdk.Client) (mvcc qrdbtransport.MVCCClient, err erro
 	return client.MVCC(), nil
 }
 
+// committedKeyVersion reads key's per-key version at the transaction's commit
+// revision. A revision that is not positive, or a read that finds no key,
+// is an error: a committed put always leaves its key at its revision. The
+// read runs on the node's own in-process client, which authorizes no caller,
+// so it needs no permission beyond the transaction:execute already checked at
+// the entry point.
 func committedKeyVersion(ctx context.Context, mvcc qrdbtransport.MVCCClient, key []byte, revision int64) (uint64, error) {
 	if revision <= 0 {
 		return 0, fmt.Errorf("transaction reply carries no commit revision (%d)", revision)

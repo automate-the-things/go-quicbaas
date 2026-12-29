@@ -19,6 +19,7 @@ import (
 	"strconv"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
+	"github.com/jeremyhahn/go-quicbaas/pkg/measure"
 )
 
 // =============================================================================
@@ -362,7 +363,7 @@ func (b *PriceBook) stampElectricity(entry *ConsumptionEntry, draw powerDraw, pr
 	entry.PriceBasis = PriceBasisElectricity
 	entry.Provider = provider
 	entry.PriceRef = b.electricityRef(entry, draw, rate)
-	entry.EnergyProvenance = ProvenanceEstimated
+	entry.EnergyProvenance = measure.ProvenanceEstimated
 	return true
 }
 

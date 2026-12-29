@@ -79,6 +79,11 @@ type VolumeRuntime struct {
 	// recovered holds the volumes read from the state file at start, owned by
 	// containers of an earlier run of the node.
 	recovered []AttachedVolume
+	// holders maps an owned volume's claim name to the name of the container
+	// that holds it, for launches whose spec has a name. It is written to the
+	// state file with the volumes, so a restarted runtime can file recovered
+	// volumes under their container again (AdoptRecovered).
+	holders map[string]string
 	// lockDir is the host-wide directory each owned volume's lock is held
 	// under; empty means no cross-process lock.
 	lockDir string
@@ -142,6 +147,9 @@ type volumeRecord struct {
 // volumeState is the state file's content.
 type volumeState struct {
 	Volumes []AttachedVolume `json:"volumes"`
+	// Holders maps a volume's claim name to the name of the container that
+	// holds it. A state file written before it existed has none.
+	Holders map[string]string `json:"holders,omitempty"`
 }
 
 var (
@@ -182,13 +190,14 @@ func NewVolumeRuntime(inner ContainerRuntime, attacher *VolumeAttacher, opts ...
 		lock:             lock,
 		attached:         make(map[string]*volumeRecord),
 		owned:            make(map[string]AttachedVolume),
+		holders:          make(map[string]string),
 		volLocks:         make(map[string]*os.File),
 		reconcileGrace:   DefaultContainerReapGrace,
 	}
 	for _, opt := range opts {
 		opt(r)
 	}
-	recovered, err := readVolumeState(r.statePath)
+	recovered, holders, err := readVolumeState(r.statePath)
 	if err != nil {
 		_ = lock.Close()
 		return nil, fmt.Errorf("volume runtime: read %s: %w", r.statePath, err)
@@ -196,6 +205,9 @@ func NewVolumeRuntime(inner ContainerRuntime, attacher *VolumeAttacher, opts ...
 	names := make([]string, 0, len(recovered))
 	for _, v := range recovered {
 		r.owned[v.Claim.Name] = v
+		if h := holders[v.Claim.Name]; h != "" {
+			r.holders[v.Claim.Name] = h
+		}
 		names = append(names, v.Claim.Name)
 	}
 	r.recovered = recovered
@@ -408,24 +420,26 @@ func (r *VolumeRuntime) Close() error {
 	return errors.Join(errs...)
 }
 
-func readVolumeState(path string) ([]AttachedVolume, error) {
+// readVolumeState returns the volumes the state file records and the name of
+// the container holding each, by claim name.
+func readVolumeState(path string) ([]AttachedVolume, map[string]string, error) {
 	data, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil
+		return nil, nil, nil
 	}
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	var st volumeState
 	if err := json.Unmarshal(data, &st); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	for _, v := range st.Volumes {
 		if v.Claim.Name == "" || v.VolumeID == "" {
-			return nil, fmt.Errorf("%w: a recorded volume has no claim name or volume id", ErrVolumeInvalidArgument)
+			return nil, nil, fmt.Errorf("%w: a recorded volume has no claim name or volume id", ErrVolumeInvalidArgument)
 		}
 	}
-	return st.Volumes, nil
+	return st.Volumes, st.Holders, nil
 }
 
 // Unwrap returns the runtime this one wraps.
@@ -527,6 +541,41 @@ func (r *VolumeRuntime) ReleaseRecovered(ctx context.Context) error {
 	return errors.Join(err, werr)
 }
 
+// AdoptRecovered files each recovered volume whose holder the state file
+// names under that container's name again, as if this runtime had launched
+// it, so a later Stop, Remove or ReleaseContainer by that name releases it.
+// Call it once, after NewVolumeRuntime, when the owner's containers outlive
+// the process and are halted by name: their volumes stay attached under them.
+// A recovered volume with no recorded holder stays recovered. It calls no
+// provider method. A runtime whose owner sweeps its containers at start calls
+// ReleaseRecovered instead.
+func (r *VolumeRuntime) AdoptRecovered() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	now := time.Now()
+	byName := make(map[string]*volumeRecord)
+	var order []string
+	var left []AttachedVolume
+	for _, v := range r.recovered {
+		name := r.holders[v.Claim.Name]
+		if name == "" {
+			left = append(left, v)
+			continue
+		}
+		rec := byName[name]
+		if rec == nil {
+			rec = &volumeRecord{keys: []string{name}, tracked: now}
+			byName[name] = rec
+			order = append(order, name)
+		}
+		rec.vols = append(rec.vols, v)
+	}
+	r.recovered = left
+	for _, name := range order {
+		r.attached[name] = byName[name]
+	}
+}
+
 // teardown releases the container's volumes after the inner Stop or Remove
 // returned err. An interactive container runs with --rm, so one that exited by
 // itself is already gone and the inner call reports it not found: its volumes
@@ -575,6 +624,13 @@ func (r *VolumeRuntime) attach(ctx context.Context, spec *ContainerSpec) (*Conta
 	r.retryPending(ctx)
 	if err := r.reserve(spec.Volumes); err != nil {
 		return nil, nil, err
+	}
+	if spec.Name != "" {
+		r.mu.Lock()
+		for _, c := range spec.Volumes {
+			r.holders[c.Name] = spec.Name
+		}
+		r.mu.Unlock()
 	}
 	// Each volume is journaled to the state file before its Attach and again
 	// after it, so a node killed part way through the batch recovers what it
@@ -654,6 +710,7 @@ func (r *VolumeRuntime) settle(vols, held []AttachedVolume, pend bool) error {
 	}
 	for _, v := range vols {
 		if _, ok := r.owned[v.Claim.Name]; !ok {
+			delete(r.holders, v.Claim.Name)
 			r.disownVolumeLocked(v.Claim.Name)
 		}
 	}
@@ -670,6 +727,12 @@ func (r *VolumeRuntime) persistLocked() error {
 	for _, v := range r.owned {
 		if v.VolumeID != "" {
 			st.Volumes = append(st.Volumes, v)
+			if h := r.holders[v.Claim.Name]; h != "" {
+				if st.Holders == nil {
+					st.Holders = make(map[string]string)
+				}
+				st.Holders[v.Claim.Name] = h
+			}
 		}
 	}
 	slices.SortFunc(st.Volumes, func(a, b AttachedVolume) int { return strings.Compare(a.Claim.Name, b.Claim.Name) })

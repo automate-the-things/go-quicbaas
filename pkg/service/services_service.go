@@ -10,6 +10,7 @@ import (
 
 	api "github.com/jeremyhahn/go-quicbaas/pkg/api"
 	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleet"
 	"github.com/jeremyhahn/go-quicbaas/pkg/serviceplane"
 	"github.com/jeremyhahn/go-quicbaas/pkg/serviceplane/rollout"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
@@ -90,6 +91,10 @@ type ServicePlaneRuntime struct {
 	// (<name>.<tenant>.<Domain>) when the node builds the grants. Empty
 	// means the operator SPIFFE trust domain.
 	Domain string
+	// Volumes is the provider the node's own launcher attaches manifest
+	// volumes with. The zero value has none, and a service that declares a
+	// volume is then refused. Unused when Launcher is set.
+	Volumes fleet.VolumeConfig
 }
 
 // ServicePlaneResolver answers the node's plane, built on first use, or why

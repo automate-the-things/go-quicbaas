@@ -16,6 +16,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	iamsdk "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
@@ -32,7 +33,8 @@ func TestSDKPolicyFromInternal_ReadsRulesAndEnabled(t *testing.T) {
 			{Name: "d", Effect: iam.EffectDeny, Actions: []string{"write"}, Resources: []string{"keys/x"}},
 		}},
 	}
-	got := sdkPolicyFromInternal(p)
+	got, err := sdkPolicyFromInternal(p)
+	require.NoError(t, err)
 	assert.True(t, got.Enabled)
 	assert.Equal(t, []iamsdk.Rule{
 		{Name: "a", Effect: iamsdk.EffectAllow, Priority: 3,
@@ -51,7 +53,8 @@ func TestSDKPolicyFromInternal_LoadErrorNotEnabled(t *testing.T) {
 		Metadata:  iam.PolicyMetadata{Name: "p1", Tenant: "t1"},
 		LoadError: &iam.StoredPolicyDecodeError{Reason: "bad"},
 	}
-	got := sdkPolicyFromInternal(p)
+	got, err := sdkPolicyFromInternal(p)
+	require.NoError(t, err)
 	assert.False(t, got.Enabled)
 	assert.Nil(t, got.Rules)
 	assert.NotNil(t, got.LoadError)

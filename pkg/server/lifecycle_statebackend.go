@@ -20,6 +20,7 @@ import (
 	"net/http"
 
 	restapi "github.com/jeremyhahn/go-quicbaas/pkg/api/rest"
+	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
 	"github.com/jeremyhahn/go-quicbaas/pkg/statebackend"
 )
 
@@ -43,6 +44,7 @@ func (s *Server) buildStateBackendHandler() (http.Handler, error) {
 		CatalogKV: s.catalogKV,
 		Tenant:    restapi.StateBackendTenant,
 		Name:      restapi.StateBackendName,
+		Logger:    logger.NewAdapter(s.logger),
 	})
 	if err != nil {
 		return nil, fmt.Errorf("build the state backend: %w", err)
@@ -51,7 +53,9 @@ func (s *Server) buildStateBackendHandler() (http.Handler, error) {
 }
 
 // wireStateBackend injects the state backend handler into restServer. A
-// backend that cannot be built is logged and left unserved (503); the
+// backend that cannot be built, or that has no object-storage service or
+// catalog to run on, is logged and left unserved (503): at Info when the
+// node is configured without object storage, as a warning otherwise. The
 // node's other surfaces are unaffected.
 func (s *Server) wireStateBackend(restServer *restapi.Server) {
 	h, err := s.buildStateBackendHandler()
@@ -60,6 +64,11 @@ func (s *Server) wireStateBackend(restServer *restapi.Server) {
 		return
 	}
 	if h == nil {
+		if s.config != nil && !s.config.ObjectStorage.Enabled && len(s.config.ObjectStorage.Backends) == 0 {
+			s.logger.Info("OpenTofu http state backend not served: object storage is not enabled on this node")
+			return
+		}
+		s.logger.Warn("OpenTofu http state backend not served: the object-storage service or its catalog is not running")
 		return
 	}
 	restServer.SetStateBackendHandler(h)

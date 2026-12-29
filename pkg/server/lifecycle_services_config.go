@@ -69,7 +69,7 @@ type serviceConfig struct {
 // configDir is the host directory an instance's parameter files are
 // written under.
 func (l *containerLauncher) configDir(svc *serviceplane.Service) string {
-	return filepath.Join(l.configRoot, serviceContainerName(svc))
+	return filepath.Join(l.configRoot, serviceInstanceName(svc))
 }
 
 // referencesParameters reports whether m takes any value from the parameter

@@ -265,6 +265,12 @@ func (s *IAMServer) callerAccountID(ctx context.Context) (uint64, error) {
 	if !ok || !subject.Authenticated || subject.ID == "" {
 		return 0, status.Error(codes.Unauthenticated, "caller is not authenticated")
 	}
+	// A service token names no account: its subject may equal a username or
+	// email in the tenant, and resolving it would record that user as the
+	// actor of what the service did.
+	if auth.IsUnboundTokenSubject(qrdbsdk.IdentityFromContext(ctx)) {
+		return 0, status.Error(codes.PermissionDenied, "caller is not a user")
+	}
 	if s.callers == nil {
 		return 0, status.Error(codes.Internal, "caller account resolution not available")
 	}
@@ -1400,6 +1406,9 @@ func (s *IAMServer) UpdatePolicy(ctx context.Context, req *iampb.UpdatePolicyReq
 	if len(req.SpecYaml) > 0 && len(req.Rules) > 0 {
 		return nil, status.Error(codes.InvalidArgument, "set spec_yaml or rules, not both")
 	}
+	if req.ClearLabels && len(req.Labels) > 0 {
+		return nil, status.Error(codes.InvalidArgument, "set labels or clear_labels, not both")
+	}
 	var rules []iam.Rule
 	if len(req.Rules) > 0 {
 		var err error
@@ -1425,13 +1434,25 @@ func (s *IAMServer) UpdatePolicy(ctx context.Context, req *iampb.UpdatePolicyReq
 			return nil, convertIAMError(err)
 		}
 		policy.Spec = parsed.Spec
+		if existing.LoadError != nil {
+			// A flagged record's stored header did not decode, so the
+			// corrected document supplies it. The name, tenant and
+			// creation time stay those of the stored record.
+			policy.APIVersion = parsed.APIVersion
+			policy.Kind = parsed.Kind
+			policy.Metadata.Description = parsed.Metadata.Description
+			policy.Metadata.Labels = parsed.Metadata.Labels
+			policy.Metadata.Priority = parsed.Metadata.Priority
+		}
+		// A document that parsed strictly repairs a flagged record.
+		policy.LoadError = nil
 	}
 	if rules != nil {
 		// Structured rules replace the stored rules; the stored subjects
 		// and variables stay.
 		policy.Spec.Rules = rules
 	}
-	applyPolicyMetadata(&policy.Metadata, req.Description, req.Labels, req.Priority)
+	applyPolicyMetadata(&policy.Metadata, req)
 
 	updated, err := s.iamService.UpdatePolicy(ctx, &policy)
 	if err != nil {
@@ -1474,18 +1495,22 @@ func parsePolicyDocument(specYAML []byte) (*iam.Policy, error) {
 	return policy, nil
 }
 
-// applyPolicyMetadata overlays the request's metadata fields that are set.
-// proto3 cannot tell an unset field from a zero one, so zero values keep the
-// existing metadata.
-func applyPolicyMetadata(meta *iam.PolicyMetadata, description string, labels map[string]string, priority int32) {
-	if description != "" {
-		meta.Description = description
+// applyPolicyMetadata overlays the request's metadata fields that are
+// present. A present description or priority replaces the stored one, also
+// when empty or zero; non-empty labels replace the stored labels and
+// clear_labels removes them. The caller refuses clear_labels with labels.
+func applyPolicyMetadata(meta *iam.PolicyMetadata, req *iampb.UpdatePolicyRequest) {
+	if req.Description != nil {
+		meta.Description = req.GetDescription()
 	}
-	if len(labels) > 0 {
-		meta.Labels = labels
+	if len(req.Labels) > 0 {
+		meta.Labels = req.Labels
 	}
-	if priority != 0 {
-		meta.Priority = int(priority)
+	if req.ClearLabels {
+		meta.Labels = nil
+	}
+	if req.Priority != nil {
+		meta.Priority = int(req.GetPriority())
 	}
 }
 
@@ -2160,7 +2185,13 @@ func (s *IAMServer) RequestExport(ctx context.Context, req *iampb.RequestExportR
 	if err != nil {
 		return nil, err
 	}
-	requestedBy, err := parseUserID("requested_by", req.RequestedBy)
+	// requested_by must still be a user id, but it never names the
+	// requester: that is the authenticated caller, recorded as the actor of
+	// the export's audit events.
+	if _, err := parseUserID("requested_by", req.RequestedBy); err != nil {
+		return nil, err
+	}
+	requestedBy, err := s.callerAccountID(ctx)
 	if err != nil {
 		return nil, err
 	}

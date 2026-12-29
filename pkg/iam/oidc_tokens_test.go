@@ -20,6 +20,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -52,6 +53,9 @@ type mockTokenStorage struct {
 	tokens      map[string]*Token
 	authCodes   map[string]*AuthCodeData
 	tokenValues map[string]*Token // For refresh tokens
+
+	// revokeMu serialises RevokeTokenIfLive's check and write.
+	revokeMu sync.Mutex
 }
 
 func newMockTokenStorage() *mockTokenStorage {
@@ -117,10 +121,11 @@ func (m *mockTokenStorage) RevokeToken(ctx context.Context, jti string) error {
 	return nil
 }
 
-// ConsumeRefreshToken revokes jti only if it is known and still live and
-// reports whether this call revoked it. Like the mock's other methods it
-// takes no lock: concurrent redemption tests run on MemoryStorage.
-func (m *mockTokenStorage) ConsumeRefreshToken(ctx context.Context, jti string) (bool, error) {
+// RevokeTokenIfLive marks the token revoked only on the first call, checking
+// and writing under one lock.
+func (m *mockTokenStorage) RevokeTokenIfLive(ctx context.Context, jti string) (bool, error) {
+	m.revokeMu.Lock()
+	defer m.revokeMu.Unlock()
 	token, ok := m.tokens[jti]
 	if !ok || token.Revoked {
 		return false, nil

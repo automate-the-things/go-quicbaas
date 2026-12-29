@@ -224,21 +224,19 @@ func (c *iamCLITestContext) seedTenantAdminSession(own bool) string {
 	})
 	require.NoError(t, err)
 
-	// The session record is written by the system admin: every tenant-nested
-	// IAM write requires tenants:create, a cross-scope permission only a
-	// system-tenant identity holds, re-authorized in the URL's tenant through
-	// the tenant lift (go-quicbaas#2342). The record itself is the tenant
-	// admin's: its user, its session id and its bearer's hash.
+	// The tenant's own admin creates the record: an admin-created session
+	// needs tenants:delete in the tenant, which that admin holds, and the
+	// system admin is refused (TestSessionCreateRefusesSystemAdmin). The
+	// record is the tenant admin's: its user, its session id and its bearer's
+	// hash.
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	systemBearer, err := helpers.AuthSystemAdminContext(ctx, getRESTEndpointForCLI())
-	require.NoError(t, err, "system admin login")
 	client := helpers.NewHTTPClient(30 * time.Second)
 	url := fmt.Sprintf("%s/api/v1/tenants/%s/users/%s/sessions", getRESTEndpointForCLI(), c.tenantID, userID)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
 	require.NoError(t, err)
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+systemBearer)
+	req.Header.Set("Authorization", "Bearer "+bearer)
 
 	resp, err := client.Do(req)
 	require.NoError(t, err, "POST %s", url)
@@ -530,7 +528,7 @@ func setupIAMCLITestTenant(t *testing.T) string {
 	t.Helper()
 
 	tenantID := generateUniqueTenantIDForCLI() // fresh: tenant control-plane fixture
-	restEndpoint := getRESTEndpointForCLI()
+	restEndpoint := helpers.TenantWriteEndpoint(context.Background(), getRESTEndpointForCLI())
 
 	// Creating a tenant is a system-tenant route: the system admin's.
 	client := helpers.NewSystemAdminHTTPClient(t, 30*time.Second)
@@ -577,7 +575,7 @@ func cleanupIAMCLITestTenant(t *testing.T, tenantID string) {
 		return
 	}
 
-	restEndpoint := getRESTEndpointForCLI()
+	restEndpoint := helpers.TenantWriteEndpoint(context.Background(), getRESTEndpointForCLI())
 	// Deleting a tenant is a system-tenant route: the system admin's.
 	client := helpers.NewSystemAdminHTTPClient(t, 30*time.Second)
 

@@ -65,12 +65,24 @@ type fakeTenantSetupServer struct {
 	provisioned atomic.Bool
 	adminLogins atomic.Int32
 
+	// clusterStatus is the body of GET /api/v1/cluster/status; when it is
+	// empty the route answers 404.
+	clusterStatus string
+	// requests holds "METHOD host path" of every request, so a fake served
+	// at several addresses tells which of them each request went to.
+	requests lineLog
+
 	caCert *x509.Certificate
 	caKey  *ecdsa.PrivateKey
 }
 
 func (f *fakeTenantSetupServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	f.requests.logf("%s %s %s", r.Method, r.Host, r.URL.Path)
 	switch {
+	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/cluster/status" && f.clusterStatus != "":
+		_, _ = w.Write([]byte(f.clusterStatus))
+	case r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, "/api/v1/tenants/"):
+		w.WriteHeader(http.StatusNoContent)
 	case r.Method == http.MethodPost && r.URL.Path == "/api/v1/iam/login/piv":
 		if f.provisioned.Load() && f.adminLogins.Add(1) <= f.adminLoginUnavailable {
 			w.WriteHeader(http.StatusServiceUnavailable)

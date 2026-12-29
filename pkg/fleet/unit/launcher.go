@@ -25,6 +25,11 @@ type Definition struct {
 	Env     []string
 	// Limits are written into the unit's cgroup leaf.
 	Limits Limits
+	// User, when set, is the identity the unit runs under. ExecLauncher
+	// drops to it, and the unit's notify socket is given its group, so a
+	// unit that is not the supervisor's user can still report readiness and
+	// keep-alives. Nil runs the unit as the supervisor's own user.
+	User *Identity
 	// After names the units that must be ready before this one starts
 	// (supervision.after).
 	After []string
@@ -38,6 +43,11 @@ type Definition struct {
 	// Watchdog is the interval within which the unit must send WATCHDOG=1
 	// (supervision.watchdogSeconds); zero disables it.
 	Watchdog time.Duration
+}
+
+// Identity is a unit's user and group ids.
+type Identity struct {
+	UID, GID uint32
 }
 
 // Spec is one unit launch: the unit's definition, with the supervisor's
@@ -101,7 +111,10 @@ type Child interface {
 	// Wait blocks until the process exits and returns its exit error, nil on
 	// a clean exit.
 	Wait() error
-	// Signal sends a signal to the process.
+	// Signal sends a signal to every process of the unit (for ExecLauncher,
+	// its process group), also after the leader is reaped; signal 0 probes
+	// whether any is left. os.ErrProcessDone means none is; a zombie, dead
+	// but not reaped, does not count as left.
 	Signal(sig os.Signal) error
 }
 
@@ -148,7 +161,7 @@ func (l *ExecLauncher) Launch(ctx context.Context, spec Spec) (Child, error) {
 	// asked to stop instead, so it can run its own stop path; escalating to
 	// SIGKILL is the supervisor's job, bounded by StopTimeout.
 	cmd.Cancel = func() error {
-		if err := cmd.Process.Signal(syscall.SIGTERM); err != nil && !errors.Is(err, os.ErrProcessDone) {
+		if err := signalGroup(cmd.Process.Pid, syscall.SIGTERM); err != nil && !errors.Is(err, os.ErrProcessDone) {
 			return err
 		}
 		return nil
@@ -164,11 +177,15 @@ func (l *ExecLauncher) Launch(ctx context.Context, spec Spec) (Child, error) {
 const parentDeathSignal = syscall.SIGKILL
 
 // sysProcAttr builds the unit's clone attributes: its own process group,
-// the cgroup leaf to be born into, and the parent-death signal.
+// the unit's identity when it has one (with no supplementary groups), the
+// cgroup leaf to be born into, and the parent-death signal.
 func sysProcAttr(spec Spec) *syscall.SysProcAttr {
 	attr := &syscall.SysProcAttr{
 		Setpgid:   true,
 		Pdeathsig: parentDeathSignal,
+	}
+	if user := spec.Definition.User; user != nil {
+		attr.Credential = &syscall.Credential{Uid: user.UID, Gid: user.GID}
 	}
 	if spec.CgroupFD >= 0 {
 		attr.UseCgroupFD = true
@@ -186,4 +203,71 @@ func (c *execChild) PID() int { return c.cmd.Process.Pid }
 
 func (c *execChild) Wait() error { return c.cmd.Wait() }
 
-func (c *execChild) Signal(sig os.Signal) error { return c.cmd.Process.Signal(sig) }
+// Signal signals the unit's whole process group, which the leader leads
+// (Setpgid), so descendants are signalled with it, even once the leader is
+// reaped. A group with no process left is os.ErrProcessDone.
+func (c *execChild) Signal(sig os.Signal) error {
+	s, ok := sig.(syscall.Signal)
+	if !ok {
+		return errors.New("unit: unsupported signal " + sig.String())
+	}
+	pgid := c.cmd.Process.Pid
+	err := signalGroup(pgid, s)
+	if s == 0 && err == nil && onlyZombies(pgid) {
+		// Where process 1 reaps no orphans, a killed descendant stays a
+		// zombie, which the kernel still answers for.
+		return os.ErrProcessDone
+	}
+	return err
+}
+
+// onlyZombies reports whether every process of the group pgid that /proc
+// shows is dead (state Z or X) and at least one is shown. A process whose
+// stat cannot be read or parsed is skipped; when none of the group is seen,
+// or /proc cannot be read, it reports false, so a doubt never counts as
+// the group having ended.
+func onlyZombies(pgid int) bool {
+	entries, err := os.ReadDir("/proc")
+	if err != nil {
+		return false
+	}
+	seen := false
+	for _, entry := range entries {
+		if _, err := strconv.Atoi(entry.Name()); err != nil {
+			continue
+		}
+		stat, err := os.ReadFile("/proc/" + entry.Name() + "/stat") // #nosec G304 -- a numeric /proc entry
+		if err != nil {
+			continue
+		}
+		end := strings.LastIndexByte(string(stat), ')')
+		if end < 0 {
+			continue
+		}
+		// After the command: state, parent pid, process group.
+		fields := strings.Fields(string(stat[end+1:]))
+		if len(fields) < 3 {
+			continue
+		}
+		group, err := strconv.Atoi(fields[2])
+		if err != nil || group != pgid {
+			continue
+		}
+		seen = true
+		if fields[0] != "Z" && fields[0] != "X" {
+			return false
+		}
+	}
+	return seen
+}
+
+// signalGroup sends sig to the process group pgid.
+func signalGroup(pgid int, sig syscall.Signal) error {
+	if err := syscall.Kill(-pgid, sig); err != nil {
+		if errors.Is(err, syscall.ESRCH) {
+			return os.ErrProcessDone
+		}
+		return err
+	}
+	return nil
+}

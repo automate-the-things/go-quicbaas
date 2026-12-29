@@ -76,7 +76,7 @@ func newAutoPullRuntime(t *testing.T, engine *pullingContainer, autoPull bool) (
 		SandboxPolicy:    orchestration.SandboxPolicyRequired,
 		ContainerRuntime: engine,
 		AutoPull:         autoPull,
-		Logger:           &testLogger{t: t},
+		Logger:           newTestLogger(t),
 		MountPolicy:      &orchestration.MountPolicy{AllowedRoots: []string{root}},
 	})
 	if err != nil {

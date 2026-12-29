@@ -196,6 +196,9 @@ services:
       # Opt into the env-gated init matrix suite (test/integration/init).
       - INTEGRATION_TEST=1
       - QUICBAASD_BINARY=/usr/local/bin/quicbaasd
+      # The node-package tests (#3522): the daemon with the TPM simulator, and the CLI.
+      - QUICBAASD_TPMSIM_BINARY=/usr/local/bin/quicbaasd-tpmsim
+      - QUICBAAS_BINARY=/workspace/go-quicbaas/bin/quicbaas
       - QUICBAAS_LOG_LEVEL=debug
       - QUICBAAS_LOG_FORMAT=text
       - CGO_ENABLED=0

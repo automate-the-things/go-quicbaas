@@ -315,6 +315,7 @@ func sdlcBindingToDomain(b *sdlc.ProjectBinding) *pkgsdlc.ProjectBinding {
 		Rulers:             append([]string(nil), b.Rulers...),
 		Profile:            pkgsdlc.SDLCProfile(b.Profile),
 		OpenPRCap:          b.OpenPRCap,
+		Hooks:              sdlcHooksToDomain(b.Hooks),
 		Clustering:         pkgsdlc.ClusteringPolicy{Disabled: b.Clustering.Disabled, MaxSize: b.Clustering.MaxSize},
 		Triage:             agentRefToDomain(b.Triage),
 		Strategy:           b.Strategy,
@@ -360,6 +361,7 @@ func sdlcBindingFromDomain(b *pkgsdlc.ProjectBinding) *sdlc.ProjectBinding {
 		Rulers:             append([]string(nil), b.Rulers...),
 		Profile:            string(b.Profile),
 		OpenPRCap:          b.OpenPRCap,
+		Hooks:              sdlcHooksFromDomain(b.Hooks),
 		Clustering:         sdlc.ClusteringPolicy{Disabled: b.Clustering.Disabled, MaxSize: b.Clustering.MaxSize},
 		Triage:             agentRefFromDomain(b.Triage),
 		Strategy:           b.Strategy,
@@ -382,6 +384,27 @@ func sdlcBindingFromDomain(b *pkgsdlc.ProjectBinding) *sdlc.ProjectBinding {
 			LabelColors:            b.Onboarding.LabelColors,
 		},
 		CreatedAt: b.CreatedAt, UpdatedAt: b.UpdatedAt,
+	}
+}
+
+// sdlcHooksToDomain copies the hook settings, so the two records share no
+// slice; an empty list stays nil.
+func sdlcHooksToDomain(h sdlc.HookConfig) pkgsdlc.HookConfig {
+	return pkgsdlc.HookConfig{
+		Format:    append([]string(nil), h.Format...),
+		Lint:      append([]string(nil), h.Lint...),
+		BugLabels: append([]string(nil), h.BugLabels...),
+		TestPaths: append([]string(nil), h.TestPaths...),
+	}
+}
+
+// sdlcHooksFromDomain is sdlcHooksToDomain the other way.
+func sdlcHooksFromDomain(h pkgsdlc.HookConfig) sdlc.HookConfig {
+	return sdlc.HookConfig{
+		Format:    append([]string(nil), h.Format...),
+		Lint:      append([]string(nil), h.Lint...),
+		BugLabels: append([]string(nil), h.BugLabels...),
+		TestPaths: append([]string(nil), h.TestPaths...),
 	}
 }
 

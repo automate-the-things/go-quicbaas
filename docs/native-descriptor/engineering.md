@@ -108,8 +108,9 @@ typed error. Prune removes only objects of class `descriptor`.
 
 The kind set is a registry, not a list in code. A built-in kind is in the
 platform's API group. A registered kind is in the API group of the plugin
-that registered it, with a closed schema (row `plugin-kinds`), and exists in
-a tenant only while that plugin is enabled there. Parsing, apply, diff and
+that registered it, with a closed schema (row `plugin-kinds`), and is writable
+in a tenant only while that plugin is enabled there; while the plugin is
+disabled its objects stay readable. Parsing, apply, diff and
 prune dispatch through the registry from the first kind built, so a
 registered kind takes the same path as a built-in one.
 

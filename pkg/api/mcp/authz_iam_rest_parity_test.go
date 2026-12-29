@@ -61,7 +61,7 @@ func TestIAMRESTParityMCPPermissions(t *testing.T) {
 		"quicbaas_iam_gdpr_consent_get":          {"users", "read"},
 		"quicbaas_iam_gdpr_consent_list":         {"users", "read"},
 		// quicbaas_iam_gdpr_export_request is a deliberate exception to REST
-		// parity (POST .../gdpr/export takes tenants:create): the request
+		// parity (POST .../gdpr/export takes users:read): the request
 		// starts export generation in the background with no further check,
 		// so it stays dead with export_generate (TestIAMRESTParityMCPStillDead).
 		"quicbaas_iam_gdpr_deletion_request": {"users", "delete"},
@@ -174,8 +174,9 @@ func TestIAMRESTParityMCPStillDead(t *testing.T) {
 // TestIAMMCPExportRequestRefusedForTenantsCreate pins that the export-request
 // tool carries no permission, neither exact nor by prefix, and is not public,
 // so the default-deny gate refuses it even for a caller holding
-// tenants:create, the REST export route's grant: the request would start
-// export generation in the background with no further check.
+// tenants:create, the grant the REST export route took before
+// go-quicbaas#2945: the request would start export generation in the
+// background with no further check.
 func TestIAMMCPExportRequestRefusedForTenantsCreate(t *testing.T) {
 	const tool = "quicbaas_iam_gdpr_export_request"
 	if resource, action, ok := getToolQRDBPermission(tool); ok {
