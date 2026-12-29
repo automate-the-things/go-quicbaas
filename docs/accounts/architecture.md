@@ -1496,7 +1496,7 @@ a job count.
 **Off the budget, per state.** A runner whose jobs hold a worker slot in some
 states and not others declares the difference with
 `JobStateSpec.OffProjectBudget`. The sdlc runner declares `reviewing`,
-`cleanup` and `escalating`. On every transition between the two kinds,
+`production`, `cleanup` and `escalating`. On every transition between the two kinds,
 `JobRun.SetState` moves the lease with `JobLeaseStore.Rebudget`, rewriting
 `OffBudget` and `AwaitingSlot` and heartbeating in the same write. A move off
 the budget is never refused. A move back on is counted against

@@ -1,6 +1,6 @@
 # Signal Bridge — Architecture
 
-> **Status: NORMATIVE** · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Last verified: 2026-12-27
 > Design, component boundaries and data flow. Feature folder: `docs/signal-bridge/`.
 
 Two separate parts use Signal. The `quicbaas signalbridge` command and
@@ -36,10 +36,25 @@ graph LR
 | `EventTranslator` | `event_translator.go` | Session events to Signal messages |
 | `OrchestratorBot` | `bot.go` | Ties the parts together |
 
-State is one file, `state.json`, in the state directory: the account, the
-conversations and the last delivered event sequence of each. After a restart the
-bot subscribes again to each attached session from that sequence. Signal ratchet
-sessions are in memory only.
+Inbound path: `HTTPTransport` passes on the ID and the content of each WebSocket
+frame, without a sender or an envelope type. `LibSignalAdapter` accepts only
+typed envelopes, so it refuses each one (`unsupported envelope type 0`); the
+client logs the refusal and acknowledges the message. Against a real server no
+chat command reaches the bot.
+
+State is one file, `state.json` (mode 0600), in the state directory: the account
+with its identity key pair and password, the conversations, and the last
+delivered event sequence of each. After a restart the bot subscribes again to
+each attached session, from the event after the highest sequence delivered to a
+conversation of that session. `detach` keeps the sequence of the conversation,
+and a later `attach` to another session starts after it too.
+
+Signal ratchet sessions and the private halves of the pre-keys are in memory
+only, so the keys that `register` uploads are not available to `serve`.
+
+The bot does not reconnect. When the WebSocket closes it keeps running without
+receiving messages, and a session event stream that fails is not opened again;
+restart the process.
 
 ## Signal service library
 
@@ -49,22 +64,22 @@ One `SignalService` serves every tenant. For each call it:
 2. finds the tenant's configuration in memory;
 3. builds a tenant-scoped store with `NewTenantKVAdapter`, which prefixes every
    key with `{tenantID}/`;
-4. creates go-signal's account, message, key and profile managers on it.
+4. creates go-signal's account, message and key managers on it, and a profile
+   store that no service method uses.
 
 The managers live for one call. The configuration map is loaded by `Start` and
 guarded by a `sync.RWMutex`.
 
 go-signal consumes a one-time pre-key with `DeleteIfPresent`. The adapter runs it
 as a go-qrdb transaction that deletes the key only if it exists, so two callers
-never get the same key. Without a transaction client the adapter returns
+never get the same key. Without a transaction client `NewTenantKVAdapter` returns
 `ErrNoTransactions`.
 
 | Key | Content |
 |---|---|
-| `{tenantID}/signal/accounts/…` | Accounts and the phone number index |
+| `{tenantID}/signal/accounts/…` | Accounts, the phone number index and the PNI index |
 | `{tenantID}/signal/messages/…` | Message envelopes |
 | `{tenantID}/signal/keys/…` | Pre-key bundles |
-| `{tenantID}/signal/profiles/…` | Profiles |
 | `signal/tenants/{tenantID}/config` | Tenant configuration, outside the tenant prefix |
 
 `EventBridge` publishes to the messaging channels

@@ -698,7 +698,14 @@ type ProjectBinding struct {
 	// binding names none. A bind replaces the whole record, so a bind without
 	// hooks clears them, and a transport that did not carry them would erase
 	// them on a rebind.
-	Hooks         *HookConfig `protobuf:"bytes,24,opt,name=hooks,proto3" json:"hooks,omitempty"`
+	Hooks *HookConfig `protobuf:"bytes,24,opt,name=hooks,proto3" json:"hooks,omitempty"`
+	// autonomy is how far the pipeline takes a delivery without a person:
+	// "review" stops at the reviewed pull request, "merge" merges it, and
+	// "production" merges it and then waits for a ruler to authorize the merged
+	// commit. Empty is "merge" with no tier named. A bind replaces the whole
+	// record, so a transport that did not carry it would drop the tier on a
+	// rebind.
+	Autonomy      string `protobuf:"bytes,25,opt,name=autonomy,proto3" json:"autonomy,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -892,6 +899,13 @@ func (x *ProjectBinding) GetHooks() *HookConfig {
 		return x.Hooks
 	}
 	return nil
+}
+
+func (x *ProjectBinding) GetAutonomy() string {
+	if x != nil {
+		return x.Autonomy
+	}
+	return ""
 }
 
 // PullRequest is the pull request an attempt opened.
@@ -5223,7 +5237,7 @@ const file_api_proto_sdlc_proto_rawDesc = "" +
 	"\n" +
 	"bug_labels\x18\x03 \x03(\tR\tbugLabels\x12\x1d\n" +
 	"\n" +
-	"test_paths\x18\x04 \x03(\tR\ttestPaths\"\xca\b\n" +
+	"test_paths\x18\x04 \x03(\tR\ttestPaths\"\xe6\b\n" +
 	"\x0eProjectBinding\x12\x1d\n" +
 	"\n" +
 	"project_id\x18\x01 \x01(\tR\tprojectId\x123\n" +
@@ -5253,7 +5267,8 @@ const file_api_proto_sdlc_proto_rawDesc = "" +
 	"\x14triage_prompt_append\x18\x15 \x01(\tR\x12triagePromptAppend\x12\x18\n" +
 	"\aprofile\x18\x16 \x01(\tR\aprofile\x12\x1e\n" +
 	"\vopen_pr_cap\x18\x17 \x01(\x05R\topenPrCap\x122\n" +
-	"\x05hooks\x18\x18 \x01(\v2\x1c.quicbaas.sdlc.v1.HookConfigR\x05hooksJ\x04\b\x11\x10\x12R\vmerge_train\"w\n" +
+	"\x05hooks\x18\x18 \x01(\v2\x1c.quicbaas.sdlc.v1.HookConfigR\x05hooks\x12\x1a\n" +
+	"\bautonomy\x18\x19 \x01(\tR\bautonomyJ\x04\b\x11\x10\x12R\vmerge_train\"w\n" +
 	"\vPullRequest\x12\x16\n" +
 	"\x06number\x18\x01 \x01(\x05R\x06number\x12\x10\n" +
 	"\x03url\x18\x02 \x01(\tR\x03url\x12\x14\n" +

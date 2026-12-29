@@ -80,9 +80,10 @@ on every sweep. A limit that cannot be read fails the plan.
 
 `MaxConcurrency` bounds **running workers**, not open jobs. For the SDLC runner
 the states that spend a slot are `initializing`, `executing`, `validating`,
-`re-delegating` and `completing`. `reviewing`, `cleanup` and `escalating` hold
-no slot: a job in `reviewing` waits on CI and a reviewer, and no worker turn
-runs.
+`re-delegating` and `completing`. `reviewing`, `production`, `cleanup` and
+`escalating` hold no slot: a job in `reviewing` waits on CI and a reviewer, and
+a job in `production` waits for a ruler to authorize the merged commit. No
+worker turn runs in either.
 
 | Piece | What it does |
 |---|---|

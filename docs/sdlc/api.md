@@ -223,6 +223,39 @@ Every `format` and `lint` command must be in the operator's allowlist,
 `orchestration.verification_commands`. A bind is not refused for one that is
 missing, but the task is parked before a worker starts.
 
+#### Autonomy tiers
+
+`autonomy` is how far the pipeline takes a delivery without a person. It is
+optional, and no tier lets the pipeline do more than a binding without one:
+
+| Tier | What happens |
+|---|---|
+| empty | The reviewed work merges |
+| `review` | The pipeline stops at the reviewed pull request; a person merges it |
+| `merge` | The same as empty, named |
+| `production` | The reviewed work merges, then the job waits for an authorization of the merged commit |
+
+Any other value is refused with `400` on `autonomy`. A bind replaces the whole
+record, so a bind without `autonomy` clears the tier. `review` and `production`
+always open a pull request, also for work that `trunk-based` would push
+directly. The project's `autonomous` switch still turns the pipeline on and
+off.
+
+Under `production` the runner posts one request on the issue after the merge.
+A ruler answers with a comment that has this line on its own, with the full
+commit id from the request:
+
+```
+authorize production <commit>
+```
+
+The rulers are the repository owner, the node's `sdlc.rulers` and the binding's
+`rulers`. A comment by another login, for another commit, or posted before the
+request authorizes nothing. The wait holds no worker, survives a restart, and
+goes on when the comments cannot be read. The authorization is recorded on the
+delivery and audited; no deployment runs. If the binding drops the tier during
+the wait, the job ends with no authorization recorded.
+
 #### `/api/v1/sdlc/projects/{projectID}/pulls/{number}/reviewer`
 
 Chooses which reviewer profile reviews one pull request. `GET` reads the
