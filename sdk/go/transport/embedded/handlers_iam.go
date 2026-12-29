@@ -1231,6 +1231,8 @@ func sdkAppFromInternal(a *iam.Application) iamsdk.Application {
 		ResponseTypes:           a.ResponseTypes,
 		Scopes:                  a.Scopes,
 		TokenEndpointAuthMethod: iamsdk.ParseTokenEndpointAuthMethod(a.TokenEndpointAuthMethod),
+		JWKSURI:                 a.JWKSURI,
+		JWKS:                    a.JWKS,
 		MTLSCertThumbprint:      a.MTLSCertThumbprint,
 		MTLSSubjectDN:           a.MTLSSubjectDN,
 		MTLSSANDNS:              a.MTLSSANDNS,
@@ -1303,6 +1305,8 @@ func handleIAMAppRegister(ctx context.Context, svc service.QuicBaaS, req interfa
 		ResponseTypes:           sdkReq.ResponseTypes,
 		ResourcePrefix:          sdkReq.ResourcePrefix,
 		TokenEndpointAuthMethod: sdkReq.TokenEndpointAuthMethod.String(),
+		JWKSURI:                 sdkReq.JWKSURI,
+		JWKS:                    sdkReq.JWKS,
 	})
 	if err != nil {
 		return nil, err
