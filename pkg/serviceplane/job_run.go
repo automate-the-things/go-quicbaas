@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"strconv"
 	"time"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/scheduler"
@@ -223,15 +224,22 @@ func (p *Plane) DeployJob(ctx context.Context, tenant string, sj *SignedJob) (*J
 	if err := p.launcherAdmits(&j.Manifest); err != nil {
 		return nil, p.jobFail("deploy", tenant, j.Name, "", admitSentinel(err), err)
 	}
-	// A job is never registered and its containers end by themselves, so no
-	// probe of one is run: a job that sets one is refused, not accepted with
-	// the probe dropped.
+	// Nor would a probe be run: a job's instance is never registered, and it
+	// ends by exiting.
 	for i := range j.Containers {
-		if c := &j.Containers[i]; c.LivenessProbe != nil || c.ReadinessGated() {
-			return nil, p.jobFail("deploy", tenant, j.Name, "", ErrInvalidManifest, &ProbeError{
-				Field:  fmt.Sprintf("containers[%d]", i),
-				Reason: fmt.Sprintf("container %q sets a probe, which a job does not run", c.Name),
-			})
+		c := &j.Containers[i]
+		for _, f := range []struct {
+			name  string
+			probe *Probe
+		}{
+			{"livenessProbe", c.LivenessProbe},
+			{"readinessProbe", c.ReadinessProbe},
+			{"startupProbe", c.StartupProbe},
+		} {
+			if f.probe != nil {
+				field := "containers[" + strconv.Itoa(i) + "]." + f.name
+				return nil, p.jobFail("deploy", tenant, j.Name, "", ErrInvalidManifest, &ProbeError{Field: field, Reason: "a job's instance is not probed"})
+			}
 		}
 	}
 	gen, err := newGeneration()

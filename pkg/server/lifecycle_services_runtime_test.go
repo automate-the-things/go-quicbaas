@@ -34,14 +34,6 @@ type fakeServiceContainers struct {
 	exitCode int
 }
 
-// Exec runs every command to exit 0 in a container that is there.
-func (f *fakeServiceContainers) Exec(_ context.Context, id string, _ *orchestration.ExecSpec) (*orchestration.ExecResult, error) {
-	if err := f.notFound(id); err != nil {
-		return nil, err
-	}
-	return &orchestration.ExecResult{}, nil
-}
-
 func (f *fakeServiceContainers) notFound(id string) error {
 	if f.missing {
 		return &orchestration.ContainerNotFoundError{ContainerID: id}
@@ -75,6 +67,10 @@ func (f *fakeServiceContainers) IsRunning(_ context.Context, id string) (bool, e
 		return false, err
 	}
 	return !f.exited, f.inspectErr
+}
+
+func (*fakeServiceContainers) Exec(context.Context, string, *orchestration.ExecSpec) (*orchestration.ExecResult, error) {
+	return &orchestration.ExecResult{}, nil
 }
 
 func (f *fakeServiceContainers) ExitCode(_ context.Context, id string) (int, bool, error) {
@@ -140,14 +136,8 @@ func TestComposedServicePlaneRuntime_FillsTheNodeLauncherAndAnswersServices(t *t
 	if err != nil || rt == nil {
 		t.Fatalf("got %v, %v; want a runtime", rt, err)
 	}
-	if l, ok := rt.Launcher.(*containerLauncher); !ok {
+	if _, ok := rt.Launcher.(*containerLauncher); !ok {
 		t.Fatalf("launcher = %#v, want the node's container launcher", rt.Launcher)
-	} else if srv.serviceProbes == nil || l.probes != srv.serviceProbes || l.probes.node != l.node {
-		t.Fatalf("probes = %+v, want the launcher's own, kept for shutdown", srv.serviceProbes)
-	} else if engine, err := l.probes.engineFor(&serviceplane.Manifest{}); err != nil || engine != l.engine {
-		t.Fatalf("the probes reach a node unit on %v, %v, want the launcher's engine", engine, err)
-	} else if _, err := l.probes.engineFor(&serviceplane.Manifest{IsolationClass: serviceplane.IsolationConfidentialVM}); !errors.Is(err, serviceplane.ErrSandboxProvider) {
-		t.Fatalf("the probes' engine for a confidential-vm unit: %v, want the launcher's refusal", err)
 	}
 	if got, ok := rt.Verifier.(serviceplane.Keyring); !ok || len(got) != 1 || got["k1"] == nil {
 		t.Fatalf("verifier = %#v, want the composer's keyring holding k1", rt.Verifier)
@@ -293,8 +283,11 @@ func TestContainerLauncher_RefusesUnenforceableConstraint(t *testing.T) {
 		"liveness probe": func(s *serviceplane.Service) {
 			s.Manifest.Containers[0].LivenessProbe = &serviceplane.Probe{Exec: &serviceplane.ExecProbe{Command: []string{"/bin/check"}}}
 		},
-		"readiness probe with no plane to report to": func(s *serviceplane.Service) {
-			s.Manifest.Containers[0].ReadinessProbe = &serviceplane.Probe{Exec: &serviceplane.ExecProbe{Command: []string{"/bin/check"}}}
+		"readiness probe": func(s *serviceplane.Service) {
+			s.Manifest.Containers[0].ReadinessProbe = &serviceplane.Probe{HTTPGet: &serviceplane.HTTPGetProbe{Path: "/ready", Port: "http"}}
+		},
+		"startup probe": func(s *serviceplane.Service) {
+			s.Manifest.Containers[0].StartupProbe = &serviceplane.Probe{TCPSocket: &serviceplane.TCPSocketProbe{Port: "http"}}
 		},
 		"restart policy Always":    func(s *serviceplane.Service) { s.Manifest.RestartPolicy = serviceplane.RestartAlways },
 		"restart policy OnFailure": func(s *serviceplane.Service) { s.Manifest.RestartPolicy = serviceplane.RestartOnFailure },
@@ -320,9 +313,8 @@ func TestContainerLauncher_RefusesUnenforceableConstraint(t *testing.T) {
 var _ serviceplane.ManifestAdmitter = (*containerLauncher)(nil)
 
 // TestContainerLauncher_AdmitManifest: the launcher refuses, before the
-// plane stores anything, a liveness probe and each restart policy a manifest
-// names, Always too, naming the field; an empty policy, no probe and the
-// probes that gate readiness pass.
+// plane stores anything, each probe and each restart policy a manifest names,
+// Always too, naming the field; an empty policy and no probe pass.
 func TestContainerLauncher_AdmitManifest(t *testing.T) {
 	base := func() *serviceplane.Manifest {
 		m := &serviceplane.Manifest{Tenant: "acme", Name: "web"}
@@ -333,13 +325,10 @@ func TestContainerLauncher_AdmitManifest(t *testing.T) {
 		return m
 	}
 	l := testLauncher(t, &fakeServiceContainers{missing: true})
-	live := base()
-	live.Containers[1].LivenessProbe = &serviceplane.Probe{Exec: &serviceplane.ExecProbe{Command: []string{"/bin/check"}}}
-	var pe *serviceplane.ProbeError
-	if err := l.AdmitManifest(live); !errors.As(err, &pe) || pe.Field != "containers[1].livenessProbe" {
-		t.Errorf("livenessProbe: AdmitManifest = %v, want a ProbeError on containers[1].livenessProbe", err)
-	}
 	probes := map[string]func(*serviceplane.Container){
+		"livenessProbe": func(c *serviceplane.Container) {
+			c.LivenessProbe = &serviceplane.Probe{Exec: &serviceplane.ExecProbe{Command: []string{"/bin/check"}}}
+		},
 		"readinessProbe": func(c *serviceplane.Container) {
 			c.ReadinessProbe = &serviceplane.Probe{HTTPGet: &serviceplane.HTTPGetProbe{Path: "/ready", Port: "http"}}
 		},
@@ -350,8 +339,9 @@ func TestContainerLauncher_AdmitManifest(t *testing.T) {
 	for name, set := range probes {
 		m := base()
 		set(&m.Containers[1])
-		if err := l.AdmitManifest(m); err != nil {
-			t.Errorf("%s: AdmitManifest = %v, want nil", name, err)
+		var pe *serviceplane.ProbeError
+		if err := l.AdmitManifest(m); !errors.As(err, &pe) || pe.Field != "containers[1]."+name {
+			t.Errorf("%s: AdmitManifest = %v, want a ProbeError on containers[1].%s", name, err, name)
 		}
 	}
 	for _, p := range []serviceplane.RestartPolicy{serviceplane.RestartAlways, serviceplane.RestartOnFailure, serviceplane.RestartNever} {

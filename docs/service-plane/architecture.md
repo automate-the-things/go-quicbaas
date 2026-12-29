@@ -192,6 +192,11 @@ than one replica is `service-scale`.
 on REST, gRPC, QUIC, MCP, Unix and embedded, and in the SDK as
 `SDK().Compute().Services()`.
 
+**Job verbs.** The same service has `DeployJob`, `UndeployJob`, `GetJob` and
+`ListJobs` for a tenant's signed jobs. They are served on REST (under
+`/api/v1/services/jobs`), gRPC and MCP so far. Deploy and undeploy take
+`services:deploy`; get and list take `services:control`.
+
 **Built: the core.** `pkg/serviceplane` holds the model and the rules the
 service serves: the `Manifest` and its validation (the role is a go-qrdb
 built-in role other than `so`), `Sign` and the `Keyring` verifier (Ed25519,
@@ -262,14 +267,6 @@ account that is not mTLS-only, and a revoke removes the role. The node builds
 them: a `ServicePlaneRuntime` with no grants gets `grants.All` over the node's
 go-xkms CA, secrets manager, platform registry and `iam.WorkloadRoleBinder`,
 its names under `ServicePlaneRuntime.Domain` (default: the trust domain).
-
-**Readiness** gates the name. A service whose containers set no readiness or
-startup probe is registered once it is launched. With one set, the name waits
-for the first ready report, leaves the registry while the instance is not
-ready, and returns when it is (`Plane.SetReady`). The node that launched the
-instance runs its probes and resumes them when it starts again. It refuses a
-liveness probe and a restart policy, which it does not act on yet, and a job
-that sets any probe is refused.
 
 **Placement** reuses `pkg/scheduler/placement`. `FleetDeployService`, the SSH
 install of the daemon itself, stays as node bootstrap. Its verbs are not
@@ -342,10 +339,7 @@ slot running, since the name may still route to it. `rollout.PlaneRoller`
 drives the plane's own slot
 verbs. `FillSlot` and `DrainSlot` are the slot runtime (over the plane's launcher),
 `SwitchSlot` is the name switch (it moves the name grant), and the plane
-fences each with the claim's epoch. A switch waits up to five minutes for a
-slot whose containers set a readiness or a startup probe to be ready, and is
-refused, with the active slot untouched, when it is not. The node builds the
-one controller over
+fences each with the claim's epoch. The node builds the one controller over
 the platform shard, gated by the shard's leader, when its
 `ServicePlaneRuntime` supplies an `Appraiser` and a `Keyring` verifier;
 otherwise a release redeploy is refused. Not built: a node appraiser over

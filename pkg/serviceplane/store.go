@@ -73,8 +73,11 @@ type Service struct {
 	// never registers or revokes a name. A claim older than the plane's
 	// stale-claim window is taken over; any verb's claim clears it.
 	RenewClaim *time.Time `json:"renew_claim,omitempty"`
-	Reason     string     `json:"reason,omitempty"`
-	UpdatedAt  time.Time  `json:"updated_at"`
+	// Unready is why the running instance is not in the registry; empty
+	// when it is ready, or has no probe that gates its name.
+	Unready   string    `json:"unready,omitempty"`
+	Reason    string    `json:"reason,omitempty"`
+	UpdatedAt time.Time `json:"updated_at"`
 	// Release is the release the service runs once a rollout switched it;
 	// its manifest is then the service's Manifest. Nil for a service that
 	// runs the manifest it was deployed with.
@@ -94,16 +97,6 @@ type Service struct {
 	// name grant registers it only once the instance runs, and for a slot
 	// only at the switch.
 	Endpoint string `json:"endpoint,omitempty"`
-	// Published is the host:port each tcp port of the running instance is
-	// reached at, by the port's name. The launcher records it at each
-	// launch of an instance with probes, so a node agent that starts again
-	// probes the ports the instance was launched with.
-	Published map[string]string `json:"published,omitempty"`
-	// Unready is why the running instance is not registered under the
-	// service's name: a probe has yet to report it ready, or reported that
-	// it is not. Empty for an instance that is served. Renewal leaves the
-	// name of an unready instance alone.
-	Unready string `json:"unready,omitempty"`
 	// Config lists, for each configuration reference the launcher resolved
 	// at the running instance's launch, its kind, path and the version it
 	// read: never the value.
@@ -111,15 +104,9 @@ type Service struct {
 	// SlotEndpoints is the endpoint each filled slot's instance is
 	// published at, until a switch makes it the Endpoint.
 	SlotEndpoints map[string]string `json:"slot_endpoints,omitempty"`
-	// SlotPublished is the Published of each filled slot's instance, until
-	// a switch makes it the service's.
-	SlotPublished map[string]map[string]string `json:"slot_published,omitempty"`
 	// SlotConfig is what each filled slot's instance resolved at its
 	// launch, until a switch makes it the Config.
 	SlotConfig map[string][]ConfigResolution `json:"slot_config,omitempty"`
-	// SlotUnready is why each filled slot's instance is not ready, until a
-	// switch makes it the Unready; a ready slot has no entry.
-	SlotUnready map[string]string `json:"slot_unready,omitempty"`
 	// Slots is the release each filled slot runs, the active one included.
 	Slots map[string]Release `json:"slots,omitempty"`
 	// Epoch is the newest rollout claim a slot change was made under; a
