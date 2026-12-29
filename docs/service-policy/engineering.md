@@ -131,6 +131,7 @@ Rules:
 | `ingress`, `egress` | list of rule | empty | An absent or empty direction allows nothing in that direction |
 | rule `peers` | list of peer | required, not empty | A rule allows traffic with any listed peer |
 | rule `ports` | list of port range | every port | Absent only: `null` or an empty list is refused. The default applies to a valid flow only: a flow port outside 1 to 65535 or a protocol other than `TCP` or `UDP` is refused |
+| rule `withoutTLS` | boolean | `false` | Planned ([3813](../plans/3813.md), slice 1). Egress only. The rule's destinations are allowed without TLS. It decides where the network under the node asks for TLS: go-trusted-platform does for a machine that runs as a confidential one, and refuses there every other outside connection that is neither TLS nor QUIC. Elsewhere the rule allows with or without TLS, marked or not |
 | peer `selector` | selector (§3) | | Exactly one of `selector`, `identity`, `cidr`, `host` per peer |
 | peer `identity` | SPIFFE ID of this tenant | | |
 | peer `cidr` | IPv4 or IPv6 prefix | | Names a peer outside the tenant by address |
