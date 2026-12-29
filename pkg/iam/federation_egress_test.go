@@ -2,6 +2,7 @@ package iam
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -14,6 +15,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/oauth2"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/testutil/tls12peer"
+	sdktransport "github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
 )
 
 func TestFederationAddrAllowed(t *testing.T) {
@@ -59,10 +63,47 @@ func TestFederationHTTPClient_RefusesReservedDestinations(t *testing.T) {
 	assert.Zero(t, hits.Load(), "no request reaches the loopback listener")
 }
 
+// TestFederationHTTPClient_RefusesTLS12AndKeepsDialGuard checks both
+// properties of the guarded client: with a policy that admits a TLS 1.2-only
+// listener, the request is refused with *PeerTLSVersionError and never
+// reaches it; with the production policy, the same listener and the reserved
+// addresses are still refused by the dial guard.
+func TestFederationHTTPClient_RefusesTLS12AndKeepsDialGuard(t *testing.T) {
+	t.Parallel()
+	peer := tls12peer.Start(t, &tls.Config{MaxVersion: tls.VersionTLS12})
+	u, err := url.Parse(peer.URL)
+	require.NoError(t, err)
+	want, err := netip.ParseAddrPort(u.Host)
+	require.NoError(t, err)
+
+	admitted := newFederationHTTPClientWithPolicy(func(ap netip.AddrPort) bool {
+		return ap == want || federationAddrAllowed(ap.Addr())
+	})
+	peer.RequireClientRefuses(t, admitted)
+
+	guarded := newFederationHTTPClient()
+	for _, target := range []string{peer.URL, "https://169.254.169.254/", "https://10.0.0.1/", "https://[fe80::1%25lo]/", "https://localhost:" + u.Port() + "/"} {
+		resp, err := guarded.Get(target)
+		if resp != nil {
+			_ = resp.Body.Close()
+		}
+		require.Error(t, err, target)
+		assert.ErrorIs(t, err, ErrFederationDestinationRefused, target)
+		var tlsErr *sdktransport.PeerTLSVersionError
+		assert.NotErrorAs(t, err, &tlsErr, target)
+	}
+	// Neither client let a request reach the TLS 1.2 listener.
+	peer.RequireRefused(t, &sdktransport.PeerTLSVersionError{Peer: u.Host, Cause: assert.AnError})
+}
+
 // loopbackIdPTestClient is the client the federation test fixtures use: their
 // identity providers listen on loopback, which the default client refuses.
+// It is the guarded client, TLS 1.3 only, with a policy that also admits
+// loopback addresses.
 func loopbackIdPTestClient() *http.Client {
-	return &http.Client{Timeout: 30 * time.Second}
+	return newFederationHTTPClientWithPolicy(func(ap netip.AddrPort) bool {
+		return ap.Addr().IsLoopback() || federationAddrAllowed(ap.Addr())
+	})
 }
 
 func mustPort(t *testing.T, raw string) string {

@@ -8,6 +8,8 @@ import (
 	"net/netip"
 	"syscall"
 	"time"
+
+	sdktransport "github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
 )
 
 // ErrFederationDestinationRefused is returned (wrapped) when a federation
@@ -88,6 +90,8 @@ func newFederationHTTPClient() *http.Client {
 }
 
 // newFederationHTTPClientWithPolicy builds the guarded client around allow.
+// It speaks TLS 1.3 only and reports a provider without TLS 1.3 as a
+// *sdktransport.PeerTLSVersionError.
 func newFederationHTTPClientWithPolicy(allow func(netip.AddrPort) bool) *http.Client {
 	dialer := &net.Dialer{
 		Timeout:   10 * time.Second,
@@ -96,6 +100,7 @@ func newFederationHTTPClientWithPolicy(allow func(netip.AddrPort) bool) *http.Cl
 	}
 	transport := &http.Transport{
 		Proxy:                 nil,
+		TLSClientConfig:       sdktransport.TLS13ClientConfig(nil),
 		DialContext:           dialer.DialContext,
 		ForceAttemptHTTP2:     true,
 		MaxIdleConns:          100,
@@ -103,5 +108,5 @@ func newFederationHTTPClientWithPolicy(allow func(netip.AddrPort) bool) *http.Cl
 		TLSHandshakeTimeout:   10 * time.Second,
 		ExpectContinueTimeout: 1 * time.Second,
 	}
-	return &http.Client{Transport: transport, Timeout: 30 * time.Second}
+	return &http.Client{Transport: sdktransport.RefuseBelowTLS13(transport), Timeout: 30 * time.Second}
 }
