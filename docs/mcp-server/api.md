@@ -300,7 +300,8 @@ base64 `value`. They have no `entityType`, `id` or `expectedVersion`.
 - `quicbaas_scheduler_*` — scheduler nodes, jobs and placements
 - `quicbaas_registry_*` — service registry: register, renew, resolve, watch
 - `quicbaas_services_*` — the service plane: deploy, redeploy, undeploy,
-  start, stop, resume and restart a tenant's signed services
+  start, stop, resume and restart a tenant's signed services; deploy_job,
+  undeploy_job, get_job and list_jobs for its signed jobs
 
 ### Identity, sessions and access
 
