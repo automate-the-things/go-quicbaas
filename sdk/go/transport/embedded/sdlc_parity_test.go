@@ -120,3 +120,16 @@ func TestSDLCParity_BindingHooksRoundTrip(t *testing.T) {
 		}
 	}
 }
+
+// TestSDLCParity_BindingAutonomyRoundTrips: each tier survives the in-process
+// hop in both directions, and a binding without one converts to none.
+func TestSDLCParity_BindingAutonomyRoundTrips(t *testing.T) {
+	for _, tier := range []string{"review", "merge", "production", ""} {
+		domain := sdlcBindingToDomain(&sdlc.ProjectBinding{ProjectID: "p1", Autonomy: tier})
+		read := sdlcBindingFromDomain(domain)
+		rebound := sdlcBindingToDomain(read)
+		if string(domain.Autonomy) != tier || read.Autonomy != tier || string(rebound.Autonomy) != tier {
+			t.Fatalf("tier %q: to the module %q, back %q, rebound %q", tier, domain.Autonomy, read.Autonomy, rebound.Autonomy)
+		}
+	}
+}
