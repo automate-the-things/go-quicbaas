@@ -641,6 +641,8 @@ func (a *IAMServiceAdapter) RegisterApp(ctx context.Context, app *iam.Applicatio
 		GrantTypes:              app.GrantTypes,
 		ResponseTypes:           app.ResponseTypes,
 		TokenEndpointAuthMethod: app.TokenEndpointAuthMethod,
+		JWKSURI:                 app.JWKSURI,
+		JWKS:                    app.JWKS,
 	}
 
 	return a.appManager.RegisterApp(ctx, app.TenantID, opts)

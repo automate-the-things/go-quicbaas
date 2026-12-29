@@ -66,6 +66,91 @@ func (e *AppFieldNotStoredError) Unwrap() error {
 	return ErrAppFieldNotStored
 }
 
+// AppKeySetMethodError is returned when jwks or jwks_uri is sent for a client
+// whose token endpoint auth method is not self_signed_tls_client_auth. Such an
+// application does not store the field, so it is refused, never dropped.
+type AppKeySetMethodError struct {
+	Fields []string
+	Method string
+}
+
+// Error implements the error interface.
+func (e *AppKeySetMethodError) Error() string {
+	return strings.Join(e.Fields, ", ") + " is only for token_endpoint_auth_method " +
+		AuthMethodSelfSignedTLSClientAuth + ", not " + e.Method
+}
+
+// Unwrap returns the field refusal, which unwraps to ErrAppFieldNotStored.
+func (e *AppKeySetMethodError) Unwrap() error {
+	return &AppFieldNotStoredError{Fields: e.Fields}
+}
+
+// AppUpdateConflictError reports an application update that lost its
+// conditional write to another writer on every try. Nothing was written; the
+// caller may send the update again.
+type AppUpdateConflictError struct {
+	ClientID string
+	Tries    int
+}
+
+// Error implements the error interface.
+func (e *AppUpdateConflictError) Error() string {
+	return "application " + e.ClientID + " kept changing during the update (" +
+		strconv.Itoa(e.Tries) + " tries); nothing was written"
+}
+
+// Unwrap returns a conflict, so callers that map error codes answer 409.
+func (e *AppUpdateConflictError) Unwrap() error {
+	return &dberrors.QBError{Code: dberrors.ErrConflict, Op: "iam.app.update"}
+}
+
+// AppJWKSError says why a JWK Set holds no usable client certificates.
+type AppJWKSError struct {
+	Reason string
+	Cause  error
+}
+
+// Error implements the error interface.
+func (e *AppJWKSError) Error() string {
+	msg := "invalid jwks: " + e.Reason
+	if e.Cause != nil {
+		msg += ": " + e.Cause.Error()
+	}
+	return msg
+}
+
+// Unwrap returns the coded sentinel and the cause.
+func (e *AppJWKSError) Unwrap() []error {
+	if e.Cause == nil {
+		return []error{ErrAppJWKSInvalid}
+	}
+	return []error{ErrAppJWKSInvalid, e.Cause}
+}
+
+// MTLSKeySetReadError says why a client's JWK Set could not be read from its
+// jwks_uri.
+type MTLSKeySetReadError struct {
+	Reason string
+	Cause  error
+}
+
+// Error implements the error interface.
+func (e *MTLSKeySetReadError) Error() string {
+	msg := "read jwks_uri: " + e.Reason
+	if e.Cause != nil {
+		msg += ": " + e.Cause.Error()
+	}
+	return msg
+}
+
+// Unwrap returns the coded sentinel and the cause.
+func (e *MTLSKeySetReadError) Unwrap() []error {
+	if e.Cause == nil {
+		return []error{ErrMTLSKeySetUnavailable}
+	}
+	return []error{ErrMTLSKeySetUnavailable, e.Cause}
+}
+
 // AppMetadataError marks an application register or update refused for its
 // metadata (redirect URIs, grant types, auth method, audience, fields), as
 // opposed to a failure of the store or the platform. Transports map it to a
@@ -903,12 +988,68 @@ var (
 		Err:  &IAMMessageError{Message: "certificate thumbprint must be a base64url SHA-256 digest"},
 	}
 
-	// ErrMTLSThumbprintRequired is returned when an update would leave a
-	// self_signed_tls_client_auth client without a pinned certificate.
+	// ErrMTLSThumbprintRequired is returned when a registration or an update
+	// would leave a self_signed_tls_client_auth client without a certificate:
+	// no jwks, no jwks_uri and no pinned thumbprint.
 	ErrMTLSThumbprintRequired = &dberrors.QBError{
 		Code: dberrors.ErrInvalidInput,
 		Op:   "iam.oauth2.mtls.self_signed",
-		Err:  &IAMMessageError{Message: "self_signed_tls_client_auth requires a pinned certificate thumbprint"},
+		Err:  &IAMMessageError{Message: "self_signed_tls_client_auth requires the client's certificates: send jwks or jwks_uri"},
+	}
+
+	// ErrMTLSPinWithKeySet is returned when an update pins a thumbprint on a
+	// client that has registered jwks or jwks_uri.
+	ErrMTLSPinWithKeySet = &dberrors.QBError{
+		Code: dberrors.ErrInvalidInput,
+		Op:   "iam.oauth2.mtls.self_signed",
+		Err:  &IAMMessageError{Message: "the client has registered jwks or jwks_uri: change its certificates there, not with mtls_cert_thumbprint"},
+	}
+
+	// ErrMTLSCertOutsideValidity is returned when the presented certificate is
+	// one of the client's but is not yet, or no longer, valid.
+	ErrMTLSCertOutsideValidity = &dberrors.QBError{
+		Code: dberrors.ErrUnauthorized,
+		Op:   "iam.oauth2.mtls.self_signed",
+		Err:  &IAMMessageError{Message: "certificate is outside its validity period"},
+	}
+
+	// ErrMTLSKeySetAddressRefused is returned when a client's jwks_uri leads to
+	// a reserved or internal address, which the server never connects to.
+	ErrMTLSKeySetAddressRefused = &dberrors.QBError{
+		Code: dberrors.ErrUnauthorized,
+		Op:   "iam.oauth2.mtls.jwks_uri",
+		Err:  &IAMMessageError{Message: "jwks_uri leads to a reserved address"},
+	}
+
+	// ErrMTLSKeySetUnavailable is the coded sentinel MTLSKeySetReadError
+	// unwraps to. It says nothing about the client's certificate.
+	ErrMTLSKeySetUnavailable = &dberrors.QBError{
+		Code: dberrors.ErrUnavailable,
+		Op:   "iam.oauth2.mtls.jwks_uri",
+		Err:  &IAMMessageError{Message: "the client's JWK Set could not be read from its jwks_uri"},
+	}
+
+	// ErrAppJWKSAndURI is returned when a client is given both jwks and
+	// jwks_uri, which RFC 7591 §2 forbids.
+	ErrAppJWKSAndURI = &dberrors.QBError{
+		Code: dberrors.ErrInvalidInput,
+		Op:   "iam.app.jwks",
+		Err:  &IAMMessageError{Message: "jwks and jwks_uri must not both be set"},
+	}
+
+	// ErrAppJWKSInvalid is the coded sentinel AppJWKSError unwraps to.
+	ErrAppJWKSInvalid = &dberrors.QBError{
+		Code: dberrors.ErrInvalidInput,
+		Op:   "iam.app.jwks",
+		Err:  &IAMMessageError{Message: "invalid jwks"},
+	}
+
+	// ErrAppJWKSURIInvalid is returned when a jwks_uri is not an address the
+	// server will read a JWK Set from.
+	ErrAppJWKSURIInvalid = &dberrors.QBError{
+		Code: dberrors.ErrInvalidInput,
+		Op:   "iam.app.jwks_uri",
+		Err:  &IAMMessageError{Message: "jwks_uri must be an https address with a host, and without user information or a fragment"},
 	}
 
 	// ErrAppFieldNotStored is the coded sentinel AppFieldNotStoredError unwraps to.

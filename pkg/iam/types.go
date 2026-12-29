@@ -469,8 +469,21 @@ type Application struct {
 
 	// MTLSCertThumbprint is the base64url-encoded SHA-256 thumbprint of the
 	// pinned client certificate, used when TokenEndpointAuthMethod is
-	// "self_signed_tls_client_auth" (RFC 8705 §2.2).
+	// "self_signed_tls_client_auth" (RFC 8705 §2.2) and the client has
+	// registered neither JWKS nor JWKSURI. Registering either clears it.
 	MTLSCertThumbprint string `json:"mtls_cert_thumbprint,omitempty" yaml:"mtls_cert_thumbprint,omitempty"`
+
+	// JWKS is the registered JWK Set (RFC 7517) of a
+	// "self_signed_tls_client_auth" client. Each key carries one certificate of
+	// the client in x5c (RFC 8705 §2.2). It is the only source of the client's
+	// certificates while it is set; JWKSURI and MTLSCertThumbprint are then
+	// empty.
+	JWKS string `json:"jwks,omitempty" yaml:"jwks,omitempty"`
+
+	// JWKSURI is the https address of such a JWK Set, registered in place of
+	// JWKS. The set is read from it when the client authenticates and is never
+	// stored.
+	JWKSURI string `json:"jwks_uri,omitempty" yaml:"jwks_uri,omitempty"`
 
 	// MTLSSubjectDN is the expected certificate Subject Distinguished Name,
 	// used when TokenEndpointAuthMethod is "tls_client_auth" (RFC 8705 §2.1).

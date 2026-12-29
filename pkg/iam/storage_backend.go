@@ -1372,8 +1372,15 @@ func (s *BackendStorage) ValidateClientSecret(ctx context.Context, clientID, cli
 	}
 	if !ok {
 		s.warnClientAuthFailed(clientID, app.TenantID, clientAuthReasonSecretMismatch)
+		return false, nil
 	}
-	return ok, nil
+	// The derivation above ran whatever the method, so a certificate client
+	// answers in the same time as a secret one.
+	if !methodAcceptsSecret(app.TokenEndpointAuthMethod) {
+		s.warnClientAuthFailed(clientID, app.TenantID, clientAuthReasonCertificateMethod)
+		return false, nil
+	}
+	return true, nil
 }
 
 // Reasons a client authentication was refused. They name the check that
@@ -1387,6 +1394,9 @@ const (
 	clientAuthReasonSecretUnusable = "stored client_secret unusable"
 	clientAuthReasonTenantMismatch = "tenant mismatch"
 	clientAuthReasonRecordCorrupt  = "client record does not decode"
+	// clientAuthReasonCertificateMethod: the secret matched, but the client is
+	// registered to authenticate with a certificate.
+	clientAuthReasonCertificateMethod = "client registered for certificate authentication"
 )
 
 // warnClientAuthFailed records which check refused a client authentication.
