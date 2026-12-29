@@ -24,8 +24,9 @@
 - `AddNode` and `RemoveNode` change one shard. A cluster with several shards
   needs one call for each shard. `quicbaas node add` and `node remove` make
   those calls one after the other and stop at the first refusal.
-- The CLI keeps no node list: go-qrdb holds the membership and Raft elects the
-  leader.
+- `quicbaas node add`, `remove` and `list` keep no node list: go-qrdb holds the
+  membership. `quicbaas node replace` still works on a list inside the CLI
+  process.
 - Every multi-member cluster uses mTLS and member identities.
 - No default binds every interface for Raft: see
   [Raft addresses](architecture.md#raft-addresses).
