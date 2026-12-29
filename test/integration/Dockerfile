@@ -9,7 +9,7 @@ ARG BUILD_TAGS="local quic raft rest rag timeseries vector qrdb_vector iam mcp h
 FROM scratch AS gocache
 
 # Stage 1: build the server binary.
-FROM golang:1.27.5-alpine@sha256:116c17d8c68fa18fe4d06e6701246279c4640780f2b45d91282fa33b3bc8e3b1 AS builder
+FROM golang:1.27.5-alpine@sha256:8a75a689dd0c842764e6df05ff6d8a06fd2c2824f3668352f747bef28e6b39fa AS builder
 
 ARG BUILD_TAGS
 
@@ -59,7 +59,7 @@ RUN --mount=type=cache,id=quicbaas-it-gobuild,target=/root/.cache/go-build \
     go build -tags "${BUILD_TAGS} tpm_simulator netgo osusergo" -buildvcs=false -ldflags "-w -s" -o bin/quicbaasd-tpmsim ./cmd/quicbaasd
 
 # Stage 2: test runtime, the Go toolchain and the built server binary.
-FROM golang:1.27.5-alpine@sha256:116c17d8c68fa18fe4d06e6701246279c4640780f2b45d91282fa33b3bc8e3b1
+FROM golang:1.27.5-alpine@sha256:8a75a689dd0c842764e6df05ff6d8a06fd2c2824f3668352f747bef28e6b39fa
 
 ARG BUILD_TAGS
 
