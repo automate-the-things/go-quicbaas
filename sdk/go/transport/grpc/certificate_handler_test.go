@@ -135,20 +135,6 @@ func TestCertKeyAlgToProto(t *testing.T) {
 	}
 }
 
-func TestTLSVersionToProto(t *testing.T) {
-	cases := map[string]pb.TLSVersion{
-		"1.2":     pb.TLSVersion_TLS_VERSION_1_2,
-		"1.3":     pb.TLSVersion_TLS_VERSION_1_3,
-		"":        pb.TLSVersion_TLS_VERSION_UNSPECIFIED,
-		"unknown": pb.TLSVersion_TLS_VERSION_UNSPECIFIED,
-	}
-	for in, want := range cases {
-		if got := tlsVersionToProto(in); got != want {
-			t.Errorf("tlsVersionToProto(%q) = %v, want %v", in, got, want)
-		}
-	}
-}
-
 // Ensure the certificate handler map covers exactly the proto-exposed
 // methods and nothing more.
 func TestCertificateHandlerMap_Coverage(t *testing.T) {

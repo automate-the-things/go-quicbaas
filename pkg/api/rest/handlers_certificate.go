@@ -121,7 +121,6 @@ type GetTLSConfigRESTRequest struct {
 	ServerName        string `json:"server_name,omitempty"`
 	RequireClientCert bool   `json:"require_client_cert,omitempty"`
 	IsServer          bool   `json:"is_server,omitempty"`
-	MinVersion        string `json:"min_version,omitempty"` // "1.2", "1.3"
 }
 
 // GetTLSConfigRESTResponse represents the JSON response for getting TLS configuration.
@@ -382,6 +381,8 @@ func (s *Server) HandleGetCACertificate(w http.ResponseWriter, r *http.Request) 
 }
 
 // HandleGetTLSConfig handles POST /v1/certificate/tls-config - Get TLS configuration.
+// The configuration is TLS 1.3. A request that names a version (min_version) is
+// refused as any other unknown field is.
 func (s *Server) HandleGetTLSConfig(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 
@@ -394,8 +395,14 @@ func (s *Server) HandleGetTLSConfig(w http.ResponseWriter, r *http.Request) {
 
 	var req GetTLSConfigRESTRequest
 	if len(body) > 0 {
-		if err := json.Unmarshal(body, &req); err != nil {
+		// The syntax check covers the whole body; the strict decode then
+		// refuses a field the request does not define.
+		if !json.Valid(body) {
 			RespondBadRequest(w, r, "invalid JSON body")
+			return
+		}
+		if err := decodeStrictJSON(body, &req); err != nil {
+			RespondBadRequest(w, r, "invalid JSON body: "+err.Error())
 			return
 		}
 	}
@@ -410,7 +417,6 @@ func (s *Server) HandleGetTLSConfig(w http.ResponseWriter, r *http.Request) {
 		ServerName:        req.ServerName,
 		RequireClientCert: req.RequireClientCert,
 		IsServer:          req.IsServer,
-		MinVersion:        req.MinVersion,
 	}
 
 	_, err = certService.GetTLSConfig(ctx, svcReq)

@@ -169,7 +169,7 @@ var (
 	// CertificateGetTLSConfigTool retrieves TLS configuration.
 	CertificateGetTLSConfigTool = Tool{
 		Name:        "quicbaas_certificate_get_tls_config",
-		Description: "Get TLS configuration parameters",
+		Description: "Get TLS 1.3 configuration parameters",
 		InputSchema: InputSchema{
 			Type: "object",
 			Properties: map[string]Property{
@@ -184,11 +184,6 @@ var (
 				"is_server": {
 					Type:        "string",
 					Description: "Set to 'true' for server configuration",
-				},
-				"min_version": {
-					Type:        "string",
-					Description: "Minimum TLS version: 1.2 or 1.3",
-					Enum:        []string{"1.2", "1.3"},
 				},
 			},
 			Required: []string{},

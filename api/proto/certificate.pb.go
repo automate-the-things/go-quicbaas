@@ -139,59 +139,6 @@ func (CertKeyAlgorithm) EnumDescriptor() ([]byte, []int) {
 	return file_api_proto_certificate_proto_rawDescGZIP(), []int{1}
 }
 
-// TLSVersion specifies the minimum TLS version.
-type TLSVersion int32
-
-const (
-	// TLS_VERSION_UNSPECIFIED is the default unspecified value.
-	TLSVersion_TLS_VERSION_UNSPECIFIED TLSVersion = 0
-	// TLS_VERSION_1_2 requires TLS 1.2 or higher.
-	TLSVersion_TLS_VERSION_1_2 TLSVersion = 1
-	// TLS_VERSION_1_3 requires TLS 1.3 or higher.
-	TLSVersion_TLS_VERSION_1_3 TLSVersion = 2
-)
-
-// Enum value maps for TLSVersion.
-var (
-	TLSVersion_name = map[int32]string{
-		0: "TLS_VERSION_UNSPECIFIED",
-		1: "TLS_VERSION_1_2",
-		2: "TLS_VERSION_1_3",
-	}
-	TLSVersion_value = map[string]int32{
-		"TLS_VERSION_UNSPECIFIED": 0,
-		"TLS_VERSION_1_2":         1,
-		"TLS_VERSION_1_3":         2,
-	}
-)
-
-func (x TLSVersion) Enum() *TLSVersion {
-	p := new(TLSVersion)
-	*p = x
-	return p
-}
-
-func (x TLSVersion) String() string {
-	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
-}
-
-func (TLSVersion) Descriptor() protoreflect.EnumDescriptor {
-	return file_api_proto_certificate_proto_enumTypes[2].Descriptor()
-}
-
-func (TLSVersion) Type() protoreflect.EnumType {
-	return &file_api_proto_certificate_proto_enumTypes[2]
-}
-
-func (x TLSVersion) Number() protoreflect.EnumNumber {
-	return protoreflect.EnumNumber(x)
-}
-
-// Deprecated: Use TLSVersion.Descriptor instead.
-func (TLSVersion) EnumDescriptor() ([]byte, []int) {
-	return file_api_proto_certificate_proto_rawDescGZIP(), []int{2}
-}
-
 // Subject contains the distinguished name fields for a certificate.
 type CertificateSubject struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -1148,9 +1095,7 @@ type GetTLSConfigRequest struct {
 	// RequireClientCert indicates if client certificates are required.
 	RequireClientCert bool `protobuf:"varint,2,opt,name=require_client_cert,json=requireClientCert,proto3" json:"require_client_cert,omitempty"`
 	// IsServer indicates if this is a server-side configuration.
-	IsServer bool `protobuf:"varint,3,opt,name=is_server,json=isServer,proto3" json:"is_server,omitempty"`
-	// MinVersion specifies the minimum TLS version.
-	MinVersion    TLSVersion `protobuf:"varint,4,opt,name=min_version,json=minVersion,proto3,enum=quicbaas.certificate.v1.TLSVersion" json:"min_version,omitempty"`
+	IsServer      bool `protobuf:"varint,3,opt,name=is_server,json=isServer,proto3" json:"is_server,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1206,13 +1151,6 @@ func (x *GetTLSConfigRequest) GetIsServer() bool {
 	return false
 }
 
-func (x *GetTLSConfigRequest) GetMinVersion() TLSVersion {
-	if x != nil {
-		return x.MinVersion
-	}
-	return TLSVersion_TLS_VERSION_UNSPECIFIED
-}
-
 // GetTLSConfigResponse returns TLS configuration details.
 // Note: The actual tls.Config is constructed client-side from these parameters.
 type GetTLSConfigResponse struct {
@@ -1229,8 +1167,6 @@ type GetTLSConfigResponse struct {
 	RequireClientCert bool `protobuf:"varint,5,opt,name=require_client_cert,json=requireClientCert,proto3" json:"require_client_cert,omitempty"`
 	// IsServer indicates if this is server-side config.
 	IsServer bool `protobuf:"varint,6,opt,name=is_server,json=isServer,proto3" json:"is_server,omitempty"`
-	// MinVersion is the minimum TLS version configured.
-	MinVersion TLSVersion `protobuf:"varint,7,opt,name=min_version,json=minVersion,proto3,enum=quicbaas.certificate.v1.TLSVersion" json:"min_version,omitempty"`
 	// Timestamp is when the configuration was generated.
 	Timestamp     *timestamppb.Timestamp `protobuf:"bytes,8,opt,name=timestamp,proto3" json:"timestamp,omitempty"`
 	unknownFields protoimpl.UnknownFields
@@ -1307,13 +1243,6 @@ func (x *GetTLSConfigResponse) GetIsServer() bool {
 		return x.IsServer
 	}
 	return false
-}
-
-func (x *GetTLSConfigResponse) GetMinVersion() TLSVersion {
-	if x != nil {
-		return x.MinVersion
-	}
-	return TLSVersion_TLS_VERSION_UNSPECIFIED
 }
 
 func (x *GetTLSConfigResponse) GetTimestamp() *timestamppb.Timestamp {
@@ -2146,14 +2075,12 @@ const file_api_proto_certificate_proto_rawDesc = "" +
 	"\x12ca_certificate_pem\x18\x01 \x01(\tR\x10caCertificatePem\x12\"\n" +
 	"\rca_bundle_pem\x18\x02 \x01(\tR\vcaBundlePem\x12\x1a\n" +
 	"\bidentity\x18\x03 \x01(\tR\bidentity\x128\n" +
-	"\ttimestamp\x18\x04 \x01(\v2\x1a.google.protobuf.TimestampR\ttimestamp\"\xc9\x01\n" +
+	"\ttimestamp\x18\x04 \x01(\v2\x1a.google.protobuf.TimestampR\ttimestamp\"\x96\x01\n" +
 	"\x13GetTLSConfigRequest\x12\x1f\n" +
 	"\vserver_name\x18\x01 \x01(\tR\n" +
 	"serverName\x12.\n" +
 	"\x13require_client_cert\x18\x02 \x01(\bR\x11requireClientCert\x12\x1b\n" +
-	"\tis_server\x18\x03 \x01(\bR\bisServer\x12D\n" +
-	"\vmin_version\x18\x04 \x01(\x0e2#.quicbaas.certificate.v1.TLSVersionR\n" +
-	"minVersion\"\x83\x03\n" +
+	"\tis_server\x18\x03 \x01(\bR\bisServerJ\x04\b\x04\x10\x05R\vmin_version\"\xd0\x02\n" +
 	"\x14GetTLSConfigResponse\x12'\n" +
 	"\x0fcertificate_pem\x18\x01 \x01(\tR\x0ecertificatePem\x12&\n" +
 	"\x0fprivate_key_pem\x18\x02 \x01(\tR\rprivateKeyPem\x12,\n" +
@@ -2161,10 +2088,8 @@ const file_api_proto_certificate_proto_rawDesc = "" +
 	"\vserver_name\x18\x04 \x01(\tR\n" +
 	"serverName\x12.\n" +
 	"\x13require_client_cert\x18\x05 \x01(\bR\x11requireClientCert\x12\x1b\n" +
-	"\tis_server\x18\x06 \x01(\bR\bisServer\x12D\n" +
-	"\vmin_version\x18\a \x01(\x0e2#.quicbaas.certificate.v1.TLSVersionR\n" +
-	"minVersion\x128\n" +
-	"\ttimestamp\x18\b \x01(\v2\x1a.google.protobuf.TimestampR\ttimestamp\"Y\n" +
+	"\tis_server\x18\x06 \x01(\bR\bisServer\x128\n" +
+	"\ttimestamp\x18\b \x01(\v2\x1a.google.protobuf.TimestampR\ttimestampJ\x04\b\a\x10\bR\vmin_version\"Y\n" +
 	"\x10CrossSignRequest\x12(\n" +
 	"\x10foreign_root_pem\x18\x01 \x01(\fR\x0eforeignRootPem\x12\x1b\n" +
 	"\ttenant_id\x18\x02 \x01(\tR\btenantId\"w\n" +
@@ -2218,12 +2143,7 @@ const file_api_proto_certificate_proto_rawDesc = "" +
 	"\x10CertKeyAlgorithm\x12\x1c\n" +
 	"\x18CERT_KEY_ALG_UNSPECIFIED\x10\x00\x12\x16\n" +
 	"\x12CERT_KEY_ALG_ECDSA\x10\x01\x12\x14\n" +
-	"\x10CERT_KEY_ALG_RSA\x10\x02*S\n" +
-	"\n" +
-	"TLSVersion\x12\x1b\n" +
-	"\x17TLS_VERSION_UNSPECIFIED\x10\x00\x12\x13\n" +
-	"\x0fTLS_VERSION_1_2\x10\x01\x12\x13\n" +
-	"\x0fTLS_VERSION_1_3\x10\x022\xc4\t\n" +
+	"\x10CERT_KEY_ALG_RSA\x10\x022\xc4\t\n" +
 	"\x12CertificateService\x12\x8b\x01\n" +
 	"\x10IssueCertificate\x120.quicbaas.certificate.v1.IssueCertificateRequest\x1a1.quicbaas.certificate.v1.IssueCertificateResponse\"\x12\xc2\xf3\x18\x0ecerts:generate\x12p\n" +
 	"\aSignCSR\x12'.quicbaas.certificate.v1.SignCSRRequest\x1a(.quicbaas.certificate.v1.SignCSRResponse\"\x12\xc2\xf3\x18\x0ecerts:generate\x12\x8c\x01\n" +
@@ -2255,95 +2175,92 @@ func file_api_proto_certificate_proto_rawDescGZIP() []byte {
 	return file_api_proto_certificate_proto_rawDescData
 }
 
-var file_api_proto_certificate_proto_enumTypes = make([]protoimpl.EnumInfo, 3)
+var file_api_proto_certificate_proto_enumTypes = make([]protoimpl.EnumInfo, 2)
 var file_api_proto_certificate_proto_msgTypes = make([]protoimpl.MessageInfo, 27)
 var file_api_proto_certificate_proto_goTypes = []any{
 	(CertificateUsage)(0),               // 0: quicbaas.certificate.v1.CertificateUsage
 	(CertKeyAlgorithm)(0),               // 1: quicbaas.certificate.v1.CertKeyAlgorithm
-	(TLSVersion)(0),                     // 2: quicbaas.certificate.v1.TLSVersion
-	(*CertificateSubject)(nil),          // 3: quicbaas.certificate.v1.CertificateSubject
-	(*SubjectAlternativeNames)(nil),     // 4: quicbaas.certificate.v1.SubjectAlternativeNames
-	(*IssueCertificateRequest)(nil),     // 5: quicbaas.certificate.v1.IssueCertificateRequest
-	(*IssueCertificateResponse)(nil),    // 6: quicbaas.certificate.v1.IssueCertificateResponse
-	(*SignCSRRequest)(nil),              // 7: quicbaas.certificate.v1.SignCSRRequest
-	(*SignCSRResponse)(nil),             // 8: quicbaas.certificate.v1.SignCSRResponse
-	(*RevokeCertificateRequest)(nil),    // 9: quicbaas.certificate.v1.RevokeCertificateRequest
-	(*RevokeCertificateResponse)(nil),   // 10: quicbaas.certificate.v1.RevokeCertificateResponse
-	(*VerifyCertificateRequest)(nil),    // 11: quicbaas.certificate.v1.VerifyCertificateRequest
-	(*VerifyCertificateResponse)(nil),   // 12: quicbaas.certificate.v1.VerifyCertificateResponse
-	(*GetCACertificateRequest)(nil),     // 13: quicbaas.certificate.v1.GetCACertificateRequest
-	(*GetCACertificateResponse)(nil),    // 14: quicbaas.certificate.v1.GetCACertificateResponse
-	(*GetTLSConfigRequest)(nil),         // 15: quicbaas.certificate.v1.GetTLSConfigRequest
-	(*GetTLSConfigResponse)(nil),        // 16: quicbaas.certificate.v1.GetTLSConfigResponse
-	(*CrossSignRequest)(nil),            // 17: quicbaas.certificate.v1.CrossSignRequest
-	(*CrossSignResponse)(nil),           // 18: quicbaas.certificate.v1.CrossSignResponse
-	(*CertificateChainRequest)(nil),     // 19: quicbaas.certificate.v1.CertificateChainRequest
-	(*CertificateChainResponse)(nil),    // 20: quicbaas.certificate.v1.CertificateChainResponse
-	(*IssueDeviceIdentityRequest)(nil),  // 21: quicbaas.certificate.v1.IssueDeviceIdentityRequest
-	(*IssueDeviceIdentityResponse)(nil), // 22: quicbaas.certificate.v1.IssueDeviceIdentityResponse
-	(*CrossSignedRootPoolRequest)(nil),  // 23: quicbaas.certificate.v1.CrossSignedRootPoolRequest
-	(*CrossSignedRootPoolResponse)(nil), // 24: quicbaas.certificate.v1.CrossSignedRootPoolResponse
-	(*AutoImportAIARequest)(nil),        // 25: quicbaas.certificate.v1.AutoImportAIARequest
-	(*AutoImportAIAResponse)(nil),       // 26: quicbaas.certificate.v1.AutoImportAIAResponse
-	(*PublishDANERequest)(nil),          // 27: quicbaas.certificate.v1.PublishDANERequest
-	(*PublishDANEResponse)(nil),         // 28: quicbaas.certificate.v1.PublishDANEResponse
-	nil,                                 // 29: quicbaas.certificate.v1.IssueCertificateRequest.MetadataEntry
-	(*timestamppb.Timestamp)(nil),       // 30: google.protobuf.Timestamp
+	(*CertificateSubject)(nil),          // 2: quicbaas.certificate.v1.CertificateSubject
+	(*SubjectAlternativeNames)(nil),     // 3: quicbaas.certificate.v1.SubjectAlternativeNames
+	(*IssueCertificateRequest)(nil),     // 4: quicbaas.certificate.v1.IssueCertificateRequest
+	(*IssueCertificateResponse)(nil),    // 5: quicbaas.certificate.v1.IssueCertificateResponse
+	(*SignCSRRequest)(nil),              // 6: quicbaas.certificate.v1.SignCSRRequest
+	(*SignCSRResponse)(nil),             // 7: quicbaas.certificate.v1.SignCSRResponse
+	(*RevokeCertificateRequest)(nil),    // 8: quicbaas.certificate.v1.RevokeCertificateRequest
+	(*RevokeCertificateResponse)(nil),   // 9: quicbaas.certificate.v1.RevokeCertificateResponse
+	(*VerifyCertificateRequest)(nil),    // 10: quicbaas.certificate.v1.VerifyCertificateRequest
+	(*VerifyCertificateResponse)(nil),   // 11: quicbaas.certificate.v1.VerifyCertificateResponse
+	(*GetCACertificateRequest)(nil),     // 12: quicbaas.certificate.v1.GetCACertificateRequest
+	(*GetCACertificateResponse)(nil),    // 13: quicbaas.certificate.v1.GetCACertificateResponse
+	(*GetTLSConfigRequest)(nil),         // 14: quicbaas.certificate.v1.GetTLSConfigRequest
+	(*GetTLSConfigResponse)(nil),        // 15: quicbaas.certificate.v1.GetTLSConfigResponse
+	(*CrossSignRequest)(nil),            // 16: quicbaas.certificate.v1.CrossSignRequest
+	(*CrossSignResponse)(nil),           // 17: quicbaas.certificate.v1.CrossSignResponse
+	(*CertificateChainRequest)(nil),     // 18: quicbaas.certificate.v1.CertificateChainRequest
+	(*CertificateChainResponse)(nil),    // 19: quicbaas.certificate.v1.CertificateChainResponse
+	(*IssueDeviceIdentityRequest)(nil),  // 20: quicbaas.certificate.v1.IssueDeviceIdentityRequest
+	(*IssueDeviceIdentityResponse)(nil), // 21: quicbaas.certificate.v1.IssueDeviceIdentityResponse
+	(*CrossSignedRootPoolRequest)(nil),  // 22: quicbaas.certificate.v1.CrossSignedRootPoolRequest
+	(*CrossSignedRootPoolResponse)(nil), // 23: quicbaas.certificate.v1.CrossSignedRootPoolResponse
+	(*AutoImportAIARequest)(nil),        // 24: quicbaas.certificate.v1.AutoImportAIARequest
+	(*AutoImportAIAResponse)(nil),       // 25: quicbaas.certificate.v1.AutoImportAIAResponse
+	(*PublishDANERequest)(nil),          // 26: quicbaas.certificate.v1.PublishDANERequest
+	(*PublishDANEResponse)(nil),         // 27: quicbaas.certificate.v1.PublishDANEResponse
+	nil,                                 // 28: quicbaas.certificate.v1.IssueCertificateRequest.MetadataEntry
+	(*timestamppb.Timestamp)(nil),       // 29: google.protobuf.Timestamp
 }
 var file_api_proto_certificate_proto_depIdxs = []int32{
 	0,  // 0: quicbaas.certificate.v1.IssueCertificateRequest.usage:type_name -> quicbaas.certificate.v1.CertificateUsage
 	1,  // 1: quicbaas.certificate.v1.IssueCertificateRequest.key_algorithm:type_name -> quicbaas.certificate.v1.CertKeyAlgorithm
-	29, // 2: quicbaas.certificate.v1.IssueCertificateRequest.metadata:type_name -> quicbaas.certificate.v1.IssueCertificateRequest.MetadataEntry
-	30, // 3: quicbaas.certificate.v1.IssueCertificateResponse.not_before:type_name -> google.protobuf.Timestamp
-	30, // 4: quicbaas.certificate.v1.IssueCertificateResponse.not_after:type_name -> google.protobuf.Timestamp
-	30, // 5: quicbaas.certificate.v1.IssueCertificateResponse.timestamp:type_name -> google.protobuf.Timestamp
+	28, // 2: quicbaas.certificate.v1.IssueCertificateRequest.metadata:type_name -> quicbaas.certificate.v1.IssueCertificateRequest.MetadataEntry
+	29, // 3: quicbaas.certificate.v1.IssueCertificateResponse.not_before:type_name -> google.protobuf.Timestamp
+	29, // 4: quicbaas.certificate.v1.IssueCertificateResponse.not_after:type_name -> google.protobuf.Timestamp
+	29, // 5: quicbaas.certificate.v1.IssueCertificateResponse.timestamp:type_name -> google.protobuf.Timestamp
 	0,  // 6: quicbaas.certificate.v1.SignCSRRequest.usage:type_name -> quicbaas.certificate.v1.CertificateUsage
-	30, // 7: quicbaas.certificate.v1.SignCSRResponse.not_before:type_name -> google.protobuf.Timestamp
-	30, // 8: quicbaas.certificate.v1.SignCSRResponse.not_after:type_name -> google.protobuf.Timestamp
-	30, // 9: quicbaas.certificate.v1.SignCSRResponse.timestamp:type_name -> google.protobuf.Timestamp
-	30, // 10: quicbaas.certificate.v1.RevokeCertificateResponse.timestamp:type_name -> google.protobuf.Timestamp
-	30, // 11: quicbaas.certificate.v1.VerifyCertificateResponse.timestamp:type_name -> google.protobuf.Timestamp
-	30, // 12: quicbaas.certificate.v1.GetCACertificateResponse.timestamp:type_name -> google.protobuf.Timestamp
-	2,  // 13: quicbaas.certificate.v1.GetTLSConfigRequest.min_version:type_name -> quicbaas.certificate.v1.TLSVersion
-	2,  // 14: quicbaas.certificate.v1.GetTLSConfigResponse.min_version:type_name -> quicbaas.certificate.v1.TLSVersion
-	30, // 15: quicbaas.certificate.v1.GetTLSConfigResponse.timestamp:type_name -> google.protobuf.Timestamp
-	30, // 16: quicbaas.certificate.v1.CrossSignResponse.timestamp:type_name -> google.protobuf.Timestamp
-	30, // 17: quicbaas.certificate.v1.CertificateChainResponse.timestamp:type_name -> google.protobuf.Timestamp
-	30, // 18: quicbaas.certificate.v1.IssueDeviceIdentityResponse.not_before:type_name -> google.protobuf.Timestamp
-	30, // 19: quicbaas.certificate.v1.IssueDeviceIdentityResponse.not_after:type_name -> google.protobuf.Timestamp
-	30, // 20: quicbaas.certificate.v1.IssueDeviceIdentityResponse.timestamp:type_name -> google.protobuf.Timestamp
-	30, // 21: quicbaas.certificate.v1.CrossSignedRootPoolResponse.timestamp:type_name -> google.protobuf.Timestamp
-	30, // 22: quicbaas.certificate.v1.AutoImportAIAResponse.timestamp:type_name -> google.protobuf.Timestamp
-	30, // 23: quicbaas.certificate.v1.PublishDANEResponse.timestamp:type_name -> google.protobuf.Timestamp
-	5,  // 24: quicbaas.certificate.v1.CertificateService.IssueCertificate:input_type -> quicbaas.certificate.v1.IssueCertificateRequest
-	7,  // 25: quicbaas.certificate.v1.CertificateService.SignCSR:input_type -> quicbaas.certificate.v1.SignCSRRequest
-	9,  // 26: quicbaas.certificate.v1.CertificateService.RevokeCertificate:input_type -> quicbaas.certificate.v1.RevokeCertificateRequest
-	11, // 27: quicbaas.certificate.v1.CertificateService.VerifyCertificate:input_type -> quicbaas.certificate.v1.VerifyCertificateRequest
-	13, // 28: quicbaas.certificate.v1.CertificateService.GetCACertificate:input_type -> quicbaas.certificate.v1.GetCACertificateRequest
-	15, // 29: quicbaas.certificate.v1.CertificateService.GetTLSConfig:input_type -> quicbaas.certificate.v1.GetTLSConfigRequest
-	17, // 30: quicbaas.certificate.v1.CertificateService.CrossSign:input_type -> quicbaas.certificate.v1.CrossSignRequest
-	19, // 31: quicbaas.certificate.v1.CertificateService.Chain:input_type -> quicbaas.certificate.v1.CertificateChainRequest
-	21, // 32: quicbaas.certificate.v1.CertificateService.IssueDeviceIdentity:input_type -> quicbaas.certificate.v1.IssueDeviceIdentityRequest
-	23, // 33: quicbaas.certificate.v1.TrustService.CrossSignedRootPool:input_type -> quicbaas.certificate.v1.CrossSignedRootPoolRequest
-	25, // 34: quicbaas.certificate.v1.TrustService.AutoImportAIA:input_type -> quicbaas.certificate.v1.AutoImportAIARequest
-	27, // 35: quicbaas.certificate.v1.TrustService.PublishDANE:input_type -> quicbaas.certificate.v1.PublishDANERequest
-	6,  // 36: quicbaas.certificate.v1.CertificateService.IssueCertificate:output_type -> quicbaas.certificate.v1.IssueCertificateResponse
-	8,  // 37: quicbaas.certificate.v1.CertificateService.SignCSR:output_type -> quicbaas.certificate.v1.SignCSRResponse
-	10, // 38: quicbaas.certificate.v1.CertificateService.RevokeCertificate:output_type -> quicbaas.certificate.v1.RevokeCertificateResponse
-	12, // 39: quicbaas.certificate.v1.CertificateService.VerifyCertificate:output_type -> quicbaas.certificate.v1.VerifyCertificateResponse
-	14, // 40: quicbaas.certificate.v1.CertificateService.GetCACertificate:output_type -> quicbaas.certificate.v1.GetCACertificateResponse
-	16, // 41: quicbaas.certificate.v1.CertificateService.GetTLSConfig:output_type -> quicbaas.certificate.v1.GetTLSConfigResponse
-	18, // 42: quicbaas.certificate.v1.CertificateService.CrossSign:output_type -> quicbaas.certificate.v1.CrossSignResponse
-	20, // 43: quicbaas.certificate.v1.CertificateService.Chain:output_type -> quicbaas.certificate.v1.CertificateChainResponse
-	22, // 44: quicbaas.certificate.v1.CertificateService.IssueDeviceIdentity:output_type -> quicbaas.certificate.v1.IssueDeviceIdentityResponse
-	24, // 45: quicbaas.certificate.v1.TrustService.CrossSignedRootPool:output_type -> quicbaas.certificate.v1.CrossSignedRootPoolResponse
-	26, // 46: quicbaas.certificate.v1.TrustService.AutoImportAIA:output_type -> quicbaas.certificate.v1.AutoImportAIAResponse
-	28, // 47: quicbaas.certificate.v1.TrustService.PublishDANE:output_type -> quicbaas.certificate.v1.PublishDANEResponse
-	36, // [36:48] is the sub-list for method output_type
-	24, // [24:36] is the sub-list for method input_type
-	24, // [24:24] is the sub-list for extension type_name
-	24, // [24:24] is the sub-list for extension extendee
-	0,  // [0:24] is the sub-list for field type_name
+	29, // 7: quicbaas.certificate.v1.SignCSRResponse.not_before:type_name -> google.protobuf.Timestamp
+	29, // 8: quicbaas.certificate.v1.SignCSRResponse.not_after:type_name -> google.protobuf.Timestamp
+	29, // 9: quicbaas.certificate.v1.SignCSRResponse.timestamp:type_name -> google.protobuf.Timestamp
+	29, // 10: quicbaas.certificate.v1.RevokeCertificateResponse.timestamp:type_name -> google.protobuf.Timestamp
+	29, // 11: quicbaas.certificate.v1.VerifyCertificateResponse.timestamp:type_name -> google.protobuf.Timestamp
+	29, // 12: quicbaas.certificate.v1.GetCACertificateResponse.timestamp:type_name -> google.protobuf.Timestamp
+	29, // 13: quicbaas.certificate.v1.GetTLSConfigResponse.timestamp:type_name -> google.protobuf.Timestamp
+	29, // 14: quicbaas.certificate.v1.CrossSignResponse.timestamp:type_name -> google.protobuf.Timestamp
+	29, // 15: quicbaas.certificate.v1.CertificateChainResponse.timestamp:type_name -> google.protobuf.Timestamp
+	29, // 16: quicbaas.certificate.v1.IssueDeviceIdentityResponse.not_before:type_name -> google.protobuf.Timestamp
+	29, // 17: quicbaas.certificate.v1.IssueDeviceIdentityResponse.not_after:type_name -> google.protobuf.Timestamp
+	29, // 18: quicbaas.certificate.v1.IssueDeviceIdentityResponse.timestamp:type_name -> google.protobuf.Timestamp
+	29, // 19: quicbaas.certificate.v1.CrossSignedRootPoolResponse.timestamp:type_name -> google.protobuf.Timestamp
+	29, // 20: quicbaas.certificate.v1.AutoImportAIAResponse.timestamp:type_name -> google.protobuf.Timestamp
+	29, // 21: quicbaas.certificate.v1.PublishDANEResponse.timestamp:type_name -> google.protobuf.Timestamp
+	4,  // 22: quicbaas.certificate.v1.CertificateService.IssueCertificate:input_type -> quicbaas.certificate.v1.IssueCertificateRequest
+	6,  // 23: quicbaas.certificate.v1.CertificateService.SignCSR:input_type -> quicbaas.certificate.v1.SignCSRRequest
+	8,  // 24: quicbaas.certificate.v1.CertificateService.RevokeCertificate:input_type -> quicbaas.certificate.v1.RevokeCertificateRequest
+	10, // 25: quicbaas.certificate.v1.CertificateService.VerifyCertificate:input_type -> quicbaas.certificate.v1.VerifyCertificateRequest
+	12, // 26: quicbaas.certificate.v1.CertificateService.GetCACertificate:input_type -> quicbaas.certificate.v1.GetCACertificateRequest
+	14, // 27: quicbaas.certificate.v1.CertificateService.GetTLSConfig:input_type -> quicbaas.certificate.v1.GetTLSConfigRequest
+	16, // 28: quicbaas.certificate.v1.CertificateService.CrossSign:input_type -> quicbaas.certificate.v1.CrossSignRequest
+	18, // 29: quicbaas.certificate.v1.CertificateService.Chain:input_type -> quicbaas.certificate.v1.CertificateChainRequest
+	20, // 30: quicbaas.certificate.v1.CertificateService.IssueDeviceIdentity:input_type -> quicbaas.certificate.v1.IssueDeviceIdentityRequest
+	22, // 31: quicbaas.certificate.v1.TrustService.CrossSignedRootPool:input_type -> quicbaas.certificate.v1.CrossSignedRootPoolRequest
+	24, // 32: quicbaas.certificate.v1.TrustService.AutoImportAIA:input_type -> quicbaas.certificate.v1.AutoImportAIARequest
+	26, // 33: quicbaas.certificate.v1.TrustService.PublishDANE:input_type -> quicbaas.certificate.v1.PublishDANERequest
+	5,  // 34: quicbaas.certificate.v1.CertificateService.IssueCertificate:output_type -> quicbaas.certificate.v1.IssueCertificateResponse
+	7,  // 35: quicbaas.certificate.v1.CertificateService.SignCSR:output_type -> quicbaas.certificate.v1.SignCSRResponse
+	9,  // 36: quicbaas.certificate.v1.CertificateService.RevokeCertificate:output_type -> quicbaas.certificate.v1.RevokeCertificateResponse
+	11, // 37: quicbaas.certificate.v1.CertificateService.VerifyCertificate:output_type -> quicbaas.certificate.v1.VerifyCertificateResponse
+	13, // 38: quicbaas.certificate.v1.CertificateService.GetCACertificate:output_type -> quicbaas.certificate.v1.GetCACertificateResponse
+	15, // 39: quicbaas.certificate.v1.CertificateService.GetTLSConfig:output_type -> quicbaas.certificate.v1.GetTLSConfigResponse
+	17, // 40: quicbaas.certificate.v1.CertificateService.CrossSign:output_type -> quicbaas.certificate.v1.CrossSignResponse
+	19, // 41: quicbaas.certificate.v1.CertificateService.Chain:output_type -> quicbaas.certificate.v1.CertificateChainResponse
+	21, // 42: quicbaas.certificate.v1.CertificateService.IssueDeviceIdentity:output_type -> quicbaas.certificate.v1.IssueDeviceIdentityResponse
+	23, // 43: quicbaas.certificate.v1.TrustService.CrossSignedRootPool:output_type -> quicbaas.certificate.v1.CrossSignedRootPoolResponse
+	25, // 44: quicbaas.certificate.v1.TrustService.AutoImportAIA:output_type -> quicbaas.certificate.v1.AutoImportAIAResponse
+	27, // 45: quicbaas.certificate.v1.TrustService.PublishDANE:output_type -> quicbaas.certificate.v1.PublishDANEResponse
+	34, // [34:46] is the sub-list for method output_type
+	22, // [22:34] is the sub-list for method input_type
+	22, // [22:22] is the sub-list for extension type_name
+	22, // [22:22] is the sub-list for extension extendee
+	0,  // [0:22] is the sub-list for field type_name
 }
 
 func init() { file_api_proto_certificate_proto_init() }
@@ -2356,7 +2273,7 @@ func file_api_proto_certificate_proto_init() {
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_api_proto_certificate_proto_rawDesc), len(file_api_proto_certificate_proto_rawDesc)),
-			NumEnums:      3,
+			NumEnums:      2,
 			NumMessages:   27,
 			NumExtensions: 0,
 			NumServices:   2,

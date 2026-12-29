@@ -29,6 +29,8 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/encoding/protowire"
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/durationpb"
 
 	"errors"
@@ -569,6 +571,26 @@ func TestServer_GetCACertificate_Success(t *testing.T) {
 	assert.NotNil(t, resp)
 	assert.NotEmpty(t, resp.CaCertificatePem)
 	mockCertSvc.AssertExpectations(t)
+}
+
+// TestServer_GetTLSConfig_RefusesMinVersion: field 4 was min_version. A request
+// that still sets it carries an unknown field and is refused.
+func TestServer_GetTLSConfig_RefusesMinVersion(t *testing.T) {
+	srv, mockSvc := createTestServerWithMockService(t)
+	mockCertSvc := &mockCertificateService{}
+	mockCertSvc.On("GetTLSConfig", mock.Anything, mock.Anything).Return(&service.GetTLSConfigResponse{
+		Config: &tls.Config{MinVersion: tls.VersionTLS13},
+	}, nil).Maybe()
+	mockSvc.CertificateSvc = mockCertSvc
+
+	wire := protowire.AppendVarint(protowire.AppendTag(nil, 4, protowire.VarintType), 2)
+	req := &pb.GetTLSConfigRequest{}
+	require.NoError(t, proto.Unmarshal(wire, req))
+
+	_, err := srv.GetTLSConfig(context.Background(), req)
+	assert.Equal(t, codes.InvalidArgument, status.Code(err))
+	assert.ErrorContains(t, err, "unknown field")
+	mockCertSvc.AssertNotCalled(t, "GetTLSConfig", mock.Anything, mock.Anything)
 }
 
 func TestServer_GetTLSConfig_Success(t *testing.T) {

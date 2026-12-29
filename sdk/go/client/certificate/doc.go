@@ -83,13 +83,12 @@
 //
 // # TLS Configuration
 //
-// Get a pre-configured TLS configuration:
+// Get a pre-configured TLS 1.3 configuration:
 //
 //	resp, err := client.GetTLSConfig(ctx, &certificate.GetTLSConfigRequest{
 //	    ServerName:        "api.example.com",
 //	    RequireClientCert: true,
 //	    IsServer:          true,
-//	    MinVersion:        "1.3",
 //	})
 //	if err != nil {
 //	    log.Fatal(err)

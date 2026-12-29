@@ -242,25 +242,6 @@ func TestProtoCertKeyAlgToString(t *testing.T) {
 	}
 }
 
-func TestProtoTLSVersionToString(t *testing.T) {
-	tests := []struct {
-		name     string
-		version  pb.TLSVersion
-		expected string
-	}{
-		{name: "tls_1_2", version: pb.TLSVersion_TLS_VERSION_1_2, expected: "1.2"},
-		{name: "tls_1_3", version: pb.TLSVersion_TLS_VERSION_1_3, expected: "1.3"},
-		{name: "unspecified_defaults_to_1_2", version: pb.TLSVersion_TLS_VERSION_UNSPECIFIED, expected: "1.2"},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			result := protoTLSVersionToString(tt.version)
-			assert.Equal(t, tt.expected, result)
-		})
-	}
-}
-
 func TestConvertTLSConfigToPEM(t *testing.T) {
 	t.Run("nil_response", func(t *testing.T) {
 		err := convertTLSConfigToPEM(nil)

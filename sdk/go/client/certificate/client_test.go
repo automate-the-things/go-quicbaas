@@ -880,27 +880,11 @@ func TestClient_GetTLSConfig_Validation(t *testing.T) {
 			wantErr: false,
 		},
 		{
-			name:    "invalid min version",
-			req:     &GetTLSConfigRequest{MinVersion: "1.1"},
-			wantErr: true,
-		},
-		{
-			name:    "valid TLS 1.2",
-			req:     &GetTLSConfigRequest{MinVersion: "1.2"},
-			wantErr: false,
-		},
-		{
-			name:    "valid TLS 1.3",
-			req:     &GetTLSConfigRequest{MinVersion: "1.3"},
-			wantErr: false,
-		},
-		{
 			name: "valid full request",
 			req: &GetTLSConfigRequest{
 				ServerName:        "api.example.com",
 				RequireClientCert: true,
 				IsServer:          true,
-				MinVersion:        "1.3",
 			},
 			wantErr: false,
 		},
@@ -989,7 +973,7 @@ func TestClient_GetTLSConfig(t *testing.T) {
 		},
 	}
 
-	validReq := &GetTLSConfigRequest{MinVersion: "1.3"}
+	validReq := &GetTLSConfigRequest{ServerName: "api.example.com"}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -1299,24 +1283,6 @@ func TestValidationErrorContext(t *testing.T) {
 		}
 	})
 
-	t.Run("invalid TLS version context", func(t *testing.T) {
-		_, err := client.GetTLSConfig(ctx, &GetTLSConfigRequest{
-			MinVersion: "1.0",
-		})
-		if err == nil {
-			t.Fatal("expected error")
-		}
-		qbErr, ok := err.(*errors.QBError)
-		if !ok {
-			t.Fatal("expected QBError")
-		}
-		if qbErr.Context == nil {
-			t.Fatal("expected error context")
-		}
-		if qbErr.Context["min_version"] != "1.0" {
-			t.Errorf("expected min_version='1.0' in context, got %v", qbErr.Context["min_version"])
-		}
-	})
 }
 
 // =============================================================================
