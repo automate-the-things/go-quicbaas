@@ -323,6 +323,14 @@ message ProjectBinding {
     // hooks clears them, and a transport that did not carry them would erase
     // them on a rebind.
     HookConfig hooks                  = 24;
+
+    // autonomy is how far the pipeline takes a delivery without a person:
+    // "review" stops at the reviewed pull request, "merge" merges it, and
+    // "production" merges it and then waits for a ruler to authorize the merged
+    // commit. Empty is "merge" with no tier named. A bind replaces the whole
+    // record, so a transport that did not carry it would drop the tier on a
+    // rebind.
+    string autonomy                   = 25;
 }
 
 // PullRequest is the pull request an attempt opened.
