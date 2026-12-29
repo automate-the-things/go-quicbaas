@@ -52,10 +52,10 @@ func IndexPlacementHosts(hosts []PlacementHost) (map[string]PlacementHost, error
 
 // FleetInventory is the PlacementInventory over the fleet registry. A
 // registry record is one enrolled daemon, and several can name one host, so
-// it groups the records by PlacementHostIdentity(FleetNode.Host), the host
+// it groups the records by PlacementHostIdentity(fleetregistry.FleetNode.Host), the host
 // without the daemon's port, before anything compares them.
 type FleetInventory struct {
-	registry FleetRegistry
+	registry fleetregistry.FleetRegistry
 }
 
 // tenantFleetObserver is the strict read of a tenant's fleet records, the
@@ -64,14 +64,14 @@ type FleetInventory struct {
 // production registry implements it; a registry that does not is read
 // through ListFleetNodes.
 type tenantFleetObserver interface {
-	observeTenantFleetNodes(ctx context.Context, tenantID string) ([]*FleetNode, error)
+	ObserveTenantFleetNodes(ctx context.Context, tenantID string) ([]*fleetregistry.FleetNode, error)
 }
 
 // ErrFleetInventoryNoRegistry refuses a FleetInventory built over nothing.
 var ErrFleetInventoryNoRegistry = errors.New("placement: fleet inventory needs a fleet registry")
 
 // NewFleetInventory returns the inventory over registry.
-func NewFleetInventory(registry FleetRegistry) (*FleetInventory, error) {
+func NewFleetInventory(registry fleetregistry.FleetRegistry) (*FleetInventory, error) {
 	if registry == nil {
 		return nil, ErrFleetInventoryNoRegistry
 	}
@@ -85,11 +85,11 @@ func NewFleetInventory(registry FleetRegistry) (*FleetInventory, error) {
 // another tenant refuses the inventory instead of vanishing from it.
 func (f *FleetInventory) PlacementHosts(ctx context.Context, tenantID string) ([]PlacementHost, error) {
 	var (
-		nodes []*FleetNode
+		nodes []*fleetregistry.FleetNode
 		err   error
 	)
 	if observer, ok := f.registry.(tenantFleetObserver); ok {
-		nodes, err = observer.observeTenantFleetNodes(ctx, tenantID)
+		nodes, err = observer.ObserveTenantFleetNodes(ctx, tenantID)
 	} else {
 		nodes, err = f.registry.ListFleetNodes(ctx, tenantID, nil)
 	}
@@ -99,7 +99,7 @@ func (f *FleetInventory) PlacementHosts(ctx context.Context, tenantID string) ([
 	return groupFleetNodesByHost(tenantID, nodes)
 }
 
-func groupFleetNodesByHost(tenantID string, nodes []*FleetNode) ([]PlacementHost, error) {
+func groupFleetNodesByHost(tenantID string, nodes []*fleetregistry.FleetNode) ([]PlacementHost, error) {
 	type group struct {
 		capabilities map[string]struct{}
 		nodeIDs      []string

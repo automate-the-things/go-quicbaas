@@ -121,7 +121,7 @@ func TestSigningAgentPlacementPrimitives(t *testing.T) {
 	if got := fleetregistry.SigningAgentTrait("abc"); got != "signing-agent:abc" || !fleetregistry.IsSigningAgentTrait(got) {
 		t.Fatalf("trait = %q", got)
 	}
-	if fleetregistry.IsSigningAgentTrait(FleetNodeTraitGPU) {
+	if fleetregistry.IsSigningAgentTrait(fleetregistry.FleetNodeTraitGPU) {
 		t.Fatal("gpu is not a signing-agent trait")
 	}
 	var nilCtx context.Context
@@ -145,39 +145,6 @@ func TestSigningAgentPlacementPrimitives(t *testing.T) {
 	}
 	if bare := (&SigningAgentUnavailableError{Backend: "codex"}); !errors.Is(bare, ErrSigningAgentUnavailable) {
 		t.Fatal("a causeless refusal must still unwrap to the sentinel")
-	}
-}
-
-// TestReconcileAgentBackends_SigningTraits: a heartbeat that reports the list
-// replaces the record's signing traits, an empty list clears them, and one
-// that reports nothing keeps them — with the gpu trait kept throughout.
-func TestReconcileAgentBackends_SigningTraits(t *testing.T) {
-	t.Parallel()
-	const oldID, newID = "0123456789abcdef0123456789abcdef", "fedcba9876543210fedcba9876543210"
-	record := func() *FleetNode {
-		return &FleetNode{Backend: "codex", Capabilities: []string{"codex", FleetNodeTraitGPU, fleetregistry.SigningAgentTrait(oldID)}}
-	}
-	cases := map[string]struct {
-		signing []string
-		want    []string
-	}{
-		"unreported keeps": {signing: nil, want: []string{"codex", FleetNodeTraitGPU, fleetregistry.SigningAgentTrait(oldID)}},
-		"empty clears":     {signing: []string{}, want: []string{"codex", FleetNodeTraitGPU}},
-		"list replaces":    {signing: []string{newID}, want: []string{"codex", FleetNodeTraitGPU, fleetregistry.SigningAgentTrait(newID)}},
-	}
-	for name, tc := range cases {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			agent := record()
-			reconcileFleetNodeBackends(agent, &FleetNodeObservation{Backends: []string{"codex"}, SigningAgents: tc.signing})
-			if strings.Join(agent.Capabilities, ",") != strings.Join(tc.want, ",") {
-				t.Fatalf("capabilities = %v, want %v", agent.Capabilities, tc.want)
-			}
-		})
-	}
-	bad := &FleetNodeObservation{Backends: []string{"codex"}, SigningAgents: []string{"not-an-id"}}
-	if err := bad.Validate(); !errors.Is(err, ErrFleetRegistryInvalidInput) {
-		t.Fatalf("a malformed signing identifier: %v, want refused", err)
 	}
 }
 

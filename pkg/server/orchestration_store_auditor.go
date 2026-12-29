@@ -18,6 +18,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
@@ -50,6 +51,36 @@ func newOrchestrationStoreAuditor(resolve func() iam.AuditLogger) orchestration.
 		return nil
 	}
 	return &orchestrationStoreAuditor{resolve: resolve}
+}
+
+// fleetRegistryAuditor records the fleet registry's mutations on the same
+// trail, through the same translation, as the other store events.
+type fleetRegistryAuditor struct {
+	stores orchestrationStoreAuditor
+}
+
+// Compile-time interface satisfaction check.
+var _ fleetregistry.Auditor = (*fleetRegistryAuditor)(nil)
+
+// newFleetRegistryAuditor binds fleet registry events to the platform audit
+// logger returned by resolve. A nil resolver yields a nil auditor, which the
+// registry treats as auditing disabled.
+func newFleetRegistryAuditor(resolve func() iam.AuditLogger) fleetregistry.Auditor {
+	if resolve == nil {
+		return nil
+	}
+	return &fleetRegistryAuditor{stores: orchestrationStoreAuditor{resolve: resolve}}
+}
+
+// RecordFleetNodeEvent appends one fleet registry mutation to the audit trail.
+func (a *fleetRegistryAuditor) RecordFleetNodeEvent(ctx context.Context, event fleetregistry.AuditEvent) {
+	a.stores.RecordStoreEvent(ctx, orchestration.StoreAuditEvent{
+		TenantID:   event.TenantID,
+		Resource:   event.Resource,
+		ResourceID: event.ResourceID,
+		Action:     event.Action,
+		Success:    event.Success,
+	})
 }
 
 // auditLoggerForStores returns the platform audit logger once IAM

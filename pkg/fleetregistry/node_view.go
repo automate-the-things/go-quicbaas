@@ -11,7 +11,7 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-package orchestration
+package fleetregistry
 
 // ServedBackends is every name this fleet node will be matched on: the
 // primary Backend first, then each capability, each name once.

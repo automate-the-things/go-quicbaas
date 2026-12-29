@@ -22,6 +22,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
 
@@ -32,7 +33,7 @@ func TestE2E_FleetRegisterAgent(t *testing.T) {
 	tenantID := "fleet-register-agent"
 	ctx := orchestration.ContextWithTenant(context.Background(), tenantID)
 
-	resp, err := svc.RegisterFleetNode(ctx, &orchestration.RegisterFleetNodeRequest{
+	resp, err := svc.RegisterFleetNode(ctx, &fleetregistry.RegisterFleetNodeRequest{
 		TenantID: tenantID,
 		Name:     "test-agent",
 		Host:     "192.0.2.1",
@@ -48,7 +49,7 @@ func TestE2E_FleetRegisterAgent(t *testing.T) {
 	assert.Equal(t, "192.0.2.1", resp.Node.Host)
 	assert.Equal(t, "claude-code", resp.Node.NodeType)
 	assert.Equal(t, tenantID, resp.Node.TenantID)
-	assert.Equal(t, orchestration.FleetNodeStatusRegistered, resp.Node.Status)
+	assert.Equal(t, fleetregistry.FleetNodeStatusRegistered, resp.Node.Status)
 }
 
 // TestE2E_FleetRegisterAgent_MissingName verifies that registering an agent
@@ -58,14 +59,14 @@ func TestE2E_FleetRegisterAgent_MissingName(t *testing.T) {
 	tenantID := "fleet-register-missing-name"
 	ctx := orchestration.ContextWithTenant(context.Background(), tenantID)
 
-	_, err := svc.RegisterFleetNode(ctx, &orchestration.RegisterFleetNodeRequest{
+	_, err := svc.RegisterFleetNode(ctx, &fleetregistry.RegisterFleetNodeRequest{
 		TenantID: tenantID,
 		Host:     "192.0.2.1",
 		NodeType: "claude-code",
 		Backend:  "acp",
 	})
 	require.Error(t, err, "RegisterFleetNode without name should fail")
-	assert.ErrorIs(t, err, orchestration.ErrFleetNodeNameRequired)
+	assert.ErrorIs(t, err, fleetregistry.ErrFleetNodeNameRequired)
 }
 
 // TestE2E_FleetRegisterAgent_MissingHost verifies that registering an agent
@@ -75,14 +76,14 @@ func TestE2E_FleetRegisterAgent_MissingHost(t *testing.T) {
 	tenantID := "fleet-register-missing-host"
 	ctx := orchestration.ContextWithTenant(context.Background(), tenantID)
 
-	_, err := svc.RegisterFleetNode(ctx, &orchestration.RegisterFleetNodeRequest{
+	_, err := svc.RegisterFleetNode(ctx, &fleetregistry.RegisterFleetNodeRequest{
 		TenantID: tenantID,
 		Name:     "test-agent",
 		NodeType: "claude-code",
 		Backend:  "acp",
 	})
 	require.Error(t, err, "RegisterFleetNode without host should fail")
-	assert.ErrorIs(t, err, orchestration.ErrFleetNodeHostRequired)
+	assert.ErrorIs(t, err, fleetregistry.ErrFleetNodeHostRequired)
 }
 
 // TestE2E_FleetGetAgent verifies that a registered agent can be retrieved
@@ -92,7 +93,7 @@ func TestE2E_FleetGetAgent(t *testing.T) {
 	tenantID := "fleet-get-agent"
 	ctx := orchestration.ContextWithTenant(context.Background(), tenantID)
 
-	resp, err := svc.RegisterFleetNode(ctx, &orchestration.RegisterFleetNodeRequest{
+	resp, err := svc.RegisterFleetNode(ctx, &fleetregistry.RegisterFleetNodeRequest{
 		TenantID: tenantID,
 		Name:     "retrieval-agent",
 		Host:     "10.0.0.1",
@@ -111,7 +112,7 @@ func TestE2E_FleetGetAgent(t *testing.T) {
 	assert.Equal(t, "10.0.0.1", agent.Host)
 	assert.Equal(t, "codex", agent.NodeType)
 	assert.Equal(t, "acp", agent.Backend)
-	assert.Equal(t, orchestration.FleetNodeStatusRegistered, agent.Status)
+	assert.Equal(t, fleetregistry.FleetNodeStatusRegistered, agent.Status)
 }
 
 // TestE2E_FleetGetAgent_NotFound verifies that retrieving a non-existent agent
@@ -123,7 +124,7 @@ func TestE2E_FleetGetAgent_NotFound(t *testing.T) {
 
 	_, err := svc.GetFleetNode(ctx, tenantID, "nonexistent-agent-id")
 	require.Error(t, err, "GetFleetNode for nonexistent agent should fail")
-	assert.ErrorIs(t, err, orchestration.ErrFleetNodeNotFound)
+	assert.ErrorIs(t, err, fleetregistry.ErrFleetNodeNotFound)
 }
 
 // TestE2E_FleetListAgents verifies that listing agents returns all registered
@@ -134,7 +135,7 @@ func TestE2E_FleetListAgents(t *testing.T) {
 	ctx := orchestration.ContextWithTenant(context.Background(), tenantID)
 
 	for i := 0; i < 3; i++ {
-		_, err := svc.RegisterFleetNode(ctx, &orchestration.RegisterFleetNodeRequest{
+		_, err := svc.RegisterFleetNode(ctx, &fleetregistry.RegisterFleetNodeRequest{
 			TenantID: tenantID,
 			Name:     "agent-" + string(rune('a'+i)),
 			Host:     "192.0.2." + string(rune('1'+i)),
@@ -160,7 +161,7 @@ func TestE2E_FleetListAgents_TenantIsolation(t *testing.T) {
 
 	// Register 2 agents in tenant-A.
 	for i := 0; i < 2; i++ {
-		_, err := svc.RegisterFleetNode(ctxA, &orchestration.RegisterFleetNodeRequest{
+		_, err := svc.RegisterFleetNode(ctxA, &fleetregistry.RegisterFleetNodeRequest{
 			TenantID: tenantA,
 			Name:     "agent-a-" + string(rune('0'+i)),
 			Host:     "10.0.0." + string(rune('1'+i)),
@@ -171,7 +172,7 @@ func TestE2E_FleetListAgents_TenantIsolation(t *testing.T) {
 	}
 
 	// Register 1 agent in tenant-B.
-	_, err := svc.RegisterFleetNode(ctxB, &orchestration.RegisterFleetNodeRequest{
+	_, err := svc.RegisterFleetNode(ctxB, &fleetregistry.RegisterFleetNodeRequest{
 		TenantID: tenantB,
 		Name:     "agent-b-0",
 		Host:     "10.0.1.1",
@@ -198,7 +199,7 @@ func TestE2E_FleetListAgents_FilterByHost(t *testing.T) {
 
 	hosts := []string{"host-alpha.local", "host-beta.local", "host-alpha.local"}
 	for i, host := range hosts {
-		_, err := svc.RegisterFleetNode(ctx, &orchestration.RegisterFleetNodeRequest{
+		_, err := svc.RegisterFleetNode(ctx, &fleetregistry.RegisterFleetNodeRequest{
 			TenantID: tenantID,
 			Name:     "agent-host-" + string(rune('0'+i)),
 			Host:     host,
@@ -208,7 +209,7 @@ func TestE2E_FleetListAgents_FilterByHost(t *testing.T) {
 		require.NoError(t, err)
 	}
 
-	agents, err := svc.ListFleetNodes(ctx, tenantID, &orchestration.FleetNodeFilter{
+	agents, err := svc.ListFleetNodes(ctx, tenantID, &fleetregistry.FleetNodeFilter{
 		Host: "host-alpha.local",
 	})
 	require.NoError(t, err)
@@ -228,7 +229,7 @@ func TestE2E_FleetListAgents_FilterByAgentType(t *testing.T) {
 
 	types := []string{"claude-code", "codex", "claude-code"}
 	for i, agentType := range types {
-		_, err := svc.RegisterFleetNode(ctx, &orchestration.RegisterFleetNodeRequest{
+		_, err := svc.RegisterFleetNode(ctx, &fleetregistry.RegisterFleetNodeRequest{
 			TenantID: tenantID,
 			Name:     "agent-type-" + string(rune('0'+i)),
 			Host:     "192.0.2." + string(rune('1'+i)),
@@ -238,7 +239,7 @@ func TestE2E_FleetListAgents_FilterByAgentType(t *testing.T) {
 		require.NoError(t, err)
 	}
 
-	agents, err := svc.ListFleetNodes(ctx, tenantID, &orchestration.FleetNodeFilter{
+	agents, err := svc.ListFleetNodes(ctx, tenantID, &fleetregistry.FleetNodeFilter{
 		NodeType: "codex",
 	})
 	require.NoError(t, err)
@@ -266,7 +267,7 @@ func TestE2E_FleetRemoveAgent(t *testing.T) {
 	tenantID := "fleet-remove-agent"
 	ctx := orchestration.ContextWithTenant(context.Background(), tenantID)
 
-	resp, err := svc.RegisterFleetNode(ctx, &orchestration.RegisterFleetNodeRequest{
+	resp, err := svc.RegisterFleetNode(ctx, &fleetregistry.RegisterFleetNodeRequest{
 		TenantID: tenantID,
 		Name:     "removable-agent",
 		Host:     "10.0.0.99",
@@ -280,7 +281,7 @@ func TestE2E_FleetRemoveAgent(t *testing.T) {
 
 	_, err = svc.GetFleetNode(ctx, tenantID, resp.Node.ID)
 	require.Error(t, err, "GetFleetNode after removal should fail")
-	assert.ErrorIs(t, err, orchestration.ErrFleetNodeNotFound)
+	assert.ErrorIs(t, err, fleetregistry.ErrFleetNodeNotFound)
 }
 
 // TestE2E_FleetRemoveAgent_NotFound verifies that removing a non-existent agent
@@ -301,7 +302,7 @@ func TestE2E_FleetHeartbeat(t *testing.T) {
 	tenantID := "fleet-heartbeat"
 	ctx := orchestration.ContextWithTenant(context.Background(), tenantID)
 
-	resp, err := svc.RegisterFleetNode(ctx, &orchestration.RegisterFleetNodeRequest{
+	resp, err := svc.RegisterFleetNode(ctx, &fleetregistry.RegisterFleetNodeRequest{
 		TenantID: tenantID,
 		Name:     "heartbeat-agent",
 		Host:     "10.0.0.50",
@@ -323,7 +324,7 @@ func TestE2E_FleetHeartbeat(t *testing.T) {
 
 	assert.GreaterOrEqual(t, updated.LastSeen, initialLastSeen,
 		"LastSeen should be updated after heartbeat")
-	assert.Equal(t, orchestration.FleetNodeStatusRunning, updated.Status,
+	assert.Equal(t, fleetregistry.FleetNodeStatusRunning, updated.Status,
 		"status should transition to running after heartbeat")
 }
 
@@ -346,7 +347,7 @@ func TestE2E_FleetLifecycle(t *testing.T) {
 	ctx := orchestration.ContextWithTenant(context.Background(), tenantID)
 
 	// Step 1: Register an agent.
-	resp, err := svc.RegisterFleetNode(ctx, &orchestration.RegisterFleetNodeRequest{
+	resp, err := svc.RegisterFleetNode(ctx, &fleetregistry.RegisterFleetNodeRequest{
 		TenantID: tenantID,
 		Name:     "lifecycle-agent",
 		Host:     "10.0.0.100",
@@ -369,7 +370,7 @@ func TestE2E_FleetLifecycle(t *testing.T) {
 	// Step 4: Get agent and verify status is running.
 	agent, err := svc.GetFleetNode(ctx, tenantID, agentID)
 	require.NoError(t, err)
-	assert.Equal(t, orchestration.FleetNodeStatusRunning, agent.Status,
+	assert.Equal(t, fleetregistry.FleetNodeStatusRunning, agent.Status,
 		"status should be running after heartbeat")
 
 	// Step 5: Remove the agent.

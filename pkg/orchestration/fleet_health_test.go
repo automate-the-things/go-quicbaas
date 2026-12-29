@@ -35,8 +35,8 @@ func defaultJudge(t *testing.T) *FleetHealthJudge {
 }
 
 // measuredNode is a node heard from at now with a fresh, healthy sample.
-func measuredNode(id string, now time.Time) *FleetNode {
-	return &FleetNode{ID: id, LastSeen: now.UnixNano(), HostMetrics: healthyHostMetrics(now)}
+func measuredNode(id string, now time.Time) *fleetregistry.FleetNode {
+	return &fleetregistry.FleetNode{ID: id, LastSeen: now.UnixNano(), HostMetrics: healthyHostMetrics(now)}
 }
 
 func TestFleetHealthJudge_AMeasuredQuietNodeIsHealthy(t *testing.T) {
@@ -51,7 +51,7 @@ func TestFleetHealthJudge_AnUnmeasuredNodeIsUnhealthy(t *testing.T) {
 	now := time.Now()
 	judge := defaultJudge(t)
 
-	never := judge.Judge(&FleetNode{ID: "n1", LastSeen: now.UnixNano()}, now)
+	never := judge.Judge(&fleetregistry.FleetNode{ID: "n1", LastSeen: now.UnixNano()}, now)
 	if never.Healthy || never.Reason != FleetNodeHealthUnmeasured {
 		t.Errorf("never-measured verdict = %+v, want unmeasured", never)
 	}
@@ -184,8 +184,8 @@ func TestFleetHealthJudge_HealthyNodesKeepsOnlyTheHealthy(t *testing.T) {
 	now := time.Now()
 	healthy := measuredNode("ok", now)
 	stale := measuredNode("stale", now.Add(-time.Hour))
-	unmeasured := &FleetNode{ID: "unmeasured", LastSeen: now.UnixNano()}
-	got := defaultJudge(t).HealthyNodes([]*FleetNode{stale, healthy, nil, unmeasured}, now)
+	unmeasured := &fleetregistry.FleetNode{ID: "unmeasured", LastSeen: now.UnixNano()}
+	got := defaultJudge(t).HealthyNodes([]*fleetregistry.FleetNode{stale, healthy, nil, unmeasured}, now)
 	if len(got) != 1 || got[0].ID != "ok" {
 		t.Fatalf("healthy nodes = %v, want only ok", got)
 	}
@@ -226,16 +226,16 @@ func TestFleetHealthJudge_ThresholdsReturnsTheBounds(t *testing.T) {
 
 func TestJudgeFleetHealth_UsesTheFleetHeartbeatTimeoutAsTheStaleBound(t *testing.T) {
 	svc, _ := reconcileHarness(t)
-	registry := NewInMemoryFleetRegistry()
+	registry := fleetregistry.NewInMemoryFleetRegistry()
 	svc.SetFleetRegistry(registry)
 	svc.SetFleetHeartbeatTimeout(time.Hour)
 	ctx := ContextWithTenant(context.Background(), "t")
-	if err := registry.RegisterFleetNode(ctx, &FleetNode{ID: "n1", TenantID: "t", Name: "n1", Host: "h", NodeType: "claude-code"}); err != nil {
+	if err := registry.RegisterFleetNode(ctx, &fleetregistry.FleetNode{ID: "n1", TenantID: "t", Name: "n1", Host: "h", NodeType: "claude-code"}); err != nil {
 		t.Fatalf("RegisterFleetNode: %v", err)
 	}
 	// Collected well past the 90s default but inside the configured hour.
 	sample := healthyHostMetrics(time.Now().Add(-10 * time.Minute))
-	if err := registry.Heartbeat(ctx, "t", "n1", &FleetNodeObservation{Backends: []string{"claude"}, HostMetrics: sample}); err != nil {
+	if err := registry.Heartbeat(ctx, "t", "n1", &fleetregistry.FleetNodeObservation{Backends: []string{"claude"}, HostMetrics: sample}); err != nil {
 		t.Fatalf("Heartbeat: %v", err)
 	}
 
@@ -260,7 +260,7 @@ func TestJudgeFleetHealth_UsesTheFleetHeartbeatTimeoutAsTheStaleBound(t *testing
 func TestJudgeFleetHealth_RefusesWithoutARegistry(t *testing.T) {
 	svc, _ := reconcileHarness(t)
 	_, err := svc.JudgeFleetHealth(ContextWithTenant(context.Background(), "t"), "t")
-	if !errors.Is(err, ErrFleetRegistryRequired) {
+	if !errors.Is(err, fleetregistry.ErrFleetRegistryRequired) {
 		t.Fatalf("JudgeFleetHealth = %v, want ErrFleetRegistryRequired", err)
 	}
 	if !strings.Contains(err.Error(), "registry") {

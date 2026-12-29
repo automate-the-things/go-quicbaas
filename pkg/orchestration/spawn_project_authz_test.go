@@ -17,6 +17,8 @@ import (
 	"context"
 	"errors"
 	"testing"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 )
 
 // =============================================================================
@@ -32,7 +34,7 @@ import (
 // spawnAuthzService builds an agent service wired the way a dispatch needs:
 // a task store, an agent registry holding the given agents, and the project
 // authorizer over a store seeded with project (nil for "no such project").
-func spawnAuthzService(t *testing.T, project *Project, agents ...*FleetNode) (*agentServiceImpl, *mockTaskStore) {
+func spawnAuthzService(t *testing.T, project *Project, agents ...*fleetregistry.FleetNode) (*agentServiceImpl, *mockTaskStore) {
 	t.Helper()
 
 	projectStore := NewInMemoryProjectStore()
@@ -42,7 +44,7 @@ func spawnAuthzService(t *testing.T, project *Project, agents ...*FleetNode) (*a
 		}
 	}
 
-	registry := NewInMemoryFleetRegistry()
+	registry := fleetregistry.NewInMemoryFleetRegistry()
 	for _, agent := range agents {
 		if err := registry.RegisterFleetNode(context.Background(), agent); err != nil {
 			t.Fatalf("register agent %s: %v", agent.ID, err)
@@ -74,15 +76,15 @@ func scopedProject(tenantID, projectID string, roles map[string]ProjectRole) *Pr
 }
 
 // fleetNode returns an online agent on the given backend.
-func fleetNode(tenantID, agentID string) *FleetNode {
-	return &FleetNode{
+func fleetNode(tenantID, agentID string) *fleetregistry.FleetNode {
+	return &fleetregistry.FleetNode{
 		ID:       agentID,
 		TenantID: tenantID,
 		Name:     agentID,
 		Host:     "host-" + agentID,
 		Backend:  "ollama",
 		NodeType: "worker",
-		Status:   FleetNodeStatusIdle,
+		Status:   fleetregistry.FleetNodeStatusIdle,
 	}
 }
 
@@ -263,7 +265,7 @@ func TestSpawnTask_NoProjectAuthzUnaffected(t *testing.T) {
 
 	const tenantID = "tenant-spawn-noauthz"
 
-	registry := NewInMemoryFleetRegistry()
+	registry := fleetregistry.NewInMemoryFleetRegistry()
 	if err := registry.RegisterFleetNode(context.Background(), fleetNode(tenantID, "agent-any")); err != nil {
 		t.Fatalf("register agent: %v", err)
 	}

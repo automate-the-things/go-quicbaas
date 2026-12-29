@@ -27,6 +27,7 @@ import (
 
 	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
 	grpcapi "github.com/jeremyhahn/go-quicbaas/pkg/api/grpc"
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service/mocks"
@@ -56,8 +57,8 @@ func (a *listFacetsAgents) ListWorkflowsPage(context.Context, *orchestration.Wor
 	return &orchestration.PageResult[*orchestration.WorkflowDefinition]{Items: []*orchestration.WorkflowDefinition{}, Facets: a.facets}, nil
 }
 
-func (a *listFacetsAgents) ListFleetNodesPage(context.Context, string, *orchestration.FleetNodeFilter, *orchestration.Page) (*orchestration.PageResult[*orchestration.FleetNode], error) {
-	return &orchestration.PageResult[*orchestration.FleetNode]{Items: []*orchestration.FleetNode{}, Facets: a.facets}, nil
+func (a *listFacetsAgents) ListFleetNodesPage(context.Context, string, *fleetregistry.FleetNodeFilter, *orchestration.Page) (*orchestration.PageResult[*fleetregistry.FleetNode], error) {
+	return &orchestration.PageResult[*fleetregistry.FleetNode]{Items: []*fleetregistry.FleetNode{}, Facets: a.facets}, nil
 }
 
 func (a *listFacetsAgents) ListSessions(context.Context, *orchestration.ListSessionsRequest) (*orchestration.ListSessionsResponse, error) {

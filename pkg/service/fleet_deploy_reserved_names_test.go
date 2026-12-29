@@ -26,7 +26,7 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/fleet/deploy"
-	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/testutil/xkmsca"
 	orchestratorSDK "github.com/jeremyhahn/go-quicbaas/sdk/go/client/orchestrator"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/page"
@@ -57,7 +57,7 @@ func (l *pagedNodeLister) ListFleetNodes(_ context.Context, req *orchestratorSDK
 func registeredNode(host, identity string) *orchestratorSDK.FleetNode {
 	node := &orchestratorSDK.FleetNode{Host: host}
 	if identity != "" {
-		node.Metadata = map[string]string{orchestration.FleetNodePrincipalMetadataKey: identity}
+		node.Metadata = map[string]string{fleetregistry.FleetNodePrincipalMetadataKey: identity}
 	}
 	return node
 }

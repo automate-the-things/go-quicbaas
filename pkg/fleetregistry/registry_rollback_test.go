@@ -11,13 +11,14 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-package orchestration
+package fleetregistry
 
 import (
 	"context"
 	"errors"
 	"testing"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 )
 
@@ -70,7 +71,7 @@ func heldName(t *testing.T, store interfaces.KVStore, name string) string {
 // The release an enrolment runs after a failure frees what the reservation
 // made even when the request context is already canceled.
 func TestReserveFleetNodeNames_ReleaseUnderCanceledContext(t *testing.T) {
-	store := NewMemoryTaskKV()
+	store := qrdbsdk.NewMemoryKVStore()
 	registry := NewFleetRegistry(&ctxKV{KVStore: store})
 	reserver := registry.(FleetNodeNameReserver)
 
@@ -93,7 +94,7 @@ func TestReserveFleetNodeNames_ReleaseUnderCanceledContext(t *testing.T) {
 // A registration whose request is canceled after it reserved its names, and
 // which therefore stores no record, gives the names back.
 func TestRegisterFleetNode_CanceledRequestReleasesReservation(t *testing.T) {
-	store := NewMemoryTaskKV()
+	store := qrdbsdk.NewMemoryKVStore()
 	node := reserveTestNode("node-one", "shared.fleet.test")
 	recordKey, err := fleetNodeKey(node.TenantID, node.ID)
 	if err != nil {
@@ -121,7 +122,7 @@ func TestRegisterFleetNode_CanceledRequestReleasesReservation(t *testing.T) {
 // no reservation.
 func TestRegisterFleetNode_UnreadableRecordRefuses(t *testing.T) {
 	ctx := context.Background()
-	store := NewMemoryTaskKV()
+	store := qrdbsdk.NewMemoryKVStore()
 	badKey, err := fleetNodeKey(reserveTestTenant, "node-bad")
 	if err != nil {
 		t.Fatalf("fleetNodeKey: %v", err)

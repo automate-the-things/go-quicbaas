@@ -14,8 +14,8 @@ import (
 )
 
 // Two daemons enrolled on one host: the records the adapter must group.
-func twoDaemonsOneHost() []*FleetNode {
-	return []*FleetNode{
+func twoDaemonsOneHost() []*fleetregistry.FleetNode {
+	return []*fleetregistry.FleetNode{
 		{ID: "n2", TenantID: "tenant-a", Host: "h1", Capabilities: []string{"gpu", "docker"}},
 		{ID: "n1", TenantID: "tenant-a", Host: "h1", Capabilities: []string{"docker"}},
 		{ID: "n3", TenantID: "tenant-a", Host: "h0"},
@@ -25,7 +25,7 @@ func twoDaemonsOneHost() []*FleetNode {
 func TestFleetInventory_GroupsRecordsByHostWithTheUnionOfCapabilities(t *testing.T) {
 	t.Parallel()
 
-	registry := &staticFleetRegistry{byTenant: map[string][]*FleetNode{"tenant-a": twoDaemonsOneHost()}}
+	registry := &staticFleetRegistry{byTenant: map[string][]*fleetregistry.FleetNode{"tenant-a": twoDaemonsOneHost()}}
 	inventory, err := NewFleetInventory(registry)
 	if err != nil {
 		t.Fatalf("NewFleetInventory: %v", err)
@@ -74,8 +74,8 @@ func TestIndexPlacementHosts_RefusesOneHostDescribedTwice(t *testing.T) {
 func TestFleetInventory_RefusesARecordThatNamesNoHost(t *testing.T) {
 	t.Parallel()
 
-	nodes := append(twoDaemonsOneHost(), &FleetNode{ID: "n4", TenantID: "tenant-a", Host: " "})
-	inventory, err := NewFleetInventory(&staticFleetRegistry{byTenant: map[string][]*FleetNode{"tenant-a": nodes}})
+	nodes := append(twoDaemonsOneHost(), &fleetregistry.FleetNode{ID: "n4", TenantID: "tenant-a", Host: " "})
+	inventory, err := NewFleetInventory(&staticFleetRegistry{byTenant: map[string][]*fleetregistry.FleetNode{"tenant-a": nodes}})
 	if err != nil {
 		t.Fatalf("NewFleetInventory: %v", err)
 	}
@@ -89,7 +89,7 @@ func TestFleetInventory_RefusesARecordThatNamesNoHost(t *testing.T) {
 func TestFleetInventory_RefusesMalformedRegistryRecords(t *testing.T) {
 	t.Parallel()
 
-	foreign, err := json.Marshal(&FleetNode{
+	foreign, err := json.Marshal(&fleetregistry.FleetNode{
 		ID: "foreign", TenantID: "tenant-b", Name: "foreign",
 		Host: "host-2", NodeType: "claude-code", Backend: "acp",
 	})
@@ -112,7 +112,7 @@ func TestFleetInventory_RefusesMalformedRegistryRecords(t *testing.T) {
 
 			ctx := context.Background()
 			kv := NewMemoryTaskKV()
-			registry := NewFleetRegistry(kv)
+			registry := fleetregistry.NewFleetRegistry(kv)
 			seedAgent(t, registry, "tenant-a", "good-1")
 			if tc.key != "" {
 				if err := kv.Put(ctx, tc.key, tc.value); err != nil {
@@ -187,13 +187,13 @@ func TestPlacementHostIdentity(t *testing.T) {
 func TestFleetInventory_GroupsDaemonEndpointsByHost(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	nodes := []*FleetNode{
+	nodes := []*fleetregistry.FleetNode{
 		{ID: "n1", TenantID: "tenant-a", Host: "worker:9091", Capabilities: []string{"docker"}},
 		{ID: "n2", TenantID: "tenant-a", Host: "worker:9092", Capabilities: []string{"gpu"}},
 		{ID: "n3", TenantID: "tenant-a", Host: "10.0.0.7:9091"},
 		{ID: "n4", TenantID: "tenant-a", Host: "[fd00::1]:9091"},
 	}
-	inventory, err := NewFleetInventory(&staticFleetRegistry{byTenant: map[string][]*FleetNode{"tenant-a": nodes}})
+	inventory, err := NewFleetInventory(&staticFleetRegistry{byTenant: map[string][]*fleetregistry.FleetNode{"tenant-a": nodes}})
 	if err != nil {
 		t.Fatalf("NewFleetInventory: %v", err)
 	}
@@ -213,8 +213,8 @@ func TestFleetInventory_GroupsDaemonEndpointsByHost(t *testing.T) {
 		t.Fatalf("IndexPlacementHosts: %v", err)
 	}
 
-	withPortOnly := append(append([]*FleetNode{}, nodes...), &FleetNode{ID: "n5", TenantID: "tenant-a", Host: ":9091"})
-	inventory, err = NewFleetInventory(&staticFleetRegistry{byTenant: map[string][]*FleetNode{"tenant-a": withPortOnly}})
+	withPortOnly := append(append([]*fleetregistry.FleetNode{}, nodes...), &fleetregistry.FleetNode{ID: "n5", TenantID: "tenant-a", Host: ":9091"})
+	inventory, err = NewFleetInventory(&staticFleetRegistry{byTenant: map[string][]*fleetregistry.FleetNode{"tenant-a": withPortOnly}})
 	if err != nil {
 		t.Fatalf("NewFleetInventory: %v", err)
 	}

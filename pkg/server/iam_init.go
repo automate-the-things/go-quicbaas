@@ -39,10 +39,10 @@ import (
 	grpcapi "github.com/jeremyhahn/go-quicbaas/pkg/api/grpc"
 	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/fips"
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam/qrdbadapter"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
-	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	qbshards "github.com/jeremyhahn/go-quicbaas/pkg/shards"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
@@ -746,10 +746,10 @@ func (s *Server) initializeIAMComponents() (service.IAMComponents, error) {
 	// tenant's fleet lives inside that tenant's own barrier (own DEK +
 	// namespace) rather than a shared table.
 	if s.fleetRegistry == nil {
-		s.fleetRegistry = orchestration.NewFleetRegistry(
+		s.fleetRegistry = fleetregistry.NewFleetRegistry(
 			iamKV,
-			orchestration.WithStoreAuditor(newOrchestrationStoreAuditor(func() iam.AuditLogger { return auditLogger })),
-			orchestration.WithFleetControlPlaneNames(s.controlPlaneCertNames),
+			fleetregistry.WithAuditor(newFleetRegistryAuditor(func() iam.AuditLogger { return auditLogger })),
+			fleetregistry.WithControlPlaneNames(s.controlPlaneCertNames),
 		)
 	}
 

@@ -20,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
@@ -90,12 +91,12 @@ func TestOrchestrationStoreAuditor_TranslatesStoreEvents(t *testing.T) {
 			name: "agent update",
 			event: orchestration.StoreAuditEvent{
 				TenantID:   "tenant-b",
-				Resource:   orchestration.AuditResourceFleetNode,
+				Resource:   fleetregistry.AuditResourceFleetNode,
 				ResourceID: "agent-7",
 				Action:     orchestration.AuditActionUpdate,
 				Success:    true,
 			},
-			wantAction:  orchestration.AuditResourceFleetNode + ":" + orchestration.AuditActionUpdate,
+			wantAction:  fleetregistry.AuditResourceFleetNode + ":" + orchestration.AuditActionUpdate,
 			wantOutcome: iam.AuditOutcomeSuccess,
 		},
 		{
@@ -351,5 +352,36 @@ func TestOrchestrationStoreAuditor_RecordsDurablyOrSaysItCannot(t *testing.T) {
 	failing := newOrchestrationStoreAuditor(func() iam.AuditLogger { return &failingAuditLogger{} }).(orchestration.DurableStoreAuditor)
 	if err := failing.RecordStoreEventDurably(context.Background(), event); err == nil {
 		t.Fatal("durable record whose write failed = nil, want an error")
+	}
+}
+
+// TestFleetRegistryAuditor_TranslatesRegistryEvents: the registry's events keep
+// the action text the trail has always carried, with the outcome of the write.
+func TestFleetRegistryAuditor_TranslatesRegistryEvents(t *testing.T) {
+	for success, want := range map[bool]iam.AuditOutcome{true: iam.AuditOutcomeSuccess, false: iam.AuditOutcomeFailure} {
+		logger := &recordingAuditLogger{}
+		newFleetRegistryAuditor(func() iam.AuditLogger { return logger }).RecordFleetNodeEvent(context.Background(), fleetregistry.AuditEvent{
+			TenantID:   "tenant-a",
+			Resource:   fleetregistry.AuditResourceFleetNode,
+			ResourceID: "node-1",
+			Action:     fleetregistry.AuditActionReregister,
+			Success:    success,
+		})
+		recorded := logger.recorded()
+		if len(recorded) != 1 {
+			t.Fatalf("success=%v: %d audit events, want 1", success, len(recorded))
+		}
+		got := recorded[0]
+		if got.Action != "orchestration_agent:reregister" || got.TenantID != "tenant-a" || got.Resource == nil || got.Resource.ID != "node-1" || got.Outcome != want {
+			t.Errorf("success=%v: event = %+v", success, got)
+		}
+	}
+}
+
+// TestFleetRegistryAuditor_NilResolverDisablesAuditing: no resolver yields a nil
+// auditor, which the registry skips.
+func TestFleetRegistryAuditor_NilResolverDisablesAuditing(t *testing.T) {
+	if got := newFleetRegistryAuditor(nil); got != nil {
+		t.Fatalf("auditor = %v, want nil", got)
 	}
 }

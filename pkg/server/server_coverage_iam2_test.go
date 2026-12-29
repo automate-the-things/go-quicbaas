@@ -42,9 +42,9 @@ import (
 	"google.golang.org/grpc/test/bufconn"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/kvstore"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
-	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
 
 // =============================================================================
@@ -124,7 +124,7 @@ func TestServer_InstallRemoteBackendResolver_NoRegistryFallsThrough(t *testing.T
 
 func TestServer_InstallRemoteBackendResolver_NoDaemonClientFallsThrough(t *testing.T) {
 	srv := withTempServer(t)
-	srv.fleetRegistry = orchestration.NewInMemoryFleetRegistry()
+	srv.fleetRegistry = fleetregistry.NewInMemoryFleetRegistry()
 	require.Nil(t, srv.orchestratorDaemonClient)
 
 	assert.NotPanics(t, func() {
@@ -148,7 +148,7 @@ func TestServer_InstallEmbeddedBackendDialer_RegistersInMap(t *testing.T) {
 	bufListener := bufconn.Listen(1024 * 1024)
 	t.Cleanup(func() { _ = bufListener.Close() })
 
-	reg := &orchestration.FleetNode{
+	reg := &fleetregistry.FleetNode{
 		ID:   "agent-1",
 		Host: "agent-1-host",
 	}
@@ -173,7 +173,7 @@ func TestServer_InstallEmbeddedBackendDialer_InitializesNilMap(t *testing.T) {
 	bufListener := bufconn.Listen(1024 * 1024)
 	t.Cleanup(func() { _ = bufListener.Close() })
 
-	srv.installEmbeddedBackendDialer("agent-2", &orchestration.FleetNode{
+	srv.installEmbeddedBackendDialer("agent-2", &fleetregistry.FleetNode{
 		ID:   "agent-2",
 		Host: "agent-2-host",
 	}, bufListener)
@@ -265,11 +265,11 @@ func TestRemoteBackendPool_BackendFor_CachesBackend(t *testing.T) {
 	t.Cleanup(func() { _ = bufListener.Close() })
 	pool.embeddedDialers.Register("agent-host-1", bufListener)
 
-	reg := &orchestration.FleetNode{
+	reg := &fleetregistry.FleetNode{
 		ID:      "reg-1",
 		Backend: "claude",
 		Host:    "agent-host-1",
-		Kind:    orchestration.FleetNodeKindDaemon,
+		Kind:    fleetregistry.FleetNodeKindDaemon,
 	}
 
 	b1, ok := pool.backendFor(context.Background(), reg, "claude")

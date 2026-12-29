@@ -52,20 +52,20 @@ func TestHostMetrics_NaNIsNeverAMeasurement(t *testing.T) {
 	}
 	judge := defaultJudge(t)
 	now := time.Now()
-	verdict := judge.Judge(&FleetNode{ID: "n", LastSeen: now.UnixNano(), HostMetrics: sample}, now)
+	verdict := judge.Judge(&fleetregistry.FleetNode{ID: "n", LastSeen: now.UnixNano(), HostMetrics: sample}, now)
 	if verdict.Healthy || verdict.Reason != FleetNodeHealthUnmeasured {
 		t.Fatalf("verdict = %+v, want unhealthy and unmeasured", verdict)
 	}
 }
 
 func TestHeartbeat_RecordsTheReportedHostMetrics(t *testing.T) {
-	registry := NewInMemoryFleetRegistry()
+	registry := fleetregistry.NewInMemoryFleetRegistry()
 	ctx := context.Background()
-	if err := registry.RegisterFleetNode(ctx, &FleetNode{ID: "n1", TenantID: "t", Name: "n1", Host: "h", NodeType: "claude-code"}); err != nil {
+	if err := registry.RegisterFleetNode(ctx, &fleetregistry.FleetNode{ID: "n1", TenantID: "t", Name: "n1", Host: "h", NodeType: "claude-code"}); err != nil {
 		t.Fatalf("RegisterFleetNode: %v", err)
 	}
 	sample := healthyHostMetrics(time.Now().Truncate(time.Second))
-	observed := &FleetNodeObservation{Backends: []string{"claude"}, HostMetrics: sample}
+	observed := &fleetregistry.FleetNodeObservation{Backends: []string{"claude"}, HostMetrics: sample}
 	if err := registry.Heartbeat(ctx, "t", "n1", observed); err != nil {
 		t.Fatalf("Heartbeat: %v", err)
 	}
@@ -85,16 +85,16 @@ func TestHeartbeat_RecordsTheReportedHostMetrics(t *testing.T) {
 }
 
 func TestHeartbeat_SilenceOnHostMetricsKeepsTheSampleToAgeOut(t *testing.T) {
-	registry := NewInMemoryFleetRegistry()
+	registry := fleetregistry.NewInMemoryFleetRegistry()
 	ctx := context.Background()
-	if err := registry.RegisterFleetNode(ctx, &FleetNode{ID: "n1", TenantID: "t", Name: "n1", Host: "h", NodeType: "claude-code"}); err != nil {
+	if err := registry.RegisterFleetNode(ctx, &fleetregistry.FleetNode{ID: "n1", TenantID: "t", Name: "n1", Host: "h", NodeType: "claude-code"}); err != nil {
 		t.Fatalf("RegisterFleetNode: %v", err)
 	}
 	first := healthyHostMetrics(time.Now().Add(-time.Hour))
-	if err := registry.Heartbeat(ctx, "t", "n1", &FleetNodeObservation{Backends: []string{"claude"}, HostMetrics: first}); err != nil {
+	if err := registry.Heartbeat(ctx, "t", "n1", &fleetregistry.FleetNodeObservation{Backends: []string{"claude"}, HostMetrics: first}); err != nil {
 		t.Fatalf("Heartbeat: %v", err)
 	}
-	if err := registry.Heartbeat(ctx, "t", "n1", &FleetNodeObservation{Backends: []string{"claude"}}); err != nil {
+	if err := registry.Heartbeat(ctx, "t", "n1", &fleetregistry.FleetNodeObservation{Backends: []string{"claude"}}); err != nil {
 		t.Fatalf("Heartbeat without metrics: %v", err)
 	}
 	if err := registry.Heartbeat(ctx, "t", "n1", nil); err != nil {

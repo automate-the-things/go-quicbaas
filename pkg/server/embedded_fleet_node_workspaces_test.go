@@ -22,6 +22,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
 
@@ -96,7 +97,7 @@ func TestEmbeddedFleetNodeWorkspaces_OwnManagerWithoutOrchestrator(t *testing.T)
 func TestStartEmbeddedFleetNode_SharesTheOrchestratorHolds(t *testing.T) {
 	t.Parallel()
 	srv := withTempServer(t)
-	srv.fleetRegistry = orchestration.NewInMemoryFleetRegistry()
+	srv.fleetRegistry = fleetregistry.NewInMemoryFleetRegistry()
 	srv.config.Server.EmbeddedFleetNode.Enabled = true
 	srv.config.Server.EmbeddedFleetNode.Backends = []string{"ollama"}
 	srv.config.Server.EmbeddedFleetNode.OllamaURL = "http://127.0.0.1:11434"

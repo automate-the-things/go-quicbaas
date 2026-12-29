@@ -24,7 +24,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/fleet"
-	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 )
 
 // embeddedFleetNodeServer is a server whose embedded fleet node would start
@@ -32,7 +32,7 @@ import (
 func embeddedFleetNodeServer(t *testing.T, workDir string) *Server {
 	t.Helper()
 	srv := withTempServer(t)
-	srv.fleetRegistry = orchestration.NewInMemoryFleetRegistry()
+	srv.fleetRegistry = fleetregistry.NewInMemoryFleetRegistry()
 	srv.config.Server.EmbeddedFleetNode.Enabled = true
 	srv.config.Server.EmbeddedFleetNode.Backends = []string{"ollama"}
 	srv.config.Server.EmbeddedFleetNode.OllamaURL = "http://127.0.0.1:11434"

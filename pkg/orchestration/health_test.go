@@ -19,6 +19,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 )
 
 // =============================================================================
@@ -130,15 +132,15 @@ func (m *healthMockAgentService) DeleteTask(_ context.Context, _, _ string) erro
 	return nil
 }
 
-func (m *healthMockAgentService) RegisterFleetNode(_ context.Context, _ *RegisterFleetNodeRequest) (*RegisterFleetNodeResponse, error) {
-	return &RegisterFleetNodeResponse{}, nil
+func (m *healthMockAgentService) RegisterFleetNode(_ context.Context, _ *fleetregistry.RegisterFleetNodeRequest) (*fleetregistry.RegisterFleetNodeResponse, error) {
+	return &fleetregistry.RegisterFleetNodeResponse{}, nil
 }
 
-func (m *healthMockAgentService) GetFleetNode(_ context.Context, _, _ string) (*FleetNode, error) {
-	return &FleetNode{}, nil
+func (m *healthMockAgentService) GetFleetNode(_ context.Context, _, _ string) (*fleetregistry.FleetNode, error) {
+	return &fleetregistry.FleetNode{}, nil
 }
 
-func (m *healthMockAgentService) ListFleetNodes(_ context.Context, _ string, _ *FleetNodeFilter) ([]*FleetNode, error) {
+func (m *healthMockAgentService) ListFleetNodes(_ context.Context, _ string, _ *fleetregistry.FleetNodeFilter) ([]*fleetregistry.FleetNode, error) {
 	return nil, nil
 }
 
@@ -146,7 +148,7 @@ func (m *healthMockAgentService) RemoveFleetNode(_ context.Context, _, _ string)
 	return nil
 }
 
-func (m *healthMockAgentService) FleetNodeHeartbeat(_ context.Context, _, _ string, _ *FleetNodeObservation) error {
+func (m *healthMockAgentService) FleetNodeHeartbeat(_ context.Context, _, _ string, _ *fleetregistry.FleetNodeObservation) error {
 	return nil
 }
 
@@ -767,7 +769,7 @@ func (m *healthMockAgentService) ListTasksPage(ctx context.Context, tenantID str
 	return ApplyPage(tasks, page, TaskPageSpec())
 }
 
-func (m *healthMockAgentService) ListFleetNodesPage(ctx context.Context, tenantID string, filter *FleetNodeFilter, page *Page) (*PageResult[*FleetNode], error) {
+func (m *healthMockAgentService) ListFleetNodesPage(ctx context.Context, tenantID string, filter *fleetregistry.FleetNodeFilter, page *Page) (*PageResult[*fleetregistry.FleetNode], error) {
 	agents, err := m.ListFleetNodes(ctx, tenantID, filter)
 	if err != nil {
 		return nil, err

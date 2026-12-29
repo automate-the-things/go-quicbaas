@@ -21,7 +21,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 )
 
 // =============================================================================
@@ -35,29 +35,29 @@ type erroringRegistry struct {
 	listErr error
 }
 
-func (r *erroringRegistry) RegisterFleetNode(_ context.Context, _ *orchestration.FleetNode) error {
+func (r *erroringRegistry) RegisterFleetNode(_ context.Context, _ *fleetregistry.FleetNode) error {
 	return nil
 }
 
-func (r *erroringRegistry) GetFleetNode(_ context.Context, _, _ string) (*orchestration.FleetNode, error) {
+func (r *erroringRegistry) GetFleetNode(_ context.Context, _, _ string) (*fleetregistry.FleetNode, error) {
 	return nil, r.getErr
 }
 
-func (r *erroringRegistry) ListFleetNodes(_ context.Context, _ string, _ *orchestration.FleetNodeFilter) ([]*orchestration.FleetNode, error) {
+func (r *erroringRegistry) ListFleetNodes(_ context.Context, _ string, _ *fleetregistry.FleetNodeFilter) ([]*fleetregistry.FleetNode, error) {
 	return nil, r.listErr
 }
 
-func (r *erroringRegistry) UpdateFleetNode(_ context.Context, _ *orchestration.FleetNode) error {
+func (r *erroringRegistry) UpdateFleetNode(_ context.Context, _ *fleetregistry.FleetNode) error {
 	return nil
 }
 
-func (r *erroringRegistry) RefreshFleetNode(_ context.Context, _ *orchestration.FleetNode) error {
+func (r *erroringRegistry) RefreshFleetNode(_ context.Context, _ *fleetregistry.FleetNode) error {
 	return nil
 }
 
 func (r *erroringRegistry) RemoveFleetNode(_ context.Context, _, _ string) error { return nil }
 
-func (r *erroringRegistry) Heartbeat(_ context.Context, _, _ string, _ *orchestration.FleetNodeObservation) error {
+func (r *erroringRegistry) Heartbeat(_ context.Context, _, _ string, _ *fleetregistry.FleetNodeObservation) error {
 	return nil
 }
 
@@ -71,26 +71,26 @@ func TestGetAgentRegistration_ValidationAndErrors(t *testing.T) {
 	ctx := context.Background()
 
 	t.Run("nil request", func(t *testing.T) {
-		svc := &fleetAdminService{registry: orchestration.NewInMemoryFleetRegistry()}
+		svc := &fleetAdminService{registry: fleetregistry.NewInMemoryFleetRegistry()}
 		_, err := svc.GetFleetNodeRegistration(ctx, nil)
 		require.Error(t, err)
 	})
 
 	t.Run("empty tenant", func(t *testing.T) {
-		svc := &fleetAdminService{registry: orchestration.NewInMemoryFleetRegistry()}
+		svc := &fleetAdminService{registry: fleetregistry.NewInMemoryFleetRegistry()}
 		_, err := svc.GetFleetNodeRegistration(ctx, &GetFleetNodeRegistrationRequest{NodeID: "a1"})
 		require.Error(t, err)
 	})
 
 	t.Run("empty agent", func(t *testing.T) {
-		svc := &fleetAdminService{registry: orchestration.NewInMemoryFleetRegistry()}
+		svc := &fleetAdminService{registry: fleetregistry.NewInMemoryFleetRegistry()}
 		_, err := svc.GetFleetNodeRegistration(ctx, &GetFleetNodeRegistrationRequest{TenantID: "t1"})
 		require.Error(t, err)
 	})
 
 	t.Run("registry not-found is translated", func(t *testing.T) {
 		svc := &fleetAdminService{registry: &erroringRegistry{
-			getErr: &orchestration.FleetNodeNotFoundError{TenantID: "t1", NodeID: "a1"},
+			getErr: &fleetregistry.FleetNodeNotFoundError{TenantID: "t1", NodeID: "a1"},
 		}}
 		_, err := svc.GetFleetNodeRegistration(ctx, &GetFleetNodeRegistrationRequest{TenantID: "t1", NodeID: "a1"})
 		require.Error(t, err)
@@ -115,13 +115,13 @@ func TestListAgentRegistrations_ValidationAndErrors(t *testing.T) {
 	ctx := context.Background()
 
 	t.Run("nil request", func(t *testing.T) {
-		svc := &fleetAdminService{registry: orchestration.NewInMemoryFleetRegistry()}
+		svc := &fleetAdminService{registry: fleetregistry.NewInMemoryFleetRegistry()}
 		_, err := svc.ListFleetNodeRegistrations(ctx, nil)
 		require.Error(t, err)
 	})
 
 	t.Run("empty tenant", func(t *testing.T) {
-		svc := &fleetAdminService{registry: orchestration.NewInMemoryFleetRegistry()}
+		svc := &fleetAdminService{registry: fleetregistry.NewInMemoryFleetRegistry()}
 		_, err := svc.ListFleetNodeRegistrations(ctx, &ListFleetNodeRegistrationsRequest{})
 		require.Error(t, err)
 	})
@@ -135,7 +135,7 @@ func TestListAgentRegistrations_ValidationAndErrors(t *testing.T) {
 	})
 
 	t.Run("success", func(t *testing.T) {
-		reg := orchestration.NewInMemoryFleetRegistry()
+		reg := fleetregistry.NewInMemoryFleetRegistry()
 		require.NoError(t, reg.RegisterFleetNode(ctx, newAgentWithMeta("t1", "a1", nil)))
 		svc := &fleetAdminService{registry: reg}
 		resp, err := svc.ListFleetNodeRegistrations(ctx, &ListFleetNodeRegistrationsRequest{TenantID: "t1"})

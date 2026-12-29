@@ -53,6 +53,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/embedding"
 	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/fips"
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/kms"
@@ -437,7 +438,7 @@ type Server struct {
 	// publish on redemption; the orchestration layer receives the same
 	// instance via SetFleetRegistry so dispatch sees enrollment-time
 	// registrations immediately.
-	fleetRegistry orchestration.FleetRegistry
+	fleetRegistry fleetregistry.FleetRegistry
 
 	// orchTaskStore is the orchestration task store startOrchestration built
 	// and handed to the agent service.

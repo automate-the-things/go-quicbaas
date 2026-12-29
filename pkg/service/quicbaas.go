@@ -44,6 +44,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/backup"
 	"github.com/jeremyhahn/go-quicbaas/pkg/cache"
 	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/kms"
@@ -852,7 +853,7 @@ func newQuicBaaS(b *serviceBuilder) (QuicBaaS, error) {
 	orchOpts := []orchestration.StoreOption{orchestration.WithStoreAuditor(b.orchestrationAuditor)}
 
 	svc.projectService = NewProjectService(orchestration.NewProjectStore(orchKV, orchOpts...))
-	svc.fleetAdminService = NewFleetAdminService(orchestration.NewFleetRegistry(orchKV, orchOpts...))
+	svc.fleetAdminService = NewFleetAdminService(fleetregistry.NewFleetRegistry(orchKV, fleetregistry.WithAuditor(newFleetRegistryAuditor(b.orchestrationAuditor))))
 	// Fleet placement needs the shared fleet registry and the session store,
 	// which the server builds after the facade; it binds them then
 	// (FleetPlacementBinder). Until it does, every verb is unavailable.

@@ -13,6 +13,8 @@
 
 package orchestration
 
+import "github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
+
 // =============================================================================
 // Per-Endpoint Page Specifications
 //
@@ -159,15 +161,15 @@ func ArtifactPageSpec() PageSpec[Artifact] { return artifactPageSpec }
 // fleetNodePageSpec orders and searches the fleet registry. The natural order is
 // the most recently registered daemon first, which is the one an operator who
 // just brought a host up is looking for.
-var fleetNodePageSpec = PageSpec[*FleetNode]{
-	Sorts: map[string]func(a, b *FleetNode) int{
-		"id":            func(a, b *FleetNode) int { return compareStrings(a.ID, b.ID) },
-		"name":          func(a, b *FleetNode) int { return compareStrings(a.Name, b.Name) },
-		"host":          func(a, b *FleetNode) int { return compareStrings(a.Host, b.Host) },
-		"backend":       func(a, b *FleetNode) int { return compareStrings(a.Backend, b.Backend) },
-		"status":        func(a, b *FleetNode) int { return compareStrings(string(a.Status), string(b.Status)) },
-		"last_seen":     func(a, b *FleetNode) int { return compareInt64(a.LastSeen, b.LastSeen) },
-		"registered_at": func(a, b *FleetNode) int { return compareInt64(a.RegisteredAt, b.RegisteredAt) },
+var fleetNodePageSpec = PageSpec[*fleetregistry.FleetNode]{
+	Sorts: map[string]func(a, b *fleetregistry.FleetNode) int{
+		"id":            func(a, b *fleetregistry.FleetNode) int { return compareStrings(a.ID, b.ID) },
+		"name":          func(a, b *fleetregistry.FleetNode) int { return compareStrings(a.Name, b.Name) },
+		"host":          func(a, b *fleetregistry.FleetNode) int { return compareStrings(a.Host, b.Host) },
+		"backend":       func(a, b *fleetregistry.FleetNode) int { return compareStrings(a.Backend, b.Backend) },
+		"status":        func(a, b *fleetregistry.FleetNode) int { return compareStrings(string(a.Status), string(b.Status)) },
+		"last_seen":     func(a, b *fleetregistry.FleetNode) int { return compareInt64(a.LastSeen, b.LastSeen) },
+		"registered_at": func(a, b *fleetregistry.FleetNode) int { return compareInt64(a.RegisteredAt, b.RegisteredAt) },
 	},
 	DefaultSort:       "registered_at",
 	DefaultDescending: true,
@@ -175,7 +177,7 @@ var fleetNodePageSpec = PageSpec[*FleetNode]{
 	// primary backend: a daemon serving claude, codex and opencode carries
 	// the other two in Capabilities, and a search for "codex" that missed it
 	// would contradict what dispatch does with the same record.
-	Text: func(agent *FleetNode) []string {
+	Text: func(agent *fleetregistry.FleetNode) []string {
 		text := make([]string, 0, len(agent.Capabilities)+3)
 		text = append(text, agent.ID, agent.Name, agent.Backend)
 		return append(text, agent.Capabilities...)
@@ -183,7 +185,7 @@ var fleetNodePageSpec = PageSpec[*FleetNode]{
 }
 
 // FleetNodePageSpec returns how the agents listing is ordered and searched.
-func FleetNodePageSpec() PageSpec[*FleetNode] { return fleetNodePageSpec }
+func FleetNodePageSpec() PageSpec[*fleetregistry.FleetNode] { return fleetNodePageSpec }
 
 // workflowPageSpec orders and searches registered workflow definitions.
 //

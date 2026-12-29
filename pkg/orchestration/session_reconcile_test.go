@@ -25,6 +25,7 @@ import (
 	"sort"
 
 	qerrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/kvstore"
 )
@@ -352,7 +353,7 @@ func TestConcludeSessionsForJob_RejectsAnUnnamedJob(t *testing.T) {
 
 func TestConcludeSessionsForAgent_ConcludesSessionsPinnedToIt(t *testing.T) {
 	svc, store := reconcileHarness(t)
-	agent := &FleetNode{ID: "agent-1", TenantID: "t1", Name: "worker-a", Host: "10.0.0.9:7000"}
+	agent := &fleetregistry.FleetNode{ID: "agent-1", TenantID: "t1", Name: "worker-a", Host: "10.0.0.9:7000"}
 
 	seedSession(t, store, &SessionRecord{SessionID: "s-by-name", TenantID: "t1", HostAffinity: "worker-a"})
 	seedSession(t, store, &SessionRecord{SessionID: "s-by-host", TenantID: "t1", HostAffinity: "10.0.0.9:7000"})
@@ -396,13 +397,13 @@ func TestConcludeSessionsForAgent_RejectsANilRegistration(t *testing.T) {
 
 func TestRemoveAgent_TakesItsSessionsWithIt(t *testing.T) {
 	svc, store := reconcileHarness(t)
-	registry := NewInMemoryFleetRegistry()
+	registry := fleetregistry.NewInMemoryFleetRegistry()
 	svc.SetFleetRegistry(registry)
 	ctx := ContextWithTenant(context.Background(), "t1")
 
-	if err := registry.RegisterFleetNode(ctx, &FleetNode{
+	if err := registry.RegisterFleetNode(ctx, &fleetregistry.FleetNode{
 		ID: "agent-1", TenantID: "t1", Name: "worker-a", Host: "10.0.0.9:7000",
-		Backend: "mock", NodeType: "worker", Status: FleetNodeStatusIdle,
+		Backend: "mock", NodeType: "worker", Status: fleetregistry.FleetNodeStatusIdle,
 	}); err != nil {
 		t.Fatalf("RegisterFleetNode: %v", err)
 	}
@@ -467,14 +468,14 @@ func TestSweepSessions_NeedsBothTheClockAndASecondFact(t *testing.T) {
 
 func TestSweepSessions_ConcludesASessionWhosePinnedDaemonIsGone(t *testing.T) {
 	svc, store := reconcileHarness(t)
-	registry := NewInMemoryFleetRegistry()
+	registry := fleetregistry.NewInMemoryFleetRegistry()
 	svc.SetFleetRegistry(registry)
 	ctx := ContextWithTenant(context.Background(), "t1")
 	stale := time.Now().Add(-72 * time.Hour).UnixNano()
 
-	if err := registry.RegisterFleetNode(ctx, &FleetNode{
+	if err := registry.RegisterFleetNode(ctx, &fleetregistry.FleetNode{
 		ID: "agent-live", TenantID: "t1", Name: "worker-live", Host: "10.0.0.1:7000",
-		Backend: "mock", NodeType: "worker", Status: FleetNodeStatusIdle,
+		Backend: "mock", NodeType: "worker", Status: fleetregistry.FleetNodeStatusIdle,
 	}); err != nil {
 		t.Fatalf("RegisterFleetNode: %v", err)
 	}
@@ -741,7 +742,7 @@ func TestSessionRecord_ConclusionReasonSurvivesTheWire(t *testing.T) {
 func TestSweepSessions_ASilentDaemonIsAGoneDaemon(t *testing.T) {
 	svc, store := reconcileHarness(t)
 	kv := kvstore.NewMemory()
-	svc.SetFleetRegistry(NewFleetRegistry(kv))
+	svc.SetFleetRegistry(fleetregistry.NewFleetRegistry(kv))
 	svc.SetFleetHeartbeatTimeout(time.Minute)
 	ctx := ContextWithTenant(context.Background(), "t1")
 	stale := time.Now().Add(-72 * time.Hour).UnixNano()
@@ -750,9 +751,9 @@ func TestSweepSessions_ASilentDaemonIsAGoneDaemon(t *testing.T) {
 	// UpdateFleetNode both set it to now — so an ancient one is seeded through the
 	// KV the registry reads rather than through an API that would overwrite
 	// the very fact under test.
-	seedAgentRecord(t, kv, &FleetNode{
+	seedAgentRecord(t, kv, &fleetregistry.FleetNode{
 		ID: "agent-silent", TenantID: "t1", Name: "worker-silent", Host: "10.0.0.2:7000",
-		Backend: "mock", NodeType: "worker", Status: FleetNodeStatusIdle,
+		Backend: "mock", NodeType: "worker", Status: fleetregistry.FleetNodeStatusIdle,
 		LastSeen: time.Now().Add(-2 * time.Hour).UnixNano(),
 	})
 	seedSession(t, store, &SessionRecord{
@@ -770,14 +771,14 @@ func TestSweepSessions_ASilentDaemonIsAGoneDaemon(t *testing.T) {
 
 func TestSweepSessions_ARecentlyHeardDaemonKeepsItsSessions(t *testing.T) {
 	svc, store := reconcileHarness(t)
-	registry := NewInMemoryFleetRegistry()
+	registry := fleetregistry.NewInMemoryFleetRegistry()
 	svc.SetFleetRegistry(registry)
 	svc.SetFleetHeartbeatTimeout(time.Hour)
 	ctx := ContextWithTenant(context.Background(), "t1")
 
-	if err := registry.RegisterFleetNode(ctx, &FleetNode{
+	if err := registry.RegisterFleetNode(ctx, &fleetregistry.FleetNode{
 		ID: "agent-live", TenantID: "t1", Name: "worker-live", Host: "10.0.0.3:7000",
-		Backend: "mock", NodeType: "worker", Status: FleetNodeStatusIdle,
+		Backend: "mock", NodeType: "worker", Status: fleetregistry.FleetNodeStatusIdle,
 	}); err != nil {
 		t.Fatalf("RegisterFleetNode: %v", err)
 	}
@@ -813,9 +814,9 @@ func TestAgentHeartbeatTimeout_DefaultsWhenUnset(t *testing.T) {
 // seedAgentRecord writes one registration straight into the KV the registry
 // reads, so a test can state a heartbeat age the registry's own writers would
 // overwrite.
-func seedAgentRecord(t *testing.T, kv interfaces.KVStore, agent *FleetNode) {
+func seedAgentRecord(t *testing.T, kv interfaces.KVStore, agent *fleetregistry.FleetNode) {
 	t.Helper()
-	key, err := fleetNodeKey(agent.TenantID, agent.ID)
+	key, err := entityKey("orch/agent/", agent.TenantID, "agentID", agent.ID)
 	if err != nil {
 		t.Fatalf("agentKey: %v", err)
 	}
@@ -823,7 +824,7 @@ func seedAgentRecord(t *testing.T, kv interfaces.KVStore, agent *FleetNode) {
 	if err != nil {
 		t.Fatalf("Marshal: %v", err)
 	}
-	if err := kv.Put(fleetTenantContext(context.Background(), agent.TenantID), key, data); err != nil {
+	if err := kv.Put(fleetregistry.TenantContext(context.Background(), agent.TenantID), key, data); err != nil {
 		t.Fatalf("Put(%s): %v", key, err)
 	}
 }
@@ -1021,7 +1022,7 @@ func TestLoadPersistedSessions_ReconcilesEveryTenantOnARoutedStore(t *testing.T)
 // remoteSessionHarness wires a service whose LOCAL backend table deliberately
 // does NOT serve the remote session's backend, which is the shape that
 // produced the bug.
-func remoteSessionHarness(t *testing.T) (*agentServiceImpl, AgentStore, FleetRegistry) {
+func remoteSessionHarness(t *testing.T) (*agentServiceImpl, AgentStore, fleetregistry.FleetRegistry) {
 	t.Helper()
 	store := NewInMemoryAgentStore()
 	svc, err := NewAgentService(store,
@@ -1034,7 +1035,7 @@ func remoteSessionHarness(t *testing.T) (*agentServiceImpl, AgentStore, FleetReg
 	if !ok {
 		t.Fatalf("service is %T", svc)
 	}
-	registry := NewInMemoryFleetRegistry()
+	registry := fleetregistry.NewInMemoryFleetRegistry()
 	impl.SetFleetRegistry(registry)
 	return impl, store, registry
 }
@@ -1043,9 +1044,9 @@ func TestLoadPersistedSessions_ARemoteSessionWhoseDaemonIsRegisteredSurvives(t *
 	svc, store, registry := remoteSessionHarness(t)
 	ctx := ContextWithTenant(context.Background(), "t1")
 
-	if err := registry.RegisterFleetNode(ctx, &FleetNode{
+	if err := registry.RegisterFleetNode(ctx, &fleetregistry.FleetNode{
 		ID: "agent-remote", TenantID: "t1", Name: "worker-remote", Host: "10.0.0.7:7000",
-		Backend: "remote-acp", NodeType: "worker", Status: FleetNodeStatusIdle,
+		Backend: "remote-acp", NodeType: "worker", Status: fleetregistry.FleetNodeStatusIdle,
 	}); err != nil {
 		t.Fatalf("RegisterFleetNode: %v", err)
 	}
@@ -1116,12 +1117,12 @@ func TestLoadPersistedSessions_ARemoteDaemonSilentSinceTheRestartIsNotGone(t *te
 	// would close every remote worker's session on every restart.
 	svc, store, _ := remoteSessionHarness(t)
 	kv := kvstore.NewMemory()
-	svc.SetFleetRegistry(NewFleetRegistry(kv))
+	svc.SetFleetRegistry(fleetregistry.NewFleetRegistry(kv))
 	svc.SetFleetHeartbeatTimeout(time.Minute)
 
-	seedAgentRecord(t, kv, &FleetNode{
+	seedAgentRecord(t, kv, &fleetregistry.FleetNode{
 		ID: "agent-quiet", TenantID: "t1", Name: "worker-quiet", Host: "10.0.0.8:7000",
-		Backend: "remote-acp", NodeType: "worker", Status: FleetNodeStatusIdle,
+		Backend: "remote-acp", NodeType: "worker", Status: fleetregistry.FleetNodeStatusIdle,
 		LastSeen: time.Now().Add(-6 * time.Hour).UnixNano(),
 	})
 	seedSession(t, store, &SessionRecord{

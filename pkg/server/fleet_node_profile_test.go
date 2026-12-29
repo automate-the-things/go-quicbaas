@@ -30,7 +30,7 @@ import (
 
 	xkmstransport "github.com/jeremyhahn/go-xkms/sdk/go/transport"
 
-	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 )
 
@@ -122,7 +122,7 @@ func TestFleetNodeProfile_ValidateTemplate(t *testing.T) {
 	tmpl := &x509.Certificate{ExtraExtensions: []pkix.Extension{{Id: oidSubjectAltName, Value: ext}}}
 
 	p := &fleetNodeProfile{reserved: func() ([]string, error) { return []string{"10.0.0.9"}, nil }}
-	var taken *orchestration.FleetNodeNameTakenError
+	var taken *fleetregistry.FleetNodeNameTakenError
 	if err := p.ValidateTemplate(tmpl); !errors.As(err, &taken) || taken.Name != "10.0.0.9" {
 		t.Fatalf("pre-encoded IP SAN: got %v, want the name taken by the control plane", err)
 	}

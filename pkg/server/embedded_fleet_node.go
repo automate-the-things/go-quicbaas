@@ -47,6 +47,7 @@ import (
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
 	"github.com/jeremyhahn/go-quicbaas/pkg/fleet"
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
@@ -93,7 +94,7 @@ type embeddedFleetNode struct {
 	runtime *fleet.Runtime
 
 	// registration is the canonical fleet entry created at startup.
-	registration *orchestration.FleetNode
+	registration *fleetregistry.FleetNode
 
 	// cancelCtx cancels the embedded fleet node's background goroutines (none for
 	// now — the gRPC server lifecycle is managed via Stop).
@@ -449,15 +450,15 @@ func (s *Server) startEmbeddedFleetNode() error {
 		effectiveHostAffinity = hostname
 	}
 
-	reg := &orchestration.FleetNode{
+	reg := &fleetregistry.FleetNode{
 		ID:           nodeID,
 		TenantID:     embeddedFleetNodeTenantID,
 		Name:         nodeID,
 		Host:         effectiveHostAffinity,
 		Backend:      primaryBackend(kinds),
 		NodeType:     "embedded",
-		Kind:         orchestration.FleetNodeKindEmbedded,
-		Status:       orchestration.FleetNodeStatusIdle,
+		Kind:         fleetregistry.FleetNodeKindEmbedded,
+		Status:       fleetregistry.FleetNodeStatusIdle,
 		Capabilities: caps,
 		Metadata:     buildEmbeddedFleetNodeMetadata(hostname, issuedCertPEM, sandboxNetwork),
 	}
@@ -543,17 +544,17 @@ func (s *Server) stopEmbeddedFleetNode(ctx context.Context) {
 // same id is not this node's and is left alone.
 func (s *Server) removeStaleEmbeddedRegistration(ctx context.Context, nodeID string) error {
 	node, err := s.fleetRegistry.GetFleetNode(ctx, embeddedFleetNodeTenantID, nodeID)
-	if errors.Is(err, orchestration.ErrFleetNodeNotFound) {
+	if errors.Is(err, fleetregistry.ErrFleetNodeNotFound) {
 		return nil
 	}
 	if err != nil {
 		return err
 	}
-	if node.Kind != orchestration.FleetNodeKindEmbedded {
+	if node.Kind != fleetregistry.FleetNodeKindEmbedded {
 		return nil
 	}
 	if err := s.fleetRegistry.RemoveFleetNode(ctx, embeddedFleetNodeTenantID, nodeID); err != nil &&
-		!errors.Is(err, orchestration.ErrFleetNodeNotFound) {
+		!errors.Is(err, fleetregistry.ErrFleetNodeNotFound) {
 		return err
 	}
 	return nil
@@ -580,7 +581,7 @@ func (s *Server) nodeCertReservedNames(ctx context.Context, tenant, self string)
 			}
 			nodes = append(nodes, service.RegisteredFleetNodeName{
 				Host:     node.Host,
-				Identity: orchestration.FleetNodePrincipal(node),
+				Identity: fleetregistry.FleetNodePrincipal(node),
 			})
 		}
 	}
@@ -618,7 +619,7 @@ func (s *Server) controlPlaneCertNames() ([]string, error) {
 // listener with the remote backend pool so the orchestrator dispatches RPCs
 // in-process. The registration is identified by nodeID and keyed to the
 // bufListener.
-func (s *Server) installEmbeddedBackendDialer(nodeID string, reg *orchestration.FleetNode, bufListener *bufconn.Listener) {
+func (s *Server) installEmbeddedBackendDialer(nodeID string, reg *fleetregistry.FleetNode, bufListener *bufconn.Listener) {
 	if s.embeddedBackendDialers == nil {
 		s.embeddedBackendDialers = make(map[string]*bufconn.Listener)
 	}

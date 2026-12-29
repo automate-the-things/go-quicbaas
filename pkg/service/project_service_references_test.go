@@ -17,7 +17,7 @@ import (
 	"context"
 	"testing"
 
-	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 )
 
 // =============================================================================
@@ -161,7 +161,7 @@ func TestProjectService_UpdateProject_References(t *testing.T) {
 	// Stored data is not re-validated: once the referenced objects are gone,
 	// an update that does not touch them still saves.
 	t.Run("stored references are not re-validated", func(t *testing.T) {
-		svc.SetFleetNodes(orchestration.NewInMemoryFleetRegistry())
+		svc.SetFleetNodes(fleetregistry.NewInMemoryFleetRegistry())
 		svc.SetSSHKeys(newFakeSSHKeys())
 		resp, err := svc.UpdateProject(ctx, &UpdateProjectRequest{TenantID: "tenant-1", ProjectID: id, Description: "touched"})
 		if err != nil {

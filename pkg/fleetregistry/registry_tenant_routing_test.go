@@ -11,7 +11,7 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-package orchestration
+package fleetregistry
 
 import (
 	"context"
@@ -22,6 +22,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
 // =============================================================================
@@ -54,7 +55,7 @@ var _ interfaces.KVStore = (*tenantRoutingKV)(nil)
 
 // namespaceFor resolves the keyspace a context addresses. Callers hold the lock.
 func (s *tenantRoutingKV) namespaceFor(ctx context.Context) map[string][]byte {
-	tenantID := TenantFromContext(ctx)
+	tenantID := tenantctx.RoutingTenant(ctx)
 	if tenantID == "" {
 		tenantID = "system"
 	}
@@ -196,7 +197,7 @@ func TestAgentRegistry_RegisterAgent_LandsInRecordTenant(t *testing.T) {
 
 	// The record is readable under its own tenant, which is the only context
 	// any reader of the fleet registry ever presents.
-	tenantCtx := ContextWithTenant(context.Background(), "automatethethings")
+	tenantCtx := tenantctx.WithRoutingTenant(context.Background(), "automatethethings")
 	agent, err := registry.GetFleetNode(tenantCtx, "automatethethings", "agent-automatethethings-agent-agent-04")
 	require.NoError(t, err, "the record a registration wrote must be readable under its own tenant")
 	require.NotNil(t, agent)
@@ -208,7 +209,7 @@ func TestAgentRegistry_RegisterAgent_LandsInRecordTenant(t *testing.T) {
 
 	// And it landed in that tenant's namespace ONLY: a system-tenant listing
 	// must not see it, which is the second half of the live observation.
-	systemCtx := ContextWithTenant(context.Background(), "system")
+	systemCtx := tenantctx.WithRoutingTenant(context.Background(), "system")
 	systemAgents, err := registry.ListFleetNodes(systemCtx, "system", &FleetNodeFilter{})
 	require.NoError(t, err)
 	assert.Empty(t, systemAgents, "a tenant's agent must not appear in the system tenant")
@@ -232,7 +233,7 @@ func TestAgentRegistry_Heartbeat_AfterPublicRouteRegistration(t *testing.T) {
 		Host:     "runner:9092",
 	}))
 
-	tenantCtx := ContextWithTenant(context.Background(), "acme")
+	tenantCtx := tenantctx.WithRoutingTenant(context.Background(), "acme")
 	require.NoError(t, registry.Heartbeat(tenantCtx, "acme", "agent-acme-runner", nil),
 		"the heartbeat that follows a registration must find the record it wrote")
 
@@ -254,7 +255,7 @@ func TestAgentRegistry_TenantScoping_NeverRedirectsAnAdmittedCaller(t *testing.T
 
 	// A caller admitted as tenant "acme" registers a record that names
 	// "other". The write stays in the caller's namespace.
-	callerCtx := ContextWithTenant(context.Background(), "acme")
+	callerCtx := tenantctx.WithRoutingTenant(context.Background(), "acme")
 	require.NoError(t, registry.RegisterFleetNode(callerCtx, &FleetNode{
 		ID:       "agent-x",
 		TenantID: "other",

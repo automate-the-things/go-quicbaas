@@ -19,6 +19,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 )
 
 // TestPageSpecs_DefaultSortIsAllowListed proves every endpoint's natural
@@ -291,7 +293,7 @@ func TestListBackendsPopulatesDefaultModelForPageSpec(t *testing.T) {
 func TestAgentPageSpec_SearchesEveryBackendItServes(t *testing.T) {
 	t.Parallel()
 
-	agents := []*FleetNode{
+	agents := []*fleetregistry.FleetNode{
 		{ID: "agent-1", Name: "burnin-01", Backend: "claude", Capabilities: []string{"codex", "gpu"}, RegisteredAt: 100},
 		{ID: "agent-2", Name: "burnin-02", Backend: "ollama", RegisteredAt: 300},
 	}

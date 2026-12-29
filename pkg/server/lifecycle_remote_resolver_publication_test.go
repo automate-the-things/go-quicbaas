@@ -21,6 +21,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
 
@@ -31,9 +32,9 @@ func TestBackendFor_RefusedPublicationLeavesNoLinkRecord(t *testing.T) {
 
 	const host = "10.0.0.41:9090"
 	regA := remoteDaemonReg("daemon-unpublished", host, "claude")
-	regA.Metadata = map[string]string{orchestration.FleetNodePrincipalKeyMetadataKey: "key-a"}
+	regA.Metadata = map[string]string{fleetregistry.FleetNodePrincipalKeyMetadataKey: "key-a"}
 	regB := remoteDaemonReg("daemon-unpublished", host, "claude")
-	regB.Metadata = map[string]string{orchestration.FleetNodePrincipalKeyMetadataKey: "key-b"}
+	regB.Metadata = map[string]string{fleetregistry.FleetNodePrincipalKeyMetadataKey: "key-b"}
 	pool := cachePool(regA)
 	registry := pool.registry.(*strictMockRegistry)
 	var once sync.Once
@@ -60,7 +61,7 @@ func TestBackendFor_FailedBuildAfterATrustChangeKeepsAVerifiedBackend(t *testing
 
 	const host = "10.0.0.42:9090"
 	reg := remoteDaemonReg("daemon-trust-changed", host, "claude")
-	reg.Metadata = map[string]string{orchestration.FleetNodePrincipalKeyMetadataKey: "key-a"}
+	reg.Metadata = map[string]string{fleetregistry.FleetNodePrincipalKeyMetadataKey: "key-a"}
 	pool := cachePool(reg)
 	var genMu sync.Mutex
 	generation := "trust-1"
@@ -115,9 +116,9 @@ func TestBackendFor_FailedRekeyedBuildDetachesTheRecordedBackend(t *testing.T) {
 
 	const host = "10.0.0.43:9090"
 	regA := remoteDaemonReg("daemon-rekeyed", host, "claude")
-	regA.Metadata = map[string]string{orchestration.FleetNodePrincipalKeyMetadataKey: "key-a"}
+	regA.Metadata = map[string]string{fleetregistry.FleetNodePrincipalKeyMetadataKey: "key-a"}
 	regB := remoteDaemonReg("daemon-rekeyed", host, "claude")
-	regB.Metadata = map[string]string{orchestration.FleetNodePrincipalKeyMetadataKey: "key-b"}
+	regB.Metadata = map[string]string{fleetregistry.FleetNodePrincipalKeyMetadataKey: "key-b"}
 	pool := cachePool(regA)
 	pool.trustsCA = func([]byte) bool { return true }
 	old := remoteBackendOrFail(t, pool, regA, "claude")

@@ -24,6 +24,7 @@ import (
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	api "github.com/jeremyhahn/go-quicbaas/pkg/api"
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/sdlc"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
@@ -2171,7 +2172,7 @@ func (r *ToolRegistry) executeFleetRegister(ctx context.Context, args map[string
 		return nil, api.NewRequiredFieldError("node_type")
 	}
 
-	req := &orchestration.RegisterFleetNodeRequest{
+	req := &fleetregistry.RegisterFleetNodeRequest{
 		TenantID: tenantID,
 		Name:     name,
 		Host:     host,
@@ -2207,14 +2208,14 @@ func (r *ToolRegistry) executeFleetList(ctx context.Context, args map[string]int
 		return nil, api.NewRequiredFieldError("tenant_id")
 	}
 
-	filter := &orchestration.FleetNodeFilter{
+	filter := &fleetregistry.FleetNodeFilter{
 		Host:     getString(args, "host"),
 		NodeType: getString(args, "node_type"),
 		Backend:  getString(args, "backend"),
 	}
 
 	if status := getString(args, "status"); status != "" {
-		filter.Status = orchestration.FleetNodeStatus(status)
+		filter.Status = fleetregistry.FleetNodeStatus(status)
 	}
 
 	ctx = orchestration.ContextWithTenant(ctx, tenantID)
@@ -2225,7 +2226,7 @@ func (r *ToolRegistry) executeFleetList(ctx context.Context, args map[string]int
 	}
 
 	return marshalResult(pageResultFields(nodes, map[string]interface{}{
-		"nodes":     orchestration.FleetNodeViews(nodes.Items),
+		"nodes":     fleetregistry.FleetNodeViews(nodes.Items),
 		"count":     len(nodes.Items),
 		"timestamp": time.Now().Format(time.RFC3339Nano),
 	}))
@@ -2256,7 +2257,7 @@ func (r *ToolRegistry) executeFleetStatus(ctx context.Context, args map[string]i
 	}
 
 	return marshalResult(map[string]interface{}{
-		"node":      orchestration.NewFleetNodeView(node),
+		"node":      fleetregistry.NewFleetNodeView(node),
 		"timestamp": time.Now().Format(time.RFC3339Nano),
 	})
 }

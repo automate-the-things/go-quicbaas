@@ -169,9 +169,9 @@ func newRelayHarness(t *testing.T) *relayHarness {
 	}
 
 	h.remote, err = orchestration.NewRemoteACPBackend(orchestration.RemoteACPBackendDeps{
-		Registration: &orchestration.FleetNode{
+		Registration: &fleetregistry.FleetNode{
 			ID: "agent-relay", TenantID: "tenant-a", Name: "agent-02", Host: "bufnet", Backend: "acp",
-			Kind: orchestration.FleetNodeKindDaemon, Status: orchestration.FleetNodeStatusRunning,
+			Kind: fleetregistry.FleetNodeKindDaemon, Status: fleetregistry.FleetNodeStatusRunning,
 			Capabilities: []string{"acp", fleetregistry.FleetNodeTraitSigningRelay},
 		},
 		Backend:           "acp",

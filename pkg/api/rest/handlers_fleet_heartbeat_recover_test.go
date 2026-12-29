@@ -33,6 +33,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
@@ -93,9 +94,9 @@ type recoveryAgentService struct {
 	failsRemaining atomic.Int32
 }
 
-func (m *recoveryAgentService) FleetNodeHeartbeat(_ context.Context, tenantID, agentID string, _ *orchestration.FleetNodeObservation) error {
+func (m *recoveryAgentService) FleetNodeHeartbeat(_ context.Context, tenantID, agentID string, _ *fleetregistry.FleetNodeObservation) error {
 	if m.failsRemaining.Add(-1) >= 0 {
-		return &orchestration.FleetNodeNotFoundError{TenantID: tenantID, NodeID: agentID}
+		return &fleetregistry.FleetNodeNotFoundError{TenantID: tenantID, NodeID: agentID}
 	}
 	return nil
 }

@@ -35,7 +35,6 @@ import (
 //
 //	orch/project/{tenant}/{projectID}          -> Project (JSON)
 //	orch/projectname/{tenant}/{name}           -> projectID (name index)
-//	orch/agent/{tenant}/{agentID}              -> FleetNode (JSON)
 //	orch/task/{tenant}/{taskID}                -> Task (JSON)
 //	orch/taskartifact/{tenant}/{taskID}/{name} -> artifact payload (bytes)
 //	orch/session/{tenant}/{sessionID}          -> SessionRecord (JSON)
@@ -53,9 +52,6 @@ const (
 
 	// projectNameKeyspace holds the tenant-scoped name -> projectID index.
 	projectNameKeyspace = "orch/projectname/"
-
-	// fleetNodeKeyspace holds FleetNode records.
-	fleetNodeKeyspace = "orch/agent/"
 
 	// taskKeyspace holds Task records.
 	taskKeyspace = "orch/task/"
@@ -191,7 +187,7 @@ func idFromKey(key, prefix string) string {
 //   - task_store.go create — "the existence probe and the write are one atomic
 //     sequence, so two concurrent creates of the same ID cannot both observe an
 //     empty key"
-//   - fleet_registry.go Register — "presence is checked under the key lock
+//   - pkg/fleetregistry registry.go Register — "presence is checked under the key lock
 //     rather than by a blind Put"
 //   - task_store.go claim — the version counter described as preventing a
 //     cross-node overwrite when it only DETECTS one
@@ -244,14 +240,6 @@ const (
 	// AuditActionDelete records the removal of a record.
 	AuditActionDelete = "delete"
 
-	// AuditActionReregister records that an already-registered agent
-	// registered again and had its record converged onto what it reported
-	// (RefreshFleetNode). Distinct from AuditActionUpdate because the actor is
-	// the agent itself rather than an operator, and because its refusals --
-	// a principal that does not own the record, an agent an operator
-	// disabled -- are the identity-takeover trail an auditor reviews.
-	AuditActionReregister = "reregister"
-
 	// AuditActionUse records that a record's credential material was handed
 	// to a spawn (Account selection/resolution). Distinct from
 	// AuditActionUpdate because a "use" mutates only bookkeeping
@@ -289,9 +277,6 @@ const (
 const (
 	// AuditResourceProject identifies a Project record.
 	AuditResourceProject = "orchestration_project"
-
-	// AuditResourceFleetNode identifies a FleetNode record.
-	AuditResourceFleetNode = "orchestration_agent"
 
 	// AuditResourceTask identifies a Task record.
 	AuditResourceTask = "orchestration_task"
@@ -369,9 +354,6 @@ type storeConfig struct {
 	spend       SpendAuthority
 	grantor     AccountDeliveryGrantor
 	sessions    AccountSessionReserver
-	// controlPlaneNames lists the names on the control plane's certificate,
-	// which no fleet node's registering certificate may carry.
-	controlPlaneNames func() ([]string, error)
 }
 
 // StoreOption configures a durable orchestration store.
@@ -380,13 +362,6 @@ type StoreOption func(*storeConfig)
 // WithStoreAuditor routes create/update/delete events to auditor.
 func WithStoreAuditor(auditor StoreAuditor) StoreOption {
 	return func(c *storeConfig) { c.auditor = auditor }
-}
-
-// WithFleetControlPlaneNames gives the fleet registry the names on the control
-// plane's certificate: a registration whose certificate carries one is
-// refused (FleetNodeNameTakenError). Only NewFleetRegistry reads it.
-func WithFleetControlPlaneNames(names func() ([]string, error)) StoreOption {
-	return func(c *storeConfig) { c.controlPlaneNames = names }
 }
 
 // WithStoreLogger installs the logger a store component reports a non-fatal

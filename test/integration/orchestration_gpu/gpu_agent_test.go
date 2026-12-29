@@ -26,6 +26,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/ollama"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
@@ -110,7 +111,7 @@ func (l *gpuLogger) WithError(_ error) interfaces.Logger                   { ret
 type serviceWirer interface {
 	SetTaskStore(store orchestration.TaskStore)
 	SetTenantGuard(guard *orchestration.TenantGuard)
-	SetFleetRegistry(registry orchestration.FleetRegistry)
+	SetFleetRegistry(registry fleetregistry.FleetRegistry)
 }
 
 func newGPUService(t *testing.T) orchestration.AgentService {
@@ -139,7 +140,7 @@ func newGPUService(t *testing.T) orchestration.AgentService {
 
 	wirer.SetTaskStore(orchestration.NewInMemoryTaskStore())
 	wirer.SetTenantGuard(orchestration.NewTenantGuard(logger))
-	wirer.SetFleetRegistry(orchestration.NewInMemoryFleetRegistry())
+	wirer.SetFleetRegistry(fleetregistry.NewInMemoryFleetRegistry())
 
 	return svc
 }

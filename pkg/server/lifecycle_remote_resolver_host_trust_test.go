@@ -36,6 +36,7 @@ import (
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/status"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
 
@@ -150,13 +151,13 @@ func newNodeKey(t *testing.T) *ecdsa.PrivateKey {
 }
 
 // linkNodeReg registers the node at addr under principal, pinned to key.
-func linkNodeReg(t *testing.T, id, addr, principal string, key *ecdsa.PrivateKey) *orchestration.FleetNode {
+func linkNodeReg(t *testing.T, id, addr, principal string, key *ecdsa.PrivateKey) *fleetregistry.FleetNode {
 	t.Helper()
 	probe := issueNodeCert(t, newTestCA(t, "thumbprint probe"), principal, key)
 	reg := remoteDaemonReg(id, addr, "claude", "codex")
 	reg.Metadata = map[string]string{
-		orchestration.FleetNodePrincipalMetadataKey:    principal,
-		orchestration.FleetNodePrincipalKeyMetadataKey: qrdbsdk.ComputeSPKIThumbprint(probe.Leaf),
+		fleetregistry.FleetNodePrincipalMetadataKey:    principal,
+		fleetregistry.FleetNodePrincipalKeyMetadataKey: qrdbsdk.ComputeSPKIThumbprint(probe.Leaf),
 	}
 	return reg
 }
@@ -310,13 +311,13 @@ func TestRemoteBackendPool_TrustGenerationIsPerHost(t *testing.T) {
 	trust.install(t, pool)
 
 	first := map[string]*orchestration.RemoteACPBackend{}
-	for _, reg := range []*orchestration.FleetNode{regA, regB} {
+	for _, reg := range []*fleetregistry.FleetNode{regA, regB} {
 		built := remoteBackendOrFail(t, pool, reg, "codex")
 		t.Cleanup(func() { _ = built.CloseAll() })
 		first[reg.Host] = built
 		acceptLink(t, built, reg.ID)
 	}
-	for _, reg := range []*orchestration.FleetNode{regA, regB} {
+	for _, reg := range []*fleetregistry.FleetNode{regA, regB} {
 		if got := remoteBackendOrFail(t, pool, reg, "codex"); got != first[reg.Host] {
 			t.Fatalf("a verified handshake retired the pooled backend of %s", reg.ID)
 		}

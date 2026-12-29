@@ -3,6 +3,7 @@ package orchestration
 import (
 	"testing"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/stretchr/testify/require"
 )
 
@@ -10,13 +11,13 @@ import (
 // partially applies, RequiredCapabilities lands on a different agent than the
 // correct one: the first idle agent advertises nothing, and each multi-
 // capability holder comes after the agents holding only one of its entries.
-func capabilityFleet() []*FleetNode {
-	return []*FleetNode{
-		{ID: "plain", Backend: "claude", Status: FleetNodeStatusIdle},
-		{ID: "gpu", Backend: "claude", Status: FleetNodeStatusIdle, Capabilities: []string{"gpu"}},
-		{ID: "docker", Backend: "claude", Status: FleetNodeStatusIdle, Capabilities: []string{"docker"}},
-		{ID: "code", Backend: "claude", Status: FleetNodeStatusIdle, Capabilities: []string{"code"}},
-		{ID: "docker-code", Backend: "claude", Status: FleetNodeStatusIdle, Capabilities: []string{"docker", "code"}},
+func capabilityFleet() []*fleetregistry.FleetNode {
+	return []*fleetregistry.FleetNode{
+		{ID: "plain", Backend: "claude", Status: fleetregistry.FleetNodeStatusIdle},
+		{ID: "gpu", Backend: "claude", Status: fleetregistry.FleetNodeStatusIdle, Capabilities: []string{"gpu"}},
+		{ID: "docker", Backend: "claude", Status: fleetregistry.FleetNodeStatusIdle, Capabilities: []string{"docker"}},
+		{ID: "code", Backend: "claude", Status: fleetregistry.FleetNodeStatusIdle, Capabilities: []string{"code"}},
+		{ID: "docker-code", Backend: "claude", Status: fleetregistry.FleetNodeStatusIdle, Capabilities: []string{"docker", "code"}},
 	}
 }
 
@@ -68,8 +69,8 @@ func TestMatchFleetNodeForTask_DockerRequirementNeverDispatchesWithoutDocker(t *
 	t.Parallel()
 
 	loop := NewControlLoop(nil, nil)
-	fleet := []*FleetNode{
-		{ID: "bare", Backend: "claude", Status: FleetNodeStatusIdle, Capabilities: []string{"code"}},
+	fleet := []*fleetregistry.FleetNode{
+		{ID: "bare", Backend: "claude", Status: fleetregistry.FleetNodeStatusIdle, Capabilities: []string{"code"}},
 	}
 	item := &WorkItem{ID: "wi-docker", RequiredCapabilities: []string{"docker"}}
 
@@ -88,10 +89,10 @@ func TestMatchFleetNodeForTask_PersistentSessionsStaysBackendScoped(t *testing.T
 	t.Parallel()
 
 	loop := NewControlLoop(nil, nil)
-	fleet := []*FleetNode{
-		{ID: "claude-bare", Backend: "claude", Status: FleetNodeStatusIdle},
-		{ID: "ollama-docker", Backend: "ollama", Status: FleetNodeStatusIdle, Capabilities: []string{"docker"}},
-		{ID: "claude-docker", Backend: "claude", Status: FleetNodeStatusRunning, Capabilities: []string{"docker"}},
+	fleet := []*fleetregistry.FleetNode{
+		{ID: "claude-bare", Backend: "claude", Status: fleetregistry.FleetNodeStatusIdle},
+		{ID: "ollama-docker", Backend: "ollama", Status: fleetregistry.FleetNodeStatusIdle, Capabilities: []string{"docker"}},
+		{ID: "claude-docker", Backend: "claude", Status: fleetregistry.FleetNodeStatusRunning, Capabilities: []string{"docker"}},
 	}
 	item := &WorkItem{ID: "wi", RequiredCapabilities: []string{"persistent_sessions", "docker"}}
 
@@ -111,7 +112,7 @@ func TestMatchFleetNodeForTask_CapabilityFilterHoldsWithBackend(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "docker", agentID)
 
-	withoutDocker := []*FleetNode{{ID: "plain", Backend: "claude", Status: FleetNodeStatusIdle}}
+	withoutDocker := []*fleetregistry.FleetNode{{ID: "plain", Backend: "claude", Status: fleetregistry.FleetNodeStatusIdle}}
 	agentID, _, err = loop.matchFleetNodeForTask(item, withoutDocker, nil)
 	require.Empty(t, agentID)
 	var noMatch *NoMatchingFleetNodeError
@@ -124,10 +125,10 @@ func TestMatchFleetNodeForTask_CapabilityFilterHoldsWithHostAffinity(t *testing.
 
 	loop := NewControlLoop(nil, nil)
 	item := &WorkItem{ID: "wi", HostAffinity: "host-a", HostAffinityStrict: true, RequiredCapabilities: []string{"docker"}}
-	fleet := []*FleetNode{
-		{ID: "a-plain", Host: "host-a", Status: FleetNodeStatusIdle},
-		{ID: "b-docker", Host: "host-b", Status: FleetNodeStatusIdle, Capabilities: []string{"docker"}},
-		{ID: "a-docker", Host: "host-a", Status: FleetNodeStatusIdle, Capabilities: []string{"docker"}},
+	fleet := []*fleetregistry.FleetNode{
+		{ID: "a-plain", Host: "host-a", Status: fleetregistry.FleetNodeStatusIdle},
+		{ID: "b-docker", Host: "host-b", Status: fleetregistry.FleetNodeStatusIdle, Capabilities: []string{"docker"}},
+		{ID: "a-docker", Host: "host-a", Status: fleetregistry.FleetNodeStatusIdle, Capabilities: []string{"docker"}},
 	}
 
 	agentID, _, err := loop.matchFleetNodeForTask(item, fleet, nil)

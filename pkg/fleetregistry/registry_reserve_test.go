@@ -14,13 +14,15 @@
 // fleet_registry_reserve_test.go covers the certificate name reservation:
 // one create-if-absent per name in the shared store, owned by the node ID.
 
-package orchestration
+package fleetregistry
 
 import (
 	"context"
 	"errors"
 	"sync"
 	"testing"
+
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 )
 
 const reserveTestTenant = "tenant-a"
@@ -49,7 +51,7 @@ func TestRegisterFleetNode_ConcurrentSharedNameOneWins(t *testing.T) {
 	const shared = "Shared.Fleet.Test"
 
 	ctx := context.Background()
-	store := NewMemoryTaskKV()
+	store := qrdbsdk.NewMemoryKVStore()
 	nameKey, err := fleetNodeNameKey(reserveTestTenant, shared)
 	if err != nil {
 		t.Fatalf("fleetNodeNameKey: %v", err)
@@ -128,7 +130,7 @@ func TestRegisterFleetNode_ConcurrentSharedNameOneWins(t *testing.T) {
 // refused reservation leaves none of the refused node's names reserved.
 func TestReserveFleetNodeNames_RefusedReservationWritesNothing(t *testing.T) {
 	ctx := context.Background()
-	store := NewMemoryTaskKV()
+	store := qrdbsdk.NewMemoryKVStore()
 	registry := NewFleetRegistry(store)
 
 	if err := registry.RegisterFleetNode(ctx, reserveTestNode("node-one", "shared.fleet.test")); err != nil {
@@ -154,7 +156,7 @@ func TestReserveFleetNodeNames_RefusedReservationWritesNothing(t *testing.T) {
 // release frees only the names that reservation made.
 func TestReserveFleetNodeNames_ReleaseFreesTheNames(t *testing.T) {
 	ctx := context.Background()
-	registry := NewFleetRegistry(NewMemoryTaskKV())
+	registry := NewFleetRegistry(qrdbsdk.NewMemoryKVStore())
 	reserver := registry.(FleetNodeNameReserver)
 
 	release, err := reserver.ReserveFleetNodeNames(ctx, reserveTestNode("node-one", "shared.fleet.test"))
@@ -190,7 +192,7 @@ func TestReserveFleetNodeNames_ReleaseFreesTheNames(t *testing.T) {
 // fleet releases the names its nodes held.
 func TestDeleteTenantFleetNodes_ReleasesNames(t *testing.T) {
 	ctx := context.Background()
-	registry := NewFleetRegistry(NewMemoryTaskKV())
+	registry := NewFleetRegistry(qrdbsdk.NewMemoryKVStore())
 
 	if err := registry.RegisterFleetNode(ctx, reserveTestNode("node-one", "shared.fleet.test")); err != nil {
 		t.Fatalf("RegisterFleetNode: %v", err)

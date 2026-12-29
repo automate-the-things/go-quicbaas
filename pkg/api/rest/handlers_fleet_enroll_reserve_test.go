@@ -31,8 +31,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
-	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
 
 // reservingRegistrar refuses every name reservation with reserveErr and
@@ -103,7 +103,7 @@ func TestHandleFleetEnroll_UncheckedReservationWritesNothing(t *testing.T) {
 func TestHandleFleetEnroll_FailureAfterReservationReleasesNames(t *testing.T) {
 	f := newAgentOAuthFixture(t)
 	registrar := &reservingRegistrar{
-		registerErr: &orchestration.FleetNodeNameTakenError{
+		registerErr: &fleetregistry.FleetNodeNameTakenError{
 			TenantID: agentOAuthTestTenant,
 			NodeID:   "agent-agent-08",
 			Name:     "shared.fleet.test",
@@ -131,7 +131,7 @@ func TestHandleFleetEnroll_FailureAfterReservationReleasesNames(t *testing.T) {
 func TestHandleFleetEnroll_TakenNameWritesNothing(t *testing.T) {
 	f := newAgentOAuthFixture(t)
 	registrar := &reservingRegistrar{
-		reserveErr: &orchestration.FleetNodeNameTakenError{
+		reserveErr: &fleetregistry.FleetNodeNameTakenError{
 			TenantID: agentOAuthTestTenant,
 			NodeID:   "agent-agent-05",
 			Name:     "shared.fleet.test",
@@ -161,9 +161,9 @@ func TestMergeRegisterMetadata_DropsBodyCertKeys(t *testing.T) {
 	}
 	req := &fleetEnrollRequest{
 		Metadata: map[string]string{
-			orchestration.FleetNodePrincipalMetadataKey:    "forged-principal",
-			orchestration.FleetNodePrincipalKeyMetadataKey: "forged-key",
-			orchestration.FleetNodeCertNamesMetadataKey:    "forged.fleet.test",
+			fleetregistry.FleetNodePrincipalMetadataKey:    "forged-principal",
+			fleetregistry.FleetNodePrincipalKeyMetadataKey: "forged-key",
+			fleetregistry.FleetNodeCertNamesMetadataKey:    "forged.fleet.test",
 			"cert_serial": "ffff",
 			"cert_other":  "forged",
 			"gpu":         "a100",
@@ -172,10 +172,10 @@ func TestMergeRegisterMetadata_DropsBodyCertKeys(t *testing.T) {
 
 	out := mergeRegisterMetadata(req, cert)
 
-	assert.Equal(t, "agent-agent-06", out[orchestration.FleetNodePrincipalMetadataKey])
-	assert.NotEqual(t, "forged-key", out[orchestration.FleetNodePrincipalKeyMetadataKey])
+	assert.Equal(t, "agent-agent-06", out[fleetregistry.FleetNodePrincipalMetadataKey])
+	assert.NotEqual(t, "forged-key", out[fleetregistry.FleetNodePrincipalKeyMetadataKey])
 	assert.Equal(t, "2a", out["cert_serial"])
-	assert.NotContains(t, out, orchestration.FleetNodeCertNamesMetadataKey,
+	assert.NotContains(t, out, fleetregistry.FleetNodeCertNamesMetadataKey,
 		"a certificate without alt names leaves cert_names unset")
 	assert.NotContains(t, out, "cert_other")
 	assert.Equal(t, "a100", out["gpu"], "other body keys are kept")

@@ -36,8 +36,8 @@ import (
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
-	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
@@ -80,7 +80,7 @@ func registerRequestWithRegistrar(t *testing.T, registrar interface{}, cn string
 // leaving with credentials and a silently unrefreshed registration.
 func TestHandleAgentRegister_PrincipalMismatchIsRefused(t *testing.T) {
 	w := registerRequestWithRegistrar(t, &refusingRegistrar{
-		err: &orchestration.FleetNodePrincipalMismatchError{
+		err: &fleetregistry.FleetNodePrincipalMismatchError{
 			TenantID: "acme", NodeID: "agent-acme-agent01",
 			Recorded: "agent.01", Presented: "agent 01",
 		},
@@ -98,7 +98,7 @@ func TestHandleAgentRegister_PrincipalMismatchIsRefused(t *testing.T) {
 // way back in, and must be told so.
 func TestHandleAgentRegister_DisabledAgentIsRefused(t *testing.T) {
 	w := registerRequestWithRegistrar(t, &refusingRegistrar{
-		err: &orchestration.FleetNodeDisabledError{TenantID: "acme", NodeID: "agent-acme-agent02"},
+		err: &fleetregistry.FleetNodeDisabledError{TenantID: "acme", NodeID: "agent-acme-agent02"},
 	}, "agent02")
 
 	require.Equal(t, http.StatusForbidden, w.Code, "body=%s", w.Body.String())
@@ -114,8 +114,8 @@ func TestHandleAgentRegister_DisabledAgentIsRefused(t *testing.T) {
 // would heartbeat as healthy while no work can be dispatched to it.
 func TestHandleAgentRegister_OperationalRegistrarFailureIsRetryable(t *testing.T) {
 	w := registerRequestWithRegistrar(t, &refusingRegistrar{
-		err: &orchestration.FleetRegistryError{
-			Sentinel: orchestration.ErrFleetRegistryRequired,
+		err: &fleetregistry.FleetRegistryError{
+			Sentinel: fleetregistry.ErrFleetRegistryRequired,
 			Message:  "store is down",
 		},
 	}, "agent03")
@@ -195,8 +195,8 @@ func TestHandleAgentRegister_RefusedReEnrolmentKeepsTheWorkingCredentials(t *tes
 	beforeJSON, err := json.Marshal(before)
 	require.NoError(t, err)
 
-	registrar.fail(&orchestration.FleetRegistryError{
-		Sentinel: orchestration.ErrFleetRegistryRequired,
+	registrar.fail(&fleetregistry.FleetRegistryError{
+		Sentinel: fleetregistry.ErrFleetRegistryRequired,
 		Message:  "store is down",
 	})
 	w = enrolWithCert(srv, "agent05", renewed)
@@ -245,28 +245,28 @@ func TestAgentRegistrarRefusal(t *testing.T) {
 		wantRefuse bool
 	}{
 		"principal mismatch": {
-			err:        &orchestration.FleetNodePrincipalMismatchError{TenantID: "t", NodeID: "a"},
+			err:        &fleetregistry.FleetNodePrincipalMismatchError{TenantID: "t", NodeID: "a"},
 			wantStatus: http.StatusConflict,
 			wantCode:   "agent_id_conflict",
 			wantRefuse: true,
 		},
 		"certificate name taken": {
-			err:        &orchestration.FleetNodeNameTakenError{TenantID: "t", NodeID: "a", Name: "n", Holder: orchestration.FleetNodeNameHolderControlPlane},
+			err:        &fleetregistry.FleetNodeNameTakenError{TenantID: "t", NodeID: "a", Name: "n", Holder: fleetregistry.FleetNodeNameHolderControlPlane},
 			wantStatus: http.StatusConflict,
 			wantCode:   "agent_name_conflict",
 			wantRefuse: true,
 		},
 		"disabled agent": {
-			err:        &orchestration.FleetNodeDisabledError{TenantID: "t", NodeID: "a"},
+			err:        &fleetregistry.FleetNodeDisabledError{TenantID: "t", NodeID: "a"},
 			wantStatus: http.StatusForbidden,
 			wantCode:   "agent_disabled",
 			wantRefuse: true,
 		},
 		"already exists is no longer terminal": {
-			err: &orchestration.FleetNodeAlreadyExistsError{NodeID: "a"},
+			err: &fleetregistry.FleetNodeAlreadyExistsError{NodeID: "a"},
 		},
 		"store failure": {
-			err: &orchestration.FleetRegistryError{Sentinel: orchestration.ErrFleetRegistryRequired},
+			err: &fleetregistry.FleetRegistryError{Sentinel: fleetregistry.ErrFleetRegistryRequired},
 		},
 		"no error": {},
 	}
@@ -292,9 +292,9 @@ func TestMergeRegisterMetadata_RecordsThePrincipalAndItsKey(t *testing.T) {
 	cert := agentOAuthSignedPeerCert(t, "acme", "agent01")
 	meta := mergeRegisterMetadata(&fleetEnrollRequest{Hostname: "agent01"}, cert)
 
-	assert.Equal(t, "agent01", meta[orchestration.FleetNodePrincipalMetadataKey])
-	assert.Equal(t, qrdbsdk.ComputeSPKIThumbprint(cert), meta[orchestration.FleetNodePrincipalKeyMetadataKey])
-	assert.NotEmpty(t, meta[orchestration.FleetNodePrincipalKeyMetadataKey])
+	assert.Equal(t, "agent01", meta[fleetregistry.FleetNodePrincipalMetadataKey])
+	assert.Equal(t, qrdbsdk.ComputeSPKIThumbprint(cert), meta[fleetregistry.FleetNodePrincipalKeyMetadataKey])
+	assert.NotEmpty(t, meta[fleetregistry.FleetNodePrincipalKeyMetadataKey])
 }
 
 // TestMergeRegisterMetadata_NoCertificateNamesNoPrincipal fails closed: a
@@ -305,6 +305,6 @@ func TestMergeRegisterMetadata_NoCertificateNamesNoPrincipal(t *testing.T) {
 
 	meta := mergeRegisterMetadata(&fleetEnrollRequest{Hostname: "agent01"}, nil)
 
-	assert.NotContains(t, meta, orchestration.FleetNodePrincipalMetadataKey)
-	assert.NotContains(t, meta, orchestration.FleetNodePrincipalKeyMetadataKey)
+	assert.NotContains(t, meta, fleetregistry.FleetNodePrincipalMetadataKey)
+	assert.NotContains(t, meta, fleetregistry.FleetNodePrincipalKeyMetadataKey)
 }

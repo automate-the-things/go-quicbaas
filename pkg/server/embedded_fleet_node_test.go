@@ -25,6 +25,7 @@ import (
 	"google.golang.org/grpc/test/bufconn"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
@@ -110,7 +111,7 @@ func TestStartEmbeddedAgent_ErrorWhenAlreadyStarted(t *testing.T) {
 	srv := withTempServer(t)
 	// Inject a fake pre-existing state to simulate already-started.
 	srv.embeddedFleetNodeState = &embeddedFleetNode{nodeID: "embedded-already"}
-	srv.fleetRegistry = orchestration.NewInMemoryFleetRegistry()
+	srv.fleetRegistry = fleetregistry.NewInMemoryFleetRegistry()
 
 	err := srv.startEmbeddedFleetNode()
 	require.Error(t, err)
@@ -134,7 +135,7 @@ func TestStartEmbeddedAgent_ErrorOnUnknownBackend(t *testing.T) {
 	t.Parallel()
 
 	srv := withTempServer(t)
-	srv.fleetRegistry = orchestration.NewInMemoryFleetRegistry()
+	srv.fleetRegistry = fleetregistry.NewInMemoryFleetRegistry()
 	srv.config.Server.EmbeddedFleetNode.Backends = []string{"unknown-backend-xyz"}
 	srv.config.Server.EmbeddedFleetNode.DataDir = t.TempDir()
 
@@ -150,7 +151,7 @@ func TestStartAndStopEmbeddedAgent_OllamaBackend(t *testing.T) {
 	t.Parallel()
 
 	srv := withTempServer(t)
-	srv.fleetRegistry = orchestration.NewInMemoryFleetRegistry()
+	srv.fleetRegistry = fleetregistry.NewInMemoryFleetRegistry()
 	srv.config.Server.EmbeddedFleetNode.Enabled = true
 	srv.config.Server.EmbeddedFleetNode.Backends = []string{"ollama"}
 	srv.config.Server.EmbeddedFleetNode.OllamaURL = "http://127.0.0.1:11434"
@@ -168,8 +169,8 @@ func TestStartAndStopEmbeddedAgent_OllamaBackend(t *testing.T) {
 	ctx := context.Background()
 	reg, err := srv.fleetRegistry.GetFleetNode(ctx, embeddedFleetNodeTenantID, nodeID)
 	require.NoError(t, err, "agent must appear in fleet registry")
-	assert.Equal(t, orchestration.FleetNodeKindEmbedded, reg.Kind)
-	assert.Equal(t, orchestration.FleetNodeStatusIdle, reg.Status)
+	assert.Equal(t, fleetregistry.FleetNodeKindEmbedded, reg.Kind)
+	assert.Equal(t, fleetregistry.FleetNodeStatusIdle, reg.Status)
 	assert.Contains(t, reg.Capabilities, "ollama", "capabilities must include ollama")
 	assert.Equal(t, "true", reg.Metadata["embedded"], "metadata must mark agent as embedded")
 
@@ -188,7 +189,7 @@ func TestStartEmbeddedAgent_GPUCapability(t *testing.T) {
 	t.Parallel()
 
 	srv := withTempServer(t)
-	srv.fleetRegistry = orchestration.NewInMemoryFleetRegistry()
+	srv.fleetRegistry = fleetregistry.NewInMemoryFleetRegistry()
 	srv.config.Server.EmbeddedFleetNode.Backends = []string{"ollama"}
 	srv.config.Server.EmbeddedFleetNode.GPUAvailable = true
 	srv.config.Server.EmbeddedFleetNode.DataDir = t.TempDir()
@@ -207,7 +208,7 @@ func TestStartEmbeddedAgent_HostAffinityTag(t *testing.T) {
 	t.Parallel()
 
 	srv := withTempServer(t)
-	srv.fleetRegistry = orchestration.NewInMemoryFleetRegistry()
+	srv.fleetRegistry = fleetregistry.NewInMemoryFleetRegistry()
 	srv.config.Server.EmbeddedFleetNode.Backends = []string{"ollama"}
 	srv.config.Server.EmbeddedFleetNode.HostAffinity = "gpu-node-42"
 	srv.config.Server.EmbeddedFleetNode.DataDir = t.TempDir()
@@ -226,7 +227,7 @@ func TestStopEmbeddedAgent_IdempotentWhenNotStarted(t *testing.T) {
 	t.Parallel()
 
 	srv := withTempServer(t)
-	srv.fleetRegistry = orchestration.NewInMemoryFleetRegistry()
+	srv.fleetRegistry = fleetregistry.NewInMemoryFleetRegistry()
 
 	// Must not panic when called without a running embedded agent.
 	srv.stopEmbeddedFleetNode(context.Background())
@@ -325,7 +326,7 @@ func TestInstallEmbeddedBackendDialer_WiresDialerRegistry(t *testing.T) {
 	srv := withTempServer(t)
 	srv.embeddedDialerRegistry = NewEmbeddedDialerRegistry()
 
-	reg := &orchestration.FleetNode{
+	reg := &fleetregistry.FleetNode{
 		ID:   "embedded-test-001",
 		Host: "test-embedded-host",
 	}
@@ -344,7 +345,7 @@ func TestInstallEmbeddedBackendDialer_InitializesMap(t *testing.T) {
 	// embeddedBackendDialers is nil by default.
 	assert.Nil(t, srv.embeddedBackendDialers)
 
-	reg := &orchestration.FleetNode{
+	reg := &fleetregistry.FleetNode{
 		ID:   "embedded-init-test",
 		Host: "host-x",
 	}
@@ -420,7 +421,7 @@ func TestStartEmbeddedAgent_SpawnServerHasIdentity(t *testing.T) {
 	t.Parallel()
 
 	srv := withTempServer(t)
-	srv.fleetRegistry = orchestration.NewInMemoryFleetRegistry()
+	srv.fleetRegistry = fleetregistry.NewInMemoryFleetRegistry()
 	srv.config.Server.EmbeddedFleetNode.Enabled = true
 	srv.config.Server.EmbeddedFleetNode.Backends = []string{"ollama"}
 	srv.config.Server.EmbeddedFleetNode.DataDir = t.TempDir()
@@ -475,7 +476,7 @@ func TestStartEmbeddedAgent_IssuesMTLSIdentityWhenCAPresent(t *testing.T) {
 	t.Parallel()
 
 	srv := withTempServer(t)
-	srv.fleetRegistry = orchestration.NewInMemoryFleetRegistry()
+	srv.fleetRegistry = fleetregistry.NewInMemoryFleetRegistry()
 	srv.xkmsCA = newFakeTrustedCA(t)
 	srv.config.Server.EmbeddedFleetNode.Enabled = true
 	srv.config.Server.EmbeddedFleetNode.Backends = []string{"ollama"}
@@ -532,7 +533,7 @@ func TestEmbeddedAgent_StopIsIdempotent(t *testing.T) {
 	t.Parallel()
 
 	srv := withTempServer(t)
-	srv.fleetRegistry = orchestration.NewInMemoryFleetRegistry()
+	srv.fleetRegistry = fleetregistry.NewInMemoryFleetRegistry()
 	srv.config.Server.EmbeddedFleetNode.Enabled = true
 	srv.config.Server.EmbeddedFleetNode.Backends = []string{"ollama"}
 	srv.config.Server.EmbeddedFleetNode.OllamaURL = "http://127.0.0.1:11434"
@@ -555,7 +556,7 @@ func TestEmbeddedAgent_StopIsIdempotent(t *testing.T) {
 
 // removeErrRegistry embeds a FleetRegistry but makes RemoveFleetNode fail, so the
 // deregister-error warning branch of stopEmbeddedFleetNode runs.
-type removeErrRegistry struct{ orchestration.FleetRegistry }
+type removeErrRegistry struct{ fleetregistry.FleetRegistry }
 
 func (removeErrRegistry) RemoveFleetNode(context.Context, string, string) error {
 	return errors.New("registry deregister refused")
@@ -568,7 +569,7 @@ func TestStopEmbeddedAgent_DeregisterErrorTolerated(t *testing.T) {
 	t.Parallel()
 
 	srv := withTempServer(t)
-	srv.fleetRegistry = orchestration.NewInMemoryFleetRegistry()
+	srv.fleetRegistry = fleetregistry.NewInMemoryFleetRegistry()
 	srv.config.Server.EmbeddedFleetNode.Enabled = true
 	srv.config.Server.EmbeddedFleetNode.Backends = []string{"ollama"}
 	srv.config.Server.EmbeddedFleetNode.OllamaURL = "http://127.0.0.1:11434"
@@ -603,7 +604,7 @@ func TestStartEmbeddedAgent_RefusesAnInvalidSandboxSecurityPolicy(t *testing.T) 
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			srv := withTempServer(t)
-			srv.fleetRegistry = orchestration.NewInMemoryFleetRegistry()
+			srv.fleetRegistry = fleetregistry.NewInMemoryFleetRegistry()
 			srv.config.Server.EmbeddedFleetNode.Backends = []string{"ollama"}
 			srv.config.Server.EmbeddedFleetNode.DataDir = t.TempDir()
 			mutate(&srv.config.Server.EmbeddedFleetNode)
@@ -623,7 +624,7 @@ func TestStartEmbeddedAgent_AcceptsOperatorSandboxUlimits(t *testing.T) {
 	t.Parallel()
 
 	srv := withTempServer(t)
-	srv.fleetRegistry = orchestration.NewInMemoryFleetRegistry()
+	srv.fleetRegistry = fleetregistry.NewInMemoryFleetRegistry()
 	srv.config.Server.EmbeddedFleetNode.Backends = []string{"ollama"}
 	srv.config.Server.EmbeddedFleetNode.DataDir = t.TempDir()
 	srv.config.Server.EmbeddedFleetNode.SandboxUlimits = []string{"memlock=1073741824", "nofile=1024:4096"}

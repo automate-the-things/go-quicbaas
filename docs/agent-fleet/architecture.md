@@ -17,7 +17,7 @@ folder owns the node side and the registry.
 
 | Component | Where | Owns |
 |---|---|---|
-| Fleet registry | `pkg/orchestration/fleet_registry*.go` | Node records, status, last-seen, backends served |
+| Fleet registry | `pkg/fleetregistry/registry*.go` | Node records, status, last-seen, backends served |
 | Enrollment endpoint | `pkg/api/rest/handlers_fleet_enroll.go` | mTLS identity check, OAuth2 client minting, registry publish |
 | Node daemon | `pkg/fleet`, `cmd/quicbaas/fleet_serve.go` | Enrollment, heartbeat, the `FleetRuntime` gRPC service, sandboxed spawn |
 | Remote deploy | `pkg/fleet/deploy`, `pkg/service/fleet_deploy*.go`, `cmd/quicbaas/fleet_deploy*.go` | Node spec, preflight, SSH install, lifecycle |

@@ -229,8 +229,8 @@ type AgentRoleSpec struct {
 	ContainerImage string `yaml:"container_image,omitempty" json:"container_image,omitempty"` // Container image name
 
 	// HostAffinity optionally pins this agent role to a specific daemon
-	// hostname. When set, the orchestrator requires a FleetNode
-	// with a matching Host and FleetNodeKindDaemon kind before scheduling the
+	// hostname. When set, the orchestrator requires a fleetregistry.FleetNode
+	// with a matching Host and fleetregistry.FleetNodeKindDaemon kind before scheduling the
 	// role; if no such registration exists the workflow fails fast.
 	// Leaving this empty allows the orchestrator to pick any eligible host.
 	HostAffinity string `yaml:"host_affinity,omitempty" json:"host_affinity,omitempty"`

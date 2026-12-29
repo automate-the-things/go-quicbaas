@@ -30,6 +30,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/kvstore"
 )
 
@@ -467,7 +468,7 @@ func TestRemoteSessionGone_ProbesThePinnedDaemonNotJustTheBackend(t *testing.T) 
 	// pinned daemon is not registered at all. Without a registry the sweep
 	// correctly declines to decide, which would make the assertion below pass
 	// for the wrong reason.
-	svc.SetFleetRegistry(NewFleetRegistry(kvstore.NewMemory()))
+	svc.SetFleetRegistry(fleetregistry.NewFleetRegistry(kvstore.NewMemory()))
 
 	record := &SessionRecord{
 		SessionID:    "s-pinned",
