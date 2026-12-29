@@ -20,7 +20,7 @@ it cannot be one.
 
 **`required` fails closed.** A spawn whose effective sandbox mode is `required`
 either runs in a container or returns a typed
-`orchestration.SandboxModeViolationError`. It never degrades to a host process.
+`sandbox.SandboxModeViolationError` (`pkg/policy/sandbox`). It never degrades to a host process.
 
 This is stated as a rule because it was once not true. Until 2026-09,
 `ACPBackend.dispatchSpawn` asked whether the backend was in CLI mode *before* it
@@ -172,7 +172,8 @@ was Docker's whole default capability set and no process bound
 `apk add docker` and start `dockerd` inside itself (go-quicbaas#1040).
 
 Every sandboxed container now runs under one privilege policy,
-`container.SandboxSecurity` (`pkg/orchestration/sandbox_security.go`):
+`container.SandboxSecurity` (`pkg/container/sandbox_security.go`; each
+backend's policy is chosen in `pkg/orchestration/sandbox_security.go`):
 
 ```
 --cap-drop ALL

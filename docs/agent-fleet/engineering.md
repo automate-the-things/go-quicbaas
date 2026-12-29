@@ -143,7 +143,7 @@ resolved mode becomes a container is in
 
 A tenant override may force a stricter policy than the daemon's. Precedence:
 tenant > daemon > request. Semantics live in
-`pkg/orchestration/sandbox_policy.go`.
+`pkg/policy/sandbox/policy.go`.
 
 ### Network
 
@@ -179,7 +179,7 @@ directory below the root, read-only. The shared per-tenant Go cache
 itself and no entry may reach it: the daemon refuses to start when an allowed
 root or the projects root contains the cache root or lies inside it.
 
-Enforcement is `orchestration.MountPolicy`, shared with the control plane:
+Enforcement is `mount.MountPolicy` (`pkg/policy/mount`), shared with the control plane:
 
 - Sources are resolved with `filepath.EvalSymlinks` and re-tested; a source
   that does not exist is refused.
@@ -205,7 +205,7 @@ the argument vector with every environment value `[redacted]`. An entry the env-
 format cannot carry (a newline in a value, `=` or whitespace in a name, a
 leading `#`) is rejected at spec validation. Code:
 `pkg/container/execruntime/env_file.go`; capabilities and pids limit:
-`pkg/orchestration/sandbox_security.go`.
+`pkg/container/sandbox_security.go`.
 
 ### Container runtime selector
 

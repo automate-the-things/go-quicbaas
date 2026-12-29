@@ -734,7 +734,7 @@ one release, and its audit event, per spawn of a referenced account.
   `-e KEY=VALUE` arguments, which would publish the credential in
   `/proc/<pid>/cmdline`. Log lines print `[redacted]` in place of every value.
   The file is removed when the run process exits, or on `Close` for a
-  long-lived sandboxed session (`pkg/orchestration/container_env_file.go`).
+  long-lived sandboxed session (`pkg/container/execruntime/env_file.go`).
 - **File credentials**, such as OpenCode's `auth.json` or a codex
   `.codex/auth.json`, are written into a fresh per-session temporary directory
   (`materializeAccountFiles`), never into the operator's real config. In host

@@ -116,11 +116,21 @@ pkg/orchestration/
     page*.go                   List contract: paging, filters, facets, specs
     health.go                  AgentHealthMonitor
 
-    sandbox_*.go, mount_policy.go          Sandbox axis
-    container_*.go                         Docker/Podman runtime, reaper
+    sandbox_*.go, tenant_mount_policy.go   Sandbox axis as the orchestrator applies it: each backend's
+                                           network and privilege policy, tenant overrides, the sandbox
+                                           provider registry, refusals
+    container_*.go                         What the orchestrator puts on a sandbox container: its
+                                           identity labels, the device passthrough of raw volumes,
+                                           the Go build cache error
 
-pkg/container/                 The container contract: runtime, spec, trust axis, errors, measurement log
+pkg/container/                 The container contract: runtime, spec, trust axis, errors, measurement log,
+                               sandbox network and privilege policy, ulimits, owned-container labels
+pkg/container/execruntime/     The Docker/Podman CLI runtime: run, exec, images, env file, digests, sweep
+pkg/container/reap/            The reaper: removes a daemon's sandbox containers no live session owns
+pkg/container/measurementlogtest/  Test support for the node measurement log
 internal/containerruntime/     The in-process runtime; attesting/ adds host attestation and measured launch
+pkg/policy/sandbox/            Sandbox mode and policy (SandboxMode, SandboxPolicy)
+pkg/policy/mount/              The bind-mount allowlist (MountPolicy)
 
 pkg/api/mcp/                   MCP tools (orchestrator, fleet, cache, RAG, account, project)
 sdk/go/client/orchestrator/    Go SDK client
@@ -1440,7 +1450,7 @@ section below for how they interact.
 
 Source: `pkg/container/trust_policy.go`, `image_trust.go`, `attestation.go`;
 `internal/containerruntime/attesting/runtime.go`;
-`pkg/orchestration/container_runtime_digest.go`.
+`pkg/container/execruntime/digest.go`.
 
 ### Trust Levels
 
@@ -1906,10 +1916,10 @@ but it is a separate decision throughout.
 
 | Dimension | Type | File | Question |
 |-----------|------|------|----------|
-| Containment | `SandboxMode` / `SandboxPolicy` | `sandbox_policy.go` | Is the agent in a container at all? |
-| Network | `SandboxNetwork` | `sandbox_network.go` | Can the agent reach the host's loopback services? |
-| Privilege | `SandboxSecurity` | `sandbox_security.go` | What does root inside the container hold, and how many processes may it run? |
-| Filesystem | mount allowlist | `mount_policy.go` | Which host paths may be bind-mounted in? |
+| Containment | `SandboxMode` / `SandboxPolicy` | `pkg/policy/sandbox/policy.go` | Is the agent in a container at all? |
+| Network | `SandboxNetwork` | `pkg/container/sandbox_network.go`; per backend `pkg/orchestration/sandbox_network.go` | Can the agent reach the host's loopback services? |
+| Privilege | `SandboxSecurity` | `pkg/container/sandbox_security.go`; per backend `pkg/orchestration/sandbox_security.go` | What does root inside the container hold, and how many processes may it run? |
+| Filesystem | mount allowlist | `pkg/policy/mount/policy.go` | Which host paths may be bind-mounted in? |
 
 Network isolation is worth calling out because it is easy to lose: a container
 run with `--network host` joins the host's own network namespace, so every
@@ -2022,7 +2032,7 @@ handler := orchestration.NewCallbackHandler([]string{
 ### Sandbox Bind Mounts
 
 Every host path a spawn request would bind-mount into an agent container is
-authorized by `orchestration.MountPolicy` inside `SpawnSession`, before any side
+authorized by `mount.MountPolicy` (`pkg/policy/mount`) inside `SpawnSession`, before any side
 effect. A rejected spawn has started no container and called no backend.
 
 Three request fields reach a container runtime, and all three are
@@ -2210,9 +2220,9 @@ A sandboxed agent session is isolated along three independent dimensions:
 
 | Dimension | Control | Default |
 |---|---|---|
-| Process/filesystem | `sandbox_policy` (`pkg/orchestration/sandbox_policy.go`) | container-sandboxed on fleet node daemons |
+| Process/filesystem | `sandbox_policy` (`pkg/policy/sandbox/policy.go`) | container-sandboxed on fleet node daemons |
 | Network namespace | `sandbox_network` (`pkg/orchestration/sandbox_network.go`) | `bridge` — own namespace with egress |
-| Privilege | `sandbox_cap_add` / `sandbox_pids_limit` / `sandbox_ulimits` (`pkg/orchestration/sandbox_security.go`) | `--cap-drop ALL` + CHOWN, DAC_OVERRIDE, FOWNER, SETGID, SETUID; `--pids-limit 4096`; `--ulimit memlock=4294967296:4294967296` |
+| Privilege | `sandbox_cap_add` / `sandbox_pids_limit` / `sandbox_ulimits` (`pkg/container/sandbox_security.go`) | `--cap-drop ALL` + CHOWN, DAC_OVERRIDE, FOWNER, SETGID, SETUID; `--pids-limit 4096`; `--ulimit memlock=4294967296:4294967296` |
 
 No dimension is caller-selectable in the unsafe direction: a spawn request
 can ask for a *stricter* sandbox mode but carries no network field at all, so no
@@ -2227,7 +2237,7 @@ Provider credentials in a sandboxed session's environment are passed to the
 container runtime through a private `0600` `--env-file`, never as command-line
 arguments, because `/proc/<pid>/cmdline` is world readable on a default Linux
 host. See `docs/orchestration/accounts.md` and
-`pkg/orchestration/container_env_file.go`.
+`pkg/container/execruntime/env_file.go`.
 
 ### Recommendations
 
