@@ -16,12 +16,13 @@ package fleet
 import (
 	"context"
 	"errors"
-	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
-	"github.com/jeremyhahn/go-quicbaas/pkg/testutil/agentcert"
 	"os"
 	"path/filepath"
 	"syscall"
 	"testing"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
+	"github.com/jeremyhahn/go-quicbaas/pkg/testutil/agentcert"
 )
 
 // =============================================================================

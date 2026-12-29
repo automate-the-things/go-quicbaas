@@ -16,9 +16,10 @@ package orchestration
 import (
 	"context"
 	"errors"
-	"github.com/jeremyhahn/go-quicbaas/pkg/kvstore"
 	"strings"
 	"testing"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/kvstore"
 )
 
 // stubModels is a live catalog: backend -> models; a missing backend is not

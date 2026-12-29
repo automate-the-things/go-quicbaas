@@ -13,9 +13,7 @@
 
 package orchestration
 
-import (
-	"gopkg.in/yaml.v3"
-)
+import "gopkg.in/yaml.v3"
 
 // This file holds the SANDBOX axis: is the agent isolated from the host?
 //

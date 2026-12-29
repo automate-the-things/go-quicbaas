@@ -13,9 +13,7 @@
 
 package orchestration
 
-import (
-	"strings"
-)
+import "strings"
 
 // This file holds the NETWORK dimension of the sandbox axis (sandbox_policy.go
 // holds the other: is the agent in a container at all?).
