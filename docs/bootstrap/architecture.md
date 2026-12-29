@@ -48,13 +48,14 @@ uses its configuration and runs first boot itself.
 
 ## The sealed window
 
-While the barrier is sealed the daemon binds its REST and gRPC TCP listeners to
+A daemon that starts sealed binds its REST and gRPC TCP listeners to
 `server.sealed_bind_host` (default `127.0.0.1`), whatever the other bind
-addresses say. One table, `pkg/api/sealedwindow`, decides which operations
-answer on every transport. The [API page](api.md#the-sealed-window) lists them.
+addresses say. It also serves the Unix socket; MCP starts after the unseal. One
+table, `pkg/api/sealedwindow`, decides which operations answer on every
+transport. The [API page](api.md#the-sealed-window) lists them.
 
 ## See also
 
 - [Engineering](engineering.md) · [API](api.md) · [CLI](cli.md) · [User guide](user.md)
 - [Composition](../composition/architecture.md)
-- [Barrier](../barrier/engineering.md#sealed-window)
+- [Barrier](../barrier/engineering.md#sealed-window-boot)

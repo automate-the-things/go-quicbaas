@@ -36,11 +36,13 @@ graph LR
 | `EventTranslator` | `event_translator.go` | Session events to Signal messages |
 | `OrchestratorBot` | `bot.go` | Ties the parts together |
 
-Inbound path: `HTTPTransport` passes on the ID and the content of each WebSocket
-frame, without a sender or an envelope type. `LibSignalAdapter` accepts only
-typed envelopes, so it refuses each one (`unsupported envelope type 0`); the
-client logs the refusal and acknowledges the message. Against a real server no
-chat command reaches the bot.
+Inbound path: `HTTPTransport` relays only the message deliveries the server
+sends to `/api/v1/message`. It decodes each one, a base64 encoded JSON envelope,
+and passes on its type, sender, devices, content, timestamps and server GUID. A
+body that is not a complete envelope (no type, or no valid server GUID) is logged
+without its content and not delivered. `LibSignalAdapter` decrypts a pre-key
+message and a message of an established session. The client acknowledges each
+delivered envelope by its server GUID, also one it could not decrypt.
 
 State is one file, `state.json` (mode 0600), in the state directory: the account
 with its identity key pair and password, the conversations, and the last

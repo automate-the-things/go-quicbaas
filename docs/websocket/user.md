@@ -1,6 +1,6 @@
 # WebSocket — User Guide
 
-> **Status: NORMATIVE** · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Last verified: 2026-12-27
 > Feature folder: `docs/websocket/`.
 
 You cannot connect to QuicBaaS over WebSocket. The code exists, but the server
@@ -16,6 +16,8 @@ subscription; they do not print messages:
 quicbaas msg subscribe orders     # a channel
 quicbaas msg watch orders/        # key changes under a prefix
 ```
+
+`watch` is not served over REST or QUIC and returns an error there.
 
 See the [messaging guide](../messaging/user.md).
 

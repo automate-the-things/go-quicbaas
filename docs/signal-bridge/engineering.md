@@ -77,11 +77,6 @@ every message as a direct message, so `group-only` accepts none.
 
 ## Chat commands
 
-With the current transport no message from a go-signal server is decrypted, so
-none of these commands reaches the bot; see
-[architecture.md](architecture.md#orchestrator-bot). The table is what the parser
-accepts.
-
 | Command | Action |
 |---|---|
 | `spawn <backend> [on <host>] [with <model>] [for <goal>]` (`start`) | Start a session and attach to it |

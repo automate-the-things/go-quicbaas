@@ -40,15 +40,15 @@ authenticate under another.
 | `--user-pin` | `QUICBAAS_USER_PIN` | — | User PIN |
 | `--shares` | `QUICBAAS_SHARES` | — | Total shares, for `shamir` only |
 | `--threshold` | `QUICBAAS_THRESHOLD` | — | Shares needed to unseal, for `shamir` only |
-| `--hostname` | `QUICBAAS_HOSTNAME` | — | Server host name |
-| `--sans` | `QUICBAAS_SANS` | — | Subject alternative names, comma-separated |
+| `--hostname` | `QUICBAAS_HOSTNAME` | — | Server host name for this run, also recorded in the marker |
+| `--sans` | `QUICBAAS_SANS` | — | Accepted, but has no effect |
 | `--credential-strategy` | — | `barrier` | `manual` or `barrier` |
 | `--admin-factor` | — | — | Extra administrator factor: `mtls`, `fido2` or `piv`; repeatable. `mtls` is always enrolled |
 | `--passkey-device` | — | — | FIDO2 device for the administrator |
 | `--init-data-dir` | — | — | Data directory for this run |
 
-The data directory is `--init-data-dir`, else `storage.data_dir`, else the global
-`--data-dir`.
+The data directory is `--init-data-dir`, else the global `--data-dir` when it is
+given, else `storage.data_dir`, else `./data`.
 
 ### Barrier strategies
 
@@ -56,7 +56,7 @@ The data directory is `--init-data-dir`, else `storage.data_dir`, else the globa
 |---|---|---|
 | `none`, `disabled` | Refused | Runs first boot. There is no barrier. For tests only |
 | `passphrase` | Both required | Creates the barrier, runs first boot, enrols the PINs |
-| `shamir` | Both required | Writes the marker only; no barrier exists yet. See [the Shamir flow](#shamir-flow) |
+| `shamir` | Both required, but not stored | Writes the marker only; no barrier exists yet. See [the Shamir flow](#shamir-flow) |
 
 For `shamir`, `--shares` is at least 2 and `--threshold` is from 2 to `--shares`.
 `pkcs11`, `tpm2`, `awskms`, `gcpkms`, `azurekv` and `vault` are refused with
@@ -107,7 +107,10 @@ quicbaasd init --config test.yaml --init-data-dir ./test-data \
 | `ErrInvalidCredentialStrategy` | `--credential-strategy` is not `manual` or `barrier` |
 | `InvalidAdminFactorError` | Unknown `--admin-factor` |
 | `InitAlreadyDoneError` | The directory already has a marker |
-| `ErrSeedNotApplied` | `bootstrap.seed` is set; this build does not apply it |
+| `ErrSeedBlank` | `bootstrap.seed` is present but blank |
+| `ErrSeedWithoutTrust` | `bootstrap.seed` is set without `bootstrap.seed_trust` |
+| `ErrSeedTrustNotPublicKey` | `bootstrap.seed_trust` is not a public key |
+| `ErrSeedNotApplied` | Both seed keys are valid; this build does not apply a seed |
 
 ## Shamir flow
 
@@ -151,15 +154,17 @@ before the unseal: a sealed server refuses them. The
 
 `quicbaas ceremony` has `status`, `claim-cert`, `claim-share`, `sign-csr` and
 `enroll-external-officer` with the same flags. `--output table|json|yaml` sets the
-format, except on `claim-cert`, `claim-share` and `officer register`, where
-`--output` is a file path.
+format. `yaml` does not print YAML: for `status` it prints the text of `table`
+without the heading, for the other verbs the same text as `table`. On
+`claim-cert`, `claim-share` and `officer register`, `--output` is a file path.
 
 | Verb | Flags | While sealed |
 |---|---|---|
 | `status` | — | Yes |
 | `officer register` | `--username`, `--csr` (required), `--output`, `--auth-factor mtls\|webauthn\|piv`, `--auth-ref` | Yes |
-| `officer list`, `officer status` | — | Yes |
-| `claim-cert` | `--username`, `--csr-key`, `--output` (required), `--spki-pin` (recorded for audit only) | Yes |
+| `officer status` | — | Yes |
+| `officer list` | — | No |
+| `claim-cert` | `--username`, `--csr-key`, `--output` (required), `--spki-pin` (has no effect) | Yes |
 | `claim-share` | `--username`, `--tls-cert`, `--tls-key`, `--output` (required) | Yes |
 | `initialize` | `--so-pin`, `--user-pin`, `--threshold`, `--so user:/path.csr` (repeatable), `--hostname`, `--sans`, `--credential-seal-strategy manual\|barrier` | No |
 | `sign-csr` | `--username`, `--csr`, `--role`, `--so-pin`; writes the certificate to standard output | No |
@@ -168,12 +173,14 @@ format, except on `claim-cert`, `claim-share` and `officer register`, where
 Use the global `--address` and `--transport` to choose the server. Most verbs
 also accept `--server`, which has no effect; `sign-csr` does not accept it.
 
-PINs can come from `--so-pin-file`, `--user-pin-file`, `QUICBAAS_SO_PIN` or
-`QUICBAAS_USER_PIN`. An `initialize` threshold below 2 means a single
+PINs can also come from `--so-pin-file` and `--user-pin-file`, or from
+`QUICBAAS_SO_PIN` (then `QUICBAAS_BARRIER_SO_PIN`) and `QUICBAAS_USER_PIN`. The
+file wins over the environment, and the environment over `--so-pin` and
+`--user-pin`. An `initialize` threshold below 2 means a single
 administrator.
 
-The states are `not_started`, `awaiting_officers`, `awaiting_shares` and
-`complete`.
+The states are `awaiting_init`, `enrolling` and `operational`. The server keeps the
+state in memory, so it is `awaiting_init` again after each start.
 
 ## quicbaas bootstrap
 
@@ -200,10 +207,10 @@ makes no QuicBaaS API call.
 | `--noise-suite` | Noise | `noise_nk` or `p256_aesgcm`; empty selects by policy |
 | `--spki-pin` | SPKI | SHA-256 pin of the server's public key, hex |
 | `--method` | `auto` only | Use one method: `auto`, `dane`, `noise`, `spki` or `direct` |
-| `--output` | all | `json`, `yaml` or `table` |
+| `--output` | all | `json` or `table` (default); `yaml` prints the text of `table` without the heading |
 
 A pinned suite needs its own key. A FIPS client needs the P-256 key. The global
-`--timeout` applies to each method.
+`--timeout` limits each method, and the whole command.
 
 ```bash
 quicbaas bootstrap dane --server-url https://quicbaas.example.com:8443 \
@@ -216,8 +223,9 @@ quicbaas bootstrap spki --server-url https://quicbaas.example.com:8443 \
   --spki-pin <sha256-hex> --bundle-output ca.pem
 ```
 
-JSON output has `method`, `ca_bundle_pem` and `spki_pin`. After `auto` the method
-is not reported.
+JSON output has `ca_bundle_pem`, `method` and, for the SPKI method, `spki_pin`.
+When `auto` chooses the method itself, the method is not reported; with
+`auto --method spki`, for example, it is.
 
 | Error | Cause |
 |---|---|
