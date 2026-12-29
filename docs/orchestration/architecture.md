@@ -300,7 +300,10 @@ store or messaging the routes answer 501.
 ### The channel command
 
 `quicbaas channel serve --address <server>` speaks MCP on stdio, but it answers
-only `initialize` and `ping`. It does not connect to the server, pushes no
+only `initialize` and `ping`. The `initialize` reply follows the MCP protocol;
+the `reply` and `permission_relay` switches are in it under
+`capabilities.experimental["quicbaas/channel"]`. A notification gets no reply.
+The command does not connect to the server, pushes no
 event into the session and offers no reply tool, so agents must poll the task
 tools or subscribe to messaging. `orchestration.ChannelServer` holds the event
 and reply types; no server code creates one.

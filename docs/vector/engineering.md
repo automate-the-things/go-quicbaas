@@ -36,6 +36,11 @@ an ID, not a result; ask for the progress with that ID. The job list is in the
 memory of the node that started the job, so ask the same node. A restart loses
 the list.
 
+On shutdown the vector service refuses new operations, cancels its background
+jobs and waits for them, within the shutdown timeout, before the storage closes.
+A cancelled job is reported as failed, and a cancelled rebuild leaves the
+previous index in use.
+
 ## Errors
 
 | Case | Code |

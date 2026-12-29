@@ -75,8 +75,8 @@ messages are published to.
 ## Channels for AI Coding Tools
 
 `quicbaas channel serve` is a different feature. It starts an MCP server on
-standard input and output that sends events to an MCP client, such as an AI
-coding tool. It does not use messaging channels.
+standard input and output that answers the MCP handshake only: it sends no
+events to the client yet. It does not use messaging channels.
 
 ## Problems
 

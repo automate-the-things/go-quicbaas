@@ -166,8 +166,8 @@ A `200` with an `Mcp-Session-Id` header means the endpoint is correct. A
 
 ## Related
 
-- `quicbaas channel serve` is a different stdio MCP process. It pushes
-  QuicBaaS events into a Claude Code session; it does not bridge to the
-  server's tools.
+- `quicbaas channel serve` is a different stdio MCP process. It answers the MCP
+  handshake only: it pushes no events and does not bridge to the server's
+  tools. See [the channel command](../orchestration/architecture.md#the-channel-command).
 - `--transport mcp` on any other command group sends that command's SDK call
   as an MCP tool call.

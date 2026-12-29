@@ -30,7 +30,8 @@ operation. All REST paths start with `/api/v1/timeseries`.
   1970-01-01T00:00:00Z.
 - An empty batch is refused on REST, gRPC and MCP.
 - A delete removes points only when the request has both a start and an end
-  time.
+  time. `quicbaas ts delete` and its gRPC client refuse a request with only one
+  of them and send nothing.
 
 ## Permissions
 

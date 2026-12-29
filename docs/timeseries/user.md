@@ -42,9 +42,9 @@ Add the connection flags above to each command.
 | See the metrics | `quicbaas ts list-metrics` |
 | Delete a time range | `quicbaas ts delete --metric cpu.usage --start ... --end ...` |
 
-`delete` does not ask for confirmation. Give both `--start` and `--end`:
-without a complete range it reports success and deletes nothing. The
-[CLI page](cli.md) has every flag.
+`delete` does not ask for confirmation. Give both `--start` and `--end`: only
+one is an error and nothing is sent; with neither, it reports success and
+deletes nothing. The [CLI page](cli.md) has every flag.
 
 ## Troubleshooting
 

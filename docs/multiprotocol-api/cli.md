@@ -130,7 +130,7 @@ only on the caller's own tenant.
 | `registry` | Service instances registered under a lease | `deregister`, `register`, `renew`, `resolve`, `watch` |
 | `services` | Signed service manifests | `deploy`, `redeploy`, `restart`, `resume`, `start`, `stop`, `undeploy` |
 | `mcp` | Speak MCP to a server; `serve --stdio` bridges an MCP host | `call`, `serve`, `tools` |
-| `channel` | MCP channel server that pushes events into an agent session | `serve` |
+| `channel` | MCP channel server on stdio; it answers the MCP handshake only | `serve` |
 
 The `signalbridge` command exists only in a client built with the
 `quicbaas_signal` tag.
