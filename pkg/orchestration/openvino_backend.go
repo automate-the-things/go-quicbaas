@@ -298,7 +298,7 @@ func (b *OpenVINOBackend) Spawn(ctx context.Context, req *SpawnRequest) (*Sessio
 			//
 			// THE ARGUMENTS GO IN Command, NOT IN Entrypoint. The runtime maps
 			// only Entrypoint[0] onto `--entrypoint` and drops the rest
-			// (container_runtime.go), so `{"tail","-f","/dev/null"}` launched
+			// (execruntime/runtime.go), so `{"tail","-f","/dev/null"}` launched
 			// a BARE `tail`, which read EOF from a container with no stdin and
 			// exited at once -- and AutoRemove then took the container away.
 			// The spawn still returned an id, so the session looked healthy

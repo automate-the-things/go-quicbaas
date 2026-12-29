@@ -40,7 +40,7 @@ import (
 // WHAT THE CONTAINER GETS, AND HOW:
 //
 //   credential   as container ENVIRONMENT, carried by the runtime's private
-//                0600 --env-file (container_env_file.go). Never a bind-mounted
+//                0600 --env-file (execruntime/env_file.go). Never a bind-mounted
 //                file, never a value in argv, so it reaches neither the host
 //                filesystem the agent can read nor /proc/<pid>/cmdline.
 //   workspace    bind-mounted at /workspace, from a host path the mount policy

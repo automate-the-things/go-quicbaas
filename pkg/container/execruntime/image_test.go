@@ -11,7 +11,7 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-package orchestration
+package execruntime
 
 import (
 	"context"
@@ -224,10 +224,10 @@ func TestBuildImage_RefusesAndReportsFailures(t *testing.T) {
 		answer func([]string) (imageCommandResult, error)
 		want   error
 	}{
-		"nil spec":         {spec: nil, want: ErrInvalidInput},
-		"empty dockerfile": {spec: &container.ImageBuildSpec{Tags: []string{"t"}}, want: ErrInvalidInput},
-		"no tag":           {spec: &container.ImageBuildSpec{Dockerfile: []byte("FROM a")}, want: ErrInvalidInput},
-		"blank tag":        {spec: &container.ImageBuildSpec{Dockerfile: []byte("FROM a"), Tags: []string{" "}}, want: ErrInvalidInput},
+		"nil spec":         {spec: nil, want: container.ErrInvalidInput},
+		"empty dockerfile": {spec: &container.ImageBuildSpec{Tags: []string{"t"}}, want: container.ErrInvalidInput},
+		"no tag":           {spec: &container.ImageBuildSpec{Dockerfile: []byte("FROM a")}, want: container.ErrInvalidInput},
+		"blank tag":        {spec: &container.ImageBuildSpec{Dockerfile: []byte("FROM a"), Tags: []string{" "}}, want: container.ErrInvalidInput},
 		"engine exits non-zero": {
 			spec: &container.ImageBuildSpec{Dockerfile: []byte("FROM a"), Tags: []string{"t"}},
 			answer: func([]string) (imageCommandResult, error) {
@@ -307,7 +307,7 @@ func TestInspectImage_Errors(t *testing.T) {
 		answer func([]string) (imageCommandResult, error)
 		want   error
 	}{
-		"empty reference": {image: "", want: ErrInvalidInput},
+		"empty reference": {image: "", want: container.ErrInvalidInput},
 		"docker missing image": {image: "w:1", answer: func([]string) (imageCommandResult, error) {
 			return imageCommandResult{ExitCode: 1, Stderr: "Error: No such image: w:1"}, nil
 		}, want: container.ErrImageNotFound},
@@ -349,7 +349,7 @@ func TestTagImage(t *testing.T) {
 
 	for name, args := range map[string][2]string{"no source": {"", "t"}, "no target": {"s", ""}} {
 		t.Run(name, func(t *testing.T) {
-			if err := rt.TagImage(t.Context(), args[0], args[1]); !errors.Is(err, ErrInvalidInput) {
+			if err := rt.TagImage(t.Context(), args[0], args[1]); !errors.Is(err, container.ErrInvalidInput) {
 				t.Fatalf("err = %v", err)
 			}
 		})
@@ -509,9 +509,9 @@ func TestPushImage_Errors(t *testing.T) {
 		answer  func([]string) (imageCommandResult, error)
 		want    error
 	}{
-		"empty image":        {command: RuntimeDocker, image: "", want: ErrInvalidInput},
+		"empty image":        {command: RuntimeDocker, image: "", want: container.ErrInvalidInput},
 		"unknown engine":     {command: "nerdctl", image: "r/o/w:1", want: container.ErrImagePush},
-		"half a credential":  {command: RuntimeDocker, image: "r.x/o/w:1", auth: &container.RegistryAuth{Username: "u"}, want: ErrInvalidInput},
+		"half a credential":  {command: RuntimeDocker, image: "r.x/o/w:1", auth: &container.RegistryAuth{Username: "u"}, want: container.ErrInvalidInput},
 		"login refused":      {command: RuntimeDocker, image: "r.x/o/w:1", auth: &container.RegistryAuth{Username: "u", Secret: []byte("p")}, answer: loginFails, want: container.ErrRegistryLogin},
 		"push exits nonzero": {command: RuntimeDocker, image: "r.x/o/w:1", answer: func([]string) (imageCommandResult, error) { return imageCommandResult{ExitCode: 1}, nil }, want: container.ErrImagePush},
 		"no digest printed":  {command: RuntimeDocker, image: "r.x/o/w:1", answer: func([]string) (imageCommandResult, error) { return imageCommandResult{Stdout: "pushed"}, nil }, want: container.ErrImagePush},
@@ -623,11 +623,11 @@ func TestRunImage_Errors(t *testing.T) {
 		answer func([]string) (imageCommandResult, error)
 		want   error
 	}{
-		"nil spec":    {spec: nil, want: ErrInvalidInput},
-		"no image":    {spec: &container.ImageRunSpec{Command: []string{"true"}}, want: ErrInvalidInput},
-		"no command":  {spec: &container.ImageRunSpec{Image: "i"}, want: ErrInvalidInput},
-		"bad mount":   {spec: &container.ImageRunSpec{Image: "i", Command: []string{"true"}, Mounts: []container.ContainerMount{{}}}, want: ErrInvalidInput},
-		"bad policy":  {spec: &container.ImageRunSpec{Image: "i", Command: []string{"true"}, Security: &container.SandboxSecurity{PidsLimit: -1}}, want: ErrInvalidInput},
+		"nil spec":    {spec: nil, want: container.ErrInvalidInput},
+		"no image":    {spec: &container.ImageRunSpec{Command: []string{"true"}}, want: container.ErrInvalidInput},
+		"no command":  {spec: &container.ImageRunSpec{Image: "i"}, want: container.ErrInvalidInput},
+		"bad mount":   {spec: &container.ImageRunSpec{Image: "i", Command: []string{"true"}, Mounts: []container.ContainerMount{{}}}, want: container.ErrInvalidInput},
+		"bad policy":  {spec: &container.ImageRunSpec{Image: "i", Command: []string{"true"}, Security: &container.SandboxSecurity{PidsLimit: -1}}, want: container.ErrInvalidInput},
 		"cannot exec": {spec: &container.ImageRunSpec{Image: "i", Command: []string{"true"}}, answer: func([]string) (imageCommandResult, error) { return imageCommandResult{}, errors.New("exec") }, want: container.ErrContainerStart},
 	}
 	for name, tc := range cases {

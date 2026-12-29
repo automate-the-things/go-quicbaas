@@ -15,6 +15,7 @@ package orchestration
 
 import (
 	"context"
+	"github.com/jeremyhahn/go-quicbaas/pkg/testutil/recordlog"
 	"strings"
 	"testing"
 	"time"
@@ -42,7 +43,7 @@ func TestACPBackend_SandboxNetwork_DefaultsToIsolated(t *testing.T) {
 // hatch exists and is reachable ONLY through backend configuration, and that
 // taking it is announced in the log.
 func TestACPBackend_SandboxNetwork_HostRequiresOperatorConfig(t *testing.T) {
-	logger := newRecordingLogger()
+	logger := recordlog.New()
 	spec := spawnSandboxSpecWithLogger(t, ACPBackendConfig{
 		Command:        "opencode",
 		SandboxNetwork: container.SandboxNetworkHost,
@@ -51,7 +52,7 @@ func TestACPBackend_SandboxNetwork_HostRequiresOperatorConfig(t *testing.T) {
 	if spec.Network != container.SandboxNetworkHost.String() {
 		t.Fatalf("configured network = %q, want %q", spec.Network, container.SandboxNetworkHost)
 	}
-	if warn := logger.atLevel("WARN"); !strings.Contains(warn, "host network namespace") {
+	if warn := logger.AtLevel("WARN"); !strings.Contains(warn, "host network namespace") {
 		t.Errorf("expected a warning about host networking, got:\n%s", warn)
 	}
 }
@@ -73,7 +74,7 @@ func TestACPBackend_SandboxNetwork_CustomNetworkIsHonored(t *testing.T) {
 // configuration value falls back to the isolated default instead of reaching
 // the runtime command line, and says so.
 func TestACPBackend_SandboxNetwork_InvalidConfigFailsSafe(t *testing.T) {
-	logger := newRecordingLogger()
+	logger := recordlog.New()
 	spec := spawnSandboxSpecWithLogger(t, ACPBackendConfig{
 		Command:        "opencode",
 		SandboxNetwork: container.SandboxNetwork("--privileged"),
@@ -82,7 +83,7 @@ func TestACPBackend_SandboxNetwork_InvalidConfigFailsSafe(t *testing.T) {
 	if spec.Network != container.SandboxNetworkDefault.String() {
 		t.Fatalf("network = %q, want the safe default %q", spec.Network, container.SandboxNetworkDefault)
 	}
-	if warn := logger.atLevel("WARN"); !strings.Contains(warn, "invalid sandbox_network") {
+	if warn := logger.AtLevel("WARN"); !strings.Contains(warn, "invalid sandbox_network") {
 		t.Errorf("expected an invalid-network warning, got:\n%s", warn)
 	}
 }
@@ -120,12 +121,12 @@ func TestACPBackend_SandboxNetwork_RequestCannotSelectHost(t *testing.T) {
 // returns the ContainerSpec the backend built.
 func spawnSandboxSpec(t *testing.T, cfg ACPBackendConfig) *container.ContainerSpec {
 	t.Helper()
-	return spawnSandboxSpecWithLogger(t, cfg, newRecordingLogger())
+	return spawnSandboxSpecWithLogger(t, cfg, recordlog.New())
 }
 
 // spawnSandboxSpecWithLogger is spawnSandboxSpec with a caller-supplied logger
 // so a test can assert on the advisories the spawn emitted.
-func spawnSandboxSpecWithLogger(t *testing.T, cfg ACPBackendConfig, logger *recordingLogger) *container.ContainerSpec {
+func spawnSandboxSpecWithLogger(t *testing.T, cfg ACPBackendConfig, logger *recordlog.Logger) *container.ContainerSpec {
 	t.Helper()
 
 	runtime := &specCapturingContainerRuntime{t: t}

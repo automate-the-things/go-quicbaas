@@ -929,7 +929,7 @@ func (r *Runtime) PrepareImages(ctx context.Context, autoPull bool) error {
 }
 
 // imageInspector is the optional capability of a container runtime to say
-// whether this host already holds an image; orchestration.ExecContainerRuntime
+// whether this host already holds an image; execruntime.ExecContainerRuntime
 // has it.
 type imageInspector interface {
 	InspectImage(ctx context.Context, image string) (*container.ImageInfo, error)
@@ -966,7 +966,7 @@ func (r *Runtime) ensureImage(ctx context.Context, image string) error {
 // It belongs at startup and nowhere else: a running daemon's own containers
 // carry the same owner label as its predecessor's, so the only moment the two
 // sets cannot be confused is before this daemon has spawned anything. See
-// orchestration/container_sweep.go for what makes the claim exact.
+// pkg/container/execruntime/sweep.go for what makes the claim exact.
 //
 // A daemon with no container runtime, or one whose runtime cannot enumerate
 // its own containers, has nothing to sweep and says so with an empty report
@@ -1036,11 +1036,11 @@ func (r *Runtime) SweepLegacyContainers(ctx context.Context, owners []string) []
 }
 
 // ContainerReaper returns the running reaper for this daemon's sandbox
-// containers (orchestration.ContainerReaper): every container carrying this
+// containers (container.ContainerReaper): every container carrying this
 // daemon's owner label that none of its backends holds a live session for,
 // once past the grace period. It returns nil, nil for a daemon that launches
 // no containers, or whose runtime cannot enumerate them.
-func (r *Runtime) ContainerReaper(grace time.Duration) (*orchestration.ContainerReaper, error) {
+func (r *Runtime) ContainerReaper(grace time.Duration) (*container.ContainerReaper, error) {
 	if r.containerRuntime == nil || r.workDir == "" {
 		return nil, nil
 	}
@@ -1048,7 +1048,7 @@ func (r *Runtime) ContainerReaper(grace time.Duration) (*orchestration.Container
 	if !ok {
 		return nil, nil
 	}
-	return orchestration.NewContainerReaper(orchestration.ContainerReaperConfig{
+	return container.NewContainerReaper(container.ContainerReaperConfig{
 		Runtime: &ownedListerVia{OwnedContainerLister: lister, rt: r.containerRuntime, logger: r.logger},
 		Owner:   r.workDir,
 		Live:    r.HoldsSession,

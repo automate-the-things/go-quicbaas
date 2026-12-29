@@ -204,7 +204,7 @@ or when the session closes (ACP session, on its own cleanup slot). Logs show
 the argument vector with every environment value `[redacted]`. An entry the env-file
 format cannot carry (a newline in a value, `=` or whitespace in a name, a
 leading `#`) is rejected at spec validation. Code:
-`pkg/orchestration/container_env_file.go`; capabilities and pids limit:
+`pkg/container/execruntime/env_file.go`; capabilities and pids limit:
 `pkg/orchestration/sandbox_security.go`.
 
 ### Container runtime selector
@@ -540,7 +540,7 @@ CLI, point it at an image outside the managed repositories.
 ### Where it runs, and why
 
 The build runs **on the daemon's host**, through the daemon's own container
-engine (`orchestration.ExecContainerRuntime`), not behind the node's RPC: no
+engine (`execruntime.ExecContainerRuntime`), not behind the node's RPC: no
 node RPC builds an image, and the gate's smoke is an orchestrator session on a
 tenant's pooled credential, which only the control plane can start.
 

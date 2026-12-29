@@ -11,7 +11,7 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-package orchestration
+package execruntime
 
 import (
 	"context"
@@ -26,8 +26,7 @@ import (
 const removeTestID = "quicbaas-acp-607f30739433edd7"
 
 // TestExecContainerRuntime_Remove_AlreadyRemovedIsDone pins that a container
-// the runtime no longer knows is reported as not found, and that a session
-// teardown reads that as success.
+// the runtime no longer knows is reported as not found.
 func TestExecContainerRuntime_Remove_AlreadyRemovedIsDone(t *testing.T) {
 	engine := &fakeImageEngine{answer: func([]string) (imageCommandResult, error) {
 		return imageCommandResult{ExitCode: 1, Stderr: "Error response from daemon: No such container: " + removeTestID}, nil
@@ -38,9 +37,6 @@ func TestExecContainerRuntime_Remove_AlreadyRemovedIsDone(t *testing.T) {
 	var notFound *container.ContainerNotFoundError
 	if !errors.As(err, &notFound) {
 		t.Fatalf("Remove = %v, want ContainerNotFoundError", err)
-	}
-	if got := containerRemovalOutcome(removeTestID, err); got != nil {
-		t.Fatalf("teardown outcome = %v, want success for a container already gone", got)
 	}
 	if len(engine.calls) != 1 || strings.Join(engine.calls[0].Args, " ") != "rm -f "+removeTestID {
 		t.Fatalf("calls = %+v, want one rm -f", engine.calls)
@@ -98,15 +94,14 @@ func TestExecContainerRuntime_Remove_InProgressRemovalThatNeverEndsFails(t *test
 }
 
 // TestExecContainerRuntime_Remove_RealFailureIsTypedAndWrappedOnce pins that
-// a refusal stays a ContainerStopError, and that the session teardown does
-// not wrap it a second time ("stop failed: X: stop failed: X").
+// a refusal is a ContainerStopError naming itself once.
 func TestExecContainerRuntime_Remove_RealFailureIsTypedAndWrappedOnce(t *testing.T) {
 	engine := &fakeImageEngine{answer: func([]string) (imageCommandResult, error) {
 		return imageCommandResult{ExitCode: 1, Stderr: "Error response from daemon: permission denied"}, nil
 	}}
 	rt := newImageTestRuntime(t, RuntimeDocker, engine)
 
-	err := containerRemovalOutcome(removeTestID, rt.Remove(t.Context(), removeTestID))
+	err := rt.Remove(t.Context(), removeTestID)
 	if !errors.Is(err, container.ErrContainerStop) {
 		t.Fatalf("outcome = %v, want ErrContainerStop", err)
 	}
@@ -119,16 +114,6 @@ func TestExecContainerRuntime_Remove_RealFailureIsTypedAndWrappedOnce(t *testing
 	}
 	if strings.Contains(err.Error(), "permission denied") {
 		t.Fatalf("Error() = %q renders the runtime's output", err.Error())
-	}
-}
-
-// TestContainerRemovalOutcome_WrapsAForeignErrorOnce pins that an error that
-// is not already a ContainerStopError is wrapped, once.
-func TestContainerRemovalOutcome_WrapsAForeignErrorOnce(t *testing.T) {
-	cause := errors.New("transport closed")
-	err := containerRemovalOutcome(removeTestID, cause)
-	if !errors.Is(err, container.ErrContainerStop) || !errors.Is(err, cause) {
-		t.Fatalf("outcome = %v, want ErrContainerStop wrapping the cause", err)
 	}
 }
 

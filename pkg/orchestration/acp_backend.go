@@ -255,7 +255,7 @@ func (b *ACPBackend) SetContainerRuntime(rt container.ContainerRuntime) {
 // launches belongs to. The name is stamped on the container as
 // ContainerOwnerLabel, which is what lets that daemon recognise — and only
 // that daemon remove — the containers a previous run of it left behind
-// (container_sweep.go, go-quicbaas#750).
+// (execruntime/sweep.go, go-quicbaas#750).
 //
 // Unset leaves the label off, and an unlabelled container is one no sweep will
 // ever claim. That is the safe direction: a container nobody sweeps is an

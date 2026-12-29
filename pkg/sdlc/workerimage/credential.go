@@ -29,7 +29,7 @@ import (
 // version of the secret and nothing else, and a pass that never publishes
 // never touches it. The value goes from the secrets service to the engine's
 // login on stdin, under a private client configuration the push removes
-// (orchestration.ExecContainerRuntime.PushImage); it is never written to the
+// (execruntime.ExecContainerRuntime.PushImage); it is never written to the
 // node-wide engine configuration, an argument or a file of its own.
 type SecretCredential struct {
 	resolver orchestration.AccountSecretResolver

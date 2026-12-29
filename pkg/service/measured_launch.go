@@ -7,8 +7,8 @@ import (
 
 	"github.com/jeremyhahn/go-quicbaas/internal/containerruntime/attesting"
 	"github.com/jeremyhahn/go-quicbaas/pkg/container"
+	"github.com/jeremyhahn/go-quicbaas/pkg/container/execruntime"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
-	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
 
 // MeasuredLaunchConfig is what a host supplies for measured container
@@ -21,7 +21,7 @@ type MeasuredLaunchConfig struct {
 	TPM container.HostTPM
 
 	// Runtime is the container runtime the launches run on. Nil selects
-	// the host's Docker or Podman (orchestration.NewExecContainerRuntime).
+	// the host's Docker or Podman (execruntime.NewExecContainerRuntime).
 	Runtime container.ContainerRuntime
 
 	// Provenance fetches the software-factory provenance referrers of an
@@ -110,7 +110,7 @@ func NewMeasuredLaunchRuntime(store AttestationStore, cfg MeasuredLaunchConfig, 
 	}
 	base := cfg.Runtime
 	if base == nil {
-		rt, err := orchestration.NewExecContainerRuntime(logger)
+		rt, err := execruntime.NewExecContainerRuntime(logger)
 		if err != nil {
 			return nil, fmt.Errorf("measured launch: container runtime: %w", err)
 		}

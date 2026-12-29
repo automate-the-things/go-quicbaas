@@ -26,7 +26,6 @@ import (
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
-	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
 
 // restartedJobRuntime is the runtime a restarted agent builds over the root
@@ -249,7 +248,7 @@ func TestJobRuntime_ServesTheContainerReaper(t *testing.T) {
 	held := runSession(t, after, "agent-a", "s-live")
 
 	var lister container.OwnedContainerLister = after
-	reaper, err := orchestration.NewContainerReaper(orchestration.ContainerReaperConfig{
+	reaper, err := container.NewContainerReaper(container.ContainerReaperConfig{
 		Runtime: lister,
 		Owner:   "agent-a",
 		Live:    func(session string) bool { return session == "s-live" },

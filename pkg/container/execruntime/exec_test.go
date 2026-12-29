@@ -11,11 +11,12 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-package orchestration
+package execruntime
 
 import (
 	"context"
 	"errors"
+	"github.com/jeremyhahn/go-quicbaas/pkg/testutil/recordlog"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -407,9 +408,9 @@ func TestExecContainerRuntime_Exec_RejectsUnrunnableRequests(t *testing.T) {
 			if result != nil {
 				t.Errorf("Exec() result = %+v, want nil", result)
 			}
-			var validErr *InputValidationError
+			var validErr *container.InputValidationError
 			if !errors.As(err, &validErr) {
-				t.Fatalf("Exec() error = %T (%v), want *InputValidationError", err, err)
+				t.Fatalf("Exec() error = %T (%v), want *container.InputValidationError", err, err)
 			}
 			if !strings.HasPrefix(validErr.Field, tc.wantField) {
 				t.Errorf("Field = %q, want it to name %q", validErr.Field, tc.wantField)
@@ -597,7 +598,7 @@ func TestExecContainerRuntime_Exec_EnvNeverReachesArgv(t *testing.T) {
 func TestExecContainerRuntime_Exec_CredentialNeverLogged(t *testing.T) {
 	t.Parallel()
 
-	logger := newRecordingLogger()
+	logger := recordlog.New()
 	rt := execStubRuntime(t, "exit 0\n")
 	rt.logger = logger
 
@@ -608,14 +609,14 @@ func TestExecContainerRuntime_Exec_CredentialNeverLogged(t *testing.T) {
 		t.Fatalf("Exec() error = %v", err)
 	}
 
-	out := logger.all()
+	out := logger.All()
 	if strings.Contains(out, execCanary) {
 		t.Fatalf("credential leaked into logs:\n%s", out)
 	}
-	if info := logger.atLevel("INFO"); strings.Contains(info, envFileFlag) {
+	if info := logger.AtLevel("INFO"); strings.Contains(info, envFileFlag) {
 		t.Errorf("argument vector logged at INFO level:\n%s", info)
 	}
-	if debug := logger.atLevel("DEBUG"); !strings.Contains(debug, envFileFlag) {
+	if debug := logger.AtLevel("DEBUG"); !strings.Contains(debug, envFileFlag) {
 		t.Errorf("expected the argument vector at DEBUG level, got:\n%s", debug)
 	}
 }
@@ -735,4 +736,14 @@ func TestExecContainerRuntime_Exec_EnvFileFailsClosed(t *testing.T) {
 	if _, statErr := os.Stat(ran); !os.IsNotExist(statErr) {
 		t.Error("the command ran with an environment that was never materialized")
 	}
+}
+
+// argvHasPair reports whether argv carries flag immediately followed by value.
+func argvHasPair(argv []string, flag, value string) bool {
+	for i := 0; i+1 < len(argv); i++ {
+		if argv[i] == flag && argv[i+1] == value {
+			return true
+		}
+	}
+	return false
 }

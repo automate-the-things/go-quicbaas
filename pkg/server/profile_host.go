@@ -23,6 +23,7 @@ import (
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/cas"
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
+	"github.com/jeremyhahn/go-quicbaas/pkg/container/execruntime"
 	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
@@ -106,7 +107,7 @@ func (h profileHost) NudgeProject(ctx context.Context, tenantID, projectID strin
 	return h.s.NudgeProject(ctx, tenantID, projectID)
 }
 func (h profileHost) NodeName() string { return h.s.nodeName() }
-func (h profileHost) ContainerRuntime() *orchestration.ExecContainerRuntime {
+func (h profileHost) ContainerRuntime() *execruntime.ExecContainerRuntime {
 	return h.s.orchContainerRuntime
 }
 func (h profileHost) FleetRegistry() fleetregistry.FleetRegistry { return h.s.fleetRegistry }

@@ -129,7 +129,7 @@ func WithVolumeLockDir(dir string) VolumeRuntimeOption {
 // ReconcileVolumes releases its volumes for missing from the owner listing:
 // an interactive container is created asynchronously, after its launch
 // returns, so a younger one may not be listed yet. The default is
-// DefaultContainerReapGrace; a negative d means 0.
+// container.DefaultContainerReapGrace; a negative d means 0.
 func WithVolumeReconcileGrace(d time.Duration) VolumeRuntimeOption {
 	return func(r *VolumeRuntime) { r.reconcileGrace = max(d, 0) }
 }
@@ -194,7 +194,7 @@ func NewVolumeRuntime(inner container.ContainerRuntime, attacher *VolumeAttacher
 		owned:            make(map[string]AttachedVolume),
 		holders:          make(map[string]string),
 		volLocks:         make(map[string]*os.File),
-		reconcileGrace:   DefaultContainerReapGrace,
+		reconcileGrace:   container.DefaultContainerReapGrace,
 	}
 	for _, opt := range opts {
 		opt(r)

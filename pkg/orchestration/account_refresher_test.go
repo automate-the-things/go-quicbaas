@@ -17,6 +17,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/jeremyhahn/go-quicbaas/pkg/testutil/recordlog"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -336,13 +337,13 @@ func refreshStampFailures(tenantID, outcome string) float64 {
 
 // setupTouchFailingTokenManager returns a manager whose account store fails
 // every Touch with touchErr, logging to the returned recordingLogger.
-func setupTouchFailingTokenManager(t *testing.T, tenantID string, touchErr error, refresher TokenRefresher) (*AccountTokenManager, *touchFailingAccountStore, *recordingLogger, *Account) {
+func setupTouchFailingTokenManager(t *testing.T, tenantID string, touchErr error, refresher TokenRefresher) (*AccountTokenManager, *touchFailingAccountStore, *recordlog.Logger, *Account) {
 	t.Helper()
 	ctx := context.Background()
 	base := NewInMemoryAccountStore()
 	secretStore := newTestAccountSecretStore(t)
 	store := &touchFailingAccountStore{AccountStore: base, err: touchErr}
-	logger := newRecordingLogger()
+	logger := recordlog.New()
 	mgr := NewAccountTokenManager(secretStore, store, 60*time.Second, WithAccountTokenLogger(logger))
 	mgr.RegisterRefresher(AccountProviderClaude, refresher)
 
@@ -389,7 +390,7 @@ func TestAccountTokenManager_Resolve_RefreshSuccessStampFailure(t *testing.T) {
 		t.Fatalf("Touch called %d times, want 1", store.touchCalls())
 	}
 
-	warn := logger.atLevel("WARN")
+	warn := logger.AtLevel("WARN")
 	if !strings.Contains(warn, "acct-1") || !strings.Contains(warn, touchErr.Error()) {
 		t.Fatalf("warnings = %q, want the account id and the store error", warn)
 	}
@@ -422,7 +423,7 @@ func TestAccountTokenManager_Resolve_RefreshFailureStampFailure(t *testing.T) {
 		t.Fatalf("Resolve() error = %v, want both the refresh and the store error", err)
 	}
 
-	warn := logger.atLevel("WARN")
+	warn := logger.AtLevel("WARN")
 	if !strings.Contains(warn, "acct-1") || !strings.Contains(warn, touchErr.Error()) {
 		t.Fatalf("warnings = %q, want the account id and the store error", warn)
 	}
@@ -450,7 +451,7 @@ func TestAccountTokenManager_Resolve_RefreshSuccessStampedCleanly(t *testing.T) 
 	if store.touchCalls() != 1 {
 		t.Fatalf("Touch called %d times, want 1", store.touchCalls())
 	}
-	if warn := logger.atLevel("WARN"); warn != "" {
+	if warn := logger.AtLevel("WARN"); warn != "" {
 		t.Fatalf("warnings = %q, want none on a clean stamp", warn)
 	}
 	if got := refreshStampFailures(tenantID, AccountRefreshOutcomeSuccess) - before; got != 0 {
@@ -479,7 +480,7 @@ func TestAccountTokenManager_Resolve_RefreshFailureStampRefusedAsRevoked(t *test
 	if errors.As(err, &stampErr) {
 		t.Fatalf("Resolve() error = %v, want no stamp failure for a revoked refusal", err)
 	}
-	if warn := logger.atLevel("WARN"); warn != "" {
+	if warn := logger.AtLevel("WARN"); warn != "" {
 		t.Fatalf("warnings = %q, want none", warn)
 	}
 	if got := refreshStampFailures(tenantID, AccountRefreshOutcomeFailure) - before; got != 0 {
@@ -496,7 +497,7 @@ func TestAccountTokenManager_Resolve_SecretRefStampFailure(t *testing.T) {
 	base := NewInMemoryAccountStore()
 	touchErr := errors.New("store unavailable")
 	store := &touchFailingAccountStore{AccountStore: base, err: touchErr}
-	logger := newRecordingLogger()
+	logger := recordlog.New()
 	mgr := NewAccountTokenManager(NewAccountSecretStore(nil), store, 0,
 		WithAccountSecretResolver(newMemorySecretResolver()), WithAccountTokenLogger(logger))
 	account := &Account{
@@ -527,7 +528,7 @@ func TestAccountTokenManager_Resolve_SecretRefStampFailure(t *testing.T) {
 	if store.touchCalls() != 1 {
 		t.Fatalf("Touch called %d times, want 1", store.touchCalls())
 	}
-	warn := logger.atLevel("WARN")
+	warn := logger.AtLevel("WARN")
 	if !strings.Contains(warn, "acct-1") || !strings.Contains(warn, touchErr.Error()) {
 		t.Fatalf("warnings = %q, want the account id and the store error", warn)
 	}

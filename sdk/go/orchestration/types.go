@@ -66,6 +66,7 @@ import (
 
 	"github.com/jeremyhahn/go-quicbaas/internal/containerruntime/attesting"
 	"github.com/jeremyhahn/go-quicbaas/pkg/container"
+	"github.com/jeremyhahn/go-quicbaas/pkg/container/execruntime"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	pkgorch "github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
@@ -464,7 +465,7 @@ type ExecResult = container.ExecResult
 
 // ExecContainerRuntime is the default runtime; it shells out to docker or
 // podman and implements Tier 0.
-type ExecContainerRuntime = pkgorch.ExecContainerRuntime
+type ExecContainerRuntime = execruntime.ExecContainerRuntime
 
 // SandboxProvider runs units of the `confidential-vm` isolation class, each in
 // a confidential VM of its own, on the platform its PlatformClass names.
@@ -477,10 +478,10 @@ type SandboxProviderRegistry = pkgorch.SandboxProviderRegistry
 // Container runtime command names accepted by NewExecContainerRuntimeWithCommand.
 const (
 	// RuntimeDocker is the docker container runtime command.
-	RuntimeDocker = pkgorch.RuntimeDocker
+	RuntimeDocker = execruntime.RuntimeDocker
 
 	// RuntimePodman is the podman container runtime command.
-	RuntimePodman = pkgorch.RuntimePodman
+	RuntimePodman = execruntime.RuntimePodman
 )
 
 // Volumes: go-blockstore block volumes for workloads. go-blockstore supplies
@@ -559,11 +560,11 @@ var (
 
 // NewExecContainerRuntime creates a runtime that auto-detects docker or
 // podman, preferring docker.
-var NewExecContainerRuntime = pkgorch.NewExecContainerRuntime
+var NewExecContainerRuntime = execruntime.NewExecContainerRuntime
 
 // NewExecContainerRuntimeWithCommand creates a runtime bound to a specific
 // container runtime command.
-var NewExecContainerRuntimeWithCommand = pkgorch.NewExecContainerRuntimeWithCommand
+var NewExecContainerRuntimeWithCommand = execruntime.NewExecContainerRuntimeWithCommand
 
 // Logger is the structured logger the container runtime constructors require.
 // Re-exported so a consumer can name the parameter without importing
@@ -735,7 +736,7 @@ type InputValidationError = pkgorch.InputValidationError
 
 // CommandError wraps the stderr output from a failed container runtime
 // command. It appears as the Cause of ImageDigestUnresolvedError.
-type CommandError = pkgorch.CommandError
+type CommandError = execruntime.CommandError
 
 // =============================================================================
 // Compile-time fidelity assertions
@@ -779,7 +780,7 @@ var (
 	_ *container.ExecResult               = (*ExecResult)(nil)
 	_ *ExecResult                         = (*container.ExecResult)(nil)
 	_ *attesting.TPMAttestingRuntime      = (*TPMAttestingRuntime)(nil)
-	_ *pkgorch.ExecContainerRuntime       = (*ExecContainerRuntime)(nil)
+	_ *execruntime.ExecContainerRuntime   = (*ExecContainerRuntime)(nil)
 	_ *pkgorch.SandboxProviderRegistry    = (*SandboxProviderRegistry)(nil)
 	_ *SandboxProviderRegistry            = (*pkgorch.SandboxProviderRegistry)(nil)
 	_ *container.TrustCapabilities        = (*TrustCapabilities)(nil)
@@ -853,7 +854,7 @@ var (
 	_ *container.ContainerMeasurementError         = (*ContainerMeasurementError)(nil)
 	_ *container.ContainerQuoteError               = (*ContainerQuoteError)(nil)
 	_ *pkgorch.InputValidationError                = (*InputValidationError)(nil)
-	_ *pkgorch.CommandError                        = (*CommandError)(nil)
+	_ *execruntime.CommandError                    = (*CommandError)(nil)
 )
 
 // go-xkms types named by HostTPM.

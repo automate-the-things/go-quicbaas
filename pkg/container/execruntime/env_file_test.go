@@ -11,88 +11,23 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-package orchestration
+package execruntime
 
 import (
 	"errors"
-	"fmt"
+	"github.com/jeremyhahn/go-quicbaas/pkg/testutil/recordlog"
 	"os"
 	"strings"
-	"sync"
 	"testing"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/container"
-	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 )
 
-// credentialFixture is a value shaped like the provider credentials
+// credentialFixture stands in for the provider credentials
 // resolveAccount merges into a spawn's environment. Every assertion in this
 // file is "this string must not appear anywhere an unprivileged local user or a
 // log reader can see it".
-const credentialFixture = "sk-ant-api03-LEAK-CANARY-0123456789"
-
-// recordingLogger captures formatted log lines, with their level, so a test can
-// assert on exactly what was emitted. Modelled on the "token never in argv"
-// guard in pkg/service (TestGitProvisioner_TokenAuth_TokenNeverInArgs), which
-// proves the same property for the git credential path.
-type recordingLogger struct {
-	mu    sync.Mutex
-	lines []string
-}
-
-func newRecordingLogger() *recordingLogger { return &recordingLogger{} }
-
-func (l *recordingLogger) record(line string) {
-	l.mu.Lock()
-	l.lines = append(l.lines, line)
-	l.mu.Unlock()
-}
-
-// all returns every recorded line joined by newlines.
-func (l *recordingLogger) all() string {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return strings.Join(l.lines, "\n")
-}
-
-// atLevel returns only the lines recorded at the given level prefix.
-func (l *recordingLogger) atLevel(level string) string {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	var kept []string
-	for _, line := range l.lines {
-		if strings.HasPrefix(line, level+": ") {
-			kept = append(kept, line)
-		}
-	}
-	return strings.Join(kept, "\n")
-}
-
-func (l *recordingLogger) Debug(msg string, args ...any) { l.record("DEBUG: " + msg) }
-func (l *recordingLogger) Debugf(format string, args ...interface{}) {
-	l.record("DEBUG: " + fmt.Sprintf(format, args...))
-}
-func (l *recordingLogger) Info(msg string, args ...any) { l.record("INFO: " + msg) }
-func (l *recordingLogger) Infof(format string, args ...interface{}) {
-	l.record("INFO: " + fmt.Sprintf(format, args...))
-}
-func (l *recordingLogger) Warn(msg string, args ...any) { l.record("WARN: " + msg) }
-func (l *recordingLogger) Warnf(format string, args ...interface{}) {
-	l.record("WARN: " + fmt.Sprintf(format, args...))
-}
-func (l *recordingLogger) Error(msg string, args ...any) { l.record("ERROR: " + msg) }
-func (l *recordingLogger) Errorf(format string, args ...interface{}) {
-	l.record("ERROR: " + fmt.Sprintf(format, args...))
-}
-func (l *recordingLogger) Fatal(msg string) { l.record("FATAL: " + msg) }
-func (l *recordingLogger) Fatalf(format string, args ...interface{}) {
-	l.record("FATAL: " + fmt.Sprintf(format, args...))
-}
-func (l *recordingLogger) WithField(string, interface{}) interfaces.Logger     { return l }
-func (l *recordingLogger) WithFields(map[string]interface{}) interfaces.Logger { return l }
-func (l *recordingLogger) WithError(error) interfaces.Logger                   { return l }
-
-var _ interfaces.Logger = (*recordingLogger)(nil)
+const credentialFixture = "fixture-credential-value"
 
 // credentialEnvSpec is a sandbox spec carrying a pooled account credential in
 // its environment, as spawnContainerJSONRPC builds it.
@@ -121,7 +56,7 @@ func TestContainerEnv_ValueNeverReachesArgv(t *testing.T) {
 
 	for _, command := range []string{RuntimeDocker, RuntimePodman} {
 		t.Run(command, func(t *testing.T) {
-			rt := &ExecContainerRuntime{command: command, logger: newRecordingLogger()}
+			rt := &ExecContainerRuntime{command: command, logger: recordlog.New()}
 			spec := credentialEnvSpec()
 
 			envFile, err := writeContainerEnvFile(spec.Env)
@@ -131,8 +66,8 @@ func TestContainerEnv_ValueNeverReachesArgv(t *testing.T) {
 			defer envFile.Cleanup()
 
 			vectors := map[string][]string{
-				"detached":    rt.buildRunArgs(spec, envFile.Path),
-				"interactive": rt.buildInteractiveRunArgs(spec, "leak-canary", envFile.Path),
+				"detached":    rt.BuildRunArgs(spec, envFile.Path),
+				"interactive": rt.BuildInteractiveRunArgs(spec, "leak-canary", envFile.Path),
 			}
 			for shape, args := range vectors {
 				for i, arg := range args {
@@ -166,8 +101,8 @@ func TestContainerEnv_ValueNeverReachesArgv(t *testing.T) {
 func TestContainerEnv_NoEnvFileEmitsNoValue(t *testing.T) {
 	t.Parallel()
 
-	rt := &ExecContainerRuntime{command: RuntimeDocker, logger: newRecordingLogger()}
-	joined := strings.Join(rt.buildRunArgs(credentialEnvSpec(), ""), " ")
+	rt := &ExecContainerRuntime{command: RuntimeDocker, logger: recordlog.New()}
+	joined := strings.Join(rt.BuildRunArgs(credentialEnvSpec(), ""), " ")
 
 	if strings.Contains(joined, credentialFixture) {
 		t.Fatalf("credential inlined when no env file was supplied: %q", joined)
@@ -182,7 +117,7 @@ func TestContainerEnv_NoEnvFileEmitsNoValue(t *testing.T) {
 func TestExecContainerRuntime_Run_CredentialNeverLogged(t *testing.T) {
 	t.Parallel()
 
-	logger := newRecordingLogger()
+	logger := recordlog.New()
 	// /bin/true stands in for the container runtime binary: it accepts any
 	// argument vector and exits 0, so the launch path runs end to end without
 	// a container runtime installed.
@@ -192,7 +127,7 @@ func TestExecContainerRuntime_Run_CredentialNeverLogged(t *testing.T) {
 		t.Fatalf("Run() error = %v", err)
 	}
 
-	out := logger.all()
+	out := logger.All()
 	if strings.Contains(out, credentialFixture) {
 		t.Fatalf("credential leaked into logs:\n%s", out)
 	}
@@ -215,7 +150,7 @@ func TestExecContainerRuntime_Run_CredentialNeverLogged(t *testing.T) {
 func TestExecContainerRuntime_RunInteractive_CredentialNeverLogged(t *testing.T) {
 	t.Parallel()
 
-	logger := newRecordingLogger()
+	logger := recordlog.New()
 	// /bin/cat ignores its arguments and reads stdin, which is exactly the
 	// shape RunInteractive needs from `docker run -i`.
 	rt := &ExecContainerRuntime{command: "/bin/cat", logger: logger}
@@ -231,15 +166,15 @@ func TestExecContainerRuntime_RunInteractive_CredentialNeverLogged(t *testing.T)
 		}
 	}()
 
-	if out := logger.all(); strings.Contains(out, credentialFixture) {
+	if out := logger.All(); strings.Contains(out, credentialFixture) {
 		t.Fatalf("credential leaked into logs:\n%s", out)
 	}
 	// The full argument vector is a debug-level diagnostic. Keeping it out of
 	// INFO limits how far a future regression could travel.
-	if info := logger.atLevel("INFO"); strings.Contains(info, envFileFlag) || strings.Contains(info, "run -i") {
+	if info := logger.AtLevel("INFO"); strings.Contains(info, envFileFlag) || strings.Contains(info, "run -i") {
 		t.Errorf("argument vector logged at INFO level:\n%s", info)
 	}
-	if debug := logger.atLevel("DEBUG"); !strings.Contains(debug, envFileFlag) {
+	if debug := logger.AtLevel("DEBUG"); !strings.Contains(debug, envFileFlag) {
 		t.Errorf("expected the argument vector at DEBUG level, got:\n%s", debug)
 	}
 }
@@ -250,7 +185,7 @@ func TestExecContainerRuntime_RunInteractive_CredentialNeverLogged(t *testing.T)
 func TestExecContainerRuntime_RunInteractive_EnvFileLifetime(t *testing.T) {
 	t.Parallel()
 
-	logger := newRecordingLogger()
+	logger := recordlog.New()
 	rt := &ExecContainerRuntime{command: "/bin/cat", logger: logger}
 
 	proc, err := rt.RunInteractive(t.Context(), credentialEnvSpec())
@@ -263,7 +198,7 @@ func TestExecContainerRuntime_RunInteractive_EnvFileLifetime(t *testing.T) {
 		t.Fatal("InteractiveProcess.Cleanup is nil: the env file would leak for the daemon's lifetime")
 	}
 
-	path := loggedEnvFilePath(t, logger.all())
+	path := loggedEnvFilePath(t, logger.All())
 	if path == "" {
 		t.Fatal("no env file path in the launch log")
 	}
@@ -361,7 +296,7 @@ func TestWriteContainerEnvFile(t *testing.T) {
 		_, err := writeContainerEnvFile(map[string]string{
 			"TOKEN": credentialFixture + "\nINJECTED=1",
 		})
-		var validErr *InputValidationError
+		var validErr *container.InputValidationError
 		if !errors.As(err, &validErr) {
 			t.Fatalf("expected InputValidationError, got %T: %v", err, err)
 		}
@@ -389,7 +324,7 @@ func TestWriteContainerEnvFile_UnwritableTempDirFailsClosed(t *testing.T) {
 		t.Errorf("the error message quoted the credential: %v", err)
 	}
 
-	rt := &ExecContainerRuntime{command: "/bin/true", logger: newRecordingLogger()}
+	rt := &ExecContainerRuntime{command: "/bin/true", logger: recordlog.New()}
 	spec := &container.ContainerSpec{Image: "alpine:latest", Env: map[string]string{"TOKEN": credentialFixture}}
 	if _, runErr := rt.Run(t.Context(), spec); !errors.As(runErr, &envErr) {
 		t.Fatalf("Run() must fail closed, got %T: %v", runErr, runErr)
@@ -408,12 +343,12 @@ func TestContainerSpec_Validate_RejectsUnsafeEnv(t *testing.T) {
 		Image: "alpine:latest",
 		Env:   map[string]string{"TOKEN": "a\nSMUGGLED=1"},
 	}
-	var validErr *InputValidationError
+	var validErr *container.InputValidationError
 	if err := spec.Validate(); !errors.As(err, &validErr) {
 		t.Fatalf("expected InputValidationError, got %T: %v", err, err)
 	}
 
-	rt := &ExecContainerRuntime{command: "/bin/true", logger: newRecordingLogger()}
+	rt := &ExecContainerRuntime{command: "/bin/true", logger: recordlog.New()}
 	if _, err := rt.Run(t.Context(), spec); !errors.As(err, &validErr) {
 		t.Fatalf("Run() must reject the spec: got %T: %v", err, err)
 	}
