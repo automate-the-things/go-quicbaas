@@ -498,7 +498,7 @@ func TestStartMessaging_Enabled(t *testing.T) {
 
 		// Set raft node required by service builder
 		require.NoError(t, srv.initStandaloneQRDBNode(), "qrdb node init must succeed")
-		t.Cleanup(func() { _ = srv.stopQRDBNode() })
+		t.Cleanup(func() { closeStartedService(t, srv) })
 
 		// Initialize the service (required for messaging to be attached)
 		err = srv.startService()
@@ -524,7 +524,7 @@ func TestStartMessaging_Enabled(t *testing.T) {
 		require.NoError(t, err)
 
 		require.NoError(t, srv.initStandaloneQRDBNode(), "qrdb node init must succeed")
-		t.Cleanup(func() { _ = srv.stopQRDBNode() })
+		t.Cleanup(func() { closeStartedService(t, srv) })
 
 		err = srv.startService()
 		require.NoError(t, err)
@@ -547,7 +547,7 @@ func TestStartMessaging_Enabled(t *testing.T) {
 		require.NoError(t, err)
 
 		require.NoError(t, srv.initStandaloneQRDBNode(), "qrdb node init must succeed")
-		t.Cleanup(func() { _ = srv.stopQRDBNode() })
+		t.Cleanup(func() { closeStartedService(t, srv) })
 
 		err = srv.startService()
 		require.NoError(t, err)
