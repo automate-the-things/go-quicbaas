@@ -432,85 +432,88 @@ func (s *Storage) ListJobs(ctx context.Context, query *scheduler.JobQuery) ([]*s
 		limit = 100
 	}
 
-	// The cursor is the last returned job's decimal ID. Keys are the prefix
-	// plus that ID and the scan runs in key order, so resume after its key.
+	// The scan reads the scopes in turn. A cursor is the decimal ID of the
+	// last job of the previous page, marked with systemCursorPrefix when that
+	// job came from the added system scope: job IDs are unique only within a
+	// scope. Keys are the scope's prefix plus the ID and the scan runs in key
+	// order, so a page resumes after that key, and a cursor job deleted
+	// between pages hides nothing.
+	scopes := []string{prefix}
+	if query.IncludeSystem && prefix != SystemJobsPrefix {
+		scopes = append(scopes, SystemJobsPrefix)
+	}
+	first, cursorID := 0, query.Cursor
+	if len(scopes) > 1 {
+		if id, ok := strings.CutPrefix(cursorID, systemCursorPrefix); ok {
+			first, cursorID = 1, id
+		}
+	}
 	var cursorKey string
 	if query.Cursor != "" {
-		if _, err := strconv.ParseUint(query.Cursor, 10, 64); err != nil {
+		if _, err := strconv.ParseUint(cursorID, 10, 64); err != nil {
 			return nil, "", &scheduler.ErrStorageError{Op: "ListJobs.cursor", Cause: err}
 		}
-		cursorKey = prefix + query.Cursor
+		cursorKey = scopes[first] + cursorID
 	}
 
 	jobs := make([]*scheduler.Job, 0)
-	var scanErr error
-
-	// A cursor is the storage key, with prefix trimmed, of the last job of
-	// the previous page (see nextCursor below). The scan visits keys in
-	// sorted order, so this page starts at the first key after the cursor;
-	// a cursor job deleted between pages hides nothing.
-	var lastKey string
-
-	err := s.kv.Scan(ctx, prefix, func(key string, value []byte) error {
-		if cursorKey != "" && key <= cursorKey {
-			return nil
-		}
-		var job scheduler.Job
-		if err := json.Unmarshal(value, &job); err != nil {
-			// Skip malformed entries
-			return nil
-		}
-
-		// Apply filters
-		if query.Status != "" && job.Status != query.Status {
-			return nil
-		}
-		if query.Handler != "" && job.Handler != query.Handler {
-			return nil
-		}
-		if query.TargetTenantID != "" && job.TargetTenantID != query.TargetTenantID {
-			return nil
-		}
-
-		// Apply label filters
-		if len(query.Labels) > 0 {
-			matches := true
-			for k, v := range query.Labels {
-				if job.Labels == nil || job.Labels[k] != v {
-					matches = false
-					break
-				}
-			}
-			if !matches {
+	for i := first; i < len(scopes); i++ {
+		scope := scopes[i]
+		var lastKey string
+		err := s.kv.Scan(ctx, scope, func(key string, value []byte) error {
+			if cursorKey != "" && key <= cursorKey {
 				return nil
 			}
+			var job scheduler.Job
+			if err := json.Unmarshal(value, &job); err != nil {
+				// Skip malformed entries
+				return nil
+			}
+			if !jobMatches(&job, query) {
+				return nil
+			}
+			jobs = append(jobs, &job)
+			lastKey = strings.TrimPrefix(key, scope)
+			if len(jobs) >= limit {
+				return ErrLimitReached
+			}
+			return nil
+		})
+		if err != nil && !errors.Is(err, ErrLimitReached) {
+			return nil, "", &scheduler.ErrStorageError{Op: "ListJobs.scan", Cause: err}
 		}
-
-		jobs = append(jobs, &job)
-		lastKey = strings.TrimPrefix(key, prefix)
-
-		// Stop if we've reached the limit
 		if len(jobs) >= limit {
-			return ErrLimitReached
+			if i > 0 {
+				lastKey = systemCursorPrefix + lastKey
+			}
+			return jobs, lastKey, nil
 		}
-
-		return nil
-	})
-
-	if err != nil && !errors.Is(err, ErrLimitReached) {
-		return nil, "", &scheduler.ErrStorageError{Op: "ListJobs.scan", Cause: err}
+		cursorKey = ""
 	}
-	if scanErr != nil {
-		return nil, "", &scheduler.ErrStorageError{Op: "ListJobs.scan", Cause: scanErr}
-	}
+	return jobs, "", nil
+}
 
-	// Generate cursor for pagination if we hit the limit
-	var nextCursor string
-	if len(jobs) >= limit && len(jobs) > 0 {
-		nextCursor = lastKey
-	}
+// systemCursorPrefix marks a ListJobs cursor that names a job of the system
+// scope an IncludeSystem listing adds.
+const systemCursorPrefix = "sys/"
 
-	return jobs, nextCursor, nil
+// jobMatches reports whether job passes the query's filters.
+func jobMatches(job *scheduler.Job, query *scheduler.JobQuery) bool {
+	if query.Status != "" && job.Status != query.Status {
+		return false
+	}
+	if query.Handler != "" && job.Handler != query.Handler {
+		return false
+	}
+	if query.TargetTenantID != "" && job.TargetTenantID != query.TargetTenantID {
+		return false
+	}
+	for k, v := range query.Labels {
+		if got, ok := job.Labels[k]; !ok || got != v {
+			return false
+		}
+	}
+	return true
 }
 
 // GetJobsDueForExecution returns jobs that need to run.
