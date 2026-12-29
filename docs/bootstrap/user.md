@@ -1,136 +1,104 @@
 # Bootstrap — User Guide
 
-> **Status: NORMATIVE** · Last verified: 2026-08-19
-> Task-oriented guide to bringing a new deployment from nothing to a running,
-> unsealed server. Feature folder: `docs/bootstrap/`.
+> **Status: NORMATIVE** · Last verified: 2026-12-23
 
-Bootstrap is the one-time path: the initialisation ceremony that creates the
-barrier, enrols officers, issues the first certificates, and establishes a trust
-anchor a node can verify. Everything after that is
-[`../barrier/`](../barrier/user.md).
+This guide takes an empty data directory to a running, unsealed server with one
+administrator.
 
 ## Prerequisites
 
-- A host with the data directory you intend to keep. `--data-dir` is where the
-  barrier and its state live; moving it later is a migration, not a config
-  change.
-- A decision on seal strategy: passphrase, or Shamir with a named threshold and
-  named officers. Make it now — see [`../barrier/user.md`](../barrier/user.md).
-- For Shamir, the officers reachable during the ceremony, with their hardware
-  credentials in hand.
+- A host and a data directory you will keep. The barrier lives in it.
+- `iam.spiffe_trust_domain` set in the configuration file. See
+  [the CLI page](cli.md#prerequisite-iamspiffe_trust_domain-required).
+- A barrier strategy: a passphrase, or Shamir shares held by officers.
+- For Shamir: each officer has a key pair and a certificate request (CSR).
 
-## First run
-
-**A passphrase deployment is initialised on the daemon's host, not from the
-operator CLI.** `quicbaasd init` does it, before the daemon starts. `quicbaas
-init` is an *operator-side* group with five verbs — `status`, `initialize`,
-`officer register`, `officer list`, `sign-csr` (`cmd/quicbaas/init.go`). For a
-Shamir deployment `quicbaasd init` only records the parameters, and
-`quicbaas init initialize` runs the ceremony against the running, sealed daemon;
-see [Enrol officers and distribute shares](#enrol-officers-and-distribute-shares).
+## First run with a passphrase
 
 ```bash
-# 1. Initialise, on the daemon, on the host that will hold the data.
-quicbaasd init --data-dir /var/lib/quicbaas --barrier-strategy passphrase
+quicbaasd init --config /etc/quicbaas/config.yaml \
+  --data-dir /var/lib/quicbaas \
+  --barrier-strategy passphrase \
+  --passphrase "$PASSPHRASE" \
+  --so-pin "$SO_PIN" --user-pin "$USER_PIN"
 
-# 2. Start it. Before initialisation it serves only the sealed-window surface.
-quicbaasd start --data-dir /var/lib/quicbaas --http-port 18080
-
-# 3. From an operator shell: where did the ceremony get to?
-quicbaas init status
+quicbaasd start --config /etc/quicbaas/config.yaml --data-dir /var/lib/quicbaas
 ```
 
-`quicbaasd init` carries the ceremony flags
-(`cmd/quicbaasd/init.go:123-152`): `--barrier-strategy` (default `passphrase`),
-`--passphrase`, `--shares`, `--threshold`, `--so-pin`, `--user-pin`,
-`--credential-strategy` (default `barrier`), `--admin-factor`,
-`--passkey-device`, `--hostname`, `--sans`, `--init-data-dir`.
+The server starts sealed. Unseal it from another shell on the same host:
 
-## The sealed window
+```bash
+printf '%s' "$PASSPHRASE" | quicbaas barrier unseal --passphrase-stdin
+quicbaas barrier status
+```
 
-Between process start and a successful unseal, the server is in the **sealed
-window**. Only the ceremony and unseal surfaces answer.
+The daemon reads no passphrase from the environment or a file. A server that
+must unseal at start with no person needs a hardware or cloud strategy; see
+[Barrier](../barrier/engineering.md#seal-strategy-sealstrategy).
 
-`ServerConfig.SealedBindHost` binds those listeners independently of every other
-`bind_address`, and defaults to loopback. **Leave it there unless remote Shamir
-officers must reach the ceremony**, in which case set it to a routable address
-deliberately and narrow it again afterwards. Binding the full API on `0.0.0.0`
-does not expose the pre-unseal surface — that separation is the point of the
-setting.
+### Collect the administrator's credential
+
+First boot writes the certificate and key to the data directory:
+
+```
+<data-dir>/admin/admin.crt
+<data-dir>/admin/admin.key
+```
+
+Copy both to the administrator's machine over a secure channel, then delete them
+from the server. Log in with `quicbaas auth login --method mtls`.
+
+To keep the private key off the server, set `auth.bootstrap_admin_csr_path` to
+the administrator's CSR before `quicbaasd init`. Only `admin.crt` is written.
+
+## First run with Shamir shares
+
+Read [the Shamir flow](cli.md#shamir-flow) first: this version has no verb that
+seals the shares to officers. The server starts sealed, and the administrator is
+created after the first unseal.
 
 ## Common tasks
 
-### Enrol officers and distribute shares
+### See how far the ceremony is
 
 ```bash
-# Once per officer. The answer is the officer's certificate, not a share.
-quicbaas init officer register --username alice --csr alice.csr --output alice.crt
-
-# Then run the ceremony, naming every officer.
-quicbaas init initialize --so-pin "$SO_PIN" --user-pin "$USER_PIN" --threshold 2 \
-    --so alice:alice.csr --so bob:bob.csr --so carol:carol.csr
-
-# Who is enrolled, and where the ceremony got to.
-quicbaas init officer list
 quicbaas init status
+quicbaas init officer list
 ```
 
-These are operator-side verbs against a running, sealed daemon that
-`quicbaasd init --barrier-strategy shamir` has prepared. The ceremony seals one
-share to each officer.
+This build's CLI has no `claim-cert`, `claim-share` or `enroll-external-officer`
+verb; an officer claims over the [API](api.md#ceremony).
 
-No CLI verb claims or submits a share. Each officer claims their own share over
-the API, with their own certificate:
-`POST /v1/barrier/officers/{username}/claim/begin`, then `claim/complete`. It is
-two calls because the officer uses their credential in between. Claim every
-share before the daemon restarts: an unclaimed share is lost. A quorum then
-unseals through the API; see
-[Holder quorum](../barrier/api.md#holder-quorum). The full sequence is in
-[`cli.md`](cli.md#shamir-the-ceremony-flow).
+### Let remote officers reach a sealed server
 
-### Get an officer's certificate
+Before unseal the server listens on loopback and its Unix socket only. Set
+`server.sealed_bind_host` to a routable address for the ceremony, and set it back
+afterwards.
 
-`quicbaas init officer register` signs the officer's CSR and writes the
-certificate to `--output`. There is no separate step to claim it.
-
-### Sign a CSR during the ceremony
+### Get a server's CA bundle on a new machine
 
 ```bash
-quicbaas init sign-csr --username alice --csr alice.csr --role officer --so-pin "$SO_PIN"
+quicbaas bootstrap spki --server-url https://quicbaas.example.com:8443 \
+  --spki-pin <sha256-hex> --bundle-output ca.pem
 ```
 
-This is the ceremony-time path. In normal operation, certificate issuance is
-[`../certificate-authority/`](../certificate-authority/user.md).
-
-### Establish trust from a node that trusts nothing
-
-```bash
-quicbaas bootstrap auto --server-url https://node1.example.com:8443
-```
-
-`auto` tries DANE, Noise_NK, SPKI-pinned TLS and direct HTTPS, in that order;
-you can name one instead with `quicbaas bootstrap dane`, `noise`, `spki` or
-`direct`. They are alternatives, not layers. Which is right depends on what your
-environment can already vouch for: DNSSEC, a pre-shared static key, or a pinned
-public key.
+Use `dane` if the server publishes DNSSEC-signed TLSA records, `noise` if you have
+its bootstrap public key, and `spki` if you have a pin. `direct` verifies nothing
+extra. `auto` tries them in that order and ends with `direct`.
 
 ## Troubleshooting
 
-| Symptom | Likely cause |
+| Symptom | Cause and fix |
 |---|---|
-| Every API call 503s on a fresh server | Correct: the barrier is not initialised. Run the ceremony. |
-| A remote officer cannot reach the ceremony | `sealed_bind_host` defaults to loopback. It is separate from every other bind address. |
-| Ceremony completes but the server stays sealed | Initialisation and unseal are different steps. For a passphrase, `quicbaas barrier unseal`; for Shamir, a quorum submits its shares through the [API](../barrier/api.md#holder-quorum). |
-| `quicbaas init initialize` does not suit a passphrase deployment | Correct. It runs the Shamir ceremony. A passphrase deployment is initialised by `quicbaasd init`, on the daemon's host. |
-| `quicbaasd init` says already initialised | It is once-only. You want `barrier unseal` or `barrier status`. |
-| Shamir ceremony stalls partway | An officer has not enrolled, or has begun a share claim and not completed it. `quicbaas init status` shows where the ceremony stopped, and `quicbaas init officer list` who is enrolled. |
-| Data directory moved and nothing works | The barrier state lives there. Move it back or treat it as a restore. |
+| Most API calls answer 503 on a new server | The barrier is sealed. Unseal it. |
+| `quicbaas init initialize` or `sign-csr` is refused | These need an unsealed server and an authorized login. |
+| A remote officer cannot connect | `server.sealed_bind_host` is loopback by default. |
+| `iam.spiffe_trust_domain is required` | Set it in the configuration file. |
+| Init says it already ran | It runs once for each data directory. Use `quicbaas barrier status`. |
+| Init or start refuses `bootstrap.seed` | This build does not apply a seed. Remove the key. |
+| The server refuses to start without an administrator | The message names the cause. Fix it and start again; first boot resumes. |
 
-## What this feature does not do
+## See also
 
-- **It does not run twice.** Initialisation is once per barrier. There is no
-  re-init that preserves data.
-- **It does not unseal.** Ceremony creates; unseal opens. Different verbs,
-  different feature.
-- **It does not provision hosts.** Getting the binary onto a machine is outside
-  this repository.
+- [Barrier user guide](../barrier/user.md)
+- [Certificate authority user guide](../certificate-authority/user.md)
