@@ -1,6 +1,6 @@
 # Plugin conformance
 
-> **Status: NORMATIVE** · Last verified: 2026-12-27
+> **Status: NORMATIVE** · Last verified: 2026-12-29
 > Planned: nothing on this page is on main yet.
 
 ## Scope
