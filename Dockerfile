@@ -50,7 +50,7 @@ RUN CGO_ENABLED=0 GOOS=linux go build -mod=mod -tags "${BUILD_TAGS}" -buildvcs=f
 RUN file quicbaasd && file quicbaas
 
 # Stage 2: minimal runtime.
-FROM alpine:3.25.0
+FROM alpine:3.25.1
 
 # Runtime dependencies, patched; the daemon runs worker and train containers through the docker CLI and needs git.
 # The build runs both, so an image without them fails here, not at the first SDLC job.
@@ -64,7 +64,7 @@ RUN addgroup -g 1000 quicbaas && \
     adduser -D -u 1000 -G quicbaas quicbaas
 
 # Create directories
-RUN mkdir -p /data /var/log/quicbaas /var/run/quicbaas && \
+RUN mkdir -p /data /etc/quicbaas /var/log/quicbaas /var/run/quicbaas && \
     chown -R quicbaas:quicbaas /data /var/log/quicbaas /var/run/quicbaas
 
 # Copy binaries from builder
@@ -99,8 +99,9 @@ ENV QUICBAAS_LOG_LEVEL=info \
 # Entry point - the daemon
 ENTRYPOINT ["quicbaasd"]
 
-# Default command - use config file if present
-CMD ["--config", "/data/config.yaml"]
+# Default command: a node from its one configuration file, /etc/quicbaas/config.yaml.
+# The first start on an empty /data needs no init and no other step.
+CMD ["node", "--config", "/etc/quicbaas/config.yaml"]
 
 # Labels
 LABEL org.opencontainers.image.title="QuicBaaS" \
