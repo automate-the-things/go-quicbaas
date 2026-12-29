@@ -400,12 +400,19 @@ func (a *SchedulerAdapter) ResumeJob(ctx context.Context, req *ResumeSchedulerJo
 }
 
 // CancelJob cancels a scheduled job.
+//
+// Exception to the reserved-handler rule: a tenant cancels its OWN
+// kms.grace_period job. KMSService.RotateKey returns that job's id as
+// GracePeriodJobID so the tenant can call the grace period off and keep the
+// old key version enabled. Only cancel opens, and only for that handler: the
+// service-job and every platform handler stay refused, and a job of another
+// tenant is still not found.
 func (a *SchedulerAdapter) CancelJob(ctx context.Context, req *CancelSchedulerJobRequest) (*CancelSchedulerJobResponse, error) {
 	tenantID, err := schedulerTenantResolveID(ctx, "CancelJob", req.TenantID)
 	if err != nil {
 		return nil, err
 	}
-	if err := a.refuseTenantInternalJob(ctx, "CancelJob", req.JobID, tenantID); err != nil {
+	if err := a.refuseTenantReservedJob(ctx, "CancelJob", req.JobID, tenantID, schedulerServiceInternalHandler); err != nil {
 		return nil, err
 	}
 
@@ -602,7 +609,8 @@ type gracePeriodPayload struct {
 
 // schedulerServiceInternalHandler is the handler whose jobs only its owning
 // service writes (KMSService.RotateKey files kms.grace_period through
-// ScheduleJob). Its jobs are tenant-owned and run bound to that tenant.
+// ScheduleJob). Its jobs are tenant-owned and run bound to that tenant; the
+// tenant may cancel its own (see CancelJob) and makes no other write.
 const schedulerServiceInternalHandler = "kms.grace_period"
 
 // schedulerRefuseReservedHandler refuses a scheduler API write that names, or
@@ -611,7 +619,8 @@ const schedulerServiceInternalHandler = "kms.grace_period"
 // scheduled only by its owning service's internal registration, the
 // service-internal kms.grace_period, or the service plane's service-job,
 // whose jobs DeployJob files from a signed manifest. It applies to every caller, the system
-// tenant included.
+// tenant included. CancelJob alone lets a tenant cancel its own
+// kms.grace_period job (see CancelJob).
 func schedulerRefuseReservedHandler(operation, handler string) error {
 	if handler != schedulerServiceInternalHandler && handler != serviceplane.ServiceJobHandler &&
 		!scheduler.IsPlatformHandler(handler) {
@@ -624,9 +633,18 @@ func schedulerRefuseReservedHandler(operation, handler string) error {
 // refuseTenantInternalJob refuses a tenant caller a change of a job run by a
 // reserved handler (see schedulerRefuseReservedHandler): the service that
 // filed the job in the tenant's namespace is the only one that pauses,
-// resumes, cancels or deletes it, and it does so on the engine. The system
-// caller (an empty tenantID) operates the platform's jobs and passes.
+// resumes or deletes it, and it does so on the engine. The one exception, a
+// tenant's cancel of its own kms.grace_period job, is granted by CancelJob
+// through refuseTenantReservedJob. The system caller (an empty tenantID)
+// operates the platform's jobs and passes.
 func (a *SchedulerAdapter) refuseTenantInternalJob(ctx context.Context, operation string, jobID uint64, tenantID string) error {
+	return a.refuseTenantReservedJob(ctx, operation, jobID, tenantID, "")
+}
+
+// refuseTenantReservedJob is refuseTenantInternalJob with one reserved handler,
+// tenantMay, that the tenant may write on its own job (empty for none). The
+// tenant check runs first, so a job of another tenant is not found either way.
+func (a *SchedulerAdapter) refuseTenantReservedJob(ctx context.Context, operation string, jobID uint64, tenantID, tenantMay string) error {
 	if tenantID == "" {
 		return nil
 	}
@@ -636,6 +654,9 @@ func (a *SchedulerAdapter) refuseTenantInternalJob(ctx context.Context, operatio
 	}
 	if err := schedulerTenantEnforceAccess(tenantID, job.TargetTenantID, operation); err != nil {
 		return err
+	}
+	if tenantMay != "" && job.Handler == tenantMay {
+		return nil
 	}
 	return schedulerRefuseReservedHandler(operation, job.Handler)
 }
