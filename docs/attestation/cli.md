@@ -1,16 +1,17 @@
 # Attestation — CLI
 
-> **Status: NORMATIVE** · Last verified: 2026-10-01
+> **Status: NORMATIVE** · Last verified: 2026-12-27
 > Every verb and flag, with runnable examples. Feature folder: `docs/attestation/`.
 
 `quicbaas attestation` routes through the active `--transport` and acts on the
 authenticated tenant. The global `--tenant` flag has **no effect** on these
 verbs: the server reads the tenant from your credentials only. `--output`
-selects `table` (default), `json` or `yaml`.
+selects `table` (default), `json` or `yaml`; the two `delete` commands print a plain
+line whatever it says.
 
 | Command | Flags |
 |---|---|
-| `attestation endorsement put <name>` | `--kind ak-root\|reference-signer`, `--certificate FILE` or `--public-key FILE` |
+| `attestation endorsement put <name>` | `--kind ak-root\|reference-signer\|image-signer\|manifest-signer`, `--certificate FILE` or `--public-key FILE` (`reference-signer` only) |
 | `attestation endorsement list` | `--kind` |
 | `attestation endorsement delete <name>` | — |
 | `attestation reference-values put <name>` | `--corim FILE` (COSE_Sign1 signed CoRIM) |
@@ -34,7 +35,7 @@ The CLI rejects these locally and exits non-zero without contacting the server:
 - `reference-values put` without `--corim`; `appraise-quote` without
   `--ak-cert`, `--quote` or `--signature`; any named file that cannot be read.
 - `--nonce` that is not hex.
-- `--pcr` that is not `IDX=HEX` with a decimal index.
+- `--pcr` that is not `IDX=HEX` with a decimal index and a hex digest.
 
 `--kind` on `endorsement put` is checked by the server, which refuses a
 missing or unknown kind.
@@ -50,6 +51,7 @@ error: the `baseline` check reports `absent`.
 
 ## Verbs with no CLI
 
-`Verify`, `VerifyChain`, `VerifyImageSignature` and `AttestContainer` have no
+No flag sends a launch log. `Verify`, `VerifyChain`, `VerifyImageSignature` and `AttestContainer` have no
 `quicbaas attestation` verb. Call them through the SDK
-(`client.Security().Attestation()`), REST or MCP; see [api.md](api.md).
+(`client.Security().Attestation()`). The first two and `AttestContainer` are also
+on REST, gRPC and MCP; see [api.md](api.md).
