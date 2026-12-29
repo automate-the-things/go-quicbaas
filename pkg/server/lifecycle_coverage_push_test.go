@@ -895,6 +895,7 @@ func TestCovPush_StartService_CacheConfigPaths(t *testing.T) {
 
 	srv, err := NewServer(cfg)
 	require.NoError(t, err)
+	t.Cleanup(func() { closeStartedService(t, srv) })
 
 	err = srv.initialize()
 	assert.NoError(t, err)
@@ -918,6 +919,7 @@ func TestCovPush_StartService_WithBackupManager(t *testing.T) {
 
 	srv, err := NewServer(cfg)
 	require.NoError(t, err)
+	t.Cleanup(func() { closeStartedService(t, srv) })
 
 	err = srv.initialize()
 	assert.NoError(t, err)

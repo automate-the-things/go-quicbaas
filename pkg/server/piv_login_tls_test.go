@@ -76,7 +76,7 @@ func newOperatorTLSIntegrationNode(t *testing.T) (*Server, service.IAMComponents
 	wireCAAdapter(t, srv)
 
 	require.NoError(t, srv.initStandaloneQRDBNode(), "qrdb node init")
-	t.Cleanup(func() { closeStartedService(t, srv) })
+	t.Cleanup(func() { assert.NoError(t, srv.stopQRDBNode(), "stopping the qrdb node") })
 	srv.qrdbClient = newNodeBackedShardedClient(srv.qrdbNode)
 	// startService publishes the persistent data-plane barrier once the
 	// listeners are up; until then the node's sealed-window gate answers every
