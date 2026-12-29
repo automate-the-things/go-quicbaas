@@ -16,6 +16,7 @@ package quicbaas.trustedca.v1;
 
 option go_package = "github.com/jeremyhahn/go-quicbaas/api/proto;proto";
 
+import "google/protobuf/timestamp.proto";
 import "pkg/api/grpc/proto/qrdbv1/authz.proto";
 
 // =============================================================================
@@ -80,6 +81,13 @@ service TrustedCAService {
 
   // EnrollDevice performs the complete TCG device enrollment.
   rpc EnrollDevice(TrustedCAEnrollDeviceRequest) returns (TrustedCAEnrollDeviceResponse) {
+      option (qrdb.v1.permission) = "certs:generate";
+  }
+
+  // IssueDeviceIdentity issues the IDevID certificate of a TCG-CSR-IDEVID and
+  // the certificate of the IAK it names, in the system tenant only.
+  // CertificateService serves the same verb on the Unix socket alone.
+  rpc IssueDeviceIdentity(TrustedCAIssueDeviceIdentityRequest) returns (TrustedCAIssueDeviceIdentityResponse) {
       option (qrdb.v1.permission) = "certs:generate";
   }
 }
@@ -233,4 +241,27 @@ message TrustedCAEnrollDeviceResponse {
   bytes credential_blob = 3;
   bytes encrypted_secret = 4;
   bytes plain_secret = 5;
+}
+
+// TrustedCAIssueDeviceIdentityRequest asks for a TCG device identity
+// certificate.
+message TrustedCAIssueDeviceIdentityRequest {
+  // type is "idevid". "ek" and "ak" are refused as unimplemented: the request
+  // has no field for evidence that such a key is held by a TPM.
+  string type = 1;
+  string device_id = 2;
+  // csr_pem is the TCG-CSR-IDEVID, PEM-wrapped or raw packed bytes.
+  bytes csr_pem = 3;
+  bytes qualifying_data = 4;
+  int32 validity_days = 5;
+  string tenant_id = 6;
+}
+
+message TrustedCAIssueDeviceIdentityResponse {
+  bytes certificate_pem = 1;
+  bytes iak_certificate_pem = 2;
+  bytes chain_pem = 3;
+  string serial_number = 4;
+  google.protobuf.Timestamp not_before = 5;
+  google.protobuf.Timestamp not_after = 6;
 }

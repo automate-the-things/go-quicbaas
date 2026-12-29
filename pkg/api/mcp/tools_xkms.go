@@ -689,7 +689,7 @@ func (r *ToolRegistry) registerTrustedCATools() {
 		InputSchema: map[string]interface{}{
 			"type": "object",
 			"properties": map[string]interface{}{
-				"profile":       map[string]interface{}{"type": "string", "description": "Certificate profile (server, client, idevid)"},
+				"profile":       map[string]interface{}{"type": "string", "description": "Certificate profile (server, client, idevid); empty applies the CA's default. A tenant on a node with a SPIFFE trust domain must name client"},
 				"common_name":   map[string]interface{}{"type": "string", "description": "Certificate common name"},
 				"organization":  map[string]interface{}{"type": "string", "description": "Organization name"},
 				"sans":          map[string]interface{}{"type": "array", "description": "Subject alternative names", "items": map[string]interface{}{"type": "string"}},
@@ -697,7 +697,7 @@ func (r *ToolRegistry) registerTrustedCATools() {
 				"algorithm":     map[string]interface{}{"type": "string", "description": "Key algorithm: ecdsa-p256, ecdsa-p384, rsa-2048, rsa-3072, rsa-4096 or ed25519 (aliases such as rsa2048 are accepted; empty means ecdsa-p256)"},
 				"tenant_id":     map[string]interface{}{"type": "string", "description": "Tenant scope; defaults to the authenticated tenant"},
 			},
-			"required": []string{"profile", "common_name"},
+			"required": []string{"common_name"},
 		},
 	})
 
@@ -2171,10 +2171,6 @@ func (r *ToolRegistry) handleTrustedCASignCSR(ctx context.Context, args map[stri
 
 // handleTrustedCAIssueCert issues a new certificate.
 func (r *ToolRegistry) handleTrustedCAIssueCert(ctx context.Context, args map[string]interface{}) (interface{}, error) {
-	profile := getString(args, "profile")
-	if profile == "" {
-		return nil, api.NewRequiredFieldError("profile")
-	}
 	commonName := getString(args, "common_name")
 	if commonName == "" {
 		return nil, api.NewRequiredFieldError("common_name")
@@ -2184,7 +2180,7 @@ func (r *ToolRegistry) handleTrustedCAIssueCert(ctx context.Context, args map[st
 		return nil, err
 	}
 	resp, err := ca.IssueCertificate(ctx, &transport.IssueCertificateRequest{
-		Profile:      profile,
+		Profile:      getString(args, "profile"),
 		CommonName:   commonName,
 		Organization: getString(args, "organization"),
 		SANs:         getStringSlice(args, "sans"),

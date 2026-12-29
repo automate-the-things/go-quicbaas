@@ -553,6 +553,14 @@ func (a *xkmsCAServicer) RevokeCertificate(ctx context.Context, req *xkmstranspo
 		return nil, err
 	}
 
+	// A named tenant is the caller's own or the request is refused, whoever
+	// owns the certificate; an empty one is not checked, as in GenerateCRL.
+	if req.TenantID != "" {
+		if _, err := a.resolveTenant(ctx, "revoke", req.TenantID); err != nil {
+			return nil, err
+		}
+	}
+
 	if err := service.BindToIssuingTenant(ctx, ca, serial); err != nil {
 		return nil, err
 	}

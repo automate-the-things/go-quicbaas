@@ -36,7 +36,10 @@ them. The node's TCP gRPC listener carries the same CA verbs on go-xkms's
 canonical `xkms.v1.KeystoreService`. There, issuance is bound to the caller's
 tenant and stamped with the configured SPIFFE trust domain, and TCG
 certificates are issued for the system tenant only, as on every other
-transport. QUIC carries it as REST over HTTP/3: the
+transport. Every gRPC, Unix and embedded path refuses service-kind identities
+and bare-key EK and AK requests as REST and MCP do
+([api.md](api.md#service-kind-spiffe-identities)). When the node adopts another
+CA, an adapter already handed out serves the adopted one. QUIC carries it as REST over HTTP/3: the
 SDK QUIC transport is the REST client, and the node's unified REST/HTTP3
 listener serves the same `/api/v1/xkms/ca/*` routes.
 

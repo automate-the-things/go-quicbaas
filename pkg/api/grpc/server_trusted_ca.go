@@ -15,14 +15,18 @@ package grpc
 
 import (
 	"context"
+	"errors"
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/types/known/timestamppb"
 
 	xkmstransport "github.com/jeremyhahn/go-xkms/sdk/go/transport"
 
 	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
+	"github.com/jeremyhahn/go-quicbaas/pkg/api/xkmsca"
+	qberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 )
 
@@ -60,6 +64,17 @@ func (s *trustedCAServer) trustedCAService(reqNil bool) (service.TrustedCAServic
 	return ca, nil
 }
 
+// trustedCAError converts a CA error to its gRPC status. The CA adapter's
+// refusals class themselves (ErrorCode) and are no QBError, which toProtoError
+// would answer as Internal.
+func trustedCAError(err error) error {
+	var coded interface{ ErrorCode() qberrors.ErrorCode }
+	if errors.As(err, &coded) {
+		return status.Error(errorCodeToGRPCCode(coded.ErrorCode()), err.Error())
+	}
+	return toProtoError(err)
+}
+
 // GetCABundle returns the CA certificate chain.
 func (s *trustedCAServer) GetCABundle(ctx context.Context, req *pb.TrustedCAGetCABundleRequest) (*pb.TrustedCAGetCABundleResponse, error) {
 	ca, err := s.trustedCAService(req == nil)
@@ -70,7 +85,7 @@ func (s *trustedCAServer) GetCABundle(ctx context.Context, req *pb.TrustedCAGetC
 		StoreType: req.StoreType, Algorithm: req.Algorithm, TenantID: req.TenantId,
 	})
 	if err != nil {
-		return nil, toProtoError(err)
+		return nil, trustedCAError(err)
 	}
 	return &pb.TrustedCAGetCABundleResponse{
 		BundlePem: resp.BundlePEM, Certificates: resp.Certificates, ContentType: resp.ContentType,
@@ -87,7 +102,7 @@ func (s *trustedCAServer) GetCACertificate(ctx context.Context, req *pb.TrustedC
 		Identity: req.Identity, TenantID: req.TenantId,
 	})
 	if err != nil {
-		return nil, toProtoError(err)
+		return nil, trustedCAError(err)
 	}
 	return &pb.TrustedCAGetCACertificateResponse{
 		CertificatePem: resp.CertificatePEM, Subject: resp.Subject, Issuer: resp.Issuer,
@@ -107,7 +122,7 @@ func (s *trustedCAServer) SignCSR(ctx context.Context, req *pb.TrustedCASignCSRR
 		AttestationData: req.AttestationData, AttestationSig: req.AttestationSig, AttestationNonce: req.AttestationNonce,
 	})
 	if err != nil {
-		return nil, toProtoError(err)
+		return nil, trustedCAError(err)
 	}
 	return &pb.TrustedCASignCSRResponse{
 		CertificatePem: resp.CertificatePEM, ChainPem: resp.ChainPEM, SerialNumber: resp.SerialNumber,
@@ -126,7 +141,7 @@ func (s *trustedCAServer) IssueCertificate(ctx context.Context, req *pb.TrustedC
 		ValidityDays: int(req.ValidityDays), Algorithm: req.Algorithm, TenantID: req.TenantId,
 	})
 	if err != nil {
-		return nil, toProtoError(err)
+		return nil, trustedCAError(err)
 	}
 	return &pb.TrustedCAIssueCertificateResponse{
 		CertificatePem: resp.CertificatePEM, ChainPem: resp.ChainPEM,
@@ -144,7 +159,7 @@ func (s *trustedCAServer) RevokeCertificate(ctx context.Context, req *pb.Trusted
 		SerialNumber: req.SerialNumber, Reason: int(req.Reason), TenantID: req.TenantId,
 	})
 	if err != nil {
-		return nil, toProtoError(err)
+		return nil, trustedCAError(err)
 	}
 	return &pb.TrustedCARevokeCertificateResponse{Success: resp.Success, Message: resp.Message}, nil
 }
@@ -157,7 +172,7 @@ func (s *trustedCAServer) GenerateCRL(ctx context.Context, req *pb.TrustedCAGene
 	}
 	resp, err := ca.GenerateCRL(ctx, &xkmstransport.GenerateCRLRequest{TenantID: req.TenantId})
 	if err != nil {
-		return nil, toProtoError(err)
+		return nil, trustedCAError(err)
 	}
 	return &pb.TrustedCAGenerateCRLResponse{CrlPem: resp.CRLPEM}, nil
 }
@@ -172,7 +187,7 @@ func (s *trustedCAServer) IsRevoked(ctx context.Context, req *pb.TrustedCAIsRevo
 		SerialNumber: req.SerialNumber, TenantID: req.TenantId,
 	})
 	if err != nil {
-		return nil, toProtoError(err)
+		return nil, trustedCAError(err)
 	}
 	return &pb.TrustedCAIsRevokedResponse{Revoked: resp.Revoked, Reason: int32(resp.Reason), Message: resp.Message}, nil
 }
@@ -200,7 +215,7 @@ func (s *trustedCAServer) IssueEKCertificate(ctx context.Context, req *pb.Truste
 		CommonName: req.CommonName, Organization: req.Organization, EKPublicKey: req.EkPublicKey, TenantID: req.TenantId,
 	})
 	if err != nil {
-		return nil, toProtoError(err)
+		return nil, trustedCAError(err)
 	}
 	return &pb.TrustedCAIssueEKCertificateResponse{
 		CertificateDer: resp.CertificateDER, CertificatePem: resp.CertificatePEM, SerialNumber: resp.SerialNumber,
@@ -217,7 +232,7 @@ func (s *trustedCAServer) IssueAKCertificate(ctx context.Context, req *pb.Truste
 		CommonName: req.CommonName, Organization: req.Organization, PublicKey: req.PublicKey, TenantID: req.TenantId,
 	})
 	if err != nil {
-		return nil, toProtoError(err)
+		return nil, trustedCAError(err)
 	}
 	return &pb.TrustedCAIssueAKCertificateResponse{
 		CertificateDer: resp.CertificateDER, CertificatePem: resp.CertificatePEM, SerialNumber: resp.SerialNumber,
@@ -234,7 +249,7 @@ func (s *trustedCAServer) SignTCGCSR(ctx context.Context, req *pb.TrustedCASignT
 		CommonName: req.CommonName, Organization: req.Organization, TCGCSR: req.TcgCsr, TenantID: req.TenantId,
 	})
 	if err != nil {
-		return nil, toProtoError(err)
+		return nil, trustedCAError(err)
 	}
 	return &pb.TrustedCASignTCGCSRResponse{IakCertDer: resp.IAKCertDER, IdevidCertDer: resp.IDevIDCertDER}, nil
 }
@@ -249,10 +264,47 @@ func (s *trustedCAServer) EnrollDevice(ctx context.Context, req *pb.TrustedCAEnr
 		CommonName: req.CommonName, Organization: req.Organization, PackedCSR: req.PackedCsr, TenantID: req.TenantId,
 	})
 	if err != nil {
-		return nil, toProtoError(err)
+		return nil, trustedCAError(err)
 	}
 	return &pb.TrustedCAEnrollDeviceResponse{
 		IakCertDer: resp.IAKCertDER, IdevidCertDer: resp.IDevIDCertDER,
 		CredentialBlob: resp.CredentialBlob, EncryptedSecret: resp.EncryptedSecret, PlainSecret: resp.PlainSecret,
+	}, nil
+}
+
+// IssueDeviceIdentity issues an IDevID certificate, and the certificate of the
+// IAK its TCG-CSR names, through the CertificateService facade that serves the
+// verb on every other transport: it binds the tenant and refuses any but the
+// system tenant. An EK or AK is refused before the facade is reached, as
+// IssueEKCertificate and IssueAKCertificate refuse it.
+func (s *trustedCAServer) IssueDeviceIdentity(ctx context.Context, req *pb.TrustedCAIssueDeviceIdentityRequest) (*pb.TrustedCAIssueDeviceIdentityResponse, error) {
+	if req == nil {
+		return nil, status.Error(codes.InvalidArgument, "request is nil")
+	}
+	if req.Type == service.DeviceIdentityTypeEK || req.Type == service.DeviceIdentityTypeAK {
+		return nil, trustedCAError(&xkmsca.XKMSCATCGEvidenceRequiredError{Op: "issue " + req.Type + " certificate"})
+	}
+	certs := s.service.Certificate()
+	if certs == nil {
+		return nil, status.Error(codes.Unimplemented, "certificate service not available")
+	}
+	resp, err := certs.IssueDeviceIdentity(ctx, &service.IssueDeviceIdentityRequest{
+		Type:           req.Type,
+		DeviceID:       req.DeviceId,
+		CSRPEM:         req.CsrPem,
+		QualifyingData: req.QualifyingData,
+		ValidityDays:   int(req.ValidityDays),
+		TenantID:       req.TenantId,
+	})
+	if err != nil {
+		return nil, trustedCAError(err)
+	}
+	return &pb.TrustedCAIssueDeviceIdentityResponse{
+		CertificatePem:    resp.CertificatePEM,
+		IakCertificatePem: resp.IAKCertificatePEM,
+		ChainPem:          resp.ChainPEM,
+		SerialNumber:      resp.SerialNumber,
+		NotBefore:         timestamppb.New(resp.NotBefore),
+		NotAfter:          timestamppb.New(resp.NotAfter),
 	}, nil
 }

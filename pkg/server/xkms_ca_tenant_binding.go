@@ -105,14 +105,20 @@ func callerTenant(ctx context.Context, tenantID string) string {
 // an unset kind comes from the profile, as the xkmsca servicer sets it on every
 // other transport; an unset workload name is left to go-xkms, which owns the
 // SPIFFE name policy (docs/SPEC.md) and derives it from the CSR's common name.
+// A service-kind identity, named or derived, is refused before the CA is called.
 func (c callerTenantCA) SignCSRWithSPIFFE(ctx context.Context, csrPEM []byte, profile string, validityDays int, trustDomain, tenantID, kind, name string) (*x509.Certificate, error) {
 	tenant := callerTenant(ctx, tenantID)
 	td := trustDomain
 	if td == "" {
 		td = c.trustDomain
 	}
-	if td != "" && tenant != "" && kind == "" {
-		kind = service.SPIFFEKindForProfile(profile)
+	if td != "" && tenant != "" {
+		if kind == "" {
+			kind = service.SPIFFEKindForProfile(profile)
+		}
+		if kind == qrdbsdk.SpiffeKindService {
+			return nil, &xkmsca.XKMSCAServiceKindRefusedError{Op: "sign csr", Profile: profile}
+		}
 	}
 	return c.CA.SignCSRWithSPIFFE(ctx, csrPEM, profile, validityDays, td, tenant, kind, name)
 }
@@ -122,7 +128,8 @@ func (c callerTenantCA) SignCSRWithSPIFFE(ctx context.Context, csrPEM []byte, pr
 // it issues through the TrustedCA with the request the xkmsca servicer builds,
 // so the certificate carries the tenant SPIFFE SAN and a key of that algorithm.
 // The wrapped CA's own raw call ignores algorithm, so it only serves requests
-// that name none; without a TrustedCA a named algorithm is refused.
+// that name none; without a TrustedCA a named algorithm is refused. A profile
+// that would stamp a service-kind identity is refused before the CA is called.
 func (c callerTenantCA) IssueCertificateRaw(
 	ctx context.Context,
 	commonName, organization string,
@@ -135,6 +142,11 @@ func (c callerTenantCA) IssueCertificateRaw(
 		return nil, nil, nil, "", err
 	}
 	tenant := callerTenant(ctx, tenantID)
+	if tenant != "" {
+		if err := xkmsca.ServiceKindRefusal("issue certificate", c.trustDomain, profile); err != nil {
+			return nil, nil, nil, "", err
+		}
+	}
 	if attrs == nil && (c.trustDomain == "" || tenant == "" || c.issuer == nil) {
 		return c.CA.IssueCertificateRaw(ctx, commonName, organization, sans, validityDays, profile, algorithm, tenant)
 	}
@@ -186,22 +198,22 @@ func tcgCallerAllowed(ctx context.Context) error {
 	return xkmsca.ErrXKMSCATCGTenantUnsupported
 }
 
-// IssueEKCertificateRaw forwards to the wrapped TCG CA, for the system tenant
-// only.
-func (c callerTenantTCGCA) IssueEKCertificateRaw(ctx context.Context, commonName, organization string, ekPubDER []byte) ([]byte, error) {
+// IssueEKCertificateRaw refuses every caller: the request carries no evidence
+// that the key is a TPM's (xkmsca.XKMSCATCGEvidenceRequiredError).
+func (c callerTenantTCGCA) IssueEKCertificateRaw(ctx context.Context, _, _ string, _ []byte) ([]byte, error) {
 	if err := tcgCallerAllowed(ctx); err != nil {
 		return nil, err
 	}
-	return c.tcg.IssueEKCertificateRaw(ctx, commonName, organization, ekPubDER)
+	return nil, &xkmsca.XKMSCATCGEvidenceRequiredError{Op: "issue ek certificate"}
 }
 
-// IssueAKCertificateRaw forwards to the wrapped TCG CA, for the system tenant
-// only.
-func (c callerTenantTCGCA) IssueAKCertificateRaw(ctx context.Context, commonName, organization string, pubDER []byte) ([]byte, error) {
+// IssueAKCertificateRaw refuses every caller: the request carries no evidence
+// that the key is a TPM's (xkmsca.XKMSCATCGEvidenceRequiredError).
+func (c callerTenantTCGCA) IssueAKCertificateRaw(ctx context.Context, _, _ string, _ []byte) ([]byte, error) {
 	if err := tcgCallerAllowed(ctx); err != nil {
 		return nil, err
 	}
-	return c.tcg.IssueAKCertificateRaw(ctx, commonName, organization, pubDER)
+	return nil, &xkmsca.XKMSCATCGEvidenceRequiredError{Op: "issue ak certificate"}
 }
 
 // SignTCGCSRIDevIDRaw forwards to the wrapped TCG CA, for the system tenant
