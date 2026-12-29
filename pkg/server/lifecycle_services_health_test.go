@@ -425,6 +425,25 @@ func TestServiceHealth_Grace(t *testing.T) {
 	})
 }
 
+// TestServiceHealth_AResumedMonitorCorrectsTheRecord: a monitor started over
+// a running instance whose readiness probe fails reports it not ready at the
+// probe's failure threshold, long before its grace ends, so a record that
+// says ready is corrected.
+func TestServiceHealth_AResumedMonitorCorrectsTheRecord(t *testing.T) {
+	svc := probedUnit()
+	engine := newProbedEngine(svc)
+	engine.answer(unitContainerName(svc, "web", true), 1)
+	plane := &healthPlane{}
+	l := probingLauncher(t, engine, plane)
+	if l.health.start(svc, engine, time.Hour) == nil {
+		t.Fatal("no monitor started")
+	}
+	eventually(t, "a report", func() bool { return len(plane.taken()) > 0 })
+	if r := plane.taken()[0]; r.ready || !strings.Contains(r.reason, `"web": `) || strings.Contains(r.reason, "waiting") {
+		t.Fatalf("first report %+v, want web not ready with its probe's error", r)
+	}
+}
+
 // TestServiceProbeAddress: a probe over the network reaches the endpoint the
 // plane records, which is the first port's.
 func TestServiceProbeAddress(t *testing.T) {
