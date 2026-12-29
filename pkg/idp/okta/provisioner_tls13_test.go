@@ -13,6 +13,7 @@
 package okta
 
 import (
+	"crypto/tls"
 	"testing"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/testutil/tls12peer"
@@ -20,6 +21,6 @@ import (
 
 // TestNew_DefaultClientRefusesTLS12 proves the default client refuses an org without TLS 1.3.
 func TestNew_DefaultClientRefusesTLS12(t *testing.T) {
-	peer := tls12peer.Start(t)
+	peer := tls12peer.Start(t, &tls.Config{MaxVersion: tls.VersionTLS12})
 	peer.RequireClientRefuses(t, New(Config{}, nil).httpClient)
 }

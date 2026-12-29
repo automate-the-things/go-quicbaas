@@ -18,6 +18,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"net/http"
@@ -39,15 +40,30 @@ type Peer struct {
 	requests atomic.Int64
 }
 
-// Start starts a Peer that is closed when t ends.
-func Start(t testing.TB) *Peer {
+// checkConfig refuses a configuration that lets the server speak TLS 1.3.
+func checkConfig(cfg *tls.Config) error {
+	if cfg == nil {
+		return errors.New("tls12peer: no TLS configuration")
+	}
+	if cfg.MaxVersion != tls.VersionTLS12 {
+		return fmt.Errorf("tls12peer: MaxVersion is %#04x, want TLS 1.2 (%#04x)", cfg.MaxVersion, tls.VersionTLS12)
+	}
+	return nil
+}
+
+// Start starts a Peer that serves with a copy of cfg and is closed when t
+// ends. The MaxVersion of cfg must be TLS 1.2; Start fails t otherwise.
+func Start(t testing.TB, cfg *tls.Config) *Peer {
 	t.Helper()
+	if err := checkConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
 	p := &Peer{Roots: x509.NewCertPool()}
 	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		p.requests.Add(1)
 		w.WriteHeader(http.StatusNoContent)
 	}))
-	srv.TLS = &tls.Config{MaxVersion: tls.VersionTLS12}
+	srv.TLS = cfg.Clone()
 	srv.Config.ErrorLog = log.New(io.Discard, "", 0)
 	srv.StartTLS()
 	t.Cleanup(srv.Close)

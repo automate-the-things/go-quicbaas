@@ -13,6 +13,7 @@
 package main
 
 import (
+	"crypto/tls"
 	"testing"
 	"time"
 
@@ -23,7 +24,7 @@ import (
 // TestTxnExecute_RefusesTLS12 proves `txn execute` refuses a server without
 // TLS 1.3.
 func TestTxnExecute_RefusesTLS12(t *testing.T) {
-	peer := tls12peer.Start(t)
+	peer := tls12peer.Start(t, &tls.Config{MaxVersion: tls.VersionTLS12})
 	savedAddress, savedTimeout := restAddress, globalTimeout
 	resetTxnState()
 	t.Cleanup(func() {

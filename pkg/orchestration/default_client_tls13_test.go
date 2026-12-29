@@ -13,6 +13,7 @@
 package orchestration
 
 import (
+	"crypto/tls"
 	"testing"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/testutil/tls12peer"
@@ -20,7 +21,7 @@ import (
 
 // TestDefaultProviderClientsRefuseTLS12 proves the default clients refuse a token endpoint and a model server without TLS 1.3.
 func TestDefaultProviderClientsRefuseTLS12(t *testing.T) {
-	peer := tls12peer.Start(t)
+	peer := tls12peer.Start(t, &tls.Config{MaxVersion: tls.VersionTLS12})
 	peer.RequireClientRefuses(t, NewOAuth2TokenRefresher(OAuth2RefresherConfig{}).cfg.HTTPClient)
 	peer.RequireClientRefuses(t, NewOpenVINOBackend(OpenVINOBackendConfig{}).config.HTTPClient)
 }

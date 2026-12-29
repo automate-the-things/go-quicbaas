@@ -15,6 +15,7 @@
 package ollama
 
 import (
+	"crypto/tls"
 	"testing"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/testutil/tls12peer"
@@ -22,6 +23,6 @@ import (
 
 // TestNewClient_RefusesTLS12 proves the client refuses an https server without TLS 1.3.
 func TestNewClient_RefusesTLS12(t *testing.T) {
-	peer := tls12peer.Start(t)
+	peer := tls12peer.Start(t, &tls.Config{MaxVersion: tls.VersionTLS12})
 	peer.RequireClientRefuses(t, NewClient(ClientConfig{BaseURL: peer.URL}).httpClient)
 }

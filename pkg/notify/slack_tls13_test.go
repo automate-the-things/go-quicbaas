@@ -13,6 +13,7 @@
 package notify
 
 import (
+	"crypto/tls"
 	"testing"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/testutil/tls12peer"
@@ -20,7 +21,7 @@ import (
 
 // TestSlackChannel_DefaultClientRefusesTLS12 proves the default client refuses a webhook host without TLS 1.3.
 func TestSlackChannel_DefaultClientRefusesTLS12(t *testing.T) {
-	peer := tls12peer.Start(t)
+	peer := tls12peer.Start(t, &tls.Config{MaxVersion: tls.VersionTLS12})
 	c, err := NewSlackChannel(SlackConfig{TenantID: "tenant-a", WebhookURL: peer.URL + "/hook"})
 	if err != nil {
 		t.Fatal(err)

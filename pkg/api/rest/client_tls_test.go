@@ -40,7 +40,7 @@ func TestWithTLS(t *testing.T) {
 	require.NoError(t, err)
 
 	t.Run("sets up TLS without certificates", func(t *testing.T) {
-		peer := tls12peer.Start(t)
+		peer := tls12peer.Start(t, &tls.Config{MaxVersion: tls.VersionTLS12})
 		client, err := NewRESTClient(peer.URL, log, WithTLS("", "", ""))
 		require.NoError(t, err)
 		defer client.Close()
