@@ -26,6 +26,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 )
 
 // =============================================================================
@@ -200,7 +202,7 @@ func (r *ExecContainerRuntime) BuildImage(ctx context.Context, spec *ImageBuildS
 	r.retryPendingRefs(ctx)
 	workDir, err := os.MkdirTemp("", "quicbaas-image-build-")
 	if err != nil {
-		return "", &ImageBuildError{Tags: spec.Tags, Cause: err}
+		return "", &container.ImageBuildError{Tags: spec.Tags, Cause: err}
 	}
 	defer func() {
 		if removeErr := os.RemoveAll(workDir); removeErr != nil {
@@ -209,12 +211,12 @@ func (r *ExecContainerRuntime) BuildImage(ctx context.Context, spec *ImageBuildS
 	}()
 	contextDir := filepath.Join(workDir, "context")
 	if err := os.Mkdir(contextDir, 0o700); err != nil {
-		return "", &ImageBuildError{Tags: spec.Tags, Cause: err}
+		return "", &container.ImageBuildError{Tags: spec.Tags, Cause: err}
 	}
 	iidFile := filepath.Join(workDir, "iid")
 	buildRef, err := newBuildRef()
 	if err != nil {
-		return "", &ImageBuildError{Tags: spec.Tags, Cause: err}
+		return "", &container.ImageBuildError{Tags: spec.Tags, Cause: err}
 	}
 	// The engine can apply buildRef and still fail the command (cancelled
 	// after export, an iidfile it could not write), so the cleanup is
@@ -231,20 +233,20 @@ func (r *ExecContainerRuntime) BuildImage(ctx context.Context, spec *ImageBuildS
 	r.logger.Infof("container build: %s %s", r.command, strings.Join(spec.Tags, " "))
 	result, err := r.imageRunner()(ctx, r.command, imageCommand{Args: args, Stdin: spec.Dockerfile})
 	if err != nil {
-		return "", &ImageBuildError{Tags: spec.Tags, Cause: err}
+		return "", &container.ImageBuildError{Tags: spec.Tags, Cause: err}
 	}
 	if result.ExitCode != 0 {
-		return "", &ImageBuildError{
+		return "", &container.ImageBuildError{
 			Tags:  spec.Tags,
 			Cause: &CommandError{Command: r.command, Op: "build", Output: strings.TrimSpace(result.Stderr)},
 		}
 	}
 	id, err := os.ReadFile(iidFile) // #nosec G304 -- a path this function created under its own temp dir.
 	if err != nil {
-		return "", &ImageBuildError{Tags: spec.Tags, Cause: err}
+		return "", &container.ImageBuildError{Tags: spec.Tags, Cause: err}
 	}
 	if strings.TrimSpace(string(id)) == "" {
-		return "", &ImageBuildError{Tags: spec.Tags, Cause: errImageBuildNoID}
+		return "", &container.ImageBuildError{Tags: spec.Tags, Cause: errImageBuildNoID}
 	}
 	// The iidfile is the BUILDER's name for the image, which is not always
 	// the engine's: under docker's containerd image store BuildKit writes the
@@ -254,7 +256,7 @@ func (r *ExecContainerRuntime) BuildImage(ctx context.Context, spec *ImageBuildS
 	// only this build applied.
 	info, err := r.InspectImage(ctx, buildRef)
 	if err != nil {
-		return "", &ImageBuildError{Tags: spec.Tags, Cause: err}
+		return "", &container.ImageBuildError{Tags: spec.Tags, Cause: err}
 	}
 	// Before buildRef can be removed, the image gets a reference named by its
 	// own ID. Any process sharing the engine (another daemon building the
@@ -267,23 +269,23 @@ func (r *ExecContainerRuntime) BuildImage(ctx context.Context, spec *ImageBuildS
 	// runtime or another process, that returned the same image.
 	nonce, err := newBuildNonce()
 	if err != nil {
-		return "", &ImageBuildError{Tags: spec.Tags, Cause: err}
+		return "", &container.ImageBuildError{Tags: spec.Tags, Cause: err}
 	}
 	idRef, err := buildIDRef(nonce, info.ID)
 	if err != nil {
-		return "", &ImageBuildError{Tags: spec.Tags, Cause: err}
+		return "", &container.ImageBuildError{Tags: spec.Tags, Cause: err}
 	}
 	if err := r.TagImage(ctx, buildRef, idRef); err != nil {
 		// The engine may have applied idRef before the command failed
 		// (cancelled after the tag landed), so it is removed all the same.
 		r.dropIDRef(ctx, idRef)
-		return "", &ImageBuildError{Tags: spec.Tags, Cause: err}
+		return "", &container.ImageBuildError{Tags: spec.Tags, Cause: err}
 	}
 	for _, tag := range spec.Tags {
 		if err := r.TagImage(ctx, buildRef, tag); err != nil {
 			// The build failed and returns no ID: nothing needs the image.
 			r.dropIDRef(ctx, idRef)
-			return "", &ImageBuildError{Tags: spec.Tags, Cause: err}
+			return "", &container.ImageBuildError{Tags: spec.Tags, Cause: err}
 		}
 	}
 	r.removeBuildRef(ctx, buildRef)
@@ -498,13 +500,13 @@ func (r *ExecContainerRuntime) InspectImage(ctx context.Context, image string) (
 	}
 	result, err := r.imageRunner()(ctx, r.command, imageCommand{Args: []string{"image", "inspect", image}})
 	if err != nil {
-		return nil, &ImageInspectError{Image: image, Cause: err}
+		return nil, &container.ImageInspectError{Image: image, Cause: err}
 	}
 	if result.ExitCode != 0 {
 		if isImageNotFoundOutput(result.Stderr) {
-			return nil, &ImageNotFoundError{Image: image}
+			return nil, &container.ImageNotFoundError{Image: image}
 		}
-		return nil, &ImageInspectError{
+		return nil, &container.ImageInspectError{
 			Image: image,
 			Cause: &CommandError{Command: r.command, Op: "image inspect", Output: strings.TrimSpace(result.Stderr)},
 		}
@@ -527,10 +529,10 @@ type imageInspectRecord struct {
 func parseImageInspect(image, out string) (*ImageInfo, error) {
 	var records []imageInspectRecord
 	if err := json.Unmarshal([]byte(out), &records); err != nil {
-		return nil, &ImageInspectError{Image: image, Cause: err}
+		return nil, &container.ImageInspectError{Image: image, Cause: err}
 	}
 	if len(records) == 0 || strings.TrimSpace(records[0].ID) == "" {
-		return nil, &ImageNotFoundError{Image: image}
+		return nil, &container.ImageNotFoundError{Image: image}
 	}
 	record := records[0]
 	labels := record.Config.Labels
@@ -580,11 +582,11 @@ func (r *ExecContainerRuntime) TagImage(ctx context.Context, source, target stri
 	}
 	result, err := r.imageRunner()(ctx, r.command, imageCommand{Args: []string{"tag", source, target}})
 	if err != nil {
-		return &ImageTagError{Source: source, Target: target, Cause: err}
+		return &container.ImageTagError{Source: source, Target: target, Cause: err}
 	}
 	if result.ExitCode != 0 {
 		stderr := strings.TrimSpace(result.Stderr)
-		return &ImageTagError{
+		return &container.ImageTagError{
 			Source: source, Target: target,
 			Reason: classifyTagFailure(stderr),
 			Cause:  &CommandError{Command: r.command, Op: "tag", Output: stderr},
@@ -605,13 +607,13 @@ func (r *ExecContainerRuntime) PushImage(ctx context.Context, image string, auth
 	}
 	dialect, ok := registryDialects[r.command]
 	if !ok {
-		return "", &ImagePushError{Image: image, Cause: &ContainerRuntimeNotAvailableError{
+		return "", &container.ImagePushError{Image: image, Cause: &container.ContainerRuntimeNotAvailableError{
 			Message: r.command + " has no registry push support in this build",
 		}}
 	}
 	workDir, err := os.MkdirTemp("", "quicbaas-image-push-")
 	if err != nil {
-		return "", &ImagePushError{Image: image, Cause: err}
+		return "", &container.ImagePushError{Image: image, Cause: err}
 	}
 	defer func() {
 		if removeErr := os.RemoveAll(workDir); removeErr != nil {
@@ -622,7 +624,7 @@ func (r *ExecContainerRuntime) PushImage(ctx context.Context, image string, auth
 	var configArgs []string
 	if auth != nil {
 		if configArgs, err = r.registryLogin(ctx, dialect, workDir, RegistryHost(image), auth); err != nil {
-			return "", &ImagePushError{Image: image, Cause: err}
+			return "", &container.ImagePushError{Image: image, Cause: err}
 		}
 	}
 
@@ -631,20 +633,20 @@ func (r *ExecContainerRuntime) PushImage(ctx context.Context, image string, auth
 	r.logger.Infof("container push: %s %s", r.command, image)
 	result, err := r.imageRunner()(ctx, r.command, imageCommand{Args: args})
 	if err != nil {
-		return "", &ImagePushError{Image: image, Cause: err}
+		return "", &container.ImagePushError{Image: image, Cause: err}
 	}
 	if result.ExitCode != 0 {
-		return "", &ImagePushError{
+		return "", &container.ImagePushError{
 			Image: image,
 			Cause: &CommandError{Command: r.command, Op: "push", Output: strings.TrimSpace(result.Stderr)},
 		}
 	}
 	digest, err := dialect.readDigest(result.Stdout, digestFile)
 	if err != nil {
-		return "", &ImagePushError{Image: image, Cause: err}
+		return "", &container.ImagePushError{Image: image, Cause: err}
 	}
 	if err := ValidateImageDigest(digest); err != nil {
-		return "", &ImagePushError{Image: image, Cause: err}
+		return "", &container.ImagePushError{Image: image, Cause: err}
 	}
 	return digest, nil
 }
@@ -659,10 +661,10 @@ func (r *ExecContainerRuntime) registryLogin(ctx context.Context, dialect regist
 	args := dialect.loginArgs(configArgs, host, auth.Username)
 	result, err := r.imageRunner()(ctx, r.command, imageCommand{Args: args, Stdin: auth.Secret})
 	if err != nil {
-		return nil, &RegistryLoginError{Registry: host, Cause: err}
+		return nil, &container.RegistryLoginError{Registry: host, Cause: err}
 	}
 	if result.ExitCode != 0 {
-		return nil, &RegistryLoginError{
+		return nil, &container.RegistryLoginError{
 			Registry: host,
 			Cause:    &CommandError{Command: r.command, Op: "login", Output: strings.TrimSpace(result.Stderr)},
 		}
@@ -782,7 +784,7 @@ func (r *ExecContainerRuntime) RunImage(ctx context.Context, spec *ImageRunSpec)
 	}
 	suffix, err := generateContainerID()
 	if err != nil {
-		return nil, &ContainerStartError{Image: spec.Image, Cause: err}
+		return nil, &container.ContainerStartError{Image: spec.Image, Cause: err}
 	}
 	name := oneShotContainerPrefix + suffix
 	args := runImageArgs(spec, name, envFile.Path, boundary)
@@ -796,10 +798,10 @@ func (r *ExecContainerRuntime) RunImage(ctx context.Context, spec *ImageRunSpec)
 		r.removeOneShot(ctx, name)
 	}
 	if err != nil {
-		return nil, &ContainerStartError{Image: spec.Image, Cause: err}
+		return nil, &container.ContainerStartError{Image: spec.Image, Cause: err}
 	}
 	if ctxErr := ctx.Err(); ctxErr != nil {
-		return nil, &ContainerStartError{Image: spec.Image, Cause: ctxErr}
+		return nil, &container.ContainerStartError{Image: spec.Image, Cause: ctxErr}
 	}
 	return &ExecResult{ExitCode: result.ExitCode, Stdout: result.Stdout, Stderr: result.Stderr}, nil
 }

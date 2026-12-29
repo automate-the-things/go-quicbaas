@@ -19,6 +19,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 )
 
 // =============================================================================
@@ -235,7 +237,7 @@ func TestReconcileSpawnedContainerState_AnAutoRemovedContainerCountsAsExited(t *
 	impl := svc.(*agentServiceImpl)
 	impl.SetContainerRuntime(&mockContainerRuntime{
 		available: true,
-		isRunErr:  &ContainerNotFoundError{ContainerID: "c-gone"},
+		isRunErr:  &container.ContainerNotFoundError{ContainerID: "c-gone"},
 	})
 
 	tenant := StorageTenant(ctx)

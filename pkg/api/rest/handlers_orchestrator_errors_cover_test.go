@@ -21,12 +21,11 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	qerrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
+	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/stretchr/testify/assert"
 	grpccodes "google.golang.org/grpc/codes"
 	grpcstatus "google.golang.org/grpc/status"
-
-	qerrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
-	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
 
 // handleOrchestratorError maps each orchestration error class onto its HTTP

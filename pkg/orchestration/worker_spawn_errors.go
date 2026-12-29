@@ -28,10 +28,17 @@ type WorkerSettingsWriteError struct {
 
 // Error implements the error interface.
 func (e *WorkerSettingsWriteError) Error() string {
-	return withCause(ErrWorkerSettingsWrite.Error()+": "+e.Path, e.Cause)
+	msg := ErrWorkerSettingsWrite.Error() + ": " + e.Path
+	if e.Cause != nil {
+		msg += ": " + e.Cause.Error()
+	}
+	return msg
 }
 
 // Unwrap returns the sentinel and the cause for errors.Is/As.
 func (e *WorkerSettingsWriteError) Unwrap() []error {
-	return sentinelAndCause(ErrWorkerSettingsWrite, e.Cause)
+	if e.Cause != nil {
+		return []error{ErrWorkerSettingsWrite, e.Cause}
+	}
+	return []error{ErrWorkerSettingsWrite}
 }

@@ -21,6 +21,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
 
@@ -873,14 +874,14 @@ func assertContainerGone(t *testing.T, err error, wantContainer, wantMessage str
 // on to a clone into the same dead container.
 func TestGitSteps_AProbeOfAStoppedContainerIsTheContainerGone(t *testing.T) {
 	message := "Error response from daemon: container 41b0eedc is not running"
-	steps := goneSteps(&orchestration.ContainerNotRunningError{ContainerID: "41b0eedc", Message: message})
+	steps := goneSteps(&container.ContainerNotRunningError{ContainerID: "41b0eedc", Message: message})
 
 	result, err := steps.probe(orchestration.WorkspaceCheckoutRoot, "-C", "api", "rev-parse", "--git-dir")
 	if result != nil {
 		t.Errorf("result = %+v, want none for a command that never ran", result)
 	}
 	assertContainerGone(t, err, "41b0eedc", message)
-	if !errors.Is(err, orchestration.ErrContainerNotRunning) {
+	if !errors.Is(err, container.ErrContainerNotRunning) {
 		t.Error("the runtime's own error is not kept as the cause")
 	}
 }
@@ -889,11 +890,11 @@ func TestGitSteps_AProbeOfAStoppedContainerIsTheContainerGone(t *testing.T) {
 // refusal of a non-zero exit must not fire either, and a container the
 // runtime cannot find at all is the same condition as one that stopped.
 func TestGitSteps_ARunAgainstAMissingContainerIsTheContainerGone(t *testing.T) {
-	steps := goneSteps(&orchestration.ContainerNotFoundError{ContainerID: "quicbaas-acp-56e2"})
+	steps := goneSteps(&container.ContainerNotFoundError{ContainerID: "quicbaas-acp-56e2"})
 
 	_, err := steps.run(orchestration.WorkspaceCheckoutRoot, "clone", "--origin", "origin", "ssh://forge/acme/api.git", "api")
-	assertContainerGone(t, err, "quicbaas-acp-56e2", orchestration.ErrContainerNotFound.Error())
-	if !errors.Is(err, orchestration.ErrContainerNotFound) {
+	assertContainerGone(t, err, "quicbaas-acp-56e2", container.ErrContainerNotFound.Error())
+	if !errors.Is(err, container.ErrContainerNotFound) {
 		t.Error("the runtime's own error is not kept as the cause")
 	}
 }

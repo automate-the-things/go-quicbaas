@@ -28,6 +28,7 @@ import (
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/jeremyhahn/go-xkms/sdk/go/evidence"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 )
 
@@ -497,7 +498,7 @@ func (r *TPMAttestingRuntime) endBindingWithProcess(ctx context.Context, p *Inte
 		once.Do(func() { r.forgetLaunch(saveCtx, containerID, chain) })
 	}
 	if wait := p.Wait; wait != nil {
-		p.Wait = func(waitCtx context.Context) ContainerExit {
+		p.Wait = func(waitCtx context.Context) container.ContainerExit {
 			exit := wait(waitCtx)
 			forget()
 			return exit

@@ -18,6 +18,8 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 )
 
 // =============================================================================
@@ -102,14 +104,14 @@ func writeContainerEnvFile(env map[string]string) (containerEnvFile, error) {
 
 	dir, mkErr := os.MkdirTemp("", envFileDirPrefix)
 	if mkErr != nil {
-		return containerEnvFile{}, &ContainerEnvFileError{Operation: "mkdir", Cause: mkErr}
+		return containerEnvFile{}, &container.ContainerEnvFileError{Operation: "mkdir", Cause: mkErr}
 	}
 	cleanup := func() { _ = os.RemoveAll(dir) }
 
 	path := filepath.Join(dir, envFileName)
 	if writeErr := os.WriteFile(path, []byte(renderEnvFile(env)), envFileMode); writeErr != nil {
 		cleanup()
-		return containerEnvFile{}, &ContainerEnvFileError{Operation: "write", Cause: writeErr}
+		return containerEnvFile{}, &container.ContainerEnvFileError{Operation: "write", Cause: writeErr}
 	}
 
 	return containerEnvFile{Path: path, Cleanup: cleanup}, nil

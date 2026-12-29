@@ -13,7 +13,9 @@
 
 package orchestration
 
-import "context"
+import (
+	"context"
+)
 
 // Compile-time interface check: the ACP backend can reconstitute persistent
 // CLI-mode sessions.

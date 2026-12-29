@@ -15,7 +15,6 @@ package orchestration
 
 import (
 	"context"
-
 	"github.com/jeremyhahn/go-quicbaas/pkg/inference"
 )
 

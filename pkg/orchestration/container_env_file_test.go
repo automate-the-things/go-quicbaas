@@ -21,6 +21,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 )
 
@@ -377,7 +378,7 @@ func TestWriteContainerEnvFile_UnwritableTempDirFailsClosed(t *testing.T) {
 	t.Setenv("TMPDIR", "/nonexistent-quicbaas-envfile-dir")
 
 	_, err := writeContainerEnvFile(map[string]string{"TOKEN": credentialFixture})
-	var envErr *ContainerEnvFileError
+	var envErr *container.ContainerEnvFileError
 	if !errors.As(err, &envErr) {
 		t.Fatalf("expected ContainerEnvFileError, got %T: %v", err, err)
 	}
@@ -522,8 +523,8 @@ func TestRedactRunArgs(t *testing.T) {
 func TestContainerEnvFileError(t *testing.T) {
 	t.Parallel()
 
-	err := &ContainerEnvFileError{Operation: "write", Cause: os.ErrPermission}
-	if !errors.Is(err, ErrContainerEnvFile) {
+	err := &container.ContainerEnvFileError{Operation: "write", Cause: os.ErrPermission}
+	if !errors.Is(err, container.ErrContainerEnvFile) {
 		t.Error("expected errors.Is(err, ErrContainerEnvFile)")
 	}
 	if !errors.Is(err, os.ErrPermission) {
@@ -533,8 +534,8 @@ func TestContainerEnvFileError(t *testing.T) {
 		t.Errorf("Error() = %q, want it to name the failed operation", err.Error())
 	}
 
-	bare := &ContainerEnvFileError{}
-	if !errors.Is(bare, ErrContainerEnvFile) {
+	bare := &container.ContainerEnvFileError{}
+	if !errors.Is(bare, container.ErrContainerEnvFile) {
 		t.Error("expected a causeless error to still match the sentinel")
 	}
 }

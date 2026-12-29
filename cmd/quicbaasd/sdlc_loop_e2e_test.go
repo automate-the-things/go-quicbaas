@@ -42,6 +42,7 @@ import (
 	xkmsssh "github.com/jeremyhahn/go-xkms/sdk/go/client/ssh"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/sdlc"
@@ -1067,14 +1068,14 @@ func (r *e2eContainerRuntime) Exec(ctx context.Context, containerID string, spec
 	container, ok := r.containers[containerID]
 	r.mu.Unlock()
 	if !ok {
-		return nil, &orchestration.ContainerNotFoundError{ContainerID: containerID}
+		return nil, &container.ContainerNotFoundError{ContainerID: containerID}
 	}
 	// The runner names the CONTAINER's path; the process runs on the host
 	// side of the bind mount. Refusing anything the mount does not cover is
 	// what proves the runner never passed a daemon path.
 	workDir, translateErr := container.hostPath(spec.WorkDir)
 	if translateErr != nil {
-		return nil, &orchestration.ContainerExecError{ContainerID: containerID, Cause: translateErr}
+		return nil, &container.ContainerExecError{ContainerID: containerID, Cause: translateErr}
 	}
 	args := make([]string, 0, len(spec.Cmd)-1)
 	for _, arg := range spec.Cmd[1:] {
@@ -1097,7 +1098,7 @@ func (r *e2eContainerRuntime) Exec(ctx context.Context, containerID string, spec
 	if runErr != nil {
 		var exitErr *exec.ExitError
 		if !errors.As(runErr, &exitErr) {
-			return nil, &orchestration.ContainerExecError{ContainerID: containerID, Cause: runErr}
+			return nil, &container.ContainerExecError{ContainerID: containerID, Cause: runErr}
 		}
 		result.ExitCode = exitErr.ExitCode()
 	}

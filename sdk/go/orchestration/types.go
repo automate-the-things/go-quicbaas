@@ -64,6 +64,7 @@ package orchestration
 import (
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	pkgorch "github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
@@ -511,7 +512,7 @@ type VolumeMountOptions = pkgorch.VolumeMountOptions
 type VolumeNodeID = pkgorch.VolumeNodeID
 
 // VolumeClaim is a workload's request for one block volume.
-type VolumeClaim = pkgorch.VolumeClaim
+type VolumeClaim = container.VolumeClaim
 
 // AttachedVolume is a claim attached on a node: its device path and, for a
 // filesystem claim, its host mount.
@@ -539,7 +540,7 @@ var (
 	ErrVolumeUnsupported     = pkgorch.ErrVolumeUnsupported
 	ErrVolumeInvalidArgument = pkgorch.ErrVolumeInvalidArgument
 	ErrVolumeShrink          = pkgorch.ErrVolumeShrink
-	ErrVolumeClaim           = pkgorch.ErrVolumeClaim
+	ErrVolumeClaim           = container.ErrVolumeClaim
 )
 
 // Volume signatures and aliases, checked in both directions.
@@ -549,8 +550,8 @@ var (
 	_ func([]AttachedVolume) []ContainerMount                             = ContainerMounts
 	_ pkgorch.VolumeProvider                                              = (VolumeProvider)(nil)
 	_ VolumeProvider                                                      = (pkgorch.VolumeProvider)(nil)
-	_ *pkgorch.VolumeClaim                                                = (*VolumeClaim)(nil)
-	_ *VolumeClaim                                                        = (*pkgorch.VolumeClaim)(nil)
+	_ *container.VolumeClaim                                              = (*VolumeClaim)(nil)
+	_ *VolumeClaim                                                        = (*container.VolumeClaim)(nil)
 	_ *pkgorch.AttachedVolume                                             = (*AttachedVolume)(nil)
 	_ *AttachedVolume                                                     = (*pkgorch.AttachedVolume)(nil)
 )
@@ -625,28 +626,28 @@ var (
 var (
 	// ErrContainerRuntimeNotAvailable indicates no docker or podman binary
 	// was found.
-	ErrContainerRuntimeNotAvailable = pkgorch.ErrContainerRuntimeNotAvailable
+	ErrContainerRuntimeNotAvailable = container.ErrContainerRuntimeNotAvailable
 
 	// ErrContainerStart indicates a failure to start a container.
-	ErrContainerStart = pkgorch.ErrContainerStart
+	ErrContainerStart = container.ErrContainerStart
 
 	// ErrContainerStop indicates a failure to stop a container.
-	ErrContainerStop = pkgorch.ErrContainerStop
+	ErrContainerStop = container.ErrContainerStop
 
 	// ErrContainerNotFound indicates the container does not exist.
-	ErrContainerNotFound = pkgorch.ErrContainerNotFound
+	ErrContainerNotFound = container.ErrContainerNotFound
 
 	// ErrContainerImagePull indicates the image could not be pulled.
-	ErrContainerImagePull = pkgorch.ErrContainerImagePull
+	ErrContainerImagePull = container.ErrContainerImagePull
 
 	// ErrContainerInteractiveStart indicates a failure to start an
 	// interactive container.
-	ErrContainerInteractiveStart = pkgorch.ErrContainerInteractiveStart
+	ErrContainerInteractiveStart = container.ErrContainerInteractiveStart
 
 	// ErrContainerExec indicates a command could not be RUN inside a running
 	// container. A command that ran and exited non-zero is not this error;
 	// its status is on ExecResult.
-	ErrContainerExec = pkgorch.ErrContainerExec
+	ErrContainerExec = container.ErrContainerExec
 
 	// ErrSandboxProviderRegistration is what
 	// SandboxProviderRegistry.Register refuses with.
@@ -705,27 +706,27 @@ type ContainerQuoteError = pkgorch.ContainerQuoteError
 // ContainerExecError indicates a command could not be run inside a running
 // container: the runtime refused, the container was unreachable, or the
 // context ended before the command answered.
-type ContainerExecError = pkgorch.ContainerExecError
+type ContainerExecError = container.ContainerExecError
 
 // ContainerRuntimeNotAvailableError indicates no docker or podman binary was
 // found.
-type ContainerRuntimeNotAvailableError = pkgorch.ContainerRuntimeNotAvailableError
+type ContainerRuntimeNotAvailableError = container.ContainerRuntimeNotAvailableError
 
 // ContainerStartError indicates a failure to start a container.
-type ContainerStartError = pkgorch.ContainerStartError
+type ContainerStartError = container.ContainerStartError
 
 // ContainerStopError indicates a failure to stop a container.
-type ContainerStopError = pkgorch.ContainerStopError
+type ContainerStopError = container.ContainerStopError
 
 // ContainerNotFoundError indicates the container does not exist.
-type ContainerNotFoundError = pkgorch.ContainerNotFoundError
+type ContainerNotFoundError = container.ContainerNotFoundError
 
 // ContainerImagePullError indicates the image could not be pulled.
-type ContainerImagePullError = pkgorch.ContainerImagePullError
+type ContainerImagePullError = container.ContainerImagePullError
 
 // ContainerInteractiveStartError indicates a failure to start an interactive
 // container.
-type ContainerInteractiveStartError = pkgorch.ContainerInteractiveStartError
+type ContainerInteractiveStartError = container.ContainerInteractiveStartError
 
 // InputValidationError indicates invalid input was provided. It is the
 // concrete type behind most validation failures in this package.

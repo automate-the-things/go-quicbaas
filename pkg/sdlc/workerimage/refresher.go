@@ -27,6 +27,7 @@ import (
 	"golang.org/x/mod/semver"
 
 	softwarefactoryworker "github.com/jeremyhahn/go-quicbaas/deployments/agents/software-factory-worker"
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/sdlc"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/tenantctx"
@@ -611,7 +612,7 @@ func (r *Refresher) staleImages(ctx context.Context, uses []imageUse, latest sof
 		bound := &BoundImage{Image: use.Image, Uses: 1}
 		info, err := r.deps.Engine.InspectImage(ctx, use.Image)
 		switch {
-		case errors.Is(err, orchestration.ErrImageNotFound):
+		case errors.Is(err, container.ErrImageNotFound):
 			bound.Stale = true
 		case err != nil:
 			return nil, nil, err
@@ -700,7 +701,7 @@ func (r *Refresher) candidate(ctx context.Context, build softwarefactoryworker.B
 	case err == nil && softwarefactoryworker.AgentsFromLabels(held.Labels) == build.Agents:
 		imageID = held.ID
 		r.deps.Logger.Info("worker image: reusing the candidate already built", "tag", localRef, "image_id", imageID)
-	case err != nil && !errors.Is(err, orchestration.ErrImageNotFound):
+	case err != nil && !errors.Is(err, container.ErrImageNotFound):
 		return "", false, err
 	default:
 		r.deps.Logger.Info("worker image: building", "tag", localRef)

@@ -18,6 +18,8 @@ import (
 	"errors"
 	"strings"
 	"testing"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 )
 
 // TestExecContainerRuntime_ExitCode reads a container's exit from the
@@ -36,7 +38,7 @@ func TestExecContainerRuntime_ExitCode(t *testing.T) {
 		{name: "podman stopped", result: imageCommandResult{Stdout: "stopped 7\n"}, wantCode: 7, wantExited: true},
 		{name: "running", result: imageCommandResult{Stdout: "running 0\n"}},
 		{name: "gone", result: imageCommandResult{ExitCode: 1, Stderr: "Error: No such container: qbsvc-x"},
-			wantErr: func(err error) bool { var nf *ContainerNotFoundError; return errors.As(err, &nf) }},
+			wantErr: func(err error) bool { var nf *container.ContainerNotFoundError; return errors.As(err, &nf) }},
 		{name: "engine failure", result: imageCommandResult{ExitCode: 1, Stderr: "Cannot connect to the Docker daemon"},
 			wantErr: func(err error) bool { var te *TransportError; return errors.As(err, &te) }},
 		{name: "unknown state", result: imageCommandResult{Stdout: "sideways 0\n"},

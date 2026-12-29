@@ -11,6 +11,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
@@ -264,8 +265,8 @@ func TestForgeCredential_ADeliveryRefusedIsTypedAndCarriesNoSecret(t *testing.T)
 // revocation from one has already happened, because its tmpfs went with it.
 func TestForgeCredential_AContainerGoneIsGoneNotRefused(t *testing.T) {
 	for name, cause := range map[string]error{
-		"stopped": &orchestration.ContainerNotRunningError{ContainerID: "c-1"},
-		"removed": &orchestration.ContainerNotFoundError{ContainerID: "c-1"},
+		"stopped": &container.ContainerNotRunningError{ContainerID: "c-1"},
+		"removed": &container.ContainerNotFoundError{ContainerID: "c-1"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			container := &credentialExec{err: cause}

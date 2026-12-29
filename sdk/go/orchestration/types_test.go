@@ -16,12 +16,11 @@ package orchestration_test
 import (
 	"bytes"
 	"errors"
-	"testing"
-
 	pkgorch "github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration/measurementlogtest"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 	sdkorch "github.com/jeremyhahn/go-quicbaas/sdk/go/orchestration"
+	"testing"
 )
 
 const testDigest = "sha256:" +

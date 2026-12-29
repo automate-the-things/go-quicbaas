@@ -20,6 +20,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 )
 
 // envFileContainerRuntime is a ContainerRuntime fake that hands back an
@@ -79,7 +81,7 @@ func (r *envFileContainerRuntime) Stop(context.Context, string) error { return n
 // inside a container; a call would be a test asserting behaviour it never
 // arranged, so it refuses rather than answering.
 func (r *envFileContainerRuntime) Exec(context.Context, string, *ExecSpec) (*ExecResult, error) {
-	return nil, &ContainerExecError{ContainerID: "fake", Cause: errNoExecInThisTest}
+	return nil, &container.ContainerExecError{ContainerID: "fake", Cause: errNoExecInThisTest}
 }
 func (r *envFileContainerRuntime) Remove(context.Context, string) error { return nil }
 func (r *envFileContainerRuntime) Logs(context.Context, string) (io.ReadCloser, error) {

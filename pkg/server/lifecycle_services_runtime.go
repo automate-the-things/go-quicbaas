@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
@@ -38,11 +39,11 @@ type serviceContainers interface {
 	Stop(ctx context.Context, containerID string) error
 	Remove(ctx context.Context, containerID string) error
 	// IsRunning reports whether the container runs; a container that is
-	// gone answers orchestration.ErrContainerNotFound.
+	// gone answers container.ErrContainerNotFound.
 	IsRunning(ctx context.Context, containerID string) (bool, error)
 	// ExitCode reports the container's exit code once it has exited, and
 	// exited false while it has not; a container that is gone answers
-	// orchestration.ErrContainerNotFound.
+	// container.ErrContainerNotFound.
 	ExitCode(ctx context.Context, containerID string) (code int, exited bool, err error)
 	// Exec runs a command in the running container and answers its exit
 	// code; a command that ran and failed is no error.
@@ -80,7 +81,7 @@ type serviceSandboxes interface {
 	Wait(ctx context.Context, containerID string) (int, error)
 	// RemoveSandbox removes the sandbox, named by its ID or the name it was
 	// created with; one that is gone answers
-	// orchestration.ErrContainerNotFound.
+	// container.ErrContainerNotFound.
 	RemoveSandbox(ctx context.Context, sandboxID string) error
 }
 
@@ -848,7 +849,7 @@ func launchUnit(ctx context.Context, engine serviceContainers, sandboxes service
 		MemoryBytes: base.MemoryBytes,
 		MilliCPU:    base.MilliCPU,
 		Labels:      copyStringMap(base.Labels),
-		Volumes:     append([]orchestration.VolumeClaim(nil), base.Volumes...),
+		Volumes:     append([]container.VolumeClaim(nil), base.Volumes...),
 	}
 	sandboxID, err := sandboxes.CreateSandbox(ctx, box)
 	if err == nil && sandboxID == "" {
@@ -989,7 +990,7 @@ func unitContainerSpec(base *orchestration.ContainerSpec, svc *serviceplane.Serv
 	spec.ImageDigest = c.Image.Digest
 	spec.Ports = append([]string(nil), base.Ports...)
 	spec.Mounts = append([]orchestration.ContainerMount(nil), base.Mounts...)
-	spec.Volumes = append([]orchestration.VolumeClaim(nil), base.Volumes...)
+	spec.Volumes = append([]container.VolumeClaim(nil), base.Volumes...)
 	spec.Devices = append([]orchestration.ContainerDevice(nil), base.Devices...)
 	spec.CapAdd = append([]string(nil), base.CapAdd...)
 	spec.CapDrop = append([]string(nil), base.CapDrop...)
@@ -1096,7 +1097,7 @@ func applyServiceIsolation(m *serviceplane.Manifest, spec *orchestration.Contain
 		if m.Tenant == "" || m.Name == "" {
 			return fmt.Errorf("%w: volume %q: the manifest names no tenant or service to scope it by", errServiceUnenforceable, v.Name)
 		}
-		spec.Volumes = append(spec.Volumes, orchestration.VolumeClaim{
+		spec.Volumes = append(spec.Volumes, container.VolumeClaim{
 			Name:      serviceVolumeName(m.Tenant, m.Name, v.Name),
 			SizeBytes: v.SizeBytes,
 			FSType:    fsType,
@@ -1263,7 +1264,7 @@ func (l *containerLauncher) Running(ctx context.Context, svc *serviceplane.Servi
 		// The instance is the one container named after it, whatever the
 		// manifest lists.
 		running, err := engine.IsRunning(ctx, unitContainerName(svc, "", false))
-		if errors.Is(err, orchestration.ErrContainerNotFound) {
+		if errors.Is(err, container.ErrContainerNotFound) {
 			return false, nil
 		}
 		if err != nil {
@@ -1277,7 +1278,7 @@ func (l *containerLauncher) Running(ctx context.Context, svc *serviceplane.Servi
 	}
 	for _, c := range containers {
 		running, err := engine.IsRunning(ctx, unitContainerName(svc, c.Name, true))
-		if errors.Is(err, orchestration.ErrContainerNotFound) {
+		if errors.Is(err, container.ErrContainerNotFound) {
 			return false, nil
 		}
 		if err != nil {
@@ -1307,7 +1308,7 @@ func (l *containerLauncher) Wait(ctx context.Context, svc *serviceplane.Service)
 	}
 	if _, sandboxed := engine.(serviceSandboxes); !sandboxed {
 		code, exited, err := engine.ExitCode(ctx, unitContainerName(svc, "", false))
-		if errors.Is(err, orchestration.ErrContainerNotFound) {
+		if errors.Is(err, container.ErrContainerNotFound) {
 			return serviceplane.ExitStatus{}, gone(err)
 		}
 		if err != nil {
@@ -1322,7 +1323,7 @@ func (l *containerLauncher) Wait(ctx context.Context, svc *serviceplane.Service)
 	status := serviceplane.ExitStatus{Exited: true}
 	for _, c := range mains {
 		code, exited, err := engine.ExitCode(ctx, unitContainerName(svc, c.Name, true))
-		if errors.Is(err, orchestration.ErrContainerNotFound) {
+		if errors.Is(err, container.ErrContainerNotFound) {
 			return serviceplane.ExitStatus{}, gone(fmt.Errorf("container %q: %w", c.Name, err))
 		}
 		if err != nil {
@@ -1343,7 +1344,7 @@ func (l *containerLauncher) Wait(ctx context.Context, svc *serviceplane.Service)
 }
 
 func ignoreContainerNotFound(err error) error {
-	if errors.Is(err, orchestration.ErrContainerNotFound) {
+	if errors.Is(err, container.ErrContainerNotFound) {
 		return nil
 	}
 	return err

@@ -23,6 +23,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
 
@@ -50,7 +51,7 @@ func (f *fakeContainerRuntime) Stop(_ context.Context, _ string) error { return 
 // inside a container; a call would be a test asserting behaviour it never
 // arranged, so it refuses rather than answering.
 func (f *fakeContainerRuntime) Exec(context.Context, string, *orchestration.ExecSpec) (*orchestration.ExecResult, error) {
-	return nil, &orchestration.ContainerExecError{ContainerID: "fake", Cause: errNoExecInThisTest}
+	return nil, &container.ContainerExecError{ContainerID: "fake", Cause: errNoExecInThisTest}
 }
 func (f *fakeContainerRuntime) Remove(_ context.Context, _ string) error { return nil }
 func (f *fakeContainerRuntime) Logs(_ context.Context, _ string) (io.ReadCloser, error) {

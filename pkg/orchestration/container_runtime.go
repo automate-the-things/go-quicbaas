@@ -28,6 +28,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 )
 
@@ -99,7 +100,7 @@ func NewExecContainerRuntime(logger interfaces.Logger) (*ExecContainerRuntime, e
 		logger.Infof("container runtime: detected %s", RuntimePodman)
 		return rt, nil
 	}
-	return nil, &ContainerRuntimeNotAvailableError{
+	return nil, &container.ContainerRuntimeNotAvailableError{
 		Message: "neither docker nor podman found in PATH",
 	}
 }
@@ -114,7 +115,7 @@ func NewExecContainerRuntimeWithCommand(command string, logger interfaces.Logger
 		logger:  logger,
 	}
 	if !rt.IsAvailable() {
-		return nil, &ContainerRuntimeNotAvailableError{
+		return nil, &container.ContainerRuntimeNotAvailableError{
 			Message: command + " is not available",
 		}
 	}
@@ -159,12 +160,12 @@ func (r *ExecContainerRuntime) Run(ctx context.Context, spec *ContainerSpec) (st
 		if strings.Contains(stderrStr, "Unable to find image") ||
 			strings.Contains(stderrStr, "image not known") ||
 			strings.Contains(stderrStr, "manifest unknown") {
-			return "", &ContainerImagePullError{
+			return "", &container.ContainerImagePullError{
 				Image: spec.Image,
 				Cause: &CommandError{Command: r.command, Op: "run", Output: stderrStr},
 			}
 		}
-		return "", &ContainerStartError{
+		return "", &container.ContainerStartError{
 			Image: spec.Image,
 			Cause: &CommandError{Command: r.command, Op: "run", Output: stderrStr},
 		}
@@ -180,7 +181,7 @@ func (r *ExecContainerRuntime) Run(ctx context.Context, spec *ContainerSpec) (st
 		return containerID, err
 	}
 
-	r.logger.Infof("container started: %s (id=%s)", spec.PinnedImageReference(), truncateID(containerID))
+	r.logger.Infof("container started: %s (id=%s)", spec.PinnedImageReference(), container.TruncateID(containerID))
 	return containerID, nil
 }
 
@@ -201,7 +202,7 @@ func (r *ExecContainerRuntime) RunInteractive(ctx context.Context, spec *Contain
 	if containerName == "" {
 		id, randErr := generateContainerID()
 		if randErr != nil {
-			return nil, &ContainerInteractiveStartError{
+			return nil, &container.ContainerInteractiveStartError{
 				Image:     spec.Image,
 				Operation: "generate-name",
 				Cause:     randErr,
@@ -234,7 +235,7 @@ func (r *ExecContainerRuntime) RunInteractive(ctx context.Context, spec *Contain
 	stdinPipe, err := cmd.StdinPipe()
 	if err != nil {
 		releaseEnvFile()
-		return nil, &ContainerInteractiveStartError{
+		return nil, &container.ContainerInteractiveStartError{
 			Image:     spec.Image,
 			Operation: "stdin-pipe",
 			Cause:     err,
@@ -248,7 +249,7 @@ func (r *ExecContainerRuntime) RunInteractive(ctx context.Context, spec *Contain
 		if closeErr != nil {
 			r.logger.Debugf("container interactive: failed to close stdin pipe: %v", closeErr)
 		}
-		return nil, &ContainerInteractiveStartError{
+		return nil, &container.ContainerInteractiveStartError{
 			Image:     spec.Image,
 			Operation: "stdout-pipe",
 			Cause:     err,
@@ -265,7 +266,7 @@ func (r *ExecContainerRuntime) RunInteractive(ctx context.Context, spec *Contain
 		if closeErr != nil {
 			r.logger.Debugf("container interactive: failed to close stdin pipe: %v", closeErr)
 		}
-		return nil, &ContainerInteractiveStartError{
+		return nil, &container.ContainerInteractiveStartError{
 			Image:     spec.Image,
 			Operation: "start",
 			Cause:     err,
@@ -287,7 +288,7 @@ func (r *ExecContainerRuntime) RunInteractive(ctx context.Context, spec *Contain
 			r.logger.Debugf("container interactive: failed to close stdin pipe: %v", closeErr)
 		}
 		// The container was started: name it so the caller can remove it.
-		return nil, &ContainerLaunchedError{ContainerID: containerName, Cause: err}
+		return nil, &container.ContainerLaunchedError{ContainerID: containerName, Cause: err}
 	}
 
 	return &InteractiveProcess{
@@ -311,7 +312,7 @@ type interactiveExitWaiter struct {
 	cmd   *exec.Cmd
 	start sync.Once
 	done  chan struct{}
-	exit  ContainerExit
+	exit  container.ContainerExit
 }
 
 func newInteractiveExitWaiter(cmd *exec.Cmd) *interactiveExitWaiter {
@@ -319,7 +320,7 @@ func newInteractiveExitWaiter(cmd *exec.Cmd) *interactiveExitWaiter {
 }
 
 // wait returns the process's exit, or an unknown exit if ctx ends first.
-func (w *interactiveExitWaiter) wait(ctx context.Context) ContainerExit {
+func (w *interactiveExitWaiter) wait(ctx context.Context) container.ContainerExit {
 	w.start.Do(func() {
 		go func() {
 			defer close(w.done)
@@ -327,7 +328,7 @@ func (w *interactiveExitWaiter) wait(ctx context.Context) ContainerExit {
 			// process was signalled; either way ProcessState is the answer.
 			_ = w.cmd.Wait()
 			if state := w.cmd.ProcessState; state != nil && state.Exited() {
-				w.exit = ContainerExit{Known: true, Code: state.ExitCode()}
+				w.exit = container.ContainerExit{Known: true, Code: state.ExitCode()}
 			}
 		}()
 	})
@@ -335,7 +336,7 @@ func (w *interactiveExitWaiter) wait(ctx context.Context) ContainerExit {
 	case <-w.done:
 		return w.exit
 	case <-ctx.Done():
-		return ContainerExit{}
+		return container.ContainerExit{}
 	}
 }
 
@@ -345,7 +346,7 @@ func (r *ExecContainerRuntime) Stop(ctx context.Context, containerID string) err
 		return &InputValidationError{Field: "containerID", Message: "cannot be empty"}
 	}
 
-	r.logger.Debugf("container stop: %s", truncateID(containerID))
+	r.logger.Debugf("container stop: %s", container.TruncateID(containerID))
 
 	result, err := r.imageRunner()(ctx, r.command, imageCommand{Args: []string{"stop", containerID}})
 	if err == nil && result.ExitCode == 0 {
@@ -353,9 +354,9 @@ func (r *ExecContainerRuntime) Stop(ctx context.Context, containerID string) err
 	}
 	stderrStr := strings.TrimSpace(result.Stderr)
 	if isNotFoundOutput(stderrStr) {
-		return &ContainerNotFoundError{ContainerID: containerID}
+		return &container.ContainerNotFoundError{ContainerID: containerID}
 	}
-	return &ContainerStopError{
+	return &container.ContainerStopError{
 		ContainerID: containerID,
 		Cause:       &CommandError{Command: r.command, Op: "stop", Output: stderrStr},
 	}
@@ -387,7 +388,7 @@ func (r *ExecContainerRuntime) Remove(ctx context.Context, containerID string) e
 		return &InputValidationError{Field: "containerID", Message: "cannot be empty"}
 	}
 
-	r.logger.Debugf("container remove: %s", truncateID(containerID))
+	r.logger.Debugf("container remove: %s", container.TruncateID(containerID))
 
 	result, err := r.imageRunner()(ctx, r.command, imageCommand{Args: []string{"rm", "-f", containerID}})
 	if err == nil && result.ExitCode == 0 {
@@ -395,12 +396,12 @@ func (r *ExecContainerRuntime) Remove(ctx context.Context, containerID string) e
 	}
 	stderrStr := strings.TrimSpace(result.Stderr)
 	if isNotFoundOutput(stderrStr) {
-		return &ContainerNotFoundError{ContainerID: containerID}
+		return &container.ContainerNotFoundError{ContainerID: containerID}
 	}
 	if err == nil && isRemovalInProgressOutput(stderrStr) && r.waitContainerGone(ctx, containerID) {
 		return nil
 	}
-	return &ContainerStopError{
+	return &container.ContainerStopError{
 		ContainerID: containerID,
 		Cause:       &CommandError{Command: r.command, Op: "rm", Output: stderrStr},
 	}
@@ -450,13 +451,13 @@ func (r *ExecContainerRuntime) Logs(ctx context.Context, containerID string) (io
 
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
-		return nil, &ContainerNotFoundError{ContainerID: containerID}
+		return nil, &container.ContainerNotFoundError{ContainerID: containerID}
 	}
 
 	if err := cmd.Start(); err != nil {
 		stderrStr := strings.TrimSpace(stderr.String())
 		if isNotFoundOutput(stderrStr) {
-			return nil, &ContainerNotFoundError{ContainerID: containerID}
+			return nil, &container.ContainerNotFoundError{ContainerID: containerID}
 		}
 		return nil, &TransportError{
 			Operation: "logs",
@@ -482,7 +483,7 @@ func (r *ExecContainerRuntime) IsRunning(ctx context.Context, containerID string
 	if err := cmd.Run(); err != nil {
 		stderrStr := strings.TrimSpace(stderr.String())
 		if isNotFoundOutput(stderrStr) {
-			return false, &ContainerNotFoundError{ContainerID: containerID}
+			return false, &container.ContainerNotFoundError{ContainerID: containerID}
 		}
 		return false, &TransportError{
 			Operation: "inspect",
@@ -509,7 +510,7 @@ func (r *ExecContainerRuntime) ExitCode(ctx context.Context, containerID string)
 	stderrStr := strings.TrimSpace(result.Stderr)
 	if runErr != nil || result.ExitCode != 0 {
 		if isNotFoundOutput(stderrStr) {
-			return 0, false, &ContainerNotFoundError{ContainerID: containerID}
+			return 0, false, &container.ContainerNotFoundError{ContainerID: containerID}
 		}
 		cause := error(&CommandError{Command: r.command, Op: "inspect", Output: stderrStr})
 		if runErr != nil {
@@ -552,7 +553,7 @@ func (r *ExecContainerRuntime) Pull(ctx context.Context, image string) error {
 	cmd.Stderr = &stderr
 
 	if err := cmd.Run(); err != nil {
-		return &ContainerImagePullError{
+		return &container.ContainerImagePullError{
 			Image: image,
 			Cause: &CommandError{Command: r.command, Op: "pull", Output: strings.TrimSpace(stderr.String())},
 		}
@@ -796,14 +797,6 @@ func isNotFoundOutput(stderr string) bool {
 		strings.Contains(lower, "error response from daemon: not found") ||
 		strings.Contains(lower, "error: not found") ||
 		strings.Contains(lower, "error: no such")
-}
-
-// truncateID shortens a container ID for log output.
-func truncateID(id string) string {
-	if len(id) > 12 {
-		return id[:12]
-	}
-	return id
 }
 
 // CommandError is a container runtime invocation that failed, and the bytes it

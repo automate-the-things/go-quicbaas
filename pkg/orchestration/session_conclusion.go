@@ -21,6 +21,8 @@ import (
 
 	"google.golang.org/grpc/codes"
 	grpcstatus "google.golang.org/grpc/status"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 )
 
 // =============================================================================
@@ -483,7 +485,7 @@ func (s *agentServiceImpl) concludeBackend(
 	if mem.ContainerID != "" && s.containerRuntime != nil {
 		if err := s.containerRuntime.Stop(ctx, mem.ContainerID); err != nil {
 			s.logger.Warnf("session %s: container %s could not be stopped: %s",
-				sessionID, truncateID(mem.ContainerID), err.Error())
+				sessionID, container.TruncateID(mem.ContainerID), err.Error())
 		}
 	}
 

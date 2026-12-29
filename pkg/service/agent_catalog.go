@@ -15,9 +15,8 @@ package service
 
 import (
 	"context"
-	"strings"
-
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
+	"strings"
 )
 
 // =============================================================================

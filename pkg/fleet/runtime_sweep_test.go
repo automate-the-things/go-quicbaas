@@ -20,12 +20,13 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
 
 // sweepingContainerRuntime is a container runtime that also knows which
 // containers belong to whom, which is what makes it a
-// orchestration.ContainerOwnerSweeper.
+// container.ContainerOwnerSweeper.
 type sweepingContainerRuntime struct {
 	fakeContainerRuntime
 
@@ -46,19 +47,19 @@ func newSweepingRuntime(owned map[string][]string) *sweepingContainerRuntime {
 	return rt
 }
 
-func (s *sweepingContainerRuntime) SweepOwned(_ context.Context, owner string) (orchestration.ContainerSweep, error) {
+func (s *sweepingContainerRuntime) SweepOwned(_ context.Context, owner string) (container.ContainerSweep, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.asked = append(s.asked, owner)
 	if s.err != nil {
-		return orchestration.ContainerSweep{}, s.err
+		return container.ContainerSweep{}, s.err
 	}
 	removed := s.owned[owner]
 	delete(s.owned, owner)
-	return orchestration.ContainerSweep{Owner: owner, Removed: removed}, nil
+	return container.ContainerSweep{Owner: owner, Removed: removed}, nil
 }
 
-var _ orchestration.ContainerOwnerSweeper = (*sweepingContainerRuntime)(nil)
+var _ container.ContainerOwnerSweeper = (*sweepingContainerRuntime)(nil)
 
 // refusingCloseBackend is a backend whose own teardown fails. The daemon still
 // stops tracking the session, which is the property under test.
@@ -110,7 +111,7 @@ func TestRuntime_SweepOrphanContainersClaimsByThisDaemonsWorkDir(t *testing.T) {
 func TestRuntime_SweepOrphanContainersReportsARuntimeThatWouldNotSweep(t *testing.T) {
 	t.Parallel()
 	rt := newSweepingRuntime(nil)
-	rt.err = &orchestration.ContainerSweepRefusedError{Reason: "the runtime declined"}
+	rt.err = &container.ContainerSweepRefusedError{Reason: "the runtime declined"}
 	runtime, err := NewRuntime(RuntimeConfig{
 		Backends:         map[string]orchestration.AgentBackend{"mock": &mockBackend{}},
 		ContainerRuntime: rt,
@@ -121,7 +122,7 @@ func TestRuntime_SweepOrphanContainersReportsARuntimeThatWouldNotSweep(t *testin
 		t.Fatalf("NewRuntime: %v", err)
 	}
 
-	if _, err := runtime.SweepOrphanContainers(context.Background()); !errors.Is(err, orchestration.ErrContainerSweep) {
+	if _, err := runtime.SweepOrphanContainers(context.Background()); !errors.Is(err, container.ErrContainerSweep) {
 		t.Fatalf("err = %v, want the sweep refusal", err)
 	}
 }
@@ -205,7 +206,7 @@ func TestDaemon_StartRefusesASweepItCouldNotComplete(t *testing.T) {
 	t.Parallel()
 	cfg := newTestConfig(t)
 	rt := newSweepingRuntime(nil)
-	rt.err = &orchestration.ContainerSweepError{Owner: cfg.WorkDir, Cause: errors.New("cannot connect to the daemon")}
+	rt.err = &container.ContainerSweepError{Owner: cfg.WorkDir, Cause: errors.New("cannot connect to the daemon")}
 	runtime, err := NewRuntime(RuntimeConfig{
 		Backends:         map[string]orchestration.AgentBackend{"mock": &mockBackend{}},
 		ContainerRuntime: rt,
@@ -226,7 +227,7 @@ func TestDaemon_StartRefusesASweepItCouldNotComplete(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewDaemon: %v", err)
 	}
-	if err := d.Start(context.Background()); !errors.Is(err, orchestration.ErrContainerSweep) {
+	if err := d.Start(context.Background()); !errors.Is(err, container.ErrContainerSweep) {
 		t.Fatalf("Start err = %v, want the sweep failure", err)
 	}
 	if d.State() != "failed" {

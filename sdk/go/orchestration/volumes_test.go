@@ -6,6 +6,7 @@ import (
 	"reflect"
 	"testing"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	pkgorch "github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	sdkorch "github.com/jeremyhahn/go-quicbaas/sdk/go/orchestration"
 )
@@ -72,7 +73,7 @@ func TestDevicePassthroughCrossBoundary(t *testing.T) {
 
 func TestVolumeErrorsCrossBoundary(t *testing.T) {
 	err := sdkorch.VolumeClaim{Name: "data", SizeBytes: 0}.Validate()
-	if !errors.Is(err, sdkorch.ErrVolumeClaim) || !errors.Is(err, pkgorch.ErrVolumeClaim) {
+	if !errors.Is(err, sdkorch.ErrVolumeClaim) || !errors.Is(err, container.ErrVolumeClaim) {
 		t.Errorf("Validate(size 0) = %v, want ErrVolumeClaim on both sides", err)
 	}
 	if _, err := sdkorch.NewVolumeAttacher(nil, "node-1", "/run/volumes"); !errors.Is(err, sdkorch.ErrVolumeInvalidArgument) {

@@ -17,13 +17,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration/prompts"
 	"os/exec"
 	"regexp"
 	"sort"
 	"strings"
 	"sync"
-
-	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration/prompts"
 )
 
 // =============================================================================

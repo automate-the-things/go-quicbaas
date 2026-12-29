@@ -23,6 +23,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 )
 
 // execKeepAlive is the command a sandboxed exec-transport session runs to hold
@@ -105,7 +107,7 @@ func (b *ACPBackend) spawnContainerExec(ctx context.Context, req *SpawnRequest, 
 	if plan.priming != "" && b.config.canResumeExec() {
 		if replayErr := b.replayExec(ctx, sess, plan.priming); replayErr != nil {
 			if err := b.releaseContainer(ctx, containerID, nil, nil); err != nil && b.logger != nil {
-				b.logger.Warnf("container %s: teardown after a failed spawn: %v", truncateID(containerID), err)
+				b.logger.Warnf("container %s: teardown after a failed spawn: %v", container.TruncateID(containerID), err)
 			}
 			return nil, &SpawnError{Command: image, Cause: replayErr}
 		}

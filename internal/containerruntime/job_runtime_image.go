@@ -26,6 +26,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
 
@@ -33,15 +34,15 @@ import (
 const oneShotNamePrefix = "quicbaas-run-"
 
 var (
-	_ orchestration.ContainerOwnerSweeper = (*JobRuntime)(nil)
-	_ orchestration.OwnedContainerLister  = (*JobRuntime)(nil)
+	_ container.ContainerOwnerSweeper = (*JobRuntime)(nil)
+	_ container.OwnedContainerLister  = (*JobRuntime)(nil)
 )
 
-// ListOwned returns every container labelled orchestration.ContainerOwnerLabel
+// ListOwned returns every container labelled container.ContainerOwnerLabel
 // = owner, running or exited: this process's own and those an earlier agent
 // left on disk. The running agent's ContainerReaper removes the ones whose
 // session has ended through Remove, which reclaims a leftover as well.
-func (j *JobRuntime) ListOwned(ctx context.Context, owner string) ([]orchestration.OwnedContainer, error) {
+func (j *JobRuntime) ListOwned(ctx context.Context, owner string) ([]container.OwnedContainer, error) {
 	owner = strings.TrimSpace(owner)
 	if owner == "" {
 		return nil, &orchestration.InputValidationError{Field: "owner", Message: "cannot be empty"}
@@ -51,9 +52,9 @@ func (j *JobRuntime) ListOwned(ctx context.Context, owner string) ([]orchestrati
 	if err != nil {
 		return nil, err
 	}
-	var owned []orchestration.OwnedContainer
+	var owned []container.OwnedContainer
 	for _, state := range states {
-		if state.Config == nil || state.Config.Labels[orchestration.ContainerOwnerLabel] != owner {
+		if state.Config == nil || state.Config.Labels[container.ContainerOwnerLabel] != owner {
 			continue
 		}
 		owned = append(owned, ownedContainer(state.ID, state.Config.Name, state.CreatedAt, state.Config.Labels))
@@ -64,39 +65,39 @@ func (j *JobRuntime) ListOwned(ctx context.Context, owner string) ([]orchestrati
 		return nil, err
 	}
 	for _, leftover := range leftovers {
-		if leftover.Labels[orchestration.ContainerOwnerLabel] != owner {
+		if leftover.Labels[container.ContainerOwnerLabel] != owner {
 			continue
 		}
 		owned = append(owned, ownedContainer(leftover.ID, leftover.Name, leftover.CreatedAt, leftover.Labels))
 	}
 
-	slices.SortFunc(owned, func(a, b orchestration.OwnedContainer) int {
+	slices.SortFunc(owned, func(a, b container.OwnedContainer) int {
 		return cmp.Or(a.CreatedAt.Compare(b.CreatedAt), strings.Compare(a.ID, b.ID))
 	})
 	return owned, nil
 }
 
 // ownedContainer describes a container for the reaper by its identity labels.
-func ownedContainer(id, name string, createdAt time.Time, labels map[string]string) orchestration.OwnedContainer {
-	return orchestration.OwnedContainer{
+func ownedContainer(id, name string, createdAt time.Time, labels map[string]string) container.OwnedContainer {
+	return container.OwnedContainer{
 		ID:        id,
 		Name:      name,
 		CreatedAt: createdAt,
-		SessionID: labels[orchestration.ContainerSessionLabel],
-		JobID:     labels[orchestration.ContainerJobLabel],
-		TenantID:  labels[orchestration.ContainerTenantLabel],
+		SessionID: labels[container.ContainerSessionLabel],
+		JobID:     labels[container.ContainerJobLabel],
+		TenantID:  labels[container.ContainerTenantLabel],
 	}
 }
 
-// SweepOwned removes every container labelled orchestration.ContainerOwnerLabel
+// SweepOwned removes every container labelled container.ContainerOwnerLabel
 // = owner, oldest first, and reports what it removed. A container already gone
 // counts as removed; any other refusal ends the sweep with a
 // ContainerSweepError. An empty owner is refused: it could only be a sweep of
 // everything.
-func (j *JobRuntime) SweepOwned(ctx context.Context, owner string) (orchestration.ContainerSweep, error) {
+func (j *JobRuntime) SweepOwned(ctx context.Context, owner string) (container.ContainerSweep, error) {
 	owner = strings.TrimSpace(owner)
 	if owner == "" {
-		return orchestration.ContainerSweep{}, &orchestration.ContainerSweepRefusedError{
+		return container.ContainerSweep{}, &container.ContainerSweepRefusedError{
 			Reason: "the sweep claims containers by owner label and was given no owner; " +
 				"an unowned sweep could only be a sweep of everything",
 		}
@@ -104,21 +105,21 @@ func (j *JobRuntime) SweepOwned(ctx context.Context, owner string) (orchestratio
 
 	states, err := j.runtime.ListContainers(ctx, true)
 	if err != nil {
-		return orchestration.ContainerSweep{}, &orchestration.ContainerSweepError{Owner: owner, Cause: err}
+		return container.ContainerSweep{}, &container.ContainerSweepError{Owner: owner, Cause: err}
 	}
 	owned := slices.DeleteFunc(states, func(state *containerState) bool {
-		return state.Config == nil || state.Config.Labels[orchestration.ContainerOwnerLabel] != owner
+		return state.Config == nil || state.Config.Labels[container.ContainerOwnerLabel] != owner
 	})
 	slices.SortFunc(owned, func(a, b *containerState) int {
 		return cmp.Or(a.CreatedAt.Compare(b.CreatedAt), strings.Compare(a.ID, b.ID))
 	})
 
-	sweep := orchestration.ContainerSweep{Owner: owner}
+	sweep := container.ContainerSweep{Owner: owner}
 	for _, state := range owned {
 		if err := j.Remove(ctx, state.ID); err != nil {
-			var notFound *orchestration.ContainerNotFoundError
+			var notFound *container.ContainerNotFoundError
 			if !errors.As(err, &notFound) {
-				return sweep, &orchestration.ContainerSweepError{Owner: owner, ContainerID: state.ID, Cause: err}
+				return sweep, &container.ContainerSweepError{Owner: owner, ContainerID: state.ID, Cause: err}
 			}
 		}
 		sweep.Removed = append(sweep.Removed, state.ID)
@@ -130,14 +131,14 @@ func (j *JobRuntime) SweepOwned(ctx context.Context, owner string) (orchestratio
 	// registered them, so only their bundle records name them.
 	leftovers, err := j.runtime.ListLeftovers()
 	if err != nil {
-		return sweep, &orchestration.ContainerSweepError{Owner: owner, Cause: err}
+		return sweep, &container.ContainerSweepError{Owner: owner, Cause: err}
 	}
 	for _, leftover := range leftovers {
-		if leftover.Labels[orchestration.ContainerOwnerLabel] != owner {
+		if leftover.Labels[container.ContainerOwnerLabel] != owner {
 			continue
 		}
 		if err := j.runtime.ReclaimLeftover(leftover.ID); err != nil {
-			return sweep, &orchestration.ContainerSweepError{Owner: owner, ContainerID: leftover.ID, Cause: err}
+			return sweep, &container.ContainerSweepError{Owner: owner, ContainerID: leftover.ID, Cause: err}
 		}
 		sweep.Removed = append(sweep.Removed, leftover.ID)
 		j.runtime.logger.Info("container sweep: reclaimed an orphan left by an earlier agent", "id", leftover.ID, "owner", owner)
@@ -154,9 +155,9 @@ func (j *JobRuntime) InspectImage(ctx context.Context, image string) (*orchestra
 	record, err := j.runtime.backends.images.Inspect(ctx, image)
 	if err != nil {
 		if errors.Is(err, ErrImageNotFound) {
-			return nil, &orchestration.ImageNotFoundError{Image: image}
+			return nil, &container.ImageNotFoundError{Image: image}
 		}
-		return nil, &orchestration.ImageInspectError{Image: image, Cause: err}
+		return nil, &container.ImageInspectError{Image: image, Cause: err}
 	}
 
 	id := record.ID
@@ -180,7 +181,7 @@ func (j *JobRuntime) TagImage(ctx context.Context, source, target string) error 
 		return &orchestration.InputValidationError{Field: "target", Message: "cannot be empty"}
 	}
 	if err := j.runtime.backends.images.Tag(ctx, source, target); err != nil {
-		return &orchestration.ImageTagError{Source: source, Target: target, Cause: err}
+		return &container.ImageTagError{Source: source, Target: target, Cause: err}
 	}
 	return nil
 }
@@ -189,7 +190,7 @@ func (j *JobRuntime) TagImage(ctx context.Context, source, target string) error 
 // tags the image with every spec tag and returns its ID as "sha256:<hex>".
 // RUN steps run in containers of this runtime with no network; COPY takes
 // heredocs and files of earlier stages only. Any failure is an
-// *orchestration.ImageBuildError.
+// *container.ImageBuildError.
 func (j *JobRuntime) BuildImage(ctx context.Context, spec *orchestration.ImageBuildSpec) (string, error) {
 	switch {
 	case spec == nil:
@@ -211,7 +212,7 @@ func (j *JobRuntime) BuildImage(ctx context.Context, spec *orchestration.ImageBu
 		Pull:   spec.Pull,
 	})
 	if err != nil {
-		return "", &orchestration.ImageBuildError{Tags: slices.Clone(spec.Tags), Cause: err}
+		return "", &container.ImageBuildError{Tags: slices.Clone(spec.Tags), Cause: err}
 	}
 	return "sha256:" + image.ID, nil
 }
@@ -225,10 +226,10 @@ func (j *JobRuntime) PushImage(ctx context.Context, image string, auth *orchestr
 	}
 	digest, err := j.runtime.backends.images.Push(ctx, image, auth)
 	if err != nil {
-		return "", &orchestration.ImagePushError{Image: image, Cause: err}
+		return "", &container.ImagePushError{Image: image, Cause: err}
 	}
 	if err := orchestration.ValidateImageDigest(digest); err != nil {
-		return "", &orchestration.ImagePushError{Image: image, Cause: err}
+		return "", &container.ImagePushError{Image: image, Cause: err}
 	}
 	return digest, nil
 }
@@ -333,7 +334,7 @@ func (j *JobRuntime) RunImage(ctx context.Context, spec *orchestration.ImageRunS
 		if stopErr := j.runtime.StopContainer(background, id, 0); stopErr != nil {
 			err = errors.Join(err, stopErr)
 		}
-		return nil, &orchestration.ContainerStartError{Image: spec.Image, Cause: err}
+		return nil, &container.ContainerStartError{Image: spec.Image, Cause: err}
 	}
 	stdout, stderr, err := j.runtime.Logs(id)
 	if err != nil {
@@ -362,7 +363,7 @@ func imageRunContainerSpec(spec *orchestration.ImageRunSpec) (*orchestration.Con
 
 	suffix := make([]byte, 8)
 	if _, err := rand.Read(suffix); err != nil {
-		return nil, &orchestration.ContainerStartError{Image: spec.Image, Cause: err}
+		return nil, &container.ContainerStartError{Image: spec.Image, Cause: err}
 	}
 	containerSpec := &orchestration.ContainerSpec{
 		Name:    oneShotNamePrefix + hex.EncodeToString(suffix),

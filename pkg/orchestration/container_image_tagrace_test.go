@@ -25,6 +25,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 )
 
 // tagStoreEngine models an engine's image store the way docker keeps it: a
@@ -251,7 +253,7 @@ func TestBuildImage_FailedBuildAfterTaggingRemovesTheTemporaryTag(t *testing.T) 
 				}
 			}
 			_, err := rt.BuildImage(ctx, &ImageBuildSpec{Dockerfile: []byte("FROM a"), Tags: []string{"w:local"}})
-			if !errors.Is(err, ErrImageBuild) {
+			if !errors.Is(err, container.ErrImageBuild) {
 				t.Fatalf("err = %v, want ErrImageBuild", err)
 			}
 			_, tags, _ := engine.state()
@@ -277,7 +279,7 @@ func TestBuildImage_RefusedRequestedTagReleasesTheIDReference(t *testing.T) {
 	}
 	rt := &ExecContainerRuntime{command: RuntimeDocker, logger: newContainerTestLogger(t), runImageCommand: run}
 	_, err := rt.BuildImage(t.Context(), &ImageBuildSpec{Dockerfile: []byte("FROM a"), Tags: []string{"w:local", "w:refused"}})
-	if !errors.Is(err, ErrImageBuild) {
+	if !errors.Is(err, container.ErrImageBuild) {
 		t.Fatalf("err = %v, want ErrImageBuild", err)
 	}
 	_, tags, _ := engine.state()
@@ -742,7 +744,7 @@ func TestBuildImage_IDThatIsNoDigestIsABuildError(t *testing.T) {
 	engine := &fakeImageEngine{answer: builtImageEngine("sha256:1", "sha256:1")}
 	rt := newImageTestRuntime(t, RuntimeDocker, engine)
 	_, err := rt.BuildImage(t.Context(), &ImageBuildSpec{Dockerfile: []byte("FROM a"), Tags: []string{"w:local"}})
-	if !errors.Is(err, ErrImageBuild) || !errors.Is(err, errImageIDNotDigest) {
+	if !errors.Is(err, container.ErrImageBuild) || !errors.Is(err, errImageIDNotDigest) {
 		t.Fatalf("err = %v, want ErrImageBuild wrapping errImageIDNotDigest", err)
 	}
 	ref := buildRefOf(t, engine.calls)

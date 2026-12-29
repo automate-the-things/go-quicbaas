@@ -19,6 +19,8 @@ import (
 	"errors"
 	"os/exec"
 	"strings"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 )
 
 // =============================================================================
@@ -163,17 +165,17 @@ func (r *ExecContainerRuntime) Exec(ctx context.Context, containerID string, spe
 	// says nothing about the command. Report the cancellation, not a exit
 	// status the command never chose.
 	if ctxErr := ctx.Err(); ctxErr != nil {
-		return nil, &ContainerExecError{ContainerID: containerID, Cause: ctxErr}
+		return nil, &container.ContainerExecError{ContainerID: containerID, Cause: ctxErr}
 	}
 
 	var exitErr *exec.ExitError
 	if errors.As(runErr, &exitErr) {
 		trimmed := strings.TrimSpace(result.Stderr)
 		if isNotFoundOutput(trimmed) {
-			return nil, &ContainerNotFoundError{ContainerID: containerID}
+			return nil, &container.ContainerNotFoundError{ContainerID: containerID}
 		}
 		if refusal, stopped := notRunningRefusal(result); stopped {
-			return nil, &ContainerNotRunningError{ContainerID: containerID, Message: refusal}
+			return nil, &container.ContainerNotRunningError{ContainerID: containerID, Message: refusal}
 		}
 		// A negative code means the process was signalled rather than
 		// exiting; there is no status to report and it is not the command's
@@ -184,7 +186,7 @@ func (r *ExecContainerRuntime) Exec(ctx context.Context, containerID string, spe
 		}
 		// The runtime ran and died. Its stderr is the evidence, and it stays
 		// on the field rather than in the message.
-		return nil, &ContainerExecError{
+		return nil, &container.ContainerExecError{
 			ContainerID: containerID,
 			Cause:       &CommandError{Command: r.command, Op: "exec", Output: trimmed},
 		}
@@ -194,7 +196,7 @@ func (r *ExecContainerRuntime) Exec(ctx context.Context, containerID string, spe
 	// to carry and the OS error IS the diagnosis, so it is the cause: an
 	// operator gets "no such file or directory" instead of a bare "exec
 	// failed", and errors.Is against fs.ErrNotExist works.
-	return nil, &ContainerExecError{ContainerID: containerID, Cause: runErr}
+	return nil, &container.ContainerExecError{ContainerID: containerID, Cause: runErr}
 }
 
 // notRunningPrefixes pair the line a runtime begins its refusal to exec into a

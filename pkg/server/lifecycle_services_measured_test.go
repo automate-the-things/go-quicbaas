@@ -15,6 +15,7 @@ import (
 	"github.com/google/go-tpm/tpm2"
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
@@ -412,7 +413,7 @@ func (r goneRuntime) Remove(ctx context.Context, id string) error {
 		return err
 	}
 	if r.gone[id] {
-		return &orchestration.ContainerNotFoundError{ContainerID: id}
+		return &container.ContainerNotFoundError{ContainerID: id}
 	}
 	return r.err
 }
