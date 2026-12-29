@@ -1,6 +1,9 @@
 # Rendered by the OpenTofu module deployments/opentofu/modules/node.
 # The image sets the data directory and the Unix socket.
 server:
+%{ if cluster ~}
+  mode: cluster
+%{ endif ~}
   host: ${jsonencode(host)}
   sealed_bind_host: ${jsonencode(sealed_bind_host)}
   rest:
@@ -31,3 +34,25 @@ security:
 %{ endif ~}
 logging:
   level: ${jsonencode(log_level)}
+%{ if cluster ~}
+raft:
+  node_id: ${node_id}
+  deployment_id: ${deployment_id}
+  raft_address: ${jsonencode(raft_address)}
+  join: ${join}
+  join_addresses:
+%{ for entry in join_addresses ~}
+    - ${jsonencode(entry)}
+%{ endfor ~}
+%{ if length(identities) > 0 ~}
+  member_identities:
+%{ for entry in identities ~}
+    - ${jsonencode(entry)}
+%{ endfor ~}
+%{ endif ~}
+%{ if raft_tls ~}
+  tls_cert_file: ${jsonencode(raft_cert_path)}
+  tls_key_file: ${jsonencode(raft_key_path)}
+  tls_ca_file: ${jsonencode(raft_ca_path)}
+%{ endif ~}
+%{ endif ~}
