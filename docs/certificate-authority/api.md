@@ -180,6 +180,15 @@ MCP.
   so it is refused as unimplemented for every caller. Issuance with evidence is
   SPEC row `device-identity-evidence`.
 - **Device enrollment and TCG-CSR signing** are available to the system tenant.
+- **Refusals on REST and QUIC** (`/api/v1/xkms/ca/tcg/ek`, `/ak`, `/sign-csr`
+  and `/enroll`) carry their text and their own status: an EK or AK request
+  with a public key in the system tenant is `501 Not Implemented`; a request
+  by a tenant other than the system tenant, for itself, is `403 Forbidden`.
+  A request naming a tenant the caller may not act for, or made with no
+  tenant bound, is `404 Not Found`, as on the other CA routes. A body that
+  cannot be decoded, or that lacks the common name, the key or the CSR, is
+  `400 Bad Request`, and a body over the configured limit is
+  `413 Payload Too Large`. The CA is not called for any of them.
 - **`TrustedCAService/IssueDeviceIdentity`** (gRPC, `certs:generate`) issues an
   `idevid` certificate for the system tenant and returns the IAK certificate
   with it. An `ek` or `ak` request is refused as unimplemented.
