@@ -39,7 +39,7 @@ func TestFleetAdmission_AdmitsAHealthyNodeWithRoom(t *testing.T) {
 
 func TestFleetAdmission_RefusesAnUnmeasuredNode(t *testing.T) {
 	now := time.Now()
-	node := &FleetNode{ID: "n1", Host: "h1", LastSeen: now.UnixNano()}
+	node := &fleetregistry.FleetNode{ID: "n1", Host: "h1", LastSeen: now.UnixNano()}
 	refusal := defaultAdmission(t).Admit(node, FleetNodeLoad{}, now)
 	if refusal == nil || refusal.Reason != FleetAdmissionUnhealthy || refusal.Health != FleetNodeHealthUnmeasured {
 		t.Fatalf("Admit = %+v, want unhealthy (unmeasured)", refusal)
@@ -284,7 +284,7 @@ func TestFleetAdmission_RecalibrateAdoptsTheMeasuredCost(t *testing.T) {
 	admission := defaultAdmission(t)
 
 	// 25% of 16 cores and 16 GiB used, across 4 jobs.
-	adopted, err := admission.Recalibrate([]*FleetNode{node}, map[string]FleetNodeLoad{"h1": {Live: 4}}, 1, now)
+	adopted, err := admission.Recalibrate([]*fleetregistry.FleetNode{node}, map[string]FleetNodeLoad{"h1": {Live: 4}}, 1, now)
 	if err != nil || !adopted {
 		t.Fatalf("Recalibrate = %v, %v, want adopted", adopted, err)
 	}
@@ -298,7 +298,7 @@ func TestFleetAdmission_RecalibrateSkipsNodesWithNothingToAttribute(t *testing.T
 	now := time.Now()
 	measured := measuredNode("n1", now)
 	measured.Host = "h1"
-	unmeasured := &FleetNode{ID: "n2", Host: "h2", LastSeen: now.UnixNano()}
+	unmeasured := &fleetregistry.FleetNode{ID: "n2", Host: "h2", LastSeen: now.UnixNano()}
 	stale := measuredNode("n3", now.Add(-2*DefaultFleetHeartbeatTimeout))
 	stale.Host = "h3"
 	// A second node on h1 must not count h1's jobs twice.
@@ -309,7 +309,7 @@ func TestFleetAdmission_RecalibrateSkipsNodesWithNothingToAttribute(t *testing.T
 
 	admission := defaultAdmission(t)
 	live := map[string]FleetNodeLoad{"h1": {Live: 4}, "h2": {Live: 50}, "h3": {Live: 50}}
-	adopted, err := admission.Recalibrate([]*FleetNode{nil, measured, unmeasured, stale, sameHost, idle}, live, 1, now)
+	adopted, err := admission.Recalibrate([]*fleetregistry.FleetNode{nil, measured, unmeasured, stale, sameHost, idle}, live, 1, now)
 	if err != nil || !adopted {
 		t.Fatalf("Recalibrate = %v, %v, want adopted", adopted, err)
 	}
@@ -333,7 +333,7 @@ func TestFleetAdmission_RecalibrateSkipsAHostPlacedOnSinceItsSample(t *testing.T
 		"h1": {Live: 8, PlacedSinceSample: 4},
 		"h2": {Live: 4},
 	}
-	adopted, err := admission.Recalibrate([]*FleetNode{burst, settled}, loads, 1, now)
+	adopted, err := admission.Recalibrate([]*fleetregistry.FleetNode{burst, settled}, loads, 1, now)
 	if err != nil || !adopted {
 		t.Fatalf("Recalibrate = %v, %v, want adopted", adopted, err)
 	}
@@ -342,7 +342,7 @@ func TestFleetAdmission_RecalibrateSkipsAHostPlacedOnSinceItsSample(t *testing.T
 	}
 
 	onlyBurst := defaultAdmission(t)
-	adopted, err = onlyBurst.Recalibrate([]*FleetNode{burst}, loads, 1, now)
+	adopted, err = onlyBurst.Recalibrate([]*fleetregistry.FleetNode{burst}, loads, 1, now)
 	if err != nil || adopted || onlyBurst.Profile().Measured {
 		t.Fatalf("Recalibrate = %v, %v, profile %+v, want nothing measured", adopted, err, onlyBurst.Profile())
 	}
@@ -353,7 +353,7 @@ func TestFleetAdmission_RecalibrateWithTooFewJobsKeepsTheProfile(t *testing.T) {
 	node := measuredNode("n1", now)
 	node.Host = "h1"
 	admission := defaultAdmission(t)
-	adopted, err := admission.Recalibrate([]*FleetNode{node}, map[string]FleetNodeLoad{"h1": {Live: 2}}, 3, now)
+	adopted, err := admission.Recalibrate([]*fleetregistry.FleetNode{node}, map[string]FleetNodeLoad{"h1": {Live: 2}}, 3, now)
 	if err != nil || adopted {
 		t.Fatalf("Recalibrate = %v, %v, want not adopted, no error", adopted, err)
 	}
@@ -369,7 +369,7 @@ func TestFleetAdmission_RecalibrateRefusesAZeroCostAndNoEvidence(t *testing.T) {
 	node.HostMetrics.CPUUtilization = measure.Derived(0)
 	admission := defaultAdmission(t)
 
-	if _, err := admission.Recalibrate([]*FleetNode{node}, map[string]FleetNodeLoad{"h1": {Live: 4}}, 1, now); !errors.Is(err, ErrFleetJobProfileInvalid) {
+	if _, err := admission.Recalibrate([]*fleetregistry.FleetNode{node}, map[string]FleetNodeLoad{"h1": {Live: 4}}, 1, now); !errors.Is(err, ErrFleetJobProfileInvalid) {
 		t.Errorf("zero cpu cost: err = %v, want ErrFleetJobProfileInvalid", err)
 	}
 	if _, err := admission.Recalibrate(nil, nil, 0, now); !errors.Is(err, ErrFleetJobProfileInvalid) {

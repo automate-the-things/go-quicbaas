@@ -28,6 +28,7 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
+	sandboxpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/sandbox"
 )
 
 // staticToken is a TokenSource that returns a canned token and lets tests
@@ -112,7 +113,7 @@ func TestHTTPHeartbeatSender_SuccessfulPost(t *testing.T) {
 
 	err = sender.SendHeartbeat(context.Background(), captureIdentity("agent-1", "tenant-a"), HeartbeatStatus{
 		ActiveSessions: 3,
-		SandboxPolicy:  orchestration.SandboxPolicyRequired,
+		SandboxPolicy:  sandboxpolicy.SandboxPolicyRequired,
 		Backends:       []string{"ollama", "claude"},
 		HasContainerRT: true,
 		SequenceNumber: 42,

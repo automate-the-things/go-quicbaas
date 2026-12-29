@@ -33,8 +33,8 @@ import (
 	"os/signal"
 
 	softwarefactoryworker "github.com/jeremyhahn/go-quicbaas/deployments/agents/software-factory-worker"
+	"github.com/jeremyhahn/go-quicbaas/pkg/container/execruntime"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
-	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/sdlc/workerimage"
 )
 
@@ -77,7 +77,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, err)
 		return 2
 	}
-	engine, err := orchestration.NewExecContainerRuntime(&logger.LoggerAdapter{Logger: log})
+	engine, err := execruntime.NewExecContainerRuntime(&logger.LoggerAdapter{Logger: log})
 	if err != nil {
 		fmt.Fprintln(stderr, err)
 		return 2

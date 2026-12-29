@@ -20,7 +20,10 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
+	mountpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/mount"
+	sandboxpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/sandbox"
 )
 
 // recordingBackend records the spawn requests it is handed so a test can
@@ -88,11 +91,11 @@ func newMountPolicyRuntimeFixture(t *testing.T, roots []string) mountPolicyRunti
 	backend := &recordingBackend{}
 	cfg := RuntimeConfig{
 		Backends:         map[string]orchestration.AgentBackend{"acp": backend},
-		SandboxPolicy:    orchestration.SandboxPolicyRequired,
+		SandboxPolicy:    sandboxpolicy.SandboxPolicyRequired,
 		ContainerRuntime: &fakeContainerRuntime{available: true},
 		ImageMap:         map[string]string{"acp": "quicbaas/acp:test"},
 		Logger:           newTestLogger(t),
-		MountPolicy:      &orchestration.MountPolicy{AllowedRoots: roots},
+		MountPolicy:      &mountpolicy.MountPolicy{AllowedRoots: roots},
 	}
 	rt, err := NewRuntime(cfg)
 	if err != nil {
@@ -121,7 +124,7 @@ func TestRuntime_Spawn_WireWorkDirOutsideAllowlistDenied(t *testing.T) {
 	_, err := f.runtime.Spawn(context.Background(), "tenant-a", nil, "acp",
 		&orchestration.SpawnRequest{WorkDir: f.outsideDir})
 
-	var denied *orchestration.MountNotAllowedError
+	var denied *mountpolicy.MountNotAllowedError
 	if !errors.As(err, &denied) {
 		t.Fatalf("expected MountNotAllowedError, got %v", err)
 	}
@@ -146,7 +149,7 @@ func TestRuntime_Spawn_RootWorkDirDenied(t *testing.T) {
 	_, err := f.runtime.Spawn(context.Background(), "tenant-a", nil, "acp",
 		&orchestration.SpawnRequest{WorkDir: "/"})
 
-	var denied *orchestration.MountNotAllowedError
+	var denied *mountpolicy.MountNotAllowedError
 	if !errors.As(err, &denied) {
 		t.Fatalf("expected MountNotAllowedError for work_dir=/, got %v", err)
 	}
@@ -177,13 +180,13 @@ func TestRuntime_Spawn_DenyByDefaultWithNoPolicy(t *testing.T) {
 			backend := &recordingBackend{}
 			cfg := RuntimeConfig{
 				Backends:         map[string]orchestration.AgentBackend{"acp": backend},
-				SandboxPolicy:    orchestration.SandboxPolicyRequired,
+				SandboxPolicy:    sandboxpolicy.SandboxPolicyRequired,
 				ContainerRuntime: &fakeContainerRuntime{available: true},
 				ImageMap:         map[string]string{"acp": "quicbaas/acp:test"},
 				Logger:           newTestLogger(t),
 			}
 			if tc.roots != nil {
-				cfg.MountPolicy = &orchestration.MountPolicy{AllowedRoots: tc.roots}
+				cfg.MountPolicy = &mountpolicy.MountPolicy{AllowedRoots: tc.roots}
 			}
 			rt, err := NewRuntime(cfg)
 			if err != nil {
@@ -193,7 +196,7 @@ func TestRuntime_Spawn_DenyByDefaultWithNoPolicy(t *testing.T) {
 			_, spawnErr := rt.Spawn(context.Background(), "tenant-a", nil, "acp",
 				&orchestration.SpawnRequest{WorkDir: dir})
 
-			var denied *orchestration.MountNotAllowedError
+			var denied *mountpolicy.MountNotAllowedError
 			if !errors.As(spawnErr, &denied) {
 				t.Fatalf("expected MountNotAllowedError, got %v", spawnErr)
 			}
@@ -241,7 +244,7 @@ func TestRuntime_Spawn_SymlinkEscapeDenied(t *testing.T) {
 	_, err := f.runtime.Spawn(context.Background(), "tenant-a", nil, "acp",
 		&orchestration.SpawnRequest{WorkDir: escape})
 
-	var denied *orchestration.MountNotAllowedError
+	var denied *mountpolicy.MountNotAllowedError
 	if !errors.As(err, &denied) {
 		t.Fatalf("expected MountNotAllowedError for symlink escape, got %v", err)
 	}
@@ -261,7 +264,7 @@ func TestRuntime_Spawn_NonexistentWorkDirDenied(t *testing.T) {
 	_, err := f.runtime.Spawn(context.Background(), "tenant-a", nil, "acp",
 		&orchestration.SpawnRequest{WorkDir: filepath.Join(f.allowedDir, "missing")})
 
-	var denied *orchestration.MountNotAllowedError
+	var denied *mountpolicy.MountNotAllowedError
 	if !errors.As(err, &denied) {
 		t.Fatalf("expected MountNotAllowedError for a nonexistent source, got %v", err)
 	}
@@ -285,9 +288,9 @@ func TestRuntime_Spawn_ExtraMountsAuthorizedOnEveryPath(t *testing.T) {
 	backend := &recordingBackend{}
 	rt, err := NewRuntime(RuntimeConfig{
 		Backends:      map[string]orchestration.AgentBackend{"acp": backend},
-		SandboxPolicy: orchestration.SandboxPolicyOptIn,
+		SandboxPolicy: sandboxpolicy.SandboxPolicyOptIn,
 		Logger:        newTestLogger(t),
-		MountPolicy:   &orchestration.MountPolicy{AllowedRoots: []string{allowedRoot}},
+		MountPolicy:   &mountpolicy.MountPolicy{AllowedRoots: []string{allowedRoot}},
 	})
 	if err != nil {
 		t.Fatalf("NewRuntime: %v", err)
@@ -295,10 +298,10 @@ func TestRuntime_Spawn_ExtraMountsAuthorizedOnEveryPath(t *testing.T) {
 
 	_, spawnErr := rt.Spawn(context.Background(), "tenant-a", nil, "acp",
 		&orchestration.SpawnRequest{
-			ExtraMounts: []orchestration.ContainerMount{{Source: outside, Target: "/data"}},
+			ExtraMounts: []container.ContainerMount{{Source: outside, Target: "/data"}},
 		})
 
-	var denied *orchestration.MountNotAllowedError
+	var denied *mountpolicy.MountNotAllowedError
 	if !errors.As(spawnErr, &denied) {
 		t.Fatalf("expected MountNotAllowedError, got %v", spawnErr)
 	}
@@ -321,9 +324,9 @@ func TestRuntime_Spawn_UnsandboxedWorkDirNotMountChecked(t *testing.T) {
 	backend := &recordingBackend{}
 	rt, err := NewRuntime(RuntimeConfig{
 		Backends:      map[string]orchestration.AgentBackend{"acp": backend},
-		SandboxPolicy: orchestration.SandboxPolicyOptIn,
+		SandboxPolicy: sandboxpolicy.SandboxPolicyOptIn,
 		Logger:        newTestLogger(t),
-		MountPolicy:   &orchestration.MountPolicy{},
+		MountPolicy:   &mountpolicy.MountPolicy{},
 	})
 	if err != nil {
 		t.Fatalf("NewRuntime: %v", err)
@@ -354,10 +357,10 @@ func TestRuntime_Spawn_DaemonPolicyClosesControlPlaneGap(t *testing.T) {
 	_, err := f.runtime.Spawn(context.Background(), "tenant-a", nil, "acp",
 		&orchestration.SpawnRequest{
 			WorkDir:     f.outsideDir,
-			SandboxMode: orchestration.SandboxModeDefault,
+			SandboxMode: sandboxpolicy.SandboxModeDefault,
 		})
 
-	var denied *orchestration.MountNotAllowedError
+	var denied *mountpolicy.MountNotAllowedError
 	if !errors.As(err, &denied) {
 		t.Fatalf("expected MountNotAllowedError, got %v", err)
 	}
@@ -384,11 +387,11 @@ func TestRuntime_Spawn_TenantScopingIsReal(t *testing.T) {
 	backend := &recordingBackend{}
 	rt, err := NewRuntime(RuntimeConfig{
 		Backends:         map[string]orchestration.AgentBackend{"acp": backend},
-		SandboxPolicy:    orchestration.SandboxPolicyRequired,
+		SandboxPolicy:    sandboxpolicy.SandboxPolicyRequired,
 		ContainerRuntime: &fakeContainerRuntime{available: true},
 		ImageMap:         map[string]string{"acp": "quicbaas/acp:test"},
 		Logger:           newTestLogger(t),
-		MountPolicy:      &orchestration.MountPolicy{ProjectsRoot: projectsRoot},
+		MountPolicy:      &mountpolicy.MountPolicy{ProjectsRoot: projectsRoot},
 	})
 	if err != nil {
 		t.Fatalf("NewRuntime: %v", err)
@@ -401,7 +404,7 @@ func TestRuntime_Spawn_TenantScopingIsReal(t *testing.T) {
 
 	_, crossErr := rt.Spawn(context.Background(), "tenant-a", nil, "acp",
 		&orchestration.SpawnRequest{WorkDir: tenantB})
-	var denied *orchestration.MountNotAllowedError
+	var denied *mountpolicy.MountNotAllowedError
 	if !errors.As(crossErr, &denied) {
 		t.Fatalf("expected MountNotAllowedError for a cross-tenant workspace, got %v", crossErr)
 	}

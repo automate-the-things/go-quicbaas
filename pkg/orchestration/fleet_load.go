@@ -36,7 +36,7 @@ var _ FleetLoadReporter = (*agentServiceImpl)(nil)
 // LiveJobsByHost implements FleetLoadReporter over the live session records.
 //
 // JOBS, NOT SESSIONS, because a fleet node's advertised capacity is a job count
-// (FleetNode.MaxConcurrentJobs): a job's lead, worker and reviewer
+// (fleetregistry.FleetNode.MaxConcurrentJobs): a job's lead, worker and reviewer
 // sessions on one host occupy one of its slots, not three.
 func (s *agentServiceImpl) LiveJobsByHost() map[string]int {
 	jobs := map[string]map[string]struct{}{}

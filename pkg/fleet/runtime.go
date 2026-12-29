@@ -26,9 +26,12 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
+	"github.com/jeremyhahn/go-quicbaas/pkg/container/reap"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
-	"github.com/jeremyhahn/go-quicbaas/pkg/policy/sandbox"
+	mountpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/mount"
+	sandboxpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/sandbox"
 )
 
 // Runtime is the daemon-side agent runtime. It wraps pkg/orchestration
@@ -38,17 +41,17 @@ import (
 type Runtime struct {
 	mu               sync.RWMutex
 	backends         map[string]orchestration.AgentBackend
-	resolver         *sandbox.Resolver
+	resolver         *sandboxpolicy.Resolver
 	imageMap         map[string]string
 	imageRegistry    string
 	autoPull         bool
-	containerRuntime orchestration.ContainerRuntime
+	containerRuntime container.ContainerRuntime
 	logger           interfaces.Logger
 
 	// mountPolicy authorizes every host path a spawn would bind-mount into a
 	// sandbox container on THIS host. Nil denies every mount, which is what an
 	// unconfigured daemon must do — see Runtime.authorizeMounts.
-	mountPolicy *orchestration.MountPolicy
+	mountPolicy *mountpolicy.MountPolicy
 
 	// workspaces provisions the named workspaces spawns ask for, under this
 	// daemon's own projects root. Nil refuses every spawn that names one.
@@ -106,8 +109,8 @@ type Runtime struct {
 // and only required for sandboxed sessions.
 type RuntimeConfig struct {
 	Backends         map[string]orchestration.AgentBackend
-	ContainerRuntime orchestration.ContainerRuntime
-	SandboxPolicy    orchestration.SandboxPolicy
+	ContainerRuntime container.ContainerRuntime
+	SandboxPolicy    sandboxpolicy.SandboxPolicy
 	ImageMap         map[string]string
 	ImageRegistry    string
 	Logger           interfaces.Logger
@@ -125,7 +128,7 @@ type RuntimeConfig struct {
 
 	// MountPolicy authorizes the host bind mounts a spawn request asks for.
 	// It is the SAME type the control plane enforces
-	// (orchestration.MountPolicy), so both enforcement points resolve
+	// (mountpolicy.MountPolicy), so both enforcement points resolve
 	// symlinks, refuse a nonexistent source, and compare roots on segment
 	// boundaries identically.
 	//
@@ -133,7 +136,7 @@ type RuntimeConfig struct {
 	// policy is the operator's allowlist (Config.AllowedMountRoots). Leaving
 	// this nil is deny-by-default, not permissive: a sandboxed spawn naming
 	// any work directory is refused.
-	MountPolicy *orchestration.MountPolicy
+	MountPolicy *mountpolicy.MountPolicy
 
 	// Workspaces provisions the named workspaces the control plane's spawns
 	// ask for (go-quicbaas#981): the spawn names tenant, project and key, and
@@ -197,7 +200,7 @@ func NewRuntime(cfg RuntimeConfig) (*Runtime, error) {
 	// task's error (go-quicbaas#732). Both the `fleet serve` daemon and the
 	// embedded agent construct their runtime here, so the rule is enforced
 	// once for both.
-	if cfg.SandboxPolicy == orchestration.SandboxPolicyRequired && !hasRT {
+	if cfg.SandboxPolicy == sandboxpolicy.SandboxPolicyRequired && !hasRT {
 		return nil, ErrRuntimeSandboxRequiredNoRuntime
 	}
 
@@ -264,7 +267,7 @@ func NewRuntime(cfg RuntimeConfig) (*Runtime, error) {
 
 	return &Runtime{
 		backends:         backends,
-		resolver:         sandbox.NewResolver(cfg.SandboxPolicy, hasRT),
+		resolver:         sandboxpolicy.NewResolver(cfg.SandboxPolicy, hasRT),
 		imageMap:         cloneStringMap(cfg.ImageMap),
 		imageRegistry:    cfg.ImageRegistry,
 		autoPull:         cfg.AutoPull,
@@ -349,7 +352,7 @@ func (r *Runtime) forgetSessionBackend(sessionID string) {
 
 // Spawn dispatches to the named backend after resolving the SandboxMode
 // against the active policy and the tenant override.
-func (r *Runtime) Spawn(ctx context.Context, tenantID string, tenantOverride *orchestration.SandboxPolicy, backendName string, req *orchestration.SpawnRequest) (*orchestration.Session, error) {
+func (r *Runtime) Spawn(ctx context.Context, tenantID string, tenantOverride *sandboxpolicy.SandboxPolicy, backendName string, req *orchestration.SpawnRequest) (*orchestration.Session, error) {
 	if req == nil {
 		return nil, &orchestration.InputValidationError{Field: "request", Message: "cannot be nil"}
 	}
@@ -366,7 +369,7 @@ func (r *Runtime) Spawn(ctx context.Context, tenantID string, tenantOverride *or
 	}
 
 	req.SandboxMode = effective
-	req.Sandboxed = effective == orchestration.SandboxModeRequired
+	req.Sandboxed = effective == sandboxpolicy.SandboxModeRequired
 
 	// A NAMED WORKSPACE IS MADE HERE, ON THIS HOST, before the mounts are
 	// authorized — so the directory and spec this daemon wrote go through the
@@ -406,13 +409,13 @@ func (r *Runtime) Spawn(ctx context.Context, tenantID string, tenantOverride *or
 	// didn't set one explicitly. This keeps the wire protocol simple:
 	// control plane supplies the backend name; the daemon decides which image
 	// to pull.
-	if effective == orchestration.SandboxModeRequired && req.ContainerImage == "" {
+	if effective == sandboxpolicy.SandboxModeRequired && req.ContainerImage == "" {
 		if img, ok := r.imageFor(backendName); ok {
 			req.ContainerImage = img
 		} else {
 			return nil, &SentinelDetailError{Sentinel: ErrRuntimeNoImage, Detail: fmt.Sprintf("backend %q has no image mapping", backendName)}
 		}
-	} else if effective == orchestration.SandboxModeRequired && r.autoPull {
+	} else if effective == sandboxpolicy.SandboxModeRequired && r.autoPull {
 		if pullErr := r.ensureImage(ctx, req.ContainerImage); pullErr != nil {
 			return nil, pullErr
 		}
@@ -493,7 +496,7 @@ const MaxExecOutputBytes = 1 << 20
 // answered as not found, never as someone else's), running in a container;
 // the command is validated the same way. Output is bounded and the command
 // carries a deadline.
-func (r *Runtime) ExecSession(ctx context.Context, tenantID, sessionID string, spec *orchestration.ExecSpec) (*orchestration.ExecResult, bool, error) {
+func (r *Runtime) ExecSession(ctx context.Context, tenantID, sessionID string, spec *container.ExecSpec) (*container.ExecResult, bool, error) {
 	if err := spec.Validate(); err != nil {
 		return nil, false, err
 	}
@@ -501,11 +504,11 @@ func (r *Runtime) ExecSession(ctx context.Context, tenantID, sessionID string, s
 	if !ok {
 		return nil, false, &orchestration.SessionNotFoundError{SessionID: sessionID}
 	}
-	container, _ := held.(sessionContainer)
-	if container.tenantID != tenantID {
+	launched, _ := held.(sessionContainer)
+	if launched.tenantID != tenantID {
 		return nil, false, &orchestration.SessionNotFoundError{SessionID: sessionID}
 	}
-	if container.containerID == "" || r.containerRuntime == nil {
+	if launched.containerID == "" || r.containerRuntime == nil {
 		return nil, false, &orchestration.SessionNotContainerizedError{SessionID: sessionID}
 	}
 	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
@@ -513,13 +516,13 @@ func (r *Runtime) ExecSession(ctx context.Context, tenantID, sessionID string, s
 		ctx, cancel = context.WithTimeout(ctx, DefaultExecTimeout)
 		defer cancel()
 	}
-	result, err := r.containerRuntime.Exec(ctx, container.containerID, spec)
+	result, err := r.containerRuntime.Exec(ctx, launched.containerID, spec)
 	if err != nil {
 		return nil, false, err
 	}
 	stdout, cutOut := boundOutput(result.Stdout)
 	stderr, cutErr := boundOutput(result.Stderr)
-	return &orchestration.ExecResult{ExitCode: result.ExitCode, Stdout: stdout, Stderr: stderr}, cutOut || cutErr, nil
+	return &container.ExecResult{ExitCode: result.ExitCode, Stdout: stdout, Stderr: stderr}, cutOut || cutErr, nil
 }
 
 // boundOutput truncates s to at most MaxExecOutputBytes, keeping the END —
@@ -529,7 +532,7 @@ func (r *Runtime) ExecSession(ctx context.Context, tenantID, sessionID string, s
 // UTF-8 character, the character's remaining continuation bytes are dropped
 // too, so valid output stays valid. Nothing else is rewritten — output that
 // was never UTF-8 is carried byte for byte, exactly as the local exec path
-// hands it back (orchestration.ExecResult holds the bytes the command wrote),
+// hands it back (container.ExecResult holds the bytes the command wrote),
 // and it travels as protobuf bytes, so no encoding is imposed on the wire.
 func boundOutput(s string) (string, bool) {
 	if len(s) <= MaxExecOutputBytes {
@@ -597,7 +600,7 @@ func (r *Runtime) provisionWorkspace(tenantID string, req *orchestration.SpawnRe
 func (r *Runtime) authorizeMounts(
 	tenantID string,
 	req *orchestration.SpawnRequest,
-	mode orchestration.SandboxMode,
+	mode sandboxpolicy.SandboxMode,
 ) error {
 	if len(req.ExtraMounts) > 0 {
 		if err := r.mountPolicy.Authorize(
@@ -605,7 +608,7 @@ func (r *Runtime) authorizeMounts(
 			return err
 		}
 	}
-	if mode != orchestration.SandboxModeRequired {
+	if mode != sandboxpolicy.SandboxModeRequired {
 		return nil
 	}
 	if req.WorkDir != "" && req.WorkDir != orchestration.WorkDirCurrent {
@@ -819,7 +822,7 @@ func (r *Runtime) Close(ctx context.Context, backendName, sessionID string) erro
 // cannot list them or the listing failed. Nil means "not reported", which the
 // control plane reads as unknown rather than as a host with no images.
 func (r *Runtime) Images(ctx context.Context) []string {
-	lister, ok := orchestration.RuntimeAs[orchestration.ImageLister](r.containerRuntime)
+	lister, ok := container.RuntimeAs[container.ImageLister](r.containerRuntime)
 	if !ok {
 		return nil
 	}
@@ -833,7 +836,7 @@ func (r *Runtime) Images(ctx context.Context) []string {
 	return images
 }
 
-func (r *Runtime) SandboxResolver() *sandbox.Resolver {
+func (r *Runtime) SandboxResolver() *sandboxpolicy.Resolver {
 	return r.resolver
 }
 
@@ -926,10 +929,10 @@ func (r *Runtime) PrepareImages(ctx context.Context, autoPull bool) error {
 }
 
 // imageInspector is the optional capability of a container runtime to say
-// whether this host already holds an image; orchestration.ExecContainerRuntime
+// whether this host already holds an image; execruntime.ExecContainerRuntime
 // has it.
 type imageInspector interface {
-	InspectImage(ctx context.Context, image string) (*orchestration.ImageInfo, error)
+	InspectImage(ctx context.Context, image string) (*container.ImageInfo, error)
 }
 
 // ensureImage pulls image when this host does not hold it. A runtime that
@@ -939,12 +942,12 @@ func (r *Runtime) ensureImage(ctx context.Context, image string) error {
 	if r.containerRuntime == nil {
 		return nil
 	}
-	if inspector, ok := orchestration.RuntimeAs[imageInspector](r.containerRuntime); ok {
+	if inspector, ok := container.RuntimeAs[imageInspector](r.containerRuntime); ok {
 		_, err := inspector.InspectImage(ctx, image)
 		if err == nil {
 			return nil
 		}
-		if !errors.Is(err, orchestration.ErrImageNotFound) {
+		if !errors.Is(err, container.ErrImageNotFound) {
 			return err
 		}
 	}
@@ -963,18 +966,18 @@ func (r *Runtime) ensureImage(ctx context.Context, image string) error {
 // It belongs at startup and nowhere else: a running daemon's own containers
 // carry the same owner label as its predecessor's, so the only moment the two
 // sets cannot be confused is before this daemon has spawned anything. See
-// orchestration/container_sweep.go for what makes the claim exact.
+// pkg/container/execruntime/sweep.go for what makes the claim exact.
 //
 // A daemon with no container runtime, or one whose runtime cannot enumerate
 // its own containers, has nothing to sweep and says so with an empty report
 // rather than an error — it never created a container to leak.
-func (r *Runtime) SweepOrphanContainers(ctx context.Context) (orchestration.ContainerSweep, error) {
+func (r *Runtime) SweepOrphanContainers(ctx context.Context) (container.ContainerSweep, error) {
 	if r.containerRuntime == nil || r.workDir == "" {
-		return orchestration.ContainerSweep{}, nil
+		return container.ContainerSweep{}, nil
 	}
-	sweeper, ok := orchestration.RuntimeAs[orchestration.ContainerOwnerSweeper](r.containerRuntime)
+	sweeper, ok := container.RuntimeAs[container.ContainerOwnerSweeper](r.containerRuntime)
 	if !ok {
-		return orchestration.ContainerSweep{}, nil
+		return container.ContainerSweep{}, nil
 	}
 	sweep, err := sweeper.SweepOwned(ctx, r.workDir)
 	if err != nil {
@@ -984,7 +987,7 @@ func (r *Runtime) SweepOrphanContainers(ctx context.Context) (orchestration.Cont
 	// dir's state file; release them now their containers are gone. What
 	// fails stays pending and reserved, and is retried before the next
 	// launch. Without a sweeper they stay reserved, which is the safe failure.
-	if rel, ok := orchestration.RuntimeAs[orchestration.RecoveredVolumeReleaser](r.containerRuntime); ok {
+	if rel, ok := container.RuntimeAs[container.RecoveredVolumeReleaser](r.containerRuntime); ok {
 		if rerr := rel.ReleaseRecovered(ctx); rerr != nil {
 			r.logger.Warnf("fleet volumes: release volumes of swept containers: %v", rerr)
 		}
@@ -1003,16 +1006,16 @@ const legacyContainerSweepTimeout = 30 * time.Second
 // already swept it), is skipped. It is best effort: these containers are
 // not this daemon's, so a sweep that fails is logged and the next owner is
 // tried; startup never fails on it.
-func (r *Runtime) SweepLegacyContainers(ctx context.Context, owners []string) []orchestration.ContainerSweep {
+func (r *Runtime) SweepLegacyContainers(ctx context.Context, owners []string) []container.ContainerSweep {
 	if r.containerRuntime == nil || len(owners) == 0 {
 		return nil
 	}
-	sweeper, ok := orchestration.RuntimeAs[orchestration.ContainerOwnerSweeper](r.containerRuntime)
+	sweeper, ok := container.RuntimeAs[container.ContainerOwnerSweeper](r.containerRuntime)
 	if !ok {
 		return nil
 	}
 	own := strings.TrimSpace(r.workDir)
-	var sweeps []orchestration.ContainerSweep
+	var sweeps []container.ContainerSweep
 	for _, owner := range owners {
 		if strings.TrimSpace(owner) == "" || strings.TrimSpace(owner) == own {
 			continue
@@ -1033,19 +1036,19 @@ func (r *Runtime) SweepLegacyContainers(ctx context.Context, owners []string) []
 }
 
 // ContainerReaper returns the running reaper for this daemon's sandbox
-// containers (orchestration.ContainerReaper): every container carrying this
+// containers (reap.ContainerReaper): every container carrying this
 // daemon's owner label that none of its backends holds a live session for,
 // once past the grace period. It returns nil, nil for a daemon that launches
 // no containers, or whose runtime cannot enumerate them.
-func (r *Runtime) ContainerReaper(grace time.Duration) (*orchestration.ContainerReaper, error) {
+func (r *Runtime) ContainerReaper(grace time.Duration) (*reap.ContainerReaper, error) {
 	if r.containerRuntime == nil || r.workDir == "" {
 		return nil, nil
 	}
-	lister, ok := orchestration.RuntimeAs[orchestration.OwnedContainerLister](r.containerRuntime)
+	lister, ok := container.RuntimeAs[container.OwnedContainerLister](r.containerRuntime)
 	if !ok {
 		return nil, nil
 	}
-	return orchestration.NewContainerReaper(orchestration.ContainerReaperConfig{
+	return reap.NewContainerReaper(reap.ContainerReaperConfig{
 		Runtime: &ownedListerVia{OwnedContainerLister: lister, rt: r.containerRuntime, logger: r.logger},
 		Owner:   r.workDir,
 		Live:    r.HoldsSession,
@@ -1061,8 +1064,8 @@ func (r *Runtime) ContainerReaper(grace time.Duration) (*orchestration.Container
 // Remove also releases the volumes filed under the name it last listed for
 // the ID.
 type ownedListerVia struct {
-	orchestration.OwnedContainerLister
-	rt     orchestration.ContainerRuntime
+	container.OwnedContainerLister
+	rt     container.ContainerRuntime
 	logger interfaces.Logger
 
 	mu    sync.Mutex
@@ -1076,15 +1079,15 @@ type ownedListerVia struct {
 // reconciles volumes, the listing goes through it, so the volumes of a
 // container gone before any pass listed it (an interactive container removed
 // by --rm) are released too.
-func (o *ownedListerVia) ListOwned(ctx context.Context, owner string) ([]orchestration.OwnedContainer, error) {
-	if p, ok := orchestration.RuntimeAs[orchestration.PendingVolumeReleaser](o.rt); ok {
+func (o *ownedListerVia) ListOwned(ctx context.Context, owner string) ([]container.OwnedContainer, error) {
+	if p, ok := container.RuntimeAs[container.PendingVolumeReleaser](o.rt); ok {
 		if err := p.RetryPendingReleases(ctx); err != nil && o.logger != nil {
 			o.logger.Warnf("fleet reaper: retry volume releases: %v", err)
 		}
 	}
-	var cs []orchestration.OwnedContainer
+	var cs []container.OwnedContainer
 	var err error
-	if rc, ok := orchestration.RuntimeAs[orchestration.ContainerVolumeReconciler](o.rt); ok {
+	if rc, ok := container.RuntimeAs[container.ContainerVolumeReconciler](o.rt); ok {
 		cs, err = rc.ReconcileVolumes(ctx, owner, o.OwnedContainerLister)
 	} else {
 		cs, err = o.OwnedContainerLister.ListOwned(ctx, owner)
@@ -1106,7 +1109,7 @@ func (o *ownedListerVia) ListOwned(ctx context.Context, owner string) ([]orchest
 // the volumes filed under its listed name when that differs from its ID.
 func (o *ownedListerVia) Remove(ctx context.Context, containerID string) error {
 	err := o.rt.Remove(ctx, containerID)
-	var notFound *orchestration.ContainerNotFoundError
+	var notFound *container.ContainerNotFoundError
 	if err != nil && !errors.As(err, &notFound) {
 		return err
 	}
@@ -1114,7 +1117,7 @@ func (o *ownedListerVia) Remove(ctx context.Context, containerID string) error {
 	name := o.names[containerID]
 	o.mu.Unlock()
 	if name != "" && name != containerID {
-		if rel, ok := orchestration.RuntimeAs[orchestration.ContainerVolumeReleaser](o.rt); ok {
+		if rel, ok := container.RuntimeAs[container.ContainerVolumeReleaser](o.rt); ok {
 			if rerr := rel.ReleaseContainer(ctx, name); rerr != nil {
 				return rerr
 			}

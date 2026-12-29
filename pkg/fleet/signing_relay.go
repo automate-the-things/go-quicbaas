@@ -26,6 +26,7 @@ import (
 	sshagent "golang.org/x/crypto/ssh/agent"
 
 	"github.com/jeremyhahn/go-quicbaas/api/proto"
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
 
@@ -335,7 +336,7 @@ func (r *Runtime) startSigningRelay(tenantID string, req *orchestration.SpawnReq
 		return nil, &SigningRelayStartError{Cause: err}
 	}
 	relay.agent = agent
-	req.ExtraMounts = append(orchestration.WithoutSigningMount(req.ExtraMounts), orchestration.ContainerMount{
+	req.ExtraMounts = append(orchestration.WithoutSigningMount(req.ExtraMounts), container.ContainerMount{
 		Source:   agent.SockPath,
 		Target:   orchestration.WorkspaceSigningAgentSocket,
 		ReadOnly: true,

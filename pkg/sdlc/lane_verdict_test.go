@@ -22,6 +22,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
 
@@ -92,8 +93,8 @@ func TestSF_VG_04_LaneVerifyGates(t *testing.T) {
 	sigLine := func(sha string) string {
 		return sha + "\x1fG\x1f" + agent + "\x1f" + trustedFP
 	}
-	cleanResults := func() map[string]*orchestration.ExecResult {
-		return map[string]*orchestration.ExecResult{
+	cleanResults := func() map[string]*container.ExecResult {
+		return map[string]*container.ExecResult{
 			key(argvConfig):    {Stdout: "core.repositoryformatversion\ncore.filemode\ncore.bare\ncore.logallrefupdates\nremote.origin.url\nremote.origin.fetch\nbranch.main.remote\nbranch.main.merge\n"},
 			key(argvShallow):   {Stdout: "false\n"},
 			key(argvHead):      {Stdout: tip + "\n"},
@@ -199,7 +200,7 @@ func TestSF_VG_04_LaneVerifyGates(t *testing.T) {
 
 	t.Run("a merge result that cannot be checked out is an error before the verifier", func(t *testing.T) {
 		res := cleanResults()
-		res[key(argvReadMerge)] = &orchestration.ExecResult{ExitCode: 128, Stderr: "fatal: unable to read tree"}
+		res[key(argvReadMerge)] = &container.ExecResult{ExitCode: 128, Stderr: "fatal: unable to read tree"}
 		v := passing()
 		got, err := RunLaneVerifyGates(ctx, &fakeProvenanceRunner{results: res}, v, input())
 		if err == nil || !strings.Contains(err.Error(), "check out merge result") || !reflect.DeepEqual(got, LaneVerdict{}) {
@@ -223,10 +224,10 @@ func TestSF_VG_04_LaneVerifyGates(t *testing.T) {
 	// back; a clean that fails is an infrastructure error, and the tip is
 	// put back all the same.
 	for name, failing := range map[string]struct {
-		res *orchestration.ExecResult
+		res *container.ExecResult
 		err error
 	}{
-		"exits non-zero": {res: &orchestration.ExecResult{ExitCode: 1, Stderr: "warning: failed to remove out/"}},
+		"exits non-zero": {res: &container.ExecResult{ExitCode: 1, Stderr: "warning: failed to remove out/"}},
 		"cannot run":     {err: errors.New("container gone")},
 	} {
 		t.Run("a clean that "+name+" is an error and the tip is still put back", func(t *testing.T) {
@@ -266,7 +267,7 @@ func TestSF_VG_04_LaneVerifyGates(t *testing.T) {
 
 	t.Run("provenance refusal stops before merge-tree", func(t *testing.T) {
 		res := cleanResults()
-		res[key(argvStatus)] = &orchestration.ExecResult{Stdout: " M pkg/x.go\n"}
+		res[key(argvStatus)] = &container.ExecResult{Stdout: " M pkg/x.go\n"}
 		r := &fakeProvenanceRunner{results: res}
 		v := passing()
 		got, err := RunLaneVerifyGates(ctx, r, v, input())
@@ -294,7 +295,7 @@ func TestSF_VG_04_LaneVerifyGates(t *testing.T) {
 
 	t.Run("merge-tree conflict stops before the verifier", func(t *testing.T) {
 		res := cleanResults()
-		res[key(argvMerge)] = &orchestration.ExecResult{ExitCode: 1, Stdout: tree + "\npkg/a.go\npkg/b.go\n"}
+		res[key(argvMerge)] = &container.ExecResult{ExitCode: 1, Stdout: tree + "\npkg/a.go\npkg/b.go\n"}
 		v := passing()
 		got, err := RunLaneVerifyGates(ctx, &fakeProvenanceRunner{results: res}, v, input())
 		if err != nil {
@@ -367,7 +368,7 @@ func TestSF_VG_04_LaneVerifyGates(t *testing.T) {
 
 	t.Run("merge-tree exit 128 is a LaneMergeTreeError", func(t *testing.T) {
 		res := cleanResults()
-		res[key(argvMerge)] = &orchestration.ExecResult{ExitCode: 128, Stderr: "fatal: bad object"}
+		res[key(argvMerge)] = &container.ExecResult{ExitCode: 128, Stderr: "fatal: bad object"}
 		v := passing()
 		got, err := RunLaneVerifyGates(ctx, &fakeProvenanceRunner{results: res}, v, input())
 		var me *LaneMergeTreeError

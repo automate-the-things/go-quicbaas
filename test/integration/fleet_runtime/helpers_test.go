@@ -27,10 +27,12 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/fleet"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/ollama"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
+	sandboxpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/sandbox"
 	"github.com/jeremyhahn/go-quicbaas/pkg/testutil/agentcert"
 )
 
@@ -202,7 +204,7 @@ func (b *stubAgentBackend) Type() string         { return b.backendType }
 func (b *stubAgentBackend) ToolGuidance() string { return "" }
 
 // ----------------------------------------------------------------------------
-// stubContainerRuntime — satisfies orchestration.ContainerRuntime
+// stubContainerRuntime — satisfies container.ContainerRuntime
 // ----------------------------------------------------------------------------
 
 // stubContainerRuntime simulates an available container runtime without
@@ -211,11 +213,11 @@ type stubContainerRuntime struct {
 	available bool
 }
 
-func (r *stubContainerRuntime) Run(_ context.Context, _ *orchestration.ContainerSpec) (string, error) {
+func (r *stubContainerRuntime) Run(_ context.Context, _ *container.ContainerSpec) (string, error) {
 	return "stub-container-id", nil
 }
 
-func (r *stubContainerRuntime) RunInteractive(_ context.Context, _ *orchestration.ContainerSpec) (*orchestration.InteractiveProcess, error) {
+func (r *stubContainerRuntime) RunInteractive(_ context.Context, _ *container.ContainerSpec) (*container.InteractiveProcess, error) {
 	return nil, nil
 }
 
@@ -224,8 +226,8 @@ func (r *stubContainerRuntime) Stop(_ context.Context, _ string) error { return 
 // Exec satisfies the runtime seam. Nothing in this test runs a command
 // inside a container; a call would be a test asserting behaviour it never
 // arranged, so it refuses rather than answering.
-func (r *stubContainerRuntime) Exec(context.Context, string, *orchestration.ExecSpec) (*orchestration.ExecResult, error) {
-	return nil, &orchestration.ContainerExecError{ContainerID: "fake", Cause: errNoExecInThisTest}
+func (r *stubContainerRuntime) Exec(context.Context, string, *container.ExecSpec) (*container.ExecResult, error) {
+	return nil, &container.ContainerExecError{ContainerID: "fake", Cause: errNoExecInThisTest}
 }
 func (r *stubContainerRuntime) Remove(_ context.Context, _ string) error { return nil }
 func (r *stubContainerRuntime) Logs(_ context.Context, _ string) (io.ReadCloser, error) {
@@ -407,7 +409,7 @@ func (mc *mockCentral) waitEnrolled(ctx context.Context) bool {
 type testDaemonConfig struct {
 	centralURL     string
 	tenantID       string
-	sandboxPolicy  orchestration.SandboxPolicy
+	sandboxPolicy  sandboxpolicy.SandboxPolicy
 	hasContainerRT bool
 	enrollErr      error
 }

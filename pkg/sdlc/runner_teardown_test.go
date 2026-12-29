@@ -20,6 +20,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
 
@@ -130,7 +131,7 @@ func (d *daemonAgents) PromptSession(_ context.Context, req *orchestration.Promp
 	return &orchestration.PromptSessionResponse{SessionID: req.SessionID}, nil
 }
 
-func (d *daemonAgents) ExecSession(_ context.Context, req *orchestration.ExecSessionRequest) (*orchestration.ExecResult, error) {
+func (d *daemonAgents) ExecSession(_ context.Context, req *orchestration.ExecSessionRequest) (*container.ExecResult, error) {
 	d.mu.Lock()
 	containerID, ok := d.live[req.SessionID]
 	container := d.container

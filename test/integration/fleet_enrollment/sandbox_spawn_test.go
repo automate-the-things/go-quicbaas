@@ -30,10 +30,13 @@ import (
 	"google.golang.org/grpc/test/bufconn"
 
 	proto "github.com/jeremyhahn/go-quicbaas/api/proto"
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/fleet"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
+	mountpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/mount"
+	sandboxpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/sandbox"
 )
 
 // newTestLogger returns the daemon-scale logger these tests hand to the agent
@@ -96,16 +99,16 @@ var _ orchestration.AgentBackend = (*stubSandboxBackend)(nil)
 // launch a container, because no test here runs one.
 type availableContainerRuntime struct{}
 
-func (r *availableContainerRuntime) Run(context.Context, *orchestration.ContainerSpec) (string, error) {
-	return "", &orchestration.ContainerRuntimeNotAvailableError{Message: "this test launches no container"}
+func (r *availableContainerRuntime) Run(context.Context, *container.ContainerSpec) (string, error) {
+	return "", &container.ContainerRuntimeNotAvailableError{Message: "this test launches no container"}
 }
 
-func (r *availableContainerRuntime) RunInteractive(context.Context, *orchestration.ContainerSpec) (*orchestration.InteractiveProcess, error) {
-	return nil, &orchestration.ContainerRuntimeNotAvailableError{Message: "this test launches no container"}
+func (r *availableContainerRuntime) RunInteractive(context.Context, *container.ContainerSpec) (*container.InteractiveProcess, error) {
+	return nil, &container.ContainerRuntimeNotAvailableError{Message: "this test launches no container"}
 }
 
-func (r *availableContainerRuntime) Exec(context.Context, string, *orchestration.ExecSpec) (*orchestration.ExecResult, error) {
-	return nil, &orchestration.ContainerRuntimeNotAvailableError{Message: "this test runs nothing in a container"}
+func (r *availableContainerRuntime) Exec(context.Context, string, *container.ExecSpec) (*container.ExecResult, error) {
+	return nil, &container.ContainerRuntimeNotAvailableError{Message: "this test runs nothing in a container"}
 }
 
 func (r *availableContainerRuntime) Stop(context.Context, string) error   { return nil }
@@ -123,7 +126,7 @@ func (r *availableContainerRuntime) IsAvailable() bool                  { return
 func (r *availableContainerRuntime) Pull(context.Context, string) error { return nil }
 func (r *availableContainerRuntime) Command() string                    { return "docker" }
 
-var _ orchestration.ContainerRuntime = (*availableContainerRuntime)(nil)
+var _ container.ContainerRuntime = (*availableContainerRuntime)(nil)
 
 // spawnClientFor serves the runtime over an in-process FleetRuntime gRPC
 // service — the same server `fleet serve` binds — and returns a client for it.
@@ -183,10 +186,10 @@ func TestE2E_AgentSpawn_SandboxResolverSeesTheContainerRuntime(t *testing.T) {
 	runtime, err := fleet.NewRuntime(fleet.RuntimeConfig{
 		Backends:         map[string]orchestration.AgentBackend{"claude": backend},
 		ContainerRuntime: &availableContainerRuntime{},
-		SandboxPolicy:    orchestration.SandboxPolicyRequired,
+		SandboxPolicy:    sandboxpolicy.SandboxPolicyRequired,
 		ImageMap:         map[string]string{"claude": "quicbaas/claude-code:v1"},
 		Logger:           newTestLogger(t),
-		MountPolicy:      &orchestration.MountPolicy{AllowedRoots: []string{t.TempDir()}},
+		MountPolicy:      &mountpolicy.MountPolicy{AllowedRoots: []string{t.TempDir()}},
 	})
 	require.NoError(t, err)
 	require.True(t, runtime.SandboxResolver().HasContainerRuntime(),
@@ -207,7 +210,7 @@ func TestE2E_AgentSpawn_SandboxResolverSeesTheContainerRuntime(t *testing.T) {
 
 	select {
 	case req := <-backend.spawned:
-		require.Equal(t, orchestration.SandboxModeRequired, req.SandboxMode)
+		require.Equal(t, sandboxpolicy.SandboxModeRequired, req.SandboxMode)
 		require.True(t, req.Sandboxed, "the spawn reached the backend unsandboxed")
 		require.Equal(t, "quicbaas/claude-code:v1", req.ContainerImage,
 			"the daemon's image map must name the image for the backend")
@@ -230,7 +233,7 @@ func TestE2E_AgentSpawn_SandboxRequiredWithoutRuntimeIsRefusedAtBoot(t *testing.
 	runtime, err := fleet.NewRuntime(fleet.RuntimeConfig{
 		Backends:         map[string]orchestration.AgentBackend{"claude": newStubSandboxBackend()},
 		ContainerRuntime: containerRuntime,
-		SandboxPolicy:    orchestration.SandboxPolicyRequired,
+		SandboxPolicy:    sandboxpolicy.SandboxPolicyRequired,
 		Logger:           logger,
 	})
 	require.Nil(t, runtime)

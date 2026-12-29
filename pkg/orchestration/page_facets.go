@@ -13,7 +13,11 @@
 
 package orchestration
 
-import "strconv"
+import (
+	"strconv"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
+)
 
 // =============================================================================
 // Per-Endpoint Facets
@@ -150,14 +154,14 @@ func MatchesSessionFacets(req *ListSessionsRequest, session *SessionInfo) bool {
 }
 
 // fleetNodeFacetSpec counts the fleet registry by status and served backend.
-var fleetNodeFacetSpec = FacetSpec[*FleetNode]{
-	Values: map[string]func(*FleetNode) []string{
-		"status": func(agent *FleetNode) []string { return []string{string(agent.Status)} },
+var fleetNodeFacetSpec = FacetSpec[*fleetregistry.FleetNode]{
+	Values: map[string]func(*fleetregistry.FleetNode) []string{
+		"status": func(agent *fleetregistry.FleetNode) []string { return []string{string(agent.Status)} },
 		// EVERY BACKEND THE DAEMON SERVES, not just its primary: the filter
-		// matches on membership (FleetNodeServesBackend), so counting only
+		// matches on membership (fleetregistry.FleetNodeServesBackend), so counting only
 		// Backend would print a zero beside a choice that selects the
 		// daemon.
-		"backend": func(agent *FleetNode) []string {
+		"backend": func(agent *fleetregistry.FleetNode) []string {
 			backends := make([]string, 0, len(agent.Capabilities)+1)
 			backends = append(backends, agent.Backend)
 			return append(backends, agent.Capabilities...)
@@ -166,30 +170,7 @@ var fleetNodeFacetSpec = FacetSpec[*FleetNode]{
 }
 
 // FleetNodeFacetSpec returns the facets the agents listing counts.
-func FleetNodeFacetSpec() FacetSpec[*FleetNode] { return fleetNodeFacetSpec }
-
-// FacetBase returns a copy of the filter narrowed to its base half — host,
-// type and model, which no facet counts.
-func (f *FleetNodeFilter) FacetBase() *FleetNodeFilter {
-	if f == nil {
-		return nil
-	}
-	return &FleetNodeFilter{Host: f.Host, NodeType: f.NodeType, Model: f.Model, Limit: f.Limit}
-}
-
-// MatchesFacets reports whether agent satisfies the filter's faceted half.
-func (f *FleetNodeFilter) MatchesFacets(agent *FleetNode) bool {
-	if agent == nil {
-		return false
-	}
-	if f == nil {
-		return true
-	}
-	if f.Status != "" && agent.Status != f.Status {
-		return false
-	}
-	return f.Backend == "" || FleetNodeServesBackend(agent, f.Backend)
-}
+func FleetNodeFacetSpec() FacetSpec[*fleetregistry.FleetNode] { return fleetNodeFacetSpec }
 
 // WorkflowFilter narrows a workflow-definition listing.
 //

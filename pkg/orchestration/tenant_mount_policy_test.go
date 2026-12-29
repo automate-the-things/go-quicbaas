@@ -17,6 +17,9 @@ import (
 	"context"
 	"errors"
 	"testing"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
+	mountpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/mount"
 )
 
 // mountLookupPolicies adds the mount decision to lookupPolicies and records
@@ -27,10 +30,10 @@ type mountLookupPolicies struct {
 	err       error
 	fields    []string
 	gotTenant string
-	gotDaemon *MountPolicy
+	gotDaemon *mountpolicy.MountPolicy
 }
 
-func (l *mountLookupPolicies) DecideMounts(_ context.Context, tenantID string, daemon *MountPolicy, _ string, field string, _ []ContainerMount) (*MountDecision, error) {
+func (l *mountLookupPolicies) DecideMounts(_ context.Context, tenantID string, daemon *mountpolicy.MountPolicy, _ string, field string, _ []container.ContainerMount) (*MountDecision, error) {
 	l.fields = append(l.fields, field)
 	l.gotTenant, l.gotDaemon = tenantID, daemon
 	return l.decision, l.err
@@ -82,9 +85,9 @@ func TestSpawnSession_DaemonMountPolicyDecidesFirst(t *testing.T) {
 	req := sandboxedWorkspaceSpawn(h)
 	req.WorkDir = "/etc"
 	_, err := h.svc.SpawnSession(h.ctx(), req)
-	var denied *MountNotAllowedError
+	var denied *mountpolicy.MountNotAllowedError
 	if !errors.As(err, &denied) {
-		t.Fatalf("SpawnSession error = %v, want *MountNotAllowedError", err)
+		t.Fatalf("SpawnSession error = %v, want *mountpolicy.MountNotAllowedError", err)
 	}
 	if len(policies.fields) != 0 {
 		t.Fatalf("tenant mount policy asked for %v, want no question", policies.fields)

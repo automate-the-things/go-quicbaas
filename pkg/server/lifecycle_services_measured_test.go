@@ -15,8 +15,9 @@ import (
 	"github.com/google/go-tpm/tpm2"
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 
+	"github.com/jeremyhahn/go-quicbaas/internal/containerruntime/attesting"
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
-	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service/attestationtest"
 	"github.com/jeremyhahn/go-quicbaas/pkg/serviceplane"
@@ -25,17 +26,17 @@ import (
 
 var errExtendRefused = errors.New("the TPM refused the extend")
 
-// hostRuntime makes a recording engine an orchestration.ContainerRuntime, as
+// hostRuntime makes a recording engine an container.ContainerRuntime, as
 // a host's runtime with sandboxes is. The launcher makes none of these calls.
 type hostRuntime struct{ *sandboxEngine }
 
 var errNotAServiceCall = errors.New("not a call the service launcher makes")
 
-func (hostRuntime) RunInteractive(context.Context, *orchestration.ContainerSpec) (*orchestration.InteractiveProcess, error) {
+func (hostRuntime) RunInteractive(context.Context, *container.ContainerSpec) (*container.InteractiveProcess, error) {
 	return nil, errNotAServiceCall
 }
 
-func (hostRuntime) Exec(context.Context, string, *orchestration.ExecSpec) (*orchestration.ExecResult, error) {
+func (hostRuntime) Exec(context.Context, string, *container.ExecSpec) (*container.ExecResult, error) {
 	return nil, errNotAServiceCall
 }
 
@@ -46,12 +47,12 @@ func (hostRuntime) Logs(context.Context, string) (io.ReadCloser, error) {
 func (hostRuntime) IsAvailable() bool { return true }
 
 // plainRuntime hides everything of a runtime but the
-// orchestration.ContainerRuntime calls.
-type plainRuntime struct{ orchestration.ContainerRuntime }
+// container.ContainerRuntime calls.
+type plainRuntime struct{ container.ContainerRuntime }
 
 // exitRuntime is a runtime with exit codes and no sandboxes.
 type exitRuntime struct {
-	orchestration.ContainerRuntime
+	container.ContainerRuntime
 	serviceExits
 }
 
@@ -119,28 +120,28 @@ func (f *launchTPM) IAKAttributes() (*xkmssdk.KeyAttributes, error) {
 // spec each launch was admitted for.
 type launchVerifier struct {
 	tenants []string
-	specs   []*orchestration.ContainerSpec
+	specs   []*container.ContainerSpec
 }
 
 func (*launchVerifier) ReferencePCRs(context.Context, string, crypto.Hash) ([]uint32, error) {
 	return []uint32{7}, nil
 }
 
-func (*launchVerifier) AppraiseHost(context.Context, *orchestration.HostEvidence) (*orchestration.HostAppraisal, error) {
-	return &orchestration.HostAppraisal{Verified: true}, nil
+func (*launchVerifier) AppraiseHost(context.Context, *container.HostEvidence) (*container.HostAppraisal, error) {
+	return &container.HostAppraisal{Verified: true}, nil
 }
 
-func (*launchVerifier) VerifyImageSignature(context.Context, *orchestration.ImageSignature) error {
+func (*launchVerifier) VerifyImageSignature(context.Context, *container.ImageSignature) error {
 	return nil
 }
 
-func (*launchVerifier) VerifyImageProvenance(context.Context, *orchestration.ContainerSpec) error {
+func (*launchVerifier) VerifyImageProvenance(context.Context, *container.ContainerSpec) error {
 	return nil
 }
 
-func (*launchVerifier) CheckRelease(context.Context, *orchestration.ContainerSpec) error { return nil }
+func (*launchVerifier) CheckRelease(context.Context, *container.ContainerSpec) error { return nil }
 
-func (v *launchVerifier) AllowUnsigned(ctx context.Context, spec *orchestration.ContainerSpec) (string, bool) {
+func (v *launchVerifier) AllowUnsigned(ctx context.Context, spec *container.ContainerSpec) (string, bool) {
 	tenant, _ := tenantctx.Lookup(ctx)
 	v.tenants = append(v.tenants, tenant)
 	v.specs = append(v.specs, spec)
@@ -153,13 +154,13 @@ func (v *launchVerifier) AllowUnsigned(ctx context.Context, spec *orchestration.
 type measuredNode struct {
 	launcher *containerLauncher
 	engine   serviceContainers
-	runtime  *orchestration.TPMAttestingRuntime
+	runtime  *attesting.TPMAttestingRuntime
 	tpm      *launchTPM
 	verifier *launchVerifier
 }
 
 // newMeasuredNode builds the node over host, whose events are engine's.
-func newMeasuredNode(t *testing.T, engine *sandboxEngine, host orchestration.ContainerRuntime) *measuredNode {
+func newMeasuredNode(t *testing.T, engine *sandboxEngine, host container.ContainerRuntime) *measuredNode {
 	t.Helper()
 	akRoot, err := attestationtest.NewAuthority("AK CA")
 	if err != nil {
@@ -171,15 +172,15 @@ func newMeasuredNode(t *testing.T, engine *sandboxEngine, host orchestration.Con
 	}
 	n := &measuredNode{tpm: &launchTPM{engine: engine, pcrs: map[int][]byte{}, ak: ak}, verifier: &launchVerifier{}}
 	cfg := &service.MeasuredLaunchConfig{Runtime: host, ReferenceValues: "golden"}
-	n.engine, err = newMeasuredContainers(cfg, noPlainEngine, func() *orchestration.TPMAttestingRuntime { return n.runtime })
+	n.engine, err = newMeasuredContainers(cfg, noPlainEngine, func() *attesting.TPMAttestingRuntime { return n.runtime })
 	if err != nil {
 		t.Fatalf("newMeasuredContainers: %v", err)
 	}
-	n.runtime, err = orchestration.NewTPMAttestingRuntime(cfg.Runtime, n.tpm, n.verifier, logger.NewAdapter(buildTestLogger(t)),
-		orchestration.WithImageVerifier(n.verifier),
-		orchestration.WithProvenanceVerifier(n.verifier),
-		orchestration.WithClusterManifest(n.verifier),
-		orchestration.WithUnsignedImagePolicy(n.verifier))
+	n.runtime, err = attesting.NewTPMAttestingRuntime(cfg.Runtime, n.tpm, n.verifier, logger.NewAdapter(buildTestLogger(t)),
+		attesting.WithImageVerifier(n.verifier),
+		attesting.WithProvenanceVerifier(n.verifier),
+		attesting.WithClusterManifest(n.verifier),
+		attesting.WithUnsignedImagePolicy(n.verifier))
 	if err != nil {
 		t.Fatalf("NewTPMAttestingRuntime: %v", err)
 	}
@@ -197,7 +198,7 @@ func noPlainEngine() (serviceContainers, error) {
 func (n *measuredNode) launchedImages() []string {
 	var out []string
 	for _, e := range n.runtime.MeasurementLog().Entries() {
-		if e.Kind == orchestration.MeasurementLogLaunch {
+		if e.Kind == container.MeasurementLogLaunch {
 			out = append(out, e.Image+"@"+e.ImageDigest)
 		}
 	}
@@ -254,7 +255,7 @@ func TestContainerLauncher_EachContainerStartIsOneMeasuredLaunch(t *testing.T) {
 		t.Fatalf("launches admitted for tenants %v, want acme's four", n.verifier.tenants)
 	}
 	for _, spec := range n.verifier.specs {
-		if spec.TrustLevel != orchestration.TrustLevelMeasured || spec.TrustLabel != "web" || spec.ReferenceValues != "golden" {
+		if spec.TrustLevel != container.TrustLevelMeasured || spec.TrustLabel != "web" || spec.ReferenceValues != "golden" {
 			t.Fatalf("%s launched at %q, label %q, reference values %q", spec.Name, spec.TrustLevel, spec.TrustLabel, spec.ReferenceValues)
 		}
 	}
@@ -381,9 +382,9 @@ func TestMeasuredContainers_NoRuntimeRefusesEveryCall(t *testing.T) {
 	e := n.engine.(*measuredSandboxes)
 	calls := map[string]func() error{
 		"Pull": func() error { return e.Pull(ctx, "image") },
-		"Run":  func() error { _, err := e.Run(ctx, &orchestration.ContainerSpec{}); return err },
+		"Run":  func() error { _, err := e.Run(ctx, &container.ContainerSpec{}); return err },
 		"RunInSandbox": func() error {
-			_, err := e.RunInSandbox(ctx, "sb-1", &orchestration.ContainerSpec{})
+			_, err := e.RunInSandbox(ctx, "sb-1", &container.ContainerSpec{})
 			return err
 		},
 		"Stop":      func() error { return e.Stop(ctx, "web") },
@@ -412,7 +413,7 @@ func (r goneRuntime) Remove(ctx context.Context, id string) error {
 		return err
 	}
 	if r.gone[id] {
-		return &orchestration.ContainerNotFoundError{ContainerID: id}
+		return &container.ContainerNotFoundError{ContainerID: id}
 	}
 	return r.err
 }
@@ -439,8 +440,8 @@ func TestMeasuredContainers_RemoveByNameUsesTheMeasuredID(t *testing.T) {
 			engine.run["job"] = engineAnswer{id: "id-1"}
 			n := newMeasuredNode(t, engine, goneRuntime{hostRuntime{engine}, tc.gone, tc.err})
 			ctx := tenantctx.WithTenant(context.Background(), "acme")
-			spec := &orchestration.ContainerSpec{Name: "job", Image: pinnedImage("job"), Network: "none",
-				TrustLevel: orchestration.TrustLevelMeasured, TrustLabel: "web", ReferenceValues: "golden"}
+			spec := &container.ContainerSpec{Name: "job", Image: pinnedImage("job"), Network: "none",
+				TrustLevel: container.TrustLevelMeasured, TrustLabel: "web", ReferenceValues: "golden"}
 			e := n.engine.(*measuredSandboxes)
 			if id, err := e.RunInSandbox(ctx, "sb-1", spec); err != nil || id != "id-1" {
 				t.Fatalf("RunInSandbox: %q, %v", id, err)
@@ -464,7 +465,7 @@ func TestMeasuredContainers_RemoveByNameUsesTheMeasuredID(t *testing.T) {
 func TestNewMeasuredContainers(t *testing.T) {
 	engine := newSandboxEngine(fullUnit())
 	host := hostRuntime{engine}
-	none := func() *orchestration.TPMAttestingRuntime { return nil }
+	none := func() *attesting.TPMAttestingRuntime { return nil }
 
 	t.Run("no exit codes", func(t *testing.T) {
 		cfg := &service.MeasuredLaunchConfig{Runtime: plainRuntime{host}}
@@ -495,7 +496,7 @@ func TestNewMeasuredContainers(t *testing.T) {
 	})
 	t.Run("started again", func(t *testing.T) {
 		cfg := &service.MeasuredLaunchConfig{Runtime: host}
-		var joiner orchestration.ContainerRuntime
+		var joiner container.ContainerRuntime
 		for range 2 {
 			got, err := newMeasuredContainers(cfg, noPlainEngine, none)
 			if err != nil {
@@ -509,14 +510,14 @@ func TestNewMeasuredContainers(t *testing.T) {
 			}
 			joiner = cfg.Runtime
 		}
-		if base, ok := orchestration.RuntimeAs[hostRuntime](cfg.Runtime); !ok || base != host {
+		if base, ok := container.RuntimeAs[hostRuntime](cfg.Runtime); !ok || base != host {
 			t.Fatal("the host's runtime is not reachable through the joiner")
 		}
 	})
 	t.Run("run outside a sandbox", func(t *testing.T) {
 		engine.events = nil
 		j := &sandboxJoiner{ContainerRuntime: host, sandboxes: host}
-		if _, err := j.Run(context.Background(), &orchestration.ContainerSpec{Name: "job"}); err != nil {
+		if _, err := j.Run(context.Background(), &container.ContainerSpec{Name: "job"}); err != nil {
 			t.Fatal(err)
 		}
 		if want := []string{"run-alone job"}; !reflect.DeepEqual(engine.events, want) {
@@ -528,10 +529,10 @@ func TestNewMeasuredContainers(t *testing.T) {
 // measuringService is a service that built a measuring runtime.
 type measuringService struct {
 	service.QuicBaaS
-	runtime *orchestration.TPMAttestingRuntime
+	runtime *attesting.TPMAttestingRuntime
 }
 
-func (s *measuringService) MeasuredLaunchRuntime() *orchestration.TPMAttestingRuntime {
+func (s *measuringService) MeasuredLaunchRuntime() *attesting.TPMAttestingRuntime {
 	return s.runtime
 }
 

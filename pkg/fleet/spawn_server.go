@@ -31,8 +31,11 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	proto "github.com/jeremyhahn/go-quicbaas/api/proto"
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
+	mountpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/mount"
+	sandboxpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/sandbox"
 	"github.com/jeremyhahn/go-quicbaas/pkg/security"
 	"github.com/jeremyhahn/go-quicbaas/pkg/util/conv"
 )
@@ -394,7 +397,7 @@ func (s *GRPCSpawnServer) Spawn(ctx context.Context, req *proto.SpawnSessionRequ
 		SystemPrompt:   req.GetSystemPrompt(),
 		Env:            req.GetEnv(),
 		MCPServers:     protoMCPServersToRuntime(req.GetMcpServers()),
-		SandboxMode:    orchestration.SandboxMode(req.GetSandboxMode()),
+		SandboxMode:    sandboxpolicy.SandboxMode(req.GetSandboxMode()),
 		Sandboxed:      req.GetSandboxed(),
 		ContainerImage: req.GetContainerImage(),
 		Persistent:     req.GetPersistent(),
@@ -440,7 +443,7 @@ func (s *GRPCSpawnServer) Spawn(ctx context.Context, req *proto.SpawnSessionRequ
 		// no matter what the control plane's policy had decided.
 		ExtraMounts:     protoMountsToRuntime(req.GetExtraMounts()),
 		ImageDigest:     req.GetImageDigest(),
-		TrustLevel:      orchestration.TrustLevel(req.GetTrustLevel()),
+		TrustLevel:      container.TrustLevel(req.GetTrustLevel()),
 		TrustLabel:      req.GetTrustLabel(),
 		ReferenceValues: req.GetReferenceValues(),
 
@@ -556,7 +559,7 @@ func (s *GRPCSpawnServer) ExecSession(ctx context.Context, req *proto.ExecSessio
 		observeRPC("exec", authErr, begin)
 		return nil, authErr
 	}
-	result, truncated, err := s.runtime.ExecSession(ctx, identity.TenantID, req.GetSessionId(), &orchestration.ExecSpec{
+	result, truncated, err := s.runtime.ExecSession(ctx, identity.TenantID, req.GetSessionId(), &container.ExecSpec{
 		Cmd:     req.GetCmd(),
 		Env:     req.GetEnv(),
 		WorkDir: req.GetWorkDir(),
@@ -1124,7 +1127,7 @@ func (s *GRPCSpawnServer) mapPromptError(err error) error {
 	if s.draining.Load() {
 		return status.Error(codes.Unavailable, errNodeDraining.Error()+": "+err.Error())
 	}
-	var closed *orchestration.ContainerStreamClosedError
+	var closed *container.ContainerStreamClosedError
 	if errors.As(err, &closed) && !closed.WorkerCrashed() {
 		return status.Error(codes.Unavailable, errContainerTransportLost.Error()+": "+err.Error())
 	}
@@ -1142,7 +1145,7 @@ func mapRuntimeError(err error) error {
 	if err == nil {
 		return nil
 	}
-	var violation *orchestration.SandboxModeViolationError
+	var violation *sandboxpolicy.SandboxModeViolationError
 	if errors.As(err, &violation) {
 		return status.Errorf(codes.FailedPrecondition, "sandbox policy violation: %s", violation.Error())
 	}
@@ -1150,7 +1153,7 @@ func mapRuntimeError(err error) error {
 	// caller sent, not a fault on this host: PermissionDenied, carrying the
 	// message that names the offending field and root. The control plane
 	// re-surfaces that code as 403 rather than a bare 500.
-	var mountDenied *orchestration.MountNotAllowedError
+	var mountDenied *mountpolicy.MountNotAllowedError
 	if errors.As(err, &mountDenied) {
 		return status.Error(codes.PermissionDenied, mountDenied.Error())
 	}
@@ -1265,13 +1268,13 @@ func protoMCPServersToRuntime(in []*proto.MCPServerConfig) []orchestration.MCPSe
 // protoMountsToRuntime converts proto container mounts to the orchestration
 // shape. Nil for an empty repeated field, so "no extra mounts" stays
 // indistinguishable from a caller that predates the field.
-func protoMountsToRuntime(in []*proto.ContainerMount) []orchestration.ContainerMount {
+func protoMountsToRuntime(in []*proto.ContainerMount) []container.ContainerMount {
 	if len(in) == 0 {
 		return nil
 	}
-	out := make([]orchestration.ContainerMount, len(in))
+	out := make([]container.ContainerMount, len(in))
 	for i, m := range in {
-		out[i] = orchestration.ContainerMount{
+		out[i] = container.ContainerMount{
 			Source:         m.GetSource(),
 			Target:         m.GetTarget(),
 			ReadOnly:       m.GetReadOnly(),

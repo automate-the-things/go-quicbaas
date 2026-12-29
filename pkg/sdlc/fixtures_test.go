@@ -33,6 +33,7 @@ import (
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"golang.org/x/crypto/ssh"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
 
@@ -1618,7 +1619,7 @@ type fakeContainer struct {
 	// verifications scripts what a verification command answers, by its
 	// command line. A command with no entry that is not a shell built-in
 	// this container models is refused rather than passed.
-	verifications map[string]*orchestration.ExecResult
+	verifications map[string]*container.ExecResult
 
 	// changed and ahead are the state of the checkout: uncommitted work, and
 	// commits the base does not have.
@@ -1744,7 +1745,7 @@ type fakeContainer struct {
 	// mergeVerifications scripts what a verification command answers IN A
 	// MERGE-RESULT WORKTREE, when that differs from what it answers in the
 	// checkout. A command with no entry here answers the same either way.
-	mergeVerifications map[string]*orchestration.ExecResult
+	mergeVerifications map[string]*container.ExecResult
 
 	// head is what rev-parse HEAD answers. A commit advances it, which is
 	// what makes a second review round land on a NEW head, and so does a
@@ -1981,7 +1982,7 @@ type pushedRef struct {
 // exec answers one command. Unknown commands are refused rather than
 // succeeding: a publisher that grew a step this container does not model
 // must be noticed, not humoured.
-func (c *fakeContainer) exec(containerID string, spec *orchestration.ExecSpec) (*orchestration.ExecResult, error) {
+func (c *fakeContainer) exec(containerID string, spec *container.ExecSpec) (*container.ExecResult, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if handled, result, err := c.credentialTier(containerID, spec); handled {
@@ -1991,14 +1992,14 @@ func (c *fakeContainer) exec(containerID string, spec *orchestration.ExecSpec) (
 		ContainerID: containerID, WorkDir: spec.WorkDir, Cmd: append([]string(nil), spec.Cmd...), Env: spec.Env,
 	})
 	if root := path.Dir(c.checkout); c.checkout != "" && spec.WorkDir != root && !strings.HasPrefix(spec.WorkDir, root+"/") {
-		return nil, &orchestration.ContainerExecError{
+		return nil, &container.ContainerExecError{
 			ContainerID: containerID,
 			Cause: &InvalidInputError{Field: "work_dir", Message: "the command named " + spec.WorkDir +
 				", which is outside this container's checkout root " + root},
 		}
 	}
 	if c.stopped {
-		return nil, &orchestration.ContainerNotRunningError{
+		return nil, &container.ContainerNotRunningError{
 			ContainerID: containerID,
 			Message:     "Error response from daemon: container " + containerID + " is not running",
 		}
@@ -2039,7 +2040,7 @@ func (c *fakeContainer) exec(containerID string, spec *orchestration.ExecSpec) (
 	switch subcommand {
 	case "clone":
 		if c.cloneErr != nil {
-			return &orchestration.ExecResult{ExitCode: 128, Stderr: c.cloneErr.Error()}, nil
+			return &container.ExecResult{ExitCode: 128, Stderr: c.cloneErr.Error()}, nil
 		}
 		// git clone --origin origin <url> <name>
 		url, name := args[len(args)-2], args[len(args)-1]
@@ -2047,11 +2048,11 @@ func (c *fakeContainer) exec(containerID string, spec *orchestration.ExecSpec) (
 			return refusal, nil
 		}
 		if err := c.cloneErrFor[name]; err != nil {
-			return &orchestration.ExecResult{ExitCode: 128, Stderr: err.Error()}, nil
+			return &container.ExecResult{ExitCode: 128, Stderr: err.Error()}, nil
 		}
 		if c.cloneSilent[name] {
 			c.clones = append(c.clones, clonedRepo{URL: url, Dir: path.Join(dir, name), Config: config})
-			return &orchestration.ExecResult{Stderr: "Cloning into '" + name + "'...\n"}, nil
+			return &container.ExecResult{Stderr: "Cloning into '" + name + "'...\n"}, nil
 		}
 		target := path.Join(dir, name)
 		c.markRepo(target, url)
@@ -2061,13 +2062,13 @@ func (c *fakeContainer) exec(containerID string, spec *orchestration.ExecSpec) (
 			}
 		}
 		c.clones = append(c.clones, clonedRepo{URL: url, Dir: target, Config: config})
-		return &orchestration.ExecResult{Stderr: "Cloning into '" + name + "'...\n"}, nil
+		return &container.ExecResult{Stderr: "Cloning into '" + name + "'...\n"}, nil
 	case "config":
 		if len(args) < 3 {
 			return nil, &InvalidInputError{Field: "cmd", Message: "git config was run without a key and a value"}
 		}
 		c.configs = append(c.configs, gitConfigSet{Dir: dir, Key: args[1], Value: args[2]})
-		return &orchestration.ExecResult{}, nil
+		return &container.ExecResult{}, nil
 	case "fetch":
 		if len(args) < 2 {
 			return nil, &InvalidInputError{Field: "cmd", Message: "git fetch named no remote"}
@@ -2081,7 +2082,7 @@ func (c *fakeContainer) exec(containerID string, spec *orchestration.ExecSpec) (
 			c.behind = *c.behindAfterFetch
 			c.baseHead = "base-head-moved"
 		}
-		return &orchestration.ExecResult{}, nil
+		return &container.ExecResult{}, nil
 	case "ls-remote":
 		// git ls-remote --exit-code <url> <ref>: the base as the remote holds
 		// it, which a fetch of a moving base would land on.
@@ -2097,15 +2098,15 @@ func (c *fakeContainer) exec(containerID string, spec *orchestration.ExecSpec) (
 		case c.baseHead != "":
 			head = c.baseHead
 		}
-		return &orchestration.ExecResult{Stdout: head + "\t" + ref + "\n"}, nil
+		return &container.ExecResult{Stdout: head + "\t" + ref + "\n"}, nil
 	case "cat-file":
 		if c.baseMissing {
-			return &orchestration.ExecResult{ExitCode: 128, Stderr: "fatal: Not a valid object name"}, nil
+			return &container.ExecResult{ExitCode: 128, Stderr: "fatal: Not a valid object name"}, nil
 		}
-		return &orchestration.ExecResult{}, nil
+		return &container.ExecResult{}, nil
 	case "checkout":
 		if c.checkoutErr != nil {
-			return &orchestration.ExecResult{ExitCode: 1, Stderr: c.checkoutErr.Error()}, nil
+			return &container.ExecResult{ExitCode: 1, Stderr: c.checkoutErr.Error()}, nil
 		}
 		c.checkouts = append(c.checkouts, checkoutCall{Dir: dir, Args: args[1:]})
 		// WHICH BRANCH HEAD IS ON is recorded either way: "-B <name>" puts it
@@ -2119,7 +2120,7 @@ func (c *fakeContainer) exec(containerID string, spec *orchestration.ExecSpec) (
 		if len(args) == 4 && args[1] == "-B" {
 			resolved, ok := c.resolveStart(args[3])
 			if !ok {
-				return &orchestration.ExecResult{
+				return &container.ExecResult{
 					ExitCode: 128,
 					Stderr:   "fatal: '" + args[3] + "' is not a commit and a branch cannot be created from it\n",
 				}, nil
@@ -2128,15 +2129,15 @@ func (c *fakeContainer) exec(containerID string, spec *orchestration.ExecSpec) (
 				c.head = resolved
 			}
 		}
-		return &orchestration.ExecResult{}, nil
+		return &container.ExecResult{}, nil
 	case "status":
 		if c.statusErr != nil {
-			return &orchestration.ExecResult{ExitCode: 128, Stderr: c.statusErr.Error()}, nil
+			return &container.ExecResult{ExitCode: 128, Stderr: c.statusErr.Error()}, nil
 		}
 		if c.changed {
-			return &orchestration.ExecResult{Stdout: " M WORK.md\n"}, nil
+			return &container.ExecResult{Stdout: " M WORK.md\n"}, nil
 		}
-		return &orchestration.ExecResult{}, nil
+		return &container.ExecResult{}, nil
 	case "add":
 		// "add --all" staged into GIT_INDEX_FILE is the snapshot of the
 		// working tree, and the ONE thing it must never do is stage into the
@@ -2148,7 +2149,7 @@ func (c *fakeContainer) exec(containerID string, spec *orchestration.ExecSpec) (
 			c.stagedIndex = index
 			c.stagedIndexSeed = c.copiedFrom(index)
 		}
-		return &orchestration.ExecResult{}, nil
+		return &container.ExecResult{}, nil
 	case "diff":
 		// "diff --cached --quiet" answers whether the index holds anything to
 		// commit: exit 1 when it does, 0 when it does not. nothingStaged
@@ -2158,24 +2159,24 @@ func (c *fakeContainer) exec(containerID string, spec *orchestration.ExecSpec) (
 			return nil, c.diffExecErr
 		}
 		if c.diffExit != 0 {
-			return &orchestration.ExecResult{ExitCode: c.diffExit, Stderr: "fatal: unable to read the index"}, nil
+			return &container.ExecResult{ExitCode: c.diffExit, Stderr: "fatal: unable to read the index"}, nil
 		}
 		if c.changed && !c.nothingStaged {
-			return &orchestration.ExecResult{ExitCode: 1}, nil
+			return &container.ExecResult{ExitCode: 1}, nil
 		}
-		return &orchestration.ExecResult{}, nil
+		return &container.ExecResult{}, nil
 	case "write-tree":
 		if spec.Env[gitIndexFileEnv] == "" {
 			return nil, &InvalidInputError{Field: "env", Message: "a tree was written from the worker's own index"}
 		}
 		if c.writeTreeErr != nil {
-			return &orchestration.ExecResult{ExitCode: 128, Stderr: c.writeTreeErr.Error() + "\n"}, nil
+			return &container.ExecResult{ExitCode: 128, Stderr: c.writeTreeErr.Error() + "\n"}, nil
 		}
-		return &orchestration.ExecResult{Stdout: "tree-" + itoa(len(c.snapshots)+1) + "\n"}, nil
+		return &container.ExecResult{Stdout: "tree-" + itoa(len(c.snapshots)+1) + "\n"}, nil
 	case "commit-tree":
 		// git commit-tree <tree> -p <parent> -m <message>
 		if c.commitTreeErr != nil {
-			return &orchestration.ExecResult{ExitCode: 128, Stderr: c.commitTreeErr.Error() + "\n"}, nil
+			return &container.ExecResult{ExitCode: 128, Stderr: c.commitTreeErr.Error() + "\n"}, nil
 		}
 		commit := "snapshot-" + itoa(len(c.snapshots)+1)
 		parent := ""
@@ -2191,10 +2192,10 @@ func (c *fakeContainer) exec(containerID string, spec *orchestration.ExecSpec) (
 		// NOTHING ABOUT THE BRANCH MOVES. commit-tree writes an object; a
 		// fixture that advanced HEAD or cleared c.changed here would model a
 		// commit, which is the one thing a snapshot must not be.
-		return &orchestration.ExecResult{Stdout: commit + "\n"}, nil
+		return &container.ExecResult{Stdout: commit + "\n"}, nil
 	case "commit":
 		if c.commitErr != nil {
-			return &orchestration.ExecResult{ExitCode: 1, Stderr: c.commitErr.Error()}, nil
+			return &container.ExecResult{ExitCode: 1, Stderr: c.commitErr.Error()}, nil
 		}
 		c.commits = append(c.commits, args[len(args)-1])
 		c.commitConfig = config
@@ -2213,10 +2214,10 @@ func (c *fakeContainer) exec(containerID string, spec *orchestration.ExecSpec) (
 			}
 		}
 		c.outgoing = append(c.outgoing, commit)
-		return &orchestration.ExecResult{}, nil
+		return &container.ExecResult{}, nil
 	case "log":
 		if c.logErr != nil {
-			return &orchestration.ExecResult{ExitCode: 128, Stderr: c.logErr.Error()}, nil
+			return &container.ExecResult{ExitCode: 128, Stderr: c.logErr.Error()}, nil
 		}
 		outgoing := c.outgoing
 		if c.ahead && len(outgoing) == 0 {
@@ -2228,35 +2229,35 @@ func (c *fakeContainer) exec(containerID string, spec *orchestration.ExecSpec) (
 			for _, commit := range outgoing {
 				out.WriteString(commit.SHA + "\x1f" + commit.Message + "\x1e")
 			}
-			return &orchestration.ExecResult{Stdout: out.String()}, nil
+			return &container.ExecResult{Stdout: out.String()}, nil
 		}
 		c.logConfig = config
 		c.logRange = args[len(args)-1]
 		for _, commit := range outgoing {
 			out.WriteString(commit.logLine() + "\n")
 		}
-		return &orchestration.ExecResult{Stdout: out.String()}, nil
+		return &container.ExecResult{Stdout: out.String()}, nil
 	case "rev-list":
 		// THE RANGE SAYS WHICH QUESTION IS BEING ASKED. "origin/<base>..HEAD"
 		// counts what the branch carries that its base does not;
 		// "HEAD..origin/<base>" counts the other way. Answering one with the
 		// other would make every branch that is merely ahead look behind.
 		if strings.HasPrefix(args[len(args)-1], "HEAD..") {
-			return &orchestration.ExecResult{Stdout: itoa(c.behind) + "\n"}, nil
+			return &container.ExecResult{Stdout: itoa(c.behind) + "\n"}, nil
 		}
 		// The trailer check counts the commits it is about to read: the
 		// outgoing commits the trailer log answers with, unless a test
 		// models a log cut short by scripting a larger count.
 		if strings.Contains(args[len(args)-1], "..refs/heads/") && len(c.outgoing) > 0 {
 			if c.outgoingCount > 0 {
-				return &orchestration.ExecResult{Stdout: itoa(c.outgoingCount) + "\n"}, nil
+				return &container.ExecResult{Stdout: itoa(c.outgoingCount) + "\n"}, nil
 			}
-			return &orchestration.ExecResult{Stdout: itoa(len(c.outgoing)) + "\n"}, nil
+			return &container.ExecResult{Stdout: itoa(len(c.outgoing)) + "\n"}, nil
 		}
 		if c.ahead {
-			return &orchestration.ExecResult{Stdout: "1\n"}, nil
+			return &container.ExecResult{Stdout: "1\n"}, nil
 		}
-		return &orchestration.ExecResult{Stdout: "0\n"}, nil
+		return &container.ExecResult{Stdout: "0\n"}, nil
 	case "worktree":
 		return c.worktree(dir, args[1:])
 	case "merge":
@@ -2266,25 +2267,25 @@ func (c *fakeContainer) exec(containerID string, spec *orchestration.ExecSpec) (
 			// git's own shape for a merge that never got as far as the
 			// trees: a non-zero exit, a reason on stderr, and NO unmerged
 			// path anywhere.
-			return &orchestration.ExecResult{ExitCode: 128, Stderr: c.mergeErr.Error() + "\n"}, nil
+			return &container.ExecResult{ExitCode: 128, Stderr: c.mergeErr.Error() + "\n"}, nil
 		}
 		if len(c.mergeConflicts) > 0 {
-			return &orchestration.ExecResult{
+			return &container.ExecResult{
 				ExitCode: 1,
 				Stdout:   "Auto-merging " + c.mergeConflicts[0] + "\nCONFLICT (content): Merge conflict in " + c.mergeConflicts[0] + "\n",
 				Stderr:   "Automatic merge failed; fix conflicts and then commit the result.\n",
 			}, nil
 		}
-		return &orchestration.ExecResult{Stdout: "Automatic merge went well; stopped before committing as requested\n"}, nil
+		return &container.ExecResult{Stdout: "Automatic merge went well; stopped before committing as requested\n"}, nil
 	case "diff-unmerged":
 		// The unmerged-paths probe a refused merge is asked for.
 		if c.conflictProbeErr != nil {
-			return &orchestration.ExecResult{ExitCode: 128, Stderr: c.conflictProbeErr.Error() + "\n"}, nil
+			return &container.ExecResult{ExitCode: 128, Stderr: c.conflictProbeErr.Error() + "\n"}, nil
 		}
 		if len(c.mergeConflicts) == 0 {
-			return &orchestration.ExecResult{}, nil
+			return &container.ExecResult{}, nil
 		}
-		return &orchestration.ExecResult{Stdout: strings.Join(c.mergeConflicts, "\n") + "\n"}, nil
+		return &container.ExecResult{Stdout: strings.Join(c.mergeConflicts, "\n") + "\n"}, nil
 	case "push":
 		for _, arg := range args[1:] {
 			// The factory never force-pushes, leased or not (handbook
@@ -2295,24 +2296,24 @@ func (c *fakeContainer) exec(containerID string, spec *orchestration.ExecSpec) (
 			}
 		}
 		if c.pushErr != nil {
-			return &orchestration.ExecResult{ExitCode: 1, Stderr: c.pushErr.Error()}, nil
+			return &container.ExecResult{ExitCode: 1, Stderr: c.pushErr.Error()}, nil
 		}
 		branch, remote, _ := strings.Cut(args[len(args)-1], ":")
 		if c.diverged {
-			return &orchestration.ExecResult{ExitCode: 1,
+			return &container.ExecResult{ExitCode: 1,
 				Stderr: " ! [rejected]        " + branch + " -> " + branch + " (non-fast-forward)"}, nil
 		}
 		c.pushes = append(c.pushes, pushedRef{Branch: branch, RemoteBranch: remote, Args: append([]string(nil), args[1:]...)})
-		return &orchestration.ExecResult{}, nil
+		return &container.ExecResult{}, nil
 	case "show":
 		if len(args) != 2 {
 			return nil, &InvalidInputError{Field: "cmd", Message: "this container models only git show <ref>:<path>"}
 		}
 		if content, ok := c.shows[args[1]]; ok {
-			return &orchestration.ExecResult{Stdout: content}, nil
+			return &container.ExecResult{Stdout: content}, nil
 		}
 		ref, file, _ := strings.Cut(args[1], ":")
-		return &orchestration.ExecResult{
+		return &container.ExecResult{
 			ExitCode: 128,
 			Stderr:   "fatal: path '" + file + "' does not exist in '" + ref + "'\n",
 		}, nil
@@ -2320,7 +2321,7 @@ func (c *fakeContainer) exec(containerID string, spec *orchestration.ExecSpec) (
 		if c.tree == nil {
 			return nil, &InvalidInputError{Field: "cmd", Message: "this container does not model git ls-files"}
 		}
-		return &orchestration.ExecResult{Stdout: lsFiles(c.tree, args[1:])}, nil
+		return &container.ExecResult{Stdout: lsFiles(c.tree, args[1:])}, nil
 	case "grep":
 		if c.tree == nil {
 			return nil, &InvalidInputError{Field: "cmd", Message: "this container does not model git grep"}
@@ -2335,30 +2336,30 @@ func (c *fakeContainer) exec(containerID string, spec *orchestration.ExecSpec) (
 			}
 		}
 		if out.Len() == 0 {
-			return &orchestration.ExecResult{ExitCode: 1}, nil
+			return &container.ExecResult{ExitCode: 1}, nil
 		}
-		return &orchestration.ExecResult{Stdout: out.String()}, nil
+		return &container.ExecResult{Stdout: out.String()}, nil
 	case "rev-parse":
 		if len(args) > 1 && args[1] == "FETCH_HEAD" {
 			// The commit the last fetch landed on, which is the base as the
 			// remote holds it — never this checkout's HEAD.
 			if c.baseHead == "" {
-				return &orchestration.ExecResult{Stdout: defaultBaseHead + "\n"}, nil
+				return &container.ExecResult{Stdout: defaultBaseHead + "\n"}, nil
 			}
-			return &orchestration.ExecResult{Stdout: c.baseHead + "\n"}, nil
+			return &container.ExecResult{Stdout: c.baseHead + "\n"}, nil
 		}
 		if len(args) > 2 && args[1] == "--git-path" {
 			// Where THIS checkout keeps the path it was asked about. It is
 			// not always under ".git/": a checkout that is itself a linked
 			// worktree keeps its index elsewhere, which is why the publisher
 			// asks git rather than assuming.
-			return &orchestration.ExecResult{Stdout: path.Join(".git", args[2]) + "\n"}, nil
+			return &container.ExecResult{Stdout: path.Join(".git", args[2]) + "\n"}, nil
 		}
 		if len(args) > 1 && args[1] == "--git-dir" {
 			if c.repos[dir] {
-				return &orchestration.ExecResult{Stdout: ".git\n"}, nil
+				return &container.ExecResult{Stdout: ".git\n"}, nil
 			}
-			return &orchestration.ExecResult{ExitCode: 128, Stderr: "not a git repository: " + dir}, nil
+			return &container.ExecResult{ExitCode: 128, Stderr: "not a git repository: " + dir}, nil
 		}
 		if len(args) > 2 && args[1] == "--abbrev-ref" {
 			branch := c.branches[dir]
@@ -2366,31 +2367,31 @@ func (c *fakeContainer) exec(containerID string, spec *orchestration.ExecSpec) (
 				// git's own answer for a checkout on no branch.
 				branch = "HEAD"
 			}
-			return &orchestration.ExecResult{Stdout: branch + "\n"}, nil
+			return &container.ExecResult{Stdout: branch + "\n"}, nil
 		}
 		if c.headErr != nil {
-			return &orchestration.ExecResult{ExitCode: 128, Stderr: c.headErr.Error()}, nil
+			return &container.ExecResult{ExitCode: 128, Stderr: c.headErr.Error()}, nil
 		}
-		return &orchestration.ExecResult{Stdout: c.headOf(dir) + "\n"}, nil
+		return &container.ExecResult{Stdout: c.headOf(dir) + "\n"}, nil
 	case "remote":
 		if len(args) < 3 || args[1] != "get-url" {
 			return nil, &InvalidInputError{Field: "cmd", Message: "this container models only git remote get-url"}
 		}
 		origin, ok := c.origins[dir]
 		if !ok {
-			return &orchestration.ExecResult{
+			return &container.ExecResult{
 				ExitCode: 2,
 				Stderr:   "error: No such remote '" + args[2] + "'\n",
 			}, nil
 		}
-		return &orchestration.ExecResult{Stdout: origin + "\n"}, nil
+		return &container.ExecResult{Stdout: origin + "\n"}, nil
 	}
 	return nil, &InvalidInputError{Field: "cmd", Message: "this container does not model git " + args[0]}
 }
 
 // worktree models "git worktree add" and "git worktree remove", which is how
 // a merge result is prepared and thrown away. The caller holds the lock.
-func (c *fakeContainer) worktree(from string, args []string) (*orchestration.ExecResult, error) {
+func (c *fakeContainer) worktree(from string, args []string) (*container.ExecResult, error) {
 	if len(args) < 2 {
 		return nil, &InvalidInputError{Field: "cmd", Message: "git worktree was run without a subcommand and a directory"}
 	}
@@ -2402,7 +2403,7 @@ func (c *fakeContainer) worktree(from string, args []string) (*orchestration.Exe
 		for dir, ref := range c.worktrees {
 			b.WriteString("worktree " + dir + "\nHEAD " + ref + "\ndetached\n\n")
 		}
-		return &orchestration.ExecResult{Stdout: b.String()}, nil
+		return &container.ExecResult{Stdout: b.String()}, nil
 	case "add":
 		// git worktree add --detach <dir> <ref>
 		if len(args) < 3 {
@@ -2410,7 +2411,7 @@ func (c *fakeContainer) worktree(from string, args []string) (*orchestration.Exe
 		}
 		dir, ref := args[len(args)-2], args[len(args)-1]
 		if _, live := c.worktrees[dir]; live {
-			return &orchestration.ExecResult{
+			return &container.ExecResult{
 				ExitCode: 128,
 				Stderr:   "fatal: '" + dir + "' already exists\n",
 			}, nil
@@ -2420,22 +2421,22 @@ func (c *fakeContainer) worktree(from string, args []string) (*orchestration.Exe
 		}
 		c.worktrees[dir] = ref
 		c.worktreeAdds = append(c.worktreeAdds, worktreeCall{Dir: dir, Ref: ref, From: from})
-		return &orchestration.ExecResult{}, nil
+		return &container.ExecResult{}, nil
 	case "remove":
 		dir := args[len(args)-1]
 		c.worktreeRemovals = append(c.worktreeRemovals, dir)
 		if c.worktreeRemoveErr != nil {
-			return &orchestration.ExecResult{ExitCode: 1, Stderr: c.worktreeRemoveErr.Error() + "\n"}, nil
+			return &container.ExecResult{ExitCode: 1, Stderr: c.worktreeRemoveErr.Error() + "\n"}, nil
 		}
 		if _, live := c.worktrees[dir]; !live {
 			// git's own answer, and the ordinary one: nothing to remove.
-			return &orchestration.ExecResult{
+			return &container.ExecResult{
 				ExitCode: 128,
 				Stderr:   "fatal: '" + dir + "' is not a working tree\n",
 			}, nil
 		}
 		delete(c.worktrees, dir)
-		return &orchestration.ExecResult{}, nil
+		return &container.ExecResult{}, nil
 	}
 	return nil, &InvalidInputError{Field: "cmd", Message: "this container does not model git worktree " + args[0]}
 }
@@ -2446,7 +2447,7 @@ func (c *fakeContainer) worktree(from string, args []string) (*orchestration.Exe
 // credentialTier answers the two commands that write and remove the forge
 // credential on the tmpfs; handled is false for every other command. A
 // stopped container refuses them as it refuses everything else.
-func (c *fakeContainer) credentialTier(containerID string, spec *orchestration.ExecSpec) (handled bool, result *orchestration.ExecResult, err error) {
+func (c *fakeContainer) credentialTier(containerID string, spec *container.ExecSpec) (handled bool, result *container.ExecResult, err error) {
 	cmd := spec.Cmd
 	delivery := len(cmd) == 5 && cmd[0] == verificationShell && cmd[2] == deliverForgeCredentialScript
 	revocation := len(cmd) == 4 && cmd[0] == removeCommand && cmd[3] == orchestration.WorkspaceForgeCredentialFile
@@ -2454,7 +2455,7 @@ func (c *fakeContainer) credentialTier(containerID string, spec *orchestration.E
 		return false, nil, nil
 	}
 	if c.stopped {
-		return true, nil, &orchestration.ContainerNotRunningError{
+		return true, nil, &container.ContainerNotRunningError{
 			ContainerID: containerID,
 			Message:     "Error response from daemon: container " + containerID + " is not running",
 		}
@@ -2462,7 +2463,7 @@ func (c *fakeContainer) credentialTier(containerID string, spec *orchestration.E
 	if revocation {
 		c.credential = nil
 		c.credentialRevoked++
-		return true, &orchestration.ExecResult{}, nil
+		return true, &container.ExecResult{}, nil
 	}
 	if cmd[4] != orchestration.WorkspaceForgeCredentialFile || len(spec.Stdin) == 0 {
 		return true, nil, &InvalidInputError{Field: "cmd", Message: "a forge credential was delivered empty or off the credential tier"}
@@ -2472,10 +2473,10 @@ func (c *fakeContainer) credentialTier(containerID string, spec *orchestration.E
 	if c.credentialDeliveries == 1 {
 		c.credentialAt = len(c.execs)
 	}
-	return true, &orchestration.ExecResult{}, nil
+	return true, &container.ExecResult{}, nil
 }
 
-func (c *fakeContainer) remove(args []string) (*orchestration.ExecResult, error) {
+func (c *fakeContainer) remove(args []string) (*container.ExecResult, error) {
 	force := false
 	var target string
 	for _, arg := range args {
@@ -2490,25 +2491,25 @@ func (c *fakeContainer) remove(args []string) (*orchestration.ExecResult, error)
 	}
 	c.removals = append(c.removals, target)
 	if c.removeErr != nil {
-		return &orchestration.ExecResult{ExitCode: 1, Stderr: c.removeErr.Error() + "\n"}, nil
+		return &container.ExecResult{ExitCode: 1, Stderr: c.removeErr.Error() + "\n"}, nil
 	}
 	if !force {
 		return nil, &InvalidInputError{Field: "cmd", Message: "a cleanup removed a file without -f, so a file that was never there is a failure"}
 	}
-	return &orchestration.ExecResult{}, nil
+	return &container.ExecResult{}, nil
 }
 
 // copy models "cp <from> <to>", which is how the throwaway index is seeded
 // from the worker's own. Git has no command that copies an index.
-func (c *fakeContainer) copy(dir string, args []string) (*orchestration.ExecResult, error) {
+func (c *fakeContainer) copy(dir string, args []string) (*container.ExecResult, error) {
 	if len(args) != 2 {
 		return nil, &InvalidInputError{Field: "cmd", Message: "cp names exactly a source and a destination"}
 	}
 	c.copies = append(c.copies, copyCall{From: args[0], To: args[1], Dir: dir})
 	if c.copyErr != nil {
-		return &orchestration.ExecResult{ExitCode: 1, Stderr: c.copyErr.Error() + "\n"}, nil
+		return &container.ExecResult{ExitCode: 1, Stderr: c.copyErr.Error() + "\n"}, nil
 	}
-	return &orchestration.ExecResult{}, nil
+	return &container.ExecResult{}, nil
 }
 
 // copiedFrom answers what a path was last copied from, empty when nothing
@@ -2560,13 +2561,13 @@ func (c *fakeContainer) currentHead() string {
 // spawn no real forge would talk to looked perfectly correct in every test.
 //
 // The caller holds the lock.
-func (c *fakeContainer) authenticate(url string, config []string) *orchestration.ExecResult {
+func (c *fakeContainer) authenticate(url string, config []string) *container.ExecResult {
 	switch orchestration.CheckoutCredentialFor(url) {
 	case orchestration.CheckoutCredentialSSHAgent:
 		if strings.TrimSpace(c.sshAgentSocket) != "" {
 			return nil
 		}
-		return &orchestration.ExecResult{
+		return &container.ExecResult{
 			ExitCode: 128,
 			Stderr: "Cloning into '" + path.Base(url) + "'...\ngit@forge.test: Permission denied (publickey).\r\n" +
 				"fatal: Could not read from remote repository.",
@@ -2590,7 +2591,7 @@ func (c *fakeContainer) authenticate(url string, config []string) *orchestration
 		if len(config) == 1 && config[0] == "credential.helper=" {
 			return nil
 		}
-		return &orchestration.ExecResult{
+		return &container.ExecResult{
 			ExitCode: 128,
 			Stderr:   "fatal: could not read Username for 'https://forge.test': terminal prompts disabled",
 		}
@@ -2662,7 +2663,7 @@ func (c *fakeContainer) setBranch(dir string, operands []string) {
 // they mean in a shell; anything else a test needs is scripted, and a
 // command this container models neither way is refused rather than quietly
 // passed.
-func (c *fakeContainer) verify(workDir string, cmd []string) (*orchestration.ExecResult, error) {
+func (c *fakeContainer) verify(workDir string, cmd []string) (*container.ExecResult, error) {
 	if len(cmd) != 3 || cmd[1] != "-c" {
 		return nil, &InvalidInputError{Field: "cmd", Message: "a verification command is the shell, -c, and one command line"}
 	}
@@ -2679,30 +2680,30 @@ func (c *fakeContainer) verify(workDir string, cmd []string) (*orchestration.Exe
 	}
 	switch cmd[2] {
 	case "true":
-		return &orchestration.ExecResult{}, nil
+		return &container.ExecResult{}, nil
 	case "false":
-		return &orchestration.ExecResult{ExitCode: 1, Stderr: "false: the command failed\n"}, nil
+		return &container.ExecResult{ExitCode: 1, Stderr: "false: the command failed\n"}, nil
 	}
 	return nil, &InvalidInputError{Field: "cmd", Message: "this container does not model " + cmd[2]}
 }
 
 // scriptVerification is what one verification command answers.
-func (c *fakeContainer) scriptVerification(command string, result *orchestration.ExecResult) {
+func (c *fakeContainer) scriptVerification(command string, result *container.ExecResult) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.verifications == nil {
-		c.verifications = map[string]*orchestration.ExecResult{}
+		c.verifications = map[string]*container.ExecResult{}
 	}
 	c.verifications[command] = result
 }
 
 // scriptMergeResultVerification is what one verification command answers when
 // it runs on the MERGE RESULT rather than on the branch as it stands.
-func (c *fakeContainer) scriptMergeResultVerification(command string, result *orchestration.ExecResult) {
+func (c *fakeContainer) scriptMergeResultVerification(command string, result *container.ExecResult) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.mergeVerifications == nil {
-		c.mergeVerifications = map[string]*orchestration.ExecResult{}
+		c.mergeVerifications = map[string]*container.ExecResult{}
 	}
 	c.mergeVerifications[command] = result
 }

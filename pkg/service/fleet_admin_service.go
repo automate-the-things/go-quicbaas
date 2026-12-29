@@ -18,8 +18,8 @@ import (
 	stderrors "errors"
 	"time"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
-	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
 
 // =============================================================================
@@ -85,19 +85,19 @@ type GetFleetNodeRegistrationRequest struct {
 
 // GetFleetNodeRegistrationResponse wraps the retrieved fleet node registration.
 type GetFleetNodeRegistrationResponse struct {
-	Agent     *orchestration.FleetNode
+	Agent     *fleetregistry.FleetNode
 	Timestamp time.Time
 }
 
 // ListFleetNodeRegistrationsRequest specifies which tenant's fleet nodes to list.
 type ListFleetNodeRegistrationsRequest struct {
 	TenantID string
-	Filter   *orchestration.FleetNodeFilter
+	Filter   *fleetregistry.FleetNodeFilter
 }
 
 // ListFleetNodeRegistrationsResponse contains the list of fleet node registrations.
 type ListFleetNodeRegistrationsResponse struct {
-	Agents    []*orchestration.FleetNode
+	Agents    []*fleetregistry.FleetNode
 	Total     int
 	Timestamp time.Time
 }
@@ -188,14 +188,14 @@ func (e *FleetStreamCloseNotImplementedError) Error() string {
 
 // fleetAdminService implements FleetAdminService backed by a FleetRegistry.
 type fleetAdminService struct {
-	registry     orchestration.FleetRegistry
+	registry     fleetregistry.FleetRegistry
 	appRevoker   AppClientRevoker  // optional: revokes OAuth2 client on disable
 	streamCloser FleetStreamCloser // optional: cancels active gRPC streams on disable
 	auditLogger  iam.AuditLogger   // optional: emits audit events
 }
 
 // NewFleetAdminService creates a new FleetAdminService backed by the given registry.
-func NewFleetAdminService(registry orchestration.FleetRegistry) FleetAdminService {
+func NewFleetAdminService(registry fleetregistry.FleetRegistry) FleetAdminService {
 	return &fleetAdminService{registry: registry}
 }
 
@@ -221,7 +221,7 @@ func (s *fleetAdminService) SetStreamCloser(sc FleetStreamCloser) {
 // fleet-registered fleet node is invisible to FleetAdmin and disable returns 404.
 // The server calls this once, after the shared registry is established, to
 // point FleetAdmin at it.
-func (s *fleetAdminService) SetFleetRegistry(registry orchestration.FleetRegistry) {
+func (s *fleetAdminService) SetFleetRegistry(registry fleetregistry.FleetRegistry) {
 	s.registry = registry
 }
 
@@ -248,12 +248,12 @@ func (s *fleetAdminService) DisableFleetNode(ctx context.Context, req *DisableFl
 		return nil, s.convertRegistryError(err, req.TenantID, req.NodeID)
 	}
 
-	if agent.Status == orchestration.FleetNodeStatusDisabled {
+	if agent.Status == fleetregistry.FleetNodeStatusDisabled {
 		return nil, &FleetNodeAlreadyDisabledError{TenantID: req.TenantID, NodeID: req.NodeID}
 	}
 
 	now := time.Now().UTC()
-	agent.Status = orchestration.FleetNodeStatusDisabled
+	agent.Status = fleetregistry.FleetNodeStatusDisabled
 	agent.DisabledAt = now.UnixNano()
 	// Do not pre-increment Version: UpdateFleetNode uses CAS and handles version bumping.
 
@@ -323,11 +323,11 @@ func (s *fleetAdminService) EnableFleetNode(ctx context.Context, req *EnableFlee
 		return nil, s.convertRegistryError(err, req.TenantID, req.NodeID)
 	}
 
-	if agent.Status != orchestration.FleetNodeStatusDisabled {
+	if agent.Status != fleetregistry.FleetNodeStatusDisabled {
 		return nil, &FleetNodeNotDisabledError{TenantID: req.TenantID, NodeID: req.NodeID}
 	}
 
-	agent.Status = orchestration.FleetNodeStatusRegistered
+	agent.Status = fleetregistry.FleetNodeStatusRegistered
 	agent.DisabledAt = 0
 	// Do not pre-increment Version: UpdateFleetNode uses CAS and handles version bumping.
 
@@ -391,7 +391,7 @@ func (s *fleetAdminService) ListFleetNodeRegistrations(ctx context.Context, req 
 
 // convertRegistryError translates registry errors into service-layer errors.
 func (s *fleetAdminService) convertRegistryError(err error, tenantID, nodeID string) error {
-	var notFound *orchestration.FleetNodeNotFoundError
+	var notFound *fleetregistry.FleetNodeNotFoundError
 	if stderrors.As(err, &notFound) {
 		return &FleetAdminNotFoundError{TenantID: tenantID, NodeID: nodeID}
 	}

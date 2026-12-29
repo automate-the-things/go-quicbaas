@@ -17,7 +17,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/provenance"
 	"github.com/jeremyhahn/go-quicbaas/pkg/provenance/provenancetest"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service/attestationtest"
@@ -178,7 +178,7 @@ func TestProvenanceVerifier_DSSESigningAlgorithm(t *testing.T) {
 	if _, err := svc.PutEndorsement(ctx, &PutEndorsementRequest{Name: "images", Kind: EndorsementImageSigner, CertificatePEM: ca.CertificatePEM()}); err != nil {
 		t.Fatalf("PutEndorsement: %v", err)
 	}
-	spec := &orchestration.ContainerSpec{Image: "registry.example.com/team/app@" + imageTestDigest}
+	spec := &container.ContainerSpec{Image: "registry.example.com/team/app@" + imageTestDigest}
 	verify := func(t *testing.T, signed *provenance.Signed) error {
 		t.Helper()
 		source := &fakeProvenanceSource{repository: "team/app", referrers: map[string][]*provenance.Signed{imageTestDigest: {signed}}}
@@ -259,7 +259,7 @@ func TestProvenanceVerifier(t *testing.T) {
 	if _, err := svc.PutEndorsement(ctx, &PutEndorsementRequest{Name: "images", Kind: EndorsementImageSigner, CertificatePEM: imageCA.CertificatePEM()}); err != nil {
 		t.Fatalf("PutEndorsement: %v", err)
 	}
-	spec := &orchestration.ContainerSpec{Image: "registry.example.com/team/app@" + imageTestDigest}
+	spec := &container.ContainerSpec{Image: "registry.example.com/team/app@" + imageTestDigest}
 	verify := func(t *testing.T, builders []string, referrers ...*provenance.Signed) error {
 		t.Helper()
 		source := &fakeProvenanceSource{repository: "team/app", referrers: map[string][]*provenance.Signed{imageTestDigest: referrers}}
@@ -372,7 +372,7 @@ func TestProvenanceVerifier_RegistryReferrer(t *testing.T) {
 		t.Fatal(err)
 	}
 	image := fake.AddImage("team/app")
-	spec := &orchestration.ContainerSpec{Image: "registry.example.com/team/app@" + image}
+	spec := &container.ContainerSpec{Image: "registry.example.com/team/app@" + image}
 	verifier, err := NewProvenanceVerifier(store, reg, []string{"https://factory.example.com"})
 	if err != nil {
 		t.Fatal(err)

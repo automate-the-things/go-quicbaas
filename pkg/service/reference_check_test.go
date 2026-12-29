@@ -21,6 +21,7 @@ import (
 	xkmsssh "github.com/jeremyhahn/go-xkms/sdk/go/client/ssh"
 
 	quicbaaserrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
 
@@ -78,15 +79,15 @@ func (s *referenceSecrets) GetSecret(_ context.Context, req *GetSecretRequest) (
 // failingFleet is a fleet registry that cannot answer.
 type failingFleet struct{}
 
-func (failingFleet) ListFleetNodes(context.Context, string, *orchestration.FleetNodeFilter) ([]*orchestration.FleetNode, error) {
+func (failingFleet) ListFleetNodes(context.Context, string, *fleetregistry.FleetNodeFilter) ([]*fleetregistry.FleetNode, error) {
 	return nil, errReferenceStoreSealed
 }
 
 // newTestFleet is a fleet registry holding one node in tenant-1.
-func newTestFleet(t *testing.T) orchestration.FleetRegistry {
+func newTestFleet(t *testing.T) fleetregistry.FleetRegistry {
 	t.Helper()
-	fleet := orchestration.NewInMemoryFleetRegistry()
-	if err := fleet.RegisterFleetNode(context.Background(), &orchestration.FleetNode{
+	fleet := fleetregistry.NewInMemoryFleetRegistry()
+	if err := fleet.RegisterFleetNode(context.Background(), &fleetregistry.FleetNode{
 		ID: "agent-1", TenantID: "tenant-1", Name: "worker", Host: "host-a", NodeType: "worker",
 	}); err != nil {
 		t.Fatalf("register fleet node: %v", err)

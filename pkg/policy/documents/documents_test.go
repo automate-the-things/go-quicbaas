@@ -78,9 +78,9 @@ var testKeys = hmacKeys{"acme": []byte("acme-policy-key-0123456789abcdef"), "oth
 
 func newService(t *testing.T, keys KeyProvisioner) *Service {
 	t.Helper()
-	e, err := kinds.New(testKeys)
+	e, err := kinds.NewRegistry().NewEngine(testKeys)
 	if err != nil {
-		t.Fatalf("kinds.New: %v", err)
+		t.Fatalf("NewEngine: %v", err)
 	}
 	st, err := policy.NewStore(&memResolver{stores: map[string]qrdbsdk.KVStore{}}, e)
 	if err != nil {
@@ -93,14 +93,14 @@ func newService(t *testing.T, keys KeyProvisioner) *Service {
 	return svc
 }
 
-func admission(version uint64) policy.Document {
-	return policy.Document{Kind: policy.KindIntake, Name: "default", Version: version, Spec: json.RawMessage(`{"intake":"open"}`)}
+func sandboxDoc(version uint64) policy.Document {
+	return policy.Document{Kind: policy.KindSandbox, Name: "default", Version: version, Spec: json.RawMessage(`{"policy":"required"}`)}
 }
 
 func TestNewRefusesNil(t *testing.T) {
-	e, err := kinds.New(testKeys)
+	e, err := kinds.NewRegistry().NewEngine(testKeys)
 	if err != nil {
-		t.Fatalf("kinds.New: %v", err)
+		t.Fatalf("NewEngine: %v", err)
 	}
 	st, err := policy.NewStore(&memResolver{stores: map[string]qrdbsdk.KVStore{}}, e)
 	if err != nil {
@@ -131,7 +131,7 @@ func TestPutThenGetRoundTrip(t *testing.T) {
 	keys := &fakeKeys{}
 	svc := newService(t, keys)
 	ctx := context.Background()
-	sd, err := svc.Put(ctx, "acme", admission(1))
+	sd, err := svc.Put(ctx, "acme", sandboxDoc(1))
 	if err != nil {
 		t.Fatalf("Put: %v", err)
 	}
@@ -141,38 +141,38 @@ func TestPutThenGetRoundTrip(t *testing.T) {
 	if len(keys.calls) != 1 || keys.calls[0] != "acme" {
 		t.Fatalf("EnsureKey calls = %v, want [acme]", keys.calls)
 	}
-	got, err := svc.Get(ctx, "acme", policy.KindIntake, "default")
+	got, err := svc.Get(ctx, "acme", policy.KindSandbox, "default")
 	if err != nil {
 		t.Fatalf("Get: %v", err)
 	}
-	if got.Tenant != "acme" || got.Version != 1 || got.Kind != policy.KindIntake || got.Name != "default" {
+	if got.Tenant != "acme" || got.Version != 1 || got.Kind != policy.KindSandbox || got.Name != "default" {
 		t.Fatalf("Get = %+v", got)
 	}
 	var spec bytes.Buffer
-	if err := json.Compact(&spec, got.Spec); err != nil || spec.String() != `{"intake":"open"}` {
+	if err := json.Compact(&spec, got.Spec); err != nil || spec.String() != `{"policy":"required"}` {
 		t.Fatalf("Get spec = %s (%v)", got.Spec, err)
 	}
-	if _, err := svc.Get(ctx, "other", policy.KindIntake, "default"); !errors.Is(err, policy.ErrNotFound) {
+	if _, err := svc.Get(ctx, "other", policy.KindSandbox, "default"); !errors.Is(err, policy.ErrNotFound) {
 		t.Fatalf("other tenant Get = %v, want ErrNotFound", err)
 	}
 }
 
 // A spec whose top level is not a JSON object is refused before a key is
-// provisioned or anything is signed: a null spend spec would otherwise be
-// signed as an unmetered policy.
+// provisioned or anything is signed: a kind that decodes null to
+// its zero value would otherwise have it signed as that policy.
 func TestPutRefusesNonObjectSpecBeforeKeys(t *testing.T) {
 	for _, spec := range []string{``, `null`, ` null `, `[]`, `5`, `"open"`, `{`} {
 		t.Run(spec, func(t *testing.T) {
 			keys := &fakeKeys{}
 			svc := newService(t, keys)
-			d := policy.Document{Kind: policy.KindSpend, Name: "cap", Version: 1, Spec: json.RawMessage(spec)}
+			d := policy.Document{Kind: policy.KindSandbox, Name: "cap", Version: 1, Spec: json.RawMessage(spec)}
 			if _, err := svc.Put(context.Background(), "acme", d); !errors.Is(err, policy.ErrInvalidDoc) {
 				t.Fatalf("Put spec %q = %v, want ErrInvalidDoc", spec, err)
 			}
 			if len(keys.calls) != 0 {
 				t.Fatalf("EnsureKey called %v for a refused spec", keys.calls)
 			}
-			if _, err := svc.Get(context.Background(), "acme", policy.KindSpend, "cap"); !errors.Is(err, policy.ErrNotFound) {
+			if _, err := svc.Get(context.Background(), "acme", policy.KindSandbox, "cap"); !errors.Is(err, policy.ErrNotFound) {
 				t.Fatalf("Get after a refused Put = %v, want ErrNotFound", err)
 			}
 		})
@@ -228,13 +228,13 @@ func TestPutAndGetRefusals(t *testing.T) {
 		seed    *policy.Document
 		want    error
 	}{
-		{name: "wrong tenant", tenant: "acme", doc: func() policy.Document { d := admission(1); d.Tenant = "other"; return d }(), want: policy.ErrWrongTenant},
-		{name: "tenant required", tenant: "", doc: admission(1), want: policy.ErrTenantRequired},
+		{name: "wrong tenant", tenant: "acme", doc: func() policy.Document { d := sandboxDoc(1); d.Tenant = "other"; return d }(), want: policy.ErrWrongTenant},
+		{name: "tenant required", tenant: "", doc: sandboxDoc(1), want: policy.ErrTenantRequired},
 		{name: "iam kind", tenant: "acme", doc: policy.Document{Kind: "iam", Name: "x", Version: 1, Spec: json.RawMessage(`{}`)}, want: policy.ErrIAMKind},
 		{name: "unknown kind", tenant: "acme", doc: policy.Document{Kind: "no-such-kind", Name: "x", Version: 1, Spec: json.RawMessage(`{}`)}, want: policy.ErrUnknownKind},
-		{name: "invalid spec", tenant: "acme", doc: policy.Document{Kind: policy.KindIntake, Name: "x", Version: 1, Spec: json.RawMessage(`{"bogus":1}`)}, want: policy.ErrInvalidSpec},
-		{name: "stale version", tenant: "acme", doc: admission(1), seed: func() *policy.Document { d := admission(2); return &d }(), want: policy.ErrStaleVersion},
-		{name: "ensure key error unchanged", tenant: "acme", doc: admission(1), keysErr: errEnsure, want: errEnsure},
+		{name: "invalid spec", tenant: "acme", doc: policy.Document{Kind: policy.KindSandbox, Name: "x", Version: 1, Spec: json.RawMessage(`{"bogus":1}`)}, want: policy.ErrInvalidSpec},
+		{name: "stale version", tenant: "acme", doc: sandboxDoc(1), seed: func() *policy.Document { d := sandboxDoc(2); return &d }(), want: policy.ErrStaleVersion},
+		{name: "ensure key error unchanged", tenant: "acme", doc: sandboxDoc(1), keysErr: errEnsure, want: errEnsure},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -274,8 +274,8 @@ func TestGetRefusals(t *testing.T) {
 		kind   policy.Kind
 		want   error
 	}{
-		{"not found", "acme", policy.KindIntake, policy.ErrNotFound},
-		{"tenant required", "", policy.KindIntake, policy.ErrTenantRequired},
+		{"not found", "acme", policy.KindSandbox, policy.ErrNotFound},
+		{"tenant required", "", policy.KindSandbox, policy.ErrTenantRequired},
 		{"iam kind", "acme", "iam", policy.ErrIAMKind},
 	}
 	for _, tc := range cases {

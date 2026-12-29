@@ -24,6 +24,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration/prompts"
 )
@@ -1093,7 +1094,7 @@ func (s *runnerRun) spawnRequest(ctx context.Context) (*orchestration.SpawnSessi
 // this runner runs anything: the checkout and the publish both take it, so
 // there is no path by which a command of either could run on the daemon
 // instead.
-func (s *runnerRun) containerExec(ctx context.Context) func(*orchestration.ExecSpec) (*orchestration.ExecResult, error) {
+func (s *runnerRun) containerExec(ctx context.Context) func(*container.ExecSpec) (*container.ExecResult, error) {
 	return sessionExec(ctx, s.job, s.sessionID)
 }
 
@@ -1127,9 +1128,9 @@ func (s *runnerRun) publisher(ctx context.Context) *publisher {
 //
 // The context is made PER COMMAND, so nothing holds a timer open for the life
 // of the publisher.
-func (s *runnerRun) containerCleanupExec(ctx context.Context) func(*orchestration.ExecSpec) (*orchestration.ExecResult, error) {
+func (s *runnerRun) containerCleanupExec(ctx context.Context) func(*container.ExecSpec) (*container.ExecResult, error) {
 	sessionID := s.sessionID
-	return func(spec *orchestration.ExecSpec) (*orchestration.ExecResult, error) {
+	return func(spec *container.ExecSpec) (*container.ExecResult, error) {
 		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx),
 			s.job.Policy().StageTimeouts.For(orchestration.JobStageDiscard))
 		defer cancel()
@@ -2565,7 +2566,7 @@ func (s *runnerRun) runFormat(ctx context.Context, criteria []orchestration.Revi
 // change".
 func formatChanges(exec sessionExecFunc, workDir string) ([]string, error) {
 	line := FormatChangesCommand()
-	listed, err := exec(&orchestration.ExecSpec{Cmd: []string{verificationShell, "-c", line}, WorkDir: workDir})
+	listed, err := exec(&container.ExecSpec{Cmd: []string{verificationShell, "-c", line}, WorkDir: workDir})
 	if err != nil {
 		return nil, fmt.Errorf("the files the format commands changed could not be listed: %w", err)
 	}

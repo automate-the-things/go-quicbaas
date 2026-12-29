@@ -42,6 +42,7 @@ import (
 	xkmsssh "github.com/jeremyhahn/go-xkms/sdk/go/client/ssh"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/sdlc"
@@ -969,7 +970,7 @@ type e2eContainer struct {
 	// mounts are the container's other mounts, keyed by container path: the
 	// spec directory the daemon wrote (allowed_signers lives there) and a
 	// stand-in for the credential tier the runner delivers the forge token to.
-	mounts []orchestration.ContainerMount
+	mounts []container.ContainerMount
 
 	authSock string
 }
@@ -1044,48 +1045,48 @@ func (r *e2eContainerRuntime) register(containerID string, req *orchestration.Sp
 	if err := os.MkdirAll(credentialDir, 0o700); err != nil {
 		return err
 	}
-	container := &e2eContainer{
+	box := &e2eContainer{
 		hostDir:      req.WorkDir,
 		checkoutRoot: spec.CheckoutRoot,
-		mounts:       []orchestration.ContainerMount{{Source: credentialDir, Target: orchestration.WorkspaceCredentialDir}},
+		mounts:       []container.ContainerMount{{Source: credentialDir, Target: orchestration.WorkspaceCredentialDir}},
 	}
 	for _, mount := range req.ExtraMounts {
 		if mount.Target == orchestration.WorkspaceSigningAgentSocket {
-			container.authSock = mount.Source
+			box.authSock = mount.Source
 		}
-		container.mounts = append(container.mounts, mount)
+		box.mounts = append(box.mounts, mount)
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.containers[containerID] = container
+	r.containers[containerID] = box
 	return nil
 }
 
 // Exec runs one command in the container's checkout.
-func (r *e2eContainerRuntime) Exec(ctx context.Context, containerID string, spec *orchestration.ExecSpec) (*orchestration.ExecResult, error) {
+func (r *e2eContainerRuntime) Exec(ctx context.Context, containerID string, spec *container.ExecSpec) (*container.ExecResult, error) {
 	r.mu.Lock()
-	container, ok := r.containers[containerID]
+	box, ok := r.containers[containerID]
 	r.mu.Unlock()
 	if !ok {
-		return nil, &orchestration.ContainerNotFoundError{ContainerID: containerID}
+		return nil, &container.ContainerNotFoundError{ContainerID: containerID}
 	}
 	// The runner names the CONTAINER's path; the process runs on the host
 	// side of the bind mount. Refusing anything the mount does not cover is
 	// what proves the runner never passed a daemon path.
-	workDir, translateErr := container.hostPath(spec.WorkDir)
+	workDir, translateErr := box.hostPath(spec.WorkDir)
 	if translateErr != nil {
-		return nil, &orchestration.ContainerExecError{ContainerID: containerID, Cause: translateErr}
+		return nil, &container.ContainerExecError{ContainerID: containerID, Cause: translateErr}
 	}
 	args := make([]string, 0, len(spec.Cmd)-1)
 	for _, arg := range spec.Cmd[1:] {
-		args = append(args, container.hostArg(arg))
+		args = append(args, box.hostArg(arg))
 	}
 	cmd := exec.CommandContext(ctx, spec.Cmd[0], args...)
 	cmd.Dir = workDir
 	if len(spec.Stdin) > 0 {
 		cmd.Stdin = bytes.NewReader(spec.Stdin)
 	}
-	cmd.Env = append(os.Environ(), "SSH_AUTH_SOCK="+container.authSock)
+	cmd.Env = append(os.Environ(), "SSH_AUTH_SOCK="+box.authSock)
 	for key, value := range spec.Env {
 		cmd.Env = append(cmd.Env, key+"="+value)
 	}
@@ -1093,11 +1094,11 @@ func (r *e2eContainerRuntime) Exec(ctx context.Context, containerID string, spec
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 	runErr := cmd.Run()
-	result := &orchestration.ExecResult{Stdout: stdout.String(), Stderr: stderr.String()}
+	result := &container.ExecResult{Stdout: stdout.String(), Stderr: stderr.String()}
 	if runErr != nil {
 		var exitErr *exec.ExitError
 		if !errors.As(runErr, &exitErr) {
-			return nil, &orchestration.ContainerExecError{ContainerID: containerID, Cause: runErr}
+			return nil, &container.ContainerExecError{ContainerID: containerID, Cause: runErr}
 		}
 		result.ExitCode = exitErr.ExitCode()
 	}
@@ -1123,7 +1124,7 @@ func TestE2EContainerRuntime_TheForgeCredentialHelperReadsTheMountedToken(t *tes
 	rt.containers["c1"] = &e2eContainer{
 		hostDir:      t.TempDir(),
 		checkoutRoot: "/workspace",
-		mounts: []orchestration.ContainerMount{
+		mounts: []container.ContainerMount{
 			{Source: credDir, Target: orchestration.WorkspaceCredentialDir},
 		},
 	}
@@ -1132,7 +1133,7 @@ func TestE2EContainerRuntime_TheForgeCredentialHelperReadsTheMountedToken(t *tes
 		orchestration.WorkspaceForgeCredentialFile + ")\"; }; f"
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	res, err := rt.Exec(ctx, "c1", &orchestration.ExecSpec{
+	res, err := rt.Exec(ctx, "c1", &container.ExecSpec{
 		WorkDir: "/workspace",
 		Cmd: []string{
 			"git",
@@ -1163,11 +1164,11 @@ func (r *e2eContainerRuntime) commandsRun() []string {
 
 // Everything below is the rest of the ContainerRuntime seam. The runner uses
 // exactly one verb, so the rest refuse rather than pretending.
-func (r *e2eContainerRuntime) Run(context.Context, *orchestration.ContainerSpec) (string, error) {
+func (r *e2eContainerRuntime) Run(context.Context, *container.ContainerSpec) (string, error) {
 	return "", errNoContainerLifecycleInThisTest
 }
 
-func (r *e2eContainerRuntime) RunInteractive(context.Context, *orchestration.ContainerSpec) (*orchestration.InteractiveProcess, error) {
+func (r *e2eContainerRuntime) RunInteractive(context.Context, *container.ContainerSpec) (*container.InteractiveProcess, error) {
 	return nil, errNoContainerLifecycleInThisTest
 }
 func (r *e2eContainerRuntime) Stop(context.Context, string) error   { return nil }
@@ -1184,7 +1185,7 @@ func (r *e2eContainerRuntime) Pull(context.Context, string) error              {
 // a real one.
 var errNoContainerLifecycleInThisTest = errors.New("the backend owns this container's lifecycle")
 
-var _ orchestration.ContainerRuntime = (*e2eContainerRuntime)(nil)
+var _ container.ContainerRuntime = (*e2eContainerRuntime)(nil)
 
 // readSpawnWorkspaceSpec reads the workspace spec the daemon mounted for a
 // spawn — the same file the container can read at $QUICBAAS_WORKSPACE_SPEC.
@@ -1493,7 +1494,7 @@ func registerFactoryProject(t *testing.T, srv *server.Server, backend *e2eAgentB
 	// pointed at that one. Without it the runner has nowhere to commit — which
 	// is the refusal, not a fallback.
 	runtimeSetter, ok := agents.(interface {
-		SetContainerRuntime(orchestration.ContainerRuntime)
+		SetContainerRuntime(container.ContainerRuntime)
 	})
 	require.True(t, ok, "the agent service does not accept a container runtime")
 	runtimeSetter.SetContainerRuntime(backend.runtime)

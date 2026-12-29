@@ -20,6 +20,7 @@ import (
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/kvstore"
+	sandboxpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/sandbox"
 )
 
 // =============================================================================
@@ -198,7 +199,7 @@ func TestACPBackend_SpawnReportsItsContainer(t *testing.T) {
 		ProjectID:      "p",
 		WorkDir:        "/tmp",
 		Model:          "test-model",
-		SandboxMode:    SandboxModeRequired,
+		SandboxMode:    sandboxpolicy.SandboxModeRequired,
 		ContainerImage: "img:latest",
 	})
 	if err != nil {

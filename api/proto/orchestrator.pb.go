@@ -269,7 +269,7 @@ func (SandboxMode) EnumDescriptor() ([]byte, []int) {
 }
 
 // TrustLevel is the integrity tier a session is required to run at. It mirrors
-// orchestration.TrustLevel one-for-one, including the ordering, because the
+// container.TrustLevel one-for-one, including the ordering, because the
 // mapping either way is a cast.
 //
 // THE ZERO VALUE IS "UNSTATED", NOT "NONE". A request that names no tier is
@@ -416,7 +416,7 @@ func (x *MCPServerConfig) GetCommand() string {
 }
 
 // ContainerMount is one policy-authorized bind/volume/tmpfs mount for a
-// sandbox container. It mirrors orchestration.ContainerMount.
+// sandbox container. It mirrors container.ContainerMount.
 //
 // AUTHORIZED TWICE, ON PURPOSE. The control plane authorizes every mount
 // against its own MountPolicy before dispatching, and the daemon that will

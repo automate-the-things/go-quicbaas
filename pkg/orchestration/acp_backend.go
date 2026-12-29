@@ -31,7 +31,9 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
+	sandboxpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/sandbox"
 )
 
 // streamJSONScannerBufferSize is the maximum buffer size for the bufio.Scanner
@@ -164,14 +166,14 @@ type ACPBackendConfig struct {
 	// isolation and exposes every loopback service on the host — is reachable
 	// only by setting it here, never by a spawn request. See
 	// sandbox_network.go.
-	SandboxNetwork SandboxNetwork `json:"sandbox_network,omitempty"`
+	SandboxNetwork container.SandboxNetwork `json:"sandbox_network,omitempty"`
 
 	// SandboxSecurity is the privilege policy every sandboxed container this
 	// backend launches runs under: --cap-drop ALL, the add-back capability
 	// set, and the pids limit. The zero value is the secure default
 	// (DefaultSandboxCapAdd, DefaultSandboxPidsLimit). See
 	// sandbox_security.go.
-	SandboxSecurity SandboxSecurity `json:"sandbox_security,omitempty"`
+	SandboxSecurity container.SandboxSecurity `json:"sandbox_security,omitempty"`
 
 	// MCPPresetResolver, when non-nil, resolves the empty-URL QuicBaaS MCP
 	// preset (MCPServerConfig with Name=="quicbaas" and URL=="") at spawn
@@ -220,10 +222,10 @@ type ACPBackend struct {
 	sessions         sync.Map // map[string]*acpSession
 	transportFactory TransportFactory
 	processFactory   ProcessFactory
-	containerRuntime ContainerRuntime        // optional: for sandboxed agent execution
-	logger           interfaces.Logger       // optional: session-registry diagnostics
-	accountResolver  AccountResolver         // optional: pooled provider account selection (see account_resolver.go)
-	accountLeases    AccountCredentialLeaser // optional: withdraws a delivery grant a failed spawn already took out
+	containerRuntime container.ContainerRuntime // optional: for sandboxed agent execution
+	logger           interfaces.Logger          // optional: session-registry diagnostics
+	accountResolver  AccountResolver            // optional: pooled provider account selection (see account_resolver.go)
+	accountLeases    AccountCredentialLeaser    // optional: withdraws a delivery grant a failed spawn already took out
 
 	// sandboxOwner is the daemon every sandbox container this backend
 	// launches is stamped as belonging to. See SetSandboxOwner.
@@ -245,7 +247,7 @@ type ACPBackend struct {
 }
 
 // SetContainerRuntime configures the container runtime for sandboxed sessions.
-func (b *ACPBackend) SetContainerRuntime(rt ContainerRuntime) {
+func (b *ACPBackend) SetContainerRuntime(rt container.ContainerRuntime) {
 	b.containerRuntime = rt
 }
 
@@ -253,7 +255,7 @@ func (b *ACPBackend) SetContainerRuntime(rt ContainerRuntime) {
 // launches belongs to. The name is stamped on the container as
 // ContainerOwnerLabel, which is what lets that daemon recognise — and only
 // that daemon remove — the containers a previous run of it left behind
-// (container_sweep.go, go-quicbaas#750).
+// (execruntime/sweep.go, go-quicbaas#750).
 //
 // Unset leaves the label off, and an unlabelled container is one no sweep will
 // ever claim. That is the safe direction: a container nobody sweeps is an
@@ -496,7 +498,7 @@ type acpSession struct {
 	// a worker that crashed is told apart from a stream the infrastructure
 	// cut (go-quicbaas#1064). Nil for a host process, or a runtime that
 	// cannot say. Immutable after Spawn.
-	containerExit func(ctx context.Context) ContainerExit
+	containerExit func(ctx context.Context) container.ContainerExit
 
 	// envFileCleanup removes the private 0600 --env-file the container runtime
 	// reads this session's environment from (InteractiveProcess.Cleanup). It is
@@ -842,7 +844,7 @@ func (b *ACPBackend) processExitedError(cmd *exec.Cmd, stderr *stderrTail) *Stre
 func (b *ACPBackend) agentGoneError(sess *acpSession) error {
 	exit := retireGoneAgent(sess)
 	if sess.containerID != "" {
-		return &ContainerStreamClosedError{
+		return &container.ContainerStreamClosedError{
 			ContainerID: sess.containerID,
 			Image:       sess.containerImage,
 			Operation:   "prompt",
@@ -856,12 +858,12 @@ func (b *ACPBackend) agentGoneError(sess *acpSession) error {
 // ends the process, reaps it, and marks the session closed with its exit
 // reported. It returns a container's exit, read before the teardown, and the
 // zero value for a host subprocess. The caller holds sess.mu.
-func retireGoneAgent(sess *acpSession) ContainerExit {
+func retireGoneAgent(sess *acpSession) container.ContainerExit {
 	// A CONTAINER'S EXIT IS READ BEFORE IT IS TORN DOWN. procCancel kills the
 	// runtime's foreground process, after which the only status left to read
 	// is the kill's. Bounded, because a runtime that keeps its process after
 	// the stream has ended must not hold this session's lock indefinitely.
-	var exit ContainerExit
+	var exit container.ContainerExit
 	if sess.containerID != "" {
 		exit = readContainerExit(sess.containerExit)
 	}
@@ -887,9 +889,9 @@ const containerExitWaitBound = 5 * time.Second
 
 // readContainerExit asks wait for a container's exit within
 // containerExitWaitBound. A nil wait is an unknown exit.
-func readContainerExit(wait func(ctx context.Context) ContainerExit) ContainerExit {
+func readContainerExit(wait func(ctx context.Context) container.ContainerExit) container.ContainerExit {
 	if wait == nil {
-		return ContainerExit{}
+		return container.ContainerExit{}
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), containerExitWaitBound)
 	defer cancel()
@@ -1036,13 +1038,13 @@ func (b *ACPBackend) attachAccount(sessionID string, account *resolvedSpawnAccou
 func (b *ACPBackend) dispatchSpawn(ctx context.Context, req *SpawnRequest) (*Session, error) {
 	// Legacy Sandboxed=true callers are mapped onto a mode by
 	// EffectiveSandboxMode(); the orchestrator layer has already resolved
-	// SandboxModeDefault against policy before dispatching.
+	// sandboxpolicy.SandboxModeDefault against policy before dispatching.
 	switch req.EffectiveSandboxMode() {
-	case SandboxModeRequired:
+	case sandboxpolicy.SandboxModeRequired:
 		if b.containerRuntime == nil {
-			return nil, &SandboxModeViolationError{
-				Requested: SandboxModeRequired,
-				Policy:    SandboxPolicyRequired,
+			return nil, &sandboxpolicy.SandboxModeViolationError{
+				Requested: sandboxpolicy.SandboxModeRequired,
+				Policy:    sandboxpolicy.SandboxPolicyRequired,
 				Reason:    sandboxReasonNoRuntime,
 			}
 		}
@@ -1058,7 +1060,7 @@ func (b *ACPBackend) dispatchSpawn(ctx context.Context, req *SpawnRequest) (*Ses
 		}
 		return b.spawnContainerJSONRPC(ctx, req, spawnPlan{})
 
-	case SandboxModeNone, SandboxModeDefault:
+	case sandboxpolicy.SandboxModeNone, sandboxpolicy.SandboxModeDefault:
 		// CLI mode (stream-json) is used when the backend supports it AND the
 		// request explicitly asks for a persistent session.
 		if b.config.isStreamJSON() && req.Persistent {
@@ -1116,7 +1118,7 @@ const containerAgentHome = "/tmp"
 // container exists, which is the only place it is cheap: the same
 // misconfiguration observed at runtime is an OOM kill partway through an
 // attempt.
-func (b *ACPBackend) sandboxSpec(req *SpawnRequest, identity containerIdentity, image string, command []string) (*ContainerSpec, error) {
+func (b *ACPBackend) sandboxSpec(req *SpawnRequest, identity containerIdentity, image string, command []string) (*container.ContainerSpec, error) {
 	// THE SESSION RUNS AS THE DAEMON'S OWN UID, AND THAT IS NOT A RESTRICTION
 	// ON WHAT IT MAY DO. Inside the container the agent has passwordless sudo
 	// (deployments/agents/software-factory-worker/Dockerfile), so it installs
@@ -1155,7 +1157,7 @@ func (b *ACPBackend) sandboxSpec(req *SpawnRequest, identity containerIdentity, 
 	// nothing able to map a container back to its session.
 	labels := identity.labels(b.Type(), b.sandboxOwner)
 
-	spec := &ContainerSpec{
+	spec := &container.ContainerSpec{
 		Image:      image,
 		Command:    command,
 		Entrypoint: []string{}, // Clear entrypoint, use command directly
@@ -1166,7 +1168,7 @@ func (b *ACPBackend) sandboxSpec(req *SpawnRequest, identity containerIdentity, 
 		User:       fmt.Sprintf("%d:%d", os.Getuid(), os.Getgid()),
 		Labels:     labels,
 
-		// Trust dimension (container_trust.go / trust_policy.go). Every
+		// Trust dimension (pkg/container). Every
 		// field is inert at its zero value, so a spawn that does not ask
 		// for trusted computing builds the same spec it always did.
 		ImageDigest:     req.ImageDigest,
@@ -1184,7 +1186,7 @@ func (b *ACPBackend) sandboxSpec(req *SpawnRequest, identity containerIdentity, 
 
 	// Mount workspace if specified.
 	if req.WorkDir != "" && req.WorkDir != WorkDirCurrent {
-		spec.Mounts = []ContainerMount{{
+		spec.Mounts = []container.ContainerMount{{
 			Source: req.WorkDir,
 			Target: containerWorkDir,
 		}}
@@ -1211,7 +1213,7 @@ func (b *ACPBackend) sandboxSpec(req *SpawnRequest, identity containerIdentity, 
 		mounted := false
 		if source != "" {
 			if _, statErr := os.Stat(source); statErr == nil {
-				spec.Mounts = append(spec.Mounts, ContainerMount{
+				spec.Mounts = append(spec.Mounts, container.ContainerMount{
 					Source:   source,
 					Target:   cred.Target,
 					ReadOnly: !cred.Writable,
@@ -1345,7 +1347,7 @@ func (b *ACPBackend) spawnContainerJSONRPC(ctx context.Context, req *SpawnReques
 	teardown := func() {
 		_ = transport.Close()
 		if err := b.releaseContainer(ctx, proc.ContainerID, procCancel, proc.Wait); err != nil && b.logger != nil {
-			b.logger.Warnf("container %s: teardown after a failed spawn: %v", truncateID(proc.ContainerID), err)
+			b.logger.Warnf("container %s: teardown after a failed spawn: %v", container.TruncateID(proc.ContainerID), err)
 		}
 		if proc.Cleanup != nil {
 			proc.Cleanup()
@@ -2572,7 +2574,7 @@ func (b *ACPBackend) sessionState(ctx context.Context, sess *acpSession) (Sessio
 		if err != nil {
 			// A container the runtime no longer knows is gone: `--rm` removed
 			// it when it exited. That is an answer, not a failure to get one.
-			var missing *ContainerNotFoundError
+			var missing *container.ContainerNotFoundError
 			if errors.As(err, &missing) {
 				return SessionStateClosed, nil
 			}

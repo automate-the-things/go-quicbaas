@@ -19,6 +19,7 @@ import (
 	"time"
 
 	pkgerrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/sdlc"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
@@ -932,7 +933,7 @@ func handleFleetRegister(ctx context.Context, svc service.QuicBaaS, req interfac
 	if agentSvc == nil {
 		return nil, NewUnknownMethodError("quicbaas.Orchestrator", "RegisterFleetNode")
 	}
-	resp, err := agentSvc.RegisterFleetNode(ctx, &orchestration.RegisterFleetNodeRequest{
+	resp, err := agentSvc.RegisterFleetNode(ctx, &fleetregistry.RegisterFleetNodeRequest{
 		TenantID: r.TenantID,
 		Name:     r.Name,
 		Host:     r.Host,
@@ -977,9 +978,9 @@ func handleFleetList(ctx context.Context, svc service.QuicBaaS, req interface{})
 	if agentSvc == nil {
 		return nil, NewUnknownMethodError("quicbaas.Orchestrator", "ListFleetNodes")
 	}
-	agents, err := agentSvc.ListFleetNodesPage(ctx, r.TenantID, &orchestration.FleetNodeFilter{
+	agents, err := agentSvc.ListFleetNodesPage(ctx, r.TenantID, &fleetregistry.FleetNodeFilter{
 		Host:     r.Host,
-		Status:   orchestration.FleetNodeStatus(r.Status),
+		Status:   fleetregistry.FleetNodeStatus(r.Status),
 		NodeType: r.NodeType,
 		Backend:  r.Backend,
 		Model:    r.Model,
@@ -1026,7 +1027,7 @@ func handleFleetHeartbeat(ctx context.Context, svc service.QuicBaaS, req interfa
 	}
 	// The observation decodes through the same report a REST body does, so
 	// presence and unread readings mean the same in-process as on the wire.
-	var observed *orchestration.FleetNodeObservation
+	var observed *fleetregistry.FleetNodeObservation
 	if r.Observation != nil {
 		decoded, err := orchestration.DecodeFleetHeartbeatReport(r.Observation)
 		if err != nil {
@@ -2212,7 +2213,7 @@ func taskSourceFromSDK(src *orchestratorSDK.TaskSource) *orchestration.TaskSourc
 // orchestration.TaskStatusesFrom / JobStatesFrom refuse it instead, and an
 // embedded caller now meets the same refusal a REST caller does.
 
-func convertFleetNode(a *orchestration.FleetNode) *orchestratorSDK.FleetNode {
+func convertFleetNode(a *fleetregistry.FleetNode) *orchestratorSDK.FleetNode {
 	if a == nil {
 		return nil
 	}

@@ -22,6 +22,10 @@ import (
 	"path/filepath"
 	"sync"
 	"testing"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
+	mountpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/mount"
+	sandboxpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/sandbox"
 )
 
 // =============================================================================
@@ -219,7 +223,7 @@ type mockContainerRuntime struct {
 	available          bool
 	runID              string
 	runErr             error
-	runInteractiveProc *InteractiveProcess
+	runInteractiveProc *container.InteractiveProcess
 	runInteractiveErr  error
 	stopErr            error
 	isRunning          bool
@@ -227,12 +231,12 @@ type mockContainerRuntime struct {
 	removeErr          error
 	pullErr            error
 	execCalls          []mockExecCall
-	execResult         *ExecResult
+	execResult         *container.ExecResult
 	execErr            error
 }
 
 type mockContainerCall struct {
-	Spec        *ContainerSpec
+	Spec        *container.ContainerSpec
 	ContainerID string
 }
 
@@ -240,10 +244,10 @@ type mockContainerCall struct {
 // asked to run there.
 type mockExecCall struct {
 	ContainerID string
-	Spec        *ExecSpec
+	Spec        *container.ExecSpec
 }
 
-func (m *mockContainerRuntime) Run(_ context.Context, spec *ContainerSpec) (string, error) {
+func (m *mockContainerRuntime) Run(_ context.Context, spec *container.ContainerSpec) (string, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.runCalls = append(m.runCalls, mockContainerCall{Spec: spec})
@@ -253,7 +257,7 @@ func (m *mockContainerRuntime) Run(_ context.Context, spec *ContainerSpec) (stri
 	return m.runID, nil
 }
 
-func (m *mockContainerRuntime) RunInteractive(_ context.Context, spec *ContainerSpec) (*InteractiveProcess, error) {
+func (m *mockContainerRuntime) RunInteractive(_ context.Context, spec *container.ContainerSpec) (*container.InteractiveProcess, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.runInteractiveCalls = append(m.runInteractiveCalls, mockContainerCall{Spec: spec})
@@ -266,7 +270,7 @@ func (m *mockContainerRuntime) RunInteractive(_ context.Context, spec *Container
 // Exec records the command and answers what the test scripted. The zero
 // value answers a clean exit with no output, which is what a caller that only
 // wanted the command to run sees.
-func (m *mockContainerRuntime) Exec(_ context.Context, containerID string, spec *ExecSpec) (*ExecResult, error) {
+func (m *mockContainerRuntime) Exec(_ context.Context, containerID string, spec *container.ExecSpec) (*container.ExecResult, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.execCalls = append(m.execCalls, mockExecCall{ContainerID: containerID, Spec: spec})
@@ -276,7 +280,7 @@ func (m *mockContainerRuntime) Exec(_ context.Context, containerID string, spec 
 	if m.execResult != nil {
 		return m.execResult, nil
 	}
-	return &ExecResult{}, nil
+	return &container.ExecResult{}, nil
 }
 
 func (m *mockContainerRuntime) Stop(_ context.Context, containerID string) error {
@@ -305,12 +309,12 @@ func (m *mockContainerRuntime) IsAvailable() bool {
 func (m *mockContainerRuntime) Pull(_ context.Context, image string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.pullCalls = append(m.pullCalls, mockContainerCall{Spec: &ContainerSpec{Image: image}})
+	m.pullCalls = append(m.pullCalls, mockContainerCall{Spec: &container.ContainerSpec{Image: image}})
 	return m.pullErr
 }
 
 // Compile-time interface check.
-var _ ContainerRuntime = (*mockContainerRuntime)(nil)
+var _ container.ContainerRuntime = (*mockContainerRuntime)(nil)
 
 // =============================================================================
 // Setter Tests
@@ -773,7 +777,7 @@ func TestOrchestrator_SpawnSession_Sandboxed(t *testing.T) {
 	if mkErr := os.MkdirAll(workspace, 0o700); mkErr != nil {
 		t.Fatalf("MkdirAll: %v", mkErr)
 	}
-	impl.SetMountPolicy(&MountPolicy{ProjectsRoot: projectsRoot})
+	impl.SetMountPolicy(&mountpolicy.MountPolicy{ProjectsRoot: projectsRoot})
 
 	resp, spawnErr := svc.SpawnSession(context.Background(), &SpawnSessionRequest{
 		Backend:        "mock",
@@ -850,7 +854,7 @@ func TestOrchestrator_SpawnSession_Sandboxed_WithContainerConfig(t *testing.T) {
 	resp, spawnErr := svc.SpawnSession(context.Background(), &SpawnSessionRequest{
 		Backend:   "mock",
 		Sandboxed: true,
-		ContainerConfig: &ContainerSpec{
+		ContainerConfig: &container.ContainerSpec{
 			Image: "custom/image:v2",
 			Env:   map[string]string{"CUSTOM": "value"},
 		},
@@ -874,8 +878,8 @@ func TestOrchestrator_SpawnSession_Sandboxed_WithContainerConfig(t *testing.T) {
 	// caller-supplied spec runs in the isolated default, and a spec naming
 	// "host" fails the spawn outright (see
 	// TestSpawnSession_ContainerConfigHostNetwork_Refused).
-	if got := rt.runCalls[0].Spec.Network; got != SandboxNetworkDefault.String() {
-		t.Errorf("expected the operator default network %q, got %q", SandboxNetworkDefault, got)
+	if got := rt.runCalls[0].Spec.Network; got != container.SandboxNetworkDefault.String() {
+		t.Errorf("expected the operator default network %q, got %q", container.SandboxNetworkDefault, got)
 	}
 }
 
@@ -883,10 +887,10 @@ func TestOrchestrator_SpawnSession_Sandboxed_RuntimeUnavailable(t *testing.T) {
 	t.Parallel()
 
 	// Under sandbox-first semantics (Phase 1), an explicit sandboxed=true
-	// request (SandboxModeRequired) MUST be rejected when no container
+	// request (sandboxpolicy.SandboxModeRequired) MUST be rejected when no container
 	// runtime is available. Legacy silent fallback to raw exec is removed
-	// by design — callers wanting fallback should use SandboxModeDefault
-	// under SandboxPolicyPreferred.
+	// by design — callers wanting fallback should use sandboxpolicy.SandboxModeDefault
+	// under sandboxpolicy.SandboxPolicyPreferred.
 	rt := &mockContainerRuntime{available: false}
 	backends := map[string]AgentBackend{
 		"mock": &mockAgentBackend{},
@@ -903,18 +907,18 @@ func TestOrchestrator_SpawnSession_Sandboxed_RuntimeUnavailable(t *testing.T) {
 		Sandboxed:      true,
 		ContainerImage: "quicbaas/agent:latest",
 	})
-	var violation *SandboxModeViolationError
+	var violation *sandboxpolicy.SandboxModeViolationError
 	if !errors.As(spawnErr, &violation) {
-		t.Fatalf("expected SandboxModeViolationError, got %T: %v", spawnErr, spawnErr)
+		t.Fatalf("expected sandboxpolicy.SandboxModeViolationError, got %T: %v", spawnErr, spawnErr)
 	}
-	if violation.Requested != SandboxModeRequired {
-		t.Errorf("violation.Requested = %v, want SandboxModeRequired", violation.Requested)
+	if violation.Requested != sandboxpolicy.SandboxModeRequired {
+		t.Errorf("violation.Requested = %v, want sandboxpolicy.SandboxModeRequired", violation.Requested)
 	}
 }
 
 // TestOrchestrator_SpawnSession_DefaultPreferred_FallsBack verifies the
 // fallback path that the legacy test above used to exercise: a caller with
-// SandboxModeDefault under SandboxPolicyPreferred degrades to raw exec when
+// sandboxpolicy.SandboxModeDefault under sandboxpolicy.SandboxPolicyPreferred degrades to raw exec when
 // no runtime is available. This is how operators opt into "try container,
 // but don't fail if impossible" behavior.
 func TestOrchestrator_SpawnSession_DefaultPreferred_FallsBack(t *testing.T) {
@@ -930,7 +934,7 @@ func TestOrchestrator_SpawnSession_DefaultPreferred_FallsBack(t *testing.T) {
 	}
 	impl := svc.(*agentServiceImpl)
 	impl.SetContainerRuntime(rt)
-	impl.SetSandboxPolicy(SandboxPolicyPreferred)
+	impl.SetSandboxPolicy(sandboxpolicy.SandboxPolicyPreferred)
 
 	resp, spawnErr := svc.SpawnSession(context.Background(), &SpawnSessionRequest{
 		Backend:        "mock",

@@ -35,6 +35,8 @@ import (
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/metadata"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
+
 	proto "github.com/jeremyhahn/go-quicbaas/api/proto"
 )
 
@@ -171,13 +173,13 @@ func constructionOnlyDialer(context.Context, string) (*grpc.ClientConn, error) {
 
 func TestRemoteBackend_NoTLSConfigRefused(t *testing.T) {
 	_, err := NewRemoteACPBackend(RemoteACPBackendDeps{
-		Registration: &FleetNode{
+		Registration: &fleetregistry.FleetNode{
 			ID:       "node-a",
 			TenantID: "tenant-a",
 			Name:     "node-a",
 			Host:     "127.0.0.1:9443",
 			Backend:  "acp",
-			Kind:     FleetNodeKindDaemon,
+			Kind:     fleetregistry.FleetNodeKindDaemon,
 		},
 		Backend:     "acp",
 		Logger:      &peerTestLogger{},
@@ -198,14 +200,14 @@ func TestRemoteBackend_WrongNodeIdentityGetsNoToken(t *testing.T) {
 	node, addr := serveRecordingNode(t, otherNode, pool)
 
 	b, err := NewRemoteACPBackend(RemoteACPBackendDeps{
-		Registration: &FleetNode{
+		Registration: &fleetregistry.FleetNode{
 			ID:       "node-a",
 			TenantID: "tenant-a",
 			Name:     "node-a",
 			Host:     addr,
 			Backend:  "acp",
-			Kind:     FleetNodeKindDaemon,
-			Metadata: map[string]string{FleetNodePrincipalMetadataKey: "node-a"},
+			Kind:     fleetregistry.FleetNodeKindDaemon,
+			Metadata: map[string]string{fleetregistry.FleetNodePrincipalMetadataKey: "node-a"},
 		},
 		Backend:     "acp",
 		Logger:      &peerTestLogger{},
@@ -250,18 +252,18 @@ func spawnAgainstKeyedNode(t *testing.T, served tls.Certificate, ca *x509.Certif
 	t.Helper()
 	controlPlane := mintLinkLeaf(t, ca, caKey, "control-plane.quicbaas.test", x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth)
 	node, addr := serveRecordingNode(t, served, pool)
-	meta := map[string]string{FleetNodePrincipalMetadataKey: "node-a"}
+	meta := map[string]string{fleetregistry.FleetNodePrincipalMetadataKey: "node-a"}
 	if recordedKey != "" {
-		meta[FleetNodePrincipalKeyMetadataKey] = recordedKey
+		meta[fleetregistry.FleetNodePrincipalKeyMetadataKey] = recordedKey
 	}
 	b, err := NewRemoteACPBackend(RemoteACPBackendDeps{
-		Registration: &FleetNode{
+		Registration: &fleetregistry.FleetNode{
 			ID:       "node-a",
 			TenantID: "tenant-a",
 			Name:     "node-a",
 			Host:     addr,
 			Backend:  "acp",
-			Kind:     FleetNodeKindDaemon,
+			Kind:     fleetregistry.FleetNodeKindDaemon,
 			Metadata: meta,
 		},
 		Backend:     "acp",
@@ -383,12 +385,12 @@ func TestRemoteBackend_RegistrationWithoutKeyGetsNothing(t *testing.T) {
 // must report. (A real dial reports it through gRPC as text.)
 func verifyKeyedLeaf(t *testing.T, leaf *x509.Certificate, pool *x509.CertPool, recordedKey string) *RemoteBackendNodeKeyError {
 	t.Helper()
-	meta := map[string]string{FleetNodePrincipalMetadataKey: "node-a"}
+	meta := map[string]string{fleetregistry.FleetNodePrincipalMetadataKey: "node-a"}
 	if recordedKey != "" {
-		meta[FleetNodePrincipalKeyMetadataKey] = recordedKey
+		meta[fleetregistry.FleetNodePrincipalKeyMetadataKey] = recordedKey
 	}
 	base := &tls.Config{GetClientCertificate: func(*tls.CertificateRequestInfo) (*tls.Certificate, error) { return &tls.Certificate{}, nil }, RootCAs: pool}
-	cfg, err := nodeLinkClientTLS(&FleetNode{Host: "127.0.0.1:9443", Metadata: meta}, base, nil)
+	cfg, err := nodeLinkClientTLS(&fleetregistry.FleetNode{Host: "127.0.0.1:9443", Metadata: meta}, base, nil)
 	if err != nil {
 		t.Fatalf("nodeLinkClientTLS: %v", err)
 	}
@@ -403,13 +405,13 @@ func verifyKeyedLeaf(t *testing.T, leaf *x509.Certificate, pool *x509.CertPool, 
 func TestRemoteBackend_TLSConfigWithoutControlPlaneCertificateRefused(t *testing.T) {
 	_, _, pool := mintLinkCA(t)
 	_, err := NewRemoteACPBackend(RemoteACPBackendDeps{
-		Registration: &FleetNode{
+		Registration: &fleetregistry.FleetNode{
 			ID:       "node-a",
 			TenantID: "tenant-a",
 			Name:     "node-a",
 			Host:     "127.0.0.1:9443",
 			Backend:  "acp",
-			Kind:     FleetNodeKindDaemon,
+			Kind:     fleetregistry.FleetNodeKindDaemon,
 		},
 		Backend:         "acp",
 		Logger:          &peerTestLogger{},
@@ -429,16 +431,16 @@ func TestRemoteBackend_RegisteredNodeIdentityReceivesTheCall(t *testing.T) {
 	node, addr := serveRecordingNode(t, nodeA, pool)
 
 	b, err := NewRemoteACPBackend(RemoteACPBackendDeps{
-		Registration: &FleetNode{
+		Registration: &fleetregistry.FleetNode{
 			ID:       "node-a",
 			TenantID: "tenant-a",
 			Name:     "node-a",
 			Host:     addr,
 			Backend:  "acp",
-			Kind:     FleetNodeKindDaemon,
+			Kind:     fleetregistry.FleetNodeKindDaemon,
 			Metadata: map[string]string{
-				FleetNodePrincipalMetadataKey:    "node-a",
-				FleetNodePrincipalKeyMetadataKey: qrdbsdk.ComputeSPKIThumbprint(nodeA.Leaf),
+				fleetregistry.FleetNodePrincipalMetadataKey:    "node-a",
+				fleetregistry.FleetNodePrincipalKeyMetadataKey: qrdbsdk.ComputeSPKIThumbprint(nodeA.Leaf),
 			},
 		},
 		Backend:     "acp",
@@ -495,11 +497,11 @@ func TestRemoteBackend_CAAddedAfterBuildVerifiesAtHandshake(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			node, addr := serveRecordingNode(t, nodeB, poolA)
 			b, err := NewRemoteACPBackend(RemoteACPBackendDeps{
-				Registration: &FleetNode{
-					ID: "node-a", TenantID: "tenant-a", Name: "node-a", Host: addr, Backend: "acp", Kind: FleetNodeKindDaemon,
+				Registration: &fleetregistry.FleetNode{
+					ID: "node-a", TenantID: "tenant-a", Name: "node-a", Host: addr, Backend: "acp", Kind: fleetregistry.FleetNodeKindDaemon,
 					Metadata: map[string]string{
-						FleetNodePrincipalMetadataKey:    "node-a",
-						FleetNodePrincipalKeyMetadataKey: qrdbsdk.ComputeSPKIThumbprint(nodeB.Leaf),
+						fleetregistry.FleetNodePrincipalMetadataKey:    "node-a",
+						fleetregistry.FleetNodePrincipalKeyMetadataKey: qrdbsdk.ComputeSPKIThumbprint(nodeB.Leaf),
 					},
 				},
 				Backend:     "acp",

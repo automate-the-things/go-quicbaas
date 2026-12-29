@@ -21,6 +21,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
+	sandboxpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/sandbox"
 )
 
 // =============================================================================
@@ -40,10 +43,10 @@ import (
 // replacement.
 type multiSpecContainerRuntime struct {
 	t     *testing.T
-	specs []*ContainerSpec
+	specs []*container.ContainerSpec
 }
 
-func (r *multiSpecContainerRuntime) RunInteractive(ctx context.Context, spec *ContainerSpec) (*InteractiveProcess, error) {
+func (r *multiSpecContainerRuntime) RunInteractive(ctx context.Context, spec *container.ContainerSpec) (*container.InteractiveProcess, error) {
 	r.specs = append(r.specs, spec)
 
 	serverRead, clientWrite, err := os.Pipe()
@@ -65,10 +68,10 @@ func (r *multiSpecContainerRuntime) RunInteractive(ctx context.Context, spec *Co
 		_ = clientWrite.Close()
 		_ = clientRead.Close()
 	}()
-	return &InteractiveProcess{ContainerID: "test-ctr", Stdin: clientWrite, Stdout: clientRead}, nil
+	return &container.InteractiveProcess{ContainerID: "test-ctr", Stdin: clientWrite, Stdout: clientRead}, nil
 }
 
-func (r *multiSpecContainerRuntime) Run(context.Context, *ContainerSpec) (string, error) {
+func (r *multiSpecContainerRuntime) Run(context.Context, *container.ContainerSpec) (string, error) {
 	return "test-ctr", nil
 }
 func (r *multiSpecContainerRuntime) Stop(context.Context, string) error { return nil }
@@ -76,8 +79,8 @@ func (r *multiSpecContainerRuntime) Stop(context.Context, string) error { return
 // Exec satisfies the runtime seam. Nothing in this test runs a command
 // inside a container; a call would be a test asserting behaviour it never
 // arranged, so it refuses rather than answering.
-func (r *multiSpecContainerRuntime) Exec(context.Context, string, *ExecSpec) (*ExecResult, error) {
-	return nil, &ContainerExecError{ContainerID: "fake", Cause: errNoExecInThisTest}
+func (r *multiSpecContainerRuntime) Exec(context.Context, string, *container.ExecSpec) (*container.ExecResult, error) {
+	return nil, &container.ContainerExecError{ContainerID: "fake", Cause: errNoExecInThisTest}
 }
 func (r *multiSpecContainerRuntime) Remove(context.Context, string) error { return nil }
 func (r *multiSpecContainerRuntime) Logs(context.Context, string) (io.ReadCloser, error) {
@@ -122,7 +125,7 @@ func newSandboxedAccountBackend(t *testing.T) (*ACPBackend, *multiSpecContainerR
 
 // opencodeMountSource returns the host directory bind-mounted at the
 // container's OpenCode config path.
-func opencodeMountSource(t *testing.T, spec *ContainerSpec) string {
+func opencodeMountSource(t *testing.T, spec *container.ContainerSpec) string {
 	t.Helper()
 	source, ok := mountTarget(spec, "/home/agent/.config/opencode")
 	if !ok {
@@ -141,7 +144,7 @@ func TestACPBackend_ResumeContainer_MaterializesAFreshCredentialDir(t *testing.T
 	spawnReq := &SpawnRequest{
 		WorkDir:        "/tmp",
 		Persistent:     true,
-		SandboxMode:    SandboxModeRequired,
+		SandboxMode:    sandboxpolicy.SandboxModeRequired,
 		ContainerImage: "opencode:test",
 		AccountID:      "acct-a",
 	}
@@ -169,7 +172,7 @@ func TestACPBackend_ResumeContainer_MaterializesAFreshCredentialDir(t *testing.T
 
 	rotation := rotationSpawnRequestFromRecord(&SessionRecord{
 		SessionID: sess.ID, WorkDir: "/tmp", Persistent: true,
-		SandboxMode: SandboxModeRequired, ContainerImage: "opencode:test",
+		SandboxMode: sandboxpolicy.SandboxModeRequired, ContainerImage: "opencode:test",
 		AccountID: "acct-a", AccountAuto: true,
 	}, "acct-a")
 
@@ -237,7 +240,7 @@ func TestACPBackend_ResumeContainer_KeepsTheOperatorsSessionID(t *testing.T) {
 		SessionID: "operator-session-id",
 		Spawn: &SpawnRequest{
 			WorkDir: "/tmp", Persistent: true,
-			SandboxMode: SandboxModeRequired, ContainerImage: "opencode:test",
+			SandboxMode: sandboxpolicy.SandboxModeRequired, ContainerImage: "opencode:test",
 			AccountID: "acct-a",
 		},
 		Transcript: &ReplayTranscript{
@@ -305,7 +308,7 @@ func TestACPBackend_Resume_SandboxedWithoutARuntimeIsRefused(t *testing.T) {
 		SessionID: "s1",
 		Spawn: &SpawnRequest{
 			WorkDir: "/tmp", Persistent: true,
-			SandboxMode: SandboxModeRequired, ContainerImage: "opencode:test",
+			SandboxMode: sandboxpolicy.SandboxModeRequired, ContainerImage: "opencode:test",
 		},
 	})
 	var unsupported *SessionResumeUnsupportedError

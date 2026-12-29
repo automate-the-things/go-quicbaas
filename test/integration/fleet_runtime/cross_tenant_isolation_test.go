@@ -25,6 +25,7 @@ import (
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/fleet"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
+	sandboxpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/sandbox"
 )
 
 // TestIntegration_CrossTenantIsolation verifies that the daemon enforces
@@ -58,7 +59,7 @@ func TestIntegration_CrossTenantIsolation(t *testing.T) {
 				"acp": &stubAgentBackend{backendType: "acp"},
 			},
 			ContainerRuntime: &stubContainerRuntime{available: false},
-			SandboxPolicy:    orchestration.SandboxPolicyOptIn,
+			SandboxPolicy:    sandboxpolicy.SandboxPolicyOptIn,
 			Logger:           &testLogger{t: t},
 		})
 		require.NoError(t, err)
@@ -78,7 +79,7 @@ func TestIntegration_CrossTenantIsolation(t *testing.T) {
 
 		spawnReq := &orchestration.SpawnRequest{
 			WorkDir:     t.TempDir(),
-			SandboxMode: orchestration.SandboxModeNone,
+			SandboxMode: sandboxpolicy.SandboxModeNone,
 		}
 
 		err := guard.Authorize(tenantB)
@@ -101,7 +102,7 @@ func TestIntegration_CrossTenantIsolation(t *testing.T) {
 
 		session, err := rt.Spawn(context.Background(), tenantA, nil, "acp", &orchestration.SpawnRequest{
 			WorkDir:     t.TempDir(),
-			SandboxMode: orchestration.SandboxModeNone,
+			SandboxMode: sandboxpolicy.SandboxModeNone,
 		})
 		require.NoError(t, err)
 		assert.NotEmpty(t, session.ID)
@@ -145,7 +146,7 @@ func TestIntegration_CrossTenantIsolation(t *testing.T) {
 		// Spawn for the correct tenant succeeds.
 		_, err := dA.Runtime().Spawn(ctx, tenantA, nil, "acp", &orchestration.SpawnRequest{
 			WorkDir:     t.TempDir(),
-			SandboxMode: orchestration.SandboxModeNone,
+			SandboxMode: sandboxpolicy.SandboxModeNone,
 		})
 		require.NoError(t, err)
 

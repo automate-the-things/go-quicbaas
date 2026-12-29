@@ -27,6 +27,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	orchestratorSDK "github.com/jeremyhahn/go-quicbaas/sdk/go/client/orchestrator"
@@ -329,9 +330,9 @@ func newProjectTestHarness(t *testing.T) *mockQuicBaaSForProject {
 	t.Helper()
 	projectSvc := service.NewProjectService(orchestration.NewProjectStore(newProjectTransactionKV()))
 
-	fleet := orchestration.NewInMemoryFleetRegistry()
+	fleet := fleetregistry.NewInMemoryFleetRegistry()
 	for host, tenantID := range map[string]string{"host-east": "tenant-a", "host-west": "tenant-b"} {
-		require.NoError(t, fleet.RegisterFleetNode(context.Background(), &orchestration.FleetNode{
+		require.NoError(t, fleet.RegisterFleetNode(context.Background(), &fleetregistry.FleetNode{
 			ID: "node-" + host, TenantID: tenantID, Name: host, Host: host, NodeType: "worker",
 		}))
 	}

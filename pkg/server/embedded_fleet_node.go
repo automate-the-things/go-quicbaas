@@ -46,12 +46,17 @@ import (
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
+	"github.com/jeremyhahn/go-quicbaas/pkg/container/reap"
 	"github.com/jeremyhahn/go-quicbaas/pkg/fleet"
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
 	"github.com/jeremyhahn/go-quicbaas/pkg/ollama"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
+	mountpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/mount"
+	sandboxpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/sandbox"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 )
 
@@ -93,7 +98,7 @@ type embeddedFleetNode struct {
 	runtime *fleet.Runtime
 
 	// registration is the canonical fleet entry created at startup.
-	registration *orchestration.FleetNode
+	registration *fleetregistry.FleetNode
 
 	// cancelCtx cancels the embedded fleet node's background goroutines (none for
 	// now — the gRPC server lifecycle is managed via Stop).
@@ -131,7 +136,7 @@ func (ea *embeddedFleetNode) stop(ctx context.Context) error {
 // runtime, or nil when there is none. The service's own instance is used,
 // not a fresh wrapper: AttestContainer reads the launch bindings recorded
 // on it.
-func (s *Server) embeddedMeasuredLaunchRuntime() orchestration.ContainerRuntime {
+func (s *Server) embeddedMeasuredLaunchRuntime() container.ContainerRuntime {
 	provider, ok := s.quicBaaSService.(service.MeasuredLaunchRuntimeProvider)
 	if !ok {
 		return nil
@@ -252,7 +257,7 @@ func (s *Server) startEmbeddedFleetNode() error {
 	// via the dispatch table below.
 	// The container network sandboxed sessions run in. Empty resolves to the
 	// isolated default; "host" is honored only because an operator set it.
-	sandboxNetwork, networkErr := orchestration.ParseSandboxNetwork(cfg.SandboxNetwork)
+	sandboxNetwork, networkErr := container.ParseSandboxNetwork(cfg.SandboxNetwork)
 	if networkErr != nil {
 		return &ServerCauseError{Message: "embedded agent: invalid sandbox_network", Cause: networkErr}
 	}
@@ -260,11 +265,11 @@ func (s *Server) startEmbeddedFleetNode() error {
 	// The privilege policy every sandboxed container runs under: --cap-drop
 	// ALL, the add-back set, the pids bound and the ulimits. Refused here
 	// rather than at the first spawn, which it would fail.
-	sandboxUlimits, ulimitErr := orchestration.ParseContainerUlimits(cfg.SandboxUlimits)
+	sandboxUlimits, ulimitErr := container.ParseContainerUlimits(cfg.SandboxUlimits)
 	if ulimitErr != nil {
 		return &ServerCauseError{Message: "embedded agent: invalid sandbox security policy", Cause: ulimitErr}
 	}
-	sandboxSecurity := orchestration.SandboxSecurity{
+	sandboxSecurity := container.SandboxSecurity{
 		CapAdd:    cfg.SandboxCapAdd,
 		PidsLimit: cfg.SandboxPidsLimit,
 		Ulimits:   sandboxUlimits,
@@ -275,7 +280,7 @@ func (s *Server) startEmbeddedFleetNode() error {
 
 	// Resolve the sandbox policy (how SandboxModeDefault is interpreted and
 	// whether an explicit Required is honored). Empty maps to opt-in.
-	sandboxPolicy, policyErr := orchestration.ParseSandboxPolicy(cfg.SandboxPolicy)
+	sandboxPolicy, policyErr := sandboxpolicy.ParseSandboxPolicy(cfg.SandboxPolicy)
 	if policyErr != nil {
 		return &ServerCauseError{Message: "embedded agent: invalid sandbox_policy", Cause: policyErr}
 	}
@@ -293,7 +298,7 @@ func (s *Server) startEmbeddedFleetNode() error {
 	// it and keeps every backend and the configured policy.
 	measuredRuntime := s.embeddedMeasuredLaunchRuntime()
 	kinds := cfg.Backends
-	if sandboxPolicy != orchestration.SandboxPolicyOptIn && measuredRuntime == nil {
+	if sandboxPolicy != sandboxpolicy.SandboxPolicyOptIn && measuredRuntime == nil {
 		kinds = containerFreeEmbeddedBackends(kinds)
 		if len(kinds) == 0 {
 			if err := s.removeStaleEmbeddedRegistration(context.Background(), nodeID); err != nil {
@@ -305,7 +310,7 @@ func (s *Server) startEmbeddedFleetNode() error {
 		}
 		log.Infof("Embedded agent: sandbox policy %q: sandboxed sessions run on the co-located fleet node agent; this node keeps %v",
 			sandboxPolicy, kinds)
-		sandboxPolicy = orchestration.SandboxPolicyOptIn
+		sandboxPolicy = sandboxpolicy.SandboxPolicyOptIn
 	}
 	imageMap := buildEmbeddedFleetNodeImageMap(cfg)
 
@@ -347,7 +352,7 @@ func (s *Server) startEmbeddedFleetNode() error {
 		// managed projects root (tenant-scoped) plus the operator's allowlist.
 		// Without it a spawn dispatched over the bufconn would bypass the
 		// control plane's mount check entirely.
-		MountPolicy: &orchestration.MountPolicy{
+		MountPolicy: &mountpolicy.MountPolicy{
 			ProjectsRoot: projectsRoot,
 			AllowedRoots: s.config.Orchestration.Sandbox.AllowedMountRoots,
 			SocketsRoot:  socketsRoot,
@@ -365,7 +370,7 @@ func (s *Server) startEmbeddedFleetNode() error {
 
 	// Sweep the worker containers a previous run of THIS daemon left behind,
 	// before anything can spawn one of its own — see
-	// orchestration/container_sweep.go and go-quicbaas#750. A sweep that
+	// pkg/container/execruntime/sweep.go and go-quicbaas#750. A sweep that
 	// cannot be completed is a startup failure for the reason the
 	// signing-socket sweep gives (#676): an orphan that survives its sweep
 	// accumulates without bound.
@@ -376,7 +381,7 @@ func (s *Server) startEmbeddedFleetNode() error {
 	if len(sweep.Removed) > 0 {
 		log.Infof("Embedded agent: swept %d orphaned worker container(s) left by a previous run", len(sweep.Removed))
 	}
-	reaper, reapErr := runtime.ContainerReaper(orchestration.DefaultContainerReapGrace)
+	reaper, reapErr := runtime.ContainerReaper(reap.DefaultContainerReapGrace)
 	if reapErr != nil {
 		return &ServerCauseError{Message: "embedded agent: container reaper", Cause: reapErr}
 	}
@@ -415,9 +420,9 @@ func (s *Server) startEmbeddedFleetNode() error {
 	// came loose from its session while the daemon kept running.
 	if reaper != nil {
 		go func() {
-			ticker := time.NewTicker(orchestration.DefaultContainerReapInterval)
+			ticker := time.NewTicker(reap.DefaultContainerReapInterval)
 			defer ticker.Stop()
-			reaper.Run(bgCtx, ticker.C, func(sweep orchestration.ContainerSweep, err error) {
+			reaper.Run(bgCtx, ticker.C, func(sweep container.ContainerSweep, err error) {
 				if err != nil && bgCtx.Err() == nil {
 					log.Warnf("Embedded agent: container reap: %v", err)
 				}
@@ -449,15 +454,15 @@ func (s *Server) startEmbeddedFleetNode() error {
 		effectiveHostAffinity = hostname
 	}
 
-	reg := &orchestration.FleetNode{
+	reg := &fleetregistry.FleetNode{
 		ID:           nodeID,
 		TenantID:     embeddedFleetNodeTenantID,
 		Name:         nodeID,
 		Host:         effectiveHostAffinity,
 		Backend:      primaryBackend(kinds),
 		NodeType:     "embedded",
-		Kind:         orchestration.FleetNodeKindEmbedded,
-		Status:       orchestration.FleetNodeStatusIdle,
+		Kind:         fleetregistry.FleetNodeKindEmbedded,
+		Status:       fleetregistry.FleetNodeStatusIdle,
 		Capabilities: caps,
 		Metadata:     buildEmbeddedFleetNodeMetadata(hostname, issuedCertPEM, sandboxNetwork),
 	}
@@ -543,17 +548,17 @@ func (s *Server) stopEmbeddedFleetNode(ctx context.Context) {
 // same id is not this node's and is left alone.
 func (s *Server) removeStaleEmbeddedRegistration(ctx context.Context, nodeID string) error {
 	node, err := s.fleetRegistry.GetFleetNode(ctx, embeddedFleetNodeTenantID, nodeID)
-	if errors.Is(err, orchestration.ErrFleetNodeNotFound) {
+	if errors.Is(err, fleetregistry.ErrFleetNodeNotFound) {
 		return nil
 	}
 	if err != nil {
 		return err
 	}
-	if node.Kind != orchestration.FleetNodeKindEmbedded {
+	if node.Kind != fleetregistry.FleetNodeKindEmbedded {
 		return nil
 	}
 	if err := s.fleetRegistry.RemoveFleetNode(ctx, embeddedFleetNodeTenantID, nodeID); err != nil &&
-		!errors.Is(err, orchestration.ErrFleetNodeNotFound) {
+		!errors.Is(err, fleetregistry.ErrFleetNodeNotFound) {
 		return err
 	}
 	return nil
@@ -580,7 +585,7 @@ func (s *Server) nodeCertReservedNames(ctx context.Context, tenant, self string)
 			}
 			nodes = append(nodes, service.RegisteredFleetNodeName{
 				Host:     node.Host,
-				Identity: orchestration.FleetNodePrincipal(node),
+				Identity: fleetregistry.FleetNodePrincipal(node),
 			})
 		}
 	}
@@ -618,7 +623,7 @@ func (s *Server) controlPlaneCertNames() ([]string, error) {
 // listener with the remote backend pool so the orchestrator dispatches RPCs
 // in-process. The registration is identified by nodeID and keyed to the
 // bufListener.
-func (s *Server) installEmbeddedBackendDialer(nodeID string, reg *orchestration.FleetNode, bufListener *bufconn.Listener) {
+func (s *Server) installEmbeddedBackendDialer(nodeID string, reg *fleetregistry.FleetNode, bufListener *bufconn.Listener) {
 	if s.embeddedBackendDialers == nil {
 		s.embeddedBackendDialers = make(map[string]*bufconn.Listener)
 	}
@@ -751,8 +756,8 @@ func (s *Server) agentSessionIdentityStore(ctx context.Context) (AgentSessionIde
 func buildEmbeddedFleetNodeBackends(
 	kinds []string,
 	ollamaURL string,
-	sandboxNetwork orchestration.SandboxNetwork,
-	sandboxSecurity orchestration.SandboxSecurity,
+	sandboxNetwork container.SandboxNetwork,
+	sandboxSecurity container.SandboxSecurity,
 	mcpResolver orchestration.MCPPresetResolver,
 	log interfaces.Logger,
 ) (map[string]orchestration.AgentBackend, error) {
@@ -898,7 +903,7 @@ func buildEmbeddedFleetNodeCapabilities(kinds []string, gpuAvailable bool) []str
 // buildEmbeddedFleetNodeMetadata assembles the registration metadata map. We
 // include the cert PEM fingerprint for auditability and mark the fleet node as
 // embedded so operators can identify it in fleet listings.
-func buildEmbeddedFleetNodeMetadata(hostname string, certPEM []byte, network orchestration.SandboxNetwork) map[string]string {
+func buildEmbeddedFleetNodeMetadata(hostname string, certPEM []byte, network container.SandboxNetwork) map[string]string {
 	m := map[string]string{
 		"embedded": "true",
 		"hostname": hostname,

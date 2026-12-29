@@ -21,6 +21,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
 
@@ -36,11 +37,11 @@ import (
 
 // testCloner builds a cloner over the fake container, with the project's own
 // repository and the branch plan a strategy would have produced.
-func testCloner(container *fakeContainer, spec orchestration.WorkspaceSpec) *cloner {
+func testCloner(ctr *fakeContainer, spec orchestration.WorkspaceSpec) *cloner {
 	return &cloner{
 		gitSteps: gitSteps{
-			exec: func(s *orchestration.ExecSpec) (*orchestration.ExecResult, error) {
-				return container.exec("container-1", s)
+			exec: func(s *container.ExecSpec) (*container.ExecResult, error) {
+				return ctr.exec("container-1", s)
 			},
 			taskID: testTask,
 		},
@@ -386,7 +387,7 @@ func TestCloner_AnExecThatCouldNotRunIsReturnedAsItIs(t *testing.T) {
 	gone := errors.New("no such container")
 	c := &cloner{
 		gitSteps: gitSteps{
-			exec:   func(*orchestration.ExecSpec) (*orchestration.ExecResult, error) { return nil, gone },
+			exec:   func(*container.ExecSpec) (*container.ExecResult, error) { return nil, gone },
 			taskID: testTask,
 		},
 		project: testOrchProject(),
@@ -462,8 +463,8 @@ func TestCloner_EvidenceRecordsEveryCommandIncludingTheOneThatFailed(t *testing.
 func TestCloner_EvidenceIsCappedPerCommand(t *testing.T) {
 	c := &cloner{
 		gitSteps: gitSteps{
-			exec: func(*orchestration.ExecSpec) (*orchestration.ExecResult, error) {
-				return &orchestration.ExecResult{Stdout: strings.Repeat("x", maxCheckoutStepOutput*2)}, nil
+			exec: func(*container.ExecSpec) (*container.ExecResult, error) {
+				return &container.ExecResult{Stdout: strings.Repeat("x", maxCheckoutStepOutput*2)}, nil
 			},
 			taskID: testTask,
 		},
@@ -745,16 +746,16 @@ func TestCloner_APinnedPlanRefusesAHeadThatIsNotTheCommit(t *testing.T) {
 	// The reset REPORTED success and HEAD is somewhere else — a ref that
 	// resolved to something unexpected, a hook, the wrong repository. The
 	// pin is only worth anything if the fact is read back.
-	container := &fakeContainer{head: "9999999999", knownCommits: map[string]bool{}}
-	container.knownCommits[captured] = true
+	ctr := &fakeContainer{head: "9999999999", knownCommits: map[string]bool{}}
+	ctr.knownCommits[captured] = true
 	// resolveStart answers the commit, but the container's HEAD does not
 	// follow it: the plain "checkout" form is what this models.
-	c := testCloner(container, pinnedSpec(t, captured))
-	c.exec = func(spec *orchestration.ExecSpec) (*orchestration.ExecResult, error) {
+	c := testCloner(ctr, pinnedSpec(t, captured))
+	c.exec = func(spec *container.ExecSpec) (*container.ExecResult, error) {
 		if len(spec.Cmd) > 1 && spec.Cmd[1] == "checkout" {
-			return &orchestration.ExecResult{}, nil
+			return &container.ExecResult{}, nil
 		}
-		return container.exec("container-1", spec)
+		return ctr.exec("container-1", spec)
 	}
 
 	err := c.Checkout()
@@ -832,7 +833,7 @@ func containsString(list []string, want string) bool {
 // with err, for the session and container a gone-container error must name.
 func goneSteps(err error) gitSteps {
 	return gitSteps{
-		exec:      func(*orchestration.ExecSpec) (*orchestration.ExecResult, error) { return nil, err },
+		exec:      func(*container.ExecSpec) (*container.ExecResult, error) { return nil, err },
 		taskID:    testTask,
 		sessionID: "session-7",
 	}
@@ -873,14 +874,14 @@ func assertContainerGone(t *testing.T, err error, wantContainer, wantMessage str
 // on to a clone into the same dead container.
 func TestGitSteps_AProbeOfAStoppedContainerIsTheContainerGone(t *testing.T) {
 	message := "Error response from daemon: container 41b0eedc is not running"
-	steps := goneSteps(&orchestration.ContainerNotRunningError{ContainerID: "41b0eedc", Message: message})
+	steps := goneSteps(&container.ContainerNotRunningError{ContainerID: "41b0eedc", Message: message})
 
 	result, err := steps.probe(orchestration.WorkspaceCheckoutRoot, "-C", "api", "rev-parse", "--git-dir")
 	if result != nil {
 		t.Errorf("result = %+v, want none for a command that never ran", result)
 	}
 	assertContainerGone(t, err, "41b0eedc", message)
-	if !errors.Is(err, orchestration.ErrContainerNotRunning) {
+	if !errors.Is(err, container.ErrContainerNotRunning) {
 		t.Error("the runtime's own error is not kept as the cause")
 	}
 }
@@ -889,11 +890,11 @@ func TestGitSteps_AProbeOfAStoppedContainerIsTheContainerGone(t *testing.T) {
 // refusal of a non-zero exit must not fire either, and a container the
 // runtime cannot find at all is the same condition as one that stopped.
 func TestGitSteps_ARunAgainstAMissingContainerIsTheContainerGone(t *testing.T) {
-	steps := goneSteps(&orchestration.ContainerNotFoundError{ContainerID: "quicbaas-acp-56e2"})
+	steps := goneSteps(&container.ContainerNotFoundError{ContainerID: "quicbaas-acp-56e2"})
 
 	_, err := steps.run(orchestration.WorkspaceCheckoutRoot, "clone", "--origin", "origin", "ssh://forge/acme/api.git", "api")
-	assertContainerGone(t, err, "quicbaas-acp-56e2", orchestration.ErrContainerNotFound.Error())
-	if !errors.Is(err, orchestration.ErrContainerNotFound) {
+	assertContainerGone(t, err, "quicbaas-acp-56e2", container.ErrContainerNotFound.Error())
+	if !errors.Is(err, container.ErrContainerNotFound) {
 		t.Error("the runtime's own error is not kept as the cause")
 	}
 }

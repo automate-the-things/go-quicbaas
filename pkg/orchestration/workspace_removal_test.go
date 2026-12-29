@@ -18,6 +18,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	mountpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/mount"
 )
 
 // requireRemovalRefused asserts err is a WorkspaceRemovalError whose cause is
@@ -234,14 +236,14 @@ func TestRemoveSessionWorkspace_RefusesWhatTheMountPolicyRefuses(t *testing.T) {
 	m := newTestWorkspaceManager(t)
 	dirs := provisionKeys(t, m, "task-a1")
 
-	m.SetMountPolicy(&MountPolicy{ProjectsRoot: t.TempDir()})
+	m.SetMountPolicy(&mountpolicy.MountPolicy{ProjectsRoot: t.TempDir()})
 	_, err := m.RemoveSessionWorkspace("t1", "p1", "task-a1")
-	requireRemovalRefused[*MountNotAllowedError](t, err)
+	requireRemovalRefused[*mountpolicy.MountNotAllowedError](t, err)
 	if !pathExists(dirs["task-a1"]) {
 		t.Fatal("a workspace the policy refuses was removed")
 	}
 
-	m.SetMountPolicy(&MountPolicy{ProjectsRoot: m.root})
+	m.SetMountPolicy(&mountpolicy.MountPolicy{ProjectsRoot: m.root})
 	if removed, err := m.RemoveSessionWorkspace("t1", "p1", "task-a1"); err != nil || !removed {
 		t.Fatalf("admitted by policy: removed %v, err %v", removed, err)
 	}

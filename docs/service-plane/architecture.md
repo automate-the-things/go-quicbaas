@@ -78,7 +78,7 @@ uid 0 outside a privilege class.
 **Staged pull.** The in-process pull runs four stages in order:
 
 1. verify: the manifest's signature, provenance and cluster-manifest listing,
-   through the go-xkms verifiers passed in as `orchestration.ImageVerifier`
+   through the go-xkms verifiers passed in as `container.ImageVerifier`
    and `ProvenanceVerifier`, before any layer is fetched or unpacked;
 2. decrypt: until `image-encryption`, an encrypted layer is refused with a
    typed error;
@@ -86,7 +86,7 @@ uid 0 outside a privilege class.
 4. unpack.
 
 The rest of the package moves unchanged. It implements
-`orchestration.ContainerRuntime` and that interface's optional interfaces.
+`container.ContainerRuntime` and that interface's optional interfaces.
 
 **Contract tests.** The rewritten core must pass the following tests. Only the
 argv-building tests leave with the old exec core: `TestExecContainerRuntime_BuildRunArgs*`,
@@ -113,9 +113,7 @@ Two pieces are removed by the row `exec-runtime-removal`, once the agent
 runs units and sessions on this runtime and carries their connections
 (`unit-network`):
 
-- `ExecContainerRuntime`: `pkg/orchestration/container_runtime*.go`,
-  `container_exec.go`, `container_sweep.go`, `container_reaper.go`, and the
-  shell-outs in `container_image.go`;
+- `ExecContainerRuntime`: the package `pkg/container/execruntime`;
 - the docker/podman selector in `pkg/fleet/container_runtime.go`.
 
 **Where it runs.** The runtime lives in the fleet node agent. The agent is
@@ -481,7 +479,7 @@ which can only tighten the daemon's.
 
 The daemon reads each tenant's signed `sandbox` and `trust` documents (named
 `default`) from the tenant's go-qrdb store through the engine on every spawn
-(`pkg/policy/tenantpolicy`). They tighten the daemon's sandbox and trust
+(`pkg/orchestration/policy/tenantpolicy`). They tighten the daemon's sandbox and trust
 policies and never loosen them; a document that cannot be read or verified
 refuses the spawn rather than counting as no override.
 

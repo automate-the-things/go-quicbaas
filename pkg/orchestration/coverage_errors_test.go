@@ -22,6 +22,7 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/kvstore"
 )
 
@@ -30,24 +31,24 @@ import (
 // =============================================================================
 
 func TestAgentDisabledErrors(t *testing.T) {
-	disabled := &FleetNodeDisabledError{TenantID: "t1", NodeID: "a1"}
+	disabled := &fleetregistry.FleetNodeDisabledError{TenantID: "t1", NodeID: "a1"}
 	if !strings.Contains(disabled.Error(), "tenant=t1") || !strings.Contains(disabled.Error(), "agent=a1") {
 		t.Fatalf("FleetNodeDisabledError message missing context: %q", disabled.Error())
 	}
-	if !errors.Is(disabled, ErrFleetNodeDisabled) {
+	if !errors.Is(disabled, fleetregistry.ErrFleetNodeDisabled) {
 		t.Fatal("FleetNodeDisabledError must unwrap to ErrFleetNodeDisabled")
 	}
 
-	already := &FleetNodeAlreadyDisabledError{TenantID: "t1", NodeID: "a1"}
-	if !errors.Is(already, ErrFleetNodeAlreadyDisabled) {
+	already := &fleetregistry.FleetNodeAlreadyDisabledError{TenantID: "t1", NodeID: "a1"}
+	if !errors.Is(already, fleetregistry.ErrFleetNodeAlreadyDisabled) {
 		t.Fatal("FleetNodeAlreadyDisabledError must unwrap to ErrFleetNodeAlreadyDisabled")
 	}
 	if !strings.Contains(already.Error(), "agent=a1") {
 		t.Fatalf("FleetNodeAlreadyDisabledError missing agent: %q", already.Error())
 	}
 
-	notDisabled := &FleetNodeNotDisabledError{TenantID: "t1", NodeID: "a1"}
-	if !errors.Is(notDisabled, ErrFleetNodeNotDisabled) {
+	notDisabled := &fleetregistry.FleetNodeNotDisabledError{TenantID: "t1", NodeID: "a1"}
+	if !errors.Is(notDisabled, fleetregistry.ErrFleetNodeNotDisabled) {
 		t.Fatal("FleetNodeNotDisabledError must unwrap to ErrFleetNodeNotDisabled")
 	}
 	if !strings.Contains(notDisabled.Error(), "tenant=t1") {

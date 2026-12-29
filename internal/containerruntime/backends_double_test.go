@@ -32,7 +32,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 )
 
 // testImageDigest is the digest the image double reports for every image.
@@ -441,7 +441,7 @@ type fakeImages struct {
 // fakePush is one push the fake image store took.
 type fakePush struct {
 	ref  string
-	auth *orchestration.RegistryAuth
+	auth *container.RegistryAuth
 }
 
 func newFakeImages(refs ...string) *fakeImages {
@@ -532,7 +532,7 @@ func (s *fakeImages) Tag(ctx context.Context, source, target string) error {
 	return nil
 }
 
-func (s *fakeImages) Push(ctx context.Context, ref string, auth *orchestration.RegistryAuth) (string, error) {
+func (s *fakeImages) Push(ctx context.Context, ref string, auth *container.RegistryAuth) (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if _, ok := s.images[ref]; !ok {

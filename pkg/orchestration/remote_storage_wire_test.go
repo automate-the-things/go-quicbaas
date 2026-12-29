@@ -13,7 +13,11 @@
 
 package orchestration
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
+)
 
 // =============================================================================
 // The storage tier on the wire — the control-plane half
@@ -63,14 +67,14 @@ func TestRuntimeStorageToProto_AnInertPlanPutsNothingOnTheWire(t *testing.T) {
 // unbounded — free to grow into the container's whole memory cgroup — which is
 // the failure the budget check exists to prevent.
 func TestRuntimeMountsToProto_CarriesTheTmpfsSize(t *testing.T) {
-	wire := runtimeMountsToProto([]ContainerMount{
-		{Target: "/workspace", Type: MountTypeTmpfs, TmpfsSizeBytes: 2048 * testMB},
-		{Source: "/srv/cache", Target: "/cache", ReadOnly: true, Type: MountTypeBind},
+	wire := runtimeMountsToProto([]container.ContainerMount{
+		{Target: "/workspace", Type: container.MountTypeTmpfs, TmpfsSizeBytes: 2048 * testMB},
+		{Source: "/srv/cache", Target: "/cache", ReadOnly: true, Type: container.MountTypeBind},
 	})
 	if len(wire) != 2 {
 		t.Fatalf("mounts = %+v, want two", wire)
 	}
-	if wire[0].GetType() != MountTypeTmpfs || wire[0].GetTmpfsSizeBytes() != 2048*testMB {
+	if wire[0].GetType() != container.MountTypeTmpfs || wire[0].GetTmpfsSizeBytes() != 2048*testMB {
 		t.Errorf("mounts[0] = %+v, want a sized tmpfs", wire[0])
 	}
 	if wire[1].GetTmpfsSizeBytes() != 0 {
@@ -85,7 +89,7 @@ func TestRuntimeMountsToProto_NoMountsIsNil(t *testing.T) {
 	if wire := runtimeMountsToProto(nil); wire != nil {
 		t.Errorf("runtimeMountsToProto(nil) = %+v, want nil", wire)
 	}
-	if wire := runtimeMountsToProto([]ContainerMount{}); wire != nil {
+	if wire := runtimeMountsToProto([]container.ContainerMount{}); wire != nil {
 		t.Errorf("runtimeMountsToProto(empty) = %+v, want nil", wire)
 	}
 }

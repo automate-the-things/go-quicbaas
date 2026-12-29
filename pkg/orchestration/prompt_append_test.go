@@ -18,6 +18,9 @@ import (
 	"errors"
 	"strings"
 	"testing"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
+	sandboxpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/sandbox"
 )
 
 func TestComposePrompt(t *testing.T) {
@@ -103,7 +106,7 @@ func TestSpawnSession_RefusesOversizedPromptAppend(t *testing.T) {
 func TestDurableSessionRecord_KeepsThePromptAndTheAppendApart(t *testing.T) {
 	record := newDurableSessionRecord(
 		&SpawnSessionRequest{Backend: "claude", SystemPrompt: "header", PromptAppend: "dynamic"},
-		"tenant-a", "/work", "model-x", SandboxModeDefault, TrustLevelNone, "", true)
+		"tenant-a", "/work", "model-x", sandboxpolicy.SandboxModeDefault, container.TrustLevelNone, "", true)
 	if record.SystemPrompt != "header" || record.PromptAppend != "dynamic" {
 		t.Fatalf("record = {SystemPrompt:%q PromptAppend:%q}", record.SystemPrompt, record.PromptAppend)
 	}

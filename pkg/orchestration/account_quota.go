@@ -313,7 +313,7 @@ func evaluateWindows(limits SpendLimits, estimatedTokens int64, now time.Time, r
 }
 
 // EvaluateSpendLimits is evaluateWindows, exported for the policy engine's
-// spend kind (pkg/policy/spend): the same comparison, unchanged. A read error
+// spend kind (pkg/orchestration/policy/spend): the same comparison, unchanged. A read error
 // is no decision.
 func EvaluateSpendLimits(limits SpendLimits, estimatedTokens int64, now time.Time, read func(from, to time.Time) (*ConsumptionRollup, error)) (*QuotaDecision, error) {
 	return evaluateWindows(limits, estimatedTokens, now, read)

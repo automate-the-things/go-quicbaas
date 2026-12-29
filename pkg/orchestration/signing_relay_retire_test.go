@@ -10,6 +10,7 @@ import (
 	"google.golang.org/grpc/test/bufconn"
 
 	proto "github.com/jeremyhahn/go-quicbaas/api/proto"
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 )
 
@@ -73,7 +74,7 @@ func TestRemoteACPBackend_RetireKeepsAnAttachedSigningRelay(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	session, err := backend.Spawn(context.Background(), &SpawnRequest{ExtraMounts: []ContainerMount{{
+	session, err := backend.Spawn(context.Background(), &SpawnRequest{ExtraMounts: []container.ContainerMount{{
 		Source: socket, Target: WorkspaceSigningAgentSocket, ReadOnly: true,
 	}}})
 	if err != nil {

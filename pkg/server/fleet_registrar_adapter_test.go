@@ -25,12 +25,12 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
-	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
 
 func TestNewAgentRegistrarAdapter(t *testing.T) {
-	registry := orchestration.NewInMemoryFleetRegistry()
+	registry := fleetregistry.NewInMemoryFleetRegistry()
 	a := newFleetRegistrarAdapter(registry)
 	require.NotNil(t, a)
 	assert.Same(t, registry, a.registry)
@@ -50,7 +50,7 @@ func TestAgentRegistrarAdapter_RegisterAgent_NilRegistryIsNoOp(t *testing.T) {
 }
 
 func TestAgentRegistrarAdapter_RegisterAgent_PublishesToRegistry(t *testing.T) {
-	registry := orchestration.NewInMemoryFleetRegistry()
+	registry := fleetregistry.NewInMemoryFleetRegistry()
 	a := newFleetRegistrarAdapter(registry)
 
 	err := a.RegisterFleetNode(context.Background(), &iam.FleetRegistrarRequest{
@@ -76,7 +76,7 @@ func TestAgentRegistrarAdapter_RegisterAgent_PublishesToRegistry(t *testing.T) {
 }
 
 func TestAgentRegistrarAdapter_RegisterAgent_EmptyBackendsYieldsEmptyPrimary(t *testing.T) {
-	registry := orchestration.NewInMemoryFleetRegistry()
+	registry := fleetregistry.NewInMemoryFleetRegistry()
 	a := newFleetRegistrarAdapter(registry)
 
 	err := a.RegisterFleetNode(context.Background(), &iam.FleetRegistrarRequest{

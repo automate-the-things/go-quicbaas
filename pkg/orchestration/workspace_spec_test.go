@@ -20,6 +20,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 )
 
 // workspaceProject is a project with a repository and two context
@@ -249,7 +251,7 @@ func TestApplyWorkspaceSpec_MountsTheCredentialTierAsTmpfs(t *testing.T) {
 		}
 		req := namedWorkspaceRequest()
 		ApplyWorkspaceSpec(req, files, "")
-		var tiers []ContainerMount
+		var tiers []container.ContainerMount
 		for _, m := range req.ExtraMounts {
 			if m.Target == WorkspaceCredentialDir {
 				tiers = append(tiers, m)
@@ -265,7 +267,7 @@ func TestApplyWorkspaceSpec_MountsTheCredentialTierAsTmpfs(t *testing.T) {
 			t.Fatalf("credential tiers = %+v, want exactly one", tiers)
 		}
 		tier := tiers[0]
-		if tier.Type != MountTypeTmpfs || tier.Source != "" || tier.TmpfsSizeBytes != WorkspaceCredentialTmpfsBytes {
+		if tier.Type != container.MountTypeTmpfs || tier.Source != "" || tier.TmpfsSizeBytes != WorkspaceCredentialTmpfsBytes {
 			t.Fatalf("credential tier = %+v, want a %d-byte tmpfs with no host source", tier, WorkspaceCredentialTmpfsBytes)
 		}
 		if err := tier.Validate(); err != nil {

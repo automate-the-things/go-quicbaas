@@ -84,7 +84,7 @@ type Probe struct {
 
 // ProbePidsLimit is the process bound the fork probe runs under: small, so it
 // reaches the bound quickly. Production's is
-// orchestration.DefaultSandboxPidsLimit.
+// container.DefaultSandboxPidsLimit.
 const ProbePidsLimit = 64
 
 // pidsLimitProbeScript is the fork probe, fed to python3 on stdin. See the

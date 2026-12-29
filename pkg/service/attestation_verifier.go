@@ -33,8 +33,8 @@ import (
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	"github.com/jeremyhahn/go-xkms/sdk/go/evidence"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
-	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
@@ -220,7 +220,7 @@ type AppraiseQuoteRequest struct {
 	// registers: the boot event log leaves them out, the log must replay to
 	// each of them, and the reference values judge the launches it records,
 	// exactly as AppraiseHost judges a measured launch. Optional.
-	LaunchLog []orchestration.MeasurementLogEntry `json:"launch_log,omitempty"`
+	LaunchLog []container.MeasurementLogEntry `json:"launch_log,omitempty"`
 }
 
 // launchEvidence is the host evidence of a request that carries a node
@@ -228,11 +228,11 @@ type AppraiseQuoteRequest struct {
 // the quoted registers the log records an entry on: a logged register the
 // quote leaves out is not a launch register of this evidence, so the signed
 // comparison judges it, and an unquoted reference register fails there.
-func (req *AppraiseQuoteRequest) launchEvidence() *orchestration.HostEvidence {
+func (req *AppraiseQuoteRequest) launchEvidence() *container.HostEvidence {
 	if req.LaunchLog == nil {
 		return nil
 	}
-	ev := &orchestration.HostEvidence{
+	ev := &container.HostEvidence{
 		ReferenceValues: req.ReferenceValues,
 		Nonce:           req.Nonce,
 		Quoted:          req.Quote,
@@ -1014,7 +1014,7 @@ func (s *attestationService) AppraiseQuote(ctx context.Context, req *AppraiseQuo
 // node measurement log, which is replayed here, so the recorded result
 // carries the launch-log verdict with every other check. The launch-log
 // divergences are returned next to the baseline ones.
-func (s *attestationService) appraiseQuote(ctx context.Context, req *AppraiseQuoteRequest, host *orchestration.HostEvidence) (*AttestationResult, []pcrDivergence, []orchestration.PCRDivergence, error) {
+func (s *attestationService) appraiseQuote(ctx context.Context, req *AppraiseQuoteRequest, host *container.HostEvidence) (*AttestationResult, []pcrDivergence, []container.PCRDivergence, error) {
 	const op = "AttestationService.AppraiseQuote"
 	if req == nil {
 		return nil, nil, nil, ErrAttestationNilRequest
@@ -1068,7 +1068,7 @@ func (s *attestationService) appraiseQuote(ctx context.Context, req *AppraiseQuo
 
 	// The launch-log verdict is part of the result before it is recorded:
 	// a forged log must never leave a verified result behind it.
-	var launchDivergences []orchestration.PCRDivergence
+	var launchDivergences []container.PCRDivergence
 	if host != nil && host.LaunchLog != nil {
 		launchCheck := AppraisalCheck{Name: AppraisalCheckLaunchLog, Outcome: AppraisalPass}
 		if failure := appraiseLaunchLog(host); failure != nil {
@@ -1176,7 +1176,7 @@ func bootPCRs(proven map[int][]byte, launchPCRs []uint32) map[int][]byte {
 
 // appraiseBaseline compares the proven PCRs with the named reference values,
 // re-verifying their signature against the current endorsements first.
-func (s *attestationService) appraiseBaseline(ctx context.Context, store AttestationStore, name string, quote *evidence.Quote, proven map[int][]byte, host *orchestration.HostEvidence, exclude map[int]bool, result *AttestationResult) (AppraisalCheck, []pcrDivergence, error) {
+func (s *attestationService) appraiseBaseline(ctx context.Context, store AttestationStore, name string, quote *evidence.Quote, proven map[int][]byte, host *container.HostEvidence, exclude map[int]bool, result *AttestationResult) (AppraisalCheck, []pcrDivergence, error) {
 	if name == "" {
 		return absentCheck(AppraisalCheckBaseline, "no reference values named"), nil, nil
 	}
@@ -1237,7 +1237,7 @@ func (s *attestationService) appraiseBaseline(ctx context.Context, store Attesta
 		if !named {
 			for i := range host.LaunchLog {
 				e := &host.LaunchLog[i]
-				if e.PCR == idx && e.Bank == host.PCRBank && e.Kind == orchestration.MeasurementLogLaunch {
+				if e.PCR == idx && e.Bank == host.PCRBank && e.Kind == container.MeasurementLogLaunch {
 					return AppraisalCheck{Name: AppraisalCheckBaseline, Outcome: AppraisalForged,
 						Reason: "PCR " + strconv.Itoa(idx) + " launch measurement is not in the signed reference values"}, nil, nil
 				}
@@ -1261,7 +1261,7 @@ func (s *attestationService) appraiseBaseline(ctx context.Context, store Attesta
 		own := false
 		for i := range host.LaunchLog {
 			e := &host.LaunchLog[i]
-			if e.PCR != idx || e.Bank != host.PCRBank || e.Kind != orchestration.MeasurementLogLaunch {
+			if e.PCR != idx || e.Bank != host.PCRBank || e.Kind != container.MeasurementLogLaunch {
 				continue
 			}
 			value := launchFromReset(bankHash, e.Measurement)
@@ -1328,14 +1328,14 @@ func extendRegister(bankHash crypto.Hash, register, measurement []byte) []byte {
 // the baseline still judges it against the signed reference. A register
 // re-anchored at a non-zero value is not returned either: its anchor is not
 // authenticated. Without a launch log it returns nil.
-func launchPCRsFromReset(host *orchestration.HostEvidence) map[int]bool {
+func launchPCRsFromReset(host *container.HostEvidence) map[int]bool {
 	if host == nil || host.LaunchLog == nil {
 		return nil
 	}
 	var fromReset map[int]bool
 	for _, pcr := range host.LaunchPCRs {
 		idx := int(pcr)
-		var first *orchestration.MeasurementLogEntry
+		var first *container.MeasurementLogEntry
 		launched := false
 		for i := range host.LaunchLog {
 			e := &host.LaunchLog[i]
@@ -1345,7 +1345,7 @@ func launchPCRsFromReset(host *orchestration.HostEvidence) map[int]bool {
 			if first == nil {
 				first = e
 			}
-			if e.Kind == orchestration.MeasurementLogLaunch {
+			if e.Kind == container.MeasurementLogLaunch {
 				launched = true
 				break
 			}
@@ -1353,8 +1353,8 @@ func launchPCRsFromReset(host *orchestration.HostEvidence) map[int]bool {
 		if !launched {
 			continue
 		}
-		if first.Kind != orchestration.MeasurementLogLaunch &&
-			(first.Kind != orchestration.MeasurementLogAnchor || !allZero(first.Base)) {
+		if first.Kind != container.MeasurementLogLaunch &&
+			(first.Kind != container.MeasurementLogAnchor || !allZero(first.Base)) {
 			continue
 		}
 		if fromReset == nil {

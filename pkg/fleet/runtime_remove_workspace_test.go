@@ -23,6 +23,8 @@ import (
 	grpcstatus "google.golang.org/grpc/status"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
+	mountpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/mount"
+	sandboxpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/sandbox"
 )
 
 // provisionAgentWorkspace provisions one session workspace for tenant-a on the agent's
@@ -46,7 +48,7 @@ func TestRemoveWorkspace_TheControlPlaneRemovesTheAgentsWorkspace(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	remote, cleanup := newContractBoundary(t, containerBackend(), &orchestration.MountPolicy{}, nil, workspaces)
+	remote, cleanup := newContractBoundary(t, containerBackend(), &mountpolicy.MountPolicy{}, nil, workspaces)
 	defer cleanup()
 	ws, provisioned := provisionAgentWorkspace(t, workspaces, "task-1-a1")
 
@@ -78,7 +80,7 @@ func TestRemoveWorkspace_RefusesWhatTheCallerDoesNotOwn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	remote, cleanup := newContractBoundary(t, containerBackend(), &orchestration.MountPolicy{}, nil, workspaces)
+	remote, cleanup := newContractBoundary(t, containerBackend(), &mountpolicy.MountPolicy{}, nil, workspaces)
 	defer cleanup()
 	ws, provisioned := provisionAgentWorkspace(t, workspaces, "task-1-a1")
 	provisioned.Release()
@@ -91,8 +93,8 @@ func TestRemoveWorkspace_RefusesWhatTheCallerDoesNotOwn(t *testing.T) {
 
 	rt, err := NewRuntime(RuntimeConfig{
 		Backends:      map[string]orchestration.AgentBackend{"acp": containerBackend()},
-		SandboxPolicy: orchestration.SandboxPolicyOptIn,
-		MountPolicy:   &orchestration.MountPolicy{},
+		SandboxPolicy: sandboxpolicy.SandboxPolicyOptIn,
+		MountPolicy:   &mountpolicy.MountPolicy{},
 		Logger:        newTestLogger(t),
 		Workspaces:    workspaces,
 	})
@@ -111,8 +113,8 @@ func TestRemoveWorkspace_RefusesWhatTheCallerDoesNotOwn(t *testing.T) {
 
 	bare, err := NewRuntime(RuntimeConfig{
 		Backends:      map[string]orchestration.AgentBackend{"acp": containerBackend()},
-		SandboxPolicy: orchestration.SandboxPolicyOptIn,
-		MountPolicy:   &orchestration.MountPolicy{},
+		SandboxPolicy: sandboxpolicy.SandboxPolicyOptIn,
+		MountPolicy:   &mountpolicy.MountPolicy{},
 		Logger:        newTestLogger(t),
 	})
 	if err != nil {

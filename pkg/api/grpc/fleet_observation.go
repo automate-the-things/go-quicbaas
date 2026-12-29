@@ -24,7 +24,7 @@ import (
 // same FleetHeartbeatReport the REST body uses, so presence means the same on
 // both: an absent observation reports nothing, and an unflagged list
 // reconciles nothing.
-func fleetObservationFromProto(in *pb.FleetNodeObservation) *orchestration.FleetNodeObservation {
+func fleetObservationFromProto(in *pb.FleetNodeObservation) *fleetregistry.FleetNodeObservation {
 	if in == nil {
 		return nil
 	}

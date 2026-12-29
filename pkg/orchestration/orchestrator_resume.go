@@ -17,6 +17,9 @@ import (
 	"context"
 	"strconv"
 	"time"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
+	sandboxpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/sandbox"
 )
 
 // =============================================================================
@@ -33,8 +36,8 @@ import (
 func newDurableSessionRecord(
 	req *SpawnSessionRequest,
 	tenantID, workDir, model string,
-	sandboxMode SandboxMode,
-	trustLevel TrustLevel,
+	sandboxMode sandboxpolicy.SandboxMode,
+	trustLevel container.TrustLevel,
 	hostAffinity string,
 	backendLocal bool,
 ) *SessionRecord {
@@ -54,7 +57,7 @@ func newDurableSessionRecord(
 		SandboxMode:     sandboxMode,
 		TrustLevel:      trustLevel,
 		ContainerImage:  req.ContainerImage,
-		ExtraMounts:     append([]ContainerMount(nil), req.ExtraMounts...),
+		ExtraMounts:     append([]container.ContainerMount(nil), req.ExtraMounts...),
 		HostAffinity:    hostAffinity,
 		BackendLocal:    backendLocal,
 		Persistent:      req.Persistent,
@@ -111,10 +114,10 @@ func spawnRequestFromRecord(record *SessionRecord) *SpawnRequest {
 		ExtraArgs:      append([]string(nil), record.ExtraArgs...),
 		Persistent:     record.Persistent,
 		SandboxMode:    record.SandboxMode,
-		Sandboxed:      record.SandboxMode == SandboxModeRequired,
+		Sandboxed:      record.SandboxMode == sandboxpolicy.SandboxModeRequired,
 		TrustLevel:     record.TrustLevel,
 		ContainerImage: record.ContainerImage,
-		ExtraMounts:    append([]ContainerMount(nil), record.ExtraMounts...),
+		ExtraMounts:    append([]container.ContainerMount(nil), record.ExtraMounts...),
 		AccountID:      record.AccountID,
 		AccountAllow:   append([]string(nil), record.AccountAllow...),
 		// The job is replayed so a resumed session's credential delivery grant

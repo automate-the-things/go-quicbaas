@@ -10,6 +10,8 @@ import (
 
 	bscommon "github.com/jeremyhahn/go-blockstore/pkg/common"
 	bslocal "github.com/jeremyhahn/go-blockstore/pkg/local"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 )
 
 // fakeVolumeProvider is an in-memory go-blockstore VolumeProvider that records
@@ -133,7 +135,7 @@ func newTestAttacher(t *testing.T, p VolumeProvider) *VolumeAttacher {
 // before touching the provider.
 func TestVolumeAttacherRefusesRawClaimOnEncryptedReplicatedVolume(t *testing.T) {
 	ctx := context.Background()
-	raw := []VolumeClaim{{Name: "blk", SizeBytes: 1 << 20, Target: "/dev/blk"}}
+	raw := []container.VolumeClaim{{Name: "blk", SizeBytes: 1 << 20, Target: "/dev/blk"}}
 
 	p := newFakeVolumeProvider()
 	a := newTestAttacher(t, fakeReplicatedProvider{p})
@@ -157,7 +159,7 @@ func TestVolumeAttacherRefusesRawClaimOnEncryptedReplicatedVolume(t *testing.T) 
 	p = newFakeVolumeProvider()
 	a = newTestAttacher(t, fakeReplicatedProvider{p})
 	a.SetEncrypted(true)
-	if _, err := a.Attach(ctx, []VolumeClaim{{Name: "data", SizeBytes: 1 << 20, FSType: "ext4", Target: "/d"}}); err != nil {
+	if _, err := a.Attach(ctx, []container.VolumeClaim{{Name: "data", SizeBytes: 1 << 20, FSType: "ext4", Target: "/d"}}); err != nil {
 		t.Fatalf("encrypted ext4 Attach: %v", err)
 	}
 }
@@ -165,22 +167,22 @@ func TestVolumeAttacherRefusesRawClaimOnEncryptedReplicatedVolume(t *testing.T) 
 func TestVolumeClaimValidate(t *testing.T) {
 	cases := []struct {
 		name  string
-		claim VolumeClaim
+		claim container.VolumeClaim
 		ok    bool
 	}{
-		{"fs claim", VolumeClaim{Name: "data", SizeBytes: 1, FSType: "ext4", Target: "/var/lib/data"}, true},
-		{"raw claim", VolumeClaim{Name: "root.img", SizeBytes: 1}, true},
-		{"bad name", VolumeClaim{Name: "../x", SizeBytes: 1}, false},
-		{"upper-case name", VolumeClaim{Name: "Data", SizeBytes: 1}, false},
-		{"zero size", VolumeClaim{Name: "data", SizeBytes: 0}, false},
-		{"negative replicas", VolumeClaim{Name: "data", SizeBytes: 1, Replicas: -1}, false},
-		{"raw with device target", VolumeClaim{Name: "data", SizeBytes: 1, Target: "/dev/vol/data"}, true},
-		{"raw with relative target", VolumeClaim{Name: "data", SizeBytes: 1, Target: "dev/x"}, false},
-		{"raw with colon target", VolumeClaim{Name: "data", SizeBytes: 1, Target: "/dev/x:rw"}, false},
-		{"fs without target", VolumeClaim{Name: "data", SizeBytes: 1, FSType: "ext4"}, false},
-		{"relative target", VolumeClaim{Name: "data", SizeBytes: 1, FSType: "ext4", Target: "x"}, false},
-		{"unclean target", VolumeClaim{Name: "data", SizeBytes: 1, FSType: "ext4", Target: "/a/../b"}, false},
-		{"root target", VolumeClaim{Name: "data", SizeBytes: 1, FSType: "ext4", Target: "/"}, false},
+		{"fs claim", container.VolumeClaim{Name: "data", SizeBytes: 1, FSType: "ext4", Target: "/var/lib/data"}, true},
+		{"raw claim", container.VolumeClaim{Name: "root.img", SizeBytes: 1}, true},
+		{"bad name", container.VolumeClaim{Name: "../x", SizeBytes: 1}, false},
+		{"upper-case name", container.VolumeClaim{Name: "Data", SizeBytes: 1}, false},
+		{"zero size", container.VolumeClaim{Name: "data", SizeBytes: 0}, false},
+		{"negative replicas", container.VolumeClaim{Name: "data", SizeBytes: 1, Replicas: -1}, false},
+		{"raw with device target", container.VolumeClaim{Name: "data", SizeBytes: 1, Target: "/dev/vol/data"}, true},
+		{"raw with relative target", container.VolumeClaim{Name: "data", SizeBytes: 1, Target: "dev/x"}, false},
+		{"raw with colon target", container.VolumeClaim{Name: "data", SizeBytes: 1, Target: "/dev/x:rw"}, false},
+		{"fs without target", container.VolumeClaim{Name: "data", SizeBytes: 1, FSType: "ext4"}, false},
+		{"relative target", container.VolumeClaim{Name: "data", SizeBytes: 1, FSType: "ext4", Target: "x"}, false},
+		{"unclean target", container.VolumeClaim{Name: "data", SizeBytes: 1, FSType: "ext4", Target: "/a/../b"}, false},
+		{"root target", container.VolumeClaim{Name: "data", SizeBytes: 1, FSType: "ext4", Target: "/"}, false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -188,7 +190,7 @@ func TestVolumeClaimValidate(t *testing.T) {
 			if tc.ok && err != nil {
 				t.Fatalf("Validate: %v", err)
 			}
-			if !tc.ok && !errors.Is(err, ErrVolumeClaim) {
+			if !tc.ok && !errors.Is(err, container.ErrVolumeClaim) {
 				t.Fatalf("Validate = %v, want ErrVolumeClaim", err)
 			}
 		})
@@ -212,7 +214,7 @@ func TestVolumeAttacherEnsure(t *testing.T) {
 	ctx := context.Background()
 	p := newFakeVolumeProvider()
 	a := newTestAttacher(t, p)
-	claim := VolumeClaim{Name: "data", SizeBytes: 100}
+	claim := container.VolumeClaim{Name: "data", SizeBytes: 100}
 
 	// Provision on a miss.
 	if id, err := a.Ensure(ctx, claim); err != nil || id != "data" {
@@ -301,7 +303,7 @@ func TestVolumeAttacherAttachAndRelease(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	claims := []VolumeClaim{
+	claims := []container.VolumeClaim{
 		{Name: "data", SizeBytes: 10, FSType: "ext4", Target: "/data", ReadOnly: true},
 		{Name: "raw", SizeBytes: 10},
 	}
@@ -319,7 +321,7 @@ func TestVolumeAttacherAttachAndRelease(t *testing.T) {
 		t.Fatalf("raw volume = %+v", vols[1])
 	}
 	mounts := ContainerMounts(vols)
-	want := []ContainerMount{{Source: filepath.Join(staging, "data"), Target: "/data", ReadOnly: true, Type: MountTypeBind}}
+	want := []container.ContainerMount{{Source: filepath.Join(staging, "data"), Target: "/data", ReadOnly: true, Type: container.MountTypeBind}}
 	if !reflect.DeepEqual(mounts, want) {
 		t.Fatalf("mounts = %+v, want %+v", mounts, want)
 	}
@@ -343,7 +345,7 @@ func TestVolumeAttacherAttachRollsBackOnFailure(t *testing.T) {
 	boom := errors.New("mount failed")
 	p.failOn["mount second"] = boom
 	a := newTestAttacher(t, p)
-	claims := []VolumeClaim{
+	claims := []container.VolumeClaim{
 		{Name: "first", SizeBytes: 10, FSType: "ext4", Target: "/a"},
 		{Name: "second", SizeBytes: 10, FSType: "ext4", Target: "/b"},
 	}
@@ -371,7 +373,7 @@ func TestVolumeAttacherReleasesAFailedAttach(t *testing.T) {
 	boom := errors.New("activated, then failed")
 	p.failOn["attach second"] = boom
 	a := newTestAttacher(t, p)
-	claims := []VolumeClaim{
+	claims := []container.VolumeClaim{
 		{Name: "first", SizeBytes: 10, FSType: "ext4", Target: "/a"},
 		{Name: "second", SizeBytes: 10, FSType: "ext4", Target: "/b"},
 	}
@@ -400,7 +402,7 @@ func TestVolumeAttacherUnmountsAfterAFailedMount(t *testing.T) {
 	p.failOn["mount only"] = boom
 	p.failOn["unmount only"] = errors.New("target busy")
 	a := newTestAttacher(t, p)
-	claims := []VolumeClaim{{Name: "only", SizeBytes: 10, FSType: "ext4", Target: "/a"}}
+	claims := []container.VolumeClaim{{Name: "only", SizeBytes: 10, FSType: "ext4", Target: "/a"}}
 	vols, held, err := a.attach(ctx, claims, nil)
 	if !errors.Is(err, boom) || vols != nil {
 		t.Fatalf("attach = %v, %v; want nil, the mount error", vols, err)
@@ -430,7 +432,7 @@ func TestVolumeAttacherReleaseTreatsNotAttachedAsReleased(t *testing.T) {
 	p := newFakeVolumeProvider()
 	p.failOn["detach v"] = ErrVolumeNotAttached
 	a := newTestAttacher(t, p)
-	held, err := a.release(context.Background(), []AttachedVolume{{Claim: VolumeClaim{Name: "v"}, VolumeID: "v"}})
+	held, err := a.release(context.Background(), []AttachedVolume{{Claim: container.VolumeClaim{Name: "v"}, VolumeID: "v"}})
 	if err != nil || len(held) != 0 {
 		t.Fatalf("release = %+v, %v; want nothing held, nil", held, err)
 	}
@@ -443,8 +445,8 @@ func TestVolumeAttacherReleaseCarriesOnPastFailure(t *testing.T) {
 	p.failOn["unmount a"] = boom
 	a := newTestAttacher(t, p)
 	vols := []AttachedVolume{
-		{Claim: VolumeClaim{Name: "a"}, VolumeID: "a", HostPath: "/s/a"},
-		{Claim: VolumeClaim{Name: "b"}, VolumeID: "b"},
+		{Claim: container.VolumeClaim{Name: "a"}, VolumeID: "a", HostPath: "/s/a"},
+		{Claim: container.VolumeClaim{Name: "b"}, VolumeID: "b"},
 	}
 	if err := a.Release(ctx, vols); !errors.Is(err, boom) {
 		t.Fatalf("Release = %v, want the unmount error", err)
@@ -457,7 +459,7 @@ func TestVolumeAttacherReleaseCarriesOnPastFailure(t *testing.T) {
 
 func TestVolumeAttacherAttachRejectsDuplicateClaims(t *testing.T) {
 	ctx := context.Background()
-	for name, claims := range map[string][]VolumeClaim{
+	for name, claims := range map[string][]container.VolumeClaim{
 		"same name": {
 			{Name: "a", SizeBytes: 1},
 			{Name: "a", SizeBytes: 1},
@@ -469,7 +471,7 @@ func TestVolumeAttacherAttachRejectsDuplicateClaims(t *testing.T) {
 	} {
 		p := newFakeVolumeProvider()
 		a := newTestAttacher(t, p)
-		if _, err := a.Attach(ctx, claims); !errors.Is(err, ErrVolumeClaim) {
+		if _, err := a.Attach(ctx, claims); !errors.Is(err, container.ErrVolumeClaim) {
 			t.Errorf("%s: err = %v, want ErrVolumeClaim", name, err)
 		}
 		if len(p.calls) != 0 {
@@ -483,7 +485,7 @@ func TestVolumeAttacherRejectsUnusableProviderID(t *testing.T) {
 	p := newFakeVolumeProvider()
 	p.sizes["data"] = 10
 	a := newTestAttacher(t, idProvider{p, "../escape"})
-	if _, err := a.Attach(ctx, []VolumeClaim{{Name: "data", SizeBytes: 10, FSType: "ext4", Target: "/d"}}); !errors.Is(err, ErrVolumeInvalidArgument) {
+	if _, err := a.Attach(ctx, []container.VolumeClaim{{Name: "data", SizeBytes: 10, FSType: "ext4", Target: "/d"}}); !errors.Is(err, ErrVolumeInvalidArgument) {
 		t.Fatalf("Attach = %v, want ErrVolumeInvalidArgument", err)
 	}
 	for _, c := range p.calls {
@@ -537,7 +539,7 @@ func TestVolumeAttacherAttachRollbackSurvivesCancel(t *testing.T) {
 	defer cancel()
 	p := newFakeVolumeProvider()
 	a := newTestAttacher(t, cancelOnMountProvider{p, cancel})
-	_, err := a.Attach(ctx, []VolumeClaim{
+	_, err := a.Attach(ctx, []container.VolumeClaim{
 		{Name: "first", SizeBytes: 10, FSType: "ext4", Target: "/a"},
 		{Name: "second", SizeBytes: 10, FSType: "ext4", Target: "/b"},
 	})
@@ -561,8 +563,8 @@ func TestVolumeAttacherGrowsFilesystemAfterMount(t *testing.T) {
 	p := newFakeVolumeProvider()
 	p.sizes["data"] = 100
 	a := newTestAttacher(t, p)
-	claim := VolumeClaim{Name: "data", SizeBytes: 200, FSType: "xfs", Target: "/d"}
-	vols, err := a.Attach(ctx, []VolumeClaim{claim})
+	claim := container.VolumeClaim{Name: "data", SizeBytes: 200, FSType: "xfs", Target: "/d"}
+	vols, err := a.Attach(ctx, []container.VolumeClaim{claim})
 	if err != nil {
 		t.Fatalf("Attach: %v", err)
 	}
@@ -574,7 +576,7 @@ func TestVolumeAttacherGrowsFilesystemAfterMount(t *testing.T) {
 		t.Fatalf("Release: %v", err)
 	}
 	want = append(want, "unmount data", "detach data", "attach data", "mount data", "resize data")
-	if vols, err = a.Attach(ctx, []VolumeClaim{claim}); err != nil {
+	if vols, err = a.Attach(ctx, []container.VolumeClaim{claim}); err != nil {
 		t.Fatalf("second Attach: %v", err)
 	}
 	if !reflect.DeepEqual(p.calls, want) {
@@ -584,7 +586,7 @@ func TestVolumeAttacherGrowsFilesystemAfterMount(t *testing.T) {
 		t.Fatalf("Release: %v", err)
 	}
 	claim.ReadOnly = true
-	if _, err := a.Attach(ctx, []VolumeClaim{claim}); err != nil {
+	if _, err := a.Attach(ctx, []container.VolumeClaim{claim}); err != nil {
 		t.Fatalf("read-only Attach: %v", err)
 	}
 	if got := countCalls(p.calls, "resize "); got != 3 {
@@ -607,7 +609,7 @@ func TestVolumeAttacherToleratesAttachedResizeRefusal(t *testing.T) {
 	p := newFakeVolumeProvider()
 	p.sizes["data"] = 200
 	a := newTestAttacher(t, attachedResizeRefuser{p})
-	if _, err := a.Attach(context.Background(), []VolumeClaim{{Name: "data", SizeBytes: 200, FSType: "xfs", Target: "/d"}}); err != nil {
+	if _, err := a.Attach(context.Background(), []container.VolumeClaim{{Name: "data", SizeBytes: 200, FSType: "xfs", Target: "/d"}}); err != nil {
 		t.Fatalf("Attach = %v, want the refusal tolerated", err)
 	}
 	if got := countCalls(p.calls, "resize data"); got != 1 {
@@ -624,7 +626,7 @@ func TestVolumeAttacherRefusesEncryptedXFSGrow(t *testing.T) {
 	p.sizes["data"] = 100
 	a := newTestAttacher(t, attachedResizeRefuser{p})
 	a.SetEncrypted(true)
-	vols, held, err := a.attach(ctx, []VolumeClaim{{Name: "data", SizeBytes: 200, FSType: "xfs", Target: "/d"}}, nil)
+	vols, held, err := a.attach(ctx, []container.VolumeClaim{{Name: "data", SizeBytes: 200, FSType: "xfs", Target: "/d"}}, nil)
 	if !errors.Is(err, ErrVolumeUnsupported) {
 		t.Fatalf("attach = %v, want ErrVolumeUnsupported", err)
 	}
@@ -641,7 +643,7 @@ func TestVolumeAttacherRefusesEncryptedXFSGrow(t *testing.T) {
 	p.sizes["data"] = 100
 	a = newTestAttacher(t, p)
 	a.SetEncrypted(true)
-	if _, err := a.Attach(ctx, []VolumeClaim{{Name: "data", SizeBytes: 200, FSType: "ext4", Target: "/d"}}); err != nil {
+	if _, err := a.Attach(ctx, []container.VolumeClaim{{Name: "data", SizeBytes: 200, FSType: "ext4", Target: "/d"}}); err != nil {
 		t.Fatalf("encrypted ext4 grow: %v", err)
 	}
 	if got := countCalls(p.calls, "resize data"); got == 0 {
@@ -657,9 +659,9 @@ func TestVolumeAttacherReleaseReportsHeldVolumes(t *testing.T) {
 	p.failOn["detach b"] = errors.New("busy")
 	a := newTestAttacher(t, p)
 	vols := []AttachedVolume{
-		{Claim: VolumeClaim{Name: "a"}, VolumeID: "a", HostPath: "/s/a"},
-		{Claim: VolumeClaim{Name: "b"}, VolumeID: "b", HostPath: "/s/b"},
-		{Claim: VolumeClaim{Name: "c"}, VolumeID: "c"},
+		{Claim: container.VolumeClaim{Name: "a"}, VolumeID: "a", HostPath: "/s/a"},
+		{Claim: container.VolumeClaim{Name: "b"}, VolumeID: "b", HostPath: "/s/b"},
+		{Claim: container.VolumeClaim{Name: "c"}, VolumeID: "c"},
 	}
 	held, err := a.release(context.Background(), vols)
 	if err == nil {
@@ -722,8 +724,8 @@ func TestVolumeAttacherGrowsADetachedRefusingVolumeAfterAttach(t *testing.T) {
 	p := newDetachedResizeRefuser()
 	p.sizes["data"] = 1 << 20
 	a := newTestAttacher(t, p)
-	claim := VolumeClaim{Name: "data", SizeBytes: 1 << 30, FSType: "ext4", Target: "/data"}
-	vols, err := a.Attach(ctx, []VolumeClaim{claim})
+	claim := container.VolumeClaim{Name: "data", SizeBytes: 1 << 30, FSType: "ext4", Target: "/data"}
+	vols, err := a.Attach(ctx, []container.VolumeClaim{claim})
 	if err != nil {
 		t.Fatalf("Attach: %v", err)
 	}
@@ -745,8 +747,8 @@ func TestVolumeAttacherRollsBackAFailedGrowAfterAttach(t *testing.T) {
 	p.sizes["data"] = 1 << 20
 	p.failOn["resize data"] = errors.New("grow failed")
 	a := newTestAttacher(t, p)
-	claim := VolumeClaim{Name: "data", SizeBytes: 1 << 30, FSType: "ext4", Target: "/data"}
-	vols, held, err := a.attach(ctx, []VolumeClaim{claim}, nil)
+	claim := container.VolumeClaim{Name: "data", SizeBytes: 1 << 30, FSType: "ext4", Target: "/data"}
+	vols, held, err := a.attach(ctx, []container.VolumeClaim{claim}, nil)
 	if err == nil || !strings.Contains(err.Error(), "grow failed") {
 		t.Fatalf("attach = %v, want the grow error", err)
 	}

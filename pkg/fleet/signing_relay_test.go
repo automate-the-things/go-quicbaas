@@ -38,8 +38,11 @@ import (
 	"google.golang.org/grpc/test/bufconn"
 
 	"github.com/jeremyhahn/go-quicbaas/api/proto"
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
+	mountpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/mount"
+	sandboxpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/sandbox"
 )
 
 // =============================================================================
@@ -144,8 +147,8 @@ func newRelayHarness(t *testing.T) *relayHarness {
 	}}
 	h.runtime, err = NewRuntime(RuntimeConfig{
 		Backends:      map[string]orchestration.AgentBackend{"acp": backend},
-		SandboxPolicy: orchestration.SandboxPolicyOptIn,
-		MountPolicy:   &orchestration.MountPolicy{SocketsRoot: h.agentRoot},
+		SandboxPolicy: sandboxpolicy.SandboxPolicyOptIn,
+		MountPolicy:   &mountpolicy.MountPolicy{SocketsRoot: h.agentRoot},
 		Logger:        logger,
 		SocketsRoot:   h.agentRoot,
 	})
@@ -169,9 +172,9 @@ func newRelayHarness(t *testing.T) *relayHarness {
 	}
 
 	h.remote, err = orchestration.NewRemoteACPBackend(orchestration.RemoteACPBackendDeps{
-		Registration: &orchestration.FleetNode{
+		Registration: &fleetregistry.FleetNode{
 			ID: "agent-relay", TenantID: "tenant-a", Name: "agent-02", Host: "bufnet", Backend: "acp",
-			Kind: orchestration.FleetNodeKindDaemon, Status: orchestration.FleetNodeStatusRunning,
+			Kind: fleetregistry.FleetNodeKindDaemon, Status: fleetregistry.FleetNodeStatusRunning,
 			Capabilities: []string{"acp", fleetregistry.FleetNodeTraitSigningRelay},
 		},
 		Backend:           "acp",
@@ -208,7 +211,7 @@ func (h *relayHarness) signingSpawn() *orchestration.SpawnRequest {
 	return &orchestration.SpawnRequest{
 		ProjectID: "proj-relay",
 		Env:       map[string]string{orchestration.WorkspaceSigningAgentEnv: orchestration.WorkspaceSigningAgentSocket},
-		ExtraMounts: []orchestration.ContainerMount{{
+		ExtraMounts: []container.ContainerMount{{
 			Source: h.daemonAgent.SockPath, Target: orchestration.WorkspaceSigningAgentSocket, ReadOnly: true,
 		}},
 	}

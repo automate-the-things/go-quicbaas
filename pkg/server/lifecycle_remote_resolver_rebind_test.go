@@ -25,13 +25,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
 	"github.com/jeremyhahn/go-quicbaas/pkg/measure"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
 
 // replaceAgent swaps the registry's record for next.ID with next.
-func replaceAgent(reg *strictMockRegistry, next *orchestration.FleetNode) {
+func replaceAgent(reg *strictMockRegistry, next *fleetregistry.FleetNode) {
 	for i, a := range reg.agents {
 		if a.ID == next.ID {
 			reg.agents[i] = next
@@ -48,9 +49,9 @@ func TestBackendFor_ReenrolmentDuringBuildIsNotPublished(t *testing.T) {
 
 	const host = "10.0.0.31:9090"
 	regA := remoteDaemonReg("daemon-reenrolled", host, "claude")
-	regA.Metadata = map[string]string{orchestration.FleetNodePrincipalKeyMetadataKey: "key-a"}
+	regA.Metadata = map[string]string{fleetregistry.FleetNodePrincipalKeyMetadataKey: "key-a"}
 	regB := remoteDaemonReg("daemon-reenrolled", host, "claude")
-	regB.Metadata = map[string]string{orchestration.FleetNodePrincipalKeyMetadataKey: "key-b"}
+	regB.Metadata = map[string]string{fleetregistry.FleetNodePrincipalKeyMetadataKey: "key-b"}
 	pool := cachePool(regA)
 	registry := pool.registry.(*strictMockRegistry)
 	var once sync.Once
@@ -89,7 +90,7 @@ func TestResolve_DisableDuringARetriedBindingIsNotDispatchedTo(t *testing.T) {
 	generation.Store("trust-1")
 	pool.trustGeneration = func() string { return generation.Load().(string) }
 	disabled := *agent
-	disabled.Status = orchestration.FleetNodeStatusDisabled
+	disabled.Status = fleetregistry.FleetNodeStatusDisabled
 	var once sync.Once
 	pool.nodeLinkTLS = func() *tls.Config {
 		once.Do(func() {
@@ -134,8 +135,8 @@ func TestSpawn_SupersededNodeWithoutReplacementNeverSpawnsLocally(t *testing.T) 
 	pool := balancingPool(map[string]int{}, agent)
 	pool.nodeLinkTLS = constructionNodeLinkTLS
 	disabled := *agent
-	disabled.Status = orchestration.FleetNodeStatusDisabled
-	disabled.Metadata = map[string]string{orchestration.FleetNodePrincipalKeyMetadataKey: "rekeyed"}
+	disabled.Status = fleetregistry.FleetNodeStatusDisabled
+	disabled.Metadata = map[string]string{fleetregistry.FleetNodePrincipalKeyMetadataKey: "rekeyed"}
 	pool.registry = &disablingRegistry{strictMockRegistry: pool.registry.(*strictMockRegistry), next: &disabled}
 
 	local := &countingLocalBackend{}
@@ -178,9 +179,9 @@ func TestBackendFor_FailedReplacementBuildRetiresTheSupersededBackend(t *testing
 
 	const host = "10.0.0.32:9090"
 	regA := remoteDaemonReg("daemon-rebuilt", host, "claude")
-	regA.Metadata = map[string]string{orchestration.FleetNodePrincipalKeyMetadataKey: "key-a"}
+	regA.Metadata = map[string]string{fleetregistry.FleetNodePrincipalKeyMetadataKey: "key-a"}
 	regB := remoteDaemonReg("daemon-rebuilt", host, "claude")
-	regB.Metadata = map[string]string{orchestration.FleetNodePrincipalKeyMetadataKey: "key-b"}
+	regB.Metadata = map[string]string{fleetregistry.FleetNodePrincipalKeyMetadataKey: "key-b"}
 	pool := cachePool(regA)
 	old := remoteBackendOrFail(t, pool, regA, "claude")
 
@@ -209,7 +210,7 @@ type removingRegistry struct {
 	removed string
 }
 
-func (r *removingRegistry) GetFleetNode(ctx context.Context, tenantID, nodeID string) (*orchestration.FleetNode, error) {
+func (r *removingRegistry) GetFleetNode(ctx context.Context, tenantID, nodeID string) (*fleetregistry.FleetNode, error) {
 	gone := false
 	r.once.Do(func() {
 		r.removed = nodeID
@@ -223,7 +224,7 @@ func (r *removingRegistry) GetFleetNode(ctx context.Context, tenantID, nodeID st
 		gone = true
 	})
 	if gone {
-		return nil, &orchestration.FleetNodeNotFoundError{TenantID: tenantID, NodeID: nodeID}
+		return nil, &fleetregistry.FleetNodeNotFoundError{TenantID: tenantID, NodeID: nodeID}
 	}
 	return r.strictMockRegistry.GetFleetNode(ctx, tenantID, nodeID)
 }

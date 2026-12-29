@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/serviceplane"
 )
 
@@ -27,7 +27,7 @@ type sandboxEngine struct {
 	// is recorded.
 	pullErr   error
 	onEvent   func(event string)
-	sandboxes []*orchestration.ContainerSpec
+	sandboxes []*container.ContainerSpec
 	// create, when set, is what CreateSandbox answers in place of sb-1;
 	// run is what RunInSandbox answers for a container in place of its
 	// name and runErr.
@@ -36,7 +36,7 @@ type sandboxEngine struct {
 	// joined maps each started container to the sandbox it joined; specs
 	// holds its spec.
 	joined map[string]string
-	specs  map[string]*orchestration.ContainerSpec
+	specs  map[string]*container.ContainerSpec
 	// exitCodes answers Wait per container; waitErr fails every Wait.
 	exitCodes map[string]int
 	waitErr   error
@@ -61,7 +61,7 @@ func newSandboxEngine(svc *serviceplane.Service) *sandboxEngine {
 	return &sandboxEngine{
 		instance:  serviceInstanceName(svc),
 		joined:    map[string]string{},
-		specs:     map[string]*orchestration.ContainerSpec{},
+		specs:     map[string]*container.ContainerSpec{},
 		exitCodes: map[string]int{},
 		runErr:    map[string]error{},
 		run:       map[string]engineAnswer{},
@@ -90,7 +90,7 @@ func (e *sandboxEngine) Pull(_ context.Context, image string) error {
 	return e.pullErr
 }
 
-func (e *sandboxEngine) Run(_ context.Context, spec *orchestration.ContainerSpec) (string, error) {
+func (e *sandboxEngine) Run(_ context.Context, spec *container.ContainerSpec) (string, error) {
 	e.record("run-alone %s", e.short(spec.Name))
 	return spec.Name, nil
 }
@@ -109,7 +109,7 @@ func (e *sandboxEngine) IsRunning(_ context.Context, id string) (bool, error) {
 	name := e.short(id)
 	e.record("inspect %s", name)
 	if e.gone[name] {
-		return false, &orchestration.ContainerNotFoundError{ContainerID: id}
+		return false, &container.ContainerNotFoundError{ContainerID: id}
 	}
 	if e.inspectErr != nil {
 		return false, e.inspectErr
@@ -121,7 +121,7 @@ func (e *sandboxEngine) ExitCode(_ context.Context, id string) (int, bool, error
 	name := e.short(id)
 	e.record("exit-code %s", name)
 	if e.gone[name] {
-		return 0, false, &orchestration.ContainerNotFoundError{ContainerID: id}
+		return 0, false, &container.ContainerNotFoundError{ContainerID: id}
 	}
 	if e.inspectErr != nil {
 		return 0, false, e.inspectErr
@@ -129,7 +129,7 @@ func (e *sandboxEngine) ExitCode(_ context.Context, id string) (int, bool, error
 	return e.exitCodes[name], e.exited[name], nil
 }
 
-func (e *sandboxEngine) CreateSandbox(_ context.Context, spec *orchestration.ContainerSpec) (string, error) {
+func (e *sandboxEngine) CreateSandbox(_ context.Context, spec *container.ContainerSpec) (string, error) {
 	e.record("create-sandbox %s", e.short(spec.Name))
 	e.sandboxes = append(e.sandboxes, spec)
 	if e.create != nil {
@@ -138,7 +138,7 @@ func (e *sandboxEngine) CreateSandbox(_ context.Context, spec *orchestration.Con
 	return "sb-1", nil
 }
 
-func (e *sandboxEngine) RunInSandbox(_ context.Context, sandboxID string, spec *orchestration.ContainerSpec) (string, error) {
+func (e *sandboxEngine) RunInSandbox(_ context.Context, sandboxID string, spec *container.ContainerSpec) (string, error) {
 	name := e.short(spec.Name)
 	e.record("run %s", name)
 	e.joined[name] = sandboxID
@@ -410,7 +410,7 @@ type standaloneEngine struct {
 	*fakeServiceContainers
 	pullErr error
 	// run, when set, answers Run in place of the fake.
-	run func(ctx context.Context, spec *orchestration.ContainerSpec) (string, error)
+	run func(ctx context.Context, spec *container.ContainerSpec) (string, error)
 }
 
 func (e *standaloneEngine) Pull(ctx context.Context, image string) error {
@@ -420,7 +420,7 @@ func (e *standaloneEngine) Pull(ctx context.Context, image string) error {
 	return e.fakeServiceContainers.Pull(ctx, image)
 }
 
-func (e *standaloneEngine) Run(ctx context.Context, spec *orchestration.ContainerSpec) (string, error) {
+func (e *standaloneEngine) Run(ctx context.Context, spec *container.ContainerSpec) (string, error) {
 	if e.run != nil {
 		return e.run(ctx, spec)
 	}
@@ -444,11 +444,11 @@ func TestContainerLauncher_FailedLaunchRemovesCredentials(t *testing.T) {
 		}},
 		{name: "standalone: run fails", unit: standaloneUnit, engine: func(*serviceplane.Service, context.CancelFunc) serviceContainers {
 			return &standaloneEngine{fakeServiceContainers: &fakeServiceContainers{},
-				run: func(context.Context, *orchestration.ContainerSpec) (string, error) { return "", failure }}
+				run: func(context.Context, *container.ContainerSpec) (string, error) { return "", failure }}
 		}},
 		{name: "standalone: run fails as the context ends", unit: standaloneUnit, engine: func(_ *serviceplane.Service, cancel context.CancelFunc) serviceContainers {
 			return &standaloneEngine{fakeServiceContainers: &fakeServiceContainers{},
-				run: func(ctx context.Context, _ *orchestration.ContainerSpec) (string, error) {
+				run: func(ctx context.Context, _ *container.ContainerSpec) (string, error) {
 					cancel()
 					return "", ctx.Err()
 				}}
@@ -527,7 +527,7 @@ func TestContainerLauncher_FailedLaunchKeepsANewerDelivery(t *testing.T) {
 	engine := &standaloneEngine{fakeServiceContainers: &fakeServiceContainers{}}
 	l := testLauncher(t, engine)
 	first := errors.New("the first launch fails")
-	engine.run = func(ctx context.Context, spec *orchestration.ContainerSpec) (string, error) {
+	engine.run = func(ctx context.Context, spec *container.ContainerSpec) (string, error) {
 		engine.run = nil
 		second := *svc
 		if err := l.Launch(ctx, &second); err != nil {
@@ -587,7 +587,7 @@ func TestContainerLauncher_MainAndSidecarJoinOneSandbox(t *testing.T) {
 		t.Fatalf("%d sandboxes created, want one", len(engine.sandboxes))
 	}
 	box := engine.sandboxes[0]
-	if box.Name != serviceInstanceName(svc) || box.Network != string(orchestration.SandboxNetworkBridge) ||
+	if box.Name != serviceInstanceName(svc) || box.Network != string(container.SandboxNetworkBridge) ||
 		box.MemoryBytes != 64<<20 || box.MilliCPU != 250 {
 		t.Fatalf("sandbox %+v", box)
 	}
@@ -763,10 +763,10 @@ type resolvingSandboxEngine struct{ *sandboxEngine }
 
 func (resolvingSandboxEngine) ResolvesConfigAfterMeasure() bool { return true }
 
-func (e resolvingSandboxEngine) RunInSandbox(ctx context.Context, sandboxID string, spec *orchestration.ContainerSpec) (string, error) {
+func (e resolvingSandboxEngine) RunInSandbox(ctx context.Context, sandboxID string, spec *container.ContainerSpec) (string, error) {
 	if len(spec.ConfigRefs) > 0 {
 		if spec.ConfigResolver == nil {
-			return "", orchestration.ErrConfigUnresolved
+			return "", container.ErrConfigUnresolved
 		}
 		if _, err := spec.ConfigResolver.ResolveConfig(ctx, spec.ConfigRefs); err != nil {
 			return "", err

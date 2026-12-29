@@ -19,6 +19,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
 
@@ -58,12 +59,12 @@ func behindTheBase(t *testing.T, behind int, commands ...string) *runnerRig {
 // WITHOUT a round.
 func TestRunner_ABranchBehindItsBaseIsVerifiedOnTheMergeResult(t *testing.T) {
 	rig := behindTheBase(t, 1, "make test")
-	rig.container.scriptVerification("make test", &orchestration.ExecResult{
+	rig.container.scriptVerification("make test", &container.ExecResult{
 		ExitCode: 1,
 		Stdout:   "--- FAIL: TestACPBackend_SpawnContainer_FileBasedAccount_MountsIsolatedDir\n",
 		Stderr:   "make: *** [test] Error 1\n",
 	})
-	rig.container.scriptMergeResultVerification("make test", &orchestration.ExecResult{Stdout: "ok\n"})
+	rig.container.scriptMergeResultVerification("make test", &container.ExecResult{Stdout: "ok\n"})
 	rig.verdictOnPublish("APPROVED", "lgtm")
 
 	if err := rig.runner.Run(context.Background(), rig.job(t, "make test")); err != nil {
@@ -116,12 +117,12 @@ func TestRunner_ABaseThatMovesDuringTheWorkersTurnIsStillCountedAgainst(t *testi
 		rig.container.behindAfterFetch = &moved
 		rig.container.mu.Unlock()
 	}
-	rig.container.scriptVerification("make test", &orchestration.ExecResult{
+	rig.container.scriptVerification("make test", &container.ExecResult{
 		ExitCode: 1,
 		Stdout:   "--- FAIL: TestBuildAgentRuntime_OpenVINOBackendReceivesTheContainerRuntime\n",
 		Stderr:   "make: *** [test] Error 1\n",
 	})
-	rig.container.scriptMergeResultVerification("make test", &orchestration.ExecResult{Stdout: "ok\n"})
+	rig.container.scriptMergeResultVerification("make test", &container.ExecResult{Stdout: "ok\n"})
 	rig.verdictOnPublish("APPROVED", "lgtm")
 
 	if err := rig.runner.Run(context.Background(), rig.job(t, "make test")); err != nil {
@@ -184,7 +185,7 @@ func TestRunner_TheRoundEvidenceLeadsWithHowFarBehindTheBranchIs(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	failing := &orchestration.ExecResult{
+	failing := &container.ExecResult{
 		ExitCode: 1,
 		Stdout:   "--- FAIL: TestTheWorkersOwnDefect\n",
 		Stderr:   "make: *** [test] Error 1\n",
@@ -259,12 +260,12 @@ type cleanupSeamAgents struct {
 	sessions []string
 }
 
-func (a *cleanupSeamAgents) ExecSession(ctx context.Context, req *orchestration.ExecSessionRequest) (*orchestration.ExecResult, error) {
+func (a *cleanupSeamAgents) ExecSession(ctx context.Context, req *orchestration.ExecSessionRequest) (*container.ExecResult, error) {
 	_, bounded := ctx.Deadline()
 	a.live = append(a.live, ctx.Err() == nil)
 	a.bounded = append(a.bounded, bounded)
 	a.sessions = append(a.sessions, req.SessionID)
-	return &orchestration.ExecResult{}, nil
+	return &container.ExecResult{}, nil
 }
 
 // TestRunnerCleanupExec_OutlivesTheStageAndStaysBounded is why the removal
@@ -280,7 +281,7 @@ func TestRunnerCleanupExec_OutlivesTheStageAndStaysBounded(t *testing.T) {
 	cleanup, stage := run.containerCleanupExec(ctx), run.containerExec(ctx)
 	cancel() // the verification timed out, or the daemon is going down
 
-	spec := &orchestration.ExecSpec{Cmd: []string{"git", "worktree", "list", "--porcelain"}}
+	spec := &container.ExecSpec{Cmd: []string{"git", "worktree", "list", "--porcelain"}}
 	if _, err := stage(spec); err != nil {
 		t.Fatalf("the stage seam: %v", err)
 	}
@@ -346,12 +347,12 @@ func behindTheBaseUncommitted(t *testing.T, behind int, commands ...string) *run
 // worker's whether or not a commit happens to carry the work.
 func TestRunner_ADirtyCheckoutBehindItsBaseIsStillVerifiedOnTheMergeResult(t *testing.T) {
 	rig := behindTheBaseUncommitted(t, 1, "make test")
-	rig.container.scriptVerification("make test", &orchestration.ExecResult{
+	rig.container.scriptVerification("make test", &container.ExecResult{
 		ExitCode: 1,
 		Stdout:   "--- FAIL: TestACPBackend_SpawnContainer_FileBasedAccount_MountsIsolatedDir\n",
 		Stderr:   "make: *** [test] Error 1\n",
 	})
-	rig.container.scriptMergeResultVerification("make test", &orchestration.ExecResult{Stdout: "ok\n"})
+	rig.container.scriptMergeResultVerification("make test", &container.ExecResult{Stdout: "ok\n"})
 	rig.verdictOnPublish("APPROVED", "lgtm")
 
 	if err := rig.runner.Run(context.Background(), rig.job(t, "make test")); err != nil {

@@ -19,6 +19,7 @@ import (
 	"path"
 	"strings"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
 
@@ -329,7 +330,7 @@ func (c *cloner) verifyPinnedHead(dir string) error {
 }
 
 // run executes one git command in the container and refuses a non-zero exit.
-func (c *gitSteps) run(workDir string, args ...string) (*orchestration.ExecResult, error) {
+func (c *gitSteps) run(workDir string, args ...string) (*container.ExecResult, error) {
 	result, err := c.probe(workDir, args...)
 	if err != nil {
 		return nil, err
@@ -353,14 +354,14 @@ func (c *gitSteps) run(workDir string, args ...string) (*orchestration.ExecResul
 // answer to read and no failure of git to report: it is answered as
 // SessionContainerGoneError, naming the session and the container, and the
 // evidence says the container was gone instead of printing the command.
-func (c *gitSteps) probe(workDir string, args ...string) (*orchestration.ExecResult, error) {
+func (c *gitSteps) probe(workDir string, args ...string) (*container.ExecResult, error) {
 	return c.probeEnv(workDir, nil, args...)
 }
 
 // probeEnv is probe with extra environment for the command, such as a signing
 // helper's.
-func (c *gitSteps) probeEnv(workDir string, env map[string]string, args ...string) (*orchestration.ExecResult, error) {
-	result, err := c.exec(&orchestration.ExecSpec{
+func (c *gitSteps) probeEnv(workDir string, env map[string]string, args ...string) (*container.ExecResult, error) {
+	result, err := c.exec(&container.ExecSpec{
 		Cmd:     append([]string{gitCommand}, args...),
 		Env:     env,
 		WorkDir: workDir,
@@ -380,11 +381,11 @@ func (c *gitSteps) probeEnv(workDir string, env map[string]string, args ...strin
 // because the session's container has stopped or no longer exists, and nil
 // for every other exec failure, which is returned as it is.
 func (c *gitSteps) containerGone(err error) *SessionContainerGoneError {
-	var stopped *orchestration.ContainerNotRunningError
+	var stopped *container.ContainerNotRunningError
 	if errors.As(err, &stopped) {
 		return &SessionContainerGoneError{TaskID: c.taskID, SessionID: c.sessionID, ContainerID: stopped.ContainerID, Cause: err}
 	}
-	var missing *orchestration.ContainerNotFoundError
+	var missing *container.ContainerNotFoundError
 	if errors.As(err, &missing) {
 		return &SessionContainerGoneError{TaskID: c.taskID, SessionID: c.sessionID, ContainerID: missing.ContainerID, Cause: err}
 	}
@@ -392,7 +393,7 @@ func (c *gitSteps) containerGone(err error) *SessionContainerGoneError {
 }
 
 // record keeps one command and what it said.
-func (c *gitSteps) record(args []string, result *orchestration.ExecResult) {
+func (c *gitSteps) record(args []string, result *container.ExecResult) {
 	output := strings.TrimSpace(result.Stderr + "\n" + result.Stdout)
 	if len(output) > maxCheckoutStepOutput {
 		output = output[:maxCheckoutStepOutput] + "\n… truncated"
@@ -406,7 +407,7 @@ func (c *gitSteps) record(args []string, result *orchestration.ExecResult) {
 
 // sessionExecFunc runs one command in a session's container, returning what
 // it did.
-type sessionExecFunc func(spec *orchestration.ExecSpec) (*orchestration.ExecResult, error)
+type sessionExecFunc func(spec *container.ExecSpec) (*container.ExecResult, error)
 
 // sessionExec is the one seam a runner runs a command in its session's
 // container through. Every git command the module runs — the clone, the
@@ -417,7 +418,7 @@ func sessionExec(
 	job *orchestration.JobRun,
 	sessionID string,
 ) sessionExecFunc {
-	return func(spec *orchestration.ExecSpec) (*orchestration.ExecResult, error) {
+	return func(spec *container.ExecSpec) (*container.ExecResult, error) {
 		return job.Exec(ctx, &orchestration.ExecSessionRequest{SessionID: sessionID, Spec: spec})
 	}
 }

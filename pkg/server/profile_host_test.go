@@ -27,6 +27,8 @@ import (
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/cas"
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
+	"github.com/jeremyhahn/go-quicbaas/pkg/container/execruntime"
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/profile"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
@@ -283,8 +285,8 @@ func TestProfileHost_AnswersTheServersOwn(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.Raft.NodeID = 7
 	tasks := orchestration.NewInMemoryTaskStore()
-	fleet := orchestration.NewInMemoryFleetRegistry()
-	engine := &orchestration.ExecContainerRuntime{}
+	fleet := fleetregistry.NewInMemoryFleetRegistry()
+	engine := &execruntime.ExecContainerRuntime{}
 	host := profileHost{&Server{
 		config:               cfg,
 		logger:               buildTestLogger(t),

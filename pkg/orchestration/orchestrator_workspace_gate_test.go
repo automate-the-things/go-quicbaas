@@ -19,6 +19,9 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
+	mountpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/mount"
 )
 
 // newWorkspaceGateService builds an agent service with a mock backend, a
@@ -174,11 +177,11 @@ func TestSpawnSession_ExtraMounts_DeniedWithoutPolicy(t *testing.T) {
 
 	_, err = svc.SpawnSession(context.Background(), &SpawnSessionRequest{
 		Backend:     "mock",
-		ExtraMounts: []ContainerMount{{Source: "/data/shared", Target: "/mnt"}},
+		ExtraMounts: []container.ContainerMount{{Source: "/data/shared", Target: "/mnt"}},
 	})
-	var denied *MountNotAllowedError
+	var denied *mountpolicy.MountNotAllowedError
 	if !errors.As(err, &denied) {
-		t.Fatalf("expected MountNotAllowedError, got %T: %v", err, err)
+		t.Fatalf("expected mountpolicy.MountNotAllowedError, got %T: %v", err, err)
 	}
 }
 
@@ -197,7 +200,9 @@ func TestSpawnSession_ExtraMounts_PolicyEnforced(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewAgentService error: %v", err)
 	}
-	wirer, ok := svc.(interface{ SetMountPolicy(*MountPolicy) })
+	wirer, ok := svc.(interface {
+		SetMountPolicy(*mountpolicy.MountPolicy)
+	})
 	if !ok {
 		t.Fatal("agent service does not implement SetMountPolicy")
 	}
@@ -216,13 +221,13 @@ func TestSpawnSession_ExtraMounts_PolicyEnforced(t *testing.T) {
 			t.Fatalf("MkdirAll(%q): %v", dir, mkErr)
 		}
 	}
-	wirer.SetMountPolicy(&MountPolicy{
+	wirer.SetMountPolicy(&mountpolicy.MountPolicy{
 		ProjectsRoot: projectsRoot,
 		AllowedRoots: []string{sharedRoot},
 	})
 
 	// Allowed mounts flow through to the backend spawn request.
-	mounts := []ContainerMount{
+	mounts := []container.ContainerMount{
 		{Source: workspace, Target: "/workspace2"},
 		{Source: corpus, Target: "/corpus", ReadOnly: true},
 	}
@@ -243,11 +248,11 @@ func TestSpawnSession_ExtraMounts_PolicyEnforced(t *testing.T) {
 	captured = nil
 	_, err = svc.SpawnSession(context.Background(), &SpawnSessionRequest{
 		Backend:     "mock",
-		ExtraMounts: []ContainerMount{{Source: "/etc", Target: "/host-etc"}},
+		ExtraMounts: []container.ContainerMount{{Source: "/etc", Target: "/host-etc"}},
 	})
-	var denied *MountNotAllowedError
+	var denied *mountpolicy.MountNotAllowedError
 	if !errors.As(err, &denied) {
-		t.Fatalf("expected MountNotAllowedError, got %T: %v", err, err)
+		t.Fatalf("expected mountpolicy.MountNotAllowedError, got %T: %v", err, err)
 	}
 	if captured != nil {
 		t.Error("backend was called despite the mount denial")

@@ -26,8 +26,11 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/container/execruntime"
 	"github.com/jeremyhahn/go-quicbaas/pkg/fleet"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
+	mountpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/mount"
+	sandboxpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/sandbox"
 )
 
 // =============================================================================
@@ -114,7 +117,7 @@ func newSandboxCLIDaemon(t *testing.T, image string) *fleet.Runtime {
 	t.Helper()
 
 	log := spawnLogger(t)
-	containerRuntime, err := orchestration.NewExecContainerRuntimeWithCommand(orchestration.RuntimeDocker, log)
+	containerRuntime, err := execruntime.NewExecContainerRuntimeWithCommand(execruntime.RuntimeDocker, log)
 	require.NoError(t, err, "docker is required for this scenario: it is what #741 could not produce")
 
 	backend := orchestration.NewACPBackend(orchestration.ACPBackendConfig{
@@ -126,11 +129,11 @@ func newSandboxCLIDaemon(t *testing.T, image string) *fleet.Runtime {
 
 	runtime, err := fleet.NewRuntime(fleet.RuntimeConfig{
 		Backends:         map[string]orchestration.AgentBackend{"claude": backend},
-		SandboxPolicy:    orchestration.SandboxPolicyRequired,
+		SandboxPolicy:    sandboxpolicy.SandboxPolicyRequired,
 		ContainerRuntime: containerRuntime,
 		ImageMap:         map[string]string{"claude": image},
 		Logger:           log,
-		MountPolicy:      &orchestration.MountPolicy{AllowedRoots: []string{t.TempDir()}},
+		MountPolicy:      &mountpolicy.MountPolicy{AllowedRoots: []string{t.TempDir()}},
 	})
 	require.NoError(t, err)
 	return runtime

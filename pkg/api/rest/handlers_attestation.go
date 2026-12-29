@@ -21,7 +21,7 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 )
 
@@ -148,8 +148,8 @@ type AttestContainerRESTResponse struct {
 	PCRBank string `json:"pcr_bank,omitempty"`
 	// MeasurementLog is the node measurement log the Verifier replayed
 	// against the quoted MeasurementPCR. Empty below the measured tier.
-	MeasurementLog []orchestration.MeasurementLogEntry `json:"measurement_log,omitempty"`
-	AttestedAt     string                              `json:"attested_at,omitempty"`
+	MeasurementLog []container.MeasurementLogEntry `json:"measurement_log,omitempty"`
+	AttestedAt     string                          `json:"attested_at,omitempty"`
 }
 
 // =============================================================================

@@ -17,6 +17,8 @@ import (
 	"context"
 	"path/filepath"
 	"time"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 )
 
 // =============================================================================
@@ -38,7 +40,7 @@ import (
 // WHAT THE CONTAINER GETS, AND HOW:
 //
 //   credential   as container ENVIRONMENT, carried by the runtime's private
-//                0600 --env-file (container_env_file.go). Never a bind-mounted
+//                0600 --env-file (execruntime/env_file.go). Never a bind-mounted
 //                file, never a value in argv, so it reaches neither the host
 //                filesystem the agent can read nor /proc/<pid>/cmdline.
 //   workspace    bind-mounted at /workspace, from a host path the mount policy
@@ -117,7 +119,7 @@ func (b *ACPBackend) spawnContainerCLI(ctx context.Context, req *SpawnRequest, p
 	teardown := func() {
 		_ = proc.Stdin.Close()
 		if err := b.releaseContainer(ctx, proc.ContainerID, procCancel, proc.Wait); err != nil && b.logger != nil {
-			b.logger.Warnf("container %s: teardown after a failed spawn: %v", truncateID(proc.ContainerID), err)
+			b.logger.Warnf("container %s: teardown after a failed spawn: %v", container.TruncateID(proc.ContainerID), err)
 		}
 		if proc.Cleanup != nil {
 			proc.Cleanup()
@@ -128,7 +130,7 @@ func (b *ACPBackend) spawnContainerCLI(ctx context.Context, req *SpawnRequest, p
 		stdin:  proc.Stdin,
 		stdout: proc.Stdout,
 		gone: func() error {
-			return &ContainerStreamClosedError{
+			return &container.ContainerStreamClosedError{
 				ContainerID: proc.ContainerID,
 				Image:       image,
 				Operation:   "handshake",

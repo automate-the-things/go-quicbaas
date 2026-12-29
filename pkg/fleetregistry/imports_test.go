@@ -17,18 +17,23 @@ import (
 	"go/parser"
 	"go/token"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 )
 
 // TestLeafImports keeps the package a leaf: core and the agent base both import
-// it, so of this module it may import pkg/measure only.
+// it, so of this module it may import only
+// core packages that do not import the agent base.
 func TestLeafImports(t *testing.T) {
-	const (
-		module  = "github.com/jeremyhahn/go-quicbaas/"
-		allowed = module + "pkg/measure"
-	)
+	const module = "github.com/jeremyhahn/go-quicbaas/"
+	allowed := []string{
+		module + "pkg/errors",
+		module + "pkg/interfaces",
+		module + "pkg/measure",
+		module + "pkg/tenantctx",
+	}
 	entries, err := os.ReadDir(".")
 	if err != nil {
 		t.Fatalf("ReadDir: %v", err)
@@ -49,8 +54,8 @@ func TestLeafImports(t *testing.T) {
 			if err != nil {
 				t.Fatalf("%s: import %s: %v", name, spec.Path.Value, err)
 			}
-			if strings.HasPrefix(path, module) && path != allowed {
-				t.Errorf("%s imports %s; the package may import %s only", name, path, allowed)
+			if strings.HasPrefix(path, module) && !slices.Contains(allowed, path) {
+				t.Errorf("%s imports %s; the package may import %v only", name, path, allowed)
 			}
 		}
 	}

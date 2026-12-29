@@ -23,9 +23,12 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
+	"github.com/jeremyhahn/go-quicbaas/pkg/container/reap"
 	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
+	sandboxpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/sandbox"
 )
 
 // Enroller produces an AgentIdentity from a daemon configuration. The
@@ -46,7 +49,7 @@ type HeartbeatSender interface {
 // HeartbeatStatus captures the state reported on each heartbeat tick.
 type HeartbeatStatus struct {
 	ActiveSessions int
-	SandboxPolicy  orchestration.SandboxPolicy
+	SandboxPolicy  sandboxpolicy.SandboxPolicy
 	Backends       []string
 	HasContainerRT bool
 	SequenceNumber uint64
@@ -74,7 +77,7 @@ type HeartbeatStatus struct {
 	// the control plane's fleet capacity tracks a host being drained or added
 	// with nothing to keep in step by hand; zero reports nothing, which is not
 	// the same as reporting no slots. See
-	// orchestration.FleetNode.MaxConcurrentJobs.
+	// fleetregistry.FleetNode.MaxConcurrentJobs.
 	MaxConcurrentJobs int
 
 	// BindAddr is the daemon's reachable spawn-server address
@@ -277,7 +280,7 @@ func (d *Daemon) Start(ctx context.Context) error {
 		// AND THE RUNNING REAPER, started once the daemon is running: the
 		// sweep above covers a daemon that died, the reaper a container that
 		// came loose from its session while the daemon kept running.
-		reaper, reapErr := d.runtime.ContainerReaper(orchestration.DefaultContainerReapGrace)
+		reaper, reapErr := d.runtime.ContainerReaper(reap.DefaultContainerReapGrace)
 		if reapErr != nil {
 			d.state.Store(int32(stateFailed))
 			d.recordRunErr(&OpError{Op: "container reaper", Cause: reapErr})
@@ -342,7 +345,7 @@ func (d *Daemon) Start(ctx context.Context) error {
 }
 
 // containerReapLoop runs the container reaper on its interval until Stop.
-func (d *Daemon) containerReapLoop(reaper *orchestration.ContainerReaper) {
+func (d *Daemon) containerReapLoop(reaper *reap.ContainerReaper) {
 	defer d.wg.Done()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -353,9 +356,9 @@ func (d *Daemon) containerReapLoop(reaper *orchestration.ContainerReaper) {
 		case <-ctx.Done():
 		}
 	}()
-	ticker := time.NewTicker(orchestration.DefaultContainerReapInterval)
+	ticker := time.NewTicker(reap.DefaultContainerReapInterval)
 	defer ticker.Stop()
-	reaper.Run(ctx, ticker.C, func(sweep orchestration.ContainerSweep, err error) {
+	reaper.Run(ctx, ticker.C, func(sweep container.ContainerSweep, err error) {
 		if err != nil && ctx.Err() == nil {
 			d.logger.Warnf("fleet node daemon: container reap: %v", err)
 		}

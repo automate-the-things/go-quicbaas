@@ -11,6 +11,9 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
+	"github.com/jeremyhahn/go-quicbaas/pkg/container/reap"
 )
 
 // VolumeStateFile is the file in the attacher's staging dir where the
@@ -59,7 +62,7 @@ const VolumeStateLockFile = ".quicbaas-attachments.lock"
 // sweep, the reaper's listing, trust tiers) are found through RuntimeAs, not
 // by type assertion on the wrapper.
 type VolumeRuntime struct {
-	ContainerRuntime
+	container.ContainerRuntime
 
 	attacher  *VolumeAttacher
 	statePath string
@@ -127,7 +130,7 @@ func WithVolumeLockDir(dir string) VolumeRuntimeOption {
 // ReconcileVolumes releases its volumes for missing from the owner listing:
 // an interactive container is created asynchronously, after its launch
 // returns, so a younger one may not be listed yet. The default is
-// DefaultContainerReapGrace; a negative d means 0.
+// reap.DefaultContainerReapGrace; a negative d means 0.
 func WithVolumeReconcileGrace(d time.Duration) VolumeRuntimeOption {
 	return func(r *VolumeRuntime) { r.reconcileGrace = max(d, 0) }
 }
@@ -153,11 +156,11 @@ type volumeState struct {
 }
 
 var (
-	_ RuntimeUnwrapper          = (*VolumeRuntime)(nil)
-	_ ContainerVolumeReleaser   = (*VolumeRuntime)(nil)
-	_ RecoveredVolumeReleaser   = (*VolumeRuntime)(nil)
-	_ PendingVolumeReleaser     = (*VolumeRuntime)(nil)
-	_ ContainerVolumeReconciler = (*VolumeRuntime)(nil)
+	_ container.RuntimeUnwrapper          = (*VolumeRuntime)(nil)
+	_ container.ContainerVolumeReleaser   = (*VolumeRuntime)(nil)
+	_ container.RecoveredVolumeReleaser   = (*VolumeRuntime)(nil)
+	_ container.PendingVolumeReleaser     = (*VolumeRuntime)(nil)
+	_ container.ContainerVolumeReconciler = (*VolumeRuntime)(nil)
 )
 
 // NewVolumeRuntime wraps inner with the attacher's volumes. It reads the
@@ -168,7 +171,7 @@ var (
 // The runtime holds the staging dir exclusively, through a lock on its
 // VolumeStateLockFile, until Close or the process exits: a second runtime on
 // the same dir gets ErrVolumeStateLocked.
-func NewVolumeRuntime(inner ContainerRuntime, attacher *VolumeAttacher, opts ...VolumeRuntimeOption) (*VolumeRuntime, error) {
+func NewVolumeRuntime(inner container.ContainerRuntime, attacher *VolumeAttacher, opts ...VolumeRuntimeOption) (*VolumeRuntime, error) {
 	if inner == nil {
 		return nil, fmt.Errorf("%w: volume runtime: nil container runtime", ErrVolumeInvalidArgument)
 	}
@@ -192,7 +195,7 @@ func NewVolumeRuntime(inner ContainerRuntime, attacher *VolumeAttacher, opts ...
 		owned:            make(map[string]AttachedVolume),
 		holders:          make(map[string]string),
 		volLocks:         make(map[string]*os.File),
-		reconcileGrace:   DefaultContainerReapGrace,
+		reconcileGrace:   reap.DefaultContainerReapGrace,
 	}
 	for _, opt := range opts {
 		opt(r)
@@ -443,13 +446,13 @@ func readVolumeState(path string) ([]AttachedVolume, map[string]string, error) {
 }
 
 // Unwrap returns the runtime this one wraps.
-func (r *VolumeRuntime) Unwrap() ContainerRuntime { return r.ContainerRuntime }
+func (r *VolumeRuntime) Unwrap() container.ContainerRuntime { return r.ContainerRuntime }
 
 // Attacher returns the runtime's volume attacher.
 func (r *VolumeRuntime) Attacher() *VolumeAttacher { return r.attacher }
 
 // Run attaches the spec's volumes and runs the container with them mounted.
-func (r *VolumeRuntime) Run(ctx context.Context, spec *ContainerSpec) (string, error) {
+func (r *VolumeRuntime) Run(ctx context.Context, spec *container.ContainerSpec) (string, error) {
 	if spec == nil || len(spec.Volumes) == 0 {
 		return r.ContainerRuntime.Run(ctx, spec)
 	}
@@ -460,7 +463,7 @@ func (r *VolumeRuntime) Run(ctx context.Context, spec *ContainerSpec) (string, e
 	id, err := r.ContainerRuntime.Run(ctx, resolved)
 	if err != nil {
 		if id == "" {
-			id = launchedContainerID(err)
+			id = container.LaunchedContainerID(err)
 		}
 		return "", r.removeAndReleaseAfter(ctx, err, id, spec.Name, vols)
 	}
@@ -470,7 +473,7 @@ func (r *VolumeRuntime) Run(ctx context.Context, spec *ContainerSpec) (string, e
 
 // RunInteractive attaches the spec's volumes and starts the container with
 // them mounted.
-func (r *VolumeRuntime) RunInteractive(ctx context.Context, spec *ContainerSpec) (*InteractiveProcess, error) {
+func (r *VolumeRuntime) RunInteractive(ctx context.Context, spec *container.ContainerSpec) (*container.InteractiveProcess, error) {
 	if spec == nil || len(spec.Volumes) == 0 {
 		return r.ContainerRuntime.RunInteractive(ctx, spec)
 	}
@@ -482,7 +485,7 @@ func (r *VolumeRuntime) RunInteractive(ctx context.Context, spec *ContainerSpec)
 	if err != nil {
 		// The runtime returns no process when a post-launch check refuses
 		// a started container; the error then names the container.
-		id := launchedContainerID(err)
+		id := container.LaunchedContainerID(err)
 		if p != nil && p.ContainerID != "" {
 			id = p.ContainerID
 		}
@@ -585,7 +588,7 @@ func (r *VolumeRuntime) AdoptRecovered() {
 // removed says the inner call was Remove: a removed or not-found container is
 // gone, so what fails to release moves to pending.
 func (r *VolumeRuntime) teardown(ctx context.Context, containerID string, err error, removed bool) error {
-	var notFound *ContainerNotFoundError
+	var notFound *container.ContainerNotFoundError
 	if err != nil && !errors.As(err, &notFound) {
 		return err
 	}
@@ -610,16 +613,16 @@ func (r *VolumeRuntime) Attached(containerID string) []AttachedVolume {
 	return append([]AttachedVolume(nil), rec.vols...)
 }
 
-func (r *VolumeRuntime) attach(ctx context.Context, spec *ContainerSpec) (*ContainerSpec, []AttachedVolume, error) {
+func (r *VolumeRuntime) attach(ctx context.Context, spec *container.ContainerSpec) (*container.ContainerSpec, []AttachedVolume, error) {
 	for _, c := range spec.Volumes {
-		if c.FSType == "" && spec.PrivilegeClass != PrivilegeClassBroker {
+		if c.FSType == "" && spec.PrivilegeClass != container.PrivilegeClassBroker {
 			return nil, nil, fmt.Errorf("%w: volume %q: a raw volume is passed through as a device, which only the %q class may have",
-				ErrDevicePassthroughDenied, c.Name, PrivilegeClassBroker)
+				container.ErrDevicePassthroughDenied, c.Name, container.PrivilegeClassBroker)
 		}
 	}
-	if r.owner != "" && spec.Labels[ContainerOwnerLabel] != r.owner {
+	if r.owner != "" && spec.Labels[container.ContainerOwnerLabel] != r.owner {
 		return nil, nil, fmt.Errorf("%w: spec %q has %s=%q, want %q",
-			ErrVolumeOwnerLabel, spec.Name, ContainerOwnerLabel, spec.Labels[ContainerOwnerLabel], r.owner)
+			ErrVolumeOwnerLabel, spec.Name, container.ContainerOwnerLabel, spec.Labels[container.ContainerOwnerLabel], r.owner)
 	}
 	r.retryPending(ctx)
 	if err := r.reserve(spec.Volumes); err != nil {
@@ -663,16 +666,16 @@ func (r *VolumeRuntime) attach(ctx context.Context, spec *ContainerSpec) (*Conta
 	}
 	resolved := *spec
 	resolved.Volumes = nil
-	resolved.Mounts = append(append([]ContainerMount(nil), spec.Mounts...), ContainerMounts(vols)...)
+	resolved.Mounts = append(append([]container.ContainerMount(nil), spec.Mounts...), ContainerMounts(vols)...)
 	if devs := ContainerDevices(vols); len(devs) > 0 {
-		resolved.Devices = append(append([]ContainerDevice(nil), spec.Devices...), devs...)
+		resolved.Devices = append(append([]container.ContainerDevice(nil), spec.Devices...), devs...)
 	}
 	return &resolved, vols, nil
 }
 
 // reserve makes the launch the owner of every claim, or of none when another
 // owner holds one of them.
-func (r *VolumeRuntime) reserve(claims []VolumeClaim) error {
+func (r *VolumeRuntime) reserve(claims []container.VolumeClaim) error {
 	// Validated here, before the attacher does, so a claim name cannot
 	// escape the lock dir.
 	if err := validateClaims(claims); err != nil {
@@ -838,7 +841,7 @@ func (r *VolumeRuntime) RetryPendingReleases(ctx context.Context) error {
 // does the listing show every container it launched; otherwise it only
 // lists. A release that fails moves to pending, for RetryPendingReleases.
 // The listing and its error are returned as lister gave them.
-func (r *VolumeRuntime) ReconcileVolumes(ctx context.Context, owner string, lister OwnedContainerLister) ([]OwnedContainer, error) {
+func (r *VolumeRuntime) ReconcileVolumes(ctx context.Context, owner string, lister container.OwnedContainerLister) ([]container.OwnedContainer, error) {
 	if r.owner == "" || strings.TrimSpace(owner) != r.owner {
 		return lister.ListOwned(ctx, owner)
 	}
@@ -867,7 +870,7 @@ func (r *VolumeRuntime) ReconcileVolumes(ctx context.Context, owner string, list
 
 // listsRecord reports whether any listed container is rec's: by full ID,
 // by name, or by a short ID (12 or more characters) the full ID starts with.
-func listsRecord(cs []OwnedContainer, rec *volumeRecord) bool {
+func listsRecord(cs []container.OwnedContainer, rec *volumeRecord) bool {
 	for _, c := range cs {
 		for _, k := range rec.keys {
 			if k == c.ID || k == c.Name || (len(k) >= 12 && strings.HasPrefix(c.ID, k)) {

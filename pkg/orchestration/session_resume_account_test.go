@@ -20,8 +20,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/kvstore"
+	sandboxpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/sandbox"
 )
 
 // =============================================================================
@@ -404,7 +406,7 @@ func TestNewDurableSessionRecord_CarriesRequestedAccount(t *testing.T) {
 			AccountID:       "acct-1",
 			AccountStrategy: LeastUsageAccountStrategyName,
 		},
-		"tenant-a", "/work", "model-x", SandboxModeDefault, TrustLevelNone, "", true)
+		"tenant-a", "/work", "model-x", sandboxpolicy.SandboxModeDefault, container.TrustLevelNone, "", true)
 
 	if record.AccountID != "acct-1" {
 		t.Fatalf("AccountID = %q, want acct-1", record.AccountID)

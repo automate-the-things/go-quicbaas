@@ -19,6 +19,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/sdlc/gitsign"
 )
@@ -122,7 +123,7 @@ func TestPublisher_AHelperSessionCommitsThroughTheHelper(t *testing.T) {
 }
 
 func TestBranchMerge_AHelperSessionMergesThroughTheHelper(t *testing.T) {
-	git := &scriptedGit{answers: map[string]*orchestration.ExecResult{
+	git := &scriptedGit{answers: map[string]*container.ExecResult{
 		"rev-parse FETCH_HEAD": {Stdout: "abc123\n"},
 		"rev-parse HEAD":       {Stdout: "merged1\n"},
 	}}
@@ -132,7 +133,7 @@ func TestBranchMerge_AHelperSessionMergesThroughTheHelper(t *testing.T) {
 	if commit, refusal, err := builder.Merge(buildSource); err != nil || refusal != nil {
 		t.Fatalf("Merge = %q %+v %v", commit, refusal, err)
 	}
-	var merge *orchestration.ExecSpec
+	var merge *container.ExecSpec
 	for _, spec := range git.specs {
 		if _, args := splitGitConfig(spec.Cmd[1:]); len(args) > 0 && args[0] == "merge" {
 			merge = spec

@@ -23,6 +23,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
 
@@ -88,13 +89,13 @@ func (r *hookProofRepo) commit(t *testing.T, message string) string {
 }
 
 // hookProofExec runs a guard line for real in the directory it names.
-func hookProofExec(spec *orchestration.ExecSpec) (*orchestration.ExecResult, error) {
+func hookProofExec(spec *container.ExecSpec) (*container.ExecResult, error) {
 	cmd := exec.Command(spec.Cmd[0], spec.Cmd[1:]...)
 	cmd.Dir = spec.WorkDir
 	cmd.Env = hookProofEnv()
 	var stdout, stderr strings.Builder
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	result := &orchestration.ExecResult{}
+	result := &container.ExecResult{}
 	if err := cmd.Run(); err != nil {
 		var exit *exec.ExitError
 		if !errors.As(err, &exit) {
@@ -168,7 +169,7 @@ func TestCheckTestsLocked_NotABugFixPasses(t *testing.T) {
 		{"no test paths set", noPaths, []string{"bug"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			run := func(spec *orchestration.ExecSpec) (*orchestration.ExecResult, error) {
+			run := func(spec *container.ExecSpec) (*container.ExecResult, error) {
 				t.Errorf("the check ran %v", spec.Cmd)
 				return hookProofExec(spec)
 			}
@@ -201,10 +202,10 @@ func TestCheckTestsLocked_AFailedListingIsNotAPass(t *testing.T) {
 	r := newHookProofRepo(t)
 	answers := map[string]sessionExecFunc{
 		"git fails": hookProofExec,
-		"exec fails": func(*orchestration.ExecSpec) (*orchestration.ExecResult, error) {
+		"exec fails": func(*container.ExecSpec) (*container.ExecResult, error) {
 			return nil, errors.New("the container is gone")
 		},
-		"no result": func(*orchestration.ExecSpec) (*orchestration.ExecResult, error) { return nil, nil },
+		"no result": func(*container.ExecSpec) (*container.ExecResult, error) { return nil, nil },
 	}
 	for name, run := range answers {
 		err := CheckTestsLocked(run, r.dir, r.base, unknown, lockedHooks(), []string{"bug"})
@@ -279,10 +280,10 @@ func TestRunner_LockedTestChangeIsSentBack(t *testing.T) {
 	})
 	// The branch head is clean; what the checkout has not committed is not.
 	// Each of the two turns is snapshotted once.
-	rig.container.scriptVerification(TestsLockedPathsCommand(defaultBaseHead, rigPublishedHead), &orchestration.ExecResult{})
+	rig.container.scriptVerification(TestsLockedPathsCommand(defaultBaseHead, rigPublishedHead), &container.ExecResult{})
 	for _, snapshot := range []string{"snapshot-1", "snapshot-2"} {
 		rig.container.scriptVerification(TestsLockedPathsCommand(defaultBaseHead, snapshot),
-			&orchestration.ExecResult{Stdout: "pkg/thing/x.go\x00test/thing_test.go\x00"})
+			&container.ExecResult{Stdout: "pkg/thing/x.go\x00test/thing_test.go\x00"})
 	}
 
 	err := rig.runner.Run(context.Background(), rig.job(t))
@@ -317,15 +318,15 @@ func TestFormatChangesCommand_ListsWhatAFormatterChanged(t *testing.T) {
 
 func TestFormatChanges_AFailedListingIsNotAPass(t *testing.T) {
 	for name, run := range map[string]sessionExecFunc{
-		"exec fails": func(*orchestration.ExecSpec) (*orchestration.ExecResult, error) {
+		"exec fails": func(*container.ExecSpec) (*container.ExecResult, error) {
 			return nil, errors.New("the container is gone")
 		},
-		"no result": func(*orchestration.ExecSpec) (*orchestration.ExecResult, error) { return nil, nil },
-		"git fails": func(*orchestration.ExecSpec) (*orchestration.ExecResult, error) {
-			return &orchestration.ExecResult{ExitCode: 128, Stderr: "fatal: not a git repository"}, nil
+		"no result": func(*container.ExecSpec) (*container.ExecResult, error) { return nil, nil },
+		"git fails": func(*container.ExecSpec) (*container.ExecResult, error) {
+			return &container.ExecResult{ExitCode: 128, Stderr: "fatal: not a git repository"}, nil
 		},
-		"no path": func(*orchestration.ExecSpec) (*orchestration.ExecResult, error) {
-			return &orchestration.ExecResult{Stdout: " M \x00"}, nil
+		"no path": func(*container.ExecSpec) (*container.ExecResult, error) {
+			return &container.ExecResult{Stdout: " M \x00"}, nil
 		},
 	} {
 		if changed, err := formatChanges(run, "/workspace/api"); err == nil {
@@ -362,8 +363,8 @@ func TestRunner_UnformattedHeadIsSentBack(t *testing.T) {
 		oneRound(b)
 		b.Hooks = HookConfig{Format: []string{"make fmt"}}
 	})
-	rig.container.scriptMergeResultVerification("make fmt", &orchestration.ExecResult{})
-	rig.container.scriptMergeResultVerification(FormatChangesCommand(), &orchestration.ExecResult{Stdout: " M pkg/thing/x.go\x00"})
+	rig.container.scriptMergeResultVerification("make fmt", &container.ExecResult{})
+	rig.container.scriptMergeResultVerification(FormatChangesCommand(), &container.ExecResult{Stdout: " M pkg/thing/x.go\x00"})
 
 	err := rig.runner.Run(context.Background(), rig.job(t, "make fmt"))
 	requireSentBack(t, rig, err, "the pushed head is not formatted", "- pkg/thing/x.go\n", "- make fmt\n", "commit the formatted files")
@@ -379,9 +380,9 @@ func TestRunner_FormattedHeadGoesOn(t *testing.T) {
 		b.Hooks = HookConfig{Format: []string{"make fmt"}}
 		b.Verification = []string{"make test"}
 	})
-	rig.container.scriptMergeResultVerification("make fmt", &orchestration.ExecResult{})
-	rig.container.scriptMergeResultVerification(FormatChangesCommand(), &orchestration.ExecResult{})
-	rig.container.scriptVerification("make test", &orchestration.ExecResult{Stdout: "ok\n"})
+	rig.container.scriptMergeResultVerification("make fmt", &container.ExecResult{})
+	rig.container.scriptMergeResultVerification(FormatChangesCommand(), &container.ExecResult{})
+	rig.container.scriptVerification("make test", &container.ExecResult{Stdout: "ok\n"})
 
 	if err := rig.runner.Run(context.Background(), rig.job(t, "make fmt", "make test")); err != nil {
 		t.Fatalf("Run: %v", err)
@@ -409,7 +410,7 @@ func TestRunner_FormatCommandFailureIsSentBack(t *testing.T) {
 		oneRound(b)
 		b.Hooks = HookConfig{Format: []string{"make fmt"}}
 	})
-	rig.container.scriptMergeResultVerification("make fmt", &orchestration.ExecResult{
+	rig.container.scriptMergeResultVerification("make fmt", &container.ExecResult{
 		ExitCode: 2, Stderr: "x.go:3:1: expected declaration\n",
 	})
 
@@ -424,8 +425,8 @@ func TestRunner_AFormatWorktreeThatWillNotGoIsAudited(t *testing.T) {
 	rig := hookProofRig(t, func(b *ProjectBinding) {
 		b.Hooks = HookConfig{Format: []string{"make fmt"}}
 	})
-	rig.container.scriptMergeResultVerification("make fmt", &orchestration.ExecResult{})
-	rig.container.scriptMergeResultVerification(FormatChangesCommand(), &orchestration.ExecResult{})
+	rig.container.scriptMergeResultVerification("make fmt", &container.ExecResult{})
+	rig.container.scriptMergeResultVerification(FormatChangesCommand(), &container.ExecResult{})
 	rig.container.worktreeRemoveErr = errors.New("device or resource busy")
 
 	if err := rig.runner.Run(context.Background(), rig.job(t, "make fmt")); err != nil {
@@ -446,7 +447,7 @@ func TestRunner_LintFailureIsSentBack(t *testing.T) {
 		oneRound(b)
 		b.Hooks = HookConfig{Lint: []string{"make lint"}}
 	})
-	rig.container.scriptVerification("make lint", &orchestration.ExecResult{
+	rig.container.scriptVerification("make lint", &container.ExecResult{
 		ExitCode: 1, Stdout: "x.go:3:1: unused variable\n",
 	})
 
@@ -462,8 +463,8 @@ func TestRunner_LintRunsOnTheMergeResult(t *testing.T) {
 		b.Verification = []string{"make test"}
 	})
 	rig.container.behind = 1
-	rig.container.scriptMergeResultVerification("make lint", &orchestration.ExecResult{})
-	rig.container.scriptMergeResultVerification("make test", &orchestration.ExecResult{})
+	rig.container.scriptMergeResultVerification("make lint", &container.ExecResult{})
+	rig.container.scriptMergeResultVerification("make test", &container.ExecResult{})
 
 	if err := rig.runner.Run(context.Background(), rig.job(t, "make lint", "make test")); err != nil {
 		t.Fatalf("Run: %v", err)

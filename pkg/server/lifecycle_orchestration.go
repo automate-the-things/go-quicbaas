@@ -22,13 +22,16 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
+	"github.com/jeremyhahn/go-quicbaas/pkg/container/execruntime"
 	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/kvstore"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
 	"github.com/jeremyhahn/go-quicbaas/pkg/ollama"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
-	"github.com/jeremyhahn/go-quicbaas/pkg/policy/admission"
+	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration/policy/admission"
+	mountpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/mount"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	qbshards "github.com/jeremyhahn/go-quicbaas/pkg/shards"
 )
@@ -218,8 +221,8 @@ func (s *Server) startOrchestration() error {
 	wirer, ok := agentSvc.(interface {
 		SetTaskStore(store orchestration.TaskStore)
 		SetTenantGuard(guard *orchestration.TenantGuard)
-		SetContainerRuntime(runtime orchestration.ContainerRuntime)
-		SetFleetRegistry(registry orchestration.FleetRegistry)
+		SetContainerRuntime(runtime container.ContainerRuntime)
+		SetFleetRegistry(registry fleetregistry.FleetRegistry)
 		SetLeadAgent(config *orchestration.LeadAgentConfig)
 		SetLeadSessionID(id string)
 		SetKVStore(kv interfaces.KVStore)
@@ -228,9 +231,9 @@ func (s *Server) startOrchestration() error {
 		SetSessionEventLog(log orchestration.SessionEventLog)
 		SetProjectAuthz(authz *orchestration.ProjectAuthz)
 		SetProjectStore(store orchestration.ProjectStore)
-		SetMountPolicy(policy *orchestration.MountPolicy)
+		SetMountPolicy(policy *mountpolicy.MountPolicy)
 		SetWorkspaceProvisioner(p orchestration.WorkspaceProvisioner)
-		SetTrustPolicy(policy orchestration.TrustPolicy)
+		SetTrustPolicy(policy container.TrustPolicy)
 		SetTranscriptReplayBudget(budget int)
 		SetCostTracker(tracker orchestration.CostTracker)
 		SetConsumptionLedger(ledger orchestration.ConsumptionLedger)
@@ -327,7 +330,7 @@ func (s *Server) startOrchestration() error {
 		// socket there because a unix socket address does not fit under a
 		// managed workspace, and the grant is only the socket itself, read
 		// only (see MountPolicy.SocketsRoot).
-		mountPolicy := &orchestration.MountPolicy{
+		mountPolicy := &mountpolicy.MountPolicy{
 			ProjectsRoot: projectsRoot,
 			AllowedRoots: s.config.Orchestration.Sandbox.AllowedMountRoots,
 			SocketsRoot:  socketsRoot,
@@ -338,7 +341,7 @@ func (s *Server) startOrchestration() error {
 		// spawn resolves TrustLevelDefault against. An unparsable value is
 		// FATAL rather than a warning — falling back would install the
 		// weakest policy under an operator who asked for the strictest.
-		trustPolicy, trustErr := orchestration.ParseTrustPolicy(s.config.Orchestration.TrustPolicy)
+		trustPolicy, trustErr := container.ParseTrustPolicy(s.config.Orchestration.TrustPolicy)
 		if trustErr != nil {
 			return trustErr
 		}
@@ -399,8 +402,9 @@ func (s *Server) startOrchestration() error {
 		// registrations are immediately visible to dispatch. Builds one over
 		// the same durable store only if IAM init never ran.
 		if s.fleetRegistry == nil {
-			s.fleetRegistry = orchestration.NewFleetRegistry(orchKV,
-				append(orchStoreOpts, orchestration.WithFleetControlPlaneNames(s.controlPlaneCertNames))...)
+			s.fleetRegistry = fleetregistry.NewFleetRegistry(orchKV,
+				fleetregistry.WithAuditor(newFleetRegistryAuditor(s.auditLoggerForStores)),
+				fleetregistry.WithControlPlaneNames(s.controlPlaneCertNames))
 		}
 		wirer.SetFleetRegistry(s.fleetRegistry)
 		s.logger.Info("Fleet registry attached to orchestration service")
@@ -413,7 +417,7 @@ func (s *Server) startOrchestration() error {
 		// the concrete setter (no-op for alternate implementations).
 		if s.quicBaaSService != nil {
 			if rebinder, rebindOK := s.quicBaaSService.FleetAdmin().(interface {
-				SetFleetRegistry(orchestration.FleetRegistry)
+				SetFleetRegistry(fleetregistry.FleetRegistry)
 			}); rebindOK {
 				rebinder.SetFleetRegistry(s.fleetRegistry)
 				s.logger.Info("Agent admin service bound to shared fleet registry")
@@ -568,7 +572,7 @@ func (s *Server) startOrchestration() error {
 		// The worker image refresh keeps an engine for image builds alone,
 		// until those run in-process too.
 		if s.config.SDLC.WorkerImage.Enabled {
-			if engine, rtErr := orchestration.NewExecContainerRuntime(logAdapter); rtErr == nil {
+			if engine, rtErr := execruntime.NewExecContainerRuntime(logAdapter); rtErr == nil {
 				s.orchContainerRuntime = engine
 			}
 		}

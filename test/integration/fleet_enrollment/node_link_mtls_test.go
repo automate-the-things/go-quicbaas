@@ -52,7 +52,9 @@ import (
 	proto "github.com/jeremyhahn/go-quicbaas/api/proto"
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
 	"github.com/jeremyhahn/go-quicbaas/pkg/fleet"
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
+	sandboxpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/sandbox"
 	"github.com/jeremyhahn/go-quicbaas/pkg/server"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	"github.com/jeremyhahn/go-quicbaas/pkg/testutil/netport"
@@ -204,7 +206,7 @@ func TestNodeLinkMTLS_FleetNodeProcess(t *testing.T) {
 
 	rt, err := fleet.NewRuntime(fleet.RuntimeConfig{
 		Backends:      map[string]orchestration.AgentBackend{nodeLinkBackend: &nodeLinkBackendStub{}},
-		SandboxPolicy: orchestration.SandboxPolicyOptIn,
+		SandboxPolicy: sandboxpolicy.SandboxPolicyOptIn,
 		Logger:        newTestLogger(t),
 	})
 	require.NoError(t, err)
@@ -364,16 +366,16 @@ func (nodeLinkBearer) Token(context.Context) (*oauth2.Token, error) {
 func (n *nodeLinkNode) remoteBackend(t *testing.T, principal, keyPin string) *orchestration.RemoteACPBackend {
 	t.Helper()
 	b, err := orchestration.NewRemoteACPBackend(orchestration.RemoteACPBackendDeps{
-		Registration: &orchestration.FleetNode{
+		Registration: &fleetregistry.FleetNode{
 			ID:       principal,
 			TenantID: nodeLinkTenant,
 			Name:     principal,
 			Host:     n.addr,
 			Backend:  nodeLinkBackend,
-			Kind:     orchestration.FleetNodeKindDaemon,
+			Kind:     fleetregistry.FleetNodeKindDaemon,
 			Metadata: map[string]string{
-				orchestration.FleetNodePrincipalMetadataKey:    principal,
-				orchestration.FleetNodePrincipalKeyMetadataKey: keyPin,
+				fleetregistry.FleetNodePrincipalMetadataKey:    principal,
+				fleetregistry.FleetNodePrincipalKeyMetadataKey: keyPin,
 			},
 		},
 		Backend:     nodeLinkBackend,
@@ -571,7 +573,7 @@ func controlPlaneCertificate(t *testing.T, ca xkmssdk.TrustedCA, cfg *config.Con
 // issued certificate, and returns the registration it wrote.
 func enrolOverMTLS(t *testing.T, controlPlane *tls.Certificate, roots *x509.CertPool, serverName string,
 	node tls.Certificate, advertise string,
-) *orchestration.FleetNode {
+) *fleetregistry.FleetNode {
 	t.Helper()
 	f := newEnrollmentFixture(t)
 	endpoint := httptest.NewUnstartedServer(http.HandlerFunc(f.server.HandleFleetEnroll))
@@ -607,7 +609,7 @@ func enrolOverMTLS(t *testing.T, controlPlane *tls.Certificate, roots *x509.Cert
 	require.NoError(t, err)
 	require.Equal(t, http.StatusCreated, resp.StatusCode, "enrol body: %s", answer)
 
-	nodes, err := f.registry.ListFleetNodes(context.Background(), enrollTenant, &orchestration.FleetNodeFilter{})
+	nodes, err := f.registry.ListFleetNodes(context.Background(), enrollTenant, &fleetregistry.FleetNodeFilter{})
 	require.NoError(t, err)
 	require.Len(t, nodes, 1, "the enrolment wrote no registration")
 	return nodes[0]

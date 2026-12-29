@@ -24,6 +24,9 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
+	sandboxpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/sandbox"
 )
 
 // =============================================================================
@@ -106,7 +109,7 @@ type OpenVINOBackendConfig struct {
 	// exactly as for the ACP backends' sandboxes: --cap-drop ALL, the add-back
 	// capability set, and the pids limit. The zero value is the secure
 	// default. See sandbox_security.go.
-	SandboxSecurity SandboxSecurity
+	SandboxSecurity container.SandboxSecurity
 
 	// RequestTimeout bounds a single completion. Zero takes the default.
 	RequestTimeout time.Duration
@@ -144,7 +147,7 @@ const (
 // OpenVINOBackend runs an agent loop against an OpenVINO Model Server.
 type OpenVINOBackend struct {
 	config           OpenVINOBackendConfig
-	containerRuntime ContainerRuntime
+	containerRuntime container.ContainerRuntime
 
 	// contextLimit is what this endpoint will accept, declared and learned.
 	contextLimit *ContextLimit
@@ -207,7 +210,7 @@ func (b *OpenVINOBackend) chatURL() string {
 }
 
 // SetContainerRuntime installs the runtime tool calls execute in.
-func (b *OpenVINOBackend) SetContainerRuntime(r ContainerRuntime) { b.containerRuntime = r }
+func (b *OpenVINOBackend) SetContainerRuntime(r container.ContainerRuntime) { b.containerRuntime = r }
 
 // ContextBound reports the tightest prompt ceiling this backend knows, in
 // estimated tokens, or zero when nothing has been declared or learned. It
@@ -275,7 +278,7 @@ func (b *OpenVINOBackend) Spawn(ctx context.Context, req *SpawnRequest) (*Sessio
 	// before the first prompt — and a session that silently had none would
 	// answer from the issue text alone, confidently and without evidence,
 	// which is the failure mode triage exists to prevent.
-	if req.SandboxMode == SandboxModeRequired || strings.TrimSpace(req.ContainerImage) != "" {
+	if req.SandboxMode == sandboxpolicy.SandboxModeRequired || strings.TrimSpace(req.ContainerImage) != "" {
 		if b.containerRuntime == nil {
 			return nil, &InputValidationError{
 				Field:   "container_runtime",
@@ -286,7 +289,7 @@ func (b *OpenVINOBackend) Spawn(ctx context.Context, req *SpawnRequest) (*Sessio
 		if image == "" {
 			return nil, &InputValidationError{Field: "container_image", Message: "required for a sandboxed session"}
 		}
-		spec := &ContainerSpec{
+		spec := &container.ContainerSpec{
 			Image:   image,
 			WorkDir: WorkspaceCheckoutRoot,
 			// The container exists to be exec'd into, so it runs a process
@@ -295,7 +298,7 @@ func (b *OpenVINOBackend) Spawn(ctx context.Context, req *SpawnRequest) (*Sessio
 			//
 			// THE ARGUMENTS GO IN Command, NOT IN Entrypoint. The runtime maps
 			// only Entrypoint[0] onto `--entrypoint` and drops the rest
-			// (container_runtime.go), so `{"tail","-f","/dev/null"}` launched
+			// (execruntime/runtime.go), so `{"tail","-f","/dev/null"}` launched
 			// a BARE `tail`, which read EOF from a container with no stdin and
 			// exited at once -- and AutoRemove then took the container away.
 			// The spawn still returned an id, so the session looked healthy
@@ -313,15 +316,15 @@ func (b *OpenVINOBackend) Spawn(ctx context.Context, req *SpawnRequest) (*Sessio
 			// main`, on both bound projects, 2026-09-16.
 			Env:        req.Env,
 			AutoRemove: true,
-			Network:    string(SandboxNetworkDefault),
+			Network:    string(container.SandboxNetworkDefault),
 			// The daemon's own uid, for the same reason the ACP backend uses
 			// it: the checkout is a bind-mounted host directory owned by that
 			// user, and a container running as anybody else cannot write it.
 			User:   fmt.Sprintf("%d:%d", os.Getuid(), os.Getgid()),
-			Mounts: append([]ContainerMount(nil), req.ExtraMounts...),
+			Mounts: append([]container.ContainerMount(nil), req.ExtraMounts...),
 		}
 		if wd := strings.TrimSpace(req.WorkDir); wd != "" {
-			spec.Mounts = append(spec.Mounts, ContainerMount{Source: wd, Target: WorkspaceCheckoutRoot})
+			spec.Mounts = append(spec.Mounts, container.ContainerMount{Source: wd, Target: WorkspaceCheckoutRoot})
 		}
 		// The same privilege policy as every other sandboxed container:
 		// --cap-drop ALL, the add-back set, and a pids bound.
@@ -716,7 +719,7 @@ func (b *OpenVINOBackend) runTool(ctx context.Context, containerID, workDir stri
 	if b.containerRuntime == nil || containerID == "" {
 		return "error: this session has no container to run commands in"
 	}
-	result, err := b.containerRuntime.Exec(ctx, containerID, &ExecSpec{
+	result, err := b.containerRuntime.Exec(ctx, containerID, &container.ExecSpec{
 		Cmd:     []string{"sh", "-lc", args.Command},
 		WorkDir: workDir,
 	})

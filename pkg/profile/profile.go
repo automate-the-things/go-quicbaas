@@ -22,6 +22,8 @@ import (
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/cas"
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
+	"github.com/jeremyhahn/go-quicbaas/pkg/container/execruntime"
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
@@ -128,11 +130,11 @@ type Host interface {
 
 	// ContainerRuntime builds and pushes images. It is nil on a node with no
 	// container engine.
-	ContainerRuntime() *orchestration.ExecContainerRuntime
+	ContainerRuntime() *execruntime.ExecContainerRuntime
 
 	// FleetRegistry is the registry of the fleet's nodes, or nil on a node
 	// without one.
-	FleetRegistry() orchestration.FleetRegistry
+	FleetRegistry() fleetregistry.FleetRegistry
 }
 
 // Validate refuses a nil or unnamed profile and two profiles of one name.

@@ -21,7 +21,11 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
+	mountpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/mount"
+	networkpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/network"
+	sandboxpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/sandbox"
 )
 
 // TestConvertOrchestratorError_PolicyDenials asserts every spawn-policy
@@ -38,7 +42,7 @@ func TestConvertOrchestratorError_PolicyDenials(t *testing.T) {
 	}{
 		{
 			name: "mount not allowed",
-			err: &orchestration.MountNotAllowedError{
+			err: &mountpolicy.MountNotAllowedError{
 				Field:    orchestration.MountFieldWorkDir,
 				TenantID: "tenant-a",
 				Source:   "/etc/shadow",
@@ -48,7 +52,7 @@ func TestConvertOrchestratorError_PolicyDenials(t *testing.T) {
 		},
 		{
 			name: "extra mounts not allowed",
-			err: &orchestration.MountNotAllowedError{
+			err: &mountpolicy.MountNotAllowedError{
 				Field:  orchestration.MountFieldExtraMounts,
 				Source: "/var/run/docker.sock",
 				Reason: "outside every allowed mount root",
@@ -57,27 +61,27 @@ func TestConvertOrchestratorError_PolicyDenials(t *testing.T) {
 		},
 		{
 			name: "sandbox mode violation",
-			err: &orchestration.SandboxModeViolationError{
-				Requested: orchestration.SandboxModeNone,
-				Policy:    orchestration.SandboxPolicyRequired,
+			err: &sandboxpolicy.SandboxModeViolationError{
+				Requested: sandboxpolicy.SandboxModeNone,
+				Policy:    sandboxpolicy.SandboxPolicyRequired,
 				Reason:    "raw exec forbidden under this policy",
 			},
 			wantInMsg: "raw exec forbidden",
 		},
 		{
 			name: "trust level violation",
-			err: &orchestration.TrustLevelViolationError{
-				Requested: orchestration.TrustLevelPinned,
-				Policy:    orchestration.TrustPolicyAttested,
+			err: &container.TrustLevelViolationError{
+				Requested: container.TrustLevelPinned,
+				Policy:    container.TrustPolicyAttested,
 				Reason:    "below the operator's integrity floor",
 			},
 			wantInMsg: "integrity floor",
 		},
 		{
 			name: "sandbox network not allowed",
-			err: &orchestration.SandboxNetworkNotAllowedError{
+			err: &networkpolicy.SandboxNetworkNotAllowedError{
 				Requested: "host",
-				Effective: orchestration.SandboxNetworkDefault,
+				Effective: container.SandboxNetworkDefault,
 			},
 			wantInMsg: "host networking is an operator decision",
 		},

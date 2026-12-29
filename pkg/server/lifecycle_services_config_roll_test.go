@@ -8,9 +8,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/kvstore"
-	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/scheduler"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	"github.com/jeremyhahn/go-quicbaas/pkg/serviceplane"
@@ -91,7 +91,7 @@ func (l *versionRecordingLauncher) Launch(ctx context.Context, svc *serviceplane
 		if e.ValueFrom != nil && e.ValueFrom.ParameterRef != nil {
 			path := e.ValueFrom.ParameterRef.Path
 			svc.Config = append(svc.Config, serviceplane.ConfigResolution{
-				Kind: orchestration.ConfigSourceParameter, Path: path, Version: parameterVersion(l.reader.parameter(path)),
+				Kind: container.ConfigSourceParameter, Path: path, Version: parameterVersion(l.reader.parameter(path)),
 			})
 		}
 	}
@@ -292,10 +292,10 @@ func TestServiceConfigVersions_RefusalsAreTyped(t *testing.T) {
 			breakIt(r, svc)
 			version, err := serviceConfigVersions{launcher: r.node}.Version(context.Background(), svc, configRollPath)
 			var unresolved *ConfigUnresolvedError
-			if version != "" || !errors.As(err, &unresolved) || !errors.Is(err, orchestration.ErrConfigUnresolved) {
+			if version != "" || !errors.As(err, &unresolved) || !errors.Is(err, container.ErrConfigUnresolved) {
 				t.Fatalf("Version = %q, %v, want a *ConfigUnresolvedError", version, err)
 			}
-			if unresolved.Source != orchestration.ConfigSourceParameter || unresolved.Path != configRollPath || strings.Contains(err.Error(), configTestDBURL) {
+			if unresolved.Source != container.ConfigSourceParameter || unresolved.Path != configRollPath || strings.Contains(err.Error(), configTestDBURL) {
 				t.Fatalf("error = %v, want the parameter named and no value", err)
 			}
 		})

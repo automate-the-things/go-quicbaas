@@ -18,7 +18,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	attestationclient "github.com/jeremyhahn/go-quicbaas/sdk/go/client/attestation"
 	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 )
@@ -45,7 +45,7 @@ func TestAppraiseQuoteServiceRequest_LaunchLog(t *testing.T) {
 	if string(got.Quote) != "q" || string(got.EventLog) != "log" || got.ReferenceValues != "golden" || len(got.PCRs[7]) != 1 || got.PCRBank != "sha256" {
 		t.Fatalf("request = %+v", got)
 	}
-	want := []orchestration.MeasurementLogEntry{
+	want := []container.MeasurementLogEntry{
 		{Sequence: 1, Kind: "anchor", Base: []byte("base-1"), PCR: 23, Bank: "sha256", Measurement: []byte("m-1"), Chain: "chain-1"},
 		{
 			Sequence: 2, Kind: "launch", Base: []byte("base-2"), Image: "img", ImageDigest: "sha256:img",

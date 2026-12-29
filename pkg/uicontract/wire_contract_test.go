@@ -23,6 +23,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/sdlc"
 	"github.com/jeremyhahn/go-quicbaas/pkg/sdlc/workerimage"
@@ -113,8 +114,8 @@ func bindings() []binding {
 			// Fleet listings render each node through FleetNodeView, which
 			// adds the served "backends" to the registration's own fields.
 			tsInterface:  "FleetNode",
-			goStruct:     orchestration.FleetNodeView{},
-			goStructName: "orchestration.FleetNodeView",
+			goStruct:     fleetregistry.FleetNodeView{},
+			goStructName: "fleetregistry.FleetNodeView",
 		},
 		{
 			tsInterface:  "SpawnSessionResponse",

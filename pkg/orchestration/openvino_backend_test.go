@@ -21,6 +21,9 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
+	sandboxpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/sandbox"
 )
 
 // ovServer is a stand-in OpenVINO Model Server. It answers a scripted sequence
@@ -70,13 +73,13 @@ func mustJSON(s string) string {
 
 // execRecorder is a container runtime that records what the tool loop ran.
 type execRecorder struct {
-	ContainerRuntime
+	container.ContainerRuntime
 	ran    []string
-	result ExecResult
+	result container.ExecResult
 	err    error
 }
 
-func (e *execRecorder) Exec(_ context.Context, _ string, spec *ExecSpec) (*ExecResult, error) {
+func (e *execRecorder) Exec(_ context.Context, _ string, spec *container.ExecSpec) (*container.ExecResult, error) {
 	e.ran = append(e.ran, strings.Join(spec.Cmd, " "))
 	if e.err != nil {
 		return nil, e.err
@@ -108,7 +111,7 @@ func TestOpenVINOBackend_ToolLoopFeedsResultsBack(t *testing.T) {
 	ts := httptest.NewServer(srv.handler())
 	defer ts.Close()
 
-	runtime := &execRecorder{result: ExecResult{ExitCode: 0, Stdout: "40efc14 remove the guards"}}
+	runtime := &execRecorder{result: container.ExecResult{ExitCode: 0, Stdout: "40efc14 remove the guards"}}
 	b := NewOpenVINOBackend(OpenVINOBackendConfig{BaseURL: ts.URL, DefaultModel: "qwen3-8b"})
 	b.SetContainerRuntime(runtime)
 	b.mu.Lock()
@@ -156,7 +159,7 @@ func TestOpenVINOBackend_ReportsEveryToolCallAsABlock(t *testing.T) {
 	}}
 	ts := httptest.NewServer(srv.handler())
 	defer ts.Close()
-	runtime := &execRecorder{result: ExecResult{ExitCode: 0, Stdout: "ok"}}
+	runtime := &execRecorder{result: container.ExecResult{ExitCode: 0, Stdout: "ok"}}
 	b := NewOpenVINOBackend(OpenVINOBackendConfig{BaseURL: ts.URL, DefaultModel: "qwen3-8b"})
 	b.SetContainerRuntime(runtime)
 	b.mu.Lock()
@@ -204,7 +207,7 @@ func TestOpenVINOBackend_AForcedAnswerSaysSo(t *testing.T) {
 	}}
 	ts := httptest.NewServer(srv.handler())
 	defer ts.Close()
-	runtime := &execRecorder{result: ExecResult{ExitCode: 0, Stdout: "ok"}}
+	runtime := &execRecorder{result: container.ExecResult{ExitCode: 0, Stdout: "ok"}}
 	b := NewOpenVINOBackend(OpenVINOBackendConfig{BaseURL: ts.URL, DefaultModel: "qwen3-8b", MaxToolRounds: 2})
 	b.SetContainerRuntime(runtime)
 	b.mu.Lock()
@@ -261,7 +264,7 @@ func TestOpenVINOBackend_BoundsToolRounds(t *testing.T) {
 	defer ts.Close()
 
 	b := NewOpenVINOBackend(OpenVINOBackendConfig{BaseURL: ts.URL, DefaultModel: "m", MaxToolRounds: 3})
-	b.SetContainerRuntime(&execRecorder{result: ExecResult{Stdout: "."}})
+	b.SetContainerRuntime(&execRecorder{result: container.ExecResult{Stdout: "."}})
 	b.mu.Lock()
 	b.sessions["s"] = &openVINOSession{id: "s", model: "m", containerID: "c"}
 	b.mu.Unlock()
@@ -287,7 +290,7 @@ func TestOpenVINOBackend_ToolFailureIsEvidence(t *testing.T) {
 	defer ts.Close()
 
 	b := NewOpenVINOBackend(OpenVINOBackendConfig{BaseURL: ts.URL, DefaultModel: "m"})
-	b.SetContainerRuntime(&execRecorder{result: ExecResult{ExitCode: 1, Stderr: "No such file"}})
+	b.SetContainerRuntime(&execRecorder{result: container.ExecResult{ExitCode: 1, Stderr: "No such file"}})
 	b.mu.Lock()
 	b.sessions["s"] = &openVINOSession{id: "s", model: "m", containerID: "c"}
 	b.mu.Unlock()
@@ -348,7 +351,7 @@ func TestOpenVINOBackend_SpawnReportsItsContainer(t *testing.T) {
 
 	session, err := backend.Spawn(context.Background(), &SpawnRequest{
 		Model:          "qwen3-8b",
-		SandboxMode:    SandboxModeRequired,
+		SandboxMode:    sandboxpolicy.SandboxModeRequired,
 		ContainerImage: "worker:test",
 	})
 	if err != nil {
@@ -405,7 +408,7 @@ func TestOpenVINOBackend_TheKeepAliveCommandSurvivesTheRuntimeMapping(t *testing
 
 	if _, err := backend.Spawn(context.Background(), &SpawnRequest{
 		Model:          "qwen3-8b",
-		SandboxMode:    SandboxModeRequired,
+		SandboxMode:    sandboxpolicy.SandboxModeRequired,
 		ContainerImage: "worker:test",
 	}); err != nil {
 		t.Fatalf("Spawn: %v", err)
@@ -445,7 +448,7 @@ func TestOpenVINOBackend_TheSpawnEnvironmentReachesTheContainer(t *testing.T) {
 
 	if _, err := backend.Spawn(context.Background(), &SpawnRequest{
 		Model:          "qwen3-8b",
-		SandboxMode:    SandboxModeRequired,
+		SandboxMode:    sandboxpolicy.SandboxModeRequired,
 		ContainerImage: "worker:test",
 		Env:            map[string]string{"SSH_AUTH_SOCK": "/run/agent.sock"},
 	}); err != nil {
@@ -504,7 +507,7 @@ func TestOpenVINOBackend_LastRoundIsAskedToAnswer(t *testing.T) {
 	defer ts.Close()
 
 	b := NewOpenVINOBackend(OpenVINOBackendConfig{BaseURL: ts.URL, DefaultModel: "m", MaxToolRounds: 2})
-	b.SetContainerRuntime(&execRecorder{result: ExecResult{Stdout: "."}})
+	b.SetContainerRuntime(&execRecorder{result: container.ExecResult{Stdout: "."}})
 	b.mu.Lock()
 	b.sessions["s"] = &openVINOSession{id: "s", model: "m", containerID: "c"}
 	b.mu.Unlock()
@@ -546,7 +549,7 @@ func TestOpenVINOBackend_SilentOnLastRoundIsReported(t *testing.T) {
 	defer ts.Close()
 
 	b := NewOpenVINOBackend(OpenVINOBackendConfig{BaseURL: ts.URL, DefaultModel: "m", MaxToolRounds: 1})
-	b.SetContainerRuntime(&execRecorder{result: ExecResult{Stdout: "."}})
+	b.SetContainerRuntime(&execRecorder{result: container.ExecResult{Stdout: "."}})
 	b.mu.Lock()
 	b.sessions["s"] = &openVINOSession{id: "s", model: "m", containerID: "c"}
 	b.mu.Unlock()

@@ -22,6 +22,7 @@ import (
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/kvstore"
+	sandboxpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/sandbox"
 )
 
 // =============================================================================
@@ -212,7 +213,7 @@ func TestSessionRecord_RoundTrip(t *testing.T) {
 		Env:            map[string]string{"FOO": "bar"},
 		ExtraArgs:      []string{"--dangerously-skip-permissions"},
 		MCPServers:     []MCPServerConfig{{Name: QuicBaaSMCPPresetName}},
-		SandboxMode:    SandboxModeNone,
+		SandboxMode:    sandboxpolicy.SandboxModeNone,
 		ContainerImage: "img:1",
 		HostAffinity:   "host-7",
 		BackendLocal:   true,

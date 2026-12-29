@@ -21,6 +21,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	sandboxpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/sandbox"
 )
 
 // =============================================================================
@@ -81,7 +83,7 @@ const WorkerPermissionMode = "acceptEdits"
 // permitted to do.
 //
 // IT IS ONLY EVER PAIRED WITH A CONTAINER. WorkerSpawnArgs returns it for a
-// spawn whose own request states SandboxModeRequired and for no other, so no
+// spawn whose own request states sandboxpolicy.SandboxModeRequired and for no other, so no
 // argument value, policy resolution or configuration order can put it on a
 // session that runs as the daemon.
 //
@@ -445,7 +447,7 @@ func ApplyWorkerSpawnEnvironment(req *SpawnSessionRequest, configDir string) {
 	if req == nil {
 		return
 	}
-	sandboxed := req.EffectiveSandboxMode() == SandboxModeRequired
+	sandboxed := req.EffectiveSandboxMode() == sandboxpolicy.SandboxModeRequired
 	if !hasPermissionGrant(req.ExtraArgs) {
 		req.ExtraArgs = append(req.ExtraArgs, WorkerSpawnArgs(req.Backend, sandboxed)...)
 	}

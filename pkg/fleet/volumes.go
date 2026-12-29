@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
 
@@ -110,7 +111,7 @@ var hostname = os.Hostname
 // quicbaas.owner label is not that work dir is refused, so every volume
 // container is one the startup sweep removes before the recovered volumes are
 // released; without one the sweep never releases them.
-func WrapVolumeRuntime(cfg VolumeConfig, workDir string, inner orchestration.ContainerRuntime) (orchestration.ContainerRuntime, error) {
+func WrapVolumeRuntime(cfg VolumeConfig, workDir string, inner container.ContainerRuntime) (container.ContainerRuntime, error) {
 	if !cfg.Enabled() || inner == nil {
 		return inner, nil
 	}

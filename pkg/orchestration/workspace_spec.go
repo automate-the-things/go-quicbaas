@@ -21,6 +21,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
+	mountpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/mount"
 )
 
 // =============================================================================
@@ -103,7 +106,7 @@ const WorkspaceSigningAgentSocket = "/run/quicbaas/ssh-agent.sock"
 // per-session directory the daemon binds it in. It is fixed by the go-xkms
 // SDK, which is why the mount policy can recognise a signing socket by its
 // shape without being told about any one session.
-const WorkspaceSigningAgentSocketFile = "agent.sock"
+const WorkspaceSigningAgentSocketFile = mountpolicy.SigningAgentSocketFile
 
 // WorkspaceSigningAgentEnv names the environment variable git and ssh read
 // the signing agent's socket path from.
@@ -463,10 +466,10 @@ const allowedSignersTimeLayout = "20060102150405Z"
 // WorkspaceSpecMounts are the read-only mounts a container needs to act on a
 // written spec: the spec directory, and the signing agent's socket when one
 // was started for this spawn.
-func WorkspaceSpecMounts(specDir, signingAgentSocket string) []ContainerMount {
-	mounts := make([]ContainerMount, 0, 2)
+func WorkspaceSpecMounts(specDir, signingAgentSocket string) []container.ContainerMount {
+	mounts := make([]container.ContainerMount, 0, 2)
 	if specDir != "" {
-		mounts = append(mounts, ContainerMount{Source: specDir, Target: WorkspaceSpecDir, ReadOnly: true})
+		mounts = append(mounts, container.ContainerMount{Source: specDir, Target: WorkspaceSpecDir, ReadOnly: true})
 	}
 	if signingAgentSocket != "" {
 		// READ-ONLY: the container asks the agent for signatures, and never
@@ -475,7 +478,7 @@ func WorkspaceSpecMounts(specDir, signingAgentSocket string) []ContainerMount {
 		// (sb_permission covers regular files, directories and symlinks only),
 		// so connect() still works — and it is the condition on which the
 		// mount policy admits the daemon's sockets root at all.
-		mounts = append(mounts, ContainerMount{Source: signingAgentSocket, Target: WorkspaceSigningAgentSocket, ReadOnly: true})
+		mounts = append(mounts, container.ContainerMount{Source: signingAgentSocket, Target: WorkspaceSigningAgentSocket, ReadOnly: true})
 	}
 	return mounts
 }
@@ -524,10 +527,10 @@ func ApplyWorkspaceSpec(req *SpawnSessionRequest, files *WorkspaceSpecFiles, sig
 
 // WorkspaceCredentialMount is the credential tier's mount: a sized tmpfs at
 // WorkspaceCredentialDir with no host source.
-func WorkspaceCredentialMount() ContainerMount {
-	return ContainerMount{
+func WorkspaceCredentialMount() container.ContainerMount {
+	return container.ContainerMount{
 		Target:         WorkspaceCredentialDir,
-		Type:           MountTypeTmpfs,
+		Type:           container.MountTypeTmpfs,
 		TmpfsSizeBytes: WorkspaceCredentialTmpfsBytes,
 	}
 }

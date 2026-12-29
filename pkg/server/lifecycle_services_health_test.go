@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
-	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	"github.com/jeremyhahn/go-quicbaas/pkg/serviceplane"
 	"github.com/jeremyhahn/go-quicbaas/pkg/serviceplane/serviceplanetest"
@@ -80,8 +80,8 @@ func TestContainerLauncher_AdmitsTheProbesItRuns(t *testing.T) {
 }
 
 // Exec lets the sandbox engine run a unit's exec probes: each succeeds.
-func (*sandboxEngine) Exec(context.Context, string, *orchestration.ExecSpec) (*orchestration.ExecResult, error) {
-	return &orchestration.ExecResult{}, nil
+func (*sandboxEngine) Exec(context.Context, string, *container.ExecSpec) (*container.ExecResult, error) {
+	return &container.ExecResult{}, nil
 }
 
 // probedEngine is a sandboxEngine whose exec probes answer per container.
@@ -100,7 +100,7 @@ func newProbedEngine(svc *serviceplane.Service) *probedEngine {
 	return &probedEngine{sandboxEngine: newSandboxEngine(svc), codes: map[string]int{}, silent: map[string]bool{}, execs: map[string]int{}}
 }
 
-func (e *probedEngine) Exec(ctx context.Context, id string, spec *orchestration.ExecSpec) (*orchestration.ExecResult, error) {
+func (e *probedEngine) Exec(ctx context.Context, id string, spec *container.ExecSpec) (*container.ExecResult, error) {
 	e.mu.Lock()
 	e.execs[id+" "+strings.Join(spec.Cmd, " ")]++
 	code, silent := e.codes[id], e.silent[id]
@@ -109,7 +109,7 @@ func (e *probedEngine) Exec(ctx context.Context, id string, spec *orchestration.
 		<-ctx.Done()
 		return nil, ctx.Err()
 	}
-	return &orchestration.ExecResult{ExitCode: code, Stderr: "secret output"}, nil
+	return &container.ExecResult{ExitCode: code, Stderr: "secret output"}, nil
 }
 
 func (e *probedEngine) answer(id string, code int) {
@@ -476,9 +476,9 @@ type execHost struct {
 	execs []string
 }
 
-func (h *execHost) Exec(_ context.Context, id string, spec *orchestration.ExecSpec) (*orchestration.ExecResult, error) {
+func (h *execHost) Exec(_ context.Context, id string, spec *container.ExecSpec) (*container.ExecResult, error) {
 	h.execs = append(h.execs, id+" "+strings.Join(spec.Cmd, " "))
-	return &orchestration.ExecResult{ExitCode: 3}, nil
+	return &container.ExecResult{ExitCode: 3}, nil
 }
 
 // TestMeasuredContainers_Exec: a command runs through the measuring runtime,
@@ -487,7 +487,7 @@ func TestMeasuredContainers_Exec(t *testing.T) {
 	engine := newSandboxEngine(fullUnit())
 	host := &execHost{hostRuntime: hostRuntime{engine}}
 	n := newMeasuredNode(t, engine, host)
-	spec := &orchestration.ExecSpec{Cmd: []string{"/bin/ready"}}
+	spec := &container.ExecSpec{Cmd: []string{"/bin/ready"}}
 	res, err := n.engine.Exec(context.Background(), "web", spec)
 	if err != nil || res.ExitCode != 3 || len(host.execs) != 1 || host.execs[0] != "web /bin/ready" {
 		t.Fatalf("Exec = %+v, %v; the host ran %v", res, err, host.execs)

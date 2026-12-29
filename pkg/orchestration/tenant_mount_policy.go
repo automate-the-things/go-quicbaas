@@ -16,6 +16,9 @@ package orchestration
 import (
 	"context"
 	"fmt"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
+	mountpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/mount"
 )
 
 // MountDecision is a tenant's signed mount policy's answer for the mounts of
@@ -36,7 +39,7 @@ type MountDecision struct {
 // stands; an error refuses the spawn, since a policy that cannot be read or
 // verified is never treated as no policy.
 type TenantMountLookup interface {
-	DecideMounts(ctx context.Context, tenantID string, daemon *MountPolicy, storageTenant, field string, mounts []ContainerMount) (*MountDecision, error)
+	DecideMounts(ctx context.Context, tenantID string, daemon *mountpolicy.MountPolicy, storageTenant, field string, mounts []container.ContainerMount) (*MountDecision, error)
 }
 
 // TenantMountDeniedError reports a spawn mount the operator's policy admits
@@ -58,7 +61,7 @@ func (e *TenantMountDeniedError) Error() string {
 // authorizeMounts authorizes the mounts of one spawn request field: the
 // daemon's mount policy first, then, when the registered tenant policy
 // provider can answer, the tenant's signed mount policy.
-func (s *agentServiceImpl) authorizeMounts(ctx context.Context, storageTenant, field string, mounts []ContainerMount) error {
+func (s *agentServiceImpl) authorizeMounts(ctx context.Context, storageTenant, field string, mounts []container.ContainerMount) error {
 	if err := s.mountPolicy.Authorize(storageTenant, field, mounts); err != nil {
 		return err
 	}

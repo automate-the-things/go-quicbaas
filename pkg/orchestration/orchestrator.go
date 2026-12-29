@@ -30,11 +30,14 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	qerrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/internal/fleetnodecert"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration/prompts"
+	mountpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/mount"
+	sandboxpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/sandbox"
 )
 
 // agentServiceImpl implements the AgentService interface.
@@ -44,14 +47,14 @@ type agentServiceImpl struct {
 	projects         sync.Map // map[string]*RegisteredProject
 	sessions         sync.Map // map[string]*sessionRecord
 	tenantGuard      *TenantGuard
-	taskStore        TaskStore          // distributed task store
-	channelServer    *ChannelServer     // MCP channel for Claude Code events
-	containerRuntime ContainerRuntime   // OCI container runtime
-	messaging        MessagingPublisher // pub/sub for cross-host coordination
-	leadAgent        *LeadAgentConfig   // optional lead agent for auto-orchestration
-	leadSessionID    string             // session ID for the lead agent
-	fleetRegistry    FleetRegistry      // fleet node registry
-	jobs             sync.Map           // map[string]*runningJob
+	taskStore        TaskStore                   // distributed task store
+	channelServer    *ChannelServer              // MCP channel for Claude Code events
+	containerRuntime container.ContainerRuntime  // OCI container runtime
+	messaging        MessagingPublisher          // pub/sub for cross-host coordination
+	leadAgent        *LeadAgentConfig            // optional lead agent for auto-orchestration
+	leadSessionID    string                      // session ID for the lead agent
+	fleetRegistry    fleetregistry.FleetRegistry // fleet node registry
+	jobs             sync.Map                    // map[string]*runningJob
 
 	// resumedSettled closes once every job the last recovery resumed has
 	// settled its lease; see ResumedJobsSettled. Nil before any recovery.
@@ -62,8 +65,8 @@ type agentServiceImpl struct {
 	intakePolicy     IntakePolicy       // the intake decision through the policy engine; nil = Go default
 	logger           interfaces.Logger
 	eventSubscribers sync.Map // map[string]*subscriberList keyed by tenantID/jobID
-	sandboxPolicy    SandboxPolicy
-	trustPolicy      TrustPolicy                        // integrity floor every spawn resolves against
+	sandboxPolicy    sandboxpolicy.SandboxPolicy
+	trustPolicy      container.TrustPolicy              // integrity floor every spawn resolves against
 	tenantPolicies   TenantPolicyProvider               // optional resolver for per-tenant overrides
 	remoteResolver   RemoteBackendResolver              // optional: routes daemon-kind registrations to RemoteACPBackend
 	sessionLog       SessionEventLog                    // optional: append-only per-session event log for attach/replay
@@ -78,7 +81,7 @@ type agentServiceImpl struct {
 	agentDirectory   *AgentDirectory                    // optional: the tenant agent catalog a spawn naming an Agent or pool resolves against
 	lifecyclePolicy  JobLifecyclePolicy                 // operator command allowlist + per-stage bounds handed to every control loop
 	projectStore     ProjectStore                       // optional: durable project records for managed workspaces
-	mountPolicy      *MountPolicy                       // optional: bind-mount policy; nil denies every host mount
+	mountPolicy      *mountpolicy.MountPolicy           // optional: bind-mount policy; nil denies every host mount
 	workspaces       WorkspaceProvisioner               // optional: provisions named workspaces for in-process spawns; nil refuses them
 
 	// accountStore is the pooled provider account metadata store. Optional:
@@ -227,7 +230,7 @@ type agentServiceImpl struct {
 type TenantPolicyProvider interface {
 	// SandboxPolicy returns the tenant's sandbox policy override if one is
 	// configured, or nil to defer to the server-level policy.
-	SandboxPolicy(tenantID string) *SandboxPolicy
+	SandboxPolicy(tenantID string) *sandboxpolicy.SandboxPolicy
 }
 
 // TenantTrustPolicyProvider is the trust-axis counterpart of
@@ -242,7 +245,7 @@ type TenantPolicyProvider interface {
 type TenantTrustPolicyProvider interface {
 	// TrustPolicy returns the tenant's trust policy override if one is
 	// configured, or nil to defer to the server-level policy.
-	TrustPolicy(tenantID string) *TrustPolicy
+	TrustPolicy(tenantID string) *container.TrustPolicy
 }
 
 // TenantPolicyLookup is the context-aware, fallible form of TenantPolicyProvider
@@ -251,15 +254,15 @@ type TenantTrustPolicyProvider interface {
 // refuses the spawn: a tenant override that cannot be read or verified is never
 // treated as no override. A nil policy with a nil error defers to the server.
 type TenantPolicyLookup interface {
-	LookupSandboxPolicy(ctx context.Context, tenantID string) (*SandboxPolicy, error)
-	LookupTrustPolicy(ctx context.Context, tenantID string) (*TrustPolicy, error)
+	LookupSandboxPolicy(ctx context.Context, tenantID string) (*sandboxpolicy.SandboxPolicy, error)
+	LookupTrustPolicy(ctx context.Context, tenantID string) (*container.TrustPolicy, error)
 }
 
 // RemoteBackendResolver lets the BackendDispatcher route a backend name to a
 // remote daemon (e.g., RemoteACPBackend) before falling back to locally
 // registered backends. Returning (backend, true) wins; (nil, false) defers
 // to the local lookup. Implementations are typically driven by the
-// FleetRegistry, matching registrations where kind=daemon and backend=name.
+// fleetregistry.FleetRegistry, matching registrations where kind=daemon and backend=name.
 //
 // Routing hints beyond backend+projectID (e.g. host affinity) are threaded
 // via the context using WithHostAffinity / HostAffinityFromContext so this
@@ -723,7 +726,7 @@ func (s *agentServiceImpl) SetChannelServer(cs *ChannelServer) {
 // SetContainerRuntime configures the OCI container runtime for sandboxed
 // agent sessions. When set, SpawnSession requests with Sandboxed=true
 // will launch containers instead of spawning directly via the backend.
-func (s *agentServiceImpl) SetContainerRuntime(rt ContainerRuntime) {
+func (s *agentServiceImpl) SetContainerRuntime(rt container.ContainerRuntime) {
 	s.containerRuntime = rt
 }
 
@@ -751,7 +754,7 @@ func (s *agentServiceImpl) SetLeadSessionID(id string) {
 // SetFleetRegistry configures the fleet registry for tracking
 // and managing agents across hosts. When set, agent registration,
 // heartbeat, and fleet management operations become available.
-func (s *agentServiceImpl) SetFleetRegistry(registry FleetRegistry) {
+func (s *agentServiceImpl) SetFleetRegistry(registry fleetregistry.FleetRegistry) {
 	s.fleetRegistry = registry
 }
 
@@ -976,9 +979,9 @@ func (s *agentServiceImpl) ListTaskArtifacts(ctx context.Context, tenantID, task
 }
 
 // SetSandboxPolicy sets the server-level policy that governs how
-// SandboxModeDefault is resolved and which explicit SandboxMode values are
-// permitted. Unset policies default to SandboxPolicyRequired.
-func (s *agentServiceImpl) SetSandboxPolicy(policy SandboxPolicy) {
+// sandboxpolicy.SandboxModeDefault is resolved and which explicit SandboxMode values are
+// permitted. Unset policies default to sandboxpolicy.SandboxPolicyRequired.
+func (s *agentServiceImpl) SetSandboxPolicy(policy sandboxpolicy.SandboxPolicy) {
 	s.sandboxPolicy = policy
 }
 
@@ -1020,7 +1023,7 @@ func (s *agentServiceImpl) ProjectStore() ProjectStore {
 // spawn request would place in an agent sandbox — the resolved work directory,
 // any caller-supplied container-spec mounts, and ExtraMounts. Bind mounts are
 // deny-by-default: with no policy wired, every one of them is refused.
-func (s *agentServiceImpl) SetMountPolicy(policy *MountPolicy) {
+func (s *agentServiceImpl) SetMountPolicy(policy *mountpolicy.MountPolicy) {
 	s.mountPolicy = policy
 }
 
@@ -1029,12 +1032,12 @@ func (s *agentServiceImpl) SetMountPolicy(policy *MountPolicy) {
 // TrustLevelDefault to TrustLevelNone and rejects nothing; a stricter policy
 // raises the floor for every request, including the ones that name no level at
 // all, and refuses a level the target host cannot prove.
-func (s *agentServiceImpl) SetTrustPolicy(policy TrustPolicy) {
+func (s *agentServiceImpl) SetTrustPolicy(policy container.TrustPolicy) {
 	s.trustPolicy = policy
 }
 
 // TrustPolicy returns the configured integrity floor.
-func (s *agentServiceImpl) TrustPolicy() TrustPolicy {
+func (s *agentServiceImpl) TrustPolicy() container.TrustPolicy {
 	return s.trustPolicy
 }
 
@@ -1199,12 +1202,12 @@ func (s *agentServiceImpl) resolveSandboxMode(
 	ctx context.Context,
 	req *SpawnSessionRequest,
 	backendHasRuntime bool,
-) (SandboxMode, error) {
-	var tenantOverride *SandboxPolicy
+) (sandboxpolicy.SandboxMode, error) {
+	var tenantOverride *sandboxpolicy.SandboxPolicy
 	if lookup, ok := s.tenantPolicies.(TenantPolicyLookup); ok {
 		p, err := lookup.LookupSandboxPolicy(ctx, TenantFromContext(ctx))
 		if err != nil {
-			return SandboxModeDefault, fmt.Errorf("orchestration: tenant sandbox policy: %w", err)
+			return sandboxpolicy.SandboxModeDefault, fmt.Errorf("orchestration: tenant sandbox policy: %w", err)
 		}
 		tenantOverride = p
 	} else if s.tenantPolicies != nil {
@@ -1212,7 +1215,7 @@ func (s *agentServiceImpl) resolveSandboxMode(
 	}
 	hasRuntime := backendHasRuntime ||
 		(s.containerRuntime != nil && s.containerRuntime.IsAvailable())
-	return ResolveSandboxMode(req.EffectiveSandboxMode(), s.sandboxPolicy, tenantOverride, hasRuntime)
+	return sandboxpolicy.ResolveSandboxMode(req.EffectiveSandboxMode(), s.sandboxPolicy, tenantOverride, hasRuntime)
 }
 
 // resolveTrustLevel turns a requested TrustLevel into the effective integrity
@@ -1223,20 +1226,20 @@ func (s *agentServiceImpl) resolveSandboxMode(
 // spawn instead of silently degrading to no integrity guarantee at all.
 func (s *agentServiceImpl) resolveTrustLevel(
 	ctx context.Context,
-	requested TrustLevel,
+	requested container.TrustLevel,
 	backend AgentBackend,
-) (TrustLevel, error) {
-	var tenantOverride *TrustPolicy
+) (container.TrustLevel, error) {
+	var tenantOverride *container.TrustPolicy
 	if lookup, ok := s.tenantPolicies.(TenantPolicyLookup); ok {
 		p, err := lookup.LookupTrustPolicy(ctx, TenantFromContext(ctx))
 		if err != nil {
-			return TrustLevelDefault, fmt.Errorf("orchestration: tenant trust policy: %w", err)
+			return container.TrustLevelDefault, fmt.Errorf("orchestration: tenant trust policy: %w", err)
 		}
 		tenantOverride = p
 	} else if provider, ok := s.tenantPolicies.(TenantTrustPolicyProvider); ok {
 		tenantOverride = provider.TrustPolicy(TenantFromContext(ctx))
 	}
-	return ResolveTrustLevel(requested, s.trustPolicy, tenantOverride, s.trustCapabilities(backend))
+	return container.ResolveTrustLevel(requested, s.trustPolicy, tenantOverride, s.trustCapabilities(backend))
 }
 
 // trustCapabilities reports what the runtime that will launch this spawn can
@@ -1247,7 +1250,7 @@ func (s *agentServiceImpl) resolveTrustLevel(
 // The zero value — no capability at all — is returned for a remote spawn and
 // for a spawn with no runtime, so a required tier fails closed rather than
 // resolving to an unprovable claim.
-func (s *agentServiceImpl) trustCapabilities(backend AgentBackend) TrustCapabilities {
+func (s *agentServiceImpl) trustCapabilities(backend AgentBackend) container.TrustCapabilities {
 	if acp, ok := backend.(*ACPBackend); ok && acp.containerRuntime != nil {
 		return runtimeTrustCapabilities(acp.containerRuntime)
 	}
@@ -1259,23 +1262,23 @@ func (s *agentServiceImpl) trustCapabilities(backend AgentBackend) TrustCapabili
 // the pinned content digest. ExecContainerRuntime satisfies it; a runtime that
 // does not is not credited with digest pinning it cannot enforce.
 type pinVerifyingRuntime interface {
-	VerifyPinnedImage(ctx context.Context, spec *ContainerSpec, containerID string) error
+	VerifyPinnedImage(ctx context.Context, spec *container.ContainerSpec, containerID string) error
 }
 
 // runtimeTrustCapabilities reports the tiers one runtime can satisfy.
-func runtimeTrustCapabilities(runtime ContainerRuntime) TrustCapabilities {
+func runtimeTrustCapabilities(runtime container.ContainerRuntime) container.TrustCapabilities {
 	if runtime == nil || !runtime.IsAvailable() {
-		return TrustCapabilities{}
+		return container.TrustCapabilities{}
 	}
 	// An attesting runtime answers for itself across all three tiers.
 	// A wrapper (VolumeRuntime) answers with the runtime it wraps.
-	if attesting, ok := RuntimeAs[AttestingContainerRuntime](runtime); ok {
+	if attesting, ok := container.RuntimeAs[container.AttestingContainerRuntime](runtime); ok {
 		return attesting.TrustCapabilities()
 	}
-	if _, ok := RuntimeAs[pinVerifyingRuntime](runtime); ok {
-		return TrustCapabilities{DigestPinning: true}
+	if _, ok := container.RuntimeAs[pinVerifyingRuntime](runtime); ok {
+		return container.TrustCapabilities{DigestPinning: true}
 	}
-	return TrustCapabilities{}
+	return container.TrustCapabilities{}
 }
 
 // validateTenant checks tenant access if the guard is configured.
@@ -1698,7 +1701,7 @@ func (s *agentServiceImpl) SpawnSession(ctx context.Context, req *SpawnSessionRe
 		provisioned = p
 		workDir = p.Dir
 		local := *req
-		local.ExtraMounts = append(append([]ContainerMount(nil), req.ExtraMounts...),
+		local.ExtraMounts = append(append([]container.ContainerMount(nil), req.ExtraMounts...),
 			WorkspaceSpecMounts(p.SpecDir, "")...)
 		req = &local
 	case req.Workspace != nil:
@@ -1776,7 +1779,7 @@ func (s *agentServiceImpl) SpawnSession(ctx context.Context, req *SpawnSessionRe
 	// signed policies, which only narrow them. Deny-by-default: with no mount
 	// policy wired every host mount is refused. A resumed session is launched
 	// through the same check (resumeSession). See authorizeSandboxLaunch.
-	var containerMounts []ContainerMount
+	var containerMounts []container.ContainerMount
 	if req.ContainerConfig != nil {
 		containerMounts = req.ContainerConfig.Mounts
 	}
@@ -1811,7 +1814,7 @@ func (s *agentServiceImpl) SpawnSession(ctx context.Context, req *SpawnSessionRe
 	durable := newDurableSessionRecord(
 		req, storageTenant, workDir, model, effectiveMode, effectiveTrust, sessionHost, backendLocal)
 
-	if effectiveMode == SandboxModeRequired && !backendHandlesContainers && s.containerRuntime != nil && s.containerRuntime.IsAvailable() {
+	if effectiveMode == sandboxpolicy.SandboxModeRequired && !backendHandlesContainers && s.containerRuntime != nil && s.containerRuntime.IsAvailable() {
 		containerID, spawnErr := s.spawnSandboxedSession(
 			ctx, req, workDir, model, effectiveTrust, effectiveNetwork, sandboxSecurityFor(backend), effectiveStorage)
 		if spawnErr != nil {
@@ -1867,7 +1870,7 @@ func (s *agentServiceImpl) SpawnSession(ctx context.Context, req *SpawnSessionRe
 		}
 
 		s.logger.Debugf("spawned sandboxed session: id=%s backend=%s container=%s",
-			sessionID, req.Backend, truncateID(containerID))
+			sessionID, req.Backend, container.TruncateID(containerID))
 
 		s.publishEvent(ctx, tenantID, "session_spawned", map[string]string{
 			"session_id":   sessionID,
@@ -1902,10 +1905,10 @@ func (s *agentServiceImpl) SpawnSession(ctx context.Context, req *SpawnSessionRe
 		SystemPrompt:    ComposePrompt(req.SystemPrompt, req.PromptAppend),
 		Env:             req.Env,
 		ExtraArgs:       req.ExtraArgs,
-		ExtraMounts:     append([]ContainerMount(nil), req.ExtraMounts...),
+		ExtraMounts:     append([]container.ContainerMount(nil), req.ExtraMounts...),
 		Persistent:      req.Persistent,
 		SandboxMode:     effectiveMode,
-		Sandboxed:       effectiveMode == SandboxModeRequired,
+		Sandboxed:       effectiveMode == sandboxpolicy.SandboxModeRequired,
 		TrustLevel:      effectiveTrust,
 		Storage:         effectiveStorage,
 		ContainerImage:  req.ContainerImage,
@@ -2227,11 +2230,11 @@ func (s *agentServiceImpl) authorizeSandboxMounts(ctx context.Context, launch sa
 			return err
 		}
 	}
-	if launch.mode != SandboxModeRequired {
+	if launch.mode != sandboxpolicy.SandboxModeRequired {
 		return nil
 	}
 	if launch.workDir != "" && launch.workDir != WorkDirCurrent {
-		if err := s.authorizeMounts(ctx, tenantID, MountFieldWorkDir, []ContainerMount{{Source: launch.workDir}}); err != nil {
+		if err := s.authorizeMounts(ctx, tenantID, MountFieldWorkDir, []container.ContainerMount{{Source: launch.workDir}}); err != nil {
 			return err
 		}
 	}
@@ -2248,10 +2251,10 @@ func (s *agentServiceImpl) authorizeSandboxMounts(ctx context.Context, launch sa
 // the request, a resume from the session's durable record, so both are
 // authorized on what the replacement container really gets.
 type sandboxLaunch struct {
-	extraMounts      []ContainerMount
+	extraMounts      []container.ContainerMount
 	workDir          string
-	containerMounts  []ContainerMount
-	mode             SandboxMode
+	containerMounts  []container.ContainerMount
+	mode             sandboxpolicy.SandboxMode
 	requestedNetwork string
 }
 
@@ -2264,23 +2267,23 @@ type sandboxLaunch struct {
 // sandbox_network_policy.go), and the tenant's signed sandbox-network policy
 // can only refuse the network the operator configured, never pick another.
 // It returns the network the container is launched in.
-func (s *agentServiceImpl) authorizeSandboxLaunch(ctx context.Context, backend AgentBackend, launch sandboxLaunch) (SandboxNetwork, error) {
+func (s *agentServiceImpl) authorizeSandboxLaunch(ctx context.Context, backend AgentBackend, launch sandboxLaunch) (container.SandboxNetwork, error) {
 	if err := s.authorizeSandboxMounts(ctx, launch); err != nil {
-		return SandboxNetworkDefault, err
+		return container.SandboxNetworkDefault, err
 	}
 	network, err := s.resolveSandboxNetwork(backend, launch.requestedNetwork)
 	if err != nil {
-		return SandboxNetworkDefault, err
+		return container.SandboxNetworkDefault, err
 	}
 	// The sandbox-network kind governs a container's network mode: a launch
-	// in SandboxModeNone starts no container, so the tenant's network list has
+	// in sandboxpolicy.SandboxModeNone starts no container, so the tenant's network list has
 	// nothing to decide. A request for host networking was refused above for
 	// every mode.
-	if launch.mode == SandboxModeNone {
+	if launch.mode == sandboxpolicy.SandboxModeNone {
 		return network, nil
 	}
 	if err := s.authorizeTenantSandboxNetwork(ctx, network, launch.requestedNetwork); err != nil {
-		return SandboxNetworkDefault, err
+		return container.SandboxNetworkDefault, err
 	}
 	return network, nil
 }
@@ -2288,7 +2291,7 @@ func (s *agentServiceImpl) authorizeSandboxLaunch(ctx context.Context, backend A
 // refuseSpawnPrivileges refuses a spawn caller's ContainerConfig that asks
 // for the broker class, a host device or a volume claim. Those are granted
 // only to an operator-configured service launch, never to a spawn caller.
-func refuseSpawnPrivileges(cfg *ContainerSpec) error {
+func refuseSpawnPrivileges(cfg *container.ContainerSpec) error {
 	switch {
 	case cfg.PrivilegeClass != "":
 		return &InputValidationError{Field: "container_config.privilege_class", Message: "not accepted on a spawn request"}
@@ -2312,13 +2315,13 @@ func (s *agentServiceImpl) spawnSandboxedSession(
 	req *SpawnSessionRequest,
 	workDir string,
 	model string,
-	trustLevel TrustLevel,
-	network SandboxNetwork,
-	security SandboxSecurity,
+	trustLevel container.TrustLevel,
+	network container.SandboxNetwork,
+	security container.SandboxSecurity,
 	storage WorkspaceStoragePlan,
 ) (string, error) {
 	// Use the provided container config, or build one from request fields.
-	var spec *ContainerSpec
+	var spec *container.ContainerSpec
 	if req.ContainerConfig != nil {
 		// Broker access, host devices and volumes are granted only to an
 		// operator-configured service launch, never to a spawn caller.
@@ -2334,7 +2337,7 @@ func (s *agentServiceImpl) spawnSandboxedSession(
 				Message:  "sandboxed session requires a container image",
 			}
 		}
-		spec = &ContainerSpec{
+		spec = &container.ContainerSpec{
 			Image:      image,
 			Env:        req.Env,
 			WorkDir:    workDir,
@@ -2366,7 +2369,7 @@ func (s *agentServiceImpl) spawnSandboxedSession(
 	// "." fallback names the daemon's own directory and is carried as the
 	// container's WorkDir alone.
 	if filepath.IsAbs(workDir) && len(spec.Mounts) == 0 {
-		spec.Mounts = []ContainerMount{{
+		spec.Mounts = []container.ContainerMount{{
 			Source: workDir,
 			Target: workDir,
 		}}
@@ -4156,7 +4159,7 @@ func (s *agentServiceImpl) matchFleetNodeForTaskScoped(ctx context.Context, task
 		item.RequiredCapabilities = []string{"gpu"}
 	}
 
-	agents, listErr := s.fleetRegistry.ListFleetNodes(ctx, task.TenantID, &FleetNodeFilter{})
+	agents, listErr := s.fleetRegistry.ListFleetNodes(ctx, task.TenantID, &fleetregistry.FleetNodeFilter{})
 	if listErr != nil {
 		return "", &NoMatchingFleetNodeError{
 			Constraint: "agent_list",
@@ -4165,9 +4168,9 @@ func (s *agentServiceImpl) matchFleetNodeForTaskScoped(ctx context.Context, task
 	}
 
 	// Filter to online agents only.
-	online := make([]*FleetNode, 0, len(agents))
+	online := make([]*fleetregistry.FleetNode, 0, len(agents))
 	for _, a := range agents {
-		if a.Status != FleetNodeStatusOffline && a.Status != FleetNodeStatusError {
+		if a.Status != fleetregistry.FleetNodeStatusOffline && a.Status != fleetregistry.FleetNodeStatusError {
 			online = append(online, a)
 		}
 	}
@@ -4214,12 +4217,12 @@ func (s *agentServiceImpl) matchFleetNodeForTaskScoped(ctx context.Context, task
 // that simply admits none of the online agents surfaces a NoMatchingFleetNodeError
 // naming that constraint, so the task's recorded dispatch reason says the role
 // matrix refused rather than blaming routing.
-func (s *agentServiceImpl) projectEligibleAgents(ctx context.Context, task *Task, online []*FleetNode) ([]*FleetNode, error) {
+func (s *agentServiceImpl) projectEligibleAgents(ctx context.Context, task *Task, online []*fleetregistry.FleetNode) ([]*fleetregistry.FleetNode, error) {
 	if s.projectAuthz == nil || task.ProjectID == "" {
 		return online, nil
 	}
 
-	eligible := make([]*FleetNode, 0, len(online))
+	eligible := make([]*fleetregistry.FleetNode, 0, len(online))
 	var unresolved *ProjectUnresolvedError
 	for _, agent := range online {
 		if agent == nil {
@@ -4486,7 +4489,7 @@ func (s *agentServiceImpl) reconcileSpawnedContainerState(
 	switch {
 	case err == nil && running:
 		return false, nil
-	case err != nil && !errors.As(err, new(*ContainerNotFoundError)):
+	case err != nil && !errors.As(err, new(*container.ContainerNotFoundError)):
 		// The probe could not answer. Nothing is known; nothing is written.
 		return false, nil
 	}
@@ -4504,7 +4507,7 @@ func (s *agentServiceImpl) reconcileSpawnedContainerState(
 	if record, err := s.store.GetSession(ctx, storageTenant, sessionID); err != nil || record.Status != SessionStateClosed {
 		return true, &AgentServiceError{
 			Sentinel: ErrAgentServiceUnavailable,
-			Message: "container " + truncateID(containerID) + " for session " + sessionID +
+			Message: "container " + container.TruncateID(containerID) + " for session " + sessionID +
 				" exited before its record was persisted and the record could not be closed",
 		}
 	}
@@ -5581,7 +5584,7 @@ func (s *agentServiceImpl) resolveBackendForSpawn(ctx context.Context, name, pro
 // because the spawn must run on that host — to reach a model server only it
 // can reach, say — and a local backend that happens to serve the same name is
 // not that host. This daemon's own in-process agent is registered like any
-// other (FleetNodeKindEmbedded), so a pin naming this host still resolves through
+// other (fleetregistry.FleetNodeKindEmbedded), so a pin naming this host still resolves through
 // the fleet.
 func strictAffinityRefusal(ctx context.Context, backend string) error {
 	affinity := strings.TrimSpace(HostAffinityFromContext(ctx))
@@ -5886,21 +5889,21 @@ func extractJSON(text string) string {
 }
 
 // RegisterFleetNode registers an agent with the fleet registry.
-func (s *agentServiceImpl) RegisterFleetNode(ctx context.Context, req *RegisterFleetNodeRequest) (*RegisterFleetNodeResponse, error) {
+func (s *agentServiceImpl) RegisterFleetNode(ctx context.Context, req *fleetregistry.RegisterFleetNodeRequest) (*fleetregistry.RegisterFleetNodeResponse, error) {
 	if err := s.validateTenant(ctx); err != nil {
 		return nil, err
 	}
 	if s.fleetRegistry == nil {
-		return nil, &AgentServiceError{Sentinel: ErrFleetRegistryRequired, Message: "agent registry not configured"}
+		return nil, &AgentServiceError{Sentinel: fleetregistry.ErrFleetRegistryRequired, Message: "agent registry not configured"}
 	}
 	if req.Name == "" {
-		return nil, &AgentServiceError{Sentinel: ErrFleetNodeNameRequired}
+		return nil, &AgentServiceError{Sentinel: fleetregistry.ErrFleetNodeNameRequired}
 	}
 	if req.Host == "" {
-		return nil, &AgentServiceError{Sentinel: ErrFleetNodeHostRequired}
+		return nil, &AgentServiceError{Sentinel: fleetregistry.ErrFleetNodeHostRequired}
 	}
 	if req.NodeType == "" {
-		return nil, &AgentServiceError{Sentinel: ErrFleetNodeTypeRequired}
+		return nil, &AgentServiceError{Sentinel: fleetregistry.ErrFleetNodeTypeRequired}
 	}
 	if err := s.requireRegistrationTenant(ctx, req.TenantID); err != nil {
 		return nil, err
@@ -5914,7 +5917,7 @@ func (s *agentServiceImpl) RegisterFleetNode(ctx context.Context, req *RegisterF
 		}
 	}
 
-	agent := &FleetNode{
+	agent := &fleetregistry.FleetNode{
 		ID:           id,
 		TenantID:     req.TenantID,
 		Name:         req.Name,
@@ -5924,7 +5927,7 @@ func (s *agentServiceImpl) RegisterFleetNode(ctx context.Context, req *RegisterF
 		NodeType:     req.NodeType,
 		Capabilities: req.Capabilities,
 		WorkDir:      req.WorkDir,
-		Status:       FleetNodeStatusRegistered,
+		Status:       fleetregistry.FleetNodeStatusRegistered,
 		// The cert_ keys are the enrolling certificate's to fill; a caller
 		// never sets one.
 		Metadata: fleetnodecert.CallerMetadata(req.Metadata),
@@ -5944,7 +5947,7 @@ func (s *agentServiceImpl) RegisterFleetNode(ctx context.Context, req *RegisterF
 		"agent_type": agent.NodeType,
 	})
 
-	return &RegisterFleetNodeResponse{Node: agent}, nil
+	return &fleetregistry.RegisterFleetNodeResponse{Node: agent}, nil
 }
 
 // SetTenantResolver attaches the tenant directory a fleet registration's
@@ -5964,12 +5967,12 @@ func (s *agentServiceImpl) requireRegistrationTenant(ctx context.Context, tenant
 }
 
 // GetFleetNode retrieves a registered agent by ID.
-func (s *agentServiceImpl) GetFleetNode(ctx context.Context, tenantID, agentID string) (*FleetNode, error) {
+func (s *agentServiceImpl) GetFleetNode(ctx context.Context, tenantID, agentID string) (*fleetregistry.FleetNode, error) {
 	if err := s.validateTenant(ctx); err != nil {
 		return nil, err
 	}
 	if s.fleetRegistry == nil {
-		return nil, &AgentServiceError{Sentinel: ErrFleetRegistryRequired, Message: "agent registry not configured"}
+		return nil, &AgentServiceError{Sentinel: fleetregistry.ErrFleetRegistryRequired, Message: "agent registry not configured"}
 	}
 	return s.fleetRegistry.GetFleetNode(ctx, tenantID, agentID)
 }
@@ -5980,7 +5983,7 @@ func (s *agentServiceImpl) GetFleetNode(ctx context.Context, tenantID, agentID s
 // check runs before the scan because the store does not refuse a foreign
 // prefix: it scans within the caller's own keyspace and finds nothing there,
 // which read as "this tenant has no fleet nodes".
-func (s *agentServiceImpl) ListFleetNodes(ctx context.Context, tenantID string, filter *FleetNodeFilter) ([]*FleetNode, error) {
+func (s *agentServiceImpl) ListFleetNodes(ctx context.Context, tenantID string, filter *fleetregistry.FleetNodeFilter) ([]*fleetregistry.FleetNode, error) {
 	if err := s.validateTenant(ctx); err != nil {
 		return nil, err
 	}
@@ -5988,7 +5991,7 @@ func (s *agentServiceImpl) ListFleetNodes(ctx context.Context, tenantID string, 
 		return nil, err
 	}
 	if s.fleetRegistry == nil {
-		return nil, &AgentServiceError{Sentinel: ErrFleetRegistryRequired, Message: "agent registry not configured"}
+		return nil, &AgentServiceError{Sentinel: fleetregistry.ErrFleetRegistryRequired, Message: "agent registry not configured"}
 	}
 	return s.fleetRegistry.ListFleetNodes(ctx, tenantID, filter)
 }
@@ -5999,7 +6002,7 @@ func (s *agentServiceImpl) RemoveFleetNode(ctx context.Context, tenantID, agentI
 		return err
 	}
 	if s.fleetRegistry == nil {
-		return &AgentServiceError{Sentinel: ErrFleetRegistryRequired, Message: "agent registry not configured"}
+		return &AgentServiceError{Sentinel: fleetregistry.ErrFleetRegistryRequired, Message: "agent registry not configured"}
 	}
 	// The registration is read BEFORE it is removed: the sessions pinned to an
 	// agent are found by the host names the registration carries, and once it
@@ -6036,14 +6039,14 @@ func (s *agentServiceImpl) RemoveFleetNode(ctx context.Context, tenantID, agentI
 //
 // observed is what the daemon said about itself on this heartbeat; nil when
 // the transport carries no served list, which reconciles nothing. See
-// FleetNodeObservation for why an observation that reports NO served backend is
+// fleetregistry.FleetNodeObservation for why an observation that reports NO served backend is
 // refused rather than applied.
-func (s *agentServiceImpl) FleetNodeHeartbeat(ctx context.Context, tenantID, agentID string, observed *FleetNodeObservation) error {
+func (s *agentServiceImpl) FleetNodeHeartbeat(ctx context.Context, tenantID, agentID string, observed *fleetregistry.FleetNodeObservation) error {
 	if err := s.validateTenant(ctx); err != nil {
 		return err
 	}
 	if s.fleetRegistry == nil {
-		return &AgentServiceError{Sentinel: ErrFleetRegistryRequired, Message: "agent registry not configured"}
+		return &AgentServiceError{Sentinel: fleetregistry.ErrFleetRegistryRequired, Message: "agent registry not configured"}
 	}
 	if err := s.fleetRegistry.Heartbeat(ctx, tenantID, agentID, observed); err != nil {
 		return err

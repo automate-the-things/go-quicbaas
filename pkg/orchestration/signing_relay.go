@@ -26,6 +26,7 @@ import (
 	sshagent "golang.org/x/crypto/ssh/agent"
 
 	"github.com/jeremyhahn/go-quicbaas/api/proto"
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 )
@@ -103,19 +104,19 @@ type SigningRelayAuditor interface {
 }
 
 // signingRelayMount returns the spawn's mount of the daemon's signing socket.
-func signingRelayMount(req *SpawnRequest) (ContainerMount, bool) {
+func signingRelayMount(req *SpawnRequest) (container.ContainerMount, bool) {
 	for _, mount := range req.ExtraMounts {
 		if mount.Target == WorkspaceSigningAgentSocket {
 			return mount, true
 		}
 	}
-	return ContainerMount{}, false
+	return container.ContainerMount{}, false
 }
 
 // WithoutSigningMount returns the mounts less the signing socket's: the relay
 // replaces it on the agent, which could not have mounted it anyway.
-func WithoutSigningMount(mounts []ContainerMount) []ContainerMount {
-	kept := make([]ContainerMount, 0, len(mounts))
+func WithoutSigningMount(mounts []container.ContainerMount) []container.ContainerMount {
+	kept := make([]container.ContainerMount, 0, len(mounts))
 	for _, mount := range mounts {
 		if mount.Target != WorkspaceSigningAgentSocket {
 			kept = append(kept, mount)
@@ -129,8 +130,8 @@ func WithoutSigningMount(mounts []ContainerMount) []ContainerMount {
 // embedded in this daemon nor by advertising this daemon's signing-agent trait,
 // but does advertise the relay. An agent that can do none of these is left to
 // refuse the mount itself — placement should never have chosen it.
-func relaySigningFor(reg *FleetNode, localTrait string) bool {
-	if reg == nil || reg.EffectiveKind() == FleetNodeKindEmbedded {
+func relaySigningFor(reg *fleetregistry.FleetNode, localTrait string) bool {
+	if reg == nil || reg.EffectiveKind() == fleetregistry.FleetNodeKindEmbedded {
 		return false
 	}
 	if localTrait != "" && slices.Contains(reg.Capabilities, localTrait) {

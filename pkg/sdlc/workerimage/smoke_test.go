@@ -22,6 +22,7 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
+	sandboxpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/sandbox"
 	"github.com/jeremyhahn/go-quicbaas/pkg/sdlc"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/tenantctx"
 )
@@ -95,7 +96,7 @@ func TestSessionSmoker_SpawnsTheWorkerShapeInTheCandidate(t *testing.T) {
 		t.Fatalf("Smoke = %q, %v", reply, err)
 	}
 	spawned := sessions.spawned
-	if spawned.ContainerImage != candidateTag || spawned.SandboxMode != orchestration.SandboxModeRequired {
+	if spawned.ContainerImage != candidateTag || spawned.SandboxMode != sandboxpolicy.SandboxModeRequired {
 		t.Fatalf("the smoke must run sandboxed in the candidate: %+v", spawned)
 	}
 	if !spawned.AccountAuto {

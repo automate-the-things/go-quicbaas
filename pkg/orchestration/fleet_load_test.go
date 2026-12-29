@@ -16,10 +16,7 @@ package orchestration
 import (
 	"context"
 	"reflect"
-	"slices"
 	"testing"
-
-	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 )
 
 // TestLiveJobsByHost_CountsJobsPerAgentHost: a job's several sessions on one
@@ -126,36 +123,6 @@ func TestSpawnSession_ThreadsTheJobSlotHostsToPlacement(t *testing.T) {
 		}
 		if got := seen.Holds("vs02:9091"); got != tc.want {
 			t.Errorf("%s: placement saw a slot on vs02:9091 = %v, want %v", name, got, tc.want)
-		}
-	}
-}
-
-// TestReconcileAgentBackends_SigningRelayTrait: a heartbeat that reports the
-// relay adds the trait, one that reports none removes it, and one that says
-// nothing about it — an older build — leaves it as registered.
-func TestReconcileAgentBackends_SigningRelayTrait(t *testing.T) {
-	on, off := true, false
-	for name, tc := range map[string]struct {
-		registered []string
-		relay      *bool
-		want       bool
-	}{
-		"reported, not registered": {[]string{"codex"}, &on, true},
-		"withdrawn":                {[]string{"codex", fleetregistry.FleetNodeTraitSigningRelay}, &off, false},
-		"silent keeps it":          {[]string{"codex", fleetregistry.FleetNodeTraitSigningRelay}, nil, true},
-		"silent, never had it":     {[]string{"codex"}, nil, false},
-		"reported twice is once":   {[]string{"codex", fleetregistry.FleetNodeTraitSigningRelay}, &on, true},
-	} {
-		agent := &FleetNode{Backend: "codex", Capabilities: tc.registered}
-		reconcileFleetNodeBackends(agent, &FleetNodeObservation{Backends: []string{"codex"}, SigningRelay: tc.relay})
-		count := 0
-		for _, capability := range agent.Capabilities {
-			if capability == fleetregistry.FleetNodeTraitSigningRelay {
-				count++
-			}
-		}
-		if got := slices.Contains(agent.Capabilities, fleetregistry.FleetNodeTraitSigningRelay); got != tc.want || count > 1 {
-			t.Errorf("%s: capabilities = %v, want relay=%v once", name, agent.Capabilities, tc.want)
 		}
 	}
 }

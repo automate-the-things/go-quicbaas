@@ -17,6 +17,11 @@ import (
 	"errors"
 	"fmt"
 	"testing"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
+	mountpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/mount"
+	networkpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/network"
+	sandboxpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/sandbox"
 )
 
 // TestIsPolicyDenial_ClassifiesEveryPolicyAxis asserts the classifier every
@@ -32,19 +37,19 @@ func TestIsPolicyDenial_ClassifiesEveryPolicyAxis(t *testing.T) {
 	}{
 		{
 			name: "mount not allowed",
-			err:  &MountNotAllowedError{Field: MountFieldWorkDir, Source: "/etc", Reason: "outside every root"},
+			err:  &mountpolicy.MountNotAllowedError{Field: MountFieldWorkDir, Source: "/etc", Reason: "outside every root"},
 		},
 		{
 			name: "sandbox mode violation",
-			err:  &SandboxModeViolationError{Requested: SandboxModeNone, Policy: SandboxPolicyRequired},
+			err:  &sandboxpolicy.SandboxModeViolationError{Requested: sandboxpolicy.SandboxModeNone, Policy: sandboxpolicy.SandboxPolicyRequired},
 		},
 		{
 			name: "trust level violation",
-			err:  &TrustLevelViolationError{Requested: TrustLevelPinned, Policy: TrustPolicyAttested},
+			err:  &container.TrustLevelViolationError{Requested: container.TrustLevelPinned, Policy: container.TrustPolicyAttested},
 		},
 		{
 			name: "sandbox network not allowed",
-			err:  &SandboxNetworkNotAllowedError{Requested: "host", Effective: SandboxNetworkDefault},
+			err:  &networkpolicy.SandboxNetworkNotAllowedError{Requested: "host", Effective: container.SandboxNetworkDefault},
 		},
 		{
 			name: "tenant mount denied",
@@ -52,7 +57,7 @@ func TestIsPolicyDenial_ClassifiesEveryPolicyAxis(t *testing.T) {
 		},
 		{
 			name: "tenant sandbox network denied",
-			err:  &TenantSandboxNetworkDeniedError{Network: SandboxNetworkBridge, Reason: "not listed"},
+			err:  &TenantSandboxNetworkDeniedError{Network: container.SandboxNetworkBridge, Reason: "not listed"},
 		},
 	}
 	for _, tc := range cases {

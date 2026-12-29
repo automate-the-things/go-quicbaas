@@ -36,7 +36,7 @@ import (
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/fleet"
 	"github.com/jeremyhahn/go-quicbaas/pkg/internal/fleetnodecert"
-	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
+	sandboxpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/sandbox"
 )
 
 // Spec is the full deployment specification consumed by the agent
@@ -352,7 +352,7 @@ func (s *Spec) ResolvedDataDir() string {
 // spec that says nothing about sandboxing on "required".
 func DefaultSpec() *Spec {
 	return &Spec{
-		Node: fleet.Config{SandboxPolicy: orchestration.SandboxPolicyRequired},
+		Node: fleet.Config{SandboxPolicy: sandboxpolicy.SandboxPolicyRequired},
 	}
 }
 

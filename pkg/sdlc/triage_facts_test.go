@@ -19,7 +19,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 )
 
 // TestExtractTriageProbes_ReadsWhatAnIssueNames proves the probes are the
@@ -61,8 +61,8 @@ func TestExtractTriageProbes_IsBounded(t *testing.T) {
 
 // scriptedExec answers git commands from a map of path -> content, the way
 // the fake container does, so the measurement can be tested on its own.
-func scriptedExec(tree map[string]string, fail error) func(*orchestration.ExecSpec) (*orchestration.ExecResult, error) {
-	return func(spec *orchestration.ExecSpec) (*orchestration.ExecResult, error) {
+func scriptedExec(tree map[string]string, fail error) func(*container.ExecSpec) (*container.ExecResult, error) {
+	return func(spec *container.ExecSpec) (*container.ExecResult, error) {
 		if fail != nil {
 			return nil, fail
 		}
@@ -70,7 +70,7 @@ func scriptedExec(tree map[string]string, fail error) func(*orchestration.ExecSp
 		last := spec.Cmd[len(spec.Cmd)-1]
 		switch sub {
 		case "ls-files":
-			return &orchestration.ExecResult{Stdout: lsFiles(tree, spec.Cmd[2:])}, nil
+			return &container.ExecResult{Stdout: lsFiles(tree, spec.Cmd[2:])}, nil
 		case "grep":
 			var out strings.Builder
 			for file, content := range tree {
@@ -81,11 +81,11 @@ func scriptedExec(tree map[string]string, fail error) func(*orchestration.ExecSp
 				}
 			}
 			if out.Len() == 0 {
-				return &orchestration.ExecResult{ExitCode: 1}, nil
+				return &container.ExecResult{ExitCode: 1}, nil
 			}
-			return &orchestration.ExecResult{Stdout: out.String()}, nil
+			return &container.ExecResult{Stdout: out.String()}, nil
 		}
-		return &orchestration.ExecResult{ExitCode: 2, Stderr: "unmodelled"}, nil
+		return &container.ExecResult{ExitCode: 2, Stderr: "unmodelled"}, nil
 	}
 }
 
@@ -126,8 +126,8 @@ func TestMeasureTriageFacts_RefusesAHalfMeasurement(t *testing.T) {
 	if _, err := MeasureTriageFacts(scriptedExec(nil, errors.New("container gone")), "/w", "h", TriageProbes{Paths: []string{"a.go"}}); err == nil {
 		t.Fatal("an exec failure must fail the measurement")
 	}
-	broken := func(*orchestration.ExecSpec) (*orchestration.ExecResult, error) {
-		return &orchestration.ExecResult{ExitCode: 128, Stderr: "fatal: not a git repository"}, nil
+	broken := func(*container.ExecSpec) (*container.ExecResult, error) {
+		return &container.ExecResult{ExitCode: 128, Stderr: "fatal: not a git repository"}, nil
 	}
 	var cmdErr *CheckoutCommandError
 	if _, err := MeasureTriageFacts(broken, "/w", "h", TriageProbes{Identifiers: []string{"Thing"}}); !errors.As(err, &cmdErr) {

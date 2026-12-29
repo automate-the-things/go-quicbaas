@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/policy"
 	"github.com/jeremyhahn/go-quicbaas/pkg/policy/sandbox"
 	"github.com/jeremyhahn/go-quicbaas/pkg/policy/trust"
@@ -45,27 +45,25 @@ func sign(t *testing.T, kind policy.Kind, spec string) policy.SignedDocument {
 	return sd
 }
 
-func TestNewRegistersEveryKind(t *testing.T) {
-	e, err := New(key)
+func TestNewEngineHoldsTheCoreKinds(t *testing.T) {
+	e, err := NewRegistry().NewEngine(key)
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, k := range []policy.Kind{
-		policy.KindIntake, policy.KindSandbox, policy.KindMount, policy.KindNetwork, policy.KindTrust,
-		policy.KindCommunication, policy.KindRole, policy.KindLifecycle, policy.KindSpend,
-		policy.KindAdmission, policy.KindWorkloadNetwork,
+		policy.KindSandbox, policy.KindMount, policy.KindNetwork, policy.KindTrust, policy.KindWorkloadNetwork,
 	} {
 		if !e.Has(k) {
 			t.Errorf("engine has no evaluator for %q", k)
 		}
 	}
-	if n := len(Evaluators()); n != 11 {
-		t.Errorf("len(Evaluators()) = %d, want 11", n)
+	if n := len(Evaluators()); n != 5 {
+		t.Errorf("len(Evaluators()) = %d, want 5", n)
 	}
 }
 
 func TestNewRefusesIAM(t *testing.T) {
-	e, err := New(key)
+	e, err := NewRegistry().NewEngine(key)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -78,7 +76,7 @@ func TestNewRefusesIAM(t *testing.T) {
 
 func TestNewLoadsAndDispatches(t *testing.T) {
 	ctx := context.Background()
-	e, err := New(key)
+	e, err := NewRegistry().NewEngine(key)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -92,9 +90,9 @@ func TestNewLoadsAndDispatches(t *testing.T) {
 	}
 
 	d, err := e.Evaluate(ctx, tl, trust.Request{
-		Requested:    orchestration.TrustLevelDefault,
-		ServerPolicy: orchestration.TrustPolicyOptIn,
-		Caps:         orchestration.TrustCapabilities{DigestPinning: true},
+		Requested:    container.TrustLevelDefault,
+		ServerPolicy: container.TrustPolicyOptIn,
+		Caps:         container.TrustCapabilities{DigestPinning: true},
 	})
 	if err != nil {
 		t.Fatalf("Evaluate trust: %v", err)
@@ -104,8 +102,8 @@ func TestNewLoadsAndDispatches(t *testing.T) {
 	}
 
 	d, err = e.Evaluate(ctx, sl, sandbox.Request{
-		Requested:           orchestration.SandboxModeNone,
-		DaemonPolicy:        orchestration.SandboxPolicyOptIn,
+		Requested:           sandbox.SandboxModeNone,
+		DaemonPolicy:        sandbox.SandboxPolicyOptIn,
 		HasContainerRuntime: true,
 	})
 	if err != nil {
@@ -122,11 +120,53 @@ func TestNewLoadsAndDispatches(t *testing.T) {
 }
 
 func TestNewNeedsVerifier(t *testing.T) {
-	e, err := New(nil)
+	e, err := NewRegistry().NewEngine(nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := e.Load(context.Background(), "acme", sign(t, policy.KindTrust, `{"policy":"pinned"}`)); !errors.Is(err, policy.ErrNoVerifier) {
 		t.Errorf("Load err = %v, want ErrNoVerifier", err)
+	}
+}
+
+// kindEval is an evaluator whose only behaviour is its kind.
+type kindEval struct{ kind policy.Kind }
+
+func (e kindEval) Kind() policy.Kind            { return e.kind }
+func (kindEval) Validate(json.RawMessage) error { return nil }
+func (kindEval) Evaluate(context.Context, json.RawMessage, any) (policy.Decision, error) {
+	return policy.Decision{Allow: true}, nil
+}
+
+// TestRegistryRegister: another layer's kind reaches the engine, and a refused
+// call adds none of its evaluators, the valid ones before the bad one included.
+func TestRegistryRegister(t *testing.T) {
+	r := NewRegistry()
+	if err := r.Register(kindEval{"layer"}); err != nil {
+		t.Fatal(err)
+	}
+	for name, tc := range map[string]struct {
+		bad  policy.Evaluator
+		want error
+	}{
+		"nil":       {nil, policy.ErrNilEvaluator},
+		"empty":     {kindEval{""}, policy.ErrEmptyKind},
+		"iam":       {kindEval{"iam"}, policy.ErrIAMKind},
+		"core kind": {kindEval{policy.KindSandbox}, policy.ErrDuplicateKind},
+		"twice":     {kindEval{"layer"}, policy.ErrDuplicateKind},
+	} {
+		if err := r.Register(kindEval{"extra"}, tc.bad); !errors.Is(err, tc.want) {
+			t.Errorf("%s: Register = %v, want %v", name, err, tc.want)
+		}
+	}
+	e, err := r.NewEngine(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !e.Has("layer") || e.Has("extra") {
+		t.Errorf("engine has layer = %v, extra = %v; want true, false", e.Has("layer"), e.Has("extra"))
+	}
+	if got, want := len(r.Evaluators()), len(Evaluators())+1; got != want {
+		t.Errorf("registry holds %d evaluators, want %d", got, want)
 	}
 }

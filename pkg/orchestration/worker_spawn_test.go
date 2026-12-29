@@ -16,6 +16,8 @@ package orchestration
 import (
 	"slices"
 	"testing"
+
+	sandboxpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/sandbox"
 )
 
 // TestWorkerSpawnArgs_StatesTheGrantForClaudeCodeOnly covers both directions of
@@ -216,7 +218,7 @@ func TestApplyWorkerSpawnEnvironment_TheGrantFollowsTheIsolation(t *testing.T) {
 		want []string
 	}{
 		"a container is asked for by mode": {
-			&SpawnSessionRequest{Backend: "claude", SandboxMode: SandboxModeRequired},
+			&SpawnSessionRequest{Backend: "claude", SandboxMode: sandboxpolicy.SandboxModeRequired},
 			[]string{WorkerFullControlFlag},
 		},
 		// Sandboxed=true is the legacy spelling of the same request, mapped by
@@ -225,14 +227,14 @@ func TestApplyWorkerSpawnEnvironment_TheGrantFollowsTheIsolation(t *testing.T) {
 			&SpawnSessionRequest{Backend: "claude", Sandboxed: true},
 			[]string{WorkerFullControlFlag},
 		},
-		// SandboxModeDefault is not yet resolved against policy — it may still
+		// sandboxpolicy.SandboxModeDefault is not yet resolved against policy — it may still
 		// become a host session — so the narrower grant is the safe reading.
 		"the mode is still unresolved": {
-			&SpawnSessionRequest{Backend: "claude", SandboxMode: SandboxModeDefault},
+			&SpawnSessionRequest{Backend: "claude", SandboxMode: sandboxpolicy.SandboxModeDefault},
 			[]string{"--permission-mode", WorkerPermissionMode},
 		},
 		"a host session is asked for explicitly": {
-			&SpawnSessionRequest{Backend: "claude", SandboxMode: SandboxModeNone},
+			&SpawnSessionRequest{Backend: "claude", SandboxMode: sandboxpolicy.SandboxModeNone},
 			[]string{"--permission-mode", WorkerPermissionMode},
 		},
 		// The opt-out triage relies on: a sandboxed role that states the
@@ -240,7 +242,7 @@ func TestApplyWorkerSpawnEnvironment_TheGrantFollowsTheIsolation(t *testing.T) {
 		"a sandboxed role that narrows itself": {
 			&SpawnSessionRequest{
 				Backend:     "claude",
-				SandboxMode: SandboxModeRequired,
+				SandboxMode: sandboxpolicy.SandboxModeRequired,
 				ExtraArgs:   []string{"--permission-mode", WorkerPermissionMode},
 			},
 			[]string{"--permission-mode", WorkerPermissionMode},
@@ -258,7 +260,7 @@ func TestApplyWorkerSpawnEnvironment_TheGrantFollowsTheIsolation(t *testing.T) {
 			if len(tc.req.ExtraArgs) < len(tc.want) || !slices.Equal(tc.req.ExtraArgs[:len(tc.want)], tc.want) {
 				t.Fatalf("ExtraArgs = %v, want it to begin with the grant %v", tc.req.ExtraArgs, tc.want)
 			}
-			if got := tc.req.ExtraArgs[len(tc.want):]; !slices.Equal(got, WorkerMCPArgs(tc.req.Backend, tc.req.EffectiveSandboxMode() == SandboxModeRequired)) {
+			if got := tc.req.ExtraArgs[len(tc.want):]; !slices.Equal(got, WorkerMCPArgs(tc.req.Backend, tc.req.EffectiveSandboxMode() == sandboxpolicy.SandboxModeRequired)) {
 				t.Fatalf("argv after the grant = %v; only the engine's MCP registration belongs there", got)
 			}
 		})
@@ -275,7 +277,7 @@ func TestApplyWorkerSpawnEnvironment_TheGrantFollowsTheIsolation(t *testing.T) {
 func TestApplyWorkerSpawnEnvironment_SerenaIsRegisteredForASandboxedWorker(t *testing.T) {
 	t.Parallel()
 
-	sandboxed := &SpawnSessionRequest{Backend: "claude", SandboxMode: SandboxModeRequired}
+	sandboxed := &SpawnSessionRequest{Backend: "claude", SandboxMode: sandboxpolicy.SandboxModeRequired}
 	ApplyWorkerSpawnEnvironment(sandboxed, "")
 	if !slices.Contains(sandboxed.ExtraArgs, "--mcp-config") ||
 		!slices.Contains(sandboxed.ExtraArgs, SerenaClaudeMCPConfig()) {
@@ -283,7 +285,7 @@ func TestApplyWorkerSpawnEnvironment_SerenaIsRegisteredForASandboxedWorker(t *te
 	}
 
 	// A host session names no file, because there is none to name.
-	host := &SpawnSessionRequest{Backend: "claude", SandboxMode: SandboxModeNone}
+	host := &SpawnSessionRequest{Backend: "claude", SandboxMode: sandboxpolicy.SandboxModeNone}
 	ApplyWorkerSpawnEnvironment(host, "")
 	if slices.Contains(host.ExtraArgs, "--mcp-config") {
 		t.Errorf("ExtraArgs = %v; the image path does not exist on the host", host.ExtraArgs)
@@ -294,7 +296,7 @@ func TestApplyWorkerSpawnEnvironment_SerenaIsRegisteredForASandboxedWorker(t *te
 	// engine's would put back a server that role deliberately left out.
 	narrowed := &SpawnSessionRequest{
 		Backend:     "claude",
-		SandboxMode: SandboxModeRequired,
+		SandboxMode: sandboxpolicy.SandboxModeRequired,
 		ExtraArgs:   []string{"--mcp-config", "/etc/quicbaas/mcp/only-mine.json"},
 	}
 	ApplyWorkerSpawnEnvironment(narrowed, "")
@@ -318,7 +320,7 @@ func TestApplyWorkerSpawnEnvironment_SerenaIsRegisteredForASandboxedWorker(t *te
 func TestApplyWorkerSpawnEnvironment_NilAndForeignBackend(t *testing.T) {
 	t.Parallel()
 	ApplyWorkerSpawnEnvironment(nil, "/cfg")
-	req := &SpawnSessionRequest{Backend: "ollama", SandboxMode: SandboxModeRequired}
+	req := &SpawnSessionRequest{Backend: "ollama", SandboxMode: sandboxpolicy.SandboxModeRequired}
 	ApplyWorkerSpawnEnvironment(req, "/cfg")
 	if req.ExtraArgs != nil || req.Env != nil || req.AccountAuto {
 		t.Fatalf("a foreign backend must be untouched: %+v", req)

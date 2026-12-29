@@ -17,6 +17,8 @@ import (
 	"errors"
 	"reflect"
 	"testing"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 )
 
 // facetTestSpec counts the test records the two ways a facet can be shaped:
@@ -112,7 +114,7 @@ func TestApplyFacetedPage_RefusesAnUnknownSortBeforeCountingAnything(t *testing.
 func TestCountFacets_CountsARecordOncePerValue(t *testing.T) {
 	t.Parallel()
 
-	agents := []*FleetNode{
+	agents := []*fleetregistry.FleetNode{
 		{ID: "a1", Backend: "claude", Capabilities: []string{"claude", "codex"}},
 		{ID: "a2", Backend: "codex"},
 	}
@@ -277,25 +279,25 @@ func TestJobFilter_MatchesFacets(t *testing.T) {
 func TestAgentFilter_MatchesFacetsServesBackendRatherThanEqualsIt(t *testing.T) {
 	t.Parallel()
 
-	agent := &FleetNode{
+	agent := &fleetregistry.FleetNode{
 		ID:           "a1",
 		Backend:      "acp",
 		Capabilities: []string{"claude", "codex"},
-		Status:       FleetNodeStatusRunning,
+		Status:       fleetregistry.FleetNodeStatusRunning,
 	}
-	if !(&FleetNodeFilter{Backend: "codex"}).MatchesFacets(agent) {
+	if !(&fleetregistry.FleetNodeFilter{Backend: "codex"}).MatchesFacets(agent) {
 		t.Error("a daemon serving codex as a capability did not match the codex filter")
 	}
-	if (&FleetNodeFilter{Backend: "opencode"}).MatchesFacets(agent) {
+	if (&fleetregistry.FleetNodeFilter{Backend: "opencode"}).MatchesFacets(agent) {
 		t.Error("a daemon that serves no opencode matched the opencode filter")
 	}
-	if (&FleetNodeFilter{Status: FleetNodeStatusOffline}).MatchesFacets(agent) {
+	if (&fleetregistry.FleetNodeFilter{Status: fleetregistry.FleetNodeStatusOffline}).MatchesFacets(agent) {
 		t.Error("an online daemon matched the offline filter")
 	}
-	if (&FleetNodeFilter{}).MatchesFacets(nil) {
+	if (&fleetregistry.FleetNodeFilter{}).MatchesFacets(nil) {
 		t.Error("matchesFacets(nil agent) = true, want false")
 	}
-	base := (&FleetNodeFilter{Host: "h", Backend: "codex", Status: FleetNodeStatusRunning, Model: "m"}).FacetBase()
+	base := (&fleetregistry.FleetNodeFilter{Host: "h", Backend: "codex", Status: fleetregistry.FleetNodeStatusRunning, Model: "m"}).FacetBase()
 	if base.Host != "h" || base.Model != "m" || base.Backend != "" || base.Status != "" {
 		t.Errorf("facetBase() = %+v, want the counted narrowings removed", base)
 	}

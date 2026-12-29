@@ -27,7 +27,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/fleet"
-	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
+	sandboxpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/sandbox"
 )
 
 // parsedServeCommand builds `fleet serve`, parses args into it exactly as
@@ -77,7 +77,7 @@ func TestResolveServeConfig_FileOverridesDefaults(t *testing.T) {
 	assert.Equal(t, []string{"/srv/sockets"}, cfg.AllowedMountRoots)
 	assert.Equal(t, "http://gpu-01.internal:11434", cfg.OllamaBaseURL)
 	// Omitted by the file: the flag defaults stand.
-	assert.Equal(t, orchestration.SandboxPolicyRequired, cfg.SandboxPolicy)
+	assert.Equal(t, sandboxpolicy.SandboxPolicyRequired, cfg.SandboxPolicy)
 	assert.Equal(t, 30*time.Second, cfg.HeartbeatInterval)
 	assert.Equal(t, []fleet.BackendKind{fleet.BackendACP, fleet.BackendOllama}, cfg.Backends)
 	require.NoError(t, cfg.Validate())
@@ -101,7 +101,7 @@ func TestResolveServeConfig_ExplicitFlagsOverrideFile(t *testing.T) {
 	assert.Equal(t, 2, cfg.MaxConcurrentJobs)
 	assert.Equal(t, "flag-tenant", cfg.TenantID)
 	assert.Equal(t, []string{"/srv/other"}, cfg.AllowedMountRoots)
-	assert.Equal(t, orchestration.SandboxPolicyPreferred, cfg.SandboxPolicy)
+	assert.Equal(t, sandboxpolicy.SandboxPolicyPreferred, cfg.SandboxPolicy)
 	// Not set on the command line: the file still wins over the default.
 	assert.Equal(t, "0.0.0.0:9191", cfg.BindAddr)
 	assert.Equal(t, "https://file.example.com:8443", cfg.ServerAddr)

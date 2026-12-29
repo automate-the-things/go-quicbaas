@@ -8,19 +8,19 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
-	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration/measurementlogtest"
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
+	"github.com/jeremyhahn/go-quicbaas/pkg/container/measurementlogtest"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service/attestationtest"
 )
 
 // launchLogEvidence builds evidence whose launch log holds one anchored
 // launch on PCR 16 and whose quoted PCR 16 is quoted.
-func launchLogEvidence(t *testing.T, quoted []byte) *orchestration.HostEvidence {
+func launchLogEvidence(t *testing.T, quoted []byte) *container.HostEvidence {
 	t.Helper()
-	log := []orchestration.MeasurementLogEntry{
-		{Sequence: 0, Kind: orchestration.MeasurementLogAnchor, Base: make([]byte, sha256.Size), PCR: 16, Bank: "sha256"},
+	log := []container.MeasurementLogEntry{
+		{Sequence: 0, Kind: container.MeasurementLogAnchor, Base: make([]byte, sha256.Size), PCR: 16, Bank: "sha256"},
 	}
-	return &orchestration.HostEvidence{
+	return &container.HostEvidence{
 		PCRs:       map[uint32][]byte{16: quoted},
 		PCRBank:    "sha256",
 		LaunchPCRs: []uint32{16},
@@ -81,8 +81,8 @@ func TestAppraiseLaunchLog(t *testing.T) {
 		// A launch logged in a bank the AK did not quote replays nothing in
 		// the quoted bank, so it would pass unseen.
 		ev := launchLogEvidence(t, zero)
-		ev.LaunchLog = append(ev.LaunchLog, orchestration.MeasurementLogEntry{
-			Sequence: 1, Kind: orchestration.MeasurementLogAnchor, Base: make([]byte, sha512.Size384), PCR: 16, Bank: "sha384",
+		ev.LaunchLog = append(ev.LaunchLog, container.MeasurementLogEntry{
+			Sequence: 1, Kind: container.MeasurementLogAnchor, Base: make([]byte, sha512.Size384), PCR: 16, Bank: "sha384",
 		})
 		ev.LaunchLog = chainedLog(t, ev.LaunchLog)
 		failure := appraiseLaunchLog(ev)
@@ -96,10 +96,10 @@ func TestAppraiseLaunchLog(t *testing.T) {
 }
 
 // chainedLog numbers and chains entries the way the node's log does.
-func chainedLog(t *testing.T, entries []orchestration.MeasurementLogEntry) []orchestration.MeasurementLogEntry {
+func chainedLog(t *testing.T, entries []container.MeasurementLogEntry) []container.MeasurementLogEntry {
 	t.Helper()
 	out := measurementlogtest.ChainMeasurementLog(entries)
-	if err := orchestration.VerifyMeasurementLog(out); err != nil {
+	if err := container.VerifyMeasurementLog(out); err != nil {
 		t.Fatalf("VerifyMeasurementLog: %v", err)
 	}
 	return out
@@ -107,30 +107,30 @@ func chainedLog(t *testing.T, entries []orchestration.MeasurementLogEntry) []orc
 
 // realLaunchLog is a log of one measured launch on PCR 16, with the
 // register value the launch leaves behind.
-func realLaunchLog(t *testing.T) ([]orchestration.MeasurementLogEntry, []byte) {
+func realLaunchLog(t *testing.T) ([]container.MeasurementLogEntry, []byte) {
 	t.Helper()
-	spec := &orchestration.ContainerSpec{
+	spec := &container.ContainerSpec{
 		Image:      "alpine@sha256:" + strings.Repeat("01", sha256.Size),
-		TrustLevel: orchestration.TrustLevelMeasured,
+		TrustLevel: container.TrustLevelMeasured,
 		TrustLabel: "launch-log",
 	}
-	policy := orchestration.LaunchPolicy{
-		TrustLevel:      orchestration.TrustLevelMeasured,
+	policy := container.LaunchPolicy{
+		TrustLevel:      container.TrustLevelMeasured,
 		MeasurementPCR:  16,
 		MeasurementBank: "sha256",
 	}
-	measurement, err := orchestration.LaunchMeasurementUnder(spec, policy)
+	measurement, err := container.LaunchMeasurementUnder(spec, policy)
 	if err != nil {
 		t.Fatalf("LaunchMeasurementUnder: %v", err)
 	}
-	configDigest, err := orchestration.ContainerConfigDigest(spec)
+	configDigest, err := container.ContainerConfigDigest(spec)
 	if err != nil {
 		t.Fatalf("ContainerConfigDigest: %v", err)
 	}
-	log := chainedLog(t, []orchestration.MeasurementLogEntry{
-		{Kind: orchestration.MeasurementLogAnchor, Base: make([]byte, sha256.Size), PCR: 16, Bank: "sha256"},
+	log := chainedLog(t, []container.MeasurementLogEntry{
+		{Kind: container.MeasurementLogAnchor, Base: make([]byte, sha256.Size), PCR: 16, Bank: "sha256"},
 		{
-			Kind: orchestration.MeasurementLogLaunch, Image: spec.Image, ImageDigest: spec.ResolvedImageDigest(),
+			Kind: container.MeasurementLogLaunch, Image: spec.Image, ImageDigest: spec.ResolvedImageDigest(),
 			ConfigDigest: configDigest, PolicyDigest: policy.Digest(), TrustLabel: spec.TrustLabel,
 			PCR: 16, Bank: "sha256", Measurement: measurement,
 		},
@@ -148,7 +148,7 @@ func TestAppraiseHost_ForgedLaunchLogIsRecordedAsFailed(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewAttestationResults: %v", err)
 	}
-	appraise := func(t *testing.T, launchLog []orchestration.MeasurementLogEntry) (*orchestration.HostAppraisal, *AttestationResult) {
+	appraise := func(t *testing.T, launchLog []container.MeasurementLogEntry) (*container.HostAppraisal, *AttestationResult) {
 		t.Helper()
 		ev := w.hostEvidence(t, pcrs, "launched")
 		ev.PCRBank = "sha256"
@@ -186,7 +186,7 @@ func TestAppraiseHost_ForgedLaunchLogIsRecordedAsFailed(t *testing.T) {
 	t.Run("ForgedLogIsRecordedFailed", func(t *testing.T) {
 		// The producer clears a field and re-chains: the chain verifies, the
 		// entry no longer matches its measurement.
-		forged := append([]orchestration.MeasurementLogEntry(nil), log...)
+		forged := append([]container.MeasurementLogEntry(nil), log...)
 		forged[1].TrustLabel = "someone-else"
 		forged = chainedLog(t, forged)
 		appraisal, stored := appraise(t, forged)
@@ -215,7 +215,7 @@ func TestAppraiseHost_BootBaselineRefusesAnUnapprovedLaunch(t *testing.T) {
 	log, launched := realLaunchLog(t)
 	zero := make([]byte, sha256.Size)
 	w.putReferenceValues(t, "boot", map[uint32][]byte{7: zero})
-	appraise := func(t *testing.T, pcrs map[uint32][]byte, launchLog []orchestration.MeasurementLogEntry) *orchestration.HostAppraisal {
+	appraise := func(t *testing.T, pcrs map[uint32][]byte, launchLog []container.MeasurementLogEntry) *container.HostAppraisal {
 		t.Helper()
 		ev := w.hostEvidence(t, pcrs, "boot")
 		ev.PCRBank = "sha256"
@@ -238,10 +238,10 @@ func TestAppraiseHost_BootBaselineRefusesAnUnapprovedLaunch(t *testing.T) {
 	}
 
 	t.Run("NonZeroAnchorIsRefused", func(t *testing.T) {
-		reanchored := append([]orchestration.MeasurementLogEntry(nil), log...)
+		reanchored := append([]container.MeasurementLogEntry(nil), log...)
 		reanchored[0].Base = bytes.Repeat([]byte{0x11}, sha256.Size)
 		reanchored = chainedLog(t, reanchored)
-		if _, err := orchestration.ReplayMeasurementLog(reanchored, 16, "sha256"); err == nil {
+		if _, err := container.ReplayMeasurementLog(reanchored, 16, "sha256"); err == nil {
 			t.Fatal("ReplayMeasurementLog accepted a non-zero anchor")
 		}
 		if appraisal := appraise(t, map[uint32][]byte{7: zero, 16: launched}, reanchored); appraisal.Verified {
@@ -255,7 +255,7 @@ func TestAppraiseHost_BootBaselineRefusesAnUnapprovedLaunch(t *testing.T) {
 		}
 	})
 
-	appraiseUnder := func(t *testing.T, referenceValues string) *orchestration.HostAppraisal {
+	appraiseUnder := func(t *testing.T, referenceValues string) *container.HostAppraisal {
 		t.Helper()
 		ev := w.hostEvidence(t, map[uint32][]byte{7: zero, 16: launched}, referenceValues)
 		ev.PCRBank = "sha256"
@@ -313,7 +313,7 @@ func TestAppraiseHost_BootBaselineWithLaunchApprovalAdmits(t *testing.T) {
 
 // appraiseAtReset appraises a quote whose launch register PCR 16 is still at
 // reset under reference values that require the launched value on it.
-func appraiseAtReset(t *testing.T, name string, launchLog []orchestration.MeasurementLogEntry) *orchestration.HostAppraisal {
+func appraiseAtReset(t *testing.T, name string, launchLog []container.MeasurementLogEntry) *container.HostAppraisal {
 	t.Helper()
 	w, appraiser := newHostAppraiserWorld(t)
 	_, launched := realLaunchLog(t)
@@ -330,7 +330,7 @@ func appraiseAtReset(t *testing.T, name string, launchLog []orchestration.Measur
 	return appraisal
 }
 
-func assertBaselineDivergesOnPCR16(t *testing.T, appraisal *orchestration.HostAppraisal) {
+func assertBaselineDivergesOnPCR16(t *testing.T, appraisal *container.HostAppraisal) {
 	t.Helper()
 	if appraisal.Verified {
 		t.Fatalf("appraisal = %+v: a launch register at reset must not pass a reference that requires a launch", appraisal)
@@ -342,22 +342,22 @@ func assertBaselineDivergesOnPCR16(t *testing.T, appraisal *orchestration.HostAp
 }
 
 func TestAppraiseHost_EmptyLaunchLogKeepsSignedComparison(t *testing.T) {
-	assertBaselineDivergesOnPCR16(t, appraiseAtReset(t, "empty-launch-log", []orchestration.MeasurementLogEntry{}))
+	assertBaselineDivergesOnPCR16(t, appraiseAtReset(t, "empty-launch-log", []container.MeasurementLogEntry{}))
 }
 
 func TestAppraiseHost_AnchorOnlyLogKeepsSignedComparison(t *testing.T) {
-	log := chainedLog(t, []orchestration.MeasurementLogEntry{
-		{Kind: orchestration.MeasurementLogAnchor, Base: make([]byte, sha256.Size), PCR: 16, Bank: "sha256"},
+	log := chainedLog(t, []container.MeasurementLogEntry{
+		{Kind: container.MeasurementLogAnchor, Base: make([]byte, sha256.Size), PCR: 16, Bank: "sha256"},
 	})
 	assertBaselineDivergesOnPCR16(t, appraiseAtReset(t, "anchor-only-log", log))
 }
 
 // twoIdenticalLaunches returns a log of two identical approved launches on
 // PCR 16, the from-reset value of one launch and the register after both.
-func twoIdenticalLaunches(t *testing.T) ([]orchestration.MeasurementLogEntry, []byte, []byte) {
+func twoIdenticalLaunches(t *testing.T) ([]container.MeasurementLogEntry, []byte, []byte) {
 	t.Helper()
 	log, launched := realLaunchLog(t)
-	log = chainedLog(t, append(append([]orchestration.MeasurementLogEntry(nil), log...), log[1]))
+	log = chainedLog(t, append(append([]container.MeasurementLogEntry(nil), log...), log[1]))
 	h := sha256.Sum256(log[1].Measurement)
 	return log, launched, attestationtest.ExtendSHA256(launched, h[:])
 }
@@ -380,28 +380,28 @@ func TestAppraiseHost_LaunchOnlyReferenceAdmitsSecondIdenticalLaunch(t *testing.
 }
 
 // workloadLaunch is a measured launch entry of one workload on PCR 16.
-func workloadLaunch(t *testing.T, digestByte, label string) orchestration.MeasurementLogEntry {
+func workloadLaunch(t *testing.T, digestByte, label string) container.MeasurementLogEntry {
 	t.Helper()
-	spec := &orchestration.ContainerSpec{
+	spec := &container.ContainerSpec{
 		Image:      "alpine@sha256:" + strings.Repeat(digestByte, sha256.Size),
-		TrustLevel: orchestration.TrustLevelMeasured,
+		TrustLevel: container.TrustLevelMeasured,
 		TrustLabel: label,
 	}
-	policy := orchestration.LaunchPolicy{
-		TrustLevel:      orchestration.TrustLevelMeasured,
+	policy := container.LaunchPolicy{
+		TrustLevel:      container.TrustLevelMeasured,
 		MeasurementPCR:  16,
 		MeasurementBank: "sha256",
 	}
-	measurement, err := orchestration.LaunchMeasurementUnder(spec, policy)
+	measurement, err := container.LaunchMeasurementUnder(spec, policy)
 	if err != nil {
 		t.Fatalf("LaunchMeasurementUnder: %v", err)
 	}
-	configDigest, err := orchestration.ContainerConfigDigest(spec)
+	configDigest, err := container.ContainerConfigDigest(spec)
 	if err != nil {
 		t.Fatalf("ContainerConfigDigest: %v", err)
 	}
-	return orchestration.MeasurementLogEntry{
-		Kind: orchestration.MeasurementLogLaunch, Image: spec.Image, ImageDigest: spec.ResolvedImageDigest(),
+	return container.MeasurementLogEntry{
+		Kind: container.MeasurementLogLaunch, Image: spec.Image, ImageDigest: spec.ResolvedImageDigest(),
 		ConfigDigest: configDigest, PolicyDigest: policy.Digest(), TrustLabel: spec.TrustLabel,
 		PCR: 16, Bank: "sha256", Measurement: measurement,
 	}
@@ -411,7 +411,7 @@ func TestAppraiseHost_LaunchLogJudgesEachWorkloadByItsOwnReference(t *testing.T)
 	w, appraiser := newHostAppraiserWorld(t)
 	a := workloadLaunch(t, "0a", "tenant-a")
 	b := workloadLaunch(t, "0b", "tenant-b")
-	fromReset := func(e orchestration.MeasurementLogEntry) []byte {
+	fromReset := func(e container.MeasurementLogEntry) []byte {
 		h := sha256.Sum256(e.Measurement)
 		return attestationtest.ExtendSHA256(make([]byte, sha256.Size), h[:])
 	}
@@ -420,16 +420,16 @@ func TestAppraiseHost_LaunchLogJudgesEachWorkloadByItsOwnReference(t *testing.T)
 	w.putReferenceValues(t, "workload-b", map[uint32][]byte{16: fromReset(b)})
 	w.putReferenceValues(t, "workload-c", map[uint32][]byte{16: bytes.Repeat([]byte{0x44}, sha256.Size)})
 
-	log := chainedLog(t, []orchestration.MeasurementLogEntry{
-		{Kind: orchestration.MeasurementLogAnchor, Base: make([]byte, sha256.Size), PCR: 16, Bank: "sha256"},
+	log := chainedLog(t, []container.MeasurementLogEntry{
+		{Kind: container.MeasurementLogAnchor, Base: make([]byte, sha256.Size), PCR: 16, Bank: "sha256"},
 		a, b, a,
 	})
 	register := make([]byte, sha256.Size)
-	for _, e := range []orchestration.MeasurementLogEntry{a, b, a} {
+	for _, e := range []container.MeasurementLogEntry{a, b, a} {
 		h := sha256.Sum256(e.Measurement)
 		register = attestationtest.ExtendSHA256(register, h[:])
 	}
-	appraise := func(t *testing.T, name string, quoted []byte) *orchestration.HostAppraisal {
+	appraise := func(t *testing.T, name string, quoted []byte) *container.HostAppraisal {
 		t.Helper()
 		ev := w.hostEvidence(t, map[uint32][]byte{16: quoted}, name)
 		ev.PCRBank = "sha256"

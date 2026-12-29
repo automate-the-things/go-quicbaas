@@ -30,7 +30,7 @@ import (
 	"go.podman.io/image/v5/types"
 	"go.podman.io/storage"
 
-	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 )
 
 // newDefaultBackends builds the production backends: libcontainer state
@@ -123,7 +123,7 @@ func (s *storageImageStore) Pull(ctx context.Context, ref string) (record imageR
 // with auth when it is set, and returns the digest of the manifest the
 // registry now holds. An image that is not stored is an error matching
 // ErrImageNotFound.
-func (s *storageImageStore) Push(ctx context.Context, ref string, auth *orchestration.RegistryAuth) (string, error) {
+func (s *storageImageStore) Push(ctx context.Context, ref string, auth *container.RegistryAuth) (string, error) {
 	named, err := normalizeImageReference(ref)
 	if err != nil {
 		return "", err

@@ -8,8 +8,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
-	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/serviceplane"
 	"github.com/jeremyhahn/go-quicbaas/pkg/serviceplane/health"
 )
@@ -239,10 +239,10 @@ func newServiceExecer(svc *serviceplane.Service, engine serviceContainers) *serv
 	return &serviceExecer{svc: svc, engine: engine, sandboxed: sandboxed}
 }
 
-// Exec runs command in the instance's container. The command's output stays
+// Exec runs command in the instance's container name. The command's output stays
 // here: a probe's reason reaches the service's record.
-func (e *serviceExecer) Exec(ctx context.Context, container string, command []string) (int, error) {
-	res, err := e.engine.Exec(ctx, unitContainerName(e.svc, container, e.sandboxed), &orchestration.ExecSpec{Cmd: command})
+func (e *serviceExecer) Exec(ctx context.Context, name string, command []string) (int, error) {
+	res, err := e.engine.Exec(ctx, unitContainerName(e.svc, name, e.sandboxed), &container.ExecSpec{Cmd: command})
 	if err != nil {
 		return 0, err
 	}

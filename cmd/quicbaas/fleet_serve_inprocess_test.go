@@ -18,21 +18,23 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-quicbaas/internal/inprocessruntime"
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/fleet"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
+	sandboxpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/sandbox"
 )
 
 // noneOnlyRuntime is an in-process runtime that can give a sandbox only the
 // "none" network, as the libcontainer runtime can.
 type noneOnlyRuntime struct {
-	orchestration.ContainerRuntime
+	container.ContainerRuntime
 }
 
 func (noneOnlyRuntime) IsAvailable() bool { return true }
 
-func (noneOnlyRuntime) SupportsSandboxNetwork(n orchestration.SandboxNetwork) bool {
-	return n == orchestration.SandboxNetworkNone
+func (noneOnlyRuntime) SupportsSandboxNetwork(n container.SandboxNetwork) bool {
+	return n == container.SandboxNetworkNone
 }
 
 // registerNoneOnlyRuntime registers noneOnlyRuntime as the in-process
@@ -40,7 +42,7 @@ func (noneOnlyRuntime) SupportsSandboxNetwork(n orchestration.SandboxNetwork) bo
 // using it are not parallel.
 func registerNoneOnlyRuntime(t *testing.T) {
 	t.Helper()
-	inprocessruntime.Register(func(string, interfaces.Logger) (orchestration.ContainerRuntime, error) {
+	inprocessruntime.Register(func(string, interfaces.Logger) (container.ContainerRuntime, error) {
 		return noneOnlyRuntime{}, nil
 	})
 	t.Cleanup(func() { inprocessruntime.Register(nil) })
@@ -52,7 +54,7 @@ func registerNoneOnlyRuntime(t *testing.T) {
 func TestBuildFleetRuntime_LibcontainerSelectorIsRefused(t *testing.T) {
 	registerNoneOnlyRuntime(t)
 	backends := map[string]orchestration.AgentBackend{"stub": &serveStubBackend{}}
-	cfg := serveRuntimeConfig(fleet.ContainerRuntimeSelector("libcontainer"), orchestration.SandboxPolicyOptIn, t.TempDir())
+	cfg := serveRuntimeConfig(fleet.ContainerRuntimeSelector("libcontainer"), sandboxpolicy.SandboxPolicyOptIn, t.TempDir())
 	cfg.SandboxNetwork = "none"
 
 	rt, err := buildFleetRuntime(cfg, backends, newCaptureLogger())

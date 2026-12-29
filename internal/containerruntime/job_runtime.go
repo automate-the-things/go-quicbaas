@@ -27,7 +27,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 )
 
 // jobStopTimeoutSeconds is how long Stop waits for a container's init
@@ -52,7 +52,7 @@ var ErrJobSpecUnsupported = errors.New("containerruntime: container spec field n
 var ErrNetworkUnsupported = errors.New("containerruntime: only the \"none\" and \"host\" networks are supported")
 
 // JobRuntime runs orchestration jobs on the in-process Runtime: it implements
-// orchestration.ContainerRuntime, the interface the fleet node agent launches
+// container.ContainerRuntime, the interface the fleet node agent launches
 // job containers through, with no runtime binary and no socket.
 //
 // Errors are the orchestration package's typed errors, so callers written
@@ -61,7 +61,7 @@ type JobRuntime struct {
 	runtime *Runtime
 }
 
-var _ orchestration.ContainerRuntime = (*JobRuntime)(nil)
+var _ container.ContainerRuntime = (*JobRuntime)(nil)
 
 // NewJobRuntime returns a JobRuntime over runtime. The caller keeps ownership
 // of runtime and closes it.
@@ -72,7 +72,7 @@ func NewJobRuntime(runtime *Runtime) *JobRuntime {
 // Run pulls the spec's image if it is not stored yet, then creates and
 // starts a detached container. It returns the container ID. A pinned spec is
 // launched by digest, and the stored image must resolve to that digest.
-func (j *JobRuntime) Run(ctx context.Context, spec *orchestration.ContainerSpec) (string, error) {
+func (j *JobRuntime) Run(ctx context.Context, spec *container.ContainerSpec) (string, error) {
 	return j.launch(ctx, spec, false, func(id string) error {
 		return j.runtime.StartContainer(ctx, id)
 	})
@@ -81,7 +81,7 @@ func (j *JobRuntime) Run(ctx context.Context, spec *orchestration.ContainerSpec)
 // launch creates the container spec describes, pulling its image when the
 // store lacks it, and runs start on it. A container whose start fails is
 // removed.
-func (j *JobRuntime) launch(ctx context.Context, spec *orchestration.ContainerSpec, supervised bool, start func(id string) error) (string, error) {
+func (j *JobRuntime) launch(ctx context.Context, spec *container.ContainerSpec, supervised bool, start func(id string) error) (string, error) {
 	config, err := jobContainerConfig(spec)
 	if err != nil {
 		return "", err
@@ -98,13 +98,13 @@ func (j *JobRuntime) launch(ctx context.Context, spec *orchestration.ContainerSp
 
 	state, err := j.runtime.CreateContainer(ctx, config)
 	if err != nil {
-		return "", &orchestration.ContainerStartError{Image: spec.Image, Cause: err}
+		return "", &container.ContainerStartError{Image: spec.Image, Cause: err}
 	}
 	if err := start(state.ID); err != nil {
 		if rmErr := j.runtime.RemoveContainer(context.WithoutCancel(ctx), state.ID, true); rmErr != nil {
 			err = errors.Join(err, rmErr)
 		}
-		return "", &orchestration.ContainerStartError{Image: spec.Image, Cause: err}
+		return "", &container.ContainerStartError{Image: spec.Image, Cause: err}
 	}
 	return state.ID, nil
 }
@@ -116,7 +116,7 @@ func (j *JobRuntime) launch(ctx context.Context, spec *orchestration.ContainerSp
 // output are the returned process's pipes, as `run -i --rm` does. The
 // container is bound to ctx: when ctx ends it is killed. It is removed once
 // it exits. The environment never leaves the process, so Cleanup is nil.
-func (j *JobRuntime) RunInteractive(ctx context.Context, spec *orchestration.ContainerSpec) (*orchestration.InteractiveProcess, error) {
+func (j *JobRuntime) RunInteractive(ctx context.Context, spec *container.ContainerSpec) (*container.InteractiveProcess, error) {
 	var attached *AttachedIO
 	id, err := j.launch(ctx, spec, true, func(id string) error {
 		var startErr error
@@ -129,7 +129,7 @@ func (j *JobRuntime) RunInteractive(ctx context.Context, spec *orchestration.Con
 
 	session := &interactiveSession{runtime: j.runtime, id: id, done: make(chan struct{})}
 	go session.supervise(ctx)
-	return &orchestration.InteractiveProcess{
+	return &container.InteractiveProcess{
 		ContainerID: id,
 		Stdin:       attached.Stdin,
 		Stdout:      attached.Stdout,
@@ -146,17 +146,17 @@ type interactiveSession struct {
 
 	// done is closed once exit is set and the container is removed.
 	done chan struct{}
-	exit orchestration.ContainerExit
+	exit container.ContainerExit
 }
 
 func (s *interactiveSession) supervise(ctx context.Context) {
 	defer close(s.done)
 	background := context.WithoutCancel(ctx)
 
-	exited := make(chan orchestration.ContainerExit, 1)
+	exited := make(chan container.ContainerExit, 1)
 	go func() {
 		code, err := s.runtime.WaitContainer(background, s.id)
-		exited <- orchestration.ContainerExit{Known: err == nil && code >= 0, Code: int(code)}
+		exited <- container.ContainerExit{Known: err == nil && code >= 0, Code: int(code)}
 	}()
 
 	select {
@@ -176,20 +176,20 @@ func (s *interactiveSession) supervise(ctx context.Context) {
 
 // wait reports how the container ended: an unknown exit when ctx ends first,
 // or when the runtime killed the container because its launch context ended.
-func (s *interactiveSession) wait(ctx context.Context) orchestration.ContainerExit {
+func (s *interactiveSession) wait(ctx context.Context) container.ContainerExit {
 	select {
 	case <-s.done:
 		return s.exit
 	case <-ctx.Done():
-		return orchestration.ContainerExit{}
+		return container.ContainerExit{}
 	}
 }
 
 // Exec runs one command inside a running container. A non-zero exit status
 // is reported on the result, not as an error.
-func (j *JobRuntime) Exec(ctx context.Context, containerID string, spec *orchestration.ExecSpec) (*orchestration.ExecResult, error) {
+func (j *JobRuntime) Exec(ctx context.Context, containerID string, spec *container.ExecSpec) (*container.ExecResult, error) {
 	if containerID == "" {
-		return nil, &orchestration.InputValidationError{Field: "containerID", Message: "cannot be empty"}
+		return nil, &container.InputValidationError{Field: "containerID", Message: "cannot be empty"}
 	}
 	if err := spec.Validate(); err != nil {
 		return nil, err
@@ -200,7 +200,7 @@ func (j *JobRuntime) Exec(ctx context.Context, containerID string, spec *orchest
 		return nil, err
 	}
 	if !running {
-		return nil, &orchestration.ContainerNotRunningError{ContainerID: containerID, Message: "container is not running"}
+		return nil, &container.ContainerNotRunningError{ContainerID: containerID, Message: "container is not running"}
 	}
 
 	opts := ExecOptions{
@@ -214,14 +214,14 @@ func (j *JobRuntime) Exec(ctx context.Context, containerID string, spec *orchest
 	result, err := j.runtime.Exec(ctx, containerID, opts)
 	if err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
-			return nil, &orchestration.ContainerExecError{ContainerID: containerID, Cause: ctxErr}
+			return nil, &container.ContainerExecError{ContainerID: containerID, Cause: ctxErr}
 		}
 		if errors.Is(err, ErrContainerNotFound) {
-			return nil, &orchestration.ContainerNotFoundError{ContainerID: containerID}
+			return nil, &container.ContainerNotFoundError{ContainerID: containerID}
 		}
-		return nil, &orchestration.ContainerExecError{ContainerID: containerID, Cause: err}
+		return nil, &container.ContainerExecError{ContainerID: containerID, Cause: err}
 	}
-	return &orchestration.ExecResult{
+	return &container.ExecResult{
 		ExitCode: result.ExitCode,
 		Stdout:   string(result.Stdout),
 		Stderr:   string(result.Stderr),
@@ -231,13 +231,13 @@ func (j *JobRuntime) Exec(ctx context.Context, containerID string, spec *orchest
 // Stop stops a running container: SIGTERM, then SIGKILL after the timeout.
 func (j *JobRuntime) Stop(ctx context.Context, containerID string) error {
 	if containerID == "" {
-		return &orchestration.InputValidationError{Field: "containerID", Message: "cannot be empty"}
+		return &container.InputValidationError{Field: "containerID", Message: "cannot be empty"}
 	}
 	if err := j.runtime.StopContainer(ctx, containerID, jobStopTimeoutSeconds); err != nil {
 		if errors.Is(err, ErrContainerNotFound) {
-			return &orchestration.ContainerNotFoundError{ContainerID: containerID}
+			return &container.ContainerNotFoundError{ContainerID: containerID}
 		}
-		return &orchestration.ContainerStopError{ContainerID: containerID, Cause: err}
+		return &container.ContainerStopError{ContainerID: containerID, Cause: err}
 	}
 	return nil
 }
@@ -245,7 +245,7 @@ func (j *JobRuntime) Stop(ctx context.Context, containerID string) error {
 // Remove removes a container, stopping it first if it is running.
 func (j *JobRuntime) Remove(ctx context.Context, containerID string) error {
 	if containerID == "" {
-		return &orchestration.InputValidationError{Field: "containerID", Message: "cannot be empty"}
+		return &container.InputValidationError{Field: "containerID", Message: "cannot be empty"}
 	}
 	err := j.runtime.RemoveContainer(ctx, containerID, true)
 	if isLookupMiss(err) {
@@ -254,15 +254,15 @@ func (j *JobRuntime) Remove(ctx context.Context, containerID string) error {
 		// those through here too.
 		reclaimed, reclaimErr := j.reclaimLeftover(containerID)
 		if reclaimErr != nil {
-			return &orchestration.ContainerStopError{ContainerID: containerID, Cause: reclaimErr}
+			return &container.ContainerStopError{ContainerID: containerID, Cause: reclaimErr}
 		}
 		if !reclaimed {
-			return &orchestration.ContainerNotFoundError{ContainerID: containerID}
+			return &container.ContainerNotFoundError{ContainerID: containerID}
 		}
 		return nil
 	}
 	if err != nil {
-		return &orchestration.ContainerStopError{ContainerID: containerID, Cause: err}
+		return &container.ContainerStopError{ContainerID: containerID, Cause: err}
 	}
 	return nil
 }
@@ -292,14 +292,14 @@ func isLookupMiss(err error) bool {
 // Logs returns what the container wrote, stdout then stderr.
 func (j *JobRuntime) Logs(_ context.Context, containerID string) (io.ReadCloser, error) {
 	if containerID == "" {
-		return nil, &orchestration.InputValidationError{Field: "containerID", Message: "cannot be empty"}
+		return nil, &container.InputValidationError{Field: "containerID", Message: "cannot be empty"}
 	}
 	stdout, stderr, err := j.runtime.Logs(containerID)
 	if err != nil {
 		if errors.Is(err, ErrContainerNotFound) {
-			return nil, &orchestration.ContainerNotFoundError{ContainerID: containerID}
+			return nil, &container.ContainerNotFoundError{ContainerID: containerID}
 		}
-		return nil, &orchestration.TransportError{Operation: "logs", Cause: err}
+		return nil, &container.TransportError{Operation: "logs", Cause: err}
 	}
 	return io.NopCloser(io.MultiReader(bytes.NewReader(stdout), bytes.NewReader(stderr))), nil
 }
@@ -307,14 +307,14 @@ func (j *JobRuntime) Logs(_ context.Context, containerID string) (io.ReadCloser,
 // IsRunning reports whether the container's init process is running.
 func (j *JobRuntime) IsRunning(ctx context.Context, containerID string) (bool, error) {
 	if containerID == "" {
-		return false, &orchestration.InputValidationError{Field: "containerID", Message: "cannot be empty"}
+		return false, &container.InputValidationError{Field: "containerID", Message: "cannot be empty"}
 	}
 	state, err := j.runtime.InspectContainer(ctx, containerID)
 	if err != nil {
 		if errors.Is(err, ErrContainerNotFound) {
-			return false, &orchestration.ContainerNotFoundError{ContainerID: containerID}
+			return false, &container.ContainerNotFoundError{ContainerID: containerID}
 		}
-		return false, &orchestration.TransportError{Operation: "inspect", Cause: err}
+		return false, &container.TransportError{Operation: "inspect", Cause: err}
 	}
 	return state.State.IsRunning(), nil
 }
@@ -329,25 +329,25 @@ func (j *JobRuntime) IsAvailable() bool {
 // this runtime gives a container the "none" or the "host" network and
 // nothing else (see ErrNetworkUnsupported), so an agent configured for any
 // other sandbox network refuses to start rather than refuse every spawn.
-func (*JobRuntime) SupportsSandboxNetwork(network orchestration.SandboxNetwork) bool {
-	return network == orchestration.SandboxNetworkNone || network == orchestration.SandboxNetworkHost
+func (*JobRuntime) SupportsSandboxNetwork(network container.SandboxNetwork) bool {
+	return network == container.SandboxNetworkNone || network == container.SandboxNetworkHost
 }
 
 // Pull fetches an image into the runtime's storage, honouring the signature
 // policy and a digest pin.
 func (j *JobRuntime) Pull(ctx context.Context, image string) error {
 	if image == "" {
-		return &orchestration.InputValidationError{Field: "image", Message: "cannot be empty"}
+		return &container.InputValidationError{Field: "image", Message: "cannot be empty"}
 	}
 	if err := j.runtime.PullImage(ctx, image); err != nil {
-		return &orchestration.ContainerImagePullError{Image: image, Cause: err}
+		return &container.ContainerImagePullError{Image: image, Cause: err}
 	}
 	return nil
 }
 
 // ensureImage pulls ref unless the runtime already stores it. An image ID
 // is never pulled, since no registry serves it: a missing ID is an
-// orchestration.ImageNotFoundError.
+// container.ImageNotFoundError.
 func (j *JobRuntime) ensureImage(ctx context.Context, ref string) error {
 	_, err := j.runtime.backends.images.Inspect(ctx, ref)
 	if err == nil {
@@ -355,24 +355,24 @@ func (j *JobRuntime) ensureImage(ctx context.Context, ref string) error {
 	}
 	if _, byID := imageIDReference(ref); byID {
 		if errors.Is(err, ErrImageNotFound) {
-			return &orchestration.ImageNotFoundError{Image: ref}
+			return &container.ImageNotFoundError{Image: ref}
 		}
-		return &orchestration.ImageInspectError{Image: ref, Cause: err}
+		return &container.ImageInspectError{Image: ref, Cause: err}
 	}
 	return j.Pull(ctx, ref)
 }
 
 // jobContainerConfig validates spec and maps it onto the runtime's container
 // configuration. Fields the runtime cannot honour are refused.
-func jobContainerConfig(spec *orchestration.ContainerSpec) (*ContainerConfig, error) {
+func jobContainerConfig(spec *container.ContainerSpec) (*ContainerConfig, error) {
 	if spec == nil {
-		return nil, &orchestration.InputValidationError{Field: "spec", Message: "cannot be nil"}
+		return nil, &container.InputValidationError{Field: "spec", Message: "cannot be nil"}
 	}
 	if err := spec.Validate(); err != nil {
 		return nil, err
 	}
 	if spec.GPUEnabled {
-		return nil, &orchestration.InputValidationError{Field: "gpu_enabled", Message: ErrJobSpecUnsupported.Error()}
+		return nil, &container.InputValidationError{Field: "gpu_enabled", Message: ErrJobSpecUnsupported.Error()}
 	}
 
 	name := spec.Name
@@ -420,14 +420,14 @@ func jobContainerConfig(spec *orchestration.ContainerSpec) (*ContainerConfig, er
 	for i, p := range spec.Ports {
 		port, err := parsePortMapping(p)
 		if err != nil {
-			return nil, &orchestration.InputValidationError{Field: "ports[" + strconv.Itoa(i) + "]", Message: err.Error()}
+			return nil, &container.InputValidationError{Field: "ports[" + strconv.Itoa(i) + "]", Message: err.Error()}
 		}
 		config.Ports = append(config.Ports, port)
 	}
 	if err := config.Validate(); err != nil {
-		return nil, &orchestration.InputValidationError{Field: "spec", Message: err.Error()}
+		return nil, &container.InputValidationError{Field: "spec", Message: err.Error()}
 	}
-	if spec.Network != orchestration.SandboxNetworkNone.String() && spec.Network != orchestration.SandboxNetworkHost.String() {
+	if spec.Network != container.SandboxNetworkNone.String() && spec.Network != container.SandboxNetworkHost.String() {
 		return nil, fmt.Errorf("%w: job asks for network %q", ErrNetworkUnsupported, spec.Network)
 	}
 	if len(spec.Ports) > 0 {
@@ -439,14 +439,14 @@ func jobContainerConfig(spec *orchestration.ContainerSpec) (*ContainerConfig, er
 // jobMountType is the runtime mount kind for a ContainerSpec mount. An
 // untyped mount keeps the docker/podman short form (-v source:target):
 // an absolute source is a host bind, anything else names a managed volume.
-func jobMountType(m orchestration.ContainerMount) string {
+func jobMountType(m container.ContainerMount) string {
 	if m.Type != "" {
 		return m.Type
 	}
 	if filepath.IsAbs(m.Source) {
-		return orchestration.MountTypeBind
+		return container.MountTypeBind
 	}
-	return orchestration.MountTypeVolume
+	return container.MountTypeVolume
 }
 
 // parsePortMapping parses the "[hostIP:]host:container[/proto]" form of a

@@ -19,7 +19,10 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
+	sandboxpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/sandbox"
 )
 
 // A project's id is the UUID minted by pkg/service.CreateProject, and
@@ -380,9 +383,9 @@ func TestCreateTask_AutoSpawn_BindsJobToTaskAndProject(t *testing.T) {
 	t.Parallel()
 
 	taskStore := NewInMemoryTaskStore()
-	registry := NewInMemoryFleetRegistry()
-	if err := registry.RegisterFleetNode(context.Background(), &FleetNode{
-		ID: "agent-idle", TenantID: "tenant-1", Name: "worker", Host: "host", Backend: "ollama", NodeType: "worker", Status: FleetNodeStatusIdle,
+	registry := fleetregistry.NewInMemoryFleetRegistry()
+	if err := registry.RegisterFleetNode(context.Background(), &fleetregistry.FleetNode{
+		ID: "agent-idle", TenantID: "tenant-1", Name: "worker", Host: "host", Backend: "ollama", NodeType: "worker", Status: fleetregistry.FleetNodeStatusIdle,
 	}); err != nil {
 		t.Fatalf("register agent: %v", err)
 	}
@@ -545,7 +548,7 @@ func TestSessionRecord_JobID_RoundTrip(t *testing.T) {
 
 	record := newDurableSessionRecord(
 		&SpawnSessionRequest{Backend: "mock", ProjectID: testProjectID, JobID: "job-9"},
-		"tenant-1", "/work", "m", SandboxModeNone, TrustLevelDefault, "", true,
+		"tenant-1", "/work", "m", sandboxpolicy.SandboxModeNone, container.TrustLevelDefault, "", true,
 	)
 	if record.JobID != "job-9" {
 		t.Fatalf("record JobID = %q", record.JobID)
@@ -567,7 +570,7 @@ func TestSessionRecord_JobID_RoundTrip(t *testing.T) {
 		t.Fatal("Clone dropped JobID")
 	}
 
-	unbound := newDurableSessionRecord(&SpawnSessionRequest{Backend: "mock"}, "tenant-1", "/work", "m", SandboxModeNone, TrustLevelDefault, "", true)
+	unbound := newDurableSessionRecord(&SpawnSessionRequest{Backend: "mock"}, "tenant-1", "/work", "m", sandboxpolicy.SandboxModeNone, container.TrustLevelDefault, "", true)
 	if unbound.JobID != "" {
 		t.Fatalf("a session spawned outside a job must carry no JobID, got %q", unbound.JobID)
 	}
@@ -580,9 +583,9 @@ func TestSessionRecord_JobID_RoundTrip(t *testing.T) {
 func autoSpawnFixture(t *testing.T) (AgentService, *agentServiceImpl, ProjectStore) {
 	t.Helper()
 	taskStore := NewInMemoryTaskStore()
-	registry := NewInMemoryFleetRegistry()
-	if err := registry.RegisterFleetNode(context.Background(), &FleetNode{
-		ID: "agent-idle", TenantID: "tenant-1", Name: "worker", Host: "host", Backend: "ollama", NodeType: "worker", Status: FleetNodeStatusIdle,
+	registry := fleetregistry.NewInMemoryFleetRegistry()
+	if err := registry.RegisterFleetNode(context.Background(), &fleetregistry.FleetNode{
+		ID: "agent-idle", TenantID: "tenant-1", Name: "worker", Host: "host", Backend: "ollama", NodeType: "worker", Status: fleetregistry.FleetNodeStatusIdle,
 	}); err != nil {
 		t.Fatalf("register agent: %v", err)
 	}

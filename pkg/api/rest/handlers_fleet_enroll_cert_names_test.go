@@ -22,7 +22,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 
-	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 )
 
 // The registration records the names the certificate answers to besides its
@@ -35,7 +35,7 @@ func TestMergeRegisterMetadata_RecordsTheCertificateNames(t *testing.T) {
 	cert.IPAddresses = []net.IP{net.ParseIP("198.51.100.7")}
 	meta := mergeRegisterMetadata(&fleetEnrollRequest{Hostname: "agent01"}, cert)
 
-	assert.Equal(t, "node-1.example,agent01,198.51.100.7", meta[orchestration.FleetNodeCertNamesMetadataKey])
+	assert.Equal(t, "node-1.example,agent01,198.51.100.7", meta[fleetregistry.FleetNodeCertNamesMetadataKey])
 }
 
 // A certificate with no DNS name or IP address records no certificate names.
@@ -44,5 +44,5 @@ func TestFleetNodeCertAltNames_None(t *testing.T) {
 
 	assert.Empty(t, fleetNodeCertAltNames(&x509.Certificate{}))
 	meta := mergeRegisterMetadata(&fleetEnrollRequest{Hostname: "agent01"}, nil)
-	assert.NotContains(t, meta, orchestration.FleetNodeCertNamesMetadataKey)
+	assert.NotContains(t, meta, fleetregistry.FleetNodeCertNamesMetadataKey)
 }

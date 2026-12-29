@@ -25,7 +25,7 @@ import (
 	"time"
 
 	api "github.com/jeremyhahn/go-quicbaas/pkg/api"
-	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 )
 
@@ -235,7 +235,7 @@ func (r *ToolRegistry) handleAttestationAttestContainer(ctx context.Context, svc
 // one map per entry with the SDK's JSON keys (attestation.MeasurementLogEntry):
 // Base and Measurement are standard base64, and RecordedAt is RFC 3339 UTC,
 // omitted when zero.
-func measurementLogToMCP(log []orchestration.MeasurementLogEntry) []map[string]interface{} {
+func measurementLogToMCP(log []container.MeasurementLogEntry) []map[string]interface{} {
 	out := make([]map[string]interface{}, 0, len(log))
 	for _, e := range log {
 		entry := map[string]interface{}{

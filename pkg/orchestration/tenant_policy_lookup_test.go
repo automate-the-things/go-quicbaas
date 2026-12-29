@@ -17,22 +17,25 @@ import (
 	"context"
 	"errors"
 	"testing"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
+	sandboxpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/sandbox"
 )
 
 // lookupPolicies implements TenantPolicyLookup; its legacy provider methods
 // panic, so a test passing with it proves the orchestrator asked the lookup.
 type lookupPolicies struct {
-	sandbox    *SandboxPolicy
-	trust      *TrustPolicy
+	sandbox    *sandboxpolicy.SandboxPolicy
+	trust      *container.TrustPolicy
 	sandboxErr error
 	trustErr   error
 }
 
-func (l *lookupPolicies) LookupSandboxPolicy(context.Context, string) (*SandboxPolicy, error) {
+func (l *lookupPolicies) LookupSandboxPolicy(context.Context, string) (*sandboxpolicy.SandboxPolicy, error) {
 	return l.sandbox, l.sandboxErr
 }
 
-func (l *lookupPolicies) LookupTrustPolicy(context.Context, string) (*TrustPolicy, error) {
+func (l *lookupPolicies) LookupTrustPolicy(context.Context, string) (*container.TrustPolicy, error) {
 	return l.trust, l.trustErr
 }
 
@@ -42,19 +45,19 @@ type networkLookupPolicies struct {
 	decision  *SandboxNetworkDecision
 	err       error
 	gotTenant string
-	gotNet    SandboxNetwork
+	gotNet    container.SandboxNetwork
 }
 
-func (l *networkLookupPolicies) DecideSandboxNetwork(_ context.Context, tenantID string, effective SandboxNetwork, _ string) (*SandboxNetworkDecision, error) {
+func (l *networkLookupPolicies) DecideSandboxNetwork(_ context.Context, tenantID string, effective container.SandboxNetwork, _ string) (*SandboxNetworkDecision, error) {
 	l.gotTenant, l.gotNet = tenantID, effective
 	return l.decision, l.err
 }
 
-func (l *lookupPolicies) SandboxPolicy(string) *SandboxPolicy {
+func (l *lookupPolicies) SandboxPolicy(string) *sandboxpolicy.SandboxPolicy {
 	panic("legacy provider method called")
 }
 
-func (l *lookupPolicies) TrustPolicy(string) *TrustPolicy {
+func (l *lookupPolicies) TrustPolicy(string) *container.TrustPolicy {
 	panic("legacy provider method called")
 }
 
@@ -62,8 +65,8 @@ func TestSpawnSession_TenantPolicyLookupTightensTrust(t *testing.T) {
 	t.Parallel()
 
 	runtime := &pinningContainerRuntime{mockContainerRuntime: &mockContainerRuntime{available: true}}
-	svc, impl, spawns := newTrustHarness(t, TrustPolicyOptIn, runtime)
-	pinned := TrustPolicyPinned
+	svc, impl, spawns := newTrustHarness(t, container.TrustPolicyOptIn, runtime)
+	pinned := container.TrustPolicyPinned
 	impl.SetTenantPolicyProvider(&lookupPolicies{trust: &pinned})
 
 	if _, err := svc.SpawnSession(context.Background(), &SpawnSessionRequest{
@@ -71,8 +74,8 @@ func TestSpawnSession_TenantPolicyLookupTightensTrust(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("SpawnSession error: %v", err)
 	}
-	if got := (*spawns)[0].TrustLevel; got != TrustLevelPinned {
-		t.Fatalf("backend TrustLevel = %s, want the tenant floor %s", got, TrustLevelPinned)
+	if got := (*spawns)[0].TrustLevel; got != container.TrustLevelPinned {
+		t.Fatalf("backend TrustLevel = %s, want the tenant floor %s", got, container.TrustLevelPinned)
 	}
 }
 
@@ -80,7 +83,7 @@ func TestSpawnSession_TenantPolicyLookupTrustErrorRefuses(t *testing.T) {
 	t.Parallel()
 
 	runtime := &pinningContainerRuntime{mockContainerRuntime: &mockContainerRuntime{available: true}}
-	svc, impl, spawns := newTrustHarness(t, TrustPolicyOptIn, runtime)
+	svc, impl, spawns := newTrustHarness(t, container.TrustPolicyOptIn, runtime)
 	sentinel := errors.New("store unavailable")
 	impl.SetTenantPolicyProvider(&lookupPolicies{trustErr: sentinel})
 
@@ -99,12 +102,12 @@ func TestSpawnSession_TenantSandboxNetworkPolicyDeniesRefuses(t *testing.T) {
 	t.Parallel()
 
 	runtime := &pinningContainerRuntime{mockContainerRuntime: &mockContainerRuntime{available: true}}
-	svc, impl, spawns := newTrustHarness(t, TrustPolicyOptIn, runtime)
+	svc, impl, spawns := newTrustHarness(t, container.TrustPolicyOptIn, runtime)
 	policies := &networkLookupPolicies{decision: &SandboxNetworkDecision{Reason: "bridge is not listed"}}
 	impl.SetTenantPolicyProvider(policies)
 
 	ctx := ContextWithTenant(context.Background(), "acme")
-	_, err := svc.SpawnSession(ctx, &SpawnSessionRequest{Backend: "mock", SandboxMode: SandboxModeRequired})
+	_, err := svc.SpawnSession(ctx, &SpawnSessionRequest{Backend: "mock", SandboxMode: sandboxpolicy.SandboxModeRequired})
 	var denied *TenantSandboxNetworkDeniedError
 	if !errors.As(err, &denied) {
 		t.Fatalf("SpawnSession error = %v, want *TenantSandboxNetworkDeniedError", err)
@@ -112,11 +115,11 @@ func TestSpawnSession_TenantSandboxNetworkPolicyDeniesRefuses(t *testing.T) {
 	if !IsPolicyDenial(err) {
 		t.Fatalf("SpawnSession error %v is not classified as a policy denial", err)
 	}
-	if denied.Network != SandboxNetworkDefault {
-		t.Fatalf("denied network = %s, want the operator's %s", denied.Network, SandboxNetworkDefault)
+	if denied.Network != container.SandboxNetworkDefault {
+		t.Fatalf("denied network = %s, want the operator's %s", denied.Network, container.SandboxNetworkDefault)
 	}
-	if policies.gotTenant != "acme" || policies.gotNet != SandboxNetworkDefault {
-		t.Fatalf("lookup asked for %q/%s, want acme/%s", policies.gotTenant, policies.gotNet, SandboxNetworkDefault)
+	if policies.gotTenant != "acme" || policies.gotNet != container.SandboxNetworkDefault {
+		t.Fatalf("lookup asked for %q/%s, want acme/%s", policies.gotTenant, policies.gotNet, container.SandboxNetworkDefault)
 	}
 	if len(*spawns) != 0 {
 		t.Fatalf("backend spawned %d sessions, want none", len(*spawns))
@@ -127,11 +130,11 @@ func TestSpawnSession_TenantSandboxNetworkPolicyErrorRefuses(t *testing.T) {
 	t.Parallel()
 
 	runtime := &pinningContainerRuntime{mockContainerRuntime: &mockContainerRuntime{available: true}}
-	svc, impl, spawns := newTrustHarness(t, TrustPolicyOptIn, runtime)
+	svc, impl, spawns := newTrustHarness(t, container.TrustPolicyOptIn, runtime)
 	sentinel := errors.New("store unavailable")
 	impl.SetTenantPolicyProvider(&networkLookupPolicies{err: sentinel})
 
-	_, err := svc.SpawnSession(context.Background(), &SpawnSessionRequest{Backend: "mock", SandboxMode: SandboxModeRequired})
+	_, err := svc.SpawnSession(context.Background(), &SpawnSessionRequest{Backend: "mock", SandboxMode: sandboxpolicy.SandboxModeRequired})
 	if !errors.Is(err, sentinel) {
 		t.Fatalf("SpawnSession error = %v, want the lookup error", err)
 	}
@@ -154,7 +157,7 @@ func TestSpawnSession_TenantSandboxNetworkPolicyAllowsOrDefers(t *testing.T) {
 			t.Parallel()
 
 			runtime := &pinningContainerRuntime{mockContainerRuntime: &mockContainerRuntime{available: true}}
-			svc, impl, spawns := newTrustHarness(t, TrustPolicyOptIn, runtime)
+			svc, impl, spawns := newTrustHarness(t, container.TrustPolicyOptIn, runtime)
 			impl.SetTenantPolicyProvider(&networkLookupPolicies{decision: decision})
 
 			if _, err := svc.SpawnSession(context.Background(), &SpawnSessionRequest{Backend: "mock"}); err != nil {
@@ -171,7 +174,7 @@ func TestSpawnSession_TenantPolicyLookupSandboxErrorRefuses(t *testing.T) {
 	t.Parallel()
 
 	runtime := &pinningContainerRuntime{mockContainerRuntime: &mockContainerRuntime{available: true}}
-	svc, impl, spawns := newTrustHarness(t, TrustPolicyOptIn, runtime)
+	svc, impl, spawns := newTrustHarness(t, container.TrustPolicyOptIn, runtime)
 	sentinel := errors.New("store unavailable")
 	impl.SetTenantPolicyProvider(&lookupPolicies{sandboxErr: sentinel})
 
@@ -189,8 +192,8 @@ func TestSpawnSession_TenantPolicyLookupSandboxErrorRefuses(t *testing.T) {
 // noHostNetworkPolicies allows every sandbox network but the host's.
 type noHostNetworkPolicies struct{ lookupPolicies }
 
-func (*noHostNetworkPolicies) DecideSandboxNetwork(_ context.Context, _ string, effective SandboxNetwork, _ string) (*SandboxNetworkDecision, error) {
-	return &SandboxNetworkDecision{Allow: effective != SandboxNetworkHost, Reason: "every network but host is listed"}, nil
+func (*noHostNetworkPolicies) DecideSandboxNetwork(_ context.Context, _ string, effective container.SandboxNetwork, _ string) (*SandboxNetworkDecision, error) {
+	return &SandboxNetworkDecision{Allow: effective != container.SandboxNetworkHost, Reason: "every network but host is listed"}, nil
 }
 
 // TestSpawnSession_ReplacementNodeNetworkIsDecidedAgain pins that a spawn
@@ -200,12 +203,12 @@ func TestSpawnSession_ReplacementNodeNetworkIsDecidedAgain(t *testing.T) {
 	t.Parallel()
 
 	for name, tc := range map[string]struct {
-		replacement SandboxNetwork
+		replacement container.SandboxNetwork
 		denied      bool
 		wantSpawns  int32
 	}{
-		"replacement on the host network": {replacement: SandboxNetworkHost, denied: true},
-		"replacement on the same network": {replacement: SandboxNetworkDefault, wantSpawns: 1},
+		"replacement on the host network": {replacement: container.SandboxNetworkHost, denied: true},
+		"replacement on the same network": {replacement: container.SandboxNetworkDefault, wantSpawns: 1},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -215,11 +218,11 @@ func TestSpawnSession_ReplacementNodeNetworkIsDecidedAgain(t *testing.T) {
 			impl, resolver := newRetiringService(t)
 			impl.SetTenantPolicyProvider(&noHostNetworkPolicies{})
 			resolver.arm(t, oldDaemon, newDaemon)
-			reportSandboxNetwork(resolver.current.Load(), SandboxNetworkDefault)
+			reportSandboxNetwork(resolver.current.Load(), container.SandboxNetworkDefault)
 			reportSandboxNetwork(resolver.next.Load(), tc.replacement)
 
 			ctx := ContextWithTenant(context.Background(), "tenant-a")
-			_, err := impl.SpawnSession(ctx, &SpawnSessionRequest{Backend: "claude", SandboxMode: SandboxModeRequired})
+			_, err := impl.SpawnSession(ctx, &SpawnSessionRequest{Backend: "claude", SandboxMode: sandboxpolicy.SandboxModeRequired})
 			if tc.denied {
 				var denied *TenantSandboxNetworkDeniedError
 				if !errors.As(err, &denied) {
@@ -241,7 +244,7 @@ func TestSpawnSession_ReplacementNodeNetworkIsDecidedAgain(t *testing.T) {
 }
 
 // reportSandboxNetwork makes b's node report network at registration.
-func reportSandboxNetwork(b *RemoteACPBackend, network SandboxNetwork) {
+func reportSandboxNetwork(b *RemoteACPBackend, network container.SandboxNetwork) {
 	if b.registration.Metadata == nil {
 		b.registration.Metadata = map[string]string{}
 	}

@@ -6,12 +6,11 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/policy"
 )
 
 // Spec is a sandbox policy document's spec: the tenant's sandbox policy,
-// applied over the daemon's as orchestration.ResolveSandboxMode's tenant
+// applied over the daemon's as ResolveSandboxMode's tenant
 // override (it can only tighten).
 type Spec struct {
 	Policy string `json:"policy"`
@@ -20,8 +19,8 @@ type Spec struct {
 // Request is the sandbox kind's input: the mode a spawn asks for, the
 // daemon's own policy, and whether a container runtime is usable.
 type Request struct {
-	Requested           orchestration.SandboxMode
-	DaemonPolicy        orchestration.SandboxPolicy
+	Requested           SandboxMode
+	DaemonPolicy        SandboxPolicy
 	HasContainerRuntime bool
 }
 
@@ -34,7 +33,7 @@ var _ policy.Evaluator = Evaluator{}
 func (Evaluator) Kind() policy.Kind { return policy.KindSandbox }
 
 // ParseSpec decodes a sandbox document's spec into the tenant's sandbox policy; an empty or unknown policy name is an error.
-func ParseSpec(raw json.RawMessage) (orchestration.SandboxPolicy, error) {
+func ParseSpec(raw json.RawMessage) (SandboxPolicy, error) {
 	var s Spec
 	if err := json.Unmarshal(raw, &s); err != nil {
 		return 0, err
@@ -44,7 +43,7 @@ func ParseSpec(raw json.RawMessage) (orchestration.SandboxPolicy, error) {
 	if s.Policy == "" {
 		return 0, errors.New("policy required (required, preferred or opt-in)")
 	}
-	return orchestration.ParseSandboxPolicy(s.Policy)
+	return ParseSandboxPolicy(s.Policy)
 }
 
 // Validate accepts a spec naming a known sandbox policy.
@@ -65,8 +64,8 @@ func (Evaluator) Evaluate(_ context.Context, raw json.RawMessage, input any) (po
 	if !ok {
 		return policy.Decision{}, fmt.Errorf("sandbox: input is %T, want sandbox.Request", input)
 	}
-	mode, err := orchestration.ResolveSandboxMode(req.Requested, req.DaemonPolicy, &tenant, req.HasContainerRuntime)
-	var v *orchestration.SandboxModeViolationError
+	mode, err := ResolveSandboxMode(req.Requested, req.DaemonPolicy, &tenant, req.HasContainerRuntime)
+	var v *SandboxModeViolationError
 	switch {
 	case errors.As(err, &v):
 		return policy.Decision{Reason: v.Error()}, nil

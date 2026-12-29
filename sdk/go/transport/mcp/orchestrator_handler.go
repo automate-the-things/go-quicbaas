@@ -735,7 +735,7 @@ func decodeMCPListRunners(raw []byte) (interface{}, error) {
 }
 
 // decodeMCPListFleetNodes decodes quicbaas_fleet_list output. The tool renders
-// each node as orchestration.FleetNodeView, whose JSON is the SDK FleetNode's,
+// each node as fleetregistry.FleetNodeView, whose JSON is the SDK FleetNode's,
 // served "backends" included (go-quicbaas#700).
 func decodeMCPListFleetNodes(raw []byte) (interface{}, error) {
 	var resp orchestrator.ListFleetNodesResponse

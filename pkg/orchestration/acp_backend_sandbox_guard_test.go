@@ -6,6 +6,8 @@ import (
 	"os/exec"
 	"sync/atomic"
 	"testing"
+
+	sandboxpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/sandbox"
 )
 
 // =============================================================================
@@ -70,12 +72,12 @@ func assertSandboxRefusal(t *testing.T, err error) {
 	if err == nil {
 		t.Fatal("required spawn on a CLI-mode backend succeeded; it must fail closed")
 	}
-	var violation *SandboxModeViolationError
+	var violation *sandboxpolicy.SandboxModeViolationError
 	if !errors.As(err, &violation) {
-		t.Fatalf("error %[1]T(%[1]v) is not *SandboxModeViolationError", err)
+		t.Fatalf("error %[1]T(%[1]v) is not *sandboxpolicy.SandboxModeViolationError", err)
 	}
-	if violation.Requested != SandboxModeRequired {
-		t.Errorf("Requested = %v, want %v", violation.Requested, SandboxModeRequired)
+	if violation.Requested != sandboxpolicy.SandboxModeRequired {
+		t.Errorf("Requested = %v, want %v", violation.Requested, sandboxpolicy.SandboxModeRequired)
 	}
 	if violation.Reason != sandboxReasonCLIMode && violation.Reason != sandboxReasonNoRuntime {
 		t.Errorf("Reason = %q, want one of %q / %q", violation.Reason, sandboxReasonCLIMode, sandboxReasonNoRuntime)
@@ -84,7 +86,7 @@ func assertSandboxRefusal(t *testing.T, err error) {
 
 // TestDispatchSpawn_RequiredCLIPersistent_RefusesWithoutHostExec is the
 // headline guard test: the exact shape the SDLC worker spawns (CLI mode,
-// Persistent, SandboxModeRequired) on a daemon with no container runtime.
+// Persistent, sandboxpolicy.SandboxModeRequired) on a daemon with no container runtime.
 func TestDispatchSpawn_RequiredCLIPersistent_RefusesWithoutHostExec(t *testing.T) {
 	backend, tripwire := newGuardCLIBackend(t)
 
@@ -92,7 +94,7 @@ func TestDispatchSpawn_RequiredCLIPersistent_RefusesWithoutHostExec(t *testing.T
 		ProjectID:   "p",
 		WorkDir:     t.TempDir(),
 		Persistent:  true,
-		SandboxMode: SandboxModeRequired,
+		SandboxMode: sandboxpolicy.SandboxModeRequired,
 	})
 
 	assertSandboxRefusal(t, err)
@@ -112,7 +114,7 @@ func TestDispatchSpawn_RequiredCLIOneShot_RefusesWithoutHostExec(t *testing.T) {
 		ProjectID:   "p",
 		WorkDir:     t.TempDir(),
 		Persistent:  false,
-		SandboxMode: SandboxModeRequired,
+		SandboxMode: sandboxpolicy.SandboxModeRequired,
 	})
 
 	assertSandboxRefusal(t, err)
@@ -155,7 +157,7 @@ func TestDispatchSpawn_UnsandboxedCLI_StillRunsOnHost(t *testing.T) {
 		ProjectID:   "p",
 		WorkDir:     t.TempDir(),
 		Persistent:  true,
-		SandboxMode: SandboxModeNone,
+		SandboxMode: sandboxpolicy.SandboxModeNone,
 	})
 	if err != nil {
 		t.Fatalf("unsandboxed CLI spawn failed: %v", err)
@@ -183,7 +185,7 @@ func TestResumeStarter_RequiredCLIWithoutRuntime_Refuses(t *testing.T) {
 			ProjectID:   "p",
 			WorkDir:     t.TempDir(),
 			Persistent:  true,
-			SandboxMode: SandboxModeRequired,
+			SandboxMode: sandboxpolicy.SandboxModeRequired,
 		},
 	})
 	if err == nil {
@@ -209,7 +211,7 @@ func TestResumeStarter_UnsandboxedCLI_ReturnsHostStarter(t *testing.T) {
 			ProjectID:   "p",
 			WorkDir:     t.TempDir(),
 			Persistent:  true,
-			SandboxMode: SandboxModeNone,
+			SandboxMode: sandboxpolicy.SandboxModeNone,
 		},
 	})
 	if err != nil {

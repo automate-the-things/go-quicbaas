@@ -23,6 +23,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
@@ -33,7 +34,7 @@ type fleetMockAgentService struct {
 	mockAgentService
 	getArtifactFn  func(ctx context.Context, tenantID, taskID, name string) (*orchestration.Artifact, error)
 	listArtifactFn func(ctx context.Context, tenantID, taskID string) ([]orchestration.Artifact, error)
-	registerFn     func(ctx context.Context, req *orchestration.RegisterFleetNodeRequest) (*orchestration.RegisterFleetNodeResponse, error)
+	registerFn     func(ctx context.Context, req *fleetregistry.RegisterFleetNodeRequest) (*fleetregistry.RegisterFleetNodeResponse, error)
 	removeFn       func(ctx context.Context, tenantID, agentID string) error
 	heartbeatFn    func(ctx context.Context, tenantID, agentID string) error
 	startJobFn     func(ctx context.Context, req *orchestration.StartJobRequest) (*orchestration.StartJobResponse, error)
@@ -54,11 +55,11 @@ func (m *fleetMockAgentService) ListTaskArtifacts(ctx context.Context, tenantID,
 	return []orchestration.Artifact{{Name: "a1"}}, nil
 }
 
-func (m *fleetMockAgentService) RegisterFleetNode(ctx context.Context, req *orchestration.RegisterFleetNodeRequest) (*orchestration.RegisterFleetNodeResponse, error) {
+func (m *fleetMockAgentService) RegisterFleetNode(ctx context.Context, req *fleetregistry.RegisterFleetNodeRequest) (*fleetregistry.RegisterFleetNodeResponse, error) {
 	if m.registerFn != nil {
 		return m.registerFn(ctx, req)
 	}
-	return &orchestration.RegisterFleetNodeResponse{Node: &orchestration.FleetNode{ID: "a1"}}, nil
+	return &fleetregistry.RegisterFleetNodeResponse{Node: &fleetregistry.FleetNode{ID: "a1"}}, nil
 }
 
 func (m *fleetMockAgentService) RemoveFleetNode(ctx context.Context, tenantID, agentID string) error {
@@ -68,7 +69,7 @@ func (m *fleetMockAgentService) RemoveFleetNode(ctx context.Context, tenantID, a
 	return nil
 }
 
-func (m *fleetMockAgentService) FleetNodeHeartbeat(ctx context.Context, tenantID, agentID string, _ *orchestration.FleetNodeObservation) error {
+func (m *fleetMockAgentService) FleetNodeHeartbeat(ctx context.Context, tenantID, agentID string, _ *fleetregistry.FleetNodeObservation) error {
 	if m.heartbeatFn != nil {
 		return m.heartbeatFn(ctx, tenantID, agentID)
 	}
@@ -251,7 +252,7 @@ func TestExecuteAgentTool_FleetAndJobs_ServiceUnavailable(t *testing.T) {
 func TestExecuteAgentTool_FleetAndJobs_ServiceError(t *testing.T) {
 	sentinel := errors.New("orch boom")
 	svc := &fleetMockAgentService{
-		registerFn: func(context.Context, *orchestration.RegisterFleetNodeRequest) (*orchestration.RegisterFleetNodeResponse, error) {
+		registerFn: func(context.Context, *fleetregistry.RegisterFleetNodeRequest) (*fleetregistry.RegisterFleetNodeResponse, error) {
 			return nil, sentinel
 		},
 		removeFn:    func(context.Context, string, string) error { return sentinel },

@@ -20,6 +20,9 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
+	sandboxpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/sandbox"
 )
 
 // envFileContainerRuntime is a ContainerRuntime fake that hands back an
@@ -39,7 +42,7 @@ type envFileContainerRuntime struct {
 	failHandshake bool
 }
 
-func (r *envFileContainerRuntime) RunInteractive(ctx context.Context, spec *ContainerSpec) (*InteractiveProcess, error) {
+func (r *envFileContainerRuntime) RunInteractive(ctx context.Context, spec *container.ContainerSpec) (*container.InteractiveProcess, error) {
 	serverRead, clientWrite, err := os.Pipe()
 	if err != nil {
 		return nil, err
@@ -62,7 +65,7 @@ func (r *envFileContainerRuntime) RunInteractive(ctx context.Context, spec *Cont
 		_ = clientRead.Close()
 	}()
 
-	return &InteractiveProcess{
+	return &container.InteractiveProcess{
 		ContainerID: "test-ctr",
 		Stdin:       clientWrite,
 		Stdout:      clientRead,
@@ -70,7 +73,7 @@ func (r *envFileContainerRuntime) RunInteractive(ctx context.Context, spec *Cont
 	}, nil
 }
 
-func (r *envFileContainerRuntime) Run(context.Context, *ContainerSpec) (string, error) {
+func (r *envFileContainerRuntime) Run(context.Context, *container.ContainerSpec) (string, error) {
 	return "test-ctr", nil
 }
 func (r *envFileContainerRuntime) Stop(context.Context, string) error { return nil }
@@ -78,8 +81,8 @@ func (r *envFileContainerRuntime) Stop(context.Context, string) error { return n
 // Exec satisfies the runtime seam. Nothing in this test runs a command
 // inside a container; a call would be a test asserting behaviour it never
 // arranged, so it refuses rather than answering.
-func (r *envFileContainerRuntime) Exec(context.Context, string, *ExecSpec) (*ExecResult, error) {
-	return nil, &ContainerExecError{ContainerID: "fake", Cause: errNoExecInThisTest}
+func (r *envFileContainerRuntime) Exec(context.Context, string, *container.ExecSpec) (*container.ExecResult, error) {
+	return nil, &container.ContainerExecError{ContainerID: "fake", Cause: errNoExecInThisTest}
 }
 func (r *envFileContainerRuntime) Remove(context.Context, string) error { return nil }
 func (r *envFileContainerRuntime) Logs(context.Context, string) (io.ReadCloser, error) {
@@ -105,7 +108,7 @@ func TestACPBackend_SpawnContainer_EnvFileReleasedOnClose(t *testing.T) {
 
 	sess, err := backend.Spawn(ctx, &SpawnRequest{
 		WorkDir:        "/tmp",
-		SandboxMode:    SandboxModeRequired,
+		SandboxMode:    sandboxpolicy.SandboxModeRequired,
 		ContainerImage: "opencode:test",
 		Env:            map[string]string{"ANTHROPIC_API_KEY": credentialFixture},
 	})
@@ -143,7 +146,7 @@ func TestACPBackend_SpawnContainer_EnvFileReleasedOnFailedHandshake(t *testing.T
 
 	_, err := backend.Spawn(ctx, &SpawnRequest{
 		WorkDir:        "/tmp",
-		SandboxMode:    SandboxModeRequired,
+		SandboxMode:    sandboxpolicy.SandboxModeRequired,
 		ContainerImage: "opencode:test",
 		Env:            map[string]string{"ANTHROPIC_API_KEY": credentialFixture},
 	})

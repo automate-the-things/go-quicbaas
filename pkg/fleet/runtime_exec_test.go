@@ -22,7 +22,10 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
+	mountpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/mount"
+	sandboxpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/sandbox"
 )
 
 // execRuntime is THIS daemon's container runtime in the exec tests: it
@@ -38,13 +41,13 @@ type execRuntime struct {
 	deadline []bool
 }
 
-func (e *execRuntime) Exec(ctx context.Context, containerID string, spec *orchestration.ExecSpec) (*orchestration.ExecResult, error) {
+func (e *execRuntime) Exec(ctx context.Context, containerID string, spec *container.ExecSpec) (*container.ExecResult, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	_, hasDeadline := ctx.Deadline()
 	e.deadline = append(e.deadline, hasDeadline)
 	e.execs = append(e.execs, containerID+":"+strings.Join(spec.Cmd, " "))
-	return &orchestration.ExecResult{ExitCode: 3, Stdout: e.stdout, Stderr: "said something"}, nil
+	return &container.ExecResult{ExitCode: 3, Stdout: e.stdout, Stderr: "said something"}, nil
 }
 
 // containerBackend spawns sessions that run in a named container.
@@ -65,14 +68,14 @@ func containerBackend() *spawnBackend {
 func TestExecSession_TheControlPlaneRunsCommandsInTheAgentsContainer(t *testing.T) {
 	t.Parallel()
 	agentRuntime := &execRuntime{fakeContainerRuntime: &fakeContainerRuntime{available: true}, stdout: "cloned"}
-	remote, cleanup := newContractBoundary(t, containerBackend(), &orchestration.MountPolicy{}, agentRuntime, nil)
+	remote, cleanup := newContractBoundary(t, containerBackend(), &mountpolicy.MountPolicy{}, agentRuntime, nil)
 	defer cleanup()
 
 	sess, err := remote.Spawn(context.Background(), &orchestration.SpawnRequest{ProjectID: "proj-1"})
 	if err != nil {
 		t.Fatalf("remote spawn: %v", err)
 	}
-	result, err := remote.ExecInSession(context.Background(), sess.ID, &orchestration.ExecSpec{
+	result, err := remote.ExecInSession(context.Background(), sess.ID, &container.ExecSpec{
 		Cmd: []string{"git", "clone", "repo"}, WorkDir: "/workspace",
 	})
 	if err != nil {
@@ -99,9 +102,9 @@ func TestExecSession_RefusesWhatTheCallerDoesNotOwn(t *testing.T) {
 	agentRuntime := &execRuntime{fakeContainerRuntime: &fakeContainerRuntime{available: true}}
 	rt, err := NewRuntime(RuntimeConfig{
 		Backends:         map[string]orchestration.AgentBackend{"acp": containerBackend()},
-		SandboxPolicy:    orchestration.SandboxPolicyOptIn,
+		SandboxPolicy:    sandboxpolicy.SandboxPolicyOptIn,
 		ContainerRuntime: agentRuntime,
-		MountPolicy:      &orchestration.MountPolicy{},
+		MountPolicy:      &mountpolicy.MountPolicy{},
 		Logger:           newTestLogger(t),
 	})
 	if err != nil {
@@ -111,7 +114,7 @@ func TestExecSession_RefusesWhatTheCallerDoesNotOwn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	spec := &orchestration.ExecSpec{Cmd: []string{"id"}}
+	spec := &container.ExecSpec{Cmd: []string{"id"}}
 
 	var notFound *orchestration.SessionNotFoundError
 	if _, _, err := rt.ExecSession(context.Background(), "tenant-a", "never-spawned", spec); !errors.As(err, &notFound) {
@@ -120,7 +123,7 @@ func TestExecSession_RefusesWhatTheCallerDoesNotOwn(t *testing.T) {
 	if _, _, err := rt.ExecSession(context.Background(), "tenant-b", sess.ID, spec); !errors.As(err, &notFound) {
 		t.Fatalf("another tenant's session: %v, want it answered as not found", err)
 	}
-	if _, _, err := rt.ExecSession(context.Background(), "tenant-a", sess.ID, &orchestration.ExecSpec{}); err == nil {
+	if _, _, err := rt.ExecSession(context.Background(), "tenant-a", sess.ID, &container.ExecSpec{}); err == nil {
 		t.Fatal("an empty command was run")
 	}
 	if err := rt.Close(context.Background(), "acp", sess.ID); err != nil {
@@ -137,8 +140,8 @@ func TestExecSession_RefusesWhatTheCallerDoesNotOwn(t *testing.T) {
 
 	hostProcess := &spawnBackend{}
 	bare, err := NewRuntime(RuntimeConfig{
-		Backends: map[string]orchestration.AgentBackend{"acp": hostProcess}, SandboxPolicy: orchestration.SandboxPolicyOptIn,
-		MountPolicy: &orchestration.MountPolicy{}, Logger: newTestLogger(t),
+		Backends: map[string]orchestration.AgentBackend{"acp": hostProcess}, SandboxPolicy: sandboxpolicy.SandboxPolicyOptIn,
+		MountPolicy: &mountpolicy.MountPolicy{}, Logger: newTestLogger(t),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -168,16 +171,16 @@ func TestExecSession_OutputIsBounded(t *testing.T) {
 // execOverTheWire spawns a session on a real agent boundary whose container
 // runtime answers stdout, runs one command in it through the control plane's
 // RemoteACPBackend, and returns what came back.
-func execOverTheWire(t *testing.T, stdout string) *orchestration.ExecResult {
+func execOverTheWire(t *testing.T, stdout string) *container.ExecResult {
 	t.Helper()
 	agentRuntime := &execRuntime{fakeContainerRuntime: &fakeContainerRuntime{available: true}, stdout: stdout}
-	remote, cleanup := newContractBoundary(t, containerBackend(), &orchestration.MountPolicy{}, agentRuntime, nil)
+	remote, cleanup := newContractBoundary(t, containerBackend(), &mountpolicy.MountPolicy{}, agentRuntime, nil)
 	t.Cleanup(cleanup)
 	sess, err := remote.Spawn(context.Background(), &orchestration.SpawnRequest{ProjectID: "proj-1"})
 	if err != nil {
 		t.Fatalf("remote spawn: %v", err)
 	}
-	result, err := remote.ExecInSession(context.Background(), sess.ID, &orchestration.ExecSpec{Cmd: []string{"cat", "out"}})
+	result, err := remote.ExecInSession(context.Background(), sess.ID, &container.ExecSpec{Cmd: []string{"cat", "out"}})
 	if err != nil {
 		t.Fatalf("ExecInSession: %v — the response did not survive the wire", err)
 	}

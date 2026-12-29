@@ -23,6 +23,7 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
 
@@ -199,7 +200,7 @@ const forgeTokenUsername = "x-access-token"
 // publisher runs the publish steps in the worker's container.
 type publisher struct {
 	// exec runs one command in the container, returning what it did.
-	exec func(spec *orchestration.ExecSpec) (*orchestration.ExecResult, error)
+	exec func(spec *container.ExecSpec) (*container.ExecResult, error)
 
 	// cleanup runs one command whose job is to UNDO something this publisher
 	// already did, on a context that does NOT end when the attempt's does.
@@ -212,7 +213,7 @@ type publisher struct {
 	// finds in its way. The bound on the detached context belongs to whoever
 	// supplies this seam; nil falls back to exec, which is the honest answer
 	// for a caller that has no second seam rather than a silent one.
-	cleanup func(spec *orchestration.ExecSpec) (*orchestration.ExecResult, error)
+	cleanup func(spec *container.ExecSpec) (*container.ExecResult, error)
 
 	// project supplies the git identity and the repository URL.
 	project *orchestration.Project
@@ -246,7 +247,7 @@ func (p *publisher) refreshCredential() error {
 }
 
 // git runs one git command in the checkout and refuses on a non-zero exit.
-func (p *publisher) git(plan publishPlan, args ...string) (*orchestration.ExecResult, error) {
+func (p *publisher) git(plan publishPlan, args ...string) (*container.ExecResult, error) {
 	return p.gitEnv(plan, nil, args...)
 }
 
@@ -257,8 +258,8 @@ func (p *publisher) git(plan publishPlan, args ...string) (*orchestration.ExecRe
 // "what would the gate judge" must not disturb what the worker has staged for
 // its own commit, and the only way git stages anywhere else is to be told so
 // in the environment. See SnapshotWorkTree in merge_result.go.
-func (p *publisher) gitEnv(plan publishPlan, env map[string]string, args ...string) (*orchestration.ExecResult, error) {
-	result, err := p.exec(&orchestration.ExecSpec{
+func (p *publisher) gitEnv(plan publishPlan, env map[string]string, args ...string) (*container.ExecResult, error) {
+	result, err := p.exec(&container.ExecSpec{
 		Cmd:     append([]string{gitCommand}, args...),
 		Env:     env,
 		WorkDir: plan.WorkDir,
@@ -279,8 +280,8 @@ func (p *publisher) gitEnv(plan publishPlan, env map[string]string, args ...stri
 
 // probe runs one git command whose EXIT STATUS is the answer, so a non-zero
 // exit is a "no" rather than a failure.
-func (p *publisher) probe(plan publishPlan, args ...string) (*orchestration.ExecResult, error) {
-	return p.exec(&orchestration.ExecSpec{
+func (p *publisher) probe(plan publishPlan, args ...string) (*container.ExecResult, error) {
+	return p.exec(&container.ExecSpec{
 		Cmd:     append([]string{gitCommand}, args...),
 		WorkDir: plan.WorkDir,
 	})

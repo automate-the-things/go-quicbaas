@@ -21,7 +21,10 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
+	mountpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/mount"
+	sandboxpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/sandbox"
 )
 
 // promotedImage is a digest-pinned registry reference, the shape the worker
@@ -39,16 +42,16 @@ type pullingContainer struct {
 	pulled     []string
 }
 
-func (p *pullingContainer) InspectImage(_ context.Context, image string) (*orchestration.ImageInfo, error) {
+func (p *pullingContainer) InspectImage(_ context.Context, image string) (*container.ImageInfo, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.inspectErr != nil {
 		return nil, p.inspectErr
 	}
 	if !p.held[image] {
-		return nil, &orchestration.ImageNotFoundError{Image: image}
+		return nil, &container.ImageNotFoundError{Image: image}
 	}
-	return &orchestration.ImageInfo{ID: "sha256:held"}, nil
+	return &container.ImageInfo{ID: "sha256:held"}, nil
 }
 
 func (p *pullingContainer) Pull(_ context.Context, image string) error {
@@ -56,7 +59,7 @@ func (p *pullingContainer) Pull(_ context.Context, image string) error {
 	defer p.mu.Unlock()
 	p.pulled = append(p.pulled, image)
 	if p.pullErr != nil {
-		return &orchestration.ContainerImagePullError{Image: image, Cause: p.pullErr}
+		return &container.ContainerImagePullError{Image: image, Cause: p.pullErr}
 	}
 	return nil
 }
@@ -73,11 +76,11 @@ func newAutoPullRuntime(t *testing.T, engine *pullingContainer, autoPull bool) (
 	})
 	runtime, err := NewRuntime(RuntimeConfig{
 		Backends:         map[string]orchestration.AgentBackend{"claude": backend},
-		SandboxPolicy:    orchestration.SandboxPolicyRequired,
+		SandboxPolicy:    sandboxpolicy.SandboxPolicyRequired,
 		ContainerRuntime: engine,
 		AutoPull:         autoPull,
 		Logger:           newTestLogger(t),
-		MountPolicy:      &orchestration.MountPolicy{AllowedRoots: []string{root}},
+		MountPolicy:      &mountpolicy.MountPolicy{AllowedRoots: []string{root}},
 	})
 	if err != nil {
 		t.Fatalf("NewRuntime: %v", err)
@@ -147,12 +150,12 @@ func TestRuntime_AutoPullFailureRefusesTheSpawn(t *testing.T) {
 	}{
 		"pull refused": {
 			engine: &pullingContainer{streamJSONContainer: &streamJSONContainer{containerID: "c1"}, pullErr: errors.New("unauthorized")},
-			want:   orchestration.ErrContainerImagePull,
+			want:   container.ErrContainerImagePull,
 		},
 		"engine cannot inspect": {
 			engine: &pullingContainer{streamJSONContainer: &streamJSONContainer{containerID: "c1"},
-				inspectErr: &orchestration.ImageInspectError{Image: promotedImage}},
-			want: orchestration.ErrImageInspect,
+				inspectErr: &container.ImageInspectError{Image: promotedImage}},
+			want: container.ErrImageInspect,
 		},
 	}
 	for name, tc := range cases {

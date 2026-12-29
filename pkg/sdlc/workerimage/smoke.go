@@ -20,6 +20,7 @@ import (
 	"strings"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
+	sandboxpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/sandbox"
 	"github.com/jeremyhahn/go-quicbaas/pkg/sdlc"
 )
 
@@ -114,7 +115,7 @@ func (s *SessionSmoker) Smoke(ctx context.Context, req SmokeRequest) (reply stri
 		ProjectID:          req.ProjectID,
 		WorkDir:            workDir,
 		ContainerImage:     req.Image,
-		SandboxMode:        orchestration.SandboxModeRequired,
+		SandboxMode:        sandboxpolicy.SandboxModeRequired,
 		HostAffinity:       req.Host,
 		HostAffinityStrict: req.Host != "",
 	}

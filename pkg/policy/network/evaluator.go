@@ -1,7 +1,7 @@
 // Package network is the sandbox-network policy kind: a tenant document
 // lists the sandbox networks its sessions may run on. Host networking is
 // an operator decision, never a tenant's: a document cannot list it, and a
-// request for it is refused through orchestration.ResolveSandboxNetwork.
+// request for it is refused through ResolveSandboxNetwork.
 package network
 
 import (
@@ -11,7 +11,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/policy"
 )
 
@@ -23,7 +23,7 @@ type Spec struct {
 // Request is one decision: the network the operator configured for the
 // backend (empty resolves to the default) and what the caller asked for.
 type Request struct {
-	Effective orchestration.SandboxNetwork
+	Effective container.SandboxNetwork
 	Requested string
 }
 
@@ -35,7 +35,7 @@ var _ policy.Evaluator = Evaluator{}
 // Kind names the kind.
 func (Evaluator) Kind() policy.Kind { return policy.KindNetwork }
 
-func parseSpec(raw json.RawMessage) (map[orchestration.SandboxNetwork]struct{}, error) {
+func parseSpec(raw json.RawMessage) (map[container.SandboxNetwork]struct{}, error) {
 	// The key is required and non-empty: a document that lists no network
 	// says nothing a signed document should leave implicit.
 	var s struct {
@@ -47,15 +47,15 @@ func parseSpec(raw json.RawMessage) (map[orchestration.SandboxNetwork]struct{}, 
 	if s.Networks == nil || len(*s.Networks) == 0 {
 		return nil, errors.New("networks required (a non-empty list)")
 	}
-	allowed := make(map[orchestration.SandboxNetwork]struct{}, len(*s.Networks))
+	allowed := make(map[container.SandboxNetwork]struct{}, len(*s.Networks))
 	for _, n := range *s.Networks {
 		if strings.TrimSpace(n) == "" {
 			return nil, errors.New("network entry is empty")
 		}
-		if strings.EqualFold(strings.TrimSpace(n), string(orchestration.SandboxNetworkHost)) {
+		if strings.EqualFold(strings.TrimSpace(n), string(container.SandboxNetworkHost)) {
 			return nil, errors.New("network host cannot be listed: host networking is an operator decision")
 		}
-		parsed, err := orchestration.ParseSandboxNetwork(n)
+		parsed, err := container.ParseSandboxNetwork(n)
 		if err != nil {
 			return nil, fmt.Errorf("network %q: %w", n, err)
 		}
@@ -84,12 +84,12 @@ func (Evaluator) Evaluate(_ context.Context, raw json.RawMessage, input any) (po
 	}
 	effective := req.Effective
 	if effective == "" {
-		if effective, err = orchestration.ParseSandboxNetwork(string(effective)); err != nil {
+		if effective, err = container.ParseSandboxNetwork(string(effective)); err != nil {
 			return policy.Decision{}, err
 		}
 	}
-	effective, err = orchestration.ResolveSandboxNetwork(effective, req.Requested)
-	var v *orchestration.SandboxNetworkNotAllowedError
+	effective, err = ResolveSandboxNetwork(effective, req.Requested)
+	var v *SandboxNetworkNotAllowedError
 	switch {
 	case errors.As(err, &v):
 		return policy.Decision{Reason: v.Error()}, nil

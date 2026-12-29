@@ -25,6 +25,7 @@ import (
 	"sync"
 	"time"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"golang.org/x/oauth2"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -34,9 +35,9 @@ import (
 	grpcstatus "google.golang.org/grpc/status"
 	"google.golang.org/grpc/test/bufconn"
 
-	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
-
 	proto "github.com/jeremyhahn/go-quicbaas/api/proto"
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 )
 
@@ -47,7 +48,7 @@ import (
 // Remote backend sentinel errors.
 var (
 	// ErrRemoteBackendNoRegistration is returned when construction is attempted
-	// without a non-nil FleetNode.
+	// without a non-nil fleetregistry.FleetNode.
 	ErrRemoteBackendNoRegistration = errors.New("remote_acp_backend: registration is required")
 
 	// ErrRemoteBackendNoLogger is returned when construction is attempted
@@ -59,7 +60,7 @@ var (
 	ErrRemoteBackendNoHost = errors.New("remote_acp_backend: registration host is required")
 
 	// ErrRemoteBackendNotDaemon is returned when the registration does not
-	// resolve to FleetNodeKindDaemon. Only daemon-kind registrations are eligible
+	// resolve to fleetregistry.FleetNodeKindDaemon. Only daemon-kind registrations are eligible
 	// for remote routing.
 	ErrRemoteBackendNotDaemon = errors.New("remote_acp_backend: registration is not a daemon")
 
@@ -201,7 +202,7 @@ func (e *RemoteBackendMismatchError) Error() string {
 // — the same type pkg/server's resolver raises when no daemon satisfies the
 // backend constraint — so the refusal reaches the public API as the
 // no_matching_agent it is, rather than as a new parallel class.
-func newUnservedBackendError(reg *FleetNode, requested string) *NoMatchingFleetNodeError {
+func newUnservedBackendError(reg *fleetregistry.FleetNode, requested string) *NoMatchingFleetNodeError {
 	detail := "agent " + reg.ID + " (" + reg.Host + ") does not serve backend=" + requested +
 		"; it serves primary=" + reg.Backend
 	if len(reg.Capabilities) > 0 {
@@ -219,11 +220,11 @@ type RemoteACPBackendDeps struct {
 	//
 	// Registration.Backend is the daemon's PRIMARY backend and is NOT what
 	// travels on the wire — see Backend below.
-	Registration *FleetNode
+	Registration *fleetregistry.FleetNode
 
 	// Backend is the backend name this instance serves: the name stamped on
 	// every RPC it makes. Required, and it must be one the registration
-	// actually serves (FleetNodeServesBackend), which is the daemon's primary or
+	// actually serves (fleetregistry.FleetNodeServesBackend), which is the daemon's primary or
 	// any backend in its capability set.
 	//
 	// THE FIELD EXISTS BECAUSE THE PRIMARY IS THE WRONG ANSWER. A daemon
@@ -251,7 +252,7 @@ type RemoteACPBackendDeps struct {
 	// ClientTLSConfig is the mutual TLS the backend dials its fleet node with:
 	// the control plane's certificate (Certificates or GetClientCertificate)
 	// and the cluster CA (RootCAs). The node's certificate must also name the
-	// identity its registration records (FleetNodePrincipal); a node that
+	// identity its registration records (fleetregistry.FleetNodePrincipal); a node that
 	// presents another is refused during the handshake, before any call, token
 	// or spawn environment is sent. Required unless ConnDialer or
 	// InProcessListener is set: without it NewRemoteACPBackend returns a
@@ -292,10 +293,10 @@ type RemoteACPBackendDeps struct {
 
 // RemoteACPBackend implements AgentBackend by forwarding calls to a remote
 // pkg/fleet daemon over the FleetRuntime gRPC service. One backend instance
-// is scoped to a single FleetNode; callers route to the right
+// is scoped to a single fleetregistry.FleetNode; callers route to the right
 // registration via the BackendDispatcher's remote resolver.
 type RemoteACPBackend struct {
-	registration *FleetNode
+	registration *fleetregistry.FleetNode
 
 	// backend is the backend name this instance serves. It is the SINGLE
 	// source of the name on every RPC and on the Session that Spawn returns,
@@ -425,7 +426,7 @@ func NewRemoteACPBackend(deps RemoteACPBackendDeps) (*RemoteACPBackend, error) {
 		return nil, ErrRemoteBackendNoHost
 	}
 	kind := deps.Registration.EffectiveKind()
-	if kind != FleetNodeKindDaemon && kind != FleetNodeKindEmbedded {
+	if kind != fleetregistry.FleetNodeKindDaemon && kind != fleetregistry.FleetNodeKindEmbedded {
 		return nil, ErrRemoteBackendNotDaemon
 	}
 	served := strings.TrimSpace(deps.Backend)
@@ -437,7 +438,7 @@ func NewRemoteACPBackend(deps RemoteACPBackendDeps) (*RemoteACPBackend, error) {
 	// selected daemon does not serve produced a working session on some other
 	// backend. Comparing them at the one point that builds the routing object
 	// means no instance can exist that names a backend its daemon cannot run.
-	if !FleetNodeServesBackend(deps.Registration, served) {
+	if !fleetregistry.FleetNodeServesBackend(deps.Registration, served) {
 		return nil, newUnservedBackendError(deps.Registration, served)
 	}
 
@@ -504,9 +505,9 @@ func inProcessDialer(lis *bufconn.Listener) func(context.Context, string) (*grpc
 	}
 }
 
-// Registration returns the backend's bound FleetNode. Exposed for
+// Registration returns the backend's bound fleetregistry.FleetNode. Exposed for
 // diagnostics and for the BackendDispatcher's routing decisions.
-func (b *RemoteACPBackend) Registration() *FleetNode {
+func (b *RemoteACPBackend) Registration() *fleetregistry.FleetNode {
 	return b.registration
 }
 
@@ -1088,7 +1089,7 @@ var _ SessionContainerExecutor = (*RemoteACPBackend)(nil)
 // holds, for this backend's tenant. The daemon resolves the container from
 // the session; a session it does not hold, of another tenant, or with no
 // container is refused there.
-func (b *RemoteACPBackend) ExecInSession(ctx context.Context, sessionID string, spec *ExecSpec) (*ExecResult, error) {
+func (b *RemoteACPBackend) ExecInSession(ctx context.Context, sessionID string, spec *container.ExecSpec) (*container.ExecResult, error) {
 	if err := spec.Validate(); err != nil {
 		return nil, err
 	}
@@ -1124,7 +1125,7 @@ func (b *RemoteACPBackend) ExecInSession(ctx context.Context, sessionID string, 
 	}
 	// The bytes the command wrote, as the local exec path returns them: no
 	// encoding is assumed or repaired.
-	return &ExecResult{
+	return &container.ExecResult{
 		ExitCode: int(resp.GetExitCode()),
 		Stdout:   string(resp.GetStdout()),
 		Stderr:   string(resp.GetStderr()),
@@ -1487,7 +1488,7 @@ func (e *RemoteBackendNodeIdentityError) Error() string {
 
 // RemoteBackendNodeKeyError reports a fleet node whose verified certificate
 // names the identity its registration records but carries a different key
-// than the one recorded at enrolment (FleetNodePrincipalKeyMetadataKey), or
+// than the one recorded at enrolment (fleetregistry.FleetNodePrincipalKeyMetadataKey), or
 // a registration that records an identity but no key. The handshake fails
 // with it, so the node receives no call.
 type RemoteBackendNodeKeyError struct {
@@ -1515,14 +1516,14 @@ func (e *RemoteBackendNodeKeyError) Error() string {
 // nodeLinkClientTLS returns the TLS configuration the control plane dials
 // reg's fleet node with: a copy of base over TLS 1.3 that presents base's
 // certificate and verifies the node's chain against base's root CAs under the
-// identity reg records (FleetNodePrincipal) as the server name, so the address
+// identity reg records (fleetregistry.FleetNodePrincipal) as the server name, so the address
 // is only where the dial goes and a node registered by its IP address verifies
 // by its identity. The verified certificate must then name that identity and
 // carry the key the registration recorded at enrolment
-// (FleetNodePrincipalKeyMetadataKey); a registration that records an identity
+// (fleetregistry.FleetNodePrincipalKeyMetadataKey); a registration that records an identity
 // but no key is refused. A registration that records no identity (one an
 // operator created) is checked by the address it records.
-func nodeLinkClientTLS(reg *FleetNode, base *tls.Config, current func() *x509.CertPool) (*tls.Config, error) {
+func nodeLinkClientTLS(reg *fleetregistry.FleetNode, base *tls.Config, current func() *x509.CertPool) (*tls.Config, error) {
 	host := reg.Host
 	if base == nil {
 		return nil, &RemoteBackendTLSRequiredError{Host: host, Missing: "a client TLS configuration"}
@@ -1537,13 +1538,13 @@ func nodeLinkClientTLS(reg *FleetNode, base *tls.Config, current func() *x509.Ce
 	if cfg.MinVersion < tls.VersionTLS13 {
 		cfg.MinVersion = tls.VersionTLS13
 	}
-	want := strings.TrimSpace(FleetNodePrincipal(reg))
+	want := strings.TrimSpace(fleetregistry.FleetNodePrincipal(reg))
 	if want != "" {
 		cfg.ServerName = want
 	}
 	wantKey := ""
 	if reg != nil && reg.Metadata != nil {
-		wantKey = strings.TrimSpace(reg.Metadata[FleetNodePrincipalKeyMetadataKey])
+		wantKey = strings.TrimSpace(reg.Metadata[fleetregistry.FleetNodePrincipalKeyMetadataKey])
 	}
 	prior := base.VerifyConnection
 	priorPeer := base.VerifyPeerCertificate
@@ -1730,7 +1731,7 @@ func runtimeMCPServersToProto(in []MCPServerConfig) []*proto.MCPServerConfig {
 // runtimeMountsToProto converts orchestration container mounts to the proto
 // shape. Nil for an empty slice, so a spawn that authorized no extra mount
 // sends no repeated field rather than an empty one.
-func runtimeMountsToProto(in []ContainerMount) []*proto.ContainerMount {
+func runtimeMountsToProto(in []container.ContainerMount) []*proto.ContainerMount {
 	if len(in) == 0 {
 		return nil
 	}

@@ -28,8 +28,8 @@ import (
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
-	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
@@ -601,9 +601,9 @@ func TestAttestationService_AttestContainer_TenantGetsNoNodeLog(t *testing.T) {
 		return &stubAttestor{
 			response: &AttestContainerResponse{
 				Attested: true,
-				MeasurementLog: []orchestration.MeasurementLogEntry{
-					{Sequence: 0, Kind: orchestration.MeasurementLogAnchor},
-					{Sequence: 1, Kind: orchestration.MeasurementLogLaunch, Image: "other-tenant/app@sha256:abc"},
+				MeasurementLog: []container.MeasurementLogEntry{
+					{Sequence: 0, Kind: container.MeasurementLogAnchor},
+					{Sequence: 1, Kind: container.MeasurementLogLaunch, Image: "other-tenant/app@sha256:abc"},
 				},
 			},
 		}

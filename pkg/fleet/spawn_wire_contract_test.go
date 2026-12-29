@@ -24,7 +24,11 @@ import (
 	"google.golang.org/grpc/test/bufconn"
 
 	proto "github.com/jeremyhahn/go-quicbaas/api/proto"
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
+	mountpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/mount"
+	sandboxpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/sandbox"
 )
 
 // =============================================================================
@@ -139,18 +143,18 @@ func sentinelSpawnRequest(mountRoot string) *orchestration.SpawnRequest {
 		ExtraArgs:  []string{"--permission-mode", "acceptEdits"},
 		Persistent: true,
 
-		SandboxMode:    orchestration.SandboxModeRequired,
+		SandboxMode:    sandboxpolicy.SandboxModeRequired,
 		Sandboxed:      true,
 		ContainerImage: "registry.sentinel.test/agent:v1",
-		ExtraMounts: []orchestration.ContainerMount{{
+		ExtraMounts: []container.ContainerMount{{
 			Source:   filepath.Join(mountRoot, "mount"),
 			Target:   "/mnt/sentinel",
 			ReadOnly: true,
-			Type:     orchestration.MountTypeBind,
+			Type:     container.MountTypeBind,
 		}},
 
 		ImageDigest:     "sha256:0000000000000000000000000000000000000000000000000000000000000001",
-		TrustLevel:      orchestration.TrustLevelAttested,
+		TrustLevel:      container.TrustLevelAttested,
 		TrustLabel:      "trust-label-sentinel",
 		ReferenceValues: "reference-values-sentinel",
 
@@ -247,7 +251,7 @@ func TestSpawnWireContract_SpawnRequestSurvivesTheRemoteBoundary(t *testing.T) {
 		},
 	}
 
-	remote, cleanup := newContractBoundary(t, backend, &orchestration.MountPolicy{
+	remote, cleanup := newContractBoundary(t, backend, &mountpolicy.MountPolicy{
 		AllowedRoots: []string{mountRoot},
 	}, &fakeContainerRuntime{available: true}, nil)
 	defer cleanup()
@@ -321,15 +325,15 @@ func compareFields(t *testing.T, typeName string, want, got reflect.Value, denie
 func newContractBoundary(
 	t *testing.T,
 	backend orchestration.AgentBackend,
-	mountPolicy *orchestration.MountPolicy,
-	containerRuntime orchestration.ContainerRuntime,
+	mountPolicy *mountpolicy.MountPolicy,
+	containerRuntime container.ContainerRuntime,
 	workspaces orchestration.WorkspaceProvisioner,
 ) (*orchestration.RemoteACPBackend, func()) {
 	t.Helper()
 
 	rt, err := NewRuntime(RuntimeConfig{
 		Backends:         map[string]orchestration.AgentBackend{"acp": backend},
-		SandboxPolicy:    orchestration.SandboxPolicyOptIn,
+		SandboxPolicy:    sandboxpolicy.SandboxPolicyOptIn,
 		MountPolicy:      mountPolicy,
 		ContainerRuntime: containerRuntime,
 		Logger:           newTestLogger(t),
@@ -355,14 +359,14 @@ func newContractBoundary(
 	}
 
 	remote, err := orchestration.NewRemoteACPBackend(orchestration.RemoteACPBackendDeps{
-		Registration: &orchestration.FleetNode{
+		Registration: &fleetregistry.FleetNode{
 			ID:       "agent-contract",
 			TenantID: "tenant-a",
 			Name:     "contract-daemon",
 			Host:     "bufnet",
 			Backend:  "acp",
-			Kind:     orchestration.FleetNodeKindDaemon,
-			Status:   orchestration.FleetNodeStatusRunning,
+			Kind:     fleetregistry.FleetNodeKindDaemon,
+			Status:   fleetregistry.FleetNodeStatusRunning,
 		},
 		Backend:           "acp",
 		Logger:            newTestLogger(t),

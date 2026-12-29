@@ -31,8 +31,8 @@ import (
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
-	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
@@ -51,8 +51,8 @@ func (h *hookRegistrar) RegisterFleetNode(_ context.Context, _ *iam.FleetRegistr
 }
 
 func retryableRegistryFault() error {
-	return &orchestration.FleetRegistryError{
-		Sentinel: orchestration.ErrFleetRegistryRequired,
+	return &fleetregistry.FleetRegistryError{
+		Sentinel: fleetregistry.ErrFleetRegistryRequired,
 		Message:  "store is down",
 	}
 }

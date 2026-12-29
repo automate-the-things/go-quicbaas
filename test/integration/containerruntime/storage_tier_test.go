@@ -29,6 +29,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-quicbaas/internal/containerruntime"
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
 
@@ -54,11 +55,11 @@ func TestJobRuntime_EphemeralWorkspaceTierStaysInItsMemoryLimit(t *testing.T) {
 	image, _ := pushShellImage(t, "containerruntime/storage-tier")
 
 	hostCheckout := t.TempDir()
-	spec := &orchestration.ContainerSpec{
+	spec := &container.ContainerSpec{
 		Network: "none",
 		Image:   image,
 		Command: []string{"/bin/sh", "-c", "exec /bin/busybox sleep 600"},
-		Mounts:  []orchestration.ContainerMount{{Source: hostCheckout, Target: "/workspace"}},
+		Mounts:  []container.ContainerMount{{Source: hostCheckout, Target: "/workspace"}},
 	}
 	require.NoError(t, orchestration.ApplyWorkspaceStorage(spec, "/workspace", orchestration.ProjectStorage{
 		WorkspaceTier:     orchestration.WorkspaceTierEphemeral,
@@ -67,16 +68,16 @@ func TestJobRuntime_EphemeralWorkspaceTierStaysInItsMemoryLimit(t *testing.T) {
 	}.Plan()))
 	const tmpfsBytes = 16 << 20
 	wantMemory := int64(1024+16) << 20
-	require.Equal(t, int64(tmpfsBytes)+orchestration.WorkspaceBuildHeadroomBytes, wantMemory,
+	require.Equal(t, int64(tmpfsBytes)+container.WorkspaceBuildHeadroomBytes, wantMemory,
 		"the planned limit is the tmpfs plus the build headroom")
 
 	id, err := jr.Run(ctx, spec)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = jr.Remove(context.Background(), id) })
 
-	sh := func(script string) *orchestration.ExecResult {
+	sh := func(script string) *container.ExecResult {
 		t.Helper()
-		res, err := jr.Exec(ctx, id, &orchestration.ExecSpec{Cmd: []string{"/bin/sh", "-c", script}})
+		res, err := jr.Exec(ctx, id, &container.ExecSpec{Cmd: []string{"/bin/sh", "-c", script}})
 		require.NoError(t, err)
 		return res
 	}
@@ -166,7 +167,7 @@ func TestJobRuntime_EphemeralWorkspaceTierStaysInItsMemoryLimit(t *testing.T) {
 	assertNoLargeFile()
 
 	require.NoError(t, jr.Remove(ctx, id))
-	_, err = jr.Exec(ctx, id, &orchestration.ExecSpec{Cmd: []string{"/bin/busybox", "true"}})
+	_, err = jr.Exec(ctx, id, &container.ExecSpec{Cmd: []string{"/bin/busybox", "true"}})
 	require.Error(t, err)
 	assertNoLargeFile()
 }

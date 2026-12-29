@@ -27,22 +27,23 @@ import (
 	"golang.org/x/mod/semver"
 
 	softwarefactoryworker "github.com/jeremyhahn/go-quicbaas/deployments/agents/software-factory-worker"
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/sdlc"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/tenantctx"
 )
 
 // Engine is the image lifecycle a refresh drives;
-// orchestration.ExecContainerRuntime satisfies it.
+// execruntime.ExecContainerRuntime satisfies it.
 type Engine interface {
 	ImageRunner
-	BuildImage(ctx context.Context, spec *orchestration.ImageBuildSpec) (string, error)
+	BuildImage(ctx context.Context, spec *container.ImageBuildSpec) (string, error)
 	// ReleaseImage tells the engine the caller is done with an ID
 	// BuildImage returned, so the reference that kept it can go.
 	ReleaseImage(ctx context.Context, id string)
-	InspectImage(ctx context.Context, image string) (*orchestration.ImageInfo, error)
+	InspectImage(ctx context.Context, image string) (*container.ImageInfo, error)
 	TagImage(ctx context.Context, source, target string) error
-	PushImage(ctx context.Context, image string, auth *orchestration.RegistryAuth) (string, error)
+	PushImage(ctx context.Context, image string, auth *container.RegistryAuth) (string, error)
 }
 
 // Bindings lists SDLC bindings, which is how a pass learns which Agents the
@@ -64,7 +65,7 @@ type Agents interface {
 // CredentialSource yields the registry push credential, read when a push
 // needs it so a rotated secret is picked up without a restart.
 type CredentialSource interface {
-	Credential(ctx context.Context) (*orchestration.RegistryAuth, error)
+	Credential(ctx context.Context) (*container.RegistryAuth, error)
 }
 
 // FleetNodes names a tenant's fleet nodes that are NOT this one: the nodes
@@ -208,7 +209,7 @@ func validRepository(ref string) bool {
 
 // repositoryOf strips a reference's digest and tag.
 func repositoryOf(ref string) string {
-	repository := orchestration.ImageRepository(ref)
+	repository := container.ImageRepository(ref)
 	if i := strings.LastIndex(repository, ":"); i > strings.LastIndex(repository, "/") {
 		return repository[:i]
 	}
@@ -517,7 +518,7 @@ func tenantContext(ctx context.Context, tenantID string) context.Context {
 }
 
 func tagOf(image string) string {
-	tagged := orchestration.ImageRepository(image)
+	tagged := container.ImageRepository(image)
 	if tag, ok := strings.CutPrefix(tagged, repositoryOf(image)+":"); ok && tag != "" {
 		return tag
 	}
@@ -611,7 +612,7 @@ func (r *Refresher) staleImages(ctx context.Context, uses []imageUse, latest sof
 		bound := &BoundImage{Image: use.Image, Uses: 1}
 		info, err := r.deps.Engine.InspectImage(ctx, use.Image)
 		switch {
-		case errors.Is(err, orchestration.ErrImageNotFound):
+		case errors.Is(err, container.ErrImageNotFound):
 			bound.Stale = true
 		case err != nil:
 			return nil, nil, err
@@ -700,11 +701,11 @@ func (r *Refresher) candidate(ctx context.Context, build softwarefactoryworker.B
 	case err == nil && softwarefactoryworker.AgentsFromLabels(held.Labels) == build.Agents:
 		imageID = held.ID
 		r.deps.Logger.Info("worker image: reusing the candidate already built", "tag", localRef, "image_id", imageID)
-	case err != nil && !errors.Is(err, orchestration.ErrImageNotFound):
+	case err != nil && !errors.Is(err, container.ErrImageNotFound):
 		return "", false, err
 	default:
 		r.deps.Logger.Info("worker image: building", "tag", localRef)
-		imageID, err = r.deps.Engine.BuildImage(ctx, &orchestration.ImageBuildSpec{
+		imageID, err = r.deps.Engine.BuildImage(ctx, &container.ImageBuildSpec{
 			Dockerfile: softwarefactoryworker.Dockerfile,
 			Tags:       []string{localRef},
 			BuildArgs:  build.BuildArgs(),
@@ -912,7 +913,7 @@ func (r *Refresher) push(ctx context.Context, imageID, remote string) (string, e
 	if err := r.deps.Engine.TagImage(ctx, imageID, remote); err != nil {
 		return "", err
 	}
-	var auth *orchestration.RegistryAuth
+	var auth *container.RegistryAuth
 	if r.cfg.Credential != nil {
 		credential, err := r.cfg.Credential.Credential(ctx)
 		if err != nil {

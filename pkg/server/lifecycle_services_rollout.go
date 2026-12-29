@@ -9,8 +9,8 @@ import (
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
-	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/scheduler"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	"github.com/jeremyhahn/go-quicbaas/pkg/serviceplane"
@@ -86,7 +86,7 @@ type serviceConfigVersions struct{ launcher *containerLauncher }
 // its answer nor its error carries the value.
 func (v serviceConfigVersions) Version(ctx context.Context, svc *serviceplane.Service, path string) (string, error) {
 	unresolved := func(err error) error {
-		return &ConfigUnresolvedError{Tenant: svc.Tenant, Service: svc.Name, Source: orchestration.ConfigSourceParameter, Path: path, Err: err}
+		return &ConfigUnresolvedError{Tenant: svc.Tenant, Service: svc.Name, Source: container.ConfigSourceParameter, Path: path, Err: err}
 	}
 	c := &serviceConfig{launcher: v.launcher, svc: svc}
 	reader, err := c.reader()

@@ -26,6 +26,7 @@ import (
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/fleet"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
+	sandboxpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/sandbox"
 )
 
 // TestStripURLScheme covers the URL-to-grpc-target normaliser used by
@@ -165,7 +166,7 @@ func TestStartEventForwarder_DisablesWhenIngestAddrAbsent(t *testing.T) {
 	})
 	rt, err := fleet.NewRuntime(fleet.RuntimeConfig{
 		Backends:      map[string]orchestration.AgentBackend{"stub": &serveStubBackend{}},
-		SandboxPolicy: orchestration.SandboxPolicyOptIn,
+		SandboxPolicy: sandboxpolicy.SandboxPolicyOptIn,
 		Logger:        newFleetServeLogger(),
 		WorkDir:       cfg.WorkDir,
 	})
@@ -223,7 +224,7 @@ func TestStartEventForwarder_MissingCredentialsIsTypedError(t *testing.T) {
 	})
 	rt, err := fleet.NewRuntime(fleet.RuntimeConfig{
 		Backends:      map[string]orchestration.AgentBackend{"stub": &serveStubBackend{}},
-		SandboxPolicy: orchestration.SandboxPolicyOptIn,
+		SandboxPolicy: sandboxpolicy.SandboxPolicyOptIn,
 		Logger:        newFleetServeLogger(),
 		WorkDir:       cfg.WorkDir,
 	})
@@ -307,7 +308,7 @@ var _ orchestration.AgentBackend = (*serveStubBackend)(nil)
 
 // serveRuntimeConfig returns the minimum fleet.Config buildFleetRuntime needs,
 // with the container-runtime selector and sandbox policy under test.
-func serveRuntimeConfig(selector fleet.ContainerRuntimeSelector, policy orchestration.SandboxPolicy, workDir string) *fleet.Config {
+func serveRuntimeConfig(selector fleet.ContainerRuntimeSelector, policy sandboxpolicy.SandboxPolicy, workDir string) *fleet.Config {
 	return &fleet.Config{
 		ServerAddr:       "https://control.invalid:8443",
 		TenantID:         "tenant-a",
@@ -331,7 +332,7 @@ func TestBuildAgentRuntime_SelectorReachesRuntime(t *testing.T) {
 	t.Run("none under required policy refuses to start", func(t *testing.T) {
 		t.Parallel()
 		logger := newCaptureLogger()
-		cfg := serveRuntimeConfig(fleet.ContainerRuntimeNone, orchestration.SandboxPolicyRequired, t.TempDir())
+		cfg := serveRuntimeConfig(fleet.ContainerRuntimeNone, sandboxpolicy.SandboxPolicyRequired, t.TempDir())
 
 		rt, err := buildFleetRuntime(cfg, backends, logger)
 		if rt != nil {
@@ -348,7 +349,7 @@ func TestBuildAgentRuntime_SelectorReachesRuntime(t *testing.T) {
 	t.Run("none under opt-in policy starts without an engine", func(t *testing.T) {
 		t.Parallel()
 		logger := newCaptureLogger()
-		cfg := serveRuntimeConfig(fleet.ContainerRuntimeNone, orchestration.SandboxPolicyOptIn, t.TempDir())
+		cfg := serveRuntimeConfig(fleet.ContainerRuntimeNone, sandboxpolicy.SandboxPolicyOptIn, t.TempDir())
 
 		rt, err := buildFleetRuntime(cfg, backends, logger)
 		if err != nil {
@@ -362,7 +363,7 @@ func TestBuildAgentRuntime_SelectorReachesRuntime(t *testing.T) {
 	t.Run("unknown selector is a typed error", func(t *testing.T) {
 		t.Parallel()
 		logger := newCaptureLogger()
-		cfg := serveRuntimeConfig(fleet.ContainerRuntimeSelector("runc"), orchestration.SandboxPolicyOptIn, t.TempDir())
+		cfg := serveRuntimeConfig(fleet.ContainerRuntimeSelector("runc"), sandboxpolicy.SandboxPolicyOptIn, t.TempDir())
 
 		rt, err := buildFleetRuntime(cfg, backends, logger)
 		if rt != nil {

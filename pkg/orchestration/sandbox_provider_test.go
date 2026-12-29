@@ -19,6 +19,8 @@ import (
 	"fmt"
 	"sync"
 	"testing"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 )
 
 // registryProvider is a SandboxProvider that only names its platform class.
@@ -30,7 +32,9 @@ func (p *registryProvider) PlatformClass() string { return p.class }
 
 func (p *registryProvider) Pull(context.Context, string) error { return nil }
 
-func (p *registryProvider) Run(context.Context, *ContainerSpec) (string, error) { return "id", nil }
+func (p *registryProvider) Run(context.Context, *container.ContainerSpec) (string, error) {
+	return "id", nil
+}
 
 func (p *registryProvider) Stop(context.Context, string) error { return nil }
 
@@ -42,8 +46,8 @@ func (p *registryProvider) ExitCode(context.Context, string) (int, bool, error) 
 	return 0, false, nil
 }
 
-func (p *registryProvider) Exec(context.Context, string, *ExecSpec) (*ExecResult, error) {
-	return &ExecResult{}, nil
+func (p *registryProvider) Exec(context.Context, string, *container.ExecSpec) (*container.ExecResult, error) {
+	return &container.ExecResult{}, nil
 }
 
 // The provider types below can hold nil and still answer their methods, so
@@ -55,48 +59,48 @@ type (
 	sliceProvider []string
 )
 
-func (mapProvider) PlatformClass() string                               { return "platform-map" }
-func (mapProvider) Pull(context.Context, string) error                  { return nil }
-func (mapProvider) Run(context.Context, *ContainerSpec) (string, error) { return "id", nil }
-func (mapProvider) Stop(context.Context, string) error                  { return nil }
-func (mapProvider) Remove(context.Context, string) error                { return nil }
-func (mapProvider) IsRunning(context.Context, string) (bool, error)     { return true, nil }
-func (mapProvider) ExitCode(context.Context, string) (int, bool, error) { return 0, false, nil }
-func (mapProvider) Exec(context.Context, string, *ExecSpec) (*ExecResult, error) {
-	return &ExecResult{}, nil
+func (mapProvider) PlatformClass() string                                         { return "platform-map" }
+func (mapProvider) Pull(context.Context, string) error                            { return nil }
+func (mapProvider) Run(context.Context, *container.ContainerSpec) (string, error) { return "id", nil }
+func (mapProvider) Stop(context.Context, string) error                            { return nil }
+func (mapProvider) Remove(context.Context, string) error                          { return nil }
+func (mapProvider) IsRunning(context.Context, string) (bool, error)               { return true, nil }
+func (mapProvider) ExitCode(context.Context, string) (int, bool, error)           { return 0, false, nil }
+func (mapProvider) Exec(context.Context, string, *container.ExecSpec) (*container.ExecResult, error) {
+	return &container.ExecResult{}, nil
 }
 
-func (funcProvider) PlatformClass() string                               { return "platform-func" }
-func (funcProvider) Pull(context.Context, string) error                  { return nil }
-func (funcProvider) Run(context.Context, *ContainerSpec) (string, error) { return "id", nil }
-func (funcProvider) Stop(context.Context, string) error                  { return nil }
-func (funcProvider) Remove(context.Context, string) error                { return nil }
-func (funcProvider) IsRunning(context.Context, string) (bool, error)     { return true, nil }
-func (funcProvider) ExitCode(context.Context, string) (int, bool, error) { return 0, false, nil }
-func (funcProvider) Exec(context.Context, string, *ExecSpec) (*ExecResult, error) {
-	return &ExecResult{}, nil
+func (funcProvider) PlatformClass() string                                         { return "platform-func" }
+func (funcProvider) Pull(context.Context, string) error                            { return nil }
+func (funcProvider) Run(context.Context, *container.ContainerSpec) (string, error) { return "id", nil }
+func (funcProvider) Stop(context.Context, string) error                            { return nil }
+func (funcProvider) Remove(context.Context, string) error                          { return nil }
+func (funcProvider) IsRunning(context.Context, string) (bool, error)               { return true, nil }
+func (funcProvider) ExitCode(context.Context, string) (int, bool, error)           { return 0, false, nil }
+func (funcProvider) Exec(context.Context, string, *container.ExecSpec) (*container.ExecResult, error) {
+	return &container.ExecResult{}, nil
 }
 
-func (chanProvider) PlatformClass() string                               { return "platform-chan" }
-func (chanProvider) Pull(context.Context, string) error                  { return nil }
-func (chanProvider) Run(context.Context, *ContainerSpec) (string, error) { return "id", nil }
-func (chanProvider) Stop(context.Context, string) error                  { return nil }
-func (chanProvider) Remove(context.Context, string) error                { return nil }
-func (chanProvider) IsRunning(context.Context, string) (bool, error)     { return true, nil }
-func (chanProvider) ExitCode(context.Context, string) (int, bool, error) { return 0, false, nil }
-func (chanProvider) Exec(context.Context, string, *ExecSpec) (*ExecResult, error) {
-	return &ExecResult{}, nil
+func (chanProvider) PlatformClass() string                                         { return "platform-chan" }
+func (chanProvider) Pull(context.Context, string) error                            { return nil }
+func (chanProvider) Run(context.Context, *container.ContainerSpec) (string, error) { return "id", nil }
+func (chanProvider) Stop(context.Context, string) error                            { return nil }
+func (chanProvider) Remove(context.Context, string) error                          { return nil }
+func (chanProvider) IsRunning(context.Context, string) (bool, error)               { return true, nil }
+func (chanProvider) ExitCode(context.Context, string) (int, bool, error)           { return 0, false, nil }
+func (chanProvider) Exec(context.Context, string, *container.ExecSpec) (*container.ExecResult, error) {
+	return &container.ExecResult{}, nil
 }
 
-func (sliceProvider) PlatformClass() string                               { return "platform-slice" }
-func (sliceProvider) Pull(context.Context, string) error                  { return nil }
-func (sliceProvider) Run(context.Context, *ContainerSpec) (string, error) { return "id", nil }
-func (sliceProvider) Stop(context.Context, string) error                  { return nil }
-func (sliceProvider) Remove(context.Context, string) error                { return nil }
-func (sliceProvider) IsRunning(context.Context, string) (bool, error)     { return true, nil }
-func (sliceProvider) ExitCode(context.Context, string) (int, bool, error) { return 0, false, nil }
-func (sliceProvider) Exec(context.Context, string, *ExecSpec) (*ExecResult, error) {
-	return &ExecResult{}, nil
+func (sliceProvider) PlatformClass() string                                         { return "platform-slice" }
+func (sliceProvider) Pull(context.Context, string) error                            { return nil }
+func (sliceProvider) Run(context.Context, *container.ContainerSpec) (string, error) { return "id", nil }
+func (sliceProvider) Stop(context.Context, string) error                            { return nil }
+func (sliceProvider) Remove(context.Context, string) error                          { return nil }
+func (sliceProvider) IsRunning(context.Context, string) (bool, error)               { return true, nil }
+func (sliceProvider) ExitCode(context.Context, string) (int, bool, error)           { return 0, false, nil }
+func (sliceProvider) Exec(context.Context, string, *container.ExecSpec) (*container.ExecResult, error) {
+	return &container.ExecResult{}, nil
 }
 
 func TestSandboxProviderRegistry_RegisterAndFor(t *testing.T) {

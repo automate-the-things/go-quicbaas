@@ -9,6 +9,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
 
@@ -16,7 +18,7 @@ import (
 // placement layer: hosts come from orchestration.PlacementInventory, a
 // host's room from orchestration.FleetAdmission, the fleet's slot bound from
 // orchestration.FleetCapacityReader and a host's preparation from
-// orchestration.HostAppraiser. The adapter adds only what the fleet does not
+// container.HostAppraiser. The adapter adds only what the fleet does not
 // hold: the disk floor and exclusions a project configures, one placement
 // in flight per host, and the lanes parked until a host admits them.
 
@@ -98,15 +100,15 @@ type LanePlaceConfig struct {
 	HoldTTL time.Duration `json:"hold_ttl"`
 }
 
-// LaneNodeReader reads one fleet node record; orchestration.FleetRegistry
+// LaneNodeReader reads one fleet node record; fleetregistry.FleetRegistry
 // satisfies it.
 type LaneNodeReader interface {
-	GetFleetNode(ctx context.Context, tenantID, nodeID string) (*orchestration.FleetNode, error)
+	GetFleetNode(ctx context.Context, tenantID, nodeID string) (*fleetregistry.FleetNode, error)
 }
 
 // LaneHostEvidence returns the attestation evidence of a host for the
 // appraiser. A nil evidence with no error means the host has none.
-type LaneHostEvidence func(ctx context.Context, tenantID, host string) (*orchestration.HostEvidence, error)
+type LaneHostEvidence func(ctx context.Context, tenantID, host string) (*container.HostEvidence, error)
 
 // LanePlacerSources are the fleet layers the placer reads through.
 type LanePlacerSources struct {
@@ -118,7 +120,7 @@ type LanePlacerSources struct {
 	Load orchestration.FleetLoadReporter
 	// Appraiser and Evidence gate attested hosts. Optional, but both or
 	// neither.
-	Appraiser orchestration.HostAppraiser
+	Appraiser container.HostAppraiser
 	Evidence  LaneHostEvidence
 	// Now is the clock. Optional: time.Now.
 	Now func() time.Time

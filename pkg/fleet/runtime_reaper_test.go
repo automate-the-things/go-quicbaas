@@ -21,7 +21,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
+	mountpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/mount"
 )
 
 // listingContainerRuntime is a container runtime that can enumerate its
@@ -30,16 +32,16 @@ type listingContainerRuntime struct {
 	fakeContainerRuntime
 
 	mu         sync.Mutex
-	containers []orchestration.OwnedContainer
+	containers []container.OwnedContainer
 	askedOwner string
 	removed    []string
 }
 
-func (l *listingContainerRuntime) ListOwned(_ context.Context, owner string) ([]orchestration.OwnedContainer, error) {
+func (l *listingContainerRuntime) ListOwned(_ context.Context, owner string) ([]container.OwnedContainer, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.askedOwner = owner
-	return append([]orchestration.OwnedContainer(nil), l.containers...), nil
+	return append([]container.OwnedContainer(nil), l.containers...), nil
 }
 
 func (l *listingContainerRuntime) Remove(_ context.Context, id string) error {
@@ -64,7 +66,7 @@ func TestRuntime_ContainerReaperSparesEverySessionAnyBackendHolds(t *testing.T) 
 	t.Parallel()
 	workDir := t.TempDir()
 	old := time.Now().Add(-time.Hour)
-	rt := &listingContainerRuntime{containers: []orchestration.OwnedContainer{
+	rt := &listingContainerRuntime{containers: []container.OwnedContainer{
 		{ID: "held-by-b", CreatedAt: old, SessionID: "ses-b"},
 		{ID: "orphan", CreatedAt: old, SessionID: "ses-gone"},
 	}}
@@ -129,7 +131,7 @@ func TestNewRuntime_RefusesAGoCacheTheMountPolicyReaches(t *testing.T) {
 		ContainerRuntime: &fakeContainerRuntime{available: true},
 		Logger:           newTestLogger(t),
 		WorkDir:          t.TempDir(),
-		MountPolicy:      &orchestration.MountPolicy{ProjectsRoot: projects},
+		MountPolicy:      &mountpolicy.MountPolicy{ProjectsRoot: projects},
 		GoBuildCache:     orchestration.GoBuildCache{Root: filepath.Join(projects, "cache")},
 	})
 	if !errors.Is(err, orchestration.ErrGoBuildCache) {
@@ -167,9 +169,9 @@ type capableContainerRuntime struct {
 	images []string
 }
 
-func (c *capableContainerRuntime) SweepOwned(_ context.Context, owner string) (orchestration.ContainerSweep, error) {
+func (c *capableContainerRuntime) SweepOwned(_ context.Context, owner string) (container.ContainerSweep, error) {
 	c.swept = append(c.swept, owner)
-	return orchestration.ContainerSweep{Owner: owner}, nil
+	return container.ContainerSweep{Owner: owner}, nil
 }
 
 func (c *capableContainerRuntime) ListImages(context.Context) ([]string, error) {
@@ -185,7 +187,7 @@ func TestRuntime_VolumeRuntimeKeepsOptionalCapabilities(t *testing.T) {
 	workDir := t.TempDir()
 	inner := &capableContainerRuntime{images: []string{"img:1"}}
 	inner.available = true
-	inner.containers = []orchestration.OwnedContainer{{ID: "orphan", CreatedAt: time.Now().Add(-time.Hour), SessionID: "ses-gone"}}
+	inner.containers = []container.OwnedContainer{{ID: "orphan", CreatedAt: time.Now().Add(-time.Hour), SessionID: "ses-gone"}}
 	att, err := orchestration.NewVolumeAttacher(nopVolumeProvider{}, "n", t.TempDir())
 	if err != nil {
 		t.Fatalf("NewVolumeAttacher: %v", err)
@@ -234,8 +236,8 @@ type nameIDContainerRuntime struct {
 	capableContainerRuntime
 }
 
-func (n *nameIDContainerRuntime) RunInteractive(_ context.Context, spec *orchestration.ContainerSpec) (*orchestration.InteractiveProcess, error) {
-	return &orchestration.InteractiveProcess{ContainerID: spec.Name}, nil
+func (n *nameIDContainerRuntime) RunInteractive(_ context.Context, spec *container.ContainerSpec) (*container.InteractiveProcess, error) {
+	return &container.InteractiveProcess{ContainerID: spec.Name}, nil
 }
 
 // detachCountingProvider is a provider that provisions, attaches and mounts
@@ -284,11 +286,11 @@ func (p *detachCountingProvider) detachCount() int {
 	return p.detaches
 }
 
-func volumeSvcSpec() *orchestration.ContainerSpec {
-	return &orchestration.ContainerSpec{
+func volumeSvcSpec() *container.ContainerSpec {
+	return &container.ContainerSpec{
 		Name:    "svc",
 		Image:   "img:1",
-		Volumes: []orchestration.VolumeClaim{{Name: "data", SizeBytes: 1 << 20, FSType: "ext4", Target: "/data"}},
+		Volumes: []container.VolumeClaim{{Name: "data", SizeBytes: 1 << 20, FSType: "ext4", Target: "/data"}},
 	}
 }
 
@@ -300,7 +302,7 @@ func TestRuntime_ReaperReleasesVolumesOfAnInteractiveContainer(t *testing.T) {
 	ctx := context.Background()
 	inner := &nameIDContainerRuntime{}
 	inner.available = true
-	inner.containers = []orchestration.OwnedContainer{{
+	inner.containers = []container.OwnedContainer{{
 		ID: "full-id-1", Name: "svc", CreatedAt: time.Now().Add(-time.Hour), SessionID: "ses-gone",
 	}}
 	prov := &detachCountingProvider{}
@@ -363,7 +365,7 @@ func TestRuntime_ReaperReleasesVolumesOfAContainerGoneBeforeTheFirstListing(t *t
 	}
 	t.Cleanup(func() { _ = vr.Close() })
 	spec := volumeSvcSpec()
-	spec.Labels = map[string]string{orchestration.ContainerOwnerLabel: workDir}
+	spec.Labels = map[string]string{container.ContainerOwnerLabel: workDir}
 	if _, err := vr.RunInteractive(ctx, spec); err != nil {
 		t.Fatalf("RunInteractive: %v", err)
 	}
@@ -405,7 +407,7 @@ func TestRuntime_ReaperRetriesPendingVolumeReleases(t *testing.T) {
 	ctx := context.Background()
 	inner := &nameIDContainerRuntime{}
 	inner.available = true
-	inner.containers = []orchestration.OwnedContainer{{
+	inner.containers = []container.OwnedContainer{{
 		ID: "full-id-1", Name: "svc", CreatedAt: time.Now().Add(-time.Hour), SessionID: "ses-gone",
 	}}
 	prov := &detachCountingProvider{failDetach: 1}

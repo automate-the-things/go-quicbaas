@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/measure"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
@@ -27,12 +28,12 @@ var lpNow = time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
 // and the load reporter.
 type lpFleet struct {
 	mu    sync.Mutex
-	nodes map[string]*orchestration.FleetNode
+	nodes map[string]*fleetregistry.FleetNode
 	live  map[string]int
 }
 
-func newLPFleet(nodes ...*orchestration.FleetNode) *lpFleet {
-	f := &lpFleet{nodes: make(map[string]*orchestration.FleetNode), live: make(map[string]int)}
+func newLPFleet(nodes ...*fleetregistry.FleetNode) *lpFleet {
+	f := &lpFleet{nodes: make(map[string]*fleetregistry.FleetNode), live: make(map[string]int)}
 	for _, n := range nodes {
 		f.nodes[n.ID] = n
 	}
@@ -52,7 +53,7 @@ func (f *lpFleet) PlacementHosts(_ context.Context, tenantID string) ([]orchestr
 	return hosts, nil
 }
 
-func (f *lpFleet) GetFleetNode(_ context.Context, _, nodeID string) (*orchestration.FleetNode, error) {
+func (f *lpFleet) GetFleetNode(_ context.Context, _, nodeID string) (*fleetregistry.FleetNode, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	n, ok := f.nodes[nodeID]
@@ -73,7 +74,7 @@ func (f *lpFleet) LiveJobsByHost() map[string]int {
 	return out
 }
 
-func (f *lpFleet) set(id string, mutate func(*orchestration.FleetNode)) {
+func (f *lpFleet) set(id string, mutate func(*fleetregistry.FleetNode)) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	mutate(f.nodes[id])
@@ -81,8 +82,8 @@ func (f *lpFleet) set(id string, mutate func(*orchestration.FleetNode)) {
 
 // lpNode is a healthy node on host whose measured room is set by its
 // available memory: 16 GiB is 4 jobs, 24 GiB 8, 32 GiB 12.
-func lpNode(host string, memAvailGiB, diskAvailGiB int64) *orchestration.FleetNode {
-	return &orchestration.FleetNode{
+func lpNode(host string, memAvailGiB, diskAvailGiB int64) *fleetregistry.FleetNode {
+	return &fleetregistry.FleetNode{
 		ID:       "node-" + host,
 		TenantID: lpTenant,
 		Host:     host + ":7443",
@@ -108,14 +109,14 @@ func (lpAppraiser) ReferencePCRs(context.Context, string, crypto.Hash) ([]uint32
 	return nil, nil
 }
 
-func (lpAppraiser) AppraiseHost(_ context.Context, ev *orchestration.HostEvidence) (*orchestration.HostAppraisal, error) {
+func (lpAppraiser) AppraiseHost(_ context.Context, ev *container.HostEvidence) (*container.HostAppraisal, error) {
 	switch ev.ReferenceValues {
 	case "good":
-		return &orchestration.HostAppraisal{Verified: true}, nil
+		return &container.HostAppraisal{Verified: true}, nil
 	case "error":
 		return nil, errors.New("post https://attest.internal:9443/appraise: 503")
 	default:
-		return &orchestration.HostAppraisal{Failures: []orchestration.HostAppraisalFailure{{Check: "baseline"}}}, nil
+		return &container.HostAppraisal{Failures: []container.HostAppraisalFailure{{Check: "baseline"}}}, nil
 	}
 }
 
@@ -162,23 +163,23 @@ func lpRefusal(p LanePlacement, host string) (LaneHostRefusal, bool) {
 func TestSF_PL_01_MeasuredRoomPicksRoomiestAdmittedHost(t *testing.T) {
 	tests := []struct {
 		name   string
-		nodes  []*orchestration.FleetNode
+		nodes  []*fleetregistry.FleetNode
 		live   map[string]int
 		want   string
 		wantRm int
 	}{
 		{
 			name:   "roomiest of three",
-			nodes:  []*orchestration.FleetNode{lpNode("a", 16, 100), lpNode("b", 32, 100), lpNode("c", 24, 100)},
+			nodes:  []*fleetregistry.FleetNode{lpNode("a", 16, 100), lpNode("b", 32, 100), lpNode("c", 24, 100)},
 			want:   "b",
 			wantRm: 12,
 		},
 		{
 			name: "roomiest at its declared width is passed over",
-			nodes: func() []*orchestration.FleetNode {
+			nodes: func() []*fleetregistry.FleetNode {
 				b := lpNode("b", 32, 100)
 				b.MaxConcurrentJobs = 2
-				return []*orchestration.FleetNode{lpNode("a", 16, 100), b, lpNode("c", 24, 100)}
+				return []*fleetregistry.FleetNode{lpNode("a", 16, 100), b, lpNode("c", 24, 100)}
 			}(),
 			live:   map[string]int{"b:7443": 2},
 			want:   "c",
@@ -206,11 +207,11 @@ func TestSF_PL_01_MeasuredRoomPicksRoomiestAdmittedHost(t *testing.T) {
 func TestSF_PL_02_ConcurrentPlacementsSerializePerHost(t *testing.T) {
 	tests := []struct {
 		name       string
-		nodes      []*orchestration.FleetNode
+		nodes      []*fleetregistry.FleetNode
 		wantPlaced int
 	}{
-		{name: "one host takes one at a time", nodes: []*orchestration.FleetNode{lpNode("a", 32, 100)}, wantPlaced: 1},
-		{name: "two hosts take one each", nodes: []*orchestration.FleetNode{lpNode("a", 32, 100), lpNode("b", 32, 100)}, wantPlaced: 2},
+		{name: "one host takes one at a time", nodes: []*fleetregistry.FleetNode{lpNode("a", 32, 100)}, wantPlaced: 1},
+		{name: "two hosts take one each", nodes: []*fleetregistry.FleetNode{lpNode("a", 32, 100), lpNode("b", 32, 100)}, wantPlaced: 2},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -298,7 +299,7 @@ func TestSF_PL_03_NoAdmittingHostParksAndReadmitPlaces(t *testing.T) {
 				t.Fatalf("readmit before the host frees = %+v, %v", again, err)
 			}
 
-			fleet.set("node-a", func(n *orchestration.FleetNode) {
+			fleet.set("node-a", func(n *fleetregistry.FleetNode) {
 				n.HostMetrics.MemAvailableBytes = measure.Measured(float64(32 * lpGiB))
 			})
 			placed, err := placer.Readmit(ctx, lpTenant)
@@ -318,7 +319,7 @@ func TestSF_PL_03_NoAdmittingHostParksAndReadmitPlaces(t *testing.T) {
 func TestSF_PL_04_DiskExclusionAndMeasurementRefusals(t *testing.T) {
 	tests := []struct {
 		name   string
-		node   func() *orchestration.FleetNode
+		node   func() *fleetregistry.FleetNode
 		cfg    LanePlaceConfig
 		slots  int
 		live   map[string]int
@@ -326,19 +327,19 @@ func TestSF_PL_04_DiskExclusionAndMeasurementRefusals(t *testing.T) {
 	}{
 		{
 			name:   "excluded host",
-			node:   func() *orchestration.FleetNode { return lpNode("a", 32, 100) },
+			node:   func() *fleetregistry.FleetNode { return lpNode("a", 32, 100) },
 			cfg:    LanePlaceConfig{ExcludedHosts: []string{"a:9999"}},
 			reason: LaneHostExcluded,
 		},
 		{
 			name:   "disk under the configured floor",
-			node:   func() *orchestration.FleetNode { return lpNode("a", 32, 50) },
+			node:   func() *fleetregistry.FleetNode { return lpNode("a", 32, 50) },
 			cfg:    LanePlaceConfig{DiskFloorBytes: 80 * lpGiB},
 			reason: LaneHostDiskFull,
 		},
 		{
 			name: "disk not in the node report",
-			node: func() *orchestration.FleetNode {
+			node: func() *fleetregistry.FleetNode {
 				n := lpNode("a", 32, 100)
 				n.HostMetrics.DiskAvailableBytes = measure.Unread()
 				return n
@@ -347,7 +348,7 @@ func TestSF_PL_04_DiskExclusionAndMeasurementRefusals(t *testing.T) {
 		},
 		{
 			name: "no host metrics at all",
-			node: func() *orchestration.FleetNode {
+			node: func() *fleetregistry.FleetNode {
 				n := lpNode("a", 32, 100)
 				n.HostMetrics = nil
 				return n
@@ -356,7 +357,7 @@ func TestSF_PL_04_DiskExclusionAndMeasurementRefusals(t *testing.T) {
 		},
 		{
 			name:   "fleet slots used",
-			node:   func() *orchestration.FleetNode { return lpNode("a", 32, 100) },
+			node:   func() *fleetregistry.FleetNode { return lpNode("a", 32, 100) },
 			slots:  2,
 			live:   map[string]int{"a:7443": 2},
 			reason: LaneHostFleetFull,
@@ -420,7 +421,7 @@ func TestSF_PL_05_UnpreparedHostIsRefused(t *testing.T) {
 			}
 			placer := newLPPlacer(t, fleet, LanePlaceConfig{}, 0, func(src *LanePlacerSources) {
 				src.Appraiser = lpAppraiser{}
-				src.Evidence = func(_ context.Context, _, host string) (*orchestration.HostEvidence, error) {
+				src.Evidence = func(_ context.Context, _, host string) (*container.HostEvidence, error) {
 					ref, ok := tt.evidence[host]
 					if !ok {
 						return nil, nil
@@ -428,7 +429,7 @@ func TestSF_PL_05_UnpreparedHostIsRefused(t *testing.T) {
 					if ref == "evidence-error" {
 						return nil, errors.New("dial tcp 10.0.0.9:8443: connection refused")
 					}
-					return &orchestration.HostEvidence{ReferenceValues: ref}, nil
+					return &container.HostEvidence{ReferenceValues: ref}, nil
 				}
 			})
 			got, err := placer.Place(context.Background(), lpTenant, LanePlaceRequest{LaneID: "l1"})
@@ -474,9 +475,9 @@ func TestSF_PL_05_UnpreparedHostIsRefused(t *testing.T) {
 }
 
 // lpNodeFunc is a node reader the test steers.
-type lpNodeFunc func(ctx context.Context, tenantID, nodeID string) (*orchestration.FleetNode, error)
+type lpNodeFunc func(ctx context.Context, tenantID, nodeID string) (*fleetregistry.FleetNode, error)
 
-func (f lpNodeFunc) GetFleetNode(ctx context.Context, tenantID, nodeID string) (*orchestration.FleetNode, error) {
+func (f lpNodeFunc) GetFleetNode(ctx context.Context, tenantID, nodeID string) (*fleetregistry.FleetNode, error) {
 	return f(ctx, tenantID, nodeID)
 }
 
@@ -505,8 +506,8 @@ func lpWithin(t *testing.T, what string, f func()) {
 // SF-PL-02: a placement in flight takes a fleet slot until Done, so the
 // fleet's bound holds before the placed lanes launch.
 func TestSF_PL_02_PlacementsInFlightCountAgainstFleetSlots(t *testing.T) {
-	nodes := func() []*orchestration.FleetNode {
-		return []*orchestration.FleetNode{lpNode("a", 32, 100), lpNode("b", 32, 100), lpNode("c", 32, 100)}
+	nodes := func() []*fleetregistry.FleetNode {
+		return []*fleetregistry.FleetNode{lpNode("a", 32, 100), lpNode("b", 32, 100), lpNode("c", 32, 100)}
 	}
 	ctx := context.Background()
 
@@ -597,7 +598,7 @@ func TestSF_PL_02_HoldLapsesAfterTTL(t *testing.T) {
 	// hold decides.
 	advance := func(d time.Duration) {
 		now = now.Add(d)
-		fleet.set("node-a", func(n *orchestration.FleetNode) {
+		fleet.set("node-a", func(n *fleetregistry.FleetNode) {
 			n.LastSeen = now.UnixNano()
 			n.HostMetrics.CollectedAt = now
 		})
@@ -653,7 +654,7 @@ func TestSF_PL_03_ReadmitErrorReturnsHeldPlacements(t *testing.T) {
 		failFrom int // the call that fails first; zero never fails
 	)
 	placer := newLPPlacer(t, fleet, LanePlaceConfig{}, 0, func(src *LanePlacerSources) {
-		src.Nodes = lpNodeFunc(func(ctx context.Context, tenantID, nodeID string) (*orchestration.FleetNode, error) {
+		src.Nodes = lpNodeFunc(func(ctx context.Context, tenantID, nodeID string) (*fleetregistry.FleetNode, error) {
 			mu.Lock()
 			calls++
 			fail := failFrom > 0 && calls >= failFrom
@@ -670,10 +671,10 @@ func TestSF_PL_03_ReadmitErrorReturnsHeldPlacements(t *testing.T) {
 			t.Fatalf("placing %s on unhealthy hosts = %+v, %v, want parked", id, p, err)
 		}
 	}
-	fleet.set("node-a", func(n *orchestration.FleetNode) {
+	fleet.set("node-a", func(n *fleetregistry.FleetNode) {
 		n.HostMetrics.MemAvailableBytes = measure.Measured(float64(32 * lpGiB))
 	})
-	fleet.set("node-b", func(n *orchestration.FleetNode) {
+	fleet.set("node-b", func(n *fleetregistry.FleetNode) {
 		n.HostMetrics.MemAvailableBytes = measure.Measured(float64(16 * lpGiB))
 	})
 
@@ -733,7 +734,7 @@ func TestSF_PL_02_LaneIsPlacedOnce(t *testing.T) {
 		var mu sync.Mutex
 		placer := newLPPlacer(t, newLPFleet(lpNode("a", 32, 100)), LanePlaceConfig{}, 0, func(src *LanePlacerSources) {
 			src.Appraiser = lpAppraiser{}
-			src.Evidence = func(context.Context, string, string) (*orchestration.HostEvidence, error) {
+			src.Evidence = func(context.Context, string, string) (*container.HostEvidence, error) {
 				mu.Lock()
 				calls++
 				n := calls
@@ -743,7 +744,7 @@ func TestSF_PL_02_LaneIsPlacedOnce(t *testing.T) {
 				}
 				once.Do(func() { close(entered) })
 				<-release
-				return &orchestration.HostEvidence{ReferenceValues: "good"}, nil
+				return &container.HostEvidence{ReferenceValues: "good"}, nil
 			}
 		})
 		if p, err := placer.Place(ctx, lpTenant, LanePlaceRequest{LaneID: "l1"}); err != nil || !p.Parked {
@@ -784,12 +785,12 @@ func TestSF_PL_05_SlowAppraisalBlocksNoOtherPlacement(t *testing.T) {
 	var once sync.Once
 	placer := newLPPlacer(t, newLPFleet(lpNode("a", 32, 100), other), LanePlaceConfig{}, 0, func(src *LanePlacerSources) {
 		src.Appraiser = lpAppraiser{}
-		src.Evidence = func(_ context.Context, tenantID, _ string) (*orchestration.HostEvidence, error) {
+		src.Evidence = func(_ context.Context, tenantID, _ string) (*container.HostEvidence, error) {
 			if tenantID == lpTenant {
 				once.Do(func() { close(entered) })
 				<-release
 			}
-			return &orchestration.HostEvidence{ReferenceValues: "good"}, nil
+			return &container.HostEvidence{ReferenceValues: "good"}, nil
 		}
 	})
 	ctx := context.Background()

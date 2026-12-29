@@ -25,6 +25,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
 
@@ -86,7 +87,7 @@ func newPersistentAgentService(t *testing.T) orchestration.AgentService {
 	require.True(t, ok, "AgentService must implement agentServiceWirer for test setup")
 	wirer.SetTaskStore(orchestration.NewInMemoryTaskStore())
 	wirer.SetTenantGuard(orchestration.NewTenantGuard(logger))
-	wirer.SetFleetRegistry(orchestration.NewInMemoryFleetRegistry())
+	wirer.SetFleetRegistry(fleetregistry.NewInMemoryFleetRegistry())
 
 	directory, err := orchestration.NewAgentDirectory(orchestration.AgentDirectoryConfig{
 		Store:  orchestration.NewInMemoryAgentCatalogStore(),

@@ -18,14 +18,14 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 )
 
 // buildAdminSvc returns a FleetAdminService with a seeded agent.
-func buildAdminSvc(t *testing.T, agent *orchestration.FleetNode) service.FleetAdminService {
+func buildAdminSvc(t *testing.T, agent *fleetregistry.FleetNode) service.FleetAdminService {
 	t.Helper()
-	registry := orchestration.NewInMemoryFleetRegistry()
+	registry := fleetregistry.NewInMemoryFleetRegistry()
 	if agent != nil {
 		if err := registry.RegisterFleetNode(context.Background(), agent); err != nil {
 			t.Fatalf("buildAdminSvc: register: %v", err)
@@ -34,14 +34,14 @@ func buildAdminSvc(t *testing.T, agent *orchestration.FleetNode) service.FleetAd
 	return service.NewFleetAdminService(registry)
 }
 
-func activeAgent(tenantID, nodeID string) *orchestration.FleetNode {
-	return &orchestration.FleetNode{
+func activeAgent(tenantID, nodeID string) *fleetregistry.FleetNode {
+	return &fleetregistry.FleetNode{
 		ID:       nodeID,
 		TenantID: tenantID,
 		Name:     "test-agent",
 		Host:     "localhost:9000",
 		NodeType: "test",
-		Status:   orchestration.FleetNodeStatusRunning,
+		Status:   fleetregistry.FleetNodeStatusRunning,
 	}
 }
 
@@ -74,7 +74,7 @@ func TestAgentAdminService_DisableAgent_Success(t *testing.T) {
 func TestAgentAdminService_DisableAgent_AlreadyDisabled(t *testing.T) {
 	ctx := context.Background()
 	agent := activeAgent("t1", "agent-2")
-	agent.Status = orchestration.FleetNodeStatusDisabled
+	agent.Status = fleetregistry.FleetNodeStatusDisabled
 	svc := buildAdminSvc(t, agent)
 
 	_, err := svc.DisableFleetNode(ctx, &service.DisableFleetNodeRequest{
@@ -122,7 +122,7 @@ func TestAgentAdminService_DisableAgent_NilRequest(t *testing.T) {
 func TestAgentAdminService_EnableAgent_Success(t *testing.T) {
 	ctx := context.Background()
 	agent := activeAgent("t1", "agent-3")
-	agent.Status = orchestration.FleetNodeStatusDisabled
+	agent.Status = fleetregistry.FleetNodeStatusDisabled
 	svc := buildAdminSvc(t, agent)
 
 	resp, err := svc.EnableFleetNode(ctx, &service.EnableFleetNodeRequest{
@@ -147,7 +147,7 @@ func TestAgentAdminService_EnableAgent_Success(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetFleetNodeRegistration: %v", err)
 	}
-	if getResp.Agent.Status == orchestration.FleetNodeStatusDisabled {
+	if getResp.Agent.Status == fleetregistry.FleetNodeStatusDisabled {
 		t.Error("expected status to be no longer disabled after enable")
 	}
 }
@@ -281,7 +281,7 @@ func TestAgentAdminService_GetAgentRegistration_NotFound(t *testing.T) {
 
 func TestAgentAdminService_ListAgentRegistrations_Success(t *testing.T) {
 	ctx := context.Background()
-	registry := orchestration.NewInMemoryFleetRegistry()
+	registry := fleetregistry.NewInMemoryFleetRegistry()
 	for _, id := range []string{"a1", "a2", "a3"} {
 		if err := registry.RegisterFleetNode(ctx, activeAgent("t1", id)); err != nil {
 			t.Fatalf("register %s: %v", id, err)

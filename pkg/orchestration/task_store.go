@@ -586,7 +586,7 @@ func GenerateTaskID() (string, error) {
 //
 // It is the same defect this codebase has now fixed five times, and the same
 // shape of fix: agents in #663, OAuth2 applications in #644, pooled accounts in
-// #535, projects in #634, and see fleetTenantContext for the reasoning in full.
+// #535, projects in #634, and see fleetregistry.TenantContext for the reasoning in full.
 // Doing it in the store rather than at each caller is what stops there being a
 // sixth: a reader that forgets to stamp is invisible until it destroys something.
 //

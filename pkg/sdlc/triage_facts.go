@@ -19,7 +19,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 )
 
 // Repository facts are the deterministic half of triage's first two checks,
@@ -136,7 +136,7 @@ type TriageFacts struct {
 // only when it is; `git grep` exits 1 for no match, which is an answer, and
 // higher for an error, which is not.
 func MeasureTriageFacts(
-	exec func(*orchestration.ExecSpec) (*orchestration.ExecResult, error),
+	exec func(*container.ExecSpec) (*container.ExecResult, error),
 	workDir, head string,
 	probes TriageProbes,
 ) (TriageFacts, error) {
@@ -149,7 +149,7 @@ func MeasureTriageFacts(
 		// as needs-info on that false fact every pass (2026-09-22, 09-25).
 		// The extracted path holds no glob characters (triagePathPattern), so
 		// the glob form matches only the path itself, under any directory.
-		result, err := exec(&orchestration.ExecSpec{
+		result, err := exec(&container.ExecSpec{
 			Cmd:     []string{gitCommand, "ls-files", "--", p, triageAnyDepth(p)},
 			WorkDir: workDir,
 		})
@@ -171,7 +171,7 @@ func MeasureTriageFacts(
 		facts.Paths = append(facts.Paths, fact)
 	}
 	for _, id := range probes.Identifiers {
-		result, err := exec(&orchestration.ExecSpec{
+		result, err := exec(&container.ExecSpec{
 			Cmd:     []string{gitCommand, "grep", "-n", "-I", "--fixed-strings", "--max-count", strconv.Itoa(triageFactMaxMatches), "--", id},
 			WorkDir: workDir,
 		})

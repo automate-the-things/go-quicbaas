@@ -16,6 +16,9 @@ package orchestration
 import (
 	"os"
 	"path/filepath"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
+	mountpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/mount"
 )
 
 // =============================================================================
@@ -75,14 +78,14 @@ func (c GoBuildCache) Enabled() bool {
 // Validate refuses a root that is relative, or that any grant of policy could
 // admit as a request's bind mount. A nil policy grants nothing, so any
 // absolute root passes against it.
-func (c GoBuildCache) Validate(policy *MountPolicy) error {
+func (c GoBuildCache) Validate(policy *mountpolicy.MountPolicy) error {
 	if !c.Enabled() {
 		return nil
 	}
 	if !filepath.IsAbs(c.Root) {
 		return &GoBuildCacheError{Root: c.Root, Reason: "must be an absolute path"}
 	}
-	if grant := policy.grantReaching(filepath.Clean(c.Root)); grant != "" {
+	if grant := policy.GrantReaching(filepath.Clean(c.Root)); grant != "" {
 		return &GoBuildCacheError{
 			Root: c.Root,
 			Reason: "overlaps the mount policy's " + grant +
@@ -95,7 +98,7 @@ func (c GoBuildCache) Validate(policy *MountPolicy) error {
 // Apply mounts tenantID's caches into spec and points the Go toolchain at them
 // through env, creating the host directories on first use. env is the spawn's
 // environment map, which spec.Env shares.
-func (c GoBuildCache) Apply(spec *ContainerSpec, env map[string]string, tenantID string) error {
+func (c GoBuildCache) Apply(spec *container.ContainerSpec, env map[string]string, tenantID string) error {
 	if !c.Enabled() {
 		return nil
 	}
@@ -115,8 +118,8 @@ func (c GoBuildCache) Apply(spec *ContainerSpec, env map[string]string, tenantID
 		if err := os.MkdirAll(source, 0o700); err != nil {
 			return &GoBuildCacheError{Root: c.Root, Reason: "cannot create " + source, Cause: err}
 		}
-		spec.Mounts = append(spec.Mounts, ContainerMount{
-			Type:   MountTypeBind,
+		spec.Mounts = append(spec.Mounts, container.ContainerMount{
+			Type:   container.MountTypeBind,
 			Source: source,
 			Target: cache.target,
 		})

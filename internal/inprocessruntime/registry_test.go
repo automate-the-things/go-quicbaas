@@ -16,8 +16,8 @@ package inprocessruntime
 import (
 	"testing"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
-	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
 
 // The registration is process-wide, so these tests do not run in parallel.
@@ -31,7 +31,7 @@ func TestRegistered_NilWhenNoneRegistered(t *testing.T) {
 
 func TestRegister_ReturnsTheRegisteredBuilder(t *testing.T) {
 	var gotRoot string
-	Register(func(root string, _ interfaces.Logger) (orchestration.ContainerRuntime, error) {
+	Register(func(root string, _ interfaces.Logger) (container.ContainerRuntime, error) {
 		gotRoot = root
 		return nil, nil
 	})
@@ -50,7 +50,7 @@ func TestRegister_ReturnsTheRegisteredBuilder(t *testing.T) {
 }
 
 func TestRegister_NilUnregisters(t *testing.T) {
-	Register(func(string, interfaces.Logger) (orchestration.ContainerRuntime, error) {
+	Register(func(string, interfaces.Logger) (container.ContainerRuntime, error) {
 		return nil, nil
 	})
 	Register(nil)

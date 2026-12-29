@@ -20,6 +20,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	sandboxpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/sandbox"
 )
 
 // scriptedBackend spawns or refuses as scripted, and records what it saw.
@@ -213,7 +215,7 @@ func TestSpawnSessionRequest_ForAgentAppliesEveryAgentSetting(t *testing.T) {
 		t.Fatalf("forAgent: %v", err)
 	}
 	if got.AgentID != "" || got.Backend != "codex" || got.Model != "gpt-5.5" || got.ContainerImage != "worker:1" ||
-		got.SandboxMode != SandboxModeRequired || got.SystemPrompt != "review carefully" {
+		got.SandboxMode != sandboxpolicy.SandboxModeRequired || got.SystemPrompt != "review carefully" {
 		t.Fatalf("candidate = %+v", got)
 	}
 	if !got.AccountAuto || got.AccountStrategy != LeastUsageAccountStrategyName || !slices.Equal(got.AccountAllow, []string{"acct-1"}) {

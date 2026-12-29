@@ -18,6 +18,7 @@ import (
 	"context"
 	"strings"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
 
@@ -28,7 +29,7 @@ import (
 // version of the secret and nothing else, and a pass that never publishes
 // never touches it. The value goes from the secrets service to the engine's
 // login on stdin, under a private client configuration the push removes
-// (orchestration.ExecContainerRuntime.PushImage); it is never written to the
+// (execruntime.ExecContainerRuntime.PushImage); it is never written to the
 // node-wide engine configuration, an argument or a file of its own.
 type SecretCredential struct {
 	resolver orchestration.AccountSecretResolver
@@ -58,7 +59,7 @@ func NewSecretCredential(resolver orchestration.AccountSecretResolver, tenantID,
 }
 
 // Credential reads the token from the tenant's secrets.
-func (c *SecretCredential) Credential(ctx context.Context) (*orchestration.RegistryAuth, error) {
+func (c *SecretCredential) Credential(ctx context.Context) (*container.RegistryAuth, error) {
 	source := c.tenantID + ":" + c.ref
 	value, err := c.resolver.ResolveAccountSecret(ctx, c.tenantID, c.ref)
 	if err != nil {
@@ -71,5 +72,5 @@ func (c *SecretCredential) Credential(ctx context.Context) (*orchestration.Regis
 	if len(token) == 0 {
 		return nil, &CredentialError{Source: source, Message: "is empty"}
 	}
-	return &orchestration.RegistryAuth{Username: c.username, Secret: bytes.Clone(token)}, nil
+	return &container.RegistryAuth{Username: c.username, Secret: bytes.Clone(token)}, nil
 }

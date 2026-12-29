@@ -18,8 +18,8 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-quicbaas/internal/inprocessruntime"
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
-	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
 
 // inProcessRuntime is the runtime a registered in-process constructor builds
@@ -35,7 +35,7 @@ type inProcessRuntime struct {
 func registerInProcess(t *testing.T, buildErr error) *[]string {
 	t.Helper()
 	var roots []string
-	inprocessruntime.Register(func(root string, _ interfaces.Logger) (orchestration.ContainerRuntime, error) {
+	inprocessruntime.Register(func(root string, _ interfaces.Logger) (container.ContainerRuntime, error) {
 		roots = append(roots, root)
 		if buildErr != nil {
 			return nil, buildErr
@@ -99,7 +99,7 @@ func TestResolveContainerRuntime_InProcessNeedsARoot(t *testing.T) {
 // runtime registered: they refuse it as Config.Validate does.
 func TestResolveContainerRuntime_ExportedCallsRefuseTheLibcontainerSelector(t *testing.T) {
 	roots := registerInProcess(t, nil)
-	assertRefused := func(name string, rt orchestration.ContainerRuntime, err error) {
+	assertRefused := func(name string, rt container.ContainerRuntime, err error) {
 		t.Helper()
 		if rt != nil {
 			t.Fatalf("%s: expected no runtime, got %T", name, rt)

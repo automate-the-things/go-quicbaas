@@ -23,7 +23,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 )
 
 // =============================================================================
@@ -159,7 +159,7 @@ func snapshotGitEnv(extra map[string]string) []string {
 func newSnapshotPublisher(t *testing.T) *publisher {
 	t.Helper()
 	return &publisher{
-		exec: func(spec *orchestration.ExecSpec) (*orchestration.ExecResult, error) {
+		exec: func(spec *container.ExecSpec) (*container.ExecResult, error) {
 			if len(spec.Cmd) == 0 {
 				return nil, &InvalidInputError{Field: "cmd", Message: "nothing to run"}
 			}
@@ -169,7 +169,7 @@ func newSnapshotPublisher(t *testing.T) *publisher {
 			var stdout, stderr strings.Builder
 			cmd.Stdout = &stdout
 			cmd.Stderr = &stderr
-			result := &orchestration.ExecResult{}
+			result := &container.ExecResult{}
 			if err := cmd.Run(); err != nil {
 				var exitErr *exec.ExitError
 				if !errors.As(err, &exitErr) {

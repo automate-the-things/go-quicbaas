@@ -110,8 +110,8 @@ const (
 // image digest: a signature over the canonical "sha256:<hex>" digest string,
 // plus the signer's certificate chain.
 //
-// It mirrors orchestration.ImageSignature, restated here so SDK consumers do
-// not import pkg/orchestration.
+// It mirrors container.ImageSignature, restated here so SDK consumers do
+// not import pkg/container.
 type ImageEndorsement struct {
 	// Digest is the endorsed image content digest, "sha256:<hex>".
 	Digest string

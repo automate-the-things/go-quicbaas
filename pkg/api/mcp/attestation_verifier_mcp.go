@@ -24,7 +24,7 @@ import (
 	"time"
 
 	api "github.com/jeremyhahn/go-quicbaas/pkg/api"
-	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 )
 
@@ -302,7 +302,7 @@ func decodePCRArg(args map[string]interface{}, key string) (map[uint32][]byte, e
 
 // decodeLaunchLogArg decodes the optional launch_log argument. Absent, null
 // or empty is nil; a value that is not an array of entries is an error.
-func decodeLaunchLogArg(args map[string]interface{}) ([]orchestration.MeasurementLogEntry, error) {
+func decodeLaunchLogArg(args map[string]interface{}) ([]container.MeasurementLogEntry, error) {
 	const key = "launch_log"
 	raw, ok := args[key]
 	if !ok || raw == nil {
@@ -315,7 +315,7 @@ func decodeLaunchLogArg(args map[string]interface{}) ([]orchestration.Measuremen
 	if err != nil {
 		return nil, api.NewInvalidFormatError(key, err)
 	}
-	var out []orchestration.MeasurementLogEntry
+	var out []container.MeasurementLogEntry
 	if err := json.Unmarshal(encoded, &out); err != nil {
 		return nil, api.NewInvalidFormatError(key, err)
 	}

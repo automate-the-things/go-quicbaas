@@ -19,7 +19,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 )
 
 // =============================================================================
@@ -559,7 +559,7 @@ func withCleanup(err, cleanupErr error) error {
 // status — so every non-zero exit here is a removal that FAILED, and a failed
 // removal that read as "already gone" is precisely how a worktree survives
 // into the next attempt with nobody told.
-func (p *publisher) cleanupGit(plan publishPlan, args ...string) (*orchestration.ExecResult, error) {
+func (p *publisher) cleanupGit(plan publishPlan, args ...string) (*container.ExecResult, error) {
 	return p.cleanupRun(plan, append([]string{gitCommand}, args...)...)
 }
 
@@ -567,7 +567,7 @@ func (p *publisher) cleanupGit(plan publishPlan, args ...string) (*orchestration
 // publisher did, run on a context that outlives the attempt's, refusing on a
 // non-zero exit. Not every undo git can do — a file git never tracked is
 // removed by the one tool that removes files.
-func (p *publisher) cleanupRun(plan publishPlan, cmd ...string) (*orchestration.ExecResult, error) {
+func (p *publisher) cleanupRun(plan publishPlan, cmd ...string) (*container.ExecResult, error) {
 	run := p.cleanup
 	if run == nil {
 		run = p.exec
@@ -578,18 +578,18 @@ func (p *publisher) cleanupRun(plan publishPlan, cmd ...string) (*orchestration.
 // run is one non-git program that is part of PREPARING a merge result rather
 // than undoing one, so it goes through the attempt's own seam: a preparation
 // issued after the attempt was cancelled has nothing left to prepare for.
-func (p *publisher) run(plan publishPlan, cmd ...string) (*orchestration.ExecResult, error) {
+func (p *publisher) run(plan publishPlan, cmd ...string) (*container.ExecResult, error) {
 	return p.runWith(p.exec, plan, cmd...)
 }
 
 // runWith runs one non-git command in the checkout through the seam it is
 // given, refusing on a non-zero exit with the command named.
 func (p *publisher) runWith(
-	run func(spec *orchestration.ExecSpec) (*orchestration.ExecResult, error),
+	run func(spec *container.ExecSpec) (*container.ExecResult, error),
 	plan publishPlan,
 	cmd ...string,
-) (*orchestration.ExecResult, error) {
-	result, err := run(&orchestration.ExecSpec{
+) (*container.ExecResult, error) {
+	result, err := run(&container.ExecSpec{
 		Cmd:     cmd,
 		WorkDir: plan.WorkDir,
 	})
@@ -711,7 +711,7 @@ func (p *publisher) conflictPaths(inWorktree publishPlan) ([]string, error) {
 // reported as a command failure rather than as a conflict, so it travels
 // alongside it; dropping it would leave the command failure unexplained and
 // the broken probe invisible.
-func (p *publisher) mergeFailure(plan, inWorktree publishPlan, base string, result *orchestration.ExecResult) error {
+func (p *publisher) mergeFailure(plan, inWorktree publishPlan, base string, result *container.ExecResult) error {
 	conflicts, probeErr := p.conflictPaths(inWorktree)
 	if probeErr == nil && len(conflicts) > 0 {
 		return &MergeResultConflictError{

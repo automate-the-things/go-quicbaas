@@ -14,9 +14,9 @@ import (
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
-	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/serviceplane"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
@@ -147,7 +147,7 @@ func withParameterVolume(svc *serviceplane.Service) *serviceplane.Service {
 
 func assertConfigRecorded(t *testing.T, svc *serviceplane.Service, path string) {
 	t.Helper()
-	want := []serviceplane.ConfigResolution{{Kind: orchestration.ConfigSourceParameter, Path: path, Version: configTestUpdated.Format(time.RFC3339Nano)}}
+	want := []serviceplane.ConfigResolution{{Kind: container.ConfigSourceParameter, Path: path, Version: configTestUpdated.Format(time.RFC3339Nano)}}
 	if len(svc.Config) != 1 || svc.Config[0] != want[0] {
 		t.Fatalf("Config = %+v, want %+v", svc.Config, want)
 	}
@@ -211,13 +211,13 @@ func TestContainerLauncher_Launch_ParameterFiles(t *testing.T) {
 	if len(run.Volumes) != 1 || run.Volumes[0].Name != serviceVolumeName("acme", "web", "data") {
 		t.Fatalf("volumes = %+v, want only the data volume claimed", run.Volumes)
 	}
-	var mount *orchestration.ContainerMount
+	var mount *container.ContainerMount
 	for i := range run.Mounts {
 		if run.Mounts[i].Target == "/etc/web" {
 			mount = &run.Mounts[i]
 		}
 	}
-	if mount == nil || !mount.ReadOnly || mount.Type != orchestration.MountTypeBind {
+	if mount == nil || !mount.ReadOnly || mount.Type != container.MountTypeBind {
 		t.Fatalf("mounts = %+v, want /etc/web bound read-only", run.Mounts)
 	}
 	if !strings.HasPrefix(mount.Source, l.configDir(svc)+string(filepath.Separator)) {
@@ -285,7 +285,7 @@ func TestContainerLauncher_Launch_UnresolvedParameterStartsNothing(t *testing.T)
 			svc.Endpoint = "prior:1"
 			tc.mutate(l, svc, reader, authz)
 			err := l.Launch(context.Background(), svc)
-			if !errors.Is(err, orchestration.ErrConfigUnresolved) {
+			if !errors.Is(err, container.ErrConfigUnresolved) {
 				t.Fatalf("Launch = %v, want ErrConfigUnresolved", err)
 			}
 			var unresolved *ConfigUnresolvedError
@@ -387,7 +387,7 @@ func TestContainerLauncher_Launch_ParameterPathAuthorization(t *testing.T) {
 					assertConfigRecorded(t, svc, ref.path)
 					return
 				}
-				if !errors.Is(err, orchestration.ErrConfigUnresolved) {
+				if !errors.Is(err, container.ErrConfigUnresolved) {
 					t.Fatalf("Launch = %v, want ErrConfigUnresolved", err)
 				}
 				var unresolved *ConfigUnresolvedError
@@ -411,7 +411,7 @@ func TestContainerLauncher_Launch_ParameterPathAuthorization(t *testing.T) {
 // assertParameterDelivered checks the started container got the value of
 // the parameter at path: as DB_URL for the environment reference, as the
 // file mounted at /etc/web for the volume reference.
-func assertParameterDelivered(t *testing.T, run *orchestration.ContainerSpec, path, value string) {
+func assertParameterDelivered(t *testing.T, run *container.ContainerSpec, path, value string) {
 	t.Helper()
 	if path == "/web/db-url" {
 		if run.Env["DB_URL"] != value {
@@ -475,14 +475,14 @@ func TestServiceConfig_AuthorizeRead_PathForm(t *testing.T) {
 // runtime does after it measures: it records the spec as handed to it.
 type measuringServiceContainers struct {
 	fakeServiceContainers
-	handed []*orchestration.ContainerSpec
+	handed []*container.ContainerSpec
 }
 
 func (m *measuringServiceContainers) ResolvesConfigAfterMeasure() bool { return true }
 
-func (m *measuringServiceContainers) Run(ctx context.Context, spec *orchestration.ContainerSpec) (string, error) {
+func (m *measuringServiceContainers) Run(ctx context.Context, spec *container.ContainerSpec) (string, error) {
 	m.handed = append(m.handed, spec)
-	launch, err := orchestration.ResolveContainerConfig(ctx, spec)
+	launch, err := container.ResolveContainerConfig(ctx, spec)
 	if err != nil {
 		return "", err
 	}
@@ -532,7 +532,7 @@ func TestContainerLauncher_Launch_UnmeasuredEngineReadsNoParameter(t *testing.T)
 			l := configTestLauncher(t, fake, reader, authz)
 			svc := with(configTestService())
 			err := l.Launch(context.Background(), svc)
-			if !errors.Is(err, orchestration.ErrConfigUnresolved) || !errors.Is(err, errServiceUnenforceable) {
+			if !errors.Is(err, container.ErrConfigUnresolved) || !errors.Is(err, errServiceUnenforceable) {
 				t.Fatalf("Launch = %v, want ErrConfigUnresolved and errServiceUnenforceable", err)
 			}
 			if len(reader.reads) != 0 || len(authz.subjects) != 0 {
@@ -642,7 +642,7 @@ func (f *failingServiceContainers) Remove(ctx context.Context, id string) error 
 	return f.measuringServiceContainers.Remove(ctx, id)
 }
 
-func (f *failingServiceContainers) Run(ctx context.Context, spec *orchestration.ContainerSpec) (string, error) {
+func (f *failingServiceContainers) Run(ctx context.Context, spec *container.ContainerSpec) (string, error) {
 	id, err := f.measuringServiceContainers.Run(ctx, spec)
 	return id, errors.Join(err, f.fail("run"))
 }

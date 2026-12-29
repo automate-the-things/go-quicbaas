@@ -17,6 +17,7 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-quicbaas/api/proto"
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
 
@@ -66,13 +67,13 @@ func TestProtoStorageToRuntime_AnAbsentMessageIsTheInertPlan(t *testing.T) {
 // the container's whole memory cgroup.
 func TestProtoMountsToRuntime_CarriesTheTmpfsSize(t *testing.T) {
 	mounts := protoMountsToRuntime([]*proto.ContainerMount{
-		{Target: "/workspace", Type: orchestration.MountTypeTmpfs, TmpfsSizeBytes: 2048 * wireMB},
-		{Source: "/srv/cache", Target: "/cache", ReadOnly: true, Type: orchestration.MountTypeBind},
+		{Target: "/workspace", Type: container.MountTypeTmpfs, TmpfsSizeBytes: 2048 * wireMB},
+		{Source: "/srv/cache", Target: "/cache", ReadOnly: true, Type: container.MountTypeBind},
 	})
 	if len(mounts) != 2 {
 		t.Fatalf("mounts = %+v, want two", mounts)
 	}
-	if mounts[0].Type != orchestration.MountTypeTmpfs || mounts[0].TmpfsSizeBytes != 2048*wireMB {
+	if mounts[0].Type != container.MountTypeTmpfs || mounts[0].TmpfsSizeBytes != 2048*wireMB {
 		t.Errorf("mounts[0] = %+v, want a sized tmpfs", mounts[0])
 	}
 	if mounts[1].TmpfsSizeBytes != 0 {

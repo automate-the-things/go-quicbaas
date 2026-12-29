@@ -6,7 +6,7 @@ import (
 	stderrors "errors"
 	"fmt"
 
-	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 )
 
 const measurementLogSegment = "measurement-log/"
@@ -30,7 +30,7 @@ type MeasurementLogStore struct {
 	key   string
 }
 
-var _ orchestration.MeasurementLogStore = (*MeasurementLogStore)(nil)
+var _ container.MeasurementLogStore = (*MeasurementLogStore)(nil)
 
 // NewMeasurementLogStore returns the measurement log store of node over
 // store.
@@ -41,21 +41,21 @@ func NewMeasurementLogStore(store AttestationStore, node string) (*MeasurementLo
 	return &MeasurementLogStore{store: store, key: attestationKeyPrefix + measurementLogSegment + node}, nil
 }
 
-// LoadMeasurementLog implements orchestration.MeasurementLogStore.
-func (s *MeasurementLogStore) LoadMeasurementLog(ctx context.Context) ([]orchestration.MeasurementLogEntry, error) {
+// LoadMeasurementLog implements container.MeasurementLogStore.
+func (s *MeasurementLogStore) LoadMeasurementLog(ctx context.Context) ([]container.MeasurementLogEntry, error) {
 	record, found, err := s.store.Get(ctx, s.key)
 	if err != nil || !found {
 		return nil, err
 	}
-	var entries []orchestration.MeasurementLogEntry
+	var entries []container.MeasurementLogEntry
 	if err := json.Unmarshal(record, &entries); err != nil {
 		return nil, fmt.Errorf("measurement log: decode stored record: %w", err)
 	}
 	return entries, nil
 }
 
-// SaveMeasurementLog implements orchestration.MeasurementLogStore.
-func (s *MeasurementLogStore) SaveMeasurementLog(ctx context.Context, entries []orchestration.MeasurementLogEntry) error {
+// SaveMeasurementLog implements container.MeasurementLogStore.
+func (s *MeasurementLogStore) SaveMeasurementLog(ctx context.Context, entries []container.MeasurementLogEntry) error {
 	record, err := json.Marshal(entries)
 	if err != nil {
 		return fmt.Errorf("measurement log: encode: %w", err)
@@ -63,7 +63,7 @@ func (s *MeasurementLogStore) SaveMeasurementLog(ctx context.Context, entries []
 	return s.store.Put(ctx, s.key, record)
 }
 
-// LoadLaunchBindings implements orchestration.MeasurementLogStore.
+// LoadLaunchBindings implements container.MeasurementLogStore.
 func (s *MeasurementLogStore) LoadLaunchBindings(ctx context.Context) (map[string]string, error) {
 	record, found, err := s.store.Get(ctx, s.key+launchBindingsSuffix)
 	if err != nil || !found {
@@ -76,7 +76,7 @@ func (s *MeasurementLogStore) LoadLaunchBindings(ctx context.Context) (map[strin
 	return bindings, nil
 }
 
-// SaveLaunchBindings implements orchestration.MeasurementLogStore.
+// SaveLaunchBindings implements container.MeasurementLogStore.
 func (s *MeasurementLogStore) SaveLaunchBindings(ctx context.Context, bindings map[string]string) error {
 	record, err := json.Marshal(bindings)
 	if err != nil {

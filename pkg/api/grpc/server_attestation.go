@@ -23,7 +23,7 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
-	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 )
 
@@ -174,7 +174,7 @@ func (s *Server) AttestContainer(ctx context.Context, req *pb.AttestContainerReq
 }
 
 // measurementLogToProto renders the node measurement log for the wire.
-func measurementLogToProto(log []orchestration.MeasurementLogEntry) []*pb.MeasurementLogEntry {
+func measurementLogToProto(log []container.MeasurementLogEntry) []*pb.MeasurementLogEntry {
 	if len(log) == 0 {
 		return nil
 	}
@@ -206,13 +206,13 @@ func measurementLogToProto(log []orchestration.MeasurementLogEntry) []*pb.Measur
 
 // measurementLogFromProto is the inverse of measurementLogToProto. An empty
 // list is nil; a nil timestamp leaves RecordedAt zero.
-func measurementLogFromProto(log []*pb.MeasurementLogEntry) []orchestration.MeasurementLogEntry {
+func measurementLogFromProto(log []*pb.MeasurementLogEntry) []container.MeasurementLogEntry {
 	if len(log) == 0 {
 		return nil
 	}
-	out := make([]orchestration.MeasurementLogEntry, 0, len(log))
+	out := make([]container.MeasurementLogEntry, 0, len(log))
 	for _, e := range log {
-		entry := orchestration.MeasurementLogEntry{
+		entry := container.MeasurementLogEntry{
 			Sequence:      e.GetSequence(),
 			Kind:          e.GetKind(),
 			Base:          e.GetBase(),

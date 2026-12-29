@@ -17,6 +17,8 @@ import (
 	"errors"
 	"io"
 	"testing"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 )
 
 func TestSessionNotFoundError(t *testing.T) {
@@ -54,40 +56,19 @@ func TestSessionNotFoundError(t *testing.T) {
 	})
 }
 
-func TestTransportError(t *testing.T) {
-	t.Run("Error", func(t *testing.T) {
-		cause := io.EOF
-		err := &TransportError{Operation: "write", Cause: cause}
-		want := "acp: transport failed: write: EOF"
-		if got := err.Error(); got != want {
-			t.Errorf("Error() = %q, want %q", got, want)
-		}
-	})
-
-	t.Run("UnwrapSentinel", func(t *testing.T) {
-		err := &TransportError{Operation: "read", Cause: io.EOF}
-		if !errors.Is(err, ErrTransportFailed) {
-			t.Error("errors.Is(err, ErrTransportFailed) = false, want true")
-		}
-	})
-
-	t.Run("UnwrapCause", func(t *testing.T) {
-		err := &TransportError{Operation: "read", Cause: io.EOF}
-		if !errors.Is(err, io.EOF) {
-			t.Error("errors.Is(err, io.EOF) = false, want true")
-		}
-	})
-
-	t.Run("As", func(t *testing.T) {
-		var target *TransportError
-		err := error(&TransportError{Operation: "send", Cause: io.ErrClosedPipe})
-		if !errors.As(err, &target) {
-			t.Fatal("errors.As failed")
-		}
-		if target.Operation != "send" {
-			t.Errorf("Operation = %q, want %q", target.Operation, "send")
-		}
-	})
+// TestSharedErrors_MatchTheContainerContracts proves a failure raised by the
+// runtime is found by the agent base's own names, and the reverse.
+func TestSharedErrors_MatchTheContainerContracts(t *testing.T) {
+	err := error(&container.TransportError{Operation: "logs", Cause: io.EOF})
+	var transport *TransportError
+	if !errors.As(err, &transport) || !errors.Is(err, ErrTransportFailed) {
+		t.Errorf("%v is not the agent base's transport error", err)
+	}
+	invalid := error(&InputValidationError{Field: "image", Message: "is required"})
+	var input *container.InputValidationError
+	if !errors.As(invalid, &input) || !errors.Is(invalid, container.ErrInvalidInput) {
+		t.Errorf("%v is not the container contract's input error", invalid)
+	}
 }
 
 func TestProtocolError(t *testing.T) {
