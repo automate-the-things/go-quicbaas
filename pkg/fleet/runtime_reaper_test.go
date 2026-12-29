@@ -21,9 +21,9 @@ import (
 	"testing"
 	"time"
 
-	mountpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/mount"
 	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
+	mountpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/mount"
 )
 
 // listingContainerRuntime is a container runtime that can enumerate its

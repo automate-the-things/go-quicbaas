@@ -20,9 +20,9 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	mountpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/mount"
 	networkpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/network"
-	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 )
 
 // spawnMountHarness is a SpawnSession fixture wired the way the daemon wires

@@ -23,8 +23,8 @@ import (
 	"testing"
 	"time"
 
-	sandboxpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/sandbox"
 	"github.com/jeremyhahn/go-quicbaas/pkg/container"
+	sandboxpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/sandbox"
 )
 
 // specCapturingContainerRuntime is a minimal ContainerRuntime fake that

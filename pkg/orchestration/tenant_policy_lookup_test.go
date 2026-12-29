@@ -18,8 +18,8 @@ import (
 	"errors"
 	"testing"
 
-	sandboxpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/sandbox"
 	"github.com/jeremyhahn/go-quicbaas/pkg/container"
+	sandboxpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/sandbox"
 )
 
 // lookupPolicies implements TenantPolicyLookup; its legacy provider methods

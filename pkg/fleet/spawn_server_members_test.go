@@ -21,8 +21,8 @@ import (
 
 	"google.golang.org/grpc/credentials"
 
-	sandboxpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/sandbox"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
+	sandboxpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/sandbox"
 )
 
 // The names of two cluster members in these tests. Each member has its own

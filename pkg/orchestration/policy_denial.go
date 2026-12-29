@@ -16,10 +16,10 @@ package orchestration
 import (
 	"errors"
 
-	sandboxpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/sandbox"
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	mountpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/mount"
 	networkpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/network"
-	"github.com/jeremyhahn/go-quicbaas/pkg/container"
+	sandboxpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/sandbox"
 )
 
 // IsPolicyDenial reports whether err is a spawn-policy refusal: the request

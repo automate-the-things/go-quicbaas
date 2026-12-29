@@ -18,8 +18,8 @@ import (
 	"errors"
 	"testing"
 
-	mountpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/mount"
 	"github.com/jeremyhahn/go-quicbaas/pkg/container"
+	mountpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/mount"
 )
 
 // mountLookupPolicies adds the mount decision to lookupPolicies and records

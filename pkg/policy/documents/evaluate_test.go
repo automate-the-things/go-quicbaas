@@ -19,7 +19,6 @@ import (
 	"errors"
 	"testing"
 
-
 	"github.com/jeremyhahn/go-quicbaas/pkg/policy"
 )
 

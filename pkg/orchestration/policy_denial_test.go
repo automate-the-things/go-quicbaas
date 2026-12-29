@@ -18,10 +18,10 @@ import (
 	"fmt"
 	"testing"
 
-	sandboxpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/sandbox"
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	mountpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/mount"
 	networkpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/network"
-	"github.com/jeremyhahn/go-quicbaas/pkg/container"
+	sandboxpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/sandbox"
 )
 
 // TestIsPolicyDenial_ClassifiesEveryPolicyAxis asserts the classifier every
