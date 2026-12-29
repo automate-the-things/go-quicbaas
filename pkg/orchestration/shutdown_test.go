@@ -15,7 +15,9 @@ package orchestration
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -148,6 +150,266 @@ func TestShutdown_LeavesAJobItCouldNotDrainForRecovery(t *testing.T) {
 // TestShutdown_RefusesToStartNewWork proves the drain is a one-way door: a
 // job launched after it began would be work the daemon has no time left to
 // do, and the transports are still accepting requests at that point.
+// waitForRunningJobs polls until the service lists exactly want as running.
+func waitForRunningJobs(t *testing.T, svc *agentServiceImpl, want []string) {
+	t.Helper()
+	deadline := time.NewTimer(drainTestGrace)
+	defer deadline.Stop()
+	poll := time.NewTicker(time.Millisecond)
+	defer poll.Stop()
+	for {
+		got := svc.runningJobIDs()
+		if slices.Equal(got, want) {
+			return
+		}
+		select {
+		case <-poll.C:
+		case <-deadline.C:
+			t.Fatalf("runningJobIDs() = %v, want %v", got, want)
+		}
+	}
+}
+
+// TestShutdown_NamesOnlyJobsThatStillRun proves a finished job, whose record
+// the service keeps, is not reported as one the drain left running.
+func TestShutdown_NamesOnlyJobsThatStillRun(t *testing.T) {
+	svc := newTestService(t)
+	firstID, releaseFirst := startBlockedJob(t, svc, "drain-finished-before")
+	secondID, _ := startBlockedJob(t, svc, "drain-still-running")
+	want := []string{"acme/" + secondID}
+
+	releaseFirst()
+	waitForRunningJobs(t, svc, want)
+
+	ctx, cancel := context.WithTimeout(context.Background(), drainTestBound)
+	defer cancel()
+	err := svc.Shutdown(ctx)
+
+	var timedOut *DrainTimeoutError
+	if !errors.As(err, &timedOut) {
+		t.Fatalf("Shutdown() = %v, want a DrainTimeoutError", err)
+	}
+	if !slices.Equal(timedOut.Running, want) {
+		t.Fatalf("DrainTimeoutError running = %v, want exactly %v", timedOut.Running, want)
+	}
+
+	status, err := svc.GetJobStatus(ContextWithTenant(context.Background(), "acme"), "acme", firstID)
+	if err != nil {
+		t.Fatalf("GetJobStatus of the finished job: %v", err)
+	}
+	if status.JobID != firstID {
+		t.Fatalf("GetJobStatus returned job %q, want %q", status.JobID, firstID)
+	}
+}
+
+// TestShutdown_NamesACancelledJobThatHasNotReturned proves a cancelled job is
+// named for as long as its goroutine holds the drain, although its record is
+// already gone.
+func TestShutdown_NamesACancelledJobThatHasNotReturned(t *testing.T) {
+	svc := newTestService(t)
+	held := make(chan struct{})
+	running := make(chan struct{})
+	runner := &fakeRunner{name: "drain-ignores-cancel", run: func(context.Context, *JobRun) error {
+		close(running)
+		<-held
+		return nil
+	}}
+	registerJobRunnerForTest(t, runner)
+	t.Cleanup(func() {
+		close(held)
+		select {
+		case <-waitGroupDone(&svc.jobsInFlight):
+		case <-time.After(drainTestGrace):
+			t.Error("the job goroutine did not return after the runner was released")
+		}
+	})
+
+	jobID, err := svc.launchJob(context.Background(), &JobConfig{
+		TenantID: "acme", Description: "ignores its cancellation", Runner: runner.Name(),
+	}, "", nil)
+	if err != nil {
+		t.Fatalf("launchJob: %v", err)
+	}
+	select {
+	case <-running:
+	case <-time.After(drainTestGrace):
+		t.Fatal("the job's runner never started")
+	}
+	if err := svc.CancelJob(ContextWithTenant(context.Background(), "acme"), "acme", jobID); err != nil {
+		t.Fatalf("CancelJob: %v", err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), drainTestBound)
+	defer cancel()
+	err = svc.Shutdown(ctx)
+
+	var timedOut *DrainTimeoutError
+	if !errors.As(err, &timedOut) {
+		t.Fatalf("Shutdown() = %v, want a DrainTimeoutError", err)
+	}
+	if want := []string{"acme/" + jobID}; !slices.Equal(timedOut.Running, want) {
+		t.Fatalf("DrainTimeoutError running = %v, want %v", timedOut.Running, want)
+	}
+}
+
+// subscribeForTest subscribes to a job's events until the test ends.
+func subscribeForTest(t *testing.T, svc *agentServiceImpl, tenantID, jobID string) <-chan *JobEvent {
+	t.Helper()
+	ctx, cancel := context.WithCancel(ContextWithTenant(context.Background(), tenantID))
+	t.Cleanup(cancel)
+	events, err := svc.SubscribeJobEvents(ctx, tenantID, jobID)
+	if err != nil {
+		t.Fatalf("SubscribeJobEvents: %v", err)
+	}
+	return events
+}
+
+// closedWithin reports whether events is closed before the bound expires,
+// reading past any event that is delivered first.
+func closedWithin(events <-chan *JobEvent, bound time.Duration) bool {
+	deadline := time.NewTimer(bound)
+	defer deadline.Stop()
+	for {
+		select {
+		case _, open := <-events:
+			if !open {
+				return true
+			}
+		case <-deadline.C:
+			return false
+		}
+	}
+}
+
+// newStoredJobService builds a service that knows one job, in the given
+// state, from its stored record only.
+func newStoredJobService(t *testing.T, state JobState) (svc *agentServiceImpl, tenantID, jobID string) {
+	t.Helper()
+	kv := newMockKVStore()
+	status := &JobStatus{JobID: "job-stored", TenantID: "tenant-1", State: state}
+	data, err := json.Marshal(status)
+	if err != nil {
+		t.Fatalf("marshal the stored job: %v", err)
+	}
+	if err := kv.Put(context.Background(), jobPersistenceKey(status.TenantID, status.JobID), data); err != nil {
+		t.Fatalf("store the job: %v", err)
+	}
+	return &agentServiceImpl{kvStore: kv, logger: &controlLoopMockLogger{}}, status.TenantID, status.JobID
+}
+
+// TestSubscribeJobEvents_FinishedJobEndsAtOnce proves a subscriber that
+// arrives after the job concluded is ended, not left waiting for a cleanup
+// that has already run.
+func TestSubscribeJobEvents_FinishedJobEndsAtOnce(t *testing.T) {
+	svc := newTestService(t)
+	jobID, release := startBlockedJob(t, svc, "subscribe-after-finish")
+	release()
+	select {
+	case <-waitGroupDone(&svc.jobsInFlight):
+	case <-time.After(drainTestGrace):
+		t.Fatal("the job goroutine did not return after the runner was released")
+	}
+
+	if !closedWithin(subscribeForTest(t, svc, "acme", jobID), drainTestGrace) {
+		t.Fatal("the channel of a finished job was not closed")
+	}
+}
+
+// TestSubscribeJobEvents_StoredTerminalJobEndsAtOnce proves the same for a
+// finished job known only from its stored record.
+func TestSubscribeJobEvents_StoredTerminalJobEndsAtOnce(t *testing.T) {
+	svc, tenantID, jobID := newStoredJobService(t, JobStateCompleted)
+	if !closedWithin(subscribeForTest(t, svc, tenantID, jobID), drainTestGrace) {
+		t.Fatal("the channel of a stored completed job was not closed")
+	}
+}
+
+// TestSubscribeJobEvents_StoredExecutingJobStaysOpen proves a stored job that
+// is not over keeps its subscriber.
+func TestSubscribeJobEvents_StoredExecutingJobStaysOpen(t *testing.T) {
+	svc, tenantID, jobID := newStoredJobService(t, JobStateExecuting)
+	if closedWithin(subscribeForTest(t, svc, tenantID, jobID), drainTestBound) {
+		t.Fatal("the channel of a stored executing job was closed")
+	}
+}
+
+// TestSubscribeJobEvents_RunningJobStaysOpenUntilItEnds proves a running
+// job's subscriber is kept while the job runs and ended when it concludes.
+func TestSubscribeJobEvents_RunningJobStaysOpenUntilItEnds(t *testing.T) {
+	svc := newTestService(t)
+	jobID, release := startBlockedJob(t, svc, "subscribe-while-running")
+	events := subscribeForTest(t, svc, "acme", jobID)
+	if closedWithin(events, drainTestBound) {
+		t.Fatal("the channel was closed while the job was still running")
+	}
+
+	release()
+	if !closedWithin(events, drainTestGrace) {
+		t.Fatal("the channel was not closed after the job finished")
+	}
+}
+
+// TestSubscribeJobEvents_PublishWhileSubscriptionsClose proves events
+// published while clients come and go never reach a closed channel: such a
+// send panics and takes the process down.
+// TestEventSubscriber_SendAfterCloseIsDropped proves an event sent before the
+// close is still read, and one sent after it is dropped without a panic.
+func TestEventSubscriber_SendAfterCloseIsDropped(t *testing.T) {
+	t.Parallel()
+	sub := &eventSubscriber{ch: make(chan *JobEvent, 2), done: make(chan struct{})}
+	before := &JobEvent{Type: "before"}
+	sub.send(before)
+	sub.closeChannel()
+	sub.send(&JobEvent{Type: "after"})
+
+	if got, open := <-sub.ch; !open || got != before {
+		t.Fatalf("first read = %v (open=%t), want the event sent before the close", got, open)
+	}
+	if got, open := <-sub.ch; open {
+		t.Fatalf("second read = %v, want a closed channel", got)
+	}
+}
+
+func TestSubscribeJobEvents_PublishWhileSubscriptionsClose(t *testing.T) {
+	const publishers, subscribers = 4, 4
+	svc := newTestService(t)
+	jobID, _ := startBlockedJob(t, svc, "publish-while-closing")
+	tenantCtx := ContextWithTenant(context.Background(), "acme")
+	stop, cancel := context.WithTimeout(tenantCtx, time.Second)
+	defer cancel()
+
+	var workers sync.WaitGroup
+	for range publishers {
+		workers.Add(1)
+		go func() {
+			defer workers.Done()
+			for stop.Err() == nil {
+				svc.publishEvent(tenantCtx, "acme", "progress", map[string]string{"job_id": jobID})
+			}
+		}()
+	}
+	for range subscribers {
+		workers.Add(1)
+		go func() {
+			defer workers.Done()
+			for stop.Err() == nil {
+				ctx, leave := context.WithCancel(tenantCtx)
+				events, err := svc.SubscribeJobEvents(ctx, "acme", jobID)
+				leave()
+				if err != nil {
+					t.Errorf("SubscribeJobEvents: %v", err)
+					return
+				}
+				if !closedWithin(events, drainTestGrace) {
+					t.Error("the channel of a cancelled subscription was not closed")
+					return
+				}
+			}
+		}()
+	}
+	workers.Wait()
+}
+
 func TestShutdown_RefusesToStartNewWork(t *testing.T) {
 	svc := newTestService(t)
 	if err := svc.Shutdown(context.Background()); err != nil {
