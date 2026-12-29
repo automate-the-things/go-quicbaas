@@ -63,6 +63,7 @@ func newKeyTestManager(t *testing.T, providers ProviderStorage, links Federation
 		WithFederationIdentityStore(identityStore),
 		WithFederationAuditLogger(audit),
 		WithFederationLinkTargetGuard(accountLinkGuard{mfa: NewMemoryMFAStorage(), lister: stubLinkLister{}}),
+		WithFederationHTTPClient(loopbackIdPTestClient()),
 	)
 	require.NoError(t, err)
 	return manager, identityStore, audit

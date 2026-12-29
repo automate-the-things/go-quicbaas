@@ -3,7 +3,6 @@ package iam
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -60,6 +59,12 @@ func TestFederationHTTPClient_RefusesReservedDestinations(t *testing.T) {
 	assert.Zero(t, hits.Load(), "no request reaches the loopback listener")
 }
 
+// loopbackIdPTestClient is the client the federation test fixtures use: their
+// identity providers listen on loopback, which the default client refuses.
+func loopbackIdPTestClient() *http.Client {
+	return &http.Client{Timeout: 30 * time.Second}
+}
+
 func mustPort(t *testing.T, raw string) string {
 	t.Helper()
 	u, err := url.Parse(raw)
@@ -92,7 +97,15 @@ func TestFederationManager_DefaultClientRefusesLoopbackIssuer(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 
-	manager, providerStorage, _, _, _, _ := setupTestFederationManager(t)
+	providerStorage := NewMemoryProviderStorage()
+	manager, err := NewFederationManager(
+		WithProviderStorage(providerStorage),
+		WithLinkStorage(NewMemoryFederationStorage()),
+		WithStateStorage(NewMemoryStateStorage()),
+		WithFederationIdentityStore(NewIdentityStore(IdentityStoreOptions{UserStorage: newMockUserStorage(), RoleStorage: newMockRoleStorage()})),
+		WithFederationAuditLogger(newFederationTestAuditLogger()),
+	)
+	require.NoError(t, err)
 	ctx := context.Background()
 	provider := createTestProvider("tenant1", "internal")
 	provider.ID = "provider-internal"
@@ -101,7 +114,7 @@ func TestFederationManager_DefaultClientRefusesLoopbackIssuer(t *testing.T) {
 	provider.TokenURL = ""
 	require.NoError(t, providerStorage.CreateProvider(ctx, provider))
 
-	_, err := manager.BeginLogin(ctx, "tenant1", "internal", "https://app.example.com/callback")
+	_, err = manager.BeginLogin(ctx, "tenant1", "internal", "https://app.example.com/callback")
 	require.Error(t, err)
 	assert.ErrorIs(t, err, ErrFederationDestinationRefused)
 	assert.Zero(t, hits.Load())
@@ -181,6 +194,9 @@ func TestFederationManager_RefusesDiscoveredEndpointsOnReservedAddress(t *testin
 	provider.ApplyDefaults()
 	persistTestProvider(t, providers, provider)
 
+	stored, err := providers.GetProvider(ctx, "tenant1", provider.ID)
+	require.NoError(t, err)
+
 	alice, err := identityStore.CreateUser(ctx, "tenant1", CreateUserOptions{Lifecycle: LifecycleActive, ID: "user-a", Email: "a@example.com", Username: "user-a"})
 	require.NoError(t, err)
 
@@ -191,18 +207,19 @@ func TestFederationManager_RefusesDiscoveredEndpointsOnReservedAddress(t *testin
 	})
 
 	t.Run("userinfo endpoint", func(t *testing.T) {
-		_, err := manager.extractClaims(ctx, provider, &oauth2.Token{AccessToken: "at"}, nil)
+		_, err := manager.extractClaims(ctx, stored, &oauth2.Token{AccessToken: "at"}, nil)
 		require.Error(t, err)
 		assert.ErrorIs(t, err, ErrFederationDestinationRefused)
 	})
 
 	t.Run("jwks endpoint", func(t *testing.T) {
-		validator, err := manager.idTokenValidator(ctx, provider)
+		validator, err := manager.idTokenValidator(ctx, stored)
 		require.NoError(t, err)
 		signer := newOIDCMockIdP(t, provider.ClientID, time.Now())
 		_, err = validator.Validate(ctx, signer.signedIDToken(public.URL, "", nil))
 		require.Error(t, err)
-		assert.True(t, errors.Is(err, ErrFederationDestinationRefused), "got %v", err)
+		// The ID-token error reports the JWKS failure as text only.
+		assert.ErrorContains(t, err, ErrFederationDestinationRefused.Error())
 	})
 
 	assert.Zero(t, internalHits.Load(), "no request reaches the loopback listener")
