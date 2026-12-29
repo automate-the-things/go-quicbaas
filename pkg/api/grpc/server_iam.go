@@ -23,6 +23,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/timestamppb"
+	"gopkg.in/yaml.v3"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
@@ -1425,7 +1426,7 @@ func (s *IAMServer) UpdatePolicy(ctx context.Context, req *iampb.UpdatePolicyReq
 	}
 	policy := *existing
 	if len(req.SpecYaml) > 0 {
-		parsed, err := parsePolicyDocument(req.SpecYaml)
+		parsed, full, err := parsePolicyDocument(req.SpecYaml)
 		if err != nil {
 			return nil, err
 		}
@@ -1434,12 +1435,18 @@ func (s *IAMServer) UpdatePolicy(ctx context.Context, req *iampb.UpdatePolicyReq
 			return nil, convertIAMError(err)
 		}
 		policy.Spec = parsed.Spec
-		if existing.LoadError != nil {
-			// A flagged record's stored header did not decode, so the
-			// corrected document supplies it. The name, tenant and
-			// creation time stay those of the stored record.
+		if full || existing.LoadError != nil {
+			// The document's header replaces the stored one, so sending the
+			// document corrects a record stored under a retired apiVersion.
+			// A bare spec declares no header and keeps the stored one,
+			// unless the record is flagged and its header did not decode.
 			policy.APIVersion = parsed.APIVersion
 			policy.Kind = parsed.Kind
+		}
+		if existing.LoadError != nil {
+			// A flagged record's stored metadata did not decode, so the
+			// corrected document supplies it. The name, tenant and
+			// creation time stay those of the stored record.
 			policy.Metadata.Description = parsed.Metadata.Description
 			policy.Metadata.Labels = parsed.Metadata.Labels
 			policy.Metadata.Priority = parsed.Metadata.Priority
@@ -1486,13 +1493,22 @@ func policyRulesFromProto(in []*iampb.PolicyRule) ([]iam.Rule, error) {
 }
 
 // parsePolicyDocument parses a spec_yaml document. A document that names its
-// apiVersion and kind is a full policy; anything else is a bare policy spec.
-func parsePolicyDocument(specYAML []byte) (*iam.Policy, error) {
-	policy, err := iam.ParsePolicyYAML(specYAML, iam.PolicyMetadata{})
+// apiVersion and kind is a full policy, and full is true; anything else is a
+// bare policy spec, whose policy carries the default apiVersion and kind.
+func parsePolicyDocument(specYAML []byte) (policy *iam.Policy, full bool, err error) {
+	policy, err = iam.ParsePolicyYAML(specYAML, iam.PolicyMetadata{})
 	if err != nil {
-		return nil, &PolicySpecYAMLError{Err: err}
+		return nil, false, &PolicySpecYAMLError{Err: err}
 	}
-	return policy, nil
+	// A bare spec has no apiVersion key: ParsePolicyYAML refuses one that
+	// declares it without a kind.
+	var header struct {
+		APIVersion string `yaml:"apiVersion"`
+	}
+	if err := yaml.Unmarshal(specYAML, &header); err != nil {
+		return nil, false, &PolicySpecYAMLError{Err: err}
+	}
+	return policy, header.APIVersion != "", nil
 }
 
 // applyPolicyMetadata overlays the request's metadata fields that are
