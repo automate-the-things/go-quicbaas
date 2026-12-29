@@ -16,7 +16,11 @@ package server
 import (
 	"context"
 	"errors"
+	"fmt"
+	"maps"
+	"slices"
 
+	qrdbkvstore "github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
@@ -447,21 +451,46 @@ func (s *tenantRoutingKVStore) CompareAndSwap(ctx context.Context, key string, e
 }
 
 // CommitIfCurrent routes a guarded multi-key commit to the context tenant's
-// store. The commit is go-qrdb's own transaction on that store; a tenant store
-// without one refuses with kvstore.ErrNoTransaction rather than having
-// the commit emulated from single-key writes.
+// store, and commits there only while every guard key still holds its guard
+// value. A store that offers CommitIfCurrent itself runs it; otherwise a
+// go-qrdb tenant store commits through its multi-guarded batch
+// (PutAllIfAllUnchanged), guards and writes in sorted key order, evaluated
+// and applied in one proposal. A guard here always means "the key still holds
+// this value", so each guard value is passed non-nil: go-qrdb reads a nil
+// guard value as "the key must be absent". A store with neither, or one whose
+// node refuses the batch as unsupported, refuses with kvstore.ErrNoTransaction
+// rather than having the commit emulated from single-key writes.
 func (s *tenantRoutingKVStore) CommitIfCurrent(ctx context.Context, guards, puts map[string][]byte) (bool, error) {
 	store, err := s.resolve(ctx)
 	if err != nil {
 		return false, err
 	}
-	tx, ok := store.(interface {
+	if tx, ok := store.(interface {
 		CommitIfCurrent(ctx context.Context, guards, puts map[string][]byte) (bool, error)
-	})
+	}); ok {
+		return tx.CommitIfCurrent(ctx, guards, puts)
+	}
+	batch, ok := store.(qrdbkvstore.MultiGuardedBatchKVStore)
 	if !ok {
 		return false, kvstore.ErrNoTransaction
 	}
-	return tx.CommitIfCurrent(ctx, guards, puts)
+	batchGuards := make([]qrdbkvstore.Guard, 0, len(guards))
+	for _, key := range slices.Sorted(maps.Keys(guards)) {
+		batchGuards = append(batchGuards, qrdbkvstore.Guard{Key: key, Value: append([]byte{}, guards[key]...)})
+	}
+	writes := make([]qrdbkvstore.KV, 0, len(puts))
+	for _, key := range slices.Sorted(maps.Keys(puts)) {
+		writes = append(writes, qrdbkvstore.KV{Key: key, Value: puts[key]})
+	}
+	applied, err := batch.PutAllIfAllUnchanged(ctx, batchGuards, writes)
+	if err != nil {
+		var unsupported *qrdbkvstore.GuardedBatchUnsupportedError
+		if errors.As(err, &unsupported) {
+			return false, kvstore.ErrNoTransaction
+		}
+		return false, fmt.Errorf("guarded commit of %d guard and %d write keys: %w", len(batchGuards), len(writes), err)
+	}
+	return applied, nil
 }
 
 // InviteStoreError reports a failure constructing the per-tenant invitation

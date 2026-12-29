@@ -439,6 +439,7 @@ func TestOAuthRefreshGrant_RefusesADisabledUser(t *testing.T) {
 		ClientID:     clientID,
 		ClientSecret: hashed,
 		TenantID:     burninTenant,
+		GrantTypes:   []string{GrantTypeRefreshToken},
 	}); err != nil {
 		t.Fatalf("register app: %v", err)
 	}
@@ -448,9 +449,25 @@ func TestOAuthRefreshGrant_RefusesADisabledUser(t *testing.T) {
 		TenantID: user.TenantID,
 		ClientID: clientID,
 		Scopes:   []string{"openid"},
+		Session:  TokenSessionContext{UserID: user.ID},
 	})
 	if err != nil {
 		t.Fatalf("GenerateRefreshToken: %v", err)
+	}
+
+	// The control: the same client and account are renewed while nothing is
+	// disabled.
+	renewed, err := provider.handleRefreshTokenGrant(ctx, &TokenRequest{
+		GrantType:    "refresh_token",
+		ClientID:     clientID,
+		ClientSecret: clientSecret,
+		RefreshToken: refresh,
+	})
+	if err != nil {
+		t.Fatalf("refresh grant for the active account: %v", err)
+	}
+	if renewed == nil || renewed.RefreshToken == "" {
+		t.Fatal("the active account's renewal returned no refresh token")
 	}
 
 	user.Lifecycle = LifecycleSuspended
@@ -458,26 +475,31 @@ func TestOAuthRefreshGrant_RefusesADisabledUser(t *testing.T) {
 		t.Fatalf("update user: %v", err)
 	}
 
-	_, err = provider.handleRefreshTokenGrant(ctx, &TokenRequest{
+	resp, err := provider.handleRefreshTokenGrant(ctx, &TokenRequest{
 		GrantType:    "refresh_token",
 		ClientID:     clientID,
 		ClientSecret: clientSecret,
-		RefreshToken: refresh,
+		RefreshToken: renewed.RefreshToken,
 	})
 	if err == nil {
 		t.Fatal("the OAuth2 refresh grant renewed a suspended account's session")
 	}
-	// Not merely "an error". This test seeds its own client, so a fixture that
-	// the client-auth path rejects would fail it before the grant ever reached
-	// the lifecycle gate -- and it would keep passing with that gate deleted.
-	// That is not hypothetical: porting #37 to this branch changed the accepted
-	// secret digest, and until the fixture was migrated this test was passing
-	// on invalid_client. The rejection under test stays deliberately opaque
-	// (invalid_grant, so account state does not leak), so naming what it must
-	// NOT be is what keeps the assertion honest.
+	// Not merely "an error". The active account was renewed above with this same
+	// client, so the client's credentials and grant type are good, and the
+	// credential presented here is the unused one that renewal returned. Only
+	// the suspension changed in between, and the suspended account is refused
+	// with invalid_grant: deliberately opaque, so account state does not leak.
+	// A refusal at the client checks carries another code and fails the test.
 	if strings.Contains(err.Error(), "invalid_client") {
 		t.Fatalf("the grant failed at client authentication, not the lifecycle gate, "+
 			"so this test is not exercising suspension: %v", err)
+	}
+	var oauthErr *OAuthError
+	if !errors.As(err, &oauthErr) || oauthErr.ErrorCode != ErrOAuthInvalidGrant {
+		t.Fatalf("suspended account's refresh error = %v, want an OAuthError with code %q", err, ErrOAuthInvalidGrant)
+	}
+	if resp != nil {
+		t.Fatal("the refused refresh grant returned a token response")
 	}
 }
 
@@ -612,16 +634,14 @@ func TestTokenLiveness_ServiceMarkerSurvivesWithNoUserRecord(t *testing.T) {
 	}
 }
 
-// TestOAuthRefreshTokenRedeemedAtTheSessionEndpointKeepsTheImmutableHandle
-// proves every newly issued token carries the immutable handle.
+// TestOAuthRefreshTokenIsRefusedAtTheSessionEndpoint proves an OAuth-minted
+// refresh credential cannot be renewed at the session refresh endpoint.
 //
 // Refresh credentials from both issuance paths live in ONE store, so an
-// OAuth-minted one can be presented to the session-refresh endpoint. If its
-// frozen session carried no uid, that renewal would mint a brand-new access
-// token with no immutable handle — and principalLive DENIES a token carrying
-// neither uid nor a service marker, so the session would be dead at its next
-// liveness check.
-func TestOAuthRefreshTokenRedeemedAtTheSessionEndpointKeepsTheImmutableHandle(t *testing.T) {
+// OAuth-minted one can be presented to the session-refresh endpoint. Its grant
+// authenticated a client, and that endpoint authenticates none, so it is
+// refused as unknown; the record itself still carries the immutable handle.
+func TestOAuthRefreshTokenIsRefusedAtTheSessionEndpoint(t *testing.T) {
 	provider, storage := newCeremonyProvider(t, nil)
 	ctx := context.Background()
 
@@ -643,15 +663,20 @@ func TestOAuthRefreshTokenRedeemedAtTheSessionEndpointKeepsTheImmutableHandle(t 
 	}
 
 	renewed, err := provider.RefreshSession(ctx, SessionRefreshRequest{RefreshToken: resp.RefreshToken})
-	if err != nil {
-		t.Fatalf("RefreshSession on an OAuth-minted credential: %v", err)
+	if err == nil {
+		t.Fatalf("RefreshSession redeemed an OAuth-minted credential without client authentication: %+v", renewed)
 	}
-	claims, err := provider.ValidateAccessToken(ctx, renewed.AccessToken)
-	if err != nil {
-		t.Fatalf("ValidateAccessToken: %v", err)
+	if !errors.As(err, new(*SessionRefreshUnknownTokenError)) {
+		t.Fatalf("RefreshSession error = %v, want *SessionRefreshUnknownTokenError", err)
 	}
-	if claims.UserID != user.ID {
-		t.Fatalf("renewed token uid = %d, want %d — a token minted today carries no immutable handle, so principalLive will deny it and the session is dead on its next liveness check", claims.UserID, user.ID)
+
+	// The OAuth-minted record still carries the immutable handle.
+	stored, err := storage.GetTokenByValue(ctx, resp.RefreshToken)
+	if err != nil {
+		t.Fatalf("GetTokenByValue: %v", err)
+	}
+	if stored.Session == nil || stored.Session.UserID != user.ID {
+		t.Fatalf("OAuth refresh record session = %+v, want uid %d", stored.Session, user.ID)
 	}
 }
 

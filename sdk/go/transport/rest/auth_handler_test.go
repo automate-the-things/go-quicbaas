@@ -118,9 +118,10 @@ func TestAuthRESTHandler_RefreshToken(t *testing.T) {
 	}))
 	defer server.Close()
 
+	// RefreshToken carries its secret in the body (#3153).
 	tr, err := New(&transport.Config{
 		Address: server.URL,
-	})
+	}, WithInsecurePlaintextCredentials())
 	if err != nil {
 		t.Fatalf("failed to create transport: %v", err)
 	}

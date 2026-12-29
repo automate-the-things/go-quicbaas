@@ -46,6 +46,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
+	"github.com/jeremyhahn/go-quicbaas/pkg/kms"
 	"github.com/jeremyhahn/go-quicbaas/pkg/kvstore"
 	"github.com/jeremyhahn/go-quicbaas/pkg/messaging"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
@@ -53,7 +54,6 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/registry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/scheduler"
 	schedulerhandlers "github.com/jeremyhahn/go-quicbaas/pkg/scheduler/handlers"
-	"github.com/jeremyhahn/go-quicbaas/pkg/sdlc"
 	"github.com/jeremyhahn/go-quicbaas/pkg/util/conv"
 	"github.com/jeremyhahn/go-quicbaas/pkg/util/metrics"
 	"github.com/jeremyhahn/go-quicbaas/pkg/watch"
@@ -489,7 +489,19 @@ func newQuicBaaS(b *serviceBuilder) (QuicBaaS, error) {
 			kmsImpl.SetKVStore(svc.kvStoreProvider(1))
 		}
 		svc.kmsService = kmsImpl
+		// Versioned signing (policy documents) honours a generation that
+		// UpdateKeyStatus disabled while the key as a whole stays enabled.
+		if guarded, ok := kmsManager.(interface {
+			SetVersionStatusGuard(kms.VersionStatusGuard)
+		}); ok {
+			guarded.SetVersionStatusGuard(kmsImpl.signingVersionGuard)
+		}
 	}
+
+	// schedulerStarted is true only once SchedulerEngine.Start has
+	// succeeded: an engine that failed to start runs no job, so nothing may
+	// rely on it to perform a deadline.
+	schedulerStarted := false
 
 	// Initialize Scheduler if enabled
 	if b.config.EnableScheduler && svc.kvStoreProvider != nil {
@@ -562,6 +574,14 @@ func newQuicBaaS(b *serviceBuilder) (QuicBaaS, error) {
 				}
 			}
 
+			// The embedding node's handlers, before the engine starts: a due
+			// job whose handler is missing is failed for good.
+			for _, h := range b.schedulerHandlers {
+				if err := svc.schedulerEngine.RegisterHandler(h.name, h.handler); err != nil {
+					return nil, fmt.Errorf("register scheduler handler %q: %w", h.name, err)
+				}
+			}
+
 			// Start the scheduler synchronously. SchedulerEngine.Start does
 			// not block -- it launches its own poll loop and returns -- so
 			// there is nothing to gain from deferring it to a goroutine, and
@@ -577,10 +597,21 @@ func newQuicBaaS(b *serviceBuilder) (QuicBaaS, error) {
 			// The error stays non-fatal, as it was when this ran in a
 			// goroutine: a scheduler that will not start must not fail the
 			// construction of every other service on the facade.
+			// The secrets rotation job is registered after the scheduler
+			// starts; its interval is refused here, before the engine runs,
+			// so a bad value leaves no running scheduler behind a failed
+			// construction.
+			if b.secretsManager != nil {
+				if _, err := schedulerhandlers.SecretsRotationJob(b.secretsRotationScanInterval); err != nil {
+					return nil, err
+				}
+			}
 			if err := svc.schedulerEngine.Start(context.Background()); err != nil {
 				if logger != nil {
 					logger.Errorf("Scheduler failed to start: %v", err)
 				}
+			} else {
+				schedulerStarted = true
 			}
 
 			if logger != nil {
@@ -616,7 +647,25 @@ func newQuicBaaS(b *serviceBuilder) (QuicBaaS, error) {
 	// Initialize Secrets service if secrets manager is provided
 	if b.secretsManager != nil {
 		if secretsMgr, ok := b.secretsManager.(interfaces.SecretsManager); ok {
-			svc.secretsService = newSecretsService(secretsMgr, logger)
+			secretsImpl := newSecretsService(secretsMgr, logger)
+			svc.secretsService = secretsImpl
+			// Rotation policies are performed by a scheduler system job,
+			// so a cluster rotates each due secret exactly once.
+			if engine, ok := svc.schedulerEngine.(*scheduler.SchedulerEngine); ok && engine != nil && schedulerStarted {
+				if err := registerSecretsRotation(engine, secretsImpl, b.secretsRotationScanInterval); err != nil {
+					// The scheduler is already running and Build returns no
+					// handle to close: stop it here, or its polling goroutine
+					// and persisted jobs outlive the failed construction.
+					stopCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+					defer cancel()
+					if stopErr := svc.schedulerEngine.Stop(stopCtx); stopErr != nil {
+						return nil, stderrors.Join(err, fmt.Errorf("stop scheduler after failed construction: %w", stopErr))
+					}
+					return nil, err
+				}
+			} else {
+				secretsImpl.rotationUnscheduled = true
+			}
 		}
 	}
 
@@ -727,11 +776,12 @@ func newQuicBaaS(b *serviceBuilder) (QuicBaaS, error) {
 	}
 	// Initialize Object Storage Admin service if all dependencies are provided
 	if b.catalogManager != nil && b.backendManager != nil && b.objectStoreConfigResolver != nil {
-		objStorageAdminSvc, err := NewObjectStorageAdminService(
+		objStorageAdminSvc, err := newObjectStorageAdminService(
 			b.catalogManager,
 			b.backendManager,
 			b.objectStoreConfigResolver,
 			logger,
+			backendSecrets{service: svc.secretsService, authz: b.secretReadAuthorizer},
 		)
 		if err != nil {
 			if logger != nil {
@@ -2595,9 +2645,6 @@ func transactionOpResponses(ctx context.Context, mvccOf func() (qrdbtransport.MV
 	return responses
 }
 
-// committedKeyVersion reads key's per-key version at the transaction's commit
-// revision. A revision that is not positive, or a read that finds no key,
-// is an error: a committed put always leaves its key at its revision.
 // mvccClient returns client's MVCC client. qrdb's Client.MVCC panics when the
 // transport does not implement MVCC; that is returned as an error, so the
 // transaction that has already committed is not lost to a panic.
@@ -2610,6 +2657,12 @@ func mvccClient(client *qrdbsdk.Client) (mvcc qrdbtransport.MVCCClient, err erro
 	return client.MVCC(), nil
 }
 
+// committedKeyVersion reads key's per-key version at the transaction's commit
+// revision. A revision that is not positive, or a read that finds no key,
+// is an error: a committed put always leaves its key at its revision. The
+// read runs on the node's own in-process client, which authorizes no caller,
+// so it needs no permission beyond the transaction:execute already checked at
+// the entry point.
 func committedKeyVersion(ctx context.Context, mvcc qrdbtransport.MVCCClient, key []byte, revision int64) (uint64, error) {
 	if revision <= 0 {
 		return 0, fmt.Errorf("transaction reply carries no commit revision (%d)", revision)
@@ -5541,15 +5594,15 @@ func (s *quicBaaS) SetPolicyDocumentService(svc documents.Servicer) {
 	s.policyDocumentService.Store(&policyDocumentsHolder{servicer: svc})
 }
 
-// SetProjectBindingReader wires the SDLC binding store project deletes are
-// checked against, so a bound project is refused rather than deleted out
-// from under its binding.
-func (s *quicBaaS) SetProjectBindingReader(bindings sdlc.BindingReader) {
+// SetProjectBindingReader wires the project-in-use checker project deletes
+// are checked against (the SDLC's binding store on a node today), so a
+// project in use is refused rather than deleted out from under its use.
+func (s *quicBaaS) SetProjectBindingReader(checker ProjectInUseChecker) {
 	projects, ok := s.projectService.(*projectServiceImpl)
 	if !ok {
 		return
 	}
-	projects.SetBindingReader(bindings)
+	projects.SetInUseChecker(checker)
 }
 
 // Messaging returns the Messaging notification service (returns nil if not configured).

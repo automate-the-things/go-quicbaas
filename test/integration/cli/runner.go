@@ -161,6 +161,10 @@ type TestRunner struct {
 	// credentials every tenant-scoped command runs under.
 	tenantAdmin *tenantAdminSession
 
+	// tenantAdminForAll, set inside AsTenantAdminOnly, sends even a
+	// system-admin command with the tenant admin's credentials.
+	tenantAdminForAll bool
+
 	// dataPlaneHome, once ActAsDataPlane has run, is the session home of the
 	// data-plane principal every command that is not a system-admin command
 	// runs as. It takes precedence over tenantAdmin.
@@ -361,9 +365,11 @@ func (r *TestRunner) Run(cmd CommandDef) (stdout string, stderr string, err erro
 		}
 	}
 
-	actsAsDataPlane := r.dataPlaneHome != "" && !isSystemAdminCommand(cmd.Args)
-	actsAsTenantAdmin := !actsAsDataPlane && r.tenantAdmin != nil && !isSystemAdminCommand(cmd.Args)
-	if r.tenantAdmin != nil && r.dataPlaneHome == "" {
+	// AsTenantAdminOnly sends every command with the tenant admin's
+	// credentials, so it also takes precedence over the data-plane principal.
+	actsAsDataPlane := r.dataPlaneHome != "" && !r.tenantAdminForAll && !isSystemAdminCommand(cmd.Args)
+	actsAsTenantAdmin := !actsAsDataPlane && r.tenantAdmin != nil && (r.tenantAdminForAll || !isSystemAdminCommand(cmd.Args))
+	if r.tenantAdmin != nil && (r.dataPlaneHome == "" || r.tenantAdminForAll) {
 		if err := r.tenantAdmin.prepare(r.t); err != nil {
 			r.t.Fatalf("[%s] %v", r.transport, err)
 		}
@@ -430,7 +436,11 @@ func (r *TestRunner) Run(cmd CommandDef) (stdout string, stderr string, err erro
 
 	r.t.Logf("[%s] %s %s", r.transport, r.binary, strings.Join(args, " "))
 	if stdout != "" {
-		r.t.Logf("[%s] stdout: %s", r.transport, stdout)
+		if cmd.RedactStdout {
+			r.t.Logf("[%s] stdout: <redacted, %d bytes>", r.transport, len(stdout))
+		} else {
+			r.t.Logf("[%s] stdout: %s", r.transport, stdout)
+		}
 	}
 	if stderr != "" {
 		r.t.Logf("[%s] stderr: %s", r.transport, stderr)

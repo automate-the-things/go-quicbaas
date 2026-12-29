@@ -74,7 +74,7 @@ func newACPRuntime(t *testing.T, cfg RuntimeConfig) (*Runtime, *orchestration.AC
 		Command: filepath.Join(t.TempDir(), "claude"),
 	})
 	cfg.Backends = map[string]orchestration.AgentBackend{"claude": backend}
-	cfg.Logger = &testLogger{t: t}
+	cfg.Logger = newTestLogger(t)
 	rt, err := NewRuntime(cfg)
 	if err != nil {
 		t.Fatalf("NewRuntime() error = %v", err)

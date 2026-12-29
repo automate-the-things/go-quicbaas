@@ -721,7 +721,18 @@ def claude_step(rt, lag_rt=None):
         so.bind(sp)
         lag = os.path.join(d, "lag.json")
         json.dump(lag_rt or {}, open(lag, "w"))
-        script = ('sleep() { if [ -s "$LAG" ] && [ "$(cat "$LAG")" != "{}" ]; then cp "$LAG" "$ROUTES.next" && mv "$ROUTES.next" "$ROUTES"; fi; }\n' + CLAUDE_STEP)
+        # Only the review-list retry changes the mock response. The executor's
+        # one-second polling sleeps must yield to the background curl (#3828).
+        script = ('''sleep() {
+  if [ "$1" = 15 ]; then
+    if [ -s "$LAG" ] && [ "$(cat "$LAG")" != "{}" ]; then
+      cp "$LAG" "$ROUTES.next" && mv "$ROUTES.next" "$ROUTES"
+    fi
+  else
+    command sleep "$@"
+  fi
+}
+''' + CLAUDE_STEP)
         global CURL
         keep, CURL = CURL, CURL_EX
         try:
@@ -734,7 +745,7 @@ def claude_step(rt, lag_rt=None):
         finally:
             CURL = keep
             so.close()
-        return dict(l.split("=", 1) for l in out.splitlines() if "=" in l), log
+        return dict(l.split("=", 1) for l in out.splitlines() if "=" in l), log, calls
 
 
 def rv(i, login="someone", body="x", sha=SHA):
@@ -743,12 +754,14 @@ def rv(i, login="someone", body="x", sha=SHA):
 
 FILED = rv(1000, REV, f"<!-- claude-review:verdict head={SHA} model=claude-opus-5-5 -->\nVERDICT: APPROVE") | {"state": "APPROVED"}
 OTHERS = [rv(i) for i in range(100)]
-o, log = claude_step({"GET /pulls/9/reviews?per_page=100": [200, OTHERS], "GET /pulls/9/reviews?per_page=100&page=2": [200, [FILED]]})
+o, log, _ = claude_step({"GET /pulls/9/reviews?per_page=100": [200, OTHERS], "GET /pulls/9/reviews?per_page=100&page=2": [200, [FILED]]})
 check("V N4 the filed review on the second page of reviews is found (more than 100 reviews)", o.get("verdict") == "APPROVE", str(o) + log[-400:])
 lagged = {"POST /v1/review": [200, {"exit": 0, "stdout": "{}"}], "GET /pulls/9/reviews?per_page=100": [200, [FILED]]}
-o, log = claude_step({"GET /pulls/9/reviews?per_page=100": [200, []]}, lag_rt=lagged)
-check("V N4 a filed review that the list shows only after a pause is found on the second read", o.get("verdict") == "APPROVE", str(o) + log[-400:])
-o, log = claude_step({"GET /pulls/9/reviews?per_page=100": [200, []]})
+o, log, calls = claude_step({"GET /pulls/9/reviews?per_page=100": [200, []]}, lag_rt=lagged)
+reads = [c["p"] for c in calls if c["m"] == "GET" and c["p"].startswith("/pulls/9/reviews?")]
+check("V N4 a filed review that the list shows only after a pause is found on the second read",
+      o.get("verdict") == "APPROVE" and len(reads) == 2, str(o) + str(reads) + log[-400:])
+o, log, _ = claude_step({"GET /pulls/9/reviews?per_page=100": [200, []]})
 check("V N4 no filed review after the second read: unavailable (the fallback)", o.get("verdict") == "unavailable" and "filed no review" in o.get("why", ""), str(o))
 
 # N5: the fallback re-runs the Code Review run that carried the round (norunner's marker names it), not the head's newest.

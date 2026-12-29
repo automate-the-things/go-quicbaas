@@ -481,8 +481,9 @@ type UpdatePolicyRequest struct {
 	// Effect updates the default effect (optional).
 	Effect *Effect `json:"effect,omitempty"`
 
-	// Labels replaces the labels (optional).
-	Labels map[string]string `json:"labels,omitempty"`
+	// Labels replaces the labels (optional). A nil map keeps the stored
+	// labels; an empty non-nil map clears them.
+	Labels map[string]string `json:"labels,omitzero"`
 
 	// Version must be zero: policies are not versioned, and a non-zero
 	// value is refused with PolicyVersionUnsupportedError before the

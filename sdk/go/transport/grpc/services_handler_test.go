@@ -18,6 +18,7 @@ import (
 	"encoding/json"
 	stderrors "errors"
 	"net"
+	"reflect"
 	"testing"
 
 	"google.golang.org/grpc"
@@ -27,6 +28,7 @@ import (
 	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
 	grpcapi "github.com/jeremyhahn/go-quicbaas/pkg/api/grpc"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
+	"github.com/jeremyhahn/go-quicbaas/pkg/serviceplane"
 	"github.com/jeremyhahn/go-quicbaas/pkg/serviceplane/serviceplanetest"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 	servicesclient "github.com/jeremyhahn/go-quicbaas/sdk/go/client/services"
@@ -131,5 +133,40 @@ func TestGRPCServices_ResumeAndRefusals(t *testing.T) {
 	}
 	if !isServicesService(servicesclient.ServiceName) || isServicesService("quicbaas.Registry") {
 		t.Fatal("isServicesService")
+	}
+}
+
+func TestServicesHandler_DeployKeepsProbes(t *testing.T) {
+	conn, rt := startServicesServer(t)
+	n := func(v int) *int { return &v }
+	m := serviceplanetest.Manifest("acme", "web")
+	m.Ports = []serviceplane.Port{{Name: "http", Port: 8080, Protocol: "tcp"}}
+	m.Containers[0].LivenessProbe = &serviceplane.Probe{
+		HTTPGet:       &serviceplane.HTTPGetProbe{Path: "/healthz", Port: "http"},
+		PeriodSeconds: n(7), TimeoutSeconds: n(2), FailureThreshold: n(4), SuccessThreshold: n(1), InitialDelaySeconds: n(3),
+	}
+	m.Containers[0].ReadinessProbe = &serviceplane.Probe{
+		Exec:          &serviceplane.ExecProbe{Command: []string{"/bin/ready", "--quick"}},
+		PeriodSeconds: n(5), TimeoutSeconds: n(1), FailureThreshold: n(2), SuccessThreshold: n(2), InitialDelaySeconds: n(0),
+	}
+	m.Containers[0].StartupProbe = &serviceplane.Probe{
+		TCPSocket:     &serviceplane.TCPSocketProbe{Port: "http"},
+		PeriodSeconds: n(1), TimeoutSeconds: n(3), FailureThreshold: n(30), SuccessThreshold: n(1), InitialDelaySeconds: n(4),
+	}
+	m.RestartPolicy = serviceplane.RestartOnFailure
+	sm, err := serviceplane.Sign(m, serviceplanetest.KeyID, rt.Key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec, err := callServices(t, conn, "Deploy", &servicesclient.DeployRequest{Manifest: &servicesclient.SignedManifest{Payload: sm.Payload, KeyID: sm.KeyID, Signature: sm.Signature}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got serviceplane.Manifest
+	if err := json.Unmarshal(rec.Manifest, &got); err != nil {
+		t.Fatalf("manifest %s: %v", rec.Manifest, err)
+	}
+	if !reflect.DeepEqual(got.Containers, m.Containers) || got.RestartPolicy != m.RestartPolicy {
+		t.Fatalf("deployed containers = %+v, policy %q; want %+v, %q", got.Containers, got.RestartPolicy, m.Containers, m.RestartPolicy)
 	}
 }

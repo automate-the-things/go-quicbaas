@@ -226,6 +226,10 @@ type SecretVersionMetadata struct {
 
 	// DeletedAt is when this version was destroyed (nil if not destroyed).
 	DeletedAt *time.Time
+
+	// Pruned marks the creation-time tombstone retention keeps: never a
+	// read or rollback target, so it is not listed publicly.
+	Pruned bool
 }
 
 // SecretsManager defines the interface for secret storage and retrieval.

@@ -25,6 +25,7 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
+	"github.com/jeremyhahn/go-quicbaas/pkg/measure"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
 
@@ -347,7 +348,7 @@ func TestGetSpendReport_BreaksDownAndNarrowsByHost(t *testing.T) {
 			Engine: "ollama", Model: "review-q8", Outcome: orchestration.ConsumptionOutcomeSuccess,
 			InputTokens: int64(10 * (i + 1)), OccurredAt: grpcSpendNow().Add(-time.Minute),
 			PriceBasis: orchestration.PriceBasisElectricity, PriceRef: "r", EquivalentMicros: 1,
-			EnergyMilliWh: 5, EnergyProvenance: orchestration.ProvenanceMeasured,
+			EnergyMilliWh: 5, EnergyProvenance: measure.ProvenanceMeasured,
 		}))
 	}
 	srv := NewOrchestratorServer(&spendLedgerAgentService{ledger: ledger}, createOrchestratorGRPCTestLogger())

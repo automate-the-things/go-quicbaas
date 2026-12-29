@@ -206,7 +206,7 @@ type kmsServiceImpl struct {
 	reencryptionState *reencryptionState
 	dekStore          *dekStore
 	keyNames          sync.Map           // tracks key names to prevent duplicates
-	defaultKeyNames   sync.Map           // tenant scope prefix -> that tenant's default key name
+	defaultKeyMu      sync.Mutex         // serializes updates of the stored default key
 	scheduler         KMSScheduler       // scheduler for grace period jobs
 	versionStatus     sync.Map           // local cache: "keyID:version" -> *versionStatusInfo
 	kvStore           interfaces.KVStore // persistent store for version status and key policies (Raft-replicated)
@@ -2692,6 +2692,23 @@ func (k *kmsServiceImpl) getVersionStatusChecked(ctx context.Context, keyID stri
 	return "", nil
 }
 
+// signingVersionGuard is the kms.VersionStatusGuard the KMS manager applies
+// to versioned signing: the same per-version status check crypto.Sign uses.
+// A status that cannot be read fails closed.
+func (k *kmsServiceImpl) signingVersionGuard(ctx context.Context, keyID string, version int) error {
+	if version < 1 {
+		return fmt.Errorf("%w: version %d", kms.ErrKeyVersionDisabled, version)
+	}
+	status, err := k.getVersionStatusChecked(ctx, keyID, uint64(version))
+	if err != nil {
+		return err
+	}
+	if status != "" && status != KeyStatusEnabled {
+		return fmt.Errorf("%w: version %d is %s", kms.ErrKeyVersionDisabled, version, status)
+	}
+	return nil
+}
+
 // versionStatusKey returns the KVStore key for a version status entry.
 func versionStatusKey(keyID string, version uint64) string {
 	return fmt.Sprintf("__sys:kms/version_status/%s/%d", keyID, version)
@@ -3641,14 +3658,14 @@ func (k *kmsServiceImpl) SetDefaultKey(ctx context.Context, req *SetDefaultKeyRe
 	}
 
 	// Verify the key exists within the caller's tenant.
-	if _, ok := k.keyNames.Load(tenantScopedKeyID(tenantID, req.Name)); !ok {
-		return nil, NewError(errors.ErrNotFound, "kms.SetDefaultKey", "key not found: "+req.Name)
+	if _, err := k.kmsManager.GetKey(ctx, tenantScopedKeyID(tenantID, req.Name)); err != nil {
+		return nil, kmsLookupError(err, "kms.SetDefaultKey")
 	}
 
-	// Swap in the tenant's new default, capturing its previous value.
-	prev := ""
-	if v, loaded := k.defaultKeyNames.Swap(tenantListPrefix(tenantID), req.Name); loaded {
-		prev, _ = v.(string)
+	// Store the tenant's new default, capturing its previous value.
+	prev, err := k.swapDefaultKey(ctx, tenantID, req.Name)
+	if err != nil {
+		return nil, err
 	}
 
 	return &SetDefaultKeyResponse{

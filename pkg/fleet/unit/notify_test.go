@@ -2,10 +2,12 @@ package unit
 
 import (
 	"errors"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"syscall"
 	"testing"
 	"time"
@@ -24,6 +26,50 @@ func TestNotifyHelperChild(t *testing.T) {
 	}
 	if err := Notify(state); err != nil {
 		t.Fatalf("Notify: %v", err)
+	}
+}
+
+// READY=1 behind a burst of status updates still reaches the run, which
+// reads nothing meanwhile, and keep-alives coalesce rather than queue: no
+// best-effort queue can fill up and discard the one-time readiness (#3689).
+func TestReadNotify_ReadinessSurvivesABurstOfStatusMessages(t *testing.T) {
+	path := filepath.Join(shortSocketDir(t), "burst.sock")
+	sock, err := ListenNotify(path, os.Getpid(), -1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signals := newNotifySignals()
+	stopped := make(chan struct{})
+	go func() { readNotify(sock, signals); close(stopped) }()
+	t.Cleanup(func() { _ = sock.Close(); <-stopped })
+
+	conn, err := net.DialUnix("unixgram", nil, &net.UnixAddr{Name: path, Net: "unixgram"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	send := func(state string) {
+		t.Helper()
+		if err := conn.SetWriteDeadline(time.Now().Add(10 * time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := conn.Write([]byte(state)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := 0; i < 500; i++ {
+		send("STATUS=warming up " + strconv.Itoa(i))
+		send("WATCHDOG=1")
+	}
+	send("READY=1")
+
+	select {
+	case <-signals.ready:
+	case <-time.After(10 * time.Second):
+		t.Fatal("READY=1 behind a burst of status messages was lost")
+	}
+	if got := len(signals.keepAlive); got != 1 {
+		t.Fatalf("pending keep-alives = %d, want 1", got)
 	}
 }
 

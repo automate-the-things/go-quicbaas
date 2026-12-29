@@ -23,6 +23,7 @@ import (
 	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
+	"github.com/jeremyhahn/go-quicbaas/pkg/util/conv"
 )
 
 // SecretsServer wraps the Secrets service for gRPC endpoints.
@@ -621,13 +622,50 @@ func convertSecretRotationPolicy(policy *service.SecretRotationPolicy) (*pb.Secr
 		return nil, err
 	}
 
-	return &pb.SecretRotationPolicy{
-		Enabled:         policy.Enabled,
-		IntervalSeconds: int64(policy.Interval.Seconds()),
-		NextRotation:    policy.NextRotation.Unix(),
-		RetainVersions:  retainVersions,
-		RotationLambda:  policy.RotationLambda,
-	}, nil
+	out := &pb.SecretRotationPolicy{
+		Enabled:        policy.Enabled,
+		RetainVersions: retainVersions,
+		RotationLambda: policy.RotationLambda,
+	}
+	if err := SetSecretRotationTimes(out, policy.NextRotation, policy.Interval); err != nil {
+		return nil, responseRangeError("next_rotation_nanos", err)
+	}
+	return out, nil
+}
+
+// SetSecretRotationTimes writes a rotation deadline and interval into p as
+// whole seconds plus their sub-second nanoseconds, so a policy read and
+// written back keeps both to the nanosecond. A zero deadline is "not
+// scheduled": 0 and 0 on the wire.
+func SetSecretRotationTimes(p *pb.SecretRotationPolicy, next time.Time, interval time.Duration) error {
+	ivNanos, err := conv.SafeIntToInt32(int(interval % time.Second))
+	if err != nil {
+		return err
+	}
+	p.IntervalSeconds = int64(interval / time.Second)
+	p.IntervalNanos = ivNanos
+	p.NextRotation, p.NextRotationNanos = 0, 0
+	if next.IsZero() {
+		return nil
+	}
+	nextNanos, err := conv.SafeIntToInt32(next.Nanosecond())
+	if err != nil {
+		return err
+	}
+	p.NextRotation = next.Unix()
+	p.NextRotationNanos = nextNanos
+	return nil
+}
+
+// SecretRotationTimes reads the rotation deadline and interval
+// SetSecretRotationTimes wrote. A deadline of 0 and 0 is "not scheduled",
+// the zero time; the Unix epoch is not a deadline anyone sets.
+func SecretRotationTimes(p *pb.SecretRotationPolicy) (time.Time, time.Duration) {
+	interval := time.Duration(p.GetIntervalSeconds())*time.Second + time.Duration(p.GetIntervalNanos())
+	if p.GetNextRotation() == 0 && p.GetNextRotationNanos() == 0 {
+		return time.Time{}, interval
+	}
+	return time.Unix(p.GetNextRotation(), int64(p.GetNextRotationNanos())), interval
 }
 
 func convertProtoSecretRotationPolicy(policy *pb.SecretRotationPolicy) *service.SecretRotationPolicy {
@@ -635,10 +673,14 @@ func convertProtoSecretRotationPolicy(policy *pb.SecretRotationPolicy) *service.
 		return nil
 	}
 
+	// The wire carries an omitted next_rotation as zero. Zero is "unset",
+	// not the Unix epoch: the service then schedules the first rotation one
+	// interval out instead of a 1970 deadline that is due at once.
+	next, interval := SecretRotationTimes(policy)
 	return &service.SecretRotationPolicy{
 		Enabled:        policy.Enabled,
-		Interval:       time.Duration(policy.IntervalSeconds) * time.Second,
-		NextRotation:   time.Unix(policy.NextRotation, 0),
+		Interval:       interval,
+		NextRotation:   next,
 		RetainVersions: int(policy.RetainVersions),
 		RotationLambda: policy.RotationLambda,
 	}

@@ -60,6 +60,59 @@ func TestCreateTenant_PromptSeedFailureRemovesSeededRoles(t *testing.T) {
 	}
 }
 
+// undeletableRoleStorage breaks a seed part-way, as the storage it embeds
+// does, and then refuses to delete the roles already written.
+type undeletableRoleStorage struct {
+	*failAfterNRoleStorage
+	deleteErr error
+}
+
+func (s *undeletableRoleStorage) DeleteRole(context.Context, string, string) error {
+	return s.deleteErr
+}
+
+// TestCreateTenant_RoleCleanupFailureIsAFailedRollback runs CreateTenant with
+// the real role seeder over a store that fails part-way and then keeps the
+// role it wrote. The refused tenant still has a role, so the creation must
+// report a failed rollback, not a clean one.
+func TestCreateTenant_RoleCleanupFailureIsAFailedRollback(t *testing.T) {
+	ctx := context.Background()
+	seedErr := errors.New("role store went away")
+	deleteErr := errors.New("role delete refused")
+	roles := iam.NewMemoryStorage()
+	store := iam.NewIdentityStore(iam.IdentityStoreOptions{
+		UserStorage: roles,
+		RoleStorage: &undeletableRoleStorage{
+			failAfterNRoleStorage: &failAfterNRoleStorage{RoleStorage: roles, allow: 1, err: seedErr},
+			deleteErr:             deleteErr,
+		},
+	})
+	mgr := iam.NewDefaultTenantManager(iam.NewMemoryStorage())
+	mgr.SetRoleSeeder(WrapRole(store))
+
+	_, err := mgr.CreateTenant(ctx, iam.CreateTenantOptions{Name: "Burn-in"})
+	if !errors.Is(err, seedErr) {
+		t.Fatalf("CreateTenant error = %v, want it to wrap the seed cause", err)
+	}
+	var rollbackErr *iam.TenantRollbackError
+	if !errors.As(err, &rollbackErr) {
+		t.Fatalf("CreateTenant error = %v, want a *iam.TenantRollbackError", err)
+	}
+	if !errors.Is(err, deleteErr) {
+		t.Errorf("CreateTenant error = %v, want it to wrap the role delete failure", err)
+	}
+	if !iam.IsReplayUnsafe(err) {
+		t.Errorf("IsReplayUnsafe(%v) = false, want true", err)
+	}
+	left, err := roles.ListRoles(ctx, rollbackErr.TenantID, iam.ListOptions{})
+	if err != nil {
+		t.Fatalf("ListRoles: %v", err)
+	}
+	if len(left) != 1 {
+		t.Errorf("tenant %q holds %d roles, want the one the seed could not remove", rollbackErr.TenantID, len(left))
+	}
+}
+
 // TestRoleAdapter_DeleteBuiltInRoles_RemovesEveryBuiltIn proves the undo of a
 // seed removes the roles the seed created and is a no-op once they are gone.
 func TestRoleAdapter_DeleteBuiltInRoles_RemovesEveryBuiltIn(t *testing.T) {
