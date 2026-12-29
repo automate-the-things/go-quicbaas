@@ -1045,27 +1045,27 @@ func (r *e2eContainerRuntime) register(containerID string, req *orchestration.Sp
 	if err := os.MkdirAll(credentialDir, 0o700); err != nil {
 		return err
 	}
-	container := &e2eContainer{
+	box := &e2eContainer{
 		hostDir:      req.WorkDir,
 		checkoutRoot: spec.CheckoutRoot,
 		mounts:       []container.ContainerMount{{Source: credentialDir, Target: orchestration.WorkspaceCredentialDir}},
 	}
 	for _, mount := range req.ExtraMounts {
 		if mount.Target == orchestration.WorkspaceSigningAgentSocket {
-			container.authSock = mount.Source
+			box.authSock = mount.Source
 		}
-		container.mounts = append(container.mounts, mount)
+		box.mounts = append(box.mounts, mount)
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.containers[containerID] = container
+	r.containers[containerID] = box
 	return nil
 }
 
 // Exec runs one command in the container's checkout.
 func (r *e2eContainerRuntime) Exec(ctx context.Context, containerID string, spec *container.ExecSpec) (*container.ExecResult, error) {
 	r.mu.Lock()
-	container, ok := r.containers[containerID]
+	box, ok := r.containers[containerID]
 	r.mu.Unlock()
 	if !ok {
 		return nil, &container.ContainerNotFoundError{ContainerID: containerID}
@@ -1073,20 +1073,20 @@ func (r *e2eContainerRuntime) Exec(ctx context.Context, containerID string, spec
 	// The runner names the CONTAINER's path; the process runs on the host
 	// side of the bind mount. Refusing anything the mount does not cover is
 	// what proves the runner never passed a daemon path.
-	workDir, translateErr := container.hostPath(spec.WorkDir)
+	workDir, translateErr := box.hostPath(spec.WorkDir)
 	if translateErr != nil {
 		return nil, &container.ContainerExecError{ContainerID: containerID, Cause: translateErr}
 	}
 	args := make([]string, 0, len(spec.Cmd)-1)
 	for _, arg := range spec.Cmd[1:] {
-		args = append(args, container.hostArg(arg))
+		args = append(args, box.hostArg(arg))
 	}
 	cmd := exec.CommandContext(ctx, spec.Cmd[0], args...)
 	cmd.Dir = workDir
 	if len(spec.Stdin) > 0 {
 		cmd.Stdin = bytes.NewReader(spec.Stdin)
 	}
-	cmd.Env = append(os.Environ(), "SSH_AUTH_SOCK="+container.authSock)
+	cmd.Env = append(os.Environ(), "SSH_AUTH_SOCK="+box.authSock)
 	for key, value := range spec.Env {
 		cmd.Env = append(cmd.Env, key+"="+value)
 	}
