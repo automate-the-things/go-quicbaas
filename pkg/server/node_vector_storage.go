@@ -586,9 +586,11 @@ func verifyScannedVectors(ctx context.Context, vc qrdbtransport.VectorClient, ns
 }
 
 // isVectorNotFound reports whether a point read failed because the vector is
-// gone, as a go-qrdb not-found error or a gRPC NotFound status.
+// gone: the go-qrdb SDK's typed error, which the embedded client answers with,
+// a go-qrdb not-found error or a gRPC NotFound status.
 func isVectorNotFound(err error) bool {
-	return qrdberrors.IsNotFound(err) || status.Code(err) == codes.NotFound
+	var gone *qrdbtransport.VectorNotFoundError
+	return errors.As(err, &gone) || qrdberrors.IsNotFound(err) || status.Code(err) == codes.NotFound
 }
 
 // listVectorsForListing reads the namespace of req for an offset listing and
