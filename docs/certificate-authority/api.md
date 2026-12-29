@@ -183,6 +183,15 @@ MCP.
 - **`TrustedCAService/IssueDeviceIdentity`** (gRPC, `certs:generate`) issues an
   `idevid` certificate for the system tenant and returns the IAK certificate
   with it. An `ek` or `ak` request is refused as unimplemented.
+- **The certificate service's `IssueDeviceIdentity`** (the SDK's
+  `Security().CertificateExt().IssueDeviceIdentity` on REST, MCP, Unix, QUIC
+  and embedded) issues an `idevid` certificate for the system tenant. EK and
+  AK issuance is unavailable there too until the evidence flow of SPEC row
+  `device-identity-evidence` exists: an `ek` or `ak` request is refused as
+  unimplemented in the service layer, the system tenant included, with the
+  error the routes above use, and the CA is not called. Each refusal writes an
+  audit event (`certificate.device_identity.refused`, outcome `denied`) naming
+  the principal, the device and the requested type.
 - **EK trust anchors.** `ca.tcg.trust_anchor_paths` lists PEM files of TPM
   manufacturer roots. The node's CA takes them at start, standalone and in a
   cluster. With none configured, EK verification refuses every certificate.
