@@ -357,11 +357,9 @@ type RegisterAppRequest struct {
 	// IDTokenTTL is the ID token lifetime.
 	IDTokenTTL time.Duration `json:"id_token_ttl,omitempty"`
 
-	// MTLSCertThumbprint is the SHA-256 thumbprint of the client certificate
-	// for self_signed_tls_client_auth registration (RFC 8705 §2.2).
-	// Mutually exclusive with MTLSSubjectDN and MTLSSANDNS.
-	// Set by the CLI when --cert-pem is provided; the thumbprint is computed
-	// locally and sent instead of the raw PEM.
+	// MTLSCertThumbprint is the SHA-256 thumbprint of the client certificate.
+	// Registration does not store it: a self_signed_tls_client_auth client
+	// registers its certificates with JWKS or JWKSURI.
 	MTLSCertThumbprint string `json:"mtls_cert_thumbprint,omitempty"`
 
 	// MTLSSubjectDN is the Subject Distinguished Name used to identify the
@@ -443,8 +441,8 @@ type UpdateAppRequest struct {
 
 	// MTLSCertThumbprint replaces the pinned base64url SHA-256 cert
 	// thumbprint a self_signed_tls_client_auth client authenticates with
-	// (RFC 8705 §2.2); the old certificate stops binding at once.
-	// Used by the pin-cert CLI subcommand to rotate the bound certificate.
+	// (RFC 8705 §2.2); the old certificate stops binding at once. It is
+	// refused for a client that has registered JWKS or JWKSURI.
 	MTLSCertThumbprint string `json:"mtls_cert_thumbprint,omitempty"`
 }
 
