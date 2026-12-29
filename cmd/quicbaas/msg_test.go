@@ -1695,6 +1695,114 @@ func TestRemaining91_RunNodeRemove_NonExistentNode(t *testing.T) {
 	assert.Empty(t, out)
 }
 
+func TestRemaining91_GetNodeManager_CreatesNew(t *testing.T) {
+	origLog := log
+	origNodeMgr := currentNodeManager
+	defer func() {
+		log = origLog
+		currentNodeManager = origNodeMgr
+	}()
+
+	log = createTestLoggerForRemaining91(t)
+	currentNodeManager = nil
+
+	mgr, err := getNodeManager()
+	require.NoError(t, err)
+	assert.NotNil(t, mgr)
+}
+
+func TestRemaining91_GetNodeManager_ReturnsCached(t *testing.T) {
+	origLog := log
+	origNodeMgr := currentNodeManager
+	defer func() {
+		log = origLog
+		currentNodeManager = origNodeMgr
+	}()
+
+	log = createTestLoggerForRemaining91(t)
+	currentNodeManager = nil
+
+	mgr1, err := getNodeManager()
+	require.NoError(t, err)
+	mgr2, err := getNodeManager()
+	require.NoError(t, err)
+	assert.Equal(t, mgr1, mgr2)
+}
+
+func TestRemaining91_GetNodeManager_WithCustomFlags(t *testing.T) {
+	origLog := log
+	origNodeMgr := currentNodeManager
+	origHCI := nodeHealthCheckInterval
+	origHCT := nodeHealthCheckTimeout
+	origEvac := nodeEvacuationTimeout
+	origGrace := nodeGracePeriod
+	origMaxT := nodeMaxTransfers
+	defer func() {
+		log = origLog
+		currentNodeManager = origNodeMgr
+		nodeHealthCheckInterval = origHCI
+		nodeHealthCheckTimeout = origHCT
+		nodeEvacuationTimeout = origEvac
+		nodeGracePeriod = origGrace
+		nodeMaxTransfers = origMaxT
+	}()
+
+	log = createTestLoggerForRemaining91(t)
+	currentNodeManager = nil
+	nodeHealthCheckInterval = 10 * time.Second
+	nodeHealthCheckTimeout = 3 * time.Second
+	nodeEvacuationTimeout = 15 * time.Minute
+	nodeGracePeriod = 5 * time.Second
+	nodeMaxTransfers = 3
+
+	mgr, err := getNodeManager()
+	require.NoError(t, err)
+	assert.NotNil(t, mgr)
+}
+
+func TestRemaining91_RunNodeReplace_Success(t *testing.T) {
+	origLog := log
+	origNodeMgr := currentNodeManager
+	origFmt := nodeOutputFormat
+	defer func() {
+		log = origLog
+		currentNodeManager = origNodeMgr
+		nodeOutputFormat = origFmt
+	}()
+
+	log = createTestLoggerForRemaining91(t)
+	currentNodeManager = nil
+
+	// node replace works on its own node table: put the old node there.
+	nodeMgr, err := getNodeManager()
+	require.NoError(t, err)
+	require.NoError(t, nodeMgr.AddNode(context.Background(), "node-old", "10.0.0.5:50051"))
+
+	replaceCmd := newNodeReplaceCommand()
+	nodeOutputFormat = "table"
+	err = runNodeReplace(replaceCmd, []string{"node-old", "node-new", "10.0.0.6:50051"})
+	assert.NoError(t, err)
+}
+
+func TestRemaining91_RunNodeReplace_NonExistentOld(t *testing.T) {
+	origLog := log
+	origNodeMgr := currentNodeManager
+	origFmt := nodeOutputFormat
+	defer func() {
+		log = origLog
+		currentNodeManager = origNodeMgr
+		nodeOutputFormat = origFmt
+	}()
+
+	log = createTestLoggerForRemaining91(t)
+	currentNodeManager = nil
+
+	replaceCmd := newNodeReplaceCommand()
+	nodeOutputFormat = "json"
+	err := runNodeReplace(replaceCmd, []string{"ghost-node", "new-node", "10.0.0.7:50051"})
+	assert.NoError(t, err)
+}
+
 // cache.go coverage
 
 func TestRemaining91_RunCacheWarmCommand_NilConfig(t *testing.T) {
@@ -2246,6 +2354,49 @@ func TestRemaining91_PrintClusterStatusJSON_Success(t *testing.T) {
 }
 
 // Node display helpers
+
+func TestRemaining91_DisplayNodeReplacementReport_InvalidFormat(t *testing.T) {
+	origFmt := nodeOutputFormat
+	defer func() { nodeOutputFormat = origFmt }()
+	nodeOutputFormat = "xml_invalid"
+	report := &NodeReplacementReport{OldNodeID: "old-1", NewNodeID: "new-1", Success: true}
+	err := displayNodeReplacementReport(report)
+	assert.Error(t, err)
+}
+
+func TestRemaining91_DisplayNodeReplacementReport_JSONFormat(t *testing.T) {
+	origFmt := nodeOutputFormat
+	defer func() { nodeOutputFormat = origFmt }()
+	nodeOutputFormat = "json"
+	now := time.Now()
+	report := &NodeReplacementReport{OldNodeID: "old-1", NewNodeID: "new-1", StartTime: now, EndTime: now.Add(time.Minute), Duration: time.Minute, KeysEvacuated: 100, BytesEvacuated: 4096, Success: true}
+	err := displayNodeReplacementReport(report)
+	assert.NoError(t, err)
+}
+
+func TestRemaining91_DisplayNodeReplacementReport_Removal(t *testing.T) {
+	origFmt := nodeOutputFormat
+	defer func() { nodeOutputFormat = origFmt }()
+	nodeOutputFormat = "table"
+	now := time.Now()
+	report := &NodeReplacementReport{OldNodeID: "removed-1", NewNodeID: "", StartTime: now, EndTime: now.Add(time.Minute), Duration: time.Minute, KeysEvacuated: 50, BytesEvacuated: 2048, Success: true}
+	err := displayNodeReplacementReport(report)
+	assert.NoError(t, err)
+}
+
+func TestRemaining91_DisplayNodeReplacementReport_WithErrors(t *testing.T) {
+	origFmt := nodeOutputFormat
+	defer func() { nodeOutputFormat = origFmt }()
+	nodeOutputFormat = "table"
+	now := time.Now()
+	errs := make([]string, 7)
+	for i := range errs {
+		errs[i] = errors.Newf(errors.ErrInternal, "test", "error %d", i).Error()
+	}
+	report := &NodeReplacementReport{OldNodeID: "old-err", NewNodeID: "new-err", StartTime: now.Add(-time.Minute), EndTime: now.Add(time.Minute), Duration: 2 * time.Minute, KeysEvacuated: 200, BytesEvacuated: 8192, VerificationTime: 30 * time.Second, Success: false, Errors: errs}
+	err := displayNodeReplacementReport(report)
+	assert.NoError(t, err)
+}
 
 // Cache enable/disable with valid config
 

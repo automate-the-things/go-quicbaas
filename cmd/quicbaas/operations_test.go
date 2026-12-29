@@ -16,6 +16,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"os"
 	"testing"
@@ -116,15 +117,17 @@ func TestNodeCommands(t *testing.T) {
 
 		// Check subcommands
 		commands := cmd.Commands()
-		assert.GreaterOrEqual(t, len(commands), 3)
+		assert.GreaterOrEqual(t, len(commands), 4)
 
-		var foundAdd, foundRemove, foundList bool
+		var foundAdd, foundRemove, foundReplace, foundList bool
 		for _, c := range commands {
 			switch c.Use {
 			case "add <node-id> <address>":
 				foundAdd = true
 			case "remove <node-id>":
 				foundRemove = true
+			case "replace <old-id> <new-id> <address>":
+				foundReplace = true
 			case "list":
 				foundList = true
 			}
@@ -132,6 +135,7 @@ func TestNodeCommands(t *testing.T) {
 
 		assert.True(t, foundAdd, "node add command should exist")
 		assert.True(t, foundRemove, "node remove command should exist")
+		assert.True(t, foundReplace, "node replace command should exist")
 		assert.True(t, foundList, "node list command should exist")
 	})
 
@@ -175,6 +179,40 @@ func TestNodeCommands(t *testing.T) {
 		out, err := runNodeCommand(t, "list")
 		require.NoError(t, err)
 		assert.NotContains(t, out, "10.0.0.3:63001")
+	})
+
+	t.Run("NodeReplace", func(t *testing.T) {
+		currentNodeManager = nil
+		nodeOutputFormat = "table"
+		nodeMaxTransfers = 3
+		nodeHealthCheckInterval = 30 * time.Second
+		nodeHealthCheckTimeout = 5 * time.Second
+		nodeEvacuationTimeout = 30 * time.Minute
+		nodeVerifyData = false
+		nodeAutoReplace = false
+		nodeGracePeriod = 2 * time.Minute
+
+		// node replace works on its own node table: put the old node there.
+		nodeMgr, err := getNodeManager()
+		require.NoError(t, err)
+		require.NoError(t, nodeMgr.AddNode(context.Background(), "test-node-old", "localhost:50055"))
+
+		// Replace the node
+		replaceCmd := newNodeReplaceCommand()
+
+		// Capture output
+		oldStdout := os.Stdout
+		r, w, _ := os.Pipe()
+		os.Stdout = w
+
+		err = replaceCmd.RunE(replaceCmd, []string{"test-node-old", "test-node-new", "localhost:50056"})
+
+		w.Close()
+		os.Stdout = oldStdout
+		var buf bytes.Buffer
+		buf.ReadFrom(r)
+
+		assert.NoError(t, err)
 	})
 }
 
@@ -283,6 +321,54 @@ func TestHelpers(t *testing.T) {
 func TestDisplayFunctions(t *testing.T) {
 	testLog := createTestLogger(t)
 	log = testLog
+
+	t.Run("DisplayNodeReplacementReport", func(t *testing.T) {
+		report := &NodeReplacementReport{
+			OldNodeID:        "old-node",
+			NewNodeID:        "new-node",
+			StartTime:        time.Now().Add(-5 * time.Minute),
+			EndTime:          time.Now(),
+			Duration:         5 * time.Minute,
+			KeysEvacuated:    1000,
+			BytesEvacuated:   1048576,
+			EvacuationTime:   4 * time.Minute,
+			VerificationTime: 1 * time.Minute,
+			Success:          true,
+			Errors:           []string{},
+		}
+
+		// Test table format
+		nodeOutputFormat = "table"
+		oldStdout := os.Stdout
+		r, w, _ := os.Pipe()
+		os.Stdout = w
+
+		err := displayNodeReplacementReport(report)
+
+		w.Close()
+		os.Stdout = oldStdout
+		var buf bytes.Buffer
+		buf.ReadFrom(r)
+		output := buf.String()
+
+		assert.NoError(t, err)
+		assert.Contains(t, output, "old-node")
+		assert.Contains(t, output, "new-node")
+
+		// Test JSON format
+		nodeOutputFormat = "json"
+		r, w, _ = os.Pipe()
+		os.Stdout = w
+
+		err = displayNodeReplacementReport(report)
+
+		w.Close()
+		os.Stdout = oldStdout
+		buf.Reset()
+		buf.ReadFrom(r)
+
+		assert.NoError(t, err)
+	})
 
 	t.Run("DisplayRebalanceReport", func(t *testing.T) {
 		report := &RebalanceReport{

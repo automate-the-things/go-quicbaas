@@ -200,9 +200,11 @@ func TestNodeList_ShowsTheServersMembers(t *testing.T) {
 	assert.Contains(t, err.Error(), "no answer")
 }
 
-func TestNodeCommand_HasNoReplace(t *testing.T) {
+func TestNodeCommand_ReplaceFlagsOnlyOnReplace(t *testing.T) {
 	for _, c := range newNodeCommands().Commands() {
-		assert.NotEqual(t, "replace", c.Name())
+		if c.Name() == "replace" {
+			continue
+		}
 		for _, flag := range []string{"auto-replace", "health-check-interval", "health-check-timeout", "evacuation-timeout", "verify-data"} {
 			assert.Nil(t, c.Flags().Lookup(flag), "node %s has the flag --%s", c.Name(), flag)
 		}
@@ -266,6 +268,7 @@ func TestNewNodeCommands(t *testing.T) {
 
 	assert.Contains(t, commandNames, "add", "add command should be registered")
 	assert.Contains(t, commandNames, "remove", "remove command should be registered")
+	assert.Contains(t, commandNames, "replace", "replace command should be registered")
 	assert.Contains(t, commandNames, "list", "list command should be registered")
 }
 
@@ -368,6 +371,48 @@ func TestNodeRemoveCommandHelp(t *testing.T) {
 	assert.Contains(t, output, "--output")
 	assert.NotContains(t, output, "--evacuation-timeout")
 	assert.NotContains(t, output, "--verify-data")
+}
+
+func TestNodeReplaceCommand(t *testing.T) {
+	cmd := newNodeReplaceCommand()
+
+	require.NotNil(t, cmd)
+	assert.Equal(t, "replace <old-id> <new-id> <address>", cmd.Use)
+	assert.Contains(t, cmd.Short, "Replace")
+
+	// Verify flags exist
+	evacuationTimeoutFlag := cmd.Flags().Lookup("evacuation-timeout")
+	require.NotNil(t, evacuationTimeoutFlag)
+	assert.Equal(t, "30m0s", evacuationTimeoutFlag.DefValue)
+
+	verifyDataFlag := cmd.Flags().Lookup("verify-data")
+	require.NotNil(t, verifyDataFlag)
+	assert.Equal(t, "true", verifyDataFlag.DefValue)
+
+	autoReplaceFlag := cmd.Flags().Lookup("auto-replace")
+	require.NotNil(t, autoReplaceFlag)
+	assert.Equal(t, "false", autoReplaceFlag.DefValue)
+
+	outputFlag := cmd.Flags().Lookup("output")
+	require.NotNil(t, outputFlag)
+	assert.Equal(t, "table", outputFlag.DefValue)
+}
+
+func TestNodeReplaceCommandHelp(t *testing.T) {
+	cmd := newNodeReplaceCommand()
+	var buf bytes.Buffer
+	cmd.SetOut(&buf)
+	cmd.SetArgs([]string{"--help"})
+
+	err := cmd.Execute()
+	require.NoError(t, err)
+
+	output := buf.String()
+	assert.Contains(t, output, "replace")
+	assert.Contains(t, output, "Replace")
+	assert.Contains(t, output, "--evacuation-timeout")
+	assert.Contains(t, output, "--auto-replace")
+	assert.Contains(t, output, "--verify-data")
 }
 
 func TestNodeListCommand(t *testing.T) {

@@ -23,6 +23,7 @@ import (
 	"strconv"
 	"strings"
 	"text/tabwriter"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -31,8 +32,23 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/cluster"
 )
 
-// nodeOutputFormat is the --output flag of the node commands.
-var nodeOutputFormat string
+var (
+	// nodeOutputFormat is the --output flag of the node commands.
+	nodeOutputFormat string
+
+	// Flags and settings of node replace, which works on the CLI's own node
+	// table and not on the server's members.
+	nodeHealthCheckInterval time.Duration
+	nodeHealthCheckTimeout  time.Duration
+	nodeEvacuationTimeout   time.Duration
+	nodeVerifyData          bool
+	nodeAutoReplace         bool
+	nodeGracePeriod         time.Duration
+	nodeMaxTransfers        int
+)
+
+// currentNodeManager is the node table of node replace.
+var currentNodeManager *NodeReplacementManager
 
 // newNodeCommands creates the node management command group.
 func newNodeCommands() *cobra.Command {
@@ -41,13 +57,15 @@ func newNodeCommands() *cobra.Command {
 		Short: "Node management operations",
 		Long: `Commands for the members of the cluster.
 
-The server holds the membership. These commands ask it for the members, add a
-member and remove one.`,
+The server holds the membership. The add, remove and list commands ask it for
+the members, add a member and remove one. The replace command works on the
+CLI's own node table.`,
 	}
 
 	// Add subcommands
 	cmd.AddCommand(newNodeAddCommand())
 	cmd.AddCommand(newNodeRemoveCommand())
+	cmd.AddCommand(newNodeReplaceCommand())
 	cmd.AddCommand(newNodeListCommand())
 
 	return cmd
@@ -150,6 +168,72 @@ func runNodeRemove(_ *cobra.Command, args []string) error {
 			return client.RemoveNode(ctx, &cluster.RemoveNodeRequest{ShardID: shardID, NodeID: strconv.FormatUint(nodeID, 10)})
 		},
 	})
+}
+
+// newNodeReplaceCommand creates the node replace command.
+func newNodeReplaceCommand() *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "replace <old-id> <new-id> <address>",
+		Short: "Replace node",
+		Long: `Replace a failed or degraded node with a new node.
+
+This command performs a coordinated node replacement:
+  1. Adds the new node to the cluster
+  2. Waits for the new node to become healthy
+  3. Evacuates data from the old node (if accessible)
+  4. Removes the old node from the cluster
+
+This is the recommended way to handle node failures as it ensures
+continuous availability and data safety.
+
+Examples:
+  # Replace a failed node
+  quicbaas node replace node-2 node-5 10.0.0.5:50051
+
+  # Replace node with custom settings
+  quicbaas node replace node-2 node-5 10.0.0.5:50051 \
+    --verify-data \
+    --evacuation-timeout 45m
+
+  # Replace node with auto-replacement enabled
+  quicbaas node replace node-2 node-5 10.0.0.5:50051 \
+    --auto-replace`,
+		Args: cobra.ExactArgs(3),
+		RunE: runNodeReplace,
+	}
+
+	cmd.Flags().DurationVar(&nodeEvacuationTimeout, "evacuation-timeout", 30*time.Minute, "Evacuation timeout")
+	cmd.Flags().BoolVar(&nodeVerifyData, "verify-data", true, "Verify data after evacuation")
+	cmd.Flags().BoolVar(&nodeAutoReplace, "auto-replace", false, "Enable automatic replacement on future failures")
+	cmd.Flags().StringVar(&nodeOutputFormat, "output", "table", "Output format (json, table)")
+
+	return cmd
+}
+
+// runNodeReplace executes the node replace command.
+func runNodeReplace(cmd *cobra.Command, args []string) error {
+	oldNodeID := args[0]
+	newNodeID := args[1]
+	newAddress := args[2]
+
+	ctx := context.Background()
+
+	// Get or create node manager
+	nodeMgr, err := getNodeManager()
+	if err != nil {
+		return err
+	}
+
+	fmt.Printf("Replacing node '%s' with '%s' at address '%s'...\n", oldNodeID, newNodeID, newAddress)
+	fmt.Println()
+
+	// Replace the node
+	report, err := nodeMgr.ReplaceNode(ctx, oldNodeID, newNodeID, newAddress)
+	if err != nil {
+		return api.NewOperationFailedError("replace node", err)
+	}
+
+	return displayNodeReplacementReport(report)
 }
 
 // newNodeListCommand creates the node list command.
@@ -347,5 +431,132 @@ func printNodeJSON(v any) error {
 		return api.NewMarshalError(err)
 	}
 	fmt.Println(string(data))
+	return nil
+}
+
+// getNodeManager gets or creates the node table of node replace.
+func getNodeManager() (*NodeReplacementManager, error) {
+	if currentNodeManager != nil {
+		return currentNodeManager, nil
+	}
+
+	// Get default configuration values
+	defaults := DefaultNodeReplacementConfig()
+
+	// Apply defaults for unset values (zero values)
+	healthCheckInterval := nodeHealthCheckInterval
+	if healthCheckInterval <= 0 {
+		healthCheckInterval = defaults.HealthCheckInterval
+	}
+
+	healthCheckTimeout := nodeHealthCheckTimeout
+	if healthCheckTimeout <= 0 {
+		healthCheckTimeout = defaults.HealthCheckTimeout
+	}
+
+	evacuationTimeout := nodeEvacuationTimeout
+	if evacuationTimeout <= 0 {
+		evacuationTimeout = defaults.EvacuationTimeout
+	}
+
+	gracePeriod := nodeGracePeriod
+	if gracePeriod <= 0 {
+		gracePeriod = defaults.GracePeriod
+	}
+
+	maxConcurrentTransfers := nodeMaxTransfers
+	if maxConcurrentTransfers <= 0 {
+		maxConcurrentTransfers = defaults.MaxConcurrentTransfers
+	}
+
+	// Create node replacement configuration with defaults applied
+	config := &NodeReplacementConfig{
+		HealthCheckInterval:    healthCheckInterval,
+		HealthCheckTimeout:     healthCheckTimeout,
+		EvacuationTimeout:      evacuationTimeout,
+		VerifyData:             nodeVerifyData,
+		AutoReplace:            nodeAutoReplace,
+		GracePeriod:            gracePeriod,
+		MaxConcurrentTransfers: maxConcurrentTransfers,
+	}
+
+	// Create node manager
+	nodeMgr, err := NewNodeReplacementManager(config, asInterfaceLogger(log))
+	if err != nil {
+		return nil, api.NewOperationFailedError("create node manager", err)
+	}
+
+	currentNodeManager = nodeMgr
+	return nodeMgr, nil
+}
+
+// displayNodeReplacementReport displays node replacement report.
+func displayNodeReplacementReport(report *NodeReplacementReport) error {
+	switch nodeOutputFormat {
+	case "json":
+		data, err := json.MarshalIndent(report, "", "  ")
+		if err != nil {
+			return api.NewMarshalError(err)
+		}
+		fmt.Println(string(data))
+
+	case "table":
+		w := tabwriter.NewWriter(os.Stdout, 0, 0, 3, ' ', 0)
+		defer w.Flush()
+
+		if report.NewNodeID != "" {
+			fmt.Fprintln(w, "\n=== Node Replacement Report ===")
+			fmt.Fprintf(w, "Old Node:\t%s\n", report.OldNodeID)
+			fmt.Fprintf(w, "New Node:\t%s\n", report.NewNodeID)
+		} else {
+			fmt.Fprintln(w, "\n=== Node Removal Report ===")
+			fmt.Fprintf(w, "Node ID:\t%s\n", report.OldNodeID)
+		}
+
+		fmt.Fprintf(w, "Start Time:\t%s\n", report.StartTime.Format(time.RFC3339))
+		fmt.Fprintf(w, "End Time:\t%s\n", report.EndTime.Format(time.RFC3339))
+		fmt.Fprintf(w, "Duration:\t%s\n", report.Duration.Round(time.Second))
+		fmt.Fprintln(w)
+
+		fmt.Fprintf(w, "Keys Evacuated:\t%d\n", report.KeysEvacuated)
+		fmt.Fprintf(w, "Bytes Evacuated:\t%s\n", formatBytes(uint64(report.BytesEvacuated)))
+		fmt.Fprintf(w, "Evacuation Time:\t%s\n", report.EvacuationTime.Round(time.Second))
+
+		if report.VerificationTime > 0 {
+			fmt.Fprintf(w, "Verification Time:\t%s\n", report.VerificationTime.Round(time.Second))
+		}
+
+		fmt.Fprintf(w, "Success:\t%v\n", report.Success)
+
+		if len(report.Errors) > 0 {
+			fmt.Fprintf(w, "\nErrors:\t%d\n", len(report.Errors))
+			for i, err := range report.Errors {
+				if i < 5 { // Show first 5 errors
+					fmt.Fprintf(w, "  %d.\t%v\n", i+1, err)
+				}
+			}
+			if len(report.Errors) > 5 {
+				fmt.Fprintf(w, "  ...\t(%d more errors)\n", len(report.Errors)-5)
+			}
+		}
+
+		fmt.Fprintln(w)
+
+		if report.Success {
+			if report.NewNodeID != "" {
+				fmt.Fprintln(w, "Node replacement completed successfully!")
+			} else {
+				fmt.Fprintln(w, "Node removal completed successfully!")
+			}
+		} else {
+			fmt.Fprintln(w, "Operation completed with errors")
+		}
+
+		fmt.Fprintln(w)
+
+	default:
+		return NewUnsupportedOutputFormatError("displayNodeReplacementReport", nodeOutputFormat)
+	}
+
 	return nil
 }
