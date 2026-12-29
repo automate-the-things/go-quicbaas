@@ -22,7 +22,7 @@ import (
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 	xkmstransport "github.com/jeremyhahn/go-xkms/sdk/go/transport"
 
-	qberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
+	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
@@ -96,21 +96,10 @@ func (a *xkmsCAServicer) tcgRequest(ctx context.Context, op, commonName, organiz
 // request. The go-xkms wire request carries only a public key: no manufacturer
 // EK chain and no credential-activation or certify proof, so nothing shows the
 // key lives in a TPM. Device enrollment (EnrollDevice, SignTCGCSR) carries a
-// TCG-CSR-IDEVID instead and stays available.
-type XKMSCATCGEvidenceRequiredError struct {
-	// Op is the short operation label ("issue ek certificate", ...).
-	Op string
-}
-
-// Error implements error.
-func (e *XKMSCATCGEvidenceRequiredError) Error() string {
-	return "xkms ca: " + e.Op + ": unavailable: the request carries no evidence that the key is held by a TPM; use device enrollment"
-}
-
-// ErrorCode classifies the refusal as unimplemented: no caller can satisfy it.
-func (e *XKMSCATCGEvidenceRequiredError) ErrorCode() qberrors.ErrorCode {
-	return qberrors.ErrUnimplemented
-}
+// TCG-CSR-IDEVID instead and stays available. It is the error
+// CertificateService.IssueDeviceIdentity refuses EK and AK requests with, so
+// every route refuses them alike.
+type XKMSCATCGEvidenceRequiredError = service.DeviceIdentityEvidenceRequiredError
 
 // refuseBareKey checks an EK or AK request like every TCG verb and then
 // refuses it: see XKMSCATCGEvidenceRequiredError.

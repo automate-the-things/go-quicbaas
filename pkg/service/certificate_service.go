@@ -218,14 +218,29 @@ var (
 
 type certificateService struct {
 	caService xkmstransport.Client
+	audit     AuditLoggerSource
+}
+
+// CertificateServiceOption configures NewCertificateService.
+type CertificateServiceOption func(*certificateService)
+
+// WithCertificateAudit records the device identity decisions the service
+// makes, naming the calling principal, in the audit log source yields.
+// Without it they are not audited.
+func WithCertificateAudit(source AuditLoggerSource) CertificateServiceOption {
+	return func(s *certificateService) { s.audit = source }
 }
 
 // NewCertificateService creates a new CertificateService backed by an xkms CAService.
-func NewCertificateService(caService xkmstransport.Client) CertificateService {
+func NewCertificateService(caService xkmstransport.Client, opts ...CertificateServiceOption) CertificateService {
 	if caService == nil {
 		return nil
 	}
-	return &certificateService{caService: caService}
+	s := &certificateService{caService: caService}
+	for _, opt := range opts {
+		opt(s)
+	}
+	return s
 }
 
 func (s *certificateService) IssueCertificate(ctx context.Context, req *IssueCertificateRequest) (*IssueCertificateResponse, error) {
