@@ -131,6 +131,49 @@ and
 [barrier and seal](https://github.com/automate-the-things/go-qrdb/blob/main/docs/barrier-seal/architecture.md)
 pages.
 
+## Work for a sealed tenant
+
+A tenant whose key its owner holds is sealed on every node while the owner is
+away, and nothing on the system side opens it. This section is the one rule for
+what QuicBaaS does for tenants outside a tenant's own request: scheduled jobs,
+controllers, recovery, upgrades and deletions. The plan of each feature states
+its own part and refers here.
+
+When go-qrdb seals a tenant it stops that tenant's stores, and a call that
+needs them is refused with go-qrdb's typed sealed error. The stores of the
+other tenants keep serving. The seal stops no workload:
+
+| Subject | While the tenant is sealed |
+|---|---|
+| A unit that runs | It goes on as it was admitted, with the secrets and credentials it was given. QuicBaaS does not stop it, restart it or mark it failed because of the seal. Its calls that need the tenant's store are refused as `sealed` |
+| A credential the unit holds | It is valid until its own end. One whose renewal needs the tenant's store is renewed when the tenant opens |
+| A start, a move or an upgrade that needs a secret, a key or a grant of the tenant | It waits |
+| A scheduled act in the tenant | It waits, and runs once when the tenant opens, however many times it was due |
+
+- **Sealed is a state of its own.** Work that meets a sealed tenant is recorded
+  as waiting, with the state `sealed` and the time since when. The tenant is
+  not counted as empty, done, failed or absent. Any other failure to reach a
+  store stays an error.
+- **One sealed tenant changes nothing for the others.** Work that walks over
+  tenants goes on to the next one, and does not stop, fail or roll back what it
+  did for another.
+- **The work is done at the next opening**, whichever verb or sign-in opened
+  the tenant: the observers of `pkg/service/tenant_unseal_hooks.go` start it. It
+  runs once in a cluster. A later pass that finds the tenant open does what an
+  interrupted one left.
+- **What takes access away comes first.** A name that left the tenant, a cut or
+  a revocation is applied before a request of the tenant that depends on it is
+  served. Everything else runs after the opening, which does not wait for it.
+- **An act that destroys is not complete while a tenant waits for it**, and its
+  report names the tenants that wait.
+- **The system side sees the tenant, the kind of work and since when.** That
+  record holds no content of the tenant and no name the tenant chose, except a
+  name the deployment answers for in public, such as a zone's.
+- **The tenant's administrators are told at the opening.** The tenant's audit
+  trail gets what waited, since when, and what ended in the meantime, and the
+  feature's own read verbs show it.
+- **Deleting a tenant needs no opening.** Its stores are destroyed unread.
+
 ## Vector namespaces
 
 The vector service adds the caller's tenant to every namespace name, so one
