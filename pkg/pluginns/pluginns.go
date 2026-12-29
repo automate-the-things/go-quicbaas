@@ -161,11 +161,21 @@ func hasPrefixOrBase(name, prefix string) bool {
 // /api/v1/{kind}/x and /api/v1/e{rest}/x both serve /api/v1/ext/x and count
 // as inside. A regular expression is not evaluated: it counts as any text, so
 // a pattern may be refused that chi would never match, never the reverse. A
-// segment that can take the rest of the path (see segmentPieces) decides at
-// once, and one that begins with "{" and ends with "}" matches any segment.
+// pattern it cannot read, such as one with a "{" that no "}" closes, counts as
+// inside too.
 func restInPrefix(pattern, prefix string) bool {
+	if unclosedParam(pattern) {
+		return true
+	}
 	want := strings.Split(strings.Trim(prefix, "/"), "/")
-	got := splitPattern(strings.TrimPrefix(pattern, "/"))
+	return segmentsInPrefix(splitPattern(strings.TrimPrefix(pattern, "/")), want)
+}
+
+// segmentsInPrefix reports whether the pattern segments got can serve a path
+// that begins with the segments want. A segment that can take the rest of the
+// path (see segmentPieces) decides at once, and one that begins with "{" and
+// ends with "}" matches any segment.
+func segmentsInPrefix(got, want []string) bool {
 	for i, w := range want {
 		if i >= len(got) {
 			return false
@@ -183,6 +193,22 @@ func restInPrefix(pattern, prefix string) bool {
 		}
 	}
 	return true
+}
+
+// unclosedParam reports whether pattern holds a "{" that no "}" closes. chi
+// refuses such a pattern; the check does not guess where its parameter ends.
+func unclosedParam(pattern string) bool {
+	for i := 0; i < len(pattern); i++ {
+		if pattern[i] != '{' {
+			continue
+		}
+		end := paramEnd(pattern, i)
+		if end < 0 {
+			return true
+		}
+		i = end
+	}
+	return false
 }
 
 // splitPattern splits a route pattern on each "/" outside a parameter: the
