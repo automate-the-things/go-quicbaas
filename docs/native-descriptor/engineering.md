@@ -86,7 +86,8 @@ From that release, a served
 version changes only by adding optional fields with defaults that keep the
 old meaning; removing or renaming a field, changing a default or tightening
 validation needs a new version. A version stays served for the deprecation
-period its release notes state. A compatibility test in CI applies the
+period its release notes state, which adds to the minimum of SPEC row
+`public-surface-stability` and never shortens it. A compatibility test in CI applies the
 stored documents of every served version (SPEC row
 `public-surface-stability`).
 
