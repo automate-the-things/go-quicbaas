@@ -38,6 +38,7 @@ declare -A SOURCES=(
 	[SERENA_VERSION]="github:oraios/serena"
 	[SHELLCHECK_VERSION]="github:koalaman/shellcheck"
 	[OPENCODE_VERSION]="github:anomalyco/opencode"
+	[OPENTOFU_VERSION]="github:opentofu/opentofu"
 	[GH_VERSION]="github:cli/cli"
 	[GITLEAKS_VERSION]="github:gitleaks/gitleaks"
 	[PROTOC_VERSION]="github:protocolbuffers/protobuf"
