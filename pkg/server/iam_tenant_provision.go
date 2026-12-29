@@ -107,20 +107,24 @@ func (p *tenantProvisioner) Provision(ctx context.Context, req *service.IAMProvi
 	if err != nil {
 		return nil, err
 	}
-	// The seams are checked first, so the claim and the ownership lookup
+	// The seams are checked first, so the ownership lookups and the claim
 	// below have both stores; they run before the bootstrap reads or writes
-	// the tenant. The tenant's first-owner claim is taken before ownership is
-	// checked, so no other provisioning, first-owner invite or administrator
-	// activation of the tenant runs meanwhile on any node: of two concurrent
-	// provisionings one is refused here, and the other's administrator is
-	// the only one that can become the owner. Every end of the call but an
-	// invite handed to its admin gives the claim back, so a failed or rolled
-	// back provisioning never leaves the tenant without a way to get an owner.
-	holder, err := iam.NewTenantOwnerHolder("provision")
-	if err != nil {
+	// the tenant. An owned tenant is refused at once. Then the tenant's
+	// first-owner claim is taken, so no other provisioning, first-owner
+	// invite or administrator activation of the tenant runs meanwhile on any
+	// node: of two concurrent provisionings one is refused here, and the
+	// other's administrator is the only one that can become the owner. The
+	// ownership is checked again under the claim. Every end of the call but
+	// an invite handed to its admin gives the claim back, so a failed or
+	// rolled back provisioning never leaves the tenant without a way to get
+	// an owner.
+	if err := p.refuseOwnedTenant(ctx, req.TenantID); err != nil {
 		return nil, err
 	}
-	claim, err := p.identity.ClaimTenantOwner(ctx, req.TenantID, holder, iam.TenantOwnerTransitionTTL)
+	if p.afterOwnerCheck != nil {
+		p.afterOwnerCheck()
+	}
+	claim, err := p.claimFirstOwner(ctx, req.TenantID)
 	if err != nil {
 		return nil, err
 	}
@@ -132,9 +136,6 @@ func (p *tenantProvisioner) Provision(ctx context.Context, req *service.IAMProvi
 	}()
 	if err := p.refuseOwnedTenant(ctx, req.TenantID); err != nil {
 		return nil, err
-	}
-	if p.afterOwnerCheck != nil {
-		p.afterOwnerCheck()
 	}
 
 	cfg := qrdbsdk.BootstrapTenantProvisionConfig{
@@ -234,6 +235,27 @@ func (p *tenantProvisioner) refuseOwnedTenant(ctx context.Context, tenantID stri
 		Op:   tenantProvisionOp,
 		Err:  &tenantctx.CrossTenantError{Operation: tenantProvisionOp, CallerTenant: caller, TargetTenant: tenantID},
 	}
+}
+
+// claimFirstOwner takes tenantID's first-owner claim for this provisioning. A
+// claim another first-owner transition holds is refused as an owned tenant
+// is: the system tenant acts only in a tenant no owner holds or is becoming.
+func (p *tenantProvisioner) claimFirstOwner(ctx context.Context, tenantID string) (*iam.TenantOwnerClaim, error) {
+	holder, err := iam.NewTenantOwnerHolder("provision")
+	if err != nil {
+		return nil, err
+	}
+	claim, err := p.identity.ClaimTenantOwner(ctx, tenantID, holder, iam.TenantOwnerTransitionTTL)
+	if errors.Is(err, iam.ErrTenantOwnerClaimed) {
+		caller, _ := tenantctx.FromContext(ctx, tenantProvisionOp)
+		return nil, &dberrors.QBError{
+			Code: dberrors.ErrForbidden,
+			Op:   tenantProvisionOp,
+			Err: errors.Join(&tenantctx.CrossTenantError{Operation: tenantProvisionOp, CallerTenant: caller, TargetTenant: tenantID},
+				err),
+		}
+	}
+	return claim, err
 }
 
 // tenantHasOwner reports whether tenantID has an active owner, counting any

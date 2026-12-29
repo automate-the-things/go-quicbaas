@@ -392,8 +392,14 @@ func (a *consumingPIVActivator) ActivateUser(ctx context.Context, tenantID, toke
 
 func newConsumablePIVService(t *testing.T) (*inviteActivationService, *consumableInviteStore) {
 	t.Helper()
-	store := &consumableInviteStore{record: iam.InviteRecord{UserID: 42}, token: "tok"}
-	svc, ok := NewInviteActivationService(&inviteTestSource{invites: store}).(*inviteActivationService)
+	store := &consumableInviteStore{record: iam.InviteRecord{UserID: 42, TenantID: "t1"}, token: "tok"}
+	users := iam.NewMemoryStorage()
+	if err := users.CreateUser(context.Background(), &iam.User{ID: 42, TenantID: "t1", Email: "u42@example.com",
+		Lifecycle: iam.LifecyclePending}); err != nil {
+		t.Fatalf("create user: %v", err)
+	}
+	identity := iam.NewIdentityStore(iam.IdentityStoreOptions{UserStorage: users, RoleStorage: users})
+	svc, ok := NewInviteActivationService(&inviteTestSource{invites: store, identity: identity}).(*inviteActivationService)
 	if !ok {
 		t.Fatal("NewInviteActivationService did not return *inviteActivationService")
 	}

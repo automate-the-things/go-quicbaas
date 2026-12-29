@@ -42,6 +42,7 @@ const (
 // over an invite store that, like qrdb's, no longer resolves a spent invite.
 type pivActivationSource struct {
 	invites   iam.InviteStore
+	identity  *iam.IdentityStore
 	activator *iam.PIVActivator
 }
 
@@ -50,7 +51,7 @@ func (s *pivActivationSource) GetInviteStore(context.Context) (iam.InviteStore, 
 }
 
 func (s *pivActivationSource) GetIdentityStore(context.Context) (*iam.IdentityStore, error) {
-	return nil, nil
+	return s.identity, nil
 }
 
 func (s *pivActivationSource) GetWebAuthnManager(context.Context) (service.WebAuthnManager, error) {
@@ -110,7 +111,8 @@ func newPIVActivationFixture(t *testing.T) (svc service.InviteActivationService,
 		t.Fatalf("NewPIVActivator: %v", err)
 	}
 
-	source := &pivActivationSource{invites: invites, activator: activator}
+	identity := iam.NewIdentityStore(iam.IdentityStoreOptions{UserStorage: users, RoleStorage: users})
+	source := &pivActivationSource{invites: invites, identity: identity, activator: activator}
 	return service.NewInviteActivationService(source), token, certPEM
 }
 

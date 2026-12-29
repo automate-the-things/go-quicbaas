@@ -320,7 +320,13 @@ func (s *inviteActivationService) activatePIV(ctx context.Context, activator piv
 	// The invite is resolved first only to learn whose activation this is:
 	// an administrator's runs under the tenant's first-owner claim, the one
 	// WebAuthn activation, first-owner invites and provisioning take too.
-	_, record, err := s.usableInvite(ctx, tenantID, token)
+	// The activator validates the invite itself; an unusable one is refused
+	// there with its own answer.
+	inviteStore, err := s.inviteStore(ctx)
+	if err != nil {
+		return nil, err
+	}
+	record, err := inviteStore.Lookup(ctx, tenantID, token)
 	if err != nil {
 		return nil, err
 	}
