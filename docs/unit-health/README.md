@@ -1,12 +1,19 @@
 # Unit health
 
-> **Status: NORMATIVE** · Scope: go-quicbaas · Last verified: 2026-12-10
-> Conflicts with this document are defects. Fix them here first.
+> **Status: NORMATIVE** · Last verified: 2026-12-27
+> Planned. Only the part under [On main](#on-main) exists. Plan: [3536](../plans/3536.md).
 
 ## Scope
 
 Probes and restart policy for unit containers. Readiness gates registration in the service registry and membership of the service address; liveness and startup probes drive restart or replacement by the rollout controller.
 
+## On main
+
+- The manifest of `pkg/serviceplane` carries `livenessProbe`, `readinessProbe` and `startupProbe` on a `main` or `sidecar` container, and `restartPolicy` (`Always`, `OnFailure` or `Never`) on the unit. A wrong probe is refused with a `ProbeError`.
+- No probe runs yet: the node's launcher refuses a manifest that has a probe or names a `restartPolicy`, and the deploy is refused before anything is stored.
+
 ## Acceptance
+
+This feature is done when all of the following hold.
 
 Liveness, readiness and startup probes run per container; an unready instance leaves the service registry and the service address; a failed instance is restarted or replaced as its restart policy says

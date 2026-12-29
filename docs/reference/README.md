@@ -1,12 +1,16 @@
 # Reference standards
 
-go-quicbaas implements an industry standard wherever one exists and designs nothing in its place. This directory holds a copy of each standard the code in this repository implements. The code follows the copy exactly. A draft is adopted at one pinned revision, and `ROADMAP.md` Dependencies carries a standards-watch line for it. A new revision, or the final RFC, opens an issue that updates both the copy and the code.
+> **Status: REFERENCE** · Last verified: 2026-12-25
+
+go-quicbaas implements an industry standard wherever one exists and designs nothing in its place. This directory holds copies of the standards that the code in this repository implements. The copy is the text the code is written to. A draft is adopted at one pinned revision, and `ROADMAP.md` Dependencies carries a standards-watch line for it. A new revision, or the final RFC, opens an issue that updates both the copy and the code.
 
 Not listed here:
 
 - standards that a library implements for us, such as JOSE/JWT (go-jose, golang-jwt), WebSocket (coder/websocket), QUIC and HTTP/3 (quic-go), SSH (x/crypto/ssh) and WebAuthn (go-webauthn);
 - standards owned by go-xkms or go-qrdb and re-exported through `sdk/go`: ACME, DANE, X.509 and the CA, FIDO2, SPIFFE, key wrap and RATS. Their copies live in the owning repository;
 - standards the code only cites.
+
+The set is not complete. Among the standards implemented here without a copy are the OCI Distribution Specification (`pkg/ociregistry/distribution`) and RFC 9207, the `iss` parameter in authorization responses (`pkg/iam`, `oidc.go`).
 
 Each copy is the published text as fetched, with one exception: line 757 of `mqtt-v5.0-os.html`, a CSS font declaration, carries a `lab-string-ok` comment so that the `pkg/labstrings` publication gate accepts the font name.
 
@@ -19,7 +23,7 @@ Each copy is the published text as fetched, with one exception: line 757 of `mqt
 | [rfc7636.txt](rfc7636.txt) | Proof Key for Code Exchange (PKCE) | RFC 7636, September 2015 | `pkg/iam` (`oidc_tokens.go`, `oidc_types.go`) |
 | [rfc7009.txt](rfc7009.txt) | OAuth 2.0 Token Revocation | RFC 7009, August 2013 | `pkg/iam` (`oidc.go`), `pkg/api/rest` (`iam_oidc.go`) |
 | [rfc7662.txt](rfc7662.txt) | OAuth 2.0 Token Introspection | RFC 7662, October 2015 | `pkg/iam` (`oidc.go`), `pkg/api/rest` (`iam_oidc_introspect.go`), `sdk/go/platformtoken` |
-| [rfc8414.txt](rfc8414.txt) | OAuth 2.0 Authorization Server Metadata | RFC 8414, June 2018 | `pkg/iam` (`oidc.go`) |
+| [rfc8414.txt](rfc8414.txt) | OAuth 2.0 Authorization Server Metadata | RFC 8414, June 2018 | `pkg/iam` (`oidc.go`), `pkg/api/rest` (`iam_oauth_metadata.go`) |
 | [rfc9728.txt](rfc9728.txt) | OAuth 2.0 Protected Resource Metadata | RFC 9728, April 2025 | `pkg/api/rest` (`iam_protected_resource_metadata.go`) |
 | [rfc7591.txt](rfc7591.txt) | OAuth 2.0 Dynamic Client Registration Protocol | RFC 7591, July 2015 | `pkg/api/rest` (`iam_dynamic_registration.go`), `pkg/iam` (`oidc_app_registration.go`) |
 | [rfc7592.txt](rfc7592.txt) | OAuth 2.0 Dynamic Client Registration Management Protocol | RFC 7592, July 2015 | `pkg/api/rest` (`iam_dynamic_registration.go`), `pkg/iam` (`oidc_app_registration.go`) |
@@ -64,4 +68,4 @@ Each copy is the published text as fetched, with one exception: line 757 of `mqt
 | [mcp-2024-11-05-lifecycle.mdx](mcp-2024-11-05-lifecycle.mdx) | Model Context Protocol, lifecycle (`initialize` handshake) | 2024-11-05 | `sdk/go/transport/mcp` (`MCPVersion`), `cmd/quicbaas` (`mcp.go`) |
 | [mcp-2024-11-05-schema.ts](mcp-2024-11-05-schema.ts) | Model Context Protocol, message schema | 2024-11-05 | `sdk/go/transport/mcp`, `cmd/quicbaas` |
 
-The MCP server and its transport come from go-qrdb (mark3labs/mcp-go). go-quicbaas builds only the client's `initialize` and `notifications/initialized` messages.
+The MCP server and its transport come from go-qrdb (mark3labs/mcp-go). go-quicbaas registers its tools on that server and builds the client's `initialize` and `notifications/initialized` messages. The `quicbaas` channel command (`cmd/quicbaas/channel.go`) is separate: it answers `initialize` and `ping` over stdio with its own code.
