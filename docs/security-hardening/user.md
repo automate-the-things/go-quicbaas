@@ -68,8 +68,8 @@ QuicBaaS supports hardware security modules for enhanced key protection:
 # `quicbaasd init`; the `barrier init-shamir` verb was removed (#1830).
 quicbaasd init --barrier-strategy shamir --shares 5 --threshold 3
 
-# Unseal by submitting shares (repeat --share or use --shares-file)
-quicbaas barrier unseal-shares --share "share1..." --share "share2..." --share "share3..."
+# Each officer then submits their own share over the API; see
+# "Unseal after a restart" in docs/barrier/user.md.
 
 # Verify status
 quicbaas barrier status
