@@ -1402,8 +1402,12 @@ cat /proc/cmdline | grep fips
 # Should contain fips=1
 
 # 4. Verify TLS configuration
+openssl s_client -connect localhost:8080 -tls1_3 < /dev/null
+# Should connect with TLS_AES_128_GCM_SHA256 or TLS_AES_256_GCM_SHA384
+
+# 5. Verify that TLS 1.2 is refused
 openssl s_client -connect localhost:8080 -tls1_2 < /dev/null
-# Should connect successfully with FIPS cipher
+# Should fail with "alert protocol version"
 ```
 
 ---
