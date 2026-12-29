@@ -31,7 +31,6 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	mountpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/mount"
-	"github.com/jeremyhahn/go-quicbaas/pkg/policy/sandbox"
 	sandboxpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/sandbox"
 )
 
@@ -42,7 +41,7 @@ import (
 type Runtime struct {
 	mu               sync.RWMutex
 	backends         map[string]orchestration.AgentBackend
-	resolver         *sandbox.Resolver
+	resolver         *sandboxpolicy.Resolver
 	imageMap         map[string]string
 	imageRegistry    string
 	autoPull         bool
@@ -268,7 +267,7 @@ func NewRuntime(cfg RuntimeConfig) (*Runtime, error) {
 
 	return &Runtime{
 		backends:         backends,
-		resolver:         sandbox.NewResolver(cfg.SandboxPolicy, hasRT),
+		resolver:         sandboxpolicy.NewResolver(cfg.SandboxPolicy, hasRT),
 		imageMap:         cloneStringMap(cfg.ImageMap),
 		imageRegistry:    cfg.ImageRegistry,
 		autoPull:         cfg.AutoPull,
@@ -837,7 +836,7 @@ func (r *Runtime) Images(ctx context.Context) []string {
 	return images
 }
 
-func (r *Runtime) SandboxResolver() *sandbox.Resolver {
+func (r *Runtime) SandboxResolver() *sandboxpolicy.Resolver {
 	return r.resolver
 }
 

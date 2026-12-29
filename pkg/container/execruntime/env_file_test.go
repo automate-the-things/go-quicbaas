@@ -15,12 +15,12 @@ package execruntime
 
 import (
 	"errors"
-	"github.com/jeremyhahn/go-quicbaas/pkg/testutil/recordlog"
 	"os"
 	"strings"
 	"testing"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/container"
+	"github.com/jeremyhahn/go-quicbaas/pkg/testutil/recordlog"
 )
 
 // credentialFixture stands in for the provider credentials
