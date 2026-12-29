@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"strconv"
 	"time"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/scheduler"
@@ -217,11 +218,28 @@ func (p *Plane) DeployJob(ctx context.Context, tenant string, sj *SignedJob) (*J
 	if j.Tenant != tenant {
 		return nil, p.jobFail("deploy", tenant, j.Name, "", ErrTenant, nil)
 	}
-	// A manifest the launcher would refuse at every launch is refused
-	// before the job is stored or granted anything.
-	if a, ok := p.launcher.(ManifestAdmitter); ok {
-		if err := a.AdmitManifest(&j.Manifest); err != nil {
-			return nil, p.jobFail("deploy", tenant, j.Name, "", ErrInvalidManifest, err)
+	// A manifest the launcher would refuse at every launch, or whose
+	// isolation class it does not enforce, is refused before the job is
+	// stored or granted anything.
+	if err := p.launcherAdmits(&j.Manifest); err != nil {
+		return nil, p.jobFail("deploy", tenant, j.Name, "", admitSentinel(err), err)
+	}
+	// Nor would a probe be run: a job's instance is never registered, and it
+	// ends by exiting.
+	for i := range j.Containers {
+		c := &j.Containers[i]
+		for _, f := range []struct {
+			name  string
+			probe *Probe
+		}{
+			{"livenessProbe", c.LivenessProbe},
+			{"readinessProbe", c.ReadinessProbe},
+			{"startupProbe", c.StartupProbe},
+		} {
+			if f.probe != nil {
+				field := "containers[" + strconv.Itoa(i) + "]." + f.name
+				return nil, p.jobFail("deploy", tenant, j.Name, "", ErrInvalidManifest, &ProbeError{Field: field, Reason: "a job's instance is not probed"})
+			}
 		}
 	}
 	gen, err := newGeneration()
@@ -919,7 +937,7 @@ func (p *Plane) launchInstance(ctx context.Context, cur *storedRun, in *JobInsta
 	if err != nil || !claimed {
 		return st, err
 	}
-	lerr := p.launcher.Launch(ctx, svc)
+	lerr := p.launchEnforced(ctx, svc)
 	if lerr == nil {
 		return st, nil
 	}

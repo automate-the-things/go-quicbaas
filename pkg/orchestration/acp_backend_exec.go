@@ -41,8 +41,14 @@ import (
 var execKeepAlive = []string{"tail", "-f", "/dev/null"}
 
 // spawnContainerExec starts the container an exec-transport session runs its
-// turns in and records it. Nothing is prompted here.
-func (b *ACPBackend) spawnContainerExec(ctx context.Context, req *SpawnRequest) (*Session, error) {
+// turns in and records it. A plain spawn prompts nothing here.
+//
+// A replay resume (plan.priming) runs one turn before the session is
+// registered: the CLI kept its conversation in the credential directory of the
+// container that is gone, so the transcript opens a new thread that the next
+// turn continues. A CLI that cannot continue a thread starts every turn anew
+// anyway, and that turn is left out.
+func (b *ACPBackend) spawnContainerExec(ctx context.Context, req *SpawnRequest, plan spawnPlan) (*Session, error) {
 	image := req.ContainerImage
 	if image == "" {
 		return nil, &InputValidationError{Field: "container_image", Message: "required for sandboxed sessions"}
@@ -55,7 +61,7 @@ func (b *ACPBackend) spawnContainerExec(ctx context.Context, req *SpawnRequest) 
 
 	// The session's ID is decided before its container exists, so the
 	// container is labelled with it.
-	identity, idErr := newContainerIdentity(ctx, req, "")
+	identity, idErr := newContainerIdentity(ctx, req, plan.registerID)
 	if idErr != nil {
 		return nil, &SpawnError{Command: b.config.Command, Cause: idErr}
 	}
@@ -95,6 +101,15 @@ func (b *ACPBackend) spawnContainerExec(ctx context.Context, req *SpawnRequest) 
 		containerImage: image,
 	}
 	sess.lastActivity.Store(now.UnixNano())
+
+	if plan.priming != "" && b.config.canResumeExec() {
+		if replayErr := b.replayExec(ctx, sess, plan.priming); replayErr != nil {
+			if err := b.releaseContainer(ctx, containerID, nil, nil); err != nil && b.logger != nil {
+				b.logger.Warnf("container %s: teardown after a failed spawn: %v", truncateID(containerID), err)
+			}
+			return nil, &SpawnError{Command: image, Cause: replayErr}
+		}
+	}
 	b.storeSession(sess)
 
 	return &Session{
@@ -107,6 +122,19 @@ func (b *ACPBackend) spawnContainerExec(ctx context.Context, req *SpawnRequest) 
 		ContainerID: containerID,
 		CreatedAt:   now.UnixNano(),
 	}, nil
+}
+
+// replayExec runs the priming message as the first turn of sess, so the thread
+// it opens holds the replayed conversation. A turn that names no thread is an
+// error: the next one would start without that conversation.
+func (b *ACPBackend) replayExec(ctx context.Context, sess *acpSession, priming string) error {
+	if _, err := b.promptExec(ctx, sess, &PromptRequest{SessionID: sess.id, Prompt: priming}); err != nil {
+		return err
+	}
+	if sess.execThreadID.Load() == nil {
+		return &ProtocolError{Message: "the replay turn reported no thread id to continue"}
+	}
+	return nil
 }
 
 // promptExec runs one turn as a single non-interactive command.
