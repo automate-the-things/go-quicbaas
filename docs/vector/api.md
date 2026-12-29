@@ -71,11 +71,24 @@ declares for the RPC (`vector:upsert`, `vector:search_similar`, ...) and is
 refused while the node is absent or sealed.
 
 `Search().QRDBVector()` returns go-qrdb's own `VectorClient` on all six
-transports. REST, QUIC and MCP calls ride this SDK's transport, gRPC and the
-Unix socket use go-qrdb's client with the platform bearer added to each call,
-and the embedded client calls the node in the same process for the tenant named
-with `transport.ContextWithTenant`. A closed client, or an embedded client
-without a node, returns an error and never an unauthenticated client.
+transports. REST, QUIC and MCP calls ride this SDK's transport. gRPC and the
+Unix socket use go-qrdb's client and send the bearer set by `WithAuthToken` as
+the call's only `authorization` value: one already on the caller's context is
+replaced, the context's other metadata is sent as it is, and the caller's
+context is not changed. A closed client, an embedded client without a node,
+and a transport installed by `NewClientWithTransport` that is not REST, QUIC or
+MCP return an invalid-input or unavailable error, never an unauthenticated
+client.
+
+The embedded client calls the node in the same process. A call acts for the
+tenant its context names (`transport.ContextWithTenant`, go-qrdb's own tenant
+binding or the authenticated identity's tenant), else for the client's
+`WithTenant` tenant. A context whose bindings name different tenants, or whose
+identity carries no tenant, is refused as forbidden; a call that names no
+tenant and has no `WithTenant` is refused as invalid input. Neither reaches the
+node. While the server is sealed every call, including one on a handle taken
+before the seal, is refused; after unseal the same handle works
+again.
 
 Over MCP, go-qrdb's tools take fewer options than its other transports. An
 option the tool cannot carry is refused with an invalid-input error that names
@@ -95,8 +108,9 @@ it, before the call is sent:
 
 A single vector ID or shard ID above 2^53 is refused over MCP too, because the
 tool reads it as a floating-point number and would reach another vector. The
-batch methods carry every ID exactly. `GetVector` over MCP always returns the
-vector and its metadata.
+batch methods carry every ID exactly. `GetVector` over MCP returns the vector
+only when `IncludeVector` is set and the metadata only when `IncludeMetadata`
+is set, as on the other transports.
 
 `QRDBClient.Vector()` returns the same `VectorClient` type, re-exported as
 `quicbaas.QRDBVectorClient`. `sdk/go/qrdb_vector.go` re-exports every type a
