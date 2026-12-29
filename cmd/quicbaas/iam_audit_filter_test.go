@@ -68,6 +68,14 @@ func TestIAMAuditQuery_EachFlagSetsItsOwnField(t *testing.T) {
 			iam.AuditFilter{Limit: 100, EventTypes: []iam.AuditEventType{iam.AuditEventTypeAuthentication}}},
 		{"event-type user_management", []string{"--event-type", "user_management"},
 			iam.AuditFilter{Limit: 100, EventTypes: []iam.AuditEventType{iam.AuditEventTypeUserManagement}}},
+		{"category authentication", []string{"--category", "authentication"},
+			iam.AuditFilter{Limit: 100, Categories: []string{"authentication"}}},
+		{"category authorization", []string{"--category", "authorization"},
+			iam.AuditFilter{Limit: 100, Categories: []string{"authorization"}}},
+		{"category administration", []string{"--category", "administration"},
+			iam.AuditFilter{Limit: 100, Categories: []string{"administration"}}},
+		{"category security", []string{"--category", "security"},
+			iam.AuditFilter{Limit: 100, Categories: []string{"security"}}},
 		{"outcome success", []string{"--outcome", "success"},
 			iam.AuditFilter{Limit: 100, Outcome: outcome(iam.AuditOutcomeSuccess)}},
 		{"outcome failure", []string{"--outcome", "failure"},
@@ -104,11 +112,25 @@ func TestIAMAuditQuery_RefusesUnknownEventType(t *testing.T) {
 	assert.Nil(t, got)
 }
 
-// TestIAMAuditQuery_HasNoCategoryFlag: the query request carries no category,
-// so the command refuses the flag instead of ignoring it.
-func TestIAMAuditQuery_HasNoCategoryFlag(t *testing.T) {
-	got, err := runAuditQueryArgs(t, "--category", "authentication")
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "unknown flag: --category")
-	assert.Nil(t, got)
+// TestIAMAuditQuery_RefusesUnknownCategory: a name that is none of the
+// service's categories, such as the SDK's management, is refused with the
+// list of valid names, and no query is sent.
+func TestIAMAuditQuery_RefusesUnknownCategory(t *testing.T) {
+	for _, name := range []string{"management", "data_access", "Security"} {
+		t.Run(name, func(t *testing.T) {
+			got, err := runAuditQueryArgs(t, "--category", name)
+			require.Error(t, err)
+			assert.Contains(t, err.Error(),
+				"--category must be one of: authentication, authorization, administration, security")
+			assert.Nil(t, got)
+		})
+	}
+}
+
+// TestIAMAuditQuery_CategoryHelpNamesTheCategories: the flag's help lists the
+// four names it accepts.
+func TestIAMAuditQuery_CategoryHelpNamesTheCategories(t *testing.T) {
+	flag := newIAMAuditQueryCommand().Flags().Lookup("category")
+	require.NotNil(t, flag, "the query command must have --category")
+	assert.Contains(t, flag.Usage, "authentication, authorization, administration, security")
 }
