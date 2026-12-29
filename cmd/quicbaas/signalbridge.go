@@ -334,26 +334,30 @@ func runSignalBridgeStatus(cmd *cobra.Command, args []string) error {
 	return nil
 }
 
-// buildTLSConfig assembles a tls.Config from the bot config's CA/cert
-// paths. Returns nil when no TLS customization is requested.
+// buildSignalBridgeTLSConfig assembles a TLS 1.3 tls.Config from the bot
+// config's CA/cert paths. Returns nil when no TLS customization is requested.
+// A CA, certificate or key it cannot use is an error, so the bridge never
+// connects without the client certificate its config names.
 func buildSignalBridgeTLSConfig(cfg *signalbridge.BotConfig) (*tls.Config, error) {
-	if cfg.QuicBaaSCA == "" && cfg.QuicBaaSCert == "" {
+	if cfg.QuicBaaSCA == "" && cfg.QuicBaaSCert == "" && cfg.QuicBaaSKey == "" {
 		return nil, nil
 	}
-	tlsCfg := &tls.Config{MinVersion: tls.VersionTLS12}
+	tlsCfg := &tls.Config{MinVersion: tls.VersionTLS13}
 	if cfg.QuicBaaSCA != "" {
 		caBytes, err := os.ReadFile(cfg.QuicBaaSCA)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("signalbridge: read quicbaasCA: %w", err)
 		}
 		pool := x509.NewCertPool()
-		pool.AppendCertsFromPEM(caBytes)
+		if !pool.AppendCertsFromPEM(caBytes) {
+			return nil, fmt.Errorf("signalbridge: quicbaasCA file %s holds no certificate", cfg.QuicBaaSCA)
+		}
 		tlsCfg.RootCAs = pool
 	}
-	if cfg.QuicBaaSCert != "" && cfg.QuicBaaSKey != "" {
+	if cfg.QuicBaaSCert != "" || cfg.QuicBaaSKey != "" {
 		cert, err := tls.LoadX509KeyPair(cfg.QuicBaaSCert, cfg.QuicBaaSKey)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("signalbridge: load quicbaasCert and quicbaasKey: %w", err)
 		}
 		tlsCfg.Certificates = []tls.Certificate{cert}
 	}

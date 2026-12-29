@@ -772,7 +772,7 @@ func buildMTLSHTTPClient(cfg *Config) (*http.Client, error) {
 		TLSClientConfig: &tls.Config{
 			Certificates: []tls.Certificate{cert},
 			RootCAs:      pool,
-			MinVersion:   tls.VersionTLS12,
+			MinVersion:   tls.VersionTLS13,
 		},
 	}
 	return &http.Client{
