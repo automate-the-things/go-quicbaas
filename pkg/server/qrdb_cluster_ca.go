@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"sync/atomic"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/clienttrust"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbnode "github.com/jeremyhahn/go-qrdb/sdk/go/node"
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
@@ -141,34 +142,64 @@ func (s *Server) qrdbClusterCAOptions() []qrdbnode.NodeOption {
 }
 
 // bindQRDBClusterCA binds ca to the qrdb cluster CA provider, when the node
-// was built with one.
+// was built with one, and makes it the cluster CA of the node's client trust
+// (trustQRDBClusterCA).
 func (s *Server) bindQRDBClusterCA(ca xkmssdk.TrustedCA) {
-	if p := s.qrdbClusterCA.Load(); p != nil {
-		p.bind(ca)
-	}
-	if ca == nil {
+	p := s.qrdbClusterCA.Load()
+	if p == nil {
 		return
 	}
-	cert, err := ca.CACertificate()
-	if err != nil || cert == nil {
-		// The provider refuses the same read, so nothing is trusted.
-		s.logger.Warnf("qrdb client trust: the xkms CA certificate is unreadable, so the node accepts no client certificate it issued: %v", err)
-		return
-	}
-	s.qrdbStaticClientCAs().AddCert(cert)
+	p.bind(ca)
+	s.trustQRDBClusterCA()
 }
 
-// qrdbStaticClientCAs returns the ClientCAs pool of the qrdb node's unified
-// transports. go-qrdb accepts a client certificate whose direct issuer is in
-// this static pool (clienttrust.Pool.IsStaticallyTrusted, captured when the
-// node wires its listeners) for any tenant the certificate names; any other
-// issuer must be the claimed tenant's registered CA. quicbaas issues the
-// admin and user certificates from its xkms CA, which is adopted after the
-// node is built, so the pool is created empty with the node and the CA is
-// added to it when adoptCA binds it (bindQRDBClusterCA); it is never removed.
-func (s *Server) qrdbStaticClientCAs() *x509.CertPool {
-	s.qrdbClientCAsOnce.Do(func() {
-		s.qrdbClientCAs = x509.NewCertPool()
-	})
-	return s.qrdbClientCAs
+// CACertificate returns the CA's certificate, so the provider is also the
+// clienttrust.ClusterCA of the node's client trust.
+func (p *qrdbClusterCAKeyProvider) CACertificate(ctx context.Context) (*x509.Certificate, error) {
+	return p.Certificate(ctx)
+}
+
+// qrdbClusterCATrust is the part of the node's client trust pool
+// (*clienttrust.Pool, behind qrdbnode.Node.IssuerVerifier) that sets its
+// cluster CA. SetClusterCA is safe while the pool serves: it publishes the
+// resolver atomically and rebuilds the pool's trust snapshot.
+type qrdbClusterCATrust interface {
+	SetClusterCA(clienttrust.ClusterCA)
+}
+
+// trustQRDBClusterCA makes the bound xkms CA the cluster CA of the node's
+// client trust, the one exemption go-qrdb's issuer-tenant binding makes for
+// any tenant. go-qrdb wires the provider given by WithClusterCAKeyProvider
+// into that trust only on a seal-enabled boot; on any other boot the trust
+// has no cluster CA and refuses every certificate quicbaas issues. Nothing is
+// set while the provider is unbound (a resolver that fails withdraws the
+// tenants' registered CAs as well), nor when go-qrdb wired the provider
+// itself. It is called on every bind, so a rotated CA replaces the former
+// one, and when a node is built, so a node built after adoptCA has it too.
+func (s *Server) trustQRDBClusterCA() {
+	p := s.qrdbClusterCA.Load()
+	if p == nil {
+		return
+	}
+	if _, err := p.boundCA(); err != nil {
+		return
+	}
+	node := s.getQRDBNode()
+	if node == nil {
+		return
+	}
+	if svcs := node.Services(); svcs != nil && svcs.ClusterCAProv != nil {
+		return
+	}
+	v, err := node.IssuerVerifier()
+	if err != nil {
+		s.logger.Warnf("qrdb client trust: the node's client trust is not wired, so it has no cluster CA: %v", err)
+		return
+	}
+	trust, ok := v.(qrdbClusterCATrust)
+	if !ok {
+		s.logger.Warnf("qrdb client trust: the node's client trust (%T) cannot take a cluster CA", v)
+		return
+	}
+	trust.SetClusterCA(p)
 }
