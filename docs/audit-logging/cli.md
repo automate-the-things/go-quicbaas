@@ -30,6 +30,7 @@ There is no verb to record or delete events: use the [API](api.md).
 | `--start-time`, `--end-time` | none | `mcp`, `embedded` |
 | `--outcome` | none | `embedded` |
 | `--event-type` | none | `embedded` |
+| `--category` | none | `embedded` |
 
 A filter that does not take effect is dropped without a message, so the answer
 holds more events than were asked for. To filter by time, outcome, event type or
@@ -41,8 +42,10 @@ category, use the REST API: see [user.md](user.md#filter-events).
 - `--event-type` accepts `authentication`, `authorization`, `user_management`,
   `role_management`, `policy_management`, `data_access`, `configuration`,
   `system`, `gdpr` and `admin`. It does not take an action such as `user.login`.
-- Another value for `--outcome` or `--event-type` is an error, over every
-  transport.
+- `--category` accepts `authentication`, `authorization`, `administration` and
+  `security`, the categories the server records.
+- Another value for `--outcome`, `--event-type` or `--category` is an error,
+  over every transport.
 - An `--offset` below zero is an error over `unix`, `grpc` and `embedded`.
 
 ## Examples
@@ -53,6 +56,9 @@ quicbaas iam audit query
 
 # What one user did in one tenant, the second page of 50
 quicbaas --tenant "$TENANT_ID" iam audit query --actor "$USER_ID" --limit 50 --offset 50
+
+# The security events of one tenant
+quicbaas --tenant "$TENANT_ID" iam audit query --category security --transport embedded
 
 # One event as JSON
 quicbaas iam audit get "$EVENT_ID" --output json
