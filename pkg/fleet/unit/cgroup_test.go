@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strconv"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -136,6 +137,79 @@ func TestCgroupManager_DisabledDoesNothing(t *testing.T) {
 	require.NoError(t, err)
 	assert.Nil(t, leaf)
 	require.NoError(t, manager.Remove(context.Background(), "datapath"))
+}
+
+// disabledManagers are the two ways cgroup placement is switched off.
+var disabledManagers = map[string]*CgroupManager{
+	"nil manager": nil,
+	"no parent":   {},
+}
+
+// A disabled manager cannot hold a unit to a limit, so it refuses a unit that
+// has one, by name, and still accepts a unit that has none.
+func TestCgroupManager_DisabledRefusesALimit(t *testing.T) {
+	for name, manager := range disabledManagers {
+		t.Run(name, func(t *testing.T) {
+			for text, limits := range map[string]Limits{
+				`memory.max 1048576`:                           {MemoryMax: 1 << 20},
+				`cpu.max "50000 100000"`:                       {CPUMax: "50000 100000"},
+				`memory.max 268435456, cpu.max "50000 100000"`: proxyLimits,
+			} {
+				leaf, err := manager.Prepare("proxy", limits)
+				assert.Nil(t, leaf)
+				var refused *UnenforceableLimitError
+				require.ErrorAs(t, err, &refused, text)
+				assert.Equal(t, "proxy", refused.Unit)
+				assert.Equal(t, limits, refused.Limits)
+				assert.Contains(t, err.Error(), `"proxy"`)
+				assert.Contains(t, err.Error(), text)
+			}
+
+			leaf, err := manager.Prepare("proxy", Limits{})
+			require.NoError(t, err)
+			assert.Nil(t, leaf)
+		})
+	}
+}
+
+// countingLauncher starts units like ExecLauncher and counts the launches.
+type countingLauncher struct {
+	ExecLauncher
+	launches atomic.Int32
+}
+
+func (l *countingLauncher) Launch(ctx context.Context, spec Spec) (Child, error) {
+	l.launches.Add(1)
+	return l.ExecLauncher.Launch(ctx, spec)
+}
+
+// A unit whose limit cannot be enforced is never launched and is left down
+// with the reason; a unit without limits runs on the same node.
+func TestSupervisor_UnenforceableLimitRefused(t *testing.T) {
+	for name, manager := range disabledManagers {
+		t.Run(name, func(t *testing.T) {
+			limited := helperUnit("limited", "ready")
+			limited.Limits = proxyLimits
+			launcher := &countingLauncher{}
+			s := newSupervisor(t, Config{
+				Units:         []Definition{limited, helperUnit("plain", "ready")},
+				Launcher:      launcher,
+				Cgroups:       manager,
+				RestartBudget: 1,
+			})
+
+			var refused *UnenforceableLimitError
+			require.ErrorAs(t, s.Start(testCtx(t), "limited"), &refused)
+			assert.Equal(t, "limited", refused.Unit)
+			assert.Zero(t, launcher.launches.Load(), "a refused unit is never launched")
+			state, err := s.Status("limited")
+			assert.Equal(t, Exhausted, state)
+			require.ErrorAs(t, err, &refused)
+
+			require.NoError(t, s.Start(testCtx(t), "plain"))
+			assert.Equal(t, int32(1), launcher.launches.Load())
+		})
+	}
 }
 
 func TestCgroupManager_ReportsAnUnwritableTree(t *testing.T) {
