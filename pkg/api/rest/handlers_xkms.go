@@ -1492,7 +1492,7 @@ func (s *Server) xkmsCAHandle(w http.ResponseWriter, r *http.Request, serve func
 // HandleXKMSIssueEKCertificate handles POST /api/v1/xkms/ca/tcg/ek (#1330).
 func (s *Server) HandleXKMSIssueEKCertificate(w http.ResponseWriter, r *http.Request) {
 	s.xkmsCAHandle(w, r, func(h caHandlerSet, w http.ResponseWriter, r *http.Request) {
-		if s.refuseXKMSCATCG(w, r, "issue ek certificate", issueEKRefusal) {
+		if s.refuseXKMSCATCG(w, r, "issue ek certificate", s.issueEKRefusal) {
 			return
 		}
 		h.HandleIssueEKCertificate(w, r)
@@ -1502,7 +1502,7 @@ func (s *Server) HandleXKMSIssueEKCertificate(w http.ResponseWriter, r *http.Req
 // HandleXKMSIssueAKCertificate handles POST /api/v1/xkms/ca/tcg/ak (#1330).
 func (s *Server) HandleXKMSIssueAKCertificate(w http.ResponseWriter, r *http.Request) {
 	s.xkmsCAHandle(w, r, func(h caHandlerSet, w http.ResponseWriter, r *http.Request) {
-		if s.refuseXKMSCATCG(w, r, "issue ak certificate", issueAKRefusal) {
+		if s.refuseXKMSCATCG(w, r, "issue ak certificate", s.issueAKRefusal) {
 			return
 		}
 		h.HandleIssueAKCertificate(w, r)

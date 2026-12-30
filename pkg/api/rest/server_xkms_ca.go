@@ -26,6 +26,7 @@ import (
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/api/xkmsca"
 	qberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
+	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
@@ -87,7 +88,7 @@ func (s *Server) SetCertificateAuthority(ca xkmssdk.TrustedCA) {
 	// would stamp a service-kind SPIFFE ID is refused (403) before the CA is
 	// called, as on MCP (#3108). Service identities are issued only by the
 	// service plane's grant path.
-	servicer := xkmsca.New(ca, s.config.SPIFFETrustDomain, xkmsca.RefuseServiceKind())
+	servicer := xkmsca.New(ca, s.config.SPIFFETrustDomain, xkmsca.RefuseServiceKind(), xkmsca.WithAudit(s.xkmsCAAuditSource()))
 
 	// nil logger → CAHandlers falls back to slog.Default(), which is
 	// already configured by the server process.
@@ -227,21 +228,36 @@ func decodeXKMSCATCGBody(body []byte, target any) error {
 }
 
 // issueEKRefusal is the xkmsCATCGRefusalFunc of POST /api/v1/xkms/ca/tcg/ek.
-func issueEKRefusal(ctx context.Context, spiffeTrustDomain string, body []byte) error {
+// The refusal is audited as the servicer audits it (xkmsca.AuditBareKeyRefusal).
+func (s *Server) issueEKRefusal(ctx context.Context, spiffeTrustDomain string, body []byte) error {
 	var req xkmstransport.IssueEKCertificateRequest
 	if decodeXKMSCATCGBody(body, &req) != nil || req.CommonName == "" || len(req.EKPublicKey) == 0 {
 		return nil
 	}
-	return xkmsca.BareKeyRefusal(ctx, "issue ek certificate", spiffeTrustDomain, req.TenantID, req.EKPublicKey)
+	refusal := xkmsca.BareKeyRefusal(ctx, "issue ek certificate", spiffeTrustDomain, req.TenantID, req.EKPublicKey)
+	xkmsca.AuditBareKeyRefusal(ctx, s.xkmsCAAuditSource(), service.DeviceIdentityTypeEK, req.CommonName, req.TenantID, refusal)
+	return refusal
 }
 
 // issueAKRefusal is the xkmsCATCGRefusalFunc of POST /api/v1/xkms/ca/tcg/ak.
-func issueAKRefusal(ctx context.Context, spiffeTrustDomain string, body []byte) error {
+// The refusal is audited as the servicer audits it (xkmsca.AuditBareKeyRefusal).
+func (s *Server) issueAKRefusal(ctx context.Context, spiffeTrustDomain string, body []byte) error {
 	var req xkmstransport.IssueAKCertificateRequest
 	if decodeXKMSCATCGBody(body, &req) != nil || req.CommonName == "" || len(req.PublicKey) == 0 {
 		return nil
 	}
-	return xkmsca.BareKeyRefusal(ctx, "issue ak certificate", spiffeTrustDomain, req.TenantID, req.PublicKey)
+	refusal := xkmsca.BareKeyRefusal(ctx, "issue ak certificate", spiffeTrustDomain, req.TenantID, req.PublicKey)
+	xkmsca.AuditBareKeyRefusal(ctx, s.xkmsCAAuditSource(), service.DeviceIdentityTypeAK, req.CommonName, req.TenantID, refusal)
+	return refusal
+}
+
+// xkmsCAAuditSource returns the audit log source of the CA routes: the
+// service facade, or nil when it yields no audit log.
+func (s *Server) xkmsCAAuditSource() service.AuditLoggerSource {
+	if source, ok := s.service.(service.AuditLoggerSource); ok {
+		return source
+	}
+	return nil
 }
 
 // signTCGCSRRefusal is the xkmsCATCGRefusalFunc of

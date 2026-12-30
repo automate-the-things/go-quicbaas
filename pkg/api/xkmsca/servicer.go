@@ -69,6 +69,17 @@ type xkmsCAServicer struct {
 	// caResolver, when set, names the CA each call uses, so a servicer
 	// built once follows a CA rotation. A nil result falls back to ca.
 	caResolver func() xkmssdk.TrustedCA
+
+	// audit, when set, records each refused EK or AK request
+	// (AuditBareKeyRefusal).
+	audit service.AuditLoggerSource
+}
+
+// WithAudit makes the servicer record each refused EK or AK request, naming
+// the calling principal and the requested binding, in the audit log source
+// yields. Without it the refusals are not audited.
+func WithAudit(source service.AuditLoggerSource) Option {
+	return func(a *xkmsCAServicer) { a.audit = source }
 }
 
 // WithCAResolver makes the servicer resolve its CA on every call, falling

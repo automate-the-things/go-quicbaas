@@ -14,9 +14,12 @@
 package server
 
 import (
+	"context"
+
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/api/xkmsca"
+	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 )
 
@@ -35,5 +38,24 @@ func (s *Server) trustedCAService() service.TrustedCAService {
 	}
 	return xkmsca.New(ca, s.config.IAM.SPIFFETrustDomain,
 		xkmsca.RefuseServiceKind(),
+		xkmsca.WithAudit(serverAuditSource{s}),
 		xkmsca.WithCAResolver(func() xkmssdk.TrustedCA { return s.CA() }))
+}
+
+// serverAuditSource yields the audit log of the node's service facade,
+// resolved per call: a CA adapter built before the facade still audits once
+// the facade exists.
+type serverAuditSource struct{ s *Server }
+
+// GetAuditLogger implements service.AuditLoggerSource. It returns no logger
+// until the facade is built or when it yields none.
+func (a serverAuditSource) GetAuditLogger(ctx context.Context) (iam.AuditLogger, error) {
+	a.s.mu.RLock()
+	svc := a.s.quicBaaSService
+	a.s.mu.RUnlock()
+	source, ok := svc.(service.AuditLoggerSource)
+	if !ok || source == nil {
+		return nil, nil
+	}
+	return source.GetAuditLogger(ctx)
 }
