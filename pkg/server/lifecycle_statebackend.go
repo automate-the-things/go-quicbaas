@@ -19,9 +19,12 @@ import (
 	"fmt"
 	"net/http"
 
+	"github.com/go-chi/chi/v5"
+
 	restapi "github.com/jeremyhahn/go-quicbaas/pkg/api/rest"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
 	"github.com/jeremyhahn/go-quicbaas/pkg/statebackend"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
 // buildStateBackendHandler composes the OpenTofu http state backend this
@@ -30,9 +33,13 @@ import (
 // service's catalog. A request's state is the route's {name} and its tenant
 // the one the unified server authenticated it in. It returns nil, and the
 // routes keep answering 503, when the object-storage service or its catalog
-// is not running.
+// is not running. stopCatalogManager closes the gate in front of it, after
+// which it answers 503 as well.
 func (s *Server) buildStateBackendHandler() (http.Handler, error) {
-	if s.quicBaaSService == nil || s.catalogKV == nil {
+	s.mu.RLock()
+	catalogKV := s.catalogKV
+	s.mu.RUnlock()
+	if s.quicBaaSService == nil || catalogKV == nil {
 		return nil, nil
 	}
 	objects := s.quicBaaSService.ObjectStorageService()
@@ -41,15 +48,27 @@ func (s *Server) buildStateBackendHandler() (http.Handler, error) {
 	}
 	h, err := statebackend.NewHandler(statebackend.Config{
 		Objects:   objects,
-		CatalogKV: s.catalogKV,
-		Tenant:    restapi.StateBackendTenant,
-		Name:      restapi.StateBackendName,
+		CatalogKV: catalogKV,
+		Tenant:    stateBackendTenant,
+		Name:      stateBackendName,
 		Logger:    logger.NewAdapter(s.logger),
 	})
 	if err != nil {
 		return nil, fmt.Errorf("build the state backend: %w", err)
 	}
-	return h, nil
+	return s.stateBackendGate.wrap(h), nil
+}
+
+// stateBackendName returns the {name} path parameter of a state request.
+func stateBackendName(r *http.Request) string {
+	return chi.URLParam(r, "name")
+}
+
+// stateBackendTenant returns the tenant the unified server authenticated r
+// in. A request with no authenticated tenant is an error; no header or
+// parameter can name one.
+func stateBackendTenant(r *http.Request) (string, error) {
+	return tenantctx.FromContext(r.Context(), "rest.StateBackend")
 }
 
 // wireStateBackend injects the state backend handler into restServer. A

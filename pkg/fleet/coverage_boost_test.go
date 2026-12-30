@@ -55,7 +55,7 @@ func TestDaemon_State_Enrolling(t *testing.T) {
 		Runtime:     newTestRuntime(t),
 		Enroller:    enroller,
 		SpawnServer: &fakeSpawnServer{addr: "127.0.0.1:0"},
-		Logger:      &testLogger{t: t},
+		Logger:      newTestLogger(t),
 	})
 	if err != nil {
 		t.Fatalf("NewDaemon: %v", err)
@@ -111,7 +111,7 @@ func TestDaemon_State_Draining(t *testing.T) {
 		Runtime:     newTestRuntime(t),
 		Enroller:    &fakeEnroller{identity: identity},
 		SpawnServer: &fakeSpawnServer{addr: "127.0.0.1:0"},
-		Logger:      &testLogger{t: t},
+		Logger:      newTestLogger(t),
 	})
 	if err != nil {
 		t.Fatalf("NewDaemon: %v", err)
@@ -144,7 +144,7 @@ func TestDaemon_State_Unknown(t *testing.T) {
 		Runtime:     newTestRuntime(t),
 		Enroller:    &fakeEnroller{identity: identity},
 		SpawnServer: &fakeSpawnServer{addr: "127.0.0.1:0"},
-		Logger:      &testLogger{t: t},
+		Logger:      newTestLogger(t),
 	})
 	if err != nil {
 		t.Fatalf("NewDaemon: %v", err)
@@ -213,7 +213,7 @@ func TestGRPCSpawnServer_Stop_WhenNotStarted(t *testing.T) {
 	srv, err := NewGRPCSpawnServer(GRPCSpawnServerDeps{
 		Runtime:         rt,
 		BindAddr:        "127.0.0.1:0",
-		Logger:          &testLogger{t: t},
+		Logger:          newTestLogger(t),
 		ServerTLSConfig: testNodeLinkTLS(t),
 	})
 	if err != nil {
@@ -241,26 +241,21 @@ func TestRuntimeContentBlocksToProto_EmptyInput(t *testing.T) {
 }
 
 // =============================================================================
-// enrollment.go readCredentials — permission denied error path
+// readCredentials — a store that cannot be opened
 // =============================================================================
 
-// TestReadCredentials_PermissionDeniedIsError exercises the os.ReadFile
-// error path when the credentials file exists but is unreadable.
-func TestReadCredentials_PermissionDeniedIsError(t *testing.T) {
+// TestReadCredentials_UnopenableStoreIsError: a regular file where the store
+// directory belongs is a read error, never "no credentials".
+func TestReadCredentials_UnopenableStoreIsError(t *testing.T) {
 	t.Parallel()
-	if os.Getuid() == 0 {
-		t.Skip("root bypasses file permissions")
-	}
-	dir := t.TempDir()
-	path := filepath.Join(dir, "credentials.json")
-	if err := os.WriteFile(path, []byte(`{}`), 0o000); err != nil {
+	path := filepath.Join(t.TempDir(), CredentialsDirName)
+	if err := os.WriteFile(path, []byte(`{}`), 0o600); err != nil {
 		t.Fatalf("WriteFile: %v", err)
 	}
-	t.Cleanup(func() { _ = os.Chmod(path, 0o600) })
 
-	_, _, err := readCredentials(path)
+	_, _, err := readCredentials(context.Background(), path)
 	if err == nil {
-		t.Fatal("expected error reading unreadable file")
+		t.Fatal("expected error opening a file as the store")
 	}
 	var readErr *EnrollmentCredentialsReadError
 	if !errors.As(err, &readErr) {
@@ -279,7 +274,7 @@ func TestDaemon_Stop_OnFailedDaemon(t *testing.T) {
 		Runtime:     newTestRuntime(t),
 		Enroller:    &fakeEnroller{err: errors.New("always fail")},
 		SpawnServer: &fakeSpawnServer{},
-		Logger:      &testLogger{t: t},
+		Logger:      newTestLogger(t),
 	})
 	if err != nil {
 		t.Fatalf("NewDaemon: %v", err)

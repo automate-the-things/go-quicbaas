@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -203,11 +204,12 @@ type kmsServiceImpl struct {
 	metrics           *kmsMetrics
 	safetyTracker     *AEADSafetyTracker
 	auditLogger       KMSAuditLogger
+	keyUseLogger      KeyUseLogger // records each use of a key
 	backendRegistry   *kms.BackendRegistry
 	reencryptionState *reencryptionState
 	dekStore          *dekStore
 	keyNames          sync.Map           // tracks key names to prevent duplicates
-	defaultKeyNames   sync.Map           // tenant scope prefix -> that tenant's default key name
+	defaultKeyMu      sync.Mutex         // serializes updates of the stored default key
 	scheduler         KMSScheduler       // scheduler for grace period jobs
 	versionStatus     sync.Map           // local cache: "keyID:version" -> *versionStatusInfo
 	kvStore           interfaces.KVStore // persistent store for version status and key policies (Raft-replicated)
@@ -528,6 +530,9 @@ func (k *kmsServiceImpl) GenerateKey(ctx context.Context, req *GenerateKeyReques
 	// Use the provided name as the key ID, scoped by tenant if applicable
 	// The name must be unique within the KMS/tenant namespace
 	keyID := tenantScopedKeyID(tenantID, req.Name)
+	if err := refusePolicySigningKey(keyID, "kms.GenerateKey"); err != nil {
+		return nil, err
+	}
 	if _, exists := k.keyNames.Load(keyID); exists {
 		return nil, NewError(errors.ErrAlreadyExists, "kms.GenerateKey", "key with name '"+req.Name+"' already exists")
 	}
@@ -706,6 +711,9 @@ func (k *kmsServiceImpl) ImportKey(ctx context.Context, req *ImportKeyRequest) (
 
 	// Use the provided name as the key ID, scoped by tenant if applicable
 	keyID := tenantScopedKeyID(tenantID, req.Name)
+	if err := refusePolicySigningKey(keyID, "kms.ImportKey"); err != nil {
+		return nil, err
+	}
 
 	// Get algorithm string from attributes
 	algorithm := attrsToAlgorithm(req.KeyAttributes)
@@ -1429,6 +1437,9 @@ func (k *kmsServiceImpl) RevokeKey(ctx context.Context, req *RevokeKeyRequest) (
 		return nil, err
 	}
 	scopedKeyID := tenantScopedKeyID(tenantID, req.KeyID)
+	if err := refusePolicySigningKey(scopedKeyID, "kms.RevokeKey"); err != nil {
+		return nil, err
+	}
 
 	// Call KMS manager to revoke key
 	err = k.kmsManager.RevokeKey(ctx, scopedKeyID)
@@ -1483,6 +1494,9 @@ func (k *kmsServiceImpl) DeleteKey(ctx context.Context, req *DeleteKeyRequest) (
 
 	// Scope the key ID with tenant prefix for storage lookup
 	scopedKeyID := tenantScopedKeyID(tenantID, req.KeyID)
+	if err := refusePolicySigningKey(scopedKeyID, "kms.DeleteKey"); err != nil {
+		return nil, err
+	}
 
 	// Call KMS manager to delete key
 	err = k.kmsManager.DeleteKey(ctx, scopedKeyID)
@@ -2297,6 +2311,19 @@ func (k *kmsServiceImpl) validateListKeyVersionsRequest(req *ListKeyVersionsRequ
 	return nil
 }
 
+// firstListedKeyVersion returns the version a ListKeyVersions page starts at:
+// the one its cursor names, or the first when there is no cursor.
+func firstListedKeyVersion(cursor string) (uint64, error) {
+	if cursor == "" {
+		return 1, nil
+	}
+	version, err := strconv.ParseUint(cursor, 10, 64)
+	if err != nil || version == 0 {
+		return 0, NewError(errors.ErrInvalidInput, "kms.ListKeyVersions", "cursor is not a key version")
+	}
+	return version, nil
+}
+
 // attrsToAlgorithm converts KeyAttributes to a KeyAlgorithm string.
 func attrsToAlgorithm(attrs *kctypes.KeyAttributes) string {
 	if attrs == nil {
@@ -2712,6 +2739,23 @@ func (k *kmsServiceImpl) getVersionStatusChecked(ctx context.Context, keyID stri
 	return "", nil
 }
 
+// signingVersionGuard is the kms.VersionStatusGuard the KMS manager applies
+// to versioned signing: the same per-version status check crypto.Sign uses.
+// A status that cannot be read fails closed.
+func (k *kmsServiceImpl) signingVersionGuard(ctx context.Context, keyID string, version int) error {
+	if version < 1 {
+		return fmt.Errorf("%w: version %d", kms.ErrKeyVersionDisabled, version)
+	}
+	status, err := k.getVersionStatusChecked(ctx, keyID, uint64(version))
+	if err != nil {
+		return err
+	}
+	if status != "" && status != KeyStatusEnabled {
+		return fmt.Errorf("%w: version %d is %s", kms.ErrKeyVersionDisabled, version, status)
+	}
+	return nil
+}
+
 // versionStatusKey returns the KVStore key for a version status entry.
 func versionStatusKey(keyID string, version uint64) string {
 	return fmt.Sprintf("__sys:kms/version_status/%s/%d", keyID, version)
@@ -2894,6 +2938,13 @@ func (k *kmsServiceImpl) UpdateKeyStatus(ctx context.Context, req *UpdateKeyStat
 		return nil, err
 	}
 	scopedKeyID := tenantScopedKeyID(tenantID, req.KeyID)
+	// The policy signing key as a whole stays enabled; one generation of it
+	// can still be retired after a rotation.
+	if req.Version == 0 && req.Status != KeyStatusEnabled {
+		if err := refusePolicySigningKey(scopedKeyID, "kms.UpdateKeyStatus"); err != nil {
+			return nil, err
+		}
+	}
 
 	// Verify key exists
 	keyData, err := k.kmsManager.GetKey(ctx, scopedKeyID)
@@ -3033,6 +3084,14 @@ func (k *kmsServiceImpl) ListKeyVersions(ctx context.Context, req *ListKeyVersio
 	}
 	scopedKeyID := tenantScopedKeyID(tenantID, req.KeyID)
 
+	firstVersion, err := firstListedKeyVersion(req.Cursor)
+	if err != nil {
+		if k.metrics != nil {
+			k.metrics.errorsByType.With("invalid_input", "list_key_versions").Inc()
+		}
+		return nil, err
+	}
+
 	// Verify key exists and get metadata
 	keyData, err := k.kmsManager.GetKey(ctx, scopedKeyID)
 	if err != nil {
@@ -3068,7 +3127,7 @@ func (k *kmsServiceImpl) ListKeyVersions(ctx context.Context, req *ListKeyVersio
 
 	// Build version list - for now we construct versions based on current version
 	// In a full implementation, this would query a version store
-	for v := uint64(1); v <= currentVersion; v++ {
+	for v := firstVersion; v <= currentVersion; v++ {
 		versionInfo := &KeyVersionInfo{
 			KeyID:     req.KeyID,
 			Version:   v,
@@ -3105,8 +3164,7 @@ func (k *kmsServiceImpl) ListKeyVersions(ctx context.Context, req *ListKeyVersio
 		limit = len(versions)
 	}
 
-	// For cursor-based pagination, we would parse the cursor and skip to that position
-	// For now, we return all versions up to the limit
+	// The cursor of the next page is its first version.
 	paginatedVersions := versions
 	hasMore := false
 	nextCursor := ""
@@ -3661,14 +3719,14 @@ func (k *kmsServiceImpl) SetDefaultKey(ctx context.Context, req *SetDefaultKeyRe
 	}
 
 	// Verify the key exists within the caller's tenant.
-	if _, ok := k.keyNames.Load(tenantScopedKeyID(tenantID, req.Name)); !ok {
-		return nil, NewError(errors.ErrNotFound, "kms.SetDefaultKey", "key not found: "+req.Name)
+	if _, err := k.kmsManager.GetKey(ctx, tenantScopedKeyID(tenantID, req.Name)); err != nil {
+		return nil, kmsLookupError(err, "kms.SetDefaultKey")
 	}
 
-	// Swap in the tenant's new default, capturing its previous value.
-	prev := ""
-	if v, loaded := k.defaultKeyNames.Swap(tenantListPrefix(tenantID), req.Name); loaded {
-		prev, _ = v.(string)
+	// Store the tenant's new default, capturing its previous value.
+	prev, err := k.swapDefaultKey(ctx, tenantID, req.Name)
+	if err != nil {
+		return nil, err
 	}
 
 	return &SetDefaultKeyResponse{

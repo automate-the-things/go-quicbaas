@@ -592,6 +592,22 @@ func TestPlacement_PermissionsAreRegisteredWithTheRightRolePlacement(t *testing.
 		"placement:consent must not be Operator's")
 }
 
+// TestFederationLink_IsTheAdministratorsAlone pins that creating a federated
+// account link is held by Admin alone among the built-in roles, carries no
+// Security Officer duty, and acts on the identity's own tenant.
+func TestFederationLink_IsTheAdministratorsAlone(t *testing.T) {
+	contributed := make(map[qrdbsdk.Permission]contribution)
+	for _, c := range contributions {
+		contributed[c.permission] = c
+	}
+	c, ok := contributed[FederationLink]
+	require.Truef(t, ok, "%s is not contributed", FederationLink)
+	assert.Equal(t, []string{qrdbsdk.PermissionRoleAdmin}, c.roles,
+		"federation:link attaches a sign-in to an account and must be Admin's alone")
+	assert.Equal(t, dutyOutsideSecurityOfficer, c.duty)
+	assert.Equal(t, scopeSelf, c.scope)
+}
+
 // TestAgentAccountWrites_AreTheTenantAdminsAlone pins the go-quicbaas#1355
 // ruling (CA m579): the pooled-account write verbs are tenant-scoped and
 // held by the tenant-admin role only, so a tenant's own Admin can write its
@@ -681,7 +697,7 @@ func TestPolicyDocumentsGrants(t *testing.T) {
 		perm  qrdbsdk.Permission
 		roles []string
 	}{
-		{PolicyDocumentsRead, []string{qrdbsdk.PermissionRoleAdmin, qrdbsdk.PermissionRoleOperator}},
+		{PolicyDocumentsRead, []string{qrdbsdk.PermissionRoleAdmin}},
 		{PolicyDocumentsWrite, []string{qrdbsdk.PermissionRoleAdmin}},
 	}
 	for _, tc := range cases {
@@ -693,4 +709,22 @@ func TestPolicyDocumentsGrants(t *testing.T) {
 		assert.Equalf(t, scopeSelf, c.scope, "%s scope", tc.perm)
 		assert.Equalf(t, dutyOutsideSecurityOfficer, c.duty, "%s duty", tc.perm)
 	}
+}
+
+// TestWithheldFromTenantAdmin_NamesTheDeclaredExceptions pins which declared
+// permissions a host without Register keeps from Admin. A new cross-tenant
+// or Admin-less declaration joins the list by its declaration alone.
+func TestWithheldFromTenantAdmin_NamesTheDeclaredExceptions(t *testing.T) {
+	var withheld []qrdbsdk.Permission
+	for _, p := range All() {
+		if WithheldFromTenantAdmin(p) {
+			withheld = append(withheld, p)
+		}
+	}
+	assert.ElementsMatch(t, []qrdbsdk.Permission{
+		WorkerImageRead, WorkerImageRefresh, SharedStateManage,
+		AgentRuntimeSpawn, AgentRuntimePrompt, AgentRuntimeStatus, AgentRuntimeInfer,
+	}, withheld)
+	assert.False(t, WithheldFromTenantAdmin("embedding:embed"),
+		"a permission QuicBaaS does not declare is not withheld")
 }

@@ -124,8 +124,8 @@ services:
       - QUICBAAS_SERVER_HOST=0.0.0.0
       # Sealed-window listeners default to loopback; this opts in so remote Shamir officers can reach them.
       - QUICBAAS_SERVER_SEALED_BIND_HOST=0.0.0.0
-      # System barrier: passphrase strategy, auto-initialised and auto-unsealed at startup.
-      - QUICBAAS_SEAL_PASSPHRASE=tenantbarrier-integration-test-passphrase
+      # System barrier: seal.strategy auto and no seal credential; with no TPM the
+      # node boots sealed and the test harness initialises it over the API.
     volumes:
       - tenantbarrier-data:/data
       - ./quicbaas-tenantbarrier.yaml:/etc/quicbaas/quicbaas.yaml:ro
@@ -137,8 +137,10 @@ services:
     networks:
       - seal-test-network
     healthcheck:
-      # Readiness, including the seal auto-unseal, so the runner never races the barrier.
-      test: ["CMD", "curl", "-ksf", "https://localhost:8080/api/v1/health/ready"]
+      # Liveness: the node starts sealed (no TPM, no seal credential) and serves
+      # only the barrier surface; the runner unseals it over the API and waits
+      # on that (helpers.UnsealSystemBarrier), not on this check.
+      test: ["CMD", "curl", "-ksf", "https://localhost:8080/api/v1/health/live"]
       interval: 5s
       timeout: 5s
       retries: 30
@@ -168,6 +170,9 @@ services:
       # The single seal-enabled node; NODE2 and NODE3 unset make a one-node deployment.
       - QUICBAAS_NODE1_URL=https://test-node1:8080
       - QUICBAAS_NODE1_GRPC=test-node1:50051
+      # The passphrase the harness initialises and unseals the node's system
+      # barrier with over the API (helpers.SealPassphraseEnv); the node reads none.
+      - QUICBAAS_TEST_SEAL_PASSPHRASE=tenantbarrier-integration-test-passphrase
       # The CLI built into the test image, run by the cli package's runner.
       - QUICBAAS_BINARY=/workspace/go-quicbaas/bin/quicbaas
       # QUIC (HTTP/3 on the REST port) joins the CLI transport matrix.

@@ -69,6 +69,9 @@ type reviewRunnerRig struct {
 
 	auditMu sync.Mutex
 	audits  []orchestration.JobAuditEvent
+
+	// relocations is where a job looks for placement orders, nil for none.
+	relocations *orchestration.RelocationStore
 }
 
 // newReviewRunnerRig builds the module with a project that IS self-reviewed, one
@@ -184,14 +187,15 @@ func (r *reviewRunnerRig) jobAs(jobID string, pullRequest int) *orchestration.Jo
 			Params: ReviewJobSubject{PullRequest: pullRequest}.Params(),
 		},
 		Project: project,
-		Agents:  r.agents,
+		Agents:  withLifecyclePolicy(r.agents, guard),
 		Logger:  logger.NewAdapter(base),
 		AuditFn: func(eventType, details string) {
 			r.auditMu.Lock()
 			r.audits = append(r.audits, orchestration.JobAuditEvent{Type: eventType, Details: details})
 			r.auditMu.Unlock()
 		},
-		PersistFn: func(*orchestration.JobStatus) {},
+		PersistFn:   func(*orchestration.JobStatus) {},
+		Relocations: r.relocations,
 	})
 }
 

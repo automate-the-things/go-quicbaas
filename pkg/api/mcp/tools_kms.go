@@ -590,6 +590,15 @@ func (r *ToolRegistry) getKMSService() (service.KMSService, error) {
 	return nil, api.NewServiceUnavailableError("KMS")
 }
 
+// getCryptoService retrieves the CryptoService from the service.
+// The service.QuicBaaS interface exposes Crypto() which returns service.CryptoService.
+func (r *ToolRegistry) getCryptoService() (service.CryptoService, error) {
+	if cryptoSvc := r.service.Crypto(); cryptoSvc != nil {
+		return cryptoSvc, nil
+	}
+	return nil, api.NewServiceUnavailableError("crypto")
+}
+
 // =============================================================================
 // MCP to KeyAttributes Conversion
 // =============================================================================

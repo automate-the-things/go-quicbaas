@@ -263,26 +263,29 @@ func (h *handler) lock(w http.ResponseWriter, r *http.Request, tenant, name stri
 }
 
 // unlock releases the lock its body names, and only that lock. An empty
-// body, which a force-unlock sends, is refused as invalid lock info (400):
-// releasing another apply's lock without its id is not enabled until the
-// owner decides it (docs/plans/3548.md, owner question 3).
+// body, which tofu force-unlock sends, releases the lock the state holds,
+// whoever took it: the route has already required a verified client
+// certificate, the state's tenant and objstore:put. A body that is not
+// empty and names no lock is refused as invalid lock info (400).
 func (h *handler) unlock(w http.ResponseWriter, r *http.Request, tenant, name string) {
 	body, err := readLimited(r.Body, maxLockInfoBytes, errInvalidLockInfo)
 	if err != nil {
 		h.writeError(w, r, err)
 		return
 	}
-	if len(body) == 0 {
-		h.writeError(w, r, fmt.Errorf("%w: no lock info (force-unlock is not enabled)", errInvalidLockInfo))
-		return
-	}
-	info, err := parseLockInfo(body)
-	if err != nil {
-		h.writeError(w, r, err)
-		return
+	release := h.locks.forceRelease
+	if len(body) > 0 {
+		info, err := parseLockInfo(body)
+		if err != nil {
+			h.writeError(w, r, err)
+			return
+		}
+		release = func(ctx context.Context, tenant, name string) error {
+			return h.locks.release(ctx, tenant, name, info.ID)
+		}
 	}
 	err = h.locks.serialize(r.Context(), tenant, name, func(ctx context.Context) error {
-		return h.locks.release(ctx, tenant, name, info.ID)
+		return release(ctx, tenant, name)
 	})
 	if err != nil {
 		h.writeError(w, r, err)
@@ -299,6 +302,12 @@ func readLimited(body io.Reader, limit int64, tooLarge error) ([]byte, error) {
 	}
 	data, err := io.ReadAll(io.LimitReader(body, limit+1))
 	if err != nil {
+		// The server's own body limit can be lower than limit: a body it
+		// cuts off is too large as well, not a server error.
+		var cut *http.MaxBytesError
+		if errors.As(err, &cut) {
+			return nil, tooLarge
+		}
 		return nil, fmt.Errorf("statebackend: read body: %w", err)
 	}
 	if int64(len(data)) > limit {
@@ -363,6 +372,9 @@ func statusOf(err error) int {
 	case errors.Is(err, errStateTooLarge):
 		return http.StatusRequestEntityTooLarge
 	case errors.Is(err, errGuardBusy), errors.Is(err, errGuardLost), errors.Is(err, catalog.ErrCommitExpectationFailed):
+		return http.StatusServiceUnavailable
+	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+		// The node is stopping, or the request ran out of time.
 		return http.StatusServiceUnavailable
 	case service.IsNotFound(err):
 		return http.StatusNotFound

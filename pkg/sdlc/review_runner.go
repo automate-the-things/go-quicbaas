@@ -437,6 +437,10 @@ type reviewRun struct {
 	// checkout is made, before the reviewer is prompted.
 	workspace *containerWorkspace
 
+	// relocateTo is the host the next spawn must land on, set only while a
+	// placement order is carried out (respawnOn).
+	relocateTo string
+
 	// teardown releases what the run acquired, in reverse order.
 	teardown []func()
 }
@@ -670,7 +674,7 @@ func (s *reviewRun) checkSeat(seat ReviewerProfile) error {
 		(family == "" || slices.Contains(s.agents.authorFamilies, family)) {
 		return &ReviewerNotIndependentError{ProjectID: s.binding.ProjectID, Family: family}
 	}
-	if currentInference().RefusesReview(family) {
+	if currentInference().refusesReview(family) {
 		return &ReviewerFamilyRefusedError{ProjectID: s.binding.ProjectID, Agent: seat.Agent, Family: family}
 	}
 	return nil
@@ -918,6 +922,10 @@ func (s *reviewRun) spawnRequest(ctx context.Context) (*orchestration.SpawnSessi
 	if err := placeReviewer(req, s.reviewer.ReviewerConfig, s.agents.seatAgents[s.reviewer.Name]); err != nil {
 		return nil, err
 	}
+	if s.relocateTo != "" {
+		req.HostAffinity = s.relocateTo
+		req.HostAffinityStrict = true
+	}
 	// Create is false and stays false: the branch exists — the author pushed
 	// it — and the reviewer reads it rather than cutting anything.
 	//
@@ -967,16 +975,32 @@ func (s *reviewRun) spawnRequest(ctx context.Context) (*orchestration.SpawnSessi
 // configures. The spawn names the Agent, which supplies that same model, and a
 // local model presents no provider credential, so the spawn skips the account
 // pool (orchestration.SpawnNeedsNoAccount).
+//
+// THE SEAT'S ENDPOINT IS HONORED OR THE SPAWN IS REFUSED. The seat was
+// checked against its Agent and the inference configuration when it was
+// bound, and either can change after: a stored endpoint whose provider is no
+// longer local, or whose Agent no longer runs the provider's reviewer
+// backend, would otherwise review on whatever the node configures under the
+// pinned model's name. A seat that reviews on a local model and carries no
+// endpoint is refused for the same reason (SeatEndpointMismatchError).
 func placeReviewer(req *orchestration.SpawnSessionRequest, seat ReviewerConfig, agent orchestration.Agent) error {
 	if affinity := strings.TrimSpace(seat.HostAffinity); affinity != "" {
 		req.HostAffinity = affinity
 		req.HostAffinityStrict = true
 	}
+	endpoint := strings.TrimSpace(seat.Endpoint)
 	local, ok := currentInference().localReviewProvider(agent)
+	if ok != (endpoint != "") {
+		agentID := agent.ID
+		if agentID == "" {
+			agentID = strings.TrimSpace(seat.Agent)
+		}
+		return &SeatEndpointMismatchError{Seat: seat.Name, Agent: agentID, Model: agent.Model, HasEndpoint: endpoint != ""}
+	}
 	if !ok {
 		return nil
 	}
-	config, err := opencodeProviderConfig(local, seat.Endpoint, agent.Model)
+	config, err := opencodeProviderConfig(local, endpoint, agent.Model)
 	if err != nil {
 		return err
 	}
@@ -1071,6 +1095,9 @@ func (s *reviewRun) execute(ctx context.Context) (orchestration.JobState, error)
 	if s.sessionID == "" {
 		return "", &ReviewSessionError{PullRequest: s.subject.PullRequest, Message: "there is no reviewer session to prompt"}
 	}
+	if err := s.relocate(ctx); err != nil {
+		return "", err
+	}
 	prompt := s.reviewPrompt()
 	reminder := false
 	for {
@@ -1105,6 +1132,36 @@ func (s *reviewRun) execute(ctx context.Context) (orchestration.JobState, error)
 		}
 		return "", parseErr
 	}
+}
+
+// relocate moves the reviewer to the host placement ordered, if it ordered
+// one.
+//
+// BEFORE THE FIRST TURN IS THE ONLY MOMENT A REVIEWER MAY MOVE. It has read
+// nothing yet, so a new session on another host loses nothing; once prompted
+// it holds the analysis its verdict, or the reminder, depends on. A seat
+// pinned to a host reaches its model server from there and never moves: the
+// order goes untaken and is withdrawn.
+func (s *reviewRun) relocate(ctx context.Context) error {
+	if strings.TrimSpace(s.reviewer.HostAffinity) != "" {
+		return nil
+	}
+	return s.job.RelocateSession(ctx, s.sessionID, s.respawnOn)
+}
+
+// respawnOn closes the reviewer's session and spawns it again with a fresh
+// checkout, strictly on host unless it is empty.
+func (s *reviewRun) respawnOn(ctx context.Context, host string) error {
+	s.release(ctx)
+	s.relocateTo = host
+	defer func() { s.relocateTo = "" }()
+	if err := s.spawnReviewer(ctx); err != nil {
+		return err
+	}
+	if err := s.openCheckout(ctx); err != nil {
+		return err
+	}
+	return s.readReviewGuide(ctx)
 }
 
 // prompt sends one turn to the reviewer's session.

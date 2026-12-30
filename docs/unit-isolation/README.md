@@ -1,13 +1,15 @@
 # Unit isolation
 
-> **Status: NORMATIVE** · Scope: go-quicbaas · Last verified: 2026-12-10
-> Conflicts with this document are defects. Fix them here first.
+> **Status: NORMATIVE** · Last verified: 2026-12-23
+> Planned: nothing on this page is on main yet. Plan: [3540](../plans/3540.md).
 
 ## Scope
 
 An isolation class on the unit template: `node`, the default, runs the unit's containers on a node dedicated to one tenant; `confidential-vm` runs the unit in a confidential VM of its own. The class is carried in the manifest from the start; go-trusted-platform implements the sandbox provider for the `confidential-vm` class.
 
 ## Acceptance
+
+This feature is done when all of the following hold.
 
 A unit template names an isolation class, `node` by default; the `confidential-vm` class runs the unit in a confidential VM of its own through a sandbox-provider seam
 

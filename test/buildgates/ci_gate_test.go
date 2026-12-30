@@ -455,12 +455,23 @@ func TestCIGateTiersMatchTheJobs(t *testing.T) {
 	const verdictRun = "needs.preflight.outputs.verdict == 'run'"
 	tiers := gateChecks(gate)
 	for _, j := range order {
-		if j == gateJobName || nonGatingJobs[j] {
-			continue
-		}
 		cond := ""
 		if m := regexp.MustCompile(`(?m)^    if: (.*)$`).FindStringSubmatch(bodies[j]); m != nil {
 			cond = m[1]
+		}
+		// #4067: exactly the queue jobs carry the queue term, as one more
+		// top-level `&&`. Without it, each class check below is unchanged.
+		if queueTermJobs[j] {
+			if strings.Count(cond, " && "+queueTerm+" }}") != 1 {
+				t.Errorf("job %q runs in the merge queue but its `if:` (%s) does not end in && %s", j, cond, queueTerm)
+			}
+			cond = strings.Replace(cond, " && "+queueTerm, "", 1)
+		}
+		if strings.Contains(cond, queueTerm) {
+			t.Errorf("job %q's `if:` (%s) has the queue term out of place; only a queue job carries it, once", j, cond)
+		}
+		if j == gateJobName || nonGatingJobs[j] {
+			continue
 		}
 		switch tiers[j] {
 		case "pr":
@@ -921,14 +932,41 @@ func TestNoWorkflowRunsOnASchedule(t *testing.T) {
 // the loops above cannot pass over an empty set.
 func workflowFiles(t *testing.T) []string {
 	t.Helper()
-	paths, err := filepath.Glob(filepath.Join(workflowsDir, "*.yml"))
-	if err != nil {
-		t.Fatalf("glob %s: %v", workflowsDir, err)
-	}
+	paths := workflowFilesIn(t, workflowsDir)
 	if len(paths) < 2 {
 		t.Fatalf("found %d workflows in %s; discovery has broken", len(paths), workflowsDir)
 	}
 	return paths
+}
+
+// workflowFilesIn returns the workflow files in dir, sorted. GitHub runs both
+// *.yml and *.yaml.
+func workflowFilesIn(t *testing.T, dir string) []string {
+	t.Helper()
+	var paths []string
+	for _, pattern := range []string{"*.yml", "*.yaml"} {
+		matches, err := filepath.Glob(filepath.Join(dir, pattern))
+		if err != nil {
+			t.Fatalf("glob %s in %s: %v", pattern, dir, err)
+		}
+		paths = append(paths, matches...)
+	}
+	sort.Strings(paths)
+	return paths
+}
+
+func TestWorkflowDiscoveryFindsBothExtensions(t *testing.T) {
+	dir := t.TempDir()
+	for _, name := range []string{"a.yml", "b.yaml", "notes.txt"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("on: push\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := workflowFilesIn(t, dir)
+	want := []string{filepath.Join(dir, "a.yml"), filepath.Join(dir, "b.yaml")}
+	if !slices.Equal(got, want) {
+		t.Errorf("workflowFilesIn() = %v; want %v", got, want)
+	}
 }
 
 // missing returns the elements of want that are absent from got.

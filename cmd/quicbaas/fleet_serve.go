@@ -34,6 +34,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/fleet"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
+	"github.com/jeremyhahn/go-quicbaas/pkg/pluginhost"
 )
 
 // =============================================================================
@@ -85,6 +86,7 @@ var (
 	serveMCPEndpoint      string
 	serveMCPCertFile      string
 	serveMCPKeyFile       string
+	serveCRIEndpoint      string
 	serveEnrollRetry      time.Duration
 	serveEnrollRetryMax   time.Duration
 	serveConfigFile       string
@@ -140,19 +142,19 @@ Examples:
 	cmd.Flags().Int64Var(&serveSandboxPidsLimit, "sandbox-pids-limit", 0, fmt.Sprintf("Maximum processes plus threads in a sandboxed container (--pids-limit). Zero takes the default %d.", orchestration.DefaultSandboxPidsLimit))
 	cmd.Flags().StringSliceVar(&serveSandboxUlimits, "sandbox-ulimit", nil, fmt.Sprintf("Resource limit for sandboxed containers as name=soft[:hard]; comma-separated or repeatable. The default is memlock=%d (4 GiB, what the CI runners give); an entry naming memlock replaces it.", orchestration.DefaultSandboxMemlockBytes))
 	cmd.Flags().StringVar(&serveContainerRT, "container-runtime", "auto", "OCI runtime: docker | podman | auto | none")
-	cmd.Flags().StringVar(&serveOllamaBaseURL, "ollama-url", "", "Base URL of the ollama server the \"ollama\" backend uses, without /v1. Also OLLAMA_URL; empty takes http://localhost:11434.")
-	cmd.Flags().StringVar(&serveOpenVINOURL, "openvino-url", "", "OpenVINO Model Server base URL, without /v3 (e.g. http://inference.example:9000). Registers the \"openvino\" backend; empty leaves it unregistered.")
+	cmd.Flags().StringVar(&serveOllamaBaseURL, "ollama-url", "", "Base URL of the ollama server the \"ollama\" and \"ollama-agent\" backends use, without /v1. Also OLLAMA_URL; empty takes http://localhost:11434.")
+	cmd.Flags().StringVar(&serveOpenVINOURL, "openvino-url", "", "OpenVINO Model Server base URL, without /v3 (e.g. http://inference.example:9000). The \"openvino\" backend is served when --backends names it or acp; empty leaves it out of acp.")
 	cmd.Flags().StringVar(&serveOpenVINOModel, "openvino-model", "", "Model the OpenVINO server serves, e.g. qwen3-8b.")
 	cmd.Flags().StringVar(&serveOllamaAgentModel, "ollama-agent-model", "", "Model the \"ollama-agent\" backend uses: the container-and-tools agent loop against the ollama endpoint, for roles that must read a repository. Empty leaves the backend registered with no default model.")
 	cmd.Flags().StringVar(&serveCodexEffort, "codex-reasoning-effort", "", "Reasoning effort the codex backend runs at: minimal, low, medium or high (default medium). Review is a gate, so a shallower pass approves what it should have caught rather than failing visibly.")
-	cmd.Flags().StringVar(&serveVLLMBaseURL, "vllm-url", "", "Base URL of a vLLM server, without /v1 (e.g. http://inference.example:11435). Registers the \"vllm\" backend alongside ollama so a project switches between them by naming a different backend; empty leaves it unregistered.")
+	cmd.Flags().StringVar(&serveVLLMBaseURL, "vllm-url", "", "Base URL of a vLLM server, without /v1 (e.g. http://inference.example:11435). The \"vllm\" backend is served when --backends names it or acp, so a project switches between it and ollama by naming a different backend; empty leaves it out of acp.")
 	cmd.Flags().StringVar(&serveVLLMModel, "vllm-model", "", "The served-model name vLLM answers to (its --served-model-name), not a file path.")
 	cmd.Flags().IntVar(&serveVLLMCtx, "vllm-context-tokens", 0, "How much prompt that vLLM model accepts. Zero learns the ceiling from the first refusal.")
 	cmd.Flags().IntVar(&serveOllamaAgentCtx, "ollama-agent-context-tokens", 0, "How much prompt that ollama model accepts. Zero learns the ceiling from the first refusal.")
 	cmd.Flags().IntVar(&serveOpenVINOCtx, "openvino-context-tokens", 0, "How much prompt that server accepts. Zero learns the ceiling from the first refusal. On an NPU the server reserves a static shape for this many tokens, so it is a memory decision too.")
-	cmd.Flags().StringVar(&serveImageMapCSV, "image-map", "", "Comma-separated backend=image mappings (e.g., claude-code=quicbaas/claude-code:v1)")
-	cmd.Flags().StringVar(&serveImageRegistry, "image-registry", "", "Registry prefix applied to unqualified image references")
-	cmd.Flags().BoolVar(&serveAutoPull, "auto-pull", false, "Pull missing container images: the image map at startup, and an image a spawn names (a project binding's worker image) before it starts")
+	cmd.Flags().StringVar(&serveImageMapCSV, "image-map", "", "Comma-separated backend=image mappings, keyed by the backend name --backends takes (e.g., claude=quicbaas/claude-code:v1)")
+	cmd.Flags().StringVar(&serveImageRegistry, "image-registry", "", "Registry prefix applied to the --image-map images that contain no slash; an image a spawn names is used as given")
+	cmd.Flags().BoolVar(&serveAutoPull, "auto-pull", false, "Pull every --image-map image at startup, and an image a spawn names (a project binding's worker image) before it starts when this host does not hold it")
 	cmd.Flags().StringVar(&serveWorkDir, "work-dir", "/var/lib/quicbaas-agent", "Working directory for state, scratch, and session workspaces")
 	cmd.Flags().StringVar(&serveProjectsRoot, "projects-root", "", "Absolute directory this agent provisions job workspaces under (<root>/<tenant>/<project>/workspace/<key>); the checkouts live here and a job's later sessions are pinned back to them, so it must persist across restarts. Admitted for mounts tenant-scoped, like the server's own projects root. Empty takes <work-dir>/projects.")
 	cmd.Flags().StringVar(&serveGoCacheDir, "go-cache-dir", "", "Absolute host directory holding the Go module and build caches every sandbox container shares, one pair per tenant (<dir>/<tenant>/{mod,build}). Empty takes <work-dir>/cache/go. Must lie outside the projects root and every --allowed-mount-root.")
@@ -165,10 +167,11 @@ Examples:
 	cmd.Flags().DurationVar(&serveShutdownGrace, "shutdown-grace", 30*time.Second, "How long to wait for in-flight sessions to drain on shutdown")
 	cmd.Flags().DurationVar(&serveEnrollRetry, "enroll-retry-base", time.Second, "First backoff wait before retrying an enrollment that failed because the server was unreachable. Doubles per attempt up to --enroll-retry-max. Rejections (bad credentials, untrusted certificate) are never retried.")
 	cmd.Flags().DurationVar(&serveEnrollRetryMax, "enroll-retry-max", time.Minute, "Upper bound on a single enrollment backoff wait")
-	cmd.Flags().StringSliceVar(&serveAllowedMounts, "allowed-mount-root", nil, "Absolute host directory a sandboxed spawn may bind-mount from; repeatable. Every requested work_dir and extra mount must resolve under one of these. Omitting the flag denies all host mounts.")
+	cmd.Flags().StringSliceVar(&serveAllowedMounts, "allowed-mount-root", nil, "Absolute host directory a sandboxed spawn of any tenant may bind-mount from, in addition to what this agent always admits; repeatable. Without the flag only the requesting tenant's own workspaces under the projects root (--projects-root) and the signing sockets this agent relays are admitted; every other host directory is refused.")
 	cmd.Flags().StringVar(&serveMCPEndpoint, "mcp-endpoint", "", "Fully-qualified https://host:port/mcp address spawned agents dial for the \"quicbaas\" MCP preset. Empty leaves the preset unresolved.")
 	cmd.Flags().StringVar(&serveMCPCertFile, "mcp-cert", "", "Path to the PEM-encoded client certificate spawned agents present to --mcp-endpoint: a client-auth-only certificate of their own, never the node certificate")
 	cmd.Flags().StringVar(&serveMCPKeyFile, "mcp-key", "", "Path to the PEM-encoded private key of --mcp-cert")
+	cmd.Flags().StringVar(&serveCRIEndpoint, "cri-endpoint", "", "Unix socket this agent serves the Kubernetes CRI (runtime.v1) on, as an absolute path or unix:///path; a kubelet's containerRuntimeEndpoint names it. Whoever can dial it controls this node's containers: keep it outside every mount root. Needs an agent built with -tags kubernetes. Empty serves none.")
 
 	for _, flag := range serveRequiredFlags {
 		if err := cmd.MarkFlagRequired(flag); err != nil {
@@ -198,8 +201,18 @@ func runFleetServe(cmd *cobra.Command, args []string) error {
 	if err := cfg.Validate(); err != nil {
 		return formatError(err)
 	}
+	if err := fleet.RefuseStaticUnits(cfg); err != nil {
+		return formatError(err)
+	}
 
 	logger := cliLoggerForFleetServe()
+
+	if cfg.PluginHost.Enabled {
+		if err := pluginhost.Require(); err != nil {
+			return formatError(fmt.Errorf("plugin_host.enabled: %w", err))
+		}
+		logger.Warnf("plugin_host.enabled is set, but this build serves no plugin channel yet")
+	}
 
 	// The work dir is the owner label the runtime stamps on its containers
 	// and sweeps by, so a second runtime on it would reap this one's
@@ -224,6 +237,14 @@ func runFleetServe(cmd *cobra.Command, args []string) error {
 	if rtErr != nil {
 		return formatError(rtErr)
 	}
+
+	// Before enrollment: a kubelet needs its runtime while the control plane is
+	// still unreachable. Stopped before the work dir is released.
+	stopCRI, criErr := startCRIEndpoint(cfg, logger)
+	if criErr != nil {
+		return formatError(criErr)
+	}
+	defer stopCRI()
 
 	httpClient, hcErr := buildFleetHTTPClient(cfg)
 	if hcErr != nil {
@@ -371,11 +392,12 @@ func runFleetServe(cmd *cobra.Command, args []string) error {
 	// Event forwarder ships session events from the daemon's ACP backends
 	// to the server's session event log over gRPC PushEvents. The dial
 	// target is whatever the server advertised at registration time
-	// (persisted in credentials.json under event_ingest_addr); when the
+	// (persisted with the enrollment credentials); when the
 	// server did not advertise one, event forwarding is disabled and a
 	// clear warning is logged so operators can tell forwarding-off from
 	// forwarding-failed.
-	if err := startEventForwarder(ctx, enroller, cfg, runtime, tokens, logger); err != nil {
+	stopForwarder, err := startEventForwarder(ctx, enroller, cfg, runtime, tokens, logger)
+	if err != nil {
 		return formatError(err)
 	}
 
@@ -383,7 +405,8 @@ func runFleetServe(cmd *cobra.Command, args []string) error {
 		cfg.TenantID, cfg.ServerAddr, spawnServer.Addr(),
 		strings.Join(runtime.Backends(), ","))
 
-	return waitForSignalAndStop(daemon)
+	return stopAgent(func() error { return waitForSignalAndStop(daemon) },
+		stopForwarder, eventForwarderStopGrace, logger)
 }
 
 // inProcessRuntimeDirName is the in-process container runtime's state
@@ -544,12 +567,16 @@ func cliLoggerForFleetServe() interfaces.Logger {
 
 // startEventForwarder constructs the EventForwarder and installs it on
 // the runtime once enrollment has completed. The dial target is read
-// from credentials.json (set by the server in the register response
-// under event_ingest_addr). When the server did not advertise an
+// from the enrollment credentials (set by the server in the register
+// response under event_ingest_addr). When the server did not advertise an
 // ingest address — older daemon, REST-only deployment — the function
-// logs a clear warning and returns nil so the daemon proceeds without
+// logs a clear warning and returns no error so the daemon proceeds without
 // event forwarding rather than dialing the wrong port and emitting
 // an endless stream of ALPN handshake errors.
+//
+// The returned function stops the forwarder: it sends the queued events and
+// is bounded by its context. It does nothing when forwarding is disabled, and
+// is nil when an error is returned.
 func startEventForwarder(
 	ctx context.Context,
 	enroller *fleet.ProductionEnroller,
@@ -557,29 +584,57 @@ func startEventForwarder(
 	runtime *fleet.Runtime,
 	tokens fleet.TokenSource,
 	logger interfaces.Logger,
-) error {
-	ingestURL, err := enroller.EventIngestAddrFromDisk(cfg)
+) (func(context.Context) error, error) {
+	ingestURL, err := enroller.EventIngestAddrFromDisk(ctx, cfg)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	addr := stripURLScheme(ingestURL)
 	if addr == "" {
 		logger.Warnf("daemon did not advertise event ingest address; event forwarding disabled")
-		return nil
+		return func(context.Context) error { return nil }, nil
+	}
+	tlsCfg, err := buildFleetTLSConfig(cfg)
+	if err != nil {
+		return nil, err
 	}
 	forwarder, fwErr := fleet.NewEventForwarder(fleet.EventForwarderConfig{
 		ServerAddr:  addr,
 		TokenSource: &oauth2TokenAdapter{src: tokens},
-		TLSConfig:   buildFleetTLSConfig(cfg),
+		TLSConfig:   tlsCfg,
 		Logger:      logger,
 	})
 	if fwErr != nil {
-		return fwErr
+		return nil, fwErr
 	}
 	forwarder.Start(ctx)
 	runtime.SetEventForwarder(forwarder)
 	logger.Infof("event forwarder started; ingest=%s", addr)
-	return nil
+	return forwarder.Stop, nil
+}
+
+// eventForwarderStopGrace bounds how long a stopping agent waits for its
+// queued session events to reach the server.
+const eventForwarderStopGrace = 5 * time.Second
+
+// stopAgent stops the daemon and then the event forwarder, because the
+// daemon's drain still produces session events. The forwarder is stopped, for
+// at most grace, also when the daemon's stop failed. Events that cannot be
+// delivered in time are a warning: only the error of stopDaemon is returned.
+func stopAgent(
+	stopDaemon func() error,
+	stopForwarder func(context.Context) error,
+	grace time.Duration,
+	logger interfaces.Logger,
+) error {
+	stopErr := stopDaemon()
+
+	ctx, cancel := context.WithTimeout(context.Background(), grace)
+	defer cancel()
+	if err := stopForwarder(ctx); err != nil {
+		logger.Warnf("event forwarder did not stop cleanly: %v", err)
+	}
+	return stopErr
 }
 
 // stripURLScheme converts a "https://host:port" URL into the
@@ -593,28 +648,34 @@ func stripURLScheme(u string) string {
 	return strings.TrimSuffix(u, "/")
 }
 
-// buildFleetTLSConfig returns the TLS config the forwarder uses when
-// dialing the server. It loads the mTLS client identity so outbound
-// gRPC streams authenticate the same way as the HTTP enrollment POST.
-func buildFleetTLSConfig(cfg *fleet.Config) *tls.Config {
-	tlsCfg := &tls.Config{MinVersion: tls.VersionTLS12}
+// buildFleetTLSConfig returns the mutual TLS the node dials the server with:
+// its enrollment certificate, the server CA bundle from ServerCAFile, and TLS
+// 1.3 only. A certificate, key or CA file it cannot use is an error, so a dial
+// never goes out without the client certificate.
+func buildFleetTLSConfig(cfg *fleet.Config) (*tls.Config, error) {
+	cert, err := tls.LoadX509KeyPair(cfg.NodeCertFile, cfg.NodeKeyFile)
+	if err != nil {
+		return nil, &OpError{Op: "agent serve: load agent key pair", Cause: err}
+	}
+
+	pool, err := x509.SystemCertPool()
+	if err != nil || pool == nil {
+		pool = x509.NewCertPool()
+	}
 	if cfg.ServerCAFile != "" {
 		pemBytes, err := os.ReadFile(cfg.ServerCAFile)
-		if err == nil {
-			pool, perr := x509.SystemCertPool()
-			if perr != nil || pool == nil {
-				pool = x509.NewCertPool()
-			}
-			pool.AppendCertsFromPEM(pemBytes)
-			tlsCfg.RootCAs = pool
+		if err != nil {
+			return nil, &OpError{Op: "agent serve: read server CA", Cause: err}
+		}
+		if !pool.AppendCertsFromPEM(pemBytes) {
+			return nil, &MessageError{Message: fmt.Sprintf("agent serve: no PEM certificates parsed from %s", cfg.ServerCAFile)}
 		}
 	}
-	if cfg.NodeCertFile != "" && cfg.NodeKeyFile != "" {
-		if cert, err := tls.LoadX509KeyPair(cfg.NodeCertFile, cfg.NodeKeyFile); err == nil {
-			tlsCfg.Certificates = []tls.Certificate{cert}
-		}
-	}
-	return tlsCfg
+	return &tls.Config{
+		Certificates: []tls.Certificate{cert},
+		RootCAs:      pool,
+		MinVersion:   tls.VersionTLS13,
+	}, nil
 }
 
 // buildNodeLinkServerTLS returns the TLS the node serves its runtime link
@@ -668,23 +729,9 @@ type oauth2Token = oauthpkg.Token
 // daemon's client certificate on the TLS handshake and trusts the server
 // CA bundle from ServerCAFile.
 func buildFleetHTTPClient(cfg *fleet.Config) (*http.Client, error) {
-	cert, err := tls.LoadX509KeyPair(cfg.NodeCertFile, cfg.NodeKeyFile)
+	tlsCfg, err := buildFleetTLSConfig(cfg)
 	if err != nil {
-		return nil, &OpError{Op: "agent serve: load agent key pair", Cause: err}
-	}
-
-	pool, err := x509.SystemCertPool()
-	if err != nil || pool == nil {
-		pool = x509.NewCertPool()
-	}
-	if cfg.ServerCAFile != "" {
-		pemBytes, err := os.ReadFile(cfg.ServerCAFile)
-		if err != nil {
-			return nil, &OpError{Op: "agent serve: read server CA", Cause: err}
-		}
-		if !pool.AppendCertsFromPEM(pemBytes) {
-			return nil, &MessageError{Message: fmt.Sprintf("agent serve: no PEM certificates parsed from %s", cfg.ServerCAFile)}
-		}
+		return nil, err
 	}
 
 	base, ok := http.DefaultTransport.(*http.Transport)
@@ -692,11 +739,7 @@ func buildFleetHTTPClient(cfg *fleet.Config) (*http.Client, error) {
 		return nil, &MessageError{Message: "agent serve: http.DefaultTransport is not an *http.Transport"}
 	}
 	transport := base.Clone()
-	transport.TLSClientConfig = &tls.Config{
-		Certificates: []tls.Certificate{cert},
-		RootCAs:      pool,
-		MinVersion:   tls.VersionTLS12,
-	}
+	transport.TLSClientConfig = tlsCfg
 	return &http.Client{
 		Transport: transport,
 		Timeout:   30 * time.Second,
@@ -763,6 +806,7 @@ func buildServeConfig() (*fleet.Config, error) {
 		MCPEndpoint:              serveMCPEndpoint,
 		MCPCertFile:              serveMCPCertFile,
 		MCPKeyFile:               serveMCPKeyFile,
+		CRIEndpoint:              serveCRIEndpoint,
 	}
 	return cfg, nil
 }

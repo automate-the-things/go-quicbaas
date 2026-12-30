@@ -186,6 +186,7 @@ func (e *sandboxEngine) started() []string {
 // with one published port and one declared volume.
 func unitService(containers ...serviceplane.Container) *serviceplane.Service {
 	svc := &serviceplane.Service{Tenant: "acme", Name: "web", Slot: "a", Node: testServiceNode}
+	svc.Manifest.Tenant, svc.Manifest.Name = svc.Tenant, svc.Name
 	svc.Manifest.Containers = containers
 	svc.Manifest.Ports = []serviceplane.Port{{Name: "http", Port: 8080, Protocol: "tcp"}}
 	svc.Manifest.Volumes = []serviceplane.Volume{{Name: "data", MountPath: "/data", SizeBytes: 1 << 20}}
@@ -616,7 +617,7 @@ func TestContainerLauncher_MainAndSidecarJoinOneSandbox(t *testing.T) {
 			t.Fatalf("%s lacks the unit's isolation: %+v", name, spec)
 		}
 	}
-	if len(box.Volumes) != 1 || box.Volumes[0].Name != "data" || box.Volumes[0].Target != "/data" {
+	if len(box.Volumes) != 1 || box.Volumes[0].Name != serviceVolumeName("acme", "web", "data") || box.Volumes[0].Target != "/data" {
 		t.Fatalf("sandbox volumes %+v, want the unit's data volume at /data", box.Volumes)
 	}
 	// The sandbox's claims are a copy: changing them does not change the
