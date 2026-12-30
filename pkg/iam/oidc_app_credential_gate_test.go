@@ -118,3 +118,54 @@ func TestUpdateAppGrantorGate_CredentialChangeChecksStoredScopes(t *testing.T) {
 		assertAppUnchanged(t, mgr, app.ClientID, "renamed", []string{"x:read", "x:write"})
 	})
 }
+
+// assertSecretValidates fails unless the client's secret validates (want true)
+// or is refused (want false).
+func assertSecretValidates(t *testing.T, mgr *AppManager, clientID, secret string, want bool) {
+	t.Helper()
+	ok, err := mgr.ValidateClientCredentials(context.Background(), clientID, secret)
+	if want && (err != nil || !ok) {
+		t.Fatalf("ValidateClientCredentials = (%v, %v), want the secret to validate", ok, err)
+	}
+	if !want && ok {
+		t.Fatal("ValidateClientCredentials accepted a secret that must no longer validate")
+	}
+}
+
+// A rotation hands the caller the client's new secret, and with it the
+// client's authority, so it runs the grantor gate over the stored scopes.
+func TestRotateSecretGrantorGate_ChecksStoredScopes(t *testing.T) {
+	t.Parallel()
+
+	t.Run("a caller below the client's scopes is refused and the old secret stays", func(t *testing.T) {
+		t.Parallel()
+		mgr, app := newCredentialGateApp(t)
+		if app.ClientSecret == "" {
+			t.Fatal("registration returned no client secret")
+		}
+		rotated, err := mgr.RotateSecretInTenant(grantorContext("reader"), "tenant-1", app.ClientID)
+		var notGrantable *ScopeNotGrantableError
+		if !errors.As(err, &notGrantable) || notGrantable.Scope != "x:write" {
+			t.Fatalf("err = %v, want *ScopeNotGrantableError for x:write", err)
+		}
+		assertForbidden(t, err)
+		if rotated != nil {
+			t.Fatalf("a refused rotation returned an application: %+v", rotated)
+		}
+		assertSecretValidates(t, mgr, app.ClientID, app.ClientSecret, true)
+	})
+
+	t.Run("a caller covering the client's scopes rotates the secret", func(t *testing.T) {
+		t.Parallel()
+		mgr, app := newCredentialGateApp(t)
+		rotated, err := mgr.RotateSecretInTenant(grantorContext("x-admin"), "tenant-1", app.ClientID)
+		if err != nil {
+			t.Fatalf("RotateSecretInTenant: %v", err)
+		}
+		if rotated.ClientSecret == "" || rotated.ClientSecret == app.ClientSecret {
+			t.Fatalf("rotated secret = %q, want a new, different secret", rotated.ClientSecret)
+		}
+		assertSecretValidates(t, mgr, app.ClientID, rotated.ClientSecret, true)
+		assertSecretValidates(t, mgr, app.ClientID, app.ClientSecret, false)
+	})
+}
