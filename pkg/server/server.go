@@ -27,6 +27,7 @@ import (
 	"time"
 
 	ggrpc "google.golang.org/grpc"
+	"google.golang.org/grpc/test/bufconn"
 
 	qrdbservice "github.com/jeremyhahn/go-qrdb/pkg/service"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
@@ -61,6 +62,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration/prompts"
 	quicbaaspermission "github.com/jeremyhahn/go-quicbaas/pkg/permission"
+	"github.com/jeremyhahn/go-quicbaas/pkg/pluginhost"
 	"github.com/jeremyhahn/go-quicbaas/pkg/policy/documents"
 	"github.com/jeremyhahn/go-quicbaas/pkg/profile"
 	"github.com/jeremyhahn/go-quicbaas/pkg/rag"
@@ -536,12 +538,24 @@ type Server struct {
 	// orchWorkspaceSweep is the periodic sweep of concluded tasks' session
 	// workspaces, stopped at shutdown.
 	orchWorkspaceSweep *orchestrationSweeps
+
+	// fleetPlacementSweep compares every tenant's placement specs with the
+	// fleet and orders the moves they allow, stopped at shutdown.
+	fleetPlacementSweep *orchestrationSweeps
+
 	// servicePlaneRecovery settles abandoned service claims, stopped at
 	// shutdown.
 	servicePlaneRecovery *orchestrationSweeps
 	// serviceVolumes releases the locks of the node launcher's volume
 	// runtime, closed at shutdown; nil when the launcher attaches no volumes.
 	serviceVolumes io.Closer
+
+	// serviceLauncher is the node's own container launcher, and
+	// serviceHealth the probes of the instances it runs, resumed by each
+	// recovery and ended with it; nil when the plane was composed with a
+	// launcher of its own.
+	serviceLauncher *containerLauncher
+	serviceHealth   *serviceHealth
 
 	// gdprDeletionSweep is the hourly pass that processes the GDPR deletion
 	// requests whose grace window has ended, stopped at shutdown.
@@ -932,14 +946,14 @@ type Server struct {
 	// are the ones the concluded-workspace sweep consults.
 	sessionWorkspaces *orchestration.WorkspaceManager
 
-	// embeddedDialerRegistry maps FleetNode.Host → bufconn dialer
+	// embeddedDialerRegistry maps FleetNode.Host → in-memory listener
 	// for embedded agents. The remote backend pool consults this registry
 	// before attempting a real TCP dial.
 	embeddedDialerRegistry *EmbeddedDialerRegistry
 
-	// embeddedBackendDialers caches per-agent ConnDialer closures keyed by
+	// embeddedBackendDialers caches per-agent in-memory listeners keyed by
 	// agentID. Used internally by installEmbeddedBackendDialer.
-	embeddedBackendDialers map[string]func(context.Context, string) (*ggrpc.ClientConn, error)
+	embeddedBackendDialers map[string]*bufconn.Listener
 
 	// Shutdown coordination
 	shutdownChan chan struct{}
@@ -1012,6 +1026,18 @@ func NewServer(cfg *config.Config, opts ...ServerOption) (*Server, error) {
 		}
 	}
 
+	// The switch is checked here for the same reason: a host that builds the
+	// server directly is refused too when this build has no plugin host.
+	if cfg.PluginHost.Enabled {
+		if err := pluginhost.Require(); err != nil {
+			return nil, &errors.QBError{
+				Code: errors.ErrInvalidInput,
+				Op:   "server.NewServer",
+				Err:  fmt.Errorf("plugin_host.enabled: %w", err),
+			}
+		}
+	}
+
 	// Apply functional options
 	var options serverOptions
 	for _, opt := range opts {
@@ -1079,6 +1105,9 @@ func NewServer(cfg *config.Config, opts ...ServerOption) (*Server, error) {
 	log.Info("Initializing QuicBaaS server")
 	log.Infof("Version: %s", version.Short())
 	log.Infof("Node ID: %d", cfg.Raft.NodeID)
+	if cfg.PluginHost.Enabled {
+		log.Warn("plugin_host.enabled is set, but this build serves no plugin channel yet")
+	}
 
 	// Validate FIPS mode if enabled
 	if cfg.Security.FIPSMode {
@@ -1576,6 +1605,7 @@ func (s *Server) Shutdown(ctx context.Context) error {
 		// Stop the job sweep before the stores it reads leases and tasks
 		// from go away.
 		s.stopOrchestrationSweeps()
+		s.stopFleetPlacementSweep()
 		s.stopWorkspaceSweep()
 		s.stopGDPRDeletionSweep()
 		s.stopServicePlaneRecovery()
@@ -1598,6 +1628,20 @@ func (s *Server) Shutdown(ctx context.Context) error {
 				s.logger.WithError(err).Error("Failed to shutdown worker manager")
 			} else {
 				s.logger.Info("Background workers shutdown complete")
+			}
+		}
+
+		// Close the vector service before anything that holds its storage: it
+		// refuses new operations, cancels the background compactions and
+		// index rebuilds, and waits for them within ctx. A job that outlives
+		// this step would read a closed store.
+		if closer, ok := s.vectorService.(service.VectorServiceCloser); ok {
+			s.logger.Info("Shutting down vector service...")
+			if err := closer.Close(ctx); err != nil {
+				errs = append(errs, err)
+				s.logger.WithError(err).Error("Failed to shutdown vector service")
+			} else {
+				s.logger.Info("Vector service shutdown complete")
 			}
 		}
 

@@ -36,7 +36,7 @@ import (
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"golang.org/x/oauth2"
-	"google.golang.org/grpc"
+	"google.golang.org/grpc/test/bufconn"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
 	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
@@ -46,6 +46,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/util/httpbody"
+	sdktransport "github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
 )
 
 // installRemoteBackendResolver wires the BackendDispatcher's optional
@@ -765,7 +766,7 @@ func (p *remoteBackendPool) pickDaemonLocked(
 func canServeSigningSocket(r *orchestration.FleetNode, signingTrait string) bool {
 	return r.EffectiveKind() == orchestration.FleetNodeKindEmbedded ||
 		capabilityContains(r.Capabilities, signingTrait) ||
-		capabilityContains(r.Capabilities, orchestration.FleetNodeTraitSigningRelay)
+		capabilityContains(r.Capabilities, fleetregistry.FleetNodeTraitSigningRelay)
 }
 
 // recentPlacementWindow is how long a placement counts as recent when two
@@ -1100,7 +1101,7 @@ func (p *remoteBackendPool) requiredSigningTrait(ctx context.Context) (string, e
 	if err != nil {
 		return unreachableSigningTrait, err
 	}
-	return orchestration.SigningAgentTrait(id), nil
+	return fleetregistry.SigningAgentTrait(id), nil
 }
 
 // localSigningTrait is this daemon's signing-agent trait, or "" when its
@@ -1114,13 +1115,13 @@ func (p *remoteBackendPool) localSigningTrait() string {
 	if err != nil {
 		return ""
 	}
-	return orchestration.SigningAgentTrait(id)
+	return fleetregistry.SigningAgentTrait(id)
 }
 
 // unreachableSigningTrait is a trait no agent can advertise — its identifier
 // is not the shape DiscoverSigningRootIDs reports — so a signing spawn this
 // daemon cannot identify is placed on no agent.
-const unreachableSigningTrait = orchestration.FleetNodeTraitSigningAgentPrefix + "unidentified"
+const unreachableSigningTrait = fleetregistry.FleetNodeTraitSigningAgentPrefix + "unidentified"
 
 // buildNoMatchError constructs a NoMatchingFleetNodeError that names the
 // unsatisfied constraint and all active filters for clear operator messaging.
@@ -1369,16 +1370,17 @@ func (p *remoteBackendPool) buildBackend(
 	reg *orchestration.FleetNode,
 	backend string,
 ) (*orchestration.RemoteACPBackend, error) {
-	// For embedded agents, use the bufconn dialer so RPCs stay in-process.
-	// The dialer is keyed by Host, which is the logical agent name set at
-	// registration time (e.g. the hostname or host-affinity tag) — the backend
-	// axis of the cache key above does not reach this lookup, so an embedded
-	// daemon serving several backends resolves the same dialer for each.
-	var connDialer func(ctx context.Context, target string) (*grpc.ClientConn, error)
+	// For embedded agents, use the in-memory listener so RPCs stay
+	// in-process. The listener is keyed by Host, which is the logical agent
+	// name set at registration time (e.g. the hostname or host-affinity tag) —
+	// the backend axis of the cache key above does not reach this lookup, so
+	// an embedded daemon serving several backends resolves the same listener
+	// for each.
+	var inProcess *bufconn.Listener
 	isEmbedded := false
 	if p.embeddedDialers != nil {
-		if d, ok := p.embeddedDialers.Lookup(reg.Host); ok {
-			connDialer = d
+		if lis, ok := p.embeddedDialers.Lookup(reg.Host); ok && lis != nil {
+			inProcess = lis
 			isEmbedded = true
 		}
 	}
@@ -1411,11 +1413,12 @@ func (p *remoteBackendPool) buildBackend(
 		TokenSource:     tokenSource,
 		ClientTLSConfig: linkTLS,
 		ClientRootCAs:   rootsNow,
-		ConnDialer:      connDialer,
 		Logger:          p.logger,
 		Auditor:         p.auditor,
 		SigningTrait:    p.localSigningTrait,
 		SigningAudit:    p.signingAudit,
+
+		InProcessListener: inProcess,
 	})
 	if err != nil {
 		return nil, err
@@ -1848,8 +1851,8 @@ type centralTokenFetch struct {
 // already treated as expired, so a token is never sent with a moment to live.
 const centralTokenExpiryLeeway = 5 * time.Second
 
-// newCentralOAuth2TokenSource constructs the source. The http.Client is the
-// default client — we rely on the central's cert being self-trusted via the
+// newCentralOAuth2TokenSource constructs the source. The http.Client is
+// the default TLS 1.3 client — we rely on the central's cert being self-trusted via the
 // system trust store. For calls to this server's own token endpoint,
 // loopback or not (a loopback URL, or ownCA set by the pool for the URL it
 // derived for itself), we build a dedicated http.Client that trusts the
@@ -1857,7 +1860,7 @@ const centralTokenExpiryLeeway = 5 * time.Second
 // own CA and is not in the system trust store.
 func newCentralOAuth2TokenSource(cred *OrchestratorDaemonClient, tokenURL, caCertPath string) *centralOAuth2TokenSource {
 	return &centralOAuth2TokenSource{
-		client:     &http.Client{Timeout: 15 * time.Second},
+		client:     sdktransport.NewTLS13Client(15 * time.Second),
 		cred:       cred,
 		tokenURL:   tokenURL,
 		loopback:   isLoopback(tokenURL),

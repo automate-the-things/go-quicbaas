@@ -60,7 +60,9 @@ The manifest's `permissions`, `egress`, `secrets`, `requests`, `isolation`,
 Each enable writes one grant record: by the tenant administrator for scope
 `tenant`, by the operator for scope `system`. The record is a policy document
 of kind `plugin-grant` ([policy model](../service-policy/engineering.md) §1,
-§2): stored, signed and audited, and verified on load like every other.
+§2): stored, signed and audited, and verified on load like every other. Only
+an enable writes one: the policy document verbs read a grant and refuse to
+write it.
 
 | Field | Holds |
 |---|---|
@@ -97,8 +99,10 @@ of kind `plugin-grant` ([policy model](../service-policy/engineering.md) §1,
 | Egress, the ports the host listens on, mounts, devices, isolation class | Signed policy documents of the kinds `workload-network`, `mount` and `admission`, and the unit template's isolation class; default deny | the policy engine (`service-policy`), at its enforcement points |
 
 - A plugin has no call that writes a role, a grant or a delegation.
-- The plugin's permissions are ordinary permissions with the ordinary rate
-  limits and audit. Platform authorization is not a policy kind, and there is
+- The plugin's permissions are decided and audited as every other permission
+  is, with the ordinary rate limits. A role holds one only by a grant that
+  names its resource; a wildcard over every resource does not cover it
+  (go-qrdb `permission-namespaces`). Platform authorization is not a policy kind, and there is
   no second authorization engine.
 - An in-process plugin calls under its own service principal and is held to
   its grant in the same way.
@@ -167,6 +171,7 @@ launch. Admission is the operator's act. Each refusal is typed.
 | inspection | Whether outbound traffic must be inspected for the deployment, and the operator's bypass list; a tenant's `inspection` document only tightens ([traffic inspection](../traffic-inspection/engineering.md) §2) |
 | conformance | Whose conformance results count, and which versions of the suite. By default: for a package of ours, the run in our release pipeline; for an outside publisher's, the operator's own run at install. A publisher's own result is its claim and never counts |
 | providers | A package that provides a provider point is admitted only from a verified publisher and with a counted result of that class's suite; a secret-store provider only with custody class `provider-envelope`; a key-store, seal-strategy, verifier-format or storage provider never (`plugin-providers`) |
+| telemetry | The telemetry an instance may send a second and the metric series it may hold; by default 1 MiB and 2000 (`plugin-observability`) |
 | attestation | Whether instances must run on an attested node; a tenant's policy may require it for every plugin it enables |
 | launch set | Optionally, the set of plugins that may have launched on a node since boot; a key-release policy may require it |
 
@@ -184,8 +189,10 @@ digest and the manifest digest (`measured-launch`).
 
 ## 8. Revocation
 
-- A signed deny list in the store names publisher certificates, package
-  digests and version ranges. A revoked publisher certificate refuses every
+- A signed deny list in the store, the policy kind `plugin-deny-list` of the
+  system tenant, names publisher certificates, package digests and version
+  ranges. An entry refuses every package it names, whenever it was signed,
+  and a document that drops a standing entry is refused. A revoked publisher certificate refuses every
   package it signed from that time (go-xkms `publisher-identity`).
 - The node agent refuses a denied launch, a running instance is stopped by
   policy, and the host stops serving its surface at once.

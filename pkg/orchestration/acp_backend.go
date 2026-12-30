@@ -1054,7 +1054,7 @@ func (b *ACPBackend) dispatchSpawn(ctx context.Context, req *SpawnRequest) (*Ses
 		if b.config.isExec() {
 			// No process to hold the session open, so the CONTAINER is the
 			// session and each turn execs into it. See ACPTransportExec.
-			return b.spawnContainerExec(ctx, req)
+			return b.spawnContainerExec(ctx, req, spawnPlan{})
 		}
 		return b.spawnContainerJSONRPC(ctx, req, spawnPlan{})
 
