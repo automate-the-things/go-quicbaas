@@ -557,6 +557,14 @@ func (m *AppManager) RotateSecretInTenant(ctx context.Context, tenantID, clientI
 		return nil, err
 	}
 
+	// A new secret hands the caller the client's authority, so the grantor
+	// gate runs over the client's stored scopes before a secret is made, as
+	// it does for a credential change in UpdateAppInTenant. A refusal leaves
+	// the stored secret as it was.
+	if err := m.authorizeScopeGrant(ctx, app.TenantID, app.ClientID, app.Scopes); err != nil {
+		return nil, err
+	}
+
 	// Generate new secret
 	clientSecret, hashedSecret, err := generateClientSecret()
 	if err != nil {
