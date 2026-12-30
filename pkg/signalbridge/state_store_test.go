@@ -14,7 +14,7 @@
 package signalbridge
 
 import (
-	"encoding/json"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"testing"
@@ -25,8 +25,8 @@ import (
 // verifies the returned records are deep copies that cannot corrupt the
 // store when mutated by the caller.
 func TestFileStateStore_ReopenAndCopyIsolation(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "nested", "state.json")
-	store, err := NewFileStateStore(path, true)
+	path := filepath.Join(t.TempDir(), "nested")
+	store, err := NewFileStateStore(path)
 	if err != nil {
 		t.Fatalf("new: %v", err)
 	}
@@ -46,7 +46,7 @@ func TestFileStateStore_ReopenAndCopyIsolation(t *testing.T) {
 		t.Fatalf("close: %v", err)
 	}
 
-	reopened, err := NewFileStateStore(path, true)
+	reopened, err := NewFileStateStore(path)
 	if err != nil {
 		t.Fatalf("reopen: %v", err)
 	}
@@ -72,56 +72,112 @@ func TestFileStateStore_ReopenAndCopyIsolation(t *testing.T) {
 	}
 }
 
-// TestFileStateStore_LoadEmptyFile treats a zero-byte file as empty.
-func TestFileStateStore_LoadEmptyFile(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "empty.json")
-	if err := os.WriteFile(path, nil, 0o600); err != nil {
-		t.Fatalf("write: %v", err)
+// recordFiles returns the record files under a state path and fails when one,
+// or a directory above it, is open to group or others.
+func recordFiles(t *testing.T, statePath string) []string {
+	t.Helper()
+	var files []string
+	err := filepath.WalkDir(filepath.Join(statePath, stateDirName), func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		if perm := info.Mode().Perm(); perm&0o077 != 0 {
+			t.Errorf("%s has mode %o, want owner only", path, perm)
+		}
+		if !d.IsDir() {
+			files = append(files, path)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("walk: %v", err)
 	}
-	if _, err := NewFileStateStore(path, false); err != nil {
-		t.Fatalf("empty file should load cleanly: %v", err)
-	}
+	return files
 }
 
-// TestFileStateStore_LoadCorruptFile surfaces a storage decode error.
-func TestFileStateStore_LoadCorruptFile(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "corrupt.json")
-	if err := os.WriteFile(path, []byte("{not valid json"), 0o600); err != nil {
-		t.Fatalf("write: %v", err)
-	}
-	if _, err := NewFileStateStore(path, false); !IsKind(err, ErrKindStorage) {
-		t.Fatalf("want storage, got %v", err)
-	}
-}
-
-// TestFileStateStore_LoadVersionMismatch discards state from an older
-// schema version rather than refusing to open.
-func TestFileStateStore_LoadVersionMismatch(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "old.json")
-	old := persistedState{
-		Version:       persistedStateVersion + 1,
-		Conversations: map[string]*ConversationState{"c": {ConversationID: "c"}},
-		Account:       &SignalAccount{ACI: "stale"},
-	}
-	data, _ := json.Marshal(&old)
-	if err := os.WriteFile(path, data, 0o600); err != nil {
-		t.Fatalf("write: %v", err)
-	}
-	store, err := NewFileStateStore(path, false)
+// TestFileStateStore_SaveIsOnDiskBeforeClose: a second opening reads what the
+// first saved without a Close, and the files are the owner's only.
+func TestFileStateStore_SaveIsOnDiskBeforeClose(t *testing.T) {
+	path := t.TempDir()
+	store, err := NewFileStateStore(path)
 	if err != nil {
 		t.Fatalf("new: %v", err)
 	}
-	if _, err := store.LoadConversation("c"); !IsKind(err, ErrKindNotFound) {
-		t.Fatalf("stale conversation should be discarded, got %v", err)
+	t.Cleanup(func() { _ = store.Close() })
+	for _, seq := range []uint64{1, 2} {
+		if err := store.SaveConversation(&ConversationState{ConversationID: "c", LastDeliveredSeq: seq}); err != nil {
+			t.Fatalf("save: %v", err)
+		}
 	}
-	if _, err := store.LoadAccount(); !IsKind(err, ErrKindNotFound) {
-		t.Fatalf("stale account should be discarded, got %v", err)
+	if err := store.SaveAccount(&SignalAccount{ACI: "aci", Password: "pw"}); err != nil {
+		t.Fatalf("save account: %v", err)
+	}
+	if files := recordFiles(t, path); len(files) != 2 {
+		t.Fatalf("record files = %v, want one conversation and one account", files)
+	}
+	other, err := NewFileStateStore(path)
+	if err != nil {
+		t.Fatalf("second opening: %v", err)
+	}
+	t.Cleanup(func() { _ = other.Close() })
+	got, err := other.LoadConversation("c")
+	if err != nil || got.LastDeliveredSeq != 2 {
+		t.Fatalf("conversation = %+v, %v; want the last save", got, err)
+	}
+	if acct, err := other.LoadAccount(); err != nil || acct.Password != "pw" {
+		t.Fatalf("account = %+v, %v; want the saved one", acct, err)
+	}
+}
+
+// TestFileStateStore_CorruptRecords surfaces storage errors, never "not
+// found" or a shorter list.
+func TestFileStateStore_CorruptRecords(t *testing.T) {
+	path := t.TempDir()
+	store, err := NewFileStateStore(path)
+	if err != nil {
+		t.Fatalf("new: %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	if err := store.SaveConversation(&ConversationState{ConversationID: "c"}); err != nil {
+		t.Fatalf("save: %v", err)
+	}
+	if err := store.SaveAccount(&SignalAccount{ACI: "aci"}); err != nil {
+		t.Fatalf("save account: %v", err)
+	}
+	for _, file := range recordFiles(t, path) {
+		if err := os.WriteFile(file, []byte("{not valid json"), 0o600); err != nil {
+			t.Fatalf("damage: %v", err)
+		}
+	}
+	if _, err := store.LoadConversation("c"); !IsKind(err, ErrKindStorage) {
+		t.Errorf("LoadConversation = %v, want storage", err)
+	}
+	if _, err := store.LoadAccount(); !IsKind(err, ErrKindStorage) {
+		t.Errorf("LoadAccount = %v, want storage", err)
+	}
+	if _, err := store.ListConversations(); !IsKind(err, ErrKindStorage) {
+		t.Errorf("ListConversations = %v, want storage", err)
+	}
+}
+
+// TestFileStateStore_UnusableStatePath: a state path that is a file is refused.
+func TestFileStateStore_UnusableStatePath(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(path, nil, 0o600); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	if _, err := NewFileStateStore(path); !IsKind(err, ErrKindStorage) {
+		t.Fatalf("want storage, got %v", err)
 	}
 }
 
 // TestFileStateStore_SaveConversation_Invalid rejects nil and empty IDs.
 func TestFileStateStore_SaveConversation_Invalid(t *testing.T) {
-	store, _ := NewFileStateStore(filepath.Join(t.TempDir(), "s.json"), true)
+	store, _ := NewFileStateStore(t.TempDir())
 	if err := store.SaveConversation(nil); !IsKind(err, ErrKindInvalidInput) {
 		t.Fatalf("nil: want invalid_input, got %v", err)
 	}
@@ -132,45 +188,15 @@ func TestFileStateStore_SaveConversation_Invalid(t *testing.T) {
 
 // TestFileStateStore_SaveAccount_Invalid rejects nil.
 func TestFileStateStore_SaveAccount_Invalid(t *testing.T) {
-	store, _ := NewFileStateStore(filepath.Join(t.TempDir(), "s.json"), true)
+	store, _ := NewFileStateStore(t.TempDir())
 	if err := store.SaveAccount(nil); !IsKind(err, ErrKindInvalidInput) {
 		t.Fatalf("want invalid_input, got %v", err)
 	}
 }
 
-// TestFileStateStore_BatchModeFlushesOnClose verifies that with
-// flushOnWrite=false nothing hits disk until Close.
-func TestFileStateStore_BatchModeFlushesOnClose(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "batch.json")
-	store, err := NewFileStateStore(path, false)
-	if err != nil {
-		t.Fatalf("new: %v", err)
-	}
-	if err := store.SaveConversation(&ConversationState{ConversationID: "c"}); err != nil {
-		t.Fatalf("save: %v", err)
-	}
-	if _, statErr := os.Stat(path); !os.IsNotExist(statErr) {
-		t.Fatalf("file should not exist before Close")
-	}
-	if err := store.Close(); err != nil {
-		t.Fatalf("close: %v", err)
-	}
-	if _, statErr := os.Stat(path); statErr != nil {
-		t.Fatalf("file should exist after Close: %v", statErr)
-	}
-}
-
-// TestFileStateStore_FlushNotDirty is a no-op on a clean store.
-func TestFileStateStore_FlushNotDirty(t *testing.T) {
-	store, _ := NewFileStateStore(filepath.Join(t.TempDir(), "clean.json"), false)
-	if err := store.Close(); err != nil {
-		t.Fatalf("close clean store: %v", err)
-	}
-}
-
 // TestFileStateStore_ListConversations enumerates persisted records.
 func TestFileStateStore_ListConversations(t *testing.T) {
-	store, _ := NewFileStateStore(filepath.Join(t.TempDir(), "list.json"), true)
+	store, _ := NewFileStateStore(t.TempDir())
 	for _, id := range []string{"a", "b", "c"} {
 		if err := store.SaveConversation(&ConversationState{ConversationID: id}); err != nil {
 			t.Fatalf("save %s: %v", id, err)

@@ -19,7 +19,8 @@ to search by meaning, or to feed [RAG](../rag/user.md).
 | `voyage` | At Voyage AI | Yes |
 
 - A login with the permissions `embedding:embed` and `embedding:list_models`.
-  To change providers you need `admin:capabilities`.
+  To change providers you need `shared_state:manage`, which only the system
+  tenant's Security Officer holds.
 
 With `openai` or `voyage`, your texts leave your site.
 
