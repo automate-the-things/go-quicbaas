@@ -346,9 +346,8 @@ func (cl *ControlLoop) handleDecompose(ctx context.Context) (JobState, error) {
 // A work item is a lead or reviewer agent's free-form answer: the project
 // reaches it only as decomposition context (DecomposeTaskRequest.ProjectIDs),
 // so whatever comes back is unscoped, or scoped to whatever the model echoed.
-// WorkItem.ProjectID existed and no production path ever set it (#613), which
-// meant the task each item became was created unscoped — invisible to the
-// project's listing and uncounted by its concurrency quota.
+// Left that way, the task each item becomes would be created unscoped —
+// invisible to the project's listing and uncounted by its concurrency quota.
 //
 // THE JOB'S PROJECT OVERWRITES WHATEVER THE ITEM CARRIES, including a project
 // the agent named itself: an agent must not be able to move work into another
@@ -893,8 +892,8 @@ func (cl *ControlLoop) handleReview(ctx context.Context) (JobState, error) {
 	reviewerModel := cl.reviewerModel
 	systemPrompt := reviewerSystemPrompt(cl.job.workflowRenderer())
 
-	// CLAUDE REVIEWS NOTHING. Owner ruling 2026-09-13: a review runs on codex
-	// or on the local qwen model, and on nothing else.
+	// CLAUDE REVIEWS NOTHING. A review runs on a backend that is not Claude
+	// Code, and a review that resolves to one is refused.
 	//
 	// The check is here, on the RESOLVED backend, because that is the one place
 	// all three routes below meet. Each of them could reach a Claude Code

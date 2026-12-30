@@ -518,9 +518,10 @@ var grpcMethodPermissions = withSharedIAMPermissions(map[string]methodPermission
 	// An account link is a user credential (it lets an external identity log
 	// in as the user). Reading and removing a link take users:* grants
 	// (go-quicbaas#341), but creating one is a credential-administration act:
-	// it keeps the tenant-admin grant until the owner names a narrower one
-	// (owner ruling 361c), so a user-profile editor cannot attach a foreign
-	// credential to another account.
+	// it takes its own grant, which only administrators hold, so a
+	// user-profile editor cannot attach a foreign credential to an account
+	// (go-quicbaas#1665).
+	//
 	// DELETE /api/v1/tenants/{tenant_id}/users/{user_id}/links/{provider_id}
 	// Removing a federated sign-in is a credential change. REST's route grant
 	// is users:update and its handler admits the verified account owner, then
@@ -529,9 +530,10 @@ var grpcMethodPermissions = withSharedIAMPermissions(map[string]methodPermission
 	// gRPC has no verified-self exemption (as for UpdateUser's credential
 	// fields), so the method asks tenants:delete outright.
 	"/quicbaas.iam.v1.FederationService/UnlinkAccount": {"tenants", "delete"},
-	// Creating an account link keeps the tenant-admin grant; tenant-level,
-	// so it stays out of pkg/authzmap.
-	"/quicbaas.iam.v1.FederationService/LinkAccount": {"tenants", "create"},
+	// POST /api/v1/tenants/{tenant_id}/users/{user_id}/links/
+	// Creating an account link takes federation:link, which is not in
+	// pkg/authzmap.
+	"/quicbaas.iam.v1.FederationService/LinkAccount": {"federation", "link"},
 
 	// ---- quicbaas.iam.v1.SessionService ----
 	//

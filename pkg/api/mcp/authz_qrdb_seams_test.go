@@ -237,7 +237,7 @@ func TestMCPPermissions_ConstantRowsKeepTheirGrant(t *testing.T) {
 	t.Parallel()
 
 	for tool, want := range map[string]string{
-		"quicbaas_iam_federation_linkaccount": "tenants:create",
+		"quicbaas_iam_federation_linkaccount": "federation:link",
 		"quicbaas_iam_policy_create":          "policies:create",
 		"quicbaas_iam_policy_update":          "policies:update",
 		"quicbaas_iam_policy_test":            "policies:test",

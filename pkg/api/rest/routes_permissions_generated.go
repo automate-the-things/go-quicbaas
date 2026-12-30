@@ -105,8 +105,8 @@ import (
 // pkg/authzmap, the table gRPC reads too, so both transports require the
 // same resource permission.
 var frozenRoutePermissions = withSharedIAMPermissions(map[string]frozenPermission{
-	// Account-link create keeps tenants:create; tenant-level, so not in pkg/authzmap.
-	"POST /api/v1/tenants/{tenant_id}/users/{user_id}/links/": permEntry(qrdbsdk.PermissionTenantsCreate),
+	// Account-link create takes federation:link, which is not in pkg/authzmap.
+	"POST /api/v1/tenants/{tenant_id}/users/{user_id}/links/": permEntry(quicbaaspermission.FederationLink),
 	// Backup-code regeneration and the GDPR export request are REST only (gRPC
 	// and MCP leave them unmapped), so not in pkg/authzmap. Their handlers ask
 	// tenants:delete too when the user is not the caller (#2945).
