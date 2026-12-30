@@ -5,7 +5,9 @@ export default defineConfig({
     // Use the test tsconfig so test files and src files share the same
     // compiler settings without overriding rootDir in the library tsconfig.
     typecheck: {
-      tsconfig: './tsconfig.test.json',
+      // src plus the type-level tests (*.test-d.ts): `vitest run --typecheck`
+      // (make test-sdk-ts) type-checks these, and an error in src fails it.
+      tsconfig: './tsconfig.typecheck.json',
     },
     environment: 'node',
   },

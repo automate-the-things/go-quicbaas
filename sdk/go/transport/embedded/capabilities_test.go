@@ -102,7 +102,6 @@ func TestTransport_CapabilitiesFamiliesHaveEmbeddedHandlers(t *testing.T) {
 		"certificate":        "quicbaas.Certificate",
 		"cluster":            "quicbaas.Cluster",
 		"crypto":             "quicbaas.Crypto",
-		"dek":                "quicbaas.DEK",
 		"dynamicsecrets":     "quicbaas.DynamicSecrets",
 		"embedding":          "quicbaas.Embedding",
 		"health":             "quicbaas.Health",

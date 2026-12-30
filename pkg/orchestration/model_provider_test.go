@@ -124,3 +124,28 @@ func TestACPBackend_ListModels_NoProvidersIsTheCuratedCatalog(t *testing.T) {
 		t.Fatalf("ListModels() = %#v, %v; want an empty, non-nil slice", models, err)
 	}
 }
+
+// The local set is the one the configuration installs, replaced whole: a
+// provider it names is local, the shipped ollama is not unless named, and a
+// spawn on a local provider's model through a provider-routed backend needs
+// no pooled account. Not parallel: the set is process-wide.
+func TestUseLocalModelProviders_ReplacesTheLocalSet(t *testing.T) {
+	t.Cleanup(func() { UseLocalModelProviders([]ModelProvider{ModelProviderOllama}) })
+
+	UseLocalModelProviders([]ModelProvider{" Lab ", ""})
+	if !ModelProvider("lab").Local() {
+		t.Fatal("an installed provider is not local")
+	}
+	if ModelProviderOllama.Local() {
+		t.Fatal("the shipped ollama stayed local after a set that does not name it")
+	}
+	if !SpawnNeedsNoAccount("opencode", "lab/review-x") {
+		t.Fatal("a spawn on an installed local provider still needs a pooled account")
+	}
+	if SpawnNeedsNoAccount("opencode", "ollama/review-q8") {
+		t.Fatal("a spawn on a provider the set dropped needs no pooled account")
+	}
+	if !RoutesByModelProvider(" opencode ") || RoutesByModelProvider("claude") {
+		t.Fatal("RoutesByModelProvider does not answer by the provider-routed backends")
+	}
+}

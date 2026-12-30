@@ -166,6 +166,7 @@ func (c *RESTClient) CreateUser(ctx context.Context, tenantID, email, name strin
 	req := map[string]interface{}{
 		"email":    email,
 		"username": fmt.Sprintf("user_%d", time.Now().UnixNano()%1000000),
+		"roles":    fixtureRoles(tenantID),
 		"name":     name,
 	}
 
@@ -981,6 +982,10 @@ func (c *QUICClient) CreateUser(ctx context.Context, tenantID, email, name strin
 			"email":        email,
 			"display_name": name,
 			"username":     fmt.Sprintf("user_%d", time.Now().UnixNano()%1000000),
+			// QUIC is the REST transport over HTTP/3, so a create must name
+			// a role there too (#75). The SDK's create mapping forwards a
+			// []interface{} roles value only.
+			"roles": []interface{}{fixtureRoleID(tenantID)},
 		},
 	}
 
@@ -1957,15 +1962,6 @@ func TestUserCRUD_AllProtocols(t *testing.T) {
 
 			// Update
 			t.Run("Update", func(t *testing.T) {
-				// UpdateUser takes tenants:create (its REST route's grant), a
-				// grant only the system tenant holds, so the tenant's admin is
-				// refused on gRPC and the Unix socket.
-				if expectCrossScopeRefusedOnGRPC(t, protocol, func() error {
-					_, err := client.UpdateUser(ctx, tenantID, userID, "Updated Test User")
-					return err
-				}) {
-					return
-				}
 				user, err := client.UpdateUser(ctx, tenantID, userID, "Updated Test User")
 				require.NoError(t, err, "Failed to update user via %s", protocol)
 				assert.Equal(t, "Updated Test User", user.Name)

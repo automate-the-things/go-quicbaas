@@ -34,6 +34,7 @@ import (
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 
+	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
 	iampb "github.com/jeremyhahn/go-quicbaas/api/proto/iam"
 	grpcapi "github.com/jeremyhahn/go-quicbaas/pkg/api/grpc"
 	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
@@ -389,6 +390,7 @@ func (s *Server) initializeIAMComponents() (service.IAMComponents, error) {
 		RBACAuthorizer: newQRDBPEPRBACAuthorizer(s),
 		ABACSync:       newQRDBABACSync(s, tenantManager, backendStorage),
 		Simulator:      newQRDBPolicySimulator(),
+		Quota:          tenantManager,
 	})
 	// Initial ABAC load: post-unseal, now that the IAM policy store is
 	// readable and the qrdb node is already live (initializeIAMComponents
@@ -407,7 +409,7 @@ func (s *Server) initializeIAMComponents() (service.IAMComponents, error) {
 	// The grantor gate on application updates reads the caller's qrdb
 	// effective permissions through the same late-bound resolver token
 	// issuance uses.
-	appManager := iam.NewAppManager(backendStorage, tenantManager, iam.WithGrantorPermissions(&serverPermissionResolver{server: s}))
+	appManager := iam.NewAppManager(backendStorage, tenantManager, iam.WithGrantorPermissions(&serverPermissionResolver{server: s}), iam.WithGrantorUsers(identityStore))
 
 	// Create the audit logger backed by the embedded qrdb node's audit chain
 	// (node_audit_logger.go) — the ONE audit plane every subsystem emits
@@ -418,7 +420,7 @@ func (s *Server) initializeIAMComponents() (service.IAMComponents, error) {
 	// idempotently constructed here in case IAM init runs before the qrdb
 	// node wiring populates it (unifiedModuleServerOptions,
 	// qrdb_node.go) — both paths share the exact same sink instance.
-	auditLogger := NewNodeAuditLogger(s.ensureQRDBAuditSink())
+	auditLogger := iam.NewNodeAuditLogger(s.ensureQRDBAuditSink())
 
 	// Create session storage (WebAuthn sessions) and extended session manager.
 	// Both route through the per-tenant KVStore so a barrier-isolated tenant's
@@ -538,15 +540,11 @@ func (s *Server) initializeIAMComponents() (service.IAMComponents, error) {
 			// above: a relying party missing an RP ID or an origin accepts no
 			// ceremony, and a node that boots with one presents a WebAuthn
 			// surface that silently rejects every registration.
-			// The relying party may create an account for an unknown email
-			// only when the operator has switched self-service registration
-			// on: that is the surface that registers one
-			// (iam_register_self.go). go-xkms v0.9.2-alpha closed this by
-			// default, so it has to be mapped rather than left to the
-			// library's default.
+			// The relying party never creates an account: self-service
+			// registration creates it in the broker and the ceremony only
+			// binds a credential (ruling 189, #482).
 			resolvedWebAuthn, resolveErr := webauthnFactoryConfigFromOperator(
-				s.config.IAM.WebAuthn, issuerRPID, issuerRPOrigin,
-				s.config.IAM.SelfServiceRegistration.Enabled)
+				s.config.IAM.WebAuthn, issuerRPID, issuerRPOrigin)
 			if resolveErr != nil {
 				return nil, &IAMComponentInitError{Component: "WebAuthn relying-party configuration", Cause: resolveErr}
 			}
@@ -685,6 +683,9 @@ func (s *Server) initializeIAMComponents() (service.IAMComponents, error) {
 		// erased them: a stored credential is personal data, and it would go on
 		// to block the next account issued that address (go-quicbaas#273).
 		WebAuthnCredentials: webauthnReaper,
+		// Each consent change, export and erasure is audited on the node's
+		// audit chain, so an erasure the sweep runs leaves a record.
+		AuditLogger: gdprAuditAdapter{logger: auditLogger},
 	}, iam.WithDefaultDeletionGracePeriodDays(s.config.IAM.GDPR.DeletionGracePeriodDays))
 	if err != nil {
 		return nil, &IAMComponentInitError{Component: "GDPR manager", Cause: err}
@@ -748,6 +749,7 @@ func (s *Server) initializeIAMComponents() (service.IAMComponents, error) {
 		s.fleetRegistry = orchestration.NewFleetRegistry(
 			iamKV,
 			orchestration.WithStoreAuditor(newOrchestrationStoreAuditor(func() iam.AuditLogger { return auditLogger })),
+			orchestration.WithFleetControlPlaneNames(s.controlPlaneCertNames),
 		)
 	}
 
@@ -803,17 +805,14 @@ func (s *Server) initializeIAMComponents() (service.IAMComponents, error) {
 	// at login time. A misconfigured CA bundle fails startup (fail closed),
 	// mirroring the PIV login TLS pool behavior in lifecycle_rest.go.
 	var pivActivator *iam.PIVActivator
-	if s.config.IAM.PIVLogin.Enabled && s.config.IAM.PIVLogin.CAFile != "" {
-		roots, rootsErr := loadPIVActivationRoots(s.config.IAM.PIVLogin.CAFile)
-		if rootsErr != nil {
-			return nil, &IAMComponentInitError{Component: "PIV activator", Cause: rootsErr}
-		}
+	if roots := s.applicationClientTrustPool(); s.config.IAM.PIVLogin.Enabled && roots != nil {
 		activationClaims, claimsErr := s.buildUserActivationClaims()
 		if claimsErr != nil {
 			return nil, &IAMComponentInitError{Component: "user activation claims", Cause: claimsErr}
 		}
 		pivActivator, err = iam.NewPIVActivator(iam.PIVActivatorDependencies{
 			Roots:            roots,
+			RootsSource:      s.applicationClientTrustPool,
 			UserStorage:      userStorage,
 			InviteStore:      inviteStore,
 			LoginFactors:     certLoginFactors,
@@ -824,7 +823,7 @@ func (s *Server) initializeIAMComponents() (service.IAMComponents, error) {
 		if err != nil {
 			return nil, &IAMComponentInitError{Component: "PIV activator", Cause: err}
 		}
-		s.logger.Infof("PIV invite activation enabled (roots: %s)", s.config.IAM.PIVLogin.CAFile)
+		s.logger.Infof("PIV invite activation enabled (roots: security.tls_ca_file %s)", s.config.Security.TLSCAFile)
 	}
 
 	components := &iamComponents{
@@ -1217,6 +1216,8 @@ func verifyFirstBootClaim(ctx context.Context, claim *firstBootClaim) error {
 // an administrator who had no usable credential. Anything added to first-boot
 // belongs BEFORE this call, never after.
 func (s *Server) grantFirstBootSuperAdmin(ctx context.Context, c *iamComponents, userID uint64) error {
+	// The first-boot administrator lives in the system tenant (#357).
+	ctx = tenantctx.WithTenant(ctx, qrdbsdk.SystemTenantID)
 	if _, err := c.adminManager.CreateAssignment(ctx, iam.CreateAdminAssignmentOptions{
 		UserID:    userID,
 		AdminRole: iam.AdminRoleSuperAdmin,
@@ -1293,7 +1294,21 @@ func linkGuardAdmins(m *iam.AdminManager) iam.LinkTargetAdminLister {
 	if m == nil {
 		return nil
 	}
-	return m
+	return systemAdminLister{m: m}
+}
+
+// systemAdminLister lets the federation link guard see every admin grant a
+// link target holds, system-scope grants included, whatever tenant the
+// login runs in: AdminManager.ListAssignments confines a tenant caller to
+// its own tenant's assignments, which would hide exactly the privileged
+// grants the guard exists to find.
+type systemAdminLister struct {
+	m *iam.AdminManager
+}
+
+// ListAssignments lists as the system tenant.
+func (l systemAdminLister) ListAssignments(ctx context.Context, opts iam.ListAdminAssignmentsOptions) ([]*iam.AdminAssignment, error) {
+	return l.m.ListAssignments(tenantctx.WithSystem(ctx), opts)
 }
 
 // reportUnusableAdministrators names every system super-admin grant and why it
@@ -1689,11 +1704,13 @@ const firstBootLeaderWait = 90 * time.Second
 // the readiness probe means no separate leadership API is required, and once it
 // succeeds the follow-on bootstrap writes commit against the same leader.
 func (s *Server) waitForAdminAssignmentsCheck(ctx context.Context, c *iamComponents) ([]*iam.AdminAssignment, error) {
+	// The first-boot administrator lives in the system tenant (#357).
+	ctx = tenantctx.WithTenant(ctx, qrdbsdk.SystemTenantID)
 	deadline := time.Now().Add(firstBootLeaderWait)
 	ticker := time.NewTicker(2 * time.Second)
 	defer ticker.Stop()
 	for {
-		assignments, err := c.adminManager.ListAssignments(ctx, iam.ListAdminAssignmentsOptions{
+		assignments, err := c.adminManager.ListAssignments(tenantctx.WithSystem(ctx), iam.ListAdminAssignmentsOptions{
 			ActiveOnly: true,
 			// UNLIMITED, and filtered to the role first-boot grants.
 			//
@@ -2119,6 +2136,10 @@ func (s *Server) registerIAMService(grpcServer *ggrpc.Server) {
 		iampb.RegisterPEPServiceServer(grpcServer, host.PEP)
 		s.logger.Info("Registered PEP gRPC service")
 	}
+	if host.PolicyDocuments != nil {
+		pb.RegisterPolicyDocumentServiceServer(grpcServer, host.PolicyDocuments)
+		s.logger.Info("Registered policy documents gRPC service")
+	}
 
 	// Register Session service (in-memory storage fallback: see
 	// buildSessionServer)
@@ -2220,6 +2241,9 @@ func (s *Server) buildIAMServer(getter iamComponentsGetter) iampb.IAMServiceServ
 	} else {
 		s.logger.Warn("QuicBaaS service does not resolve caller accounts; gRPC deletion RPCs will refuse every caller")
 	}
+	// The handler's argument check is asked with the same stored-user identity
+	// as the gate, so both decisions see the same roles and attributes.
+	iamServer.SetArgumentAuthorizer(s.grpcArgumentAuthorizer)
 	return iamServer
 }
 
@@ -2392,44 +2416,6 @@ func writeOrchestratorDaemonClient(path string, c *OrchestratorDaemonClient) err
 		return err
 	}
 	return os.Rename(tmp, path)
-}
-
-// PIVActivationRootsError indicates the iam.piv_login CA bundle configured for
-// PIV invite activation could not be loaded or parsed.
-type PIVActivationRootsError struct {
-	Path   string
-	Reason string
-	Cause  error
-}
-
-// Error implements the error interface.
-func (e *PIVActivationRootsError) Error() string {
-	msg := "piv activation roots: " + e.Reason + " (" + e.Path + ")"
-	if e.Cause != nil {
-		msg += ": " + e.Cause.Error()
-	}
-	return msg
-}
-
-// Unwrap returns the underlying cause.
-func (e *PIVActivationRootsError) Unwrap() error {
-	return e.Cause
-}
-
-// loadPIVActivationRoots reads the PEM CA bundle at path into a certificate
-// pool for PIV invite-activation chain verification. The path is the
-// operator's iam.piv_login.ca_file -- the same trust anchor the PIV login
-// endpoint verifies against.
-func loadPIVActivationRoots(path string) (*x509.CertPool, error) {
-	pemData, err := os.ReadFile(path)
-	if err != nil {
-		return nil, &PIVActivationRootsError{Path: path, Reason: "read failed", Cause: err}
-	}
-	pool := x509.NewCertPool()
-	if !pool.AppendCertsFromPEM(pemData) {
-		return nil, &PIVActivationRootsError{Path: path, Reason: "no certificates parsed"}
-	}
-	return pool, nil
 }
 
 // oidcRotationOp names the hosted OIDC signing key rotation in tenant-binding

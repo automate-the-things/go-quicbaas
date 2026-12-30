@@ -1,13 +1,57 @@
 # Data Encryption Keys — Engineering
 
-> **Status: NORMATIVE** · Last verified: 2026-08-19
+> **Status: NORMATIVE** · Last verified: 2026-12-23
 > Implementation contract for the DEK surface. Feature folder:
 > `docs/data-encryption-keys/`.
 
 ## Exported surface
 
-The SDK service is `quicbaas.DEK` (`sdk/go/client/dek`), reached through the
-composed client. Eleven methods:
+Two DEK surfaces reach users through `sdk/go`.
+
+### Tenant keyring
+
+go-qrdb's per-tenant keyring is the DEK service. go-qrdb's
+`transport.DEKClient` is re-exported as `quicbaas.QRDBDEKClient` (a type
+alias, with its `QRDBTenantDEK*` request and response types), reached by
+`Security().TenantDEK()` on every transport. On the embedded transport the
+node's keyring is wired in as `QRDBEmbeddedServicers.DEK`, from
+`Server.QRDBDEKServicer`, which checks the seal on every call. The verbs are
+status, rotate, retire, encrypt, decrypt and rewrap; every call acts on the
+caller's own tenant. The CLI is `quicbaas dek tenant`. go-qrdb owns the
+keyring itself; see
+[go-qrdb's tenant DEK engineering page](https://github.com/automate-the-things/go-qrdb/blob/main/docs/tenant-dek/engineering.md).
+
+Hop guards:
+
+- **REST and QUIC** (`sdk/go/transport/rest/qrdb_dek_client.go`): every verb
+  carries the tenant bearer-hop guard: the platform bearer is never sent on a
+  non-https hop, nor across a redirect to http or to another host:port.
+  Encrypt, decrypt, rewrap, rotate and retire also carry the secret-hop
+  guard: their only allowed hop is the configured https origin, and no
+  redirect is followed. A refusal is a non-retryable `CodeForbidden` error,
+  and nothing is sent on the refused hop.
+- **MCP** (`sdk/go/transport/mcp/qrdb_dek_client.go`): every verb sends the
+  platform bearer, on the session's initialize too, so every verb refuses a
+  non-https endpoint before the session starts, and every hop of its
+  initialize, authenticate and tool call must be https to the configured
+  host. Encrypt, decrypt and rewrap follow no redirect, even to the same
+  host. A refusal is a non-retryable `CodeForbidden` error wrapping
+  `*mcp.DEKHopError`, which names the verb and the reason, never the data.
+- **gRPC and Unix**: go-qrdb's gRPC client, with the platform bearer as
+  authorization metadata on each call.
+
+### Path-addressed DEK client
+
+`quicbaas.DEKClient` (`sdk/go/client/dek`), reached by `Security().DEK()`,
+sends eleven methods to the service `quicbaas.DEK`. No transport serves them
+(row #1653): the CLI verbs, the gRPC `DEKManagement` service, the
+`quicbaas_dek_*` MCP tools, the `/api/v1/kms/deks` REST routes and the embedded
+transport's `quicbaas.DEK/*` and `quicbaas.KMS/*DEK` routes are retired, and no
+capabilities report advertises the `dek` family (see [api.md](api.md)). Over the
+embedded transport the client answers unknown method. `Security().DEK()` is
+retired next. The store itself, in `pkg/service/kms.go`, stays until go-qrdb
+serves the safety interlock too; its removal is approved for then
+([SPEC.md](../SPEC.md)).
 
 | Method | Purpose |
 |---|---|
@@ -16,78 +60,100 @@ composed client. Eleven methods:
 | `ListDEKs` | Enumerate DEKs |
 | `DeleteDEK` | Remove a DEK |
 | `RotateDEK` | Generate a new version of a DEK |
-| `GetDEKStatus` | Report a DEK's state |
+| `GetDEKStatus` | Report a DEK's state and AEAD usage |
 | `SetDefaultDEK` | Nominate the DEK used when none is named |
-| `SetDEKSafety` | Engage the safety interlock |
-| `ClearDEKSafety` | Release the safety interlock |
-| `StartReencryption` | Begin re-encrypting data under a new DEK version |
-| `GetReencryptionProgress` | Poll that operation |
+| `SetDEKSafety` | Set the per-DEK AEAD usage limits |
+| `ClearDEKSafety` | Release the per-DEK limits |
+| `StartReencryption` | Refused with not-implemented (validates the request and tenant; rewrites nothing) |
+| `GetReencryptionProgress` | Report re-encryption state (idle; no operation runs) |
 
-A DEK is addressed by **path**, not by id. Every CLI verb but `list` takes a
-`<path>` positional (`cmd/quicbaas/dek.go:180-717`), and the REST routes are
-mounted as a wildcard subtree under `/api/v1/kms/deks/*` for the same reason.
+A DEK is addressed by **path**, scoped to the caller's tenant. The rest of
+this page is about this store.
 
 ## The safety interlock
 
-`SetDEKSafety` / `ClearDEKSafety` exist because the destructive operations in
-this feature are irreversible in a way that ordinary confirmation prompts do not
-adequately guard: deleting or rotating away a DEK makes data encrypted under it
-unreadable, and there is no undo.
+An AEAD key is only safe for a bounded number of encryptions (nonce reuse and
+the bytes-per-key bound). `SetDEKSafety` sets that bound for one DEK
+(`max_operations`, `max_bytes` and a `warning_percent`) in the AEAD safety
+tracker (`pkg/service/aead_safety.go`); `ClearDEKSafety` drops the per-DEK
+bound back to the default.
 
-The interlock is state on the server, not a CLI flag. That is deliberate — a
-flag protects against a typo in one shell, while server state protects against
-every path to the operation, including the API. Treat clearing the safety as its
-own audited action, not a step in a longer procedure.
+- Each use counted against the DEK (`RecordDEKEncrypt`) counts against the
+  bound. From the warning percentage on, each use logs a warning; the use that
+  reaches the bound is refused with an AEAD safety limit error, and every
+  later use is refused too.
+- **Rotation is the remedy, not one of the guarded uses.** `RotateDEK` gives a
+  new key version whose usage starts at zero. Rotating is never refused by
+  the interlock.
+- `GetDEKStatus` reports the usage the interlock counts (`usage_count`,
+  `bytes_used`).
 
-## Re-encryption is asynchronous
+What it bounds:
 
-`StartReencryption` returns as soon as the operation is accepted;
-`GetReencryptionProgress` is how you learn whether it finished. Two consequences
-for anything automating this:
+- **No verb encrypts under a path-addressed DEK.** The store has no encrypt
+  verb, and no production path calls `RecordDEKEncrypt`, so nothing counts a
+  use against the bound.
+- **go-qrdb's tenant keyring, which does the real encryption, has no
+  per-version use cap.** A cap there is go-qrdb's to add.
 
-- **Do not delete the old DEK version on the return of `StartReencryption`.**
-  It has not re-encrypted anything yet.
-- **A progress poll that stops early leaves data under mixed versions.** That is
-  a legal state — the reader resolves the version per record — but it means the
-  old version cannot be retired.
+## Re-encryption is not implemented
 
-## Persistence and key layout
+`StartReencryption` validates the request and the caller's tenant, then refuses
+with `ErrNotImplemented`. No data is rewritten, and `GetReencryptionProgress`
+reports an idle state because no operation runs. To move a tenant keyring
+ciphertext to the current version, use the keyring's rewrap.
 
-DEKs live under the barrier. A sealed barrier means DEKs are unreadable, which
-means data encrypted under them is unreadable: that chain is the point. See
-[`../barrier/architecture.md`](../barrier/architecture.md).
+## Persistence
 
-The wrapping key is the KMS's; see [`../kms/`](../kms/architecture.md). A DEK is
-never stored in the clear.
+The path-addressed store is an in-process map (`dekStore` in
+`pkg/service/kms.go`). It holds each DEK's generated key material as is, not
+wrapped by a KMS key, and keeps nothing on disk: every DEK is lost when the
+process exits.
 
-## Error semantics and fail-closed paths
-
-- A DEK operation against a **sealed** barrier fails; it does not queue and does
-  not degrade to an unencrypted path.
-- A destructive operation with the safety interlock **engaged** is refused. The
-  refusal is a distinct error from a permission denial — do not treat them
-  alike, because the remedy is different.
-- Re-encryption failure leaves records under their existing version. It does not
-  half-write a record.
+The tenant keyring is go-qrdb's: one record in the tenant's own store, under
+the tenant's barrier (see [architecture.md](architecture.md)).
 
 ## Configuration
 
-DEK behaviour is configured under the KMS block; there is no separate `dek:`
-section. See [`../kms/engineering.md`](../kms/engineering.md). Like most blocks
-in this repository, it is **config-file only** — `pkg/config/loader.go` reads
-one explicit list of environment variables and no DEK key appears in it.
+No configuration key or environment variable governs either surface.
 
 ## Test strategy
 
-- Unit tests cover the safety interlock's refusal paths and the path-addressing
-  rules.
-- The re-encryption progress path needs an integration test with a real barrier;
-  a unit test cannot exercise the asynchronous handoff meaningfully.
-- Any test that deletes a DEK must assert that data encrypted under it becomes
-  unreadable. A test that only asserts the delete returned success proves
-  nothing about the property the feature exists for.
-
-## Observability
-
-DEK operations are auditable events — creation, rotation, deletion and safety
-changes in particular. See [`../audit-logging/`](../audit-logging/user.md).
+- `pkg/service/kms_dek_interlock_test.go` proves the tracker's accounting:
+  set-safety, refusal at the bound, rotation back to zero usage and
+  clear-safety. It drives the tracker calls an encrypt path would make.
+- The REST hop guards are proven by
+  `sdk/go/transport/rest/qrdb_dek_client_test.go`
+  (`TestQRDBDEKClient_SecretVerbsRefusePlaintext`,
+  `TestQRDBDEKClient_BearerNeverSentOverPlaintext`,
+  `TestQRDBDEKClient_RefusesRedirects`,
+  `TestQRDBDEKClient_MutatingVerbsRefuseSameOrigin303`,
+  `TestQRDBDEKClient_HTTPSRoundTrip`) and by
+  `TestTenantDEK_REST_SendsPlatformBearer` and
+  `TestTenantDEK_REST_RefusesPlaintextHTTP` in `sdk/go/qrdb_dek_client_test.go`.
+- The MCP hop guard is proven by
+  `sdk/go/transport/mcp/qrdb_dek_hop_test.go` (`TestDEKHop_PlainEndpointRefused`,
+  `TestDEKHop_RedirectToPlainRefused`, `TestDEKHop_RedirectToForeignHostRefused`,
+  `TestDEKHop_DataVerbSameHostRedirectRefused`, `TestDEKHop_HTTPSRoundTrip`,
+  `TestDEKHop_RefusalIsForbidden`) and by `TestTenantDEK_MCP_SendsBearer` and
+  `TestTenantDEK_MCP_RefusesPlaintextHTTP` in `sdk/go/qrdb_dek_client_test.go`.
+- The gRPC and Unix bearer and the embedded tenant binding are proven by
+  `TestTenantDEK_GRPCAndUnix_SendPlatformBearer` and the
+  `TestTenantDEK_Embedded*` tests in `sdk/go/qrdb_dek_client_test.go`.
+- `TestDEKPathAddressedSurfaceRetired` (`test/integration/cli`) proves that
+  no `/api/v1/kms/deks` route is served on REST and QUIC and that no
+  `quicbaas_dek_*` tool is served on MCP.
+  `TestDEKPathAddressedSurfaceRetired_Embedded` (`test/integration/transport`)
+  proves it on the embedded transport.
+- The keyring re-export is proven by `sdk/go/qrdb_dek_reexport_test.go`,
+  `sdk/go/qrdb_embedded_dek_test.go` and `cmd/quicbaas/embedded_qrdb_test.go`
+  (rotation on a real node's keyring).
+- `TestDEKTenantKeyring` (`test/integration/cli/dek_tenant_test.go`) drives
+  `quicbaas dek tenant` on every enabled transport in a fresh tenant: the
+  tenant admin rotates and retires, and a tenant operator (go-qrdb's Operator
+  role) encrypts, decrypts and rewraps, since go-qrdb's Admin role holds no
+  data-encryption grant. It proves that a wrong AAD is refused, that the
+  current version cannot be retired, and that after retirement a ciphertext
+  under the retired version is unreadable while its rewrapped copy opens.
+- Any test that deletes or retires a key must assert that data encrypted
+  under it becomes unreadable.

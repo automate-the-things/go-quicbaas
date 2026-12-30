@@ -16,6 +16,9 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"testing"
 	"time"
@@ -23,8 +26,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/jeremyhahn/go-quicbaas/pkg/storage"
-	"github.com/jeremyhahn/go-quicbaas/pkg/storage/memory"
 	quicbaas "github.com/jeremyhahn/go-quicbaas/sdk/go"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/rag"
 )
@@ -100,6 +101,7 @@ func (m *mockRAGSDKClient) DataStore() (quicbaas.QRDBKVStore, error) { return ni
 
 func (m *mockRAGSDKClient) BarrierCeremonyMgmt() quicbaas.BarrierCeremonyService  { return nil }
 func (m *mockRAGSDKClient) TenantMgmtService() quicbaas.TenantService             { return nil }
+func (m *mockRAGSDKClient) Compute() quicbaas.ComputeService                      { return nil }
 func (m *mockRAGSDKClient) Barrier() (quicbaas.QRDBBarrierClient, error)          { return nil, nil }
 func (m *mockRAGSDKClient) BarrierCeremony() (quicbaas.QRDBCeremonyClient, error) { return nil, nil }
 func (m *mockRAGSDKClient) SealStore() (quicbaas.QRDBSealStoreClient, error)      { return nil, nil }
@@ -107,7 +109,10 @@ func (m *mockRAGSDKClient) TenantMgmt() (quicbaas.QRDBTenantClient, error)      
 func (m *mockRAGSDKClient) CustodianGroup() (quicbaas.QRDBCustodianGroupClient, error) {
 	return nil, nil
 }
-func (m *mockRAGSDKClient) Share() (quicbaas.QRDBShareClient, error) { return nil, nil }
+func (m *mockRAGSDKClient) Share() (quicbaas.QRDBShareClient, error)               { return nil, nil }
+func (m *mockRAGSDKClient) QRDBCluster() (*quicbaas.QRDBClusterClient, error)      { return nil, nil }
+func (m *mockRAGSDKClient) QRDBMembership() (quicbaas.QRDBMembershipClient, error) { return nil, nil }
+func (m *mockRAGSDKClient) QRDBRebalance() (quicbaas.QRDBRebalanceClient, error)   { return nil, nil }
 
 func (m *mockRAGSDKClient) RAG() quicbaas.RAGClient {
 	if m.ragClient != nil {
@@ -120,11 +125,12 @@ func (m *mockRAGSDKClient) Close() error {
 	return nil
 }
 
-func (m *mockRAGSDKClient) Project() quicbaas.ProjectClient { return nil }
-func (m *mockRAGSDKClient) SDLC() quicbaas.SDLCClient       { return nil }
-func (m *mockRAGSDKClient) Prompts() quicbaas.PromptsClient { return nil }
-func (m *mockRAGSDKClient) Agents() quicbaas.AgentsClient   { return nil }
-func (m *mockRAGSDKClient) Account() quicbaas.AccountClient { return nil }
+func (m *mockRAGSDKClient) Project() quicbaas.ProjectClient                 { return nil }
+func (m *mockRAGSDKClient) SDLC() quicbaas.SDLCClient                       { return nil }
+func (m *mockRAGSDKClient) Prompts() quicbaas.PromptsClient                 { return nil }
+func (m *mockRAGSDKClient) Agents() quicbaas.AgentsClient                   { return nil }
+func (m *mockRAGSDKClient) PolicyDocuments() quicbaas.PolicyDocumentsClient { return nil }
+func (m *mockRAGSDKClient) Account() quicbaas.AccountClient                 { return nil }
 
 func (m *mockRAGSDKClient) Orchestrator() quicbaas.OrchestratorClient { return nil }
 
@@ -281,6 +287,86 @@ func TestRunRAGQueryCommand_Success(t *testing.T) {
 	assert.Equal(t, "test query", capturedReq.Query)
 	assert.Equal(t, "test-namespace", capturedReq.Namespace)
 	assert.Equal(t, 10, capturedReq.TopK)
+}
+
+// TestRunRAGQueryCommand_MinScoreFlag checks that an explicit --min-score 0
+// is sent as set, so the server disables the similarity filter instead of
+// applying its default, and that an unset flag is not marked as set.
+func TestRunRAGQueryCommand_MinScoreFlag(t *testing.T) {
+	restore := saveAndRestoreRAGState(t)
+	defer restore()
+
+	var capturedReq *rag.QueryRequest
+	mockRAG := &mockRAGClient{
+		QueryFunc: func(ctx context.Context, req *rag.QueryRequest) (*rag.QueryResponse, error) {
+			capturedReq = req
+			return &rag.QueryResponse{Context: "ctx"}, nil
+		},
+	}
+	sdkClientFactory = func() (quicbaas.Client, error) {
+		return &mockRAGSDKClient{ragClient: mockRAG}, nil
+	}
+	globalTimeout = 30 * time.Second
+	outputFormat = "json"
+
+	cmd := newRAGQueryCommand()
+	ragNamespace = "test-namespace"
+	require.NoError(t, cmd.Flags().Set("min-score", "0"))
+	require.NoError(t, runRAGQueryCommand(cmd, []string{"test query"}))
+	require.NotNil(t, capturedReq)
+	assert.Equal(t, float32(0), capturedReq.MinScore)
+	assert.True(t, capturedReq.MinScoreSet, "an explicit --min-score 0 is sent")
+
+	capturedReq = nil
+	cmd = newRAGQueryCommand()
+	ragNamespace = "test-namespace"
+	require.NoError(t, runRAGQueryCommand(cmd, []string{"test query"}))
+	require.NotNil(t, capturedReq)
+	assert.False(t, capturedReq.MinScoreSet, "an unset --min-score keeps the server default")
+	assert.Zero(t, capturedReq.MinScore, "an unset --min-score sends no threshold")
+}
+
+// TestRunRAGQueryCommand_MinScoreOnTheWire drives the query command through
+// the SDK's REST transport and checks the request body: an omitted
+// --min-score sends no min_score at all, an explicit 0 sends 0.
+func TestRunRAGQueryCommand_MinScoreOnTheWire(t *testing.T) {
+	restore := saveAndRestoreRAGState(t)
+	defer restore()
+
+	var bodies []map[string]json.RawMessage
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer r.Body.Close()
+		var raw map[string]json.RawMessage
+		body, err := io.ReadAll(r.Body)
+		assert.NoError(t, err)
+		assert.NoError(t, json.Unmarshal(body, &raw))
+		bodies = append(bodies, raw)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"context":"","tokens":0,"truncated":false,"result_count":0}`))
+	}))
+	defer server.Close()
+
+	sdkClientFactory = func() (quicbaas.Client, error) {
+		return quicbaas.NewClient(server.URL, quicbaas.WithREST())
+	}
+	globalTimeout = 30 * time.Second
+	outputFormat = "json"
+
+	cmd := newRAGQueryCommand()
+	ragNamespace = "test-namespace"
+	require.NoError(t, runRAGQueryCommand(cmd, []string{"omitted"}))
+
+	cmd = newRAGQueryCommand()
+	ragNamespace = "test-namespace"
+	require.NoError(t, cmd.Flags().Set("min-score", "0"))
+	require.NoError(t, runRAGQueryCommand(cmd, []string{"explicit zero"}))
+
+	require.Len(t, bodies, 2)
+	_, sent := bodies[0]["min_score"]
+	assert.False(t, sent, "an omitted --min-score sends no min_score: %v", bodies[0])
+	zero, sent := bodies[1]["min_score"]
+	require.True(t, sent, "an explicit --min-score 0 is sent")
+	assert.JSONEq(t, "0", string(zero))
 }
 
 func TestRunRAGQueryCommand_EmptyQuery(t *testing.T) {
@@ -579,402 +665,4 @@ func TestRunRAGContextCommand_ClientError(t *testing.T) {
 	err = runRAGContextCommand(cmd, []string{})
 
 	require.Error(t, err)
-}
-
-func TestMemoryBatchAdapter_CommitSuccess(t *testing.T) {
-	ensureTestLoggerInitialized(t)
-
-	memStorage := memory.New(log)
-
-	batch := &memoryBatchAdapter{
-		storage: memStorage,
-	}
-
-	// Put a valid key first
-	err := batch.Set([]byte("good-key"), []byte("good-value"))
-	assert.NoError(t, err)
-
-	// Commit should succeed
-	err = batch.Commit()
-	assert.NoError(t, err)
-
-	// Verify the data was written
-	val, err := memStorage.Get([]byte("good-key"))
-	assert.NoError(t, err)
-	assert.Equal(t, []byte("good-value"), val)
-}
-
-func TestMemoryBatchAdapter_Delete(t *testing.T) {
-	ensureTestLoggerInitialized(t)
-
-	memStorage := memory.New(log)
-
-	// First put a key directly
-	err := memStorage.Set([]byte("to-delete"), []byte("value"))
-	require.NoError(t, err)
-
-	batch := &memoryBatchAdapter{
-		storage: memStorage,
-	}
-
-	// Queue delete
-	err = batch.Delete([]byte("to-delete"))
-	assert.NoError(t, err)
-
-	// Commit should delete the key
-	err = batch.Commit()
-	assert.NoError(t, err)
-
-	// Verify deletion
-	_, err = memStorage.Get([]byte("to-delete"))
-	assert.Error(t, err)
-}
-
-func TestMemoryBatchAdapter_Rollback(t *testing.T) {
-	ensureTestLoggerInitialized(t)
-
-	memStorage := memory.New(log)
-
-	batch := &memoryBatchAdapter{
-		storage: memStorage,
-	}
-
-	// Queue some operations
-	err := batch.Set([]byte("key1"), []byte("val1"))
-	assert.NoError(t, err)
-	err = batch.Set([]byte("key2"), []byte("val2"))
-	assert.NoError(t, err)
-
-	// Rollback should clear ops
-	err = batch.Rollback()
-	assert.NoError(t, err)
-
-	// Commit after rollback should be a no-op
-	err = batch.Commit()
-	assert.NoError(t, err)
-
-	// Keys should not exist
-	_, err = memStorage.Get([]byte("key1"))
-	assert.Error(t, err)
-}
-
-func TestMemoryBatchAdapter_Close(t *testing.T) {
-	ensureTestLoggerInitialized(t)
-
-	memStorage := memory.New(log)
-
-	batch := &memoryBatchAdapter{
-		storage: memStorage,
-	}
-
-	err := batch.Set([]byte("key1"), []byte("val1"))
-	assert.NoError(t, err)
-
-	// Close should call Rollback internally
-	err = batch.Close()
-	assert.NoError(t, err)
-}
-
-// --------------------------------------------------------------------------
-// memoryIteratorAdapter tests (covers SeekToFirst, SeekToLast, Seek,
-// Next, Prev, Valid, Key, Value, Error, Close)
-// --------------------------------------------------------------------------
-
-func TestMemoryIteratorAdapter_WithData(t *testing.T) {
-	ensureTestLoggerInitialized(t)
-
-	memStorage := memory.New(log)
-	err := memStorage.Set([]byte("aaa"), []byte("v1"))
-	require.NoError(t, err)
-	err = memStorage.Set([]byte("bbb"), []byte("v2"))
-	require.NoError(t, err)
-	err = memStorage.Set([]byte("ccc"), []byte("v3"))
-	require.NoError(t, err)
-
-	opts := &storage.IteratorOptions{
-		LowerBound: []byte("aaa"),
-		UpperBound: []byte("ddd"),
-	}
-	it := &memoryIteratorAdapter{storage: memStorage, opts: opts}
-
-	// SeekToFirst
-	assert.True(t, it.SeekToFirst())
-	assert.True(t, it.Valid())
-	assert.Equal(t, []byte("aaa"), it.Key())
-	assert.Equal(t, []byte("v1"), it.Value())
-	assert.NoError(t, it.Error())
-
-	// Next
-	assert.True(t, it.Next())
-	assert.Equal(t, []byte("bbb"), it.Key())
-
-	assert.True(t, it.Next())
-	assert.Equal(t, []byte("ccc"), it.Key())
-
-	// Next past end
-	assert.False(t, it.Next())
-
-	// SeekToLast
-	assert.True(t, it.SeekToLast())
-	assert.Equal(t, []byte("ccc"), it.Key())
-
-	// Prev
-	assert.True(t, it.Prev())
-	assert.Equal(t, []byte("bbb"), it.Key())
-
-	// Prev past start
-	assert.True(t, it.Prev())
-	assert.Equal(t, []byte("aaa"), it.Key())
-	assert.False(t, it.Prev())
-
-	// Close
-	err = it.Close()
-	assert.NoError(t, err)
-	assert.Nil(t, it.results)
-}
-
-func TestMemoryIteratorAdapter_NilOpts(t *testing.T) {
-	ensureTestLoggerInitialized(t)
-
-	memStorage := memory.New(log)
-	err := memStorage.Set([]byte("key1"), []byte("val1"))
-	require.NoError(t, err)
-
-	it := &memoryIteratorAdapter{storage: memStorage, opts: nil}
-
-	// SeekToFirst with nil opts should still work
-	assert.True(t, it.SeekToFirst())
-	assert.True(t, it.Valid())
-	assert.Equal(t, []byte("key1"), it.Key())
-}
-
-func TestMemoryIteratorAdapter_SeekToLast_NilOpts(t *testing.T) {
-	ensureTestLoggerInitialized(t)
-
-	memStorage := memory.New(log)
-	err := memStorage.Set([]byte("x1"), []byte("v1"))
-	require.NoError(t, err)
-	err = memStorage.Set([]byte("x2"), []byte("v2"))
-	require.NoError(t, err)
-
-	it := &memoryIteratorAdapter{storage: memStorage, opts: nil}
-
-	assert.True(t, it.SeekToLast())
-	assert.Equal(t, []byte("x2"), it.Key())
-}
-
-func TestMemoryIteratorAdapter_Seek(t *testing.T) {
-	ensureTestLoggerInitialized(t)
-
-	memStorage := memory.New(log)
-	err := memStorage.Set([]byte("aaa"), []byte("v1"))
-	require.NoError(t, err)
-	err = memStorage.Set([]byte("bbb"), []byte("v2"))
-	require.NoError(t, err)
-	err = memStorage.Set([]byte("ccc"), []byte("v3"))
-	require.NoError(t, err)
-
-	t.Run("SeekExact", func(t *testing.T) {
-		it := &memoryIteratorAdapter{storage: memStorage, opts: nil}
-		assert.True(t, it.Seek([]byte("bbb")))
-		assert.Equal(t, []byte("bbb"), it.Key())
-	})
-
-	t.Run("SeekWithOpts", func(t *testing.T) {
-		opts := &storage.IteratorOptions{
-			UpperBound: []byte("ddd"),
-		}
-		it := &memoryIteratorAdapter{storage: memStorage, opts: opts}
-		assert.True(t, it.Seek([]byte("aaa")))
-		assert.Equal(t, []byte("aaa"), it.Key())
-	})
-}
-
-func TestMemoryIteratorAdapter_InvalidPosition(t *testing.T) {
-	ensureTestLoggerInitialized(t)
-
-	memStorage := memory.New(log)
-	it := &memoryIteratorAdapter{storage: memStorage, opts: nil}
-
-	// Before any seek, position is invalid
-	assert.False(t, it.Valid())
-	assert.Nil(t, it.Key())
-	assert.Nil(t, it.Value())
-}
-
-func TestMemoryIteratorAdapter_Empty(t *testing.T) {
-	ensureTestLoggerInitialized(t)
-
-	memStorage := memory.New(log)
-	it := &memoryIteratorAdapter{storage: memStorage, opts: nil}
-
-	// SeekToFirst on empty storage
-	assert.False(t, it.SeekToFirst())
-	assert.False(t, it.SeekToLast())
-	assert.False(t, it.Seek([]byte("anything")))
-}
-
-// --------------------------------------------------------------------------
-// memorySnapshotAdapter tests (covers Get, NewIterator, Close)
-// --------------------------------------------------------------------------
-
-func TestMemorySnapshotAdapter_Get(t *testing.T) {
-	data := map[string][]byte{
-		"snap-k1": []byte("snap-v1"),
-		"snap-k2": []byte("snap-v2"),
-	}
-	snap := &memorySnapshotAdapter{data: data}
-
-	val, err := snap.Get([]byte("snap-k1"))
-	assert.NoError(t, err)
-	assert.Equal(t, []byte("snap-v1"), val)
-}
-
-func TestMemorySnapshotAdapter_Get_NotFound(t *testing.T) {
-	data := map[string][]byte{}
-	snap := &memorySnapshotAdapter{data: data}
-
-	val, err := snap.Get([]byte("missing"))
-	assert.Error(t, err)
-	assert.Nil(t, val)
-}
-
-func TestMemorySnapshotAdapter_NewIterator(t *testing.T) {
-	data := map[string][]byte{
-		"k1": []byte("v1"),
-		"k2": []byte("v2"),
-	}
-	snap := &memorySnapshotAdapter{data: data}
-
-	iter := snap.NewIterator(nil)
-	require.NotNil(t, iter)
-	defer iter.Close()
-
-	assert.True(t, iter.SeekToFirst())
-	assert.True(t, iter.Valid())
-}
-
-func TestMemorySnapshotAdapter_Close(t *testing.T) {
-	data := map[string][]byte{
-		"k1": []byte("v1"),
-	}
-	snap := &memorySnapshotAdapter{data: data}
-
-	err := snap.Close()
-	assert.NoError(t, err)
-	assert.Nil(t, snap.data)
-}
-
-// --------------------------------------------------------------------------
-// snapshotIteratorAdapter tests (covers SeekToFirst, SeekToLast, Seek,
-// Next, Prev, Valid, Key, Value, Error, Close)
-// --------------------------------------------------------------------------
-
-func TestSnapshotIteratorAdapter_Navigation(t *testing.T) {
-	data := map[string][]byte{
-		"alpha": []byte("v1"),
-		"beta":  []byte("v2"),
-		"gamma": []byte("v3"),
-	}
-	it := &snapshotIteratorAdapter{data: data}
-
-	// SeekToFirst
-	assert.True(t, it.SeekToFirst())
-	assert.True(t, it.Valid())
-	assert.NotNil(t, it.Key())
-	assert.NotNil(t, it.Value())
-	assert.NoError(t, it.Error())
-
-	// Verify all keys are reachable
-	keys := make(map[string]bool)
-	keys[string(it.Key())] = true
-	for it.Next() {
-		keys[string(it.Key())] = true
-	}
-	assert.Len(t, keys, 3)
-	assert.True(t, keys["alpha"])
-	assert.True(t, keys["beta"])
-	assert.True(t, keys["gamma"])
-
-	// Next past end
-	assert.False(t, it.Next())
-
-	// SeekToLast
-	assert.True(t, it.SeekToLast())
-	assert.True(t, it.Valid())
-
-	// Prev through all
-	count := 1
-	for it.Prev() {
-		count++
-	}
-	assert.Equal(t, 3, count)
-
-	// Prev past beginning
-	assert.False(t, it.Prev())
-}
-
-func TestSnapshotIteratorAdapter_Seek(t *testing.T) {
-	data := map[string][]byte{
-		"aaa": []byte("1"),
-		"bbb": []byte("2"),
-		"ccc": []byte("3"),
-	}
-
-	t.Run("SeekExact", func(t *testing.T) {
-		it := &snapshotIteratorAdapter{data: data}
-		found := it.Seek([]byte("bbb"))
-		assert.True(t, found)
-		assert.True(t, it.Valid())
-	})
-
-	t.Run("SeekReturns", func(t *testing.T) {
-		// Seek with a target past all keys returns false
-		it := &snapshotIteratorAdapter{data: data}
-		found := it.Seek([]byte("zzz"))
-		// Seek returns false because no key >= "zzz" exists
-		assert.False(t, found)
-	})
-}
-
-func TestSnapshotIteratorAdapter_Empty(t *testing.T) {
-	it := &snapshotIteratorAdapter{data: map[string][]byte{}}
-
-	assert.False(t, it.SeekToFirst())
-	assert.False(t, it.SeekToLast())
-	assert.False(t, it.Seek([]byte("x")))
-	assert.False(t, it.Valid())
-	assert.Nil(t, it.Key())
-	assert.Nil(t, it.Value())
-	assert.NoError(t, it.Error())
-}
-
-func TestSnapshotIteratorAdapter_Close(t *testing.T) {
-	data := map[string][]byte{
-		"k1": []byte("v1"),
-	}
-	it := &snapshotIteratorAdapter{data: data}
-
-	err := it.Close()
-	assert.NoError(t, err)
-	assert.Nil(t, it.keys)
-}
-
-// --------------------------------------------------------------------------
-// createStorageFromURL edge cases
-// --------------------------------------------------------------------------
-
-func TestCreateStorageFromURL_InvalidScheme(t *testing.T) {
-	ensureTestLoggerInitialized(t)
-
-	_, err := createStorageFromURL("unknown://path")
-	assert.Error(t, err)
-	assert.Contains(t, err.Error(), "unsupported storage scheme")
-}
-
-func TestCreateStorageFromURL_EmptyURL(t *testing.T) {
-	ensureTestLoggerInitialized(t)
-
-	_, err := createStorageFromURL("")
-	assert.Error(t, err)
 }

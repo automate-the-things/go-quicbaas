@@ -706,6 +706,14 @@ func (s *OrchestratorServer) StartJob(ctx context.Context, req *pb.OrchestratorS
 		return nil, status.Error(codes.InvalidArgument, "description is required")
 	}
 
+	// A workflow file is a path on the daemon's own filesystem: a network
+	// caller may not name one, and its load errors would describe that
+	// filesystem to the caller. Register the workflow with CreateWorkflow and
+	// start the job by workflow_name.
+	if req.GetWorkflowFile() != "" {
+		return nil, status.Error(codes.InvalidArgument, "workflow_file is not accepted over gRPC; register the workflow with CreateWorkflow and pass workflow_name")
+	}
+
 	tenantCtx, tenantID, err := orchestratorTenant(ctx, req.GetTenantId())
 	if err != nil {
 		return nil, err
@@ -720,7 +728,6 @@ func (s *OrchestratorServer) StartJob(ctx context.Context, req *pb.OrchestratorS
 		MaxIterations: int(req.MaxIterations),
 		PollInterval:  req.PollInterval,
 		WorkflowName:  req.GetWorkflowName(),
-		WorkflowFile:  req.GetWorkflowFile(),
 		Runner:        req.GetRunner(),
 		TaskID:        req.GetTaskId(),
 		Attempt:       int(req.GetAttempt()),
@@ -2276,6 +2283,13 @@ func convertOrchestratorError(err error) error {
 		return status.Error(codes.InvalidArgument, err.Error())
 	}
 
+	// A project whose intake is closed -- parked, or closed by its signed
+	// intake policy (admission.RefusedError) -- refuses new work on purpose:
+	// the caller's condition, as REST's 409 says, never a server fault.
+	if stderrors.Is(err, orchestration.ErrProjectParked) {
+		return status.Error(codes.FailedPrecondition, err.Error())
+	}
+
 	var agentSvcErr *orchestration.AgentServiceError
 	if stderrors.As(err, &agentSvcErr) {
 		return status.Error(codes.Internal, agentSvcErr.Error())
@@ -2430,6 +2444,9 @@ func (s *OrchestratorServer) SubmitTaskArtifacts(ctx context.Context, req *pb.Su
 	}
 
 	artifacts := protoArtifactsToService(req.GetArtifacts())
+	if err := orchestration.RefuseReservedArtifacts(artifacts); err != nil {
+		return nil, status.Error(codes.InvalidArgument, err.Error())
+	}
 
 	if err := s.agentSvc.SubmitTaskArtifacts(tenantCtx, tenantID, req.GetTaskId(), artifacts); err != nil {
 		return nil, convertArtifactError(err)

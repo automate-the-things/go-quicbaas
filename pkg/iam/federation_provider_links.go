@@ -36,6 +36,44 @@ type ProviderLinkRemover interface {
 	DeleteLinksForProvider(ctx context.Context, tenantID, providerID string, created time.Time) ([]*FederatedIdentity, error)
 }
 
+// ProviderDeleteMarker is implemented by a provider store that can set or
+// clear a stored provider's deletion marker without validating the record,
+// so a provider stored before a later validation rule can still be deleted.
+type ProviderDeleteMarker interface {
+	SetProviderDeletePending(ctx context.Context, tenantID, providerID string, pending bool) error
+}
+
+// setDeletePending sets or clears provider's deletion marker in the store,
+// through ProviderDeleteMarker when the store implements it.
+func (m *DefaultFederationManager) setDeletePending(ctx context.Context, provider *ExternalProvider, pending bool) error {
+	if store, ok := m.providerStorage.(providerIncarnationStore); ok {
+		return store.SetProviderDeletePendingIf(ctx, provider.TenantID, provider.ID, provider.Created, pending)
+	}
+	if marker, ok := m.providerStorage.(ProviderDeleteMarker); ok {
+		return marker.SetProviderDeletePending(ctx, provider.TenantID, provider.ID, pending)
+	}
+	updated := *provider
+	updated.DeletePending = pending
+	return m.providerStorage.UpdateProvider(ctx, &updated)
+}
+
+// deleteProviderRecord removes the provider record only while the stored
+// provider is the incarnation the delete read. A store without a
+// conditional delete is checked first and deleted after.
+func (m *DefaultFederationManager) deleteProviderRecord(ctx context.Context, provider *ExternalProvider) error {
+	if store, ok := m.providerStorage.(providerIncarnationStore); ok {
+		return store.DeleteProviderIf(ctx, provider.TenantID, provider.ID, provider.Created)
+	}
+	stored, err := m.providerStorage.GetProvider(ctx, provider.TenantID, provider.ID)
+	if err != nil {
+		return err
+	}
+	if stored == nil || !stored.Created.Equal(provider.Created) {
+		return providerReplacedError(provider.ID)
+	}
+	return m.providerStorage.DeleteProvider(ctx, provider.TenantID, provider.ID)
+}
+
 // linkOfOtherGeneration reports whether link is stamped with a provider
 // generation other than created.
 func linkOfOtherGeneration(link *FederatedIdentity, created time.Time) bool {
@@ -122,33 +160,27 @@ const (
 // grant. Only a provider that can gain no links and has none seen deletes
 // without it. It fails closed: a link lookup that errors refuses the delete,
 // and so does a context whose caller grant decider is missing or denies.
-func (m *DefaultFederationManager) requireProviderDeleteGrant(ctx context.Context, provider *ExternalProvider) error {
+func (m *DefaultFederationManager) requireProviderDeleteGrant(ctx context.Context, provider *ExternalProvider) (granted bool, err error) {
 	permission := providerDeleteGrantResource + ":" + providerDeleteGrantAction
 	linked, err := m.HasProviderLinks(ctx, provider.TenantID, provider.ID)
 	if err != nil {
-		return &dberrors.QBError{
+		return false, &dberrors.QBError{
 			Code: dberrors.ErrForbidden,
 			Op:   "iam.federation.delete",
 			Err:  &ProviderDeleteGrantError{ProviderID: provider.ID, Permission: permission, Undecided: true, Cause: err},
 		}
 	}
 	if !linked && !provider.AllowLinking && !provider.AutoProvision {
-		return nil
+		return false, nil
 	}
-	return m.requireCallerDeleteGrant(ctx, provider, permission)
-}
-
-// requireCallerDeleteGrant asks the caller grant decider bound in ctx for
-// roles:assign and wraps a refusal as a ProviderDeleteGrantError.
-func (m *DefaultFederationManager) requireCallerDeleteGrant(ctx context.Context, provider *ExternalProvider, permission string) error {
 	if err := RequireCallerGrant(ctx, providerDeleteGrantResource, providerDeleteGrantAction); err != nil {
-		return &dberrors.QBError{
+		return false, &dberrors.QBError{
 			Code: dberrors.ErrForbidden,
 			Op:   "iam.federation.delete",
 			Err:  &ProviderDeleteGrantError{ProviderID: provider.ID, Permission: permission, Cause: err},
 		}
 	}
-	return nil
+	return true, nil
 }
 
 // ensureNoRemainingLinks refuses registering provider under an ID that
@@ -245,6 +277,9 @@ func (m *MemoryFederationStorage) DeleteLinksForProvider(_ context.Context, tena
 type providerLinkEntry struct {
 	key    string
 	fullID string
+	// raw is the index value as read, so a removal of the entry is
+	// conditional on the entry still holding it.
+	raw string
 }
 
 // providerLinkIndex returns the external-id index entries under providerID in
@@ -262,8 +297,12 @@ func (s *BackendFederationStorage) providerLinkIndex(ctx context.Context, provid
 			if !strings.HasPrefix(key, prefix) {
 				return nil
 			}
+			// A released tombstone names no link.
+			if isReleasedLinkIndex(value) {
+				return nil
+			}
 			_, fullID := decodeTenantID(string(value))
-			entries = append(entries, providerLinkEntry{key: key, fullID: fullID})
+			entries = append(entries, providerLinkEntry{key: key, fullID: fullID, raw: string(value)})
 			return nil
 		}); err != nil {
 			return nil, err
@@ -293,7 +332,10 @@ func (s *BackendFederationStorage) DeleteLinksForProvider(ctx context.Context, t
 			if !dberrors.IsNotFound(err) {
 				return removed, err
 			}
-			if err := s.deleteIfPresent(ctx, entry.key); err != nil {
+			// A record-less entry is removed only while it still holds
+			// the value read: a link that claimed the key meanwhile
+			// wrote its record first and keeps its index.
+			if _, err := s.deleteExternalIndexIfOwned(ctx, entry.key, entry.raw); err != nil {
 				return removed, err
 			}
 			continue

@@ -85,17 +85,17 @@ func buildHeartbeatClient(t *testing.T, identity *orchestration.AgentIdentity) (
 	t.Helper()
 	rt, err := NewRuntime(RuntimeConfig{
 		Backends: map[string]orchestration.AgentBackend{"acp": &spawnBackend{}},
-		Logger:   &testLogger{t: t},
+		Logger:   newTestLogger(t),
 	})
 	if err != nil {
 		t.Fatalf("runtime: %v", err)
 	}
 	lis := bufconn.Listen(spawnServerBufSize)
 	srv, err := NewGRPCSpawnServer(GRPCSpawnServerDeps{
-		Runtime:          rt,
-		BindAddr:         "bufnet",
-		Logger:           &testLogger{t: t},
-		ListenerOverride: lis,
+		Runtime:           rt,
+		BindAddr:          "bufnet",
+		Logger:            newTestLogger(t),
+		InProcessListener: lis,
 	})
 	if err != nil {
 		t.Fatalf("NewGRPCSpawnServer: %v", err)

@@ -35,9 +35,25 @@ import (
 // loop's return.
 const jobConcludeTimeout = 30 * time.Second
 
-// SetNode names this daemon on every lease and job status it writes.
+// SetNode names this daemon on every lease and job status it writes, and
+// starts a new incarnation of it: the turn admissions it holds name the
+// incarnation, so a node restarted under the same name is not mistaken for
+// the one that held them (account_admission_orphans.go).
 func (s *agentServiceImpl) SetNode(node string) {
 	s.node = node
+	s.incarnation = newNodeIncarnation()
+	s.incarnationStarted = time.Now().UTC()
+}
+
+// SetStoreAuditor routes the service's own audited actions, such as
+// clearing an orphaned turn admission, to auditor. Nil disables them.
+func (s *agentServiceImpl) SetStoreAuditor(auditor StoreAuditor) {
+	s.auditor = auditor
+}
+
+// storeAuditor is the service's audit sink, or nil when none is wired.
+func (s *agentServiceImpl) storeAuditor() StoreAuditor {
+	return s.auditor
 }
 
 // SetJobLeaseStore replaces the lease store, and the TTL leases are judged
@@ -59,14 +75,12 @@ func (s *agentServiceImpl) SetJobLeaseStore(store JobLeaseStore, ttl time.Durati
 // a live lease on that subject held by another job.
 //
 // WHY BEFORE THE RECORD. The lease is acquired by the run itself, so a
-// StartJob for a subject already in flight used to succeed, create the job,
-// and have it fail minutes later with "job lease: held by another job" —
-// a failed job in the queue for what was a duplicate, not a failure. The
-// triage backstop produced one every fifteen minutes for as long as a
-// project's pass ran longer than its interval (six on the burn-in node in
-// eight hours, 2026-09-21), and the scheduler's own "already running" branch
-// never saw the refusal it was written for. Refusing here is what makes
-// that branch true.
+// StartJob for a subject already in flight would otherwise succeed, create the
+// job, and have it fail later with "job lease: held by another job" — a failed
+// job in the queue for what is a duplicate, not a failure. A caller on a timer,
+// like the triage backstop, would produce one at every interval for as long as
+// a pass runs longer than that interval, and the scheduler's own "already
+// running" branch would never see the refusal it is written for.
 //
 // THE RULE IS THE STORE'S RULE, jobLeaseAdmits, applied to the same key the
 // run will write, so a contender this refuses is one acquire would have
@@ -124,8 +138,8 @@ func (s *agentServiceImpl) finishJob(tenantID string, run *JobRun, cancel contex
 	}
 	// EVERY TERMINAL PATH, NOT ONLY THE DISCARD HOOK. A runner that closes
 	// what it spawned finds nothing left to do here; one that failed, was
-	// aborted mid-stage or panicked never got to its discard, and until this
-	// call its sessions stayed ACTIVE with no process behind them. The
+	// aborted mid-stage or panicked never got to its discard, and without this
+	// call its sessions would stay ACTIVE with no process behind them. The
 	// conclusion is driven from the durable records, so it covers sessions the
 	// run stopped tracking as well as the ones it still holds.
 	s.concludeJobSessions(tenantID, status.JobID)
@@ -170,12 +184,11 @@ func (s *agentServiceImpl) concludeLoop(tenantID string, run *JobRun, status *Jo
 // logAttribution says WHOSE FAULT a failed job was, once, on the goroutine
 // that ran it.
 //
-// IT USED TO SAY "charged as a failure of the work" FOR EVERY PARK, including
-// the ones it had just classified as an operator's to repair — two consecutive
-// lines about one job, the second contradicting the first (go-quicbaas#908).
-// The line is what a person greps when the accounting looks wrong, so a line
-// that disagrees with the accounting is worse than no line: it sends the reader
-// after a bug in the wrong half.
+// ONLY A FAULT OF THE WORK IS LOGGED AS "charged as a failure of the work". A
+// park classified as an operator's to repair is not charged, and its line says
+// so. The line is what a person greps when the accounting looks wrong, so a
+// line that disagrees with the accounting is worse than no line: it sends the
+// reader after a bug in the wrong half.
 //
 // Nothing is logged when the conclusion itself failed: the outcome was not
 // applied, so no attribution was made, and the failure is already reported by
@@ -296,6 +309,13 @@ type JobSweepReport struct {
 // Sweep runs the reaper and the stall detector once. Both are no-ops when
 // nothing is bound: no unreleased leases, no running task-bound loops.
 func (s *agentServiceImpl) Sweep(ctx context.Context) (JobSweepReport, error) {
+	// This node's presence is what keeps the turn admissions it holds from
+	// being cleared as orphans. A failed beat is logged, not fatal: a node
+	// that misses it only lets its EXPIRED admissions be cleared, and an
+	// admission its running turn renews never expires.
+	if err := s.beatNodePresence(ctx, time.Now().UTC()); err != nil {
+		s.logger.Warnf("orchestration: node presence beat failed: %s", err.Error())
+	}
 	if err := s.buildSweepers(); err != nil {
 		return JobSweepReport{}, err
 	}

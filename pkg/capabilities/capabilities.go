@@ -23,7 +23,6 @@
 package capabilities
 
 import (
-	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 )
 
@@ -102,7 +101,7 @@ type Probes struct {
 // tags and wiring. Families of optional subsystems are added by Build.
 var baseFamilies = []string{
 	"account", "acme", "agents", "attestation", "auth", "backup", "batch",
-	"cache", "certificate", "cluster", "crypto", "dek", "dynamicsecrets",
+	"cache", "certificate", "cluster", "crypto", "dynamicsecrets",
 	"embedding", "health", "iam", "kms", "kv", "objectstorage",
 	"objectstorageadmin", "ollama", "operations",
 	"orchestrator", "parameterstore", "project", "prompt", "query",
@@ -160,8 +159,15 @@ func timeSeries(svc service.QuicBaaS, served bool) Subsystem {
 	return Subsystem{Served: true, Configured: true}
 }
 
-// sessionRotation makes the check the rotate handlers make:
-// orchestration.RotationServiceFrom on the wired agent service.
+// SessionRotationReporter is implemented by an agent service to say that its
+// session rotation verb is available.
+type SessionRotationReporter interface {
+	SupportsSessionRotation() bool
+}
+
+// sessionRotation asks the wired agent service whether it rotates. The agent
+// service answers with the check the rotate handlers make, so a report that
+// calls rotation configured is one whose rotate handlers answer.
 func sessionRotation(svc service.QuicBaaS) Subsystem {
 	if svc == nil {
 		return wired(false, ReasonNoAgent)
@@ -170,7 +176,8 @@ func sessionRotation(svc service.QuicBaaS) Subsystem {
 	if agentSvc == nil {
 		return wired(false, ReasonNoAgent)
 	}
-	if _, err := orchestration.RotationServiceFrom(agentSvc, "capabilities"); err != nil {
+	reporter, ok := agentSvc.(SessionRotationReporter)
+	if !ok || !reporter.SupportsSessionRotation() {
 		return wired(false, ReasonNoSessionRotation)
 	}
 	return wired(true, "")

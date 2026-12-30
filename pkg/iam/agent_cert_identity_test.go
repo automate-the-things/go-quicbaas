@@ -24,6 +24,7 @@ import (
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
 // newAgentEnrollmentStore returns an identity store over the in-memory
@@ -150,6 +151,46 @@ func TestEnrollAgentCertIdentity_GrantsNothingBeyondTheAgentRuntimeGrant(t *test
 		if granted[permission] {
 			t.Fatalf("an agent runtime must not hold %q", permission)
 		}
+	}
+}
+
+// TestReplaceFleetNodeCertUser_RefusesAnotherTenantsRecord pins that a
+// rollback writes a saved principal back only into its own tenant: a record
+// of acme named under globex, a nil record and one without an id are refused,
+// and acme's principal is left as it was.
+func TestReplaceFleetNodeCertUser_RefusesAnotherTenantsRecord(t *testing.T) {
+	t.Parallel()
+
+	store, _ := newAgentEnrollmentStore(t)
+	ctx := context.Background()
+	enrolled, err := store.EnrollFleetNodeCertIdentity(ctx, "acme", iam.FleetNodeCertIdentityOptions{
+		Certificate: newTestCert(t, "agent-runner-9", nil),
+		Permissions: iam.FleetRuntimeGrant(),
+	})
+	if err != nil {
+		t.Fatalf("EnrollFleetNodeCertIdentity() error = %v", err)
+	}
+
+	foreign := *enrolled
+	foreign.Roles = nil
+	if err := store.ReplaceFleetNodeCertUser(ctx, "globex", &foreign); err == nil {
+		t.Fatal("a record of acme must not be written under globex")
+	}
+	if err := store.ReplaceFleetNodeCertUser(ctx, "acme", nil); err == nil {
+		t.Fatal("a nil record must be refused")
+	}
+	noID := foreign
+	noID.ID = 0
+	if err := store.ReplaceFleetNodeCertUser(ctx, "acme", &noID); err == nil {
+		t.Fatal("a record without an id must be refused")
+	}
+
+	after, err := store.GetUserByUsername(tenantctx.WithTenant(ctx, "acme"), "acme", enrolled.Username)
+	if err != nil {
+		t.Fatalf("GetUserByUsername() error = %v", err)
+	}
+	if len(after.Roles) == 0 {
+		t.Fatal("a refused replace must leave the principal's roles in place")
 	}
 }
 
@@ -412,6 +453,46 @@ func assertSamePermissions(t *testing.T, got, want []string) {
 	for _, permission := range want {
 		if !held[permission] {
 			t.Fatalf("permissions = %v, missing %q", got, permission)
+		}
+	}
+}
+
+// BeforeWrite gets the principal's record before it is created and before it
+// is converged onto a new certificate, as the store is then asked to hold it.
+func TestEnrollFleetNodeCertIdentity_BeforeWriteSeesEachWrite(t *testing.T) {
+	t.Parallel()
+
+	const tenantID = "automatethethings"
+	store, memory := newAgentEnrollmentStore(t)
+	var recorded []*iam.User
+	for i, step := range []string{"create", "converge"} {
+		cert := newTestCert(t, "agent-recorded", nil)
+		_, err := store.EnrollFleetNodeCertIdentity(context.Background(), tenantID, iam.FleetNodeCertIdentityOptions{
+			Certificate: cert,
+			Permissions: iam.FleetRuntimeGrant(),
+			BeforeWrite: func(stored *iam.User) { recorded = append(recorded, stored) },
+		})
+		if err != nil {
+			t.Fatalf("%s: EnrollFleetNodeCertIdentity: %v", step, err)
+		}
+		if len(recorded) != i+1 {
+			t.Fatalf("%s: BeforeWrite called %d times in all, want %d", step, len(recorded), i+1)
+		}
+		got := recorded[i]
+		if !boundToCert(got, cert) || len(got.CertBindings) != 1 {
+			t.Fatalf("%s: BeforeWrite got bindings %v, want only the enrolled certificate", step, got.CertBindings)
+		}
+		stored, err := memory.GetUserByUsername(context.Background(), tenantID, "agent-recorded")
+		if err != nil {
+			t.Fatalf("%s: GetUserByUsername: %v", step, err)
+		}
+		if stored.Lifecycle != got.Lifecycle || len(stored.Roles) != len(got.Roles) || stored.CertBindings[0].Thumbprint != got.CertBindings[0].Thumbprint {
+			t.Fatalf("%s: BeforeWrite got %+v, the store holds %+v", step, got, stored)
+		}
+		// The copy shares no slice with the record the store was handed.
+		got.Roles[0] = "changed"
+		if again, _ := memory.GetUserByUsername(context.Background(), tenantID, "agent-recorded"); again.Roles[0] == "changed" {
+			t.Fatalf("%s: the copy handed to BeforeWrite shares its roles with the stored record", step)
 		}
 	}
 }

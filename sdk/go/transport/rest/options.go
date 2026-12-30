@@ -62,7 +62,8 @@ func WithHeader(key, value string) Option {
 	}
 }
 
-// WithAuthToken sets a Bearer token for authorization.
+// WithAuthToken sets a Bearer token for authorization. It overrides
+// transport.Config.AuthToken when both are set.
 func WithAuthToken(token string) Option {
 	return func(t *Transport) {
 		if t.headers == nil {
@@ -82,6 +83,24 @@ func WithBasicAuth(username, password string) Option {
 		// Note: actual Basic auth header will be set per-request
 		t.headers["X-QuicBaaS-BasicAuth-User"] = username
 		t.headers["X-QuicBaaS-BasicAuth-Pass"] = password
+	}
+}
+
+// WithInsecurePlaintextCredentials lets a request carrying a credential
+// header (Authorization, Proxy-Authorization, Cookie or the basic-auth
+// headers) go out over plaintext http. By default such a request is
+// refused with ErrPlaintextBearer before it is sent. It also covers the
+// calls whose secret is in the body or URL rather than in a header: token
+// refresh, token introspection, login and passkey completion, MFA
+// enrollment and challenge, identity link, federation provider create and
+// update, the invite calls, and the calls that carry secret and parameter
+// values, provider credentials, imported private keys, or secret generator
+// and storage backend configuration. It is for local development only. It
+// never relaxes the barrier-secret rule, the tenant barrier verbs' plaintext
+// refusal, the SO PIN guard or the redirect policy.
+func WithInsecurePlaintextCredentials() Option {
+	return func(t *Transport) {
+		t.insecurePlaintextCredentials = true
 	}
 }
 

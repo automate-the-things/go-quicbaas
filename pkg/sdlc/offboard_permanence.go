@@ -46,6 +46,10 @@ import (
 // restored, `403 user should be an owner or a collaborator with admin write`
 // (the agent is not a repo admin). Neither is recoverable by retrying, and the
 // binding had to go.
+//
+// A WITHDRAWN NODE TOKEN GRANT IS PERMANENT TOO: the node refuses its own
+// token for a repository the operator no longer grants, so no retry can
+// reach the forge until the operator, who is deleting the binding, re-grants.
 
 // ForgeRefusalIsPermanent reports whether a forge-side failure is one that
 // repeating the call can never resolve, and therefore must not block removing
@@ -60,6 +64,13 @@ func ForgeRefusalIsPermanent(err error) bool {
 	}
 	// A binding whose credential or record is simply gone.
 	if errors.Is(err, ErrNotFound) {
+		return true
+	}
+	// The operator withdrew the node token grant for this repository: no
+	// retry restores it, and the hook left behind is inert and named by
+	// conformance.
+	var grant *ForgeTokenGrantError
+	if errors.As(err, &grant) {
 		return true
 	}
 	var apiErr *ForgeAPIError

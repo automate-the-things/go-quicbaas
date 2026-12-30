@@ -24,7 +24,9 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
+	"github.com/jeremyhahn/go-quicbaas/pkg/pluginset"
 	"github.com/jeremyhahn/go-quicbaas/pkg/sdlc"
+	"github.com/jeremyhahn/go-quicbaas/pkg/secrets"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	iamsdk "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
 	mcptransport "github.com/jeremyhahn/go-quicbaas/sdk/go/transport/mcp"
@@ -91,7 +93,11 @@ func ToolErrorResult(log *logger.Logger, tool string, err error) *mcpgo.CallTool
 // classification REST applies (qberrors.DescribesRequest). An error with no
 // class answers internal error, so it is sanitized like any server failure.
 func toolErrorMessage(log *logger.Logger, tool string, err error) string {
-	if caTenantRefusal(err) {
+	if caTenantRefusal(err) || pluginset.AsNotCompiled(err) != nil {
+		return err.Error()
+	}
+	// A secret refused for want of a seal names the setting to change and carries no request or server detail.
+	if stderrors.Is(err, secrets.ErrAtRestEncryptionRequired) {
 		return err.Error()
 	}
 	var qbErr *qberrors.QBError
@@ -118,6 +124,10 @@ func toolErrorCode(err error) int {
 	if caTenantRefusal(err) {
 		return toolErrorCodeOf(qberrors.ErrNotFound)
 	}
+	// A plugin compiled out answers Unimplemented, whatever wraps it.
+	if nc := pluginset.AsNotCompiled(err); nc != nil {
+		return toolErrorCodeOf(nc.ErrorCode())
+	}
 	var qbErr *qberrors.QBError
 	if qberrors.As(err, &qbErr) {
 		return toolErrorCodeOf(qbErr.Code)
@@ -126,11 +136,16 @@ func toolErrorCode(err error) int {
 	if stderrors.As(err, &classified) {
 		return toolErrorCodeOf(classified.ErrorCode())
 	}
-	if fault, ok := orchestration.ClassifyAgentCatalogError(err); ok {
+	// The verb classifier, as REST and gRPC use: an Agent naming an account
+	// its tenant does not hold is not found, one of another tenant forbidden.
+	if fault, ok := orchestration.ClassifyAgentCatalogVerbError(err); ok {
 		return toolErrorCodeOf(agentCatalogClasses[fault])
 	}
 	if fault, ok := service.ClassifyPromptError(err); ok {
 		return toolErrorCodeOf(promptClasses[fault])
+	}
+	if code, ok := policyDocumentErrorClass(err); ok {
+		return toolErrorCodeOf(code)
 	}
 	if code, ok := domainErrorClass(err); ok {
 		return toolErrorCodeOf(code)
@@ -214,7 +229,7 @@ func domainErrorClass(err error) (qberrors.ErrorCode, bool) {
 		unresolved     *service.ProjectUnresolvedError
 		alreadyExists  *service.ProjectAlreadyExistsError
 		bound          *service.ProjectBoundError
-		deleting       *sdlc.DeleteInProgressError
+		deleting       *service.ProjectDeleteInProgressError
 		binding        *sdlc.BindInProgressError
 		invalid        *service.ProjectInvalidError
 		roleInvalid    *service.ProjectRoleInvalidError

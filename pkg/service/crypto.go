@@ -22,6 +22,7 @@ import (
 	stderrors "errors"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	types "github.com/jeremyhahn/go-xkms/sdk/go"
@@ -114,6 +115,12 @@ func keyOperationError(code errors.ErrorCode, op, operation string, err error) e
 	}
 }
 
+// isKeyNotFound reports whether a key lookup failed because the key does not
+// exist (in the caller's scope), as opposed to failing to be read.
+func isKeyNotFound(err error) bool {
+	return stderrors.Is(err, kms.ErrKeyNotFound) || errors.IsNotFound(err)
+}
+
 // initMetrics initializes Prometheus metrics for crypto operations.
 func (t *cryptoService) initMetrics() {
 	t.metrics = &cryptoMetrics{
@@ -203,28 +210,38 @@ func (t *cryptoService) Encrypt(ctx context.Context, req *EncryptRequest) (*Encr
 		return nil, err
 	}
 
-	// Track key usage before encryption (if tracker configured)
-	if t.safetyTracker != nil {
-		if err := t.safetyTracker.RecordKeyEncrypt(ctx, scopedKeyID, uint64(len(req.Plaintext))); err != nil {
-			t.metrics.encryptOperationsTotal.With(req.KeyID, "safety_limit_exceeded").Inc()
-			t.metrics.errorsByType.With("safety_limit_error").Inc()
-			return nil, &errors.QBError{
-				Code: errors.ErrEncryption,
-				Op:   "crypto.Encrypt",
-				Err:  err,
-			}
+	// Check, count and seal under one key version.
+	var ciphertext []byte
+	stage, err := t.sealAtCheckedVersion(ctx, scopedKeyID, "service.Encrypt", 1, uint64(len(req.Plaintext)), func() ([][]byte, error) {
+		var sealErr error
+		ciphertext, sealErr = t.cryptoManager.Encrypt(ctx, scopedKeyID, req.Plaintext, req.Context)
+		return [][]byte{ciphertext}, sealErr
+	})
+	switch stage {
+	case 0:
+	case sealStageVersion:
+		t.metrics.encryptOperationsTotal.With(req.KeyID, "version_disabled").Inc()
+		t.metrics.errorsByType.With("key_version_error").Inc()
+		return nil, err
+	case sealStageLimit:
+		t.metrics.encryptOperationsTotal.With(req.KeyID, "safety_limit_exceeded").Inc()
+		t.metrics.errorsByType.With("safety_limit_error").Inc()
+		return nil, &errors.QBError{
+			Code: errors.ErrEncryption,
+			Op:   "crypto.Encrypt",
+			Err:  err,
 		}
-	}
-
-	// Perform encryption
-	ciphertext, err := t.cryptoManager.Encrypt(ctx, scopedKeyID, req.Plaintext, req.Context)
-	if err != nil {
+	case sealStageSeal:
 		t.metrics.encryptOperationsTotal.With(req.KeyID, "error").Inc()
 		t.metrics.errorsByType.With("encrypt_error").Inc()
 		return nil, keyOperationError(errors.ErrEncryption, "crypto.Encrypt", "encrypt data", err)
+	default:
+		t.metrics.encryptOperationsTotal.With(req.KeyID, "version_moved").Inc()
+		t.metrics.errorsByType.With("key_version_error").Inc()
+		return nil, WrapError(err, errors.ErrUnavailable, "service.Encrypt", "key version changed during the operation")
 	}
 
-	keyVersion := t.keyVersion(ctx, scopedKeyID)
+	keyVersion := t.keyVersion(ctx, scopedKeyID, ciphertext)
 
 	resp := &EncryptResponse{
 		KeyID:      req.KeyID,
@@ -247,17 +264,52 @@ func (t *cryptoService) Encrypt(ctx context.Context, req *EncryptRequest) (*Encr
 	return resp, nil
 }
 
-// keyVersion returns the current version of scopedKeyID as the KMS manager
-// reports it. It returns 1 when no KMS manager is configured, the lookup
+// keyVersion returns the key version the first decodable ciphertext records
+// or, when none records one, the current version of scopedKeyID as the KMS
+// manager reports it. It returns 1 when no KMS manager is configured, the lookup
 // fails, or the metadata carries no version.
-func (t *cryptoService) keyVersion(ctx context.Context, scopedKeyID string) uint64 {
+func (t *cryptoService) keyVersion(ctx context.Context, scopedKeyID string, ciphertexts ...[]byte) uint64 {
+	// The version a ciphertext records is the one that produced it: another
+	// node can rotate the key between encryption and this lookup, and the
+	// durable current version would then name a version the ciphertext was
+	// not encrypted under.
+	for _, ciphertext := range ciphertexts {
+		if v, err := kms.CiphertextKeyVersion(ciphertext); err == nil {
+			return v
+		}
+	}
+	version, err := t.currentKeyVersion(ctx, scopedKeyID)
+	if err != nil {
+		return 1
+	}
+	return version
+}
+
+// currentKeyVersion returns the key's current version, 1 when the KMS manager
+// records none, and the KMS manager's lookup error.
+func (t *cryptoService) currentKeyVersion(ctx context.Context, scopedKeyID string) (uint64, error) {
 	var version uint64 = 1
 	if t.kmsManager == nil {
-		return version
+		return version, nil
+	}
+	// The durable record, not this node's cached metadata: another node's
+	// rotation does not invalidate the cache, and a stale version would gate
+	// encryption on a version that has since been rotated out and disabled.
+	if cv, ok := t.kmsManager.(interface {
+		CurrentKeyVersion(ctx context.Context, keyID string) (int, error)
+	}); ok {
+		v, err := cv.CurrentKeyVersion(ctx, scopedKeyID)
+		if err != nil {
+			return 0, err
+		}
+		if v > 0 {
+			version = conv.ClampIntToUint64(v)
+		}
+		return version, nil
 	}
 	keyInfo, err := t.kmsManager.GetKey(ctx, scopedKeyID)
 	if err != nil {
-		return version
+		return 0, err
 	}
 	switch info := keyInfo.(type) {
 	case *kms.KeyMetadata:
@@ -269,7 +321,157 @@ func (t *cryptoService) keyVersion(ctx context.Context, scopedKeyID string) uint
 			version = v
 		}
 	}
-	return version
+	return version, nil
+}
+
+// checkVersionUsable refuses a ciphertext whose key version is no longer
+// usable: once a rotated-out version's grace period ends it is disabled, and
+// data sealed under it must not decrypt. A version with no recorded status is
+// in its default (enabled) state, as KMSService treats it.
+func (t *cryptoService) checkVersionUsable(ctx context.Context, scopedKeyID string, ciphertext []byte) error {
+	if t.kmsSvc == nil {
+		return nil
+	}
+	version, err := kms.CiphertextKeyVersion(ciphertext)
+	if stderrors.Is(err, kms.ErrInvalidCiphertextKeyVersion) {
+		// A version that is not a positive integer names no key version: refuse it rather than check another version's status.
+		return WrapError(err, errors.ErrInvalidInput, "service.Decrypt", "ciphertext key version is invalid")
+	}
+	if err != nil {
+		// A ciphertext that does not decode names no version whose status can be checked: refuse it, whatever key version the request names.
+		return WrapError(err, errors.ErrInvalidInput, "service.Decrypt", "ciphertext does not decode")
+	}
+	status, _, err := t.kmsSvc.lookupVersionStatus(ctx, scopedKeyID, version)
+	if err != nil {
+		// A status that cannot be read may be a disabled one: refuse rather than decrypt under it.
+		return WrapError(err, errors.ErrUnavailable, "service.Decrypt", "key version status unavailable")
+	}
+	switch status {
+	case "", KeyStatusEnabled, KeyStatusRotating:
+		return nil
+	default:
+		return api.NewKeyDisabledError("service.Decrypt", scopedKeyID)
+	}
+}
+
+// checkCurrentVersionUsable refuses an operation that would encrypt under the
+// key's current version when that version is not usable, so nothing is sealed
+// or wrapped under a version the Decrypt gate would then refuse. A version
+// whose status cannot be read is refused too.
+func (t *cryptoService) checkCurrentVersionUsable(ctx context.Context, scopedKeyID, op string) (uint64, error) {
+	if t.kmsSvc == nil {
+		return 0, nil
+	}
+	version, err := t.currentKeyVersion(ctx, scopedKeyID)
+	if err != nil {
+		if isKeyNotFound(err) {
+			// A key that does not exist is a permanent NotFound, not an outage to retry.
+			return 0, keyOperationError(errors.ErrNotFound, op, "get key version", err)
+		}
+		return 0, WrapError(err, errors.ErrUnavailable, op, "key version unavailable")
+	}
+	status, _, err := t.kmsSvc.lookupVersionStatus(ctx, scopedKeyID, version)
+	if err != nil {
+		return 0, WrapError(err, errors.ErrUnavailable, op, "key version status unavailable")
+	}
+	switch status {
+	case "", KeyStatusEnabled, KeyStatusRotating:
+		return version, nil
+	default:
+		return 0, api.NewKeyDisabledError(op, scopedKeyID)
+	}
+}
+
+// sealVersionAttempts bounds the retries of an encrypting operation whose
+// key version moved between its status check and its seal.
+const sealVersionAttempts = 3
+
+// errKeyVersionMoved: the key was rotated during every attempt of an operation.
+var errKeyVersionMoved = stderrors.New("key version changed during the operation")
+
+// sealStage names the step at which sealAtCheckedVersion failed.
+type sealStage int
+
+const (
+	sealStageVersion sealStage = iota + 1 // status check refused or unavailable
+	sealStageLimit                        // AEAD usage limit
+	sealStageSeal                         // the seal itself
+	sealStageMoved                        // the version kept moving
+)
+
+// sealAtCheckedVersion checks the key's current version, counts the
+// operation (ops uses over nbytes bytes) against it, and runs seal, so that
+// what seal returns is sealed under the version whose status was checked and
+// against which the use was counted. The key's read lock is held from before
+// the use is recorded until seal returns (AEADSafetyTracker.KeyLock), so a
+// concurrent rotation cannot reset the usage recorded. Output sealed under
+// another version (a rotation landed in between) is discarded: its use is
+// counted against the version it consumed and the operation is retried, up
+// to sealVersionAttempts times. On failure the returned stage names the step
+// that failed.
+func (t *cryptoService) sealAtCheckedVersion(ctx context.Context, scopedKeyID, op string, ops, nbytes uint64, seal func() ([][]byte, error)) (sealStage, error) {
+	for attempt := 0; attempt < sealVersionAttempts; attempt++ {
+		v, err := t.checkCurrentVersionUsable(ctx, scopedKeyID, op)
+		if err != nil {
+			return sealStageVersion, err
+		}
+		var lock *sync.RWMutex
+		if t.safetyTracker != nil {
+			// A newer current version than the usage was counted under is a
+			// rotation (possibly on another node): the budget starts over.
+			t.safetyTracker.ObserveKeyVersion(scopedKeyID, v)
+			lock = t.safetyTracker.KeyLock(scopedKeyID)
+			lock.RLock()
+			if err := t.safetyTracker.RecordKeyEncryptN(ctx, scopedKeyID, ops, nbytes); err != nil {
+				lock.RUnlock()
+				return sealStageLimit, err
+			}
+		}
+		out, err := seal()
+		if lock != nil {
+			lock.RUnlock()
+		}
+		if err != nil {
+			return sealStageSeal, err
+		}
+		cv, moved := sealedVersionMoved(v, out)
+		if !moved {
+			return 0, nil
+		}
+		if cv > v && t.safetyTracker != nil {
+			// The discarded output consumed version cv: count it there. A
+			// cv below v was already counted against v.
+			t.safetyTracker.ObserveKeyVersion(scopedKeyID, cv)
+			lock = t.safetyTracker.KeyLock(scopedKeyID)
+			lock.RLock()
+			err := t.safetyTracker.RecordKeyEncryptN(ctx, scopedKeyID, ops, nbytes)
+			lock.RUnlock()
+			if err != nil {
+				return sealStageLimit, err
+			}
+		}
+	}
+	return sealStageMoved, errKeyVersionMoved
+}
+
+// sealedVersionMoved reports the first version recorded by out that differs
+// from the checked version v. Nothing moved when v is 0 (no KMS service:
+// nothing was checked); output that records no version is skipped, as
+// keyVersion does.
+func sealedVersionMoved(v uint64, out [][]byte) (uint64, bool) {
+	if v == 0 {
+		return 0, false
+	}
+	for _, ciphertext := range out {
+		cv, err := kms.CiphertextKeyVersion(ciphertext)
+		if err != nil {
+			continue
+		}
+		if cv != v {
+			return cv, true
+		}
+	}
+	return 0, false
 }
 
 // cryptoItemFunc encrypts or decrypts one item under keyID bound to encContext.
@@ -342,9 +544,47 @@ func (t *cryptoService) Decrypt(ctx context.Context, req *DecryptRequest) (*Decr
 		return nil, err
 	}
 
+	// The backend decrypts under the version the ciphertext names, so that is
+	// the version reported, and an explicit version that differs is refused.
+	keyVersion := req.KeyVersion
+	v, verr := kms.CiphertextKeyVersion(req.Ciphertext)
+	if stderrors.Is(verr, kms.ErrInvalidCiphertextKeyVersion) {
+		// Every ciphertext the backend seals carries its key version: one
+		// without it, or with one that is not a positive integer, is refused.
+		t.metrics.decryptOperationsTotal.With(req.KeyID, "validation_error").Inc()
+		t.metrics.errorsByType.With("validation_error").Inc()
+		return nil, WrapError(verr, errors.ErrInvalidInput, "crypto.Decrypt", "ciphertext key version is invalid")
+	}
+	if verr == nil {
+		if req.KeyVersion != 0 && req.KeyVersion != v {
+			t.metrics.decryptOperationsTotal.With(req.KeyID, "validation_error").Inc()
+			t.metrics.errorsByType.With("validation_error").Inc()
+			return nil, NewError(errors.ErrInvalidInput, "crypto.Decrypt",
+				fmt.Sprintf("key version %d does not match the ciphertext's key version %d", req.KeyVersion, v))
+		}
+		keyVersion = v
+	}
+	// keyVersion is 0 only when the ciphertext did not decode and the request named no version.
+	if keyVersion == 0 {
+		t.metrics.decryptOperationsTotal.With(req.KeyID, "validation_error").Inc()
+		t.metrics.errorsByType.With("validation_error").Inc()
+		return nil, WrapError(verr, errors.ErrInvalidInput, "crypto.Decrypt", "ciphertext does not decode")
+	}
+
+	if err := t.checkVersionUsable(ctx, scopedKeyID, req.Ciphertext); err != nil {
+		t.metrics.decryptOperationsTotal.With(req.KeyID, "version_disabled").Inc()
+		t.metrics.errorsByType.With("key_version_error").Inc()
+		return nil, err
+	}
+
 	// Track key usage before decryption (if tracker configured)
 	// Note: For decryption we track the ciphertext size as an approximation
 	if t.safetyTracker != nil {
+		// Held until the operation returns, so a concurrent rotation cannot
+		// reset the usage this operation records (AEADSafetyTracker.KeyLock).
+		keyLock := t.safetyTracker.KeyLock(scopedKeyID)
+		keyLock.RLock()
+		defer keyLock.RUnlock()
 		if err := t.safetyTracker.RecordKeyEncrypt(ctx, scopedKeyID, uint64(len(req.Ciphertext))); err != nil {
 			t.metrics.decryptOperationsTotal.With(req.KeyID, "safety_limit_exceeded").Inc()
 			t.metrics.errorsByType.With("safety_limit_error").Inc()
@@ -365,11 +605,6 @@ func (t *cryptoService) Decrypt(ctx context.Context, req *DecryptRequest) (*Decr
 	}
 
 	// Use provided key version or default
-	keyVersion := req.KeyVersion
-	if keyVersion == 0 {
-		keyVersion = 1
-	}
-
 	resp := &DecryptResponse{
 		KeyID:      req.KeyID,
 		KeyVersion: keyVersion,
@@ -425,31 +660,48 @@ func (t *cryptoService) Rewrap(ctx context.Context, req *RewrapRequest) (*Rewrap
 		}
 	}
 
-	// Track key usage for rewrap operation (if tracker configured)
-	if t.safetyTracker != nil {
-		if err := t.safetyTracker.RecordKeyEncrypt(ctx, scopedKeyID, uint64(len(req.Ciphertext))); err != nil {
-			t.metrics.encryptOperationsTotal.With(req.KeyID, "safety_limit_exceeded").Inc()
-			t.metrics.errorsByType.With("safety_limit_error").Inc()
-			return nil, &errors.QBError{
-				Code: errors.ErrEncryption,
-				Op:   "crypto.Rewrap",
-				Err:  err,
-			}
+	// Check, count and seal under one key version.
+	var newCiphertext []byte
+	stage, err := t.sealAtCheckedVersion(ctx, scopedKeyID, "service.Rewrap", 1, uint64(len(req.Ciphertext)), func() ([][]byte, error) {
+		var sealErr error
+		newCiphertext, sealErr = t.cryptoManager.Rewrap(ctx, scopedKeyID, req.Ciphertext, req.Context)
+		return [][]byte{newCiphertext}, sealErr
+	})
+	switch stage {
+	case 0:
+	case sealStageVersion:
+		t.metrics.encryptOperationsTotal.With(req.KeyID, "version_disabled").Inc()
+		t.metrics.errorsByType.With("key_version_error").Inc()
+		return nil, err
+	case sealStageLimit:
+		t.metrics.encryptOperationsTotal.With(req.KeyID, "safety_limit_exceeded").Inc()
+		t.metrics.errorsByType.With("safety_limit_error").Inc()
+		return nil, &errors.QBError{
+			Code: errors.ErrEncryption,
+			Op:   "crypto.Rewrap",
+			Err:  err,
 		}
-	}
-
-	// Perform rewrap
-	newCiphertext, err := t.cryptoManager.Rewrap(ctx, scopedKeyID, req.Ciphertext, req.Context)
-	if err != nil {
+	case sealStageSeal:
 		t.metrics.encryptOperationsTotal.With(req.KeyID, "error").Inc()
 		t.metrics.errorsByType.With("rewrap_error").Inc()
 		return nil, keyOperationError(errors.ErrEncryption, "crypto.Rewrap", "rewrap data", err)
+	default:
+		t.metrics.encryptOperationsTotal.With(req.KeyID, "version_moved").Inc()
+		t.metrics.errorsByType.With("key_version_error").Inc()
+		return nil, WrapError(err, errors.ErrUnavailable, "service.Rewrap", "key version changed during the operation")
 	}
 
+	// The versions reported are the ones the ciphertexts record: the
+	// source version from the input, the destination from the output. An
+	// input that records no version reports 0 (unknown).
+	var oldKeyVersion uint64
+	if v, err := kms.CiphertextKeyVersion(req.Ciphertext); err == nil {
+		oldKeyVersion = v
+	}
 	resp := &RewrapResponse{
 		KeyID:         req.KeyID,
-		OldKeyVersion: 1, // Would be extracted from ciphertext metadata
-		NewKeyVersion: 2, // Would be current key version
+		OldKeyVersion: oldKeyVersion,
+		NewKeyVersion: t.keyVersion(ctx, scopedKeyID, newCiphertext),
 		Ciphertext:    newCiphertext,
 		Nonce:         req.Nonce,
 		Timestamp:     time.Now(),
@@ -502,26 +754,6 @@ func (t *cryptoService) EncryptBatch(ctx context.Context, req *EncryptBatchReque
 		return nil, err
 	}
 
-	// Track key usage for batch operation (if tracker configured)
-	if t.safetyTracker != nil {
-		// Calculate total bytes in the batch
-		var totalBytes uint64
-		for _, item := range req.Items {
-			totalBytes += uint64(len(item.Plaintext))
-		}
-
-		// Check safety limits before processing batch
-		if err := t.safetyTracker.RecordKeyEncrypt(ctx, scopedKeyID, totalBytes); err != nil {
-			t.metrics.encryptOperationsTotal.With(req.KeyID, "safety_limit_exceeded").Inc()
-			t.metrics.errorsByType.With("safety_limit_error").Inc()
-			return nil, &errors.QBError{
-				Code: errors.ErrEncryption,
-				Op:   "crypto.EncryptBatch",
-				Err:  err,
-			}
-		}
-	}
-
 	// Extract plaintexts and their per-item contexts (AAD)
 	plaintexts := make([][]byte, len(req.Items))
 	contexts := make([][]byte, len(req.Items))
@@ -530,12 +762,42 @@ func (t *cryptoService) EncryptBatch(ctx context.Context, req *EncryptBatchReque
 		contexts[i] = item.Context
 	}
 
-	// Perform batch encryption, binding each item to its own context
-	ciphertexts, err := processBatchItems(ctx, scopedKeyID, plaintexts, contexts, t.cryptoManager.EncryptBatch, t.cryptoManager.Encrypt)
-	if err != nil {
+	// Each item is one AEAD operation under the key.
+	var totalBytes uint64
+	for _, item := range req.Items {
+		totalBytes += uint64(len(item.Plaintext))
+	}
+
+	// Check, count and perform batch encryption under one key version,
+	// binding each item to its own context.
+	var ciphertexts [][]byte
+	stage, err := t.sealAtCheckedVersion(ctx, scopedKeyID, "service.EncryptBatch", uint64(len(req.Items)), totalBytes, func() ([][]byte, error) {
+		var sealErr error
+		ciphertexts, sealErr = processBatchItems(ctx, scopedKeyID, plaintexts, contexts, t.cryptoManager.EncryptBatch, t.cryptoManager.Encrypt)
+		return ciphertexts, sealErr
+	})
+	switch stage {
+	case 0:
+	case sealStageVersion:
+		t.metrics.encryptOperationsTotal.With(req.KeyID, "version_disabled").Inc()
+		t.metrics.errorsByType.With("key_version_error").Inc()
+		return nil, err
+	case sealStageLimit:
+		t.metrics.encryptOperationsTotal.With(req.KeyID, "safety_limit_exceeded").Inc()
+		t.metrics.errorsByType.With("safety_limit_error").Inc()
+		return nil, &errors.QBError{
+			Code: errors.ErrEncryption,
+			Op:   "crypto.EncryptBatch",
+			Err:  err,
+		}
+	case sealStageSeal:
 		t.metrics.encryptOperationsTotal.With(req.KeyID, "error").Inc()
 		t.metrics.errorsByType.With("encrypt_batch_error").Inc()
 		return nil, keyOperationError(errors.ErrEncryption, "crypto.EncryptBatch", "encrypt batch", err)
+	default:
+		t.metrics.encryptOperationsTotal.With(req.KeyID, "version_moved").Inc()
+		t.metrics.errorsByType.With("key_version_error").Inc()
+		return nil, WrapError(err, errors.ErrUnavailable, "service.EncryptBatch", "key version changed during the operation")
 	}
 
 	// Build results
@@ -548,7 +810,7 @@ func (t *cryptoService) EncryptBatch(ctx context.Context, req *EncryptBatchReque
 
 	resp := &EncryptBatchResponse{
 		KeyID:      req.KeyID,
-		KeyVersion: t.keyVersion(ctx, scopedKeyID),
+		KeyVersion: t.keyVersion(ctx, scopedKeyID, ciphertexts...),
 		Results:    results,
 		Timestamp:  time.Now(),
 	}
@@ -595,6 +857,15 @@ func (t *cryptoService) DecryptBatch(ctx context.Context, req *DecryptBatchReque
 		return nil, err
 	}
 
+	// A disabled key version on any item fails the whole batch.
+	for _, item := range req.Items {
+		if err := t.checkVersionUsable(ctx, scopedKeyID, item.Ciphertext); err != nil {
+			t.metrics.decryptOperationsTotal.With(req.KeyID, "version_disabled").Inc()
+			t.metrics.errorsByType.With("key_version_error").Inc()
+			return nil, err
+		}
+	}
+
 	// Track key usage for batch operation (if tracker configured)
 	if t.safetyTracker != nil {
 		// Calculate total bytes in the batch
@@ -604,7 +875,13 @@ func (t *cryptoService) DecryptBatch(ctx context.Context, req *DecryptBatchReque
 		}
 
 		// Check safety limits before processing batch
-		if err := t.safetyTracker.RecordKeyEncrypt(ctx, scopedKeyID, totalBytes); err != nil {
+		// Each item is one AEAD operation under the key.
+		// Held until the operation returns, so a concurrent rotation cannot
+		// reset the usage this operation records (AEADSafetyTracker.KeyLock).
+		keyLock := t.safetyTracker.KeyLock(scopedKeyID)
+		keyLock.RLock()
+		defer keyLock.RUnlock()
+		if err := t.safetyTracker.RecordKeyDecryptN(ctx, scopedKeyID, uint64(len(req.Items)), totalBytes); err != nil {
 			t.metrics.decryptOperationsTotal.With(req.KeyID, "safety_limit_exceeded").Inc()
 			t.metrics.errorsByType.With("safety_limit_error").Inc()
 			return nil, &errors.QBError{
@@ -694,28 +971,52 @@ func (t *cryptoService) GenerateDataKey(ctx context.Context, req *GenerateDataKe
 	// Determine key size from KeyAttributes (default to 32 bytes for AES-256)
 	keyBytes := keySizeFromAttributes(req.KeyAttributes)
 
-	// Track key usage for DEK generation (if tracker configured)
-	// The wrapped DEK is what gets encrypted with the KEK
-	if t.safetyTracker != nil {
-		if err := t.safetyTracker.RecordKeyEncrypt(ctx, scopedKeyID, conv.ClampIntToUint64(keyBytes)); err != nil {
-			t.metrics.encryptOperationsTotal.With(req.KeyID, "safety_limit_exceeded").Inc()
-			t.metrics.errorsByType.With("safety_limit_error").Inc()
-			return nil, &errors.QBError{
-				Code: errors.ErrEncryption,
-				Op:   "crypto.GenerateDataKey",
-				Err:  err,
+	// Check, count and generate the data key under one key version. The
+	// wrapped DEK is what gets encrypted with the KEK; KeyAttributes.CN
+	// specifies the KEK to use for wrapping.
+	kekAttrs := &types.KeyAttributes{CN: scopedKeyID}
+	var plaintext, wrapped []byte
+	stage, err := t.sealAtCheckedVersion(ctx, scopedKeyID, "service.GenerateDataKey", 1, conv.ClampIntToUint64(keyBytes), func() ([][]byte, error) {
+		// A previous attempt's plaintext DEK is discarded: wipe it.
+		clear(plaintext)
+		var sealErr error
+		plaintext, wrapped, sealErr = t.kmsManager.GenerateDataKey(ctx, kekAttrs, keyBytes)
+		if sealErr == nil && len(req.Context) > 0 {
+			// The backend wraps without AAD: rewrap the DEK under the
+			// same KEK bound to the caller's context, so the blob only
+			// decrypts with that context. The context-free wrap is dropped.
+			wrapped, sealErr = t.cryptoManager.Encrypt(ctx, scopedKeyID, plaintext, req.Context)
+			if sealErr != nil {
+				clear(plaintext)
+				plaintext, wrapped = nil, nil
 			}
 		}
-	}
-
-	// Generate data key using KMS
-	// KeyAttributes.CN specifies the KEK to use for wrapping
-	kekAttrs := &types.KeyAttributes{CN: scopedKeyID}
-	plaintext, wrapped, err := t.kmsManager.GenerateDataKey(ctx, kekAttrs, keyBytes)
-	if err != nil {
+		return [][]byte{wrapped}, sealErr
+	})
+	switch stage {
+	case 0:
+	case sealStageVersion:
+		t.metrics.encryptOperationsTotal.With(req.KeyID, "version_disabled").Inc()
+		t.metrics.errorsByType.With("key_version_error").Inc()
+		return nil, err
+	case sealStageLimit:
+		clear(plaintext)
+		t.metrics.encryptOperationsTotal.With(req.KeyID, "safety_limit_exceeded").Inc()
+		t.metrics.errorsByType.With("safety_limit_error").Inc()
+		return nil, &errors.QBError{
+			Code: errors.ErrEncryption,
+			Op:   "crypto.GenerateDataKey",
+			Err:  err,
+		}
+	case sealStageSeal:
 		t.metrics.encryptOperationsTotal.With(req.KeyID, "error").Inc()
 		t.metrics.errorsByType.With("generate_data_key_error").Inc()
 		return nil, keyOperationError(errors.ErrEncryption, "crypto.GenerateDataKey", "generate data key", err)
+	default:
+		clear(plaintext)
+		t.metrics.encryptOperationsTotal.With(req.KeyID, "version_moved").Inc()
+		t.metrics.errorsByType.With("key_version_error").Inc()
+		return nil, WrapError(err, errors.ErrUnavailable, "service.GenerateDataKey", "key version changed during the operation")
 	}
 
 	resp := &GenerateDataKeyResponse{
@@ -770,27 +1071,47 @@ func (t *cryptoService) GenerateWrappedDataKey(ctx context.Context, req *Generat
 	// Determine key size from KeyAttributes (default to 32 bytes for AES-256)
 	keyBytes := keySizeFromAttributes(req.KeyAttributes)
 
-	// Track key usage for wrapped DEK generation (if tracker configured)
-	if t.safetyTracker != nil {
-		if err := t.safetyTracker.RecordKeyEncrypt(ctx, scopedKeyID, conv.ClampIntToUint64(keyBytes)); err != nil {
-			t.metrics.encryptOperationsTotal.With(req.KeyID, "safety_limit_exceeded").Inc()
-			t.metrics.errorsByType.With("safety_limit_error").Inc()
-			return nil, &errors.QBError{
-				Code: errors.ErrEncryption,
-				Op:   "crypto.GenerateWrappedDataKey",
-				Err:  err,
+	// Check, count and generate the data key under one key version, and
+	// discard the plaintext. KeyAttributes.CN specifies the KEK to use for
+	// wrapping.
+	kekAttrs := &types.KeyAttributes{CN: scopedKeyID}
+	var wrapped []byte
+	stage, err := t.sealAtCheckedVersion(ctx, scopedKeyID, "service.GenerateWrappedDataKey", 1, conv.ClampIntToUint64(keyBytes), func() ([][]byte, error) {
+		var sealErr error
+		var plaintext []byte
+		plaintext, wrapped, sealErr = t.kmsManager.GenerateDataKey(ctx, kekAttrs, keyBytes)
+		if sealErr == nil && len(req.Context) > 0 {
+			// Bind the caller's context as AAD; see GenerateDataKey.
+			wrapped, sealErr = t.cryptoManager.Encrypt(ctx, scopedKeyID, plaintext, req.Context)
+			if sealErr != nil {
+				wrapped = nil
 			}
 		}
-	}
-
-	// Generate data key and discard plaintext
-	// KeyAttributes.CN specifies the KEK to use for wrapping
-	kekAttrs := &types.KeyAttributes{CN: scopedKeyID}
-	_, wrapped, err := t.kmsManager.GenerateDataKey(ctx, kekAttrs, keyBytes)
-	if err != nil {
+		clear(plaintext)
+		return [][]byte{wrapped}, sealErr
+	})
+	switch stage {
+	case 0:
+	case sealStageVersion:
+		t.metrics.encryptOperationsTotal.With(req.KeyID, "version_disabled").Inc()
+		t.metrics.errorsByType.With("key_version_error").Inc()
+		return nil, err
+	case sealStageLimit:
+		t.metrics.encryptOperationsTotal.With(req.KeyID, "safety_limit_exceeded").Inc()
+		t.metrics.errorsByType.With("safety_limit_error").Inc()
+		return nil, &errors.QBError{
+			Code: errors.ErrEncryption,
+			Op:   "crypto.GenerateWrappedDataKey",
+			Err:  err,
+		}
+	case sealStageSeal:
 		t.metrics.encryptOperationsTotal.With(req.KeyID, "error").Inc()
 		t.metrics.errorsByType.With("generate_wrapped_data_key_error").Inc()
 		return nil, keyOperationError(errors.ErrEncryption, "crypto.GenerateWrappedDataKey", "generate wrapped data key", err)
+	default:
+		t.metrics.encryptOperationsTotal.With(req.KeyID, "version_moved").Inc()
+		t.metrics.errorsByType.With("key_version_error").Inc()
+		return nil, WrapError(err, errors.ErrUnavailable, "service.GenerateWrappedDataKey", "key version changed during the operation")
 	}
 
 	resp := &GenerateWrappedDataKeyResponse{
@@ -994,14 +1315,44 @@ func (t *cryptoService) Verify(ctx context.Context, req *VerifyRequest) (*Verify
 		return nil, err
 	}
 
+	// A signature is checked against the key version it names. Version 0
+	// means 1: Sign makes every PKCS#1 v1.5, ECDSA and Ed25519 signature
+	// (the schemes Verify checks) with the base key material, version 1. The
+	// current version is read only to refuse a version the key does not have.
+	keyVersion := req.KeyVersion
+	if keyVersion == 0 {
+		keyVersion = 1
+	}
+	currentVersion, err := t.currentKeyVersion(ctx, scopedKeyID)
+	if err != nil {
+		t.metrics.verifyOperationsTotal.With(req.KeyID, "error").Inc()
+		t.metrics.errorsByType.With("verify_error").Inc()
+		if isKeyNotFound(err) {
+			return nil, keyOperationError(errors.ErrNotFound, "crypto.Verify", "get key version", err)
+		}
+		return nil, WrapError(err, errors.ErrUnavailable, "crypto.Verify", "key version unavailable")
+	}
+	if keyVersion > currentVersion {
+		t.metrics.verifyOperationsTotal.With(req.KeyID, "validation_error").Inc()
+		t.metrics.errorsByType.With("validation_error").Inc()
+		return nil, NewError(errors.ErrInvalidInput, "crypto.Verify",
+			fmt.Sprintf("key version %d is above the key's current version %d", keyVersion, currentVersion))
+	}
+
 	// Default to SHA-256 if not specified
 	hashAlg := string(req.HashAlgorithm)
 	if hashAlg == "" {
 		hashAlg = "SHA256"
 	}
 
-	// Perform verification
-	valid, err := t.cryptoManager.Verify(ctx, scopedKeyID, req.Message, req.Signature, hashAlg)
+	// Version 1 is the base key the manager verifies with; a later version
+	// goes to the KMS manager's version-aware verify, never to the base key.
+	valid, err := t.verifyWithVersion(ctx, scopedKeyID, keyVersion, req, hashAlg)
+	if err != nil && keyVersion != 1 && IsInvalidInput(err) {
+		t.metrics.verifyOperationsTotal.With(req.KeyID, "validation_error").Inc()
+		t.metrics.errorsByType.With("validation_error").Inc()
+		return nil, err
+	}
 	if err != nil {
 		t.metrics.verifyOperationsTotal.With(req.KeyID, "error").Inc()
 		t.metrics.errorsByType.With("verify_error").Inc()
@@ -1010,7 +1361,7 @@ func (t *cryptoService) Verify(ctx context.Context, req *VerifyRequest) (*Verify
 
 	resp := &VerifyResponse{
 		KeyID:      req.KeyID,
-		KeyVersion: req.KeyVersion,
+		KeyVersion: keyVersion,
 		Valid:      valid,
 		Timestamp:  time.Now(),
 	}
@@ -1030,6 +1381,27 @@ func (t *cryptoService) Verify(ctx context.Context, req *VerifyRequest) (*Verify
 	}
 
 	return resp, nil
+}
+
+// verifyWithVersion checks req.Signature against key version keyVersion.
+// Version 1 is the base key material the crypto manager verifies with; a
+// later version is checked by the KMS manager's VersionVerifier over the
+// hashed message. A manager without VersionVerifier is refused as invalid
+// input: it never falls back to the base key.
+func (t *cryptoService) verifyWithVersion(ctx context.Context, scopedKeyID string, keyVersion uint64, req *VerifyRequest, hashAlg string) (bool, error) {
+	if keyVersion == 1 {
+		return t.cryptoManager.Verify(ctx, scopedKeyID, req.Message, req.Signature, hashAlg)
+	}
+	verifier, ok := t.kmsManager.(interfaces.VersionVerifier)
+	if !ok {
+		return false, NewError(errors.ErrInvalidInput, "crypto.Verify",
+			fmt.Sprintf("verification with key version %d is not supported", keyVersion))
+	}
+	digest, err := t.cryptoManager.Hash(ctx, req.Message, hashAlg)
+	if err != nil {
+		return false, err
+	}
+	return verifier.VerifyVersion(ctx, scopedKeyID, conv.ClampUint64ToInt(keyVersion), digest, req.Signature, hashAlg)
 }
 
 // =============================================================================
@@ -1131,6 +1503,20 @@ func (t *cryptoService) VerifyHMAC(ctx context.Context, req *VerifyHMACRequest) 
 		return nil, err
 	}
 
+	// The HMAC key material is not versioned: GenerateHMAC issues every MAC
+	// at version 1. So 0 means 1, 1 is verified and reported, and any other
+	// version is refused before the manager is called.
+	keyVersion := req.KeyVersion
+	if keyVersion == 0 {
+		keyVersion = 1
+	}
+	if keyVersion != 1 {
+		t.metrics.hmacOperationsTotal.With(req.KeyID, "invalid").Inc()
+		t.metrics.errorsByType.With("validation_error").Inc()
+		return nil, NewError(errors.ErrInvalidInput, "crypto.VerifyHMAC",
+			fmt.Sprintf("key version %d is not an HMAC key version: HMACs are issued at version 1", keyVersion))
+	}
+
 	// Default to SHA-256 if not specified
 	hashAlg := string(req.HashAlgorithm)
 	if hashAlg == "" {
@@ -1147,7 +1533,7 @@ func (t *cryptoService) VerifyHMAC(ctx context.Context, req *VerifyHMACRequest) 
 
 	resp := &VerifyHMACResponse{
 		KeyID:      req.KeyID,
-		KeyVersion: req.KeyVersion,
+		KeyVersion: keyVersion,
 		Valid:      valid,
 		Timestamp:  time.Now(),
 	}

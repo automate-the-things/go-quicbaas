@@ -2390,13 +2390,12 @@ func TestInitConfig_ConfigFileParseError(t *testing.T) {
 	viper.SetConfigType("yaml")
 	viper.AddConfigPath(tempDir)
 
-	// This should trigger the parse error path, but since it doesn't call os.Exit
-	// directly (the error is just logged), initConfig will continue.
-	// Actually, looking at the code more carefully, the parse error branch just
-	// logs and continues - it doesn't exit.
-	assert.NotPanics(t, func() {
-		initConfig()
-	})
+	// A file found by its default name that does not parse refuses the
+	// boot (initConfig exits): its settings are not replaced by defaults
+	// (#3739). The search initConfig runs returns the parse error.
+	found, err := discoverConfigFile(viper.GetViper(), []string{"quicbaas", "config"})
+	require.Error(t, err)
+	assert.False(t, found)
 }
 
 // TestPrepareDaemon_ServerCreationLogging tests that prepareDaemon exercises

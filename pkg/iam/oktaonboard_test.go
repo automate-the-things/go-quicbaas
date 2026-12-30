@@ -24,11 +24,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jeremyhahn/go-quicbaas/pkg/iam/oktaprovision"
+	"github.com/jeremyhahn/go-quicbaas/pkg/idp/okta"
 )
 
 // onboardTestTransport rewrites outgoing https://<org>.okta.com requests to the
-// test server, mirroring the unexported transport in the oktaprovision package
+// test server, mirroring the unexported transport in the pkg/idp/okta package
 // so the provisioner builds real URLs while the request lands on httptest.
 type onboardTestTransport struct {
 	server *httptest.Server
@@ -112,11 +112,11 @@ func writeOnboardJSON(w http.ResponseWriter, status int, v interface{}) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 
-func newOnboardProvisioner(t *testing.T) *oktaprovision.Provisioner {
+func newOnboardProvisioner(t *testing.T) *okta.Provisioner {
 	t.Helper()
 	server := httptest.NewServer(&onboardMockOkta{t: t})
 	t.Cleanup(server.Close)
-	return oktaprovision.New(oktaprovision.Config{
+	return okta.New(okta.Config{
 		HTTPClient: &http.Client{
 			Transport: &onboardTestTransport{server: server},
 			Timeout:   5 * time.Second,
@@ -128,11 +128,12 @@ func newOnboardProvisioner(t *testing.T) *oktaprovision.Provisioner {
 // RegisterDomain in one call produces a provider whose GroupRoleMapping +
 // AllowedEmailDomains are set and whose domain resolves via the HRD.
 func TestOnboardTenant_EndToEnd(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 
 	manager, providerStorage, _, _, _, _ := setupTestFederationManager(t)
 
-	shared := newMockKVStore()
+	shared := newHRDStore()
 	hrd, err := NewHomeRealmDirectory(shared)
 	if err != nil {
 		t.Fatalf("NewHomeRealmDirectory: %v", err)
@@ -228,9 +229,10 @@ func TestOnboardTenant_EndToEnd(t *testing.T) {
 // Gap 5 (error handling): a request missing required inputs is rejected before
 // any side effect (fail-closed validation).
 func TestOnboardTenant_InvalidRequestRejected(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	manager, _, _, _, _, _ := setupTestFederationManager(t)
-	shared := newMockKVStore()
+	shared := newHRDStore()
 	hrd, err := NewHomeRealmDirectory(shared)
 	if err != nil {
 		t.Fatalf("NewHomeRealmDirectory: %v", err)
@@ -285,8 +287,9 @@ func TestOnboardTenant_InvalidRequestRejected(t *testing.T) {
 
 // Gap 5 (nil collaborators): the constructor fails closed.
 func TestNewOktaOnboarder_NilCollaborators(t *testing.T) {
+	t.Parallel()
 	manager, _, _, _, _, _ := setupTestFederationManager(t)
-	shared := newMockKVStore()
+	shared := newHRDStore()
 	hrd, _ := NewHomeRealmDirectory(shared)
 	prov := newOnboardProvisioner(t)
 

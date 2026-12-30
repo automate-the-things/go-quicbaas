@@ -79,8 +79,8 @@ func (s *Server) buildMCPServer() (*mcpapi.Server, error) {
 
 	// Wire the embedded TrustedCA behind the xkms.ca.* tools through the
 	// same xkmsca adapter the REST CA routes use (go-quicbaas#1631).
-	if s.xkmsCA != nil {
-		mcpServer.SetCAService(xkmsca.New(s.xkmsCA, s.config.IAM.SPIFFETrustDomain,
+	if ca := s.clientCASnapshot().ca; ca != nil {
+		mcpServer.SetCAService(xkmsca.New(ca, s.config.IAM.SPIFFETrustDomain,
 			xkmsca.RefuseServiceKind(),
 			// The MCP server is memoized, so it resolves the CA per call
 			// and follows UpdateCA's rotation instead of keeping the old CA.
@@ -98,6 +98,9 @@ func (s *Server) buildMCPServer() (*mcpapi.Server, error) {
 	// are decided by the same node authorizer REST uses.
 	mcpServer.SetCallerGrantAuthorizer(&mcpCallerGrantAuthorizer{server: s})
 
+	// The RAG index tools read only below the configured ingest root.
+	mcpServer.SetRAGIngestRoot(s.config.RAG.IngestRoot)
+
 	// Wire the qrdb user + user auth-factor lazy proxies into the MCP
 	// server so the qrdb_user_get* / qrdb_user_authfactor_* tools serve
 	// real responses. The proxies resolve the embedded node's servicers
@@ -106,6 +109,9 @@ func (s *Server) buildMCPServer() (*mcpapi.Server, error) {
 	// calls fail closed with the typed QRDBUserServiceUnavailableError.
 	mcpServer.SetUserService(newQRDBUserServicerProxy(s))
 	mcpServer.SetUserAuthFactorService(newQRDBUserAuthFactorServicerProxy(s))
+	mcpServer.SetRoleAssignmentAuthorizer(s.mcpRoleAssignmentAuthorizer)
+	// Signed policy documents: the same service REST and gRPC serve.
+	mcpServer.SetPolicyDocumentService(s.policyDocuments())
 	s.logger.Info("User and UserAuthFactor services wired into MCP server")
 
 	return mcpServer, nil
