@@ -16,14 +16,12 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
-	"errors"
+	"io"
 	"net/http"
 	"slices"
 	"strconv"
 	"sync"
 	"time"
-
-	"github.com/jeremyhahn/go-xkms/pkg/netguard"
 )
 
 const (
@@ -40,11 +38,27 @@ const (
 	clientKeySetMaxIdleConns = 16
 )
 
+// ClientKeySetTransport is the transport the authenticator reads a client's
+// jwks_uri with. The caller that composes the server builds it so that it
+// refuses reserved and internal addresses; pkg/iam adds the TLS version, the
+// roots, the redirect rule, the timeout and the body limit on a clone of it.
+// When Transport or AddressRefused is nil, no jwks_uri is ever read.
+type ClientKeySetTransport struct {
+	// Transport carries the reads. It is cloned, never changed.
+	Transport *http.Transport
+	// AddressRefused reports whether an error of Transport is the refusal of
+	// a reserved or internal address.
+	AddressRefused func(error) bool
+}
+
 // clientKeySets reads the JWK Sets clients publish at their jwks_uri and keeps
 // them in memory for a short time. Nothing it reads is stored.
 type clientKeySets struct {
 	now    func() time.Time
-	client *http.Client
+	client *http.Client // nil when no transport is configured: nothing is read
+	// refused reports whether an error of the transport is the refusal of a
+	// reserved address.
+	refused func(error) bool
 
 	mu      sync.Mutex
 	entries map[string]*clientKeySetEntry
@@ -63,37 +77,46 @@ type clientKeySetEntry struct {
 	lastError error
 }
 
-// newClientKeySets creates a clientKeySets. A nil allow refuses reserved and
-// internal addresses; nil roots are the system's.
-func newClientKeySets(now func() time.Time, allow netguard.AllowFunc, roots *x509.CertPool) *clientKeySets {
-	transport := netguard.GuardedTransport(netguard.TransportConfig{
-		Allow:                  allow,
-		DialTimeout:            clientKeySetReadTimeout,
-		TLSHandshakeTimeout:    clientKeySetReadTimeout,
-		ResponseHeaderTimeout:  clientKeySetReadTimeout,
-		MaxResponseHeaderBytes: clientKeySetMaxBytes,
-		MaxIdleConns:           clientKeySetMaxIdleConns,
-		IdleConnTimeout:        clientKeySetTTL,
-	})
+// newClientKeySets creates a clientKeySets that reads through a clone of
+// transport. Without a transport or its refusal check it reads nothing and
+// every jwks_uri read fails; there is no fallback to an unguarded client. Nil
+// roots are the system's.
+func newClientKeySets(now func() time.Time, transport ClientKeySetTransport, roots *x509.CertPool) *clientKeySets {
+	s := &clientKeySets{now: now, entries: make(map[string]*clientKeySetEntry)}
+	if transport.Transport == nil || transport.AddressRefused == nil {
+		return s
+	}
+	t := transport.Transport.Clone()
 	// Outgoing connections are TLS 1.3 only, as every other client of the
 	// project: a host that offers less cannot supply a client's certificates.
 	tlsConfig := &tls.Config{}
-	if transport.TLSClientConfig != nil {
-		tlsConfig = transport.TLSClientConfig.Clone()
+	if t.TLSClientConfig != nil {
+		tlsConfig = t.TLSClientConfig.Clone()
 	}
 	tlsConfig.MinVersion = tls.VersionTLS13
 	tlsConfig.RootCAs = roots
-	transport.TLSClientConfig = tlsConfig
-	return &clientKeySets{
-		now: now,
-		client: &http.Client{
-			Transport: transport,
-			Timeout:   clientKeySetReadTimeout,
-			// The set is at the registered address or nowhere.
-			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-		},
-		entries: make(map[string]*clientKeySetEntry),
+	t.TLSClientConfig = tlsConfig
+	s.refused = transport.AddressRefused
+	s.client = &http.Client{
+		Transport: t,
+		Timeout:   clientKeySetReadTimeout,
+		// The set is at the registered address or nowhere.
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
+	return s
+}
+
+// readLimited reads r up to limit bytes and refuses a longer body rather than
+// cutting it: an answer of exactly limit bytes is accepted.
+func readLimited(r io.Reader, limit int64) ([]byte, error) {
+	body, err := io.ReadAll(io.LimitReader(r, limit+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(body)) > limit {
+		return nil, &MTLSKeySetTooLargeError{Limit: limit}
+	}
+	return body, nil
 }
 
 // verify returns nil when cert is in the set at uri. The address is read when
@@ -152,6 +175,9 @@ func (s *clientKeySets) entry(uri string) *clientKeySetEntry {
 // passed over: the client publishes the set for other servers too. The read
 // outlives its caller, since others wait for the same answer.
 func (s *clientKeySets) read(ctx context.Context, uri string) ([]*x509.Certificate, error) {
+	if s.client == nil {
+		return nil, &MTLSKeySetReadError{Reason: "no transport is configured"}
+	}
 	req, err := http.NewRequestWithContext(context.WithoutCancel(ctx), http.MethodGet, uri, http.NoBody)
 	if err != nil {
 		return nil, &MTLSKeySetReadError{Reason: "request", Cause: err}
@@ -159,8 +185,7 @@ func (s *clientKeySets) read(ctx context.Context, uri string) ([]*x509.Certifica
 	req.Header.Set("Accept", "application/jwk-set+json, application/json")
 	resp, err := s.client.Do(req)
 	if err != nil {
-		var refused *netguard.AddressNotPermittedError
-		if errors.As(err, &refused) {
+		if s.refused(err) {
 			return nil, ErrMTLSKeySetAddressRefused
 		}
 		return nil, &MTLSKeySetReadError{Reason: "request", Cause: err}
@@ -169,7 +194,7 @@ func (s *clientKeySets) read(ctx context.Context, uri string) ([]*x509.Certifica
 	if resp.StatusCode != http.StatusOK {
 		return nil, &MTLSKeySetReadError{Reason: "status " + strconv.Itoa(resp.StatusCode)}
 	}
-	body, err := netguard.ReadLimited(resp.Body, clientKeySetMaxBytes)
+	body, err := readLimited(resp.Body, clientKeySetMaxBytes)
 	if err != nil {
 		return nil, &MTLSKeySetReadError{Reason: "answer", Cause: err}
 	}

@@ -13,18 +13,16 @@
 
 // GrpcWebClient is the transport implementation for gRPC-Web.
 //
-// OPERATOR NOTE: This transport requires a gRPC-Web client library.
-// The two main options are:
-//   - @improbable-eng/grpc-web (https://github.com/improbable-eng/grpc-web)
-//   - grpc-web (https://github.com/grpc/grpc-web)
-// Neither is installed by default to avoid adding runtime dependencies for
-// projects that do not need gRPC-Web. Install your preferred library and
-// implement the methods below before using this transport.
+// It reaches no daemon: the server serves native gRPC only and has no gRPC-Web
+// endpoint, so installing a gRPC-Web client library does not make this
+// transport work. The endpoint is planned as a go-qrdb option (docs/SPEC.md,
+// multiprotocol-api); until the server carries it, every verb that needs the
+// daemon rejects. Use the rest transport from a browser.
 //
 // Proto definitions: api/proto/orchestrator.proto
 // gRPC service: OrchestratorService
 //   - SubscribeSessionEvents(SubscribeSessionRequest) returns (stream SessionEventEnvelope)
-//   - GetSessionHistory(GetSessionHistoryRequest) returns (GetSessionHistoryResponse)
+//   - GetSessionConversation(GetSessionConversationRequest) returns (GetSessionConversationResponse)
 
 import type {
   AuthClient,
@@ -165,8 +163,8 @@ import {
 } from './page.js';
 import { QuicBaaSError, DeployNotSupportedError } from './errors.js';
 
-// GrpcWebNotImplementedError is thrown when any gRPC-Web method is called
-// before the transport library is wired in.
+// GrpcWebNotImplementedError is the refusal of a gRPC-Web verb while the server
+// has no gRPC-Web endpoint.
 export class GrpcWebNotImplementedError extends QuicBaaSError {
   constructor(method: string) {
     super(
@@ -177,7 +175,9 @@ export class GrpcWebNotImplementedError extends QuicBaaSError {
   }
 }
 
-// notImpl is a helper that produces a rejected Promise with a clear error.
+// notImpl throws GrpcWebNotImplementedError synchronously. In an async method
+// the caller sees a rejected Promise, and in an async generator the first
+// iteration rejects; subscribeJobEvents is neither, so it throws at the call.
 function notImpl(method: string): never {
   throw new GrpcWebNotImplementedError(method);
 }
@@ -222,7 +222,8 @@ class GrpcWebConnectionClient implements ConnectionClient {
 }
 
 class GrpcWebOrchestratorClient implements OrchestratorClient {
-  // All methods delegate to notImpl until the gRPC-Web library is wired in.
+  // The verbs refuse through notImpl while the server has no gRPC-Web endpoint;
+  // deployFleetNode refuses with DeployNotSupportedError.
 
   // =========================================================================
   // The paged listings
@@ -374,8 +375,8 @@ export class GrpcWebCeremonyClient implements CeremonyClient {
 }
 
 // GrpcWebClient is the stub entry point for the gRPC-Web transport.
-// Replace the stub implementations above with real gRPC-Web calls once the
-// proto client library is installed.
+// The stub implementations above stay until the server has a gRPC-Web endpoint
+// for them to call.
 export class GrpcWebClient implements Client {
   readonly connection: ConnectionClient;
   readonly orchestrator: OrchestratorClient;

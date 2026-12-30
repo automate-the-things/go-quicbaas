@@ -48,9 +48,11 @@ type ClientCertificateVerifier struct {
 }
 
 // NewClientCertificateVerifier creates a ClientCertificateVerifier. It keeps
-// the sets it reads from a jwks_uri in memory, so callers keep one.
-func NewClientCertificateVerifier() *ClientCertificateVerifier {
-	return &ClientCertificateVerifier{now: time.Now, keySets: newClientKeySets(time.Now, nil, nil)}
+// the sets it reads from a jwks_uri in memory, so callers keep one. It reads a
+// jwks_uri through transport alone; without one, a client that has only a
+// jwks_uri is refused and nothing is sent.
+func NewClientCertificateVerifier(transport ClientKeySetTransport) *ClientCertificateVerifier {
+	return &ClientCertificateVerifier{now: time.Now, keySets: newClientKeySets(time.Now, transport, nil)}
 }
 
 // Verify returns nil when cert equals one of app's registered certificates and

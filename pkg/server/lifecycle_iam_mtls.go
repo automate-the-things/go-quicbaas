@@ -91,7 +91,9 @@ func (s *Server) wireIAMMTLSAuthenticators() error {
 	}
 
 	// 1. Self-signed authenticator — always wired when app storage is available.
-	selfSignedAuth := iam.NewSelfSignedClientAuth(appStorage)
+	// It reads a client's jwks_uri only through the guarded transport, which
+	// refuses reserved and internal addresses.
+	selfSignedAuth := iam.NewSelfSignedClientAuth(appStorage, iam.WithClientKeySetTransport(clientKeySetTransport()))
 	s.logger.Debug("iam.mtls: self_signed_tls_client_auth authenticator wired")
 
 	// 2. PKI authenticator — wired when a client trust set exists. It trusts

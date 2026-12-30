@@ -13,6 +13,7 @@ import (
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/kvstore"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
 
@@ -57,7 +58,7 @@ func openTestSessionStore(t *testing.T) (*sessionStore, qrdbsdk.Storage) {
 	if err != nil {
 		t.Fatalf("NewFileStorage: %v", err)
 	}
-	kv := newStorageKVStore(stg)
+	kv := kvstore.NewEntityStore(stg)
 	d, err := qrdbsdk.NewDAO(kv, sessionEntityType, func() *sessionRecord { return &sessionRecord{} })
 	if err != nil {
 		t.Fatalf("NewDAO: %v", err)
@@ -253,84 +254,6 @@ func TestSessionStore_UnopenableStoreIsTyped(t *testing.T) {
 	}
 }
 
-// TestStorageKVStore_GuardedWrites drives each conditional write's refusal.
-func TestStorageKVStore_GuardedWrites(t *testing.T) {
-	t.Parallel()
-	stg, err := qrdbsdk.NewFileStorage(t.TempDir())
-	if err != nil {
-		t.Fatalf("NewFileStorage: %v", err)
-	}
-	kv := newStorageKVStore(stg)
-	ctx := context.Background()
-
-	if ok, err := kv.PutIfAbsent(ctx, "t/k", []byte("v1")); err != nil || !ok {
-		t.Fatalf("first PutIfAbsent = %v, %v; want stored", ok, err)
-	}
-	if ok, err := kv.PutIfAbsent(ctx, "t/k", []byte("v2")); err != nil || ok {
-		t.Fatalf("second PutIfAbsent = %v, %v; want refused", ok, err)
-	}
-	if ok, err := kv.CompareAndSwap(ctx, "t/k", []byte("stale"), []byte("v3")); err != nil || ok {
-		t.Fatalf("CompareAndSwap on a stale value = %v, %v; want refused", ok, err)
-	}
-	if ok, err := kv.CompareAndSwap(ctx, "t/absent", nil, []byte("v")); err != nil || ok {
-		t.Fatalf("CompareAndSwap on an absent key = %v, %v; want refused", ok, err)
-	}
-	if ok, err := kv.CompareAndDelete(ctx, "t/k", []byte("stale")); err != nil || ok {
-		t.Fatalf("CompareAndDelete on a stale value = %v, %v; want refused", ok, err)
-	}
-	if v, _ := kv.Get(ctx, "t/k"); string(v) != "v1" {
-		t.Fatalf("value after refused writes = %q, want v1", v)
-	}
-	if ok, err := kv.CompareAndSwap(ctx, "t/k", []byte("v1"), []byte("v3")); err != nil || !ok {
-		t.Fatalf("CompareAndSwap on the current value = %v, %v; want swapped", ok, err)
-	}
-	if ok, err := kv.CompareAndDelete(ctx, "t/k", []byte("v3")); err != nil || !ok {
-		t.Fatalf("CompareAndDelete on the current value = %v, %v; want deleted", ok, err)
-	}
-	if exists, err := kv.Exists(ctx, "t/k"); err != nil || exists {
-		t.Fatalf("Exists after delete = %v, %v; want absent", exists, err)
-	}
-
-	cancelled, cancel := context.WithCancel(ctx)
-	cancel()
-	if ok, err := kv.PutIfAbsent(cancelled, "t/c", []byte("v")); err == nil || ok {
-		t.Fatalf("PutIfAbsent on a cancelled context = %v, %v; want refused with an error", ok, err)
-	}
-	if err := kv.Put(cancelled, "t/c", []byte("v")); err == nil {
-		t.Fatal("Put on a cancelled context succeeded")
-	}
-}
-
-// TestStorageKVStore_RefusesIndexes: the store keeps no indexes, so a
-// declaration of one and every index query are refused, never silently empty.
-func TestStorageKVStore_RefusesIndexes(t *testing.T) {
-	t.Parallel()
-	stg, err := qrdbsdk.NewFileStorage(t.TempDir())
-	if err != nil {
-		t.Fatalf("NewFileStorage: %v", err)
-	}
-	kv := newStorageKVStore(stg)
-	ctx := context.Background()
-	if err := kv.RegisterEntityIndexes("t", nil); err != nil {
-		t.Fatalf("RegisterEntityIndexes with none: %v", err)
-	}
-	if err := kv.RegisterEntityIndexes("t", []qrdbsdk.EntityIndex{{}}); !errors.Is(err, qrdbsdk.ErrKVIndexUnsupported) {
-		t.Fatalf("RegisterEntityIndexes with one = %v, want ErrKVIndexUnsupported", err)
-	}
-	if _, err := kv.QueryIndex(ctx, "t.F", nil); !errors.Is(err, qrdbsdk.ErrKVIndexUnsupported) {
-		t.Fatalf("QueryIndex = %v", err)
-	}
-	if _, err := kv.ScanIndex(ctx, "t.F", nil, nil); !errors.Is(err, qrdbsdk.ErrKVIndexUnsupported) {
-		t.Fatalf("ScanIndex = %v", err)
-	}
-	if _, err := kv.QueryCompoundIndex(ctx, "t.F", nil); !errors.Is(err, qrdbsdk.ErrKVIndexUnsupported) {
-		t.Fatalf("QueryCompoundIndex = %v", err)
-	}
-	if _, err := kv.ScanCompoundIndex(ctx, "t.F", nil, nil, nil); !errors.Is(err, qrdbsdk.ErrKVIndexUnsupported) {
-		t.Fatalf("ScanCompoundIndex = %v", err)
-	}
-}
-
 // slotTwinA and slotTwinB are two session IDs with the same FNV-1a 64 hash
 // (5668919866452109284), so both map to one record slot through put and
 // remove themselves.
@@ -359,7 +282,7 @@ type hookArm struct {
 // counted, not guarded by sync.Once: the function starts store calls that
 // pass through the same hook.
 type hookedKVStore struct {
-	*storageKVStore
+	*kvstore.EntityStore
 	armed atomic.Pointer[hookArm]
 }
 
@@ -379,19 +302,19 @@ func (h *hookedKVStore) fire(op string) error {
 }
 
 func (h *hookedKVStore) Get(ctx context.Context, key string) ([]byte, error) {
-	v, err := h.storageKVStore.Get(ctx, key)
+	v, err := h.EntityStore.Get(ctx, key)
 	_ = h.fire("Get")
 	return v, err
 }
 
 func (h *hookedKVStore) PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error) {
-	ok, err := h.storageKVStore.PutIfAbsent(ctx, key, value)
+	ok, err := h.EntityStore.PutIfAbsent(ctx, key, value)
 	_ = h.fire("PutIfAbsent")
 	return ok, err
 }
 
 func (h *hookedKVStore) Scan(ctx context.Context, prefix string, fn func(key string, value []byte) error) error {
-	err := h.storageKVStore.Scan(ctx, prefix, fn)
+	err := h.EntityStore.Scan(ctx, prefix, fn)
 	if hookErr := h.fire("Scan"); hookErr != nil && err == nil {
 		err = hookErr
 	}
@@ -411,8 +334,8 @@ func openHookedSessionStore(t *testing.T, wrap func(qrdbsdk.Storage) qrdbsdk.Sto
 	if wrap != nil {
 		used = wrap(stg)
 	}
-	kv := newStorageKVStore(used)
-	hooked := &hookedKVStore{storageKVStore: kv}
+	kv := kvstore.NewEntityStore(used)
+	hooked := &hookedKVStore{EntityStore: kv}
 	d, err := qrdbsdk.NewDAO(hooked, sessionEntityType, func() *sessionRecord { return &sessionRecord{} })
 	if err != nil {
 		t.Fatalf("NewDAO: %v", err)

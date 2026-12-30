@@ -151,6 +151,17 @@ func (e *MTLSKeySetReadError) Unwrap() []error {
 	return []error{ErrMTLSKeySetUnavailable, e.Cause}
 }
 
+// MTLSKeySetTooLargeError says a client's JWK Set read from its jwks_uri is
+// longer than the limit. The set is refused, not cut.
+type MTLSKeySetTooLargeError struct {
+	Limit int64
+}
+
+// Error implements the error interface.
+func (e *MTLSKeySetTooLargeError) Error() string {
+	return "the answer is longer than " + strconv.FormatInt(e.Limit, 10) + " bytes"
+}
+
 // AppMetadataError marks an application register or update refused for its
 // metadata (redirect URIs, grant types, auth method, audience, fields), as
 // opposed to a failure of the store or the platform. Transports map it to a
