@@ -165,8 +165,10 @@ func (h *IAMHandler) AddUserRoleBinding(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	binding := qrdbsdk.RoleBinding{RoleID: req.RoleID, TenantID: req.BindingTenantID}
-	if err := store.AddUserRoleBinding(ctx, tenantID, userID, binding); err != nil {
-		h.server.handleServiceError(w, r, err)
+	// The caller must hold every permission the bound role grants (#2866),
+	// decided inside the write on the role it binds, as AssignRole is.
+	if err := store.AddUserRoleBindingBounded(ctx, tenantID, userID, binding, h.server.roleGrantCheck(r, tenantID)); err != nil {
+		h.server.respondGrantError(w, r, err)
 		return
 	}
 	RespondNoContent(w, r)

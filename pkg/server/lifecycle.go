@@ -2667,6 +2667,9 @@ func (s *Server) startGRPCServer() error {
 		router.SetEntityShard(et, shard)
 	}
 	quicbaasService.SetShardRouter(router)
+	// CreateRole and AssignRole decide the role ceiling (#2866) with the same
+	// stored-grant authorizer as the IAM service.
+	quicbaasService.SetRoleCeilingAuthorizer(s.grpcArgumentAuthorizer)
 	quicbaasService.SetVectorShardID(vectorShardID)
 
 	// Register QuicBaaS service

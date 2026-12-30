@@ -17,7 +17,6 @@ import (
 	"context"
 	"errors"
 	"maps"
-	"slices"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	ggrpc "google.golang.org/grpc"
@@ -263,7 +262,9 @@ func (s *Server) withStoredUserAttributes(ctx context.Context, identity *qrdbsdk
 		return nil, &GRPCUserAttributesUnavailableError{Cause: errGRPCIdentityStoreUnavailable}
 	}
 	cp := *identity
-	cp.Roles = slices.Clone(user.Roles)
+	// Every role the user holds, assigned or through a binding in its own
+	// tenant, as the issued token's effective roles carry them.
+	cp.Roles = iam.EffectiveRoleIDs(user)
 	cp.ScopePermissions = nil
 	cp.Attributes = maps.Clone(user.Attributes)
 	return &cp, nil

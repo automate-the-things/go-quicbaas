@@ -122,8 +122,25 @@ func (s *IAMServer) AddUserRoleBinding(ctx context.Context, req *iampb.AddUserRo
 	if err := s.authorizeUserRoleBindingWrite(ctx, tenant, "assign"); err != nil {
 		return nil, err
 	}
-	if err := svc.AddUserRoleBinding(ctx, tenant, userID, b); err != nil {
-		return nil, convertIAMError(err)
+	// The caller must hold every permission the bound role grants (#2866),
+	// as AssignRole: decided inside the write by a bounded service, or
+	// before it otherwise.
+	if bounded, ok := svc.(boundedRoleBinder); ok {
+		if err := bounded.AddUserRoleBindingBounded(ctx, tenant, userID, b, s.roleGrantCheck(ctx, tenant)); err != nil {
+			return nil, grantStatus(err)
+		}
+	} else {
+		bindingTenant := b.TenantID
+		if bindingTenant == "" {
+			bindingTenant = tenant
+		}
+		defer iam.HoldRoleGrants([]string{b.RoleID})()
+		if err := s.authorizeRoleIDsCeiling(ctx, bindingTenant, []string{b.RoleID}); err != nil {
+			return nil, err
+		}
+		if err := svc.AddUserRoleBinding(ctx, tenant, userID, b); err != nil {
+			return nil, convertIAMError(err)
+		}
 	}
 	return &iampb.AddUserRoleBindingResponse{Success: true}, nil
 }

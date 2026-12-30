@@ -172,6 +172,11 @@ func (h *IAMHandler) CreateRole(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// The caller must hold every permission the new role grants (#2866).
+	if !h.server.authorizeRoleCeiling(w, r, tenantID, req.Permissions) {
+		return
+	}
+
 	// Create role
 	opts := iam.CreateRoleOptions{
 		ID:          req.ID,
@@ -312,6 +317,11 @@ func (h *IAMHandler) UpdateRole(w http.ResponseWriter, r *http.Request) {
 	if store == nil {
 		RespondIAMError(w, r, http.StatusInternalServerError,
 			NewIAMAPIError(ErrInternalError, "identity store not initialized"))
+		return
+	}
+
+	// The caller must hold every permission in the role's new set (#2866).
+	if req.Permissions != nil && !h.server.authorizeRoleCeiling(w, r, tenantID, *req.Permissions) {
 		return
 	}
 

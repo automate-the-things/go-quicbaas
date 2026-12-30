@@ -214,6 +214,17 @@ func (h *IAMHandler) CreateUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// The caller must hold every permission the named roles grant (#2866).
+	// The roles are held from the decision until the create returns, so none
+	// changes between them (iam.HoldRoleGrants). A request naming no role
+	// grants nothing and is refused below, before anything is written.
+	if hasNamedRole(req.Roles) {
+		defer iam.HoldRoleGrants(req.Roles)()
+		if !h.server.authorizeRoleIDsCeiling(ctx, w, r, store, tenantID, req.Roles) {
+			return
+		}
+	}
+
 	// A pending account is activated through an invite, so the invite store is
 	// resolved before anything is written: failing here leaves nothing behind.
 	// An unwired store is passed on as nil: CreateInvitedUser judges the
@@ -481,6 +492,15 @@ func (h *IAMHandler) UpdateUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// The caller must hold every permission the new roles grant (#2866),
+	// held from the decision until the update returns (iam.HoldRoleGrants).
+	if req.Roles != nil {
+		defer iam.HoldRoleGrants(*req.Roles)()
+		if !h.server.authorizeRoleIDsCeiling(ctx, w, r, store, tenantID, *req.Roles) {
+			return
+		}
+	}
+
 	// Update user
 	opts := iam.UpdateUserOptions{
 		Email:      req.Email,
@@ -651,9 +671,10 @@ func (h *IAMHandler) AssignRole(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Assign role
-	if err := store.AssignRole(ctx, tenantID, userID, req.RoleID); err != nil {
-		h.server.handleServiceError(w, r, err)
+	// Assign role. The caller must hold every permission the role grants
+	// (#2866), decided inside the write on the role it binds.
+	if err := store.AssignRoleBounded(ctx, tenantID, userID, req.RoleID, h.server.roleGrantCheck(r, tenantID)); err != nil {
+		h.server.respondGrantError(w, r, err)
 		return
 	}
 

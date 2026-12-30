@@ -127,8 +127,16 @@ func (r *ToolRegistry) executeIAMUserListRoleBindings(ctx context.Context, args 
 }
 
 func (r *ToolRegistry) executeIAMUserAddRoleBinding(ctx context.Context, args map[string]interface{}) (interface{}, error) {
+	// The caller must hold every permission the bound role grants (#2866),
+	// decided inside the write on the role it binds.
 	return r.changeUserRoleBinding(ctx, args, roleAssignmentAction, func(s *iam.IdentityStore, tenantID string, userID uint64, b qrdbsdk.RoleBinding) error {
-		return s.AddUserRoleBinding(ctx, tenantID, userID, b)
+		if err := s.AddUserRoleBindingBounded(ctx, tenantID, userID, b, r.roleGrantCheck(ctx, tenantID)); err != nil {
+			if isRoleCeilingResult(err) {
+				return &RoleCeilingDeniedError{Cause: err}
+			}
+			return err
+		}
+		return nil
 	})
 }
 

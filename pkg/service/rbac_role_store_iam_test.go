@@ -21,6 +21,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+
 	api "github.com/jeremyhahn/go-quicbaas/pkg/api"
 	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
@@ -52,6 +54,9 @@ func newRoleStoreTestServiceWithStore(t *testing.T, tenantID string, is *iam.Ide
 	db.iamProvider = &mockIAMServiceProvider{identityStore: is}
 
 	ctx := tenantctx.WithTenant(context.Background(), tenantID)
+	// A transport binds the caller's role ceiling (#2866); these tests act as
+	// a caller holding every permission.
+	ctx = iam.ContextWithRoleCeiling(ctx, ceilingHolds{all: true}, &qrdbsdk.Identity{Subject: "admin", TenantID: tenantID})
 	return svc, ctx
 }
 
