@@ -262,7 +262,7 @@ parameter_store:
 | Set (encrypted) | < 5ms | < 10ms | With KMS encryption |
 | List (100 items) | < 5ms | < 10ms | Prefix listing |
 | Batch Get (100) | < 10ms | < 25ms | Parallel retrieval |
-| Batch Set (100) | < 50ms | < 100ms | Atomic batch write |
+| Batch Set (100) | < 50ms | < 100ms | One write per parameter |
 
 ## Related Documentation
 
