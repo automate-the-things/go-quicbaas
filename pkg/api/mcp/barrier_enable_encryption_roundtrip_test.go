@@ -66,7 +66,7 @@ func TestBarrierEnableEncryptionRoundTrip_SystemRequestReachesSystemTool(t *test
 
 	resp, err := tr.BarrierEnableEncryption(context.Background(), &qrdbtransport.BarrierEnableEncryptionRequest{
 		Strategy:        "passphrase",
-		Mechanism:       "copy",
+		Mechanism:       string(qrdbsdk.MechanismInPlace),
 		Availability:    string(qrdbsdk.AvailabilityOnline),
 		Passphrase:      []byte("correct horse battery staple"),
 		ShamirThreshold: 2,
@@ -78,7 +78,7 @@ func TestBarrierEnableEncryptionRoundTrip_SystemRequestReachesSystemTool(t *test
 	assert.Equal(t, []string{systemEnableEncryptionTool}, reached())
 	assert.Empty(t, fake.gotEnableEncTenantID, "the system tool must migrate the system barrier")
 	assert.Equal(t, qrdbsdk.StrategyID("passphrase"), fake.gotEnableEncOpts.TargetStrategy)
-	assert.Equal(t, qrdbsdk.MigrationMechanism("copy"), fake.gotEnableEncOpts.Mechanism)
+	assert.Equal(t, qrdbsdk.MechanismInPlace, fake.gotEnableEncOpts.Mechanism)
 	assert.Equal(t, qrdbsdk.AvailabilityOnline, fake.gotEnableEncOpts.Availability)
 	assert.Equal(t, 2, fake.gotEnableEncOpts.ShamirThreshold)
 	assert.Equal(t, 3, fake.gotEnableEncOpts.ShamirTotal)
