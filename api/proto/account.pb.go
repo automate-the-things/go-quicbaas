@@ -2473,18 +2473,16 @@ func (x *OrphanedTurnAdmission) GetHoldsEntry() bool {
 type ListOrphanedTurnAdmissionsRequest struct {
 	state    protoimpl.MessageState `protogen:"open.v1"`
 	TenantId string                 `protobuf:"bytes,1,opt,name=tenant_id,json=tenantId,proto3" json:"tenant_id,omitempty"`
-	// account_id narrows the listing to one account; empty lists the tenant.
-	AccountId string `protobuf:"bytes,2,opt,name=account_id,json=accountId,proto3" json:"account_id,omitempty"`
 	// Paging, sorting and search — the contract every list endpoint speaks
 	// (docs/software-factory/api.md). limit 0 takes the default page (25);
 	// anything above 100 is capped. sort is "<field>" or "<field>:desc",
 	// naming a field from the endpoint's allow-list; an unknown field is
 	// refused with InvalidArgument. q is a case-insensitive substring
 	// matched against the endpoint's documented text fields.
-	Limit         int32  `protobuf:"varint,3,opt,name=limit,proto3" json:"limit,omitempty"`
-	Offset        int32  `protobuf:"varint,4,opt,name=offset,proto3" json:"offset,omitempty"`
-	Sort          string `protobuf:"bytes,5,opt,name=sort,proto3" json:"sort,omitempty"`
-	Q             string `protobuf:"bytes,6,opt,name=q,proto3" json:"q,omitempty"`
+	Limit         int32  `protobuf:"varint,2,opt,name=limit,proto3" json:"limit,omitempty"`
+	Offset        int32  `protobuf:"varint,3,opt,name=offset,proto3" json:"offset,omitempty"`
+	Sort          string `protobuf:"bytes,4,opt,name=sort,proto3" json:"sort,omitempty"`
+	Q             string `protobuf:"bytes,5,opt,name=q,proto3" json:"q,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -2522,13 +2520,6 @@ func (*ListOrphanedTurnAdmissionsRequest) Descriptor() ([]byte, []int) {
 func (x *ListOrphanedTurnAdmissionsRequest) GetTenantId() string {
 	if x != nil {
 		return x.TenantId
-	}
-	return ""
-}
-
-func (x *ListOrphanedTurnAdmissionsRequest) GetAccountId() string {
-	if x != nil {
-		return x.AccountId
 	}
 	return ""
 }
@@ -3013,15 +3004,13 @@ const file_api_proto_account_proto_rawDesc = "" +
 	"unrecorded\x12\x1f\n" +
 	"\vholds_entry\x18\n" +
 	" \x01(\bR\n" +
-	"holdsEntry\"\xaf\x01\n" +
+	"holdsEntry\"\x90\x01\n" +
 	"!ListOrphanedTurnAdmissionsRequest\x12\x1b\n" +
-	"\ttenant_id\x18\x01 \x01(\tR\btenantId\x12\x1d\n" +
-	"\n" +
-	"account_id\x18\x02 \x01(\tR\taccountId\x12\x14\n" +
-	"\x05limit\x18\x03 \x01(\x05R\x05limit\x12\x16\n" +
-	"\x06offset\x18\x04 \x01(\x05R\x06offset\x12\x12\n" +
-	"\x04sort\x18\x05 \x01(\tR\x04sort\x12\f\n" +
-	"\x01q\x18\x06 \x01(\tR\x01q\"\xf3\x01\n" +
+	"\ttenant_id\x18\x01 \x01(\tR\btenantId\x12\x14\n" +
+	"\x05limit\x18\x02 \x01(\x05R\x05limit\x12\x16\n" +
+	"\x06offset\x18\x03 \x01(\x05R\x06offset\x12\x12\n" +
+	"\x04sort\x18\x04 \x01(\tR\x04sort\x12\f\n" +
+	"\x01q\x18\x05 \x01(\tR\x01q\"\xf3\x01\n" +
 	"\"ListOrphanedTurnAdmissionsResponse\x12J\n" +
 	"\n" +
 	"admissions\x18\x01 \x03(\v2*.quicbaas.account.v1.OrphanedTurnAdmissionR\n" +

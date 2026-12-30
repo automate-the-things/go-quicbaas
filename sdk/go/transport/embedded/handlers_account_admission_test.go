@@ -60,7 +60,7 @@ func TestAccountHandlers_OrphanedAdmissions(t *testing.T) {
 	ctx := auth.SubjectIntoContext(context.Background(), interfaces.Subject{ID: "operator", TenantID: "tenant-1", Authenticated: true})
 
 	resp, err := tr.Request(ctx, accountServiceName, "ListOrphanedAdmissions", &accountSDK.ListOrphanedAdmissionsRequest{
-		AccountID: "acct-1", Params: page.Params{Limit: 2, Offset: 1, Sort: "expires_at", Query: "node-a"},
+		Params: page.Params{Limit: 2, Offset: 1, Sort: "expires_at", Query: "node-a"},
 	})
 	if err != nil {
 		t.Fatalf("list: %v", err)
@@ -72,7 +72,7 @@ func TestAccountHandlers_OrphanedAdmissions(t *testing.T) {
 	if list.Total != 4 || list.Limit != 2 || list.Offset != 1 || list.NextOffset != 3 {
 		t.Errorf("list lost the page envelope: %+v", list.Envelope)
 	}
-	if listed.TenantID != "tenant-1" || listed.AccountID != "acct-1" || listed.Page == nil ||
+	if listed.TenantID != "tenant-1" || listed.Page == nil ||
 		listed.Page.Limit != 2 || listed.Page.Offset != 1 {
 		t.Errorf("service asked %+v with page %+v", listed, listed.Page)
 	}

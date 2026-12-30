@@ -161,9 +161,6 @@ func (h *accountRESTHandler) handleListOrphanedAdmissions(ctx context.Context, r
 	}
 	query := url.Values{}
 	query.Set("tenant_id", sdkReq.TenantID)
-	if sdkReq.AccountID != "" {
-		query.Set("account_id", sdkReq.AccountID)
-	}
 	setPageQuery(query, sdkReq.Params)
 
 	var out account.ListOrphanedAdmissionsResponse

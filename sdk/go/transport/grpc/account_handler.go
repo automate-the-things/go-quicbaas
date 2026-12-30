@@ -67,12 +67,11 @@ func handleAccountListOrphanedAdmissions(ctx context.Context, conn *grpc.ClientC
 	}
 	paging := pageFieldsFromParams(sdkReq.Params)
 	resp, err := pb.NewAccountServiceClient(conn).ListOrphanedTurnAdmissions(ctx, &pb.ListOrphanedTurnAdmissionsRequest{
-		TenantId:  sdkReq.TenantID,
-		AccountId: sdkReq.AccountID,
-		Limit:     paging.limit,
-		Offset:    paging.offset,
-		Sort:      paging.sort,
-		Q:         paging.q,
+		TenantId: sdkReq.TenantID,
+		Limit:    paging.limit,
+		Offset:   paging.offset,
+		Sort:     paging.sort,
+		Q:        paging.q,
 	})
 	if err != nil {
 		return nil, convertGRPCError(err, op)

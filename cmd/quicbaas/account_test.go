@@ -206,7 +206,6 @@ func resetAccountFlags() {
 	accountCredentialSecretFile = ""
 	accountMaxSessions = 0
 	accountListPage = pageFlags{}
-	accountAdmissionAccount = ""
 	accountAdmissionPage = pageFlags{}
 }
 
@@ -523,11 +522,12 @@ func TestAccountAdmission_List(t *testing.T) {
 		return out.String()
 	}
 
-	table := run("--account", "acct_1", "--limit", "1", "--offset", "1", "--sort", "expires_at:desc", "--search", "node-a")
+	assert.Nil(t, newAccountAdmissionListCommand().Flags().Lookup("account"), "the list takes no account filter")
+	table := run("--limit", "1", "--offset", "1", "--sort", "expires_at:desc", "--search", "node-a")
 	require.NotNil(t, got)
 	assert.Equal(t, &accountSDK.ListOrphanedAdmissionsRequest{
-		TenantID: "acme", AccountID: "acct_1",
-		Params: page.Params{Limit: 1, Offset: 1, Sort: "expires_at:desc", Query: "node-a"},
+		TenantID: "acme",
+		Params:   page.Params{Limit: 1, Offset: 1, Sort: "expires_at:desc", Query: "node-a"},
 	}, got)
 	lines := strings.Split(table, "\n")
 	assert.Equal(t, []string{"ACCOUNT", "SESSION", "NODE", "TURN", "ADMITTED", "EXPIRES"}, strings.Fields(lines[0]))

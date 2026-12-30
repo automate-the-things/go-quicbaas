@@ -42,9 +42,8 @@ func (s *AccountServer) ListOrphanedTurnAdmissions(ctx context.Context, req *pb.
 	}
 
 	resp, err := s.accountSvc.ListOrphanedTurnAdmissions(ctx, &service.ListOrphanedTurnAdmissionsRequest{
-		TenantID:  req.TenantId,
-		AccountID: req.AccountId,
-		Page:      page,
+		TenantID: req.TenantId,
+		Page:     page,
 	})
 	if err != nil {
 		return nil, convertListError(err, convertAccountError)
