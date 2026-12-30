@@ -1028,6 +1028,7 @@ func (s *Server) startOrchestration() error {
 		if sweeper, sweepOK := agentSvc.(jobSweeper); sweepOK {
 			s.startOrchestrationSweeps(sweeper, leaseTTL/3)
 		}
+		s.startFleetPlacementSweep(agentSvc, orchKV, store)
 	}
 
 	// Attach to the QuicBaaS facade.

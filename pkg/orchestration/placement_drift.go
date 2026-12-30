@@ -151,6 +151,10 @@ type DriftReport struct {
 	// ordered by host.
 	AdmissibleHosts []string       `json:"admissible_hosts"`
 	Findings        []DriftFinding `json:"findings"`
+	// Profile is the spec's resource profile, nil for the fleet's default.
+	// The actuator admits a destination by it; it is not part of the report
+	// a caller is served, which has the spec to read it from.
+	Profile *FleetJobProfile `json:"-"`
 }
 
 // Clean reports whether the report found no drift.
@@ -468,6 +472,7 @@ func (r *DriftReporter) ReportDrift(ctx context.Context, tenantID, name string) 
 		ObservedWork:    len(work),
 		AdmissibleHosts: admissiblePlacementHosts(spec, index),
 		Findings:        []DriftFinding{},
+		Profile:         spec.Profile,
 	}
 	in := &driftInput{spec: spec, inventory: index, admissible: report.AdmissibleHosts}
 
