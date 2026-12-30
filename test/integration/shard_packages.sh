@@ -75,6 +75,9 @@ set -eu
 #   cli-1 152  cli-2 151  cli-3 153  cli-4 152  cli-5 153  cli-6 151
 #   cli-7 154  iam-1 98  iam-2 104  core-1 132  core-2 130  core-3 132
 #   rest1-1 124  rest1-2 159  rest1-3 144  rest2-1 136  rest2-2 140  rest2-3 157
+# Added after the measurement, so not in these times: kms_tenant_test.go
+# (cli-1), user_uniqueness_test.go (iam-1) and the package kubernetes-cri
+# (rest1-2, the catch-all).
 SHARDS='cli-1 cli-2 cli-3 cli-4 cli-5 cli-6 cli-7 iam-1 iam-2 core-1 core-2 core-3 rest1-1 rest1-2 rest1-3 rest2-1 rest2-2 rest2-3'
 
 usage() {
@@ -96,8 +99,9 @@ cli_files() {
 	cli-1)
 		echo backup_test.go agent_catalog_test.go cache_test.go \
 			cli_e2e_test.go dek_tenant_test.go fleet_test.go iam_policy_test.go \
-			iam_user_role_bindings_test.go kms_test.go orchestrator_test.go \
-			policy_documents_test.go runner_tenant_admin_test.go secrets_test.go
+			iam_user_role_bindings_test.go kms_tenant_test.go kms_test.go \
+			orchestrator_test.go policy_documents_test.go \
+			runner_tenant_admin_test.go secrets_test.go
 		;;
 	cli-2)
 		echo account_test.go data_crosstransport_test.go iam_admin_test.go \
@@ -142,7 +146,8 @@ iam_files() {
 			iam_register_self_test.go identity_test.go mfa_test.go \
 			multiprotocol_test.go pep_batch_mixed_test.go pep_test.go \
 			piv_invite_test.go policy_test.go \
-			session_refresh_test.go session_test.go user_suspend_test.go
+			session_refresh_test.go session_test.go user_suspend_test.go \
+			user_uniqueness_test.go
 		;;
 	iam-2)
 		echo admin_test.go app_test.go auth_cluster_test.go \

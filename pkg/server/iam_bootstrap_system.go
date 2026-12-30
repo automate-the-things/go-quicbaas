@@ -48,6 +48,13 @@ func (s *Server) runBootstrapSystem(ctx context.Context, deps *qrdbsdk.FirstBoot
 	if err != nil {
 		return nil, &FirstBootBootstrapError{Op: "resolve barrier strategy", Cause: err}
 	}
+	// Under seal.strategy auto the node may run on a TPM strategy the config
+	// alone does not name, and first boot must follow it.
+	nodeStrategy, err := autoSealNodeStrategy(s.config, string(strategy), s.sealStrategy)
+	if err != nil {
+		return nil, &FirstBootBootstrapError{Op: "resolve auto seal strategy", Cause: err}
+	}
+	strategy = qrdbsdk.StrategyID(nodeStrategy)
 
 	// A hardware strategy (tpm2, cloud KMS) initializes and unseals the system
 	// barrier inside the node, with no person and no passphrase, and
@@ -56,7 +63,7 @@ func (s *Server) runBootstrapSystem(ctx context.Context, deps *qrdbsdk.FirstBoot
 	// refused rather than bootstrapped under a weaker strategy.
 	if isHardwareStrategy(strategy) {
 		if registry.SystemBarrier().IsSealed() {
-			return nil, &FirstBootBootstrapError{Op: "hardware-sealed system barrier", Cause: ErrHardwareBarrierSealed}
+			return nil, &FirstBootBootstrapError{Op: "hardware-sealed system barrier", Cause: errHardwareBarrierSealed}
 		}
 		result, fbErr := qrdbsdk.FirstBootInitialize(ctx, *deps)
 		if fbErr != nil {
