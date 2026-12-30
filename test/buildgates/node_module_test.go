@@ -14,6 +14,7 @@ package buildgates
 
 import (
 	"encoding/base64"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -73,14 +74,13 @@ func TestNodeModuleRendersAcceptedConfig(t *testing.T) {
 }
 
 // TestOpenTofuPinsAgree: the toolchain image and the integration image install
-// the same OpenTofu release with the same checksums.
+// the same OpenTofu release; the toolchain image builds it from source, so only
+// the integration image pins the release's checksums.
 func TestOpenTofuPinsAgree(t *testing.T) {
 	mk := readFile(t, filepath.Join(repoRoot, "pkg", "version", "toolchain.mk"))
 	image := readFile(t, filepath.Join(repoRoot, "test", "integration", "Dockerfile"))
 	for _, pin := range []struct{ mk, arg string }{
 		{`OPENTOFU_VERSION := v`, `ARG TOFU_VERSION=`},
-		{`OPENTOFU_SHA256_X86_64 := `, `ARG TOFU_SHA256_amd64=`},
-		{`OPENTOFU_SHA256_AARCH64 := `, `ARG TOFU_SHA256_arm64=`},
 	} {
 		value := func(body, prefix string) string {
 			m := regexp.MustCompile(`(?m)^` + regexp.QuoteMeta(prefix) + `(\S+)$`).FindStringSubmatch(body)
@@ -208,4 +208,88 @@ func TestNodeUnitNamesNoSealVariable(t *testing.T) {
 	for _, line := range unitSealFindings(env) {
 		t.Errorf("node.env names a seal variable: %q", line)
 	}
+}
+
+// TestNodeModuleDockerRootsIgnorePortOrder: the docker provider reads a
+// container's ports back sorted by port number only, so 8080/tcp and 8080/udp
+// of the node come back in either order. Every root of the node-package tests
+// that publishes module.node.ports through a docker_container ignores that
+// order and is replaced through a terraform_data that holds the module's ports.
+func TestNodeModuleDockerRootsIgnorePortOrder(t *testing.T) {
+	dir := filepath.Join(repoRoot, "test", "integration", "node-package", "testdata")
+	containerRe := regexp.MustCompile(`(?m)^resource\s+"docker_container"\s+"(\w+)"\s*\{`)
+	holderRe := regexp.MustCompile(`(?m)^resource\s+"terraform_data"\s+"(\w+)"\s*\{`)
+	publishesRe := regexp.MustCompile(`(?m)^\s*for_each\s*=\s*module\.node\.ports\s*$`)
+	holdsRe := regexp.MustCompile(`(?m)^\s*input\s*=\s*module\.node\.ports\s*$`)
+	ignoresRe := regexp.MustCompile(`(?m)^\s*ignore_changes\s*=\s*\[[^\]]*\bports\b[^\]]*\]`)
+	triggersRe := regexp.MustCompile(`(?m)^\s*replace_triggered_by\s*=\s*\[([^\]]*)\]`)
+	found := 0
+	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() || filepath.Ext(path) != ".tf" {
+			return err
+		}
+		body := tfWithoutComments(readFile(t, path))
+		holders := map[string]bool{}
+		for name, block := range tfBlocks(body, holderRe) {
+			holders[name] = holdsRe.MatchString(block)
+		}
+		for name, block := range tfBlocks(body, containerRe) {
+			if !publishesRe.MatchString(block) {
+				continue
+			}
+			found++
+			where := path + ": docker_container." + name
+			if !ignoresRe.MatchString(block) {
+				t.Errorf("%s does not ignore changes of its ports", where)
+			}
+			replaced := false
+			if m := triggersRe.FindStringSubmatch(block); m != nil {
+				for _, ref := range strings.Split(m[1], ",") {
+					holder, ok := strings.CutPrefix(strings.TrimSpace(ref), "terraform_data.")
+					replaced = replaced || ok && holders[holder]
+				}
+			}
+			if !replaced {
+				t.Errorf("%s is not replaced through a terraform_data whose input is module.node.ports", where)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("walk %s: %v", dir, err)
+	}
+	if found == 0 {
+		t.Fatalf("no root under %s publishes module.node.ports through a docker_container", dir)
+	}
+}
+
+// tfWithoutComments drops the lines of OpenTofu code that are only a comment.
+func tfWithoutComments(body string) string {
+	lines := strings.Split(body, "\n")
+	kept := lines[:0]
+	for _, line := range lines {
+		if trimmed := strings.TrimSpace(line); !strings.HasPrefix(trimmed, "#") && !strings.HasPrefix(trimmed, "//") {
+			kept = append(kept, line)
+		}
+	}
+	return strings.Join(kept, "\n")
+}
+
+// tfBlocks returns, by name, the bodies of the blocks whose header header
+// matches; the header's first group is the name and it ends with the opening brace.
+func tfBlocks(body string, header *regexp.Regexp) map[string]string {
+	blocks := map[string]string{}
+	for _, m := range header.FindAllStringSubmatchIndex(body, -1) {
+		depth, end := 1, m[1]
+		for ; end < len(body) && depth > 0; end++ {
+			switch body[end] {
+			case '{':
+				depth++
+			case '}':
+				depth--
+			}
+		}
+		blocks[body[m[2]:m[3]]] = body[m[1]:end]
+	}
+	return blocks
 }
