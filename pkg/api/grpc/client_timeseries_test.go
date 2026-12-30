@@ -29,6 +29,7 @@ import (
 
 	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
 	"github.com/jeremyhahn/go-quicbaas/pkg/cli"
+	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 )
 
 // mockTSClient mocks the QuicBaaS timeseries client for testing
@@ -432,6 +433,51 @@ func TestClient_TSDeleteSeries_WithoutTimeRange(t *testing.T) {
 	require.NoError(t, err)
 	assert.NotNil(t, resp)
 	assert.True(t, resp.Success)
+}
+
+// TestClient_TSDeleteSeries_OneSidedRangeRefused proves that a delete with
+// only one end of the time range is refused, instead of being sent without a
+// range.
+func TestClient_TSDeleteSeries_OneSidedRangeRefused(t *testing.T) {
+	bound := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
+	tests := []struct {
+		name string
+		req  *cli.TSDeleteRequest
+	}{
+		{name: "only start", req: &cli.TSDeleteRequest{Metric: "test.metric", StartTime: &bound}},
+		{name: "only end", req: &cli.TSDeleteRequest{Metric: "test.metric", EndTime: &bound}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var sent []*pb.TSDeleteSeriesRequest
+			client := &Client{
+				conn: &grpc.ClientConn{},
+				client: &mockTSClient{
+					deleteSeriesFunc: func(_ context.Context, in *pb.TSDeleteSeriesRequest, _ ...grpc.CallOption) (*pb.TSDeleteSeriesResponse, error) {
+						sent = append(sent, in)
+						return &pb.TSDeleteSeriesResponse{Success: true}, nil
+					},
+				},
+				opts: &clientOptions{
+					timeout:         5 * time.Second,
+					maxRetries:      3,
+					retryBackoff:    100 * time.Millisecond,
+					maxRetryBackoff: 1 * time.Second,
+				},
+				connected: true,
+			}
+
+			resp, err := client.TSDeleteSeries(context.Background(), tt.req)
+
+			for _, in := range sent {
+				assert.Fail(t, "the delete was sent", "HasTimeRange: %t", in.HasTimeRange)
+			}
+			require.Error(t, err)
+			assert.True(t, dberrors.IsInvalidInput(err), "want invalid input, got: %v", err)
+			assert.Nil(t, resp)
+		})
+	}
 }
 
 func TestClient_TSGetRetentionPolicy_Success(t *testing.T) {
