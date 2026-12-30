@@ -78,11 +78,15 @@ func idOrHashKeyArg(entityType string, args map[string]interface{}) (uint64, err
 }
 
 // expectedVersionArg reads the optional expectedVersion argument. Absent
-// or null is nil, which means an unconditional write. Any present value
-// must be a non-negative whole number (a JSON number or a decimal
-// string); anything else is refused, never read as 0.
+// or null is nil, which means an unconditional write.
 func expectedVersionArg(args map[string]interface{}) (*uint64, error) {
-	const key = "expectedVersion"
+	return optionalVersionArg(args, "expectedVersion")
+}
+
+// optionalVersionArg reads key as an optional version. Absent or null is
+// nil. Any present value must be a non-negative whole number (a JSON number
+// or a decimal string); anything else is refused, never read as 0.
+func optionalVersionArg(args map[string]interface{}, key string) (*uint64, error) {
 	var (
 		version uint64
 		err     error

@@ -42,6 +42,9 @@
 //     the reference TPMAttestingRuntime.
 //   - The runtime seam itself — ContainerRuntime, InteractiveProcess and the
 //     default exec-backed ExecContainerRuntime.
+//   - The sandbox provider seam, which runs units of the `confidential-vm`
+//     isolation class — SandboxProvider, SandboxProviderRegistry and
+//     ErrSandboxProviderRegistration.
 //   - Every typed error and Err* sentinel those paths return.
 //
 // # Completeness contract
@@ -461,6 +464,14 @@ type ExecResult = pkgorch.ExecResult
 // podman and implements Tier 0.
 type ExecContainerRuntime = pkgorch.ExecContainerRuntime
 
+// SandboxProvider runs units of the `confidential-vm` isolation class, each in
+// a confidential VM of its own, on the platform its PlatformClass names.
+type SandboxProvider = pkgorch.SandboxProvider
+
+// SandboxProviderRegistry holds a node's sandbox providers, one for each
+// platform class. The zero value is ready to use.
+type SandboxProviderRegistry = pkgorch.SandboxProviderRegistry
+
 // Container runtime command names accepted by NewExecContainerRuntimeWithCommand.
 const (
 	// RuntimeDocker is the docker container runtime command.
@@ -636,6 +647,10 @@ var (
 	// container. A command that ran and exited non-zero is not this error;
 	// its status is on ExecResult.
 	ErrContainerExec = pkgorch.ErrContainerExec
+
+	// ErrSandboxProviderRegistration is what
+	// SandboxProviderRegistry.Register refuses with.
+	ErrSandboxProviderRegistration = pkgorch.ErrSandboxProviderRegistration
 )
 
 // ErrInvalidInput is the sentinel wrapped by InputValidationError, which every
@@ -739,6 +754,8 @@ var (
 	_ HostTPM                           = (pkgorch.HostTPM)(nil)
 	_ pkgorch.HostAppraiser             = (HostAppraiser)(nil)
 	_ HostAppraiser                     = (pkgorch.HostAppraiser)(nil)
+	_ pkgorch.SandboxProvider           = (SandboxProvider)(nil)
+	_ SandboxProvider                   = (pkgorch.SandboxProvider)(nil)
 	_ interfaces.Logger                 = (Logger)(nil)
 	_ Logger                            = (interfaces.Logger)(nil)
 )
@@ -761,6 +778,8 @@ var (
 	_ *ExecResult                       = (*pkgorch.ExecResult)(nil)
 	_ *pkgorch.TPMAttestingRuntime      = (*TPMAttestingRuntime)(nil)
 	_ *pkgorch.ExecContainerRuntime     = (*ExecContainerRuntime)(nil)
+	_ *pkgorch.SandboxProviderRegistry  = (*SandboxProviderRegistry)(nil)
+	_ *SandboxProviderRegistry          = (*pkgorch.SandboxProviderRegistry)(nil)
 	_ *pkgorch.TrustCapabilities        = (*TrustCapabilities)(nil)
 	_ pkgorch.TrustLevel                = TrustLevelMeasured
 	_ pkgorch.TrustPolicy               = TrustPolicyMeasured
