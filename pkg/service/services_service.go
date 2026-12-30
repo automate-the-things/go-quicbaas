@@ -138,6 +138,13 @@ type ServicePlaneRuntime struct {
 	// volumes with. The zero value has none, and a service that declares a
 	// volume is then refused. Unused when Launcher is set.
 	Volumes fleet.VolumeConfig
+	// Placer is the placement engine the plane asks for the node of each
+	// service's instance before its first launch
+	// (serviceplane.Config.ServicePlacer); the node's *placement.Placer
+	// serves. It is apart from the placer the node composes for job runs.
+	// Nil leaves the node choice to the Launcher, which runs the instance
+	// on the node that serves the deploy.
+	Placer serviceplane.Placer
 }
 
 // ServicePlaneResolver answers the node's plane, built on first use, or why
@@ -409,7 +416,8 @@ func servicesErrorCode(err error) errors.ErrorCode {
 	case stderrors.Is(err, serviceplane.ErrConfig):
 		return errors.ErrPreconditionFailed
 	default:
-		// ErrGrant, ErrLaunch and ErrStore: a dependency of the plane failed.
+		// ErrGrant, ErrPlacement, ErrLaunch and ErrStore: a dependency of
+		// the plane failed.
 		return errors.ErrUnavailable
 	}
 }
