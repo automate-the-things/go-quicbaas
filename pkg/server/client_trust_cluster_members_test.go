@@ -19,6 +19,7 @@ import (
 	"context"
 	"encoding/pem"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -35,6 +36,14 @@ func TestApplicationClientTrustPool_TrustsTheCurrentClusterMemberCAs(t *testing.
 	member := newTestAnchorCA(t, "member platform CA")
 	s, fake := nodeLinkTrustTestServer(t, config.ServerModeCluster)
 	fake.bundlePEM = pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: local.cert.Raw})
+
+	// Building the pool starts a background refresh when none ran within the
+	// refresh interval. One that finishes after the member CA is set below
+	// replaces it with the fake source's set, which lacks it. Marking the set as
+	// just checked keeps the refresh away.
+	s.clusterClientCAs.mu.Lock()
+	s.clusterClientCAs.checked = time.Now()
+	s.clusterClientCAs.mu.Unlock()
 
 	pool := s.applicationClientTrustPool()
 	require.NotNil(t, pool)

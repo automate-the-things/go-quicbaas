@@ -280,6 +280,26 @@ func TestRegistryOrigin_NoURLInErrorOfARefusedRedirect(t *testing.T) {
 	}
 }
 
+func TestRegistryOrigin_MalformedRedirectKeepsLocationOutOfError(t *testing.T) {
+	const marker = "SENSITIVE-MARKER-3726"
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Location", "https://user:"+marker+"@registry.invalid.test/%zz?sig="+marker)
+		w.WriteHeader(http.StatusTemporaryRedirect)
+	}))
+	defer srv.Close()
+	reg, err := NewRegistry(srv.URL, credentialClient(srv))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = reg.Fetch(context.Background(), "team/app", "sha256:"+strings.Repeat("a", 64))
+	if !errors.Is(err, errMalformedRedirect) {
+		t.Fatalf("Fetch with a malformed Location: got %v, want errMalformedRedirect", err)
+	}
+	if strings.Contains(err.Error(), marker) {
+		t.Fatalf("error %q quotes the Location header", err)
+	}
+}
+
 func TestRegistryOrigin_FetchRedirect(t *testing.T) {
 	other := &recorder{}
 	otherSrv := httptest.NewTLSServer(other)
@@ -350,7 +370,7 @@ func TestNewRegistry_LeavesCallerClientUnchanged(t *testing.T) {
 // The registry client carries credentials on every request, so it refuses
 // any base URL that is not absolute https.
 func TestNewRegistry_RefusesANonHTTPSBaseURL(t *testing.T) {
-	for _, u := range []string{"http://registry.example.com", "HTTP://registry.example.com", "http://user:secret@127.0.0.1:5000", "ftp://registry.example.com", "registry.example.com", "https://", "://bad"} {
+	for _, u := range []string{"http://registry.example.com", "HTTP://registry.example.com", "http://user:secret@127.0.0.1:5000", "ftp://registry.example.com", "registry.example.com", "https://", "https://:443", "https://:5000/v2", "://bad"} {
 		_, err := NewRegistry(u, nil)
 		if !errors.Is(err, ErrInvalidConfig) {
 			t.Errorf("NewRegistry(%q) = %v, want ErrInvalidConfig", u, err)
