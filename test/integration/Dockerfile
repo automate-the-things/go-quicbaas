@@ -9,7 +9,7 @@ ARG BUILD_TAGS="local quic raft rest rag timeseries vector qrdb_vector iam mcp h
 FROM scratch AS gocache
 
 # Stage 1: build the server binary.
-FROM golang:1.27.5-alpine@sha256:116c17d8c68fa18fe4d06e6701246279c4640780f2b45d91282fa33b3bc8e3b1 AS builder
+FROM golang:1.27.5-alpine@sha256:8a75a689dd0c842764e6df05ff6d8a06fd2c2824f3668352f747bef28e6b39fa AS builder
 
 ARG BUILD_TAGS
 
@@ -59,7 +59,7 @@ RUN --mount=type=cache,id=quicbaas-it-gobuild,target=/root/.cache/go-build \
     go build -tags "${BUILD_TAGS} tpm_simulator netgo osusergo" -buildvcs=false -ldflags "-w -s" -o bin/quicbaasd-tpmsim ./cmd/quicbaasd
 
 # Stage 2: test runtime, the Go toolchain and the built server binary.
-FROM golang:1.27.5-alpine@sha256:116c17d8c68fa18fe4d06e6701246279c4640780f2b45d91282fa33b3bc8e3b1
+FROM golang:1.27.5-alpine@sha256:8a75a689dd0c842764e6df05ff6d8a06fd2c2824f3668352f747bef28e6b39fa
 
 ARG BUILD_TAGS
 
@@ -87,6 +87,9 @@ RUN apk add --no-cache \
     openssh \
     make \
     docker-cli \
+    # docker-cli-buildx for the node-package image tests (#3522): they build
+    # the released image's runtime stage with --build-context.
+    docker-cli-buildx \
     docker-cli-compose
 
 # gotestsum for the test runs. golangci-lint is not installed here: no
@@ -96,11 +99,12 @@ RUN go install gotest.tools/gotestsum@v1.13.0
 
 # OpenTofu for the state-backend tests (#3548): the stock release binary,
 # pinned and checked against the release's SHA256 sums, so the tests drive the
-# http backend exactly as an operator's tofu does.
+# http backend exactly as an operator's tofu does. The version is OPENTOFU_VERSION
+# of pkg/version/toolchain.mk, whose image builds that release from source.
 ARG TARGETARCH
-ARG TOFU_VERSION=1.13.13
-ARG TOFU_SHA256_amd64=a3abfbe70027d0fe860b3c47d8fb4cdc7c306a74cc7ffaf1761cd7a99234088f
-ARG TOFU_SHA256_arm64=379df860e3b0961bb78d25762a6ef2b670a461cf40df4da9684221b4d9625a8e
+ARG TOFU_VERSION=1.13.14
+ARG TOFU_SHA256_amd64=6edc1135bf241ebed97821e0e818fdc0ce4e374e1650af6591002811b3a8b09c
+ARG TOFU_SHA256_arm64=e266cf6a58b8e03c4ea49c1a8e56b764864f95ce2235cfbd56bf67478bf112fa
 RUN set -eu; \
     arch="${TARGETARCH:-}"; \
     if [ -z "$arch" ]; then \

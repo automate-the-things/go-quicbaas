@@ -25,6 +25,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/testutil/poll"
 )
 
 // Mock embedding provider
@@ -661,11 +663,13 @@ func TestHandler_StreamQuery_ContextCancelDuringStream(t *testing.T) {
 	embedder := newMockEmbedder()
 	searcher := newMockSearcher()
 
-	// Create several results to stream
-	manyResults := make([]Result, 10)
+	// Far more results than the stream buffers. After the cancellation the
+	// producer picks at random between a free slot and the cancelled context,
+	// so with this many left it cannot reach the end of the results.
+	manyResults := make([]Result, 1000)
 	for i := range manyResults {
 		manyResults[i] = Result{
-			ID:      string(rune('A' + i)),
+			ID:      fmt.Sprintf("id-%d", i),
 			Score:   0.9,
 			Content: "content",
 		}
@@ -678,28 +682,39 @@ func TestHandler_StreamQuery_ContextCancelDuringStream(t *testing.T) {
 	require.NoError(t, err)
 	defer h.Close()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	ch, err := h.StreamQuery(ctx, "test query", DefaultOptions())
+	opts := DefaultOptions()
+	opts.TopK = len(manyResults)
+	ch, err := h.StreamQuery(ctx, "test query", opts)
 	require.NoError(t, err)
 
-	// Read slowly to allow timeout
-	receivedResults := 0
-	receivedError := false
+	// Before the cancellation the stream delivers results.
+	first := <-ch
+	require.NoError(t, first.Error)
+	require.NotNil(t, first.Result)
+	receivedResults := 1
 
+	// Cancel in the middle of the stream: the buffer is full and most results
+	// are still to come.
+	poll.Until(t, 10*time.Second, func() bool { return len(ch) == cap(ch) },
+		"the producer never filled the stream buffer")
+	cancel()
+
+	var streamErr error
 	for chunk := range ch {
+		assert.False(t, chunk.Done, "a cancelled stream must not report completion")
 		if chunk.Result != nil {
 			receivedResults++
-			time.Sleep(10 * time.Millisecond) // Slow read to trigger timeout
 		}
 		if chunk.Error != nil {
-			receivedError = true
+			streamErr = chunk.Error
 		}
 	}
 
-	// Should have either completed or received error
-	assert.True(t, receivedResults > 0 || receivedError)
+	assert.ErrorIs(t, streamErr, ErrContextCanceled)
+	assert.Less(t, receivedResults, len(manyResults))
 }
 
 // TestHandler_StreamQuery_SlowConsumer tests streaming with slow consumer.
@@ -707,26 +722,47 @@ func TestHandler_StreamQuery_SlowConsumer(t *testing.T) {
 	embedder := newMockEmbedder()
 	searcher := newMockSearcher()
 
+	manyResults := make([]Result, 25)
+	for i := range manyResults {
+		manyResults[i] = Result{
+			ID:    fmt.Sprintf("id-%d", i),
+			Score: 0.9,
+		}
+	}
+	searcher.setResults(manyResults)
+
 	config := DefaultConfig()
 
 	h, err := NewHandler(embedder, searcher, config)
 	require.NoError(t, err)
 	defer h.Close()
 
-	ctx := context.Background()
-	ch, err := h.StreamQuery(ctx, "test query", DefaultOptions())
+	opts := DefaultOptions()
+	opts.TopK = len(manyResults)
+	ch, err := h.StreamQuery(context.Background(), "test query", opts)
 	require.NoError(t, err)
 
-	// Consume slowly
+	// Hold off each read until the producer has filled the buffer again or has
+	// nothing left to send, so the producer is always ahead of the consumer.
 	count := 0
-	for chunk := range ch {
+	done := false
+	for remaining := len(manyResults) + 1; remaining > 0; remaining-- {
+		poll.Until(t, 10*time.Second, func() bool { return len(ch) == min(cap(ch), remaining) },
+			"the producer never filled the stream buffer")
+		chunk := <-ch
+		require.NoError(t, chunk.Error)
 		if chunk.Result != nil {
 			count++
 		}
-		time.Sleep(1 * time.Millisecond)
+		if chunk.Done {
+			done = true
+		}
 	}
+	_, open := <-ch
+	assert.False(t, open, "the stream must close after its last chunk")
 
-	assert.Equal(t, 2, count)
+	assert.Equal(t, len(manyResults), count)
+	assert.True(t, done)
 }
 
 // TestHandler_Query_ContextTimeout tests query with context timeout.

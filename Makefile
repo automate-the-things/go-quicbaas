@@ -458,6 +458,7 @@ COMPOSE_PROJECT_E2E := $(COMPOSE_PROJECT)-e2e
 COMPOSE_PROJECT_AGENT := $(COMPOSE_PROJECT)-agent
 COMPOSE_PROJECT_FLEET := $(COMPOSE_PROJECT)-fleet
 COMPOSE_PROJECT_CONTAINERRUNTIME := $(COMPOSE_PROJECT)-containerruntime
+COMPOSE_PROJECT_KUBERNETES_CRI := $(COMPOSE_PROJECT)-kubernetes-cri
 export RUN_ID RUN_ID_SLUG
 export QUICBAAS_IMAGE ?= $(DOCKER_IMAGE):$(DOCKER_LATEST_TAG)
 export QUICBAAS_DEV_IMAGE ?= $(DOCKER_IMAGE):$(DOCKER_DEV_TAG)
@@ -761,16 +762,12 @@ install-proto-tools: ## Install protoc and its Go plugins at the pinned versions
 	@echo "$(GREEN)Protobuf tools installed; make sure $(PROTOC_PREFIX)/bin is on PATH$(NC)"
 
 .PHONY: install-buf
-install-buf: ## Install Buf CLI tool
-	@echo "$(BLUE)Installing Buf CLI...$(NC)"
-	@if command -v buf > /dev/null; then \
-		echo "$(GREEN)Buf already installed$(NC)"; \
-	else \
-		curl -sSL "https://github.com/bufbuild/buf/releases/download/v1.28.1/buf-$$(uname -s)-$$(uname -m)" -o /tmp/buf; \
-		chmod +x /tmp/buf; \
-		sudo mv /tmp/buf /usr/local/bin/buf; \
-		echo "$(GREEN)Buf installed successfully$(NC)"; \
-	fi
+install-buf: ## Install buf at BUF_VERSION, the version the toolchain image carries
+	@echo "$(BLUE)Installing buf $(BUF_VERSION)...$(NC)"
+	@CGO_ENABLED=0 $(GOCMD) install github.com/bufbuild/buf/cmd/buf@$(BUF_VERSION)
+	@gobin="$$(go env GOBIN)"; gobin="$${gobin:-$$(go env GOPATH)/bin}"; \
+	"$$gobin/buf" --version; \
+	echo "$(GREEN)buf installed; make sure $$gobin is on PATH$(NC)"
 
 # Backward compatibility alias
 .PHONY: proto
@@ -2167,7 +2164,7 @@ INTEGRATION_FEATURES := account agent agents api attestation auth backup barrier
 	placement project quicbaasd raft rag registry routing scheduler sdk-go sdk-js seal \
 	seal-hardware secrets secrets-resolver server services session-attach signalbridge \
 	standalone state-backend storage storage-file tenantbarrier timeseries transactions transport vector \
-	workerimage kubernetes-build-tag plugin-namespace plugin-ingress node-package
+	workerimage kubernetes-build-tag kubernetes-cri plugin-namespace plugin-ingress node-package
 FEATURE_PATHS_account           := test/integration/cli/account_test.go
 FEATURE_PATHS_agent             := test/integration/agent/
 FEATURE_PATHS_agents            := test/integration/agents/
@@ -2234,6 +2231,7 @@ FEATURE_PATHS_transport         := test/integration/transport/
 FEATURE_PATHS_vector            := test/integration/vector/
 FEATURE_PATHS_workerimage       := test/integration/workerimage/
 FEATURE_PATHS_kubernetes-build-tag := test/integration/kubernetes_build_tag/ pkg/kubernetes/
+FEATURE_PATHS_kubernetes-cri    := test/integration/kubernetes-cri/ pkg/kubernetes/cri/ internal/containerruntime/
 FEATURE_PATHS_plugin-namespace  := test/integration/plugin_namespace/ pkg/pluginns/ pkg/apimodule/plugin_namespace*_test.go \
 	pkg/permission/plugin_namespace_test.go pkg/server/module_host_plugin_namespace_test.go test/buildgates/plugin_namespace_test.go
 FEATURE_PATHS_plugin-ingress    := test/integration/plugin_ingress/ pkg/pluginingress/ pkg/policy/workloadnetwork/
@@ -3322,6 +3320,13 @@ integration-test: ## Run integration tests in Docker (Ollama tests EXCLUDED by d
 	fi; \
 	echo ""; \
 	WAIT_COMPOSE="$(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE"; \
+	echo "$(YELLOW)Unsealing test-node1..3 over the API...$(NC)"; \
+	WAIT_STACK_SEAL_PASSPHRASE=integration-test-passphrase; export WAIT_STACK_SEAL_PASSPHRASE; \
+	COMPOSE="$$WAIT_COMPOSE" bash test/integration/wait_stack.sh unseal-services /etc/quicbaas/certs/ca.crt 120 test-node1 test-node2 test-node3 || exit 1; \
+	echo ""; \
+	echo "$(YELLOW)Waiting for a raft leader on test-node1..3...$(NC)"; \
+	COMPOSE="$$WAIT_COMPOSE" bash test/integration/wait_stack.sh leader || exit 1; \
+	echo ""; \
 	echo "$(YELLOW)Verifying gRPC ports (50051) are ready...$(NC)"; \
 	COMPOSE="$$WAIT_COMPOSE" bash test/integration/wait_stack.sh grpc || exit 1; \
 	echo ""; \
@@ -3330,9 +3335,6 @@ integration-test: ## Run integration tests in Docker (Ollama tests EXCLUDED by d
 	echo ""; \
 	echo "$(YELLOW)Waiting for storage backends (Floci, MinIO, Azurite) to be ready...$(NC)"; \
 	COMPOSE="$$WAIT_COMPOSE" DOCKER="$(DOCKER)" bash test/integration/wait_stack.sh storage || exit 1; \
-	echo ""; \
-	echo "$(YELLOW)Waiting for a raft leader on test-node1..3...$(NC)"; \
-	COMPOSE="$$WAIT_COMPOSE" bash test/integration/wait_stack.sh leader || exit 1; \
 	echo ""; \
 	if [ $$START_LOCAL_OLLAMA -eq 1 ]; then \
 		echo "$(YELLOW)Waiting for local Ollama container to be ready...$(NC)"; \
@@ -4775,23 +4777,6 @@ cluster-clean: cluster-down ## Clean cluster volumes and data
 	@rm -rf data/ logs/ 2>/dev/null || true
 	@echo "$(GREEN)Cluster data cleaned$(NC)"
 
-##@ Deployment
-
-.PHONY: deploy-dev
-deploy-dev: ## Deploy to development environment
-	@echo "$(BLUE)Deploying to development...$(NC)"
-	kubectl apply -f deployments/kubernetes/dev/
-
-.PHONY: deploy-staging
-deploy-staging: ## Deploy to staging environment
-	@echo "$(BLUE)Deploying to staging...$(NC)"
-	kubectl apply -f deployments/kubernetes/staging/
-
-.PHONY: deploy-prod
-deploy-prod: ## Deploy to production environment
-	@echo "$(BLUE)Deploying to production...$(NC)"
-	kubectl apply -f deployments/kubernetes/prod/
-
 ##@ Tools
 
 # gosec is BUILT, not `go install`ed, and always: its newest release requires a
@@ -5107,14 +5092,19 @@ check: fmt vet lint gosec vuln ## Run all code quality checks (fmt, vet, lint, g
 
 ##@ Release
 
+# Each archive holds the daemon and the client of one platform that
+# cross-compile builds. zip adds to an archive that exists, so the old one goes
+# first. checksums.txt covers every archive of this version and no other file.
 .PHONY: release
-release: cross-compile image-build trivy-image-release ## Create a new release with container security scan
+release: cross-compile image-build trivy-image-release ## Create a new release (daemon and client for each platform, with checksums) with container security scan
 	@echo "$(BLUE)Creating release $(VERSION)...$(NC)"
 	@mkdir -p $(DIST_DIR)
-	@cd $(BIN_DIR) && tar -czf ../$(DIST_DIR)/$(APP_NAME)-$(VERSION)-linux-amd64.tar.gz $(APP_NAME)-linux-amd64
-	@cd $(BIN_DIR) && tar -czf ../$(DIST_DIR)/$(APP_NAME)-$(VERSION)-darwin-amd64.tar.gz $(APP_NAME)-darwin-amd64
-	@cd $(BIN_DIR) && tar -czf ../$(DIST_DIR)/$(APP_NAME)-$(VERSION)-darwin-arm64.tar.gz $(APP_NAME)-darwin-arm64
-	@cd $(BIN_DIR) && zip ../$(DIST_DIR)/$(APP_NAME)-$(VERSION)-windows-amd64.zip $(APP_NAME)-windows-amd64.exe
+	@for platform in linux-amd64 darwin-amd64 darwin-arm64; do \
+		tar -C $(BIN_DIR) -czf "$(DIST_DIR)/$(APP_NAME)-$(VERSION)-$$platform.tar.gz" $(APP_NAME)d-$$platform $(APP_NAME)-$$platform || exit 1; \
+	done
+	@rm -f "$(DIST_DIR)/$(APP_NAME)-$(VERSION)-windows-amd64.zip"
+	@zip -j "$(DIST_DIR)/$(APP_NAME)-$(VERSION)-windows-amd64.zip" $(BIN_DIR)/$(APP_NAME)d-windows-amd64.exe $(BIN_DIR)/$(APP_NAME)-windows-amd64.exe
+	@cd $(DIST_DIR) && sha256sum $(addprefix $(APP_NAME)-$(VERSION)-,linux-amd64.tar.gz darwin-amd64.tar.gz darwin-arm64.tar.gz windows-amd64.zip) > checksums.txt
 	@echo "$(GREEN)Release artifacts created in $(DIST_DIR)$(NC)"
 
 .PHONY: trivy-image-release
@@ -5168,6 +5158,10 @@ integration-bench: ## Run integration benchmarks
 	$(GOMODAUTH_CLEAR); \
 	echo "$(YELLOW)Waiting for services to be ready...$(NC)"; \
 	sleep 10; \
+	WAIT_COMPOSE="$(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE"; \
+	WAIT_STACK_SEAL_PASSPHRASE=integration-test-passphrase; export WAIT_STACK_SEAL_PASSPHRASE; \
+	COMPOSE="$$WAIT_COMPOSE" bash test/integration/wait_stack.sh unseal-services /etc/quicbaas/certs/ca.crt 120 test-node1 test-node2 test-node3 || exit 1; \
+	COMPOSE="$$WAIT_COMPOSE" bash test/integration/wait_stack.sh leader || exit 1; \
 	echo "$(BLUE)Running benchmarks...$(NC)"; \
 	$(GOTEST) -bench=. -benchmem ./test/integration/benchmarks/...; \
 	echo "$(GREEN)Integration benchmarks completed$(NC)"
@@ -5392,10 +5386,14 @@ integration-test-init: build-daemon ## Run canonical init/start/transport matrix
 # configuration file on an empty data directory, with no `quicbaasd init`.
 # The virtual-TPM test needs the in-process TPM simulator (tag tpm_simulator,
 # cgo); the no-hardware test uses the release build. The CLI is built without
-# the desktop GUI, so the target needs no webkit.
+# the desktop GUI, so the target needs no webkit. The image tests build the
+# runtime stage of ./Dockerfile around these binaries and run it, so the target
+# needs a docker engine with buildx. The module tests start that image from the
+# OpenTofu node module, so the target also needs the tofu program, and network
+# access for `tofu init` to install the docker provider.
 NODE_PACKAGE_BIN_DIR := $(BIN_DIR)/node-package
 .PHONY: integration-test-node-package
-integration-test-node-package: build-daemon ## Run the node-package first-start tests (virtual TPM, no hardware, mTLS; all five transports)
+integration-test-node-package: build-daemon ## Run the node-package first-start tests (virtual TPM, no hardware, released image, OpenTofu node module, mTLS; all five transports; needs docker and tofu)
 	@echo "$(BLUE)Running node-package first-start integration tests...$(NC)"
 	@mkdir -p $(NODE_PACKAGE_BIN_DIR)
 	CGO_ENABLED=1 $(GOBUILD) -tags '$(strip $(BUILD_TAGS)) tpm_simulator' -ldflags "$(LDFLAGS)" -o $(NODE_PACKAGE_BIN_DIR)/$(APP_NAME)d-tpmsim ./$(DAEMON_CMD_DIR)
@@ -5404,7 +5402,7 @@ integration-test-node-package: build-daemon ## Run the node-package first-start 
 		QUICBAASD_BINARY="$(abspath $(BIN_DIR)/$(APP_NAME)d)" \
 		QUICBAASD_TPMSIM_BINARY="$(abspath $(NODE_PACKAGE_BIN_DIR)/$(APP_NAME)d-tpmsim)" \
 		QUICBAAS_BINARY="$(abspath $(NODE_PACKAGE_BIN_DIR)/$(APP_NAME))" \
-		go test -v -tags integration -timeout 10m -count 1 ./test/integration/node-package/...
+		go test -v -tags integration -timeout 30m -count 1 ./test/integration/node-package/...
 
 .PHONY: integration-test-agent
 integration-test-agent: ## Run agent orchestration integration tests (requires Docker + Ollama)
@@ -5601,6 +5599,10 @@ integration-test-agents: ## Run full E2E agent orchestration tests with real age
 	$(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE build 2>&1 | tail -5; \
 	echo "$(YELLOW)Starting agent orchestration environment...$(NC)"; \
 	$(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE up -d --wait quicbaas ollama 2>&1 | tail -10; \
+	echo "$(YELLOW)Unsealing the server over the API...$(NC)"; \
+	WAIT_COMPOSE="$(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE"; \
+	WAIT_STACK_SEAL_PASSPHRASE=agents-integration-test-passphrase; export WAIT_STACK_SEAL_PASSPHRASE; \
+	COMPOSE="$$WAIT_COMPOSE" bash test/integration/wait_stack.sh unseal-services /data/certs/ca-chain.crt 120 quicbaas || exit 1; \
 	echo "$(YELLOW)Pulling Ollama models...$(NC)"; \
 	$(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE exec -T ollama ollama pull all-minilm 2>&1 | tail -1; \
 	$(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE exec -T ollama ollama pull tinyllama 2>&1 | tail -1; \
@@ -6385,7 +6387,8 @@ deps-check: ## Fail when a direct dependency is behind its latest release withou
 # image history, and scripts/ci-image-history.sh refuses a private address there.
 DEVCONTAINER_DIR := build/docker/devcontainer
 DEVCONTAINER_REPO := $(APP_NAME)-devcontainer
-DEVCONTAINER_INPUTS := $(DEVCONTAINER_DIR)/Dockerfile pkg/version/toolchain.mk go.mod go.sum sdk/go/go.mod sdk/go/go.sum \
+DEVCONTAINER_INPUTS := $(DEVCONTAINER_DIR)/Dockerfile $(DEVCONTAINER_DIR)/npm-tar-stream.js $(DEVCONTAINER_DIR)/npm-tar-stream_test.js \
+	pkg/version/toolchain.mk go.mod go.sum sdk/go/go.mod sdk/go/go.sum \
 	sdk/typescript/package.json sdk/typescript/package-lock.json sdk/typescript/svelte-security/package.json \
 	sdk/javascript/package.json sdk/javascript/package-lock.json
 DEVCONTAINER_HASH = $(shell cat $(DEVCONTAINER_INPUTS) | sha256sum | cut -c1-16)
@@ -6631,6 +6634,13 @@ test-containerruntime: ## Run in-process container runtime unit tests (cgo)
 	CGO_ENABLED=1 GOTOOLCHAIN=go$(GO_VERSION) $(GOTEST) -race -count=1 -tags '$(TEST_TAGS)' ./internal/containerruntime/...
 	@echo "$(GREEN)Container runtime unit tests passed$(NC)"
 
+# The CRI server is served over that runtime, so it is linux && cgo too.
+.PHONY: test-cri
+test-cri: ## Run Kubernetes CRI server unit tests (cgo)
+	@echo "$(BLUE)Running CRI server tests...$(NC)"
+	CGO_ENABLED=1 GOTOOLCHAIN=go$(GO_VERSION) $(GOTEST) -race -count=1 -tags '$(TEST_TAGS)' ./pkg/kubernetes/cri/...
+	@echo "$(GREEN)CRI server unit tests passed$(NC)"
+
 .PHONY: coverage-containerruntime
 coverage-containerruntime: ## Generate coverage report for the in-process container runtime (cgo)
 	@mkdir -p $(COVERAGE_DIR)
@@ -6663,6 +6673,28 @@ integration-test-containerruntime: ## Run in-process container runtime integrati
 		echo "$(GREEN)Container runtime integration tests passed$(NC)"; \
 	else \
 		echo "$(RED)Container runtime integration tests failed (exit $$RESULT)$(NC)"; \
+	fi; \
+	exit $$RESULT
+
+# Runs an agent built with the kubernetes tag in a privileged container and
+# drives its CRI endpoint with the upstream k8s.io/cri-api client. Torn down
+# as integration-test-containerruntime is.
+.PHONY: integration-test-kubernetes-cri
+integration-test-kubernetes-cri: ## Run Kubernetes CRI endpoint integration tests in Docker (privileged)
+	@echo "$(BLUE)Running Kubernetes CRI integration tests...$(NC)"
+	@$(MAKE) --no-print-directory stage-gomodauth
+	@COMPOSE_FILE="test/integration/kubernetes-cri/docker-compose.yml"; \
+	COMPOSE_PROJECT_NAME="$(COMPOSE_PROJECT_KUBERNETES_CRI)"; \
+	apt_proxy=$$(mktemp) || exit 1; \
+	trap 'rm -f "$$apt_proxy"; $(GOMODAUTH_CLEAR); $(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE down --volumes --remove-orphans --rmi local >/dev/null 2>&1 || true' EXIT; \
+	printf '%s' "$$DEVCACHE_APT_PROXY" > "$$apt_proxy"; \
+	KUBERNETES_CRI_APT_PROXY_FILE="$$apt_proxy" GOMODAUTH_ENV="$(GOMODAUTH_ENV)" $(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE \
+		up --build --abort-on-container-exit --exit-code-from test; \
+	RESULT=$$?; \
+	if [ $$RESULT -eq 0 ]; then \
+		echo "$(GREEN)Kubernetes CRI integration tests passed$(NC)"; \
+	else \
+		echo "$(RED)Kubernetes CRI integration tests failed (exit $$RESULT)$(NC)"; \
 	fi; \
 	exit $$RESULT
 
