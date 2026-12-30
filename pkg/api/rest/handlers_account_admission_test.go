@@ -248,6 +248,24 @@ func TestOrphanedAdmissionsREST_RefusalsMapToTheirStatus(t *testing.T) {
 	}
 }
 
+func TestOrphanedAdmissionsREST_AuditRefusalHidesTheSinkError(t *testing.T) {
+	operator := daemonSubject("tenant-1")
+	writeFailed := fmt.Errorf("%w: %w", orchestration.ErrTurnAdmissionAuditUnavailable,
+		errors.New("write /made/up/audit/sink.log: no space left on device"))
+	srv := newAdmissionTestServer(refusingAdmissions(writeFailed), &operator)
+
+	w := doAdmission(srv, http.MethodDelete, admissionClearPath)
+	if w.Code != http.StatusServiceUnavailable {
+		t.Errorf("status = %d, want 503", w.Code)
+	}
+	if strings.Contains(w.Body.String(), "/made/up/audit") || strings.Contains(w.Body.String(), "no space left") {
+		t.Errorf("the answer carries the sink's error: %s", w.Body.String())
+	}
+	if !strings.Contains(w.Body.String(), orchestration.ErrTurnAdmissionAuditUnavailable.Error()) {
+		t.Errorf("the answer does not carry the refusal's text: %s", w.Body.String())
+	}
+}
+
 func TestOrphanedAdmissionsREST_RejectBadInput(t *testing.T) {
 	operator := daemonSubject("tenant-1")
 	admissions := &operatorBoundAdmissions{}

@@ -15,11 +15,13 @@ package grpc
 
 import (
 	"context"
+	stderrors "errors"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
 	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
+	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 )
 
@@ -87,6 +89,13 @@ func (s *AccountServer) ClearOrphanedTurnAdmission(ctx context.Context, req *pb.
 		SessionID: req.SessionId,
 	})
 	if err != nil {
+		if stderrors.Is(err, orchestration.ErrTurnAdmissionAuditUnavailable) {
+			s.logger.WithFields(map[string]interface{}{
+				"account_id": req.AccountId,
+				"session_id": req.SessionId,
+				"error":      err.Error(),
+			}).Warn("turn admission clear refused: audit write failed")
+		}
 		return nil, convertAccountError(err)
 	}
 

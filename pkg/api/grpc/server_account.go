@@ -577,11 +577,15 @@ func convertAccountError(err error) error {
 		return status.Error(codes.NotFound, err.Error())
 	case stderrors.Is(err, orchestration.ErrTurnAdmissionOperatorRequired):
 		return status.Error(codes.Unauthenticated, err.Error())
-	case stderrors.Is(err, orchestration.ErrTurnAdmissionAuditUnavailable),
-		stderrors.Is(err, orchestration.ErrTurnAdmissionsUnsupported),
+	case stderrors.Is(err, orchestration.ErrTurnAdmissionAuditUnavailable):
+		// Unavailable: the clear cannot be audited, and nothing was cleared.
+		// The answer carries the refusal's own text: the audit sink's error
+		// can name a server file, so the handler logs it instead.
+		return status.Error(codes.Unavailable, orchestration.ErrTurnAdmissionAuditUnavailable.Error())
+	case stderrors.Is(err, orchestration.ErrTurnAdmissionsUnsupported),
 		stderrors.As(err, &noAdmissions):
-		// Unavailable: the clear cannot be audited, or this server keeps no
-		// turn admissions. Nothing was cleared.
+		// Unavailable: this server keeps no turn admissions. Nothing was
+		// cleared.
 		return status.Error(codes.Unavailable, err.Error())
 	default:
 		return status.Error(codes.Internal, err.Error())
