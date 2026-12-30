@@ -220,18 +220,14 @@ type FiringClaim struct {
 
 // JobQuery defines filters for listing jobs.
 type JobQuery struct {
-	OwnerType      OwnerType `json:"owner_type,omitempty"`
-	OwnerID        string    `json:"owner_id,omitempty"`
-	TargetTenantID string    `json:"target_tenant_id,omitempty"`
-	// IncludeSystem adds the system-owned jobs to an OwnerID listing, after
-	// the owner's own; the other filters apply to both. Set TargetTenantID
-	// with it, or the listing holds every tenant's system-owned jobs.
-	IncludeSystem bool              `json:"include_system,omitempty"`
-	Status        JobStatus         `json:"status,omitempty"`
-	Handler       string            `json:"handler,omitempty"`
-	Labels        map[string]string `json:"labels,omitempty"`
-	Limit         int               `json:"limit,omitempty"`
-	Cursor        string            `json:"cursor,omitempty"`
+	OwnerType      OwnerType         `json:"owner_type,omitempty"`
+	OwnerID        string            `json:"owner_id,omitempty"`
+	TargetTenantID string            `json:"target_tenant_id,omitempty"`
+	Status         JobStatus         `json:"status,omitempty"`
+	Handler        string            `json:"handler,omitempty"`
+	Labels         map[string]string `json:"labels,omitempty"`
+	Limit          int               `json:"limit,omitempty"`
+	Cursor         string            `json:"cursor,omitempty"`
 }
 
 // JobUpdateParams contains fields that can be updated on an existing job.

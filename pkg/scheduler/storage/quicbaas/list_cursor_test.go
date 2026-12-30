@@ -3,7 +3,6 @@ package quicbaas
 import (
 	"context"
 	"errors"
-	"fmt"
 	"testing"
 	"time"
 
@@ -128,69 +127,5 @@ func TestListRemoteRuns_PastFirstPage(t *testing.T) {
 	}
 	if len(runs) != 1 || runs[0].JobID != live.ID {
 		t.Fatalf("ListRemoteRuns returned %d runs, want exactly the live job %d", len(runs), live.ID)
-	}
-}
-
-// TestListJobs_IncludeSystem pages through a tenant's own jobs and then the
-// system-owned jobs that target it. Job IDs repeat across the two scopes, so
-// each job must be told apart by owner; other tenants' jobs stay out.
-func TestListJobs_IncludeSystem(t *testing.T) {
-	for _, limit := range []int{1, 2, 3, 4, 5, 6, 100} {
-		ctx := context.Background()
-		storage := NewStorage(newMockKVStore())
-		create := func(ownerType scheduler.OwnerType, ownerID, target string) {
-			job := createTestJob("job", ownerType, ownerID)
-			job.TargetTenantID = target
-			if err := storage.CreateJob(ctx, job); err != nil {
-				t.Fatalf("CreateJob: %v", err)
-			}
-		}
-		for range 3 {
-			create(scheduler.OwnerTypeTenant, "acme", "acme")
-			create(scheduler.OwnerTypeSystem, "", "acme")
-			create(scheduler.OwnerTypeTenant, "other", "other")
-			create(scheduler.OwnerTypeSystem, "", "other")
-		}
-
-		query := scheduler.JobQuery{OwnerID: "acme", TargetTenantID: "acme", IncludeSystem: true, Limit: limit}
-		seen := map[string]int{}
-		for page := 0; ; page++ {
-			if page > 10 {
-				t.Fatalf("limit %d: paging did not end", limit)
-			}
-			jobs, cursor, err := storage.ListJobs(ctx, &query)
-			if err != nil {
-				t.Fatalf("ListJobs: %v", err)
-			}
-			for _, job := range jobs {
-				if job.TargetTenantID != "acme" {
-					t.Fatalf("limit %d: listed a job of tenant %q", limit, job.TargetTenantID)
-				}
-				seen[fmt.Sprintf("%s/%d", job.OwnerType, job.ID)]++
-			}
-			if cursor == "" {
-				break
-			}
-			query.Cursor = cursor
-		}
-		if len(seen) != 6 {
-			t.Fatalf("limit %d: saw %v, want 3 tenant and 3 system jobs", limit, seen)
-		}
-		for id, n := range seen {
-			if n != 1 {
-				t.Fatalf("limit %d: job %s seen %d times", limit, id, n)
-			}
-		}
-	}
-}
-
-// TestListJobs_SystemCursorNeedsTheSystemScope refuses a system-scope cursor
-// on a listing that does not read that scope.
-func TestListJobs_SystemCursorNeedsTheSystemScope(t *testing.T) {
-	_, _, err := NewStorage(newMockKVStore()).ListJobs(context.Background(),
-		&scheduler.JobQuery{OwnerID: "acme", Cursor: systemCursorPrefix + "1"})
-	var storageErr *scheduler.ErrStorageError
-	if !errors.As(err, &storageErr) {
-		t.Fatalf("err %v, want an ErrStorageError", err)
 	}
 }

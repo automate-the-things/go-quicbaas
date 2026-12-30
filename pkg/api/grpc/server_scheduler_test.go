@@ -26,12 +26,9 @@ import (
 
 	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
 	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
-	"github.com/jeremyhahn/go-quicbaas/pkg/kvstore"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
 	"github.com/jeremyhahn/go-quicbaas/pkg/scheduler"
-	schedulerstorage "github.com/jeremyhahn/go-quicbaas/pkg/scheduler/storage/quicbaas"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
-	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
 // mockSchedulerService implements service.SchedulerService for testing.
@@ -1105,52 +1102,6 @@ func TestSchedulerServer_ListJobs(t *testing.T) {
 			}
 		})
 	}
-}
-
-// TestSchedulerServer_ListJobs_OwnerTypeScope lists through the real adapter
-// and store, seeded with a system and a tenant job for each of two tenants. A
-// tenant that names no owner type sees both of its own; no caller sees the
-// other tenant's.
-func TestSchedulerServer_ListJobs_OwnerTypeScope(t *testing.T) {
-	store := schedulerstorage.NewStorage(kvstore.NewMemory())
-	for _, tenant := range []string{"acme", "other"} {
-		for _, job := range []*scheduler.Job{
-			{Name: tenant + "-own", OwnerType: scheduler.OwnerTypeTenant, OwnerID: tenant},
-			{Name: tenant + "-system", OwnerType: scheduler.OwnerTypeSystem},
-		} {
-			job.TargetTenantID = tenant
-			job.Handler = "noop"
-			job.Type = scheduler.JobTypeOneShot
-			job.Status = scheduler.JobStatusPending
-			require.NoError(t, store.CreateJob(context.Background(), job))
-		}
-	}
-	log, err := logger.New(logger.LogConfig{Level: "error", Format: "json", Output: "stdout"})
-	require.NoError(t, err)
-	server := NewSchedulerServer(service.NewSchedulerAdapter(scheduler.New(scheduler.DefaultConfig(), store)), nil, log)
-
-	for _, tc := range []struct {
-		name      string
-		ownerType pb.OwnerType
-		want      []string
-	}{
-		{"unspecified", pb.OwnerType_OWNER_TYPE_UNSPECIFIED, []string{"acme-own", "acme-system"}},
-		{"system", pb.OwnerType_OWNER_TYPE_SYSTEM, []string{"acme-system"}},
-		{"tenant", pb.OwnerType_OWNER_TYPE_TENANT, []string{"acme-own"}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			resp, err := server.ListJobs(tenantctx.WithTenant(context.Background(), "acme"), &pb.ListJobsRequest{OwnerType: tc.ownerType})
-			require.NoError(t, err)
-			var names []string
-			for _, job := range resp.Jobs {
-				names = append(names, job.Name)
-			}
-			assert.ElementsMatch(t, tc.want, names)
-		})
-	}
-
-	_, err = server.ListJobs(tenantctx.WithTenant(context.Background(), "acme"), &pb.ListJobsRequest{OwnerId: "other"})
-	require.Error(t, err, "another tenant's jobs are refused")
 }
 
 // =============================================================================

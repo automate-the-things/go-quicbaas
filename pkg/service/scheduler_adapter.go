@@ -288,11 +288,6 @@ func (a *SchedulerAdapter) ListJobs(ctx context.Context, req *ListSchedulerJobsR
 		query.TargetTenantID = tenantID
 	}
 
-	// A tenant caller that names no owner at all also lists the system-owned
-	// jobs that target its tenant. TargetTenantID, set above, keeps every
-	// other tenant's system-owned jobs out.
-	query.IncludeSystem = tenantID != "" && req.OwnerType == "" && req.OwnerID == ""
-
 	jobs, cursor, err := a.scheduler.ListJobsWithCursor(ctx, query)
 	if err != nil {
 		return nil, err

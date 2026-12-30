@@ -82,10 +82,7 @@ The tenant is the one the request is authenticated for
 - A request bound to no tenant is refused.
 - A request that names another tenant is refused, for a system caller too.
 - A tenant caller that asks for a `system` or `delegated` job is refused.
-- A tenant caller's list that names no owner type shows its own jobs and the
-  system-owned jobs whose target tenant it is. `owner_type` narrows it to
-  `system` or `tenant`. No list shows another tenant's jobs.
-- A system caller's list reads the system namespace.
+- A tenant caller's list shows its own jobs only.
 
 **Reserved handlers.** The API refuses, for every caller, to create a job with
 or move a job to a platform handler, `kms.grace_period` or `service-job`, and to
