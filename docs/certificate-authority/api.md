@@ -195,12 +195,22 @@ MCP.
 - **The certificate service's `IssueDeviceIdentity`** (the SDK's
   `Security().CertificateExt().IssueDeviceIdentity` on REST, MCP, Unix, QUIC
   and embedded) issues an `idevid` certificate for the system tenant. EK and
-  AK issuance is unavailable there too until the evidence flow of SPEC row
+  AK issuance is unavailable there until the evidence flow of SPEC row
   `device-identity-evidence` exists: an `ek` or `ak` request is refused as
   unimplemented in the service layer, the system tenant included, with the
-  error the routes above use, and the CA is not called. Each refusal writes an
-  audit event (`certificate.device_identity.refused`, outcome `denied`) naming
-  the principal, the device and the requested type.
+  error the routes above use, and the CA is not called. A caller outside the
+  system tenant is refused with the tenant error.
+- **SDK routing of an `idevid` request.** Over gRPC on TCP the SDK calls
+  `TrustedCAService/IssueDeviceIdentity`. Over a Unix or abstract Unix socket
+  it calls the certificate service's `IssueDeviceIdentity`, which every node
+  serves. The route follows the address type; an error is returned as it is,
+  with no retry on the other route.
+- **Every EK and AK refusal is audited once.** On every route above (REST and
+  QUIC, gRPC `TCGCAService` and `TrustedCAService`, MCP, the certificate
+  service) a refused EK or AK request, for missing evidence or for a tenant
+  other than the system tenant, writes one audit event
+  (`certificate.device_identity.refused`, outcome `denied`) naming the
+  principal, the device and the requested type.
 - **EK trust anchors.** `ca.tcg.trust_anchor_paths` lists PEM files of TPM
   manufacturer roots. The node's CA takes them at start, standalone and in a
   cluster. With none configured, EK verification refuses every certificate.
