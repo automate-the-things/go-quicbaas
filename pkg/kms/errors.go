@@ -104,3 +104,22 @@ var (
 	// ErrVersionNameTaken indicates the name of a key's next version is taken by another key.
 	ErrVersionNameTaken = errors.New("key version name is taken by another key")
 )
+
+// UnsupportedSignerOptionsError indicates that the options or the digest
+// passed to a KMS signer ask for a signature the signer does not make.
+type UnsupportedSignerOptionsError struct {
+	// Requested describes what the caller asked for.
+	Requested string
+
+	// Supported describes the signature the key's signer makes. It is empty
+	// when the signer's own algorithm is unknown.
+	Supported string
+}
+
+// Error implements the error interface.
+func (e *UnsupportedSignerOptionsError) Error() string {
+	if e.Supported == "" {
+		return "kms signer does not support " + e.Requested
+	}
+	return "kms signer does not support " + e.Requested + ": this key signs " + e.Supported
+}
