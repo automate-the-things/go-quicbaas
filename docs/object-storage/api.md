@@ -114,15 +114,18 @@ The action is the last part of the path. A `GET` or `PUT` of a key that ends in
 batch that is not empty always replies `200`: read `success`, `failed` and each
 result.
 
-- `archive` with `delete_from_primary` deletes the primary copy, but the entry
-  still names it as the primary. A get, a restore, a replicate and a migrate of
-  that object then fail with 500.
-- `archive` does not check that the copy to `target_store` succeeded before it
-  marks the object archived and deletes the primary copy.
-- `migrate` with `delete_from_source` to the backend that already is the primary
-  deletes the object's bytes there.
-
-Call `replicate` first and read its `Results` before you delete a source copy.
+- `archive` fails, and the object stays active with its primary copy, when the
+  copy to `target_store` could not be written or recorded. A `target_store` that
+  is the object's current primary is refused with 400.
+- `archive` with `delete_from_primary` makes the archive copy the primary before
+  it deletes the old one, so the object can still be read and restored.
+- `restore` fails, and the object stays archived, when the copy to
+  `target_backend` could not be written or recorded.
+- `migrate` to the backend that already is the primary changes nothing. With
+  `delete_from_source`, the source copy is deleted only after the object's entry
+  no longer names it; `DeletedFromSource` tells whether it was deleted.
+- `replicate` reports a target that failed in `Results`, not as an error. A
+  source that cannot be read in full is an error, and nothing is copied.
 
 Policy fields:
 
@@ -176,15 +179,19 @@ is `objstore:admin`, and `objstore:read_stats` for statistics.
 
 - A backend created, changed or deleted here is changed in the memory of that
   server only. Put it in the configuration file to keep it across a restart.
-- Deleting a backend that holds objects needs `migrate_to` or `force`.
-  **`migrate_to` moves no object**: it only checks that the target exists.
-  Migrate the objects first with the migrate operation.
+- Deleting a backend that holds objects is refused unless `force` is set, which
+  loses the objects. **`migrate_to` moves no object**: for a backend that holds
+  objects it is refused as unimplemented, also with `force`, and the backend
+  stays registered. Migrate the objects first with the migrate operation.
 - Garbage collection accepts only `dry_run: true`, for the system tenant. With
   the built-in backends the run ends as failed, because they do not report when
   an object was written.
 - Compaction is refused on every backend.
 - Repair copies the source, the primary by default, over each missing or
-  different replica. A tenant can repair only its own objects.
+  different replica. A source that cannot be read in full, or that does not match
+  the recorded size and checksum, is refused. When a replica could not
+  be written, the reply is not a success and its error names the backend. A
+  tenant can repair only its own objects.
 
 ### Backend settings and credentials
 
@@ -275,4 +282,5 @@ object transfer service is not available, and the gRPC service is not registered
 | Backend failure | `ErrStorage` | 500 |
 | The request's target backend is not registered, or the object is neither active nor archived | `ErrUnavailable` | 500 |
 | Archive without a target store | `ErrConfiguration` | 500 |
+| Compaction, or `migrate_to` for a backend that holds objects | `ErrUnimplemented` | 500 |
 | Object storage is off | — | 503 |

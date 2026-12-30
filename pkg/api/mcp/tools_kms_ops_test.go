@@ -45,6 +45,8 @@ type testKMSService struct {
 	listKeyVersionsErr  error
 	updateKeyStatusResp *service.UpdateKeyStatusResponse
 	updateKeyStatusErr  error
+	listKeyVersionsReq  *service.ListKeyVersionsRequest
+	updateKeyStatusReq  *service.UpdateKeyStatusRequest
 	importKeyReq        *service.ImportKeyRequest
 	importKeyResp       *service.ImportKeyResponse
 	unwrapKeyReq        *service.UnwrapKeyRequest
@@ -95,6 +97,7 @@ func (s *testKMSService) UpdateKeyMetadata(_ context.Context, _ *service.UpdateK
 }
 
 func (s *testKMSService) UpdateKeyStatus(_ context.Context, req *service.UpdateKeyStatusRequest) (*service.UpdateKeyStatusResponse, error) {
+	s.updateKeyStatusReq = req
 	if s.updateKeyStatusErr != nil {
 		return nil, s.updateKeyStatusErr
 	}
@@ -111,6 +114,7 @@ func (s *testKMSService) UpdateKeyStatus(_ context.Context, req *service.UpdateK
 }
 
 func (s *testKMSService) ListKeyVersions(_ context.Context, req *service.ListKeyVersionsRequest) (*service.ListKeyVersionsResponse, error) {
+	s.listKeyVersionsReq = req
 	if s.listKeyVersionsErr != nil {
 		return nil, s.listKeyVersionsErr
 	}
@@ -732,6 +736,84 @@ func TestExecuteKMSKeyVersions_LimitBounds(t *testing.T) {
 	result, err := registry.ExecuteTool(context.Background(), "quicbaas_kms_key_versions", args)
 	require.NoError(t, err)
 	require.NotNil(t, result)
+	require.NotNil(t, mockSvc.kmsSvc.listKeyVersionsReq)
+	assert.Equal(t, kmsListKeysMaxLimit, mockSvc.kmsSvc.listKeyVersionsReq.Limit)
+}
+
+// TestExecuteKMSKeyStatusUpdate_UnreadableVersion proves that a version that
+// cannot be read is refused: read as 0 it would change the whole key.
+func TestExecuteKMSKeyStatusUpdate_UnreadableVersion(t *testing.T) {
+	log, err := logger.New(logger.LogConfig{
+		Level:     "error",
+		Format:    "json",
+		Output:    "stdout",
+		Component: "mcp-test",
+	})
+	require.NoError(t, err)
+
+	for name, version := range map[string]interface{}{
+		"negative":     float64(-1),
+		"out of range": float64(1 << 63 * 2),
+		"not a number": "abc",
+		"fraction":     0.5,
+		"empty string": "",
+		"boolean":      true,
+		"list":         []interface{}{float64(1)},
+		"object":       map[string]interface{}{"version": float64(1)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			mockSvc := newTestQuicBaaSWithKMSOps()
+			registry := NewToolRegistry(mockSvc, log)
+
+			_, err := registry.ExecuteTool(context.Background(), "quicbaas_kms_key_status_update", map[string]interface{}{
+				"key_id":  "test-key",
+				"status":  "disabled",
+				"version": version,
+			})
+
+			assert.Nil(t, mockSvc.kmsSvc.updateKeyStatusReq, "the key service was called")
+			require.ErrorContains(t, err, "version")
+			var refused *dberrors.QBError
+			require.ErrorAs(t, err, &refused)
+			assert.Equal(t, dberrors.ErrInvalidInput, refused.Code)
+		})
+	}
+}
+
+// TestExecuteKMSKeyStatusUpdate_Version proves which version a readable
+// argument names: an absent or null one names every version of the key, which
+// the service request spells 0.
+func TestExecuteKMSKeyStatusUpdate_Version(t *testing.T) {
+	log, err := logger.New(logger.LogConfig{
+		Level:     "error",
+		Format:    "json",
+		Output:    "stdout",
+		Component: "mcp-test",
+	})
+	require.NoError(t, err)
+
+	for name, tt := range map[string]struct {
+		args map[string]interface{}
+		want uint64
+	}{
+		"absent": {map[string]interface{}{}, 0},
+		"null":   {map[string]interface{}{"version": nil}, 0},
+		"number": {map[string]interface{}{"version": float64(1)}, 1},
+		"string": {map[string]interface{}{"version": "1"}, 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			mockSvc := newTestQuicBaaSWithKMSOps()
+			registry := NewToolRegistry(mockSvc, log)
+			tt.args["key_id"] = "test-key"
+			tt.args["status"] = "disabled"
+
+			_, err := registry.ExecuteTool(context.Background(), "quicbaas_kms_key_status_update", tt.args)
+
+			require.NoError(t, err)
+			require.NotNil(t, mockSvc.kmsSvc.updateKeyStatusReq)
+			assert.Equal(t, tt.want, mockSvc.kmsSvc.updateKeyStatusReq.Version)
+		})
+	}
 }
 
 func TestExecuteKMSKeyStatusUpdate_Success(t *testing.T) {

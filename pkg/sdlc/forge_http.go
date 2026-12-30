@@ -24,6 +24,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	sdktransport "github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
 )
 
 // =============================================================================
@@ -226,7 +228,7 @@ func newForgeHTTP(forge ForgeType, dialect forgeDialect, cfg forgeHTTPConfig) (f
 	// squash merge of a large repository.
 	client := cfg.client
 	if client == nil {
-		client = &http.Client{}
+		client = sdktransport.NewTLS13Client(0)
 	}
 	waiter := cfg.waiter
 	if waiter == nil {
