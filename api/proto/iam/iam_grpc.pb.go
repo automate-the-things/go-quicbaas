@@ -176,19 +176,19 @@ type IAMServiceClient interface {
 	// RotateAppSecret mirrors REST POST /api/v1/tenants/{tenant_id}/apps/{client_id}/rotate-secret and takes its tenants:create grant.
 	RotateAppSecret(ctx context.Context, in *RotateAppSecretRequest, opts ...grpc.CallOption) (*Application, error)
 	// Policy management
-	// CreatePolicy mirrors REST POST /api/v1/tenants/{tenant_id}/policies/ and takes its policies:create grant.
+	// CreatePolicy mirrors REST POST /api/v1/tenants/{tenant_id}/policies/ and takes its iam_policies:create grant.
 	CreatePolicy(ctx context.Context, in *CreatePolicyRequest, opts ...grpc.CallOption) (*Policy, error)
-	// GetPolicy mirrors REST GET /api/v1/tenants/{tenant_id}/policies/{policy_name} and takes its policies:read grant.
+	// GetPolicy mirrors REST GET /api/v1/tenants/{tenant_id}/policies/{policy_name} and takes its iam_policies:read grant.
 	GetPolicy(ctx context.Context, in *GetPolicyRequest, opts ...grpc.CallOption) (*Policy, error)
-	// UpdatePolicy mirrors REST PUT /api/v1/tenants/{tenant_id}/policies/{policy_name} and takes its policies:update grant.
+	// UpdatePolicy mirrors REST PUT /api/v1/tenants/{tenant_id}/policies/{policy_name} and takes its iam_policies:update grant.
 	UpdatePolicy(ctx context.Context, in *UpdatePolicyRequest, opts ...grpc.CallOption) (*Policy, error)
-	// DeletePolicy mirrors REST DELETE /api/v1/tenants/{tenant_id}/policies/{policy_name} and takes its policies:delete grant.
+	// DeletePolicy mirrors REST DELETE /api/v1/tenants/{tenant_id}/policies/{policy_name} and takes its iam_policies:delete grant.
 	DeletePolicy(ctx context.Context, in *DeletePolicyRequest, opts ...grpc.CallOption) (*DeletePolicyResponse, error)
-	// ListPolicies mirrors REST GET /api/v1/tenants/{tenant_id}/policies/ and takes its policies:list grant.
+	// ListPolicies mirrors REST GET /api/v1/tenants/{tenant_id}/policies/ and takes its iam_policies:list grant.
 	ListPolicies(ctx context.Context, in *ListPoliciesRequest, opts ...grpc.CallOption) (*ListPoliciesResponse, error)
-	// ValidatePolicy mirrors REST POST /api/v1/tenants/{tenant_id}/policies/validate and takes its policies:test grant.
+	// ValidatePolicy mirrors REST POST /api/v1/tenants/{tenant_id}/policies/validate and takes its iam_policies:test grant.
 	ValidatePolicy(ctx context.Context, in *ValidatePolicyRequest, opts ...grpc.CallOption) (*ValidatePolicyResponse, error)
-	// TestPolicy mirrors REST POST /api/v1/tenants/{tenant_id}/policies/test and takes its policies:test grant.
+	// TestPolicy mirrors REST POST /api/v1/tenants/{tenant_id}/policies/test and takes its iam_policies:test grant.
 	TestPolicy(ctx context.Context, in *TestPolicyRequest, opts ...grpc.CallOption) (*TestPolicyResponse, error)
 	// Delegated Administration
 	// CreateAdminAssignment mirrors REST POST /api/v1/admin/assignments/ and takes its roles:assign grant.
@@ -973,19 +973,19 @@ type IAMServiceServer interface {
 	// RotateAppSecret mirrors REST POST /api/v1/tenants/{tenant_id}/apps/{client_id}/rotate-secret and takes its tenants:create grant.
 	RotateAppSecret(context.Context, *RotateAppSecretRequest) (*Application, error)
 	// Policy management
-	// CreatePolicy mirrors REST POST /api/v1/tenants/{tenant_id}/policies/ and takes its policies:create grant.
+	// CreatePolicy mirrors REST POST /api/v1/tenants/{tenant_id}/policies/ and takes its iam_policies:create grant.
 	CreatePolicy(context.Context, *CreatePolicyRequest) (*Policy, error)
-	// GetPolicy mirrors REST GET /api/v1/tenants/{tenant_id}/policies/{policy_name} and takes its policies:read grant.
+	// GetPolicy mirrors REST GET /api/v1/tenants/{tenant_id}/policies/{policy_name} and takes its iam_policies:read grant.
 	GetPolicy(context.Context, *GetPolicyRequest) (*Policy, error)
-	// UpdatePolicy mirrors REST PUT /api/v1/tenants/{tenant_id}/policies/{policy_name} and takes its policies:update grant.
+	// UpdatePolicy mirrors REST PUT /api/v1/tenants/{tenant_id}/policies/{policy_name} and takes its iam_policies:update grant.
 	UpdatePolicy(context.Context, *UpdatePolicyRequest) (*Policy, error)
-	// DeletePolicy mirrors REST DELETE /api/v1/tenants/{tenant_id}/policies/{policy_name} and takes its policies:delete grant.
+	// DeletePolicy mirrors REST DELETE /api/v1/tenants/{tenant_id}/policies/{policy_name} and takes its iam_policies:delete grant.
 	DeletePolicy(context.Context, *DeletePolicyRequest) (*DeletePolicyResponse, error)
-	// ListPolicies mirrors REST GET /api/v1/tenants/{tenant_id}/policies/ and takes its policies:list grant.
+	// ListPolicies mirrors REST GET /api/v1/tenants/{tenant_id}/policies/ and takes its iam_policies:list grant.
 	ListPolicies(context.Context, *ListPoliciesRequest) (*ListPoliciesResponse, error)
-	// ValidatePolicy mirrors REST POST /api/v1/tenants/{tenant_id}/policies/validate and takes its policies:test grant.
+	// ValidatePolicy mirrors REST POST /api/v1/tenants/{tenant_id}/policies/validate and takes its iam_policies:test grant.
 	ValidatePolicy(context.Context, *ValidatePolicyRequest) (*ValidatePolicyResponse, error)
-	// TestPolicy mirrors REST POST /api/v1/tenants/{tenant_id}/policies/test and takes its policies:test grant.
+	// TestPolicy mirrors REST POST /api/v1/tenants/{tenant_id}/policies/test and takes its iam_policies:test grant.
 	TestPolicy(context.Context, *TestPolicyRequest) (*TestPolicyResponse, error)
 	// Delegated Administration
 	// CreateAdminAssignment mirrors REST POST /api/v1/admin/assignments/ and takes its roles:assign grant.

@@ -131,10 +131,11 @@ const (
 //     authfactor:* (enroll, verify, challenge, list, revoke);
 //   - consents and GDPR deletion requests act on a user's data, so they take
 //     qrdb's users:* (read, update, delete);
-//   - apps, policies and identity providers have no qrdb resource, so they
-//     take apps:*, policies:* and identity_providers:*, registered self-scoped
-//     in pkg/permission and granted by default to the tenant administrator
-//     role only.
+//   - apps, IAM policies and identity providers have no qrdb resource, so
+//     they take apps:*, iam_policies:* and identity_providers:*, registered
+//     self-scoped in pkg/permission and granted by default to the tenant
+//     administrator role only (policies:* is a tenant's signed policy
+//     documents).
 var operations = map[Operation]Permission{
 	UserCreate: {"users", "create"},
 	UserRead:   {"users", "read"},
@@ -169,15 +170,15 @@ var operations = map[Operation]Permission{
 	// App secret rotation keeps tenants:create (main's #2865); REST and gRPC
 	// pin it in their own tables, so it has no entry here.
 
-	PolicyCreate:               {"policies", "create"},
-	PolicyRead:                 {"policies", "read"},
-	PolicyList:                 {"policies", "list"},
-	PolicyUpdate:               {"policies", "update"},
-	PolicyDelete:               {"policies", "delete"},
-	PolicyTest:                 {"policies", "test"},
-	PolicyValidate:             {"policies", "test"},
-	PolicySimulate:             {"policies", "test"},
-	PolicyEffectivePermissions: {"policies", "test"},
+	PolicyCreate:               {"iam_policies", "create"},
+	PolicyRead:                 {"iam_policies", "read"},
+	PolicyList:                 {"iam_policies", "list"},
+	PolicyUpdate:               {"iam_policies", "update"},
+	PolicyDelete:               {"iam_policies", "delete"},
+	PolicyTest:                 {"iam_policies", "test"},
+	PolicyValidate:             {"iam_policies", "test"},
+	PolicySimulate:             {"iam_policies", "test"},
+	PolicyEffectivePermissions: {"iam_policies", "test"},
 
 	ProviderCreate: {"identity_providers", "create"},
 	ProviderRead:   {"identity_providers", "read"},
