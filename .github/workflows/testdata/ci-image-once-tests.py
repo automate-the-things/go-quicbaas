@@ -527,7 +527,14 @@ BUILD_RE = r"(docker-build-toolchain-image|docker-build-toolchain|docker-build-i
 HOSTED_BUILD_JOBS = {("ci.yml", "toolchain"), ("ci.yml", "integration-test-image")}
 # make targets that build none of these images.
 NO_IMAGE_TARGETS = re.compile(r"(cluster-down-integration|it-fixtures|-s it-fixture-tags|integration-test-containerruntime"
+                              r"|test-fips-shard|check-worker-toolchain-currency"
                               r"|integration-test-kubernetes-cri|-s (--no-print-directory )?print-[A-Z_]+)(?=[\s)\";|]|$)")
+
+# Compose test targets that build their own images, each in a nightly job
+# that runs on a GitHub-hosted runner alone (o21 checks the runs-on).
+HOSTED_TEST_TARGETS = {("nightly.yml", "tenantbarrier-integration"): "integration-test-tenantbarrier",
+                       ("nightly.yml", "sdk-go-integration"): "integration-test-sdk-go",
+                       ("nightly.yml", "deployment-proof"): "integration-test-cluster-failover"}
 
 
 def prerequisite_problems(name, text):
@@ -568,6 +575,8 @@ def prerequisite_problems(name, text):
                     probs.append(where + " can build the integration images itself")
             elif NO_IMAGE_TARGETS.match(args):
                 pass
+            elif (name, job) in HOSTED_TEST_TARGETS and re.match(re.escape(HOSTED_TEST_TARGETS[(name, job)]) + r"(?=\s|$)", args):
+                pass   # GitHub-hosted runners alone
             else:
                 probs.append(where + " is no call this check knows")
         if re.search(r"\bdocker (buildx )?build\s", line):
@@ -582,6 +591,12 @@ def o21():
         probs, builds = prerequisite_problems(name, text)
         failures.extend("O21 " + p for p in probs)
         check(builds == want, f"O21 {name}: {builds} image builds seen, want {want}")
+        for (wf, job), target in HOSTED_TEST_TARGETS.items():
+            if wf != name:
+                continue
+            m = re.search(r"\n  " + re.escape(job) + r":\n((?:    .*\n|\s*\n)*)", text)
+            check(m is not None and "\n    runs-on: ubuntu-latest\n" in "\n" + m.group(1) and f"make {target}" in m.group(1),
+                  f"O21 {name} {job}: runs {target} on a runner that is not ubuntu-latest alone")
         if name != "ci.yml":
             continue
         # The check sees an integration shard that leaves either build to its target.
