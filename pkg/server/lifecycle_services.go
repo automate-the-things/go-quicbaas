@@ -75,6 +75,9 @@ func (s *Server) servicePlaneResolver(rt service.ServicePlaneRuntime) service.Se
 		if r := s.servicePlaneRoller(rt, built, writer, serviceplane.QRDBReader(shard.KV()), leader); r != nil {
 			built.SetRoller(r)
 		}
+		if l, ok := rt.Launcher.(*containerLauncher); ok {
+			l.health.setPlane(built)
+		}
 		plane = built
 		return plane, nil
 	}
@@ -116,8 +119,9 @@ func (s *Server) runServicePlaneRecovery(ctx context.Context, resolve service.Se
 
 // recoverServicePlane runs one recovery. A failure is logged; the next tick
 // retries it. It also renews the registry name of every running service,
-// re-registering one whose lease expired, and then lets the leader take
-// over the rollouts in flight.
+// re-registering one whose lease expired, starts the probes of this node's
+// running instances that have none, and then lets the leader take over the
+// rollouts in flight.
 func (s *Server) recoverServicePlane(ctx context.Context, resolve service.ServicePlaneResolver) {
 	plane, err := resolve(ctx)
 	if err != nil {
@@ -140,14 +144,20 @@ func (s *Server) recoverServicePlane(ctx context.Context, resolve service.Servic
 	for _, svc := range renewed {
 		s.logger.Infof("service plane: re-registered the name of %s/%s", svc.Tenant, svc.Name)
 	}
+	if err := s.serviceHealth.resume(ctx, s.serviceLauncher); err != nil {
+		s.logger.WithError(err).Warn("service plane: probes not all resumed")
+	}
 	if err := plane.ReconcileJobs(ctx); err != nil {
 		s.logger.WithError(err).Warn("service plane: job instances not all reconciled")
 	}
 	s.resumeServicePlaneRollouts(ctx, plane)
 }
 
-// stopServicePlaneRecovery stops the recovery loop and waits for it.
+// stopServicePlaneRecovery stops the recovery loop, waits for it, and then
+// ends the probes, which the loop may have started. The next recovery starts
+// them again.
 func (s *Server) stopServicePlaneRecovery() {
+	defer s.serviceHealth.stopAll()
 	if s.servicePlaneRecovery == nil {
 		return
 	}

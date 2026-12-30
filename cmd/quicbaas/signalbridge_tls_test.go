@@ -225,7 +225,7 @@ func TestSignalBridgeServe_GoSignalTLSPolicy(t *testing.T) {
 	for _, peer := range goSignalPeers(t) {
 		t.Run(peer.name, func(t *testing.T) {
 			dir := t.TempDir()
-			store, err := signalbridge.NewFileStateStore(filepath.Join(dir, "state.json"), true)
+			store, err := signalbridge.NewFileStateStore(dir)
 			require.NoError(t, err)
 			keys, err := signalbridge.NewLibSignalAdapter().GenerateIdentityKeyPair()
 			require.NoError(t, err)

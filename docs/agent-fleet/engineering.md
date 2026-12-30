@@ -83,9 +83,10 @@ gRPC ingest address — never the REST port. Scopes are
 `DefaultFleetRuntimeScopes` (`agent:runtime:spawn|prompt|status`) plus the
 rest of `iam.FleetRuntimeGrant()`; the role is `orchestration.FleetRuntimeRole`.
 
-The daemon persists `credentials.json` (0600, including `event_ingest_addr`)
-under `--work-dir` and on later starts goes straight to `/oauth2/token`.
-Delete the file to force re-enrollment (CA rotation, tenant change,
+The daemon persists its credentials (including `event_ingest_addr`) as one
+record of the DAO-backed store under `<work-dir>/credentials/` (directory 0700,
+file 0600; `pkg/fleet/credentials_store.go`) and on later starts goes straight
+to `/oauth2/token`. Delete the directory to force re-enrollment (CA rotation, tenant change,
 compromise recovery).
 
 ### Enrollment retry (`pkg/fleet/enroll_retry.go`)
@@ -246,8 +247,17 @@ than its own with `PERMISSION_DENIED`.
 
 ## Upgrade
 
-Replace the binary and restart; `credentials.json` survives and the daemon
-does not re-enroll.
+Replace the binary and restart. A node that has its enrollment record under
+`<work-dir>/credentials/` keeps it and does not enroll again.
+
+A node of an earlier release has `<work-dir>/credentials.json` instead. The
+daemon does not read that file: at its first start it finds no record, enrolls
+again with its node certificate and stores the new credentials under
+`<work-dir>/credentials/`. The enrollment endpoint of the control plane must
+be reachable for that start; until it is, the daemon retries and serves no
+work. The old file holds a client secret and stays on the node until
+`quicbaas fleet undeploy` removes it. Delete it by hand once the node is
+online.
 
 1. `quicbaas fleet stop --spec <file>` (stops the daemon, then deregisters
    it), or `systemctl --user stop quicbaas-agent`. On SIGTERM the daemon

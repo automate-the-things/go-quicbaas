@@ -17,7 +17,9 @@ package main
 import (
 	"context"
 	"fmt"
+	"math"
 	"os"
+	"slices"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -739,14 +741,30 @@ func showBackupDetails(ctx context.Context, client BackupClient, backupID string
 	return formatter.FormatBackupStatusResponse(statusResp, format, os.Stdout)
 }
 
-// showActiveBackupStatus shows status of active backup operations.
-func showActiveBackupStatus(ctx context.Context, client BackupClient) error {
-	// List recent backups to check for any in-progress operations
-	req := &BackupListRequest{
-		Limit: 10,
-	}
+// backupStatusPageSize is the number of backups the status asks for first.
+const backupStatusPageSize = 100
 
-	resp, err := client.ListBackups(ctx, req)
+// listBackupsForStatus lists every backup. The list is in the order of the
+// backup IDs, so the newest backup can be on any page. Not every transport
+// carries an offset, so a list that fills its limit is asked for again with a
+// larger one.
+func listBackupsForStatus(ctx context.Context, client BackupClient) (*cli.BackupListResponse, error) {
+	limit := backupStatusPageSize
+	for {
+		resp, err := client.ListBackups(ctx, &BackupListRequest{Limit: limit})
+		if err != nil {
+			return nil, err
+		}
+		if max(len(resp.Backups), resp.TotalCount) < limit || limit > math.MaxInt32/10 {
+			return resp, nil
+		}
+		limit *= 10
+	}
+}
+
+// showActiveBackupStatus shows the status of the newest backup.
+func showActiveBackupStatus(ctx context.Context, client BackupClient) error {
+	resp, err := listBackupsForStatus(ctx, client)
 	if err != nil {
 		return &BackupCLIError{
 			Op:      "status",
@@ -773,7 +791,13 @@ func showActiveBackupStatus(ctx context.Context, client BackupClient) error {
 	}
 
 	// Show most recent backup status
-	mostRecent := resp.Backups[0]
+	mostRecent := slices.MaxFunc(resp.Backups, func(a, b cli.BackupInfo) int {
+		return a.Timestamp.Compare(b.Timestamp)
+	})
+	message := fmt.Sprintf("Last backup: %s (%s)", mostRecent.ID, mostRecent.Type)
+	if listed := len(resp.Backups); resp.TotalCount > listed {
+		message += fmt.Sprintf(", the newest of the %d backups listed, out of %d", listed, resp.TotalCount)
+	}
 	statusResp := &cli.BackupStatusResponse{
 		BackupID:       mostRecent.ID,
 		State:          "completed",
@@ -782,7 +806,7 @@ func showActiveBackupStatus(ctx context.Context, client BackupClient) error {
 		ShardsComplete: mostRecent.NumShards,
 		BytesTotal:     mostRecent.Size,
 		BytesComplete:  mostRecent.Size,
-		Message:        fmt.Sprintf("Last backup: %s (%s)", mostRecent.ID, mostRecent.Type),
+		Message:        message,
 		Timestamp:      mostRecent.Timestamp,
 	}
 
