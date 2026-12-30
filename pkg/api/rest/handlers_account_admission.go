@@ -99,9 +99,8 @@ func (s *Server) HandleListOrphanedTurnAdmissions(w http.ResponseWriter, r *http
 	}
 
 	resp, err := accountSvc.ListOrphanedTurnAdmissions(r.Context(), &service.ListOrphanedTurnAdmissionsRequest{
-		TenantID:  tenantID,
-		AccountID: r.URL.Query().Get("account_id"),
-		Page:      page,
+		TenantID: tenantID,
+		Page:     page,
 	})
 	if err != nil {
 		handleAccountError(w, r, err)

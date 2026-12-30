@@ -53,12 +53,10 @@ type OrphanedTurnAdmission struct {
 	HoldsEntry bool `json:"holds_entry"`
 }
 
-// ListOrphanedTurnAdmissionsRequest asks for a tenant's orphaned admissions.
+// ListOrphanedTurnAdmissionsRequest asks for a tenant's orphaned admissions,
+// on every account of the tenant.
 type ListOrphanedTurnAdmissionsRequest struct {
 	TenantID string `json:"tenant_id"`
-
-	// AccountID narrows the listing to one account. Empty lists every account.
-	AccountID string `json:"account_id,omitempty"`
 
 	// Page narrows the answer to one page and orders it per
 	// orchestration.OrphanedTurnAdmissionPageSpec. Nil answers the whole set.
@@ -121,7 +119,7 @@ func (s *accountServiceImpl) ListOrphanedTurnAdmissions(ctx context.Context, req
 	if err != nil {
 		return nil, err
 	}
-	orphans, err := s.orphans.ListOrphanedTurnAdmissions(ctx, req.TenantID, req.AccountID)
+	orphans, err := s.orphans.ListOrphanedTurnAdmissions(ctx, req.TenantID, "")
 	if err != nil {
 		return nil, err
 	}

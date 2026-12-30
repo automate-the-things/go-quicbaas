@@ -82,7 +82,7 @@ func TestAccountService_OrphanedAdmissionsRejectBadInput(t *testing.T) {
 			"tenant_id": {
 				func() error { _, err := svc.ListOrphanedTurnAdmissions(ctx, nil); return err },
 				func() error {
-					_, err := svc.ListOrphanedTurnAdmissions(ctx, &ListOrphanedTurnAdmissionsRequest{AccountID: "a"})
+					_, err := svc.ListOrphanedTurnAdmissions(ctx, &ListOrphanedTurnAdmissionsRequest{})
 					return err
 				},
 				func() error { _, err := svc.ClearOrphanedTurnAdmission(ctx, nil); return err },
@@ -130,7 +130,7 @@ func TestAccountService_OrphanedAdmissionsWithoutTheCommandAreUnavailable(t *tes
 func TestAccountService_OrphanedAdmissionsActInTheCallersTenant(t *testing.T) {
 	fake := &fakeOrphans{orphans: orphanedAdmissions(1)}
 	svc := orphanService(t, fake)
-	list := &ListOrphanedTurnAdmissionsRequest{TenantID: "tenant-a", AccountID: "acct-1"}
+	list := &ListOrphanedTurnAdmissionsRequest{TenantID: "tenant-a"}
 	clearReq := &ClearOrphanedTurnAdmissionRequest{TenantID: "tenant-a", AccountID: "acct-1", SessionID: "sess-0"}
 
 	// Another tenant's caller, the system tenant's included, is refused
@@ -163,8 +163,8 @@ func TestAccountService_OrphanedAdmissionsActInTheCallersTenant(t *testing.T) {
 	if err != nil || len(listed.Admissions) != 1 || listed.Admissions[0] != OrphanedTurnAdmission(fake.orphans[0]) {
 		t.Fatalf("list = %+v, %v; want the command's admission", listed, err)
 	}
-	if fake.boundTenant != "tenant-a" || fake.tenantID != "tenant-a" || fake.accountID != "acct-1" {
-		t.Errorf("list asked %+v, want tenant-a bound and acct-1", fake)
+	if fake.boundTenant != "tenant-a" || fake.tenantID != "tenant-a" || fake.accountID != "" {
+		t.Errorf("list asked %+v, want tenant-a bound and every account", fake)
 	}
 	cleared, err := svc.ClearOrphanedTurnAdmission(ctx, clearReq)
 	if err != nil || cleared.Admission != OrphanedTurnAdmission(fake.orphans[0]) {

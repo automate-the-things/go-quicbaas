@@ -48,8 +48,8 @@ func TestAccountHandlerOrphanedAdmissionsRoundTrip(t *testing.T) {
 	ctx := context.Background()
 
 	resp, err := handler.handleRequest(ctx, "ListOrphanedAdmissions", &account.ListOrphanedAdmissionsRequest{
-		TenantID: "t1", AccountID: "acct-1",
-		Params: page.Params{Limit: 2, Offset: 1, Sort: "expires_at:desc", Query: "node-a"},
+		TenantID: "t1",
+		Params:   page.Params{Limit: 2, Offset: 1, Sort: "expires_at:desc", Query: "node-a"},
 	})
 	if err != nil {
 		t.Fatalf("list: %v", err)
@@ -61,7 +61,7 @@ func TestAccountHandlerOrphanedAdmissionsRoundTrip(t *testing.T) {
 	if list.Total != 4 || list.Limit != 2 || list.Offset != 1 || list.NextOffset != 3 {
 		t.Errorf("list lost the page envelope: %+v", list.Envelope)
 	}
-	wantQuery := url.Values{"tenant_id": {"t1"}, "account_id": {"acct-1"}, "limit": {"2"}, "offset": {"1"}, "sort": {"expires_at:desc"}, "q": {"node-a"}}
+	wantQuery := url.Values{"tenant_id": {"t1"}, "limit": {"2"}, "offset": {"1"}, "sort": {"expires_at:desc"}, "q": {"node-a"}}
 	if gotMethod != http.MethodGet || gotPath != "/api/v1/agent-accounts/admissions" || !reflect.DeepEqual(gotQuery, wantQuery) {
 		t.Fatalf("request = %s %s %v", gotMethod, gotPath, gotQuery)
 	}

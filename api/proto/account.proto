@@ -486,9 +486,7 @@ message OrphanedTurnAdmission {
 }
 
 message ListOrphanedTurnAdmissionsRequest {
-    string tenant_id  = 1;
-    // account_id narrows the listing to one account; empty lists the tenant.
-    string account_id = 2;
+    string tenant_id = 1;
 
     // Paging, sorting and search — the contract every list endpoint speaks
     // (docs/software-factory/api.md). limit 0 takes the default page (25);
@@ -496,10 +494,10 @@ message ListOrphanedTurnAdmissionsRequest {
     // naming a field from the endpoint's allow-list; an unknown field is
     // refused with InvalidArgument. q is a case-insensitive substring
     // matched against the endpoint's documented text fields.
-    int32 limit = 3;
-    int32 offset = 4;
-    string sort = 5;
-    string q = 6;
+    int32 limit = 2;
+    int32 offset = 3;
+    string sort = 4;
+    string q = 5;
 }
 
 message ListOrphanedTurnAdmissionsResponse {

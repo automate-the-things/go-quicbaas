@@ -522,7 +522,7 @@ func handleAccountListOrphanedAdmissions(ctx context.Context, svc service.QuicBa
 		return nil, err
 	}
 	resp, err := accountSvc.ListOrphanedTurnAdmissions(ctx, &service.ListOrphanedTurnAdmissionsRequest{
-		TenantID: tenantID, AccountID: r.AccountID, Page: pageFromSDK(r.Params),
+		TenantID: tenantID, Page: pageFromSDK(r.Params),
 	})
 	if err != nil {
 		return nil, err

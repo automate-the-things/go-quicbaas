@@ -229,8 +229,7 @@ func (r *ToolRegistry) registerAccountTools() {
 		InputSchema: map[string]interface{}{
 			"type": "object",
 			"properties": withPageProperties(map[string]interface{}{
-				"tenant_id":  map[string]interface{}{"type": "string", "description": "Tenant whose orphaned admissions to list"},
-				"account_id": map[string]interface{}{"type": "string", "description": "Optional account filter"},
+				"tenant_id": map[string]interface{}{"type": "string", "description": "Tenant whose orphaned admissions to list"},
 			}, strings.Join(orchestration.OrphanedTurnAdmissionPageSpec().SortFields(), ", ")),
 			"required": []string{"tenant_id"},
 		},
@@ -490,9 +489,8 @@ func (r *ToolRegistry) executeAccountAdmissionList(ctx context.Context, args map
 		return nil, err
 	}
 	resp, err := accountSvc.ListOrphanedTurnAdmissions(ctx, &service.ListOrphanedTurnAdmissionsRequest{
-		TenantID:  getString(args, "tenant_id"),
-		AccountID: getString(args, "account_id"),
-		Page:      pageFromArgs(args),
+		TenantID: getString(args, "tenant_id"),
+		Page:     pageFromArgs(args),
 	})
 	if err != nil {
 		return nil, err

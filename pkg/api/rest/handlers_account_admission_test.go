@@ -153,7 +153,7 @@ func TestOrphanedAdmissionsREST_ListAndClear(t *testing.T) {
 	admissions := &operatorBoundAdmissions{}
 	srv := newAdmissionTestServer(admissions.service(), &operator)
 
-	w := doAdmission(srv, http.MethodGet, admissionListPath+"&account_id=acct-1&limit=5&q=node-a")
+	w := doAdmission(srv, http.MethodGet, admissionListPath+"&limit=5&q=node-a")
 	if w.Code != http.StatusOK {
 		t.Fatalf("list: status = %d: %s", w.Code, w.Body.String())
 	}
@@ -162,8 +162,8 @@ func TestOrphanedAdmissionsREST_ListAndClear(t *testing.T) {
 	if !reflect.DeepEqual(items[0], admissionJSON()) {
 		t.Errorf("admission = %v, want %v", items[0], admissionJSON())
 	}
-	if got := admissions.list; got.TenantID != "tenant-1" || got.AccountID != "acct-1" || got.Page.Limit != 5 || got.Page.Query != "node-a" {
-		t.Errorf("service asked %+v, want the query's tenant, account and page", got)
+	if got := admissions.list; got.TenantID != "tenant-1" || got.Page.Limit != 5 || got.Page.Query != "node-a" {
+		t.Errorf("service asked %+v, want the query's tenant and page", got)
 	}
 
 	w = doAdmission(srv, http.MethodDelete, admissionClearPath)

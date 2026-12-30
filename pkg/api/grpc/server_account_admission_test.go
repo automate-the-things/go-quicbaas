@@ -111,15 +111,15 @@ func TestAccountServer_OrphanedAdmissionsListAndClear(t *testing.T) {
 		Unrecorded: true, HoldsEntry: true,
 	}
 
-	list, err := server.ListOrphanedTurnAdmissions(ctx, &pb.ListOrphanedTurnAdmissionsRequest{TenantId: "tenant-1", AccountId: "acct-1"})
+	list, err := server.ListOrphanedTurnAdmissions(ctx, &pb.ListOrphanedTurnAdmissionsRequest{TenantId: "tenant-1"})
 	if err != nil {
 		t.Fatalf("ListOrphanedTurnAdmissions: %v", err)
 	}
 	if len(list.GetAdmissions()) != 1 || !proto.Equal(list.GetAdmissions()[0], want) || list.GetTotal() != 1 {
 		t.Errorf("list = %v, want one admission %v", list, want)
 	}
-	if admissions.list.TenantID != "tenant-1" || admissions.list.AccountID != "acct-1" {
-		t.Errorf("service asked %+v, want the named tenant and account", admissions.list)
+	if admissions.list.TenantID != "tenant-1" {
+		t.Errorf("service asked %+v, want the named tenant", admissions.list)
 	}
 
 	cleared, err := server.ClearOrphanedTurnAdmission(ctx, &pb.ClearOrphanedTurnAdmissionRequest{

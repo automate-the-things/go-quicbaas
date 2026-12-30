@@ -71,10 +71,8 @@ var (
 	// accountListPage pages, orders and searches `account list`.
 	accountListPage pageFlags
 
-	// accountAdmissionAccount narrows `account admission list` to one account,
-	// and accountAdmissionPage pages, orders and searches it.
-	accountAdmissionAccount string
-	accountAdmissionPage    pageFlags
+	// accountAdmissionPage pages, orders and searches `account admission list`.
+	accountAdmissionPage pageFlags
 )
 
 // maxSessionsFlag is the flag that caps an account's live sessions.
@@ -836,14 +834,13 @@ func newAccountAdmissionListCommand() *cobra.Command {
 
 Examples:
   quicbaas account admission list
-  quicbaas account admission list --account acct_abc123 --output json
+  quicbaas account admission list --output json
   quicbaas account admission list --sort admitted_at:desc --limit 50
   quicbaas account admission list --all`,
 		Args: cobra.NoArgs,
 		RunE: runAccountAdmissionList,
 	}
 	accountAdmissionPage.bind(cmd)
-	cmd.Flags().StringVar(&accountAdmissionAccount, "account", "", "Only list admissions of this account")
 	return cmd
 }
 
@@ -862,9 +859,8 @@ func runAccountAdmissionList(cmd *cobra.Command, args []string) error {
 
 	admissions, env, err := fetchPages(&accountAdmissionPage, func(params page.Params) ([]*accountSDK.OrphanedAdmission, page.Envelope, error) {
 		resp, err := client.ListOrphanedAdmissions(ctx, &accountSDK.ListOrphanedAdmissionsRequest{
-			TenantID:  globalTenantID,
-			AccountID: accountAdmissionAccount,
-			Params:    params,
+			TenantID: globalTenantID,
+			Params:   params,
 		})
 		if err != nil || resp == nil {
 			return nil, page.Envelope{}, err

@@ -26,7 +26,7 @@ func TestClient_OrphanedAdmissions_Dispatch(t *testing.T) {
 	tr := &mockTransport{response: &ListOrphanedAdmissionsResponse{Admissions: []*OrphanedAdmission{{SessionID: "s"}}}}
 	c := NewClient(tr)
 
-	listReq := &ListOrphanedAdmissionsRequest{TenantID: "t", AccountID: "a", Params: page.Params{Limit: 5, Sort: "expires_at"}}
+	listReq := &ListOrphanedAdmissionsRequest{TenantID: "t", Params: page.Params{Limit: 5, Sort: "expires_at"}}
 	list, err := c.ListOrphanedAdmissions(ctx, listReq)
 	if err != nil || len(list.Admissions) != 1 || tr.method != "ListOrphanedAdmissions" || tr.request != interface{}(listReq) {
 		t.Fatalf("ListOrphanedAdmissions = (%+v, %v) via %q with %+v", list, err, tr.method, tr.request)

@@ -125,7 +125,7 @@ func TestAccountTools_OrphanedAdmissionsListAndClear(t *testing.T) {
 	reg := newAccountRegistry(t, admissions.service())
 
 	result, err := reg.ExecuteTool(operatorCtx(), admissionListTool, map[string]interface{}{
-		"tenant_id": "tenant-1", "account_id": "acct-1", "limit": float64(5),
+		"tenant_id": "tenant-1", "limit": float64(5),
 	})
 	require.NoError(t, err)
 	decoded := decodedToolResult(t, result)
@@ -139,7 +139,6 @@ func TestAccountTools_OrphanedAdmissionsListAndClear(t *testing.T) {
 	require.Equal(t, float64(5), decoded["limit"])
 	require.NotContains(t, decoded, "next_offset")
 	require.Equal(t, "tenant-1", admissions.list.TenantID)
-	require.Equal(t, "acct-1", admissions.list.AccountID)
 
 	result, err = reg.ExecuteTool(operatorCtx(), admissionClearTool, admissionArgs())
 	require.NoError(t, err)
@@ -258,9 +257,10 @@ func TestAccountTools_OrphanedAdmissionSchemas(t *testing.T) {
 	reg := newAccountRegistry(t, &mocks.MockAccountService{})
 
 	properties := toolSchemaProperties(t, reg, admissionListTool)
-	for _, name := range []string{"tenant_id", "account_id", "limit", "offset", "sort", "q"} {
+	for _, name := range []string{"tenant_id", "limit", "offset", "sort", "q"} {
 		require.Contains(t, properties, name)
 	}
+	require.NotContains(t, properties, "account_id")
 	for _, tool := range reg.ListTools() {
 		if tool.Name == admissionClearTool {
 			require.Equal(t, []string{"tenant_id", "account_id", "session_id"}, tool.InputSchema["required"])

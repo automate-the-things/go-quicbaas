@@ -99,8 +99,8 @@ func TestAccountHandler_OrphanedAdmissionsRoundTrip(t *testing.T) {
 	}
 
 	resp, err := handleAccountListOrphanedAdmissions(ctx, conn, &account.ListOrphanedAdmissionsRequest{
-		TenantID: "t1", AccountID: "acct-1",
-		Params: page.Params{Limit: 2, Offset: 1, Sort: "expires_at:desc", Query: "node-a"},
+		TenantID: "t1",
+		Params:   page.Params{Limit: 2, Offset: 1, Sort: "expires_at:desc", Query: "node-a"},
 	})
 	if err != nil {
 		t.Fatalf("list: %v", err)
@@ -112,7 +112,7 @@ func TestAccountHandler_OrphanedAdmissionsRoundTrip(t *testing.T) {
 	if list.Total != 4 || list.Limit != 2 || list.Offset != 1 || list.NextOffset != 3 {
 		t.Errorf("list lost the page envelope: %+v", list.Envelope)
 	}
-	if r := srv.list; r.GetTenantId() != "t1" || r.GetAccountId() != "acct-1" || r.GetLimit() != 2 ||
+	if r := srv.list; r.GetTenantId() != "t1" || r.GetLimit() != 2 ||
 		r.GetOffset() != 1 || r.GetSort() != "expires_at:desc" || r.GetQ() != "node-a" {
 		t.Errorf("server was asked %+v", r)
 	}

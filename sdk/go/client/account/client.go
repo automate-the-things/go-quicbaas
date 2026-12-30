@@ -158,8 +158,6 @@ type OrphanedAdmission struct {
 type ListOrphanedAdmissionsRequest struct {
 	// TenantID whose admissions to list. Required.
 	TenantID string `json:"tenant_id"`
-	// AccountID filters to one account when non-empty.
-	AccountID string `json:"account_id,omitempty"`
 
 	// Params pages, orders and searches the listing. The zero value takes
 	// the server's default page; see package page.
