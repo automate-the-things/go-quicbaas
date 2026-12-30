@@ -43,6 +43,48 @@ func fleetPlacementSessionRole(record *orchestration.SessionRecord) string {
 	}
 }
 
+// fleetPlacementParts are the stores and the drift reporter that both the
+// facade and the placement sweep read.
+type fleetPlacementParts struct {
+	specs      orchestration.PlacementStore
+	drift      *orchestration.DriftReporter
+	consents   orchestration.ConsentLedger
+	actuations orchestration.ActuationLedger
+}
+
+// newFleetPlacementParts builds the stores over kv and the drift reporter
+// over the fleet registry and the session store.
+func newFleetPlacementParts(kv interfaces.KVStore, registry orchestration.FleetRegistry, sessions orchestration.AgentStore) (*fleetPlacementParts, error) {
+	specs, err := orchestration.NewPlacementStore(kv)
+	if err != nil {
+		return nil, err
+	}
+	inventory, err := orchestration.NewFleetInventory(registry)
+	if err != nil {
+		return nil, err
+	}
+	// No session is recorded as any other role (ci among them), so a report
+	// for one is refused rather than reported clean.
+	work, err := orchestration.NewSessionWorkSourceForRoles(sessions, fleetPlacementSessionRole,
+		fleetPlacementRoleAgent, fleetPlacementRoleReview)
+	if err != nil {
+		return nil, err
+	}
+	drift, err := orchestration.NewDriftReporter(specs, inventory, work)
+	if err != nil {
+		return nil, err
+	}
+	consents, err := orchestration.NewConsentLedger(kv)
+	if err != nil {
+		return nil, err
+	}
+	actuations, err := orchestration.NewActuationLedger(kv)
+	if err != nil {
+		return nil, err
+	}
+	return &fleetPlacementParts{specs: specs, drift: drift, consents: consents, actuations: actuations}, nil
+}
+
 // bindFleetPlacement binds the facade's fleet placement service to a spec
 // store over kv and a drift reporter over the fleet registry and the
 // session store. A facade that serves no fleet placement is left alone.
@@ -55,39 +97,16 @@ func bindFleetPlacement(svc any, kv interfaces.KVStore, registry orchestration.F
 	if !ok {
 		return nil
 	}
-	specs, err := orchestration.NewPlacementStore(kv)
+	parts, err := newFleetPlacementParts(kv, registry, sessions)
 	if err != nil {
 		return err
 	}
-	inventory, err := orchestration.NewFleetInventory(registry)
-	if err != nil {
-		return err
-	}
-	// No session is recorded as any other role (ci among them), so a report
-	// for one is refused rather than reported clean.
-	work, err := orchestration.NewSessionWorkSourceForRoles(sessions, fleetPlacementSessionRole,
-		fleetPlacementRoleAgent, fleetPlacementRoleReview)
-	if err != nil {
-		return err
-	}
-	drift, err := orchestration.NewDriftReporter(specs, inventory, work)
-	if err != nil {
-		return err
-	}
-	consents, err := orchestration.NewConsentLedger(kv)
-	if err != nil {
-		return err
-	}
-	actuations, err := orchestration.NewActuationLedger(kv)
-	if err != nil {
-		return err
-	}
-	binder.BindFleetPlacement(specs, drift)
+	binder.BindFleetPlacement(parts.specs, parts.drift)
 	if consentBinder, ok := provider.FleetPlacement().(service.FleetPlacementConsentBinder); ok {
-		consentBinder.BindFleetPlacementConsent(consents)
+		consentBinder.BindFleetPlacementConsent(parts.consents)
 	}
 	if actuationBinder, ok := provider.FleetPlacement().(service.FleetPlacementActuationBinder); ok {
-		actuationBinder.BindFleetPlacementActuations(actuations)
+		actuationBinder.BindFleetPlacementActuations(parts.actuations)
 	}
 	return nil
 }
