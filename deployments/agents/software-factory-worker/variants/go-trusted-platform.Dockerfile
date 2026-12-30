@@ -2,7 +2,11 @@
 ARG BASE=ghcr.io/automate-the-things/quicbaas-software-factory-worker:current
 FROM ${BASE}
 USER root
-RUN apt-get -o Acquire::ForceIPv4=true update \
+# The apt cache, when a local build passes it as the devcache_apt_proxy secret;
+# the published build passes none and the RUN reaches the mirrors directly.
+RUN --mount=type=secret,id=devcache_apt_proxy \
+    if [ -s /run/secrets/devcache_apt_proxy ]; then { printf 'Acquire::http::Proxy "'; cat /run/secrets/devcache_apt_proxy; printf '";\n'; } > /etc/apt/apt.conf.d/99devcache-proxy; fi \
+ && apt-get -o Acquire::ForceIPv4=true update \
  && DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::ForceIPv4=true upgrade -y \
  && DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::ForceIPv4=true install -y --no-install-recommends \
       ca-certificates curl \
@@ -26,6 +30,7 @@ RUN apt-get -o Acquire::ForceIPv4=true update \
       [ -n "$v" ] || continue; \
       dpkg --compare-versions "$v" ge "$min" || { echo "$pkg $v is below its fixed version $min" >&2; exit 1; }; \
     done \
+ && rm -f /etc/apt/apt.conf.d/99devcache-proxy \
  && rm -rf /var/lib/apt/lists/*
 RUN set -eu; \
     for tool in file cpio zstd lz4 lzop bsdtar 7z zip xxd xorriso isohybrid \
