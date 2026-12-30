@@ -1053,7 +1053,8 @@ func TestRotate_NilIdentityIsAVerificationFailureNotAPanic(t *testing.T) {
 // then revokes it without ever storing it.
 func TestRotate_FirstRotationThroughTheRealSecretsManager(t *testing.T) {
 	manager, err := secrets.NewManager(&secrets.ManagerOptions{
-		Backend: secrets.NewKVBackend(kvstore.NewMemory()),
+		AtRestEncrypted: true,
+		Backend:         secrets.NewKVBackend(kvstore.NewMemory()),
 	})
 	if err != nil {
 		t.Fatalf("NewManager: %v", err)
@@ -2267,7 +2268,7 @@ func TestRotate_RefusesAMintResponseNothingCanTrust(t *testing.T) {
 		// independently of the equality below, so the check can never hold
 		// vacuously.
 		"empty_name": func(l *fakeLifecycle) { l.mintEmptyName = true },
-		// ruled 2026-08-23: a DIVERGENT name is a contract violation, not
+		// A DIVERGENT name is a contract violation, not
 		// an input — RotationTokenName is deterministic so every party can
 		// recompute it, and absorbing a rename silently would change the
 		// recovery identity model. Refused, with the returned token revoked
@@ -2442,7 +2443,8 @@ func TestRecoverOrphan_RefusesARecordWithNoTokenValue(t *testing.T) {
 func TestRecoverOrphan_SweepsAPartiallyDestroyedPath(t *testing.T) {
 	raw := kvstore.NewMemory()
 	manager, err := secrets.NewManager(&secrets.ManagerOptions{
-		Backend: secrets.NewKVBackend(raw),
+		AtRestEncrypted: true,
+		Backend:         secrets.NewKVBackend(raw),
 	})
 	if err != nil {
 		t.Fatalf("NewManager: %v", err)

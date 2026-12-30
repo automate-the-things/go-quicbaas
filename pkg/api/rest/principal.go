@@ -219,10 +219,9 @@ func subjectUserMatches(subject interfaces.Subject, userID string) bool {
 // requireSelfOrPermissionInTenant admits a caller acting on their own
 // account, named in the userIDParam URL parameter, and otherwise requires
 // resource:action in tenantID. It narrows routes whose table grant is a user
-// permission but whose handler administers another account's credential
-// (owner ruling 361c): the tenant-admin grant still applies to cross-user
-// writes. It writes the error response and returns false when the caller is
-// refused.
+// permission but whose handler administers another account's credential: the
+// tenant-admin grant still applies to cross-user writes. It writes the error
+// response and returns false when the caller is refused.
 func (s *Server) requireSelfOrPermissionInTenant(w http.ResponseWriter, r *http.Request, tenantID, userIDParam, resource, action string) bool {
 	subject, ok := requireSubject(w, r)
 	if !ok {

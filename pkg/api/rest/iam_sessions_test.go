@@ -1442,11 +1442,11 @@ func TestIAM91_RegisterApp_MissingName(t *testing.T) {
 }
 
 func TestIAM91_RegisterApp_MissingRedirectURIs(t *testing.T) {
-	handler, _, cleanup := setupIAMHandler(t)
+	handler, cleanup := setupAppHandler(t)
 	defer cleanup()
 
-	req := systemRequest(http.MethodPost, "/api/v1/tenants/t1/apps", strings.NewReader(`{"name":"myapp"}`))
-	req = withChiParams(req, map[string]string{"tenant_id": "t1"})
+	req := systemRequest(http.MethodPost, "/api/v1/tenants/"+appsTenant+"/apps", strings.NewReader(`{"name":"myapp"}`))
+	req = withChiParams(req, map[string]string{"tenant_id": appsTenant})
 	w := httptest.NewRecorder()
 	handler.RegisterApp(w, req)
 	assert.Equal(t, http.StatusBadRequest, w.Code)
