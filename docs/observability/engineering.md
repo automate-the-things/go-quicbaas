@@ -88,8 +88,17 @@ sum(rate(quicbaas_http_requests_total{status=~"5.."}[5m]))
   with REST, gRPC and MCP all off, which has no metrics route. Beside a metrics
   route only `quicbaas_grpc_interceptor_active_streams` appears, always 0.
 - Raft, storage engine, cache, rebalance and upgrade metrics under
-  `quicbaas_`: no code records them. The files in `deployments/prometheus` and
-  `deployments/grafana` still name some of them.
+  `quicbaas_`: no code records them. The files in `deployments/grafana` still
+  name some of them.
+
+## Alerting
+
+The alert rules are `deployments/prometheus/alerts.yml`. Load the file through
+`rule_files` in `prometheus.yml`; it selects nodes scraped as job `quicbaas`, and
+its host memory and disk rules need `node_exporter` on the same hosts. The
+[production checklist](../deployment/production-checklist.md#53-recommended-alert-thresholds)
+lists each alert with its threshold, and has a scrape configuration with
+credentials.
 
 ## Logging configuration
 

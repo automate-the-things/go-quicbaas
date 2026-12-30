@@ -26,10 +26,8 @@ import (
 // =============================================================================
 //
 // Priority's computed baseline is BLAST RADIUS: how many projects a change to
-// this one unblocks. Dispatch was arrival-ordered in the shell scripts, so a
-// leaf repo's task could take a slot ahead of one holding six others — measured
-// on 2026-08-17, when go-objstore (blast 6) sat red while go-luks2 (blast 1)
-// drew the attention (doc 20 §8).
+// this one unblocks. Dispatch in arrival order would let a leaf repo's task
+// take a slot ahead of one holding six others (doc 20 §8).
 //
 // The computation is ECOSYSTEM-SPECIFIC, so it is a seam rather than a
 // function. A gomod analyzer cannot see an npm dependency, and a portfolio with
