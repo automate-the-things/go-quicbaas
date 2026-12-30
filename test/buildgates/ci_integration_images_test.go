@@ -200,8 +200,10 @@ func TestCIIntegrationImageBuiltOnce(t *testing.T) {
 		uploadPin   = "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9"
 		downloadPin = "actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333"
 		artifact    = "integration-test-image-${{ github.run_attempt }}"
-		hosted      = "runner.environment == 'github-hosted'"
-		shardMake   = `make integration-test IT_PREBUILT="${IT_PREBUILT:-0}"`
+		// A shard downloads the name the producer wrote to its outputs (#4677).
+		downloadName = "${{ needs.integration-test-image.outputs.artifact }}"
+		hosted       = "runner.environment == 'github-hosted'"
+		shardMake    = `make integration-test IT_PREBUILT="${IT_PREBUILT:-0}"`
 	)
 	type step struct {
 		Name string         `yaml:"name"`
@@ -324,7 +326,7 @@ func TestCIIntegrationImageBuiltOnce(t *testing.T) {
 	}
 	download, load, run := -1, -1, -1
 	for i, s := range shard.Steps {
-		if strings.HasPrefix(s.Uses, downloadPin) && s.With["name"] == artifact && strings.Contains(s.If, hosted) {
+		if strings.HasPrefix(s.Uses, downloadPin) && s.With["name"] == downloadName && strings.Contains(s.If, hosted) {
 			download = i
 		}
 		if strings.Contains(s.Run, "it-test.tar.gz") && strings.Contains(s.Run, "docker load") &&
@@ -340,7 +342,7 @@ func TestCIIntegrationImageBuiltOnce(t *testing.T) {
 		}
 	}
 	if download < 0 {
-		t.Errorf("integration does not download artifact %q with %s on a hosted runner", artifact, downloadPin)
+		t.Errorf("integration does not download artifact %q with %s on a hosted runner", downloadName, downloadPin)
 	}
 	if load < 0 {
 		t.Error("integration does not load it-test.tar.gz, tag it as $IT_TEST_IMAGE and set IT_PREBUILT=1 on a hosted runner")

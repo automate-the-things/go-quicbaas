@@ -6002,7 +6002,7 @@ jobs:
         timeout-minutes: 10       # v1.86.2: a stalled download fails the step, not the job's ceiling
         continue-on-error: true   # v1.86.3: a failed try is retried once
         with:
-          name: integration-test-image-${{ github.run_attempt }}
+          name: ${{ needs.integration-test-image.outputs.artifact }}
           path: ${{ runner.temp }}/handoff-it-test
       - name: Download the run's test-runner image (#3002), retried once (v1.86.3)
         id: dl_it_test_retry
@@ -6011,7 +6011,7 @@ jobs:
         timeout-minutes: 10       # v1.86.2: a stalled download fails the step, not the job's ceiling
         continue-on-error: true   # v1.86.3: after a failed retry the job goes on to the registry pull
         with:
-          name: integration-test-image-${{ github.run_attempt }}
+          name: ${{ needs.integration-test-image.outputs.artifact }}
           path: ${{ runner.temp }}/handoff-it-test
       - name: Record the download path (v1.86.3)
         if: ${{ needs.integration-test-image.outputs.artifact != '' && runner.environment == 'github-hosted' }}
