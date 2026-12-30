@@ -124,8 +124,27 @@ RUN --mount=type=secret,id=goproxy \
     if [ -n "$floors" ]; then go get $floors; fi; \
     go get "github.com/aquasecurity/trivy/cmd/trivy@${trivy_version}"; \
     go build -ldflags "-s -w -X github.com/aquasecurity/trivy/pkg/version/app.ver=${trivy_version#v}" -o "${GOBIN}/trivy" github.com/aquasecurity/trivy/cmd/trivy; \
-    cd /; rm -rf /tmp/trivy /tmp/tools-mod; \
-    "${GOBIN}/trivy" --version
+    cd /; rm -rf /tmp/trivy; \
+    "${GOBIN}/trivy" --version; \
+    # OpenTofu from its pinned commit with the image's Go and the floors: the release binary links go-jose v4.1.4,
+    # compress v1.19.2, x/mod v0.39.0, x/net v0.57.0 and grpc v1.83.1. It builds in its own source tree, because
+    # its go.mod replaces hcl/v2 and go-getter (./go-vendor/go-getter, not in the module zip), and a replace
+    # counts only in the main module. The flags are those of its release build (release/.goreleaser.yaml).
+    tofu_version="$(pin OPENTOFU_VERSION)"; tofu_commit="$(pin OPENTOFU_COMMIT)"; \
+    git init -q /tmp/tofu; cd /tmp/tofu; \
+    git fetch -q --depth 1 https://github.com/opentofu/opentofu.git "${tofu_commit}"; \
+    git -c advice.detachedHead=false checkout -q FETCH_HEAD; \
+    [ "$(git rev-parse HEAD)" = "${tofu_commit}" ] || { echo "OpenTofu checkout is not ${tofu_commit}" >&2; exit 1; }; \
+    [ "$(cat version/VERSION)" = "${tofu_version#v}" ] || { echo "OpenTofu ${tofu_commit} is not ${tofu_version}" >&2; exit 1; }; \
+    floors=""; \
+    for floor in $(pin GO_TOOL_DEPENDENCY_FLOORS); do \
+        if go list -m "${floor%@*}" >/dev/null 2>&1; then floors="$floors $floor"; fi; \
+    done; \
+    if [ -n "$floors" ]; then go get $floors; fi; \
+    go get ./cmd/tofu; \
+    go build -mod=readonly -trimpath -ldflags "-s -w -X 'github.com/opentofu/opentofu/version.dev=no'" -o "${GOBIN}/tofu" ./cmd/tofu; \
+    cd /; rm -rf /tmp/tofu /tmp/tools-mod; \
+    "${GOBIN}/tofu" version
 
 # The release binaries, each checked against the SHA-256 pinned beside its version.
 RUN set -eu; \
@@ -177,9 +196,37 @@ RUN set -eu; \
     curl -fsSL --retry 5 --retry-delay 5 --retry-all-errors -o "/tmp/${tarball}" "https://nodejs.org/dist/${node_version}/${tarball}"; \
     echo "$(pin NODE_SHA256_${arch})  /tmp/${tarball}" | sha256sum -c -; \
     tar -xJf "/tmp/${tarball}" -C /usr/local --strip-components=1 --no-same-owner; \
-    rm -f "/tmp/${tarball}" /tmp/toolchain.mk /usr/local/CHANGELOG.md /usr/local/README.md /usr/local/LICENSE; \
+    rm -f "/tmp/${tarball}" /usr/local/CHANGELOG.md /usr/local/README.md /usr/local/LICENSE; \
     test "$(node --version)" = "${node_version}"; \
     npm --version
+
+# npm bundles node-tar 7, which has known vulnerabilities, and no npm release has the
+# fix. This step puts tar 8 in its place, and npm-tar-stream.js gives npm's packages the
+# stream interface of tar 7 on top of it. It goes when an npm release bundles tar 8.
+COPY build/docker/devcontainer/npm-tar-stream.js build/docker/devcontainer/npm-tar-stream_test.js /tmp/
+RUN set -eu; \
+    pin() { v="$(sed -n "s/^$1 := //p" /tmp/toolchain.mk)"; \
+        [ -n "$v" ] || { echo "$1 missing from pkg/version/toolchain.mk" >&2; exit 1; }; \
+        printf '%s' "$v"; }; \
+    version="$(pin NPM_TAR_VERSION)"; \
+    sha256="$(pin NPM_TAR_SHA256)"; \
+    curl -fsSL --retry 5 --retry-delay 5 --retry-all-errors -o /tmp/npm-tar.tgz "https://registry.npmjs.org/tar/-/tar-${version}.tgz"; \
+    echo "${sha256}  /tmp/npm-tar.tgz" | sha256sum -c -; \
+    rm -rf /usr/local/lib/node_modules/npm/node_modules/tar; \
+    mkdir /usr/local/lib/node_modules/npm/node_modules/tar /usr/local/lib/node_modules/npm/node_modules/npm-tar-stream; \
+    tar -xzf /tmp/npm-tar.tgz -C /usr/local/lib/node_modules/npm/node_modules/tar --strip-components=1 --no-same-owner; \
+    install -m 0644 /tmp/npm-tar-stream.js /usr/local/lib/node_modules/npm/node_modules/npm-tar-stream/index.js; \
+    callers="$(find /usr/local/lib/node_modules/npm/lib /usr/local/lib/node_modules/npm/node_modules \
+        \( -path /usr/local/lib/node_modules/npm/node_modules/tar -o -path /usr/local/lib/node_modules/npm/node_modules/npm-tar-stream \) -prune \
+        -o -type f -name '*.js' -exec grep -qF "require('tar')" {} \; -print)"; \
+    [ -n "${callers}" ] || { echo "no file of npm has require('tar'): look at how this npm uses node-tar" >&2; exit 1; }; \
+    for caller in ${callers}; do sed -i "s/require('tar')/require('npm-tar-stream')/g" "${caller:?}"; done; \
+    node /tmp/npm-tar-stream_test.js /usr/local/lib/node_modules/npm; \
+    copies="$(find /usr/local/lib/node_modules/npm -path '*/node_modules/tar/package.json')"; \
+    [ "${copies}" = /usr/local/lib/node_modules/npm/node_modules/tar/package.json ] || { echo "npm has another copy of node-tar: ${copies}" >&2; exit 1; }; \
+    test "$(node -p 'require(process.argv[1]).version' "${copies}")" = "${version}"; \
+    npm --version; \
+    rm -f /tmp/npm-tar.tgz /tmp/npm-tar-stream.js /tmp/npm-tar-stream_test.js /tmp/toolchain.mk
 
 # Node 26's global localStorage shadows jsdom's window.localStorage in the web tests.
 ENV NODE_OPTIONS=--no-experimental-webstorage

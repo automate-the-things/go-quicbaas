@@ -20,7 +20,6 @@ import (
 	stderrors "errors"
 	"fmt"
 	"sync/atomic"
-	"time"
 
 	kctypes "github.com/jeremyhahn/go-xkms/sdk/go"
 
@@ -45,7 +44,7 @@ import (
 //   - Multi-backend routing (via BackendRouter)
 //   - Health-based failover (via BackendRegistry)
 //   - Metadata caching (via KeyStore)
-//   - Key material caching (via KeyCache, optional for security)
+//   - Key cache lifecycle (a KeyCache is invalidated and closed, never filled)
 //   - Algorithm validation
 //   - Operation logging
 //   - Context cancellation support
@@ -100,15 +99,16 @@ type KMSServiceOptions struct {
 	// If nil, a new KeyStore is created automatically.
 	KeyStore *KeyStore
 
-	// KeyCache caches key material for performance (optional).
-	// If nil, a new KeyCache is created automatically.
-	// Note: Only used if CacheKeyMaterial is true.
+	// KeyCache is a key cache the service takes ownership of (optional).
+	// The service drops a key's entry when the key is rotated, revoked,
+	// disabled or deleted, and closes the cache in Close. It never puts key
+	// material in the cache and never reads from it.
 	KeyCache *KeyCache
 
-	// CacheKeyMaterial enables caching of key material in memory.
-	// Default: false (recommended for security).
-	// WARNING: Enabling this reduces backend calls but keeps key material
-	// in memory longer, increasing security risk.
+	// CacheKeyMaterial makes the service create a KeyCache when none is given.
+	// Default: false.
+	// Backends perform every key operation themselves and hand no key material
+	// to the service, so the created cache stays empty and saves no backend call.
 	CacheKeyMaterial bool
 
 	// ===================================================================
@@ -173,10 +173,10 @@ func NewKMSService(opts *KMSServiceOptions) (*KMSService, error) {
 	cache := opts.KeyCache
 	if cache == nil && opts.CacheKeyMaterial {
 		cache = NewKeyCache(&KeyCacheOptions{
-			DefaultTTL:      5 * time.Minute,
-			MaxTTL:          1 * time.Hour,
-			MaxEntries:      1000,
-			CleanupInterval: 1 * time.Minute,
+			DefaultTTL:      DefaultCacheTTL,
+			MaxTTL:          DefaultMaxTTL,
+			MaxEntries:      DefaultMaxEntries,
+			CleanupInterval: DefaultCleanupInterval,
 			MaxKeySize:      1024 * 1024, // 1MB max key size
 		})
 	}

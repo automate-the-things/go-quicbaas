@@ -1,16 +1,15 @@
 package fleet
 
 import (
-	"bytes"
 	"context"
 	"fmt"
 	"hash/fnv"
-	"sort"
-	"strings"
 	"sync"
 	"time"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/kvstore"
 )
 
 // sessionEntityType is the DAO entity type of a node's persisted session
@@ -76,7 +75,7 @@ func (e *SessionIDCollisionError) Error() string {
 type sessionStore struct {
 	dao qrdbsdk.GenericDAO[*sessionRecord]
 	// kv is the key-value store under dao; list reads its scan read error.
-	kv *storageKVStore
+	kv *kvstore.EntityStore
 	// mu makes the ownership check and the write that follows it one step,
 	// and keeps the records still while list reads its pages: the DAO's only
 	// guarded write is SaveIfAbsent, so a record could otherwise be stored
@@ -90,7 +89,7 @@ func openSessionStore(dir string) (*sessionStore, error) {
 	if err != nil {
 		return nil, &PersistSessionIOError{Op: "open-store", Path: dir, Err: err}
 	}
-	kv := newStorageKVStore(stg)
+	kv := kvstore.NewEntityStore(stg)
 	d, err := qrdbsdk.NewDAO(kv, sessionEntityType, func() *sessionRecord { return &sessionRecord{} })
 	if err != nil {
 		_ = stg.Close()
@@ -181,7 +180,7 @@ func (s *sessionStore) list(ctx context.Context) ([]PersistedSession, error) {
 	if unreadable := total - len(out); unreadable > 0 {
 		cause := fmt.Errorf("%d of %d records unreadable", unreadable, total)
 		if s.kv != nil {
-			if readErr := s.kv.lastScanReadErr(); readErr != nil {
+			if readErr := s.kv.LastScanReadErr(); readErr != nil {
 				cause = fmt.Errorf("%d of %d records unreadable: %w", unreadable, total, readErr)
 			}
 		}
@@ -189,209 +188,3 @@ func (s *sessionStore) list(ctx context.Context) ([]PersistedSession, error) {
 	}
 	return out, nil
 }
-
-// storageKVStore presents a go-qrdb storage engine as the KVStore a
-// GenericDAO reads and writes. It keeps no secondary indexes (the session
-// entity declares none), and its conditional writes are atomic within the
-// process, which the node's work-directory lock makes the only writer.
-type storageKVStore struct {
-	mu  sync.Mutex
-	stg qrdbsdk.Storage
-	// scanReadErr is the first value the last Scan could not read, wrapped
-	// with its key; nil when that scan read every value.
-	scanReadErr error
-}
-
-// lastScanReadErr returns the first value the last Scan could not read.
-func (k *storageKVStore) lastScanReadErr() error {
-	k.mu.Lock()
-	defer k.mu.Unlock()
-	return k.scanReadErr
-}
-
-func newStorageKVStore(stg qrdbsdk.Storage) *storageKVStore {
-	return &storageKVStore{stg: stg}
-}
-
-func (k *storageKVStore) Put(ctx context.Context, key string, value []byte) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	k.mu.Lock()
-	defer k.mu.Unlock()
-	return k.stg.Set([]byte(key), value)
-}
-
-func (k *storageKVStore) Get(ctx context.Context, key string) ([]byte, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	k.mu.Lock()
-	defer k.mu.Unlock()
-	return k.stg.Get([]byte(key))
-}
-
-func (k *storageKVStore) Delete(ctx context.Context, key string) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	k.mu.Lock()
-	defer k.mu.Unlock()
-	return k.stg.Delete([]byte(key))
-}
-
-func (k *storageKVStore) Exists(ctx context.Context, key string) (bool, error) {
-	if err := ctx.Err(); err != nil {
-		return false, err
-	}
-	k.mu.Lock()
-	defer k.mu.Unlock()
-	return k.stg.Exists([]byte(key))
-}
-
-func (k *storageKVStore) List(ctx context.Context, prefix string) ([]string, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	k.mu.Lock()
-	defer k.mu.Unlock()
-	return k.listLocked(prefix)
-}
-
-func (k *storageKVStore) listLocked(prefix string) ([]string, error) {
-	raw, err := k.stg.List([]byte(prefix))
-	if err != nil {
-		return nil, err
-	}
-	keys := make([]string, 0, len(raw))
-	for _, key := range raw {
-		if s := string(key); strings.HasPrefix(s, prefix) {
-			keys = append(keys, s)
-		}
-	}
-	sort.Strings(keys)
-	return keys, nil
-}
-
-// Scan calls fn for each pair under prefix in ascending key order. The pairs
-// are read under the lock and fn runs after it is released, so fn may call
-// back into the store. A value that cannot be read is passed as nil and the
-// first such error is kept (lastScanReadErr): the DAO counts that record and
-// cannot decode it, so the caller sees it as unreadable beside the readable
-// ones instead of losing every record to one bad file.
-func (k *storageKVStore) Scan(ctx context.Context, prefix string, fn func(key string, value []byte) error) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	type pair struct {
-		key   string
-		value []byte
-	}
-	k.mu.Lock()
-	k.scanReadErr = nil
-	keys, err := k.listLocked(prefix)
-	if err != nil {
-		k.mu.Unlock()
-		return err
-	}
-	pairs := make([]pair, 0, len(keys))
-	for _, key := range keys {
-		value, getErr := k.stg.Get([]byte(key))
-		if getErr != nil {
-			if k.scanReadErr == nil {
-				k.scanReadErr = fmt.Errorf("read %q: %w", key, getErr)
-			}
-			pairs = append(pairs, pair{key: key})
-			continue
-		}
-		if value != nil {
-			pairs = append(pairs, pair{key: key, value: value})
-		}
-	}
-	k.mu.Unlock()
-	for _, p := range pairs {
-		if err := fn(p.key, p.value); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func (k *storageKVStore) PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error) {
-	if err := ctx.Err(); err != nil {
-		return false, err
-	}
-	k.mu.Lock()
-	defer k.mu.Unlock()
-	exists, err := k.stg.Exists([]byte(key))
-	if err != nil || exists {
-		return false, err
-	}
-	if err := k.stg.Set([]byte(key), value); err != nil {
-		return false, err
-	}
-	return true, nil
-}
-
-func (k *storageKVStore) CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error) {
-	if err := ctx.Err(); err != nil {
-		return false, err
-	}
-	k.mu.Lock()
-	defer k.mu.Unlock()
-	current, err := k.stg.Get([]byte(key))
-	if err != nil || current == nil || !bytes.Equal(current, expected) {
-		return false, err
-	}
-	if err := k.stg.Set([]byte(key), next); err != nil {
-		return false, err
-	}
-	return true, nil
-}
-
-func (k *storageKVStore) CompareAndDelete(ctx context.Context, key string, expected []byte) (bool, error) {
-	if err := ctx.Err(); err != nil {
-		return false, err
-	}
-	k.mu.Lock()
-	defer k.mu.Unlock()
-	current, err := k.stg.Get([]byte(key))
-	if err != nil || current == nil || !bytes.Equal(current, expected) {
-		return false, err
-	}
-	if err := k.stg.Delete([]byte(key)); err != nil {
-		return false, err
-	}
-	return true, nil
-}
-
-// RegisterEntityIndexes accepts an entity with no indexes and refuses one
-// with any: this store keeps none, and silently accepting a declaration it
-// will not maintain would make every index query return nothing.
-func (k *storageKVStore) RegisterEntityIndexes(entityType string, indexes []qrdbsdk.EntityIndex) error {
-	if len(indexes) == 0 {
-		return nil
-	}
-	return fmt.Errorf("register indexes for %q: %w", entityType, qrdbsdk.ErrKVIndexUnsupported)
-}
-
-func (k *storageKVStore) QueryIndex(context.Context, string, []byte) ([][]byte, error) {
-	return nil, qrdbsdk.ErrKVIndexUnsupported
-}
-
-func (k *storageKVStore) ScanIndex(context.Context, string, []byte, []byte) (map[string][][]byte, error) {
-	return nil, qrdbsdk.ErrKVIndexUnsupported
-}
-
-func (k *storageKVStore) QueryCompoundIndex(context.Context, string, [][]byte) ([][]byte, error) {
-	return nil, qrdbsdk.ErrKVIndexUnsupported
-}
-
-func (k *storageKVStore) ScanCompoundIndex(context.Context, string, [][]byte, []byte, []byte) (map[string][][]byte, error) {
-	return nil, qrdbsdk.ErrKVIndexUnsupported
-}
-
-var (
-	_ qrdbsdk.KVStore       = (*storageKVStore)(nil)
-	_ qrdbsdk.AtomicKVStore = (*storageKVStore)(nil)
-)

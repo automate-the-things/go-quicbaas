@@ -24,10 +24,9 @@ import (
 // Admission — an attempt acts for its task only while the task is still its
 // =============================================================================
 //
-// A BLOCK OUTRANKS A PUBLICATION. On 2026-09-22 a task was blocked at 23:11,
-// and its job pushed a branch and opened a duplicate pull request at 23:34
-// anyway, because nothing on the delivery path ever looked at the task again
-// after the job started (go-quicbaas#1054). The engine now aborts a blocked
+// A BLOCK OUTRANKS A PUBLICATION. A job that never looks at its task again
+// after it starts would push a branch and open a duplicate pull request for a
+// task that is already blocked (go-quicbaas#1054). The engine aborts a blocked
 // task's job when that job runs on the node that took the block. That leaves two
 // gaps, and this check closes both:
 //
