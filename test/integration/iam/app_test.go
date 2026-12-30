@@ -176,15 +176,26 @@ func TestAppSecretRotation(t *testing.T) {
 	var tenantApp iam.Application
 	require.NoError(t, tenantAdmin.postJSON(fmt.Sprintf("/api/v1/tenants/%s/apps", tenantID), appReq, &tenantApp))
 
-	// The tenant administrator is refused the rotation
-	resp, err := tenantAdmin.doHTTPRequest(http.MethodPost,
-		fmt.Sprintf("/api/v1/tenants/%s/apps/%s/rotate-secret", tenantID, tenantApp.ClientID), nil)
+	tenantRotate := fmt.Sprintf("/api/v1/tenants/%s/apps/%s/rotate-secret", tenantID, tenantApp.ClientID)
+
+	// The tenant administrator holds tenants:update in its own tenant and
+	// rotates the secret of the tenant's app.
+	var tenantRotated iam.Application
+	require.NoError(t, tenantAdmin.postJSON(tenantRotate, nil, &tenantRotated),
+		"a tenant administrator rotates the secret of its tenant's app")
+	assert.NotEmpty(t, tenantRotated.ClientSecret)
+	assert.NotEqual(t, tenantApp.ClientSecret, tenantRotated.ClientSecret,
+		"the rotation must issue a new secret")
+
+	// The system admin naming that tenant is refused: a system principal does
+	// not act in another tenant.
+	resp, err := cluster.doHTTPRequest(http.MethodPost, tenantRotate, nil)
 	require.NoError(t, err)
 	defer resp.Body.Close()
 	respBody, err := io.ReadAll(resp.Body)
 	require.NoError(t, err)
 	require.Equal(t, http.StatusForbidden, resp.StatusCode,
-		"a tenant administrator must be refused rotate-secret: %s", respBody)
+		"the system admin naming another tenant must be refused rotate-secret: %s", respBody)
 
 	// The system admin rotates the secret of an app in the system tenant
 	systemApps := fmt.Sprintf("/api/v1/tenants/%s/apps", iam.SystemTenantID)

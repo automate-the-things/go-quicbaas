@@ -2457,16 +2457,36 @@ func TestCLIAppRotateSecret(t *testing.T) {
 
 	cli := newIAMCLITenantSessionContextFor(t, tenantID, proto.name, proto.address)
 
-	// Register an app
+	// Register an app. The tenant admin holds apps:create in its own tenant.
 	appName := fmt.Sprintf("rotate-app-%d", time.Now().UnixNano())
-	// The tenant admin holds apps:create in its own tenant.
-	appID := registerCLIApp(t, cli, tenantID, appName)
+	output, err := cli.run("iam", "app", "register",
+		"--tenant", tenantID,
+		"--name", appName,
+		"--redirect-uri", "https://example.com/callback",
+		"--output", "json")
+	require.NoError(t, err, "the tenant admin should register an app in its tenant")
+	var registered struct {
+		ClientID     string `json:"client_id"`
+		ClientSecret string `json:"client_secret"`
+	}
+	require.NoError(t, cli.unmarshalJSON(output, &registered), "register output should be JSON")
+	require.NotEmpty(t, registered.ClientID, "register should return the app's client_id")
 
 	t.Run("rotate-secret", func(t *testing.T) {
-		// Rotating a secret keeps tenants:create, which only the system tenant
-		// holds, so the tenant admin is refused.
-		expectCrossScopeRefusal(t, cli, "iam", "app", "rotate-secret", appID,
-			"--tenant", tenantID)
+		// Rotating a secret takes tenants:update, which the tenant admin holds
+		// in its own tenant, so the tenant admin rotates it.
+		output, err := cli.run("iam", "app", "rotate-secret", registered.ClientID,
+			"--tenant", tenantID, "--output", "json")
+		require.NoError(t, err, "the tenant admin should rotate its app's secret: %s", output)
+		var rotated struct {
+			ClientID     string `json:"client_id"`
+			ClientSecret string `json:"client_secret"`
+		}
+		require.NoError(t, cli.unmarshalJSON(output, &rotated), "rotate-secret output should be JSON")
+		assert.Equal(t, registered.ClientID, rotated.ClientID)
+		assert.NotEmpty(t, rotated.ClientSecret, "rotate-secret should return the new secret")
+		assert.NotEqual(t, registered.ClientSecret, rotated.ClientSecret,
+			"the rotation must issue a new secret")
 	})
 }
 
