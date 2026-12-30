@@ -192,6 +192,11 @@ than one replica is `service-scale`.
 on REST, gRPC, QUIC, MCP, Unix and embedded, and in the SDK as
 `SDK().Compute().Services()`.
 
+**Job verbs.** The same service has `DeployJob`, `UndeployJob`, `GetJob` and
+`ListJobs` for a tenant's signed jobs. They are served on REST (under
+`/api/v1/services/jobs`), gRPC and MCP so far. Deploy and undeploy take
+`services:deploy`; get and list take `services:control`.
+
 **Built: the core.** `pkg/serviceplane` holds the model and the rules the
 service serves: the `Manifest` and its validation (the role is a go-qrdb
 built-in role other than `so`), `Sign` and the `Keyring` verifier (Ed25519,
@@ -266,6 +271,24 @@ its names under `ServicePlaneRuntime.Domain` (default: the trust domain).
 **Placement** reuses `pkg/scheduler/placement`. `FleetDeployService`, the SSH
 install of the daemon itself, stays as node bootstrap. Its verbs are not
 service verbs.
+
+### A sandbox provider that is gone
+
+A unit of the `confidential-vm` class runs on the sandbox provider of its node.
+The aliases `kata-qemu-snp` and `kata-qemu-tdx` are not a platform requirement: such a unit runs on the provider of whatever platform its node has.
+If the node starts without that provider while such units still run, the server
+cannot reach them: `Halt` and `Remove` refuse with `no sandbox provider`, and so
+does an undeploy, because it cannot tell that the unit has stopped. The refusal
+keeps the record of the unit, so nothing that still runs is forgotten.
+
+To recover:
+
+1. Register the provider for the same platform class on that node again, and
+   start the server with it.
+2. Repeat the halt or the undeploy. It now reaches the unit.
+
+Do not delete the record by another way before the unit has stopped: the
+confidential VM would keep running with nothing that names it.
 
 ### Releases, generations and rollout
 
