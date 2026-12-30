@@ -88,6 +88,27 @@ func TestToRuntimeSpec_AppArmorConverts(t *testing.T) {
 	assert.Equal(t, "quicbaas-sandbox", spec.Process.ApparmorProfile)
 }
 
+func TestLibcontainerConfig_CarriesTheAppArmorProfile(t *testing.T) {
+	tests := []struct {
+		name    string
+		profile string
+	}{
+		{name: "profile", profile: "quicbaas-sandbox"},
+		{name: "unconfined", profile: ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			config, err := libcontainerConfig("apparmor", &ociConfig{
+				OCIVersion: "1.0.2",
+				Process:    &ociProcess{Args: []string{"/bin/true"}, ApparmorProfile: tt.profile},
+				Root:       &ociRoot{Path: t.TempDir()},
+			})
+			require.NoError(t, err)
+			assert.Equal(t, tt.profile, config.AppArmorProfile)
+		})
+	}
+}
+
 func TestLibcontainerEngine_CreateRejectsAConfigWithoutRoot(t *testing.T) {
 	engine := newLibcontainerEngine(t.TempDir())
 

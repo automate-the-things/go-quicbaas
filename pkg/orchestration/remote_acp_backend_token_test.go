@@ -20,7 +20,7 @@ import (
 
 	"golang.org/x/oauth2"
 	"google.golang.org/grpc"
-	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/metadata"
 )
 
@@ -32,6 +32,12 @@ type stubTokenSource struct {
 
 func (s *stubTokenSource) Token(context.Context) (*oauth2.Token, error) {
 	return s.token, s.err
+}
+
+// testBearerTokenSource is the token source of a test backend that dials
+// through its own ConnDialer: only an InProcessListener backend may omit one.
+func testBearerTokenSource() RemoteTokenSource {
+	return &stubTokenSource{token: &oauth2.Token{AccessToken: "test-bearer"}}
 }
 
 // wedgedTokenSource is a token endpoint that never answers: Token returns only
@@ -62,7 +68,7 @@ func newTokenTestBackend(t *testing.T, ts RemoteTokenSource) *RemoteACPBackend {
 		TokenSource: ts,
 		ConnDialer: func(_ context.Context, _ string) (*grpc.ClientConn, error) {
 			return grpc.NewClient("passthrough:///daemon.invalid:9443",
-				grpc.WithTransportCredentials(insecure.NewCredentials()))
+				grpc.WithTransportCredentials(credentials.NewTLS(testDaemonTLS(t))))
 		},
 	})
 	if err != nil {
@@ -96,9 +102,27 @@ func TestRemoteACPBackend_AuthCtx_SetsBearerAndTenantMetadata(t *testing.T) {
 	}
 }
 
+// TestRemoteACPBackend_AuthCtx_NoTokenSourceSendsNoBearer pins the one shape
+// that may omit a token source: an InProcessListener backend (the in-process
+// bufconn path of embedded agents). Any other backend without a token source
+// cannot be built (TestNewRemoteACPBackend_RefusesNetworkDialWithoutTokenSource).
 func TestRemoteACPBackend_AuthCtx_NoTokenSourceSendsNoBearer(t *testing.T) {
 	t.Parallel()
-	b := newTokenTestBackend(t, nil)
+	daemon := startBufconnDaemon(t, &fakeDaemonServer{})
+	b, err := NewRemoteACPBackend(RemoteACPBackendDeps{
+		Registration:      newDaemonRegistration(),
+		Backend:           "acp",
+		Logger:            &peerTestLogger{},
+		InProcessListener: daemon.lis,
+	})
+	if err != nil {
+		t.Fatalf("NewRemoteACPBackend: %v", err)
+	}
+	t.Cleanup(func() {
+		if closeErr := b.CloseAll(); closeErr != nil {
+			t.Errorf("CloseAll: %v", closeErr)
+		}
+	})
 
 	ctx, err := b.authCtx(context.Background())
 	if err != nil {
@@ -110,6 +134,80 @@ func TestRemoteACPBackend_AuthCtx_NoTokenSourceSendsNoBearer(t *testing.T) {
 	}
 	if got := md.Get("authorization"); len(got) != 0 {
 		t.Errorf("authorization = %v, want none", got)
+	}
+}
+
+// TestNewRemoteACPBackend_RefusesNetworkDialWithoutTokenSource: no RPC goes
+// out unauthenticated. A backend that dials the network and
+// carries no token source would send every daemon RPC without a bearer, so the
+// constructor refuses it with a typed error; with a token source it builds.
+func TestNewRemoteACPBackend_RefusesNetworkDialWithoutTokenSource(t *testing.T) {
+	t.Parallel()
+	deps := func(ts RemoteTokenSource) RemoteACPBackendDeps {
+		return RemoteACPBackendDeps{
+			Registration: &FleetNode{
+				ID:       "token-agent",
+				TenantID: "token-tenant",
+				Name:     "token-agent",
+				Host:     "daemon.invalid:9443",
+				Backend:  "acp",
+				Kind:     FleetNodeKindDaemon,
+			},
+			Backend:         "acp",
+			Logger:          &peerTestLogger{},
+			TokenSource:     ts,
+			ClientTLSConfig: testDaemonTLS(t),
+		}
+	}
+
+	b, err := NewRemoteACPBackend(deps(nil))
+	if !errors.Is(err, ErrRemoteBackendNoTokenSource) {
+		t.Fatalf("error = %v, want ErrRemoteBackendNoTokenSource", err)
+	}
+	if b != nil {
+		t.Fatal("no backend may be returned alongside an error")
+	}
+
+	b, err = NewRemoteACPBackend(deps(&stubTokenSource{token: &oauth2.Token{AccessToken: "t"}}))
+	if err != nil {
+		t.Fatalf("with a token source: %v", err)
+	}
+	if b.tokenSource == nil {
+		t.Fatal("backend dropped its token source")
+	}
+	if closeErr := b.CloseAll(); closeErr != nil {
+		t.Errorf("CloseAll: %v", closeErr)
+	}
+}
+
+// TestNewRemoteACPBackend_ACustomDialerIsNoTokenExemption: a ConnDialer can
+// return a connection to any address, so a backend built on one still needs a
+// token source; only an InProcessListener may omit it, and the two together
+// are refused because the backend could not say which one its RPCs use.
+func TestNewRemoteACPBackend_ACustomDialerIsNoTokenExemption(t *testing.T) {
+	t.Parallel()
+	daemon := startBufconnDaemon(t, &fakeDaemonServer{})
+
+	b, err := NewRemoteACPBackend(RemoteACPBackendDeps{
+		Registration: newDaemonRegistration(),
+		Backend:      "acp",
+		Logger:       &peerTestLogger{},
+		ConnDialer:   daemon.dialer(),
+	})
+	if !errors.Is(err, ErrRemoteBackendNoTokenSource) || b != nil {
+		t.Fatalf("ConnDialer without a token source: backend %v, error %v; want nil, ErrRemoteBackendNoTokenSource", b, err)
+	}
+
+	b, err = NewRemoteACPBackend(RemoteACPBackendDeps{
+		Registration:      newDaemonRegistration(),
+		Backend:           "acp",
+		Logger:            &peerTestLogger{},
+		TokenSource:       testBearerTokenSource(),
+		ConnDialer:        daemon.dialer(),
+		InProcessListener: daemon.lis,
+	})
+	if !errors.Is(err, ErrRemoteBackendDialerConflict) || b != nil {
+		t.Fatalf("InProcessListener with ConnDialer: backend %v, error %v; want nil, ErrRemoteBackendDialerConflict", b, err)
 	}
 }
 

@@ -14,6 +14,7 @@
 package main
 
 import (
+	"errors"
 	"strings"
 	"testing"
 
@@ -164,6 +165,28 @@ func TestInitConfig_RefusesARemovedSDLCKeyOnTheDaemonsOwnViper(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), removed) {
 		t.Errorf("the refusal does not name %q: %v", removed, err)
+	}
+}
+
+// The daemon's own viper refuses a leftover QUICBAAS_QRDB_* variable by
+// name (#1648): go-qrdb is embedded only, and the old qrdb: settings must
+// not load silently ignored from the environment.
+func TestInitConfig_RefusesAQRDBVariableOnTheDaemonsOwnViper(t *testing.T) {
+	viper.Reset()
+	defer viper.Reset()
+
+	viper.SetEnvPrefix("QUICBAAS")
+	viper.SetEnvKeyReplacer(strings.NewReplacer(".", "_"))
+	bindEnvVars()
+	t.Setenv("QUICBAAS_QRDB_TRANSPORT", "grpc")
+
+	err := config.RefuseRemovedKeys(viper.GetViper())
+	var removed *config.RemovedKeyError
+	if !errors.As(err, &removed) {
+		t.Fatalf("the daemon's viper accepted QUICBAAS_QRDB_TRANSPORT: %v", err)
+	}
+	if removed.Key != "qrdb" || removed.Variable != "QUICBAAS_QRDB_TRANSPORT" {
+		t.Errorf("refusal names key %q variable %q, want qrdb and QUICBAAS_QRDB_TRANSPORT", removed.Key, removed.Variable)
 	}
 }
 

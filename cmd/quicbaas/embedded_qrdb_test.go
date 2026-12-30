@@ -146,6 +146,8 @@ func TestBuildEmbeddedQRDBServicers_EndToEnd(t *testing.T) {
 	}
 	assert.Equal(t, es.server.GetQRDBEmbeddingServicer() != nil, servicers.Embedding != nil,
 		"the embedding servicer is wired exactly when the node serves one")
+	assert.Equal(t, es.server.GetQRDBRAGServicer() != nil, servicers.RAG != nil,
+		"the go-qrdb RAG servicer is wired exactly when the node serves one")
 
 	// The rebalance service and membership's lease, watch and MVCC services
 	// are the node's own, so QRDBRebalance and QRDBMembership work over the

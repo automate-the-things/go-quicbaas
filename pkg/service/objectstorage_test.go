@@ -450,6 +450,12 @@ func (m *objstoreMockBackendManager) RegisterBackend(name string, cfg *catalog.B
 	return nil
 }
 
+func (m *objstoreMockBackendManager) ReplaceBackend(string, *catalog.BackendConfig) error { return nil }
+
+func (m *objstoreMockBackendManager) SetBackendAttributes(string, bool, catalog.StorageTier) error {
+	return nil
+}
+
 func (m *objstoreMockBackendManager) UnregisterBackend(name string) error {
 	return nil
 }
@@ -554,12 +560,14 @@ func (m *objstoreMockStorage) PutWithContext(ctx context.Context, key string, re
 	if m.putWithContextFn != nil {
 		return m.putWithContextFn(ctx, key, reader)
 	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
+	// The body is read before the lock is taken, as a real backend
+	// does: a streamed body may itself read from this storage.
 	data, err := io.ReadAll(reader)
 	if err != nil {
 		return err
 	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	m.objects[key] = data
 	return nil
 }
@@ -3822,12 +3830,8 @@ func TestArchiveObject_TargetBackendUnavailable(t *testing.T) {
 		TargetStore: "nonexistent-archive",
 	}
 	resp, err := svc.ArchiveObject(ctx, req)
-	// May return error or partial success depending on implementation
-	if err != nil {
-		assert.Nil(t, resp)
-	} else {
-		assert.NotNil(t, resp)
-	}
+	require.Error(t, err)
+	assert.Nil(t, resp)
 }
 
 func TestRestoreObject_ReadError(t *testing.T) {
@@ -3954,9 +3958,11 @@ func TestMigrateObject_ReplicateFails(t *testing.T) {
 		TargetBackend: "s3",
 	}
 	resp, err := svc.MigrateObject(ctx, req)
-	// Migration may return success with partial status when target write fails
-	require.NoError(t, err)
-	require.NotNil(t, resp)
+	require.Error(t, err)
+	assert.Nil(t, resp)
+	sourceStorage.mu.RLock()
+	defer sourceStorage.mu.RUnlock()
+	assert.Equal(t, testData, sourceStorage.objects[objectRef], "the source keeps the object")
 }
 
 // =============================================================================

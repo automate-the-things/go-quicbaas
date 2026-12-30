@@ -276,6 +276,9 @@ kms:
 
 An application that embeds the server through the Go SDK names the backend
 `quicbaas.KMSBackendAVR` and sets `KMSConfig.AVR` (`quicbaas.KMSAVRConfig`).
+It supplies the serial transport with `quicbaas.SetAVRPortOpener` (the SDK
+links none) and reaches the device-backed `avr-device-id` key through the
+go-xkms service `xkms.Get` returns once the server has started.
 
 ## Phase B: standalone mode embeds the real qrdb engine
 
@@ -706,10 +709,10 @@ same operation, on gRPC, unix and QUIC alike:
 |---|---|---|---|
 | `EmbeddingGenerate` | `POST /api/v1/embedding/generate` | `quicbaas_embedding_generate` | `embedding:embed` |
 | `EmbeddingBatchGenerate` | `POST /api/v1/embedding/batch` | `quicbaas_embedding_batch` | `embedding:embed` |
-| `EmbeddingClearCache` | `DELETE /api/v1/embedding/cache` | `quicbaas_embedding_cache_clear` | `embedding:embed` |
+| `EmbeddingClearCache` | `DELETE /api/v1/embedding/cache` | `quicbaas_embedding_cache_clear` | `shared_state:manage` |
 | `EmbeddingListProviders` | `GET /api/v1/embedding/providers` | `quicbaas_embedding_list_providers` | `embedding:list_models` |
 | `EmbeddingGetProviderInfo` | `GET /api/v1/embedding/providers/{provider}` | `quicbaas_embedding_get_provider` | `embedding:list_models` |
-| `EmbeddingSetDefaultProvider` | `PUT /api/v1/embedding/providers/default` | `quicbaas_embedding_set_default` | `embedding:list_models` |
+| `EmbeddingSetDefaultProvider` | `PUT /api/v1/embedding/providers/default` | `quicbaas_embedding_set_default` | `shared_state:manage` |
 | `EmbeddingGetCacheStats` | `GET /api/v1/embedding/cache/stats` | `quicbaas_embedding_cache_stats` | `embedding:list_models` |
 
 Per service:

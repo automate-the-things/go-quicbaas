@@ -19,8 +19,11 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"errors"
 	"fmt"
+	"hash"
 	"hash/fnv"
+	"io"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -35,6 +38,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/internal/objectscope"
 	"github.com/jeremyhahn/go-quicbaas/pkg/metrics"
+	"github.com/jeremyhahn/go-quicbaas/pkg/objectstore"
 )
 
 var (
@@ -259,6 +263,25 @@ func refuseRegistryKeys(tenantID, op string, keys ...string) error {
 	return nil
 }
 
+// refuseStateWrites refuses a write to the state keyspace from any request
+// but the state backend's, so the tenant's object API cannot overwrite,
+// delete, replicate, migrate or retire a state, under its lock or not. Reads stay open: a
+// tenant reads its states back through the object API.
+func refuseStateWrites(ctx context.Context, op string, keys ...string) error {
+	if objectscope.IsStateScope(ctx) {
+		return nil
+	}
+	for _, key := range keys {
+		if objectscope.IsStateKey(key) {
+			return &dberrors.QBError{Code: dberrors.ErrForbidden, Op: op, Err: errStateKeyReserved}
+		}
+	}
+	return nil
+}
+
+// errStateKeyReserved is the cause of a refused write to the state keyspace.
+var errStateKeyReserved = fmt.Errorf("keys under %q are written only by the state backend", objectscope.StateKeyspace)
+
 func (s *objectStorageService) PutObject(ctx context.Context, req *PutObjectRequest) (*PutObjectResponse, error) {
 	start := time.Now()
 	defer func() {
@@ -274,7 +297,37 @@ func (s *objectStorageService) PutObject(ctx context.Context, req *PutObjectRequ
 		}
 		return nil, err
 	}
+	return s.putObject(ctx, req, nil, int64(len(req.Value)), nil)
+}
 
+// PutObjectStream stores the object req describes with its bytes read
+// from req.Body as they arrive, so a caller never holds the whole object:
+// the bytes go to the storage backend as they are read and the SHA-256
+// checksum is taken on the way. The object is catalogued, and so visible,
+// only once all req.Size bytes are written and match req.Checksum when it
+// is set; a short or long body, or a checksum mismatch, leaves nothing.
+func (s *objectStorageService) PutObjectStream(ctx context.Context, req *PutObjectStreamRequest) (*PutObjectResponse, error) {
+	start := time.Now()
+	defer func() {
+		if s.metrics != nil && s.metrics.operationDuration != nil {
+			s.metrics.operationDuration.WithLabelValues("put_object_stream").Observe(time.Since(start).Seconds())
+		}
+	}()
+	if err := req.Validate(); err != nil {
+		if s.metrics != nil && s.metrics.operationErrors != nil {
+			s.metrics.operationErrors.WithLabelValues("put_object_stream", "invalid_input").Inc()
+		}
+		return nil, err
+	}
+	put := req.PutObjectRequest
+	put.Value = nil
+	return s.putObject(ctx, &put, req.Body, req.Size, req.Verify)
+}
+
+// putObject is PutObject and PutObjectStream after validation. body is
+// nil for PutObject, whose bytes are req.Value; otherwise the object is
+// size bytes read from body, refused when verify (if set) fails.
+func (s *objectStorageService) putObject(ctx context.Context, req *PutObjectRequest, body io.Reader, size int64, verify func() error) (*PutObjectResponse, error) {
 	tenantID, err := objectStorageTenant(ctx, "objectStorage.PutObject", req.TenantID)
 	if err != nil {
 		return nil, err
@@ -282,10 +335,37 @@ func (s *objectStorageService) PutObject(ctx context.Context, req *PutObjectRequ
 	if err := refuseRegistryKeys(tenantID, "objectStorage.PutObject", req.Key); err != nil {
 		return nil, err
 	}
+	if err := refuseStateWrites(ctx, "objectStorage.PutObject", req.Key); err != nil {
+		return nil, err
+	}
 	req.TenantID = tenantID
 
 	if err := s.checkClosed(); err != nil {
 		return nil, err
+	}
+
+	// The catalog key and the object ref live in the caller's tenant
+	// namespace; the response carries the caller's unscoped key.
+	catalogKey := osTenantScopedKey(req.TenantID, req.Key)
+
+	// A streamed body is written and verified before the key's lock is
+	// taken: its reader may itself read objects from this service (the
+	// registry streams a blob from its staged chunks), and the write goes
+	// to an object ref no other put names, so only cataloguing it needs
+	// the lock.
+	var streamed *streamedWrite
+	if body != nil {
+		w, err := s.writeStream(ctx, req, catalogKey, body, size, verify)
+		if err != nil {
+			return nil, err
+		}
+		streamed = w
+	}
+	// discardStreamed removes a streamed write the put then refuses.
+	discardStreamed := func() {
+		if streamed != nil {
+			s.discardBackendObject(ctx, streamed.target.backend, streamed.objectRef, "failed to clean up refused streamed object")
+		}
 	}
 
 	keyLock := s.keyLock(req.Key)
@@ -297,78 +377,33 @@ func (s *objectStorageService) PutObject(ctx context.Context, req *PutObjectRequ
 
 	s.logger.WithFields(map[string]interface{}{
 		"key":     req.Key,
-		"size":    len(req.Value),
+		"size":    size,
 		"tenant":  req.TenantID,
 		"backend": req.TargetBackend,
 	}).Debug("putting object")
 
-	// Resolve configuration for tenant/shard
-	// The registry scope is not a tenant: it resolves configuration and
-	// quotas like the system scope.
-	cfgTenant := req.TenantID
-	if cfgTenant == objectscope.RegistryScope {
-		cfgTenant = ""
-	}
-	cfg, err := s.configResolver.ResolveConfig(cfgTenant, req.ShardID)
-	if err != nil {
-		if s.metrics != nil && s.metrics.operationErrors != nil {
-			s.metrics.operationErrors.WithLabelValues("put_object", "config_error").Inc()
+	var target *putTarget
+	var checksum [sha256.Size]byte
+	if streamed != nil {
+		target, checksum = streamed.target, streamed.checksum
+	} else {
+		t, err := s.resolvePutTarget(ctx, req, size)
+		if err != nil {
+			return nil, err
 		}
-		return nil, api.NewOperationFailedError("resolve config", err)
-	}
-
-	// Check quotas if tenant is specified
-	if cfgTenant != "" {
-		usage, _ := s.catalogMgr.GetTenantUsage(ctx, req.TenantID)
-		if usage == nil {
-			usage = &catalog.TenantUsage{TenantID: req.TenantID}
-		}
-		tenantUsage := &config.TenantUsage{
-			ObjectCount: usage.ObjectCount,
-			TotalBytes:  usage.TotalSize,
-		}
-		if err := s.configResolver.CheckQuotas(req.TenantID, int64(len(req.Value)), tenantUsage); err != nil {
-			if s.metrics != nil && s.metrics.operationErrors != nil {
-				s.metrics.operationErrors.WithLabelValues("put_object", "quota_exceeded").Inc()
-			}
-			return nil, &dberrors.QBError{
-				Code: dberrors.ErrResourceExhausted,
-				Op:   "objectstorage.PutObject",
-				Err:  err,
+		target = t
+		checksum = sha256.Sum256(req.Value)
+		if req.Checksum != nil {
+			// Verify client-provided checksum matches
+			if !bytes.Equal(checksum[:], req.Checksum) {
+				if s.metrics != nil && s.metrics.operationErrors != nil {
+					s.metrics.operationErrors.WithLabelValues("put_object", "checksum_mismatch").Inc()
+				}
+				return nil, api.NewChecksumMismatchError("objectstorage.PutObject")
 			}
 		}
 	}
-
-	// Select backend
-	backendName := req.TargetBackend
-	if backendName == "" {
-		backendName = cfg.PrimaryBackend
-	}
-
-	backend, err := s.backendMgr.GetBackend(backendName)
-	if err != nil {
-		if s.metrics != nil && s.metrics.operationErrors != nil {
-			s.metrics.operationErrors.WithLabelValues("put_object", "backend_not_found").Inc()
-		}
-		return nil, api.NewBackendUnavailableError("objectstorage.PutObject", err)
-	}
-
-	// Compute checksum
-	checksum := sha256.Sum256(req.Value)
-	if req.Checksum != nil {
-		// Verify client-provided checksum matches
-		if !bytes.Equal(checksum[:], req.Checksum) {
-			if s.metrics != nil && s.metrics.operationErrors != nil {
-				s.metrics.operationErrors.WithLabelValues("put_object", "checksum_mismatch").Inc()
-			}
-			return nil, api.NewChecksumMismatchError("objectstorage.PutObject")
-		}
-	}
-
-	// Generate object reference for backend storage
-	// The catalog key and the object ref live in the caller's tenant
-	// namespace; the response carries the caller's unscoped key.
-	catalogKey := osTenantScopedKey(req.TenantID, req.Key)
+	cfg, backendName, backend := target.cfg, target.backendName, target.backend
 
 	// The entry this put replaces, if any; its backend copies are removed
 	// once the new entry is catalogued. Only a confirmed absence counts as
@@ -377,6 +412,7 @@ func (s *objectStorageService) PutObject(ctx context.Context, req *PutObjectRequ
 	previous, prevErr := s.catalogMgr.Get(ctx, catalogKey)
 	if prevErr != nil {
 		if !catalog.IsNotFound(prevErr) {
+			discardStreamed()
 			if s.metrics != nil && s.metrics.operationErrors != nil {
 				s.metrics.operationErrors.WithLabelValues("put_object", "storage_error").Inc()
 			}
@@ -385,19 +421,24 @@ func (s *objectStorageService) PutObject(ctx context.Context, req *PutObjectRequ
 		previous = nil
 	}
 	if previous != nil && !tenantMayAccess(req.TenantID, previous.TenantID) {
+		discardStreamed()
 		if s.metrics != nil && s.metrics.operationErrors != nil {
 			s.metrics.operationErrors.WithLabelValues("put_object", "forbidden").Inc()
 		}
 		return nil, api.NewCrossTenantAccessError("objectstorage.PutObject")
 	}
-	objectRef := s.generateObjectRef(catalogKey)
 
-	// Write to backend
-	if err := backend.PutWithContext(ctx, objectRef, bytes.NewReader(req.Value)); err != nil {
-		if s.metrics != nil && s.metrics.operationErrors != nil {
-			s.metrics.operationErrors.WithLabelValues("put_object", "storage_error").Inc()
+	var objectRef string
+	if streamed != nil {
+		objectRef = streamed.objectRef
+	} else {
+		objectRef = s.generateObjectRef(catalogKey)
+		if err := backend.PutWithContext(ctx, objectRef, bytes.NewReader(req.Value)); err != nil {
+			if s.metrics != nil && s.metrics.operationErrors != nil {
+				s.metrics.operationErrors.WithLabelValues("put_object", "storage_error").Inc()
+			}
+			return nil, api.NewStorageOperationError("objectstorage.PutObject", "write to backend", err)
 		}
-		return nil, api.NewStorageOperationError("objectstorage.PutObject", "write to backend", err)
 	}
 
 	// Generate object ID
@@ -405,7 +446,7 @@ func (s *objectStorageService) PutObject(ctx context.Context, req *PutObjectRequ
 	now := time.Now().UnixNano()
 
 	// Create catalog entry
-	entry := catalog.NewCatalogEntry(catalogKey, int64(len(req.Value)), checksum[:])
+	entry := catalog.NewCatalogEntry(catalogKey, size, checksum[:])
 	entry.ObjectID = objectID
 	entry.ContentType = req.ContentType
 	entry.TenantID = req.TenantID
@@ -414,7 +455,7 @@ func (s *objectStorageService) PutObject(ctx context.Context, req *PutObjectRequ
 	entry.PrimaryStore = catalog.StoreLocation{
 		Store:      backendName,
 		ObjectRef:  objectRef,
-		StoredSize: int64(len(req.Value)),
+		StoredSize: size,
 		Status:     catalog.LocationStatusActive,
 		SyncedAt:   now,
 	}
@@ -440,11 +481,22 @@ func (s *objectStorageService) PutObject(ctx context.Context, req *PutObjectRequ
 		entry.RetentionPolicy = req.RetentionPolicy
 	}
 
+	// A caller's commit check (objectscope.WithCommitCheck) runs last,
+	// after the blob is written: a failed check stores nothing.
+	if err := objectscope.CommitCheck(ctx); err != nil {
+		s.discardBackendObject(ctx, backend, objectRef, "failed to clean up object refused at commit")
+		return nil, err
+	}
+
 	// Store catalog entry
 	if err := s.catalogMgr.Put(ctx, entry); err != nil {
-		// Attempt to clean up the backend object
-		if delErr := backend.DeleteWithContext(ctx, objectRef); delErr != nil {
-			s.logger.WithError(delErr).WithField("object_ref", objectRef).Warn("failed to clean up backend object after catalog error")
+		// The blob is discarded only when the catalog surely did not commit
+		// the entry that references it: a transaction whose answer was lost
+		// may have committed, and its blob is then the object's content.
+		if catalogPutRejected(err) {
+			s.discardBackendObject(ctx, backend, objectRef, "failed to clean up backend object after catalog error")
+		} else {
+			s.logger.WithError(err).WithField("object_ref", objectRef).Warn("catalog put outcome unknown: backend object kept")
 		}
 		if s.metrics != nil && s.metrics.operationErrors != nil {
 			s.metrics.operationErrors.WithLabelValues("put_object", "catalog_error").Inc()
@@ -470,14 +522,14 @@ func (s *objectStorageService) PutObject(ctx context.Context, req *PutObjectRequ
 			s.metrics.objectsPut.Inc()
 		}
 		if s.metrics.bytesWritten != nil {
-			s.metrics.bytesWritten.Add(float64(len(req.Value)))
+			s.metrics.bytesWritten.Add(float64(size))
 		}
 	}
 
 	s.logger.WithFields(map[string]interface{}{
 		"key":       req.Key,
 		"object_id": objectID,
-		"size":      len(req.Value),
+		"size":      size,
 		"backend":   backendName,
 	}).Info("object stored successfully")
 
@@ -485,11 +537,212 @@ func (s *objectStorageService) PutObject(ctx context.Context, req *PutObjectRequ
 		Key:       req.Key,
 		ObjectID:  objectID,
 		Checksum:  checksum[:],
-		Size:      int64(len(req.Value)),
+		Size:      size,
 		Backend:   backendName,
 		Version:   entry.Version,
 		CreatedAt: now,
 	}, nil
+}
+
+// putTarget is where a put stores its object: the configuration resolved
+// for the caller and the backend it selects.
+type putTarget struct {
+	cfg         *config.ResolvedObjectStoreConfig
+	backendName string
+	backend     objectstore.Store
+}
+
+// resolvePutTarget resolves the configuration of req's tenant and shard,
+// checks the tenant's quota for size more bytes and selects the backend.
+func (s *objectStorageService) resolvePutTarget(ctx context.Context, req *PutObjectRequest, size int64) (*putTarget, error) {
+	// The registry scope is not a tenant: it resolves configuration and
+	// quotas like the system scope.
+	cfgTenant := req.TenantID
+	if cfgTenant == objectscope.RegistryScope {
+		cfgTenant = ""
+	}
+	cfg, err := s.configResolver.ResolveConfig(cfgTenant, req.ShardID)
+	if err != nil {
+		if s.metrics != nil && s.metrics.operationErrors != nil {
+			s.metrics.operationErrors.WithLabelValues("put_object", "config_error").Inc()
+		}
+		return nil, api.NewOperationFailedError("resolve config", err)
+	}
+
+	// Check quotas if tenant is specified
+	if cfgTenant != "" {
+		usage, _ := s.catalogMgr.GetTenantUsage(ctx, req.TenantID)
+		if usage == nil {
+			usage = &catalog.TenantUsage{TenantID: req.TenantID}
+		}
+		tenantUsage := &config.TenantUsage{
+			ObjectCount: usage.ObjectCount,
+			TotalBytes:  usage.TotalSize,
+		}
+		if err := s.configResolver.CheckQuotas(req.TenantID, size, tenantUsage); err != nil {
+			if s.metrics != nil && s.metrics.operationErrors != nil {
+				s.metrics.operationErrors.WithLabelValues("put_object", "quota_exceeded").Inc()
+			}
+			return nil, &dberrors.QBError{
+				Code: dberrors.ErrResourceExhausted,
+				Op:   "objectstorage.PutObject",
+				Err:  err,
+			}
+		}
+	}
+
+	// Select backend
+	backendName := req.TargetBackend
+	if backendName == "" {
+		backendName = cfg.PrimaryBackend
+	}
+	backend, err := s.backendMgr.GetBackend(backendName)
+	if err != nil {
+		if s.metrics != nil && s.metrics.operationErrors != nil {
+			s.metrics.operationErrors.WithLabelValues("put_object", "backend_not_found").Inc()
+		}
+		return nil, api.NewBackendUnavailableError("objectstorage.PutObject", err)
+	}
+	return &putTarget{cfg: cfg, backendName: backendName, backend: backend}, nil
+}
+
+// streamedWrite is a streamed body written to its backend and verified,
+// not yet catalogued.
+type streamedWrite struct {
+	target    *putTarget
+	objectRef string
+	checksum  [sha256.Size]byte
+}
+
+// writeStream writes size bytes of body to a new object ref of the
+// backend req selects, hashing them as they pass. A body that is not size
+// bytes long, whose SHA-256 is not req.Checksum when that is set, or that
+// verify (when set) refuses once the body is read, is deleted and
+// refused. No lock of this service is held while body is read.
+func (s *objectStorageService) writeStream(ctx context.Context, req *PutObjectRequest, catalogKey string, body io.Reader, size int64, verify func() error) (*streamedWrite, error) {
+	s.mu.RLock()
+	target, err := s.resolvePutTarget(ctx, req, size)
+	s.mu.RUnlock()
+	if err != nil {
+		return nil, err
+	}
+	objectRef := s.generateObjectRef(catalogKey)
+	// One byte past size is read, so a body longer than declared is
+	// caught rather than silently cut.
+	digest := &streamDigest{hash: sha256.New()}
+	if err := target.backend.PutWithContext(ctx, objectRef, io.TeeReader(io.LimitReader(body, size+1), digest)); err != nil {
+		if s.metrics != nil && s.metrics.operationErrors != nil {
+			s.metrics.operationErrors.WithLabelValues("put_object", "storage_error").Inc()
+		}
+		// A backend that failed part-way may hold a partial object.
+		s.discardBackendObject(ctx, target.backend, objectRef, "failed to clean up partial streamed object")
+		return nil, api.NewStorageOperationError("objectstorage.PutObject", "write to backend", err)
+	}
+	w := &streamedWrite{target: target, objectRef: objectRef}
+	copy(w.checksum[:], digest.hash.Sum(nil))
+	var refuse error
+	switch {
+	case digest.n != size:
+		refuse = &dberrors.QBError{
+			Code: dberrors.ErrInvalidInput,
+			Op:   "objectstorage.PutObjectStream",
+			Err:  &StreamSizeMismatchError{Declared: size, Read: digest.n},
+		}
+	case req.Checksum != nil && !bytes.Equal(w.checksum[:], req.Checksum):
+		refuse = api.NewChecksumMismatchError("objectstorage.PutObject")
+	case verify != nil:
+		refuse = verify()
+	}
+	if refuse != nil {
+		s.discardBackendObject(ctx, target.backend, objectRef, "failed to clean up refused streamed object")
+		if s.metrics != nil && s.metrics.operationErrors != nil {
+			s.metrics.operationErrors.WithLabelValues("put_object", "checksum_mismatch").Inc()
+		}
+		return nil, refuse
+	}
+	return w, nil
+}
+
+// discardTimeout bounds a blob discard that runs past the request's context.
+const discardTimeout = 10 * time.Second
+
+// catalogPutRejected reports whether a catalog Put that returned putErr
+// surely committed nothing. Only a failed commit expectation is such a
+// refusal. Any other error leaves the outcome open: a transaction whose
+// answer was lost can still commit after the error, even after a read
+// that sees no entry. The caller then keeps the blob, which at worst stays
+// unreferenced.
+func catalogPutRejected(putErr error) bool {
+	return errors.Is(putErr, catalog.ErrCommitExpectationFailed)
+}
+
+// discardBackendObject deletes objectRef from backend, logging a failure
+// with msg. The delete runs on a context that outlives ctx, so a request
+// refused because its context is done still removes its blob.
+func (s *objectStorageService) discardBackendObject(ctx context.Context, backend objectstore.Store, objectRef, msg string) {
+	dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), discardTimeout)
+	defer cancel()
+	if err := backend.DeleteWithContext(dctx, objectRef); err != nil {
+		s.logger.WithError(err).WithField("object_ref", objectRef).Warn(msg)
+	}
+}
+
+// replicaCopyError reports why the copy of an object on one backend cannot
+// be used.
+type replicaCopyError struct {
+	store  string
+	reason string
+}
+
+// Error implements the error interface.
+func (e *replicaCopyError) Error() string {
+	return "backend " + e.store + ": " + e.reason
+}
+
+// noActiveCopy is the reason of a replicaCopyError when the catalog names no
+// usable copy on the store.
+const noActiveCopy = "the catalog has no active copy"
+
+// replicationFailure returns nil when resp reports a successful copy to
+// target, and otherwise an error for op with the target's reason:
+// ReplicateObject itself reports a failed target only in its results.
+func replicationFailure(op string, resp *ReplicateObjectResponse, target string) error {
+	reason := "no result"
+	if result := resp.Results[target]; result != nil {
+		if result.Success {
+			return nil
+		}
+		reason = result.Error
+	}
+	return api.NewStorageOperationError(op, "copy object", &replicaCopyError{store: target, reason: reason})
+}
+
+// archiveCopy returns a clone of the active copy of e on store, taken from
+// the replicas or else from the archive store, or nil when there is none.
+func archiveCopy(e *catalog.CatalogEntry, store string) *catalog.StoreLocation {
+	for i := range e.Replicas {
+		if e.Replicas[i].Store == store && e.Replicas[i].IsActive() {
+			return e.Replicas[i].Clone()
+		}
+	}
+	if e.ArchiveStore != nil && e.ArchiveStore.Store == store && e.ArchiveStore.IsActive() {
+		return e.ArchiveStore.Clone()
+	}
+	return nil
+}
+
+// The service streams puts for callers that ask.
+var _ PutObjectStreamer = (*objectStorageService)(nil)
+
+// streamDigest hashes and counts the bytes a streamed put writes.
+type streamDigest struct {
+	hash hash.Hash
+	n    int64
+}
+
+func (d *streamDigest) Write(p []byte) (int, error) {
+	d.n += int64(len(p))
+	return d.hash.Write(p)
 }
 
 // GetObject retrieves an object by key.
@@ -532,8 +785,16 @@ func (s *objectStorageService) GetObject(ctx context.Context, req *GetObjectRequ
 	defer s.mu.RUnlock()
 
 	// Get catalog entry
+	// Only a confirmed catalog miss is a missing object; any other lookup
+	// failure is the catalog's, and a caller must not read it as absence.
 	entry, err := s.catalogMgr.Get(ctx, osTenantScopedKey(req.TenantID, req.Key))
 	if err != nil {
+		if !catalog.IsNotFound(err) {
+			if s.metrics != nil && s.metrics.operationErrors != nil {
+				s.metrics.operationErrors.WithLabelValues("get_object", "storage_error").Inc()
+			}
+			return nil, api.NewStorageOperationError("objectstorage.GetObject", "read catalog entry", err)
+		}
 		if s.metrics != nil && s.metrics.operationErrors != nil {
 			s.metrics.operationErrors.WithLabelValues("get_object", "not_found").Inc()
 		}
@@ -667,6 +928,9 @@ func (s *objectStorageService) DeleteObject(ctx context.Context, req *DeleteObje
 	if err := refuseRegistryKeys(tenantID, "objectStorage.DeleteObject", req.Key); err != nil {
 		return nil, err
 	}
+	if err := refuseStateWrites(ctx, "objectStorage.DeleteObject", req.Key); err != nil {
+		return nil, err
+	}
 	req.TenantID = tenantID
 
 	if err := s.checkClosed(); err != nil {
@@ -677,8 +941,16 @@ func (s *objectStorageService) DeleteObject(ctx context.Context, req *DeleteObje
 	defer s.mu.Unlock()
 
 	// Get catalog entry
+	// Only a confirmed catalog miss is a missing object: a caller that
+	// treats NotFound as already deleted must not see a failed lookup so.
 	entry, err := s.catalogMgr.Get(ctx, osTenantScopedKey(req.TenantID, req.Key))
 	if err != nil {
+		if !catalog.IsNotFound(err) {
+			if s.metrics != nil && s.metrics.operationErrors != nil {
+				s.metrics.operationErrors.WithLabelValues("delete_object", "storage_error").Inc()
+			}
+			return nil, api.NewStorageOperationError("objectstorage.DeleteObject", "read catalog entry", err)
+		}
 		if s.metrics != nil && s.metrics.operationErrors != nil {
 			s.metrics.operationErrors.WithLabelValues("delete_object", "not_found").Inc()
 		}
@@ -694,6 +966,21 @@ func (s *objectStorageService) DeleteObject(ctx context.Context, req *DeleteObje
 	}
 
 	size := entry.Size
+
+	// A caller's commit check (objectscope.WithCommitCheck) runs just
+	// before the catalog entry is removed: a failed check removes nothing.
+	if err := objectscope.CommitCheck(ctx); err != nil {
+		return nil, err
+	}
+
+	// Delete the catalog entry first: a deadline or failure after it leaves
+	// at most an unreferenced blob, never an entry pointing at a deleted one.
+	if err := s.catalogMgr.Delete(ctx, osTenantScopedKey(req.TenantID, req.Key)); err != nil {
+		if s.metrics != nil && s.metrics.operationErrors != nil {
+			s.metrics.operationErrors.WithLabelValues("delete_object", "catalog_error").Inc()
+		}
+		return nil, api.NewStorageOperationError("objectstorage.DeleteObject", "delete catalog entry", err)
+	}
 
 	// Delete from all backends
 	allLocations := entry.GetAllLocations()
@@ -715,14 +1002,6 @@ func (s *objectStorageService) DeleteObject(ctx context.Context, req *DeleteObje
 				"error": err.Error(),
 			}).Warn("failed to delete object from backend")
 		}
-	}
-
-	// Delete catalog entry
-	if err := s.catalogMgr.Delete(ctx, osTenantScopedKey(req.TenantID, req.Key)); err != nil {
-		if s.metrics != nil && s.metrics.operationErrors != nil {
-			s.metrics.operationErrors.WithLabelValues("delete_object", "catalog_error").Inc()
-		}
-		return nil, api.NewStorageOperationError("objectstorage.DeleteObject", "delete catalog entry", err)
 	}
 
 	// Update metrics
@@ -1205,6 +1484,9 @@ func (s *objectStorageService) CopyObject(ctx context.Context, req *CopyObjectRe
 	if err := refuseRegistryKeys(tenantID, "objectStorage.CopyObject", req.SourceKey, req.DestinationKey); err != nil {
 		return nil, err
 	}
+	if err := refuseStateWrites(ctx, "objectStorage.CopyObject", req.DestinationKey); err != nil {
+		return nil, err
+	}
 	req.TenantID = tenantID
 
 	if err := s.checkClosed(); err != nil {
@@ -1288,6 +1570,9 @@ func (s *objectStorageService) ReplicateObject(ctx context.Context, req *Replica
 	if err := refuseRegistryKeys(tenantID, "objectStorage.ReplicateObject", req.Key); err != nil {
 		return nil, err
 	}
+	if err := refuseStateWrites(ctx, "objectStorage.ReplicateObject", req.Key); err != nil {
+		return nil, err
+	}
 	req.TenantID = tenantID
 
 	if err := s.checkClosed(); err != nil {
@@ -1338,11 +1623,16 @@ func (s *objectStorageService) ReplicateObject(ctx context.Context, req *Replica
 		return nil, api.NewStorageOperationError("objectstorage.ReplicateObject", "read source object", err)
 	}
 	var buf bytes.Buffer
-	if _, readErr := buf.ReadFrom(reader); readErr != nil {
-		s.logger.WithError(readErr).Warn("failed to read object data during replication")
-	}
+	_, readErr := buf.ReadFrom(reader)
 	if closeErr := reader.Close(); closeErr != nil {
 		s.logger.WithError(closeErr).Warn("failed to close reader during replication")
+	}
+	// A partial read is never copied.
+	if readErr != nil {
+		if s.metrics != nil && s.metrics.operationErrors != nil {
+			s.metrics.operationErrors.WithLabelValues("replicate_object", "read_error").Inc()
+		}
+		return nil, api.NewStorageOperationError("objectstorage.ReplicateObject", "read source object", readErr)
 	}
 
 	// Replicate to each target
@@ -1355,9 +1645,15 @@ func (s *objectStorageService) ReplicateObject(ctx context.Context, req *Replica
 		}
 		replicationStart := time.Now()
 
-		// Skip if already replicated
+		// Skip if already replicated. A copy that is not active cannot be
+		// relied on, so it is not a success.
 		if entry.HasLocation(target) {
-			result.Success = true
+			loc := entry.GetLocation(target)
+			result.Success = loc.IsActive()
+			if !result.Success {
+				result.Error = "existing copy is " + string(loc.Status)
+				allSuccess = false
+			}
 			result.Duration = time.Since(replicationStart).Milliseconds()
 			results[target] = result
 			continue
@@ -1397,12 +1693,23 @@ func (s *objectStorageService) ReplicateObject(ctx context.Context, req *Replica
 		}
 
 		if err := s.catalogMgr.AddLocation(ctx, osTenantScopedKey(req.TenantID, req.Key), loc); err != nil {
-			// Best effort - location added but catalog update failed
+			// The catalog does not name the copy, so nothing can read it. The
+			// blob is removed only when the catalog surely kept nothing.
 			s.logger.WithFields(map[string]interface{}{
-				"key":    req.Key,
-				"target": target,
-				"error":  err.Error(),
+				"key":        req.Key,
+				"target":     target,
+				"object_ref": replicaRef,
+				"error":      err.Error(),
 			}).Warn("failed to add replica location to catalog")
+			if catalogPutRejected(err) {
+				s.discardBackendObject(ctx, targetBackend, replicaRef, "failed to clean up replica after catalog error")
+			}
+			result.Success = false
+			result.Error = err.Error()
+			result.Duration = time.Since(replicationStart).Milliseconds()
+			results[target] = result
+			allSuccess = false
+			continue
 		}
 
 		result.Success = true
@@ -1447,6 +1754,9 @@ func (s *objectStorageService) MigrateObject(ctx context.Context, req *MigrateOb
 	if err := refuseRegistryKeys(tenantID, "objectStorage.MigrateObject", req.Key); err != nil {
 		return nil, err
 	}
+	if err := refuseStateWrites(ctx, "objectStorage.MigrateObject", req.Key); err != nil {
+		return nil, err
+	}
 	req.TenantID = tenantID
 
 	if err := s.checkClosed(); err != nil {
@@ -1470,7 +1780,20 @@ func (s *objectStorageService) MigrateObject(ctx context.Context, req *MigrateOb
 		return nil, api.NewCrossTenantAccessError("objectstorage.MigrateObject")
 	}
 
-	sourceBackend := entry.PrimaryStore.Store
+	source := entry.PrimaryStore
+
+	// The object is already where it should be: its primary is both the source
+	// and the target, so there is nothing to copy and nothing to delete.
+	if req.TargetBackend == source.Store {
+		return &MigrateObjectResponse{
+			Key:               req.Key,
+			SourceBackend:     source.Store,
+			TargetBackend:     req.TargetBackend,
+			Success:           true,
+			DeletedFromSource: false,
+			Timestamp:         time.Now().UnixNano(),
+		}, nil
+	}
 
 	// Replicate to target first
 	replicateReq := &ReplicateObjectRequest{
@@ -1480,8 +1803,14 @@ func (s *objectStorageService) MigrateObject(ctx context.Context, req *MigrateOb
 		Synchronous: true,
 	}
 
-	_, err = s.ReplicateObject(ctx, replicateReq)
+	replicated, err := s.ReplicateObject(ctx, replicateReq)
 	if err != nil {
+		return nil, err
+	}
+	if err := replicationFailure("objectstorage.MigrateObject", replicated, req.TargetBackend); err != nil {
+		if s.metrics != nil && s.metrics.operationErrors != nil {
+			s.metrics.operationErrors.WithLabelValues("migrate_object", "replication_error").Inc()
+		}
 		return nil, err
 	}
 
@@ -1495,23 +1824,19 @@ func (s *objectStorageService) MigrateObject(ctx context.Context, req *MigrateOb
 
 	deletedFromSource := false
 
-	// Delete from source if requested
+	// Delete from source if requested. A blob the catalog still names is kept.
 	if req.DeleteFromSource {
-		if err := s.catalogMgr.RemoveLocation(ctx, osTenantScopedKey(req.TenantID, req.Key), sourceBackend); err != nil {
+		if err := s.catalogMgr.RemoveLocation(ctx, osTenantScopedKey(req.TenantID, req.Key), source.Store); err != nil {
 			s.logger.WithFields(map[string]interface{}{
 				"key":    req.Key,
-				"source": sourceBackend,
+				"source": source.Store,
 				"error":  err.Error(),
 			}).Warn("failed to remove source location from catalog")
-		}
-
-		// Delete from source backend
-		srcBackend, err := s.backendMgr.GetBackend(sourceBackend)
-		if err == nil {
-			if err := srcBackend.DeleteWithContext(ctx, entry.PrimaryStore.ObjectRef); err != nil {
+		} else if srcBackend, err := s.backendMgr.GetBackend(source.Store); err == nil {
+			if err := srcBackend.DeleteWithContext(ctx, source.ObjectRef); err != nil {
 				s.logger.WithFields(map[string]interface{}{
 					"key":    req.Key,
-					"source": sourceBackend,
+					"source": source.Store,
 					"error":  err.Error(),
 				}).Warn("failed to delete object from source backend")
 			} else {
@@ -1522,7 +1847,7 @@ func (s *objectStorageService) MigrateObject(ctx context.Context, req *MigrateOb
 
 	return &MigrateObjectResponse{
 		Key:               req.Key,
-		SourceBackend:     sourceBackend,
+		SourceBackend:     source.Store,
 		TargetBackend:     req.TargetBackend,
 		Success:           true,
 		DeletedFromSource: deletedFromSource,
@@ -1556,6 +1881,9 @@ func (s *objectStorageService) ArchiveObject(ctx context.Context, req *ArchiveOb
 		return nil, err
 	}
 	if err := refuseRegistryKeys(tenantID, "objectStorage.ArchiveObject", req.Key); err != nil {
+		return nil, err
+	}
+	if err := refuseStateWrites(ctx, "objectStorage.ArchiveObject", req.Key); err != nil {
 		return nil, err
 	}
 	req.TenantID = tenantID
@@ -1605,6 +1933,14 @@ func (s *objectStorageService) ArchiveObject(ctx context.Context, req *ArchiveOb
 		return nil, api.NewNotConfiguredError("objectstorage.ArchiveObject", "archive store")
 	}
 
+	// The primary is not an archive copy of itself.
+	if archiveStore == entry.PrimaryStore.Store {
+		if s.metrics != nil && s.metrics.operationErrors != nil {
+			s.metrics.operationErrors.WithLabelValues("archive_object", "invalid_input").Inc()
+		}
+		return nil, api.NewValidationError("objectstorage.ArchiveObject", "archive store is the object's current primary store")
+	}
+
 	// Replicate to archive store
 	replicateReq := &ReplicateObjectRequest{
 		Key:         req.Key,
@@ -1613,28 +1949,58 @@ func (s *objectStorageService) ArchiveObject(ctx context.Context, req *ArchiveOb
 		Synchronous: true,
 	}
 
-	_, err = s.ReplicateObject(ctx, replicateReq)
+	replicated, err := s.ReplicateObject(ctx, replicateReq)
 	if err != nil {
 		return nil, err
 	}
+	if err := replicationFailure("objectstorage.ArchiveObject", replicated, archiveStore); err != nil {
+		if s.metrics != nil && s.metrics.operationErrors != nil {
+			s.metrics.operationErrors.WithLabelValues("archive_object", "replication_error").Inc()
+		}
+		return nil, err
+	}
+
+	// Hold the key exclusively to the end, so no reader of the old primary blob
+	// is cut off. ReplicateObject takes the same lock, so it has returned.
+	keyLock := s.keyLock(req.Key)
+	keyLock.Lock()
+	defer keyLock.Unlock()
 
 	// Get the archive location
 	entry, catalogErr := s.catalogMgr.Get(ctx, osTenantScopedKey(req.TenantID, req.Key))
 	if catalogErr != nil {
-		s.logger.WithError(catalogErr).WithField("key", req.Key).Warn("failed to refresh catalog entry after archive replication")
-	}
-	var archiveLoc *catalog.StoreLocation
-	for i := range entry.Replicas {
-		if entry.Replicas[i].Store == archiveStore {
-			archiveLoc = &entry.Replicas[i]
-			break
+		if s.metrics != nil && s.metrics.operationErrors != nil {
+			s.metrics.operationErrors.WithLabelValues("archive_object", "catalog_error").Inc()
 		}
+		return nil, api.NewStorageOperationError("objectstorage.ArchiveObject", "read catalog entry", catalogErr)
 	}
+	archiveLoc := archiveCopy(entry, archiveStore)
+	if archiveLoc == nil {
+		return nil, api.NewStorageOperationError("objectstorage.ArchiveObject", "find archive copy",
+			&replicaCopyError{store: archiveStore, reason: noActiveCopy})
+	}
+	// GetObject returns a primary's bytes as they are stored.
+	if req.DeleteFromPrimary && archiveLoc.Compressed {
+		return nil, api.NewStorageOperationError("objectstorage.ArchiveObject", "find archive copy",
+			&replicaCopyError{store: archiveStore, reason: "the copy is compressed and cannot replace the primary"})
+	}
+	oldPrimary := entry.PrimaryStore
 
-	// Update entry status and set archive store
+	// Update entry status and set archive store. When the primary blob is to be
+	// deleted, the archive copy becomes the primary, so the entry never names a
+	// blob that is gone. The updater can run more than once.
 	err = s.catalogMgr.Update(ctx, osTenantScopedKey(req.TenantID, req.Key), func(e *catalog.CatalogEntry) error {
-		if archiveLoc != nil {
-			e.ArchiveStore = archiveLoc.Clone()
+		if e.PrimaryStore.Store != oldPrimary.Store || e.PrimaryStore.ObjectRef != oldPrimary.ObjectRef {
+			return &replicaCopyError{store: oldPrimary.Store, reason: "the object changed while it was archived"}
+		}
+		loc := archiveCopy(e, archiveStore)
+		if loc == nil {
+			return &replicaCopyError{store: archiveStore, reason: noActiveCopy}
+		}
+		e.ArchiveStore = loc.Clone()
+		if req.DeleteFromPrimary {
+			e.PrimaryStore = *loc
+			e.RemoveReplica(archiveStore)
 		}
 		e.MarkArchived()
 		return nil
@@ -1649,15 +2015,14 @@ func (s *objectStorageService) ArchiveObject(ctx context.Context, req *ArchiveOb
 
 	deletedFromPrimary := false
 
-	// Delete from primary if requested
+	// Delete the old primary blob if requested: the catalog no longer names it
 	if req.DeleteFromPrimary {
-		primaryStore := entry.PrimaryStore.Store
-		primaryBackend, err := s.backendMgr.GetBackend(primaryStore)
+		primaryBackend, err := s.backendMgr.GetBackend(oldPrimary.Store)
 		if err == nil {
-			if err := primaryBackend.DeleteWithContext(ctx, entry.PrimaryStore.ObjectRef); err != nil {
+			if err := primaryBackend.DeleteWithContext(ctx, oldPrimary.ObjectRef); err != nil {
 				s.logger.WithFields(map[string]interface{}{
 					"key":     req.Key,
-					"primary": primaryStore,
+					"primary": oldPrimary.Store,
 					"error":   err.Error(),
 				}).Warn("failed to delete object from primary")
 			} else {
@@ -1697,6 +2062,9 @@ func (s *objectStorageService) RestoreObject(ctx context.Context, req *RestoreOb
 		return nil, err
 	}
 	if err := refuseRegistryKeys(tenantID, "objectStorage.RestoreObject", req.Key); err != nil {
+		return nil, err
+	}
+	if err := refuseStateWrites(ctx, "objectStorage.RestoreObject", req.Key); err != nil {
 		return nil, err
 	}
 	req.TenantID = tenantID
@@ -1754,18 +2122,23 @@ func (s *objectStorageService) RestoreObject(ctx context.Context, req *RestoreOb
 		Synchronous: true,
 	}
 
-	_, err = s.ReplicateObject(ctx, replicateReq)
+	replicated, err := s.ReplicateObject(ctx, replicateReq)
 	if err != nil {
+		return nil, err
+	}
+	if err := replicationFailure("objectstorage.RestoreObject", replicated, targetBackend); err != nil {
+		if s.metrics != nil && s.metrics.operationErrors != nil {
+			s.metrics.operationErrors.WithLabelValues("restore_object", "replication_error").Inc()
+		}
 		return nil, err
 	}
 
 	// Set restored location as primary
 	if err := s.catalogMgr.SetPrimaryStore(ctx, osTenantScopedKey(req.TenantID, req.Key), targetBackend); err != nil {
-		s.logger.WithFields(map[string]interface{}{
-			"key":    req.Key,
-			"target": targetBackend,
-			"error":  err.Error(),
-		}).Warn("failed to set primary store after restore")
+		if s.metrics != nil && s.metrics.operationErrors != nil {
+			s.metrics.operationErrors.WithLabelValues("restore_object", "set_primary_error").Inc()
+		}
+		return nil, api.NewStorageOperationError("objectstorage.RestoreObject", "set primary store", err)
 	}
 
 	// Update status to active
@@ -1970,6 +2343,9 @@ func (s *objectStorageService) SetObjectPolicy(ctx context.Context, req *SetObje
 		return nil, err
 	}
 	if err := refuseRegistryKeys(tenantID, "objectStorage.SetObjectPolicy", req.Key); err != nil {
+		return nil, err
+	}
+	if err := refuseStateWrites(ctx, "objectStorage.SetObjectPolicy", req.Key); err != nil {
 		return nil, err
 	}
 	req.TenantID = tenantID
@@ -2364,6 +2740,9 @@ func (s *objectStorageService) BatchPutObjects(ctx context.Context, req *BatchPu
 		if err := refuseRegistryKeys(tenantID, "objectStorage.BatchPutObjects", obj.Key); err != nil {
 			return nil, err
 		}
+		if err := refuseStateWrites(ctx, "objectStorage.BatchPutObjects", obj.Key); err != nil {
+			return nil, err
+		}
 	}
 	req.TenantID = tenantID
 
@@ -2478,6 +2857,9 @@ func (s *objectStorageService) BatchDeleteObjects(ctx context.Context, req *Batc
 		return nil, err
 	}
 	if err := refuseRegistryKeys(tenantID, "objectStorage.BatchDeleteObjects", req.Keys...); err != nil {
+		return nil, err
+	}
+	if err := refuseStateWrites(ctx, "objectStorage.BatchDeleteObjects", req.Keys...); err != nil {
 		return nil, err
 	}
 	req.TenantID = tenantID

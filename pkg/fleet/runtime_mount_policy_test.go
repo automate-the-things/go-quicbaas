@@ -91,7 +91,7 @@ func newMountPolicyRuntimeFixture(t *testing.T, roots []string) mountPolicyRunti
 		SandboxPolicy:    orchestration.SandboxPolicyRequired,
 		ContainerRuntime: &fakeContainerRuntime{available: true},
 		ImageMap:         map[string]string{"acp": "quicbaas/acp:test"},
-		Logger:           &testLogger{t: t},
+		Logger:           newTestLogger(t),
 		MountPolicy:      &orchestration.MountPolicy{AllowedRoots: roots},
 	}
 	rt, err := NewRuntime(cfg)
@@ -180,7 +180,7 @@ func TestRuntime_Spawn_DenyByDefaultWithNoPolicy(t *testing.T) {
 				SandboxPolicy:    orchestration.SandboxPolicyRequired,
 				ContainerRuntime: &fakeContainerRuntime{available: true},
 				ImageMap:         map[string]string{"acp": "quicbaas/acp:test"},
-				Logger:           &testLogger{t: t},
+				Logger:           newTestLogger(t),
 			}
 			if tc.roots != nil {
 				cfg.MountPolicy = &orchestration.MountPolicy{AllowedRoots: tc.roots}
@@ -286,7 +286,7 @@ func TestRuntime_Spawn_ExtraMountsAuthorizedOnEveryPath(t *testing.T) {
 	rt, err := NewRuntime(RuntimeConfig{
 		Backends:      map[string]orchestration.AgentBackend{"acp": backend},
 		SandboxPolicy: orchestration.SandboxPolicyOptIn,
-		Logger:        &testLogger{t: t},
+		Logger:        newTestLogger(t),
 		MountPolicy:   &orchestration.MountPolicy{AllowedRoots: []string{allowedRoot}},
 	})
 	if err != nil {
@@ -322,7 +322,7 @@ func TestRuntime_Spawn_UnsandboxedWorkDirNotMountChecked(t *testing.T) {
 	rt, err := NewRuntime(RuntimeConfig{
 		Backends:      map[string]orchestration.AgentBackend{"acp": backend},
 		SandboxPolicy: orchestration.SandboxPolicyOptIn,
-		Logger:        &testLogger{t: t},
+		Logger:        newTestLogger(t),
 		MountPolicy:   &orchestration.MountPolicy{},
 	})
 	if err != nil {
@@ -387,7 +387,7 @@ func TestRuntime_Spawn_TenantScopingIsReal(t *testing.T) {
 		SandboxPolicy:    orchestration.SandboxPolicyRequired,
 		ContainerRuntime: &fakeContainerRuntime{available: true},
 		ImageMap:         map[string]string{"acp": "quicbaas/acp:test"},
-		Logger:           &testLogger{t: t},
+		Logger:           newTestLogger(t),
 		MountPolicy:      &orchestration.MountPolicy{ProjectsRoot: projectsRoot},
 	})
 	if err != nil {

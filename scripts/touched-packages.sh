@@ -1,5 +1,10 @@
 #!/bin/sh
 # touched-packages.sh: the per-package unit targets a change must run, for the changed packages and their direct importers.
+#
+# TOUCHED_TAGS, when set, are the build tags the importers are computed under
+# (default: make's TEST_TAGS). TOUCHED_FORMAT=dirs prints the package
+# directories themselves (`.` for the module root, sdk/go/... for the Go SDK
+# module) rather than unit-target names: scripts/lint-scope.sh reads them.
 set -euf
 
 usage() {
@@ -8,6 +13,13 @@ usage() {
 }
 
 [ $# -eq 2 ] || usage
+case ${TOUCHED_FORMAT-} in
+'' | dirs) ;;
+*)
+	echo "$0: TOUCHED_FORMAT must be empty or dirs, not '$TOUCHED_FORMAT'" >&2
+	exit 2
+	;;
+esac
 cd "$(git rev-parse --show-toplevel)"
 for rev in "$1" "$2"; do
 	case $rev in
@@ -187,6 +199,10 @@ done <<EOF
 $listing
 EOF
 
+if [ "${TOUCHED_FORMAT-}" = dirs ]; then
+	printf '%s' "$dirs" | LC_ALL=C sort -u
+	exit 0
+fi
 printf '%s' "$dirs" | LC_ALL=C sort -u | while IFS= read -r d; do
 	case $d in
 	pkg/?* | cmd/?*) d=${d#*/} && echo "$d" | tr / - ;;

@@ -37,8 +37,9 @@ func TestIAMServer_RequestExport_RefusesNonJSONFormats(t *testing.T) {
 			log, err := logger.New(logger.LogConfig{Level: "error", Format: "json", Output: "stdout"})
 			require.NoError(t, err)
 			srv := NewIAMServer(createTestIAMAdapter91(t), log)
+			srv.SetCallerAccounts(userIDCallerAccounts{})
 
-			resp, err := srv.RequestExport(callerContext("tenant-1"), &iampb.RequestExportRequest{
+			resp, err := srv.RequestExport(sessionOwnerContext("tenant-1", 30021), &iampb.RequestExportRequest{
 				TenantId: "tenant-1", UserId: "10001", RequestedBy: "30021", Format: format,
 			})
 			require.Error(t, err)
@@ -52,8 +53,9 @@ func TestIAMServer_RequestExport_AcceptsJSON(t *testing.T) {
 	log, err := logger.New(logger.LogConfig{Level: "error", Format: "json", Output: "stdout"})
 	require.NoError(t, err)
 	srv := NewIAMServer(createTestIAMAdapter91(t), log)
+	srv.SetCallerAccounts(userIDCallerAccounts{})
 
-	resp, err := srv.RequestExport(callerContext("tenant-1"), &iampb.RequestExportRequest{
+	resp, err := srv.RequestExport(sessionOwnerContext("tenant-1", 30021), &iampb.RequestExportRequest{
 		TenantId: "tenant-1", UserId: "10001", RequestedBy: "30021",
 		Format: iampb.DataExportFormat_DATA_EXPORT_FORMAT_JSON,
 	})

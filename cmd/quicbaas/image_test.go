@@ -152,8 +152,6 @@ func withImageRegistry(t *testing.T) *atomic.Int64 {
 	storage := newImageTestStorage(t)
 	cfg := ociregistry.DefaultRegistryConfig()
 	cfg.TLS.Enabled = false
-	cfg.Storage.Encrypted = false
-	cfg.Encryption.EncryptByDefault = false
 	log := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError}))
 	reg, err := ociregistry.NewRegistry(cfg, log, ociregistry.WithStorage(storage))
 	require.NoError(t, err)

@@ -283,6 +283,12 @@ func (m *MockBackendManager) GetBackendConfig(name string) (*catalog.BackendConf
 	return nil, nil
 }
 
+func (m *MockBackendManager) ReplaceBackend(string, *catalog.BackendConfig) error { return nil }
+
+func (m *MockBackendManager) SetBackendAttributes(string, bool, catalog.StorageTier) error {
+	return nil
+}
+
 func (m *MockBackendManager) UnregisterBackend(name string) error {
 	if m.unregisterFunc != nil {
 		return m.unregisterFunc(name)
@@ -438,6 +444,7 @@ func TestStartSecrets_AlwaysOn(t *testing.T) {
 			cfg.Secrets.Enabled = false
 		})
 		defer cleanup()
+		withSecretsTestNode(t, srv)
 
 		err := srv.startSecrets()
 		require.NoError(t, err)
@@ -449,6 +456,7 @@ func TestStartSecrets_AlwaysOn(t *testing.T) {
 			cfg.Secrets.Enabled = true
 		})
 		defer cleanup()
+		withSecretsTestNode(t, srv)
 
 		err := srv.startSecrets()
 		require.NoError(t, err)

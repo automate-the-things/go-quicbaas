@@ -111,6 +111,7 @@ const (
 	ErrConflict              = "conflict"
 	ErrRateLimited           = "rate_limited"
 	ErrInternalError         = "internal_error"
+	ErrNotImplemented        = "not_implemented"
 	ErrPIVLoginDisabled      = "piv_login_disabled"
 	ErrClientCertRequired    = "client_cert_required"
 	ErrPIVCertIssuerRejected = "piv_cert_issuer_rejected"

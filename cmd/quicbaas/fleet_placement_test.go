@@ -22,7 +22,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	orchestratorSDK "github.com/jeremyhahn/go-quicbaas/sdk/go/client/orchestrator"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/page"
 )
 
 // fakePlacementClient records the placement verbs; the embedded nil
@@ -38,6 +43,13 @@ type fakePlacementClient struct {
 	consentListed   *orchestratorSDK.ListFleetPlacementConsentsRequest
 	consentAnswered *orchestratorSDK.AnswerFleetPlacementConsentRequest
 	consentCalls    int
+
+	actuationsListed *orchestratorSDK.ListFleetPlacementActuationsRequest
+}
+
+func (f *fakePlacementClient) ListFleetPlacementActuations(_ context.Context, req *orchestratorSDK.ListFleetPlacementActuationsRequest) (*orchestratorSDK.ListFleetPlacementActuationsResponse, error) {
+	f.actuationsListed = req
+	return &orchestratorSDK.ListFleetPlacementActuationsResponse{Actuations: []*orchestratorSDK.FleetPlacementActuation{{ID: "a1", Outcome: "relocated"}}, Count: 1}, nil
 }
 
 func (f *fakePlacementClient) ListFleetPlacementConsents(_ context.Context, req *orchestratorSDK.ListFleetPlacementConsentsRequest) (*orchestratorSDK.ListFleetPlacementConsentsResponse, error) {
@@ -96,6 +108,7 @@ func runPlacement(t *testing.T, args ...string) error {
 	placementRole, placementHosts, placementHostCount, placementCapabilities = "", nil, 0, nil
 	placementActuate, placementGeneration, placementFile = false, 0, ""
 	placementConsentState, placementConsentGrant, placementConsentRefuse, placementConsentReason = "", false, false, ""
+	placementActuationsPage = pageFlags{}
 	cmd := newFleetPlacementCommand()
 	cmd.SetArgs(args)
 	cmd.SetOut(&bytes.Buffer{})
@@ -134,6 +147,51 @@ func TestFleetPlacementCommands(t *testing.T) {
 	if err := runPlacement(t, "get"); err == nil {
 		t.Fatal("get with no name: want a usage error")
 	}
+}
+
+// actuateHelpStore is a placement store holding one spec.
+type actuateHelpStore struct {
+	orchestration.PlacementStore
+	spec *orchestration.PlacementSpec
+}
+
+func (s actuateHelpStore) GetPlacement(context.Context, string, string) (*orchestration.PlacementSpec, error) {
+	return s.spec, nil
+}
+
+// actuateHelpFleet is a fleet with no hosts and no work.
+type actuateHelpFleet struct{}
+
+func (actuateHelpFleet) PlacementHosts(context.Context, string) ([]orchestration.PlacementHost, error) {
+	return nil, nil
+}
+
+func (actuateHelpFleet) PlacementWork(context.Context, string, string) ([]orchestration.PlacementWork, error) {
+	return nil, nil
+}
+
+// TestFleetPlacementHelp_Actuate holds the help of --actuate to what the field
+// does: the drift report gives a spec without it the disposition forbidden,
+// and one with it the disposition of its role.
+func TestFleetPlacementHelp_Actuate(t *testing.T) {
+	disposition := func(actuate bool) string {
+		spec := &orchestration.PlacementSpec{TenantID: "t1", Name: "agents", Role: "agent", Actuate: actuate}
+		reporter, err := orchestration.NewDriftReporter(actuateHelpStore{spec: spec}, actuateHelpFleet{}, actuateHelpFleet{})
+		require.NoError(t, err)
+		report, err := reporter.ReportDrift(context.Background(), "t1", "agents")
+		require.NoError(t, err)
+		return string(report.Disposition)
+	}
+	assert.Equal(t, "forbidden", disposition(false))
+	assert.Equal(t, "needs_consent", disposition(true))
+
+	declare, _, err := newFleetPlacementCommand().Find([]string{"declare"})
+	require.NoError(t, err)
+	flag := declare.Flags().Lookup("actuate")
+	require.NotNil(t, flag, "flag --actuate must be registered")
+	assert.NotContains(t, flag.Usage, "until it exists")
+	assert.Contains(t, flag.Usage, "instead of forbidden")
+	assert.Contains(t, flag.Usage, "The server does not run the actuator, so no work moves")
 }
 
 // --file gives the spec and the flags the caller set override it.
@@ -281,6 +339,50 @@ func TestFleetPlacementConsentCommands(t *testing.T) {
 	}
 }
 
+func TestFleetPlacementActuationsCommand(t *testing.T) {
+	fake := &fakePlacementClient{}
+	withFakePlacement(t, fake)
+
+	if err := runPlacement(t, "actuations"); err != nil {
+		t.Fatalf("actuations: %v", err)
+	}
+	if got := fake.actuationsListed; got == nil || got.TenantID != "acme" || got.Spec != "" {
+		t.Fatalf("actuations sent %+v", got)
+	}
+	if err := runPlacement(t, "actuations", "agents"); err != nil {
+		t.Fatalf("actuations agents: %v", err)
+	}
+	if got := fake.actuationsListed; got.TenantID != "acme" || got.Spec != "agents" {
+		t.Fatalf("actuations agents sent %+v", got)
+	}
+	if err := runPlacement(t, "actuations", "a", "b"); err == nil {
+		t.Fatal("actuations with two specs: want a usage error")
+	}
+	if got := fake.actuationsListed.Params; got != (page.Params{}) {
+		t.Fatalf("actuations with no paging flags sent %+v, want the server's default page", got)
+	}
+	if err := runPlacement(t, "actuations", "agents", "--limit", "5", "--offset", "10", "--sort", "ordered_at:desc", "--search", "s1"); err != nil {
+		t.Fatalf("actuations with paging flags: %v", err)
+	}
+	if got := fake.actuationsListed; got.Spec != "agents" ||
+		got.Params != (page.Params{Limit: 5, Offset: 10, Sort: "ordered_at:desc", Query: "s1"}) {
+		t.Fatalf("actuations with paging flags sent %+v", got)
+	}
+	fake.actuationsListed = nil
+	if err := runPlacement(t, "actuations", "--limit", "-1"); err == nil || fake.actuationsListed != nil {
+		t.Fatalf("actuations --limit -1 = %v (sent %+v), want a refusal before any call", err, fake.actuationsListed)
+	}
+
+	fake.actuationsListed = nil
+	withFakePlacement(t, &specOnlyPlacementClient{OrchestratorClient: fake, fleetPlacementClient: fake})
+	if err := runPlacement(t, "actuations"); err == nil || !strings.Contains(err.Error(), "actuation") {
+		t.Fatalf("actuations on a client without the verb: %v, want a configuration error", err)
+	}
+	if fake.actuationsListed != nil {
+		t.Fatal("a client without the actuation verb was called")
+	}
+}
+
 func (closeOnlyClient) Close() error { return nil }
 
 func TestFormatFleetPlacementTable(t *testing.T) {
@@ -301,6 +403,10 @@ func TestFormatFleetPlacementTable(t *testing.T) {
 		{&orchestratorSDK.FleetPlacementConsentRequest{ID: "c2", State: "refused", By: "bob", Reason: "busy",
 			Move: orchestratorSDK.FleetPlacementConsentMove{SpecName: "ci", SpecGeneration: 2, Class: "ci", WorkID: "s9", SourceHost: "h3"}},
 			[]string{"c2", "refused", "ci", "s9", "h3", "bob", "busy"}},
+		{&orchestratorSDK.ListFleetPlacementActuationsResponse{Actuations: []*orchestratorSDK.FleetPlacementActuation{{ID: "a1", Outcome: "admission_refused",
+			SpecName: "agents", SpecGeneration: 4, Role: "agent", WorkID: "s1", FromHost: "h2", ToHost: "h1", Detail: "h1 is full",
+			OrderedAt: time.Date(2026, 12, 14, 9, 0, 0, 0, time.UTC)}}, Count: 1},
+			[]string{"OUTCOME", "ORDERED", "a1", "admission_refused", "agents", "4", "s1", "h2", "h1", "2026-12-14T09:00:00Z", "h1 is full"}},
 	}
 	for _, tc := range cases {
 		var out bytes.Buffer
@@ -312,6 +418,17 @@ func TestFormatFleetPlacementTable(t *testing.T) {
 				t.Errorf("%T table lacks %q:\n%s", tc.v, want, out.String())
 			}
 		}
+	}
+	var unordered bytes.Buffer
+	if err := formatFleetPlacement(&orchestratorSDK.ListFleetPlacementActuationsResponse{Actuations: []*orchestratorSDK.FleetPlacementActuation{
+		{ID: "a2", Outcome: "failed", Detail: "relocation failed"}}, Count: 1}, "table", &unordered); err != nil {
+		t.Fatalf("actuation with no time: %v", err)
+	}
+	if strings.Contains(unordered.String(), "0001-01-01") || !strings.Contains(unordered.String(), "relocation failed") {
+		t.Fatalf("an unset ordered time must print an empty cell, not the zero time:\n%s", unordered.String())
+	}
+	if placementTime(time.Time{}) != "" {
+		t.Fatalf("placementTime(zero) = %q, want empty", placementTime(time.Time{}))
 	}
 	var out bytes.Buffer
 	if err := formatFleetPlacement(&orchestratorSDK.FleetPlacementSpec{Name: "ci"}, "json", &out); err != nil ||

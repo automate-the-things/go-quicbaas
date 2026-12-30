@@ -97,7 +97,7 @@ func (b *ACPBackend) Resume(ctx context.Context, req *ResumeRequest) (*ResumeRes
 // resumeStarter selects the spawn path that reconstitutes req's session, or
 // reports that this backend has none for it.
 //
-// Two shapes can be reconstituted, and they are chosen by the same rules
+// Three shapes can be reconstituted, and they are chosen by the same rules
 // dispatchSpawn uses to create them in the first place, so a session always
 // comes back through the path it went out on:
 //
@@ -112,6 +112,9 @@ func (b *ACPBackend) Resume(ctx context.Context, req *ResumeRequest) (*ResumeRes
 //     the Close that preceded this resume). Per-session credential isolation
 //     is therefore preserved by construction: no two containers ever share a
 //     materialized directory.
+//   - sandboxed exec container — the container is the session and each turn is
+//     one command in it. It comes back the same way, by replay into a fresh
+//     container around a fresh credential directory.
 func (b *ACPBackend) resumeStarter(ctx context.Context, req *ResumeRequest) (func(spawnPlan) (*Session, error), error) {
 	// SANDBOX FIRST, for the reason dispatchSpawn resolves it first: asking
 	// about CLI mode ahead of the sandbox is what let a required-mode session
@@ -128,6 +131,11 @@ func (b *ACPBackend) resumeStarter(ctx context.Context, req *ResumeRequest) (fun
 		if b.config.isStreamJSON() {
 			return func(plan spawnPlan) (*Session, error) {
 				return b.spawnContainerCLI(ctx, req.Spawn, plan)
+			}, nil
+		}
+		if b.config.isExec() {
+			return func(plan spawnPlan) (*Session, error) {
+				return b.spawnContainerExec(ctx, req.Spawn, plan)
 			}, nil
 		}
 		return func(plan spawnPlan) (*Session, error) {

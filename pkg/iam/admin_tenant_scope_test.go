@@ -47,6 +47,7 @@ func newTenantScopeTestManager(t *testing.T) *AdminManager {
 	manager, err := NewAdminManager(AdminManagerOptions{
 		AdminStorage:         NewMemoryAdminStorage(),
 		ImpersonationStorage: NewMemoryImpersonationStorage(),
+		AuditLogger:          &mockAuditLogger{},
 		TargetResolver: &mapTargetResolver{users: map[string]map[uint64]bool{
 			"tenant-1":             {50001: true},
 			qrdbsdk.SystemTenantID: {50002: true},
@@ -63,6 +64,7 @@ func newTenantScopeTestManager(t *testing.T) *AdminManager {
 // matched every tenant, so the firstboot super_admin passed tenant-scoped
 // checks (impersonation included) for any tenant on the platform.
 func TestAdminManager_CheckPermission_EmptyTenantIDs(t *testing.T) {
+	t.Parallel()
 	ctx := tenantctx.WithSystem(context.Background())
 	manager, _ := createTestAdminManager(t)
 
@@ -125,6 +127,7 @@ func TestAdminManager_CheckPermission_EmptyTenantIDs(t *testing.T) {
 // explicitly naming the target tenant; and no session is ever minted for
 // a target the identity resolver cannot place in the target tenant.
 func TestAdminManager_StartImpersonation_SystemPrincipalDenied(t *testing.T) {
+	t.Parallel()
 	ctx := tenantctx.WithSystem(context.Background())
 	manager := newTenantScopeTestManager(t)
 
@@ -216,10 +219,12 @@ func (failingTargetResolver) GetUser(ctx context.Context, tenantID string, userI
 // not be performed" (a sealed store, cancellation, storage fault). Either
 // way, no session is minted.
 func TestAdminManager_StartImpersonation_ResolverErrorIsNotNotFound(t *testing.T) {
+	t.Parallel()
 	ctx := tenantctx.WithSystem(context.Background())
 	manager, err := NewAdminManager(AdminManagerOptions{
 		AdminStorage:         NewMemoryAdminStorage(),
 		ImpersonationStorage: NewMemoryImpersonationStorage(),
+		AuditLogger:          &mockAuditLogger{},
 		TargetResolver:       failingTargetResolver{},
 	})
 	require.NoError(t, err)
@@ -242,15 +247,92 @@ func TestAdminManager_StartImpersonation_ResolverErrorIsNotNotFound(t *testing.T
 		"a lookup failure must not masquerade as target-not-found, got %v", err)
 }
 
+// fixedTargetResolver answers every lookup with the same user, whatever was
+// asked: the shape of a resolver that does not verify what it returns.
+type fixedTargetResolver struct{ user *User }
+
+func (r fixedTargetResolver) GetUser(ctx context.Context, tenantID string, userID uint64) (*User, error) {
+	return r.user, nil
+}
+
+// TestAdminManager_StartImpersonation_ResolvedUserMustMatch proves a lookup
+// that succeeds is not taken as proof of the target (#3738): a nil user,
+// another user, or the requested user of another tenant answers
+// ErrImpersonationTargetNotFound and mints no session.
+func TestAdminManager_StartImpersonation_ResolvedUserMustMatch(t *testing.T) {
+	cases := map[string]*User{
+		"nil user":     nil,
+		"other user":   {ID: 50099, TenantID: "tenant-1"},
+		"other tenant": {ID: 50001, TenantID: "tenant-2"},
+		"no tenant":    {ID: 50001},
+	}
+	for name, user := range cases {
+		t.Run(name, func(t *testing.T) {
+			ctx := tenantctx.WithSystem(context.Background())
+			sessions := NewMemoryImpersonationStorage()
+			manager, err := NewAdminManager(AdminManagerOptions{
+				AdminStorage:         NewMemoryAdminStorage(),
+				ImpersonationStorage: sessions,
+				AuditLogger:          NewNodeAuditLogger(qrdbsdk.NewAuditRingBuffer(1000)),
+				TargetResolver:       fixedTargetResolver{user: user},
+			})
+			require.NoError(t, err)
+			_, err = manager.CreateAssignment(ctx, CreateAdminAssignmentOptions{
+				UserID:    30022,
+				AdminRole: AdminRoleSuperAdmin,
+				TenantIDs: []string{"tenant-1"},
+				GrantedBy: "system",
+			})
+			require.NoError(t, err)
+
+			session, err := manager.StartImpersonation(ctxWithActor(30022), &StartImpersonationOptions{
+				TargetUserID: 50001,
+				TenantID:     "tenant-1",
+				Reason:       "unverified target",
+			})
+			require.ErrorIs(t, err, ErrImpersonationTargetNotFound)
+			assert.Nil(t, session)
+		})
+	}
+
+	// The resolver answering the requested user of the requested tenant
+	// still starts the session.
+	ctx := tenantctx.WithSystem(context.Background())
+	manager, err := NewAdminManager(AdminManagerOptions{
+		AdminStorage:         NewMemoryAdminStorage(),
+		ImpersonationStorage: NewMemoryImpersonationStorage(),
+		AuditLogger:          NewNodeAuditLogger(qrdbsdk.NewAuditRingBuffer(1000)),
+		TargetResolver:       fixedTargetResolver{user: &User{ID: 50001, TenantID: "tenant-1"}},
+	})
+	require.NoError(t, err)
+	_, err = manager.CreateAssignment(ctx, CreateAdminAssignmentOptions{
+		UserID:    30022,
+		AdminRole: AdminRoleSuperAdmin,
+		TenantIDs: []string{"tenant-1"},
+		GrantedBy: "system",
+	})
+	require.NoError(t, err)
+	session, err := manager.StartImpersonation(ctxWithActor(30022), &StartImpersonationOptions{
+		TargetUserID: 50001,
+		TenantID:     "tenant-1",
+		Reason:       "verified target",
+	})
+	require.NoError(t, err)
+	require.NotNil(t, session)
+	assert.Equal(t, uint64(50001), session.TargetUserID)
+}
+
 // TestAdminManager_StartImpersonation_ResolverRequired proves a manager
 // with no target resolver wired cannot impersonate at all: verification
 // cannot happen, so the path fails closed rather than minting a session
 // for an unverified principal (#357).
 func TestAdminManager_StartImpersonation_ResolverRequired(t *testing.T) {
+	t.Parallel()
 	ctx := tenantctx.WithSystem(context.Background())
 	manager, err := NewAdminManager(AdminManagerOptions{
 		AdminStorage:         NewMemoryAdminStorage(),
 		ImpersonationStorage: NewMemoryImpersonationStorage(),
+		AuditLogger:          &mockAuditLogger{},
 	})
 	require.NoError(t, err)
 
@@ -279,6 +361,7 @@ func TestAdminManager_StartImpersonation_ResolverRequired(t *testing.T) {
 // assignment appears under an unfiltered or system-tenant listing, never
 // under a customer tenant's (#357).
 func TestListAssignments_TenantFilter_EmptyTenantIDs(t *testing.T) {
+	t.Parallel()
 	ctx := tenantctx.WithSystem(context.Background())
 
 	stores := map[string]AdminStorage{
@@ -288,6 +371,7 @@ func TestListAssignments_TenantFilter_EmptyTenantIDs(t *testing.T) {
 
 	for name, store := range stores {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			require.NoError(t, store.CreateAssignment(ctx, &AdminAssignment{
 				ID: "sys-scope", UserID: 30010, AdminRole: AdminRoleSuperAdmin,
 				TenantIDs: nil, Active: true,
