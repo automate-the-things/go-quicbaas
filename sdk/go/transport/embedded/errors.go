@@ -16,6 +16,7 @@ package embedded
 import (
 	"context"
 	stderrors "errors"
+	"log/slog"
 	"strconv"
 
 	"google.golang.org/grpc/status"
@@ -423,6 +424,15 @@ var domainSentinelCodes = []struct {
 	{orchestration.ErrWorkflowAlreadyExists, errors.CodeAlreadyExists},
 	{orchestration.ErrWorkflowValidation, errors.CodeInvalidInput},
 	{orchestration.ErrInvalidInput, errors.CodeInvalidInput},
+	// The orphaned turn admission command, coded as the gRPC transport
+	// codes it: a live holder is a precondition, an absent operator is
+	// unauthenticated, and a clear that cannot be audited or a server that
+	// keeps no admissions is unavailable.
+	{orchestration.ErrTurnAdmissionNotFound, errors.CodeNotFound},
+	{orchestration.ErrTurnAdmissionHolderLive, errors.CodePreconditionFailed},
+	{orchestration.ErrTurnAdmissionOperatorRequired, errors.CodeUnauthorized},
+	{orchestration.ErrTurnAdmissionAuditUnavailable, errors.CodeUnavailable},
+	{orchestration.ErrTurnAdmissionsUnsupported, errors.CodeUnavailable},
 }
 
 // domainErrorCode classes a project or SDLC service error, reporting false
@@ -441,8 +451,12 @@ func domainErrorCode(err error) (errors.ErrorCode, bool) {
 		policyField   *UnsupportedPolicyFieldError
 		nested        *iam.NestedConditionError
 		policyYAML    *iam.PolicyYAMLError
+		noAdmissions  *service.AccountTurnAdmissionsNotConfiguredError
 	)
 	switch {
+	case stderrors.As(err, &noAdmissions):
+		// The account service keeps no turn admissions.
+		return errors.CodeUnavailable, true
 	case pluginset.AsNotCompiled(err) != nil:
 		// A plugin compiled out (SPEC row distribution-plugins).
 		return errors.CodeUnimplemented, true
@@ -486,6 +500,9 @@ func classifyServiceError(svcName, method string, err error) error {
 	if stderrors.As(err, &coded) {
 		return err
 	}
+	if stderrors.Is(err, orchestration.ErrTurnAdmissionAuditUnavailable) {
+		return auditUnavailableError(svcName, method, err)
+	}
 	if code, ok := domainErrorCode(err); ok {
 		return errors.Wrap(err, code, "embedded."+svcName+"."+method, "service request failed")
 	}
@@ -497,6 +514,16 @@ func classifyServiceError(svcName, method string, err error) error {
 		return errors.Wrap(err, code, "embedded."+svcName+"."+method, err.Error())
 	}
 	return errors.Wrap(err, errors.CodeInternal, "embedded."+svcName+"."+method, "service request failed")
+}
+
+// auditUnavailableError answers a clear refused for want of an audit record
+// with the sentinel alone: the write error it wraps can name a file of the
+// host. The cause is logged here, once, and kept from the caller.
+func auditUnavailableError(svcName, method string, err error) error {
+	slog.Warn("embedded: turn admission clear refused, the audit record could not be written",
+		"service", svcName, "method", method, "error", err)
+	return errors.Wrap(orchestration.ErrTurnAdmissionAuditUnavailable, errors.CodeUnavailable,
+		"embedded."+svcName+"."+method, orchestration.ErrTurnAdmissionAuditUnavailable.Error())
 }
 
 // serviceErrorCode returns the SDK code a gRPC caller reads for a pkg/errors
