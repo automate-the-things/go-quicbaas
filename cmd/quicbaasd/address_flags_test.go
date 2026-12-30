@@ -151,6 +151,49 @@ func TestInitConfig_AddressKeyPrecedence(t *testing.T) {
 	}
 }
 
+// TestInitConfig_SealedBindHostPrecedence checks the listen host of a sealed
+// node: loopback unless the file or the environment sets it, the environment
+// first. server.host never opens it.
+func TestInitConfig_SealedBindHostPrecedence(t *testing.T) {
+	const (
+		envSealedBindHost = "QUICBAAS_SERVER_SEALED_BIND_HOST"
+		envServerHost     = "QUICBAAS_SERVER_HOST"
+		fromFile          = "192.0.2.10"
+		fromEnv           = "0.0.0.0"
+		fileYAML          = "server:\n  sealed_bind_host: " + fromFile + "\n"
+	)
+	assertSealedHost := func(t *testing.T, want string, got *config.Config) {
+		t.Helper()
+		assert.Equal(t, want, got.Server.SealedBindHost)
+		assert.Equal(t, want, got.Server.ResolveSealedBindHost())
+	}
+
+	t.Run("defaults", func(t *testing.T) {
+		unsetEnv(t, envSealedBindHost)
+		unsetEnv(t, envServerHost)
+		assertSealedHost(t, config.DefaultSealedBindHost, resolveUpstreamConfig(t, ""))
+	})
+	t.Run("file", func(t *testing.T) {
+		unsetEnv(t, envSealedBindHost)
+		assertSealedHost(t, fromFile, resolveUpstreamConfig(t, fileYAML))
+	})
+	t.Run("env", func(t *testing.T) {
+		t.Setenv(envSealedBindHost, fromEnv)
+		assertSealedHost(t, fromEnv, resolveUpstreamConfig(t, ""))
+	})
+	t.Run("env over file", func(t *testing.T) {
+		t.Setenv(envSealedBindHost, fromEnv)
+		assertSealedHost(t, fromEnv, resolveUpstreamConfig(t, fileYAML))
+	})
+	t.Run("server host does not open it", func(t *testing.T) {
+		unsetEnv(t, envSealedBindHost)
+		t.Setenv(envServerHost, "0.0.0.0")
+		got := resolveUpstreamConfig(t, "")
+		assert.Equal(t, "0.0.0.0", got.Server.Host)
+		assertSealedHost(t, config.DefaultSealedBindHost, got)
+	})
+}
+
 func TestAddressFlags_RegisteredOnDaemonCommands(t *testing.T) {
 	for _, cmd := range []*cobra.Command{startCmd, nodeCmd, clusterCmd} {
 		for name := range addressFlagKeys {
