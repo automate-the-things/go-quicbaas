@@ -16,16 +16,21 @@ package fleet
 import (
 	"testing"
 
+	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
 
 // TestEventForwarder_StartAfter: the numbering follows the end of the log and
-// is never moved back, and another session keeps its own.
+// is never moved back, and another session keeps its own. An event gets its
+// number in the log when it is sent, so the test reads the numbers the events
+// arrive with.
 func TestEventForwarder_StartAfter(t *testing.T) {
 	t.Parallel()
-	forwarder := newQueueOnlyForwarder(t)
+	control := &scriptedControlPlane{}
+	control.handlers = []func(int, pb.OrchestratorService_PushEventsServer) error{control.answerAll}
+	forwarder := startScriptedForwarder(t, 8, control)
 	observe := func(sessionID string) {
-		forwarder.ObserveEvent(&orchestration.SessionEvent{SessionID: sessionID, Kind: orchestration.KindToolInvocation})
+		forwarder.ObserveEvent(&orchestration.SessionEvent{SessionID: sessionID, TenantID: "tenant-a", Kind: orchestration.KindToolInvocation})
 	}
 	forwarder.StartAfter("ses-1", 7)
 	observe("ses-1")
@@ -33,13 +38,17 @@ func TestEventForwarder_StartAfter(t *testing.T) {
 	observe("ses-1")
 	observe("ses-2")
 
-	events := drainForwarderQueue(forwarder)
-	if len(events) != 3 {
-		t.Fatalf("%d events are queued, want 3", len(events))
+	waitFor(t, "the three events", func() bool { return len(control.received(0)) == 3 })
+	control.mu.Lock()
+	defer control.mu.Unlock()
+	numbers := map[string][]uint64{}
+	for _, req := range control.streams[0] {
+		numbers[req.GetSessionId()] = append(numbers[req.GetSessionId()], req.GetSequence())
 	}
-	for i, want := range []uint64{8, 9, 1} {
-		if events[i].Sequence != want {
-			t.Errorf("event %d has sequence %d, want %d", i, events[i].Sequence, want)
-		}
+	if got := numbers["ses-1"]; len(got) != 2 || got[0] != 8 || got[1] != 9 {
+		t.Errorf("the events of ses-1 are sent under %v, want [8 9]", got)
+	}
+	if got := numbers["ses-2"]; len(got) != 1 || got[0] != 1 {
+		t.Errorf("the event of ses-2 is sent under %v, want [1]", got)
 	}
 }

@@ -116,6 +116,21 @@ containers labelled with those owners once at startup, through its own engine:
 only the same docker or podman, as the same user, reaches them. Each value is
 matched exactly, and a sweep that fails is logged rather than failing startup.
 
+**Units that start before the store.** Three settings in `node:` name the
+node's static set, the signed package of units in the node's own image that
+the node starts before it can reach the store:
+
+| Setting | Value |
+|---|---|
+| `static_units.path` | The absolute path of the package, a directory in the OCI image layout |
+| `static_units.id` | The plugin id of the set made for this node's role |
+| `static_units.trust` | The publisher's public key in PEM, or the two keys of a hybrid pair, one after the other. A private key is refused |
+
+Set all three or none; a missing or unusable one is refused
+(`StaticUnitsConfigError`, naming the setting). This build does not start
+static units yet: `fleet serve` refuses a configured set at start-up
+(`ErrStaticUnitsNotServed`), so leave the three settings out for now.
+
 **Backends are selected one by one.** `backends` (and `fleet serve
 --backends`) names each backend the node serves: `claude`, `codex`,
 `opencode`, `openvino`, `ollama-agent`, `vllm`, `ollama`. `acp` is the group
@@ -212,6 +227,10 @@ opens on the first stateless backend whose models list.
 deploy` runs the same checks first and stops, with every failure at once,
 when any fails; `--skip-preflight` deploys without them. Each failure is a
 typed error that carries its fix — the command or edit that resolves it.
+In a build without the CA's fleet-node profile (the CLI-only build),
+`--local --preflight` runs the other checks and then ends with
+`LocalNamesUncheckedError`, because only the CA checks the names of the node
+certificate, when it signs.
 
 | Check | Fails with | Fix it names |
 |---|---|---|
@@ -334,7 +353,7 @@ no CLI verb for it; see [api.md](api.md#rest).
 | Deploy times out waiting online | The node's daemon did not enroll or its runtime port is not reachable from the CLI host. Read the daemon log (`journalctl --user -u quicbaas-agent`), and check `node_bind` is a fixed numeric port. |
 | Daemon log: `waiting to enroll` | The control plane is unreachable (refused, DNS, timeout, 502/503/504). The daemon retries forever with capped backoff; fix the route or the `server` address. |
 | Daemon exits 1 at start-up | A terminal enrollment failure: a rejected certificate (`invalid_client`), a `tenant_mismatch`, an untrusted server certificate, or bad config. The unit lands in `failed` after five starts in five minutes. |
-| Daemon log: `tls: no application protocol` | The node is dialing the REST port for events. Delete `credentials.json` in its work directory and restart it, so it enrolls again and receives the gRPC ingest address. |
+| Daemon log: `tls: no application protocol` | The node is dialing the REST port for events. Delete the `credentials/` directory in its work directory and restart it, so it enrolls again and receives the gRPC ingest address. |
 | `fleet list` is empty after deploy | The node enrolled but failed its first heartbeat. Check its clock against the server's; more than 5 minutes of skew breaks JWT validation. |
 | Enrollment returns 403 `tenant_mismatch` | The spec `tenant` and the certificate's tenant differ. Re-deploy so the identity is minted for the right tenant. |
 | Node does not come back after a reboot or logout | Lingering is off, so the `--user` unit stopped with the session. `sudo loginctl enable-linger <user>`, then `fleet start`. |
