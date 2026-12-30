@@ -16,8 +16,8 @@ import (
 var errStopBeforeServe = errors.New("stop before serve")
 
 // TestRunDaemon_IgnoresSealPassphraseEnv proves the daemon reads no seal
-// credential from the environment (docs/SPEC.md, node-package; ruling 2112):
-// with QUICBAAS_SEAL_PASSPHRASE set, runDaemon still builds the server with no
+// credential from the environment (docs/SPEC.md, node-package): with
+// QUICBAAS_SEAL_PASSPHRASE set, runDaemon still builds the server with no
 // option at all, so no passphrase reaches the node and it starts under
 // seal.strategy auto.
 func TestRunDaemon_IgnoresSealPassphraseEnv(t *testing.T) {
