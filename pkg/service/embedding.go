@@ -188,7 +188,7 @@ func (s *embeddingService) GenerateEmbedding(ctx context.Context, req *GenerateE
 	}
 
 	// Generate the embedding, honouring an explicitly requested provider.
-	embeddingVec, routedDimensions, cacheHit, err := s.embedOne(ctx, req.Provider, req.Text, req.CacheBypass)
+	embeddingVec, routedDimensions, cacheStatus, err := s.embedOne(ctx, req.Provider, req.Text, req.CacheBypass)
 	if err != nil {
 		return nil, s.handleEmbeddingError(err, "generate", providerName)
 	}
@@ -200,13 +200,17 @@ func (s *embeddingService) GenerateEmbedding(ctx context.Context, req *GenerateE
 		dimensions, _ = s.manager.Dimensions()
 	}
 
-	// Increment metrics
+	// Increment metrics. Only a call that asked the cache counts as a hit or a
+	// miss, so the two counters agree with the cache's own statistics.
+	cacheHit := cacheStatus == embeddingCacheHit
 	if s.metrics != nil {
 		s.metrics.embeddingsGeneratedTotal.Inc()
-		if cacheHit {
+		switch cacheStatus {
+		case embeddingCacheHit:
 			s.metrics.cacheHitsTotal.Inc()
-		} else {
+		case embeddingCacheMiss:
 			s.metrics.cacheMissesTotal.Inc()
+		case embeddingCacheNotAsked:
 		}
 	}
 
@@ -861,30 +865,84 @@ func (s *embeddingService) directProvider(
 //
 // Routing directly to a provider bypasses the manager's cache, because the
 // cache belongs to the manager and is keyed for its default provider. A routed
-// request is therefore always a cache miss, which the reported metadata
-// reflects honestly. A request with cacheBypass takes the same direct route to
-// the default provider, so it neither reads nor writes the cache. The boolean
-// result tells whether this call was answered from the cache.
+// request therefore does not ask the cache, and neither does a request with
+// cacheBypass, which takes the same direct route to the default provider. The
+// returned status tells whether the call asked the cache and, if it did,
+// whether the cache answered it.
 func (s *embeddingService) embedOne(
 	ctx context.Context,
 	provider EmbeddingProvider,
 	text string,
 	cacheBypass bool,
-) ([]float32, int, bool, error) {
+) ([]float32, int, embeddingCacheStatus, error) {
 	target, direct, err := s.directProvider(ctx, provider, cacheBypass)
 	if err != nil {
-		return nil, 0, false, err
+		return nil, 0, embeddingCacheNotAsked, err
 	}
 	if !direct {
-		vec, cacheHit, err := s.manager.EmbedWithCacheStatus(ctx, text)
-		return vec, 0, cacheHit, err
+		vec, status, err := s.embedThroughManager(ctx, text)
+		return vec, 0, status, err
 	}
 
 	vec, err := target.Embed(ctx, text)
 	if err != nil {
-		return nil, 0, false, err
+		return nil, 0, embeddingCacheNotAsked, err
 	}
-	return vec, target.Dimensions(), false, nil
+	return vec, target.Dimensions(), embeddingCacheNotAsked, nil
+}
+
+// embeddingCacheStatus tells whether a call asked the manager's cache and, if
+// it did, whether the cache answered it.
+type embeddingCacheStatus int
+
+const (
+	// embeddingCacheNotAsked: the call did not ask the cache, or its answer is unknown.
+	embeddingCacheNotAsked embeddingCacheStatus = iota
+	// embeddingCacheMiss: the call asked the cache and the provider answered it.
+	embeddingCacheMiss
+	// embeddingCacheHit: the call asked the cache and the cache answered it.
+	embeddingCacheHit
+)
+
+// embeddingCacheStatusReporter is a manager that reports, per call, whether
+// the cache answered it. A manager without this capability is served through
+// Embed, and the cache status of its calls is unknown.
+type embeddingCacheStatusReporter interface {
+	EmbedWithCacheStatus(ctx context.Context, text string) (vec []float32, cacheHit bool, err error)
+}
+
+// embeddingCacheSwitch is a manager that says whether its cache is switched
+// on. A call that the cache did not answer counts as a miss only when the
+// manager says so; otherwise its cache status is unknown.
+type embeddingCacheSwitch interface {
+	embeddingCacheEnabled() bool
+}
+
+// embedThroughManager has the manager's default path serve one text, and
+// reports whether the call asked the cache: only a manager that reports the
+// status of a call, and whose cache is switched on, does.
+func (s *embeddingService) embedThroughManager(ctx context.Context, text string) ([]float32, embeddingCacheStatus, error) {
+	reporter, ok := s.manager.(embeddingCacheStatusReporter)
+	if !ok {
+		vec, err := s.manager.Embed(ctx, text)
+		return vec, embeddingCacheNotAsked, err
+	}
+	vec, hit, err := reporter.EmbedWithCacheStatus(ctx, text)
+	if err != nil {
+		return nil, embeddingCacheNotAsked, err
+	}
+	// A hit came from the cache, so the cache was asked. Without a hit, the call
+	// asked the cache only if the manager says its cache is switched on. The
+	// stats are not read here: that would go to the engine on every call.
+	cacheSwitch, says := s.manager.(embeddingCacheSwitch)
+	switch {
+	case hit:
+		return vec, embeddingCacheHit, nil
+	case says && cacheSwitch.embeddingCacheEnabled():
+		return vec, embeddingCacheMiss, nil
+	default:
+		return vec, embeddingCacheNotAsked, nil
+	}
 }
 
 // embedMany is the batch counterpart of embedOne and follows the same routing

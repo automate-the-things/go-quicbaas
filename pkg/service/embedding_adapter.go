@@ -25,36 +25,53 @@ import (
 // to enable dependency injection without circular imports.
 type EmbeddingManagerAdapter struct {
 	manager *embedding.Manager
+	// cacheEnabled is read once: the manager's configuration decides whether
+	// it caches, and reading the stats on each call would go to the engine.
+	cacheEnabled bool
 }
 
 // NewEmbeddingManagerAdapter creates a new adapter wrapping the given Manager.
 func NewEmbeddingManagerAdapter(manager *embedding.Manager) *EmbeddingManagerAdapter {
-	return &EmbeddingManagerAdapter{manager: manager}
+	a := &EmbeddingManagerAdapter{manager: manager}
+	if manager != nil {
+		a.cacheEnabled = manager.GetStats().CacheEnabled
+	}
+	return a
+}
+
+// embeddingCacheEnabled reports whether the wrapped manager caches. It is the
+// capability embeddingCacheSwitch that the service asks for.
+func (a *EmbeddingManagerAdapter) embeddingCacheEnabled() bool {
+	return a.cacheEnabled
 }
 
 // Embed generates an embedding for a single text using the configured provider.
 func (a *EmbeddingManagerAdapter) Embed(ctx context.Context, text string) ([]float32, error) {
-	if _, err := prepareEmbeddingTenantContext(ctx); err != nil {
+	tenantID, err := prepareEmbeddingTenantContext(ctx)
+	if err != nil {
 		return nil, err
 	}
-	return a.manager.Embed(ctx, text)
+	return a.manager.Embed(embedding.WithCacheTenant(ctx, tenantID), text)
 }
 
 // EmbedWithCacheStatus generates an embedding for a single text and reports
-// whether this call was answered from the cache.
+// whether this call was answered from the cache. It is the capability
+// embeddingCacheStatusReporter that the service asks for.
 func (a *EmbeddingManagerAdapter) EmbedWithCacheStatus(ctx context.Context, text string) ([]float32, bool, error) {
-	if _, err := prepareEmbeddingTenantContext(ctx); err != nil {
+	tenantID, err := prepareEmbeddingTenantContext(ctx)
+	if err != nil {
 		return nil, false, err
 	}
-	return a.manager.EmbedWithCacheStatus(ctx, text)
+	return a.manager.EmbedWithCacheStatus(embedding.WithCacheTenant(ctx, tenantID), text)
 }
 
 // EmbedBatch generates embeddings for multiple texts.
 func (a *EmbeddingManagerAdapter) EmbedBatch(ctx context.Context, texts []string) ([][]float32, error) {
-	if _, err := prepareEmbeddingTenantContext(ctx); err != nil {
+	tenantID, err := prepareEmbeddingTenantContext(ctx)
+	if err != nil {
 		return nil, err
 	}
-	return a.manager.EmbedBatch(ctx, texts)
+	return a.manager.EmbedBatch(embedding.WithCacheTenant(ctx, tenantID), texts)
 }
 
 // Dimensions returns the dimensions of embeddings from the current provider.
@@ -94,3 +111,9 @@ func (a *EmbeddingManagerAdapter) Unwrap() *embedding.Manager {
 
 // Compile-time check that EmbeddingManagerAdapter implements interfaces.EmbeddingManager.
 var _ interfaces.EmbeddingManager = (*EmbeddingManagerAdapter)(nil)
+
+// Compile-time check that EmbeddingManagerAdapter reports the cache status of a call.
+var _ embeddingCacheStatusReporter = (*EmbeddingManagerAdapter)(nil)
+
+// Compile-time check that EmbeddingManagerAdapter says whether it caches.
+var _ embeddingCacheSwitch = (*EmbeddingManagerAdapter)(nil)
