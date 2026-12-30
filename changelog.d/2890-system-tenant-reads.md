@@ -24,9 +24,11 @@
   `tenants:read` or `tenants:delete` is refused with 403 on these routes:
   - `/apps/`: `apps:list`, `apps:read`, `apps:create`, `apps:update` or
     `apps:delete`. Rotating a client secret still takes `tenants:create`.
-  - `/policies/`: `policies:list`, `policies:read`, `policies:create`,
-    `policies:update` or `policies:delete`. Test, validate, simulate and
-    effective permissions take `policies:test`.
+  - `/policies/`: `iam_policies:list`, `iam_policies:read`,
+    `iam_policies:create`, `iam_policies:update` or `iam_policies:delete`.
+    Test, validate, simulate and effective permissions take
+    `iam_policies:test`. The family is not `policies:*`, which is a tenant's
+    signed policy documents.
   - `/providers/`: `identity_providers:list`, `identity_providers:read`,
     `identity_providers:create`, `identity_providers:update` or
     `identity_providers:delete`.
@@ -35,6 +37,6 @@
 - The gRPC methods for applications, policies and identity providers, and the
   MCP tools for applications, policies and for reading, listing and deleting
   identity providers, take the same grants as those REST routes (#2890).
-- The built-in tenant administrator role holds the new `apps:*`, `policies:*`
-  and `identity_providers:*` grants, and existing tenants get them at the next
+- The built-in tenant administrator role holds the new `apps:*`,
+  `iam_policies:*` and `identity_providers:*` grants, and existing tenants get them at the next
   start (#2890). Add them to a custom role that manages these resources.

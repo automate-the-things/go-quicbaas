@@ -36,7 +36,7 @@ import (
 // TestAppAndPolicyCreateRefusedForAuditor holds the refusal the tenant
 // administrator's app and policy grants leave in place: a user of the same
 // tenant whose only role is the built-in Auditor holds neither apps:create
-// nor policies:create, so REST and gRPC refuse its creates. The bodies are
+// nor iam_policies:create, so REST and gRPC refuse its creates. The bodies are
 // valid, so only the grant can refuse them.
 func TestAppAndPolicyCreateRefusedForAuditor(t *testing.T) {
 	base := setupTestCluster(t)
