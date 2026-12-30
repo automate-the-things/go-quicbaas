@@ -30,10 +30,9 @@ import (
 // attention inbox is built from parked tasks and nothing else. Triage labels
 // an issue needs-info or escalated WITHOUT adopting it — it was never ready,
 // so no task exists — and an issue whose task completed, failed or was deleted
-// keeps whatever park label it carried. Either way the one record of the
-// question was a forge label. Measured on the burn-in node, 2026-09-25: five
-// active projects idle with pending=0, eighteen labelled issues waiting on the
-// owner, and one of them in the inbox.
+// keeps whatever park label it carried. Without a parked task the one record
+// of the question is a forge label, and the project sits idle on a question
+// the inbox never shows.
 //
 // So the source offers every park-labelled issue as a task ADOPTED PARKED
 // (TaskSourceSpec.Park — one write, never dispatchable in between), carrying
@@ -41,8 +40,8 @@ import (
 // keeps this idempotent: an issue whose task is still live is "already
 // adopted" and nothing is created, and an issue whose task has ended gets a
 // fresh parked one on the next sweep. That makes the interval sweep both the
-// path for a new verdict and the backfill for every issue labelled before this
-// existed.
+// path for a new verdict and the backfill for every labelled issue that has no
+// task.
 
 // parkedSpecs offers a parked task for every open issue carrying a park label
 // (see parkLabels) that the triggered listing did not already cover.
