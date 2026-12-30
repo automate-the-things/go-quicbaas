@@ -93,7 +93,7 @@ func TestEnsureSecret_ConcurrentFirstEnsureReturnsTheWinner(t *testing.T) {
 				_, err := b.StoreVersion(ctx, "app/ensure", map[string][]byte{EnsureSecretDataKey: winner}, specToMetadata(spec, nil))
 				require.NoError(t, err)
 			}
-			m, err := NewManager(&ManagerOptions{Backend: racing})
+			m, err := NewManager(&ManagerOptions{Backend: racing, AtRestEncrypted: true})
 			require.NoError(t, err)
 
 			got, generated, err := m.EnsureSecret(ctx, "app/ensure", spec)
@@ -112,7 +112,7 @@ func TestEnsureSecret_ConcurrentFirstEnsureReturnsTheWinner(t *testing.T) {
 				_, err := fresh.StoreVersion(ctx, "app/ensure", map[string][]byte{EnsureSecretDataKey: []byte("0011223344556677")}, specToMetadata(other, nil))
 				require.NoError(t, err)
 			}
-			m, err := NewManager(&ManagerOptions{Backend: racing})
+			m, err := NewManager(&ManagerOptions{Backend: racing, AtRestEncrypted: true})
 			require.NoError(t, err)
 			_, _, err = m.EnsureSecret(ctx, "app/ensure", spec)
 			require.ErrorIs(t, err, ErrSecretSpecMismatch)
@@ -125,7 +125,7 @@ func TestEnsureSecret_ConcurrentFirstEnsureReturnsTheWinner(t *testing.T) {
 // publish a second value over a concurrent ensure's.
 func TestEnsureSecret_RefusesABackendWithoutAbsentWrites(t *testing.T) {
 	t.Parallel()
-	m, err := NewManager(&ManagerOptions{Backend: absentlessBackend{NewMemoryBackend()}})
+	m, err := NewManager(&ManagerOptions{Backend: absentlessBackend{NewMemoryBackend()}, AtRestEncrypted: true})
 	require.NoError(t, err)
 	_, generated, err := m.EnsureSecret(context.Background(), "app/ensure", &SecretSpec{Length: 8, Encoding: EncodingHex})
 	require.ErrorIs(t, err, ErrConditionalWriteUnsupported)

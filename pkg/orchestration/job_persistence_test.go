@@ -680,6 +680,174 @@ func TestCancelJob_PersistsFinalStatus(t *testing.T) {
 	}
 }
 
+// launchEndedJob launches a job whose runner returns runErr at once and waits
+// for its goroutine to return, so the job's own terminal record is stored.
+func launchEndedJob(t *testing.T, svc *agentServiceImpl, name string, runErr error) (jobID string) {
+	t.Helper()
+	registerJobRunnerForTest(t, &fakeRunner{name: name, run: func(context.Context, *JobRun) error {
+		return runErr
+	}})
+	jobID, err := svc.launchJob(context.Background(), &JobConfig{
+		TenantID: "acme", Description: "ended before the cancel", Runner: name,
+	}, "", nil)
+	if err != nil {
+		t.Fatalf("launchJob: %v", err)
+	}
+	select {
+	case <-waitGroupDone(&svc.jobsInFlight):
+	case <-time.After(drainTestGrace):
+		t.Fatal("the job goroutine did not return")
+	}
+	return jobID
+}
+
+// storedJobRecord returns the stored bytes of a job's record and the status
+// they decode to.
+func storedJobRecord(t *testing.T, kv *mockKVStore, tenantID, jobID string) ([]byte, *JobStatus) {
+	t.Helper()
+	data, err := kv.Get(context.Background(), jobPersistenceKey(tenantID, jobID))
+	if err != nil {
+		t.Fatalf("read the stored record: %v", err)
+	}
+	var status JobStatus
+	if err := json.Unmarshal(data, &status); err != nil {
+		t.Fatalf("decode the stored record: %v", err)
+	}
+	return data, &status
+}
+
+// storeExecutingJob puts a job in state executing in the service's jobs map,
+// with its snapshot stored, and returns that snapshot. The job's cancel
+// function is cancel.
+func storeExecutingJob(t *testing.T, svc *agentServiceImpl, tenantID, jobID string, cancel context.CancelFunc) *JobStatus {
+	t.Helper()
+	run := newJobRun(JobRunConfig{
+		JobID:  jobID,
+		Runner: "cancelled-runner",
+		Config: &JobConfig{
+			TenantID:    tenantID,
+			TaskID:      "task-cancel",
+			Description: "cancellable job",
+		},
+		Agents: svc,
+		Logger: svc.logger,
+	})
+	snapshot := run.snapshot(JobStateExecuting)
+	svc.persistJobStatus(tenantID, snapshot)
+	svc.jobs.Store(tenantID+"/"+jobID, &runningJob{run: run, cancel: cancel})
+	return snapshot
+}
+
+// TestCancelJob_LeavesACompletedJobsRecord proves a cancel that arrives after
+// the job completed does not replace its result with a failure.
+func TestCancelJob_LeavesACompletedJobsRecord(t *testing.T) {
+	kv := newMockKVStore()
+	svc := newTestService(t)
+	svc.kvStore = kv
+	jobID := launchEndedJob(t, svc, "cancel-after-completion", nil)
+
+	before, status := storedJobRecord(t, kv, "acme", jobID)
+	if status.State != JobStateCompleted {
+		t.Fatalf("stored state before the cancel = %q, want %q", status.State, JobStateCompleted)
+	}
+
+	if err := svc.CancelJob(context.Background(), "acme", jobID); err != nil {
+		t.Fatalf("CancelJob: %v", err)
+	}
+
+	after, _ := storedJobRecord(t, kv, "acme", jobID)
+	if !bytes.Equal(before, after) {
+		t.Errorf("the cancel changed the record of a completed job:\nbefore %s\nafter  %s", before, after)
+	}
+	got, err := svc.GetJobStatus(context.Background(), "acme", jobID)
+	if err != nil {
+		t.Fatalf("GetJobStatus: %v", err)
+	}
+	if got.State != JobStateCompleted {
+		t.Errorf("GetJobStatus state = %q, want %q", got.State, JobStateCompleted)
+	}
+}
+
+// TestCancelJob_LeavesAFailedJobsRecord proves a cancel that arrives after the
+// job failed does not replace the reason it failed for.
+func TestCancelJob_LeavesAFailedJobsRecord(t *testing.T) {
+	kv := newMockKVStore()
+	svc := newTestService(t)
+	svc.kvStore = kv
+	jobID := launchEndedJob(t, svc, "cancel-after-failure", errors.New("the build is broken"))
+
+	before, status := storedJobRecord(t, kv, "acme", jobID)
+	if status.State != JobStateFailed {
+		t.Fatalf("stored state before the cancel = %q, want %q", status.State, JobStateFailed)
+	}
+
+	if err := svc.CancelJob(context.Background(), "acme", jobID); err != nil {
+		t.Fatalf("CancelJob: %v", err)
+	}
+
+	after, status := storedJobRecord(t, kv, "acme", jobID)
+	if !bytes.Equal(before, after) {
+		t.Errorf("the cancel changed the record of a failed job:\nbefore %s\nafter  %s", before, after)
+	}
+	if status.Error == "cancelled by user" {
+		t.Error("the cancel replaced the job's own failure")
+	}
+}
+
+// TestCancelJob_LeavesARecordThatCompletedMeanwhile proves a job that
+// completes while it is being cancelled keeps its completed record.
+func TestCancelJob_LeavesARecordThatCompletedMeanwhile(t *testing.T) {
+	kv := newMockKVStore()
+	svc := newTestService(t)
+	svc.kvStore = kv
+	storeExecutingJob(t, svc, "tenant-cancel", "job-cancel", func() {
+		svc.persistJobStatus("tenant-cancel", &JobStatus{
+			JobID: "job-cancel", TenantID: "tenant-cancel", State: JobStateCompleted,
+		})
+	})
+
+	if err := svc.CancelJob(context.Background(), "tenant-cancel", "job-cancel"); err != nil {
+		t.Fatalf("CancelJob: %v", err)
+	}
+
+	if _, status := storedJobRecord(t, kv, "tenant-cancel", "job-cancel"); status.State != JobStateCompleted {
+		t.Errorf("stored state = %q, want %q", status.State, JobStateCompleted)
+	}
+}
+
+// TestCancelJob_KeepsTheRestOfTheRecord proves the cancel of a running job
+// changes how the job ended and nothing else the record says about it.
+func TestCancelJob_KeepsTheRestOfTheRecord(t *testing.T) {
+	kv := newMockKVStore()
+	svc := newTestService(t)
+	svc.kvStore = kv
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	snapshot := storeExecutingJob(t, svc, "tenant-cancel", "job-cancel", cancel)
+
+	if err := svc.CancelJob(context.Background(), "tenant-cancel", "job-cancel"); err != nil {
+		t.Fatalf("CancelJob: %v", err)
+	}
+
+	if ctx.Err() == nil {
+		t.Error("the job's context was not cancelled")
+	}
+	_, status := storedJobRecord(t, kv, "tenant-cancel", "job-cancel")
+	if status.State != JobStateFailed || status.Error != "cancelled by user" {
+		t.Errorf("stored state, error = %q, %q, want %q, %q",
+			status.State, status.Error, JobStateFailed, "cancelled by user")
+	}
+	if status.Runner != "cancelled-runner" {
+		t.Errorf("stored runner = %q, want %q", status.Runner, "cancelled-runner")
+	}
+	if status.TaskID != "task-cancel" {
+		t.Errorf("stored task = %q, want %q", status.TaskID, "task-cancel")
+	}
+	if status.StartedAt != snapshot.StartedAt {
+		t.Errorf("stored start = %d, want %d", status.StartedAt, snapshot.StartedAt)
+	}
+}
+
 // =============================================================================
 // Control Loop PersistFn / AuditFn Tests
 // =============================================================================

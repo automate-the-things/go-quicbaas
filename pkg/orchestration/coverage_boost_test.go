@@ -241,7 +241,7 @@ func TestTypedErrors(t *testing.T) {
 				t.Fatal("expected non-empty error string")
 			}
 			for _, want := range tt.wantSubstrs {
-				if !containsStr(got, want) {
+				if !strings.Contains(got, want) {
 					t.Errorf("Error() = %q, want it to contain %q", got, want)
 				}
 			}
@@ -613,8 +613,31 @@ func TestOrchestrator_AgentHeartbeat(t *testing.T) {
 		t.Fatalf("RegisterFleetNode: %v", err)
 	}
 
+	before, err := impl.GetFleetNode(ctx, "tenant-1", resp.Node.ID)
+	if err != nil {
+		t.Fatalf("GetFleetNode before the heartbeat: %v", err)
+	}
+	if before.Status != FleetNodeStatusRegistered {
+		t.Fatalf("status before the heartbeat = %v, want %v", before.Status, FleetNodeStatusRegistered)
+	}
+	beatAt := time.Now().UnixNano()
+
 	if err := impl.FleetNodeHeartbeat(ctx, "tenant-1", resp.Node.ID, nil); err != nil {
 		t.Fatalf("FleetNodeHeartbeat: %v", err)
+	}
+
+	after, err := impl.GetFleetNode(ctx, "tenant-1", resp.Node.ID)
+	if err != nil {
+		t.Fatalf("GetFleetNode after the heartbeat: %v", err)
+	}
+	if after.Status != FleetNodeStatusRunning {
+		t.Errorf("status after the heartbeat = %v, want %v", after.Status, FleetNodeStatusRunning)
+	}
+	if after.LastSeen < beatAt {
+		t.Errorf("last seen = %d, want the heartbeat's time, %d or later", after.LastSeen, beatAt)
+	}
+	if after.Version != before.Version+1 {
+		t.Errorf("version = %d, want %d", after.Version, before.Version+1)
 	}
 }
 
@@ -756,11 +779,11 @@ func TestRemoteACPBackend_AuthCtxNoToken(t *testing.T) {
 
 	// nil TokenSource — exercises the authCtx base path without token injection.
 	backend, err := NewRemoteACPBackend(RemoteACPBackendDeps{
-		Registration: newDaemonRegistration(),
-		Backend:      "acp",
-		Logger:       &agentTestLogger{},
-		ConnDialer:   daemon.dialer(),
-		TokenSource:  nil,
+		Registration:      newDaemonRegistration(),
+		Backend:           "acp",
+		Logger:            &agentTestLogger{},
+		InProcessListener: daemon.lis,
+		TokenSource:       nil,
 	})
 	if err != nil {
 		t.Fatalf("NewRemoteACPBackend: %v", err)
@@ -788,6 +811,7 @@ func TestRemoteACPBackend_DialFailure(t *testing.T) {
 		Registration: newDaemonRegistration(),
 		Backend:      "acp",
 		Logger:       &agentTestLogger{},
+		TokenSource:  testBearerTokenSource(),
 		ConnDialer:   failDialer,
 	})
 	if err != nil {
@@ -803,7 +827,7 @@ func TestRemoteACPBackend_DialFailure(t *testing.T) {
 	if !errors.As(err, &dialErr) {
 		t.Fatalf("expected *RemoteBackendDialError, got %T: %v", err, err)
 	}
-	if !containsStr(dialErr.Error(), "daemon.test:9091") {
+	if !strings.Contains(dialErr.Error(), "daemon.test:9091") {
 		t.Errorf("expected host in dial error, got %q", dialErr.Error())
 	}
 }
@@ -1073,10 +1097,10 @@ func TestRemoteACPBackend_RPCError(t *testing.T) {
 			t.Parallel()
 			daemon := startBufconnDaemon(t, tt.server)
 			backend, err := NewRemoteACPBackend(RemoteACPBackendDeps{
-				Registration: newDaemonRegistration(),
-				Backend:      "acp",
-				Logger:       &agentTestLogger{},
-				ConnDialer:   daemon.dialer(),
+				Registration:      newDaemonRegistration(),
+				Backend:           "acp",
+				Logger:            &agentTestLogger{},
+				InProcessListener: daemon.lis,
 			})
 			if err != nil {
 				t.Fatalf("NewRemoteACPBackend: %v", err)
@@ -1115,10 +1139,10 @@ func TestControlLoop_IsConstrainedWorkflowMode(t *testing.T) {
 		t.Error("expected false when workflow mode is autonomous")
 	}
 
-	// Workflow in canned mode: constrained.
-	cl.workflow = &WorkflowDefinition{Mode: WorkflowModeCanned}
+	// Workflow in constrained mode.
+	cl.workflow = &WorkflowDefinition{Mode: WorkflowModeConstrained}
 	if !cl.isConstrainedWorkflowMode() {
-		t.Error("expected true when workflow mode is canned")
+		t.Error("expected true when workflow mode is constrained")
 	}
 
 	// Workflow in constrained mode: also constrained.
@@ -5950,7 +5974,7 @@ func TestControlLoop_ResolveBackendForMode_DefaultCase(t *testing.T) {
 	cl := NewControlLoop(impl, &peerTestLogger{})
 	cl.job.Config = &JobConfig{LeadBackend: "acp"}
 
-	// Set workflow with an unrecognized mode (not canned/constrained/autonomous).
+	// Set workflow with an unrecognized mode (not constrained/autonomous).
 	cl.workflow = &WorkflowDefinition{
 		Name: "default-mode-wf",
 		Mode: WorkflowMode("unknown-mode"),

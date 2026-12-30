@@ -26,18 +26,12 @@ import (
 // The merge result — verify what the GATE will judge
 // =============================================================================
 //
-// VERIFICATION AND THE GATE USED TO JUDGE DIFFERENT TREES. Verification ran
-// the binding's commands on the branch exactly as the container held it; the
-// forge's "Merge Result" job runs its checks on the pull request MERGED WITH
-// ITS BASE. A branch that is behind its base by a commit fixing an
-// environment-sensitive test therefore failed here and passed there, and the
-// round of feedback the worker got was about a defect main had already fixed.
-//
-// Measured on go-quicbaas #965 (2026-09-22, attempt 3): a branch head one
-// commit behind `origin/main` failed two tests that 8218676c had already
-// fixed, and the attempt spent a whole round — six minutes and one of its
-// turns — merging `origin/main` to make the same commands pass. The same
-// thing cost #966 a round earlier the same evening.
+// VERIFICATION AND THE GATE MUST JUDGE THE SAME TREE. The forge's "Merge
+// Result" job runs its checks on the pull request MERGED WITH ITS BASE. Were
+// the binding's commands run on the branch exactly as the container holds it, a
+// branch that is behind its base by a commit fixing a test would fail here and
+// pass there, and the worker would spend a round of feedback on a defect main
+// had already fixed.
 //
 // So the tree verification judges is the tree the gate will judge: the
 // branch with its base merged in, prepared in a THROWAWAY WORKTREE and never
@@ -63,7 +57,7 @@ import (
 //
 // WHEN THE BRANCH IS LEVEL WITH ITS BASE NOTHING ELSE HAPPENS. There is no
 // worktree, no snapshot and no merge — one fetch and one count — and
-// verification runs exactly as it did before.
+// verification runs on the checkout itself.
 
 // mergeResultDirPrefix names the throwaway worktree, which is a SIBLING of
 // the project checkout rather than a directory inside it.

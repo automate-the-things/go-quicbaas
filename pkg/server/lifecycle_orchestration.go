@@ -437,6 +437,7 @@ func (s *Server) startOrchestration() error {
 		// replicate across raft peers and survive daemon restarts. The loader
 		// rehydrates from KV at boot.
 		wl := orchestration.NewWorkflowLoader()
+		var loadErr error
 		if s.qrdbClient != nil {
 			if kvClient, kvErr := s.qrdbClient.ForShard(1); kvErr != nil {
 				s.logger.WithFields(map[string]interface{}{
@@ -446,6 +447,7 @@ func (s *Server) startOrchestration() error {
 				persistor := newKVWorkflowPersistor(kvClient, 1)
 				wl.SetPersistor(persistor)
 				if n, rerr := wl.RehydrateAll(context.Background()); rerr != nil {
+					loadErr = rerr
 					s.logger.WithFields(map[string]interface{}{
 						"error": rerr.Error(),
 					}).Warn("Failed to rehydrate workflow definitions from KV; starting empty")
@@ -453,6 +455,9 @@ func (s *Server) startOrchestration() error {
 					s.logger.WithFields(map[string]interface{}{"count": n}).Infof("Rehydrated %d workflow definition(s) from internal KV store", n)
 				}
 			}
+		}
+		if err := s.registerProfileWorkflows(wl, loadErr); err != nil {
+			return err
 		}
 		wirer.SetWorkflowLoader(wl)
 		s.logger.Info("Workflow loader attached to orchestration service")
@@ -644,9 +649,17 @@ func (s *Server) startOrchestration() error {
 		// ledger writes (go-quicbaas#1058, ruling F6). A spent project or
 		// tenant is deferred with a typed reason, on the audit trail when the
 		// deferral starts.
+		scopeSpendOpts := []orchestration.ScopeSpendOption{orchestration.WithScopeSpendReporting(storeAuditor, logAdapter)}
+		spendPolicies, spendPoliciesErr := s.tenantPolicyProvider()
+		if spendPoliciesErr != nil {
+			return spendPoliciesErr
+		}
+		if spendPolicies != nil {
+			// Each tenant's signed spend document bounds it too.
+			scopeSpendOpts = append(scopeSpendOpts, orchestration.WithTenantSpendLookup(spendPolicies))
+		}
 		scopeSpend, scopeSpendErr := orchestration.NewScopeSpendAdmission(
-			orchestration.NewQuotaAuthority(consumption), tenantSpendPolicies,
-			orchestration.WithScopeSpendReporting(storeAuditor, logAdapter))
+			orchestration.NewQuotaAuthority(consumption), tenantSpendPolicies, scopeSpendOpts...)
 		if scopeSpendErr != nil {
 			return scopeSpendErr
 		}
@@ -745,8 +758,7 @@ func (s *Server) startOrchestration() error {
 			// access-token env key an account did not set for itself. Built-ins
 			// (Anthropic, OpenAI, OpenCode) are merged with whatever
 			// orchestration.account_providers configures.
-			accountProviders, providerErr := orchestration.NewAccountProviderRegistry(
-				accountProviderDescriptors(s.config.Orchestration.AccountProviders)...)
+			accountProviders, providerErr := orchestration.NewAccountProviderRegistry(s.accountProviders()...)
 			if providerErr != nil {
 				return providerErr
 			}
@@ -1024,6 +1036,7 @@ func (s *Server) startOrchestration() error {
 		if sweeper, sweepOK := agentSvc.(jobSweeper); sweepOK {
 			s.startOrchestrationSweeps(sweeper, leaseTTL/3)
 		}
+		s.startFleetPlacementSweep(agentSvc, orchKV, store)
 	}
 
 	// Attach to the QuicBaaS facade.

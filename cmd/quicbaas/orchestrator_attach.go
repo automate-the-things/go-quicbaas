@@ -120,6 +120,9 @@ func runOrchAttach(_ *cobra.Command, args []string) error {
 	}
 
 	for env := range events {
+		if env.Err != nil {
+			return formatError(env.Err)
+		}
 		if err := renderer.Render(env); err != nil {
 			return formatError(err)
 		}
@@ -207,18 +210,18 @@ func (p *prettyAttachRenderer) Render(env *orchestratorSDK.SessionEventEnvelope)
 	switch ev.Kind {
 	case "prompt_submitted":
 		if ev.Prompt != nil {
-			body = "\n  > " + truncateForPretty(ev.Prompt.Prompt, 1024)
+			body = "\n  > " + truncate(ev.Prompt.Prompt, 1024)
 		}
 	case "assistant_chunk":
 		if ev.AssistantChunk != nil {
-			body = "\n  " + truncateForPretty(ev.AssistantChunk.Text, 2048)
+			body = "\n  " + truncate(ev.AssistantChunk.Text, 2048)
 			if ev.AssistantChunk.StopReason != "" {
 				body += "\n  (stop: " + ev.AssistantChunk.StopReason + ")"
 			}
 		}
 	case "agent_thought":
 		if ev.Thought != nil {
-			body = "\n  ~ " + truncateForPretty(ev.Thought.Text, 1024)
+			body = "\n  ~ " + truncate(ev.Thought.Text, 1024)
 		}
 	case "tool_invocation":
 		if ev.ToolInvocation != nil {
@@ -230,7 +233,7 @@ func (p *prettyAttachRenderer) Render(env *orchestratorSDK.SessionEventEnvelope)
 			if ev.ToolResult.IsError {
 				label = "  → ERROR "
 			}
-			body = "\n" + label + truncateForPretty(ev.ToolResult.Content, 512)
+			body = "\n" + label + truncate(ev.ToolResult.Content, 512)
 		}
 	case "file_op":
 		if ev.FileOp != nil {
@@ -252,15 +255,6 @@ func (p *prettyAttachRenderer) Render(env *orchestratorSDK.SessionEventEnvelope)
 		return err
 	}
 	return nil
-}
-
-// truncateForPretty caps a string at n bytes with an ellipsis. Operators
-// reading the terminal rarely want 100KB assistant chunks inline.
-func truncateForPretty(s string, n int) string {
-	if len(s) <= n {
-		return s
-	}
-	return s[:n] + "…"
 }
 
 // jsonAttachRenderer emits one JSON object per line: the outer envelope's

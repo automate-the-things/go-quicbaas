@@ -32,6 +32,11 @@ QuicBaaS enforces a minimum of TLS 1.3 for all connections:
 | TLS 1.2 | Not supported | Superseded by TLS 1.3 minimum |
 | TLS 1.3 | Supported | Minimum version, required for all connections |
 
+The minimum holds for outbound connections too: a model provider, identity
+provider, forge or registry without TLS 1.3 is refused. The error reads
+`<host> does not speak TLS 1.3`, and in Go is a `*transport.PeerTLSVersionError`
+(`sdk/go/transport`). Put a TLS 1.3 proxy in front of such a server.
+
 ### FIPS-Approved Cipher Suites
 
 When FIPS mode is enabled (`security.fips_mode: true`), QuicBaaS restricts to FIPS 140-3 approved cipher suites:
@@ -40,16 +45,6 @@ When FIPS mode is enabled (`security.fips_mode: true`), QuicBaaS restricts to FI
 - `TLS_AES_128_GCM_SHA256`
 - `TLS_AES_256_GCM_SHA384`
 - `TLS_CHACHA20_POLY1305_SHA256`
-
-**TLS 1.2 Cipher Suites (ECDHE preferred):**
-- `TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256`
-- `TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384`
-- `TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256`
-- `TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384`
-
-**TLS 1.2 Cipher Suites (RSA key exchange):**
-- `TLS_RSA_WITH_AES_128_GCM_SHA256`
-- `TLS_RSA_WITH_AES_256_GCM_SHA384`
 
 ## Certificates
 
@@ -188,14 +183,6 @@ raft:
     cert_file: "/etc/quicbaas/certs/raft-node1.crt"
     key_file: "/etc/quicbaas/certs/raft-node1.key"
     ca_file: "/etc/quicbaas/certs/ca.crt"
-    min_version: "1.3"
-
-    # Optional: Restrict cipher suites
-    cipher_suites:
-      - TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384
-      - TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384
-      - TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256
-      - TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256
 ```
 
 **Certificate SANs for Raft nodes:**

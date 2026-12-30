@@ -69,7 +69,7 @@ func TestProcessExportAsync_UnrecordedErrorMarksExportFailed(t *testing.T) {
 
 	manager.processExportAsync(request.ID)
 
-	updated, err := manager.GetExportStatus(ctx, request.ID)
+	updated, err := manager.GetExportStatus(tenantCtx("tenant-async-export"), request.ID)
 	require.NoError(t, err)
 	assert.Equal(t, DataExportStatusFailed, updated.Status)
 	assert.Contains(t, updated.ErrorMessage, "injected completion write failure")
@@ -90,7 +90,7 @@ func TestMarkExportFailed_KeepsFinalStatus(t *testing.T) {
 
 	manager.markExportFailed(request.ID, "must not overwrite")
 
-	updated, err := manager.GetExportStatus(ctx, request.ID)
+	updated, err := manager.GetExportStatus(tenantCtx("tenant-final-export"), request.ID)
 	require.NoError(t, err)
 	assert.Equal(t, DataExportStatusCompleted, updated.Status)
 	assert.Empty(t, updated.ErrorMessage)
