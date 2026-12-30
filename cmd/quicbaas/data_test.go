@@ -2088,9 +2088,9 @@ func TestAuthCommandEdgeCases(t *testing.T) {
 		// Should succeed in deleting the token file
 		assert.NoError(t, err)
 
-		// Token file should be deleted
-		_, err = os.Stat(tokenFile)
-		assert.True(t, os.IsNotExist(err))
+		// The store directory may stay; the token must be gone
+		_, err = cli.LoadToken(tokenFile)
+		assert.True(t, os.IsNotExist(err), "Token should be deleted, got %v", err)
 	})
 
 	t.Run("status command with expired token", func(t *testing.T) {
