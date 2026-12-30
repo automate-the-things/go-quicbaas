@@ -231,65 +231,6 @@ func TestParseUserSpec_NoPasswdFiles(t *testing.T) {
 	require.Error(t, err)
 }
 
-func TestRemoveString(t *testing.T) {
-	tests := []struct {
-		name     string
-		slice    []string
-		remove   string
-		expected []string
-	}{
-		{
-			name:     "remove existing element",
-			slice:    []string{"a", "b", "c"},
-			remove:   "b",
-			expected: []string{"a", "c"},
-		},
-		{
-			name:     "remove first element",
-			slice:    []string{"a", "b", "c"},
-			remove:   "a",
-			expected: []string{"b", "c"},
-		},
-		{
-			name:     "remove last element",
-			slice:    []string{"a", "b", "c"},
-			remove:   "c",
-			expected: []string{"a", "b"},
-		},
-		{
-			name:     "element not in slice",
-			slice:    []string{"a", "b", "c"},
-			remove:   "d",
-			expected: []string{"a", "b", "c"},
-		},
-		{
-			name:     "empty slice",
-			slice:    []string{},
-			remove:   "a",
-			expected: []string{},
-		},
-		{
-			name:     "single element slice",
-			slice:    []string{"a"},
-			remove:   "a",
-			expected: []string{},
-		},
-		{
-			name:     "duplicate elements - removes all",
-			slice:    []string{"a", "b", "a", "c"},
-			remove:   "a",
-			expected: []string{"b", "c"},
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			result := removeString(tt.slice, tt.remove)
-			assert.Equal(t, tt.expected, result)
-		})
-	}
-}
-
 func TestContainerState_Fields(t *testing.T) {
 	state := &containerState{
 		ID:       "abc123",

@@ -11,23 +11,16 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-// Package secrets test helpers - shared test utilities and mocks.
-//go:build !production
-
 package secrets
 
 import (
 	"context"
-	"crypto"
 	"crypto/aes"
 	"crypto/cipher"
 	"strings"
 	"sync"
 	"time"
 
-	types "github.com/jeremyhahn/go-xkms/sdk/go"
-
-	"github.com/jeremyhahn/go-quicbaas/pkg/config"
 	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 )
@@ -173,208 +166,6 @@ func (m *testMockSecretsEncryptor) AddKey(keyIdentifier string, key []byte) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.keys[keyIdentifier] = key
-}
-
-// testMockKMSManager implements interfaces.KMSManager for testing.
-// This is a shared mock to avoid redeclaration errors.
-type testMockKMSManager struct {
-	mu                sync.RWMutex
-	keys              map[string][]byte
-	generateDataKeyFn func(ctx context.Context, attrs *types.KeyAttributes, keyBytes int) (plaintext, wrapped []byte, err error)
-	encryptFn         func(ctx context.Context, keyID string, plaintext, aad []byte) ([]byte, error)
-	decryptFn         func(ctx context.Context, keyID string, ciphertext, aad []byte) ([]byte, error)
-	generateKeyFn     func(ctx context.Context, attrs *types.KeyAttributes) (interface{}, error)
-	importKeyFn       func(ctx context.Context, keyID string, material []byte, algorithm string) (interface{}, error)
-	getKeyFn          func(ctx context.Context, keyID string) (interface{}, error)
-	listKeysFn        func(ctx context.Context, prefix string) ([]interface{}, error)
-	rotateKeyFn       func(ctx context.Context, keyID string) (interface{}, error)
-	revokeKeyFn       func(ctx context.Context, keyID string) error
-	deleteKeyFn       func(ctx context.Context, keyID string) error
-	signFn            func(ctx context.Context, keyID string, digest []byte, algorithm string) ([]byte, error)
-	verifyFn          func(ctx context.Context, keyID string, digest, signature []byte, algorithm string) (bool, error)
-	getBackendTypeFn  func() config.BackendType
-	isAvailableFn     func(ctx context.Context) bool
-	dataKeyCounter    int
-	encryptionCounter int
-	decryptionCounter int
-}
-
-func newTestMockKMSManager() *testMockKMSManager {
-	return &testMockKMSManager{
-		keys: make(map[string][]byte),
-	}
-}
-
-func (m *testMockKMSManager) GenerateDataKey(ctx context.Context, attrs *types.KeyAttributes, keyBytes int) (plaintext, wrapped []byte, err error) {
-	if m.generateDataKeyFn != nil {
-		return m.generateDataKeyFn(ctx, attrs, keyBytes)
-	}
-
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
-	// Generate plaintext key
-	plaintext = make([]byte, keyBytes)
-	for i := range plaintext {
-		plaintext[i] = byte(m.dataKeyCounter)
-	}
-	m.dataKeyCounter++
-
-	// Wrap the key (simple XOR for testing)
-	wrapped = make([]byte, keyBytes)
-	copy(wrapped, plaintext)
-	for i := range wrapped {
-		wrapped[i] ^= 0xFF
-	}
-
-	return plaintext, wrapped, nil
-}
-
-func (m *testMockKMSManager) Encrypt(ctx context.Context, keyID string, plaintext, aad []byte) ([]byte, error) {
-	if m.encryptFn != nil {
-		return m.encryptFn(ctx, keyID, plaintext, aad)
-	}
-
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.encryptionCounter++
-
-	// Simple XOR encryption for testing
-	ciphertext := make([]byte, len(plaintext))
-	copy(ciphertext, plaintext)
-	for i := range ciphertext {
-		ciphertext[i] ^= 0xFF
-	}
-
-	return ciphertext, nil
-}
-
-func (m *testMockKMSManager) Decrypt(ctx context.Context, keyID string, ciphertext, aad []byte) ([]byte, error) {
-	if m.decryptFn != nil {
-		return m.decryptFn(ctx, keyID, ciphertext, aad)
-	}
-
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.decryptionCounter++
-
-	// Simple XOR decryption for testing (same as encryption)
-	plaintext := make([]byte, len(ciphertext))
-	copy(plaintext, ciphertext)
-	for i := range plaintext {
-		plaintext[i] ^= 0xFF
-	}
-
-	return plaintext, nil
-}
-
-func (m *testMockKMSManager) GenerateKey(ctx context.Context, attrs *types.KeyAttributes) (interface{}, error) {
-	if m.generateKeyFn != nil {
-		return m.generateKeyFn(ctx, attrs)
-	}
-	return nil, nil
-}
-
-func (m *testMockKMSManager) ImportKey(ctx context.Context, keyID string, material []byte, algorithm string, _ bool) (interface{}, error) {
-	if m.importKeyFn != nil {
-		return m.importKeyFn(ctx, keyID, material, algorithm)
-	}
-	return nil, nil
-}
-
-func (m *testMockKMSManager) GetKey(ctx context.Context, keyID string) (interface{}, error) {
-	if m.getKeyFn != nil {
-		return m.getKeyFn(ctx, keyID)
-	}
-	return nil, nil
-}
-
-func (m *testMockKMSManager) UpdateStoredMetadata(metadata interface{}) error {
-	// No-op for mock
-	return nil
-}
-
-func (m *testMockKMSManager) ListKeys(ctx context.Context, prefix string) ([]interface{}, error) {
-	if m.listKeysFn != nil {
-		return m.listKeysFn(ctx, prefix)
-	}
-	return nil, nil
-}
-
-func (m *testMockKMSManager) RotateKey(ctx context.Context, keyID string) (interface{}, error) {
-	if m.rotateKeyFn != nil {
-		return m.rotateKeyFn(ctx, keyID)
-	}
-	return nil, nil
-}
-
-func (m *testMockKMSManager) RevokeKey(ctx context.Context, keyID string) error {
-	if m.revokeKeyFn != nil {
-		return m.revokeKeyFn(ctx, keyID)
-	}
-	return nil
-}
-
-func (m *testMockKMSManager) DeleteKey(ctx context.Context, keyID string) error {
-	if m.deleteKeyFn != nil {
-		return m.deleteKeyFn(ctx, keyID)
-	}
-	return nil
-}
-
-func (m *testMockKMSManager) EnableKey(ctx context.Context, keyID string) error {
-	return nil
-}
-
-func (m *testMockKMSManager) DisableKey(ctx context.Context, keyID string) error {
-	return nil
-}
-
-func (m *testMockKMSManager) Sign(ctx context.Context, keyID string, digest []byte, algorithm string) ([]byte, error) {
-	if m.signFn != nil {
-		return m.signFn(ctx, keyID, digest, algorithm)
-	}
-	return nil, nil
-}
-
-func (m *testMockKMSManager) Verify(ctx context.Context, keyID string, digest, signature []byte, algorithm string) (bool, error) {
-	if m.verifyFn != nil {
-		return m.verifyFn(ctx, keyID, digest, signature, algorithm)
-	}
-	return false, nil
-}
-
-func (m *testMockKMSManager) GetBackendType() config.BackendType {
-	if m.getBackendTypeFn != nil {
-		return m.getBackendTypeFn()
-	}
-	return config.BackendTypeSoftware
-}
-
-func (m *testMockKMSManager) IsAvailable(ctx context.Context) bool {
-	if m.isAvailableFn != nil {
-		return m.isAvailableFn(ctx)
-	}
-	return true
-}
-
-func (m *testMockKMSManager) Close() error {
-	return nil
-}
-
-func (m *testMockKMSManager) GetSupportedAlgorithms(ctx context.Context) ([]string, error) {
-	return []string{
-		"AES-128-GCM", "AES-192-GCM", "AES-256-GCM",
-		"CHACHA20-POLY1305",
-		"RSA-2048", "RSA-3072", "RSA-4096",
-		"ECDSA-P256", "ECDSA-P384", "ECDSA-P521",
-		"ED25519", "ED448",
-	}, nil
-}
-
-func (m *testMockKMSManager) GetPublicKey(ctx context.Context, keyID string) ([]byte, error) {
-	// Return mock public key bytes
-	return []byte("mock-public-key-" + keyID), nil
 }
 
 // testMockKVStore implements interfaces.KVStore for testing.
@@ -545,11 +336,4 @@ func (l *testMockLogger) WithFields(fields map[string]interface{}) interfaces.Lo
 
 func (l *testMockLogger) WithError(err error) interfaces.Logger {
 	return l
-}
-
-// Signer returns a crypto.Signer for the given keyID. Tests that don't
-// exercise the signer path receive a nil signer and no error; tests
-// that do can stub this by redefining the method on a wrapped type.
-func (m *testMockKMSManager) Signer(_ context.Context, _ string) (crypto.Signer, error) {
-	return nil, nil
 }

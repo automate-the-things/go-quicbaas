@@ -19,6 +19,7 @@ import (
 	"crypto/x509"
 	"net"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -278,7 +279,7 @@ func checkContainerRuntime(ctx context.Context, c Target, spec *Spec, identity r
 		stdout, _, err := c.Exec(ctx, runtimeInfoCommand(binary))
 		if err != nil {
 			reason := RuntimeNotResponding
-			if binary == "docker" && !containsString(identity.groups, "docker") && identity.uid != "0" {
+			if binary == "docker" && !slices.Contains(identity.groups, "docker") && identity.uid != "0" {
 				reason = RuntimeNotInGroup
 			}
 			// An installed runtime that fails outranks one that is absent:
@@ -421,13 +422,4 @@ func checkControlPlane(ctx context.Context, c Target, server string, caPEM []byt
 		return FailedCheck(CheckControlPlane, &ControlPlaneUnreachableError{Server: server, Addr: addr, Stage: "tls", Cause: err})
 	}
 	return PassedCheck(CheckControlPlane, addr+" verified against the deploy's CA")
-}
-
-func containsString(values []string, want string) bool {
-	for _, v := range values {
-		if v == want {
-			return true
-		}
-	}
-	return false
 }
