@@ -15,6 +15,7 @@ package unix
 
 import (
 	"context"
+	"maps"
 	"net"
 	"path/filepath"
 	"testing"
@@ -103,6 +104,22 @@ func TestTransport_TenantDisplayNameRoundTripOverUnixSocket(t *testing.T) {
 	}
 	if stored.Settings.DisplayName != "Acme Corp" || stored.Settings.MaxUsers != 42 {
 		t.Errorf("stored settings = %+v, want display name set and MaxUsers kept", stored.Settings)
+	}
+
+	// The responses carry max_users and mfa_required too.
+	settings := map[string]string{"max_users": "7", "mfa_required": "true", "office": "10.0.0.0/8"}
+	updated, err := client.Update(ctx, "acme", &iam.UpdateTenantRequest{Settings: settings})
+	if err != nil {
+		t.Fatalf("Update settings: %v", err)
+	}
+	if !maps.Equal(updated.Settings, settings) {
+		t.Errorf("updated Settings = %v, want %v", updated.Settings, settings)
+	}
+	if got, err = client.Get(ctx, "acme"); err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+	if !maps.Equal(got.Settings, settings) || got.DisplayName != "Acme Corp" {
+		t.Errorf("read Settings = %v, DisplayName = %q, want %v and Acme Corp", got.Settings, got.DisplayName, settings)
 	}
 
 	if _, err := client.Update(ctx, "ghost", &iam.UpdateTenantRequest{DisplayName: "Ghost"}); err == nil {
