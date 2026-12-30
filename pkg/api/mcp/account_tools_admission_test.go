@@ -18,6 +18,8 @@ package mcp
 import (
 	"context"
 	"errors"
+	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -208,6 +210,48 @@ func TestAccountTools_OrphanedAdmissionListRefusesAnUnknownSort(t *testing.T) {
 
 	require.ErrorIs(t, err, orchestration.ErrPageSortFieldUnknown)
 	require.ErrorContains(t, err, "no_such_field")
+}
+
+// TestAccountTools_OrphanedAdmissionUnknownSortIsInvalidInput checks the
+// result an MCP caller reads for a sort field the list does not order by: an
+// invalid input that names the field and the fields allowed.
+func TestAccountTools_OrphanedAdmissionUnknownSortIsInvalidInput(t *testing.T) {
+	reg := newAccountRegistry(t, (&operatorBoundAdmissions{}).service())
+	args := admissionArgs()
+	args["sort"] = "no_such_field"
+
+	_, err := reg.ExecuteTool(operatorCtx(), admissionListTool, args)
+	require.Error(t, err)
+
+	result := ToolErrorResult(nil, admissionListTool, err)
+	require.True(t, result.IsError)
+	require.Equal(t, mcptransport.ToolError{Code: mcptransport.MCPInvalidInput}, result.StructuredContent)
+	text, ok := mcpgo.AsTextContent(result.Content[0])
+	require.True(t, ok)
+	require.Contains(t, text.Text, "no_such_field")
+	require.Contains(t, text.Text, "allowed: "+strings.Join(orchestration.OrphanedTurnAdmissionPageSpec().SortFields(), ", "))
+}
+
+// TestAccountTools_OrphanedAdmissionAuditFailureHidesTheSinkError checks that a
+// clear refused because its audit write failed answers with the refusal's
+// stable text alone: the sink's own error, which names a file, stays on the
+// server.
+func TestAccountTools_OrphanedAdmissionAuditFailureHidesTheSinkError(t *testing.T) {
+	const madeUpPath = "/made-up/audit/node-audit.log"
+	writeFailed := fmt.Errorf("%w: %w", orchestration.ErrTurnAdmissionAuditUnavailable,
+		fmt.Errorf("write %s: no space left on device", madeUpPath))
+	reg := newAccountRegistry(t, refusingAdmissions(writeFailed))
+
+	_, err := reg.ExecuteTool(operatorCtx(), admissionClearTool, admissionArgs())
+	require.ErrorIs(t, err, orchestration.ErrTurnAdmissionAuditUnavailable)
+
+	result := ToolErrorResult(nil, admissionClearTool, err)
+	require.True(t, result.IsError)
+	require.Equal(t, mcptransport.ToolError{Code: mcptransport.MCPServiceUnavailable}, result.StructuredContent)
+	text, ok := mcpgo.AsTextContent(result.Content[0])
+	require.True(t, ok)
+	require.Equal(t, orchestration.ErrTurnAdmissionAuditUnavailable.Error(), text.Text)
+	require.NotContains(t, text.Text, madeUpPath)
 }
 
 func TestAccountTools_OrphanedAdmissionSchemas(t *testing.T) {

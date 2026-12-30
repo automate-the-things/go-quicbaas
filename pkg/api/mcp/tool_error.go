@@ -93,6 +93,18 @@ func ToolErrorResult(log *logger.Logger, tool string, err error) *mcpgo.CallTool
 // classification REST applies (qberrors.DescribesRequest). An error with no
 // class answers internal error, so it is sanitized like any server failure.
 func toolErrorMessage(log *logger.Logger, tool string, err error) string {
+	// A clear refused because its audit write failed answers with the refusal's
+	// stable text; the sink's own error can name a server file, so it is logged.
+	if stderrors.Is(err, orchestration.ErrTurnAdmissionAuditUnavailable) {
+		if log != nil {
+			log.WithFields(map[string]interface{}{
+				"component": "mcp-tool-error",
+				"tool":      tool,
+				"error":     err.Error(),
+			}).Warn("turn admission clear refused: audit write failed")
+		}
+		return orchestration.ErrTurnAdmissionAuditUnavailable.Error()
+	}
 	if caTenantRefusal(err) || pluginset.AsNotCompiled(err) != nil {
 		return err.Error()
 	}
@@ -224,6 +236,8 @@ var domainSentinelClasses = []struct {
 	{orchestration.ErrTurnAdmissionOperatorRequired, qberrors.ErrUnauthorized},
 	{orchestration.ErrTurnAdmissionAuditUnavailable, qberrors.ErrUnavailable},
 	{orchestration.ErrTurnAdmissionsUnsupported, qberrors.ErrUnavailable},
+	// A sort field the list does not order by; the text names it and the fields allowed.
+	{orchestration.ErrPageSortFieldUnknown, qberrors.ErrInvalidInput},
 }
 
 // domainErrorClass classes a project or SDLC service error, reporting false
