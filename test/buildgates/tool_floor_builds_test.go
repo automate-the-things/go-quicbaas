@@ -16,6 +16,7 @@ package buildgates
 import (
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -108,6 +109,83 @@ func TestFloorBuildProblems_NamesEachBrokenRecipe(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			got := strings.Join(floorBuildProblems(tc.recipe, []string{"tool"}), "\n")
+			if (tc.want == "") != (got == "") || !strings.Contains(got, tc.want) {
+				t.Errorf("problems = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// openTofuBuildSteps are the steps of the toolchain image's OpenTofu build, in
+// their order: the pinned commit, checked, then the floors applied together,
+// the tool resolved again, and the release build's flags (#4663).
+var openTofuBuildSteps = []string{
+	`tofu_commit="$(pin OPENTOFU_COMMIT)"`,
+	`git fetch -q --depth 1 https://github.com/opentofu/opentofu.git "${tofu_commit}";`,
+	`[ "$(git rev-parse HEAD)" = "${tofu_commit}" ] || {`,
+	floorLoop,
+	`go get $floors;`,
+	`go get ./cmd/tofu;`,
+	`go build -mod=readonly -trimpath -ldflags "-s -w -X 'github.com/opentofu/opentofu/version.dev=no'" -o "${GOBIN}/tofu" ./cmd/tofu;`,
+}
+
+// openTofuBuildProblems names each step of openTofuBuildSteps the recipe lacks
+// or runs out of order, and a download of OpenTofu's release binary.
+func openTofuBuildProblems(recipe string) []string {
+	var problems []string
+	if strings.Contains(recipe, "opentofu/opentofu/releases/download") {
+		problems = append(problems, "downloads the OpenTofu release binary, which links vulnerable modules")
+	}
+	rest := recipe
+	for _, step := range openTofuBuildSteps {
+		i := strings.Index(rest, step)
+		if i < 0 {
+			problems = append(problems, "no "+step+" after the step before it")
+			continue
+		}
+		rest = rest[i+len(step):]
+	}
+	for _, env := range []string{"GOSUMDB", "GONOSUMDB", "GOINSECURE", "GOPRIVATE", "GOFLAGS=-mod=mod"} {
+		if strings.Contains(recipe, env) {
+			problems = append(problems, "sets "+env+"; the modules are checked against go.sum and the checksum database")
+		}
+	}
+	return problems
+}
+
+func TestToolchainImage_BuildsOpenTofuFromSource(t *testing.T) {
+	const file = "build/docker/devcontainer/Dockerfile"
+	data, err := os.ReadFile(filepath.Join("..", "..", filepath.FromSlash(file)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, problem := range openTofuBuildProblems(string(data)) {
+		t.Errorf("%s: %s", file, problem)
+	}
+	mk, err := os.ReadFile(filepath.Join("..", "..", "pkg", "version", "toolchain.mk"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !regexp.MustCompile(`(?m)^OPENTOFU_COMMIT := [0-9a-f]{40}$`).Match(mk) {
+		t.Error("toolchain.mk pins no OPENTOFU_COMMIT, the full commit of the OPENTOFU_VERSION tag")
+	}
+	if !regexp.MustCompile(`(?m)^GO_TOOL_DEPENDENCY_FLOORS := .*github\.com/go-jose/go-jose/v4@v4\.1\.([6-9]|[1-9][0-9])\b`).Match(mk) {
+		t.Error("GO_TOOL_DEPENDENCY_FLOORS raises github.com/go-jose/go-jose/v4 to no version from v4.1.6 on")
+	}
+}
+
+func TestOpenTofuBuildProblems_NamesEachBrokenRecipe(t *testing.T) {
+	good := strings.Join(openTofuBuildSteps, " ")
+	for name, tc := range map[string]struct{ recipe, want string }{
+		"good":            {good, ""},
+		"release binary":  {good + " curl https://github.com/opentofu/opentofu/releases/download/v1/tofu.tar.gz", "release binary"},
+		"no commit check": {strings.Replace(good, openTofuBuildSteps[2], "", 1), "git rev-parse HEAD"},
+		"not again":       {strings.Replace(good, openTofuBuildSteps[5], "", 1), "go get ./cmd/tofu"},
+		"again too late":  {strings.Replace(good, openTofuBuildSteps[5], "", 1) + " " + openTofuBuildSteps[5], "go build"},
+		"no sum database": {good + " GOSUMDB=off", "GOSUMDB"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got := strings.Join(openTofuBuildProblems(tc.recipe), "\n")
 			if (tc.want == "") != (got == "") || !strings.Contains(got, tc.want) {
 				t.Errorf("problems = %q, want %q", got, tc.want)
 			}
