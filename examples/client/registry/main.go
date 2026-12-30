@@ -15,6 +15,14 @@
 // service instance under a lease, resolving the service, watching it from the
 // resolved revision, renewing the lease and deregistering. The registry is
 // served on every transport and scoped to the caller's tenant.
+//
+// Usage:
+//
+//	# gRPC (default transport)
+//	go run ./examples/client/registry -address localhost:9443 -ca-cert ca.pem -token "$TOKEN"
+//
+//	# REST
+//	go run ./examples/client/registry -transport rest -address https://localhost:8443 -ca-cert ca.pem -token "$TOKEN"
 package main
 
 import (
@@ -22,29 +30,25 @@ import (
 	"flag"
 	"fmt"
 	"log"
-	"time"
 
+	"github.com/jeremyhahn/go-quicbaas/examples/internal/clientflags"
 	quicbaas "github.com/jeremyhahn/go-quicbaas/sdk/go"
 )
 
 func main() {
-	transportType := flag.String("transport", "grpc", "Transport protocol (grpc, rest, quic)")
-	address := flag.String("address", "localhost:50051", "Server address")
+	conn := clientflags.Register(flag.CommandLine)
 	service := flag.String("service", "payments", "Service name to register under")
 	flag.Parse()
 
 	fmt.Println("=== QuicBaaS Service Registry Example ===")
-	fmt.Printf("Transport: %s\nAddress:   %s\nService:   %s\n\n", *transportType, *address, *service)
+	fmt.Printf("Transport: %s\nAddress:   %s\nService:   %s\n\n", conn.Transport, conn.Address, *service)
 
-	opts := []quicbaas.Option{quicbaas.WithTimeout(30 * time.Second)}
-	switch *transportType {
-	case "rest":
-		opts = append(opts, quicbaas.WithREST())
-	case "quic":
-		opts = append(opts, quicbaas.WithQUIC())
+	opts, err := conn.Options()
+	if err != nil {
+		log.Fatalf("Invalid flags: %v", err)
 	}
 
-	client, err := quicbaas.NewClient(*address, opts...)
+	client, err := quicbaas.NewClient(conn.Address, opts...)
 	if err != nil {
 		log.Fatalf("Failed to create client: %v", err)
 	}

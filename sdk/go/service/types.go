@@ -137,11 +137,17 @@ type (
 	// RedeployServiceRequest carries the signed release a redeploy rolls out.
 	RedeployServiceRequest = pkgservice.RedeployServiceRequest
 
+	// DeployJobRequest carries a signed job manifest to DeployJob.
+	DeployJobRequest = pkgservice.DeployJobRequest
+
 	// ServiceNameRequest names one of the caller tenant's services.
 	ServiceNameRequest = pkgservice.ServiceNameRequest
 
 	// ServiceRecord is one service's state, manifest and grant references.
 	ServiceRecord = pkgservice.ServiceRecord
+
+	// JobRecord is one job's state, manifest and grant references.
+	JobRecord = pkgservice.JobRecord
 
 	// ServicePlaneResolver answers the node's plane, built on first use, or
 	// why it cannot be built yet.
@@ -657,7 +663,16 @@ type (
 
 	// KeyVersionInfo represents information about a specific key version.
 	KeyVersionInfo = pkgservice.KeyVersionInfo
+
+	// KMSServiceOption configures the KMS service.
+	KMSServiceOption = pkgservice.KMSServiceOption
+
+	// KeyUseLogger records each use of a KMS key in the audit log.
+	KeyUseLogger = pkgservice.KeyUseLogger
 )
+
+// WithKeyUseLogger sets the logger that records each use of a key.
+var WithKeyUseLogger = pkgservice.WithKeyUseLogger
 
 // KeyAlgorithm constants.
 const (
