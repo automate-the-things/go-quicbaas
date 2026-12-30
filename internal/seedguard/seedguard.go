@@ -23,10 +23,10 @@
 package seedguard
 
 import (
-	"crypto/x509"
-	"encoding/pem"
 	"errors"
 	"strings"
+
+	"github.com/jeremyhahn/go-quicbaas/internal/pinnedkey"
 )
 
 // Typed errors returned by Validate, CheckStartup and TrustKey.
@@ -51,11 +51,6 @@ var (
 	// initialise a cluster without the seed.
 	ErrSeedNotApplied = errors.New("config: bootstrap.seed is set, but this build does not apply a seed at first boot yet")
 )
-
-// trustPEMType is the PEM block type of a PKIX SubjectPublicKeyInfo. The
-// key's algorithm is not checked here: the seed's signature scheme is
-// identified inside its signed envelope, and verification resolves it.
-const trustPEMType = "PUBLIC KEY"
 
 // Validate checks the bootstrap block. seed and trust are nil when their key
 // is absent. A seed that is present but blank returns ErrSeedBlank; a seed
@@ -97,25 +92,16 @@ func CheckStartup(seed, trust *string) error {
 
 // TrustKey returns the DER bytes of the pinned public key, or
 // ErrSeedTrustNotPublicKey when trust is not exactly one PEM "PUBLIC KEY"
-// block whose bytes parse as one PKIX public key. Nothing but whitespace may
-// precede the block's BEGIN line: pem.Decode skips any text before it, so
-// that is checked here.
+// block whose bytes parse as one PKIX public key. Only whitespace may stand
+// around the block. A hybrid pair is refused: a seed has one pinned key.
 func TrustKey(trust string) ([]byte, error) {
-	trust = strings.TrimSpace(trust)
-	// pem.Decode passes over a BEGIN/END pair it cannot decode and returns
-	// the next block, so a broken first block would be skipped. Exactly one
-	// BEGIN line, at the first byte, means the decoded block is that one.
-	if !strings.HasPrefix(trust, "-----BEGIN "+trustPEMType+"-----") ||
-		strings.Count(trust, "-----BEGIN") != 1 {
+	keys, err := pinnedkey.Parse(trust)
+	if err != nil {
 		return nil, ErrSeedTrustNotPublicKey
 	}
-	block, rest := pem.Decode([]byte(trust))
-	if block == nil || block.Type != trustPEMType || len(block.Bytes) == 0 ||
-		len(block.Headers) != 0 || len(strings.TrimSpace(string(rest))) != 0 {
+	der := keys.DER()
+	if len(der) != 1 {
 		return nil, ErrSeedTrustNotPublicKey
 	}
-	if _, err := x509.ParsePKIXPublicKey(block.Bytes); err != nil {
-		return nil, ErrSeedTrustNotPublicKey
-	}
-	return block.Bytes, nil
+	return der[0], nil
 }
