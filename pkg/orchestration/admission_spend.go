@@ -86,6 +86,10 @@ type scopeSpendAdmission struct {
 	quota   QuotaAuthority
 	tenants TenantSpendPolicyStore
 
+	// signed answers a tenant's signed spend document; nil when the daemon
+	// has none to read. See WithTenantSpendLookup.
+	signed TenantSpendLookup
+
 	// auditor and logger receive the deferral report; the metric is always
 	// counted. See WithScopeSpendReporting.
 	auditor StoreAuditor
@@ -95,6 +99,14 @@ type scopeSpendAdmission struct {
 	// project that stays spent is reported once.
 	reportMu sync.Mutex
 	reported map[string]string
+}
+
+// TenantSpendLookup answers the spend limits of a tenant's signed spend
+// policy. Nil limits with a nil error mean the tenant has no such policy; an
+// error leaves the spend verdict undecided, since a policy that cannot be
+// read or verified is never treated as no policy.
+type TenantSpendLookup interface {
+	LookupSpendLimits(ctx context.Context, tenantID string) (*SpendLimits, error)
 }
 
 // ScopeSpendOption configures NewScopeSpendAdmission.
@@ -107,6 +119,13 @@ func WithScopeSpendReporting(auditor StoreAuditor, logger interfaces.Logger) Sco
 		s.auditor = auditor
 		s.logger = logger
 	}
+}
+
+// WithTenantSpendLookup also holds each tenant to the limits of its signed
+// spend policy. Both sets of limits must admit, so the signed policy only
+// tightens the tenant's own.
+func WithTenantSpendLookup(lookup TenantSpendLookup) ScopeSpendOption {
+	return func(s *scopeSpendAdmission) { s.signed = lookup }
 }
 
 // Compile-time interface satisfaction check.
@@ -143,6 +162,19 @@ func (s *scopeSpendAdmission) ScopeSpend(ctx context.Context, project *Project, 
 		AdmissionAxisTenantSpend, "tenant "+project.TenantID, now)
 	if err != nil {
 		return ScopeSpendVerdict{}, err
+	}
+	if !verdict.Deferred && s.signed != nil {
+		limits, lookupErr := s.signed.LookupSpendLimits(tenantCtx, project.TenantID)
+		if lookupErr != nil {
+			return ScopeSpendVerdict{}, &AdmissionUndecidableError{Input: "signed spend policy of tenant " + project.TenantID, Cause: lookupErr}
+		}
+		if limits != nil {
+			verdict, err = s.judge(tenantCtx, ScopeAdmitRequest{TenantID: project.TenantID, Limits: *limits},
+				AdmissionAxisTenantSpend, "tenant "+project.TenantID, now)
+			if err != nil {
+				return ScopeSpendVerdict{}, err
+			}
+		}
 	}
 	if !verdict.Deferred {
 		verdict, err = s.judge(tenantCtx, ScopeAdmitRequest{TenantID: project.TenantID, ProjectID: project.ID, Limits: project.Spend},

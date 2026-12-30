@@ -23,6 +23,7 @@ import (
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
+	"github.com/jeremyhahn/go-quicbaas/pkg/testutil/poll"
 )
 
 // testLoggerWriteBack creates a logger for testing.
@@ -210,8 +211,10 @@ func TestCacheManager_WriteBackPolicy(t *testing.T) {
 		err = cm.Set(ctx, "key3", []byte("value3"))
 		require.NoError(t, err)
 
-		// Wait for async writeback to complete
-		time.Sleep(100 * time.Millisecond)
+		// The writeback runs in its own goroutine; wait for its metric.
+		poll.Until(t, 10*time.Second, func() bool {
+			return cm.GetMetrics().Get("writeback_success") == 1
+		}, "the evicted entry was never written back")
 
 		// L2 should now have the evicted entry
 		assert.Equal(t, 1, mockL2.Len())
@@ -298,8 +301,10 @@ func TestCacheManager_WriteBackPolicy(t *testing.T) {
 		err = cm.Set(ctx, "key2", []byte("value2"))
 		require.NoError(t, err)
 
-		// Wait for async writeback attempt
-		time.Sleep(100 * time.Millisecond)
+		// The writeback runs in its own goroutine; wait for its metric.
+		poll.Until(t, 10*time.Second, func() bool {
+			return cm.GetMetrics().Get("writeback_failures") == 1
+		}, "the failed writeback was never counted")
 
 		// Verify metrics track the failure
 		metrics := cm.GetMetrics()
@@ -391,8 +396,12 @@ func TestCacheManager_ConcurrentWriteBack(t *testing.T) {
 			<-done
 		}
 
-		// Wait for writebacks to complete
-		time.Sleep(200 * time.Millisecond)
+		// Each eviction starts one writeback goroutine; wait for all of them.
+		evictions := cm.l1Cache.EvictionCount()
+		poll.Until(t, 10*time.Second, func() bool {
+			m := cm.GetMetrics()
+			return m.Get("writeback_success")+m.Get("writeback_failures") == evictions
+		}, "not every one of %d evictions was written back", evictions)
 
 		// Verify L1 is at capacity
 		assert.Equal(t, 5, cm.l1Cache.Len())

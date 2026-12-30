@@ -40,6 +40,18 @@ var (
 	ErrFilterParamInvalid = errors.New("filter: invalid parameter")
 )
 
+// IsListParamError reports whether err is a refused list parameter — an
+// unreadable limit or offset, a sort field the endpoint does not order by, or
+// a filter value of the wrong type.
+//
+// It is the ONE classification every transport uses, so a parameter refused as
+// the caller's mistake on one is never a server fault on another.
+func IsListParamError(err error) bool {
+	return errors.Is(err, ErrPageParamInvalid) ||
+		errors.Is(err, ErrPageSortFieldUnknown) ||
+		errors.Is(err, ErrFilterParamInvalid)
+}
+
 // =============================================================================
 // Paging Typed Errors
 // =============================================================================
