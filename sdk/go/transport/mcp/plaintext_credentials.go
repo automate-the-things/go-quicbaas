@@ -15,14 +15,7 @@ package mcp
 
 import (
 	stderrors "errors"
-
-	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
 )
-
-// ErrInsecureRedirect is transport.ErrInsecureRedirect, the shared
-// credential-redirect refusal, under the name this package exported before
-// the policy moved to sdk/go/transport. errors.Is matches either name.
-var ErrInsecureRedirect = transport.ErrInsecureRedirect
 
 // ErrPlaintextBearer is wrapped by the error a request returns when the
 // transport refuses to send a credential header (any header

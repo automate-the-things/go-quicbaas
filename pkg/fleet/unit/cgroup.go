@@ -3,6 +3,7 @@ package unit
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -24,6 +25,31 @@ type Limits struct {
 	CPUMax string
 }
 
+// any reports whether a limit is set.
+func (l Limits) any() bool {
+	return l.MemoryMax > 0 || l.CPUMax != ""
+}
+
+// UnenforceableLimitError is a unit with a memory or cpu limit on a node whose
+// cgroup placement is disabled: nothing would hold the unit to its limit, so
+// it is not started.
+type UnenforceableLimitError struct {
+	Unit   string
+	Limits Limits
+}
+
+func (e *UnenforceableLimitError) Error() string {
+	var limits []string
+	if e.Limits.MemoryMax > 0 {
+		limits = append(limits, "memory.max "+strconv.FormatInt(e.Limits.MemoryMax, 10))
+	}
+	if e.Limits.CPUMax != "" {
+		limits = append(limits, "cpu.max "+strconv.Quote(e.Limits.CPUMax))
+	}
+	return fmt.Sprintf("unit: limits of %q cannot be enforced, cgroup placement is disabled: %s",
+		e.Unit, strings.Join(limits, ", "))
+}
+
 // CgroupManager creates one cgroup v2 leaf per unit under a parent
 // directory, writes the unit's limits into it, and hands the supervisor an
 // open directory descriptor so the kernel places the unit's process in the
@@ -33,7 +59,7 @@ type CgroupManager struct {
 	Root string
 	// Parent is the directory under Root that holds one leaf per unit.
 	// Empty disables cgroup placement entirely, which is what a developer
-	// machine and the unit tests use.
+	// machine and the unit tests use; a unit with a limit is then refused.
 	Parent string
 }
 
@@ -70,10 +96,14 @@ func (m *CgroupManager) leafPath(name string) (string, error) {
 // finalized, and the descriptor from being closed, while the process is
 // still being cloned into it.
 //
-// A disabled manager returns a nil file and no error: a host without a
-// writable cgroup tree still runs its units.
+// A disabled manager returns a nil file and no error for a unit without
+// limits, which runs without a leaf. A unit with a limit is refused with an
+// UnenforceableLimitError, because without a leaf nothing enforces the limit.
 func (m *CgroupManager) Prepare(name string, limits Limits) (*os.File, error) {
 	if !m.Enabled() {
+		if limits.any() {
+			return nil, &UnenforceableLimitError{Unit: name, Limits: limits}
+		}
 		return nil, nil
 	}
 	path, err := m.leafPath(name)

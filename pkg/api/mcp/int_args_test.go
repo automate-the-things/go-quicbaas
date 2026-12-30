@@ -183,6 +183,49 @@ func TestCappedIntArg(t *testing.T) {
 	}
 }
 
+// TestOptionalVersionArg proves that a version is read whole or refused under
+// the name of its argument, and that only an absent or null one is nil.
+func TestOptionalVersionArg(t *testing.T) {
+	version := func(v uint64) *uint64 { return &v }
+	tests := []struct {
+		name    string
+		args    map[string]interface{}
+		want    *uint64
+		wantErr bool
+	}{
+		{name: "absent", args: map[string]interface{}{}},
+		{name: "null", args: map[string]interface{}{"version": nil}},
+		{name: "zero", args: map[string]interface{}{"version": float64(0)}, want: version(0)},
+		{name: "number", args: map[string]interface{}{"version": float64(1)}, want: version(1)},
+		{name: "string", args: map[string]interface{}{"version": "1"}, want: version(1)},
+		{name: "largest", args: map[string]interface{}{"version": "18446744073709551615"}, want: version(math.MaxUint64)},
+		{name: "boolean", args: map[string]interface{}{"version": true}, wantErr: true},
+		{name: "fraction", args: map[string]interface{}{"version": 0.5}, wantErr: true},
+		{name: "empty string", args: map[string]interface{}{"version": ""}, wantErr: true},
+		{name: "not a number", args: map[string]interface{}{"version": "abc"}, wantErr: true},
+		{name: "negative", args: map[string]interface{}{"version": float64(-1)}, wantErr: true},
+		{name: "list", args: map[string]interface{}{"version": []interface{}{float64(1)}}, wantErr: true},
+		{name: "object", args: map[string]interface{}{"version": map[string]interface{}{}}, wantErr: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := optionalVersionArg(tt.args, "version")
+
+			if tt.wantErr {
+				require.Nil(t, got)
+				var refused *qberrors.QBError
+				require.ErrorAs(t, err, &refused)
+				require.Equal(t, qberrors.ErrInvalidInput, refused.Code)
+				require.ErrorContains(t, err, "invalid version")
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tt.want, got)
+		})
+	}
+}
+
 // TestIntArgs_HandlersRefuseOutOfRange drives handlers whose arguments are
 // read before any service is reached, so the refusal is the handler's own.
 func TestIntArgs_HandlersRefuseOutOfRange(t *testing.T) {
