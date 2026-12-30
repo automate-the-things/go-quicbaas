@@ -23,11 +23,10 @@ import (
 // =============================================================================
 //
 // A runner writes its own errors into the job log in the same annotation the
-// change's failures use, "##[error]". Read as a failure of the change, the
-// teardown error of go-luks2 PR #203 (2026-09-22) — every step and post-step
-// green, then "Error while stop job container: … volume is in use" — vetoed
-// every void rule and sent a docs-only change back to its worker, who spent a
-// round proving the diff was fine before the task escalated to the owner.
+// change's failures use, "##[error]". Read as a failure of the change, a
+// teardown error — every step and post-step green, then "Error while stop job
+// container: … volume is in use" — would veto every void rule and send a
+// sound change back to its worker, who has nothing to fix.
 //
 // So the runner's own lines are named HERE, once, and read two ways: as the
 // signature of ruleRunnerInfrastructure, and as lines failureLine refuses to
@@ -47,7 +46,7 @@ type runnerInfraSignature struct {
 var runnerInfraSignatures = map[string]runnerInfraSignature{
 	// act_runner, after "Cleaning up container for job …": the daemon did
 	// not remove the job container in time, then refused because a volume
-	// was still attached. Captured on go-luks2 PR #203.
+	// was still attached.
 	"error while stop job container":                       {signature: SignatureRunnerTeardown},
 	"timed out waiting for the daemon to remove container": {signature: SignatureRunnerTeardown},
 	// Alone, "volume is in use" is ordinary Docker vocabulary a project's own
