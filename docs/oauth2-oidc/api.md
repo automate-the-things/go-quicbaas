@@ -42,7 +42,7 @@ Paths under `/api/v1/tenants/{tenant_id}` are written `…/`. `IAM()` is
 | Read a client | `GET …/apps/{client_id}` | `IAMService/GetApp` | `quicbaas_iam_app_get` | `IAM().App().Get` | `apps:read` |
 | List clients | `GET …/apps/` | `IAMService/ListApps` | `quicbaas_iam_app_list` | `IAM().App().List` | `apps:list` |
 | Update a client | `PUT …/apps/{client_id}` | `IAMService/UpdateApp` | `quicbaas_iam_app_update` | `IAM().App().Update` | `apps:update` |
-| Rotate a client secret | `POST …/apps/{client_id}/rotate-secret` | `IAMService/RotateAppSecret` | `quicbaas_iam_app_rotate_secret` | `IAM().App().RotateSecret` | `tenants:create` |
+| Rotate a client secret | `POST …/apps/{client_id}/rotate-secret` | `IAMService/RotateAppSecret` | `quicbaas_iam_app_rotate_secret` | `IAM().App().RotateSecret` | `tenants:update`, and the caller must be able to grant every scope the client holds |
 | Delete a client | `DELETE …/apps/{client_id}` | `IAMService/DeleteApp` | `quicbaas_iam_app_delete` | `IAM().App().Delete` | `apps:delete` |
 | Create a provider | `POST …/providers/` | `FederationService/CreateProvider` | `MISSING` | `IAM().CreateProvider` | `identity_providers:create` |
 | Read a provider | `GET …/providers/{provider_id}` | `FederationService/GetProvider` | `quicbaas_iam_federation_getprovider` | `IAM().GetProvider` | `identity_providers:read` |

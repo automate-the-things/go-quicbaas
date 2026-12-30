@@ -717,6 +717,13 @@ Response:
 POST /api/v1/tenants/{tenant_id}/apps/{client_id}/rotate-secret
 ```
 
+Requires `tenants:update` in the URL tenant, on REST, gRPC
+(`IAMService/RotateAppSecret`) and MCP (`quicbaas_iam_app_rotate_secret`):
+the tenant's Admin holds it. The caller must also be able to grant every
+scope the client holds; otherwise the rotation is refused with 403 and the
+old secret stays valid. A system principal that names another tenant is
+refused.
+
 ---
 
 ## Policy API
