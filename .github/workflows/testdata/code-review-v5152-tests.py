@@ -40,8 +40,10 @@ WORKFLOW = pathlib.Path(sys.argv[1]) if len(sys.argv) > 1 else HERE.parent / "co
 # the header checks read the header and it, in that order.
 _CL = WORKFLOW.parent / "CHANGELOG-code-review.md"
 CHANGELOG = _CL.read_text().split("```text\n", 1)[-1].rsplit("```", 1)[0] if _CL.is_file() else ""
-# The full entries, with the pull requests behind them, are in the history file (not copied to a project).
-HISTORY = (HERE.parent / "CHANGELOG-code-review-history.md").read_text()
+# The history file, with the pull requests behind each entry, exists only in the template repository,
+# so it is read, and its entry checked, there alone; a project checks its changelog's entry instead.
+TEMPLATE = HERE.parents[1].name == "github-actions" and HERE.parents[2].name == "templates"
+HISTORY = (HERE.parent / "CHANGELOG-code-review-history.md").read_text() if TEMPLATE else ""
 REQUIRED = "Code Review (codex)"
 SHA = "a" * 40
 READY = ("code-review", "task:ready")
@@ -94,11 +96,13 @@ def section_v(src):
     head = src.split("\njobs:\n")[0] + "\n" + CHANGELOG
     a, b = head.find("\n# v5.15.2 ("), head.find("\n# v5.15.1 (")
     check(0 <= a < b, "V2 the v5.15.2 changelog entry comes before v5.15.1's")
-    a, b = HISTORY.find("\n# v5.15.2 ("), HISTORY.find("\n# v5.15.1 (")
-    check(0 <= a < b, "V2 the history's v5.15.2 entry comes before v5.15.1's")
-    entry = HISTORY[a:b]
-    check("#2518" in entry and "go-luks2 #548" in entry and "code-review-v5152-tests.py" in entry,
-          "V3 the entry names go-xkms #2518, go-luks2 #548 and this test file")
+    entry = head[a:b]
+    if TEMPLATE:
+        a, b = HISTORY.find("\n# v5.15.2 ("), HISTORY.find("\n# v5.15.1 (")
+        check(0 <= a < b, "V2 the history's v5.15.2 entry comes before v5.15.1's")
+        entry = HISTORY[a:b]
+        check("#2518" in entry and "go-luks2 #548" in entry and "code-review-v5152-tests.py" in entry,
+              "V3 the entry names go-xkms #2518, go-luks2 #548 and this test file")
     check(re.search(r"\b(?:\d{1,3}\.){3}\d{1,3}\b", src) is None, "V4 the workflow holds no IP address")
     check(re.search(r"\bCA\b", entry) is None, "V5 the entry says Tenant Agent, never the abbreviation")
 
