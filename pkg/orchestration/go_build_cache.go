@@ -23,10 +23,9 @@ import (
 // =============================================================================
 //
 // A worker container that runs `go build` or `go test` fills GOMODCACHE and
-// GOCACHE inside its own writable layer. Measured on the burn-in node on
-// 2026-09-24, that was 9-12 GB of every 10-15 GB container: 2 GB of modules
-// and 7-10 GB of build cache, rebuilt from nothing by every container. Go's
-// module and build caches are safe for concurrent use by several processes
+// GOCACHE inside its own writable layer. That is most of the
+// container's size, gigabytes of it, rebuilt from nothing by every container.
+// Go's module and build caches are safe for concurrent use by several processes
 // (both lock with file locks), so one host-side copy serves every container.
 //
 // THE CACHE IS KEYED BY TENANT. A worker has full control of its container,
