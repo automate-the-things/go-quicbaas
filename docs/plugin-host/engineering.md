@@ -1,7 +1,7 @@
 # Extension host and call context
 
-> **Status: NORMATIVE** · Scope: go-quicbaas · Last verified: 2026-12-19
-> Conflicts with this document are defects. Fix them here first.
+> **Status: NORMATIVE** · Last verified: 2026-12-27
+> Planned. Only the parts under [On main](#on-main) exist.
 
 How the host serves a plugin's services, how a plugin reaches the host, and
 how a plugin's front end, secrets and outbound calls are carried. Rows
@@ -19,7 +19,25 @@ capability grant
 the unit runtime contract
 ([native-descriptor/engineering.md](../native-descriptor/engineering.md) §4.7);
 the policy model ([service-policy/engineering.md](../service-policy/engineering.md));
-the cryptographic agility contract (go-xkms `docs/crypto-agility/engineering.md`).
+the cryptographic agility contract (planned in [go-xkms](https://github.com/automate-the-things/go-xkms/blob/main/docs/README.md)).
+
+## On main
+
+- §11: the listener of `pkg/pluginingress`. Nothing in quicbaasd or the node
+  agent uses it yet.
+- §4: `pluginset.NotCompiledError` (`pkg/pluginset`), the answer for an
+  in-process plugin whose build tag is off. Every transport maps it to its
+  unimplemented code.
+- §3: the build tag `quicbaas_plugin_host` (`pkg/pluginhost`) and the
+  configuration key `plugin_host.enabled`, `false` by default, of quicbaasd
+  and of the node agent. With the key set, a build without the tag refuses to
+  start, and a build with it logs a warning that it serves no plugin channel
+  yet. No shipped binary carries the tag.
+- §2: the names a plugin may use are reserved ([Plugin namespace](../plugin-namespace/README.md)).
+
+The plugin channel, the handshake, the proxy, the call context, kinds, change
+feeds, front ends, secret handles, egress, the plugin lifecycle and usage
+reports do not exist. The rest of this page is the contract they are built to.
 
 ## 1. One front door
 
@@ -78,7 +96,7 @@ it provides are consumed.
 | Identity providers | The identity provider contract (`identity-provider`): verify a login, onboard and offboard a tenant, report health; claims only, no call that writes a role | any |
 | Provider points | One for each safe class, as data: the class, its contract, its suite and the publisher classes allowed. go-quicbaas has points for DNS records, for notification and for inference (chat, embeddings, the model inventory, health); a layer above registers its own through `sdk/go`. A provider plugin passes its class's suite before it is admitted and receives its own credential and the request, never a key, a stored secret or a tenant's plaintext. A secret-store provider is admitted only with custody class `provider-envelope`; a request to register a key-store, seal-strategy, verifier-format or storage provider is refused with a typed error (plan [3577](../plans/3577.md)) | verified |
 | Front end | The plugin's web application, framed by a console (§9) | any |
-| Inspection engines | The contract of the point `inspection-engine`: each request and response of a tenant's inspected traffic, answered with a verdict ([traffic inspection](../traffic-inspection/engineering.md) §7). Consumed at `node`, and at `cluster` by the member that sends a request with a secret's handle, which hands the request over with the secret redacted at the place it put it, and no response body; granted only by the tenant | verified |
+| Inspection engines | The contract of the point `inspection-engine`: each request and response of a tenant's inspected traffic, answered with a verdict ([traffic inspection](../traffic-inspection/engineering.md) §7). Consumed at `node`, and at `cluster` by the member that sends a request with a secret's handle, which hands the request over with the secret redacted at the place it put it, and of the response the status only, or the halves of it, headers and body, for which the secret's manifest entry names parts in `redact`, with those parts redacted; granted only by the tenant | verified |
 | Platform extension points | Registered by go-trusted-platform through `sdk/go`: network functions, compute drivers, node-image recipes | per point |
 
 Not extension points:
@@ -164,6 +182,12 @@ Identity:
   leaves it. The host writes no key into the sandbox. The node agent obtains
   the instance's certificate for that key (`unit-identity`, go-xkms
   `attested-workload-identity`); it lives one hour.
+- The instance asks for it on the channel, under the TLS server name
+  `identity`: the host on the node takes the certificate request, answers
+  with the certificate and the trust bundle, and serves nothing else there.
+  It asks for no client certificate; the kernel's report of who connected
+  decides whose request it is. The other two names, `node` and `platform`,
+  need the instance's certificate. The message is part of `plugin.v1`.
 - On an attested node the certificate is issued only when the node's
   attestation is good and its measurement log holds that instance's launch,
   and host and instance serve each other only across a connection bound to
@@ -357,7 +381,7 @@ runs in a console's origin.
 - That origin is a host name of the plugin's own on a content domain:
   `<label>.<content domain>`. The content domain is a setting of the
   deployment, a trusted domain kept apart from every console's host name;
-  it is refused when it is a console's host or under one, and a different
+  it is refused when it is a console's host, under one or over one, and a different
   registered domain is recommended. The platform issues the certificate
   through go-xkms and publishes the name through row `dns`. A local install
   uses names under `localhost`. A deployment with no content domain serves
@@ -376,7 +400,10 @@ runs in a console's origin.
   and the signed-in user. The plugin never sees the console's session. Each
   call is authorized as §5 states.
 - A method marked destructive in its proto is refused by the host without a
-  confirmation the console itself draws, naming the plugin.
+  confirmation the console itself draws, naming the plugin. The host holds
+  the call, tells the console that opened the token, and runs it only after
+  an answer given with the user's own session for that one request; with no
+  answer in two minutes the call ends in a typed error.
 - Console chrome, the catalog and every permission prompt are core screens.
 
 The bridge is a fixed set of messages between console and frame; a message of
@@ -451,7 +478,8 @@ Secrets (row `plugin-secrets`, plan [3814](../plans/3814.md)):
   control plane. A tenant administrator stores it in the tenant's secret
   store and binds it to the plugin; the plugin holds a handle.
 - A stored secret is used in two ways, and the manifest declares which
-  beside the handle:
+  beside the handle. For sign it also names the key's type and, where the
+  scheme needs one, a fixed prefix put before the value at import:
 
   | Use | What happens | What the plugin holds |
   |---|---|---|
@@ -484,7 +512,9 @@ Secrets (row `plugin-secrets`, plan [3814](../plans/3814.md)):
   same budgets and the same record as an inspected connection; nothing is
   minted, because the member is the TLS client. The member hands the
   request to the tenant's inspection engines as well, with the secret
-  redacted at the place it put it, and hands over no response body
+  redacted at the place it put it. Of the response it hands over the
+  status only, or the halves, headers and body, for which the secret's
+  manifest entry names parts in `redact`, with those parts redacted
   ([traffic inspection](../traffic-inspection/engineering.md) §7).
 - A plugin compiled in is part of the daemon and takes a provider's
   credential from go-xkms `provider-identity`; it holds no handle.
@@ -493,8 +523,8 @@ Secrets (row `plugin-secrets`, plan [3814](../plans/3814.md)):
 
 A plugin instance holds no listener (row `plugin-ingress`, plan
 [3842](../plans/3842.md)). The host holds it: package `pkg/pluginingress`,
-pure Go with no build tag, so quicbaasd and the node agent link the same
-listener.
+pure Go with no build tag, so quicbaasd and the node agent can link the same
+listener. Neither does yet.
 
 - The host opens a TCP or UDP socket on each endpoint (address, port,
   protocol) of the list it is given, and closes an endpoint that leaves the
@@ -503,11 +533,11 @@ listener.
 - Each connection or datagram reaches the handler with the client's address
   and the listener. The handler is given the bytes, never the socket.
 - The rate limit runs in the listener, per client address and per endpoint,
-  before any byte of the client is read: a TCP connection over it is closed,
-  a datagram over it is dropped and counted. An IPv4 client is keyed by its
-  address, an IPv6 client by its /64 prefix. Defaults: 20 new connections a
-  second with a burst of 40, and 200 datagrams a second with a burst of 400.
-  An endpoint keeps a bucket for at most 65536 clients; past that, idle
+  before the handler is called: a TCP connection over it is closed with no
+  byte read, a datagram over it is dropped, and both are counted. An IPv4
+  client is keyed by its address, an IPv6 client by its /64 prefix. Defaults:
+  20 new connections a second with a burst of 40, and 200 datagrams a second
+  with a burst of 400. An endpoint keeps a bucket for at most 65536 clients; past that, idle
   buckets are swept and the rest share one overflow bucket of the same rate.
 - The host also bounds its open connections (4096), the datagrams of one
   endpoint a handler holds at once (1024) and the size of a datagram (65507
@@ -517,7 +547,7 @@ listener.
   listener keeps serving.
 - A port below 1024 needs `CAP_NET_BIND_SERVICE` (or a kernel
   `net.ipv4.ip_unprivileged_port_start` at or below it): without it the list
-  is refused at start with `ErrPrivilegedPort` and nothing is opened.
+  is refused with `ErrPrivilegedPort` and nothing of it is opened.
 - The address of an endpoint is handed in with the list; the package names
   no platform. Under go-trusted-platform it is a service address of its
   `service-vip` or its gateway: the platform routes the address to a node

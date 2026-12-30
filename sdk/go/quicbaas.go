@@ -1109,7 +1109,6 @@ const (
 	AdminBackendTypeS3          = objectstorageadmin.BackendTypeS3
 	AdminBackendTypeGCS         = objectstorageadmin.BackendTypeGCS
 	AdminBackendTypeAzure       = objectstorageadmin.BackendTypeAzure
-	AdminBackendTypeMinio       = objectstorageadmin.BackendTypeMinio
 	AdminBackendTypePebble      = objectstorageadmin.BackendTypePebble
 	AdminBackendTypeRaft        = objectstorageadmin.BackendTypeRaft
 )

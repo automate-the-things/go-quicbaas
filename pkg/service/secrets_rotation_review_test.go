@@ -51,7 +51,7 @@ func (m *afterWriteSecretsManager) StoreVersionIfCurrent(ctx context.Context, pa
 func TestSecretsService_SetRotationPolicyKeepsAnInterleavedUpdate(t *testing.T) {
 	t.Parallel()
 	const path = "tenant/acme/db/policy"
-	mgr, err := secrets.NewManager(&secrets.ManagerOptions{Backend: secrets.NewMemoryBackend()})
+	mgr, err := secrets.NewManager(&secrets.ManagerOptions{Backend: secrets.NewMemoryBackend(), AtRestEncrypted: true})
 	require.NoError(t, err)
 	wrapped := &interleavingSecretsManager{Manager: mgr}
 	svc := newSecretsService(wrapped, newMockLogger())
@@ -80,7 +80,7 @@ func TestSecretsService_SetRotationPolicyKeepsAnInterleavedUpdate(t *testing.T) 
 func TestSecretsService_UpdateSecretStatusKeepsAnInterleavedRotation(t *testing.T) {
 	t.Parallel()
 	const path = "tenant/acme/db/status"
-	mgr, err := secrets.NewManager(&secrets.ManagerOptions{Backend: secrets.NewMemoryBackend()})
+	mgr, err := secrets.NewManager(&secrets.ManagerOptions{Backend: secrets.NewMemoryBackend(), AtRestEncrypted: true})
 	require.NoError(t, err)
 	wrapped := &interleavingSecretsManager{Manager: mgr}
 	svc := newSecretsService(wrapped, newMockLogger())
@@ -166,7 +166,7 @@ func TestSecretsService_SetRotationPolicyRefusedWithoutScheduler(t *testing.T) {
 // The facade built without a scheduler marks its secrets service so that
 // enabling a policy is refused.
 func TestQuicBaaS_SecretsWithoutSchedulerRefuseRotationPolicies(t *testing.T) {
-	mgr, err := secrets.NewManager(&secrets.ManagerOptions{Backend: secrets.NewMemoryBackend()})
+	mgr, err := secrets.NewManager(&secrets.ManagerOptions{Backend: secrets.NewMemoryBackend(), AtRestEncrypted: true})
 	require.NoError(t, err)
 	svc := createTestService(t, func(b *serviceBuilder) {
 		b.config.EnableScheduler = false
@@ -199,7 +199,7 @@ func TestSecretsService_RotationPruneSkippedAfterAnInterleavedWrite(t *testing.T
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			const path = "tenant/acme/db/pruned"
-			mgr, err := secrets.NewManager(&secrets.ManagerOptions{Backend: secrets.NewMemoryBackend()})
+			mgr, err := secrets.NewManager(&secrets.ManagerOptions{Backend: secrets.NewMemoryBackend(), AtRestEncrypted: true})
 			require.NoError(t, err)
 			wrapped := &afterWriteSecretsManager{Manager: mgr}
 			svc := newSecretsService(wrapped, newMockLogger())
@@ -245,7 +245,7 @@ func TestSecretsService_RotationPruneSkippedAfterAnInterleavedWrite(t *testing.T
 func TestSecretsService_RotateSecretKeepsAnInterleavedScheduledRotation(t *testing.T) {
 	t.Parallel()
 	const path = "tenant/acme/db/manual"
-	mgr, err := secrets.NewManager(&secrets.ManagerOptions{Backend: secrets.NewMemoryBackend()})
+	mgr, err := secrets.NewManager(&secrets.ManagerOptions{Backend: secrets.NewMemoryBackend(), AtRestEncrypted: true})
 	require.NoError(t, err)
 	wrapped := &interleavingSecretsManager{Manager: mgr}
 	svc := newSecretsService(wrapped, newMockLogger())
@@ -282,7 +282,7 @@ func TestSecretsService_RotateSecretKeepsAnInterleavedScheduledRotation(t *testi
 // that cannot condition its write is refused rather than written blind.
 func TestSecretsService_RotateSecretRefusesAnUnconditionalManager(t *testing.T) {
 	t.Parallel()
-	mgr, err := secrets.NewManager(&secrets.ManagerOptions{Backend: secrets.NewMemoryBackend()})
+	mgr, err := secrets.NewManager(&secrets.ManagerOptions{Backend: secrets.NewMemoryBackend(), AtRestEncrypted: true})
 	require.NoError(t, err)
 	sys := tenantctx.WithSystem(context.Background())
 	require.NoError(t, mgr.Store(sys, "tenant/acme/db/blind", map[string][]byte{"data": []byte("v1")}, nil))
