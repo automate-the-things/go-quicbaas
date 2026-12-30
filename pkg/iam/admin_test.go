@@ -660,8 +660,8 @@ func TestAdminManager_UpdateAssignment(t *testing.T) {
 				require.NotNil(t, assignment)
 
 				// Verify audit log was created
-				assert.Len(t, auditLogger.events, 1)
-				assert.Equal(t, "admin.assignment.update", auditLogger.events[0].Action)
+				assert.Len(t, auditLogger.events, 2)
+				requireResolvedRecord(t, auditLogger.events, "admin.assignment.update", AuditOutcomeSuccess)
 
 				if tt.validate != nil {
 					tt.validate(t, assignment)
@@ -739,8 +739,8 @@ func TestAdminManager_DeleteAssignment(t *testing.T) {
 				assert.Equal(t, ErrAdminAssignmentNotFound, err)
 
 				// Verify audit log was created
-				assert.Len(t, auditLogger.events, 1)
-				assert.Equal(t, "admin.assignment.delete", auditLogger.events[0].Action)
+				assert.Len(t, auditLogger.events, 2)
+				requireResolvedRecord(t, auditLogger.events, "admin.assignment.delete", AuditOutcomeSuccess)
 			}
 		})
 	}
