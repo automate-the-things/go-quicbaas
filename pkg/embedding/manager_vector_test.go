@@ -18,6 +18,7 @@ package embedding
 import (
 	"context"
 	"errors"
+	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -368,8 +369,6 @@ func TestMapQRDBError(t *testing.T) {
 	}
 }
 
-// TestManager_EmbedBatch_NativeProvider_Error covers the error branch of the
-// native go-qrdb provider path in Manager.EmbedBatch.
 // =============================================================================
 // EmbedWithCacheStatus
 // =============================================================================
@@ -440,6 +439,199 @@ func TestManager_EmbedWithCacheStatus(t *testing.T) {
 	})
 }
 
+// textRecorder is a Provider whose vector depends on the whole text, and which
+// records each text it is sent.
+type textRecorder struct {
+	mu    sync.Mutex
+	texts []string
+}
+
+func (r *textRecorder) Embed(_ context.Context, text string) ([]float32, error) {
+	r.mu.Lock()
+	r.texts = append(r.texts, text)
+	r.mu.Unlock()
+	return textVector(text), nil
+}
+
+func (r *textRecorder) EmbedBatch(ctx context.Context, texts []string) ([][]float32, error) {
+	out := make([][]float32, len(texts))
+	for i, text := range texts {
+		vec, err := r.Embed(ctx, text)
+		if err != nil {
+			return nil, err
+		}
+		out[i] = vec
+	}
+	return out, nil
+}
+
+func (r *textRecorder) seen() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]string(nil), r.texts...)
+}
+
+func (r *textRecorder) Dimensions() int { return 2 }
+func (r *textRecorder) MaxTokens() int  { return 100 }
+func (r *textRecorder) Name() string    { return "recorder" }
+func (r *textRecorder) Close() error    { return nil }
+
+// textVector is the vector textRecorder gives a text: two texts get the same
+// vector only when they are the same.
+func textVector(text string) []float32 {
+	var sum float32
+	for i, b := range []byte(text) {
+		sum += float32((i + 1) * int(b))
+	}
+	return []float32{float32(len(text)), sum}
+}
+
+func newCachedRecorderManager(t *testing.T) (*Manager, *textRecorder) {
+	t.Helper()
+	cfg := validManagerConfig()
+	cfg.CacheEnabled = true
+	cfg.CacheSize = 16
+	cfg.CacheTTL = 3600
+	m, err := NewManager(cfg)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = m.Close() })
+	rec := &textRecorder{}
+	require.NoError(t, m.RegisterProvider(cfg.Provider, rec))
+	return m, rec
+}
+
+// TestManager_CacheIsPerTenant: the cache entries of one tenant never answer
+// another tenant, and the provider always receives the caller's own text.
+func TestManager_CacheIsPerTenant(t *testing.T) {
+	acme := WithCacheTenant(context.Background(), "acme")
+	globex := WithCacheTenant(context.Background(), "globex")
+	system := context.Background()
+
+	t.Run("two tenants send the same text", func(t *testing.T) {
+		m, rec := newCachedRecorderManager(t)
+
+		vec, hit, err := m.EmbedWithCacheStatus(acme, "hello")
+		require.NoError(t, err)
+		assert.False(t, hit, "the first call of a tenant is a miss")
+		assert.Equal(t, textVector("hello"), vec)
+
+		vec, hit, err = m.EmbedWithCacheStatus(globex, "hello")
+		require.NoError(t, err)
+		assert.False(t, hit, "another tenant's entry does not answer")
+		assert.Equal(t, textVector("hello"), vec)
+
+		vec, hit, err = m.EmbedWithCacheStatus(acme, "hello")
+		require.NoError(t, err)
+		assert.True(t, hit, "the same tenant's second call is a hit")
+		assert.Equal(t, textVector("hello"), vec)
+
+		assert.Equal(t, []string{"hello", "hello"}, rec.seen())
+	})
+
+	t.Run("Embed keeps the tenants apart", func(t *testing.T) {
+		m, rec := newCachedRecorderManager(t)
+		_, err := m.Embed(acme, "hello")
+		require.NoError(t, err)
+		_, err = m.Embed(globex, "hello")
+		require.NoError(t, err)
+		_, err = m.Embed(acme, "hello")
+		require.NoError(t, err)
+		assert.Equal(t, []string{"hello", "hello"}, rec.seen())
+	})
+
+	t.Run("a system text shaped like a tenant key gets its own vector", func(t *testing.T) {
+		for _, shaped := range []string{"4:acme:hello", "emb-tenant/acme/hello", "acme:hello", "acme/hello"} {
+			t.Run(shaped, func(t *testing.T) {
+				m, rec := newCachedRecorderManager(t)
+				_, err := m.Embed(acme, "hello")
+				require.NoError(t, err)
+
+				vec, hit, err := m.EmbedWithCacheStatus(system, shaped)
+				require.NoError(t, err)
+				assert.False(t, hit)
+				assert.Equal(t, textVector(shaped), vec)
+				assert.Equal(t, []string{"hello", shaped}, rec.seen())
+			})
+		}
+	})
+
+	t.Run("a tenant text shaped like a system key gets its own vector", func(t *testing.T) {
+		m, rec := newCachedRecorderManager(t)
+		_, err := m.Embed(system, "hello")
+		require.NoError(t, err)
+
+		vec, hit, err := m.EmbedWithCacheStatus(acme, "0::hello")
+		require.NoError(t, err)
+		assert.False(t, hit)
+		assert.Equal(t, textVector("0::hello"), vec)
+		assert.Equal(t, []string{"hello", "0::hello"}, rec.seen())
+	})
+}
+
+// TestManager_NativeProviderSkipsTheCache: a provider that was not registered
+// through RegisterProvider is sent the caller's text, never a cache key, and so
+// is never answered from the cache.
+func TestManager_NativeProviderSkipsTheCache(t *testing.T) {
+	cfg := validManagerConfig()
+	cfg.CacheEnabled = true
+	cfg.CacheSize = 16
+	cfg.CacheTTL = 3600
+	m, err := NewManager(cfg)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = m.Close() })
+	native := &textSeeingNative{}
+	require.NoError(t, m.inner.RegisterProvider(cfg.Provider, native))
+
+	ctx := WithCacheTenant(context.Background(), "acme")
+	for range 2 {
+		vec, hit, err := m.EmbedWithCacheStatus(ctx, "hello")
+		require.NoError(t, err)
+		assert.False(t, hit)
+		assert.Equal(t, textVector("hello"), vec)
+	}
+	assert.Equal(t, []string{"hello", "hello"}, native.texts)
+}
+
+// TestManager_EmbedBatch_NativeProviderSkipsTheCache: the batch path of a
+// native provider does not use the cache either, so it never answers one tenant
+// with another's entry.
+func TestManager_EmbedBatch_NativeProviderSkipsTheCache(t *testing.T) {
+	cfg := validManagerConfig()
+	cfg.CacheEnabled = true
+	cfg.CacheSize = 16
+	cfg.CacheTTL = 3600
+	m, err := NewManager(cfg)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = m.Close() })
+	native := &textSeeingNative{}
+	require.NoError(t, m.inner.RegisterProvider(cfg.Provider, native))
+
+	for _, tenant := range []string{"acme", "globex"} {
+		vecs, err := m.EmbedBatch(WithCacheTenant(context.Background(), tenant), []string{"a", "bb"})
+		require.NoError(t, err)
+		assert.Equal(t, [][]float32{textVector("a"), textVector("bb")}, vecs)
+	}
+	assert.Equal(t, []string{"a", "bb", "a", "bb"}, native.texts)
+}
+
+// textSeeingNative is a native go-qrdb provider that records the texts it is
+// sent.
+type textSeeingNative struct {
+	nativeQRDBProvider
+	texts []string
+}
+
+func (n *textSeeingNative) Embed(_ context.Context, texts []string, _ string) (*qrdbsdk.EmbeddingResult, error) {
+	out := make([][]float32, len(texts))
+	for i, text := range texts {
+		n.texts = append(n.texts, text)
+		out[i] = textVector(text)
+	}
+	return &qrdbsdk.EmbeddingResult{Embeddings: out, Model: "native"}, nil
+}
+
+// TestManager_EmbedBatch_NativeProvider_Error covers the error branch of the
+// native go-qrdb provider path in Manager.EmbedBatch.
 func TestManager_EmbedBatch_NativeProvider_Error(t *testing.T) {
 	cfg := validManagerConfig()
 	m, err := NewManager(cfg)

@@ -123,12 +123,15 @@ type Stats struct {
 // EmbeddingManagerInterface defines the interface that Manager implements.
 type EmbeddingManagerInterface interface {
 	Embed(ctx context.Context, text string) ([]float32, error)
-	EmbedWithCacheStatus(ctx context.Context, text string) ([]float32, bool, error)
 	EmbedBatch(ctx context.Context, texts []string) ([][]float32, error)
 	Dimensions() (int, error)
 	GetProvider(name string) (Provider, error)
 	GetStats() Stats
 }
+
+// WithCacheTenant returns ctx unchanged: a build without vector support has no
+// embedding cache.
+func WithCacheTenant(ctx context.Context, _ string) context.Context { return ctx }
 
 // Manager stub for non-vector builds.
 type Manager struct{}

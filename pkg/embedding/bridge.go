@@ -22,27 +22,62 @@ import (
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 )
 
-// providerCall records whether one embedding call reached the provider. The
-// engine hands the caller's context to the provider, so a mark carried by that
-// context belongs to this call alone.
+// providerCall belongs to one embedding call through the engine's cache. The
+// engine hands the caller's context to the provider, so what that context
+// carries belongs to this call alone: the call's cache key, the caller's text
+// that the key stands for, and whether the call reached the provider.
 type providerCall struct {
+	key     string
+	text    string
 	reached atomic.Bool
 }
 
 // providerCallKey is the context key of the providerCall of a call.
 type providerCallKey struct{}
 
-// withProviderCall returns a context that carries a new providerCall.
-func withProviderCall(ctx context.Context) (context.Context, *providerCall) {
-	call := &providerCall{}
+// withProviderCall returns a context that carries a new providerCall for the
+// cache key key of text.
+func withProviderCall(ctx context.Context, key, text string) (context.Context, *providerCall) {
+	call := &providerCall{key: key, text: text}
 	return context.WithValue(ctx, providerCallKey{}, call), call
 }
 
-// markProviderReached marks the call that ctx belongs to, if it carries a mark.
-func markProviderReached(ctx context.Context) {
-	if call, ok := ctx.Value(providerCallKey{}).(*providerCall); ok {
-		call.reached.Store(true)
+// providerTexts marks the call that ctx belongs to as having reached the
+// provider, and returns the texts the provider is to embed: each cache key of
+// the call is replaced by the caller's text, so a provider never receives a key.
+func providerTexts(ctx context.Context, texts []string) []string {
+	call, ok := ctx.Value(providerCallKey{}).(*providerCall)
+	if !ok {
+		return texts
 	}
+	call.reached.Store(true)
+	out := make([]string, len(texts))
+	for i, text := range texts {
+		if text == call.key {
+			text = call.text
+		}
+		out[i] = text
+	}
+	return out
+}
+
+// cacheTenantKey is the context key of the tenant whose cache entries a call
+// reads and writes.
+type cacheTenantKey struct{}
+
+// WithCacheTenant returns a context whose embedding calls read and write the
+// cache entries of tenantID alone. The empty ID is the system tenant, which is
+// also the scope of a context that carries no tenant. The caller passes an ID it
+// has already checked.
+func WithCacheTenant(ctx context.Context, tenantID string) context.Context {
+	return context.WithValue(ctx, cacheTenantKey{}, tenantID)
+}
+
+// cacheTenant returns the tenant that ctx carries for the cache, or the empty
+// ID of the system tenant.
+func cacheTenant(ctx context.Context) string {
+	tenantID, _ := ctx.Value(cacheTenantKey{}).(string)
+	return tenantID
 }
 
 // providerBridgeIn adapts a qrdbsdk.EmbeddingProvider (batch-first, with model param)
@@ -85,7 +120,7 @@ type providerBridgeOut struct {
 }
 
 func (p *providerBridgeOut) Embed(ctx context.Context, texts []string, _ string) (*qrdbsdk.EmbeddingResult, error) {
-	markProviderReached(ctx)
+	texts = providerTexts(ctx, texts)
 
 	// For a single text use Embed (preserves test hooks keyed on embedFunc).
 	// For multiple texts use EmbedBatch (preserves test hooks keyed on embedBatchFunc).
