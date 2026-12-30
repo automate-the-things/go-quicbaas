@@ -30,11 +30,11 @@ import "errors"
 //   - fresh: the replacement starts a new conversation on the same branch and
 //     is told only why it is new.
 //
-// Resume is the default (owner ruling, 2026-09-24): a rotation is the pool's
-// doing, not the work's, so it should cost the work nothing — including the
-// context the worker had built up. Fresh exists for a project whose sessions
-// are better restarted clean, for example one whose turns routinely run close
-// to the context limit, where a replayed transcript would crowd the next turn.
+// Resume is the default: a rotation is the pool's doing, not the work's, so it
+// should cost the work nothing — including the context the worker had built up.
+// Fresh exists for a project whose sessions are better restarted clean, for
+// example one whose turns routinely run close to the context limit, where a
+// replayed transcript would crowd the next turn.
 // =============================================================================
 
 // SessionRotationPolicy names what a persistent worker session does when the

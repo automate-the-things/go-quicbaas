@@ -24,10 +24,9 @@ import (
 // An Agent's own spend limits
 // =============================================================================
 //
-// AN AGENT TAKES SPEND LIMITS AS A PROJECT DOES (owner ruling 2026-09-25): the
-// same SpendLimits, judged by the same comparison (QuotaAuthority.AdmitScope),
-// over the Agent quota plane the ledger writes for every turn of a session
-// that ran as the Agent.
+// AN AGENT TAKES SPEND LIMITS AS A PROJECT DOES: the same SpendLimits, judged
+// by the same comparison (QuotaAuthority.AdmitScope), over the Agent quota
+// plane the ledger writes for every turn of a session that ran as the Agent.
 //
 // THEY ARE CHECKED WHEN A SESSION IS SPAWNED, per Agent, as a spawn by
 // reference walks its candidates. An Agent over a window is a refusal the next

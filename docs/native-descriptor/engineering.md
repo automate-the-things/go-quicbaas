@@ -264,11 +264,12 @@ the limits is the sandbox's cgroup limit.
 |---|---|---|---|---|
 | `name` | string | required | A DNS label | `services` |
 | `claim` | string | absent | The name of a volume object (§6) of this tenant. With `scale.stableIdentity`, each ordinal gets its own volume, named `<claim>-<ordinal>` | `services` |
+| `share` | string | absent | The name of a share of this tenant (row `file-service`). Every instance mounts the same share; the service's principal holds a grant on it | `file-mount` |
 | `emptyDir` | `{medium, sizeLimit}` | absent | `medium` empty (node disk) or `Memory` | `services` |
 | `secret` | secret reference (§4.4) | absent | Delivered as files, read-only | `unit-config` |
 | `parameters` | parameter reference (§4.4) | absent | Delivered as files, read-only | `unit-config` |
 
-Exactly one of `claim`, `emptyDir`, `secret` and `parameters` is set.
+Exactly one of `claim`, `share`, `emptyDir`, `secret` and `parameters` is set.
 
 ### 4.4 References to parameters and secrets
 
@@ -306,8 +307,13 @@ has one container entry, whose fields change meaning as follows.
 | `securityContext` | The capabilities, seccomp profile, uid, gid and the paths the unit sees come only from the unit's signed policy; the unit's view of the file system holds its program and those paths, read-only unless the policy says otherwise; a template that asks for more than the policy grants is refused at admission |
 | `volumeMounts`, probes | Not set; readiness and watchdog use the supervisor's notify socket |
 
-A `process` unit has no sandbox network of its own unless its policy grants
-one; its cgroup is one leaf under the agent's unit hierarchy. Its launch
+A `process` unit is a service or a job of the system tenant; any other
+tenant's is refused. Its signed policy is a document of kind `process-unit`
+([policy model](../service-policy/engineering.md) §2). It has loopback and no
+other network interface unless its policy grants it the node's network. Its
+program is one the node's signed list of programs names with its digest; a node
+with no list that verifies refuses the class. Its cgroup is one leaf under the
+agent's unit hierarchy. Its launch
 measurement is the binary digest, the configuration hash and the policy hash,
 recorded as a container's is. `isolationClass` must be `node`.
 
