@@ -49,7 +49,7 @@ Paths under `/api/v1/tenants/{tenant_id}` are written `…/`. `IAM()` is
 | List providers | `GET …/providers/` | `FederationService/ListProviders` | `quicbaas_iam_federation_listproviders` | `IAM().ListProviders` | `identity_providers:list` |
 | Update a provider | `PUT …/providers/{provider_id}` | `FederationService/UpdateProvider` | `MISSING` | `IAM().UpdateProvider` | `identity_providers:update` |
 | Delete a provider | `DELETE …/providers/{provider_id}` | `FederationService/DeleteProvider` | `quicbaas_iam_federation_deleteprovider` | `IAM().DeleteProvider` | `identity_providers:delete` |
-| Link an identity | `POST …/users/{user_id}/links/` | `FederationService/LinkAccount` | `quicbaas_iam_federation_linkaccount` | `IAM().LinkIdentity` | `tenants:create` |
+| Link an identity | `POST …/users/{user_id}/links/` | `FederationService/LinkAccount` | `quicbaas_iam_federation_linkaccount` | `IAM().LinkIdentity` | `federation:link` |
 | List linked identities | `GET …/users/{user_id}/links/` | `FederationService/GetUserLinks` | `quicbaas_iam_federation_getuserlinks` | `IAM().ListUserIdentities` | `users:read` |
 | Unlink an identity | `DELETE …/users/{user_id}/links/{provider_id}` | `FederationService/UnlinkAccount` | `quicbaas_iam_federation_unlinkaccount` | `IAM().UnlinkIdentity` | `users:update`; gRPC `tenants:delete` |
 | Start a federated login | `GET /api/v1/auth/providers/{tenant_id}/{provider_name}/login` | `FederationService/BeginFederatedLogin` | `MISSING` | see the next table | public |
