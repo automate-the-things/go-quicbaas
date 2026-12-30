@@ -762,16 +762,12 @@ install-proto-tools: ## Install protoc and its Go plugins at the pinned versions
 	@echo "$(GREEN)Protobuf tools installed; make sure $(PROTOC_PREFIX)/bin is on PATH$(NC)"
 
 .PHONY: install-buf
-install-buf: ## Install Buf CLI tool
-	@echo "$(BLUE)Installing Buf CLI...$(NC)"
-	@if command -v buf > /dev/null; then \
-		echo "$(GREEN)Buf already installed$(NC)"; \
-	else \
-		curl -sSL "https://github.com/bufbuild/buf/releases/download/v1.28.1/buf-$$(uname -s)-$$(uname -m)" -o /tmp/buf; \
-		chmod +x /tmp/buf; \
-		sudo mv /tmp/buf /usr/local/bin/buf; \
-		echo "$(GREEN)Buf installed successfully$(NC)"; \
-	fi
+install-buf: ## Install buf at BUF_VERSION, the version the toolchain image carries
+	@echo "$(BLUE)Installing buf $(BUF_VERSION)...$(NC)"
+	@CGO_ENABLED=0 $(GOCMD) install github.com/bufbuild/buf/cmd/buf@$(BUF_VERSION)
+	@gobin="$$(go env GOBIN)"; gobin="$${gobin:-$$(go env GOPATH)/bin}"; \
+	"$$gobin/buf" --version; \
+	echo "$(GREEN)buf installed; make sure $$gobin is on PATH$(NC)"
 
 # Backward compatibility alias
 .PHONY: proto
@@ -4781,23 +4777,6 @@ cluster-clean: cluster-down ## Clean cluster volumes and data
 	@rm -rf data/ logs/ 2>/dev/null || true
 	@echo "$(GREEN)Cluster data cleaned$(NC)"
 
-##@ Deployment
-
-.PHONY: deploy-dev
-deploy-dev: ## Deploy to development environment
-	@echo "$(BLUE)Deploying to development...$(NC)"
-	kubectl apply -f deployments/kubernetes/dev/
-
-.PHONY: deploy-staging
-deploy-staging: ## Deploy to staging environment
-	@echo "$(BLUE)Deploying to staging...$(NC)"
-	kubectl apply -f deployments/kubernetes/staging/
-
-.PHONY: deploy-prod
-deploy-prod: ## Deploy to production environment
-	@echo "$(BLUE)Deploying to production...$(NC)"
-	kubectl apply -f deployments/kubernetes/prod/
-
 ##@ Tools
 
 # gosec is BUILT, not `go install`ed, and always: its newest release requires a
@@ -5113,14 +5092,19 @@ check: fmt vet lint gosec vuln ## Run all code quality checks (fmt, vet, lint, g
 
 ##@ Release
 
+# Each archive holds the daemon and the client of one platform that
+# cross-compile builds. zip adds to an archive that exists, so the old one goes
+# first. checksums.txt covers every archive of this version and no other file.
 .PHONY: release
-release: cross-compile image-build trivy-image-release ## Create a new release with container security scan
+release: cross-compile image-build trivy-image-release ## Create a new release (daemon and client for each platform, with checksums) with container security scan
 	@echo "$(BLUE)Creating release $(VERSION)...$(NC)"
 	@mkdir -p $(DIST_DIR)
-	@cd $(BIN_DIR) && tar -czf ../$(DIST_DIR)/$(APP_NAME)-$(VERSION)-linux-amd64.tar.gz $(APP_NAME)-linux-amd64
-	@cd $(BIN_DIR) && tar -czf ../$(DIST_DIR)/$(APP_NAME)-$(VERSION)-darwin-amd64.tar.gz $(APP_NAME)-darwin-amd64
-	@cd $(BIN_DIR) && tar -czf ../$(DIST_DIR)/$(APP_NAME)-$(VERSION)-darwin-arm64.tar.gz $(APP_NAME)-darwin-arm64
-	@cd $(BIN_DIR) && zip ../$(DIST_DIR)/$(APP_NAME)-$(VERSION)-windows-amd64.zip $(APP_NAME)-windows-amd64.exe
+	@for platform in linux-amd64 darwin-amd64 darwin-arm64; do \
+		tar -C $(BIN_DIR) -czf "$(DIST_DIR)/$(APP_NAME)-$(VERSION)-$$platform.tar.gz" $(APP_NAME)d-$$platform $(APP_NAME)-$$platform || exit 1; \
+	done
+	@rm -f "$(DIST_DIR)/$(APP_NAME)-$(VERSION)-windows-amd64.zip"
+	@zip -j "$(DIST_DIR)/$(APP_NAME)-$(VERSION)-windows-amd64.zip" $(BIN_DIR)/$(APP_NAME)d-windows-amd64.exe $(BIN_DIR)/$(APP_NAME)-windows-amd64.exe
+	@cd $(DIST_DIR) && sha256sum $(addprefix $(APP_NAME)-$(VERSION)-,linux-amd64.tar.gz darwin-amd64.tar.gz darwin-arm64.tar.gz windows-amd64.zip) > checksums.txt
 	@echo "$(GREEN)Release artifacts created in $(DIST_DIR)$(NC)"
 
 .PHONY: trivy-image-release
@@ -5404,10 +5388,12 @@ integration-test-init: build-daemon ## Run canonical init/start/transport matrix
 # cgo); the no-hardware test uses the release build. The CLI is built without
 # the desktop GUI, so the target needs no webkit. The image tests build the
 # runtime stage of ./Dockerfile around these binaries and run it, so the target
-# needs a docker engine with buildx.
+# needs a docker engine with buildx. The module tests start that image from the
+# OpenTofu node module, so the target also needs the tofu program, and network
+# access for `tofu init` to install the docker provider.
 NODE_PACKAGE_BIN_DIR := $(BIN_DIR)/node-package
 .PHONY: integration-test-node-package
-integration-test-node-package: build-daemon ## Run the node-package first-start tests (virtual TPM, no hardware, released image, mTLS; all five transports; needs docker)
+integration-test-node-package: build-daemon ## Run the node-package first-start tests (virtual TPM, no hardware, released image, OpenTofu node module, mTLS; all five transports; needs docker and tofu)
 	@echo "$(BLUE)Running node-package first-start integration tests...$(NC)"
 	@mkdir -p $(NODE_PACKAGE_BIN_DIR)
 	CGO_ENABLED=1 $(GOBUILD) -tags '$(strip $(BUILD_TAGS)) tpm_simulator' -ldflags "$(LDFLAGS)" -o $(NODE_PACKAGE_BIN_DIR)/$(APP_NAME)d-tpmsim ./$(DAEMON_CMD_DIR)
@@ -5416,7 +5402,7 @@ integration-test-node-package: build-daemon ## Run the node-package first-start 
 		QUICBAASD_BINARY="$(abspath $(BIN_DIR)/$(APP_NAME)d)" \
 		QUICBAASD_TPMSIM_BINARY="$(abspath $(NODE_PACKAGE_BIN_DIR)/$(APP_NAME)d-tpmsim)" \
 		QUICBAAS_BINARY="$(abspath $(NODE_PACKAGE_BIN_DIR)/$(APP_NAME))" \
-		go test -v -tags integration -timeout 20m -count 1 ./test/integration/node-package/...
+		go test -v -tags integration -timeout 30m -count 1 ./test/integration/node-package/...
 
 .PHONY: integration-test-agent
 integration-test-agent: ## Run agent orchestration integration tests (requires Docker + Ollama)
