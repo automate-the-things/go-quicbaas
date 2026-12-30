@@ -85,21 +85,54 @@ func deleteApp(t *testing.T, runner *TestRunner, tenantID, clientID string) {
 	_, _, _ = runner.Run(cmd)
 }
 
-// expectRotateSecretRefused runs iam app rotate-secret on clientID as the
-// runner's tenant admin and requires the permission refusal: rotating an
-// application's secret takes tenants:create, which only the system tenant
-// holds.
-func expectRotateSecretRefused(t *testing.T, runner *TestRunner, tenantID, clientID string) {
+// rotateSecretAndCheck runs iam app rotate-secret on clientID in tenantID as
+// the runner's current identity and requires the rotation to succeed, to name
+// the same app and to return a new secret that differs from originalSecret.
+func rotateSecretAndCheck(t *testing.T, runner *TestRunner, tenantID, clientID, originalSecret string) {
 	t.Helper()
-	cmd := IAMAppRotateSecretCommand(tenantID, clientID)
-	cmd.ExpectSuccess = false
-	cmd.ExpectOutput = nil
-	stdout, stderr, err := runner.Run(cmd)
-	require.Error(t, err, "[%s] a tenant admin must be refused rotate-secret: stdout=%s stderr=%s",
+	// JSON output captures the new secret.
+	stdout, stderr, err := runner.Run(CommandDef{
+		Name:           "iam app rotate-secret json",
+		Args:           []string{"iam", "app", "rotate-secret", clientID, "--tenant", tenantID, "--output", "json"},
+		ExpectSuccess:  true,
+		Timeout:        10 * time.Second,
+		SkipTransports: iamTransportsToSkip,
+	})
+	require.NoError(t, err, "[%s] rotate secret should succeed: stdout=%s stderr=%s",
 		runner.transport, stdout, stderr)
-	assert.True(t, outputContainsAny(stdout+stderr, "FORBIDDEN", "PermissionDenied"),
-		"[%s] rotate-secret should be refused with FORBIDDEN or PermissionDenied: stdout=%s stderr=%s",
-		runner.transport, stdout, stderr)
+
+	var rotated map[string]interface{}
+	require.NoError(t, json.Unmarshal([]byte(stdout), &rotated),
+		"rotate output should be valid JSON: %s", stdout)
+	assert.Equal(t, clientID, extractClientID(t, rotated), "rotate output should name the rotated app")
+	assert.NotEqual(t, originalSecret, extractClientSecret(t, rotated),
+		"rotated secret should differ from original")
+}
+
+// rotateSecretAsTenantAdmin rotates the secret of an app in tenantID as the
+// runner's tenant admin: rotating an application's secret takes
+// tenants:update, which the tenant admin holds in its own tenant.
+func rotateSecretAsTenantAdmin(t *testing.T, runner *TestRunner, tenantID, clientID, originalSecret string) {
+	t.Helper()
+	rotateSecretAndCheck(t, runner, tenantID, clientID, originalSecret)
+}
+
+// expectSystemAdminRotateSecretRefused runs iam app rotate-secret on clientID
+// as the system admin naming tenantID and requires the permission refusal:
+// tenants are isolated, so the system admin does not act in another tenant.
+func expectSystemAdminRotateSecretRefused(t *testing.T, runner *TestRunner, tenantID, clientID string) {
+	t.Helper()
+	runner.AsSystemAdmin(func() {
+		cmd := IAMAppRotateSecretCommand(tenantID, clientID)
+		cmd.ExpectSuccess = false
+		cmd.ExpectOutput = nil
+		stdout, stderr, err := runner.Run(cmd)
+		require.Error(t, err, "[%s] the system admin naming another tenant must be refused rotate-secret: stdout=%s stderr=%s",
+			runner.transport, stdout, stderr)
+		assert.True(t, outputContainsAny(stdout+stderr, "FORBIDDEN", "PermissionDenied"),
+			"[%s] rotate-secret should be refused with FORBIDDEN or PermissionDenied: stdout=%s stderr=%s",
+			runner.transport, stdout, stderr)
+	})
 }
 
 // rotateSecretAsSystemAdmin registers an app as the system admin, rotates its
@@ -115,22 +148,7 @@ func rotateSecretAsSystemAdmin(t *testing.T, runner *TestRunner, prefix string) 
 		defer deleteApp(t, runner, tenantID, clientID)
 		originalSecret := extractClientSecret(t, result)
 
-		// JSON output captures the new secret.
-		stdout, stderr, err := runner.Run(CommandDef{
-			Name:           "iam app rotate-secret json",
-			Args:           []string{"iam", "app", "rotate-secret", clientID, "--tenant", tenantID, "--output", "json"},
-			ExpectSuccess:  true,
-			Timeout:        10 * time.Second,
-			SkipTransports: iamTransportsToSkip,
-		})
-		require.NoError(t, err, "rotate secret should succeed: stdout=%s stderr=%s", stdout, stderr)
-
-		var rotated map[string]interface{}
-		require.NoError(t, json.Unmarshal([]byte(stdout), &rotated),
-			"rotate output should be valid JSON: %s", stdout)
-		assert.Equal(t, clientID, extractClientID(t, rotated), "rotate output should name the rotated app")
-		assert.NotEqual(t, originalSecret, extractClientSecret(t, rotated),
-			"rotated secret should differ from original")
+		rotateSecretAndCheck(t, runner, tenantID, clientID, originalSecret)
 	})
 }
 
@@ -186,8 +204,9 @@ func TestIAMAppLifecycle(t *testing.T) {
 		require.NoError(t, err, "list apps should succeed")
 		assert.Contains(t, stdout, clientID, "list output should contain the registered app")
 
-		// Rotate secret: refused to the tenant admin, done by the system admin
-		expectRotateSecretRefused(t, runner, tenantID, clientID)
+		// Rotate secret: the tenant admin holds tenants:update in its own
+		// tenant; the system admin rotates in the system tenant
+		rotateSecretAsTenantAdmin(t, runner, tenantID, clientID, clientSecret)
 		rotateSecretAsSystemAdmin(t, runner, "lifecycle-rotate-app")
 
 		// Delete app
@@ -558,10 +577,11 @@ func TestIAMAppListJSON(t *testing.T) {
 // Rotate Secret Tests
 // =============================================================================
 
-// TestIAMAppRotateSecret tests rotating an app's client secret: the tenant
-// admin is refused, and the system admin gets a new secret that differs from
-// the original. On MCP the tenant admin is refused the register itself, so
-// only the system admin's rotation runs there.
+// TestIAMAppRotateSecret tests rotating an app's client secret on every
+// transport iamTransportsToSkip leaves, MCP included: the tenant admin holds
+// tenants:update in its own tenant and gets a new secret that differs from the
+// original, the system admin naming that tenant is refused, and the system
+// admin rotates the secret of an app in the system tenant.
 func TestIAMAppRotateSecret(t *testing.T) {
 	RunForTransports(t, "IAMAppRotateSecret", iamTransportsToSkip, func(t *testing.T, runner *TestRunner) {
 		if !runner.RequireIAMAvailable() {
@@ -572,7 +592,8 @@ func TestIAMAppRotateSecret(t *testing.T) {
 		result := registerAppJSON(t, runner, tenantID, UniqueKey("rotate-app"))
 		clientID := extractClientID(t, result)
 		defer deleteApp(t, runner, tenantID, clientID)
-		expectRotateSecretRefused(t, runner, tenantID, clientID)
+		rotateSecretAsTenantAdmin(t, runner, tenantID, clientID, extractClientSecret(t, result))
+		expectSystemAdminRotateSecretRefused(t, runner, tenantID, clientID)
 
 		rotateSecretAsSystemAdmin(t, runner, "rotate-system-app")
 	})
