@@ -2222,7 +2222,7 @@ func createTestUser(t *testing.T, cluster *testCluster, tenantID, name string) s
 		"username": "gdpr-" + name,
 		"name":     "GDPR Test User " + name,
 		// A create must name at least one role (#75).
-		"roles": fixtureRoles(tenantID),
+		"roles": fixtureRoles(t, tenantID),
 	}
 
 	body, err := json.Marshal(user)

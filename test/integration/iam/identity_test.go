@@ -87,7 +87,7 @@ func TestUserCRUD(t *testing.T) {
 		createReq := map[string]interface{}{
 			"email":    email,
 			"username": "testuser",
-			"roles":    fixtureRoles(tenantID),
+			"roles":    fixtureRoles(t, tenantID),
 			"name":     "Test User",
 			"attributes": map[string]interface{}{
 				"department": "engineering",
@@ -188,7 +188,7 @@ func TestUserEmailUniqueness(t *testing.T) {
 	createReq := map[string]interface{}{
 		"email":    email,
 		"username": generateUniqueUsername(),
-		"roles":    fixtureRoles(tenantID),
+		"roles":    fixtureRoles(t, tenantID),
 		"name":     "User 1",
 	}
 	var user1 iam.User
@@ -199,7 +199,7 @@ func TestUserEmailUniqueness(t *testing.T) {
 	createReq2 := map[string]interface{}{
 		"email":    email,
 		"username": generateUniqueUsername(),
-		"roles":    fixtureRoles(tenantID),
+		"roles":    fixtureRoles(t, tenantID),
 		"name":     "User 2",
 	}
 	var user2 iam.User
@@ -224,7 +224,7 @@ func TestUserRoleAssignment(t *testing.T) {
 	userReq := map[string]interface{}{
 		"email":    generateUniqueEmail(),
 		"username": generateUniqueUsername(),
-		"roles":    fixtureRoles(tenantID),
+		"roles":    fixtureRoles(t, tenantID),
 		"name":     "Test User",
 	}
 	var user iam.User
@@ -234,7 +234,7 @@ func TestUserRoleAssignment(t *testing.T) {
 	roleReq := map[string]interface{}{
 		"id":          "developer",
 		"name":        "Developer",
-		"permissions": []string{"kv:get", "kv:put"},
+		"permissions": []string{"users:read", "users:update"},
 	}
 	var role iam.Role
 	require.NoError(t, cluster.postJSON(fmt.Sprintf("/api/v1/tenants/%s/roles", tenantID), roleReq, &role))
@@ -285,7 +285,7 @@ func TestRoleCRUD(t *testing.T) {
 			"id":          roleID,
 			"name":        "Test Role",
 			"description": "A test role",
-			"permissions": []string{"kv:get", "kv:put", "kv:delete"},
+			"permissions": []string{"users:read", "users:update", "users:delete"},
 		}
 
 		var role iam.Role
@@ -296,7 +296,7 @@ func TestRoleCRUD(t *testing.T) {
 		assert.Equal(t, "Test Role", role.Name)
 		assert.Equal(t, tenantID, role.TenantID)
 		assert.Len(t, role.Permissions, 3)
-		assert.Contains(t, role.Permissions, "kv:get")
+		assert.Contains(t, role.Permissions, "users:read")
 	})
 
 	// Get role
@@ -313,7 +313,7 @@ func TestRoleCRUD(t *testing.T) {
 	t.Run("Update", func(t *testing.T) {
 		updateReq := map[string]interface{}{
 			"name":        "Updated Role Name",
-			"permissions": []string{"kv:get", "kv:put", "kv:delete", "kv:*"},
+			"permissions": []string{"users:read", "users:update", "users:delete", "users:list"},
 		}
 
 		var updated iam.Role
@@ -322,7 +322,7 @@ func TestRoleCRUD(t *testing.T) {
 
 		assert.Equal(t, "Updated Role Name", updated.Name)
 		assert.Len(t, updated.Permissions, 4)
-		assert.Contains(t, updated.Permissions, "kv:*")
+		assert.Contains(t, updated.Permissions, "users:list")
 	})
 
 	// Delete role
@@ -353,21 +353,22 @@ func TestRoleAssignmentRevocation(t *testing.T) {
 	userReq := map[string]interface{}{
 		"email":    generateUniqueEmail(),
 		"username": generateUniqueUsername(),
-		"roles":    fixtureRoles(tenantID),
+		"roles":    fixtureRoles(t, tenantID),
 		"name":     "Test User",
 	}
 	var user iam.User
 	require.NoError(t, cluster.postJSON(fmt.Sprintf("/api/v1/tenants/%s/users", tenantID), userReq, &user))
 
 	// Create multiple roles
-	// "admin" is a reserved system role name, so the custom role is "kv-admin".
-	roles := []string{"viewer", "editor", "kv-admin"}
+	// "admin" is a reserved system role name, so the custom role is "user-admin".
+	roles := []string{"viewer", "editor", "user-admin"}
 	// Each broker role ID maps to a qrdb-registered colon permission — the
-	// qrdb PDP rejects unregistered permission strings at role creation.
+	// qrdb PDP rejects unregistered permission strings at role creation — that
+	// the system admin holds in the tenant, as granting it requires (#2866).
 	rolePerms := map[string]string{
-		"viewer":   "kv:get",
-		"editor":   "kv:put",
-		"kv-admin": "kv:*",
+		"viewer":     "users:read",
+		"editor":     "users:update",
+		"user-admin": "users:delete",
 	}
 	for _, roleID := range roles {
 		roleReq := map[string]interface{}{
@@ -404,7 +405,7 @@ func TestRoleAssignmentRevocation(t *testing.T) {
 		require.NoError(t, err)
 
 		assert.Len(t, updated.Roles, 2)
-		assert.NotContains(t, updated.Roles, "kv-admin")
+		assert.NotContains(t, updated.Roles, "user-admin")
 	})
 
 	// Revoke all roles

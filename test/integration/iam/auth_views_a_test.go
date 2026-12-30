@@ -29,7 +29,7 @@ import (
 
 // asTenantAuditor returns a view of tc whose HTTP helpers send the bearer of
 // an auditor of tenantID: a PIV user the system admin creates in the tenant
-// and binds to go-qrdb's built-in Auditor role, which holds the self-scoped
+// and binds to the tenant's fixture role, which holds the self-scoped
 // audit:read and audit:query the audit routes check. The tenant must already
 // exist; the caller deletes it, and the user with it. The fixture CA issues
 // the user's client certificate, whose tenant-scoped SPIFFE SAN is what PIV
@@ -65,7 +65,7 @@ func (tc *testCluster) asTenantAuditor(t *testing.T, tenantID string) *testClust
 		"name":         "Audit Test Auditor",
 		"enabled":      true,
 		"auth_methods": []string{"piv"},
-		"roles":        fixtureRoles(tenantID),
+		"roles":        fixtureRoles(t, tenantID),
 	}, &user))
 	require.NotEmpty(t, user.ID, "tenant auditor id")
 	require.NotEmpty(t, user.InviteToken, "tenant auditor invite token")

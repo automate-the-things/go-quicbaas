@@ -208,6 +208,7 @@ func TestEnsureDataPlaneRoleConflictRefusesMismatchedRole(t *testing.T) {
 			require.Equal(t, roleTestTenant, mismatch.TenantID)
 			require.Equal(t, tt.owner, mismatch.OwnerTenantID)
 			require.Equal(t, tt.permissions, mismatch.Permissions)
+			require.Equal(t, dataplane.Permissions, mismatch.Want)
 			require.Len(t, f.lookups, 1)
 			require.Empty(t, f.stranger)
 		})

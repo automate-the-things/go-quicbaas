@@ -75,7 +75,7 @@ type AuditQueryResponse struct {
 // admin. The audit queries that follow are not: the audit routes answer only
 // for the caller's own tenant (iam.ResolveRequestTenant) and check
 // audit:query / audit:read, so they go through the returned view, a user of
-// the tenant bound to go-qrdb's built-in Auditor role (asTenantAuditor).
+// the tenant bound to its fixture role (asTenantAuditor).
 // Setting the auditor up writes audit events of its own, including a
 // user_management one; this waits until that one is visible, so a test that
 // counts its own events from auditBaseline does not count it.
@@ -213,7 +213,7 @@ func TestAuditEventQueryWithFilters(t *testing.T) {
 	createUserReq := map[string]interface{}{
 		"email":    email,
 		"username": generateUniqueUsername(),
-		"roles":    fixtureRoles(tenantID),
+		"roles":    fixtureRoles(t, tenantID),
 		"name":     "Audit Filter Test User",
 	}
 	var user struct {
@@ -280,7 +280,7 @@ func TestAuditEventQueryPagination(t *testing.T) {
 		createUserReq := map[string]interface{}{
 			"email":    email,
 			"username": generateUniqueUsername(),
-			"roles":    fixtureRoles(tenantID),
+			"roles":    fixtureRoles(t, tenantID),
 			"name":     fmt.Sprintf("Pagination Test User %d", i),
 		}
 		// The user create acts in the test's tenant as the system admin
@@ -332,7 +332,7 @@ func TestAuditEventQueryTimeRange(t *testing.T) {
 	createUserReq := map[string]interface{}{
 		"email":    email,
 		"username": generateUniqueUsername(),
-		"roles":    fixtureRoles(tenantID),
+		"roles":    fixtureRoles(t, tenantID),
 		"name":     "Time Range Test User",
 	}
 	// The user create acts in the test's tenant as the system admin
@@ -443,7 +443,7 @@ func TestAuditEventDelete(t *testing.T) {
 		createUserReq := map[string]interface{}{
 			"email":    email,
 			"username": generateUniqueUsername(),
-			"roles":    fixtureRoles(tenantID),
+			"roles":    fixtureRoles(t, tenantID),
 			"name":     fmt.Sprintf("Delete Test User %d", i),
 		}
 		// The user create acts in the test's tenant as the system admin
@@ -580,7 +580,7 @@ func TestAuditEventTenantIsolation(t *testing.T) {
 	createUserReq := map[string]interface{}{
 		"email":    email,
 		"username": generateUniqueUsername(),
-		"roles":    fixtureRoles(tenant1ID),
+		"roles":    fixtureRoles(t, tenant1ID),
 		"name":     "Tenant 1 User",
 	}
 	var user1 struct {
@@ -652,7 +652,7 @@ func TestAuditEventGeneration(t *testing.T) {
 				createUserReq := map[string]interface{}{
 					"email":    email,
 					"username": generateUniqueUsername(),
-					"roles":    fixtureRoles(tenantID),
+					"roles":    fixtureRoles(t, tenantID),
 					"name":     "Event Gen Test User",
 				}
 				// The user create acts in the test's tenant as the system admin

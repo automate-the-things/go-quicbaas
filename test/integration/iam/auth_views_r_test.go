@@ -21,7 +21,6 @@ import (
 	"fmt"
 	"testing"
 
-	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-quicbaas/test/integration/certfixture"
@@ -36,25 +35,30 @@ type pivUser struct {
 	keyPEM  []byte
 }
 
+// resolverRoleName is the name of the role asResolver binds.
+const resolverRoleName = "itest-resolver"
+
 // asResolver returns a view of tc whose HTTP helpers send the bearer of a
-// dedicated PIV user of tenantID bound to the tenant's built-in Admin role.
-// That role is the narrowest existing one holding permissions:resolve, the
-// permission of the PEP check routes (/api/v1/iam/check and its batch
-// forms): go-qrdb places it on none of its five built-in roles, so the
-// quicbaas module grants it to Admin (pkg/apimodule/module_grants.go,
-// registerRoleGrants). The permission is self-scoped, so the view checks
-// subjects of tenantID only. The user is created and bound by the system
-// admin through the tenant lift, then logs in once; tenantID's deletion
-// removes it. The view holds no gRPC connection, so closing it is a no-op.
+// dedicated PIV user of tenantID whose one role holds permissions:resolve
+// alone, the permission of the PEP check routes (/api/v1/iam/check and its
+// batch forms). The built-in Admin role holds it too
+// (pkg/apimodule/module_grants.go, registerRoleGrants), but no caller holds
+// all of that role in a tenant, so none may bind it here (#2866). The
+// permission is self-scoped, so the view checks subjects of tenantID only.
+// The role and the user are created by the system admin through the tenant
+// lift, then the user logs in once; tenantID's deletion removes both. The
+// view holds no gRPC connection, so closing it is a no-op.
 func (tc *testCluster) asResolver(t *testing.T, tenantID string) *testCluster {
 	t.Helper()
-	user := enrollPIVUser(t, tc, tenantID, "resolver", builtInRoleID(t, tenantID, qrdbsdk.RoleNameAdmin))
+	roleID, err := helpers.EnsureTenantRole(context.Background(), tc.httpEndpoint, tenantID, resolverRoleName, []string{"permissions:resolve"})
+	require.NoError(t, err, "create the resolver role of tenant %s", tenantID)
+	user := enrollPIVUser(t, tc, tenantID, "resolver", roleID)
 	return pivUserView(t, tc, user)
 }
 
 // enrollPIVUser has the system admin create a PIV user named after label in
 // tenantID and binds a fixture-CA client certificate to it through the invite
-// flow. The user holds no role.
+// flow. The user holds the role roleID.
 func enrollPIVUser(t *testing.T, tc *testCluster, tenantID, label, roleID string) pivUser {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), defaultTimeout)

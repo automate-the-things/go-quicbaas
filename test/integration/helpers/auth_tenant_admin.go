@@ -503,6 +503,57 @@ func CreateTenantRole(ctx context.Context, baseURL, tenantID, roleID, name, bear
 	return err
 }
 
+// fixtureRoleName is the name of the role EnsureFixtureRole creates.
+const fixtureRoleName = "itest-fixture"
+
+// fixtureRolePermissions are the permissions of the fixture role: reading the
+// tenant's audit trail. A caller grants only what it holds itself in the
+// tenant (go-quicbaas#2866), and both the system admin and a tenant's own
+// admin hold these. Neither holds all of a built-in role, Auditor included.
+var fixtureRolePermissions = []string{"audit:query", "audit:read"}
+
+// FixtureRoleID is the id of tenantID's fixture role. Role ids are claimed
+// across all tenants, so the id carries the tenant.
+func FixtureRoleID(tenantID string) string {
+	return fixtureRoleName + "-" + tenantID
+}
+
+// EnsureFixtureRole has the system admin create the fixture role in the
+// existing tenant tenantID and returns its id; a role an earlier call created
+// is reused. It is the role a fixture user holds when the test does not
+// exercise a role of its own: user create refuses a user with no role.
+func EnsureFixtureRole(ctx context.Context, baseURL, tenantID string) (string, error) {
+	return EnsureTenantRole(ctx, baseURL, tenantID, fixtureRoleName, fixtureRolePermissions)
+}
+
+// EnsureTenantRole has the system admin create the role named name, granting
+// permissions, in the existing tenant tenantID and returns its id, name and
+// tenantID joined by "-". A role an earlier call created is reused.
+func EnsureTenantRole(ctx context.Context, baseURL, tenantID, name string, permissions []string) (string, error) {
+	bearer, err := AuthSystemAdminContext(ctx, baseURL)
+	if err != nil {
+		return "", err
+	}
+	return ensureTenantRoleRetrying(ctx, baseURL, tenantID, bearer, name, permissions)
+}
+
+// ensureTenantRoleRetrying is EnsureTenantRole with the caller's bearer. It
+// retries the server's 503 until ctx is done, as the system admin login does.
+func ensureTenantRoleRetrying(ctx context.Context, baseURL, tenantID, bearer, name string, permissions []string) (string, error) {
+	ctx, cancel := withDefaultDeadline(ctx, systemAdminLoginRetryTimeout)
+	defer cancel()
+	var roleID string
+	_, err := retryUnavailable(ctx, "create role "+name, func() error {
+		var ensureErr error
+		roleID, ensureErr = ensureTenantRole(ctx, baseURL, tenantID, bearer, name+"-"+tenantID, name, permissions)
+		return ensureErr
+	})
+	if err != nil {
+		return "", err
+	}
+	return roleID, nil
+}
+
 // withRetryLog returns ctx carrying logf, which retryUnavailable calls once
 // for each 503 it retries and LeaderRetryTransport once for each
 // leader-election 503 it resends, so a slow tenant setup names the call that

@@ -57,7 +57,7 @@ func TestCLIUserSuspendRefused(t *testing.T) {
 			createOutput, err := cli.run("iam", "user", "create", email,
 				"--tenant", tenantID,
 				"--name", fmt.Sprintf("Suspend Test User %s %d", proto.name, time.Now().UnixNano()),
-				"--role", fixtureRoleID(tenantID))
+				"--role", fixtureRoleID(t, tenantID))
 			require.NoError(t, err, "user create via %s should succeed", proto.name)
 
 			var created userState

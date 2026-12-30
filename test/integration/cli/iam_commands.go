@@ -16,13 +16,16 @@
 package cli
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
 	"time"
 
-	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-quicbaas/test/integration/helpers"
 )
 
 // =============================================================================
@@ -195,21 +198,27 @@ func IAMTenantListJSONCommand() CommandDef {
 // IAM User Commands
 // =============================================================================
 
-// fixtureRoleID is the role a fixture user is created with: the tenant's
-// built-in Auditor role, under the identifier go-qrdb seeds it with. A user
-// create must name at least one role.
-func fixtureRoleID(tenantID string) string {
-	return qrdbsdk.SystemRoleID(tenantID, qrdbsdk.RoleNameAuditor)
+// ensureFixtureRole creates tenantID's fixture role when it is missing and
+// returns its id (helpers.EnsureFixtureRole). The tenant must exist.
+func ensureFixtureRole(t *testing.T, tenantID string) string {
+	t.Helper()
+	endpoints := helpers.GetRESTEndpoints()
+	require.NotEmpty(t, endpoints, "a REST endpoint to create the fixture role of tenant %s at", tenantID)
+	roleID, err := helpers.EnsureFixtureRole(context.Background(), endpoints[0], tenantID)
+	require.NoError(t, err, "create the fixture role of tenant %s", tenantID)
+	return roleID
 }
 
 // IAMUserCreateCommand returns a command to create an IAM user within a tenant.
 // IAM operations are supported via gRPC, REST, Unix, and MCP transports.
 // QuicBaaS is passwordless: the new user is created in the pending state and
-// activates via the FIDO2/PIV invite flow.
+// activates via the FIDO2/PIV invite flow. The user is created with the
+// tenant's fixture role (a create must name a role), which the caller creates
+// first with ensureFixtureRole.
 func IAMUserCreateCommand(tenantID, email, name string) CommandDef {
 	return CommandDef{
 		Name:           fmt.Sprintf("iam user create %s", email),
-		Args:           []string{"iam", "user", "create", email, "--tenant", tenantID, "--name", name, "--role", fixtureRoleID(tenantID)},
+		Args:           []string{"iam", "user", "create", email, "--tenant", tenantID, "--name", name, "--role", helpers.FixtureRoleID(tenantID)},
 		ExpectSuccess:  true,
 		ExpectOutput:   []string{email},
 		Timeout:        10 * time.Second,

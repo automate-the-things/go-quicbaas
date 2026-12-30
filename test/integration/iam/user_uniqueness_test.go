@@ -144,7 +144,7 @@ func TestDuplicateUserIsAConflict(t *testing.T) {
 	require.NoError(t, cluster.postJSON(usersPath, map[string]interface{}{
 		"email":    email,
 		"username": username,
-		"roles":    fixtureRoles(tenantID),
+		"roles":    fixtureRoles(t, tenantID),
 		"name":     "Duplicate Test First",
 	}, &first))
 	require.NotEmpty(t, first.ID, "first user id")
@@ -166,7 +166,7 @@ func TestDuplicateUserIsAConflict(t *testing.T) {
 			status, body := postStatus(cluster, usersPath, map[string]interface{}{
 				"email":    tc.email,
 				"username": tc.username,
-				"roles":    fixtureRoles(tenantID),
+				"roles":    fixtureRoles(t, tenantID),
 				"name":     "Duplicate Test Second",
 			})
 			require.Equal(t, http.StatusConflict, status, "duplicate create: %s", body)
@@ -217,7 +217,7 @@ func TestPIVCertificateNamingAnotherUser(t *testing.T) {
 			"name":         "PIV Name Test " + username,
 			"enabled":      true,
 			"auth_methods": []string{"piv"},
-			"roles":        fixtureRoles(tenantID),
+			"roles":        fixtureRoles(t, tenantID),
 		}, &user), "create %s", username)
 		require.NotEmpty(t, user.ID, "%s id", username)
 		require.NotEmpty(t, user.InviteToken, "%s invite token", username)

@@ -65,7 +65,7 @@ func TestCLIPIVInviteActivateThenCertLogin(t *testing.T) {
 			createOutput, err := cli.run("iam", "user", "create", email,
 				"--tenant", tenantID,
 				"--name", fmt.Sprintf("PIV Invite User %s", proto.name),
-				"--role", fixtureRoleID(tenantID))
+				"--role", fixtureRoleID(t, tenantID))
 			require.NoError(t, err, "user create via %s should succeed", proto.name)
 
 			var created createdUser

@@ -42,10 +42,16 @@ func createTenantUserID(t *testing.T, runner *TestRunner, tenantID, prefix strin
 	email := UniqueKey(prefix) + "@example.com"
 	cmd := IAMUserCreateCommand(tenantID, email, prefix)
 	cmd.Args = append(cmd.Args, "--output", "json")
-	stdout, stderr, err := runner.Run(cmd)
 	if runner.IsSkipped(cmd) {
 		return ""
 	}
+	// ActAsTenantAdmin provisions the tenant just before its first command,
+	// and the role needs the tenant.
+	if runner.TenantAdminID() == tenantID {
+		require.NoError(t, runner.tenantAdmin.prepare(t), "[%s] provision tenant %s", runner.transport, tenantID)
+	}
+	ensureFixtureRole(t, tenantID)
+	stdout, stderr, err := runner.Run(cmd)
 	require.NoError(t, err, "user create should succeed: stdout=%s stderr=%s", stdout, stderr)
 
 	var user map[string]interface{}
@@ -70,8 +76,13 @@ func createImpersonationTarget(t *testing.T, runner *TestRunner, prefix string) 
 	t.Cleanup(func() {
 		runner.Run(IAMTenantDeleteCommand(tenantID))
 	})
+	create := IAMUserCreateCommand(tenantID, UniqueKey(prefix+"-target")+"@example.com", prefix+"-target")
+	if !runner.IsSkipped(create) {
+		// The role exists, so a refusal below is not about a missing role.
+		ensureFixtureRole(t, tenantID)
+	}
 	// Tenants are isolated: the system admin may not act for this test tenant.
-	if expectCrossTenantRefusal(t, runner, IAMUserCreateCommand(tenantID, UniqueKey(prefix+"-target")+"@example.com", prefix+"-target")) {
+	if expectCrossTenantRefusal(t, runner, create) {
 		return tenantID, ""
 	}
 	return tenantID, createTenantUserID(t, runner, tenantID, prefix+"-target")

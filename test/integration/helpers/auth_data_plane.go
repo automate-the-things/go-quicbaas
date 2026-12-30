@@ -125,9 +125,9 @@ func enrollDataPlanePrincipal(ctx context.Context, baseURL string) (*enrolledPri
 	return &enrolledPrincipal{tenantID: tenantID, certPEM: certPEM, keyPEM: keyPEM}, nil
 }
 
-// DataPlaneRoleMismatchError reports that the role id the data-plane
-// principal needs already names a role that is not the data-plane role of its
-// tenant, so reusing it would bind the principal to the wrong grant.
+// DataPlaneRoleMismatchError reports that the role id a fixture principal
+// needs already names a role of another tenant or with other permissions, so
+// reusing it would bind the principal to the wrong grant.
 type DataPlaneRoleMismatchError struct {
 	// RoleID is the id that already exists.
 	RoleID string
@@ -140,26 +140,35 @@ type DataPlaneRoleMismatchError struct {
 
 	// Permissions are the existing role's permissions.
 	Permissions []string
+
+	// Want are the permissions the role was wanted with.
+	Want []string
 }
 
 func (e *DataPlaneRoleMismatchError) Error() string {
 	return "role " + e.RoleID + " already exists in tenant " + e.OwnerTenantID +
 		" with permissions [" + strings.Join(e.Permissions, " ") + "], want tenant " +
-		e.TenantID + " with [" + strings.Join(dataplane.Permissions, " ") + "]"
+		e.TenantID + " with [" + strings.Join(e.Want, " ") + "]"
 }
 
 // ensureDataPlaneRole creates the data-plane role in tenantID and returns its
-// id. A 409 means the id is already claimed: the existing role is reused when
-// it is this tenant's role holding exactly dataplane.Permissions (an earlier
-// attempt that created it before failing a later step), and refused otherwise.
+// id, as ensureTenantRole does.
 func ensureDataPlaneRole(ctx context.Context, baseURL, tenantID, bearer string) (string, error) {
-	roleID := dataplane.TenantRoleID(tenantID)
+	return ensureTenantRole(ctx, baseURL, tenantID, bearer, dataplane.TenantRoleID(tenantID), dataplane.RoleID, dataplane.Permissions)
+}
+
+// ensureTenantRole creates the role roleID, named name and granting
+// permissions, in tenantID and returns its id. A 409 means the id is already
+// claimed: the existing role is reused when it is this tenant's role holding
+// exactly permissions (an earlier attempt that created it before failing a
+// later step), and refused otherwise.
+func ensureTenantRole(ctx context.Context, baseURL, tenantID, bearer, roleID, name string, permissions []string) (string, error) {
 	role := map[string]interface{}{
 		"id":          roleID,
-		"name":        dataplane.RoleID,
-		"permissions": dataplane.Permissions,
+		"name":        name,
+		"permissions": permissions,
 	}
-	rolesURL := baseURL + "/api/v1/tenants/" + tenantID + "/roles"
+	rolesURL := baseURL + "/api/v1/tenants/" + url.PathEscape(tenantID) + "/roles"
 	_, err := postJSON(ctx, rolesURL, bearer, role)
 	var status *AuthBadStatusError
 	if err == nil || !errors.As(err, &status) || status.Status != http.StatusConflict {
@@ -177,7 +186,7 @@ func ensureDataPlaneRole(ctx context.Context, baseURL, tenantID, bearer string) 
 	if uerr := json.Unmarshal(body, &existing); uerr != nil {
 		return "", &AuthError{Op: "decode role", URL: rolesURL + "/" + roleID, Cause: uerr}
 	}
-	want := slices.Clone(dataplane.Permissions)
+	want := slices.Clone(permissions)
 	got := slices.Clone(existing.Permissions)
 	slices.Sort(want)
 	slices.Sort(got)
@@ -187,6 +196,7 @@ func ensureDataPlaneRole(ctx context.Context, baseURL, tenantID, bearer string) 
 			TenantID:      tenantID,
 			OwnerTenantID: existing.TenantID,
 			Permissions:   existing.Permissions,
+			Want:          permissions,
 		}
 	}
 	return roleID, nil

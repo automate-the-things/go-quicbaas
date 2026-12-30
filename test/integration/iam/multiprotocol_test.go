@@ -163,15 +163,19 @@ func (c *RESTClient) ListTenants(ctx context.Context) ([]iam.Tenant, error) {
 }
 
 func (c *RESTClient) CreateUser(ctx context.Context, tenantID, email, name string) (*iam.User, error) {
+	roleID, err := helpers.EnsureFixtureRole(ctx, c.cluster.httpEndpoint, tenantID)
+	if err != nil {
+		return nil, err
+	}
 	req := map[string]interface{}{
 		"email":    email,
 		"username": fmt.Sprintf("user_%d", time.Now().UnixNano()%1000000),
-		"roles":    fixtureRoles(tenantID),
+		"roles":    []string{roleID},
 		"name":     name,
 	}
 
 	var user iam.User
-	err := c.cluster.postJSON(fmt.Sprintf("/api/v1/tenants/%s/users", tenantID), req, &user)
+	err = c.cluster.postJSON(fmt.Sprintf("/api/v1/tenants/%s/users", tenantID), req, &user)
 	return &user, err
 }
 
@@ -976,6 +980,10 @@ func (c *QUICClient) ListTenants(ctx context.Context) ([]iam.Tenant, error) {
 }
 
 func (c *QUICClient) CreateUser(ctx context.Context, tenantID, email, name string) (*iam.User, error) {
+	roleID, err := helpers.EnsureFixtureRole(ctx, getRESTEndpoint(), tenantID)
+	if err != nil {
+		return nil, err
+	}
 	req := map[string]interface{}{
 		"tenant_id": tenantID,
 		"request": map[string]interface{}{
@@ -985,7 +993,7 @@ func (c *QUICClient) CreateUser(ctx context.Context, tenantID, email, name strin
 			// QUIC is the REST transport over HTTP/3, so a create must name
 			// a role there too (#75). The SDK's create mapping forwards a
 			// []interface{} roles value only.
-			"roles": []interface{}{fixtureRoleID(tenantID)},
+			"roles": []interface{}{roleID},
 		},
 	}
 
@@ -2002,7 +2010,7 @@ func TestRoleCRUD_AllProtocols(t *testing.T) {
 
 			// The role RPCs carry no gRPC permission mapping on purpose.
 			if expectRefusedOnGRPC(t, protocol, func() error {
-				_, err := client.CreateRole(ctx, tenantID, roleID, "Test Role", "Test Description", []string{"kv:get", "kv:put"})
+				_, err := client.CreateRole(ctx, tenantID, roleID, "Test Role", "Test Description", []string{"users:read", "users:update"})
 				return err
 			}) {
 				return
@@ -2010,11 +2018,11 @@ func TestRoleCRUD_AllProtocols(t *testing.T) {
 
 			// Create
 			t.Run("Create", func(t *testing.T) {
-				role, err := client.CreateRole(ctx, tenantID, roleID, "Test Role", "Test Description", []string{"kv:get", "kv:put"})
+				role, err := client.CreateRole(ctx, tenantID, roleID, "Test Role", "Test Description", []string{"users:read", "users:update"})
 				require.NoError(t, err, "Failed to create role via %s", protocol)
 				assert.Equal(t, roleID, role.ID)
 				assert.Equal(t, "Test Role", role.Name)
-				assert.Equal(t, []string{"kv:get", "kv:put"}, role.Permissions)
+				assert.Equal(t, []string{"users:read", "users:update"}, role.Permissions)
 			})
 
 			// Get
@@ -2041,10 +2049,10 @@ func TestRoleCRUD_AllProtocols(t *testing.T) {
 
 			// Update
 			t.Run("Update", func(t *testing.T) {
-				role, err := client.UpdateRole(ctx, tenantID, roleID, "Updated Role", "Updated Description", []string{"kv:get", "kv:put", "kv:delete"})
+				role, err := client.UpdateRole(ctx, tenantID, roleID, "Updated Role", "Updated Description", []string{"users:read", "users:update", "users:delete"})
 				require.NoError(t, err, "Failed to update role via %s", protocol)
 				assert.Equal(t, "Updated Role", role.Name)
-				assert.Contains(t, role.Permissions, "kv:delete")
+				assert.Contains(t, role.Permissions, "users:delete")
 			})
 
 			// Delete

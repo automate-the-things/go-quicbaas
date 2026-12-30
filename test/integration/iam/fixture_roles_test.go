@@ -4,18 +4,27 @@
 package iam_test
 
 import (
-	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	"context"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-quicbaas/test/integration/helpers"
 )
 
-// fixtureRoleID is the role a fixture user is created holding when the test
-// does not exercise a role of its own: user create refuses a user with no
-// role. The tenant is fresh, so its Auditor role, the narrowest built-in one,
-// carries the identifier go-qrdb seeds it under.
-func fixtureRoleID(tenantID string) string {
-	return qrdbsdk.SystemRoleID(tenantID, qrdbsdk.RoleNameAuditor)
+// fixtureRoleID creates tenantID's fixture role when it is missing and returns
+// its id (helpers.EnsureFixtureRole). It is the role a fixture user is created
+// holding when the test does not exercise a role of its own: user create
+// refuses a user with no role. The tenant must exist.
+func fixtureRoleID(t *testing.T, tenantID string) string {
+	t.Helper()
+	roleID, err := helpers.EnsureFixtureRole(context.Background(), getRESTEndpoint(), tenantID)
+	require.NoError(t, err, "create the fixture role of tenant %s", tenantID)
+	return roleID
 }
 
 // fixtureRoles is the roles field of a fixture user create body.
-func fixtureRoles(tenantID string) []string {
-	return []string{fixtureRoleID(tenantID)}
+func fixtureRoles(t *testing.T, tenantID string) []string {
+	t.Helper()
+	return []string{fixtureRoleID(t, tenantID)}
 }

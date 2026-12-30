@@ -96,7 +96,7 @@ func createSessionUser(t *testing.T, cluster *testCluster, tenantID string) stri
 	createUserReq := map[string]interface{}{
 		"email":    email,
 		"username": generateUniqueUsername(),
-		"roles":    fixtureRoles(tenantID),
+		"roles":    fixtureRoles(t, tenantID),
 		"name":     "Session Test User",
 	}
 
