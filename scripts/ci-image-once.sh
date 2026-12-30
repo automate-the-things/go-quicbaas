@@ -315,6 +315,16 @@ fi
 trap release EXIT
 trap 'exit 143' TERM INT HUP
 begin=$SECONDS
+# report <how>: one line per image and job, so that a run's log gives the
+# numbers: built, waited for or found, the seconds, and the image size.
+report() {
+  local size line
+  size=$(docker image inspect -f '{{.Size}}' "$image" 2>/dev/null) || size=''
+  line="ci-image-once: $image $1 in $((SECONDS - begin))s, size ${size:-unknown} bytes"
+  echo "$line"
+  [ -z "${GITHUB_STEP_SUMMARY:-}" ] || echo "- $line" >> "$GITHUB_STEP_SUMMARY" 2>/dev/null || true
+}
+found_or_waited() { if [ -n "$said" ]; then report 'waited for'; else report found; fi; }
 said=''
 quiet=''   # the lock id seen without a sign of life, and when
 quiet_at=0
@@ -322,6 +332,7 @@ while :; do
   if ready; then
     hold
     echo "ci-image-once: this run already has $image on this host; no second build"
+    found_or_waited
     exit 0
   fi
   give_up_after_tries
@@ -361,6 +372,7 @@ beat_pid=$!
 if ready; then
   hold
   echo "ci-image-once: this run already has $image on this host; no second build"
+  found_or_waited
   exit 0
 fi
 # It may also have failed after this job counted and before it took the lock.
@@ -390,6 +402,7 @@ if [ "$rc" -eq 0 ]; then
       || echo "::warning title=image-once::no record of $image; the run's next job on this host builds it again"
   fi
   echo "ci-image-once: built $image ($id) for this run's jobs on this host"
+  report built
   exit 0
 fi
 mark "$failed-$(($(failures) + 1))" >/dev/null || true

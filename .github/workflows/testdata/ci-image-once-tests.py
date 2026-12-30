@@ -26,7 +26,7 @@ no network.
       tries exits 1. A failed pull takes the image another job of the run has
       by then, and leaves no foreign image under the tag.
   O13 eight `built` and eight `drop` calls at the same time all succeed.
-  O14 the image lock of ci.yml (both copies alike) and of the reaper: a stale
+  O14 the image lock of the reaper (ci.yml holds no copy here): a stale
       lock that cannot be removed is tried once a second, and the reason is
       printed once; one that can be removed is taken at once.
 
@@ -396,9 +396,11 @@ def o14(h):
         return [re.sub("(?m)^" + m.group(1), "", m.group(0))
                 for m in re.finditer(r"(?ms)^( *)image_lock\(\) \{\n.*?^\1\}\n", text)]
     ci, reap = functions("ci.yml"), functions("reap-stale-ci-stacks.sh")
-    check(len(ci) == 2 and ci[0] == ci[1] and len(reap) == 1, f"O14 image_lock copies: {len(ci)}, {len(reap)}")
+    # This repository's ci.yml takes no lease and holds no copy of the image
+    # lock: a self-hosted shard's images are kept by ci-image-once.sh's marks.
+    check(not ci and len(reap) == 1, f"O14 image_lock copies: {len(ci)}, {len(reap)}")
     pre = ("lock=repo-ci-image-lock; lock_wait=60; dk() { docker \"$@\"; }; in_budget() { return 0; }\n")
-    for name, fn in (("ci.yml", ci[0]), ("reaper", reap[0])):
+    for name, fn in (("reaper", reap[0]),):
         ctr = os.path.join(h.d, "ctr", "repo-ci-image-lock")
         if not os.path.exists(ctr):
             os.mkdir(ctr)
@@ -514,6 +516,20 @@ def o20(h):
     check(rc == 1 and "TOOLCHAIN_IMAGE=" in out and not h.locks(), f"O20 a build of another tag: {rc} {out}")
 
 
+# This repository's image builds (make targets) and the variable that names
+# each image on the command line.
+BUILD_TARGETS = {"docker-build-toolchain": 'TOOLCHAIN_IMAGE="$', "docker-build-toolchain-image": 'TOOLCHAIN_IMAGE="$',
+                 "docker-build-integration-image": 'IT_IMAGE="$', "integration-images": 'IT_TEST_IMAGE="$'}
+BUILD_RE = r"(docker-build-toolchain-image|docker-build-toolchain|docker-build-integration-image|integration-images)\b"
+# Jobs that build an image on GitHub-hosted runners alone: the toolchain job
+# runs on ubuntu-latest, and the integration-test-image job's build step runs
+# only on a GitHub-hosted runner (o21 checks that condition).
+HOSTED_BUILD_JOBS = {("ci.yml", "toolchain"), ("ci.yml", "integration-test-image")}
+# make targets that build none of these images.
+NO_IMAGE_TARGETS = re.compile(r"(cluster-down-integration|it-fixtures|-s it-fixture-tags|integration-test-containerruntime"
+                              r"|integration-test-kubernetes-cri|-s (--no-print-directory )?print-[A-Z_]+)(?=[\s)\";|]|$)")
+
+
 def prerequisite_problems(name, text):
     """What O21 finds in one workflow, and the number of image builds."""
     probs, builds, job, before = [], 0, "", ""
@@ -528,22 +544,30 @@ def prerequisite_problems(name, text):
         for m in re.finditer(r"(?:^|[;|&({]|\s--|\bthen|\bdo|\belse|\brun:|\benv(?: \S+=\S+)*)\s*make\s+(?=(.*))", line):
             head, args = line[:m.start(1)], m.group(1)
             where = f"{name} {job}: make {args[:60]}"
-            built = re.match(r"docker-build-(toolchain|it)\b", args)
-            if re.match(r"-s (toolchain|it)-image\)", args):
+            built = re.match(BUILD_RE, args)
+            if re.match(r"-s (toolchain-image|it-image IT_IMAGE=)\)", args):
                 if 'ci-image-once.sh tag "$(' not in head:
                     probs.append(where + " names an image without the run's tag")
             elif "in-toolchain-image.sh" in head:
                 pass
-            elif built and (name, job) == ("ci.yml", "toolchain"):
+            elif built and (name, job) in HOSTED_BUILD_JOBS:
                 pass   # GitHub-hosted runners alone
             elif built:
                 builds += 1
-                var = {"toolchain": 'TOOLCHAIN_IMAGE="$', "it": 'IT_IMAGE="$'}[built.group(1)]
+                var = BUILD_TARGETS[built.group(1)]
                 if "ci-image-once.sh build " not in head or var not in args:
                     probs.append(where + " builds outside the helper or without the run's tag")
-            elif re.match(r'(integration-test|"\$SOAK_TARGET")\s', args):
-                if 'IT_IMAGE="$IT_IMAGE"' not in args or not re.search(r"ci-image-once\.sh build .*make docker-build-it", before):
-                    probs.append(where + " can build the integration image itself")
+            elif re.match(r'integration-test\s', args):
+                # A self-hosted shard builds both images through the helper
+                # first, and the target runs them as they are (IT_PREBUILT).
+                if ('IT_IMAGE="$IT_IMAGE"' not in args or 'IT_TEST_IMAGE="$IT_TEST_IMAGE"' not in args
+                        or "IT_PREBUILT=" not in args
+                        or not re.search(r'ci-image-once\.sh build "\$it" --\s+make docker-build-integration-image .*IT_IMAGE="\$it"', before)
+                        or not re.search(r'ci-image-once\.sh build "\$tt" --\s+make integration-images .*IT_TEST_IMAGE="\$tt"', before)
+                        or not re.search(r'echo "IT_PREBUILT=1"', before)):
+                    probs.append(where + " can build the integration images itself")
+            elif NO_IMAGE_TARGETS.match(args):
+                pass
             else:
                 probs.append(where + " is no call this check knows")
         if re.search(r"\bdocker (buildx )?build\s", line):
@@ -553,30 +577,36 @@ def prerequisite_problems(name, text):
 
 
 def o21():
-    for name, want in (("ci.yml", 7), ("nightly.yml", 1), ("scans.yml", 4)):
+    for name, want in (("ci.yml", 12), ("nightly.yml", 1), ("scans.yml", 4)):
         text = open(top_file(name)).read()
         probs, builds = prerequisite_problems(name, text)
         failures.extend("O21 " + p for p in probs)
         check(builds == want, f"O21 {name}: {builds} image builds seen, want {want}")
         if name != "ci.yml":
             continue
-        # The check sees a soak job that leaves the build to its target.
-        soak = text.index("\n  soak:\n")
-        cold = text[:soak] + re.sub(r"scripts/ci-image-once\.sh build[^\n]*\n\s*make docker-build-it", "true", text[soak:], count=1)
-        check(cold != text and prerequisite_problems(name, cold)[0], "O21 a soak job without its build passes")
+        # The check sees an integration shard that leaves either build to its target.
+        shard = text.index("\n  integration:\n")
+        for pat in (r'scripts/ci-image-once\.sh build "\$it" --[^\n]*\n\s*make docker-build-integration-image',
+                    r'scripts/ci-image-once\.sh build "\$tt" --[^\n]*\n\s*make integration-images'):
+            cold = text[:shard] + re.sub(pat, "true", text[shard:], count=1)
+            check(cold != text and prerequisite_problems(name, cold)[0], f"O21 a shard without its build passes: {pat[:40]}")
+        # The hosted-only job builds on a GitHub-hosted runner alone.
+        job = text[text.index("\n  integration-test-image:\n"):]
+        step = job[job.index("- name: Build the test-runner image once"):job.index("make integration-images")]
+        check("if: ${{ runner.environment == 'github-hosted'" in step, "O21 integration-test-image builds on a self-hosted runner")
 
 
 def o10():
     lines = open(top_file("ci.yml")).read().split("\n")
     n = 0
     for i, line in enumerate(lines):
-        if re.match(r"\s+(\S.* )?make docker-build-(toolchain|it)\b", line) and not line.lstrip().startswith("#"):
+        if re.match(r"\s+(\S.* )?make " + BUILD_RE, line) and not line.lstrip().startswith("#"):
             if "ci-image-once.sh build" in lines[i - 1]:
                 n += 1
                 continue
             job = next(x for x in reversed(lines[:i]) if re.match(r"  [a-z][a-z-]*:$", x)).strip()
-            check(job == "toolchain:", f"O10 line {i + 1} ({job}) builds without the helper")
-    check(n == 7, f"O10 {n} builds through the helper, want 7")
+            check(("ci.yml", job.rstrip(":")) in HOSTED_BUILD_JOBS, f"O10 line {i + 1} ({job}) builds without the helper")
+    check(n == 12, f"O10 {n} builds through the helper, want 12")
 
 
 for t in (o1, o2, o3, o4, o4b, o5, o6, o7, o8, o9, o11, o12, o13, o14, o15, o16, o17, o18, o19, o20):
