@@ -308,6 +308,23 @@ func TestIssuanceIsNotRetried(t *testing.T) {
 	}
 }
 
+// TestIssuanceUnderAnAcceptedSpellingIsNotRetried: the dispatcher sends
+// quicbaas.TrustedCAService to the CA handler as it does quicbaas.TrustedCA,
+// so a signing call under that name whose first answer is Unavailable is
+// not retried either.
+func TestIssuanceUnderAnAcceptedSpellingIsNotRetried(t *testing.T) {
+	srv := &failingCAServer{}
+	tr := &Transport{conn: startTrustedCAServer(t, srv), cfg: &transport.Config{
+		MaxRetries: 2, RetryBackoff: time.Millisecond, MaxRetryBackoff: time.Millisecond,
+	}}
+	if _, err := tr.Request(context.Background(), "quicbaas.TrustedCAService", "SignCSR", &xkmstransport.SignCSRRequest{CSRPEM: []byte("CSR")}); err == nil {
+		t.Fatal("want the server's failure")
+	}
+	if got := srv.calls.Load(); got != 1 {
+		t.Fatalf("server saw %d calls, want 1", got)
+	}
+}
+
 // deviceIdentityServer answers IssueDeviceIdentity on TrustedCAService alone,
 // as a node does for a TCP peer: CertificateService is not registered.
 type deviceIdentityServer struct {
