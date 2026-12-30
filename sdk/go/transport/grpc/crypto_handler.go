@@ -20,7 +20,7 @@ import (
 
 	"google.golang.org/grpc"
 
-	kctypes "github.com/jeremyhahn/go-xkms/pkg/types"
+	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 
 	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
 	apigrpc "github.com/jeremyhahn/go-quicbaas/pkg/api/grpc"
@@ -275,7 +275,7 @@ func (h *cryptoHandler) handleGenerateWrappedDataKey(ctx context.Context, req in
 // server requires. Without a symmetric algorithm the spec leaves it
 // unspecified and the server generates an AES-256 key. The server reads an
 // algorithm it does not know the same way, so such a name is refused here.
-func dataKeySpec(attrs *kctypes.KeyAttributes) (*pb.KeySpec, error) {
+func dataKeySpec(attrs *xkmssdk.KeyAttributes) (*pb.KeySpec, error) {
 	spec := &pb.KeySpec{}
 	if attrs == nil {
 		return spec, nil
@@ -283,15 +283,15 @@ func dataKeySpec(attrs *kctypes.KeyAttributes) (*pb.KeySpec, error) {
 	spec.Exportable = attrs.Exportable
 	switch attrs.SymmetricAlgorithm {
 	case "":
-	case kctypes.SymmetricAES128GCM:
+	case xkmssdk.SymmetricAES128GCM:
 		spec.Algorithm = pb.KeyAlgorithm_KEY_ALG_AES_128_GCM
-	case kctypes.SymmetricAES192GCM:
+	case xkmssdk.SymmetricAES192GCM:
 		spec.Algorithm = pb.KeyAlgorithm_KEY_ALG_AES_192_GCM
-	case kctypes.SymmetricAES256GCM:
+	case xkmssdk.SymmetricAES256GCM:
 		spec.Algorithm = pb.KeyAlgorithm_KEY_ALG_AES_256_GCM
-	case kctypes.SymmetricChaCha20Poly1305:
+	case xkmssdk.SymmetricChaCha20Poly1305:
 		spec.Algorithm = pb.KeyAlgorithm_KEY_ALG_CHACHA20_POLY1305
-	case kctypes.SymmetricXChaCha20Poly1305:
+	case xkmssdk.SymmetricXChaCha20Poly1305:
 		spec.Algorithm = pb.KeyAlgorithm_KEY_ALG_XCHACHA20_POLY1305
 	default:
 		return nil, errors.NewInvalidInput("cryptoHandler.handleGenerateWrappedDataKey",
