@@ -159,6 +159,17 @@ func (a *caServiceAdapter) SetSPIFFETrustDomain(trustDomain string) {
 	a.spiffeTrustDomain = trustDomain
 }
 
+// SPIFFETrustDomain returns the configured SPIFFE trust domain. It lets the
+// certificate service refuse a service-kind identity the adapter would
+// stamp (service.WithServiceKindRefusal).
+func (a *caServiceAdapter) SPIFFETrustDomain() string {
+	return a.getSPIFFETrustDomain()
+}
+
+// Compile-time assertion that the adapter names its trust domain to the
+// certificate service.
+var _ service.SPIFFETrustDomainSource = (*caServiceAdapter)(nil)
+
 // getSPIFFETrustDomain returns the configured SPIFFE trust domain under a
 // read lock.
 func (a *caServiceAdapter) getSPIFFETrustDomain() string {
