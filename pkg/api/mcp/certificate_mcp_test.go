@@ -736,8 +736,7 @@ func TestCertificateGetTLSConfig(t *testing.T) {
 		mockCertSvc.On("GetTLSConfig", mock.Anything, mock.MatchedBy(func(req *service.GetTLSConfigRequest) bool {
 			return req.ServerName == "test.example.com" &&
 				req.RequireClientCert == true &&
-				req.IsServer == true &&
-				req.MinVersion == "1.3"
+				req.IsServer == true
 		})).Return(&service.GetTLSConfigResponse{
 			Config: &tls.Config{
 				MinVersion: tls.VersionTLS13,
@@ -749,7 +748,6 @@ func TestCertificateGetTLSConfig(t *testing.T) {
 			"server_name":         "test.example.com",
 			"require_client_cert": "true",
 			"is_server":           "true",
-			"min_version":         "1.3",
 		}
 
 		result, err := registry.ExecuteTool(context.Background(), "quicbaas_certificate_get_tls_config", args)
@@ -759,10 +757,39 @@ func TestCertificateGetTLSConfig(t *testing.T) {
 		resultMap, ok := result.(map[string]interface{})
 		require.True(t, ok, "result should be a map")
 		assert.Equal(t, true, resultMap["configured"])
-		assert.Equal(t, uint16(tls.VersionTLS13), resultMap["min_version"])
+		assert.NotContains(t, resultMap, "min_version")
 		assert.Equal(t, "test.example.com", resultMap["server_name"])
 
 		mockCertSvc.AssertExpectations(t)
+	})
+
+	t.Run("refuses an undeclared argument", func(t *testing.T) {
+		log := createTestLogger(t)
+		mockCertSvc := new(MockCertificateService)
+		mockSvc := newTestQuicBaaSWithCertificateService(mockCertSvc)
+		registry := NewToolRegistry(mockSvc, log)
+
+		for _, version := range []string{"1.2", "1.3"} {
+			args := map[string]interface{}{
+				"server_name": "test.example.com",
+				"min_version": version,
+			}
+			result, err := registry.ExecuteTool(context.Background(), "quicbaas_certificate_get_tls_config", args)
+			require.Error(t, err, "min_version %s", version)
+			assert.Nil(t, result)
+			assert.Contains(t, err.Error(), "min_version")
+			assert.Contains(t, err.Error(), "unknown argument")
+		}
+
+		// Several undeclared names: the first in sorted order is the one named.
+		_, err := registry.ExecuteTool(context.Background(), "quicbaas_certificate_get_tls_config", map[string]interface{}{
+			"zz_extra": "x", "min_version": "1.3", "aa_extra": "y",
+		})
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "aa_extra")
+		assert.NotContains(t, err.Error(), "min_version")
+
+		mockCertSvc.AssertNotCalled(t, "GetTLSConfig", mock.Anything, mock.Anything)
 	})
 
 	t.Run("success with nil config", func(t *testing.T) {
@@ -890,7 +917,7 @@ func TestCertificateToolSchemas(t *testing.T) {
 		assert.Contains(t, tool.InputSchema.Properties, "server_name")
 		assert.Contains(t, tool.InputSchema.Properties, "require_client_cert")
 		assert.Contains(t, tool.InputSchema.Properties, "is_server")
-		assert.Contains(t, tool.InputSchema.Properties, "min_version")
+		assert.NotContains(t, tool.InputSchema.Properties, "min_version")
 	})
 }
 

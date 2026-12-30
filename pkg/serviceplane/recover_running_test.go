@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -103,5 +105,81 @@ func TestRecover_MarkHaltedSkipsARecordChangedSinceTheScan(t *testing.T) {
 	wantErr(t, err, ErrConflict)
 	if svc, err := f.plane.Get(ctx, "acme", "web"); err != nil || svc.State != StateRunning {
 		t.Fatalf("restarted web = %+v, %v: a new instance is not halted for the old one", svc, err)
+	}
+}
+
+// One container of a unit that exited leaves the others running with their
+// credentials: Recover halts what remains of the instance before it marks
+// the record halted.
+func TestRecover_HaltsThePartialInstance(t *testing.T) {
+	f, cl := checkingFixture(t)
+	f.deploy(t, "web")
+	cl.mu.Lock()
+	cl.exited["web"] = true
+	cl.mu.Unlock()
+	if _, err := f.plane.Recover(ctx); err != nil {
+		t.Fatalf("Recover: %v", err)
+	}
+	cl.launcher.mu.Lock()
+	calls := append([]string(nil), cl.launcher.calls...)
+	cl.launcher.mu.Unlock()
+	if len(calls) == 0 || calls[len(calls)-1] != "halt web" {
+		t.Fatalf("launcher calls %v, want them to end with halt web", calls)
+	}
+	for _, inst := range cl.launcher.running() {
+		if strings.HasPrefix(inst, "web@") {
+			t.Fatalf("live instances %v, want no web", cl.launcher.running())
+		}
+	}
+	svc, err := f.plane.Get(ctx, "acme", "web")
+	if err != nil || svc.State != StateHalted || svc.Reason != exitedReason || svc.Verb != "" {
+		t.Fatalf("web after Recover = %+v, %v; want halted as exited, no verb", svc, err)
+	}
+}
+
+// A halt that fails leaves the record running, so the next pass finds the
+// instance not running again and halts it then.
+func TestRecover_FailedHaltIsRetried(t *testing.T) {
+	f, cl := checkingFixture(t)
+	f.deploy(t, "web")
+	haltErr := errors.New("engine refused the stop")
+	cl.mu.Lock()
+	cl.exited["web"] = true
+	cl.mu.Unlock()
+	cl.launcher.mu.Lock()
+	cl.launcher.haltErr = haltErr
+	cl.launcher.mu.Unlock()
+	if _, err := f.plane.Recover(ctx); !errors.Is(err, haltErr) {
+		t.Fatalf("Recover = %v, want the halt's error", err)
+	}
+	svc, err := f.plane.Get(ctx, "acme", "web")
+	if err != nil || svc.State != StateRunning || svc.Verb != "" {
+		t.Fatalf("web after a failed halt = %+v, %v; want running with no verb", svc, err)
+	}
+	cl.launcher.mu.Lock()
+	cl.launcher.haltErr = nil
+	cl.launcher.mu.Unlock()
+	f.advance(time.Second)
+	got, err := f.plane.Recover(ctx)
+	if err != nil || len(got) != 1 || got[0].Name != "web" || got[0].State != StateHalted {
+		t.Fatalf("second Recover = %+v, %v; want web halted", got, err)
+	}
+}
+
+// A recovery pass that loses its claim on the record halts nothing.
+func TestRecover_LostClaimHaltsNothing(t *testing.T) {
+	f, cl := checkingFixture(t)
+	f.deploy(t, "web")
+	seen, err := f.plane.Get(ctx, "acme", "web")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.guard.setLoseSwaps(true)
+	_, err = f.plane.haltExited(ctx, seen)
+	wantErr(t, err, ErrConflict)
+	cl.launcher.mu.Lock()
+	defer cl.launcher.mu.Unlock()
+	if slices.Contains(cl.launcher.calls, "halt web") {
+		t.Fatalf("launcher calls %v: a lost claim halted web", cl.launcher.calls)
 	}
 }

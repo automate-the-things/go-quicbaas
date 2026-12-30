@@ -19,6 +19,8 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"math"
+	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -54,6 +56,9 @@ type objectStorageAdminService struct {
 	closed         atomic.Bool
 	mu             sync.RWMutex
 	gcOperations   map[string]*GCOperation
+
+	// secrets resolves a backend's credential references.
+	secrets backendSecrets
 }
 
 // objectStorageAdminMetrics holds Prometheus metrics for admin operations.
@@ -74,6 +79,18 @@ func NewObjectStorageAdminService(
 	configResolver config.ObjectStoreConfigResolver,
 	logger interfaces.Logger,
 ) (ObjectStorageAdminService, error) {
+	return newObjectStorageAdminService(catalogMgr, backendMgr, configResolver, logger, backendSecrets{})
+}
+
+// newObjectStorageAdminService creates an admin service that resolves
+// backend credential references with secrets.
+func newObjectStorageAdminService(
+	catalogMgr catalog.CatalogManager,
+	backendMgr catalog.BackendManager,
+	configResolver config.ObjectStoreConfigResolver,
+	logger interfaces.Logger,
+	secrets backendSecrets,
+) (ObjectStorageAdminService, error) {
 	if catalogMgr == nil {
 		return nil, api.NewNilFieldError("service.NewObjectStorageAdminService", "catalog manager")
 	}
@@ -92,6 +109,7 @@ func NewObjectStorageAdminService(
 		configResolver: configResolver,
 		logger:         logger.WithField("component", "objectstorage_admin_service"),
 		gcOperations:   make(map[string]*GCOperation),
+		secrets:        secrets,
 	}
 
 	// Initialize metrics (only once across all instances)
@@ -195,7 +213,8 @@ func (s *objectStorageAdminService) CreateBackend(ctx context.Context, req *Crea
 		return nil, err
 	}
 
-	if _, err := prepareTenantContext(ctx); err != nil {
+	tenantID, err := backendCallerTenant(ctx)
+	if err != nil {
 		return nil, err
 	}
 
@@ -219,12 +238,32 @@ func (s *objectStorageAdminService) CreateBackend(ctx context.Context, req *Crea
 		}
 	}
 
+	// Credentials are accepted only as secret references, read now to open
+	// the store and not kept with the backend.
+	if err := checkBackendSettings(string(req.Type), req.Config, false); err != nil {
+		if s.metrics != nil && s.metrics.operationErrors != nil {
+			s.metrics.operationErrors.WithLabelValues("create_backend", "invalid_input").Inc()
+		}
+		return nil, err
+	}
+	openSettings, err := s.secrets.resolve(ctx, tenantID, req.Config)
+	if err != nil {
+		if s.metrics != nil && s.metrics.operationErrors != nil {
+			s.metrics.operationErrors.WithLabelValues("create_backend", "reference_error").Inc()
+		}
+		return nil, err
+	}
+
 	// Create backend configuration
 	backendCfg := &catalog.BackendConfig{
-		Type:     string(req.Type),
-		Enabled:  req.Enabled,
-		Tier:     convertStorageTier(req.Tier),
-		Settings: req.Config,
+		Type:         string(req.Type),
+		Enabled:      req.Enabled,
+		Tier:         convertStorageTier(req.Tier),
+		Settings:     copyBackendSettings(req.Config),
+		OpenSettings: openSettings,
+	}
+	if backendHasSecretRefs(backendCfg.Settings) {
+		backendCfg.SecretTenant = tenantID
 	}
 
 	// Register the backend
@@ -274,7 +313,8 @@ func (s *objectStorageAdminService) UpdateBackend(ctx context.Context, req *Upda
 		return nil, err
 	}
 
-	if _, err := prepareTenantContext(ctx); err != nil {
+	tenantID, err := backendCallerTenant(ctx)
+	if err != nil {
 		return nil, err
 	}
 
@@ -294,33 +334,57 @@ func (s *objectStorageAdminService) UpdateBackend(ctx context.Context, req *Upda
 		return nil, api.NewNotFoundByNameError("admin.UpdateBackend", "backend", req.Name)
 	}
 
+	if err := checkBackendSettings(existingCfg.Type, req.Config, true); err != nil {
+		if s.metrics != nil && s.metrics.operationErrors != nil {
+			s.metrics.operationErrors.WithLabelValues("update_backend", "invalid_input").Inc()
+		}
+		return nil, err
+	}
+	hadRefs := backendHasSecretRefs(existingCfg.Settings)
+	if err := checkBackendSecretOwner(existingCfg, tenantID, req.Config); err != nil {
+		if s.metrics != nil && s.metrics.operationErrors != nil {
+			s.metrics.operationErrors.WithLabelValues("update_backend", "forbidden").Inc()
+		}
+		return nil, err
+	}
+
 	// Update configuration
 	updatedCfg := existingCfg.Clone()
-	if req.Config != nil {
-		if updatedCfg.Settings == nil {
-			updatedCfg.Settings = make(map[string]string)
-		}
-		for k, v := range req.Config {
-			updatedCfg.Settings[k] = v
-		}
-	}
 	if req.Tier != StorageTierUnspecified {
 		updatedCfg.Tier = convertStorageTier(req.Tier)
 	}
 
-	// Unregister and re-register with new config
-	if err := s.backendMgr.UnregisterBackend(req.Name); err != nil {
-		if s.metrics != nil && s.metrics.operationErrors != nil {
-			s.metrics.operationErrors.WithLabelValues("update_backend", "unregister_error").Inc()
+	if len(req.Config) == 0 {
+		// No setting changes, so the store stays open and no secret is read.
+		if err := s.setBackendAttributes("update_backend", req.Name, updatedCfg.Enabled, updatedCfg.Tier); err != nil {
+			return nil, err
 		}
-		return nil, api.NewOperationFailedError("unregister backend for update", err)
-	}
+	} else {
+		updatedCfg.Settings = mergeBackendSettings(existingCfg.Settings, req.Config)
+		if err := checkNoPlaintextCredential(updatedCfg.Type, updatedCfg.Settings); err != nil {
+			if s.metrics != nil && s.metrics.operationErrors != nil {
+				s.metrics.operationErrors.WithLabelValues("update_backend", "invalid_input").Inc()
+			}
+			return nil, err
+		}
+		switch {
+		case !backendHasSecretRefs(updatedCfg.Settings):
+			updatedCfg.SecretTenant = ""
+		case !hadRefs:
+			updatedCfg.SecretTenant = tenantID
+		}
+		openSettings, err := s.secrets.resolve(ctx, updatedCfg.SecretTenant, updatedCfg.Settings)
+		if err != nil {
+			if s.metrics != nil && s.metrics.operationErrors != nil {
+				s.metrics.operationErrors.WithLabelValues("update_backend", "reference_error").Inc()
+			}
+			return nil, err
+		}
+		updatedCfg.OpenSettings = openSettings
 
-	if err := s.backendMgr.RegisterBackend(req.Name, updatedCfg); err != nil {
-		if s.metrics != nil && s.metrics.operationErrors != nil {
-			s.metrics.operationErrors.WithLabelValues("update_backend", "register_error").Inc()
+		if err := s.replaceBackend("update_backend", req.Name, updatedCfg); err != nil {
+			return nil, err
 		}
-		return nil, api.NewOperationFailedError("re-register backend", err)
 	}
 
 	now := time.Now().UnixNano()
@@ -380,14 +444,23 @@ func (s *objectStorageAdminService) DeleteBackend(ctx context.Context, req *Dele
 
 	// Check for objects in backend
 	storeUsage, err := s.catalogMgr.GetStoreUsage(ctx, req.Name)
-	var migratedObjects int64
+	if err != nil {
+		// Only a plain forced delete does not depend on the count.
+		if !req.Force || req.MigrateTo != "" {
+			if s.metrics != nil && s.metrics.operationErrors != nil {
+				s.metrics.operationErrors.WithLabelValues("delete_backend", "usage_error").Inc()
+			}
+			return nil, api.NewStorageOperationError("admin.DeleteBackend", "read backend usage", err)
+		}
+		s.logger.WithError(err).WithField("name", req.Name).Warn("failed to read backend usage, deleting by force")
+	}
 
 	if err == nil && storeUsage != nil && storeUsage.ObjectCount > 0 {
 		if !req.Force && req.MigrateTo == "" {
 			if s.metrics != nil && s.metrics.operationErrors != nil {
 				s.metrics.operationErrors.WithLabelValues("delete_backend", "objects_exist").Inc()
 			}
-			return nil, api.NewContainsObjectsError("admin.DeleteBackend", storeUsage.ObjectCount, "specify migrate_to or use force")
+			return nil, api.NewContainsObjectsError("admin.DeleteBackend", storeUsage.ObjectCount, "migrate its objects first or use force")
 		}
 
 		if req.MigrateTo != "" {
@@ -400,15 +473,12 @@ func (s *objectStorageAdminService) DeleteBackend(ctx context.Context, req *Dele
 				return nil, api.NewMigrationTargetNotFoundError("admin.DeleteBackend", req.MigrateTo)
 			}
 
-			// Migration would happen here in a full implementation
-			// For now, we'll log the intent
-			s.logger.WithFields(map[string]interface{}{
-				"from":  req.Name,
-				"to":    req.MigrateTo,
-				"count": storeUsage.ObjectCount,
-			}).Info("migration required before backend deletion")
-
-			migratedObjects = storeUsage.ObjectCount
+			// No object is moved here, so the backend stays registered: its
+			// objects would be lost otherwise. Force does not change this.
+			if s.metrics != nil && s.metrics.operationErrors != nil {
+				s.metrics.operationErrors.WithLabelValues("delete_backend", "unsupported").Inc()
+			}
+			return nil, api.NewBackendMigrationUnsupportedError("admin.DeleteBackend", req.Name, req.MigrateTo)
 		}
 	}
 
@@ -425,15 +495,12 @@ func (s *objectStorageAdminService) DeleteBackend(ctx context.Context, req *Dele
 		s.metrics.backendsDeleted.Inc()
 	}
 
-	s.logger.WithFields(map[string]interface{}{
-		"name":             req.Name,
-		"migrated_objects": migratedObjects,
-	}).Info("backend deleted successfully")
+	s.logger.WithField("name", req.Name).Info("backend deleted successfully")
 
+	// MigratedObjects stays 0: a delete moves no object.
 	return &DeleteBackendResponse{
-		Name:            req.Name,
-		Deleted:         true,
-		MigratedObjects: migratedObjects,
+		Name:    req.Name,
+		Deleted: true,
 	}, nil
 }
 
@@ -479,23 +546,10 @@ func (s *objectStorageAdminService) SetBackendStatus(ctx context.Context, req *S
 		return nil, api.NewNotFoundByNameError("admin.SetBackendStatus", "backend", req.Name)
 	}
 
-	// Update enabled status
-	updatedCfg := existingCfg.Clone()
-	updatedCfg.Enabled = req.Enabled
-
-	// Unregister and re-register with new config
-	if err := s.backendMgr.UnregisterBackend(req.Name); err != nil {
-		if s.metrics != nil && s.metrics.operationErrors != nil {
-			s.metrics.operationErrors.WithLabelValues("set_backend_status", "unregister_error").Inc()
-		}
-		return nil, api.NewOperationFailedError("unregister backend", err)
-	}
-
-	if err := s.backendMgr.RegisterBackend(req.Name, updatedCfg); err != nil {
-		if s.metrics != nil && s.metrics.operationErrors != nil {
-			s.metrics.operationErrors.WithLabelValues("set_backend_status", "register_error").Inc()
-		}
-		return nil, api.NewOperationFailedError("re-register backend", err)
+	// The store stays open: a backend can be disabled when its secret is
+	// revoked or the secrets store cannot answer.
+	if err := s.setBackendAttributes("set_backend_status", req.Name, req.Enabled, existingCfg.Tier); err != nil {
+		return nil, err
 	}
 
 	now := time.Now().UnixNano()
@@ -510,6 +564,40 @@ func (s *objectStorageAdminService) SetBackendStatus(ctx context.Context, req *S
 		Enabled:   req.Enabled,
 		UpdatedAt: now,
 	}, nil
+}
+
+// replaceBackend opens a store for next and swaps it in. A store that cannot
+// be opened leaves the registered backend as it was. metricOp keeps the
+// caller's metric label.
+func (s *objectStorageAdminService) replaceBackend(metricOp, name string, next *catalog.BackendConfig) error {
+	err := s.backendMgr.ReplaceBackend(name, next)
+	if err == nil {
+		return nil
+	}
+	if catalog.IsBackendCloseFailed(err) {
+		// The new store is in place; only the old one did not close.
+		s.logger.WithFields(map[string]interface{}{
+			"name":  name,
+			"error": err.Error(),
+		}).Warn("replaced backend store did not close")
+		return nil
+	}
+	if s.metrics != nil && s.metrics.operationErrors != nil {
+		s.metrics.operationErrors.WithLabelValues(metricOp, "register_error").Inc()
+	}
+	return api.NewOperationFailedError("re-register backend", err)
+}
+
+// setBackendAttributes changes a backend's status and tier without opening
+// its store again. metricOp keeps the caller's metric label.
+func (s *objectStorageAdminService) setBackendAttributes(metricOp, name string, enabled bool, tier catalog.StorageTier) error {
+	if err := s.backendMgr.SetBackendAttributes(name, enabled, tier); err != nil {
+		if s.metrics != nil && s.metrics.operationErrors != nil {
+			s.metrics.operationErrors.WithLabelValues(metricOp, "register_error").Inc()
+		}
+		return api.NewOperationFailedError("set backend attributes", err)
+	}
+	return nil
 }
 
 // =============================================================================
@@ -985,6 +1073,15 @@ func (s *objectStorageAdminService) RepairObject(ctx context.Context, req *Repai
 	if err != nil {
 		return nil, err
 	}
+	// A repair copies bytes over a replica, so a state is refused before
+	// any backend is read or written: only the state backend writes one,
+	// under its lock (refuseStateWrites), for a tenant or the system scope.
+	if err := refuseStateWrites(ctx, "admin.RepairObject", req.Key); err != nil {
+		if s.metrics != nil && s.metrics.operationErrors != nil {
+			s.metrics.operationErrors.WithLabelValues("repair_object", "forbidden").Inc()
+		}
+		return nil, err
+	}
 
 	// A tenant caller repairs only its own objects: its key is scoped to its
 	// tenant like every object method, so another tenant's object is not
@@ -1068,18 +1165,39 @@ func (s *objectStorageAdminService) RepairObject(ctx context.Context, req *Repai
 		return nil, api.NewStorageOperationError("admin.RepairObject", "read source object", err)
 	}
 	var srcBuf bytes.Buffer
-	if _, readErr := srcBuf.ReadFrom(reader); readErr != nil {
-		s.logger.WithError(readErr).Warn("failed to read source object data during repair")
-	}
+	_, readErr := srcBuf.ReadFrom(reader)
 	if closeErr := reader.Close(); closeErr != nil {
 		s.logger.WithError(closeErr).Warn("failed to close reader during repair")
+	}
+	// A partial read is never copied over a replica.
+	if readErr != nil {
+		if s.metrics != nil && s.metrics.operationErrors != nil {
+			s.metrics.operationErrors.WithLabelValues("repair_object", "read_error").Inc()
+		}
+		return nil, api.NewStorageOperationError("admin.RepairObject", "read source object", readErr)
 	}
 
 	// Compute source checksum
 	srcChecksum := sha256.Sum256(srcBuf.Bytes())
 
+	// A source that differs from the catalog's record is damaged and must not
+	// replace the other copies. An entry without a checksum has no record to
+	// compare with, and an encrypted location holds other bytes than the
+	// recorded ones, so neither is compared.
+	if len(entry.Checksum) > 0 && srcLoc.Encryption == nil &&
+		(int64(srcBuf.Len()) != entry.Size || !bytes.Equal(srcChecksum[:], entry.Checksum)) {
+		if s.metrics != nil && s.metrics.operationErrors != nil {
+			s.metrics.operationErrors.WithLabelValues("repair_object", "checksum_mismatch").Inc()
+		}
+		return nil, api.NewStorageOperationError("admin.RepairObject", "verify source object", &replicaCopyError{
+			store:  sourceLocation,
+			reason: "the stored bytes do not match the recorded size and checksum",
+		})
+	}
+
 	// Compare and repair other locations
 	repairedLocations := make([]string, 0)
+	var failedStores []string
 
 	for _, loc := range allLocations {
 		if loc.Store == sourceLocation {
@@ -1094,6 +1212,7 @@ func (s *objectStorageAdminService) RepairObject(ctx context.Context, req *Repai
 				"store": loc.Store,
 				"error": err.Error(),
 			}).Warn("failed to get backend for repair")
+			failedStores = append(failedStores, loc.Store)
 			continue
 		}
 
@@ -1134,6 +1253,7 @@ func (s *objectStorageAdminService) RepairObject(ctx context.Context, req *Repai
 				"store": loc.Store,
 				"error": err.Error(),
 			}).Warn("failed to repair object in backend")
+			failedStores = append(failedStores, loc.Store)
 			continue
 		}
 
@@ -1149,13 +1269,20 @@ func (s *objectStorageAdminService) RepairObject(ctx context.Context, req *Repai
 		"key":                req.Key,
 		"repaired_count":     len(repairedLocations),
 		"repaired_locations": repairedLocations,
+		"failed_locations":   failedStores,
 	}).Info("object repair completed")
 
-	return &RepairObjectResponse{
+	resp := &RepairObjectResponse{
 		Key:               req.Key,
-		Success:           true,
+		Success:           len(failedStores) == 0,
 		RepairedLocations: repairedLocations,
-	}, nil
+	}
+	if len(failedStores) > 0 {
+		// A store can be both a replica and the archive store: name it once.
+		slices.Sort(failedStores)
+		resp.Error = "failed to repair: " + strings.Join(slices.Compact(failedStores), ", ")
+	}
+	return resp, nil
 }
 
 // =============================================================================

@@ -2,10 +2,12 @@ package unit
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 
 	"github.com/fsnotify/fsnotify"
 )
@@ -50,10 +52,14 @@ func (m *CgroupManager) root() string {
 	return DefaultCgroupRoot
 }
 
-// leafPath is where one unit's leaf lives. filepath.Base keeps a unit name
-// from escaping the parent directory.
-func (m *CgroupManager) leafPath(name string) string {
-	return filepath.Join(m.root(), m.Parent, filepath.Base(name))
+// leafPath is where one unit's leaf lives. A name ValidateName refuses is
+// an error, so no name escapes the parent directory and two distinct names
+// never share a leaf.
+func (m *CgroupManager) leafPath(name string) (string, error) {
+	if err := ValidateName(name); err != nil {
+		return "", err
+	}
+	return filepath.Join(m.root(), m.Parent, name), nil
 }
 
 // Prepare creates the leaf for a unit, delegates the memory and cpu
@@ -70,7 +76,10 @@ func (m *CgroupManager) Prepare(name string, limits Limits) (*os.File, error) {
 	if !m.Enabled() {
 		return nil, nil
 	}
-	path := m.leafPath(name)
+	path, err := m.leafPath(name)
+	if err != nil {
+		return nil, err
+	}
 	if err := os.MkdirAll(path, 0o750); err != nil {
 		return nil, &CgroupError{Path: path, Op: "create", Cause: err}
 	}
@@ -96,7 +105,7 @@ func (m *CgroupManager) Prepare(name string, limits Limits) (*os.File, error) {
 			return nil, err
 		}
 	}
-	leaf, err := os.Open(path) // #nosec G304 -- the configured cgroup tree joined with a base name
+	leaf, err := os.Open(path) // #nosec G304 -- the configured cgroup tree joined with a validated name
 	if err != nil {
 		return nil, &CgroupError{Path: path, Op: "open", Cause: err}
 	}
@@ -156,18 +165,59 @@ func (m *CgroupManager) write(path, attribute, value string) error {
 // EBUSY. Remove therefore waits for "populated 0" in the leaf's cgroup.events
 // (the kernel raises a modify event on that file when the value changes) and
 // only then removes the directory. A leaf still populated when ctx ends is an
-// error, and the supervisor logs it rather than retrying, because that means
-// a process outlived its own teardown.
+// error, and the supervisor reports it (UnitTeardownError) rather than
+// relaunching, because that means a process outlived its own teardown.
 func (m *CgroupManager) Remove(ctx context.Context, name string) error {
 	if !m.Enabled() {
 		return nil
 	}
-	path := m.leafPath(name)
+	path, err := m.leafPath(name)
+	if err != nil {
+		return err
+	}
 	if err := awaitEmpty(ctx, path); err != nil {
 		return err
 	}
 	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
 		return &CgroupError{Path: path, Op: "remove", Cause: err}
+	}
+	return nil
+}
+
+// Kill ends every process in a unit's leaf with SIGKILL, including one that
+// left the unit's process group: through cgroup.kill where the kernel has it
+// (5.14), else one by one from cgroup.procs. An absent leaf holds nothing to
+// kill. Remove then waits for the leaf to empty.
+func (m *CgroupManager) Kill(name string) error {
+	if !m.Enabled() {
+		return nil
+	}
+	path, err := m.leafPath(name)
+	if err != nil {
+		return err
+	}
+	if _, err := os.Stat(path); os.IsNotExist(err) {
+		return nil
+	}
+	if _, err := os.Stat(filepath.Join(path, "cgroup.kill")); err == nil {
+		return m.write(path, "cgroup.kill", "1")
+	}
+	procs := filepath.Join(path, "cgroup.procs")
+	content, err := os.ReadFile(procs) // #nosec G304 -- a leaf interface file under the configured cgroup tree
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return &CgroupError{Path: procs, Op: "read", Cause: err}
+	}
+	for _, field := range strings.Fields(string(content)) {
+		pid, err := strconv.Atoi(field)
+		if err != nil {
+			return &CgroupFormatError{Path: procs, Line: field}
+		}
+		if err := syscall.Kill(pid, syscall.SIGKILL); err != nil && !errors.Is(err, syscall.ESRCH) {
+			return &CgroupError{Path: procs, Op: "kill " + field, Cause: err}
+		}
 	}
 	return nil
 }
@@ -251,7 +301,10 @@ func (m *CgroupManager) Memory(name string) (MemoryUsage, error) {
 	if !m.Enabled() {
 		return MemoryUsage{}, nil
 	}
-	path := m.leafPath(name)
+	path, err := m.leafPath(name)
+	if err != nil {
+		return MemoryUsage{}, err
+	}
 	current, err := readCounter(filepath.Join(path, "memory.current"))
 	if err != nil {
 		return MemoryUsage{}, err

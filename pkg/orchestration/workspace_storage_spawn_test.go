@@ -58,7 +58,7 @@ func (h spawnMountHarness) withStorageProject(t *testing.T, projectID string, st
 	}
 	store := NewInMemoryProjectStore()
 	project := storageProject(h.tenant, projectID, h.workspacePath(), storage)
-	if err := store.Create(context.Background(), project); err != nil {
+	if err := store.Create(asAPIWriter(context.Background()), project); err != nil {
 		t.Fatalf("project store Create: %v", err)
 	}
 	impl.SetProjectStore(store)
@@ -334,7 +334,7 @@ func TestSpawnSession_AnACPBackendOwnsItsContainerAndStillGetsTheTier(t *testing
 	impl.SetMountPolicy(&MountPolicy{ProjectsRoot: projectsRoot})
 
 	store := NewInMemoryProjectStore()
-	if err := store.Create(context.Background(),
+	if err := store.Create(asAPIWriter(context.Background()),
 		storageProject(tenant, "proj-1", workspace, ephemeralStorage())); err != nil {
 		t.Fatalf("project store Create: %v", err)
 	}

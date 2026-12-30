@@ -205,6 +205,8 @@ RUN --mount=type=secret,id=devcache_goproxy \
     # later floor below what an earlier one requires (x/text v0.42.0 after
     # x/net v0.62.0, which requires x/text v0.43.0) silently downgrades the
     # earlier one; resolved together, an inconsistent list fails the build.
+    # The tool is then resolved again at its pin: a raised module can import a
+    # module that go.sum does not have yet, and `go build` never adds one.
     #
     #   $1  binary name        $2  main package        $3  its pin
     #   $4  -ldflags           $5  a module the tool is released in lockstep
@@ -221,6 +223,7 @@ RUN --mount=type=secret,id=devcache_goproxy \
             if go list -m "${floor%@*}" >/dev/null 2>&1; then floors="$floors $floor"; fi; \
         done; \
         if [ -n "$floors" ]; then go get $floors; fi; \
+        go get "$2@$3"; \
         if [ -n "$5" ]; then go mod edit -replace "$5=$5@$held"; fi; \
         go build -trimpath -ldflags "$4" -o "${GOBIN}/$1" "$2"; \
         cd /; \
@@ -279,13 +282,20 @@ FROM debian:trixie-slim
 # (GIT_CONFIG_NOSYSTEM, as the merge-result base lookup in pkg/sdlc does) does
 # not see this setting, so that lookup refuses a credentialed URL itself
 # before any git runs (go-quicbaas#3605).
+#
+# DEVCACHE_APT_PROXY: the fleet's apt cache (go-quicbaas#3162), like the Go
+# and npm caches below a BuildKit secret (devcache_apt_proxy), never a build
+# arg or an ENV. Each apt RUN writes it into apt.conf.d when it is set and
+# removes the file before the layer ends; unset, apt uses the public mirrors.
 ARG OPENJDK_MAJOR
-RUN set -eux; \
+RUN --mount=type=secret,id=devcache_apt_proxy \
+    set -eux; \
     if [ -z "${OPENJDK_MAJOR}" ]; then \
         echo "OPENJDK_MAJOR is a required build argument. Build with 'make build-worker-image', which passes the repository's pins." >&2; \
         exit 1; \
     fi; \
     export DEBIAN_FRONTEND=noninteractive; \
+    if [ -s /run/secrets/devcache_apt_proxy ]; then { printf 'Acquire::http::Proxy "'; cat /run/secrets/devcache_apt_proxy; printf '";\n'; } > /etc/apt/apt.conf.d/99devcache-proxy; fi; \
     apt-get update; \
     apt-get upgrade -y; \
     apt-get install -y --no-install-recommends \
@@ -322,6 +332,7 @@ RUN set -eux; \
         wget \
         jq; \
     rm -rf /var/lib/apt/lists/*; \
+    rm -f /etc/apt/apt.conf.d/99devcache-proxy; \
     git config --system transfer.credentialsInUrl die; \
     java -version 2>&1 | head -1 | grep -qF "\"${OPENJDK_MAJOR}."; \
     python3 -c 'import yaml'
@@ -708,7 +719,8 @@ ARG RUST_ANALYZER_SHA256_AARCH64
 ARG MARKSMAN_VERSION
 ARG MARKSMAN_SHA256_X86_64
 ARG MARKSMAN_SHA256_AARCH64
-RUN set -eux; \
+RUN --mount=type=secret,id=devcache_apt_proxy \
+    set -eux; \
     for pin in CLANGD_VERSION CLANGD_SHA256_X86_64 RUST_ANALYZER_VERSION RUST_ANALYZER_SHA256_X86_64 RUST_ANALYZER_SHA256_AARCH64 \
                MARKSMAN_VERSION MARKSMAN_SHA256_X86_64 MARKSMAN_SHA256_AARCH64; do \
         if [ -z "$(printenv "$pin")" ]; then \
@@ -733,9 +745,11 @@ RUN set -eux; \
         clangd --version | grep -qF "clangd version ${CLANGD_VERSION}"; \
     else \
         export DEBIAN_FRONTEND=noninteractive; \
+        if [ -s /run/secrets/devcache_apt_proxy ]; then { printf 'Acquire::http::Proxy "'; cat /run/secrets/devcache_apt_proxy; printf '";\n'; } > /etc/apt/apt.conf.d/99devcache-proxy; fi; \
         apt-get update; \
         apt-get install -y --no-install-recommends clangd; \
         rm -rf /var/lib/apt/lists/*; \
+        rm -f /etc/apt/apt.conf.d/99devcache-proxy; \
         ln -s /usr/bin/clangd /usr/local/bin/clangd; \
         clangd --version; \
     fi; \
@@ -1407,14 +1421,17 @@ RUN set -eux; \
 # install of a package already present proves nothing -- and nothing in the
 # image depends on hello (probes.go's installProofPackage names the same package
 # for the runtime probe).
-RUN set -eux; \
+RUN --mount=type=secret,id=devcache_apt_proxy \
+    set -eux; \
     sudo -n true; \
     test "$(sudo -n id -u)" = "0"; \
+    if sudo -n test -s /run/secrets/devcache_apt_proxy; then sudo -n sh -c '{ printf "Acquire::http::Proxy \""; cat /run/secrets/devcache_apt_proxy; printf "\";\n"; } > /etc/apt/apt.conf.d/99devcache-proxy'; fi; \
     sudo -n apt-get update -q; \
     sudo -n env DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends hello; \
     hello --version; \
     sudo -n apt-get purge -y -q --autoremove hello; \
     sudo -n rm -rf /var/lib/apt/lists/*; \
+    sudo -n rm -f /etc/apt/apt.conf.d/99devcache-proxy; \
     test ! -e /usr/bin/hello
 
 # JQ SURVIVES THE PROOF. The image carries jq (release scripts run in a worker
@@ -1523,7 +1540,7 @@ ARG QUICBAAS_VERSION
 LABEL org.opencontainers.image.title="QuicBaaS Software Factory Worker" \
       org.opencontainers.image.description="Worker container for the sdlc runner: claude-code, codex, gemini, opencode, gh, serena and its language servers, git, ssh, ssh-keygen, make, the Go toolchain, node, python, a JDK, protoc and the golangci-lint/gosec/govulncheck/actionlint/shellcheck verification tools" \
       org.opencontainers.image.vendor="QuicBaaS" \
-      org.opencontainers.image.licenses="AGPL-3.0-or-later" \
+      org.opencontainers.image.licenses="AGPL-3.0-only" \
       org.opencontainers.image.version="${QUICBAAS_VERSION}" \
       io.quicbaas.worker.base.version="${QUICBAAS_VERSION}" \
       io.quicbaas.worker.claude-code.version="${CLAUDE_CODE_VERSION}" \

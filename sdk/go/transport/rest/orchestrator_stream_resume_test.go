@@ -347,6 +347,57 @@ func TestSubscribeSessionEvents_CloseStopsReconnect(t *testing.T) {
 	}
 }
 
+// A follow stream whose server keeps accepting and closing the connection
+// exhausts its reconnect budget with io.EOF as the final cause. Through the
+// client's SubscribeSessionEvents that must still arrive as a final Err, not
+// read as the stream's clean end.
+func TestSubscribeSessionEvents_ExhaustedReconnectsReachTheSubscriber(t *testing.T) {
+	base := sessionStreamReconnectBase
+	sessionStreamReconnectBase = time.Millisecond
+	t.Cleanup(func() { sessionStreamReconnectBase = base })
+
+	var connections int
+	var mu sync.Mutex
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		mu.Lock()
+		connections++
+		mu.Unlock()
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+	tr := newTestTransport(t, server)
+	defer tr.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	ch, err := orchestrator.NewClient(tr).SubscribeSessionEvents(ctx, &orchestrator.SubscribeSessionEventsRequest{
+		SessionID: "s1", FromSequence: 1, Follow: true,
+	})
+	if err != nil {
+		t.Fatalf("SubscribeSessionEvents: %v", err)
+	}
+	var last *orchestrator.SessionEventEnvelope
+	for env := range ch {
+		last = env
+	}
+	if last == nil || last.Err == nil {
+		t.Fatalf("the stream closed without its reconnect failure (last=%+v)", last)
+	}
+	var reconnect *SessionStreamReconnectError
+	if !errors.As(last.Err, &reconnect) {
+		t.Fatalf("final Err = %v, want a SessionStreamReconnectError", last.Err)
+	}
+	if !errors.Is(reconnect.Cause, io.EOF) {
+		t.Fatalf("final cause = %v, want io.EOF (the case this pins)", reconnect.Cause)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if connections != sessionStreamMaxReconnects+1 {
+		t.Fatalf("connections = %d, want %d", connections, sessionStreamMaxReconnects+1)
+	}
+}
+
 // TestSessionStreamBackoff asserts the retry schedule grows and is capped, so
 // a persistent outage cannot turn into a hot loop.
 func TestSessionStreamBackoff(t *testing.T) {

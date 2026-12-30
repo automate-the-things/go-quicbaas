@@ -15,6 +15,8 @@ x-build: &build
   secrets:
     - gomodauth
     - goproxy
+    - devcache_apt_proxy
+    - devcache_npm_registry
 
 x-ulimits: &ulimits
   memlock:
@@ -45,6 +47,8 @@ services:
       secrets:
         - gomodauth
         - goproxy
+        - devcache_apt_proxy
+        - devcache_npm_registry
       args:
         GO_VERSION: ${GO_VERSION:-}
         GO_IMAGE_DIGEST: ${GO_IMAGE_DIGEST:-}
@@ -66,6 +70,11 @@ services:
 # BuildKit secret: no layer or history entry keeps it, where a build argument
 # would be recorded in history. The Makefile's DEVCONTAINER_BUILD writes it to
 # a private temporary file for each build; any other compose call reads none.
+# The apt proxy and npm registry caches arrive the same way (go-quicbaas#3162).
 secrets:
   goproxy:
     file: ${DEVCONTAINER_GOPROXY_FILE:-/dev/null}
+  devcache_apt_proxy:
+    file: ${DEVCONTAINER_APT_PROXY_FILE:-/dev/null}
+  devcache_npm_registry:
+    file: ${DEVCONTAINER_NPM_REGISTRY_FILE:-/dev/null}

@@ -20,7 +20,7 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
-	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
+	"github.com/jeremyhahn/go-quicbaas/pkg/measure"
 )
 
 func TestFleetObservationFromProto_AbsentObservationReportsNothing(t *testing.T) {
@@ -91,7 +91,7 @@ func TestFleetObservationFromProto_CarriesHostMetricsAndDevices(t *testing.T) {
 	if got.HostMetrics.CPUUtilization.Known() || got.HostMetrics.MemTotalBytes.Known() {
 		t.Errorf("unread and absent readings must stay unread: %#v", got.HostMetrics)
 	}
-	if len(got.Devices) != 1 || got.Devices[0].PowerWatts != orchestration.Measured(watts) || got.Devices[0].Utilization.Known() {
+	if len(got.Devices) != 1 || got.Devices[0].PowerWatts != measure.Measured(watts) || got.Devices[0].Utilization.Known() {
 		t.Errorf("device telemetry = %#v", got.Devices)
 	}
 }

@@ -310,6 +310,7 @@ func TestRegisterProvider_Success(t *testing.T) {
 		ClientID:     "google-client-id",
 		ClientSecret: "google-secret",
 		Issuer:       "https://accounts.google.com",
+		JWKSURL:      "https://www.googleapis.com/oauth2/v3/certs",
 		Scopes:       []string{"openid", "email", "profile"},
 	}
 	bodyBytes, _ := json.Marshal(body)
@@ -334,6 +335,14 @@ func TestRegisterProvider_Success(t *testing.T) {
 	assert.Equal(t, string(ProviderTypeOIDC), string(resp.Type))
 	assert.Equal(t, "tenant123", resp.TenantID)
 	assert.Equal(t, "google-client-id", resp.ClientID)
+	assert.Equal(t, "https://www.googleapis.com/oauth2/v3/certs", resp.JWKSURL)
+
+	var stored *iam.ExternalProvider
+	for _, p := range fedMgr.providers {
+		stored = p
+	}
+	require.NotNil(t, stored)
+	assert.Equal(t, "https://www.googleapis.com/oauth2/v3/certs", stored.JWKSURL, "the stored provider must carry the registered JWKS URL")
 }
 
 // TestRegisterProvider_MissingTenantID tests provider registration with missing tenant ID.
@@ -2067,7 +2076,7 @@ func TestUpdateProvider_AllFields(t *testing.T) {
 	newAuthURL := "https://new-issuer.com/auth"
 	newTokenURL := "https://new-issuer.com/token"
 	newUserInfoURL := "https://new-issuer.com/userinfo"
-	_ = "https://new-issuer.com/.well-known/jwks.json"
+	newJWKSURL := "https://new-issuer.com/.well-known/jwks.json"
 	newScopes := []string{"openid", "email"}
 	newClaimMapping := map[string]string{"email": "e_mail"}
 	_ = map[string]interface{}{"key": "value"}
@@ -2081,8 +2090,8 @@ func TestUpdateProvider_AllFields(t *testing.T) {
 		AuthURL:      &newAuthURL,
 		TokenURL:     &newTokenURL,
 		UserInfoURL:  &newUserInfoURL,
-		// JWKSURL:      &newJWKSURL,
-		Scopes: &newScopes,
+		JWKSURL:      &newJWKSURL,
+		Scopes:       &newScopes,
 		// ClaimMapping: &newClaimMapping,
 		// Metadata:     &newMetadata,
 	}
@@ -2112,6 +2121,8 @@ func TestUpdateProvider_AllFields(t *testing.T) {
 	stored, err := fedMgr.GetProvider(context.Background(), "tenant123", "prov_google")
 	require.NoError(t, err)
 	assert.Equal(t, "new-secret", stored.ClientSecret, "the stored provider must keep the secret")
+	assert.Equal(t, newJWKSURL, stored.JWKSURL, "the stored provider must carry the new JWKS URL")
+	assert.Equal(t, newJWKSURL, resp.JWKSURL)
 	assert.Equal(t, "https://new-issuer.com", resp.IssuerURL)
 	assert.Equal(t, "https://new-issuer.com/auth", resp.AuthURL)
 	assert.Equal(t, "https://new-issuer.com/token", resp.TokenURL)

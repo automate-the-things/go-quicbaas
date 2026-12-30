@@ -106,6 +106,7 @@ func TestProductionEnroller_Enroll_InvalidClientReenrollsFromCache(t *testing.T)
 			orchestration.AgentScopeRuntimeStatus,
 		},
 	}
+	stampNodeKey(t, cfg, staleCreds)
 	if err := writeCredentials(credentialsPath(cfg), staleCreds); err != nil {
 		t.Fatalf("seed stale creds: %v", err)
 	}
