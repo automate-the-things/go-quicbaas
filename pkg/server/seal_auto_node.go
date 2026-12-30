@@ -9,9 +9,9 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
 )
 
-// ErrHardwareBarrierSealed is returned by first-boot when a hardware seal
+// errHardwareBarrierSealed is returned by first-boot when a hardware seal
 // strategy left the system barrier sealed: first-boot never runs over it.
-var ErrHardwareBarrierSealed = errors.New("system barrier is sealed under a hardware seal strategy")
+var errHardwareBarrierSealed = errors.New("system barrier is sealed under a hardware seal strategy")
 
 // autoSealNodeStrategy returns the seal strategy the embedded qrdb node is
 // configured with once the hardware seal strategy has been built.

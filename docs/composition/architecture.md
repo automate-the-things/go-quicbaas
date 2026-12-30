@@ -212,6 +212,10 @@ The `xkms` module serves WebAuthn only when `iam.webauthn` has an `rp_id`, and
 
 A QuicBaaS service that is off or still starting answers gRPC `Unavailable`.
 
+Clearing the embedding cache and setting the default embedding provider need
+`shared_state:manage` on every transport. See
+[Embeddings API](../embeddings/api.md).
+
 ## Host module seam
 
 A program that embeds QuicBaaS can add its own service to the same server, with
