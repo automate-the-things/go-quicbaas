@@ -13,4 +13,10 @@
 // Remove). Each is launched by the Launcher of its class. Config.ExitHook runs
 // each time a launch has ended, before the unit is launched again, and Report
 // tells a unit's state, its last exit and how often it was launched again.
+//
+// A unit whose Definition has a Confinement runs with exactly the rights it
+// names: ExecLauncher starts the agent's own binary again as a child step,
+// which RunChild performs, and which gives itself those rights and then becomes
+// the unit's program. A step that fails starts nothing. The binary that runs
+// the supervisor calls RunChild first in its main.
 package unit

@@ -91,6 +91,7 @@ tag does not compile in a shard, so no shard runs it.
 | `test/integration/fleet_runtime` | None. It needs an Ollama model, qwen3:1.7b (`make integration-test-fleet-runtime`). |
 | `test/integration/containerruntime` | None. It needs cgo and a privileged container with a local registry (`make integration-test-containerruntime`). |
 | `test/integration/kubernetes-cri` | ci.yml `containerruntime-integration` (`make integration-test-kubernetes-cri`). It needs cgo and a privileged container, so the shards drop it. |
+| `test/integration/unit` | No CI job runs it yet; run `make integration-test-unit`. It needs a privileged container; shard `rest1-2` compiles it, but its tests skip there. |
 | `test/integration/signalbridge` | Shard `rest1-2` compiles it, but its tests skip there: they need the go-signal stack (`make integration-test-signalbridge`), which no CI job starts. |
 | `test/integration/orchestration_gpu` | None. It needs an NVIDIA GPU and Ollama (`make integration-test-orchestration-gpu`). |
 

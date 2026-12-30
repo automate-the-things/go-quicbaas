@@ -1,0 +1,17 @@
+# Process unit integration test environment.
+
+services:
+  test:
+    build:
+      context: ../../..
+      dockerfile: test/integration/unit/Dockerfile
+      secrets:
+        - gomodauth
+    # The units' child step makes namespaces and mounts, and gives up root's
+    # capabilities.
+    privileged: true
+
+# Staged by `make stage-gomodauth` and emptied after the build.
+secrets:
+  gomodauth:
+    file: ${GOMODAUTH_ENV:-/tmp/quicbaas-gomodauth.env}
