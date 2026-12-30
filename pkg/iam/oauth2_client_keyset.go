@@ -34,8 +34,6 @@ const (
 	// clientKeySetReadTimeout bounds one read, from the name lookup to the
 	// last byte of the answer.
 	clientKeySetReadTimeout = 5 * time.Second
-	// clientKeySetMaxIdleConns caps the connections kept to clients' servers.
-	clientKeySetMaxIdleConns = 16
 )
 
 // ClientKeySetTransport is the transport the authenticator reads a client's
