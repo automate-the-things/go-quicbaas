@@ -53,11 +53,13 @@ scrape_configs:
 The route refuses a caller without a valid token. Replace the token in the
 file before it expires.
 
-The Prometheus files in `deployments/prometheus` do not match the server: they
-use another port and path and send no token, and most of the alert rules name
-metrics that the server does not have. The same is true of most panels in the
-Grafana dashboard. Start from the example above and the list in
-[engineering.md](engineering.md).
+The scrape files in `deployments/prometheus`, `prometheus.yml` and
+`prometheus-standalone.yml`, do not match the server. They use port 8080 and
+the path `/v1/metrics/`, and they send no token. Start from the example above.
+
+The alert rules in `deployments/prometheus/alerts.yml` match the server. They
+name only metrics that the server has. See [engineering.md](engineering.md)
+for the list of metrics.
 
 ### Get more detail from one command
 
