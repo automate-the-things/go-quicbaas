@@ -192,6 +192,11 @@ than one replica is `service-scale`.
 on REST, gRPC, QUIC, MCP, Unix and embedded, and in the SDK as
 `SDK().Compute().Services()`.
 
+**Job verbs.** The same service has `DeployJob`, `UndeployJob`, `GetJob` and
+`ListJobs` for a tenant's signed jobs. They are served on REST (under
+`/api/v1/services/jobs`), gRPC and MCP so far. Deploy and undeploy take
+`services:deploy`; get and list take `services:control`.
+
 **Built: the core.** `pkg/serviceplane` holds the model and the rules the
 service serves: the `Manifest` and its validation (the role is a go-qrdb
 built-in role other than `so`), `Sign` and the `Keyring` verifier (Ed25519,
@@ -478,7 +483,10 @@ The daemon reads each tenant's signed `sandbox` and `trust` documents (named
 `default`) from the tenant's go-qrdb store through the engine on every spawn
 (`pkg/policy/tenantpolicy`). They tighten the daemon's sandbox and trust
 policies and never loosen them; a document that cannot be read or verified
-refuses the spawn rather than counting as no override.
+refuses the spawn rather than counting as no override. The same provider reads
+the `sandbox-network`, `mount`, `lifecycle` and `communication` documents where
+the orchestrator takes those decisions, and the `spend` document when a project
+is admitted; each only tightens what the daemon or the tenant already sets.
 
 - **Policy documents** are data. They are signed with the tenant key through
   go-xkms, stored in go-qrdb, and verified on load.

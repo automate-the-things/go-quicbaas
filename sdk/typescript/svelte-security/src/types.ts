@@ -13,11 +13,12 @@
 
 /**
  * Local type definitions for the Barrier / Ceremony / Bootstrap security
- * components. These mirror the types exposed by `@quicbaas/sdk` so the
- * components compile cleanly even before the SDK rename has landed.
+ * components. They are the components' own contract and do not mirror the
+ * types of `@quicbaas/sdk`: names such as BarrierClient, CeremonyClient and
+ * BarrierUnsealRequest exist in both with different members.
  *
- * When the SDK rename completes the consumer can pass any object that
- * structurally matches these interfaces — the components remain unchanged.
+ * An SDK client therefore cannot be passed to a component directly. The
+ * consumer passes an adapter that implements these interfaces.
  */
 
 // ---------------------------------------------------------------------------
@@ -74,8 +75,9 @@ export interface BarrierUnsealResponse {
 
 /**
  * BarrierClient is the structural contract the components use to talk to the
- * daemon. The frontend can pass either the SDK BarrierClient (post Phase 8)
- * or a thin adapter around the legacy SealClient — both satisfy this shape.
+ * daemon. The SDK BarrierClient does not satisfy it: its unseal takes a secret
+ * and returns nothing, and its status has other fields. The frontend passes an
+ * adapter, whose unseal calls the SDK's unsealWithShare.
  */
 export interface BarrierClient {
   status(): Promise<BarrierStatus>;

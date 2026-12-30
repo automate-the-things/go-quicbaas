@@ -22,19 +22,16 @@
 // - Role assignment and revocation
 //
 // Prerequisites:
-// - A running QuicBaaS server (default: localhost:50051)
+// - A running QuicBaaS server (default: localhost:9443)
 // - Server must be initialized and unsealed
 //
 // Usage:
 //
-//	# Run with default gRPC transport
-//	go run main.go
+//	# gRPC (default transport)
+//	go run ./examples/client/iam -address localhost:9443 -ca-cert ca.pem -token "$TOKEN"
 //
-//	# Run with REST transport
-//	go run main.go -transport rest -address http://localhost:8080
-//
-//	# Run with QUIC transport
-//	go run main.go -transport quic -address localhost:50052
+//	# REST
+//	go run ./examples/client/iam -transport rest -address https://localhost:8443 -ca-cert ca.pem -token "$TOKEN"
 package main
 
 import (
@@ -44,34 +41,28 @@ import (
 	"log"
 	"time"
 
+	"github.com/jeremyhahn/go-quicbaas/examples/internal/clientflags"
 	quicbaas "github.com/jeremyhahn/go-quicbaas/sdk/go"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
 )
 
 func main() {
 	// Parse command-line flags
-	transportType := flag.String("transport", "grpc", "Transport protocol (grpc, rest, quic)")
-	address := flag.String("address", "localhost:50051", "Server address")
+	conn := clientflags.Register(flag.CommandLine)
 	flag.Parse()
 
 	fmt.Println("=== QuicBaaS IAM Example ===")
-	fmt.Printf("Transport: %s\n", *transportType)
-	fmt.Printf("Address:   %s\n", *address)
+	fmt.Printf("Transport: %s\n", conn.Transport)
+	fmt.Printf("Address:   %s\n", conn.Address)
 	fmt.Println()
 
 	// Create client with the specified transport
-	var opts []quicbaas.Option
-	opts = append(opts, quicbaas.WithTimeout(30*time.Second))
-	// Select transport based on flag
-	switch *transportType {
-	case "rest":
-		opts = append(opts, quicbaas.WithREST())
-	case "quic":
-		opts = append(opts, quicbaas.WithQUIC())
-		// default is gRPC, no option needed
+	opts, err := conn.Options()
+	if err != nil {
+		log.Fatalf("Invalid flags: %v", err)
 	}
 
-	client, err := quicbaas.NewClient(*address, opts...)
+	client, err := quicbaas.NewClient(conn.Address, opts...)
 	if err != nil {
 		log.Fatalf("Failed to create client: %v", err)
 	}
