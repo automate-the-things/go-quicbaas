@@ -15361,7 +15361,7 @@ const file_api_proto_iam_iam_proto_rawDesc = "" +
 	"\tUpdateApp\x12!.quicbaas.iam.v1.UpdateAppRequest\x1a\x1c.quicbaas.iam.v1.Application\"\x0f\xc2\xf3\x18\vapps:update\x12c\n" +
 	"\tDeleteApp\x12!.quicbaas.iam.v1.DeleteAppRequest\x1a\".quicbaas.iam.v1.DeleteAppResponse\"\x0f\xc2\xf3\x18\vapps:delete\x12^\n" +
 	"\bListApps\x12 .quicbaas.iam.v1.ListAppsRequest\x1a!.quicbaas.iam.v1.ListAppsResponse\"\r\xc2\xf3\x18\tapps:list\x12l\n" +
-	"\x0fRotateAppSecret\x12'.quicbaas.iam.v1.RotateAppSecretRequest\x1a\x1c.quicbaas.iam.v1.Application\"\x12\xc2\xf3\x18\x0etenants:create\x12f\n" +
+	"\x0fRotateAppSecret\x12'.quicbaas.iam.v1.RotateAppSecretRequest\x1a\x1c.quicbaas.iam.v1.Application\"\x12\xc2\xf3\x18\x0etenants:update\x12f\n" +
 	"\fCreatePolicy\x12$.quicbaas.iam.v1.CreatePolicyRequest\x1a\x17.quicbaas.iam.v1.Policy\"\x17\xc2\xf3\x18\x13iam_policies:create\x12^\n" +
 	"\tGetPolicy\x12!.quicbaas.iam.v1.GetPolicyRequest\x1a\x17.quicbaas.iam.v1.Policy\"\x15\xc2\xf3\x18\x11iam_policies:read\x12f\n" +
 	"\fUpdatePolicy\x12$.quicbaas.iam.v1.UpdatePolicyRequest\x1a\x17.quicbaas.iam.v1.Policy\"\x17\xc2\xf3\x18\x13iam_policies:update\x12t\n" +

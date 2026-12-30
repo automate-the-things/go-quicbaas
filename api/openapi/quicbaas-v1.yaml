@@ -7339,7 +7339,7 @@ paths:
         default:
           description: Response of POST /api/v1/tenants/{tenant_id}/apps/{client_id}/rotate-secret
       x-quicbaas-auth: permission
-      x-quicbaas-permission: tenants:create
+      x-quicbaas-permission: tenants:update
   /api/v1/tenants/{tenant_id}/barrier/enable-encryption:
     post:
       operationId: post_api_v1_tenants_tenant_id_barrier_enable_encryption

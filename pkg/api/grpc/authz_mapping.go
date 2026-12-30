@@ -473,11 +473,12 @@ var grpcMethodPermissions = withSharedIAMPermissions(map[string]methodPermission
 	// The app, policy and GDPR consent/deletion RPCs are the gRPC twins of
 	// in-tenant REST routes under /api/v1/tenants/{tenant_id}/: both take
 	// their permission from pkg/authzmap (withSharedIAMPermissions).
-	// RotateAppSecret is the exception: secret rotation keeps tenants:create
-	// on every transport, so it stays out of pkg/authzmap.
+	// RotateAppSecret is the exception: secret rotation takes tenants:update
+	// on every transport, the self-scoped grant a tenant's Admin holds, and a
+	// tenant-level grant is not in pkg/authzmap, so it is pinned here.
 
-	// Mirrors REST POST .../apps/{client_id}/rotate-secret (tenants:create).
-	"/quicbaas.iam.v1.IAMService/RotateAppSecret": {"tenants", "create"},
+	// Mirrors REST POST .../apps/{client_id}/rotate-secret (tenants:update).
+	"/quicbaas.iam.v1.IAMService/RotateAppSecret": {"tenants", "update"},
 
 	// Mirrors REST POST /api/v1/admin/impersonation/start (users:update).
 	"/quicbaas.iam.v1.IAMService/StartImpersonation": {"users", "update"},

@@ -892,9 +892,11 @@ var qrdbToolExactMapping = map[string]qrdbToolResource{
 	"quicbaas_iam_app_update":   iamOpPerm(authzmap.AppUpdate),
 	"quicbaas_iam_app_delete":   iamOpPerm(authzmap.AppDelete),
 	// REST POST .../apps/{client_id}/rotate-secret and gRPC RotateAppSecret
-	// take tenants:create, the stricter grant (#2865): in the built-in roles
-	// it takes effect only for the system tenant's Admin.
-	"quicbaas_iam_app_rotate_secret": toolPerm(qrdbsdk.PermissionTenantsCreate),
+	// take tenants:update (#2865, #2890): the self-scoped grant a tenant's
+	// Admin holds. A tenant-level grant is not in pkg/authzmap, so the tool
+	// pins it here, as a literal: sdk/go exports no constant for it. The
+	// manager also checks that the caller can grant the client's scopes.
+	"quicbaas_iam_app_rotate_secret": {"tenants", "update"},
 
 	// Federation provider and account-link, gdpr and policy tools. By owner
 	// ruling each takes exactly its REST route's grant

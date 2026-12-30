@@ -148,9 +148,9 @@ service IAMService {
   rpc ListApps(ListAppsRequest) returns (ListAppsResponse) {
       option (qrdb.v1.permission) = "apps:list";
   }
-  // RotateAppSecret mirrors REST POST /api/v1/tenants/{tenant_id}/apps/{client_id}/rotate-secret and takes its tenants:create grant.
+  // RotateAppSecret mirrors REST POST /api/v1/tenants/{tenant_id}/apps/{client_id}/rotate-secret and takes its tenants:update grant.
   rpc RotateAppSecret(RotateAppSecretRequest) returns (Application) {
-      option (qrdb.v1.permission) = "tenants:create";
+      option (qrdb.v1.permission) = "tenants:update";
   }
 
   // Policy management

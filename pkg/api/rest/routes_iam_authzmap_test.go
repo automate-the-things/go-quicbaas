@@ -27,7 +27,8 @@ const inTenantPrefix = "/api/v1/tenants/{tenant_id}/"
 var inTenantIAMGroups = []string{"users", "roles", "apps", "policies", "providers"}
 
 // appRotateSecretRoute is the one in-tenant IAM route that keeps a
-// tenant-level permission (tenants:create) rather than its pkg/authzmap one.
+// tenant-level permission (tenants:update) rather than a pkg/authzmap one: a
+// tenant-level grant is not in pkg/authzmap.
 const appRotateSecretRoute = "POST /api/v1/tenants/{tenant_id}/apps/{client_id}/rotate-secret"
 
 // tenantDataOutRoutes are the REST-only user routes whose answer carries the
@@ -100,12 +101,13 @@ func TestInTenantIAMRoutes_PermissionFromAuthzmap(t *testing.T) {
 			continue
 		}
 		if key == appRotateSecretRoute {
-			// App secret rotation keeps tenants:create on every transport and
-			// stays out of pkg/authzmap.
+			// App secret rotation takes tenants:update on every transport, the
+			// self-scoped grant a tenant's Admin holds, and stays out of
+			// pkg/authzmap, which holds no tenant-level grant.
 			_, inTable := authzmap.RESTOperation(key)
 			assert.False(t, inTable, "%s must not be in pkg/authzmap", key)
 			assert.Equal(t, RouteAuthPermission, spec.Auth, key)
-			assert.Equal(t, "tenants:create", spec.Resource+":"+spec.Action, key)
+			assert.Equal(t, "tenants:update", spec.Resource+":"+spec.Action, key)
 			continue
 		}
 		op, inTable := authzmap.RESTOperation(key)

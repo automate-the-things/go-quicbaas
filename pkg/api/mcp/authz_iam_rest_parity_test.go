@@ -194,15 +194,16 @@ func TestLinkAccountMCP_PermissionTable(t *testing.T) {
 
 // TestIAMTransportParityMCPUserDeleteAndRotateSecret pins the user delete and
 // app secret rotation tools to the grant their REST route and gRPC twin take
-// (#2865): users:delete for user delete, and tenants:create for secret
-// rotation, which tenants:update no longer opens. The resolved permission and
-// the served spec carry it.
+// (#2865): users:delete for user delete, and tenants:update for secret
+// rotation, the self-scoped grant a tenant's Admin holds (a tenant-level grant
+// is not in pkg/authzmap). The resolved permission and the served spec carry
+// it.
 func TestIAMTransportParityMCPUserDeleteAndRotateSecret(t *testing.T) {
 	want := map[string]qrdbToolResource{
 		// DELETE .../users/{user_id}; gRPC IAMService/DeleteUser.
 		"quicbaas_iam_user_delete": {"users", "delete"},
 		// POST .../apps/{client_id}/rotate-secret; gRPC RotateAppSecret.
-		"quicbaas_iam_app_rotate_secret": {"tenants", "create"},
+		"quicbaas_iam_app_rotate_secret": {"tenants", "update"},
 	}
 	served := map[string]bool{}
 	for _, spec := range ModuleTools() {

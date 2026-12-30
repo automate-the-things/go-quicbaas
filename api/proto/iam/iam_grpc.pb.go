@@ -173,7 +173,7 @@ type IAMServiceClient interface {
 	DeleteApp(ctx context.Context, in *DeleteAppRequest, opts ...grpc.CallOption) (*DeleteAppResponse, error)
 	// ListApps mirrors REST GET /api/v1/tenants/{tenant_id}/apps/ and takes its apps:list grant.
 	ListApps(ctx context.Context, in *ListAppsRequest, opts ...grpc.CallOption) (*ListAppsResponse, error)
-	// RotateAppSecret mirrors REST POST /api/v1/tenants/{tenant_id}/apps/{client_id}/rotate-secret and takes its tenants:create grant.
+	// RotateAppSecret mirrors REST POST /api/v1/tenants/{tenant_id}/apps/{client_id}/rotate-secret and takes its tenants:update grant.
 	RotateAppSecret(ctx context.Context, in *RotateAppSecretRequest, opts ...grpc.CallOption) (*Application, error)
 	// Policy management
 	// CreatePolicy mirrors REST POST /api/v1/tenants/{tenant_id}/policies/ and takes its iam_policies:create grant.
@@ -970,7 +970,7 @@ type IAMServiceServer interface {
 	DeleteApp(context.Context, *DeleteAppRequest) (*DeleteAppResponse, error)
 	// ListApps mirrors REST GET /api/v1/tenants/{tenant_id}/apps/ and takes its apps:list grant.
 	ListApps(context.Context, *ListAppsRequest) (*ListAppsResponse, error)
-	// RotateAppSecret mirrors REST POST /api/v1/tenants/{tenant_id}/apps/{client_id}/rotate-secret and takes its tenants:create grant.
+	// RotateAppSecret mirrors REST POST /api/v1/tenants/{tenant_id}/apps/{client_id}/rotate-secret and takes its tenants:update grant.
 	RotateAppSecret(context.Context, *RotateAppSecretRequest) (*Application, error)
 	// Policy management
 	// CreatePolicy mirrors REST POST /api/v1/tenants/{tenant_id}/policies/ and takes its iam_policies:create grant.
