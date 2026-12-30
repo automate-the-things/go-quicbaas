@@ -14,144 +14,39 @@
 package containerruntime
 
 import (
-	"context"
-	"crypto/sha256"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"path/filepath"
+	"strings"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
-// =============================================================================
-// VerifyQuote — measurement log replay path
-// =============================================================================
-
-func TestContainerAttestor_VerifyQuote_MeasurementLogReplay(t *testing.T) {
-	tpm := newMockTPMExtender()
-	logger := &mockLogger{}
-	attestor, err := NewContainerAttestor(tpm, nil, logger)
+// TestPackageDeclaresNoAttestor states that this package holds no attestor of
+// its own: a container launch is measured in one place, pkg/orchestration.
+func TestPackageDeclaresNoAttestor(t *testing.T) {
+	files, err := filepath.Glob("*.go")
 	require.NoError(t, err)
 
-	ctx := context.Background()
-
-	t.Run("valid measurement log", func(t *testing.T) {
-		// Build a measurement log with two 32-byte measurements
-		measurement1 := sha256.Sum256([]byte("measurement-1"))
-		measurement2 := sha256.Sum256([]byte("measurement-2"))
-
-		var measurementLog []byte
-		measurementLog = append(measurementLog, measurement1[:]...)
-		measurementLog = append(measurementLog, measurement2[:]...)
-
-		// Compute expected PCR value by replaying
-		pcr := make([]byte, 32)
-		combined1 := append(pcr, measurement1[:]...)
-		hash1 := sha256.Sum256(combined1)
-		pcr = hash1[:]
-		combined2 := append(pcr, measurement2[:]...)
-		hash2 := sha256.Sum256(combined2)
-		pcr = hash2[:]
-
-		quote := &ContainerQuote{
-			ContainerID:    "test-container",
-			PCRIndex:       14,
-			PCRValue:       pcr,
-			MeasurementLog: measurementLog,
+	checked := 0
+	for _, name := range files {
+		if strings.HasSuffix(name, "_test.go") {
+			continue
 		}
-
-		err := attestor.VerifyQuote(ctx, quote, nil)
-		assert.NoError(t, err)
-	})
-
-	t.Run("measurement log mismatch", func(t *testing.T) {
-		measurement1 := sha256.Sum256([]byte("measurement-1"))
-
-		var measurementLog []byte
-		measurementLog = append(measurementLog, measurement1[:]...)
-
-		// Use a PCR value that does NOT match the log replay
-		wrongPCR := make([]byte, 32)
-		wrongPCR[0] = 0xFF
-
-		quote := &ContainerQuote{
-			ContainerID:    "test-container",
-			PCRIndex:       14,
-			PCRValue:       wrongPCR,
-			MeasurementLog: measurementLog,
-		}
-
-		err := attestor.VerifyQuote(ctx, quote, nil)
-		assert.Error(t, err)
-	})
-
-	t.Run("empty expected PCR skips comparison", func(t *testing.T) {
-		quote := &ContainerQuote{
-			ContainerID: "test",
-			PCRIndex:    14,
-			PCRValue:    make([]byte, 32),
-		}
-		// Empty expectedPCR means skip PCR comparison
-		err := attestor.VerifyQuote(ctx, quote, nil)
-		assert.NoError(t, err)
-	})
-
-	t.Run("empty quote PCR skips comparison", func(t *testing.T) {
-		quote := &ContainerQuote{
-			ContainerID: "test",
-			PCRIndex:    14,
-			PCRValue:    nil,
-		}
-		err := attestor.VerifyQuote(ctx, quote, make([]byte, 32))
-		assert.NoError(t, err)
-	})
-}
-
-// =============================================================================
-// OnContainerStop — additional paths
-// =============================================================================
-
-func TestContainerAttestor_OnContainerStop_NilContainer(t *testing.T) {
-	tpm := newMockTPMExtender()
-	attestor, err := NewContainerAttestor(tpm, nil, &mockLogger{})
-	require.NoError(t, err)
-
-	err = attestor.OnContainerStop(context.Background(), nil)
-	assert.Error(t, err)
-}
-
-func TestContainerAttestor_OnContainerStop_WithTPM(t *testing.T) {
-	tpm := newMockTPMExtender()
-	attestor, err := NewContainerAttestor(tpm, nil, &mockLogger{})
-	require.NoError(t, err)
-
-	now := time.Now()
-	container := &Container{
-		ID:         "stop-test-123",
-		Name:       "stop-test",
-		Image:      "alpine:latest",
-		ExitCode:   0,
-		FinishedAt: &now,
+		file, err := parser.ParseFile(token.NewFileSet(), name, nil, parser.SkipObjectResolution)
+		require.NoError(t, err)
+		ast.Inspect(file, func(node ast.Node) bool {
+			if ident, ok := node.(*ast.Ident); ok {
+				assert.NotContains(t, strings.ToLower(ident.Name), "attestor", "%s", name)
+			}
+			return true
+		})
+		checked++
 	}
-
-	err = attestor.OnContainerStop(context.Background(), container)
-	assert.NoError(t, err)
-}
-
-func TestContainerAttestor_OnContainerStop_NilTPM(t *testing.T) {
-	attestor, err := NewContainerAttestor(nil, nil, &mockLogger{})
-	require.NoError(t, err)
-
-	now := time.Now()
-	container := &Container{
-		ID:         "stop-nil-tpm",
-		Name:       "stop-test",
-		Image:      "alpine:latest",
-		FinishedAt: &now,
-	}
-
-	err = attestor.OnContainerStop(context.Background(), container)
-	assert.NoError(t, err)
+	require.NotZero(t, checked)
 }
 
 // =============================================================================
@@ -192,40 +87,6 @@ func TestImageError_NoRefNoErr(t *testing.T) {
 		Err:       nil,
 	}
 	assert.Equal(t, "list", err.Error())
-}
-
-// =============================================================================
-// buildContainerMeasurement — ImageDigest path
-// =============================================================================
-
-func TestBuildContainerMeasurement_WithImageDigest(t *testing.T) {
-	container := &Container{
-		ID:          "abc123",
-		Name:        "test",
-		Image:       "alpine:latest",
-		ImageDigest: "sha256:abcdef1234567890",
-		Command:     []string{"sh"},
-		CreatedAt:   time.Now(),
-	}
-
-	data := buildContainerMeasurement(container)
-	assert.NotEmpty(t, data)
-	assert.Contains(t, string(data), "sha256:abcdef1234567890")
-}
-
-// =============================================================================
-// buildStopMeasurement — nil FinishedAt
-// =============================================================================
-
-func TestBuildStopMeasurement_NilFinishedAt(t *testing.T) {
-	container := &Container{
-		ID:       "abc123",
-		ExitCode: 1,
-	}
-
-	data := buildStopMeasurement(container)
-	assert.NotEmpty(t, data)
-	assert.Contains(t, string(data), "container_stop")
 }
 
 // =============================================================================

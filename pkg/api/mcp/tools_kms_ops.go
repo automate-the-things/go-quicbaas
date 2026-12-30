@@ -351,9 +351,9 @@ func (r *ToolRegistry) executeKMSKeyVersions(ctx context.Context, args map[strin
 		return nil, api.NewRequiredFieldError("key_id")
 	}
 
-	ints := newIntArgReader(args)
-	limit := ints.IntOr("limit", 0)
-	if err := ints.Err(); err != nil {
+	// An absent limit is 0, which the service reads as its default page.
+	limit, err := cappedIntArg(args, "limit", kmsListKeysMaxLimit)
+	if err != nil {
 		return nil, err
 	}
 
@@ -401,9 +401,20 @@ func (r *ToolRegistry) executeKMSKeyStatusUpdate(ctx context.Context, args map[s
 		return nil, api.NewInvalidTypeError("status", "'enabled' or 'disabled'")
 	}
 
+	// The version names what is updated, so one that cannot be read is refused.
+	// An absent one is 0 in the request, which names every version of the key.
+	named, err := optionalVersionArg(args, "version")
+	if err != nil {
+		return nil, err
+	}
+	var version uint64
+	if named != nil {
+		version = *named
+	}
+
 	resp, err := kmsSvc.UpdateKeyStatus(ctx, &service.UpdateKeyStatusRequest{
 		KeyID:   keyID,
-		Version: getUint64(args, "version"),
+		Version: version,
 		Status:  service.KeyStatus(status),
 		Reason:  getString(args, "reason"),
 	})

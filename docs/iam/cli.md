@@ -162,7 +162,7 @@ TOTP MFA; the routes are in [API: MFA API](api.md#mfa-api). `--user` is required
 
 | Verb | Flags |
 |------|-------|
-| `provider create`, `provider operator` | `--provider` (preset: `google`, `microsoft`, `azure`, `okta`, `auth0`, `github`, `gitlab`, `keycloak`), `--domain` (required for `okta`, `auth0`, `azure`, `keycloak`), `--provider-id`, `--name`, `--type`, `--client-id`, `--client-secret`, `--issuer-url`, `--scopes`, `--auto-provision`, `--allow-linking` (needs `--allowed-email-domains`), `--allowed-email-domains`, `--default-roles`. `operator` registers a system-tenant SSO provider |
+| `provider create`, `provider operator` | `--provider` (preset: `google`, `microsoft`, `azure`, `okta`, `auth0`, `github`, `gitlab`, `keycloak`), `--domain` (required for `okta`, `auth0`, `azure`, `keycloak`), `--provider-id`, `--name`, `--type`, `--client-id`, `--client-secret`, `--issuer-url`, `--scopes`, `--auto-provision`, `--allow-linking` (needs `--allowed-email-domains`), `--allowed-email-domains`, `--default-roles`. For `keycloak`, `--domain` is the server alone (`keycloak.example.com`, realm `master`) or with a realm (`keycloak.example.com/realms/myrealm`). `operator` registers a system-tenant SSO provider |
 | `provider get`, `provider delete` | `--provider-id` |
 | `provider update` | `--provider-id`, `--name`, `--client-id`, `--client-secret`, `--issuer-url`, `--scopes`, `--enabled` (default `true`), `--auto-provision`, `--allow-linking`, `--allowed-email-domains`, `--default-roles`; at least one besides `--provider-id` is required |
 | `provider list` | |
@@ -268,7 +268,7 @@ quicbaas auth login --method mtls --client-cert client.pem
 | `--pkcs11-token <label>` | (none) | PKCS#11 token label (`pkcs11` backend) |
 | `--slot <id>` | `9a` | PIV slot (`piv`) |
 | `--pin <s>` | `$QUICBAAS_USER_PIN` | PKCS#11 User PIN (`pkcs11` backend) |
-| `--token-path <path>` | `~/.quicbaas/token` | Where the session token is written |
+| `--token-path <path>` | `~/.quicbaas/token` | Directory the session token is stored in |
 | `--show-token` | `false` | Also print the token to stdout |
 | `--save-token` | `false` | Deprecated and ignored; the token is always stored |
 
@@ -279,7 +279,7 @@ quicbaas auth login --method mtls --client-cert client.pem
 
 | Verb | Flag | Default | Description |
 |------|------|---------|-------------|
-| `logout`, `status` | `--token-file <path>` | `~/.quicbaas/token` | Token file |
+| `logout`, `status` | `--token-file <path>` | `~/.quicbaas/token` | Token store directory |
 | `status` | `--output <format>` | `table` | `json` or `table` |
 
 ### factor add and factor rotate

@@ -19,6 +19,8 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	neturl "net/url"
+	"strconv"
 	"strings"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
@@ -53,7 +55,11 @@ func (h *backupHandler) handleRequest(ctx context.Context, svc, method string, r
 		return h.convertResponse(method, raw)
 
 	case "List":
-		raw, err := h.doRequest(ctx, http.MethodGet, "/api/v1/backups", nil)
+		query, err := backupListQuery(req)
+		if err != nil {
+			return nil, err
+		}
+		raw, err := h.doRequest(ctx, http.MethodGet, "/api/v1/backups"+query, nil)
 		if err != nil {
 			return nil, err
 		}
@@ -166,6 +172,30 @@ func (h *backupHandler) doRequest(ctx context.Context, httpMethod, path string, 
 	}
 
 	return result, nil
+}
+
+// backupListQuery returns the query string that carries the limit and the
+// offset of a list request. A request that is not a list request is refused,
+// because its page would be lost; no request asks for the server's default.
+func backupListQuery(req interface{}) (string, error) {
+	if req == nil {
+		return "", nil
+	}
+	r, ok := req.(*service.ListBackupsRequest)
+	if !ok || r == nil {
+		return "", errors.NewInvalidInput("rest.backup.List", "invalid request type")
+	}
+	query := neturl.Values{}
+	if r.Limit > 0 {
+		query.Set("limit", strconv.FormatUint(r.Limit, 10))
+	}
+	if r.Offset > 0 {
+		query.Set("offset", strconv.FormatUint(r.Offset, 10))
+	}
+	if len(query) == 0 {
+		return "", nil
+	}
+	return "?" + query.Encode(), nil
 }
 
 // getBackupID extracts the backup ID from a request map, checking both snake_case and PascalCase keys.

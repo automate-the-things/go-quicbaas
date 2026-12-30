@@ -36,8 +36,10 @@ policy. When a scheme is retired, stored documents are re-signed through the
 tenant key's rotation. The signed bytes are
 `Document.Payload()`: the document as JSON with `spec` compacted. The tenant's
 key signs through go-xkms (`policy.Signer`) and go-xkms verifies
-(`policy.Verifier`). `Engine.Load` verifies the signature and validates the
-spec; only a loaded document can be evaluated (`ErrNotLoaded`).
+(`policy.Verifier`). The document service signs with that key; the key and
+crypto services refuse it by name, except to read it, verify with it, rotate it
+or retire a rotated-out generation. `Engine.Load` verifies the signature and
+validates the spec; only a loaded document can be evaluated (`ErrNotLoaded`).
 
 The policy key has a certificate, and a document is verified by it, on a node
 that has no key service as on a member (plan [1686](../plans/1686.md)):
@@ -71,10 +73,10 @@ is the document name and its `spec` holds `kind`, `version` and `spec`.
 | `communication` | Which agent roles may message which | an agent role | the orchestrator's message path |
 | `role` | What a workload class may do | an agent role | the orchestrator |
 | `lifecycle` | Lifecycle transitions | a task or agent | the orchestrator |
-| `spend` | Spend caps | an account | the orchestrator, per turn |
+| `spend` | Spend caps. The tenant's document `default` applies beside the tenant's own spend limits: either one spent defers the project, and a document that cannot be read or verified refuses the admission | a tenant | the orchestrator, at project admission |
 | `workload-network` | Which units may exchange traffic (§4) | units, by selector | the network under the node: the node agent at every connection (`unit-network`), or the instance's port, by go-trusted-platform |
 | `plugin-admission` | Whether a package may be installed and its units launched: allowed publishers or publisher classes, required provenance and SBOM, the minimum isolation class per publisher class, the capability ceiling and the allowed scope | a package | the extension host at install, the node agent at every launch |
-| `process-unit` | What a unit of class `process` may have: its capabilities, seccomp profile, uid and gid, resource ceiling, the paths it sees, the node's network, and whether it may hand the agent processes to hold. A document of the system tenant only | a unit of class `process` | the node agent, before the process starts |
+| `process-unit` | What a unit of class `process` may have: its capabilities, the seccomp profile itself in the form of the OCI runtime specification, uid and gid, resource ceiling, the paths it sees, each read-only unless it is writable, its network (`none`, the default, or `node`), and whether it may hand the agent processes to hold. Only the system tenant may store one | a unit of class `process` | the node agent, before the process starts |
 | `inspection` | Whether a workload's outbound TLS is inspected: the switch, its scope, the bypass list, the detection engines and the budgets ([traffic inspection](../traffic-inspection/engineering.md) §2). Off when no document exists | workloads, by plugin id or selector | whoever carries the workload's outbound connection: the host's egress path, or the network under the node |
 | `plugin-grant` | The capabilities an installer granted a plugin, as the [capability grant](../plugin-capabilities/engineering.md) records them | a plugin instance | the extension host; its egress, mount and isolation parts through the kinds above |
 
