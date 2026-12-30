@@ -993,4 +993,4 @@ func TestLRUCache_PeekMissingKey(t *testing.T) {
 	assert.Nil(t, entry)
 }
 
-// TestCacheManager_CleanupTickerReplacement moved to manager_integration_test.go
+// TestCacheManager_UpdateConfigCleanupInterval moved to manager_integration_test.go

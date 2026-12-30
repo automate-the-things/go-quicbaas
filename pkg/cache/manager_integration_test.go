@@ -424,7 +424,11 @@ func TestCacheManager_CleanupLifecycle(t *testing.T) {
 	})
 }
 
-func TestCacheManager_CleanupTickerReplacement(t *testing.T) {
+// TestCacheManager_UpdateConfigCleanupInterval checks that a changed cleanup
+// interval and L1 TTL are in force after UpdateConfig. That the cleanup still
+// removes expired entries after the interval changed is checked by
+// TestCleanup_ContinuesAfterIntervalChange.
+func TestCacheManager_UpdateConfigCleanupInterval(t *testing.T) {
 	config := Config{
 		L1Size:          10,
 		L1TTL:           time.Hour,
@@ -437,20 +441,12 @@ func TestCacheManager_CleanupTickerReplacement(t *testing.T) {
 
 	ctx := context.Background()
 
-	currentTicker := func() *time.Ticker {
-		cm.mu.RLock()
-		defer cm.mu.RUnlock()
-		return cm.cleanupTicker
-	}
-
 	// Add an entry and wait for the cleanup cycle that removes it
 	require.NoError(t, cm.Set(ctx, "key1", []byte("value1")))
 	expireNow(t, cm, "key1")
 	waitCleaned(t, cm, "key1", 0)
-	oldTicker := currentTicker()
-	require.NotNil(t, oldTicker)
 
-	// Update config to trigger ticker replacement
+	// Update the config with another cleanup interval
 	newConfig := &Config{
 		L1Size:          10,
 		L1TTL:           2 * time.Hour,
@@ -459,10 +455,6 @@ func TestCacheManager_CleanupTickerReplacement(t *testing.T) {
 
 	err = cm.UpdateConfig(newConfig)
 	assert.NoError(t, err)
-
-	// UpdateConfig replaces the ticker before it returns. This does not check
-	// that the cleanup goroutine goes on with the new ticker.
-	assert.NotSame(t, oldTicker, currentTicker(), "the cleanup ticker was not replaced")
 
 	// Verify the new config is in force
 	got := cm.GetConfig()
