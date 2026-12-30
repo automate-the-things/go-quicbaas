@@ -459,6 +459,7 @@ func bindingFromProto(p *pb.ProjectBinding) *sdlc.ProjectBinding {
 	b.Profile = sdlc.SDLCProfile(p.Profile)
 	b.OpenPRCap = int(p.OpenPrCap)
 	b.Hooks = hooksFromProto(p.Hooks)
+	b.Autonomy = sdlc.AutonomyTier(p.Autonomy)
 	if p.Clustering != nil {
 		b.Clustering = sdlc.ClusteringPolicy{Disabled: p.Clustering.Disabled, MaxSize: int(p.Clustering.MaxSize)}
 	}
@@ -508,6 +509,7 @@ func bindingToProto(b *sdlc.ProjectBinding) *pb.ProjectBinding {
 		Profile:            string(b.Profile),
 		OpenPrCap:          int32(b.OpenPRCap),
 		Hooks:              hooksToProto(b.Hooks),
+		Autonomy:           string(b.Autonomy),
 		Clustering:         &pb.ClusteringPolicy{Disabled: b.Clustering.Disabled, MaxSize: int32(b.Clustering.MaxSize)},
 		Triage:             AgentRefToProto(b.Triage),
 		Strategy:           b.Strategy,
