@@ -32,7 +32,10 @@ import (
 // monitor's Stop from inside a report: Stop waits for the report to return.
 type Sink interface {
 	// Ready reports that container became ready, with an empty reason, or
-	// that it stopped being ready, with the probe and its last error.
+	// that it is not ready, with the probe and its last error. A container
+	// that has yet to be ready is reported once its readiness probe reaches
+	// its failure threshold, so a monitor started over a running instance
+	// corrects what an earlier one reported.
 	Ready(container string, ready bool, reason string)
 	// Failed reports that container's startup or liveness probe failed, with
 	// the probe and its last error.
@@ -209,19 +212,19 @@ func (c *container) runLiveness(ctx context.Context, started time.Time) {
 }
 
 // runReadiness runs the readiness probe until ctx ends. The container starts
-// as not ready.
+// as neither ready nor not ready: the first threshold reached is a report.
 func (c *container) runReadiness(ctx context.Context, started time.Time) {
 	p := c.readiness
-	ready := false
+	ready, known := false, false
 	var n tally
 	p.loop(ctx, started, func(err error) bool {
 		n.add(err)
 		switch {
 		case !ready && n.successes >= p.successThreshold:
-			ready = true
+			ready, known = true, true
 			c.report(ctx, func() { c.sink.Ready(c.name, true, "") })
-		case ready && n.failures >= p.failureThreshold:
-			ready = false
+		case (ready || !known) && n.failures >= p.failureThreshold:
+			ready, known = false, true
 			c.report(ctx, func() { c.sink.Ready(c.name, false, p.reason(err)) })
 		}
 		return true
