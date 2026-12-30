@@ -274,15 +274,15 @@ the account. An operator lists such records and clears a named one
 (`pkg/api/rest/handlers_account_admission.go`).
 
 ```
-GET /api/v1/agent-accounts/admissions?tenant_id=acme&account_id=acct_abc123
+GET /api/v1/agent-accounts/admissions?tenant_id=acme
 → 200 {"admissions": [...], "total": 1, "limit": 25, "offset": 0, "timestamp": "..."}
 
 DELETE /api/v1/agent-accounts/{id}/admissions/{sid}?tenant_id=acme
 → 200 {"admission": {...}, "timestamp": "..."}
 ```
 
-`tenant_id` is required. The list also takes `account_id` and the shared paging
-parameters: `limit`, `offset`, `sort` (`account_id`, the default, `session_id`,
+`tenant_id` is required. The list answers the orphaned admissions of every
+account in the tenant and takes the shared paging parameters: `limit`, `offset`, `sort` (`account_id`, the default, `session_id`,
 `admitted_at` or `expires_at`; an unknown field is refused `400`, gRPC
 `InvalidArgument`) and `q`, which searches the account, session, node and turn.
 One admission is:

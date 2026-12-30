@@ -207,7 +207,7 @@ its further turns, although the account's `status` is `active`. List the records
 whose node is gone, then clear the one that blocks you:
 
 ```bash
-quicbaas --tenant acme account admission list --account acct_abc123
+quicbaas --tenant acme account admission list
 quicbaas --tenant acme account admission clear acct_abc123 sess_def456
 ```
 

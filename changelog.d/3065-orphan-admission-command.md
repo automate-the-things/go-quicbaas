@@ -6,5 +6,6 @@
   `quicbaas account admission clear <accountID> <sessionID>` do it from the CLI;
   REST (`GET /api/v1/agent-accounts/admissions`,
   `DELETE /api/v1/agent-accounts/{id}/admissions/{sid}`), gRPC, MCP and the Go
-  SDK carry the same two operations. Both need `agent_accounts:delete`. A clear
+  SDK carry the same two operations. The list answers the orphaned admissions
+  of every account in the tenant, one page at a time. Both need `agent_accounts:delete`. A clear
   is refused while the holder is live or when it cannot be audited.
