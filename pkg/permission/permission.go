@@ -404,9 +404,12 @@ const (
 
 // In-tenant IAM permissions with no qrdb resource. pkg/authzmap, the one
 // table REST routes and gRPC methods both read, names these for registered
-// applications, policies and federation identity providers. Each acts inside
-// the caller's own tenant, so each is self-scoped and granted by default to
-// the tenant administrator role only.
+// applications, IAM policies and federation identity providers. Each acts
+// inside the caller's own tenant, so each is self-scoped and granted by
+// default to the tenant administrator role only. The IAM policies take the
+// family iam_policies: policies is the family of a tenant's signed policy
+// documents (PolicyDocumentsRead, PolicyDocumentsWrite), and one string must
+// not grant both.
 const (
 	AppsCreate qrdbsdk.Permission = "apps:create"
 	AppsRead   qrdbsdk.Permission = "apps:read"
@@ -414,14 +417,14 @@ const (
 	AppsUpdate qrdbsdk.Permission = "apps:update"
 	AppsDelete qrdbsdk.Permission = "apps:delete"
 
-	PoliciesCreate qrdbsdk.Permission = "policies:create"
-	PoliciesRead   qrdbsdk.Permission = "policies:read"
-	PoliciesList   qrdbsdk.Permission = "policies:list"
-	PoliciesUpdate qrdbsdk.Permission = "policies:update"
-	PoliciesDelete qrdbsdk.Permission = "policies:delete"
-	// PoliciesTest covers testing, validating and simulating a policy and
+	IAMPoliciesCreate qrdbsdk.Permission = "iam_policies:create"
+	IAMPoliciesRead   qrdbsdk.Permission = "iam_policies:read"
+	IAMPoliciesList   qrdbsdk.Permission = "iam_policies:list"
+	IAMPoliciesUpdate qrdbsdk.Permission = "iam_policies:update"
+	IAMPoliciesDelete qrdbsdk.Permission = "iam_policies:delete"
+	// IAMPoliciesTest covers testing, validating and simulating a policy and
 	// computing effective permissions; it changes nothing.
-	PoliciesTest qrdbsdk.Permission = "policies:test"
+	IAMPoliciesTest qrdbsdk.Permission = "iam_policies:test"
 
 	IdentityProvidersCreate qrdbsdk.Permission = "identity_providers:create"
 	IdentityProvidersRead   qrdbsdk.Permission = "identity_providers:read"
@@ -914,12 +917,12 @@ var contributions = []contribution{
 	{permission: AppsList, roles: []string{qrdbsdk.PermissionRoleAdmin}, duty: dutyOutsideSecurityOfficer, scope: scopeSelf},
 	{permission: AppsUpdate, roles: []string{qrdbsdk.PermissionRoleAdmin}, duty: dutyOutsideSecurityOfficer, scope: scopeSelf},
 	{permission: AppsDelete, roles: []string{qrdbsdk.PermissionRoleAdmin}, duty: dutyOutsideSecurityOfficer, scope: scopeSelf},
-	{permission: PoliciesCreate, roles: []string{qrdbsdk.PermissionRoleAdmin}, duty: dutyOutsideSecurityOfficer, scope: scopeSelf},
-	{permission: PoliciesRead, roles: []string{qrdbsdk.PermissionRoleAdmin}, duty: dutyOutsideSecurityOfficer, scope: scopeSelf},
-	{permission: PoliciesList, roles: []string{qrdbsdk.PermissionRoleAdmin}, duty: dutyOutsideSecurityOfficer, scope: scopeSelf},
-	{permission: PoliciesUpdate, roles: []string{qrdbsdk.PermissionRoleAdmin}, duty: dutyOutsideSecurityOfficer, scope: scopeSelf},
-	{permission: PoliciesDelete, roles: []string{qrdbsdk.PermissionRoleAdmin}, duty: dutyOutsideSecurityOfficer, scope: scopeSelf},
-	{permission: PoliciesTest, roles: []string{qrdbsdk.PermissionRoleAdmin}, duty: dutyOutsideSecurityOfficer, scope: scopeSelf},
+	{permission: IAMPoliciesCreate, roles: []string{qrdbsdk.PermissionRoleAdmin}, duty: dutyOutsideSecurityOfficer, scope: scopeSelf},
+	{permission: IAMPoliciesRead, roles: []string{qrdbsdk.PermissionRoleAdmin}, duty: dutyOutsideSecurityOfficer, scope: scopeSelf},
+	{permission: IAMPoliciesList, roles: []string{qrdbsdk.PermissionRoleAdmin}, duty: dutyOutsideSecurityOfficer, scope: scopeSelf},
+	{permission: IAMPoliciesUpdate, roles: []string{qrdbsdk.PermissionRoleAdmin}, duty: dutyOutsideSecurityOfficer, scope: scopeSelf},
+	{permission: IAMPoliciesDelete, roles: []string{qrdbsdk.PermissionRoleAdmin}, duty: dutyOutsideSecurityOfficer, scope: scopeSelf},
+	{permission: IAMPoliciesTest, roles: []string{qrdbsdk.PermissionRoleAdmin}, duty: dutyOutsideSecurityOfficer, scope: scopeSelf},
 	{permission: IdentityProvidersCreate, roles: []string{qrdbsdk.PermissionRoleAdmin}, duty: dutyOutsideSecurityOfficer, scope: scopeSelf},
 	{permission: IdentityProvidersRead, roles: []string{qrdbsdk.PermissionRoleAdmin}, duty: dutyOutsideSecurityOfficer, scope: scopeSelf},
 	{permission: IdentityProvidersList, roles: []string{qrdbsdk.PermissionRoleAdmin}, duty: dutyOutsideSecurityOfficer, scope: scopeSelf},

@@ -154,33 +154,33 @@ service IAMService {
   }
 
   // Policy management
-  // CreatePolicy mirrors REST POST /api/v1/tenants/{tenant_id}/policies/ and takes its policies:create grant.
+  // CreatePolicy mirrors REST POST /api/v1/tenants/{tenant_id}/policies/ and takes its iam_policies:create grant.
   rpc CreatePolicy(CreatePolicyRequest) returns (Policy) {
-      option (qrdb.v1.permission) = "policies:create";
+      option (qrdb.v1.permission) = "iam_policies:create";
   }
-  // GetPolicy mirrors REST GET /api/v1/tenants/{tenant_id}/policies/{policy_name} and takes its policies:read grant.
+  // GetPolicy mirrors REST GET /api/v1/tenants/{tenant_id}/policies/{policy_name} and takes its iam_policies:read grant.
   rpc GetPolicy(GetPolicyRequest) returns (Policy) {
-      option (qrdb.v1.permission) = "policies:read";
+      option (qrdb.v1.permission) = "iam_policies:read";
   }
-  // UpdatePolicy mirrors REST PUT /api/v1/tenants/{tenant_id}/policies/{policy_name} and takes its policies:update grant.
+  // UpdatePolicy mirrors REST PUT /api/v1/tenants/{tenant_id}/policies/{policy_name} and takes its iam_policies:update grant.
   rpc UpdatePolicy(UpdatePolicyRequest) returns (Policy) {
-      option (qrdb.v1.permission) = "policies:update";
+      option (qrdb.v1.permission) = "iam_policies:update";
   }
-  // DeletePolicy mirrors REST DELETE /api/v1/tenants/{tenant_id}/policies/{policy_name} and takes its policies:delete grant.
+  // DeletePolicy mirrors REST DELETE /api/v1/tenants/{tenant_id}/policies/{policy_name} and takes its iam_policies:delete grant.
   rpc DeletePolicy(DeletePolicyRequest) returns (DeletePolicyResponse) {
-      option (qrdb.v1.permission) = "policies:delete";
+      option (qrdb.v1.permission) = "iam_policies:delete";
   }
-  // ListPolicies mirrors REST GET /api/v1/tenants/{tenant_id}/policies/ and takes its policies:list grant.
+  // ListPolicies mirrors REST GET /api/v1/tenants/{tenant_id}/policies/ and takes its iam_policies:list grant.
   rpc ListPolicies(ListPoliciesRequest) returns (ListPoliciesResponse) {
-      option (qrdb.v1.permission) = "policies:list";
+      option (qrdb.v1.permission) = "iam_policies:list";
   }
-  // ValidatePolicy mirrors REST POST /api/v1/tenants/{tenant_id}/policies/validate and takes its policies:test grant.
+  // ValidatePolicy mirrors REST POST /api/v1/tenants/{tenant_id}/policies/validate and takes its iam_policies:test grant.
   rpc ValidatePolicy(ValidatePolicyRequest) returns (ValidatePolicyResponse) {
-      option (qrdb.v1.permission) = "policies:test";
+      option (qrdb.v1.permission) = "iam_policies:test";
   }
-  // TestPolicy mirrors REST POST /api/v1/tenants/{tenant_id}/policies/test and takes its policies:test grant.
+  // TestPolicy mirrors REST POST /api/v1/tenants/{tenant_id}/policies/test and takes its iam_policies:test grant.
   rpc TestPolicy(TestPolicyRequest) returns (TestPolicyResponse) {
-      option (qrdb.v1.permission) = "policies:test";
+      option (qrdb.v1.permission) = "iam_policies:test";
   }
 
   // Delegated Administration
