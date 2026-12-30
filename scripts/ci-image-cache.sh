@@ -301,17 +301,19 @@ ghcr() {
             scripts/ci-image-once.sh share "$local_tag" "$got" || true
             break
           fi
-        elif [ -n "$got" ]; then
-          # The record first: from here on no job of this run takes the tag off.
-          if [ -x scripts/ci-image-once.sh ]; then
+        else
+          # Without run tags. The record first: from here on no job of this
+          # run takes the tag off. The tag is set from the digest reference,
+          # as before; a round that loses a race to another job starts again.
+          if [ -n "$got" ] && [ -x scripts/ci-image-once.sh ]; then
             scripts/ci-image-once.sh record "$local_tag" "$got" >/dev/null 2>&1 || true
           fi
           held=$(docker image inspect -f '{{.Id}}' "$local_tag" 2>/dev/null) || held=''
-          [ "$held" != "$got" ] || break
-          if [ -n "$held" ]; then
+          [ -z "$got" ] || [ "$held" != "$got" ] || break
+          if [ -n "$held" ] && [ "$held" != "$got" ]; then
             echo "ci-image-cache: the daemon's $local_tag ($held) is not main's build ($got); main's replaces it"
           fi
-          if docker tag "$got" "$local_tag" >/dev/null 2>&1; then break; fi
+          if docker tag "ghcr.io/$path@$digest" "$local_tag" >/dev/null 2>&1; then break; fi
         fi
         if [ "$try" -ge 5 ]; then
           distrust

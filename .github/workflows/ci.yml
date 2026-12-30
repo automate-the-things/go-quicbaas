@@ -2545,6 +2545,11 @@ jobs:
       - name: Image handover and cache class tests
         if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
         run: python3 -I .github/workflows/testdata/ci-v185-tests.py
+      # scripts/ci-image-once.sh against a stub docker, and every image build of
+      # ci.yml, nightly.yml and scans.yml behind it (ci-template v1.91.2).
+      - name: Image once per run and host tests
+        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
+        run: python3 -I .github/workflows/testdata/ci-image-once-tests.py
       # The docs-only push to main: the diff step and CI Gate, run under bash,
       # the job conditions, and the one rule of what documentation is.
       - name: Docs-only push tests (v1.87.0)
