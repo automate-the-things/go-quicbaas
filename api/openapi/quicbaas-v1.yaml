@@ -1293,7 +1293,7 @@ paths:
         default:
           description: Response of POST /api/v1/backups/{id}/restore
       x-quicbaas-auth: permission
-      x-quicbaas-permission: backup:create
+      x-quicbaas-permission: backup:restore
   /api/v1/backups/{id}/status:
     get:
       operationId: get_api_v1_backups_id_status
@@ -1329,7 +1329,7 @@ paths:
         default:
           description: Response of POST /api/v1/backups/{id}/verify
       x-quicbaas-auth: permission
-      x-quicbaas-permission: backup:create
+      x-quicbaas-permission: backup:verify
   /api/v1/barrier/enable-encryption:
     post:
       operationId: post_api_v1_barrier_enable_encryption
