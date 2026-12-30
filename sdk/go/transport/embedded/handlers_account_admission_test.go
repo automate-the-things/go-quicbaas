@@ -21,12 +21,14 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
+	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service/mocks"
 	accountSDK "github.com/jeremyhahn/go-quicbaas/sdk/go/client/account"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/page"
+	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 )
 
 func TestAccountHandlers_OrphanedAdmissions(t *testing.T) {
@@ -38,7 +40,7 @@ func TestAccountHandlers_OrphanedAdmissions(t *testing.T) {
 	var listed *service.ListOrphanedTurnAdmissionsRequest
 	var cleared *service.ClearOrphanedTurnAdmissionRequest
 	var operator string
-	tr := newAccountTransport(t, &mocks.MockAccountService{
+	tr := newGrantedAccountTransport(t, &mocks.MockAccountService{
 		ListOrphanedTurnAdmissionsFunc: func(_ context.Context, req *service.ListOrphanedTurnAdmissionsRequest) (*service.ListOrphanedTurnAdmissionsResponse, error) {
 			listed = req
 			return &service.ListOrphanedTurnAdmissionsResponse{
@@ -52,7 +54,7 @@ func TestAccountHandlers_OrphanedAdmissions(t *testing.T) {
 			}
 			return &service.ClearOrphanedTurnAdmissionResponse{Admission: stored}, nil
 		},
-	})
+	}, "agent_accounts:delete")
 	ctx := auth.SubjectIntoContext(context.Background(), interfaces.Subject{ID: "operator", TenantID: "tenant-1", Authenticated: true})
 
 	resp, err := tr.Request(ctx, accountServiceName, "ListOrphanedAdmissions", &accountSDK.ListOrphanedAdmissionsRequest{
@@ -145,5 +147,99 @@ func TestAccountHandlers_OrphanedAdmissionsRefuseBeforeTheService(t *testing.T) 
 	}
 	if reached {
 		t.Error("the account service was reached despite a refusal")
+	}
+}
+
+// admissionAuthorizer grants only the permissions it names.
+type admissionAuthorizer struct {
+	granted map[string]bool
+}
+
+func (a admissionAuthorizer) Authorize(_ context.Context, _ *iam.Subject, resource, action string) error {
+	if a.granted[resource+":"+action] {
+		return nil
+	}
+	return errors.New(resource + ":" + action + " not granted")
+}
+
+// mockQuicBaaSForAdmission is the account harness with a policy engine.
+type mockQuicBaaSForAdmission struct {
+	mockQuicBaaSForAccount
+	engine *iam.PolicyEngine
+}
+
+func (m *mockQuicBaaSForAdmission) GetPolicyEngine(context.Context) (*iam.PolicyEngine, error) {
+	return m.engine, nil
+}
+
+// newGrantedAccountTransport is newAccountTransport with a policy engine that
+// grants exactly the named permissions.
+func newGrantedAccountTransport(t *testing.T, accountSvc service.AccountService, granted ...string) *Transport {
+	t.Helper()
+	set := map[string]bool{}
+	for _, g := range granted {
+		set[g] = true
+	}
+	tr, err := New(&mockQuicBaaSForAdmission{
+		mockQuicBaaSForAccount: mockQuicBaaSForAccount{accountSvc: accountSvc},
+		engine:                 iam.NewPolicyEngine(iam.PolicyEngineOptions{RBACAuthorizer: admissionAuthorizer{granted: set}}),
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	return tr
+}
+
+// TestAccountHandlers_OrphanedAdmissionsNeedDeletePermission pins that a
+// caller of the right tenant still needs agent_accounts:delete, the permission
+// the network routes ask, before the service is called.
+func TestAccountHandlers_OrphanedAdmissionsNeedDeletePermission(t *testing.T) {
+	calls := 0
+	svc := &mocks.MockAccountService{
+		ListOrphanedTurnAdmissionsFunc: func(context.Context, *service.ListOrphanedTurnAdmissionsRequest) (*service.ListOrphanedTurnAdmissionsResponse, error) {
+			calls++
+			return &service.ListOrphanedTurnAdmissionsResponse{}, nil
+		},
+		ClearOrphanedTurnAdmissionFunc: func(context.Context, *service.ClearOrphanedTurnAdmissionRequest) (*service.ClearOrphanedTurnAdmissionResponse, error) {
+			calls++
+			return &service.ClearOrphanedTurnAdmissionResponse{}, nil
+		},
+	}
+	requests := func(tenant string) map[string]interface{} {
+		return map[string]interface{}{
+			"ListOrphanedAdmissions": &accountSDK.ListOrphanedAdmissionsRequest{TenantID: tenant},
+			"ClearOrphanedAdmission": &accountSDK.ClearOrphanedAdmissionRequest{TenantID: tenant, AccountID: "a", SessionID: "s"},
+		}
+	}
+	ctx := auth.SubjectIntoContext(context.Background(), interfaces.Subject{ID: "operator", TenantID: "tenant-1", Authenticated: true})
+
+	without := newGrantedAccountTransport(t, svc, "agent_accounts:read", "agent_accounts:write")
+	for method, req := range requests("tenant-1") {
+		_, err := without.Request(ctx, accountServiceName, method, req)
+		if sdkerrors.Code(err) != sdkerrors.CodeForbidden {
+			t.Errorf("%s without agent_accounts:delete = %v (code %v), want forbidden", method, err, sdkerrors.Code(err))
+		}
+	}
+	if calls != 0 {
+		t.Fatalf("the service was called %d times without the grant", calls)
+	}
+
+	with := newGrantedAccountTransport(t, svc, "agent_accounts:delete")
+	for method, req := range requests("tenant-1") {
+		if _, err := with.Request(ctx, accountServiceName, method, req); err != nil {
+			t.Errorf("%s with agent_accounts:delete: %v", method, err)
+		}
+	}
+	if calls != 2 {
+		t.Fatalf("the service was called %d times with the grant, want 2", calls)
+	}
+
+	for method, req := range requests("tenant-2") {
+		if _, err := with.Request(ctx, accountServiceName, method, req); sdkerrors.Code(err) != sdkerrors.CodeForbidden {
+			t.Errorf("%s for another tenant = %v, want forbidden", method, err)
+		}
+	}
+	if calls != 2 {
+		t.Fatalf("the service was reached for another tenant")
 	}
 }

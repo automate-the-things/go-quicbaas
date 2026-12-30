@@ -617,6 +617,34 @@ func TestAccountAdmission_ListRefused(t *testing.T) {
 	assert.Error(t, runAccountAdmissionClear(&cobra.Command{}, []string{"acct_1", "sess_1"}))
 }
 
+// An unknown --output is refused before the client is made, so a clear never
+// deletes an admission and then fails to print it.
+func TestAccountAdmission_UnknownOutputIsRefusedFirst(t *testing.T) {
+	cleared, listed, made := false, false, 0
+	withMockAccount(t, &mockAccountClient{
+		clearAdmissionFn: func(context.Context, *accountSDK.ClearOrphanedAdmissionRequest) (*accountSDK.OrphanedAdmission, error) {
+			cleared = true
+			return &accountSDK.OrphanedAdmission{AccountID: "acct_1", SessionID: "sess_1"}, nil
+		},
+		listAdmissionsFn: func(context.Context, *accountSDK.ListOrphanedAdmissionsRequest) (*accountSDK.ListOrphanedAdmissionsResponse, error) {
+			listed = true
+			return &accountSDK.ListOrphanedAdmissionsResponse{}, nil
+		},
+	})
+	mocked := accountClientFactory
+	accountClientFactory = func() (accountSDK.Client, error) {
+		made++
+		return mocked()
+	}
+	accountOutputFmt = "xml"
+
+	assert.Error(t, runAccountAdmissionClear(&cobra.Command{}, []string{"acct_1", "sess_1"}))
+	assert.Error(t, runAccountAdmissionList(&cobra.Command{}, nil))
+	assert.False(t, cleared, "the clear reached the client with an unknown output format")
+	assert.False(t, listed, "the list reached the client with an unknown output format")
+	assert.Zero(t, made, "a client was made for an unknown output format")
+}
+
 func TestRunAgentAccountCreate_InvalidInput(t *testing.T) {
 	withMockAccount(t, &mockAccountClient{
 		createFn: func(ctx context.Context, req *accountSDK.CreateAccountRequest) (*accountSDK.AccountInfo, error) {

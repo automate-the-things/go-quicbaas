@@ -37,6 +37,9 @@ import (
 // a nil logger for the life of the process.
 type orchestrationStoreAuditor struct {
 	resolve func() iam.AuditLogger
+	// durable reports whether what resolve returns writes onto a sink whose
+	// records survive a restart. Nil means it does not.
+	durable func() bool
 }
 
 // Compile-time interface satisfaction check.
@@ -50,6 +53,25 @@ func newOrchestrationStoreAuditor(resolve func() iam.AuditLogger) orchestration.
 		return nil
 	}
 	return &orchestrationStoreAuditor{resolve: resolve}
+}
+
+// newDurableOrchestrationStoreAuditor is newOrchestrationStoreAuditor whose
+// durable records are accepted only while durable reports that the logger
+// writes onto a sink that survives a restart.
+func newDurableOrchestrationStoreAuditor(resolve func() iam.AuditLogger, durable func() bool) orchestration.StoreAuditor {
+	if resolve == nil {
+		return nil
+	}
+	return &orchestrationStoreAuditor{resolve: resolve, durable: durable}
+}
+
+// qrdbAuditSinkIsDurable reports whether the node's audit sink, the one the
+// platform audit logger writes onto, is the chained file logger
+// newQRDBAuditSink chose, and not the in-memory ring a restart loses.
+func (s *Server) qrdbAuditSinkIsDurable() bool {
+	s.qrdbAuditSinkMu.RLock()
+	defer s.qrdbAuditSinkMu.RUnlock()
+	return s.qrdbAuditSink != nil && s.qrdbAuditSinkDurable
 }
 
 // auditLoggerForStores returns the platform audit logger once IAM
@@ -81,14 +103,22 @@ func (a *orchestrationStoreAuditor) RecordStoreEvent(ctx context.Context, event 
 // no audit logger yet.
 var errStoreAuditUnavailable = errors.New("audit logger unavailable")
 
+// errStoreAuditNotDurable is a durable record asked of an auditor whose
+// logger writes onto a sink a restart loses, such as the in-memory ring.
+var errStoreAuditNotDurable = errors.New("audit sink does not survive a restart")
+
 // RecordStoreEventDurably appends one store mutation to the audit trail and
 // returns once it is written, or the reason it could not be: no audit logger
-// is published, or the logger's write failed. The caller refuses the
-// mutation on that error rather than make it unaudited.
+// is published, its sink does not survive a restart, or the logger's write
+// failed. The caller refuses the mutation on that error rather than make it
+// unaudited, or audited only on a record a restart loses.
 func (a *orchestrationStoreAuditor) RecordStoreEventDurably(ctx context.Context, event orchestration.StoreAuditEvent) error {
 	logger := a.resolve()
 	if logger == nil {
 		return errStoreAuditUnavailable
+	}
+	if a.durable == nil || !a.durable() {
+		return errStoreAuditNotDurable
 	}
 	if err := logger.Log(ctx, storeAuditEvent(ctx, event)); err != nil {
 		return fmt.Errorf("record %s:%s: %w", event.Resource, event.Action, err)

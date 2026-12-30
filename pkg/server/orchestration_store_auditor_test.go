@@ -16,9 +16,13 @@ package server
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"sync"
 	"testing"
 	"time"
+
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
@@ -331,7 +335,7 @@ func TestOrchestrationStoreAuditor_RecordsDurablyOrSaysItCannot(t *testing.T) {
 		Success:    true,
 	}
 	logger := &recordingAuditLogger{}
-	durable, ok := newOrchestrationStoreAuditor(func() iam.AuditLogger { return logger }).(orchestration.DurableStoreAuditor)
+	durable, ok := newDurableOrchestrationStoreAuditor(func() iam.AuditLogger { return logger }, func() bool { return true }).(orchestration.DurableStoreAuditor)
 	if !ok {
 		t.Fatal("the server's store auditor must record durably")
 	}
@@ -348,8 +352,74 @@ func TestOrchestrationStoreAuditor_RecordsDurablyOrSaysItCannot(t *testing.T) {
 	if err := unpublished.RecordStoreEventDurably(context.Background(), event); err == nil {
 		t.Fatal("durable record with no audit logger = nil, want an error")
 	}
-	failing := newOrchestrationStoreAuditor(func() iam.AuditLogger { return &failingAuditLogger{} }).(orchestration.DurableStoreAuditor)
+	failing := newDurableOrchestrationStoreAuditor(func() iam.AuditLogger { return &failingAuditLogger{} }, func() bool { return true }).(orchestration.DurableStoreAuditor)
 	if err := failing.RecordStoreEventDurably(context.Background(), event); err == nil {
 		t.Fatal("durable record whose write failed = nil, want an error")
+	}
+}
+
+// A logger whose sink a restart loses, the in-memory ring in particular, is
+// no durable record: the durable call fails without writing, while the
+// asynchronous record still reaches the ring.
+func TestOrchestrationStoreAuditor_RingSinkIsNotDurable(t *testing.T) {
+	event := orchestration.StoreAuditEvent{
+		TenantID:   "tenant-a",
+		Resource:   orchestration.AuditResourceTurnAdmission,
+		ResourceID: "acct-1/sess-1 held by node-a#inc/turn-1",
+		Action:     orchestration.AuditActionClearOrphan,
+		Actor:      "operator-7",
+		Success:    true,
+	}
+	for name, durable := range map[string]func() bool{
+		"ring sink":     func() bool { return false },
+		"no durability": nil,
+	} {
+		logger := &recordingAuditLogger{}
+		auditor := newDurableOrchestrationStoreAuditor(func() iam.AuditLogger { return logger }, durable)
+		if err := auditor.(orchestration.DurableStoreAuditor).RecordStoreEventDurably(context.Background(), event); !errors.Is(err, errStoreAuditNotDurable) {
+			t.Errorf("%s: durable record = %v, want the not-durable error", name, err)
+		}
+		if got := logger.recorded(); len(got) != 0 {
+			t.Errorf("%s: a refused durable record wrote %+v", name, got)
+		}
+	}
+	plain := newOrchestrationStoreAuditor(func() iam.AuditLogger { return &recordingAuditLogger{} })
+	if err := plain.(orchestration.DurableStoreAuditor).RecordStoreEventDurably(context.Background(), event); !errors.Is(err, errStoreAuditNotDurable) {
+		t.Errorf("an auditor that knows no sink recorded durably: %v", err)
+	}
+
+	srv := &Server{}
+	srv.setQRDBAuditSink(qrdbsdk.NewAuditRingBuffer(4))
+	if srv.qrdbAuditSinkIsDurable() {
+		t.Error("an installed ring buffer reads as durable")
+	}
+	ringLogger := iam.NewNodeAuditLogger(qrdbsdk.NewAuditRingBuffer(4))
+	ring := newDurableOrchestrationStoreAuditor(func() iam.AuditLogger { return ringLogger }, srv.qrdbAuditSinkIsDurable)
+	ring.RecordStoreEvent(context.Background(), event)
+	if err := ring.(orchestration.DurableStoreAuditor).RecordStoreEventDurably(context.Background(), event); !errors.Is(err, errStoreAuditNotDurable) {
+		t.Errorf("durable record on the ring = %v, want the not-durable error", err)
+	}
+}
+
+// newQRDBAuditSink reports the chained file logger as durable and the ring it
+// falls back to, when the file cannot be opened, as not.
+func TestNewQRDBAuditSink_ReportsDurability(t *testing.T) {
+	dir := t.TempDir()
+	srv := withTempServer(t)
+	srv.config.Storage.DataDir = filepath.Join(dir, "ok")
+	sink, durable := srv.newQRDBAuditSink()
+	t.Cleanup(func() { _ = sink.Close() })
+	if !durable {
+		t.Error("the chained file logger reads as not durable")
+	}
+
+	srv.config.Storage.DataDir = filepath.Join(dir, "broken")
+	if err := os.MkdirAll(filepath.Join(srv.config.Storage.DataDir, qrdbAuditLogSubdir, qrdbAuditLogFile), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	ring, durable := srv.newQRDBAuditSink()
+	t.Cleanup(func() { _ = ring.Close() })
+	if durable {
+		t.Error("the in-memory ring fallback reads as durable")
 	}
 }

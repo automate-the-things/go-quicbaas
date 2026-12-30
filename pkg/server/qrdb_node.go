@@ -637,8 +637,9 @@ const qrdbAuditLogFile = "node-audit.log"
 // never silent, since P5 explicitly forbids a lossy fallback becoming the
 // deployed default. The returned sink is retained on s.qrdbAuditSink and
 // closed during stopQRDBNode, after the node itself, so no in-flight emit
-// races the close.
-func (s *Server) newQRDBAuditSink() qrdbsdk.NodeAuditLogger {
+// races the close. durable reports which of the two it is: true only for the
+// chained file logger, whose records survive a restart.
+func (s *Server) newQRDBAuditSink() (sink qrdbsdk.NodeAuditLogger, durable bool) {
 	dataDir := s.config.Storage.DataDir
 	if dataDir != "" {
 		auditDir := filepath.Join(dataDir, qrdbAuditLogSubdir)
@@ -647,20 +648,20 @@ func (s *Server) newQRDBAuditSink() qrdbsdk.NodeAuditLogger {
 				"dir", auditDir, "error", err)
 		} else {
 			path := filepath.Join(auditDir, qrdbAuditLogFile)
-			sink, err := qrdbsdk.NewAuditFileLogger(path)
+			fileSink, err := qrdbsdk.NewAuditFileLogger(path)
 			if err != nil {
 				s.logger.Error("qrdb node audit sink: failed to open chained file logger, falling back to in-memory ring buffer",
 					"path", path, "error", err)
 			} else {
 				s.logger.Info("qrdb node audit sink: HMAC-chained file logger", "path", path)
-				return sink
+				return fileSink, true
 			}
 		}
 	}
 	s.logger.Warn("qrdb node audit sink: no durable storage root available, using in-memory ring buffer "+
 		"(records do NOT survive a restart)",
 		"capacity", defaultQRDBAuditRingCapacity)
-	return qrdbsdk.NewAuditRingBuffer(defaultQRDBAuditRingCapacity)
+	return qrdbsdk.NewAuditRingBuffer(defaultQRDBAuditRingCapacity), false
 }
 
 func (s *Server) unifiedModuleServerOptions(serverOpts []qrdbsdk.ServerOption, sealEnabled bool) ([]qrdbsdk.ServerOption, error) {

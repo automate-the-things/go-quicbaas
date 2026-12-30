@@ -111,7 +111,9 @@ func (s *Server) startOrchestration() error {
 	// The audit sink every orchestration store — and every credential delivery
 	// grant — is recorded on. Named rather than inlined because the delivery
 	// leaser takes it directly as well as through the option list.
-	storeAuditor := newOrchestrationStoreAuditor(s.auditLoggerForStores)
+	// Its durable records, which a turn admission's clear is refused
+	// without, are accepted only on the chained file sink.
+	storeAuditor := newDurableOrchestrationStoreAuditor(s.auditLoggerForStores, s.qrdbAuditSinkIsDurable)
 	orchStoreOpts := []orchestration.StoreOption{
 		orchestration.WithStoreAuditor(storeAuditor),
 	}

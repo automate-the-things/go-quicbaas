@@ -494,6 +494,12 @@ func handleAccountReleaseSession(ctx context.Context, svc service.QuicBaaS, req 
 	return &accountSDK.SessionReservation{ReservationID: resp.ReservationID}, nil
 }
 
+// requireAdmissionPermission asks agent_accounts:delete of an authenticated
+// caller, the permission the network routes ask for both admission verbs.
+func requireAdmissionPermission(ctx context.Context, svc service.QuicBaaS, method string) error {
+	return requireSubjectPermission(ctx, svc, accountServiceName, method, "agent_accounts", "delete")
+}
+
 // handleAccountListOrphanedAdmissions lists the orphaned turn admissions
 // in-process. The service takes the operator from the context, so a call with
 // no authenticated subject is refused here as on every other transport.
@@ -506,6 +512,9 @@ func handleAccountListOrphanedAdmissions(ctx context.Context, svc service.QuicBa
 	}
 	tenantID, err := reservationTenant(ctx, r.TenantID, method)
 	if err != nil {
+		return nil, err
+	}
+	if err := requireAdmissionPermission(ctx, svc, method); err != nil {
 		return nil, err
 	}
 	accountSvc, err := accountService(svc, method)
@@ -545,6 +554,9 @@ func handleAccountClearOrphanedAdmission(ctx context.Context, svc service.QuicBa
 	}
 	tenantID, err := reservationTenant(ctx, r.TenantID, method)
 	if err != nil {
+		return nil, err
+	}
+	if err := requireAdmissionPermission(ctx, svc, method); err != nil {
 		return nil, err
 	}
 	accountSvc, err := accountService(svc, method)
