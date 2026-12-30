@@ -82,6 +82,7 @@ func (s *Server) buildMCPServer() (*mcpapi.Server, error) {
 	if ca := s.clientCASnapshot().ca; ca != nil {
 		mcpServer.SetCAService(xkmsca.New(ca, s.config.IAM.SPIFFETrustDomain,
 			xkmsca.RefuseServiceKind(),
+			xkmsca.WithAudit(serverAuditSource{s}),
 			// The MCP server is memoized, so it resolves the CA per call
 			// and follows UpdateCA's rotation instead of keeping the old CA.
 			xkmsca.WithCAResolver(func() xkmssdk.TrustedCA {

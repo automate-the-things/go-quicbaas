@@ -171,22 +171,49 @@ func bareKeyRefusal(op string, pubDER []byte) error {
 	return &XKMSCATCGEvidenceRequiredError{Op: op}
 }
 
+// AuditBareKeyRefusal records the refusal of an EK or AK request, the
+// evidence refusal or the refusal of a tenant other than the system tenant,
+// through service.AuditDeviceIdentityRefusal: the event names the calling
+// principal, the identity flavor ("ek" or "ak"), the requested common name
+// and the requested tenant binding. Any other outcome, a validation error
+// included, records nothing. Every route that refuses an EK or AK request,
+// this servicer and the REST pre-check, records it here.
+func AuditBareKeyRefusal(ctx context.Context, source service.AuditLoggerSource, identityType, commonName, tenant string, refusal error) {
+	if refusal == nil || source == nil {
+		return
+	}
+	var evidence *XKMSCATCGEvidenceRequiredError
+	if !errors.As(refusal, &evidence) && !errors.Is(refusal, ErrXKMSCATCGTenantUnsupported) {
+		return
+	}
+	service.AuditDeviceIdentityRefusal(ctx, source, service.DeviceIdentityRefusal{
+		Type:            identityType,
+		Subject:         commonName,
+		RequestedTenant: tenant,
+		Cause:           refusal,
+	})
+}
+
 // IssueEKCertificate validates the request and refuses it: a bare EK public
-// key is no evidence of a TPM. The CA is not called.
+// key is no evidence of a TPM. The CA is not called. The refusal is audited.
 func (a *xkmsCAServicer) IssueEKCertificate(ctx context.Context, req *xkmstransport.IssueEKCertificateRequest) (*xkmstransport.IssueEKCertificateResponse, error) {
 	if req == nil {
 		return nil, ErrXKMSCANilRequest
 	}
-	return nil, a.refuseBareKey(ctx, "issue ek certificate", req.CommonName, req.Organization, req.TenantID, req.EKPublicKey)
+	err := a.refuseBareKey(ctx, "issue ek certificate", req.CommonName, req.Organization, req.TenantID, req.EKPublicKey)
+	AuditBareKeyRefusal(ctx, a.audit, service.DeviceIdentityTypeEK, req.CommonName, req.TenantID, err)
+	return nil, err
 }
 
 // IssueAKCertificate validates the request and refuses it: a bare AK public
-// key is no evidence of a TPM. The CA is not called.
+// key is no evidence of a TPM. The CA is not called. The refusal is audited.
 func (a *xkmsCAServicer) IssueAKCertificate(ctx context.Context, req *xkmstransport.IssueAKCertificateRequest) (*xkmstransport.IssueAKCertificateResponse, error) {
 	if req == nil {
 		return nil, ErrXKMSCANilRequest
 	}
-	return nil, a.refuseBareKey(ctx, "issue ak certificate", req.CommonName, req.Organization, req.TenantID, req.PublicKey)
+	err := a.refuseBareKey(ctx, "issue ak certificate", req.CommonName, req.Organization, req.TenantID, req.PublicKey)
+	AuditBareKeyRefusal(ctx, a.audit, service.DeviceIdentityTypeAK, req.CommonName, req.TenantID, err)
+	return nil, err
 }
 
 // SignTCGCSR signs a packed TCG-CSR-IDEVID and returns the IAK and IDevID

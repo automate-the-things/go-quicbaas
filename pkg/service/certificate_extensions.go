@@ -509,15 +509,52 @@ func (s *certificateService) IssueDeviceIdentity(ctx context.Context, req *Issue
 }
 
 // auditDeviceIdentityRefusal records a refused device identity request
-// against the principal that made it. It is best effort: the refusal stands
-// whether or not the audit log is available.
+// against the principal that made it, through AuditDeviceIdentityRefusal.
 func (s *certificateService) auditDeviceIdentityRefusal(ctx context.Context, req *IssueDeviceIdentityRequest, tenantID string, cause error) {
-	if s.audit == nil {
+	AuditDeviceIdentityRefusal(ctx, s.audit, DeviceIdentityRefusal{
+		Type:            req.Type,
+		Subject:         req.DeviceID,
+		TenantID:        tenantID,
+		RequestedTenant: req.TenantID,
+		Cause:           cause,
+	})
+}
+
+// DeviceIdentityRefusal describes a refused EK, AK or IDevID request for
+// AuditDeviceIdentityRefusal.
+type DeviceIdentityRefusal struct {
+	// Type is the requested identity flavor (ek, ak, idevid).
+	Type string
+	// Subject names the device: its device ID or certificate common name.
+	Subject string
+	// TenantID is the tenant the event is recorded in. Empty records the
+	// caller's tenant, when the context carries one.
+	TenantID string
+	// RequestedTenant is the tenant binding the request named; empty asks
+	// for the caller's own tenant.
+	RequestedTenant string
+	// Cause is the refusal the caller sees.
+	Cause error
+}
+
+// AuditDeviceIdentityRefusal records a refused device identity request
+// against the principal that made it, with the binding the request named.
+// Every route that refuses an EK or AK certificate (the certificate service
+// and the trusted CA adapter alike) records it here. It is best effort: the
+// refusal stands whether or not source yields an audit log.
+func AuditDeviceIdentityRefusal(ctx context.Context, source AuditLoggerSource, refusal DeviceIdentityRefusal) {
+	if source == nil || refusal.Cause == nil {
 		return
 	}
-	logger, err := s.audit.GetAuditLogger(ctx)
+	logger, err := source.GetAuditLogger(ctx)
 	if err != nil || logger == nil {
 		return
+	}
+	tenantID := refusal.TenantID
+	if tenantID == "" {
+		if caller, err := tenantctx.FromContext(ctx, "audit.device_identity.refused"); err == nil {
+			tenantID = caller
+		}
 	}
 	event := &iam.AuditEvent{
 		ID:        uuid.New().String(),
@@ -527,8 +564,12 @@ func (s *certificateService) auditDeviceIdentityRefusal(ctx context.Context, req
 		Category:  iam.AuditCategorySecurity,
 		Action:    deviceIdentityRefusedAuditAction,
 		Outcome:   iam.AuditOutcomeDenied,
-		Resource:  &iam.AuditResource{Type: "device_identity", ID: req.DeviceID, Name: req.Type},
-		Details:   map[string]interface{}{"type": req.Type, "error": cause.Error()},
+		Resource:  &iam.AuditResource{Type: "device_identity", ID: refusal.Subject, Name: refusal.Type},
+		Details: map[string]interface{}{
+			"type":             refusal.Type,
+			"requested_tenant": refusal.RequestedTenant,
+			"error":            refusal.Cause.Error(),
+		},
 	}
 	if subject, ok := auth.SubjectFromContext(ctx); ok {
 		event.Actor = &iam.AuditActor{Username: subject.Username, Roles: subject.Roles}
