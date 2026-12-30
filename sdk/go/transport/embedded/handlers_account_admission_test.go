@@ -16,7 +16,9 @@ package embedded
 import (
 	"context"
 	"errors"
+	"fmt"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -241,5 +243,70 @@ func TestAccountHandlers_OrphanedAdmissionsNeedDeletePermission(t *testing.T) {
 	}
 	if calls != 2 {
 		t.Fatalf("the service was reached for another tenant")
+	}
+}
+
+// TestAccountClient_OrphanedAdmissionErrorCodes pins, through the public SDK
+// call, that each admission refusal reaches an embedded caller with the code
+// the gRPC transport gives it, not as an internal error.
+func TestAccountClient_OrphanedAdmissionErrorCodes(t *testing.T) {
+	for name, tc := range map[string]struct {
+		err  error
+		code sdkerrors.ErrorCode
+	}{
+		"not found":         {&orchestration.TurnAdmissionNotFoundError{TenantID: "t", AccountID: "a", SessionID: "s"}, sdkerrors.CodeNotFound},
+		"holder live":       {fmt.Errorf("decide: %w", orchestration.ErrTurnAdmissionHolderLive), sdkerrors.CodePreconditionFailed},
+		"operator required": {orchestration.ErrTurnAdmissionOperatorRequired, sdkerrors.CodeUnauthorized},
+		"audit unavailable": {orchestration.ErrTurnAdmissionAuditUnavailable, sdkerrors.CodeUnavailable},
+		"unsupported":       {orchestration.ErrTurnAdmissionsUnsupported, sdkerrors.CodeUnavailable},
+		"no admissions":     {&service.AccountTurnAdmissionsNotConfiguredError{}, sdkerrors.CodeUnavailable},
+	} {
+		t.Run(name, func(t *testing.T) {
+			client := accountSDK.NewClient(newAccountTransport(t, &mocks.MockAccountService{
+				ListOrphanedTurnAdmissionsFunc: func(context.Context, *service.ListOrphanedTurnAdmissionsRequest) (*service.ListOrphanedTurnAdmissionsResponse, error) {
+					return nil, tc.err
+				},
+				ClearOrphanedTurnAdmissionFunc: func(context.Context, *service.ClearOrphanedTurnAdmissionRequest) (*service.ClearOrphanedTurnAdmissionResponse, error) {
+					return nil, tc.err
+				},
+			}))
+			_, err := client.ClearOrphanedAdmission(context.Background(),
+				&accountSDK.ClearOrphanedAdmissionRequest{TenantID: "t", AccountID: "a", SessionID: "s"})
+			if got := sdkerrors.Code(err); got != tc.code {
+				t.Errorf("clear = %v (code %v), want code %v", err, got, tc.code)
+			}
+			_, err = client.ListOrphanedAdmissions(context.Background(), &accountSDK.ListOrphanedAdmissionsRequest{TenantID: "t"})
+			if got := sdkerrors.Code(err); got != tc.code {
+				t.Errorf("list = %v (code %v), want code %v", err, got, tc.code)
+			}
+		})
+	}
+}
+
+// TestAccountClient_AuditFailureHidesTheSinkError pins that a clear refused
+// for want of an audit record answers the sentinel's own text: the write
+// error it wraps, which can name a file, does not reach the caller.
+func TestAccountClient_AuditFailureHidesTheSinkError(t *testing.T) {
+	const path = "/made-up/audit/node-audit.log"
+	cause := fmt.Errorf("%w: %w", orchestration.ErrTurnAdmissionAuditUnavailable,
+		fmt.Errorf("record turn_admission:clear_orphan: write %s: no space left on device", path))
+	client := accountSDK.NewClient(newAccountTransport(t, &mocks.MockAccountService{
+		ClearOrphanedTurnAdmissionFunc: func(context.Context, *service.ClearOrphanedTurnAdmissionRequest) (*service.ClearOrphanedTurnAdmissionResponse, error) {
+			return nil, cause
+		},
+	}))
+	_, err := client.ClearOrphanedAdmission(context.Background(),
+		&accountSDK.ClearOrphanedAdmissionRequest{TenantID: "t", AccountID: "a", SessionID: "s"})
+	if err == nil {
+		t.Fatal("clear succeeded, want the audit refusal")
+	}
+	if strings.Contains(err.Error(), path) || strings.Contains(err.Error(), "no space left") {
+		t.Errorf("the answer carries the sink's error: %v", err)
+	}
+	if !strings.Contains(err.Error(), orchestration.ErrTurnAdmissionAuditUnavailable.Error()) {
+		t.Errorf("the answer %q lacks the sentinel's text", err)
+	}
+	if !errors.Is(err, orchestration.ErrTurnAdmissionAuditUnavailable) || sdkerrors.Code(err) != sdkerrors.CodeUnavailable {
+		t.Errorf("the answer %v is not the unavailable audit refusal", err)
 	}
 }
