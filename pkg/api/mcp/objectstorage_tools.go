@@ -678,7 +678,7 @@ func (r *ToolRegistry) getObjectStorageService() (service.ObjectStorageService, 
 // the service seeds object IDs from UnixNano, above the 2^53 a float64
 // holds exactly, so adjacent IDs would otherwise answer the same token.
 func marshalObjectResult(v interface{}) (interface{}, error) {
-	return marshalResultNumbers(v, true)
+	return marshalEntityResult(v)
 }
 
 func (r *ToolRegistry) executeObjectPut(ctx context.Context, args map[string]interface{}) (interface{}, error) {
