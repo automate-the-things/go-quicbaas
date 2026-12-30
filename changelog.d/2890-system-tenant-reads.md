@@ -24,7 +24,8 @@
   resource they act on (#2890). A caller that holds only `tenants:create`,
   `tenants:read` or `tenants:delete` is refused with 403 on these routes:
   - `/apps/`: `apps:list`, `apps:read`, `apps:create`, `apps:update` or
-    `apps:delete`. Rotating a client secret still takes `tenants:create`.
+    `apps:delete`. Rotating a client secret takes `tenants:update`, which
+    the tenant's Admin holds, on REST, gRPC and MCP.
   - `/policies/`: `iam_policies:list`, `iam_policies:read`,
     `iam_policies:create`, `iam_policies:update` or `iam_policies:delete`.
     Test, validate, simulate and effective permissions take
@@ -35,6 +36,14 @@
     `identity_providers:delete`.
   - `/roles/`: `roles:list`, `roles:read`, `roles:create`, `roles:update` or
     `roles:delete`. Reconciling the built-in roles takes `roles:create`.
+- These routes under `/api/v1/tenants/{tenant_id}` keep a tenant-level grant
+  (#2890): `GET` of the tenant (`tenants:read`), `PUT` of the tenant and
+  `POST .../provision` (`tenants:create`), `DELETE` of the tenant
+  (`tenants:delete`), `PATCH .../entitlements` (`tenants:set_entitlements`),
+  `PATCH .../quotas` (`tenants:set_quotas`), `POST
+  .../apps/{client_id}/rotate-secret` (`tenants:update`), and `GET
+  .../users/{user_id}/gdpr/export/{export_id}` and its `/download`
+  (`tenants:read`).
 - The gRPC methods for applications, policies and identity providers, and the
   MCP tools for applications, policies and for reading, listing and deleting
   identity providers, take the same grants as those REST routes (#2890).
