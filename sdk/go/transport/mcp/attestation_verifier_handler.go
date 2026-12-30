@@ -82,6 +82,12 @@ var verifierRequestTransforms = map[string]func(interface{}) (map[string]interfa
 		if len(r.EventLog) > 0 {
 			args["event_log"] = base64.StdEncoding.EncodeToString(r.EventLog)
 		}
+		if r.PCRBank != "" {
+			args["pcr_bank"] = r.PCRBank
+		}
+		if len(r.LaunchLog) > 0 {
+			args["launch_log"] = r.LaunchLog
+		}
 		return args, nil
 	},
 }

@@ -389,6 +389,7 @@ func TestEvaluateReviewGate_AnAdvisoryVerdictNeitherApprovesNorBlocks(t *testing
 		Policy:              ReviewPolicy{RequiredApprovals: 1, RequireGreenChecks: true},
 		PullRequestState:    PullRequestOpen,
 		HeadSHA:             "h",
+		AuthorLogin:         "author",
 		AuthorModelFamilies: []string{ModelFamilyAnthropic},
 		Checks:              []CheckRecord{{Name: "ci", HeadSHA: "h", Status: CheckSuccess}},
 		Advisory:            advisory,

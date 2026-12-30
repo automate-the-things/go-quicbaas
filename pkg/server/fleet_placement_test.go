@@ -19,6 +19,7 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
@@ -41,6 +42,9 @@ func TestFleetPlacementSessionRole(t *testing.T) {
 		{"local", &orchestration.SessionRecord{BackendLocal: true}, ""},
 		{"local with a host", &orchestration.SessionRecord{BackendLocal: true, HostAffinity: "h1"}, ""},
 		{"remote hostless", &orchestration.SessionRecord{}, "agent"},
+		{"remote review", &orchestration.SessionRecord{HostAffinity: "h1", Role: orchestration.AgentRoleReview}, "review"},
+		{"remote coding", &orchestration.SessionRecord{HostAffinity: "h1", Role: orchestration.AgentRoleCoding}, "agent"},
+		{"local review", &orchestration.SessionRecord{BackendLocal: true, Role: orchestration.AgentRoleReview}, ""},
 	} {
 		if got := fleetPlacementSessionRole(tc.record); got != tc.want {
 			t.Fatalf("role of a %s session = %q, want %q", tc.name, got, tc.want)
@@ -104,6 +108,47 @@ func TestBindFleetPlacement(t *testing.T) {
 	}
 }
 
+// The server binds the actuation ledger over the same KV the actuator
+// writes, so a record the actuator stores is listed through the facade.
+func TestBindFleetPlacement_BindsActuationLedger(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	acme := tenantctx.WithTenant(ctx, "acme")
+	facade := fleetPlacementFacade{service.NewFleetPlacementService(nil, nil)}
+	if _, err := facade.FleetPlacement().ListActuations(acme, "", ""); !stderrors.Is(err, service.ErrFleetPlacementActuationsUnbound) {
+		t.Fatalf("actuation list before bind = %v, want ErrFleetPlacementActuationsUnbound", err)
+	}
+
+	kv := orchestration.NewMemoryTaskKV()
+	if err := bindFleetPlacement(facade, kv, orchestration.NewInMemoryFleetRegistry(), orchestration.NewInMemoryAgentStore()); err != nil {
+		t.Fatalf("bindFleetPlacement: %v", err)
+	}
+	empty, err := facade.FleetPlacement().ListActuations(acme, "", "")
+	if err != nil || empty == nil || len(empty) != 0 {
+		t.Fatalf("actuation list after bind = %#v, %v; want an empty, non-nil slice", empty, err)
+	}
+
+	ledger, err := orchestration.NewActuationLedger(kv)
+	if err != nil {
+		t.Fatalf("NewActuationLedger: %v", err)
+	}
+	rec, stored, err := ledger.Record(orchestration.ContextWithTenant(ctx, "acme"), orchestration.ActuationRecord{
+		TenantID: "acme", SpecName: "agents", SpecGeneration: 1, Role: "agent", WorkID: "s2",
+		FromHost: "h9", ToHost: "h1", FindingKind: orchestration.DriftHostNotAdmitted,
+		Outcome: orchestration.ActuationRelocated,
+	})
+	if err != nil || !stored {
+		t.Fatalf("Record = %v, %v", stored, err)
+	}
+	listed, err := facade.FleetPlacement().ListActuations(acme, "", "agents")
+	if err != nil {
+		t.Fatalf("ListActuations after bind: %v", err)
+	}
+	if len(listed) != 1 || listed[0].ID != rec.ID || listed[0].Outcome != orchestration.ActuationRelocated {
+		t.Fatalf("listed = %+v, want the one record %s", listed, rec.ID)
+	}
+}
+
 // wantPlacementPrecondition checks err is a precondition failure wrapping a
 // *T and returns it.
 func wantPlacementPrecondition[T error](t *testing.T, what string, err error) T {
@@ -150,7 +195,7 @@ func TestBindFleetPlacement_RefusesAnUnreadableFleetRecord(t *testing.T) {
 	}
 
 	_, err := svc.GetPlacementDrift(acme, "", "agents")
-	invalid := wantPlacementPrecondition[*orchestration.PlacementInventoryInvalidError](t, "drift over a corrupt record", err)
+	invalid := wantPlacementPrecondition[*fleetregistry.PlacementInventoryInvalidError](t, "drift over a corrupt record", err)
 	if invalid.NodeID != "corrupt" || invalid.TenantID != "acme" {
 		t.Fatalf("refusal = %+v, want record corrupt in tenant acme", invalid)
 	}
@@ -187,13 +232,33 @@ func TestBindFleetPlacement_RefusesUnobservedRoleAndHostlessRemoteWork(t *testin
 
 	t.Run("unobserved role", func(t *testing.T) {
 		svc := bind(t, hosted)
+		if _, err := svc.DeclarePlacementSpec(acme, "", &orchestration.PlacementSpec{Name: "builds", Role: "ci", Hosts: []string{"h1"}}); err != nil {
+			t.Fatalf("DeclarePlacementSpec: %v", err)
+		}
+		_, err := svc.GetPlacementDrift(acme, "", "builds")
+		unobserved := wantPlacementPrecondition[*orchestration.PlacementRoleUnobservedError](t, "ci drift", err)
+		if unobserved.Role != "ci" {
+			t.Fatalf("unobserved role = %q, want ci", unobserved.Role)
+		}
+	})
+
+	t.Run("review role", func(t *testing.T) {
+		review := &orchestration.SessionRecord{SessionID: "r1", TenantID: "acme", Backend: "bot", Role: orchestration.AgentRoleReview, HostAffinity: "h2", Status: orchestration.SessionStateActive}
+		svc := bind(t, hosted, review)
 		if _, err := svc.DeclarePlacementSpec(acme, "", &orchestration.PlacementSpec{Name: "reviews", Role: "review", Hosts: []string{"h1"}}); err != nil {
 			t.Fatalf("DeclarePlacementSpec: %v", err)
 		}
-		_, err := svc.GetPlacementDrift(acme, "", "reviews")
-		unobserved := wantPlacementPrecondition[*orchestration.PlacementRoleUnobservedError](t, "review drift", err)
-		if unobserved.Role != "review" {
-			t.Fatalf("unobserved role = %q, want review", unobserved.Role)
+		report, err := svc.GetPlacementDrift(acme, "", "reviews")
+		if err != nil {
+			t.Fatalf("GetPlacementDrift: %v", err)
+		}
+		if report.ObservedWork != 1 || report.Clean() {
+			t.Fatalf("report = %+v, want the review session alone, off its host", report)
+		}
+		for _, finding := range report.Findings {
+			if finding.WorkID != "" && finding.WorkID != "r1" {
+				t.Fatalf("finding names %q, want only r1", finding.WorkID)
+			}
 		}
 	})
 

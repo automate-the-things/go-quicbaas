@@ -25,6 +25,7 @@ import (
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/status"
 	"google.golang.org/grpc/test/bufconn"
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
@@ -43,6 +44,28 @@ func (s *recordingVerifierServer) record(method string, req interface{}) error {
 	s.received[method] = req
 	return s.fail
 }
+
+// verifierLaunchLog is an anchor with no time and a launch with every field
+// set; wantProtoLaunchLog is the same log on the wire.
+var (
+	verifierLaunchAt  = time.Date(2026, 12, 23, 10, 11, 12, 345, time.UTC)
+	verifierLaunchLog = []attestationclient.MeasurementLogEntry{
+		{Sequence: 1, Kind: "anchor", Base: []byte("base-1"), PCR: 23, Bank: "sha256", Measurement: []byte("m-1"), Chain: "chain-1"},
+		{
+			Sequence: 2, Kind: "launch", Base: []byte("base-2"), Image: "img", ImageDigest: "sha256:img",
+			ConfigDigest: "sha256:cfg", PolicyDigest: "sha256:pol", TrustLabel: "trusted", AllowUnsigned: "no",
+			PCR: 16, Bank: "sha384", Measurement: []byte("m-2"), RecordedAt: verifierLaunchAt.Format(time.RFC3339Nano), Chain: "chain-2",
+		},
+	}
+	wantProtoLaunchLog = []*pb.MeasurementLogEntry{
+		{Sequence: 1, Kind: "anchor", Base: []byte("base-1"), Pcr: 23, Bank: "sha256", Measurement: []byte("m-1"), Chain: "chain-1"},
+		{
+			Sequence: 2, Kind: "launch", Base: []byte("base-2"), Image: "img", ImageDigest: "sha256:img",
+			ConfigDigest: "sha256:cfg", PolicyDigest: "sha256:pol", TrustLabel: "trusted", AllowUnsigned: "no",
+			Pcr: 16, Bank: "sha384", Measurement: []byte("m-2"), RecordedAt: timestamppb.New(verifierLaunchAt), Chain: "chain-2",
+		},
+	}
+)
 
 var verifierStamp = timestamppb.New(time.Date(2026, 10, 1, 12, 0, 0, 0, time.UTC))
 
@@ -166,10 +189,19 @@ func TestAttestationVerifierGRPC_RoundTrip(t *testing.T) {
 	result := call("AppraiseQuote", &attestationclient.AppraiseQuoteRequest{
 		AKCertificatePEM: []byte("ak"), Quote: []byte("q"), Signature: []byte("s"), Nonce: []byte("n"),
 		PCRs: map[uint32][]byte{7: {1}}, EventLog: []byte("log"), ReferenceValues: "golden",
+		PCRBank: "sha256", LaunchLog: verifierLaunchLog,
 	}).(*attestationclient.AttestationResult)
 	got := srv.received["AppraiseQuote"].(*pb.AppraiseQuoteRequest)
 	if string(got.Quote) != "q" || string(got.EventLog) != "log" || got.ReferenceValues != "golden" || len(got.Pcrs[7]) != 1 {
 		t.Fatalf("server received %+v", got)
+	}
+	if got.PcrBank != "sha256" || len(got.LaunchLog) != len(wantProtoLaunchLog) {
+		t.Fatalf("server received pcr_bank %q launch_log %v", got.PcrBank, got.LaunchLog)
+	}
+	for i := range wantProtoLaunchLog {
+		if !proto.Equal(got.LaunchLog[i], wantProtoLaunchLog[i]) {
+			t.Fatalf("launch_log[%d] = %v, want %v", i, got.LaunchLog[i], wantProtoLaunchLog[i])
+		}
 	}
 	if !result.Verified || result.Checks[0].Outcome != "pass" || result.AppraisedAt == "" {
 		t.Fatalf("result = %+v", result)
@@ -204,5 +236,22 @@ func TestAttestationVerifierGRPC_Errors(t *testing.T) {
 	h := newAttestationHandler(nil)
 	if _, err := h.handleRequest(ctx, "quicbaas.Attestation", "Nope", nil); sdkerrors.Code(err) != sdkerrors.CodeUnimplemented {
 		t.Fatalf("unknown = %v", err)
+	}
+}
+
+// TestAttestationVerifierGRPC_AppraiseQuoteBadRecordedAt proves a launch log
+// time that does not parse fails before the server is called.
+func TestAttestationVerifierGRPC_AppraiseQuoteBadRecordedAt(t *testing.T) {
+	srv := &recordingVerifierServer{received: map[string]interface{}{}}
+	client := verifierClient(t, srv)
+	_, err := attestationVerifierHandlers["AppraiseQuote"](context.Background(), client, &attestationclient.AppraiseQuoteRequest{
+		ReferenceValues: "golden",
+		LaunchLog:       []attestationclient.MeasurementLogEntry{{Sequence: 1, Kind: "launch", RecordedAt: "yesterday"}},
+	})
+	if !sdkerrors.IsInvalidInput(err) {
+		t.Fatalf("err = %v, want invalid input", err)
+	}
+	if _, called := srv.received["AppraiseQuote"]; called {
+		t.Fatal("the server was called with a bad recorded_at")
 	}
 }

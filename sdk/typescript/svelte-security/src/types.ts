@@ -60,17 +60,6 @@ export interface BarrierStatus {
   cluster_name?: string;
 }
 
-/** BarrierInitRequest initializes a new Shamir barrier. */
-export interface BarrierInitRequest {
-  threshold: number;
-  total_shares: number;
-}
-
-/** BarrierInitResponse contains the freshly minted Shamir shares. */
-export interface BarrierInitResponse {
-  shares: string[];
-}
-
 /** BarrierUnsealRequest submits one share toward unsealing. */
 export interface BarrierUnsealRequest {
   share: string;
@@ -90,7 +79,6 @@ export interface BarrierUnsealResponse {
  */
 export interface BarrierClient {
   status(): Promise<BarrierStatus>;
-  init(req: BarrierInitRequest): Promise<BarrierInitResponse>;
   unseal(req: BarrierUnsealRequest): Promise<BarrierUnsealResponse>;
 }
 

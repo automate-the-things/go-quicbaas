@@ -13,6 +13,8 @@
 import { describe, it, expect } from 'vitest';
 import { GrpcWebClient, GrpcWebNotImplementedError } from '../src/grpc_web';
 import { UnixClient } from '../src/unix';
+import { QuicClient } from '../src/quic.js';
+import { McpClient } from '../src/mcp.js';
 import { WailsClient } from '../src/wails';
 import { RestClient } from '../src/rest';
 import { TransportNotSupportedError } from '../src/errors';
@@ -86,7 +88,19 @@ const wailsUnboundFamilies: Array<[string, string]> = [
   wailsUnbound('tenantBarrier', 'tenantBarrierStatus'),
   wailsUnbound('ceremony', 'claimCertComplete'),
   wailsUnbound('cluster', 'status'),
-  wailsUnbound('seal', 'status'),
+  wailsUnbound('entities', 'list'),
+  wailsUnbound('attestation', 'listEndorsements'),
+  wailsUnbound('xkmsKeys', 'listKeys'),
+  wailsUnbound('piv', 'listSlots'),
+  wailsUnbound('xkms', 'listBackends'),
+  wailsUnbound('clusterNodes', 'listNodes'),
+  wailsUnbound('kmsAdmin', 'getKeyMetadata'),
+  wailsUnbound('objectStorageAdmin', 'storageStats'),
+  wailsUnbound('parameters', 'list'),
+  wailsUnbound('vectorAdmin', 'getGlobalStats'),
+  wailsUnbound('xkmsFido2', 'beginAddCredential'),
+  wailsUnbound('registry', 'resolve'),
+  wailsUnbound('cache', 'stats'),
 ];
 
 describe('wails transport — families without a binding', () => {
@@ -112,6 +126,100 @@ describe('wails transport — families without a binding', () => {
     const c = new WailsClient();
     const kms = await Promise.resolve(c.kms);
     expect(kms).toBe(c.kms);
+  });
+});
+
+// nonRestFamilies is every flat family a non-REST transport refuses: the
+// Wails list plus sshKeys. ssh's knownHosts and authorized sub-clients are
+// checked on their own (sshSubclients), since ssh itself is a plain object.
+const nonRestFamilies: Array<[string, string]> = [...wailsUnboundFamilies, wailsUnbound('sshKeys', 'list')];
+// barrier and ceremony are real over QUIC, MCP and gRPC-Web.
+const realOffRest = new Set(['barrier', 'ceremony']);
+const withoutRealFamilies = nonRestFamilies.filter(([family]) => !realOffRest.has(family));
+const sshSubclients: Array<[string, string]> = [
+  ['knownHosts', 'list'],
+  ['authorized', 'emit'],
+];
+type Verbs = Record<string, Record<string, () => Promise<unknown>>>;
+
+describe('non-REST family lists', () => {
+  it('lists only verbs the families actually have', () => {
+    const rest = new RestClient('http://node.example') as unknown as Verbs;
+    for (const [family, method] of nonRestFamilies) {
+      expect.soft(typeof rest[family][method], `${family}.${method}`).toBe('function');
+    }
+    const ssh = (rest as unknown as Record<string, Verbs>).ssh;
+    for (const [sub, method] of sshSubclients) {
+      expect.soft(typeof ssh[sub][method], `ssh.${sub}.${method}`).toBe('function');
+    }
+  });
+});
+
+describe.each([
+  { name: 'quic', client: (): Client => new QuicClient('https://node.example'), families: withoutRealFamilies },
+  { name: 'unix', client: (): Client => new UnixClient('/run/quicbaas.sock'), families: nonRestFamilies },
+  { name: 'mcp', client: (): Client => new McpClient('http://node.example/mcp'), families: withoutRealFamilies },
+])('$name transport — families it does not carry', ({ name, client, families }) => {
+  it.each(families)('%s.%s rejects with TransportNotSupportedError', async (family, method) => {
+    const c = client() as unknown as Verbs;
+    const err = await c[family][method]().catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(TransportNotSupportedError);
+    const refusal = err as TransportNotSupportedError;
+    expect(refusal.transport).toBe(name);
+    expect(refusal.family).toBe(family);
+    expect(refusal.method).toBe(method);
+    expect(refusal.reason).toContain('rest transport');
+  });
+
+  it.each(sshSubclients)('ssh.%s.%s rejects with TransportNotSupportedError', async (sub, method) => {
+    const ssh = client().ssh as unknown as Verbs;
+    const err = await ssh[sub][method]().catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(TransportNotSupportedError);
+    const refusal = err as TransportNotSupportedError;
+    expect(refusal.transport).toBe(name);
+    expect(refusal.family).toBe(`ssh.${sub}`);
+    expect(refusal.method).toBe(method);
+    expect(refusal.reason).toContain('rest transport');
+  });
+
+  it('ssh.keys is sshKeys', () => {
+    const c = client();
+    expect(c.ssh.keys).toBe(c.sshKeys);
+  });
+
+  it('is not mistaken for a promise when awaited', async () => {
+    const c = client();
+    expect(await Promise.resolve(c.kms)).toBe(c.kms);
+  });
+});
+
+describe('gRPC-Web — families it does not carry', () => {
+  const client = (): Client => new GrpcWebClient('http://node.example');
+
+  it.each(withoutRealFamilies)('%s.%s rejects with GrpcWebNotImplementedError', async (family, method) => {
+    const c = client() as unknown as Verbs;
+    const err = await c[family][method]().catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(GrpcWebNotImplementedError);
+    expect(err).not.toBeInstanceOf(TransportNotSupportedError);
+    expect((err as GrpcWebNotImplementedError).message).toContain(`${family}.${method}`);
+  });
+
+  it.each(sshSubclients)('ssh.%s.%s rejects with GrpcWebNotImplementedError', async (sub, method) => {
+    const ssh = client().ssh as unknown as Verbs;
+    const err = await ssh[sub][method]().catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(GrpcWebNotImplementedError);
+    expect(err).not.toBeInstanceOf(TransportNotSupportedError);
+    expect((err as GrpcWebNotImplementedError).message).toContain(`ssh.${sub}.${method}`);
+  });
+
+  it('ssh.keys is sshKeys', () => {
+    const c = client();
+    expect(c.ssh.keys).toBe(c.sshKeys);
+  });
+
+  it('is not mistaken for a promise when awaited', async () => {
+    const c = client();
+    expect(await Promise.resolve(c.kms)).toBe(c.kms);
   });
 });
 

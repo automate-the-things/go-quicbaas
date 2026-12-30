@@ -115,7 +115,7 @@ func TestEmbeddedIAMUser_ListRefusesBadPageToken(t *testing.T) {
 	}
 }
 
-func TestEmbeddedIAMUser_GetByEmailBeyondFirstPage(t *testing.T) {
+func TestEmbeddedIAMUser_GetByEmailBeyondFirstListPage(t *testing.T) {
 	client, store := newUserClient(t)
 	seedUsers(t, store, "t-1", 120)
 	ctx := context.Background()

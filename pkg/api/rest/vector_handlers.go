@@ -24,7 +24,6 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
-	"github.com/google/uuid"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/api"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
@@ -709,6 +708,7 @@ func (s *Server) HandleListVectors(w http.ResponseWriter, r *http.Request) {
 	}
 
 	includeMetadata := r.URL.Query().Get("include_metadata") == "true"
+	includeVectors := r.URL.Query().Get("include_vectors") == "true"
 
 	// Get vector service capability with metadata search
 	vectorService := s.service.Vector()
@@ -725,7 +725,7 @@ func (s *Server) HandleListVectors(w http.ResponseWriter, r *http.Request) {
 		Filters:         map[string]interface{}{},
 		Limit:           limit,
 		Offset:          offset,
-		IncludeVectors:  false,
+		IncludeVectors:  includeVectors,
 		IncludeMetadata: includeMetadata,
 	}
 
@@ -741,6 +741,7 @@ func (s *Server) HandleListVectors(w http.ResponseWriter, r *http.Request) {
 	for i, vec := range searchResp.Results {
 		vectors[i] = VectorListItem{
 			ID:        fmt.Sprintf("%d", vec.ID),
+			Vector:    vec.Vector,
 			Metadata:  convertInterfaceMapToString(vec.Metadata),
 			Version:   ints.Int64("version", vec.Version),
 			CreatedAt: timestampToTime(vec.CreatedAt),
@@ -1249,23 +1250,63 @@ func (s *Server) HandleRebuildIndex(w http.ResponseWriter, r *http.Request) {
 
 // HandleGetIndexProgress returns the progress of an index rebuild.
 func (s *Server) HandleGetIndexProgress(w http.ResponseWriter, r *http.Request) {
+	// Either selector finds the job: the operation ID, the namespace (from
+	// the path, else the query) for its latest rebuild, or both.
 	namespace := chi.URLParam(r, "namespace")
+	if namespace == "" {
+		namespace = r.URL.Query().Get("namespace")
+	}
 	operationID := r.URL.Query().Get("operation_id")
 
-	if operationID == "" {
-		RespondBadRequest(w, r, "operation_id is required")
+	if operationID == "" && namespace == "" {
+		RespondBadRequest(w, r, "operation_id or namespace is required")
 		return
 	}
 
-	// Granular progress tracking is not available for this index type.
-	// Return an informational response indicating the operation status.
-	resp := &IndexProgressResponse{
-		OperationID: operationID,
-		Namespace:   namespace,
-		Status:      "in_progress",
+	vectorService := s.service.Vector()
+	if vectorService == nil {
+		RespondError(w, r, http.StatusServiceUnavailable, &ServiceUnavailableError{
+			Message: "vector service not available",
+		})
+		return
 	}
 
-	RespondJSON(w, r, http.StatusOK, resp)
+	// The service finds the job in the caller's tenant only.
+	progress, err := vectorService.GetRebuildProgress(r.Context(), &service.GetRebuildProgressRequest{
+		JobID:     operationID,
+		Namespace: namespace,
+	})
+	if err != nil {
+		s.handleServiceError(w, r, err)
+		return
+	}
+	if namespace != "" && progress.Namespace != namespace {
+		RespondError(w, r, http.StatusNotFound, &NotFoundError{Resource: "rebuild job " + operationID})
+		return
+	}
+
+	vectorsIndexed, err := conv.SafeUint64ToInt64(progress.VectorsProcessed)
+	if err != nil {
+		RespondInternalError(w, r, err)
+		return
+	}
+	totalVectors, err := conv.SafeUint64ToInt64(progress.TotalVectors)
+	if err != nil {
+		RespondInternalError(w, r, err)
+		return
+	}
+
+	RespondJSON(w, r, http.StatusOK, &IndexProgressResponse{
+		OperationID:          progress.JobID,
+		Namespace:            progress.Namespace,
+		VectorsIndexed:       vectorsIndexed,
+		TotalVectors:         totalVectors,
+		PercentComplete:      progress.PercentComplete,
+		ElapsedTimeMs:        progress.ElapsedTimeMs,
+		EstimatedRemainingMs: progress.EstimatedTimeRemainingMs,
+		Status:               progress.Status,
+		ErrorMessage:         progress.Error,
+	})
 }
 
 // ========================================
@@ -1355,6 +1396,9 @@ func (s *Server) HandleCompactNamespace(w http.ResponseWriter, r *http.Request) 
 	// Parse request body
 	var reqBody struct {
 		Namespace string `json:"namespace"`
+		// Async starts the compaction and answers 202 at once; without it
+		// the answer waits until storage has finished (200).
+		Async bool `json:"async"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&reqBody); err != nil {
 		RespondBadRequest(w, r, "invalid JSON body")
@@ -1366,44 +1410,96 @@ func (s *Server) HandleCompactNamespace(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	// Generate operation ID
-	operationID := uuid.New().String()
-
-	// Note: Actual compaction would require storage-level support
-	// For now, return accepted with operation ID
-	resp := &CompactNamespaceResponse{
-		OperationID: operationID,
-		Started:     time.Now(),
+	vectorService := s.service.Vector()
+	if vectorService == nil {
+		RespondError(w, r, http.StatusServiceUnavailable, &ServiceUnavailableError{
+			Message: "vector service not available",
+		})
+		return
 	}
 
-	RespondJSON(w, r, http.StatusAccepted, resp)
+	// The service records the operation, so its progress can be read back.
+	compacted, err := vectorService.CompactNamespace(r.Context(), &service.CompactNamespaceRequest{
+		Namespace: reqBody.Namespace,
+		Async:     reqBody.Async,
+	})
+	if err != nil {
+		s.handleServiceError(w, r, err)
+		return
+	}
+
+	status := http.StatusOK
+	if reqBody.Async {
+		status = http.StatusAccepted
+	}
+	RespondJSON(w, r, status, &CompactNamespaceResponse{
+		OperationID: compacted.OperationID,
+		Started:     timestampToTime(compacted.StartedAt),
+	})
 }
 
 // HandleGetCompactionProgress returns the progress of a compaction.
 func (s *Server) HandleGetCompactionProgress(w http.ResponseWriter, r *http.Request) {
+	// Either selector finds the operation: the operation ID, the namespace
+	// for its latest compaction, or both.
 	operationID := r.URL.Query().Get("operation_id")
+	namespace := r.URL.Query().Get("namespace")
 
-	if operationID == "" {
-		RespondBadRequest(w, r, "operation_id is required")
+	if operationID == "" && namespace == "" {
+		RespondBadRequest(w, r, "operation_id or namespace is required")
 		return
 	}
 
-	// Note: Compaction progress tracking not implemented
-	resp := &CompactionProgressResponse{
-		OperationID:         operationID,
-		Namespace:           "",
-		BytesCompacted:      0,
-		TotalBytes:          0,
-		PercentComplete:     0.0,
-		ElapsedTimeMs:       0,
-		SpaceReclaimedBytes: 0,
-		Status:              "unknown",
+	vectorService := s.service.Vector()
+	if vectorService == nil {
+		RespondError(w, r, http.StatusServiceUnavailable, &ServiceUnavailableError{
+			Message: "vector service not available",
+		})
+		return
 	}
 
-	RespondJSON(w, r, http.StatusOK, resp)
+	// The service finds the operation in the caller's tenant only.
+	progress, err := vectorService.GetCompactionProgress(r.Context(), &service.GetCompactionProgressRequest{
+		OperationID: operationID,
+		Namespace:   namespace,
+	})
+	if err != nil {
+		s.handleServiceError(w, r, err)
+		return
+	}
+
+	var status string
+	switch {
+	case progress.Error != "":
+		status = "failed"
+	case progress.InProgress:
+		status = "running"
+	default:
+		status = "completed"
+	}
+	elapsed := time.Since(time.Unix(0, progress.StartedAt))
+	if progress.CompletedAt != nil {
+		elapsed = time.Unix(0, *progress.CompletedAt).Sub(time.Unix(0, progress.StartedAt))
+	}
+
+	RespondJSON(w, r, http.StatusOK, &CompactionProgressResponse{
+		OperationID:         progress.OperationID,
+		Namespace:           progress.Namespace,
+		BytesCompacted:      progress.BytesCompacted,
+		SpaceReclaimedBytes: progress.BytesCompacted,
+		TotalBytes:          progress.TotalBytes,
+		PercentComplete:     progress.PercentComplete,
+		ElapsedTimeMs:       elapsed.Milliseconds(),
+		Status:              status,
+	})
 }
 
-// HandleExportVectors exports vectors from a namespace.
+// maxExportPageSize is the most vectors the service returns for one page. A
+// larger page size would make a full page look like the last one.
+const maxExportPageSize = 1000
+
+// HandleExportVectors exports vectors from a namespace. Every vector is
+// exported once.
 func (s *Server) HandleExportVectors(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	namespace := chi.URLParam(r, "namespace")
@@ -1420,8 +1516,9 @@ func (s *Server) HandleExportVectors(w http.ResponseWriter, r *http.Request) {
 		req.Format = "json"
 	}
 	if req.BatchSize <= 0 {
-		req.BatchSize = 1000
+		req.BatchSize = maxExportPageSize
 	}
+	req.BatchSize = min(req.BatchSize, maxExportPageSize)
 
 	// Get vector service capability
 	vectorService := s.service.Vector()
@@ -1432,13 +1529,10 @@ func (s *Server) HandleExportVectors(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Set response headers for download
-	w.Header().Set("Content-Type", "application/json")
-	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%s-export.json", namespace))
-	w.WriteHeader(http.StatusOK)
-
-	// Stream vectors in batches
-	encoder := json.NewEncoder(w)
+	// Read every page before the status is written: a read that fails must
+	// not answer 200 with part of the vectors.
+	var vectors []*service.VectorData
+	seen := make(map[uint64]struct{})
 	offset := 0
 
 	for {
@@ -1458,31 +1552,43 @@ func (s *Server) HandleExportVectors(w http.ResponseWriter, r *http.Request) {
 				"offset":    offset,
 				"error":     err,
 			}).Error("failed to export vectors")
+			s.handleServiceError(w, r, err)
 			return
 		}
 
-		if len(searchResp.Results) == 0 {
-			break
-		}
-
-		// Write each vector as a JSON line
+		read := len(vectors)
 		for _, vec := range searchResp.Results {
-			exportVec := VectorEntity{
-				ID:       fmt.Sprintf("%d", vec.ID),
-				Vector:   vec.Vector,
-				Metadata: convertInterfaceMapToString(vec.Metadata),
+			if _, ok := seen[vec.ID]; ok {
+				continue
 			}
-			if err := encoder.Encode(exportVec); err != nil {
-				s.logger.WithError(err).Error("failed to encode vector")
-				return
-			}
+			seen[vec.ID] = struct{}{}
+			vectors = append(vectors, vec)
 		}
-
 		offset += len(searchResp.Results)
 
-		// Break if we got less than requested
-		if len(searchResp.Results) < req.BatchSize {
+		// A short page is the last one. So is a page without a new vector:
+		// an offset at the end can give the first page again.
+		if len(searchResp.Results) < req.BatchSize || len(vectors) == read {
 			break
+		}
+	}
+
+	// Set response headers for download
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%s-export.json", namespace))
+	w.WriteHeader(http.StatusOK)
+
+	// Write each vector as a JSON line
+	encoder := json.NewEncoder(w)
+	for _, vec := range vectors {
+		exportVec := VectorEntity{
+			ID:       fmt.Sprintf("%d", vec.ID),
+			Vector:   vec.Vector,
+			Metadata: convertInterfaceMapToString(vec.Metadata),
+		}
+		if err := encoder.Encode(exportVec); err != nil {
+			s.logger.WithError(err).Error("failed to encode vector")
+			return
 		}
 	}
 }

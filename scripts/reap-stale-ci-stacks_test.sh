@@ -24,6 +24,9 @@ mkdir -p "$bin"
 #               also its created time, and ps filters on name=^ and volume=
 #   volumes:    "<name> <project> <created-at>" per line ("-" = anonymous)
 #   ps-fails:   when present, `docker ps` filtered on one project exits 1
+#   hang:       container ids whose `docker inspect` never answers, one per line
+#   images:     "<ref> <id> <created-at> <tag-time|fail>" per line; `fail`
+#               makes the tag-time inspect of that image exit 1
 cat > "$bin/docker" <<'EOF'
 #!/usr/bin/env bash
 echo "$*" >> "$STUB_DIR/log"
@@ -64,6 +67,7 @@ case "$1" in
     ;;
   inspect)
     id=${!#}
+    if [ -f "$STUB_DIR/hang" ] && grep -qxF -- "$id" "$STUB_DIR/hang"; then sleep 30; fi
     while read -r cid project status finished _; do
       [ "$cid" = "$id" ] && { echo "$status $finished $finished"; exit 0; }
     done < "$C"
@@ -100,7 +104,19 @@ case "$1" in
     esac
     ;;
   network) [ "$2" = ls ] && exit 0; exit 0 ;;
-  images) exit 0 ;;
+  images) [ ! -f "$STUB_DIR/images" ] || awk '{print $1}' "$STUB_DIR/images"; exit 0 ;;
+  image)
+    [ "$2" = inspect ] || exit 0
+    [ "$3" = -f ] || exit 0
+    while read -r ref iid created tagged; do
+      [ "$ref" = "$5" ] || continue
+      case $4 in
+        *LastTagTime*) [ "$tagged" != fail ] || exit 1; echo "$tagged" ;;
+        *) echo "$iid $created" ;;
+      esac
+      exit 0
+    done < <(cat "$STUB_DIR/images" 2>/dev/null)
+    exit 1 ;;
   rm) exit 0 ;;
 esac
 exit 0
@@ -196,6 +212,47 @@ for want in "rm -f -v b1" "volume rm ${bx}-700-1-unit-00_state" "volume rm ${bx}
   case $log in *"$want"*) ;; *) fail "case 7: the reaper did not run '$want': $log" ;; esac
 done
 case $log in *"rm -f -v b2"* | *"rm -f -v b3"* | *"volume rm ${bx}-701"* | *"volume rm buildx_buildkit_qrdb"*) fail "case 7: the reaper removed a young or foreign builder: $log" ;; esac
+
+# 8. Bounded: a container whose inspect never answers is kept after
+#    REAP_CMD_TIMEOUT, with a warning, and the reaper still exits 0 and goes on
+#    to the next item.
+STUB_DIR="$work/w8"; mkdir -p "$STUB_DIR"
+printf '%s\n' \
+  "h1 go-quicbaas-ci-800-1 exited $old" \
+  "s1 go-quicbaas-ci-801-1 exited $old" \
+  > "$STUB_DIR/containers"
+echo h1 > "$STUB_DIR/hang"
+out=$(PATH="$bin:$PATH" STUB_DIR="$STUB_DIR" REAP_DRY_RUN=1 REAP_CMD_TIMEOUT=1 bash "$script" go-quicbaas-ci- 2>&1) || fail "case 8: reaper exited non-zero: $out"
+case $out in *"warn  container h1 kept"*) ;; *) fail "case 8: a hung inspect was not reported as kept: $out" ;; esac
+case $out in *"rm -v h1"*) fail "case 8: a container whose inspect hung was reaped: $out" ;; esac
+case $out in *"dry   docker rm -v s1"*) ;; *) fail "case 8: the next project was not reaped after a hung inspect: $out" ;; esac
+
+# 9. Bounded: once REAP_BUDGET is spent no new item starts (orphan volumes and
+#    buildx builders included), a warning says so, and the reaper exits 0.
+STUB_DIR="$work/w9"; mkdir -p "$STUB_DIR"
+printf '%s\n' \
+  "c9 go-quicbaas-ci-900-1 exited $old" \
+  "b9 - running $old ${bx}-900-1-unit-00 ${bx}-900-1-unit-00_state" \
+  > "$STUB_DIR/containers"
+printf '%s\n' \
+  "go-quicbaas-ci-901-1_quicbaas-certs go-quicbaas-ci-901-1 $old" \
+  "${bx}-902-1-unit-00_state - $old" \
+  > "$STUB_DIR/volumes"
+out=$(PATH="$bin:$PATH" STUB_DIR="$STUB_DIR" REAP_DRY_RUN=1 REAP_BUDGET=0 bash "$script" go-quicbaas-ci- 2>&1) || fail "case 9: reaper exited non-zero: $out"
+case $out in *"::warning::reaper: the 0s budget is spent"*) ;; *) fail "case 9: no budget warning: $out" ;; esac
+case $out in *"dry   docker"*) fail "case 9: an item was reaped after the budget was spent: $out" ;; esac
+
+# 10. An image whose tag-time inspect fails is kept, however old its creation;
+#     an old image whose tag time reads is reaped.
+STUB_DIR="$work/w10"; mkdir -p "$STUB_DIR"
+printf '%s\n' \
+  "go-quicbaas-ci-it:aaa sha256:aaa $old fail" \
+  "go-quicbaas-ci-it:bbb sha256:bbb $old 0001-01-01T00:00:00Z" \
+  > "$STUB_DIR/images"
+out=$(PATH="$bin:$PATH" STUB_DIR="$STUB_DIR" REAP_DRY_RUN=1 bash "$script" go-quicbaas-ci- 2>&1) || fail "case 10: reaper exited non-zero: $out"
+case $out in *"keep  image go-quicbaas-ci-it:aaa (its tag time could not be read"*) ;; *) fail "case 10: an image whose tag time failed was not kept: $out" ;; esac
+case $out in *"image rm go-quicbaas-ci-it:aaa"*) fail "case 10: an image whose tag time failed was reaped: $out" ;; esac
+case $out in *"dry   docker image rm go-quicbaas-ci-it:bbb"*) ;; *) fail "case 10: an old image was not reaped: $out" ;; esac
 
 # 6. The CI Integration job tears down through the integration compose file.
 ci="$root/.github/workflows/ci.yml"

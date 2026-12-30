@@ -20,6 +20,8 @@ import (
 	"strconv"
 	"time"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+
 	api "github.com/jeremyhahn/go-quicbaas/pkg/api"
 	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
@@ -70,6 +72,10 @@ func (r *ToolRegistry) callerAccount(ctx context.Context, op string) (uint64, st
 	if err != nil {
 		return 0, "", err
 	}
+	// A service token names no account, whatever user its subject names.
+	if auth.IsUnboundTokenSubject(qrdbsdk.IdentityFromContext(ctx)) {
+		return 0, "", api.NewInsufficientPermissionsError(op)
+	}
 	resolver, ok := r.service.(service.CallerAccountResolver)
 	if !ok {
 		return 0, "", api.NewServiceUnavailableError("session")
@@ -85,8 +91,8 @@ func (r *ToolRegistry) callerAccount(ctx context.Context, op string) (uint64, st
 }
 
 // sessionOwner resolves the user and tenant a list or revoke-all call acts
-// on: always the caller's resolved account (ruling 207). A user_id or
-// tenant_id naming anyone else is refused, never honoured.
+// on: always the caller's resolved account. A user_id or tenant_id naming
+// anyone else is refused, never honoured.
 func (r *ToolRegistry) sessionOwner(ctx context.Context, args map[string]interface{}, op string) (uint64, string, error) {
 	userID, tenantID, err := r.callerAccount(ctx, op)
 	if err != nil {

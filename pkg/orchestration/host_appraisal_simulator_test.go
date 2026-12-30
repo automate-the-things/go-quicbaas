@@ -32,10 +32,15 @@ import (
 // TPM on the in-process simulator — through the attesting runtime and the
 // Verifier, so nothing between TPM2_Quote and AppraiseQuote is a double.
 
-// simulatorReferencePCRs are the registers the reference values cover. PCR 16
-// is the platform PCR and the measured-launch PCR: the Verifier compares equal
-// sets, so every workload's reference values carry it.
-var simulatorReferencePCRs = []uint{0, 7, MeasurementPCRDefault}
+// simulatorPlatformPCR is the register provisioning extends with the platform
+// measurement. It is not the measured-launch register: a measured launch
+// extends MeasurementPCRDefault, which provisioning leaves at its reset value.
+const simulatorPlatformPCR = 16
+
+// simulatorReferencePCRs are the registers the reference values of an
+// unmeasured launch cover: the boot PCRs and the platform PCR. A measured
+// launch's reference values add its launch PCR.
+var simulatorReferencePCRs = []uint{0, 7, simulatorPlatformPCR}
 
 // enrolledSimulator provisions the simulator and enrolls its IAK under a
 // tenant AK root, returning the TPM and that root.
@@ -58,7 +63,13 @@ func enrolledSimulator(t *testing.T) (*tpmsim.Simulator, *attestationtest.Author
 // readSimulatorPCRs reads the SHA-256 register values the TPM holds now.
 func readSimulatorPCRs(t *testing.T, sim *tpmsim.Simulator) map[uint32][]byte {
 	t.Helper()
-	banks, err := sim.TPM.ReadPCRs(simulatorReferencePCRs)
+	return readSimulatorPCRsAt(t, sim, simulatorReferencePCRs)
+}
+
+// readSimulatorPCRsAt reads the SHA-256 values the TPM holds now in pcrs.
+func readSimulatorPCRsAt(t *testing.T, sim *tpmsim.Simulator, pcrs []uint) map[uint32][]byte {
+	t.Helper()
+	banks, err := sim.TPM.ReadPCRs(pcrs)
 	if err != nil {
 		t.Fatalf("ReadPCRs: %v", err)
 	}
@@ -71,7 +82,8 @@ func readSimulatorPCRs(t *testing.T, sim *tpmsim.Simulator) map[uint32][]byte {
 
 func newSimulatorRuntime(t *testing.T, sim *tpmsim.Simulator, akRoot *attestationtest.Authority, reference map[uint32][]byte) *TPMAttestingRuntime {
 	t.Helper()
-	rt, err := NewTPMAttestingRuntime(&recordingRuntime{}, sim.TPM, NewTestHostAppraiser(t, akRoot, attestationtest.SHA256Digests(reference)), newContainerTestLogger(t))
+	rt, err := NewTPMAttestingRuntime(&recordingRuntime{}, sim.TPM, NewTestHostAppraiser(t, akRoot, attestationtest.SHA256Digests(reference)), newContainerTestLogger(t),
+		WithImageVerifier(acceptingImageVerifier{}), WithProvenanceVerifier(acceptingProvenanceVerifier{}), WithClusterManifest(listingManifest{}))
 	if err != nil {
 		t.Fatalf("NewTPMAttestingRuntime: %v", err)
 	}
@@ -82,6 +94,7 @@ func simulatorSpec(level TrustLevel) *ContainerSpec {
 	return &ContainerSpec{
 		Image:           "alpine@" + testDigest,
 		TrustLevel:      level,
+		ImageSignature:  testImageSignature(),
 		TrustLabel:      "prod-agent",
 		ReferenceValues: "golden",
 	}
@@ -119,8 +132,14 @@ func TestSimulatorTPM_AttestedHostVerifies(t *testing.T) {
 }
 
 func TestSimulatorTPM_MeasuredLaunchVerifies(t *testing.T) {
+	// The spec names no PCR: the default launch PCR is one provisioning
+	// leaves at its reset value, not the platform PCR.
 	sim, akRoot := enrolledSimulator(t)
 	spec := simulatorSpec(TrustLevelMeasured)
+	launchPCR := uint32(spec.EffectiveMeasurementPCR())
+	if launchPCR == simulatorPlatformPCR {
+		t.Fatalf("the default launch PCR %d is the provisioned platform PCR", launchPCR)
+	}
 
 	// The reference values for a measured launch carry the value the launch
 	// extends the measurement PCR to, computed before the launch happens.
@@ -128,8 +147,8 @@ func TestSimulatorTPM_MeasuredLaunchVerifies(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LaunchMeasurement: %v", err)
 	}
-	reference := readSimulatorPCRs(t, sim)
-	reference[uint32(MeasurementPCRDefault)] = expectedExtend(reference[uint32(MeasurementPCRDefault)], measurement)
+	reference := readSimulatorPCRsAt(t, sim, []uint{0, 7, simulatorPlatformPCR, uint(launchPCR)})
+	reference[launchPCR] = expectedExtend(reference[launchPCR], measurement)
 	rt := newSimulatorRuntime(t, sim, akRoot, reference)
 
 	if _, err := rt.Run(t.Context(), spec); err != nil {
@@ -142,8 +161,8 @@ func TestSimulatorTPM_MeasuredLaunchVerifies(t *testing.T) {
 	if !result.Measured {
 		t.Error("Tier 2 evidence must report a measured launch")
 	}
-	if got := result.PCRs[uint32(MeasurementPCRDefault)]; !bytes.Equal(got, reference[uint32(MeasurementPCRDefault)]) {
-		t.Fatalf("quoted measurement PCR = %x, replay yields %x", got, reference[uint32(MeasurementPCRDefault)])
+	if got := result.PCRs[launchPCR]; !bytes.Equal(got, reference[launchPCR]) {
+		t.Fatalf("quoted measurement PCR = %x, replay yields %x", got, reference[launchPCR])
 	}
 }
 

@@ -16,6 +16,7 @@ package server
 import (
 	"context"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
@@ -36,6 +37,9 @@ import (
 // client.
 type qrdbPEPRBACAuthorizer struct {
 	server *Server
+	// rbac is nil in production: Authorize resolves the node's RBAC client
+	// on every call. A test sets it to a double.
+	rbac qrdbtransport.RBACClient
 }
 
 // newQRDBPEPRBACAuthorizer builds the RBAC fallback authorizer PEPService /
@@ -63,6 +67,9 @@ func (e *QRDBNodeClientUnavailableError) Error() string {
 // system-tenant cross-scope rule, and the same SO deny-list every other
 // qrdb-fronted authorization path observes.
 func (a *qrdbPEPRBACAuthorizer) Authorize(ctx context.Context, subject *iam.Subject, resource, action string) error {
+	if a.rbac != nil {
+		return a.rbac.Authorize(ctx, subjectToQRDBIdentity(subject), resource, action)
+	}
 	node := a.server.GetQRDBNodeClient()
 	if node == nil {
 		return &QRDBNodeClientUnavailableError{}
@@ -71,12 +78,55 @@ func (a *qrdbPEPRBACAuthorizer) Authorize(ctx context.Context, subject *iam.Subj
 	return node.RBAC().Authorize(ctx, identity, resource, action)
 }
 
+// Labels AllowedBy reports in place of the policy name when the granting
+// ABAC policy belongs to a tenant other than the caller's: a tenant caller
+// learns that a policy it does not own granted the request, never that
+// policy's or rule's name.
+const (
+	// systemPolicyAttribution names a grant by a system-tenant policy.
+	systemPolicyAttribution = "(system tenant policy)"
+	// foreignPolicyAttribution names a grant by another tenant's policy.
+	foreignPolicyAttribution = "(another tenant's policy)"
+)
+
 // AllowedBy implements iam.AllowAttributor: it names the ABAC policy and
 // rule that grant subject the action on resource in ctx's tenant, from the
 // policy set the last ABAC sync loaded. Empty strings mean no ABAC rule
 // grants it (an RBAC grant, or no sync has loaded policies yet).
+//
+// A caller sees the names only of its own tenant's policies; a system-tenant
+// caller sees every name. The caller is the authenticated identity ctx
+// carries, never subject: a PEP check names the subject it asks about, and
+// that subject's tenant says nothing about who asked. A grant by a policy of
+// any other tenant, the system tenant's platform-wide policies included, is
+// reported as systemPolicyAttribution or foreignPolicyAttribution with no
+// rule name, and so is every grant when ctx carries no authenticated
+// identity bound to a tenant.
 func (a *qrdbPEPRBACAuthorizer) AllowedBy(ctx context.Context, subject *iam.Subject, resource, action string) (string, string) {
-	return a.server.abacAllowAttribution.Load().allowedBy(ctx, subjectToABACIdentity(subject), resource, action)
+	tenant, policy, rule := a.server.abacAllowAttribution.Load().grantedBy(ctx, subjectToABACIdentity(subject), resource, action)
+	if policy == "" || attributionVisibleTo(ctx, tenant) {
+		return policy, rule
+	}
+	if qrdbsdk.IsSystemTenant(tenant) {
+		return systemPolicyAttribution, ""
+	}
+	return foreignPolicyAttribution, ""
+}
+
+// attributionVisibleTo reports whether the authenticated caller ctx carries
+// may see the names of a policy that belongs to policyTenant: a system-tenant
+// caller may see any, a tenant caller only its own tenant's. With no
+// authenticated identity, or one bound to no tenant, it may see none.
+func attributionVisibleTo(ctx context.Context, policyTenant string) bool {
+	caller := qrdbsdk.IdentityFromContext(ctx)
+	if caller == nil || caller.TenantID == "" {
+		return false
+	}
+	callerTenant := qrdbsdk.NormalizeTenantID(caller.TenantID)
+	if qrdbsdk.IsSystemTenant(callerTenant) {
+		return true
+	}
+	return callerTenant == qrdbsdk.NormalizeTenantID(policyTenant)
 }
 
 // AuthorizeAttributed decides the request and names the policy behind an
@@ -88,16 +138,9 @@ func (a *qrdbPEPRBACAuthorizer) AuthorizeAttributed(ctx context.Context, subject
 	if err := a.Authorize(ctx, subject, resource, action); err != nil {
 		return "", "", err
 	}
-	if hook := pepAfterDecisionHook; hook != nil {
-		hook()
-	}
 	policy, rule := a.AllowedBy(ctx, subject, resource, action)
 	return policy, rule, nil
 }
-
-// pepAfterDecisionHook, when set by a test, runs in AuthorizeAttributed
-// between the decision and its attribution. It is nil outside tests.
-var pepAfterDecisionHook func()
 
 var _ iam.AttributedAuthorizer = (*qrdbPEPRBACAuthorizer)(nil)
 

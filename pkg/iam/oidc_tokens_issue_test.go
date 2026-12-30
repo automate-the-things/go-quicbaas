@@ -22,6 +22,7 @@ import (
 
 // IssueHardwareTokens mints an access/id/refresh set and validates required input.
 func TestTokenService_IssueHardwareTokens(t *testing.T) {
+	t.Parallel()
 	service, privateKey := createTestTokenService(t)
 	ctx := context.Background()
 
@@ -32,14 +33,15 @@ func TestTokenService_IssueHardwareTokens(t *testing.T) {
 
 	set, err := service.IssueHardwareTokens(ctx, HardwareTokenOptions{
 		User: &User{
-			ID:       10001,
-			TenantID: "tenant-1",
-			Email:    "u@example.com",
-			Name:     "U",
-			Roles:    []string{"admin"},
+			Lifecycle: LifecycleActive,
+			ID:        10001,
+			TenantID:  "tenant-1",
+			Email:     "u@example.com",
+			Name:      "U",
+			Roles:     []string{"admin"},
 		},
 		AMR:         []string{"webauthn", "hwk"},
-		ACR:         "phr",
+		ACR:         ACRHardwareAttested,
 		Attestation: testHardwareAttestation("aaguid-1"),
 		ClientID:    "client-1",
 	})
@@ -66,6 +68,7 @@ func TestTokenService_IssueHardwareTokens(t *testing.T) {
 // IssueServiceAccountTokens mints an mTLS-bound access token with a cnf claim and
 // validates required input.
 func TestTokenService_IssueServiceAccountTokens(t *testing.T) {
+	t.Parallel()
 	service, privateKey := createTestTokenService(t)
 	ctx := context.Background()
 

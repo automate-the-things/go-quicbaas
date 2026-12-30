@@ -168,6 +168,12 @@ type ValidationResult struct {
 	// ran and judged failed. It is zero for a check that passed, for one that
 	// runs no command, and for a command refused before it ran.
 	ExitCode int `json:"exit_code,omitempty"`
+
+	// OutputBytes is the number of bytes the command wrote to stdout and
+	// stderr together, measured before redaction or bounding, so a public
+	// renderer can report how much output it withheld. It is zero for a check
+	// that ran no command.
+	OutputBytes int `json:"output_bytes,omitempty"`
 }
 
 // Validator judges work outputs against a review criterion. It is the
@@ -286,6 +292,13 @@ func (r *ValidatorRegistry) RunPipeline(ctx context.Context, job *JobContext, cr
 		v, vErr := r.Get(criterion.Validator)
 		if vErr != nil {
 			return results, false, vErr
+		}
+
+		if tenantErr := authorizeContainerCommand(ctx, job, criterion); tenantErr != nil {
+			return results, false, &ValidatorExecutionError{
+				Validator: criterion.Validator,
+				Cause:     tenantErr,
+			}
 		}
 
 		result, execErr := v(ctx, job, criterion)
@@ -456,7 +469,9 @@ func validateWithAgent(ctx context.Context, job *JobContext, criterion ReviewCri
 //
 // The command is tenant data bound for the host shell, so it is checked
 // against the operator's ExecutionGuard first and a command the allowlist
-// does not carry is refused with a typed error rather than run.
+// does not carry is refused with a typed error rather than run. A command
+// the allowlist carries is then decided by the tenant's signed lifecycle
+// policy, which only narrows it.
 func validateWithCommand(ctx context.Context, job *JobContext, criterion ReviewCriterion) (ValidationResult, error) {
 	if job == nil {
 		return ValidationResult{Name: criterion.Name, Passed: false}, &ValidatorExecutionError{
@@ -475,6 +490,13 @@ func validateWithCommand(ctx context.Context, job *JobContext, criterion ReviewC
 		}
 	}
 	if err := job.Guard.CheckCommand(criterion.Name, criterion.Config); err != nil {
+		return ValidationResult{
+			Name:    criterion.Name,
+			Passed:  false,
+			Message: err.Error(),
+		}, err
+	}
+	if err := authorizeTenantCommand(ctx, job, criterion); err != nil {
 		return ValidationResult{
 			Name:    criterion.Name,
 			Passed:  false,

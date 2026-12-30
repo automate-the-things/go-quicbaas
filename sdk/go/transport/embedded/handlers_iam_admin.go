@@ -24,6 +24,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
 // Delegated-administration handlers (quicbaas.IAM.Admin/*).
@@ -89,6 +90,25 @@ func tenantScopedSubject(ctx context.Context, service, method string) (interface
 	return subject, true, nil
 }
 
+// adminManagerContext binds the tenant iam.AdminManager confines an
+// assignment verb to (#2861) or an impersonation verb to (#2745): a
+// tenant-scoped subject's own tenant, the system tenant for a system-scope
+// subject, and otherwise the in-process caller's tenant as the transport
+// binds it (inProcessTenant).
+func adminManagerContext(ctx context.Context, method string) (context.Context, error) {
+	subject, scoped, err := tenantScopedSubject(ctx, "quicbaas.IAM.Admin", method)
+	if err != nil {
+		return nil, err
+	}
+	if scoped {
+		return tenantctx.WithTenant(ctx, subject.TenantID), nil
+	}
+	if subject, bound := auth.SubjectFromContext(ctx); bound && auth.IsSystemSubject(subject) {
+		return tenantctx.WithSystem(ctx), nil
+	}
+	return inProcessTenant(ctx), nil
+}
+
 // requireSubjectTenant resolves the tenant a tenant-scoped subject may act in.
 // An omitted tenant is filled from the subject; naming a different one is
 // refused. A system-scope or unbound caller keeps whatever it asked for.
@@ -115,6 +135,12 @@ func requireSubjectTenant(ctx context.Context, method, requested string) (string
 // distinguished from "policies not loaded yet", and defaulting to allow on a
 // delegated-administration surface is the wrong side to err on.
 func requireAdminPermission(ctx context.Context, svc service.QuicBaaS, method, resource, action string) error {
+	return requireSubjectPermission(ctx, svc, "quicbaas.IAM.Admin", method, resource, action)
+}
+
+// requireSubjectPermission is requireAdminPermission for any embedded
+// service: the refusal names serviceName, the rule is the same.
+func requireSubjectPermission(ctx context.Context, svc service.QuicBaaS, serviceName, method, resource, action string) error {
 	subject, bound := auth.SubjectFromContext(ctx)
 	if !bound {
 		return nil
@@ -122,18 +148,21 @@ func requireAdminPermission(ctx context.Context, svc service.QuicBaaS, method, r
 
 	engine, err := policyEngineFor(ctx, svc)
 	if err != nil {
-		return NewPermissionDeniedError("quicbaas.IAM.Admin", method,
+		return NewPermissionDeniedError(serviceName, method,
 			"no policy engine is configured to authorize "+resource+":"+action)
 	}
 
 	resp, err := engine.Evaluate(ctx, &iam.CheckRequest{
 		Subject: iam.Subject{
-			ID:            subject.ID,
-			Name:          subject.Username,
-			TenantID:      subject.TenantID,
-			Tenant:        subject.TenantID,
-			Roles:         subject.Roles,
-			Groups:        subject.Groups,
+			ID:       subject.ID,
+			Name:     subject.Username,
+			TenantID: subject.TenantID,
+			Tenant:   subject.TenantID,
+			Roles:    subject.Roles,
+			Groups:   subject.Groups,
+			// The caller's attributes let an attribute-selected policy,
+			// a deny in particular, match an embedded caller.
+			Attributes:    subject.Attributes,
 			Authenticated: true,
 		},
 		Resource: resource,
@@ -143,7 +172,7 @@ func requireAdminPermission(ctx context.Context, svc service.QuicBaaS, method, r
 		return err
 	}
 	if resp == nil || !resp.Allowed {
-		return NewPermissionDeniedError("quicbaas.IAM.Admin", method,
+		return NewPermissionDeniedError(serviceName, method,
 			"subject lacks "+resource+":"+action)
 	}
 	return nil
@@ -253,7 +282,11 @@ func handleIAMAdminCreateAssignment(ctx context.Context, svc service.QuicBaaS, r
 		opts.ResourceScopes = scopes
 	}
 
-	assignment, err := mgr.CreateAssignment(ctx, opts)
+	mctx, err := adminManagerContext(ctx, "CreateAssignment")
+	if err != nil {
+		return nil, err
+	}
+	assignment, err := mgr.CreateAssignmentForCaller(mctx, opts)
 	if err != nil {
 		return nil, err
 	}
@@ -273,7 +306,11 @@ func handleIAMAdminGetAssignment(ctx context.Context, svc service.QuicBaaS, req 
 		return nil, NewInvalidRequestTypeError("quicbaas.IAM.Admin", "GetAssignment",
 			"struct with AssignmentID field", typeNameOf(req))
 	}
-	assignment, err := mgr.GetAssignment(ctx, id)
+	mctx, err := adminManagerContext(ctx, "GetAssignment")
+	if err != nil {
+		return nil, err
+	}
+	assignment, err := mgr.GetAssignmentForCaller(mctx, id)
 	if err != nil {
 		return nil, err
 	}
@@ -320,7 +357,11 @@ func handleIAMAdminUpdateAssignment(ctx context.Context, svc service.QuicBaaS, r
 		opts.Active = &active
 	}
 
-	assignment, err := mgr.UpdateAssignment(ctx, id, opts)
+	mctx, err := adminManagerContext(ctx, "UpdateAssignment")
+	if err != nil {
+		return nil, err
+	}
+	assignment, err := mgr.UpdateAssignmentForCaller(mctx, id, opts)
 	if err != nil {
 		return nil, err
 	}
@@ -340,7 +381,11 @@ func handleIAMAdminDeleteAssignment(ctx context.Context, svc service.QuicBaaS, r
 		return nil, NewInvalidRequestTypeError("quicbaas.IAM.Admin", "DeleteAssignment",
 			"struct with AssignmentID field", typeNameOf(req))
 	}
-	if err := mgr.DeleteAssignment(ctx, id); err != nil {
+	mctx, err := adminManagerContext(ctx, "DeleteAssignment")
+	if err != nil {
+		return nil, err
+	}
+	if err := mgr.DeleteAssignmentForCaller(mctx, id); err != nil {
 		return nil, err
 	}
 	return nil, nil
@@ -401,7 +446,11 @@ func handleIAMAdminListAssignments(ctx context.Context, svc service.QuicBaaS, re
 		opts.ActiveOnly = true
 	}
 
-	assignments, err := mgr.ListAssignments(ctx, opts)
+	mctx, err := adminManagerContext(ctx, "ListAssignments")
+	if err != nil {
+		return nil, err
+	}
+	assignments, err := mgr.ListAssignmentsForCaller(mctx, opts)
 	if err != nil {
 		return nil, err
 	}
@@ -460,7 +509,22 @@ func handleIAMAdminCheckPermission(ctx context.Context, svc service.QuicBaaS, re
 	if err != nil {
 		return nil, err
 	}
-	resp, err := mgr.CheckPermission(ctx, &iam.AdminCheckRequest{
+	// The manager confines its answer to the caller's tenant
+	// (adminManagerContext), as on the REST and gRPC paths: a grant from an
+	// assignment that also reaches another tenant comes back without its ID.
+	mctx, err := adminManagerContext(ctx, "CheckPermission")
+	if err != nil {
+		return nil, err
+	}
+	// The tenant the check names is resolved against the bound caller
+	// (#3738), not only against an auth.Subject: a host that binds a
+	// tenant through transport.ContextWithTenant without a subject may
+	// name only that tenant, and an omitted one means that tenant.
+	tenantID, err = iam.ScopeAdminTenant(mctx, "CheckPermission", tenantID)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := mgr.CheckPermission(mctx, &iam.AdminCheckRequest{
 		UserID:       adminID,
 		Permission:   iam.AdminPermission(permission),
 		TenantID:     tenantID,
@@ -547,8 +611,12 @@ func handleIAMAdminEndImpersonation(ctx context.Context, svc service.QuicBaaS, r
 	if err != nil {
 		return nil, err
 	}
+	mctx, err := adminManagerContext(ctx, "EndImpersonation")
+	if err != nil {
+		return nil, err
+	}
 	if scoped {
-		session, getErr := mgr.GetImpersonationSession(ctx, id)
+		session, getErr := mgr.GetImpersonationSession(mctx, id)
 		if getErr != nil {
 			return nil, getErr
 		}
@@ -557,7 +625,7 @@ func handleIAMAdminEndImpersonation(ctx context.Context, svc service.QuicBaaS, r
 		}
 	}
 
-	if err := mgr.EndImpersonation(ctx, id); err != nil {
+	if err := mgr.EndImpersonation(mctx, id); err != nil {
 		return nil, err
 	}
 	return nil, nil
@@ -610,8 +678,12 @@ func handleIAMAdminListActiveImpersonations(ctx context.Context, svc service.Qui
 		}
 		adminUserID = subject.UserID
 	}
+	mctx, err := adminManagerContext(ctx, "ListActiveImpersonations")
+	if err != nil {
+		return nil, err
+	}
 
-	sessions, err := mgr.GetActiveImpersonations(ctx, adminUserID)
+	sessions, err := mgr.GetActiveImpersonations(mctx, adminUserID)
 	if err != nil {
 		return nil, err
 	}

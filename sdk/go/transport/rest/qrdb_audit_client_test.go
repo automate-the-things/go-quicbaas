@@ -35,7 +35,7 @@ func TestQRDBAuditClient_QueryAudit_MethodPathQueryAndBearer(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 
-	tr, err := New(&transport.Config{Address: srv.URL, MaxRetries: 0}, WithAuthToken("tok-audit"))
+	tr, err := New(&transport.Config{Address: srv.URL, MaxRetries: 0}, WithAuthToken("tok-audit"), WithInsecurePlaintextCredentials())
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
@@ -119,7 +119,7 @@ func TestQRDBAuditClient_QueryAudit_BoundsKeepFractionalSeconds(t *testing.T) {
 			}))
 			t.Cleanup(srv.Close)
 
-			tr, err := New(&transport.Config{Address: srv.URL, MaxRetries: 0}, WithAuthToken("tok-audit"))
+			tr, err := New(&transport.Config{Address: srv.URL, MaxRetries: 0}, WithAuthToken("tok-audit"), WithInsecurePlaintextCredentials())
 			if err != nil {
 				t.Fatalf("New: %v", err)
 			}

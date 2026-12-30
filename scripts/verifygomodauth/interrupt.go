@@ -33,7 +33,7 @@ type interruptCase struct {
 
 var interruptCases = []interruptCase{
 	{target: "integration-bench", hang: "up -d"},
-	{target: "test-e2e-docker", hang: "build e2e"},
+	{target: "integration-test-seal", hang: "build seal-test"},
 }
 
 // interrupt runs ic's target, waits until the fake reports the build call in

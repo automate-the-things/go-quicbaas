@@ -405,6 +405,13 @@ func ContainerConfigDigest(spec *ContainerSpec) (string, error) {
 			w.field("device", d.RunArg())
 		}
 	}
+	// Written only when set, so every spec without them keeps its digest.
+	if spec.MilliCPU != 0 {
+		w.number("milli_cpu", spec.MilliCPU)
+	}
+	if spec.ReadOnlyRootfs {
+		w.flag("read_only_rootfs", spec.ReadOnlyRootfs)
+	}
 	w.slice("entrypoint", spec.Entrypoint)
 	w.slice("command", spec.Command)
 	w.slice("args", spec.Args)
@@ -421,6 +428,21 @@ func ContainerConfigDigest(spec *ContainerSpec) (string, error) {
 		w.field("mount.type", m.Type)
 		w.flag("mount.readonly", m.ReadOnly)
 		w.number("mount.tmpfs_size", m.TmpfsSizeBytes)
+	}
+
+	// Configuration references are measured as references, in declaration
+	// order: source, path, version and where each is delivered. Their
+	// values are resolved after the measurement and never hashed. Written
+	// only when set, so every spec without them keeps its digest.
+	if len(spec.ConfigRefs) > 0 {
+		w.count("config_refs", len(spec.ConfigRefs))
+		for _, ref := range spec.ConfigRefs {
+			w.field("config_ref.source", ref.Source)
+			w.field("config_ref.path", ref.Path)
+			w.number("config_ref.version", ref.Version)
+			w.field("config_ref.env", ref.Env)
+			w.field("config_ref.mount_path", ref.MountPath)
+		}
 	}
 
 	sum := sha256.Sum256(w.buf)
@@ -561,6 +583,12 @@ var (
 	// ErrMeasurementFailed indicates the measured-launch PCR extension
 	// failed.
 	ErrMeasurementFailed = errors.New("container trust: measurement failed")
+
+	// ErrMeasurementRegisterNotReset indicates a measured launch found its
+	// register not at its reset value, with no stored measurement log that
+	// replays to it. Launches are refused until the next boot; a signed
+	// checkpoint of the log is not supported.
+	ErrMeasurementRegisterNotReset = errors.New("container trust: the measurement register is not at its reset value and no stored measurement log replays to it")
 
 	// ErrQuoteFailed indicates the host TPM refused or failed to produce a
 	// quote.

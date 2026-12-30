@@ -64,9 +64,10 @@ func TestOrchestrationConfig_SeamDefaults(t *testing.T) {
 	if o.SweepInterval != 30*time.Second || o.EffectiveSweepInterval() != 30*time.Second {
 		t.Fatalf("sweep_interval default = %v (effective %v), want 30s", o.SweepInterval, o.EffectiveSweepInterval())
 	}
-	want := []string{"make test", "make build", "make lint", "make security"}
-	if strings.Join(o.VerificationCommands, "|") != strings.Join(want, "|") {
-		t.Fatalf("verification_commands default = %v, want %v", o.VerificationCommands, want)
+	// Owner decision F7: the shipped allowlist is empty, so no command runs
+	// on the daemon host until the operator names it.
+	if len(o.VerificationCommands) != 0 {
+		t.Fatalf("verification_commands default = %v, want empty", o.VerificationCommands)
 	}
 	got := o.StageTimeouts
 	if got.Prepare != 10*time.Minute || got.Reviewable != 10*time.Minute || got.Complete != 10*time.Minute ||

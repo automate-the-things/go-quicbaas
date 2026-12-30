@@ -368,7 +368,11 @@ type JobExecution struct {
 	Duration    time.Duration
 	RetryCount  int
 	Error       string
-	Result      []byte
+	// Message is the handler's text message (JobResult.Message). Result is
+	// the handler's output bytes (JobResult.Output), empty when the run
+	// produced none; it never carries the message.
+	Message string
+	Result  []byte
 }
 
 // SchedulerStatus represents the scheduler's current status and statistics.

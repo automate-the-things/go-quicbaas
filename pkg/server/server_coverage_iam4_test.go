@@ -64,7 +64,7 @@ func TestServer_StartKMS_DisabledIsNoOp(t *testing.T) {
 // =============================================================================
 
 func TestServer_StartSecrets_AlwaysInitializes(t *testing.T) {
-	srv := withTempServer(t)
+	srv := withSecretsTestNode(t, withTempServer(t))
 	srv.config.Secrets.Enabled = false // intentionally false — secrets is always-on
 	require.NoError(t, srv.startSecrets())
 	assert.NotNil(t, srv.secretsManager, "secrets manager must initialize even when config flag is false")
@@ -118,17 +118,6 @@ func TestServer_StartStorage_PebbleMissingDataDirReturnsTypedError(t *testing.T)
 func TestServer_StartIndexes_NoOp(t *testing.T) {
 	srv := withTempServer(t)
 	require.NoError(t, srv.startIndexes())
-}
-
-// =============================================================================
-// lifecycle.go — initBarrier seal-disabled branch
-// =============================================================================
-
-func TestServer_InitBarrier_DisabledReturnsNil(t *testing.T) {
-	srv := withTempServer(t)
-	srv.config.Seal.Enabled = false
-	require.NoError(t, srv.initBarrier())
-	assert.Nil(t, srv.barrierManager)
 }
 
 // =============================================================================
