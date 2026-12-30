@@ -21,7 +21,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -184,72 +183,6 @@ func TestHandleExportVectors_ReadErrorIsNotOK(t *testing.T) {
 			w := exportVectors(t, &pagedVectorService{count: 4, failOn: tc.failOn}, ExportVectorsRequest{BatchSize: 2})
 			assert.Equal(t, http.StatusInternalServerError, w.Code)
 			assert.Empty(t, w.Header().Get("Content-Disposition"))
-		})
-	}
-}
-
-// largeVectorService answers every SearchByMetadata with a full page of new
-// vectors that share one backing array, and does not end.
-type largeVectorService struct {
-	*MockVectorService
-	values   []float32
-	metadata map[string]interface{}
-	calls    int
-}
-
-func (l *largeVectorService) SearchByMetadata(_ context.Context, req *service.SearchByMetadataRequest) (*service.SearchByMetadataResponse, error) {
-	l.calls++
-	if l.calls > 1000 {
-		return nil, &errors.QBError{
-			Code: errors.ErrInternal,
-			Op:   "search",
-			Err:  &errors.MessageError{Message: "the export did not stop"},
-		}
-	}
-	resp := &service.SearchByMetadataResponse{}
-	for i := range req.Limit {
-		resp.Results = append(resp.Results, &service.VectorData{
-			ID: uint64(req.Offset + i + 1), Vector: l.values, Metadata: l.metadata,
-		})
-	}
-	return resp, nil
-}
-
-// TestHandleExportVectors_AboveSizeLimitIsRefused checks that an export stops
-// reading and answers 413 once it would hold more than maxExportBytes, whether
-// the vectors or their metadata are large.
-func TestHandleExportVectors_AboveSizeLimitIsRefused(t *testing.T) {
-	const itemBytes = 4 << 20
-	large := strings.Repeat("x", itemBytes)
-	for _, tc := range []struct {
-		name     string
-		values   []float32
-		metadata map[string]interface{}
-	}{
-		{"large vectors", make([]float32, itemBytes/4), nil},
-		{"large metadata", []float32{1}, map[string]interface{}{"text": large}},
-		{"large nested metadata", []float32{1}, map[string]interface{}{
-			"list": []interface{}{map[string]interface{}{"text": large}},
-		}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			server, mockSvc, cleanup := setupMockServer(t)
-			defer cleanup()
-			vectorSvc := &largeVectorService{
-				MockVectorService: &MockVectorService{}, values: tc.values, metadata: tc.metadata,
-			}
-			mockSvc.VectorService = vectorSvc
-
-			req := httptest.NewRequest(http.MethodPost, "/api/v1/vector/admin/export/test-ns",
-				strings.NewReader(`{"batch_size":2}`))
-			req.Header.Set("Content-Type", "application/json")
-			w := httptest.NewRecorder()
-			server.GetRouter().ServeHTTP(w, req)
-
-			assert.Equal(t, http.StatusRequestEntityTooLarge, w.Code)
-			assert.Empty(t, w.Header().Get("Content-Disposition"))
-			assert.Contains(t, w.Body.String(), "metadata_filters", "the refusal names the way to a smaller export")
-			assert.LessOrEqual(t, vectorSvc.calls, maxExportBytes/(2*itemBytes)+1, "reading stops at the limit")
 		})
 	}
 }

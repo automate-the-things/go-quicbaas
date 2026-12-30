@@ -13,9 +13,10 @@
   a first-owner invite (#2890). A certificate-mode provision checks for an
   owner again after the certificate is enrolled, and deletes the
   administrator it created when one has appeared.
-- `POST /api/v1/vector/admin/export/{namespace}` answers 413 when the export
-  would hold more than 256 MiB in memory (#2890). Use `metadata_filters` to
-  export a large namespace in parts.
+- Rotating an application's client secret is refused with 403 unless the
+  caller can grant every scope the client holds, as a change of the client's
+  credential already is (#2890). A refused rotation leaves the old secret
+  valid.
 
 ### Changed
 
