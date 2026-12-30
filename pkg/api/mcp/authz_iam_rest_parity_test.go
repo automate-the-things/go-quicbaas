@@ -85,13 +85,13 @@ func TestIAMRESTParityMCPPermissions(t *testing.T) {
 		"quicbaas_iam_app_list":              {"apps", "list"},
 		"quicbaas_iam_app_update":            {"apps", "update"},
 		"quicbaas_iam_app_delete":            {"apps", "delete"},
-		"quicbaas_iam_policy_create":         {"policies", "create"},
-		"quicbaas_iam_policy_get":            {"policies", "read"},
-		"quicbaas_iam_policy_list":           {"policies", "list"},
-		"quicbaas_iam_policy_update":         {"policies", "update"},
-		"quicbaas_iam_policy_delete":         {"policies", "delete"},
-		"quicbaas_iam_policy_test":           {"policies", "test"},
-		"quicbaas_iam_policy_validate":       {"policies", "test"},
+		"quicbaas_iam_policy_create":         {"iam_policies", "create"},
+		"quicbaas_iam_policy_get":            {"iam_policies", "read"},
+		"quicbaas_iam_policy_list":           {"iam_policies", "list"},
+		"quicbaas_iam_policy_update":         {"iam_policies", "update"},
+		"quicbaas_iam_policy_delete":         {"iam_policies", "delete"},
+		"quicbaas_iam_policy_test":           {"iam_policies", "test"},
+		"quicbaas_iam_policy_validate":       {"iam_policies", "test"},
 	}
 
 	for tool, expected := range want {
@@ -111,7 +111,7 @@ func TestIAMRESTParityMCPPermissions(t *testing.T) {
 
 // TestIAMRESTParityMCPAuthzmap pins the policy and identity-provider tools to
 // the grant pkg/authzmap gives their REST route and gRPC method, so a tenant
-// administrator who holds policies:* and identity_providers:* is admitted on
+// administrator who holds iam_policies:* and identity_providers:* is admitted on
 // MCP as on REST and gRPC, and a change to the shared table reaches MCP too.
 func TestIAMRESTParityMCPAuthzmap(t *testing.T) {
 	for tool, op := range map[string]authzmap.Operation{

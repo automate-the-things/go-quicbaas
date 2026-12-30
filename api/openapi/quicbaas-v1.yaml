@@ -7483,7 +7483,7 @@ paths:
         default:
           description: Response of GET /api/v1/tenants/{tenant_id}/policies/
       x-quicbaas-auth: permission
-      x-quicbaas-permission: policies:list
+      x-quicbaas-permission: iam_policies:list
     post:
       operationId: post_api_v1_tenants_tenant_id_policies_slash
       tags:
@@ -7500,7 +7500,7 @@ paths:
         default:
           description: Response of POST /api/v1/tenants/{tenant_id}/policies/
       x-quicbaas-auth: permission
-      x-quicbaas-permission: policies:create
+      x-quicbaas-permission: iam_policies:create
   /api/v1/tenants/{tenant_id}/policies/{policy_name}:
     delete:
       operationId: delete_api_v1_tenants_tenant_id_policies_policy_name
@@ -7523,7 +7523,7 @@ paths:
         default:
           description: Response of DELETE /api/v1/tenants/{tenant_id}/policies/{policy_name}
       x-quicbaas-auth: permission
-      x-quicbaas-permission: policies:delete
+      x-quicbaas-permission: iam_policies:delete
     get:
       operationId: get_api_v1_tenants_tenant_id_policies_policy_name
       tags:
@@ -7545,7 +7545,7 @@ paths:
         default:
           description: Response of GET /api/v1/tenants/{tenant_id}/policies/{policy_name}
       x-quicbaas-auth: permission
-      x-quicbaas-permission: policies:read
+      x-quicbaas-permission: iam_policies:read
     put:
       operationId: put_api_v1_tenants_tenant_id_policies_policy_name
       tags:
@@ -7567,7 +7567,7 @@ paths:
         default:
           description: Response of PUT /api/v1/tenants/{tenant_id}/policies/{policy_name}
       x-quicbaas-auth: permission
-      x-quicbaas-permission: policies:update
+      x-quicbaas-permission: iam_policies:update
   /api/v1/tenants/{tenant_id}/policies/effective-permissions:
     post:
       operationId: post_api_v1_tenants_tenant_id_policies_effective_permissions
@@ -7585,7 +7585,7 @@ paths:
         default:
           description: Response of POST /api/v1/tenants/{tenant_id}/policies/effective-permissions
       x-quicbaas-auth: permission
-      x-quicbaas-permission: policies:test
+      x-quicbaas-permission: iam_policies:test
   /api/v1/tenants/{tenant_id}/policies/simulate:
     post:
       operationId: post_api_v1_tenants_tenant_id_policies_simulate
@@ -7603,7 +7603,7 @@ paths:
         default:
           description: Response of POST /api/v1/tenants/{tenant_id}/policies/simulate
       x-quicbaas-auth: permission
-      x-quicbaas-permission: policies:test
+      x-quicbaas-permission: iam_policies:test
   /api/v1/tenants/{tenant_id}/policies/test:
     post:
       operationId: post_api_v1_tenants_tenant_id_policies_test
@@ -7621,7 +7621,7 @@ paths:
         default:
           description: Response of POST /api/v1/tenants/{tenant_id}/policies/test
       x-quicbaas-auth: permission
-      x-quicbaas-permission: policies:test
+      x-quicbaas-permission: iam_policies:test
   /api/v1/tenants/{tenant_id}/policies/validate:
     post:
       operationId: post_api_v1_tenants_tenant_id_policies_validate
@@ -7639,7 +7639,7 @@ paths:
         default:
           description: Response of POST /api/v1/tenants/{tenant_id}/policies/validate
       x-quicbaas-auth: permission
-      x-quicbaas-permission: policies:test
+      x-quicbaas-permission: iam_policies:test
   /api/v1/tenants/{tenant_id}/providers/:
     get:
       operationId: get_api_v1_tenants_tenant_id_providers_slash

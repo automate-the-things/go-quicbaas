@@ -47,7 +47,7 @@ DELETE /api/v1/ssh/keys/{scope}/{owner}/{name} permission keys:delete
 DELETE /api/v1/ssh/known-hosts/{host} permission keys:delete
 DELETE /api/v1/tenants/{tenant_id} permission tenants:delete
 DELETE /api/v1/tenants/{tenant_id}/apps/{client_id} permission apps:delete
-DELETE /api/v1/tenants/{tenant_id}/policies/{policy_name} permission policies:delete
+DELETE /api/v1/tenants/{tenant_id}/policies/{policy_name} permission iam_policies:delete
 DELETE /api/v1/tenants/{tenant_id}/providers/{provider_id} permission identity_providers:delete
 DELETE /api/v1/tenants/{tenant_id}/roles/{role_id} permission roles:delete
 DELETE /api/v1/tenants/{tenant_id}/users/{user_id} permission users:delete
@@ -246,8 +246,8 @@ GET /api/v1/tenants/{tenant_id} permission tenants:read
 GET /api/v1/tenants/{tenant_id}/apps/ permission apps:list
 GET /api/v1/tenants/{tenant_id}/apps/{client_id} permission apps:read
 GET /api/v1/tenants/{tenant_id}/barrier/status permission tenant_barrier:status
-GET /api/v1/tenants/{tenant_id}/policies/ permission policies:list
-GET /api/v1/tenants/{tenant_id}/policies/{policy_name} permission policies:read
+GET /api/v1/tenants/{tenant_id}/policies/ permission iam_policies:list
+GET /api/v1/tenants/{tenant_id}/policies/{policy_name} permission iam_policies:read
 GET /api/v1/tenants/{tenant_id}/providers/ permission identity_providers:list
 GET /api/v1/tenants/{tenant_id}/providers/{provider_id} permission identity_providers:read
 GET /api/v1/tenants/{tenant_id}/roles/ permission roles:list
@@ -538,11 +538,11 @@ POST /api/v1/tenants/{tenant_id}/barrier/init permission tenant_barrier:init
 POST /api/v1/tenants/{tenant_id}/barrier/seal permission tenant_barrier:seal
 POST /api/v1/tenants/{tenant_id}/barrier/unseal permission tenant_barrier:unseal
 POST /api/v1/tenants/{tenant_id}/barrier/unseal-share permission tenant_barrier:unseal
-POST /api/v1/tenants/{tenant_id}/policies/ permission policies:create
-POST /api/v1/tenants/{tenant_id}/policies/effective-permissions permission policies:test
-POST /api/v1/tenants/{tenant_id}/policies/simulate permission policies:test
-POST /api/v1/tenants/{tenant_id}/policies/test permission policies:test
-POST /api/v1/tenants/{tenant_id}/policies/validate permission policies:test
+POST /api/v1/tenants/{tenant_id}/policies/ permission iam_policies:create
+POST /api/v1/tenants/{tenant_id}/policies/effective-permissions permission iam_policies:test
+POST /api/v1/tenants/{tenant_id}/policies/simulate permission iam_policies:test
+POST /api/v1/tenants/{tenant_id}/policies/test permission iam_policies:test
+POST /api/v1/tenants/{tenant_id}/policies/validate permission iam_policies:test
 POST /api/v1/tenants/{tenant_id}/providers/ permission identity_providers:create
 POST /api/v1/tenants/{tenant_id}/provision permission tenants:create
 POST /api/v1/tenants/{tenant_id}/roles/ permission roles:create
@@ -676,7 +676,7 @@ PUT /api/v1/secrets/* permission secrets:write
 PUT /api/v1/services permission services:deploy
 PUT /api/v1/tenants/{tenant_id} permission tenants:create
 PUT /api/v1/tenants/{tenant_id}/apps/{client_id} permission apps:update
-PUT /api/v1/tenants/{tenant_id}/policies/{policy_name} permission policies:update
+PUT /api/v1/tenants/{tenant_id}/policies/{policy_name} permission iam_policies:update
 PUT /api/v1/tenants/{tenant_id}/providers/{provider_id} permission identity_providers:update
 PUT /api/v1/tenants/{tenant_id}/roles/{role_id} permission roles:update
 PUT /api/v1/tenants/{tenant_id}/users/{user_id} permission users:update

@@ -92,9 +92,9 @@ than sending an empty value.
 
 | Transport | Request | Name | Permission |
 |---|---|---|---|
-| REST / QUIC | `POST /api/v1/tenants/{tenant_id}/policies/validate` | `?name=` query parameter | `policies:test` |
-| gRPC / Unix | `IAMService.ValidatePolicy` | `ValidatePolicyRequest.name` (field 3) | `policies:test` |
-| MCP | `quicbaas_iam_policy_validate` | top-level `name` argument | `policies:test` |
+| REST / QUIC | `POST /api/v1/tenants/{tenant_id}/policies/validate` | `?name=` query parameter | `iam_policies:test` |
+| gRPC / Unix | `IAMService.ValidatePolicy` | `ValidatePolicyRequest.name` (field 3) | `iam_policies:test` |
+| MCP | `quicbaas_iam_policy_validate` | top-level `name` argument | `iam_policies:test` |
 | Embedded | `quicbaas.IAM.Policy/Validate`; `spec_yaml` is required | `Name` | none |
 
 A mismatch is a validation result, not a transport error: the response is

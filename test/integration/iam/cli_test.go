@@ -2133,7 +2133,7 @@ spec:
 		require.NoError(t, err)
 		tmpFile.Close()
 
-		// The tenant admin holds policies:create in its own tenant.
+		// The tenant admin holds iam_policies:create in its own tenant.
 		_, err = cli.run("iam", "policy", "apply", "-f", tmpFile.Name())
 		require.NoError(t, err, "the tenant admin should apply a policy in its tenant")
 
@@ -2175,7 +2175,7 @@ spec:
 	require.NoError(t, err)
 	tmpFile.Close()
 
-	// The tenant admin holds policies:create in its own tenant.
+	// The tenant admin holds iam_policies:create in its own tenant.
 	_, err = cli.run("iam", "policy", "apply", "-f", tmpFile.Name())
 	require.NoError(t, err, "the tenant admin should apply a policy in its tenant")
 
@@ -2237,7 +2237,7 @@ spec:
 	require.NoError(t, err)
 	tmpFile.Close()
 
-	// The tenant admin holds policies:create in its own tenant.
+	// The tenant admin holds iam_policies:create in its own tenant.
 	_, err = cli.run("iam", "policy", "apply", "-f", tmpFile.Name())
 	require.NoError(t, err, "the tenant admin should apply a policy in its tenant")
 
@@ -2283,7 +2283,7 @@ spec:
 		require.NoError(t, err)
 		tmpFile.Close()
 
-		// The tenant admin holds policies:validate in its own tenant.
+		// The tenant admin holds iam_policies:test in its own tenant.
 		_, err = cli.run("iam", "policy", "validate", "-f", tmpFile.Name())
 		require.NoError(t, err, "a valid policy should validate")
 	})
@@ -2313,7 +2313,7 @@ func TestCLIPolicyTest(t *testing.T) {
 	cli := newIAMCLITenantSessionContextFor(t, tenantID, proto.name, proto.address)
 
 	t.Run("test-policy", func(t *testing.T) {
-		// The tenant admin holds policies:test in its own tenant.
+		// The tenant admin holds iam_policies:test in its own tenant.
 		_, err := cli.run("iam", "policy", "test",
 			"--tenant", tenantID,
 			"--subject", `{"id":"user1","roles":["admin"]}`,
@@ -2791,7 +2791,7 @@ spec:
 		require.NoError(t, err)
 		tmpFile.Close()
 
-		// The tenant admin holds policies:create in its own tenant.
+		// The tenant admin holds iam_policies:create in its own tenant.
 		_, err = tenantCLI.run("iam", "policy", "apply", "-f", tmpFile.Name())
 		require.NoError(t, err, "the tenant admin should apply a policy in its tenant")
 

@@ -238,10 +238,10 @@ func TestMCPPermissions_ConstantRowsKeepTheirGrant(t *testing.T) {
 
 	for tool, want := range map[string]string{
 		"quicbaas_iam_federation_linkaccount": "federation:link",
-		"quicbaas_iam_policy_create":          "policies:create",
-		"quicbaas_iam_policy_update":          "policies:update",
-		"quicbaas_iam_policy_test":            "policies:test",
-		"quicbaas_iam_policy_validate":        "policies:test",
+		"quicbaas_iam_policy_create":          "iam_policies:create",
+		"quicbaas_iam_policy_update":          "iam_policies:update",
+		"quicbaas_iam_policy_test":            "iam_policies:test",
+		"quicbaas_iam_policy_validate":        "iam_policies:test",
 		"quicbaas_iam_audit_delete":           "audit_events:delete",
 	} {
 		resource, action, ok := getToolQRDBPermission(tool)
