@@ -89,7 +89,12 @@ func (h *certificateHandler) handleIssueDeviceIdentity(ctx context.Context, clie
 		return nil, errors.NewInvalidInput("certificateHandler.handleIssueDeviceIdentity",
 			"device ID is required")
 	}
-	if sdkReq.Type == certificate.DeviceIdentityIDevID {
+	// Over TCP an IDevID goes to TrustedCAService. Over a Unix socket it
+	// stays on CertificateService, which older nodes serve there and the
+	// TrustedCAService route does not reach. There is no fallback from one
+	// to the other: after an ambiguous error the certificate may already
+	// have been minted.
+	if sdkReq.Type == certificate.DeviceIdentityIDevID && !h.unix {
 		return issueIDevID(ctx, pb.NewTrustedCAServiceClient(h.conn), sdkReq)
 	}
 
