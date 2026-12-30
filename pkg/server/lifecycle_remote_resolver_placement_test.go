@@ -124,7 +124,7 @@ func TestRemoteResolver_ASigningSpawnGoesOnlyWhereTheSocketIs(t *testing.T) {
 	ctx := orchestration.WithSigningAgentRequired(context.Background())
 
 	trait, err := pool.requiredSigningTrait(ctx)
-	if err != nil || trait != orchestration.SigningAgentTrait(id) {
+	if err != nil || trait != fleetregistry.SigningAgentTrait(id) {
 		t.Fatalf("trait = %q, %v; want this daemon's", trait, err)
 	}
 	if none, _ := pool.requiredSigningTrait(context.Background()); none != "" {
@@ -132,8 +132,8 @@ func TestRemoteResolver_ASigningSpawnGoesOnlyWhereTheSocketIs(t *testing.T) {
 	}
 
 	remote := seenAgo("agent-09", "agent-09:9091", time.Second)
-	other := seenAgo("vs03", "vs03:9091", time.Second, orchestration.SigningAgentTrait("ffffffffffffffffffffffffffffffff"))
-	colocated := seenAgo("vs04", "vs04:9092", time.Second, orchestration.SigningAgentTrait(id))
+	other := seenAgo("vs03", "vs03:9091", time.Second, fleetregistry.SigningAgentTrait("ffffffffffffffffffffffffffffffff"))
+	colocated := seenAgo("vs04", "vs04:9092", time.Second, fleetregistry.SigningAgentTrait(id))
 	embedded := onlineDaemon("embedded", "agent-04", "codex")
 	embedded.Kind = orchestration.FleetNodeKindEmbedded
 
@@ -162,7 +162,7 @@ func TestRemoteResolver_ASigningSpawnGoesOnlyWhereTheSocketIs(t *testing.T) {
 func TestRemoteResolver_AnUnidentifiedDaemonPlacesNoSigningSpawn(t *testing.T) {
 	t.Parallel()
 	ctx := orchestration.WithSigningAgentRequired(context.Background())
-	candidate := seenAgo("vs04", "vs04:9092", time.Second, orchestration.SigningAgentTrait("0123456789abcdef0123456789abcdef"))
+	candidate := seenAgo("vs04", "vs04:9092", time.Second, fleetregistry.SigningAgentTrait("0123456789abcdef0123456789abcdef"))
 
 	for name, root := range map[string]string{"no sockets root": "", "no marker": t.TempDir()} {
 		pool := placementPool()

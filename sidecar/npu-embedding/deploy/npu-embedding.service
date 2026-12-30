@@ -2,7 +2,7 @@
 
 [Unit]
 Description=go-quicbaas NPU embedding sidecar (OpenVINO)
-Documentation=https://github.com/jeremyhahn/go-quicbaas/blob/main/docs/embeddings/npu.md
+Documentation=https://github.com/jeremyhahn/go-quicbaas/blob/main/docs/embeddings/engineering.md#deploying-the-sidecar
 After=network-online.target
 Wants=network-online.target
 
