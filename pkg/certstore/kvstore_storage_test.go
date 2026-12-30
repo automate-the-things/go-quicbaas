@@ -22,11 +22,10 @@ import (
 	"crypto/x509/pkix"
 	"errors"
 	"math/big"
-	"strings"
-	"sync"
 	"testing"
 	"time"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -35,89 +34,70 @@ import (
 // configured to simulate failures.
 var errMockStorage = errors.New("mock storage error")
 
-// mockKVStore is an in-memory implementation of interfaces.KVStore for testing.
+// mockKVStore is go-qrdb's in-memory store with switchable failures.
 type mockKVStore struct {
-	mu       sync.RWMutex
-	data     map[string][]byte
+	qrdbsdk.KVStore
+	atomic   qrdbsdk.AtomicKVStore
 	failPut  bool
 	failGet  bool
 	failDel  bool
 	failList bool
 }
 
-func newMockKVStore() *mockKVStore {
-	return &mockKVStore{data: make(map[string][]byte)}
+func newMockKVStore(t *testing.T) *mockKVStore {
+	t.Helper()
+	store := qrdbsdk.NewMemoryKVStore()
+	return &mockKVStore{KVStore: store, atomic: store}
 }
 
-func (m *mockKVStore) Put(_ context.Context, key string, value []byte) error {
+func (m *mockKVStore) Put(ctx context.Context, key string, value []byte) error {
 	if m.failPut {
 		return errMockStorage
 	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.data[key] = append([]byte(nil), value...)
-	return nil
+	return m.KVStore.Put(ctx, key, value)
 }
 
-func (m *mockKVStore) Get(_ context.Context, key string) ([]byte, error) {
+func (m *mockKVStore) PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error) {
+	if m.failPut {
+		return false, errMockStorage
+	}
+	return m.atomic.PutIfAbsent(ctx, key, value)
+}
+
+func (m *mockKVStore) CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error) {
+	return m.atomic.CompareAndSwap(ctx, key, expected, next)
+}
+
+func (m *mockKVStore) CompareAndDelete(ctx context.Context, key string, expected []byte) (bool, error) {
+	return m.atomic.CompareAndDelete(ctx, key, expected)
+}
+
+func (m *mockKVStore) Get(ctx context.Context, key string) ([]byte, error) {
 	if m.failGet {
 		return nil, errMockStorage
 	}
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-	v, ok := m.data[key]
-	if !ok {
-		return nil, errors.New("not found")
-	}
-	return append([]byte(nil), v...), nil
+	return m.KVStore.Get(ctx, key)
 }
 
-func (m *mockKVStore) Delete(_ context.Context, key string) error {
+func (m *mockKVStore) Delete(ctx context.Context, key string) error {
 	if m.failDel {
 		return errMockStorage
 	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	delete(m.data, key)
-	return nil
+	return m.KVStore.Delete(ctx, key)
 }
 
-func (m *mockKVStore) Scan(_ context.Context, prefix string, fn func(key string, value []byte) error) error {
+func (m *mockKVStore) Scan(ctx context.Context, prefix string, fn func(key string, value []byte) error) error {
 	if m.failList {
 		return errMockStorage
 	}
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-	for k, v := range m.data {
-		if strings.HasPrefix(k, prefix) {
-			if err := fn(k, v); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
+	return m.KVStore.Scan(ctx, prefix, fn)
 }
 
-func (m *mockKVStore) List(_ context.Context, prefix string) ([]string, error) {
+func (m *mockKVStore) List(ctx context.Context, prefix string) ([]string, error) {
 	if m.failList {
 		return nil, errMockStorage
 	}
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-	var keys []string
-	for k := range m.data {
-		if strings.HasPrefix(k, prefix) {
-			keys = append(keys, k)
-		}
-	}
-	return keys, nil
-}
-
-func (m *mockKVStore) Exists(_ context.Context, key string) (bool, error) {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-	_, ok := m.data[key]
-	return ok, nil
+	return m.KVStore.List(ctx, prefix)
 }
 
 // generateTestCert creates a self-signed x509 certificate for testing.
@@ -149,7 +129,7 @@ func generateTestCert(t *testing.T, cn string) *x509.Certificate {
 // ---------------------------------------------------------------------------
 
 func TestNewKVStoreCertStorage_Success(t *testing.T) {
-	store := newMockKVStore()
+	store := newMockKVStore(t)
 	cs, err := NewKVStoreCertStorage(store)
 	require.NoError(t, err)
 	assert.NotNil(t, cs)
@@ -167,7 +147,7 @@ func TestNewKVStoreCertStorage_NilKVStore(t *testing.T) {
 
 func TestSaveCert_Success(t *testing.T) {
 	ctx := context.Background()
-	store := newMockKVStore()
+	store := newMockKVStore(t)
 	cs, err := NewKVStoreCertStorage(store)
 	require.NoError(t, err)
 
@@ -175,17 +155,17 @@ func TestSaveCert_Success(t *testing.T) {
 	err = cs.SaveCert(ctx, "cert-1", cert)
 	require.NoError(t, err)
 
-	// Verify it was stored under the correct key.
-	store.mu.RLock()
-	raw, ok := store.data["certs/cert-1"]
-	store.mu.RUnlock()
-	assert.True(t, ok)
-	assert.Equal(t, cert.Raw, raw)
+	// Another opening of the same store reads it.
+	reopened, err := NewKVStoreCertStorage(store)
+	require.NoError(t, err)
+	got, err := reopened.GetCert(ctx, "cert-1")
+	require.NoError(t, err)
+	assert.Equal(t, cert.Raw, got.Raw)
 }
 
 func TestSaveCert_EmptyID(t *testing.T) {
 	ctx := context.Background()
-	store := newMockKVStore()
+	store := newMockKVStore(t)
 	cs, err := NewKVStoreCertStorage(store)
 	require.NoError(t, err)
 
@@ -196,7 +176,7 @@ func TestSaveCert_EmptyID(t *testing.T) {
 
 func TestSaveCert_NilCert(t *testing.T) {
 	ctx := context.Background()
-	store := newMockKVStore()
+	store := newMockKVStore(t)
 	cs, err := NewKVStoreCertStorage(store)
 	require.NoError(t, err)
 
@@ -206,7 +186,7 @@ func TestSaveCert_NilCert(t *testing.T) {
 
 func TestSaveCert_StorageFailure(t *testing.T) {
 	ctx := context.Background()
-	store := newMockKVStore()
+	store := newMockKVStore(t)
 	store.failPut = true
 	cs, err := NewKVStoreCertStorage(store)
 	require.NoError(t, err)
@@ -222,7 +202,7 @@ func TestSaveCert_StorageFailure(t *testing.T) {
 
 func TestGetCert_Success(t *testing.T) {
 	ctx := context.Background()
-	store := newMockKVStore()
+	store := newMockKVStore(t)
 	cs, err := NewKVStoreCertStorage(store)
 	require.NoError(t, err)
 
@@ -238,7 +218,7 @@ func TestGetCert_Success(t *testing.T) {
 
 func TestGetCert_NotFound(t *testing.T) {
 	ctx := context.Background()
-	store := newMockKVStore()
+	store := newMockKVStore(t)
 	cs, err := NewKVStoreCertStorage(store)
 	require.NoError(t, err)
 
@@ -249,7 +229,7 @@ func TestGetCert_NotFound(t *testing.T) {
 
 func TestGetCert_EmptyID(t *testing.T) {
 	ctx := context.Background()
-	store := newMockKVStore()
+	store := newMockKVStore(t)
 	cs, err := NewKVStoreCertStorage(store)
 	require.NoError(t, err)
 
@@ -260,14 +240,11 @@ func TestGetCert_EmptyID(t *testing.T) {
 
 func TestGetCert_CorruptedData(t *testing.T) {
 	ctx := context.Background()
-	store := newMockKVStore()
+	store := newMockKVStore(t)
 	cs, err := NewKVStoreCertStorage(store)
 	require.NoError(t, err)
 
-	// Write garbage data directly to the store.
-	store.mu.Lock()
-	store.data["certs/corrupt"] = []byte("not-a-valid-der-certificate")
-	store.mu.Unlock()
+	require.NoError(t, cs.certs.Put(ctx, &certRecord{CertID: "corrupt", DER: []byte("not-a-certificate")}))
 
 	retrieved, err := cs.GetCert(ctx, "corrupt")
 	assert.Nil(t, retrieved)
@@ -280,7 +257,7 @@ func TestGetCert_CorruptedData(t *testing.T) {
 
 func TestDeleteCert_Success(t *testing.T) {
 	ctx := context.Background()
-	store := newMockKVStore()
+	store := newMockKVStore(t)
 	cs, err := NewKVStoreCertStorage(store)
 	require.NoError(t, err)
 
@@ -299,7 +276,7 @@ func TestDeleteCert_Success(t *testing.T) {
 
 func TestDeleteCert_EmptyID(t *testing.T) {
 	ctx := context.Background()
-	store := newMockKVStore()
+	store := newMockKVStore(t)
 	cs, err := NewKVStoreCertStorage(store)
 	require.NoError(t, err)
 
@@ -309,10 +286,12 @@ func TestDeleteCert_EmptyID(t *testing.T) {
 
 func TestDeleteCert_StorageFailure(t *testing.T) {
 	ctx := context.Background()
-	store := newMockKVStore()
-	store.failDel = true
+	store := newMockKVStore(t)
 	cs, err := NewKVStoreCertStorage(store)
 	require.NoError(t, err)
+
+	require.NoError(t, cs.SaveCert(ctx, "cert-1", generateTestCert(t, "test")))
+	store.failDel = true
 
 	err = cs.DeleteCert(ctx, "cert-1")
 	assert.ErrorIs(t, err, ErrStorageDelete)
@@ -324,7 +303,7 @@ func TestDeleteCert_StorageFailure(t *testing.T) {
 
 func TestSaveCertChain_Success(t *testing.T) {
 	ctx := context.Background()
-	store := newMockKVStore()
+	store := newMockKVStore(t)
 	cs, err := NewKVStoreCertStorage(store)
 	require.NoError(t, err)
 
@@ -335,15 +314,16 @@ func TestSaveCertChain_Success(t *testing.T) {
 	err = cs.SaveCertChain(ctx, "chain-1", chain)
 	require.NoError(t, err)
 
-	store.mu.RLock()
-	_, ok := store.data["certs/chain/chain-1"]
-	store.mu.RUnlock()
-	assert.True(t, ok)
+	reopened, err := NewKVStoreCertStorage(store)
+	require.NoError(t, err)
+	got, err := reopened.GetCertChain(ctx, "chain-1")
+	require.NoError(t, err)
+	assert.Len(t, got, 2)
 }
 
 func TestSaveCertChain_EmptyID(t *testing.T) {
 	ctx := context.Background()
-	store := newMockKVStore()
+	store := newMockKVStore(t)
 	cs, err := NewKVStoreCertStorage(store)
 	require.NoError(t, err)
 
@@ -354,7 +334,7 @@ func TestSaveCertChain_EmptyID(t *testing.T) {
 
 func TestSaveCertChain_EmptyChain(t *testing.T) {
 	ctx := context.Background()
-	store := newMockKVStore()
+	store := newMockKVStore(t)
 	cs, err := NewKVStoreCertStorage(store)
 	require.NoError(t, err)
 
@@ -367,7 +347,7 @@ func TestSaveCertChain_EmptyChain(t *testing.T) {
 
 func TestSaveCertChain_NilCertInChain(t *testing.T) {
 	ctx := context.Background()
-	store := newMockKVStore()
+	store := newMockKVStore(t)
 	cs, err := NewKVStoreCertStorage(store)
 	require.NoError(t, err)
 
@@ -378,7 +358,7 @@ func TestSaveCertChain_NilCertInChain(t *testing.T) {
 
 func TestSaveCertChain_StorageFailure(t *testing.T) {
 	ctx := context.Background()
-	store := newMockKVStore()
+	store := newMockKVStore(t)
 	store.failPut = true
 	cs, err := NewKVStoreCertStorage(store)
 	require.NoError(t, err)
@@ -394,7 +374,7 @@ func TestSaveCertChain_StorageFailure(t *testing.T) {
 
 func TestGetCertChain_Success(t *testing.T) {
 	ctx := context.Background()
-	store := newMockKVStore()
+	store := newMockKVStore(t)
 	cs, err := NewKVStoreCertStorage(store)
 	require.NoError(t, err)
 
@@ -416,7 +396,7 @@ func TestGetCertChain_Success(t *testing.T) {
 
 func TestGetCertChain_NotFound(t *testing.T) {
 	ctx := context.Background()
-	store := newMockKVStore()
+	store := newMockKVStore(t)
 	cs, err := NewKVStoreCertStorage(store)
 	require.NoError(t, err)
 
@@ -427,7 +407,7 @@ func TestGetCertChain_NotFound(t *testing.T) {
 
 func TestGetCertChain_EmptyID(t *testing.T) {
 	ctx := context.Background()
-	store := newMockKVStore()
+	store := newMockKVStore(t)
 	cs, err := NewKVStoreCertStorage(store)
 	require.NoError(t, err)
 
@@ -438,74 +418,65 @@ func TestGetCertChain_EmptyID(t *testing.T) {
 
 func TestGetCertChain_CorruptedData(t *testing.T) {
 	ctx := context.Background()
-	store := newMockKVStore()
+	store := newMockKVStore(t)
 	cs, err := NewKVStoreCertStorage(store)
 	require.NoError(t, err)
 
-	// Write garbage data.
-	store.mu.Lock()
-	store.data["certs/chain/corrupt"] = []byte("bad-chain-data")
-	store.mu.Unlock()
+	good := generateTestCert(t, "good").Raw
+	require.NoError(t, cs.chains.Put(ctx, &chainRecord{CertID: "corrupt", DERs: [][]byte{good, []byte("bad")}}))
 
 	retrieved, err := cs.GetCertChain(ctx, "corrupt")
 	assert.Nil(t, retrieved)
 	assert.ErrorIs(t, err, ErrChainCorrupted)
 }
 
-func TestGetCertChain_TruncatedLengthHeader(t *testing.T) {
+func TestGetCertChain_EmptyRecord(t *testing.T) {
 	ctx := context.Background()
-	store := newMockKVStore()
-	cs, err := NewKVStoreCertStorage(store)
+	cs, err := NewKVStoreCertStorage(newMockKVStore(t))
 	require.NoError(t, err)
+	require.NoError(t, cs.chains.Put(ctx, &chainRecord{CertID: "empty"}))
 
-	// Write only 2 bytes (less than the 4-byte length header).
-	store.mu.Lock()
-	store.data["certs/chain/truncated"] = []byte{0x00, 0x01}
-	store.mu.Unlock()
-
-	retrieved, err := cs.GetCertChain(ctx, "truncated")
+	retrieved, err := cs.GetCertChain(ctx, "empty")
 	assert.Nil(t, retrieved)
 	assert.ErrorIs(t, err, ErrChainCorrupted)
 }
 
-func TestGetCertChain_TruncatedCertData(t *testing.T) {
+// TestReads_StorageFailureIsNotAbsence: a store that cannot be read is an
+// error with its cause, never "not found".
+func TestReads_StorageFailureIsNotAbsence(t *testing.T) {
 	ctx := context.Background()
-	store := newMockKVStore()
+	store := newMockKVStore(t)
 	cs, err := NewKVStoreCertStorage(store)
 	require.NoError(t, err)
+	store.failGet = true
 
-	// Write a length header claiming 1000 bytes but provide only 2.
-	data := make([]byte, 6)
-	data[0] = 0x00
-	data[1] = 0x00
-	data[2] = 0x03
-	data[3] = 0xE8 // 1000
-	data[4] = 0xAA
-	data[5] = 0xBB
-	store.mu.Lock()
-	store.data["certs/chain/short"] = data
-	store.mu.Unlock()
+	_, err = cs.GetCert(ctx, "cert-1")
+	assert.ErrorIs(t, err, ErrStorageGet)
+	assert.ErrorIs(t, err, errMockStorage)
+	assert.NotErrorIs(t, err, ErrCertNotFound)
 
-	retrieved, err := cs.GetCertChain(ctx, "short")
-	assert.Nil(t, retrieved)
-	assert.ErrorIs(t, err, ErrChainCorrupted)
+	_, err = cs.GetCertChain(ctx, "chain-1")
+	assert.ErrorIs(t, err, ErrStorageGet)
+	assert.NotErrorIs(t, err, ErrCertChainNotFound)
+
+	exists, err := cs.CertExists(ctx, "cert-1")
+	assert.False(t, exists)
+	assert.ErrorIs(t, err, ErrStorageGet)
 }
 
-func TestGetCertChain_ZeroLengthCert(t *testing.T) {
+// TestCertAndChainShareAnID: the two are separate records.
+func TestCertAndChainShareAnID(t *testing.T) {
 	ctx := context.Background()
-	store := newMockKVStore()
-	cs, err := NewKVStoreCertStorage(store)
+	cs, err := NewKVStoreCertStorage(newMockKVStore(t))
 	require.NoError(t, err)
+	leaf, root := generateTestCert(t, "leaf"), generateTestCert(t, "root")
+	require.NoError(t, cs.SaveCert(ctx, "same", leaf))
+	require.NoError(t, cs.SaveCertChain(ctx, "same", []*x509.Certificate{leaf, root}))
+	require.NoError(t, cs.DeleteCert(ctx, "same"))
 
-	// Write a length header of zero.
-	data := []byte{0x00, 0x00, 0x00, 0x00}
-	store.mu.Lock()
-	store.data["certs/chain/zerolen"] = data
-	store.mu.Unlock()
-
-	retrieved, err := cs.GetCertChain(ctx, "zerolen")
-	assert.Nil(t, retrieved)
-	assert.ErrorIs(t, err, ErrChainCorrupted)
+	chain, err := cs.GetCertChain(ctx, "same")
+	require.NoError(t, err)
+	assert.Len(t, chain, 2)
 }
 
 // ---------------------------------------------------------------------------
@@ -514,7 +485,7 @@ func TestGetCertChain_ZeroLengthCert(t *testing.T) {
 
 func TestListCerts_Success(t *testing.T) {
 	ctx := context.Background()
-	store := newMockKVStore()
+	store := newMockKVStore(t)
 	cs, err := NewKVStoreCertStorage(store)
 	require.NoError(t, err)
 
@@ -531,18 +502,12 @@ func TestListCerts_Success(t *testing.T) {
 
 	ids, err := cs.ListCerts(ctx)
 	require.NoError(t, err)
-	assert.Len(t, ids, 2)
-	assert.Contains(t, ids, "alpha")
-	assert.Contains(t, ids, "beta")
-	// Verify chain is NOT included.
-	for _, id := range ids {
-		assert.NotContains(t, id, "chain/")
-	}
+	assert.Equal(t, []string{"alpha", "beta"}, ids, "chains are not listed")
 }
 
 func TestListCerts_Empty(t *testing.T) {
 	ctx := context.Background()
-	store := newMockKVStore()
+	store := newMockKVStore(t)
 	cs, err := NewKVStoreCertStorage(store)
 	require.NoError(t, err)
 
@@ -553,7 +518,7 @@ func TestListCerts_Empty(t *testing.T) {
 
 func TestListCerts_StorageFailure(t *testing.T) {
 	ctx := context.Background()
-	store := newMockKVStore()
+	store := newMockKVStore(t)
 	store.failList = true
 	cs, err := NewKVStoreCertStorage(store)
 	require.NoError(t, err)
@@ -569,7 +534,7 @@ func TestListCerts_StorageFailure(t *testing.T) {
 
 func TestCertExists_True(t *testing.T) {
 	ctx := context.Background()
-	store := newMockKVStore()
+	store := newMockKVStore(t)
 	cs, err := NewKVStoreCertStorage(store)
 	require.NoError(t, err)
 
@@ -584,7 +549,7 @@ func TestCertExists_True(t *testing.T) {
 
 func TestCertExists_False(t *testing.T) {
 	ctx := context.Background()
-	store := newMockKVStore()
+	store := newMockKVStore(t)
 	cs, err := NewKVStoreCertStorage(store)
 	require.NoError(t, err)
 
@@ -595,7 +560,7 @@ func TestCertExists_False(t *testing.T) {
 
 func TestCertExists_EmptyID(t *testing.T) {
 	ctx := context.Background()
-	store := newMockKVStore()
+	store := newMockKVStore(t)
 	cs, err := NewKVStoreCertStorage(store)
 	require.NoError(t, err)
 
@@ -609,7 +574,7 @@ func TestCertExists_EmptyID(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 func TestClose_Success(t *testing.T) {
-	store := newMockKVStore()
+	store := newMockKVStore(t)
 	cs, err := NewKVStoreCertStorage(store)
 	require.NoError(t, err)
 
@@ -618,7 +583,7 @@ func TestClose_Success(t *testing.T) {
 }
 
 func TestClose_Idempotent(t *testing.T) {
-	store := newMockKVStore()
+	store := newMockKVStore(t)
 	cs, err := NewKVStoreCertStorage(store)
 	require.NoError(t, err)
 
@@ -626,42 +591,6 @@ func TestClose_Idempotent(t *testing.T) {
 	assert.NoError(t, err)
 	err = cs.Close()
 	assert.NoError(t, err)
-}
-
-// ---------------------------------------------------------------------------
-// Encoding round-trip tests
-// ---------------------------------------------------------------------------
-
-func TestEncodeDecode_SingleCert(t *testing.T) {
-	cert := generateTestCert(t, "roundtrip-single")
-	chain := []*x509.Certificate{cert}
-
-	encoded := encodeCertChain(chain)
-	decoded, err := decodeCertChain(encoded)
-	require.NoError(t, err)
-	require.Len(t, decoded, 1)
-	assert.Equal(t, cert.Raw, decoded[0].Raw)
-}
-
-func TestEncodeDecode_MultipleCerts(t *testing.T) {
-	cert1 := generateTestCert(t, "roundtrip-1")
-	cert2 := generateTestCert(t, "roundtrip-2")
-	cert3 := generateTestCert(t, "roundtrip-3")
-	chain := []*x509.Certificate{cert1, cert2, cert3}
-
-	encoded := encodeCertChain(chain)
-	decoded, err := decodeCertChain(encoded)
-	require.NoError(t, err)
-	require.Len(t, decoded, 3)
-	for i, cert := range chain {
-		assert.Equal(t, cert.Raw, decoded[i].Raw)
-	}
-}
-
-func TestDecodeCertChain_EmptyData(t *testing.T) {
-	decoded, err := decodeCertChain([]byte{})
-	assert.Nil(t, decoded)
-	assert.ErrorIs(t, err, ErrChainCorrupted)
 }
 
 // ---------------------------------------------------------------------------
@@ -684,7 +613,7 @@ func TestNilCertInChainError_Is(t *testing.T) {
 
 func TestSaveCert_Overwrite(t *testing.T) {
 	ctx := context.Background()
-	store := newMockKVStore()
+	store := newMockKVStore(t)
 	cs, err := NewKVStoreCertStorage(store)
 	require.NoError(t, err)
 
@@ -709,7 +638,7 @@ func TestSaveCert_Overwrite(t *testing.T) {
 
 func TestSaveCertChain_Overwrite(t *testing.T) {
 	ctx := context.Background()
-	store := newMockKVStore()
+	store := newMockKVStore(t)
 	cs, err := NewKVStoreCertStorage(store)
 	require.NoError(t, err)
 

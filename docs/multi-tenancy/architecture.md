@@ -142,8 +142,8 @@ are go-qrdb's:
 
 Each key in QuicBaaS's KMS service can carry a policy of allowed principals and
 operations. It is stored under `kms:policy:<keyID>` and checked inside the
-service. Each key use is reported to a `KMSKeyUseAuditLogger` when the service
-is given one. The check belongs to that service and is not a go-qrdb authorization decision. The `kms` row of the
+service. Each key use is recorded in the node's audit log
+([key-use records](../audit-logging/engineering.md#key-use-records)). The check belongs to that service and is not a go-qrdb authorization decision. The `kms` row of the
 [SPEC](../SPEC.md) plans the removal of the whole service; key management is
 go-xkms's:
 [key management](https://github.com/automate-the-things/go-xkms/blob/main/docs/key-management/architecture.md).

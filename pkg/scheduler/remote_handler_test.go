@@ -3,6 +3,8 @@ package scheduler
 import (
 	"context"
 	"errors"
+	"runtime"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -106,6 +108,85 @@ func TestRemoteHandler_TheWorkerCompletesTheRun(t *testing.T) {
 	if len(executions) != 1 || executions[0].Status != JobStatusCompleted || executions[0].Output != "renewed" {
 		t.Fatalf("history is %+v, want one completed run with the worker's message", executions)
 	}
+}
+
+// TestRemoteHandler_AListedRunTakesItsResultBeforeItsExecutionWaits: a worker
+// can list a run from the moment it is stored as Running, before its execution
+// waits on the result. A result reported in between is taken, and recorded
+// once.
+func TestRemoteHandler_AListedRunTakesItsResultBeforeItsExecutionWaits(t *testing.T) {
+	for name, newEngine := range map[string]func(*testing.T) (*SchedulerEngine, *mockJobStorage){
+		"standalone": func(*testing.T) (*SchedulerEngine, *mockJobStorage) {
+			storage := newMockJobStorage()
+			return New(DefaultConfig(), storage), storage
+		},
+		"clustered": func(t *testing.T) (*SchedulerEngine, *mockJobStorage) {
+			storage := newConcludingStorage()
+			return clusteredNode(t, storage, "node-1"), storage.mockJobStorage
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			engine, storage := newEngine(t)
+			// The Running write is stored and does not return until release:
+			// the run is listed and its execution does not wait on it yet.
+			release := make(chan struct{})
+			letGo := sync.OnceFunc(func() { close(release) })
+			defer letGo()
+			storage.afterUpdateJob = func(stored *Job) {
+				if stored.Status == JobStatusRunning {
+					<-release
+				}
+			}
+			job := seedRunningJob(t, storage, remoteJob(time.Minute))
+
+			done := fire(engine, job)
+			run := openRun(t, engine, job.ID)
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			result := &JobResult{Success: true, Message: "renewed"}
+			reported := make(chan error, 1)
+			go func() { reported <- engine.CompleteRemoteRun(ctx, run.RemoteRunRef, result, nil) }()
+			for !completionAwaitsJobLock() {
+				select {
+				case err := <-reported:
+					t.Fatalf("a result reported before the execution waits on it: answered %v, want it held until the execution waits", err)
+				case <-ctx.Done():
+					t.Fatal("the report neither returned nor waited for the execution")
+				case <-time.After(time.Millisecond):
+				}
+			}
+			letGo()
+			if err := <-reported; err != nil {
+				t.Fatalf("a result reported before the execution waits on it: %v, want it recorded", err)
+			}
+			waitDone(t, done)
+
+			if stored := storedJob(t, storage, job.ID); stored.Status != JobStatusPending || stored.RunCount != 1 {
+				t.Fatalf("STORED job is %s with %d runs, want pending with 1", stored.Status, stored.RunCount)
+			}
+			executions := history(t, storage, job.ID)
+			if len(executions) != 1 || executions[0].Status != JobStatusCompleted || executions[0].Output != "renewed" {
+				t.Fatalf("history is %+v, want one completed run with the worker's message", executions)
+			}
+			if err := engine.CompleteRemoteRun(ctx, run.RemoteRunRef, result, nil); !errors.Is(err, ErrRemoteRunNotOpen) {
+				t.Fatalf("a second report of the recorded run: %v, want ErrRemoteRunNotOpen", err)
+			}
+		})
+	}
+}
+
+// completionAwaitsJobLock reports whether a CompleteRemoteRun call is taking a
+// mutex, read from the goroutine stacks. While a test holds an execution under
+// its job's stripe lock, that is the lock the call waits for.
+func completionAwaitsJobLock() bool {
+	buf := make([]byte, 1<<20)
+	buf = buf[:runtime.Stack(buf, true)]
+	for _, stack := range strings.Split(string(buf), "\n\n") {
+		if strings.Contains(stack, ").CompleteRemoteRun(") && strings.Contains(stack, "sync.(*Mutex).Lock(") {
+			return true
+		}
+	}
+	return false
 }
 
 // TestRemoteHandler_AStandaloneEngineReportsAFailedOutcomeWrite: a
