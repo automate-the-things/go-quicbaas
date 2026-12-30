@@ -6,6 +6,7 @@ package grpc
 import (
 	"context"
 	"net"
+	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -86,10 +87,12 @@ func TestTrustedCAListener_RefusesServiceKind(t *testing.T) {
 // gets the IDevID and its IAK; one without it is refused, and an ek or ak
 // request, which has no evidence, never reaches the certificate service.
 func TestTrustedCAListener_IssueDeviceIdentity(t *testing.T) {
-	var got *service.IssueDeviceIdentityRequest
+	// The handler runs on the server's goroutine: the request it captures
+	// crosses to the test through an atomic pointer.
+	var got atomic.Pointer[service.IssueDeviceIdentityRequest]
 	svc := &deviceCertFacade{certs: &mockCertificateService{
 		IssueDeviceIdentityFunc: func(_ context.Context, req *service.IssueDeviceIdentityRequest) (*service.IssueDeviceIdentityResponse, error) {
-			got = req
+			got.Store(req)
 			return &service.IssueDeviceIdentityResponse{CertificatePEM: []byte("IDEVID"), IAKCertificatePEM: []byte("IAK")}, nil
 		},
 	}}
@@ -97,21 +100,22 @@ func TestTrustedCAListener_IssueDeviceIdentity(t *testing.T) {
 
 	_, err := dialTrustedCA(t, svc, certsRead).IssueDeviceIdentity(asTenant("acme"), req)
 	wantGRPCCode(t, err, codes.PermissionDenied)
-	require.Nil(t, got)
+	require.Nil(t, got.Load())
 
 	client := dialTrustedCA(t, svc, certsGenerate)
 	for _, kind := range []string{"ek", "ak"} {
 		_, err = client.IssueDeviceIdentity(asTenant("acme"), &pb.TrustedCAIssueDeviceIdentityRequest{Type: kind, DeviceId: "dev"})
 		wantGRPCCode(t, err, codes.Unimplemented)
 	}
-	require.Nil(t, got)
+	require.Nil(t, got.Load())
 
 	resp, err := client.IssueDeviceIdentity(asTenant("acme"), req)
 	require.NoError(t, err)
 	require.Equal(t, []byte("IDEVID"), resp.CertificatePem)
 	require.Equal(t, []byte("IAK"), resp.IakCertificatePem)
-	require.Equal(t, "dev", got.DeviceID)
-	require.Equal(t, "acme", got.TenantID)
+	require.NotNil(t, got.Load())
+	require.Equal(t, "dev", got.Load().DeviceID)
+	require.Equal(t, "acme", got.Load().TenantID)
 }
 
 // TestTrustedCAListener_IssueDeviceIdentityIsSystemTenantOnly runs the real

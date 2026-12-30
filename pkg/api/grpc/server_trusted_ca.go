@@ -277,12 +277,26 @@ func (s *trustedCAServer) EnrollDevice(ctx context.Context, req *pb.TrustedCAEnr
 // verb on every other transport: it binds the tenant and refuses any but the
 // system tenant. An EK or AK is refused before the facade is reached, as
 // IssueEKCertificate and IssueAKCertificate refuse it.
+// auditSource is the audit log source of the service facade, or nil when the
+// facade yields none.
+func (s *trustedCAServer) auditSource() service.AuditLoggerSource {
+	if source, ok := s.service.(service.AuditLoggerSource); ok {
+		return source
+	}
+	return nil
+}
+
 func (s *trustedCAServer) IssueDeviceIdentity(ctx context.Context, req *pb.TrustedCAIssueDeviceIdentityRequest) (*pb.TrustedCAIssueDeviceIdentityResponse, error) {
 	if req == nil {
 		return nil, status.Error(codes.InvalidArgument, "request is nil")
 	}
 	if req.Type == service.DeviceIdentityTypeEK || req.Type == service.DeviceIdentityTypeAK {
-		return nil, trustedCAError(&xkmsca.XKMSCATCGEvidenceRequiredError{Op: "issue " + req.Type + " certificate"})
+		// The request has no field for the key, so the certificate service
+		// is not called: it could only answer for the missing key. The
+		// refusal is audited here, once, as every other route audits it.
+		refusal := &xkmsca.XKMSCATCGEvidenceRequiredError{Op: "issue " + req.Type + " certificate"}
+		xkmsca.AuditBareKeyRefusal(ctx, s.auditSource(), req.Type, req.DeviceId, req.TenantId, refusal)
+		return nil, trustedCAError(refusal)
 	}
 	certs := s.service.Certificate()
 	if certs == nil {
