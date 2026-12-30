@@ -34,6 +34,11 @@ type Definition struct {
 	// unit that is not the supervisor's user can still report readiness and
 	// keep-alives. Nil runs the unit as the supervisor's own user.
 	User *Identity
+	// Confinement, when set, makes this a unit of class process: ExecLauncher
+	// runs it with exactly the rights Confinement and User name, and starts
+	// nothing when it cannot. Nil runs a plain child, which sees the node as
+	// the supervisor does.
+	Confinement *Confinement
 	// After names the units that must be ready before this one starts
 	// (supervision.after).
 	After []string
@@ -156,10 +161,12 @@ type Launcher interface {
 }
 
 // ExecLauncher runs a unit's Command as a plain child of this process, born
-// into the unit's cgroup leaf.
+// into the unit's cgroup leaf. A unit with a Confinement it starts through the
+// child step (RunChild).
 type ExecLauncher struct {
 	// Env is the base environment; nil means this process's environment.
-	// The unit's own Env is appended to it.
+	// The unit's own Env is appended to it. A confined unit is never given
+	// this process's environment.
 	Env []string
 	// Stdout and Stderr receive the unit's output; nil means this process's
 	// own.
@@ -176,6 +183,9 @@ func (l *ExecLauncher) Launch(ctx context.Context, spec Spec) (Child, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, &UnitLaunchError{Unit: def.Name, Cause: err}
 	}
+	if def.Confinement != nil {
+		return l.launchConfined(ctx, spec)
+	}
 	cmd := exec.CommandContext(context.WithoutCancel(ctx), def.Command, def.Args...) // #nosec G204 -- the command is the unit's definition
 	base := l.Env
 	if base == nil {
@@ -183,14 +193,7 @@ func (l *ExecLauncher) Launch(ctx context.Context, spec Spec) (Child, error) {
 	}
 	base = append(append([]string(nil), base...), def.Env...)
 	cmd.Env = launchEnv(base, spec)
-	cmd.Stdout = os.Stdout
-	cmd.Stderr = os.Stderr
-	if l.Stdout != nil {
-		cmd.Stdout = l.Stdout
-	}
-	if l.Stderr != nil {
-		cmd.Stderr = l.Stderr
-	}
+	cmd.Stdout, cmd.Stderr = l.output()
 	cmd.SysProcAttr = sysProcAttr(spec)
 	// A later cancellation of ctx does not signal the unit: the supervisor
 	// sends SIGTERM once and escalates to SIGKILL after StopTimeout.
@@ -200,19 +203,38 @@ func (l *ExecLauncher) Launch(ctx context.Context, spec Spec) (Child, error) {
 	return &execChild{cmd: cmd}, nil
 }
 
+// output is where a unit writes.
+func (l *ExecLauncher) output() (stdout, stderr *os.File) {
+	stdout, stderr = os.Stdout, os.Stderr
+	if l.Stdout != nil {
+		stdout = l.Stdout
+	}
+	if l.Stderr != nil {
+		stderr = l.Stderr
+	}
+	return stdout, stderr
+}
+
 // parentDeathSignal is what the kernel sends a unit when its supervisor
 // dies, so a supervisor that dies never leaves an unsupervised unit running.
 const parentDeathSignal = syscall.SIGKILL
 
 // sysProcAttr builds the unit's clone attributes: its own process group,
 // the unit's identity when it has one (with no supplementary groups), the
-// cgroup leaf to be born into, and the parent-death signal.
+// cgroup leaf to be born into, and the parent-death signal. A confined unit is
+// born into its own mount and network namespaces with the supervisor's
+// identity, which the child step gives up for the unit's.
 func sysProcAttr(spec Spec) *syscall.SysProcAttr {
 	attr := &syscall.SysProcAttr{
 		Setpgid:   true,
 		Pdeathsig: parentDeathSignal,
 	}
-	if user := spec.Definition.User; user != nil {
+	if c := spec.Definition.Confinement; c != nil {
+		attr.Cloneflags = syscall.CLONE_NEWNS
+		if !c.HostNetwork {
+			attr.Cloneflags |= syscall.CLONE_NEWNET
+		}
+	} else if user := spec.Definition.User; user != nil {
 		attr.Credential = &syscall.Credential{Uid: user.UID, Gid: user.GID}
 	}
 	if spec.CgroupFD >= 0 {
