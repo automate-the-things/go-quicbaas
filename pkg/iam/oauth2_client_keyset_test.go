@@ -18,6 +18,7 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -25,8 +26,6 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
-
-	"github.com/jeremyhahn/go-xkms/pkg/netguard"
 
 	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 )
@@ -70,6 +69,23 @@ type testClock struct{ offset atomic.Int64 }
 func (c *testClock) now() time.Time          { return time.Now().Add(time.Duration(c.offset.Load())) }
 func (c *testClock) advance(d time.Duration) { c.offset.Add(int64(d)) }
 
+// testAddressRefusedError is the refusal of the transports of these tests;
+// the guard of the server has its own.
+type testAddressRefusedError struct{}
+
+func (testAddressRefusedError) Error() string { return "address refused by the test transport" }
+
+func testAddressRefused(err error) bool {
+	var refused testAddressRefusedError
+	return errors.As(err, &refused)
+}
+
+// testKeySetTransport is a plain transport that may connect to the loopback
+// address the guard of the server refuses.
+func testKeySetTransport() ClientKeySetTransport {
+	return ClientKeySetTransport{Transport: &http.Transport{}, AddressRefused: testAddressRefused}
+}
+
 // keySetAuth returns an authenticator that may connect to server, which
 // listens on the loopback address the production guard refuses.
 func keySetAuth(storage AppStorage, server *keySetServer, clock *testClock) MTLSClientAuthenticator {
@@ -77,7 +93,7 @@ func keySetAuth(storage AppStorage, server *keySetServer, clock *testClock) MTLS
 	roots.AddCert(server.Certificate())
 	return &selfSignedClientAuth{storage: storage, certificates: &ClientCertificateVerifier{
 		now:     time.Now,
-		keySets: newClientKeySets(clock.now, netguard.AllowAll, roots),
+		keySets: newClientKeySets(clock.now, testKeySetTransport(), roots),
 	}}
 }
 
@@ -165,23 +181,85 @@ func TestSelfSignedAuth_JWKSURIReadsAreBounded(t *testing.T) {
 	}
 }
 
-// TestSelfSignedAuth_JWKSURIReservedAddressRefused proves the authenticator
-// the server uses never connects to a reserved address, given by number or by
-// name.
-func TestSelfSignedAuth_JWKSURIReservedAddressRefused(t *testing.T) {
+// TestSelfSignedAuth_JWKSURIWithoutTransport proves an authenticator given no
+// transport fails closed: a client that has only a jwks_uri is refused and
+// nothing is sent, while a client with a registered jwks is still accepted.
+func TestSelfSignedAuth_JWKSURIWithoutTransport(t *testing.T) {
 	t.Parallel()
+	ctx := context.Background()
 	cert := validClientCert(t, "client")
 	server := newKeySetServer(t, jwksOf(t, cert))
 
-	for _, uri := range []string{server.URL, strings.Replace(server.URL, "127.0.0.1", "localhost", 1)} {
-		_, storage, app := registerSelfSigned(t, "", uri)
-		_, err := NewSelfSignedClientAuth(storage).AuthenticateClient(context.Background(), cert, app.ClientID)
-		if !errors.Is(err, ErrMTLSKeySetAddressRefused) {
-			t.Fatalf("%s: err = %v, want ErrMTLSKeySetAddressRefused", uri, err)
+	partial := []ClientKeySetTransport{
+		{},
+		{Transport: &http.Transport{}},
+		{AddressRefused: testAddressRefused},
+	}
+	for i, transport := range partial {
+		_, storage, app := registerSelfSigned(t, "", server.URL)
+		_, err := NewSelfSignedClientAuth(storage, WithClientKeySetTransport(transport)).AuthenticateClient(ctx, cert, app.ClientID)
+		var readErr *MTLSKeySetReadError
+		if !errors.As(err, &readErr) || !strings.Contains(readErr.Reason, "no transport") || !errors.Is(err, ErrMTLSKeySetUnavailable) {
+			t.Fatalf("transport %d: err = %v, want MTLSKeySetReadError saying no transport is configured", i, err)
 		}
 	}
+	_, storage, app := registerSelfSigned(t, "", server.URL)
+	if _, err := NewSelfSignedClientAuth(storage).AuthenticateClient(ctx, cert, app.ClientID); !errors.Is(err, ErrMTLSKeySetUnavailable) {
+		t.Fatalf("no option: err = %v, want ErrMTLSKeySetUnavailable", err)
+	}
 	if got := server.reads.Load(); got != 0 {
-		t.Fatalf("the reserved address was read %d times", got)
+		t.Fatalf("an authenticator without a transport read the address %d times", got)
+	}
+
+	_, storage, app = registerSelfSigned(t, jwksOf(t, cert), "")
+	if _, err := NewSelfSignedClientAuth(storage).AuthenticateClient(ctx, cert, app.ClientID); err != nil {
+		t.Fatalf("a client with a registered jwks: %v", err)
+	}
+}
+
+// TestSelfSignedAuth_JWKSURIAddressRefusedMapped proves a refusal the
+// transport reports is the coded refusal of the address, and that nothing is
+// read.
+func TestSelfSignedAuth_JWKSURIAddressRefusedMapped(t *testing.T) {
+	t.Parallel()
+	cert := validClientCert(t, "client")
+	server := newKeySetServer(t, jwksOf(t, cert))
+	_, storage, app := registerSelfSigned(t, "", server.URL)
+	transport := ClientKeySetTransport{
+		Transport: &http.Transport{DialContext: func(context.Context, string, string) (net.Conn, error) {
+			return nil, testAddressRefusedError{}
+		}},
+		AddressRefused: testAddressRefused,
+	}
+	_, err := NewSelfSignedClientAuth(storage, WithClientKeySetTransport(transport)).AuthenticateClient(context.Background(), cert, app.ClientID)
+	if !errors.Is(err, ErrMTLSKeySetAddressRefused) {
+		t.Fatalf("err = %v, want ErrMTLSKeySetAddressRefused", err)
+	}
+	if got := server.reads.Load(); got != 0 {
+		t.Fatalf("the refused address was read %d times", got)
+	}
+}
+
+// TestSelfSignedAuth_JWKSURIBodyLimit proves a set of exactly the limit is
+// read and one byte more is refused, not cut.
+func TestSelfSignedAuth_JWKSURIBodyLimit(t *testing.T) {
+	t.Parallel()
+	cert := validClientCert(t, "client")
+	good := jwksOf(t, cert)
+	exact := good + strings.Repeat(" ", clientKeySetMaxBytes-len(good))
+
+	server := newKeySetServer(t, exact)
+	_, storage, app := registerSelfSigned(t, "", server.URL)
+	if _, err := keySetAuth(storage, server, &testClock{}).AuthenticateClient(context.Background(), cert, app.ClientID); err != nil {
+		t.Fatalf("a set of exactly the limit: %v", err)
+	}
+
+	over := newKeySetServer(t, exact+" ")
+	_, storage, app = registerSelfSigned(t, "", over.URL)
+	_, err := keySetAuth(storage, over, &testClock{}).AuthenticateClient(context.Background(), cert, app.ClientID)
+	var tooLarge *MTLSKeySetTooLargeError
+	if !errors.As(err, &tooLarge) || tooLarge.Limit != clientKeySetMaxBytes || !errors.Is(err, ErrMTLSKeySetUnavailable) {
+		t.Fatalf("a set one byte over the limit: err = %v, want MTLSKeySetTooLargeError", err)
 	}
 }
 
@@ -282,7 +360,7 @@ func TestSelfSignedAuth_JWKSURIOtherKeysIgnored(t *testing.T) {
 func TestClientKeySets_ForgetsUnusedAddresses(t *testing.T) {
 	t.Parallel()
 	clock := &testClock{}
-	sets := newClientKeySets(clock.now, nil, nil)
+	sets := newClientKeySets(clock.now, ClientKeySetTransport{}, nil)
 	sets.entry("https://a.example/")
 	sets.entry("https://b.example/")
 	clock.advance(clientKeySetTTL)

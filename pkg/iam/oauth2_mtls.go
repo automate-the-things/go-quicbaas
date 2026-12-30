@@ -190,10 +190,28 @@ type selfSignedClientAuth struct {
 	certificates *ClientCertificateVerifier
 }
 
+// SelfSignedClientAuthOption configures NewSelfSignedClientAuth.
+type SelfSignedClientAuthOption func(*selfSignedClientAuthOptions)
+
+type selfSignedClientAuthOptions struct {
+	keySetTransport ClientKeySetTransport
+}
+
+// WithClientKeySetTransport sets the transport a client's jwks_uri is read
+// with. Without it no jwks_uri is read: such clients are refused, and clients
+// with a registered jwks or a pinned thumbprint are not affected.
+func WithClientKeySetTransport(transport ClientKeySetTransport) SelfSignedClientAuthOption {
+	return func(o *selfSignedClientAuthOptions) { o.keySetTransport = transport }
+}
+
 // NewSelfSignedClientAuth creates an authenticator for clients of the method
 // self_signed_tls_client_auth.
-func NewSelfSignedClientAuth(storage AppStorage) MTLSClientAuthenticator {
-	return &selfSignedClientAuth{storage: storage, certificates: NewClientCertificateVerifier()}
+func NewSelfSignedClientAuth(storage AppStorage, opts ...SelfSignedClientAuthOption) MTLSClientAuthenticator {
+	var o selfSignedClientAuthOptions
+	for _, opt := range opts {
+		opt(&o)
+	}
+	return &selfSignedClientAuth{storage: storage, certificates: NewClientCertificateVerifier(o.keySetTransport)}
 }
 
 // AuthenticateClient verifies that cert is one of the client's certificates

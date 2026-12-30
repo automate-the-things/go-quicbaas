@@ -27,15 +27,13 @@ import (
 //
 // WHY THE RUNNER MEASURES THEM. The charter's first check is "is it already
 // done?", and the honest way to answer it is to look at the checkout. A
-// frontier model does; a small one does not. Measured on the NPU
-// (2026-09-21): on a short prompt an 8B model called the run_command tool, on the
-// real ~7k-token triage prompt it never once did — tool_uses=0 on every turn
-// of the day — and wrote "I have examined the code" regardless. Its verdicts
-// were ungrounded by construction. Asking harder does not change that; the
-// owner's standing rule does: work that is deterministic is done in Go, not
-// bought from a model. So the runner extracts what the issue names — the
-// file paths and the code identifiers — asks git whether each exists in the
-// checkout at the head being judged, and puts the answers in the prompt.
+// frontier model does; a small one does not: on a prompt the length of
+// triage's it calls no tool at all and writes "I have examined the code"
+// regardless, so its verdict is ungrounded by construction. Asking harder does
+// not change that. Work that is deterministic is done in Go, not bought from a
+// model. So the runner extracts what the issue names — the file paths and the
+// code identifiers — asks git whether each exists in the checkout at the head
+// being judged, and puts the answers in the prompt.
 // Every rung benefits: a frontier model spends fewer tool rounds, and a small
 // one gets the evidence it would not have fetched.
 //
@@ -144,11 +142,11 @@ func MeasureTriageFacts(
 	for _, p := range probes.Paths {
 		// THE PATH AS WRITTEN, AND THE SAME PATH AT ANY DEPTH. A pathspec is
 		// read from the repository root, so an issue that names a file by its
-		// base name — "canonicalconformance_integration_test.go", which lives
-		// in pkg/luks2 — was reported ABSENT, and triage parked go-luks2#209
-		// as needs-info on that false fact every pass (2026-09-22, 09-25).
-		// The extracted path holds no glob characters (triagePathPattern), so
-		// the glob form matches only the path itself, under any directory.
+		// base name while it lives in a package directory would be reported
+		// ABSENT, and triage would park the issue as needs-info on that false
+		// fact every pass. The extracted path holds no glob characters
+		// (triagePathPattern), so the glob form matches only the path itself,
+		// under any directory.
 		result, err := exec(&orchestration.ExecSpec{
 			Cmd:     []string{gitCommand, "ls-files", "--", p, triageAnyDepth(p)},
 			WorkDir: workDir,
