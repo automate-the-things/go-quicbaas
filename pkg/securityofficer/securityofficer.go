@@ -115,17 +115,21 @@ func Require(ctx context.Context, identity *qrdbsdk.Identity, resource, action s
 		}
 		return &RoleUnresolvedError{Cause: err}
 	}
-	if slices.Contains(identity.Roles, soID) {
-		return nil
-	}
-	// A platform bearer reaches the authorizer with the scp its account's
-	// roles granted at issuance and the account's verified uid, but no role
-	// identifiers, so the inner decision admits it on the scope alone. The
-	// scope never admits here: the roles the account holds now, read from
-	// the same store, decide.
-	stored, ok := roles.(StoredRoles)
 	userID := auth.SubjectFromIdentity(identity).UserID
-	if !ok || userID == 0 {
+	if userID == 0 {
+		// The identity names no account to read, so the roles its
+		// authenticator resolved decide.
+		if slices.Contains(identity.Roles, soID) {
+			return nil
+		}
+		return deny(identity.Subject, ReasonRoleMissing)
+	}
+	// A token names its account by the verified uid. The scope and the roles
+	// it carries date from its issuance and never admit here: the roles the
+	// account holds now, read from the same store, decide, so a revoked
+	// Security Officer is refused at once.
+	stored, ok := roles.(StoredRoles)
+	if !ok {
 		return deny(identity.Subject, ReasonRoleMissing)
 	}
 	held, err := stored.StoredRoleIDs(lookupCtx, qrdbsdk.SystemTenantID, userID)
