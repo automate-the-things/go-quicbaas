@@ -271,10 +271,13 @@ its names under `ServicePlaneRuntime.Domain` (default: the trust domain).
 **Placement** reuses `pkg/scheduler/placement`. A plane composed with a
 service placer (`ServicePlaneRuntime.Placer`, `Config.ServicePlacer`, apart
 from the job runs' `Config.Placer`) asks the engine, under the service's
-tenant, for the node of each instance (`<name>-<ordinal>.<namespace>`) before
-its first launch, before anything is granted: a placement no node satisfies
-refuses the deploy with `ErrPlacement` and leaves nothing behind. The record
-keeps the node and the placed workload; the node's launcher runs only an
+tenant, for the node of the service's instance (`<name>-0.<namespace>`)
+before its first launch, before anything is granted: a placement no node
+satisfies refuses the deploy with `ErrPlacement` and leaves nothing behind,
+and a deploy that granted nothing releases its placement. The record keeps
+the node and the placed workload; a launch that fails leaves the service
+halted and still placed, for a resume or an undeploy. A rollout's slot
+instances run on the node of the record and are not placed apart; the node's launcher runs only an
 instance placed on its own node and answers any other with
 `ServiceNodeUnreachableError`. Undeploy deletes the records the service
 owns, then releases the placement, then removes the record. A plane
