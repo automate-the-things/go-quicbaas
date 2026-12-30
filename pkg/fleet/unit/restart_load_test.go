@@ -2,6 +2,7 @@ package unit
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -113,8 +114,12 @@ func restartEachInTurn(t *testing.T, bounce func(s *Supervisor, name string) err
 			assert.Eventually(t, func() bool { return readCount(path) > was }, 10*time.Second, 5*time.Millisecond,
 				"%s stopped counting while %s restarted", other.name, target.name)
 		}
-		// The new process counts too: its file is written afresh.
-		require.NoError(t, os.Remove(counters[target.name]))
+		// The new process counts too: its file is written afresh. A unit
+		// writes its first count only on its first tick, after READY=1, so
+		// one stopped before that tick may have left no file to remove.
+		if err := os.Remove(counters[target.name]); !errors.Is(err, os.ErrNotExist) {
+			require.NoError(t, err)
+		}
 		require.Eventually(t, func() bool { return readCount(counters[target.name]) > 0 }, 10*time.Second, 5*time.Millisecond)
 	}
 	// The supervisor itself never stopped: it still starts units.
@@ -138,4 +143,36 @@ func TestSupervisor_StopAndStartOneUnitLeavesTheOthersRunning(t *testing.T) {
 		}
 		return s.Start(context.Background(), name)
 	})
+}
+
+// An operator stops a dependency while its dependent stays up: restarting
+// the dependent under load neither brings the dependency back nor touches
+// the dependent or any other unit; it is refused (#3689).
+func TestSupervisor_RestartLeavesADeliberatelyStoppedDependencyDown(t *testing.T) {
+	s, counters := loadNode(t)
+	require.NoError(t, s.Stop(testCtx(t), "a"))
+	before, counts := map[string]int{}, map[string]int{}
+	for _, name := range []string{"b", "c", "d"} {
+		before[name], _ = s.PID(name)
+		require.NotZero(t, before[name], name)
+		counts[name] = readCount(counters[name])
+	}
+
+	var notReady *DependencyNotReadyError
+	require.ErrorAs(t, s.Restart(testCtx(t), "b"), &notReady)
+	assert.Equal(t, "a", notReady.Dependency)
+	require.ErrorAs(t, s.Start(testCtx(t), "b"), &notReady)
+
+	state, err := s.Status("a")
+	require.NoError(t, err)
+	assert.Equal(t, Stopped, state, "a stopped dependency was started again")
+	pid, _ := s.PID("a")
+	assert.Zero(t, pid)
+	for _, name := range []string{"b", "c", "d"} {
+		pid, _ := s.PID(name)
+		assert.Equal(t, before[name], pid, "%s was touched by the refused restart", name)
+		path, was := counters[name], counts[name]
+		assert.Eventually(t, func() bool { return readCount(path) > was }, 10*time.Second, 5*time.Millisecond,
+			"%s stopped counting", name)
+	}
 }

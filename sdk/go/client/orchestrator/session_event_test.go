@@ -1,0 +1,103 @@
+// Copyright (c) 2025 Jeremy Hahn
+// Copyright (c) 2025 Automate The Things, LLC
+//
+// This file is part of go-quicbaas.
+//
+// go-quicbaas is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+package orchestrator
+
+import (
+	"testing"
+)
+
+func TestSessionEventEnvelope_Event(t *testing.T) {
+	t.Run("assistant chunk", func(t *testing.T) {
+		env := &SessionEventEnvelope{PayloadJSON: []byte(`{"sequence":7,"session_id":"s1","tenant_id":"t1","kind":"assistant_chunk",` +
+			`"assistant_chunk":{"text":"hello","stop_reason":"end_turn","usage":{"input_tokens":3,"output_tokens":5,` +
+			`"cache_creation_input_tokens":2,"cache_read_input_tokens":1}}}`)}
+		evt, err := env.Event()
+		if err != nil {
+			t.Fatalf("Event: %v", err)
+		}
+		if evt.Sequence != 7 || evt.SessionID != "s1" || evt.TenantID != "t1" || evt.Kind != KindAssistantChunk {
+			t.Fatalf("header = %+v", evt)
+		}
+		c := evt.AssistantChunk
+		if c == nil {
+			t.Fatal("AssistantChunk is nil")
+		}
+		if c.Text != "hello" {
+			t.Errorf("Text = %q", c.Text)
+		}
+		if c.StopReason != "end_turn" {
+			t.Errorf("StopReason = %q", c.StopReason)
+		}
+		if c.Usage == nil {
+			t.Fatal("Usage is nil")
+		}
+		want := TokenUsage{InputTokens: 3, OutputTokens: 5, CacheCreationInputTokens: 2, CacheReadInputTokens: 1}
+		if *c.Usage != want {
+			t.Errorf("Usage = %+v, want %+v", *c.Usage, want)
+		}
+	})
+
+	t.Run("tool invocation", func(t *testing.T) {
+		env := &SessionEventEnvelope{PayloadJSON: []byte(`{"sequence":2,"kind":"tool_invocation",` +
+			`"tool_invocation":{"invocation_id":"inv-1","name":"Bash","args":{"command":"ls -la","n":[1,2]}}}`)}
+		evt, err := env.Event()
+		if err != nil {
+			t.Fatalf("Event: %v", err)
+		}
+		ti := evt.ToolInvocation
+		if ti == nil {
+			t.Fatal("ToolInvocation is nil")
+		}
+		if ti.InvocationID != "inv-1" || ti.Name != "Bash" {
+			t.Errorf("ToolInvocation = %+v", ti)
+		}
+		if got, want := string(ti.Args), `{"command":"ls -la","n":[1,2]}`; got != want {
+			t.Errorf("Args = %s, want %s", got, want)
+		}
+	})
+
+	t.Run("unknown kind", func(t *testing.T) {
+		env := &SessionEventEnvelope{PayloadJSON: []byte(`{"sequence":3,"kind":"from_the_future"}`)}
+		evt, err := env.Event()
+		if err != nil {
+			t.Fatalf("Event: %v", err)
+		}
+		if evt.Kind != SessionEventKind("from_the_future") {
+			t.Errorf("Kind = %q", evt.Kind)
+		}
+	})
+}
+
+func TestSessionEventEnvelope_EventRefusesBadInput(t *testing.T) {
+	cases := []struct {
+		name string
+		env  *SessionEventEnvelope
+	}{
+		{"nil envelope", nil},
+		{"empty payload", &SessionEventEnvelope{}},
+		{"not JSON", &SessionEventEnvelope{PayloadJSON: []byte("not json")}},
+		{"wrong-typed field", &SessionEventEnvelope{PayloadJSON: []byte(`{"sequence":"x"}`)}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			evt, err := tc.env.Event()
+			if err == nil {
+				t.Fatalf("Event() = %+v, want an error", evt)
+			}
+			if evt != nil {
+				t.Errorf("Event() returned an event with the error: %+v", evt)
+			}
+		})
+	}
+}

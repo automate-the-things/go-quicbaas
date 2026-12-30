@@ -24,6 +24,7 @@ import (
 	"time"
 
 	softwarefactoryworker "github.com/jeremyhahn/go-quicbaas/deployments/agents/software-factory-worker"
+	sdktransport "github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
 )
 
 // DefaultNPMRegistryURL is the public npm registry.
@@ -71,12 +72,12 @@ func NewNPMRegistry(baseURL string, client *http.Client) (*NPMRegistry, error) {
 		return nil, &InvalidConfigError{Field: "npm_registry_url", Message: "must be an absolute https URL"}
 	}
 	if client == nil {
-		client = &http.Client{Timeout: defaultRegistryTimeout}
+		client = sdktransport.NewTLS13Client(defaultRegistryTimeout)
 	}
 	c := *client
 	base := client.Transport
 	if base == nil {
-		base = http.DefaultTransport
+		base = sdktransport.TLS13Transport()
 	}
 	c.Transport = redirectLocationGuard{base: base}
 	previous := client.CheckRedirect
@@ -192,19 +193,16 @@ func escapePackage(pkg string) string {
 	return url.PathEscape(pkg)
 }
 
-// LatestAgents reads every agent CLI's latest version.
+// LatestAgents reads every agent CLI's latest version, in the order the
+// worker image lists its CLIs (softwarefactoryworker.Agents.CLIs).
 func LatestAgents(ctx context.Context, source VersionSource) (softwarefactoryworker.Agents, error) {
-	claude, err := source.Latest(ctx, softwarefactoryworker.ClaudeCodePackage)
-	if err != nil {
-		return softwarefactoryworker.Agents{}, err
+	versions := map[string]string{}
+	for _, cli := range (softwarefactoryworker.Agents{}).CLIs() {
+		latest, err := source.Latest(ctx, cli.Package)
+		if err != nil {
+			return softwarefactoryworker.Agents{}, err
+		}
+		versions[cli.Package] = latest
 	}
-	codex, err := source.Latest(ctx, softwarefactoryworker.CodexPackage)
-	if err != nil {
-		return softwarefactoryworker.Agents{}, err
-	}
-	gemini, err := source.Latest(ctx, softwarefactoryworker.GeminiPackage)
-	if err != nil {
-		return softwarefactoryworker.Agents{}, err
-	}
-	return softwarefactoryworker.Agents{ClaudeCode: claude, Codex: codex, Gemini: gemini}, nil
+	return softwarefactoryworker.AgentsFromVersions(versions), nil
 }

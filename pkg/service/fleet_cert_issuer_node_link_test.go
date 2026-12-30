@@ -27,6 +27,8 @@ import (
 	"strings"
 	"testing"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+
 	"github.com/jeremyhahn/go-quicbaas/pkg/testutil/xkmsca"
 )
 
@@ -37,7 +39,11 @@ func nodeLinkIssuers(t *testing.T) map[string]FleetNodeCertIssuer {
 	if err != nil {
 		t.Fatalf("NewXKMSFleetNodeCertIssuer: %v", err)
 	}
-	sdk, err := NewSDKFleetNodeCertIssuer(xkmsca.NewCAService(t, "Node Link SDK Root CA"))
+	// The CA issues the tenant SPIFFE SAN of the svc kind, the identity
+	// the SDK issuer requires of a fleet node certificate.
+	sdkCA := xkmsca.NewCAService(t, "Node Link SDK Root CA")
+	sdkCA.SetSPIFFE(sdkIssuerTrustDomain, qrdbsdk.SpiffeKindService)
+	sdk, err := NewSDKFleetNodeCertIssuer(sdkCA)
 	if err != nil {
 		t.Fatalf("NewSDKFleetNodeCertIssuer: %v", err)
 	}

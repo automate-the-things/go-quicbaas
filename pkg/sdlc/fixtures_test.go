@@ -297,6 +297,11 @@ type fakeForge struct {
 	forgeType ForgeType
 	caps      ForgeCapabilities
 
+	// disarmed records every pull request DisarmMerge was asked about, in
+	// order; disarmErr, when set, fails every DisarmMerge.
+	disarmed  []int
+	disarmErr error
+
 	// branchSHA is the tip GetBranch reports; empty takes fakeForgeHeadSHA.
 	// A test moves it to model a merge landing on the default branch.
 	branchSHA string

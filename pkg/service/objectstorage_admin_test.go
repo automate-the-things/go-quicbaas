@@ -25,6 +25,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/api"
 	"github.com/jeremyhahn/go-quicbaas/pkg/catalog"
 	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/objectstore"
@@ -106,6 +107,23 @@ func (m *adminMockBackendManager) RegisterBackend(name string, cfg *catalog.Back
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.backends[name] = &adminMockBackendEntry{config: cfg}
+	return nil
+}
+
+func (m *adminMockBackendManager) ReplaceBackend(name string, cfg *catalog.BackendConfig) error {
+	return m.RegisterBackend(name, cfg)
+}
+
+func (m *adminMockBackendManager) SetBackendAttributes(name string, enabled bool, tier catalog.StorageTier) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	entry, ok := m.backends[name]
+	if !ok {
+		return errors.New("backend not found: " + name)
+	}
+	next := entry.config.Clone()
+	next.Enabled, next.Tier = enabled, tier
+	entry.config = next
 	return nil
 }
 
@@ -543,7 +561,7 @@ func TestUpdateBackend_Success(t *testing.T) {
 
 	req := &UpdateBackendRequest{
 		Name:   "test-backend",
-		Config: map[string]string{"new-setting": "value"},
+		Config: map[string]string{"path": "/tmp/updated"},
 		Tier:   StorageTierWarm,
 	}
 
@@ -552,6 +570,10 @@ func TestUpdateBackend_Success(t *testing.T) {
 	assert.NotNil(t, resp)
 	assert.Equal(t, "test-backend", resp.Name)
 	assert.NotZero(t, resp.UpdatedAt)
+
+	stored, err := backendMgr.GetBackendConfig("test-backend")
+	require.NoError(t, err)
+	assert.Equal(t, "/tmp/updated", stored.Settings["path"])
 }
 
 func TestUpdateBackend_ValidationError_NilRequest(t *testing.T) {
@@ -721,11 +743,12 @@ func TestDeleteBackend_WithMigration(t *testing.T) {
 	}
 
 	resp, err := svc.DeleteBackend(ctx, req)
-	require.NoError(t, err)
-	assert.NotNil(t, resp)
-	assert.Equal(t, "source-backend", resp.Name)
-	assert.True(t, resp.Deleted)
-	assert.Equal(t, int64(50), resp.MigratedObjects)
+	assert.Nil(t, resp)
+	var unsupported *api.BackendMigrationUnsupportedError
+	require.ErrorAs(t, err, &unsupported)
+	assert.Equal(t, "source-backend", unsupported.Backend)
+	assert.Equal(t, "target-backend", unsupported.Target)
+	assert.Contains(t, backendMgr.ListBackends(), "source-backend")
 }
 
 func TestDeleteBackend_MigrationTargetNotFound(t *testing.T) {

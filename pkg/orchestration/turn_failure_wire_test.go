@@ -293,10 +293,10 @@ func TestRemoteACPBackend_PromptReconstructsTheTurnFailure(t *testing.T) {
 			status.Error(codes.Internal, local.Error()), local),
 	})
 	backend, err := NewRemoteACPBackend(RemoteACPBackendDeps{
-		Registration: newDaemonRegistration(),
-		Backend:      "acp",
-		Logger:       &agentTestLogger{},
-		ConnDialer:   daemon.dialer(),
+		Registration:      newDaemonRegistration(),
+		Backend:           "acp",
+		Logger:            &agentTestLogger{},
+		InProcessListener: daemon.lis,
 	})
 	if err != nil {
 		t.Fatalf("NewRemoteACPBackend: %v", err)
@@ -344,10 +344,10 @@ func TestRemoteACPBackend_SpawnReconstructsTheConfigurationFault(t *testing.T) {
 			status.Error(codes.Internal, resolverErr.Error()), resolverErr),
 	})
 	backend, err := NewRemoteACPBackend(RemoteACPBackendDeps{
-		Registration: newDaemonRegistration(),
-		Backend:      "acp",
-		Logger:       &agentTestLogger{},
-		ConnDialer:   daemon.dialer(),
+		Registration:      newDaemonRegistration(),
+		Backend:           "acp",
+		Logger:            &agentTestLogger{},
+		InProcessListener: daemon.lis,
 	})
 	if err != nil {
 		t.Fatalf("NewRemoteACPBackend: %v", err)
@@ -562,10 +562,10 @@ func TestRemoteACPBackend_SpawnForwardsTheWholeAccountRequest(t *testing.T) {
 	fake := &fakeDaemonServer{spawnResp: &proto.SpawnSessionResponse{SessionId: "sess-1"}}
 	daemon := startBufconnDaemon(t, fake)
 	backend, err := NewRemoteACPBackend(RemoteACPBackendDeps{
-		Registration: newDaemonRegistration(),
-		Backend:      "acp",
-		Logger:       &agentTestLogger{},
-		ConnDialer:   daemon.dialer(),
+		Registration:      newDaemonRegistration(),
+		Backend:           "acp",
+		Logger:            &agentTestLogger{},
+		InProcessListener: daemon.lis,
 	})
 	if err != nil {
 		t.Fatalf("NewRemoteACPBackend: %v", err)
@@ -783,11 +783,11 @@ func TestRemoteACPBackend_AuditsARemotePoolExhaustion(t *testing.T) {
 			registration.Backend = "claude"
 			auditor := &recordingAuditor{}
 			backend, err := NewRemoteACPBackend(RemoteACPBackendDeps{
-				Registration: registration,
-				Backend:      "claude",
-				Logger:       &agentTestLogger{},
-				ConnDialer:   daemon.dialer(),
-				Auditor:      auditor,
+				Registration:      registration,
+				Backend:           "claude",
+				Logger:            &agentTestLogger{},
+				InProcessListener: daemon.lis,
+				Auditor:           auditor,
 			})
 			if err != nil {
 				t.Fatalf("NewRemoteACPBackend: %v", err)

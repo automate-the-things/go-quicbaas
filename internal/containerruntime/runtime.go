@@ -160,6 +160,7 @@ type Runtime struct {
 	initialized atomic.Bool
 	closed      atomic.Bool
 	volumeMu    sync.Mutex // serializes first-use initialization of named volumes
+	leftoverMu  sync.Mutex // serializes the adoption and the reclaim of leftovers
 }
 
 // namedVolume is a named volume a container mounts: its name, its directory
@@ -984,8 +985,12 @@ func (r *Runtime) awaitExit(state *containerState, process containerProcess, log
 		r.logger.Error("failed to wait for container init", "id", state.ID, "error", err)
 		exitCode = -1
 	}
-	if closeErr := logs.close(); closeErr != nil {
-		r.logger.Warn("failed to close container logs", "id", state.ID, "error", closeErr)
+	// An adopted container's init holds its own log files: this process
+	// opened none for it (logs is nil).
+	if logs != nil {
+		if closeErr := logs.close(); closeErr != nil {
+			r.logger.Warn("failed to close container logs", "id", state.ID, "error", closeErr)
+		}
 	}
 
 	now := time.Now()
