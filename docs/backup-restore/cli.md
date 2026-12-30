@@ -1,6 +1,6 @@
 # Backup & Restore — CLI
 
-> **Status: NORMATIVE** · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Last verified: 2026-12-27
 > Every verb and flag, with runnable examples. Feature folder: `docs/backup-restore/`.
 
 The `quicbaas backup` verbs ask a running node to create, list, restore,
@@ -33,12 +33,13 @@ The global `--transport` flag (default `unix`; also `grpc`, `rest`, `quic`,
 | Flag | Type | Default | Description |
 |---|---|---|---|
 | `--output` | string | `table` | Output format (`json`, `yaml`, `table`, `raw`) |
+| `--storage-type`, `--bucket`, `--region`, `--endpoint`, `--container`, `--credentials-file`, `--profile`, `--storage-path` | string | — | Not supported: the command is refused |
 
-The node writes to and reads from its own configured backup store, and no
-request can change it. On every transport, every verb refuses the storage flags
-`--storage-type`, `--bucket`, `--region`, `--endpoint`, `--container`,
-`--credentials-file`, `--profile` and `--storage-path`: the command fails and
-sends nothing to the node.
+The node uses its own configured backup storage, and no request carries a
+storage setting. A verb that gets one of the storage flags fails before it
+sends anything to the node. `--storage-type` is refused with any value, `local`
+included. The CLI reads no storage environment variable and no credentials file
+for these verbs.
 
 ## Verbs
 
@@ -51,18 +52,22 @@ quicbaas backup create <name> [flags]
 | Flag | Type | Default | Description |
 |---|---|---|---|
 | `--incremental` | bool | `false` | Ask for an incremental backup |
+| `--compression` | string | — | Not supported: the command is refused |
+| `--encryption` | string | — | Not supported: the command is refused |
+| `--encrypt-key` | string | — | Not supported: the command is refused |
 
-The node creates the backup with its configured compression and encryption. With
-`--compression`, `--encryption` or `--encrypt-key` the command fails and no
-backup is made. The output shows the compression and encryption the node reported, or
-`not reported by the node`.
+The node creates the backup with its own configured compression, encryption and
+key. With one of the three refused flags, no backup is made. The output shows the
+compression and encryption the node reported, or `not reported by the node`.
 
-Only `grpc` and `mcp` send `--incremental`. Over `grpc` it labels the backup
-incremental; over `mcp` the node ignores it (`MISSING`). Over `mcp`, `rest`,
-`quic` and `embedded` the node reads the type from the backup name: the name
-`incremental` labels the backup incremental, any other name makes it full. Over
-`unix` every backup is full. The content is the whole store in each case. The
-name itself is not stored.
+Only `grpc` carries `--incremental` to the node in a form it reads; the node then
+labels the backup incremental. `mcp` sends it too, and the node ignores it
+(`MISSING`). Over `mcp`, `rest`, `quic` and `embedded` the node
+reads the type from the backup name: the name `incremental` labels the backup
+incremental, any other name makes it full. Over `unix` every backup is full. The
+content is the whole store in each case. The output shows the type you asked for,
+not the node's label. The name itself is not stored: keep the backup ID that the
+command prints.
 
 ```bash
 quicbaas backup create nightly
@@ -77,7 +82,9 @@ quicbaas backup list [flags]
 
 | Flag | Type | Default | Description |
 |---|---|---|---|
-| `--limit` | int | `100` | Maximum number of backups to list; only `grpc`, `mcp` and `embedded` send it, the other transports list up to 100 |
+| `--limit` | int | `100` | Maximum number of backups to list, sent on every transport; `0` means the node's default, 100 |
+
+The list is in order of backup ID, not of time.
 
 ### backup restore
 
@@ -87,12 +94,14 @@ quicbaas backup restore <backup-id> [flags]
 
 | Flag | Type | Default | Description |
 |---|---|---|---|
-| `--verify` | bool | `true` | Verify the backup before restoring |
+| `--verify` | bool | `true` | Verify the backup before restoring; `false` has no effect |
+| `--point-in-time` | string | — | Not supported: the command is refused |
+| `--skip-existing` | bool | `false` | Not supported: the command is refused |
+| `--encrypt-key` | string | — | Not supported: the command is refused |
 
-The node always verifies checksums before restoring, overwrites keys that
-exist, and restores the whole backup. `--verify=false` has no effect on it.
-With `--point-in-time`, `--skip-existing` or `--encrypt-key` the command fails
-and nothing is restored.
+The node always verifies checksums before restoring, decrypts with its own
+`backup.encryption_key`, overwrites keys that exist, and restores the whole
+backup. With one of the three refused flags, nothing is restored.
 
 ### backup delete
 
@@ -112,8 +121,11 @@ The command fails when the node reports that it did not delete the backup.
 quicbaas backup verify <backup-id> [flags]
 ```
 
-The node reads the backup with its own `backup.encryption_key`. With
-`--encrypt-key` the command fails and nothing is verified.
+| Flag | Type | Default | Description |
+|---|---|---|---|
+| `--encrypt-key` | string | — | Not supported: the command is refused |
+
+The node reads the backup with its own `backup.encryption_key`.
 
 ### backup status
 
@@ -122,8 +134,9 @@ quicbaas backup status [backup-id] [flags]
 ```
 
 With a backup ID, the CLI verifies that backup and prints its details. Without
-one, it lists the backups and prints the first one as completed. The list is in order
-of backup ID, not of time, so the first one need not be the newest.
+one, it lists the backups and prints the newest one, by backup time, as
+completed. With no backups, the state is `idle`. It takes only the flags of every
+verb.
 
 ## Server configuration
 
@@ -148,8 +161,12 @@ schedule, run `quicbaas backup create` from cron or another scheduler.
 
 | Message | Cause |
 |---|---|
-| `--<flag> is not supported: ...` | A storage flag, or another flag the node does not carry out. The message names the flag; drop it and run the command again. |
-| `invalid point-in-time timestamp` | `--point-in-time` is not RFC 3339 |
+| `--<flag> is not supported: the node uses its own configured backup storage; nothing was sent to the node` | A storage flag on any verb |
+| `--compression is not supported`, `--encryption is not supported` | The flag on `create`; the node's own settings decide |
+| `--encrypt-key is not supported` | The flag on `create`, `restore` or `verify`; the node uses its own `backup.encryption_key` |
+| `--point-in-time is not supported`, `--skip-existing is not supported` | The flag on `restore`; the node restores the whole backup and overwrites existing keys |
+| `unsupported compression type`, `unsupported encryption type` | An unknown name for `--compression` or `--encryption`; a known one is refused as well |
+| `invalid point-in-time timestamp` | `--point-in-time` is not RFC 3339; a valid one is refused as well |
 
 ## See also
 

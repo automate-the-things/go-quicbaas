@@ -40,9 +40,7 @@ func writeSessionToken(t *testing.T, claims map[string]interface{}) {
 		TokenType:    "Bearer",
 		ExpiresAt:    time.Now().Add(time.Hour),
 	}
-	data, err := json.Marshal(tokenData)
-	require.NoError(t, err)
-	require.NoError(t, os.WriteFile(filepath.Join(quicbaasDir, "token"), data, 0600))
+	require.NoError(t, cli.SaveToken(filepath.Join(quicbaasDir, "token"), &tokenData))
 
 	origHome := os.Getenv("HOME")
 	t.Setenv("HOME", tmpDir)
