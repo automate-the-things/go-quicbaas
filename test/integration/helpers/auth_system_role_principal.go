@@ -66,15 +66,30 @@ func ReleaseSystemAdminOnly() error {
 // named prefix plus a per-process suffix, created holding the system
 // tenant's built-in roleName role and no other. The bootstrap system admin enrols it.
 func enrollSystemRolePrincipal(name, prefix, roleName string) principalEnroller {
+	return enrollSystemRolePrincipalWith(name, prefix, roleName, AuthSystemAdminContext, enrollTenantPIVUser)
+}
+
+// systemAdminLogin logs the bootstrap system admin in at baseURL and returns
+// its bearer.
+type systemAdminLogin func(ctx context.Context, baseURL string) (string, error)
+
+// tenantPIVEnroller has enrollTenantPIVUser's signature: adminBearer creates
+// principal in tenantID holding roleIDs.
+type tenantPIVEnroller func(ctx context.Context, baseURL, tenantID, principal, adminBearer string, roleIDs ...string) (userID string, certPEM, keyPEM []byte, err error)
+
+// enrollSystemRolePrincipalWith is enrollSystemRolePrincipal with the system
+// admin login and the PIV enrolment it calls given, so a test can see the
+// bearer and the roles the user is created with.
+func enrollSystemRolePrincipalWith(name, prefix, roleName string, login systemAdminLogin, enroll tenantPIVEnroller) principalEnroller {
 	return func(ctx context.Context, baseURL string) (*enrolledPrincipal, error) {
-		systemBearer, err := AuthSystemAdminContext(ctx, baseURL)
+		systemBearer, err := login(ctx, baseURL)
 		if err != nil {
 			return nil, &PrincipalAuthError{Principal: name, Step: "system admin login", TenantID: qrdbsdk.SystemTenantID, Cause: err}
 		}
 
 		principal := prefix + "-" + strconv.FormatInt(time.Now().UnixNano(), 10)
 		roleID := qrdbsdk.SystemRoleID(qrdbsdk.SystemTenantID, roleName)
-		_, certPEM, keyPEM, err := enrollTenantPIVUser(ctx, baseURL, qrdbsdk.SystemTenantID, principal, roleID, systemBearer)
+		_, certPEM, keyPEM, err := enroll(ctx, baseURL, qrdbsdk.SystemTenantID, principal, systemBearer, roleID)
 		if err != nil {
 			return nil, &PrincipalAuthError{Principal: name, Step: "enroll PIV user", TenantID: qrdbsdk.SystemTenantID, Cause: err}
 		}
