@@ -475,8 +475,16 @@ func (a *PIVActivator) checkCertNameOwner(ctx context.Context, invite *InviteRec
 
 // certNameTaken reports whether username belongs to a user of tenantID other
 // than userID; with exempt false, any user holding it takes it.
+//
+// The lookup runs in a context bound to tenantID, not in the caller's, which
+// carries the invite's tenant: the store refuses a read by username in another
+// tenant than the context's, and the login tenant of a certificate that names
+// no tenant is the system tenant. The lookup is the server's own check before
+// the activation writes anything; its result reaches the caller only as the
+// name conflict, so no answer names the other tenant's users.
 func (a *PIVActivator) certNameTaken(ctx context.Context, tenantID, username string, userID uint64, exempt bool) (bool, error) {
-	owner, err := a.userStorage.GetUserByUsername(ctx, tenantID, username)
+	tenantID = qrdbsdk.NormalizeTenantID(tenantID)
+	owner, err := a.userStorage.GetUserByUsername(qrdbsdk.ContextWithTenant(ctx, tenantID), tenantID, username)
 	if err != nil {
 		if IsUserNotFound(err) {
 			return false, nil
