@@ -25,9 +25,12 @@ The calls that turn text into vectors and manage the embedding providers.
   socket carries gRPC.
 - QUIC is the REST row over HTTP/3, on the REST port; see
   [the multiprotocol page](../multiprotocol-api/architecture.md).
-- `ClearCache` is not supported yet. A caller without `shared_state:manage` is
-  refused for that reason; a caller with it gets a "not supported" error
-  (HTTP 501, gRPC `Unimplemented`), and no entry is removed.
+- `ClearCache` is not supported yet, and no transport removes an entry. On the
+  network transports (REST, QUIC, gRPC, the Unix socket and MCP), a caller
+  without `shared_state:manage` is refused with permission denied; a caller
+  with it gets a "not supported" error (HTTP 501, gRPC `Unimplemented`).
+- The embedded transport checks no permission for `ClearCache`: every embedded
+  caller gets the "not supported" error, with the code `Unimplemented`.
 - The SDK method names `Search`, `Upsert`, `Delete` and `Get` have no REST
   route. The REST transport, and QUIC with it, refuses them with an
   unimplemented error and sends no request. Vector search is the vector

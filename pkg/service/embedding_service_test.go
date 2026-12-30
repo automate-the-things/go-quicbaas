@@ -118,6 +118,9 @@ func (l *mockEmbeddingLogger) WithError(err error) interfaces.Logger            
 // Test Helper Functions
 // =============================================================================
 
+// testManagerCacheSize is the number of entries the cache of createTestManager holds.
+const testManagerCacheSize = 100
+
 // createTestManager creates a real embedding.Manager with a mock provider for testing.
 // Returns the adapter (implementing interfaces.EmbeddingManager) and the mock provider.
 func createTestManager(t *testing.T, providerName string) (interfaces.EmbeddingManager, *mockEmbeddingProvider) {
@@ -130,7 +133,7 @@ func createTestManager(t *testing.T, providerName string) (interfaces.EmbeddingM
 		MaxBatchSize:  128,
 		Timeout:       30,
 		CacheEnabled:  true,
-		CacheSize:     100,
+		CacheSize:     testManagerCacheSize,
 		CacheTTL:      3600,
 		CacheCompress: false,
 	}

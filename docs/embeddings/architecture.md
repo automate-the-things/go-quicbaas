@@ -44,7 +44,13 @@ REST, gRPC, MCP or embedded call
   -> an HTTP request to the backend; a large batch may need more than one
 ```
 
-The cache is in memory. Its loss costs time, not data. It cannot be cleared:
+The cache is in memory. Its loss costs time, not data. Each entry belongs to one
+tenant: the key is the tenant's ID, with its length in front, followed by the
+text, so no text of one tenant, the system tenant's included, gives another
+tenant's key, and one tenant's entry never answers another tenant. The provider
+is sent the caller's text, never the key. A provider that was not registered
+through `RegisterProvider` cannot be sent the text in place of the key, so it is
+called without the cache. The cache cannot be cleared:
 `ClearCache` is refused as not supported and removes no entry. Vectors are stored
 by [the vector feature](../vector/architecture.md), not here.
 

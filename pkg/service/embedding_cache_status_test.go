@@ -83,9 +83,16 @@ func TestEmbeddingService_CacheHit_NotTakenFromAnotherCall(t *testing.T) {
 }
 
 // TestEmbeddingService_CacheHit_Parallel runs cached and new texts at the same
-// time and checks the answer of every call.
+// time and checks the answer of every call. Half the workers send new texts;
+// all of them together stay under half the cache's capacity, so no new text can
+// push the warm entry out.
 func TestEmbeddingService_CacheHit_Parallel(t *testing.T) {
-	const workers, rounds = 8, 25
+	const (
+		workers    = 8
+		newWorkers = workers / 2
+		rounds     = testManagerCacheSize / 2 / newWorkers
+	)
+	require.Less(t, newWorkers*rounds+1, testManagerCacheSize/2+1, "the distinct texts stay well under the capacity")
 
 	mgr, _ := createTestManager(t, "openai")
 	svc := NewEmbeddingService(mgr, newMockEmbeddingLogger())
