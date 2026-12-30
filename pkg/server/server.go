@@ -545,6 +545,13 @@ type Server struct {
 	// runtime, closed at shutdown; nil when the launcher attaches no volumes.
 	serviceVolumes io.Closer
 
+	// serviceLauncher is the node's own container launcher, and
+	// serviceHealth the probes of the instances it runs, resumed by each
+	// recovery and ended with it; nil when the plane was composed with a
+	// launcher of its own.
+	serviceLauncher *containerLauncher
+	serviceHealth   *serviceHealth
+
 	// gdprDeletionSweep is the hourly pass that processes the GDPR deletion
 	// requests whose grace window has ended, stopped at shutdown.
 	gdprDeletionSweep *orchestrationSweeps
@@ -1611,6 +1618,20 @@ func (s *Server) Shutdown(ctx context.Context) error {
 				s.logger.WithError(err).Error("Failed to shutdown worker manager")
 			} else {
 				s.logger.Info("Background workers shutdown complete")
+			}
+		}
+
+		// Close the vector service before anything that holds its storage: it
+		// refuses new operations, cancels the background compactions and
+		// index rebuilds, and waits for them within ctx. A job that outlives
+		// this step would read a closed store.
+		if closer, ok := s.vectorService.(service.VectorServiceCloser); ok {
+			s.logger.Info("Shutting down vector service...")
+			if err := closer.Close(ctx); err != nil {
+				errs = append(errs, err)
+				s.logger.WithError(err).Error("Failed to shutdown vector service")
+			} else {
+				s.logger.Info("Vector service shutdown complete")
 			}
 		}
 

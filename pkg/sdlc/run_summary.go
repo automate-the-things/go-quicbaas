@@ -236,6 +236,7 @@ var runStages = map[orchestration.JobState]ArtifactStage{
 	orchestration.JobStateValidating:   StageVerification,
 	orchestration.JobStateReviewing:    StageReview,
 	orchestration.JobStateCompleting:   StageMerge,
+	JobStateProduction:                 StageMerge,
 	orchestration.JobStateCleanup:      StageMerge,
 }
 

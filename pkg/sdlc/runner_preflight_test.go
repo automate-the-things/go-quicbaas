@@ -120,8 +120,9 @@ func TestRunner_ADeclaredContextRepositoryTheForgeWillNotServeIsRefusedBeforeAny
 	if parked == nil || parked.FaultClass != orchestration.FaultWorkspaceUnfit {
 		t.Fatalf("parked = %+v, want the workspace fault class", parked)
 	}
-	// The refusal gives the exit status only (decision 4 of
-	// docs/plans/1688.md); the job's audit record names the clone that failed.
+	// The refusal gives the exit status only, a checkout fault being published
+	// as its exit status alone; the job's audit record names the clone that
+	// failed.
 	if !strings.Contains(parked.Message, "exited 128") {
 		t.Fatalf("the refusal does not give the exit status: %q", parked.Message)
 	}

@@ -233,10 +233,10 @@ func WorkspaceUnfitParkReason(set prompts.Renderer, fault error) (string, error)
 
 // publicWorkspaceFault is what a park may say about a workspace fault. A git
 // command's output can carry anything its remote printed, so it is never
-// published: it stays on the job's audit trail (public_reason.go, ruling 189).
-// A *CheckoutCommandError is published as its exit status alone. The command,
-// its subcommand included, is on that trail and in no public text (decision 4
-// of docs/plans/1688.md). Any other fault answers its own Error().
+// published: it stays on the job's audit trail (public_reason.go). A
+// *CheckoutCommandError is published as its exit status alone: its command,
+// the subcommand included, is on that trail and in no public text. Any other
+// fault answers its own Error().
 func publicWorkspaceFault(fault error) string {
 	var cmdErr *CheckoutCommandError
 	if !errors.As(fault, &cmdErr) {

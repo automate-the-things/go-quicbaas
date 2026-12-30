@@ -572,7 +572,8 @@ func TestRunner_ACheckoutThatFailsEndsTheAttemptWithItsEvidence(t *testing.T) {
 	if parked == nil || parked.FaultClass != orchestration.FaultWorkspaceUnfit {
 		t.Fatalf("parked = %+v, want the workspace fault class", parked)
 	}
-	// The park gives the exit status only (decision 4 of docs/plans/1688.md).
+	// The park gives the exit status only: a checkout fault is published as
+	// its exit status alone.
 	// The command and git's output, which can carry anything the remote
 	// printed, stay on the audit trail.
 	if !strings.Contains(parked.Message, "exited 128") {

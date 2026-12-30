@@ -40,8 +40,8 @@ func jsonKeys(typ reflect.Type) []string {
 }
 
 // TestRunSummary_CarriesOnlyTheApprovedFields: the JSON keys are exactly the
-// ones decision 4 of docs/plans/1688.md approves, and neither the JSON nor the
-// rendering names a check's program or a git subcommand. A summary stored with
+// approved fields of a run summary, and neither the JSON nor the rendering
+// names a check's program or a git subcommand. A summary stored with
 // those names before they left the type is published without them.
 func TestRunSummary_CarriesOnlyTheApprovedFields(t *testing.T) {
 	cases := []struct {
