@@ -15,6 +15,10 @@ package iam
 
 import (
 	"context"
+	"encoding/json"
+	"math"
+	"slices"
+	"sort"
 	"time"
 
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
@@ -84,6 +88,16 @@ const (
 	AuditEventTypeGDPR
 	// AuditEventTypeAdmin is an administrative action event.
 	AuditEventTypeAdmin
+	// AuditEventTypePolicyChange is a policy modification event.
+	AuditEventTypePolicyChange
+	// AuditEventTypeMFA is a multi-factor authentication event.
+	AuditEventTypeMFA
+	// AuditEventTypeSession is a session lifecycle event.
+	AuditEventTypeSession
+	// AuditEventTypeTenant is a tenant operation event.
+	AuditEventTypeTenant
+	// AuditEventTypeApplication is an application or OAuth client event.
+	AuditEventTypeApplication
 )
 
 // String returns the string representation of the audit event type.
@@ -109,6 +123,16 @@ func (t AuditEventType) String() string {
 		return "gdpr"
 	case AuditEventTypeAdmin:
 		return "admin"
+	case AuditEventTypePolicyChange:
+		return "policy_change"
+	case AuditEventTypeMFA:
+		return "mfa"
+	case AuditEventTypeSession:
+		return "session"
+	case AuditEventTypeTenant:
+		return "tenant"
+	case AuditEventTypeApplication:
+		return "application"
 	default:
 		return "unknown"
 	}
@@ -130,6 +154,10 @@ const (
 	// was not yet known when the event was recorded. A later event names it
 	// in resolves_event_id; until then the outcome is indeterminate.
 	AuditOutcomePending
+
+	// AuditOutcomeUnknown reports an event whose recorded outcome is absent
+	// or is one this SDK does not know. It is never read as a success.
+	AuditOutcomeUnknown AuditOutcome = -1
 )
 
 // String returns the string representation of the audit outcome.
@@ -201,7 +229,9 @@ type AuditFilter struct {
 	// TargetType filters by target type (user, role, policy, etc.).
 	TargetType string `json:"target_type,omitempty"`
 
-	// EventType filters by event type.
+	// EventType filters by event type. Its zero value,
+	// AuditEventTypeAuthentication, reads as not set: filter by that type
+	// with EventTypes.
 	EventType AuditEventType `json:"event_type,omitempty"`
 
 	// EventTypes filters by multiple event types.
@@ -760,6 +790,221 @@ func RefuseUnsupportedAuditDeleteScope(dryRun bool, eventTypeCount int) error {
 	return nil
 }
 
+// AuditFilterUnsupportedError reports a Query filter the audit service does
+// not read over the transport in use. Sending the query without the filter
+// would return events the caller asked to leave out.
+type AuditFilterUnsupportedError struct {
+	// Field is the filter's name, as in the JSON of AuditFilter.
+	Field string
+
+	// Transport is the transport the query was made on.
+	Transport string
+}
+
+func (e *AuditFilterUnsupportedError) Error() string {
+	return "iam.audit.Query: filter " + e.Field + " is not supported over " + e.Transport
+}
+
+// AuditQuery is a Query filter in the terms the audit service reads: its own
+// names for event types, categories and outcomes, and no value for a filter
+// that is not set.
+type AuditQuery struct {
+	TenantID   string
+	ActorID    string
+	ResourceID string
+	EventTypes []string
+	Categories []string
+	Outcomes   []string
+	StartTime  *time.Time
+	EndTime    *time.Time
+	Limit      int
+	Offset     int
+
+	// Action is an action filter that does not name an event type. The audit
+	// service does not filter by it.
+	Action string
+
+	transport string
+}
+
+// NewAuditQuery reads filter, the JSON object of an AuditFilter, for a query
+// over the named transport. A filter the audit service does not read is
+// refused with an AuditFilterUnsupportedError, whatever its value.
+func NewAuditQuery(transport string, filter map[string]interface{}) (*AuditQuery, error) {
+	const op = "iam.audit.Query"
+
+	// A caller's own map can hold any Go value; decoding it again leaves the
+	// JSON types only.
+	data, err := json.Marshal(filter)
+	if err != nil {
+		return nil, errors.Wrap(err, errors.CodeInvalidInput, op, "filter is not JSON-encodable")
+	}
+	var fields map[string]interface{}
+	if err := json.Unmarshal(data, &fields); err != nil {
+		return nil, errors.Wrap(err, errors.CodeInvalidInput, op, "filter is not a JSON object")
+	}
+
+	names := make([]string, 0, len(fields))
+	for name, v := range fields {
+		if auditFilterIsSet(v) {
+			names = append(names, name)
+		}
+	}
+	sort.Strings(names)
+
+	q := &AuditQuery{transport: transport}
+	for _, name := range names {
+		valid, err := q.set(name, fields[name])
+		if err != nil {
+			return nil, err
+		}
+		if !valid {
+			return nil, errors.NewInvalidInput(op, "invalid value for filter "+name)
+		}
+	}
+
+	// An action that is the name of an event type asks for that event type.
+	if isAuditEventTypeName(q.Action) {
+		if len(q.EventTypes) == 0 {
+			q.EventTypes = []string{q.Action}
+		}
+		q.Action = ""
+	}
+	return q, nil
+}
+
+// set reads one filter that is set, and reports whether its value is valid.
+func (q *AuditQuery) set(name string, v interface{}) (bool, error) {
+	var valid bool
+	switch name {
+	case "tenant_id":
+		q.TenantID, valid = v.(string)
+	case "actor_id":
+		q.ActorID, valid = v.(string)
+	case "resource_id":
+		q.ResourceID, valid = v.(string)
+	case "action":
+		q.Action, valid = v.(string)
+	case "event_type", "event_types":
+		q.EventTypes, valid = appendAuditNames(q.EventTypes, v, func(n int) string { return AuditEventType(n).String() })
+	case "category", "categories":
+		q.Categories, valid = appendAuditNames(q.Categories, v, nil)
+	case "outcome", "outcomes":
+		q.Outcomes, valid = appendAuditNames(q.Outcomes, v, func(n int) string { return AuditOutcome(n).String() })
+	case "start_time":
+		q.StartTime, valid = parseAuditTime(v)
+	case "end_time":
+		q.EndTime, valid = parseAuditTime(v)
+	case "limit":
+		q.Limit, valid = parseAuditCount(v)
+	case "offset":
+		q.Offset, valid = parseAuditCount(v)
+	case "include_details":
+		// The audit service always returns the details.
+		valid = true
+	default:
+		return false, &AuditFilterUnsupportedError{Field: name, Transport: q.transport}
+	}
+	return valid, nil
+}
+
+// Single returns the event type, category and outcome of a query over a
+// transport that carries at most one of each, "" for one that is not set. More
+// than one is refused with an AuditFilterUnsupportedError.
+func (q *AuditQuery) Single() (eventType, category, outcome string, err error) {
+	for _, f := range []struct {
+		field  string
+		values []string
+		out    *string
+	}{
+		{"event_types", q.EventTypes, &eventType},
+		{"categories", q.Categories, &category},
+		{"outcomes", q.Outcomes, &outcome},
+	} {
+		if len(f.values) > 1 {
+			return "", "", "", &AuditFilterUnsupportedError{Field: f.field, Transport: q.transport}
+		}
+		if len(f.values) == 1 {
+			*f.out = f.values[0]
+		}
+	}
+	return eventType, category, outcome, nil
+}
+
+// auditFilterIsSet reports whether a decoded JSON value sets its filter. The
+// number 0 does: it is the first event type, outcome and severity, and
+// AuditFilter omits the filters whose 0 means unset.
+func auditFilterIsSet(v interface{}) bool {
+	switch v := v.(type) {
+	case nil:
+		return false
+	case bool:
+		return v
+	case string:
+		return v != ""
+	case []interface{}:
+		return len(v) > 0
+	default:
+		return true
+	}
+}
+
+// appendAuditNames adds to names the value v, or each value of the list v,
+// once. A value is a name or, where nameOf is given, the number of one.
+func appendAuditNames(names []string, v interface{}, nameOf func(int) string) ([]string, bool) {
+	values, ok := v.([]interface{})
+	if !ok {
+		values = []interface{}{v}
+	}
+	for _, v := range values {
+		name, ok := v.(string)
+		if n, isNumber := v.(float64); isNumber && nameOf != nil {
+			name = nameOf(int(n))
+			ok = name != "unknown"
+		}
+		if !ok || name == "" {
+			return nil, false
+		}
+		if !slices.Contains(names, name) {
+			names = append(names, name)
+		}
+	}
+	return names, true
+}
+
+// parseAuditTime reads a time limit. The zero time is what AuditFilter sends
+// for a limit that is not set.
+func parseAuditTime(v interface{}) (*time.Time, bool) {
+	text, ok := v.(string)
+	if !ok {
+		return nil, false
+	}
+	t, err := time.Parse(time.RFC3339Nano, text)
+	if err != nil {
+		return nil, false
+	}
+	if t.IsZero() {
+		return nil, true
+	}
+	t = t.UTC()
+	return &t, true
+}
+
+// parseAuditCount reads a limit or an offset. No transport carries one over
+// the 32 bits of the gRPC message.
+func parseAuditCount(v interface{}) (int, bool) {
+	n, ok := v.(float64)
+	if !ok || n < 0 || n > math.MaxInt32 || n != math.Trunc(n) {
+		return 0, false
+	}
+	return int(n), true
+}
+
+// isAuditEventTypeName reports whether s is the name of an event type.
+func isAuditEventTypeName(s string) bool {
+	return s != "" && (ParseAuditEventType(s) != AuditEventTypeSystem || s == AuditEventTypeSystem.String())
+}
+
 // parseAuditQueryResponse parses the response from Query.
 func parseAuditQueryResponse(resp interface{}) (*AuditQueryResponse, error) {
 	if resp == nil {
@@ -824,6 +1069,18 @@ func parseAuditQueryResponse(resp interface{}) (*AuditQueryResponse, error) {
 		result.TotalCount = int64(total)
 	}
 
+	// REST and MCP report the total beside the events.
+	switch total := respMap["total"].(type) {
+	case float64:
+		result.TotalCount = int64(total)
+	case int:
+		result.TotalCount = int64(total)
+	case int32:
+		result.TotalCount = int64(total)
+	case int64:
+		result.TotalCount = total
+	}
+
 	return result, nil
 }
 
@@ -856,7 +1113,7 @@ func parseAuditEventResponse(resp interface{}) (*AuditEvent, error) {
 
 // parseAuditEventFromMap parses an AuditEvent from a map.
 func parseAuditEventFromMap(m map[string]interface{}) AuditEvent {
-	event := AuditEvent{}
+	event := AuditEvent{Outcome: AuditOutcomeUnknown}
 
 	if v, ok := m["id"].(string); ok {
 		event.ID = v
@@ -864,17 +1121,32 @@ func parseAuditEventFromMap(m map[string]interface{}) AuditEvent {
 	if v, ok := m["tenant_id"].(string); ok {
 		event.TenantID = v
 	}
-	if v, ok := m["event_type"].(string); ok {
-		event.EventType = parseAuditEventTypeFromString(v)
-	}
-	if v, ok := m["category"].(string); ok {
-		event.EventType = parseAuditEventTypeFromString(v)
+	// The category is a coarser class than the event type, so it only stands
+	// in for a type the reply does not name.
+	if v, ok := m["event_type"].(string); ok && v != "" {
+		event.EventType = ParseAuditEventType(v)
+	} else if v, ok := m["category"].(string); ok {
+		event.EventType = ParseAuditEventType(v)
 	}
 	if v, ok := m["action"].(string); ok {
 		event.Action = v
 	}
 	if v, ok := m["outcome"].(string); ok {
-		event.Outcome = parseAuditOutcomeFromString(v)
+		event.Outcome = ParseAuditOutcome(v)
+	}
+	if v, ok := m["actor"].(map[string]interface{}); ok {
+		event.Actor = parseAuditActorFromMap(v)
+		event.SessionID = mapString(v, "session_id")
+	}
+	if v, ok := m["resource"].(map[string]interface{}); ok {
+		event.Resource = &AuditResource{
+			ID:   mapString(v, "id"),
+			Type: mapString(v, "type"),
+			Name: mapString(v, "name"),
+		}
+	}
+	if v, ok := m["correlation_id"].(string); ok {
+		event.CorrelationID = v
 	}
 	if v, ok := m["actor_id"].(string); ok {
 		if event.Actor == nil {
@@ -906,8 +1178,13 @@ func parseAuditEventFromMap(m map[string]interface{}) AuditEvent {
 		}
 		event.Actor.UserAgent = v
 	}
-	if v, ok := m["timestamp"].(time.Time); ok {
+	switch v := m["timestamp"].(type) {
+	case time.Time:
 		event.Timestamp = v
+	case string:
+		if t, err := time.Parse(time.RFC3339Nano, v); err == nil {
+			event.Timestamp = t.UTC()
+		}
 	}
 	if v, ok := m["details"].(map[string]interface{}); ok {
 		event.Details = v
@@ -920,6 +1197,41 @@ func parseAuditEventFromMap(m map[string]interface{}) AuditEvent {
 	}
 
 	return event
+}
+
+// parseAuditActorFromMap reads the actor object the audit service encodes. An
+// actor with a client ID is a service, as on gRPC.
+func parseAuditActorFromMap(m map[string]interface{}) *AuditActor {
+	actor := &AuditActor{
+		ID:    mapString(m, "user_id"),
+		Type:  "user",
+		Name:  mapString(m, "username"),
+		Email: mapString(m, "email"),
+	}
+	if clientID := mapString(m, "client_id"); clientID != "" {
+		actor.Type = "service"
+		if actor.ID == "" {
+			actor.ID = clientID
+		}
+	}
+	if roles, ok := m["roles"].([]interface{}); ok {
+		for _, r := range roles {
+			if role, ok := r.(string); ok {
+				actor.Roles = append(actor.Roles, role)
+			}
+		}
+	}
+	byID, byName := mapString(m, "impersonating_user_id"), mapString(m, "impersonating_username")
+	if byID != "" || byName != "" {
+		actor.Impersonator = &AuditActor{ID: byID, Type: "user", Name: byName}
+	}
+	return actor
+}
+
+// mapString returns the string at key, or "" when there is none.
+func mapString(m map[string]interface{}, key string) string {
+	v, _ := m[key].(string)
+	return v
 }
 
 // sdkAuditEventResponse mirrors the type from the grpc handler package
@@ -949,9 +1261,9 @@ func convertSdkAuditEventToAuditEvent(e *sdkAuditEventResponse) AuditEvent {
 	event := AuditEvent{
 		ID:        e.ID,
 		TenantID:  e.TenantID,
-		EventType: parseAuditEventTypeFromString(e.EventType),
+		EventType: ParseAuditEventType(e.EventType),
 		Action:    e.Action,
-		Outcome:   parseAuditOutcomeFromString(e.Outcome),
+		Outcome:   ParseAuditOutcome(e.Outcome),
 		Timestamp: e.Timestamp,
 	}
 
@@ -980,8 +1292,9 @@ func convertSdkAuditEventToAuditEvent(e *sdkAuditEventResponse) AuditEvent {
 	return event
 }
 
-// parseAuditEventTypeFromString converts a string to AuditEventType.
-func parseAuditEventTypeFromString(s string) AuditEventType {
+// ParseAuditEventType converts the event type name the audit service records
+// to an AuditEventType. A name it does not know is AuditEventTypeSystem.
+func ParseAuditEventType(s string) AuditEventType {
 	switch s {
 	case "authentication":
 		return AuditEventTypeAuthentication
@@ -1003,13 +1316,24 @@ func parseAuditEventTypeFromString(s string) AuditEventType {
 		return AuditEventTypeGDPR
 	case "admin":
 		return AuditEventTypeAdmin
+	case "policy_change":
+		return AuditEventTypePolicyChange
+	case "mfa":
+		return AuditEventTypeMFA
+	case "session":
+		return AuditEventTypeSession
+	case "tenant":
+		return AuditEventTypeTenant
+	case "application":
+		return AuditEventTypeApplication
 	default:
 		return AuditEventTypeSystem
 	}
 }
 
-// parseAuditOutcomeFromString converts a string to AuditOutcome.
-func parseAuditOutcomeFromString(s string) AuditOutcome {
+// ParseAuditOutcome converts the outcome name the audit service records to
+// an AuditOutcome. A name it does not know is AuditOutcomeUnknown.
+func ParseAuditOutcome(s string) AuditOutcome {
 	switch s {
 	case "success":
 		return AuditOutcomeSuccess
@@ -1022,6 +1346,6 @@ func parseAuditOutcomeFromString(s string) AuditOutcome {
 	case "pending":
 		return AuditOutcomePending
 	default:
-		return AuditOutcomeSuccess
+		return AuditOutcomeUnknown
 	}
 }

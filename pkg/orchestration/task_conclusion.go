@@ -24,16 +24,15 @@ import (
 // Task conclusions — the moment a task stops, named once
 // =============================================================================
 //
-// A JOB HAS A BLOCKED HOOK; A TASK HAD NOTHING.
+// A JOB HAS A BLOCKED HOOK; A TASK HAS THIS.
 //
 // The Blocked lifecycle moment is the RUN's: it fires inside the control loop,
 // on a live JobRun, and it says why THIS ATTEMPT gave up. The task's own
 // conclusion is decided somewhere else entirely — in applyConclusion, after the
 // run has returned, and on the reaper's goroutine when the node that held the
 // run is gone. A task that spends its last attempt therefore stops without any
-// moment firing at all, which is exactly what go-quicbaas#788 measured: task
-// 46dac86c concluded `failed / budget_exhausted` and its forge issue kept the
-// in-progress label, with no comment, for hours.
+// lifecycle moment firing at all, and without this seam its forge issue would
+// keep the in-progress label, with no comment (go-quicbaas#788).
 //
 // So the conclusion is a seam of its own. It is NOT a sixth lifecycle hook: a
 // hook belongs to a job, needs a JobContext, and cannot be called for a task
@@ -113,11 +112,9 @@ const (
 	// IT IS A CONCLUSION, NOT A PARK OR A FAILURE, and that distinction is the
 	// whole reason it exists. A worker that reads the tree, finds the change
 	// unnecessary and says so with evidence has done its job exactly as the
-	// charter demands — but the vocabulary had no word for that outcome, so it
-	// was recorded as `parked_escalated` ("the owner must rule") or failed as
-	// `produced no changes`. Measured on the burn-in node 2026-09-13: six
-	// escalations awaiting an owner ruling, of which four were one stale README
-	// issue the workers had each correctly reported as already accurate.
+	// charter demands. Without a word for that outcome it would be recorded as
+	// `parked_escalated` ("the owner must rule") or failed as `produced no
+	// changes`.
 	//
 	// Conflating the two costs three ways: an attempt is spent on a task that
 	// had nothing to spend it on, the operator queue fills with items needing
@@ -130,12 +127,10 @@ const (
 	//
 	// A CONCLUSION, NOT A ROUND AND NOT A PARK. Somebody closed the pull
 	// request on purpose: a duplicate of another change, or a delivery that is
-	// no longer wanted. Before this reason existed the closed pull request was
-	// read as a refused review. The attempt went back to the worker for
-	// another round and, when the rounds ran out, parked with a question for
-	// the owner. Both cost a worker session, and neither could change a pull
-	// request nobody will merge. Task 3a58725f (2026-09-23) ran another turn
-	// against its closed PR #1052 and parked with an owner question.
+	// no longer wanted. Reading it as a refused review would send the attempt
+	// back to the worker for another round and, when the rounds ran out, park
+	// it with a question for the owner. Both cost a worker session, and
+	// neither can change a pull request nobody will merge.
 	//
 	// The task COMPLETES, as an already_satisfied one does. A completed task
 	// is terminal in the store's transition table, so it cannot be
