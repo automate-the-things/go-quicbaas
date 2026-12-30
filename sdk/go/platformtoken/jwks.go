@@ -22,6 +22,8 @@ import (
 	"time"
 
 	jose "github.com/go-jose/go-jose/v4"
+
+	sdktransport "github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
 )
 
 // keySource resolves a verification public key by kid. Implementations cache
@@ -76,7 +78,7 @@ type remoteKeySource struct {
 
 func newRemoteKeySource(jwksURL string, client *http.Client, ttl time.Duration, nowFunc func() time.Time) *remoteKeySource {
 	if client == nil {
-		client = &http.Client{Timeout: 10 * time.Second}
+		client = sdktransport.NewTLS13Client(10 * time.Second)
 	}
 	if ttl <= 0 {
 		ttl = time.Hour
