@@ -21,12 +21,10 @@ import (
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
-	"fmt"
 	"math/big"
 	"strconv"
 	"strings"
 
-	qberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 	"github.com/jeremyhahn/go-quicbaas/pkg/xkms"
@@ -118,13 +116,7 @@ func (a *xkmsCAServicer) checkServiceKind(op, profile, tenantID string) error {
 // carry the servicer's refusal (the go-xkms REST CA handlers) calls it
 // before it hands the request on, so the caller sees the same refusal.
 func ServiceKindRefusal(op, spiffeTrustDomain, profile string) error {
-	if spiffeTrustDomain == "" {
-		return nil
-	}
-	if service.SPIFFEKindForProfile(profile) == qrdbsdk.SpiffeKindService {
-		return &XKMSCAServiceKindRefusedError{Op: op, Profile: profile}
-	}
-	return nil
+	return service.ServiceKindRefusal(op, spiffeTrustDomain, profile)
 }
 
 // Compile-time guarantee that the adapter satisfies the exported
@@ -803,23 +795,9 @@ type XKMSCANotFoundError struct {
 
 // XKMSCAServiceKindRefusedError is returned when a servicer built with
 // RefuseServiceKind is asked for a tenant-bound issuance whose profile would
-// stamp a service-kind SPIFFE ID. The CA is not called.
-type XKMSCAServiceKindRefusedError struct {
-	// Op is the short operation label ("sign csr", "issue certificate").
-	Op string
-	// Profile is the requested certificate profile.
-	Profile string
-}
-
-// Error implements error.
-func (e *XKMSCAServiceKindRefusedError) Error() string {
-	return fmt.Sprintf("xkms ca %s: profile %q would issue a service-kind SPIFFE identity, which this transport may not mint; use the client profile", e.Op, e.Profile)
-}
-
-// ErrorCode classifies the refusal as forbidden.
-func (e *XKMSCAServiceKindRefusedError) ErrorCode() qberrors.ErrorCode {
-	return qberrors.ErrForbidden
-}
+// stamp a service-kind SPIFFE ID. The CA is not called. It is the refusal of
+// the one shared rule, service.ServiceKindRefusal.
+type XKMSCAServiceKindRefusedError = service.ServiceKindRefusedError
 
 // Error implements the error interface.
 func (e *XKMSCANotFoundError) Error() string {

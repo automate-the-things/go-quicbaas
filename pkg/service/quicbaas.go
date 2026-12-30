@@ -675,7 +675,13 @@ func newQuicBaaS(b *serviceBuilder) (QuicBaaS, error) {
 	// Initialize Certificate service if CA service is provided
 	if b.caService != nil {
 		if caService, ok := b.caService.(xkmstransport.Client); ok {
-			svc.certificateService = NewCertificateService(caService, WithCertificateAudit(svc))
+			certOpts := []CertificateServiceOption{WithCertificateAudit(svc)}
+			// A tenant holding certs:generate may not mint a service-kind
+			// SPIFFE identity through the certificate service.
+			if src, ok := caService.(SPIFFETrustDomainSource); ok {
+				certOpts = append(certOpts, WithServiceKindRefusal(src.SPIFFETrustDomain))
+			}
+			svc.certificateService = NewCertificateService(caService, certOpts...)
 		}
 		// Wire the Trust composition service when the CA adapter exposes
 		// the cross-sign / AIA capability. The adapter (pkg/server) is the
