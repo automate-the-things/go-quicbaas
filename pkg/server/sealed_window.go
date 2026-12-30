@@ -48,11 +48,12 @@ import (
 //
 //  1. The node's OWN seal services are wired into s.ceremonyServices and an
 //     in-process qrdb SDK client (sealedWindowClient) is composed over them
-//     via the embedded transport, so every transport serves the SAME barrier
+//     via the embedded transport, so each listener serves the SAME barrier
 //     instance the node will complete its boot with (officer registrations
 //     and enclave-held shares made during the window survive into the full
 //     boot, exactly matching qrdb's node.ServeSealedWindow semantics).
-//  2. All five quicbaas transports come up serving ONLY the canonical
+//  2. Only the gRPC (TCP and Unix socket) and REST listeners come up; QUIC
+//     and MCP start with the full boot. They serve ONLY the canonical
 //     sealed-window surface: each sealed-phase listener carries a
 //     constant-sealed probe plus the allowlist derived from the single
 //     table in pkg/api/sealedwindow, so nothing off-allowlist is reachable
@@ -62,7 +63,7 @@ import (
 //     the allowlisted handlers enforce their own credentials (officer cert
 //     + nonce checks), exactly as on a qrdb node.
 //  3. initialize() blocks, polling the node's IsSealed. When an operator
-//     drives the barrier unsealed through ANY transport (passphrase unseal,
+//     drives the barrier unsealed through either listener (passphrase unseal,
 //     Shamir share quorum, recovery keys), the loop tears the sealed-phase
 //     listeners down, calls node.Unseal with empty credentials to complete
 //     the node boot (BuildServices + client — whose unified listeners bind
@@ -153,7 +154,7 @@ func (s *Server) sealedWindowNodeSealed() bool {
 // sealed-window phase: the node's OWN Barrier / Ceremony / Credential
 // servicers over the canonical qrdb embedded transport, with lazy KV / Admin
 // proxies that fail closed until Unseal completes the boot (see
-// sealed_window_servicers.go). Every quicbaas transport then serves barrier,
+// sealed_window_servicers.go). The gRPC and REST listeners then serve barrier,
 // ceremony, and credential verbs from the SAME instances the node reuses
 // post-unseal — no split-brain state.
 func newSealedWindowClient(s *Server, cs *CeremonyServices) (*qrdbsdk.Client, error) {
@@ -257,8 +258,8 @@ func (s *Server) runSealedWindow() error {
 	}
 	s.sealedWindowClient = client
 
-	// 2. Compose the minimal facade and bring up all five transports with
-	// the constant-sealed gates.
+	// 2. Compose the minimal facade and bring up the gRPC and REST listeners
+	// with the constant-sealed gates.
 	facade, _, err := s.buildSealedWindowFacade()
 	if err != nil {
 		_ = s.stopSealedTransports() // abort path: the causal error wins; failures are Warn-logged inside
@@ -277,7 +278,7 @@ func (s *Server) runSealedWindow() error {
 
 	s.logger.Info("Sealed-window listeners serving the canonical sealed surface; waiting for unseal")
 
-	// 3. Block until the barrier is driven unsealed through any transport.
+	// 3. Block until the barrier is driven unsealed through either listener.
 	if err := s.awaitUnseal(); err != nil {
 		_ = s.stopSealedTransports() // abort path: the causal error wins; failures are Warn-logged inside
 		return err
