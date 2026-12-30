@@ -27,7 +27,6 @@ import (
 	"strings"
 	"testing"
 
-	xkmspb "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
@@ -67,16 +66,27 @@ func servedMethods(t *testing.T) map[string]bool {
 	require.NoError(t, err)
 	server := grpc.NewServer()
 	module.RegisterGRPC(server)
-	// The Unix socket's server adds MFAService (pkg/server/iam_init.go), and
-	// the node serves the go-xkms keystore beside the module.
+	// The Unix socket's server adds MFAService (pkg/server/iam_init.go).
 	iampb.RegisterMFAServiceServer(server, iampb.UnimplementedMFAServiceServer{})
-	xkmspb.RegisterKeystoreServiceServer(server, xkmspb.UnimplementedKeystoreServiceServer{})
 
 	served := make(map[string]bool)
 	for name, info := range server.GetServiceInfo() {
 		for _, m := range info.Methods {
 			served["/"+name+"/"+m.Name] = true
 		}
+	}
+
+	// The node serves the go-xkms keystore beside the module. The package
+	// under test links its protobuf package, so its descriptor is read from
+	// the registry instead of importing go-xkms below its SDK.
+	desc, err := protoregistry.GlobalFiles.FindDescriptorByName("xkms.v1.KeystoreService")
+	require.NoError(t, err)
+	keystore, ok := desc.(protoreflect.ServiceDescriptor)
+	require.True(t, ok, "xkms.v1.KeystoreService is not a service")
+	methods := keystore.Methods()
+	require.Positive(t, methods.Len(), "xkms.v1.KeystoreService has no methods")
+	for i := range methods.Len() {
+		served["/"+string(keystore.FullName())+"/"+string(methods.Get(i).Name())] = true
 	}
 	return served
 }

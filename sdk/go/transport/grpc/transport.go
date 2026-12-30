@@ -108,7 +108,7 @@ func (t *Transport) buildDialOptions() ([]grpc.DialOption, error) {
 		return nil, errors.NewConfiguration("grpc.buildDialOptions",
 			"TLS configuration is required for all connections")
 	}
-	creds := credentials.NewTLS(t.cfg.TLSConfig)
+	creds := credentials.NewTLS(transport.TLS13ClientConfig(t.cfg.TLSConfig))
 	opts = append(opts, grpc.WithTransportCredentials(creds))
 
 	// Keepalive configuration

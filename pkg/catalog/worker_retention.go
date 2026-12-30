@@ -15,6 +15,8 @@ package catalog
 
 import (
 	"context"
+	"errors"
+	"slices"
 	"time"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
@@ -22,6 +24,14 @@ import (
 
 // RetentionWorkerName is the standard name for the retention worker.
 const RetentionWorkerName = "retention-worker"
+
+const (
+	// retentionPageSize is how many entries or pending deletions a scan
+	// reads at a time.
+	retentionPageSize = 1000
+	// retentionPageTimeout bounds the catalog reads of one page.
+	retentionPageTimeout = 5 * time.Minute
+)
 
 // RetentionTask represents a pending retention enforcement operation.
 type RetentionTask struct {
@@ -150,22 +160,51 @@ func (w *RetentionWorker) scanLoop() {
 	}
 }
 
-// scanForExpiredEntries scans the catalog for entries that should be deleted.
+// scanForExpiredEntries finishes the deletions that earlier scans could not,
+// then deletes every active entry whose retention has ended.
 func (w *RetentionWorker) scanForExpiredEntries() {
-	ctx, cancel := context.WithTimeout(w.ctx, 5*time.Minute)
-	defer cancel()
-
-	// List all entries with active status. A closed catalog is an ordinary
-	// end-of-life condition for a background scan, not a failure to report.
-	result, err := w.catalog.ListByStatus(ctx, StatusActive, &ListOptions{Limit: 1000})
-	if err != nil {
-		if w.logger != nil && !IsCatalogClosed(err) {
-			w.logger.WithError(err).Warn("failed to list entries for retention scan")
-		}
+	w.finishPendingDeletions()
+	if !w.ShouldContinue() {
 		return
 	}
 
 	expiredCount := 0
+	cursor := ""
+	for {
+		next, expired, ok := w.scanPage(cursor)
+		expiredCount += expired
+		if !ok {
+			return
+		}
+		if next == "" || !w.ShouldContinue() {
+			break
+		}
+		cursor = next
+	}
+
+	if w.logger != nil && expiredCount > 0 {
+		w.logger.WithField("expired_count", expiredCount).Info("retention scan completed")
+	}
+}
+
+// scanPage processes the expired entries of the page of active entries that
+// starts after cursor. It returns the cursor of the next page, empty after
+// the last one, and the number of expired entries. ok is false when the
+// catalog could not be read and the scan must end.
+func (w *RetentionWorker) scanPage(cursor string) (next string, expired int, ok bool) {
+	ctx, cancel := context.WithTimeout(w.ctx, retentionPageTimeout)
+	defer cancel()
+
+	// List the entries with active status. A closed catalog is an ordinary
+	// end-of-life condition for a background scan, not a failure to report.
+	result, err := w.catalog.ListByStatus(ctx, StatusActive, &ListOptions{Limit: retentionPageSize, Cursor: cursor})
+	if err != nil {
+		if w.logger != nil && !IsCatalogClosed(err) {
+			w.logger.WithError(err).Warn("failed to list entries for retention scan")
+		}
+		return "", 0, false
+	}
+
 	for _, key := range result.Keys {
 		if !w.ShouldContinue() {
 			break
@@ -175,7 +214,7 @@ func (w *RetentionWorker) scanForExpiredEntries() {
 		if err != nil {
 			// The store closed under the scan: nothing left to read.
 			if IsCatalogClosed(err) {
-				return
+				return "", expired, false
 			}
 			continue
 		}
@@ -188,13 +227,75 @@ func (w *RetentionWorker) scanForExpiredEntries() {
 				CreatedAt: time.Now().UnixNano(),
 			}
 			w.processTask(w.logger, task)
-			expiredCount++
+			expired++
 		}
 	}
 
-	if w.logger != nil && expiredCount > 0 {
-		w.logger.WithField("expired_count", expiredCount).Info("retention scan completed")
+	if !result.HasMore {
+		return "", expired, true
 	}
+	return result.NextCursor, expired, true
+}
+
+// finishPendingDeletions deletes the data that is still on record from
+// entries removed earlier. A record that cannot be finished yet stays for a
+// later scan.
+func (w *RetentionWorker) finishPendingDeletions() {
+	pdm, ok := w.catalog.(PendingDeletionManager)
+	if !ok {
+		return
+	}
+
+	// PendingDeletions has no cursor, so the records that could not be
+	// finished come back with every read. Asking for that many more keeps
+	// them from hiding the ones behind them.
+	unfinished := make(map[PendingDeletion]struct{})
+	for w.ShouldContinue() {
+		limit := len(unfinished) + retentionPageSize
+		pending, err := w.readPendingDeletions(pdm, limit)
+		if err != nil {
+			if w.logger != nil && !IsCatalogClosed(err) && !errors.Is(err, ErrPendingDeletionsUnsupported) {
+				w.logger.WithError(err).Warn("failed to list pending deletions for retention scan")
+			}
+			return
+		}
+
+		for _, p := range pending {
+			if _, seen := unfinished[p]; seen {
+				continue
+			}
+			if !w.ShouldContinue() {
+				return
+			}
+			if !w.finishPendingDeletion(p) {
+				unfinished[p] = struct{}{}
+			}
+		}
+
+		if len(pending) < limit {
+			return
+		}
+	}
+}
+
+// readPendingDeletions reads up to limit pending deletions within the time of
+// one page.
+func (w *RetentionWorker) readPendingDeletions(pdm PendingDeletionManager, limit int) ([]PendingDeletion, error) {
+	ctx, cancel := context.WithTimeout(w.ctx, retentionPageTimeout)
+	defer cancel()
+	return pdm.PendingDeletions(ctx, limit)
+}
+
+// finishPendingDeletion runs finishDeletion for p in a task context of its
+// own and reports whether p is finished.
+func (w *RetentionWorker) finishPendingDeletion(p PendingDeletion) bool {
+	ctx, cancel := w.CreateTaskContext()
+	defer cancel()
+	if err := w.finishDeletion(ctx, p); err != nil {
+		w.logUnfinishedDeletion(p, err)
+		return false
+	}
+	return true
 }
 
 // processLoop handles tasks that may be enqueued externally.
@@ -262,58 +363,98 @@ func (w *RetentionWorker) executeRetention(task *RetentionTask) error {
 	ctx, cancel := w.CreateTaskContext()
 	defer cancel()
 
-	// Get the catalog entry
-	entry, err := w.catalog.Get(ctx, task.Key)
+	// The entry goes first, so that the data of an object overwritten in the
+	// meantime is never touched.
+	pending, err := w.removeExpired(ctx, task.Key)
 	if err != nil {
-		if IsNotFound(err) {
-			return nil // Already deleted
-		}
-		return NewTaskProcessingError("retention", task.Key, err)
+		return err
 	}
 
-	// Double-check that we should delete
-	if !entry.ShouldDelete() {
-		return nil
-	}
-
-	// Delete from all locations
-	var firstErr error
-	for _, loc := range entry.GetAllLocations() {
-		if err := w.deleteFromLocation(ctx, entry, &loc); err != nil {
-			if firstErr == nil {
-				firstErr = err
-			}
-			if w.logger != nil {
-				w.logger.WithFields(map[string]interface{}{
-					"key":   task.Key,
-					"store": loc.Store,
-					"error": err.Error(),
-				}).Warn("failed to delete from location")
-			}
+	// The object is removed now. Data that cannot be deleted yet stays on
+	// record for a later scan, so it does not fail the task.
+	for _, p := range pending {
+		if err := w.finishDeletion(ctx, p); err != nil {
+			w.logUnfinishedDeletion(p, err)
 		}
 	}
-
-	// Remove from catalog
-	if err := w.catalog.Delete(ctx, entry.Key); err != nil {
-		return NewRetentionError(task.Key, err)
-	}
-
-	return firstErr
+	return nil
 }
 
-// deleteFromLocation deletes data from a single storage location.
-func (w *RetentionWorker) deleteFromLocation(ctx context.Context, entry *CatalogEntry, loc *StoreLocation) error {
-	backend, err := w.backends.GetBackend(loc.Store)
+// removeExpired removes the entry stored under key if its retention has ended
+// and returns the backend objects that are left to delete. A missing entry, or
+// one that is not expired, gives none. A catalog that records pending
+// deletions decides on the entry stored when the removal commits.
+func (w *RetentionWorker) removeExpired(ctx context.Context, key string) ([]PendingDeletion, error) {
+	if pdm, ok := w.catalog.(PendingDeletionManager); ok {
+		pending, err := pdm.DeleteExpiredRecordingBlobs(ctx, key)
+		if err == nil {
+			return pending, nil
+		}
+		if !errors.Is(err, ErrPendingDeletionsUnsupported) {
+			return nil, NewRetentionError(key, err)
+		}
+	}
+
+	entry, err := w.catalog.Get(ctx, key)
 	if err != nil {
-		// Backend not found - may have been removed
+		if IsNotFound(err) {
+			return nil, nil // Already deleted
+		}
+		return nil, NewTaskProcessingError("retention", key, err)
+	}
+	if !entry.ShouldDelete() {
+		return nil, nil
+	}
+	if err := w.catalog.Delete(ctx, entry.Key); err != nil {
+		return nil, NewRetentionError(key, err)
+	}
+
+	locations := entry.GetAllLocations()
+	pending := make([]PendingDeletion, 0, len(locations))
+	for _, loc := range locations {
+		pending = append(pending, PendingDeletion{Key: entry.Key, Store: loc.Store, ObjectRef: loc.ObjectRef})
+	}
+	return pending, nil
+}
+
+// finishDeletion deletes the backend object of p and then clears p's record.
+// An error means that the object may still exist and that its record stays.
+func (w *RetentionWorker) finishDeletion(ctx context.Context, p PendingDeletion) error {
+	backend, err := w.backends.GetBackend(p.Store)
+	if err != nil {
+		return err
+	}
+
+	if err := backend.DeleteWithContext(ctx, p.ObjectRef); err != nil {
+		// Some stores report an error for an object they do not hold. Only a
+		// listing without the object proves that it is gone.
+		keys, listErr := backend.ListWithContext(ctx, p.ObjectRef)
+		if listErr != nil || slices.Contains(keys, p.ObjectRef) {
+			return NewRetentionError(p.Key, err)
+		}
+	}
+
+	pdm, ok := w.catalog.(PendingDeletionManager)
+	if !ok {
 		return nil
 	}
-
-	if err := backend.DeleteWithContext(ctx, loc.ObjectRef); err != nil {
-		return NewRetentionError(entry.Key, err)
+	if err := pdm.ClearPendingDeletion(ctx, p); err != nil && !errors.Is(err, ErrPendingDeletionsUnsupported) {
+		return err
 	}
-
 	return nil
+}
+
+// logUnfinishedDeletion warns that the backend object of p is not deleted yet.
+func (w *RetentionWorker) logUnfinishedDeletion(p PendingDeletion, err error) {
+	if w.logger == nil {
+		return
+	}
+	w.logger.WithFields(map[string]interface{}{
+		"key":        p.Key,
+		"store":      p.Store,
+		"object_ref": p.ObjectRef,
+		"error":      err.Error(),
+	}).Warn("failed to delete the data of a removed object")
 }
 
 // ProcessRetentionTask allows external components to trigger retention for a specific key.
