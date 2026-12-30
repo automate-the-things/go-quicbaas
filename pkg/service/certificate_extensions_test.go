@@ -311,6 +311,43 @@ func TestCertificateService_IssueDeviceIdentity_AuditsTheRefusal(t *testing.T) {
 	assertEvidenceRefusal(t, err, "issue ek certificate")
 }
 
+// An EK or AK request a caller of another tenant than the system tenant
+// makes is refused before its evidence is weighed, and the refusal is audited
+// in the caller's tenant with the binding the request named. A tenant IDevID
+// refusal is no EK or AK refusal and records nothing.
+func TestCertificateService_IssueDeviceIdentity_AuditsTheTenantRefusal(t *testing.T) {
+	logger := &mockAuditLogger{}
+	stub := &extCAStub{issued: &IssuedDeviceIdentity{CertificatePEM: []byte("cert")}}
+	svc := NewCertificateService(stub, WithCertificateAudit(auditSource{logger: logger}))
+	ctx := auth.SubjectIntoContext(tenantctx.WithTenant(context.Background(), "tenant-a"), interfaces.Subject{
+		ID: "operator-3", Username: "operator", UserID: 3, TenantID: "tenant-a",
+		Roles: []string{"admin"}, Authenticated: true,
+	})
+
+	_, err := svc.IssueDeviceIdentity(ctx, &IssueDeviceIdentityRequest{
+		Type: DeviceIdentityTypeEK, DeviceID: "dev-tenant", EKPub: []byte("ek"), TenantID: "tenant-a",
+	})
+	assert.ErrorIs(t, err, ErrCertExtDeviceIdentityTenantUnsupported)
+	_, err = svc.IssueDeviceIdentity(ctx, &IssueDeviceIdentityRequest{
+		Type: DeviceIdentityTypeIDevID, DeviceID: "dev-tenant", CSRPEM: []byte("tcg-csr"),
+	})
+	assert.ErrorIs(t, err, ErrCertExtDeviceIdentityTenantUnsupported)
+	assert.Nil(t, stub.issuedReq, "a refused tenant issuance must not reach the CA")
+
+	require.Len(t, logger.events, 1)
+	event := logger.events[0]
+	assert.Equal(t, deviceIdentityRefusedAuditAction, event.Action)
+	assert.Equal(t, iam.AuditOutcomeDenied, event.Outcome)
+	assert.Equal(t, "tenant-a", event.TenantID)
+	require.NotNil(t, event.Actor)
+	assert.Equal(t, "operator", event.Actor.Username)
+	assert.Equal(t, "3", event.Actor.UserID)
+	require.NotNil(t, event.Resource)
+	assert.Equal(t, "dev-tenant", event.Resource.ID)
+	assert.Equal(t, DeviceIdentityTypeEK, event.Details["type"])
+	assert.Equal(t, "tenant-a", event.Details["requested_tenant"])
+}
+
 func TestCertificateService_IssueDeviceIdentityReturnsTheIAK(t *testing.T) {
 	stub := &extCAStub{issued: &IssuedDeviceIdentity{
 		CertificatePEM:    []byte("IDEVID"),
@@ -430,9 +467,14 @@ func TestCertificateService_IssueDeviceIdentity_Errors(t *testing.T) {
 	t.Run("CA does not implement the capability", func(t *testing.T) {
 		svc := newExtService(t, &plainCAStub{})
 		_, err := svc.IssueDeviceIdentity(ctx, &IssueDeviceIdentityRequest{
-			Type: DeviceIdentityTypeEK, DeviceID: "dev", EKPub: []byte("ek"),
+			Type: DeviceIdentityTypeIDevID, DeviceID: "dev", CSRPEM: []byte("tcg-csr"),
 		})
-		assert.ErrorIs(t, err, ErrCertExtNotSupported)
+		var qb *errors.QBError
+		require.True(t, stderrors.As(err, &qb), "err = %v, want *errors.QBError", err)
+		assert.Equal(t, "CertificateService.Extensions", qb.Op)
+		assert.ErrorIs(t, err, errCertExtNotSupported)
+		var evidence *DeviceIdentityEvidenceRequiredError
+		assert.False(t, stderrors.As(err, &evidence), "the capability error is no evidence refusal")
 	})
 
 	t.Run("CA failure is wrapped", func(t *testing.T) {
@@ -446,11 +488,18 @@ func TestCertificateService_IssueDeviceIdentity_Errors(t *testing.T) {
 	})
 
 	t.Run("CA returns no certificate", func(t *testing.T) {
-		svc := newExtService(t, &extCAStub{})
+		stub := &extCAStub{}
+		svc := newExtService(t, stub)
 		_, err := svc.IssueDeviceIdentity(ctx, &IssueDeviceIdentityRequest{
-			Type: DeviceIdentityTypeEK, DeviceID: "dev", EKPub: []byte("ek"),
+			Type: DeviceIdentityTypeIDevID, DeviceID: "dev", CSRPEM: []byte("tcg-csr"),
 		})
 		require.Error(t, err, "a nil issuance result must not be reported as success")
+		require.NotNil(t, stub.issuedReq, "the request reaches the CA")
+		var qb *errors.QBError
+		require.True(t, stderrors.As(err, &qb), "err = %v, want *errors.QBError", err)
+		assert.Equal(t, errors.ErrInternal, qb.Code)
+		assert.Equal(t, "CertificateService.IssueDeviceIdentity", qb.Op)
+		assert.ErrorIs(t, err, errCertExtNotSupported)
 	})
 }
 

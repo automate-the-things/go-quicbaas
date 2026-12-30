@@ -449,7 +449,12 @@ func (s *certificateService) IssueDeviceIdentity(ctx context.Context, req *Issue
 	// Until go-xkms records the issuing tenant on device identity
 	// certificates (go-xkms #1764), a tenant could not revoke one issued to
 	// it, so only the system tenant may issue them.
+	// An EK or AK request refused here is audited as the evidence refusal
+	// below is: the tenant refusal is a refusal of the same request.
 	if !tenantctx.IsSystem(target) {
+		if refuse {
+			s.auditDeviceIdentityRefusal(ctx, req, target, ErrCertExtDeviceIdentityTenantUnsupported)
+		}
 		return nil, ErrCertExtDeviceIdentityTenantUnsupported
 	}
 	// An EK or AK request carries a bare public key: nothing shows the key
