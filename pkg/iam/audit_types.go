@@ -93,6 +93,9 @@ const (
 
 	// AuditEventAppEvent represents application/OAuth operations.
 	AuditEventAppEvent AuditEventType = "application"
+
+	// AuditEventKeyUse represents the use of a KMS key, allowed or refused.
+	AuditEventKeyUse AuditEventType = "key_use"
 )
 
 // AuditCategory represents high-level event categories.
