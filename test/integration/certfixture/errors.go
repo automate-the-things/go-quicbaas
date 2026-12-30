@@ -38,6 +38,11 @@ var (
 	// issuing one would produce a credential that cannot log in.
 	ErrNoTrustDomain = errors.New("certfixture: tenant-scoped client requires a SPIFFE trust domain")
 
+	// ErrNoTenant is returned when a workload fixture names no tenant. A
+	// workload identity is tenant-scoped; without a tenant the certificate
+	// would carry no SPIFFE ID and no mTLS gate would accept it.
+	ErrNoTenant = errors.New("certfixture: a workload credential requires a tenant")
+
 	// ErrNoPrivateKey is returned when the CA answers an issuance without the
 	// requester's private key. It cannot happen on the adapter's issuance path
 	// (the key is generated outside the keystore precisely so the requester can

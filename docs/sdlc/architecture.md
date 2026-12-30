@@ -153,7 +153,7 @@ runtime, so it runs first; `startSDLC` attaches what the runner drives with.
    with the findings in job memory. The binding's `max_review_rounds` rounds
    exhausted → `escalating` → the Blocked hook.
 
-   **A settled red is classified before anyone is woken.** `pkg/cifault` reads
+   **A settled red is classified before anyone is woken.** `pkg/sdlc/cifault` reads
    each failed check's log and answers `genuine`, `void` (a runner died, a
    status write raced shutdown, the runner failed tearing down a job whose
    steps all passed — re-run it through the forge, at most
@@ -163,7 +163,7 @@ runtime, so it runs first; `startSDLC` attaches what the runner drives with.
    operator). Only `genuine` re-delegates, and a step that ended `Process
    completed with exit code N` is always `genuine`. The runner's own error
    lines (job-container teardown, runner lost) are one table in
-   `pkg/cifault/infra.go`. See
+   `pkg/sdlc/cifault/infra.go`. See
    [ci-failure-classification.md](ci-failure-classification.md).
    **The round bound terminates, and that is the point of it.** `nextRound`
    answers `escalating` on every call once the bound is crossed, so a run can
@@ -492,7 +492,8 @@ Three properties the argument vectors carry deliberately:
 A signing session can carry a **helper** (`sdlc.SigningHelper`) instead of
 relying on the agent socket alone (go-quicbaas#903). `gitConfigArgs` then adds
 `-c gpg.ssh.program=<helper>`, and only the git command that signs — the
-publisher's commit and the train build's merge — receives the helper's
+publisher's commit and the branch merge (`branchMerger`, the epic fold and
+the behind-branch update) — receives the helper's
 environment. The socket, its mount-policy carve-out and the sockets root are
 unchanged; removing them is the next slice.
 
@@ -870,9 +871,8 @@ appears in no key.
   re-reads and retries when it loses, so every replacement gets its own
   version. A tenant store that cannot perform atomic writes is refused
   (`ErrGuardedWriteUnsupported` inside a `BackendError`) rather than guarded
-  with a read and a plain put. Bindings, train entries and train ledgers are
-  written the same way. Deletes are guarded too: deleting a binding, train
-  entry, reviewer override or issue cluster goes through `CompareAndDelete`
+  with a read and a plain put. Bindings are written the same way. Deletes
+  are guarded too: deleting a binding, reviewer override or issue cluster goes through `CompareAndDelete`
   over the exact bytes the delete read and checked. A record written after
   that read is kept and the delete is refused (`VersionConflictError`), so a
   delete never erases a write it did not see. A record another delete
@@ -924,6 +924,13 @@ it (`supersession.go`):
   than a claimed cancellation. A cancel that FAILS is recorded as an orphan
   too — it is never returned, because a review round must not fail on a
   courtesy call the forge refused.
+- **A merge queue run is never cancelled.** GitHub's `CancelCheckRun`
+  refuses a workflow run whose event is `merge_group`, whose head branch
+  starts with `gh-readonly-queue/`, or whose event GitHub does not name,
+  before any cancel is sent. Such a run sits on a queue commit, which is
+  never a pull request head or a branch tip, so it always looks superseded;
+  cancelling it drops the pull request from the queue (#2982). The refusal is
+  recorded as an orphan, like any other refused cancel.
 - **The guard applies to the engine.** `disposeRun` refuses to cancel a run id
   `Delivery.SupersededRun` already knows as displaced. A forge that numbers
   runs per repository rather than per commit hands the same id back on a later
@@ -1063,10 +1070,6 @@ label task:ready ─► poller/webhook ─► Task{Source: forge_issue owner/rep
              ── forge_review ──────────► waits for approvals + green checks on the head
                  ├─ request_changes ───► re-delegating → executing (round 2 …)
                  ├─ rounds exhausted ──► escalating
-                 ├─ approved + green, trained project ─► queued; waits in reviewing for the merge train
-                 │     ├─ landed ──────► completing ── Complete ─► own PR closed naming the landing, label merged
-                 │     ├─ ejected red ─► re-delegating with the train's red (round counts)
-                 │     └─ ejected conflict ─► executing: merge round
                  └─ approved + green ──► completing ── Complete ─► merge (head-guarded), label merged
                                                     ├─ conflicts with base ─► executing: merge round, base merged in (round counts)
                                                     └─ strategy PostMerge steps (gitflow back-merge)
@@ -1081,9 +1084,9 @@ label task:ready ─► poller/webhook ─► Task{Source: forge_issue owner/rep
    readmit ─────────────────────────► comment `readmitted`, park label → trigger (queued)
 ```
 
-A trained project's approved changes land through the merge train, CI
-running once per batch rather than once per change; see
-[merge-train.md](merge-train.md). An issue triage clustered with related ones
+An approved change lands on its own pull request; the merge train is
+retired, and an epic's lanes land on the epic's one pull request (see
+[merge-train.md](merge-train.md)). An issue triage clustered with related ones
 is delivered by its anchor's task, whose pull request closes every issue in the
 cluster; see [triage.md](triage.md#clustering--related-ready-issues-become-one-task).
 
@@ -1431,8 +1434,8 @@ issue endpoints, which their adapters share through one embedded type
 merge requests apart from issues, so an issue operation given a merge
 request's number would write on whatever issue shares it; its adapter serves
 the pull request operations from `/merge_requests/:iid/notes`. Code holding a
-pull request number — the merge train's landing, refusal and ejection
-comments — uses the pull request operations.
+pull request number — the member fold's pointer comment on the pull request
+it closes — uses the pull request operations.
 
 A GitLab project's `squash_option` constrains the merge method. `never`
 refuses a squash, and `always` refuses a merge or a rebase, because GitLab

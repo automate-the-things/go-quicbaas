@@ -24,6 +24,7 @@ import (
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/internal/bodysecret"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/service"
 	sdktransport "github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
 )
@@ -185,6 +186,10 @@ func (h *authRESTHandler) handleRefreshToken(ctx context.Context, req interface{
 		RefreshToken: refreshToken,
 	}
 
+	// The refresh token is in the body: the shared credential policy treats
+	// the call as credentialed (#3153).
+	ctx = bodysecret.With(ctx)
+
 	// Make the HTTP request
 	var resp authLoginResponse
 	err := h.transport.doJSONRequest(ctx, http.MethodPost, authRefreshPath, refreshReq, &resp)
@@ -284,6 +289,8 @@ func (h *authRESTHandler) handleIntrospectToken(ctx context.Context, req interfa
 		return nil, errors.NewInvalidInput(op, "invalid request type, expected *service.IntrospectTokenRequest")
 	}
 
+	// The token under inspection is in the body (#3153).
+	ctx = bodysecret.With(ctx)
 	form := url.Values{"token": {introspectReq.Token}}
 	raw, err := h.transport.doRawRequest(ctx, http.MethodPost, authIntrospectPath,
 		[]byte(form.Encode()), map[string]string{"Content-Type": "application/x-www-form-urlencoded"})
@@ -409,6 +416,8 @@ func (h *authRESTHandler) handleFinishLogin(ctx context.Context, req interface{}
 		Signature:      r.Signature,
 		MethodMetadata: r.MethodMetadata,
 	}
+	// The signed challenge is in the body and the bearer in the answer (#3153).
+	ctx = bodysecret.With(ctx)
 	var resp restFinishLoginResponse
 	if err := h.transport.doJSONRequest(ctx, http.MethodPost, "/api/v1/auth/login/finish", body, &resp); err != nil {
 		return nil, err

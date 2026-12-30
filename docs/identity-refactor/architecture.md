@@ -1,8 +1,10 @@
 # Identity refactor: architecture
 
-> **Status: NORMATIVE** · Last verified: 2026-10-15
+> **Status: NORMATIVE** · Last verified: 2026-12-16
 > The design for the SPEC row `identity-refactor`. The UI route guard is
-> built. The layering is future work.
+> built; since #3459 it lives in the console's own repository,
+> quicbaas-console. The layering is future work; its order is in
+> [The layering plan](#the-layering-plan).
 
 ## The problem
 
@@ -40,18 +42,105 @@ go-qrdb       login resolver, factors, RBAC, session lifecycle, registration pri
 | Tenant CRUD | go-quicbaas |
 | Policy, ABAC and audit | go-quicbaas |
 | OIDC discovery and federation | go-quicbaas |
+| The OAuth 2.0 / OIDC authorization server: authorization codes, the token endpoint's grants and mTLS client tokens (`OIDCProvider` over `TokenService`) | go-quicbaas |
 | The user-management UI and the IAM admin surface | go-quicbaas |
 
 Moving a concern down to go-qrdb or go-xkms removes the go-quicbaas copy once
 the go-quicbaas side consumes the lower layer through `sdk/go`.
 
+## The layering plan
+
+The first acceptance item of the row, "Layer the identity surface over
+go-qrdb's overlapping primitives", is done when no concern the table above
+gives to go-qrdb or go-xkms has a go-quicbaas copy left. Each copy goes in
+its own slice of the row, in this order:
+
+| Slice | The go-quicbaas copy in `pkg/iam` | Consumed instead through `sdk/go` |
+|---|---|---|
+| 1. Sessions | `session.go`, `session_types.go`, `session_storage.go`, `session_storage_backend.go`, `session_storage_basic.go`, `memory_session.go` | go-qrdb's `Session` and session lifecycle |
+| 2. Login and tokens | The bearer and refresh minting behind `/api/v1/auth/login/{begin,finish}` and `/api/v1/iam/{refresh,validate,logout}` (`oidc_session.go`, `oidc_session_refresh.go`); `oidc_tokens.go` stays (see [What each slice keeps](#what-each-slice-keeps)) | go-qrdb's `LoginResolver`, session token minting and refresh |
+| 3. Factors | `mfa.go`, `mfa_storage.go`, `mfa_storage_backend.go`, `mfa_types.go`; `cert_login_factor.go` and `piv.go` stay until slice 5 (see [What each slice keeps](#what-each-slice-keeps)) | go-qrdb's `FactorStore`, with go-xkms's `auth.Factor` adapters for hardware factors |
+| 4. Users and roles | `identity.go`, `identity_role_bindings.go` except `CheckRoleBindingTenant`; `qrdb_role_storage.go` already delegates to go-qrdb's `sdk/go` and stays as that adapter (see [What each slice keeps](#what-each-slice-keeps)) | go-qrdb's `Identity`, `UserLookup` and RBAC engine |
+| 5. Registration | `invite.go`, `user_invite.go`, `user_activation_claim.go`, then the PIV invite activator `piv.go` with `cert_login_factor.go` once the replacement keeps its guarantees | go-qrdb's self-service registration primitive |
+
+Each slice holds to these rules:
+
+- **Removal needs approval.** These files are part of what the `iam` row
+  calls "QuicBaaS's own user, role, token, policy, MFA and session storage: a
+  parallel implementation, removed on approval". A slice deletes a copy only
+  on that approval.
+- **The lower layer comes first.** A slice starts only when the pinned
+  go-qrdb or go-xkms tag exports the primitive through its `sdk/go`. If the tag
+  lacks it, the slice is a seam row in both SPECs, never a go-quicbaas
+  implementation.
+- **The wire contract stays.** The REST paths, the SDK verbs and their
+  refusals stay the same across a slice, so the console and the SDKs need no
+  change. The tests that pin them (below) pass before and after.
+- **What stays in go-quicbaas** is unchanged by the plan: tenants, policy and
+  ABAC, audit, OIDC discovery and federation, the OAuth 2.0 / OIDC
+  authorization server, the WebAuthn multi-tenant adapter
+  over go-xkms (`webauthn_xkms_factory.go`, `webauthn_xkms_manager.go`) and
+  the IAM admin surface.
+
+### What each slice keeps
+
+A slice removes only the copy that overlaps a go-qrdb or go-xkms primitive.
+Code in the same files that a retained go-quicbaas concern still calls stays,
+with the tests that pin it, which pass before and after the slice.
+
+- **Slice 2 keeps `oidc_tokens.go`.** Its `TokenService` is the token service
+  of the OIDC provider (`pkg/iam/oidc.go`), which stays in go-quicbaas: OAuth
+  `Authorize` mints the authorization code with `GenerateAuthCode`; the token
+  endpoint's authorization-code grant redeems it with `ValidateAuthCode`;
+  `TokenMTLS` issues mTLS client tokens with `IssueServiceAccountTokens`; and
+  the token endpoint's grants sign with `GenerateAccessToken`,
+  `GenerateIDToken` and `GenerateRefreshToken`. go-qrdb's `LoginResolver`
+  and session minting replace none of these, so they stay in `oidc_tokens.go`
+  as part of the OAuth 2.0 / OIDC authorization server. Slice 2 removes only
+  the session minting of `oidc_session.go` and `oidc_session_refresh.go`.
+  Pinned by `TestOIDCTokenAuthorizationCode`,
+  `TestOIDCProvider_AuthorizationCodeGrant_RefusedWithoutRegisteredGrant`,
+  `TestTokenMTLS_IssuesTheApplicationGrant`,
+  `TestTokenMTLS_RefusesAnUngrantedPrincipal` and
+  `TestTokenService_IssueServiceAccountTokens`.
+- **Slice 3 keeps the PIV invite activator.** `PIVActivator` (`piv.go`) is
+  the invite activator `pkg/service/invite_activation_service.go` calls for
+  `ActivatePIV`. It runs the invite-based registration the `iam` row requires
+  as one workflow: it takes the user's activation claim, enrols the
+  certificate as a login factor (through `cert_login_factor.go`), records
+  `mtls` beside `piv` in the user's permitted methods, and redeems the invite,
+  undoing the factor when a later step fails. go-qrdb's `FactorStore` and
+  go-xkms's hardware `auth.Factor` adapters cover only the enrolment step.
+  So `piv.go` and `cert_login_factor.go` are not removed by slice 3: they
+  move to slice 5 and are removed only when its replacement keeps every one
+  of those guarantees. Pinned by `TestPIVActivator_PermitsMTLSBesidePIV`,
+  `TestPIVActivator_FailedActivationPermitsNothing` (`pkg/iam`) and
+  `TestPIVInvite_ActivatedCertLogsInThroughXKMS` (`pkg/server`).
+- **Slice 4 keeps the role-binding tenant check.** `CheckRoleBindingTenant`
+  (today in `identity_role_bindings.go`) refuses a role binding into a tenant
+  outside the one the request is authorized for, with
+  `ErrRoleBindingCrossTenant`. The IAM admin surface calls it on every
+  transport: REST (`pkg/api/rest/iam_user_role_bindings.go`), gRPC
+  (`pkg/api/grpc/server_iam_role_bindings.go`) and MCP
+  (`pkg/api/mcp/tools_iam_user_role_bindings.go`), all under `RequireAuthz`.
+  go-qrdb's `Identity`, `UserLookup` and RBAC engine do not scope a binding to
+  the request's tenant, so the check is go-quicbaas's IAM admin surface and
+  stays in `pkg/iam`: before slice 4 removes `identity_role_bindings.go`, the
+  check moves to a file of its own in `pkg/iam` (`role_binding_tenant.go`),
+  with the same signature and error, and the three transports keep calling it
+  there, in front of the go-qrdb binding write. `qrdb_role_storage.go` is
+  already the layering the slice asks for, an adapter over go-qrdb's
+  `sdk/go` role client, and is not removed. Pinned through the cutover by
+  `TestIAMUserRoleBindings_CrossTenantBindingRefused` (`pkg/api/rest`) and
+  `TestCheckRoleBindingTenant` (`pkg/iam`).
+
 ## Authentication on UI routes
 
-Every UI route except `login`, `register` and `invite-activate` requires a
-valid session. Those three are the `PUBLIC_ROUTES` set in
-`cmd/quicbaas/frontend/src/views/MainApp.svelte`.
+The web console lives in its own repository, quicbaas-console (#3459). In it,
+every route except `login`, `register` and `invite-activate` requires a valid
+session. Those three are its `PUBLIC_ROUTES` set.
 
-- **Validating the token.** On load, the UI validates the stored
+- **Validating the token.** On load, the console validates the stored
   `quicbaas_token` with `client.auth.authValidate`. It validates again on every
   `storage` event for that key, so a logout in one tab also signs out the other
   tabs.
@@ -59,8 +148,21 @@ valid session. Those three are the `PUBLIC_ROUTES` set in
   is unauthenticated and the route is not public, it redirects to `/login`.
   The same check decides whether the application chrome renders. There is no
   second flag that could drift from it.
-- **Logout.** `client.auth.logout` revokes the session on the server. The UI
-  clears its local state even if that call fails.
+- **Logout.** `client.auth.logout` revokes the session on the server. The
+  console clears its local state even if that call fails.
+
+go-quicbaas's half is the session plane the guard calls, and the SDK verbs:
+
+- `POST /api/v1/iam/validate` and `POST /api/v1/iam/logout` are session routes
+  (`pkg/api/rest/routes_iam.go`). A bearer the daemon did not mint, or no
+  bearer, is answered 401 (`pkg/apimodule/module_session_verbs_e2e_test.go`);
+  logout revokes the session, so the bearer no longer validates
+  (`pkg/service/auth_session_test.go`).
+- `authValidate` and `logout` in the TypeScript SDK
+  (`sdk/typescript/src/interfaces.ts`) post to those two paths.
+- `/ui/*` (`pkg/api/rest/ui`) serves only the static console bundle, or the
+  placeholder page when no bundle is built in. The bundle holds no data, so
+  the route is public: the login page has to load before a session exists.
 
 ## What this does not do
 

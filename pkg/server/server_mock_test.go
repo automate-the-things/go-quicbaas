@@ -438,6 +438,7 @@ func TestStartSecrets_AlwaysOn(t *testing.T) {
 			cfg.Secrets.Enabled = false
 		})
 		defer cleanup()
+		withSecretsTestNode(t, srv)
 
 		err := srv.startSecrets()
 		require.NoError(t, err)
@@ -449,6 +450,7 @@ func TestStartSecrets_AlwaysOn(t *testing.T) {
 			cfg.Secrets.Enabled = true
 		})
 		defer cleanup()
+		withSecretsTestNode(t, srv)
 
 		err := srv.startSecrets()
 		require.NoError(t, err)

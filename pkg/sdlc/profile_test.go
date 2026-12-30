@@ -32,6 +32,65 @@ func aiNativeBinding() *ProjectBinding {
 	return b
 }
 
+// allHooks is a HookConfig with every setting on.
+func allHooks() HookConfig {
+	return HookConfig{
+		Format:    []string{"make fmt", "gofmt -l ."},
+		Lint:      []string{"make lint"},
+		BugLabels: []string{"bug"},
+		TestPaths: []string{"test/"},
+	}
+}
+
+func TestProjectBinding_Validate_BlankHookCommandRefused(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		hooks HookConfig
+		field string
+	}{
+		{"format empty first", HookConfig{Format: []string{"", "make fmt"}}, "hooks.format[0]"},
+		{"format empty second", HookConfig{Format: []string{"make fmt", ""}}, "hooks.format[1]"},
+		{"format whitespace first", HookConfig{Format: []string{" \t", "make fmt"}}, "hooks.format[0]"},
+		{"format whitespace second", HookConfig{Format: []string{"make fmt", " \t"}}, "hooks.format[1]"},
+		{"lint empty first", HookConfig{Lint: []string{"", "make lint"}}, "hooks.lint[0]"},
+		{"lint empty second", HookConfig{Lint: []string{"make lint", ""}}, "hooks.lint[1]"},
+		{"lint whitespace first", HookConfig{Lint: []string{" \n", "make lint"}}, "hooks.lint[0]"},
+		{"lint whitespace second", HookConfig{Lint: []string{"make lint", " \n"}}, "hooks.lint[1]"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, b := range []*ProjectBinding{testBinding(), aiNativeBinding()} {
+				b.Hooks = tc.hooks
+				err := b.Validate()
+				var invalid *InvalidInputError
+				if !errors.As(err, &invalid) || invalid.Field != tc.field {
+					t.Fatalf("profile %q: Validate() = %v, want an InvalidInputError on %s", b.Profile, err, tc.field)
+				}
+				if !errors.Is(err, ErrInvalidInput) {
+					t.Fatalf("errors.Is(%v, ErrInvalidInput) = false", err)
+				}
+			}
+		})
+	}
+}
+
+func TestProjectBinding_Validate_NoHooksKeepsTodaysBehaviour(t *testing.T) {
+	for name, binding := range map[string]func() *ProjectBinding{
+		"no profile": testBinding,
+		"ai-native":  aiNativeBinding,
+	} {
+		t.Run(name, func(t *testing.T) {
+			b := binding()
+			if err := b.Validate(); err != nil {
+				t.Fatalf("Validate() without hooks = %v, want nil", err)
+			}
+			b.Hooks = allHooks()
+			if err := b.Validate(); err != nil {
+				t.Fatalf("Validate() with every hook = %v, want nil", err)
+			}
+		})
+	}
+}
+
 func TestSDLCProfile_StandardValidatesAsBefore(t *testing.T) {
 	b := testBinding()
 	b.Profile = ProfileStandard

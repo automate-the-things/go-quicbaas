@@ -48,6 +48,7 @@ is the document name and its `spec` holds `kind`, `version` and `spec`.
 | Kind | Decides | Subject | Enforced at |
 |---|---|---|---|
 | `admission` | Whether an image may launch: signed, with provenance, listed in the reference values; the audited allow-unsigned exception | a launch | the node agent, before the container starts |
+| `intake` | Whether a project's queue admits new work: `open` leaves the project's park state in charge, `closed` refuses new tasks and jobs. Named by the project ID. Documents put under `admission` before this kind existed are read for the same project when no `intake` document is stored, and decide the same way | a project | the agent service's task dispatch and job start |
 | `sandbox` | The sandbox mode of a spawn | a spawn request | the orchestrator |
 | `sandbox-network` | The container network mode of an agent sandbox | a spawn request | the orchestrator |
 | `mount` | Which mounts a container may carry | a launch | the node agent |
@@ -56,8 +57,9 @@ is the document name and its `spec` holds `kind`, `version` and `spec`.
 | `role` | What a workload class may do | an agent role | the orchestrator |
 | `lifecycle` | Lifecycle transitions | a task or agent | the orchestrator |
 | `spend` | Spend caps | an account | the orchestrator, per turn |
-| `workload-network` | Which units may exchange traffic (§4) | units, by selector | the instance's port, by go-trusted-platform |
+| `workload-network` | Which units may exchange traffic (§4) | units, by selector | the network under the node: the node agent at every connection (`unit-network`), or the instance's port, by go-trusted-platform |
 | `plugin-admission` | Whether a package may be installed and its units launched: allowed publishers or publisher classes, required provenance and SBOM, the minimum isolation class per publisher class, the capability ceiling and the allowed scope | a package | the extension host at install, the node agent at every launch |
+| `inspection` | Whether a workload's outbound TLS is inspected: the switch, its scope, the bypass list, the detection engines and the budgets ([traffic inspection](../traffic-inspection/engineering.md) §2). Off when no document exists | workloads, by plugin id or selector | whoever carries the workload's outbound connection: the host's egress path, or the network under the node |
 | `plugin-grant` | The capabilities an installer granted a plugin, as the [capability grant](../plugin-capabilities/engineering.md) records them | a plugin instance | the extension host; its egress, mount and isolation parts through the kinds above |
 
 `sandbox-network` and `workload-network` are different kinds: the first picks
@@ -75,7 +77,7 @@ other.
 
 | Subject | Form | Matches |
 |---|---|---|
-| Service identity | The SPIFFE ID `spiffe://<tenant>/svc/<name>.<namespace>` | Every instance of that service. The identity is proven by the instance's certificate, never by a label |
+| Service identity | The SPIFFE ID `spiffe://<trust domain>/svc/<name>.<namespace>`, naming a service of the document's tenant, or the issued spelling `spiffe://<trust domain>/tenant/<tenant>/svc/<name>.<namespace>` (`grants.SPIFFEID`), whose tenant must be the document's | Every instance of that service of the document's tenant: both spellings match the issued certificate URI. The identity is proven by the instance's certificate, never by a label |
 | Selector | `{matchLabels, namespace}` | Every unit instance of the tenant whose labels contain every pair in `matchLabels` and, when `namespace` is set, that is in that namespace |
 
 Rules:
@@ -85,7 +87,7 @@ Rules:
 - Labels and namespace come from the instance record the service plane
   writes from the signed descriptor. A unit cannot set or change its own.
 - A selector never crosses tenants. A peer outside the tenant is named by
-  CIDR only (§4).
+  CIDR or, in an egress rule, by host name (§4).
 - An attested attribute (platform class, processor generation, TCB level) is
   never a label. The platform class is a value from go-xkms's registry of
   evidence formats, not a closed list. It is written by go-xkms's Verifier from appraised evidence
@@ -112,12 +114,18 @@ Rules:
 | `selector` | selector (§3) | required | The units the document applies to |
 | `ingress`, `egress` | list of rule | empty | An absent or empty direction allows nothing in that direction |
 | rule `peers` | list of peer | required, not empty | A rule allows traffic with any listed peer |
-| rule `ports` | list of port range | every port | |
-| peer `selector` | selector (§3) | | Exactly one of `selector`, `identity`, `cidr` per peer |
+| rule `ports` | list of port range | every port | Absent only: `null` or an empty list is refused. The default applies to a valid flow only: a flow port outside 1 to 65535 or a protocol other than `TCP` or `UDP` is refused |
+| peer `selector` | selector (§3) | | Exactly one of `selector`, `identity`, `cidr`, `host` per peer |
 | peer `identity` | SPIFFE ID of this tenant | | |
-| peer `cidr` | IPv4 or IPv6 prefix | | The only form that names a peer outside the tenant |
+| peer `cidr` | IPv4 or IPv6 prefix | | Names a peer outside the tenant by address |
+| peer `host` | A DNS name | | Egress only. Names an outside host by name; the enforcement point resolves it through go-xkms `validating-resolver` and checks the address (row `plugin-egress`). A network that cannot enforce it refuses the document at apply |
+| peer `http` | `{methods, paths}` | every method and path | Only on a `host` peer. `methods` is a list of HTTP methods and `paths` a list of path prefixes. It is enforced where the connection is inspected, and it turns inspection on for that host ([traffic inspection](../traffic-inspection/engineering.md) §5) |
 | port `protocol` | string | `TCP` | `TCP` or `UDP` |
-| port `port`, `endPort` | integer | | 1 to 65535; `endPort` not below `port`; a single port when `endPort` is absent |
+| port `port`, `endPort` | integer | | 1 to 65535; `endPort` not below `port`; a single port when `endPort` is absent (a present `endPort`, `0` included, is validated) |
+
+A default applies only to an absent field: `null` is refused for every field.
+Every decision is bound to the verified document's tenant: the selected unit
+and every selector or identity peer must be the tenant's.
 
 Semantics:
 
@@ -153,13 +161,19 @@ Semantics:
 |---|---|---|---|
 | A container may start | the node agent's launch admission | go-quicbaas (`measured-launch`) | `admission`, `mount`, `trust` documents; the cluster manifest |
 | A key or secret is released; a certificate is issued | the Verifier and the key policy's release condition | go-xkms (`attested-key-release`, `attested-workload-identity`) | the key policy; the attestation result. Per the evidence and key-release protocol (go-xkms `docs/attested-key-release/engineering.md`) |
-| A unit's port carries a packet | OpenFlow at the instance's port | go-trusted-platform (`workload-network-policy`) | `workload-network` documents and instance records, through `sdk/go` |
+| A unit opens or accepts a connection, on a node with no platform | the node agent's connection path, at both ends | go-quicbaas (`unit-network`) | `workload-network` documents and instance records |
+| A unit's port carries a packet, on a node with the platform | OpenFlow at the instance's port | go-trusted-platform (`workload-network-policy`) | `workload-network` documents and instance records, through `sdk/go` |
+| The host holds a plugin's port open to clients outside the platform | the host's listener | go-quicbaas (`plugin-ingress`) | the package's `workload-network` document in the system tenant ([extension host](../plugin-host/engineering.md) §11) |
 | An HTTP request reaches a workload that has no authorization of its own | the platform's reverse proxy | go-trusted-platform | the caller's service identity |
 | A platform API call is allowed | the RBAC and ABAC decision point | go-qrdb | roles and policies in go-qrdb |
 
 go-quicbaas signs, stores, verifies and serves every policy document. It
-enforces launch admission in the node agent and nothing on the wire.
-go-trusted-platform keeps no policy store of its own.
+enforces launch admission in the node agent. The `workload-network` kind is
+enforced by the network under the node: the node agent's connection path on a
+node with no platform, go-trusted-platform's SDN on a node with it, never
+both. A document with a rule the network under the node cannot enforce is
+refused at apply with a typed error naming the rule; none is stored
+unenforced. go-trusted-platform keeps no policy store of its own.
 
 ## 7. What the platform reads
 

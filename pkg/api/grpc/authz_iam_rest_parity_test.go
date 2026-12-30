@@ -77,7 +77,7 @@ var iamRESTParityGrants = map[string]methodPermission{
 	"/quicbaas.iam.v1.IAMService/GetConsent": {"users", "read"},
 	// GET .../users/{user_id}/gdpr/consents
 	"/quicbaas.iam.v1.IAMService/ListUserConsents": {"users", "read"},
-	// POST .../users/{user_id}/gdpr/export takes tenants:create on REST, but
+	// POST .../users/{user_id}/gdpr/export takes users:read on REST, but
 	// RequestExport is a deliberate exception: it stays unmapped on gRPC
 	// because the request starts export generation in the background with
 	// no further check (TestIAMGRPCErasureVerbsStayUnmapped).
@@ -115,7 +115,7 @@ func TestIAMGRPCErasureVerbsStayUnmapped(t *testing.T) {
 }
 
 // TestIAMGRPCRequestExportRefusedForTenantsCreate pins that a caller holding
-// tenants:create, the REST export route's grant, is still refused
+// tenants:create, the REST export route's grant before #2945, is refused
 // RequestExport on gRPC before the handler runs: the request would start
 // export generation in the background with no further check.
 func TestIAMGRPCRequestExportRefusedForTenantsCreate(t *testing.T) {

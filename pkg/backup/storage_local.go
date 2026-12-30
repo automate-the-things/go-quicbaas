@@ -49,17 +49,101 @@ func NewLocalStorage(basePath string) (*LocalStorage, error) {
 	}, nil
 }
 
+// backupDir returns the directory for id under basePath. It refuses an invalid ID, and a path whose cleaned or symlink-resolved form is not under the resolved base directory.
+func (s *LocalStorage) backupDir(id string) (string, error) {
+	if err := ValidateBackupID(id); err != nil {
+		return "", err
+	}
+	base, err := filepath.EvalSymlinks(filepath.Clean(s.basePath))
+	if err != nil {
+		return "", api.NewOperationFailedError("resolve backup directory", err)
+	}
+	dir := filepath.Clean(filepath.Join(base, id))
+	if !strings.HasPrefix(dir, base+string(filepath.Separator)) {
+		return "", &BackupPathError{ID: id}
+	}
+	if _, err := os.Lstat(dir); err == nil {
+		real, err := filepath.EvalSymlinks(dir)
+		if err != nil || !strings.HasPrefix(real, base+string(filepath.Separator)) {
+			return "", &BackupPathError{ID: id}
+		}
+	}
+	return dir, nil
+}
+
+// checkBackupFile refuses an existing <dir>/<name> that is a symlink or not
+// a regular file. A missing file is not an error.
+func checkBackupFile(dir, id, name string) error {
+	fi, err := os.Lstat(filepath.Join(dir, name))
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return api.NewOperationFailedError("stat backup file", err)
+	}
+	if !fi.Mode().IsRegular() {
+		return &BackupPathError{ID: id}
+	}
+	return nil
+}
+
+// openBackupFile opens <dir>/<name> only when it is a regular file inside
+// dir. The open goes through an os.Root, so a symlink swapped in after the
+// check cannot leave dir; a file opened for reading is checked again.
+func openBackupFile(dir, id, name string, flag int) (*os.File, error) {
+	if err := checkBackupFile(dir, id, name); err != nil {
+		return nil, err
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	file, err := root.OpenFile(name, flag, 0o666)
+	if err != nil {
+		return nil, err
+	}
+	if flag&(os.O_WRONLY|os.O_RDWR) == 0 {
+		fi, err := file.Stat()
+		if err != nil {
+			_ = file.Close()
+			return nil, err
+		}
+		if !fi.Mode().IsRegular() {
+			_ = file.Close()
+			return nil, &BackupPathError{ID: id}
+		}
+	}
+	return file, nil
+}
+
+// isBackupPathError reports whether err is a *BackupPathError.
+func isBackupPathError(err error) bool {
+	var pathErr *BackupPathError
+	return errors.As(err, &pathErr)
+}
+
 // Upload uploads a backup to local storage.
 func (s *LocalStorage) Upload(ctx context.Context, backup *Backup, reader io.Reader) error {
 	// Create backup directory
-	backupDir := filepath.Join(s.basePath, backup.ID)
+	backupDir, err := s.backupDir(backup.ID)
+	if err != nil {
+		return err
+	}
 	if err := os.MkdirAll(backupDir, 0o750); err != nil {
 		return api.NewOperationFailedError("create backup directory", err)
 	}
 
+	// Refuse a symlinked or non-regular file before writing either one.
+	if err := checkBackupFile(backupDir, backup.ID, "data"); err != nil {
+		return api.NewOperationFailedError("create data file", err)
+	}
+	if err := checkBackupFile(backupDir, backup.ID, "metadata.json"); err != nil {
+		return api.NewOperationFailedError("create metadata file", err)
+	}
+
 	// Write backup data
-	dataPath := filepath.Join(backupDir, "data")
-	dataFile, err := os.Create(dataPath)
+	dataFile, err := openBackupFile(backupDir, backup.ID, "data", os.O_WRONLY|os.O_CREATE|os.O_TRUNC)
 	if err != nil {
 		return api.NewOperationFailedError("create data file", err)
 	}
@@ -72,8 +156,7 @@ func (s *LocalStorage) Upload(ctx context.Context, backup *Backup, reader io.Rea
 	backup.Size = size
 
 	// Write metadata
-	metadataPath := filepath.Join(backupDir, "metadata.json")
-	metadataFile, err := os.Create(metadataPath)
+	metadataFile, err := openBackupFile(backupDir, backup.ID, "metadata.json", os.O_WRONLY|os.O_CREATE|os.O_TRUNC)
 	if err != nil {
 		return api.NewOperationFailedError("create metadata file", err)
 	}
@@ -81,7 +164,7 @@ func (s *LocalStorage) Upload(ctx context.Context, backup *Backup, reader io.Rea
 
 	encoder := json.NewEncoder(metadataFile)
 	encoder.SetIndent("", "  ")
-	if err := encoder.Encode(backup); err != nil {
+	if err := encoder.Encode(backupMetadataOnly(backup)); err != nil {
 		return api.NewEncodeError("backup.LocalStorage.Upload", "metadata", err)
 	}
 
@@ -90,9 +173,15 @@ func (s *LocalStorage) Upload(ctx context.Context, backup *Backup, reader io.Rea
 
 // Download downloads a backup from local storage.
 func (s *LocalStorage) Download(ctx context.Context, backupID string) (io.ReadCloser, error) {
-	dataPath := filepath.Join(s.basePath, backupID, "data")
-	file, err := os.Open(dataPath)
+	backupDir, err := s.backupDir(backupID)
 	if err != nil {
+		return nil, err
+	}
+	file, err := openBackupFile(backupDir, backupID, "data", os.O_RDONLY)
+	if err != nil {
+		if isBackupPathError(err) {
+			return nil, err
+		}
 		if os.IsNotExist(err) {
 			return nil, api.NewNotFoundError("backup", backupID)
 		}
@@ -104,7 +193,10 @@ func (s *LocalStorage) Download(ctx context.Context, backupID string) (io.ReadCl
 
 // Delete removes a backup from local storage.
 func (s *LocalStorage) Delete(ctx context.Context, backupID string) error {
-	backupDir := filepath.Join(s.basePath, backupID)
+	backupDir, err := s.backupDir(backupID)
+	if err != nil {
+		return err
+	}
 	if err := os.RemoveAll(backupDir); err != nil {
 		return api.NewOperationFailedError("delete backup", err)
 	}
@@ -121,6 +213,11 @@ func (s *LocalStorage) List(ctx context.Context, limit int, nextToken string) (*
 	var backups []*Backup
 	for _, entry := range entries {
 		if !entry.IsDir() {
+			continue
+		}
+
+		// Skip names that are not valid backup IDs or resolve outside the base directory
+		if _, err := s.backupDir(entry.Name()); err != nil {
 			continue
 		}
 
@@ -163,9 +260,15 @@ func (s *LocalStorage) List(ctx context.Context, limit int, nextToken string) (*
 
 // GetMetadata retrieves metadata for a specific backup.
 func (s *LocalStorage) GetMetadata(ctx context.Context, backupID string) (*Backup, error) {
-	metadataPath := filepath.Join(s.basePath, backupID, "metadata.json")
-	file, err := os.Open(metadataPath)
+	backupDir, err := s.backupDir(backupID)
 	if err != nil {
+		return nil, err
+	}
+	file, err := openBackupFile(backupDir, backupID, "metadata.json", os.O_RDONLY)
+	if err != nil {
+		if isBackupPathError(err) {
+			return nil, err
+		}
 		if os.IsNotExist(err) {
 			return nil, api.NewNotFoundError("backup", backupID)
 		}

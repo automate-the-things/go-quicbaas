@@ -25,7 +25,7 @@ anywhere on this path.
 
 ## The verdicts
 
-`pkg/cifault.Classify` answers, for **one** finished check, one of three
+`pkg/sdlc/cifault.Classify` answers, for **one** finished check, one of three
 verdicts, and the verdict names the actor:
 
 | Verdict | Who acts | What happens |
@@ -89,7 +89,7 @@ a round proving a docs-only diff was fine before the task escalated to the
 owner.
 
 The runner's own lines now live in ONE table, `runnerInfraSignatures` in
-`pkg/cifault/infra.go` — a map from a lower-cased needle to its signature and
+`pkg/sdlc/cifault/infra.go` — a map from a lower-cased needle to its signature and
 any co-needle that must share the line. It is read two ways: rule 4 reads it
 for the signature, and `failureLine` reads it to refuse those lines as the
 change's failure. A new signature is a new row, never a new conditional.
@@ -146,7 +146,7 @@ yet, so in practice exit 137 reaches the agent — the safe answer.
 ## Testable without a forge
 
 `Classify` is pure over `(conclusion, log text, runner state)`. It talks to no
-forge, reads no clock and holds no state, so `pkg/cifault/testdata` is the whole
+forge, reads no clock and holds no state, so `pkg/sdlc/cifault/testdata` is the whole
 harness: nine **real** Gitea Actions job logs from 2026-09-12, trimmed to the
 tail the classifier reads and otherwise unedited. Provenance for each is
 recorded in the test table, including the two "genuine" fixtures that are the
@@ -259,10 +259,10 @@ among six would send the whole outage to a coding agent.
 
 | Concern | File |
 |---|---|
-| The classifier, pure | `pkg/cifault/classify.go`, `verdict.go`, `log.go` |
-| Runner-infrastructure signatures | `pkg/cifault/infra.go` (`runnerInfraSignatures`) |
-| Typed refusals | `pkg/cifault/errors.go` |
-| Real-log corpus | `pkg/cifault/testdata/*.log` |
+| The classifier, pure | `pkg/sdlc/cifault/classify.go`, `verdict.go`, `log.go` |
+| Runner-infrastructure signatures | `pkg/sdlc/cifault/infra.go` (`runnerInfraSignatures`) |
+| Typed refusals | `pkg/sdlc/cifault/errors.go` |
+| Real-log corpus | `pkg/sdlc/cifault/testdata/*.log` |
 | The seam and the budget constant | `pkg/sdlc/checks_triage.go` |
 | Acting on the verdict | `pkg/sdlc/forge_review.go` (`checksFailed`, `rerunVoid`) |
 | Findings, settle window, log budgets | `pkg/sdlc/gate.go` |

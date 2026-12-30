@@ -21,6 +21,7 @@ package mcp
 import (
 	"encoding/base64"
 	"testing"
+	"time"
 
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
@@ -679,6 +680,66 @@ func TestTransformIAMToolArguments_UserCreate(t *testing.T) {
 			})
 		if roles := out["roles"].([]interface{}); len(roles) != 1 || roles[0] != "role-a" {
 			t.Errorf("roles = %v", out["roles"])
+		}
+	})
+}
+
+// TestTransformIAMToolArguments_GDPRDeletion pins that the deletion tool
+// receives the retain list as preserve_categories and the deadline as
+// grace_period_days, the fields the server tool reads.
+func TestTransformIAMToolArguments_GDPRDeletion(t *testing.T) {
+	const tool = "quicbaas_iam_gdpr_deletion_request"
+
+	t.Run("retain_categories becomes preserve_categories", func(t *testing.T) {
+		out := transformIAMToolArguments(tool, map[string]interface{}{
+			"user_id":           "u1",
+			"retain_categories": []interface{}{"consents"},
+		})
+		if _, ok := out["retain_categories"]; ok {
+			t.Error("retain_categories should be removed")
+		}
+		got, ok := out["preserve_categories"].([]interface{})
+		if !ok || len(got) != 1 || got[0] != "consents" {
+			t.Errorf("preserve_categories = %v", out["preserve_categories"])
+		}
+	})
+
+	t.Run("explicit preserve_categories wins", func(t *testing.T) {
+		out := transformIAMToolArguments(tool, map[string]interface{}{
+			"preserve_categories": []interface{}{"sessions"},
+			"retain_categories":   []interface{}{"consents"},
+		})
+		got, ok := out["preserve_categories"].([]interface{})
+		if !ok || len(got) != 1 || got[0] != "sessions" {
+			t.Errorf("preserve_categories = %v", out["preserve_categories"])
+		}
+	})
+
+	t.Run("scheduled_for becomes grace_period_days", func(t *testing.T) {
+		out := transformIAMToolArguments(tool, map[string]interface{}{
+			"scheduled_for": time.Now().Add(60 * 24 * time.Hour).Format(time.RFC3339Nano),
+		})
+		if got, ok := out["grace_period_days"].(int); !ok || got != 60 {
+			t.Errorf("grace_period_days = %#v, want int 60", out["grace_period_days"])
+		}
+	})
+
+	t.Run("explicit grace_period_days is kept", func(t *testing.T) {
+		out := transformIAMToolArguments(tool, map[string]interface{}{
+			"grace_period_days": 14,
+			"scheduled_for":     time.Now().Add(60 * 24 * time.Hour).Format(time.RFC3339Nano),
+		})
+		if got := out["grace_period_days"]; got != 14 {
+			t.Errorf("grace_period_days = %#v, want 14", got)
+		}
+	})
+
+	t.Run("past scheduled_for adds nothing", func(t *testing.T) {
+		out := transformIAMToolArguments(tool, map[string]interface{}{
+			"scheduled_for": time.Now().Add(-time.Hour).Format(time.RFC3339Nano),
+		})
+		if got, ok := out["grace_period_days"]; ok {
+			t.Errorf("grace_period_days = %#v, want absent", got)
 		}
 	})
 }

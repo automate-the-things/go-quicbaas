@@ -100,6 +100,7 @@ func (m *mockClient) DataStore() (quicbaas.QRDBKVStore, error) { return nil, nil
 
 func (m *mockClient) BarrierCeremonyMgmt() quicbaas.BarrierCeremonyService       { return nil }
 func (m *mockClient) TenantMgmtService() quicbaas.TenantService                  { return nil }
+func (m *mockClient) Compute() quicbaas.ComputeService                           { return nil }
 func (m *mockClient) Barrier() (quicbaas.QRDBBarrierClient, error)               { return nil, nil }
 func (m *mockClient) BarrierCeremony() (quicbaas.QRDBCeremonyClient, error)      { return nil, nil }
 func (m *mockClient) SealStore() (quicbaas.QRDBSealStoreClient, error)           { return nil, nil }
@@ -114,11 +115,12 @@ func (m *mockClient) Close() error {
 	return nil
 }
 
-func (m *mockClient) Project() quicbaas.ProjectClient { return nil }
-func (m *mockClient) SDLC() quicbaas.SDLCClient       { return nil }
-func (m *mockClient) Prompts() quicbaas.PromptsClient { return nil }
-func (m *mockClient) Agents() quicbaas.AgentsClient   { return nil }
-func (m *mockClient) Account() quicbaas.AccountClient { return nil }
+func (m *mockClient) Project() quicbaas.ProjectClient                 { return nil }
+func (m *mockClient) SDLC() quicbaas.SDLCClient                       { return nil }
+func (m *mockClient) Prompts() quicbaas.PromptsClient                 { return nil }
+func (m *mockClient) Agents() quicbaas.AgentsClient                   { return nil }
+func (m *mockClient) PolicyDocuments() quicbaas.PolicyDocumentsClient { return nil }
+func (m *mockClient) Account() quicbaas.AccountClient                 { return nil }
 
 func (m *mockClient) Orchestrator() quicbaas.OrchestratorClient { return nil }
 

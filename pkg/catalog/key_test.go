@@ -415,6 +415,28 @@ func TestIsValidNamespace(t *testing.T) {
 	}
 }
 
+// The registry's namespace is the only one that may start with an
+// underscore, so no ordinary object could have been stored under it.
+func TestIsValidNamespace_RegistryNamespaceOnly(t *testing.T) {
+	for ns, want := range map[string]bool{
+		"_oci-registry":  true,
+		"_oci-registry_": false,
+		"_oci":           false,
+		"_tenant":        false,
+		"oci-registry":   true,
+	} {
+		if got := IsValidNamespace(ns); got != want {
+			t.Errorf("IsValidNamespace(%q) = %v, want %v", ns, got, want)
+		}
+	}
+	if _, err := ParseKey("_oci-registry:registry_blob/sha256-x"); err != nil {
+		t.Errorf("ParseKey of a registry key: %v", err)
+	}
+	if _, err := ParseKey("_other:x"); err == nil {
+		t.Error("ParseKey accepted an underscore namespace other than the registry's")
+	}
+}
+
 func TestIsValidScopedNamespace(t *testing.T) {
 	tests := []struct {
 		name      string

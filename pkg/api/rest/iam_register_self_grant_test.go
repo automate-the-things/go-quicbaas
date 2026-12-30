@@ -131,7 +131,7 @@ func TestRegisterSelfFinish_SessionTokenCarriesGrantedRoles(t *testing.T) {
 	}
 }
 
-func TestRegisterSelfFinish_RoleGrantFailureRefusesRegistration(t *testing.T) {
+func TestRegisterSelfBegin_RoleGrantFailureRefusesRegistration(t *testing.T) {
 	handler, svc := selfRegFixture(t, config.IAMSelfServiceRegistrationConfig{
 		Enabled:               true,
 		AllowedIsolationModes: []string{config.TenantIsolationKeyspace},
@@ -141,10 +141,11 @@ func TestRegisterSelfFinish_RoleGrantFailureRefusesRegistration(t *testing.T) {
 	// resolved, so the grant fails.
 	svc.tenants.roleSeeder = nil
 
-	sessionID := selfRegBegin(t, handler, "Bare Co", "bob@bare.example")
-	w := selfRegFinish(t, handler, sessionID)
+	// The roles are granted at begin, before the ceremony opens, so begin is
+	// where the registration is refused.
+	w := postSelfRegBegin(handler, `{"tenant_name":"Bare Co","email":"bob@bare.example","display_name":"Bob"}`)
 
-	require.Equal(t, http.StatusInternalServerError, w.Code, "finish body: %s", w.Body.String())
+	require.Equal(t, http.StatusInternalServerError, w.Code, "begin body: %s", w.Body.String())
 	assert.Empty(t, w.Header().Values("Set-Cookie"), "a refused registration must set no session cookie")
 
 	var body map[string]any
@@ -157,9 +158,12 @@ func TestRegisterSelfFinish_RoleGrantFailureRefusesRegistration(t *testing.T) {
 		"the account must be deleted when its roles cannot be granted, got %v", err)
 }
 
-// rereadFaultUserStorage fails the first user read after a role grant has
-// been written, which is RegisterSelfFinish's post-grant re-read when the only
-// grant is Admin. It records the context state of the cleanup's writes.
+// rereadFaultUserStorage fails the first user read after finish's final write:
+// the write that activates an account already holding its roles. Begin grants
+// the roles while the account is still pending, and the ceremony reads the
+// account before finish activates it, so arming on the activating write is
+// what makes the failed read RegisterSelfFinish's re-read on the ungated path.
+// It records the context state of the cleanup's writes.
 type rereadFaultUserStorage struct {
 	iam.UserStorage
 	mu             sync.Mutex
@@ -172,7 +176,7 @@ func (s *rereadFaultUserStorage) UpdateUser(ctx context.Context, user *iam.User)
 	if err := s.UserStorage.UpdateUser(ctx, user); err != nil {
 		return err
 	}
-	if len(user.Roles) > 0 {
+	if len(user.Roles) > 0 && user.Lifecycle == iam.LifecycleActive {
 		s.mu.Lock()
 		s.armed = true
 		s.mu.Unlock()
@@ -266,27 +270,26 @@ func TestRegisterSelfFinish_RereadFailureRefusesRegistration(t *testing.T) {
 
 			fault.mu.Lock()
 			fired := fault.fired
-			cleanupErrs := append([]error(nil), fault.cleanupCtxErrs...)
 			fault.mu.Unlock()
-			require.True(t, fired, "the post-grant re-read must be reached")
+			require.True(t, fired, "the post-activation re-read must be reached")
 
-			require.Equal(t, http.StatusInternalServerError, w.Code, "finish body: %s", w.Body.String())
-			assert.Contains(t, w.Body.String(), "registration could not read back the registered account")
-			assert.Empty(t, w.Header().Values("Set-Cookie"), "a refused registration must set no session cookie")
+			// A failed read is not proof the tenant is safe to remove: the
+			// finish answers a retryable error and deletes nothing.
+			require.Equal(t, http.StatusServiceUnavailable, w.Code, "finish body: %s", w.Body.String())
+			assert.NotEmpty(t, w.Header().Get("Retry-After"))
+			assert.Empty(t, w.Header().Values("Set-Cookie"), "an unread account must set no session cookie")
 
 			var body map[string]any
 			require.NoError(t, json.Unmarshal(w.Body.Bytes(), &body))
-			assert.NotContains(t, body, "access_token", "a refused registration must mint no token")
-			assert.NotContains(t, body, "refresh_token", "a refused registration must mint no token")
+			assert.NotContains(t, body, "access_token", "an unread account must mint no token")
+			assert.NotContains(t, body, "refresh_token", "an unread account must mint no token")
 
-			_, err := svc.store.GetUserByEmail(context.Background(), tc.slug, tc.email)
-			assert.True(t, iam.IsUserNotFound(err),
-				"the account must be deleted when it cannot be read back, got %v", err)
-
-			require.NotEmpty(t, cleanupErrs, "the account cleanup must run")
-			for i, cerr := range cleanupErrs {
-				assert.NoError(t, cerr, "cleanup write %d must run on a live context", i)
-			}
+			user, err := svc.store.GetUserByEmail(context.Background(), tc.slug, tc.email)
+			require.NoError(t, err, "the activated account must be kept when it cannot be read back")
+			assert.Equal(t, iam.LifecycleActive, user.Lifecycle)
+			tenant, err := svc.tenants.GetTenant(context.Background(), tc.slug)
+			require.NoError(t, err, "the tenant must be kept")
+			assert.NotNil(t, tenant.SelfRegistration, "the record stays for the sweep to reconcile")
 		})
 	}
 }

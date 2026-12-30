@@ -23,6 +23,8 @@ import (
 	"google.golang.org/protobuf/reflect/protoreflect"
 	"google.golang.org/protobuf/reflect/protoregistry"
 	"google.golang.org/protobuf/types/descriptorpb"
+
+	quicbaaspermission "github.com/jeremyhahn/go-quicbaas/pkg/permission"
 )
 
 // roleGrantOnce guards the one-time contribution of the module's permission
@@ -105,6 +107,15 @@ var builtInRoleNames = []string{
 // agent_accounts:* family (pkg/permission, go-quicbaas#734 and #1355).
 func registerRoleGrants() {
 	roleGrantOnce.Do(func() {
+		// QuicBaaS's own vocabulary first, with the scope, duty and role
+		// placement its author declared. A host may build this module without
+		// server.NewServer, the other caller of permission.Register; the
+		// derivation below would then meet a QuicBaaS permission such as
+		// shared_state:manage as novel, declare it self-scope and grant it to
+		// Admin and Owner, handing a tenant Admin what only the Security
+		// Officer may hold (#1656). Register is idempotent.
+		quicbaaspermission.Register()
+
 		perms := derivedPermissions()
 
 		// Which of these this module is the FIRST to name has to be

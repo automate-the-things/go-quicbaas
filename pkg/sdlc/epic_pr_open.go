@@ -31,14 +31,21 @@ type EpicPRResult struct {
 
 // EpicPR gives an epic its one pull request from `issue/<n>-<slug>`
 // (SF-TR-01). When an open pull request from the epic branch of repo already
-// exists, its title and body are brought up to date (SF-TR-05) and nothing is
-// opened; when none exists, one is opened from EpicPullRequestSpec, draft
-// until it is labelled ready. A call with nothing to change makes no write,
+// exists, its body, and on GitHub its title, are brought up to date
+// (SF-TR-05) and nothing is opened; when none exists, one is opened from
+// EpicPullRequestSpec, draft until it is labelled ready. A call with nothing to change makes no write,
 // so the per-tick pass (#1694) may call it every tick.
 //
 // EpicPR opens no `train/` branch or pull request, pushes nothing and never
-// changes an existing pull request's head, base, draft flag or labels. It
-// refuses, without a write: an input EpicPullRequestSpec refuses (no backup
+// changes an existing pull request's head, base, draft flag or labels. On
+// Gitea and GitLab, which mark a draft by a title prefix and whose edit APIs
+// take no precondition on the title, the refresh never writes the title
+// (refreshTitle): a title write could undo a draft change made after the
+// pull request was read, in either direction, and Gitea's prefixes are the
+// server's. There only the body is brought up to date; on GitHub, which has a
+// draft field, the title is too. An edit after which the forge holds a draft
+// as ready for review is reported as *ForgeWriteNotAppliedError. An edit that
+// changes only the body sends no title. It refuses, without a write: an input EpicPullRequestSpec refuses (no backup
 // ref among them, SF-TR-03); an open pull request from the epic branch into
 // another base; more than one open pull request from the epic branch; and a
 // forge that cannot edit a pull request (*ForgeUnsupportedError), rather than
@@ -87,16 +94,33 @@ func EpicPR(ctx context.Context, forge ForgeBackend, repo RepoRef, in EpicPRInpu
 				current.Number, spec.HeadRef, current.BaseRef, spec.BaseRef),
 		}
 	}
-	if current.Title == spec.Title && current.Body == spec.Body {
+	// On Gitea and GitLab the title is the draft marker: the refresh keeps
+	// it as the forge holds it, so it cannot change the draft state.
+	title := refreshTitle(forge.Type(), current, spec.Title)
+	if current.Title == title && current.Body == spec.Body {
 		return &EpicPRResult{PullRequest: &current}, nil
 	}
 	editor, ok := forge.(PullRequestEditor)
 	if !ok {
 		return nil, &ForgeUnsupportedError{Type: forge.Type(), Capability: "EditPullRequest"}
 	}
-	edited, err := editor.EditPullRequest(ctx, repo, current.Number, spec.Title, spec.Body)
+	// A body-only edit sends no title, so it cannot write back a stale one.
+	sendTitle := title
+	if title == current.Title {
+		sendTitle = ""
+	}
+	edited, err := editor.EditPullRequest(ctx, repo, current.Number, sendTitle, spec.Body)
 	if err != nil {
 		return nil, err
+	}
+	if sendTitle != "" && current.Draft && !edited.Draft {
+		return nil, &ForgeWriteNotAppliedError{
+			Type:      forge.Type(),
+			Operation: "EpicPR",
+			Subject:   fmt.Sprintf("%s#%d", repo, current.Number),
+			Want:      "draft",
+			Got:       "ready for review",
+		}
 	}
 	return &EpicPRResult{PullRequest: edited, Updated: true}, nil
 }

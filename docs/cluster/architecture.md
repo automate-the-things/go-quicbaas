@@ -417,6 +417,15 @@ err := nh.SyncRequestDeleteNode(ctx, shardID, nodeID, 0)
 4. New node catches up (if adding)
 5. Old node stops (if removing)
 
+**Client CA trust:** each member publishes its platform CA bundle on the
+replicated KV (`cluster-client-cas/node-<node ID>`), and every member's
+listeners trust, as client CAs, the bundles of the nodes that are current
+members of the platform shard. The set is refreshed in the background every
+2 seconds, never on the handshake path. When a node is removed from the
+platform shard, the remaining members stop trusting its CA on their next
+refresh, and the shard leader deletes its published bundle. A failed read of
+the store or the membership keeps the last good set.
+
 ## Failure Scenarios
 
 ### Node Failure

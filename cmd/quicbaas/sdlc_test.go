@@ -352,6 +352,92 @@ func TestFormatSDLCBinding_NamesTheProfile(t *testing.T) {
 	assert.Contains(t, out.String(), `"profile": "ai-native"`)
 }
 
+func TestFormatSDLCBinding_NamesTheOpenPRCap(t *testing.T) {
+	mc := &mockSDLCClient{}
+	binding, err := mc.Binding(context.Background(), "t", "proj-1")
+	require.NoError(t, err)
+	binding.OpenPRCap = 0
+	var out bytes.Buffer
+	require.NoError(t, formatSDLCBinding(binding, "table", &out))
+	assert.Regexp(t, `Open-PR cap:\s+not set \(required\)`, out.String())
+
+	binding.OpenPRCap = 3
+	out.Reset()
+	require.NoError(t, formatSDLCBinding(binding, "table", &out))
+	assert.Regexp(t, `Open-PR cap:\s+3 non-draft`, out.String())
+	out.Reset()
+	require.NoError(t, formatSDLCBinding(binding, "json", &out))
+	assert.Contains(t, out.String(), `"open_pr_cap": 3`)
+}
+
+func TestFormatSDLCBinding_NamesTheHooks(t *testing.T) {
+	mc := &mockSDLCClient{}
+	binding, err := mc.Binding(context.Background(), "t", "proj-1")
+	require.NoError(t, err)
+	all := sdlcSDK.HookConfig{
+		Format:    []string{"make fmt", "gofmt -l ."},
+		Lint:      []string{"make lint"},
+		BugLabels: []string{"type:defect", "bug"},
+		TestPaths: []string{"test/"},
+	}
+	for _, tc := range []struct {
+		name  string
+		hooks sdlcSDK.HookConfig
+		want  string
+	}{
+		{"unset", sdlcSDK.HookConfig{}, `(?m)^Hooks:\s+not set$`},
+		{"partly set", sdlcSDK.HookConfig{Lint: all.Lint, TestPaths: all.TestPaths}, `(?m)^Hooks:\s+lint: make lint \| test paths: test/$`},
+		{"all set", all, `(?m)^Hooks:\s+format: make fmt; gofmt -l \. \| lint: make lint \| bug labels: type:defect, bug \| test paths: test/$`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			binding.Hooks = tc.hooks
+			var out bytes.Buffer
+			require.NoError(t, formatSDLCBinding(binding, "table", &out))
+			assert.Regexp(t, tc.want, out.String())
+		})
+	}
+
+	binding.Hooks = all
+	var out bytes.Buffer
+	require.NoError(t, formatSDLCBinding(binding, "json", &out))
+	var printed struct {
+		Hooks map[string][]string `json:"hooks"`
+	}
+	require.NoError(t, json.Unmarshal(out.Bytes(), &printed))
+	assert.Equal(t, map[string][]string{
+		"format": all.Format, "lint": all.Lint, "bug_labels": all.BugLabels, "test_paths": all.TestPaths,
+	}, printed.Hooks)
+}
+
+func TestReadBindingFile_CarriesTheHooks(t *testing.T) {
+	want := sdlcSDK.HookConfig{
+		Format:    []string{"make fmt", "gofmt -l ."},
+		Lint:      []string{"make lint"},
+		BugLabels: []string{"type:defect", "bug"},
+		TestPaths: []string{"test/"},
+	}
+	for name, content := range map[string]string{
+		"binding.yaml": `hooks:
+  format: ["make fmt", "gofmt -l ."]
+  lint:
+    - make lint
+  bug_labels: ["type:defect", "bug"]
+  test_paths:
+    - test/
+`,
+		"binding.json": `{"hooks": {"format": ["make fmt", "gofmt -l ."], "lint": ["make lint"],
+ "bug_labels": ["type:defect", "bug"], "test_paths": ["test/"]}}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), name)
+			require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
+			binding, err := readBindingFile(path)
+			require.NoError(t, err)
+			assert.Equal(t, want, binding.Hooks)
+		})
+	}
+}
+
 func TestSDLCCommand_Shape(t *testing.T) {
 	cmd := newSDLCCommand()
 	names := map[string]bool{}
