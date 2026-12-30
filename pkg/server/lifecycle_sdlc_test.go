@@ -479,8 +479,10 @@ func TestSDLCModule_DerivedIdleThresholdsAreUnchanged(t *testing.T) {
 		orchestration.JobStateReviewing:    {4 * time.Hour, true},
 		orchestration.JobStateRedelegating: {10 * time.Minute, false},
 		orchestration.JobStateCompleting:   {10 * time.Minute, false},
-		orchestration.JobStateCleanup:      {10 * time.Minute, false},
-		orchestration.JobStateEscalating:   {10 * time.Minute, false},
+		// Added with the production tier: a wait on a person, reported only.
+		sdlc.JobStateProduction:          {7 * 24 * time.Hour, false},
+		orchestration.JobStateCleanup:    {10 * time.Minute, false},
+		orchestration.JobStateEscalating: {10 * time.Minute, false},
 	}
 
 	derived := make(map[orchestration.JobState]orchestration.JobStateSpec)

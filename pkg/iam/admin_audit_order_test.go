@@ -114,6 +114,7 @@ func (f *storeFault) create(ctx context.Context, put func(context.Context) error
 
 type failingCreateAdminStorage struct {
 	AdminStorage
+	VersionedAdminStorage
 	storeFault
 }
 
@@ -155,7 +156,8 @@ type auditOrderFixture struct {
 
 func newAuditOrderFixture(t *testing.T) *auditOrderFixture {
 	t.Helper()
-	admin := &failingCreateAdminStorage{AdminStorage: NewMemoryAdminStorage()}
+	memory := NewMemoryAdminStorage()
+	admin := &failingCreateAdminStorage{AdminStorage: memory, VersionedAdminStorage: memory}
 	imp := &failingCreateImpersonationStorage{ImpersonationStorage: NewMemoryImpersonationStorage()}
 	logger := &orderProbeAuditLogger{admin: admin, impersonation: imp, liveAtLog: map[string]bool{}}
 	manager, err := NewAdminManager(AdminManagerOptions{
