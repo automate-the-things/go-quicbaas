@@ -58,7 +58,7 @@ func TestDaemon_Start_SpawnServerFailureSetsStateFailed(t *testing.T) {
 		Runtime:     newTestRuntime(t),
 		Enroller:    &fakeEnroller{identity: &orchestration.AgentIdentity{AgentID: "a", TenantID: cfg.TenantID}},
 		SpawnServer: &fakeSpawnServer{startErr: startErr},
-		Logger:      &testLogger{t: t},
+		Logger:      newTestLogger(t),
 	})
 	if err != nil {
 		t.Fatalf("NewDaemon: %v", err)
@@ -125,7 +125,7 @@ func TestRuntime_RemovePersistedSession_MissingFilesAreIgnored(t *testing.T) {
 	workDir := t.TempDir()
 	rt, err := NewRuntime(RuntimeConfig{
 		Backends: map[string]orchestration.AgentBackend{"acp": &mockBackend{}},
-		Logger:   &testLogger{t: t},
+		Logger:   newTestLogger(t),
 		WorkDir:  workDir,
 	})
 	if err != nil {
@@ -184,7 +184,7 @@ func TestProductionEnroller_ExchangeToken_BadTokenURL(t *testing.T) {
 		Scopes:           []string{orchestration.AgentScopeRuntimeSpawn},
 	}
 	stampNodeKey(t, cfg, creds)
-	if err := writeCredentials(credentialsPath(cfg), creds); err != nil {
+	if err := writeCredentials(context.Background(), credentialsPath(cfg), creds); err != nil {
 		t.Fatalf("seed creds: %v", err)
 	}
 

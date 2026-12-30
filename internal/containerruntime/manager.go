@@ -43,23 +43,18 @@ type PodmanManager interface {
 	WaitContainer(ctx context.Context, id string) (int, error)
 	GetContainerLogs(ctx context.Context, id string, follow bool, since *time.Time) (*ContainerLogs, error)
 
-	// Attestation (optional - set via WithAttestor)
-	SetAttestor(attestor ContainerAttestor)
-	GetAttestor() ContainerAttestor
-
 	// Lifecycle
 	Close() error
 	IsInitialized() bool
 }
 
 // podmanManager implements the PodmanManager interface using embedded OCI runtime.
-// This provides direct container management without external daemon,
-// enabling full TPM attestation and measurement of container operations.
+// This provides direct container management without external daemon. It
+// measures no launch: pkg/orchestration does.
 type podmanManager struct {
 	runtime        *Runtime
 	config         *ManagerConfig
 	logger         *slog.Logger
-	attestor       ContainerAttestor
 	containers     sync.Map // map[string]*Container - lock-free container cache
 	containerCount atomic.Int64
 	initialized    atomic.Bool
@@ -122,15 +117,8 @@ func WithManagerLogger(logger *slog.Logger) ManagerOption {
 	}
 }
 
-// WithAttestor sets the container attestor for TPM measurements.
-func WithAttestor(attestor ContainerAttestor) ManagerOption {
-	return func(m *podmanManager) {
-		m.attestor = attestor
-	}
-}
-
 // NewPodmanManager creates a new container manager using embedded OCI runtime.
-// This is the trusted computing approach - no external daemon, full measurement capability.
+// This is the trusted computing approach - no external daemon.
 func NewPodmanManager(config *ManagerConfig, opts ...ManagerOption) (PodmanManager, error) {
 	if config == nil {
 		config = DefaultManagerConfig()
@@ -180,16 +168,6 @@ func (m *podmanManager) Initialize(ctx context.Context) error {
 // IsInitialized returns true if the runtime is initialized.
 func (m *podmanManager) IsInitialized() bool {
 	return m.initialized.Load()
-}
-
-// SetAttestor sets the container attestor.
-func (m *podmanManager) SetAttestor(attestor ContainerAttestor) {
-	m.attestor = attestor
-}
-
-// GetAttestor returns the container attestor.
-func (m *podmanManager) GetAttestor() ContainerAttestor {
-	return m.attestor
 }
 
 // PullImage pulls a container image from a registry.
@@ -293,19 +271,11 @@ func (m *podmanManager) StartContainer(ctx context.Context, id string) error {
 		return err
 	}
 
-	// Update cache and trigger attestation
+	// Update cache
 	if container, ok := m.cachedContainer(id); ok {
 		container.State = ContainerStateRunning
 		now := time.Now()
 		container.StartedAt = &now
-
-		// TPM attestation on start
-		if m.attestor != nil {
-			if err := m.attestor.OnContainerStart(ctx, container); err != nil {
-				m.logger.Warn("container attestation failed", "container", id, "error", err)
-				// Don't fail the start, just log
-			}
-		}
 	}
 
 	return nil
@@ -330,18 +300,11 @@ func (m *podmanManager) StopContainer(ctx context.Context, id string, timeout *i
 		return err
 	}
 
-	// Update cache and trigger attestation
+	// Update cache
 	if container, ok := m.cachedContainer(id); ok {
 		container.State = ContainerStateStopped
 		now := time.Now()
 		container.FinishedAt = &now
-
-		// TPM attestation on stop
-		if m.attestor != nil {
-			if err := m.attestor.OnContainerStop(ctx, container); err != nil {
-				m.logger.Warn("container stop attestation failed", "container", id, "error", err)
-			}
-		}
 	}
 
 	return nil

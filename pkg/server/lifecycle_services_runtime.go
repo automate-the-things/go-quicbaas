@@ -44,6 +44,9 @@ type serviceContainers interface {
 	// exited false while it has not; a container that is gone answers
 	// orchestration.ErrContainerNotFound.
 	ExitCode(ctx context.Context, containerID string) (code int, exited bool, err error)
+	// Exec runs a command in the running container and answers its exit
+	// code; a command that ran and failed is no error.
+	Exec(ctx context.Context, containerID string, spec *orchestration.ExecSpec) (*orchestration.ExecResult, error)
 }
 
 // serviceSandboxes is the sandbox surface of the container runtime
@@ -91,9 +94,6 @@ const serviceCleanupTimeout = 30 * time.Second
 // holding it, and every later recovery pass, without end.
 const serviceInitTimeout = 10 * time.Minute
 
-// newServiceContainers builds the engine the configured launcher runs
-// services on. Tests replace it with a fake; production detects docker or
-// podman.
 // serviceHostName names the node agent co-located with this server.
 var serviceHostName = func() (string, error) {
 	h, err := os.Hostname()
@@ -103,6 +103,9 @@ var serviceHostName = func() (string, error) {
 	return h, err
 }
 
+// newServiceContainers builds the engine the configured launcher runs
+// services on. Tests replace it with a fake; production detects docker or
+// podman.
 var newServiceContainers = func(log interfaces.Logger) (serviceContainers, error) {
 	return orchestration.NewExecContainerRuntime(log)
 }
@@ -111,7 +114,9 @@ var newServiceContainers = func(log interfaces.Logger) (serviceContainers, error
 // composed with (WithServicePlane), or nil when it was composed without one:
 // there is no operator switch for it. The composer's Verifier is the only
 // manifest trust; the node adds none. A runtime without a Launcher gets the
-// node's own container launcher. No Appraiser is added, so without the
+// node's own container launcher, whose engine attaches manifest volumes
+// through the composer's Volumes provider (serviceVolumeEngine); the
+// volume runtime's closer is kept for Shutdown. No Appraiser is added, so without the
 // composer's the rollout controller is not built and a release redeploy
 // stays refused.
 func (s *Server) composedServicePlaneRuntime() (*service.ServicePlaneRuntime, error) {
@@ -122,7 +127,7 @@ func (s *Server) composedServicePlaneRuntime() (*service.ServicePlaneRuntime, er
 	if rt.Launcher != nil {
 		return &rt, nil
 	}
-	engine, err := newServiceContainers(logger.NewAdapter(s.logger))
+	engine, err := s.serviceEngine()
 	if err != nil {
 		return nil, fmt.Errorf("%w: no container engine for services: %w", errServicesConfig, err)
 	}
@@ -137,7 +142,14 @@ func (s *Server) composedServicePlaneRuntime() (*service.ServicePlaneRuntime, er
 	if s.config != nil {
 		dataDir = s.config.Storage.DataDir
 	}
-	rt.Launcher = &containerLauncher{
+	// Last, so no later error leaves the staging dir's lock held.
+	engine, volumes, err := serviceVolumeEngine(engine, rt.Volumes, dataDir)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", errServicesConfig, err)
+	}
+	s.serviceVolumes = volumes
+	s.serviceHealth = newServiceHealth(logger.NewAdapter(s.logger))
+	s.serviceLauncher = &containerLauncher{
 		node:   node,
 		engine: engine,
 		credentials: func() grants.SecretStore {
@@ -158,8 +170,30 @@ func (s *Server) composedServicePlaneRuntime() (*service.ServicePlaneRuntime, er
 		},
 		authorizer: newQRDBPEPRBACAuthorizer(s),
 		configRoot: filepath.Join(dataDir, "services", "config"),
+		health:     s.serviceHealth,
+		providers:  rt.SandboxProviders,
 	}
+	rt.Launcher = s.serviceLauncher
 	return &rt, nil
+}
+
+// serviceEngine answers the engine the node's launcher runs services on: with
+// measured launch (WithMeasuredLaunch) one that starts every container
+// through the service's measuring runtime, otherwise the plain container
+// engine. It must be called before the service is built from
+// s.opts.measuredLaunch (newMeasuredContainers).
+func (s *Server) serviceEngine() (serviceContainers, error) {
+	plain := func() (serviceContainers, error) { return newServiceContainers(logger.NewAdapter(s.logger)) }
+	if s.opts.measuredLaunch == nil {
+		return plain()
+	}
+	return newMeasuredContainers(s.opts.measuredLaunch, plain, func() *orchestration.TPMAttestingRuntime {
+		provider, ok := s.quicBaaSService.(service.MeasuredLaunchRuntimeProvider)
+		if !ok {
+			return nil
+		}
+		return provider.MeasuredLaunchRuntime()
+	})
 }
 
 // containerLauncher is a serviceplane.Launcher over a container engine: one
@@ -196,6 +230,8 @@ type containerLauncher struct {
 	// initTimeout bounds the init containers of one launch together; zero
 	// means serviceInitTimeout.
 	initTimeout time.Duration
+	// health probes the instances this launcher runs; nil probes none.
+	health *serviceHealth
 	// deliveryMu guards the credential directories and deliveries.
 	// deliveries maps a credential directory to the number of its latest
 	// delivery (deliverIdentity), taken from deliverySeq: a launch that
@@ -205,6 +241,14 @@ type containerLauncher struct {
 	deliveryMu  sync.Mutex
 	deliverySeq uint64
 	deliveries  map[string]uint64
+	// providers holds the sandbox providers that run units of the
+	// confidential-vm isolation class; nil has none.
+	providers *orchestration.SandboxProviderRegistry
+	// platformClass answers this node's attested platform class, by which a
+	// provider is selected. It is resolved per call; nil, an error or an
+	// empty class selects no provider. The node's composition does not set
+	// it yet.
+	platformClass func() (string, error)
 }
 
 // hostPort picks the host port an instance's port is published at: want,
@@ -439,18 +483,67 @@ func (e *ServiceNodeUnreachableError) Is(target error) bool {
 }
 
 // owner answers the engine of the agent that owns svc, recording this
-// launcher's node on a service not yet placed when place is set.
+// launcher's node on a service not yet placed when place is set. The owning
+// node is checked first; the engine is then the one of the unit's isolation
+// class (engineFor). A confidential-vm unit without a provider is refused
+// with serviceplane.ErrSandboxProvider, never answered the node's engine. A
+// refused service is left as it was: no node is recorded on it.
 func (l *containerLauncher) owner(svc *serviceplane.Service, place bool) (serviceContainers, error) {
 	if l.node == "" {
 		return nil, &ServiceNodeUnreachableError{Tenant: svc.Tenant, Name: svc.Name, Node: svc.Node}
 	}
-	if svc.Node == "" && place {
-		svc.Node = l.node
-	}
-	if svc.Node != l.node {
+	unplaced := svc.Node == "" && place
+	if svc.Node != l.node && !unplaced {
 		return nil, &ServiceNodeUnreachableError{Tenant: svc.Tenant, Name: svc.Name, Node: svc.Node, Local: l.node}
 	}
-	return l.engine, nil
+	engine, err := l.engineFor(&svc.Manifest)
+	if err != nil {
+		return nil, err
+	}
+	if unplaced {
+		svc.Node = l.node
+	}
+	return engine, nil
+}
+
+// engineFor answers the engine that runs units of m's isolation class: the
+// node's own engine for node, and for confidential-vm the sandbox provider of
+// the node's attested platform class. Without such a provider a
+// confidential-vm unit is refused with serviceplane.ErrSandboxProvider; a
+// class that does not resolve is refused too.
+func (l *containerLauncher) engineFor(m *serviceplane.Manifest) (serviceContainers, error) {
+	class, err := serviceplane.ResolveIsolationClass(m.IsolationClass)
+	if err != nil {
+		return nil, err
+	}
+	switch class {
+	case serviceplane.IsolationNode:
+		return l.engine, nil
+	case serviceplane.IsolationConfidentialVM:
+		return l.sandboxProvider()
+	default:
+		return nil, fmt.Errorf("%w: isolationClass %q", errServiceUnenforceable, class)
+	}
+}
+
+// sandboxProvider answers the sandbox provider of the node's attested
+// platform class, or refuses with serviceplane.ErrSandboxProvider.
+func (l *containerLauncher) sandboxProvider() (serviceContainers, error) {
+	platform := ""
+	if l.platformClass != nil {
+		var err error
+		if platform, err = l.platformClass(); err != nil {
+			return nil, fmt.Errorf("%w: read the node's attested platform class: %w", serviceplane.ErrSandboxProvider, err)
+		}
+	}
+	if platform == "" {
+		return nil, fmt.Errorf("%w: the node has no attested platform class", serviceplane.ErrSandboxProvider)
+	}
+	provider, ok := l.providers.For(platform)
+	if !ok {
+		return nil, fmt.Errorf("%w: none is registered for platform class %q", serviceplane.ErrSandboxProvider, platform)
+	}
+	return provider, nil
 }
 
 // serviceUnit is a manifest's containers by role, each list in manifest
@@ -550,7 +643,11 @@ func unitContainerName(svc *serviceplane.Service, c string, sandboxed bool) stri
 // left over under the instance's names is removed first, so a relaunch
 // replaces it. Every container takes the manifest's literal environment
 // (deliverConfig); parameter references are taken by a unit of one
-// container only, and any other unit that names one is refused.
+// container only, and any other unit that names one is refused. On an engine
+// that measures (serviceMeasurer) every container start, init included, is
+// its own measured launch: one whose measurement fails does not start, and
+// the launch fails and unwinds. The instance's readiness and startup probes
+// run once it does (serviceHealth).
 func (l *containerLauncher) Launch(ctx context.Context, svc *serviceplane.Service) error {
 	engine, err := l.owner(svc, true)
 	if err != nil {
@@ -621,6 +718,15 @@ func (l *containerLauncher) Launch(ctx context.Context, svc *serviceplane.Servic
 	if err := applyServiceIsolation(&m, base); err != nil {
 		return err
 	}
+	// On a node with measured launch each container start is one measured
+	// launch. One that cannot be appraised is refused before anything is
+	// touched.
+	measurer, measured := engine.(serviceMeasurer)
+	if measured {
+		if err := measurer.requireMeasured(svc, base); err != nil {
+			return fmt.Errorf("launch %s/%s: %w", svc.Tenant, svc.Name, err)
+		}
+	}
 	// A parameter is read only after the launch is measured, so an engine
 	// that does not measure one cannot start a unit that references any.
 	// The refusal comes before the prior instance's identity and container
@@ -647,6 +753,13 @@ func (l *containerLauncher) Launch(ctx context.Context, svc *serviceplane.Servic
 	if err != nil {
 		return errors.Join(err, l.dropCredentials(svc, delivery))
 	}
+	// The instance this launch replaces is probed until here: a launch that
+	// was refused left it running.
+	l.health.stop(serviceInstanceName(svc))
+	if measured {
+		// Each launch is admitted under the service's own tenant.
+		ctx = tenantctx.WithTenant(ctx, svc.Tenant)
+	}
 	if !sandboxed {
 		err = launchOne(ctx, engine, svc, base, unit.mains[0], cfg)
 	} else {
@@ -660,6 +773,10 @@ func (l *containerLauncher) Launch(ctx context.Context, svc *serviceplane.Servic
 	}
 	svc.Endpoint = endpoint
 	svc.Config = cfg.resolutions()
+	// A recovery that ran beside this launch may have started a monitor of
+	// the instance it replaced.
+	l.health.stop(serviceInstanceName(svc))
+	l.health.start(svc, engine, 0)
 	return nil
 }
 
@@ -913,9 +1030,12 @@ const (
 
 // applyServiceIsolation maps the manifest's sandbox, mount and network
 // policies, CPU limit and volume claims onto spec, or refuses with
-// errServiceUnenforceable. Volume claims are carried as claims: a runtime
+// errServiceUnenforceable. Volume claims are carried as claims, each named
+// by the manifest's tenant, service and volume (serviceVolumeName), so a
+// relaunch finds the same data and no two services share a volume: a runtime
 // without a volume attacher refuses a spec that carries them rather than
-// launch the service without its storage.
+// launch the service without its storage. A manifest without a tenant or a
+// name cannot scope its claims and is refused.
 func applyServiceIsolation(m *serviceplane.Manifest, spec *orchestration.ContainerSpec) error {
 	switch m.Policy.Sandbox {
 	case serviceSandboxDefault:
@@ -973,8 +1093,11 @@ func applyServiceIsolation(m *serviceplane.Manifest, spec *orchestration.Contain
 		if v.Parameters != nil {
 			continue
 		}
+		if m.Tenant == "" || m.Name == "" {
+			return fmt.Errorf("%w: volume %q: the manifest names no tenant or service to scope it by", errServiceUnenforceable, v.Name)
+		}
 		spec.Volumes = append(spec.Volumes, orchestration.VolumeClaim{
-			Name:      v.Name,
+			Name:      serviceVolumeName(m.Tenant, m.Name, v.Name),
 			SizeBytes: v.SizeBytes,
 			FSType:    fsType,
 			Target:    v.MountPath,
@@ -983,29 +1106,33 @@ func applyServiceIsolation(m *serviceplane.Manifest, spec *orchestration.Contain
 	return nil
 }
 
-// healthServed refuses a probe and a restart policy other than Always,
-// which this node does not run yet (row unit-health): a launch that dropped
-// them would serve an instance nothing checks and restart one its policy
-// leaves down. An empty policy is Always, a service's default.
+// healthServed refuses the liveness probes and restart policies this node
+// does not run yet (row unit-health) and the readiness and startup probes it
+// cannot run: a launch that dropped them would serve an instance nothing
+// checks and leave down one its policy restarts. No policy is applied, so
+// every policy a manifest names is refused, Always too; a manifest that names
+// none is accepted.
 func healthServed(m *serviceplane.Manifest) error {
 	for i, c := range m.Containers {
+		if c.LivenessProbe != nil {
+			return &serviceplane.ProbeError{
+				Field:  fmt.Sprintf("containers[%d].livenessProbe", i),
+				Reason: fmt.Sprintf("container %q sets a livenessProbe, which this node does not run", c.Name),
+			}
+		}
 		for _, p := range []struct {
-			name string
-			set  bool
+			name  string
+			probe *serviceplane.Probe
 		}{
-			{"livenessProbe", c.LivenessProbe != nil},
-			{"readinessProbe", c.ReadinessProbe != nil},
-			{"startupProbe", c.StartupProbe != nil},
+			{"readinessProbe", c.ReadinessProbe},
+			{"startupProbe", c.StartupProbe},
 		} {
-			if p.set {
-				return &serviceplane.ProbeError{
-					Field:  fmt.Sprintf("containers[%d].%s", i, p.name),
-					Reason: fmt.Sprintf("container %q sets a %s, which this node does not run", c.Name, p.name),
-				}
+			if reason := probeUnreachable(m, p.probe); reason != "" {
+				return &serviceplane.ProbeError{Field: fmt.Sprintf("containers[%d].%s", i, p.name), Reason: reason}
 			}
 		}
 	}
-	if m.RestartPolicy != "" && m.RestartPolicy != serviceplane.RestartAlways {
+	if m.RestartPolicy != "" {
 		return &serviceplane.ManifestError{
 			Field:  "restartPolicy",
 			Reason: fmt.Sprintf("%q is a restart policy this node does not apply", m.RestartPolicy),
@@ -1014,12 +1141,49 @@ func healthServed(m *serviceplane.Manifest) error {
 	return nil
 }
 
+// probeUnreachable answers why the node cannot run p, a probe over the
+// network it cannot reach the instance for, and "" when it can.
+func probeUnreachable(m *serviceplane.Manifest, p *serviceplane.Probe) string {
+	port := ""
+	switch {
+	case p == nil:
+		return ""
+	case p.HTTPGet != nil:
+		port = p.HTTPGet.Port
+	case p.TCPSocket != nil:
+		port = p.TCPSocket.Port
+	default:
+		return ""
+	}
+	if len(m.Ports) == 0 || m.Ports[0].Name != port {
+		return fmt.Sprintf("port %q: %s", port, errProbeAddress)
+	}
+	if m.Policy.Network == serviceNetworkNone {
+		return fmt.Sprintf("the node cannot reach an instance under network policy %q", serviceNetworkNone)
+	}
+	return ""
+}
+
+// EnforcesIsolation reports true for confidential-vm: engineFor answers such
+// a unit its sandbox provider or refuses it, and never the node's engine
+// (serviceplane IsolationEnforcer).
+func (l *containerLauncher) EnforcesIsolation(class serviceplane.IsolationClass) bool {
+	return class == serviceplane.IsolationConfidentialVM
+}
+
 // AdmitManifest refuses a manifest this launcher would refuse at every
-// launch: a probe or a restart policy it does not run. The plane asks it
-// before it stores the record or issues a grant (serviceplane
-// ManifestAdmitter); it changes nothing.
+// launch: a liveness probe or a restart policy, which it does not run, a probe
+// over the network it cannot reach the instance for, or an isolation class it
+// has no engine for (engineFor), a confidential-vm unit without a sandbox
+// provider with serviceplane.ErrSandboxProvider. The plane asks it before it
+// stores the record or issues a grant (serviceplane ManifestAdmitter); it
+// changes nothing.
 func (l *containerLauncher) AdmitManifest(m *serviceplane.Manifest) error {
-	return healthServed(m)
+	if err := healthServed(m); err != nil {
+		return err
+	}
+	_, err := l.engineFor(m)
+	return err
 }
 
 // brokerCapabilities are the only capabilities a broker-class instance gets
@@ -1054,12 +1218,15 @@ func (l *containerLauncher) BrokerTenants() []string {
 
 // Halt stops the instance's main containers, then its sidecars, removes
 // them, and removes its sandbox when the engine has sandboxes
-// (removeUnit). A container or sandbox that is already gone is halted.
+// (removeUnit). A container or sandbox that is already gone is halted. Its
+// probes end first; an instance whose halt failed is probed again from the
+// next recovery on.
 func (l *containerLauncher) Halt(ctx context.Context, svc *serviceplane.Service) error {
 	engine, err := l.owner(svc, false)
 	if err != nil {
 		return err
 	}
+	l.health.stop(serviceInstanceName(svc))
 	sandboxes, sandboxed := engine.(serviceSandboxes)
 	if err := removeUnit(ctx, engine, sandboxes, svc, serviceUnitByRole(&svc.Manifest), sandboxed); err != nil {
 		return err

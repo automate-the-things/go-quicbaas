@@ -227,10 +227,13 @@ func (e *guardedDeleteUnsupportedError) Error() string {
 // ConditionalTokenRevoker is the optional TokenStorage capability session
 // refresh rotation needs. RevokeTokenIfLive marks the token revoked only if
 // it is not already, and reports whether this call did it: of two concurrent
-// calls for one token exactly one returns true. A TokenStorage without it
-// still serves every other flow; OIDCProvider.RefreshSession refuses with
+// calls for one token exactly one returns true. A TokenStorage that has only
+// the method's earlier name, ConsumeRefreshToken, with the same signature and
+// contract is used through it; RevokeTokenIfLive wins when both exist. A
+// TokenStorage with neither still serves every other flow;
+// OIDCProvider.RefreshSession refuses with
 // SessionRefreshRotationUnsupportedError rather than rotate unguarded.
-// MemoryStorage and BackendStorage implement it.
+// MemoryStorage and BackendStorage implement both.
 type ConditionalTokenRevoker interface {
 	RevokeTokenIfLive(ctx context.Context, jti string) (revoked bool, err error)
 }
@@ -239,12 +242,6 @@ type ConditionalTokenRevoker interface {
 type TokenStorage interface {
 	// StoreAuthCode stores an authorization code.
 	StoreAuthCode(ctx context.Context, code *AuthCodeData) error
-
-	// GetAuthCode retrieves an authorization code.
-	GetAuthCode(ctx context.Context, code string) (*AuthCodeData, error)
-
-	// DeleteAuthCode removes an authorization code (one-time use).
-	DeleteAuthCode(ctx context.Context, code string) error
 
 	// TakeAuthCode removes an authorization code and returns it, in one
 	// guarded operation: of concurrent takes of one code exactly one gets

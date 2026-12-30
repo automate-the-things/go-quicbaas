@@ -26,6 +26,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/pluginset"
 	"github.com/jeremyhahn/go-quicbaas/pkg/sdlc"
+	"github.com/jeremyhahn/go-quicbaas/pkg/secrets"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	iamsdk "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
 	mcptransport "github.com/jeremyhahn/go-quicbaas/sdk/go/transport/mcp"
@@ -93,6 +94,10 @@ func ToolErrorResult(log *logger.Logger, tool string, err error) *mcpgo.CallTool
 // class answers internal error, so it is sanitized like any server failure.
 func toolErrorMessage(log *logger.Logger, tool string, err error) string {
 	if caTenantRefusal(err) || pluginset.AsNotCompiled(err) != nil {
+		return err.Error()
+	}
+	// A secret refused for want of a seal names the setting to change and carries no request or server detail.
+	if stderrors.Is(err, secrets.ErrAtRestEncryptionRequired) {
 		return err.Error()
 	}
 	var qbErr *qberrors.QBError

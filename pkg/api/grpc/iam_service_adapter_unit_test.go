@@ -495,6 +495,31 @@ func (m *adapter91MockAdminStorage) GetUserAssignments(ctx context.Context, user
 	return []*iam.AdminAssignment{{ID: "a1"}}, nil
 }
 
+// ConditionalWrites, GetAssignmentVersion, SwapAssignment and
+// DeleteAssignmentVersion give the mock the conditional-write capability the
+// AdminManager requires of its store. The mock keeps no records, so a version
+// always holds.
+func (m *adapter91MockAdminStorage) ConditionalWrites() error { return nil }
+
+func (m *adapter91MockAdminStorage) GetAssignmentVersion(ctx context.Context, id string) (*iam.AdminAssignment, []byte, error) {
+	a, err := m.GetAssignment(ctx, id)
+	return a, []byte(id), err
+}
+
+func (m *adapter91MockAdminStorage) SwapAssignment(ctx context.Context, a *iam.AdminAssignment, version []byte) ([]byte, bool, error) {
+	if err := m.UpdateAssignment(ctx, a); err != nil {
+		return nil, false, err
+	}
+	return version, true, nil
+}
+
+func (m *adapter91MockAdminStorage) DeleteAssignmentVersion(ctx context.Context, id string, _ []byte) (bool, error) {
+	if err := m.DeleteAssignment(ctx, id); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
 // =============================================================================
 // Mock: ImpersonationStorage
 // =============================================================================
@@ -635,7 +660,8 @@ func (m *adapter91MockDataExportStorage) GetExportRequest(ctx context.Context, i
 	if m.getFunc != nil {
 		return m.getFunc(ctx, id)
 	}
-	return &iam.DataExportRequest{ID: id}, nil
+	// Every record of this suite names tenant-1.
+	return &iam.DataExportRequest{ID: id, TenantID: "tenant-1"}, nil
 }
 
 func (m *adapter91MockDataExportStorage) UpdateExportRequest(ctx context.Context, req *iam.DataExportRequest) error {
@@ -674,7 +700,8 @@ func (m *adapter91MockDeletionStorage) GetDeletionRequest(ctx context.Context, i
 	if m.getFunc != nil {
 		return m.getFunc(ctx, id)
 	}
-	return &iam.DataDeletionRequest{ID: id}, nil
+	// Every record of this suite names tenant-1.
+	return &iam.DataDeletionRequest{ID: id, TenantID: "tenant-1"}, nil
 }
 
 func (m *adapter91MockDeletionStorage) UpdateDeletionRequest(ctx context.Context, req *iam.DataDeletionRequest) error {
@@ -786,6 +813,7 @@ func createTestIAMAdapter91(t *testing.T) *IAMServiceAdapter {
 	adminMgr, err := iam.NewAdminManager(iam.AdminManagerOptions{
 		AdminStorage:         &adapter91MockAdminStorage{},
 		ImpersonationStorage: &adapter91MockImpersonationStorage{},
+		AuditLogger:          iam.NewNodeAuditLogger(qrdbsdk.NewAuditRingBuffer(1000)),
 	})
 	require.NoError(t, err)
 
@@ -1674,7 +1702,9 @@ func TestAdapter91_AdminMethods(t *testing.T) {
 			assert.Nil(t, result)
 		}},
 		{"EndImpersonation success", func(t *testing.T, ctx context.Context, a *IAMServiceAdapter) {
-			assert.NoError(t, a.EndImpersonation(ctx, "session-1"))
+			// The default session names no tenant, so only a system caller
+			// may end it (#2745).
+			assert.NoError(t, a.EndImpersonation(tenantctx.WithSystem(ctx), "session-1"))
 		}},
 		{"GetActiveImpersonations success", func(t *testing.T, ctx context.Context, a *IAMServiceAdapter) {
 			result, err := a.GetActiveImpersonations(ctx, 30021)
@@ -1773,7 +1803,7 @@ func TestAdapter91_GDPRMethods(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			tt.run(t, context.Background(), createTestIAMAdapter91(t))
+			tt.run(t, tenantctx.WithTenant(context.Background(), "tenant-1"), createTestIAMAdapter91(t))
 		})
 	}
 }

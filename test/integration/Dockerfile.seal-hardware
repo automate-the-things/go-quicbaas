@@ -3,7 +3,7 @@
 ARG BUILD_TAGS="local quic raft rest iam mcp hashicorpmetrics codec_json codec_yaml tpm2 pkcs11"
 
 # Stage 0: build SoftHSM2 v2.6.1 from source.
-FROM alpine:3.22.1 AS softhsm-builder
+FROM alpine:3.25.1 AS softhsm-builder
 
 RUN apk add --no-cache \
     git \

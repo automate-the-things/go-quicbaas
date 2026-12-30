@@ -121,8 +121,9 @@ func (p *Plane) redeployManager(ctx context.Context, tenant string, sr *SignedRe
 }
 
 // AdmitRelease runs the admission FillSlot runs (the manifest's class,
-// scale and rollout, and the launcher's ManifestAdmitter) on rel, a release of tenant's that verified against
-// the caller's keyring. The rollout controller calls it as it plans a
+// scale and rollout, the isolation class the launcher enforces, and the
+// launcher's ManifestAdmitter) on rel, a release of tenant's that verified
+// against the caller's keyring. The rollout controller calls it as it plans a
 // rollout, before any slot is filled: a release refused here never reaches
 // a slot, so no rollback drains what the inactive slot holds. A nil
 // release or one of another tenant is refused.
@@ -185,7 +186,7 @@ func (p *Plane) FillSlot(ctx context.Context, epoch uint64, slot string, rel *Re
 		}
 	}
 	inst := slotInstance(cur.svc, slot, rel)
-	if err := p.held(ctx, "fill", &cur, func(c context.Context) error { return p.launcher.Launch(c, inst) }); err != nil {
+	if err := p.held(ctx, "fill", &cur, func(c context.Context) error { return p.launchEnforced(c, inst) }); err != nil {
 		if lostClaim(err) {
 			return err
 		}
@@ -254,7 +255,7 @@ func (p *Plane) SwitchSlot(ctx context.Context, epoch uint64, tenant, name, slot
 		// first switch halted.
 		var relaunchErr error
 		if deployed != nil {
-			relaunchErr = p.held(ctx, "switch", &last, func(c context.Context) error { return p.launcher.Launch(c, deployed) })
+			relaunchErr = p.held(ctx, "switch", &last, func(c context.Context) error { return p.launchEnforced(c, deployed) })
 			if lostClaim(relaunchErr) {
 				return relaunchErr
 			}
@@ -292,6 +293,7 @@ func (p *Plane) SwitchSlot(ctx context.Context, epoch uint64, tenant, name, slot
 		next.Config = next.SlotConfig[slot]
 		next.Release, next.Manifest, next.Slot = &r, r.Manifest, slot
 		next.Endpoint = endpoint
+		next.Unready = ""
 		next.Grants, next.Cleanup = grants, false
 		next.State = StateRunning
 		next.Revision++
@@ -307,8 +309,9 @@ func (p *Plane) SwitchSlot(ctx context.Context, epoch uint64, tenant, name, slot
 // the switch back fails and the target is left running.
 func (p *Plane) switchBack(ctx context.Context, cur *stored, prior State, slot string) error {
 	g := p.grants[GrantName]
-	if g == nil || prior != StateRunning {
-		// No name to route, or no running instance it could route to.
+	if g == nil || prior != StateRunning || cur.svc.Unready != "" {
+		// No name to route, no running instance it could route to, or one
+		// that is not ready: its next ready report registers it.
 		return p.slotSettle(ctx, "switch", cur, prior, nil, nil, nil)
 	}
 	m := &cur.svc.Manifest

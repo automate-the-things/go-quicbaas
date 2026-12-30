@@ -148,6 +148,58 @@ func TestSchedulerAdapter_TenantCannotUsePlatformSweepHandlers(t *testing.T) {
 	require.Equal(t, "noop", got.Job.Handler, "the job's handler is unchanged")
 }
 
+// A service-job scheduler job is filed only by the service plane, at a job's
+// deploy: no caller of the scheduler API creates one, turns a job into one,
+// edits one or triggers one, so none starts a tenant's unit by naming it.
+func TestSchedulerAdapter_ServiceJobIsFiledOnlyByThePlane(t *testing.T) {
+	a := realStorageSchedulerAdapter(t)
+	const refused = "written only by the service that owns it"
+	payload := []byte(`{"job":"batch"}`)
+
+	tenant := tenantctx.WithTenant(context.Background(), "tenant-a")
+	_, err := a.CreateJob(tenant, &CreateSchedulerJobRequest{
+		Name:      "forged",
+		Type:      SchedulerJobType(scheduler.JobTypeOneShot),
+		ExecuteAt: time.Now().Add(time.Hour),
+		Handler:   schedulerhandlers.ServiceJobHandlerName,
+		Payload:   payload,
+	})
+	require.ErrorContains(t, err, refused, "no job is created as a service-job")
+
+	created, err := a.CreateJob(tenant, &CreateSchedulerJobRequest{
+		Name:      "report",
+		Type:      SchedulerJobType(scheduler.JobTypeOneShot),
+		ExecuteAt: time.Now().Add(time.Hour),
+		Handler:   "noop",
+	})
+	require.NoError(t, err)
+	_, err = a.UpdateJob(tenant, &UpdateSchedulerJobRequest{
+		JobID: created.Job.ID, Handler: schedulerhandlers.ServiceJobHandlerName, Payload: payload,
+	})
+	require.ErrorContains(t, err, refused, "no job is turned into a service-job")
+
+	filed := &SchedulerJob{
+		Name:           "service-job:batch.tenant-a",
+		OwnerType:      SchedulerOwnerTypeTenant,
+		OwnerID:        "tenant-a",
+		TargetTenantID: "tenant-a",
+		Type:           SchedulerJobTypeOneShot,
+		ExecuteAt:      time.Now().Add(time.Hour),
+		Handler:        schedulerhandlers.ServiceJobHandlerName,
+		Payload:        payload,
+		Status:         SchedulerJobStatusPending,
+	}
+	require.NoError(t, a.ScheduleJob(tenant, filed))
+	_, err = a.UpdateJob(tenant, &UpdateSchedulerJobRequest{JobID: filed.ID, Payload: []byte(`{"job":"other"}`)})
+	require.ErrorContains(t, err, refused, "the job it runs is not editable")
+	_, err = a.TriggerJob(tenant, &TriggerSchedulerJobRequest{JobID: filed.ID})
+	require.ErrorContains(t, err, refused, "no caller triggers one")
+
+	got, err := a.GetJob(tenant, &GetSchedulerJobRequest{JobID: filed.ID})
+	require.NoError(t, err)
+	require.JSONEq(t, string(payload), string(got.Job.Payload))
+}
+
 // The grace handler binds a tenant job's key to the tenant by the same
 // prefix the KMS service scopes the tenant's keys under.
 func TestGraceHandlerTenantKeyPrefix_MatchesServiceScope(t *testing.T) {
