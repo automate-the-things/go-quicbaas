@@ -36,6 +36,11 @@ var servicesExecutors = map[string]servicesToolExecutor{
 	"quicbaas_services_stop":     servicesNameTool("services stop", service.ServicesService.Stop),
 	"quicbaas_services_resume":   servicesNameTool("services resume", service.ServicesService.Resume),
 	"quicbaas_services_restart":  servicesNameTool("services restart", service.ServicesService.Restart),
+
+	"quicbaas_services_deploy_job":   handleServicesDeployJob,
+	"quicbaas_services_undeploy_job": handleServicesUndeployJob,
+	"quicbaas_services_get_job":      handleServicesGetJob,
+	"quicbaas_services_list_jobs":    handleServicesListJobs,
 }
 
 // registerServicesTools registers the service plane's tools.
@@ -124,6 +129,58 @@ func handleServicesRedeploy(ctx context.Context, svc service.ServicesService, ar
 		return nil, api.NewOperationFailedError("services redeploy", err)
 	}
 	return rec, nil
+}
+
+// handleServicesDeployJob stores the signed job in the job argument.
+func handleServicesDeployJob(ctx context.Context, svc service.ServicesService, args map[string]interface{}) (interface{}, error) {
+	raw, ok := args["job"]
+	if !ok || raw == nil {
+		return nil, api.NewRequiredFieldError("job")
+	}
+	encoded, err := json.Marshal(raw)
+	if err != nil {
+		return nil, api.NewInvalidInputCauseError("job is not a signed job", err)
+	}
+	var sj serviceplane.SignedJob
+	if err := json.Unmarshal(encoded, &sj); err != nil {
+		return nil, api.NewInvalidInputCauseError("job is not a signed job", err)
+	}
+	rec, err := svc.DeployJob(ctx, &service.DeployJobRequest{Job: &sj})
+	if err != nil {
+		return nil, api.NewOperationFailedError("services deploy job", err)
+	}
+	return rec, nil
+}
+
+func handleServicesUndeployJob(ctx context.Context, svc service.ServicesService, args map[string]interface{}) (interface{}, error) {
+	name := getString(args, "name")
+	if name == "" {
+		return nil, api.NewRequiredFieldError("name")
+	}
+	if err := svc.UndeployJob(ctx, &service.ServiceNameRequest{Name: name}); err != nil {
+		return nil, api.NewOperationFailedError("services undeploy job", err)
+	}
+	return map[string]interface{}{"name": name, "undeployed": true}, nil
+}
+
+func handleServicesGetJob(ctx context.Context, svc service.ServicesService, args map[string]interface{}) (interface{}, error) {
+	name := getString(args, "name")
+	if name == "" {
+		return nil, api.NewRequiredFieldError("name")
+	}
+	rec, err := svc.GetJob(ctx, &service.ServiceNameRequest{Name: name})
+	if err != nil {
+		return nil, api.NewOperationFailedError("services get job", err)
+	}
+	return rec, nil
+}
+
+func handleServicesListJobs(ctx context.Context, svc service.ServicesService, _ map[string]interface{}) (interface{}, error) {
+	recs, err := svc.ListJobs(ctx)
+	if err != nil {
+		return nil, api.NewOperationFailedError("services list jobs", err)
+	}
+	return recs, nil
 }
 
 func handleServicesUndeploy(ctx context.Context, svc service.ServicesService, args map[string]interface{}) (interface{}, error) {
