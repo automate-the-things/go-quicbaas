@@ -29,6 +29,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/cli"
 	quicbaas "github.com/jeremyhahn/go-quicbaas/sdk/go"
 )
 
@@ -694,9 +695,11 @@ func writeValidTokenFile(t *testing.T) string {
 	t.Helper()
 	tmpDir := t.TempDir()
 	tokenPath := filepath.Join(tmpDir, "token.json")
-	future := time.Now().Add(1 * time.Hour).Format(time.RFC3339)
-	content := `{"access_token":"test-platform-token","token_type":"bearer","expires_at":"` + future + `"}`
-	require.NoError(t, os.WriteFile(tokenPath, []byte(content), 0600))
+	require.NoError(t, cli.SaveToken(tokenPath, &cli.TokenData{
+		AccessToken: "test-platform-token",
+		TokenType:   "bearer",
+		ExpiresAt:   time.Now().Add(time.Hour),
+	}))
 	return tokenPath
 }
 
@@ -782,10 +785,11 @@ func TestLoadMCPAuthToken_ExpiredTokenFile(t *testing.T) {
 
 	tmpDir := t.TempDir()
 	tokenPath := filepath.Join(tmpDir, "expired-token.json")
-	// Create a well-formed JSON token file but with an expired time
-	tokenContent := `{"access_token":"test-token","token_type":"bearer","expires_at":"2020-01-01T00:00:00Z"}`
-	err := os.WriteFile(tokenPath, []byte(tokenContent), 0600)
-	require.NoError(t, err)
+	require.NoError(t, cli.SaveToken(tokenPath, &cli.TokenData{
+		AccessToken: "test-token",
+		TokenType:   "bearer",
+		ExpiresAt:   time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC),
+	}))
 
 	authTokenFile = tokenPath
 
