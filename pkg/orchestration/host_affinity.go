@@ -15,6 +15,7 @@ package orchestration
 
 import (
 	"context"
+	"errors"
 	"sync/atomic"
 )
 
@@ -140,4 +141,37 @@ func StashResolveError(ctx context.Context, err error) {
 	if h := ResolveErrorHolderFromContext(ctx); h != nil {
 		h.Set(err)
 	}
+}
+
+// ErrRemoteNodeUnusable reports that the fleet node a spawn was placed on
+// could not be used: its link TLS, its credential or the construction of its
+// backend failed. The spawn fails with it; it never runs on a local backend
+// instead.
+var ErrRemoteNodeUnusable = errors.New("placement: the selected fleet node cannot be used")
+
+// RemoteNodeUnusableError is the terminal placement error for a selected
+// fleet node that could not be used. A resolver stashes it
+// (StashResolveError) and the spawn returns it.
+type RemoteNodeUnusableError struct {
+	NodeID  string
+	Host    string
+	Backend string
+	Cause   error
+}
+
+// Error implements the error interface.
+func (e *RemoteNodeUnusableError) Error() string {
+	msg := ErrRemoteNodeUnusable.Error() + ": node=" + e.NodeID + " host=" + e.Host + " backend=" + e.Backend
+	if e.Cause != nil {
+		msg += ": " + e.Cause.Error()
+	}
+	return msg
+}
+
+// Unwrap returns the sentinel and the cause for errors.Is and errors.As.
+func (e *RemoteNodeUnusableError) Unwrap() []error {
+	if e.Cause == nil {
+		return []error{ErrRemoteNodeUnusable}
+	}
+	return []error{ErrRemoteNodeUnusable, e.Cause}
 }

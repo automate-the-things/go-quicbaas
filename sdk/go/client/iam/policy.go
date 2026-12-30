@@ -481,8 +481,9 @@ type UpdatePolicyRequest struct {
 	// Effect updates the default effect (optional).
 	Effect *Effect `json:"effect,omitempty"`
 
-	// Labels replaces the labels (optional).
-	Labels map[string]string `json:"labels,omitempty"`
+	// Labels replaces the labels (optional). A nil map keeps the stored
+	// labels; an empty non-nil map clears them.
+	Labels map[string]string `json:"labels,omitzero"`
 
 	// Version must be zero: policies are not versioned, and a non-zero
 	// value is refused with PolicyVersionUnsupportedError before the
@@ -1553,6 +1554,8 @@ func validateCreatePolicyRequest(tenantID string, req *CreatePolicyRequest) erro
 	if req.Name == "" {
 		return errors.NewInvalidInput("iam.Policy.Create", "policy name is required")
 	}
+	// gRPC and MCP carry the rules inside SpecYAML and refuse structured
+	// rules on create, so a create needs rules in either place.
 	if len(req.Rules) == 0 && len(req.SpecYAML) == 0 {
 		return errors.NewInvalidInput("iam.Policy.Create", "at least one rule or spec_yaml is required")
 	}

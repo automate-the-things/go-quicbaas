@@ -37,7 +37,7 @@ func TestIAMAuditQuery(t *testing.T) {
 			return
 		}
 
-		tenantID := SharedTenantKey(t, "audit-query")
+		tenantID := PackageTenantKey("audit-tenant")
 		runner.ActAsTenantAdmin(tenantID)
 
 		queryCmd := IAMAuditQueryCommand(tenantID)
@@ -55,7 +55,7 @@ func TestIAMAuditQueryJSON(t *testing.T) {
 			return
 		}
 
-		tenantID := SharedTenantKey(t, "audit-json")
+		tenantID := PackageTenantKey("audit-tenant")
 		runner.ActAsTenantAdmin(tenantID)
 
 		queryCmd := CommandDef{
@@ -85,7 +85,7 @@ func TestIAMAuditQueryWithCategory(t *testing.T) {
 			return
 		}
 
-		tenantID := SharedTenantKey(t, "audit-cat")
+		tenantID := PackageTenantKey("audit-tenant")
 		runner.ActAsTenantAdmin(tenantID)
 
 		queryCmd := IAMAuditQueryWithFiltersCommand(tenantID, "", "authentication", "")
@@ -103,7 +103,7 @@ func TestIAMAuditQueryWithOutcome(t *testing.T) {
 			return
 		}
 
-		tenantID := SharedTenantKey(t, "audit-outcome")
+		tenantID := PackageTenantKey("audit-tenant")
 		runner.ActAsTenantAdmin(tenantID)
 
 		// Query with outcome=success
@@ -128,7 +128,7 @@ func TestIAMAuditQueryWithLimit(t *testing.T) {
 			return
 		}
 
-		tenantID := SharedTenantKey(t, "audit-limit")
+		tenantID := PackageTenantKey("audit-tenant")
 		runner.ActAsTenantAdmin(tenantID)
 
 		queryCmd := CommandDef{
@@ -152,7 +152,7 @@ func TestIAMAuditQueryWithTimeRange(t *testing.T) {
 			return
 		}
 
-		tenantID := SharedTenantKey(t, "audit-time")
+		tenantID := PackageTenantKey("audit-tenant")
 		runner.ActAsTenantAdmin(tenantID)
 
 		startTime := time.Now().Add(-1 * time.Hour).Format(time.RFC3339)
@@ -184,7 +184,7 @@ func TestIAMAuditQueryCombinedFilters(t *testing.T) {
 			return
 		}
 
-		tenantID := SharedTenantKey(t, "audit-combined")
+		tenantID := PackageTenantKey("audit-tenant")
 		runner.ActAsTenantAdmin(tenantID)
 
 		startTime := time.Now().Add(-1 * time.Hour).Format(time.RFC3339)
@@ -230,7 +230,7 @@ func TestIAMAuditGetNonExistent(t *testing.T) {
 			return
 		}
 
-		tenantID := SharedTenantKey(t, "audit-get-missing")
+		tenantID := PackageTenantKey("audit-tenant")
 		runner.ActAsTenantAdmin(tenantID)
 
 		nonExistentEventID := UniqueKey("nonexistent-event")
@@ -258,7 +258,7 @@ func TestIAMAuditQueryInvalidOutcome(t *testing.T) {
 			return
 		}
 
-		tenantID := SharedTenantKey(t, "audit-bad-outcome")
+		tenantID := PackageTenantKey("audit-tenant")
 		runner.ActAsTenantAdmin(tenantID)
 
 		invalidCmd := CommandDef{

@@ -22,6 +22,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/scheduler"
+	"github.com/jeremyhahn/go-quicbaas/pkg/serviceplane"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
@@ -553,11 +554,13 @@ const schedulerServiceInternalHandler = "kms.grace_period"
 // schedulerRefuseReservedHandler refuses a scheduler API write that names, or
 // would edit a job of, a reserved handler: a platform-owned handler
 // (scheduler.IsPlatformHandler), which acts across every tenant and is
-// scheduled only by its owning service's internal registration, or the
-// service-internal kms.grace_period. It applies to every caller, the system
+// scheduled only by its owning service's internal registration, the
+// service-internal kms.grace_period, or the service plane's service-job,
+// whose jobs DeployJob files from a signed manifest. It applies to every caller, the system
 // tenant included.
 func schedulerRefuseReservedHandler(operation, handler string) error {
-	if handler != schedulerServiceInternalHandler && !scheduler.IsPlatformHandler(handler) {
+	if handler != schedulerServiceInternalHandler && handler != serviceplane.ServiceJobHandler &&
+		!scheduler.IsPlatformHandler(handler) {
 		return nil
 	}
 	return NewError(errors.ErrForbidden, "scheduler."+operation,

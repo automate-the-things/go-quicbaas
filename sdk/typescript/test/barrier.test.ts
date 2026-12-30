@@ -8,10 +8,12 @@
 // response shapes for each method.
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { RestClient } from '../src/rest';
+import { RestBarrierClient, RestClient } from '../src/rest';
+import { QuicBarrierClient } from '../src/quic';
+import { GrpcWebBarrierClient } from '../src/grpc_web';
 import { APIError, McpError, SOPINRequiresTLSError } from '../src/errors';
 import { createBarrierClient } from '../src/factory';
-import { McpClient } from '../src/mcp';
+import { McpBarrierClient, McpClient } from '../src/mcp';
 import { jsonReply, scriptServer, toolCalls, toolText } from './mcp_server';
 
 // ---------------------------------------------------------------------------
@@ -301,34 +303,10 @@ describe('RestBarrierClient credential bytes', () => {
 });
 
 describe('RestBarrierClient Shamir strategy', () => {
-  it('initialises the barrier with Shamir secret sharing', async () => {
-    fetchMock.mockResolvedValue(
-      jsonResponse({
-        threshold: 2,
-        total_shares: 3,
-        share_count: 3,
-      }),
-    );
-
+  it('offers no system init-shamir verb (#1830)', () => {
     const client = new RestClient('http://localhost');
-    const result = await client.barrier.initializeShamir({
-      secret: new TextEncoder().encode('master'),
-      threshold: 2,
-      total_shares: 3,
-    });
-
-    expect(result.share_count).toBe(3);
-    expect(result).not.toHaveProperty('shares');
-    expect(result.threshold).toBe(2);
-    expect(result.total_shares).toBe(3);
-
-    const [url, init] = fetchMock.mock.calls[0];
-    expect(url).toBe('http://localhost/api/v1/barrier/shamir/initialize');
-    expect(JSON.parse(init.body as string)).toEqual({
-      secret: 'bWFzdGVy',
-      threshold: 2,
-      total_shares: 3,
-    });
+    expect((client.barrier as unknown as Record<string, unknown>).initializeShamir).toBeUndefined();
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it('submits one share toward the unseal quorum', async () => {
@@ -567,4 +545,26 @@ describe('McpBarrierClient.seal', () => {
 
     await expect(new McpClient(tlsEndpoint).barrier.seal({ so_pin: 'wrong' })).rejects.toBeInstanceOf(McpError);
   });
+});
+
+// =============================================================================
+// The never-served Shamir share verbs are gone from every transport (#1650 R6)
+// =============================================================================
+
+describe('BarrierClient share-management verbs', () => {
+  const removed = ['listShares', 'deleteShare', 'deleteAllShares', 'verifyShare'];
+  const clients = {
+    rest: RestBarrierClient,
+    mcp: McpBarrierClient,
+    quic: QuicBarrierClient,
+    grpc_web: GrpcWebBarrierClient,
+  };
+
+  for (const [transport, cls] of Object.entries(clients)) {
+    it(`${transport} barrier client has none of the removed share verbs`, () => {
+      for (const verb of removed) {
+        expect(verb in cls.prototype, `${transport}: ${verb}`).toBe(false);
+      }
+    });
+  }
 });

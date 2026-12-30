@@ -607,7 +607,9 @@ func TestAdminFactors_PasskeyCredentialIDOnEveryTransport(t *testing.T) {
 	for name, open := range adminFactorTransports {
 		t.Run(name, func(t *testing.T) {
 			s := newPasskeyServer(t)
-			credentialID := s.enroll(t, open(t, newAdminFactorServer(t, s.fido2, nil)))
+			server := newAdminFactorServer(t, s.fido2, nil)
+			server.plaintextCredentials = true // the registration body carries the attestation (#3153)
+			credentialID := s.enroll(t, open(t, server))
 
 			if want := base64.RawURLEncoding.EncodeToString(s.authenticator.cred.ID); credentialID != want {
 				t.Fatalf("credential_id = %q, want the attested credential %q", credentialID, want)
