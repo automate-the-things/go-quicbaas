@@ -225,7 +225,7 @@ type mcpPINRequest struct {
 
 // TestCeremonyTransport_MCPScopesThePINToTheCeremonyCall pins Codex round-7
 // finding #2: `init initialize` and `init sign-csr` must not bind the SO PIN
-// to the outer ctx, or the MCP transport's handshake and login requests
+// to the outer ctx, or the MCP transport's handshake requests
 // carry the X-QRDB-SO-PIN header too. Only the ceremony tool call may carry
 // the PIN.
 func TestCeremonyTransport_MCPScopesThePINToTheCeremonyCall(t *testing.T) {
@@ -284,7 +284,7 @@ func TestCeremonyTransport_MCPScopesThePINToTheCeremonyCall(t *testing.T) {
 				pool := x509.NewCertPool()
 				pool.AddCert(srv.Certificate())
 				sdk, err := quicbaas.NewClient(srv.URL+"/mcp", quicbaas.WithMCP(),
-					quicbaas.WithMCPCredentials("admin", "admin-password"),
+					quicbaas.WithMCPAuthToken("tok-1650"),
 					quicbaas.WithTLSConfig(&tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}))
 				if err != nil {
 					return nil, err
@@ -317,7 +317,7 @@ func TestCeremonyTransport_MCPScopesThePINToTheCeremonyCall(t *testing.T) {
 				}
 			}
 			assert.Equal(t, 1, sawInit, "the MCP handshake must run: %+v", seen)
-			assert.Equal(t, 1, sawLogin, "the MCP login must run: %+v", seen)
+			assert.Zero(t, sawLogin, "a client with a token must not call a login tool: %+v", seen)
 			assert.Equal(t, 1, ceremonyWithPIN, "only the ceremony tool call carries the SO PIN: %+v", seen)
 		})
 	}

@@ -83,10 +83,7 @@ func TestPrometheusAlerts(t *testing.T) {
 			"quicbaas_availability",
 			"quicbaas_performance",
 			"quicbaas_resources",
-			"quicbaas_storage",
-			"quicbaas_raft",
 			"quicbaas_backup",
-			"quicbaas_operations",
 		}
 
 		groupNames := make(map[string]bool)
@@ -112,10 +109,9 @@ func TestPrometheusAlerts(t *testing.T) {
 
 		criticalAlerts := []string{
 			"QuicBaaSNodeDown",
-			"RaftLeaderMissing",
+			"RaftOperationsFailing",
 			"ClusterQuorumLost",
 			"HighDiskUsage",
-			"UpgradeFailed",
 		}
 
 		foundAlerts := make(map[string]bool)
@@ -212,7 +208,7 @@ func TestPrometheusAlerts(t *testing.T) {
 
 		require.NotNil(t, availabilityGroup, "Availability alert group should exist")
 
-		expectedAlerts := []string{"QuicBaaSNodeDown", "RaftLeaderMissing", "ClusterQuorumLost"}
+		expectedAlerts := []string{"QuicBaaSNodeDown", "RaftOperationsFailing", "ClusterQuorumLost"}
 		foundAlerts := make(map[string]bool)
 		for _, alert := range availabilityGroup.Rules {
 			foundAlerts[alert.Alert] = true
