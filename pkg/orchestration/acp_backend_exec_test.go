@@ -22,7 +22,7 @@ import (
 
 // codexRealStream is a VERBATIM capture from codex-cli 0.154.0 run as
 // `codex exec --json --sandbox danger-full-access --skip-git-repo-check -`
-// inside the Software Factory worker image (2026-09-13). The parser is written
+// inside the Software Factory worker image. The parser is written
 // against this rather than against a guess at the schema, which is the whole
 // reason the transport works.
 const codexRealStream = `{"type":"thread.started","thread_id":"01a09c13-a057-7ad3-b4c7-274cbc93c4d0"}
@@ -168,8 +168,8 @@ func TestCodexExecUsage(t *testing.T) {
 		{"cached part of input", 100, 60, 0, 7, 40, 60, false},
 		{"nothing cached", 100, 0, 0, 7, 100, 0, false},
 		{"cached exceeds input is repaired", 10, 60, 0, 7, 0, 60, true},
-		// Round-2 review of #1063: a negative operand must be repaired BEFORE the
-		// subtraction, never folded into it (100 - (-20) is not a 120 prompt).
+		// A negative operand must be repaired BEFORE the subtraction, never
+		// folded into it (100 - (-20) is not a 120 prompt).
 		{"negative cached is repaired, not subtracted", 100, -20, 0, 7, 100, 0, true},
 		{"negative input is repaired before the difference", -10, 5, 0, 7, 0, 5, true},
 	}
@@ -366,10 +366,10 @@ func TestCredentialDirSpec_ReadOnlyIsTheDefaultAndWritableIsOptIn(t *testing.T) 
 // A later turn continues the first one's conversation (go-quicbaas#987)
 // =============================================================================
 //
-// The container outlives an exec turn; the conversation did not. A reviewer
-// reminded to state its verdict was reached by a fresh `codex exec` that had
-// never seen the charter, the change or its own analysis. These pin that the
-// second turn resumes the thread the first one reported.
+// The container outlives an exec turn; the conversation does not, unless
+// the next turn resumes it: a reviewer reminded to state its verdict by a fresh
+// `codex exec` has never seen the charter, the change or its own analysis. These
+// pin that the second turn resumes the thread the first one reported.
 
 // codexExecRig is a sandboxed exec-transport session over a recording
 // container runtime that answers every turn with codexRealStream.
