@@ -298,6 +298,11 @@ type Delivery struct {
 	// changed a file is not something to warn the next worker about.
 	LastTurn *AgentTurn `json:"last_turn,omitempty"`
 
+	// Production is the authorization the production tier waits for, and the
+	// ruler's answer once there is one. It is on the record so the wait
+	// survives a restart without asking twice.
+	Production *ProductionRecord `json:"production,omitempty"`
+
 	// Version is the optimistic-concurrency token every update compares
 	// against; a write that finds it moved is refused.
 	Version int64 `json:"version"`
