@@ -27,7 +27,9 @@ mkdir -p "$bin"
 #   hang:       container ids whose `docker inspect` never answers, one per line
 #   images:     "<ref> <id> <created-at> <tag-time|fail>" per line; `fail`
 #               makes the tag-time inspect of that image exit 1; `docker
-#               images --filter reference=<repo>` lists the refs of <repo>
+#               images --filter reference=<repo>` lists the refs of <repo>;
+#               several reference filters list the refs of any of them, and
+#               a filter may be a pattern (*/*/<repo>)
 #   run-labels: "<container-id> <ref>" per line: the container carries the
 #               label ci.run-image=<ref>, and ps filters on it
 cat > "$bin/docker" <<'EOF'
@@ -115,11 +117,16 @@ case "$1" in
   network) [ "$2" = ls ] && exit 0; exit 0 ;;
   images)
     [ -f "$STUB_DIR/images" ] || exit 0
-    repo=
-    while [ $# -gt 0 ]; do case "$1" in reference=*) repo=${1#reference=} ;; esac; shift; done
+    repos=()
+    while [ $# -gt 0 ]; do case "$1" in reference=*) repos+=("${1#reference=}") ;; esac; shift; done
     while read -r ref _; do
       [ -n "$ref" ] || continue
-      [ -z "$repo" ] || [ "${ref%:*}" = "$repo" ] || continue
+      hit=${repos[*]:+no}
+      for repo in ${repos[@]+"${repos[@]}"}; do
+        # shellcheck disable=SC2053 # a filter may be a pattern
+        [[ ${ref%:*} != $repo ]] || hit=''
+      done
+      [ -z "$hit" ] || continue
       echo "$ref"
     done < "$STUB_DIR/images"
     exit 0 ;;
@@ -277,8 +284,10 @@ case $out in *"dry   docker image rm go-quicbaas-ci-it:bbb"*) ;; *) fail "case 1
 #     test-runner tags whose label a container of their run carries stay; the
 #     tags of runs without such a container go (the integration image, the
 #     test-runner image and the toolchain image, under REAP_TOOLCHAIN_REPO,
-#     and <prefix>it); the shared tags without a run stay. Without the
-#     labelled container the run's tags go too.
+#     and <prefix>it); the shared tags without a run stay. Under a registry
+#     name (<registry>/<owner>/<image>, as a job with IMAGE_REGISTRY names
+#     them) the run tags go and the shared tags stay. Without the labelled
+#     container the run's tags go too.
 STUB_DIR="$work/w11"; mkdir -p "$STUB_DIR"
 tr=quicbaas-devcontainer
 printf '%s\n' \
@@ -289,6 +298,12 @@ printf '%s\n' \
   "$tr:toolchain-abc sha256:ccc $old 0001-01-01T00:00:00Z" \
   "$tr:integration-abc sha256:ccc $old 0001-01-01T00:00:00Z" \
   "go-quicbaas-ci-it:abc-r12-1 sha256:ccc $old 0001-01-01T00:00:00Z" \
+  "reg.invalid/o/$tr:toolchain-abc-r11-1 sha256:ccc $old 0001-01-01T00:00:00Z" \
+  "reg.invalid/o/$tr:toolchain-abc sha256:ccc $old 0001-01-01T00:00:00Z" \
+  "reg.invalid/o/go-quicbaas-ci-it:abc-r12-1 sha256:ccc $old 0001-01-01T00:00:00Z" \
+  "reg.invalid/o/go-quicbaas-ci-it:abc sha256:ccc $old 0001-01-01T00:00:00Z" \
+  "reg.invalid/o/go-quicbaas-ci-it-test:abc-r12-1 sha256:ccc $old 0001-01-01T00:00:00Z" \
+  "reg.invalid/o/go-quicbaas-ci-it-test:abc sha256:ccc $old 0001-01-01T00:00:00Z" \
   > "$STUB_DIR/images"
 echo "u11 - running $old go-quicbaas-ci-lease-11" > "$STUB_DIR/containers"
 printf '%s\n' "m11 $tr:integration-abc-r11-1" "m12 $tr:integration-abc-test-r11-1" > "$STUB_DIR/run-labels"
@@ -303,7 +318,10 @@ done
 for gone in "$tr:integration-abc-test-r12-1" "$tr:toolchain-abc-r11-1" "go-quicbaas-ci-it:abc-r12-1"; do
   case $out in *"dry   docker image rm $gone"*) ;; *) fail "case 11: the tag $gone of a run without a container stays: $out" ;; esac
 done
-for shared in "$tr:toolchain-abc" "$tr:integration-abc"; do
+for gone in "reg.invalid/o/$tr:toolchain-abc-r11-1" "reg.invalid/o/go-quicbaas-ci-it:abc-r12-1" "reg.invalid/o/go-quicbaas-ci-it-test:abc-r12-1"; do
+  case $out in *"dry   docker image rm $gone"*) ;; *) fail "case 11: the run tag $gone under a registry name stays: $out" ;; esac
+done
+for shared in "$tr:toolchain-abc" "$tr:integration-abc" "reg.invalid/o/$tr:toolchain-abc" "reg.invalid/o/go-quicbaas-ci-it:abc" "reg.invalid/o/go-quicbaas-ci-it-test:abc"; do
   case $out in *"image rm $shared"$'\n'* | *"image rm $shared") fail "case 11: the shared tag $shared would go: $out" ;; esac
 done
 rm -f "$STUB_DIR/run-labels"

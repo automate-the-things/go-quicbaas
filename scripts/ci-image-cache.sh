@@ -10,7 +10,13 @@
 # recorded as the run's (`record`), and the shared tag is set to it only while
 # no job on the host builds it (`share`). A pull survives another job that
 # sets the same tag at the same moment: the tag is read, pulled and set again,
-# up to 5 times.
+# up to 5 times. With IMAGE_REF set and run tags, `pull` succeeds only with
+# the image of that digest: a pull request job does not take the shared tag
+# then, and where this run already uses another image on the host (its own
+# build, made while the registry did not answer) `pull` says so and exits 1.
+# The run's next job on the host takes the image a job of the run pulled by
+# that digest without asking the registry again (ci-image-once.sh
+# `built <image> <digest>`).
 # ci-image-cache.sh v8 (ci-template v1.85.3): `save` runs
 # scripts/ci-image-history.sh (v2) on the image before it writes the hand-off
 # file, as publish does before every push: a workflow artifact of a public
@@ -222,11 +228,20 @@ ghcr() {
       # them (v13) it stays. A `pr` job may use it.
       class=$(trust_class) || exit 1
       held=$(docker image inspect -f '{{.Id}}' "$local_tag" 2>/dev/null) || held=''
+      # This run's image; with IMAGE_REF and run tags only when a job of the
+      # run pulled it by that very digest.
+      has_run_image() {
+        if [ -n "$runtag" ] && [ -n "${IMAGE_REF:-}" ]; then
+          scripts/ci-image-once.sh built "$local_tag" "${IMAGE_REF##*@}"
+        else
+          scripts/ci-image-once.sh built "$local_tag"
+        fi
+      }
       distrust() {
         # v11: another job of this run may have the image by now; then this
         # job takes it. Otherwise: what the tag names now, not what it named
         # before the lookup.
-        if [ -x scripts/ci-image-once.sh ] && scripts/ci-image-once.sh built "$local_tag"; then exit 0; fi
+        if [ -x scripts/ci-image-once.sh ] && has_run_image; then exit 0; fi
         held=$(docker image inspect -f '{{.Id}}' "$local_tag" 2>/dev/null) || held=''
         [ -n "$held" ] || return 0
         if [ -n "$runtag" ]; then
@@ -254,8 +269,14 @@ ghcr() {
         exit 0
       fi
       if [ -n "$runtag" ]; then
-        if [ "$class" = pr ] && [ -z "${IMAGE_REF:-}" ] && scripts/ci-image-once.sh built "$local_tag"; then exit 0; fi
-        if [ "$class" = pr ] && scripts/ci-image-once.sh take "$local_tag"; then exit 0; fi
+        if [ -n "${IMAGE_REF:-}" ]; then
+          case $IMAGE_REF in
+            "ghcr.io/$path@sha256:"*) if has_run_image; then exit 0; fi ;;
+          esac
+        elif [ "$class" = pr ]; then
+          if has_run_image; then exit 0; fi
+          if scripts/ci-image-once.sh take "$local_tag"; then exit 0; fi
+        fi
       elif [ -n "$held" ] && [ "$class" = pr ]; then
         echo "ci-image-cache: the daemon holds $local_tag; no pull (a pr job)"
         exit 0
@@ -297,9 +318,21 @@ ghcr() {
         got=$(docker image inspect -f '{{.Id}}' "ghcr.io/$path@$digest" 2>/dev/null) || got=''
         if [ -n "$runtag" ]; then
           # v13: the run's record and the run tag, then the shared tag.
-          if [ -n "$got" ] && scripts/ci-image-once.sh record "$local_tag" "$got"; then
+          rc=1
+          if [ -n "$got" ]; then
+            rc=0
+            scripts/ci-image-once.sh record "$local_tag" "$got" ${runtag:+${IMAGE_REF:+"$digest"}} || rc=$?
+          fi
+          if [ "$rc" -eq 0 ]; then
             scripts/ci-image-once.sh share "$local_tag" "$got" || true
             break
+          fi
+          # Exit 3: this run already uses another image on this host than the
+          # one of IMAGE_REF's digest. The job has no image of that digest.
+          if [ "$rc" -eq 3 ]; then
+            docker image rm "ghcr.io/$path@$digest" >/dev/null 2>&1 || true   # untags only
+            echo "ci-image-cache: this run's $local_tag$runtag on this host is not the image of $digest; no pulled image"
+            exit 1
           fi
         else
           # Without run tags. The record first: from here on no job of this

@@ -20,6 +20,9 @@
 # marks and its leases carry it, and are removed by age like every other
 # container named <prefix>... A stale image lock that `docker rm` cannot
 # remove waits a second like any other round, and its reason is printed once.
+# The run tags go under a registry name too, <registry>/<owner>/<image>: a job
+# that sets IMAGE_REGISTRY builds under that name. Under a registry name only
+# run tags go.
 set -u
 
 prefix=${1:-}
@@ -246,17 +249,19 @@ fi
 is_run_tag() { [[ $1 =~ -r[0-9]+-[0-9]+$ ]]; }
 refs=
 if [ "${REAP_DRY_RUN:-0}" = 1 ] || image_lock; then
-  refs=$(dk images --filter "reference=${prefix}it" --format '{{.Repository}}:{{.Tag}}')
-  refs+=" $(dk images --filter "reference=${prefix}it-test" --format '{{.Repository}}:{{.Tag}}')"
-  [ -z "$tc_repo" ] || refs+=" $(dk images --filter "reference=$tc_repo" --format '{{.Repository}}:{{.Tag}}')"
+  refs=$(dk images --filter "reference=${prefix}it" --filter "reference=*/*/${prefix}it" --format '{{.Repository}}:{{.Tag}}')
+  refs+=" $(dk images --filter "reference=${prefix}it-test" --filter "reference=*/*/${prefix}it-test" --format '{{.Repository}}:{{.Tag}}')"
+  [ -z "$tc_repo" ] || refs+=" $(dk images --filter "reference=$tc_repo" --filter "reference=*/*/$tc_repo" --format '{{.Repository}}:{{.Tag}}')"
 else
   echo "keep  every ${prefix}it image (the image lock was not free within ${lock_wait}s)"
 fi
 for ref in $refs; do
-  case $ref in
-    "${prefix}it:"*) ;;
-    "${prefix}it-test:"*) is_run_tag "$ref" || continue ;;
-    "$tc_repo:"*) is_run_tag "$ref" || continue ;;   # the shared toolchain tag is not this script's
+  name=${ref%:*}
+  case $name in
+    "${prefix}it") ;;
+    */"${prefix}it") is_run_tag "$ref" || continue ;;
+    "${prefix}it-test" | */"${prefix}it-test") is_run_tag "$ref" || continue ;;
+    "${tc_repo:-/}" | */"${tc_repo:-/}") is_run_tag "$ref" || continue ;;   # the shared toolchain tag is not this script's
     *) continue ;;
   esac
   in_budget || break
