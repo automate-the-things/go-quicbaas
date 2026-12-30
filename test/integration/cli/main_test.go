@@ -19,11 +19,15 @@ import (
 	"fmt"
 	"os"
 	"testing"
+
+	"github.com/jeremyhahn/go-quicbaas/test/integration/helpers"
 )
 
 // TestMain runs the package's tests, then deletes the shared fixture tenants
-// they provisioned, once, at package end. A failed deletion fails a run whose
-// tests passed.
+// they provisioned, once, at package end, and releases the Security Officer
+// the cache-clear tests run as (ActAsSecurityOfficer). A failed deletion
+// fails a run whose tests passed; so does a failed release, which leaves a
+// privileged account on the shared cluster.
 func TestMain(m *testing.M) {
 	code := m.Run()
 	if err := DeleteFixtureTenants(); err != nil {
@@ -32,5 +36,9 @@ func TestMain(m *testing.M) {
 			code = 1
 		}
 	}
-	os.Exit(code)
+	soErr := helpers.ReleaseSecurityOfficer()
+	if soErr != nil {
+		fmt.Fprintf(os.Stderr, "release security officer: %v\n", soErr)
+	}
+	os.Exit(helpers.ExitCodeAfterSecurityOfficerRelease(code, soErr))
 }

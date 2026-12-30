@@ -19,6 +19,7 @@ package cli
 import (
 	"encoding/json"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -1299,19 +1300,54 @@ func TestEmbeddingCacheStatsOutputFormats(t *testing.T) {
 	})
 }
 
-// requireCacheClearRefused runs a cache clear and asserts that it is refused as
-// not supported and reports no removed entries.
+// requireCacheClearRefused runs a cache clear as the system tenant's Security
+// Officer, the one principal holding shared_state:manage, and asserts that it
+// is refused as not supported and reports no removed entries. A transport
+// that does not serve the command enrols nothing.
 func requireCacheClearRefused(t *testing.T, runner *TestRunner, cmd CommandDef) {
+	t.Helper()
+	if runner.IsSkipped(cmd) {
+		return
+	}
+	var (
+		stdout, stderr string
+		err            error
+	)
+	runner.AsSecurityOfficer(func() {
+		stdout, stderr, err = runner.Run(cmd)
+	})
+	require.Error(t, err)
+	assert.Contains(t, stderr, "not supported")
+	requireNoCacheEntriesRemoved(t, stdout)
+}
+
+// requireNoCacheEntriesRemoved asserts that a cache clear's output reports no
+// removed entries in any output format.
+func requireNoCacheEntriesRemoved(t *testing.T, stdout string) {
+	t.Helper()
+	assert.NotContains(t, stdout, "entries removed")
+	assert.NotContains(t, stdout, "entries_cleared")
+	assert.NotContains(t, stdout, "entriescleared")
+}
+
+// requireCacheClearPermissionDenied runs a cache clear as the runner's system
+// admin, who holds the Admin role and not shared_state:manage, and asserts
+// that it is refused with permission denied: FORBIDDEN where the SDK names
+// the code, PermissionDenied on gRPC. The refusal is not the not-supported
+// one, and the output reports no removed entries.
+func requireCacheClearPermissionDenied(t *testing.T, runner *TestRunner, cmd CommandDef) {
 	t.Helper()
 	stdout, stderr, err := runner.Run(cmd)
 	if runner.IsSkipped(cmd) {
 		return
 	}
-	require.Error(t, err)
-	assert.Contains(t, stderr, "not supported")
-	assert.NotContains(t, stdout, "entries removed")
-	assert.NotContains(t, stdout, "entries_cleared")
-	assert.NotContains(t, stdout, "entriescleared")
+	combined := stdout + stderr
+	require.Error(t, err, "[%s] %s: the system admin must be refused: stdout=%s stderr=%s",
+		runner.transport, cmd.Name, stdout, stderr)
+	assert.True(t, strings.Contains(combined, "FORBIDDEN") || strings.Contains(combined, "PermissionDenied"),
+		"[%s] %s should be refused with permission denied: %s", runner.transport, cmd.Name, combined)
+	assert.NotContains(t, combined, "not supported")
+	requireNoCacheEntriesRemoved(t, stdout)
 }
 
 // TestEmbeddingCacheClear tests that the cache clear command is refused.
@@ -1328,6 +1364,28 @@ func TestEmbeddingCacheClear(t *testing.T) {
 			return
 		}
 		requireCacheClearRefused(t, runner, EmbeddingCacheClearProviderCommand("voyage"))
+	})
+}
+
+// TestEmbeddingCacheClearRefusedToSystemAdmin tests that the system admin,
+// who does not hold shared_state:manage, is refused the cache clear with
+// permission denied on every transport that serves the command, in every
+// form of it.
+func TestEmbeddingCacheClearRefusedToSystemAdmin(t *testing.T) {
+	commands := []CommandDef{
+		EmbeddingCacheClearCommand(),
+		EmbeddingCacheClearProviderCommand("voyage"),
+		EmbeddingCacheClearJSONCommand(),
+		EmbeddingCacheClearYAMLCommand(),
+		EmbeddingCacheClearTableCommand(),
+	}
+	RunForAllTransports(t, "CacheClearSystemAdmin", func(t *testing.T, runner *TestRunner) {
+		if !runner.RequireEmbeddingAvailable() {
+			return
+		}
+		for _, cmd := range commands {
+			requireCacheClearPermissionDenied(t, runner, cmd)
+		}
 	})
 }
 
