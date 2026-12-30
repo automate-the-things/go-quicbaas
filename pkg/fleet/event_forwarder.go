@@ -18,7 +18,9 @@ import (
 	"crypto/tls"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+	"math"
 	"net"
 	"slices"
 	"strconv"
@@ -26,6 +28,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"golang.org/x/oauth2"
@@ -42,49 +45,82 @@ import (
 
 // EventForwarder ships session events from the daemon to the control plane via
 // the OrchestratorService.PushEvents bidi stream. Every spawned ACP session
-// installs a callback that feeds its events into the forwarder's queue;
-// the forwarder then drains the queue over the stream, retrying through
-// disconnects via a bounded in-memory ring buffer.
+// installs a callback that feeds its events into the forwarder's queue; the
+// forwarder drains the queue over the stream and reconnects when it breaks.
 //
-// At-least-once delivery: an event that was sent stays with the forwarder until
-// the control plane has acknowledged it. After a reconnect the forwarder first
-// sends those events again, in the order it observed them, and then the ones
-// that were never sent. Each event carries an event ID, by which the control
-// plane stores an event it receives twice once.
+// At-least-once delivery: an event that was sent is kept until the control
+// plane answers "ok". It is sent again, before newer events of its session,
+//   - on the next stream, when the stream broke before the answer. This is no
+//     refusal and goes on for as long as it takes;
+//   - at once, when the control plane answers that its log expects a lower
+//     number;
+//   - after a pause, when the control plane refuses it. The first pause is one
+//     second and each further one is twice as long.
 //
-// Back-pressure: when the queue fills (defaultQueueSize=1024), the oldest
-// event is dropped and a drop counter is incremented so tests / metrics
-// can observe slow-consumer conditions. Dropped events NEVER transit to
-// the control plane.
+// Each event carries an event ID, given when it is observed and kept over
+// every resend. The control plane finds an event it receives twice by that ID
+// and stores it once, so sending an event again is safe.
+//
+// Refused on the node: an event without a session or tenant ID, one that
+// cannot be marshalled and one larger than the control plane reads can never
+// be stored. They are not sent; a warning gives the reason.
+//
+// Giving up: an event refused six times is abandoned with a warning. The
+// session's next events then get one attempt each until one is stored, so
+// that a session the control plane cannot store does not hold up the node.
+//
+// Back-pressure: at most as many events as the queue holds wait for an
+// answer. Beyond that the queue fills, and when it is full its oldest event is
+// dropped.
+//
+// Numbers: an event gets its number in the control plane's log when it is
+// sent. An event that is dropped, abandoned or refused on the node never uses
+// one up, so it leaves no gap in the numbers: a reader of the log cannot see
+// that it is missing. Drops counts all of them. StartAfter makes a session's
+// numbers follow the end of the control plane's log of it.
+//
+// Flush waits until the forwarder is done with every event of a session it
+// has observed: stored, abandoned, dropped or refused on the node.
 type EventForwarder struct {
 	serverAddr string
 	tokens     oauth2.TokenSource
 	tlsConfig  *tls.Config
 	logger     interfaces.Logger
 
-	// runID is random for each forwarder. With the count of its events it
-	// makes the event IDs.
-	runID string
+	// runID is random for each forwarder. With the count of the events it has
+	// observed it makes their event IDs.
+	runID    string
+	observed atomic.Uint64
 
-	// mu guards the fields below, and is held while an event is numbered and
-	// put into the queue: the queue has the order of the numbers.
-	mu       sync.Mutex
-	observed uint64
-	// seqs is the last sequence number given in each session.
-	seqs map[string]uint64
-	// latest is the last observed event of each session that is not settled.
-	latest map[string]*forwarderEntry
-	// sent holds the events that were sent and are not acknowledged, oldest
-	// first. It holds at most as many as the queue.
-	sent []*forwarderEntry
-	// acknowledged counts the events the control plane has answered.
-	acknowledged uint64
+	// unsettled holds, per session, the observed events the forwarder is not
+	// done with yet. Flush waits for them.
+	flushMu   sync.Mutex
+	unsettled map[string]map[*forwarderEntry]struct{}
 
-	// queue holds the events that were never sent.
+	// sequence generator per session. Uses atomic.Uint64 for lock-free
+	// monotonic increments — the spawn path can call Next(sessionID) from
+	// any goroutine.
+	seqMu sync.Mutex
+	seqs  map[string]*atomic.Uint64
+
+	// Per-session highest-ack'd sequence. The session's next event is sent
+	// under the number after it. StartAfter raises it from another goroutine,
+	// so it is read and written under ackMu.
+	ackMu sync.Mutex
+	acked map[string]uint64
+
 	queue chan *forwarderEntry
-	// room is signalled when an event leaves sent.
-	room  chan struct{}
 	drops atomic.Uint64
+
+	// sessions holds the sessions with unanswered events or in the one-attempt
+	// mode, and unacked counts the unanswered events of all of them. Both
+	// outlive a stream and belong to the run goroutine alone.
+	sessions map[string]*forwarderSession
+	unacked  int
+
+	// retryPause is the pause before the first retry of a refused event. Each
+	// further pause is twice the one before.
+	retryPause time.Duration
 
 	// lifecycle
 	started atomic.Bool
@@ -150,10 +186,12 @@ func NewEventForwarder(cfg EventForwarderConfig) (*EventForwarder, error) {
 		tlsConfig:  tlsCfg,
 		logger:     cfg.Logger,
 		runID:      uuid.NewString(),
-		seqs:       map[string]uint64{},
-		latest:     map[string]*forwarderEntry{},
+		unsettled:  map[string]map[*forwarderEntry]struct{}{},
+		seqs:       map[string]*atomic.Uint64{},
+		acked:      map[string]uint64{},
 		queue:      make(chan *forwarderEntry, size),
-		room:       make(chan struct{}, 1),
+		sessions:   map[string]*forwarderSession{},
+		retryPause: forwarderRetryPause,
 		stopCh:     make(chan struct{}),
 		doneCh:     make(chan struct{}),
 	}, nil
@@ -165,10 +203,18 @@ func NewEventForwarder(cfg EventForwarderConfig) (*EventForwarder, error) {
 // running at scale can raise it via EventForwarderConfig.QueueSize.
 const defaultEventForwarderQueue = 1024
 
-// maxEventMessageBytes is the largest event the control plane's gRPC server
-// reads. A larger one would end every stream it is sent on, and the events
-// behind it would never arrive.
-const maxEventMessageBytes = 10 * 1024 * 1024
+// forwarderRetries is how often an event the control plane refused is sent
+// again before it is abandoned. With forwarderRetryPause this bridges a fault
+// of the control plane's storage of about half a minute.
+const forwarderRetries = 5
+
+// forwarderRetryPause is the pause before the first retry of a refused event.
+const forwarderRetryPause = time.Second
+
+// maxPushRequestBytes is the largest message the control plane's gRPC server
+// reads: grpc.MaxRecvMsgSize in pkg/server/lifecycle.go. A larger one ends the
+// stream each time it is sent.
+const maxPushRequestBytes = 10 * 1024 * 1024
 
 // Start launches the background goroutine that drains the queue to the
 // control plane. Returns immediately. Idempotent — subsequent Start calls are
@@ -182,12 +228,13 @@ func (f *EventForwarder) Start(ctx context.Context) {
 	go f.run(runCtx)
 }
 
-// Stop sends the events that are queued on the open stream, closes the
-// sending side and waits for the server to finish the stream. It does not
-// reconnect: events that are not sent and acknowledged on that stream are lost,
-// and their number is logged. When ctx ends first, Stop gives up: it cancels the
-// background goroutine and returns ctx.Err(). Only the first call has an
-// effect; later calls return nil at once.
+// Stop sends the events that are queued on the open stream, waits until the
+// control plane has answered every event, retries included, closes the sending
+// side and waits for the server to finish the stream. It does not reconnect:
+// events that are not stored over that stream are lost, and their number is
+// logged. When ctx ends first, Stop gives up: it cancels the background
+// goroutine and returns ctx.Err(). Only the first call has an effect; later
+// calls return nil at once.
 func (f *EventForwarder) Stop(ctx context.Context) error {
 	if !f.stopped.CompareAndSwap(false, true) {
 		return nil
@@ -211,9 +258,10 @@ func (f *EventForwarder) cancelBackground() {
 }
 
 // ObserveEvent enqueues one event for forwarding. Called from the
-// Runtime's SessionEventCallback hook. Assigns the event its event ID and its
-// per-session sequence number at enqueue time so ordering reflects the order
-// events were observed, not delivered.
+// Runtime's SessionEventCallback hook. Assigns the event its event ID, its
+// per-session sequence number and its timestamp when it has none. That number says in which
+// order the events were observed; the number in the control plane's log is
+// given when the event is sent, and differs once an event was dropped.
 //
 // Slow-consumer policy: when the queue is full, the oldest pending event
 // is evicted and a drop counter is incremented so tests and metrics can
@@ -222,45 +270,112 @@ func (f *EventForwarder) ObserveEvent(event *orchestration.SessionEvent) {
 	if event == nil {
 		return
 	}
+	if event.EventID == "" {
+		event.EventID = f.runID + "-" + strconv.FormatUint(f.observed.Add(1), 10)
+	}
+	if event.Sequence == 0 {
+		event.Sequence = f.nextSequence(event.SessionID)
+	}
 	if event.Timestamp.IsZero() {
 		event.Timestamp = time.Now().UTC()
 	}
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.observed++
-	if event.EventID == "" {
-		event.EventID = f.runID + "-" + strconv.FormatUint(f.observed, 10)
-	}
-	if event.Sequence == 0 {
-		f.seqs[event.SessionID]++
-		event.Sequence = f.seqs[event.SessionID]
-	}
 	entry := &forwarderEntry{event: event, settled: make(chan struct{})}
-	f.latest[event.SessionID] = entry
-	for {
-		select {
-		case f.queue <- entry:
-			return
-		default:
-		}
-		// Queue full — drop oldest. Only this method fills the queue, under
-		// f.mu, so there is room for the new event afterwards.
+	f.track(entry)
+	select {
+	case f.queue <- entry:
+	default:
+		// Queue full — drop oldest.
 		select {
 		case oldest := <-f.queue:
 			f.drops.Add(1)
 			f.settle(oldest)
 		default:
 		}
+		select {
+		case f.queue <- entry:
+		default:
+			f.drops.Add(1)
+			f.settle(entry)
+		}
 	}
 }
 
-// settle marks entry as one the forwarder is done with: acknowledged, dropped
-// or given up. The caller holds f.mu.
+// track records entry as an event of its session the forwarder is not done
+// with.
+func (f *EventForwarder) track(entry *forwarderEntry) {
+	f.flushMu.Lock()
+	defer f.flushMu.Unlock()
+	id := entry.event.SessionID
+	pending, ok := f.unsettled[id]
+	if !ok {
+		pending = map[*forwarderEntry]struct{}{}
+		f.unsettled[id] = pending
+	}
+	pending[entry] = struct{}{}
+}
+
+// settle marks entry as one the forwarder is done with: stored, abandoned,
+// dropped or refused on the node. It releases a Flush that waits for it.
 func (f *EventForwarder) settle(entry *forwarderEntry) {
-	if f.latest[entry.event.SessionID] == entry {
-		delete(f.latest, entry.event.SessionID)
+	f.flushMu.Lock()
+	defer f.flushMu.Unlock()
+	id := entry.event.SessionID
+	pending := f.unsettled[id]
+	if _, ok := pending[entry]; !ok {
+		return
+	}
+	delete(pending, entry)
+	if len(pending) == 0 {
+		delete(f.unsettled, id)
 	}
 	close(entry.settled)
+}
+
+// StartAfter makes the next event of a session follow sequence, the last one
+// the control plane's log of the session holds: it raises the session's
+// acknowledged number. It never moves the numbering back, and it says nothing
+// about the events that are still on their way: each of those is answered
+// under the number it was sent with. The control plane numbers an event itself
+// when it stores it; one of an older version stores the node's number.
+func (f *EventForwarder) StartAfter(sessionID string, sequence uint64) {
+	f.recordAck(sessionID, sequence)
+}
+
+// flushTimeout bounds how long a turn's answer waits for its events.
+const flushTimeout = 2 * time.Second
+
+// Flush waits until the forwarder is done with every event observed so far for
+// a session: stored, abandoned, dropped or refused on the node. The control
+// plane appends its own events once it has the turn's answer, and the events of
+// the turn belong before them. It gives up after flushTimeout, so a control
+// plane that is not reached delays an answer and does not hold it.
+func (f *EventForwarder) Flush(ctx context.Context, sessionID string) {
+	if !f.started.Load() {
+		return
+	}
+	f.flushMu.Lock()
+	waits := make([]<-chan struct{}, 0, len(f.unsettled[sessionID]))
+	for entry := range f.unsettled[sessionID] {
+		waits = append(waits, entry.settled)
+	}
+	f.flushMu.Unlock()
+	if len(waits) == 0 {
+		return
+	}
+	timeout := time.NewTimer(flushTimeout)
+	defer timeout.Stop()
+	for _, settled := range waits {
+		select {
+		case <-settled:
+		case <-ctx.Done():
+			return
+		case <-f.stopCh:
+			return
+		case <-timeout.C:
+			f.logger.Warnf("event forwarder: session %s: events are not stored yet", sessionID)
+			return
+		}
+	}
 }
 
 // CallbackFor returns a SessionEventCallback closure the runtime can install
@@ -283,62 +398,34 @@ func (f *EventForwarder) CallbackFor(tenantID, backend string) orchestration.Ses
 	}
 }
 
-// Drops returns the cumulative count of events the forwarder has dropped
-// due to full queue. Reset only by restart.
+// Drops returns the cumulative count of events the forwarder has given up:
+// those dropped from a full queue, those the control plane refused for good and
+// those refused on the node. Reset only by restart.
 func (f *EventForwarder) Drops() uint64 { return f.drops.Load() }
 
-// StartAfter makes the next event of a session follow sequence, the last one
-// the control plane's log of the session holds. It never moves the numbering
-// back, and it says nothing about the events that are still on their way. The
-// control plane numbers an event itself when it stores it; one of an older
-// version stores the node's number.
-func (f *EventForwarder) StartAfter(sessionID string, sequence uint64) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if f.seqs[sessionID] < sequence {
-		f.seqs[sessionID] = sequence
+// nextSequence returns the next per-session sequence number. First event
+// in a session gets 1.
+func (f *EventForwarder) nextSequence(sessionID string) uint64 {
+	f.seqMu.Lock()
+	defer f.seqMu.Unlock()
+	ctr, ok := f.seqs[sessionID]
+	if !ok {
+		ctr = &atomic.Uint64{}
+		f.seqs[sessionID] = ctr
 	}
-}
-
-// flushTimeout bounds how long a turn's answer waits for its events.
-const flushTimeout = 2 * time.Second
-
-// Flush waits until the control plane has answered every event observed so far
-// for a session. The control plane appends its own events once it has the
-// turn's answer, and the events of the turn belong before them. It gives up
-// after flushTimeout, so a control plane that is not reached delays an answer
-// and does not hold it.
-func (f *EventForwarder) Flush(ctx context.Context, sessionID string) {
-	f.mu.Lock()
-	last := f.latest[sessionID]
-	f.mu.Unlock()
-	if last == nil || !f.started.Load() {
-		return
-	}
-	timeout := time.NewTimer(flushTimeout)
-	defer timeout.Stop()
-	select {
-	case <-last.settled:
-	case <-ctx.Done():
-	case <-f.stopCh:
-	case <-timeout.C:
-		f.logger.Warnf("event forwarder: session %s: events up to %d are not acknowledged yet", sessionID, last.event.Sequence)
-	}
+	return ctr.Add(1)
 }
 
 // run is the forwarder's main goroutine. It maintains a persistent bidi
-// stream to the control plane; on disconnect, it backs off and re-dials. The
-// backoff starts over once a stream has had an event acknowledged. After Stop
-// it does not reconnect.
+// stream to the control plane; on disconnect, it backs off and re-dials.
+// Events without an answer are kept across streams and sent again on the next
+// one. After Stop it does not reconnect.
 func (f *EventForwarder) run(ctx context.Context) {
 	defer close(f.doneCh)
 	defer func() {
 		f.cancelBackground()
-		if unsent := len(f.queue); unsent > 0 && f.stopped.Load() {
+		if unsent := len(f.queue) + f.unacked; unsent > 0 && f.stopped.Load() {
 			f.logger.Warnf("event forwarder: stopped with %d events not sent", unsent)
-		}
-		if unanswered := len(f.unacknowledged()); unanswered > 0 && f.stopped.Load() {
-			f.logger.Warnf("event forwarder: stopped with %d events sent and not acknowledged", unanswered)
 		}
 	}()
 
@@ -352,12 +439,7 @@ func (f *EventForwarder) run(ctx context.Context) {
 		default:
 		}
 
-		before := f.acknowledgedCount()
-		err := f.runOnce(ctx)
-		if f.acknowledgedCount() != before {
-			backoff = time.Second
-		}
-		if err != nil {
+		if err := f.runOnce(ctx); err != nil {
 			select {
 			case <-f.stopCh:
 				f.logger.Warnf("event forwarder: stream error while stopping: %v", err)
@@ -407,172 +489,343 @@ func (f *EventForwarder) runOnce(ctx context.Context) error {
 		return &OpError{Op: "open stream", Cause: err}
 	}
 
-	// Recv goroutine: settles the acknowledged events. runOnce waits for it, so
-	// that no acknowledgment of this stream is taken for one of the next.
-	recvErrCh := make(chan error, 1)
-	recvDone := make(chan struct{})
-	go func() {
-		defer close(recvDone)
-		for {
-			ack, err := stream.Recv()
-			if err == nil {
-				err = f.acknowledge(ack)
-			}
-			if err != nil {
-				recvErrCh <- err
-				return
-			}
-		}
-	}()
-	defer func() {
-		cancel()
-		<-recvDone
-	}()
+	return f.newStream(streamCtx, stream).pump(streamCtx)
+}
 
-	// The events an earlier stream left unacknowledged go first, in order.
-	for _, entry := range f.unacknowledged() {
-		if err := stream.Send(entry.request); err != nil {
-			return streamError("send", err, recvErrCh)
-		}
-	}
+// forwarderSession is the delivery state of one session.
+type forwarderSession struct {
+	id string
+	// unacked are the events without an "ok", oldest first. The i-th one is
+	// sent under the session's ack'd number + 1 + i. One already on the stream
+	// keeps the number it was sent with when StartAfter raises that number.
+	unacked []*forwarderEntry
+	// sent is how many of unacked are on the current stream.
+	sent int
+	// stale is how many answers of the current stream belong to events sent
+	// behind a refused one. They are ignored: those events are sent again.
+	stale int
+	// attempts is how often the first event was refused, and nextAttempt when
+	// it may be sent again.
+	attempts    int
+	nextAttempt time.Time
+	// oneAttempt is set once an event was abandoned, until one is stored.
+	oneAttempt bool
+}
 
-	// Send loop: drain queue events, send over the wire. Errors propagate.
-	// After Stop it sends the events that were in the queue at that moment.
-	stop, stopping, remaining := f.stopCh, false, 0
-	for !stopping || (remaining > 0 && len(f.queue) > 0) {
-		queue := f.queue
-		if !f.canSend() {
-			queue = nil
-		}
-		select {
-		case <-stop:
-			stop, stopping, remaining = nil, true, len(f.queue)
-		case <-streamCtx.Done():
-			return streamCtx.Err()
-		case err := <-recvErrCh:
-			return recvError(err)
-		case <-f.room:
-		case entry := <-queue:
-			remaining--
-			if !f.markSent(entry) {
-				continue
-			}
-			if err := stream.Send(entry.request); err != nil {
-				return streamError("send", err, recvErrCh)
-			}
-		}
-	}
-	_ = stream.CloseSend()
-	// The server ends the stream once it has handled every event.
-	select {
-	case err := <-recvErrCh:
-		return recvError(err)
-	case <-streamCtx.Done():
-		return streamCtx.Err()
+// removeUnacked takes the i-th unanswered event out of the session. The
+// forwarder is done with it: stored, abandoned or refused on the node.
+func (f *EventForwarder) removeUnacked(s *forwarderSession, i int) {
+	f.settle(s.unacked[i])
+	s.unacked = slices.Delete(s.unacked, i, i+1)
+	f.unacked--
+	if len(s.unacked) == 0 && !s.oneAttempt {
+		delete(f.sessions, s.id)
 	}
 }
 
-// recvError is the result of a stream whose receiving side ended with err. A
-// server that ended it in good order is no error.
-func recvError(err error) error {
-	if errors.Is(err, io.EOF) {
+// addUnacked puts an entry from the queue behind the unanswered events of its
+// session.
+func (f *EventForwarder) addUnacked(entry *forwarderEntry) *forwarderSession {
+	id := entry.event.SessionID
+	s, ok := f.sessions[id]
+	if !ok {
+		s = &forwarderSession{id: id}
+		f.sessions[id] = s
+	}
+	s.unacked = append(s.unacked, entry)
+	f.unacked++
+	return s
+}
+
+// handleAck applies one answer to the oldest unanswered event its session has
+// on the stream. It returns the session, or nil when the answer belongs to no
+// event.
+func (f *EventForwarder) handleAck(ack *pb.PushEventAck) *forwarderSession {
+	s, ok := f.sessions[ack.SessionId]
+	switch {
+	case !ok:
+		return nil
+	case s.stale > 0:
+		s.stale--
+		return s
+	case s.sent == 0:
 		return nil
 	}
-	return &OpError{Op: "recv", Cause: err}
-}
 
-// streamError is the result of a stream on which op failed with err. gRPC
-// reports a stream the server has ended as a bare io.EOF there; the server's
-// status is what the receiving side ends with.
-func streamError(op string, err error, recvErrCh <-chan error) error {
-	if errors.Is(err, io.EOF) {
-		return recvError(<-recvErrCh)
-	}
-	return &OpError{Op: op, Cause: err}
-}
-
-// canSend reports whether one more event may be sent before the control plane
-// acknowledges one.
-func (f *EventForwarder) canSend() bool {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return len(f.sent) < cap(f.queue)
-}
-
-// markSent puts an event taken from the queue at the end of the sent ones,
-// before it is sent: from then on it waits for its acknowledgment. It reports
-// false for an event the control plane cannot read, which it gives up.
-func (f *EventForwarder) markSent(entry *forwarderEntry) bool {
-	req, err := pushEventRequest(entry.event)
-	if err == nil && proto.Size(req) > maxEventMessageBytes {
-		err = ErrForwarderEventTooLarge
-	}
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if err != nil {
-		f.logger.Warnf("event forwarder: session %s: event %d is given up: %v", entry.event.SessionID, entry.event.Sequence, err)
-		f.drops.Add(1)
-		f.settle(entry)
-		return false
-	}
-	entry.request = req
-	f.sent = append(f.sent, entry)
-	return true
-}
-
-// unacknowledged returns the events that were sent and not acknowledged,
-// oldest first.
-func (f *EventForwarder) unacknowledged() []*forwarderEntry {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return slices.Clone(f.sent)
-}
-
-// acknowledgedCount returns how many events the control plane has answered.
-func (f *EventForwarder) acknowledgedCount() uint64 {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return f.acknowledged
-}
-
-// acknowledge settles the oldest sent event with the control plane's answer to
-// it. The control plane answers the events of a stream in order, so an answer
-// to any other event is an error: the stream ends and the events are sent
-// again. An event that is refused is settled too, for it would be refused
-// again.
-func (f *EventForwarder) acknowledge(ack *pb.PushEventAck) error {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if len(f.sent) == 0 || f.sent[0].event.SessionID != ack.GetSessionId() || f.sent[0].event.Sequence != ack.GetSequence() {
-		return &ForwarderUnexpectedAckError{SessionID: ack.GetSessionId(), Sequence: ack.GetSequence()}
-	}
-	if status := ack.GetStatus(); status == "rejected" || status == "gap" {
-		f.logger.Warnf("event forwarder: session %s: the control plane did not store event %d: %s: %s",
-			ack.GetSessionId(), ack.GetSequence(), status, ack.GetDetail())
-	}
-	f.settle(f.sent[0])
-	f.sent[0] = nil
-	f.sent = f.sent[1:]
-	f.acknowledged++
-	select {
-	case f.room <- struct{}{}:
+	switch {
+	case ack.Status == ackStatusOK && ack.Sequence == s.unacked[0].sentAs:
+		f.recordAck(s.id, ack.Sequence)
+		s.sent--
+		s.attempts = 0
+		s.nextAttempt = time.Time{}
+		s.oneAttempt = false
+		f.removeUnacked(s, 0)
+	case ack.Status == ackStatusGap:
+		if f.alreadyAcked(s.id, ack.AcceptedSeq+1) {
+			f.logger.Warnf("event forwarder: the control plane's log of session %s ends at event %d, behind event %d which it acknowledged",
+				s.id, ack.AcceptedSeq, f.lastAcked(s.id))
+		}
+		f.resetAck(s.id, ack.AcceptedSeq)
+		f.refused(s, ack, 0)
 	default:
+		// AcceptedSeq means nothing here: it can be 0 for a log with events.
+		f.refused(s, ack, f.retryPause<<s.attempts)
+	}
+	return s
+}
+
+// refused counts a failed attempt of the session's first event, which may be
+// sent again after pause. When it has no attempt left it is abandoned, and the
+// next event takes its number.
+func (f *EventForwarder) refused(s *forwarderSession, ack *pb.PushEventAck, pause time.Duration) {
+	// The control plane answers "gap" to everything sent behind this event.
+	s.stale = s.sent - 1
+	s.sent = 0
+	s.attempts++
+	if s.attempts <= forwarderRetries && !s.oneAttempt {
+		s.nextAttempt = time.Now().Add(pause)
+		return
+	}
+	f.drops.Add(1)
+	f.logger.Warnf("event forwarder: gave up event %d (%s) of session %s after %d attempts: control plane answered %q: %s",
+		ack.Sequence, s.unacked[0].event.Kind, s.id, s.attempts, ack.Status, ack.Detail)
+	s.attempts = 0
+	s.nextAttempt = time.Time{}
+	s.oneAttempt = true
+	f.removeUnacked(s, 0)
+}
+
+// The answers of the control plane that are not a refusal. Every other status
+// is one.
+const (
+	ackStatusOK  = "ok"
+	ackStatusGap = "gap"
+)
+
+// forwarderStream pumps events over one stream.
+type forwarderStream struct {
+	f      *EventForwarder
+	stream pb.OrchestratorService_PushEventsClient
+	// acks has room for every answer that can be outstanding, so the receive
+	// goroutine never blocks on it.
+	acks    chan *pb.PushEventAck
+	recvErr chan error
+	// retry fires when the next refused event may be sent again.
+	retry *time.Timer
+	// closed is set once the sending side is closed.
+	closed bool
+}
+
+// newStream prepares the forwarder's state for a new stream and starts the
+// goroutine that receives its acks.
+func (f *EventForwarder) newStream(ctx context.Context, stream pb.OrchestratorService_PushEventsClient) *forwarderStream {
+	for _, s := range f.sessions {
+		s.sent, s.stale = 0, 0
+	}
+	st := &forwarderStream{
+		f:       f,
+		stream:  stream,
+		acks:    make(chan *pb.PushEventAck, cap(f.queue)+1),
+		recvErr: make(chan error, 1),
+		retry:   time.NewTimer(0),
+	}
+	st.retry.Stop()
+	go st.receive(ctx)
+	return st
+}
+
+// receive passes the acks to pump until the stream ends.
+func (st *forwarderStream) receive(ctx context.Context) {
+	for {
+		ack, err := st.stream.Recv()
+		if err != nil {
+			st.recvErr <- err
+			return
+		}
+		select {
+		case st.acks <- ack:
+		case <-ctx.Done():
+			return
+		}
+	}
+}
+
+// pump sends events and handles their acks until the stream ends. After Stop
+// it goes on until the queue is empty and every event is answered, closes the
+// sending side and waits for the server to end the stream.
+func (st *forwarderStream) pump(ctx context.Context) error {
+	defer st.retry.Stop()
+
+	stopCh := st.f.stopCh
+	err := st.sendAll()
+	for err == nil {
+		if stopCh == nil && !st.closed && len(st.f.queue) == 0 && st.f.unacked == 0 {
+			_ = st.stream.CloseSend()
+			st.closed = true
+		}
+		st.armRetry()
+		select {
+		case <-stopCh:
+			stopCh = nil
+		case <-ctx.Done():
+			st.handleReceived()
+			return ctx.Err()
+		case recvErr := <-st.recvErr:
+			st.handleReceived()
+			if errors.Is(recvErr, io.EOF) {
+				return nil
+			}
+			return &OpError{Op: "recv", Cause: recvErr}
+		case ack := <-st.acks:
+			if s := st.f.handleAck(ack); s != nil {
+				err = st.send(s)
+			}
+		case <-st.retry.C:
+			err = st.sendAll()
+		case entry := <-st.source():
+			if reason := unsendable(entry.event); reason != "" {
+				st.f.refuseOnNode(entry.event, reason)
+				st.f.settle(entry)
+				continue
+			}
+			err = st.send(st.f.addUnacked(entry))
+		}
+	}
+
+	// A failed Send means the stream has ended. The acks that arrived before
+	// its end still count, and the receiver knows why it ended.
+	select {
+	case recvErr := <-st.recvErr:
+		if !errors.Is(recvErr, io.EOF) {
+			err = errors.Join(err, &OpError{Op: "recv", Cause: recvErr})
+		}
+	case <-ctx.Done():
+	}
+	st.handleReceived()
+	return err
+}
+
+// source is the queue, or nil while no entry may be taken from it.
+func (st *forwarderStream) source() <-chan *forwarderEntry {
+	if st.closed || st.f.unacked >= cap(st.f.queue) {
+		return nil
+	}
+	return st.f.queue
+}
+
+// handleReceived handles the acks that have arrived, without sending.
+func (st *forwarderStream) handleReceived() {
+	for {
+		select {
+		case ack := <-st.acks:
+			st.f.handleAck(ack)
+		default:
+			return
+		}
+	}
+}
+
+// armRetry sets the timer to the earliest next attempt of all sessions.
+func (st *forwarderStream) armRetry() {
+	var next time.Time
+	if !st.closed {
+		for _, s := range st.f.sessions {
+			// A session with stale answers is looked at when the last arrives.
+			waits := len(s.unacked) > 0 && s.sent == 0 && s.stale == 0
+			if waits && (next.IsZero() || s.nextAttempt.Before(next)) {
+				next = s.nextAttempt
+			}
+		}
+	}
+	if next.IsZero() {
+		st.retry.Stop()
+		return
+	}
+	st.retry.Reset(time.Until(next))
+}
+
+// sendAll sends the events of every session that may be sent now.
+func (st *forwarderStream) sendAll() error {
+	for _, s := range st.f.sessions {
+		if err := st.send(s); err != nil {
+			return err
+		}
 	}
 	return nil
 }
 
-// pushEventRequest is the message that carries event.
-func pushEventRequest(event *orchestration.SessionEvent) (*pb.PushEventRequest, error) {
-	payload, err := json.Marshal(event)
+// send sends the session's events that are not on the stream yet, oldest
+// first. While the first one has been refused, or the session is in the
+// one-attempt mode, it goes alone: what is sent behind it would only have to
+// be sent again. An event stays in unacked when it fails to send.
+func (st *forwarderStream) send(s *forwarderSession) error {
+	for !st.closed && s.stale == 0 && s.sent < len(s.unacked) {
+		alone := s.attempts > 0 || s.oneAttempt
+		if (alone && s.sent > 0) || time.Now().Before(s.nextAttempt) {
+			return nil
+		}
+		event := s.unacked[s.sent].event
+		req, err := pushRequest(event, st.f.lastAcked(s.id)+1+uint64(s.sent))
+		if err != nil {
+			// The event was changed after unsendable had checked it.
+			st.f.refuseOnNode(event, err.Error())
+			st.f.removeUnacked(s, s.sent)
+			continue
+		}
+		if err := st.stream.Send(req); err != nil {
+			return &OpError{Op: "send", Cause: err}
+		}
+		s.unacked[s.sent].sentAs = req.Sequence
+		s.sent++
+	}
+	return nil
+}
+
+// unsendable returns why the control plane can never store the event, or "".
+func unsendable(event *orchestration.SessionEvent) string {
+	switch {
+	case event.SessionID == "":
+		return "no session ID"
+	case event.TenantID == "":
+		return "no tenant ID"
+	case !utf8.ValidString(event.SessionID) || !utf8.ValidString(event.TenantID):
+		return "the session or tenant ID is not valid UTF-8"
+	}
+	// Measured with the longest number, so that the one it is sent under
+	// cannot push it over the limit.
+	req, err := pushRequest(event, math.MaxUint64)
+	if err != nil {
+		return err.Error()
+	}
+	if size := proto.Size(req); size > maxPushRequestBytes {
+		return fmt.Sprintf("the request of %d bytes is above the limit of %d", size, maxPushRequestBytes)
+	}
+	return ""
+}
+
+// refuseOnNode counts and logs an event that is not sent. The event's content
+// stays out of the log.
+func (f *EventForwarder) refuseOnNode(event *orchestration.SessionEvent, reason string) {
+	f.drops.Add(1)
+	f.logger.Warnf("event forwarder: event (%s) of session %q cannot be stored and is not sent: %s",
+		event.Kind, event.SessionID, reason)
+}
+
+// pushRequest builds the request that sends event under the given number. It
+// works on a copy: other code holds the same event.
+func pushRequest(event *orchestration.SessionEvent, sequence uint64) (*pb.PushEventRequest, error) {
+	numbered := *event
+	numbered.Sequence = sequence
+	payload, err := json.Marshal(&numbered)
 	if err != nil {
 		return nil, err
 	}
 	return &pb.PushEventRequest{
-		SessionId:   event.SessionID,
-		TenantId:    event.TenantID,
-		Sequence:    event.Sequence,
+		SessionId:   numbered.SessionID,
+		TenantId:    numbered.TenantID,
+		Sequence:    sequence,
 		PayloadJson: payload,
-		EmittedAt:   timestamppb.New(event.Timestamp),
+		EmittedAt:   timestamppb.New(numbered.Timestamp),
 	}, nil
 }
 
@@ -607,14 +860,50 @@ func (f *EventForwarder) attachAuth(ctx context.Context) (context.Context, error
 	return metadata.AppendToOutgoingContext(ctx, "authorization", "Bearer "+tok.AccessToken), nil
 }
 
-// forwarderEntry is one observed event on its way to the control plane.
+// recordAck raises the per-session ack watermark to the number of an event
+// the control plane has stored.
+func (f *EventForwarder) recordAck(sessionID string, sequence uint64) {
+	f.ackMu.Lock()
+	defer f.ackMu.Unlock()
+	if cur := f.acked[sessionID]; sequence > cur {
+		f.acked[sessionID] = sequence
+	}
+}
+
+// resetAck sets the per-session ack watermark to the number the control plane
+// reports as its latest, which may be lower than the one recorded.
+func (f *EventForwarder) resetAck(sessionID string, sequence uint64) {
+	f.ackMu.Lock()
+	defer f.ackMu.Unlock()
+	f.acked[sessionID] = sequence
+}
+
+// lastAcked returns the recorded watermark for the session.
+func (f *EventForwarder) lastAcked(sessionID string) uint64 {
+	f.ackMu.Lock()
+	defer f.ackMu.Unlock()
+	return f.acked[sessionID]
+}
+
+// alreadyAcked reports whether sequence is at or below the recorded
+// watermark for the session.
+func (f *EventForwarder) alreadyAcked(sessionID string, sequence uint64) bool {
+	f.ackMu.Lock()
+	defer f.ackMu.Unlock()
+	return sequence <= f.acked[sessionID]
+}
+
+// forwarderEntry wraps a queued event so we can extend it with
+// diagnostics (enqueue time, retry count) without churning the queue
+// channel's type on every change.
 type forwarderEntry struct {
 	event *orchestration.SessionEvent
-	// request is the message that carries the event, set when it is first
-	// sent: an event sent again is the same message.
-	request *pb.PushEventRequest
 	// settled is closed once the forwarder is done with the event.
 	settled chan struct{}
+	// sentAs is the number the event was last sent under. An "ok" counts for
+	// the oldest event of a session on the stream only when it names this
+	// number. Without StartAfter it is the session's ack'd number + 1.
+	sentAs uint64
 }
 
 // =============================================================================
@@ -631,22 +920,6 @@ var ErrForwarderTLSRequired = errors.New("agent event forwarder: the link to the
 
 // ErrForwarderNoLogger flags a missing Logger in the config.
 var ErrForwarderNoLogger = errors.New("agent event forwarder: logger required")
-
-// ErrForwarderEventTooLarge flags an event the control plane cannot read.
-var ErrForwarderEventTooLarge = errors.New("agent event forwarder: the event is larger than the control plane reads")
-
-// ForwarderUnexpectedAckError reports an acknowledgment that is not the answer
-// to the oldest event sent.
-type ForwarderUnexpectedAckError struct {
-	// SessionID and Sequence are what the acknowledgment names.
-	SessionID string
-	Sequence  uint64
-}
-
-// Error implements the error interface.
-func (e *ForwarderUnexpectedAckError) Error() string {
-	return "agent event forwarder: unexpected acknowledgment of event " + strconv.FormatUint(e.Sequence, 10) + " of session " + e.SessionID
-}
 
 // ForwarderTLSVersionError reports a control plane that refused, or could
 // not offer, TLS 1.3 on the event stream. gRPC reports such a handshake only

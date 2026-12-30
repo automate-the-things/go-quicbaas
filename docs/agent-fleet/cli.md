@@ -87,16 +87,17 @@ quicbaas fleet serve \
 | `--sandbox-ulimit` | `memlock` 4 GiB | Resource limits of a sandbox, as `name=soft[:hard]`; repeatable. |
 | `--ollama-url` | `http://localhost:11434` | Ollama base URL; also `OLLAMA_URL`. |
 | `--ollama-agent-model`, `--ollama-agent-context-tokens` | | Model and context size of the `ollama-agent` backend. |
-| `--openvino-url`, `--openvino-model`, `--openvino-context-tokens` | | The OpenVINO server, without `/v3`; an empty URL leaves the backend off. |
-| `--vllm-url`, `--vllm-model`, `--vllm-context-tokens` | | The vLLM server, without `/v1`; an empty URL leaves the backend off. |
+| `--openvino-url`, `--openvino-model`, `--openvino-context-tokens` | | The OpenVINO server, without `/v3`. `--backends` selects the backend: an empty URL leaves it out of `acp`, and naming `openvino` without a URL is refused. |
+| `--vllm-url`, `--vllm-model`, `--vllm-context-tokens` | | The vLLM server, without `/v1`. `--backends` selects the backend: an empty URL leaves it out of `acp`, and naming `vllm` without a URL is refused. |
 | `--codex-reasoning-effort` | `medium` | `minimal`, `low`, `medium` or `high`. |
-| `--image-map`, `--image-registry` | | Worker image selection. |
-| `--auto-pull` | `false` | Pull an image the host does not hold before a spawn. |
+| `--image-map`, `--image-registry` | | Worker images as `backend=image`, keyed by the name `--backends` takes, and the registry prefix of the mapped images that contain no slash. |
+| `--auto-pull` | `false` | Pull every `--image-map` image at startup, and an image a spawn names before it starts when the host does not hold it. |
 | `--work-dir` | `/var/lib/quicbaas-agent` | Daemon state. |
 | `--projects-root` | `<work-dir>/projects` | Job workspaces (`<root>/<tenant>/<project>/workspace/<key>`); must persist across restarts. |
 | `--go-cache-dir` | `<work-dir>/cache/go` | Shared per-tenant Go module and build caches. |
 | `--sockets-root` | `$XDG_RUNTIME_DIR/quicbaas/<instance>`, else `<work-dir>/s` | Relayed signing sockets. |
-| `--allowed-mount-root` | | Extra bind-mount root; repeatable. |
+| `--allowed-mount-root` | | Extra bind-mount root; repeatable. Without it only the tenant's own workspaces and the relayed signing sockets are admitted ([engineering.md](engineering.md#bind-mount-allowlist)). |
+| `--cri-endpoint` | | Unix socket the agent serves the Kubernetes CRI on (absolute path or `unix:///path`). The agent keeps an empty lock file, `<path>.lock`, beside it. Needs an agent built with `-tags kubernetes`; any other build refuses to start with it set. |
 | `--heartbeat-interval` | `30s` | Heartbeat period. |
 | `--shutdown-grace` | `30s` | Time to drain on SIGTERM. |
 | `--max-concurrent-jobs` | `0` (undeclared) | Declared capacity; required by `fleet deploy`. |
@@ -111,8 +112,8 @@ The cert and key come from `--node-cert` and `--node-key`, or from the
 `OLLAMA_URL` from the environment. `QUICBAAS_NODE_CERT` and
 `QUICBAAS_NODE_KEY` are variables of the packaged systemd unit, which passes
 their values as flags.
-Credentials earned by enrollment persist as `credentials.json` under
-`--work-dir`.
+Credentials earned by enrollment persist as one record under
+`<work-dir>/credentials/`.
 
 When the agent stops, it drains first and then sends its queued session events
 to the control plane, for at most 5 seconds. Events it cannot deliver in that
@@ -199,7 +200,10 @@ under `/bin/sh` and files are staged beside their destination and renamed into
 place, as the sftp upload does. Everything else is the ssh deploy's own: the
 same preflight, the same rendered unit or nohup launcher, the same
 `--systemd auto|yes|no`. The preflight skips only the ssh, host-key and
-deploy-key checks.
+deploy-key checks. The names of the node certificate are checked against the
+CA's fleet-node profile. A build without that profile, the CLI-only build,
+leaves that check to the CA when it signs; its `--local --preflight` runs the
+other checks and then ends with `LocalNamesUncheckedError`.
 
 `--local` is refused with `LocalSSHConflictError` alongside `--ssh`, a spec
 that names a `host`, or any ssh setting (`ssh_user`, `ssh_key_name`,
@@ -248,7 +252,7 @@ spec never carries a password.
 |---|---|---|
 | `fleet stop` | | Stop the daemon, then deregister. |
 | `fleet start` | `--wait-online` | Start the installed daemon and wait for it online. |
-| `fleet undeploy` | `--purge-workspaces` | Remove the install and the registration; the purge refuses `/`, the home directory or an ancestor of it (`PurgeRefusedError`). |
+| `fleet undeploy` | `--purge-workspaces` | Remove the install, the enrollment record, an earlier release's `credentials.json` and the registration; workspaces stay without the flag. A `projects_root` that is, holds or lies under `<work-dir>/credentials` is refused before anything is stopped or removed (`ProjectsRootOverlapError`). The purge refuses `/`, the home directory or an ancestor of it (`PurgeRefusedError`). |
 
 The node's registry ID is derived from the certificate read from the node.
 Each takes the deploy's target flags, `--local` included: a node installed

@@ -43,6 +43,7 @@ func newDurableSessionRecord(
 		TenantID:        tenantID,
 		ProjectID:       req.ProjectID,
 		JobID:           req.JobID,
+		Role:            req.Role,
 		Backend:         req.Backend,
 		Model:           model,
 		SystemPrompt:    req.SystemPrompt,

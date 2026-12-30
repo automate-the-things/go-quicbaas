@@ -1742,7 +1742,8 @@ drops that report until its next start and sends the others on a new stream.
 Each prompt the control plane sends to a node carries the sequence of the last
 event in the session's log. The node numbers the events of the turn after it,
 so a node that restarted goes on where the log ends, and it answers once the
-control plane has acknowledged them, or after two seconds.
+control plane has stored them or the node has given them up, or after two
+seconds.
 
 That number is the node's own. The control plane numbers an event when it
 stores it, because its own events go to the same log: a second prompt that is
@@ -1754,9 +1755,9 @@ Each event of a node carries an event ID, and the log stores an event ID once:
 | The event stream breaks before an event is acknowledged | The node keeps the event and sends it again on the next stream, before newer ones and in the same order |
 | The event was stored and only its acknowledgment was lost | The log keeps one copy, and the node gets the acknowledgment of the first |
 | The control plane cannot store an event | It ends the stream with `UNAVAILABLE`, and the node sends the event again |
-| The control plane refuses an event, for example because the session is closed | The node logs a warning and does not send it again |
+| The control plane refuses an event, for example because the session is closed | The node sends it again after a pause of one second, doubled each time, up to five times. Then it gives the event up with a warning, and the session's next events get one attempt each until one is stored |
 | The node cannot reach the control plane for long | It holds up to 1024 events that are sent and not acknowledged and 1024 that are not sent. With both full, each new event drops the oldest unsent one |
-| An event is larger than 10 MiB | The node drops it, because the control plane cannot read it |
+| An event the control plane can never store: without a session or tenant ID, one that cannot be encoded, or one larger than 10 MiB | The node does not send it and logs why |
 
 The events a node holds are in memory: the ones that are not acknowledged when
 the node's process ends are lost.

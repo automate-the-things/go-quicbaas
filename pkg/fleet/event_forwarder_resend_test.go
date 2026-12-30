@@ -15,7 +15,7 @@ package fleet
 
 import (
 	"context"
-	"errors"
+	"encoding/json"
 	"net"
 	"slices"
 	"strings"
@@ -100,7 +100,7 @@ func (c *scriptedControlPlane) received(stream int) []string {
 func startScriptedForwarder(t *testing.T, queueSize int, control *scriptedControlPlane) *EventForwarder {
 	t.Helper()
 	lis := bufconn.Listen(1 << 20)
-	server := grpc.NewServer(grpc.MaxRecvMsgSize(maxEventMessageBytes))
+	server := grpc.NewServer(grpc.MaxRecvMsgSize(maxPushRequestBytes))
 	pb.RegisterOrchestratorServiceServer(server, control)
 	go func() { _ = server.Serve(lis) }()
 	t.Cleanup(server.Stop)
@@ -175,7 +175,7 @@ func TestEventForwarder_SendsUnacknowledgedEventsAgainInOrder(t *testing.T) {
 		t.Fatalf("the second stream has %q, want the new event last", second)
 	}
 	forwarder.Flush(context.Background(), "ses-1")
-	if left := len(forwarder.unacknowledged()); left != 0 {
+	if left := unsettledEvents(forwarder, "ses-1"); left != 0 {
 		t.Fatalf("%d events are not settled", left)
 	}
 }
@@ -256,7 +256,9 @@ func TestEventForwarder_HoldsAtMostAQueueOfUnacknowledgedEvents(t *testing.T) {
 	<-arrived
 	observeTools(forwarder, "three", "four")
 	time.Sleep(50 * time.Millisecond)
-	if sent, queued := len(forwarder.unacknowledged()), len(forwarder.queue); sent != 2 || queued != 2 {
+	// An observed event that is neither queued nor settled is on the stream.
+	queued := len(forwarder.queue)
+	if sent := unsettledEvents(forwarder, "ses-1") - queued; sent != 2 || queued != 2 {
 		t.Fatalf("%d events are sent and %d queued, want 2 and 2", sent, queued)
 	}
 	close(answer)
@@ -274,39 +276,98 @@ func TestEventForwarder_GivesUpAnEventTheControlPlaneCannotRead(t *testing.T) {
 	control := &scriptedControlPlane{}
 	control.handlers = []func(int, pb.OrchestratorService_PushEventsServer) error{control.answerAll}
 	forwarder := startScriptedForwarder(t, 8, control)
-	observeTools(forwarder, strings.Repeat("x", maxEventMessageBytes), "small")
+	observeTools(forwarder, strings.Repeat("x", maxPushRequestBytes), "small")
 	waitFor(t, "the small event", func() bool { return len(control.received(0)) == 1 })
 	if drops := forwarder.Drops(); drops != 1 {
 		t.Fatalf("%d events are dropped, want 1", drops)
 	}
 }
 
-// TestEventForwarder_Acknowledge: only the answer to the oldest sent event
-// settles it, a refusal settles it too, and a dropped event holds no Flush.
-func TestEventForwarder_Acknowledge(t *testing.T) {
+// unsettledEvents returns how many observed events of a session the forwarder
+// is not done with.
+func unsettledEvents(forwarder *EventForwarder, sessionID string) int {
+	forwarder.flushMu.Lock()
+	defer forwarder.flushMu.Unlock()
+	return len(forwarder.unsettled[sessionID])
+}
+
+// TestEventForwarder_FlushReturnsForAnAbandonedEvent: an event the control
+// plane refuses on every attempt is abandoned after its last one, and that
+// releases Flush; a dropped event holds no Flush either.
+func TestEventForwarder_FlushReturnsForAnAbandonedEvent(t *testing.T) {
 	t.Parallel()
-	forwarder := newTestForwarder(t, EventForwarderConfig{QueueSize: 2})
-	observeTools(forwarder, "dropped", "one", "two")
-	for range 2 {
-		if !forwarder.markSent(<-forwarder.queue) {
-			t.Fatal("the event is given up")
-		}
+	x := newRefusedFixture(t, EventForwarderConfig{})
+	x.retryPause = 2 * time.Millisecond
+	x.log.setRefuse(refuseTimes("bad", -1))
+	observe(x.EventForwarder, "s1", "bad")
+	x.start(t)
+
+	began := time.Now()
+	x.Flush(context.Background(), "s1")
+	if waited := time.Since(began); waited >= flushTimeout {
+		t.Fatalf("Flush waited %s, its whole timeout", waited)
 	}
-	for _, other := range []*pb.PushEventAck{{SessionId: "ses-1", Sequence: 3}, {SessionId: "ses-2", Sequence: 2}} {
-		var unexpected *ForwarderUnexpectedAckError
-		if err := forwarder.acknowledge(other); !errors.As(err, &unexpected) {
-			t.Fatalf("acknowledgment %v: error %v, want ForwarderUnexpectedAckError", other, err)
-		}
+	x.assertPushed(t, "s1", "bad", forwarderRetries+1)
+	x.assertDrops(t, 1)
+	if left := unsettledEvents(x.EventForwarder, "s1"); left != 0 {
+		t.Fatalf("%d events are not settled", left)
 	}
-	for left, ack := range []*pb.PushEventAck{{SessionId: "ses-1", Sequence: 2, Status: "rejected"}, {SessionId: "ses-1", Sequence: 3, Status: "gap"}} {
-		if err := forwarder.acknowledge(ack); err != nil {
-			t.Fatalf("acknowledge: %v", err)
-		}
-		if got := len(forwarder.unacknowledged()); got != 1-left {
-			t.Fatalf("%d events are left, want %d", got, 1-left)
-		}
+
+	dropping := newTestForwarder(t, EventForwarderConfig{QueueSize: 1})
+	observeTools(dropping, "dropped", "kept")
+	if left, drops := unsettledEvents(dropping, "ses-1"), dropping.Drops(); left != 1 || drops != 1 {
+		t.Fatalf("%d events are not settled and %d dropped, want 1 and 1", left, drops)
 	}
-	if len(forwarder.latest) != 0 || forwarder.Drops() != 1 {
-		t.Fatalf("unsettled sessions: %d, drops: %d", len(forwarder.latest), forwarder.Drops())
+}
+
+// TestEventForwarder_RepeatedEventAfterStartAfter: an event whose stream ended
+// before its answer is sent again with the same event ID, by which the control
+// plane finds it. When StartAfter has moved the session's numbering on in
+// between, it goes under the number after the log's end, and its answer
+// settles it.
+func TestEventForwarder_RepeatedEventAfterStartAfter(t *testing.T) {
+	t.Parallel()
+	control := &scriptedControlPlane{}
+	arrived, restart := make(chan struct{}), make(chan struct{})
+	control.handlers = []func(int, pb.OrchestratorService_PushEventsServer) error{
+		func(stream int, srv pb.OrchestratorService_PushEventsServer) error {
+			if _, err := control.receive(stream, srv); err != nil {
+				return err
+			}
+			close(arrived)
+			<-restart
+			return status.Error(codes.Unavailable, "the event is not stored; send it again")
+		},
+		control.answerAll,
+	}
+	forwarder := startScriptedForwarder(t, 8, control)
+	observeTools(forwarder, "one")
+	<-arrived
+	forwarder.StartAfter("ses-1", 7)
+	close(restart)
+
+	waitFor(t, "the event on the second stream", func() bool { return len(control.received(1)) == 1 })
+	forwarder.Flush(context.Background(), "ses-1")
+	if left := unsettledEvents(forwarder, "ses-1"); left != 0 {
+		t.Fatalf("%d events are not settled", left)
+	}
+	if drops := forwarder.Drops(); drops != 0 {
+		t.Fatalf("%d events are dropped", drops)
+	}
+	control.mu.Lock()
+	first, again := control.streams[0][0], control.streams[1][0]
+	control.mu.Unlock()
+	var sent, resent orchestration.SessionEvent
+	if err := json.Unmarshal(first.GetPayloadJson(), &sent); err != nil {
+		t.Fatalf("first payload: %v", err)
+	}
+	if err := json.Unmarshal(again.GetPayloadJson(), &resent); err != nil {
+		t.Fatalf("second payload: %v", err)
+	}
+	if sent.EventID == "" || resent.EventID != sent.EventID {
+		t.Fatalf("event IDs %q and %q, want the same one twice", sent.EventID, resent.EventID)
+	}
+	if first.GetSequence() != 1 || again.GetSequence() != 8 || resent.Sequence != 8 {
+		t.Fatalf("sent under %d, then under %d (payload %d), want 1, then 8", first.GetSequence(), again.GetSequence(), resent.Sequence)
 	}
 }

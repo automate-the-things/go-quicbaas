@@ -67,8 +67,9 @@ func ed25519TestSigner(t *testing.T) ssh.Signer {
 }
 
 // stockSSHKeygenResolvesTheUid lets the stock ssh-keygen that git signs and
-// verifies with run for a uid with no passwd entry, as the toolchain image
-// runs: the commit path inherits this process's environment.
+// verifies with, and the stock ssh that git clones with, run for a uid with no
+// passwd entry, as the toolchain image runs: the commit and clone paths inherit
+// this process's environment.
 func stockSSHKeygenResolvesTheUid(t *testing.T) {
 	t.Helper()
 	for _, variable := range nsswrapper.Env(t, t.TempDir()) {

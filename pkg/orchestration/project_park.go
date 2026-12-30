@@ -23,12 +23,10 @@ import (
 // A parked project drains
 // =============================================================================
 //
-// PARKING CLOSES THE INTAKE AND STOPS NOTHING. The owner's ruling
-// (2026-09-25): parking "should not cancel or stop anything already in flight
-// or cause data loss. it should simply stop accepting new work and allow
-// everything in flight to complete." So a parked project refuses the work it
-// has not started and finishes the work it has, through every step that work
-// has left: the worker turn, the pull request, the review.
+// PARKING CLOSES THE INTAKE AND STOPS NOTHING. It cancels nothing in flight and
+// loses no data: a parked project refuses the work it has not started and
+// finishes the work it has, through every step that work has left: the worker
+// turn, the pull request, the review.
 //
 // STARTED IS "DISPATCHED AT LEAST ONCE". A task is started once the engine
 // has claimed it for a job (ClaimTaskSpawn charges Task.Attempts), and it

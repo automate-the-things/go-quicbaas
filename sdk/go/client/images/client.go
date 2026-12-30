@@ -32,6 +32,8 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
 )
 
 // HeaderRegistrySession carries the attested session ID: the registry sets
@@ -102,7 +104,8 @@ type Client struct {
 type Option func(*Client)
 
 // WithHTTPClient sets the HTTP client, which carries the TLS client
-// certificate the registry authenticates. nil keeps http.DefaultClient.
+// certificate the registry authenticates. nil keeps the
+// default client, which accepts TLS 1.3 only.
 func WithHTTPClient(hc *http.Client) Option {
 	return func(c *Client) {
 		if hc != nil {
@@ -145,7 +148,7 @@ func NewClient(baseURL string, opts ...Option) (*Client, error) {
 	c := &Client{
 		base:         u,
 		basePath:     strings.TrimRight(u.Path, "/"),
-		http:         http.DefaultClient,
+		http:         transport.NewTLS13Client(0),
 		maxBlobBytes: DefaultMaxBlobBytes,
 	}
 	for _, opt := range opts {

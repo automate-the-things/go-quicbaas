@@ -117,7 +117,7 @@ func (f *fakeServerTransport) OpenInbound(ctx context.Context, account SignalAcc
 	return ch, func() error { close(ch); return nil }, nil
 }
 
-func (f *fakeServerTransport) AckInbound(ctx context.Context, account SignalAccount, envelopeID uint64) error {
+func (f *fakeServerTransport) AckInbound(ctx context.Context, account SignalAccount, serverGUID string) error {
 	return nil
 }
 

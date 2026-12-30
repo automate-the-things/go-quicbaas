@@ -146,9 +146,9 @@ hosts the spec admits: `observed_work`, `admissible_hosts` and `findings`,
 each with a `kind`, the `host` and `work_id` it is about, and a `remedy`.
 Drift is reported and never acted on here. `actuate` is stored for the
 placement sweep, which actuates only specs declared with it and records the
-drift of every other spec as report-only. The server does not run the sweep,
-so no route moves work and `placement-actuations` answers an empty list
-([Actuation](architecture.md#actuation)).
+drift of every other spec as report-only. The scheduler leader
+runs the sweep, so no route moves work itself
+([The sweep](architecture.md#the-sweep-and-the-move)).
 
 `DELETE` answers `{ "name": "agents", "withdrawn": true }` and the list
 answers `{ "specs": [ ... ], "count": 1 }`.
