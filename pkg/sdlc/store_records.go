@@ -8,8 +8,9 @@ import (
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 )
 
-// The store's version-guarded records — bindings, deliveries, train entries
-// and train ledgers — are read and written through the tenant's KVStore
+// The store's version-guarded records — bindings, deliveries, bind leases,
+// delete fences, reviewer overrides, issue clusters and triage re-run marks —
+// are read and written through the tenant's KVStore
 // directly rather than through a qrdb DAO.
 //
 // The DAO's conditional save evaluates its condition with a read and then

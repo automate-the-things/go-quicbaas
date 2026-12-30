@@ -254,6 +254,7 @@ func setupPIVTest(t *testing.T) (activator *PIVActivator, token string, userStor
 
 // TestPIVActivator_Valid verifies a complete successful PIV activation.
 func TestPIVActivator_Valid(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 
 	userStorage := newMockUserStorage()
@@ -339,6 +340,7 @@ func newPIVLoginFactorTest(t *testing.T, enroller *CertLoginFactorEnroller) (*PI
 // TestPIVActivator_EnrollsLoginFactor verifies the activated certificate
 // resolves to the user through the lookup the unified login ceremony makes.
 func TestPIVActivator_EnrollsLoginFactor(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	enroller, factors := newPIVTestFactorEnroller(t)
 	act, _, _, token, leaf, certPEM := newPIVLoginFactorTest(t, enroller)
@@ -366,6 +368,7 @@ func TestPIVActivator_EnrollsLoginFactor(t *testing.T) {
 // invite is redeemed, so the user stays pending, the invite unspent, and a
 // retry with the right certificate activates.
 func TestPIVActivator_ForeignCertificateKeepsActivationRetryable(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	rt := newPIVRollbackTest(t, newMockUserStorage(), nil)
 	foreign, foreignPEM := rt.leaf(t)
@@ -392,6 +395,7 @@ func TestPIVActivator_ForeignCertificateKeepsActivationRetryable(t *testing.T) {
 // failure after the invite was won: the error is typed, the user stays
 // pending, no factor exists, and the spent invite cannot be replayed.
 func TestPIVActivator_EnrollFailureAfterRedeemFailsTyped(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	rt := newPIVRollbackTest(t, newMockUserStorage(), nil)
 	rt.factors.addErr = errors.New("factor store down")
@@ -455,6 +459,7 @@ func TestPIVActivator_FailureAfterRedeemIsReplayUnsafe(t *testing.T) {
 // authentication) for a certificate already enrolled as the user's factor: it
 // must find that factor as the user's own, complete, and leave it in place.
 func TestPIVActivator_TenantlessActivateKeepsPreexistingFactor(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	rt := newPIVRollbackTest(t, newMockUserStorage(), nil)
 	leaf, certPEM := rt.leaf(t)
@@ -567,6 +572,7 @@ func (rt *pivRollbackTest) assertInviteUsed(t *testing.T, want bool) {
 // certificate cannot log in to an account that never activated, and no later
 // call can use the spent invite to enroll another.
 func TestPIVActivator_UpdateFailureRevokesCreatedFactor(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	users := &flakyUpdateUserStorage{mockUserStorage: newMockUserStorage(), failUpdate: true}
 	rt := newPIVRollbackTest(t, users, nil)
@@ -599,6 +605,7 @@ func TestPIVActivator_UpdateFailureRevokesCreatedFactor(t *testing.T) {
 // revoke the login factor: the user is active and bound, the invite is spent,
 // and no further activation could repair it.
 func TestPIVActivator_UpdateLostResponseKeepsFactor(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	users := &flakyUpdateUserStorage{mockUserStorage: newMockUserStorage(), lostResponse: true}
 	rt := newPIVRollbackTest(t, users, nil)
@@ -626,6 +633,7 @@ func TestPIVActivator_UpdateLostResponseKeepsFactor(t *testing.T) {
 // When the re-read after a failed update also fails, the outcome is unknown
 // and the activation keeps the safe behaviour: the factor is revoked.
 func TestPIVActivator_UpdateFailureWithFailedRereadRevokesFactor(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	users := &flakyUpdateUserStorage{mockUserStorage: newMockUserStorage(), failUpdate: true, failReread: true}
 	rt := newPIVRollbackTest(t, users, nil)
@@ -646,6 +654,7 @@ func TestPIVActivator_UpdateFailureWithFailedRereadRevokesFactor(t *testing.T) {
 // Exactly one wins; the loser gets a typed error and never enrolled a factor,
 // so the only certificate able to log in is the one the user is bound to.
 func TestPIVActivator_ConcurrentActivationsHaveOneWinner(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	rt := newPIVRaceTest(t, 2)
 	leaves := make([]*x509.Certificate, 2)
@@ -682,6 +691,7 @@ func TestPIVActivator_ConcurrentActivationsHaveOneWinner(t *testing.T) {
 // loses must leave that factor in place: the winner's account is active and
 // the certificate still resolves to it at login.
 func TestPIVActivator_SameCertificateRaceKeepsTheFactor(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	rt := newPIVRaceTest(t, 2)
 	leaf, certPEM := rt.leaf(t)
@@ -707,6 +717,7 @@ func TestPIVActivator_SameCertificateRaceKeepsTheFactor(t *testing.T) {
 // user's claim is what must pick one winner: exactly one factor is enrolled
 // and the user is bound to the winner's certificate alone.
 func TestPIVActivator_TwoTokensForOneUserHaveOneWinner(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	rt := newPIVRaceTest(t, 2)
 	second, _, err := rt.invites.Create(ctx, "t1", 1, time.Hour)
@@ -746,6 +757,7 @@ func TestPIVActivator_TwoTokensForOneUserHaveOneWinner(t *testing.T) {
 // returning an active user to pending: the claim the first activation
 // completed must not block the user's next activation.
 func TestPIVActivator_ResetToPendingCanActivateAgain(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	rt := newPIVRollbackTest(t, newMockUserStorage(), nil)
 	_, firstPEM := rt.leaf(t)
@@ -852,6 +864,7 @@ func (s *stagedLookupInviteStore) Lookup(ctx context.Context, tenantID, token st
 // not win its invite because the store failed: nothing is committed, no
 // factor is enrolled, and the invite stays unspent for a retry.
 func TestPIVActivator_RedeemFailureEnrollsNothing(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	failing := &switchableRedeemInviteStore{fail: true}
 	rt := newPIVRollbackTest(t, newMockUserStorage(), func(inner InviteStore) InviteStore {
@@ -886,6 +899,7 @@ func TestPIVActivator_RedeemFailureEnrollsNothing(t *testing.T) {
 // cancellation, and the factor is revoked anyway, because the compensation
 // does not run on the canceled request context.
 func TestPIVActivator_CancellationAfterEnrollStillRevokes(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	users := &flakyUpdateUserStorage{mockUserStorage: newMockUserStorage(), cancelUpdate: cancel}
@@ -920,6 +934,7 @@ func (s *switchableRedeemInviteStore) Redeem(ctx context.Context, tenantID, toke
 // revokes only a factor it created: the same certificate enrolled before the
 // call keeps its factor.
 func TestPIVActivator_FailureKeepsPreexistingFactor(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	users := &flakyUpdateUserStorage{mockUserStorage: newMockUserStorage(), failUpdate: true}
 	rt := newPIVRollbackTest(t, users, nil)
@@ -940,6 +955,7 @@ func TestPIVActivator_FailureKeepsPreexistingFactor(t *testing.T) {
 // failure: the caller learns a residual factor may exist, and the audit log
 // names it.
 func TestPIVActivator_CleanupFailureSurfacesResidualFactor(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	users := &flakyUpdateUserStorage{mockUserStorage: newMockUserStorage(), failUpdate: true}
 	rt := newPIVRollbackTest(t, users, nil)
@@ -1021,6 +1037,7 @@ func (s *flakyUpdateUserStorage) UpdateUser(ctx context.Context, user *User) err
 
 // TestPIVActivator_ExpiredInvite verifies that an expired invite is rejected.
 func TestPIVActivator_ExpiredInvite(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 
 	userStorage := newMockUserStorage()
@@ -1053,6 +1070,7 @@ func TestPIVActivator_ExpiredInvite(t *testing.T) {
 
 // TestPIVActivator_UntrustedCert verifies that a certificate from an unknown CA is rejected.
 func TestPIVActivator_UntrustedCert(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 
 	userStorage := newMockUserStorage()
@@ -1089,6 +1107,7 @@ func TestPIVActivator_UntrustedCert(t *testing.T) {
 // TestPIVActivate_RejectsUntrustedIssuer verifies that a certificate whose issuer DN is not
 // in the TrustedIssuers allowlist is rejected even when chain verification succeeds.
 func TestPIVActivate_RejectsUntrustedIssuer(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 
 	userStorage := newMockUserStorage()
@@ -1133,6 +1152,7 @@ func TestPIVActivate_RejectsUntrustedIssuer(t *testing.T) {
 // TestPIVActivate_AcceptsTrustedIssuer verifies that a certificate whose issuer DN matches
 // an entry in TrustedIssuers passes the second-gate check.
 func TestPIVActivate_AcceptsTrustedIssuer(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 
 	userStorage := newMockUserStorage()
@@ -1169,6 +1189,7 @@ func TestPIVActivate_AcceptsTrustedIssuer(t *testing.T) {
 // TestPIVActivate_EmptyTrustedIssuers verifies that an empty TrustedIssuers list
 // is backward-compatible (any valid issuer is accepted).
 func TestPIVActivate_EmptyTrustedIssuers(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 
 	userStorage := newMockUserStorage()
@@ -1205,6 +1226,7 @@ func TestPIVActivate_EmptyTrustedIssuers(t *testing.T) {
 // guard in the constructor: a nil root pool, nil user storage, and nil invite
 // store must all return a typed PIVActivatorConfigError.
 func TestNewPIVActivator_MissingDependencies(t *testing.T) {
+	t.Parallel()
 	roots := x509.NewCertPool()
 	us := newMockUserStorage()
 	is := newFakeInviteStore()
@@ -1238,6 +1260,7 @@ func TestNewPIVActivator_MissingDependencies(t *testing.T) {
 // TestPIVActivator_AuditOnSuccess verifies a successful activation emits a
 // success-outcome audit event through the configured logger.
 func TestPIVActivator_AuditOnSuccess(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 
 	userStorage := newMockUserStorage()
@@ -1276,6 +1299,7 @@ func TestPIVActivator_AuditOnSuccess(t *testing.T) {
 }
 
 func TestPIVActivator_UserNotPending(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 
 	userStorage := newMockUserStorage()
@@ -1341,4 +1365,117 @@ func TestPIVActivator_ActivateUserReportsInvitedUser(t *testing.T) {
 		rt.assertNotActivated(t)
 		rt.assertInviteUsed(t, false)
 	})
+}
+
+// pivTestCertName is the common name pivTestLeaf gives every certificate.
+const pivTestCertName = "PIV Test Client"
+
+// errPIVTestUsernameLookup is the store failure usernameLookupFailingStorage
+// returns.
+var errPIVTestUsernameLookup = errors.New("username lookup failed")
+
+// usernameLookupFailingStorage fails every username lookup, so a test can
+// prove that a store failure refuses the activation.
+type usernameLookupFailingStorage struct {
+	*mockUserStorage
+}
+
+func (s *usernameLookupFailingStorage) GetUserByUsername(ctx context.Context, tenantID, username string) (*User, error) {
+	return nil, errPIVTestUsernameLookup
+}
+
+// TestPIVActivator_CertNameOfAnotherUserIsRefused proves that a certificate
+// whose common name is another user's username in the tenant is refused as a
+// conflict, before anything is written: the user stays pending and the invite
+// stays unspent.
+func TestPIVActivator_CertNameOfAnotherUserIsRefused(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	users := newMockUserStorage()
+	rt := newPIVRollbackTest(t, users, nil)
+	other := &User{ID: 2, TenantID: "t1", Username: pivTestCertName, Email: "other@example.com", Lifecycle: LifecycleActive, Created: time.Now(), Updated: time.Now()}
+	if err := users.CreateUser(ctx, other); err != nil {
+		t.Fatalf("create other user: %v", err)
+	}
+	_, certPEM := rt.leaf(t)
+
+	_, err := rt.act.ActivateUser(ctx, "t1", rt.token, certPEM)
+	var qbErr *dberrors.QBError
+	if !errors.As(err, &qbErr) || qbErr.Code != dberrors.ErrAlreadyExists {
+		t.Fatalf("err = %T: %v, want a QBError with ErrAlreadyExists", err, err)
+	}
+	var nameErr *PIVCertNameTakenError
+	if !errors.As(err, &nameErr) {
+		t.Fatalf("err = %v, want a PIVCertNameTakenError", err)
+	}
+	if ids := rt.factors.activeFactorIDs(); len(ids) != 0 {
+		t.Fatalf("active factors = %v, want none", ids)
+	}
+	rt.assertNotActivated(t)
+	rt.assertInviteUsed(t, false)
+}
+
+// TestPIVActivator_CertNameOfInvitedUserActivates proves that the invited
+// user's own username is an allowed common name.
+func TestPIVActivator_CertNameOfInvitedUserActivates(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	users := newMockUserStorage()
+	rt := newPIVRollbackTest(t, users, nil)
+	invited, err := users.GetUser(ctx, "t1", 1)
+	if err != nil {
+		t.Fatalf("GetUser: %v", err)
+	}
+	named := *invited
+	named.Username = pivTestCertName
+	if err := users.UpdateUser(ctx, &named); err != nil {
+		t.Fatalf("UpdateUser: %v", err)
+	}
+	_, certPEM := rt.leaf(t)
+
+	id, err := rt.act.ActivateUser(ctx, "t1", rt.token, certPEM)
+	if err != nil || id != 1 {
+		t.Fatalf("ActivateUser = %d, %v; want user 1 activated", id, err)
+	}
+	rt.assertInviteUsed(t, true)
+}
+
+// TestPIVActivator_CertNameInAnotherTenantActivates proves that a user of
+// another tenant holding the certificate's common name does not block it.
+func TestPIVActivator_CertNameInAnotherTenantActivates(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	users := newMockUserStorage()
+	rt := newPIVRollbackTest(t, users, nil)
+	foreign := &User{ID: 2, TenantID: "t2", Username: pivTestCertName, Email: "foreign@example.com", Lifecycle: LifecycleActive, Created: time.Now(), Updated: time.Now()}
+	if err := users.CreateUser(ctx, foreign); err != nil {
+		t.Fatalf("create foreign user: %v", err)
+	}
+	_, certPEM := rt.leaf(t)
+
+	id, err := rt.act.ActivateUser(ctx, "t1", rt.token, certPEM)
+	if err != nil || id != 1 {
+		t.Fatalf("ActivateUser = %d, %v; want user 1 activated", id, err)
+	}
+	rt.assertInviteUsed(t, true)
+}
+
+// TestPIVActivator_CertNameLookupFailureRefuses proves that a store failure
+// while resolving the common name refuses the activation and leaves the
+// invite unspent.
+func TestPIVActivator_CertNameLookupFailureRefuses(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	users := &usernameLookupFailingStorage{mockUserStorage: newMockUserStorage()}
+	rt := newPIVRollbackTest(t, users, nil)
+	_, certPEM := rt.leaf(t)
+
+	if _, err := rt.act.ActivateUser(ctx, "t1", rt.token, certPEM); !errors.Is(err, errPIVTestUsernameLookup) {
+		t.Fatalf("err = %v, want the store failure", err)
+	}
+	if ids := rt.factors.activeFactorIDs(); len(ids) != 0 {
+		t.Fatalf("active factors = %v, want none", ids)
+	}
+	rt.assertNotActivated(t)
+	rt.assertInviteUsed(t, false)
 }

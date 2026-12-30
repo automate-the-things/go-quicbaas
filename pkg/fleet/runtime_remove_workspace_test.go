@@ -93,7 +93,7 @@ func TestRemoveWorkspace_RefusesWhatTheCallerDoesNotOwn(t *testing.T) {
 		Backends:      map[string]orchestration.AgentBackend{"acp": containerBackend()},
 		SandboxPolicy: orchestration.SandboxPolicyOptIn,
 		MountPolicy:   &orchestration.MountPolicy{},
-		Logger:        &testLogger{t: t},
+		Logger:        newTestLogger(t),
 		Workspaces:    workspaces,
 	})
 	if err != nil {
@@ -113,7 +113,7 @@ func TestRemoveWorkspace_RefusesWhatTheCallerDoesNotOwn(t *testing.T) {
 		Backends:      map[string]orchestration.AgentBackend{"acp": containerBackend()},
 		SandboxPolicy: orchestration.SandboxPolicyOptIn,
 		MountPolicy:   &orchestration.MountPolicy{},
-		Logger:        &testLogger{t: t},
+		Logger:        newTestLogger(t),
 	})
 	if err != nil {
 		t.Fatal(err)

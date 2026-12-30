@@ -253,6 +253,7 @@ describe('ProjectBinding shape — strategy, worker, verification, review rounds
       reviewers: { codex: 'gpt' },
     },
     max_review_rounds: 3,
+    open_pr_cap: 3,
     ranking: { default_priority: 5 },
     created_at: '2026-09-06T00:00:00Z',
     updated_at: '2026-09-06T00:00:00Z',
@@ -268,6 +269,7 @@ describe('ProjectBinding shape — strategy, worker, verification, review rounds
     expect(binding.worker.backend).toBe('claude');
     expect(binding.verification).toEqual(['make build', 'make test']);
     expect(binding.max_review_rounds).toBe(3);
+    expect(binding.open_pr_cap).toBe(3);
     expect(binding.review.checks_settle_window).toBe(90_000_000_000);
     expect(binding.forge.trigger_label).toBe('task:ready');
     // The pinned forge host key travels under its own name; a binding that
@@ -287,6 +289,7 @@ describe('ProjectBinding shape — strategy, worker, verification, review rounds
     expect(sent.strategy).toBe('github-flow');
     expect(sent.worker).toEqual({ backend: 'claude', model: 'claude-opus-5' });
     expect(sent.max_review_rounds).toBe(3);
+    expect(sent.open_pr_cap).toBe(3);
     // The binding no longer carries a publication policy or a split
     // branching/merge strategy pair.
     expect(sent.publication).toBeUndefined();

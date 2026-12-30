@@ -21,12 +21,10 @@ import "strings"
 //
 // A HOLD IS ABSOLUTE, NOT ADVISORY. Nothing in this module is that party: a
 // triage verdict is a model's opinion about the work, and a task source is a
-// poller. Measured on go-quicbaas#1058, 2026-09-23: an issue filed
-// `task:blocked` as lead-driven work was judged ready by the triage backstop,
-// relabelled `task:ready`, adopted, and refused by the worker — an attempt
-// charged for work nobody had handed over. So triage never selects a held
-// issue, its verdict writer re-reads the issue and refuses one, and adoption
-// refuses one whatever its other labels say.
+// poller. Were a held issue judged ready, relabelled `task:ready` and adopted,
+// an attempt would be charged for work nobody had handed over. So triage never
+// selects a held issue, its verdict writer re-reads the issue and refuses one,
+// and adoption refuses one whatever its other labels say.
 //
 // It is a portfolio constant rather than a binding field because it is not
 // the module's display vocabulary: the module never writes it, and a binding
@@ -46,9 +44,9 @@ func issueHeld(issue *ForgeIssue) bool {
 // parked-for-a-person or escalated label.
 //
 // ESCALATED IS A HOLD TOO (#1060). It says a person is the next step, and a
-// new comment or a merge is not that person clearing it: before this, an
-// escalated issue was re-judged on either and could be promoted straight to
-// the trigger. It comes back to triage when a person takes the label off.
+// new comment or a merge is not that person clearing it: re-judged on either,
+// an escalated issue could be promoted straight to the trigger. It comes back
+// to triage when a person takes the label off.
 func triageHold(binding *ProjectBinding, issue *ForgeIssue) string {
 	if label := heldBy(issue, HoldLabel); label != "" {
 		return label
