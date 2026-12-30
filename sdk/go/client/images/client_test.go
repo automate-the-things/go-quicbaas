@@ -27,6 +27,8 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
 )
 
 // fake serves h and counts the requests it receives.
@@ -500,7 +502,7 @@ func TestClient_NewClient(t *testing.T) {
 	t.Cleanup(srv.Close)
 	c, err := NewClient(srv.URL+"/", WithHTTPClient(nil))
 	require.NoError(t, err)
-	require.Same(t, http.DefaultClient, c.http)
+	require.Equal(t, transport.TLS13Transport(), c.http.Transport)
 	require.NoError(t, c.Ping(context.Background()))
 	require.Equal(t, "/v2/", path)
 
