@@ -1049,8 +1049,8 @@ no TOTP factor. The routes are per user under
 | `POST …/mfa/backup-codes` | `GenerateBackupCodes` | → the new codes, shown once | `users:update`, plus `tenants:delete` for another user's account; a system caller naming another tenant is refused (#2945) |
 
 A route under `…/users/` takes a `users:*` grant, with one exception:
-account-link creation (`POST …/links/`) administers a credential and keeps
-the tenant-admin grant `tenants:create`, so a `users:*` profile editor cannot
+account-link creation (`POST …/links/`) administers a credential and takes
+its own grant, `federation:link`, so a `users:*` profile editor cannot
 reach it. `TestTenantUserRoutesNeverTakeATenantPermission` holds every
 other route there to the `users:*` rule (#341). Backup-code generation
 (`POST …/mfa/backup-codes`, `users:update`), GDPR export requests

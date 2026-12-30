@@ -17,11 +17,13 @@ package rest
 
 import (
 	stderrors "errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/mock"
 
 	qberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/scheduler"
@@ -88,6 +90,77 @@ func TestHandleServiceError_SchedulerErrors(t *testing.T) {
 			server.handleServiceError(w, r, tt.err)
 			assert.Equal(t, tt.want, w.Code)
 		})
+	}
+}
+
+// TestSchedulerHandler_ErrorStatus sends every error of the scheduler package
+// through a scheduler route, as the engine returns it (a value), as a pointer
+// and wrapped. A server failure answers the stable sentence only.
+func TestSchedulerHandler_ErrorStatus(t *testing.T) {
+	const inner = "open /var/lib/store/jobs.db: input/output error"
+	cause := stderrors.New(inner)
+
+	tests := []struct {
+		name    string
+		err     error
+		want    int
+		message string // empty: the stable server-failure sentence
+	}{
+		{"job_not_found", scheduler.JobNotFoundError{JobID: 7}, http.StatusNotFound, "job not found: 7"},
+		{"job_not_found_pointer", &scheduler.JobNotFoundError{JobID: 7}, http.StatusNotFound, "job not found: 7"},
+		{"job_already_exists", scheduler.JobAlreadyExistsError{JobID: 7, Name: "n"}, http.StatusConflict, "job already exists: n"},
+		{"job_already_exists_pointer", &scheduler.JobAlreadyExistsError{JobID: 7, Name: "n"}, http.StatusConflict, "job already exists: n"},
+		{"invalid_job", scheduler.InvalidJobError{Field: "name", Message: "job name is required"}, http.StatusBadRequest, "job name is required"},
+		{"invalid_job_pointer", &scheduler.InvalidJobError{Field: "name", Message: "job name is required"}, http.StatusBadRequest, "job name is required"},
+		{"wrong_state", scheduler.InvalidJobError{Field: "status", Message: "only paused jobs can be resumed"}, http.StatusConflict, "only paused jobs can be resumed"},
+		{"wrong_state_pointer", &scheduler.InvalidJobError{Field: "status", Message: "only paused jobs can be resumed"}, http.StatusConflict, "only paused jobs can be resumed"},
+		{"invalid_schedule", scheduler.InvalidScheduleError{Schedule: "x"}, http.StatusBadRequest, "invalid schedule: x"},
+		{"invalid_schedule_pointer", &scheduler.InvalidScheduleError{Schedule: "x"}, http.StatusBadRequest, "invalid schedule: x"},
+		{"handler_not_found", scheduler.HandlerNotFoundError{Handler: "h"}, http.StatusNotFound, "handler not found: h"},
+		{"handler_not_found_pointer", &scheduler.HandlerNotFoundError{Handler: "h"}, http.StatusNotFound, "handler not found: h"},
+		{"platform_handler", scheduler.PlatformHandlerError{Handler: "h", TenantID: "t"}, http.StatusForbidden, "handler h is platform-owned"},
+		{"platform_handler_pointer", &scheduler.PlatformHandlerError{Handler: "h", TenantID: "t"}, http.StatusForbidden, "handler h is platform-owned"},
+		{"unauthorized", scheduler.UnauthorizedError{TenantID: "t", JobID: 7, Op: "delete"}, http.StatusForbidden, "cannot delete job 7"},
+		{"unauthorized_pointer", &scheduler.UnauthorizedError{TenantID: "t", JobID: 7, Op: "delete"}, http.StatusForbidden, "cannot delete job 7"},
+		{"job_timeout", scheduler.JobTimeoutError{JobID: 7}, http.StatusGatewayTimeout, "timeout"},
+		{"job_timeout_pointer", &scheduler.JobTimeoutError{JobID: 7}, http.StatusGatewayTimeout, "timeout"},
+		{"max_retries", scheduler.MaxRetriesExceededError{JobID: 7, MaxRetries: 3, LastError: cause}, http.StatusTooManyRequests, "job 7 exceeded max retries (3)"},
+		{"max_retries_pointer", &scheduler.MaxRetriesExceededError{JobID: 7, MaxRetries: 3, LastError: cause}, http.StatusTooManyRequests, "job 7 exceeded max retries (3)"},
+		{"scheduler_stopped", scheduler.SchedulerStoppedError{}, http.StatusServiceUnavailable, "scheduler is stopped"},
+		{"scheduler_stopped_pointer", &scheduler.SchedulerStoppedError{}, http.StatusServiceUnavailable, "scheduler is stopped"},
+		{"storage", scheduler.ErrStorageError{Op: "GetJob", Cause: cause}, http.StatusInternalServerError, ""},
+		{"storage_pointer", &scheduler.ErrStorageError{Op: "GetJob", Cause: cause}, http.StatusInternalServerError, ""},
+		{"handler_failed", scheduler.HandlerFailedError{Handler: "h", JobID: 7, Cause: cause}, http.StatusInternalServerError, ""},
+		{"scheduler_error", &scheduler.SchedulerError{Code: scheduler.ErrCodeStorageError, Op: "Start", Message: inner, Err: cause}, http.StatusInternalServerError, ""},
+		{"run_interrupted", scheduler.RunInterruptedError{JobID: 7}, http.StatusInternalServerError, ""},
+		{"claim_unsupported", scheduler.ClaimUnsupportedError{Backend: "b"}, http.StatusInternalServerError, ""},
+		{"invalid_firing_claim", scheduler.InvalidFiringClaimError{Field: "job_id", Message: "zero"}, http.StatusInternalServerError, ""},
+		{"delete_incomplete", &scheduler.JobDeleteIncompleteError{Cause: cause}, http.StatusInternalServerError, ""},
+		{"unknown", cause, http.StatusInternalServerError, ""},
+	}
+	for _, tt := range tests {
+		for form, err := range map[string]error{
+			"plain":   tt.err,
+			"wrapped": fmt.Errorf("scheduler adapter: %w", tt.err),
+		} {
+			t.Run(tt.name+"/"+form, func(t *testing.T) {
+				server, mockSvc, cleanup := setupSchedulerMockServer(t)
+				defer cleanup()
+				mockSvc.schedulerService.On("CreateJob", mock.Anything, mock.Anything).Return(nil, err).Once()
+
+				w := postCreateSchedulerJob(t, server)
+
+				assert.Equal(t, tt.want, w.Code)
+				got := decodeErrorResponse(t, w).Error
+				assert.NotContains(t, got, inner)
+				if tt.message != "" {
+					assert.Contains(t, got, tt.message)
+					return
+				}
+				assert.Contains(t, got, ErrMsgServerFailure)
+				assert.NotContains(t, got, tt.err.Error())
+			})
+		}
 	}
 }
 

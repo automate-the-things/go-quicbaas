@@ -324,7 +324,7 @@ service FederationService {
 
   // Account linking
   rpc LinkAccount(LinkAccountRequest) returns (LinkAccountResponse) {
-      option (qrdb.v1.permission) = "tenants:create";
+      option (qrdb.v1.permission) = "federation:link";
   }
   // UnlinkAccount takes its REST twin's users:update grant; the server also asks tenants:delete for every request.
   rpc UnlinkAccount(UnlinkAccountRequest) returns (UnlinkAccountResponse) {

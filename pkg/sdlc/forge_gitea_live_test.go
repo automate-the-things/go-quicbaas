@@ -418,10 +418,9 @@ func TestLive_MergeRefusesAStaleApprovedHead(t *testing.T) {
 // with a window, and only the SERVER-side guard closes it.
 //
 // So this proposes the merge directly, with a stale head_commit_id, and asserts
-// the server refuses. Measured 2026-08-20 against Gitea 1.27.1: HTTP 409, "head
-// out of date". If a future Gitea drops or ignores the field, this fails and
-// the adapter's claim of an atomic guard must be corrected rather than
-// defended.
+// the server refuses: Gitea 1.27.1 answers HTTP 409, "head out of date". If a
+// future Gitea drops or ignores the field, this fails and the adapter's claim
+// of an atomic guard must be corrected rather than defended.
 func TestLive_TheServerItselfRefusesAStaleHead(t *testing.T) {
 	backend, cfg := liveBackend(t)
 	ctx := context.Background()
@@ -463,7 +462,7 @@ func TestLive_TheServerItselfRefusesAStaleHead(t *testing.T) {
 	// guard as verified when the merge had actually been refused for an
 	// unrelated reason — a permission change, a validation error, a schema
 	// drift — which is the assert-the-reason rule this suite exists to uphold.
-	// Measured 2026-08-20 against 1.27.1: 409 "head out of date".
+	// Gitea 1.27.1 answers 409 "head out of date".
 	if status != http.StatusConflict {
 		t.Fatalf("server answered HTTP %d (%s), want 409 head-out-of-date; "+
 			"anything else means this test is no longer proving head_commit_id is honoured",
@@ -693,11 +692,9 @@ func TestLive_IssuesEndpointExcludesPullRequests(t *testing.T) {
 		t.Fatalf("opening the pull request: %v", err)
 	}
 
-	// Limit is a TOTAL now, not a page size — it used to mean "fifty per page,
-	// all pages" and means "at most fifty issues" today. It is kept as a bound
-	// rather than dropped because this test only needs to see the pull request
-	// absent from a listing, and the scratch repo accumulates issues across
-	// runs.
+	// Limit is a TOTAL, not a page size. It is kept as a bound rather than
+	// dropped because this test only needs to see the pull request absent from
+	// a listing, and the scratch repo accumulates issues across runs.
 	issues, err := backend.ListIssues(ctx, cfg.repo, IssueFilter{State: "open", Limit: 50})
 	if err != nil {
 		t.Fatalf("listing issues: %v", err)

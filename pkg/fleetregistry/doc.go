@@ -12,6 +12,7 @@
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
 // Package fleetregistry holds the fleet node types that core and the agent base
-// share, starting with the host and device samples a node reports on its
-// heartbeat. It imports neither.
+// share: the host and device samples a node reports on its heartbeat, the signing
+// traits it advertises, its reachability, and the error for an inventory record
+// that cannot be trusted. It imports neither.
 package fleetregistry
