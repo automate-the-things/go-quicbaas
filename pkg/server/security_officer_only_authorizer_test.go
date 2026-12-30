@@ -293,6 +293,34 @@ func TestSecurityOfficerOnlyAuthorizer_ScopedBearerIsDecidedByStoredRoles(t *tes
 	require.ErrorAs(t, authz.Authorize(ctx, so, "shared_state", "manage"), &unresolved)
 }
 
+// A token that presents the Security Officer role is decided by the roles its
+// account holds now: a role revoked since issuance admits no one.
+func TestSecurityOfficerOnlyAuthorizer_PresentedRoleOfAnAccountIsNotEnough(t *testing.T) {
+	base := newFirstBootRoleStore(t, "")
+	soID := base.roleID(t, qrdbsdk.RoleNameSO)
+	const officer, revoked = uint64(5), uint64(6)
+	store := &accountRoleStore{firstBootRoleStore: base, accounts: map[uint64][]string{officer: {soID}}}
+	inner := rbac.New(base)
+	authz := &securityOfficerOnlyAuthorizer{inner: inner, roles: func() qrdbsdk.RoleNameResolver { return store }}
+	ctx := tenant.WithTenantID(context.Background(), qrdbsdk.SystemTenantID)
+
+	so := auth.MarkTokenSubject(systemCaller("5", soID), officer)
+	assert.NoError(t, authz.Authorize(ctx, so, "shared_state", "manage"))
+
+	former := auth.MarkTokenSubject(systemCaller("6", soID), revoked)
+	require.NoError(t, inner.Authorize(ctx, former, "shared_state", "manage"), "the inner decision admits the presented role")
+	requireSecurityOfficerDenial(t, authz.Authorize(ctx, former, "shared_state", "manage"), securityOfficerOnlyRoleMissing)
+
+	// A role store that cannot read accounts cannot vouch for the token.
+	noAccounts := &securityOfficerOnlyAuthorizer{inner: inner, roles: func() qrdbsdk.RoleNameResolver { return base }}
+	requireSecurityOfficerDenial(t, noAccounts.Authorize(ctx, so, "shared_state", "manage"), securityOfficerOnlyRoleMissing)
+
+	// The presented role does not cover for an account store that is down.
+	store.err = errors.New("identity store down")
+	var unresolved *SecurityOfficerRoleUnresolvedError
+	require.ErrorAs(t, authz.Authorize(ctx, so, "shared_state", "manage"), &unresolved)
+}
+
 // On a legacy cluster the Security Officer role is stored under its first
 // identifier, and the identifier derived from the name may name another
 // role: the role store accepts caller-supplied identifiers. Holding that

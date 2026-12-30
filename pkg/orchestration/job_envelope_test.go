@@ -518,8 +518,8 @@ func TestJobRun_ReadOnlyViewsAndPrompt(t *testing.T) {
 // republished as a copy, so a status poll and the run's own next snapshot
 // read a value nothing is writing.
 //
-// The defect this pins: appending to the published status's slice in place
-// raced with the snapshot that read it (CI race detector, 2026-09-06).
+// Appending to the published status's slice in place would race with the
+// snapshot that reads it.
 func TestJobRun_FanoutIsRecordedOnTheRunNotThePublishedStatus(t *testing.T) {
 	t.Parallel()
 	run := newEnvelopeRun(t, JobRunConfig{})
