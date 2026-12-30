@@ -443,3 +443,68 @@ func TestDeploy_WithoutAPlacerTheLauncherChoosesTheNode(t *testing.T) {
 		t.Fatalf("record node %q placement %q, want both empty", svc.Node, svc.Placement)
 	}
 }
+
+// TestDeploy_AFailedLaunchKeepsThePlacement: a deploy whose launch fails
+// leaves the service halted on the node the engine named, its placement
+// held; a resume launches it there, and an undeploy releases the placement.
+func TestDeploy_AFailedLaunchKeepsThePlacement(t *testing.T) {
+	ctx := apiCtx()
+	f, placer, nl := placedFixture(t)
+	registerNode(t, placer.Placer, "acme", "n-a", "a")
+	boom := errors.New("engine down")
+	nl.launcher.mu.Lock()
+	nl.launcher.launchErr = boom
+	nl.launcher.mu.Unlock()
+
+	_, err := f.plane.Deploy(ctx, "acme", f.sign(t, validManifest()))
+	wantErr(t, err, ErrLaunch)
+	got, err := placer.GetPlacement(ctx, "acme", "web-0.default")
+	if err != nil || got.NodeID != "n-a" {
+		t.Fatalf("GetPlacement = %+v, %v; want web-0.default held on n-a", got, err)
+	}
+	stored, err := f.plane.Get(ctx, "acme", "web")
+	if err != nil || stored.State != StateHalted || stored.Node != "n-a" || stored.Placement != "web-0.default" {
+		t.Fatalf("stored record = %+v, %v; want halted on n-a placing web-0.default", stored, err)
+	}
+
+	nl.launcher.mu.Lock()
+	nl.launcher.launchErr = nil
+	nl.launcher.mu.Unlock()
+	svc, err := f.plane.Resume(ctx, "acme", "web")
+	if err != nil || svc.State != StateRunning || svc.Node != "n-a" {
+		t.Fatalf("resume = %+v, %v; want running on n-a", svc, err)
+	}
+	if len(nl.nodes) != 2 || nl.nodes[0] != "n-a" || nl.nodes[1] != "n-a" {
+		t.Fatalf("launches asked for nodes %v, want [n-a n-a]", nl.nodes)
+	}
+	if err := f.plane.Undeploy(ctx, "acme", "web"); err != nil {
+		t.Fatalf("undeploy: %v", err)
+	}
+	wantNotPlaced(t, placer.Placer, "acme", "web-0.default")
+}
+
+// TestFillSlot_ASlotInstanceRunsOnThePlacedNode: a rollout's slot instance
+// launches on the node the engine named for the service, and the engine
+// holds the one placement of the service's instance.
+func TestFillSlot_ASlotInstanceRunsOnThePlacedNode(t *testing.T) {
+	ctx := apiCtx()
+	f, placer, nl := placedFixture(t)
+	registerNode(t, placer.Placer, "acme", "n-a", "a")
+	registerNode(t, placer.Placer, "acme", "n-b", "b")
+	if _, err := f.plane.Deploy(ctx, "acme", f.sign(t, validManifest())); err != nil {
+		t.Fatalf("deploy: %v", err)
+	}
+	if err := f.plane.FillSlot(ctx, 1, "a", fillRelease("a")); err != nil {
+		t.Fatalf("fill: %v", err)
+	}
+	if len(nl.nodes) != 2 || nl.nodes[0] != "n-a" || nl.nodes[1] != "n-a" {
+		t.Fatalf("launches asked for nodes %v, want [n-a n-a]", nl.nodes)
+	}
+	if got, err := placer.GetPlacement(ctx, "acme", "web-0.default"); err != nil || got.NodeID != "n-a" {
+		t.Fatalf("GetPlacement = %+v, %v; want web-0.default on n-a", got, err)
+	}
+	if err := f.plane.Undeploy(ctx, "acme", "web"); err != nil {
+		t.Fatalf("undeploy: %v", err)
+	}
+	wantNotPlaced(t, placer.Placer, "acme", "web-0.default")
+}
