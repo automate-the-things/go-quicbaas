@@ -161,12 +161,12 @@ These two commands find and clear such records. Both need
 
 | Command | Flags |
 | --- | --- |
-| `admission list` | `--account` (only this account's admissions) and the paging flags `--search`, `--sort`, `--limit`, `--offset`, `--all`. Sorts by `account_id` (default), `session_id`, `admitted_at` or `expires_at`. |
+| `admission list` | Covers every account in the tenant. The paging flags `--search`, `--sort`, `--limit`, `--offset`, `--all`. Sorts by `account_id` (default), `session_id`, `admitted_at` or `expires_at`. |
 | `admission clear <accountID> <sessionID>` | None |
 
 ```bash
 quicbaas --tenant acme account admission list
-quicbaas --tenant acme account admission list --account acct_abc123 --output json
+quicbaas --tenant acme account admission list --output json
 quicbaas --tenant acme account admission clear acct_abc123 sess_def456
 ```
 
