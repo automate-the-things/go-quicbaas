@@ -29,7 +29,7 @@ func (s *countingInviteStore) Create(ctx context.Context, tenantID string, userI
 
 // An invitation is created in the authenticated principal's tenant: a body
 // that names another tenant is refused before any user or invite is written
-// (#1832, #1836, owner ruling 133).
+// (#1832, #1836).
 func TestGRPC_CreateInviteTenantComesFromPrincipalNotBody(t *testing.T) {
 	invites := &countingInviteStore{InviteStore: iamtest.NewMemoryInviteStore()}
 	srv, mem := newInviteGRPCStack(t, invites)
