@@ -1,381 +1,132 @@
 # Data Services — CLI
 
-> **Status: NORMATIVE** · Last verified: 2026-08-19
+> **Status: NORMATIVE** · Last verified: 2026-12-30
 > Every verb and flag, with runnable examples. Feature folder: `docs/data-services/`.
 
-Data manipulation commands for interacting with QuicBaaS entities.
+Two command groups work on QuicBaaS entities: `quicbaas data` (put, get,
+delete, list, query) and `quicbaas txn` (compare-and-swap transactions).
+The CLI has no `database` command group: no verb creates, lists or drops a
+tenant database. Database management is go-qrdb's; see go-qrdb's
+[Databases CLI](https://github.com/automate-the-things/go-qrdb/blob/main/docs/databases/cli.md).
 
-## Overview
+## Global flags
 
-These commands allow you to perform CRUD operations on entities stored in QuicBaaS. All commands connect to a running QuicBaaS server via gRPC.
+These are flags of the root command and apply to every verb.
 
-## Global Flags
+| Flag | Default | Meaning |
+|---|---|---|
+| `--address` | `$HOME/quicbaas.sock` | Server address: a Unix socket path or `host:port`. Also `QUICBAAS_CLIENT_ADDRESS` or the config key `client.address`. |
+| `--transport` | `unix` | `grpc`, `rest`, `quic`, `unix`, `mcp` or `embedded` |
+| `--timeout` | `30s` | Command timeout |
+| `--tenant` | the system tenant | Tenant ID for multi-tenant operations |
+| `--tls` | `false` | Enable TLS |
+| `--tls-ca` | `<data-dir>/certs/ca-chain.crt` when it exists | TLS CA certificate file |
+| `--tls-cert`, `--tls-key` | — | Client certificate and key, for mTLS |
+| `--config` | `$HOME/.quicbaas.yaml` | Config file |
+| `--data-dir` | `./data` | Data directory |
+| `--log-level`, `--log-file`, `--fips` | `info`, stderr, `false` | Logging and FIPS mode |
 
-- `--address string`: QuicBaaS server address (default: Unix socket or "localhost:50051")
-- `--transport string`: Transport protocol (grpc, rest) (default: "grpc")
-- `--timeout duration`: Request timeout (default: 30s)
-- `--output string`: Output format (json, yaml, table, raw) (default: "table")
-- `--consistency string`: Consistency level (strong, linearizable, eventual, local) (default: "linearizable")
-- `--tls`: Enable TLS
-- `--tls-cert string`: TLS client certificate file
-- `--tls-key string`: TLS client key file
-- `--tls-ca string`: TLS CA certificate file
-- `--max-retries int`: Maximum number of retry attempts after a request that
-  failed with a retryable error, such as an unavailable server (default: 3)
-- `--retry-backoff duration`: Wait before the first retry; it doubles with each
-  further retry (default: 100ms)
+## `quicbaas data`
+Flags of every `data` verb:
 
-The two retry flags apply over gRPC and the Unix socket. Over REST only
-`data query` retries, and there `--max-retries 0` means the default of 3. The
+| Flag | Default | Meaning |
+|---|---|---|
+| `--output` | `table` | `json`, `yaml`, `table` or `raw` |
+| `--consistency` | `linearizable` | `strong`, `linearizable`, `eventual` or `local` (`local` and `stale` are read as `eventual`) |
+| `--max-retries` | `3` | Retries after a retryable error, such as an unavailable server. `grpc`, `unix` and `mcp` retry every verb; `rest` retries `data query` only, which it does not reach (see below); `quic` and `embedded` do not retry. Over `rest` and `mcp`, `0` means the default of 3. A negative value is refused. |
+| `--retry-backoff` | `100ms` | Wait before the first retry; it doubles with each further retry, up to 5s |
+
+A `<key>` that is a decimal number is the entity ID. Any other key is
+hashed (FNV-1a) to a numeric ID, so `get` must be given the same key
+string `put` was given.
+
+### `data put <type> <key> [value]`
+
+Stores a value. With no `value` argument, the value is read from stdin.
+`--json` checks that the value is valid JSON before it is sent.
+
+```bash
+quicbaas data put user 123 '{"name":"John Doe","email":"john@example.com"}'
+quicbaas data put user 123 --json < user.json
+quicbaas data put user 123 '{"name":"John"}' --consistency strong
+```
+
+### `data get <type> <key>`
+
+```bash
+quicbaas data get user 123
+quicbaas data get user 123 --output json
+quicbaas data get user 123 --output raw > user.json
+```
+
+### `data delete <type> <key>`
+
+Asks for confirmation first. `-y`, `--yes` skips the prompt.
+
+```bash
+quicbaas data delete user 123
+quicbaas data delete user 123 --yes
+```
+
+### `data list <type>`
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--limit` | `100` | Maximum items to return |
+| `--cursor` | — | Cursor from the previous page |
+
+```bash
+quicbaas data list user --limit 50
+quicbaas data list user --cursor "<cursor from the previous page>"
+```
+
+### `data query <type>`
+
+Finds entities whose stored JSON has a top-level field equal to a value.
+It reads every entity of the type; no index has to exist.
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--index` | — | Name of the JSON field (required) |
+| `--value` | — | Value to match (required) |
+| `--limit` | `0` | `0` sends no limit, and every match is returned. The query service serves no paging: any other value is refused. |
+
+```bash
+quicbaas data query user --index email --value "john@example.com"
+```
+
+`data query` uses the Query service, which the `rest`, `quic` and `mcp`
+transports do not reach (see [API](api.md#quicbaasquery-sdk-package-sdkgoclientquery)).
+Use the default `unix` transport, `grpc` or `embedded`.
+
+## `quicbaas txn`
+
+Checks the parts of a compare-and-swap transaction. Nothing is kept between
+two shell commands, so a transaction is run as one REST request (see below).
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--rest` | `https://localhost:8443` | REST address (URL or `host:port`). Also `QUICBAAS_CLIENT_TRANSACTION_REST` or the config key `client.transaction_rest`. |
+
+The global `--tls` selects `https` when `--rest` has no scheme, and the
+global `--tls-ca`, `--tls-cert` and `--tls-key` apply to the request. The
 `txn` commands do not retry.
 
-## Commands
-
-### put
-
-Store a key-value pair in QuicBaaS.
-
-```bash
-quicbaas data put <type> <key> <value>
-```
-
-#### Flags
-- `--json`: Parse value as JSON
-
-#### Examples
-
-```bash
-# Store a simple string value
-quicbaas data put user john '{"name":"John Doe","email":"john@example.com"}'
-
-# Store JSON data
-quicbaas data put user john --json < user.json
-
-# Store with strong consistency
-quicbaas data put user john '{"name":"John"}' --consistency strong
-
-# Store with TLS
-quicbaas data put user john '{"name":"John"}' --tls --tls-cert client.crt --tls-key client.key --tls-ca ca.crt
-```
-
-### get
-
-Retrieve a value by key from QuicBaaS.
-
-```bash
-quicbaas data get <type> <key>
-```
-
-#### Examples
-
-```bash
-# Get a value as table format (default)
-quicbaas data get user john
-
-# Get a value as JSON
-quicbaas data get user john --output json
-
-# Get raw value (useful for piping)
-quicbaas data get user john --output raw > user.json
-
-# Get with strong consistency
-quicbaas data get user john --consistency strong
-
-# Get with TLS
-quicbaas data get user john --tls --tls-cert client.crt --tls-key client.key --tls-ca ca.crt
-```
-
-### delete
-
-Delete a key-value pair from QuicBaaS.
-
-```bash
-quicbaas data delete <type> <key>
-```
-
-#### Flags
-- `-y, --yes`: Skip confirmation prompt
-
-#### Examples
-
-```bash
-# Delete with confirmation
-quicbaas data delete user john
-
-# Delete without confirmation
-quicbaas data delete user john --yes
-
-# Delete with strong consistency
-quicbaas data delete user john --consistency strong --yes
-
-# Delete with TLS
-quicbaas data delete user john --yes --tls --tls-cert client.crt --tls-key client.key
-```
-
-### list
-
-List entities of a given type with pagination support.
-
-```bash
-quicbaas data list <type>
-```
-
-#### Flags
-- `--limit int`: Maximum number of items to return (default: 100)
-- `--cursor string`: Pagination cursor from previous response
-
-#### Examples
-
-```bash
-# List first 100 entities (default)
-quicbaas data list user
-
-# List with custom limit
-quicbaas data list user --limit 50
-
-# List next page using cursor
-quicbaas data list user --cursor "cursor_token_from_previous_response"
-
-# List as JSON
-quicbaas data list user --output json
-
-# List with TLS
-quicbaas data list user --tls --tls-cert client.crt --tls-key client.key --tls-ca ca.crt
-```
-
-### query
-
-Query entities using secondary indexes.
-
-```bash
-quicbaas data query <type>
-```
-
-#### Flags
-- `--index string`: Index field to query (required)
-- `--value string`: Value to search for (required)
-- `--limit int`: Maximum number of results (default: 0, no limit is sent).
-  The query route serves no pages: a query returns every match, and a query
-  with any other limit is refused with an error.
-
-#### Examples
-
-```bash
-# Query users by email index
-quicbaas data query user --index email --value "john@example.com"
-
-# Query with JSON output
-quicbaas data query user --index email --value "john@example.com" --output json
-
-# Query with TLS
-quicbaas data query user --index email --value "john@example.com" --tls --tls-cert client.crt --tls-key client.key
-```
-
-## Consistency Levels
-
-- **strong**: Strongest consistency, reads are guaranteed to return the most recent write
-- **linearizable**: Default, provides linearizable consistency
-- **eventual**: Allows stale reads for better performance
-- **local**: Same as eventual, reads from local replica
-
-## Notes
-
-- All data is automatically encrypted at rest
-- Automatic indexing is enabled for all entity fields
-- Entity types are created automatically on first use
-- Values must be valid JSON for most operations
-- Pagination cursors are opaque tokens returned by the server
-
-
----
-
-## Tenant databases
-
-The CLI has no `database` command group. At startup the server opens every
-tenant database already on disk through the embedded qrdb database manager
-(`pkg/server/lifecycle_databases.go`). No CLI verb creates, lists or drops a
-tenant database.
-
-## quicbaas txn
-
-Commands that check the parts of an atomic compare-and-swap transaction.
-
-### Overview
-
-A transaction has:
-1. Compare conditions (predicates)
-2. Success operations (executed if all comparisons succeed)
-3. Failure operations (executed if any comparison fails)
-
-**Nothing is kept between two shell commands.** A condition or an operation
-given to one command is gone when that command ends, and `quicbaas txn execute`
-does not see it. Run from a shell:
-
-- `compare`, `success` and `failure` only check their arguments
-- `show` and `reset` find an empty transaction
-- `execute` fails with `transaction has no operations`
-
-There are no `commit` and `rollback` commands. To run a transaction, send all of
-it in one request to the REST route; see [Run a transaction](#run-a-transaction).
-
-### Commands
-
-#### compare
-
-Check the arguments of a comparison condition. The condition is not kept.
-
-```bash
-quicbaas txn compare <entity-type> <id> <target> <operator> [value]
-```
-
-##### Targets
-- **version**: Compare entity version number
-- **value**: Compare entity value (requires JSON value argument)
-- **exists**: Check if entity exists
-
-##### Operators
-- **equal**, **not_equal**, **greater**, **less**, **greater_equal**, **less_equal**
-
-##### Examples
-
-```bash
-# Check if user 123 exists
-quicbaas txn compare user 123 exists equal
-
-# Check if user 123 does not exist
-quicbaas txn compare user 123 exists not_equal
-
-# Check if user 123 version equals 1
-quicbaas txn compare user 123 version equal 1
-
-# Check if user 123 value matches JSON
-quicbaas txn compare user 123 value equal '{"name":"John"}'
-```
-
-#### success
-
-Check the arguments of an operation to execute if all comparisons succeed. The
-operation is not kept.
-
-```bash
-quicbaas txn success <operation> <entity-type> <id> [data]
-```
-
-##### Operations
-- **put**: Create or update entity (requires JSON data argument)
-- **delete**: Delete entity
-- **get**: Retrieve entity
-
-##### Examples
-
-```bash
-# Check a put operation
-quicbaas txn success put user 123 '{"name":"John Updated"}'
-
-# Check a delete operation
-quicbaas txn success delete user 123
-
-# Check a get operation
-quicbaas txn success get user 123
-```
-
-#### failure
-
-Check the arguments of an operation to execute if any comparison fails. The
-operation is not kept.
-
-```bash
-quicbaas txn failure <operation> <entity-type> <id> [data]
-```
-
-##### Operations
-- **put**: Create or update entity (requires JSON data argument)
-- **delete**: Delete entity
-- **get**: Retrieve entity
-
-##### Examples
-
-```bash
-# Check a put operation
-quicbaas txn failure put user 123 '{"name":"John New"}'
-
-# Check a delete operation
-quicbaas txn failure delete user 123
-
-# Check a get operation
-quicbaas txn failure get user 123
-```
-
-#### execute
-
-Execute the transaction of this process. Run from a shell, the transaction has
-no operations, and the command fails with an error that says so and names the
-REST route.
-
-```bash
-quicbaas txn execute
-```
-
-#### reset
-
-Reset the transaction of this process. Run from a shell, there is nothing to
-clear.
-
-```bash
-quicbaas txn reset
-```
-
-##### Examples
-
-```bash
-# Reset the transaction
-quicbaas txn reset
-```
-
-#### show
-
-Show the transaction of this process. Run from a shell, it is empty.
-
-```bash
-quicbaas txn show
-```
-
-##### Examples
-
-```bash
-# Show current transaction
-quicbaas txn show
-```
-
-### Run a transaction
-
-Send the conditions and the operations in one request to
-`POST /api/v1/transaction`. The caller needs the permission
-`transaction:execute`. The field names are those of the `txn` arguments; `data`
-and `value` are JSON.
-
-Update a user only if its version matches (optimistic locking), else read it:
-
-```bash
-curl --cacert ca.crt -X POST https://localhost:8443/api/v1/transaction \
-  -H "Authorization: Bearer $TOKEN" \
-  -H "Content-Type: application/json" \
-  -d '{
-    "compare": [
-      {"entity_type": "user", "id": 123, "target": "version", "operator": "equal", "version": 1}
-    ],
-    "success": [
-      {"type": "put", "entity_type": "user", "id": 123, "data": {"name": "Updated"}}
-    ],
-    "failure": [
-      {"type": "get", "entity_type": "user", "id": 123}
-    ]
-  }'
-```
-
-When the server executes the request:
-1. All comparison conditions are evaluated atomically
-2. If **all** comparisons succeed, the success operations are executed
-3. If **any** comparison fails, the failure operations are executed
-4. The response has the result of each operation, and `succeeded` says which
-   list was executed
+| Verb | Arguments | Effect |
+|---|---|---|
+| `compare` | `<entity-type> <id> <target> <operator> [value]` | Checks a condition and adds it to the transaction of this process. `target` is `version`, `value` or `exists`; `operator` is `equal`, `not_equal`, `greater`, `less`, `greater_equal` or `less_equal`. A `version` value is an integer, a `value` value is JSON; `exists` takes no value. `id` must be a number. |
+| `success` | `<operation> <entity-type> <id> [data]` | Checks an operation and adds it to the transaction of this process, to run when every condition holds. `operation` is `put` (JSON `data` required), `delete` or `get`. |
+| `failure` | `<operation> <entity-type> <id> [data]` | Checks an operation and adds it to the transaction of this process, to run when a condition fails. |
+| `execute` | — | Sends the transaction of this process to `POST <rest>/api/v1/transaction`, without a bearer token, and prints whether it succeeded. Refused when there is no success or failure operation, with an error that names that route. |
+| `reset` | — | Clears the conditions and operations. |
+| `show` | — | Prints the conditions and operations. |
+
+The transaction is held in the memory of one `quicbaas` process, and each
+shell command is a new process that starts with none. Running `txn compare`, `txn
+success` and `txn execute` as separate shell commands therefore sends
+nothing: `execute` finds no operations and
+fails with that error. From a shell, `compare`, `success` and `failure` only
+check their arguments, and `show` and `reset` find an empty transaction. To run
+a transaction, send `POST /api/v1/transaction` with the REST API. The SDK's
+transaction client reaches the service only on the embedded transport (see
+[API](api.md#quicbaastransaction-sdk-package-sdkgoclienttransaction)).
