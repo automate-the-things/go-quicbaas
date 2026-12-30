@@ -22,6 +22,11 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	qrdbauth "github.com/jeremyhahn/go-qrdb/pkg/auth"
+	"github.com/jeremyhahn/go-qrdb/pkg/auth/rbac"
+	"github.com/jeremyhahn/go-qrdb/pkg/permission"
+	"github.com/jeremyhahn/go-qrdb/pkg/role"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/authzmap"
@@ -231,6 +236,63 @@ func TestIAMTransportParityMCPUserDeleteAndRotateSecret(t *testing.T) {
 			t.Errorf("tool %q not enumerated by ModuleTools", tool)
 		}
 	}
+}
+
+// rotateSecretRoleServicer backs a REAL rbac.RBACAuthorizer with a fixed
+// permission set (nil embed, only ResolvePermissions overridden).
+type rotateSecretRoleServicer struct {
+	role.RoleServicer
+	granted []permission.Permission
+}
+
+func (r *rotateSecretRoleServicer) ResolvePermissions(context.Context, []string) ([]permission.Permission, error) {
+	return r.granted, nil
+}
+
+// builtInAdminPermissions is what the built-in Admin role of tenantID holds.
+func builtInAdminPermissions(t *testing.T, tenantID string) []permission.Permission {
+	t.Helper()
+	for _, r := range role.BuiltInRoles(tenantID) {
+		if r.Name == qrdbsdk.RoleNameAdmin {
+			return r.Permissions
+		}
+	}
+	t.Fatalf("tenant %s has no built-in %s role", tenantID, qrdbsdk.RoleNameAdmin)
+	return nil
+}
+
+// TestIAMAppRotateSecretMCPDecision asks go-qrdb's own authorizer about the
+// rotation tool's permission (#2890): a tenant's Admin is admitted in its own
+// tenant, a caller that holds only apps:update is refused, and a caller of
+// another tenant is refused.
+func TestIAMAppRotateSecretMCPDecision(t *testing.T) {
+	const (
+		ownTenant   = "acme"
+		otherTenant = "globex"
+	)
+	resource, action, ok := getToolQRDBPermission("quicbaas_iam_app_rotate_secret")
+	require.True(t, ok, "the rotation tool has no permission")
+
+	decide := func(granted []permission.Permission, identityTenant, targetTenant string) error {
+		authorizer := rbac.New(&rotateSecretRoleServicer{granted: granted})
+		identity := &qrdbauth.Identity{Subject: "rotator", TenantID: identityTenant, Roles: []string{qrdbsdk.RoleNameAdmin}}
+		ctx := tenant.WithTenantID(context.Background(), targetTenant)
+		return authorizer.Authorize(ctx, identity, resource, action)
+	}
+
+	t.Run("tenant_admin_own_tenant_admitted", func(t *testing.T) {
+		assert.NoError(t, decide(builtInAdminPermissions(t, ownTenant), ownTenant, ownTenant),
+			"a tenant's Admin must rotate the secret of its own app (%s:%s)", resource, action)
+	})
+	t.Run("apps_update_only_refused", func(t *testing.T) {
+		assert.Error(t, decide([]permission.Permission{permission.Permission("apps:update")}, ownTenant, ownTenant),
+			"apps:update alone must not rotate a client secret")
+	})
+	t.Run("other_tenant_refused", func(t *testing.T) {
+		err := decide(builtInAdminPermissions(t, ownTenant), ownTenant, otherTenant)
+		require.Error(t, err, "a tenant's Admin naming another tenant must be refused")
+		assert.Contains(t, err.Error(), "not in target tenant")
+	})
 }
 
 // TestIAMRESTParityMCPTenantScoped pins the cross-tenant guard on every
