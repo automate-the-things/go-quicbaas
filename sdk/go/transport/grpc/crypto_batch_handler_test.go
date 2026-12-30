@@ -22,7 +22,7 @@ import (
 
 	"google.golang.org/grpc"
 
-	kctypes "github.com/jeremyhahn/go-xkms/pkg/types"
+	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 
 	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
 	apigrpc "github.com/jeremyhahn/go-quicbaas/pkg/api/grpc"
@@ -183,18 +183,18 @@ func TestCryptoHandler_GenerateWrappedDataKey_RoundTrip(t *testing.T) {
 		t.Errorf("server received %+v", got)
 	}
 
-	for _, alg := range []kctypes.SymmetricAlgorithm{
-		kctypes.SymmetricAES128GCM,
-		kctypes.SymmetricAES192GCM,
-		kctypes.SymmetricAES256GCM,
-		kctypes.SymmetricChaCha20Poly1305,
-		kctypes.SymmetricXChaCha20Poly1305,
+	for _, alg := range []xkmssdk.SymmetricAlgorithm{
+		xkmssdk.SymmetricAES128GCM,
+		xkmssdk.SymmetricAES192GCM,
+		xkmssdk.SymmetricAES256GCM,
+		xkmssdk.SymmetricChaCha20Poly1305,
+		xkmssdk.SymmetricXChaCha20Poly1305,
 	} {
 		t.Run(string(alg), func(t *testing.T) {
 			raw, err := h.handleRequest(context.Background(), cryptoServicePrefix, "GenerateWrappedDataKey",
 				&service.GenerateWrappedDataKeyRequest{
 					KeyID:         "key-1",
-					KeyAttributes: &kctypes.KeyAttributes{SymmetricAlgorithm: alg, Exportable: true},
+					KeyAttributes: &xkmssdk.KeyAttributes{SymmetricAlgorithm: alg, Exportable: true},
 				})
 			if err != nil {
 				t.Fatalf("GenerateWrappedDataKey: %v", err)
@@ -217,7 +217,7 @@ func TestCryptoHandler_GenerateWrappedDataKey_RoundTrip(t *testing.T) {
 		_, err := h.handleRequest(context.Background(), cryptoServicePrefix, "GenerateWrappedDataKey",
 			&service.GenerateWrappedDataKeyRequest{
 				KeyID:         "key-1",
-				KeyAttributes: &kctypes.KeyAttributes{SymmetricAlgorithm: "des-cbc"},
+				KeyAttributes: &xkmssdk.KeyAttributes{SymmetricAlgorithm: "des-cbc"},
 			})
 		if !errors.IsInvalidInput(err) {
 			t.Errorf("error = %v, want invalid input", err)
