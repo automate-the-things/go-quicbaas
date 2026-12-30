@@ -182,7 +182,7 @@ func VerifyPolicy(ctx context.Context, v PolicyVerifier, sp *SignedPolicy) (Poli
 		return Policy{}, fmt.Errorf("%w: empty signer chain", ErrPolicyUnverified)
 	}
 	if err := v.VerifyPolicySignature(ctx, sp); err != nil {
-		return Policy{}, fmt.Errorf("%w: %v", ErrPolicyUnverified, err)
+		return Policy{}, fmt.Errorf("%w: %w", ErrPolicyUnverified, err)
 	}
 	var p Policy
 	if err := json.Unmarshal(sp.Payload, &p); err != nil {

@@ -129,10 +129,12 @@ func TestVerifyPolicy(t *testing.T) {
 	})
 
 	t.Run("verifier refusal", func(t *testing.T) {
-		v := &fakeVerifier{err: errors.New("untrusted signer")}
-		_, err := VerifyPolicy(ctx, v, signed(t, payload))
-		require.Error(t, err)
-		assert.True(t, errors.Is(err, ErrPolicyUnverified))
+		cause := errors.New("untrusted signer")
+		v := &fakeVerifier{err: cause}
+		got, err := VerifyPolicy(ctx, v, signed(t, payload))
+		require.ErrorIs(t, err, ErrPolicyUnverified)
+		assert.ErrorIs(t, err, cause, "the verifier's error stays in the chain")
+		assert.Equal(t, Policy{}, got)
 	})
 
 	t.Run("nil verifier", func(t *testing.T) {
