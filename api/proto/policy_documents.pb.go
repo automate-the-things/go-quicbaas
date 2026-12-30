@@ -272,10 +272,10 @@ const file_api_proto_policy_documents_proto_rawDesc = "" +
 	"\x04name\x18\x03 \x01(\tR\x04name\x12\x18\n" +
 	"\aversion\x18\x04 \x01(\x04R\aversion\x12\x12\n" +
 	"\x04spec\x18\x05 \x01(\fR\x04spec\x12\x15\n" +
-	"\x06key_id\x18\x06 \x01(\tR\x05keyId2\xbe\x02\n" +
-	"\x15PolicyDocumentService\x12\x91\x01\n" +
-	"\x11PutPolicyDocument\x120.quicbaas.policydocs.v1.PutPolicyDocumentRequest\x1a..quicbaas.policydocs.v1.PolicyDocumentResponse\"\x1a\xc2\xf3\x18\x16policy_documents:write\x12\x90\x01\n" +
-	"\x11GetPolicyDocument\x120.quicbaas.policydocs.v1.GetPolicyDocumentRequest\x1a..quicbaas.policydocs.v1.PolicyDocumentResponse\"\x19\xc2\xf3\x18\x15policy_documents:readB3Z1github.com/jeremyhahn/go-quicbaas/api/proto;protob\x06proto3"
+	"\x06key_id\x18\x06 \x01(\tR\x05keyId2\xae\x02\n" +
+	"\x15PolicyDocumentService\x12\x89\x01\n" +
+	"\x11PutPolicyDocument\x120.quicbaas.policydocs.v1.PutPolicyDocumentRequest\x1a..quicbaas.policydocs.v1.PolicyDocumentResponse\"\x12\xc2\xf3\x18\x0epolicies:write\x12\x88\x01\n" +
+	"\x11GetPolicyDocument\x120.quicbaas.policydocs.v1.GetPolicyDocumentRequest\x1a..quicbaas.policydocs.v1.PolicyDocumentResponse\"\x11\xc2\xf3\x18\rpolicies:readB3Z1github.com/jeremyhahn/go-quicbaas/api/proto;protob\x06proto3"
 
 var (
 	file_api_proto_policy_documents_proto_rawDescOnce sync.Once

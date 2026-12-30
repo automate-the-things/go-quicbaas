@@ -26,9 +26,9 @@ import (
 // =============================================================================
 //
 // One durable record per unit of provider consumption, written once and never
-// edited. It is the single authority for two questions that used to be
-// answered separately and could therefore disagree: what has been spent (the
-// invoice) and what may still be spent (the quota).
+// edited. It is the single authority for two questions that would disagree
+// if they were answered separately: what has been spent (the invoice) and what
+// may still be spent (the quota).
 //
 // WHY APPEND-ONLY, AND NOT A COUNTER. The counters in cost_tracker.go are
 // read-modify-write: two hosts recording turns for one account both read the
@@ -99,7 +99,7 @@ const (
 	consumptionAgentKeyspace = "orch/costagent/"
 
 	// consumptionProjectKeyspace and consumptionTenantKeyspace are the
-	// project and tenant quota planes (go-quicbaas#1058, ruling F2): the same
+	// project and tenant quota planes: the same
 	// record, keyed by project or by tenant and by the moment it occurred, so
 	// a project's or a tenant's window — and a time-ranged insight — costs
 	// what the window is worth rather than what the history is worth.
@@ -197,15 +197,14 @@ type ConsumptionEntry struct {
 	// that drew on no pooled account — local inference on an operator's own
 	// hardware, or a CLI that authenticates itself.
 	//
-	// OPTIONAL SINCE go-quicbaas#1058, and deliberately so. The owner's
-	// 2026-09-23 request is that every model the factory runs is tracked,
-	// local inference included; an unpooled turn used to be dropped here and
-	// the factory's triage and local review spend was invisible. Such an
-	// entry is written to the attribution chain and is NOT written to the
-	// account quota plane: an allowance belongs to an account, and a turn
-	// that drew on none drew on no allowance. It is never filed under a
-	// placeholder account, which would make local inference look like the
-	// tenant's largest pooled spender and let an account cap refuse it.
+	// OPTIONAL, and deliberately so. Every model the factory runs is tracked,
+	// local inference included; dropping an unpooled turn would make the spend of
+	// triage and local review invisible. Such an entry is written to the
+	// attribution chain and is NOT written to the account quota plane: an
+	// allowance belongs to an account, and a turn that drew on none drew on no
+	// allowance. It is never filed under a placeholder account, which would
+	// make local inference look like the tenant's largest pooled spender and
+	// let an account cap refuse it.
 	AccountID string `json:"account_id,omitempty"`
 
 	// Engine and Model identify what served the turn. Both are required — a
@@ -262,7 +261,7 @@ type ConsumptionEntry struct {
 	// does not. Its zero tokens are an ABSENCE, not a measurement, so a
 	// roll-up counts it as incomplete money coverage (see
 	// ConsumptionTotals.add) rather than letting a subtotal over it read as
-	// complete (go-quicbaas#1058 review).
+	// complete.
 	Unmeasured bool `json:"unmeasured,omitempty"`
 
 	// EquivalentMicros is what the turn's tokens cost at list price, in
@@ -431,7 +430,7 @@ type ConsumptionScope struct {
 	//
 	// A RANGE IS A FILTER ON TIME, NOT ANOTHER PATH LEVEL. A tenant scope is
 	// answered from the tenant quota plane and a project scope from the
-	// project quota plane (go-quicbaas#1058, ruling F2), so its cost is
+	// project quota plane, so its cost is
 	// proportional to the range rather than to the history; a deeper scope is
 	// already a small subtree and is scanned and filtered.
 	From time.Time
