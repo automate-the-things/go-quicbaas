@@ -515,7 +515,7 @@ func tenantRedirectOrigin(t *testing.T, target func(*httptest.Server) string, su
 
 // TestTenantClient_BearerRedirects pins that a bearer-carrying tenant verb
 // never follows a redirect to plaintext http or to another host:port: the
-// call fails with ErrInsecureRedirect (CodeForbidden) and the bearer never
+// call fails with transport.ErrInsecureRedirect (CodeForbidden) and the bearer never
 // reaches the target. A same-host https redirect is still followed.
 func TestTenantClient_BearerRedirects(t *testing.T) {
 	rows := []struct {
