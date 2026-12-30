@@ -60,7 +60,9 @@ func (c *restartControlPlane) PushEvents(stream pb.OrchestratorService_PushEvent
 		if err != nil {
 			return nil
 		}
-		ack := &pb.PushEventAck{Status: "ok", Detail: orchestration.NodeRestartAckTaken}
+		// The control plane names the event it answers, as the forwarder's
+		// streams need to match the answer to their event.
+		ack := &pb.PushEventAck{SessionId: req.SessionId, Sequence: req.Sequence, Status: "ok", Detail: orchestration.NodeRestartAckTaken}
 		c.mu.Lock()
 		c.reports = append(c.reports, req)
 		if next := c.script[req.SessionId]; len(next) > 0 {
