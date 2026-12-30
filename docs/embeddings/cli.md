@@ -23,6 +23,9 @@ see [the multiprotocol CLI page](../multiprotocol-api/cli.md).
 - `--metadata` is a JSON object. `--input-type` is `document`, `query` or `code`.
 - `batch` takes an array of strings, or of objects with `id` and `text`. Plain
   strings get the IDs `item-0`, `item-1` and so on.
+- `providers` leaves out a provider that is turned off. With
+  `--include-unavailable` it is listed with the status `unavailable`.
+  `provider info` always shows it, with the last error `disabled`.
 - `--cache-bypass` is sent to the server, which ignores it.
 - `cache clear` prints the number of cached entries. It removes none, and
   ignores `--provider`.

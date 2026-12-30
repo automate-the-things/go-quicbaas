@@ -15,6 +15,7 @@ package iam
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -23,6 +24,7 @@ import (
 
 	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
+	"github.com/jeremyhahn/go-quicbaas/pkg/testutil/poll"
 )
 
 // poolMockKVStore is a test implementation of interfaces.KVStore for pool tests.
@@ -419,8 +421,13 @@ func TestPoolConcurrentAccess(t *testing.T) {
 	defer pool.Close()
 
 	var wg sync.WaitGroup
-	errors := make(chan error, 100)
+	errors := make(chan error, 200)
 	operations := 50
+
+	// Every worker keeps its connection until all five are in use, so the
+	// other workers have to wait for one to come back.
+	var held atomic.Int32
+	saturated := make(chan struct{})
 
 	for i := 0; i < operations; i++ {
 		wg.Add(1)
@@ -440,8 +447,14 @@ func TestPoolConcurrentAccess(t *testing.T) {
 				errors <- err
 			}
 
-			// Small delay to simulate processing
-			time.Sleep(time.Millisecond)
+			if held.Add(1) == 5 {
+				close(saturated)
+			}
+			select {
+			case <-saturated:
+			case <-time.After(10 * time.Second):
+				errors <- &dberrors.MessageError{Message: "the pool never had all connections in use"}
+			}
 
 			if err := pool.Put(conn); err != nil {
 				errors <- err
@@ -648,15 +661,9 @@ func TestPoolHealthCheck(t *testing.T) {
 	}
 	defer pool.Close()
 
-	// Wait for the first health-check tick, up to a generous deadline
-	deadline := time.Now().Add(5 * time.Second)
-	for healthCheckCalls.Load() == 0 && time.Now().Before(deadline) {
-		time.Sleep(10 * time.Millisecond)
-	}
-
-	if healthCheckCalls.Load() == 0 {
-		t.Error("expected health check to be called")
-	}
+	// The health check loop runs on its own ticker; wait for its first call.
+	poll.Until(t, 5*time.Second, func() bool { return healthCheckCalls.Load() > 0 },
+		"the health checker to be called")
 }
 
 // TestPoolHealthCheckFailure tests handling of health check failures.
@@ -694,13 +701,18 @@ func TestPoolHealthCheckFailure(t *testing.T) {
 	// Mark health check to fail
 	healthCheckFails.Store(true)
 
-	// Wait for health check to run
-	time.Sleep(100 * time.Millisecond)
+	// Wait until the health check loop has marked the connection unhealthy
+	unhealthyID := conn.ID()
+	poll.Until(t, 5*time.Second, func() bool { return !conn.IsHealthy() },
+		"the pooled connection to be marked unhealthy")
 
 	// We should still be able to get connections (they get replaced)
 	conn, err = pool.Get(ctx)
 	if err != nil {
 		t.Fatalf("failed to get connection after health check failure: %v", err)
+	}
+	if conn.ID() == unhealthyID {
+		t.Error("expected Get to replace the unhealthy connection")
 	}
 	pool.Put(conn)
 }
@@ -972,7 +984,7 @@ func TestPoolMaxLifetime(t *testing.T) {
 	pool, err := NewStoragePool(ctx,
 		WithMinConns(1),
 		WithMaxConns(2),
-		WithMaxLifetime(50*time.Millisecond), // Short lifetime for testing
+		WithMaxLifetime(time.Hour),
 		WithHealthCheckFreq(0),
 		WithFactory(func(ctx context.Context) (interfaces.KVStore, error) {
 			createCount.Add(1)
@@ -993,13 +1005,28 @@ func TestPoolMaxLifetime(t *testing.T) {
 	}
 	pool.Put(conn1)
 
-	// Wait for connection to age past max lifetime
-	time.Sleep(100 * time.Millisecond)
+	// A connection younger than max lifetime is handed out again
+	impl := pool.(*storagePool)
+	impl.ageSkew.Store(int64(30 * time.Minute))
+	young, err := pool.Get(ctx)
+	if err != nil {
+		t.Fatalf("failed to get connection before max lifetime: %v", err)
+	}
+	if young.ID() != conn1.ID() || createCount.Load() != initialCount {
+		t.Error("connection was recycled before max lifetime")
+	}
+	pool.Put(young)
+
+	// Age the connection past max lifetime
+	impl.ageSkew.Store(int64(2 * time.Hour))
 
 	// Get another connection - should trigger recycling
 	conn2, err := pool.Get(ctx)
 	if err != nil {
 		t.Fatalf("failed to get second connection: %v", err)
+	}
+	if conn2.ID() == conn1.ID() {
+		t.Error("connection was handed out after max lifetime")
 	}
 	pool.Put(conn2)
 
@@ -1247,11 +1274,11 @@ func TestNewStoragePoolWithConfigValidationError(t *testing.T) {
 func TestPerformMaintenance(t *testing.T) {
 	ctx := context.Background()
 
-	// Create pool with short idle time
 	pool, err := NewStoragePool(ctx,
 		WithMinConns(0), // No minimum so we can test cleanup
 		WithMaxConns(5),
-		WithMaxIdleTime(10*time.Millisecond),
+		WithMaxIdleTime(time.Hour),
+		WithMaxLifetime(0), // Only idleness may close a connection here
 		WithHealthCheckFreq(0),
 		WithFactory(func(ctx context.Context) (interfaces.KVStore, error) {
 			return newPoolMockKVStore(), nil
@@ -1277,11 +1304,16 @@ func TestPerformMaintenance(t *testing.T) {
 		pool.Put(conn)
 	}
 
-	// Wait for connections to become idle
-	time.Sleep(50 * time.Millisecond)
-
-	// Call performMaintenance directly
+	// Connections idle for less than MaxIdleTime stay
 	impl := pool.(*storagePool)
+	impl.ageSkew.Store(int64(30 * time.Minute))
+	impl.performMaintenance()
+	if closed := pool.Stats().MaxIdleTimeClosed; closed != 0 {
+		t.Errorf("expected no connection to be closed before max idle time, got %d", closed)
+	}
+
+	// Age the connections past max idle time, then run maintenance directly
+	impl.ageSkew.Store(int64(2 * time.Hour))
 	impl.performMaintenance()
 
 	// After maintenance, idle connections exceeding MaxIdleTime should be closed
@@ -1328,9 +1360,7 @@ func TestPerformMaintenanceRefillMinConns(t *testing.T) {
 		conn.Close()
 	}
 
-	// Wait a moment for stats to update
-	time.Sleep(10 * time.Millisecond)
-
+	// Close removes each connection from the pool before it returns.
 	stats := pool.Stats()
 	if stats.TotalConns != 0 {
 		t.Errorf("expected 0 total connections after closing, got %d", stats.TotalConns)
@@ -1376,7 +1406,7 @@ func TestPoolGetRecyclesOnFactoryError(t *testing.T) {
 	pool, err := NewStoragePool(ctx,
 		WithMinConns(1),
 		WithMaxConns(2),
-		WithMaxLifetime(10*time.Millisecond), // Short lifetime to trigger recycling
+		WithMaxLifetime(time.Hour),
 		WithAcquireTimeout(500*time.Millisecond),
 		WithHealthCheckFreq(0),
 		WithFactory(func(ctx context.Context) (interfaces.KVStore, error) {
@@ -1399,16 +1429,18 @@ func TestPoolGetRecyclesOnFactoryError(t *testing.T) {
 	}
 	pool.Put(conn)
 
-	// Wait for connection to age
-	time.Sleep(50 * time.Millisecond)
+	// Age the connection past max lifetime
+	pool.(*storagePool).ageSkew.Store(int64(2 * time.Hour))
 
 	// Make factory fail
 	failFactory.Store(true)
 
-	// Try to get connection - should retry and eventually fail
+	// The expired connection is refused and cannot be replaced, so Get
+	// retries until the acquire timeout
 	_, err = pool.Get(ctx)
-	// This may or may not error depending on timing
-	// The key is that it doesn't hang
+	if !errors.Is(err, ErrPoolExhausted) {
+		t.Errorf("expected ErrPoolExhausted, got %v", err)
+	}
 }
 
 // TestPoolOptionError tests that option errors are returned during pool creation.
