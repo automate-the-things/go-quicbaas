@@ -25,10 +25,9 @@ import (
 // A provider that refuses the account's credential outright (401, "token is
 // expired", "refresh token already used", "sign in again") is a different
 // failure from a limit: nothing lifts it at a reset time. Only a person who
-// logs the account in again does. Before this, such a turn failed with
-// "codex (8591 bytes of stderr withheld)", the account stayed `active`, and
-// every review dispatch walked into the same refusal every five minutes
-// (go-codec watcher, 2026-09-28).
+// logs the account in again does. Unclassified, such a turn fails with its
+// stderr withheld, the account stays `active`, and every later dispatch draws
+// the same account and walks into the same refusal.
 //
 // THE CLASSIFICATION HAPPENS WHERE THE PROCESS RAN, as for a limit
 // (account_limit_evidence.go). The backend that read the CLI's stderr decides,
