@@ -55,6 +55,8 @@ type probeUnit struct {
 	// dir holds the program and out, the directory the unit may write.
 	dir, out string
 	notify   string
+	// leaf, when set, is the cgroup the unit is born into.
+	leaf *os.File
 }
 
 func newProbeUnit(t *testing.T) *probeUnit {
@@ -113,7 +115,11 @@ func copyFile(t *testing.T, from, to string, mode os.FileMode) {
 
 func (p *probeUnit) launch(t *testing.T) (unit.Child, error) {
 	t.Helper()
-	child, err := new(unit.ExecLauncher).Launch(t.Context(), unit.Spec{Definition: p.def, CgroupFD: -1, NotifySocket: p.notify})
+	spec := unit.Spec{Definition: p.def, CgroupFD: -1, NotifySocket: p.notify}
+	if p.leaf != nil {
+		spec.CgroupFD = int(p.leaf.Fd())
+	}
+	child, err := new(unit.ExecLauncher).Launch(t.Context(), spec)
 	if err == nil {
 		t.Cleanup(func() {
 			_ = child.Signal(syscall.SIGKILL)
@@ -329,6 +335,38 @@ func TestProcessUnit_CannotGainAPrivilege(t *testing.T) {
 	assert.Equal(t, "1", status(t, pid)["NoNewPrivs"])
 	assert.Equal(t, strconv.Itoa(int(unitUser.UID)), report.Exec, "a set-user-id program of root's")
 	assert.Equal(t, unix.EPERM.Error(), report.SetUID)
+}
+
+// TestProcessUnit_IsBornIntoItsLeaf proves that the child step does not take
+// the unit out of the cgroup that holds its limits.
+func TestProcessUnit_IsBornIntoItsLeaf(t *testing.T) {
+	p := newProbeUnit(t)
+	leaf, err := os.MkdirTemp("/sys/fs/cgroup", "unit-")
+	require.NoError(t, err)
+	// Registered before the launch, so it runs once the unit has ended.
+	t.Cleanup(func() { assert.NoError(t, os.Remove(leaf)) })
+	p.leaf = open(t, leaf)
+	pid, _ := p.run(t)
+	data, err := os.ReadFile(filepath.Join(leaf, "cgroup.procs"))
+	require.NoError(t, err)
+	assert.Equal(t, []string{strconv.Itoa(pid)}, strings.Fields(string(data)))
+}
+
+// TestProcessUnit_ALaunchCutShortLeavesNothing ends the launch's context while
+// the child step confines itself.
+func TestProcessUnit_ALaunchCutShortLeavesNothing(t *testing.T) {
+	p := newProbeUnit(t)
+	ctx, cancel := context.WithTimeout(t.Context(), time.Millisecond)
+	defer cancel()
+	_, err := new(unit.ExecLauncher).Launch(ctx, unit.Spec{Definition: p.def, CgroupFD: -1})
+	var failed *unit.UnitLaunchError
+	require.ErrorAs(t, err, &failed)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	_, err = syscall.Wait4(-1, nil, syscall.WNOHANG, nil)
+	require.ErrorIs(t, err, syscall.ECHILD, "the child step is left")
+	left, err := os.ReadDir(p.out)
+	require.NoError(t, err)
+	assert.Empty(t, left, "the program ran")
 }
 
 func TestProcessUnit_RunsTheOpenedFile(t *testing.T) {
