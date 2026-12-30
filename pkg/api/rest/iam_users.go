@@ -216,8 +216,9 @@ func (h *IAMHandler) CreateUser(w http.ResponseWriter, r *http.Request) {
 
 	// The caller must hold every permission the named roles grant (#2866).
 	// The roles are held from the decision until the create returns, so none
-	// changes between them (iam.HoldRoleGrants).
-	if len(req.Roles) > 0 {
+	// changes between them (iam.HoldRoleGrants). A request naming no role
+	// grants nothing and is refused below, before anything is written.
+	if hasNamedRole(req.Roles) {
 		defer iam.HoldRoleGrants(req.Roles)()
 		if !h.server.authorizeRoleIDsCeiling(ctx, w, r, store, tenantID, req.Roles) {
 			return
