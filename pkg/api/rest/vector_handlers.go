@@ -1498,59 +1498,8 @@ func (s *Server) HandleGetCompactionProgress(w http.ResponseWriter, r *http.Requ
 // larger page size would make a full page look like the last one.
 const maxExportPageSize = 1000
 
-// maxExportBytes bounds the memory one export holds before its status is
-// written. exportVectorOverhead is what a vector adds beside its values and
-// metadata: its record, its map headers and its entry among the exported IDs.
-const (
-	maxExportBytes       = 256 << 20
-	exportVectorOverhead = 256
-)
-
-// ExportTooLargeError reports an export refused because it would hold more
-// than MaxBytes in memory.
-type ExportTooLargeError struct {
-	MaxBytes int64
-}
-
-func (e *ExportTooLargeError) Error() string {
-	return "export too large: the limit is " + strconv.FormatInt(e.MaxBytes, 10) + " bytes; narrow it with metadata_filters"
-}
-
-// exportVectorBytes estimates the memory vec holds while an export is read.
-func exportVectorBytes(vec *service.VectorData) int {
-	size := exportVectorOverhead + 4*len(vec.Vector)
-	return size + metadataValueBytes(vec.Metadata)
-}
-
-// metadataValueBytes estimates the memory a metadata value holds, nested
-// values included. Each value costs its interface and map or slice slot too.
-func metadataValueBytes(value interface{}) int {
-	const slot = 32
-	size := slot
-	switch v := value.(type) {
-	case string:
-		size += len(v)
-	case []byte:
-		size += len(v)
-	case []string:
-		for _, item := range v {
-			size += slot + len(item)
-		}
-	case []interface{}:
-		for _, item := range v {
-			size += metadataValueBytes(item)
-		}
-	case map[string]interface{}:
-		for key, item := range v {
-			size += len(key) + metadataValueBytes(item)
-		}
-	}
-	return size
-}
-
 // HandleExportVectors exports vectors from a namespace. Every vector is
-// exported once. An export that would hold more than maxExportBytes is
-// refused with 413; metadata_filters narrow it.
+// exported once.
 func (s *Server) HandleExportVectors(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	namespace := chi.URLParam(r, "namespace")
@@ -1585,7 +1534,6 @@ func (s *Server) HandleExportVectors(w http.ResponseWriter, r *http.Request) {
 	var vectors []*service.VectorData
 	seen := make(map[uint64]struct{})
 	offset := 0
-	held := 0
 
 	for {
 		searchReq := &service.SearchByMetadataRequest{
@@ -1612,11 +1560,6 @@ func (s *Server) HandleExportVectors(w http.ResponseWriter, r *http.Request) {
 		for _, vec := range searchResp.Results {
 			if _, ok := seen[vec.ID]; ok {
 				continue
-			}
-			held += exportVectorBytes(vec)
-			if held > maxExportBytes {
-				RespondError(w, r, http.StatusRequestEntityTooLarge, &ExportTooLargeError{MaxBytes: maxExportBytes})
-				return
 			}
 			seen[vec.ID] = struct{}{}
 			vectors = append(vectors, vec)
