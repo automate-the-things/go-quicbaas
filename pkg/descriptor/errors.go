@@ -21,6 +21,10 @@ var (
 	ErrNotFound = errors.New("descriptor: object not found")
 	// ErrStore wraps a Store failure.
 	ErrStore = errors.New("descriptor: store failure")
+	// ErrNotAtomic is returned when the tenant's store cannot commit a set
+	// in one guarded batch. Nothing was stored, and the store never falls
+	// back to single writes.
+	ErrNotAtomic = fmt.Errorf("%w: the tenant's store cannot commit a guarded batch", ErrStore)
 	// ErrRegistry is returned for a kind that cannot be registered.
 	ErrRegistry = errors.New("descriptor: kind registration refused")
 	// ErrOtherSet is the class of OtherSetError.

@@ -14,100 +14,188 @@
 package descriptor
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
-	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
+	qrdbkvstore "github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
-	"github.com/jeremyhahn/go-quicbaas/pkg/cas"
 	"github.com/jeremyhahn/go-quicbaas/pkg/provenance"
-	"github.com/jeremyhahn/go-quicbaas/pkg/serviceplane"
 )
 
-// The shard's qrdb reader is the store's reader in a node.
-var _ Reader = serviceplane.QRDBReader(nil)
+// memStore is one tenant's go-qrdb store: a memory store, which has no
+// guarded batch, with go-qrdb's guarded batch added. A batch lands whole or
+// not at all, under one mutex. It can be made to fail a read and a batch.
+type memStore struct {
+	*qrdbkvstore.MemoryKVStore
 
-// fakeShard is one go-qrdb shard: a batch lands whole or not at all.
-type fakeShard struct {
-	transport.KVClient // the methods cas.Writer.Commit does not call
-
-	data     map[string][]byte
+	mu       sync.Mutex
 	getErr   error
 	batchErr error
+	reversed bool // scan in reverse key order, as a store may
 }
 
-func (s *fakeShard) Get(_ context.Context, key string, _ ...transport.ReadOption) ([]byte, error) {
-	if s.getErr != nil {
-		return nil, s.getErr
-	}
-	if v, ok := s.data[key]; ok {
-		return v, nil
-	}
-	return nil, &transport.KeyNotFoundError{Key: key}
+var _ qrdbkvstore.MultiGuardedBatchKVStore = (*memStore)(nil)
+
+func newMemStore() *memStore {
+	return &memStore{MemoryKVStore: qrdbsdk.NewMemoryKVStore()}
 }
 
-func (s *fakeShard) ExecuteBatch(_ context.Context, ops []transport.Op, _ ...transport.WriteOption) (*transport.BatchResponse, error) {
-	if s.batchErr != nil {
-		return nil, s.batchErr
+func (m *memStore) Get(ctx context.Context, key string) ([]byte, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.getErr != nil {
+		return nil, m.getErr
 	}
-	for _, op := range ops {
-		if op.Type == transport.OpDelete {
-			delete(s.data, string(op.Key))
-			continue
+	return m.MemoryKVStore.Get(ctx, key)
+}
+
+func (m *memStore) Scan(ctx context.Context, prefix string, fn func(string, []byte) error) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.getErr != nil {
+		return m.getErr
+	}
+	if !m.reversed {
+		return m.MemoryKVStore.Scan(ctx, prefix, fn)
+	}
+	keys, err := m.MemoryKVStore.List(ctx, prefix)
+	if err != nil {
+		return err
+	}
+	slices.Sort(keys)
+	for _, k := range slices.Backward(keys) {
+		v, err := m.MemoryKVStore.Get(ctx, k)
+		if err != nil {
+			return err
 		}
-		s.data[string(op.Key)] = op.Value
-	}
-	return &transport.BatchResponse{}, nil
-}
-
-// shardReader is the store's view of a fakeShard.
-type shardReader struct{ s *fakeShard }
-
-func (r shardReader) Get(ctx context.Context, key string) ([]byte, error) {
-	v, err := r.s.Get(ctx, key)
-	var missing *transport.KeyNotFoundError
-	if errors.As(err, &missing) {
-		return nil, nil
-	}
-	return v, err
-}
-
-func (r shardReader) Scan(_ context.Context, prefix string, fn func(string, []byte) error) error {
-	if r.s.getErr != nil {
-		return r.s.getErr
-	}
-	for _, k := range slices.Sorted(maps.Keys(r.s.data)) {
-		if strings.HasPrefix(k, prefix) {
-			if err := fn(k, r.s.data[k]); err != nil {
-				return err
-			}
+		if err := fn(k, v); err != nil {
+			return err
 		}
 	}
 	return nil
 }
 
-// store returns the store a single node builds over the shard: pkg/cas over
-// its local transactor.
-func (s *fakeShard) store(t *testing.T) *KVStore {
-	t.Helper()
-	tx, err := cas.NewLocalTransactor(s, s)
-	if err != nil {
-		t.Fatal(err)
+func (m *memStore) PutAllIfUnchanged(ctx context.Context, guardKey string, guardValue []byte, writes []qrdbkvstore.KV) (bool, error) {
+	return m.PutAllIfAllUnchanged(ctx, []qrdbkvstore.Guard{{Key: guardKey, Value: guardValue}}, writes)
+}
+
+// PutAllIfAllUnchanged writes every write while every guard holds: a nil
+// guard value means the key must be absent, any other the key must hold it.
+func (m *memStore) PutAllIfAllUnchanged(ctx context.Context, guards []qrdbkvstore.Guard, writes []qrdbkvstore.KV) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.batchErr != nil {
+		return false, m.batchErr
 	}
-	guard, err := cas.NewWriter(tx, s, nil)
-	if err != nil {
-		t.Fatal(err)
+	for _, g := range guards {
+		v, err := m.MemoryKVStore.Get(ctx, g.Key)
+		if err != nil {
+			return false, err
+		}
+		if (g.Value == nil) != (v == nil) || !bytes.Equal(g.Value, v) {
+			return false, nil
+		}
 	}
-	st, err := NewKVStore(guard, shardReader{s})
-	if err != nil {
-		t.Fatal(err)
+	for _, w := range writes {
+		if err := m.MemoryKVStore.Put(ctx, w.Key, w.Value); err != nil {
+			return false, err
+		}
+	}
+	return true, nil
+}
+
+// tenantStores resolves each tenant to its own store, made on first use. It
+// can be made to fail a resolve, and counts them.
+type tenantStores struct {
+	mu       sync.Mutex
+	stores   map[string]qrdbsdk.KVStore
+	err      error
+	resolved int
+}
+
+var _ qrdbsdk.TenantStoreResolver = (*tenantStores)(nil)
+
+func (r *tenantStores) Resolve(_ context.Context, tenant string) (qrdbsdk.KVStore, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.resolved++
+	if r.err != nil {
+		return nil, r.err
+	}
+	return r.storeLocked(tenant), nil
+}
+
+func (r *tenantStores) storeLocked(tenant string) qrdbsdk.KVStore {
+	if r.stores == nil {
+		r.stores = map[string]qrdbsdk.KVStore{}
+	}
+	st, ok := r.stores[tenant]
+	if !ok {
+		st = newMemStore()
+		r.stores[tenant] = st
 	}
 	return st
+}
+
+// set makes tenant resolve to st from now on.
+func (r *tenantStores) set(tenant string, st qrdbsdk.KVStore) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.storeLocked(tenant)
+	r.stores[tenant] = st
+}
+
+// mem returns the memory store of tenant.
+func (r *tenantStores) mem(t *testing.T, tenant string) *memStore {
+	t.Helper()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	m, ok := r.storeLocked(tenant).(*memStore)
+	if !ok {
+		t.Fatalf("tenant %q does not resolve to a memory store", tenant)
+	}
+	return m
+}
+
+// content is the whole content of one store.
+func content(t *testing.T, st qrdbsdk.KVStore) string {
+	t.Helper()
+	var b strings.Builder
+	scan := st.Scan
+	if m, ok := st.(*memStore); ok {
+		scan = m.MemoryKVStore.Scan
+	}
+	if err := scan(context.Background(), "", func(k string, v []byte) error {
+		b.WriteString(k + "=" + string(v) + "\n")
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return b.String()
+}
+
+// snapshot is the content of every tenant's store.
+func (r *tenantStores) snapshot(t *testing.T) string {
+	t.Helper()
+	r.mu.Lock()
+	stores := maps.Clone(r.stores)
+	r.mu.Unlock()
+	var b strings.Builder
+	for _, tn := range slices.Sorted(maps.Keys(stores)) {
+		if c := content(t, stores[tn]); c != "" {
+			b.WriteString("[" + tn + "]\n" + c)
+		}
+	}
+	return b.String()
 }
 
 func TestKVStoreTenantScope(t *testing.T) {
@@ -123,18 +211,18 @@ func TestKVStoreTenantScope(t *testing.T) {
 	if _, err := f.store.Get(f.ctx, "t1", Ref{Kind: "Service", Name: "a", Namespace: "default"}); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("absent: %v", err)
 	}
-	if _, err := NewKVStore(nil, nil); !errors.Is(err, ErrStore) {
+	if _, err := NewKVStore(nil); !errors.Is(err, ErrStore) {
 		t.Fatalf("unconfigured: %v", err)
 	}
 }
 
 func TestKVStoreReadFailureWrapped(t *testing.T) {
 	f := newFixture(t)
-	f.shard.getErr = errors.New("shard down")
-	if _, err := f.store.Get(f.ctx, "t1", Ref{Kind: "K", Name: "a", Namespace: "default"}); !errors.Is(err, ErrStore) || !strings.Contains(err.Error(), "shard down") {
+	f.stores.mem(t, "t1").getErr = errors.New("store down")
+	if _, err := f.store.Get(f.ctx, "t1", Ref{Kind: "K", Name: "a", Namespace: "default"}); !errors.Is(err, ErrStore) || !strings.Contains(err.Error(), "store down") {
 		t.Fatalf("get: %v", err)
 	}
-	if _, err := f.store.List(f.ctx, "t1"); !errors.Is(err, ErrStore) || !strings.Contains(err.Error(), "shard down") {
+	if _, err := f.store.List(f.ctx, "t1"); !errors.Is(err, ErrStore) || !strings.Contains(err.Error(), "store down") {
 		t.Fatalf("list: %v", err)
 	}
 }
@@ -145,15 +233,6 @@ func TestDecodeObjectKeepsTheCause(t *testing.T) {
 	if !errors.Is(err, ErrStore) || !errors.As(err, &syntax) {
 		t.Fatalf("want ErrStore and *json.SyntaxError, got %v", err)
 	}
-}
-
-// snapshot is the shard's whole content.
-func (s *fakeShard) snapshot() string {
-	var b strings.Builder
-	for _, k := range slices.Sorted(maps.Keys(s.data)) {
-		b.WriteString(k + "=" + string(s.data[k]) + "\n")
-	}
-	return b.String()
 }
 
 // docs signs documents of tenant t1.
@@ -180,12 +259,12 @@ func (f *fixture) apply(set string, prune bool, docs ...string) string {
 // the refusal stored or removed anything.
 func (f *fixture) refused(want error, set string, docs ...string) error {
 	f.t.Helper()
-	before := f.shard.snapshot()
+	before := f.stores.snapshot(f.t)
 	_, err := f.app.Apply(f.ctx, "t1", set, f.docs(docs...), true)
 	if !errors.Is(err, want) {
 		f.t.Fatalf("Apply() error = %v, want %v", err, want)
 	}
-	if after := f.shard.snapshot(); after != before {
+	if after := f.stores.snapshot(f.t); after != before {
 		f.t.Fatalf("a refused apply changed the store:\n%s\nwas\n%s", after, before)
 	}
 	return err
@@ -198,9 +277,10 @@ func svcRef(name string) Ref {
 func TestApplySet_FailureMidCommitLeavesTheWholeSetOrNone(t *testing.T) {
 	f := newFixture(t, "t1")
 	f.apply("", false, svc("a", "x"), svc("b", "x"))
-	f.shard.batchErr = errors.New("commit failed")
-	f.refused(f.shard.batchErr, "", svc("a", "y"), svc("c", "x"))
-	f.shard.batchErr = nil
+	store := f.stores.mem(t, "t1")
+	store.batchErr = errors.New("commit failed")
+	f.refused(store.batchErr, "", svc("a", "y"), svc("c", "x"))
+	store.batchErr = nil
 	if got := f.apply("", true, svc("a", "y"), svc("c", "x")); got != "update:Service/a.default,create:Service/c.default,prune:Service/b.default" {
 		t.Fatalf("the apply after the failure did %q", got)
 	}
@@ -243,11 +323,11 @@ func TestApplySet_SameSetTwiceChangesNothing(t *testing.T) {
 	f := newFixture(t, "t1")
 	f.apply("", true, svc("a", "x"), svc("b", "x"))
 	f.apply("", true, svc("a", "x"))
-	before := f.shard.snapshot()
+	before := f.stores.snapshot(f.t)
 	if got := f.apply("", true, svc("a", "x")); got != "unchanged:Service/a.default" {
 		t.Fatalf("the second apply did %q", got)
 	}
-	if f.shard.snapshot() != before {
+	if f.stores.snapshot(f.t) != before {
 		t.Fatal("the second apply wrote to the store")
 	}
 }
@@ -324,11 +404,137 @@ func TestApplySet_FailedCompareStoresNothing(t *testing.T) {
 	}
 	// Another writer class takes the name between the read and the write.
 	f.put("t1", &Object{Ref: svcRef("b"), Writer: Writer{Class: ClassAPI}, Document: []byte(`{}`)})
-	before := f.shard.snapshot()
+	before := f.stores.snapshot(f.t)
 	if err := f.store.commit(f.ctx, "t1", p.held, p.writes); !errors.Is(err, ErrConflict) {
 		t.Fatalf("commit() error = %v, want ErrConflict", err)
 	}
-	if f.shard.snapshot() != before {
+	if f.stores.snapshot(f.t) != before {
 		t.Fatal("a failed compare changed the store")
+	}
+}
+
+// Two tenants that declare the same ref and set name each keep their own
+// records, in their own store, at keys that do not name the tenant.
+func TestKVStore_TenantsKeepTheirOwnRecords(t *testing.T) {
+	f := newFixture(t, "t1", "t2")
+	f.apply("blue", false, svc("a", "x"), svc("b", "x"))
+	if _, err := f.app.Apply(f.ctx, "t2", "blue", []*provenance.Envelope{f.sign("t2", svc("a", "y"))}, false); err != nil {
+		t.Fatal(err)
+	}
+	for tn, image := range map[string]string{"t1": "x", "t2": "y"} {
+		o, err := f.store.Get(f.ctx, tn, svcRef("a"))
+		if err != nil {
+			t.Fatalf("get of %s: %v", tn, err)
+		}
+		if want := `"image":"` + image + `"`; !strings.Contains(string(o.Document), want) || o.Set != "blue" {
+			t.Fatalf("%s reads %+v, want its own document with %s in set blue", tn, o, want)
+		}
+	}
+	ctx := context.Background()
+	for tn, want := range map[string][]string{
+		"t1": {objectKey(svcRef("a")), objectKey(svcRef("b")), setKey("blue")},
+		"t2": {objectKey(svcRef("a")), setKey("blue")},
+	} {
+		keys, err := f.stores.mem(t, tn).MemoryKVStore.List(ctx, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		slices.Sort(keys)
+		slices.Sort(want)
+		if !slices.Equal(keys, want) {
+			t.Fatalf("the store of %s holds %v, want %v", tn, keys, want)
+		}
+	}
+	other, err := f.stores.mem(t, "t2").MemoryKVStore.Get(ctx, objectKey(svcRef("a")))
+	if err != nil || strings.Contains(string(other), `"image":"x"`) {
+		t.Fatalf("the store of t2 holds %s (%v), want none of t1's document", other, err)
+	}
+	if got := f.keysOf("t2"); got != "Service/a.default=descriptor" {
+		t.Fatalf("t2 lists %q", got)
+	}
+}
+
+// A sealed tenant's store is an error on every call, never a tenant that
+// declares nothing, and nothing is written.
+func TestKVStore_SealedTenantIsAnError(t *testing.T) {
+	f := newFixture(t, "t1")
+	f.apply("", false, svc("a", "x"))
+	before := f.stores.snapshot(t)
+	f.stores.err = fmt.Errorf("resolve: %w", qrdbsdk.ErrTenantStoreSealed)
+	sealed := func(what string, err error) {
+		t.Helper()
+		if !errors.Is(err, qrdbsdk.ErrTenantStoreSealed) || !errors.Is(err, ErrStore) {
+			t.Fatalf("%s: error = %v, want ErrStore and ErrTenantStoreSealed", what, err)
+		}
+	}
+	_, err := f.store.Get(f.ctx, "t1", svcRef("a"))
+	sealed("get", err)
+	_, err = f.store.List(f.ctx, "t1")
+	sealed("list", err)
+	_, err = f.app.Diff(f.ctx, "t1", "", nil, true)
+	sealed("diff with prune", err)
+	_, err = f.app.Apply(f.ctx, "t1", "", f.docs(svc("b", "x")), true)
+	sealed("apply", err)
+	f.stores.err = nil
+	if after := f.stores.snapshot(t); after != before {
+		t.Fatalf("a sealed tenant's apply changed the store:\n%s\nwas\n%s", after, before)
+	}
+}
+
+// A store without go-qrdb's guarded batch, or one whose node refuses it, is
+// ErrNotAtomic: the set is never written key by key.
+func TestKVStore_NoGuardedBatchIsNotAtomic(t *testing.T) {
+	t.Run("store without the batch", func(t *testing.T) {
+		f := newFixture(t, "t1")
+		f.stores.set("t1", qrdbsdk.NewMemoryKVStore())
+		f.refused(ErrNotAtomic, "", svc("a", "x"))
+		if got := f.stores.snapshot(t); got != "" {
+			t.Fatalf("the store holds %q", got)
+		}
+	})
+	t.Run("node refuses the batch", func(t *testing.T) {
+		f := newFixture(t, "t1")
+		f.stores.mem(t, "t1").batchErr = &qrdbkvstore.GuardedBatchUnsupportedError{Err: errors.New("no transactions")}
+		err := f.refused(ErrNotAtomic, "", svc("a", "x"))
+		var unsupported *qrdbkvstore.GuardedBatchUnsupportedError
+		if !errors.Is(err, ErrStore) || !errors.As(err, &unsupported) {
+			t.Fatalf("Apply() error = %v, want ErrStore with the node's refusal", err)
+		}
+		if got := f.stores.snapshot(t); got != "" {
+			t.Fatalf("the store holds %q", got)
+		}
+	})
+}
+
+// The store resolves the tenant's store on every call: when the resolver
+// answers another store, the next read reads that one.
+func TestKVStore_ResolvesOnEveryCall(t *testing.T) {
+	f := newFixture(t, "t1")
+	f.apply("", false, svc("a", "x"))
+	first := f.stores.mem(t, "t1")
+	f.stores.set("t1", newMemStore())
+	if got := f.keysOf("t1"); got != "" {
+		t.Fatalf("after the resolver moved on, t1 lists %q from the earlier store", got)
+	}
+	f.stores.set("t1", first)
+	if got := f.keysOf("t1"); got != "Service/a.default=descriptor" {
+		t.Fatalf("t1 lists %q", got)
+	}
+	n := f.stores.resolved
+	if _, err := f.store.Get(f.ctx, "t1", svcRef("a")); err != nil {
+		t.Fatal(err)
+	}
+	if f.stores.resolved != n+1 {
+		t.Fatalf("a read resolved %d times, want once", f.stores.resolved-n)
+	}
+}
+
+// List answers in key order, whatever order the tenant's store scans in.
+func TestKVStore_ListInKeyOrder(t *testing.T) {
+	f := newFixture(t, "t1")
+	f.apply("", false, svc("a", "x"), svc("c", "x"), svc("b", "x"))
+	f.stores.mem(t, "t1").reversed = true
+	if got := f.keysOf("t1"); got != "Service/a.default=descriptor,Service/b.default=descriptor,Service/c.default=descriptor" {
+		t.Fatalf("t1 lists %q", got)
 	}
 }
