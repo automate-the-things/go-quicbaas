@@ -20,6 +20,8 @@ The class says what separates a unit from its neighbours. Whose node it runs on 
 
 go-quicbaas on its own has no confidential node. A tenant that asks for one there gets a typed error that names the missing platform class, and its unit does not run on a standard node instead.
 
+A tenant that asks for nothing runs on whatever node can take its unit. A platform that has confidential nodes puts them first for such a tenant, and a standard node takes the unit where none of them can. The status and the manifest show which it was.
+
 ## Acceptance
 
 This feature is done when all of the following hold.
