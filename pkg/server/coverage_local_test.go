@@ -223,8 +223,7 @@ func TestServer_QRDBBarrierServicer_Local_NilWhenQRDBClientUnset(t *testing.T) {
 func TestServer_QRDBBarrierServicer_Local_NonNilWithPlatformClient(t *testing.T) {
 	srv := withTempServer(t)
 
-	// Phase E: the bare ShardedClient no longer provides a working embedded
-	// transport. Use a real qrdb node so ForShard succeeds.
+	// ForShard succeeds only on a ShardedClient backed by a qrdb node.
 	require.NoError(t, srv.initStandaloneQRDBNode(), "qrdb node init must succeed")
 	t.Cleanup(func() { _ = srv.stopQRDBNode() })
 	srv.qrdbClient = newNodeBackedShardedClient(srv.qrdbNode)
@@ -568,11 +567,6 @@ func TestServer_Start_Local_NonEmbeddedBlocksUntilShutdown(t *testing.T) {
 	require.NoError(t, srv.Shutdown(ctx))
 }
 
-// TODO Phase F: createEmbeddedClient was removed in Phase E; the qrdb node
-// path is always active. Add Phase F integration test asserting that
-// ForShard(shardID) on a node-backed ShardedClient returns a usable client
-// and that the node's storage backend survives a restart.
-
 // TestServer_BuildBarrierCeremonyServices_Local_ForShardErrorFallsBackToNil
 // covers the error branch of buildBarrierCeremonyServices: when the platform
 // shard lookup fails (here because the qrdb client has been closed), the
@@ -615,9 +609,7 @@ func TestServer_GetKVStore_Local_PanicsWhenShardLookupFails(t *testing.T) {
 
 func TestServer_GetKVStore_Local_ReturnsStoreForEmbeddedShard(t *testing.T) {
 	srv := withTempServer(t)
-	// Use a real qrdb node to back the ShardedClient so ForShard succeeds.
-	// Phase E: the bare newDetachedShardedClient() path no longer provides a
-	// working embedded transport — the qrdb node is always required.
+	// ForShard succeeds only on a ShardedClient backed by a qrdb node.
 	require.NoError(t, srv.initStandaloneQRDBNode(), "qrdb node init must succeed")
 	t.Cleanup(func() { _ = srv.stopQRDBNode() })
 	srv.qrdbClient = newNodeBackedShardedClient(srv.qrdbNode)

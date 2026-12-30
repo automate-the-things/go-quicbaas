@@ -19,6 +19,7 @@ import (
 	"strings"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/api"
+	"github.com/jeremyhahn/go-quicbaas/pkg/backup"
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
 )
 
@@ -29,45 +30,11 @@ const (
 	backupBackendsKeyRoot = "object_storage.backends."
 )
 
-// backupSetting is the set of names one store setting is accepted under. The
-// first is the documented one, which errors use.
-type backupSetting []string
-
-var (
-	backupBucket    = backupSetting{"bucket"}
-	backupAccessKey = backupSetting{"access_key", "access_key_id", "accessKey"}
-	backupSecretKey = backupSetting{"secret_key", "secret_access_key", "secretKey"}
-)
-
-// backupRequiredSettings lists, per store type, the settings without which
-// the store cannot be used.
-var backupRequiredSettings = map[string][]backupSetting{
-	backupStoreLocal: {{"path"}},
-	"s3":             {backupBucket, {"region"}},
-	"minio":          {{"endpoint"}, backupBucket, backupAccessKey, backupSecretKey},
-	"gcs":            {backupBucket},
-	"azure": {
-		{"container", "container_name", "containerName"},
-		{"account_name", "accountName"},
-		{"account_key", "accountKey"},
-	},
-}
-
 // backupBooleanSettings are the names of the settings a store reads as a
 // boolean.
 var backupBooleanSettings = map[string]bool{
 	"use_ssl": true, "useSSL": true,
 	"use_path_style": true, "force_path_style": true, "forcePathStyle": true,
-}
-
-// isSet reports whether settings holds a value under any of the names.
-func (b backupSetting) isSet(settings map[string]string) bool {
-	for _, name := range b {
-		if settings[name] != "" {
-			return true
-		}
-	}
-	return false
 }
 
 // backupDestination returns the store type backups go to and every setting
@@ -116,15 +83,8 @@ func backupDestination(cfg *config.Config) (string, map[string]string, error) {
 		}
 	}
 
-	required := backupRequiredSettings[storeType]
-	if storeType == "s3" && (backupAccessKey.isSet(settings) || backupSecretKey.isSet(settings)) {
-		// S3 takes both static keys, or neither and the AWS credential chain.
-		required = []backupSetting{backupBucket, {"region"}, backupAccessKey, backupSecretKey}
-	}
-	for _, setting := range required {
-		if !setting.isSet(settings) {
-			return "", nil, api.NewRequiredFieldError(keyRoot + "." + setting[0])
-		}
+	if missing := backup.MissingStorageSetting(storeType, settings); missing != "" {
+		return "", nil, api.NewRequiredFieldError(keyRoot + "." + missing)
 	}
 	return storeType, settings, nil
 }

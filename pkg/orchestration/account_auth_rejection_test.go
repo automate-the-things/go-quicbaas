@@ -20,8 +20,8 @@ import (
 	"testing"
 )
 
-// codexDeadLoginStderr is what codex-cli 0.155.1 printed on worker-host-2 on
-// 2026-09-28 when its refresh token had already been rotated away.
+// codexDeadLoginStderr is what codex-cli 0.155.1 prints when its refresh token
+// has already been rotated away.
 const codexDeadLoginStderr = `2026-09-28T14:56:39.373586Z ERROR codex_login::auth::manager: Failed to refresh token: 401 Unauthorized: {
 2026-09-28T14:56:39.374434Z ERROR codex_login::auth::manager: Failed to refresh token: Your access token could not be refreshed. Please log out and sign in again.`
 

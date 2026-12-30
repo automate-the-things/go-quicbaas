@@ -131,7 +131,7 @@ func newStateClient(t *testing.T, baseURL string, tenant *stateTenant) *stateCli
 	t.Helper()
 	pool, err := helpers.IntegrationCertPool()
 	require.NoError(t, err, "cluster CA pool")
-	tlsConfig := &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}
+	tlsConfig := &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS13}
 	if tenant != nil {
 		cert, err := tls.X509KeyPair(tenant.certPEM, tenant.keyPEM)
 		require.NoError(t, err, "operator key pair")
@@ -212,7 +212,7 @@ func newLockInfo(id string) lockInfo {
 		ID:        id,
 		Operation: "OperationTypeApply",
 		Who:       "integration@state-backend",
-		Version:   "1.13.13",
+		Version:   "1.13.14",
 		Created:   time.Now().UTC().Format(time.RFC3339Nano),
 	}
 }
@@ -481,6 +481,50 @@ func TestStateBackend_ConcurrentApplyOneHoldsLock(t *testing.T) {
 	status, body = client.lock(t, name, free)
 	require.Equal(t, http.StatusOK, status, "LOCK after the holder finished: %s", body)
 	require.Equal(t, http.StatusOK, client.unlock(t, name, free), "UNLOCK of the lock just taken")
+}
+
+// TestStateBackend_ForceUnlockReleasesAStuckLock leaves a lock behind, as an
+// apply that was killed does: the next apply is refused, tofu force-unlock
+// frees the lock, the apply that lost it can write nothing more, and the next
+// apply takes the lock and stores its state.
+func TestStateBackend_ForceUnlockReleasesAStuckLock(t *testing.T) {
+	tenant := newStateTenant(t, "force")
+	name := uniqueName("force")
+	first := uniqueName("first")
+
+	ws := newTofuWorkspace(t, restEndpoint(), name, tenant)
+	requireNoState(t, tenant, name)
+	ws.initBackend(t)
+	ws.mustRun(t, applyArgs(first, 0)...)
+
+	client := newStateClient(t, restEndpoint(), tenant)
+	status, before := client.getState(t, name)
+	require.Equal(t, http.StatusOK, status, "GET the state: %s", before)
+	stuck := newLockInfo(uniqueName("stuck"))
+	status, body := client.lock(t, name, stuck)
+	require.Equal(t, http.StatusOK, status, "LOCK left behind: %s", body)
+
+	out, err := ws.run(t, applyArgs(uniqueName("blocked"), 0, "-lock-timeout=0s")...)
+	require.Error(t, err, "an apply must not run under the stuck lock:\n%s", out)
+	assert.Contains(t, out, stuck.ID, "the refused apply reports the stuck lock's id")
+
+	ws.mustRun(t, "force-unlock", "-force", "-no-color", stuck.ID)
+
+	// The apply that lost its lock writes nothing more.
+	status, body = client.do(t, http.MethodPost, statePath(name, stuck.ID), []byte(`{"version":4}`), nil)
+	assert.Equal(t, http.StatusConflict, status, "POST under the released lock: %s", body)
+	status, after := client.getState(t, name)
+	require.Equal(t, http.StatusOK, status, "GET the state after the release: %s", after)
+	assert.Equal(t, before, after, "neither the release nor the late write changed the state")
+
+	out, err = ws.run(t, "force-unlock", "-force", "-no-color", stuck.ID)
+	assert.Error(t, err, "force-unlock with no lock held must fail:\n%s", out)
+
+	next := uniqueName("next")
+	ws.mustRun(t, applyArgs(next, 0)...)
+	status, state := client.getState(t, name)
+	require.Equal(t, http.StatusOK, status, "GET the state after the next apply: %s", state)
+	assertStateHolds(t, state, next)
 }
 
 // TestStateBackend_DeleteRemoves deletes a stored state: the state route and

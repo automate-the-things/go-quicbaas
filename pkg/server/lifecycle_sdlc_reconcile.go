@@ -69,14 +69,16 @@ func (s *Server) startSDLCLabelReconcile(hooks *sdlc.Hooks, bindings sdlc.Bindin
 	if !ok {
 		return
 	}
-	if s.orchTaskStore == nil {
+	host := profileHost{s}
+	tasks := host.TaskStore()
+	if tasks == nil {
 		s.logger.Info("sdlc: label reconciliation not started: no task store to compare the forge against")
 		return
 	}
 
 	cfg := s.config.SDLC.LabelReconcile
 	reconciler, err := sdlc.NewLabelReconciler(sdlc.LabelReconcilerConfig{
-		Tenants: tenants, Bindings: bindings, Tasks: s.orchTaskStore, Hooks: hooks,
+		Tenants: tenants, Bindings: bindings, Tasks: tasks, Hooks: hooks,
 		Pacer:        sdlc.NewForgePacer(cfg.ForgeInterval),
 		Reservations: s.sdlcOutcomeReserver(s.durableKVStore()),
 	})
@@ -101,7 +103,8 @@ func (s *Server) sdlcOutcomeReserver(durable interfaces.KVStore) sdlc.OutcomeRes
 		s.logger.Info("sdlc: no durable shared store; outcome comments are idempotent within this node only")
 		return nil
 	}
-	reserver, err := sdlc.NewOutcomeReserver(durable, s.nodeName(), nil)
+	host := profileHost{s}
+	reserver, err := sdlc.NewOutcomeReserver(durable, host.NodeName(), nil)
 	if err != nil {
 		s.logger.WithError(err).Warn("sdlc: outcome reservation unavailable; outcome comments are idempotent within this node only")
 		return nil
@@ -116,11 +119,12 @@ func (s *Server) sdlcOutcomeReserver(durable interfaces.KVStore) sdlc.OutcomeRes
 // narrower reach than the thing it reconciles leaves a class of issues that no
 // pass ever visits, which is the defect wearing a fix's clothes.
 func (s *Server) sdlcReconcileTenants() (orchestration.TenantLister, bool) {
-	if s.iamComponents == nil || s.iamComponents.GetTenantManager() == nil {
+	tenants := (profileHost{s}).Tenants()
+	if tenants == nil {
 		s.logger.Info("sdlc: label reconciliation not started: no tenant manager to enumerate tenants")
 		return nil, false
 	}
-	return &iamTenantLister{tenants: s.iamComponents.GetTenantManager()}, true
+	return tenants, true
 }
 
 // runSDLCLabelReconcile sweeps once at boot and then on a ticker until the
