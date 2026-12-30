@@ -546,7 +546,7 @@ func TestExecuteObjectSetTenantQuotas_WithAllQuotas(t *testing.T) {
 type mockIAMService struct {
 	createTenantFunc func(ctx context.Context, req *service.CreateTenantRequest) (*service.CreateTenantResponse, error)
 	getTenantFunc    func(ctx context.Context, req *service.GetTenantRequest) (*service.GetTenantResponse, error)
-	updateTenantFunc func(ctx context.Context, req *service.UpdateTenantRequest) (*service.UpdateTenantResponse, error)
+	updateTenantFunc func(ctx context.Context, id string, opts iam.UpdateTenantOptions) (*iam.Tenant, error)
 	deleteTenantFunc func(ctx context.Context, req *service.DeleteTenantRequest) (*service.DeleteTenantResponse, error)
 	listTenantsFunc  func(ctx context.Context, req *service.ListTenantsRequest) (*service.ListTenantsResponse, error)
 	provisionFunc    func(ctx context.Context, req *service.IAMProvisionTenantRequest) (*service.IAMProvisionTenantResponse, error)
@@ -593,10 +593,26 @@ func (m *mockIAMService) GetTenant(ctx context.Context, req *service.GetTenantRe
 }
 
 func (m *mockIAMService) UpdateTenant(ctx context.Context, req *service.UpdateTenantRequest) (*service.UpdateTenantResponse, error) {
-	if m.updateTenantFunc != nil {
-		return m.updateTenantFunc(ctx, req)
+	tenant, err := mockTenantManager{svc: m}.UpdateTenant(ctx, req.ID,
+		iam.UpdateTenantOptions{Name: req.Name, Settings: req.Settings, Quotas: req.Quotas})
+	if err != nil {
+		return nil, err
 	}
-	return &service.UpdateTenantResponse{Tenant: &iam.Tenant{ID: req.ID, Name: "updated"}, Timestamp: time.Now()}, nil
+	return &service.UpdateTenantResponse{Tenant: tenant, Timestamp: time.Now()}, nil
+}
+
+// mockTenantManager is the tenant manager of a mockIAMService. The tenant
+// update tool is the only one that calls it.
+type mockTenantManager struct {
+	iam.TenantManager
+	svc *mockIAMService
+}
+
+func (m mockTenantManager) UpdateTenant(ctx context.Context, id string, opts iam.UpdateTenantOptions) (*iam.Tenant, error) {
+	if m.svc.updateTenantFunc != nil {
+		return m.svc.updateTenantFunc(ctx, id, opts)
+	}
+	return &iam.Tenant{ID: id, Name: "updated"}, nil
 }
 
 func (m *mockIAMService) DeleteTenant(ctx context.Context, req *service.DeleteTenantRequest) (*service.DeleteTenantResponse, error) {
@@ -822,6 +838,14 @@ func (m *iamQuicBaaSWrapper) IAM() service.IAMService {
 	return m.iamSvc
 }
 
+func (m *iamQuicBaaSWrapper) GetTenantManager(context.Context) (iam.TenantManager, error) {
+	svc, ok := m.iamSvc.(*mockIAMService)
+	if !ok {
+		return nil, nil
+	}
+	return mockTenantManager{svc: svc}, nil
+}
+
 func newIAMTestRegistry(iamSvc service.IAMService) *ToolRegistry {
 	log, _ := logger.New(logger.LogConfig{Level: "error", Output: "stdout"})
 	wrapper := &iamQuicBaaSWrapper{
@@ -891,15 +915,15 @@ func TestExecuteIAMTool_Routes(t *testing.T) {
 		{"tenant_create_with_optional_fields", "quicbaas_iam_tenant_create", map[string]interface{}{
 			"id":       "custom-id",
 			"name":     "My Tenant",
-			"settings": map[string]interface{}{"key": "val"},
-			"quotas":   map[string]interface{}{"max_users": float64(100)},
+			"settings": map[string]interface{}{"display_name": "Acme"},
+			"quotas":   map[string]interface{}{"max_apps": float64(100)},
 		}},
 		{"tenant_get", "quicbaas_iam_tenant_get", map[string]interface{}{"id": "t1"}},
 		{"tenant_update", "quicbaas_iam_tenant_update", map[string]interface{}{
 			"id":       "t1",
 			"name":     "Updated Name",
-			"settings": map[string]interface{}{"mode": "production"},
-			"quotas":   map[string]interface{}{"max_users": float64(500)},
+			"settings": map[string]interface{}{"authz_mode": "online"},
+			"quotas":   map[string]interface{}{"max_apps": float64(500)},
 		}},
 		{"tenant_delete", "quicbaas_iam_tenant_delete", map[string]interface{}{"id": "t1"}},
 		{"tenant_list", "quicbaas_iam_tenant_list", map[string]interface{}{}},
@@ -1447,7 +1471,7 @@ func newErrorIAMService() *mockIAMService {
 		getTenantFunc: func(_ context.Context, _ *service.GetTenantRequest) (*service.GetTenantResponse, error) {
 			return nil, errIAMTest
 		},
-		updateTenantFunc: func(_ context.Context, _ *service.UpdateTenantRequest) (*service.UpdateTenantResponse, error) {
+		updateTenantFunc: func(context.Context, string, iam.UpdateTenantOptions) (*iam.Tenant, error) {
 			return nil, errIAMTest
 		},
 		deleteTenantFunc: func(_ context.Context, _ *service.DeleteTenantRequest) (*service.DeleteTenantResponse, error) {
