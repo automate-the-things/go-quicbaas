@@ -134,6 +134,7 @@ func TestFederationProviderRESTIdentitySourceOnLinkingProvider(t *testing.T) {
 		{"issuer", `{"issuer":"https://evil.example"}`},
 		{"client_id", `{"client_id":"other"}`},
 		{"token_url", `{"token_url":"https://evil.example/token"}`},
+		{"jwks_url", `{"jwks_url":"https://evil.example/keys"}`},
 	}
 	for _, tc := range refused {
 		t.Run(tc.name, func(t *testing.T) {
@@ -146,6 +147,7 @@ func TestFederationProviderRESTIdentitySourceOnLinkingProvider(t *testing.T) {
 			assert.Equal(t, want.IssuerURL, stored.IssuerURL)
 			assert.Equal(t, want.ClientID, stored.ClientID)
 			assert.Equal(t, want.TokenURL, stored.TokenURL)
+			assert.Equal(t, want.JWKSURL, stored.JWKSURL)
 			assert.True(t, stored.AllowLinking)
 		})
 	}

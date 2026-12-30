@@ -66,6 +66,56 @@ func TestIntegrationComposeRunsOneTaggedTestImage(t *testing.T) {
 	}
 }
 
+// TestIntegrationRunnerCarriesNodePackageBinaries keeps the binaries the
+// node-package tests start (#3522) in the test-runner image: the shard that
+// runs every unnamed package runs test/integration/node-package, which needs
+// the daemon, the daemon built with the TPM simulator, and the CLI.
+func TestIntegrationRunnerCarriesNodePackageBinaries(t *testing.T) {
+	var doc struct {
+		Services map[string]struct {
+			Environment []string `yaml:"environment"`
+		} `yaml:"services"`
+	}
+	if err := yaml.Unmarshal([]byte(readRepoFile(t, "test", "integration", "docker-compose.integration.yml")), &doc); err != nil {
+		t.Fatalf("parse docker-compose.integration.yml: %v", err)
+	}
+	runner, ok := doc.Services["integration-test"]
+	if !ok {
+		t.Fatal("docker-compose.integration.yml has no integration-test service")
+	}
+	for _, want := range []string{
+		"QUICBAASD_BINARY=/usr/local/bin/quicbaasd",
+		"QUICBAASD_TPMSIM_BINARY=/usr/local/bin/quicbaasd-tpmsim",
+		"QUICBAAS_BINARY=/workspace/go-quicbaas/bin/quicbaas",
+	} {
+		if !containsString(runner.Environment, want) {
+			t.Errorf("integration-test does not set %s, which the node-package tests start", want)
+		}
+	}
+
+	src := readRepoFile(t, "test", "integration", "Dockerfile")
+	built := false
+	for _, run := range dockerfileRuns(src) {
+		if strings.Contains(run, "CGO_ENABLED=1") && strings.Contains(run, "tpm_simulator") &&
+			strings.Contains(run, "-o bin/quicbaasd-tpmsim ./cmd/quicbaasd") {
+			built = true
+		}
+	}
+	if !built {
+		t.Error("test/integration/Dockerfile has no CGO_ENABLED=1 build of ./cmd/quicbaasd with tag tpm_simulator into bin/quicbaasd-tpmsim")
+	}
+	copyLine := "COPY --from=builder /workspace/go-quicbaas/bin/quicbaasd-tpmsim /usr/local/bin/quicbaasd-tpmsim"
+	copied := false
+	for _, line := range strings.Split(src, "\n") {
+		if strings.TrimSpace(line) == copyLine {
+			copied = true
+		}
+	}
+	if !copied {
+		t.Errorf("test/integration/Dockerfile does not %s", copyLine)
+	}
+}
+
 // TestIntegrationDockerfilePrebuildsTestBinaries proves the test-runner image
 // compiles the integration test binaries into /go-build-cache without running
 // them, and that the server and CLI builds use a BuildKit Go build-cache mount.

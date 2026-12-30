@@ -21,6 +21,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
 
 	iampb "github.com/jeremyhahn/go-quicbaas/api/proto/iam"
 	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
@@ -300,7 +301,7 @@ func TestIAMServer_ServiceError(t *testing.T) {
 			setup: func(svc *mockIAMService) { svc.On("GetPolicy", mock.Anything, "t-1", "pol").Return(nil, internal) },
 			call: func(srv *IAMServer) error {
 				_, err := srv.UpdatePolicy(ctx, &iampb.UpdatePolicyRequest{
-					TenantId: "t-1", PolicyName: "pol", Description: "never written",
+					TenantId: "t-1", PolicyName: "pol", Description: proto.String("never written"),
 				})
 				return err
 			},
@@ -368,8 +369,12 @@ func TestIAMServer_ServiceError(t *testing.T) {
 			want: codes.NotFound,
 		},
 		{
-			name:  "DeleteAdminAssignment",
-			setup: func(svc *mockIAMService) { svc.On("DeleteAdminAssignment", mock.Anything, "a-1").Return(notFound) },
+			name: "DeleteAdminAssignment",
+			setup: func(svc *mockIAMService) {
+				svc.On("GetAdminAssignment", mock.Anything, "a-1").
+					Return(&iam.AdminAssignment{ID: "a-1", TenantIDs: []string{"t-1"}}, nil)
+				svc.On("DeleteAdminAssignment", mock.Anything, "a-1").Return(notFound)
+			},
 			call: func(srv *IAMServer) error {
 				_, err := srv.DeleteAdminAssignment(ctx, &iampb.DeleteAdminAssignmentRequest{Id: "a-1"})
 				return err

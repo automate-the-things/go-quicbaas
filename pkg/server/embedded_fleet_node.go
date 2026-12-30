@@ -41,8 +41,6 @@ import (
 	"sync"
 	"time"
 
-	"google.golang.org/grpc"
-	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/test/bufconn"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
@@ -207,12 +205,12 @@ func (s *Server) startEmbeddedFleetNode() error {
 	// issuer path is unavailable; the embedded fleet node still starts but without
 	// a hardware-bound identity (acceptable for non-TLS dev deployments).
 	var issuedCertPEM []byte
-	if s.xkmsCA != nil {
-		issuer, issueErr := service.NewXKMSFleetNodeCertIssuer(s.xkmsCA)
+	if ca := s.clientCASnapshot().ca; ca != nil {
+		issuer, issueErr := service.NewXKMSFleetNodeCertIssuer(ca)
 		if issueErr == nil {
 			// The embedded node is reached in-process, never at an address,
 			// so its certificate names only its identity: this host's names
-			// are the control plane's.
+			// are the control plane's. Its OU is the tenant (#1388).
 			cn := "agent-" + nodeID
 			reserved, reservedErr := s.nodeCertReservedNames(context.Background(), embeddedFleetNodeTenantID, cn)
 			var issued *service.IssuedFleetNodeCertificate
@@ -222,8 +220,7 @@ func (s *Server) startEmbeddedFleetNode() error {
 					TenantID: embeddedFleetNodeTenantID,
 					Hostname: cn,
 					Subject: service.FleetNodeCertificateSubject{
-						CommonName:         cn,
-						OrganizationalUnit: service.DefaultFleetNodeCertOU,
+						CommonName: cn,
 					},
 					ValidityDays:  service.DefaultFleetNodeCertValidityDays,
 					ReservedNames: reserved,
@@ -462,7 +459,7 @@ func (s *Server) startEmbeddedFleetNode() error {
 		Kind:         orchestration.FleetNodeKindEmbedded,
 		Status:       orchestration.FleetNodeStatusIdle,
 		Capabilities: caps,
-		Metadata:     buildEmbeddedFleetNodeMetadata(hostname, issuedCertPEM),
+		Metadata:     buildEmbeddedFleetNodeMetadata(hostname, issuedCertPEM, sandboxNetwork),
 	}
 
 	// Register in the fleet registry using the same path remote fleet nodes use.
@@ -617,34 +614,21 @@ func (s *Server) controlPlaneCertNames() ([]string, error) {
 	return service.CertificateNames(leaf), nil
 }
 
-// installEmbeddedBackendDialer registers the embedded fleet node's bufconn dialer
-// with the remote backend pool so the orchestrator dispatches RPCs in-process.
-// The registration is identified by nodeID and keyed to the bufListener.
+// installEmbeddedBackendDialer registers the embedded fleet node's in-memory
+// listener with the remote backend pool so the orchestrator dispatches RPCs
+// in-process. The registration is identified by nodeID and keyed to the
+// bufListener.
 func (s *Server) installEmbeddedBackendDialer(nodeID string, reg *orchestration.FleetNode, bufListener *bufconn.Listener) {
 	if s.embeddedBackendDialers == nil {
-		s.embeddedBackendDialers = make(map[string]func(context.Context, string) (*grpc.ClientConn, error))
+		s.embeddedBackendDialers = make(map[string]*bufconn.Listener)
 	}
-	dialer := func(ctx context.Context, _ string) (*grpc.ClientConn, error) {
-		return grpc.NewClient(
-			"passthrough:///bufconn",
-			grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) {
-				return bufListener.DialContext(ctx)
-			}),
-			grpc.WithTransportCredentials(insecure.NewCredentials()),
-		)
-	}
-	s.embeddedBackendDialers[nodeID] = dialer
+	s.embeddedBackendDialers[nodeID] = bufListener
 
-	// Install the dialer on the existing remote backend pool if it's been
-	// created already. The pool's backendFor method uses ConnDialer when
-	// non-nil; we set it on the registration's Host entry so the pool can
-	// distinguish embedded vs. remote dials.
-	//
-	// The cleanest hook is to override the pool's dialer lookup by injecting
-	// a dialer into the embeddedDialerRegistry that the pool consults before
-	// dialling over TCP. See lifecycle_remote_resolver.go for the pool.
+	// The pool consults embeddedDialerRegistry by the registration's Host
+	// before dialling over TCP, and hands the listener to the backend, which
+	// dials it itself. See lifecycle_remote_resolver.go for the pool.
 	if s.embeddedDialerRegistry != nil {
-		s.embeddedDialerRegistry.Register(reg.Host, dialer)
+		s.embeddedDialerRegistry.Register(reg.Host, bufListener)
 	}
 }
 
@@ -694,14 +678,15 @@ func (s *Server) buildEmbeddedFleetNodeMCPResolver(hostname string, log interfac
 		log.Debug("Embedded agent: MCP disabled; quicbaas MCP preset will not be resolved")
 		return nil
 	}
-	if s.xkmsCA == nil {
+	ca := s.clientCASnapshot().ca
+	if ca == nil {
 		log.Warn("Embedded agent: CA unavailable; quicbaas MCP preset will not be resolved (no agent cert)")
 		return nil
 	}
 
 	endpoint := embeddedFleetNodeMCPEndpoint(&s.config.Server)
 
-	issuer, err := service.NewXKMSFleetNodeCertIssuer(s.xkmsCA)
+	issuer, err := service.NewXKMSFleetNodeCertIssuer(ca)
 	if err != nil {
 		log.Warnf("Embedded agent: MCP preset resolver disabled (cert issuer init failed): %v", err)
 		return nil
@@ -913,10 +898,13 @@ func buildEmbeddedFleetNodeCapabilities(kinds []string, gpuAvailable bool) []str
 // buildEmbeddedFleetNodeMetadata assembles the registration metadata map. We
 // include the cert PEM fingerprint for auditability and mark the fleet node as
 // embedded so operators can identify it in fleet listings.
-func buildEmbeddedFleetNodeMetadata(hostname string, certPEM []byte) map[string]string {
+func buildEmbeddedFleetNodeMetadata(hostname string, certPEM []byte, network orchestration.SandboxNetwork) map[string]string {
 	m := map[string]string{
 		"embedded": "true",
 		"hostname": hostname,
+		// The network this node's sandboxed containers join, which the control
+		// plane decides a spawn's network against.
+		orchestration.FleetNodeSandboxNetworkMetadataKey: string(network),
 	}
 	if len(certPEM) > 0 {
 		// Store a truncated fingerprint, not the full PEM — metadata values
@@ -959,26 +947,28 @@ func buildEmbeddedFleetNodeIdentity(nodeID, tenantID string) *orchestration.Agen
 // Embedded dialer registry
 // =============================================================================
 
-// EmbeddedDialerRegistry holds per-host bufconn dialers for embedded fleet nodes.
-// The remote backend pool consults this registry before attempting a real
-// TCP dial, allowing in-process fleet nodes to bypass the network stack entirely.
+// EmbeddedDialerRegistry holds per-host in-memory listeners for embedded fleet
+// nodes. The remote backend pool consults this registry before attempting a
+// real TCP dial, allowing in-process fleet nodes to bypass the network stack
+// entirely. It holds listeners rather than dial functions so the backend can
+// verify its RPCs stay in-process.
 type EmbeddedDialerRegistry struct {
 	mu      sync.RWMutex
-	dialers map[string]func(ctx context.Context, target string) (*grpc.ClientConn, error)
+	dialers map[string]*bufconn.Listener
 }
 
 // NewEmbeddedDialerRegistry creates an empty registry.
 func NewEmbeddedDialerRegistry() *EmbeddedDialerRegistry {
 	return &EmbeddedDialerRegistry{
-		dialers: make(map[string]func(ctx context.Context, target string) (*grpc.ClientConn, error)),
+		dialers: make(map[string]*bufconn.Listener),
 	}
 }
 
-// Register associates a host key with a bufconn dialer. The host key matches
-// FleetNode.Host so the pool can look up the dialer by host.
-func (r *EmbeddedDialerRegistry) Register(host string, dialer func(ctx context.Context, target string) (*grpc.ClientConn, error)) {
+// Register associates a host key with an in-memory listener. The host key
+// matches FleetNode.Host so the pool can look up the listener by host.
+func (r *EmbeddedDialerRegistry) Register(host string, lis *bufconn.Listener) {
 	r.mu.Lock()
-	r.dialers[host] = dialer
+	r.dialers[host] = lis
 	r.mu.Unlock()
 }
 
@@ -989,8 +979,8 @@ func (r *EmbeddedDialerRegistry) Unregister(host string) {
 	r.mu.Unlock()
 }
 
-// Lookup returns the dialer for host, or (nil, false) when not found.
-func (r *EmbeddedDialerRegistry) Lookup(host string) (func(ctx context.Context, target string) (*grpc.ClientConn, error), bool) {
+// Lookup returns the listener for host, or (nil, false) when not found.
+func (r *EmbeddedDialerRegistry) Lookup(host string) (*bufconn.Listener, bool) {
 	r.mu.RLock()
 	d, ok := r.dialers[host]
 	r.mu.RUnlock()

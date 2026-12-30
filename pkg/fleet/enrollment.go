@@ -61,6 +61,7 @@ import (
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
@@ -165,7 +166,7 @@ type ProductionEnrollerDeps struct {
 
 	// SigningRelay reports whether the daemon's runtime can serve relayed
 	// signing sockets (Runtime.SigningRelayEnabled), advertised on the
-	// register payload as orchestration.FleetNodeTraitSigningRelay so the control
+	// register payload as fleetregistry.FleetNodeTraitSigningRelay so the control
 	// plane can place a signing spawn here from the first spawn. Nil
 	// advertises nothing.
 	SigningRelay func() bool
@@ -439,12 +440,12 @@ func (e *ProductionEnroller) bootstrap(ctx context.Context, cfg *Config, client 
 	// And the signing sockets this host can mount, so a delivery worker can be
 	// placed here from the first spawn rather than from the first heartbeat.
 	for _, id := range cfg.SigningAgents() {
-		backendNames = append(backendNames, orchestration.SigningAgentTrait(id))
+		backendNames = append(backendNames, fleetregistry.SigningAgentTrait(id))
 	}
 	// And the signing relay, so a signing spawn can be placed here even though
 	// this host reaches no control-plane sockets root (go-quicbaas#1013).
 	if e.signingRelay != nil && e.signingRelay() {
-		backendNames = append(backendNames, orchestration.FleetNodeTraitSigningRelay)
+		backendNames = append(backendNames, fleetregistry.FleetNodeTraitSigningRelay)
 	}
 
 	payload := map[string]interface{}{
@@ -456,6 +457,10 @@ func (e *ProductionEnroller) bootstrap(ctx context.Context, cfg *Config, client 
 			"backends":           strings.Join(backendNames, ","),
 			"container_runtime":  string(cfg.EffectiveContainerRuntime()),
 			"heartbeat_interval": cfg.EffectiveHeartbeat().String(),
+			// The network this host's sandboxed containers join: the control
+			// plane decides a spawn's network against the tenant's policy on
+			// it, since this host launches the container.
+			orchestration.FleetNodeSandboxNetworkMetadataKey: string(cfg.EffectiveSandboxNetwork()),
 		},
 	}
 	// The address the control plane is to dial, when it is not the bind
@@ -484,7 +489,7 @@ func (e *ProductionEnroller) bootstrap(ctx context.Context, cfg *Config, client 
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, &EnrollmentRejectedError{Status: 0, Cause: err}
+		return nil, &EnrollmentRejectedError{Status: 0, Cause: enrollmentDialError(cfg.ServerAddr, err)}
 	}
 	defer resp.Body.Close()
 
@@ -645,7 +650,7 @@ func (e *ProductionEnroller) exchangeTokenMTLS(ctx context.Context, cfg *Config,
 
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, &EnrollmentTokenExchangeError{Op: "post token-mtls request", Cause: err}
+		return nil, &EnrollmentTokenExchangeError{Op: "post token-mtls request", Cause: enrollmentDialError(cfg.ServerAddr, err)}
 	}
 	defer resp.Body.Close()
 
@@ -690,7 +695,7 @@ func (e *ProductionEnroller) exchangeToken(ctx context.Context, cfg *Config, cre
 
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, &EnrollmentTokenExchangeError{Op: "post token request", Cause: err}
+		return nil, &EnrollmentTokenExchangeError{Op: "post token request", Cause: enrollmentDialError(cfg.ServerAddr, err)}
 	}
 	defer resp.Body.Close()
 
@@ -772,7 +777,7 @@ func buildMTLSHTTPClient(cfg *Config) (*http.Client, error) {
 		TLSClientConfig: &tls.Config{
 			Certificates: []tls.Certificate{cert},
 			RootCAs:      pool,
-			MinVersion:   tls.VersionTLS12,
+			MinVersion:   tls.VersionTLS13,
 		},
 	}
 	return &http.Client{
@@ -1151,6 +1156,33 @@ func (e *EnrollmentTLSError) Error() string {
 
 // Unwrap returns the wrapped cause.
 func (e *EnrollmentTLSError) Unwrap() error { return e.Cause }
+
+// EnrollmentTLSVersionError reports a control plane that refused, or could not
+// offer, TLS 1.3 on an enrollment request.
+type EnrollmentTLSVersionError struct {
+	// ServerAddr is the control plane address the enroller dialled.
+	ServerAddr string
+	// Cause is the handshake error.
+	Cause error
+}
+
+// Error implements the error interface.
+func (e *EnrollmentTLSVersionError) Error() string {
+	return fmt.Sprintf("agent enroller tls: the control plane at %s does not speak TLS 1.3: %v", e.ServerAddr, e.Cause)
+}
+
+// Unwrap returns the handshake error.
+func (e *EnrollmentTLSVersionError) Unwrap() error { return e.Cause }
+
+// enrollmentDialError types a request that failed on the TLS protocol version
+// as an EnrollmentTLSVersionError naming serverAddr, and returns any other
+// error as it is.
+func enrollmentDialError(serverAddr string, err error) error {
+	if isTLSVersionRefusal(err) {
+		return &EnrollmentTLSVersionError{ServerAddr: serverAddr, Cause: err}
+	}
+	return err
+}
 
 // Enrollment error sentinels.
 var (

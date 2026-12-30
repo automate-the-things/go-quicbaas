@@ -41,7 +41,7 @@ func newBoundDeleteRig(t *testing.T) *boundDeleteRig {
 	if err != nil {
 		t.Fatalf("NewStore: %v", err)
 	}
-	svc.(*projectServiceImpl).SetBindingReader(bindings)
+	svc.(*projectServiceImpl).SetInUseChecker(bindings)
 
 	resp, err := svc.CreateProject(context.Background(), &CreateProjectRequest{
 		TenantID:         sdlcTestTenant,
@@ -155,15 +155,11 @@ func TestDeleteProject_UnboundProjectIsDeleted(t *testing.T) {
 	rig.assertDeleted(t)
 }
 
-// failingBindingReader is a binding store that cannot be read.
-type failingBindingReader struct{ err error }
+// failingInUseChecker is a project-in-use checker that cannot be read.
+type failingInUseChecker struct{ err error }
 
-func (f failingBindingReader) GetBinding(context.Context, string, string) (*sdlc.ProjectBinding, error) {
-	return nil, f.err
-}
-
-func (f failingBindingReader) ListBindings(context.Context, string) ([]*sdlc.ProjectBinding, error) {
-	return nil, f.err
+func (f failingInUseChecker) ProjectInUse(context.Context, string, string) (bool, error) {
+	return false, f.err
 }
 
 // TestDeleteProject_UnreadableBindingStoreRefuses proves a binding store that
@@ -171,7 +167,7 @@ func (f failingBindingReader) ListBindings(context.Context, string) ([]*sdlc.Pro
 func TestDeleteProject_UnreadableBindingStoreRefuses(t *testing.T) {
 	rig := newBoundDeleteRig(t)
 	cause := &sdlc.BackendError{Op: "GetBinding", Cause: errors.New("tenant barrier sealed")}
-	rig.svc.(*projectServiceImpl).SetBindingReader(failingBindingReader{err: cause})
+	rig.svc.(*projectServiceImpl).SetInUseChecker(failingInUseChecker{err: cause})
 
 	err := rig.delete()
 	var checkErr *ProjectBindingCheckError
@@ -188,10 +184,10 @@ func TestDeleteProject_UnreadableBindingStoreRefuses(t *testing.T) {
 	rig.assertIntact(t)
 }
 
-// TestDeleteProject_UnwiredBindingReaderProceeds documents the unwired case:
-// a node with no tenant store resolver has no binding store, so no binding
-// can exist and the delete proceeds.
-func TestDeleteProject_UnwiredBindingReaderProceeds(t *testing.T) {
+// TestProjectService_NoCheckerAllowsDelete documents the unwired case: a node
+// with no tenant store resolver has no binding store, so no binding can exist
+// and the delete proceeds.
+func TestProjectService_NoCheckerAllowsDelete(t *testing.T) {
 	svc := NewProjectService(orchestration.NewInMemoryProjectStore())
 	resp, err := svc.CreateProject(context.Background(), &CreateProjectRequest{
 		TenantID: sdlcTestTenant,
@@ -204,7 +200,7 @@ func TestDeleteProject_UnwiredBindingReaderProceeds(t *testing.T) {
 		TenantID:  sdlcTestTenant,
 		ProjectID: resp.Project.ID,
 	}); err != nil {
-		t.Fatalf("DeleteProject with no binding reader: %v", err)
+		t.Fatalf("DeleteProject with no in-use checker: %v", err)
 	}
 }
 
@@ -213,11 +209,11 @@ func TestDeleteProject_UnwiredBindingReaderProceeds(t *testing.T) {
 func TestQuicBaaS_SetProjectBindingReaderReachesProjectService(t *testing.T) {
 	projects := NewProjectService(orchestration.NewInMemoryProjectStore())
 	facade := &quicBaaS{projectService: projects}
-	reader := failingBindingReader{err: errors.New("unused")}
+	reader := failingInUseChecker{err: errors.New("unused")}
 
 	facade.SetProjectBindingReader(reader)
 
-	if got := projects.(*projectServiceImpl).bindings; got != reader {
+	if got := projects.(*projectServiceImpl).inUse; got != reader {
 		t.Fatalf("project service binding reader = %v, want the reader the facade was given", got)
 	}
 }
@@ -226,7 +222,7 @@ func TestQuicBaaS_SetProjectBindingReaderReachesProjectService(t *testing.T) {
 // facade leaves a project service it did not build alone.
 func TestQuicBaaS_SetProjectBindingReaderIgnoresForeignProjectService(t *testing.T) {
 	facade := &quicBaaS{}
-	facade.SetProjectBindingReader(failingBindingReader{err: errors.New("unused")})
+	facade.SetProjectBindingReader(failingInUseChecker{err: errors.New("unused")})
 	if facade.projectService != nil {
 		t.Fatal("the facade grew a project service it was not given")
 	}

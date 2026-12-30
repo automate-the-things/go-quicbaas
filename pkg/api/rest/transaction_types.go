@@ -112,6 +112,9 @@ type TransactionResponse struct {
 
 	// Message provides additional information
 	Message string `json:"message,omitempty"`
+
+	// Revision is the MVCC revision at which the transaction committed
+	Revision uint64 `json:"revision"`
 }
 
 // TransactionOpResponse represents the result of a single operation.
@@ -131,7 +134,12 @@ type TransactionOpResponse struct {
 	// Success indicates if the operation succeeded
 	Success bool `json:"success"`
 
-	// Error contains error message if operation failed
+	// Version is the key's stored version after a committed put; 0 after
+	// a delete or when the version could not be read (see Error)
+	Version uint64 `json:"version"`
+
+	// Error contains error message if operation failed, or why a committed
+	// put's version could not be read
 	Error string `json:"error,omitempty"`
 }
 

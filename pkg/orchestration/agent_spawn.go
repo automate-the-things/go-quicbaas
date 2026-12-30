@@ -18,6 +18,7 @@ import (
 	"errors"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -132,7 +133,19 @@ func (r *SpawnSessionRequest) forAgent(agent Agent) (*SpawnSessionRequest, error
 	candidate.resolvedAgentID = agent.ID
 	candidate.Backend = agent.Backend
 	candidate.Model = agent.Model
-	candidate.ExtraArgs = append(slices.Clone(r.ExtraArgs), agent.ExtraArgs()...)
+	if err := r.checkSessionOptionsFit(agent); err != nil {
+		return nil, err
+	}
+	// THE SESSION'S EFFORT REPLACES THE AGENT'S FOR THIS SESSION ONLY. The
+	// Agent is a copy: the catalog's record is never touched. The session's
+	// own options stay on the candidate and are rendered by SpawnSession
+	// (withSessionOptions), which also refuses a backend that cannot apply
+	// them.
+	runtime := agent
+	if strings.TrimSpace(r.ReasoningEffort) != "" {
+		runtime.ReasoningEffort = ""
+	}
+	candidate.ExtraArgs = append(slices.Clone(r.ExtraArgs), runtime.ExtraArgs()...)
 	candidate.Env = maps.Clone(r.Env)
 	if image := strings.TrimSpace(agent.Image); image != "" && strings.TrimSpace(candidate.ContainerImage) == "" {
 		candidate.ContainerImage = image
@@ -161,6 +174,73 @@ func (r *SpawnSessionRequest) forAgent(agent Agent) (*SpawnSessionRequest, error
 	}
 	candidate.prepareCandidate = nil
 	return &candidate, nil
+}
+
+// agentSessionOptionRuntimes are the runtimes that can apply the session-only
+// options, by the argv that carries each one. codex takes them as `-c`
+// overrides of model_reasoning_effort and model_context_window; no other
+// runtime has a portable way to set either, so a spawn on one is refused.
+var agentSessionOptionRuntimes = map[string]bool{"codex": true}
+
+// hasSessionOptions reports whether the request sets any session-only option.
+func (r *SpawnSessionRequest) hasSessionOptions() bool {
+	return strings.TrimSpace(r.ReasoningEffort) != "" || r.ContextTokens != 0
+}
+
+// checkSessionOptionsFit refuses a context window larger than the one the
+// Agent declares its model accepts. An Agent that declares none (zero) bounds
+// nothing.
+func (r *SpawnSessionRequest) checkSessionOptionsFit(agent Agent) error {
+	if agent.ContextTokens > 0 && r.ContextTokens > agent.ContextTokens {
+		return &InputValidationError{
+			Field: "context_tokens",
+			Message: "exceeds the " + strconv.Itoa(agent.ContextTokens) +
+				" tokens agent " + strconv.Quote(agent.ID) + " declares its model accepts",
+		}
+	}
+	return nil
+}
+
+// withSessionOptions renders the session-only options onto the backend's
+// command line and returns the request that carries them, leaving r as it
+// was. A request with none is returned as it is. An effort outside the
+// vocabulary, a negative context window, or a backend that cannot apply an
+// option set is refused: an option a caller set is never silently dropped.
+//
+// The rendered argv is what the session record keeps (ExtraArgs) and what its
+// resume replays, so the options survive a resume with no field of their own.
+func (r *SpawnSessionRequest) withSessionOptions() (*SpawnSessionRequest, error) {
+	if !r.hasSessionOptions() {
+		return r, nil
+	}
+	effort := strings.TrimSpace(r.ReasoningEffort)
+	if effort != "" && !agentReasoningEfforts[effort] {
+		return nil, &InputValidationError{Field: "reasoning_effort", Message: "must be one of minimal, low, medium, high or xhigh"}
+	}
+	if r.ContextTokens < 0 {
+		return nil, &InputValidationError{Field: "context_tokens", Message: "use zero for the runtime's own, not a negative"}
+	}
+	runtime := strings.ToLower(strings.TrimSpace(r.Backend))
+	if !agentSessionOptionRuntimes[runtime] {
+		field := "reasoning_effort"
+		if effort == "" {
+			field = "context_tokens"
+		}
+		return nil, &InputValidationError{
+			Field:   field,
+			Message: "backend " + strconv.Quote(r.Backend) + " cannot apply a session-only option; the spawn is refused rather than run without it",
+		}
+	}
+	applied := *r
+	applied.ExtraArgs = slices.Clone(r.ExtraArgs)
+	if effort != "" {
+		applied.ExtraArgs = append(applied.ExtraArgs, "-c", "model_reasoning_effort="+strconv.Quote(effort))
+	}
+	if r.ContextTokens > 0 {
+		applied.ExtraArgs = append(applied.ExtraArgs, "-c", "model_context_window="+strconv.Itoa(r.ContextTokens))
+	}
+	applied.ReasoningEffort, applied.ContextTokens = "", 0
+	return &applied, nil
 }
 
 // clone copies a workspace, spec bytes included, so a spawn that wipes its

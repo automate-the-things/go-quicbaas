@@ -125,15 +125,16 @@ type ReviewerConfig struct {
 	// ProjectBinding.ReviewerProfile.
 	StatusContext string `json:"status_context,omitempty"`
 
-	// Endpoint is the root of the model server an opencode reviewer on a
-	// local model is served from — the ollama URL as the reviewer's CONTAINER
+	// Endpoint is the root of the model server a reviewer on a local inference
+	// provider is served from — the server's URL as the reviewer's CONTAINER
 	// reaches it, e.g. "http://inference.example:11434".
 	//
-	// REQUIRED WHEN THE SEAT'S AGENT IS AN OPENCODE REVIEWER ON A LOCAL MODEL
-	// (model "ollama/<name>"), REFUSED OTHERWISE (CheckAgents). It is carried
+	// REQUIRED WHEN THE SEAT'S AGENT REVIEWS ON A LOCAL PROVIDER (its model
+	// "<provider>/<name>" names a provider sdlc.inference.providers marks
+	// local, and it runs that provider's reviewer backend), REFUSED OTHERWISE (CheckAgents). It is carried
 	// per seat rather than taken from whatever the fleet node configures,
 	// because the model a verdict is attributed to must be the model that
-	// produced it: the runner hands opencode this endpoint as its only
+	// produced it: the runner hands the reviewer's CLI this endpoint as its only
 	// provider, with the Agent's model pinned (opencodeProviderConfig).
 	Endpoint string `json:"endpoint,omitempty"`
 
@@ -214,15 +215,13 @@ func (r ReviewerConfig) validateAs(field string) error {
 	return nil
 }
 
-// ReviewerBackendOpencode is the backend a reviewer on a local model runs on:
-// opencode, routed to the seat's Endpoint.
-const ReviewerBackendOpencode = "opencode"
-
-// ReviewsOnLocalModel reports whether agent runs opencode on a model a server
-// the fleet operates serves, which is what a seat's Endpoint is for.
+// ReviewsOnLocalModel reports whether agent reviews on a local inference
+// provider: its model names a provider the installed configuration marks local,
+// and it runs that provider's reviewer backend. That is what a seat's Endpoint
+// is for.
 func ReviewsOnLocalModel(agent orchestration.Agent) bool {
-	return strings.TrimSpace(agent.Backend) == ReviewerBackendOpencode &&
-		orchestration.ModelProviderOf(agent.Model).Local()
+	_, ok := currentInference().localReviewProvider(agent)
+	return ok
 }
 
 // validateEndpoint checks that an endpoint, when one is written, is an http(s)
@@ -250,7 +249,7 @@ func (r ReviewerConfig) checkEndpointFor(field string, agent orchestration.Agent
 		if endpoint != "" {
 			return &InvalidInputError{
 				Field: field + ".endpoint",
-				Message: "only a seat whose agent runs opencode on a local model (ollama/<name>) is handed an endpoint; " +
+				Message: "only a seat whose agent runs a local provider's reviewer backend on that provider's model (sdlc.inference.providers) is handed an endpoint; " +
 					"agent " + strconv.Quote(agent.ID) + " reaches its provider through its own configuration",
 			}
 		}

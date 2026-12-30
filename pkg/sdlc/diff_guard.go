@@ -119,10 +119,14 @@ func DiffGuardCredentialsCommand(baseCommit, headCommit string) string {
 }
 
 // PushedDiffRefusedError is a pushed diff the guard refused: it touches a
-// protected path, carries a credential, or both. It is the worker's to fix.
+// protected path, changes a locked test, carries a credential, or more than one
+// of these. It is the worker's to fix.
 type PushedDiffRefusedError struct {
 	// Paths are the protected paths the diff touches.
 	Paths []string
+	// LockedTests are the test files of the base commit that a bug fix
+	// changes, deletes or renames away.
+	LockedTests []string
 	// Credentials is true when the scanner found a credential.
 	Credentials bool
 	// Evidence is the scanner's redacted report.
@@ -133,6 +137,9 @@ func (e *PushedDiffRefusedError) Error() string {
 	var parts []string
 	if len(e.Paths) > 0 {
 		parts = append(parts, "it touches protected path(s) "+strings.Join(e.Paths, ", "))
+	}
+	if len(e.LockedTests) > 0 {
+		parts = append(parts, "it changes locked test file(s) "+strings.Join(e.LockedTests, ", "))
 	}
 	if e.Credentials {
 		parts = append(parts, "it carries a credential")
@@ -264,9 +271,7 @@ func (s *runnerRun) guardPushedDiff(ctx context.Context) (state orchestration.Jo
 	if s.sessionID == "" || s.containerDir == "" || s.delivery == nil {
 		return "", true, &DiffGuardNoCheckoutError{TaskID: s.taskID()}
 	}
-	branch := s.delivery.Base
-	if !diffGuardBase.MatchString(branch) || strings.Contains(branch, "..") || strings.HasPrefix(branch, "-") {
-		err := &InvalidInputError{Field: "base", Message: "the base branch name is not one the diff guard runs against"}
+	if err := checkGuardBase(s.delivery.Base); err != nil {
 		s.job.Audit(auditVerification, "diff guard: failed: "+err.Error())
 		return "", true, err
 	}
@@ -321,6 +326,196 @@ func (s *runnerRun) guardPushedDiff(ctx context.Context) (state orchestration.Jo
 	}
 }
 
+// checkGuardBase refuses a base branch name the guards do not fetch: anything
+// a git argument could read as more than one plain branch name.
+func checkGuardBase(branch string) error {
+	if !diffGuardBase.MatchString(branch) || strings.Contains(branch, "..") || strings.HasPrefix(branch, "-") {
+		return &InvalidInputError{Field: "base", Message: "the base branch name is not one the diff guard runs against"}
+	}
+	return nil
+}
+
+// TestsLockedPathsCommand is the shell line that lists, NUL-separated, every
+// file the base holds that the head changes, deletes or renames away. The
+// lower-case a of --diff-filter leaves out added files, and --no-renames
+// reports a rename as a delete and an add, so a renamed test is listed under
+// the name the base knows it by.
+func TestsLockedPathsCommand(baseCommit, headCommit string) string {
+	return diffGuardGitEnv + "git --no-replace-objects diff -z --no-renames --name-only --diff-filter=a " +
+		baseCommit + "..." + headCommit
+}
+
+// CheckTestsLocked refuses the commits between baseCommit and headCommit when
+// they fix a bug and touch a test the base holds: labels carries one of
+// hooks.BugLabels, and a listed file is under hooks.TestPaths. An added test
+// file passes. With either setting empty, or no bug label, it runs nothing.
+func CheckTestsLocked(exec sessionExecFunc, workDir, baseCommit, headCommit string, hooks HookConfig, labels []string) error {
+	if !testsLocked(hooks, labels) {
+		return nil
+	}
+	if !diffGuardCommit.MatchString(baseCommit) {
+		return &InvalidInputError{Field: "base", Message: "the base commit is not one the locked-test check runs against"}
+	}
+	if !diffGuardCommit.MatchString(headCommit) || headCommit == "HEAD" {
+		return &InvalidInputError{Field: "head", Message: "the head commit is not one the locked-test check runs against"}
+	}
+	line := TestsLockedPathsCommand(baseCommit, headCommit)
+	listed, err := exec(&orchestration.ExecSpec{Cmd: []string{verificationShell, "-c", line}, WorkDir: workDir})
+	if err != nil {
+		return fmt.Errorf("the locked-test check could not list the changed files: %w", err)
+	}
+	if listed == nil {
+		return fmt.Errorf("the locked-test check's %q returned no result", line)
+	}
+	if listed.ExitCode != 0 {
+		return fmt.Errorf("the locked-test check could not list the changed files: git exited %d: %s",
+			listed.ExitCode, diagnosticTail(listed.Stderr))
+	}
+	var hits []string
+	for _, file := range strings.Split(listed.Stdout, "\x00") {
+		if file != "" && underTestPath(file, hooks.TestPaths) {
+			hits = append(hits, file)
+		}
+	}
+	if len(hits) > 0 {
+		return &PushedDiffRefusedError{LockedTests: hits}
+	}
+	return nil
+}
+
+// testsLocked reports whether the settings lock the base's tests for an issue
+// that carries labels. Labels are compared without regard to case.
+func testsLocked(hooks HookConfig, labels []string) bool {
+	if len(hooks.TestPaths) == 0 {
+		return false
+	}
+	for _, bug := range hooks.BugLabels {
+		for _, label := range labels {
+			if strings.TrimSpace(bug) != "" && strings.EqualFold(bug, label) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// underTestPath matches a file as ProtectedPaths entries match: an entry
+// ending in "/" covers every path under it, any other entry is one exact path.
+// A blank entry matches nothing.
+func underTestPath(file string, testPaths []string) bool {
+	for _, entry := range testPaths {
+		if strings.TrimSpace(entry) == "" {
+			continue
+		}
+		if file == entry || (strings.HasSuffix(entry, "/") && strings.HasPrefix(file, entry)) {
+			return true
+		}
+	}
+	return false
+}
+
+// judgedCommits are the commits that carry the work now: the branch head, and,
+// when the checkout holds work no commit carries, a snapshot of it. The last
+// entry is the tree as the worker left it. The checkout must be loaded
+// (guardCheckout).
+func (s *runnerRun) judgedCommits(ctx context.Context) ([]string, error) {
+	pub, plan := s.publisher(ctx), s.publishPlan()
+	head, err := pub.Head(plan)
+	if err != nil {
+		return nil, err
+	}
+	changed, err := pub.HasChanges(plan)
+	if err != nil {
+		return nil, err
+	}
+	if !changed {
+		return []string{head}, nil
+	}
+	snapshot, err := pub.SnapshotWorkTree(plan)
+	if err != nil {
+		return nil, withCleanup(err, pub.RemoveSnapshotIndex(plan))
+	}
+	if err := pub.RemoveSnapshotIndex(plan); err != nil {
+		return nil, err
+	}
+	return []string{head, snapshot}, nil
+}
+
+// guardCheckout loads the delivery when the run holds none, and refuses a run
+// with no session, checkout or delivery to check the work in.
+func (s *runnerRun) guardCheckout(ctx context.Context) error {
+	if s.delivery == nil {
+		if err := s.loadDelivery(ctx); err != nil {
+			return err
+		}
+	}
+	if s.sessionID == "" || s.containerDir == "" || s.delivery == nil {
+		return &DiffGuardNoCheckoutError{TaskID: s.taskID()}
+	}
+	return nil
+}
+
+// guardLockedTests runs CheckTestsLocked for the validating phase, on every
+// commit of judgedCommits. done reports whether it decided the state; when it
+// is false no test is locked for this task, or none was touched. The labels
+// are the forge's own, read now: an issue that cannot be read is an error,
+// never a pass.
+func (s *runnerRun) guardLockedTests(ctx context.Context) (state orchestration.JobState, done bool, err error) {
+	hooks := s.attempt.binding.Hooks
+	if len(hooks.BugLabels) == 0 || len(hooks.TestPaths) == 0 {
+		return "", false, nil
+	}
+	failed := func(err error) (orchestration.JobState, bool, error) {
+		s.job.Audit(auditVerification, "locked tests: failed: "+err.Error())
+		return "", true, err
+	}
+	issue, err := s.runner.hooks.loadIssue(ctx, s.attempt)
+	if err != nil {
+		return failed(err)
+	}
+	if !testsLocked(hooks, issue.Labels) {
+		return "", false, nil
+	}
+	if err := s.guardCheckout(ctx); err != nil {
+		return failed(err)
+	}
+	if err := checkGuardBase(s.delivery.Base); err != nil {
+		return failed(err)
+	}
+	// The base is the commit the daemon's own fetch landed on, never the
+	// worker's origin/<base>.
+	base, err := s.publisher(ctx).FetchBase(s.publishPlan())
+	if err != nil {
+		return failed(err)
+	}
+	commits, err := s.judgedCommits(ctx)
+	if err != nil {
+		return failed(err)
+	}
+	for _, commit := range commits {
+		checked := CheckTestsLocked(sessionExec(ctx, s.job, s.sessionID), s.containerDir, base, commit, hooks, issue.Labels)
+		if checked == nil {
+			continue
+		}
+		var refused *PushedDiffRefusedError
+		if !errors.As(checked, &refused) {
+			return failed(checked)
+		}
+		s.job.Audit(auditVerification, "locked tests: refused: "+refused.Error())
+		s.feedback = diffRefusedFeedback(refused)
+		s.job.Memory().AddFeedback(s.feedback)
+		state, err := s.nextRoundWithEvidence(ctx, "the pushed diff was refused", func(budget int) string {
+			if summary := publicDiffRefusal(refused); len(summary) <= budget {
+				return summary
+			}
+			return ""
+		})
+		return state, true, err
+	}
+	s.job.Audit(auditVerification, "locked tests: passed")
+	return "", false, nil
+}
+
 // evidenceSuffix renders the scanner's redacted report after an audit line.
 func evidenceSuffix(evidence string) string {
 	if evidence == "" {
@@ -330,7 +525,7 @@ func evidenceSuffix(evidence string) string {
 }
 
 // diffRefusedFeedback is what the worker is told about a refused diff: which
-// protected paths to put back, and that a credential must leave the history.
+// protected paths and locked tests to put back, and that a credential must leave the history.
 func diffRefusedFeedback(refused *PushedDiffRefusedError) string {
 	var b strings.Builder
 	b.WriteString("The daemon refused the diff you pushed before verification and review.\n")
@@ -338,6 +533,13 @@ func diffRefusedFeedback(refused *PushedDiffRefusedError) string {
 		b.WriteString("\nIt touches protected path(s) this project's profile does not let a change rewrite: ")
 		b.WriteString(strings.Join(refused.Paths, ", "))
 		b.WriteString(".\nRestore them to the base branch's content in a new commit.\n")
+	}
+	if len(refused.LockedTests) > 0 {
+		b.WriteString("\nIt changes locked test file(s): ")
+		b.WriteString(strings.Join(refused.LockedTests, ", "))
+		b.WriteString(".\nThis issue is a bug, so the tests the base branch holds are locked. ")
+		b.WriteString("Restore them to the base branch's content in a new commit, ")
+		b.WriteString("and prove the fix with a new test file.\n")
 	}
 	if refused.Credentials {
 		b.WriteString("\nThe credential scanner (gitleaks) found a credential in the pushed commits. ")
@@ -353,11 +555,14 @@ func diffRefusedFeedback(refused *PushedDiffRefusedError) string {
 }
 
 // publicDiffRefusal is the refusal as an escalation may publish it: the
-// protected paths by name, a credential only as "a credential".
+// protected paths and locked tests by name, a credential only as "a credential".
 func publicDiffRefusal(refused *PushedDiffRefusedError) string {
 	var parts []string
 	if len(refused.Paths) > 0 {
 		parts = append(parts, "protected path(s): "+strings.Join(refused.Paths, ", "))
+	}
+	if len(refused.LockedTests) > 0 {
+		parts = append(parts, "locked test file(s): "+strings.Join(refused.LockedTests, ", "))
 	}
 	if refused.Credentials {
 		parts = append(parts, "a credential")
