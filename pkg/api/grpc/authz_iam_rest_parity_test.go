@@ -38,8 +38,9 @@ var iamRESTParityGrants = map[string]methodPermission{
 	"/quicbaas.iam.v1.IAMService/ListApps":    sharedGrant("/quicbaas.iam.v1.IAMService/ListApps"),
 	"/quicbaas.iam.v1.IAMService/UpdateApp":   sharedGrant("/quicbaas.iam.v1.IAMService/UpdateApp"),
 	"/quicbaas.iam.v1.IAMService/DeleteApp":   sharedGrant("/quicbaas.iam.v1.IAMService/DeleteApp"),
-	// Secret rotation keeps tenants:create, pinned in authz_mapping.go.
-	"/quicbaas.iam.v1.IAMService/RotateAppSecret":  {"tenants", "create"},
+	// Secret rotation takes tenants:update, pinned in authz_mapping.go: a
+	// tenant-level grant is not in pkg/authzmap.
+	"/quicbaas.iam.v1.IAMService/RotateAppSecret":  {"tenants", "update"},
 	"/quicbaas.iam.v1.IAMService/CreatePolicy":     sharedGrant("/quicbaas.iam.v1.IAMService/CreatePolicy"),
 	"/quicbaas.iam.v1.IAMService/GetPolicy":        sharedGrant("/quicbaas.iam.v1.IAMService/GetPolicy"),
 	"/quicbaas.iam.v1.IAMService/ListPolicies":     sharedGrant("/quicbaas.iam.v1.IAMService/ListPolicies"),

@@ -87,7 +87,7 @@ import (
 //   seal: status
 //   secrets: delete, list, read, write
 //   tenant_barrier: enable_encryption, init, seal, status, unseal
-//   tenants: delete, list, read
+//   tenants: delete, list, read, update
 //   timeseries: delete_series, query, write
 //   transaction: execute
 //   trust: read, write
@@ -626,7 +626,7 @@ var frozenRoutePermissions = withSharedIAMPermissions(map[string]frozenPermissio
 	"POST /api/v1/ssh/known-hosts":                                    {auth: RouteAuthPermission, resource: "keys", action: "create"},
 	"POST /api/v1/ssh/known-hosts/{host}/verify":                      {auth: RouteAuthPermission, resource: "keys", action: "verify"},
 	"POST /api/v1/tenants/":                                           permEntry(qrdbsdk.PermissionTenantsCreate),
-	"POST /api/v1/tenants/{tenant_id}/apps/{client_id}/rotate-secret": permEntry(qrdbsdk.PermissionTenantsCreate),
+	"POST /api/v1/tenants/{tenant_id}/apps/{client_id}/rotate-secret": {auth: RouteAuthPermission, resource: "tenants", action: "update"},
 	"POST /api/v1/tenants/{tenant_id}/barrier/enable-encryption":      {auth: RouteAuthPermission, resource: "tenant_barrier", action: "enable_encryption"},
 	"POST /api/v1/tenants/{tenant_id}/barrier/init":                   {auth: RouteAuthPermission, resource: "tenant_barrier", action: "init"},
 	"POST /api/v1/tenants/{tenant_id}/barrier/seal":                   {auth: RouteAuthPermission, resource: "tenant_barrier", action: "seal"},

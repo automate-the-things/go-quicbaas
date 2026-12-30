@@ -532,7 +532,7 @@ POST /api/v1/ssh/known-hosts permission keys:create
 POST /api/v1/ssh/known-hosts/{host}/verify permission keys:verify
 POST /api/v1/tenants/ permission tenants:create
 POST /api/v1/tenants/{tenant_id}/apps/ permission apps:create
-POST /api/v1/tenants/{tenant_id}/apps/{client_id}/rotate-secret permission tenants:create
+POST /api/v1/tenants/{tenant_id}/apps/{client_id}/rotate-secret permission tenants:update
 POST /api/v1/tenants/{tenant_id}/barrier/enable-encryption permission tenant_barrier:enable_encryption
 POST /api/v1/tenants/{tenant_id}/barrier/init permission tenant_barrier:init
 POST /api/v1/tenants/{tenant_id}/barrier/seal permission tenant_barrier:seal
