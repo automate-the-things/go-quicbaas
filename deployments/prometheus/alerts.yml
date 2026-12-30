@@ -1,5 +1,8 @@
 # QuicBaaS Prometheus Alert Rules
-# These alert rules monitor critical metrics and trigger alerts for operational issues
+# These alert rules monitor critical metrics and trigger alerts for operational issues.
+# Every quicbaas_*, go_* and process_* metric here is one a running node serves at
+# /api/v1/metrics/, scraped as job "quicbaas"; cmd/quicbaas's tests hold the file to
+# that. node_* metrics come from node_exporter on the same hosts.
 
 groups:
   - name: quicbaas_availability
@@ -16,33 +19,32 @@ groups:
           description: "QuicBaaS node {{ $labels.instance }} has been down for more than 1 minute."
           runbook_url: "https://docs.quicbaas.io/runbooks/node-down"
 
-      - alert: RaftLeaderMissing
-        expr: quicbaas_raft_leader_id == 0
-        for: 30s
+      - alert: RaftOperationsFailing
+        expr: sum by (instance) (rate(quicbaas_service_errors_total{job="quicbaas",error_type="raft_error"}[1m])) > 0
+        for: 2m
         labels:
           severity: critical
           component: raft
         annotations:
-          summary: "Raft shard {{ $labels.shard }} has no leader"
-          description: "Shard {{ $labels.shard }} has been without a leader for more than 30 seconds."
-          runbook_url: "https://docs.quicbaas.io/runbooks/raft-leader-missing"
+          summary: "Raft operations are failing on {{ $labels.instance }}"
+          description: "The Raft store has refused reads or writes at {{ $value | humanize }}/sec for 2 minutes. The cluster may have no leader: run quicbaas cluster status."
 
       - alert: ClusterQuorumLost
-        expr: count(up{job="quicbaas"} == 1) < (count(up{job="quicbaas"}) / 2 + 1)
+        expr: sum(up{job="quicbaas"}) < floor(count(up{job="quicbaas"}) / 2) + 1
         for: 30s
         labels:
           severity: critical
           component: cluster
         annotations:
           summary: "QuicBaaS cluster has lost quorum"
-          description: "Cluster has {{ $value }} healthy nodes, less than quorum of {{ printf `(count(up{job=\"quicbaas\"}) / 2 + 1)` | query | first | value }} nodes."
+          description: "Only {{ $value }} nodes are healthy, fewer than a majority. The cluster cannot commit writes."
           runbook_url: "https://docs.quicbaas.io/runbooks/quorum-lost"
 
   - name: quicbaas_performance
     interval: 1m
     rules:
       - alert: HighReadLatency
-        expr: histogram_quantile(0.99, rate(quicbaas_request_duration_seconds_bucket{operation="get"}[5m])) > 0.1
+        expr: histogram_quantile(0.99, sum by (instance, le) (rate(quicbaas_service_request_duration_seconds_bucket{operation="Get"}[5m]))) > 0.1
         for: 5m
         labels:
           severity: warning
@@ -53,7 +55,7 @@ groups:
           runbook_url: "https://docs.quicbaas.io/runbooks/high-latency"
 
       - alert: HighWriteLatency
-        expr: histogram_quantile(0.99, rate(quicbaas_request_duration_seconds_bucket{operation="set"}[5m])) > 0.25
+        expr: histogram_quantile(0.99, sum by (instance, le) (rate(quicbaas_service_request_duration_seconds_bucket{operation="Put"}[5m]))) > 0.25
         for: 5m
         labels:
           severity: warning
@@ -64,7 +66,7 @@ groups:
           runbook_url: "https://docs.quicbaas.io/runbooks/high-latency"
 
       - alert: HighErrorRate
-        expr: (rate(quicbaas_request_duration_seconds_count{status="error"}[5m]) / rate(quicbaas_request_duration_seconds_count[5m])) > 0.05
+        expr: (sum by (instance) (rate(quicbaas_service_requests_total{status="error"}[5m])) / sum by (instance) (rate(quicbaas_service_requests_total[5m]))) > 0.05
         for: 5m
         labels:
           severity: warning
@@ -75,7 +77,7 @@ groups:
           runbook_url: "https://docs.quicbaas.io/runbooks/high-error-rate"
 
       - alert: LowThroughput
-        expr: rate(quicbaas_request_duration_seconds_count[5m]) < 10
+        expr: sum(rate(quicbaas_service_requests_total[5m])) < 10
         for: 10m
         labels:
           severity: info
@@ -88,7 +90,7 @@ groups:
     interval: 1m
     rules:
       - alert: HighMemoryUsage
-        expr: (process_resident_memory_bytes{job="quicbaas"} / node_memory_MemTotal_bytes) > 0.9
+        expr: (1 - node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes) > 0.9
         for: 5m
         labels:
           severity: warning
@@ -99,7 +101,7 @@ groups:
           runbook_url: "https://docs.quicbaas.io/runbooks/high-memory"
 
       - alert: HighCPUUsage
-        expr: rate(process_cpu_seconds_total{job="quicbaas"}[5m]) > 0.8
+        expr: rate(process_cpu_seconds_total{job="quicbaas"}[5m]) / go_sched_gomaxprocs_threads{job="quicbaas"} > 0.8
         for: 10m
         labels:
           severity: warning
@@ -110,13 +112,13 @@ groups:
           runbook_url: "https://docs.quicbaas.io/runbooks/high-cpu"
 
       - alert: HighDiskUsage
-        expr: (node_filesystem_avail_bytes{job="quicbaas",mountpoint="/data"} / node_filesystem_size_bytes) < 0.1
+        expr: (node_filesystem_avail_bytes{fstype!~"tmpfs|overlay|squashfs"} / node_filesystem_size_bytes{fstype!~"tmpfs|overlay|squashfs"}) < 0.1
         for: 5m
         labels:
           severity: critical
           component: resources
         annotations:
-          summary: "Low disk space on {{ $labels.instance }}"
+          summary: "Low disk space on {{ $labels.instance }} at {{ $labels.mountpoint }}"
           description: "Disk space available is {{ $value | humanizePercentage }} (below 10% threshold)."
           runbook_url: "https://docs.quicbaas.io/runbooks/low-disk-space"
 
@@ -131,72 +133,11 @@ groups:
           description: "Goroutine count is {{ $value }} (above 10000 threshold), possible goroutine leak."
           runbook_url: "https://docs.quicbaas.io/runbooks/goroutine-leak"
 
-  - name: quicbaas_storage
-    interval: 1m
-    rules:
-      - alert: HighCompactionBacklog
-        expr: quicbaas_storage_compaction_pending_bytes > 10737418240
-        for: 10m
-        labels:
-          severity: warning
-          component: storage
-        annotations:
-          summary: "High compaction backlog on {{ $labels.instance }}"
-          description: "Compaction backlog is {{ $value | humanize1024 }} (above 10GB threshold) for the last 10 minutes."
-          runbook_url: "https://docs.quicbaas.io/runbooks/compaction-backlog"
-
-      - alert: SlowCompactions
-        expr: rate(quicbaas_storage_compaction_duration_seconds_sum[10m]) / rate(quicbaas_storage_compaction_duration_seconds_count[10m]) > 300
-        for: 15m
-        labels:
-          severity: warning
-          component: storage
-        annotations:
-          summary: "Slow compactions on {{ $labels.instance }}"
-          description: "Average compaction duration is {{ $value | humanizeDuration }} (above 5 minute threshold)."
-          runbook_url: "https://docs.quicbaas.io/runbooks/slow-compactions"
-
-      - alert: HighCacheEvictionRate
-        expr: rate(quicbaas_cache_evictions_total[5m]) > 100
-        for: 10m
-        labels:
-          severity: info
-          component: cache
-        annotations:
-          summary: "High cache eviction rate on {{ $labels.instance }}"
-          description: "Cache eviction rate is {{ $value | humanize }} evictions/sec (above 100/sec threshold)."
-          runbook_url: "https://docs.quicbaas.io/runbooks/cache-evictions"
-
-  - name: quicbaas_raft
-    interval: 30s
-    rules:
-      - alert: RaftHighProposalLatency
-        expr: histogram_quantile(0.99, rate(quicbaas_raft_proposal_latency_seconds_bucket[5m])) > 0.5
-        for: 5m
-        labels:
-          severity: warning
-          component: raft
-        annotations:
-          summary: "High Raft proposal latency in shard {{ $labels.shard }}"
-          description: "P99 Raft proposal latency is {{ $value | humanizeDuration }} (above 500ms threshold)."
-          runbook_url: "https://docs.quicbaas.io/runbooks/raft-high-latency"
-
-      - alert: RaftSnapshotFailed
-        expr: rate(quicbaas_raft_snapshot_failures_total[10m]) > 0
-        for: 1m
-        labels:
-          severity: warning
-          component: raft
-        annotations:
-          summary: "Raft snapshot failures in shard {{ $labels.shard }}"
-          description: "Raft snapshots are failing at {{ $value | humanize }} failures/sec."
-          runbook_url: "https://docs.quicbaas.io/runbooks/raft-snapshot-failure"
-
   - name: quicbaas_backup
     interval: 1m
     rules:
       - alert: BackupFailed
-        expr: increase(quicbaas_backup_errors_total[1h]) > 0
+        expr: increase(quicbaas_backup_backup_errors_total[1h]) > 0
         for: 1m
         labels:
           severity: warning
@@ -206,38 +147,15 @@ groups:
           description: "{{ $value }} backup failures in the last hour."
           runbook_url: "https://docs.quicbaas.io/runbooks/backup-failure"
 
+      # A backup is taken on one node, and the gauge restarts at 0 with the
+      # daemon, so the newest value of any node over two days counts.
       - alert: BackupTooOld
-        expr: (time() - quicbaas_backup_last_backup_timestamp_seconds) > 86400
+        expr: (time() - max(max_over_time(quicbaas_backup_last_backup_timestamp_seconds[2d]))) > 86400
         for: 1h
         labels:
           severity: warning
           component: backup
         annotations:
-          summary: "Last backup is too old on {{ $labels.instance }}"
+          summary: "The cluster's last backup is too old"
           description: "Last successful backup was {{ $value | humanizeDuration }} ago (over 24 hours)."
           runbook_url: "https://docs.quicbaas.io/runbooks/backup-too-old"
-
-  - name: quicbaas_operations
-    interval: 1m
-    rules:
-      - alert: UpgradeFailed
-        expr: increase(quicbaas_upgrade_failed_total[1h]) > 0
-        for: 1m
-        labels:
-          severity: critical
-          component: operations
-        annotations:
-          summary: "Rolling upgrade failed"
-          description: "{{ $value }} upgrade failures in the last hour."
-          runbook_url: "https://docs.quicbaas.io/runbooks/upgrade-failure"
-
-      - alert: RebalanceFailed
-        expr: increase(quicbaas_rebalance_failed_total[1h]) > 0
-        for: 1m
-        labels:
-          severity: warning
-          component: operations
-        annotations:
-          summary: "Cluster rebalancing failed"
-          description: "{{ $value }} rebalance failures in the last hour."
-          runbook_url: "https://docs.quicbaas.io/runbooks/rebalance-failure"

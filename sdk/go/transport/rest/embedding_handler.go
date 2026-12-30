@@ -50,6 +50,11 @@ func (h *embeddingHandler) handleRequest(ctx context.Context, service, method st
 		return h.handleGetProviderInfo(ctx, req)
 	}
 
+	if endpoint, _ := h.transport.mapEmbeddingMethod(method); endpoint == "" {
+		return nil, errors.NewUnimplemented("rest.embeddingHandler."+method,
+			"embedding method is not supported by the REST transport")
+	}
+
 	raw, err := h.transport.requestWithRetry(ctx, service, method, req)
 	if err != nil {
 		return nil, err

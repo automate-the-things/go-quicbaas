@@ -10,7 +10,7 @@ DELETE /api/v1/backups/{id} permission backup:delete
 DELETE /api/v1/barrier/recovery permission seal:generate_recovery
 DELETE /api/v1/cluster/migrate/ permission admin:drain
 DELETE /api/v1/cluster/nodes/{nodeId} permission admin:remove_member
-DELETE /api/v1/embedding/cache permission admin:capabilities
+DELETE /api/v1/embedding/cache permission shared_state:manage
 DELETE /api/v1/entities/{type}/{id} permission kv:delete
 DELETE /api/v1/iam/audit permission audit_events:delete
 DELETE /api/v1/iam/sessions permission users:update
@@ -40,6 +40,7 @@ DELETE /api/v1/sdlc/projects/{projectID}/pulls/{number}/reviewer permission sdlc
 DELETE /api/v1/secrets/* permission secrets:delete
 DELETE /api/v1/secrets/dynamic/leases/{id} permission dynamic_secrets:lease_revoke
 DELETE /api/v1/secrets/dynamic/roles/{name} permission dynamic_secrets:role_delete
+DELETE /api/v1/services/jobs/{name} permission services:deploy
 DELETE /api/v1/services/{name} permission services:deploy
 DELETE /api/v1/ssh/authorized/keys/{scope}/{owner}/{name} permission keys:delete
 DELETE /api/v1/ssh/keys/{scope}/{owner}/{name} permission keys:delete
@@ -199,7 +200,7 @@ GET /api/v1/orchestrator/workflows permission orchestrator:workflow_read
 GET /api/v1/orchestrator/workflows/{name} permission orchestrator:workflow_read
 GET /api/v1/parameters/ permission parameters:list
 GET /api/v1/parameters/* permission parameters:read
-GET /api/v1/policy-documents/{kind}/{name} permission policy_documents:read
+GET /api/v1/policy-documents/{kind}/{name} permission policies:read
 GET /api/v1/projects/ permission project:list
 GET /api/v1/projects/by-name/{name} permission project:read
 GET /api/v1/projects/{id} permission project:read
@@ -231,6 +232,8 @@ GET /api/v1/secrets/* permission secrets:read
 GET /api/v1/secrets/dynamic/leases permission dynamic_secrets:lease_list
 GET /api/v1/secrets/dynamic/roles permission dynamic_secrets:role_list
 GET /api/v1/secrets/dynamic/roles/{name} permission dynamic_secrets:role_read
+GET /api/v1/services/jobs permission services:control
+GET /api/v1/services/jobs/{name} permission services:control
 GET /api/v1/server/capabilities session -:-
 GET /api/v1/ssh/authorized/keys permission keys:list
 GET /api/v1/ssh/authorized/keys/{scope}/{owner}/{name} permission keys:get
@@ -367,8 +370,8 @@ POST /api/v1/auth/login/finish public -:-
 POST /api/v1/auth/register/begin public -:-
 POST /api/v1/auth/register/finish public -:-
 POST /api/v1/backups permission backup:create
-POST /api/v1/backups/{id}/restore permission backup:create
-POST /api/v1/backups/{id}/verify permission backup:create
+POST /api/v1/backups/{id}/restore permission backup:restore
+POST /api/v1/backups/{id}/verify permission backup:verify
 POST /api/v1/barrier/enable-encryption permission seal:enable_encryption
 POST /api/v1/barrier/initialize permission tenant_barrier:init
 POST /api/v1/barrier/recovery/generate permission seal:generate_recovery
@@ -514,6 +517,7 @@ POST /api/v1/secrets/dynamic/credentials/{role} permission dynamic_secrets:gener
 POST /api/v1/secrets/dynamic/leases/{id}/renew permission dynamic_secrets:lease_renew
 POST /api/v1/secrets/dynamic/roles permission dynamic_secrets:role_create
 POST /api/v1/services permission services:deploy
+POST /api/v1/services/jobs permission services:deploy
 POST /api/v1/services/{name}/restart permission services:control
 POST /api/v1/services/{name}/resume permission services:control
 POST /api/v1/services/{name}/start permission services:control
@@ -547,7 +551,7 @@ POST /api/v1/tenants/{tenant_id}/users/ permission users:create
 POST /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/consent permission users:update
 POST /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/deletion permission users:delete
 POST /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/export permission users:read
-POST /api/v1/tenants/{tenant_id}/users/{user_id}/links/ permission tenants:create
+POST /api/v1/tenants/{tenant_id}/users/{user_id}/links/ permission federation:link
 POST /api/v1/tenants/{tenant_id}/users/{user_id}/mfa/backup-codes permission users:update
 POST /api/v1/tenants/{tenant_id}/users/{user_id}/mfa/challenge permission users:update
 POST /api/v1/tenants/{tenant_id}/users/{user_id}/mfa/enroll permission users:update
@@ -643,10 +647,10 @@ PUT /api/v1/agent-pools/{poolID} permission agents:write
 PUT /api/v1/agents/{agentID} permission agents:write
 PUT /api/v1/attestation/endorsements/{name} permission attestation:provision
 PUT /api/v1/attestation/reference-values/{name} permission attestation:provision
-PUT /api/v1/cache/config permission admin:capabilities
+PUT /api/v1/cache/config permission shared_state:manage
 PUT /api/v1/cluster/nodes/{nodeId}/replace permission admin:add_member
-PUT /api/v1/embedding/providers/default permission admin:capabilities
-PUT /api/v1/embedding/providers/{name}/status permission admin:capabilities
+PUT /api/v1/embedding/providers/default permission shared_state:manage
+PUT /api/v1/embedding/providers/{name}/status permission shared_state:manage
 PUT /api/v1/entities/{type}/{id} permission kv:put
 PUT /api/v1/fleet/placements/{name} permission placement:manage
 PUT /api/v1/kms/keys/{name}/default permission keys:create
@@ -661,7 +665,7 @@ PUT /api/v1/orchestrator/cost-settings permission cost_settings:write
 PUT /api/v1/orchestrator/spend-policy permission spend_policy:write
 PUT /api/v1/orchestrator/workflows/{name} permission orchestrator:workflow_write
 PUT /api/v1/parameters/* permission parameters:write
-PUT /api/v1/policy-documents/{kind}/{name} permission policy_documents:write
+PUT /api/v1/policy-documents/{kind}/{name} permission policies:write
 PUT /api/v1/projects/{id} permission project:update
 PUT /api/v1/projects/{id}/permissions/{node_id} permission project:grant
 PUT /api/v1/prompts/{set}/{name} permission prompts:write

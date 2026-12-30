@@ -16,11 +16,9 @@ package service
 import (
 	"context"
 	stderrors "errors"
-	"strings"
 	"testing"
 	"time"
 
-	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
@@ -1390,38 +1388,6 @@ func TestParameterStoreService_ConcurrentOperations(t *testing.T) {
 	})
 }
 
-// newMapKVTransport returns a KV transport that keeps its values in a map, so
-// a value written under one key is read back only under that same key.
-func newMapKVTransport() *mockKVTransport {
-	store := make(map[string][]byte)
-	return &mockKVTransport{
-		getFn: func(_ context.Context, key string) ([]byte, error) {
-			value, ok := store[key]
-			if !ok {
-				return nil, &qrdbtransport.KeyNotFoundError{Key: key}
-			}
-			return value, nil
-		},
-		putFn: func(_ context.Context, key string, value []byte) error {
-			store[key] = value
-			return nil
-		},
-		deleteFn: func(_ context.Context, key string) error {
-			delete(store, key)
-			return nil
-		},
-		scanFn: func(_ context.Context, prefix string) (map[string][]byte, error) {
-			found := make(map[string][]byte)
-			for key, value := range store {
-				if strings.HasPrefix(key, prefix) {
-					found[key] = value
-				}
-			}
-			return found, nil
-		},
-	}
-}
-
 // TestParameterStoreService_TenantIsolation stores parameters as two tenants
 // over one key-value store and checks that each tenant reads, lists and
 // deletes only its own.
@@ -1436,7 +1402,7 @@ func TestParameterStoreService_TenantIsolation(t *testing.T) {
 	// at the shared path, and each holds one path of its own.
 	setup := func(t *testing.T) ParameterStoreService {
 		t.Helper()
-		manager := newTestKVParameterManager(t, newMockProvider(newMapKVTransport()))
+		manager, _ := openParams(t)
 		svc, err := NewParameterStoreService(manager, newParamStoreLoggerMock())
 		require.NoError(t, err)
 

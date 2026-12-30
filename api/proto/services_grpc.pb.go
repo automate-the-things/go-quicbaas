@@ -34,22 +34,27 @@ import (
 const _ = grpc.SupportPackageIsVersion9
 
 const (
-	ServicesService_Deploy_FullMethodName   = "/quicbaas.services.v1.ServicesService/Deploy"
-	ServicesService_Redeploy_FullMethodName = "/quicbaas.services.v1.ServicesService/Redeploy"
-	ServicesService_Undeploy_FullMethodName = "/quicbaas.services.v1.ServicesService/Undeploy"
-	ServicesService_Start_FullMethodName    = "/quicbaas.services.v1.ServicesService/Start"
-	ServicesService_Stop_FullMethodName     = "/quicbaas.services.v1.ServicesService/Stop"
-	ServicesService_Resume_FullMethodName   = "/quicbaas.services.v1.ServicesService/Resume"
-	ServicesService_Restart_FullMethodName  = "/quicbaas.services.v1.ServicesService/Restart"
+	ServicesService_Deploy_FullMethodName      = "/quicbaas.services.v1.ServicesService/Deploy"
+	ServicesService_Redeploy_FullMethodName    = "/quicbaas.services.v1.ServicesService/Redeploy"
+	ServicesService_Undeploy_FullMethodName    = "/quicbaas.services.v1.ServicesService/Undeploy"
+	ServicesService_Start_FullMethodName       = "/quicbaas.services.v1.ServicesService/Start"
+	ServicesService_Stop_FullMethodName        = "/quicbaas.services.v1.ServicesService/Stop"
+	ServicesService_Resume_FullMethodName      = "/quicbaas.services.v1.ServicesService/Resume"
+	ServicesService_Restart_FullMethodName     = "/quicbaas.services.v1.ServicesService/Restart"
+	ServicesService_DeployJob_FullMethodName   = "/quicbaas.services.v1.ServicesService/DeployJob"
+	ServicesService_UndeployJob_FullMethodName = "/quicbaas.services.v1.ServicesService/UndeployJob"
+	ServicesService_GetJob_FullMethodName      = "/quicbaas.services.v1.ServicesService/GetJob"
+	ServicesService_ListJobs_FullMethodName    = "/quicbaas.services.v1.ServicesService/ListJobs"
 )
 
 // ServicesServiceClient is the client API for ServicesService service.
 //
 // For semantics around ctx use and closing/ending streaming RPCs, please refer to https://pkg.go.dev/google.golang.org/grpc/?tab=doc#ClientConn.NewStream.
 //
-// ServicesService serves the service plane's seven lifecycle verbs
-// (docs/service-plane/architecture.md). A service is a signed
-// manifest; every call acts in the authenticated caller's tenant.
+// ServicesService serves the service plane's seven lifecycle verbs and its
+// four job verbs (docs/service-plane/architecture.md). A service, like a
+// job, is a signed manifest; every call acts in the authenticated caller's
+// tenant.
 type ServicesServiceClient interface {
 	// Deploy verifies a signed manifest, grants the service its identity,
 	// certificate, name, RBAC and secrets, and launches it.
@@ -67,6 +72,17 @@ type ServicesServiceClient interface {
 	Resume(ctx context.Context, in *ServiceNameRequest, opts ...grpc.CallOption) (*ServiceRecord, error)
 	// Restart halts and launches a running or halted service.
 	Restart(ctx context.Context, in *ServiceNameRequest, opts ...grpc.CallOption) (*ServiceRecord, error)
+	// DeployJob verifies a signed job manifest, grants its unit its identity,
+	// certificate, RBAC and secrets, and files the scheduler job that starts
+	// its runs.
+	DeployJob(ctx context.Context, in *DeployServiceJobRequest, opts ...grpc.CallOption) (*ServiceJobRecord, error)
+	// UndeployJob deletes a job's scheduler job, revokes its grants and
+	// removes it; a run still going concludes failed.
+	UndeployJob(ctx context.Context, in *ServiceNameRequest, opts ...grpc.CallOption) (*UndeployServiceJobResponse, error)
+	// GetJob answers one of the caller tenant's jobs by name.
+	GetJob(ctx context.Context, in *ServiceNameRequest, opts ...grpc.CallOption) (*ServiceJobRecord, error)
+	// ListJobs answers the caller tenant's jobs in name order.
+	ListJobs(ctx context.Context, in *ListServiceJobsRequest, opts ...grpc.CallOption) (*ListServiceJobsResponse, error)
 }
 
 type servicesServiceClient struct {
@@ -147,13 +163,54 @@ func (c *servicesServiceClient) Restart(ctx context.Context, in *ServiceNameRequ
 	return out, nil
 }
 
+func (c *servicesServiceClient) DeployJob(ctx context.Context, in *DeployServiceJobRequest, opts ...grpc.CallOption) (*ServiceJobRecord, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ServiceJobRecord)
+	err := c.cc.Invoke(ctx, ServicesService_DeployJob_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *servicesServiceClient) UndeployJob(ctx context.Context, in *ServiceNameRequest, opts ...grpc.CallOption) (*UndeployServiceJobResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(UndeployServiceJobResponse)
+	err := c.cc.Invoke(ctx, ServicesService_UndeployJob_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *servicesServiceClient) GetJob(ctx context.Context, in *ServiceNameRequest, opts ...grpc.CallOption) (*ServiceJobRecord, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ServiceJobRecord)
+	err := c.cc.Invoke(ctx, ServicesService_GetJob_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *servicesServiceClient) ListJobs(ctx context.Context, in *ListServiceJobsRequest, opts ...grpc.CallOption) (*ListServiceJobsResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ListServiceJobsResponse)
+	err := c.cc.Invoke(ctx, ServicesService_ListJobs_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // ServicesServiceServer is the server API for ServicesService service.
 // All implementations should embed UnimplementedServicesServiceServer
 // for forward compatibility.
 //
-// ServicesService serves the service plane's seven lifecycle verbs
-// (docs/service-plane/architecture.md). A service is a signed
-// manifest; every call acts in the authenticated caller's tenant.
+// ServicesService serves the service plane's seven lifecycle verbs and its
+// four job verbs (docs/service-plane/architecture.md). A service, like a
+// job, is a signed manifest; every call acts in the authenticated caller's
+// tenant.
 type ServicesServiceServer interface {
 	// Deploy verifies a signed manifest, grants the service its identity,
 	// certificate, name, RBAC and secrets, and launches it.
@@ -171,6 +228,17 @@ type ServicesServiceServer interface {
 	Resume(context.Context, *ServiceNameRequest) (*ServiceRecord, error)
 	// Restart halts and launches a running or halted service.
 	Restart(context.Context, *ServiceNameRequest) (*ServiceRecord, error)
+	// DeployJob verifies a signed job manifest, grants its unit its identity,
+	// certificate, RBAC and secrets, and files the scheduler job that starts
+	// its runs.
+	DeployJob(context.Context, *DeployServiceJobRequest) (*ServiceJobRecord, error)
+	// UndeployJob deletes a job's scheduler job, revokes its grants and
+	// removes it; a run still going concludes failed.
+	UndeployJob(context.Context, *ServiceNameRequest) (*UndeployServiceJobResponse, error)
+	// GetJob answers one of the caller tenant's jobs by name.
+	GetJob(context.Context, *ServiceNameRequest) (*ServiceJobRecord, error)
+	// ListJobs answers the caller tenant's jobs in name order.
+	ListJobs(context.Context, *ListServiceJobsRequest) (*ListServiceJobsResponse, error)
 }
 
 // UnimplementedServicesServiceServer should be embedded to have
@@ -200,6 +268,18 @@ func (UnimplementedServicesServiceServer) Resume(context.Context, *ServiceNameRe
 }
 func (UnimplementedServicesServiceServer) Restart(context.Context, *ServiceNameRequest) (*ServiceRecord, error) {
 	return nil, status.Error(codes.Unimplemented, "method Restart not implemented")
+}
+func (UnimplementedServicesServiceServer) DeployJob(context.Context, *DeployServiceJobRequest) (*ServiceJobRecord, error) {
+	return nil, status.Error(codes.Unimplemented, "method DeployJob not implemented")
+}
+func (UnimplementedServicesServiceServer) UndeployJob(context.Context, *ServiceNameRequest) (*UndeployServiceJobResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method UndeployJob not implemented")
+}
+func (UnimplementedServicesServiceServer) GetJob(context.Context, *ServiceNameRequest) (*ServiceJobRecord, error) {
+	return nil, status.Error(codes.Unimplemented, "method GetJob not implemented")
+}
+func (UnimplementedServicesServiceServer) ListJobs(context.Context, *ListServiceJobsRequest) (*ListServiceJobsResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ListJobs not implemented")
 }
 func (UnimplementedServicesServiceServer) testEmbeddedByValue() {}
 
@@ -347,6 +427,78 @@ func _ServicesService_Restart_Handler(srv interface{}, ctx context.Context, dec 
 	return interceptor(ctx, in, info, handler)
 }
 
+func _ServicesService_DeployJob_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(DeployServiceJobRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ServicesServiceServer).DeployJob(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: ServicesService_DeployJob_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ServicesServiceServer).DeployJob(ctx, req.(*DeployServiceJobRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _ServicesService_UndeployJob_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ServiceNameRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ServicesServiceServer).UndeployJob(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: ServicesService_UndeployJob_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ServicesServiceServer).UndeployJob(ctx, req.(*ServiceNameRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _ServicesService_GetJob_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ServiceNameRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ServicesServiceServer).GetJob(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: ServicesService_GetJob_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ServicesServiceServer).GetJob(ctx, req.(*ServiceNameRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _ServicesService_ListJobs_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ListServiceJobsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ServicesServiceServer).ListJobs(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: ServicesService_ListJobs_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ServicesServiceServer).ListJobs(ctx, req.(*ListServiceJobsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // ServicesService_ServiceDesc is the grpc.ServiceDesc for ServicesService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -381,6 +533,22 @@ var ServicesService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "Restart",
 			Handler:    _ServicesService_Restart_Handler,
+		},
+		{
+			MethodName: "DeployJob",
+			Handler:    _ServicesService_DeployJob_Handler,
+		},
+		{
+			MethodName: "UndeployJob",
+			Handler:    _ServicesService_UndeployJob_Handler,
+		},
+		{
+			MethodName: "GetJob",
+			Handler:    _ServicesService_GetJob_Handler,
+		},
+		{
+			MethodName: "ListJobs",
+			Handler:    _ServicesService_ListJobs_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},
