@@ -802,6 +802,10 @@ type Server struct {
 	// ensureQRDBAuditSink and takeQRDBAuditSink.
 	qrdbAuditSink   qrdbsdk.NodeAuditLogger
 	qrdbAuditSinkMu sync.RWMutex
+	// qrdbAuditSinkDurable is true when newQRDBAuditSink chose the chained
+	// file logger for qrdbAuditSink, false for the in-memory ring and for a
+	// sink installed by setQRDBAuditSink. Guarded by qrdbAuditSinkMu.
+	qrdbAuditSinkDurable bool
 
 	// raftClusterAdvertiser is the running Noise NK bootstrap server started
 	// during Raft cluster-TLS auto-enrollment on the first node of a new
@@ -2242,6 +2246,7 @@ func (s *Server) setQRDBAuditSink(l qrdbsdk.NodeAuditLogger) {
 	s.qrdbAuditSinkMu.Lock()
 	defer s.qrdbAuditSinkMu.Unlock()
 	s.qrdbAuditSink = l
+	s.qrdbAuditSinkDurable = false
 }
 
 // ensureQRDBAuditSink returns the node's audit sink, building it with
@@ -2251,7 +2256,7 @@ func (s *Server) ensureQRDBAuditSink() qrdbsdk.NodeAuditLogger {
 	s.qrdbAuditSinkMu.Lock()
 	defer s.qrdbAuditSinkMu.Unlock()
 	if s.qrdbAuditSink == nil {
-		s.qrdbAuditSink = s.newQRDBAuditSink()
+		s.qrdbAuditSink, s.qrdbAuditSinkDurable = s.newQRDBAuditSink()
 	}
 	return s.qrdbAuditSink
 }
@@ -2263,6 +2268,7 @@ func (s *Server) takeQRDBAuditSink() qrdbsdk.NodeAuditLogger {
 	defer s.qrdbAuditSinkMu.Unlock()
 	sink := s.qrdbAuditSink
 	s.qrdbAuditSink = nil
+	s.qrdbAuditSinkDurable = false
 	return sink
 }
 

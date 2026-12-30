@@ -848,6 +848,10 @@ Examples:
 }
 
 func runAccountAdmissionList(cmd *cobra.Command, args []string) error {
+	// The output format is checked before any client is made.
+	if _, err := cli.ParseOutputFormat(accountOutputFmt); err != nil {
+		return err
+	}
 	client, err := accountClientFactory()
 	if err != nil {
 		return formatError(err)
@@ -896,6 +900,11 @@ Examples:
 }
 
 func runAccountAdmissionClear(cmd *cobra.Command, args []string) error {
+	// The output format is checked before the clear: a clear that deletes
+	// the admission must be able to print it.
+	if _, err := cli.ParseOutputFormat(accountOutputFmt); err != nil {
+		return err
+	}
 	client, err := accountClientFactory()
 	if err != nil {
 		return formatError(err)
