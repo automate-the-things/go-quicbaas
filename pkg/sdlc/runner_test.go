@@ -145,6 +145,9 @@ type fakeAgents struct {
 	// review seat's Agent unavailable and watch the run fail over.
 	spawnErrFor map[string]error
 
+	// refuseHost refuses a spawn that names this host.
+	refuseHost string
+
 	// promptErrFn fails a prompt by turn number starting at one, so a test
 	// can make one turn fail the way a CLI reports it and let the next
 	// succeed. Consulted when promptErr is nil.
@@ -255,6 +258,11 @@ func (f *fakeAgents) SpawnSession(_ context.Context, req *orchestration.SpawnSes
 	if err := f.spawnErrFor[req.AgentID]; err != nil {
 		f.spawns = append(f.spawns, req)
 		return nil, err
+	}
+	if f.refuseHost != "" && req.HostAffinity == f.refuseHost {
+		f.spawns = append(f.spawns, req)
+		f.closedAtSpawn = append(f.closedAtSpawn, len(f.closed))
+		return nil, errors.New("host " + req.HostAffinity + " has no room")
 	}
 	sessionID := "session-" + itoa(f.seq+1)
 	placement, err := f.host.provision(sessionID, req)
@@ -1019,6 +1027,8 @@ func TestRunner_ResumeState(t *testing.T) {
 		orchestration.JobStateReviewing: orchestration.JobStateReviewing,
 		// Head-bound and idempotent.
 		orchestration.JobStateCompleting: orchestration.JobStateCompleting,
+		// The request is recorded; the wait goes on for the same answer.
+		JobStateProduction: JobStateProduction,
 		// The merge and the post-merge steps are done; teardown needs no
 		// session.
 		orchestration.JobStateCleanup: orchestration.JobStateCleanup,
@@ -1059,6 +1069,7 @@ func TestRunner_OnlyTheWorkerBearingStatesSpendTheProjectBudget(t *testing.T) {
 		orchestration.JobStateReviewing:    true,
 		orchestration.JobStateRedelegating: false,
 		orchestration.JobStateCompleting:   false,
+		JobStateProduction:                 true,
 		orchestration.JobStateCleanup:      true,
 		orchestration.JobStateEscalating:   true,
 	}
@@ -2510,6 +2521,34 @@ func TestRunner_GitflowHotfixBackMergesAfterTheMerge(t *testing.T) {
 	}
 	if len(rig.forge.merges) != 2 {
 		t.Fatalf("merges = %d, want the hotfix and its back-merge", len(rig.forge.merges))
+	}
+}
+
+// TestRunner_ReviewTierEndsAtTheReviewedPullRequest: the whole run under a
+// tier below merge. The job completes, nothing is merged, and a gitflow hotfix
+// opens no back-merge for a merge that did not happen.
+func TestRunner_ReviewTierEndsAtTheReviewedPullRequest(t *testing.T) {
+	rig := newRunnerRig(t)
+	if err := rig.rebind(context.Background(), func(b *ProjectBinding) {
+		b.Strategy = GitFlowName
+		b.Verification = []string{"true"}
+		b.Autonomy = AutonomyReview
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rig.forge.putIssue(25, "Fix the thing", "task:ready", "hotfix")
+	rig.workerWrote()
+	rig.verdictOnPublish("APPROVED", "lgtm")
+
+	if err := rig.runner.Run(context.Background(), rig.job(t)); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	pulls := rig.forge.pullRequests()
+	if len(pulls) != 1 || pulls[0].Merged || pulls[0].State != "open" {
+		t.Fatalf("pull requests = %+v, want the reviewed one, open", pulls)
+	}
+	if len(rig.forge.merges) != 0 {
+		t.Fatalf("merges = %+v, want none", rig.forge.merges)
 	}
 }
 

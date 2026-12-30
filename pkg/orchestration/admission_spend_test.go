@@ -212,6 +212,68 @@ func TestScopeSpendFailsClosed(t *testing.T) {
 	}
 }
 
+// signedSpend is a TenantSpendLookup answering one fixed result.
+type signedSpend struct {
+	limits *SpendLimits
+	err    error
+}
+
+func (s signedSpend) LookupSpendLimits(_ context.Context, tenantID string) (*SpendLimits, error) {
+	if tenantID != admissionTenant {
+		return nil, stderrors.New("asked for tenant " + tenantID)
+	}
+	return s.limits, s.err
+}
+
+// TestScopeSpendSignedTenantPolicy asserts a tenant's signed spend policy
+// bounds it on top of its own limits: either one spent defers, an absent one
+// changes nothing, and one that cannot be read or verified is undecidable.
+func TestScopeSpendSignedTenantPolicy(t *testing.T) {
+	low, high := dailyTokens(5), dailyTokens(1000)
+	for _, tc := range []struct {
+		name     string
+		own      SpendLimits
+		signed   signedSpend
+		deferred bool
+		wantErr  bool
+	}{
+		{name: "signed limits spent", signed: signedSpend{limits: &low}, deferred: true},
+		{name: "signed limits tighten the tenant's own", own: high, signed: signedSpend{limits: &low}, deferred: true},
+		{name: "signed limits never loosen the tenant's own", own: low, signed: signedSpend{limits: &high}, deferred: true},
+		{name: "within signed limits", signed: signedSpend{limits: &high}},
+		{name: "no signed policy", own: high},
+		{name: "unverifiable signed policy", signed: signedSpend{err: stderrors.New("bad signature")}, wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rig := newSpendAxisRig(t)
+			rig.charge(t, "p", "e1", 10)
+			if err := rig.tenants.Put(context.Background(), &TenantSpendPolicy{TenantID: admissionTenant, Limits: tc.own}); err != nil {
+				t.Fatalf("Put: %v", err)
+			}
+			reader, err := NewScopeSpendAdmission(NewQuotaAuthority(rig.ledger), rig.tenants, WithTenantSpendLookup(tc.signed))
+			if err != nil {
+				t.Fatalf("NewScopeSpendAdmission: %v", err)
+			}
+			verdict, err := reader.ScopeSpend(context.Background(), &Project{ID: "p", TenantID: admissionTenant}, admissionClock)
+			if tc.wantErr {
+				if !stderrors.Is(err, ErrAdmissionUndecidable) {
+					t.Fatalf("error = %v, want undecidable", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("ScopeSpend: %v", err)
+			}
+			if verdict.Deferred != tc.deferred {
+				t.Fatalf("verdict = %+v, want deferred %v", verdict, tc.deferred)
+			}
+			if tc.deferred && verdict.Axis != AdmissionAxisTenantSpend {
+				t.Fatalf("axis = %q, want the tenant's", verdict.Axis)
+			}
+		})
+	}
+}
+
 // TestScopeSpendAdmitsWithinLimitsAndUnmetered asserts a project under its
 // limits, and one with none, are admitted without a deferral.
 func TestScopeSpendAdmitsWithinLimitsAndUnmetered(t *testing.T) {
