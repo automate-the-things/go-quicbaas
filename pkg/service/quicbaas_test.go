@@ -1880,6 +1880,27 @@ func TestNewQuicBaaS_WithSecretsManager(t *testing.T) {
 	assert.NotNil(t, impl.secretsService, "secrets service should be initialized from SecretsManager")
 }
 
+func TestNewQuicBaaS_ObjectStorageAdminUsesTheSecretsService(t *testing.T) {
+	secretsMgr := &covMockSecretsManager{}
+	authz := &secretReadAuthz{}
+
+	svc := createTestService(t, func(b *serviceBuilder) {
+		b.secretsManager = secretsMgr
+		b.WithSecretReadAuthorizer(authz)
+		b.catalogManager = newObjstoreMockCatalogManager()
+		b.backendManager = newObjstoreMockBackendManager()
+		b.objectStoreConfigResolver = newObjstoreMockConfigResolver()
+	})
+	defer svc.Close()
+
+	impl := svc.(*quicBaaS)
+	require.NotNil(t, impl.secretsService, "secrets service should be initialized from SecretsManager")
+	admin, ok := impl.objectStorageAdminService.(*objectStorageAdminService)
+	require.True(t, ok, "object storage admin service should be initialized")
+	assert.Same(t, impl.secretsService, admin.secrets.service, "the admin service should resolve backend secrets in the secrets service")
+	assert.Same(t, authz, admin.secrets.authz, "the admin service should ask the attached authorizer")
+}
+
 func TestNewQuicBaaS_WithCAService(t *testing.T) {
 	caService := newCovMockCAService(t)
 
@@ -1967,6 +1988,35 @@ func TestNewQuicBaaS_WithSchedulerDefaultIntervals(t *testing.T) {
 
 	impl := svc.(*quicBaaS)
 	assert.NotNil(t, impl.schedulerEngine, "scheduler engine should be initialized with defaults")
+}
+
+// TestNewQuicBaaS_BadSecretsRotationIntervalFailsBeforeTheSchedulerStarts:
+// a scan interval that is not a whole number of seconds fails construction,
+// and it is refused before the scheduler engine starts, so the failed Build
+// leaves no polling goroutine and no handle the caller cannot close.
+func TestNewQuicBaaS_BadSecretsRotationIntervalFailsBeforeTheSchedulerStarts(t *testing.T) {
+	kvStore := &covMockKVStore{}
+	builder := &serviceBuilder{
+		config: &ServiceConfig{
+			NodeID:                1,
+			Version:               "1.0.0",
+			RequestTimeout:        5 * time.Second,
+			MaxConcurrentRequests: 100,
+			EnableScheduler:       true,
+		},
+		secretsRotationScanInterval: 500 * time.Millisecond,
+		raftNode:                    &mockRaftNode{},
+		logger:                      createTestLogger(t),
+		secretsManager:              &covMockSecretsManager{},
+		qrdbClient:                  newSvcBoostMockQRDBProvider(nil, nil),
+		kvStoreProvider: func(_ uint64) interface{} {
+			return kvStore
+		},
+	}
+
+	svc, err := newQuicBaaS(builder)
+	require.Error(t, err, "a sub-second rotation interval is refused")
+	assert.Nil(t, svc)
 }
 
 func TestNewQuicBaaS_WithSchedulerAndKMS(t *testing.T) {

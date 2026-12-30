@@ -41,11 +41,16 @@ type ComputeService interface {
 	// Client.Close, Images and every request of a client obtained before it
 	// return an error.
 	Images() (*ImagesClient, error)
+
+	// Services returns the service plane client: the signed services the
+	// node runs for the caller's tenant (#1687).
+	Services() ServicesClient
 }
 
 type computeService struct{ c *client }
 
-// Compute returns the compute service: the OCI image registry.
+// Compute returns the compute service: the OCI image registry and the
+// service plane.
 func (c *client) Compute() ComputeService { return &computeService{c: c} }
 
 // Images returns the SDK client's OCI registry client.

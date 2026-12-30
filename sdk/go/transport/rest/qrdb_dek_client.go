@@ -23,6 +23,7 @@ import (
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
 )
 
 // QRDBDEKClient calls go-qrdb's tenant DEK keyring routes through this
@@ -63,15 +64,15 @@ func qrdbDEKSecretCtx(ctx context.Context, verb string) context.Context {
 	return withSecretHop(withTenantBearerHop(ctx), verb)
 }
 
-// qrdbDEKDo runs one tenant DEK call. A refused bearer hop (ErrInsecureRedirect
-// or ErrPlaintextBearer) comes back as a non-retryable CodeForbidden error that
+// qrdbDEKDo runs one tenant DEK call. A refused bearer hop
+// (transport.ErrInsecureRedirect or ErrPlaintextBearer) comes back as a non-retryable CodeForbidden error that
 // still wraps the sentinel, as the tenant barrier verbs return it.
 func (c *QRDBDEKClient) qrdbDEKDo(ctx context.Context, verb, method, path string, reqBody, result any) error {
 	err := doJSONResult(ctx, c.t, qrdbDEKOp, method, path, reqBody, result)
 	switch {
 	case err == nil:
 		return nil
-	case stderrors.Is(err, ErrInsecureRedirect):
+	case stderrors.Is(err, transport.ErrInsecureRedirect):
 		return errors.Wrap(err, errors.CodeForbidden, qrdbDEKOp, verb+": refused an insecure redirect")
 	case stderrors.Is(err, ErrPlaintextBearer):
 		return errors.Wrap(err, errors.CodeForbidden, qrdbDEKOp, verb+": refused to send the bearer over plaintext")

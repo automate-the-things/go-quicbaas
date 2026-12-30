@@ -31,6 +31,7 @@ import (
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
 	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
@@ -56,6 +57,12 @@ type FleetPlacementService interface {
 	// when spec is non-empty, all of them otherwise. It never returns a nil
 	// slice.
 	ListActuations(ctx context.Context, tenantID, spec string) ([]*orchestration.ActuationRecord, error)
+	// ListActuationsPage is ListActuations cut to one page: page's limit
+	// (default 25, capped at 100) and offset, its sort ("id", the default,
+	// or "ordered_at", either with ":desc") and its search over the text
+	// fields. A nil page is the default page, never the whole ledger. An
+	// unknown sort field is ErrInvalidInput.
+	ListActuationsPage(ctx context.Context, tenantID, spec string, page *orchestration.Page) (*orchestration.PageResult[*orchestration.ActuationRecord], error)
 }
 
 // FleetPlacementProvider is implemented by a QuicBaaS that serves fleet
@@ -323,6 +330,22 @@ func (s *fleetPlacementService) ListActuations(ctx context.Context, tenantID, sp
 	return out, nil
 }
 
+// ListActuationsPage implements FleetPlacementService.
+func (s *fleetPlacementService) ListActuationsPage(ctx context.Context, tenantID, spec string, page *orchestration.Page) (*orchestration.PageResult[*orchestration.ActuationRecord], error) {
+	records, err := s.ListActuations(ctx, tenantID, spec)
+	if err != nil {
+		return nil, err
+	}
+	if page == nil {
+		page = &orchestration.Page{}
+	}
+	result, err := orchestration.ApplyPage(records, page, orchestration.ActuationPageSpec())
+	if err != nil {
+		return nil, &errors.QBError{Code: errors.ErrInvalidInput, Op: "FleetPlacementService.ListActuationsPage", Err: err}
+	}
+	return result, nil
+}
+
 // fleetPlacementErrorCode maps the orchestration placement failures to the
 // codes the transports turn into statuses. The first match wins.
 var fleetPlacementErrorCode = []struct {
@@ -339,7 +362,7 @@ var fleetPlacementErrorCode = []struct {
 		return stderrors.As(err, &e)
 	}, errors.ErrPreconditionFailed},
 	{func(err error) bool {
-		var e *orchestration.PlacementInventoryInvalidError
+		var e *fleetregistry.PlacementInventoryInvalidError
 		return stderrors.As(err, &e)
 	}, errors.ErrPreconditionFailed},
 	{func(err error) bool { var e *orchestration.PlacementWorkUnnameableError; return stderrors.As(err, &e) }, errors.ErrPreconditionFailed},

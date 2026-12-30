@@ -15,9 +15,9 @@ package server
 
 import "testing"
 
-func TestTenantPolicyProviderNeedsKMS(t *testing.T) {
+func TestTenantPolicyProviderNeedsStore(t *testing.T) {
 	p, err := (&Server{}).tenantPolicyProvider()
 	if p != nil || err != nil {
-		t.Fatalf("tenantPolicyProvider() = %v, %v; want nil, nil without a KMS", p, err)
+		t.Fatalf("tenantPolicyProvider() = %v, %v; want nil, nil without a tenant store", p, err)
 	}
 }

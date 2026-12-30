@@ -295,7 +295,7 @@ func (s *agentServiceImpl) admitTurn(ctx context.Context, sessionID, turnID stri
 	if accountID == "" {
 		return nil, nil
 	}
-	holder := s.node + "/" + turnID
+	holder := admissionHolder(s.node, s.incarnation, turnID)
 	wait := turnAdmissionFirstWait
 	for {
 		raw, err := store.AcquireTurnAdmission(ctx, tenantID, accountID, sessionID, holder, time.Now().UTC())

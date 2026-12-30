@@ -42,7 +42,9 @@ func (kb *XKMSBackend) recordXKMSKeyExportable(ctx context.Context, attrs *kctyp
 	if err != nil {
 		return &XKMSKeyOwnershipError{Op: "write exportable", Name: identity, Err: err}
 	}
-	if err := kb.keyNames.Put(ctx, xkmsKeyExportableRecord(identity), value); err != nil {
+	if err := kb.storeWrite(func() error {
+		return kb.keyNames.Put(ctx, xkmsKeyExportableRecord(identity), value)
+	}); err != nil {
 		return &XKMSKeyOwnershipError{Op: "write exportable", Name: identity, Err: err}
 	}
 	return nil
@@ -77,7 +79,9 @@ func (kb *XKMSBackend) readXKMSKeyExportable(ctx context.Context, identity strin
 // forgetXKMSKeyExportable drops the exportability record of identity. A
 // missing record is not an error.
 func (kb *XKMSBackend) forgetXKMSKeyExportable(ctx context.Context, identity string) error {
-	if err := kb.keyNames.Delete(ctx, xkmsKeyExportableRecord(identity)); err != nil && !errors.Is(err, kctypes.ErrStorageNotFound) {
+	if err := kb.storeWrite(func() error {
+		return kb.keyNames.Delete(ctx, xkmsKeyExportableRecord(identity))
+	}); err != nil && !errors.Is(err, kctypes.ErrStorageNotFound) {
 		return &XKMSKeyOwnershipError{Op: "delete exportable", Name: identity, Err: err}
 	}
 	return nil

@@ -1,25 +1,19 @@
 # Data Encryption Keys — CLI
 
-> **Status: NORMATIVE** · Last verified: 2026-12-09
+> **Status: NORMATIVE** · Last verified: 2026-12-23
 > Every verb and flag, with runnable examples. Feature folder: `docs/data-encryption-keys/`.
 
 Data Encryption Key (DEK) management against the active QuicBaaS daemon.
 
 ## Overview
 
-Per-tenant DEKs live in the go-qrdb tenant keyring: data is encrypted with the
-tenant's DEK, and the DEK itself is wrapped by a KMS master key. The
-`quicbaas dek tenant` tree drives that keyring through
-`Security().TenantDEK()` over the active SDK transport (REST / gRPC / QUIC /
-MCP / Unix / embedded). The server acts only on the caller's own tenant.
+`quicbaas dek tenant` drives go-qrdb's per-tenant DEK keyring through
+`Security().TenantDEK()` over the active transport (REST, gRPC, QUIC, MCP,
+Unix or embedded). Every verb acts on the caller's own tenant. The `dek`
+group has no other subcommand.
 
 Source: [`cmd/quicbaas/dek_tenant.go`](../../cmd/quicbaas/dek_tenant.go)
 (the `dek` group itself is in [`cmd/quicbaas/dek.go`](../../cmd/quicbaas/dek.go)).
-
-The path-addressed `dek` verbs (`create`, `get`, `list`, `rotate`, `delete`,
-`status`, `set-default`, `set-safety`, `clear-safety`, `reencrypt`,
-`reencrypt-progress`) and the deprecated `kms dek` alias were retired;
-`dek tenant` is the only DEK tree.
 
 ## Verb summary
 
@@ -36,7 +30,8 @@ The path-addressed `dek` verbs (`create`, `get`, `list`, `rotate`, `delete`,
 
 `dek` accepts `--output <json|yaml|table>` (default `table`) as a persistent
 flag. The global flags (`--tenant`, `--transport`, `--address`, `--timeout`,
-TLS flags) are inherited from the root command.
+`--tls`, `--tls-ca`, `--tls-cert`, `--tls-key`) are inherited from the root
+command.
 
 ## status / rotate
 
@@ -88,14 +83,17 @@ quicbaas dek tenant rewrap --ciphertext <base64> --aad order-42
 `--ciphertext`, `--ciphertext-stdin` and `--ciphertext-file` are mutually
 exclusive.
 
-`encrypt` and `rewrap` refuse the embedded transport: its keyring does not
-outlive the process, so a ciphertext it seals could never be opened again.
+`encrypt` and `rewrap` refuse the embedded transport: by default the CLI's
+embedded node keeps its keyring in a temporary directory removed when the
+command exits, so a ciphertext it seals could never be opened again. They
+refuse it also when `--data-dir` keeps the directory.
 
 ## Errors
 
-All validation failures are typed:
-
 | Type | Condition |
 |------|-----------|
-| `DEKFlagInvalidError` | A flag carries a missing, out-of-range or contradictory value |
+| `DEKFlagInvalidError` | A required flag is missing or zero, a file or stdin cannot be read, or the ciphertext is not base64 |
 | `DEKTenantEmbeddedRefusedError` | `encrypt` or `rewrap` was run on the embedded transport |
+
+An unknown `--output` format and two flags that exclude each other are also
+refused before any call is made, with other errors.
