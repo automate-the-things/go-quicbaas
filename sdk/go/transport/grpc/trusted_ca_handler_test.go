@@ -339,7 +339,7 @@ func (s *deviceIdentityServer) IssueDeviceIdentity(_ context.Context, r *pb.Trus
 
 func TestIssueDeviceIdentity_ReachesTheTCPService(t *testing.T) {
 	srv := &deviceIdentityServer{}
-	tr := &Transport{conn: startTrustedCAServer(t, srv), cfg: &transport.Config{}}
+	tr := &Transport{conn: startTrustedCAServer(t, srv), cfg: &transport.Config{AddressType: transport.AddressTypeTCP}}
 	resp, err := tr.Request(context.Background(), "quicbaas.Certificate", "IssueDeviceIdentity", &certificate.DeviceIdentityRequest{
 		Type: certificate.DeviceIdentityIDevID, DeviceID: "dev", CSRPEM: []byte("CSR"), TenantID: "t1", ValidityDays: 7,
 	})
@@ -351,5 +351,61 @@ func TestIssueDeviceIdentity_ReachesTheTCPService(t *testing.T) {
 	}
 	if srv.got.DeviceId != "dev" || string(srv.got.CsrPem) != "CSR" || srv.got.TenantId != "t1" || srv.got.ValidityDays != 7 {
 		t.Fatalf("server saw %v", srv.got)
+	}
+}
+
+// legacyDeviceIdentityServer answers IssueDeviceIdentity on CertificateService
+// alone, as an older node does on its Unix socket: TrustedCAService is not
+// registered.
+type legacyDeviceIdentityServer struct {
+	pb.UnimplementedCertificateServiceServer
+	calls atomic.Int32
+	got   atomic.Pointer[pb.IssueDeviceIdentityRequest]
+}
+
+func (s *legacyDeviceIdentityServer) IssueDeviceIdentity(_ context.Context, r *pb.IssueDeviceIdentityRequest) (*pb.IssueDeviceIdentityResponse, error) {
+	s.calls.Add(1)
+	s.got.Store(r)
+	return &pb.IssueDeviceIdentityResponse{CertificatePem: []byte("IDEVID"), IakCertificatePem: []byte("IAK")}, nil
+}
+
+// TestIssueDeviceIdentity_UnixKeepsTheCertificateService: over a Unix socket an
+// IDevID request goes to CertificateService, which an older node serves
+// there, and the caller gets the IDevID and its IAK from it in one call.
+func TestIssueDeviceIdentity_UnixKeepsTheCertificateService(t *testing.T) {
+	for name, at := range map[string]transport.AddressType{"unix": transport.AddressTypeUnix, "unix-abstract": transport.AddressTypeUnixAbstract} {
+		t.Run(name, func(t *testing.T) {
+			srv := &legacyDeviceIdentityServer{}
+			lis := bufconn.Listen(1 << 20)
+			server := grpc.NewServer()
+			pb.RegisterCertificateServiceServer(server, srv)
+			go func() { _ = server.Serve(lis) }()
+			t.Cleanup(server.Stop)
+			conn, err := grpc.NewClient("passthrough:///bufnet",
+				grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) { return lis.DialContext(ctx) }),
+				grpc.WithTransportCredentials(insecure.NewCredentials()))
+			if err != nil {
+				t.Fatalf("dial: %v", err)
+			}
+			t.Cleanup(func() { _ = conn.Close() })
+
+			tr := caTestTransport(conn, at)
+			resp, err := tr.Request(context.Background(), "quicbaas.Certificate", "IssueDeviceIdentity", &certificate.DeviceIdentityRequest{
+				Type: certificate.DeviceIdentityIDevID, DeviceID: "dev", CSRPEM: []byte("CSR"), TenantID: "t1", ValidityDays: 7,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if r, ok := resp.(*certificate.DeviceIdentityResponse); !ok || string(r.IAKCertificatePEM) != "IAK" || string(r.CertificatePEM) != "IDEVID" {
+				t.Fatalf("response %#v, want the IDevID and its IAK", resp)
+			}
+			if got := srv.calls.Load(); got != 1 {
+				t.Fatalf("server saw %d calls, want 1", got)
+			}
+			got := srv.got.Load()
+			if got.Type != "idevid" || got.DeviceId != "dev" || string(got.CsrPem) != "CSR" || got.TenantId != "t1" || got.ValidityDays != 7 {
+				t.Fatalf("server saw %v", got)
+			}
+		})
 	}
 }

@@ -435,6 +435,7 @@ func (t *Transport) doRequest(ctx context.Context, service, method string, req i
 	// generated CertificateService proto types before calling gRPC.
 	if isCertificateService(service) {
 		handler := newCertificateHandler(conn)
+		handler.unix = t.cfg != nil && (t.cfg.AddressType == transport.AddressTypeUnix || t.cfg.AddressType == transport.AddressTypeUnixAbstract)
 		return handler.handleRequest(ctx, service, method, req)
 	}
 

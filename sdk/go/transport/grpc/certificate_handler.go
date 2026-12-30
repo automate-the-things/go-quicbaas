@@ -48,6 +48,10 @@ func isCertificateService(svc string) bool {
 // CertificateService registered by the server lifecycle.
 type certificateHandler struct {
 	conn *grpc.ClientConn
+	// unix is set when conn is a Unix socket: an IDevID request then stays
+	// on CertificateService, which every node serves there, older nodes
+	// included; over TCP it goes to TrustedCAService.
+	unix bool
 }
 
 // newCertificateHandler creates a new certificate handler bound to conn.
