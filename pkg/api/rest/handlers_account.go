@@ -761,6 +761,12 @@ func accountUsageToREST(u *orchestration.UsageReport) *AccountUsageRESTResponse 
 // revoked delivery grant, which is not a configuration fault.
 func respondAccountError(w http.ResponseWriter, r *http.Request, statusCode int, err error) {
 	errResp := newErrorResponse(r, err)
+	if errors.Is(err, orchestration.ErrTurnAdmissionAuditUnavailable) {
+		// A clear refused because its audit write failed answers with the
+		// refusal's own text: the sink's error can name a server file, so the
+		// handler logs it instead.
+		errResp = newErrorResponse(r, orchestration.ErrTurnAdmissionAuditUnavailable)
+	}
 	errResp.FaultClass = orchestration.SpawnFaultClass(err)
 	RespondJSON(w, r, statusCode, errResp)
 }

@@ -181,6 +181,22 @@ func TestAccountServer_OrphanedAdmissionRefusalsMapToTheirCodes(t *testing.T) {
 	}
 }
 
+func TestAccountServer_OrphanedAdmissionAuditRefusalHidesTheSinkError(t *testing.T) {
+	writeFailed := fmt.Errorf("%w: %w", orchestration.ErrTurnAdmissionAuditUnavailable,
+		errors.New("write /made/up/audit/sink.log: no space left on device"))
+	server := newAccountServer(refusingAdmissions(writeFailed))
+
+	_, err := server.ClearOrphanedTurnAdmission(daemonCtx("t"), &pb.ClearOrphanedTurnAdmissionRequest{
+		TenantId: "t", AccountId: "a", SessionId: "s",
+	})
+	if status.Code(err) != codes.Unavailable {
+		t.Errorf("code = %v, want Unavailable", status.Code(err))
+	}
+	if msg := status.Convert(err).Message(); msg != orchestration.ErrTurnAdmissionAuditUnavailable.Error() {
+		t.Errorf("message = %q, want the refusal's text alone", msg)
+	}
+}
+
 func TestAccountServer_OrphanedAdmissionsRejectBadInput(t *testing.T) {
 	admissions := &operatorBoundAdmissions{}
 	server := newAccountServer(admissions.service())

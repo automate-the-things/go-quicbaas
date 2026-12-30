@@ -16,11 +16,13 @@
 package rest
 
 import (
+	"errors"
 	"net/http"
 	"time"
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 )
 
@@ -145,6 +147,9 @@ func (s *Server) HandleClearOrphanedTurnAdmission(w http.ResponseWriter, r *http
 		SessionID: sessionID,
 	})
 	if err != nil {
+		if errors.Is(err, orchestration.ErrTurnAdmissionAuditUnavailable) {
+			s.logServiceFailure(r, err)
+		}
 		handleAccountError(w, r, err)
 		return
 	}
