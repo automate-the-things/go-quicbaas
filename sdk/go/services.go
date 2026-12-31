@@ -184,6 +184,18 @@ type SearchService interface {
 	// client whose time-series servicer implements
 	// QRDBTimeSeriesContextReader reads retention and lists metrics through it.
 	QRDBTimeSeries() (QRDBTimeSeriesClient, error)
+
+	// QRDBVector returns go-qrdb's own vector and HNSW client
+	// (QRDBVectorClient, a re-export of go-qrdb's VectorClient): namespaces,
+	// vectors, the four searches and index maintenance straight against the
+	// go-qrdb node, over the transport the client was built with. Every
+	// call carries the client's platform credentials, and an embedded client
+	// needs QRDBEmbeddedServicers.Vector. The go-qrdb client is built lazily
+	// on first use; its build error is returned here.
+	//
+	// Vectors stored through it are not visible to Vector(), QuicBaaS's own
+	// vector service, and the other way around.
+	QRDBVector() (QRDBVectorClient, error)
 }
 
 // StorageService provides object storage, backup, and parameter store operations.
@@ -533,6 +545,10 @@ func (s *searchService) QRDBTimeSeries() (QRDBTimeSeriesClient, error) {
 	return s.c.qrdbTimeSeries()
 }
 
+func (s *searchService) QRDBVector() (QRDBVectorClient, error) {
+	return s.c.qrdbVector()
+}
+
 // storageService delegates StorageService methods to the underlying client.
 type storageService struct {
 	c *client
@@ -798,6 +814,64 @@ func (c *client) qrdbTimeSeries() (QRDBTimeSeriesClient, error) {
 		return &qrdbTimeSeriesBearer{next: ts, token: c.opts.authToken}, nil
 	}
 	return ts, nil
+}
+
+// qrdbVector returns go-qrdb's VectorClient for this client.
+// Search().QRDBVector() is its public entry point. Each transport
+// authenticates the vector verbs as qrdbTimeSeries does the time-series ones:
+// REST, QUIC and MCP through the SDK's own transport, gRPC and Unix through
+// the go-qrdb sub-client with the WithAuthToken bearer on every RPC, and
+// WithEmbeddedQRDB in-process. Any other selection, and a transport installed
+// by NewClientWithTransport that is not REST, QUIC or MCP, is refused with
+// InvalidInput rather than dialed through an unauthenticated go-qrdb client.
+//
+// An embedded call acts for the tenant its context binds (its go-qrdb
+// tenant, its QuicBaaS SDK tenant from transport.ContextWithTenant, or its
+// authenticated identity's tenant), else WithTenant's; bindings that
+// disagree, or an identity without a tenant, are refused as forbidden, and a
+// call with no tenant is refused as invalid input before it reaches go-qrdb.
+func (c *client) qrdbVector() (QRDBVectorClient, error) {
+	if c.qrdb.closed.Load() {
+		return nil, errQRDBClientClosed()
+	}
+	embedded := c.opts != nil && c.opts.embeddedQRDB != nil
+	if !embedded {
+		switch t := c.transport.(type) {
+		case *rest.Transport:
+			return t.QRDBVector(), nil
+		case *mcp.Transport:
+			return t.QRDBVector(), nil
+		case *quic.Transport:
+			return t.Transport.QRDBVector(), nil
+		}
+		// A transport injected by NewClientWithTransport carries no address,
+		// so a go-qrdb sub-client dialled on its behalf would bypass the
+		// supplied connection and its credentials: refuse it before any
+		// sub-client is built.
+		if c.transport != nil && c.address == "" {
+			return nil, sdkerrors.NewInvalidInput("Search().QRDBVector",
+				"the transport installed by NewClientWithTransport has no vector adapter; use REST, QUIC or MCP, or NewClient for gRPC and Unix")
+		}
+		if c.opts == nil || (c.opts.transportType != TransportGRPC &&
+			c.opts.transportType != TransportUnix &&
+			c.opts.transportType != TransportEmbedded) {
+			return nil, sdkerrors.NewInvalidInput("Search().QRDBVector",
+				"the selected transport has no authenticated vector adapter")
+		}
+	}
+	qrdbClient, err := c.qrdbClient()
+	if err != nil {
+		return nil, err
+	}
+	vc := qrdbClient.Vector()
+	if embedded {
+		return newQRDBVectorEmbedded(vc, c.opts.tenantID, &c.qrdb.closed), nil
+	}
+	if c.opts.authToken != "" &&
+		(c.opts.transportType == TransportGRPC || c.opts.transportType == TransportUnix) {
+		return newQRDBVectorBearer(vc, c.opts.authToken), nil
+	}
+	return vc, nil
 }
 
 // =============================================================================
