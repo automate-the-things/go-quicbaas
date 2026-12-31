@@ -44,8 +44,9 @@ import (
 //
 // The Signal client is composed by the daemon, not here: pkg/server is linked
 // into the QuicBaaS SDK (its embedded server), and the SDK's consumers must
-// not link the Signal bridge. cmd/quicbaasd calls SetSDLCSignalNotifierOpener
-// with pkg/signalbridge/firstresponder; without it a configuration that lists
+// not link the Signal bridge. cmd/quicbaasd, built with the tag
+// quicbaas_signal, calls SetSDLCSignalNotifierOpener with
+// pkg/signalbridge/firstresponder; without it a configuration that lists
 // signal_recipients is refused with errSDLCNoSignalNotifier.
 
 // SDLCRecipientRoleResolver reads the roles and the attributes a subject holds
@@ -72,20 +73,23 @@ type SDLCSignalNotifier interface {
 type SDLCSignalNotifierOpener func(ctx context.Context, cfg config.SDLCFirstResponderSignal, authorizer qrdbsdk.Authorizer,
 	roles SDLCRecipientRoleResolver, log interfaces.Logger) (SDLCSignalNotifier, error)
 
-// openSDLCSignal is the composed Signal notifier; nil until the daemon sets it.
+// openSDLCSignal is the composed Signal notifier; nil in a build without
+// Signal support.
 var openSDLCSignal SDLCSignalNotifierOpener
 
 // SetSDLCSignalNotifierOpener composes the first responder's Signal notifier
-// and returns the opener it replaces, nil for none. The daemon calls it once
-// at start-up, before the SDLC module starts.
+// and returns the opener it replaces, nil for none. A daemon built with the tag
+// quicbaas_signal calls it once at start-up, before the SDLC module starts.
 func SetSDLCSignalNotifierOpener(open SDLCSignalNotifierOpener) SDLCSignalNotifierOpener {
 	previous := openSDLCSignal
 	openSDLCSignal = open
 	return previous
 }
 
-// errSDLCNoSignalNotifier is returned when no Signal notifier is composed.
-var errSDLCNoSignalNotifier = errors.New("a tenant lists signal_recipients, and this binary composes no Signal notifier (quicbaasd does)")
+// errSDLCNoSignalNotifier is returned when no Signal notifier is composed: this
+// build has no Signal support. A daemon built with the tag quicbaas_signal has
+// it.
+var errSDLCNoSignalNotifier = errors.New("a tenant lists signal_recipients, and this build has no Signal support; use a quicbaasd built with the build tag quicbaas_signal")
 
 // usesSDLCSignal reports whether any tenant lists Signal recipients.
 func usesSDLCSignal(cfg config.SDLCFirstResponder) bool {

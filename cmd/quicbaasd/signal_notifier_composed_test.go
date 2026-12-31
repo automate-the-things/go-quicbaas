@@ -1,0 +1,63 @@
+//go:build quicbaas_signal
+
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-quicbaas.
+//
+// go-quicbaas is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+package main
+
+import (
+	"context"
+	"strings"
+	"testing"
+
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/config"
+	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
+	"github.com/jeremyhahn/go-quicbaas/pkg/server"
+)
+
+// denyEveryone is a node authorizer and role resolver that allows no one.
+type denyEveryone struct{}
+
+func (denyEveryone) Authorize(context.Context, *qrdbsdk.Identity, string, string) error {
+	return &qrdbsdk.PermissionDeniedError{}
+}
+
+func (denyEveryone) RecipientGrants(context.Context, string, string) (roles []string, attributes map[string]string, err error) {
+	return nil, nil, nil
+}
+
+// TestSignalNotifier_ComposedInTheDaemon proves the daemon built with
+// quicbaas_signal composes the first responder's Signal notifier: the opener
+// pkg/server holds is the real one, which refuses a state directory with no
+// registered account.
+func TestSignalNotifier_ComposedInTheDaemon(t *testing.T) {
+	composed := server.SetSDLCSignalNotifierOpener(nil)
+	t.Cleanup(func() { server.SetSDLCSignalNotifierOpener(composed) })
+	if composed == nil {
+		t.Fatal("the daemon composes no Signal notifier")
+	}
+	log, err := logger.New(logger.LogConfig{Level: "error", Format: "json", Output: "stdout", Component: "test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.SDLCFirstResponderSignal{GoSignalURL: "https://signal.example", StatePath: t.TempDir()}
+	notifier, err := composed(context.Background(), cfg, denyEveryone{}, denyEveryone{}, logger.NewAdapter(log))
+	if err == nil || !strings.Contains(err.Error(), "quicbaas signalbridge register") {
+		t.Fatalf("err = %v, want a refusal naming `quicbaas signalbridge register`", err)
+	}
+	if notifier != nil {
+		t.Fatalf("notifier = %v beside the refusal, want none", notifier)
+	}
+}

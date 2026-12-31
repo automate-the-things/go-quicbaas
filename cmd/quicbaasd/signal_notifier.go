@@ -1,3 +1,5 @@
+//go:build quicbaas_signal
+
 // Copyright (c) 2026 Jeremy Hahn
 // Copyright (c) 2026 Automate The Things, LLC
 //
@@ -26,8 +28,10 @@ import (
 
 // The daemon is the composition root of the first responder's Signal channel:
 // the Signal bridge and its libraries are linked here, never into pkg/server,
-// which the QuicBaaS SDK links. The file has no build tag, because
-// sdlc.first_responder is part of every daemon build.
+// which the QuicBaaS SDK links. The bridge is in a build only when it is asked
+// for, so this file carries its build tag. A daemon built without the tag sets
+// no opener: its first responder still sends over Slack, and pkg/server refuses
+// a configuration that lists signal_recipients.
 func init() {
 	server.SetSDLCSignalNotifierOpener(openSignalNotifier)
 }
