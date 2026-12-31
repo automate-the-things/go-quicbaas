@@ -247,6 +247,11 @@ const (
 	// before another request may take its record over.
 	tenantCreationTimeout = 4 * time.Minute
 	tenantCreationLease   = 5 * time.Minute
+
+	// tenantLateWriteGrace is that minute. A creation whose engine create
+	// ended with an unknown outcome holds its record this long after it
+	// returned, so that a create that commits late still finds the record.
+	tenantLateWriteGrace = tenantCreationLease - tenantCreationTimeout
 )
 
 // seedWithLeaderRetry runs seed and, while it fails with a leader loss that is

@@ -44,8 +44,12 @@ import (
 // The record also holds the creation for the one request working on it, on
 // every node: until TenantProvisioning.LeaseUntil, a repeated create and a
 // DELETE answer a conflict (409). A request that keeps the record gives the
-// lease up when it returns; after a node was lost, it runs out within
-// tenantCreationLease, five minutes.
+// lease up when it returns, unless its engine create ended with an unknown
+// outcome, as after a leader loss: that create may still commit, and a record
+// removed before it does would leave an engine tenant that nobody can delete.
+// The lease then ends tenantLateWriteGrace, one minute, after the request
+// returned, and the same request resumes the creation. After a node was lost,
+// the lease runs out within tenantCreationLease, five minutes.
 //
 // The record also proves which engine tenant is this tenant's. The engine
 // tenant is created under the creation's token name and renamed to the
@@ -88,7 +92,8 @@ type TenantProvisioning struct {
 	// LeaseUntil is when the running call's hold on the creation ends,
 	// stored only. Until then no other request takes the creation over and
 	// no DELETE removes the record. A call that returns and keeps the record
-	// to be resumed gives it up; the lease of a call that was lost runs out.
+	// to be resumed gives it up, or shortens it when its engine create may
+	// still commit; the lease of a call that was lost runs out.
 	LeaseUntil time.Time `json:"lease_until,omitzero"`
 }
 
@@ -259,6 +264,9 @@ type tenantCreation struct {
 	opts    CreateTenantOptions
 	// kept is set when the call returns and leaves its record to be resumed.
 	kept bool
+	// engineUnknown is set with kept when the engine create ended with an
+	// unknown outcome: it may still commit after the call returned.
+	engineUnknown bool
 	// finishing is set once the finishing swap has been sent. A record
 	// without a mark whose Created is this call's is then this call's own
 	// committed write, which done holds once a swap has read it.
@@ -291,7 +299,8 @@ func (m *DefaultTenantManager) resumableCreation(tenant *Tenant, opts CreateTena
 // The creation itself ends tenantCreationTimeout after it started, before
 // its lease does, so a call that is still running has stopped writing when
 // another may take its record over. A call that returns and keeps the record
-// to be resumed gives the lease up at once.
+// to be resumed gives the lease up at once, unless its engine create may still
+// commit (see release).
 func (c *tenantCreation) run(ctx context.Context, exists bool) (*Tenant, error) {
 	start := c.m.clock()
 	if err := c.mark(start); err != nil {
@@ -551,7 +560,8 @@ func unfinishedCreationError(id, reason string) error {
 // has looked for it, so the create and its probe run under engineCtx, which
 // ends with the creation only; the caller's context is checked afterwards.
 // When the creation's own end cuts the create off, its outcome is unknown
-// and the record stays, as after a leader loss.
+// and the record stays, as after a leader loss. The create may then still
+// commit, so release keeps the lease for tenantLateWriteGrace.
 func (c *tenantCreation) createEngineTenant(caller, ctx, engineCtx context.Context) error {
 	id := c.tenant.ID
 	if c.tenant.Provisioning.EngineOwned {
@@ -586,6 +596,7 @@ func (c *tenantCreation) createEngineTenant(caller, ctx, engineCtx context.Conte
 	mapped := mapQRDBTenantError("iam.CreateTenant.provision", err)
 	if interrupted(err) || (engineCtx.Err() != nil && endedContext(err)) {
 		c.kept = true
+		c.engineUnknown = true
 		return mapped
 	}
 	return c.refused(ctx, mapped, err)
@@ -765,14 +776,23 @@ func (c *tenantCreation) beginRollback(ctx context.Context) error {
 }
 
 // release gives up the lease of a creation whose record stays, while the
-// record still carries this attempt. When that fails too, the lease runs out.
-// It returns the tenant when it finds this call's own finished record.
+// record still carries this attempt. After an engine create of unknown outcome
+// it shortens the lease to tenantLateWriteGrace from now instead, and never
+// moves it later: the create may still commit, and until the lease ends the
+// same request and a DELETE are refused, so neither misses its engine tenant.
+// When the write of the lease fails too, the full lease runs out. It returns the tenant when it finds this call's own finished record.
 func (c *tenantCreation) release(ctx context.Context) *Tenant {
 	rbCtx, cancel := rollbackContext(ctx)
 	defer cancel()
+	var grace time.Time
+	if c.engineUnknown {
+		grace = c.m.clock().Add(tenantLateWriteGrace)
+	}
 	err := c.swapOwned(rbCtx, func(t Tenant) Tenant {
 		p := *t.Provisioning
-		p.LeaseUntil = time.Time{}
+		if grace.Before(p.LeaseUntil) {
+			p.LeaseUntil = grace
+		}
 		t.Provisioning = &p
 		return t
 	})

@@ -298,6 +298,150 @@ func TestCreationLease_LeaderLossGivesTheLeaseUp(t *testing.T) {
 
 // A DELETE that read the record before a take-over and marks it after is
 // refused by the check inside its swap.
+// lateCreateCases are the engine creates whose outcome the creation does not
+// know: each arranges one and returns when the creation's lease must end.
+var lateCreateCases = map[string]func(n *nodes) (lease time.Time){
+	"lost_leader": func(n *nodes) time.Time {
+		n.engine.errs["create"] = electionErrs()
+		return n.clock.now().Add(time.Minute)
+	},
+	"own_end": func(n *nodes) time.Time {
+		return endDuringCreate(n, 4*time.Minute)
+	},
+	// The lease is never moved later than it was.
+	"after_own_end": func(n *nodes) time.Time {
+		return endDuringCreate(n, 4*time.Minute+30*time.Second)
+	},
+}
+
+// endDuringCreate has the creation's own end pass while the engine creates,
+// which returns after d. The creation started far enough in the past that its
+// end has come on the real clock too.
+func endDuringCreate(n *nodes, d time.Duration) (lease time.Time) {
+	n.clock.move(-d)
+	lease = n.clock.now().Add(5 * time.Minute)
+	n.engine.beforeCreate = func(string) {
+		n.engine.beforeCreate = nil
+		n.clock.move(d)
+	}
+	n.engine.errs["create"] = []error{context.DeadlineExceeded}
+	return lease
+}
+
+// commitLate commits the engine create that failed, under the name it asked.
+func (n *nodes) commitLate(t *testing.T) {
+	t.Helper()
+	if len(n.engine.createNames) == 0 || n.engine.live["keepid"] {
+		t.Fatalf("engine creates = %q, live = %v; want a create that has not committed", n.engine.createNames, n.engine.live["keepid"])
+	}
+	n.engine.live["keepid"] = true
+	n.engine.names["keepid"] = n.engine.createNames[0]
+}
+
+// requireLease wants keepid's unfinished record held until lease.
+func (n *nodes) requireLease(t *testing.T, lease time.Time) {
+	t.Helper()
+	stored, err := n.store.GetTenant(context.Background(), "keepid")
+	if err != nil || stored.Provisioning == nil || stored.Provisioning.State != "" {
+		t.Fatalf("stored = %+v (%v), want the unfinished record", stored, err)
+	}
+	if got := leaseOf(stored.Provisioning); !got.Equal(lease) {
+		t.Fatalf("lease ends %v, want %v", got, lease)
+	}
+}
+
+// An engine create whose outcome is unknown may commit after the creation
+// returned. A DELETE waits for it: it is refused and the record stays, and
+// once the lease has ended a DELETE removes the engine tenant too.
+func TestCreationLease_DeleteWaitsForALateEngineCreate(t *testing.T) {
+	for name, arrange := range lateCreateCases {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			n := newNodes()
+			a, _ := n.node()
+			b, _ := n.node()
+			lease := arrange(n)
+			if _, err := a.CreateTenant(ctx, keepOpts()); err == nil {
+				t.Fatal("CreateTenant error = nil, want the failed engine create")
+			}
+
+			requireRunningDeleteRefusal(t, b.DeleteTenant(ctx, "keepid"))
+			n.requireLease(t, lease)
+			n.commitLate(t)
+			requireRunningDeleteRefusal(t, b.DeleteTenant(ctx, "keepid"))
+			n.requireLease(t, lease)
+
+			n.clock.move(pastTheGrace)
+			if err := b.DeleteTenant(ctx, "keepid"); err != nil {
+				t.Fatalf("DeleteTenant after the lease error = %v", err)
+			}
+			requireNothingLeft(t, n.store, n.engine)
+			if n.engine.deletes != 1 {
+				t.Fatalf("engine deletes = %d, want 1", n.engine.deletes)
+			}
+		})
+	}
+}
+
+// The same request is refused while an engine create of unknown outcome may
+// still commit, and finishes the tenant afterwards, whether it committed or
+// not.
+func TestCreationLease_RepeatWaitsForALateEngineCreate(t *testing.T) {
+	for name, arrange := range lateCreateCases {
+		for _, commits := range []bool{true, false} {
+			t.Run(name+map[bool]string{true: "/commits", false: "/never_commits"}[commits], func(t *testing.T) {
+				ctx := context.Background()
+				n := newNodes()
+				a, _ := n.node()
+				b, bCreated := n.node()
+				lease := arrange(n)
+				if _, err := a.CreateTenant(ctx, keepOpts()); err == nil {
+					t.Fatal("CreateTenant error = nil, want the failed engine create")
+				}
+				creates := n.engine.creates
+
+				_, err := b.CreateTenant(ctx, keepOpts())
+				requireUnfinishedCreation(t, err)
+				n.requireLease(t, lease)
+				if n.engine.creates != creates {
+					t.Fatal("a refused create reached the engine")
+				}
+				if commits {
+					n.commitLate(t)
+				}
+
+				n.clock.move(pastTheGrace)
+				tenant, err := b.CreateTenant(ctx, keepOpts())
+				requireFinished(t, tenant, err)
+				requireCreated(t, b, n.engine)
+				if bCreated.count("keepid") != 1 {
+					t.Fatalf("observer told %d times, want 1", bCreated.count("keepid"))
+				}
+			})
+		}
+	}
+}
+
+// A kept record whose engine tenant the creation owns has no create under
+// way: its lease is given up at once, and a DELETE removes the tenant.
+func TestCreationLease_OwnedEngineTenantGivesTheLeaseUp(t *testing.T) {
+	n := newNodes()
+	a, _ := n.node()
+	b, _ := n.node()
+	n.engine.errs["quotas"] = electionErrs()[:1]
+	if _, err := a.CreateTenant(context.Background(), keepOpts()); !IsLeaderLoss(err) {
+		t.Fatalf("CreateTenant error = %v, want a leader loss", err)
+	}
+	if p := n.store.tenants["keepid"].Provisioning; p == nil || !p.EngineOwned {
+		t.Fatalf("record = %+v, want an unfinished creation that owns its engine tenant", p)
+	}
+	n.requireLease(t, time.Time{})
+	if err := b.DeleteTenant(context.Background(), "keepid"); err != nil {
+		t.Fatalf("DeleteTenant error = %v", err)
+	}
+	requireNothingLeft(t, n.store, n.engine)
+}
+
 func TestCreationLease_DeleteRacingATakeOver(t *testing.T) {
 	n := newNodes()
 	a, _ := n.node()
@@ -418,8 +562,14 @@ func TestCreateTenant_OtherAttemptFinished(t *testing.T) {
 	}
 }
 
+// movePastTheGrace has m read a lease clock that is past the lease of an
+// engine create of unknown outcome.
+func movePastTheGrace(m *DefaultTenantManager) {
+	setLeaseClock(m, func() time.Time { return time.Now().Add(pastTheGrace) })
+}
+
 // engineInterrupted leaves keepid's creation interrupted before its engine
-// tenant was made.
+// tenant was made, and its lease ended.
 func engineInterrupted(t *testing.T) (*DefaultTenantManager, *tombstoneEngine, *scriptedMemoryStorage) {
 	t.Helper()
 	mgr, engine, store := newResumableManager()
@@ -427,6 +577,7 @@ func engineInterrupted(t *testing.T) (*DefaultTenantManager, *tombstoneEngine, *
 	if _, err := mgr.CreateTenant(context.Background(), keepOpts()); !IsLeaderLoss(err) {
 		t.Fatalf("CreateTenant error = %v, want a leader loss", err)
 	}
+	movePastTheGrace(mgr)
 	return mgr, engine, store
 }
 
@@ -540,6 +691,10 @@ func TestCreateTenant_CallerCancelRollsBack(t *testing.T) {
 
 // pastTheLease moves the clock past tenantCreationLease.
 const pastTheLease = 5*time.Minute + time.Second
+
+// pastTheGrace moves the clock past the lease that a creation keeps after an
+// engine create of unknown outcome.
+const pastTheGrace = time.Minute + time.Second
 
 // setLeaseClock has m read the lease clock from now.
 func setLeaseClock(m *DefaultTenantManager, now func() time.Time) { m.now = now }
