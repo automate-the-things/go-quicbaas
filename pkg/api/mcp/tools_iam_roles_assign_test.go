@@ -152,18 +152,50 @@ func TestMCP_UserWriteWithRolesRequiresRolesAssign(t *testing.T) {
 }
 
 // TestMCP_UserWriteWithoutRolesSkipsRolesAssign proves a write that carries no
-// roles needs only the tool's own permission.
+// roles needs only the tool's own permission. A create that names none is then
+// refused for the role it lacks, not for a permission.
 func TestMCP_UserWriteWithoutRolesSkipsRolesAssign(t *testing.T) {
 	f := newRolesAssignFixture()
 	authz := &rolesAssignAuthorizer{}
 	f.reg.SetRoleAssignmentAuthorizer(resolveTo(authz))
 
 	_, err := f.reg.executeIAMUserCreate(callerContext(), map[string]interface{}{"tenant_id": "acme", "email": "m@acme.test"})
-	require.NoError(t, err)
+	var noRole *iam.NoNamedRoleError
+	require.ErrorAs(t, err, &noRole)
 	_, err = f.reg.executeIAMUserUpdate(callerContext(), map[string]interface{}{"tenant_id": "acme", "user_id": "1", "name": "M"})
 	require.NoError(t, err)
 	assert.Empty(t, authz.asked)
-	assert.Equal(t, 2, f.writes)
+	assert.Equal(t, 1, f.writes, "only the update reaches the service")
+}
+
+// TestUserCreate_NoRoleRefused proves the tool refuses a create that names no
+// role with the typed error every transport uses, before the service runs.
+func TestUserCreate_NoRoleRefused(t *testing.T) {
+	tests := []struct {
+		name string
+		args map[string]interface{}
+	}{
+		{"absent list", map[string]interface{}{}},
+		{"empty list", map[string]interface{}{"roles": []interface{}{}}},
+		{"empty name", map[string]interface{}{"roles": []interface{}{""}}},
+		{"blank names", map[string]interface{}{"roles": []interface{}{" ", "\t"}}},
+		{"no string in the list", map[string]interface{}{"roles": []interface{}{float64(7)}}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newRolesAssignFixture()
+			f.reg.SetRoleAssignmentAuthorizer(resolveTo(&rolesAssignAuthorizer{allow: true}))
+			tc.args["tenant_id"] = "acme"
+			tc.args["email"] = "m@acme.test"
+
+			_, err := f.reg.executeIAMUserCreate(callerContext(), tc.args)
+			var noRole *iam.NoNamedRoleError
+			require.ErrorAs(t, err, &noRole)
+			assert.Contains(t, err.Error(), "an account with no role is permitted nothing")
+			assert.Equal(t, mcptransport.MCPInvalidInput, toolErrorCode(err))
+			assert.Zero(t, f.writes, "a refused create reached the service")
+		})
+	}
 }
 
 // grantAuthorizer allows exactly the permissions in grants and records what
