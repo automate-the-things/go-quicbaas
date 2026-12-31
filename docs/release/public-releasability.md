@@ -46,17 +46,17 @@ The two readers differ:
 | Inline waiver | On the line or the line above | On the line only |
 | `DefaultAllowList` | Applied | Not read |
 
-The configuration of a private deployment belongs in a private repository, not
-here.
+The configuration of a private deployment is never kept here: this tree carries
+examples with neutral values only.
 
 Benchmark provenance names the hardware class, not the machine: "measured on
 an Intel Arrow Lake workstation", never the hostname.
 
 One thing is explicitly *not* a violation:
 
-- **RFC 1918 literals that no rule matches.** Tests across this tree
-  use `192.168.1.x` as an opaque address that is never dialed. The gate
-  matches the rules it is given only, not `192.168.0.0/16` at large.
+- **A private-range (RFC 1918) address that no rule matches.** Tests across
+  this tree use such an address as an opaque value that is never dialed. The
+  gate matches only the rules it is given, not the private ranges at large.
 
 Test files are published and scanned like everything else; they use neutral
 fixtures (`agent-NN`, `gpu-01`, `198.51.100.x`, `/home/agent`). The gate's

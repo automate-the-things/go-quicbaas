@@ -14,11 +14,11 @@ Unix is gRPC over a Unix socket, so its column equals gRPC. The gRPC service is 
 | Read statistics | `GET /api/v1/cache/stats` | `GetCacheStats` | as REST | `quicbaas_cache_stats` | `GetCacheStats` | `GetCacheStats` | `admin:status` |
 | Clear the cache | `POST /api/v1/cache/clear` | `ClearCache` | as REST | `quicbaas_cache_clear` | `ClearCache` | `ClearCache` | `shared_state:manage` |
 | Read the configuration | `GET /api/v1/cache/config` | `GetCacheConfig` | as REST | `quicbaas_cache_config_get` | `GetCacheConfig` | `GetCacheConfig` | `admin:status` |
-| Change size or TTL | `PUT /api/v1/cache/config` | `UpdateCacheConfig` | as REST | `quicbaas_cache_config_update` | `UpdateCacheConfig` | `UpdateCacheConfig` | `admin:capabilities` |
+| Change size or TTL | `PUT /api/v1/cache/config` | `UpdateCacheConfig` | as REST | `quicbaas_cache_config_update` | `UpdateCacheConfig` | `UpdateCacheConfig` | `shared_state:manage` |
 | Per-entity statistics, clear, enable, disable | `MISSING` | `MISSING` | `MISSING` | `MISSING` | `MISSING` | `MISSING` | — |
 | Warm the cache | `MISSING` | `MISSING` | `MISSING` | `MISSING` | `MISSING` | `MISSING` | — |
 
-Every tenant shares the one cache, so a clear crosses tenants. Only the Security Officer role holds `shared_state:manage`, and the authorization decision also requires the system Security Officer role itself. A tenant Admin gets 403 (#1656). So does the system Owner, although a first boot in the standard posture gives it every permission.
+Every tenant shares the one cache, so a clear and a configuration change cross tenants, and both take `shared_state:manage` over REST, gRPC and MCP. Only the Security Officer role holds that permission, and the authorization decision also requires the system Security Officer role itself. A tenant Admin gets 403 (#1656, #3156). So does the system Owner, although a first boot in the standard posture gives it every permission.
 
 The MCP tools for statistics and clear accept `entityType`, and `quicbaas_cache_clear` accepts `all`. The server ignores both: statistics cover the whole cache and a clear removes every entry.
 

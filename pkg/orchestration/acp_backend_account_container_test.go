@@ -99,9 +99,9 @@ func mountTarget(spec *ContainerSpec, target string) (string, bool) {
 func TestACPBackend_SpawnContainer_FileBasedAccount_MountsIsolatedDir(t *testing.T) {
 	runtime := &specCapturingContainerRuntime{t: t}
 	backend := NewACPBackend(ACPBackendConfig{Command: "opencode",
-		// Where OpenCode's file credential lives. It used to be hardcoded
-		// inside the backend; it is configuration now, so a test that
-		// asserts the mount has to state it (see CredentialDirSpec).
+		// Where OpenCode's file credential lives. It is configuration, not
+		// something the backend knows, so a test that asserts the mount has
+		// to state it (see CredentialDirSpec).
 		CredentialDir: CredentialDirSpec{Rel: ".config/opencode", Target: "/home/agent/.config/opencode"}})
 	backend.SetContainerRuntime(runtime)
 
@@ -140,9 +140,9 @@ func TestACPBackend_SpawnContainer_FileBasedAccount_MountsIsolatedDir(t *testing
 	// The mounted source must be the per-session materialized directory,
 	// never the operator's own credential directory. THE LEAK THIS NAMES IS
 	// THE CREDENTIAL DIRECTORY, not the home directory around it: the
-	// materialized directory lives under os.TempDir, and in the factory's
-	// worker image HOME=/tmp, so "not under $HOME" refused a correct isolated
-	// mount and made this test trunk-red there (go-quicbaas#62, 2026-09-21).
+	// materialized directory lives under os.TempDir, and where HOME is /tmp, as
+	// in the factory's worker image, "not under $HOME" would refuse a correct
+	// isolated mount.
 	if home, _ := os.UserHomeDir(); home != "" {
 		operators := filepath.Join(home, ".config", "opencode")
 		if source == operators || strings.HasPrefix(source, operators+string(filepath.Separator)) {
@@ -171,12 +171,11 @@ func TestACPBackend_SpawnContainer_FileBasedAccount_MountsIsolatedDir(t *testing
 // home, and the backend mounts <home>/<Rel>. Files stored at the root instead
 // produce a home directory with no <Rel> in it, so nothing mounts.
 //
-// The backend used to set the CLI's HomeEnv anyway, pointing it at a container
-// path nothing had mounted. Measured on the burn-in fleet 2026-09-15: codex
-// answered `CODEX_HOME points to "/home/agent/.codex", but that path does not
-// exist`, produced no turn, and the runner reported only "(9882 bytes of
-// stderr withheld)". Every review failed that way for hours while the account
-// read `active` and the credential resolved.
+// The spawn must be refused there. Setting the CLI's HomeEnv anyway points it
+// at a container path nothing mounted: codex answers `CODEX_HOME points to
+// "/home/agent/.codex", but that path does not exist` and produces no turn, and
+// the runner can report only that stderr was withheld, while the account reads
+// `active` and the credential resolves.
 func TestACPBackend_SpawnContainer_RefusesWhenTheCredentialDirDidNotMount(t *testing.T) {
 	runtime := &specCapturingContainerRuntime{t: t}
 	backend := NewACPBackend(ACPBackendConfig{Command: "codex",
