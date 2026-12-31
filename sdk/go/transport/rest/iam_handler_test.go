@@ -11,6 +11,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -169,10 +171,9 @@ func TestIAMHandlerHappyPaths(t *testing.T) {
 			map[string]interface{}{"tenant_id": "t1", "client_id": "c1"},
 			http.MethodPost, "/api/v1/tenants/t1/apps/c1/rotate-secret"},
 
-		// Session. List and RevokeAll are parameterized admin verbs and map to
-		// the path-scoped /api/v1/tenants/{t}/users/{u}/sessions surface (gRPC
-		// parity); the remaining verbs stay on the self-scoped
-		// /api/v1/iam/sessions surface.
+		// Session. List maps to the path-scoped
+		// /api/v1/tenants/{t}/users/{u}/sessions surface; every other verb maps
+		// to the self-scoped /api/v1/iam/sessions surface.
 		{"SessionList", iamSessionServicePrefix, "List",
 			map[string]interface{}{"request": map[string]interface{}{"tenant_id": "t1", "user_id": "u1", "limit": float64(5)}},
 			http.MethodGet, "/api/v1/tenants/t1/users/u1/sessions"},
@@ -184,7 +185,7 @@ func TestIAMHandlerHappyPaths(t *testing.T) {
 			http.MethodDelete, "/api/v1/iam/sessions/s1"},
 		{"SessionRevokeAll", iamSessionServicePrefix, "RevokeAll",
 			map[string]interface{}{"tenant_id": "t1", "user_id": "u1"},
-			http.MethodDelete, "/api/v1/tenants/t1/users/u1/sessions"},
+			http.MethodDelete, "/api/v1/iam/sessions"},
 		{"SessionRevokeOther", iamSessionServicePrefix, "RevokeOther",
 			map[string]interface{}{"keep_session_id": "s1"},
 			http.MethodPost, "/api/v1/iam/sessions/revoke-others"},
@@ -574,11 +575,11 @@ func TestIAMHandlerClosedTransport(t *testing.T) {
 }
 
 // TestIAMSessionParameterizedContract pins the transport contract for the
-// parameterized Session verbs: List and RevokeAll always target the
-// path-scoped admin surface /api/v1/tenants/{t}/users/{u}/sessions (matching
-// the gRPC SessionService semantics) and require both identifiers — the
-// self-scoped /api/v1/iam/sessions surface never receives identity query
-// parameters from the SDK.
+// parameterized Session verbs, which both require a tenant and a user. List
+// names them in the path /api/v1/tenants/{t}/users/{u}/sessions. RevokeAll
+// calls DELETE /api/v1/iam/sessions, the route that ends the tokens, and names
+// them as escaped query parameters: without them the server would end the
+// sessions of the caller when the request names somebody else.
 func TestIAMSessionParameterizedContract(t *testing.T) {
 	rec := newIAMRecorder(t)
 	tr := newTestTransport(t, rec.server)
@@ -650,16 +651,31 @@ func TestIAMSessionParameterizedContract(t *testing.T) {
 		}
 	})
 
-	t.Run("RevokeAllNoQueryParameters", func(t *testing.T) {
+	t.Run("RevokeAllNamesTheUserToTheRouteThatEndsTokens", func(t *testing.T) {
+		tenantID, userID := "t 1&user_id=other", "al+ice/b?c#d%2F=é"
 		_, err := tr.Request(ctx, iamSessionServicePrefix, "RevokeAll", map[string]interface{}{
-			"tenant_id": "t1", "user_id": "u1",
+			"tenant_id": tenantID, "user_id": userID,
 		})
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
-		want := "/api/v1/tenants/t1/users/u1/sessions"
-		if rec.gotRawPath != want {
-			t.Errorf("raw path: want %s, got %s", want, rec.gotRawPath)
+		if rec.gotMethod != http.MethodDelete {
+			t.Errorf("method: want DELETE, got %s", rec.gotMethod)
+		}
+		got, err := url.ParseRequestURI(rec.gotRawPath)
+		if err != nil {
+			t.Fatalf("parse %q: %v", rec.gotRawPath, err)
+		}
+		if got.Path != "/api/v1/iam/sessions" {
+			t.Errorf("path: want /api/v1/iam/sessions, got %s", got.Path)
+		}
+		query, err := url.ParseQuery(got.RawQuery)
+		if err != nil {
+			t.Fatalf("parse query %q: %v", got.RawQuery, err)
+		}
+		want := url.Values{"tenant_id": {tenantID}, "user_id": {userID}}
+		if !reflect.DeepEqual(query, want) {
+			t.Errorf("query: want %v, got %v", want, query)
 		}
 	})
 
