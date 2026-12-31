@@ -83,16 +83,16 @@ unimplemented error. The TypeScript SDK sends every REST filter.
 
 ### Which fields the Go SDK returns
 
-The Go SDK does not fill every field of `AuditEvent` on every transport. An
-unfilled number is 0, which reads as `success` for `Outcome` and
-`authentication` for `EventType`.
+Every transport fills the outcome, event type, timestamp, actor and resource of
+an `AuditEvent`, and the total of a query.
 
-| Transport | Not filled |
-|---|---|
-| gRPC, Unix | `Outcome`, `EventType`; the resource ID is in `Target.ID`, not in `Resource` |
-| REST, QUIC, MCP | `Timestamp`, the actor's ID, `Resource`, and `TotalCount` of a query; `EventType` is derived from the category |
-
-A program that needs these fields reads the REST answer itself.
+- Over gRPC, the Unix socket and the embedded transport the resource has only
+  its ID. REST, QUIC and MCP also give its type and name.
+- An outcome that is absent or unknown to the SDK is `AuditOutcomeUnknown` (-1),
+  never a success.
+- An event without a resource has nil in `Resource`. An event without an actor
+  has nil in `Actor`, unless it records an IP address or user agent: `Actor` then
+  holds those and an empty ID.
 
 ### Errors
 
