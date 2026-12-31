@@ -267,13 +267,19 @@ type CreateTenantRequest struct {
 	// DisplayName is the human-readable display name.
 	DisplayName string `json:"display_name,omitempty"`
 
-	// Description is an optional description.
+	// Description is not stored by a tenant: a create that sets it is
+	// refused with TenantFieldNotStoredError.
 	Description string `json:"description,omitempty"`
 
-	// Settings contains tenant-specific settings.
+	// Settings contains tenant-specific settings: max_users, mfa_required
+	// and display_name. The embedded and gRPC transports store any other
+	// entry as a named network, a name with its CIDR block. They refuse as
+	// invalid input a max_users or mfa_required that does not parse and a
+	// named network that is not a CIDR block.
 	Settings map[string]string `json:"settings,omitempty"`
 
-	// Metadata contains additional metadata.
+	// Metadata is not stored by a tenant: a create that sets it is refused
+	// with TenantFieldNotStoredError.
 	Metadata map[string]string `json:"metadata,omitempty"`
 
 	// IsolationType selects the engine isolation strategy for the tenant's
@@ -304,7 +310,11 @@ type UpdateTenantRequest struct {
 	// Description is an optional description.
 	Description string `json:"description,omitempty"`
 
-	// Settings contains tenant-specific settings.
+	// Settings contains tenant-specific settings: max_users, mfa_required
+	// and display_name. The embedded and gRPC transports store any other
+	// entry as a named network, a name with its CIDR block. They refuse as
+	// invalid input a max_users or mfa_required that does not parse and a
+	// named network that is not a CIDR block.
 	Settings map[string]string `json:"settings,omitempty"`
 
 	// Metadata contains additional metadata.
@@ -375,6 +385,11 @@ func (c *tenantClient) Create(ctx context.Context, req *CreateTenantRequest) (*T
 
 	if ctx == nil {
 		return nil, errors.NewInvalidInput("iam.tenant.Create", "context is required")
+	}
+
+	// Refuse whole, before dispatch, a field no server stores (#3524).
+	if err := iamcore.CheckTenantFieldsStored(req.Description != "", len(req.Metadata) > 0, false); err != nil {
+		return nil, err
 	}
 
 	resp, err := c.transport.Request(ctx, tenantServiceName, "Create", req)
@@ -562,6 +577,9 @@ func parseListTenantsResponse(resp interface{}) (*ListTenantsResponse, error) {
 		}
 		if v, ok := pagination["next_page_token"].(string); ok {
 			listResp.Pagination.NextPageToken = v
+		}
+		if v, ok := pagination["has_more"].(bool); ok {
+			listResp.Pagination.HasMore = v
 		}
 	}
 

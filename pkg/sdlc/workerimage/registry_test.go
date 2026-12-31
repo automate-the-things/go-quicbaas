@@ -100,7 +100,7 @@ func TestNPMRegistry_Errors(t *testing.T) {
 }
 
 func TestNewNPMRegistry_RefusesANonHTTPSURL(t *testing.T) {
-	for _, u := range []string{"", "registry.npmjs.org", "ftp://x", "https://", "http://registry.npmjs.org", "HTTP://registry.npmjs.org", "http://127.0.0.1:4873"} {
+	for _, u := range []string{"", "registry.npmjs.org", "ftp://x", "https://", "http://registry.npmjs.org", "HTTP://registry.npmjs.org", "http://127.0.0.1:4873", "https://:443", "https://:4873/npm"} {
 		_, err := NewNPMRegistry(u, nil)
 		var cfgErr *InvalidConfigError
 		if !errors.Is(err, ErrInvalidConfig) || !errors.As(err, &cfgErr) || cfgErr.Field != "npm_registry_url" {
@@ -230,6 +230,41 @@ func TestNPMRegistry_NoURLInErrorOfARefusedRedirect(t *testing.T) {
 	_, err = NewNPMRegistry("http://registry.invalid.test:4873/npm", nil)
 	if err == nil || strings.Contains(err.Error(), "registry.invalid.test") {
 		t.Fatalf("NewNPMRegistry(http) = %v, want a refusal that does not name the URL", err)
+	}
+}
+
+func TestNPMRegistry_NoLocationInErrorOfAMalformedRedirect(t *testing.T) {
+	const secret = "s3cr3t-token"
+	var followed atomic.Int32
+	secure := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/pkg/latest" {
+			followed.Add(1)
+			return
+		}
+		// %zz is not an escape: the Location does not parse.
+		w.Header().Set("Location", "https://user:"+secret+"@registry.invalid.test/%zz")
+		w.WriteHeader(http.StatusFound)
+	}))
+	t.Cleanup(secure.Close)
+	registry, err := NewNPMRegistry(secure.URL, secure.Client())
+	if err != nil {
+		t.Fatalf("NewNPMRegistry: %v", err)
+	}
+	_, err = registry.Latest(t.Context(), "pkg")
+	if !errors.Is(err, errMalformedRedirect) {
+		t.Fatalf("err = %v, want a malformed redirect refusal", err)
+	}
+	var regErr *RegistryError
+	if !errors.As(err, &regErr) || regErr.Package != "pkg" {
+		t.Fatalf("err = %v, want a RegistryError naming the package", err)
+	}
+	for _, leaked := range []string{secret, "registry.invalid.test", secure.Listener.Addr().String()} {
+		if strings.Contains(err.Error(), leaked) {
+			t.Fatalf("err %q names %q", err, leaked)
+		}
+	}
+	if n := followed.Load(); n != 0 {
+		t.Fatalf("%d requests followed the malformed redirect, want none", n)
 	}
 }
 

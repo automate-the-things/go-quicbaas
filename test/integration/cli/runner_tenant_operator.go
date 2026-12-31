@@ -69,3 +69,28 @@ func (r *TestRunner) AsTenantOperator(op *tenantAdminSession, fn func()) {
 	defer func() { r.tenantAdmin = admin }()
 	fn()
 }
+
+// AsSystemAdmin runs fn with every command sent with the system admin's
+// credentials, even a tenant-data command, and then acts as the tenant admin
+// again. A test selects the system caller with it explicitly, rather than
+// through the command routing tables.
+func (r *TestRunner) AsSystemAdmin(fn func()) {
+	r.t.Helper()
+	admin := r.tenantAdmin
+	r.tenantAdmin = nil
+	defer func() { r.tenantAdmin = admin }()
+	fn()
+}
+
+// AsTenantAdminOnly runs fn with every command sent with the tenant admin's
+// credentials, even a system-admin command. The runner must act as a tenant
+// admin (ActAsTenantAdmin).
+func (r *TestRunner) AsTenantAdminOnly(fn func()) {
+	r.t.Helper()
+	if r.tenantAdmin == nil {
+		r.t.Fatal("AsTenantAdminOnly: the runner does not act as a tenant admin")
+	}
+	r.tenantAdminForAll = true
+	defer func() { r.tenantAdminForAll = false }()
+	fn()
+}

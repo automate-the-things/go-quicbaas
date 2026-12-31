@@ -24,7 +24,6 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
 
@@ -98,8 +97,18 @@ type outcomeRenewal struct {
 }
 
 // kvOutcomeReserver is the OutcomeReserver over a shared KV store.
+// OutcomeReservationStore is the key-value store a reservation is held in:
+// the three calls the reserver makes. The system plane's KV store satisfies
+// it; a store that also offers the guarded create (outcomeReservationGuard)
+// is used for it.
+type OutcomeReservationStore interface {
+	Get(ctx context.Context, key string) ([]byte, error)
+	Exists(ctx context.Context, key string) (bool, error)
+	Put(ctx context.Context, key string, value []byte) error
+}
+
 type kvOutcomeReserver struct {
-	kv     interfaces.KVStore
+	kv     OutcomeReservationStore
 	guard  outcomeReservationGuard
 	holder string
 	now    func() time.Time
@@ -118,7 +127,7 @@ type kvOutcomeReserver struct {
 // A tenant-routing store picks the physical store from the context, so an
 // unscoped call would land a barrier-isolated tenant's reservation in the shared
 // system store.
-func NewOutcomeReserver(kv interfaces.KVStore, holder string, now func() time.Time) (OutcomeReserver, error) {
+func NewOutcomeReserver(kv OutcomeReservationStore, holder string, now func() time.Time) (OutcomeReserver, error) {
 	switch {
 	case kv == nil:
 		return nil, &InvalidInputError{Field: "store", Message: "the reservation is kept in the store the nodes share"}

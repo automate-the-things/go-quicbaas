@@ -45,7 +45,21 @@ import (
 // that only implement Store/Get will receive ErrEnsureSecretUnsupported
 // from secretsService.EnsureSecret.
 type secretsEnsurer interface {
-	EnsureSecret(ctx context.Context, path string, spec *secrets.SecretSpec) (data []byte, generated bool, err error)
+	// EnsureSecretVersion returns the value with the version of the same
+	// read or write that supplied it.
+	EnsureSecretVersion(ctx context.Context, path string, spec *secrets.SecretSpec) (data []byte, version int, generated bool, err error)
+}
+
+// secretValue returns a stored secret's value: the "data" field StoreSecret
+// writes, or the field EnsureSecret writes (secretValueFields), so the read
+// APIs return an ensured secret and the versions its rotations write.
+func secretValue(data map[string][]byte) ([]byte, bool) {
+	for _, f := range secretValueFields {
+		if v, ok := data[f]; ok {
+			return v, true
+		}
+	}
+	return nil, false
 }
 
 // ErrEnsureSecretUnsupported is returned by secretsService.EnsureSecret
@@ -68,11 +82,28 @@ type secretsVersionedStorer interface {
 // secretVersionKey is the metadata key a read reports its version under.
 const secretVersionKey = "version"
 
+// secretCurrentReadAttempts bounds how often GetSecret re-reads the current
+// version when a concurrent retention prune removed the one it read.
+const secretCurrentReadAttempts = 4
+
 type secretsService struct {
 	secretsManager interfaces.SecretsManager
 	logger         interfaces.Logger
 	metrics        *secretsMetrics
+	// rotationUnscheduled is set when no scheduler performs rotation
+	// policies: enabling one is refused rather than stored and never run.
+	rotationUnscheduled bool
 }
+
+// rotationPolicyWriteAttempts bounds how often a rotation policy is
+// re-applied over a write that landed between its read and its write.
+const rotationPolicyWriteAttempts = 5
+
+// manualRotationWriteAttempts bounds how often a manual rotation re-reads
+// and re-applies its value over a write that landed between its read and
+// its write. Every conflict means another writer committed, so this many
+// concurrent rotators of one secret all finish.
+const manualRotationWriteAttempts = 16
 
 // secretsMetrics holds Prometheus metrics for secrets operations.
 type secretsMetrics struct {
@@ -205,6 +236,18 @@ func (s *secretsService) StoreSecret(ctx context.Context, req *StoreSecretReques
 		metadata["tag:"+k] = v
 	}
 
+	// An expiry the reads cannot parse would make the secret unreadable, so
+	// one set through the metadata is refused here.
+	if raw := metadata[secretExpiresAtKey]; raw != "" {
+		if _, parseErr := time.Parse(time.RFC3339, raw); parseErr != nil {
+			return nil, &errors.QBError{
+				Code: errors.ErrInvalidInput,
+				Op:   "secrets.StoreSecret",
+				Err:  &api.InvalidInputError{Message: "expires_at is not an RFC 3339 time"},
+			}
+		}
+	}
+
 	// Determine path and scope by tenant
 	path := req.SecretID
 	if path == "" {
@@ -237,8 +280,11 @@ func (s *secretsService) StoreSecret(ctx context.Context, req *StoreSecretReques
 	}
 
 	// Store the secret; the backend assigns its version.
-	version, err := s.storeSecretVersion(ctx, path, scopedPath, secretData, metadata, opts)
+	version, err := s.storeSecretKeepingPolicy(ctx, path, scopedPath, secretData, metadata, opts)
 	if err != nil {
+		if sealRefusal(err) {
+			return nil, err
+		}
 		if s.metrics != nil {
 			s.metrics.operationErrors.With("store", "store_failed").Inc()
 		}
@@ -248,8 +294,12 @@ func (s *secretsService) StoreSecret(ctx context.Context, req *StoreSecretReques
 				"error":     err.Error(),
 			}).Error("Failed to store secret")
 		}
+		code := errors.ErrInternal
+		if stderrors.Is(err, secrets.ErrWriteConflict) {
+			code = errors.ErrConflict
+		}
 		return nil, &errors.QBError{
-			Code: errors.ErrInternal,
+			Code: code,
 			Op:   "secrets.StoreSecret",
 			Err:  &api.OperationFailedError{Operation: "store secret", Cause: err},
 		}
@@ -321,26 +371,98 @@ func (s *secretsService) GetSecret(ctx context.Context, req *GetSecretRequest) (
 		}).Debug("Retrieving secret")
 	}
 
-	// Retrieve secret from secrets manager
-	var data map[string][]byte
-	var metadata map[string]string
-
+	var requested int
 	if req.Version > 0 {
-		// Get specific version
-		version, versionErr := secretVersionArg("secrets.GetSecret", req.Version)
+		v, versionErr := secretVersionArg("secrets.GetSecret", req.Version)
 		if versionErr != nil {
 			if s.metrics != nil {
 				s.metrics.operationErrors.With("get", "invalid_input").Inc()
 			}
 			return nil, versionErr
 		}
-		data, metadata, err = s.secretsManager.GetVersion(ctx, scopedID, version)
-	} else {
-		// Get latest version
-		data, metadata, err = s.secretsManager.Get(ctx, scopedID)
+		requested = v
+	}
+
+	// Retrieve the secret, its reported version and that version's write
+	// time. A latest-version read is a pointer read, a version read and a
+	// history read; a concurrent write's retention prune can remove the
+	// version between them (ErrVersionNotFound or ErrVersionDestroyed from
+	// the read, or a history without its write time). That is not an error
+	// for the caller: the secret exists, so the whole current read is
+	// retried and returns the version that replaced it. A requested version
+	// that is gone is gone: one pruned before the read, or pruned between
+	// the read and the history read, is not found.
+	var (
+		data      map[string][]byte
+		metadata  map[string]string
+		version   uint64
+		createdAt time.Time
+	)
+	for attempt := 1; ; attempt++ {
+		retry := req.Version == 0 && attempt < secretCurrentReadAttempts
+		if requested > 0 {
+			data, metadata, err = s.secretsManager.GetVersion(ctx, scopedID, requested)
+		} else {
+			data, metadata, err = s.secretsManager.Get(ctx, scopedID)
+		}
+		if err != nil && retry && (stderrors.Is(err, secrets.ErrVersionNotFound) || stderrors.Is(err, secrets.ErrVersionDestroyed)) {
+			continue
+		}
+		if err != nil {
+			break
+		}
+		// Every backend reports the version it returned, so the write-time
+		// lookup below names the returned data's version even when a write
+		// lands after the read (go-quicbaas#179).
+		version, err = reportedSecretVersion(req.SecretID, metadata)
+		if err != nil {
+			return nil, &errors.QBError{Code: errors.ErrInternal, Op: "secrets.GetSecret", Err: err}
+		}
+		// created_at is when the returned version was written, as the store
+		// recorded it — never the time of this read (go-quicbaas#179).
+		times, timesErr := s.loadSecretWriteTimes(ctx, scopedID)
+		if timesErr != nil {
+			if s.metrics != nil {
+				s.metrics.operationErrors.With("get", "write_times").Inc()
+			}
+			return nil, &errors.QBError{
+				Code: secretLookupCode(timesErr),
+				Op:   "secrets.GetSecret",
+				Err:  &api.OperationFailedError{Operation: "read secret write times", Cause: timesErr},
+			}
+		}
+		backendVersion, versionErr := secretVersionArg("secrets.GetSecret", version)
+		if versionErr != nil {
+			return nil, versionErr
+		}
+		var recorded bool
+		createdAt, recorded = times.byVersion[backendVersion]
+		if recorded {
+			break
+		}
+		if retry {
+			continue
+		}
+		if requested > 0 {
+			// A write's retention prune between the version read and the
+			// history read removed the requested version: recheck it, and
+			// report a version that is now gone as not found.
+			if _, _, recheckErr := s.secretsManager.GetVersion(ctx, scopedID, requested); recheckErr != nil && secretLookupCode(recheckErr) == errors.ErrNotFound {
+				err = recheckErr
+				break
+			}
+		}
+		return nil, &errors.QBError{
+			Code: errors.ErrInternal,
+			Op:   "secrets.GetSecret",
+			Err:  &api.NotFoundError{Resource: "secret version write time", ID: req.SecretID},
+		}
 	}
 
 	if err != nil {
+		if sealRefusal(err) {
+			return nil, err
+		}
 		if s.metrics != nil {
 			s.metrics.operationErrors.With("get", "not_found").Inc()
 		}
@@ -389,8 +511,15 @@ func (s *secretsService) GetSecret(ctx context.Context, req *GetSecretRequest) (
 		}
 	}
 
+	if err := s.refuseExpired(ctx, "secrets.GetSecret", req.SecretID, scopedID, metadata, req.Version == 0); err != nil {
+		if s.metrics != nil {
+			s.metrics.operationErrors.With("get", "expired").Inc()
+		}
+		return nil, err
+	}
+
 	// Extract secret data
-	secretData, ok := data["data"]
+	secretData, ok := secretValue(data)
 	if !ok {
 		if s.metrics != nil {
 			s.metrics.operationErrors.With("get", "invalid_data").Inc()
@@ -420,40 +549,6 @@ func (s *secretsService) GetSecret(ctx context.Context, req *GetSecretRequest) (
 	keyIdentifier := metadata["encryption_key_id"]
 	if keyIdentifier == "" {
 		keyIdentifier = metadata["encryption_tenant_id"]
-	}
-
-	// Every backend reports the version it returned, so the write-time
-	// lookup below names the returned data's version even when a write
-	// lands after the read (go-quicbaas#179).
-	version, err := reportedSecretVersion(req.SecretID, metadata)
-	if err != nil {
-		return nil, &errors.QBError{Code: errors.ErrInternal, Op: "secrets.GetSecret", Err: err}
-	}
-
-	// created_at is when the returned version was written, as the store
-	// recorded it — never the time of this read (go-quicbaas#179).
-	times, err := s.loadSecretWriteTimes(ctx, scopedID)
-	if err != nil {
-		if s.metrics != nil {
-			s.metrics.operationErrors.With("get", "write_times").Inc()
-		}
-		return nil, &errors.QBError{
-			Code: secretLookupCode(err),
-			Op:   "secrets.GetSecret",
-			Err:  &api.OperationFailedError{Operation: "read secret write times", Cause: err},
-		}
-	}
-	backendVersion, err := secretVersionArg("secrets.GetSecret", version)
-	if err != nil {
-		return nil, err
-	}
-	createdAt, ok := times.byVersion[backendVersion]
-	if !ok {
-		return nil, &errors.QBError{
-			Code: errors.ErrInternal,
-			Op:   "secrets.GetSecret",
-			Err:  &api.NotFoundError{Resource: "secret version write time", ID: req.SecretID},
-		}
 	}
 
 	// Return the original (unscoped) secret ID to callers
@@ -490,12 +585,13 @@ func (s *secretsService) ListSecrets(ctx context.Context, req *ListSecretsReques
 	}
 
 	// Scope the list prefix by tenant
-	scopedPrefix := secretsTenantListPrefix(tenantID) + req.Prefix
+	prefix := listSecretsPrefix(req)
+	scopedPrefix := secretsTenantListPrefix(tenantID) + prefix
 
 	// Log operation
 	if s.logger != nil {
 		s.logger.WithFields(map[string]interface{}{
-			"prefix":    req.Prefix,
+			"prefix":    prefix,
 			"limit":     req.Limit,
 			"cursor":    req.Cursor,
 			"tenant_id": tenantID,
@@ -505,6 +601,9 @@ func (s *secretsService) ListSecrets(ctx context.Context, req *ListSecretsReques
 	// List secrets from secrets manager with tenant-scoped prefix
 	paths, err := s.secretsManager.List(ctx, scopedPrefix)
 	if err != nil {
+		if sealRefusal(err) {
+			return nil, err
+		}
 		if s.metrics != nil {
 			s.metrics.operationErrors.With("list", "list_failed").Inc()
 		}
@@ -516,7 +615,9 @@ func (s *secretsService) ListSecrets(ctx context.Context, req *ListSecretsReques
 	}
 
 	// Convert paths to Secret objects, stripping tenant prefix from results
-	secrets := make([]*Secret, 0, len(paths))
+	visible := make(map[string]*Secret, len(paths))
+	visiblePaths := make([]string, 0, len(paths))
+	now := time.Now()
 	for _, path := range paths {
 		// Filter: only include secrets that belong to this tenant
 		if !secretsTenantBelongsTo(tenantID, path) || !s.serviceBindingListable(ctx, tenantID, path) {
@@ -526,7 +627,13 @@ func (s *secretsService) ListSecrets(ctx context.Context, req *ListSecretsReques
 		// Get metadata for each secret
 		_, metadata, err := s.secretsManager.Get(ctx, path)
 		if err != nil {
+			if sealRefusal(err) {
+				return nil, err
+			}
 			continue // Skip secrets we can't read
+		}
+		if secretExpired(metadata, now) {
+			continue
 		}
 
 		// The stored write times, never the time of this listing
@@ -564,26 +671,25 @@ func (s *secretsService) ListSecrets(ctx context.Context, req *ListSecretsReques
 			secret.Tags = tags
 		}
 
-		secrets = append(secrets, secret)
+		visible[strippedPath] = secret
+		visiblePaths = append(visiblePaths, strippedPath)
 	}
 
-	// Apply pagination
-	total := len(secrets)
-	start_idx := 0
-	end_idx := total
-
-	// Simple pagination logic
-	if req.Limit > 0 && req.Limit < total {
-		end_idx = req.Limit
+	// Page what the caller may see, never the paths left out above.
+	total := len(visiblePaths)
+	page, nextCursor, err := secretsPage("secrets.ListSecrets", visiblePaths, req.Limit, req.Cursor)
+	if err != nil {
+		return nil, err
 	}
-
-	hasMore := end_idx < total
-	paginatedSecrets := secrets[start_idx:end_idx]
+	paginatedSecrets := make([]*Secret, 0, len(page))
+	for _, path := range page {
+		paginatedSecrets = append(paginatedSecrets, visible[path])
+	}
 
 	return &ListSecretsResponse{
 		Secrets:    paginatedSecrets,
-		NextCursor: "",
-		HasMore:    hasMore,
+		NextCursor: nextCursor,
+		HasMore:    nextCursor != "",
 		TotalCount: total,
 		Timestamp:  time.Now(),
 	}, nil
@@ -726,6 +832,9 @@ func (s *secretsService) GetSecretVersion(ctx context.Context, req *GetSecretVer
 	}
 	data, metadata, err := s.secretsManager.GetVersion(ctx, scopedID, versionNumber)
 	if err != nil {
+		if sealRefusal(err) {
+			return nil, err
+		}
 		if s.metrics != nil {
 			s.metrics.operationErrors.With("get_version", "not_found").Inc()
 		}
@@ -762,8 +871,15 @@ func (s *secretsService) GetSecretVersion(ctx context.Context, req *GetSecretVer
 		}
 	}
 
+	if err := s.refuseExpired(ctx, "secrets.GetSecretVersion", req.SecretID, scopedID, metadata, false); err != nil {
+		if s.metrics != nil {
+			s.metrics.operationErrors.With("get_version", "expired").Inc()
+		}
+		return nil, err
+	}
+
 	// Extract secret data
-	secretData, ok := data["data"]
+	secretData, ok := secretValue(data)
 	if !ok {
 		return nil, &errors.QBError{
 			Code: errors.ErrInternal,
@@ -775,13 +891,17 @@ func (s *secretsService) GetSecretVersion(ctx context.Context, req *GetSecretVer
 	// The version's author lives in the backend's per-version record, which
 	// GetVersion does not return. An outage reading it fails the call rather
 	// than answering with an empty created_by that reads as "nobody" (#862).
+	// A version pruned between the two reads is reported not-found.
 	record, err := s.secretVersionRecord(ctx, scopedID, versionNumber)
 	if err != nil {
+		if sealRefusal(err) {
+			return nil, err
+		}
 		if s.metrics != nil {
 			s.metrics.operationErrors.With("get_version", "list_failed").Inc()
 		}
 		return nil, &errors.QBError{
-			Code: errors.ErrInternal,
+			Code: secretLookupCode(err),
 			Op:   "secrets.GetSecretVersion",
 			Err:  &api.OperationFailedError{Operation: "read secret version author", Cause: err},
 		}
@@ -821,19 +941,34 @@ func (s *secretsService) secretDisabled(ctx context.Context, scopedID string, me
 }
 
 // secretVersionRecord returns the backend's record of one version of the
-// secret at scopedID: its author and write time. A version the backend lists
-// no record for yields a record carrying only the version number.
+// secret at scopedID: its author and write time. A version the listing shows
+// deleted, or no longer lists, was pruned or deleted after the caller read
+// it: it is read again, and a version that is now gone returns that read's
+// error, so the caller reports it not-found rather than answering with a
+// record for a version that no longer exists. A version still readable that
+// the backend lists no record for yields a record carrying only the version
+// number.
 func (s *secretsService) secretVersionRecord(ctx context.Context, scopedID string, version int) (*interfaces.SecretVersionMetadata, error) {
 	versions, err := s.secretsManager.ListVersions(ctx, scopedID)
 	if err != nil {
 		return nil, err
 	}
+	var entry *interfaces.SecretVersionMetadata
 	for _, vm := range versions {
 		if vm != nil && vm.Version == version {
-			return vm, nil
+			entry = vm
+			break
 		}
 	}
-	return &interfaces.SecretVersionMetadata{Version: version}, nil
+	if entry == nil || entry.Deleted {
+		if _, _, recheckErr := s.secretsManager.GetVersion(ctx, scopedID, version); recheckErr != nil {
+			return nil, recheckErr
+		}
+	}
+	if entry == nil {
+		return &interfaces.SecretVersionMetadata{Version: version}, nil
+	}
+	return entry, nil
 }
 
 // secretWriteTimes is what the store records about when each version of a
@@ -861,7 +996,13 @@ func (s *secretsService) loadSecretWriteTimes(ctx context.Context, scopedID stri
 		if vm == nil {
 			continue
 		}
-		times.byVersion[vm.Version] = vm.CreatedAt
+		// A destroyed or pruned version keeps its write time as history (the
+		// secret's created_at can be its tombstone's), but it holds no data:
+		// a read that returned its payload raced the prune, and must find
+		// no write time for it so the read is retried.
+		if !vm.Deleted {
+			times.byVersion[vm.Version] = vm.CreatedAt
+		}
 		if times.created.IsZero() || vm.CreatedAt.Before(times.created) {
 			times.created = vm.CreatedAt
 		}
@@ -980,7 +1121,7 @@ func (s *secretsService) ListSecretVersions(ctx context.Context, req *ListSecret
 			s.metrics.operationErrors.With("list_versions", "list_failed").Inc()
 		}
 		return nil, &errors.QBError{
-			Code: errors.ErrInternal,
+			Code: secretLookupCode(err),
 			Op:   "secrets.ListSecretVersions",
 			Err:  &api.OperationFailedError{Operation: "list secret versions", Cause: err},
 		}
@@ -990,6 +1131,11 @@ func (s *secretsService) ListSecretVersions(ctx context.Context, req *ListSecret
 	// Return the original (unscoped) secret ID in each version
 	versions := make([]*SecretVersion, 0, len(versionMetadata))
 	for _, vm := range versionMetadata {
+		// A pruned version (the creation-time tombstone retention keeps)
+		// reads and rolls back as not-found, so it is not listed.
+		if vm.Pruned {
+			continue
+		}
 		versionNumber, err := backendSecretVersion("secrets.ListSecretVersions", vm.Version)
 		if err != nil {
 			if s.metrics != nil {
@@ -1002,6 +1148,11 @@ func (s *secretsService) ListSecretVersions(ctx context.Context, req *ListSecret
 			Version:   versionNumber,
 			CreatedAt: vm.CreatedAt,
 			CreatedBy: vm.CreatedBy,
+		}
+		// A destroyed version is listed as history, marked deleted: its
+		// write time stays, its data is gone.
+		if vm.Deleted {
+			version.DeletedAt = vm.DeletedAt
 		}
 		versions = append(versions, version)
 	}
@@ -1065,12 +1216,25 @@ func (s *secretsService) RollbackSecret(ctx context.Context, req *RollbackSecret
 		}
 		return nil, err
 	}
-	if err := s.secretsManager.Rollback(ctx, scopedID, targetVersion); err != nil {
+	rollbacker, ok := s.secretsManager.(secretsVersionRollbacker)
+	if !ok {
+		return nil, &errors.QBError{
+			Code: errors.ErrInternal,
+			Op:   "secrets.RollbackSecret",
+			Err:  &SecretVersionNotReportedError{Operation: "rollback", SecretID: req.SecretID},
+		}
+	}
+	stored, err := rollbacker.RollbackVersion(ctx, scopedID, targetVersion)
+	newVersion, err := checkedStoredVersion(req.SecretID, stored, err)
+	if err != nil {
+		if sealRefusal(err) {
+			return nil, err
+		}
 		if s.metrics != nil {
 			s.metrics.operationErrors.With("rollback", "rollback_failed").Inc()
 		}
 		return nil, &errors.QBError{
-			Code: errors.ErrInternal,
+			Code: secretLookupCode(err),
 			Op:   "secrets.RollbackSecret",
 			Err:  &api.OperationFailedError{Operation: "rollback secret", Cause: err},
 		}
@@ -1086,7 +1250,7 @@ func (s *secretsService) RollbackSecret(ctx context.Context, req *RollbackSecret
 	// Return the original (unscoped) secret ID to callers
 	return &RollbackSecretResponse{
 		SecretID:   req.SecretID,
-		NewVersion: req.TargetVersion + 1, // Rollback creates a new version
+		NewVersion: newVersion,
 		Timestamp:  time.Now(),
 	}, nil
 }
@@ -1133,50 +1297,14 @@ func (s *secretsService) RotateSecret(ctx context.Context, req *RotateSecretRequ
 		}).Debug("Rotating secret")
 	}
 
-	// Get current version first using tenant-scoped ID
-	_, metadata, err := s.secretsManager.Get(ctx, scopedID)
+	// The new value is written conditionally on the read it replaces, so a
+	// write committed in between (a scheduled rotation advancing the
+	// deadline, a policy change) is never overwritten with the stale
+	// metadata: the rotation re-reads and merges again, a bounded number of
+	// times, and the old version it reports is the one it replaced.
+	oldVersion, newVersion, err := s.rotateSecretIfCurrent(ctx, req, scopedID)
 	if err != nil {
-		if s.metrics != nil {
-			s.metrics.operationErrors.With("rotate", "not_found").Inc()
-		}
-		return nil, &errors.QBError{
-			Code: secretLookupCode(err),
-			Op:   "secrets.RotateSecret",
-			Err:  &api.OperationFailedError{Operation: "find secret", Cause: err},
-		}
-	}
-
-	// The version being replaced is the one the read reported.
-	oldVersion, err := reportedSecretVersion(req.SecretID, metadata)
-	if err != nil {
-		return nil, &errors.QBError{Code: errors.ErrInternal, Op: "secrets.RotateSecret", Err: err}
-	}
-
-	// Store new version
-	secretData := map[string][]byte{
-		"data": req.NewData,
-	}
-
-	// Merge metadata
-	newMetadata := make(map[string]string)
-	for k, v := range metadata {
-		newMetadata[k] = v
-	}
-	for k, v := range req.Metadata {
-		newMetadata[k] = v
-	}
-
-	// The backend assigns the new version.
-	newVersion, err := s.storeSecretVersion(ctx, req.SecretID, scopedID, secretData, newMetadata, nil)
-	if err != nil {
-		if s.metrics != nil {
-			s.metrics.operationErrors.With("rotate", "store_failed").Inc()
-		}
-		return nil, &errors.QBError{
-			Code: errors.ErrInternal,
-			Op:   "secrets.RotateSecret",
-			Err:  &api.OperationFailedError{Operation: "rotate secret", Cause: err},
-		}
+		return nil, err
 	}
 
 	// Increment metrics
@@ -1200,6 +1328,92 @@ func (s *secretsService) RotateSecret(ctx context.Context, req *RotateSecretRequ
 		NewVersion: newVersion,
 		Timestamp:  time.Now(),
 	}, nil
+}
+
+// rotateSecretIfCurrent stores req.NewData as the secret's next version,
+// merged over the metadata of the read it replaces, and conditional on that
+// read still being current. On a write conflict it re-reads and merges again
+// up to manualRotationWriteAttempts times; a manager that cannot condition
+// its write is refused rather than writing blind.
+func (s *secretsService) rotateSecretIfCurrent(ctx context.Context, req *RotateSecretRequest, scopedID string) (uint64, uint64, error) {
+	const op = "secrets.RotateSecret"
+	storer, ok := s.secretsManager.(secretsConditionalStorer)
+	if !ok {
+		return 0, 0, &errors.QBError{
+			Code: errors.ErrInternal,
+			Op:   op,
+			Err:  &SecretVersionNotReportedError{Operation: "rotate write", SecretID: req.SecretID},
+		}
+	}
+	for attempt := 0; attempt < manualRotationWriteAttempts; attempt++ {
+		data, metadata, lifetime, err := s.readSecretForWrite(ctx, scopedID)
+		if err != nil {
+			if sealRefusal(err) {
+				return 0, 0, err
+			}
+			if s.metrics != nil {
+				s.metrics.operationErrors.With("rotate", "not_found").Inc()
+			}
+			return 0, 0, &errors.QBError{
+				Code: secretLookupCode(err),
+				Op:   op,
+				Err:  &api.OperationFailedError{Operation: "find secret", Cause: err},
+			}
+		}
+		// The version being replaced is the one the read reported.
+		oldVersion, err := reportedSecretVersion(req.SecretID, metadata)
+		if err != nil {
+			return 0, 0, &errors.QBError{Code: errors.ErrInternal, Op: op, Err: err}
+		}
+		newMetadata := make(map[string]string, len(metadata)+len(req.Metadata))
+		for k, v := range metadata {
+			newMetadata[k] = v
+		}
+		for k, v := range req.Metadata {
+			newMetadata[k] = v
+		}
+		delete(newMetadata, secretVersionKey)
+		// The new version keeps the expiry, so a value stored under one that
+		// has passed could never be read.
+		if secretExpired(newMetadata, time.Now()) {
+			return 0, 0, &errors.QBError{
+				Code: errors.ErrNotFound,
+				Op:   op,
+				Err:  &SecretExpiredError{SecretID: req.SecretID, ExpiresAt: newMetadata[secretExpiresAtKey]},
+			}
+		}
+
+		expected := secrets.ReadVersion{Version: int(oldVersion), Data: data, Metadata: metadata, Lifetime: lifetime}
+		version, err := storer.StoreVersionIfCurrent(ctx, scopedID, expected, map[string][]byte{"data": req.NewData}, newMetadata)
+		if err != nil && stderrors.Is(err, secrets.ErrWriteConflict) {
+			continue
+		}
+		if err == nil && version <= 0 {
+			err = &SecretVersionNotReportedError{Operation: "write", SecretID: req.SecretID}
+		}
+		if err != nil {
+			if sealRefusal(err) {
+				return 0, 0, err
+			}
+			if s.metrics != nil {
+				s.metrics.operationErrors.With("rotate", "store_failed").Inc()
+			}
+			return 0, 0, &errors.QBError{
+				Code: errors.ErrInternal,
+				Op:   op,
+				Err:  &api.OperationFailedError{Operation: "rotate secret", Cause: err},
+			}
+		}
+		return oldVersion, uint64(version), nil
+	}
+	if s.metrics != nil {
+		s.metrics.operationErrors.With("rotate", "conflict").Inc()
+	}
+	return 0, 0, &errors.QBError{
+		Code: errors.ErrConflict,
+		Op:   op,
+		Err:  &api.OperationFailedError{Operation: "rotate secret", Cause: secrets.ErrWriteConflict},
+	}
 }
 
 // SetRotationPolicy sets or updates the automatic rotation policy.
@@ -1245,88 +1459,127 @@ func (s *secretsService) SetRotationPolicy(ctx context.Context, req *SetRotation
 		}).Debug("Setting rotation policy")
 	}
 
-	if err := s.storeRotationPolicy(ctx, req, scopedID); err != nil {
+	if req.Policy.Enabled && s.rotationUnscheduled {
+		if s.metrics != nil {
+			s.metrics.operationErrors.With("set_rotation_policy", "no_scheduler").Inc()
+		}
+		return nil, &errors.QBError{
+			Code: errors.ErrPreconditionFailed,
+			Op:   "secrets.SetRotationPolicy",
+			Err:  &SecretRotationNotScheduledError{SecretID: req.SecretID},
+		}
+	}
+	stored, err := s.storeRotationPolicy(ctx, req, scopedID)
+	if err != nil {
 		return nil, err
 	}
 
 	// Return the original (unscoped) secret ID to callers
 	return &SetRotationPolicyResponse{
 		SecretID:  req.SecretID,
-		Policy:    req.Policy,
+		Policy:    stored,
 		Timestamp: time.Now(),
 	}, nil
 }
 
-// secretsConditionalStorer is the optional compare-and-store half of the
-// secrets manager: a store that lands only while the secret's current
-// version is the one the caller read (secrets.Manager).
-type secretsConditionalStorer interface {
-	StoreVersionIfCurrent(ctx context.Context, path string, expected int, data map[string][]byte, metadata map[string]string) (int, error)
-}
-
-// rotationPolicyWriteAttempts bounds how often SetRotationPolicy re-reads
-// a secret whose version moved under it before giving up with Conflict.
-const rotationPolicyWriteAttempts = 5
-
 // storeRotationPolicy writes req's policy into the secret's metadata as a
 // new version carrying the payload it was read with. The payload and
 // metadata come from one read, and the write is conditional on that
-// read's version: a rotation committed in between is never overwritten by
-// the stale payload; the setter re-reads and retries instead.
-func (s *secretsService) storeRotationPolicy(ctx context.Context, req *SetRotationPolicyRequest, scopedID string) error {
+// read's record: a write committed in between is never overwritten by
+// the stale payload; the setter re-reads and applies the policy again on
+// top of it, a bounded number of times. A manager that cannot condition
+// its write refuses rather than writing blind.
+//
+// An enabled policy whose caller named no deadline (MCP declares none)
+// keeps the stored deadline when the stored policy is already enabled at
+// the same interval, so an edit of retention alone never moves the next
+// rotation; otherwise the first deadline is one interval from now. The
+// policy written is returned.
+func (s *secretsService) storeRotationPolicy(ctx context.Context, req *SetRotationPolicyRequest, scopedID string) (*SecretRotationPolicy, error) {
 	const op = "secrets.SetRotationPolicy"
+	storer, ok := s.secretsManager.(secretsConditionalStorer)
+	if !ok {
+		return nil, &errors.QBError{
+			Code: errors.ErrInternal,
+			Op:   op,
+			Err:  &SecretVersionNotReportedError{Operation: "rotation policy write", SecretID: req.SecretID},
+		}
+	}
 	for attempt := 0; attempt < rotationPolicyWriteAttempts; attempt++ {
-		data, metadata, err := s.secretsManager.Get(ctx, scopedID)
+		data, metadata, lifetime, err := s.readSecretForWrite(ctx, scopedID)
 		if err != nil {
+			if sealRefusal(err) {
+				return nil, err
+			}
 			if s.metrics != nil {
 				s.metrics.operationErrors.With("set_rotation_policy", "not_found").Inc()
 			}
-			return &errors.QBError{
+			return nil, &errors.QBError{
 				Code: secretLookupCode(err),
 				Op:   op,
 				Err:  &api.OperationFailedError{Operation: "find secret", Cause: err},
 			}
 		}
-		readVersion, versionErr := strconv.Atoi(metadata[secretVersionKey])
-
-		metadata["rotation_enabled"] = fmt.Sprintf("%t", req.Policy.Enabled)
-		metadata["rotation_interval"] = req.Policy.Interval.String()
-		metadata["rotation_next"] = req.Policy.NextRotation.Format(time.RFC3339)
-		metadata["rotation_retain_versions"] = strconv.Itoa(req.Policy.RetainVersions)
-		metadata["rotation_lambda"] = req.Policy.RotationLambda
-
-		conditional, ok := s.secretsManager.(secretsConditionalStorer)
-		switch {
-		case !ok:
-			_, err = s.storeSecretVersion(ctx, req.SecretID, scopedID, data, metadata, nil)
-		case versionErr != nil:
-			err = &SecretVersionNotReportedError{Operation: "read", SecretID: req.SecretID}
-		default:
-			delete(metadata, secretVersionKey)
-			_, err = conditional.StoreVersionIfCurrent(ctx, scopedID, readVersion, data, metadata)
-			if err != nil && stderrors.Is(err, secrets.ErrVersionConflict) {
-				continue
+		read, perr := strconv.Atoi(metadata[secretVersionKey])
+		if perr != nil || read <= 0 {
+			return nil, &errors.QBError{
+				Code: errors.ErrInternal,
+				Op:   op,
+				Err:  &SecretVersionNotReportedError{Operation: "rotation policy read", SecretID: req.SecretID},
 			}
 		}
+		if req.Policy.Enabled {
+			// An enabled policy promises a new value every interval: it is
+			// accepted only for a secret that records how to make one.
+			if _, _, rerr := secretRotationSpec(req.SecretID, data, metadata); rerr != nil {
+				if s.metrics != nil {
+					s.metrics.operationErrors.With("set_rotation_policy", "no_spec").Inc()
+				}
+				return nil, &errors.QBError{Code: errors.ErrPreconditionFailed, Op: op, Err: rerr}
+			}
+		}
+		newMetadata := make(map[string]string, len(metadata)+5)
+		for k, v := range metadata {
+			newMetadata[k] = v
+		}
+		delete(newMetadata, secretVersionKey)
+		policy := *req.Policy
+		if policy.Enabled && policy.NextRotation.IsZero() {
+			policy.NextRotation = rotationDeadlineToKeep(metadata, policy.Interval)
+		}
+		newMetadata["rotation_enabled"] = fmt.Sprintf("%t", policy.Enabled)
+		newMetadata["rotation_interval"] = policy.Interval.String()
+		newMetadata["rotation_next"] = policy.NextRotation.Format(time.RFC3339Nano)
+		newMetadata[secretRotationRetainKey] = strconv.Itoa(policy.RetainVersions)
+		newMetadata["rotation_lambda"] = policy.RotationLambda
+
+		expected := secrets.ReadVersion{Version: read, Data: data, Metadata: metadata, Lifetime: lifetime}
+		_, err = storer.StoreVersionIfCurrent(ctx, scopedID, expected, data, newMetadata)
+		if err != nil && stderrors.Is(err, secrets.ErrWriteConflict) {
+			continue
+		}
 		if err != nil {
+			if sealRefusal(err) {
+				return nil, err
+			}
 			if s.metrics != nil {
 				s.metrics.operationErrors.With("set_rotation_policy", "update_failed").Inc()
 			}
-			return &errors.QBError{
+			return nil, &errors.QBError{
 				Code: errors.ErrInternal,
 				Op:   op,
 				Err:  &api.OperationFailedError{Operation: "set rotation policy", Cause: err},
 			}
 		}
-		return nil
+		return &policy, nil
 	}
 	if s.metrics != nil {
 		s.metrics.operationErrors.With("set_rotation_policy", "conflict").Inc()
 	}
-	return &errors.QBError{
+	return nil, &errors.QBError{
 		Code: errors.ErrConflict,
 		Op:   op,
-		Err:  &api.OperationFailedError{Operation: "set rotation policy", Cause: secrets.ErrVersionConflict},
+		Err:  &api.OperationFailedError{Operation: "set rotation policy", Cause: secrets.ErrWriteConflict},
 	}
 }
 
@@ -1375,6 +1628,9 @@ func (s *secretsService) GetRotationPolicy(ctx context.Context, req *GetRotation
 	// Get secret metadata using tenant-scoped ID
 	_, metadata, err := s.secretsManager.Get(ctx, scopedID)
 	if err != nil {
+		if sealRefusal(err) {
+			return nil, err
+		}
 		if s.metrics != nil {
 			s.metrics.operationErrors.With("get_rotation_policy", "not_found").Inc()
 		}
@@ -1399,12 +1655,12 @@ func (s *secretsService) GetRotationPolicy(ctx context.Context, req *GetRotation
 		}
 	}
 	if next, ok := metadata["rotation_next"]; ok {
-		if t, err := time.Parse(time.RFC3339, next); err == nil {
+		if t, err := time.Parse(time.RFC3339Nano, next); err == nil {
 			policy.NextRotation = t
 		}
 	}
-	if retain, ok := metadata["rotation_retain_versions"]; ok {
-		if n, err := strconv.Atoi(retain); err == nil {
+	if retain, ok := metadata[secretRotationRetainKey]; ok {
+		if n, err := strconv.Atoi(retain); err == nil && n >= 0 {
 			policy.RetainVersions = n
 		}
 	}
@@ -1461,39 +1717,9 @@ func (s *secretsService) UpdateSecretStatus(ctx context.Context, req *UpdateSecr
 		}).Debug("Updating secret status")
 	}
 
-	// Get current secret metadata using tenant-scoped ID
-	data, metadata, err := s.secretsManager.Get(ctx, scopedID)
+	oldStatus, err := s.storeSecretStatus(ctx, req, scopedID)
 	if err != nil {
-		if s.metrics != nil {
-			s.metrics.operationErrors.With("update_status", "not_found").Inc()
-		}
-		return nil, &errors.QBError{
-			Code: secretLookupCode(err),
-			Op:   "secrets.UpdateSecretStatus",
-			Err:  &api.OperationFailedError{Operation: "find secret", Cause: err},
-		}
-	}
-
-	// Get current status
-	oldStatus := SecretStatusEnabled
-	if statusStr, ok := metadata["status"]; ok {
-		oldStatus = SecretStatus(statusStr)
-	}
-
-	// Update status in metadata
-	metadata["status"] = string(req.Status)
-	metadata["status_updated_at"] = time.Now().Format(time.RFC3339)
-
-	// Store updated metadata using tenant-scoped ID
-	if _, err := s.storeSecretVersion(ctx, req.SecretID, scopedID, data, metadata, nil); err != nil {
-		if s.metrics != nil {
-			s.metrics.operationErrors.With("update_status", "update_failed").Inc()
-		}
-		return nil, &errors.QBError{
-			Code: errors.ErrInternal,
-			Op:   "secrets.UpdateSecretStatus",
-			Err:  &api.OperationFailedError{Operation: "update secret status", Cause: err},
-		}
+		return nil, err
 	}
 
 	// Log success
@@ -1512,6 +1738,86 @@ func (s *secretsService) UpdateSecretStatus(ctx context.Context, req *UpdateSecr
 		NewStatus: req.Status,
 		Timestamp: time.Now(),
 	}, nil
+}
+
+// storeSecretStatus writes req's status over the record it read, only while
+// that record is still the current one: a scheduled rotation or a policy
+// change that lands between the read and the write is kept, and the status
+// edit is retried over it, as storeRotationPolicy retries a policy. It
+// returns the status the edited record carried.
+func (s *secretsService) storeSecretStatus(ctx context.Context, req *UpdateSecretStatusRequest, scopedID string) (SecretStatus, error) {
+	const op = "secrets.UpdateSecretStatus"
+	storer, ok := s.secretsManager.(secretsConditionalStorer)
+	if !ok {
+		return "", &errors.QBError{
+			Code: errors.ErrInternal,
+			Op:   op,
+			Err:  &SecretVersionNotReportedError{Operation: "status write", SecretID: req.SecretID},
+		}
+	}
+	for attempt := 0; attempt < rotationPolicyWriteAttempts; attempt++ {
+		data, metadata, lifetime, err := s.readSecretForWrite(ctx, scopedID)
+		if err != nil {
+			if sealRefusal(err) {
+				return "", err
+			}
+			if s.metrics != nil {
+				s.metrics.operationErrors.With("update_status", "not_found").Inc()
+			}
+			return "", &errors.QBError{
+				Code: secretLookupCode(err),
+				Op:   op,
+				Err:  &api.OperationFailedError{Operation: "find secret", Cause: err},
+			}
+		}
+		read, perr := strconv.Atoi(metadata[secretVersionKey])
+		if perr != nil || read <= 0 {
+			return "", &errors.QBError{
+				Code: errors.ErrInternal,
+				Op:   op,
+				Err:  &SecretVersionNotReportedError{Operation: "status read", SecretID: req.SecretID},
+			}
+		}
+		oldStatus := SecretStatusEnabled
+		if statusStr, ok := metadata["status"]; ok {
+			oldStatus = SecretStatus(statusStr)
+		}
+		newMetadata := make(map[string]string, len(metadata)+2)
+		for k, v := range metadata {
+			newMetadata[k] = v
+		}
+		delete(newMetadata, secretVersionKey)
+		newMetadata["status"] = string(req.Status)
+		newMetadata["status_updated_at"] = time.Now().Format(time.RFC3339)
+
+		expected := secrets.ReadVersion{Version: read, Data: data, Metadata: metadata, Lifetime: lifetime}
+		_, err = storer.StoreVersionIfCurrent(ctx, scopedID, expected, data, newMetadata)
+		if err != nil && stderrors.Is(err, secrets.ErrWriteConflict) {
+			continue
+		}
+		if err != nil {
+			if sealRefusal(err) {
+				return "", err
+			}
+			if s.metrics != nil {
+				s.metrics.operationErrors.With("update_status", "update_failed").Inc()
+			}
+			return "", &errors.QBError{
+				Code: errors.ErrInternal,
+				Op:   op,
+				Err:  &api.OperationFailedError{Operation: "update secret status", Cause: err},
+			}
+		}
+		return oldStatus, nil
+	}
+	if s.metrics != nil {
+		s.metrics.operationErrors.With("update_status", "conflict").Inc()
+	}
+	return "", &errors.QBError{
+		Code: errors.ErrConflict,
+		Op:   op,
+		Err:  &api.OperationFailedError{Operation: "update secret status", Cause: secrets.ErrWriteConflict},
+	}
 }
 
 // =============================================================================
@@ -1731,6 +2037,28 @@ func (s *secretsService) validateSetRotationPolicyRequest(req *SetRotationPolicy
 		}
 	}
 
+	// A retention count is a number of versions kept: a negative one has
+	// no meaning, and readback would not return it.
+	if req.Policy.RetainVersions < 0 {
+		return &errors.QBError{
+			Code: errors.ErrInvalidInput,
+			Op:   "secrets.validateSetRotationPolicyRequest",
+			Err:  &api.InvalidInputError{Message: "retain_versions must not be negative"},
+		}
+	}
+
+	// The scheduled rotation makes the new value from the secret's
+	// recorded SecretSpec; it runs no
+	// custom function. A policy that names one is refused rather than
+	// stored and silently not performed.
+	if req.Policy.RotationLambda != "" {
+		return &errors.QBError{
+			Code: errors.ErrInvalidInput,
+			Op:   "secrets.validateSetRotationPolicyRequest",
+			Err:  &api.InvalidInputError{Message: "rotation_lambda is not supported: scheduled rotation runs no custom rotation function"},
+		}
+	}
+
 	return nil
 }
 
@@ -1837,9 +2165,16 @@ func (s *secretsService) GetSecretsByPrefix(ctx context.Context, req *GetSecrets
 		}).Debug("Fetching secrets by prefix")
 	}
 
+	// The version is taken before the read, so a write that lands during it
+	// is newer than the version this response reports.
+	readAt := time.Now()
+
 	// List secrets with tenant-scoped prefix
 	paths, err := s.secretsManager.List(ctx, scopedPrefix)
 	if err != nil {
+		if sealRefusal(err) {
+			return nil, err
+		}
 		if s.metrics != nil {
 			s.metrics.operationErrors.With("get_by_prefix", "list_failed").Inc()
 		}
@@ -1850,17 +2185,12 @@ func (s *secretsService) GetSecretsByPrefix(ctx context.Context, req *GetSecrets
 		}
 	}
 
-	// Apply limit if specified
-	total := len(paths)
-	hasMore := false
-	if req.Limit > 0 && req.Limit < total {
-		paths = paths[:req.Limit]
-		hasMore = true
-	}
-
 	// Fetch data for each secret, stripping tenant prefix from result keys
 	secrets := make(map[string]map[string][]byte)
 	metadata := make(map[string]map[string]string)
+	visibleData := make(map[string]map[string][]byte)
+	visibleMetadata := make(map[string]map[string]string)
+	visiblePaths := make([]string, 0, len(paths))
 
 	for _, path := range paths {
 		// Filter: only include secrets that belong to this tenant
@@ -1870,6 +2200,9 @@ func (s *secretsService) GetSecretsByPrefix(ctx context.Context, req *GetSecrets
 
 		data, meta, err := s.secretsManager.Get(ctx, path)
 		if err != nil {
+			if sealRefusal(err) {
+				return nil, err
+			}
 			// Skip secrets we can't read
 			if s.logger != nil {
 				s.logger.WithFields(map[string]interface{}{
@@ -1885,14 +2218,29 @@ func (s *secretsService) GetSecretsByPrefix(ctx context.Context, req *GetSecrets
 			continue
 		}
 
+		if secretExpired(meta, readAt) {
+			continue
+		}
+
 		// Strip tenant prefix for the response
 		strippedPath := secretsTenantStripID(tenantID, path)
 
-		// Add to results with unscoped path
+		visibleData[strippedPath] = data
+		visibleMetadata[strippedPath] = meta
+		visiblePaths = append(visiblePaths, strippedPath)
+	}
+
+	// Page what the caller may see, never the paths left out above.
+	total := len(visiblePaths)
+	page, nextCursor, err := secretsPage("secrets.GetSecretsByPrefix", visiblePaths, req.Limit, req.Cursor)
+	if err != nil {
+		return nil, err
+	}
+	for _, path := range page {
 		if req.IncludeData {
-			secrets[strippedPath] = data
+			secrets[path] = visibleData[path]
 		}
-		metadata[strippedPath] = meta
+		metadata[path] = visibleMetadata[path]
 	}
 
 	// Log success
@@ -1906,8 +2254,9 @@ func (s *secretsService) GetSecretsByPrefix(ctx context.Context, req *GetSecrets
 	return &GetSecretsByPrefixResponse{
 		Secrets:    secrets,
 		Metadata:   metadata,
-		Version:    time.Now().UnixNano(), // Use timestamp as version for now
-		HasMore:    hasMore,
+		Version:    readAt.UnixNano(),
+		NextCursor: nextCursor,
+		HasMore:    nextCursor != "",
 		TotalCount: total,
 		Timestamp:  time.Now(),
 	}, nil
@@ -1932,6 +2281,16 @@ func (s *secretsService) WatchSecretsByPrefix(ctx context.Context, req *WatchSec
 		}
 	}
 
+	// The store keeps no log of changes, so a past change (a delete above
+	// all) cannot be replayed: a start version is refused, not ignored.
+	if req.StartVersion != 0 {
+		return nil, &errors.QBError{
+			Code: errors.ErrInvalidInput,
+			Op:   "secrets.WatchSecretsByPrefix",
+			Err:  &api.InvalidInputError{Message: "start_version is not supported: a watch starts from the current state"},
+		}
+	}
+
 	// Extract tenant context for multi-tenant isolation
 	tenantID, err := prepareTenantContext(ctx)
 	if err != nil {
@@ -1953,21 +2312,26 @@ func (s *secretsService) WatchSecretsByPrefix(ctx context.Context, req *WatchSec
 	// Create the change channel
 	changes := make(chan *SecretChange, 100)
 
+	// Get initial list of secrets for comparison using tenant-scoped prefix.
+	// It is read before the watch starts, so that a refusal reaches the caller.
+	initialPaths, err := s.secretsManager.List(ctx, scopedPrefix)
+	if err != nil {
+		if sealRefusal(err) {
+			return nil, err
+		}
+		if s.logger != nil {
+			s.logger.WithFields(map[string]interface{}{
+				"prefix": req.Prefix,
+				"error":  err.Error(),
+			}).Error("Failed to get initial secrets for watch")
+		}
+		close(changes)
+		return changes, nil
+	}
+
 	// Start a goroutine to watch for changes
 	go func() {
 		defer close(changes)
-
-		// Get initial list of secrets for comparison using tenant-scoped prefix
-		initialPaths, err := s.secretsManager.List(ctx, scopedPrefix)
-		if err != nil {
-			if s.logger != nil {
-				s.logger.WithFields(map[string]interface{}{
-					"prefix": req.Prefix,
-					"error":  err.Error(),
-				}).Error("Failed to get initial secrets for watch")
-			}
-			return
-		}
 
 		// Track known secrets and their versions
 		knownSecrets := make(map[string]string) // path -> version
@@ -1980,6 +2344,9 @@ func (s *secretsService) WatchSecretsByPrefix(ctx context.Context, req *WatchSec
 				continue
 			}
 			visible, lookupErr := s.serviceBindingVisible(ctx, tenantID, path)
+			if sealRefusal(lookupErr) {
+				return
+			}
 			if lookupErr != nil {
 				unresolved[path] = true
 				continue
@@ -1988,7 +2355,10 @@ func (s *secretsService) WatchSecretsByPrefix(ctx context.Context, req *WatchSec
 				continue
 			}
 			_, meta, err := s.secretsManager.Get(ctx, path)
-			if err == nil {
+			if sealRefusal(err) {
+				return
+			}
+			if err == nil && !secretExpired(meta, time.Now()) {
 				knownSecrets[path] = meta["version"]
 			}
 		}
@@ -2004,6 +2374,9 @@ func (s *secretsService) WatchSecretsByPrefix(ctx context.Context, req *WatchSec
 			case <-ticker.C:
 				// Check for new/updated/deleted secrets using tenant-scoped prefix
 				currentPaths, err := s.secretsManager.List(ctx, scopedPrefix)
+				if sealRefusal(err) {
+					return
+				}
 				if err != nil {
 					continue
 				}
@@ -2015,6 +2388,9 @@ func (s *secretsService) WatchSecretsByPrefix(ctx context.Context, req *WatchSec
 						continue
 					}
 					visible, lookupErr := s.serviceBindingVisible(ctx, tenantID, path)
+					if sealRefusal(lookupErr) {
+						return
+					}
 					if lookupErr != nil {
 						// The binding could not be read this tick: keep
 						// the path at its known version and emit nothing.
@@ -2028,7 +2404,17 @@ func (s *secretsService) WatchSecretsByPrefix(ctx context.Context, req *WatchSec
 					currentPathsSet[path] = true
 
 					data, meta, err := s.secretsManager.Get(ctx, path)
+					if sealRefusal(err) {
+						return
+					}
 					if err != nil {
+						continue
+					}
+					if secretExpired(meta, time.Now()) {
+						// An expired secret is gone for a reader: a
+						// watcher that knew it is told it was deleted.
+						delete(currentPathsSet, path)
+						delete(unresolved, path)
 						continue
 					}
 					if unresolved[path] {
@@ -2185,7 +2571,7 @@ func (s *secretsService) EnsureSecret(ctx context.Context, req *EnsureSecretRequ
 	// on the same path sees generated=true and the rest see false.
 	// No pre-check outside the lock — that introduces a race where
 	// multiple callers report Generated=true based on stale reads.
-	data, generated, ensureErr := ensurer.EnsureSecret(ctx, scopedPath, spec)
+	data, version, generated, ensureErr := ensurer.EnsureSecretVersion(ctx, scopedPath, spec)
 	if ensureErr != nil {
 		if s.metrics != nil {
 			s.metrics.operationErrors.With("ensure", "backend_error").Inc()
@@ -2199,6 +2585,15 @@ func (s *secretsService) EnsureSecret(ctx context.Context, req *EnsureSecretRequ
 		return nil, ensureErr
 	}
 
+	reported, convErr := conv.SafeIntToUint64(version)
+	if convErr != nil {
+		return nil, &errors.QBError{
+			Code: errors.ErrInternal,
+			Op:   "secrets.EnsureSecret",
+			Err:  fmt.Errorf("ensured secret %s reports version %d: %w", req.SecretID, version, convErr),
+		}
+	}
+
 	if generated && s.metrics != nil {
 		s.metrics.secretsStoredTotal.Inc()
 	}
@@ -2210,7 +2605,7 @@ func (s *secretsService) EnsureSecret(ctx context.Context, req *EnsureSecretRequ
 		SecretID:  req.SecretID,
 		Data:      data,
 		Generated: generated,
-		Version:   1,
+		Version:   reported,
 		Timestamp: time.Now(),
 	}, nil
 }
@@ -2222,17 +2617,24 @@ func (s *secretsService) EnsureSecret(ctx context.Context, req *EnsureSecretRequ
 // backend told the caller that a secret it had named correctly did not exist
 // — and a reference check on save then refused a correct reference. A
 // failure that is not an absence keeps its own code, or is unavailable when
-// it carries none.
+// it carries none. A version that retention pruned or that was destroyed
+// (ErrVersionDestroyed) is absent too, so it is not-found.
 func secretLookupCode(err error) errors.ErrorCode {
 	switch {
 	case errors.IsNotFound(err),
 		stderrors.Is(err, secrets.ErrSecretNotFound),
 		stderrors.Is(err, secrets.ErrSecretDeleted),
-		stderrors.Is(err, secrets.ErrVersionNotFound):
+		stderrors.Is(err, secrets.ErrVersionNotFound),
+		stderrors.Is(err, secrets.ErrVersionDestroyed):
 		return errors.ErrNotFound
 	case errors.Code(err) != errors.ErrUnknown:
 		return errors.Code(err)
 	default:
 		return errors.ErrUnavailable
 	}
+}
+
+// sealRefusal reports a secrets Manager refusal for want of a configured seal; it is returned to the caller unchanged.
+func sealRefusal(err error) bool {
+	return stderrors.Is(err, secrets.ErrAtRestEncryptionRequired)
 }

@@ -137,8 +137,11 @@ func (h *IAMHandler) RegisterRoutes(router chi.Router) {
 		r.Post("/login/finish", h.CeremonyFinishLogin)
 
 		// Self-service registration (public — no auth required).
-		// Gated by iam.self_service_registration.enabled in config.
-		r.Post("/register/begin", h.RegisterSelfBegin)
+		// Gated by iam.self_service_registration.enabled in config. Begin
+		// persists a tenant, an account and an Admin grant per request, so it
+		// is limited per source (RateLimitSelfRegistrationBegin); the live
+		// RouteSpec wraps it the same way, and a request takes one path.
+		r.Post("/register/begin", RateLimitSelfRegistrationBegin(h.RegisterSelfBegin))
 		r.Post("/register/finish", h.RegisterSelfFinish)
 	})
 

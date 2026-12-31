@@ -48,6 +48,7 @@ var (
 	sdlcOutputFmt string
 	sdlcFile      string
 	sdlcPaused    bool
+	sdlcAutonomy  string
 )
 
 // SDLCClientFactory creates the SDLC client; tests substitute a fake.
@@ -128,6 +129,7 @@ Examples:
 	}
 	bind.Flags().StringVarP(&sdlcFile, "file", "f", "", "Project binding (YAML or JSON)")
 	bind.Flags().BoolVar(&sdlcPaused, "paused", false, "Bind without switching the project's autonomy on; never turns it off")
+	bind.Flags().StringVar(&sdlcAutonomy, "autonomy", "", "Autonomy tier: review, merge or production; replaces the file's autonomy")
 
 	cmd.AddCommand(bind,
 		&cobra.Command{Use: "unbind <project-id>", Short: "Detach a project's forge binding", Args: cobra.ExactArgs(1), RunE: runSDLCUnbind},
@@ -206,6 +208,9 @@ func runSDLCBind(_ *cobra.Command, args []string) error {
 	binding, err := readBindingFile(sdlcFile)
 	if err != nil {
 		return formatError(err)
+	}
+	if sdlcAutonomy != "" {
+		binding.Autonomy = sdlcAutonomy
 	}
 	client, err := sdlcClientFactory()
 	if err != nil {
@@ -507,6 +512,7 @@ func formatSDLCBinding(binding *sdlcSDK.ProjectBinding, format string, w io.Writ
 		fmt.Fprintf(tw, "Trigger label:\t%s\n", orDash(binding.Forge.TriggerLabel))
 		fmt.Fprintf(tw, "Strategy:\t%s\n", orDash(binding.Strategy))
 		fmt.Fprintf(tw, "Profile:\t%s\n", profileLabel(binding.Profile))
+		fmt.Fprintf(tw, "Autonomy:\t%s\n", autonomyLabel(binding.Autonomy))
 		fmt.Fprintf(tw, "Worker:\t%s\n", workerLabel(binding.Worker))
 		fmt.Fprintf(tw, "Worker prompt append:\t%s\n", promptAppendLabel(binding.WorkerPromptAppend))
 		fmt.Fprintf(tw, "Verification:\t%s\n", orDash(strings.Join(binding.Verification, "; ")))
@@ -520,6 +526,7 @@ func formatSDLCBinding(binding *sdlcSDK.ProjectBinding, format string, w io.Writ
 		fmt.Fprintf(tw, "Review rounds:\t%s\n", reviewRoundsLabel(binding.MaxReviewRounds))
 		fmt.Fprintf(tw, "Issue clustering:\t%s\n", clusteringLabel(binding.Clustering))
 		fmt.Fprintf(tw, "Open-PR cap:\t%s\n", openPRCapLabel(binding.OpenPRCap))
+		fmt.Fprintf(tw, "Hooks:\t%s\n", hooksLabel(binding.Hooks))
 		fmt.Fprintf(tw, "Discovery:\t%s\n", discoveryLabel(binding.Discovery))
 		fmt.Fprintf(tw, "Rulers:\t%s\n", rulersLabel(binding))
 		fmt.Fprintf(tw, "Webhook:\t%s\n", boolWord(binding.Forge.WebhookSecretRef != ""))
@@ -642,6 +649,15 @@ func profileLabel(profile string) string {
 	return profile
 }
 
+// autonomyLabel names the binding's autonomy tier; without one the pipeline
+// merges.
+func autonomyLabel(tier string) string {
+	if tier == "" {
+		return "not set (merges)"
+	}
+	return tier
+}
+
 // triageLabel renders the triage row, saying plainly when it falls back to the
 // worker — a project paying a code-writing model to read issues should be able
 // to see that it is.
@@ -698,6 +714,29 @@ func openPRCapLabel(limit int) string {
 		return "not set (required)"
 	}
 	return strconv.Itoa(limit) + " non-draft pull request(s)"
+}
+
+// hooksLabel renders the hook settings row: each setting that is set, or
+// "not set" when none is.
+func hooksLabel(hooks sdlcSDK.HookConfig) string {
+	var parts []string
+	for _, setting := range []struct {
+		name, separator string
+		values          []string
+	}{
+		{"format", "; ", hooks.Format},
+		{"lint", "; ", hooks.Lint},
+		{"bug labels", ", ", hooks.BugLabels},
+		{"test paths", ", ", hooks.TestPaths},
+	} {
+		if len(setting.values) > 0 {
+			parts = append(parts, setting.name+": "+strings.Join(setting.values, setting.separator))
+		}
+	}
+	if len(parts) == 0 {
+		return "not set"
+	}
+	return strings.Join(parts, " | ")
 }
 
 func reviewRoundsLabel(rounds int) string {

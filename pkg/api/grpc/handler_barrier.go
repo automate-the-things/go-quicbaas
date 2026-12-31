@@ -111,15 +111,12 @@ func mapBarrierError(err error) error {
 // qrdb.v1 gRPC barrier surface — which quicbaas's unix and gRPC transports
 // reach through the platform-shard servicer adapter — already renders
 // InitializedAt at nanosecond precision. Rendering the same instant at
-// second precision here made `barrier status` answer
-// "2026-08-25T04:40:05Z" over REST/MCP and "2026-08-25T04:40:05.727835519Z"
-// over unix/gRPC for one barrier: not a contradiction, but not
-// byte-comparable either, and go-quicbaas#405 requires an operator
-// diffing two transports to get the same answer.
+// second precision here would make `barrier status` answer differently over
+// REST/MCP and over unix/gRPC for one barrier: not a contradiction, but not
+// byte-comparable either, and an operator diffing two transports must get
+// the same answer (go-quicbaas#405).
 const barrierTimeFormat = time.RFC3339Nano
 
-// formatTime renders a time as RFC3339Nano (UTC) or returns the empty string
-// when the value is zero. The REST handler uses the same encoding.
 // wipeShares zeroes every Shamir share or recovery key a barrier request
 // carried, once the handler is done with them.
 func wipeShares(in [][]byte) {
@@ -140,6 +137,8 @@ func shareStrings(in [][]byte) []string {
 	return out
 }
 
+// formatTime renders a time as RFC3339Nano (UTC) or returns the empty string
+// when the value is zero. The REST handler uses the same encoding.
 func formatTime(t time.Time) string {
 	if t.IsZero() {
 		return ""
@@ -223,51 +222,6 @@ func (s *BarrierServer) BarrierStatus(ctx context.Context, _ *emptypb.Empty) (*p
 		InitializedAt:   info.InitializedAt,
 		ShamirThreshold: int32(info.ShamirThreshold),
 		ShamirTotal:     int32(info.ShamirTotal),
-	}, nil
-}
-
-// BarrierShamirInitialize initialises the barrier with Shamir secret
-// sharing. Threshold and total_shares must be positive and threshold must
-// not exceed total_shares, mirroring the REST validation.
-func (s *BarrierServer) BarrierShamirInitialize(ctx context.Context, req *pb.BarrierShamirInitializeRequest) (*pb.BarrierShamirInitializeResponse, error) {
-	secret := req.GetSecret()
-	defer secure.Wipe(secret)
-	soPIN := req.GetSoPin()
-	defer secure.Wipe(soPIN)
-	userPIN := req.GetUserPin()
-	defer secure.Wipe(userPIN)
-	if err := s.requireBarrierService(); err != nil {
-		return nil, err
-	}
-	if req == nil {
-		return nil, status.Error(codes.InvalidArgument, "request is required")
-	}
-	if req.GetThreshold() <= 0 {
-		return nil, status.Error(codes.InvalidArgument, "threshold must be greater than 0")
-	}
-	if req.GetTotalShares() <= 0 {
-		return nil, status.Error(codes.InvalidArgument, "total_shares must be greater than 0")
-	}
-	if req.GetThreshold() > req.GetTotalShares() {
-		return nil, status.Error(codes.InvalidArgument, "threshold cannot exceed total_shares")
-	}
-	info, err := s.barrierSvc.BarrierInitializeShamir(ctx, &qrdbtransport.BarrierInitializeShamirRequest{
-		Secret:      secret,
-		Threshold:   int(req.GetThreshold()),
-		TotalShares: int(req.GetTotalShares()),
-		//secure:unwiped injected-interface the go-qrdb sdk/go transport request PIN fields (SOPin, UserPin) are strings, so the copy the request carries is unwipeable.
-		SOPin:   string(soPIN),
-		UserPin: string(userPIN),
-	})
-	if err != nil {
-		return nil, mapBarrierError(err)
-	}
-	// Share material is never returned (qrdb share-free contract);
-	// Security Officers claim their shares via the share-claim flow.
-	return &pb.BarrierShamirInitializeResponse{
-		Threshold:   int32(info.Threshold),
-		TotalShares: int32(info.TotalShares),
-		ShareCount:  int32(info.ShareCount),
 	}, nil
 }
 

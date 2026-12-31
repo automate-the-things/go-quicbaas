@@ -12,6 +12,18 @@ import (
 )
 
 // createTestBatchManager creates a BatchManager with a fully configured IdentityStore and PolicyEngine.
+// cancelAfterCreateRoleStorage cancels a context once a role is stored.
+type cancelAfterCreateRoleStorage struct {
+	RoleStorage
+	cancel context.CancelFunc
+}
+
+func (s *cancelAfterCreateRoleStorage) CreateRole(ctx context.Context, role *Role) error {
+	err := s.RoleStorage.CreateRole(ctx, role)
+	s.cancel()
+	return err
+}
+
 func createTestBatchManager(t *testing.T) (*BatchManager, *MemoryStorage) {
 	t.Helper()
 
@@ -350,10 +362,20 @@ func TestImportAll(t *testing.T) {
 	})
 
 	t.Run("context cancelled after roles import", func(t *testing.T) {
-		bm, _ := createTestBatchManager(t)
 		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
 
-		// Set up a request that will process roles, then we cancel
+		// The store cancels the import as soon as it holds the role
+		memStorage := NewMemoryStorage()
+		bm := NewBatchManager(BatchManagerOptions{
+			IdentityStore: NewIdentityStore(IdentityStoreOptions{
+				UserStorage: memStorage,
+				RoleStorage: &cancelAfterCreateRoleStorage{RoleStorage: memStorage, cancel: cancel},
+			}),
+			BatchSize:   10,
+			Parallelism: 2,
+		})
+
 		req := &BatchImportRequest{
 			TenantID: "test-tenant",
 			Roles: []*RoleImport{
@@ -361,32 +383,13 @@ func TestImportAll(t *testing.T) {
 			},
 		}
 
-		// Start the import in a goroutine and cancel shortly after
-		resultChan := make(chan *BatchImportResult, 1)
-		errChan := make(chan error, 1)
-
-		go func() {
-			result, err := bm.ImportAll(ctx, req)
-			resultChan <- result
-			errChan <- err
-		}()
-
-		// Give a tiny bit of time for roles to process, then cancel
-		time.Sleep(5 * time.Millisecond)
-		cancel()
-
-		result := <-resultChan
-		err := <-errChan
-
-		// Either the import completed or was cancelled
-		if err != nil && !errors.Is(err, ErrBatchCanceled) {
-			// If cancelled, we should get ErrBatchCanceled
-			// If completed before cancel, no error
-			if !errors.Is(err, context.Canceled) {
-				t.Logf("Got error (expected in some race conditions): %v", err)
-			}
+		_, err := bm.ImportAll(ctx, req)
+		if !errors.Is(err, ErrBatchCanceled) {
+			t.Errorf("expected ErrBatchCanceled, got %v", err)
 		}
-		_ = result
+		if _, err := memStorage.GetRole(context.Background(), "test-tenant", "role1"); err != nil {
+			t.Errorf("expected the role imported before the cancel to be stored: %v", err)
+		}
 	})
 
 	t.Run("only roles in request", func(t *testing.T) {

@@ -65,9 +65,8 @@ var agentBackendBuilders = map[fleet.BackendKind]agentBackendBuilder{
 		})
 	},
 	fleet.BackendVLLM: func(d *agentBackendDeps) orchestration.AgentBackend {
-		// vLLM: continuous batching and a cross-request prefix cache, which
-		// ollama has neither of. Measured on one fleet at 268.7 triage
-		// turns/min against ollama's 21.0 at the same concurrency.
+		// vLLM: continuous batching and a cross-request prefix cache, neither
+		// of which ollama has, so it is the server for many concurrent turns.
 		return d.openAIAgent(openAIAgentEndpoint{
 			base: d.cfg.VLLMBaseURL, chatPath: openAIChatPath,
 			model: d.cfg.VLLMModel, context: d.cfg.VLLMContextTokens,
@@ -166,12 +165,11 @@ func buildClaudeBackend(d *agentBackendDeps) orchestration.AgentBackend {
 // buildCodexBackend is the codex CLI in exec mode.
 //
 // CODEX SPEAKS NO ACP. `codex --help` lists exec, review, login, mcp,
-// app-server — nothing that speaks agent-client-protocol. This was once
-// constructed with no subcommand and no transport, so the daemon launched the
-// INTERACTIVE CLI and sent it JSON-RPC; codex read nothing it understood on a
-// piped stdin and exited, which arrived as `acp: transport failed: initialize`
-// and read as a broken protocol. Every independent review failed this way
-// until 2026-09-13.
+// app-server — nothing that speaks agent-client-protocol. Without a
+// subcommand and a transport the daemon would launch the INTERACTIVE CLI and
+// send it JSON-RPC; codex reads nothing it understands on a piped stdin and
+// exits, which arrives as `acp: transport failed: initialize` and reads as a
+// broken protocol.
 //
 // `codex exec --json` is the non-interactive mode: one turn per invocation,
 // prompt on stdin, JSONL events on stdout. --sandbox danger-full-access
@@ -250,9 +248,9 @@ func buildOpencodeBackend(d *agentBackendDeps) orchestration.AgentBackend {
 		SandboxNetwork:    d.sandboxNetwork,
 		SandboxSecurity:   d.sandboxSecurity,
 		MCPPresetResolver: d.mcpResolver,
-		// Was hardcoded in the backend; stated here now so a second
-		// file-credential CLI needs no edit to the backend. Same paths, same
-		// read-only mount, same behaviour as before.
+		// Stated here and not in the backend, so a second file-credential CLI
+		// needs no edit to the backend. Writable is unset: the mount is
+		// read-only.
 		CredentialDir: orchestration.CredentialDirSpec{
 			Rel:    ".config/opencode",
 			Target: "/home/agent/.config/opencode",
@@ -268,7 +266,7 @@ func buildOpencodeBackend(d *agentBackendDeps) orchestration.AgentBackend {
 // calls INSIDE a container. That shape is what a role needing a workspace
 // requires — triage judges an issue against the code, so it must read the
 // repository. The plain "ollama" backend cannot: it is a model server with no
-// container and file_access false, and pointing triage at it was measured as
+// container and file_access false, and a triage spawn on it is refused with
 // "PermissionDenied: mount not allowed (extra_mounts)" — the mount policy
 // correctly refusing a workspace to a backend with nowhere to put it.
 //

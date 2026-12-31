@@ -17,6 +17,7 @@ import (
 	dane "github.com/jeremyhahn/go-xkms/sdk/go/dane"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
+	"github.com/jeremyhahn/go-quicbaas/pkg/profile"
 	"github.com/jeremyhahn/go-quicbaas/pkg/sdlc/workerimage"
 	"github.com/jeremyhahn/go-quicbaas/pkg/server"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
@@ -151,6 +152,16 @@ type KMSBackendType = config.BackendType
 // KMSAVRConfig configures the trusted-firmware device backend (KMSBackendAVR): its serial port, baud rate, key common name and request timeout. It is KMSConfig.AVR.
 type KMSAVRConfig = config.AVRBackendConfig
 
+// AVRPortOpener opens a trusted-firmware device's serial port at a baud rate.
+// The SDK links no device transport: an embedding application that configures
+// KMSBackendAVR supplies its own and composes it with SetAVRPortOpener.
+type AVRPortOpener = server.AVRPortOpener
+
+// SetAVRPortOpener composes the serial transport of the KMSBackendAVR device
+// backend. Call it before NewServer's Start resolves the KMS backend; without
+// it an avr backend is refused with a BackendConstructError.
+var SetAVRPortOpener = server.SetAVRPortOpener
+
 // SecretsConfig contains configuration for the secrets engine.
 type SecretsConfig = config.SecretsConfig
 
@@ -257,6 +268,26 @@ var WithContainerAttestor = server.WithContainerAttestor
 // signed cluster manifest, or an audited allow-unsigned grant). It and
 // WithContainerAttestor are exclusive.
 var WithMeasuredLaunch = server.WithMeasuredLaunch
+
+// Profile is an engine profile: a bundle of task sources, validators, job
+// runners, hooks and prompts that gives the orchestration engine one kind of
+// work.
+type Profile = profile.Profile
+
+// ProfileHost is the engine as a Profile sees it.
+type ProfileHost = profile.Host
+
+// ProfileRegistrations is what a Profile adds to the engine's registries.
+type ProfileRegistrations = profile.Registrations
+
+// ProfileNotComposedError refuses the start of a server on a store that
+// records an engine profile it was not composed with.
+type ProfileNotComposedError = profile.ProfileNotComposedError
+
+// WithProfile returns a ServerOption that composes an engine profile. A
+// server refuses to start on a store that records a profile it was not
+// composed with, so compose a profile that is turned off too.
+var WithProfile = server.WithProfile
 
 // FactoryProvenance configures the software factory's provenance
 // publishing: the publisher, the factory's image-signing key and chain, and

@@ -121,10 +121,10 @@ type ForgeWebhook struct {
 
 // ForgeFile is one entry in a repository's tree.
 //
-// Enough to answer "does this path exist and is it a file", which is all the
-// stale-workflow check asks. Content is deliberately absent: reading it would
-// make a conformance pass cost a fetch per file for a question that never needs
-// the bytes.
+// Enough to answer "does this path exist, is it a file, and is it the same
+// file", which is all the stale-workflow and lost-work checks ask. Content is
+// deliberately absent: reading it would cost a fetch per file for questions
+// that never need the bytes.
 type ForgeFile struct {
 	// Path is the entry's path from the repository root.
 	Path string `json:"path"`
@@ -134,6 +134,10 @@ type ForgeFile struct {
 
 	// IsDir reports whether the entry is a directory.
 	IsDir bool `json:"is_dir"`
+
+	// ID is the entry's git object ID: a file's blob, a directory's tree, a
+	// submodule's commit. Two entries with one ID hold the same content.
+	ID string `json:"id,omitempty"`
 }
 
 // ForgeBranchProtection is a protected branch's rule as the forge reports it.
@@ -223,6 +227,9 @@ type ForgeOnboarding interface {
 	// RepoFiles lists the entries directly under dir at ref. An absent
 	// directory is an empty list and no error — a repository that never had
 	// the directory is the desired state, not a fault.
+	//
+	// WHOLE, or an error: a path missing from a listing the forge cut short
+	// would read as a path the repository does not hold.
 	//
 	// THE ADAPTER LISTS; QUICBAAS JUDGES. Which paths are stale orchestration
 	// is this module's policy and changes as the module changes, so it is

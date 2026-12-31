@@ -28,10 +28,9 @@ import (
 
 // Client secrets rest as a PBKDF2-HMAC-SHA256 digest.
 //
-// PBKDF2 is the KDF the owner ratified for this repository. It is also the
-// only choice here that survives the repository's own compliance gate: CI runs
-// with GODEBUG=fips140=only, and PBKDF2-HMAC-SHA256 is approved under
-// SP 800-132 while bcrypt's Blowfish core is not approved at all. The
+// PBKDF2 is the only choice here that survives the repository's own compliance
+// gate: CI runs with GODEBUG=fips140=only, and PBKDF2-HMAC-SHA256 is approved
+// under SP 800-132 while bcrypt's Blowfish core is not approved at all. The
 // derivation below uses the standard library's crypto/pbkdf2, which is served
 // by the Go Cryptographic Module, rather than golang.org/x/crypto/pbkdf2,
 // which is not.
@@ -46,23 +45,16 @@ const (
 	//
 	// MEASURE IT BEFORE QUOTING IT, and say on WHAT. The cost of one
 	// verification is hardware-dependent across roughly a 5x range, so a bare
-	// figure is not a fact about this code — it is a fact about one machine:
+	// figure is not a fact about this code — it is a fact about one machine.
+	// The two ends this value is reasoned from:
 	//
-	//	~57.7 ms   Intel Core Ultra 9 285K, Go 1.26, SHA extensions available
-	//	~131.6 ms  same host and build, GODEBUG=cpu.sha=off
-	//	~308 ms    recorded 2026-08-25 on a 32-core host whose CPU model was
-	//	           not captured — carried forward as evidence that slower
-	//	           deployments exist, NOT as a reproducible data point. Anyone
-	//	           relying on it should re-measure and record the model.
+	//	~57.7 ms   fast: Intel Core Ultra 9 285K, SHA extensions available
+	//	~308 ms    slow: a 32-core host of unrecorded CPU model, so evidence
+	//	           that slower deployments exist, NOT a reproducible figure
 	//
-	// (The first two are medians of 7 runs at these exact parameters,
-	// measured 2026-08-26.)
-	//
-	// An earlier revision called the ~57 ms figure stale and replaced it with
-	// ~308 ms. It was not stale — it is what this hardware actually does. Nor
-	// is the gap explained by SHA acceleration alone: disabling the SHA
-	// extensions here costs ~2.3x, not 5x, so the rest is the difference
-	// between machines. Both numbers are real; neither supersedes the other.
+	// SHA acceleration alone does not explain the gap: disabling the SHA
+	// extensions on the fast host costs ~2.3x, not 5x. Both numbers are real;
+	// neither supersedes the other.
 	//
 	// Which end to reason from depends on the question, and the two answers
 	// point OPPOSITE ways — carrying one across to the other inverts it:
@@ -95,13 +87,14 @@ const (
 	// of service, since the stored value would be dictating how long a request
 	// worker is occupied.
 	//
-	// The qualifier "that reaches verification" is load-bearing and was added
-	// after this comment was found asserting more than the code delivers.
-	// AuthenticateServiceAccount does equalize every outcome. The OAuth2
-	// application path does NOT yet: AppManager.ValidateClient looks the app up
-	// first and returns on a miss without deriving, so an unknown client ID
-	// answers in microseconds while a known one with a wrong secret pays the
-	// full cost. That gap is #150 and is NOT claimed fixed here.
+	// The qualifier "that reaches verification" is load-bearing: the claim
+	// covers no attempt that is refused before a derivation.
+	// AuthenticateServiceAccount does equalize every outcome, and so does the
+	// OAuth2 application path: AppManager.ValidateClient authenticates the
+	// secret before it reads the app, so an unknown client ID, a record that
+	// does not decode and a known client each pay one derivation (#150). The
+	// store's read fan-out (up to three key reads for an unknown ID) is
+	// microseconds against the derivation and is not equalized.
 	//
 	// The cost of this is that raising the work factor does not migrate
 	// existing secrets: digests at the old count stop parsing, so they are
@@ -123,6 +116,19 @@ const (
 	// the digest carries the full strength of the underlying PRF.
 	pbkdf2KeyLength = 32
 )
+
+// kdfWorkFactor is the one work factor this process issues and verifies
+// at. Every production binary runs at pbkdf2Iterations: nothing outside this
+// package's own test binary writes it — there is no flag, option or
+// environment variable — so a stored digest is never verified at a weaker
+// factor in a server. pkg/iam's TestMain (secret_kdf_workfactor_test.go)
+// lowers it, together with timingEqualizerDigest, so the unit tier does not
+// pay a deliberately expensive KDF in every client-secret test (#721).
+//
+// It is still ONE accepted value per process, not a per-digest one, so the
+// non-enumeration property described on pbkdf2Iterations holds at whatever
+// factor the process runs.
+var kdfWorkFactor = pbkdf2Iterations
 
 // secretHashEncoding is unpadded base64, keeping the '$'-delimited digest free
 // of '=' so the field stays a single unambiguous token.
@@ -201,19 +207,25 @@ type secretDigest struct {
 // usable credential. The plaintext secret exists only in the value handed back
 // to the caller at creation and rotation.
 func deriveSecretHash(secret string) (string, error) {
+	return deriveSecretHashAt(secret, kdfWorkFactor)
+}
+
+// deriveSecretHashAt is deriveSecretHash at an explicit work factor. Only
+// deriveSecretHash and the tests that prove the production factor call it.
+func deriveSecretHashAt(secret string, iterations int) (string, error) {
 	salt := make([]byte, pbkdf2SaltLength)
 	if _, err := rand.Read(salt); err != nil {
 		return "", &SecretHashError{Err: err}
 	}
 
-	key, err := deriveKey(secret, salt, pbkdf2Iterations)
+	key, err := deriveKey(secret, salt, iterations)
 	if err != nil {
 		return "", &SecretHashError{Err: err}
 	}
 	defer key.Destroy()
 
 	return formatSecretHash(&secretDigest{
-		iterations: pbkdf2Iterations,
+		iterations: iterations,
 		salt:       salt,
 		//secure:unborrowed injected-interface formatSecretHash consumes the derived key immediately before key.Destroy runs.
 		key: key.Bytes(),
@@ -309,6 +321,13 @@ func formatSecretHash(digest *secretDigest) string {
 // parse is not treated as a digest at all, so a pre-KDF record can never be
 // mistaken for one.
 func parseSecretHash(stored string) (*secretDigest, error) {
+	return parseSecretHashAt(stored, kdfWorkFactor)
+}
+
+// parseSecretHashAt is parseSecretHash accepting exactly the given work
+// factor. Only parseSecretHash and the tests that prove the production
+// factor call it.
+func parseSecretHashAt(stored string, workFactor int) (*secretDigest, error) {
 	// A conforming digest is "", "pbkdf2-sha256", "i=<n>", salt, key once
 	// split on '$' — the leading empty field comes from the leading '$'.
 	fields := strings.Split(stored, "$")
@@ -333,7 +352,7 @@ func parseSecretHash(stored string) (*secretDigest, error) {
 	// verification the same price: a cheaper stored digest would answer faster
 	// than the equalizer and leak that the client exists, and a dearer one
 	// would let a tampered record decide how long a request worker is held.
-	if iterations != pbkdf2Iterations {
+	if iterations != workFactor {
 		return nil, &SecretHashMalformedError{Reason: "iteration count is not the accepted work factor"}
 	}
 
@@ -369,7 +388,14 @@ func parseSecretHash(stored string) (*secretDigest, error) {
 // the KDF, and is reported as a mismatch. The comparison itself is constant
 // time.
 func compareSecretHash(stored, secret string) bool {
-	digest, err := parseSecretHash(stored)
+	return compareSecretHashAt(stored, secret, kdfWorkFactor)
+}
+
+// compareSecretHashAt is compareSecretHash accepting exactly the given work
+// factor. Only compareSecretHash and the tests that prove the production
+// factor call it.
+func compareSecretHashAt(stored, secret string, workFactor int) bool {
+	digest, err := parseSecretHashAt(stored, workFactor)
 	if err != nil {
 		return false
 	}

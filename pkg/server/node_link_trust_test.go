@@ -50,7 +50,7 @@ func nodeLinkLeaf(t *testing.T, cfg *tls.Config) *x509.Certificate {
 // issues, verified by the node's identity.
 func TestNodeLink_ServerCertificateAndIssuedNodeCertificate(t *testing.T) {
 	t.Parallel()
-	srv := newClientCATestServer(t, true)
+	srv := newClientCATestServer(t, true, "")
 	cfg := srv.nodeLinkClientTLS()
 	require.NotNil(t, cfg)
 
@@ -79,7 +79,7 @@ func TestNodeLink_ServerCertificateAndIssuedNodeCertificate(t *testing.T) {
 // tls_client_auth CA), is refused as a node.
 func TestNodeLink_ListenerOnlyClientCAIsRefusedAsANode(t *testing.T) {
 	t.Parallel()
-	srv := newClientCATestServer(t, true)
+	srv := newClientCATestServer(t, true, "")
 	foreign := buildSelfSignedTLSCert(t)
 	foreignLeaf, err := x509.ParseCertificate(foreign.Certificate[0])
 	require.NoError(t, err)

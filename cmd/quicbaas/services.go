@@ -101,6 +101,17 @@ RBAC role and secrets, and launches it. Every command is scoped to your tenant.
 The deploy --manifest file is a signed manifest as JSON:
   {"payload": "<base64 manifest>", "key_id": "<signing key>", "signature": "<base64>"}
 
+The manifest's containers list is the unit: each container has a name (a DNS
+label, unique in the unit), a role (main, init or sidecar; empty is main) and
+an image pinned by digest, and at least one container is main. The signature
+covers every container:
+  "containers": [
+    {"name": "migrate", "role": "init", "image": {"reference": "...", "digest": "sha256:...", "provenance": "..."}},
+    {"name": "web", "image": {"reference": "...", "digest": "sha256:...", "provenance": "..."}}
+  ]
+A node launches a unit of one main container; a unit of more than one
+container is refused at launch until units of several containers are served.
+
 The redeploy --release file is a signed release of a deployed service as JSON:
   {"payload": "<base64 release>", "key_id": "<signing key>", "signature": "<base64>"}
 
@@ -111,7 +122,8 @@ Examples:
   quicbaas services start web
   quicbaas services restart web
   quicbaas services resume web
-  quicbaas services undeploy web`,
+  quicbaas services undeploy web
+  quicbaas services job deploy --manifest report.signed.json`,
 	}
 	cmd.PersistentFlags().StringVar(&servicesOutputFmt, "output", "table", "Output format (json, yaml, table)")
 	cmd.AddCommand(newServicesManifestCommand("deploy", "Deploy a signed service manifest",
@@ -133,6 +145,7 @@ Examples:
 		cmd.AddCommand(newServicesNamedCommand(v.use, v.short, v.verb))
 	}
 	cmd.AddCommand(newServicesUndeployCommand())
+	cmd.AddCommand(newServicesJobCommand())
 	return cmd
 }
 
@@ -291,22 +304,34 @@ func writeServicesRecord(w io.Writer, rec *servicesSDK.Record) error {
 		fmt.Fprintf(tw, "Revision:\t%d\n", rec.Revision)
 		fmt.Fprintf(tw, "Restarts:\t%d\n", rec.Restarts)
 		fmt.Fprintf(tw, "Signing key:\t%s\n", rec.KeyID)
+		if w := rec.Writer; w != nil {
+			writer := w.Class
+			if w.Owner != nil {
+				writer += " (owner " + w.Owner.Kind + "/" + w.Owner.Name + ")"
+			}
+			fmt.Fprintf(tw, "Writer class:\t%s\n", writer)
+		}
 		if rec.Reason != "" {
 			fmt.Fprintf(tw, "Reason:\t%s\n", rec.Reason)
 		}
 		if len(rec.Grants) > 0 {
-			kinds := make([]string, 0, len(rec.Grants))
-			for k := range rec.Grants {
-				kinds = append(kinds, k)
-			}
-			sort.Strings(kinds)
-			grants := make([]string, 0, len(kinds))
-			for _, k := range kinds {
-				grants = append(grants, k+"="+rec.Grants[k])
-			}
-			fmt.Fprintf(tw, "Grants:\t%s\n", strings.Join(grants, ", "))
+			fmt.Fprintf(tw, "Grants:\t%s\n", formatServicesGrants(rec.Grants))
 		}
 	})
+}
+
+// formatServicesGrants lists the grant references in the order of their kinds.
+func formatServicesGrants(refs map[string]string) string {
+	kinds := make([]string, 0, len(refs))
+	for k := range refs {
+		kinds = append(kinds, k)
+	}
+	sort.Strings(kinds)
+	grants := make([]string, 0, len(kinds))
+	for _, k := range kinds {
+		grants = append(grants, k+"="+refs[k])
+	}
+	return strings.Join(grants, ", ")
 }
 
 func writeServicesOutput(w io.Writer, v interface{}, table func(io.Writer)) error {

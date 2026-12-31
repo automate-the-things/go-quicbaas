@@ -80,7 +80,7 @@ func TestProductionEnroller_NewNodeKeyEnrolsAgain(t *testing.T) {
 		Scopes:           []string{orchestration.AgentScopeRuntimeSpawn},
 	}
 	stampNodeKey(t, cfg, cached)
-	if err := writeCredentials(credentialsPath(cfg), cached); err != nil {
+	if err := writeCredentials(context.Background(), credentialsPath(cfg), cached); err != nil {
 		t.Fatalf("seed creds: %v", err)
 	}
 	enroller := newProdEnroller(t, srv.Client())
@@ -112,7 +112,7 @@ func TestProductionEnroller_NewNodeKeyEnrolsAgain(t *testing.T) {
 	if identity.ClientID != "client-new" {
 		t.Errorf("identity client = %q, want the freshly enrolled client-new", identity.ClientID)
 	}
-	stored, ok, err := readCredentials(credentialsPath(cfg))
+	stored, ok, err := readCredentials(context.Background(), credentialsPath(cfg))
 	if err != nil || !ok {
 		t.Fatalf("read stored credentials: ok=%v err=%v", ok, err)
 	}
@@ -121,6 +121,71 @@ func TestProductionEnroller_NewNodeKeyEnrolsAgain(t *testing.T) {
 	}
 	if stored.ClientID != "client-new" {
 		t.Errorf("stored client = %q, want client-new", stored.ClientID)
+	}
+}
+
+// A credentials file written before node keys were bound (an existing
+// installation's, with no node_key_spki field at all) is not reused: remote
+// dispatch requires the registered key, so the node enrols again and the
+// key its enrolment proved is persisted with the new credentials.
+func TestProductionEnroller_PreKeyBindingCredentialsEnrolAndPersistTheKey(t *testing.T) {
+	t.Parallel()
+	stub := &serverStub{
+		t: t,
+		registerBody: mustJSON(t, map[string]any{
+			"client_id":          "client-upgraded",
+			"client_secret":      "secret-upgraded",
+			"agent_id":           "agent-upgraded",
+			"service_account_id": "sa-upgraded",
+			"role":               "agent-runtime",
+			"scopes":             []string{orchestration.AgentScopeRuntimeSpawn},
+		}),
+		tokenBody: mustJSON(t, map[string]any{
+			"access_token": "jwt",
+			"token_type":   "Bearer",
+			"expires_in":   300,
+		}),
+	}
+	srv := httptest.NewTLSServer(stub.handler())
+	defer srv.Close()
+
+	cfg := newEnrollerConfig(t, srv.URL)
+	// Credentials with no bound key, as a release before node key binding had.
+	if err := writeCredentials(context.Background(), credentialsPath(cfg), &persistedCredentials{
+		ClientID: "client-legacy", ClientSecret: "secret-legacy",
+		AgentID: "agent-legacy", ServiceAccountID: "sa-legacy", Role: "agent-runtime",
+		Scopes: []string{orchestration.AgentScopeRuntimeSpawn},
+	}); err != nil {
+		t.Fatalf("seed legacy creds: %v", err)
+	}
+	seeded, ok, err := readCredentials(context.Background(), credentialsPath(cfg))
+	if err != nil || !ok || seeded.NodeKeySPKI != "" || seeded.ClientID != "client-legacy" {
+		t.Fatalf("the seeded record must read as unbound legacy credentials: %+v ok=%v err=%v", seeded, ok, err)
+	}
+	wantKey, err := nodeKeyThumbprint(cfg)
+	if err != nil || wantKey == "" {
+		t.Fatalf("node key thumbprint: %q %v", wantKey, err)
+	}
+
+	identity, err := newProdEnroller(t, srv.Client()).Enroll(context.Background(), cfg)
+	if err != nil {
+		t.Fatalf("Enroll over legacy credentials: %v", err)
+	}
+	if got := stub.registerHits.Load(); got != 1 {
+		t.Fatalf("enroll endpoint hit %d times over credentials with no bound key; want 1", got)
+	}
+	if identity.ClientID != "client-upgraded" {
+		t.Errorf("identity client = %q, want the re-enrolled client-upgraded", identity.ClientID)
+	}
+	stored, ok, err := readCredentials(context.Background(), credentialsPath(cfg))
+	if err != nil || !ok {
+		t.Fatalf("read stored credentials: ok=%v err=%v", ok, err)
+	}
+	if stored.NodeKeySPKI != wantKey {
+		t.Errorf("stored node key = %q, want the enrolled key %q", stored.NodeKeySPKI, wantKey)
+	}
+	if stored.ClientID != "client-upgraded" {
+		t.Errorf("stored client = %q, want client-upgraded", stored.ClientID)
 	}
 }
 
@@ -194,7 +259,7 @@ func TestProductionEnroller_StoresTheKeyTheEnrolmentProved(t *testing.T) {
 	if got := seen.Load(); got == nil || qrdbsdk.ComputeSPKIThumbprint(got) != wantA {
 		t.Fatal("the server did not receive key A's certificate")
 	}
-	stored, ok, err := readCredentials(credentialsPath(cfg))
+	stored, ok, err := readCredentials(context.Background(), credentialsPath(cfg))
 	if err != nil || !ok {
 		t.Fatalf("read stored credentials: ok=%v err=%v", ok, err)
 	}

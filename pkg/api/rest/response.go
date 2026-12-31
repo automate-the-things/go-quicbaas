@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
+	"github.com/jeremyhahn/go-quicbaas/pkg/pluginset"
 )
 
 var jsonBufPool = sync.Pool{New: func() any { return new(bytes.Buffer) }}
@@ -79,12 +80,28 @@ func RespondError(w http.ResponseWriter, r *http.Request, statusCode int, err er
 	RespondJSON(w, r, statusCode, newErrorResponse(r, err))
 }
 
+// RespondNotCompiled answers a call into a plugin this build does not contain:
+// 501 Not Implemented, code ErrNotImplemented, the plugin id and its build tag
+// in the message and the details.
+func RespondNotCompiled(w http.ResponseWriter, r *http.Request, err *pluginset.NotCompiledError) {
+	RespondError(w, r, http.StatusNotImplemented, err)
+}
+
 // newErrorResponse builds the error envelope for err: a QuicBaaS error's code,
 // retryability and context, or a generic message for anything else.
 func newErrorResponse(r *http.Request, err error) ErrorResponse {
 	errResp := ErrorResponse{
 		Timestamp: time.Now(),
 		RequestID: GetRequestID(r.Context()),
+	}
+
+	// A plugin compiled out names itself and its build tag, whatever wraps
+	// it (SPEC row distribution-plugins).
+	if nc := pluginset.AsNotCompiled(err); nc != nil {
+		errResp.Error = err.Error()
+		errResp.Code = errors.ErrNotImplemented.String()
+		errResp.Details = map[string]interface{}{"plugin": nc.Plugin, "tag": nc.Tag}
+		return errResp
 	}
 
 	// Handle QuicBaaS errors

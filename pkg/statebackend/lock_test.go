@@ -95,8 +95,8 @@ func TestLock_ReleaseNeedsHeldRecord(t *testing.T) {
 	if err := l.release(ctx, "t1", "s", "a"); !errors.Is(err, errLockNotHeld) {
 		t.Fatalf("release of no lock: got %v, want ErrLockNotHeld", err)
 	}
-	if err := l.release(ctx, "t1", "s", ""); !errors.Is(err, errLockNotHeld) {
-		t.Fatalf("force release of no lock: got %v, want ErrLockNotHeld", err)
+	if err := l.release(ctx, "t1", "s", ""); !errors.Is(err, errInvalidLockInfo) {
+		t.Fatalf("release without an id: got %v, want ErrInvalidLockInfo", err)
 	}
 
 	if err := l.acquire(ctx, "t1", "s", &LockInfo{ID: "a", Who: "alice"}); err != nil {
@@ -114,17 +114,39 @@ func TestLock_ReleaseNeedsHeldRecord(t *testing.T) {
 	}
 }
 
-func TestLock_ForceReleaseFreesHeldLock(t *testing.T) {
+func TestLock_ForceReleaseFreesTheHeldLock(t *testing.T) {
 	ctx := context.Background()
-	l := &locker{store: newMemLockStore()}
-	if err := l.acquire(ctx, "t1", "s", &LockInfo{ID: "a"}); err != nil {
-		t.Fatalf("acquire: %v", err)
+	l := newLocker(newMemLockStore())
+	for _, name := range []string{"s", "other"} {
+		if err := l.acquire(ctx, "t1", name, &LockInfo{ID: "a"}); err != nil {
+			t.Fatalf("acquire %s: %v", name, err)
+		}
 	}
-	if err := l.release(ctx, "t1", "s", ""); err != nil {
+	if err := l.forceRelease(ctx, "t1", "s"); err != nil {
 		t.Fatalf("force release: %v", err)
 	}
+	if err := l.admits(ctx, "t1", "s", "a"); !errors.Is(err, errLockNotHeld) {
+		t.Fatalf("a write under the released lock: got %v, want errLockNotHeld", err)
+	}
 	if err := l.acquire(ctx, "t1", "s", &LockInfo{ID: "b"}); err != nil {
-		t.Fatalf("acquire after force release: %v", err)
+		t.Fatalf("acquire after the force release: %v", err)
+	}
+	var locked *lockedError
+	if err := l.acquire(ctx, "t1", "other", &LockInfo{ID: "b"}); !errors.As(err, &locked) || locked.Holder == nil || locked.Holder.ID != "a" {
+		t.Fatalf("the force release freed another state's lock: %v", err)
+	}
+}
+
+func TestLock_ForceReleaseOfNoLockIsNotHeld(t *testing.T) {
+	ctx := context.Background()
+	store := newMemLockStore()
+	l := newLocker(store)
+	if err := l.forceRelease(ctx, "t1", "s"); !errors.Is(err, errLockNotHeld) {
+		t.Fatalf("force release of no lock: got %v, want errLockNotHeld", err)
+	}
+	store.err = errors.New("store down")
+	if err := l.forceRelease(ctx, "t1", "s"); err == nil || errors.Is(err, errLockNotHeld) {
+		t.Fatalf("force release on a failing store: got %v, want the store error", err)
 	}
 }
 
@@ -203,7 +225,7 @@ func TestLock_ReleaseRaceReportsCurrentHolder(t *testing.T) {
 	store.beforeCAD = func(m *memLockStore, key string) {
 		m.set(key, []byte(`{"ID":"b"}`))
 	}
-	err := l.release(ctx, "t1", "s", "")
+	err := l.release(ctx, "t1", "s", "a")
 	var locked *lockedError
 	if !errors.As(err, &locked) || locked.Holder == nil || locked.Holder.ID != "b" {
 		t.Fatalf("release across a swap: got %v, want LockedError naming b", err)
