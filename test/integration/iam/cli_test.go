@@ -1063,7 +1063,8 @@ func TestCLIAuditErrors(t *testing.T) {
 	t.Run("query-invalid-filter", func(t *testing.T) {
 		stderr, err := cli.runExpectError("iam", "audit", "query", "--tenant", "test-tenant", "--event-type", "invalid-type-xyz")
 		require.Error(t, err, "query should fail for an unknown event type")
-		assert.Contains(t, stderr, "invalid-type-xyz", "the refusal should name the value")
+		assert.Contains(t, stderr, "--event-type must be one of:", "the refusal should name the flag")
+		assert.Contains(t, stderr, "authentication", "the refusal should list the valid names")
 	})
 }
 
