@@ -34,7 +34,8 @@ import (
 func newGrantorToolRegistry(t *testing.T) (*ToolRegistry, *iam.AppManager, string) {
 	t.Helper()
 	apps := iam.NewAppManager(iam.NewMemoryStorage(), nil,
-		iam.WithGrantorPermissions(rbactest.New(map[string][]string{"kv-reader": {"kv:read"}})))
+		iam.WithGrantorPermissions(rbactest.New(map[string][]string{"kv-reader": {"kv:read"}})),
+		iam.WithGrantorAuthorizer(rbactest.AllowAuthorizer))
 	app, err := apps.RegisterApp(context.Background(), "t1", iam.RegisterAppOptions{
 		Name: "MyApp", RedirectURIs: []string{"https://app.example/callback"},
 	})

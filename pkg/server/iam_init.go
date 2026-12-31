@@ -406,10 +406,14 @@ func (s *Server) initializeIAMComponents() (service.IAMComponents, error) {
 	s.resyncABACOnTenantUnseal(policyEngine.SyncABAC)
 
 	// Create app manager
-	// The grantor gate on application updates reads the caller's qrdb
-	// effective permissions through the same late-bound resolver token
-	// issuance uses.
-	appManager := iam.NewAppManager(backendStorage, tenantManager, iam.WithGrantorPermissions(&serverPermissionResolver{server: s}), iam.WithGrantorUsers(identityStore))
+	// The grantor gate on application updates and secret rotations reads the
+	// caller's qrdb effective permissions through the same late-bound resolver
+	// token issuance uses, and asks the node's authorizer, so that policies
+	// that deny a permission count.
+	appManager := iam.NewAppManager(backendStorage, tenantManager,
+		iam.WithGrantorPermissions(&serverPermissionResolver{server: s}),
+		iam.WithGrantorUsers(identityStore),
+		iam.WithGrantorAuthorizer(s.storedUserNodeAuthorizer))
 
 	// Create the audit logger backed by the embedded qrdb node's audit chain
 	// (node_audit_logger.go) — the ONE audit plane every subsystem emits

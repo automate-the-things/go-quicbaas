@@ -46,7 +46,8 @@ func newAppUpdateFieldsFixture(t *testing.T) *appUpdateFieldsFixture {
 	t.Helper()
 	storage := iam.NewMemoryStorage()
 	apps := iam.NewAppManager(storage, nil,
-		iam.WithGrantorPermissions(rbactest.New(map[string][]string{"kv-reader": {"kv:read"}})))
+		iam.WithGrantorPermissions(rbactest.New(map[string][]string{"kv-reader": {"kv:read"}})),
+		iam.WithGrantorAuthorizer(rbactest.AllowAuthorizer))
 	app, err := apps.RegisterApp(context.Background(), "tenant-a", iam.RegisterAppOptions{
 		Name:         "Original",
 		RedirectURIs: []string{"https://original.example/callback"},

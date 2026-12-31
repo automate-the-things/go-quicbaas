@@ -16,8 +16,10 @@ package iam
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
@@ -50,16 +52,44 @@ func grantorContext(roles ...string) context.Context {
 	})
 }
 
+// policyAuthorizer is a qrdb authorizer double that allows every permission
+// but those in denied, whose error it returns, and records what it was asked.
+type policyAuthorizer struct {
+	denied map[string]error
+
+	mu         sync.Mutex
+	asked      []string
+	tenants    []string
+	identities []*qrdbsdk.Identity
+}
+
+func (a *policyAuthorizer) Authorize(ctx context.Context, identity *qrdbsdk.Identity, resource, action string) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	name := resource + ":" + action
+	a.asked = append(a.asked, name)
+	tenant, _ := qrdbsdk.TenantFromContext(ctx)
+	a.tenants = append(a.tenants, tenant)
+	a.identities = append(a.identities, identity)
+	return a.denied[name]
+}
+
+// withAuthorizer sets a as the authorizer the grantor gate asks.
+func withAuthorizer(a qrdbsdk.Authorizer) AppManagerOption {
+	return WithGrantorAuthorizer(func() qrdbsdk.Authorizer { return a })
+}
+
 // newGrantorTestApp registers a client-credentials app in tenant-1 on an
-// AppManager whose grantor gate reads resolver.
-func newGrantorTestApp(t *testing.T, resolver PermissionResolver) (*AppManager, AppStorage, *Application) {
+// AppManager whose grantor gate reads resolver and asks an authorizer that
+// allows. extra options apply last, so they can replace that authorizer.
+func newGrantorTestApp(t *testing.T, resolver PermissionResolver, extra ...AppManagerOption) (*AppManager, AppStorage, *Application) {
 	t.Helper()
 	storage := NewMemoryStorage()
-	var opts []AppManagerOption
+	opts := []AppManagerOption{withAuthorizer(&policyAuthorizer{})}
 	if resolver != nil {
 		opts = append(opts, WithGrantorPermissions(resolver))
 	}
-	mgr := NewAppManager(storage, nil, opts...)
+	mgr := NewAppManager(storage, nil, append(opts, extra...)...)
 	app, err := mgr.RegisterApp(context.Background(), "tenant-1", RegisterAppOptions{
 		Name:       "svc",
 		GrantTypes: []string{GrantTypeClientCredentials},
@@ -226,9 +256,9 @@ func TestUpdateAppGrantorGate_UngatedUpdates(t *testing.T) {
 }
 
 // scopedRotationTarget grants scopes to a new app whose secret is known.
-func scopedRotationTarget(t *testing.T, resolver PermissionResolver, scopes []string) (*AppManager, *Application) {
+func scopedRotationTarget(t *testing.T, resolver PermissionResolver, scopes []string, extra ...AppManagerOption) (*AppManager, *Application) {
 	t.Helper()
-	mgr, _, app := newGrantorTestApp(t, resolver)
+	mgr, _, app := newGrantorTestApp(t, resolver, extra...)
 	if _, err := mgr.GrantScopes(context.Background(), "tenant-1", app.ClientID, scopes); err != nil {
 		t.Fatalf("GrantScopes: %v", err)
 	}
@@ -351,7 +381,9 @@ func TestUpdateAppGrantorGate_TokenCarriesOnlyGrantedScopes(t *testing.T) {
 	t.Parallel()
 	const tenantID = "automatethethings"
 	provider, _, storage := newTenantRoutedOIDCProvider(t, tenantID)
-	mgr := NewAppManager(storage, nil, WithGrantorPermissions(&fakePermissionResolver{client: newGrantorRBAC()}))
+	mgr := NewAppManager(storage, nil,
+		WithGrantorPermissions(&fakePermissionResolver{client: newGrantorRBAC()}),
+		withAuthorizer(&policyAuthorizer{}))
 	app, err := mgr.RegisterApp(context.Background(), tenantID, RegisterAppOptions{
 		Name:       "svc",
 		GrantTypes: []string{GrantTypeClientCredentials},
@@ -441,7 +473,10 @@ func bearerGrantorContext(userID uint64, scopePermissions ...string) context.Con
 // not nil, looks bearer callers up through users.
 func newBearerGrantorTestApp(t *testing.T, users GrantorUserLookup) (*AppManager, *Application) {
 	t.Helper()
-	opts := []AppManagerOption{WithGrantorPermissions(&fakePermissionResolver{client: newGrantorRBAC()})}
+	opts := []AppManagerOption{
+		WithGrantorPermissions(&fakePermissionResolver{client: newGrantorRBAC()}),
+		withAuthorizer(&policyAuthorizer{}),
+	}
 	if users != nil {
 		opts = append(opts, WithGrantorUsers(users))
 	}
@@ -552,4 +587,170 @@ func TestUpdateAppGrantorGate_BearerUnresolvedUserRefused(t *testing.T) {
 			assertAppUnchanged(t, mgr, app.ClientID, "svc", nil)
 		})
 	}
+}
+
+// errAuthorizerDown is the authorizer outage the gate tests inject.
+var errAuthorizerDown = errors.New("authorizer unavailable")
+
+// TestAppGrantorGate_AuthorizerDecides pins that the gate asks the authorizer
+// after the permission lists cover every scope, for a rotation and for an
+// update alike: a role or policy denial, an outage and a missing authorizer
+// each refuse the request, and the application keeps its secret and scopes.
+func TestAppGrantorGate_AuthorizerDecides(t *testing.T) {
+	t.Parallel()
+	denying := func(permission string, err error) AppManagerOption {
+		return withAuthorizer(&policyAuthorizer{denied: map[string]error{permission: err}})
+	}
+	tests := map[string]struct {
+		authorizer AppManagerOption
+		role       string
+		scopes     []string
+		// refused is the scope a denial names; empty means unresolved.
+		refused string
+		reason  string
+		cause   error
+	}{
+		"role denial": {
+			authorizer: denying("x:read", &qrdbsdk.PermissionDeniedError{}),
+			role:       "reader", scopes: []string{"x:read", "openid"}, refused: "x:read",
+		},
+		"policy denial": {
+			authorizer: denying("x:read", &qrdbsdk.ABACPolicyDeniedError{}),
+			role:       "reader", scopes: []string{"x:read"}, refused: "x:read",
+		},
+		"wrapped policy denial of the second scope": {
+			authorizer: denying("x:write", fmt.Errorf("node: %w", &qrdbsdk.ABACPolicyDeniedError{})),
+			role:       "x-admin", scopes: []string{"x:read", "x:write"}, refused: "x:write",
+		},
+		"wildcard scope with one denied member": {
+			authorizer: denying("kv:delete", &qrdbsdk.ABACPolicyDeniedError{}),
+			role:       "kv-admin", scopes: []string{"kv:*"}, refused: "kv:*",
+		},
+		"wildcard scope no registered permission matches": {
+			authorizer: denying("x:*", &qrdbsdk.PermissionDeniedError{}),
+			role:       "x-admin", scopes: []string{"x:*"}, refused: "x:*",
+		},
+		"outage": {
+			authorizer: denying("x:read", errAuthorizerDown),
+			role:       "reader", scopes: []string{"x:read"}, reason: "authorization failed", cause: errAuthorizerDown,
+		},
+		"no resolver": {
+			authorizer: WithGrantorAuthorizer(nil),
+			role:       "reader", scopes: []string{"x:read"}, reason: "no authorizer",
+		},
+		"nil authorizer": {
+			authorizer: withAuthorizer(nil),
+			role:       "reader", scopes: []string{"x:read"}, reason: "no authorizer",
+		},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			rbac := newGrantorRBAC()
+			rbac.permsByRole["kv-admin"] = []string{"kv:*"}
+			mgr, app := scopedRotationTarget(t, &fakePermissionResolver{client: rbac}, tc.scopes, tc.authorizer)
+			ctx := grantorContext(tc.role)
+			assertRefusal := func(err error) {
+				t.Helper()
+				assertForbidden(t, err)
+				if tc.refused != "" {
+					var notGrantable *ScopeNotGrantableError
+					if !errors.As(err, &notGrantable) || notGrantable.Scope != tc.refused || notGrantable.ClientID != app.ClientID {
+						t.Fatalf("err = %v, want *ScopeNotGrantableError for %s on %s", err, tc.refused, app.ClientID)
+					}
+					return
+				}
+				var unresolved *GrantorUnresolvedError
+				if !errors.As(err, &unresolved) || unresolved.Reason != tc.reason {
+					t.Fatalf("err = %v, want *GrantorUnresolvedError with reason %q", err, tc.reason)
+				}
+				if tc.cause != nil && !errors.Is(err, tc.cause) {
+					t.Fatalf("err = %v, want it to wrap %v", err, tc.cause)
+				}
+			}
+
+			rotated, err := mgr.RotateSecretInTenant(ctx, "tenant-1", app.ClientID)
+			assertRotationRefused(t, mgr, app, rotated, err)
+			assertRefusal(err)
+
+			renamed := "renamed"
+			_, err = mgr.UpdateAppInTenant(ctx, "tenant-1", app.ClientID, UpdateAppOptions{Name: &renamed, Scopes: &tc.scopes})
+			assertRefusal(err)
+			assertAppUnchanged(t, mgr, app.ClientID, "svc", tc.scopes)
+		})
+	}
+}
+
+// TestAppGrantorGate_AuthorizerRequest pins what the gate asks: each scope,
+// a wildcard as its registered members, in the application's tenant, with the
+// identity the transport bound and not the one carrying the stored roles.
+func TestAppGrantorGate_AuthorizerRequest(t *testing.T) {
+	t.Parallel()
+	newResolver := func() PermissionResolver {
+		rbac := newGrantorRBAC()
+		rbac.permsByRole["kv-admin"] = []string{"kv:*"}
+		return &fakePermissionResolver{client: rbac}
+	}
+
+	t.Run("wildcard members", func(t *testing.T) {
+		t.Parallel()
+		authorizer := &policyAuthorizer{}
+		mgr, app := scopedRotationTarget(t, newResolver(), []string{"kv:*", "openid"}, withAuthorizer(authorizer))
+		if _, err := mgr.RotateSecretInTenant(grantorContext("kv-admin"), "tenant-1", app.ClientID); err != nil {
+			t.Fatalf("RotateSecretInTenant: %v", err)
+		}
+		if want := expandPermissionGrant("kv:*", qrdbsdk.AllPermissions()); len(want) < 2 || !slices.Equal(authorizer.asked, want) {
+			t.Fatalf("asked %v, want the registered members %v", authorizer.asked, want)
+		}
+		for _, tenant := range authorizer.tenants {
+			if tenant != "tenant-1" {
+				t.Fatalf("asked in tenant %q, want tenant-1", tenant)
+			}
+		}
+	})
+
+	t.Run("bearer identity as presented", func(t *testing.T) {
+		t.Parallel()
+		authorizer := &policyAuthorizer{}
+		users := &fakeGrantorUsers{users: map[uint64]*User{42: {ID: 42, TenantID: "tenant-1", Roles: []string{"reader"}}}}
+		mgr, app := scopedRotationTarget(t, newResolver(), []string{"x:read"}, withAuthorizer(authorizer), WithGrantorUsers(users))
+		ctx := bearerGrantorContext(42, "x:read")
+		if _, err := mgr.RotateSecretInTenant(ctx, "tenant-1", app.ClientID); err != nil {
+			t.Fatalf("RotateSecretInTenant: %v", err)
+		}
+		if len(authorizer.identities) != 1 {
+			t.Fatalf("asked %d times, want once", len(authorizer.identities))
+		}
+		got := authorizer.identities[0]
+		if len(got.Roles) != 0 || !slices.Equal(got.ScopePermissions, []string{"x:read"}) || !auth.IsTokenSubject(got) {
+			t.Fatalf("asked with %+v, want the token identity as presented", got)
+		}
+	})
+
+	t.Run("projected subject", func(t *testing.T) {
+		t.Parallel()
+		authorizer := &policyAuthorizer{}
+		mgr, app := scopedRotationTarget(t, newResolver(), []string{"x:read"}, withAuthorizer(authorizer))
+		ctx := auth.SubjectIntoContext(context.Background(), interfaces.Subject{
+			ID: "bob", TenantID: "tenant-1", Roles: []string{"reader"}, Authenticated: true,
+		})
+		if _, err := mgr.RotateSecretInTenant(ctx, "tenant-1", app.ClientID); err != nil {
+			t.Fatalf("RotateSecretInTenant: %v", err)
+		}
+		if len(authorizer.identities) != 1 || authorizer.identities[0].Subject != "bob" || !slices.Equal(authorizer.identities[0].Roles, []string{"reader"}) {
+			t.Fatalf("asked with %+v, want bob with the reader role", authorizer.identities)
+		}
+	})
+
+	t.Run("no permission scope asks nothing", func(t *testing.T) {
+		t.Parallel()
+		authorizer := &policyAuthorizer{}
+		mgr, app := scopedRotationTarget(t, nil, []string{"openid"}, withAuthorizer(authorizer))
+		if _, err := mgr.RotateSecretInTenant(context.Background(), "tenant-1", app.ClientID); err != nil {
+			t.Fatalf("RotateSecretInTenant: %v", err)
+		}
+		if len(authorizer.asked) != 0 {
+			t.Fatalf("asked %v, want nothing", authorizer.asked)
+		}
+	})
 }

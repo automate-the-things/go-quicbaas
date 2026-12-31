@@ -25,6 +25,21 @@ import (
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
 
+// allowAuthorizer is a qrdb authorizer that allows every request.
+type allowAuthorizer struct{}
+
+// Authorize implements qrdbsdk.Authorizer.
+func (allowAuthorizer) Authorize(context.Context, *qrdbsdk.Identity, string, string) error {
+	return nil
+}
+
+// AllowAuthorizer returns an authorizer no policy of which denies anything.
+// Passed to iam.WithGrantorAuthorizer it leaves the grantor gate's decision to
+// the permission lists.
+func AllowAuthorizer() qrdbsdk.Authorizer {
+	return allowAuthorizer{}
+}
+
 // NotAuthorizedError is RoleRBAC's denial: no role of the identity lists
 // the exact "resource:action" permission.
 type NotAuthorizedError struct {

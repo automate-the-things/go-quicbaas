@@ -24,6 +24,8 @@ import (
 	"strings"
 	"time"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+
 	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/xkms"
 )
@@ -42,6 +44,11 @@ type AppManager struct {
 	// carries none). When nil, a bearer-token caller's update or rotation
 	// that involves permission scopes is refused.
 	grantorUsers GrantorUserLookup
+	// grantorAuthorizer returns the authorizer the grantor gate asks for each
+	// permission scope, so policies that deny a permission count. When it is
+	// nil or returns nil, an update or rotation that involves permission
+	// scopes is refused.
+	grantorAuthorizer func() qrdbsdk.Authorizer
 }
 
 // NewAppManager creates a new application manager.
@@ -532,8 +539,9 @@ func (m *AppManager) RotateSecret(ctx context.Context, clientID string) (*Applic
 //
 // The new secret authenticates as the application, so whoever receives it can
 // use every permission scope the application holds. The caller must therefore
-// hold each of those scopes itself (authorizeScopeGrant); otherwise the
-// rotation is refused and the stored secret stays valid.
+// hold each of those scopes itself, and no policy may deny it one
+// (authorizeScopeGrant); otherwise the rotation is refused and the stored
+// secret stays valid.
 func (m *AppManager) RotateSecretInTenant(ctx context.Context, tenantID, clientID string) (*Application, error) {
 	// Get existing application
 	app, err := m.resolveApp(ctx, tenantID, clientID)
