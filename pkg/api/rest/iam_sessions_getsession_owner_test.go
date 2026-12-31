@@ -32,7 +32,8 @@ import (
 // TestGetSession_ChecksTheOwnerBeforeItDeletes: the session manager's Get
 // deletes an expired record, a read that also deletes, so the handler reads
 // without it. Another account's session is refused, expired or not, and no
-// read removes a record; the caller's own expired session is not found.
+// read removes a record; the caller's own expired session answers that it is
+// expired.
 func TestGetSession_ChecksTheOwnerBeforeItDeletes(t *testing.T) {
 	now := time.Now().UTC()
 	live := iam.SessionExt{Created: now, LastActive: now, ExpiresAt: now.Add(24 * time.Hour)}
@@ -44,12 +45,13 @@ func TestGetSession_ChecksTheOwnerBeforeItDeletes(t *testing.T) {
 		userID     uint64
 		tenantID   string
 		wantStatus int
+		wantText   string
 	}{
-		{"own live", live, 30001, "t1", http.StatusOK},
-		{"own expired", expired, 30001, "t1", http.StatusNotFound},
-		{"another account live", live, 40001, "t1", http.StatusForbidden},
-		{"another account expired", expired, 40001, "t1", http.StatusForbidden},
-		{"another tenant expired", expired, 30001, "t2", http.StatusForbidden},
+		{"own live", live, 30001, "t1", http.StatusOK, "sess-1"},
+		{"own expired", expired, 30001, "t1", http.StatusForbidden, "session expired"},
+		{"another account live", live, 40001, "t1", http.StatusForbidden, "access denied"},
+		{"another account expired", expired, 40001, "t1", http.StatusForbidden, "access denied"},
+		{"another tenant expired", expired, 30001, "t2", http.StatusForbidden, "access denied"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			storage := iam.NewMemorySessionExtStorage()
@@ -73,6 +75,7 @@ func TestGetSession_ChecksTheOwnerBeforeItDeletes(t *testing.T) {
 			handler.GetSession(w, req)
 
 			assert.Equal(t, tc.wantStatus, w.Code, "body: %s", w.Body.String())
+			assert.Contains(t, w.Body.String(), tc.wantText)
 			_, err = storage.Get(context.Background(), "sess-1")
 			assert.NoError(t, err, "a read must leave the record as it was")
 		})
