@@ -15,6 +15,7 @@ package auth
 
 import (
 	"context"
+	"maps"
 	"strconv"
 	"strings"
 
@@ -45,7 +46,22 @@ import (
 // verified uid claim in decimal, empty when the token carried none (qrdb's
 // Metadata holds strings only). It is namespaced so a metadata entry qrdb
 // sets cannot collide with it.
-const identityUserIDKey = "quicbaas.user_id"
+const identityUserIDKey = identityKeyPrefix + "user_id"
+
+// identityKeyPrefix is the namespace of the entries go-quicbaas itself writes
+// into an identity's maps. No token claim is copied under it.
+const identityKeyPrefix = "quicbaas."
+
+// identityAuthSourceKey and identityAuthSource mark, in Identity.Attributes,
+// an identity a platform token authenticated. go-qrdb turns an empty attribute
+// map into a namespace in which every attribute counts as present, so without
+// a constant entry a policy that denies on a missing user attribute would not
+// refuse a caller who has none. The key is namespaced, so it does not replace
+// an attribute an administrator stored.
+const (
+	identityAuthSourceKey = identityKeyPrefix + "auth_source"
+	identityAuthSource    = "platform_token"
+)
 
 // MarkTokenSubject records on identity that its Subject is the sub of a token
 // quicbaas issued, and that userID (the token's verified uid claim, zero when it
@@ -63,6 +79,22 @@ func MarkTokenSubject(identity *qrdbsdk.Identity, userID uint64) *qrdbsdk.Identi
 		identity.Metadata[identityUserIDKey] = strconv.FormatUint(userID, 10)
 	}
 	return identity
+}
+
+// WithTokenAttributes returns a copy of identity whose Attributes are a copy of
+// attributes and the constant platform-token entry, so the map is never empty.
+// The entry is set last. Neither identity nor attributes is changed; a nil
+// identity stays nil.
+func WithTokenAttributes(identity *qrdbsdk.Identity, attributes map[string]string) *qrdbsdk.Identity {
+	if identity == nil {
+		return nil
+	}
+	marked := make(map[string]string, len(attributes)+1)
+	maps.Copy(marked, attributes)
+	marked[identityAuthSourceKey] = identityAuthSource
+	cp := *identity
+	cp.Attributes = marked
+	return &cp
 }
 
 // IsTokenSubject reports whether identity was authenticated by a quicbaas

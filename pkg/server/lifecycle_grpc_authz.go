@@ -16,7 +16,6 @@ package server
 import (
 	"context"
 	"errors"
-	"maps"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	ggrpc "google.golang.org/grpc"
@@ -232,17 +231,20 @@ var errGRPCIdentityStoreUnavailable = errors.New("identity store unavailable")
 // roles the user held at issuance, and go-qrdb treats ScopePermissions as
 // additive grants, so a user identity carries none: the validator already
 // enforces scp as the ceiling, and go-qrdb decides on the current roles, so a
-// role revoked, or a binding removed, after issuance no longer authorizes. An identity with no uid
-// (a service or app token) is returned as is, keeping its scope grants. A
+// role revoked, or a binding removed, after issuance no longer authorizes. A token with no uid
+// (a service or app token) keeps its roles and scope grants. Every token's
+// identity carries auth.WithTokenAttributes' constant entry, so a policy that
+// denies on a missing attribute refuses a user without attributes and a
+// service. An identity no token authenticated is returned as is. A
 // lookup that fails refuses the call. The caller's identity is never mutated;
-// Subject and TenantID are kept.
+// Subject, TenantID and Metadata are kept.
 func (s *Server) withStoredUserAttributes(ctx context.Context, identity *qrdbsdk.Identity) (*qrdbsdk.Identity, error) {
-	if identity == nil {
-		return nil, nil
+	if !auth.IsTokenSubject(identity) {
+		return identity, nil
 	}
 	uid := auth.SubjectFromIdentity(identity).UserID
 	if uid == 0 {
-		return identity, nil
+		return auth.WithTokenAttributes(identity, nil), nil
 	}
 	accessor, ok := s.quicBaaSService.(identityStoreAccessor)
 	if !ok {
@@ -262,28 +264,30 @@ func (s *Server) withStoredUserAttributes(ctx context.Context, identity *qrdbsdk
 	if user == nil {
 		return nil, &GRPCUserAttributesUnavailableError{Cause: errGRPCIdentityStoreUnavailable}
 	}
-	cp := *identity
-	cp.Roles = iam.EffectiveRoleIDs(user)
-	cp.ScopePermissions = nil
-	cp.Attributes = maps.Clone(user.Attributes)
-	return &cp, nil
+	stored := auth.WithTokenAttributes(identity, user.Attributes)
+	stored.Roles = iam.EffectiveRoleIDs(user)
+	stored.ScopePermissions = nil
+	return stored, nil
 }
 
-// authorizeTokenAndStoredUser asks authz with the identity as presented and,
-// for a user identity, again with the stored user's current roles and
-// attributes; both must allow. A role revoked after the token was minted thus
-// no longer authorizes, and the stored record never widens what the token
-// itself carries.
+// authorizeTokenAndStoredUser asks authz with the roles and scopes the identity
+// presents and, for a user token, again with the stored user's current roles;
+// both must allow. A role revoked after the token was minted thus no longer
+// authorizes, and the stored record never widens what the token itself
+// carries. The user record is loaded first, so both decisions see the stored
+// attributes; a record that cannot be read is an outage, not a denial. A
+// service token is asked once, without any user attribute, and an identity no
+// token authenticated is asked once as it is.
 func (s *Server) authorizeTokenAndStoredUser(ctx context.Context, authz qrdbsdk.Authorizer, identity *qrdbsdk.Identity, resource, action string) error {
-	if err := authz.Authorize(ctx, identity, resource, action); err != nil {
-		return err
-	}
-	if identity == nil || auth.SubjectFromIdentity(identity).UserID == 0 {
-		return nil
-	}
 	stored, err := s.withStoredUserAttributes(ctx, identity)
 	if err != nil {
 		return err
+	}
+	if auth.IsTokenSubject(identity) && !auth.IsUnboundTokenSubject(identity) {
+		presented := auth.WithTokenAttributes(identity, stored.Attributes)
+		if err := authz.Authorize(ctx, presented, resource, action); err != nil {
+			return err
+		}
 	}
 	return authz.Authorize(ctx, stored, resource, action)
 }
