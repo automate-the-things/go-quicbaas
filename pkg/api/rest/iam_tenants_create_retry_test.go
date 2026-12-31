@@ -35,20 +35,33 @@ import (
 // the qrdb engine does.
 type retiringEngine struct {
 	live, retired map[string]bool
+	names         map[string]string
 }
 
-func (e *retiringEngine) EngineTenantExists(_ context.Context, id string) (bool, error) {
-	return e.live[id], nil
+func (e *retiringEngine) EngineTenant(_ context.Context, id string) (string, bool, error) {
+	return e.names[id], e.live[id], nil
 }
 
-func (e *retiringEngine) CreateTenant(_ context.Context, id, _, _ string) error {
+func (e *retiringEngine) RenameEngineTenant(_ context.Context, id, name string) error {
+	if !e.live[id] {
+		return qrdbsdk.ErrTenantMissing
+	}
+	e.names[id] = name
+	return nil
+}
+
+func (e *retiringEngine) CreateTenant(_ context.Context, id, name, _ string) error {
 	switch {
 	case e.retired[id]:
 		return &qrdbsdk.TenantDeletedError{}
 	case e.live[id]:
 		return qrdbsdk.ErrTenantExists
 	}
+	if e.names == nil {
+		e.names = map[string]string{}
+	}
 	e.live[id] = true
+	e.names[id] = name
 	return nil
 }
 

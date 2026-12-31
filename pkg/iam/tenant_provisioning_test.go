@@ -28,15 +28,24 @@ import (
 )
 
 // tombstoneEngine is an engine whose deleted tenant IDs are retired for good,
-// as qrdb's are. Each errs entry fails one call of the named operation.
+// as qrdb's are. Each errs entry fails one call of the named operation; each
+// lost entry fails one create after the tenant was made, as an answer lost to
+// an election does. beforeCreate, when set, runs at the start of every create.
 type tombstoneEngine struct {
 	live, retired map[string]bool
-	errs          map[string][]error
+	names         map[string]string
+	errs, lost    map[string][]error
+	beforeCreate  func(id string)
+	createNames   []string
+	creates       int
 	deletes       int
 }
 
 func newTombstoneEngine() *tombstoneEngine {
-	return &tombstoneEngine{live: map[string]bool{}, retired: map[string]bool{}, errs: map[string][]error{}}
+	return &tombstoneEngine{
+		live: map[string]bool{}, retired: map[string]bool{}, names: map[string]string{},
+		errs: map[string][]error{}, lost: map[string][]error{},
+	}
 }
 
 func (e *tombstoneEngine) next(op string) error {
@@ -48,11 +57,33 @@ func (e *tombstoneEngine) next(op string) error {
 	return err
 }
 
-func (e *tombstoneEngine) EngineTenantExists(_ context.Context, id string) (bool, error) {
-	return e.live[id], e.next("probe")
+func (e *tombstoneEngine) EngineTenant(_ context.Context, id string) (string, bool, error) {
+	if err := e.next("probe"); err != nil {
+		return "", false, err
+	}
+	if !e.live[id] {
+		return "", false, nil
+	}
+	return e.names[id], true, nil
 }
 
-func (e *tombstoneEngine) CreateTenant(_ context.Context, id, _, _ string) error {
+func (e *tombstoneEngine) RenameEngineTenant(_ context.Context, id, name string) error {
+	if err := e.next("rename"); err != nil {
+		return err
+	}
+	if !e.live[id] {
+		return qrdbsdk.ErrTenantMissing
+	}
+	e.names[id] = name
+	return nil
+}
+
+func (e *tombstoneEngine) CreateTenant(_ context.Context, id, name, _ string) error {
+	e.creates++
+	e.createNames = append(e.createNames, name)
+	if e.beforeCreate != nil {
+		e.beforeCreate(id)
+	}
 	if err := e.next("create"); err != nil {
 		return err
 	}
@@ -63,7 +94,19 @@ func (e *tombstoneEngine) CreateTenant(_ context.Context, id, _, _ string) error
 		return qrdbsdk.ErrTenantExists
 	}
 	e.live[id] = true
+	e.names[id] = name
+	if len(e.lost["create"]) > 0 {
+		err := e.lost["create"][0]
+		e.lost["create"] = e.lost["create"][1:]
+		return err
+	}
 	return nil
+}
+
+// foreign makes id an engine tenant that no creation of the manager made.
+func (e *tombstoneEngine) foreign(id string) {
+	e.live[id] = true
+	e.names[id] = "someone else's"
 }
 
 func (e *tombstoneEngine) DeleteTenant(_ context.Context, id string) error {
@@ -428,19 +471,34 @@ func TestCreateTenant_ResumeRefusals(t *testing.T) {
 		_, err := mgr.CreateTenant(ctx, keepOpts())
 		requireUnfinishedCreation(t, err)
 	})
-	t.Run("engine_refusal_keeps_state", func(t *testing.T) {
-		mgr, engine, _ := interruptedTenant(t)
-		engine.errs["create"] = []error{errors.New("engine refused")}
-		if _, err := mgr.CreateTenant(ctx, keepOpts()); err == nil {
-			t.Fatal("CreateTenant error = nil, want the refusal")
-		}
-		if engine.deletes != 0 {
-			t.Fatal("the engine tenant was deleted")
-		}
-		if _, err := mgr.CreateTenant(ctx, keepOpts()); err != nil {
-			t.Fatalf("retry error = %v, want the tenant", err)
-		}
-	})
+	// A creation that owns its engine tenant asks the engine to rename it; one
+	// interrupted before its engine create asks for the create again.
+	for step, interrupt := range map[string]func(*testing.T) (*DefaultTenantManager, *tombstoneEngine, *scriptedMemoryStorage){
+		"rename": interruptedTenant,
+		"create": func(t *testing.T) (*DefaultTenantManager, *tombstoneEngine, *scriptedMemoryStorage) {
+			t.Helper()
+			mgr, engine, store := newResumableManager()
+			engine.errs["create"] = electionErrs()
+			if _, err := mgr.CreateTenant(ctx, keepOpts()); !IsLeaderLoss(err) {
+				t.Fatalf("CreateTenant error = %v, want a leader loss", err)
+			}
+			return mgr, engine, store
+		},
+	} {
+		t.Run("engine_refusal_keeps_state/"+step, func(t *testing.T) {
+			mgr, engine, _ := interrupt(t)
+			engine.errs[step] = []error{errors.New("engine refused")}
+			if _, err := mgr.CreateTenant(ctx, keepOpts()); err == nil {
+				t.Fatal("CreateTenant error = nil, want the refusal")
+			}
+			if engine.deletes != 0 {
+				t.Fatal("the engine tenant was deleted")
+			}
+			if _, err := mgr.CreateTenant(ctx, keepOpts()); err != nil {
+				t.Fatalf("retry error = %v, want the tenant", err)
+			}
+		})
+	}
 }
 
 // overtakingSeeder has another node take the creation over while this one

@@ -23,6 +23,10 @@ type fakeServiceTenantServicer struct {
 	createErr error
 	deleteErr error
 	getErr    error
+	updateErr error
+
+	lastPatchID string
+	lastPatch   qrdbtenant.TenantPatch
 
 	lastCreateID   string
 	lastCreateName string
@@ -49,27 +53,52 @@ func (f *fakeServiceTenantServicer) GetTenant(_ context.Context, id string) (*qr
 	if f.getErr != nil {
 		return nil, f.getErr
 	}
-	return &qrdbtenant.TenantInfo{ID: id}, nil
+	return &qrdbtenant.TenantInfo{ID: id, Name: "name of " + id}, nil
 }
 
-func TestQRDBTenantProvisionerAdapter_EngineTenantExists(t *testing.T) {
+func (f *fakeServiceTenantServicer) UpdateTenant(_ context.Context, id string, patch qrdbtenant.TenantPatch) (*qrdbtenant.TenantInfo, error) {
+	f.lastPatchID, f.lastPatch = id, patch
+	if f.updateErr != nil {
+		return nil, f.updateErr
+	}
+	return &qrdbtenant.TenantInfo{ID: id, Name: patch.Name}, nil
+}
+
+func TestQRDBTenantProvisionerAdapter_EngineTenant(t *testing.T) {
 	down := errors.New("store down")
 	for _, tc := range []struct {
 		name            string
 		getErr, wantErr error
 		want            bool
+		wantName        string
 	}{
-		{name: "live", want: true},
+		{name: "live", want: true, wantName: "name of acme"},
 		{name: "missing", getErr: qrdbtenant.ErrTenantNotFound},
 		{name: "unknown", getErr: down, wantErr: down},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			adapter := &qrdbTenantProvisionerAdapter{svc: &fakeServiceTenantServicer{getErr: tc.getErr}}
-			got, err := adapter.EngineTenantExists(context.Background(), "acme")
-			if got != tc.want || !errors.Is(err, tc.wantErr) {
-				t.Fatalf("EngineTenantExists = %v, %v, want %v, %v", got, err, tc.want, tc.wantErr)
+			name, got, err := adapter.EngineTenant(context.Background(), "acme")
+			if got != tc.want || name != tc.wantName || !errors.Is(err, tc.wantErr) {
+				t.Fatalf("EngineTenant = %q, %v, %v, want %q, %v, %v", name, got, err, tc.wantName, tc.want, tc.wantErr)
 			}
 		})
+	}
+}
+
+func TestQRDBTenantProvisionerAdapter_RenameEngineTenant(t *testing.T) {
+	svc := &fakeServiceTenantServicer{}
+	adapter := &qrdbTenantProvisionerAdapter{svc: svc}
+	if err := adapter.RenameEngineTenant(context.Background(), "acme", "Acme"); err != nil {
+		t.Fatal(err)
+	}
+	if svc.lastPatchID != "acme" || svc.lastPatch != (qrdbtenant.TenantPatch{Name: "Acme"}) {
+		t.Fatalf("UpdateTenant got %q %+v, want acme renamed to Acme", svc.lastPatchID, svc.lastPatch)
+	}
+	down := errors.New("store down")
+	svc.updateErr = down
+	if err := adapter.RenameEngineTenant(context.Background(), "acme", "Acme"); !errors.Is(err, down) {
+		t.Fatalf("RenameEngineTenant error = %v, want %v", err, down)
 	}
 }
 

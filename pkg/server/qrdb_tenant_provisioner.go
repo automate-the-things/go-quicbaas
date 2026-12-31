@@ -17,6 +17,7 @@ import (
 	"context"
 	"errors"
 
+	qrdbtenant "github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
@@ -41,13 +42,23 @@ func newQRDBTenantProvisionerAdapter(svc qrdbsdk.ServiceTenantServicer) iam.QRDB
 	return &qrdbTenantProvisionerAdapter{svc: svc}
 }
 
-// EngineTenantExists reports whether the qrdb engine holds a live tenant id.
-func (a *qrdbTenantProvisionerAdapter) EngineTenantExists(ctx context.Context, id string) (bool, error) {
-	_, err := a.svc.GetTenant(ctx, id)
+// EngineTenant reports whether the qrdb engine holds a live tenant id, and its
+// name.
+func (a *qrdbTenantProvisionerAdapter) EngineTenant(ctx context.Context, id string) (string, bool, error) {
+	info, err := a.svc.GetTenant(ctx, id)
 	if errors.Is(err, qrdbsdk.ErrTenantMissing) {
-		return false, nil
+		return "", false, nil
 	}
-	return err == nil, err
+	if err != nil {
+		return "", false, err
+	}
+	return info.Name, true, nil
+}
+
+// RenameEngineTenant gives the qrdb engine tenant id the display name name.
+func (a *qrdbTenantProvisionerAdapter) RenameEngineTenant(ctx context.Context, id, name string) error {
+	_, err := a.svc.UpdateTenant(ctx, id, qrdbtenant.TenantPatch{Name: name})
+	return err
 }
 
 // CreateTenant calls the qrdb engine's TenantServicer.CreateTenant,
