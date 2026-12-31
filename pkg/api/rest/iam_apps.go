@@ -27,7 +27,6 @@ import (
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
-	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
 // ListApps handles GET /api/v1/tenants/{tenant_id}/apps - List OAuth applications in a tenant.
@@ -421,8 +420,9 @@ func (h *IAMHandler) RotateSecret(w http.ResponseWriter, r *http.Request) {
 
 // ValidateClient handles POST /api/v1/iam/validate-client - Validate OAuth2 client credentials.
 //
-// The body may name the tenant that must own the client; without it a tenant
-// caller checks its own clients and the system tenant checks any client. Every
+// The body may name the tenant that must own the client; without it that is the
+// caller's own tenant, for the system tenant too. A system caller that names
+// another tenant must be allowed the route's permission there. Every
 // invalid pair answers one 401, whatever the reason; a check that could not be
 // made answers a server error instead.
 func (h *IAMHandler) ValidateClient(w http.ResponseWriter, r *http.Request) {
@@ -486,9 +486,6 @@ func (h *IAMHandler) ValidateClient(w http.ResponseWriter, r *http.Request) {
 	ctx, tenantID, ok := h.server.namedTenant(w, r, "rest.IAM", req.TenantID)
 	if !ok {
 		return
-	}
-	if req.TenantID == "" && tenantctx.IsSystem(tenantID) {
-		tenantID = ""
 	}
 
 	// Validate client credentials

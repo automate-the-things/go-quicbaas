@@ -17,6 +17,11 @@
   answered `200` `{"valid": true}` before. A wrong secret and an unknown client
   answered `401` before and still do. The body takes an optional `tenant_id`;
   naming a tenant the caller does not belong to answers `403`.
+- **A caller of the system tenant names the tenant it checks
+  (go-quicbaas#1665).** Without a `tenant_id` it checks the clients of the
+  system tenant only; a client of another tenant answers `401`, where it
+  answered `200` before. To check one, send its tenant in `tenant_id`; the
+  caller needs `tenants:read` in that tenant.
 - **A check that could not be made is a server error (go-quicbaas#1665).** A
   store outage, for example, answers `5xx`, where it answered the `401` of a
   pair that is not valid before.

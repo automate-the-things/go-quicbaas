@@ -28,6 +28,7 @@ import (
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
 // validateClientAs posts body to the validate-client handler as a caller of
@@ -116,26 +117,39 @@ func TestValidateClient_NamingAnotherTenantIsForbidden(t *testing.T) {
 }
 
 // TestValidateClient_SystemCaller proves a system caller that names no tenant
-// checks a client of any tenant, as before the check knew tenants, and one
-// that names a tenant without a route permission to authorize there is
-// refused.
+// checks the clients of the system tenant only, and one that names a tenant
+// without a route permission to authorize there is refused.
 func TestValidateClient_SystemCaller(t *testing.T) {
 	handler, cleanup := setupAppHandler(t)
 	defer cleanup()
 	clientID, secret := registerAppIn(t, handler, appsTenant)
-	check := func(body map[string]string) int {
+	own, err := handler.server.service.(*appMockService).manager.RegisterApp(context.Background(), tenantctx.SystemTenantID,
+		iam.RegisterAppOptions{Name: "app of the system tenant", RedirectURIs: []string{"https://app.example/callback"}})
+	require.NoError(t, err)
+	check := func(body map[string]string) (int, IAMAPIError) {
 		t.Helper()
 		raw, err := json.Marshal(body)
 		require.NoError(t, err)
 		w := httptest.NewRecorder()
 		handler.ValidateClient(w, systemRequest(http.MethodPost, "/x", bytes.NewReader(raw)))
-		return w.Code
+		var answer IAMAPIError
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &answer), "body: %s", w.Body.String())
+		return w.Code, answer
 	}
 
-	assert.Equal(t, http.StatusOK, check(map[string]string{"client_id": clientID, "client_secret": secret}))
-	assert.Equal(t, http.StatusUnauthorized, check(map[string]string{"client_id": clientID, "client_secret": "sk_guess"}))
-	assert.Equal(t, http.StatusForbidden,
-		check(map[string]string{"tenant_id": appsTenant, "client_id": clientID, "client_secret": secret}))
+	code, answer := check(map[string]string{"client_id": clientID, "client_secret": secret})
+	assert.Equal(t, http.StatusUnauthorized, code, "a client of a tenant the request does not name")
+	assert.Equal(t, string(ErrInvalidClient), answer.Error)
+	code, _ = check(map[string]string{"client_id": clientID, "client_secret": "sk_guess"})
+	assert.Equal(t, http.StatusUnauthorized, code)
+
+	code, _ = check(map[string]string{"client_id": own.ClientID, "client_secret": own.ClientSecret})
+	assert.Equal(t, http.StatusOK, code, "a client of the system tenant")
+	code, _ = check(map[string]string{"client_id": own.ClientID, "client_secret": "sk_guess"})
+	assert.Equal(t, http.StatusUnauthorized, code)
+
+	code, _ = check(map[string]string{"tenant_id": appsTenant, "client_id": clientID, "client_secret": secret})
+	assert.Equal(t, http.StatusForbidden, code, "a named tenant that denies the caller")
 }
 
 // outageMemKV answers every read with a backend failure.

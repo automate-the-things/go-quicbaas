@@ -749,9 +749,10 @@ Content-Type: application/json
 
 Checks a client ID and secret. It needs `tenants:read` on every transport.
 `tenant_id` is optional and names the tenant that must own the client. Without
-it, a tenant's caller checks its own clients, and the system tenant checks a
-client of any tenant. A tenant's caller can check only its own clients: naming
-another tenant is refused with `403`.
+it, that is the caller's own tenant, for a caller of the system tenant too. A
+caller of the system tenant checks a client of another tenant by naming that
+tenant, and needs `tenants:read` there as well. A tenant's caller can check only
+its own clients. A name the caller may not use is refused with `403`.
 
 | Answer | Meaning |
 |--------|---------|
