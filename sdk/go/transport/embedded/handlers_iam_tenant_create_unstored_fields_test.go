@@ -19,6 +19,7 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 	iamsdk "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
 )
 
@@ -32,7 +33,7 @@ func TestHandleIAMTenantCreate_RefusesUnstoredFields(t *testing.T) {
 	}
 	for name, req := range cases {
 		t.Run(name, func(t *testing.T) {
-			ctx := context.Background()
+			ctx := tenantctx.WithSystem(context.Background())
 			mgr := iam.NewDefaultTenantManager(iam.NewMemoryStorage())
 			svc := &mockQuicBaaSForTenants{tenants: mgr}
 

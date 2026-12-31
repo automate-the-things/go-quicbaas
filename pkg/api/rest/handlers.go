@@ -1613,84 +1613,8 @@ func (s *Server) handleServiceError(w http.ResponseWriter, r *http.Request, err 
 		return
 	}
 
-	// Check scheduler-specific error types
-	var notFoundError *scheduler.JobNotFoundError
-	if stderrors.As(err, &notFoundError) {
-		RespondError(w, r, http.StatusNotFound, &NotFoundError{
-			Resource: notFoundError.Error(),
-		})
-		return
-	}
-
-	var alreadyExistsErr *scheduler.JobAlreadyExistsError
-	if stderrors.As(err, &alreadyExistsErr) {
-		RespondError(w, r, http.StatusConflict, &ConflictError{
-			Message: alreadyExistsErr.Error(),
-		})
-		return
-	}
-
-	var invalidJobErr *scheduler.InvalidJobError
-	if stderrors.As(err, &invalidJobErr) {
-		RespondError(w, r, http.StatusBadRequest, &ValidationError{
-			Message: invalidJobErr.Error(),
-		})
-		return
-	}
-
-	var invalidScheduleErr *scheduler.InvalidScheduleError
-	if stderrors.As(err, &invalidScheduleErr) {
-		RespondError(w, r, http.StatusBadRequest, &ValidationError{
-			Message: invalidScheduleErr.Error(),
-		})
-		return
-	}
-
-	var handlerNotFoundErr *scheduler.HandlerNotFoundError
-	if stderrors.As(err, &handlerNotFoundErr) {
-		RespondError(w, r, http.StatusNotFound, &NotFoundError{
-			Resource: handlerNotFoundErr.Error(),
-		})
-		return
-	}
-
-	var timeoutErr *scheduler.JobTimeoutError
-	if stderrors.As(err, &timeoutErr) {
-		RespondError(w, r, http.StatusGatewayTimeout, &RequestTimeoutError{
-			Timeout: 0,
-		})
-		return
-	}
-
-	var maxRetriesErr *scheduler.MaxRetriesExceededError
-	if stderrors.As(err, &maxRetriesErr) {
-		RespondError(w, r, http.StatusTooManyRequests, &InternalServerError{
-			Message: maxRetriesErr.Error(),
-		})
-		return
-	}
-
-	var stoppedErr *scheduler.SchedulerStoppedError
-	if stderrors.As(err, &stoppedErr) {
-		RespondError(w, r, http.StatusServiceUnavailable, &ServiceUnavailableError{
-			Message: stoppedErr.Error(),
-		})
-		return
-	}
-
-	var unauthorizedErr *scheduler.UnauthorizedError
-	if stderrors.As(err, &unauthorizedErr) {
-		RespondError(w, r, http.StatusForbidden, &ForbiddenError{
-			Reason: unauthorizedErr.Error(),
-		})
-		return
-	}
-
-	var storageErr *scheduler.ErrStorageError
-	if stderrors.As(err, &storageErr) {
-		RespondError(w, r, http.StatusInternalServerError, &InternalServerError{
-			Message: storageErr.Error(),
-		})
+	if status, respErr, ok := schedulerErrorResponse(err); ok {
+		RespondError(w, r, status, respErr)
 		return
 	}
 
@@ -1702,6 +1626,68 @@ func (s *Server) handleServiceError(w http.ResponseWriter, r *http.Request, err 
 	RespondError(w, r, http.StatusInternalServerError, &InternalServerError{
 		Message: ErrMsgServerFailure,
 	})
+}
+
+// schedulerErrorAs finds a scheduler error of type T in err's chain. The engine
+// returns its errors as values; a pointer to one is matched too.
+func schedulerErrorAs[T error, P interface {
+	*T
+	error
+}](err error) (T, bool) {
+	var value T
+	if stderrors.As(err, &value) {
+		return value, true
+	}
+	var ptr P
+	if stderrors.As(err, &ptr) && ptr != nil {
+		return *ptr, true
+	}
+	return value, false
+}
+
+// schedulerErrorResponse maps a scheduler error that describes the request, or
+// the state of the job or scheduler it names, to its status and body. Any other
+// error, a storage failure included, reports false: its text is the operator's.
+func schedulerErrorResponse(err error) (int, error, bool) {
+	if e, ok := schedulerErrorAs[scheduler.JobNotFoundError](err); ok {
+		return http.StatusNotFound, &NotFoundError{Resource: e.Error()}, true
+	}
+	if e, ok := schedulerErrorAs[scheduler.HandlerNotFoundError](err); ok {
+		return http.StatusNotFound, &NotFoundError{Resource: e.Error()}, true
+	}
+	if e, ok := schedulerErrorAs[scheduler.JobAlreadyExistsError](err); ok {
+		return http.StatusConflict, &ConflictError{Message: e.Error()}, true
+	}
+	if e, ok := schedulerErrorAs[scheduler.InvalidJobError](err); ok {
+		// The engine names the status field when the request is well formed
+		// but the job is in the wrong state for it.
+		if e.Field == "status" {
+			return http.StatusConflict, &ConflictError{Message: e.Error()}, true
+		}
+		return http.StatusBadRequest, &ValidationError{Message: e.Error()}, true
+	}
+	if e, ok := schedulerErrorAs[scheduler.InvalidScheduleError](err); ok {
+		return http.StatusBadRequest, &ValidationError{Message: e.Error()}, true
+	}
+	if e, ok := schedulerErrorAs[scheduler.PlatformHandlerError](err); ok {
+		return http.StatusForbidden, &ForbiddenError{Reason: e.Error()}, true
+	}
+	if e, ok := schedulerErrorAs[scheduler.UnauthorizedError](err); ok {
+		return http.StatusForbidden, &ForbiddenError{Reason: e.Error()}, true
+	}
+	if _, ok := schedulerErrorAs[scheduler.JobTimeoutError](err); ok {
+		return http.StatusGatewayTimeout, &RequestTimeoutError{}, true
+	}
+	if e, ok := schedulerErrorAs[scheduler.MaxRetriesExceededError](err); ok {
+		// The last run's own error stays with the operator.
+		return http.StatusTooManyRequests, &InternalServerError{
+			Message: fmt.Sprintf("job %d exceeded max retries (%d)", e.JobID, e.MaxRetries),
+		}, true
+	}
+	if e, ok := schedulerErrorAs[scheduler.SchedulerStoppedError](err); ok {
+		return http.StatusServiceUnavailable, &ServiceUnavailableError{Message: e.Error()}, true
+	}
+	return 0, nil, false
 }
 
 // Custom error types

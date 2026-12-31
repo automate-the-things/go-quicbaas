@@ -99,6 +99,9 @@ func RenderUnit(spec *Spec) string {
 	// (go-quicbaas#1064). Its leftovers are SIGKILLed after it exits and
 	// swept on the next start.
 	b.WriteString("KillMode=mixed\n")
+	// The control group tree below the service belongs to the agent, so it
+	// can make a group per unit there and set the unit's limits in it.
+	b.WriteString("Delegate=yes\n")
 	b.WriteString("WorkingDirectory=%h/")
 	b.WriteString(spec.ResolvedDataDir())
 	b.WriteString("\n")
