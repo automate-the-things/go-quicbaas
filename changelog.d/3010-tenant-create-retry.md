@@ -18,3 +18,10 @@
   create is rolled back, and a create the engine refuses leaves the ID free.
   A create whose last write landed although a leader election hid the answer
   returns the tenant (#3010).
+- Creating a project in a tenant whose creation has not finished answers `409`
+  and makes nothing (#3010).
+- A self-registration that a leader election interrupts while its tenant is
+  created frees the tenant ID when the registration expires, not at the next
+  restart (#3010).
+- The default provider accounts of a tenant whose creation has not finished
+  are created when it finishes, not when the server starts (#3010).
