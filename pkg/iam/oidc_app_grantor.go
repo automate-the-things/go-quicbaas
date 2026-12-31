@@ -17,6 +17,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strings"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
@@ -150,7 +151,8 @@ func WithGrantorAuthorizer(resolve func() qrdbsdk.Authorizer) AppManagerOption {
 // permissions in tenantID, and the authorizer must allow the caller to use it
 // (authorizeScopeUse); the first one that is not refuses the request. OIDC
 // protocol scopes confer no authority and pass, as they do in
-// ResolveGrantedScopes.
+// ResolveGrantedScopes, and blanks around a scope do not count, as they do not
+// there.
 //
 // A service token (auth.IsUnboundTokenSubject) names no user. It is bounded by
 // the current scopes of its own application instead (authorizeServiceScopes);
@@ -169,7 +171,7 @@ func WithGrantorAuthorizer(resolve func() qrdbsdk.Authorizer) AppManagerOption {
 // for a user's token, and no application with the client_credentials grant for
 // a service token.
 func (m *AppManager) authorizeScopeGrant(ctx context.Context, tenantID, clientID string, scopes []string) error {
-	wanted := PermissionScopes(scopes)
+	wanted := PermissionScopes(trimScopes(scopes))
 	if len(wanted) == 0 {
 		return nil
 	}
@@ -257,10 +259,22 @@ func (m *AppManager) authorizeServiceScopes(ctx context.Context, clientID string
 	return nil
 }
 
-// scopeSet returns scopes as the set scopeCoveredByGrant reads.
+// trimScopes returns scopes without surrounding blanks and without the empty
+// ones, the names ResolveGrantedScopes issues for them.
+func trimScopes(scopes []string) []string {
+	out := make([]string, 0, len(scopes))
+	for _, scope := range scopes {
+		if scope = strings.TrimSpace(scope); scope != "" {
+			out = append(out, scope)
+		}
+	}
+	return out
+}
+
+// scopeSet returns scopes, trimmed, as the set scopeCoveredByGrant reads.
 func scopeSet(scopes []string) map[string]struct{} {
 	set := make(map[string]struct{}, len(scopes))
-	for _, scope := range scopes {
+	for _, scope := range trimScopes(scopes) {
 		set[scope] = struct{}{}
 	}
 	return set

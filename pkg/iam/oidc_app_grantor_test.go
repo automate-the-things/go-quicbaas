@@ -327,6 +327,62 @@ func TestRotateSecretGrantorGate_CoveredScopesRotate(t *testing.T) {
 	}
 }
 
+// TestAppGrantorGate_BlanksAroundScopes: token issuance trims a stored scope
+// and drops an empty one, so the gate decides on the same names. Blanks
+// neither refuse a caller that holds the scope nor get past a policy that
+// denies it, and the stored scopes stay as they are.
+func TestAppGrantorGate_BlanksAroundScopes(t *testing.T) {
+	t.Parallel()
+	stored := []string{" x:read\t", "", "  ", " openid "}
+	resolver := &fakePermissionResolver{client: newGrantorRBAC()}
+
+	t.Run("holder rotates and updates", func(t *testing.T) {
+		t.Parallel()
+		asked := &policyAuthorizer{}
+		mgr, app := scopedRotationTarget(t, resolver, stored, withAuthorizer(asked))
+		if _, err := mgr.RotateSecretInTenant(grantorContext("reader"), "tenant-1", app.ClientID); err != nil {
+			t.Fatalf("RotateSecretInTenant: %v", err)
+		}
+		if _, err := mgr.UpdateAppInTenant(grantorContext("reader"), "tenant-1", app.ClientID, UpdateAppOptions{Scopes: &stored}); err != nil {
+			t.Fatalf("UpdateAppInTenant: %v", err)
+		}
+		if want := []string{"x:read", "x:read"}; !slices.Equal(asked.asked, want) {
+			t.Fatalf("authorizer asked %q, want %q", asked.asked, want)
+		}
+		assertAppUnchanged(t, mgr, app.ClientID, "svc", stored)
+	})
+	t.Run("protocol and empty scopes confer nothing", func(t *testing.T) {
+		t.Parallel()
+		mgr, app := scopedRotationTarget(t, nil, stored[1:])
+		if _, err := mgr.RotateSecretInTenant(context.Background(), "tenant-1", app.ClientID); err != nil {
+			t.Fatalf("RotateSecretInTenant: %v", err)
+		}
+	})
+	t.Run("caller without the scope is refused", func(t *testing.T) {
+		t.Parallel()
+		mgr, app := scopedRotationTarget(t, resolver, stored)
+		rotated, err := mgr.RotateSecretInTenant(grantorContext("orchestrator-admin"), "tenant-1", app.ClientID)
+		assertRotationRefused(t, mgr, app, rotated, err)
+	})
+	t.Run("policy denies the scope", func(t *testing.T) {
+		t.Parallel()
+		denied := &policyAuthorizer{denied: map[string]error{"x:read": &qrdbsdk.ABACPolicyDeniedError{}}}
+		mgr, app := scopedRotationTarget(t, resolver, stored, withAuthorizer(denied))
+		rotated, err := mgr.RotateSecretInTenant(grantorContext("x-admin"), "tenant-1", app.ClientID)
+		assertRotationRefused(t, mgr, app, rotated, err)
+	})
+	t.Run("service application and its token", func(t *testing.T) {
+		t.Parallel()
+		f := newServiceRotation(t, stored, GrantTypeClientCredentials)
+		for _, carried := range []string{"x:read", " x:read "} {
+			ctx := serviceTokenContext("tenant-1", f.service.ClientID, carried)
+			if _, err := f.mgr.RotateSecretInTenant(ctx, "tenant-1", f.target.ClientID); err != nil {
+				t.Fatalf("RotateSecretInTenant with token scope %q: %v", carried, err)
+			}
+		}
+	})
+}
+
 func TestRotateSecretGrantorGate_FailsClosed(t *testing.T) {
 	t.Parallel()
 	failing := newGrantorRBAC()
