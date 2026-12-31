@@ -18,6 +18,8 @@ import (
 	"errors"
 	"testing"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+
 	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
@@ -89,5 +91,61 @@ func TestEmbeddedAppClient_ValidateCredentialsNeedsTenantsRead(t *testing.T) {
 	}
 	if valid, err := check("reader"); err != nil || !valid {
 		t.Fatalf("with tenants:read: got %v, %v, want true, nil", valid, err)
+	}
+}
+
+// TestEmbeddedAppClient_ValidateCredentialsIdentityOnlyCaller proves a caller
+// that carries only a verified identity, and no subject, needs tenants:read as
+// a bound subject does, that a bound subject is not replaced by the identity
+// beside it, and that a call with neither, the program that embeds the server,
+// is served.
+func TestEmbeddedAppClient_ValidateCredentialsIdentityOnlyCaller(t *testing.T) {
+	t.Parallel()
+	fixture := appcredstest.New(t)
+	tr, err := New(&mockQuicBaaSForAppsWithPolicy{
+		mockQuicBaaSForApps: &mockQuicBaaSForApps{apps: fixture.Apps},
+		policy:              iam.NewPolicyEngine(iam.PolicyEngineOptions{RBACAuthorizer: tenantsReadAuthorizer{}}),
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	identified := func(ctx context.Context, subject string) context.Context {
+		return qrdbsdk.WithIdentity(ctx, &qrdbsdk.Identity{Subject: subject, TenantID: appcredstest.Tenant})
+	}
+	named := func() context.Context {
+		return transport.ContextWithTenant(context.Background(), appcredstest.Tenant)
+	}
+	subject := func(id string) context.Context {
+		return auth.SubjectIntoContext(named(), interfaces.Subject{ID: id, TenantID: appcredstest.Tenant})
+	}
+
+	for _, tt := range []struct {
+		name   string
+		ctx    context.Context
+		served bool
+	}{
+		{"identity without the grant", identified(context.Background(), "stranger"), false},
+		{"identity without the grant, tenant named", identified(named(), "stranger"), false},
+		{"identity with the grant", identified(context.Background(), "reader"), true},
+		{"subject without the grant beside an identity with it", identified(subject("stranger"), "reader"), false},
+		{"subject with the grant beside an identity without it", identified(subject("reader"), "stranger"), true},
+		{"neither", named(), true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			for secret, want := range map[string]bool{fixture.ClientSecret(): true, "sk_guess": false} {
+				valid, err := iamsdk.NewAppClient(tr).ValidateCredentials(tt.ctx, appcredstest.Tenant, fixture.ClientID(), secret)
+				if tt.served {
+					if err != nil || valid != want {
+						t.Errorf("got %v, %v, want %v, nil", valid, err, want)
+					}
+					continue
+				}
+				var denied *PermissionDeniedError
+				if valid || !errors.As(err, &denied) {
+					t.Errorf("got %v, %v, want false and a permission refusal", valid, err)
+				}
+			}
+		})
 	}
 }
