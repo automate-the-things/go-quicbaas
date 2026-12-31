@@ -30,6 +30,12 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/signalbridge"
 )
 
+// The recipients' ACIs, in the form go-signal prints them.
+const (
+	opsACI   = "3f2b8c5e-9d41-4a77-b6e0-1c5d8a90ef12"
+	ghostACI = "c04d7a1b-52e8-4f39-8a6c-7be1f3d2905a"
+)
+
 // allowAll is a node authorizer that grants every permission.
 type allowAll struct{}
 
@@ -115,7 +121,7 @@ func TestOpen(t *testing.T) {
 
 	notifier, err := Open(ctx, cfg, allowAll{}, storedRoles{}, log)
 	require.NoError(t, err)
-	channel, err := notifier.Channel([]config.SDLCFirstResponderSignalRecipient{{ACI: "aci-ops", Subject: "ops"}})
+	channel, err := notifier.Channel([]config.SDLCFirstResponderSignalRecipient{{ACI: opsACI, Subject: "ops"}})
 	require.NoError(t, err)
 	require.True(t, channel.Secure(), "Signal is end-to-end encrypted")
 	require.NoError(t, notifier.Close())
@@ -128,18 +134,53 @@ func TestChannel(t *testing.T) {
 	notifier, err := New(sender, allowAll{}, storedRoles{"ops": {"operator"}})
 	require.NoError(t, err)
 	channel, err := notifier.Channel([]config.SDLCFirstResponderSignalRecipient{
-		{ACI: " aci-ops ", Subject: " ops "},
-		{ACI: "aci-ghost", Subject: "ghost"},
+		{ACI: " " + opsACI + " ", Subject: " ops "},
+		{ACI: ghostACI, Subject: "ghost"},
 	})
 	require.NoError(t, err)
 	require.NoError(t, channel.Deliver(context.Background(), notify.Notification{
 		TenantID: "t1", Key: "k", Severity: notify.SeverityWarning, Subject: "s",
 	}))
-	require.Equal(t, []string{"aci-ops"}, sender.sent)
+	require.Equal(t, []string{opsACI}, sender.sent)
 
-	for _, recipient := range []config.SDLCFirstResponderSignalRecipient{{Subject: "ops"}, {ACI: "aci-ops", Subject: " "}} {
+	for _, recipient := range []config.SDLCFirstResponderSignalRecipient{{Subject: "ops"}, {ACI: opsACI, Subject: " "}} {
 		_, err := notifier.Channel([]config.SDLCFirstResponderSignalRecipient{recipient})
 		require.ErrorContains(t, err, "signal_recipients[0] needs an aci and a subject")
 	}
 	require.NoError(t, notifier.Close(), "closing leaves the caller's sender alone")
+}
+
+// TestChannel_ParsesTheACI proves a recipient whose ACI is not a Signal account
+// ID is refused as the channel is built, by its index and without its value,
+// and that an upper-case ACI is sent to in its canonical form.
+func TestChannel_ParsesTheACI(t *testing.T) {
+	sender := &recordingSender{}
+	notifier, err := New(sender, allowAll{}, storedRoles{"ops": {"operator"}})
+	require.NoError(t, err)
+	for name, aci := range map[string]string{
+		"not a UUID":      "aci-ops",
+		"one digit short": opsACI[:len(opsACI)-1],
+		"not hexadecimal": "g" + opsACI[1:],
+		"PNI":             "PNI:" + opsACI,
+		"without hyphens": strings.ReplaceAll(opsACI, "-", ""),
+		"spaces inside":   strings.ReplaceAll(opsACI, "-", " "),
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := notifier.Channel([]config.SDLCFirstResponderSignalRecipient{
+				{ACI: ghostACI, Subject: "ghost"},
+				{ACI: aci, Subject: "ops"},
+			})
+			require.ErrorContains(t, err, "signal_recipients[1].aci must be a Signal account ID")
+			require.NotContains(t, err.Error(), aci, "the refusal repeats the value")
+		})
+	}
+
+	channel, err := notifier.Channel([]config.SDLCFirstResponderSignalRecipient{
+		{ACI: strings.ToUpper(opsACI), Subject: "ops"},
+	})
+	require.NoError(t, err)
+	require.NoError(t, channel.Deliver(context.Background(), notify.Notification{
+		TenantID: "t1", Key: "k", Severity: notify.SeverityWarning, Subject: "s",
+	}))
+	require.Equal(t, []string{opsACI}, sender.sent)
 }

@@ -29,6 +29,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/jeremyhahn/go-quicbaas/pkg/api"
 	xkmsresolver "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/trust/resolver"
 )
@@ -1230,8 +1232,10 @@ func (v *Validator) validateSDLCFirstResponder(cfg *SDLCFirstResponder) {
 		}
 		for j, recipient := range tenant.SignalRecipients {
 			rkey := key + ".signal_recipients[" + strconv.Itoa(j) + "]"
-			if strings.TrimSpace(recipient.ACI) == "" {
+			if aci := strings.TrimSpace(recipient.ACI); aci == "" {
 				v.addError(rkey+".aci", "is required")
+			} else if !isHyphenatedUUID(aci) {
+				v.addError(rkey+".aci", "must be a Signal account ID (a UUID with hyphens)")
 			}
 			if strings.TrimSpace(recipient.Subject) == "" {
 				v.addError(rkey+".subject", "must name the QuicBaaS user the ACI belongs to")
@@ -1244,6 +1248,19 @@ func (v *Validator) validateSDLCFirstResponder(cfg *SDLCFirstResponder) {
 	if usesSignal {
 		v.validateSDLCFirstResponderSignal(&cfg.Signal)
 	}
+}
+
+// isHyphenatedUUID reports whether s is a UUID in its 36-character form with
+// hyphens, the one form of a Signal ACI. uuid.Parse alone also takes a URN, a
+// UUID in braces and one without hyphens. The Signal library's own parser is
+// not used: the Go SDK links this package and must not link that library.
+func isHyphenatedUUID(s string) bool {
+	const hyphenatedLen = 36
+	if len(s) != hyphenatedLen {
+		return false
+	}
+	_, err := uuid.Parse(s)
+	return err == nil
 }
 
 // validateSDLCFirstResponderSignal checks the Signal account a tenant's

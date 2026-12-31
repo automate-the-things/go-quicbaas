@@ -31,6 +31,7 @@ import (
 	"os"
 	"strings"
 
+	"github.com/jeremyhahn/go-libsignal/pkg/protocol"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
@@ -83,7 +84,8 @@ func New(sender signalbridge.NotifySender, authorizer qrdbsdk.Authorizer,
 }
 
 // Channel is a tenant's Signal channel: one direct message to each recipient
-// the permission system lets receive the tenant's notifications.
+// the permission system lets receive the tenant's notifications. A recipient
+// whose ACI is not a Signal account ID is refused here, not at the first alert.
 func (n *Notifier) Channel(recipients []config.SDLCFirstResponderSignalRecipient) (notify.Channel, error) {
 	targets := make([]signalbridge.NotifyTarget, 0, len(recipients))
 	for i, recipient := range recipients {
@@ -92,8 +94,12 @@ func (n *Notifier) Channel(recipients []config.SDLCFirstResponderSignalRecipient
 		if aci == "" || subject == "" {
 			return nil, fmt.Errorf("signal_recipients[%d] needs an aci and a subject", i)
 		}
+		id, err := protocol.ServiceIdFromServiceIdString(aci)
+		if err != nil || id.Kind() != protocol.ServiceIdKindACI {
+			return nil, fmt.Errorf("signal_recipients[%d].aci must be a Signal account ID (a UUID with hyphens)", i)
+		}
 		targets = append(targets, signalbridge.NotifyTarget{
-			ConversationID: aci,
+			ConversationID: id.UUIDString(),
 			Kind:           signalbridge.ConversationDM,
 			SubjectID:      subject,
 		})
