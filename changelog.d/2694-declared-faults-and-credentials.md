@@ -1,0 +1,13 @@
+### Changed
+
+- **The SDLC declares its forge fault and its forge token to the engine (go-quicbaas#2694).**
+  `workspace.json` names the credential files a container holds in
+  `credential_files` (`name`, `path`, `https`), which replaces
+  `forge_token_file`; the forge token's path does not change. A container
+  image that reads `forge_token_file` itself must read the entry called
+  `forge-token`. In Go, `orchestration.RegisterFaultClass` declares a fault
+  class; `FaultForgeUnreachable` and `WorkspaceForgeCredentialFile` move to
+  `pkg/sdlc`, `sdlc.ErrForgeUnanswered` takes the place of
+  `orchestration.ErrForgeUnreachable`, and `NewWorkspaceSpecFiles` takes the
+  declared files. The `forge_unreachable` class on tasks and jobs does not
+  change.

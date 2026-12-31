@@ -2449,7 +2449,7 @@ func (c *fakeContainer) worktree(from string, args []string) (*orchestration.Exe
 func (c *fakeContainer) credentialTier(containerID string, spec *orchestration.ExecSpec) (handled bool, result *orchestration.ExecResult, err error) {
 	cmd := spec.Cmd
 	delivery := len(cmd) == 5 && cmd[0] == verificationShell && cmd[2] == deliverForgeCredentialScript
-	revocation := len(cmd) == 4 && cmd[0] == removeCommand && cmd[3] == orchestration.WorkspaceForgeCredentialFile
+	revocation := len(cmd) == 4 && cmd[0] == removeCommand && cmd[3] == WorkspaceForgeCredentialFile
 	if !delivery && !revocation {
 		return false, nil, nil
 	}
@@ -2464,7 +2464,7 @@ func (c *fakeContainer) credentialTier(containerID string, spec *orchestration.E
 		c.credentialRevoked++
 		return true, &orchestration.ExecResult{}, nil
 	}
-	if cmd[4] != orchestration.WorkspaceForgeCredentialFile || len(spec.Stdin) == 0 {
+	if cmd[4] != WorkspaceForgeCredentialFile || len(spec.Stdin) == 0 {
 		return true, nil, &InvalidInputError{Field: "cmd", Message: "a forge credential was delivered empty or off the credential tier"}
 	}
 	c.credential = bytes.Clone(spec.Stdin)
@@ -2571,7 +2571,7 @@ func (c *fakeContainer) authenticate(url string, config []string) *orchestration
 			Stderr: "Cloning into '" + path.Base(url) + "'...\ngit@forge.test: Permission denied (publickey).\r\n" +
 				"fatal: Could not read from remote repository.",
 		}
-	case orchestration.CheckoutCredentialForgeToken:
+	case orchestration.CheckoutCredentialHTTPS:
 		scoped := ""
 		if scope, ok := credentialScope(url); ok {
 			scoped = "credential." + scope + ".helper="

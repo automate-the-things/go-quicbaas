@@ -385,7 +385,7 @@ func TestFaultOutcome_OtherRequeueingClassesAreStillChargedAtTheBound(t *testing
 	t.Parallel()
 
 	third := faultOutcomeFor(&Task{ConsecutiveEnvironmentFaults: MaxConsecutiveEnvironmentFaults - 1},
-		EnvironmentFault{Class: FaultForgeUnreachable})
+		EnvironmentFault{Class: faultTestDependency})
 	if !third.bounded || third.refund {
 		t.Errorf("third forge fault = %+v, want bounded and charged", third)
 	}

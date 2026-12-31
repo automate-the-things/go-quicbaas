@@ -52,7 +52,7 @@ func heldOnTheEnvironment() *orchestration.Task {
 		ID: "task-env", TenantID: "acme", Status: orchestration.TaskStatusBlocked,
 		Attempts: 3, EnvironmentFaults: 3, AttemptBudget: 4,
 		BlockKind: orchestration.TaskBlockKindBlocked, BlockedReason: "forge down",
-		BlockFaultClass:  orchestration.FaultForgeUnreachable,
+		BlockFaultClass:  orchestration.FaultAgentInterrupted,
 		ConclusionReason: orchestration.TaskConcludedFaultBounded,
 	}
 }
@@ -81,8 +81,8 @@ func TestOrchestratorGetTask_CarriesFaultAndBudget(t *testing.T) {
 	want := map[string]any{
 		"attempts": float64(3), "charged_attempts": float64(0), "effective_budget": float64(4),
 		"environment_faults": float64(3), "conclusion_reason": "fault_bounded",
-		"fault_class": "forge_unreachable", "fault_origin": "environment",
-		"block_kind": "blocked", "block_fault_class": "forge_unreachable",
+		"fault_class": "agent_interrupted", "fault_origin": "environment",
+		"block_kind": "blocked", "block_fault_class": "agent_interrupted",
 	}
 	for key, value := range want {
 		if got[key] != value {
@@ -96,8 +96,8 @@ func TestOrchestratorGetTask_CarriesFaultAndBudget(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &sdkTask); err != nil {
 		t.Fatalf("decode into the SDK task: %v", err)
 	}
-	if sdkTask.FaultOrigin != "environment" || sdkTask.FaultClass != "forge_unreachable" ||
-		sdkTask.ConclusionReason != "fault_bounded" || sdkTask.BlockFaultClass != "forge_unreachable" ||
+	if sdkTask.FaultOrigin != "environment" || sdkTask.FaultClass != "agent_interrupted" ||
+		sdkTask.ConclusionReason != "fault_bounded" || sdkTask.BlockFaultClass != "agent_interrupted" ||
 		sdkTask.EffectiveBudget != 4 || sdkTask.ChargedAttempts != 0 || sdkTask.EnvironmentFaults != 3 {
 		t.Errorf("SDK task = %+v, want the server's accounting", sdkTask)
 	}

@@ -18,6 +18,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -159,7 +160,7 @@ func TestNewWorkspaceSpec_Refusals(t *testing.T) {
 // parent, the way the host that executes a session does.
 func writtenSpec(t *testing.T, spec WorkspaceSpec) (*WorkspaceSpecFiles, string) {
 	t.Helper()
-	files, err := NewWorkspaceSpecFiles(spec, false)
+	files, err := NewWorkspaceSpecFiles(spec, nil)
 	if err != nil {
 		t.Fatalf("NewWorkspaceSpecFiles: %v", err)
 	}
@@ -181,7 +182,7 @@ func TestWorkspaceSpecFiles_WritesTheSpecReadOnly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	files, err := NewWorkspaceSpecFiles(spec, true)
+	files, err := NewWorkspaceSpecFiles(spec, testTokenFile)
 	if err != nil {
 		t.Fatalf("NewWorkspaceSpecFiles: %v", err)
 	}
@@ -216,11 +217,9 @@ func TestWorkspaceSpecFiles_WritesTheSpecReadOnly(t *testing.T) {
 	if err := json.Unmarshal(raw, &decoded); err != nil {
 		t.Fatalf("decode spec: %v", err)
 	}
-	if decoded.ForgeTokenFile != WorkspaceForgeCredentialFile || files.Spec.ForgeTokenFile != WorkspaceForgeCredentialFile {
-		t.Fatalf("the spec must name the token file on the credential tier: %q", decoded.ForgeTokenFile)
-	}
-	if !strings.HasPrefix(decoded.ForgeTokenFile, WorkspaceCredentialDir+"/") {
-		t.Fatalf("token file %q is not under the credential tier %s", decoded.ForgeTokenFile, WorkspaceCredentialDir)
+	want := []WorkspaceCredentialFile{{Name: "token", Path: WorkspaceCredentialDir + "/token", HTTPS: true}}
+	if !slices.Equal(decoded.CredentialFiles, want) || !slices.Equal(files.Spec.CredentialFiles, want) {
+		t.Fatalf("credential files = %+v, want the spec to name the token file on the credential tier", decoded.CredentialFiles)
 	}
 	if decoded.Project.RepoURL != spec.Project.RepoURL || len(decoded.ContextRepos) != 2 ||
 		decoded.Branch.Name != "issue/7" || decoded.CheckoutRoot != WorkspaceCheckoutRoot {
@@ -243,7 +242,11 @@ func TestApplyWorkspaceSpec_MountsTheCredentialTierAsTmpfs(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, forge := range []bool{true, false} {
-		files, err := NewWorkspaceSpecFiles(spec, forge)
+		var credentials []WorkspaceCredentialFile
+		if forge {
+			credentials = testTokenFile
+		}
+		files, err := NewWorkspaceSpecFiles(spec, credentials)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -282,7 +285,7 @@ func TestWorkspaceSpecFiles_NoTokenWritesNoTokenFile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	spec.ForgeTokenFile = "stale"
+	spec.CredentialFiles = []WorkspaceCredentialFile{{Name: "stale"}}
 	files, dir := writtenSpec(t, spec)
 	if len(files.Files) != 1 {
 		t.Fatalf("files = %v, want the spec alone", files.Files)
@@ -295,8 +298,8 @@ func TestWorkspaceSpecFiles_NoTokenWritesNoTokenFile(t *testing.T) {
 	if err := json.Unmarshal(raw, &decoded); err != nil {
 		t.Fatal(err)
 	}
-	if decoded.ForgeTokenFile != "" {
-		t.Fatalf("the spec must not name a token file that is not there: %q", decoded.ForgeTokenFile)
+	if len(decoded.CredentialFiles) != 0 {
+		t.Fatalf("the spec must not name a token file that is not there: %+v", decoded.CredentialFiles)
 	}
 }
 
@@ -369,7 +372,7 @@ func TestWorkspaceSpecFiles_SSHWithoutAPinnedKeyIsRefused(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			spec.SSHHostKey = hostKey
-			files, decideErr := NewWorkspaceSpecFiles(spec, false)
+			files, decideErr := NewWorkspaceSpecFiles(spec, nil)
 			if decideErr == nil || files != nil {
 				t.Fatalf("an unpinned ssh checkout was decided: %+v", files)
 			}

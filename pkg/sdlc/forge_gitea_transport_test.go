@@ -29,8 +29,6 @@ import (
 	"sync"
 	"testing"
 	"time"
-
-	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
 
 // =============================================================================
@@ -257,7 +255,7 @@ func TestGiteaRead_ExhaustionIsTypedAndAttributedToTheForge(t *testing.T) {
 	if exhausted.Attempts != 3 || exhausted.Operation != "GetIssue" {
 		t.Errorf("exhausted = %+v, want 3 attempts at GetIssue", exhausted)
 	}
-	for _, sentinel := range []error{ErrForgeRetriesExhausted, ErrForgeUnanswered, ErrBackend, orchestration.ErrForgeUnreachable} {
+	for _, sentinel := range []error{ErrForgeRetriesExhausted, ErrForgeUnanswered, ErrBackend} {
 		if !errors.Is(err, sentinel) {
 			t.Errorf("error does not unwrap to %v", sentinel)
 		}
@@ -285,7 +283,7 @@ func TestGiteaRead_AnAnswerIsFinal(t *testing.T) {
 			if err == nil {
 				t.Fatal("expected an error")
 			}
-			if errors.Is(err, ErrForgeUnanswered) || errors.Is(err, orchestration.ErrForgeUnreachable) {
+			if isForgeFault(err) {
 				t.Errorf("an answer was classified as silence: %v", err)
 			}
 			if got := forge.count("GET " + issuePath); got != 1 {
@@ -310,7 +308,7 @@ func TestGiteaRead_TheCallersCancellationIsNotTheForge(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected an error")
 	}
-	if errors.Is(err, ErrForgeUnanswered) || errors.Is(err, orchestration.ErrForgeUnreachable) {
+	if isForgeFault(err) {
 		t.Errorf("a cancelled caller was attributed to the forge: %v", err)
 	}
 	if got := forge.count("GET " + issuePath); got != 1 {
@@ -468,7 +466,7 @@ func TestGiteaWrite_AWriteThatIsNotSafeToRepeatIsSentOnce(t *testing.T) {
 	if !errors.As(err, &unconfirmed) {
 		t.Fatalf("error = %v, want ForgeWriteUnconfirmedError", err)
 	}
-	if !errors.Is(err, orchestration.ErrForgeUnreachable) {
+	if !isForgeFault(err) {
 		t.Error("an unconfirmed write is not attributed to the forge")
 	}
 	if got := forge.count(key); got != 1 {
@@ -577,7 +575,7 @@ func TestGiteaMerge_UnansweredAndStillOpenIsNotReady(t *testing.T) {
 	if !errors.Is(err, ErrForgeNotReady) {
 		t.Fatalf("error = %v, want ErrForgeNotReady so the merge retry decides", err)
 	}
-	if !errors.Is(err, orchestration.ErrForgeUnreachable) {
+	if !isForgeFault(err) {
 		t.Error("the not-ready answer lost the unanswered merge behind it")
 	}
 }
@@ -694,7 +692,7 @@ func TestHooksMerge_ExhaustionOnUnansweredMergesIsTheForgesFault(t *testing.T) {
 	if !errors.Is(err, ErrMergeNotReadyExhausted) {
 		t.Fatalf("error = %v, want ErrMergeNotReadyExhausted", err)
 	}
-	if !errors.Is(err, orchestration.ErrForgeUnreachable) {
+	if !isForgeFault(err) {
 		t.Error("the exhausted merge retry lost the forge's fault")
 	}
 }
@@ -945,7 +943,7 @@ func TestCreatePullRequest_NeverAnsweredIsUnconfirmedAndBounded(t *testing.T) {
 	if !errors.As(err, &unconfirmed) {
 		t.Fatalf("error = %v, want ForgeWriteUnconfirmedError", err)
 	}
-	if !errors.Is(err, orchestration.ErrForgeUnreachable) {
+	if !isForgeFault(err) {
 		t.Error("an unconfirmed create is not attributed to the forge")
 	}
 	if got := forge.count("POST " + pullsPath); got != shortWrites.ReadAttempts {

@@ -1025,7 +1025,7 @@ type e2eExecCall struct {
 // forgeCredentialStep reports whether call is the runner delivering the forge
 // token to the container's credential tier, or revoking it from there.
 func (call e2eExecCall) forgeCredentialStep() bool {
-	return call.Cmd[len(call.Cmd)-1] == orchestration.WorkspaceForgeCredentialFile
+	return call.Cmd[len(call.Cmd)-1] == sdlc.WorkspaceForgeCredentialFile
 }
 
 func newE2EContainerRuntime() *e2eContainerRuntime {
@@ -1129,7 +1129,7 @@ func TestE2EContainerRuntime_TheForgeCredentialHelperReadsTheMountedToken(t *tes
 	}
 
 	helper := "!f(){ echo username=x-access-token; echo \"password=$(cat " +
-		orchestration.WorkspaceForgeCredentialFile + ")\"; }; f"
+		sdlc.WorkspaceForgeCredentialFile + ")\"; }; f"
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	res, err := rt.Exec(ctx, "c1", &orchestration.ExecSpec{

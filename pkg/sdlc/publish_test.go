@@ -157,7 +157,7 @@ func TestPublisher_TheForgeTokenTravelsAsAPathNeverAValue(t *testing.T) {
 	if pushCmd == "" {
 		t.Fatal("nothing was pushed")
 	}
-	tokenFile := orchestration.WorkspaceForgeCredentialFile
+	tokenFile := WorkspaceForgeCredentialFile
 	if !strings.Contains(pushCmd, tokenFile) {
 		t.Errorf("the push does not read the token file on the credential tier: %q", pushCmd)
 	}

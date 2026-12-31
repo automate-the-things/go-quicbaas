@@ -1068,9 +1068,16 @@ type WorkspaceCredentialError struct {
 	Cause error
 }
 
-// Error implements the error interface.
+// Error implements the error interface. The engine names an https credential
+// by its transport; the one the SDLC declares is the forge token, and that is
+// what the operator has to configure, so it is named here.
 func (e *WorkspaceCredentialError) Error() string {
-	return ErrRunner.Error() + ": project " + e.ProjectID + ": " + e.Cause.Error()
+	text := ErrRunner.Error() + ": project " + e.ProjectID + ": " + e.Cause.Error()
+	var missing *orchestration.CheckoutCredentialMissingError
+	if errors.As(e.Cause, &missing) && missing.Need == orchestration.CheckoutCredentialHTTPS {
+		text += " (the project's forge token)"
+	}
+	return text
 }
 
 // Unwrap returns the sentinels and the cause, so a caller may test the one

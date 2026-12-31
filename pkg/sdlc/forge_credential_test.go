@@ -66,8 +66,8 @@ func TestForgeAccess_TheForgeTokenReachesNoSpawnSurface(t *testing.T) {
 	if tier.TmpfsSizeBytes <= 0 {
 		t.Error("the credential tier is unsized, so it could take the container's whole memory budget")
 	}
-	if got := req.Workspace.Spec.Spec.ForgeTokenFile; got != orchestration.WorkspaceForgeCredentialFile {
-		t.Errorf("spec forge_token_file = %q, want %q on the tmpfs", got, orchestration.WorkspaceForgeCredentialFile)
+	if spec := req.Workspace.Spec.Spec; !namesForgeCredential(spec) {
+		t.Errorf("spec credential_files = %+v, want %q on the tmpfs", spec.CredentialFiles, WorkspaceForgeCredentialFile)
 	}
 }
 
@@ -128,9 +128,9 @@ func TestForgeCredential_DeliversOnStdinToAPrivateFileOnTheTmpfs(t *testing.T) {
 	if strings.Contains(cmd, "t0ken") || len(spec.Env) != 0 {
 		t.Fatalf("the token is on the command line or in the environment: %q %v", cmd, spec.Env)
 	}
-	if spec.Cmd[len(spec.Cmd)-1] != orchestration.WorkspaceForgeCredentialFile ||
-		!strings.HasPrefix(orchestration.WorkspaceForgeCredentialFile, orchestration.WorkspaceCredentialDir+"/") {
-		t.Fatalf("delivered to %q, want %s on the credential tier", spec.Cmd[len(spec.Cmd)-1], orchestration.WorkspaceForgeCredentialFile)
+	if spec.Cmd[len(spec.Cmd)-1] != WorkspaceForgeCredentialFile ||
+		!strings.HasPrefix(WorkspaceForgeCredentialFile, orchestration.WorkspaceCredentialDir+"/") {
+		t.Fatalf("delivered to %q, want %s on the credential tier", spec.Cmd[len(spec.Cmd)-1], WorkspaceForgeCredentialFile)
 	}
 	for _, want := range []string{"umask 077", "chmod 0400"} {
 		if !strings.Contains(cmd, want) {
@@ -295,7 +295,7 @@ func TestForgeCredential_RevokeRemovesTheFile(t *testing.T) {
 	if len(sent) != 1 {
 		t.Fatalf("execs = %d, want one", len(sent))
 	}
-	want := []string{"rm", "-f", "--", orchestration.WorkspaceForgeCredentialFile}
+	want := []string{"rm", "-f", "--", WorkspaceForgeCredentialFile}
 	if strings.Join(sent[0].Cmd, " ") != strings.Join(want, " ") || len(sent[0].Stdin) != 0 {
 		t.Fatalf("revoke sent %+v, want %v", sent[0], want)
 	}
@@ -459,7 +459,7 @@ func TestCloseSession_RevokesBeforeTheContainerGoes(t *testing.T) {
 
 	closeSession(context.Background(), job, "session-1", workspace)
 
-	want := []string{"exec rm -f -- " + orchestration.WorkspaceForgeCredentialFile, "close session-1"}
+	want := []string{"exec rm -f -- " + WorkspaceForgeCredentialFile, "close session-1"}
 	if got := agents.recorded(); strings.Join(got, "|") != strings.Join(want, "|") {
 		t.Fatalf("calls = %q, want %q", got, want)
 	}
