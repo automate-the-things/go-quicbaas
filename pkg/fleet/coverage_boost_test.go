@@ -241,26 +241,21 @@ func TestRuntimeContentBlocksToProto_EmptyInput(t *testing.T) {
 }
 
 // =============================================================================
-// enrollment.go readCredentials — permission denied error path
+// readCredentials — a store that cannot be opened
 // =============================================================================
 
-// TestReadCredentials_PermissionDeniedIsError exercises the os.ReadFile
-// error path when the credentials file exists but is unreadable.
-func TestReadCredentials_PermissionDeniedIsError(t *testing.T) {
+// TestReadCredentials_UnopenableStoreIsError: a regular file where the store
+// directory belongs is a read error, never "no credentials".
+func TestReadCredentials_UnopenableStoreIsError(t *testing.T) {
 	t.Parallel()
-	if os.Getuid() == 0 {
-		t.Skip("root bypasses file permissions")
-	}
-	dir := t.TempDir()
-	path := filepath.Join(dir, "credentials.json")
-	if err := os.WriteFile(path, []byte(`{}`), 0o000); err != nil {
+	path := filepath.Join(t.TempDir(), CredentialsDirName)
+	if err := os.WriteFile(path, []byte(`{}`), 0o600); err != nil {
 		t.Fatalf("WriteFile: %v", err)
 	}
-	t.Cleanup(func() { _ = os.Chmod(path, 0o600) })
 
-	_, _, err := readCredentials(path)
+	_, _, err := readCredentials(context.Background(), path)
 	if err == nil {
-		t.Fatal("expected error reading unreadable file")
+		t.Fatal("expected error opening a file as the store")
 	}
 	var readErr *EnrollmentCredentialsReadError
 	if !errors.As(err, &readErr) {

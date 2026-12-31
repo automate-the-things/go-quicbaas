@@ -28,14 +28,11 @@ import (
 // A pull request whose head moves leaves the previous head's CI runs behind.
 // Head pinning already stops the engine ACTING on one: the gate counts only
 // the checks bound to the delivery's head, and Complete refuses on a head that
-// moved. A displaced run is therefore waste rather than incorrectness, and for
-// a long time that was the argument for recording nothing about it.
-//
-// It is the wrong argument, and the measurement that settles it is from
-// 2026-09-12: a displaced run is still VISIBLE on the forge, and on Gitea
-// re-running one cancels the run on the REAL head. Two lanes found a run on an
-// older head, re-ran it, and paid a full CI cycle each. Nothing about the run
-// said it was obsolete, because nothing had ever written that down.
+// moved. A displaced run is therefore waste rather than incorrectness, and
+// recording nothing about it would still be wrong: it stays VISIBLE on the
+// forge, and on Gitea re-running one cancels the run on the REAL head. A
+// reader who finds a run on an older head and re-runs it pays a full CI cycle,
+// and nothing about the run itself says it is obsolete.
 //
 // So every displacement is recorded on the Delivery, together with what the
 // engine was actually able to do about it:
@@ -52,8 +49,8 @@ import (
 // THE RECORD IS THE POINT, NOT THE CANCELLATION. A cancel is attempted where
 // the platform has one and its failure is recorded rather than returned,
 // because a review gate must not fail on a courtesy call the forge refused.
-// What must never happen is a displacement that leaves no trace: that is the
-// state the two lanes were reading when they re-ran a stale run.
+// What must never happen is a displacement that leaves no trace: its reader
+// has no way to tell a stale run from the current one.
 
 // SupersessionDisposition says what became of a displaced CI run.
 type SupersessionDisposition string
@@ -270,8 +267,7 @@ func disposeRun(ctx context.Context, forge ForgeBackend, repo RepoRef, delivery 
 	// hands back an id this delivery has ALREADY displaced once. Cancelling it
 	// a second time is the failure this whole file exists for, committed by
 	// the engine rather than by a person: the id now addresses the run on the
-	// current head, and stopping that is the full CI cycle two lanes paid for
-	// on 2026-09-12.
+	// current head, and stopping that costs a full CI cycle.
 	if prior, displaced := delivery.SupersededRun(check.ForgeRunID); displaced {
 		return SupersessionOrphaned, "run `" + check.ForgeRunID + "` is already recorded as superseded on " +
 			shortSHA(prior.HeadSHA) + "; cancelling it again would stop the run on the current head"
