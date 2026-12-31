@@ -414,7 +414,7 @@ func unitCgroupParent(fd int) (string, error) {
 	if fd < 0 {
 		return "", nil
 	}
-	leaf, err := os.Readlink(filepath.Join("/proc/self/fd", strconv.Itoa(fd)))
+	leaf, err := os.Readlink("/proc/self/fd/" + strconv.Itoa(fd))
 	if err != nil {
 		return "", fmt.Errorf("resolve the unit's cgroup leaf: %w", err)
 	}
