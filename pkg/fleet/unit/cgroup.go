@@ -82,15 +82,8 @@ func (m *CgroupManager) Prepare(name string, limits Limits) (*os.File, error) {
 			return nil, err
 		}
 	}
-	// Units set no swap limit, so a leaf reused by a restart gets the kernel
-	// default back: a swap limit left on it would otherwise survive into the
-	// successor. The file exists only with swap accounting.
-	swapMax := filepath.Join(path, "memory.swap.max")
-	if _, err := os.Stat(swapMax); err == nil {
-		if err := m.write(path, "memory.swap.max", "max"); err != nil {
-			return nil, err
-		}
-	}
+	// memory.swap.max is left as the leaf has it: a unit's Limits carry no
+	// swap policy, so there is nothing to replace an existing setting with.
 	if limits.CPUMax != "" {
 		if err := m.write(path, "cpu.max", limits.CPUMax); err != nil {
 			return nil, err
