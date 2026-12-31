@@ -2088,3 +2088,37 @@ func TestCIDownloadStepsTimeOutAndRetryOnce(t *testing.T) {
 		}
 	}
 }
+
+// TestCIDownloadNamesComeFromTheProducer (#4677): a download step takes the
+// artifact name the producing job wrote to its outputs. A name built here
+// from github.run_attempt is this job's attempt: after a re-run of the
+// failed jobs alone it names an artifact no job of that attempt uploaded.
+func TestCIDownloadNamesComeFromTheProducer(t *testing.T) {
+	steps := ciDownloadSteps(t)
+	if len(steps) == 0 {
+		t.Fatal("ci.yml has no actions/download-artifact step")
+	}
+	for _, s := range steps {
+		// The artifact's name (or pattern) is the key under with:, not the
+		// step's own name.
+		var name string
+		for i, l := range s.lines {
+			if strings.TrimSpace(l) == "with:" {
+				with := ciDownloadStep{lines: s.lines[i+1:]}
+				name = with.key("name")
+				if name == "" {
+					name = with.key("pattern")
+				}
+				break
+			}
+		}
+		if name == "" {
+			t.Errorf("ci.yml:%d: download step names no artifact or pattern under with:", s.line)
+			continue
+		}
+		if strings.Contains(name, "github.run_attempt") {
+			t.Errorf("ci.yml:%d: download step builds the artifact name %q from github.run_attempt; "+
+				"take the producing job's output (needs.<job>.outputs.artifact) instead", s.line, name)
+		}
+	}
+}

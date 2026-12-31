@@ -816,13 +816,13 @@ func (eb *EncryptedBackend) ListVersions(ctx context.Context, path string) ([]*V
 	return result, nil
 }
 
-// Rollback restores a previous version as the current version.
-func (eb *EncryptedBackend) Rollback(ctx context.Context, path string, version int) error {
+// RollbackVersion returns the version it stored. It restores a previous version as the current version.
+func (eb *EncryptedBackend) RollbackVersion(ctx context.Context, path string, version int) (int, error) {
 	if path == "" {
-		return ErrInvalidPath
+		return 0, ErrInvalidPath
 	}
 	if ctx.Err() != nil {
-		return ctx.Err()
+		return 0, ctx.Err()
 	}
 
 	eb.mu.Lock()
@@ -831,16 +831,16 @@ func (eb *EncryptedBackend) Rollback(ctx context.Context, path string, version i
 	for attempt := 1; ; attempt++ {
 		versions, observedRaw, err := eb.loadVersionsRaw(ctx, path)
 		if err != nil {
-			return err
+			return 0, err
 		}
 
 		if version < 1 || version > versions.latest() {
-			return ErrVersionNotFound
+			return 0, ErrVersionNotFound
 		}
 
 		oldEntry := versions.find(version)
 		if oldEntry == nil || oldEntry.Deleted {
-			return ErrVersionDestroyed
+			return 0, ErrVersionDestroyed
 		}
 
 		// Create a new version that copies the old entry's encryption fields
@@ -871,15 +871,21 @@ func (eb *EncryptedBackend) Rollback(ctx context.Context, path string, version i
 		// not copied back from the stale history.
 		stored, err := eb.publishVersions(ctx, path, versions, observedRaw)
 		if err != nil {
-			return err
+			return 0, err
 		}
 		if stored {
-			return nil
+			return newVersion, nil
 		}
 		if attempt >= historyWriteAttempts {
-			return ErrWriteConflict
+			return 0, ErrWriteConflict
 		}
 	}
+}
+
+// Rollback restores a previous version as RollbackVersion does.
+func (eb *EncryptedBackend) Rollback(ctx context.Context, path string, version int) error {
+	_, err := eb.RollbackVersion(ctx, path, version)
+	return err
 }
 
 // Type returns the backend type identifier.

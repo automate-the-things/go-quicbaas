@@ -97,6 +97,21 @@ RUN --mount=type=secret,id=goproxy \
     go build -ldflags "-X main.Version=${gosec_version}" -o "${GOBIN}/gosec" github.com/securego/gosec/v2/cmd/gosec; \
     cd /; rm -rf /tmp/gosec; \
     "${GOBIN}/gosec" -version; \
+    # buf from source, as gosec. A floor is applied only when buf resolves to an older version: lowering a module lowers buf.
+    buf_version="$(pin BUF_VERSION)"; \
+    mkdir /tmp/buf; cd /tmp/buf; \
+    go mod init build.local/buf; \
+    go get "github.com/bufbuild/buf/cmd/buf@${buf_version}"; \
+    floors=""; \
+    for floor in $(pin GO_TOOL_DEPENDENCY_FLOORS); do \
+        have="$(go list -m -f '{{.Version}}' "${floor%@*}" 2>/dev/null || :)"; \
+        if [ -n "$have" ] && [ "$(printf '%s\n%s\n' "$have" "${floor#*@}" | sort -V | tail -n 1)" != "$have" ]; then floors="$floors $floor"; fi; \
+    done; \
+    if [ -n "$floors" ]; then go get $floors; fi; \
+    go get "github.com/bufbuild/buf/cmd/buf@${buf_version}"; \
+    go build -o "${GOBIN}/buf" github.com/bufbuild/buf/cmd/buf; \
+    cd /; rm -rf /tmp/buf; \
+    "${GOBIN}/buf" --version; \
     # trivy from source with the image's Go and the floors: the release binary links Go 1.27.4 and x/net v0.62.0.
     trivy_version="$(pin TRIVY_VERSION)"; \
     mkdir /tmp/trivy; cd /tmp/trivy; \
@@ -121,6 +136,8 @@ RUN --mount=type=secret,id=goproxy \
     git -c advice.detachedHead=false checkout -q FETCH_HEAD; \
     [ "$(git rev-parse HEAD)" = "${tofu_commit}" ] || { echo "OpenTofu checkout is not ${tofu_commit}" >&2; exit 1; }; \
     [ "$(cat version/VERSION)" = "${tofu_version#v}" ] || { echo "OpenTofu ${tofu_commit} is not ${tofu_version}" >&2; exit 1; }; \
+    # Go stamps the binary with the tag; untagged it reads v0.0.0, and the scan reports advisories the release fixed.
+    git tag "${tofu_version}"; \
     floors=""; \
     for floor in $(pin GO_TOOL_DEPENDENCY_FLOORS); do \
         if go list -m "${floor%@*}" >/dev/null 2>&1; then floors="$floors $floor"; fi; \

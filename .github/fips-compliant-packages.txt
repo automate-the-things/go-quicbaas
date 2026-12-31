@@ -9,9 +9,7 @@ github.com/jeremyhahn/go-quicbaas/pkg/api/rest
 github.com/jeremyhahn/go-quicbaas/pkg/api/rest/secureio
 github.com/jeremyhahn/go-quicbaas/pkg/api/rest/ui
 github.com/jeremyhahn/go-quicbaas/pkg/api/sealedwindow
-github.com/jeremyhahn/go-quicbaas/pkg/api/unix/messaging
 github.com/jeremyhahn/go-quicbaas/pkg/api/unix/objectstorage
-github.com/jeremyhahn/go-quicbaas/pkg/api/unix/scheduler
 github.com/jeremyhahn/go-quicbaas/pkg/apimodule
 github.com/jeremyhahn/go-quicbaas/pkg/auth
 github.com/jeremyhahn/go-quicbaas/pkg/auth/liveness
@@ -46,7 +44,6 @@ github.com/jeremyhahn/go-quicbaas/pkg/lease
 github.com/jeremyhahn/go-quicbaas/pkg/logger
 github.com/jeremyhahn/go-quicbaas/pkg/messaging
 github.com/jeremyhahn/go-quicbaas/pkg/metrics
-github.com/jeremyhahn/go-quicbaas/pkg/models
 github.com/jeremyhahn/go-quicbaas/pkg/ollama
 github.com/jeremyhahn/go-quicbaas/pkg/orchestration
 github.com/jeremyhahn/go-quicbaas/pkg/orchestration/inference
@@ -70,7 +67,6 @@ github.com/jeremyhahn/go-quicbaas/pkg/scheduler/handlers
 github.com/jeremyhahn/go-quicbaas/pkg/scheduler/storage/quicbaas
 github.com/jeremyhahn/go-quicbaas/pkg/seal
 github.com/jeremyhahn/go-quicbaas/pkg/server/devcluster
-github.com/jeremyhahn/go-quicbaas/pkg/server/mocks
 github.com/jeremyhahn/go-quicbaas/pkg/service
 github.com/jeremyhahn/go-quicbaas/pkg/service/mocks
 github.com/jeremyhahn/go-quicbaas/pkg/shards

@@ -35,12 +35,8 @@ import (
 // lifecycle.go — startService
 //
 // startService composes the QuicBaaS facade via the builder pattern.
-// The qrdb node must be initialised before startService (Phase E: the
-// legacy raftNode-only path is removed). These tests exercise the node
-// path by calling initStandaloneQRDBNode first.
-//
-// TODO Phase F: replace with real-engine integration tests that exercise
-// the full lifecycle (node init → startService → BaaS CRUD round-trip).
+// The qrdb node must be initialised before startService, so these tests
+// call initStandaloneQRDBNode first.
 // =============================================================================
 
 func TestServer_StartService_HappyPath(t *testing.T) {
@@ -214,10 +210,8 @@ func TestServer_Shutdown_TraversesQRDBClient(t *testing.T) {
 	require.NoError(t, srv.Shutdown(ctx))
 }
 
-// TestServer_Shutdown_TraversesRaftNode exercises the raftNode != nil
-// shutdown branch. The legacy standaloneRaftNode no longer exists; set
-// qrdbNode instead which triggers the node-close path.
-// TODO Phase F: exercise with a real running node.
+// TestServer_Shutdown_TraversesRaftNode shuts down a server whose qrdb node is
+// running, which takes the node-close path.
 func TestServer_Shutdown_TraversesRaftNode(t *testing.T) {
 	srv := withTempServer(t)
 	// qrdbNode is set and then shutdown via stopQRDBNode in the Shutdown path.

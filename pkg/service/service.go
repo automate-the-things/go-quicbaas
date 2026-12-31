@@ -1794,8 +1794,8 @@ type ServiceBuilder interface {
 
 	// WithMeasuredLaunch fills the container attestor seam with the
 	// measured-launch runtime (NewMeasuredLaunchRuntime) over the
-	// Verifier's own store, extending through the host's HostTPM. It and
-	// WithContainerAttestor are exclusive.
+	// Verifier's own store and the launch store, extending through the
+	// host's HostTPM. It and WithContainerAttestor are exclusive.
 	WithMeasuredLaunch(cfg MeasuredLaunchConfig) ServiceBuilder
 
 	// WithAttestationTrustAnchors sets the root certificates every
@@ -1818,6 +1818,10 @@ type ServiceBuilder interface {
 
 	// WithBackendManager sets the backend manager for object storage
 	WithBackendManager(backendManager catalog.BackendManager) ServiceBuilder
+
+	// WithKeyUseLogger sets the audit logger that records each use of a KMS
+	// key.
+	WithKeyUseLogger(logger KeyUseLogger) ServiceBuilder
 
 	// WithSecretReadAuthorizer sets the authorizer that decides whether a
 	// caller may have a secret read for it, as for a backend's credential
@@ -1904,6 +1908,7 @@ type serviceBuilder struct {
 	backendManager            catalog.BackendManager
 	secretReadAuthorizer      qrdbsdk.Authorizer
 	objectOverwriteAuthorizer qrdbsdk.Authorizer
+	keyUseLogger              KeyUseLogger
 	objectStoreConfigResolver config.ObjectStoreConfigResolver
 	workerManager             *catalog.WorkerManager
 	vectorService             VectorService
@@ -2058,6 +2063,11 @@ func (b *serviceBuilder) WithCatalogManager(catalogManager catalog.CatalogManage
 
 func (b *serviceBuilder) WithBackendManager(backendManager catalog.BackendManager) ServiceBuilder {
 	b.backendManager = backendManager
+	return b
+}
+
+func (b *serviceBuilder) WithKeyUseLogger(logger KeyUseLogger) ServiceBuilder {
+	b.keyUseLogger = logger
 	return b
 }
 
