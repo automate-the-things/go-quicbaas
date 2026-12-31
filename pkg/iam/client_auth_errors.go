@@ -55,22 +55,29 @@ func (e *clientStoreUnavailableError) Unwrap() error { return e.Cause }
 
 // isClientCredentialRefusal reports whether err says the presented client
 // credentials cannot be valid: no such client, a record that does not decode,
-// or a stored secret that must be rotated. Any other error says nothing about
-// the credentials.
+// or a stored secret that must be rotated. Any other error, a failed key
+// derivation among them, says nothing about the credentials.
 func isClientCredentialRefusal(err error) bool {
 	return dberrors.IsNotFound(err) ||
 		errors.As(err, new(*appRecordCorruptError)) ||
 		errors.Is(err, ErrSecretRotationRequired)
 }
 
+// clientAuthUnavailable reports whether err says the client could not be
+// checked at all, because its record could not be read or the key derivation
+// failed.
+func clientAuthUnavailable(err error) bool {
+	return errors.As(err, new(*clientStoreUnavailableError)) || errors.As(err, new(*secretDerivationError))
+}
+
 // clientCheckError is the error of a credential check that could not be made.
 // A finished context and an empty secret are returned as they are; everything
-// else is a store that could not be read.
+// else is a failed key derivation or a store that could not be read.
 func clientCheckError(clientID string, err error) error {
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ErrSecretEmpty) {
 		return err
 	}
-	if !errors.As(err, new(*clientStoreUnavailableError)) {
+	if !clientAuthUnavailable(err) {
 		err = &clientStoreUnavailableError{ClientID: clientID, Cause: err}
 	}
 	return dberrors.Wrap(err, dberrors.ErrUnavailable, "iam.app.validate_credentials")
@@ -84,12 +91,13 @@ func errString(err error) string {
 }
 
 // clientAuthOAuthError is the OAuth error for a failed client authentication:
-// server_error when the client store could not be read, so a client is never
-// told its credentials are wrong during an outage, and invalid_client for
-// every client-attributable failure (unknown, corrupt, empty, mismatched or
-// rotation-required), which stay indistinguishable from each other.
+// server_error when the client store could not be read or the key derivation
+// failed, so a client is never told its credentials are wrong during an outage,
+// and invalid_client for every client-attributable failure (unknown, corrupt,
+// empty, mismatched or rotation-required), which stay indistinguishable from
+// each other.
 func clientAuthOAuthError(err error) *OAuthError {
-	if errors.As(err, new(*clientStoreUnavailableError)) {
+	if clientAuthUnavailable(err) {
 		return NewOAuthError(ErrOAuthServerError, "client authentication is temporarily unavailable")
 	}
 	return NewOAuthError(ErrOAuthInvalidClient, "client authentication failed")

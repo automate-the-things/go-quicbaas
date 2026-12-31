@@ -76,8 +76,6 @@ func TestValidateClientCredentialsInTenant_RefusalsAreOneAnswer(t *testing.T) {
 				{"unknown client", "t1", "app_t1_absent", apps.mine.ClientSecret, false},
 				{"client of another tenant", "t1", apps.foreign.ClientID, apps.foreign.ClientSecret, false},
 				{"client whose stored secret is unusable", "t1", "app_t1_unusable", "sk_guess", false},
-				{"no tenant named, valid pair", "", apps.foreign.ClientID, apps.foreign.ClientSecret, true},
-				{"no tenant named, wrong secret", "", apps.foreign.ClientID, "sk_guess", false},
 			}
 			for _, tt := range tests {
 				t.Run(tt.name, func(t *testing.T) {
@@ -93,6 +91,44 @@ func TestValidateClientCredentialsInTenant_RefusalsAreOneAnswer(t *testing.T) {
 						t.Fatalf("the check cost %d derivations, want 1", derivations)
 					}
 				})
+			}
+		})
+	}
+}
+
+// TestValidateClientCredentialsInTenant_NoTenantIsInvalidInput proves a check
+// that names no tenant gives no verdict, whatever the pair and even when the
+// store is out.
+func TestValidateClientCredentialsInTenant_NoTenantIsInvalidInput(t *testing.T) {
+	storages := checkedStorages()
+	storages["backend, store outage"] = nil
+	for name, newStorage := range storages {
+		t.Run(name, func(t *testing.T) {
+			clientID, secret := "app_t2_any", "sk_do_not_repeat"
+			var m *AppManager
+			if newStorage == nil {
+				m = NewAppManager(NewBackendStorage(&failingKVStore{KVStore: newMockKVStore(),
+					err: &dberrors.QBError{Code: dberrors.ErrInternal, Op: "mock.get"}}), nil)
+			} else {
+				apps := newCheckedApps(t, newStorage())
+				m, clientID, secret = apps.AppManager, apps.foreign.ClientID, apps.foreign.ClientSecret
+			}
+			for _, presented := range []string{secret, "sk_guess"} {
+				var valid bool
+				var err error
+				derivations := countDerivations(t, func() {
+					valid, err = m.ValidateClientCredentialsInTenant(context.Background(), "", clientID, presented)
+				})
+				var qbErr *dberrors.QBError
+				if valid || !errors.As(err, &qbErr) || qbErr.Code != dberrors.ErrInvalidInput {
+					t.Fatalf("got %v, %v, want false and an ErrInvalidInput", valid, err)
+				}
+				if strings.Contains(err.Error(), presented) {
+					t.Fatal("the error text repeats the client secret")
+				}
+				if derivations != 0 {
+					t.Fatalf("the refusal cost %d derivations, want 0", derivations)
+				}
 			}
 		})
 	}
@@ -193,26 +229,24 @@ func TestValidateClientCredentialsInTenant_CorruptRecordIsNotValid(t *testing.T)
 func TestValidateClientCredentialsInTenant_FailureIsAnError(t *testing.T) {
 	const secret = "sk_do_not_repeat"
 	outage := &failingKVStore{KVStore: newMockKVStore(), err: &dberrors.QBError{Code: dberrors.ErrInternal, Op: "mock.get"}}
-	for name, tenantID := range map[string]string{"in tenant": "t1", "no tenant named": ""} {
-		t.Run("store outage, "+name, func(t *testing.T) {
-			m := NewAppManager(NewBackendStorage(outage), nil)
-			var valid bool
-			var err error
-			derivations := countDerivations(t, func() {
-				valid, err = m.ValidateClientCredentialsInTenant(context.Background(), tenantID, "app_t1_any", secret)
-			})
-			var qbErr *dberrors.QBError
-			if valid || !errors.As(err, &qbErr) || qbErr.Code != dberrors.ErrUnavailable {
-				t.Fatalf("got %v, %v, want false and an ErrUnavailable", valid, err)
-			}
-			if strings.Contains(err.Error(), secret) {
-				t.Fatal("the error text repeats the client secret")
-			}
-			if derivations != 0 {
-				t.Fatalf("an outage cost %d derivations, want 0", derivations)
-			}
+	t.Run("store outage", func(t *testing.T) {
+		m := NewAppManager(NewBackendStorage(outage), nil)
+		var valid bool
+		var err error
+		derivations := countDerivations(t, func() {
+			valid, err = m.ValidateClientCredentialsInTenant(context.Background(), "t1", "app_t1_any", secret)
 		})
-	}
+		var qbErr *dberrors.QBError
+		if valid || !errors.As(err, &qbErr) || qbErr.Code != dberrors.ErrUnavailable {
+			t.Fatalf("got %v, %v, want false and an ErrUnavailable", valid, err)
+		}
+		if strings.Contains(err.Error(), secret) {
+			t.Fatal("the error text repeats the client secret")
+		}
+		if derivations != 0 {
+			t.Fatalf("an outage cost %d derivations, want 0", derivations)
+		}
+	})
 
 	for name, newStorage := range checkedStorages() {
 		t.Run("canceled context, "+name, func(t *testing.T) {

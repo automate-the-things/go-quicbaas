@@ -1056,28 +1056,46 @@ func (s *BackendStorage) GetApp(ctx context.Context, clientID string) (*Applicat
 		return nil, err
 	}
 
-	var app Application
-	if err := json.Unmarshal(data, &app); err != nil {
-		return nil, &dberrors.QBError{Code: dberrors.ErrInternal, Op: "iam.app.get", Err: &appRecordCorruptError{ClientID: clientID, Cause: err}}
-	}
-
-	return &app, nil
+	return decodeApp("iam.app.get", clientID, data)
 }
 
 // GetAppByTenant retrieves an application by tenant and client ID. The named
-// tenant is authoritative: the read is scoped to that tenant's store, and a
-// record whose own TenantID disagrees is reported as not found. This is the
-// seam every management surface uses, so a client id minted for one tenant can
-// never address a client in another.
+// tenant is authoritative: only that tenant's store is read, under the
+// tenant's own key and, when that key does not exist, under the legacy global
+// key. A tenant encoded in the client ID is ignored, so it cannot hide the
+// record the named tenant holds. A record whose own TenantID or ClientID
+// disagrees with the request is reported as not found. This is the seam every
+// management surface uses, so a client id minted for one tenant can never
+// address a client in another.
 func (s *BackendStorage) GetAppByTenant(ctx context.Context, tenantID, clientID string) (*Application, error) {
-	app, err := s.GetApp(appTenantContext(ctx, tenantID), clientID)
+	const op = "iam.app.getbytenant"
+	ctx = appTenantContext(ctx, tenantID)
+	data, err := s.get(ctx, appKey(tenantID, clientID))
+	// Not-found only: a store fault or a sealed tenant fails closed instead of
+	// resolving a legacy copy.
+	if err != nil && dberrors.IsNotFound(err) {
+		data, err = s.get(ctx, legacyAppKey(clientID))
+	}
 	if err != nil {
 		return nil, err
 	}
-	if app.TenantID != tenantID {
-		return nil, &dberrors.QBError{Code: dberrors.ErrNotFound, Op: "iam.app.getbytenant"}
+	app, err := decodeApp(op, clientID, data)
+	if err != nil {
+		return nil, err
+	}
+	if app.TenantID != tenantID || app.ClientID != clientID {
+		return nil, &dberrors.QBError{Code: dberrors.ErrNotFound, Op: op}
 	}
 	return app, nil
+}
+
+// decodeApp decodes the stored record of clientID.
+func decodeApp(op, clientID string, data []byte) (*Application, error) {
+	var app Application
+	if err := json.Unmarshal(data, &app); err != nil {
+		return nil, &dberrors.QBError{Code: dberrors.ErrInternal, Op: op, Err: &appRecordCorruptError{ClientID: clientID, Cause: err}}
+	}
+	return &app, nil
 }
 
 // UpdateApp updates an existing application.
@@ -1310,80 +1328,38 @@ func (s *BackendStorage) CountTenantAppIndex(ctx context.Context, tenantID strin
 // longer applies and has been removed rather than left to mislead: it
 // described a rehash-on-auth this function never performed.
 func (s *BackendStorage) ValidateClientSecret(ctx context.Context, clientID, clientSecret string) (bool, error) {
-	// Cancellation is checked before any work: the derivation below is not
-	// cancellable, so a caller that has already gone away must not buy one.
-	if err := ctx.Err(); err != nil {
+	// This seam is reached before a caller's tenant is known, so the log names
+	// the tenant of the record, or the context's when there is no record.
+	tenantID := contextTenant(ctx)
+	if err := clientSecretCheckable(ctx, clientSecret); err != nil {
+		if errors.Is(err, ErrSecretEmpty) {
+			s.logClientAuthRefusal(clientID, tenantID, clientAuthReasonEmptySecret, err)
+		}
 		return false, err
-	}
-
-	if clientSecret == "" {
-		// Independent of stored state, so it probes nothing and costs nothing.
-		s.warnClientAuthFailed(clientID, contextTenant(ctx), clientAuthReasonEmptySecret)
-		return false, ErrSecretEmpty
 	}
 
 	app, err := s.GetApp(ctx, clientID)
-	if err != nil {
-		// ONLY a genuine not-found is equalized. A lookup miss that answered
-		// without deriving would leak which client IDs exist, so that one pays
-		// the same cost as a real verification.
-		//
-		// Every other GetApp error -- cancellation, deadline, a backend
-		// outage -- is propagated immediately and unequalized. Deriving for
-		// those would burn 600,000 uncancellable iterations for a caller that
-		// has already left, and during a storage incident it would add that
-		// cost to every failing authentication, amplifying the outage it is
-		// reacting to. Nor is there anything to hide: a backend failure is not
-		// a per-client signal, so answering fast reveals nothing about which
-		// client IDs exist (Codex review of #118).
-		//
-		// A record that does not decode IS a per-client signal (the id exists),
-		// so it is equalized like a missing one. A store outage is returned as
-		// clientStoreUnavailableError, so the token endpoint can answer
-		// server_error instead of telling the client its credentials are wrong.
-		switch {
-		case dberrors.IsNotFound(err):
-			_ = verifySecret(timingEqualizerDigest, clientSecret)
-			s.warnClientAuthFailed(clientID, contextTenant(ctx), clientAuthReasonUnknownClient)
-			return false, err
-		case errors.As(err, new(*appRecordCorruptError)):
-			_ = verifySecret(timingEqualizerDigest, clientSecret)
-			s.warnClientAuthFailed(clientID, contextTenant(ctx), clientAuthReasonRecordCorrupt)
-			return false, err
-		case errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded):
-			return false, err
-		default:
-			return false, &clientStoreUnavailableError{ClientID: clientID, Cause: err}
+	if err == nil {
+		// A record resolved out of a different tenant than the request was
+		// scoped to is reported, not refused: enforcement belongs to the
+		// tenant-named read seam (GetAppByTenant, which every management
+		// surface goes through), and the token endpoints derive their scope
+		// from the credential itself, so a mismatch here means the deployment
+		// holds a record whose namespace and tenant field disagree. That is
+		// the state go-quicbaas#644 created, and an operator who sees this
+		// line knows to re-enroll rather than to hunt for a broken token
+		// endpoint.
+		if tenantID != "" && app.TenantID != "" && app.TenantID != tenantID {
+			s.warnClientAuthTenantMismatch(clientID, tenantID, app.TenantID)
 		}
+		tenantID = app.TenantID
 	}
 
-	// A record resolved out of a different tenant than the request was scoped
-	// to is reported, not refused: enforcement belongs to the tenant-named read
-	// seam (GetAppByTenant, which every management surface goes through), and
-	// the token endpoints derive their scope from the credential itself, so a
-	// mismatch here means the deployment holds a record whose namespace and
-	// tenant field disagree. That is the state go-quicbaas#644 created, and an
-	// operator who sees this line knows to re-enroll rather than to hunt for a
-	// broken token endpoint.
-	if ctxTenant := contextTenant(ctx); ctxTenant != "" && app.TenantID != "" && app.TenantID != ctxTenant {
-		s.warnClientAuthTenantMismatch(clientID, ctxTenant, app.TenantID)
+	valid, reason, err := checkRecordSecret(app, err, clientID, clientSecret)
+	if !valid {
+		s.logClientAuthRefusal(clientID, tenantID, reason, err)
 	}
-
-	ok, err := verifyClientSecret(app.ClientSecret, clientSecret)
-	if err != nil {
-		// A pre-KDF digest already names itself, and names the remedy; a
-		// second, vaguer line would only bury it.
-		if errors.Is(err, ErrSecretRotationRequired) {
-			warnRotationRequired(s.logger, clientID)
-		} else {
-			s.warnClientAuthFailed(clientID, app.TenantID, clientAuthReasonSecretUnusable)
-		}
-		return false, err
-	}
-	if !ok {
-		s.warnClientAuthFailed(clientID, app.TenantID, clientAuthReasonSecretMismatch)
-	}
-	return ok, nil
+	return valid, err
 }
 
 // Reasons a client authentication was refused. They name the check that
@@ -1397,7 +1373,22 @@ const (
 	clientAuthReasonSecretUnusable = "stored client_secret unusable"
 	clientAuthReasonTenantMismatch = "tenant mismatch"
 	clientAuthReasonRecordCorrupt  = "client record does not decode"
+
+	// The key derivation failed, so the secret was not checked.
+	clientAuthReasonDerivationFailed = "key derivation failed"
 )
+
+// logClientAuthRefusal implements clientAuthRefusalLogger. A pre-KDF digest
+// already names itself, and names the remedy; a second, vaguer line would only
+// bury it. A store failure has no reason and is not logged here.
+func (s *BackendStorage) logClientAuthRefusal(clientID, tenantID, reason string, err error) {
+	switch {
+	case errors.Is(err, ErrSecretRotationRequired):
+		warnRotationRequired(s.logger, clientID)
+	case reason != "":
+		s.warnClientAuthFailed(clientID, tenantID, reason)
+	}
+}
 
 // warnClientAuthFailed records which check refused a client authentication.
 //

@@ -288,7 +288,12 @@ func HashClientSecret(secret *secure.Secret) (string, error) {
 	return deriveSecretHash(string(plaintext))
 }
 
-// deriveKey runs the KDF and hands the result back in protected memory.
+// deriveKey is the one way this package runs the KDF. It is a variable so a
+// test that does not run in parallel can count derivations or make one fail;
+// production code must never reassign it.
+var deriveKey = derivePBKDF2Key
+
+// derivePBKDF2Key runs the KDF and hands the result back in protected memory.
 //
 // crypto/pbkdf2 allocates and returns an ordinary slice, and there is no
 // variant that writes into a caller's buffer, so the derived key does exist
@@ -298,7 +303,7 @@ func HashClientSecret(secret *secure.Secret) (string, error) {
 // repository uses for key material (pkg/api/rest/secureio, pkg/service).
 //
 // The caller owns the returned buffer and must Destroy it.
-func deriveKey(secret string, salt []byte, iterations int) (*secure.Buffer, error) {
+func derivePBKDF2Key(secret string, salt []byte, iterations int) (*secure.Buffer, error) {
 	raw, err := pbkdf2.Key(sha256.New, secret, salt, iterations, pbkdf2KeyLength)
 	if err != nil {
 		return nil, err
@@ -395,17 +400,44 @@ func compareSecretHash(stored, secret string) bool {
 // factor. Only compareSecretHash and the tests that prove the production
 // factor call it.
 func compareSecretHashAt(stored, secret string, workFactor int) bool {
+	// Deriving failed means nothing was compared. Reporting a mismatch keeps
+	// the caller fail-closed; one that must tell the two apart calls
+	// checkSecretHashAt.
+	matched, err := checkSecretHashAt(stored, secret, workFactor)
+	return err == nil && matched
+}
+
+// secretDerivationError reports that the key derivation of a client secret
+// check failed, so nothing was compared and nothing is known about the secret.
+// Its text names neither the secret, the stored digest nor the cause: the
+// cause is for errors.Is and errors.As only.
+type secretDerivationError struct{ Cause error }
+
+// Error implements the error interface.
+func (e *secretDerivationError) Error() string {
+	return "iam: client secret could not be checked: key derivation failed"
+}
+
+// Unwrap returns the KDF failure.
+func (e *secretDerivationError) Unwrap() error { return e.Cause }
+
+// checkSecretHash reports whether secret derives to the stored digest, as
+// compareSecretHash does, and returns a secretDerivationError when the
+// derivation failed. A digest that does not parse is a mismatch.
+func checkSecretHash(stored, secret string) (bool, error) {
+	return checkSecretHashAt(stored, secret, kdfWorkFactor)
+}
+
+// checkSecretHashAt is checkSecretHash accepting exactly the given work factor.
+func checkSecretHashAt(stored, secret string, workFactor int) (bool, error) {
 	digest, err := parseSecretHashAt(stored, workFactor)
 	if err != nil {
-		return false
+		return false, nil
 	}
 
 	candidate, err := deriveKey(secret, digest.salt, digest.iterations)
 	if err != nil {
-		// Deriving failed, so nothing was compared. Reporting a mismatch keeps
-		// the caller fail-closed, which is the same direction every other
-		// unusable-input path in this file takes.
-		return false
+		return false, &secretDerivationError{Cause: err}
 	}
 	defer candidate.Destroy()
 
@@ -414,5 +446,5 @@ func compareSecretHashAt(stored, secret string, workFactor int) bool {
 	defer secure.Wipe(digest.key)
 
 	//secure:unborrowed injected-interface ConstantTimeCompare reads the protected candidate without retaining it.
-	return subtle.ConstantTimeCompare(candidate.Bytes(), digest.key) == 1
+	return subtle.ConstantTimeCompare(candidate.Bytes(), digest.key) == 1, nil
 }

@@ -18,22 +18,28 @@ import (
 	"errors"
 	"testing"
 
+	secure "github.com/jeremyhahn/go-xkms/sdk/go/secure"
+
 	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 )
 
-// countDerivations swaps verifySecret for a counting wrapper for the duration
-// of run and returns how many derivations run paid.
+// countDerivations swaps deriveKey for a counting wrapper for the duration of
+// run and returns how many derivations run paid. Each must be at the accepted
+// work factor, or it would not cost what the others do.
 func countDerivations(t *testing.T, run func()) int {
 	t.Helper()
-	real := verifySecret
-	t.Cleanup(func() { verifySecret = real })
+	real := deriveKey
+	t.Cleanup(func() { deriveKey = real })
 	calls := 0
-	verifySecret = func(stored, secret string) bool {
+	deriveKey = func(secret string, salt []byte, iterations int) (*secure.Buffer, error) {
 		calls++
-		return real(stored, secret)
+		if iterations != kdfWorkFactor || len(salt) != pbkdf2SaltLength {
+			t.Errorf("derived at %d iterations over a %d byte salt, want %d and %d", iterations, len(salt), kdfWorkFactor, pbkdf2SaltLength)
+		}
+		return real(secret, salt, iterations)
 	}
 	run()
-	verifySecret = real
+	deriveKey = real
 	return calls
 }
 
