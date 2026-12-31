@@ -185,6 +185,24 @@ exposes it. Its place in the design is in
   unprivileged container. Its state lives under
   `<work-dir>/containers`, and the work-dir lock keeps a second agent off
   that directory.
+- **A unit can run as a container.** `containerruntime.UnitRunner` starts a
+  container unit for the unit supervisor (`pkg/fleet/unit`); the agent does
+  not build one yet. A unit is refused, never run with less, when the node
+  cannot enforce what it asks for:
+  - Its image is pinned by digest, its root is read-only, every capability is
+    dropped, and its processes and CPU are bounded (`ErrUnitUnconfined`).
+  - Its network is `none`, or `host` for a broker. Any other network and any
+    published port is refused (`ErrNetworkUnsupported`).
+  - Only a broker has host devices (`ErrDevicePassthroughDenied`). It gets the
+    node and one device cgroup rule of each device it names. A path that is a
+    symbolic link or no device node is refused.
+  - A volume it claims is attached before its container is created and released
+    after the container is removed. When the removal fails the volume stays
+    attached. A runner with no volumes seam refuses the unit
+    (`ErrVolumeUnsupported`).
+  - When processes run in the cgroup its container needs, the runner looks for
+    the unit's container that an earlier agent left. A dead one is removed and
+    the launch tried once more. A live one fails the launch and is not killed.
 - **FIPS is unaffected.** `TestFIPSModuleUnaffectedByTheRuntime` re-executes
   a cgo binary that links the runtime with `GODEBUG=fips140=on` and checks
   that the Go-native module is enabled.
