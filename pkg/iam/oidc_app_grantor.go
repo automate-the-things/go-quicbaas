@@ -72,7 +72,7 @@ func (e *ScopeNotGrantableError) Unwrap() error {
 // target of a secret rotation holds, permission scopes but the caller's
 // authority could not be resolved: no identity in the context, no qrdb RBAC
 // client, an RBAC error, no authorizer, an authorizer that could not decide,
-// or, for a bearer-token caller, no user lookup, a lookup error, no stored
+// no known deny rules for a wildcard scope, or, for a bearer-token caller, no user lookup, a lookup error, no stored
 // user or, when the token names no user, no service application. The gate fails closed, so the request is refused
 // and the application is unchanged.
 type GrantorUnresolvedError struct {
@@ -141,6 +141,18 @@ func WithGrantorPermissions(resolver PermissionResolver) AppManagerOption {
 func WithGrantorAuthorizer(resolve func() qrdbsdk.Authorizer) AppManagerOption {
 	return func(m *AppManager) {
 		m.grantorAuthorizer = resolve
+	}
+}
+
+// WithGrantorDenyRules sets the deny rules the grantor gate checks a wildcard
+// scope against, so that a policy that denies a permission nobody registered
+// counts too. resolve is called on each request and returns the rules of the
+// set the authorizer applies, or nil while they are not known. Without it, or
+// while it returns nil, an application update that submits a wildcard scope,
+// or a secret rotation for an application that holds one, is refused.
+func WithGrantorDenyRules(resolve func() *DenyRuleSet) AppManagerOption {
+	return func(m *AppManager) {
+		m.grantorDenyRules = resolve
 	}
 }
 
@@ -284,7 +296,9 @@ func scopeSet(scopes []string) map[string]struct{} {
 // scope in tenantID. The permission lists name what roles and tokens grant;
 // only the authorizer also applies the policies that deny a permission. A
 // wildcard scope is asked as every registered permission it stands for, so one
-// denied member refuses it.
+// denied member refuses it, and then checked against the live deny rules
+// (authorizeUnregistered), because it also covers permissions that are not
+// registered.
 //
 // The authorizer gets the identity as the transport bound it, with its own
 // roles and scope grants, not the copy whose roles authorizeScopeGrant
@@ -330,6 +344,30 @@ func (m *AppManager) authorizeScopeUse(ctx context.Context, tenantID, clientID s
 			}
 			return &GrantorUnresolvedError{ClientID: clientID, Reason: "authorization failed", Cause: err}
 		}
+		if err := m.authorizeUnregistered(tenantID, clientID, scope, registered); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// authorizeUnregistered refuses a wildcard scope while a live deny rule can
+// match a permission that the scope covers and that is not in registered. A
+// concrete scope passes: the authorizer was asked for it. Deny rules that are
+// not known refuse a wildcard scope as unresolved.
+func (m *AppManager) authorizeUnregistered(tenantID, clientID, scope string, registered []qrdbsdk.Permission) error {
+	if !isWildcardPermission(qrdbsdk.Permission(scope)) {
+		return nil
+	}
+	var rules *DenyRuleSet
+	if m.grantorDenyRules != nil {
+		rules = m.grantorDenyRules()
+	}
+	if rules == nil {
+		return &GrantorUnresolvedError{ClientID: clientID, Reason: "no deny rules"}
+	}
+	if rules.deniesUnregistered(tenantID, scope, registered) {
+		return &ScopeNotGrantableError{ClientID: clientID, Scope: scope}
 	}
 	return nil
 }

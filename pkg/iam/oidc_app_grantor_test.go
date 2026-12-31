@@ -79,13 +79,19 @@ func withAuthorizer(a qrdbsdk.Authorizer) AppManagerOption {
 	return WithGrantorAuthorizer(func() qrdbsdk.Authorizer { return a })
 }
 
+// withDenyRules sets rules as the live deny rules; nil is a set that was never
+// published.
+func withDenyRules(rules *DenyRuleSet) AppManagerOption {
+	return WithGrantorDenyRules(func() *DenyRuleSet { return rules })
+}
+
 // newGrantorTestApp registers a client-credentials app in tenant-1 on an
 // AppManager whose grantor gate reads resolver and asks an authorizer that
 // allows. extra options apply last, so they can replace that authorizer.
 func newGrantorTestApp(t *testing.T, resolver PermissionResolver, extra ...AppManagerOption) (*AppManager, AppStorage, *Application) {
 	t.Helper()
 	storage := NewMemoryStorage()
-	opts := []AppManagerOption{withAuthorizer(&policyAuthorizer{})}
+	opts := []AppManagerOption{withAuthorizer(&policyAuthorizer{}), withDenyRules(NewDenyRuleSet(nil))}
 	if resolver != nil {
 		opts = append(opts, WithGrantorPermissions(resolver))
 	}
@@ -1162,5 +1168,61 @@ func TestDenyRuleSet_Tenants(t *testing.T) {
 				t.Fatalf("policy of %q in %q = %v, want %v", tc.policyTenant, tc.tenantID, got, tc.want)
 			}
 		})
+	}
+}
+
+// TestAppGrantorGate_WildcardDenyRules proves the gate checks a wildcard scope
+// against the live deny rules, on a rotation and on an update that submits it,
+// refuses it while they are not known, and does not apply them to a concrete
+// scope.
+func TestAppGrantorGate_WildcardDenyRules(t *testing.T) {
+	t.Parallel()
+	refund := NewDenyRuleSet([]*qrdbsdk.ABACPolicy{denyPolicy("tenant-1", qrdbsdk.ABACEffectDeny, []string{"refund"}, []string{"orders"})})
+	for name, tc := range map[string]struct {
+		scope string
+		opt   AppManagerOption
+		want  error
+	}{
+		"denied under the resource wildcard": {"orders:*", withDenyRules(refund), ErrScopeNotGrantable},
+		"denied under the full wildcard":     {"*:*", withDenyRules(refund), ErrScopeNotGrantable},
+		"deny on another resource":           {"invoices:*", withDenyRules(refund), nil},
+		"no deny rules":                      {"orders:*", withDenyRules(NewDenyRuleSet(nil)), nil},
+		"rules never published":              {"orders:*", withDenyRules(nil), ErrGrantorUnresolved},
+		"no option":                          {"orders:*", WithGrantorDenyRules(nil), ErrGrantorUnresolved},
+		"concrete scope":                     {"orders:read", withDenyRules(refund), nil},
+		"concrete scope, never published":    {"orders:read", withDenyRules(nil), nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			rbac := newGrantorRBAC()
+			rbac.permsByRole["super"] = []string{"*:*"}
+			mgr, app := scopedRotationTarget(t, &fakePermissionResolver{client: rbac}, []string{tc.scope}, tc.opt)
+
+			scopes := []string{tc.scope}
+			_, err := mgr.UpdateAppInTenant(grantorContext("super"), "tenant-1", app.ClientID, UpdateAppOptions{Scopes: &scopes})
+			checkDenyRulesOutcome(t, "update", err, tc.want, tc.scope)
+			_, err = mgr.RotateSecretInTenant(grantorContext("super"), "tenant-1", app.ClientID)
+			checkDenyRulesOutcome(t, "rotation", err, tc.want, tc.scope)
+
+			if _, err = mgr.ValidateClient(context.Background(), app.ClientID, app.ClientSecret); (err == nil) != (tc.want != nil) {
+				t.Fatalf("former secret: err = %v, want it to hold only after a refusal", err)
+			}
+		})
+	}
+}
+
+// checkDenyRulesOutcome fails unless err is want, and names scope when it is a
+// refusal of the scope.
+func checkDenyRulesOutcome(t *testing.T, call string, err, want error, scope string) {
+	t.Helper()
+	var refused *ScopeNotGrantableError
+	var unresolved *GrantorUnresolvedError
+	isRefused, isUnresolved := errors.As(err, &refused), errors.As(err, &unresolved)
+	// The two sentinels share a code and match each other, so the types decide.
+	if (err == nil) != (want == nil) || isRefused != (want == ErrScopeNotGrantable) || isUnresolved != (want == ErrGrantorUnresolved) {
+		t.Fatalf("%s err = %v, want %v", call, err, want)
+	}
+	if isRefused && refused.Scope != scope {
+		t.Fatalf("%s refused scope %q, want %q", call, refused.Scope, scope)
 	}
 }

@@ -409,11 +409,14 @@ func (s *Server) initializeIAMComponents() (service.IAMComponents, error) {
 	// The grantor gate on application updates and secret rotations reads the
 	// caller's qrdb effective permissions through the same late-bound resolver
 	// token issuance uses, and asks the node's authorizer, so that policies
-	// that deny a permission count.
+	// that deny a permission count. The live deny rules cover what the
+	// authorizer cannot be asked: a permission nobody registered that a
+	// wildcard scope stands for.
 	appManager := iam.NewAppManager(backendStorage, tenantManager,
 		iam.WithGrantorPermissions(&serverPermissionResolver{server: s}),
 		iam.WithGrantorUsers(identityStore),
-		iam.WithGrantorAuthorizer(s.storedUserNodeAuthorizer))
+		iam.WithGrantorAuthorizer(s.storedUserNodeAuthorizer),
+		iam.WithGrantorDenyRules(s.liveDenyRules))
 
 	// Create the audit logger backed by the embedded qrdb node's audit chain
 	// (node_audit_logger.go) — the ONE audit plane every subsystem emits

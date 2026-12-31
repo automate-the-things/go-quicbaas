@@ -63,7 +63,11 @@ func (a *qrdbABACSync) Sync(ctx context.Context) error {
 	if reloader == nil {
 		// The node was constructed without WithABACLiveReload and has no
 		// policies to reload into -- nothing to do (matches qrdb's own
-		// zero-overhead-when-unconfigured contract).
+		// zero-overhead-when-unconfigured contract). Its deny rules are
+		// therefore known: there are none.
+		a.server.abacPolicyMu.Lock()
+		defer a.server.abacPolicyMu.Unlock()
+		a.server.abacDenyRules = iam.NewDenyRuleSet(nil)
 		return nil
 	}
 
@@ -87,17 +91,29 @@ func (a *qrdbABACSync) Sync(ctx context.Context) error {
 		converted = append(converted, sealedTenantDenyPolicy(tenantID))
 	}
 
-	// The live set and its attribution are published together: a PEP
-	// decision and its attribution (AuthorizeAttributed) hold the read lock,
-	// so neither sees one set's decision with another set's attribution.
+	// The live set, its attribution and its deny rules are published
+	// together: a PEP decision and its attribution (AuthorizeAttributed) hold
+	// the read lock, so neither sees one set's decision with another set's
+	// attribution. A refused reload leaves all three as they were.
 	attribution := newABACAllowAttribution(converted)
+	denyRules := iam.NewDenyRuleSet(converted)
 	a.server.abacPolicyMu.Lock()
 	defer a.server.abacPolicyMu.Unlock()
 	if err := reloader.Reload(converted); err != nil {
 		return err
 	}
 	a.server.abacAllowAttribution.Store(attribution)
+	a.server.abacDenyRules = denyRules
 	return nil
+}
+
+// liveDenyRules returns the deny rules of the live policy set, or nil before
+// the first ABAC sync. It waits for a running reload, so a caller the node's
+// authorizer decided under a new set never gets the rules of the former one.
+func (s *Server) liveDenyRules() *iam.DenyRuleSet {
+	s.abacPolicyMu.RLock()
+	defer s.abacPolicyMu.RUnlock()
+	return s.abacDenyRules
 }
 
 // policiesToABAC converts the stored policies for qrdb's ABAC engine. A

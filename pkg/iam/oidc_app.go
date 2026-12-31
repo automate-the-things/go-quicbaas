@@ -49,6 +49,10 @@ type AppManager struct {
 	// nil or returns nil, an update or rotation that involves permission
 	// scopes is refused.
 	grantorAuthorizer func() qrdbsdk.Authorizer
+	// grantorDenyRules returns the live deny rules the grantor gate checks a
+	// wildcard scope against. When it is nil or returns nil, an update or
+	// rotation that involves a wildcard scope is refused.
+	grantorDenyRules func() *DenyRuleSet
 }
 
 // NewAppManager creates a new application manager.

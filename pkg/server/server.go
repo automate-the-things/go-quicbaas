@@ -316,11 +316,15 @@ type Server struct {
 	// abacAllowAttribution names the policy behind an ABAC allow on the
 	// PEP check path; the ABAC sync replaces it after every reload.
 	abacAllowAttribution atomic.Pointer[abacAllowAttribution]
-	// abacPolicyMu serializes an ABAC reload (the live policy set and its
-	// attribution, published together under the write lock) against a PEP
+	// abacPolicyMu serializes an ABAC reload (the live policy set, its
+	// attribution and its deny rules, published together under the write lock) against a PEP
 	// decision and its attribution (read together under the read lock), so
 	// an allow names a policy from the set that decided it.
 	abacPolicyMu sync.RWMutex
+	// abacDenyRules is the deny rules of the live policy set, nil until the
+	// first ABAC sync. abacPolicyMu guards it; the sync replaces it with the
+	// set, and liveDenyRules reads it.
+	abacDenyRules *iam.DenyRuleSet
 
 	// Functional options provided at construction time
 	opts serverOptions
