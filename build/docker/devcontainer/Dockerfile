@@ -97,6 +97,21 @@ RUN --mount=type=secret,id=goproxy \
     go build -ldflags "-X main.Version=${gosec_version}" -o "${GOBIN}/gosec" github.com/securego/gosec/v2/cmd/gosec; \
     cd /; rm -rf /tmp/gosec; \
     "${GOBIN}/gosec" -version; \
+    # buf from source, as gosec. A floor is applied only when buf resolves to an older version: lowering a module lowers buf.
+    buf_version="$(pin BUF_VERSION)"; \
+    mkdir /tmp/buf; cd /tmp/buf; \
+    go mod init build.local/buf; \
+    go get "github.com/bufbuild/buf/cmd/buf@${buf_version}"; \
+    floors=""; \
+    for floor in $(pin GO_TOOL_DEPENDENCY_FLOORS); do \
+        have="$(go list -m -f '{{.Version}}' "${floor%@*}" 2>/dev/null || :)"; \
+        if [ -n "$have" ] && [ "$(printf '%s\n%s\n' "$have" "${floor#*@}" | sort -V | tail -n 1)" != "$have" ]; then floors="$floors $floor"; fi; \
+    done; \
+    if [ -n "$floors" ]; then go get $floors; fi; \
+    go get "github.com/bufbuild/buf/cmd/buf@${buf_version}"; \
+    go build -o "${GOBIN}/buf" github.com/bufbuild/buf/cmd/buf; \
+    cd /; rm -rf /tmp/buf; \
+    "${GOBIN}/buf" --version; \
     # trivy from source with the image's Go and the floors: the release binary links Go 1.27.4 and x/net v0.62.0.
     trivy_version="$(pin TRIVY_VERSION)"; \
     mkdir /tmp/trivy; cd /tmp/trivy; \
@@ -109,8 +124,27 @@ RUN --mount=type=secret,id=goproxy \
     if [ -n "$floors" ]; then go get $floors; fi; \
     go get "github.com/aquasecurity/trivy/cmd/trivy@${trivy_version}"; \
     go build -ldflags "-s -w -X github.com/aquasecurity/trivy/pkg/version/app.ver=${trivy_version#v}" -o "${GOBIN}/trivy" github.com/aquasecurity/trivy/cmd/trivy; \
-    cd /; rm -rf /tmp/trivy /tmp/tools-mod; \
-    "${GOBIN}/trivy" --version
+    cd /; rm -rf /tmp/trivy; \
+    "${GOBIN}/trivy" --version; \
+    # OpenTofu from its pinned commit with the image's Go and the floors: the release binary links go-jose v4.1.4,
+    # compress v1.19.2, x/mod v0.39.0, x/net v0.57.0 and grpc v1.83.1. It builds in its own source tree, because
+    # its go.mod replaces hcl/v2 and go-getter (./go-vendor/go-getter, not in the module zip), and a replace
+    # counts only in the main module. The flags are those of its release build (release/.goreleaser.yaml).
+    tofu_version="$(pin OPENTOFU_VERSION)"; tofu_commit="$(pin OPENTOFU_COMMIT)"; \
+    git init -q /tmp/tofu; cd /tmp/tofu; \
+    git fetch -q --depth 1 https://github.com/opentofu/opentofu.git "${tofu_commit}"; \
+    git -c advice.detachedHead=false checkout -q FETCH_HEAD; \
+    [ "$(git rev-parse HEAD)" = "${tofu_commit}" ] || { echo "OpenTofu checkout is not ${tofu_commit}" >&2; exit 1; }; \
+    [ "$(cat version/VERSION)" = "${tofu_version#v}" ] || { echo "OpenTofu ${tofu_commit} is not ${tofu_version}" >&2; exit 1; }; \
+    floors=""; \
+    for floor in $(pin GO_TOOL_DEPENDENCY_FLOORS); do \
+        if go list -m "${floor%@*}" >/dev/null 2>&1; then floors="$floors $floor"; fi; \
+    done; \
+    if [ -n "$floors" ]; then go get $floors; fi; \
+    go get ./cmd/tofu; \
+    go build -mod=readonly -trimpath -ldflags "-s -w -X 'github.com/opentofu/opentofu/version.dev=no'" -o "${GOBIN}/tofu" ./cmd/tofu; \
+    cd /; rm -rf /tmp/tofu /tmp/tools-mod; \
+    "${GOBIN}/tofu" version
 
 # The release binaries, each checked against the SHA-256 pinned beside its version.
 RUN set -eu; \

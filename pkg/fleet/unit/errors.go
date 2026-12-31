@@ -60,6 +60,27 @@ func (e *InvalidUnitNameError) Error() string {
 	return fmt.Sprintf("unit: invalid unit name %q: %s", e.Unit, e.Reason)
 }
 
+// UnitInUseError is a unit that was not removed because other units name it
+// in their After; Dependents are those units.
+type UnitInUseError struct {
+	Unit       string
+	Dependents []string
+}
+
+func (e *UnitInUseError) Error() string {
+	return fmt.Sprintf("unit: %q is not removed: %s start after it", e.Unit, strings.Join(e.Dependents, ", "))
+}
+
+// NoLauncherError is a unit of a class the supervisor has no launcher for.
+type NoLauncherError struct {
+	Unit  string
+	Class string
+}
+
+func (e *NoLauncherError) Error() string {
+	return fmt.Sprintf("unit: %q is of class %q, which has no launcher", e.Unit, e.Class)
+}
+
 // UnitLaunchError is a unit whose process could not be started.
 type UnitLaunchError struct {
 	Unit  string
@@ -71,6 +92,18 @@ func (e *UnitLaunchError) Error() string {
 }
 
 func (e *UnitLaunchError) Unwrap() error { return e.Cause }
+
+// ExitHookError is an exit hook that failed or did not return in time.
+type ExitHookError struct {
+	Unit  string
+	Cause error
+}
+
+func (e *ExitHookError) Error() string {
+	return fmt.Sprintf("unit: exit hook of %q: %v", e.Unit, e.Cause)
+}
+
+func (e *ExitHookError) Unwrap() error { return e.Cause }
 
 // UnitExitedError is a unit whose process exited while the supervisor
 // expected it to run; Cause is the wait status, nil for a clean exit.

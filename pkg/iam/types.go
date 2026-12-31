@@ -199,6 +199,22 @@ type TenantSettings struct {
 	AuthzMode string `json:"authz_mode,omitempty" yaml:"authz_mode,omitempty"`
 }
 
+// RequiresMFA reports whether the tenant requires multi-factor
+// authentication: what MFAPolicy says when there is one, and otherwise the
+// stored mfa_required value.
+func (s *TenantSettings) RequiresMFA() bool {
+	if s.MFAPolicy != nil {
+		return s.MFAPolicy.Required
+	}
+	return s.MFARequired
+}
+
+// syncMFARequired makes the stored mfa_required value the one the settings
+// resolve to, so an API that returns either of the two returns the same.
+func (s *TenantSettings) syncMFARequired() {
+	s.MFARequired = s.RequiresMFA()
+}
+
 // TenantWebAuthnConfig is the per-tenant WebAuthn relying-party override. Each
 // field falls back to the global/server WebAuthn config when empty (per-field
 // fallback), mirroring the DisplayName->Name / SandboxPolicy->server-default

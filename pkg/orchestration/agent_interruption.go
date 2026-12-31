@@ -26,11 +26,10 @@ import (
 // =============================================================================
 //
 // A WORKER TURN THAT THE FLEET AGENT STOPPED SERVING IS NOT A FAILURE OF THE
-// WORK. Measured on the burn-in node during a deploy: stopping quicbaas-agent
-// closed a live worker's stream mid-prompt, the Prompt RPC came back as an
-// Internal status reading "container: agent stream closed", and the job was
-// charged as a failure of the work. Every routine restart of an agent spent an
-// attempt of whatever it was running.
+// WORK. Stopping quicbaas-agent closes a live worker's stream mid-prompt, and a
+// Prompt RPC that came back as an Internal status would charge the job as a
+// failure of the work: every routine restart of an agent would spend an attempt
+// of whatever it was running.
 //
 // THE AGENT IS THE ONLY PARTY THAT KNOWS IT IS SHUTTING DOWN, so it says so on
 // the one channel the control plane already reads: a turn that fails while the

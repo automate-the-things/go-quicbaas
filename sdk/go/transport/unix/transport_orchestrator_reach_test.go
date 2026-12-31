@@ -65,6 +65,8 @@ func clientMethods() []string {
 // notCarriedOverGRPC are client methods the gRPC dialect has no handler for.
 var notCarriedOverGRPC = map[string]bool{
 	"DisableFleetNode": true, "EnableFleetNode": true,
+	"DeclareFleetNode": true, "GetFleetNodeDeclaration": true,
+	"ListFleetNodeDeclarations": true, "DeleteFleetNodeDeclaration": true,
 }
 
 func orchestratorReachCases() map[string]reachCase {
@@ -131,6 +133,11 @@ func orchestratorReachCases() map[string]reachCase {
 		"ListFleetPlacementConsents":   {req: &orchestratorclient.ListFleetPlacementConsentsRequest{}, rpc: "/ListFleetPlacementConsents"},
 		"AnswerFleetPlacementConsent":  {req: &orchestratorclient.AnswerFleetPlacementConsentRequest{ID: "c1", State: "granted"}, rpc: "/AnswerFleetPlacementConsent"},
 		"ListFleetPlacementActuations": {req: &orchestratorclient.ListFleetPlacementActuationsRequest{}, rpc: "/ListFleetPlacementActuations"},
+
+		"DeclareFleetNode":           {req: &orchestratorclient.DeclareFleetNodeRequest{}},
+		"GetFleetNodeDeclaration":    {req: &orchestratorclient.GetFleetNodeDeclarationRequest{}},
+		"ListFleetNodeDeclarations":  {req: &orchestratorclient.ListFleetNodeDeclarationsRequest{}},
+		"DeleteFleetNodeDeclaration": {req: &orchestratorclient.DeleteFleetNodeDeclarationRequest{}},
 	}
 }
 
