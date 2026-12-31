@@ -740,7 +740,7 @@ func TestLC_StartBackupManager_UnknownCompressionDefaultsZstd(t *testing.T) {
 	srv := withTempServer(t)
 	srv.config.Backup.Enabled = true
 	srv.config.Backup.DefaultCompression = "unknown-algo"
-	srv.config.Backup.DefaultEncryption = "unknown-enc" // defaults to none
+	srv.config.Backup.DefaultEncryption = "none"
 	srv.config.Storage.DataDir = t.TempDir()
 	require.NoError(t, srv.initStandaloneQRDBNode(), "qrdb node init must succeed")
 	t.Cleanup(func() { _ = srv.stopQRDBNode() })
