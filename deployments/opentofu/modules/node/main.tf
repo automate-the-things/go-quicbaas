@@ -35,7 +35,7 @@ locals {
     "${local.config_dir}/seed"        = var.seed_base64
   }
 
-  # Sorted by port, then protocol: the order the docker provider reads ports back in.
+  # Sorted by port, then protocol. The docker provider reads ports back by port only (README.md).
   listeners = sort([
     format("%05d/tcp/rest", var.rest_port),
     format("%05d/udp/quic", var.rest_port),

@@ -26,13 +26,13 @@ import (
 //
 // Every other class reaches the control plane as SpawnFaultEvidence the AGENT
 // attaches to its gRPC status. An agent that is not listening attaches nothing,
-// so this arrived as a bare Unavailable, matched no class, and was charged as a
-// failure of the WORK — the opposite of the truth, since the RPC never arrived.
+// so the fault arrives as a bare Unavailable. Matching no class, it would be
+// charged as a failure of the WORK — the opposite of the truth, since the RPC
+// never arrived.
 //
-// Measured on the burn-in node during a deploy: three tasks were dispatched in
-// the window between the daemon accepting work and the agent finishing
-// registration, each was dispatched twice, and all three went from 4 of 6
-// attempts to 6 of 6 and failed. Nothing about the work was wrong.
+// The window is ordinary: a daemon accepts work before its agent has finished
+// registering, so a task dispatched during a deploy would spend its attempts,
+// and fail, on dispatches that never reached an agent.
 func TestWrapRemoteSpawnFault_AnUnreachableAgentIsAnEnvironmentFault(t *testing.T) {
 	t.Parallel()
 	// Exactly what a refused dial produces: Unavailable with no details.
