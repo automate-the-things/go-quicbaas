@@ -1283,7 +1283,7 @@ func (m *DefaultTenantManager) GetTenant(ctx context.Context, id string) (*Tenan
 // the stored tenant and stores the result in one atomic step, so two calls at
 // the same time keep each other's changes. change may run more than once, each
 // time on a fresh copy, and must not call the storage. It cannot change
-// SelfRegistration.
+// SelfRegistration or Provisioning.
 type tenantModifier interface {
 	ModifyTenant(ctx context.Context, id string, change func(*Tenant)) (*Tenant, error)
 }

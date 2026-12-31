@@ -504,6 +504,18 @@ func TestUpdateTenant_KeepsProvisioning(t *testing.T) {
 				raw, _ := json.Marshal(got)
 				t.Fatalf("tenant = %s (%v), want the name updated and the mark kept", raw, err)
 			}
+			for what, change := range map[string]func(*Tenant){
+				"cleared":          func(t *Tenant) { t.Provisioning = nil },
+				"changed in place": func(t *Tenant) { t.Provisioning.Attempt = "two" },
+			} {
+				if _, err := store.(tenantModifier).ModifyTenant(ctx, "keepid", change); err != nil {
+					t.Fatal(err)
+				}
+				got, err := store.GetTenant(ctx, "keepid")
+				if err != nil || got.Provisioning == nil || got.Provisioning.Attempt != "one" {
+					t.Fatalf("a mark %s by ModifyTenant was stored (%v)", what, err)
+				}
+			}
 		})
 	}
 }
