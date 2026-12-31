@@ -163,6 +163,7 @@ func (a *acceptedCalls) of(fullMethod string) int {
 // nodeLink is a fleet node serving its runtime link over loopback TCP, and
 // the certificates of the parties that may or may not call it.
 type nodeLink struct {
+	srv      *GRPCSpawnServer
 	addr     string
 	ca       *linkCA
 	accepted *acceptedCalls
@@ -176,8 +177,9 @@ type nodeLink struct {
 }
 
 // startNodeLink starts a node the way the fleet node daemon does: its
-// enrollment certificate and the cluster CA.
-func startNodeLink(t *testing.T) *nodeLink {
+// enrollment certificate and the cluster CA. configure may set further
+// dependencies of its server.
+func startNodeLink(t *testing.T, configure ...func(*GRPCSpawnServerDeps)) *nodeLink {
 	t.Helper()
 	ca := newLinkCA(t, "cluster CA")
 	nodeCert := ca.issue(t, linkNodeName, x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth)
@@ -190,12 +192,16 @@ func startNodeLink(t *testing.T) *nodeLink {
 	if err != nil {
 		t.Fatalf("runtime: %v", err)
 	}
-	srv, err := NewGRPCSpawnServer(GRPCSpawnServerDeps{
+	deps := GRPCSpawnServerDeps{
 		Runtime:         rt,
 		BindAddr:        "127.0.0.1:0",
 		Logger:          newTestLogger(t),
 		ServerTLSConfig: NodeLinkServerTLSConfig(nodeCert, ca.pool),
-	})
+	}
+	for _, set := range configure {
+		set(&deps)
+	}
+	srv, err := NewGRPCSpawnServer(deps)
 	if err != nil {
 		t.Fatalf("NewGRPCSpawnServer: %v", err)
 	}
@@ -211,6 +217,7 @@ func startNodeLink(t *testing.T) *nodeLink {
 		_ = srv.Stop(ctx)
 	})
 	return &nodeLink{
+		srv:                   srv,
 		addr:                  srv.Addr(),
 		ca:                    ca,
 		accepted:              accepted,

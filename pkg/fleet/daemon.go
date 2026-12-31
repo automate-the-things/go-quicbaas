@@ -23,6 +23,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleet/unitreport"
 	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
@@ -120,6 +121,16 @@ type ListenerBinder interface {
 type UnitSupervisor interface {
 	// StartAll starts every unit in dependency order.
 	StartAll(ctx context.Context) error
+	// Start starts one unit and returns once it is ready. It starts no other
+	// unit.
+	Start(ctx context.Context, name string) error
+	// Stop stops one unit and returns once nothing of it runs.
+	Stop(ctx context.Context, name string) error
+	// Restart stops one unit and starts it again. A ctx that ends in between
+	// leaves the unit stopped.
+	Restart(ctx context.Context, name string) error
+	// Reports returns the report of every unit, sorted by name.
+	Reports() []unitreport.Report
 	// Shutdown stops every unit in reverse order and refuses later starts.
 	Shutdown(ctx context.Context) error
 }
