@@ -1877,6 +1877,7 @@ func TestHandleGetIndexProgress(t *testing.T) {
 	tests := []struct {
 		name           string
 		namespace      string
+		path           string // overrides the namespaced route when set
 		queryParams    string
 		setupMock      func(*MockVectorService)
 		expectedStatus int
@@ -1955,12 +1956,88 @@ func TestHandleGetIndexProgress(t *testing.T) {
 			expectedStatus: http.StatusNotFound,
 		},
 		{
-			name:           "missing operation ID",
-			namespace:      "test-ns",
+			name:        "a namespace in the path alone selects its latest rebuild",
+			namespace:   "test-ns",
+			queryParams: "",
+			setupMock: func(m *MockVectorService) {
+				m.On("GetRebuildProgress", mock.Anything, mock.MatchedBy(func(req *service.GetRebuildProgressRequest) bool {
+					return req.JobID == "" && req.Namespace == "test-ns"
+				})).Return(&service.GetRebuildProgressResponse{
+					JobID:     "job-latest",
+					Namespace: "test-ns",
+					Status:    "completed",
+				}, nil).Once()
+			},
+			expectedStatus: http.StatusOK,
+			checkResponse: func(t *testing.T, w *httptest.ResponseRecorder) {
+				var resp IndexProgressResponse
+				require.NoError(t, json.NewDecoder(w.Body).Decode(&resp))
+				assert.Equal(t, "job-latest", resp.OperationID)
+				assert.Equal(t, "test-ns", resp.Namespace)
+			},
+		},
+		{
+			name:        "an operation ID alone reports the job's namespace",
+			path:        "/api/v1/vector/index/progress",
+			queryParams: "?operation_id=job-123",
+			setupMock: func(m *MockVectorService) {
+				m.On("GetRebuildProgress", mock.Anything, mock.MatchedBy(func(req *service.GetRebuildProgressRequest) bool {
+					return req.JobID == "job-123" && req.Namespace == ""
+				})).Return(&service.GetRebuildProgressResponse{
+					JobID:     "job-123",
+					Namespace: "server-ns",
+					Status:    "running",
+				}, nil).Once()
+			},
+			expectedStatus: http.StatusOK,
+			checkResponse: func(t *testing.T, w *httptest.ResponseRecorder) {
+				var resp IndexProgressResponse
+				require.NoError(t, json.NewDecoder(w.Body).Decode(&resp))
+				assert.Equal(t, "job-123", resp.OperationID)
+				assert.Equal(t, "server-ns", resp.Namespace)
+			},
+		},
+		{
+			name:        "a namespace in the query alone selects its latest rebuild",
+			path:        "/api/v1/vector/index/progress",
+			queryParams: "?namespace=test-ns",
+			setupMock: func(m *MockVectorService) {
+				m.On("GetRebuildProgress", mock.Anything, mock.MatchedBy(func(req *service.GetRebuildProgressRequest) bool {
+					return req.JobID == "" && req.Namespace == "test-ns"
+				})).Return(&service.GetRebuildProgressResponse{
+					JobID:     "job-latest",
+					Namespace: "test-ns",
+					Status:    "running",
+				}, nil).Once()
+			},
+			expectedStatus: http.StatusOK,
+			checkResponse: func(t *testing.T, w *httptest.ResponseRecorder) {
+				var resp IndexProgressResponse
+				require.NoError(t, json.NewDecoder(w.Body).Decode(&resp))
+				assert.Equal(t, "job-latest", resp.OperationID)
+				assert.Equal(t, "test-ns", resp.Namespace)
+			},
+		},
+		{
+			name:        "a job of another namespace than the query's is not found",
+			path:        "/api/v1/vector/index/progress",
+			queryParams: "?operation_id=job-123&namespace=test-ns",
+			setupMock: func(m *MockVectorService) {
+				m.On("GetRebuildProgress", mock.Anything, mock.Anything).Return(&service.GetRebuildProgressResponse{
+					JobID:     "job-123",
+					Namespace: "other-ns",
+					Status:    "running",
+				}, nil).Once()
+			},
+			expectedStatus: http.StatusNotFound,
+		},
+		{
+			name:           "neither selector is a bad request",
+			path:           "/api/v1/vector/index/progress",
 			queryParams:    "",
 			expectedStatus: http.StatusBadRequest,
 			checkResponse: func(t *testing.T, w *httptest.ResponseRecorder) {
-				assert.Contains(t, w.Body.String(), "operation_id is required")
+				assert.Contains(t, w.Body.String(), "operation_id or namespace is required")
 			},
 		},
 	}
@@ -1977,6 +2054,9 @@ func TestHandleGetIndexProgress(t *testing.T) {
 			}
 
 			url := "/api/v1/vector/namespaces/" + tt.namespace + "/index/progress" + tt.queryParams
+			if tt.path != "" {
+				url = tt.path + tt.queryParams
+			}
 			req := httptest.NewRequest(http.MethodGet, url, nil)
 			w := httptest.NewRecorder()
 
@@ -2219,7 +2299,7 @@ func TestHandleGetCompactionProgress(t *testing.T) {
 			queryParams: "?operation_id=op-123",
 			setupMock: func(m *MockVectorService) {
 				m.On("GetCompactionProgress", mock.Anything, mock.MatchedBy(func(req *service.GetCompactionProgressRequest) bool {
-					return req.OperationID == "op-123"
+					return req.OperationID == "op-123" && req.Namespace == ""
 				})).Return(&service.GetCompactionProgressResponse{
 					OperationID:     "op-123",
 					Namespace:       "test-ns",
@@ -2252,11 +2332,47 @@ func TestHandleGetCompactionProgress(t *testing.T) {
 			expectedStatus: http.StatusNotFound,
 		},
 		{
-			name:           "missing operation ID",
+			name:        "a namespace alone selects its latest compaction",
+			queryParams: "?namespace=test-ns",
+			setupMock: func(m *MockVectorService) {
+				m.On("GetCompactionProgress", mock.Anything, mock.MatchedBy(func(req *service.GetCompactionProgressRequest) bool {
+					return req.OperationID == "" && req.Namespace == "test-ns"
+				})).Return(&service.GetCompactionProgressResponse{
+					OperationID: "op-latest",
+					Namespace:   "test-ns",
+					StartedAt:   time.Now().UnixNano(),
+				}, nil).Once()
+			},
+			expectedStatus: http.StatusOK,
+			checkResponse: func(t *testing.T, w *httptest.ResponseRecorder) {
+				var resp CompactionProgressResponse
+				require.NoError(t, json.NewDecoder(w.Body).Decode(&resp))
+				assert.Equal(t, "op-latest", resp.OperationID)
+				assert.Equal(t, "test-ns", resp.Namespace)
+				assert.Equal(t, "completed", resp.Status)
+			},
+		},
+		{
+			name:        "both selectors are passed to the service",
+			queryParams: "?operation_id=op-123&namespace=test-ns",
+			setupMock: func(m *MockVectorService) {
+				m.On("GetCompactionProgress", mock.Anything, mock.MatchedBy(func(req *service.GetCompactionProgressRequest) bool {
+					return req.OperationID == "op-123" && req.Namespace == "test-ns"
+				})).Return(&service.GetCompactionProgressResponse{
+					OperationID: "op-123",
+					Namespace:   "test-ns",
+					InProgress:  true,
+					StartedAt:   time.Now().UnixNano(),
+				}, nil).Once()
+			},
+			expectedStatus: http.StatusOK,
+		},
+		{
+			name:           "neither selector is a bad request",
 			queryParams:    "",
 			expectedStatus: http.StatusBadRequest,
 			checkResponse: func(t *testing.T, w *httptest.ResponseRecorder) {
-				assert.Contains(t, w.Body.String(), "operation_id is required")
+				assert.Contains(t, w.Body.String(), "operation_id or namespace is required")
 			},
 		},
 	}
