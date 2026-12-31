@@ -729,6 +729,17 @@ the application, so the caller must also hold every permission in the
 application's granted scopes: otherwise the call is refused 403
 (`PermissionDenied`) and the current secret stays valid.
 
+- Policies count. A caller whom a policy denies one of these permissions cannot
+  rotate, even when a role grants it. A wildcard scope needs every permission it
+  stands for.
+- A user is judged by the roles held now, directly or through a role binding in
+  the user's own tenant, and by the scopes of the token.
+- A service token (`client_credentials`) may rotate within its own scopes: the
+  service's application must still hold each scope, and the token must carry it.
+- The same check applies to an update that submits scopes.
+- An embedded, in-process call needs a caller identity and the application's
+  tenant. It asks for no permission.
+
 ---
 
 ## Policy API
