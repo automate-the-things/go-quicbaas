@@ -183,6 +183,11 @@ type ContainerConfig struct {
 	// AutoRemove removes the container when it exits
 	AutoRemove bool `json:"auto_remove" yaml:"auto_remove"`
 
+	// CgroupParent is the cgroup v2 directory the container's own cgroup is
+	// made in, relative to the hierarchy's root. Empty leaves the place to
+	// the engine.
+	CgroupParent string `json:"cgroup_parent,omitempty" yaml:"cgroup_parent,omitempty"`
+
 	// StopTimeout is the timeout in seconds for stopping the container
 	StopTimeout *int `json:"stop_timeout,omitempty" yaml:"stop_timeout,omitempty"`
 

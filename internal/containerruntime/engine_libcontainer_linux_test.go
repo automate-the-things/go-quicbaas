@@ -109,6 +109,17 @@ func TestLibcontainerConfig_CarriesTheAppArmorProfile(t *testing.T) {
 	}
 }
 
+func TestLibcontainerConfig_CarriesTheCgroupPath(t *testing.T) {
+	config, err := libcontainerConfig("cgroup", newTestRuntime(t).generateOCIConfig(&ContainerConfig{
+		Image:        "registry.example/unit",
+		Command:      []string{"/bin/true"},
+		CgroupParent: "/quicbaas/units/registry",
+	}, t.TempDir()))
+	require.NoError(t, err)
+	require.NotNil(t, config.Cgroups)
+	assert.Equal(t, "/quicbaas/units/registry/container", config.Cgroups.Path)
+}
+
 func TestLibcontainerEngine_CreateRejectsAConfigWithoutRoot(t *testing.T) {
 	engine := newLibcontainerEngine(t.TempDir())
 

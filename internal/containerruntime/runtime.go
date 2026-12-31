@@ -672,6 +672,10 @@ func (r *Runtime) generateOCIConfig(config *ContainerConfig, rootfsPath string) 
 		},
 	}
 
+	if config.CgroupParent != "" {
+		oci.Linux.CgroupsPath = filepath.Join("/", config.CgroupParent, containerCgroupName)
+	}
+
 	// Add default mounts
 	oci.Mounts = []ociMount{
 		{Destination: "/proc", Type: "proc", Source: "proc"},
@@ -1129,6 +1133,10 @@ func (r *Runtime) RemoveContainer(ctx context.Context, id string, force bool) er
 	r.logger.Info("removed container", "id", id)
 	return nil
 }
+
+// containerCgroupName is the cgroup of a container that is given a
+// CgroupParent, inside that directory.
+const containerCgroupName = "container"
 
 // forcedRemoveStopTimeout is the grace period, in seconds, a forced remove
 // gives a running container before killing it.
