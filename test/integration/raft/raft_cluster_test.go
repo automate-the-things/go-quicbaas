@@ -28,7 +28,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials"
+	"google.golang.org/grpc/status"
 
 	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
 )
@@ -65,7 +67,9 @@ func TestRaftClusterFormation(t *testing.T) {
 	endpoints := helpers.GetClusterEndpoints()
 	require.Len(t, endpoints, 3, "Expected 3 nodes in cluster")
 
-	// Wait for cluster to be ready
+	// Every node must answer and agree on one cluster with an elected leader
+	helpers.RequireRaftCluster(t, endpoints, 60*time.Second)
+
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 
@@ -90,7 +94,8 @@ func TestRaftClusterFormation(t *testing.T) {
 		clients = append(clients, conn)
 	}
 
-	// Verify all nodes are healthy
+	// Verify all nodes are healthy, and that each endpoint reaches its own node
+	reachedBy := make(map[uint64]string, len(endpoints))
 	for i, conn := range clients {
 		client := pb.NewQuicBaaSClient(conn)
 
@@ -99,6 +104,10 @@ func TestRaftClusterFormation(t *testing.T) {
 		require.NoError(t, err, "Health check failed for node %d", i+1)
 		assert.Equal(t, pb.HealthStatus_HEALTH_STATUS_HEALTHY, resp.Status, "Node %d is not healthy", i+1)
 
+		require.NotZero(t, resp.NodeId, "Node %d at %s reports no node id", i+1, endpoints[i])
+		prev, dup := reachedBy[resp.NodeId]
+		require.False(t, dup, "Endpoints %s and %s both reach node id %d", prev, endpoints[i], resp.NodeId)
+		reachedBy[resp.NodeId] = endpoints[i]
 	}
 }
 
@@ -144,11 +153,12 @@ func TestRaftClusterLeaderElection(t *testing.T) {
 }
 
 // TestRaftDataReplication tests that data written to one node is replicated
-// and readable from all nodes in the cluster. In standalone/embedded mode
-// where no real Raft consensus exists, the test verifies that data can be
-// read back from the same node it was written to, since cross-node
-// replication is not available.
+// and readable from all nodes in the cluster. It needs a real Raft cluster:
+// reading back from the writing node alone proves no replication, so a
+// cluster that names no leader fails the test.
 func TestRaftDataReplication(t *testing.T) {
+	helpers.RequireRaftCluster(t, helpers.GetClusterEndpoints(), 60*time.Second)
+
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 
@@ -190,17 +200,13 @@ func TestRaftDataReplication(t *testing.T) {
 
 	t.Logf("Successfully wrote entity %d to node 1", entityID)
 
-	// Determine which nodes to verify reads from. In standalone mode, only
-	// verify on the node that was written to (index 0). In clustered mode,
-	// verify on all nodes to confirm replication.
-	verifyEndpoints := endpoints
-	if standalone {
-		verifyEndpoints = endpoints[:1]
-	}
+	// Replication is only shown by reads on the other nodes, so a node that
+	// sees no leader is a failure.
+	require.False(t, standalone, "Node 1 at %s reports no cluster leader", endpoints[0])
 
-	// Read from target nodes using a ticker-based retry loop to tolerate
+	// Read from every node using a ticker-based retry loop to tolerate
 	// replication lag without using time.Sleep.
-	for i, endpoint := range verifyEndpoints {
+	for i, endpoint := range endpoints {
 		var conn *grpc.ClientConn
 		if i == 0 {
 			// Reuse the existing connection for node 1
@@ -265,152 +271,217 @@ func TestRaftDataReplication(t *testing.T) {
 		replicationCancel()
 	}
 
-	if standalone {
-		t.Logf("Standalone mode: verified data readable from the writing node")
-	} else {
-		t.Logf("Clustered mode: verified data replicated to all %d nodes", len(endpoints))
-	}
+	t.Logf("Clustered mode: verified data replicated to all %d nodes", len(endpoints))
 }
 
-// TestRaftConsistentReads tests consistent reads across the cluster
-func TestRaftConsistentReads(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
-	defer cancel()
+// raftPollInterval and raftPollLimit bound how long a node may lag behind a
+// committed write before a test fails.
+const (
+	raftPollInterval = 250 * time.Millisecond
+	raftPollLimit    = 10 * time.Second
+)
 
-	endpoints := helpers.GetClusterEndpoints()
-	tlsCfg5, tlsErr5 := helpers.IntegrationTLSConfig()
-	require.NoError(t, tlsErr5, "load integration TLS config")
-	conn, err := grpc.DialContext(ctx, endpoints[0],
-		grpc.WithTransportCredentials(credentials.NewTLS(tlsCfg5)),
+// dialRaftNode connects to one node as the tenant operator. The connection is
+// closed when the test ends.
+func dialRaftNode(ctx context.Context, t *testing.T, endpoint string) pb.QuicBaaSClient {
+	t.Helper()
+
+	tlsCfg, err := helpers.IntegrationTLSConfig()
+	require.NoError(t, err, "load integration TLS config")
+	conn, err := grpc.DialContext(ctx, endpoint,
+		grpc.WithTransportCredentials(credentials.NewTLS(tlsCfg)),
 		grpc.WithBlock(),
 		grpc.WithPerRPCCredentials(helpers.TenantOperatorGRPCCredentials(t)),
 	)
-	require.NoError(t, err)
-	defer conn.Close()
+	require.NoError(t, err, "Failed to connect to node %s", endpoint)
+	t.Cleanup(func() { _ = conn.Close() })
 
-	client := pb.NewQuicBaaSClient(conn)
+	return pb.NewQuicBaaSClient(conn)
+}
 
-	// Write multiple entities
-	entityType := "product"
-	for i := 0; i < 10; i++ {
-		entityID := uint64(time.Now().UnixNano() + int64(i))
-		data := []byte(fmt.Sprintf(`{"id": %d, "name": "Product %d", "price": %d}`, i, i, i*100))
+// pollRaftNode runs check at once and then every raftPollInterval until it
+// returns nil. At raftPollLimit it fails the test with the node, what was
+// awaited and the last error.
+func pollRaftNode(ctx context.Context, t *testing.T, endpoint, awaited string, check func(ctx context.Context) error) {
+	t.Helper()
 
-		putReq := &pb.PutRequest{
-			EntityType: entityType,
-			Id:         entityID,
-			Data:       data,
+	pollCtx, cancel := context.WithTimeout(ctx, raftPollLimit)
+	defer cancel()
+
+	ticker := time.NewTicker(raftPollInterval)
+	defer ticker.Stop()
+
+	var lastErr error
+	for {
+		err := check(pollCtx)
+		if err == nil {
+			return
+		}
+		// A call cut off by the limit itself says less than the error before it.
+		if lastErr == nil || pollCtx.Err() == nil {
+			lastErr = err
 		}
 
-		putResp, err := client.Put(ctx, putReq)
-		require.NoError(t, err, "Failed to write entity %d", i)
-		assert.True(t, putResp.Id != 0)
+		select {
+		case <-pollCtx.Done():
+			require.FailNow(t, "Timed out waiting for a node",
+				"node %s: %s, last error: %v", endpoint, awaited, lastErr)
+		case <-ticker.C:
+		}
+	}
+}
+
+// TestRaftConsistentReads tests that every node lists exactly the entities
+// written to one node, with the data that was written.
+func TestRaftConsistentReads(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	defer cancel()
+
+	endpoints := helpers.GetClusterEndpoints()
+	clients := make([]pb.QuicBaaSClient, 0, len(endpoints))
+	for _, endpoint := range endpoints {
+		clients = append(clients, dialRaftNode(ctx, t, endpoint))
 	}
 
-	t.Logf("Successfully wrote 10 entities")
+	// Write multiple entities of a type only this run uses, so a listing
+	// holds nothing an earlier run left behind.
+	const entityCount = 10
+	base := time.Now().UnixNano()
+	entityType := fmt.Sprintf("raft_reads_%d", base)
+	written := make(map[uint64]string, entityCount)
+	for i := 0; i < entityCount; i++ {
+		entityID := uint64(base) + uint64(i)
+		data := fmt.Sprintf(`{"id": %d, "name": "Product %d", "price": %d}`, i, i, i*100)
 
-	// Wait for replication using a ticker-based approach instead of time.Sleep.
-	// Poll the List API until we see all 10 entities or timeout.
+		putResp, err := clients[0].Put(ctx, &pb.PutRequest{
+			EntityType: entityType,
+			Id:         entityID,
+			Data:       []byte(data),
+		})
+		require.NoError(t, err, "Failed to write entity %d", i)
+		assert.True(t, putResp.Id != 0)
+		written[entityID] = data
+	}
+
+	t.Logf("Successfully wrote %d entities", entityCount)
+
 	listReq := &pb.ListRequest{
 		EntityType: entityType,
 		PageSize:   100,
 	}
 
-	replicationTimeout, replicationCancel := context.WithTimeout(ctx, 10*time.Second)
-	defer replicationCancel()
-
-	ticker := time.NewTicker(250 * time.Millisecond)
-	defer ticker.Stop()
-
-	var allEntities []*pb.Entity
-
-	for {
-		stream, err := client.List(replicationTimeout, listReq)
-		require.NoError(t, err, "Failed to list entities")
-
-		allEntities = nil
-		for {
-			resp, err := stream.Recv()
-			if err == io.EOF {
-				break
+	for i, endpoint := range endpoints {
+		var entities []*pb.Entity
+		pollRaftNode(ctx, t, endpoint, fmt.Sprintf("list %d entities", entityCount), func(ctx context.Context) error {
+			stream, err := clients[i].List(ctx, listReq)
+			if err != nil {
+				return err
 			}
-			require.NoError(t, err)
-			allEntities = append(allEntities, resp.Entities...)
-		}
 
-		if len(allEntities) >= 10 {
-			break
-		}
+			entities = nil
+			for {
+				resp, err := stream.Recv()
+				if err == io.EOF {
+					break
+				}
+				if err != nil {
+					return err
+				}
+				entities = append(entities, resp.Entities...)
+			}
 
-		select {
-		case <-replicationTimeout.Done():
-			require.FailNow(t, "Timed out waiting for entities to be listed", "got %d entities, expected at least 10", len(allEntities))
-		case <-ticker.C:
-			// Retry on next tick
+			if len(entities) < entityCount {
+				return fmt.Errorf("listed %d entities, want %d", len(entities), entityCount)
+			}
+			return nil
+		})
+
+		require.Len(t, entities, entityCount, "Wrong number of entities on node %s", endpoint)
+		listed := make(map[uint64]string, len(entities))
+		for _, entity := range entities {
+			listed[entity.Id] = string(entity.Data)
 		}
+		require.Equal(t, written, listed, "Node %s lists other entities than were written", endpoint)
+
+		t.Logf("Successfully listed %d entities on node %s", len(entities), endpoint)
 	}
-
-	assert.GreaterOrEqual(t, len(allEntities), 10, "Expected at least 10 entities")
-
-	t.Logf("Successfully listed %d entities", len(allEntities))
 }
 
-// TestRaftDeleteOperation tests delete operations
+// TestRaftDeleteOperation tests that an entity every node returned is not
+// found on any node after its delete.
 func TestRaftDeleteOperation(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
 	defer cancel()
 
 	endpoints := helpers.GetClusterEndpoints()
-	tlsCfg6, tlsErr6 := helpers.IntegrationTLSConfig()
-	require.NoError(t, tlsErr6, "load integration TLS config")
-	conn, err := grpc.DialContext(ctx, endpoints[0],
-		grpc.WithTransportCredentials(credentials.NewTLS(tlsCfg6)),
-		grpc.WithBlock(),
-		grpc.WithPerRPCCredentials(helpers.TenantOperatorGRPCCredentials(t)),
-	)
-	require.NoError(t, err)
-	defer conn.Close()
-
-	client := pb.NewQuicBaaSClient(conn)
+	clients := make([]pb.QuicBaaSClient, 0, len(endpoints))
+	for _, endpoint := range endpoints {
+		clients = append(clients, dialRaftNode(ctx, t, endpoint))
+	}
 
 	// Create an entity
 	entityType := "test_delete"
 	entityID := uint64(time.Now().UnixNano())
 	data := []byte(`{"test": "data"}`)
 
-	putReq := &pb.PutRequest{
+	putResp, err := clients[0].Put(ctx, &pb.PutRequest{
 		EntityType: entityType,
 		Id:         entityID,
 		Data:       data,
-	}
-
-	putResp, err := client.Put(ctx, putReq)
+	})
 	require.NoError(t, err)
 	assert.True(t, putResp.Id != 0)
 
-	// Verify it exists
+	// A strong read bypasses the cache of the node asked. A delete clears only
+	// the cache of the node that ran it.
 	getReq := &pb.GetRequest{
-		EntityType: entityType,
-		Id:         entityID,
+		EntityType:  entityType,
+		Id:          entityID,
+		Consistency: pb.ConsistencyLevel_CONSISTENCY_LEVEL_STRONG,
 	}
 
-	getResp, err := client.Get(ctx, getReq)
-	require.NoError(t, err)
-	assert.Equal(t, data, getResp.Data)
+	// Verify every node returns it, so that a later not found answer is caused
+	// by the delete
+	for i, endpoint := range endpoints {
+		pollRaftNode(ctx, t, endpoint, "return the written entity", func(ctx context.Context) error {
+			getResp, err := clients[i].Get(ctx, getReq)
+			if err != nil {
+				return err
+			}
+			if string(getResp.Data) != string(data) {
+				return fmt.Errorf("returned data %q, want %q", getResp.Data, data)
+			}
+			return nil
+		})
+	}
 
 	// Delete it
-	deleteReq := &pb.DeleteRequest{
+	deleteResp, err := clients[0].Delete(ctx, &pb.DeleteRequest{
 		EntityType: entityType,
 		Id:         entityID,
-	}
-
-	deleteResp, err := client.Delete(ctx, deleteReq)
+	})
 	require.NoError(t, err)
 	assert.True(t, deleteResp.Deleted)
 
-	// Verify it's gone
-	_, err = client.Get(ctx, getReq)
-	assert.Error(t, err, "Expected error when getting deleted entity")
+	// Verify it's gone: at once on the node that ran the delete, and on the
+	// others as soon as they applied it
+	_, err = clients[0].Get(ctx, getReq)
+	require.Equal(t, codes.NotFound, status.Code(err),
+		"Node %s must not find the deleted entity, got error: %v", endpoints[0], err)
+
+	for i, endpoint := range endpoints[1:] {
+		client := clients[i+1]
+		pollRaftNode(ctx, t, endpoint, "not find the deleted entity", func(ctx context.Context) error {
+			_, err := client.Get(ctx, getReq)
+			if status.Code(err) == codes.NotFound {
+				return nil
+			}
+			if err == nil {
+				return fmt.Errorf("the deleted entity is still returned")
+			}
+			return err
+		})
+	}
 
 	t.Logf("Successfully deleted entity %d", entityID)
 }

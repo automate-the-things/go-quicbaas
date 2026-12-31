@@ -105,12 +105,6 @@ type RegistryConfig struct {
 	// UnhealthyThreshold is the number of consecutive failures before marking unhealthy.
 	UnhealthyThreshold int
 
-	// RecoveryThreshold is the number of consecutive successes before marking healthy.
-	RecoveryThreshold int
-
-	// EnableFailover enables automatic failover to backup backends.
-	EnableFailover bool
-
 	// Logger for registry operations.
 	Logger interfaces.Logger
 }
@@ -121,12 +115,10 @@ func DefaultRegistryConfig() *RegistryConfig {
 		HealthCheckInterval: 30 * time.Second,
 		HealthCheckTimeout:  5 * time.Second,
 		UnhealthyThreshold:  3,
-		RecoveryThreshold:   2,
-		EnableFailover:      true,
 	}
 }
 
-// BackendRegistry manages KMS backends with health tracking and failover.
+// BackendRegistry manages KMS backends with health tracking.
 type BackendRegistry struct {
 	backends map[string]*BackendInfo
 	mu       sync.RWMutex
@@ -135,14 +127,12 @@ type BackendRegistry struct {
 
 	// Health check state
 	stopCh  chan struct{}
-	doneCh  chan struct{}
 	running atomic.Bool
 	wg      sync.WaitGroup
 
 	// Metrics
 	totalHealthChecks atomic.Uint64
 	totalFailedChecks atomic.Uint64
-	totalFailovers    atomic.Uint64
 }
 
 // NewBackendRegistry creates a new backend registry.
@@ -156,7 +146,6 @@ func NewBackendRegistry(config *RegistryConfig) *BackendRegistry {
 		config:   config,
 		logger:   config.Logger,
 		stopCh:   make(chan struct{}),
-		doneCh:   make(chan struct{}),
 	}
 }
 
@@ -715,7 +704,6 @@ func (r *BackendRegistry) Stats() *RegistryStats {
 		TotalBackends:     len(r.backends),
 		TotalHealthChecks: r.totalHealthChecks.Load(),
 		TotalFailedChecks: r.totalFailedChecks.Load(),
-		TotalFailovers:    r.totalFailovers.Load(),
 	}
 
 	for _, info := range r.backends {
@@ -744,7 +732,6 @@ type RegistryStats struct {
 	UnhealthyBackends int    `json:"unhealthy_backends"`
 	TotalHealthChecks uint64 `json:"total_health_checks"`
 	TotalFailedChecks uint64 `json:"total_failed_checks"`
-	TotalFailovers    uint64 `json:"total_failovers"`
 }
 
 // Helper function to check if an algorithm is in the list.

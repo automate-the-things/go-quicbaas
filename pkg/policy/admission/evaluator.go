@@ -44,9 +44,26 @@ type Evaluator struct{}
 
 var _ policy.Evaluator = Evaluator{}
 
-// Kind is policy.KindIntake: a project's intake decision, not the image
-// launch admission policy.KindIntake names.
+// Kind is policy.KindIntake: a project's intake decision.
 func (Evaluator) Kind() policy.Kind { return policy.KindIntake }
+
+// LegacyEvaluator reads the intake documents stored under
+// policy.KindAdmission before intake had its own kind: the same spec, the
+// same decision. It keeps existing signed documents verifiable and
+// effective; a new document is put as kind intake.
+type LegacyEvaluator struct{ Evaluator }
+
+var _ policy.Evaluator = LegacyEvaluator{}
+
+// Kind is policy.KindAdmission.
+func (LegacyEvaluator) Kind() policy.Kind { return policy.KindAdmission }
+
+var _ policy.ReadOnlyEvaluator = LegacyEvaluator{}
+
+// ReadOnly is true: a stored intake document under the admission kind keeps
+// verifying and deciding, but a new one is refused (policy.ErrReadOnlyKind);
+// admission is reserved for image launch.
+func (LegacyEvaluator) ReadOnly() bool { return true }
 
 func parseSpec(raw json.RawMessage) (Spec, error) {
 	// The key is required: a signed document says what it means.

@@ -324,7 +324,7 @@ func (s *Server) writeClusterClientCA(ctx context.Context, key string) error {
 	if err != nil {
 		return fmt.Errorf("read platform CA bundle: %w", err)
 	}
-	if err := checkMemberCABundle(bundle); err != nil {
+	if err := service.CheckMemberCABundle(bundle); err != nil {
 		return fmt.Errorf("platform CA bundle: %w", err)
 	}
 	return s.clusterClientCASource().publish(ctx, key, bundle)
@@ -415,7 +415,7 @@ func (s *Server) NodeLinkTrustBundle(ctx context.Context) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("node-link trust: read the platform CA bundle: %w", err)
 	}
-	if err := checkMemberCABundle(bundle); err != nil {
+	if err := service.CheckMemberCABundle(bundle); err != nil {
 		return nil, fmt.Errorf("node-link trust: the platform CA bundle: %w", err)
 	}
 	parts := [][]byte{bundle}
@@ -427,7 +427,7 @@ func (s *Server) NodeLinkTrustBundle(ctx context.Context) ([]byte, error) {
 		parts = append(parts, members...)
 	}
 	merged := service.MergeCertificatePEM(parts...)
-	if err := checkMemberCABundle(merged); err != nil {
+	if err := service.CheckMemberCABundle(merged); err != nil {
 		return nil, fmt.Errorf("node-link trust: the merged bundle: %w", err)
 	}
 	return merged, nil
@@ -460,7 +460,7 @@ func (s *Server) memberCABundles(ctx context.Context) ([][]byte, error) {
 		if !ok || !members.ids[id] {
 			continue
 		}
-		if err := checkMemberCABundle(b); err != nil {
+		if err := service.CheckMemberCABundle(b); err != nil {
 			unusable[id] = err
 			continue
 		}
@@ -559,39 +559,6 @@ func (s *Server) nodeLinkTrustsCA(der []byte) bool {
 		}
 	}
 	return false
-}
-
-// checkMemberCABundle checks that bundle holds at least one certificate that
-// can act as a CA: a parsable CERTIFICATE block whose basic constraints mark
-// it a CA and whose key usage, when present, allows certificate signing. A
-// leaf certificate, an empty bundle or one with no parsable certificate is
-// refused, with what it lacked.
-func checkMemberCABundle(bundle []byte) error {
-	certs := 0
-	rest := bundle
-	for {
-		var block *pem.Block
-		block, rest = pem.Decode(rest)
-		if block == nil {
-			break
-		}
-		if block.Type != "CERTIFICATE" {
-			continue
-		}
-		cert, err := x509.ParseCertificate(block.Bytes)
-		if err != nil {
-			continue
-		}
-		certs++
-		if cert.BasicConstraintsValid && cert.IsCA &&
-			(cert.KeyUsage == 0 || cert.KeyUsage&x509.KeyUsageCertSign != 0) {
-			return nil
-		}
-	}
-	if certs == 0 {
-		return errors.New("no parsable certificate")
-	}
-	return fmt.Errorf("none of its %d certificates is a CA certificate", certs)
 }
 
 // pemHoldsCertificate reports whether bundle has a CERTIFICATE block whose

@@ -70,10 +70,6 @@ type XKMSBackend struct {
 	// nil means xkms.GetSymmetricKey.
 	getSymmetricKey func(ctx context.Context, kid string) (kctypes.SymmetricKey, error)
 
-	// deleteKey is a test seam for the delete that rolls back an unclaimed
-	// key; nil means xkms.DeleteKey.
-	deleteKey func(ctx context.Context, attrs *kctypes.KeyAttributes) error
-
 	// registry is the durable key registry (guarded by mu). This backend
 	// writes one kind of record to it: each key's version record, its
 	// highest rotated version. Ownership of encoded names is proved by the
@@ -383,11 +379,6 @@ func (kb *XKMSBackend) ImportKey(ctx context.Context, keyID string, material []b
 	// attrs, and go-xkms interprets the material accordingly: raw bytes for a
 	// symmetric key, PKCS#8 DER for an asymmetric one, which the backend parses
 	// and checks against attrs before storing.
-	//
-	// Asymmetric material was refused here, under a comment claiming the parsing
-	// would have to be written. It was already written one layer down, so the
-	// refusal withheld a capability we owned — and the CLI's asymmetric import
-	// path terminated against it.
 	kind := "symmetric"
 	if !kb.isSymmetricAlgorithm(algorithm) {
 		kind = "asymmetric"
@@ -503,7 +494,6 @@ func xkmsProbedSymmetricAlgorithm(probed string, key kctypes.SymmetricKey) strin
 	return probed
 }
 
-// GetKeyMetadata retrieves metadata for a key.
 // KeyExportable reports whether keyID may be exported, from the
 // exportability record this backend wrote when it generated or imported the
 // key (see xkmsKeyExportableRecordPrefix for why go-xkms cannot answer). The
@@ -549,6 +539,7 @@ func (kb *XKMSBackend) listedKeyExportable(ctx context.Context, keyID string) (b
 	return false, ErrKeyNotFound
 }
 
+// GetKeyMetadata retrieves metadata for a key.
 func (kb *XKMSBackend) GetKeyMetadata(ctx context.Context, keyID string) (*KeyMetadata, error) {
 	if !kb.IsAvailable(ctx) {
 		return nil, ErrBackendNotReady
@@ -1018,12 +1009,8 @@ func (kb *XKMSBackend) rollbackUnrecordedXKMSVersion(ctx context.Context, attrs 
 	// cleanup must still run, bounded on its own.
 	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), xkmsRollbackTimeout)
 	defer cancel()
-	// go-xkms resolves the backend from attrs.Backend and falls back to its
-	// default backend; delete from the backend that created the key.
-	cleanup := *attrs
-	cleanup.Backend = string(kb.backendType)
 	errs := []error{recordErr}
-	if err := kb.storeWrite(func() error { return deleteXKMSKey(cleanupCtx, &cleanup) }); err != nil &&
+	if err := kb.xkmsDeleteKey(cleanupCtx, attrs); err != nil &&
 		!stderrors.Is(err, xkms.ErrKeyNotFound) && !stderrors.Is(err, kctypes.ErrBackendKeyNotFound) {
 		errs = append(errs, fmt.Errorf("xkms: roll back version %q: delete: %w", attrs.CN, err))
 	}
@@ -1322,6 +1309,7 @@ func (kb *XKMSBackend) conflictingVersionKeys(ctx context.Context, keyID string)
 var listXKMSKeys = xkms.ListKeys
 
 // deleteXKMSKey is go-xkms's key deletion; a package variable so tests can make it fail.
+// This backend calls it only through xkmsDeleteKey.
 var deleteXKMSKey = xkms.DeleteKey
 
 // storeWrite runs write, one write of this backend to its key store, while
@@ -1423,9 +1411,7 @@ func (kb *XKMSBackend) deleteXKMSKeyVersions(ctx context.Context, keyID, algorit
 	}
 	for n := last; n >= 2; n-- {
 		attrs := kb.xkmsKeyAttributes(kb.buildVersionedKeyID(keyID, n), algorithm)
-		del := *attrs
-		del.Backend = string(kb.backendType)
-		if err := kb.storeWrite(func() error { return xkms.DeleteKey(ctx, &del) }); err != nil &&
+		if err := kb.xkmsDeleteKey(ctx, attrs); err != nil &&
 			!stderrors.Is(err, xkms.ErrKeyNotFound) && !stderrors.Is(err, kctypes.ErrBackendKeyNotFound) {
 			return api.NewKeyDeletionError("XKMSBackend.DeleteKey", err)
 		}
@@ -1572,10 +1558,7 @@ func (kb *XKMSBackend) DeleteKey(ctx context.Context, keyID string) error {
 				SymmetricAlgorithm: kctypes.SymmetricAES256GCM,
 			}
 		}
-		// As for the base key below: go-xkms resolves the backend from
-		// attrs.Backend, so delete from this backend.
-		versionAttrs.Backend = string(kb.backendType)
-		if err := kb.storeWrite(func() error { return deleteXKMSKey(ctx, versionAttrs) }); err != nil {
+		if err := kb.xkmsDeleteKey(ctx, versionAttrs); err != nil {
 			// The go-xkms backend reports a missing key with its own
 			// sentinel, which pkg/xkms passes through untranslated.
 			if stderrors.Is(err, xkms.ErrKeyNotFound) || stderrors.Is(err, kctypes.ErrBackendKeyNotFound) {
@@ -1635,11 +1618,7 @@ func (kb *XKMSBackend) DeleteKey(ctx context.Context, keyID string) error {
 	}
 
 	// Delete from go-xkms using attributes.
-	// go-xkms resolves the backend from attrs.Backend and falls back to its
-	// default backend, not to StoreType; delete from this backend.
-	del := *attrs
-	del.Backend = string(kb.backendType)
-	if err := kb.storeWrite(func() error { return xkms.DeleteKey(ctx, &del) }); err != nil {
+	if err := kb.xkmsDeleteKey(ctx, attrs); err != nil {
 		if stderrors.Is(err, xkms.ErrKeyNotFound) || stderrors.Is(err, kctypes.ErrBackendKeyNotFound) {
 			// The material is already gone: this is the retry of a delete
 			// whose release failed, or the key never existed. The record,
@@ -1786,14 +1765,6 @@ func (kb *XKMSBackend) resumeRegistryCleanup(ctx context.Context, keyID string) 
 	return kb.deleteRegistryRecords(ctx, keyID, name)
 }
 
-// formatKeyID returns the key ID as stored.
-// Keys are stored using attrs.CN during generation, so we should use the same ID for lookup.
-func (kb *XKMSBackend) formatKeyID(keyID string) string {
-	// Use keyID directly - it matches the attrs.CN used during key generation.
-	// Do NOT add any prefixes as that would cause key lookup to fail.
-	return keyID
-}
-
 // xkmsKeyNameChecked is xkmsKeyName for a key ID about to be stored or
 // resolved: it refuses an ID whose stored name go-xkms would refuse
 // (checkXKMSKeyName).
@@ -1894,7 +1865,7 @@ func (kb *XKMSBackend) Encrypt(ctx context.Context, keyID string, plaintext, aad
 
 	// Determine which key to use based on version
 	// Version 1 is the base key
-	// Version 2+ uses versioned keys (keyID:v2, keyID:v3, etc.)
+	// Version 2+ uses versioned keys (keyID_v2, keyID_v3, etc.)
 	var actualKeyID string
 	if version == 1 {
 		actualKeyID = keyID
@@ -1988,7 +1959,7 @@ func (kb *XKMSBackend) Decrypt(ctx context.Context, keyID string, ciphertext, aa
 
 	// Determine which key to use based on version
 	// Version 1 is the base key
-	// Version 2+ uses versioned keys (keyID:v2, keyID:v3, etc.)
+	// Version 2+ uses versioned keys (keyID_v2, keyID_v3, etc.)
 	var actualKeyID string
 	if version == 1 {
 		actualKeyID = keyID
@@ -2244,8 +2215,19 @@ func (kb *XKMSBackend) VerifyVersion(ctx context.Context, keyID string, version 
 	if err != nil {
 		return false, api.NewKeyMetadataRetrievalError("XKMSBackend.VerifyVersion", err)
 	}
-	if version < 1 || version > meta.Version {
+	if version < 1 {
 		return false, ErrKeyNotFound
+	}
+	if version > meta.Version {
+		// The cached version may predate a rotation another node recorded:
+		// the durable version (which refreshes the cache) decides.
+		current, err := kb.CurrentVersion(ctx, keyID)
+		if err != nil {
+			return false, fmt.Errorf("XKMSBackend.VerifyVersion: read current version of %q: %w", keyID, err)
+		}
+		if version > current {
+			return false, ErrKeyNotFound
+		}
 	}
 
 	signer, err := kb.ownedXKMSVersionSigner(ctx, keyID, version, meta.Algorithm)
@@ -2254,6 +2236,43 @@ func (kb *XKMSBackend) VerifyVersion(ctx context.Context, keyID string, version 
 	}
 
 	return kb.verifyDigestWithPublicKey("XKMSBackend.VerifyVersion", signer.Public(), digest, signature, algorithm)
+}
+
+// SignVersion signs a pre-hashed digest with the given key version: version
+// 1 is the base key, a later version the material RotateKey created. A caller
+// that records the version it signed with can verify later with
+// VerifyVersion, after further rotations. A version the key does not have is
+// ErrKeyNotFound.
+func (kb *XKMSBackend) SignVersion(ctx context.Context, keyID string, version int, digest []byte, algorithm string) ([]byte, error) {
+	if !kb.IsAvailable(ctx) {
+		return nil, ErrBackendNotReady
+	}
+	if err := refuseReservedKeyName("XKMSBackend.SignVersion", keyID); err != nil {
+		return nil, err
+	}
+
+	meta, err := kb.GetKeyMetadata(ctx, keyID)
+	if err != nil {
+		return nil, api.NewKeyMetadataRetrievalError("XKMSBackend.SignVersion", err)
+	}
+	if version < 1 || version > meta.Version {
+		return nil, ErrKeyNotFound
+	}
+
+	signer, err := kb.ownedXKMSVersionSigner(ctx, keyID, version, meta.Algorithm)
+	if err != nil {
+		return nil, err
+	}
+
+	hash := kb.algorithmToHash(algorithm)
+	if kb.isEd25519Algorithm(meta.Algorithm) {
+		hash = crypto.Hash(0)
+	}
+	sig, err := signer.Sign(rand.Reader, digest, hash)
+	if err != nil {
+		return nil, api.NewSigningOperationError("XKMSBackend.SignVersion", err)
+	}
+	return sig, nil
 }
 
 // verifyDigestWithPublicKey checks a signature over an already hashed digest
@@ -2518,35 +2537,6 @@ func (kb *XKMSBackend) attrsToAlgorithmString(attrs *kctypes.KeyAttributes) stri
 	return AlgAES256GCM
 }
 
-// normalizeAlgorithmForXKMS converts algorithm names to the format expected by go-xkms.
-// go-xkms expects lowercase algorithm names without hyphens between letters and numbers.
-// Examples: "AES-256-GCM" -> "aes256-gcm", "RSA-4096" -> "rsa-4096", "ChaCha20-Poly1305" -> "chacha20-poly1305".
-func (kb *XKMSBackend) normalizeAlgorithmForXKMS(algorithm string) string {
-	alg := strings.ToLower(algorithm)
-	// Remove hyphen between letters and numbers (e.g., "aes-256" -> "aes256")
-	// but keep hyphens between words (e.g., "chacha20-poly1305")
-	result := strings.Builder{}
-	for i := 0; i < len(alg); i++ {
-		ch := alg[i]
-		if ch == '-' && i > 0 && i < len(alg)-1 {
-			prevChar := alg[i-1]
-			nextChar := alg[i+1]
-			// Skip hyphen if it's between a letter and a digit
-			if (prevChar >= 'a' && prevChar <= 'z') && (nextChar >= '0' && nextChar <= '9') {
-				continue
-			}
-			// Skip hyphen if it's between a digit and a letter that starts "gcm", "cbc", etc.
-			if (prevChar >= '0' && prevChar <= '9') && (nextChar >= 'a' && nextChar <= 'z') {
-				// Keep if this is word separator like "256-gcm" -> "256-gcm"
-				result.WriteByte(ch)
-				continue
-			}
-		}
-		result.WriteByte(ch)
-	}
-	return result.String()
-}
-
 // algorithmToHash maps algorithm strings to crypto.Hash values.
 func (kb *XKMSBackend) algorithmToHash(algorithm string) crypto.Hash {
 	alg := strings.ToUpper(algorithm)
@@ -2571,11 +2561,7 @@ func (kb *XKMSBackend) serializeEncryptedData(data *kctypes.EncryptedData) ([]by
 
 // deserializeEncryptedData converts bytes back to EncryptedData.
 func (kb *XKMSBackend) deserializeEncryptedData(data []byte) (*kctypes.EncryptedData, error) {
-	var encrypted kctypes.EncryptedData
-	if err := json.Unmarshal(data, &encrypted); err != nil {
-		return nil, err
-	}
-	return &encrypted, nil
+	return decodeEncryptedData(data)
 }
 
 // Ensure XKMSBackend implements Backend.

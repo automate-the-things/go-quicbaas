@@ -51,4 +51,4 @@ ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]
 LABEL org.opencontainers.image.title="QuicBaaS Codex Agent" \
       org.opencontainers.image.description="OpenAI Codex AI agent container for QuicBaaS integration testing" \
       org.opencontainers.image.vendor="QuicBaaS" \
-      org.opencontainers.image.licenses="Apache-2.0"
+      org.opencontainers.image.licenses="AGPL-3.0-only"

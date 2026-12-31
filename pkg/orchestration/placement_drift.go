@@ -151,6 +151,10 @@ type DriftReport struct {
 	// ordered by host.
 	AdmissibleHosts []string       `json:"admissible_hosts"`
 	Findings        []DriftFinding `json:"findings"`
+	// Profile is the spec's resource profile, nil for the fleet's default.
+	// The actuator admits a destination by it; it is not part of the report
+	// a caller is served, which has the spec to read it from.
+	Profile *FleetJobProfile `json:"-"`
 }
 
 // Clean reports whether the report found no drift.
@@ -171,8 +175,8 @@ type PlacementWorkSource interface {
 }
 
 // SessionRoleFunc names the role a session's work belongs to, or "" for
-// none. A SessionRecord carries no role yet (open question 2 of the design
-// note), so the caller supplies the classification.
+// none. SessionRecord.Role holds the role the session was spawned with; the
+// caller maps it to a placement role.
 type SessionRoleFunc func(*SessionRecord) string
 
 // tenantSessionObserver is a store that can list a tenant's session records
@@ -468,6 +472,7 @@ func (r *DriftReporter) ReportDrift(ctx context.Context, tenantID, name string) 
 		ObservedWork:    len(work),
 		AdmissibleHosts: admissiblePlacementHosts(spec, index),
 		Findings:        []DriftFinding{},
+		Profile:         spec.Profile,
 	}
 	in := &driftInput{spec: spec, inventory: index, admissible: report.AdmissibleHosts}
 

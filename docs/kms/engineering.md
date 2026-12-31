@@ -1,22 +1,17 @@
 # KMS — Engineering
 
-> **Status: NORMATIVE** · Last verified: 2026-10-15
+> **Status: NORMATIVE** · Last verified: 2026-12-23
 > Implementation contract: exported surface, invariants, errors, configuration, tests. Feature folder: `docs/kms/`.
 
 Backends, their configuration, key identifiers, AEAD safety limits and
 algorithms are go-xkms's and are documented there:
-[Key Management — Engineering](../../../go-xkms/docs/key-management/engineering.md),
-[Crypto Backends — Engineering](../../../go-xkms/docs/crypto-backends/engineering.md),
-[Backends](../../../go-xkms/docs/backends/README.md),
-[AEAD bytes tracking](../../../go-xkms/docs/configuration/aead-bytes-tracking.md),
-[xkmsd configuration](../../../go-xkms/docs/xkmsd-configuration/user.md).
-This page records only the QuicBaaS configuration keys and how the primary
-backend is chosen.
-
-> **Being removed.** The `kms:` block configures QuicBaaS's own key store and
-> backend router (`pkg/kms`), a parallel implementation removed on the owner's
-> word ([SPEC](../SPEC.md) row `kms`). Its multi-backend routing, failover,
-> health checks and key cache go with it; they are not documented here.
+[Key Management — Engineering](https://github.com/automate-the-things/go-xkms/blob/main/docs/key-management/engineering.md),
+[Crypto Backends — Engineering](https://github.com/automate-the-things/go-xkms/blob/main/docs/crypto-backends/engineering.md),
+[Backends](https://github.com/automate-the-things/go-xkms/blob/main/docs/backends/README.md),
+[AEAD bytes tracking](https://github.com/automate-the-things/go-xkms/blob/main/docs/configuration/aead-bytes-tracking.md),
+[xkmsd configuration](https://github.com/automate-the-things/go-xkms/blob/main/docs/xkmsd-configuration/user.md).
+This page records the QuicBaaS configuration keys, how a backend is chosen
+and how key export is decided.
 
 ## Configuration keys (`kms:`)
 
@@ -25,15 +20,19 @@ From `KMSConfig` (`pkg/config/kms.go`):
 | Key | Meaning |
 |---|---|
 | `enabled` | Start the KMS service |
-| `backend` | Default backend for new keys (see the precedence below) |
-| `enabled_backends` | Every backend the service may register |
-| `defaults.algorithm`, `defaults.rotation_period` | Defaults for new keys |
-| `safety.usage_warning`, `safety.auto_rotate`, `safety.check_interval` | AEAD usage thresholds (percent) and scan interval |
-| `cache.enabled`, `cache.ttl`, `cache.max_keys` | In-memory key cache |
-| `raft.*` | Replication settings for the key store |
-| `software`, `tpm2`, `pkcs11`, `aws_kms`, `azure_kv`, `gcp_kms` | Per-backend settings; each backend's fields are go-xkms's ([Backends](../../../go-xkms/docs/backends/README.md)) |
+| `backend` | The KMS backend when no `crypto.*` backend is set (see the precedence below). Default `software`; it must name a backend, so `auto` and an empty value are refused |
+| `enabled_backends` | Filter on the backends go-xkms holds: only the listed ones are registered with the KMS. Empty means all. Listing a backend does not construct it. An unknown name is refused when the configuration is validated |
+| `defaults.algorithm`, `defaults.rotation_period` | Validated only: an algorithm FIPS mode does not approve is refused. No code applies them to a new key |
+| `safety.usage_warning`, `safety.auto_rotate`, `safety.check_interval` | Validated only: both percentages are 0 to 100 and `auto_rotate` is not below `usage_warning`. No code applies them; limits are set per key with `SetKeySafety` |
+| `cache.enabled` | In-memory key cache (default on) |
+| `cache.ttl`, `cache.max_keys` | Not read; the cache keeps its built-in lifetime of five minutes |
+| `raft.shard_id` | The Raft shard of the key store. The other `raft.*` keys are not read |
+| `avr` | The trusted-firmware device: `device` (required), `baud`, `key_cn`, `request_timeout` |
+| `tpm2`, `pkcs11`, `aws_kms`, `azure_kv`, `gcp_kms` | Validated when `backend` names them. The backend itself is built from the `seal:` block of the same backend; only `pkcs11.library` is also read, by the hardware probe |
+| `software` | Not read |
 
-The DEK keys are in [`../data-encryption-keys/engineering.md`](../data-encryption-keys/engineering.md).
+Data encryption keys have no configuration key
+([`../data-encryption-keys/engineering.md`](../data-encryption-keys/engineering.md)).
 
 ## Backend selection (the `crypto:` block)
 
@@ -45,17 +44,15 @@ central `BackendResolver` (`pkg/server/backend_resolver.go`). `startKMS`
 (highest first):
 
 1. `crypto.subsystems.kms.backend` — per-subsystem override
-2. `crypto.backend` — process-wide crypto default (applied when the KMS spec is unset/`auto`)
-3. `kms.backend` — the legacy singular default-backend field, honored only when **no** `crypto.*` backend is configured at all
-4. `auto` — hardware-prefer (TPM2 if present, else software)
+2. `crypto.backend` — process-wide crypto default (applied when the KMS override is unset or `auto`)
+3. `kms.backend` — honored only when **no** `crypto.*` backend is configured at all
 
-An unset chain leaves the spec at `auto`, which resolves to software on a host
-with no TPM. A configured-but-not-compiled backend (e.g. `awskms` without
+`auto` prefers hardware: TPM2 if present, else software. It applies only when a
+`crypto.*` key says `auto`. With nothing configured the KMS uses software, the
+default of `kms.backend`. A configured-but-not-compiled backend (e.g. `awskms` without
 `-tags awskms`) is a **typed `BackendNotCompiledError` that fails daemon
 start** — it is never silently downgraded to software. Build tags are in
 [architecture.md](architecture.md#build-tags).
-
----
 
 ## Key Exportability
 
@@ -77,7 +74,13 @@ backend that keeps such a record, and otherwise answers from the backend's key
 metadata. The quicbaas `ExportKey` asks it and refuses a key that is not
 exportable with `ErrForbidden`; it refuses with `ErrForbidden` too when the
 record cannot be read. The `Exportable` flag in the cached quicbaas key metadata
-does not decide export: it can be stale or rebuilt without the flag.
+does not decide export: it can be stale or rebuilt without the flag. A key with
+no record, written before the record existed, is answered from go-xkms's key
+listing.
+
+`ExportKey` does not return the source key's own material. It generates a random
+32-byte data key under the source key, encrypts that under the wrapping key and
+returns the result as the wrapped key.
 
 Every path that creates a key therefore passes the flag to the backend:
 
@@ -87,20 +90,19 @@ Every path that creates a key therefore passes the flag to the backend:
 | `ImportKey` | `ImportKeyRequest.KeyAttributes.Exportable` | `KMSManager.ImportKey(..., exportable)` → backend option `exportable` → `XKMSBackend.ImportKey` records it before the go-xkms import |
 | `UnwrapKey` | `UnwrapKeyRequest.KeyAttributes.Exportable` (absent means not exportable) | the same import path as `ImportKey` |
 
-The REST, gRPC and MCP import handlers that call `KMSManager.ImportKey`
-directly pass the request's flag the same way. Imported and unwrapped
+The REST, gRPC and MCP import handlers call the KMS service. The MCP handler
+calls `KMSManager.ImportKey` directly, with the same flag, only when no KMS
+service is composed. Imported and unwrapped
 symmetric keys are stored as `KeyTypeEncryption`, the type `DefaultKeyType`
 gives generated symmetric keys, so they encrypt and decrypt like generated
 keys. The key type does not decide export: the quicbaas `ExportKey` refuses a
 key only when the backend's exportability record says it is not exportable, or
 cannot be read.
 
----
-
 ## Crypto Backend Selection — BackendResolver
 
 Every backend is a go-xkms backend and behaves as go-xkms documents it (for
-example [TPM 2.0](../../../go-xkms/docs/tpm2/api.md)). Operators choose backends
+example [TPM 2.0](https://github.com/automate-the-things/go-xkms/blob/main/docs/tpm2/api.md)). Operators choose backends
 in the `crypto:` block, documented in
 [composition](../composition/engineering.md#crypto-backend-selection-crypto)
 and defined in `pkg/config/crypto.go`. This section covers only the go-quicbaas
@@ -126,7 +128,8 @@ go-xkms error.
 present if `seal.pkcs11.library`, or else `kms.pkcs11.library`, names a file
 that exists.
 
-**Build tags.** `software`, `tpm2` and `quantum` are always compiled in.
+**Build tags.** `software`, `tpm2`, `quantum` and `avr` are always compiled in.
+`avr` needs a serial transport, which only the `quicbaasd` daemon composes.
 `pkcs11`, `awskms`, `gcpkms`, `azurekv` and `vault` each register their factory
 from `backend_resolver_<tag>.go` only when built with the tag of the same name.
 
@@ -135,7 +138,7 @@ from `backend_resolver_<tag>.go` only when built with the tag of the same name.
 | Subsystem | Code | Spec |
 |---|---|---|
 | KMS | `startKMS` → `buildKMSServiceBackendFn` → `ServiceBackendWithStore` (`lifecycle.go`) | see [Backend selection](#backend-selection-the-crypto-block) |
-| CA signing key | `resolveCASigningSpec`, `caBackendForStore` → `ServiceBackend`, `resolveCAStoreType` → `StoreType` (`lifecycle.go`) | `crypto.subsystems.ca`, else `ca.keystore_type`; the TLS server key stays software |
+| CA signing key | `resolveCASigningSpec`, `caBackendForStore` → `ServiceBackend`, `resolveCAStoreType` → `StoreType` (`lifecycle.go`) | `crypto.subsystems.ca`, else `crypto.backend`, else `ca.keystore_type`; empty or `auto` means software. The TLS server key stays software |
 | Raft cluster TLS on hardware | `provisionRaftClusterTLSHardware` → `ServiceBackend` (`qrdb_node_cluster_hw.go`) | the enrolment's key backend |
 
 Outside the resolver:
@@ -147,7 +150,9 @@ Outside the resolver:
 - **Seal strategies:** `buildHardwareSealStrategies` (`seal_factories.go`)
   constructs go-xkms backends directly. `resolveEffectiveSealStrategy`
   (`seal_autodetect.go`) maps an empty or `auto` `seal.strategy` to
-  `passphrase`; it does not probe hardware.
+  `passphrase` without probing hardware. For an explicit `auto`,
+  `buildHardwareSealStrategies` probes for a provisioned TPM once, and
+  `autoSealNodeStrategy` (`seal_auto_node.go`) then configures the node with it.
 - **Barriers:** the embedded go-qrdb node owns its barrier; the data-plane
   barrier (`buildDataPlaneBarrierService`) leaves `AEADProvider` unset, so both
   use go-qrdb's software AEAD under a seal-protected root key.
@@ -157,5 +162,6 @@ Outside the resolver:
 - `crypto.subsystems.barrier_aead` is validated but never read, and
   `AEADProvider` has no production caller.
 - Direct go-xkms constructions bypass the resolver:
-  `NewSoftwareBackend` in `lifecycle.go` and `pkg/crypto/memory_manager.go`,
+  `NewSoftwareBackend` in `lifecycle.go`, `oidc_signing_store.go` and
+  `pkg/crypto/memory_manager.go`,
   and every `seal_factory*.go` / `seal_factories.go` backend.
