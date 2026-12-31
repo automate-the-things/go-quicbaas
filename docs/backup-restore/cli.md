@@ -1,482 +1,171 @@
 # Backup & Restore — CLI
 
-> **Status: NORMATIVE** · Last verified: 2026-08-19
+> **Status: NORMATIVE** · Last verified: 2026-12-27
 > Every verb and flag, with runnable examples. Feature folder: `docs/backup-restore/`.
 
-Comprehensive documentation for QuicBaaS backup and restore operations via the command-line interface.
+The `quicbaas backup` verbs ask a running node to create, list, restore,
+delete and verify backups. The node writes each backup with its own
+configuration (see [Server configuration](#server-configuration)); the CLI
+does not read or write backup files itself.
 
-## Overview
-
-QuicBaaS provides a complete backup and restore system with support for:
-- Full and incremental backups
-- Compression (gzip, zstd)
-- Encryption (AES-256-GCM)
-- Multiple storage backends (local, S3, Azure, GCS, MinIO)
-- Backup verification and integrity checks
-- Point-in-time recovery
-- Cron-based scheduled backups with retention policies
-- Credentials file with profile management
-
-## Quick Reference
+## Quick reference
 
 ```bash
-# Create a backup (local storage)
 quicbaas backup create my-backup
-
-# Create a backup to S3
-quicbaas backup create my-backup --storage-type s3 --bucket my-bucket --region us-west-2
-
-# List all backups
 quicbaas backup list
-
-# Restore from backup
-quicbaas backup restore backup-my-backup-1729123456
-
-# Delete a backup
-quicbaas backup delete backup-my-backup-1729123456 --yes
-
-# Verify backup integrity
-quicbaas backup verify backup-my-backup-1729123456
+quicbaas backup restore <backup-id>
+quicbaas backup delete <backup-id> --yes
+quicbaas backup verify <backup-id>
+quicbaas backup status <backup-id>
 ```
 
-## Storage Backend Flags
+## Transport
 
-All backup commands support these persistent flags for storage configuration:
+The global `--transport` flag (default `unix`; also `grpc`, `rest`, `quic`,
+`mcp`, `embedded`) picks how the verbs reach the node.
+
+| Verb | `grpc` | `rest`, `quic` | `unix` (default) | `mcp` | `embedded` |
+|---|---|---|---|---|---|
+| `create`, `list`, `restore`, `delete`, `verify`, `status` | yes | yes | yes | yes | yes |
+
+## Flags on every verb
 
 | Flag | Type | Default | Description |
-|------|------|---------|-------------|
-| `--storage-type` | string | local | Storage backend (local, s3, azure, gcs, minio) |
-| `--bucket` | string | - | S3/GCS/MinIO bucket name |
-| `--region` | string | - | AWS region (default: us-east-1) |
-| `--endpoint` | string | - | Custom endpoint for S3-compatible/MinIO storage |
-| `--container` | string | - | Azure blob container name |
-| `--credentials-file` | string | - | Path to credentials file |
-| `--profile` | string | - | Named profile from credentials file |
-| `--output` | string | table | Output format (json, yaml, table, raw) |
+|---|---|---|---|
+| `--output` | string | `table` | Output format (`json`, `yaml`, `table`, `raw`) |
+| `--storage-type`, `--bucket`, `--region`, `--endpoint`, `--container`, `--credentials-file`, `--profile`, `--storage-path` | string | — | Not supported: the command is refused |
 
-## Credential Resolution Priority
+The node uses its own configured backup storage, and no request carries a
+storage setting. A verb that gets one of the storage flags fails before it
+sends anything to the node. `--storage-type` is refused with any value, `local`
+included. The CLI reads no storage environment variable and no credentials file
+for these verbs.
 
-Credentials are resolved in the following order (highest to lowest priority):
-1. CLI flags
-2. Environment variables (AWS_*, AZURE_*, GOOGLE_*)
-3. Credentials file (~/.quicbaas/backup-credentials.yaml)
-4. Cloud provider defaults (AWS chain, Azure DefaultCredential, GCP ADC)
-
-See [Backup Credentials](user.md) for detailed credential configuration.
-
-## Commands
+## Verbs
 
 ### backup create
 
-Create a new backup of the QuicBaaS database.
-
-**Syntax:**
 ```bash
-quicbaas backup create <name> [options]
+quicbaas backup create <name> [flags]
 ```
 
-**Options:**
-
 | Flag | Type | Default | Description |
-|------|------|---------|-------------|
-| `--compression` | string | zstd | Compression algorithm (none, gzip, zstd) |
-| `--encryption` | string | none | Encryption algorithm (none, aes256) |
-| `--incremental` | bool | false | Create incremental backup |
-| `--storage-path` | string | /var/lib/quicbaas/backups | Storage path for backups |
-| `--encrypt-key` | string | - | Encryption key (32 bytes for AES-256) |
+|---|---|---|---|
+| `--incremental` | bool | `false` | Ask for an incremental backup |
+| `--compression` | string | — | Not supported: the command is refused |
+| `--encryption` | string | — | Not supported: the command is refused |
+| `--encrypt-key` | string | — | Not supported: the command is refused |
 
-**Examples:**
+The node creates the backup with its own configured compression, encryption and
+key. With one of the three refused flags, no backup is made.
+
+Only `grpc` carries `--incremental` to the node in a form it reads; the node then
+labels the backup incremental. Over `mcp`, `rest`, `quic` and `embedded` the node
+reads the type from the backup name: the name `incremental` labels the backup
+incremental, any other name makes it full. Over `unix` every backup is full. The
+content is the whole store in each case. The output shows the type you asked for,
+not the node's label. The name itself is not stored: keep the backup ID that the
+command prints.
 
 ```bash
-# Basic full backup (local storage)
-quicbaas backup create my-backup
-
-# Backup with gzip compression
-quicbaas backup create my-backup --compression gzip
-
-# Encrypted backup
-quicbaas backup create secure-backup \
-  --encryption aes256 \
-  --encrypt-key "your-32-byte-key-here-padded!!"
-
-# Incremental backup
-quicbaas backup create incremental-001 --incremental
-
-# Backup to S3
-quicbaas backup create my-backup \
-  --storage-type s3 \
-  --bucket quicbaas-backups \
-  --region us-west-2
-
-# Backup to Azure Blob Storage
-quicbaas backup create my-backup \
-  --storage-type azure \
-  --container quicbaas-backups
-
-# Backup to GCS
-quicbaas backup create my-backup \
-  --storage-type gcs \
-  --bucket quicbaas-backups
-
-# Backup to MinIO
-quicbaas backup create my-backup \
-  --storage-type minio \
-  --bucket quicbaas-backups \
-  --endpoint localhost:9000
-
-# Backup using a credentials profile
-quicbaas backup create my-backup \
-  --profile production-s3
-
-# Custom storage path (local)
-quicbaas backup create offsite-backup \
-  --storage-path /mnt/backup-drive/quicbaas
-
-# JSON output
-quicbaas backup create my-backup --output json
+quicbaas backup create nightly
+quicbaas backup create nightly --output json
 ```
 
 ### backup list
 
-List all available backups with their metadata.
-
-**Syntax:**
 ```bash
-quicbaas backup list [options]
+quicbaas backup list [flags]
 ```
-
-**Options:**
 
 | Flag | Type | Default | Description |
-|------|------|---------|-------------|
-| `--limit` | int | 100 | Maximum number of backups to list |
-| `--storage-path` | string | /var/lib/quicbaas/backups | Storage path for backups |
-| `--output` | string | table | Output format (json, yaml, table) |
+|---|---|---|---|
+| `--limit` | int | `100` | Maximum number of backups to list, sent on every transport; `0` means the node's default, 100 |
 
-**Examples:**
-
-```bash
-# List all backups (local storage)
-quicbaas backup list
-
-# List with limit
-quicbaas backup list --limit 10
-
-# List from custom storage path
-quicbaas backup list --storage-path /mnt/backup-drive/quicbaas
-
-# List backups from S3
-quicbaas backup list --storage-type s3 --bucket quicbaas-backups --region us-west-2
-
-# List backups from Azure
-quicbaas backup list --storage-type azure --container quicbaas-backups
-
-# List backups using a profile
-quicbaas backup list --profile production-s3
-
-# JSON output
-quicbaas backup list --output json
-```
+The list is in order of backup ID, not of time.
 
 ### backup restore
 
-Restore data from a backup.
-
-**Syntax:**
 ```bash
-quicbaas backup restore <backup-id> [options]
+quicbaas backup restore <backup-id> [flags]
 ```
-
-**Options:**
 
 | Flag | Type | Default | Description |
-|------|------|---------|-------------|
-| `--point-in-time` | string | - | Restore to specific timestamp (RFC3339 format) |
-| `--verify` | bool | true | Verify backup integrity before restoring |
-| `--skip-existing` | bool | false | Skip keys that already exist |
-| `--storage-path` | string | /var/lib/quicbaas/backups | Storage path for backups |
-| `--encrypt-key` | string | - | Encryption key if backup is encrypted |
-| `--output` | string | table | Output format (json, yaml, table) |
+|---|---|---|---|
+| `--verify` | bool | `true` | Verify the backup before restoring; `false` has no effect |
+| `--point-in-time` | string | — | Not supported: the command is refused |
+| `--skip-existing` | bool | `false` | Not supported: the command is refused |
+| `--encrypt-key` | string | — | Not supported: the command is refused |
 
-**Examples:**
-
-```bash
-# Basic restore (local storage)
-quicbaas backup restore backup-prod-1729123456
-
-# Restore with verification
-quicbaas backup restore backup-prod-1729123456 --verify
-
-# Restore without overwriting existing keys
-quicbaas backup restore backup-prod-1729123456 --skip-existing
-
-# Point-in-time restore
-quicbaas backup restore backup-prod-1729123456 \
-  --point-in-time 2025-10-14T12:00:00Z
-
-# Restore encrypted backup
-quicbaas backup restore backup-secure-001 \
-  --encrypt-key "your-32-byte-key-here-padded!!"
-
-# Restore from S3
-quicbaas backup restore backup-prod-1729123456 \
-  --storage-type s3 \
-  --bucket quicbaas-backups \
-  --region us-west-2
-
-# Restore using a profile
-quicbaas backup restore backup-prod-1729123456 --profile production-s3
-```
+The node always verifies checksums before restoring, decrypts with its own
+`backup.encryption_key`, overwrites keys that exist, and restores the whole
+backup. With one of the three refused flags, nothing is restored.
 
 ### backup delete
 
-Delete a backup from storage.
-
-**Syntax:**
 ```bash
-quicbaas backup delete <backup-id> [options]
+quicbaas backup delete <backup-id> [flags]
 ```
-
-**Options:**
 
 | Flag | Type | Default | Description |
-|------|------|---------|-------------|
-| `-y, --yes` | bool | false | Skip confirmation prompt |
-| `--storage-path` | string | /var/lib/quicbaas/backups | Storage path for backups |
-| `--output` | string | table | Output format (json, yaml, table) |
-
-**Examples:**
-
-```bash
-# Delete with confirmation
-quicbaas backup delete backup-prod-1729123456
-
-# Delete without confirmation
-quicbaas backup delete backup-prod-1729123456 --yes
-
-# Delete from custom storage path
-quicbaas backup delete backup-prod-1729123456 \
-  --storage-path /mnt/backup-drive/quicbaas \
-  --yes
-```
+|---|---|---|---|
+| `-y`, `--yes` | bool | `false` | Skip the confirmation prompt |
 
 ### backup verify
 
-Verify the integrity of a backup.
-
-**Syntax:**
 ```bash
-quicbaas backup verify <backup-id> [options]
+quicbaas backup verify <backup-id> [flags]
 ```
-
-**Options:**
 
 | Flag | Type | Default | Description |
-|------|------|---------|-------------|
-| `--storage-path` | string | /var/lib/quicbaas/backups | Storage path for backups |
-| `--encrypt-key` | string | - | Encryption key if backup is encrypted |
-| `--output` | string | table | Output format (json, yaml, table) |
+|---|---|---|---|
+| `--encrypt-key` | string | — | Not supported: the command is refused |
 
-**Examples:**
+The node reads the backup with its own `backup.encryption_key`.
 
-```bash
-# Basic verification
-quicbaas backup verify backup-prod-1729123456
-
-# Verify from custom storage path
-quicbaas backup verify backup-prod-1729123456 \
-  --storage-path /mnt/backup-drive/quicbaas
-
-# Verify encrypted backup
-quicbaas backup verify backup-secure-001 \
-  --encrypt-key "your-32-byte-key-here-padded!!"
-
-# JSON output
-quicbaas backup verify backup-prod-1729123456 --output json
-```
-
-## Scheduled Backups
-
-QuicBaaS supports automated cron-based backup scheduling configured via the server configuration file. Scheduled backups run automatically based on a cron expression and can include retention policies for automatic cleanup.
-
-### Configuration
-
-Scheduled backups are configured in the QuicBaaS server configuration file:
-
-```yaml
-backup:
-  storage_backend: s3
-  storage_config:
-    bucket: prod-quicbaas-backups
-    region: us-east-1
-  default_compression: zstd
-  default_encryption: aes-256-gcm
-  encryption_key: ${BACKUP_ENCRYPTION_KEY}
-  timeout: 30m
-  schedule:
-    enabled: true
-    cron_expression: "0 */4 * * *"  # Every 4 hours
-    backup_type: full
-    retention_policy:
-      max_backups: 90
-      max_age: 2160h  # 90 days
-      keep_daily: 14
-      keep_weekly: 8
-      keep_monthly: 12
-```
-
-### Schedule Configuration Fields
-
-| Field | Type | Required | Description |
-|-------|------|----------|-------------|
-| `enabled` | bool | Yes | Enable or disable scheduled backups |
-| `cron_expression` | string | Yes | Cron expression for backup schedule |
-| `backup_type` | string | No | Backup type: "full" or "incremental" (default: "full") |
-| `retention_policy` | object | No | Automatic cleanup configuration |
-
-### Retention Policy Fields
-
-| Field | Type | Description |
-|-------|------|-------------|
-| `max_backups` | int | Maximum number of backups to keep (0 = unlimited) |
-| `max_age` | duration | Maximum age of backups (e.g., "720h" for 30 days) |
-| `keep_daily` | int | Number of daily backups to preserve |
-| `keep_weekly` | int | Number of weekly backups to preserve |
-| `keep_monthly` | int | Number of monthly backups to preserve |
-
-### Cron Expression Examples
-
-| Expression | Description |
-|------------|-------------|
-| `0 2 * * *` | Daily at 2:00 AM |
-| `0 */4 * * *` | Every 4 hours |
-| `0 */6 * * *` | Every 6 hours |
-| `0 0 * * 0` | Weekly on Sunday at midnight |
-| `0 0 1 * *` | Monthly on the 1st at midnight |
-| `30 0 4 * * *` | Daily at 4:00:30 AM (with optional seconds) |
-| `@hourly` | Every hour |
-| `@daily` | Daily at midnight |
-| `@weekly` | Weekly on Sunday at midnight |
-
-### Programmatic Scheduler APIs
-
-The backup manager provides APIs for monitoring scheduled backups:
-
-**GetNextScheduledBackup()** - Returns the next scheduled backup time:
-```go
-nextBackup, running := manager.GetNextScheduledBackup()
-if running {
-    fmt.Printf("Next backup at: %s\n", nextBackup.Format(time.RFC3339))
-}
-```
-
-**IsSchedulerRunning()** - Check if the scheduler is active:
-```go
-if manager.IsSchedulerRunning() {
-    fmt.Println("Backup scheduler is running")
-}
-```
-
-**StopScheduledBackups()** - Gracefully stop scheduled backups:
-```go
-manager.StopScheduledBackups()
-```
-
-For detailed API documentation, see the [Backup and Recovery Operations Guide](architecture.md).
-
-## Best Practices
-
-### Backup Strategy
-
-1. **Regular Full Backups**: Schedule full backups weekly or monthly
-2. **Incremental Backups**: Use daily incremental backups for efficiency
-3. **Verification**: Always verify backups after creation
-4. **Retention Policy**: Implement a retention policy to manage storage
-5. **Off-site Storage**: Store backups in a different location for disaster recovery
-
-### Compression
-
-- **zstd** (recommended): Best balance of compression ratio and speed
-- **gzip**: Good compatibility, moderate compression
-- **none**: Use for pre-compressed data or maximum speed
-
-### Encryption
-
-- Always encrypt backups containing sensitive data
-- Use strong, randomly generated 32-byte keys for AES-256
-- Store encryption keys securely (e.g., in a key management service)
-- Never commit encryption keys to version control
-
-### Storage
-
-- **Local**: Fast, good for development and testing
-- **S3**: Scalable, durable, recommended for production
-- **Azure Blob Storage**: Enterprise-ready with Azure integration
-- **GCS**: Native Google Cloud integration with ADC support
-- **MinIO**: Self-hosted S3-compatible storage
-- Use different storage backends for redundancy
-
-See [Backup Storage Backends](engineering.md) for detailed configuration.
-
-### Automated Backup Script
-
-For environments where server-side scheduling is not preferred, use a shell script with cron:
+### backup status
 
 ```bash
-#!/bin/bash
-# automated-backup.sh
-
-BACKUP_NAME="daily-$(date +%Y%m%d)"
-STORAGE_PATH="/mnt/backup-drive/quicbaas"
-ENCRYPT_KEY="your-32-byte-key-here-padded!!"
-
-# Create backup
-quicbaas backup create "$BACKUP_NAME" \
-  --compression zstd \
-  --encryption aes256 \
-  --encrypt-key "$ENCRYPT_KEY" \
-  --storage-path "$STORAGE_PATH" \
-  --output json > "/var/log/quicbaas/backup-${BACKUP_NAME}.json"
-
-# Verify backup
-BACKUP_ID=$(jq -r '.BackupID' "/var/log/quicbaas/backup-${BACKUP_NAME}.json")
-quicbaas backup verify "$BACKUP_ID" \
-  --storage-path "$STORAGE_PATH" \
-  --encrypt-key "$ENCRYPT_KEY"
-
-# Delete old backups (keep last 7 days)
-quicbaas backup list --storage-path "$STORAGE_PATH" --output json | \
-  jq -r '.Backups[] | select(.Timestamp < (now - 604800)) | .ID' | \
-  xargs -I {} quicbaas backup delete {} --yes --storage-path "$STORAGE_PATH"
+quicbaas backup status [backup-id] [flags]
 ```
 
-## Error Handling
+With a backup ID, the CLI verifies that backup and prints its details. Without
+one, it lists the backups and prints the newest one, by backup time, as
+completed. With no backups, the state is `idle`. It takes only the flags of every
+verb.
 
-Common errors and solutions:
+## Server configuration
 
-**"Encryption key must be exactly 32 bytes"**
-- Solution: Ensure your encryption key is exactly 32 bytes long.
+The node's `backup` section sets how backups are written. Every key except
+`encryption_key` can also be set with `QUICBAAS_BACKUP_<KEY>`, for example
+`QUICBAAS_BACKUP_ENABLED`.
 
-**"Backup not found"**
-- Solution: Verify the backup ID and storage path are correct.
+| Key | Default | Meaning |
+|---|---|---|
+| `backup.enabled` | `false` | Set `true` to start the backup manager. With `false`, every backup call fails. |
+| `backup.storage_backend` | `local` | Backup store backend (`local`, `s3`, `gcs`, `azure`, `minio`). The section has no key for a bucket, container, region, endpoint or credential, and the node passes only a path and the prefix `backups` to the store. |
+| `backup.default_compression` | `zstd` | `none`, `gzip` or `zstd`; any other value means `zstd` |
+| `backup.default_encryption` | `aes-256-gcm` | `none` or `aes-256-gcm`. With no `encryption_key`, the node logs a warning and writes unencrypted backups. |
+| `backup.encryption_key` | — | 32-byte key, base64 or raw. With `aes-256-gcm` and a key of another length, the server does not start. |
+| `backup.work_dir` | — | Backup store path and work directory. When it is not set, the store path is `<storage.data_dir>/backups` and the work directory `<storage.data_dir>/backup-work`. |
+| `backup.timeout` | `30m` | Timeout of a scheduled backup. The node runs none, so the key has no effect. |
 
-**"Checksum verification failed"**
-- Solution: The backup may be corrupted. Try restoring from a different backup.
+The node has no scheduled-backup configuration. To take backups on a
+schedule, run `quicbaas backup create` from cron or another scheduler.
 
-**"Permission denied"**
-- Solution: Ensure you have read/write permissions to the storage path.
+## Errors
 
-**"Scheduler not starting"**
-- Solution: Verify the cron expression syntax is valid.
+| Message | Cause |
+|---|---|
+| `--<flag> is not supported: the node uses its own configured backup storage; nothing was sent to the node` | A storage flag on any verb |
+| `--compression is not supported`, `--encryption is not supported` | The flag on `create`; the node's own settings decide |
+| `--encrypt-key is not supported` | The flag on `create`, `restore` or `verify`; the node uses its own `backup.encryption_key` |
+| `--point-in-time is not supported`, `--skip-existing is not supported` | The flag on `restore`; the node restores the whole backup and overwrites existing keys |
+| `unsupported compression type`, `unsupported encryption type` | An unknown name for `--compression` or `--encryption`; a known one is refused as well |
+| `invalid point-in-time timestamp` | `--point-in-time` is not RFC 3339; a valid one is refused as well |
 
-**"Scheduled backup not running"**
-- Solution: Ensure `schedule.enabled` is set to `true` in the configuration.
+## See also
 
-## See Also
-
-- CLI Overview
-- [Backup and Recovery Operations Guide](architecture.md)
-- [Backup Storage Backends](engineering.md)
-- [Backup Credentials](user.md)
-- [Security Guide](../security-hardening/user.md)
-- Operations Guide
+- [User guide](user.md)
+- [Architecture](architecture.md)
+- [API](api.md)

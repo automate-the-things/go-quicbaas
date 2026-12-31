@@ -1,6 +1,6 @@
 # State backend
 
-> **Status: NORMATIVE** · Scope: go-quicbaas · Last verified: 2026-12-24
+> **Status: NORMATIVE** · Scope: go-quicbaas · Last verified: 2026-12-26
 > Conflicts with this document are defects. Fix them here first.
 
 ## Scope
@@ -37,12 +37,18 @@ Object storage without a configured backend falls back to a memory backend of ea
 
 ## Release a stuck lock
 
-An apply that was killed leaves its lock behind. `tofu force-unlock` sends an `UNLOCK` that names no lock, and the endpoint refuses it with 400. Release the lock by its id, which OpenTofu prints in "Error acquiring the state lock":
+An apply that was killed leaves its lock behind. Release it with the lock id that OpenTofu prints in "Error acquiring the state lock":
+
+```sh
+tofu force-unlock <lock id>
+```
+
+Do this only once the apply that took the lock is known to be dead. `tofu force-unlock` does not send the id: its `UNLOCK` names no lock, and the endpoint releases whichever lock the state holds. An apply that loses its lock this way can write nothing more: its next write answers 409, or 423 once another apply holds the lock.
+
+To release one lock and no other, name it in the request. The endpoint answers 423 when another lock is held:
 
 ```sh
 curl --cert operator.crt --key operator.key --cacert cluster-ca.crt \
   -X UNLOCK -d '{"ID":"<lock id>"}' \
   https://node1.example.com:8080/api/v1/state/prod
 ```
-
-Do this only once the apply that took the lock is known to be dead.

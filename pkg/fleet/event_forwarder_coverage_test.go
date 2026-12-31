@@ -23,6 +23,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -52,6 +53,9 @@ type fakeOrchestrator struct {
 	// dropAck, when set, suppresses acks so alreadyAcked never short
 	// circuits.
 	dropAck bool
+	// ackFn, when set, builds the ack for each request in place of the
+	// default "ok". A nil result sends no ack. dropAck wins over it.
+	ackFn func(*pb.PushEventRequest) *pb.PushEventAck
 }
 
 func newFakeOrchestrator() *fakeOrchestrator {
@@ -80,11 +84,20 @@ func (s *fakeOrchestrator) PushEvents(stream pb.OrchestratorService_PushEventsSe
 		case s.gotEvent <- struct{}{}:
 		default:
 		}
-		if !s.dropAck {
-			_ = stream.Send(&pb.PushEventAck{
-				SessionId: req.SessionId,
-				Sequence:  req.Sequence,
-			})
+		if s.dropAck {
+			continue
+		}
+		ack := &pb.PushEventAck{
+			SessionId:   req.SessionId,
+			Sequence:    req.Sequence,
+			Status:      "ok",
+			AcceptedSeq: req.Sequence,
+		}
+		if s.ackFn != nil {
+			ack = s.ackFn(req)
+		}
+		if ack != nil {
+			_ = stream.Send(ack)
 		}
 	}
 }
@@ -571,6 +584,36 @@ func TestEventForwarder_TLS13ServerReceivesEvents(t *testing.T) {
 	defer stopCancel()
 	if err := f.Stop(stopCtx); err != nil {
 		t.Fatalf("Stop: %v", err)
+	}
+}
+
+// TestTLS13OnlyCreds_HandshakeClearsRefusal asserts that a handshake that
+// succeeds drops the version refusal an earlier one recorded.
+func TestTLS13OnlyCreds_HandshakeClearsRefusal(t *testing.T) {
+	var refused atomic.Pointer[ForwarderTLSVersionError]
+	handshake := func(maxVersion uint16) error {
+		srv, pool := startTLSTestServer(t, tls.VersionTLS12, maxVersion)
+		creds := &tls13OnlyCreds{
+			TransportCredentials: credentials.NewTLS(&tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS13}),
+			serverAddr:           srv.URL,
+			refused:              &refused,
+		}
+		raw, err := net.Dial("tcp", srv.Listener.Addr().String())
+		if err != nil {
+			t.Fatalf("dial: %v", err)
+		}
+		defer raw.Close()
+		_, _, err = creds.ClientHandshake(context.Background(), "127.0.0.1", raw)
+		return err
+	}
+	if err := handshake(tls.VersionTLS12); err == nil || refused.Load() == nil {
+		t.Fatalf("TLS 1.2 server: error = %v, refusal = %v, want both set", err, refused.Load())
+	}
+	if err := handshake(tls.VersionTLS13); err != nil {
+		t.Fatalf("TLS 1.3 server: %v", err)
+	}
+	if refusal := refused.Load(); refusal != nil {
+		t.Fatalf("refusal = %v after a TLS 1.3 handshake, want none", refusal)
 	}
 }
 
