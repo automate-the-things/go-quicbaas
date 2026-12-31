@@ -133,7 +133,21 @@ func (f *fixture) approve(t *testing.T, tenant string, version uint64, eps ...pl
 	}
 }
 
-// free returns a loopback endpoint on a port nothing held a moment ago.
+// held returns a loopback TCP endpoint and the listener that holds its port.
+// While it is held, free chooses another port.
+func held(t *testing.T) (pluginingress.Endpoint, net.Listener) {
+	t.Helper()
+	l, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	t.Cleanup(func() { _ = l.Close() })
+	return pluginingress.Endpoint{Addr: netip.MustParseAddrPort(l.Addr().String()), Protocol: pluginingress.TCP}, l
+}
+
+// free returns a loopback endpoint on a port nothing held a moment ago. Two
+// calls for one protocol may return the same port: a test that needs two
+// different ones holds the first (held) while it chooses the second.
 func free(t *testing.T, p pluginingress.Protocol) pluginingress.Endpoint {
 	t.Helper()
 	var addr string
@@ -188,7 +202,9 @@ func (f *fixture) wantRefused(t *testing.T, err error, ep pluginingress.Endpoint
 
 func TestApplyOpensTheApprovedPortsOnly(t *testing.T) {
 	f := newFixture(t)
-	tcp, udp, unlisted := free(t, pluginingress.TCP), free(t, pluginingress.UDP), free(t, pluginingress.TCP)
+	unlisted, holder := held(t)
+	tcp, udp := free(t, pluginingress.TCP), free(t, pluginingress.UDP)
+	_ = holder.Close()
 	f.approve(t, "system", 1, tcp, udp)
 
 	if err := f.gate.Apply(context.Background(), []pluginingress.Endpoint{tcp, udp}); err != nil {
@@ -276,20 +292,15 @@ func TestUnitOfAnotherTenantIsRefused(t *testing.T) {
 // cannot be opened.
 func TestNarrowedListClosesThePortWhenAnotherCannotOpen(t *testing.T) {
 	f := newFixture(t)
+	busy, _ := held(t) // taken for the whole test
 	first := free(t, pluginingress.TCP)
-	taken, err := net.Listen("tcp4", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("listen: %v", err)
-	}
-	defer func() { _ = taken.Close() }()
-	busy := pluginingress.Endpoint{Addr: netip.MustParseAddrPort(taken.Addr().String()), Protocol: pluginingress.TCP}
 
 	f.approve(t, "system", 1, first)
 	if err := f.gate.Apply(context.Background(), []pluginingress.Endpoint{first}); err != nil {
 		t.Fatalf("Apply: %v", err)
 	}
 	f.approve(t, "system", 2, busy)
-	err = f.gate.Apply(context.Background(), []pluginingress.Endpoint{first, busy})
+	err := f.gate.Apply(context.Background(), []pluginingress.Endpoint{first, busy})
 	f.wantRefused(t, err, first, nil)
 	if !errors.Is(err, pluginingress.ErrListen) {
 		t.Fatalf("error %v does not carry ErrListen for the taken port", err)

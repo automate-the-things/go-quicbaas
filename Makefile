@@ -762,16 +762,12 @@ install-proto-tools: ## Install protoc and its Go plugins at the pinned versions
 	@echo "$(GREEN)Protobuf tools installed; make sure $(PROTOC_PREFIX)/bin is on PATH$(NC)"
 
 .PHONY: install-buf
-install-buf: ## Install Buf CLI tool
-	@echo "$(BLUE)Installing Buf CLI...$(NC)"
-	@if command -v buf > /dev/null; then \
-		echo "$(GREEN)Buf already installed$(NC)"; \
-	else \
-		curl -sSL "https://github.com/bufbuild/buf/releases/download/v1.28.1/buf-$$(uname -s)-$$(uname -m)" -o /tmp/buf; \
-		chmod +x /tmp/buf; \
-		sudo mv /tmp/buf /usr/local/bin/buf; \
-		echo "$(GREEN)Buf installed successfully$(NC)"; \
-	fi
+install-buf: ## Install buf at BUF_VERSION, the version the toolchain image carries
+	@echo "$(BLUE)Installing buf $(BUF_VERSION)...$(NC)"
+	@CGO_ENABLED=0 $(GOCMD) install github.com/bufbuild/buf/cmd/buf@$(BUF_VERSION)
+	@gobin="$$(go env GOBIN)"; gobin="$${gobin:-$$(go env GOPATH)/bin}"; \
+	"$$gobin/buf" --version; \
+	echo "$(GREEN)buf installed; make sure $$gobin is on PATH$(NC)"
 
 # Backward compatibility alias
 .PHONY: proto
@@ -2752,6 +2748,14 @@ integration-test-cluster-failover: ## Prove one build, formation, smoke and lead
 	echo "$(YELLOW)Cleaning up any previous cluster-test containers and bind-mount data dirs...$(NC)"; \
 	cleanup; \
 	trap cleanup EXIT; \
+	node_logs() { \
+		echo "$(RED)The containers and the last 200 log lines of each node, before the cleanup removes them:$(NC)"; \
+		$(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE ps -a 2>&1 || true; \
+		for N in quicbaas-node1 quicbaas-node2 quicbaas-node3; do \
+			echo "$(YELLOW)--- $$N$(NC)"; \
+			$(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE logs --no-color --tail=200 $$N 2>&1 || true; \
+		done; \
+	}; \
 	for N in node1 node2 node3; do \
 		mkdir -p $$CLUSTER_DIR/cluster-data/$$N $$CLUSTER_DIR/cluster-logs/$$N; \
 		chmod 0777 $$CLUSTER_DIR/cluster-data/$$N $$CLUSTER_DIR/cluster-logs/$$N; \
@@ -2761,6 +2765,7 @@ integration-test-cluster-failover: ## Prove one build, formation, smoke and lead
 	echo "$(YELLOW)Generating the cluster's fixture certificates...$(NC)"; \
 	$(GOCMD) run ./test/integration/certfixture/cmd test/integration/cluster-certs || exit 1; \
 	echo "$(YELLOW)Starting 3-node quicbaas cluster on that one image...$(NC)"; \
+	trap 'RC=$$?; [ $$RC -eq 0 ] || node_logs; cleanup; exit $$RC' EXIT; \
 	$(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE up -d quicbaas-node1 quicbaas-node2 quicbaas-node3 || exit 1; \
 	NODE1_HTTP=$$($(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE port quicbaas-node1 8080); \
 	NODE2_HTTP=$$($(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE port quicbaas-node2 8080); \

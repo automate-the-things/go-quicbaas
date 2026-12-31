@@ -87,6 +87,10 @@ type JobRunConfig struct {
 	// it from Agents (JobLifecyclePolicyProvider), the daemon that owns it.
 	Hooks     JobLifecycleHooks
 	HooksName string
+
+	// Relocations is where placement orders a session moved. Nil means the
+	// job's sessions are never moved.
+	Relocations *RelocationStore
 }
 
 // JobRun is one running job: the envelope the engine owns, and the handle a
@@ -282,6 +286,9 @@ type JobRun struct {
 	// reason agentID is.
 	workspacePin atomic.Pointer[WorkspacePlacement]
 
+	// relocations holds the placement orders RelocateSession carries out.
+	relocations *RelocationStore
+
 	// verifyMu guards the last validator pipeline's results, for the same
 	// reason stageMu guards the moments: the published status is immutable.
 	verifyMu     sync.Mutex
@@ -338,6 +345,7 @@ func newJobRun(cfg JobRunConfig) *JobRun {
 		hooks:        cfg.Hooks,
 		hooksName:    cfg.HooksName,
 		memory:       NewJobMemory(),
+		relocations:  cfg.Relocations,
 	}
 	if run.hooksName == "" && run.hooks != nil {
 		run.hooksName = "explicit"
