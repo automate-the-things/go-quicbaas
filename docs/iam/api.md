@@ -732,6 +732,13 @@ application's granted scopes: otherwise the call is refused 403
 - Policies count. A caller whom a policy denies one of these permissions cannot
   rotate, even when a role grants it. A wildcard scope needs every permission it
   stands for.
+- A scope with a wildcard (`orders:*`, `*:*`) is also refused when a policy of
+  the tenant or of the platform denies something it covers that is not a
+  registered permission, such as `orders:refund`. This does not look at whom the
+  policy selects or at its conditions, and a deny rule with a resource pattern
+  counts for every resource. Until the policies are first loaded, a scope with a
+  wildcard is refused. Store concrete scopes instead: this rule does not apply
+  to them.
 - A policy can select on a user attribute the caller does not have
   (`subject.user_attrs.<name> notexists`). It then applies to a user without
   attributes and to a service token.
