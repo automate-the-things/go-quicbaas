@@ -14,14 +14,55 @@
 package embedded
 
 import (
+	"context"
 	"reflect"
 	"testing"
 	"time"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
+	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	attestationclient "github.com/jeremyhahn/go-quicbaas/sdk/go/client/attestation"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 )
+
+// appraiseRecorder records the appraisal request that reaches the service.
+type appraiseRecorder struct {
+	service.AttestationService
+
+	got *service.AppraiseQuoteRequest
+}
+
+func (a *appraiseRecorder) AppraiseQuote(_ context.Context, req *service.AppraiseQuoteRequest) (*service.AttestationResult, error) {
+	a.got = req
+	return &service.AttestationResult{}, nil
+}
+
+// TestTransport_AttestationAppraiseQuoteLaunchLog proves the bank and the log
+// reach the service, and a malformed log is refused before it.
+func TestTransport_AttestationAppraiseQuoteLaunchLog(t *testing.T) {
+	rec := &appraiseRecorder{}
+	tr := newAttestationTransport(t, rec)
+	req := &attestationclient.AppraiseQuoteRequest{
+		PCRBank:   "sha256",
+		LaunchLog: []attestationclient.MeasurementLogEntry{{Kind: "anchor", PCR: 16, Bank: "sha256", Chain: "c0"}},
+	}
+	if _, err := tr.Request(context.Background(), attestationService, "AppraiseQuote", req); err != nil {
+		t.Fatal(err)
+	}
+	want := []orchestration.MeasurementLogEntry{{Kind: "anchor", PCR: 16, Bank: "sha256", Chain: "c0"}}
+	if rec.got == nil || rec.got.PCRBank != "sha256" || !reflect.DeepEqual(rec.got.LaunchLog, want) {
+		t.Fatalf("service received %+v, want bank sha256 and log %+v", rec.got, want)
+	}
+
+	rec.got = nil
+	req.LaunchLog[0].RecordedAt = "yesterday"
+	if _, err := tr.Request(context.Background(), attestationService, "AppraiseQuote", req); err == nil {
+		t.Fatal("a malformed log must be refused")
+	}
+	if rec.got != nil {
+		t.Fatal("a refused log must not reach the service")
+	}
+}
 
 // TestAttestationServiceMeasurementLog proves every leaf log field reaches the service
 // type, an empty log is no log, and a malformed time is refused.
