@@ -18,13 +18,19 @@ import (
 	stderrors "errors"
 	"log/slog"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+
 	"github.com/jeremyhahn/go-quicbaas/pkg/api"
 	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
+	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
+	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 	"github.com/jeremyhahn/go-quicbaas/pkg/writerclass"
 )
 
@@ -567,6 +573,11 @@ type projectServiceImpl struct {
 	// is refused.
 	inUse ProjectInUseChecker
 
+	// tenants is read by CreateProject: no project is made in a tenant whose
+	// creation has not finished. It is empty until the IAM components are
+	// attached.
+	tenants atomic.Pointer[projectTenants]
+
 	// fenceRenewTicks is a test seam: the ticks a delete renews its fence
 	// on. Nil means a ticker every deleteFenceRenewEvery.
 	fenceRenewTicks <-chan time.Time
@@ -1057,7 +1068,36 @@ func (s *projectServiceImpl) validateGit(git orchestration.ProjectGit) error {
 	return nil
 }
 
-// CreateProject validates and persists a new project. A managed-workspace
+// projectTenantReader reads one tenant. A tenant whose creation has not
+// finished is refused with an *iam.TenantUnfinishedError.
+type projectTenantReader interface {
+	GetTenant(ctx context.Context, id string) (*iam.Tenant, error)
+}
+
+// projectTenants holds the tenant reader of a project service.
+type projectTenants struct{ reader projectTenantReader }
+
+// refuseUnfinishedTenant returns the tenant manager's refusal when tenantID's
+// creation has not finished: its rollback would leave the project behind. A
+// tenant IAM does not know, or whose ID it does not accept, is a native one
+// and passes. Any other failure to read the tenant is returned, because the
+// tenant is then not known to be finished.
+func (s *projectServiceImpl) refuseUnfinishedTenant(ctx context.Context, tenantID string) error {
+	tenants := s.tenants.Load()
+	if tenants == nil || qrdbsdk.IsSystemTenant(tenantID) {
+		return nil
+	}
+	// The tenant records are in the system namespace.
+	_, err := tenants.reader.GetTenant(tenantctx.WithSystem(ctx), tenantID)
+	var unfinished *iam.TenantUnfinishedError
+	if !stderrors.As(err, &unfinished) && (dberrors.IsNotFound(err) || dberrors.IsInvalidInput(err)) {
+		return nil
+	}
+	return err
+}
+
+// CreateProject validates and persists a new project. A tenant whose creation
+// has not finished is refused before anything is made. A managed-workspace
 // request additionally provisions the workspace directory and, when a git
 // repository URL is present, starts the tracked background clone; the call
 // returns immediately with the project's provisioning state (pending) rather
@@ -1071,6 +1111,9 @@ func (s *projectServiceImpl) CreateProject(ctx context.Context, req *CreateProje
 	}
 	if req.Name == "" {
 		return nil, &ProjectInvalidError{Field: "name", Message: "project name is required"}
+	}
+	if err := s.refuseUnfinishedTenant(ctx, req.TenantID); err != nil {
+		return nil, err
 	}
 	ctx = projectWriteContext(ctx, req.TenantID)
 
