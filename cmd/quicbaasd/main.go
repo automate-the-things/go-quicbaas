@@ -435,6 +435,9 @@ func bindEnvVars() {
 	// Server configuration - nested protocol configs. server.host and the
 	// other address keys are bound by bindAddressKeys.
 	_ = viper.BindEnv("server.mode")
+	// The sealed listeners default to loopback; a container opts in to a
+	// published address by environment, with no key in its config file.
+	_ = viper.BindEnv("server.sealed_bind_host")
 	_ = viper.BindEnv("server.grpc.enabled")
 	_ = viper.BindEnv("server.grpc.port")
 	_ = viper.BindEnv("server.rest.enabled")

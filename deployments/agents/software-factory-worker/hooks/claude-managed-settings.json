@@ -1,0 +1,19 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Edit|MultiEdit|Write|NotebookEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/etc/quicbaas/hooks/protected-paths.sh --edit"
+          },
+          {
+            "type": "command",
+            "command": "/etc/quicbaas/hooks/tests-locked.sh --edit"
+          }
+        ]
+      }
+    ]
+  }
+}
