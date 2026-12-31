@@ -771,7 +771,11 @@ func (h *iamRESTHandler) listAllApps(ctx context.Context, tenantID string) (inte
 // handleSessionRequest handles Session service requests.
 //
 // List and RevokeAll take a tenant_id and a user_id, and both are required.
-// List reads the path-scoped /api/v1/tenants/{tenant_id}/users/{user_id}/sessions.
+// List reads the self-scoped GET /api/v1/iam/sessions, which needs no
+// permission and answers 403 when the tenant and the user do not name the
+// caller. Only then it reads the path-scoped
+// /api/v1/tenants/{tenant_id}/users/{user_id}/sessions, which needs
+// users:read, and returns that answer; the server decides both times.
 // RevokeAll calls the self-scoped DELETE /api/v1/iam/sessions, which ends the
 // access and refresh tokens of the sessions with their records; it names the
 // tenant and the user as query parameters, and the server refuses the call
@@ -784,7 +788,8 @@ func (h *iamRESTHandler) handleSessionRequest(ctx context.Context, method string
 
 	switch method {
 	case "List":
-		// GET /api/v1/tenants/{tenant_id}/users/{user_id}/sessions?limit=N
+		// GET /api/v1/iam/sessions?tenant_id=T&user_id=U&limit=N, and after a
+		// 403 GET /api/v1/tenants/{tenant_id}/users/{user_id}/sessions?limit=N
 		innerReq := getMap(reqMap, "request")
 		if innerReq == nil {
 			innerReq = reqMap
@@ -797,8 +802,19 @@ func (h *iamRESTHandler) handleSessionRequest(ctx context.Context, method string
 		if userID == "" {
 			return nil, errors.NewInvalidInput("iamRESTHandler.handleSessionRequest", "user_id is required")
 		}
+		limit := sessionLimitParam(innerReq)
+		// Both are always sent: without them the server would list the
+		// caller's own sessions when the request names another user.
+		query := url.Values{"tenant_id": {tenantID}, "user_id": {userID}}
+		if limit != "" {
+			query.Set("limit", limit)
+		}
+		own, err := h.doRequest(ctx, http.MethodGet, "/api/v1/iam/sessions?"+query.Encode(), nil)
+		if !errors.IsForbidden(err) {
+			return own, err
+		}
 		sessionPath := "/api/v1/tenants/" + tenantID + "/users/" + userID + "/sessions"
-		if limit := sessionLimitParam(innerReq); limit != "" {
+		if limit != "" {
 			sessionPath += "?limit=" + limit
 		}
 		return h.doRequest(ctx, http.MethodGet, sessionPath, nil)
