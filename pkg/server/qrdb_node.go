@@ -945,7 +945,7 @@ func (s *Server) newQuicBaaSModule() (*apimodule.Module, error) {
 		apimodule.WithShardRouting(shardRouter, vectorShardID),
 		apimodule.WithSPIFFETrustDomain(s.config.IAM.SPIFFETrustDomain),
 		apimodule.WithHostGRPCServers(s.hostGRPCServers),
-		apimodule.WithRequestFieldAuthorizer(s.capturedNodeAuthorizer),
+		apimodule.WithRequestFieldAuthorizer(s.storedUserNodeAuthorizer),
 		apimodule.WithSecurityOfficerRoles(s.securityOfficerRoleResolver),
 	)
 	if err != nil {

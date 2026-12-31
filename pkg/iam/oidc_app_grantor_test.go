@@ -225,6 +225,104 @@ func TestUpdateAppGrantorGate_UngatedUpdates(t *testing.T) {
 	assertAppUnchanged(t, mgr, app.ClientID, "renamed", protocolOnly)
 }
 
+// scopedRotationTarget grants scopes to a new app whose secret is known.
+func scopedRotationTarget(t *testing.T, resolver PermissionResolver, scopes []string) (*AppManager, *Application) {
+	t.Helper()
+	mgr, _, app := newGrantorTestApp(t, resolver)
+	if _, err := mgr.GrantScopes(context.Background(), "tenant-1", app.ClientID, scopes); err != nil {
+		t.Fatalf("GrantScopes: %v", err)
+	}
+	return mgr, app
+}
+
+// assertRotationRefused fails unless the refused rotation returned no
+// application and left the original secret valid.
+func assertRotationRefused(t *testing.T, mgr *AppManager, app, rotated *Application, err error) {
+	t.Helper()
+	assertForbidden(t, err)
+	if rotated != nil {
+		t.Fatal("a refused rotation returned an application")
+	}
+	if _, err := mgr.ValidateClient(context.Background(), app.ClientID, app.ClientSecret); err != nil {
+		t.Fatalf("the original secret must stay valid after a refused rotation: %v", err)
+	}
+}
+
+// TestRotateSecretGrantorGate_UncoveredScopeRefused pins that a caller cannot
+// take over an application more privileged than itself by rotating its secret.
+func TestRotateSecretGrantorGate_UncoveredScopeRefused(t *testing.T) {
+	t.Parallel()
+	mgr, app := scopedRotationTarget(t, &fakePermissionResolver{client: newGrantorRBAC()}, []string{"x:read", "y:write"})
+
+	rotated, err := mgr.RotateSecretInTenant(grantorContext("reader"), "tenant-1", app.ClientID)
+	assertRotationRefused(t, mgr, app, rotated, err)
+	var notGrantable *ScopeNotGrantableError
+	if !errors.As(err, &notGrantable) || notGrantable.Scope != "y:write" || notGrantable.ClientID != app.ClientID {
+		t.Fatalf("err = %v, want *ScopeNotGrantableError for y:write on %s", err, app.ClientID)
+	}
+
+	// The unscoped lookup takes the same gate.
+	rotated, err = mgr.RotateSecret(grantorContext("reader"), app.ClientID)
+	assertRotationRefused(t, mgr, app, rotated, err)
+}
+
+func TestRotateSecretGrantorGate_CoveredScopesRotate(t *testing.T) {
+	t.Parallel()
+	tests := map[string]struct {
+		resolver PermissionResolver
+		ctx      context.Context
+		scopes   []string
+	}{
+		"held scope":           {&fakePermissionResolver{client: newGrantorRBAC()}, grantorContext("reader"), []string{"x:read", "openid"}},
+		"wildcard holder":      {&fakePermissionResolver{client: newGrantorRBAC()}, grantorContext("x-admin"), []string{"x:read", "x:write"}},
+		"protocol scopes only": {nil, context.Background(), []string{"openid", "profile"}},
+		"no scopes":            {nil, context.Background(), nil},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			mgr, app := scopedRotationTarget(t, tc.resolver, tc.scopes)
+			rotated, err := mgr.RotateSecretInTenant(tc.ctx, "tenant-1", app.ClientID)
+			if err != nil {
+				t.Fatalf("RotateSecretInTenant: %v", err)
+			}
+			if _, err := mgr.ValidateClient(context.Background(), app.ClientID, rotated.ClientSecret); err != nil {
+				t.Fatalf("the new secret must be valid: %v", err)
+			}
+			if _, err := mgr.ValidateClient(context.Background(), app.ClientID, app.ClientSecret); err == nil {
+				t.Fatal("the old secret must stop working")
+			}
+			assertAppUnchanged(t, mgr, app.ClientID, "svc", tc.scopes)
+		})
+	}
+}
+
+func TestRotateSecretGrantorGate_FailsClosed(t *testing.T) {
+	t.Parallel()
+	failing := newGrantorRBAC()
+	failing.err = errRBACUnavailable
+	tests := map[string]struct {
+		resolver PermissionResolver
+		ctx      context.Context
+	}{
+		"no identity":            {&fakePermissionResolver{client: newGrantorRBAC()}, context.Background()},
+		"no permission resolver": {nil, grantorContext("reader")},
+		"nil RBAC client":        {&fakePermissionResolver{}, grantorContext("reader")},
+		"RBAC error":             {&fakePermissionResolver{client: failing}, grantorContext("reader")},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			mgr, app := scopedRotationTarget(t, tc.resolver, []string{"x:read"})
+			rotated, err := mgr.RotateSecretInTenant(tc.ctx, "tenant-1", app.ClientID)
+			assertRotationRefused(t, mgr, app, rotated, err)
+			if !errors.Is(err, ErrGrantorUnresolved) {
+				t.Fatalf("err = %v, want ErrGrantorUnresolved", err)
+			}
+		})
+	}
+}
+
 func TestUpdateAppGrantorGate_RemovalIsGated(t *testing.T) {
 	t.Parallel()
 	mgr, _, app := newGrantorTestApp(t, &fakePermissionResolver{client: newGrantorRBAC()})

@@ -65,6 +65,7 @@ var iamRESTTwinRoutes = map[string]string{
 	"/quicbaas.iam.v1.IAMService/WithdrawConsent":           "PUT /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/consent/{purpose}/withdraw",
 	"/quicbaas.iam.v1.IAMService/GetConsent":                "GET /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/consent/{purpose}",
 	"/quicbaas.iam.v1.IAMService/ListUserConsents":          "GET /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/consents",
+	"/quicbaas.iam.v1.IAMService/GetExportStatus":           "GET /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/export/{export_id}",
 	"/quicbaas.iam.v1.IAMService/RequestDeletion":           "POST /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/deletion",
 	"/quicbaas.iam.v1.IAMService/CancelDeletion":            "DELETE /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/deletion/{deletion_id}",
 	"/quicbaas.iam.v1.IAMService/GetDeletionStatus":         "GET /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/deletion/{deletion_id}",
@@ -95,7 +96,6 @@ var iamRESTTwinRoutes = map[string]string{
 var iamGrantWithoutRESTTwin = map[string]string{
 	"/quicbaas.iam.v1.IAMService/GetUserByUsername": "no REST route; mirrors the qrdb GetUserByUsername grant",
 	"/quicbaas.iam.v1.IAMService/ReconcileRoles":    "REST is tenants:create; see the grpcMethodPermissions comment",
-	"/quicbaas.iam.v1.IAMService/GetExportStatus":   "REST is users:read and its handler asks tenants:read for another user's export; see the grpcMethodPermissions comment",
 }
 
 // restRouteGoldenGrants reads the frozen REST route permission golden and

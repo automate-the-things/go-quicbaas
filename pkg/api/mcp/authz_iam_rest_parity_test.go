@@ -80,10 +80,9 @@ func TestIAMRESTParityMCPPermissions(t *testing.T) {
 		// starts export generation in the background with no further check,
 		// so it stays dead with export_generate (TestIAMRESTParityMCPStillDead).
 		"quicbaas_iam_gdpr_deletion_request": {"users", "delete"},
-		// GET .../gdpr/export/{export_id} takes users:read, and its handler
-		// asks tenants:read for another user's export. MCP has no exemption
-		// for the account's owner, so the tool takes tenants:read outright.
-		"quicbaas_iam_gdpr_export_status":   {"tenants", "read"},
+		// GET .../gdpr/export/{export_id}; the tool's handler also asks
+		// tenants:read (TestExecuteIAMGDPRExportStatus_NeedsTenantsRead).
+		"quicbaas_iam_gdpr_export_status":   {"users", "read"},
 		"quicbaas_iam_gdpr_deletion_cancel": {"users", "delete"},
 		"quicbaas_iam_gdpr_deletion_status": {"users", "read"},
 		"quicbaas_iam_policy_create":        {"tenants", "create"},

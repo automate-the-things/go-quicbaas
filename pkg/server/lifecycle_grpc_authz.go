@@ -299,10 +299,11 @@ func (a *storedUserAuthorizer) Authorize(ctx context.Context, identity *qrdbsdk.
 	return a.server.authorizeTokenAndStoredUser(ctx, a.node, identity, resource, action)
 }
 
-// mcpRoleAssignmentAuthorizer resolves the MCP roles:assign authorizer: the
-// node authorizer with the stored-user re-check, or nil while the node
+// storedUserNodeAuthorizer resolves the authorizer the MCP handlers and the
+// unified server's request-field check decide their further permissions with:
+// the node authorizer with the stored-user re-check, or nil while the node
 // authorizer is not yet captured.
-func (s *Server) mcpRoleAssignmentAuthorizer() qrdbsdk.Authorizer {
+func (s *Server) storedUserNodeAuthorizer() qrdbsdk.Authorizer {
 	authz := s.capturedNodeAuthorizer()
 	if authz == nil {
 		return nil

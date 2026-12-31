@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	ggrpc "google.golang.org/grpc"
@@ -18,6 +19,8 @@ import (
 	"google.golang.org/grpc/test/bufconn"
 
 	iampb "github.com/jeremyhahn/go-quicbaas/api/proto/iam"
+	"github.com/jeremyhahn/go-quicbaas/pkg/apimodule"
+	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 )
@@ -51,12 +54,13 @@ func (f *lateIAMFacade) GetSessionStorage(_ context.Context) (iam.SessionStorage
 }
 
 // startNodeModule serves the production quicbaas module over an in-memory
-// listener, as the node's TCP gRPC server mounts it.
-func startNodeModule(t *testing.T, srv *Server) *ggrpc.ClientConn {
+// listener, as the node's TCP gRPC server mounts it. opts stand in for the
+// node's own server options, such as the interceptor that binds the caller.
+func startNodeModule(t *testing.T, srv *Server, opts ...ggrpc.ServerOption) *ggrpc.ClientConn {
 	t.Helper()
 	module, err := srv.newQuicBaaSModule()
 	require.NoError(t, err)
-	node := ggrpc.NewServer()
+	node := ggrpc.NewServer(opts...)
 	module.RegisterGRPC(node)
 	listener := bufconn.Listen(1024 * 1024)
 	served := make(chan error, 1)
@@ -127,6 +131,73 @@ func TestHostGRPCServers_NotBuiltBeforeIAMAttaches(t *testing.T) {
 	require.Contains(t, unix, iampb.SessionService_ServiceDesc.ServiceName)
 	assert.Same(t, built, srv.hostGRPC.Load(), "the Unix listener reuses the node's instances")
 	assert.Equal(t, int32(1), facade.storeServed.Load(), "the Unix listener built nothing new")
+}
+
+// countingFederation counts the unlinks that reach the federation server.
+type countingFederation struct {
+	iampb.UnimplementedFederationServiceServer
+	unlinks atomic.Int32
+}
+
+func (c *countingFederation) UnlinkAccount(context.Context, *iampb.UnlinkAccountRequest) (*iampb.UnlinkAccountResponse, error) {
+	c.unlinks.Add(1)
+	return &iampb.UnlinkAccountResponse{}, nil
+}
+
+// TestNodeModule_RevokedRoleNoLongerUnlinks proves the production module
+// decides UnlinkAccount's tenants:delete against the caller's stored roles as
+// well as the token: with one unexpired token, the call passes the check while
+// the stored user holds the role and is refused once the role is revoked.
+func TestNodeModule_RevokedRoleNoLongerUnlinks(t *testing.T) {
+	const role = "account-unlinker"
+	perms := []string{"users:update", "tenants:delete"}
+	ctx := context.Background()
+	f := newAttributeDenyFixture(t)
+	roleOpts := iam.CreateRoleOptions{ID: role, Name: role, Permissions: perms}
+
+	// The node resolves the role's permissions; the store holds who has it.
+	nodeRoles := iam.NewIdentityStore(iam.IdentityStoreOptions{
+		UserStorage: iam.NewMemoryStorage(),
+		RoleStorage: iam.NewQRDBRoleStorage(newPlatformRoleClientResolver(newNodeBackedShardedClient(f.s.qrdbNode))),
+	})
+	_, err := nodeRoles.CreateRole(ctx, "acme", roleOpts)
+	require.NoError(t, err)
+	_, err = f.store.CreateRole(ctx, "acme", roleOpts)
+	require.NoError(t, err)
+	dana, err := f.store.CreateUser(ctx, "acme", iam.CreateUserOptions{
+		Username: "dana", Name: "dana", Email: "dana@example.test",
+		Lifecycle: iam.LifecycleActive, Roles: []string{role},
+	})
+	require.NoError(t, err)
+
+	srv := withTempServer(t)
+	srv.quicBaaSService = f.s.quicBaaSService
+	srv.setQRDBNode(f.s.qrdbNode)
+	srv.nodeAuthorizer.Store(f.s.nodeAuthorizer.Load())
+	served := &countingFederation{}
+	srv.hostGRPC.Store(&apimodule.HostGRPCServers{Federation: served})
+
+	bindDana := func(ctx context.Context, req any, _ *ggrpc.UnaryServerInfo, handler ggrpc.UnaryHandler) (any, error) {
+		token := auth.MarkTokenSubject(&qrdbsdk.Identity{Subject: "dana", TenantID: "acme",
+			Roles: []string{role}, ScopePermissions: perms}, dana.ID)
+		return handler(qrdbsdk.ContextWithTenant(qrdbsdk.WithIdentity(ctx, token), "acme"), req)
+	}
+	federation := iampb.NewFederationServiceClient(startNodeModule(t, srv, ggrpc.UnaryInterceptor(bindDana)))
+	unlink := func() error {
+		_, err := federation.UnlinkAccount(ctx, &iampb.UnlinkAccountRequest{
+			TenantId: "acme", UserId: "42", ProviderId: "p1",
+		})
+		return err
+	}
+
+	require.NoError(t, unlink(), "the stored user holds the role the token names")
+	require.Equal(t, int32(1), served.unlinks.Load())
+
+	require.NoError(t, f.store.RevokeRole(ctx, "acme", dana.ID, role))
+	err = unlink()
+	assert.Equal(t, codes.PermissionDenied, status.Code(err), "got %v", err)
+	assert.Equal(t, "permission denied: tenants:delete", status.Convert(err).Message())
+	assert.Equal(t, int32(1), served.unlinks.Load(), "the refused call never reaches the handler")
 }
 
 // TestHostGRPCNotReadyError_IsUnavailable proves the typed error carries the

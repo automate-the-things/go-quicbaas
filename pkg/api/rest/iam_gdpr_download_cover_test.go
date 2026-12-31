@@ -22,6 +22,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -203,6 +204,43 @@ func TestDownloadExport_StoredCSVFormatDownloadsAsJSON(t *testing.T) {
 	assert.Equal(t, `attachment; filename="user_data_export.json"`, w.Header().Get("Content-Disposition"))
 	var downloaded map[string]interface{}
 	assert.NoError(t, json.NewDecoder(w.Body).Decode(&downloaded), "the body is JSON")
+}
+
+// An export past its deadline is gone: the owner gets 410 and none of the
+// personal data, whether or not the stored status says expired.
+func TestDownloadExport_ExpiredExportIsGone(t *testing.T) {
+	past, future := time.Now().Add(-time.Minute), time.Now().Add(time.Hour)
+	for name, tc := range map[string]struct {
+		status  iam.DataExportStatus
+		expires *time.Time
+		want    int
+	}{
+		"completed, deadline passed": {iam.DataExportStatusCompleted, &past, http.StatusGone},
+		"completed, before deadline": {iam.DataExportStatusCompleted, &future, http.StatusOK},
+		"expired status":             {iam.DataExportStatusExpired, nil, http.StatusGone},
+		"pending":                    {iam.DataExportStatusPending, nil, http.StatusConflict},
+	} {
+		t.Run(name, func(t *testing.T) {
+			handler, exports, cleanup := setupGDPRDownloadHandler(t)
+			defer cleanup()
+			exportID := completedExport(t, exports)
+			rec, err := exports.GetExportRequest(context.Background(), exportID)
+			require.NoError(t, err)
+			rec.Status, rec.ExpiresAt = tc.status, tc.expires
+			require.NoError(t, exports.UpdateExportRequest(context.Background(), rec))
+
+			w := httptest.NewRecorder()
+			handler.DownloadExport(w, asAccountOwner(withChiParams(httptest.NewRequest(http.MethodGet, "/x", nil),
+				map[string]string{"tenant_id": gdprTenant, "user_id": gdprUser, "export_id": exportID})))
+			require.Equal(t, tc.want, w.Code, "body: %s", w.Body.String())
+			if tc.want == http.StatusOK {
+				assert.Contains(t, w.Body.String(), "gdpr@example.com")
+				return
+			}
+			assert.NotContains(t, w.Body.String(), "gdpr@example.com")
+			assert.Empty(t, w.Header().Get("Content-Disposition"))
+		})
+	}
 }
 
 // GetExportStatus / GetDeletionStatus missing IDs -> 400.

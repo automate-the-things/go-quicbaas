@@ -29,7 +29,7 @@ import (
 )
 
 // newGrantorToolRegistry returns a registry whose IAM service updates apps
-// through an AppManager with the grantor gate, where the kv-reader role
+// and rotates their secrets through an AppManager with the grantor gate, where the kv-reader role
 // grants kv:read, and the client ID of one app registered in t1.
 func newGrantorToolRegistry(t *testing.T) (*ToolRegistry, *iam.AppManager, string) {
 	t.Helper()
@@ -46,6 +46,13 @@ func newGrantorToolRegistry(t *testing.T) (*ToolRegistry, *iam.AppManager, strin
 				return nil, err
 			}
 			return &service.UpdateAppResponse{App: updated}, nil
+		},
+		rotateSecretFunc: func(ctx context.Context, req *service.RotateAppSecretRequest) (*service.RotateAppSecretResponse, error) {
+			rotated, err := apps.RotateSecretInTenant(ctx, "t1", req.ClientID)
+			if err != nil {
+				return nil, err
+			}
+			return &service.RotateAppSecretResponse{ClientSecret: rotated.ClientSecret}, nil
 		},
 	})
 	return reg, apps, app.ClientID
@@ -81,4 +88,20 @@ func TestAppUpdate_UngrantableScopeIsPermissionDenied(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "MyApp", app.Name)
 	assert.Empty(t, app.Scopes)
+}
+
+// TestAppRotateSecret_UncoveredScopeIsPermissionDenied pins that the rotate
+// tool answers permission denied, and no secret, for an application holding a
+// permission the caller lacks.
+func TestAppRotateSecret_UncoveredScopeIsPermissionDenied(t *testing.T) {
+	reg, apps, clientID := newGrantorToolRegistry(t)
+	_, err := apps.GrantScopes(context.Background(), "t1", clientID, []string{"kv:write"})
+	require.NoError(t, err)
+
+	ctx := rbactest.CallerContext(context.Background(), "alice", "t1", "kv-reader")
+	result, err := reg.executeIAMTool(ctx, "quicbaas_iam_app_rotate_secret", map[string]interface{}{"client_id": clientID})
+	var notGrantable *iam.ScopeNotGrantableError
+	require.ErrorAs(t, err, &notGrantable)
+	assert.Equal(t, mcptransport.MCPPermissionDenied, toolErrorCode(err))
+	assert.Nil(t, result)
 }

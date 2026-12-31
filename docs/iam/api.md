@@ -718,7 +718,10 @@ POST /api/v1/tenants/{tenant_id}/apps/{client_id}/rotate-secret
 ```
 
 Takes `tenants:update`, as gRPC `RotateAppSecret` and MCP
-`quicbaas_iam_app_rotate_secret` do (#2865).
+`quicbaas_iam_app_rotate_secret` do (#2865). The new secret authenticates as
+the application, so the caller must also hold every permission in the
+application's granted scopes: otherwise the call is refused 403
+(`PermissionDenied`) and the current secret stays valid.
 
 ---
 
@@ -1074,8 +1077,9 @@ requester is always the authenticated caller, whatever `requested_by` says.
 Reading an export (`GET …/gdpr/export/{export_id}` and its `/download`,
 `users:read`) of another user's account also needs `tenants:read` in the URL
 tenant; a user reading their own needs only `users:read`. gRPC
-`GetExportStatus` and MCP `quicbaas_iam_gdpr_export_status` take `tenants:read`
-for every export, because they have no exemption for the account's owner.
+`GetExportStatus` and MCP `quicbaas_iam_gdpr_export_status` take `users:read`
+and always ask `tenants:read` too, because they have no exemption for the
+account's owner. A download past the export's `expires_at` answers 410 Gone.
 Unlinking another
 user's federated account (`DELETE …/links/{provider_id}`, `users:update`) also
 needs `tenants:delete`; gRPC `UnlinkAccount` and MCP

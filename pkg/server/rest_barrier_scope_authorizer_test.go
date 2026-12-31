@@ -69,8 +69,8 @@ func TestRESTBarrierScopeAuthorizer_RevokedRoleNoLongerAuthorizes(t *testing.T) 
 	assert.Equal(t, []string{revokedRoleWriter}, token.Roles, "the caller's identity is not mutated")
 }
 
-func TestMCPRoleAssignmentAuthorizer_RevokedRoleNoLongerAuthorizes(t *testing.T) {
-	assert.Nil(t, (&Server{}).mcpRoleAssignmentAuthorizer(), "no authorizer before the node authorizer is captured")
+func TestStoredUserNodeAuthorizer_RevokedRoleNoLongerAuthorizes(t *testing.T) {
+	assert.Nil(t, (&Server{}).storedUserNodeAuthorizer(), "no authorizer before the node authorizer is captured")
 
 	f := newAttributeDenyFixture(t)
 	ctx := qrdbsdk.ContextWithTenant(context.Background(), "acme")
@@ -78,7 +78,7 @@ func TestMCPRoleAssignmentAuthorizer_RevokedRoleNoLongerAuthorizes(t *testing.T)
 	require.NoError(t, f.s.capturedNodeAuthorizer().Authorize(ctx, token, "kv", "put"),
 		"the token as presented still carries the grant")
 
-	authz := f.s.mcpRoleAssignmentAuthorizer()
+	authz := f.s.storedUserNodeAuthorizer()
 	require.NotNil(t, authz)
 	err := authz.Authorize(ctx, token, "kv", "put")
 	require.Error(t, err, "the revoked role no longer authorizes the user token")
