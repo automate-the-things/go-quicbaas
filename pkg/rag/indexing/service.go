@@ -20,6 +20,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+
 	"github.com/jeremyhahn/go-quicbaas/pkg/embedding"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/rag"
@@ -94,7 +96,7 @@ func NewIndexingService(
 	cfg IndexingConfig,
 	embedder embedding.Provider,
 	index rag.VectorIndex,
-	kvStore interfaces.KVStore,
+	kvStore qrdbsdk.KVStore,
 	logger interfaces.Logger,
 ) (*IndexingService, error) {
 	if !cfg.Enabled {
@@ -106,7 +108,10 @@ func NewIndexingService(
 		return nil, err
 	}
 
-	metadataStore := NewMetadataStore(kvStore)
+	metadataStore, err := NewMetadataStore(kvStore)
+	if err != nil {
+		return nil, err
+	}
 	pipeline := NewIndexingPipeline(cfg, embedder, index, metadataStore, logger)
 
 	// Configure file watcher.

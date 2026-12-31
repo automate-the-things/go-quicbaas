@@ -242,7 +242,7 @@ func TestTypedErrors(t *testing.T) {
 				t.Fatal("expected non-empty error string")
 			}
 			for _, want := range tt.wantSubstrs {
-				if !containsStr(got, want) {
+				if !strings.Contains(got, want) {
 					t.Errorf("Error() = %q, want it to contain %q", got, want)
 				}
 			}
@@ -614,8 +614,31 @@ func TestOrchestrator_AgentHeartbeat(t *testing.T) {
 		t.Fatalf("RegisterFleetNode: %v", err)
 	}
 
+	before, err := impl.GetFleetNode(ctx, "tenant-1", resp.Node.ID)
+	if err != nil {
+		t.Fatalf("GetFleetNode before the heartbeat: %v", err)
+	}
+	if before.Status != fleetregistry.FleetNodeStatusRegistered {
+		t.Fatalf("status before the heartbeat = %v, want %v", before.Status, fleetregistry.FleetNodeStatusRegistered)
+	}
+	beatAt := time.Now().UnixNano()
+
 	if err := impl.FleetNodeHeartbeat(ctx, "tenant-1", resp.Node.ID, nil); err != nil {
 		t.Fatalf("FleetNodeHeartbeat: %v", err)
+	}
+
+	after, err := impl.GetFleetNode(ctx, "tenant-1", resp.Node.ID)
+	if err != nil {
+		t.Fatalf("GetFleetNode after the heartbeat: %v", err)
+	}
+	if after.Status != fleetregistry.FleetNodeStatusRunning {
+		t.Errorf("status after the heartbeat = %v, want %v", after.Status, fleetregistry.FleetNodeStatusRunning)
+	}
+	if after.LastSeen < beatAt {
+		t.Errorf("last seen = %d, want the heartbeat's time, %d or later", after.LastSeen, beatAt)
+	}
+	if after.Version != before.Version+1 {
+		t.Errorf("version = %d, want %d", after.Version, before.Version+1)
 	}
 }
 
@@ -805,7 +828,7 @@ func TestRemoteACPBackend_DialFailure(t *testing.T) {
 	if !errors.As(err, &dialErr) {
 		t.Fatalf("expected *RemoteBackendDialError, got %T: %v", err, err)
 	}
-	if !containsStr(dialErr.Error(), "daemon.test:9091") {
+	if !strings.Contains(dialErr.Error(), "daemon.test:9091") {
 		t.Errorf("expected host in dial error, got %q", dialErr.Error())
 	}
 }

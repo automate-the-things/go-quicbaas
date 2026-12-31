@@ -177,7 +177,7 @@ func TestGRPCSpawnServer_Heartbeat_RequiresStatusScope(t *testing.T) {
 // writeAtomic — success path with persistence via Session
 // =============================================================================
 
-// TestWriteAtomic_ViaPersistSession exercises writeAtomic end-to-end via the
+// TestWriteAtomic_ViaPersistSession_Success exercises writeAtomic end-to-end via the
 // persistSession→writeAtomic path with no DEK manager. This covers the
 // successful write+chmod+close+rename sequence.
 func TestWriteAtomic_ViaPersistSession_Success(t *testing.T) {

@@ -46,6 +46,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/util/httpbody"
+	sdktransport "github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
 )
 
 // installRemoteBackendResolver wires the BackendDispatcher's optional
@@ -1850,8 +1851,8 @@ type centralTokenFetch struct {
 // already treated as expired, so a token is never sent with a moment to live.
 const centralTokenExpiryLeeway = 5 * time.Second
 
-// newCentralOAuth2TokenSource constructs the source. The http.Client is the
-// default client — we rely on the central's cert being self-trusted via the
+// newCentralOAuth2TokenSource constructs the source. The http.Client is
+// the default TLS 1.3 client — we rely on the central's cert being self-trusted via the
 // system trust store. For calls to this server's own token endpoint,
 // loopback or not (a loopback URL, or ownCA set by the pool for the URL it
 // derived for itself), we build a dedicated http.Client that trusts the
@@ -1859,7 +1860,7 @@ const centralTokenExpiryLeeway = 5 * time.Second
 // own CA and is not in the system trust store.
 func newCentralOAuth2TokenSource(cred *OrchestratorDaemonClient, tokenURL, caCertPath string) *centralOAuth2TokenSource {
 	return &centralOAuth2TokenSource{
-		client:     &http.Client{Timeout: 15 * time.Second},
+		client:     sdktransport.NewTLS13Client(15 * time.Second),
 		cred:       cred,
 		tokenURL:   tokenURL,
 		loopback:   isLoopback(tokenURL),

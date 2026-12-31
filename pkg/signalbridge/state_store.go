@@ -14,17 +14,19 @@
 package signalbridge
 
 import (
-	"encoding/json"
-	"os"
+	"context"
+	"errors"
 	"path/filepath"
 	"sync"
 	"time"
+
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/kvstore"
 )
 
 // StateStore persists per-conversation state so the bot can resume
-// delivery watermarks across restarts. The initial implementation is
-// in-memory with optional JSON file persistence; a KV-backed
-// implementation can slot in later by satisfying this interface.
+// delivery watermarks across restarts.
 type StateStore interface {
 	LoadConversation(conversationID string) (*ConversationState, error)
 	SaveConversation(state *ConversationState) error
@@ -34,173 +36,135 @@ type StateStore interface {
 	Close() error
 }
 
-// FileStateStore is a JSON-on-disk StateStore. All reads/writes are
-// serialized under a single mutex — the bot does not need high
-// throughput on state reads; correctness is the priority.
+const (
+	// stateDirName is the directory under the bot's state path that holds the
+	// record files.
+	stateDirName = "state"
+
+	// conversationEntityType and accountEntityType are the DAO entity types of
+	// the records. The DAO owns the key layout under them.
+	conversationEntityType = "signalbridge_conversation"
+	accountEntityType      = "signalbridge_account"
+
+	// accountName names the one account record a bot has.
+	accountName = "account"
+)
+
+// conversationRecord is the tagged entity a conversation is stored as.
+type conversationRecord struct {
+	ID uint64 `json:"id"`
+	ConversationState
+}
+
+// EntityID implements the DAO entity contract.
+func (r *conversationRecord) EntityID() uint64 { return r.ID }
+
+// SetEntityID implements the DAO entity contract.
+func (r *conversationRecord) SetEntityID(id uint64) { r.ID = id }
+
+// RecordName implements kvstore.NamedEntity.
+func (r *conversationRecord) RecordName() string { return r.ConversationID }
+
+// accountRecord is the tagged entity the bot's Signal account is stored as.
+type accountRecord struct {
+	ID uint64 `json:"id"`
+	SignalAccount
+}
+
+// EntityID implements the DAO entity contract.
+func (r *accountRecord) EntityID() uint64 { return r.ID }
+
+// SetEntityID implements the DAO entity contract.
+func (r *accountRecord) SetEntityID(id uint64) { r.ID = id }
+
+// RecordName implements kvstore.NamedEntity.
+func (r *accountRecord) RecordName() string { return accountName }
+
+// FileStateStore is a StateStore over go-qrdb's file storage engine: one file
+// per record, readable by the owner only. Each save is on disk when it
+// returns.
 type FileStateStore struct {
-	mu            sync.Mutex
-	path          string
-	conversations map[string]*ConversationState
-	account       *SignalAccount
-	dirty         bool
-	flushOnWrite  bool
+	engine        qrdbsdk.Storage
+	conversations *kvstore.NamedDAO[*conversationRecord]
+	accounts      *kvstore.NamedDAO[*accountRecord]
 }
 
-// NewFileStateStore opens (or creates) a state file at path. When
-// flushOnWrite is true every Save* flushes to disk synchronously.
-// Callers that want batch-mode can set flushOnWrite=false and invoke
-// Close (or a future explicit Flush) before shutdown.
-func NewFileStateStore(path string, flushOnWrite bool) (*FileStateStore, error) {
+// NewFileStateStore opens (or creates) the records kept under the bot's state
+// path.
+func NewFileStateStore(statePath string) (*FileStateStore, error) {
 	const op = "signalbridge.NewFileStateStore"
-	if path == "" {
-		return nil, newError(op, ErrKindInvalidInput, "path is required")
+	if statePath == "" {
+		return nil, newError(op, ErrKindInvalidInput, "state path is required")
 	}
-	store := &FileStateStore{
-		path:          path,
-		conversations: make(map[string]*ConversationState),
-		flushOnWrite:  flushOnWrite,
-	}
-	if err := store.load(); err != nil {
-		return nil, err
-	}
-	return store, nil
-}
-
-// persistedState is the on-disk shape. A bump in Version invalidates
-// existing files gracefully — the loader starts fresh rather than
-// refusing to open.
-type persistedState struct {
-	Version       int                           `json:"version"`
-	UpdatedAt     time.Time                     `json:"updated_at"`
-	Account       *SignalAccount                `json:"account,omitempty"`
-	Conversations map[string]*ConversationState `json:"conversations"`
-}
-
-const persistedStateVersion = 1
-
-// load reads the backing file into memory. Missing file is not an
-// error — we treat it as an empty store.
-func (s *FileStateStore) load() error {
-	const op = "signalbridge.FileStateStore.load"
-	data, err := os.ReadFile(s.path)
+	engine, err := qrdbsdk.NewFileStorage(filepath.Join(statePath, stateDirName))
 	if err != nil {
-		if os.IsNotExist(err) {
-			return nil
-		}
-		return wrapError(op, ErrKindStorage, err, "read state file")
+		return nil, wrapError(op, ErrKindStorage, err, "open state directory")
 	}
-	if len(data) == 0 {
-		return nil
-	}
-	var ps persistedState
-	if err := json.Unmarshal(data, &ps); err != nil {
-		return wrapError(op, ErrKindStorage, err, "decode state file")
-	}
-	if ps.Version != persistedStateVersion {
-		// Silent reset; persisted state from an older version is
-		// discarded rather than attempted to be migrated in place.
-		return nil
-	}
-	if ps.Conversations != nil {
-		s.conversations = ps.Conversations
-	}
-	if ps.Account != nil {
-		s.account = ps.Account
-	}
-	return nil
-}
-
-// flush writes the in-memory state to disk. Called eagerly under
-// flushOnWrite and always on Close.
-func (s *FileStateStore) flush() error {
-	const op = "signalbridge.FileStateStore.flush"
-	if !s.dirty {
-		return nil
-	}
-	ps := persistedState{
-		Version:       persistedStateVersion,
-		UpdatedAt:     time.Now().UTC(),
-		Account:       s.account,
-		Conversations: s.conversations,
-	}
-	data, err := json.MarshalIndent(&ps, "", "  ")
+	kv := kvstore.NewEntityStore(engine)
+	conversations, err := kvstore.NewNamedDAO(kv, conversationEntityType, func() *conversationRecord { return &conversationRecord{} })
 	if err != nil {
-		return wrapError(op, ErrKindStorage, err, "encode state file")
+		return nil, wrapError(op, ErrKindStorage, errors.Join(err, engine.Close()), "open conversations")
 	}
-	dir := filepath.Dir(s.path)
-	if dir != "" {
-		if err := os.MkdirAll(dir, 0o700); err != nil {
-			return wrapError(op, ErrKindStorage, err, "mkdir state directory")
-		}
+	accounts, err := kvstore.NewNamedDAO(kv, accountEntityType, func() *accountRecord { return &accountRecord{} })
+	if err != nil {
+		return nil, wrapError(op, ErrKindStorage, errors.Join(err, engine.Close()), "open account")
 	}
-	tmp := s.path + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o600); err != nil {
-		return wrapError(op, ErrKindStorage, err, "write state file")
-	}
-	if err := os.Rename(tmp, s.path); err != nil {
-		return wrapError(op, ErrKindStorage, err, "rename state file")
-	}
-	s.dirty = false
-	return nil
+	return &FileStateStore{engine: engine, conversations: conversations, accounts: accounts}, nil
 }
 
-// LoadConversation returns a shallow copy of the persisted record, or
-// an Error with Kind==ErrKindNotFound if absent.
+// LoadConversation returns the persisted record, or an Error with
+// Kind==ErrKindNotFound if absent.
 func (s *FileStateStore) LoadConversation(conversationID string) (*ConversationState, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	rec, ok := s.conversations[conversationID]
-	if !ok {
-		return nil, &Error{Op: "signalbridge.FileStateStore.LoadConversation", Kind: ErrKindNotFound, Msg: conversationID}
+	const op = "signalbridge.FileStateStore.LoadConversation"
+	rec, found, err := s.conversations.Get(context.Background(), conversationID)
+	if err != nil {
+		return nil, wrapError(op, ErrKindStorage, err, "read conversation")
 	}
-	cp := *rec
-	if rec.InvocationTimestamps != nil {
-		cp.InvocationTimestamps = make(map[string]int64, len(rec.InvocationTimestamps))
-		for k, v := range rec.InvocationTimestamps {
-			cp.InvocationTimestamps[k] = v
-		}
+	if !found {
+		return nil, newError(op, ErrKindNotFound, conversationID)
 	}
-	return &cp, nil
+	return &rec.ConversationState, nil
 }
 
-// SaveConversation upserts the record and optionally flushes.
+// SaveConversation upserts the record.
 func (s *FileStateStore) SaveConversation(state *ConversationState) error {
 	const op = "signalbridge.FileStateStore.SaveConversation"
 	if state == nil || state.ConversationID == "" {
 		return newError(op, ErrKindInvalidInput, "state is required and must have ConversationID")
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	state.UpdatedAt = time.Now().UTC()
-	s.conversations[state.ConversationID] = state
-	s.dirty = true
-	if s.flushOnWrite {
-		return s.flush()
+	if err := s.conversations.Put(context.Background(), &conversationRecord{ConversationState: *state}); err != nil {
+		return wrapError(op, ErrKindStorage, err, "write conversation")
 	}
 	return nil
 }
 
-// ListConversations returns copies of all persisted records.
+// ListConversations returns all persisted records. A record it cannot read is
+// an error, never a shorter list.
 func (s *FileStateStore) ListConversations() ([]*ConversationState, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	out := make([]*ConversationState, 0, len(s.conversations))
-	for _, rec := range s.conversations {
-		cp := *rec
-		out = append(out, &cp)
+	const op = "signalbridge.FileStateStore.ListConversations"
+	records, err := s.conversations.List(context.Background())
+	if err != nil {
+		return nil, wrapError(op, ErrKindStorage, err, "list conversations")
+	}
+	out := make([]*ConversationState, len(records))
+	for i, rec := range records {
+		out[i] = &rec.ConversationState
 	}
 	return out, nil
 }
 
 // LoadAccount returns the persisted account or ErrKindNotFound.
 func (s *FileStateStore) LoadAccount() (*SignalAccount, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.account == nil {
-		return nil, &Error{Op: "signalbridge.FileStateStore.LoadAccount", Kind: ErrKindNotFound, Msg: "no account on file"}
+	const op = "signalbridge.FileStateStore.LoadAccount"
+	rec, found, err := s.accounts.Get(context.Background(), accountName)
+	if err != nil {
+		return nil, wrapError(op, ErrKindStorage, err, "read account")
 	}
-	cp := *s.account
-	return &cp, nil
+	if !found {
+		return nil, newError(op, ErrKindNotFound, "no account on file")
+	}
+	return &rec.SignalAccount, nil
 }
 
 // SaveAccount upserts the account record.
@@ -209,22 +173,18 @@ func (s *FileStateStore) SaveAccount(account *SignalAccount) error {
 	if account == nil {
 		return newError(op, ErrKindInvalidInput, "account is required")
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	cp := *account
-	s.account = &cp
-	s.dirty = true
-	if s.flushOnWrite {
-		return s.flush()
+	if err := s.accounts.Put(context.Background(), &accountRecord{SignalAccount: *account}); err != nil {
+		return wrapError(op, ErrKindStorage, err, "write account")
 	}
 	return nil
 }
 
-// Close flushes pending writes and releases the file.
+// Close releases the record files.
 func (s *FileStateStore) Close() error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.flush()
+	if err := s.engine.Close(); err != nil {
+		return wrapError("signalbridge.FileStateStore.Close", ErrKindStorage, err, "close state directory")
+	}
+	return nil
 }
 
 // =============================================================================

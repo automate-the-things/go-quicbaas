@@ -354,10 +354,6 @@ func TestShardedClient_ClosedReturnsTypedError(t *testing.T) {
 		assert.ErrorAs(t, err, &typedErr)
 	})
 
-	// TODO Phase F: EmbeddedTransportForShard was removed in Phase E (no longer
-	// needed; the qrdb node path is always active). Add Phase F integration test
-	// asserting ForShard returns the node-backed client.
-
 	t.Run("double-Close is a no-op", func(t *testing.T) {
 		assert.NoError(t, sc.Close())
 	})
