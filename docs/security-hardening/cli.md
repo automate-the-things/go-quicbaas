@@ -36,7 +36,7 @@ a unit file rather than inheriting from a config file somebody else edits.
 ```bash
 quicbaas barrier status              # sealed or not — ../barrier/
 quicbaas iam session list            # live sessions — ../iam/
-quicbaas iam audit query --outcome failure   # denials — ../audit-logging/
+quicbaas iam audit query --outcome denied    # denials — ../audit-logging/
 quicbaas iam tenant barrier status   # per-tenant isolation — ../multi-tenancy/
 quicbaas dek set-safety <path>       # destructive-op interlock — ../data-encryption-keys/
 ```

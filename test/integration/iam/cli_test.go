@@ -790,9 +790,9 @@ func TestCLIAuditQueryWithFilters(t *testing.T) {
 		filter string
 		value  string
 	}{
-		{"event-type", "--event-type", "login"},
-		{"category", "--category", "authentication"},
+		{"event-type", "--event-type", "authentication"},
 		{"outcome", "--outcome", "success"},
+		{"outcome-denied", "--outcome", "denied"},
 	}
 
 	for _, tc := range testCases {
@@ -1281,7 +1281,7 @@ func TestCLIIAMAuditWorkflow(t *testing.T) {
 		output, err := cli.run("iam", "audit", "query",
 			"--tenant", tenantID,
 			"--limit", "5",
-			"--category", "authentication")
+			"--event-type", "authentication")
 		require.NoError(t, err, "audit query with filters should succeed")
 		t.Logf("Filtered audit events: %s", output)
 	})

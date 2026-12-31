@@ -3465,8 +3465,7 @@ func TestIAMAuditQuery_WithAllFilters(t *testing.T) {
 
 	cmd := newIAMAuditQueryCommand()
 	globalTenantID = "tenant_test"
-	iamAuditEventType = "user.login"
-	iamAuditCategory = "authentication"
+	iamAuditEventType = "authentication"
 	iamAuditOutcome = "success"
 	iamAuditActor = "user_abc"
 	iamAuditResource = "session_001"
@@ -3480,7 +3479,6 @@ func TestIAMAuditQuery_WithAllFilters(t *testing.T) {
 	assert.NoError(t, err)
 
 	iamAuditEventType = ""
-	iamAuditCategory = ""
 	iamAuditOutcome = ""
 	iamAuditActor = ""
 	iamAuditResource = ""
@@ -3534,7 +3532,7 @@ func TestIAMAuditQuery_InvalidOutcome(t *testing.T) {
 
 	err := runIAMAuditQueryCommand(cmd, []string{})
 	assert.Error(t, err)
-	assert.Contains(t, err.Error(), "--outcome must be 'success' or 'failure'")
+	assert.Contains(t, err.Error(), "--outcome must be one of: success, failure, denied, pending")
 	iamAuditOutcome = ""
 }
 
