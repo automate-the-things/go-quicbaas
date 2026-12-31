@@ -177,8 +177,16 @@ func TestFleetPlacementSpecProtoRoundTrip(t *testing.T) {
 	if n := reflect.TypeOf(orchestration.PlacementSpec{}).NumField(); n != 9 {
 		t.Fatalf("PlacementSpec has %d fields; map the new one in server_fleet_placement.go and this count", n)
 	}
-	if n := reflect.TypeOf(orchestration.DriftReport{}).NumField(); n != 8 {
-		t.Fatalf("DriftReport has %d fields; map the new one in server_fleet_placement.go and this count", n)
+	// A field no transport serves (json:"-", the profile the actuator reads)
+	// has nothing to map.
+	var served []string
+	for _, field := range reflect.VisibleFields(reflect.TypeOf(orchestration.DriftReport{})) {
+		if field.Tag.Get("json") != "-" {
+			served = append(served, field.Name)
+		}
+	}
+	if len(served) != 8 {
+		t.Fatalf("DriftReport serves %v; map the new field in server_fleet_placement.go and this count", served)
 	}
 }
 

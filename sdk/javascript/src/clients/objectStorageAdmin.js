@@ -40,8 +40,6 @@ export const BackendType = Object.freeze({
   GCS: 'gcs',
   /** Azure Blob Storage backend */
   AZURE: 'azure',
-  /** MinIO object storage backend */
-  MINIO: 'minio',
   /** Embedded PebbleDB backend */
   PEBBLE: 'pebble',
   /** Raft-replicated storage backend */

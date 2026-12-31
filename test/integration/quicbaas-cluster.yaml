@@ -9,6 +9,11 @@ logging:
 
 server:
   mode: cluster
+  # A node starts sealed and is unsealed over the API, through its published
+  # port: the sealed window must listen beyond the container's loopback, its
+  # default. The key belongs in this file: the daemon reads
+  # QUICBAAS_SERVER_SEALED_BIND_HOST only when the file has it.
+  sealed_bind_host: 0.0.0.0
   grpc:
     enabled: true
     port: 50051
@@ -60,16 +65,9 @@ auth:
 # supplied via QUICBAAS_RAFT_* environment variables so the same config
 # file can be shared across all three nodes.
 raft:
-  mutual_tls: true
   tls_ca_file: /etc/quicbaas/certs/ca.crt
   tls_cert_file: /etc/quicbaas/certs/node1.crt
   tls_key_file: /etc/quicbaas/certs/node1.key
-  # More conservative Raft timing to prevent leader oscillation in Docker.
-  # election timeout = 30 * 200ms = 6000ms = 6s (enough slack for Docker network jitter)
-  # heartbeat interval = 3 * 200ms = 600ms
-  election_rtt: 30
-  heartbeat_rtt: 3
-  rtt_millisecond: 200
 
 # Storage
 storage:

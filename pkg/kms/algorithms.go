@@ -14,7 +14,6 @@
 package kms
 
 import (
-	"sort"
 	"strings"
 	"sync"
 
@@ -434,52 +433,6 @@ func IsValidAlgorithm(name string) bool {
 	return exists
 }
 
-// ListAlgorithms returns a sorted list of all registered algorithm names.
-func ListAlgorithms() []string {
-	registry.mu.RLock()
-	defer registry.mu.RUnlock()
-
-	names := make([]string, 0, len(registry.algos))
-	for name := range registry.algos {
-		names = append(names, name)
-	}
-
-	sort.Strings(names)
-	return names
-}
-
-// ListAlgorithmsByType returns a sorted list of algorithm names filtered by type.
-func ListAlgorithmsByType(algType AlgorithmType) []string {
-	registry.mu.RLock()
-	defer registry.mu.RUnlock()
-
-	names := make([]string, 0)
-	for name, info := range registry.algos {
-		if info.Type == algType {
-			names = append(names, name)
-		}
-	}
-
-	sort.Strings(names)
-	return names
-}
-
-// ValidateKeySize validates that the provided key size matches the algorithm's requirements.
-// keyBytes is the number of key bytes (not bits).
-func ValidateKeySize(algorithm string, keyBytes int) error {
-	info, err := GetAlgorithmInfo(algorithm)
-	if err != nil {
-		return err
-	}
-
-	expectedBytes := info.KeySize / 8
-	if keyBytes != expectedBytes {
-		return api.NewKeySizeError("kms.ValidateKeySize", algorithm, expectedBytes, keyBytes)
-	}
-
-	return nil
-}
-
 // CanAlgorithmPerform checks if an algorithm supports a specific operation.
 // operation should be one of: "encrypt", "decrypt", "sign", "verify", "wrap", "unwrap", "derive".
 func CanAlgorithmPerform(algorithm, operation string) bool {
@@ -502,52 +455,4 @@ func CanAlgorithmPerform(algorithm, operation string) bool {
 	default:
 		return false
 	}
-}
-
-// GetKeySizeBytes returns the key size in bytes for an algorithm.
-// Returns an error if the algorithm is not found.
-func GetKeySizeBytes(algorithm string) (int, error) {
-	info, err := GetAlgorithmInfo(algorithm)
-	if err != nil {
-		return 0, err
-	}
-
-	return info.KeySize / 8, nil
-}
-
-// GetIVSize returns the IV/nonce size in bytes for an algorithm.
-// Returns an error if the algorithm is not found.
-func GetIVSize(algorithm string) (int, error) {
-	info, err := GetAlgorithmInfo(algorithm)
-	if err != nil {
-		return 0, err
-	}
-
-	return info.IVSize, nil
-}
-
-// GetTagSize returns the authentication tag size in bytes for an algorithm.
-// Returns an error if the algorithm is not found.
-func GetTagSize(algorithm string) (int, error) {
-	info, err := GetAlgorithmInfo(algorithm)
-	if err != nil {
-		return 0, err
-	}
-
-	return info.TagSize, nil
-}
-
-// GetSignatureSize returns the signature size in bytes for a signing algorithm.
-// Returns an error if the algorithm is not found or doesn't support signing.
-func GetSignatureSize(algorithm string) (int, error) {
-	info, err := GetAlgorithmInfo(algorithm)
-	if err != nil {
-		return 0, err
-	}
-
-	if !info.CanSign {
-		return 0, api.NewAlgorithmSigningUnsupportedError("kms.GetSignatureSize", algorithm)
-	}
-
-	return info.SignatureSize, nil
 }

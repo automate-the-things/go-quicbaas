@@ -27,12 +27,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// schedulerUnsupportedTransports lists transports that do not support scheduler commands.
-// The scheduler service is available via gRPC, REST, MCP, QUIC, and Unix socket transports.
-// All transports now support scheduler commands.
-// See cmd/quicbaas/scheduler.go createSchedulerClient() for implementation status.
-var schedulerUnsupportedTransports = []Transport{}
-
 // =============================================================================
 // Scheduler Command Definitions
 // =============================================================================
@@ -40,33 +34,30 @@ var schedulerUnsupportedTransports = []Transport{}
 // SchedulerStatusCommand returns a command to get scheduler status.
 func SchedulerStatusCommand() CommandDef {
 	return CommandDef{
-		Name:           "scheduler status",
-		Args:           []string{"scheduler", "status"},
-		ExpectSuccess:  true,
-		Timeout:        10 * time.Second,
-		SkipTransports: schedulerUnsupportedTransports,
+		Name:          "scheduler status",
+		Args:          []string{"scheduler", "status"},
+		ExpectSuccess: true,
+		Timeout:       10 * time.Second,
 	}
 }
 
 // SchedulerStatusJSONCommand returns a command to get scheduler status in JSON format.
 func SchedulerStatusJSONCommand() CommandDef {
 	return CommandDef{
-		Name:           "scheduler status json",
-		Args:           []string{"scheduler", "status", "--output", "json"},
-		ExpectSuccess:  true,
-		Timeout:        10 * time.Second,
-		SkipTransports: schedulerUnsupportedTransports,
+		Name:          "scheduler status json",
+		Args:          []string{"scheduler", "status", "--output", "json"},
+		ExpectSuccess: true,
+		Timeout:       10 * time.Second,
 	}
 }
 
 // SchedulerStatusYAMLCommand returns a command to get scheduler status in YAML format.
 func SchedulerStatusYAMLCommand() CommandDef {
 	return CommandDef{
-		Name:           "scheduler status yaml",
-		Args:           []string{"scheduler", "status", "--output", "yaml"},
-		ExpectSuccess:  true,
-		Timeout:        10 * time.Second,
-		SkipTransports: schedulerUnsupportedTransports,
+		Name:          "scheduler status yaml",
+		Args:          []string{"scheduler", "status", "--output", "yaml"},
+		ExpectSuccess: true,
+		Timeout:       10 * time.Second,
 	}
 }
 
@@ -81,7 +72,6 @@ func SchedulerJobCreateCommand(name, jobType, handler string, opts ...string) Co
 		ExpectOutput:   []string{name},
 		Timeout:        10 * time.Second,
 		RequiresUnseal: true,
-		SkipTransports: schedulerUnsupportedTransports,
 	}
 }
 
@@ -99,7 +89,6 @@ func SchedulerJobCreateOneShotCommand(name, handler, executeAt string) CommandDe
 		ExpectOutput:   []string{name},
 		Timeout:        10 * time.Second,
 		RequiresUnseal: true,
-		SkipTransports: schedulerUnsupportedTransports,
 	}
 }
 
@@ -117,7 +106,6 @@ func SchedulerJobCreateRecurringCommand(name, handler, schedule string) CommandD
 		ExpectOutput:   []string{name},
 		Timeout:        10 * time.Second,
 		RequiresUnseal: true,
-		SkipTransports: schedulerUnsupportedTransports,
 	}
 }
 
@@ -135,7 +123,6 @@ func SchedulerJobCreateDelayedCommand(name, handler, delay string) CommandDef {
 		ExpectOutput:   []string{name},
 		Timeout:        10 * time.Second,
 		RequiresUnseal: true,
-		SkipTransports: schedulerUnsupportedTransports,
 	}
 }
 
@@ -158,7 +145,6 @@ func SchedulerJobCreateWithAllOptionsCommand(name, handler string) CommandDef {
 		ExpectOutput:   []string{name},
 		Timeout:        10 * time.Second,
 		RequiresUnseal: true,
-		SkipTransports: schedulerUnsupportedTransports,
 	}
 }
 
@@ -177,7 +163,6 @@ func SchedulerJobCreateWithTenantCommand(name, handler, tenantID string) Command
 		ExpectOutput:   []string{name},
 		Timeout:        10 * time.Second,
 		RequiresUnseal: true,
-		SkipTransports: schedulerUnsupportedTransports,
 	}
 }
 
@@ -189,7 +174,6 @@ func SchedulerJobGetCommand(jobID string) CommandDef {
 		ExpectSuccess:  true,
 		Timeout:        10 * time.Second,
 		RequiresUnseal: true,
-		SkipTransports: schedulerUnsupportedTransports,
 	}
 }
 
@@ -201,7 +185,6 @@ func SchedulerJobGetJSONCommand(jobID string) CommandDef {
 		ExpectSuccess:  true,
 		Timeout:        10 * time.Second,
 		RequiresUnseal: true,
-		SkipTransports: schedulerUnsupportedTransports,
 	}
 }
 
@@ -213,7 +196,6 @@ func SchedulerJobGetYAMLCommand(jobID string) CommandDef {
 		ExpectSuccess:  true,
 		Timeout:        10 * time.Second,
 		RequiresUnseal: true,
-		SkipTransports: schedulerUnsupportedTransports,
 	}
 }
 
@@ -225,7 +207,6 @@ func SchedulerJobGetWithTenantCommand(jobID, tenantID string) CommandDef {
 		ExpectSuccess:  true,
 		Timeout:        10 * time.Second,
 		RequiresUnseal: true,
-		SkipTransports: schedulerUnsupportedTransports,
 	}
 }
 
@@ -237,7 +218,6 @@ func SchedulerJobListCommand() CommandDef {
 		ExpectSuccess:  true,
 		Timeout:        10 * time.Second,
 		RequiresUnseal: true,
-		SkipTransports: schedulerUnsupportedTransports,
 	}
 }
 
@@ -249,7 +229,6 @@ func SchedulerJobListWithLimitCommand(limit int) CommandDef {
 		ExpectSuccess:  true,
 		Timeout:        10 * time.Second,
 		RequiresUnseal: true,
-		SkipTransports: schedulerUnsupportedTransports,
 	}
 }
 
@@ -261,7 +240,6 @@ func SchedulerJobListWithStatusCommand(status string) CommandDef {
 		ExpectSuccess:  true,
 		Timeout:        10 * time.Second,
 		RequiresUnseal: true,
-		SkipTransports: schedulerUnsupportedTransports,
 	}
 }
 
@@ -273,7 +251,6 @@ func SchedulerJobListWithHandlerCommand(handler string) CommandDef {
 		ExpectSuccess:  true,
 		Timeout:        10 * time.Second,
 		RequiresUnseal: true,
-		SkipTransports: schedulerUnsupportedTransports,
 	}
 }
 
@@ -285,7 +262,6 @@ func SchedulerJobListWithCursorCommand(cursor string) CommandDef {
 		ExpectSuccess:  true,
 		Timeout:        10 * time.Second,
 		RequiresUnseal: true,
-		SkipTransports: schedulerUnsupportedTransports,
 	}
 }
 
@@ -297,7 +273,6 @@ func SchedulerJobListWithTenantCommand(tenantID string) CommandDef {
 		ExpectSuccess:  true,
 		Timeout:        10 * time.Second,
 		RequiresUnseal: true,
-		SkipTransports: schedulerUnsupportedTransports,
 	}
 }
 
@@ -309,7 +284,6 @@ func SchedulerJobListJSONCommand() CommandDef {
 		ExpectSuccess:  true,
 		Timeout:        10 * time.Second,
 		RequiresUnseal: true,
-		SkipTransports: schedulerUnsupportedTransports,
 	}
 }
 
@@ -321,7 +295,6 @@ func SchedulerJobDeleteCommand(jobID string) CommandDef {
 		ExpectSuccess:  true,
 		Timeout:        10 * time.Second,
 		RequiresUnseal: true,
-		SkipTransports: schedulerUnsupportedTransports,
 	}
 }
 
@@ -333,7 +306,6 @@ func SchedulerJobDeleteForceCommand(jobID string) CommandDef {
 		ExpectSuccess:  true,
 		Timeout:        10 * time.Second,
 		RequiresUnseal: true,
-		SkipTransports: schedulerUnsupportedTransports,
 	}
 }
 
@@ -345,7 +317,6 @@ func SchedulerJobTriggerCommand(jobID string) CommandDef {
 		ExpectSuccess:  true,
 		Timeout:        10 * time.Second,
 		RequiresUnseal: true,
-		SkipTransports: schedulerUnsupportedTransports,
 	}
 }
 
@@ -357,7 +328,6 @@ func SchedulerJobPauseCommand(jobID string) CommandDef {
 		ExpectSuccess:  true,
 		Timeout:        10 * time.Second,
 		RequiresUnseal: true,
-		SkipTransports: schedulerUnsupportedTransports,
 	}
 }
 
@@ -369,7 +339,6 @@ func SchedulerJobResumeCommand(jobID string) CommandDef {
 		ExpectSuccess:  true,
 		Timeout:        10 * time.Second,
 		RequiresUnseal: true,
-		SkipTransports: schedulerUnsupportedTransports,
 	}
 }
 
@@ -381,7 +350,6 @@ func SchedulerJobCancelCommand(jobID string) CommandDef {
 		ExpectSuccess:  true,
 		Timeout:        10 * time.Second,
 		RequiresUnseal: true,
-		SkipTransports: schedulerUnsupportedTransports,
 	}
 }
 
@@ -393,7 +361,6 @@ func SchedulerJobCancelWithReasonCommand(jobID, reason string) CommandDef {
 		ExpectSuccess:  true,
 		Timeout:        10 * time.Second,
 		RequiresUnseal: true,
-		SkipTransports: schedulerUnsupportedTransports,
 	}
 }
 
@@ -405,7 +372,6 @@ func SchedulerJobHistoryCommand(jobID string) CommandDef {
 		ExpectSuccess:  true,
 		Timeout:        10 * time.Second,
 		RequiresUnseal: true,
-		SkipTransports: schedulerUnsupportedTransports,
 	}
 }
 
@@ -417,7 +383,6 @@ func SchedulerJobHistoryWithLimitCommand(jobID string, limit int) CommandDef {
 		ExpectSuccess:  true,
 		Timeout:        10 * time.Second,
 		RequiresUnseal: true,
-		SkipTransports: schedulerUnsupportedTransports,
 	}
 }
 
@@ -429,7 +394,6 @@ func SchedulerJobHistoryWithCursorCommand(jobID, cursor string) CommandDef {
 		ExpectSuccess:  true,
 		Timeout:        10 * time.Second,
 		RequiresUnseal: true,
-		SkipTransports: schedulerUnsupportedTransports,
 	}
 }
 
@@ -441,7 +405,6 @@ func SchedulerJobHistoryJSONCommand(jobID string) CommandDef {
 		ExpectSuccess:  true,
 		Timeout:        10 * time.Second,
 		RequiresUnseal: true,
-		SkipTransports: schedulerUnsupportedTransports,
 	}
 }
 
@@ -454,12 +417,11 @@ func SchedulerJobHistoryJSONCommand(jobID string) CommandDef {
 // However, unsupported transports fail before reaching validation with different errors.
 func SchedulerJobCreateMissingHandlerCommand(name string) CommandDef {
 	return CommandDef{
-		Name:           "scheduler job create missing handler",
-		Args:           []string{"scheduler", "job", "create", name, "--type", "one-shot"},
-		ExpectSuccess:  false,
-		ExpectError:    []string{"handler"},
-		Timeout:        10 * time.Second,
-		SkipTransports: schedulerUnsupportedTransports,
+		Name:          "scheduler job create missing handler",
+		Args:          []string{"scheduler", "job", "create", name, "--type", "one-shot"},
+		ExpectSuccess: false,
+		ExpectError:   []string{"handler"},
+		Timeout:       10 * time.Second,
 	}
 }
 
@@ -468,12 +430,11 @@ func SchedulerJobCreateMissingHandlerCommand(name string) CommandDef {
 // However, unsupported transports fail before reaching validation with different errors.
 func SchedulerJobGetInvalidIDCommand() CommandDef {
 	return CommandDef{
-		Name:           "scheduler job get invalid id",
-		Args:           []string{"scheduler", "job", "get", "invalid-not-a-number"},
-		ExpectSuccess:  false,
-		ExpectError:    []string{"invalid"},
-		Timeout:        10 * time.Second,
-		SkipTransports: schedulerUnsupportedTransports,
+		Name:          "scheduler job get invalid id",
+		Args:          []string{"scheduler", "job", "get", "invalid-not-a-number"},
+		ExpectSuccess: false,
+		ExpectError:   []string{"invalid"},
+		Timeout:       10 * time.Second,
 	}
 }
 
@@ -485,7 +446,6 @@ func SchedulerJobGetNonexistentCommand() CommandDef {
 		ExpectSuccess:  false,
 		Timeout:        10 * time.Second,
 		RequiresUnseal: true,
-		SkipTransports: schedulerUnsupportedTransports,
 	}
 }
 
@@ -494,12 +454,11 @@ func SchedulerJobGetNonexistentCommand() CommandDef {
 // However, unsupported transports fail before reaching validation with different errors.
 func SchedulerJobDeleteInvalidIDCommand() CommandDef {
 	return CommandDef{
-		Name:           "scheduler job delete invalid id",
-		Args:           []string{"scheduler", "job", "delete", "not-a-number"},
-		ExpectSuccess:  false,
-		ExpectError:    []string{"invalid"},
-		Timeout:        10 * time.Second,
-		SkipTransports: schedulerUnsupportedTransports,
+		Name:          "scheduler job delete invalid id",
+		Args:          []string{"scheduler", "job", "delete", "not-a-number"},
+		ExpectSuccess: false,
+		ExpectError:   []string{"invalid"},
+		Timeout:       10 * time.Second,
 	}
 }
 
@@ -516,10 +475,9 @@ func SchedulerJobCreateInvalidTimeoutCommand(name string) CommandDef {
 			"--execute-at", time.Now().Add(1 * time.Hour).Format(time.RFC3339),
 			"--timeout", "invalid-duration",
 		},
-		ExpectSuccess:  false,
-		ExpectError:    []string{"invalid", "timeout"},
-		Timeout:        10 * time.Second,
-		SkipTransports: schedulerUnsupportedTransports,
+		ExpectSuccess: false,
+		ExpectError:   []string{"invalid", "timeout"},
+		Timeout:       10 * time.Second,
 	}
 }
 
@@ -535,10 +493,9 @@ func SchedulerJobCreateInvalidExecuteAtCommand(name string) CommandDef {
 			"--handler", "test.handler",
 			"--execute-at", "not-a-valid-time",
 		},
-		ExpectSuccess:  false,
-		ExpectError:    []string{"invalid", "execute-at"},
-		Timeout:        10 * time.Second,
-		SkipTransports: schedulerUnsupportedTransports,
+		ExpectSuccess: false,
+		ExpectError:   []string{"invalid", "execute-at"},
+		Timeout:       10 * time.Second,
 	}
 }
 
@@ -554,10 +511,9 @@ func SchedulerJobCreateInvalidDelayCommand(name string) CommandDef {
 			"--handler", "test.handler",
 			"--delay", "not-a-duration",
 		},
-		ExpectSuccess:  false,
-		ExpectError:    []string{"invalid", "delay"},
-		Timeout:        10 * time.Second,
-		SkipTransports: schedulerUnsupportedTransports,
+		ExpectSuccess: false,
+		ExpectError:   []string{"invalid", "delay"},
+		Timeout:       10 * time.Second,
 	}
 }
 
@@ -1053,11 +1009,10 @@ func TestSchedulerOutputFormats(t *testing.T) {
 		t.Run(fmt.Sprintf("Status_%s", format), func(t *testing.T) {
 			RunForAllTransportsAsTenantAdmin(t, fmt.Sprintf("Status_%s", format), "sched-tenant", func(t *testing.T, runner *TestRunner) {
 				cmd := CommandDef{
-					Name:           fmt.Sprintf("scheduler status %s", format),
-					Args:           []string{"scheduler", "status", "--output", format},
-					ExpectSuccess:  true,
-					Timeout:        10 * time.Second,
-					SkipTransports: schedulerUnsupportedTransports,
+					Name:          fmt.Sprintf("scheduler status %s", format),
+					Args:          []string{"scheduler", "status", "--output", format},
+					ExpectSuccess: true,
+					Timeout:       10 * time.Second,
 				}
 				if runner.IsSkipped(cmd) {
 					return
@@ -1074,7 +1029,6 @@ func TestSchedulerOutputFormats(t *testing.T) {
 					ExpectSuccess:  true,
 					Timeout:        10 * time.Second,
 					RequiresUnseal: true,
-					SkipTransports: schedulerUnsupportedTransports,
 				}
 				if runner.IsSkipped(cmd) {
 					return
@@ -1127,9 +1081,8 @@ func cleanupSchedulerJob(t *testing.T, runner *TestRunner, jobName string) {
 	}
 
 	deleteCmd := CommandDef{
-		Name:           fmt.Sprintf("cleanup job %s", jobName),
-		Args:           []string{"scheduler", "job", "delete", jobID, "--force"},
-		SkipTransports: schedulerUnsupportedTransports,
+		Name: fmt.Sprintf("cleanup job %s", jobName),
+		Args: []string{"scheduler", "job", "delete", jobID, "--force"},
 	}
 	_, _, _ = runner.Run(deleteCmd)
 }
