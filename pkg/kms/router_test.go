@@ -15,7 +15,7 @@ package kms
 
 import (
 	"context"
-	"errors"
+	"reflect"
 	"sync"
 	"testing"
 
@@ -291,10 +291,7 @@ func TestParseKeyID_Unstructured(t *testing.T) {
 func TestDefaultRoutingConfig(t *testing.T) {
 	cfg := DefaultRoutingConfig()
 
-	assert.True(t, cfg.FailoverEnabled)
-	assert.Equal(t, 3, cfg.MaxFailoverAttempts)
 	assert.NotNil(t, cfg.AlgorithmRouting)
-	assert.NotNil(t, cfg.BackendTypeRouting)
 	assert.Empty(t, cfg.DefaultBackend)
 }
 
@@ -302,13 +299,17 @@ func TestDefaultRoutingConfig(t *testing.T) {
 // BackendRouter Tests
 // =============================================================================
 
+func TestRoutingConfig_EverySettingIsRead(t *testing.T) {
+	requireFieldsRead(t, reflect.TypeFor[RoutingConfig]())
+}
+
 func TestNewBackendRouter_NilConfig(t *testing.T) {
 	registry := NewBackendRegistry(nil)
 	router := NewBackendRouter(registry, nil)
 
 	assert.NotNil(t, router)
 	assert.NotNil(t, router.config)
-	assert.True(t, router.config.FailoverEnabled)
+	assert.Equal(t, DefaultRoutingConfig(), router.config)
 }
 
 func TestNewBackendRouter_WithOptions(t *testing.T) {
@@ -360,9 +361,7 @@ func TestBackendRouter_GetRegistry(t *testing.T) {
 
 func TestBackendRouter_GetConfig(t *testing.T) {
 	cfg := &RoutingConfig{
-		DefaultBackend:      "test-backend",
-		FailoverEnabled:     false,
-		MaxFailoverAttempts: 5,
+		DefaultBackend: "test-backend",
 	}
 	router := NewBackendRouter(nil, cfg)
 
@@ -515,197 +514,6 @@ func TestBackendRouter_RouteByAlgorithm(t *testing.T) {
 	assert.Equal(t, backend, result)
 }
 
-func TestBackendRouter_RouteWithFailover_Success(t *testing.T) {
-	ctx := context.Background()
-	registry := NewBackendRegistry(nil)
-	backend := NewMockBackend()
-
-	err := registry.Register("primary", backend, 100)
-	require.NoError(t, err)
-
-	router := NewBackendRouter(registry, nil)
-
-	operationCalled := false
-	err = router.RouteWithFailover(ctx, "", AlgAES256GCM, func(b Backend) error {
-		operationCalled = true
-		return nil
-	})
-	require.NoError(t, err)
-	assert.True(t, operationCalled)
-}
-
-func TestBackendRouter_RouteWithFailover_Failover(t *testing.T) {
-	ctx := context.Background()
-	registry := NewBackendRegistry(nil)
-	primary := NewMockBackend()
-	secondary := NewMockBackend()
-
-	err := registry.Register("primary", primary, 100)
-	require.NoError(t, err)
-	err = registry.Register("secondary", secondary, 50)
-	require.NoError(t, err)
-
-	router := NewBackendRouter(registry, nil)
-
-	callCount := 0
-	err = router.RouteWithFailover(ctx, "", AlgAES256GCM, func(b Backend) error {
-		callCount++
-		if callCount == 1 {
-			return errors.New("primary failed")
-		}
-		return nil
-	})
-	require.NoError(t, err)
-	assert.Equal(t, 2, callCount)
-}
-
-func TestBackendRouter_RouteWithFailover_AllFailed(t *testing.T) {
-	ctx := context.Background()
-	registry := NewBackendRegistry(nil)
-	backend := NewMockBackend()
-
-	err := registry.Register("backend", backend, 100)
-	require.NoError(t, err)
-
-	router := NewBackendRouter(registry, &RoutingConfig{
-		FailoverEnabled:     true,
-		MaxFailoverAttempts: 2,
-	})
-
-	err = router.RouteWithFailover(ctx, "", AlgAES256GCM, func(b Backend) error {
-		return errors.New("operation failed")
-	})
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "all failover attempts failed")
-}
-
-func TestBackendRouter_RouteWithFailover_Disabled(t *testing.T) {
-	ctx := context.Background()
-	registry := NewBackendRegistry(nil)
-	backend := NewMockBackend()
-
-	err := registry.Register("backend", backend, 100)
-	require.NoError(t, err)
-
-	router := NewBackendRouter(registry, &RoutingConfig{
-		FailoverEnabled: false,
-	})
-
-	err = router.RouteWithFailover(ctx, "", AlgAES256GCM, func(b Backend) error {
-		return errors.New("operation failed")
-	})
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "operation failed")
-}
-
-func TestBackendRouter_RouteWithFailover_NoBackends(t *testing.T) {
-	ctx := context.Background()
-	router := NewBackendRouter(nil, nil)
-
-	err := router.RouteWithFailover(ctx, "", "", func(b Backend) error {
-		return nil
-	})
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "no backends available")
-}
-
-func TestBackendRouter_RouteWithFailover_WithLogger(t *testing.T) {
-	ctx := context.Background()
-	registry := NewBackendRegistry(nil)
-	primary := NewMockBackend()
-	secondary := NewMockBackend()
-	logger := newRouterTestLogger()
-
-	err := registry.Register("primary", primary, 100)
-	require.NoError(t, err)
-	err = registry.Register("secondary", secondary, 50)
-	require.NoError(t, err)
-
-	router := NewBackendRouter(registry, nil, WithLogger(logger))
-
-	callCount := 0
-	err = router.RouteWithFailover(ctx, "", AlgAES256GCM, func(b Backend) error {
-		callCount++
-		if callCount == 1 {
-			return errors.New("primary failed")
-		}
-		return nil
-	})
-	require.NoError(t, err)
-	assert.Equal(t, 2, callCount)
-
-	// Verify that a warning log was created for the failover
-	assert.True(t, logger.hasMessageWithLevel("warn"))
-}
-
-func TestBackendRouter_RouteWithFailover_AllFailedWithLogger(t *testing.T) {
-	ctx := context.Background()
-	registry := NewBackendRegistry(nil)
-	backend := NewMockBackend()
-	logger := newRouterTestLogger()
-
-	err := registry.Register("backend", backend, 100)
-	require.NoError(t, err)
-
-	router := NewBackendRouter(registry, &RoutingConfig{
-		FailoverEnabled:     true,
-		MaxFailoverAttempts: 2,
-	}, WithLogger(logger))
-
-	err = router.RouteWithFailover(ctx, "", AlgAES256GCM, func(b Backend) error {
-		return errors.New("operation failed")
-	})
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "all failover attempts failed")
-
-	// Verify warning logs were created for each failed attempt
-	assert.True(t, logger.hasMessageWithLevel("warn"))
-}
-
-func TestBackendRouter_RouteWithFailover_DisabledNoRoute(t *testing.T) {
-	ctx := context.Background()
-	registry := NewBackendRegistry(nil)
-
-	router := NewBackendRouter(registry, &RoutingConfig{
-		FailoverEnabled: false,
-	})
-
-	// Empty registry, should fail to route
-	err := router.RouteWithFailover(ctx, "", AlgAES256GCM, func(b Backend) error {
-		return nil
-	})
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "no available backend")
-}
-
-func TestBackendRouter_RouteWithFailover_MaxAttemptsZeroUsesBackendCount(t *testing.T) {
-	ctx := context.Background()
-	registry := NewBackendRegistry(nil)
-	backend1 := NewMockBackend()
-	backend2 := NewMockBackend()
-	backend3 := NewMockBackend()
-
-	err := registry.Register("backend1", backend1, 100)
-	require.NoError(t, err)
-	err = registry.Register("backend2", backend2, 50)
-	require.NoError(t, err)
-	err = registry.Register("backend3", backend3, 25)
-	require.NoError(t, err)
-
-	router := NewBackendRouter(registry, &RoutingConfig{
-		FailoverEnabled:     true,
-		MaxFailoverAttempts: 0, // Zero means use number of backends
-	})
-
-	callCount := 0
-	err = router.RouteWithFailover(ctx, "", AlgAES256GCM, func(b Backend) error {
-		callCount++
-		return errors.New("always fail")
-	})
-	require.Error(t, err)
-	assert.Equal(t, 3, callCount) // Should try all 3 backends
-}
-
 func TestBackendRouter_RouteWithAlgorithmRouting(t *testing.T) {
 	ctx := context.Background()
 	registry := NewBackendRegistry(nil)
@@ -719,8 +527,6 @@ func TestBackendRouter_RouteWithAlgorithmRouting(t *testing.T) {
 
 	// Configure algorithm routing
 	cfg := &RoutingConfig{
-		FailoverEnabled:     true,
-		MaxFailoverAttempts: 3,
 		AlgorithmRouting: map[string]string{
 			AlgChaCha20Poly1305: "software",
 			AlgRSA4096:          "hsm",
@@ -750,8 +556,6 @@ func TestBackendRouter_RouteWithAlgorithmRouting_BackendNotFound(t *testing.T) {
 
 	// Configure algorithm routing pointing to non-existent backend
 	cfg := &RoutingConfig{
-		FailoverEnabled:     true,
-		MaxFailoverAttempts: 3,
 		AlgorithmRouting: map[string]string{
 			AlgRSA4096: "hsm", // hsm not registered
 		},
@@ -803,296 +607,6 @@ func TestBackendRouter_RouteWithDefaultBackendConfig_NotFound(t *testing.T) {
 	result, err := router.Route(ctx, "unknown-key", "")
 	require.NoError(t, err)
 	assert.Equal(t, backend, result)
-}
-
-// =============================================================================
-// getFailoverCandidates Tests
-// =============================================================================
-
-func TestBackendRouter_getFailoverCandidates_NoRegistry(t *testing.T) {
-	ctx := context.Background()
-	router := NewBackendRouter(nil, nil)
-
-	candidates := router.getFailoverCandidates(ctx, "")
-	assert.Nil(t, candidates)
-}
-
-func TestBackendRouter_getFailoverCandidates_NoRegistryWithDefaultBackend(t *testing.T) {
-	ctx := context.Background()
-	defaultBackend := NewMockBackend()
-	router := NewBackendRouter(nil, nil, WithDefaultBackend(defaultBackend))
-
-	candidates := router.getFailoverCandidates(ctx, "")
-	require.Len(t, candidates, 1)
-	assert.Equal(t, defaultBackend, candidates[0])
-}
-
-func TestBackendRouter_getFailoverCandidates_EmptyRegistry(t *testing.T) {
-	ctx := context.Background()
-	registry := NewBackendRegistry(nil)
-	router := NewBackendRouter(registry, nil)
-
-	candidates := router.getFailoverCandidates(ctx, "")
-	assert.Empty(t, candidates)
-}
-
-func TestBackendRouter_getFailoverCandidates_AllUnhealthy(t *testing.T) {
-	ctx := context.Background()
-	registry := NewBackendRegistry(nil)
-	backend1 := NewMockBackend()
-	backend2 := NewMockBackend()
-
-	err := registry.Register("backend1", backend1, 100)
-	require.NoError(t, err)
-	err = registry.Register("backend2", backend2, 50)
-	require.NoError(t, err)
-
-	// Mark both backends as unhealthy
-	registry.mu.Lock()
-	for _, info := range registry.backends {
-		info.Health.Status = HealthStatusUnhealthy
-	}
-	registry.mu.Unlock()
-
-	router := NewBackendRouter(registry, nil)
-
-	candidates := router.getFailoverCandidates(ctx, "")
-	assert.Empty(t, candidates)
-}
-
-func TestBackendRouter_getFailoverCandidates_AllUnhealthyWithDefaultBackend(t *testing.T) {
-	ctx := context.Background()
-	registry := NewBackendRegistry(nil)
-	backend1 := NewMockBackend()
-	backend2 := NewMockBackend()
-	defaultBackend := NewMockBackend()
-
-	err := registry.Register("backend1", backend1, 100)
-	require.NoError(t, err)
-	err = registry.Register("backend2", backend2, 50)
-	require.NoError(t, err)
-
-	// Mark both backends as unhealthy
-	registry.mu.Lock()
-	for _, info := range registry.backends {
-		info.Health.Status = HealthStatusUnhealthy
-	}
-	registry.mu.Unlock()
-
-	router := NewBackendRouter(registry, nil, WithDefaultBackend(defaultBackend))
-
-	candidates := router.getFailoverCandidates(ctx, "")
-	require.Len(t, candidates, 1)
-	assert.Equal(t, defaultBackend, candidates[0])
-}
-
-func TestBackendRouter_getFailoverCandidates_DisabledBackends(t *testing.T) {
-	ctx := context.Background()
-	registry := NewBackendRegistry(nil)
-	backend1 := NewMockBackend()
-	backend2 := NewMockBackend()
-
-	err := registry.Register("backend1", backend1, 100)
-	require.NoError(t, err)
-	err = registry.Register("backend2", backend2, 50)
-	require.NoError(t, err)
-
-	// Disable one backend
-	err = registry.Disable("backend1")
-	require.NoError(t, err)
-
-	router := NewBackendRouter(registry, nil)
-
-	candidates := router.getFailoverCandidates(ctx, "")
-	require.Len(t, candidates, 1)
-	assert.Equal(t, backend2, candidates[0])
-}
-
-func TestBackendRouter_getFailoverCandidates_WithAlgorithmFilter(t *testing.T) {
-	ctx := context.Background()
-	registry := NewBackendRegistry(nil)
-	aesBackend := NewMockBackend()
-	rsaBackend := NewMockBackend()
-
-	err := registry.Register("aes-backend", aesBackend, 100)
-	require.NoError(t, err)
-	err = registry.Register("rsa-backend", rsaBackend, 50)
-	require.NoError(t, err)
-
-	// Manually set algorithms: aes-backend only supports AES, rsa-backend only supports RSA
-	registry.mu.Lock()
-	registry.backends["aes-backend"].Algorithms = []string{AlgAES256GCM, AlgAES128GCM}
-	registry.backends["rsa-backend"].Algorithms = []string{AlgRSA2048, AlgRSA4096}
-	registry.mu.Unlock()
-
-	router := NewBackendRouter(registry, nil)
-
-	// Filter by AES algorithm - only aes-backend should match
-	candidates := router.getFailoverCandidates(ctx, AlgAES256GCM)
-	require.Len(t, candidates, 1)
-	assert.Equal(t, aesBackend, candidates[0])
-
-	// Filter by RSA algorithm - only rsaBackend should match
-	candidates = router.getFailoverCandidates(ctx, AlgRSA4096)
-	require.Len(t, candidates, 1)
-	assert.Equal(t, rsaBackend, candidates[0])
-
-	// Filter by unsupported algorithm - no backends should match
-	candidates = router.getFailoverCandidates(ctx, AlgEd25519)
-	assert.Empty(t, candidates)
-}
-
-func TestBackendRouter_getFailoverCandidates_DegradedBackendIncluded(t *testing.T) {
-	ctx := context.Background()
-	registry := NewBackendRegistry(nil)
-	backend := NewMockBackend()
-
-	err := registry.Register("backend", backend, 100)
-	require.NoError(t, err)
-
-	// Mark backend as degraded
-	registry.mu.Lock()
-	registry.backends["backend"].Health.Status = HealthStatusDegraded
-	registry.mu.Unlock()
-
-	router := NewBackendRouter(registry, nil)
-
-	candidates := router.getFailoverCandidates(ctx, "")
-	require.Len(t, candidates, 1)
-	assert.Equal(t, backend, candidates[0])
-}
-
-func TestBackendRouter_getFailoverCandidates_UnknownStatusBackendIncluded(t *testing.T) {
-	ctx := context.Background()
-	registry := NewBackendRegistry(nil)
-	backend := NewMockBackend()
-
-	err := registry.Register("backend", backend, 100)
-	require.NoError(t, err)
-
-	// Backend should have unknown status by default
-	registry.mu.RLock()
-	status := registry.backends["backend"].Health.Status
-	registry.mu.RUnlock()
-	assert.Equal(t, HealthStatusUnknown, status)
-
-	router := NewBackendRouter(registry, nil)
-
-	candidates := router.getFailoverCandidates(ctx, "")
-	require.Len(t, candidates, 1)
-	assert.Equal(t, backend, candidates[0])
-}
-
-func TestBackendRouter_getFailoverCandidates_DefaultBackendNotDuplicated(t *testing.T) {
-	ctx := context.Background()
-	registry := NewBackendRegistry(nil)
-	defaultBackend := NewMockBackend()
-
-	// Register the default backend in the registry as well
-	err := registry.Register("default", defaultBackend, 100)
-	require.NoError(t, err)
-
-	router := NewBackendRouter(registry, nil, WithDefaultBackend(defaultBackend))
-
-	candidates := router.getFailoverCandidates(ctx, "")
-	require.Len(t, candidates, 1) // Should not be duplicated
-	assert.Equal(t, defaultBackend, candidates[0])
-}
-
-func TestBackendRouter_getFailoverCandidates_DefaultBackendAddedAsLastResort(t *testing.T) {
-	ctx := context.Background()
-	registry := NewBackendRegistry(nil)
-	registeredBackend := NewMockBackend()
-	defaultBackend := NewMockBackend()
-
-	err := registry.Register("registered", registeredBackend, 100)
-	require.NoError(t, err)
-
-	router := NewBackendRouter(registry, nil, WithDefaultBackend(defaultBackend))
-
-	candidates := router.getFailoverCandidates(ctx, "")
-	require.Len(t, candidates, 2)
-	// Default backend should be added as last resort
-	assert.Equal(t, registeredBackend, candidates[0])
-	assert.Equal(t, defaultBackend, candidates[1])
-}
-
-func TestBackendRouter_getFailoverCandidates_NilBackendInRegistry(t *testing.T) {
-	ctx := context.Background()
-	registry := NewBackendRegistry(nil)
-	backend := NewMockBackend()
-
-	err := registry.Register("backend", backend, 100)
-	require.NoError(t, err)
-
-	// Manually set one backend to nil
-	registry.mu.Lock()
-	registry.backends["backend"].Backend = nil
-	registry.mu.Unlock()
-
-	router := NewBackendRouter(registry, nil)
-
-	candidates := router.getFailoverCandidates(ctx, "")
-	assert.Empty(t, candidates)
-}
-
-func TestBackendRouter_getFailoverCandidates_HealthyBackendIncluded(t *testing.T) {
-	ctx := context.Background()
-	registry := NewBackendRegistry(nil)
-	backend := NewMockBackend()
-
-	err := registry.Register("backend", backend, 100)
-	require.NoError(t, err)
-
-	// Mark backend as healthy
-	registry.mu.Lock()
-	registry.backends["backend"].Health.Status = HealthStatusHealthy
-	registry.mu.Unlock()
-
-	router := NewBackendRouter(registry, nil)
-
-	candidates := router.getFailoverCandidates(ctx, "")
-	require.Len(t, candidates, 1)
-	assert.Equal(t, backend, candidates[0])
-}
-
-func TestBackendRouter_getFailoverCandidates_MixedHealthStatus(t *testing.T) {
-	ctx := context.Background()
-	registry := NewBackendRegistry(nil)
-	healthyBackend := NewMockBackend()
-	degradedBackend := NewMockBackend()
-	unhealthyBackend := NewMockBackend()
-
-	err := registry.Register("healthy", healthyBackend, 100)
-	require.NoError(t, err)
-	err = registry.Register("degraded", degradedBackend, 50)
-	require.NoError(t, err)
-	err = registry.Register("unhealthy", unhealthyBackend, 25)
-	require.NoError(t, err)
-
-	registry.mu.Lock()
-	registry.backends["healthy"].Health.Status = HealthStatusHealthy
-	registry.backends["degraded"].Health.Status = HealthStatusDegraded
-	registry.backends["unhealthy"].Health.Status = HealthStatusUnhealthy
-	registry.mu.Unlock()
-
-	router := NewBackendRouter(registry, nil)
-
-	candidates := router.getFailoverCandidates(ctx, "")
-	require.Len(t, candidates, 2) // healthy and degraded, not unhealthy
-
-	// Verify the backends are the expected ones
-	var foundHealthy, foundDegraded bool
-	for _, c := range candidates {
-		if c == healthyBackend {
-			foundHealthy = true
-		}
-		if c == degradedBackend {
-			foundDegraded = true
-		}
-	}
-	assert.True(t, foundHealthy, "healthy backend should be in candidates")
-	assert.True(t, foundDegraded, "degraded backend should be in candidates")
 }
 
 // =============================================================================

@@ -28,9 +28,7 @@ import (
 // clones rather than being one — a worker gets the project repository and every
 // context repository side by side beneath it — so there is no `.git` at that
 // level, serena activates no project at all, and every symbol query fails
-// against a server that started perfectly. Measured on the burn-in node's own
-// workspace: `/workspace` contained `go-truststrap/` and `handbook/`, and no
-// `.git`.
+// against a server that started perfectly.
 func TestSerenaMCPConfig_PointsAtTheCheckoutRoot(t *testing.T) {
 	t.Parallel()
 	args := serenaServerArgs(serenaContextClaudeCode)

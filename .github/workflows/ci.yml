@@ -1,4 +1,22 @@
-# ci-template: v1.90.0 rules (the runner pool follows the measured queues, light jobs can take a self-hosted unit) + v1.89.1 rules (preflight, gitleaks and queue-sweep are hosted in a merge queue run) + v1.89.0 rules (a merge queue run takes the merge queue runners first) + v1.87.0 rules (a documentation-only push to main runs only the docs checks) + v1.86.3 rules (a failed download is retried once) + v1.86.2 rules (download steps time out in ten minutes) + v1.86.1 rules (one CI_RUNNER_POOL switch: hosted, self-hosted or balanced) + v1.86.0 rules (scoped pull requests under the merge queue, queue sweep, one port of data) + v1.85.3 rules (proxies only as BuildKit secrets, image checks on every runner kind) + v1.85.2 rules (hosted-first runner pool, status functions on every need) + v1.85.1 rules (image built once per run, hosted Go cache, cache trust classes) + v1.84.0 rules (code-path scope on pull requests under the merge queue) + v1.83.0 rules (hold on a change request standing at the head) + v1.82.0 (queue runner label appended beside the pool label) + v1.81.1 rules (#3201: run-name, cancel-in-progress false on push, merge_group and schedule, failure-issue job, govulncheck when go.mod or go.sum changes) + v1.80 rules (#3009: unit-passes split, gosec to scans.yml nightly; #3022: merge queue proof) + v1.77 + v1.76 + v1.73 deltas (handbook template, delta port after go-luks2 #535) + v1.70 deltas (handbook 02f7a05, 61df783) + v1.67 deltas (handbook 9272cac) + v1.66 deltas (handbook 32e4d41) + v1.65 deltas (handbook 6d217fc) + v1.64 deltas (handbook 129788e) + v1.53 (handbook 3110a0b) + v1.59 runner selection + v1.52 + v1.51 + v1.50 + v1.48 + v1.49 (delta port onto v1.34.1 + v1.42 hermetic gate + v1.43 hosted first + v1.46 runner rule; customized)
+# ci-template: v1.90.0 rules (the runner pool follows the measured queues, light jobs can take a self-hosted unit) + v1.91.0 to v1.91.2 image rules (each image built once per run on a self-hosted host; v1.89.2 not taken) + v1.89.1 rules (preflight, gitleaks and queue-sweep are hosted in a merge queue run) + v1.89.0 rules (a merge queue run takes the merge queue runners first) + v1.87.0 rules (a documentation-only push to main runs only the docs checks) + v1.86.3 rules (a failed download is retried once) + v1.86.2 rules (download steps time out in ten minutes) + v1.86.1 rules (one CI_RUNNER_POOL switch: hosted, self-hosted or balanced) + v1.86.0 rules (scoped pull requests under the merge queue, queue sweep, one port of data) + v1.85.3 rules (proxies only as BuildKit secrets, image checks on every runner kind) + v1.85.2 rules (hosted-first runner pool, status functions on every need) + v1.85.1 rules (image built once per run, hosted Go cache, cache trust classes) + v1.84.0 rules (code-path scope on pull requests under the merge queue) + v1.83.0 rules (hold on a change request standing at the head) + v1.82.0 (queue runner label appended beside the pool label) + v1.81.1 rules (#3201: run-name, cancel-in-progress false on push, merge_group and schedule, failure-issue job, govulncheck when go.mod or go.sum changes) + v1.80 rules (#3009: unit-passes split, gosec to scans.yml nightly; #3022: merge queue proof) + v1.77 + v1.76 + v1.73 deltas (handbook template, delta port after go-luks2 #535) + v1.70 deltas (handbook 02f7a05, 61df783) + v1.67 deltas (handbook 9272cac) + v1.66 deltas (handbook 32e4d41) + v1.65 deltas (handbook 6d217fc) + v1.64 deltas (handbook 129788e) + v1.53 (handbook 3110a0b) + v1.59 runner selection + v1.52 + v1.51 + v1.50 + v1.48 + v1.49 (delta port onto v1.34.1 + v1.42 hermetic gate + v1.43 hosted first + v1.46 runner rule; customized)
+# v1.91.0 to v1.91.2, the image part alone (#4661; v1.89.2 is
+# not taken): on a self-hosted runner each container image of a run is built
+# once per run and host. The hand-over of an image between jobs is for hosted
+# runners, so every self-hosted job built the images itself, side by side on
+# one host. Each self-hosted build of the toolchain image, the integration
+# node image and the test-runner image now goes through
+# scripts/ci-image-once.sh: the first job of the run on a host builds, the
+# run's other jobs there wait and use that image, and one tag is never built
+# twice at the same time on a host. With CI_IMAGE_RUN_TAG=1 a run uses image
+# tags of its own, <image>-r<run id>-<attempt> (`ci-image-once.sh tag`); the
+# shared name `make -s toolchain-image` prints is a cache, set only under the
+# build lock. Every image `make` builds or runs is named on its command line
+# (TOOLCHAIN_IMAGE=, IT_IMAGE=, IT_TEST_IMAGE=), so no Make prerequisite builds
+# one outside the lock. No teardown removes an image of the run: the jobs'
+# marks carry the label ci.run-image, and reap-stale-ci-stacks.sh removes a
+# run tag once it is old and no container carries its label. Each build prints
+# whether the image was built, waited for or found, the seconds and the size.
+# Hosted jobs are unchanged. testdata/ci-image-once-tests.py.
 # v1.90.0 (delta port): under CI_RUNNER_POOL=balanced the queues of this
 # repository, measured, choose the pool. No queued job on the self-hosted
 # units this run would use: self-hosted. One queued there and no hosted job
@@ -517,11 +535,14 @@
 #     expression: merge_group, a push to main, a dispatch on main, and a pull
 #     request labelled ci:full), and gates: CI Gate needs every shard and
 #     checks it as `full`.
-#   - The integration image keeps its per-run name (IT_IMAGE) with no lease,
-#     no content hash and no Alpine index sum (v1.23, v1.25, v1.29): every
-#     job runs on a single-use runner (a hosted VM),
-#     so no other job can reap its image, and the image is Debian, not
-#     Alpine. scripts/apk-index-sum.sh and `make it-image` are not carried.
+#   - On a GitHub-hosted runner the integration image keeps its per-run name
+#     (IT_IMAGE) with no lease, no content hash and no Alpine index sum
+#     (v1.23, v1.25, v1.29): every such job runs on a single-use runner (a
+#     hosted VM), so no other job can reap its image, and the image is
+#     Debian, not Alpine. scripts/apk-index-sum.sh is not carried. On a
+#     self-hosted runner the integration node image and the test-runner image
+#     carry the run tag of scripts/ci-image-once.sh (`make -s it-image` plus
+#     -r<run id>-<attempt>) and are built once per run and host.
 #   - The docs-only decision stays scripts/docs-only.sh (DS-3161), whose
 #     documentation set is narrower than the template's DOCS_ONLY_PATTERN: a
 #     *.md file below the top level can be a go:embed input. This file's
@@ -1175,6 +1196,10 @@ permissions:
   contents: read
 
 env:
+  CI_IMAGE_RUN_TAG: "1"       # v1.91.2: a run's images carry its own tag on a self-hosted host
+  # The repository of the toolchain and integration images (Makefile
+  # DEVCONTAINER_REPO), whose run tags reap-stale-ci-stacks.sh removes.
+  REAP_TOOLCHAIN_REPO: quicbaas-devcontainer
   COVERAGE_THRESHOLD: 90      # CUSTOMIZE: per testing-guidelines.md
   # CUSTOMIZE: the number of `unit` shards; the unit job's matrix lists
   # 0..UNIT_SHARDS-1. Four shards of the -race run at -p 2 each fit a 4-core
@@ -2508,6 +2533,11 @@ jobs:
       - name: Image handover and cache class tests
         if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
         run: python3 -I .github/workflows/testdata/ci-v185-tests.py
+      # scripts/ci-image-once.sh against a stub docker, and every image build of
+      # ci.yml, nightly.yml and scans.yml behind it (ci-template v1.91.2).
+      - name: Image once per run and host tests
+        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
+        run: python3 -I .github/workflows/testdata/ci-image-once-tests.py
       # The docs-only push to main: the diff step and CI Gate, run under bash,
       # the job conditions, and the one rule of what documentation is.
       - name: Docs-only push tests (v1.87.0)
@@ -2905,7 +2935,7 @@ jobs:
           if scripts/ci-image-cache.sh pull; then
             rm -rf "$RUNNER_TEMP/handoff-toolchain"   # the loaded tar's disk back to the job
             echo "hit=true" >> "$GITHUB_OUTPUT"
-            echo "TOOLCHAIN_IMAGE=$(make -s toolchain-image)" >> "$GITHUB_ENV"
+            echo "TOOLCHAIN_IMAGE=$(scripts/ci-image-once.sh tag "$(make -s toolchain-image)")" >> "$GITHUB_ENV"
           else
             echo "::notice title=toolchain-image::no cached toolchain image for this hash; this job builds it"
           fi
@@ -2922,9 +2952,12 @@ jobs:
             exit 1
           fi
           ( umask 077; : > "$RUNNER_TEMP/gomodauth.env" )
-          make docker-build-toolchain MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env"
+          # Once per run on a self-hosted host; the run's other jobs there wait and use it.
+          tc=$(scripts/ci-image-once.sh tag "$(make -s toolchain-image)")
+          scripts/ci-image-once.sh build --own "$tc" -- \
+            make docker-build-toolchain MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env" TOOLCHAIN_IMAGE="$tc"
           rm -f "$RUNNER_TEMP/gomodauth.env"
-          echo "TOOLCHAIN_IMAGE=$(make -s toolchain-image)" >> "$GITHUB_ENV"
+          echo "TOOLCHAIN_IMAGE=$(scripts/ci-image-once.sh tag "$(make -s toolchain-image)")" >> "$GITHUB_ENV"
 
       - name: Name the hosted Go cache (v1.85.0)
         id: gocache
@@ -3332,7 +3365,7 @@ jobs:
           if scripts/ci-image-cache.sh pull; then
             rm -rf "$RUNNER_TEMP/handoff-toolchain"   # the loaded tar's disk back to the job
             echo "hit=true" >> "$GITHUB_OUTPUT"
-            echo "TOOLCHAIN_IMAGE=$(make -s toolchain-image)" >> "$GITHUB_ENV"
+            echo "TOOLCHAIN_IMAGE=$(scripts/ci-image-once.sh tag "$(make -s toolchain-image)")" >> "$GITHUB_ENV"
           else
             echo "::notice title=toolchain-image::no cached toolchain image for this hash; this job builds it"
           fi
@@ -3349,9 +3382,12 @@ jobs:
             exit 1
           fi
           ( umask 077; : > "$RUNNER_TEMP/gomodauth.env" )
-          make docker-build-toolchain MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env"
+          # Once per run on a self-hosted host; the run's other jobs there wait and use it.
+          tc=$(scripts/ci-image-once.sh tag "$(make -s toolchain-image)")
+          scripts/ci-image-once.sh build --own "$tc" -- \
+            make docker-build-toolchain MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env" TOOLCHAIN_IMAGE="$tc"
           rm -f "$RUNNER_TEMP/gomodauth.env"
-          echo "TOOLCHAIN_IMAGE=$(make -s toolchain-image)" >> "$GITHUB_ENV"
+          echo "TOOLCHAIN_IMAGE=$(scripts/ci-image-once.sh tag "$(make -s toolchain-image)")" >> "$GITHUB_ENV"
 
       - name: Name the hosted Go cache (v1.85.0)
         id: gocache
@@ -3573,7 +3609,7 @@ jobs:
           if scripts/ci-image-cache.sh pull; then
             rm -rf "$RUNNER_TEMP/handoff-toolchain"   # the loaded tar's disk back to the job
             echo "hit=true" >> "$GITHUB_OUTPUT"
-            echo "TOOLCHAIN_IMAGE=$(make -s toolchain-image)" >> "$GITHUB_ENV"
+            echo "TOOLCHAIN_IMAGE=$(scripts/ci-image-once.sh tag "$(make -s toolchain-image)")" >> "$GITHUB_ENV"
           else
             echo "::notice title=toolchain-image::no cached toolchain image for this hash; this job builds it"
           fi
@@ -3590,9 +3626,12 @@ jobs:
             exit 1
           fi
           ( umask 077; : > "$RUNNER_TEMP/gomodauth.env" )
-          make docker-build-toolchain MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env"
+          # Once per run on a self-hosted host; the run's other jobs there wait and use it.
+          tc=$(scripts/ci-image-once.sh tag "$(make -s toolchain-image)")
+          scripts/ci-image-once.sh build --own "$tc" -- \
+            make docker-build-toolchain MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env" TOOLCHAIN_IMAGE="$tc"
           rm -f "$RUNNER_TEMP/gomodauth.env"
-          echo "TOOLCHAIN_IMAGE=$(make -s toolchain-image)" >> "$GITHUB_ENV"
+          echo "TOOLCHAIN_IMAGE=$(scripts/ci-image-once.sh tag "$(make -s toolchain-image)")" >> "$GITHUB_ENV"
 
       - name: Name the hosted Go cache (v1.85.0)
         id: gocache
@@ -3868,7 +3907,7 @@ jobs:
           if scripts/ci-image-cache.sh pull; then
             rm -rf "$RUNNER_TEMP/handoff-toolchain"   # the loaded tar's disk back to the job
             echo "hit=true" >> "$GITHUB_OUTPUT"
-            echo "TOOLCHAIN_IMAGE=$(make -s toolchain-image)" >> "$GITHUB_ENV"
+            echo "TOOLCHAIN_IMAGE=$(scripts/ci-image-once.sh tag "$(make -s toolchain-image)")" >> "$GITHUB_ENV"
           else
             echo "::notice title=toolchain-image::no cached toolchain image for this hash; this job builds it"
           fi
@@ -3885,9 +3924,12 @@ jobs:
             exit 1
           fi
           ( umask 077; : > "$RUNNER_TEMP/gomodauth.env" )
-          make docker-build-toolchain MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env"
+          # Once per run on a self-hosted host; the run's other jobs there wait and use it.
+          tc=$(scripts/ci-image-once.sh tag "$(make -s toolchain-image)")
+          scripts/ci-image-once.sh build --own "$tc" -- \
+            make docker-build-toolchain MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env" TOOLCHAIN_IMAGE="$tc"
           rm -f "$RUNNER_TEMP/gomodauth.env"
-          echo "TOOLCHAIN_IMAGE=$(make -s toolchain-image)" >> "$GITHUB_ENV"
+          echo "TOOLCHAIN_IMAGE=$(scripts/ci-image-once.sh tag "$(make -s toolchain-image)")" >> "$GITHUB_ENV"
 
       - name: Name the hosted Go cache (v1.85.0)
         id: gocache
@@ -4186,7 +4228,7 @@ jobs:
           if scripts/ci-image-cache.sh pull; then
             rm -rf "$RUNNER_TEMP/handoff-toolchain"   # the loaded tar's disk back to the job
             echo "hit=true" >> "$GITHUB_OUTPUT"
-            echo "TOOLCHAIN_IMAGE=$(make -s toolchain-image)" >> "$GITHUB_ENV"
+            echo "TOOLCHAIN_IMAGE=$(scripts/ci-image-once.sh tag "$(make -s toolchain-image)")" >> "$GITHUB_ENV"
           else
             echo "::notice title=toolchain-image::no cached toolchain image for this hash; this job builds it"
           fi
@@ -4202,9 +4244,12 @@ jobs:
           fi
           while [ -e "$RUNNER_TEMP/disk-freeing" ]; do sleep 5; done   # the background disk cleanup
           ( umask 077; : > "$RUNNER_TEMP/gomodauth.env" )
-          make docker-build-toolchain-image MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env"
+          # Once per run on a self-hosted host; the run's other jobs there wait and use it.
+          tc=$(scripts/ci-image-once.sh tag "$(make -s toolchain-image)")
+          scripts/ci-image-once.sh build --own "$tc" -- \
+            make docker-build-toolchain-image MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env" TOOLCHAIN_IMAGE="$tc"
           rm -f "$RUNNER_TEMP/gomodauth.env"
-          echo "TOOLCHAIN_IMAGE=$(make -s toolchain-image)" >> "$GITHUB_ENV"
+          echo "TOOLCHAIN_IMAGE=$(scripts/ci-image-once.sh tag "$(make -s toolchain-image)")" >> "$GITHUB_ENV"
 
       - name: Name the hosted Go cache (v1.85.0)
         id: gocache
@@ -4496,7 +4541,7 @@ jobs:
           if scripts/ci-image-cache.sh pull; then
             rm -rf "$RUNNER_TEMP/handoff-toolchain"   # the loaded tar's disk back to the job
             echo "hit=true" >> "$GITHUB_OUTPUT"
-            echo "TOOLCHAIN_IMAGE=$(make -s toolchain-image)" >> "$GITHUB_ENV"
+            echo "TOOLCHAIN_IMAGE=$(scripts/ci-image-once.sh tag "$(make -s toolchain-image)")" >> "$GITHUB_ENV"
           else
             echo "::notice title=toolchain-image::no cached toolchain image for this hash; this job builds it"
           fi
@@ -4512,9 +4557,12 @@ jobs:
           fi
           while [ -e "$RUNNER_TEMP/disk-freeing" ]; do sleep 5; done   # the background disk cleanup
           ( umask 077; : > "$RUNNER_TEMP/gomodauth.env" )
-          make docker-build-toolchain-image MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env"
+          # Once per run on a self-hosted host; the run's other jobs there wait and use it.
+          tc=$(scripts/ci-image-once.sh tag "$(make -s toolchain-image)")
+          scripts/ci-image-once.sh build --own "$tc" -- \
+            make docker-build-toolchain-image MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env" TOOLCHAIN_IMAGE="$tc"
           rm -f "$RUNNER_TEMP/gomodauth.env"
-          echo "TOOLCHAIN_IMAGE=$(make -s toolchain-image)" >> "$GITHUB_ENV"
+          echo "TOOLCHAIN_IMAGE=$(scripts/ci-image-once.sh tag "$(make -s toolchain-image)")" >> "$GITHUB_ENV"
 
       # v1.86.0: on a scoped pull request the shards wrote no profile (they
       # ran `make test` on the affected packages); the threshold is the
@@ -4747,7 +4795,7 @@ jobs:
           if scripts/ci-image-cache.sh pull; then
             rm -rf "$RUNNER_TEMP/handoff-toolchain"   # the loaded tar's disk back to the job
             echo "hit=true" >> "$GITHUB_OUTPUT"
-            echo "TOOLCHAIN_IMAGE=$(make -s toolchain-image)" >> "$GITHUB_ENV"
+            echo "TOOLCHAIN_IMAGE=$(scripts/ci-image-once.sh tag "$(make -s toolchain-image)")" >> "$GITHUB_ENV"
           else
             echo "::notice title=toolchain-image::no cached toolchain image for this hash; this job builds it"
           fi
@@ -4763,9 +4811,12 @@ jobs:
           fi
           while [ -e "$RUNNER_TEMP/disk-freeing" ]; do sleep 5; done   # the background disk cleanup
           ( umask 077; : > "$RUNNER_TEMP/gomodauth.env" )
-          make docker-build-toolchain-image MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env"
+          # Once per run on a self-hosted host; the run's other jobs there wait and use it.
+          tc=$(scripts/ci-image-once.sh tag "$(make -s toolchain-image)")
+          scripts/ci-image-once.sh build --own "$tc" -- \
+            make docker-build-toolchain-image MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env" TOOLCHAIN_IMAGE="$tc"
           rm -f "$RUNNER_TEMP/gomodauth.env"
-          echo "TOOLCHAIN_IMAGE=$(make -s toolchain-image)" >> "$GITHUB_ENV"
+          echo "TOOLCHAIN_IMAGE=$(scripts/ci-image-once.sh tag "$(make -s toolchain-image)")" >> "$GITHUB_ENV"
 
       - name: Name the hosted Go cache (v1.85.0)
         id: gocache
@@ -5069,7 +5120,7 @@ jobs:
           if scripts/ci-image-cache.sh pull; then
             rm -rf "$RUNNER_TEMP/handoff-toolchain"   # the loaded tar's disk back to the job
             echo "hit=true" >> "$GITHUB_OUTPUT"
-            echo "TOOLCHAIN_IMAGE=$(make -s toolchain-image)" >> "$GITHUB_ENV"
+            echo "TOOLCHAIN_IMAGE=$(scripts/ci-image-once.sh tag "$(make -s toolchain-image)")" >> "$GITHUB_ENV"
           else
             echo "::notice title=toolchain-image::no cached toolchain image for this hash; this job builds it"
           fi
@@ -5084,9 +5135,12 @@ jobs:
             exit 1
           fi
           ( umask 077; : > "$RUNNER_TEMP/gomodauth.env" )
-          make docker-build-toolchain MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env"
+          # Once per run on a self-hosted host; the run's other jobs there wait and use it.
+          tc=$(scripts/ci-image-once.sh tag "$(make -s toolchain-image)")
+          scripts/ci-image-once.sh build --own "$tc" -- \
+            make docker-build-toolchain MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env" TOOLCHAIN_IMAGE="$tc"
           rm -f "$RUNNER_TEMP/gomodauth.env"
-          echo "TOOLCHAIN_IMAGE=$(make -s toolchain-image)" >> "$GITHUB_ENV"
+          echo "TOOLCHAIN_IMAGE=$(scripts/ci-image-once.sh tag "$(make -s toolchain-image)")" >> "$GITHUB_ENV"
 
       - name: Name the hosted Go cache (v1.85.0)
         id: gocache
@@ -5146,7 +5200,8 @@ jobs:
   # toolchain, so this job needs no toolchain image and starts with the run.
   # It runs wherever the image job runs, so a code PR still proves the image
   # builds. On the Dells' pool it builds from the host's cache and hands
-  # nothing over (ruling 862); each pool shard then builds its own, as before.
+  # nothing over (ruling 862); the run's shards on that host wait for its
+  # build and use it, and a shard on another host builds it once there.
   integration-image:
     name: Integration image [build once, hand to the jobs]
     runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner_docker) || 'bigdisk' }}   # v1.48
@@ -5261,10 +5316,19 @@ jobs:
           CI_AFFECTED_SELECTION: ${{ vars.CI_AFFECTED_SELECTION }}
         run: python3 -I scripts/ci-affected.py select --event "$EVENT" --image "$TOOLCHAIN_IMAGE"
 
+      # On a self-hosted runner the image is the run's own on this host, under
+      # the run tag of scripts/ci-image-once.sh: built once, and the run's
+      # integration shards there wait for it and use it. A GitHub-hosted
+      # runner keeps the job's name and hands the image over as before.
       - name: Build the integration image once
         run: |
           ( umask 077; : > "$RUNNER_TEMP/gomodauth.env" )
-          make docker-build-integration-image MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env" IT_IMAGE="$IT_IMAGE"
+          if [ "$RUNNER_ENVIRONMENT" != github-hosted ]; then
+            IT_IMAGE=$(scripts/ci-image-once.sh tag "$(make -s it-image IT_IMAGE=)")
+            echo "IT_IMAGE=$IT_IMAGE" >> "$GITHUB_ENV"
+          fi
+          scripts/ci-image-once.sh build --own "$IT_IMAGE" -- \
+            make docker-build-integration-image MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env" IT_IMAGE="$IT_IMAGE"
           rm -f "$RUNNER_TEMP/gomodauth.env"
           echo "IT_BUILT=true" >> "$GITHUB_ENV"
 
@@ -5296,11 +5360,13 @@ jobs:
 
       # go-quicbaas (#3507): this job builds the node image alone; the
       # integration-test-image job tears down the test-runner image.
+      # A run's image on a self-hosted host stays for the run's shards; the
+      # reaper removes it once no job of the run uses it.
       - name: Tear down
         if: always()
         run: |
           rm -rf "$RUNNER_TEMP/gomodauth.env" "$RUNNER_TEMP/handoff-it"
-          docker image rm "$IT_IMAGE" || true
+          [ "$RUNNER_ENVIRONMENT" != github-hosted ] || docker image rm "$IT_IMAGE" || true
 
       - name: Remove the ci.slice image builder (self-hosted)
         if: ${{ always() && runner.environment == 'self-hosted' }}
@@ -5420,7 +5486,7 @@ jobs:
       # builds neither here and saves the 10 to 15 minutes of pre-build and
       # upload. The pre-build is no gate (a compile error does not fail the
       # image); every merge_group run on hosted runners still builds and hands
-      # over both, and a self-hosted shard builds its own.
+      # over both, and the self-hosted shards build it once per run and host.
       - name: Build the test-runner image once (#3002)
         id: test-runner
         if: ${{ runner.environment == 'github-hosted' && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/ci/deps-bump') && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')) && !github.event.pull_request.draft && needs.preflight.outputs.integration_paths != 'false' && !contains(needs.preflight.outputs.mq_skip, ',integration,') }}
@@ -5462,6 +5528,8 @@ jobs:
         if: always()
         run: |
           rm -rf "$RUNNER_TEMP/gomodauth.env" "$RUNNER_TEMP/handoff-it"
+          # On a self-hosted host the fixture tags serve the run's shards there.
+          [ "$RUNNER_ENVIRONMENT" = github-hosted ] || exit 0
           read -ra fixtures <<< "$(make -s it-fixture-tags)"
           docker image rm "$IT_TEST_IMAGE" "${fixtures[@]}" || true
 
@@ -5601,7 +5669,7 @@ jobs:
           if scripts/ci-image-cache.sh pull; then
             rm -rf "$RUNNER_TEMP/handoff-toolchain"   # the loaded tar's disk back to the job
             echo "hit=true" >> "$GITHUB_OUTPUT"
-            echo "TOOLCHAIN_IMAGE=$(make -s toolchain-image)" >> "$GITHUB_ENV"
+            echo "TOOLCHAIN_IMAGE=$(scripts/ci-image-once.sh tag "$(make -s toolchain-image)")" >> "$GITHUB_ENV"
           else
             echo "::notice title=toolchain-image::no cached toolchain image for this hash; this job builds it"
           fi
@@ -5630,9 +5698,12 @@ jobs:
             exit 1
           fi
           ( umask 077; : > "$RUNNER_TEMP/gomodauth.env" )
-          make docker-build-toolchain MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env"
+          # Once per run on a self-hosted host; the run's other jobs there wait and use it.
+          tc=$(scripts/ci-image-once.sh tag "$(make -s toolchain-image)")
+          scripts/ci-image-once.sh build --own "$tc" -- \
+            make docker-build-toolchain MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env" TOOLCHAIN_IMAGE="$tc"
           rm -f "$RUNNER_TEMP/gomodauth.env"
-          echo "TOOLCHAIN_IMAGE=$(make -s toolchain-image)" >> "$GITHUB_ENV"
+          echo "TOOLCHAIN_IMAGE=$(scripts/ci-image-once.sh tag "$(make -s toolchain-image)")" >> "$GITHUB_ENV"
 
       # The shards Integration runs: a selection only where IT_SELECT is
       # true, and every shard on any step that cannot answer. go list
@@ -5731,8 +5802,8 @@ jobs:
     # `Integration [selected shards]` on a partial run, which no proof takes.
     strategy:
       fail-fast: false
-      # At most four Integration shards on a self-hosted runner, where eight concurrent buildx builders with their state volumes fill the disk (#3078); all eighteen on GitHub-hosted runners, one VM per shard (#3199). Same hosted test as IN_IMAGE_MEMORY.
-      max-parallel: ${{ (github.server_url != 'https://github.com' || needs.preflight.outputs.runner_docker != '"ubuntu-latest"') && 4 || 18 }}
+      # CUSTOMIZE (#4163): on self-hosted runners, as many shards at once as there are runners for them: CI_SELF_HOSTED_BIGDISK_DOCKER is the count of self-hosted runners that take these jobs, a positive whole number; a value over the number of shards counts as that number, and any other value, or none, gives four; more shards at once use more disk (#3078), and each job removes its builder and state volume when it ends (#3075); all eighteen on GitHub-hosted runners, one machine per shard (#3199). Same hosted test as IN_IMAGE_MEMORY.
+      max-parallel: ${{ (github.server_url != 'https://github.com' || needs.preflight.outputs.runner_docker != '"ubuntu-latest"') && (vars.CI_SELF_HOSTED_BIGDISK_DOCKER >= 18 && 18 || contains(fromJSON('["1","2","3","4","5","6","7","8","9","10","11","12","13","14","15","16","17"]'), vars.CI_SELF_HOSTED_BIGDISK_DOCKER) && fromJSON(vars.CI_SELF_HOSTED_BIGDISK_DOCKER) || 4) || 18 }}
       # #3518: integration-shards' IT_SHARDS, every shard or the selected ones.
       matrix: ${{ fromJSON(needs.integration-shards.outputs.matrix) }}
     # Each shard's limit is its IT_SHARDS minutes; the test binaries are
@@ -5740,7 +5811,7 @@ jobs:
     timeout-minutes: ${{ matrix.minutes }}
     # go-quicbaas (#3507): the test-runner image's job too. Its result is no
     # term of the condition below: when it hands nothing over, a shard builds
-    # the test-runner image itself, as a pool shard does, and the CI Gate
+    # the test-runner image itself, as a pool shard does once per host, and the CI Gate
     # fails on the job.
     needs: [preflight, integration-shards, integration-image, integration-test-image]   # v1.34; v1.85.0: the run's one integration image; #3518: the shards
     # v1.76 (item 412): a ci:full PR also needs a changed file matching
@@ -5863,7 +5934,7 @@ jobs:
       # v1.85.0: the integration-image job's build, loaded by its image id and
       # tagged with this shard's own name; `make integration-test` then finds
       # it and builds nothing. A pool shard takes no artifact (ruling 862) and
-      # builds its own, as before.
+      # builds it once per run and host (below).
       - name: Download the run's integration image (v1.85.0)
         id: dl_it
         if: ${{ needs.integration-image.outputs.artifact != '' && runner.environment == 'github-hosted' }}
@@ -5916,7 +5987,7 @@ jobs:
       # job built, loaded and tagged with this shard's own name. go-quicbaas
       # (#3507): guarded on that job's own hand-off. With both images
       # taken, make integration-test IT_PREBUILT=1 builds neither; a pool
-      # shard takes no artifact and builds both, as before.
+      # shard takes no artifact and builds both once per run and host (below).
       - name: Download the run's test-runner image (#3002)
         id: dl_it_test
         if: ${{ needs.integration-test-image.outputs.artifact != '' && runner.environment == 'github-hosted' }}
@@ -5924,7 +5995,7 @@ jobs:
         timeout-minutes: 10       # v1.86.2: a stalled download fails the step, not the job's ceiling
         continue-on-error: true   # v1.86.3: a failed try is retried once
         with:
-          name: integration-test-image-${{ github.run_attempt }}
+          name: ${{ needs.integration-test-image.outputs.artifact }}
           path: ${{ runner.temp }}/handoff-it-test
       - name: Download the run's test-runner image (#3002), retried once (v1.86.3)
         id: dl_it_test_retry
@@ -5933,7 +6004,7 @@ jobs:
         timeout-minutes: 10       # v1.86.2: a stalled download fails the step, not the job's ceiling
         continue-on-error: true   # v1.86.3: after a failed retry the job goes on to the registry pull
         with:
-          name: integration-test-image-${{ github.run_attempt }}
+          name: ${{ needs.integration-test-image.outputs.artifact }}
           path: ${{ runner.temp }}/handoff-it-test
       - name: Record the download path (v1.86.3)
         if: ${{ needs.integration-test-image.outputs.artifact != '' && runner.environment == 'github-hosted' }}
@@ -5961,6 +6032,28 @@ jobs:
           rm -rf "$RUNNER_TEMP/handoff-it-test"
           echo "IT_PREBUILT=1" >> "$GITHUB_ENV"
 
+      # A self-hosted shard takes no artifact. The first shard of the run on
+      # this host builds the integration node image and the test-runner image,
+      # each through scripts/ci-image-once.sh under the run tag; the run's
+      # other shards there wait for each build and use the image. Then make
+      # integration-test IT_PREBUILT=1 builds neither, and no teardown removes
+      # an image of the run: the reaper does, once no job of the run uses it.
+      - name: Build or take the run's integration images (self-hosted)
+        if: ${{ runner.environment == 'self-hosted' }}
+        run: |
+          it=$(scripts/ci-image-once.sh tag "$(make -s it-image IT_IMAGE=)")
+          tt=$(scripts/ci-image-once.sh tag "${it%"-r$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"}-test")
+          scripts/ci-image-once.sh build "$it" -- \
+            make docker-build-integration-image MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env" IT_IMAGE="$it"
+          scripts/ci-image-once.sh build "$tt" -- \
+            make integration-images MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env" IT_PROJECT="$IT_PROJECT" IT_IMAGE="$it" IT_TEST_IMAGE="$tt" GO_BUILD_TAGS="$GO_BUILD_TAGS" IT_NODE_IMAGE=skip
+          # The fixture tags are the host's: a shard that took the run's
+          # test-runner image pulls those the host lacks.
+          for t in $(make -s it-fixture-tags); do
+            docker image inspect "$t" >/dev/null 2>&1 || { make it-fixtures IT_PROJECT="$IT_PROJECT"; break; }
+          done
+          { echo "IT_IMAGE=$it"; echo "IT_TEST_IMAGE=$tt"; echo "IT_PREBUILT=1"; } >> "$GITHUB_ENV"
+
       - name: make integration-test (integration image)
         run: make integration-test IT_PREBUILT="${IT_PREBUILT:-0}" MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env" IT_PROJECT="$IT_PROJECT" IT_IMAGE="$IT_IMAGE" IT_TEST_IMAGE="$IT_TEST_IMAGE" GO_BUILD_TAGS="$GO_BUILD_TAGS" QUICBAAS_TEST_SHARD="${{ matrix.shard }}"
 
@@ -5986,7 +6079,8 @@ jobs:
           # containers down but left every named volume of a cancelled run.
           make cluster-down-integration IT_PROJECT="$IT_PROJECT" IT_IMAGE="$IT_IMAGE" IT_TEST_IMAGE="$IT_TEST_IMAGE" ||
             echo "integration: stack teardown failed"
-          docker image rm "$IT_IMAGE" "$IT_TEST_IMAGE" || true
+          # On a self-hosted host the images are the run's, shared by its shards.
+          [ "$RUNNER_ENVIRONMENT" != github-hosted ] || docker image rm "$IT_IMAGE" "$IT_TEST_IMAGE" || true
 
       - name: Remove the ci.slice image builder (self-hosted)
         if: ${{ always() && runner.environment == 'self-hosted' }}

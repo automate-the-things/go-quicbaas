@@ -218,10 +218,10 @@ func TestAuthLogoutCommand_Success(t *testing.T) {
 			err := cmd.Execute()
 			require.NoError(t, err)
 
-			// Check token file removed
+			// The store directory may stay; the token must be gone
 			if tt.checkNoToken {
-				_, err := os.Stat(tt.tokenFile)
-				assert.True(t, os.IsNotExist(err), "Token file should be deleted")
+				_, err := cli.LoadToken(tt.tokenFile)
+				assert.True(t, os.IsNotExist(err), "Token should be deleted, got %v", err)
 			}
 		})
 	}
@@ -243,7 +243,7 @@ func TestAuthLogoutCommand_Errors(t *testing.T) {
 			setupToken:    true,
 			tokenFile:     filepath.Join(tmpDir, "invalid"),
 			tokenContent:  "invalid json",
-			expectedError: "failed to parse token file",
+			expectedError: "is not a token store",
 		},
 	}
 
@@ -440,7 +440,7 @@ func TestAuthStatusCommand_Errors(t *testing.T) {
 			setupToken:    true,
 			tokenContent:  "invalid json",
 			tokenFile:     filepath.Join(tmpDir, "invalid_token"),
-			expectedError: "failed to parse token file",
+			expectedError: "is not a token store",
 		},
 	}
 
@@ -549,9 +549,9 @@ func TestAuthCommands_DefaultTokenPath(t *testing.T) {
 		err = cmd.Execute()
 		require.NoError(t, err)
 
-		// Verify token was removed
-		_, err = os.Stat(defaultPath)
-		assert.True(t, os.IsNotExist(err), "Token should be removed")
+		// The store directory may stay; the token must be gone
+		_, err = cli.LoadToken(defaultPath)
+		assert.True(t, os.IsNotExist(err), "Token should be removed, got %v", err)
 	})
 }
 
@@ -618,10 +618,10 @@ func TestTokenStorage(t *testing.T) {
 		err := cli.SaveToken(tokenFile, token)
 		require.NoError(t, err)
 
-		// Check file permissions
+		// Check the store is closed to other users
 		info, err := os.Stat(tokenFile)
 		require.NoError(t, err)
-		assert.Equal(t, os.FileMode(0o600), info.Mode().Perm())
+		assert.Equal(t, os.FileMode(0o700), info.Mode().Perm())
 
 		loadedToken, err := cli.LoadToken(tokenFile)
 		require.NoError(t, err)
@@ -650,8 +650,8 @@ func TestTokenStorage(t *testing.T) {
 		err = cli.DeleteToken(tokenFile)
 		assert.NoError(t, err)
 
-		_, err = os.Stat(tokenFile)
-		assert.True(t, os.IsNotExist(err))
+		_, err = cli.LoadToken(tokenFile)
+		assert.True(t, os.IsNotExist(err), "Token should be deleted, got %v", err)
 	})
 
 	t.Run("token validation", func(t *testing.T) {
