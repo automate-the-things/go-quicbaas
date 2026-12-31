@@ -259,7 +259,8 @@ func (a *PIVActivator) commitActivation(ctx context.Context, tenantID, token str
 	// resolve it.
 	factor, err := a.enrollLoginFactor(ctx, invite.TenantID, invite.UserID, cert)
 	if err != nil {
-		return &PIVActivationLoginFactorError{UserID: invite.UserID, Cause: err}
+		// The invite was redeemed above: a replay meets a spent invite.
+		return MarkReplayUnsafe(&PIVActivationLoginFactorError{UserID: invite.UserID, Cause: err})
 	}
 
 	// 8. Transition user to active. The invite was consumed from the invite
@@ -473,6 +474,12 @@ func (e *PIVActivationUpdateError) Error() string {
 func (e *PIVActivationUpdateError) Unwrap() error {
 	return e.Cause
 }
+
+// ReplayUnsafe reports true: the update comes after the invite was redeemed,
+// so a replay meets a spent invite and cannot finish the activation.
+func (e *PIVActivationUpdateError) ReplayUnsafe() bool { return true }
+
+var _ ReplayUnsafe = (*PIVActivationUpdateError)(nil)
 
 // pivInviteBindingSource marks a login factor enrolled by PIV invite
 // activation.

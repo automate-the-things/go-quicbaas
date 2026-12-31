@@ -295,15 +295,17 @@ func replaceJobRunner(t *testing.T, body, job, runsOn string) string {
 	return body[:i] + "    runs-on: " + runsOn + body[end:]
 }
 
-// jobRunners is every ci.yml job's exact runs-on: the hosted-only jobs, the
-// jobs that build or run images (the Docker overflow class; since #2427 the
-// unit shards, coverage and unit-passes too) and CI Gate.
+// jobRunners is every ci.yml job's exact runs-on: the hosted-only jobs
+// (publish-images and the unit-passes aggregator), the jobs that build or run
+// images (the Docker overflow class; since #2427 the unit shards, coverage and
+// the unit-pass legs too) and CI Gate.
 var jobRunners = map[string]string{
 	"preflight":      preflightRunner,
 	"publish-images": hostedRunner,
 	"unit":           overflowRunnerDocker,
 	"coverage":       overflowRunnerDocker,
-	"unit-passes":    overflowRunnerDocker,
+	"unit-pass":      overflowRunnerDocker,
+	"unit-passes":    hostedRunner,
 	"lint":           overflowRunnerDocker,
 	"image":          overflowRunnerDocker,
 	"lint-gates":     overflowRunnerDocker,
@@ -358,6 +360,7 @@ func TestCIJobRunners_Mutations(t *testing.T) {
 		{"ci-gate", overflowRunnerDocker, "job ci-gate runs on"},
 		{"coverage", hostedRunner, "job coverage runs on \"ubuntu-latest\""},
 		{"unit-passes", overflowRunnerGate, "job unit-passes runs on"},
+		{"unit-pass", hostedRunner, "job unit-pass runs on \"ubuntu-latest\""},
 		// v1.65: preflight's runs-on is preflightRunner; both the bare v1.63
 		// expression and the v1.64 literal ubuntu-latest are regressions.
 		{"preflight", preflightRunnerV163, "job preflight runs on \"${{"},
@@ -913,21 +916,22 @@ func TestCIPreflightAgentToken(t *testing.T) {
 // runner, keyed on the preflight runner_docker output (the runner context is
 // not available in jobs.<id>.env). Lint and image take 16g, since
 // golangci-lint is killed at 8g on a self-hosted runner (#2657); lint-gates
-// and integration keep 8g. Since #2427 the unit shards and unit-passes take
-// 16g and coverage 8g.
+// and integration keep 8g. Since #2427 the unit shards and the unit-pass legs
+// take 16g and coverage 8g; v1.80's unit-passes aggregator runs hosted with no
+// cap.
 const (
 	inImageMemoryExpr8g  = `${{ (github.server_url != 'https://github.com' || needs.preflight.outputs.runner_docker != '"ubuntu-latest"') && '8g' || 'none' }}`
 	inImageMemoryExpr16g = `${{ (github.server_url != 'https://github.com' || needs.preflight.outputs.runner_docker != '"ubuntu-latest"') && '16g' || 'none' }}`
 )
 
 // inImageMemoryJobs maps each job to its wanted IN_IMAGE_MEMORY expression:
-// 16g on lint, image, unit and unit-passes, 8g on lint-gates, integration and
+// 16g on lint, image, unit and unit-pass, 8g on lint-gates, integration and
 // coverage.
 var inImageMemoryJobs = map[string]string{
 	"lint":        inImageMemoryExpr16g,
 	"image":       inImageMemoryExpr16g,
 	"unit":        inImageMemoryExpr16g,
-	"unit-passes": inImageMemoryExpr16g,
+	"unit-pass":   inImageMemoryExpr16g,
 	"lint-gates":  inImageMemoryExpr8g,
 	"integration": inImageMemoryExpr8g,
 	"coverage":    inImageMemoryExpr8g,
@@ -970,7 +974,7 @@ func inImageMemoryProblems(body []byte) []string {
 }
 
 // TestCIInImageMemory: an overflow stage on a Dell keeps its cap, 16g on lint,
-// image, unit and unit-passes, 8g on lint-gates, integration and coverage.
+// image, unit and unit-pass, 8g on lint-gates, integration and coverage.
 func TestCIInImageMemory(t *testing.T) {
 	for _, p := range inImageMemoryProblems(readCI(t)) {
 		t.Error(p)
@@ -1537,10 +1541,10 @@ func TestRunnerSelect_OverflowWaitIsStrict(t *testing.T) {
 }
 
 // TestCIHeaderNamesTemplateVersion: ci.yml's first line names the
-// ci-template version its rules follow, v1.70.
+// ci-template version its rules follow, v1.80.
 func TestCIHeaderNamesTemplateVersion(t *testing.T) {
 	first, _, _ := strings.Cut(string(readCI(t)), "\n")
-	if !strings.HasPrefix(first, "# ci-template: v1.70 ") {
-		t.Errorf("ci.yml's first line is %q; want it to start %q", first, "# ci-template: v1.70 ")
+	if !strings.HasPrefix(first, "# ci-template: v1.80 ") {
+		t.Errorf("ci.yml's first line is %q; want it to start %q", first, "# ci-template: v1.80 ")
 	}
 }

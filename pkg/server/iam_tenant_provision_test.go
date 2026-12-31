@@ -29,9 +29,11 @@ import (
 	"testing"
 	"time"
 
-	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	qrdbservice "github.com/jeremyhahn/go-qrdb/pkg/service"
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
@@ -645,6 +647,32 @@ type undeletableUserStorage struct {
 
 func (undeletableUserStorage) DeleteUser(context.Context, string, uint64) error {
 	return errUserDelete
+}
+
+// leaderLossUserStorage fails every user deletion with a qrdb leader loss, so
+// a rollback is interrupted by a leader election.
+type leaderLossUserStorage struct {
+	*iam.MemoryStorage
+}
+
+func (leaderLossUserStorage) DeleteUser(context.Context, string, uint64) error {
+	return &qrdbservice.NotLeaderError{ShardID: 1}
+}
+
+func TestTenantProvisioner_CertModeRollbackLeaderLossIsReplayUnsafe(t *testing.T) {
+	storage := iam.NewMemoryStorage()
+	f := newProvisionFixtureOver(t, storage, leaderLossUserStorage{storage})
+	f.p.certLoginFactors = newFailingCertLoginFactorEnroller(t)
+	req := &service.IAMProvisionTenantRequest{IsolationType: qrdbsdk.TenantIsolationPrefix, TenantID: provisionTenantID, AdminCSRPEM: string(makeCSRPEM(t, "admin"))}
+
+	resp, err := f.p.Provision(context.Background(), req)
+	assert.Nil(t, resp)
+	var rollbackErr *TenantProvisionRollbackError
+	require.ErrorAs(t, err, &rollbackErr)
+	assert.ErrorIs(t, err, errFactorStore)
+	var notLeader *qrdbservice.NotLeaderError
+	assert.ErrorAs(t, err, &notLeader, "the rollback's leader loss is carried, not discarded")
+	assert.True(t, iam.IsReplayUnsafe(err), "a failed rollback left the admin behind: a replay would collide")
 }
 
 // tenantRecordingFactors records the context tenant each factor write is

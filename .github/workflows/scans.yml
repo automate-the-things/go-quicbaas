@@ -1,13 +1,24 @@
-# scans-template: v1.0.0 (customized). Scheduled scans on main: `make deps-check`, `make security` and `trivy image` of the integration image.
+# scans-template: v1.0.0 (customized) + ci-template v1.80 nightly security rules.
+# The nightly security workflow on main: gosec, govulncheck, go mod verify,
+# trivy fs, `make deps-check` and `trivy image` of the integration image.
+# v1.80 (#3009): these scans read advisory databases and the module proxy,
+# whose answers change with no change to the tree, so they run here on a
+# schedule and never on the PR pipeline. gosec left ci.yml's lint job for
+# this workflow. Each scan is its own step and fails on a finding; the
+# `report` job then opens ONE open issue labelled `security`, titled
+# "Nightly security scan findings", or comments on it with the findings. A
+# clean run leaves the issue alone. trivy and gosec stay pinned in the
+# Makefile's toolchain pins; their severity and ignore lists are unchanged.
 
 name: Scans
 
 on:
+  schedule:
+    - cron: '35 4 * * *'   # CUSTOMIZE: off nightly.yml's 04:05 and worker-image.yml's 03:00
   workflow_dispatch:
 
 permissions:
   contents: read
-  issues: write   # the one issue for a finding
 
 concurrency:
   group: scans-${{ github.repository }}
@@ -15,17 +26,17 @@ concurrency:
 
 env:
   GO_BUILD_TAGS: ""   # CUSTOMIZE: ci.yml's GO_BUILD_TAGS
-  SCAN_ISSUE_TITLE: 'scans: findings the scans report on main (ruling 742)'
 
 jobs:
   scans:
     name: Scans
-    if: ${{ github.server_url == 'https://github.com' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' }}
+    # A schedule run is always on the default branch; a dispatch runs on main only.
+    if: ${{ github.server_url == 'https://github.com' && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
     runs-on: ubuntu-latest
     timeout-minutes: 120
+    outputs:
+      fired: ${{ steps.collect.outputs.fired }}
     env:
-      GH_TOKEN: ${{ github.token }}
-      REPO: ${{ github.repository }}
       CI_IMAGE_NAMESPACE: ${{ vars.CI_IMAGE_NAMESPACE }}
       CI_STACK_PREFIX: ${{ github.event.repository.name }}-ci-
       CI_CACHE_CLASS: pr
@@ -60,74 +71,143 @@ jobs:
         run: scripts/ci-image-cache.sh pull || true
 
       - name: Build the devcontainer images
+        id: build
         run: |
           ( umask 077; : > "$RUNNER_TEMP/gomodauth.env" )
           make docker-build MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env" IT_IMAGE="$IT_IMAGE"
           rm -f "$RUNNER_TEMP/gomodauth.env"
           echo "TOOLCHAIN_IMAGE=$(make -s toolchain-image)" >> "$GITHUB_ENV"
 
-      # The checks that run only on schedule.
-      - name: Scans (deps-check, make security, trivy image)
-        id: scans
+      # One step per scan, each failing on its own findings; every scan runs
+      # whatever the one before it found. `make security` is gosec, vuln,
+      # modverify and trivy, run here as its four targets.
+      - name: gosec
+        id: gosec
+        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' }}
+        run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make gosec GO_BUILD_TAGS='$GO_BUILD_TAGS'"
+
+      - name: govulncheck
+        id: vuln
+        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' }}
+        env:
+          IN_IMAGE_NETWORK: bridge
+        run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make vuln GO_BUILD_TAGS='$GO_BUILD_TAGS'"
+
+      - name: go mod verify
+        id: modverify
+        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' }}
+        env:
+          IN_IMAGE_NETWORK: bridge
+        run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make modverify GO_BUILD_TAGS='$GO_BUILD_TAGS'"
+
+      - name: trivy fs
+        id: trivy
+        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' }}
+        env:
+          IN_IMAGE_NETWORK: bridge
+        run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make trivy GO_BUILD_TAGS='$GO_BUILD_TAGS'"
+
+      - name: deps-check
+        id: depscheck
+        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' }}
+        env:
+          IN_IMAGE_NETWORK: bridge
+        run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" make deps-check
+
+      - name: trivy image (integration image)
+        id: trivyimage
         if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' }}
         env:
           IN_IMAGE_NETWORK: bridge
         run: |
+          docker save -o it-image.tar "$IT_IMAGE"
+          scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" \
+            trivy image --input it-image.tar --ignore-unfixed --skip-dirs /opt/go/mod --severity CRITICAL,HIGH --exit-code 1
+
+      # The names of the scans that failed, for the report job.
+      - name: Collect the findings
+        id: collect
+        if: ${{ always() }}
+        env:
+          BUILD: ${{ steps.build.outcome }}
+          GOSEC: ${{ steps.gosec.outcome }}
+          VULN: ${{ steps.vuln.outcome }}
+          MODVERIFY: ${{ steps.modverify.outcome }}
+          TRIVY: ${{ steps.trivy.outcome }}
+          DEPSCHECK: ${{ steps.depscheck.outcome }}
+          TRIVYIMAGE: ${{ steps.trivyimage.outcome }}
+        run: |
           fired=
-          scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" make deps-check || fired="$fired deps-check"
-          scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make security GO_BUILD_TAGS='$GO_BUILD_TAGS'" || fired="$fired security"
-          if docker save -o it-image.tar "$IT_IMAGE"; then
-            scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" \
-              trivy image --input it-image.tar --ignore-unfixed --skip-dirs /opt/go/mod --severity CRITICAL,HIGH --exit-code 1 || fired="$fired trivy-image"
-          else
-            fired="$fired trivy-image"
-          fi
-          rm -f it-image.tar
+          [ "$BUILD" = success ] || fired="$fired image-build($BUILD)"
+          [ "$GOSEC" = failure ] && fired="$fired gosec"
+          [ "$VULN" = failure ] && fired="$fired govulncheck"
+          [ "$MODVERIFY" = failure ] && fired="$fired go-mod-verify"
+          [ "$TRIVY" = failure ] && fired="$fired trivy-fs"
+          [ "$DEPSCHECK" = failure ] && fired="$fired deps-check"
+          [ "$TRIVYIMAGE" = failure ] && fired="$fired trivy-image"
           fired=${fired# }
           echo "scans: ${fired:-none fired}"
           echo "fired=$fired" >> "$GITHUB_OUTPUT"
-
-      # One issue for the findings: created, updated, or closed when a run finds nothing.
-      - name: Open, update or close the scan issue
-        if: ${{ !cancelled() && steps.scans.outcome == 'success' }}
-        env:
-          FIRED: ${{ steps.scans.outputs.fired }}
-          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-        run: |
-          set -euo pipefail
-          issue=$(gh api --paginate "repos/$REPO/issues?state=open&per_page=100" \
-            --jq ".[] | select(.pull_request == null and .title == \"$SCAN_ISSUE_TITLE\") | .number" | head -n1)
-          if [ -z "$FIRED" ]; then
-            if [ -n "$issue" ]; then
-              gh api "repos/$REPO/issues/$issue/comments" -f body="The scans found nothing. Run: $RUN_URL" >/dev/null
-              gh api -X PATCH "repos/$REPO/issues/$issue" -f state=closed -f state_reason=completed >/dev/null
-              echo "closed #$issue"
-            fi
-            exit 0
-          fi
-          body=$(printf '%s\n\n%s\n\n%s\n' \
-            'The scans on main (scans.yml, ruling 742 (1)) fired: a dependency behind its latest release with no reason comment, a vulnerable version, or an image package. Each needs a fix PR or a documented reason (devops.md §9). The Scans step log of the run names each finding.' \
-            "Firing: $FIRED." \
-            "Run: $RUN_URL")
-          if [ -z "$issue" ]; then
-            issue=$(jq -n --arg t "$SCAN_ISSUE_TITLE" --arg b "$body" '{title: $t, body: $b}' | gh api "repos/$REPO/issues" --input - --jq .number)
-            echo "opened #$issue"
-          else
-            jq -n --arg b "$body" '{body: $b}' | gh api -X PATCH "repos/$REPO/issues/$issue" --input - >/dev/null
-            echo "updated #$issue"
-          fi
-
-      # A finding fails the run after the issue is updated.
-      - name: Fail on a finding
-        if: ${{ !cancelled() && steps.scans.outputs.fired != '' }}
-        env:
-          FIRED: ${{ steps.scans.outputs.fired }}
-        run: |
-          echo "::error title=scans::firing: $FIRED (see the Scans step log)"
-          exit 1
 
       - name: Tear down
         if: always()
         run: |
           rm -f "$RUNNER_TEMP/gomodauth.env" it-image.tar
           docker image rm "$IT_IMAGE" || true
+
+  # One open issue for the findings, written with the job's GITHUB_TOKEN only.
+  # A clean run (scans succeeded, nothing fired) leaves the issue alone. A run
+  # that failed with no named finding (cancelled, timed out, a runner fault)
+  # still comments, so a broken nightly scan is not silent.
+  report:
+    name: Report findings
+    needs: scans
+    if: ${{ always() && github.server_url == 'https://github.com' && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      issues: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      ISSUE_TITLE: Nightly security scan findings
+      ISSUE_LABEL: security
+      RESULT: ${{ needs.scans.result }}
+      FIRED: ${{ needs.scans.outputs.fired }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      SHA: ${{ github.sha }}
+    steps:
+      - name: Open or update the security issue
+        run: |
+          set -euo pipefail
+          if [ "$RESULT" = success ] && [ -z "$FIRED" ]; then
+            echo "clean run: the issue is left alone"
+            exit 0
+          fi
+          if [ -n "$FIRED" ]; then
+            summary="Firing: $FIRED."
+          else
+            summary="The scan job ended '$RESULT' with no named finding: the scans did not complete."
+          fi
+          body=$(printf '%s\n\n%s\n\n%s\n' \
+            "The nightly security scans on main at $SHA fired. Each finding needs a fix PR or a documented reason (devops.md §9); the failing step's log names each one." \
+            "$summary" \
+            "Run: $RUN_URL")
+          issue=$(gh api --paginate "repos/$REPO/issues?state=open&per_page=100" \
+            --jq ".[] | select(.pull_request == null and .title == \"$ISSUE_TITLE\") | .number" | head -n1)
+          if [ -n "$issue" ]; then
+            jq -n --arg b "$body" '{body: $b}' | gh api "repos/$REPO/issues/$issue/comments" --input - >/dev/null
+            echo "commented on #$issue"
+            exit 0
+          fi
+          if ! issue=$(jq -n --arg t "$ISSUE_TITLE" --arg b "$body" --arg l "$ISSUE_LABEL" '{title: $t, body: $b, labels: [$l]}' \
+              | gh api "repos/$REPO/issues" --input - --jq .number); then
+            echo "::error::could not open the issue labelled $ISSUE_LABEL (does the label exist?)"
+            exit 1
+          fi
+          echo "opened #$issue"
+          labels=$(gh api "repos/$REPO/issues/$issue" --jq '[.labels[].name] | join(",")')
+          case ",$labels," in
+            *",$ISSUE_LABEL,"*) ;;
+            *) echo "::warning::#$issue was opened without the $ISSUE_LABEL label; the token cannot apply it" ;;
+          esac

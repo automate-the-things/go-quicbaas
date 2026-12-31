@@ -17,6 +17,8 @@ import (
 	"errors"
 	"strconv"
 	"strings"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 )
 
 // Server package errors.
@@ -482,6 +484,14 @@ func (e *TenantProvisionRollbackError) Error() string {
 
 // Unwrap exposes both failures for errors.Is / errors.As.
 func (e *TenantProvisionRollbackError) Unwrap() []error { return []error{e.Cause, e.RollbackErr} }
+
+// ReplayUnsafe reports that the failed provisioning left state behind (the
+// rollback could not remove what the call created), so a same-request replay
+// would collide with it: a leader loss in the rollback is never advertised as
+// a retryable unavailability.
+func (e *TenantProvisionRollbackError) ReplayUnsafe() bool { return true }
+
+var _ iam.ReplayUnsafe = (*TenantProvisionRollbackError)(nil)
 
 // TenantAdminLoginCredentialMissingError reports that a re-run found the
 // tenant's admin already provisioned but holding no active login factor, so
