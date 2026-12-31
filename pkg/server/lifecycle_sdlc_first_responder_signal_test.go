@@ -33,6 +33,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	quicbaaspermission "github.com/jeremyhahn/go-quicbaas/pkg/permission"
 	"github.com/jeremyhahn/go-quicbaas/pkg/sdlc"
+	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	"github.com/jeremyhahn/go-quicbaas/pkg/signalbridge/firstresponder"
 )
 
@@ -361,11 +362,27 @@ func signalTenant() config.SDLCFirstResponder {
 	}}}
 }
 
-// TestStartSDLCFirstResponders_NoSignalNotifierComposed proves a binary that
-// composes no Signal notifier refuses signal_recipients, and says which binary
-// composes one, rather than run without the channel.
+// secretsOnlyQuicBaaS is a service facade with a secrets service and nothing
+// else; an empty inbox never reads a secret from it.
+type secretsOnlyQuicBaaS struct{ service.QuicBaaS }
+
+func (secretsOnlyQuicBaaS) Secrets() service.SecretsService {
+	return struct{ service.SecretsService }{}
+}
+
+// TestStartSDLCFirstResponders_NoSignalNotifierComposed proves a build without
+// Signal support runs Slack, and refuses signal_recipients, naming the build
+// tag that adds Signal, rather than run without the channel.
 func TestStartSDLCFirstResponders_NoSignalNotifierComposed(t *testing.T) {
 	withSDLCSignalNotifier(t, nil)
+	slack := testReconcileServer(t)
+	slack.quicBaaSService = secretsOnlyQuicBaaS{}
+	slack.config.SDLC.FirstResponder = config.SDLCFirstResponder{Enabled: true, Interval: time.Hour,
+		Tenants: []config.SDLCFirstResponderTenant{{TenantID: "t1", SlackWebhookSecret: "notify/slack"}}}
+	require.NoError(t, slack.startSDLCFirstResponders(&responderInbox{}))
+	require.NotNil(t, slack.sdlcFirstResponders, "Slack alone does not run")
+	slack.stopSDLCFirstResponders()
+
 	s := testReconcileServer(t)
 	s.config.SDLC.FirstResponder = signalTenant()
 	err := s.startSDLCFirstResponders(&responderInbox{})
@@ -373,8 +390,8 @@ func TestStartSDLCFirstResponders_NoSignalNotifierComposed(t *testing.T) {
 	if !errors.As(err, &initErr) || initErr.Component != "first responder" {
 		t.Fatalf("err = %v, want an SDLCInitError for the first responder", err)
 	}
-	if !strings.Contains(err.Error(), "composes no Signal notifier") || !strings.Contains(err.Error(), "quicbaasd does") {
-		t.Fatalf("err = %v, want it to say this binary composes no Signal notifier and quicbaasd does", err)
+	if !strings.Contains(err.Error(), "this build has no Signal support") || !strings.Contains(err.Error(), "build tag quicbaas_signal") {
+		t.Fatalf("err = %v, want it to say this build has no Signal support and name the build tag quicbaas_signal", err)
 	}
 	if s.sdlcFirstResponders != nil {
 		t.Fatal("a responder runs after the refusal")
