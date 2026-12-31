@@ -128,6 +128,34 @@ The body is optional and capped at 64 KiB. Telemetry comes from
 (intel_vpu sysfs) and RAPL CPU package power, used for measured energy and
 cost ([accounts](../accounts/architecture.md#measured-energy-from-fleet-telemetry)).
 
+A daemon with a unit supervisor adds `units` and `units_total`
+([fields and limits](api.md#heartbeat)). `boundedUnits` keeps the array at
+`maxUnitsBytes` (24 KiB), so the units' texts alone cannot fill the body's cap
+and cost the node its heartbeat. The control plane does not store or show the
+report yet. The gRPC `HeartbeatBeat` has the same fields, which no sender fills.
+
+## Unit verbs (`pkg/fleet/spawn_server_units.go`)
+
+`StartUnit`, `StopUnit`, `RestartUnit` and `ListUnits` on the daemon's gRPC
+service act on the daemon's `UnitSupervisor`
+([requests and status codes](api.md#unit-verbs)). `quicbaas fleet serve` passes
+none yet, so it supervises no units.
+
+- **`pkg/fleet/unitreport`** holds the report of a unit and the two error
+  classes a verb maps to a status, `ErrUnknownUnit` and `ErrRefused`. It is
+  separate from `pkg/fleet/unit`, the supervisor, because that package uses
+  Linux system calls: `unitreport` imports only the standard library, so
+  `pkg/fleet` can name a report on every platform it builds for.
+- **An acting verb outlives its caller.** It does not end when the caller hangs
+  up, so no unit is left half restarted, and it is audited with the unit's
+  name. `unitVerbTimeout` (5 minutes) bounds it.
+- **Draining refuses what would bring a unit up.** From the moment the server
+  begins to stop, `StartUnit` and `RestartUnit` answer `UNAVAILABLE`. The drain
+  check does not apply to `StopUnit` and `ListUnits`.
+- **Stopping the server ends the verbs.** `Stop` lets running verbs finish
+  until its bound runs out and then cancels them. A `RestartUnit` cancelled
+  between its two halves leaves the unit stopped.
+
 ## Sandbox
 
 ### Policy
@@ -224,10 +252,10 @@ starts and serves unsandboxed sessions.
 
 | RPC | Scope |
 |---|---|
-| `Spawn`, `ExecSession`, `RemoveWorkspace`, `SigningRelay` | `agent:runtime:spawn` |
+| `Spawn`, `ExecSession`, `RemoveWorkspace`, `SigningRelay`, `StartUnit`, `StopUnit`, `RestartUnit` | `agent:runtime:spawn` |
 | `Prompt` | `agent:runtime:prompt` |
 | `Infer`, `ListModels` | `agent:runtime:prompt` or `agent:runtime:infer` |
-| `Status`, `Close`, `Heartbeat` | `agent:runtime:status` |
+| `Status`, `Close`, `Heartbeat`, `ListUnits` | `agent:runtime:status` |
 
 Enrollment issues the `spawn`, `prompt` and `status` scopes. The daemon also rejects a request for a tenant other
 than its own with `PERMISSION_DENIED`.

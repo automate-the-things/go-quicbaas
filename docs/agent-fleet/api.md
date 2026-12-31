@@ -92,7 +92,25 @@ answers 400. The server reads `bind_addr`, `sandbox_policy`,
 `signing_agents`, `signing_relay`, `images`, `host_metrics`
 ([user.md](user.md#host-metrics-and-fleet-health)) and `devices` (NVIDIA GPU,
 Intel NPU, RAPL package power), and ignores any other field. Served backends
-let the record be corrected after registration. Response:
+let the record be corrected after registration.
+
+An agent that has a unit supervisor also sends the state of its units:
+
+| Field | Content |
+|---|---|
+| `units` | One report per unit: `unit`, `class`, `state` (`stopped`, `starting`, `running`, `backoff`, `exhausted` or `failed`), `restarts` (launches the supervisor made again by itself), `last_exit` (`pid`, `cause`, `at`) and `exit_hook_error`. An empty `class` or `exit_hook_error`, an empty `cause` (the unit was asked to stop) and the `last_exit` of a unit that has never ended are left out |
+| `units_total` | How many units the agent supervises, counted before `units` is cut |
+
+Both are absent when the agent supervises no units; one whose supervisor was
+given an empty list of units sends `[]` and 0. `units` takes at most
+24 KiB: the `exhausted` and `failed` units come first, then the others, each
+group by name, and the array ends before the first report that does not fit.
+`units_total` is then larger than the length of `units`. The supervisor cuts
+`cause` and `exit_hook_error` at 256 bytes each. The control plane accepts
+both fields but does not store or show them yet, and `quicbaas fleet serve`
+supervises no units yet, so it sends neither.
+
+Response:
 
 ```json
 { "node_id": "agent-acme-agent-node-01", "heartbeat": true }
@@ -252,7 +270,45 @@ The node's own service, `quicbaas.fleet.runtime.v1.FleetRuntime`
 (`api/proto/fleet_runtime.proto`), is served on `--bind` and called by the
 control plane: `Enroll`, `Spawn`, `Prompt`, `Status`, `Close`, `Heartbeat`
 (bidirectional stream), `Infer` (server stream), `ListModels`, `ExecSession`,
-`RemoveWorkspace` and `SigningRelay`.
+`RemoveWorkspace`, `SigningRelay` and the unit verbs.
+
+### Unit verbs
+
+They act on the units the agent supervises.
+
+| RPC | Request | Answer | Scope |
+|---|---|---|---|
+| `StartUnit` | `tenant_id`, `unit` | The unit's report, once the unit is ready | `agent:runtime:spawn` |
+| `StopUnit` | `tenant_id`, `unit` | The unit's report, once nothing of the unit runs | `agent:runtime:spawn` |
+| `RestartUnit` | `tenant_id`, `unit` | The unit's report, once the unit is ready again | `agent:runtime:spawn` |
+| `ListUnits` | `tenant_id` | `units`: every unit's report, sorted by name; empty when the agent supervises none | `agent:runtime:status` |
+
+A report has the fields of the heartbeat's `units`. A verb acts on the named
+unit alone: a unit it depends on is never started, and a dependent is never
+stopped.
+
+Like every call of this service, the verbs are admitted only over mutual TLS
+from the control plane's node-link client certificate. The agent embedded in
+the control plane's process is called in-process and needs none. The scope is
+checked on the agent's own enrolled identity.
+
+An acting verb goes on when its caller hangs up, and is audited either way. It
+ends after 5 minutes at the latest.
+
+| Status | Cause |
+|---|---|
+| `UNAUTHENTICATED` | The caller is not the control plane, or the agent has not completed enrollment |
+| `PERMISSION_DENIED` | No `tenant_id`, another tenant than the agent's, or the agent's identity lacks the scope |
+| `INVALID_ARGUMENT` | An acting verb names no `unit` |
+| `NOT_FOUND` | The agent has no such unit |
+| `FAILED_PRECONDITION` | The agent supervises no units, a dependency is not ready, the restart budget is spent, the units' dependencies form a cycle, or the supervisor has stopped |
+| `UNAVAILABLE` | `StartUnit` or `RestartUnit` while the agent drains |
+| `INTERNAL` | Any other failure, such as a teardown that failed or the 5 minutes running out |
+
+Nothing calls these verbs yet, and `quicbaas fleet serve` supervises no units
+yet: there an acting verb answers `FAILED_PRECONDITION` and `ListUnits` an
+empty list. The `Heartbeat` stream's `HeartbeatBeat` has the fields `units`
+and `units_total` too, but no sender fills them.
 
 ## See also
 
