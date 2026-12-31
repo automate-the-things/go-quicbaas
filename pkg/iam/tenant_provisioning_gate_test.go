@@ -261,17 +261,16 @@ func TestUnlessGone(t *testing.T) {
 	}
 }
 
-// A refusal is not an interruption only because the caller has also gone.
-func TestInterrupted_NeedsTheCancellationAsCause(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	if interrupted(ctx, errors.New("refused")) {
-		t.Error("a refusal under an ended context counted as an interruption")
+// Only a leader loss keeps a creation to be resumed: a refusal and the
+// caller's own cancellation roll it back.
+func TestInterrupted_OnlyALeaderLoss(t *testing.T) {
+	if !interrupted(electionErrs()[0]) {
+		t.Error("a leader loss did not count as an interruption")
 	}
-	if !interrupted(ctx, ctx.Err()) {
-		t.Error("a cancelled step did not count as an interruption")
+	if interrupted(errors.New("refused")) {
+		t.Error("a refusal counted as an interruption")
 	}
-	if interrupted(context.Background(), context.Canceled) {
-		t.Error("a cancellation that is not the caller's counted as an interruption")
+	if interrupted(context.Canceled) || interrupted(context.DeadlineExceeded) {
+		t.Error("the caller's cancellation counted as an interruption")
 	}
 }

@@ -222,9 +222,9 @@ type DefaultTenantManager struct {
 	// when ctx ends; tests replace it to run without sleeping.
 	seedRetryWait func(ctx context.Context, d time.Duration) error
 
-	// creating holds the IDs whose resumable creation is running in this
-	// process, so a second request cannot take over one still in progress.
-	creating sync.Map
+	// now reads the clock of the creation lease; nil means time.Now. Tests
+	// replace it to move the clock.
+	now func() time.Time
 }
 
 // Bounds of CreateTenant's seed retry on a leader loss: up to
@@ -239,6 +239,14 @@ const (
 	// outlives the request: a caller that gave up must not strand a
 	// partially provisioned tenant.
 	tenantRollbackTimeout = 30 * time.Second
+
+	// tenantCreationTimeout bounds a resumable creation: every write it makes
+	// is made before it ends. tenantCreationLease is how long its record holds
+	// the creation for it. The minute between them covers the clocks of two
+	// nodes that differ and a write that lands late, so a creator has stopped
+	// before another request may take its record over.
+	tenantCreationTimeout = 4 * time.Minute
+	tenantCreationLease   = 5 * time.Minute
 )
 
 // seedWithLeaderRetry runs seed and, while it fails with a leader loss that is
@@ -1411,6 +1419,10 @@ func (m *DefaultTenantManager) deprovisionTenantWith(ctx context.Context, id str
 	if err != nil {
 		return err
 	}
+	// A creation that is still running holds its record: nothing is removed.
+	if err := m.refuseRunningCreation(record); err != nil {
+		return err
+	}
 	mark := record.Provisioning
 	unfinished := mark != nil
 	// A DELETE that already started, and a creation's rollback, may have
@@ -1510,7 +1522,7 @@ func (m *DefaultTenantManager) deprovisionTenantWith(ctx context.Context, id str
 	if marking {
 		// The engine tenant goes only when the mark proves it is the
 		// tenant's; the record goes last.
-		if err := m.deleteOwnedEngineTenant(ctx, id, mark); err != nil {
+		if _, err := m.deleteOwnedEngineTenant(ctx, id, mark); err != nil {
 			return dberrors.Wrapf(&TenantEngineCleanupError{TenantID: id, Err: err},
 				dberrors.ErrInternal, "iam.DeleteTenant", "qrdb engine tenant deletion failed")
 		}
@@ -1541,11 +1553,15 @@ func (m *DefaultTenantManager) deprovisionTenantWith(ctx context.Context, id str
 // unfinished one keeps its creation's token and proof. The mark carries no
 // attempt, so no creation can write into the record again.
 func (m *DefaultTenantManager) markDeleting(ctx context.Context, id string, fence func(*Tenant) error) (*TenantProvisioning, error) {
+	// The lease is checked again here: this is the check that counts, since a
+	// retry may have taken the creation over since the record was read.
 	check := func(t *Tenant) error {
 		if fence != nil {
-			return fence(t)
+			if err := fence(t); err != nil {
+				return err
+			}
 		}
-		return nil
+		return m.refuseRunningCreation(t)
 	}
 	var mark TenantProvisioning
 	next := func(t Tenant) Tenant {
@@ -1565,6 +1581,7 @@ func (m *DefaultTenantManager) markDeleting(ctx context.Context, id string, fenc
 		return err
 	})
 	var claim *SelfRegistrationClaimError
+	var running *tenantCreationRunningError
 	switch {
 	case err == nil:
 		return &mark, nil
@@ -1572,8 +1589,37 @@ func (m *DefaultTenantManager) markDeleting(ctx context.Context, id string, fenc
 		return nil, NewTenantNotFoundError(id) // the record is gone
 	case errors.As(err, &claim):
 		return nil, err
+	case errors.As(err, &running):
+		return nil, err
 	}
 	return nil, dberrors.Wrapf(err, dberrors.ErrStorage, "iam.DeleteTenant", "failed to mark the tenant deleting")
+}
+
+// tenantCreationRunningError refuses to delete a tenant whose creation a
+// request is still working on. It is carried by a QBError with ErrConflict.
+type tenantCreationRunningError struct {
+	tenantID string
+}
+
+// Error implements error.
+func (e *tenantCreationRunningError) Error() string {
+	return "tenant " + e.tenantID + " has an unfinished creation: a request is still working on it; send the delete again later"
+}
+
+// refuseRunningCreation refuses the removal of t while a creation holds its
+// record: its state is not deleting and its lease has not ended. A store that
+// cannot swap a record has no unfinished creations.
+func (m *DefaultTenantManager) refuseRunningCreation(t *Tenant) error {
+	p := t.Provisioning
+	if p == nil || p.State == TenantProvisioningDeleting || !p.LeaseUntil.After(m.clock()) {
+		return nil
+	}
+	return &dberrors.QBError{
+		Code:    dberrors.ErrConflict,
+		Op:      "iam.DeleteTenant",
+		Err:     &tenantCreationRunningError{tenantID: t.ID},
+		Context: map[string]interface{}{"tenant_id": t.ID},
+	}
 }
 
 // deleteRecord deletes the catalog record of a removed tenant.
