@@ -758,15 +758,19 @@ its own clients. A name the caller may not use is refused with `403`.
 |--------|---------|
 | `200` `{"valid": true}` | The pair is the client's current one |
 | `401` `{"error": "invalid_client", "error_description": "invalid client credentials"}` | The pair is not valid |
-| `5xx` | The check could not be made, for example because the store is out; it says nothing about the pair |
+| `5xx` | The check could not be made, because the store is out or the key derivation failed for example; it says nothing about the pair |
 
 A wrong secret, a secret replaced by a rotation, an unknown client and a client
 of another tenant all get the same `401`. A `401` with any other error code,
-`unauthorized` for one, is about the caller's own login.
+`unauthorized` for one, is about the caller's own login. The code is the
+`error` field: the same text in another field is not the verdict.
 
 The SDK call is `ValidateCredentials(ctx, tenantID, clientID, clientSecret)` on
 the application client. It returns `true` or `false` for a verdict, and an error
-for everything else, a refused login and an outage included. Over gRPC it is
+for everything else, a refused login and an outage included. On the embedded
+transport a caller that carries a subject or only a verified identity needs the
+same permission; the program that embeds the server and calls with neither does
+not. Over gRPC it is
 `IAMService` `ValidateAppCredentials`, over MCP
 `quicbaas_iam_app_validate_credentials`; both answer an invalid pair with
 `valid: false` instead of an error.
