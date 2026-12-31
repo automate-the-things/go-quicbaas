@@ -148,6 +148,50 @@ func TestLibcontainerConfig_CarriesTheDevices(t *testing.T) {
 	assert.Equal(t, "b 43:7", string(node.Type)+" "+strconv.FormatInt(node.Major, 10)+":"+strconv.FormatInt(node.Minor, 10))
 }
 
+// TestOccupiedCgroupError checks that a create refused because processes run
+// in the container's cgroup is told apart from any other failed create.
+func TestOccupiedCgroupError(t *testing.T) {
+	origRoot := cgroupRoot
+	cgroupRoot = t.TempDir()
+	t.Cleanup(func() { cgroupRoot = origRoot })
+	for name, events := range map[string]string{
+		"occupied":   "populated 1\nfrozen 0\n",
+		"empty":      "populated 0\nfrozen 0\n",
+		"unreadable": "",
+	} {
+		dir := filepath.Join(cgroupRoot, name)
+		require.NoError(t, os.Mkdir(dir, 0o750))
+		if name == "unreadable" {
+			require.NoError(t, os.Mkdir(filepath.Join(dir, "cgroup.events"), 0o750))
+			continue
+		}
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "cgroup.events"), []byte(events), 0o600))
+	}
+	for path, exists := range map[string]bool{
+		"/occupied": true, "/empty": false, "/unreadable": false, "/missing": false, "": false,
+	} {
+		err := occupiedCgroupError(&ociConfig{Linux: &ociLinux{CgroupsPath: path}}, errTestBackend)
+		require.ErrorIs(t, err, errTestBackend, path)
+		assert.Equal(t, exists, errors.Is(err, ErrContainerAlreadyExists), path)
+	}
+}
+
+// TestLibcontainerEngine_Running checks what is known of a leftover without a
+// live init: one without engine state never started, one whose state cannot be
+// read is not known to be dead.
+func TestLibcontainerEngine_Running(t *testing.T) {
+	root := t.TempDir()
+	engine := newLibcontainerEngine(root)
+	running, err := engine.Running("ghost")
+	require.NoError(t, err)
+	assert.False(t, running)
+
+	require.NoError(t, os.MkdirAll(filepath.Join(root, "corrupt"), 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(root, "corrupt", "state.json"), []byte("{"), 0o600))
+	_, err = engine.Running("corrupt")
+	require.Error(t, err)
+}
+
 func TestLibcontainerEngine_CreateRejectsAConfigWithoutRoot(t *testing.T) {
 	engine := newLibcontainerEngine(t.TempDir())
 

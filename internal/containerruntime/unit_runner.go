@@ -104,6 +104,9 @@ func WithUnitVolumes(volumes UnitVolumes) UnitRunnerOption {
 // ErrNetworkUnsupported). A container that claims volumes gets them attached
 // before it is created and released after it is removed; without
 // WithUnitVolumes it is refused with orchestration.ErrVolumeUnsupported.
+//
+// A dead container of the same name that an earlier process left in the way is
+// removed and the launch tried once more; a live one fails the launch.
 type UnitRunner struct {
 	jobs       *JobRuntime
 	containers UnitContainers
@@ -187,23 +190,64 @@ func (r *UnitRunner) start(ctx context.Context, container *orchestration.Contain
 		return nil, "", err
 	}
 	var child *unitContainer
-	id, err := r.jobs.launch(ctx, container, func(config *ContainerConfig) {
-		keepAfterExit(config)
-		config.Devices = devices
-		config.AllowNewPrivileges = false
-		config.CgroupParent = parent
-	}, func(id string) error {
-		if err := r.jobs.runtime.StartContainer(ctx, id); err != nil {
+	launch := func() (string, error) {
+		return r.jobs.launch(ctx, container, func(config *ContainerConfig) {
+			keepAfterExit(config)
+			config.Devices = devices
+			config.AllowNewPrivileges = false
+			config.CgroupParent = parent
+		}, func(id string) error {
+			if err := r.jobs.runtime.StartContainer(ctx, id); err != nil {
+				return err
+			}
+			var err error
+			child, err = newUnitContainer(r.jobs.runtime, id)
 			return err
+		})
+	}
+	id, err := launch()
+	if id == "" && errors.Is(err, ErrContainerAlreadyExists) {
+		reclaimed, reclaimErr := r.reclaimLeftovers(container.Name)
+		if reclaimErr != nil {
+			return nil, "", errors.Join(err, reclaimErr)
 		}
-		var err error
-		child, err = newUnitContainer(r.jobs.runtime, id)
-		return err
-	})
+		if reclaimed {
+			id, err = launch()
+		}
+	}
 	if err != nil {
 		return nil, id, err
 	}
 	return child, id, nil
+}
+
+// reclaimLeftovers removes the containers called name that an earlier process
+// left, and reports whether there was one. If the main process of any of them
+// still runs it removes none and fails: a live container is never killed here.
+func (r *UnitRunner) reclaimLeftovers(name string) (bool, error) {
+	if name == "" {
+		return false, nil
+	}
+	leftovers, err := r.jobs.runtime.ListLeftovers()
+	if err != nil {
+		return false, err
+	}
+	leftovers = slices.DeleteFunc(leftovers, func(l LeftoverContainer) bool { return l.Name != name })
+	for _, l := range leftovers {
+		running, err := r.jobs.runtime.backends.engine.Running(l.ID)
+		if err != nil {
+			return false, NewContainerError(l.ID, "check whether it runs", err)
+		}
+		if running {
+			return false, NewContainerError(l.ID, "reclaim", errors.New("the unit's container left by an earlier process still runs"))
+		}
+	}
+	for _, l := range leftovers {
+		if err := r.jobs.runtime.ReclaimLeftover(l.ID); err != nil {
+			return false, err
+		}
+	}
+	return len(leftovers) > 0, nil
 }
 
 // checkRunnable refuses a container the runtime would refuse once its volumes
