@@ -25,10 +25,6 @@ quicbaas --tenant "$TENANT_ID" iam audit get "$EVENT_ID"
 The list starts with the oldest event. Without `--tenant` the command reads the
 system tenant.
 
-Over the default transport the list shows `success` for every event, failed and
-denied ones included. To see the outcome, use the REST API as below, or add
-`--transport rest`: see [cli.md](cli.md#output).
-
 ## Common tasks
 
 ### Filter events
@@ -78,7 +74,6 @@ to an archive before then.
 | 403 | The token lacks the permission, or `tenant_id` is not the token's tenant |
 | Recent events are missing | The query stopped before it reached them: give a later `start_time` |
 | Older events are missing | They are in a rotated file, which queries do not read |
-| Every event shows `success` | The command line does not show the outcome over the default transport: use the REST API |
 | `--event-type` is refused over `mcp` | The MCP audit query has no event type filter: use another transport |
 | A time filter is refused | The time is not RFC 3339 |
 | Events are gone after a restart | The server could not open its log file and kept the log in memory: give it a writable data directory |

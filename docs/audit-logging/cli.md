@@ -71,17 +71,16 @@ The table has the columns EVENT ID, TIMESTAMP, ACTION, OUTCOME, ACTOR and
 RESOURCE and ends with `Showing N of TOTAL events (offset: O)`. An empty answer
 prints `No audit events found`.
 
-Some columns do not show the recorded value, depending on the transport:
-
-| Transport | What the output shows |
-|---|---|
-| `unix`, `grpc` | OUTCOME is `success` for every event, failed and denied ones included; RESOURCE is empty; `get` shows the event type `authentication` for every event |
-| `rest`, `quic`, `mcp` | TIMESTAMP is `0001-01-01 00:00:00`; ACTOR and RESOURCE are empty; TOTAL is 0 |
-
-To see the outcome, use `--transport rest` or the REST API.
+The table shows the recorded values on every transport. It shortens an ACTION
+longer than 25 characters and an ACTOR or RESOURCE longer than 20, and marks the
+cut with `...`; JSON output has them in full. ACTOR and RESOURCE are the IDs, and
+stay empty when the event has none. An outcome that is absent or unknown to the
+command reads `unknown`. Over `unix` and `grpc` a resource has only its ID, so
+`get` shows no resource type there.
 
 In JSON output, `event_type` and `outcome` are numbers. For `outcome`, 0 is
-success, 1 is failure, 2 is denied, 3 is error and 4 is pending.
+success, 1 is failure, 2 is denied, 3 is error and 4 is pending. -1 is an outcome
+that is absent or unknown to the command, never a success.
 
 ## Exit status
 
