@@ -250,14 +250,28 @@ func TestCreateTenant_ProbeLeaderLossIsRetried(t *testing.T) {
 	}
 }
 
-// A caller that gave up during the election can still retry.
+// A caller that gave up during the election can still retry: the leader
+// loss keeps the record under the ended context. A plain cancellation rolls
+// back (TestCreateTenant_CallerCancelRollsBack).
 func TestCreateTenant_CanceledDuringElection_KeepsID(t *testing.T) {
-	mgr, engine, _ := newResumableManager()
+	mgr, engine, store := newResumableManager()
 	ctx, cancel := context.WithCancel(context.Background())
-	engine.errs["quotas"] = []error{context.Canceled}
-	cancel()
-	if _, err := mgr.CreateTenant(ctx, keepOpts()); err == nil {
-		t.Fatal("CreateTenant error = nil, want the cancellation")
+	defer cancel()
+	calls := 0
+	mgr.SetRoleSeeder(funcSeeder{roles: func(context.Context) error {
+		calls++
+		if calls > tenantSeedAttempts {
+			return nil
+		}
+		cancel()
+		return seedLeaderLoss(&qrdbservice.NotLeaderError{ShardID: 1})
+	}})
+	if _, err := mgr.CreateTenant(ctx, keepOpts()); !IsLeaderLoss(err) {
+		t.Fatalf("CreateTenant error = %v, want the leader loss", err)
+	}
+	stored, err := store.GetTenant(context.Background(), "keepid")
+	if err != nil || stored.Provisioning == nil || !engine.live["keepid"] {
+		t.Fatalf("stored = %+v (%v), want the record and the engine tenant kept", stored, err)
 	}
 	if _, err := mgr.CreateTenant(context.Background(), keepOpts()); err != nil {
 		t.Fatalf("retry error = %v, want the tenant", err)
@@ -466,35 +480,37 @@ func TestCreateTenant_ResumeRefusals(t *testing.T) {
 		requireCode(t, err, dberrors.ErrConflict)
 	})
 	t.Run("still_running", func(t *testing.T) {
-		mgr, _, _ := interruptedTenant(t)
-		mgr.creating.Store("keepid", struct{}{})
+		mgr, _, store := interruptedTenant(t)
+		store.tenants["keepid"].Provisioning.LeaseUntil = time.Now().Add(time.Minute)
 		_, err := mgr.CreateTenant(ctx, keepOpts())
 		requireUnfinishedCreation(t, err)
 	})
 	// A creation that owns its engine tenant asks the engine to rename it; one
-	// interrupted before its engine create asks for the create again.
+	// interrupted before its engine create asks for the create again. A
+	// definitive refusal rolls either back: the engine tenant the creation owns
+	// is deleted, and an ID without one stays free.
 	for step, interrupt := range map[string]func(*testing.T) (*DefaultTenantManager, *tombstoneEngine, *scriptedMemoryStorage){
 		"rename": interruptedTenant,
-		"create": func(t *testing.T) (*DefaultTenantManager, *tombstoneEngine, *scriptedMemoryStorage) {
-			t.Helper()
-			mgr, engine, store := newResumableManager()
-			engine.errs["create"] = electionErrs()
-			if _, err := mgr.CreateTenant(ctx, keepOpts()); !IsLeaderLoss(err) {
-				t.Fatalf("CreateTenant error = %v, want a leader loss", err)
-			}
-			return mgr, engine, store
-		},
+		"create": engineInterrupted,
 	} {
-		t.Run("engine_refusal_keeps_state/"+step, func(t *testing.T) {
-			mgr, engine, _ := interrupt(t)
+		t.Run("engine_refusal_rolls_back/"+step, func(t *testing.T) {
+			mgr, engine, store := interrupt(t)
+			owned := engine.live["keepid"]
 			engine.errs[step] = []error{errors.New("engine refused")}
 			if _, err := mgr.CreateTenant(ctx, keepOpts()); err == nil {
 				t.Fatal("CreateTenant error = nil, want the refusal")
 			}
-			if engine.deletes != 0 {
-				t.Fatal("the engine tenant was deleted")
+			if _, err := store.GetTenant(ctx, "keepid"); !dberrors.IsNotFound(err) {
+				t.Fatalf("record lookup error = %v, want the record gone", err)
 			}
-			if _, err := mgr.CreateTenant(ctx, keepOpts()); err != nil {
+			if engine.live["keepid"] || (owned && engine.deletes != 1) || (!owned && engine.deletes != 0) {
+				t.Fatalf("engine live = %v, deletes = %d; want the owned engine tenant deleted only", engine.live["keepid"], engine.deletes)
+			}
+			_, err := mgr.CreateTenant(ctx, keepOpts())
+			if owned && err == nil {
+				t.Fatal("retry error = nil, want the retired ID refused")
+			}
+			if !owned && err != nil {
 				t.Fatalf("retry error = %v, want the tenant", err)
 			}
 		})

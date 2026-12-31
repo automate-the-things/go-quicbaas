@@ -20,6 +20,7 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"time"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
@@ -76,6 +77,11 @@ type TenantProvisioning struct {
 	// EngineOwned is set, stored only, once the engine tenant is proven to be
 	// this creation's (or, while a deletion runs, this tenant's).
 	EngineOwned bool `json:"engine_owned,omitempty"`
+	// LeaseUntil is when the running call's hold on the creation ends,
+	// stored only. Until then no other request takes the creation over and
+	// no DELETE removes the record. A call that returns and keeps the record
+	// to be resumed gives it up; the lease of a call that was lost runs out.
+	LeaseUntil time.Time `json:"lease_until,omitzero"`
 }
 
 // engineCreationName is the engine tenant's name while its creation runs.
@@ -224,6 +230,18 @@ func (s *BackendStorage) swapsTenants() bool {
 // attempt: a retry took the creation over.
 var errCreationNotOwned = &IAMMessageError{Message: "tenant creation was taken over by another request"}
 
+// errCreationFinished reports that the record is the finished tenant that
+// this call's own finishing swap wrote, although its answer was lost.
+var errCreationFinished = &IAMMessageError{Message: "tenant creation was finished by this request"}
+
+// clock reads the clock of the creation lease.
+func (m *DefaultTenantManager) clock() time.Time {
+	if m.now != nil {
+		return m.now()
+	}
+	return time.Now()
+}
+
 // tenantCreation is one CreateTenant call for a caller-supplied ID.
 type tenantCreation struct {
 	m       *DefaultTenantManager
@@ -231,6 +249,13 @@ type tenantCreation struct {
 	prober  QRDBTenantProber
 	tenant  *Tenant
 	opts    CreateTenantOptions
+	// kept is set when the call returns and leaves its record to be resumed.
+	kept bool
+	// finishing is set once the finishing swap has been sent. A record
+	// without a mark whose Created is this call's is then this call's own
+	// committed write, which done holds once a swap has read it.
+	finishing bool
+	done      *Tenant
 }
 
 // resumableCreation returns the resumable creation of tenant, or nil when the
@@ -252,62 +277,64 @@ func (m *DefaultTenantManager) resumableCreation(tenant *Tenant, opts CreateTena
 
 // run creates the tenant, or resumes its unfinished creation. exists is
 // whether the ID already has a record.
+//
+// The record holds the creation for this call until its lease ends, on every
+// node: no other request takes it over and no DELETE removes it meanwhile.
+// The creation itself ends tenantCreationTimeout after it started, before
+// its lease does, so a call that is still running has stopped writing when
+// another may take its record over. A call that returns and keeps the record
+// to be resumed gives the lease up at once.
 func (c *tenantCreation) run(ctx context.Context, exists bool) (*Tenant, error) {
-	id := c.tenant.ID
-	// One call per ID in this process: a second one must not take over a
-	// creation that is still running.
-	if _, running := c.m.creating.LoadOrStore(id, struct{}{}); running {
-		return nil, unfinishedCreationError(id, "another request is creating it")
-	}
-	defer c.m.creating.Delete(id)
-
-	if err := c.mark(); err != nil {
+	start := c.m.clock()
+	if err := c.mark(start); err != nil {
 		return nil, err
 	}
 	// The steps may write into the tenant only while this attempt owns it, and
 	// leave what a failed step made to this call: a seeder of an overtaken
 	// attempt must not remove what the retry already relies on.
-	ctx = context.WithValue(ctx, creationKey{}, creationOwner{tenantID: id, attempt: c.tenant.Provisioning.Attempt})
+	ctx = context.WithValue(ctx, creationKey{}, creationOwner{tenantID: c.tenant.ID, attempt: c.tenant.Provisioning.Attempt})
 	ctx = tenantctx.WithCallerCleanup(ctx)
+	end := start.Add(tenantCreationTimeout)
+	stepCtx, cancel := context.WithDeadline(ctx, end)
+	defer cancel()
+	// The engine create does not end with the caller (see createEngineTenant).
+	engineCtx, cancelEngine := context.WithDeadline(context.WithoutCancel(ctx), end)
+	defer cancelEngine()
+
+	tenant, err := c.steps(ctx, stepCtx, engineCtx, exists)
+	if err != nil && c.kept {
+		if done := c.release(ctx); done != nil {
+			return done, nil
+		}
+	}
+	return tenant, err
+}
+
+// steps runs the creation under ctx; caller is the request's own context and
+// engineCtx the one of the engine create.
+func (c *tenantCreation) steps(caller, ctx, engineCtx context.Context, exists bool) (*Tenant, error) {
+	id := c.tenant.ID
 	open := c.start
 	if exists {
 		open = c.takeOver
 	}
 	if err := open(ctx); err != nil {
+		c.kept = interrupted(err)
 		return nil, err
 	}
 
-	if err := c.createEngineTenant(ctx, exists); err != nil {
+	if err := c.createEngineTenant(caller, ctx, engineCtx); err != nil {
 		return nil, err
 	}
 	if err := c.renameEngineTenant(ctx); err != nil {
-		mapped := mapQRDBTenantError("iam.CreateTenant.rename", err)
-		// A resumed creation keeps its record, as on a refused engine create.
-		if interrupted(ctx, err) || exists {
-			return nil, mapped
-		}
-		marker, owned := c.rollBack(ctx, err, nil)
-		if !owned {
-			return nil, c.lost(ctx)
-		}
-		return nil, joinIntoQBError(mapped, marker)
+		return nil, c.failed(ctx, mapQRDBTenantError("iam.CreateTenant.rename", err), err, exists)
 	}
 	if op, err := c.m.configureEngineTenant(ctx, id, c.opts); err != nil {
-		if interrupted(ctx, err) {
-			return nil, mapQRDBTenantError(op, err)
-		}
-		var undo []undoStep
-		if exists {
-			undo = c.m.undoContents(id) // an earlier call may have made them
-		}
-		marker, owned := c.rollBack(ctx, err, undo)
-		if !owned {
-			return nil, c.lost(ctx)
-		}
-		return nil, joinIntoQBError(mapQRDBTenantError(op, err), marker)
+		return nil, c.failed(ctx, mapQRDBTenantError(op, err), err, exists)
 	}
 	if undo, msg, err := c.m.provisionTenantContents(ctx, id, exists); err != nil {
-		if interrupted(ctx, err) {
+		if interrupted(err) {
+			c.kept = true
 			return nil, dberrors.Wrapf(err, dberrors.ErrInternal, "iam.CreateTenant", msg)
 		}
 		marker, owned := c.rollBack(ctx, err, undo)
@@ -319,17 +346,36 @@ func (c *tenantCreation) run(ctx context.Context, exists bool) (*Tenant, error) 
 	return c.finish(ctx)
 }
 
-// interrupted reports whether err leaves the creation to be resumed: a leader
-// election outlasted the retries, or the step failed because the caller's own
-// context ended. A step refused for another reason is not interrupted, even
-// when the context has ended since.
-func interrupted(ctx context.Context, err error) bool {
-	if IsLeaderLoss(err) {
-		return true
+// failed answers for an engine step after the engine create that failed with
+// err: a leader loss keeps the record, anything else rolls the creation back.
+// A resumed creation also undoes the contents an earlier call may have made.
+func (c *tenantCreation) failed(ctx context.Context, mapped, err error, resumed bool) error {
+	if interrupted(err) {
+		c.kept = true
+		return mapped
 	}
-	return ctx.Err() != nil &&
-		(errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) ||
-			dberrors.IsCanceled(err) || dberrors.Is(err, dberrors.ErrTimeout))
+	var undo []undoStep
+	if resumed {
+		undo = c.m.undoContents(c.tenant.ID)
+	}
+	marker, owned := c.rollBack(ctx, err, undo)
+	if !owned {
+		return c.lost(ctx)
+	}
+	return joinIntoQBError(mapped, marker)
+}
+
+// interrupted reports whether err leaves the creation to be resumed: a leader
+// election outlasted the retries. Any other failure, the caller's own
+// cancellation or deadline among them, rolls the creation back.
+func interrupted(err error) bool {
+	return IsLeaderLoss(err)
+}
+
+// endedContext reports whether err says only that a context ended.
+func endedContext(err error) bool {
+	return errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) ||
+		dberrors.IsCanceled(err) || dberrors.Is(err, dberrors.ErrTimeout)
 }
 
 // lost is the answer to a call whose creation is no longer its own.
@@ -342,8 +388,9 @@ func (c *tenantCreation) lost(ctx context.Context) error {
 	return unfinishedCreationError(id, "another request took it over or deleted it")
 }
 
-// mark stamps the tenant with a new attempt and the digest of its request.
-func (c *tenantCreation) mark() error {
+// mark stamps the tenant with a new attempt, the digest of its request and
+// the lease of a creation that starts at start.
+func (c *tenantCreation) mark(start time.Time) error {
 	attempt, err := xkms.Rand(16)
 	if err != nil {
 		return dberrors.Wrapf(err, dberrors.ErrInternal, "iam.CreateTenant", "failed to generate the creation attempt")
@@ -366,9 +413,10 @@ func (c *tenantCreation) mark() error {
 	}
 	digest := sha256.Sum256(request)
 	c.tenant.Provisioning = &TenantProvisioning{
-		Attempt: hex.EncodeToString(attempt),
-		Request: hex.EncodeToString(digest[:]),
-		Engine:  hex.EncodeToString(engine),
+		Attempt:    hex.EncodeToString(attempt),
+		Request:    hex.EncodeToString(digest[:]),
+		Engine:     hex.EncodeToString(engine),
+		LeaseUntil: start.Add(tenantCreationLease),
 	}
 	return nil
 }
@@ -398,6 +446,10 @@ func (c *tenantCreation) start(ctx context.Context) error {
 	if errors.As(err, &qe) && qe.Code == dberrors.ErrAlreadyExists {
 		return c.taken(ctx)
 	}
+	// A write that the caller's end cut off may still have landed.
+	if !interrupted(err) && ctx.Err() != nil {
+		c.rollBack(ctx, err, nil)
+	}
 	return dberrors.Wrapf(err, dberrors.ErrStorage, "iam.CreateTenant", "failed to create tenant")
 }
 
@@ -420,7 +472,8 @@ func (c *tenantCreation) taken(ctx context.Context) error {
 }
 
 // takeOver makes this call the owner of the ID's unfinished creation. A
-// finished tenant is refused as existing.
+// finished tenant is refused as existing, and a creation whose lease has not
+// ended as still running.
 func (c *tenantCreation) takeOver(ctx context.Context) error {
 	id := c.tenant.ID
 	check := func(t *Tenant) error {
@@ -431,6 +484,8 @@ func (c *tenantCreation) takeOver(ctx context.Context) error {
 			return unfinishedCreationError(id, "it is being deleted; repeat the delete")
 		case t.Provisioning.State != "":
 			return unfinishedCreationError(id, "its rollback has started; delete the tenant")
+		case t.Provisioning.LeaseUntil.After(c.m.clock()):
+			return unfinishedCreationError(id, "another request is creating it")
 		case t.SelfRegistration != nil && t.SelfRegistration.State != "":
 			return unfinishedCreationError(id, "its registration is being completed or discarded")
 		case t.Provisioning.Request != c.tenant.Provisioning.Request:
@@ -480,18 +535,24 @@ func unfinishedCreationError(id, reason string) error {
 // name in one step. Any other is someone else's, and the ID is refused
 // without touching it. A record that already owns its engine tenant skips
 // the create.
-func (c *tenantCreation) createEngineTenant(ctx context.Context, resumed bool) error {
+//
+// A create that the caller's end cut off may still commit after a rollback
+// has looked for it, so the create and its probe run under engineCtx, which
+// ends with the creation only; the caller's context is checked afterwards.
+// When the creation's own end cuts the create off, its outcome is unknown
+// and the record stays, as after a leader loss.
+func (c *tenantCreation) createEngineTenant(caller, ctx, engineCtx context.Context) error {
 	id := c.tenant.ID
 	if c.tenant.Provisioning.EngineOwned {
 		return nil
 	}
 	want := engineCreationName(c.tenant.Provisioning.Engine)
-	err := c.m.seedWithLeaderRetry(ctx, func(ctx context.Context) error {
+	err := c.m.seedWithLeaderRetry(engineCtx, func(ctx context.Context) error {
 		return c.m.qrdbProvisioner.CreateTenant(ctx, id, want, string(c.opts.IsolationType))
 	})
 	if errors.Is(err, qrdbsdk.ErrTenantExists) {
 		var ours bool
-		err = c.m.seedWithLeaderRetry(ctx, func(ctx context.Context) error {
+		err = c.m.seedWithLeaderRetry(engineCtx, func(ctx context.Context) error {
 			name, live, err := c.prober.EngineTenant(ctx, id)
 			ours = live && name == want
 			return err
@@ -501,30 +562,50 @@ func (c *tenantCreation) createEngineTenant(ctx context.Context, resumed bool) e
 		}
 	}
 	if err == nil {
+		if ended := caller.Err(); ended != nil {
+			// The rollback finds the engine tenant by its token name.
+			marker, owned := c.rollBack(ctx, ended, nil)
+			if !owned {
+				return c.lost(ctx)
+			}
+			return joinIntoQBError(mapQRDBTenantError("iam.CreateTenant.provision", ended), marker)
+		}
 		return c.ownEngineTenant(ctx)
 	}
 	mapped := mapQRDBTenantError("iam.CreateTenant.provision", err)
-	if interrupted(ctx, err) {
+	if interrupted(err) || (engineCtx.Err() != nil && endedContext(err)) {
+		c.kept = true
 		return mapped
 	}
-	// A refused create made no engine tenant, so only the record goes and the
-	// ID stays free. A resumed creation may own an engine tenant from its
-	// earlier attempt; its record stays, unless the engine says the ID is
-	// already retired.
-	var retired *qrdbsdk.TenantDeletedError
-	if resumed && !errors.As(err, &retired) {
-		return mapped
-	}
+	return c.refused(ctx, mapped, err)
+}
+
+// refused rolls back a creation whose engine create the engine refused, new
+// or resumed alike. An engine tenant goes only when the token name or the
+// record proves it is this creation's, and only then is the ID retired: a
+// refused create made none, so otherwise the ID stays free.
+func (c *tenantCreation) refused(ctx context.Context, mapped, cause error) error {
+	id := c.tenant.ID
 	rbCtx, cancel := rollbackContext(ctx)
 	defer cancel()
 	rollback := c.beginRollback(rbCtx)
 	if errors.Is(rollback, errCreationNotOwned) {
 		return c.lost(ctx)
 	}
+	var deleted bool
 	if rollback == nil {
-		rollback = c.m.deleteTenantRecord(rbCtx, id)
+		deleted, rollback = c.m.deleteOwnedEngineTenant(rbCtx, id, c.tenant.Provisioning)
+		if rollback == nil {
+			rollback = c.m.deleteTenantRecord(rbCtx, id)
+		}
 	}
 	if rollback != nil {
+		c.release(ctx)
+	}
+	switch {
+	case deleted:
+		return joinIntoQBError(mapped, c.m.createRollbackMarker(id, false, cause, rollback))
+	case rollback != nil:
 		return joinIntoQBError(mapped, &TenantRollbackError{TenantID: id, Err: rollback})
 	}
 	return mapped
@@ -532,7 +613,7 @@ func (c *tenantCreation) createEngineTenant(ctx context.Context, resumed bool) e
 
 // ownEngineTenant records that the engine tenant is this creation's. Until it
 // is stored, the token name is the only proof, so a failure keeps the record
-// for a retry.
+// for a retry, unless the caller has ended: the creation is then rolled back.
 func (c *tenantCreation) ownEngineTenant(ctx context.Context) error {
 	err := c.swapOwned(ctx, func(t Tenant) Tenant {
 		p := *t.Provisioning
@@ -544,7 +625,16 @@ func (c *tenantCreation) ownEngineTenant(ctx context.Context) error {
 		return c.lost(ctx)
 	}
 	if err != nil {
-		return dberrors.Wrapf(err, dberrors.ErrStorage, "iam.CreateTenant", "failed to record the engine tenant's owner")
+		mapped := dberrors.Wrapf(err, dberrors.ErrStorage, "iam.CreateTenant", "failed to record the engine tenant's owner")
+		if interrupted(err) || ctx.Err() == nil {
+			c.kept = true
+			return mapped
+		}
+		marker, owned := c.rollBack(ctx, err, nil)
+		if !owned {
+			return c.lost(ctx)
+		}
+		return joinIntoQBError(mapped, marker)
 	}
 	c.tenant.Provisioning.EngineOwned = true
 	return nil
@@ -572,6 +662,7 @@ func (c *tenantCreation) foreign(ctx context.Context) error {
 		rollback = c.m.deleteTenantRecord(rbCtx, id)
 	}
 	if rollback != nil {
+		c.release(ctx)
 		return joinIntoQBError(tenantAlreadyExistsError(id), &TenantRollbackError{TenantID: id, Err: rollback})
 	}
 	return tenantAlreadyExistsError(id)
@@ -579,7 +670,8 @@ func (c *tenantCreation) foreign(ctx context.Context) error {
 
 // rollBack undoes the creation after cause and returns the marker its error
 // must carry. owned is false when a retry took the creation over: everything
-// it made is then the retry's, and nothing was undone.
+// it made is then the retry's, and nothing was undone. A rollback that leaves
+// the record gives its lease up.
 func (c *tenantCreation) rollBack(ctx context.Context, cause error, undo []undoStep) (marker error, owned bool) {
 	id := c.tenant.ID
 	rbCtx, cancel := rollbackContext(ctx)
@@ -588,9 +680,14 @@ func (c *tenantCreation) rollBack(ctx context.Context, cause error, undo []undoS
 		if errors.Is(err, errCreationNotOwned) {
 			return nil, false
 		}
+		c.release(ctx)
 		return &TenantRollbackError{TenantID: id, Err: err}, true
 	}
-	return c.m.createRollbackMarker(id, false, cause, c.undo(rbCtx, undo)), true
+	rollback := c.undo(rbCtx, undo)
+	if rollback != nil {
+		c.release(ctx)
+	}
+	return c.m.createRollbackMarker(id, false, cause, rollback), true
 }
 
 // undo undoes a creation whose rollback has begun, innermost step first: the
@@ -604,7 +701,7 @@ func (c *tenantCreation) undo(ctx context.Context, undo []undoStep) error {
 	for _, step := range slices.Backward(undo) {
 		errs = append(errs, unlessGone(step(ctx)))
 	}
-	if err := c.m.deleteOwnedEngineTenant(ctx, id, c.tenant.Provisioning); err != nil {
+	if _, err := c.m.deleteOwnedEngineTenant(ctx, id, c.tenant.Provisioning); err != nil {
 		return errors.Join(append(errs, err)...)
 	}
 	errs = append(errs, unlessGone(c.m.deleteTenantRecord(ctx, id)))
@@ -614,14 +711,15 @@ func (c *tenantCreation) undo(ctx context.Context, undo []undoStep) error {
 // deleteOwnedEngineTenant deletes the engine tenant of id only when p proves
 // it is the tenant's: p says so, or the live engine tenant carries p's token
 // name. Any other engine tenant is left, and one that is gone is done.
-func (m *DefaultTenantManager) deleteOwnedEngineTenant(ctx context.Context, id string, p *TenantProvisioning) error {
+// deleted reports whether this call deleted one.
+func (m *DefaultTenantManager) deleteOwnedEngineTenant(ctx context.Context, id string, p *TenantProvisioning) (deleted bool, err error) {
 	if m.qrdbProvisioner == nil {
-		return nil
+		return false, nil
 	}
 	if !p.EngineOwned {
 		prober, ok := m.qrdbProvisioner.(QRDBTenantProber)
 		if !ok || p.Engine == "" {
-			return nil
+			return false, nil
 		}
 		var name string
 		var live bool
@@ -629,48 +727,89 @@ func (m *DefaultTenantManager) deleteOwnedEngineTenant(ctx context.Context, id s
 			name, live, err = prober.EngineTenant(ctx, id)
 			return err
 		}); err != nil {
-			return err
+			return false, err
 		}
 		if !live || name != engineCreationName(p.Engine) {
-			return nil
+			return false, nil
 		}
 	}
-	return unlessGone(m.deleteEngineTenantWithLeaderRetry(ctx, id))
+	if err := m.deleteEngineTenantWithLeaderRetry(ctx, id); err != nil {
+		return false, unlessGone(err)
+	}
+	return true, nil
 }
 
 // beginRollback records that the creation is being undone, so that no retry
-// takes it over meanwhile.
+// takes it over meanwhile. The rollback runs detached from the creation's
+// context, so its lease covers the rollback's own bound.
 func (c *tenantCreation) beginRollback(ctx context.Context) error {
+	lease := c.m.clock().Add(tenantRollbackTimeout + time.Minute)
 	return c.swapOwned(ctx, func(t Tenant) Tenant {
 		p := *t.Provisioning
 		p.State = TenantProvisioningRollingBack
+		p.LeaseUntil = lease
 		t.Provisioning = &p
 		return t
 	})
 }
 
-// finish clears the unfinished mark. The tenant is created once it returns
-// without error; until then the creation can be resumed.
-func (c *tenantCreation) finish(ctx context.Context) (*Tenant, error) {
-	err := c.swapOwned(ctx, func(t Tenant) Tenant {
-		t.Provisioning = nil
-		*c.tenant = t
+// release gives up the lease of a creation whose record stays, while the
+// record still carries this attempt. When that fails too, the lease runs out.
+// It returns the tenant when it finds this call's own finished record.
+func (c *tenantCreation) release(ctx context.Context) *Tenant {
+	rbCtx, cancel := rollbackContext(ctx)
+	defer cancel()
+	err := c.swapOwned(rbCtx, func(t Tenant) Tenant {
+		p := *t.Provisioning
+		p.LeaseUntil = time.Time{}
+		t.Provisioning = &p
 		return t
 	})
-	if errors.Is(err, errCreationNotOwned) {
+	if errors.Is(err, errCreationFinished) {
+		return c.done
+	}
+	return nil
+}
+
+// finish clears the unfinished mark. The tenant is created once it returns
+// without error. Its outcome is unknown when it fails, so the record is kept
+// and the creation can be resumed; a later swap of this call that finds the
+// finished record (see swapOwned) returns the tenant.
+func (c *tenantCreation) finish(ctx context.Context) (*Tenant, error) {
+	c.finishing = true
+	var finished Tenant
+	err := c.swapOwned(ctx, func(t Tenant) Tenant {
+		t.Provisioning = nil
+		finished = t
+		return t
+	})
+	switch {
+	case err == nil:
+		*c.tenant = finished
+		return c.tenant, nil
+	case errors.Is(err, errCreationFinished):
+		return c.done, nil
+	case errors.Is(err, errCreationNotOwned):
 		return nil, c.lost(ctx)
 	}
-	if err != nil {
-		return nil, dberrors.Wrapf(err, dberrors.ErrStorage, "iam.CreateTenant", "failed to finish the tenant's creation")
-	}
-	return c.tenant, nil
+	c.kept = true
+	return nil, dberrors.Wrapf(err, dberrors.ErrStorage, "iam.CreateTenant", "failed to finish the tenant's creation")
 }
 
 // swapOwned applies next while the record still carries this call's attempt,
-// and returns errCreationNotOwned when it does not.
+// and returns errCreationNotOwned when it does not. Once the finishing swap
+// was sent, a record without a mark and with this call's Created is this
+// call's committed write: no other call's record has it, since every record
+// of the creation is written with this call's Created. swapOwned then keeps
+// it in c.done and returns errCreationFinished.
 func (c *tenantCreation) swapOwned(ctx context.Context, next func(Tenant) Tenant) error {
 	attempt := c.tenant.Provisioning.Attempt
+	created := c.tenant.Created
 	err := c.swap(ctx, func(t *Tenant) error {
+		if c.finishing && t.Provisioning == nil && t.Created.Equal(created) {
+			c.done = t
+			return errCreationFinished
+		}
 		if t.Provisioning == nil || t.Provisioning.Attempt != attempt {
 			return errCreationNotOwned
 		}
