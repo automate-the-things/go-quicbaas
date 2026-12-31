@@ -197,6 +197,32 @@ func TestAttestationVerifierREST_AppraiseQuoteLaunchLog(t *testing.T) {
 	assert.Nil(t, got.LaunchLog)
 }
 
+// TestAttestationVerifierREST_AppraiseQuoteEmptyLaunchLog sends the launch log
+// the ways JSON can say "none": the verifier sees no log for each, as it does
+// behind gRPC and MCP.
+func TestAttestationVerifierREST_AppraiseQuoteEmptyLaunchLog(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		body string
+	}{
+		{"absent", `{"ak_certificate_pem":"eA==","reference_values":"golden"}`},
+		{"null", `{"ak_certificate_pem":"eA==","reference_values":"golden","launch_log":null}`},
+		{"empty-list", `{"ak_certificate_pem":"eA==","reference_values":"golden","launch_log":[]}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fake := &restSeamVerifier{}
+			h := verifierRouter(t, service.NewAttestationService(nil, nil, service.WithAttestationVerifier(fake)))
+			w := serveJSON(t, h, http.MethodPost, "/api/v1/attestation/appraise-quote", json.RawMessage(tc.body))
+			require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+			fake.mu.Lock()
+			defer fake.mu.Unlock()
+			require.NotNil(t, fake.appraised)
+			assert.Equal(t, "golden", fake.appraised.ReferenceValues)
+			assert.Nil(t, fake.appraised.LaunchLog)
+		})
+	}
+}
+
 // TestAttestationVerifierREST_InvalidInputNotDelegated shows the service's
 // input checks run before the hand-off on REST: a malformed endorsement is
 // a 400 and the injected verifier never sees it.

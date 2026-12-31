@@ -103,16 +103,27 @@ func TestHandleIAMUserCreate_RolesRequireRolesAssign(t *testing.T) {
 		email     string
 		withRoles bool
 		denied    bool
+		noRole    bool
 	}{
-		{"bound caller without roles:assign is refused", bound("plain"), "den@example.com", true, true},
-		{"bound caller with roles:assign is allowed", bound("assigner"), "all@example.com", true, false},
-		{"create without roles skips the check", bound("plain"), "nor@example.com", false, false},
-		{"unbound host context is unrestricted", context.Background(), "hst@example.com", true, false},
-		{"bound caller of another tenant is refused", auth.SubjectIntoContext(context.Background(), interfaces.Subject{ID: "assigner", TenantID: "t-2"}), "oth@example.com", true, true},
+		{"bound caller without roles:assign is refused", bound("plain"), "den@example.com", true, true, false},
+		{"bound caller with roles:assign is allowed", bound("assigner"), "all@example.com", true, false, false},
+		{"create without roles skips the check and is refused for the missing role", bound("plain"), "nor@example.com", false, false, true},
+		{"unbound host context is unrestricted", context.Background(), "hst@example.com", true, false, false},
+		{"bound caller of another tenant is refused", auth.SubjectIntoContext(context.Background(), interfaces.Subject{ID: "assigner", TenantID: "t-2"}), "oth@example.com", true, true, false},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			err := createUserWithRoles(t, tc.ctx, svc, store, tc.email, tc.withRoles)
+			if tc.noRole {
+				var noRole *iam.NoNamedRoleError
+				if !errors.As(err, &noRole) {
+					t.Fatalf("expected *iam.NoNamedRoleError, got %T: %v", err, err)
+				}
+				if _, lookupErr := store.GetUserByEmail(context.Background(), "t-1", tc.email); lookupErr == nil {
+					t.Error("a refused create must not write the user")
+				}
+				return
+			}
 			if !tc.denied {
 				if err != nil {
 					t.Fatalf("expected the create to succeed, got %v", err)
@@ -141,7 +152,7 @@ func TestHandleIAMUserCreate_MetadataRequiresRolesAssign(t *testing.T) {
 			RBACAuthorizer: roleAssignAuthorizer{granted: map[string]bool{"assigner": true}},
 		}),
 	}
-	create := func(subjectID, email string) error {
+	create := func(subjectID, email string, roles ...string) error {
 		ctx := auth.SubjectIntoContext(context.Background(), interfaces.Subject{ID: subjectID, TenantID: "t-1"})
 		_, err := handleIAMUserCreate(ctx, svc, &embeddedCreateUserEnvelope{
 			TenantID: "t-1",
@@ -149,6 +160,7 @@ func TestHandleIAMUserCreate_MetadataRequiresRolesAssign(t *testing.T) {
 				Username: "u" + email[:3],
 				Email:    email,
 				Metadata: map[string]string{"clearance": "top-secret"},
+				Roles:    roles,
 			},
 		})
 		return err
@@ -163,7 +175,7 @@ func TestHandleIAMUserCreate_MetadataRequiresRolesAssign(t *testing.T) {
 		t.Error("a refused create must not write the user")
 	}
 
-	if err := create("assigner", "mda@example.com"); err != nil {
+	if err := create("assigner", "mda@example.com", memberRoles(t, store)...); err != nil {
 		t.Fatalf("expected the create to succeed with roles:assign, got %v", err)
 	}
 	if _, lookupErr := store.GetUserByEmail(context.Background(), "t-1", "mda@example.com"); lookupErr != nil {
