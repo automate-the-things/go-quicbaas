@@ -269,6 +269,7 @@ GET /api/v1/vector/admin/compact/progress
 GET /api/v1/vector/admin/stats/global
 GET /api/v1/vector/cluster/stats
 GET /api/v1/vector/health
+GET /api/v1/vector/index/progress
 GET /api/v1/vector/namespaces/
 GET /api/v1/vector/namespaces/{namespace}
 GET /api/v1/vector/namespaces/{namespace}/index/progress
