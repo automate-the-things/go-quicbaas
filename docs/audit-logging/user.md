@@ -7,9 +7,9 @@ The server records security-relevant actions, such as sign-ins and changes to
 users and roles, in an append-only log. Auditing is always on:
 there is no setting to turn it on or off.
 
-The records form a chain: each one carries the SHA-256 hash of the previous
-record's hash and its own content. A record that was changed or removed is
-therefore found when the chain is checked.
+The records form a chain: each record carries the SHA-256 hash of the record
+before it, computed over that record's previous hash and content. A record that
+was changed or removed is therefore found when the chain is checked.
 
 ## Prerequisites
 
