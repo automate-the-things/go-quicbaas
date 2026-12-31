@@ -256,14 +256,13 @@ func (m *AppManager) registerAppWithClientID(ctx context.Context, tenantID, clie
 		Updated:               now,
 	}
 
-	// Set defaults
-	app.GrantTypes = effectiveGrantTypes(app.GrantTypes)
-	if len(app.ResponseTypes) == 0 {
+	// Set defaults. A client of a certificate method gets client_credentials
+	// alone and no response type: it has no secret, and the token endpoint
+	// grants it nothing else.
+	app.TokenEndpointAuthMethod = registeredAuthMethod(opts.TokenEndpointAuthMethod)
+	app.GrantTypes = effectiveGrantTypes(registeredGrantTypes(app.TokenEndpointAuthMethod, app.GrantTypes))
+	if len(app.ResponseTypes) == 0 && methodAcceptsSecret(app.TokenEndpointAuthMethod) {
 		app.ResponseTypes = []string{ResponseTypeCode}
-	}
-	app.TokenEndpointAuthMethod = opts.TokenEndpointAuthMethod
-	if app.TokenEndpointAuthMethod == "" {
-		app.TokenEndpointAuthMethod = AuthMethodClientSecretBasic
 	}
 	app.JWKS = opts.JWKS
 	app.JWKSURI = opts.JWKSURI
@@ -544,6 +543,48 @@ func applyAppUpdate(app *Application, opts UpdateAppOptions) error {
 	if err := applyMTLSUpdate(app, opts); err != nil {
 		return &AppMetadataError{Cause: err}
 	}
+	// The grant rule of a certificate method is checked on the resulting
+	// record, but only by an update that sets the method or the grant types:
+	// renaming a record an older build registered keeps working.
+	if opts.TokenEndpointAuthMethod != nil || opts.GrantTypes != nil {
+		if err := validateCertificateClientGrants(app.TokenEndpointAuthMethod, app.GrantTypes); err != nil {
+			return &AppMetadataError{Cause: err}
+		}
+	}
+	return nil
+}
+
+// registeredAuthMethod is the token endpoint auth method a registration
+// records: the one it names, client_secret_basic when it names none.
+func registeredAuthMethod(method string) string {
+	if method == "" {
+		return AuthMethodClientSecretBasic
+	}
+	return method
+}
+
+// registeredGrantTypes is the grant types a registration of method submits,
+// with client_credentials for a certificate client that names none: such a
+// client has no secret, and the token endpoint grants it nothing else.
+func registeredGrantTypes(method string, grantTypes []string) []string {
+	if len(grantTypes) == 0 && !methodAcceptsSecret(method) {
+		return []string{GrantTypeClientCredentials}
+	}
+	return grantTypes
+}
+
+// validateCertificateClientGrants refuses, for a client of a certificate
+// method, any grant type but client_credentials. Clients of the secret
+// methods and of none are not checked here.
+func validateCertificateClientGrants(method string, grantTypes []string) error {
+	if methodAcceptsSecret(method) {
+		return nil
+	}
+	for _, gt := range grantTypes {
+		if gt != GrantTypeClientCredentials {
+			return &CertificateClientGrantError{Method: method, GrantType: gt}
+		}
+	}
 	return nil
 }
 
@@ -744,7 +785,9 @@ func (m *AppManager) validateRegisterOptions(opts RegisterAppOptions) error {
 	// code, implicit, hybrid). A client configured exclusively for
 	// non-interactive grants (client_credentials, device, JWT bearer) does
 	// not use redirect URIs at all — per RFC 6749 §4.4 they are irrelevant.
-	if appRequiresRedirectURIs(opts.GrantTypes) {
+	method := registeredAuthMethod(opts.TokenEndpointAuthMethod)
+	grants := registeredGrantTypes(method, opts.GrantTypes)
+	if appRequiresRedirectURIs(grants) {
 		if err := validateRedirectURIs(opts.RedirectURIs); err != nil {
 			return err
 		}
@@ -756,10 +799,13 @@ func (m *AppManager) validateRegisterOptions(opts RegisterAppOptions) error {
 			return newInvalidGrantTypeError(gt)
 		}
 	}
+	if err := validateCertificateClientGrants(method, grants); err != nil {
+		return err
+	}
 
 	// Submitted response types are checked against the grant types the app
 	// will hold, the defaults included; empty takes the default "code".
-	if err := validateResponseTypes(opts.ResponseTypes, effectiveGrantTypes(opts.GrantTypes)); err != nil {
+	if err := validateResponseTypes(opts.ResponseTypes, effectiveGrantTypes(grants)); err != nil {
 		return err
 	}
 
@@ -770,10 +816,6 @@ func (m *AppManager) validateRegisterOptions(opts RegisterAppOptions) error {
 
 	// The method and the client's certificates are checked by the same rules
 	// an update applies.
-	method := opts.TokenEndpointAuthMethod
-	if method == "" {
-		method = AuthMethodClientSecretBasic
-	}
 	if err := ValidateTokenEndpointAuthMethod(method); err != nil {
 		return err
 	}

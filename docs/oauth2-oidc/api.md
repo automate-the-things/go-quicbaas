@@ -93,6 +93,8 @@ A management registration carries `name`, `redirect_uris`, `resource_prefix`,
 A client registered with `tls_client_auth` or `self_signed_tls_client_auth` gets no
 secret, and the server refuses a secret from it on every grant, at introspection and at
 revocation. A record from before the method was stored keeps its secret.
+Such a client gets the grant `client_credentials` by default and may use no other grant: a
+registration, or an update that sets the method or the grant types, with another grant is refused.
 
 - A client id has the form `app_<tenant>_<suffix>`.
 - Grant types are `authorization_code`, `client_credentials`, `refresh_token`
