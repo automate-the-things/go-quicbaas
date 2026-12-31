@@ -383,6 +383,45 @@ func TestStopUnit_KillsAChildThatIgnoresTheGracefulStop(t *testing.T) {
 	assert.True(t, processGone(pid), "the unit that ignored SIGTERM was not killed")
 }
 
+
+// A Stop whose caller gives up during the graceful teardown still ends the
+// run: the run itself publishes the end, so the unit is Stopped once its
+// process is gone, and a later Start launches a new process rather than
+// joining the dead run or reporting it running (#3689).
+func TestStopThatTimesOut_ALaterStartLaunchesAFreshProcess(t *testing.T) {
+	s := newSupervisor(t, Config{
+		Units:       []Definition{helperUnit("a", "deaf")},
+		StopTimeout: 500 * time.Millisecond,
+	})
+	require.NoError(t, s.Start(testCtx(t), "a"))
+	first, _ := s.PID("a")
+
+	short, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	require.ErrorIs(t, s.Stop(short, "a"), context.DeadlineExceeded)
+
+	require.NoError(t, s.Start(testCtx(t), "a"))
+	second, _ := s.PID("a")
+	assert.NotZero(t, second)
+	assert.NotEqual(t, first, second, "Start joined the run a timed-out Stop was ending")
+	assert.True(t, processGone(first), "the first process outlived its teardown")
+	state, err := s.Status("a")
+	require.NoError(t, err)
+	assert.Equal(t, Running, state)
+
+	// And with no Start after it, the abandoned Stop still leaves the unit
+	// Stopped, not Running, once the process is gone.
+	short2, cancel2 := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel2()
+	require.ErrorIs(t, s.Stop(short2, "a"), context.DeadlineExceeded)
+	require.Eventually(t, func() bool {
+		state, _ := s.Status("a")
+		pid, _ := s.PID("a")
+		return state == Stopped && pid == 0
+	}, 10*time.Second, 10*time.Millisecond)
+	assert.True(t, processGone(second))
+}
+
 func TestCrashedUnit_IsRestartedWithGrowingBackoff(t *testing.T) {
 	clock := &recordingClock{}
 	s := newSupervisor(t, Config{
