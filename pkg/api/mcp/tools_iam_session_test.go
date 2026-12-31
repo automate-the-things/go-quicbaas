@@ -67,6 +67,10 @@ func (m *mockSessionManager) Get(ctx context.Context, sessionID string) (*iam.Se
 	if m.getFn != nil {
 		return m.getFn(ctx, sessionID)
 	}
+	// Like the real manager, an unknown id is not found.
+	if !defaultSessionIDs[sessionID] {
+		return nil, iam.ErrSessionNotFound
+	}
 	return &iam.SessionExt{
 		ID:         sessionID,
 		UserID:     10001,
@@ -105,6 +109,10 @@ func (m *mockSessionManager) RevokeAllExcept(ctx context.Context, userID uint64,
 }
 
 var _ service.SessionManager = (*mockSessionManager)(nil)
+
+// defaultSessionIDs are the ids the mock manager's default Get knows; it
+// answers every other id as not found, as the real manager does.
+var defaultSessionIDs = map[string]bool{"sess-1": true, "sess-123": true, "sess-keep": true}
 
 // =============================================================================
 // Session Mock Service
@@ -149,10 +157,14 @@ func (m *sessionMockService) GetSessionManager(_ context.Context) (service.Sessi
 func newSessionRegistry(t *testing.T, mgr service.SessionManager) *ToolRegistry {
 	t.Helper()
 	log := newTestLogger(t)
-	svc := &sessionMockService{sessionMgr: mgr, accounts: sessionCallerAccounts{
-		"tenant-1/alice":             10001,
-		"tenant-1/alice@example.com": 10001,
-	}}
+	provider, _ := newMCPEndProvider(t)
+	svc := &sessionEndService{
+		sessionMockService: sessionMockService{sessionMgr: mgr, accounts: sessionCallerAccounts{
+			"tenant-1/alice":             10001,
+			"tenant-1/alice@example.com": 10001,
+		}},
+		oidc: provider,
+	}
 	return &ToolRegistry{service: svc, logger: log}
 }
 
@@ -527,7 +539,7 @@ func TestExecuteIAMSessionRevoke_RefusesNoCaller(t *testing.T) {
 func TestExecuteIAMSessionRevoke_GetError(t *testing.T) {
 	mgr := &mockSessionManager{
 		getFn: func(_ context.Context, _ string) (*iam.SessionExt, error) {
-			return nil, errors.New("session not found")
+			return nil, iam.ErrSessionNotFound
 		},
 	}
 	reg := newSessionRegistry(t, mgr)
@@ -536,6 +548,7 @@ func TestExecuteIAMSessionRevoke_GetError(t *testing.T) {
 		"session_id": "nonexistent",
 	})
 	require.Error(t, err)
+	requireErrorCode(t, err, qberrors.ErrNotFound)
 }
 
 func TestExecuteIAMSessionRevoke_RevokeError(t *testing.T) {
@@ -550,6 +563,8 @@ func TestExecuteIAMSessionRevoke_RevokeError(t *testing.T) {
 		"session_id": "sess-123",
 	})
 	require.Error(t, err)
+	assert.NotContains(t, err.Error(), "revoke failed")
+	requireErrorCode(t, err, qberrors.ErrInternal)
 }
 
 // =============================================================================
@@ -565,9 +580,14 @@ func TestExecuteIAMSessionRevokeAll_ActsOnCaller(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			var gotUser uint64
 			var gotTenant string
+			var revoked []string
 			mgr := &mockSessionManager{
-				revokeAllFn: func(_ context.Context, userID uint64, tenantID string) error {
+				listFn: func(_ context.Context, userID uint64, tenantID string) ([]*iam.SessionExt, error) {
 					gotUser, gotTenant = userID, tenantID
+					return []*iam.SessionExt{hashedSession("sess-1", userID, tenantID)}, nil
+				},
+				revokeFn: func(_ context.Context, sessionID string) error {
+					revoked = append(revoked, sessionID)
 					return nil
 				},
 			}
@@ -577,6 +597,7 @@ func TestExecuteIAMSessionRevokeAll_ActsOnCaller(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, uint64(10001), gotUser)
 			assert.Equal(t, sessionCallerTenant, gotTenant)
+			assert.Equal(t, []string{"sess-1"}, revoked)
 
 			resultMap, ok := result.(map[string]interface{})
 			require.True(t, ok)
@@ -597,6 +618,14 @@ func TestExecuteIAMSessionRevokeAll_RefusesForeignOwner(t *testing.T) {
 					t.Fatal("another user's sessions must never be revoked")
 					return nil
 				},
+				listFn: func(_ context.Context, _ uint64, _ string) ([]*iam.SessionExt, error) {
+					t.Fatal("another user's sessions must never be listed for revoking")
+					return nil, nil
+				},
+				revokeFn: func(_ context.Context, _ string) error {
+					t.Fatal("another user's sessions must never be revoked")
+					return nil
+				},
 			}
 			reg := newSessionRegistry(t, mgr)
 
@@ -614,6 +643,14 @@ func TestExecuteIAMSessionRevokeAll_RefusesNoCaller(t *testing.T) {
 					t.Fatal("a call with no caller must never revoke")
 					return nil
 				},
+				listFn: func(_ context.Context, _ uint64, _ string) ([]*iam.SessionExt, error) {
+					t.Fatal("a call with no caller must never list sessions for revoking")
+					return nil, nil
+				},
+				revokeFn: func(_ context.Context, _ string) error {
+					t.Fatal("a call with no caller must never revoke")
+					return nil
+				},
 			}
 			reg := newSessionRegistry(t, mgr)
 
@@ -625,7 +662,7 @@ func TestExecuteIAMSessionRevokeAll_RefusesNoCaller(t *testing.T) {
 
 func TestExecuteIAMSessionRevokeAll_Error(t *testing.T) {
 	mgr := &mockSessionManager{
-		revokeAllFn: func(_ context.Context, _ uint64, _ string) error {
+		revokeFn: func(_ context.Context, _ string) error {
 			return errors.New("revoke all failed")
 		},
 	}
@@ -633,14 +670,20 @@ func TestExecuteIAMSessionRevokeAll_Error(t *testing.T) {
 
 	_, err := reg.executeIAMSessionRevokeAll(sessionCallerCtx(), map[string]interface{}{})
 	require.Error(t, err)
+	assert.NotContains(t, err.Error(), "revoke all failed")
+	requireErrorCode(t, err, qberrors.ErrInternal)
 }
 
 // =============================================================================
 // Session Revoke Others Tests
 // =============================================================================
 
-// ownSessionGetter returns the caller's own session for any ID.
+// ownSessionGetter returns the caller's own session for every id the
+// default Get knows, and answers any other id as not found.
 func ownSessionGetter(_ context.Context, id string) (*iam.SessionExt, error) {
+	if !defaultSessionIDs[id] {
+		return nil, iam.ErrSessionNotFound
+	}
 	return hashedSession(id, 10001, sessionCallerTenant), nil
 }
 
@@ -654,11 +697,22 @@ func TestExecuteIAMSessionRevokeOthers_Success(t *testing.T) {
 	for name, args := range argSets {
 		t.Run(name, func(t *testing.T) {
 			var gotUser uint64
-			var gotTenant, gotKeep string
+			var gotTenant string
+			var looked, revoked []string
 			mgr := &mockSessionManager{
-				getFn: ownSessionGetter,
-				revokeExceptFn: func(_ context.Context, userID uint64, tenantID, keep string) error {
-					gotUser, gotTenant, gotKeep = userID, tenantID, keep
+				getFn: func(ctx context.Context, id string) (*iam.SessionExt, error) {
+					looked = append(looked, id)
+					return ownSessionGetter(ctx, id)
+				},
+				listFn: func(_ context.Context, userID uint64, tenantID string) ([]*iam.SessionExt, error) {
+					gotUser, gotTenant = userID, tenantID
+					return []*iam.SessionExt{
+						hashedSession("sess-keep", userID, tenantID),
+						hashedSession("sess-1", userID, tenantID),
+					}, nil
+				},
+				revokeFn: func(_ context.Context, sessionID string) error {
+					revoked = append(revoked, sessionID)
 					return nil
 				},
 			}
@@ -668,7 +722,8 @@ func TestExecuteIAMSessionRevokeOthers_Success(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, uint64(10001), gotUser)
 			assert.Equal(t, sessionCallerTenant, gotTenant)
-			assert.Equal(t, "sess-keep", gotKeep)
+			assert.Contains(t, looked, "sess-keep")
+			assert.Equal(t, []string{"sess-1"}, revoked)
 
 			resultMap, ok := result.(map[string]interface{})
 			require.True(t, ok)
@@ -690,6 +745,10 @@ func TestExecuteIAMSessionRevokeOthers_RefusesForeignOwner(t *testing.T) {
 					t.Fatal("another user's sessions must never be revoked")
 					return nil
 				},
+				revokeFn: func(_ context.Context, _ string) error {
+					t.Fatal("another user's sessions must never be revoked")
+					return nil
+				},
 			}
 			reg := newSessionRegistry(t, mgr)
 
@@ -705,6 +764,10 @@ func TestExecuteIAMSessionRevokeOthers_RefusesForeignKeepSession(t *testing.T) {
 			return hashedSession(id, 20002, sessionCallerTenant), nil
 		},
 		revokeExceptFn: func(_ context.Context, _ uint64, _, _ string) error {
+			t.Fatal("a foreign keep session must never drive a revoke")
+			return nil
+		},
+		revokeFn: func(_ context.Context, _ string) error {
 			t.Fatal("a foreign keep session must never drive a revoke")
 			return nil
 		},
@@ -726,6 +789,10 @@ func TestExecuteIAMSessionRevokeOthers_RefusesNoCaller(t *testing.T) {
 					t.Fatal("a call with no caller must never revoke")
 					return nil
 				},
+				revokeFn: func(_ context.Context, _ string) error {
+					t.Fatal("a call with no caller must never revoke")
+					return nil
+				},
 			}
 			reg := newSessionRegistry(t, mgr)
 
@@ -740,7 +807,7 @@ func TestExecuteIAMSessionRevokeOthers_RefusesNoCaller(t *testing.T) {
 func TestExecuteIAMSessionRevokeOthers_Error(t *testing.T) {
 	mgr := &mockSessionManager{
 		getFn: ownSessionGetter,
-		revokeExceptFn: func(_ context.Context, _ uint64, _, _ string) error {
+		revokeFn: func(_ context.Context, _ string) error {
 			return errors.New("revoke others failed")
 		},
 	}
@@ -750,6 +817,8 @@ func TestExecuteIAMSessionRevokeOthers_Error(t *testing.T) {
 		"keep_session_id": "sess-keep",
 	})
 	require.Error(t, err)
+	assert.NotContains(t, err.Error(), "revoke others failed")
+	requireErrorCode(t, err, qberrors.ErrInternal)
 }
 
 func TestExecuteIAMSessionRevokeOthers_RequiresOnlyKeepSession(t *testing.T) {
@@ -882,9 +951,13 @@ func recordingSessionManager(t *testing.T, calls *sessionCalls) *mockSessionMana
 		listFn: func(_ context.Context, userID uint64, tenantID string) ([]*iam.SessionExt, error) {
 			assert.Equal(t, sessionCallerTenant, tenantID)
 			calls.listed = append(calls.listed, userID)
-			return nil, nil
+			return []*iam.SessionExt{hashedSession("s-own", userID, tenantID)}, nil
 		},
 		getFn: func(_ context.Context, sessionID string) (*iam.SessionExt, error) {
+			// Like the real manager, an unknown id is not found.
+			if sessionID != "s-1" && sessionID != "s-own" {
+				return nil, iam.ErrSessionNotFound
+			}
 			return hashedSession(sessionID, 10001, sessionCallerTenant), nil
 		},
 		revokeFn: func(_ context.Context, sessionID string) error {
@@ -937,9 +1010,13 @@ func TestSessionTools_ResolveVerifiedAccount(t *testing.T) {
 			_, err = reg.executeIAMSessionRevokeAll(ctx, ownAccount)
 			require.NoError(t, err)
 
-			assert.Equal(t, []uint64{10001, 10001}, calls.listed)
-			assert.Equal(t, []string{"s-1"}, calls.revoked)
-			assert.Equal(t, []uint64{10001, 10001}, calls.revokedAll)
+			// The two list calls, then the record listing of each revoke-all:
+			// every one is the resolved account's.
+			assert.Equal(t, []uint64{10001, 10001, 10001, 10001}, calls.listed)
+			assert.Equal(t, []string{"s-1", "s-own", "s-own"}, calls.revoked)
+			// Revoke-all ends the account's sessions one by one through the
+			// session ender, never through RevokeAllForUser.
+			assert.Empty(t, calls.revokedAll)
 		})
 	}
 
