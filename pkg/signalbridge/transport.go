@@ -66,9 +66,10 @@ type ServerTransport interface {
 	// is expected to reconnect with backoff.
 	OpenInbound(ctx context.Context, account SignalAccount) (<-chan InboundEnvelope, func() error, error)
 
-	// AckInbound acknowledges delivery of an inbound envelope so the
-	// server removes it from the queue.
-	AckInbound(ctx context.Context, account SignalAccount, envelopeID uint64) error
+	// AckInbound acknowledges delivery of the inbound envelope with the
+	// given ServerGUID so the server removes it from the queue. An empty
+	// or malformed GUID is refused.
+	AckInbound(ctx context.Context, account SignalAccount, serverGUID string) error
 }
 
 // RegistrationRequest carries the fields the server needs to create a
@@ -150,6 +151,8 @@ type OutboundEnvelope struct {
 // the realtime channel. SignalClient decrypts it via go-libsignal and
 // yields an InboundMessage.
 type InboundEnvelope struct {
+	// ID numbers the request on the realtime channel. The server's queue
+	// knows the envelope by ServerGUID.
 	ID                uint64
 	Type              int32
 	SourceACI         string
