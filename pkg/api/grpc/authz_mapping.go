@@ -581,12 +581,12 @@ var grpcMethodPermissions = map[string]methodPermission{
 	// An account link is a user credential (it lets an external identity log
 	// in as the user). Reading and removing a link take users:* grants
 	// (go-quicbaas#341), but creating one is a credential-administration act:
-	// it keeps the tenant-admin grant until the owner names a narrower one
-	// (owner ruling 361c), so a user-profile editor cannot attach a foreign
-	// credential to another account.
+	// it takes its own grant, which only administrators hold, so a
+	// user-profile editor cannot attach a foreign credential to an account
+	// (go-quicbaas#1665).
 	//
 	// POST /api/v1/tenants/{tenant_id}/users/{user_id}/links/
-	"/quicbaas.iam.v1.FederationService/LinkAccount": {"tenants", "create"},
+	"/quicbaas.iam.v1.FederationService/LinkAccount": {"federation", "link"},
 	// GET /api/v1/tenants/{tenant_id}/users/{user_id}/links/
 	"/quicbaas.iam.v1.FederationService/GetUserLinks": {"users", "read"},
 	// DELETE /api/v1/tenants/{tenant_id}/users/{user_id}/links/{provider_id}
@@ -1123,8 +1123,8 @@ var grpcMethodPermissions = map[string]methodPermission{
 	// ---- quicbaas.policydocs.v1.PolicyDocumentService ----
 	// A tenant's signed policy documents, mirroring the REST rules for
 	// /api/v1/policy-documents/{kind}/{name} and the MCP policy_documents tools.
-	"/quicbaas.policydocs.v1.PolicyDocumentService/PutPolicyDocument": {"policy_documents", "write"},
-	"/quicbaas.policydocs.v1.PolicyDocumentService/GetPolicyDocument": {"policy_documents", "read"},
+	"/quicbaas.policydocs.v1.PolicyDocumentService/PutPolicyDocument": {"policies", "write"},
+	"/quicbaas.policydocs.v1.PolicyDocumentService/GetPolicyDocument": {"policies", "read"},
 
 	// ---- quicbaas.sdlc.v1.SDLCService ----
 	// The SDLC module's verbs, mirroring the REST rules for the binding,

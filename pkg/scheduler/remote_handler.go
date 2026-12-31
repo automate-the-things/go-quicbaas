@@ -183,8 +183,10 @@ func (r RemoteRunRef) same(o RemoteRunRef) bool {
 }
 
 // openRemoteRun registers the waiting execution of the run job is now
-// Running. Called under the job's stripe lock, right after the Running write,
-// so a worker that sees the run in the store always finds it open here.
+// Running. It is called after the Running write, under the stripe lock that
+// write was made under. A worker reads the store without that lock, so it can
+// see the run before it is registered here; a completion that finds no waiter
+// looks again under the lock (waiterOf), and then finds the run open.
 func (s *SchedulerEngine) openRemoteRun(job *Job) *remoteWaiter {
 	w := &remoteWaiter{ref: runRefOf(job), deadline: s.runDeadline(job), outcome: make(chan remoteOutcome, 1)}
 	s.remoteRuns.Store(runKeyOf(job), w)
@@ -374,28 +376,60 @@ func runPayloadOf(job *Job) json.RawMessage {
 // the write failed.
 func (s *SchedulerEngine) CompleteRemoteRun(ctx context.Context, ref RemoteRunRef, result *JobResult, runErr error) error {
 	outcome := remoteOutcome{result: result, err: runErr}
-	if v, ok := s.remoteRuns.Load(runKey{TenantID: ref.TenantID, JobID: ref.JobID}); ok {
-		w, ok := v.(*remoteWaiter)
-		if !ok {
-			return fmt.Errorf("scheduler: open remote run of job %d is a %T, not a *remoteWaiter", ref.JobID, v)
-		}
-		if w.ref.same(ref) {
-			if time.Now().After(w.deadline) {
-				return RemoteRunNotOpenError{Ref: ref, Reason: "the run's deadline passed"}
-			}
-			outcome.reply = make(chan error, 1)
-			if !w.deliver(outcome) {
-				return RemoteRunNotOpenError{Ref: ref, Reason: "the run already ended"}
-			}
-			select {
-			case err := <-outcome.reply:
-				return err
-			case <-ctx.Done():
-				return ctx.Err()
-			}
-		}
+	w, err := s.waiterOf(ref)
+	if err != nil {
+		return err
 	}
-	return s.completeRemoteRunElsewhere(ctx, ref, outcome)
+	if w == nil {
+		return s.completeRemoteRunElsewhere(ctx, ref, outcome)
+	}
+	if time.Now().After(w.deadline) {
+		return RemoteRunNotOpenError{Ref: ref, Reason: "the run's deadline passed"}
+	}
+	outcome.reply = make(chan error, 1)
+	if !w.deliver(outcome) {
+		return RemoteRunNotOpenError{Ref: ref, Reason: "the run already ended"}
+	}
+	select {
+	case err := <-outcome.reply:
+		return err
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// waiterOf returns the execution on this engine that waits on the run ref
+// names, or nil when none does. The Running write and the registration of the
+// waiter happen under the job's stripe lock, so when the first lookup finds
+// none, a second one under that lock finds the waiter of every run that was
+// already stored as Running. The lock is released before the caller delivers
+// a result: the execution takes it to record the outcome.
+func (s *SchedulerEngine) waiterOf(ref RemoteRunRef) (*remoteWaiter, error) {
+	w, err := s.registeredWaiter(ref)
+	if w != nil || err != nil {
+		return w, err
+	}
+	lock := s.jobLock(ref.JobID)
+	lock.Lock()
+	defer lock.Unlock()
+	return s.registeredWaiter(ref)
+}
+
+// registeredWaiter is the waiter registered for the run ref names, or nil
+// when the job has none or it waits on another run.
+func (s *SchedulerEngine) registeredWaiter(ref RemoteRunRef) (*remoteWaiter, error) {
+	v, ok := s.remoteRuns.Load(runKey{TenantID: ref.TenantID, JobID: ref.JobID})
+	if !ok {
+		return nil, nil
+	}
+	w, ok := v.(*remoteWaiter)
+	if !ok {
+		return nil, fmt.Errorf("scheduler: open remote run of job %d is a %T, not a *remoteWaiter", ref.JobID, v)
+	}
+	if !w.ref.same(ref) {
+		return nil, nil
+	}
+	return w, nil
 }
 
 // completeRemoteRunElsewhere concludes a run another node fired. Only a

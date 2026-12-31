@@ -5,7 +5,7 @@
 
 ## Scope
 
-One command checks a built package against the contracts: manifest validity, a permission on every method, namespaces respected, refusal outside the grant, call-context propagation, restart and upgrade behaviour, and an uninstall that leaves nothing.
+One command checks a built package against the contracts: manifest validity, a permission on every method, namespaces respected, refusal outside the grant, call-context checks, deadlines, and a restart. An upgrade and a removal are proven by rows `plugin-lifecycle` and `plugin-data`, which hold them in the host.
 
 ## Acceptance
 
