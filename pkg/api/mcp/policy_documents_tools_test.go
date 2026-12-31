@@ -301,6 +301,8 @@ func TestPolicyDocumentTools_ErrorsAreClassified(t *testing.T) {
 		{policy.ErrInvalidSpec, mcptransport.MCPInvalidInput},
 		{policy.ErrUnknownKind, mcptransport.MCPInvalidInput},
 		{policy.ErrWrongTenant, mcptransport.MCPPermissionDenied},
+		{policy.ErrOwnedKind, mcptransport.MCPPermissionDenied},
+		{policy.ErrSystemKind, mcptransport.MCPPermissionDenied},
 		{documents.ErrUnavailable, mcptransport.MCPServiceUnavailable},
 	}
 	ctx := tenantctx.WithTenant(context.Background(), "acme")
