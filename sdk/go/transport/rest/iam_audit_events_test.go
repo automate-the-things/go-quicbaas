@@ -246,3 +246,71 @@ func TestAuditGetEscapesItsValues(t *testing.T) {
 	assert.Equal(t, "/api/v1/iam/audit/evt 1?tenant_id=t2#z", (*requests)[0].Path)
 	assert.Equal(t, url.Values{"tenant_id": {"t 1&x=y"}}, (*requests)[0].Query())
 }
+
+// auditCategories is the category of each event type the SDK can record.
+var auditCategories = map[iam.AuditEventType]serveriam.AuditCategory{
+	iam.AuditEventTypeAuthentication:   serveriam.AuditCategoryAuthentication,
+	iam.AuditEventTypeMFA:              serveriam.AuditCategoryAuthentication,
+	iam.AuditEventTypeSession:          serveriam.AuditCategoryAuthentication,
+	iam.AuditEventTypeAuthorization:    serveriam.AuditCategoryAuthorization,
+	iam.AuditEventTypePolicyChange:     serveriam.AuditCategoryAuthorization,
+	iam.AuditEventTypeUserManagement:   serveriam.AuditCategoryAdministration,
+	iam.AuditEventTypeRoleManagement:   serveriam.AuditCategoryAdministration,
+	iam.AuditEventTypeTenant:           serveriam.AuditCategoryAdministration,
+	iam.AuditEventTypeApplication:      serveriam.AuditCategoryAdministration,
+	iam.AuditEventTypeKeyUse:           serveriam.AuditCategorySecurity,
+	iam.AuditEventTypePolicyManagement: serveriam.AuditCategorySecurity,
+	iam.AuditEventTypeDataAccess:       serveriam.AuditCategorySecurity,
+	iam.AuditEventTypeConfiguration:    serveriam.AuditCategorySecurity,
+	iam.AuditEventTypeSystem:           serveriam.AuditCategorySecurity,
+	iam.AuditEventTypeGDPR:             serveriam.AuditCategorySecurity,
+	iam.AuditEventTypeAdmin:            serveriam.AuditCategorySecurity,
+}
+
+func TestRecordedAuditEventCategory(t *testing.T) {
+	for eventType := iam.AuditEventType(0); eventType.String() != "unknown"; eventType++ {
+		t.Run(eventType.String(), func(t *testing.T) {
+			want, ok := auditCategories[eventType]
+			require.True(t, ok, "no case covers the event type")
+			sent := sdkAuditEventToServerWire(&iam.AuditEvent{EventType: eventType})
+			assert.Equal(t, eventType.String(), sent["event_type"])
+			assert.Equal(t, string(want), sent["category"])
+		})
+	}
+}
+
+// A recorded event is sent with the category that a query for it sends.
+func TestRecordedAuditEventMatchesCategoryQuery(t *testing.T) {
+	var recorded struct {
+		Event serveriam.AuditEvent `json:"event"`
+	}
+	var queried string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		reply := `{"events":[],"total":0}`
+		if r.Method == http.MethodPost {
+			if err := json.NewDecoder(r.Body).Decode(&recorded); err != nil {
+				t.Errorf("decode the recorded event: %v", err)
+			}
+			reply = `{"event_id":"evt-1"}`
+		} else {
+			queried = r.URL.Query().Get("category")
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if _, err := w.Write([]byte(reply)); err != nil {
+			t.Errorf("write reply: %v", err)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	client := iam.NewAuditClient(newTestTransport(t, srv))
+
+	_, err := client.Record(context.Background(), &iam.AuditEvent{
+		TenantID: auditTestTenant, EventType: iam.AuditEventTypeRoleManagement, Action: "role.assign",
+	})
+	require.NoError(t, err)
+	_, err = client.Query(context.Background(), &iam.AuditFilter{
+		TenantID: auditTestTenant, Categories: []string{"administration"},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "administration", queried)
+	assert.Equal(t, queried, string(recorded.Event.Category))
+}

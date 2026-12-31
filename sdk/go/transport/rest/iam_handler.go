@@ -33,6 +33,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/internal/bodysecret"
 	sdktransport "github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport/internal/auditcategory"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport/internal/graceperiod"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport/internal/iamlist"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport/internal/policyloaderror"
@@ -896,7 +897,7 @@ func sdkAuditEventToServerWire(e *iam.AuditEvent) map[string]interface{} {
 		"id":         e.ID,
 		"tenant_id":  e.TenantID,
 		"event_type": e.EventType.String(),
-		"category":   e.EventType.String(),
+		"category":   auditcategory.ForEventType(e.EventType.String()),
 		"action":     e.Action,
 		"outcome":    e.Outcome.String(),
 	}
