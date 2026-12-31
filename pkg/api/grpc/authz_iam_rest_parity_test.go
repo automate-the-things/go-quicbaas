@@ -100,8 +100,17 @@ func TestIAMRESTParityGRPCResourceAndAction(t *testing.T) {
 	requireGRPCGrants(t, iamRESTParityGrants)
 }
 
+// TestIAMRESTParityGRPCAuthorization drives the verbs one grant admits.
+// GetExportStatus takes two on every request, so
+// TestGetExportStatusGRPC_NeedsBothGrants drives it instead.
 func TestIAMRESTParityGRPCAuthorization(t *testing.T) {
-	requireGRPCGrantEnforced(t, iamRESTParityGrants)
+	oneGrant := make(map[string]methodPermission, len(iamRESTParityGrants))
+	for method, grant := range iamRESTParityGrants {
+		if method != "/quicbaas.iam.v1.IAMService/GetExportStatus" {
+			oneGrant[method] = grant
+		}
+	}
+	requireGRPCGrantEnforced(t, oneGrant)
 }
 
 // TestIAMGRPCErasureVerbsStayUnmapped pins GenerateExport, ProcessDeletion
