@@ -426,12 +426,18 @@ election interrupts answers `503`, and the ID is kept: send the same request
 again and it finishes the tenant. Until then the tenant is listed with
 `provisioning.state` `unfinished` (or `rolling-back`, once its rollback has
 started), and reading it, updating it or creating anything in it answers `409`.
-It does not expire: it stays until the request is repeated or `DELETE` removes
-it. A retry with any changed option, `settings` included, is refused with
-`409`, and so are a creation whose rollback has started and a second request
-sent while the first still runs. Any other failure of a create, once the engine
-tenant exists, rolls it back and retires the ID, as deleting a tenant does; a
-create that reuses a retired ID answers `409`.
+It stays until the request is repeated or `DELETE` removes it. Only a leader
+election keeps the ID: a create that its caller cancels, or whose deadline
+passes, is rolled back like any other failure. While another request is still
+creating the tenant, on any node, a repeated create and a `DELETE` both answer
+`409`; send them again later. A request holds its creation for at most five
+minutes, so after the node that ran it was lost the `409` can last that long.
+A retry with any changed option, `settings` included, is refused with `409`,
+and so is a creation whose rollback has started. Any other failure of a create
+rolls it back. When the engine tenant had been made, the rollback deletes it
+and the ID is retired, as deleting a tenant does; a create that reuses a
+retired ID answers `409`. When the engine refused to create it, the ID stays
+free.
 
 **Engine tenants.** The engine tenant is created under a name that belongs to
 this creation alone, and it is given the requested name once the tenant

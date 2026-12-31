@@ -12,3 +12,9 @@
   another tenant answers `409` and leaves it untouched. A `DELETE` of an ID
   that has no tenant record answers `404` without touching the engine, and a
   `DELETE` marks the tenant `deleting` and removes its record last (#3010).
+- A repeated tenant create or a `DELETE` answers `409` while another request,
+  on any node, is still creating the tenant; after a node was lost this can
+  last up to five minutes. Only a leader election keeps the ID: a cancelled
+  create is rolled back, and a create the engine refuses leaves the ID free.
+  A create whose last write landed although a leader election hid the answer
+  returns the tenant (#3010).
