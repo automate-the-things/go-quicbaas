@@ -16,6 +16,7 @@ package server
 import (
 	"context"
 	"errors"
+	"maps"
 	"slices"
 	"strings"
 
@@ -37,9 +38,9 @@ import (
 // tenant's signal_recipients become one channel, sent from the one account in
 // sdlc.first_responder.signal. Every delivery asks the permission system
 // first: a recipient's QuicBaaS subject must hold sdlc:read in the tenant on
-// the roles stored on its user record now, and its account must be one that
-// may log in, so a revoked role or a suspended account stops the messages
-// without a config change.
+// the roles and attributes stored on its user record now, and its account must
+// be one that may log in, so a revoked role, an attribute policy that denies it
+// or a suspended account stops the messages without a config change.
 //
 // The Signal client is composed by the daemon, not here: pkg/server is linked
 // into the QuicBaaS SDK (its embedded server), and the SDK's consumers must
@@ -47,11 +48,11 @@ import (
 // with pkg/signalbridge/firstresponder; without it a configuration that lists
 // signal_recipients is refused with errSDLCNoSignalNotifier.
 
-// SDLCRecipientRoleResolver reads the roles a subject holds in a tenant now,
-// as stored on its user record. An unknown subject, and an account that may
-// not log in, hold no roles.
+// SDLCRecipientRoleResolver reads the roles and the attributes a subject holds
+// in a tenant now, as stored on its user record. An unknown subject, and an
+// account that may not log in, hold neither.
 type SDLCRecipientRoleResolver interface {
-	RecipientRoles(ctx context.Context, tenantID, subjectID string) ([]string, error)
+	RecipientGrants(ctx context.Context, tenantID, subjectID string) (roles []string, attributes map[string]string, err error)
 }
 
 // SDLCSignalNotifier sends the first responder's notifications over Signal.
@@ -66,8 +67,8 @@ type SDLCSignalNotifier interface {
 
 // SDLCSignalNotifierOpener opens the notifier that sends from the account in
 // cfg. authorizer is the node's composed RBAC and ABAC authorizer and roles
-// reads a recipient's stored roles: together they decide who may receive a
-// tenant's notifications.
+// reads a recipient's stored roles and attributes: together they decide who
+// may receive a tenant's notifications.
 type SDLCSignalNotifierOpener func(ctx context.Context, cfg config.SDLCFirstResponderSignal, authorizer qrdbsdk.Authorizer,
 	roles SDLCRecipientRoleResolver, log interfaces.Logger) (SDLCSignalNotifier, error)
 
@@ -98,7 +99,7 @@ func usesSDLCSignal(cfg config.SDLCFirstResponder) bool {
 
 // openSDLCSignalNotifier opens the composed Signal notifier for the account in
 // cfg. Its recipients are decided by the node's composed RBAC and ABAC
-// authorizer on the roles stored on their user records.
+// authorizer on the roles and attributes stored on their user records.
 func (s *Server) openSDLCSignalNotifier(ctx context.Context, cfg config.SDLCFirstResponderSignal) (SDLCSignalNotifier, error) {
 	if openSDLCSignal == nil {
 		return nil, errSDLCNoSignalNotifier
@@ -122,21 +123,30 @@ func (f lazyNodeAuthorizer) Authorize(ctx context.Context, identity *qrdbsdk.Ide
 	return authz.Authorize(ctx, identity, resource, action)
 }
 
-// identityStoreRecipientRoles reads a recipient's roles from its user record:
-// a subject with "@" is the email the user logs in with, any other a
-// username. An unknown subject, and an account that may not log in, hold no
-// roles.
+// recipientSourceAttribute marks every recipient's attributes. go-qrdb turns
+// an empty attribute map into a namespace in which every attribute counts as
+// present; the constant entry keeps a missing attribute missing, so a policy
+// that denies on absence denies a user with no attributes.
+const (
+	recipientSourceAttribute = "quicbaas.recipient_source"
+	recipientSourceValue     = "user_record"
+)
+
+// identityStoreRecipientRoles reads a recipient's roles and attributes from
+// its user record: a subject with "@" is the email the user logs in with, any
+// other a username. An unknown subject, and an account that may not log in,
+// hold neither.
 type identityStoreRecipientRoles func(context.Context) (*iam.IdentityStore, error)
 
 var errIdentityStoreUnavailable = errors.New("identity store unavailable")
 
-func (f identityStoreRecipientRoles) RecipientRoles(ctx context.Context, tenantID, subjectID string) ([]string, error) {
+func (f identityStoreRecipientRoles) RecipientGrants(ctx context.Context, tenantID, subjectID string) (roles []string, attributes map[string]string, err error) {
 	store, err := f(ctx)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if store == nil {
-		return nil, errIdentityStoreUnavailable
+		return nil, nil, errIdentityStoreUnavailable
 	}
 	var user *iam.User
 	if strings.Contains(subjectID, "@") {
@@ -145,15 +155,20 @@ func (f identityStoreRecipientRoles) RecipientRoles(ctx context.Context, tenantI
 		user, err = store.GetUserByUsername(ctx, tenantID, subjectID)
 	}
 	if iam.IsUserNotFound(err) {
-		return nil, nil
+		return nil, nil, nil
 	}
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if user == nil || !user.CanAuthenticate() {
-		return nil, nil
+		return nil, nil, nil
 	}
-	return slices.Clone(user.Roles), nil
+	attributes = maps.Clone(user.Attributes)
+	if attributes == nil {
+		attributes = make(map[string]string, 1)
+	}
+	attributes[recipientSourceAttribute] = recipientSourceValue
+	return slices.Clone(user.Roles), attributes, nil
 }
 
 // sdlcIdentityStore is the node's identity store, for the recipient check.

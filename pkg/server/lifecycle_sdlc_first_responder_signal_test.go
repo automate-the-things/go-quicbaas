@@ -1,3 +1,5 @@
+//go:build !integration || rest
+
 // Copyright (c) 2026 Jeremy Hahn
 // Copyright (c) 2026 Automate The Things, LLC
 //
@@ -17,7 +19,6 @@ import (
 	"context"
 	"errors"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -25,44 +26,15 @@ import (
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
-	"github.com/jeremyhahn/go-quicbaas/pkg/notify"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	quicbaaspermission "github.com/jeremyhahn/go-quicbaas/pkg/permission"
 	"github.com/jeremyhahn/go-quicbaas/pkg/sdlc"
-	"github.com/jeremyhahn/go-quicbaas/pkg/signalbridge"
 	"github.com/jeremyhahn/go-quicbaas/pkg/signalbridge/firstresponder"
 )
-
-// recordingSignal is a Signal sender that records each message it is asked
-// to send.
-type recordingSignal struct {
-	mu   sync.Mutex
-	sent []signalbridge.OutboundMessage
-}
-
-func (r *recordingSignal) Send(_ context.Context, msg signalbridge.OutboundMessage) error {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.sent = append(r.sent, msg)
-	return nil
-}
-
-func (r *recordingSignal) messages() []signalbridge.OutboundMessage {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return append([]signalbridge.OutboundMessage(nil), r.sent...)
-}
-
-// withSDLCSignalNotifier composes open as the Signal notifier for the test.
-// The composition is process-wide, so the test does not run in parallel.
-func withSDLCSignalNotifier(t *testing.T, open SDLCSignalNotifierOpener) {
-	t.Helper()
-	previous := SetSDLCSignalNotifierOpener(open)
-	t.Cleanup(func() { SetSDLCSignalNotifierOpener(previous) })
-}
 
 // openRealSignalNotifier opens the notifier quicbaasd composes.
 func openRealSignalNotifier(ctx context.Context, cfg config.SDLCFirstResponderSignal, authorizer qrdbsdk.Authorizer,
@@ -72,29 +44,6 @@ func openRealSignalNotifier(ctx context.Context, cfg config.SDLCFirstResponderSi
 		return nil, err
 	}
 	return notifier, nil
-}
-
-// openSignalOver opens s's notifier through the seam, over the real channel
-// and the real recipient authorizer with sender in place of go-signal. The
-// second result is a recipient authorizer over what the server handed the
-// opener, to ask directly.
-func openSignalOver(t *testing.T, s *Server, sender signalbridge.NotifySender) (SDLCSignalNotifier, notify.RecipientAuthorizer) {
-	t.Helper()
-	var recipients notify.RecipientAuthorizer
-	withSDLCSignalNotifier(t, func(_ context.Context, _ config.SDLCFirstResponderSignal, authorizer qrdbsdk.Authorizer,
-		roles SDLCRecipientRoleResolver, _ interfaces.Logger) (SDLCSignalNotifier, error) {
-		permission, err := signalbridge.NewPermissionRecipientAuthorizer(signalbridge.PermissionRecipientAuthorizerConfig{
-			Authorizer: authorizer, Roles: roles,
-		})
-		if err != nil {
-			return nil, err
-		}
-		recipients = permission
-		return firstresponder.New(sender, authorizer, roles)
-	})
-	notifier, err := s.openSDLCSignalNotifier(context.Background(), config.SDLCFirstResponderSignal{})
-	require.NoError(t, err)
-	return notifier, recipients
 }
 
 // sdlcReaderRole is a role granting sdlc:read, defined on the fixture node.
@@ -233,17 +182,151 @@ func TestSDLCRecipientAuthorizer_UndecidedBeforeTheNodeAuthorizer(t *testing.T) 
 
 func TestIdentityStoreRecipientRoles(t *testing.T) {
 	f := signalRecipientsFixture(t)
-	roles := identityStoreRecipientRoles(f.s.sdlcIdentityStore)
+	grants := identityStoreRecipientRoles(f.s.sdlcIdentityStore)
 	ctx := context.Background()
-	for subject, want := range map[string]int{"operator": 1, "operator@example.test": 1, "viewer": 0, "held": 0, "ghost": 0} {
-		got, err := roles.RecipientRoles(ctx, "acme", subject)
-		if err != nil || len(got) != want {
-			t.Fatalf("%s: roles %v, err %v; want %d role(s)", subject, got, err, want)
+	source := map[string]string{"quicbaas.recipient_source": "user_record"}
+	for subject, want := range map[string]struct {
+		roles      int
+		attributes map[string]string
+	}{
+		"operator":              {1, source},
+		"operator@example.test": {1, source},
+		"viewer":                {0, source},
+		"bob":                   {0, map[string]string{"department": "eng", "quicbaas.recipient_source": "user_record"}},
+		"held":                  {0, nil},
+		"ghost":                 {0, nil},
+	} {
+		roles, attributes, err := grants.RecipientGrants(ctx, "acme", subject)
+		if err != nil || len(roles) != want.roles {
+			t.Fatalf("%s: roles %v, err %v; want %d role(s)", subject, roles, err, want.roles)
 		}
+		require.Equal(t, want.attributes, attributes, "attributes of %s", subject)
 	}
+
+	// The answer is the caller's own: neither the entry added to it nor a
+	// change the caller makes reaches the stored user.
+	_, attributes, err := grants.RecipientGrants(ctx, "acme", "bob")
+	require.NoError(t, err)
+	attributes["department"] = "finance"
+	bob, err := f.store.GetUserByUsername(ctx, "acme", "bob")
+	require.NoError(t, err)
+	require.Equal(t, map[string]string{"department": "eng"}, bob.Attributes)
+
 	unavailable := identityStoreRecipientRoles((&Server{}).sdlcIdentityStore)
-	if _, err := unavailable.RecipientRoles(ctx, "acme", "operator"); err == nil {
+	if _, _, err := unavailable.RecipientGrants(ctx, "acme", "operator"); err == nil {
 		t.Fatal("a node with no identity store answered, want an error")
+	}
+}
+
+// createReader stores a user of "acme" that holds the sdlc-reader role and
+// the given attributes, and returns its ID.
+func createReader(t *testing.T, f attributeDenyFixture, name string, attributes map[string]string) uint64 {
+	t.Helper()
+	user, err := f.store.CreateUser(context.Background(), "acme", iam.CreateUserOptions{
+		Username: name, Name: name, Email: name + "@example.test",
+		Roles: []string{sdlcReaderRole}, Attributes: attributes, Lifecycle: iam.LifecycleActive,
+	})
+	require.NoError(t, err)
+	return user.ID
+}
+
+// addSDLCDeny denies every action on sdlc in "acme" to the subjects selected,
+// when the conditions hold. A reload replaces the node's whole policy set, so
+// the fixture's own policies are loaded again beside it.
+func addSDLCDeny(t *testing.T, f attributeDenyFixture, subjects iam.SubjectSelector, when ...iam.Condition) {
+	t.Helper()
+	denyFinance := abacTestPolicy("deny-finance", "acme", "", "kv", iam.EffectDeny)
+	denyFinance.Spec.Subjects = iam.SubjectSelector{Match: map[string]interface{}{"user_attrs.department": "finance"}}
+	denyFinance.Spec.Rules[0].Resources = []string{"kv", "kv/**"}
+	denySDLC := abacTestPolicy("deny-sdlc", "acme", "", "sdlc", iam.EffectDeny)
+	denySDLC.Spec.Subjects = subjects
+	denySDLC.Spec.Rules[0].When = when
+	var policies []*qrdbsdk.ABACPolicy
+	for _, p := range []*iam.Policy{
+		abacTestPolicy("grant-alice", "acme", "alice", "kv/**", iam.EffectAllow),
+		abacTestPolicy("grant-bob", "acme", "bob", "kv/**", iam.EffectAllow),
+		abacTestPolicy("grant-bob-kv", "acme", "bob", "kv", iam.EffectAllow),
+		denyFinance,
+		denySDLC,
+	} {
+		policy, err := policyToABAC(p)
+		require.NoError(t, err)
+		policies = append(policies, policy)
+	}
+	require.NoError(t, f.s.qrdbNode.ABACPolicyReloader().Reload(policies))
+}
+
+// sweepSignalOnce announces one item of "acme" over Signal to the subjects,
+// each at the ACI "aci-<subject>", and returns the ACIs that received it.
+func sweepSignalOnce(t *testing.T, f attributeDenyFixture, subjects ...string) []string {
+	t.Helper()
+	signal := &recordingSignal{}
+	notifier, _ := openSignalOver(t, f.s, signal)
+	var recipients []config.SDLCFirstResponderSignalRecipient
+	for _, subject := range subjects {
+		recipients = append(recipients, config.SDLCFirstResponderSignalRecipient{ACI: "aci-" + subject, Subject: subject})
+	}
+	responders, err := newSDLCFirstResponders(
+		config.SDLCFirstResponder{Enabled: true, Interval: time.Hour, Tenants: []config.SDLCFirstResponderTenant{
+			{TenantID: "acme", SignalRecipients: recipients},
+		}},
+		sdlcFirstResponderDeps{Signal: notifier, Attention: &responderInbox{items: map[string][]*sdlc.AttentionItem{
+			"acme": {parkedItem("task-1", "the deploy needs a ruling")},
+		}}})
+	require.NoError(t, err)
+	_, err = responders["acme"].Sweep(context.Background(), "acme")
+	require.NoError(t, err)
+	var got []string
+	for _, msg := range signal.messages() {
+		got = append(got, msg.ConversationID)
+	}
+	return got
+}
+
+// inboxCheck asks the server's own check for sdlc:read, as a request to the
+// inbox does, for the user with this ID on its stored roles and attributes.
+func inboxCheck(f attributeDenyFixture, name string, userID uint64) error {
+	identity := auth.MarkTokenSubject(&qrdbsdk.Identity{Subject: name, TenantID: "acme"}, userID)
+	return (&qrdbGRPCRBACAuthorizer{server: f.s}).Authorize(
+		qrdbsdk.ContextWithTenant(context.Background(), "acme"), identity, "sdlc", "read")
+}
+
+// TestSDLCFirstResponders_AttributePolicyStopsSignal proves the recipient
+// check sees the user's stored attributes: a user the inbox refuses because of
+// its department gets no Signal message, and a user of another department does.
+func TestSDLCFirstResponders_AttributePolicyStopsSignal(t *testing.T) {
+	f := signalRecipientsFixture(t)
+	finID := createReader(t, f, "fin", map[string]string{"department": "finance"})
+	devID := createReader(t, f, "dev", map[string]string{"department": "eng"})
+	require.ElementsMatch(t, []string{"aci-fin", "aci-dev"}, sweepSignalOnce(t, f, "fin", "dev"),
+		"both hold sdlc:read before the policy")
+
+	addSDLCDeny(t, f, iam.SubjectSelector{Match: map[string]interface{}{"user_attrs.department": "finance"}})
+	err := inboxCheck(f, "fin", finID)
+	require.Error(t, err)
+	require.True(t, isQRDBDenial(err), "the inbox refuses fin with a denial: %v", err)
+	require.NoError(t, inboxCheck(f, "dev", devID))
+	require.Equal(t, []string{"aci-dev"}, sweepSignalOnce(t, f, "fin", "dev"))
+}
+
+// TestSDLCFirstResponders_MissingAttributePolicyStopsSignal proves a policy
+// that denies when an attribute does not exist stops a user whose record holds
+// no attributes at all, and leaves that record as it is.
+func TestSDLCFirstResponders_MissingAttributePolicyStopsSignal(t *testing.T) {
+	f := signalRecipientsFixture(t)
+	createReader(t, f, "blank", map[string]string{})
+	createReader(t, f, "cleared", map[string]string{"clearance": "ops"})
+	require.ElementsMatch(t, []string{"aci-blank", "aci-cleared"}, sweepSignalOnce(t, f, "blank", "cleared"),
+		"both hold sdlc:read before the policy")
+
+	addSDLCDeny(t, f, iam.SubjectSelector{Any: true}, iam.Condition{Expression: "subject.user_attrs.clearance notexists"})
+	require.Equal(t, []string{"aci-cleared"}, sweepSignalOnce(t, f, "blank", "cleared"))
+
+	for name, want := range map[string]map[string]string{"blank": nil, "cleared": {"clearance": "ops"}} {
+		user, err := f.store.GetUserByUsername(context.Background(), "acme", name)
+		require.NoError(t, err)
+		require.Len(t, user.Attributes, len(want), "stored attributes of %s", name)
+		require.NotContains(t, user.Attributes, recipientSourceAttribute)
 	}
 }
 

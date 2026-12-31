@@ -20,14 +20,21 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	"github.com/stretchr/testify/require"
+
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
+	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
 	"github.com/jeremyhahn/go-quicbaas/pkg/notify"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/sdlc"
+	"github.com/jeremyhahn/go-quicbaas/pkg/signalbridge"
+	"github.com/jeremyhahn/go-quicbaas/pkg/signalbridge/firstresponder"
 )
 
 // responderInbox is an attention inbox holding the given items per tenant.
@@ -223,6 +230,57 @@ func TestSDLCFirstResponders_SweepEachTenantThroughTheTenantGuard(t *testing.T) 
 			t.Errorf("%s's Slack got %q, want its own task %q", tenantID, body, subjects[tenantID])
 		}
 	}
+}
+
+// recordingSignal is a Signal sender that records each message it is asked
+// to send.
+type recordingSignal struct {
+	mu   sync.Mutex
+	sent []signalbridge.OutboundMessage
+}
+
+func (r *recordingSignal) Send(_ context.Context, msg signalbridge.OutboundMessage) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.sent = append(r.sent, msg)
+	return nil
+}
+
+func (r *recordingSignal) messages() []signalbridge.OutboundMessage {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]signalbridge.OutboundMessage(nil), r.sent...)
+}
+
+// withSDLCSignalNotifier composes open as the Signal notifier for the test.
+// The composition is process-wide, so the test does not run in parallel.
+func withSDLCSignalNotifier(t *testing.T, open SDLCSignalNotifierOpener) {
+	t.Helper()
+	previous := SetSDLCSignalNotifierOpener(open)
+	t.Cleanup(func() { SetSDLCSignalNotifierOpener(previous) })
+}
+
+// openSignalOver opens s's notifier through the seam, over the real channel
+// and the real recipient authorizer with sender in place of go-signal. The
+// second result is a recipient authorizer over what the server handed the
+// opener, to ask directly.
+func openSignalOver(t *testing.T, s *Server, sender signalbridge.NotifySender) (SDLCSignalNotifier, notify.RecipientAuthorizer) {
+	t.Helper()
+	var recipients notify.RecipientAuthorizer
+	withSDLCSignalNotifier(t, func(_ context.Context, _ config.SDLCFirstResponderSignal, authorizer qrdbsdk.Authorizer,
+		roles SDLCRecipientRoleResolver, _ interfaces.Logger) (SDLCSignalNotifier, error) {
+		permission, err := signalbridge.NewPermissionRecipientAuthorizer(signalbridge.PermissionRecipientAuthorizerConfig{
+			Authorizer: authorizer, Roles: roles,
+		})
+		if err != nil {
+			return nil, err
+		}
+		recipients = permission
+		return firstresponder.New(sender, authorizer, roles)
+	})
+	notifier, err := s.openSDLCSignalNotifier(context.Background(), config.SDLCFirstResponderSignal{})
+	require.NoError(t, err)
+	return notifier, recipients
 }
 
 func TestNewSDLCFirstResponders_Refuses(t *testing.T) {

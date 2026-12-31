@@ -36,8 +36,8 @@ func (denyEveryone) Authorize(context.Context, *qrdbsdk.Identity, string, string
 	return &qrdbsdk.PermissionDeniedError{}
 }
 
-func (denyEveryone) RecipientRoles(context.Context, string, string) ([]string, error) {
-	return nil, nil
+func (denyEveryone) RecipientGrants(context.Context, string, string) (roles []string, attributes map[string]string, err error) {
+	return nil, nil, nil
 }
 
 // TestSignalNotifier_ComposedInTheDaemon proves the daemon composes the first

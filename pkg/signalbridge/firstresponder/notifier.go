@@ -16,7 +16,8 @@
 // sdlc.first_responder.signal and builds each tenant's channel from its
 // signal_recipients. Every delivery asks the permission system first: a
 // recipient's QuicBaaS subject must hold sdlc:read in the tenant on its stored
-// roles now, so a revoked role stops the messages without a config change.
+// roles and attributes now, so a revoked role, or an attribute policy that
+// denies it, stops the messages without a config change.
 //
 // quicbaasd composes the Notifier into pkg/server, which does not import this
 // package: the Go SDK links pkg/server and must not link the Signal bridge.
@@ -50,7 +51,8 @@ type Notifier struct {
 
 // Open logs in as the registered account in cfg.StatePath and returns the
 // notifier that sends from it. authorizer is the node's composed RBAC and ABAC
-// authorizer and roles reads a recipient's stored roles; both are required.
+// authorizer and roles reads a recipient's stored roles and attributes; both
+// are required.
 // Close the notifier when done.
 func Open(ctx context.Context, cfg config.SDLCFirstResponderSignal, authorizer qrdbsdk.Authorizer,
 	roles signalbridge.RecipientRoleResolver, log interfaces.Logger) (*Notifier, error) {
