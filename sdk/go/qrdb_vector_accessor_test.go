@@ -20,12 +20,19 @@ import (
 	"time"
 
 	qrdbservice "github.com/jeremyhahn/go-qrdb/pkg/service"
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 
+	qbauth "github.com/jeremyhahn/go-quicbaas/pkg/auth"
+	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport/mcp"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport/rest"
 )
 
 // qvecCall is one vector verb called with an empty request.
@@ -243,7 +250,7 @@ func TestSearchQRDBVector_EmbeddedHandleRefusedAfterClose(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Search().QRDBVector(): %v", err)
 	}
-	ctx := context.Background()
+	ctx := qrdbsdk.ContextWithTenant(context.Background(), "acme")
 	if _, err := vc.DeleteVector(ctx, &qrdbtransport.DeleteVectorRequest{Namespace: "n", ID: 1}); err != nil {
 		t.Fatalf("DeleteVector before Close: %v", err)
 	}
@@ -381,4 +388,338 @@ func TestSearchQRDBVector_QUICReachesHTTP3(t *testing.T) {
 		t.Fatalf("Search().QRDBVector(): %v", err)
 	}
 	storeAndSearchQVec(t, vc, &seen)
+}
+
+// tenantVectorStub records the go-qrdb tenant each DeleteVector runs as.
+type tenantVectorStub struct {
+	qrdbservice.VectorServicer
+	mu      sync.Mutex
+	tenants []string
+}
+
+func (s *tenantVectorStub) DeleteVector(ctx context.Context, _ *qrdbservice.DeleteVectorRequest) (*qrdbservice.DeleteVectorResponse, error) {
+	id, _ := qrdbsdk.TenantFromContext(ctx)
+	s.mu.Lock()
+	s.tenants = append(s.tenants, id)
+	s.mu.Unlock()
+	return &qrdbservice.DeleteVectorResponse{Success: true}, nil
+}
+
+func (s *tenantVectorStub) seen() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]string(nil), s.tenants...)
+}
+
+// embeddedTenantVector returns an embedded vector handle over stub, built
+// with WithTenant(tenant) when tenant is not empty.
+func embeddedTenantVector(t *testing.T, stub *tenantVectorStub, tenant string) QRDBVectorClient {
+	t.Helper()
+	c := buildEmbeddedQRDBClient(t, QRDBEmbeddedServicers{KV: stubKVService{}, Admin: stubAdminService{}, Vector: stub})
+	if tenant != "" {
+		if err := WithTenant(tenant)(c.opts); err != nil {
+			t.Fatalf("WithTenant: %v", err)
+		}
+	}
+	t.Cleanup(func() { _ = c.Close() })
+	vc, err := c.Search().QRDBVector()
+	if err != nil {
+		t.Fatalf("Search().QRDBVector(): %v", err)
+	}
+	return vc
+}
+
+// TestSearchQRDBVector_EmbeddedUsesConfiguredTenant pins that an embedded
+// call on a plain context acts for the WithTenant tenant, and that a call
+// whose context binds one tenant acts for that one.
+func TestSearchQRDBVector_EmbeddedUsesConfiguredTenant(t *testing.T) {
+	stub := &tenantVectorStub{}
+	vc := embeddedTenantVector(t, stub, "acme")
+	req := &qrdbtransport.DeleteVectorRequest{Namespace: "n", ID: 1}
+	if _, err := vc.DeleteVector(context.Background(), req); err != nil {
+		t.Fatalf("DeleteVector on a plain context: %v", err)
+	}
+	if _, err := vc.DeleteVector(transport.ContextWithTenant(context.Background(), "acme"), req); err != nil {
+		t.Fatalf("DeleteVector on a context naming the same tenant: %v", err)
+	}
+	if got, want := strings.Join(stub.seen(), ","), "acme,acme"; got != want {
+		t.Errorf("tenants the servicer ran as: got %q, want %q", got, want)
+	}
+}
+
+// TestSearchQRDBVector_EmbeddedConflictingTenantRefused pins that an embedded
+// call whose context names a tenant other than one it already binds, or
+// carries an authenticated identity without a tenant, is refused as
+// forbidden on every verb and never reaches the servicer.
+func TestSearchQRDBVector_EmbeddedConflictingTenantRefused(t *testing.T) {
+	for name, ctx := range map[string]context.Context{
+		"go-qrdb and SDK bindings disagree": transport.ContextWithTenant(
+			qrdbsdk.ContextWithTenant(context.Background(), "acme"), "other"),
+		"identity names another tenant": qrdbsdk.WithIdentity(
+			transport.ContextWithTenant(context.Background(), "acme"),
+			&qrdbsdk.Identity{Subject: "u", TenantID: "other"}),
+		"identity without a tenant": qrdbsdk.WithIdentity(
+			transport.ContextWithTenant(context.Background(), "acme"),
+			&qrdbsdk.Identity{Subject: "u"}),
+	} {
+		t.Run(name, func(t *testing.T) {
+			stub := &tenantVectorStub{}
+			vc := embeddedTenantVector(t, stub, "acme")
+			for _, verb := range everyQVecCall(ctx, vc) {
+				if err := verb.call(); !sdkerrors.IsForbidden(err) {
+					t.Errorf("%s: got %T: %v, want Forbidden", verb.name, err, err)
+				}
+			}
+			if got := stub.seen(); len(got) != 0 {
+				t.Errorf("calls that reached the servicer: %q, want none", got)
+			}
+		})
+	}
+}
+
+// TestSearchQRDBVector_EmbeddedNoTenantRefused pins that an embedded call
+// with neither a WithTenant tenant nor a tenant on its context is refused as
+// invalid input on every verb and never reaches the servicer.
+func TestSearchQRDBVector_EmbeddedNoTenantRefused(t *testing.T) {
+	stub := &tenantVectorStub{}
+	vc := embeddedTenantVector(t, stub, "")
+	for _, verb := range everyQVecCall(context.Background(), vc) {
+		if err := verb.call(); !sdkerrors.IsInvalidInput(err) {
+			t.Errorf("%s: got %T: %v, want InvalidInput", verb.name, err, err)
+		}
+	}
+	if got := stub.seen(); len(got) != 0 {
+		t.Errorf("calls that reached the servicer: %q, want none", got)
+	}
+}
+
+// subjectCtx returns a context carrying an authenticated QuicBaaS subject
+// with the given tenant (none when tenant is empty).
+func subjectCtx(parent context.Context, tenant string) context.Context {
+	return qbauth.SubjectIntoContext(parent, interfaces.Subject{ID: "u-1670", TenantID: tenant, Authenticated: true})
+}
+
+// TestSearchQRDBVector_EmbeddedTenantlessSubjectRefused pins that an
+// authenticated QuicBaaS subject without a tenant never inherits the
+// client's WithTenant default, the system tenant included: every verb is
+// refused as forbidden and none reaches the servicer.
+func TestSearchQRDBVector_EmbeddedTenantlessSubjectRefused(t *testing.T) {
+	for _, tenant := range []string{"acme", "system", ""} {
+		t.Run("WithTenant="+tenant, func(t *testing.T) {
+			stub := &tenantVectorStub{}
+			vc := embeddedTenantVector(t, stub, tenant)
+			for _, verb := range everyQVecCall(subjectCtx(context.Background(), ""), vc) {
+				if err := verb.call(); !sdkerrors.IsForbidden(err) {
+					t.Errorf("%s: got %T: %v, want Forbidden", verb.name, err, err)
+				}
+			}
+			if got := stub.seen(); len(got) != 0 {
+				t.Errorf("calls that reached the servicer: %q, want none", got)
+			}
+		})
+	}
+}
+
+// TestSearchQRDBVector_EmbeddedSubjectTenant pins that an authenticated
+// QuicBaaS subject's tenant is the tenant the call acts for, with or without
+// a WithTenant default; that a tenantless subject on a call that binds its
+// tenant itself acts for that binding; and that a subject whose tenant
+// differs from the call's binding is refused as forbidden.
+func TestSearchQRDBVector_EmbeddedSubjectTenant(t *testing.T) {
+	req := &qrdbtransport.DeleteVectorRequest{Namespace: "n", ID: 1}
+	for _, tc := range []struct {
+		name, def string
+		ctx       context.Context
+		want      string
+	}{
+		{"subject tenant, no default", "", subjectCtx(context.Background(), "globex"), "globex"},
+		{"subject tenant over the default", "acme", subjectCtx(context.Background(), "globex"), "globex"},
+		{"subject and binding agree", "acme", subjectCtx(transport.ContextWithTenant(context.Background(), "globex"), "globex"), "globex"},
+		{"tenantless subject, call binds its tenant", "acme", subjectCtx(qrdbsdk.ContextWithTenant(context.Background(), "globex"), ""), "globex"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stub := &tenantVectorStub{}
+			vc := embeddedTenantVector(t, stub, tc.def)
+			if _, err := vc.DeleteVector(tc.ctx, req); err != nil {
+				t.Fatalf("DeleteVector: %v", err)
+			}
+			if got := strings.Join(stub.seen(), ","); got != tc.want {
+				t.Errorf("tenants the servicer ran as: got %q, want %q", got, tc.want)
+			}
+		})
+	}
+	for name, ctx := range map[string]context.Context{
+		"subject and SDK binding disagree":     subjectCtx(transport.ContextWithTenant(context.Background(), "acme"), "globex"),
+		"subject and go-qrdb binding disagree": subjectCtx(qrdbsdk.ContextWithTenant(context.Background(), "acme"), "globex"),
+		"subject and identity disagree": subjectCtx(qrdbsdk.WithIdentity(context.Background(),
+			&qrdbsdk.Identity{Subject: "u", TenantID: "acme"}), "globex"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			stub := &tenantVectorStub{}
+			vc := embeddedTenantVector(t, stub, "acme")
+			for _, verb := range everyQVecCall(ctx, vc) {
+				if err := verb.call(); !sdkerrors.IsForbidden(err) {
+					t.Errorf("%s: got %T: %v, want Forbidden", verb.name, err, err)
+				}
+			}
+			if got := stub.seen(); len(got) != 0 {
+				t.Errorf("calls that reached the servicer: %q, want none", got)
+			}
+		})
+	}
+}
+
+// TestSearchQRDBVector_EmbeddedClosedBeforeTenant pins that a handle used
+// after Client.Close() reports *transport.ClosedError on every verb even
+// when its context would be refused for its tenant: a plain context on a
+// client without a default, conflicting bindings, and a tenantless subject.
+func TestSearchQRDBVector_EmbeddedClosedBeforeTenant(t *testing.T) {
+	stub := &tenantVectorStub{}
+	c := buildEmbeddedQRDBClient(t, QRDBEmbeddedServicers{KV: stubKVService{}, Admin: stubAdminService{}, Vector: stub})
+	vc, err := c.Search().QRDBVector()
+	if err != nil {
+		t.Fatalf("Search().QRDBVector(): %v", err)
+	}
+	if err := c.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	for name, ctx := range map[string]context.Context{
+		"plain context": context.Background(),
+		"conflicting bindings": transport.ContextWithTenant(
+			qrdbsdk.ContextWithTenant(context.Background(), "acme"), "other"),
+		"tenantless subject": subjectCtx(context.Background(), ""),
+	} {
+		for _, verb := range everyQVecCall(ctx, vc) {
+			if err := verb.call(); !errors.As(err, new(*qrdbtransport.ClosedError)) {
+				t.Errorf("%s, %s after Close: got %T: %v, want a *transport.ClosedError", name, verb.name, err, err)
+			}
+		}
+	}
+	if got := stub.seen(); len(got) != 0 {
+		t.Errorf("calls that reached the servicer: %q, want none", got)
+	}
+}
+
+// TestSearchQRDBVector_GRPC_ReplacesCallerBearer pins that a context already
+// carrying another session's bearer sends only the configured one, keeps its
+// other metadata, and is itself left unchanged.
+func TestSearchQRDBVector_GRPC_ReplacesCallerBearer(t *testing.T) {
+	addr, rec := startQTSRecorder(t)
+	vc, err := newQTSGRPCClient(t, addr, WithAuthToken("t-1670")).Search().QRDBVector()
+	if err != nil {
+		t.Fatalf("QRDBVector: %v", err)
+	}
+	ctx := metadata.AppendToOutgoingContext(context.Background(),
+		"authorization", "Bearer other-session", "x-request-id", "r-1")
+	for _, verb := range everyQVecCall(ctx, vc) {
+		before := len(rec.snapshot())
+		if err := verb.call(); err == nil {
+			t.Errorf("%s against the recorder succeeded, want Unimplemented", verb.name)
+		}
+		calls := rec.snapshot()[before:]
+		if len(calls) == 0 {
+			t.Errorf("%s reached no RPC", verb.name)
+		}
+		for _, call := range calls {
+			if got := strings.Join(call.auth, ","); got != "Bearer t-1670" {
+				t.Errorf("%s authorization = %q, want only %q", call.method, got, "Bearer t-1670")
+			}
+		}
+	}
+	md, _ := metadata.FromOutgoingContext(ctx)
+	if got := strings.Join(md.Get("authorization"), ","); got != "Bearer other-session" {
+		t.Errorf("caller's context authorization = %q, want it unchanged", got)
+	}
+}
+
+// mdVectorStub records the outgoing metadata of each GetVector.
+type mdVectorStub struct {
+	qrdbtransport.VectorClient
+	md metadata.MD
+}
+
+func (s *mdVectorStub) GetVector(ctx context.Context, _ *qrdbtransport.GetVectorRequest) (*qrdbtransport.GetVectorResponse, error) {
+	s.md, _ = metadata.FromOutgoingContext(ctx)
+	return &qrdbtransport.GetVectorResponse{}, nil
+}
+
+// TestQRDBVectorBearer_KeepsOtherMetadata pins that the bearer wrapper sets
+// exactly one authorization value and forwards every other key.
+func TestQRDBVectorBearer_KeepsOtherMetadata(t *testing.T) {
+	stub := &mdVectorStub{}
+	ctx := metadata.NewOutgoingContext(context.Background(), metadata.Pairs(
+		"authorization", "Bearer other-session", "x-request-id", "r-1"))
+	ctx = metadata.AppendToOutgoingContext(ctx, "authorization", "Bearer appended", "x-trace", "t-1")
+	if _, err := newQRDBVectorBearer(stub, "t-1670").GetVector(ctx, &qrdbtransport.GetVectorRequest{}); err != nil {
+		t.Fatalf("GetVector: %v", err)
+	}
+	if got := strings.Join(stub.md.Get("authorization"), ","); got != "Bearer t-1670" {
+		t.Errorf("authorization = %q, want only %q", got, "Bearer t-1670")
+	}
+	for key, want := range map[string]string{"x-request-id": "r-1", "x-trace": "t-1"} {
+		if got := strings.Join(stub.md.Get(key), ","); got != want {
+			t.Errorf("%s = %q, want %q", key, got, want)
+		}
+	}
+	md, _ := metadata.FromOutgoingContext(ctx)
+	if got := strings.Join(md.Get("authorization"), ","); got != "Bearer other-session,Bearer appended" {
+		t.Errorf("caller's context authorization = %q, want it unchanged", got)
+	}
+}
+
+// TestSearchQRDBVector_NewClientWithTransport pins that a transport installed
+// by NewClientWithTransport serves the vector verbs through its own adapter
+// when it is REST or MCP, and is refused before any go-qrdb sub-client is
+// built when it has none.
+func TestSearchQRDBVector_NewClientWithTransport(t *testing.T) {
+	t.Run("rest", func(t *testing.T) {
+		var seen sync.Map
+		srv := httptest.NewTLSServer(qvecStubHandler(t, "", 1, &seen))
+		t.Cleanup(srv.Close)
+		rt, err := rest.New(&transport.Config{Address: srv.URL, TLSConfig: stubTLSConfig(t, srv)})
+		if err != nil {
+			t.Fatalf("rest.New: %v", err)
+		}
+		c := NewClientWithTransport(rt)
+		t.Cleanup(func() { _ = c.Close() })
+		vc, err := c.Search().QRDBVector()
+		if err != nil {
+			t.Fatalf("QRDBVector: %v", err)
+		}
+		if _, ok := vc.(*rest.QRDBVectorClient); !ok {
+			t.Errorf("client is %T, want *rest.QRDBVectorClient", vc)
+		}
+		storeAndSearchQVec(t, vc, &seen)
+	})
+	t.Run("mcp", func(t *testing.T) {
+		mt, err := mcp.New(&transport.Config{Address: "https://127.0.0.1:1"})
+		if err != nil {
+			t.Fatalf("mcp.New: %v", err)
+		}
+		c := NewClientWithTransport(mt)
+		t.Cleanup(func() { _ = c.Close() })
+		vc, err := c.Search().QRDBVector()
+		if err != nil {
+			t.Fatalf("QRDBVector: %v", err)
+		}
+		if _, ok := vc.(*mcp.QRDBVectorClient); !ok {
+			t.Errorf("client is %T, want *mcp.QRDBVectorClient", vc)
+		}
+	})
+	t.Run("addressless injected transport", func(t *testing.T) {
+		c := NewClientWithTransport(&sshRecordingTransport{})
+		t.Cleanup(func() { _ = c.Close() })
+		vc, err := c.Search().QRDBVector()
+		if !sdkerrors.IsInvalidInput(err) {
+			t.Errorf("want InvalidInput, got %T: %v", err, err)
+		}
+		if vc != nil {
+			t.Errorf("want a nil client with the error, got %T", vc)
+		}
+		if inner, ok := c.(*client); !ok {
+			t.Errorf("client is %T, want *client", c)
+		} else if inner.qrdb.client != nil {
+			t.Errorf("a go-qrdb sub-client was built for the injected transport")
+		}
+	})
 }

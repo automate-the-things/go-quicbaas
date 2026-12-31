@@ -43,9 +43,9 @@ type mcpToolExpectation struct {
 	wantTool string
 	// assertArgs runs custom assertions on the decoded tool arguments.
 	assertArgs func(t *testing.T, args map[string]interface{})
-	// result is the JSON object the tool returns inside its text content.
+	// result is the JSON value the tool returns inside its text content.
 	// When toolError is true the result text is surfaced as a tool error.
-	result    map[string]interface{}
+	result    interface{}
 	toolError bool
 	// toolErrorCode, when set, is sent as the tool error's structured
 	// content in the {"code": N} shape the quicbaas server emits.

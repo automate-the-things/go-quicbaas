@@ -20,7 +20,9 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/status"
 
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
@@ -64,6 +66,56 @@ func TestServer_QRDBServiceOnUnixSocket_ServesVectors(t *testing.T) {
 	got, err := vc.GetVector(ctx, &qrdbtransport.GetVectorRequest{Namespace: ns, ID: 7, IncludeVector: true})
 	require.NoError(t, err)
 	require.Equal(t, []float32{1, 0, 0}, got.Vector)
+}
+
+// TestServer_QRDBServiceOnUnixSocket_UnboundVectorRefused proves a socket call
+// with no tenant bound (a certless local caller with authorization off) never
+// reaches the vector service: go-qrdb would read the absent binding as the
+// system tenant. Reads, writes and deletes are refused with
+// PermissionDenied before dispatch; an explicit system binding on the same
+// surface is served (the positive control).
+func TestServer_QRDBServiceOnUnixSocket_UnboundVectorRefused(t *testing.T) {
+	const ns = "row1670-unbound"
+	sysCtx, sys := qrdbUnixDataClient(t, true)
+	createUnixVectorNamespace(sysCtx, t, sys.Vector(), ns)
+	listed, err := sys.Vector().ListNamespaces(sysCtx, &qrdbtransport.ListNamespacesRequest{})
+	require.NoError(t, err, "an explicit system binding is served")
+	require.NotEmpty(t, listed.Namespaces)
+
+	ctx, cl := qrdbUnixDataClient(t, false)
+	vc := cl.Vector()
+	calls := map[string]func() error{
+		"create": func() error {
+			_, err := vc.CreateNamespace(ctx, &qrdbtransport.CreateNamespaceRequest{Namespace: ns, Dimension: 3,
+				DistanceMetric: string(qrdbtransport.DistanceCosine), IndexType: string(qrdbtransport.IndexHNSW)})
+			return err
+		},
+		"list": func() error {
+			_, err := vc.ListNamespaces(ctx, &qrdbtransport.ListNamespacesRequest{})
+			return err
+		},
+		"upsert": func() error {
+			_, err := vc.UpsertVector(ctx, &qrdbtransport.UpsertVectorRequest{Namespace: ns, ID: 1, Vector: []float32{1, 0, 0}})
+			return err
+		},
+		"get": func() error {
+			_, err := vc.GetVector(ctx, &qrdbtransport.GetVectorRequest{Namespace: ns, ID: 1})
+			return err
+		},
+		"search": func() error {
+			_, err := vc.SearchSimilar(ctx, &qrdbtransport.SearchSimilarRequest{Namespace: ns, QueryVector: []float32{1, 0, 0}, K: 1})
+			return err
+		},
+		"delete namespace": func() error {
+			_, err := vc.DeleteNamespace(ctx, &qrdbtransport.DeleteNamespaceRequest{Namespace: ns})
+			return err
+		},
+	}
+	for name, call := range calls {
+		err := call()
+		require.Error(t, err, "%s without a bound tenant", name)
+		require.Equal(t, codes.PermissionDenied, status.Code(err), "%s: %v", name, err)
+	}
 }
 
 // TestServer_QRDBServiceOnUnixSocket_VectorTenantIsolation proves two

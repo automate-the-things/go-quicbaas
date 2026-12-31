@@ -24,10 +24,9 @@ import (
 // Closing references — which issues an open pull request already closes
 // =============================================================================
 //
-// AN ISSUE AN OPEN PULL REQUEST ALREADY CLOSES IS NOT WORK TO ADOPT. On
-// 2026-09-22 pull request #1049 said "Closes #1048". The issue source adopted
-// #1048 anyway, a worker was spawned for it, and that worker opened #1052, a
-// duplicate of the change already under review (go-quicbaas#1054).
+// AN ISSUE AN OPEN PULL REQUEST ALREADY CLOSES IS NOT WORK TO ADOPT. Adopting
+// it would spawn a worker that opens a duplicate of the change already under
+// review (go-quicbaas#1054).
 //
 // THE KEYWORDS ARE WHERE THE FORGE'S LINK COMES FROM. Gitea derives its
 // issue-to-pull-request closing link from these keywords in the pull request's
