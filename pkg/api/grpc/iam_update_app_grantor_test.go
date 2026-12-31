@@ -36,7 +36,8 @@ func newGrantorTestServer(t *testing.T) (*IAMServer, *iam.AppManager, string) {
 	log, err := logger.New(logger.LogConfig{Level: "error", Format: "json", Output: "stdout"})
 	require.NoError(t, err)
 	appManager := iam.NewAppManager(iam.NewMemoryStorage(), nil,
-		iam.WithGrantorPermissions(rbactest.New(map[string][]string{"kv-reader": {"kv:read"}})))
+		iam.WithGrantorPermissions(rbactest.New(map[string][]string{"kv-reader": {"kv:read"}})),
+		iam.WithGrantorAuthorizer(rbactest.AllowAuthorizer))
 	srv := NewIAMServer(NewIAMServiceAdapter(nil, nil, nil, appManager, nil, nil), log)
 	app, err := srv.RegisterApp(callerContext("t1"), &iampb.RegisterAppRequest{
 		TenantId: "t1", Name: "MyApp", RedirectUris: []string{"https://app.example/callback"},

@@ -60,7 +60,8 @@ func setupAppHandler(t *testing.T) (*IAMHandler, func()) {
 	require.NoError(t, err)
 
 	manager := iam.NewAppManager(iam.NewBackendStorage(newIntrospectMemKV()), tenantMgr,
-		iam.WithGrantorPermissions(rbactest.New(map[string][]string{appsKVReaderRole: {"kv:read"}})))
+		iam.WithGrantorPermissions(rbactest.New(map[string][]string{appsKVReaderRole: {"kv:read"}})),
+		iam.WithGrantorAuthorizer(rbactest.AllowAuthorizer))
 
 	log, err := logger.New(logger.LogConfig{Level: "error", Format: "json", Output: "stdout"})
 	require.NoError(t, err)

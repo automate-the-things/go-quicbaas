@@ -15,6 +15,7 @@ package iam
 
 import (
 	"context"
+	"errors"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
@@ -45,9 +46,9 @@ var (
 )
 
 // ScopeNotGrantableError reports that an application update submitted, or the
-// target of a secret rotation holds, a permission scope the calling identity's
-// qrdb effective permissions do not cover. The whole request is refused and
-// the application is unchanged.
+// target of a secret rotation holds, a permission scope the caller does not
+// hold or a policy denies the caller. The whole request is refused and the
+// application is unchanged.
 type ScopeNotGrantableError struct {
 	// ClientID is the application the request targeted.
 	ClientID string
@@ -66,17 +67,18 @@ func (e *ScopeNotGrantableError) Unwrap() error {
 }
 
 // GrantorUnresolvedError reports that an application update carried, or the
-// target of a secret rotation holds, permission scopes but the caller's authority could not be resolved: no
-// identity in the context, no qrdb RBAC client, an RBAC error, or, for a
-// bearer-token caller, no verified user ID, no user lookup, a lookup error or
-// no stored user. The gate fails closed, so the request is refused and the
-// application is unchanged.
+// target of a secret rotation holds, permission scopes but the caller's
+// authority could not be resolved: no identity in the context, no qrdb RBAC
+// client, an RBAC error, no authorizer, an authorizer that could not decide,
+// or, for a bearer-token caller, no verified user ID, no user lookup, a lookup
+// error or no stored user. The gate fails closed, so the request is refused
+// and the application is unchanged.
 type GrantorUnresolvedError struct {
 	// ClientID is the application the request targeted.
 	ClientID string
 	// Reason says which part of the resolution was missing.
 	Reason string
-	// Cause is the RBAC or user lookup error, when there was one.
+	// Cause is the RBAC, authorizer or lookup error, when there was one.
 	Cause error
 }
 
@@ -90,7 +92,7 @@ func (e *GrantorUnresolvedError) Error() string {
 }
 
 // Unwrap returns ErrGrantorUnresolved, so the refusal is coded permission
-// denied, followed by the RBAC cause when there was one.
+// denied, followed by the cause when there was one.
 func (e *GrantorUnresolvedError) Unwrap() []error {
 	if e.Cause == nil {
 		return []error{ErrGrantorUnresolved}
@@ -128,12 +130,26 @@ func WithGrantorPermissions(resolver PermissionResolver) AppManagerOption {
 	}
 }
 
+// WithGrantorAuthorizer sets the authorizer the grantor gate asks for every
+// permission scope once the caller's permission lists cover it, so that a
+// policy that denies the caller a permission counts too. resolve is called on
+// each request, because the authorizer is built after IAM. Without it, or
+// while it returns nil, an application update that submits permission scopes,
+// or a secret rotation for an application that holds any, is refused.
+func WithGrantorAuthorizer(resolve func() qrdbsdk.Authorizer) AppManagerOption {
+	return func(m *AppManager) {
+		m.grantorAuthorizer = resolve
+	}
+}
+
 // authorizeScopeGrant is the grantor gate for application updates and secret
 // rotations: scopes is the submitted set for an update and the stored set for
 // a rotation. Every permission scope in it, including any the application
 // already holds, must be covered by the calling identity's qrdb effective
-// permissions in tenantID; the first one that is not refuses the request. OIDC protocol
-// scopes confer no authority and pass, as they do in ResolveGrantedScopes.
+// permissions in tenantID, and the authorizer must allow the caller to use it
+// (authorizeScopeUse); the first one that is not refuses the request. OIDC
+// protocol scopes confer no authority and pass, as they do in
+// ResolveGrantedScopes.
 //
 // A bearer-token caller (auth.IsTokenSubject) carries no roles, so the gate
 // looks the user up by the token's verified user ID in the identity's tenant
@@ -142,9 +158,10 @@ func WithGrantorPermissions(resolver PermissionResolver) AppManagerOption {
 // token's own ScopePermissions: the stored roles bound the token, and the
 // token bounds the stored roles. Neither set stands in for the other.
 //
-// The gate fails closed: no identity, no RBAC client or an RBAC error refuses
-// any request that involves a permission scope, as does, for a bearer-token
-// caller, a zero user ID, no user lookup, a lookup error or no stored user.
+// The gate fails closed: no identity, no RBAC client, an RBAC error, no
+// authorizer or an authorizer error refuses any request that involves a
+// permission scope, as does, for a bearer-token caller, a zero user ID, no
+// user lookup, a lookup error or no stored user.
 func (m *AppManager) authorizeScopeGrant(ctx context.Context, tenantID, clientID string, scopes []string) error {
 	wanted := PermissionScopes(scopes)
 	if len(wanted) == 0 {
@@ -204,7 +221,69 @@ func (m *AppManager) authorizeScopeGrant(ctx context.Context, tenantID, clientID
 			return &ScopeNotGrantableError{ClientID: clientID, Scope: want}
 		}
 	}
+	return m.authorizeScopeUse(ctx, tenantID, clientID, wanted)
+}
+
+// authorizeScopeUse asks the authorizer whether the caller may use each wanted
+// scope in tenantID. The permission lists name what roles and tokens grant;
+// only the authorizer also applies the policies that deny a permission. A
+// wildcard scope is asked as every registered permission it stands for, so one
+// denied member refuses it.
+//
+// The authorizer gets the identity as the transport bound it, with its own
+// roles and scope grants, not the copy whose roles authorizeScopeGrant
+// replaced. A denial is a ScopeNotGrantableError that names the stored scope;
+// any other error means the authorizer could not decide, and is a
+// GrantorUnresolvedError.
+func (m *AppManager) authorizeScopeUse(ctx context.Context, tenantID, clientID string, wanted []string) error {
+	var authorizer qrdbsdk.Authorizer
+	if m.grantorAuthorizer != nil {
+		authorizer = m.grantorAuthorizer()
+	}
+	if authorizer == nil {
+		return &GrantorUnresolvedError{ClientID: clientID, Reason: "no authorizer"}
+	}
+	identity := qrdbsdk.IdentityFromContext(ctx)
+	if identity == nil {
+		projected := grantorIdentity(ctx)
+		if projected == nil {
+			return &GrantorUnresolvedError{ClientID: clientID, Reason: "no caller identity"}
+		}
+		identity = &qrdbsdk.Identity{
+			Subject:  projected.Subject,
+			TenantID: projected.TenantID,
+			Roles:    projected.Roles,
+			Metadata: projected.Metadata,
+		}
+	}
+	authzCtx := qrdbsdk.ContextWithTenant(ctx, tenantID)
+	registered := qrdbsdk.AllPermissions()
+	for _, scope := range wanted {
+		permissions := expandPermissionGrant(scope, registered)
+		if len(permissions) == 0 {
+			permissions = []string{scope}
+		}
+		for _, name := range permissions {
+			p := qrdbsdk.Permission(name)
+			err := authorizer.Authorize(authzCtx, identity, qrdbsdk.PermissionResource(p), qrdbsdk.PermissionAction(p))
+			if err == nil {
+				continue
+			}
+			if isAuthorizerDenial(err) {
+				return &ScopeNotGrantableError{ClientID: clientID, Scope: scope}
+			}
+			return &GrantorUnresolvedError{ClientID: clientID, Reason: "authorization failed", Cause: err}
+		}
+	}
 	return nil
+}
+
+// isAuthorizerDenial reports whether err is the authorizer's decision to deny,
+// by role or by policy, and not its failure to decide.
+func isAuthorizerDenial(err error) bool {
+	var roleDenied *qrdbsdk.PermissionDeniedError
+	var policyDenied *qrdbsdk.ABACPolicyDeniedError
+	return errors.As(err, &roleDenied) || errors.As(err, &policyDenied)
 }
 
 // grantorIdentity returns the calling identity as qrdb's RBAC sees it: the

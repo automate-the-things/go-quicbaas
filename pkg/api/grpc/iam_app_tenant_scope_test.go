@@ -89,7 +89,8 @@ func TestIAMServiceAdapter_RotateNeedsTheAppScopes(t *testing.T) {
 		iam.WithGrantorPermissions(rbactest.New(map[string][]string{
 			"kv-reader": {"kv:read"},
 			"kv-writer": {"kv:write"},
-		})))
+		})),
+		iam.WithGrantorAuthorizer(rbactest.AllowAuthorizer))
 	adapter := NewIAMServiceAdapter(nil, nil, nil, appManager, nil, nil)
 	app, err := appManager.RegisterApp(ctx, "tenant-a", iam.RegisterAppOptions{
 		Name:         "Writer",
