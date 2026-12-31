@@ -23,6 +23,8 @@ TRIVY_SHA256_AARCH64 := fd74c0251b136a68532f1cdbe38c3a52c2da1b4f11b0b81f643babfb
 GO_IMAGE_DIGEST := sha256:0927a69e8e51ee2a7c8a9eebd81faf0dc9b363f3192a7e84f8c9b41635565f3c
 # Workflow linting: actionlint skips every SC rule without shellcheck; the shellcheck SHA-256s change with its version.
 ACTIONLINT_VERSION := v1.7.12
+# buf, which `make proto-breaking`, `make proto-lint` and `make proto-format` run.
+BUF_VERSION := v1.76.0
 # Held at v0.11.0: v0.12.0 adds SC2337 (grep -q in a pipe under pipefail), which
 # it reports in the CI-template run blocks of ci.yml and automerge.yml; bump with
 # the template release that fixes them. The currency check accepts the pin only
@@ -79,9 +81,9 @@ RUBY_LSP_VERSION := 0.26.11
 # Release binaries with each architecture's SHA-256; clangd has no aarch64 Linux build, so aarch64 uses Debian's clangd.
 CLANGD_VERSION := 23.1.0
 CLANGD_SHA256_X86_64 := e53b1a96196095faedb7642cf64964f7fb9ad4a0c1f00dd2c172a3d9dcbafdfd
-RUST_ANALYZER_VERSION := 2026-12-21
-RUST_ANALYZER_SHA256_X86_64 := bd94a6cf8f3487179a19b5d3f398670ea21054b0e27c75ca69fae6f2dbd6c84c
-RUST_ANALYZER_SHA256_AARCH64 := 4f541d0f7a0d2960bceb84429d4bf572ae50bc5aca9dc05034cb5529e3ab257d
+RUST_ANALYZER_VERSION := 2026-12-28
+RUST_ANALYZER_SHA256_X86_64 := 2611c78a21cddfc3f7e8755783b1d984b81f4cf23f5cfec70a4f3a0378429578
+RUST_ANALYZER_SHA256_AARCH64 := 8c44f363581353a47fe8d8f200548ee98526015c9e0d9e40480ef83a434c4a77
 MARKSMAN_VERSION := 2026-12-18
 MARKSMAN_SHA256_X86_64 := 17fefa47545f798cea8b92fe28a4a1e12c9bde016035c0f040a9cca363ca2f84
 MARKSMAN_SHA256_AARCH64 := 63ee15f8e766cdc1dc9546a15755077af7adf02b46777eb3b579e9ad1b79e7d0

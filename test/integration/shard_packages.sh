@@ -152,7 +152,8 @@ iam_files() {
 	iam-2)
 		echo admin_test.go app_test.go auth_cluster_test.go \
 			auth_views_a_test.go auth_views_d_test.go auth_views_e_test.go \
-			auth_views_r_test.go auth_views_s_test.go daemon_rest_guard_test.go \
+			auth_views_r_test.go auth_views_s_test.go authorization_test.go \
+			daemon_rest_guard_test.go \
 			gdpr_test.go grpc_unmapped_test.go iam_test.go oidc_test.go \
 			session_guard_test.go shared_tenant_test.go tenant_provision_test.go \
 			tenant_test.go
