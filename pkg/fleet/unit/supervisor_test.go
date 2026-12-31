@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log/slog"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"strconv"
@@ -47,8 +48,21 @@ func TestUnitHelperChild(t *testing.T) {
 		<-terms
 		os.Exit(0)
 	}
+	if mode == "fork" || mode == "forkcrash" {
+		// A descendant in the unit's process group, which the unit does not
+		// stop on its way out; its pid goes to the counter file.
+		descendant := exec.Command("sleep", "1000")
+		if err := descendant.Start(); err != nil {
+			os.Exit(4)
+		}
+		_ = os.WriteFile(os.Getenv(unitHelperCounter), []byte(strconv.Itoa(descendant.Process.Pid)), 0o600)
+	}
 	if err := Notify("READY=1"); err != nil {
 		os.Exit(3)
+	}
+	if mode == "forkcrash" {
+		time.Sleep(100 * time.Millisecond)
+		os.Exit(1)
 	}
 	if mode == "crashlater" {
 		// The first launch crashes after reporting ready; the counter file
@@ -476,6 +490,97 @@ func TestStartDuringBackoff_WaitsForTheNextLaunchToBeReady(t *testing.T) {
 	second, _ := s.PID("a")
 	assert.NotZero(t, second)
 	assert.NotEqual(t, first, second)
+}
+
+
+// descendantPid reads the pid a fork-mode helper wrote.
+func descendantPid(t *testing.T, path string) int {
+	t.Helper()
+	var pid int
+	require.Eventually(t, func() bool {
+		pid = readCount(path)
+		return pid > 0
+	}, 10*time.Second, 5*time.Millisecond)
+	return pid
+}
+
+// processDead is processGone, or a zombie no longer running.
+func processDead(pid int) bool {
+	if processGone(pid) {
+		return true
+	}
+	stat, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "stat"))
+	if err != nil {
+		return true
+	}
+	fields := strings.Fields(string(stat[bytes.LastIndexByte(stat, ')')+1:]))
+	return len(fields) > 0 && (fields[0] == "Z" || fields[0] == "X")
+}
+
+// Stop ends the whole unit, not only its leader: a descendant left in the
+// unit's process group is gone when Stop reports success (#3689).
+func TestStop_EndsTheUnitsDescendants(t *testing.T) {
+	marker := filepath.Join(t.TempDir(), "descendant")
+	s := newSupervisor(t, Config{Units: []Definition{helperUnit("a", "fork", unitHelperCounter+"="+marker)}})
+	require.NoError(t, s.Start(testCtx(t), "a"))
+	descendant := descendantPid(t, marker)
+	require.False(t, processDead(descendant))
+
+	require.NoError(t, s.Stop(testCtx(t), "a"))
+	assert.True(t, processDead(descendant), "the unit's descendant outlived Stop")
+}
+
+// A leader that crashes leaves no descendant behind: the old workload is
+// gone before the unit is relaunched, so two copies never run (#3689).
+func TestCrashedLeader_DescendantsAreGoneBeforeTheRelaunch(t *testing.T) {
+	marker := filepath.Join(t.TempDir(), "descendant")
+	s := newSupervisor(t, Config{
+		Units:          []Definition{helperUnit("a", "forkcrash", unitHelperCounter+"="+marker)},
+		RestartBackoff: time.Second,
+		RestartBudget:  100,
+	})
+	require.NoError(t, s.Start(testCtx(t), "a"))
+	first := descendantPid(t, marker)
+	require.Eventually(t, func() bool {
+		state, _ := s.Status("a")
+		return state == Backoff
+	}, 10*time.Second, time.Millisecond)
+	assert.True(t, processDead(first), "the crashed leader's descendant outlived it into the backoff")
+}
+
+
+// noCgroupLauncher launches without the leaf descriptor, so a fake cgroup
+// tree can stand in for the kernel's.
+type noCgroupLauncher struct{ ExecLauncher }
+
+func (l *noCgroupLauncher) Launch(ctx context.Context, spec Spec) (Child, error) {
+	spec.CgroupFD = -1
+	return l.ExecLauncher.Launch(ctx, spec)
+}
+
+// A leaf that never empties is a teardown failure: Stop returns it instead
+// of reporting success, and the unit is left Failed, not Stopped (#3689).
+func TestStop_ReportsALeafThatNeverEmpties(t *testing.T) {
+	root := t.TempDir()
+	s := newSupervisor(t, Config{
+		Units:       []Definition{helperUnit("a", "ready")},
+		Launcher:    &noCgroupLauncher{},
+		Cgroups:     &CgroupManager{Root: root, Parent: "units"},
+		StopTimeout: 200 * time.Millisecond,
+	})
+	require.NoError(t, s.Start(testCtx(t), "a"))
+	leaf := filepath.Join(root, "units", "a")
+	writeLeafFile(t, leaf, "cgroup.events", "populated 1\nfrozen 0\n")
+
+	var teardown *UnitTeardownError
+	require.ErrorAs(t, s.Stop(testCtx(t), "a"), &teardown)
+	state, err := s.Status("a")
+	assert.Equal(t, Failed, state)
+	require.ErrorAs(t, err, &teardown)
+
+	// Once the leaf is gone, the next Start launches again.
+	require.NoError(t, os.RemoveAll(leaf))
+	require.NoError(t, s.Start(testCtx(t), "a"))
 }
 
 func TestCrashedUnit_IsRestartedWithGrowingBackoff(t *testing.T) {
