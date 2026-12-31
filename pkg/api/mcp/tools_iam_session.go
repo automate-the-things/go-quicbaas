@@ -111,8 +111,8 @@ func (r *ToolRegistry) sessionOwner(ctx context.Context, args map[string]interfa
 
 // callerSession loads sessionID and refuses it unless the caller's resolved
 // account owns it, as the embedded transport's requireSessionOwner does. The
-// caller's own expired session is not found. The order and the answers are
-// those of the REST GetSession handler.
+// caller's own expired session answers iam.ErrSessionExpired. The order and
+// the answers are those of the REST GetSession handler.
 func (r *ToolRegistry) callerSession(ctx context.Context, sessionMgr service.SessionManager, sessionID, op string) (*iam.SessionExt, error) {
 	userID, tenantID, err := r.callerAccount(ctx, op)
 	if err != nil {
@@ -128,7 +128,7 @@ func (r *ToolRegistry) callerSession(ctx context.Context, sessionMgr service.Ses
 		return nil, api.NewInsufficientPermissionsError(op)
 	}
 	if session.IsExpired() {
-		return nil, iam.ErrSessionNotFound
+		return nil, iam.ErrSessionExpired
 	}
 	return session, nil
 }
