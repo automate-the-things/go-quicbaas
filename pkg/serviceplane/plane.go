@@ -115,10 +115,12 @@ type Config struct {
 const DefaultJobPoll = time.Second
 
 // Placer places and releases a job run's instances: *placement.Placer
-// fills it. Both calls act in the job's tenant's placement namespace.
+// fills it. The calls act in the job's tenant's placement namespace.
+// GetPlacement answers a placement whose node was lost as Orphaned.
 type Placer interface {
 	Place(ctx context.Context, tenant string, req *placement.PlacementRequest) (*placement.PlaceResult, error)
 	Release(ctx context.Context, tenant, workloadID string) error
+	GetPlacement(ctx context.Context, tenant, workloadID string) (*placement.Placement, error)
 }
 
 // ExitStatus is how a job instance stands: still running, or exited with
