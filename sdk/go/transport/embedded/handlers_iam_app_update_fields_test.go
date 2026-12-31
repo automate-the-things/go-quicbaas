@@ -28,8 +28,6 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
-	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
-	"github.com/jeremyhahn/go-quicbaas/pkg/testutil/rbactest"
 	iamsdk "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
 )
 
@@ -45,9 +43,7 @@ type appUpdateFieldsFixture struct {
 func newAppUpdateFieldsFixture(t *testing.T) *appUpdateFieldsFixture {
 	t.Helper()
 	storage := iam.NewMemoryStorage()
-	apps := iam.NewAppManager(storage, nil,
-		iam.WithGrantorPermissions(rbactest.New(map[string][]string{"kv-reader": {"kv:read"}})),
-		iam.WithGrantorAuthorizer(rbactest.AllowAuthorizer))
+	apps := iam.NewAppManager(storage, nil)
 	app, err := apps.RegisterApp(context.Background(), "tenant-a", iam.RegisterAppOptions{
 		Name:         "Original",
 		RedirectURIs: []string{"https://original.example/callback"},
@@ -55,10 +51,8 @@ func newAppUpdateFieldsFixture(t *testing.T) *appUpdateFieldsFixture {
 	if err != nil {
 		t.Fatalf("RegisterApp: %v", err)
 	}
-	// The caller holds kv:read, so the grantor gate lets it grant kv:read.
-	ctx := rbactest.CallerContext(tenantctx.WithTenant(context.Background(), "tenant-a"), "alice", "tenant-a", "kv-reader")
 	return &appUpdateFieldsFixture{
-		ctx:     ctx,
+		ctx:     embeddedCallerContext("tenant-a"),
 		svc:     &mockQuicBaaSForApps{apps: apps},
 		storage: storage,
 		app:     app,

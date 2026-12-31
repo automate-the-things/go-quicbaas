@@ -180,6 +180,42 @@ func TestHandleIAMAppRotateSecret_ScopedApp(t *testing.T) {
 	}
 }
 
+// TestHandleIAMAppUpdate_Scopes pins the same boundary for the update: a
+// caller that holds no permission sets scopes, while no identity, with or
+// without scopes in the request, and another tenant's app are refused.
+func TestHandleIAMAppUpdate_Scopes(t *testing.T) {
+	t.Parallel()
+	ctx, svc, app := newAppUpdateRotateFixture(t)
+	scopes := []string{"kv:read"}
+	req := &embeddedUpdateAppRequest{ClientID: app.ClientID, App: &iamsdk.UpdateAppRequest{Name: "Renamed", Scopes: scopes}}
+	rename := &embeddedUpdateAppRequest{ClientID: app.ClientID, App: &iamsdk.UpdateAppRequest{Name: "Renamed"}}
+
+	anonymous := tenantctx.WithTenant(context.Background(), "tenant-a")
+	for _, r := range []*embeddedUpdateAppRequest{req, rename} {
+		if _, err := handleIAMAppUpdate(anonymous, svc, r); !errors.Is(err, iam.ErrGrantorUnresolved) {
+			t.Errorf("update with no identity: want ErrGrantorUnresolved, got %v", err)
+		}
+	}
+	if _, err := handleIAMAppUpdate(embeddedCallerContext("tenant-b"), svc, req); !pkgerrors.IsNotFound(err) {
+		t.Errorf("update of another tenant's app: want not found, got %v", err)
+	}
+	stored, err := svc.apps.GetApp(context.Background(), app.ClientID)
+	if err != nil {
+		t.Fatalf("GetApp: %v", err)
+	}
+	if stored.Name != "Original" || len(stored.Scopes) != 0 {
+		t.Fatalf("a refused update landed: name %q, scopes %v", stored.Name, stored.Scopes)
+	}
+
+	resp, err := handleIAMAppUpdate(ctx, svc, req)
+	if err != nil {
+		t.Fatalf("update by an identity without permissions: %v", err)
+	}
+	if got := resp.(*iamsdk.Application); got.Name != "Renamed" || !slices.Equal(got.Scopes, scopes) {
+		t.Errorf("updated = %q with scopes %v, want Renamed with %v", got.Name, got.Scopes, scopes)
+	}
+}
+
 func TestHandleIAMAppUpdateAndRotate_RejectBadRequests(t *testing.T) {
 	t.Parallel()
 	ctx, svc, app := newAppUpdateRotateFixture(t)

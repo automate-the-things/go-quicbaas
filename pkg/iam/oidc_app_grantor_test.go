@@ -1017,3 +1017,57 @@ func TestRotateSecretEmbedded_NeedsIdentityAndTenantOnly(t *testing.T) {
 		}
 	})
 }
+
+// TestUpdateAppEmbedded_NeedsIdentityAndTenantOnly builds the manager without
+// resolver and authorizer: an identity of the tenant updates scopes, while no
+// identity, no tenant or another tenant is refused, whatever is submitted.
+func TestUpdateAppEmbedded_NeedsIdentityAndTenantOnly(t *testing.T) {
+	t.Parallel()
+	name, scopes, badURI := "renamed", []string{"x:write"}, []string{"not a uri"}
+	both := UpdateAppOptions{Name: &name, Scopes: &scopes}
+	refused := map[string]struct {
+		ctx      context.Context
+		tenantID string
+		opts     UpdateAppOptions
+		code     dberrors.ErrorCode
+	}{
+		"no identity":             {context.Background(), "tenant-1", both, dberrors.ErrForbidden},
+		"no identity, no scopes":  {context.Background(), "tenant-1", UpdateAppOptions{Name: &name}, dberrors.ErrForbidden},
+		"no tenant":               {grantorContext(), "", both, dberrors.ErrInvalidInput},
+		"application of tenant-1": {grantorContext(), "tenant-2", both, dberrors.ErrNotFound},
+	}
+	for title, tc := range refused {
+		t.Run(title, func(t *testing.T) {
+			t.Parallel()
+			mgr, app := scopedRotationTarget(t, nil, []string{"x:read"}, WithGrantorAuthorizer(nil))
+			updated, err := mgr.UpdateAppEmbedded(tc.ctx, tc.tenantID, app.ClientID, tc.opts)
+			var coded *dberrors.QBError
+			if !errors.As(err, &coded) || coded.Code != tc.code || updated != nil {
+				t.Fatalf("updated = %v, err = %v, want a refusal coded %s", updated != nil, err, tc.code)
+			}
+			assertAppUnchanged(t, mgr, app.ClientID, "svc", []string{"x:read"})
+		})
+	}
+	t.Run("identity without permissions", func(t *testing.T) {
+		t.Parallel()
+		mgr, app := scopedRotationTarget(t, nil, []string{"x:read"}, WithGrantorAuthorizer(nil))
+		if _, err := mgr.UpdateAppEmbedded(grantorContext(), "tenant-1", app.ClientID, both); err != nil {
+			t.Fatalf("UpdateAppEmbedded: %v", err)
+		}
+		assertAppUnchanged(t, mgr, app.ClientID, name, scopes)
+	})
+	t.Run("other checks stay", func(t *testing.T) {
+		t.Parallel()
+		mgr, app := scopedRotationTarget(t, nil, []string{"x:read"}, WithGrantorAuthorizer(nil))
+		var invalid *AppMetadataError
+		for field, opts := range map[string]UpdateAppOptions{
+			"redirect URI":   {Scopes: &scopes, RedirectURIs: &badURI},
+			"unstored field": {Scopes: &scopes, LogoURI: &name},
+		} {
+			if _, err := mgr.UpdateAppEmbedded(grantorContext(), "tenant-1", app.ClientID, opts); !errors.As(err, &invalid) {
+				t.Errorf("%s: err = %v, want *AppMetadataError", field, err)
+			}
+		}
+		assertAppUnchanged(t, mgr, app.ClientID, "svc", []string{"x:read"})
+	})
+}

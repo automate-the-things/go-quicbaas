@@ -1515,7 +1515,7 @@ func handleIAMAppUpdate(ctx context.Context, svc service.QuicBaaS, req interface
 	if err != nil {
 		return nil, err
 	}
-	a, err := mgr.UpdateAppInTenant(ctx, tenantID, clientID, opts)
+	a, err := mgr.UpdateAppEmbedded(ctx, tenantID, clientID, opts)
 	if err != nil {
 		return nil, err
 	}

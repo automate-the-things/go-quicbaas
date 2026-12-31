@@ -358,7 +358,7 @@ func (m *AppManager) GrantScopes(ctx context.Context, tenantID, clientID string,
 
 // applyScopeGrant sets app's granted permission set to scopes and reports
 // whether it changed. It is the one assignment to Application.Scopes after
-// registration; GrantScopes and the gated UpdateAppInTenant both call it.
+// registration; GrantScopes and updateApp, once authorized, both call it.
 func applyScopeGrant(app *Application, scopes []string) bool {
 	if slices.Equal(app.Scopes, scopes) {
 		return false
@@ -374,8 +374,30 @@ func (m *AppManager) UpdateApp(ctx context.Context, clientID string, opts Update
 }
 
 // UpdateAppInTenant updates an application, requiring it to belong to tenantID.
-// An empty tenantID falls back to the unscoped lookup.
+// An empty tenantID falls back to the unscoped lookup. Submitted scopes must
+// pass authorizeScopeGrant for the caller.
 func (m *AppManager) UpdateAppInTenant(ctx context.Context, tenantID, clientID string, opts UpdateAppOptions) (*Application, error) {
+	return m.updateApp(ctx, tenantID, clientID, opts, m.authorizeScopeGrant)
+}
+
+// UpdateAppEmbedded updates an application of tenantID for the in-process
+// transport. That transport is not an authorization boundary, so this method
+// needs a caller identity, whatever the update submits, and a tenant, but asks
+// for no permission.
+//
+// Only the in-process transport may call it: every transport a remote caller
+// reaches must use UpdateAppInTenant.
+func (m *AppManager) UpdateAppEmbedded(ctx context.Context, tenantID, clientID string, opts UpdateAppOptions) (*Application, error) {
+	if err := requireAppTenant("iam.app.update", tenantID); err != nil {
+		return nil, err
+	}
+	return m.updateApp(ctx, tenantID, clientID, opts, requireCallerIdentity)
+}
+
+// updateApp applies opts to an application once authorize, called with the
+// application's tenant, client ID and the submitted scopes (none when the
+// update leaves them alone), allows it.
+func (m *AppManager) updateApp(ctx context.Context, tenantID, clientID string, opts UpdateAppOptions, authorize appAuthorizer) (*Application, error) {
 	// A field Application cannot store is refused, never dropped.
 	if fields := opts.unstoredFields(); len(fields) > 0 {
 		return nil, &AppMetadataError{Cause: &AppFieldNotStoredError{Fields: fields}}
@@ -395,12 +417,14 @@ func (m *AppManager) UpdateAppInTenant(ctx context.Context, tenantID, clientID s
 		return nil, err
 	}
 
-	// The grantor gate runs before any field is applied: a submitted scope
-	// the caller cannot grant refuses the whole update.
+	// authorize runs before any field is applied: a submitted scope the
+	// caller cannot grant refuses the whole update.
+	var submitted []string
 	if opts.Scopes != nil {
-		if err := m.authorizeScopeGrant(ctx, app.TenantID, app.ClientID, *opts.Scopes); err != nil {
-			return nil, err
-		}
+		submitted = *opts.Scopes
+	}
+	if err := authorize(ctx, app.TenantID, app.ClientID, submitted); err != nil {
+		return nil, err
 	}
 
 	// Apply updates. Every field, the scope grant included, is applied to
@@ -554,14 +578,26 @@ func (m *AppManager) RotateSecretInTenant(ctx context.Context, tenantID, clientI
 // Only the in-process transport may call it: every transport a remote caller
 // reaches must use RotateSecretInTenant.
 func (m *AppManager) RotateSecretEmbedded(ctx context.Context, tenantID, clientID string) (*Application, error) {
-	if tenantID == "" {
-		return nil, &dberrors.QBError{
-			Code: dberrors.ErrInvalidInput,
-			Op:   "iam.app.rotate",
-			Err:  &IAMMessageError{Message: "tenant ID is required"},
-		}
+	if err := requireAppTenant("iam.app.rotate", tenantID); err != nil {
+		return nil, err
 	}
 	return m.rotateSecret(ctx, tenantID, clientID, requireCallerIdentity)
+}
+
+// appAuthorizer decides whether the caller may give an application of tenantID
+// the scopes, or receive the secret that carries them.
+type appAuthorizer func(ctx context.Context, tenantID, clientID string, scopes []string) error
+
+// requireAppTenant refuses an operation op that names no tenant.
+func requireAppTenant(op, tenantID string) error {
+	if tenantID != "" {
+		return nil
+	}
+	return &dberrors.QBError{
+		Code: dberrors.ErrInvalidInput,
+		Op:   op,
+		Err:  &IAMMessageError{Message: "tenant ID is required"},
+	}
 }
 
 // requireCallerIdentity refuses a call whose context names no caller.
@@ -574,7 +610,7 @@ func requireCallerIdentity(ctx context.Context, _, clientID string, _ []string) 
 
 // rotateSecret replaces the client secret of an application once authorize,
 // called with the application's tenant, client ID and stored scopes, allows it.
-func (m *AppManager) rotateSecret(ctx context.Context, tenantID, clientID string, authorize func(ctx context.Context, tenantID, clientID string, scopes []string) error) (*Application, error) {
+func (m *AppManager) rotateSecret(ctx context.Context, tenantID, clientID string, authorize appAuthorizer) (*Application, error) {
 	// Get existing application
 	app, err := m.resolveApp(ctx, tenantID, clientID)
 	if err != nil {

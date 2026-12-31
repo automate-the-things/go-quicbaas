@@ -746,7 +746,8 @@ application's granted scopes: otherwise the call is refused 403
   service's application must still hold each scope, and the token must carry it.
 - The same check applies to an update that submits scopes.
 - An embedded, in-process call needs a caller identity and the application's
-  tenant. It asks for no permission.
+  tenant. It asks for no permission. This holds for a rotation and for an
+  update, whether or not the update submits scopes.
 
 ---
 

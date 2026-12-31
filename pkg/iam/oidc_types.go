@@ -709,7 +709,8 @@ type UpdateAppOptions struct {
 	// Scopes replaces the permission set granted to the application. It is
 	// accepted only through the grantor gate: every permission scope it
 	// submits must be held by the calling identity, or the whole update is
-	// refused with *ScopeNotGrantableError (permission denied).
+	// refused with *ScopeNotGrantableError (permission denied). Only
+	// UpdateAppEmbedded, for in-process callers, asks for no permission.
 	Scopes *[]string
 
 	// TokenEndpointAuthMethod replaces the client authentication method; it
