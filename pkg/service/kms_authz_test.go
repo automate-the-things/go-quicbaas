@@ -27,6 +27,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
 	qbcrypto "github.com/jeremyhahn/go-quicbaas/pkg/crypto"
 	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
+	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
@@ -131,40 +132,11 @@ func (e *notFoundError) Error() string { return "key not found: " + e.key }
 // =============================================================================
 
 type mockKeyUseAuditLogger struct {
-	events []keyUseEvent
+	events []iam.KeyUse
 }
 
-type keyUseEvent struct {
-	principal string
-	keyID     string
-	operation string
-	outcome   keyUseOutcome
-	timestamp time.Time
-}
-
-func (m *mockKeyUseAuditLogger) LogKeyExport(_ context.Context, _, _, _, _, _, _, _ string, _ bool) error {
-	return nil
-}
-func (m *mockKeyUseAuditLogger) LogKeyGenerate(_ context.Context, _, _, _, _, _, _ string, _ bool) error {
-	return nil
-}
-func (m *mockKeyUseAuditLogger) LogKeyImport(_ context.Context, _, _, _, _, _, _ string, _ bool) error {
-	return nil
-}
-func (m *mockKeyUseAuditLogger) LogKeyDeletion(_ context.Context, _, _, _, _ string, _ bool) error {
-	return nil
-}
-func (m *mockKeyUseAuditLogger) LogGracePeriodDisable(_ context.Context, _ string, _ uint64, _ string, _ bool, _ string) error {
-	return nil
-}
-func (m *mockKeyUseAuditLogger) LogKeyUse(_ context.Context, principal, keyID, operation string, outcome keyUseOutcome, ts time.Time) error {
-	m.events = append(m.events, keyUseEvent{
-		principal: principal,
-		keyID:     keyID,
-		operation: operation,
-		outcome:   outcome,
-		timestamp: ts,
-	})
+func (m *mockKeyUseAuditLogger) LogKeyUse(_ context.Context, use iam.KeyUse) error {
+	m.events = append(m.events, use)
 	return nil
 }
 
@@ -350,31 +322,32 @@ func TestCheckKeyAuthz_ExpiredPolicy_Denies(t *testing.T) {
 func TestEmitKeyUseAudit_AllowEmitted(t *testing.T) {
 	svc, _ := newAuthzEnabledKMS()
 	logger := &mockKeyUseAuditLogger{}
-	svc.auditLogger = logger
+	svc.keyUseLogger = logger
 
 	ctx := subjectCtx(authenticatedSubject("user-1", "alice"))
 	err := svc.checkKeyAuthz(ctx, "key1", "encrypt")
 	require.NoError(t, err)
 
 	require.Len(t, logger.events, 1)
-	assert.Equal(t, keyUseOutcomeAllow, logger.events[0].outcome)
-	assert.Equal(t, "encrypt", logger.events[0].operation)
-	assert.Equal(t, "key1", logger.events[0].keyID)
-	assert.Equal(t, "user-1", logger.events[0].principal)
+	assert.Equal(t, iam.AuditOutcomeSuccess, logger.events[0].Outcome)
+	assert.Equal(t, "encrypt", logger.events[0].Operation)
+	assert.Equal(t, "key1", logger.events[0].KeyID)
+	require.NotNil(t, logger.events[0].Actor)
+	assert.Equal(t, "user-1", logger.events[0].Actor.UserID)
 }
 
 func TestEmitKeyUseAudit_DenyEmitted(t *testing.T) {
 	svc, _ := newAuthzEnabledKMS()
 	logger := &mockKeyUseAuditLogger{}
-	svc.auditLogger = logger
+	svc.keyUseLogger = logger
 
 	// No subject → deny
 	err := svc.checkKeyAuthz(systemTenantCtx(), "key1", "decrypt")
 	require.Error(t, err)
 
 	require.Len(t, logger.events, 1)
-	assert.Equal(t, keyUseOutcomeDeny, logger.events[0].outcome)
-	assert.Equal(t, "decrypt", logger.events[0].operation)
+	assert.Equal(t, iam.AuditOutcomeDenied, logger.events[0].Outcome)
+	assert.Equal(t, "decrypt", logger.events[0].Operation)
 }
 
 // =============================================================================
@@ -589,7 +562,7 @@ func TestCryptoService_KeyUseAudit_EmittedOnAllow(t *testing.T) {
 	kmsSvc.authzEnabled = true
 
 	auditLog := &mockKeyUseAuditLogger{}
-	kmsSvc.auditLogger = auditLog
+	kmsSvc.keyUseLogger = auditLog
 
 	svc := newCryptoService(cryptoMgr, kmsManager, nil, NewAEADSafetyTracker())
 	svc.kmsSvc = kmsSvc
@@ -609,8 +582,8 @@ func TestCryptoService_KeyUseAudit_EmittedOnAllow(t *testing.T) {
 	assert.NotNil(t, resp)
 
 	require.Len(t, auditLog.events, 1)
-	assert.Equal(t, keyUseOutcomeAllow, auditLog.events[0].outcome)
-	assert.Equal(t, "encrypt", auditLog.events[0].operation)
+	assert.Equal(t, iam.AuditOutcomeSuccess, auditLog.events[0].Outcome)
+	assert.Equal(t, "encrypt", auditLog.events[0].Operation)
 }
 
 func TestCryptoService_KeyUseAudit_EmittedOnDeny(t *testing.T) {
@@ -622,7 +595,7 @@ func TestCryptoService_KeyUseAudit_EmittedOnDeny(t *testing.T) {
 	kmsSvc.authzEnabled = true
 
 	auditLog := &mockKeyUseAuditLogger{}
-	kmsSvc.auditLogger = auditLog
+	kmsSvc.keyUseLogger = auditLog
 
 	ctx := systemTenantCtx()
 	kmsManager.keys["key1"] = &mockKeyData{keyID: "key1", status: "enabled"}
@@ -645,7 +618,7 @@ func TestCryptoService_KeyUseAudit_EmittedOnDeny(t *testing.T) {
 	require.Error(t, err)
 
 	require.Len(t, auditLog.events, 1)
-	assert.Equal(t, keyUseOutcomeDeny, auditLog.events[0].outcome)
+	assert.Equal(t, iam.AuditOutcomeDenied, auditLog.events[0].Outcome)
 }
 
 // newAuthzEnabledKMSWithoutStore builds the KMS service the way quicbaas.go

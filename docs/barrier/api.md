@@ -133,7 +133,7 @@ MCP tools `qrdb_barrier_enable_encryption` and
 `qrdb_tenant_barrier_enable_encryption` take `strategy` only: a call that names
 only `target_strategy` is refused with "strategy is required" (#1465).
 
-Other fields on both: `mechanism` (`swap` default, `inplace`), `availability`
+Other fields on both: `mechanism` (`swap` default, `in-place`), `availability`
 (`online` default, `quiesced`), `passphrase`, `shamir_threshold`,
 `shamir_total`.
 
