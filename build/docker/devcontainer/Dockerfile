@@ -109,8 +109,27 @@ RUN --mount=type=secret,id=goproxy \
     if [ -n "$floors" ]; then go get $floors; fi; \
     go get "github.com/aquasecurity/trivy/cmd/trivy@${trivy_version}"; \
     go build -ldflags "-s -w -X github.com/aquasecurity/trivy/pkg/version/app.ver=${trivy_version#v}" -o "${GOBIN}/trivy" github.com/aquasecurity/trivy/cmd/trivy; \
-    cd /; rm -rf /tmp/trivy /tmp/tools-mod; \
-    "${GOBIN}/trivy" --version
+    cd /; rm -rf /tmp/trivy; \
+    "${GOBIN}/trivy" --version; \
+    # OpenTofu from its pinned commit with the image's Go and the floors: the release binary links go-jose v4.1.4,
+    # compress v1.19.2, x/mod v0.39.0, x/net v0.57.0 and grpc v1.83.1. It builds in its own source tree, because
+    # its go.mod replaces hcl/v2 and go-getter (./go-vendor/go-getter, not in the module zip), and a replace
+    # counts only in the main module. The flags are those of its release build (release/.goreleaser.yaml).
+    tofu_version="$(pin OPENTOFU_VERSION)"; tofu_commit="$(pin OPENTOFU_COMMIT)"; \
+    git init -q /tmp/tofu; cd /tmp/tofu; \
+    git fetch -q --depth 1 https://github.com/opentofu/opentofu.git "${tofu_commit}"; \
+    git -c advice.detachedHead=false checkout -q FETCH_HEAD; \
+    [ "$(git rev-parse HEAD)" = "${tofu_commit}" ] || { echo "OpenTofu checkout is not ${tofu_commit}" >&2; exit 1; }; \
+    [ "$(cat version/VERSION)" = "${tofu_version#v}" ] || { echo "OpenTofu ${tofu_commit} is not ${tofu_version}" >&2; exit 1; }; \
+    floors=""; \
+    for floor in $(pin GO_TOOL_DEPENDENCY_FLOORS); do \
+        if go list -m "${floor%@*}" >/dev/null 2>&1; then floors="$floors $floor"; fi; \
+    done; \
+    if [ -n "$floors" ]; then go get $floors; fi; \
+    go get ./cmd/tofu; \
+    go build -mod=readonly -trimpath -ldflags "-s -w -X 'github.com/opentofu/opentofu/version.dev=no'" -o "${GOBIN}/tofu" ./cmd/tofu; \
+    cd /; rm -rf /tmp/tofu /tmp/tools-mod; \
+    "${GOBIN}/tofu" version
 
 # The release binaries, each checked against the SHA-256 pinned beside its version.
 RUN set -eu; \
@@ -118,8 +137,8 @@ RUN set -eu; \
         [ -n "$v" ] || { echo "$1 missing from pkg/version/toolchain.mk" >&2; exit 1; }; \
         printf '%s' "$v"; }; \
     case "$(uname -m)" in \
-        x86_64) arch=X86_64; shellcheck_arch=x86_64; tofu_arch=amd64 ;; \
-        aarch64) arch=AARCH64; shellcheck_arch=aarch64; tofu_arch=arm64 ;; \
+        x86_64) arch=X86_64; shellcheck_arch=x86_64 ;; \
+        aarch64) arch=AARCH64; shellcheck_arch=aarch64 ;; \
         *) echo "no tool pins for $(uname -m)" >&2; exit 1 ;; \
     esac; \
     shellcheck_version="$(pin SHELLCHECK_VERSION)"; \
@@ -129,14 +148,7 @@ RUN set -eu; \
     tar -xJf "/tmp/${shellcheck_tarball}" -C /tmp; \
     install -m 0755 "/tmp/shellcheck-${shellcheck_version}/shellcheck" "${GOBIN}/shellcheck"; \
     rm -rf /tmp/*.tar.* "/tmp/shellcheck-${shellcheck_version}"; \
-    "${GOBIN}/shellcheck" --version; \
-    tofu_version="$(pin OPENTOFU_VERSION)"; \
-    tofu_tarball="tofu_${tofu_version#v}_linux_${tofu_arch}.tar.gz"; \
-    curl -fsSL --retry 5 --retry-delay 5 --retry-all-errors -o "/tmp/${tofu_tarball}" "https://github.com/opentofu/opentofu/releases/download/${tofu_version}/${tofu_tarball}"; \
-    echo "$(pin OPENTOFU_SHA256_${arch})  /tmp/${tofu_tarball}" | sha256sum -c -; \
-    tar -xzf "/tmp/${tofu_tarball}" -C "${GOBIN}" tofu; \
-    rm "/tmp/${tofu_tarball}"; \
-    "${GOBIN}/tofu" version
+    "${GOBIN}/shellcheck" --version
 
 FROM base AS toolchain
 
