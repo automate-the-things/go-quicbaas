@@ -305,6 +305,11 @@ var lateCreateCases = map[string]func(n *nodes) (lease time.Time){
 		n.engine.errs["create"] = electionErrs()
 		return n.clock.now().Add(time.Minute)
 	},
+	// The second try is refused, but the first may still commit.
+	"refused_after_lost_leader": func(n *nodes) time.Time {
+		n.engine.errs["create"] = []error{electionErrs()[0], errEngineRefused}
+		return n.clock.now().Add(time.Minute)
+	},
 	"own_end": func(n *nodes) time.Time {
 		return endDuringCreate(n, 4*time.Minute)
 	},
@@ -313,6 +318,9 @@ var lateCreateCases = map[string]func(n *nodes) (lease time.Time){
 		return endDuringCreate(n, 4*time.Minute+30*time.Second)
 	},
 }
+
+// errEngineRefused is an engine create that the engine refuses for good.
+var errEngineRefused = errors.New("engine refused")
 
 // endDuringCreate has the creation's own end pass while the engine creates,
 // which returns after d. The creation started far enough in the past that its
@@ -380,6 +388,36 @@ func TestCreationLease_DeleteWaitsForALateEngineCreate(t *testing.T) {
 				t.Fatalf("engine deletes = %d, want 1", n.engine.deletes)
 			}
 		})
+	}
+}
+
+// A refused engine create frees the ID at once, unless an earlier try of the
+// same call was lost: the record then stays. The caller gets the same refusal
+// either way.
+func TestCreationLease_EngineRefusal(t *testing.T) {
+	ctx := context.Background()
+	refuse := func(t *testing.T, errs ...error) (*nodes, error) {
+		t.Helper()
+		n := newNodes()
+		m, _ := n.node()
+		n.engine.errs["create"] = errs
+		_, err := m.CreateTenant(ctx, keepOpts())
+		if !errors.Is(err, errEngineRefused) || n.engine.creates != len(errs) {
+			t.Fatalf("CreateTenant error = %v after %d engine creates, want the refusal after %d", err, n.engine.creates, len(errs))
+		}
+		return n, err
+	}
+
+	alone, aloneErr := refuse(t, errEngineRefused)
+	requireNothingLeft(t, alone.store, alone.engine)
+	m, _ := alone.node()
+	tenant, err := m.CreateTenant(ctx, keepOpts())
+	requireFinished(t, tenant, err)
+
+	kept, keptErr := refuse(t, electionErrs()[0], errEngineRefused)
+	kept.requireLease(t, kept.clock.now().Add(time.Minute))
+	if keptErr.Error() != aloneErr.Error() {
+		t.Fatalf("CreateTenant error = %q, want %q", keptErr, aloneErr)
 	}
 }
 
