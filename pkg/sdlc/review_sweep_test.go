@@ -163,11 +163,10 @@ func TestReviewSweeper_TheHeadDecides(t *testing.T) {
 		"a review is already in flight": {
 			runs: []ForgeCheckRun{greenRun("ci", sweepHead), reviewRunning()}, want: 0,
 		},
-		// THE REGRESSION THIS SPLIT EXISTS FOR. A review that declined to
+		// WHY STATUS AND VERDICT ARE READ APART. A review that declined to
 		// judge leaves a status no verdict backs. Read from the status alone
 		// the head is "reviewed" forever; read from the verdict it is what it
-		// is — unjudged, and owed a review. go-luks2 #200 sat green and
-		// unreviewable exactly this way.
+		// is — unjudged, and owed a review.
 		"a comment left a status but no verdict": {
 			runs:    []ForgeCheckRun{greenRun("ci", sweepHead), reviewStatus(CheckFailure)},
 			reviews: []ForgeReview{judgedBy("COMMENT")}, want: 1,
@@ -699,8 +698,8 @@ func TestHeadJudged_OnlyABindingVerdictCounts(t *testing.T) {
 		"a pending review is not one yet": {[]ForgeReview{{State: "PENDING", HeadSHA: head}}, false},
 		"a verdict on an earlier head":    {[]ForgeReview{{State: "APPROVED", HeadSHA: "0000000000000000000000000000000000000000"}}, false},
 		"no reviews at all":               {nil, false},
-		// The case that stranded go-luks2 #200: a comment on this head and a
-		// real refusal on the head before it.
+		// A comment on this head and a real refusal on the head before it: the
+		// refusal does not carry over, and the comment judges nothing.
 		"a comment here and a verdict there": {[]ForgeReview{
 			{State: "REQUEST_CHANGES", HeadSHA: "309cb5c4a1829336e1d8413fb36c77c83be23cd6"},
 			{State: "COMMENT", HeadSHA: head},
@@ -723,10 +722,9 @@ func TestHeadJudged_OnlyABindingVerdictCounts(t *testing.T) {
 // TestReviewInFlight_StalePendingIsNotInFlight pins the recovery that makes
 // the floor a floor.
 //
-// A finished review that left a PENDING status behind used to block the gate
-// AND this backstop, so nothing could re-review that head ever again — the
-// exact failure the sweep exists to prevent, caused by the sweep. Measured on
-// go-luks2 #202.
+// A review that ends without replacing its PENDING status would otherwise
+// block the gate AND this backstop, and nothing could review that head again:
+// the exact failure the sweep exists to prevent, caused by the sweep.
 func TestReviewInFlight_StalePendingIsNotInFlight(t *testing.T) {
 	now := time.Now().UTC()
 	pendingAt := func(age time.Duration) []ForgeCheckRun {
@@ -756,8 +754,8 @@ func TestReviewInFlight_StalePendingIsNotInFlight(t *testing.T) {
 		},
 		// A FINISHED STATUS IS NOT A REVIEWER AT WORK, however recent, and
 		// whether its conclusion judged the head is headJudged's question.
-		// Answering it here — "a status exists, so the head is done" — is
-		// precisely what stranded three green pull requests.
+		// Answering it here — "a status exists, so the head is done" — would
+		// strand a green pull request whose review gave no verdict.
 		"a finished failure is not a reviewer at work": {
 			[]ForgeCheckRun{{
 				Name:    DefaultReviewStatusContext,

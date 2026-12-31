@@ -538,6 +538,11 @@ type Server struct {
 	// orchWorkspaceSweep is the periodic sweep of concluded tasks' session
 	// workspaces, stopped at shutdown.
 	orchWorkspaceSweep *orchestrationSweeps
+
+	// fleetPlacementSweep compares every tenant's placement specs with the
+	// fleet and orders the moves they allow, stopped at shutdown.
+	fleetPlacementSweep *orchestrationSweeps
+
 	// servicePlaneRecovery settles abandoned service claims, stopped at
 	// shutdown.
 	servicePlaneRecovery *orchestrationSweeps
@@ -842,6 +847,10 @@ type Server struct {
 	// own). It owns the underlying TPM/HSM backend; do not close it separately —
 	// the qrdb node releases it on shutdown.
 	sealStrategy qrdbsdk.SealingStrategy
+
+	// heldSealStrategy is a strategy seal.strategy auto built and the node was
+	// not given, because another strategy is recorded. This Server closes it.
+	heldSealStrategy qrdbsdk.SealingStrategy
 
 	// sealTPM2Backend is the open TPM2 backend held inside sealStrategy when the
 	// seal strategy is TPM-backed. It is shared with the PIN backend (P3) so the
@@ -1600,6 +1609,7 @@ func (s *Server) Shutdown(ctx context.Context) error {
 		// Stop the job sweep before the stores it reads leases and tasks
 		// from go away.
 		s.stopOrchestrationSweeps()
+		s.stopFleetPlacementSweep()
 		s.stopWorkspaceSweep()
 		s.stopGDPRDeletionSweep()
 		s.stopServicePlaneRecovery()
