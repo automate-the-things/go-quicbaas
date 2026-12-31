@@ -63,26 +63,23 @@ func newSealingTPM2Strategy(t *testing.T) *sealingTPM2Strategy {
 	require.NoError(t, err)
 	block, err := aes.NewCipher(key)
 	require.NoError(t, err)
-	aead, err := cipher.NewGCM(block)
+	aead, err := cipher.NewGCMWithRandomNonce(block)
 	require.NoError(t, err)
 	return &sealingTPM2Strategy{aead: aead}
 }
 
 func (s *sealingTPM2Strategy) SealRootKey(_ context.Context, rootKey []byte, _ qrdbsdk.Credentials) (*qrdbsdk.SealedRootKey, error) {
-	nonce := make([]byte, s.aead.NonceSize())
-	if _, err := rand.Read(nonce); err != nil {
-		return nil, err
-	}
 	s.seals++
 	return &qrdbsdk.SealedRootKey{
-		Strategy:   xkmssdk.StrategyTPM2,
-		Ciphertext: s.aead.Seal(nil, nonce, rootKey, nil),
-		Nonce:      nonce,
+		Strategy: xkmssdk.StrategyTPM2,
+		// The AEAD draws the nonce itself and prepends it: fips140=only
+		// refuses a nonce the caller supplies.
+		Ciphertext: s.aead.Seal(nil, nil, rootKey, nil),
 	}, nil
 }
 
 func (s *sealingTPM2Strategy) UnsealRootKey(_ context.Context, sealed *qrdbsdk.SealedRootKey, _ qrdbsdk.Credentials) ([]byte, error) {
-	return s.aead.Open(nil, sealed.Nonce, sealed.Ciphertext, nil)
+	return s.aead.Open(nil, nil, sealed.Ciphertext, nil)
 }
 
 func (s *sealingTPM2Strategy) Close() error {
