@@ -93,6 +93,19 @@ func (e *UnitLaunchError) Error() string {
 
 func (e *UnitLaunchError) Unwrap() error { return e.Cause }
 
+// ChildStepError is a step of a unit's confinement, or the execution of its
+// command, that failed; nothing of the unit ran.
+type ChildStepError struct {
+	Step  string
+	Cause error
+}
+
+func (e *ChildStepError) Error() string {
+	return fmt.Sprintf("unit: %s: %v", e.Step, e.Cause)
+}
+
+func (e *ChildStepError) Unwrap() error { return e.Cause }
+
 // ExitHookError is an exit hook that failed or did not return in time.
 type ExitHookError struct {
 	Unit  string
