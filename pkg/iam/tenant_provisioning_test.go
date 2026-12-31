@@ -224,6 +224,12 @@ func TestCreateTenant_ElectionOutlastsSeedRetries_KeepsID(t *testing.T) {
 			if engine.deletes != 0 {
 				t.Fatal("the engine tenant was deleted, which retires the ID")
 			}
+			if name == "engine" {
+				// The engine create may still commit, so the retry waits.
+				_, err := mgr.CreateTenant(ctx, keepOpts())
+				requireUnfinishedCreation(t, err)
+				movePastTheGrace(mgr)
+			}
 			tenant, err := mgr.CreateTenant(ctx, keepOpts())
 			if err != nil {
 				t.Fatalf("retry with the same ID error = %v, want the tenant", err)

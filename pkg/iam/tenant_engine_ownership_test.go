@@ -68,6 +68,7 @@ func TestCreateTenant_ForeignEngineCreateAfterProbe(t *testing.T) {
 
 // interruptedBeforeEngine leaves "keepid" with an unfinished creation whose
 // engine create never ran, and then another caller takes the id in the engine.
+// The creation's lease has ended.
 func interruptedBeforeEngine(t *testing.T) (*DefaultTenantManager, *tombstoneEngine, *scriptedMemoryStorage) {
 	t.Helper()
 	mgr, engine, store := newResumableManager()
@@ -80,6 +81,7 @@ func interruptedBeforeEngine(t *testing.T) (*DefaultTenantManager, *tombstoneEng
 	}
 	engine.foreign("keepid")
 	armSteps(engine)
+	movePastTheGrace(mgr)
 	return mgr, engine, store
 }
 
