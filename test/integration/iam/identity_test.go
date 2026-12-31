@@ -87,6 +87,7 @@ func TestUserCRUD(t *testing.T) {
 		createReq := map[string]interface{}{
 			"email":    email,
 			"username": "testuser",
+			"roles":    fixtureRoles(tenantID),
 			"name":     "Test User",
 			"attributes": map[string]interface{}{
 				"department": "engineering",
@@ -187,6 +188,7 @@ func TestUserEmailUniqueness(t *testing.T) {
 	createReq := map[string]interface{}{
 		"email":    email,
 		"username": generateUniqueUsername(),
+		"roles":    fixtureRoles(tenantID),
 		"name":     "User 1",
 	}
 	var user1 iam.User
@@ -197,11 +199,12 @@ func TestUserEmailUniqueness(t *testing.T) {
 	createReq2 := map[string]interface{}{
 		"email":    email,
 		"username": generateUniqueUsername(),
+		"roles":    fixtureRoles(tenantID),
 		"name":     "User 2",
 	}
 	var user2 iam.User
 	err = cluster.postJSON(fmt.Sprintf("/api/v1/tenants/%s/users", tenantID), createReq2, &user2)
-	assert.Error(t, err, "Duplicate email should be rejected")
+	assert.ErrorContains(t, err, "HTTP 409", "Duplicate email should be rejected")
 }
 
 // TestUserRoleAssignment tests assigning and revoking roles.
@@ -221,6 +224,7 @@ func TestUserRoleAssignment(t *testing.T) {
 	userReq := map[string]interface{}{
 		"email":    generateUniqueEmail(),
 		"username": generateUniqueUsername(),
+		"roles":    fixtureRoles(tenantID),
 		"name":     "Test User",
 	}
 	var user iam.User
@@ -349,6 +353,7 @@ func TestRoleAssignmentRevocation(t *testing.T) {
 	userReq := map[string]interface{}{
 		"email":    generateUniqueEmail(),
 		"username": generateUniqueUsername(),
+		"roles":    fixtureRoles(tenantID),
 		"name":     "Test User",
 	}
 	var user iam.User

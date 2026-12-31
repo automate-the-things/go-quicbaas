@@ -18,6 +18,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
@@ -82,29 +83,7 @@ func (a *fleetRegistrarAdapter) RegisterFleetNode(ctx context.Context, req *iam.
 		return nil // No-op when the central is running without orchestration
 	}
 
-	now := time.Now().UnixNano()
-	primary := ""
-	if len(req.Backends) > 0 {
-		primary = req.Backends[0]
-	}
-
-	reg := &orchestration.FleetNode{
-		ID:                req.NodeID,
-		TenantID:          req.TenantID,
-		Name:              req.Name,
-		Host:              req.Host,
-		AdvertisedAddress: req.AdvertisedAddress,
-		Reachability:      orchestration.FleetNodeReachability(req.Reachability),
-		Backend:           primary,
-		NodeType:          req.NodeType,
-		Kind:              orchestration.FleetNodeKind(req.Kind),
-		Status:            orchestration.FleetNodeStatusRegistered,
-		Capabilities:      req.Backends,
-		LastSeen:          now,
-		RegisteredAt:      now,
-		Metadata:          req.Metadata,
-	}
-
+	reg := fleetNodeFromRegistrarRequest(req)
 	err := a.registry.RegisterFleetNode(ctx, reg)
 	var exists *orchestration.FleetNodeAlreadyExistsError
 	if !errors.As(err, &exists) {
@@ -117,4 +96,46 @@ func (a *fleetRegistrarAdapter) RegisterFleetNode(ctx context.Context, req *iam.
 	// that raced it back into existence would undo it. The daemon's next
 	// enrollment registers cleanly.
 	return a.registry.RefreshFleetNode(ctx, reg)
+}
+
+// ReserveFleetNodeNames reserves the names on the certificate req registers
+// for req.NodeID (orchestration.FleetNodeNameReserver), refusing a name the
+// control plane or another node holds with
+// *orchestration.FleetNodeNameTakenError. The enrolment handler calls it
+// before it writes to IAM, and the release it returns when the enrolment
+// fails after the reservation. A registry that reserves no names accepts,
+// with a release that does nothing.
+func (a *fleetRegistrarAdapter) ReserveFleetNodeNames(ctx context.Context, req *iam.FleetRegistrarRequest) (func(context.Context) error, error) {
+	reserver, ok := a.registry.(orchestration.FleetNodeNameReserver)
+	if !ok || reserver == nil {
+		return func(context.Context) error { return nil }, nil
+	}
+	return reserver.ReserveFleetNodeNames(ctx, fleetNodeFromRegistrarRequest(req))
+}
+
+// fleetNodeFromRegistrarRequest is the fleet record a registrar request
+// describes.
+func fleetNodeFromRegistrarRequest(req *iam.FleetRegistrarRequest) *orchestration.FleetNode {
+	now := time.Now().UnixNano()
+	primary := ""
+	if len(req.Backends) > 0 {
+		primary = req.Backends[0]
+	}
+
+	return &orchestration.FleetNode{
+		ID:                req.NodeID,
+		TenantID:          req.TenantID,
+		Name:              req.Name,
+		Host:              req.Host,
+		AdvertisedAddress: req.AdvertisedAddress,
+		Reachability:      fleetregistry.FleetNodeReachability(req.Reachability),
+		Backend:           primary,
+		NodeType:          req.NodeType,
+		Kind:              orchestration.FleetNodeKind(req.Kind),
+		Status:            orchestration.FleetNodeStatusRegistered,
+		Capabilities:      req.Backends,
+		LastSeen:          now,
+		RegisteredAt:      now,
+		Metadata:          req.Metadata,
+	}
 }

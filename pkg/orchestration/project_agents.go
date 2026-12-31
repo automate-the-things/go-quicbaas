@@ -89,6 +89,12 @@ func (c ProjectAgentChoice) Validate(field string) error {
 		if err := c.New.Validate(); err != nil {
 			return &InputValidationError{Field: field + ".new", Message: err.Error()}
 		}
+		// Agent.Validate leaves the account list to the catalog's live
+		// checks; a new Agent's own list gets the same shape check as the
+		// choice's, so either place a blank or repeated account is refused.
+		if err := validateAccountPolicyShape(field+".new.account", c.New.Account); err != nil {
+			return err
+		}
 	} else if err := c.Ref.Validate(field + ".ref"); err != nil {
 		return err
 	}
@@ -108,12 +114,28 @@ func (p ProjectAgent) Validate(field string) error {
 // and role. A blank or repeated account is refused: the list is the set the
 // agent rotates through.
 func validateProjectAgentOptions(field string, account AgentAccountPolicy, role ProjectRole) error {
+	if err := validateAccountPolicyShape(field+".account", account); err != nil {
+		return err
+	}
+	if role != "" {
+		if _, ok := validProjectRoles[role]; !ok {
+			return &InputValidationError{Field: field + ".role", Message: "unknown project role " + strconv.Quote(string(role)) + "; one of lead, worker, observer, denied"}
+		}
+	}
+	return nil
+}
+
+// validateAccountPolicyShape checks the shape of an account policy, whether
+// a choice's override or a new Agent's own: a strategy without surrounding
+// spaces and no blank or repeated account. field is the policy's path, such
+// as "agents[0].account" or "agents[0].new.account".
+func validateAccountPolicyShape(field string, account AgentAccountPolicy) error {
 	if account.Strategy != strings.TrimSpace(account.Strategy) {
-		return &InputValidationError{Field: field + ".account.strategy", Message: "must not carry surrounding spaces"}
+		return &InputValidationError{Field: field + ".strategy", Message: "must not carry surrounding spaces"}
 	}
 	seen := make(map[string]bool, len(account.Accounts))
 	for i, id := range account.Accounts {
-		accountField := field + ".account.accounts[" + strconv.Itoa(i) + "]"
+		accountField := field + ".accounts[" + strconv.Itoa(i) + "]"
 		trimmed := strings.TrimSpace(id)
 		if trimmed == "" || trimmed != id {
 			return &InputValidationError{Field: accountField, Message: "names no account"}
@@ -122,11 +144,6 @@ func validateProjectAgentOptions(field string, account AgentAccountPolicy, role 
 			return &InputValidationError{Field: accountField, Message: "account " + strconv.Quote(id) + " is listed twice"}
 		}
 		seen[id] = true
-	}
-	if role != "" {
-		if _, ok := validProjectRoles[role]; !ok {
-			return &InputValidationError{Field: field + ".role", Message: "unknown project role " + strconv.Quote(string(role)) + "; one of lead, worker, observer, denied"}
-		}
 	}
 	return nil
 }

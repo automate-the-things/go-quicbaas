@@ -75,11 +75,15 @@ type ProvisionedTenant struct {
 	// AdminBearer is the admin's bearer from a PIV login with AdminCertPEM.
 	// The server binds it to TenantID.
 	AdminBearer string
+
+	// AdminBearerExpiresAt is when AdminBearer expires, as
+	// LoginWithCertSession reports it.
+	AdminBearerExpiresAt time.Time
 }
 
-// tenantProvisionRetryTimeout bounds ProvisionTenant's 503 retries when the
-// caller's context has no deadline of its own. It is a var so a test can
-// shorten it.
+// tenantProvisionRetryTimeout bounds the 503 retries of ProvisionTenant and
+// DeleteTenant when the caller's context has no deadline of its own. It is a
+// var so a test can shorten it.
 var tenantProvisionRetryTimeout = 2 * time.Minute
 
 // ProvisionTenant provisions tenantID the way an operator does and logs in
@@ -89,6 +93,10 @@ var tenantProvisionRetryTimeout = 2 * time.Minute
 // admin certificate. A PIV login with that certificate yields a bearer bound
 // to tenantID, which is what every tenant-scoped route requires: a
 // system-bound bearer may not act for another tenant.
+//
+// The provision call goes to the node tenantWriteEndpoint picks. The login
+// goes to baseURL, the node the test uses, so ProvisionTenant returns only
+// once that node serves the new tenant.
 //
 // Both steps retry a 503 under one shared deadline: the caller's own, or
 // tenantProvisionRetryTimeout when ctx has none (AuthDataPlane passes
@@ -109,9 +117,10 @@ func ProvisionTenant(ctx context.Context, baseURL, tenantID, systemBearer string
 		"admin_enrollment": "cert",
 		"admin_csr_pem":    string(csrPEM),
 	}
-	endpoint := baseURL + "/api/v1/tenants/" + url.PathEscape(tenantID) + "/provision"
+	endpoint := tenantWriteEndpoint(ctx, baseURL, systemBearer) +
+		"/api/v1/tenants/" + url.PathEscape(tenantID) + "/provision"
 	var body []byte
-	err = retryUnavailable(ctx, func() error {
+	_, err = retryUnavailable(ctx, "provision", func() error {
 		var postErr error
 		body, postErr = postJSON(ctx, endpoint, systemBearer, reqBody)
 		return postErr
@@ -133,9 +142,10 @@ func ProvisionTenant(ctx context.Context, baseURL, tenantID, systemBearer string
 
 	certPEM := []byte(resp.AdminCertPEM)
 	var bearer string
-	err = retryUnavailable(ctx, func() error {
+	var expiresAt time.Time
+	_, err = retryUnavailable(ctx, "admin PIV login", func() error {
 		var loginErr error
-		bearer, loginErr = LoginWithCert(ctx, baseURL, certPEM, keyPEM)
+		bearer, expiresAt, loginErr = LoginWithCertSession(ctx, baseURL, certPEM, keyPEM)
 		return loginErr
 	})
 	if err != nil {
@@ -147,6 +157,8 @@ func ProvisionTenant(ctx context.Context, baseURL, tenantID, systemBearer string
 		AdminCertPEM: certPEM,
 		AdminKeyPEM:  keyPEM,
 		AdminBearer:  bearer,
+
+		AdminBearerExpiresAt: expiresAt,
 	}, nil
 }
 
@@ -166,31 +178,42 @@ func (e *TenantDeleteError) Error() string {
 func (e *TenantDeleteError) Unwrap() error { return e.Cause }
 
 // DeleteTenant deletes tenantID the way an operator does: a DELETE on the
-// tenant, made with a system-admin bearer. A tenant that no longer exists is
-// not an error.
+// tenant, made with a system-admin bearer, on the node tenantWriteEndpoint
+// picks. A tenant that no longer exists is not an error.
+//
+// A 503 is retried under the caller's deadline, or under
+// tenantProvisionRetryTimeout when ctx has none. No other failure is retried.
 func DeleteTenant(ctx context.Context, baseURL, tenantID, systemBearer string) error {
-	endpoint := strings.TrimRight(baseURL, "/") + "/api/v1/tenants/" + url.PathEscape(tenantID)
-	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, endpoint, nil)
-	if err != nil {
-		return &TenantDeleteError{TenantID: tenantID, Cause: err}
-	}
-	req.Header.Set("Authorization", "Bearer "+systemBearer)
+	ctx, cancel := withDefaultDeadline(ctx, tenantProvisionRetryTimeout)
+	defer cancel()
+	endpoint := tenantWriteEndpoint(ctx, baseURL, systemBearer) +
+		"/api/v1/tenants/" + url.PathEscape(tenantID)
+	_, err := retryUnavailable(ctx, "delete tenant", func() error {
+		req, err := http.NewRequestWithContext(ctx, http.MethodDelete, endpoint, nil)
+		if err != nil {
+			return err
+		}
+		req.Header.Set("Authorization", "Bearer "+systemBearer)
 
-	resp, err := NewHTTPClient(tenantSetupTimeout).Do(req)
-	if err != nil {
-		return &TenantDeleteError{TenantID: tenantID, Cause: err}
-	}
-	defer resp.Body.Close()
+		resp, err := NewHTTPClient(tenantSetupTimeout).Do(req)
+		if err != nil {
+			return err
+		}
+		defer resp.Body.Close()
 
-	if resp.StatusCode == http.StatusNotFound || (resp.StatusCode >= 200 && resp.StatusCode <= 299) {
-		return nil
-	}
-	body, err := io.ReadAll(resp.Body)
+		if resp.StatusCode == http.StatusNotFound || (resp.StatusCode >= 200 && resp.StatusCode <= 299) {
+			return nil
+		}
+		body, err := io.ReadAll(resp.Body)
+		if err != nil {
+			return err
+		}
+		return &AuthBadStatusError{URL: endpoint, Status: resp.StatusCode, Body: string(body)}
+	})
 	if err != nil {
 		return &TenantDeleteError{TenantID: tenantID, Cause: err}
 	}
-	return &TenantDeleteError{TenantID: tenantID,
-		Cause: &AuthBadStatusError{URL: endpoint, Status: resp.StatusCode, Body: string(body)}}
+	return nil
 }
 
 // newTenantAdminCSR generates a P-256 key and a CSR for it. The server sets

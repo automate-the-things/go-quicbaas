@@ -181,7 +181,20 @@ import (
 // (PUT and GET /api/v1/policy-documents/{kind}/{name}).
 // PLUS 1 for the placement actuation list
 // (GET /api/v1/fleet/placement-actuations, go-quicbaas#1681).
-const baseRouteTableSize = 705
+// PLUS 1 for the control-plane member CAs a remote fleet deploy writes
+// (GET /api/v1/xkms/ca/node-link-trust, go-quicbaas#3762).
+// PLUS 5 for the OpenTofu http state backend (GET, POST, DELETE, LOCK and
+// UNLOCK /api/v1/state/{name}, stateBackendRouteSpecs, go-quicbaas#3548)
+// under objstore:get, objstore:put and objstore:delete.
+// PLUS 4 for the service plane's jobs (/api/v1/services/jobs[/{name}],
+// handlers_services.go, go-quicbaas#3537).
+// MINUS 7 for the path-addressed DEK routes (/api/v1/kms/deks…), retired by
+// row #1653 (R4, owner decision 2026-12-09).
+// MINUS 2 for the system init-shamir routes (POST /api/v1/barrier/shamir/initialize
+// and POST /v1/barrier/shamir/initialize), removed by #1830.
+// PLUS 4 for the fleet node declarations (POST and GET
+// /api/v1/fleet/declared-nodes, GET and DELETE .../{id}, go-quicbaas#3550).
+const baseRouteTableSize = 710
 
 // TestRoutes_SurfaceGuard asserts the table's structural invariants: exact
 // size, absolute patterns, no duplicate method+pattern, and a handler binder
@@ -550,7 +563,6 @@ func TestModuleRoutes_ExcludesInitOnly(t *testing.T) {
 		"DELETE /api/v1/barrier/recovery",
 		"POST /api/v1/barrier/root-token",
 		"POST /api/v1/barrier/initialize",
-		"POST /api/v1/barrier/shamir/initialize",
 		"POST /api/v1/barrier/shamir/unseal-share",
 		"POST /api/v1/barrier/shamir/unseal-shares",
 		"POST /api/v1/barrier/enable-encryption",

@@ -37,6 +37,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
 	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
+	sdktransport "github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
 )
 
 // FederationManager orchestrates external IdP authentication.
@@ -281,7 +282,7 @@ func WithFederationBootstrapGate(gate AdminPresenceChecker) FederationManagerOpt
 // NewFederationManager creates a new federation manager.
 func NewFederationManager(opts ...FederationManagerOption) (*DefaultFederationManager, error) {
 	m := &DefaultFederationManager{
-		httpClient:        http.DefaultClient,
+		httpClient:        sdktransport.NewTLS13Client(0),
 		clientCache:       make(map[string]*oauthClientCacheEntry),
 		idTokenValidators: make(map[string]*idTokenValidatorEntry),
 		cacheTTL:          1 * time.Hour,
@@ -472,7 +473,14 @@ func (m *DefaultFederationManager) UpdateProvider(ctx context.Context, provider 
 	} else {
 		werr = m.providerStorage.UpdateProvider(ctx, provider)
 	}
+
+	// Invalidate cache, whether or not the write returned an error: a rename
+	// can land and still return one, when its old name is not released.
+	m.invalidateClientCache(provider.TenantID, provider.ID)
+
 	if err := werr; err != nil {
+		m.logProviderEvent(ctx, provider, "update", false,
+			map[string]interface{}{"error": err.Error()})
 		var changed *ProviderChangedError
 		if errors.As(err, &changed) {
 			return err
@@ -480,9 +488,6 @@ func (m *DefaultFederationManager) UpdateProvider(ctx context.Context, provider 
 		return NewIAMError(ErrProviderInvalid, "iam.federation.update",
 			"failed to update provider", err)
 	}
-
-	// Invalidate cache
-	m.invalidateClientCache(provider.TenantID, provider.ID)
 
 	// Log audit event
 	m.logProviderEvent(ctx, provider, "update", true, nil)
@@ -792,6 +797,29 @@ func (m *DefaultFederationManager) beginLoginForProvider(ctx context.Context, pr
 	}, nil
 }
 
+// takeStateFailure classifies a failed state take other than not-found. The
+// failure is the server's (a storage error, or a store without a guarded
+// delete), never the request's, so it keeps a server-class 5xx code: a transport
+// then logs the cause and answers the caller a stable sentence instead of
+// echoing the backend's text as a validation message.
+func takeStateFailure(err error) error {
+	code := dberrors.ErrStorage
+	var qbErr *dberrors.QBError
+	if errors.As(err, &qbErr) && serverFailureCode(qbErr.Code) {
+		code = qbErr.Code
+	}
+	return dberrors.Wrapf(err, code, "iam.federation.callback", "failed to take state")
+}
+
+// serverFailureCode reports whether a cause's code may stand for a failure
+// of the server: it must not describe the request (so its text is withheld)
+// and must map to a 5xx status. A code such as precondition-failed is
+// neither request-class nor 5xx; kept, it would answer a storage failure
+// with a 4xx, so it gives way to ErrStorage and survives only as the cause.
+func serverFailureCode(code dberrors.ErrorCode) bool {
+	return !dberrors.DescribesRequest(code) && code.HTTPStatus() >= 500
+}
+
 // HandleCallback processes the OAuth2 callback.
 func (m *DefaultFederationManager) HandleCallback(ctx context.Context, stateToken, authCode string) (*FederationResult, error) {
 	if stateToken == "" || authCode == "" {
@@ -799,20 +827,16 @@ func (m *DefaultFederationManager) HandleCallback(ctx context.Context, stateToke
 			"state token and auth code are required", nil)
 	}
 
-	// Retrieve and validate state
-	state, err := m.stateStorage.GetState(ctx, stateToken)
+	// Take the state (one-time use): of concurrent callbacks with one state
+	// exactly one takes it. An expired state is consumed as well, and a
+	// failed take refuses the callback.
+	state, err := m.stateStorage.TakeState(ctx, stateToken)
 	if err != nil {
 		if dberrors.IsNotFound(err) {
 			return nil, ErrFederationStateNotFound
 		}
-		return nil, NewIAMError(ErrFederationStateInvalid, "iam.federation.callback",
-			"failed to get state", err)
+		return nil, takeStateFailure(err)
 	}
-
-	// Delete state (one-time use)
-	defer func() {
-		_ = m.stateStorage.DeleteState(ctx, stateToken)
-	}()
 
 	// Check expiry (5-minute window) against the manager clock so freshness is
 	// deterministic in tests and consistent with state creation in BeginLogin.

@@ -42,7 +42,8 @@ import (
 //   Reviewable the pull request opened (or refreshed) against the head the
 //              container already pushed, head + PR recorded and published as
 //              Task artifacts, issue labelled in review
-//   Complete   merge, bound to the head the review approved
+//   Complete   merge, bound to the head the review approved; under a tier
+//              below merge, leave the reviewed pull request open
 //   Discard    nothing; the container the worker ran in was the workspace
 //   Blocked    the park reason posted to the issue, labelled accordingly
 
@@ -251,8 +252,10 @@ func branchPlanFor(a *attempt, issue *ForgeIssue) (BranchPlan, error) {
 	}
 	// THE AI-NATIVE PROFILE HAS NO CARVE-OUT. Its chain promises a pull
 	// request, review, checks and train for every change, so a strategy's
-	// direct-push exemption does not apply under it.
-	if a.binding.Profile == ProfileAINative {
+	// direct-push exemption does not apply under it. Nor does it under a tier
+	// that stops at the reviewed pull request or waits on the merged commit:
+	// a direct push would have neither.
+	if a.binding.Profile == ProfileAINative || a.binding.Autonomy.requiresPullRequest() {
 		plan.RequiresPullRequest = true
 	}
 	return pinnedBranch(plan, a.task).Resolve(a.project.Git.DefaultBranch), nil
@@ -260,22 +263,43 @@ func branchPlanFor(a *attempt, issue *ForgeIssue) (BranchPlan, error) {
 
 // loadIssue reads the forge issue the attempt mirrors.
 func (h *Hooks) loadIssue(ctx context.Context, a *attempt) (*ForgeIssue, error) {
-	issue, err := a.forge.GetIssue(ctx, a.repo, a.issue)
-	if err != nil {
-		return nil, err
+	return h.readIssue(ctx, a, a.issue)
+}
+
+// issueReadAttempts bounds how often readIssue asks a forge that does not
+// answer.
+const issueReadAttempts = 3
+
+// readIssue reads one issue of the attempt's repository. A forge that does not
+// answer is asked again, paced by the hooks' waiter, so a short outage does not
+// fail the job. What the forge did answer, an error included, is final.
+func (h *Hooks) readIssue(ctx context.Context, a *attempt, number int) (*ForgeIssue, error) {
+	for try := 1; ; try++ {
+		issue, err := a.forge.GetIssue(ctx, a.repo, number)
+		if err == nil {
+			if issue == nil {
+				return nil, &NotFoundError{Entity: "issue", TenantID: a.task.TenantID, ID: IssueRefString(a.repo, number)}
+			}
+			return issue, nil
+		}
+		if try >= issueReadAttempts || !errors.Is(err, ErrForgeUnanswered) {
+			return nil, err
+		}
+		if waitErr := h.waiter.Wait(ctx, try); waitErr != nil {
+			return nil, errors.Join(err, waitErr)
+		}
 	}
-	if issue == nil {
-		return nil, &NotFoundError{Entity: "issue", ID: IssueRefString(a.repo, a.issue)}
-	}
-	return issue, nil
 }
 
 // =============================================================================
 // Prepare
 // =============================================================================
 
-// Prepare implements orchestration.JobLifecycleHooks: the attempt's branch
-// is planned, the Delivery records it, and the issue is labelled in
+// Prepare implements orchestration.JobLifecycleHooks. It runs the launch
+// gates first: the lane launches on its issue's open pull request branch
+// (the epic PR branch), a lane that is not a main fix is refused while the
+// base is red (*LaneRefusedError), and at the open-PR cap the pull request
+// is held draft. Then the attempt's branch is planned, the Delivery records it, and the issue is labelled in
 // progress. NOTHING is materialised on the daemon's filesystem.
 //
 // The empty work directory is deliberate and is the whole point of the
@@ -303,6 +327,23 @@ func (h *Hooks) Prepare(ctx context.Context, job *orchestration.JobContext) (str
 	if err != nil {
 		return "", err
 	}
+	pulls, err := a.forge.ListOpenPullRequests(ctx, a.repo)
+	if err != nil {
+		return "", err
+	}
+	// An adopted pull request pins its own branch; every other lane
+	// launches on its issue's open pull request when there is one, found by
+	// the issue number so a renamed issue keeps its pull request.
+	if strings.TrimSpace(a.task.Metadata[MetadataPullRequestBranch]) == "" {
+		branch, err := laneLaunchBranch(a.repo, &IssueRef{Number: a.issue, Title: a.task.Subject}, plan.Branch, pulls)
+		if err != nil {
+			return "", err
+		}
+		if branch != plan.Branch {
+			plan.Branch = branch
+			plan.RequiresPullRequest = true
+		}
+	}
 	prior, err := h.deliveries.GetDelivery(ctx, job.TenantID, job.TaskID)
 	if err != nil && !errors.Is(err, ErrNotFound) {
 		return "", err
@@ -317,12 +358,28 @@ func (h *Hooks) Prepare(ctx context.Context, job *orchestration.JobContext) (str
 	if prior != nil && prior.Attempt == job.Attempt && prior.Branch == plan.Branch {
 		return "", h.moveLabelsOn(ctx, a, issue, LabelInProgress)
 	}
+	// A NEW LAUNCH PASSES THE LAUNCH GATES FIRST: a lane that is not a main
+	// fix is refused while the base is red, and at the open-PR cap its pull
+	// request is opened draft. A refused lane writes no Delivery and moves
+	// no label.
+	base, err := readBaseState(ctx, a.forge, a.repo, a.project.Git.DefaultBranch, h.now())
+	if err != nil {
+		return "", err
+	}
+	decision, err := laneLaunchGate(base, issue.Labels, a.binding.OpenPRCapPolicy(), pulls)
+	if err != nil {
+		return "", err
+	}
+	if !decision.admit {
+		return "", &LaneRefusedError{Issue: a.issue, Reason: decision.reason}
+	}
 	// A later attempt continues the branch an earlier one pushed, so the
 	// pull request and its reviews carry over.
 	delivery := &Delivery{
 		TaskID: job.TaskID, ProjectID: job.ProjectID, Attempt: job.Attempt,
 		Branch: plan.Branch, Base: plan.Base, Target: plan.Target,
 		RequiresPullRequest: plan.RequiresPullRequest, DeleteAfterMerge: plan.DeleteAfterMerge,
+		HoldDraft: decision.holdDraft,
 	}
 	// The no-change turn carries over REGARDLESS of the branch, because it
 	// is a fact about the task's last attempt rather than about the branch
@@ -390,6 +447,7 @@ func (h *Hooks) Reviewable(ctx context.Context, job *orchestration.JobContext) e
 			Body:    pullRequestBody(a, job),
 			HeadRef: delivery.Branch,
 			BaseRef: delivery.Target,
+			Draft:   delivery.HoldDraft,
 		})
 	}
 	if err != nil {
@@ -580,7 +638,9 @@ func (h *Hooks) updateDelivery(ctx context.Context, job *orchestration.JobContex
 // =============================================================================
 
 // Complete implements orchestration.JobLifecycleHooks: merge the pull
-// request, bound to the head the review approved.
+// request, bound to the head the review approved. Under an autonomy tier
+// below merge it checks the head the same way and leaves the pull request
+// open.
 func (h *Hooks) Complete(ctx context.Context, job *orchestration.JobContext) error {
 	a, err := h.resolve(ctx, job)
 	if err != nil {
@@ -617,6 +677,12 @@ func (h *Hooks) Complete(ctx context.Context, job *orchestration.JobContext) err
 		}
 		if pr.HeadSHA != "" && pr.HeadSHA != delivery.HeadSHA {
 			return &HeadMovedError{Subject: subject, Reviewed: delivery.HeadSHA, Current: pr.HeadSHA}
+		}
+		// A TIER BELOW MERGE STOPS HERE. The pull request stays open on the
+		// head the review approved, recorded open and labelled in review as
+		// Reviewable left them, and a person merges it.
+		if !a.binding.Autonomy.merges() {
+			return nil
 		}
 		strategy, err := LookupStrategy(a.binding.Strategy)
 		if err != nil {
@@ -679,8 +745,7 @@ const issueClosedMarker = "quicbaas-sdlc:issue-closed"
 // for a non-default target branch, under a project setting, or when it drops
 // the squash body that carried them. The issue is read back after the merge,
 // and one still open is closed with a comment saying where its change landed.
-// pr is the pull request that landed the change (the train's for a train
-// landing), and mergeSHA the commit on the target, empty when unknown.
+// pr is the pull request that landed the change, and mergeSHA the commit on the target, empty when unknown.
 //
 // IDEMPOTENT: a closed issue is skipped, and the comment is posted once per
 // pull request, so a retried Complete neither comments nor closes twice.
@@ -774,7 +839,7 @@ func (h *Hooks) merge(ctx context.Context, forge ForgeBackend, repo RepoRef, num
 // whole backoff, about a minute by default. A mergeability check takes
 // seconds, so this is the forge's settled verdict and not a check still in
 // progress. Measured on go-truststrap#64 (2026-09-22): the PR was
-// codex-approved and green, main was five commits ahead with a real conflict,
+// reviewer-approved and green, main was five commits ahead with a real conflict,
 // and the merge retried to exhaustion twice. Both times the attempt was charged
 // as a failure of the work. Reported as a MergeConflictError, it becomes a
 // merge round for the worker instead: the base is merged into the branch.

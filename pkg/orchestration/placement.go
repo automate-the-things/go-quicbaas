@@ -147,7 +147,6 @@ var (
 	ErrPlacementSpecStale          = errors.New("placement: stale generation")
 	ErrPlacementStoreUnguarded     = errors.New("placement: store cannot decide a guarded write")
 	ErrPlacementInventoryAmbiguous = errors.New("placement: inventory describes a host twice")
-	ErrPlacementInventoryInvalid   = errors.New("placement: inventory record names no host")
 )
 
 // PlacementSpecInvalidError names the field of a spec that cannot be written.
@@ -225,22 +224,3 @@ func (e *PlacementInventoryAmbiguousError) Error() string {
 }
 
 func (e *PlacementInventoryAmbiguousError) Unwrap() error { return ErrPlacementInventoryAmbiguous }
-
-// PlacementInventoryInvalidError refuses a registry record the inventory
-// cannot trust: one that names no host, does not decode, or names another
-// tenant. Dropping it would leave work the report can never place; it is
-// named instead. Reason is empty for a record that names no host.
-type PlacementInventoryInvalidError struct {
-	TenantID string
-	NodeID   string
-	Reason   string
-}
-
-func (e *PlacementInventoryInvalidError) Error() string {
-	if e.Reason == "" {
-		return fmt.Sprintf("placement inventory: fleet node %q in tenant %q names no host", e.NodeID, e.TenantID)
-	}
-	return fmt.Sprintf("placement inventory: fleet node %q in tenant %q %s", e.NodeID, e.TenantID, e.Reason)
-}
-
-func (e *PlacementInventoryInvalidError) Unwrap() error { return ErrPlacementInventoryInvalid }

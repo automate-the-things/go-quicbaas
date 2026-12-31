@@ -1,35 +1,24 @@
 # QuicBaaS Performance Benchmark Suite
 
-Comprehensive production-grade benchmarks for validating QuicBaaS performance targets.
+Go benchmarks for QuicBaaS operations. What a result describes depends on the
+file:
 
-## Overview
-
-This benchmark suite provides systematic performance testing for:
-- Single-key operations (latency percentiles)
-- Throughput testing (ops/sec)
-- Batch operations
-- Transaction performance
-- Cache effectiveness (QuicBaaS vs Redis)
-- Concurrent operations
-- Memory and CPU profiling
-
-## Performance Targets
-
-### Latency (Single-Key Operations)
-- **Read p99**: <10ms
-- **Write p99**: <25ms
-- **Delete p99**: <15ms
-
-### Throughput
-- **Sequential reads**: 10,000+ ops/sec
-- **Sequential writes**: 5,000+ ops/sec
-- **Mixed workload** (70% read, 30% write): 8,000+ ops/sec
+- `bench_single_key_test.go`, `bench_cache_test.go` and
+  `bench_concurrent_test.go` start a single-node server in the test process, on
+  a temporary directory, and call it through the embedded transport of the Go
+  SDK (`embedded_test.go`). The results include the SDK, the service and the
+  store. They include no network, no TLS and no replication.
+- `bench_batch_test.go`, `bench_throughput_test.go` and
+  `bench_transactions_test.go` call an in-memory stub with a fixed delay
+  (`setupBenchmarkServer` in `helpers.go`). Their results do not describe a
+  server.
+- The cache comparison and the gRPC benchmarks need a running server.
 
 ## Quick Start
 
 ### Run All Benchmarks
 ```bash
-make bench
+go test -bench=. -benchmem -run='^$' ./test/benchmark/
 ```
 
 ### Run Specific Benchmark
@@ -51,201 +40,112 @@ go tool pprof mem.prof
 
 ## Benchmark Files
 
-### bench_single_key_test.go
-Tests single-key operation latency:
-- `BenchmarkReadLatency` - Read operation latency (p50, p95, p99)
-- `BenchmarkWriteLatency` - Write operation latency (p50, p95, p99)
-- `BenchmarkDeleteLatency` - Delete operation latency
+Without a build tag:
 
-### bench_throughput_test.go
-Tests throughput limits:
-- `BenchmarkSequentialReads` - Maximum read throughput
-- `BenchmarkSequentialWrites` - Maximum write throughput
-- `BenchmarkMixedWorkload` - 70% read, 30% write workload
+| File | Benchmarks |
+|---|---|
+| `bench_single_key_test.go` | `BenchmarkReadLatency`, `BenchmarkReadLatencyConsistency`, `BenchmarkWriteLatency`, `BenchmarkDeleteLatency`, `BenchmarkUpdateLatency`, `BenchmarkColdCacheRead`, `BenchmarkWarmCacheRead` |
+| `bench_throughput_test.go` | `BenchmarkSequentialReads`, `BenchmarkSequentialWrites`, `BenchmarkMixedWorkload`, `BenchmarkSustainedThroughput`, `BenchmarkBurstThroughput` and others |
+| `bench_batch_test.go` | `BenchmarkBatchWrite`, `BenchmarkBatchRead`, `BenchmarkBatchDelete`, `BenchmarkOptimalBatchSize`, `BenchmarkBatchVsSingle` and others |
+| `bench_transactions_test.go` | `BenchmarkTransactionLatency`, `BenchmarkTransactionConflicts`, `BenchmarkTransactionThroughput` and others |
+| `bench_cache_test.go` | `BenchmarkCacheHitRate`, `BenchmarkCacheEviction`, `BenchmarkCacheTTL`, `BenchmarkCacheWarmup`, `BenchmarkCacheConcurrency`, `BenchmarkCacheInvalidation` |
+| `bench_concurrent_test.go` | `BenchmarkConcurrentReads`, `BenchmarkConcurrentWrites`, `BenchmarkConcurrentMixed`, `BenchmarkScalability`, `BenchmarkContentionLevels`, `BenchmarkLockContention`, `BenchmarkParallelism`, `BenchmarkConcurrentBatch`, `BenchmarkFairness` |
+| `bench_vector_test.go` | `BenchmarkDistanceMetrics`. All the others, such as `BenchmarkVectorUpsert` and `BenchmarkVectorSearch`, skip: they need a vector state machine |
+| `observability_bench_test.go` | `BenchmarkMetricsCollection`, `BenchmarkTracingOverhead`, `BenchmarkCachePerformance` and others |
 
-### bench_batch_test.go
-Tests batch operation performance:
-- `BenchmarkBatchWrite` - Batch write throughput
-- `BenchmarkBatchRead` - Batch read throughput
-- `BenchmarkOptimalBatchSize` - Finds optimal batch size
+With a build tag:
 
-### bench_transactions_test.go
-Tests transaction performance:
-- `BenchmarkTransactionLatency` - Transaction latency
-- `BenchmarkTransactionConflicts` - Conflict handling performance
-- `BenchmarkTransactionThroughput` - Throughput with transactions
+| File | Tag | Benchmarks |
+|---|---|---|
+| `cache_vs_redis_test.go` | `benchmark` | `BenchmarkCache_*`, see below |
+| `grpc_bench_test.go` | `integration` | `BenchmarkPut_GRPC`, `BenchmarkGet_GRPC` |
 
-### bench_cache_test.go
-Tests cache performance (QuicBaaS internal cache):
-- `BenchmarkCacheHitRate` - Cache hit rate measurement
-- `BenchmarkCacheLatencyImpact` - Cache impact on latency
-- `BenchmarkCacheEviction` - Cache eviction performance
+## Embedded Server Benchmarks
 
-### bench_concurrent_test.go
-Tests concurrent operation scaling:
-- `BenchmarkConcurrentReads` - Multi-client read scalability
-- `BenchmarkConcurrentWrites` - Multi-client write scalability
-- `BenchmarkScalability` - 1, 10, 100, 1000 concurrent clients
+- Keys and values are stored before the timer starts. A failed call ends the
+  benchmark.
+- The server answers a read from its cache only at the eventual consistency
+  level. The cache benchmarks, `BenchmarkColdCacheRead`,
+  `BenchmarkWarmCacheRead` and the `Eventual` part of
+  `BenchmarkReadLatencyConsistency` read at that level. All other reads are
+  linearizable and go to the store.
+- Hits, misses and evictions are the counters of the server. In
+  `BenchmarkCacheTTL` each miss is an expired entry, so a run that is shorter
+  than the TTL has no misses.
+- One operation of `BenchmarkConcurrentBatch` is a batch of 100 keys, and one
+  of `BenchmarkCacheWarmup` loads 10000 keys.
+- The clients of a concurrent benchmark share the operations of the run. With
+  fewer operations than clients, as with `-benchtime=1x`, some clients have
+  nothing to do and the result says nothing about concurrency.
 
 ## Cache Benchmarks
 
-QuicBaaS L2 distributed cache vs Redis performance comparison.
-
-### Overview
-
-The cache benchmark suite compares QuicBaaS's L2 distributed cache (built on Raft consensus) against Redis, the industry-standard in-memory data store. This helps quantify performance trade-offs and guide architecture decisions.
-
-**Key Comparisons:**
-- **QuicBaaS Stale Reads**: Local cache reads (low latency, eventual consistency)
-- **QuicBaaS Consistent Reads**: Raft-coordinated reads (strong consistency)
-- **Redis Single Instance**: Maximum performance (single point of failure)
-- **Redis Cluster**: Horizontal scalability (eventual consistency)
+`cache_vs_redis_test.go` runs the same set, get and delete operations against
+QuicBaaS and against Redis. On QuicBaaS they are key-value calls of the Go SDK
+(`KV().Put`, `KV().Get`, `KV().Delete`), without the TTL that Redis gets. The
+backends are a standalone Redis, a Redis Cluster and QuicBaaS with stale and
+with consistent reads. The `Sync`, `Async` and `Batch` part of a QuicBaaS
+backend name has no effect: the client does not pass it on.
 
 ### Running Cache Benchmarks
 
 ```bash
 # All cache benchmarks
-go test -bench=BenchmarkCache -benchmem -benchtime=10s
+go test -tags benchmark -run='^$' -bench=BenchmarkCache_ -benchmem ./test/benchmark/
 
-# QuicBaaS stale reads only
-go test -bench=BenchmarkCacheQuicBaaS_Stale -benchmem -benchtime=10s
+# One key
+go test -tags benchmark -run='^$' -bench=BenchmarkCache_SingleGet -benchmem ./test/benchmark/
 
-# QuicBaaS consistent reads only
-go test -bench=BenchmarkCacheQuicBaaS_Consistent -benchmem -benchtime=10s
+# Batches
+go test -tags benchmark -run='^$' -bench=BenchmarkCache_BatchGet -benchmem ./test/benchmark/
 
-# Redis benchmarks only
-go test -bench=BenchmarkCacheRedis -benchmem -benchtime=10s
+# Concurrent reads
+go test -tags benchmark -run='^$' -bench=BenchmarkCache_ConcurrentGets -benchmem ./test/benchmark/
 
-# Concurrent workloads
-go test -bench=BenchmarkCacheConcurrent -benchmem -benchtime=10s
-
-# Batch operations
-go test -bench=BenchmarkCacheBatch -benchmem -benchtime=10s
+# Stale and consistent reads
+go test -tags benchmark -run='^$' -bench=BenchmarkCache_ReadModeComparison -benchmem ./test/benchmark/
 
 # Latency percentiles
-go test -bench=BenchmarkCacheLatency -benchmem -benchtime=10s
+go test -tags benchmark -run='^$' -bench=BenchmarkCache_LatencyPercentiles -benchmem ./test/benchmark/
 
-# Hit rate analysis
-go test -bench=BenchmarkCacheHitRate -benchmem -benchtime=10s
+# Throughput
+go test -tags benchmark -run='^$' -bench=BenchmarkCache_Throughput -benchmem ./test/benchmark/
 ```
+
+The file also has `BenchmarkCache_SingleSet`, `BenchmarkCache_SingleDelete`,
+`BenchmarkCache_SingleSetGet`, `BenchmarkCache_BatchSet`,
+`BenchmarkCache_BatchMixed`, `BenchmarkCache_ConcurrentSets`,
+`BenchmarkCache_ConcurrentMixed`, `BenchmarkCache_ValueSizes` and
+`BenchmarkCache_ReadModeThroughput`.
 
 ### Prerequisites
 
-**QuicBaaS Cluster:**
+The addresses are fixed in `cache_vs_redis_test.go`:
+
+| Server | Address |
+|---|---|
+| QuicBaaS gRPC, standalone or a cluster node | `localhost:50051` |
+| Redis | `localhost:6379` |
+| Redis Cluster | `localhost:7001`, `localhost:7002`, `localhost:7003` |
+
+A cache benchmark skips when its server is absent. The Redis benchmarks run
+`FLUSHDB` on the server at these addresses, before and after each run.
+
+The benchmarks send no credentials, so a server that requires them refuses the
+key-value calls and the benchmark fails.
+
+The QuicBaaS client uses TLS 1.3. Set `QUICBAAS_CA_FILE` to the PEM file of the
+CA that issued the server certificate. Without it, only the system's
+certificates are trusted.
+
+`grpc_bench_test.go` reads the address from `QUICBAAS_NODE1_GRPC`, then
+`QUICBAAS_NODE1`, then uses `localhost:50051`. It fails when the server is
+absent.
+
+To start Redis:
 ```bash
-# Start 3-node cluster for distributed cache testing
-./quicbaas --node-id=1 --cluster-members=node1:localhost:9000,node2:localhost:9001,node3:localhost:9002 \
-  --data-dir=/tmp/quicbaas-bench/node1 --port=9000 &
-
-./quicbaas --node-id=2 --cluster-members=node1:localhost:9000,node2:localhost:9001,node3:localhost:9002 \
-  --data-dir=/tmp/quicbaas-bench/node2 --port=9001 &
-
-./quicbaas --node-id=3 --cluster-members=node1:localhost:9000,node2:localhost:9001,node3:localhost:9002 \
-  --data-dir=/tmp/quicbaas-bench/node3 --port=9002 &
-
-# Wait for cluster formation
-sleep 5
-
-# Verify cluster health
-./quicbaas status --address=localhost:9000
-```
-
-**Redis Instance:**
-```bash
-# Using Docker (recommended for benchmarking)
 docker run -d --name redis-bench -p 6379:6379 redis:7-alpine
-
-# Or install locally (Ubuntu/Debian)
-sudo apt-get install redis-server
-
-# Verify Redis is running
-redis-cli ping
-# Should return: PONG
-
-# Configure Redis for benchmarking
-redis-cli CONFIG SET maxmemory 2gb
-redis-cli CONFIG SET maxmemory-policy allkeys-lru
 ```
-
-**Redis Cluster (Optional):**
-```bash
-# For cluster comparison
-docker-compose -f test/benchmark/redis-cluster.yml up -d
-
-# Verify cluster
-redis-cli -c -p 7000 cluster info
-```
-
-### Benchmark Scenarios
-
-1. **Single Key Operations**: Individual Get/Set/Delete latency (P50, P95, P99)
-2. **Batch Operations**: Pipelined operations for improved throughput
-3. **Concurrent Workloads**: Multi-client performance (1, 10, 100, 1000 clients)
-4. **Read Mode Comparison**: Stale (fast) vs Consistent (strong consistency)
-5. **Latency Percentiles**: Tail latency analysis (P99, P999)
-6. **Throughput Tests**: Maximum sustainable ops/sec
-7. **Cache Hit Rate**: Effectiveness under different access patterns
-8. **TTL Expiration**: Time-to-live accuracy and overhead
-
-### Expected Performance
-
-**QuicBaaS L2 Cache (Stale Reads):**
-- Reads: 30,000-60,000 ops/sec, P99 < 1ms
-- Comparable to Redis single-instance for read-heavy workloads
-- Eventual consistency (data may be slightly stale)
-
-**QuicBaaS L2 Cache (Consistent Reads):**
-- Reads: 5,000-15,000 ops/sec, P99 < 25ms
-- Strong consistency via Raft consensus
-- Unique capability: linearizable reads
-
-**Redis (Single Instance):**
-- Reads: 50,000-100,000+ ops/sec, P99 < 1ms
-- Writes: 20,000-50,000 ops/sec, P99 < 2ms
-- Best raw performance
-
-**Redis Cluster:**
-- Scales linearly with shards
-- 100,000-500,000+ ops/sec aggregate
-- Eventual consistency
-
-### Documentation
-
-See [CACHE_BENCHMARK.md](CACHE_BENCHMARK.md) for:
-- Detailed setup instructions
-- Comprehensive benchmark descriptions
-- Performance analysis and interpretation
-- When to use QuicBaaS vs Redis
-- Configuration tuning guide
-
-See [CACHE_RESULTS.md](CACHE_RESULTS.md) for:
-- Results template with example data
-- Performance comparison tables
-- Decision matrix for cache selection
-- Recommendations and best practices
-
-### Quick Comparison
-
-| Metric | QuicBaaS Stale | QuicBaaS Consistent | Redis Single | Redis Cluster |
-|--------|----------------|---------------------|--------------|---------------|
-| Read Latency (P99) | ~1ms | ~25ms | ~1ms | ~5ms |
-| Write Latency (P99) | ~10ms | ~30ms | ~2ms | ~10ms |
-| Consistency | Eventually | Strongly | Eventually | Eventually |
-| Availability | High (Raft) | High (Raft) | Single point | High |
-| Throughput (reads) | 30K-60K | 5K-15K | 50K-100K | 100K-500K |
-| Throughput (writes) | 5K-10K | 5K-10K | 20K-50K | 30K-100K |
-
-**When to use QuicBaaS L2 Cache:**
-- Strong consistency required
-- Integrated with QuicBaaS storage
-- High availability via Raft
-- Read-mostly workloads (stale reads)
-
-**When to use Redis:**
-- Maximum throughput critical
-- Sub-millisecond latency required
-- Rich data structures needed
-- Proven, mature ecosystem
 
 ## Comparing Results
 
@@ -257,11 +157,6 @@ go test -bench=. -benchmem ./test/benchmark/ > baseline.txt
 ### Run Comparison
 ```bash
 go test -bench=. -benchmem ./test/benchmark/ > new.txt
-benchcmp baseline.txt new.txt
-```
-
-Or use benchstat:
-```bash
 go install golang.org/x/perf/cmd/benchstat@latest
 benchstat baseline.txt new.txt
 ```
@@ -269,6 +164,7 @@ benchstat baseline.txt new.txt
 ## CI/CD Integration
 
 ### GitHub Actions
+An example step. It needs `benchstat` and a stored `baseline.txt`:
 ```yaml
 - name: Run Benchmarks
   run: |
@@ -280,7 +176,8 @@ benchstat baseline.txt new.txt
 ```
 
 ### Performance Regression Detection
-The benchmark suite can detect performance regressions by comparing against baseline results.
+No benchmark fails because it is slow: a missed target is only logged as a
+`WARNING`. To find a regression, compare the results with a baseline.
 
 ## Interpreting Results
 
@@ -297,11 +194,15 @@ BenchmarkReadLatency-8    50000    25000 ns/op    1024 B/op    10 allocs/op
 
 ### Custom Metrics
 Many benchmarks report additional metrics:
-- `p50-latency` - 50th percentile latency
-- `p95-latency` - 95th percentile latency
-- `p99-latency` - 99th percentile latency
+- `p50-µs` - 50th percentile latency
+- `p95-µs` - 95th percentile latency
+- `p99-µs` - 99th percentile latency
 - `ops/sec` - Operations per second
-- `hit-rate` - Cache hit rate percentage
+- `hit-rate-%` - Cache hit rate percentage
+- `eviction-rate-%` - Evictions per 100 reads
+- `scale-factor` - Throughput compared with one client
+- `fairness-cv` - Coefficient of variation of the clients' P99 latencies; 0
+  means that all clients see the same P99
 
 ## Best Practices
 
@@ -336,8 +237,7 @@ When adding new benchmarks:
 2. Use `b.ResetTimer()` to exclude setup time
 3. Report custom metrics with `b.ReportMetric()`
 4. Clean up resources in `defer` statements
-5. Document expected performance targets
 
 ## License
 
-MIT License - See LICENSE file for details
+AGPL-3.0-or-later. See [LICENSE](../../LICENSE).

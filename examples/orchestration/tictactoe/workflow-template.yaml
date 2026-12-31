@@ -1,4 +1,4 @@
-name: tictactoe-{{PROFILE}}
+name: {{WORKFLOW_NAME}}
 description: "Tic-tac-toe game development ({{PROFILE_DESC}})"
 mode: constrained
 agents:

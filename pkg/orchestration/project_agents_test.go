@@ -57,6 +57,13 @@ func TestProjectAgentChoice_RefusesEachMalformedChoice(t *testing.T) {
 	owned.ProjectID = "p-other"
 	invalidAgent := newProjectAgent("proj-coder")
 	invalidAgent.Model = ""
+	// #3592: a new Agent's own account list gets the same shape check.
+	blankOwnAccount := newProjectAgent("proj-coder")
+	blankOwnAccount.Account = AgentAccountPolicy{Accounts: []string{"a", ""}}
+	repeatedOwnAccount := newProjectAgent("proj-coder")
+	repeatedOwnAccount.Account = AgentAccountPolicy{Accounts: []string{"a", "b", "a"}}
+	spacedOwnStrategy := newProjectAgent("proj-coder")
+	spacedOwnStrategy.Account = AgentAccountPolicy{Strategy: "static "}
 
 	cases := []struct {
 		name   string
@@ -72,6 +79,9 @@ func TestProjectAgentChoice_RefusesEachMalformedChoice(t *testing.T) {
 		{"blank account", ProjectAgentChoice{Ref: AgentRefTo("coder"), Account: AgentAccountPolicy{Accounts: []string{"a", " "}}}, "agents[0].account.accounts[1]"},
 		{"repeated account", ProjectAgentChoice{Ref: AgentRefTo("coder"), Account: AgentAccountPolicy{Accounts: []string{"a", "a"}}}, "agents[0].account.accounts[1]"},
 		{"spaced strategy", ProjectAgentChoice{Ref: AgentRefTo("coder"), Account: AgentAccountPolicy{Strategy: " static"}}, "agents[0].account.strategy"},
+		{"new agent's blank account", ProjectAgentChoice{New: blankOwnAccount}, "agents[0].new.account.accounts[1]"},
+		{"new agent's repeated account", ProjectAgentChoice{New: repeatedOwnAccount}, "agents[0].new.account.accounts[2]"},
+		{"new agent's spaced strategy", ProjectAgentChoice{New: spacedOwnStrategy}, "agents[0].new.account.strategy"},
 		{"unknown role", ProjectAgentChoice{Ref: AgentRefTo("coder"), Role: "owner"}, "agents[0].role"},
 	}
 	for _, tc := range cases {

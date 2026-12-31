@@ -14,6 +14,8 @@ import (
 	"github.com/opencontainers/go-digest"
 	"github.com/opencontainers/image-spec/specs-go"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
+
+	sdktransport "github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
 )
 
 // maxReferrerBytes bounds every manifest, index and blob the client reads.
@@ -31,19 +33,25 @@ type Registry struct {
 
 // NewRegistry returns a client for the registry at baseURL
 // ("https://registry.example.com"). client carries the transport and the
-// registry credentials; nil is http.DefaultClient. Because the transport adds
+// registry credentials; nil is a client that accepts TLS 1.3 only. Because the transport adds
 // the credentials to every request the client sends, the Registry uses a
 // shallow copy of client whose CheckRedirect refuses (with ErrLeavesRegistry)
 // any redirect to another host:port or scheme than baseURL's, then defers to
-// client's own CheckRedirect (nil is net/http's default of 10 hops). client
-// itself is never modified.
+// client's own CheckRedirect (nil is net/http's default of 10 hops) and checks
+// the URL again after it, since that callback may change it. client itself is
+// never modified. baseURL must be an absolute https URL: the
+// credentials never cross the network in plaintext, so any other scheme is
+// refused with an error wrapping ErrInvalidConfig.
 func NewRegistry(baseURL string, client *http.Client) (*Registry, error) {
 	base, err := url.Parse(strings.TrimSuffix(baseURL, "/"))
-	if err != nil || base.Scheme == "" || base.Host == "" {
-		return nil, fmt.Errorf("provenance: registry URL %q is not absolute", baseURL)
+	if err != nil {
+		return nil, fmt.Errorf("%w: registry base URL is not a URL", ErrInvalidConfig)
+	}
+	if base.Scheme != "https" || base.Hostname() == "" {
+		return nil, fmt.Errorf("%w: registry base URL must be an absolute https URL", ErrInvalidConfig)
 	}
 	if client == nil {
-		client = http.DefaultClient
+		client = sdktransport.NewTLS13Client(0)
 	}
 	r := &Registry{base: base}
 	c := *client
@@ -53,7 +61,11 @@ func NewRegistry(baseURL string, client *http.Client) (*Registry, error) {
 			return err
 		}
 		if previous != nil {
-			return previous(req, via)
+			if err := previous(req, via); err != nil {
+				return err
+			}
+			// The caller's callback may change req.URL: check the URL that is sent.
+			return r.sameOrigin(req.URL)
 		}
 		if len(via) >= 10 {
 			return errors.New("stopped after 10 redirects")
@@ -64,11 +76,20 @@ func NewRegistry(baseURL string, client *http.Client) (*Registry, error) {
 	return r, nil
 }
 
+// ErrInvalidConfig is the error of a registry client configured with
+// something it cannot use, such as a base URL that is not absolute https.
+var ErrInvalidConfig = errors.New("provenance: invalid registry configuration")
+
 // ErrLeavesRegistry is the error of a request, redirect or server-given URL
 // that would leave the registry origin: the registry client refuses a URL on
 // another host or with a scheme other than the registry's, so the registry
 // credentials the client's transport adds never leave the registry origin.
 var ErrLeavesRegistry = errors.New("provenance: the registry client refuses a URL on another host or with a scheme other than the registry's, so credentials never leave the registry origin")
+
+// errMalformedRedirect is the error of a redirect whose Location header does
+// not parse. The header is never quoted: it may carry a signed query string
+// or credentials.
+var errMalformedRedirect = errors.New("provenance: the registry redirected with a malformed Location header")
 
 // sameOrigin returns nil when u has the registry's scheme and host:port, and
 // an error wrapping ErrLeavesRegistry otherwise.
@@ -76,11 +97,11 @@ func (r *Registry) sameOrigin(u *url.URL) error {
 	if u != nil && u.Scheme == r.base.Scheme && u.Host == r.base.Host {
 		return nil
 	}
-	shown := "<nil>"
-	if u != nil {
-		shown = u.Redacted()
+	if u == nil || u.Scheme == r.base.Scheme {
+		return ErrLeavesRegistry
 	}
-	return fmt.Errorf("%w: %s", ErrLeavesRegistry, shown)
+	// Only the scheme is named: the refused URL never appears in error text.
+	return fmt.Errorf("%w: scheme %q", ErrLeavesRegistry, u.Scheme)
 }
 
 // RegistryError is a registry response the client could not use.
@@ -321,14 +342,14 @@ func (r *Registry) getPage(ctx context.Context, target, accept string) ([]byte, 
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return nil, nil, &RegistryError{Op: "get " + target, Status: resp.StatusCode}
+		return nil, nil, &RegistryError{Op: "get " + pathOf(target), Status: resp.StatusCode}
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxReferrerBytes+1))
 	if err != nil {
-		return nil, nil, fmt.Errorf("provenance: read %s: %w", target, err)
+		return nil, nil, fmt.Errorf("provenance: read %s: %w", pathOf(target), err)
 	}
 	if len(data) > maxReferrerBytes {
-		return nil, nil, fmt.Errorf("provenance: %s exceeds %d bytes", target, maxReferrerBytes)
+		return nil, nil, fmt.Errorf("provenance: %s exceeds %d bytes", pathOf(target), maxReferrerBytes)
 	}
 	return data, resp.Header, nil
 }
@@ -365,7 +386,7 @@ func (r *Registry) nextPage(header http.Header) (string, error) {
 			}
 			resolved := r.base.ResolveReference(u)
 			if err := r.sameOrigin(resolved); err != nil {
-				return "", fmt.Errorf("provenance: referrers next link leaves the registry host %s: %w", r.base.Host, err)
+				return "", fmt.Errorf("provenance: referrers next link: %w", err)
 			}
 			return resolved.String(), nil
 		}
@@ -384,7 +405,7 @@ func (r *Registry) do(ctx context.Context, method, path, contentType string, bod
 func (r *Registry) doURL(ctx context.Context, method, target, contentType string, body []byte, accept string) (*http.Response, error) {
 	req, err := http.NewRequestWithContext(ctx, method, target, bytes.NewReader(body))
 	if err != nil {
-		return nil, fmt.Errorf("provenance: %s %s: %w", method, target, err)
+		return nil, fmt.Errorf("provenance: %s %s: %w", method, pathOf(target), withoutURL(err))
 	}
 	if contentType != "" {
 		req.Header.Set("Content-Type", contentType)
@@ -394,9 +415,38 @@ func (r *Registry) doURL(ctx context.Context, method, target, contentType string
 	}
 	resp, err := r.client.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("provenance: %s %s: %w", method, target, err)
+		return nil, fmt.Errorf("provenance: %s %s: %w", method, pathOf(target), withoutURL(err))
 	}
 	return resp, nil
+}
+
+// pathOf returns the path of target, so error text names neither the
+// registry's configured base URL nor a redirect target.
+func pathOf(target string) string {
+	u, err := url.Parse(target)
+	if err != nil {
+		return "(unparsable URL)"
+	}
+	return u.EscapedPath()
+}
+
+// malformedLocation is the text net/http starts its error with when a
+// redirect's Location header does not parse; the raw header follows, quoted.
+const malformedLocation = "failed to parse Location header"
+
+// withoutURL drops the *url.Error net/http wraps around a request error,
+// whose text carries the request or redirect URL, and keeps its cause. A
+// cause that quotes a malformed Location header is replaced with
+// errMalformedRedirect, which does not.
+func withoutURL(err error) error {
+	var ue *url.Error
+	if errors.As(err, &ue) {
+		if ue.Err != nil && strings.HasPrefix(ue.Err.Error(), malformedLocation) {
+			return errMalformedRedirect
+		}
+		return ue.Err
+	}
+	return err
 }
 
 func descriptor(mediaType string, data []byte) ocispec.Descriptor {

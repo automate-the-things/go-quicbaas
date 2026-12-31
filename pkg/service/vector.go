@@ -22,6 +22,7 @@ import (
 	"hash/fnv"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
@@ -58,6 +59,16 @@ type vectorService struct {
 	rebuildJobs    map[string]*RebuildJobState
 	compactionJobs map[string]*CompactionJobState
 	jobMu          sync.RWMutex
+	// lifetime ends when Close begins; it cancels the background jobs. It is
+	// nil in a service not built by NewVectorService: Close then waits for
+	// the jobs without cancelling them.
+	lifetime     context.Context
+	stopLifetime context.CancelFunc
+	// jobs waits for the background jobs, and jobsRunning counts them. A job
+	// is added while mu is held and closed is false, so none is added after
+	// Close has set closed.
+	jobs        sync.WaitGroup
+	jobsRunning atomic.Int64
 	// rebuildLogs holds, per index key, the replay logs of the rebuilds in
 	// progress. Guarded by indexMu.
 	rebuildLogs map[string]map[*vectorRebuildLog]struct{}
@@ -331,6 +342,15 @@ type VectorSDKProviderSetter interface {
 	SetSDKProvider(provider QRDBClientProvider)
 }
 
+// VectorServiceCloser is implemented by a VectorService that runs background
+// jobs. The owner of the vector storage calls Close before it closes the
+// storage.
+type VectorServiceCloser interface {
+	// Close refuses new operations, cancels the background jobs and waits
+	// until they have returned or ctx ends.
+	Close(ctx context.Context) error
+}
+
 // VectorServiceOption is a functional option for configuring the vector service.
 type VectorServiceOption func(*vectorService)
 
@@ -380,6 +400,74 @@ func (v *vectorService) SetSDKProvider(provider QRDBClientProvider) {
 	v.sdkProvider = provider
 }
 
+// Close refuses every later operation, cancels the background compactions and
+// index rebuilds, and waits until they have returned. If ctx ends first it
+// returns an ErrTimeout error; a later call waits for the remaining jobs
+// again. Closing a closed service whose jobs have ended returns nil.
+func (v *vectorService) Close(ctx context.Context) error {
+	v.mu.Lock()
+	v.closed = true
+	v.mu.Unlock()
+	if v.stopLifetime != nil {
+		v.stopLifetime()
+	}
+
+	done := make(chan struct{})
+	go func() {
+		v.jobs.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+	}
+	running := v.jobsRunning.Load()
+	if running == 0 {
+		return nil
+	}
+	v.logger.WithField("jobs", running).Warn("vector background jobs still running")
+	return &qbErrors.QBError{
+		Code: qbErrors.ErrTimeout,
+		Op:   "vector.Close",
+		Err:  &api.OperationFailedError{Operation: "wait for background jobs", Cause: ctx.Err()},
+	}
+}
+
+// closedError is the error an operation of a closed service returns.
+func (v *vectorService) closedError(op string) error {
+	return &qbErrors.QBError{
+		Code: qbErrors.ErrInternal,
+		Op:   op,
+		Err:  &api.ServiceUnavailableError{Service: "vector"},
+	}
+}
+
+// beginJob registers one background job and returns its context and the
+// function the job calls when it has returned. The context keeps the values
+// of the request ctx but not its cancellation: it ends when the service
+// closes. On a closed service it registers nothing and returns ok false.
+func (v *vectorService) beginJob(ctx context.Context) (jobCtx context.Context, end func(), ok bool) {
+	v.mu.RLock()
+	defer v.mu.RUnlock()
+	if v.closed {
+		return nil, nil, false
+	}
+	v.jobs.Add(1)
+	v.jobsRunning.Add(1)
+	jobCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	unlink := func() bool { return true }
+	if v.lifetime != nil {
+		unlink = context.AfterFunc(v.lifetime, cancel)
+	}
+	return jobCtx, func() {
+		unlink()
+		cancel()
+		v.jobsRunning.Add(-1)
+		v.jobs.Done()
+	}, true
+}
+
 // NewVectorService creates a new vector service implementation.
 func NewVectorService(
 	storage interfaces.VectorStorage,
@@ -410,6 +498,7 @@ func NewVectorService(
 		rebuildJobs:    make(map[string]*RebuildJobState),
 		compactionJobs: make(map[string]*CompactionJobState),
 	}
+	svc.lifetime, svc.stopLifetime = context.WithCancel(context.Background())
 
 	// Apply functional options
 	for _, opt := range opts {
@@ -647,9 +736,12 @@ func (v *vectorService) ensureIndex(ctx context.Context, tenantID, namespace str
 // no ID the load had not inserted and together listed at least the stored
 // count read after the last of them. IDs loaded earlier but missing from
 // that run are gone from the storage and are deleted from index. A count
-// that stays above the IDs listed (go-qrdb's raft count includes
-// overwrites) ends the load after indexPassQuietWalks walks in a row that
-// found no new ID, with every vector loaded and none deleted. A scan, insert
+// that stays above the IDs listed leaves coverage unverified (an
+// over-reported count and a live vector the pages keep omitting look the
+// same), so the walks go on until they list the count or the load gives up
+// with IndexPassIncompleteError rather than publish a partial index; a
+// storage whose count can over-report (go-qrdb's raft count includes
+// overwrites) serves ScanAllVectors, the verified enumeration. A scan, insert
 // or delete failure, a cancelled ctx, or no end within indexPassMaxRounds
 // walks (IndexPassIncompleteError) is returned, and the caller must then not
 // publish the index, which does not hold the namespace's set.
@@ -676,7 +768,6 @@ func (v *vectorService) loadIndexVectors(ctx context.Context, namespace string, 
 	loaded := make(map[uint64][]float32) // ID -> the embedding indexed
 	var walk map[uint64]struct{}
 	grew := true
-	quiet := 0 // consecutive walks that inserted no new ID
 	// The storage lists a namespace in no stable order (go-qrdb's list
 	// cursor is an offset into an unordered scan), so one walk of offset
 	// pages can skip a vector and repeat another, and a count that matches
@@ -684,8 +775,8 @@ func (v *vectorService) loadIndexVectors(ctx context.Context, namespace string, 
 	// repeat until they see the stored set: walk holds the IDs listed by
 	// the walks since the last one that inserted a new ID, and the load ends
 	// once a walk inserted none and walk holds at least the count the
-	// storage reports after it, or once indexPassQuietWalks walks in a row
-	// inserted none (the count over-reports overwrites). A load that
+	// storage reports after it. Walks that list fewer IDs than that count
+	// leave coverage unverified and the load goes on walking. A load that
 	// cannot get there in indexPassMaxRounds walks fails, and its caller
 	// keeps the old index.
 	for round := 1; ; round++ {
@@ -696,15 +787,6 @@ func (v *vectorService) loadIndexVectors(ctx context.Context, namespace string, 
 		var stored uint64
 		if info != nil {
 			stored = info.VectorCount
-		}
-		if round > 1 && !grew && uint64(len(walk)) < stored && quiet >= indexPassQuietWalks {
-			// go-qrdb's raft state machine counts every upsert, an
-			// overwrite too, so a clustered namespace's count can stay
-			// above its distinct IDs. indexPassQuietWalks walks in a row
-			// that found no new ID end the load with every vector it
-			// loaded. Their offset pages need not cover the set, so an ID
-			// they did not list is not taken as deleted.
-			return len(loaded), nil
 		}
 		if round > 1 && !grew && uint64(len(walk)) >= stored {
 			// The walks since the last new ID saw the stored set; an ID
@@ -763,23 +845,11 @@ func (v *vectorService) loadIndexVectors(ctx context.Context, namespace string, 
 				break
 			}
 		}
-		if grew {
-			quiet = 0
-		} else {
-			quiet++
-		}
 	}
 }
 
 // indexPassPageSize is the page loadIndexVectors reads, go-qrdb's largest.
 const indexPassPageSize = 1000
-
-// indexPassQuietWalks is how many walks in a row that find no new ID end a
-// load whose stored count stays above the IDs it lists. A walk of offset
-// pages over an unordered listing reads about three in four vectors of a
-// namespace several pages long, so eight such walks all missing an unloaded
-// vector is unlikely (about 3 in 100,000).
-const indexPassQuietWalks = 8
 
 // indexPassMaxRounds bounds the walks loadIndexVectors makes over a
 // namespace before it gives up and keeps the old index.
@@ -825,7 +895,8 @@ func (v *vectorService) vectorClient() (qrdbtransport.VectorClient, error) {
 
 // vectorFullScanner is implemented by a VectorStorage that can read a whole
 // namespace, every vector once and ordered by ID, more cheaply than by offset
-// pages of ScanNamespace. Index rebuilds use it when the storage offers it.
+// pages of ScanNamespace. Index rebuilds and exports use it when the storage
+// offers it.
 type vectorFullScanner interface {
 	// ScanAllVectors returns every vector of the namespace once each, ordered
 	// by ID. opts selects whether embeddings and metadata are included; its
@@ -1775,6 +1846,27 @@ func (v *vectorService) SearchSimilar(ctx context.Context, req *SearchSimilarReq
 	}, nil
 }
 
+// maxSearchByMetadataLimit is the most results one SearchByMetadata call
+// returns; a larger limit is reduced to it.
+const maxSearchByMetadataLimit = 1000
+
+// scopeMetadataRead validates req and returns its namespace within the calling
+// tenant's scope. A metadata search and an export both start with it, so they
+// refuse the same requests; operation labels the error metric.
+func (v *vectorService) scopeMetadataRead(ctx context.Context, operation string, req *SearchByMetadataRequest) (string, error) {
+	if err := v.validateSearchByMetadataRequest(req); err != nil {
+		if v.metrics != nil {
+			v.metrics.operationErrors.With(operation, "invalid_input").Inc()
+		}
+		return "", err
+	}
+	tenantID, err := prepareTenantContext(ctx)
+	if err != nil {
+		return "", err
+	}
+	return vectorTenantScopedNamespace(tenantID, req.Namespace), nil
+}
+
 // SearchByMetadata performs metadata-based vector search.
 func (v *vectorService) SearchByMetadata(ctx context.Context, req *SearchByMetadataRequest) (*SearchByMetadataResponse, error) {
 	start := time.Now()
@@ -1784,20 +1876,10 @@ func (v *vectorService) SearchByMetadata(ctx context.Context, req *SearchByMetad
 		}
 	}()
 
-	// Validate request
-	if err := v.validateSearchByMetadataRequest(req); err != nil {
-		if v.metrics != nil {
-			v.metrics.operationErrors.With("search_by_metadata", "invalid_input").Inc()
-		}
-		return nil, err
-	}
-
-	// Prepare tenant context and scope namespace
-	tenantID, err := prepareTenantContext(ctx)
+	scopedNamespace, err := v.scopeMetadataRead(ctx, "search_by_metadata", req)
 	if err != nil {
 		return nil, err
 	}
-	scopedNamespace := vectorTenantScopedNamespace(tenantID, req.Namespace)
 
 	v.mu.RLock()
 	defer v.mu.RUnlock()
@@ -1825,8 +1907,8 @@ func (v *vectorService) SearchByMetadata(ctx context.Context, req *SearchByMetad
 	if limit <= 0 {
 		limit = 100
 	}
-	if limit > 1000 {
-		limit = 1000
+	if limit > maxSearchByMetadataLimit {
+		limit = maxSearchByMetadataLimit
 	}
 
 	opts := &interfaces.VectorScanOptions{
@@ -1948,6 +2030,13 @@ func (v *vectorService) RebuildIndex(ctx context.Context, req *RebuildIndexReque
 	}
 	scopedNamespace := vectorTenantScopedNamespace(tenantID, req.Namespace)
 
+	v.mu.RLock()
+	closed := v.closed
+	v.mu.RUnlock()
+	if closed {
+		return nil, v.closedError("vector.RebuildIndex")
+	}
+
 	// Generate job ID
 	jobID := uuid.New().String()
 
@@ -1967,6 +2056,20 @@ func (v *vectorService) RebuildIndex(ctx context.Context, req *RebuildIndexReque
 			Code: qbErrors.ErrNotFound,
 			Op:   "vector.RebuildIndex",
 			Err:  &api.OperationFailedError{Operation: "find namespace", Cause: err},
+		}
+	}
+
+	// Register an asynchronous rebuild before its job exists, so a service
+	// that closed meanwhile leaves no job that never runs.
+	var jobCtx context.Context
+	var endJob func()
+	if req.Async {
+		var ok bool
+		if jobCtx, endJob, ok = v.beginJob(ctx); !ok {
+			v.indexMu.Lock()
+			v.dropRebuildLogLocked(indexKey, rlog)
+			v.indexMu.Unlock()
+			return nil, v.closedError("vector.RebuildIndex")
 		}
 	}
 
@@ -1990,9 +2093,8 @@ func (v *vectorService) RebuildIndex(ctx context.Context, req *RebuildIndexReque
 	// If async, start background rebuild
 	if req.Async {
 		go func() {
-			// The request context ends when the accepted response is written;
-			// the background job keeps its values but not its cancellation.
-			if err := v.performIndexRebuild(context.WithoutCancel(ctx), jobID, scopedNamespace, req.IndexConfig); err != nil {
+			defer endJob()
+			if err := v.performIndexRebuild(jobCtx, jobID, scopedNamespace, req.IndexConfig); err != nil {
 				v.logger.WithFields(map[string]interface{}{
 					"job_id":    jobID,
 					"namespace": req.Namespace,
@@ -2184,12 +2286,8 @@ func (v *vectorService) performIndexRebuild(ctx context.Context, jobID, namespac
 	if rebuildLog == nil {
 		rebuildLog = v.beginRebuildLog(indexKey)
 	}
-	defer func() {
-		v.indexMu.Lock()
-		v.dropRebuildLogLocked(indexKey, rebuildLog)
-		v.indexMu.Unlock()
-	}()
-
+	// Deferred functions run last first: the replay log is dropped before the
+	// job is reported finished, so whoever sees it finished finds no log left.
 	defer func() {
 		job.mu.Lock()
 		job.InProgress = false
@@ -2205,6 +2303,12 @@ func (v *vectorService) performIndexRebuild(ctx context.Context, jobID, namespac
 				"error":     jobErr,
 			}).Warn("index rebuild failed")
 		}
+	}()
+
+	defer func() {
+		v.indexMu.Lock()
+		v.dropRebuildLogLocked(indexKey, rebuildLog)
+		v.indexMu.Unlock()
 	}()
 
 	// If no factory is available, we cannot rebuild
@@ -2299,6 +2403,9 @@ func (v *vectorService) performIndexRebuild(ctx context.Context, jobID, namespac
 	// published, and VectorsProcessed counts only the vectors inserted.
 	insertAll := func(vecs []*interfaces.VectorValue) error {
 		for _, vec := range vecs {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 			if err := newIndex.Insert(vec.ID, vec.Embedding); err != nil {
 				return err
 			}
@@ -2377,6 +2484,18 @@ func (v *vectorService) performIndexRebuild(ctx context.Context, jobID, namespac
 	if _, err := rebuildLog.replayFrom(newIndex); err != nil {
 		v.indexMu.Unlock()
 		return insertFailed(err)
+	}
+	// A cancelled rebuild leaves the previous index in use.
+	if err := ctx.Err(); err != nil {
+		v.indexMu.Unlock()
+		job.mu.Lock()
+		job.Error = err
+		job.mu.Unlock()
+		return &qbErrors.QBError{
+			Code: qbErrors.ErrInternal,
+			Op:   "vector.performIndexRebuild",
+			Err:  &api.OperationFailedError{Operation: "publish rebuilt index", Cause: err},
+		}
 	}
 	v.indexes[indexKey] = newIndex
 	v.dropRebuildLogLocked(indexKey, rebuildLog)
@@ -2881,6 +3000,17 @@ func (v *vectorService) CompactNamespace(ctx context.Context, req *CompactNamesp
 		}
 	}
 
+	// Register an asynchronous compaction before its job exists, so a
+	// service that closed meanwhile leaves no job that never runs.
+	var jobCtx context.Context
+	var endJob func()
+	if req.Async {
+		var ok bool
+		if jobCtx, endJob, ok = v.beginJob(ctx); !ok {
+			return nil, v.closedError("vector.CompactNamespace")
+		}
+	}
+
 	// Generate operation ID
 	operationID := uuid.New().String()
 
@@ -2907,7 +3037,8 @@ func (v *vectorService) CompactNamespace(ctx context.Context, req *CompactNamesp
 	// If async, start background compaction
 	if req.Async {
 		go func() {
-			if err := v.performCompaction(context.WithoutCancel(ctx), operationID, scopedNamespace); err != nil {
+			defer endJob()
+			if err := v.performCompaction(jobCtx, operationID, scopedNamespace); err != nil {
 				v.logger.WithFields(map[string]interface{}{
 					"operation_id": operationID,
 					"namespace":    req.Namespace,
@@ -2977,8 +3108,13 @@ func (v *vectorService) performCompaction(ctx context.Context, operationID, name
 		preSizeBytes = conv.ClampUint64ToInt64(preStats.SizeBytes)
 	}
 
-	// Trigger compaction on storage
-	if err := v.storage.Compact(ctx, namespace); err != nil {
+	// Trigger compaction on storage. A cancelled compaction makes no further
+	// storage call, whatever the storage answered.
+	err := v.storage.Compact(ctx, namespace)
+	if err == nil {
+		err = ctx.Err()
+	}
+	if err != nil {
 		job.mu.Lock()
 		job.Error = err
 		job.mu.Unlock()

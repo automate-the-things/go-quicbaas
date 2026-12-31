@@ -1109,7 +1109,6 @@ const (
 	AdminBackendTypeS3          = objectstorageadmin.BackendTypeS3
 	AdminBackendTypeGCS         = objectstorageadmin.BackendTypeGCS
 	AdminBackendTypeAzure       = objectstorageadmin.BackendTypeAzure
-	AdminBackendTypeMinio       = objectstorageadmin.BackendTypeMinio
 	AdminBackendTypePebble      = objectstorageadmin.BackendTypePebble
 	AdminBackendTypeRaft        = objectstorageadmin.BackendTypeRaft
 )
@@ -1228,6 +1227,8 @@ type (
 	SignedServiceManifest = servicesclient.SignedManifest
 	SignedServiceRelease  = servicesclient.SignedRelease
 	ServiceRecord         = servicesclient.Record
+	SignedServiceJob      = servicesclient.SignedJob
+	ServiceJobRecord      = servicesclient.JobRecord
 )
 
 // Service registry request, response and event aliases, so consumers never
@@ -2147,7 +2148,7 @@ func (c *client) KV() KVClient {
 	defer c.mu.Unlock()
 
 	if c.kvClient == nil {
-		c.kvClient = newKVClient(c.transport)
+		c.kvClient = newKVClient(c.namedTenantTransport())
 	}
 	return c.kvClient
 }
@@ -2299,7 +2300,7 @@ func (c *client) secrets() SecretsClient {
 	defer c.mu.Unlock()
 
 	if c.secretsClient == nil {
-		c.secretsClient = newSecretsClient(c.transport)
+		c.secretsClient = newSecretsClient(c.namedTenantTransport())
 	}
 	return c.secretsClient
 }
