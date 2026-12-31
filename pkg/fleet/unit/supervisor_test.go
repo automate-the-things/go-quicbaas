@@ -296,17 +296,36 @@ func TestSupervisor_ANameThatCannotOwnItsSocketAndLeafRefusesEveryStart(t *testi
 	}
 }
 
-func TestSupervisor_StartStartsTheUnitsInAfterFirst(t *testing.T) {
+func TestSupervisor_StartAllStartsTheUnitsInAfterFirst(t *testing.T) {
 	db := helperUnit("db", "ready")
 	web := helperUnit("web", "ready")
 	web.After = []string{"db"}
 	s := newSupervisor(t, Config{Units: []Definition{web, db}})
-	require.NoError(t, s.Start(testCtx(t), "web"))
+	require.NoError(t, s.StartAll(testCtx(t)))
 	for _, name := range []string{"db", "web"} {
 		state, err := s.Status(name)
 		require.NoError(t, err)
 		assert.Equal(t, Running, state, name)
 	}
+}
+
+// Start acts on its unit alone: a dependency that is not started fails it,
+// and is not started by it (#3689).
+func TestSupervisor_StartNeverStartsADependency(t *testing.T) {
+	db := helperUnit("db", "ready")
+	web := helperUnit("web", "ready")
+	web.After = []string{"db"}
+	s := newSupervisor(t, Config{Units: []Definition{web, db}})
+	var notReady *DependencyNotReadyError
+	require.ErrorAs(t, s.Start(testCtx(t), "web"), &notReady)
+	assert.Equal(t, "db", notReady.Dependency)
+	for _, name := range []string{"db", "web"} {
+		state, err := s.Status(name)
+		require.NoError(t, err)
+		assert.Equal(t, Stopped, state, name)
+	}
+	require.NoError(t, s.Start(testCtx(t), "db"))
+	require.NoError(t, s.Start(testCtx(t), "web"))
 }
 
 func TestSupervisor_WrongPidNotifyIsDropped(t *testing.T) {
@@ -674,7 +693,7 @@ func TestShutdown_StopsEveryUnitAndRefusesLaterStarts(t *testing.T) {
 	b := helperUnit("b", "ready")
 	b.After = []string{"a"}
 	s := newSupervisor(t, Config{Units: []Definition{helperUnit("a", "ready"), b}})
-	require.NoError(t, s.Start(testCtx(t), "b"))
+	require.NoError(t, s.StartAll(testCtx(t)))
 	pa, _ := s.PID("a")
 	pb, _ := s.PID("b")
 	require.NoError(t, s.Shutdown(testCtx(t)))
