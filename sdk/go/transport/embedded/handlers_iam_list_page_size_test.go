@@ -38,13 +38,17 @@ type embeddedListRolesEnvelope struct {
 // TestHandleIAMUserList_HonorsWrappedPageSize proves the embedded user list
 // reads the page size from the client's wrapper request (#1846).
 func TestHandleIAMUserList_HonorsWrappedPageSize(t *testing.T) {
-	svc, _ := newIAMTestService()
+	svc, store := newIAMTestService()
 	ctx := context.Background()
+	role, err := store.CreateRole(ctx, "t-1", iam.CreateRoleOptions{Name: "pager"})
+	if err != nil {
+		t.Fatalf("create role: %v", err)
+	}
 	for i := 0; i < 5; i++ {
 		name := fmt.Sprintf("pager%d", i)
 		if _, err := handleIAMUserCreate(ctx, svc, &embeddedCreateUserEnvelope{
 			TenantID: "t-1",
-			Request:  &iamsdk.CreateUserRequest{Username: name, Email: name + "@example.com"},
+			Request:  &iamsdk.CreateUserRequest{Username: name, Email: name + "@example.com", Roles: []string{role.ID}},
 		}); err != nil {
 			t.Fatalf("create user %s: %v", name, err)
 		}
