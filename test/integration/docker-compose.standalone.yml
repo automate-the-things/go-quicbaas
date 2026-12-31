@@ -46,7 +46,8 @@ services:
     ports:
       - "9090"
     volumes:
-      - ./deployments/prometheus/prometheus-standalone.yml:/etc/prometheus/prometheus.yml
+      - ../../deployments/prometheus/prometheus-standalone.yml:/etc/prometheus/prometheus.yml
+      - ../../deployments/prometheus/alerts.yml:/etc/prometheus/alerts.yml
       - prometheus-standalone-data:/prometheus
     command:
       - '--config.file=/etc/prometheus/prometheus.yml'
