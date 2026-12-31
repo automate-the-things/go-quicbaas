@@ -19,10 +19,8 @@ import (
 )
 
 // =============================================================================
-// Fixtures — four real parked tasks, captured verbatim from the burn-in
-// tenant (automatethethings) on 2026-09-22 via
-// GET /api/v1/orchestrator/tasks?tenant_id=automatethethings&status=blocked.
-// Each is Task.BlockedReason exactly as the store carries it: the module's
+// Fixtures — four real parked tasks, captured verbatim. Each is
+// Task.BlockedReason exactly as the store carries it: the module's
 // own sentence, the marker, and — where the park quoted a worker — the
 // worker's own words, already capped by AgentTurn.Capped() at write time.
 // =============================================================================
@@ -136,7 +134,7 @@ func TestExtractAsk_StructuredReplyMarksTruncation(t *testing.T) {
 }
 
 // TestExtractAsk_PrefersExplicitSections is a SYNTHETIC fixture — none of
-// the four real burn-in parks captured for this change carried an explicit
+// the four captured parks above carries an explicit
 // "## What I need from you" / "Recommendation" heading, but the model that
 // writes these replies does use them, and the inbox has to read them when it
 // does.

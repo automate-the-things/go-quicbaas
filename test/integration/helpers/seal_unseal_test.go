@@ -39,6 +39,11 @@ type stubBarrier struct {
 	secret      []byte
 	strategy    string
 	posts       []string
+	// handover is how many status answers the sealed window still gives,
+	// unsealed, after the unseal and before the node boots in full.
+	handover int
+	// booted records that status asked for a credential.
+	booted bool
 }
 
 func (b *stubBarrier) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -46,7 +51,13 @@ func (b *stubBarrier) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer b.mu.Unlock()
 	switch r.Method + " " + r.URL.Path {
 	case "GET /api/v1/barrier/status":
+		if !b.sealed && b.handover > 0 {
+			b.handover--
+			_ = json.NewEncoder(w).Encode(qrdbtransport.BarrierStatusResponse{Sealed: false, InitializedAt: "2026-12-22T00:00:00Z"})
+			return
+		}
 		if !b.sealed {
+			b.booted = true
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
@@ -101,6 +112,17 @@ func TestUnsealSystemBarrier_RestartUnseals(t *testing.T) {
 	b := &stubBarrier{sealed: true, initialized: true, secret: []byte("pass-0123456789")}
 	require.NoError(t, unsealStub(t, b, "pass-0123456789", 10*time.Second))
 	assert.Equal(t, []string{"unseal"}, b.posts)
+}
+
+// After the unseal the sealed window still answers status, unsealed, until
+// the node hands over to the full server. That answer is not the end: the
+// full surface is not there yet, so the helper waits until status asks for a
+// credential.
+func TestUnsealSystemBarrier_WaitsForTheFullBoot(t *testing.T) {
+	b := &stubBarrier{sealed: true, initialized: true, secret: []byte("pass-0123456789"), handover: 2}
+	require.NoError(t, unsealStub(t, b, "pass-0123456789", 10*time.Second))
+	assert.Equal(t, []string{"unseal"}, b.posts)
+	assert.True(t, b.booted, "the helper returned before the node booted in full")
 }
 
 func TestUnsealSystemBarrier_WrongPassphraseFails(t *testing.T) {

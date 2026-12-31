@@ -99,11 +99,12 @@ RUN go install gotest.tools/gotestsum@v1.13.0
 
 # OpenTofu for the state-backend tests (#3548): the stock release binary,
 # pinned and checked against the release's SHA256 sums, so the tests drive the
-# http backend exactly as an operator's tofu does.
+# http backend exactly as an operator's tofu does. The version is OPENTOFU_VERSION
+# of pkg/version/toolchain.mk, whose image builds that release from source.
 ARG TARGETARCH
-ARG TOFU_VERSION=1.13.13
-ARG TOFU_SHA256_amd64=a3abfbe70027d0fe860b3c47d8fb4cdc7c306a74cc7ffaf1761cd7a99234088f
-ARG TOFU_SHA256_arm64=379df860e3b0961bb78d25762a6ef2b670a461cf40df4da9684221b4d9625a8e
+ARG TOFU_VERSION=1.13.14
+ARG TOFU_SHA256_amd64=6edc1135bf241ebed97821e0e818fdc0ce4e374e1650af6591002811b3a8b09c
+ARG TOFU_SHA256_arm64=e266cf6a58b8e03c4ea49c1a8e56b764864f95ce2235cfbd56bf67478bf112fa
 RUN set -eu; \
     arch="${TARGETARCH:-}"; \
     if [ -z "$arch" ]; then \
