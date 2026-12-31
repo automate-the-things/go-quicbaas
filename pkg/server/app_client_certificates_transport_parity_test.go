@@ -284,8 +284,7 @@ func TestRegisterApp_JWKSOnEveryTransport(t *testing.T) {
 				created, err := apps.Register(ctx, appParityTenant, &iamsdk.RegisterAppRequest{
 					Name:                    name,
 					RedirectURIs:            []string{"https://billing.example.com/cb"},
-					GrantTypes:              []iamsdk.GrantType{iamsdk.GrantTypeAuthorizationCode, iamsdk.GrantTypeClientCredentials},
-					ResponseTypes:           []string{"code"},
+					GrantTypes:              []iamsdk.GrantType{iamsdk.GrantTypeClientCredentials},
 					TokenEndpointAuthMethod: iamsdk.TokenEndpointAuthSelfSignedTLSClientAuth,
 					JWKS:                    jwks,
 					JWKSURI:                 jwksURI,
@@ -312,13 +311,30 @@ func TestRegisterApp_JWKSOnEveryTransport(t *testing.T) {
 			_, err = apps.Register(ctx, appParityTenant, &iamsdk.RegisterAppRequest{
 				Name:                    "both",
 				RedirectURIs:            []string{"https://billing.example.com/cb"},
-				GrantTypes:              []iamsdk.GrantType{iamsdk.GrantTypeAuthorizationCode, iamsdk.GrantTypeClientCredentials},
-				ResponseTypes:           []string{"code"},
+				GrantTypes:              []iamsdk.GrantType{iamsdk.GrantTypeClientCredentials},
 				TokenEndpointAuthMethod: iamsdk.TokenEndpointAuthSelfSignedTLSClientAuth,
 				JWKS:                    string(set),
 				JWKSURI:                 setURI,
 			})
 			assert.Error(t, err)
+
+			// A certificate client may use only client_credentials, and the
+			// refusal travels on every transport: nothing is stored.
+			_, err = apps.Register(ctx, appParityTenant, &iamsdk.RegisterAppRequest{
+				Name:                    "billing-code",
+				RedirectURIs:            []string{"https://billing.example.com/cb"},
+				GrantTypes:              []iamsdk.GrantType{iamsdk.GrantTypeAuthorizationCode, iamsdk.GrantTypeClientCredentials},
+				ResponseTypes:           []string{"code"},
+				TokenEndpointAuthMethod: iamsdk.TokenEndpointAuthSelfSignedTLSClientAuth,
+				JWKS:                    string(set),
+			})
+			require.Error(t, err)
+			assert.ErrorContains(t, err, iam.GrantTypeAuthorizationCode)
+			all, err := s.apps.ListApps(ctx, appParityTenant, iam.ListOptions{})
+			require.NoError(t, err)
+			for _, app := range all {
+				assert.NotEqual(t, "billing-code", app.Name, "a refused registration was stored")
+			}
 		})
 	}
 }

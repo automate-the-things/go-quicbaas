@@ -69,9 +69,7 @@ func TestCLIOAuth2ClientCertificateToken(t *testing.T) {
 		"--name", fmt.Sprintf("cert-client-%d", time.Now().UnixNano()),
 		"--auth-method", "self_signed_tls_client_auth",
 		"--cert-pem", writeClientCertificate(t, leaf),
-		"--grant-type", "authorization_code",
 		"--grant-type", "client_credentials",
-		"--response-type", "code",
 		"--redirect-uri", "https://client.example.com/callback")
 	require.NoError(t, err, "register a client with its certificate")
 
