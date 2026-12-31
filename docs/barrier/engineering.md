@@ -46,7 +46,7 @@ handling and storage encryption are in go-qrdb's
 
 | Key | Default | Meaning |
 |---|---|---|
-| `seal.enabled` | `false` | Encrypt at rest. A strategy other than `none` that `quicbaasd init` recorded also turns it on, unless `seal.strategy` is set |
+| `seal.enabled` | `false` | Encrypt at rest. A strategy other than `none` that `quicbaasd init` recorded also turns it on, unless `seal.strategy` is set to a value other than `auto` |
 | `seal.strategy` | `passphrase` | See below |
 | `seal.threshold` | `2` | Shamir shares needed |
 | `seal.total_shares` | `3` | Shamir shares made |
@@ -97,9 +97,15 @@ seal:
   strategy: auto   # passphrase | none | shamir | tpm2 | pkcs11 | awskms | gcpkms | azurekv | vault | auto
 ```
 
-A `seal.strategy` in the configuration file or the environment, `auto` included,
-wins over the strategy that `quicbaasd init` recorded in the data directory.
-With the key unset the recorded strategy applies (`pkg/server/init_marker.go`).
+A `seal.strategy` in the configuration file or the environment, other than
+`auto`, wins over the strategy that `quicbaasd init` recorded in the data
+directory. With the key unset or `auto` the recorded strategy applies
+(`pkg/server/init_marker.go`).
+
+`auto` chooses once, at the first start: afterwards the strategy the barrier was
+initialized with decides, whatever hardware is present. A node whose recorded
+strategy is missing stays sealed, logs an error that names it, and uses no other
+(`pkg/server/seal_auto_node.go`).
 
 The `auto` decision is made in `buildHardwareSealStrategies` with go-xkms's
 `BuildBestSealStrategy` (`pkg/server/seal_autodetect.go`): the TPM is opened **exactly once**, non-

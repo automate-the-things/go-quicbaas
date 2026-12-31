@@ -38,7 +38,7 @@ func TestConfigDigest_Deterministic(t *testing.T) {
 		l2 := *l
 		l2.Capabilities = []string{"SYS_ADMIN"}
 		l2.RunAsUser = 0
-		l2.Network = !l.Network
+		l2.Network = NetworkNone
 		l2.PolicyDigest = testDigest256
 		assert.Equal(t, first, ConfigDigest(&l2))
 	})

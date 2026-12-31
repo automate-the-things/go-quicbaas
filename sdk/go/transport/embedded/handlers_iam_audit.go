@@ -191,6 +191,7 @@ var auditCategoryByEventType = map[iam.AuditEventType]iam.AuditCategory{
 	iam.AuditEventRoleManagement: iam.AuditCategoryAdministration,
 	iam.AuditEventTenantEvent:    iam.AuditCategoryAdministration,
 	iam.AuditEventAppEvent:       iam.AuditCategoryAdministration,
+	iam.AuditEventKeyUse:         iam.AuditCategorySecurity,
 }
 
 func auditCategoryFor(t iam.AuditEventType) iam.AuditCategory {
