@@ -671,35 +671,17 @@ Service accounts (non-human identities) authenticate via **mTLS with a bound acc
 
 #### Register a Service Account with Self-Signed TLS
 
-Registration does not accept a certificate. Register the client first:
+Register the client with its certificate:
 
 ```bash
-quicbaas oauth2 client register --tenant acme --name "my-app"
+quicbaas oauth2 client register --tenant acme --name "my-app" \
+  --auth-method self_signed_tls_client_auth --cert-pem /path/to/client.crt \
+  --redirect-uri https://my-app.example.com/callback \
+  --grant-type authorization_code --grant-type client_credentials \
+  --response-type code
 ```
 
-Then compute the thumbprint of the certificate, and set the authentication
-method and the thumbprint in one update:
-
-```bash
-THUMBPRINT=$(openssl x509 -in /path/to/client.crt -outform DER \
-  | openssl dgst -sha256 -binary | basenc --base64url | tr -d '=')
-
-curl -X PUT https://quicbaas.example.com/api/v1/tenants/acme/apps/app_acme_ABC123 \
-  -H "Authorization: Bearer $TOKEN" \
-  -H "Content-Type: application/json" \
-  -d "{\"token_endpoint_auth_method\": \"self_signed_tls_client_auth\", \"mtls_cert_thumbprint\": \"$THUMBPRINT\"}"
-```
-
-The response is the application. It contains:
-```json
-{
-  "client_id": "app_acme_ABC123",
-  "token_endpoint_auth_method": "self_signed_tls_client_auth",
-  "mtls_cert_thumbprint": "dBjftJeZ4CVP-mB92K27uhbUJU6OvF..."
-}
-```
-
-`mtls_cert_thumbprint` is the unpadded base64url SHA-256 thumbprint of the certificate. Access tokens carry it as `cnf.x5t#S256` (RFC 8705 §3.1). Every mTLS connection must present this certificate.
+The listener must trust the certificate, or its issuer, as a client CA: the TLS handshake refuses any other before the token endpoint sees it. Such a client gets no client secret. Every mTLS connection must present a registered certificate. Access tokens carry its unpadded base64url SHA-256 thumbprint as `cnf.x5t#S256` (RFC 8705 §3.1). The other ways to register certificates are in [`../oauth2-oidc/api.md`](../oauth2-oidc/api.md#client-certificates).
 
 #### Known limits
 
