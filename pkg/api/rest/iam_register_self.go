@@ -1319,7 +1319,10 @@ const selfRegistrationSessionTTL = 5 * time.Minute
 // the session. The account is pending whatever the gates say: the ceremony
 // enrols only a pending account, and finish activates it when no gate holds
 // it. The handle is DERIVED, not the email address — a username may not
-// contain "@" (iam.validateUsername). A failure leaves nothing behind.
+// contain "@" (iam.validateUsername). A failure after the tenant is created
+// discards the tenant and the account. A failed creation may keep its
+// unfinished record for a retry, so the sweeper discards it at the session's
+// expiry.
 func (h *IAMHandler) provisionRegistration(ctx context.Context, tenants iam.TenantManager, store *iam.IdentityStore, sess *registrationSession, defaultRole string) error {
 	// The accepted isolation mode reaches the engine as its isolation type,
 	// and is recorded in the attributes too. The tenant carries
@@ -1335,6 +1338,9 @@ func (h *IAMHandler) provisionRegistration(ctx context.Context, tenants iam.Tena
 		},
 		SelfRegistration: &iam.TenantSelfRegistration{Expires: sess.expiresAt, ID: sess.registrationID},
 	}); err != nil {
+		if h.server.registrationSweeper != nil && creationMayRemain(err) {
+			h.server.registrationSweeper.arm(context.WithoutCancel(ctx), sess.tenantID, time.Until(sess.expiresAt))
+		}
 		return err
 	}
 
@@ -1384,6 +1390,18 @@ func (h *IAMHandler) provisionRegistration(ctx context.Context, tenants iam.Tena
 		return err
 	}
 	return nil
+}
+
+// creationMayRemain reports whether a tenant creation that failed with err may
+// have left its record. A refusal because the ID belongs to another tenant or
+// creation left none, and the timer of that one must keep its time; unless it
+// also reports that the refused creation's own rollback failed.
+func creationMayRemain(err error) bool {
+	var rollback *iam.TenantRollbackError
+	if errors.As(err, &rollback) {
+		return true
+	}
+	return !dberrors.Is(err, dberrors.ErrAlreadyExists) && !dberrors.Is(err, dberrors.ErrConflict)
 }
 
 // discardRegistration removes what provisionRegistration created — the
