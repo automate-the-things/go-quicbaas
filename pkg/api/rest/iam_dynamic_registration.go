@@ -191,6 +191,10 @@ const (
 // client" from "wrong token" would turn the endpoint into a client-id oracle.
 const dcrInvalidTokenDescription = "invalid registration access token"
 
+// dcrConflictDescription answers an update that lost its guarded write to
+// another change of the client on every try. It names no storage detail.
+const dcrConflictDescription = "the client changed during the update; nothing was written, send the update again"
+
 // RegisterDynamicClient handles POST /oauth2/register for Dynamic Client
 // Registration (RFC 7591).
 //
@@ -538,12 +542,19 @@ func respondDCRError(w http.ResponseWriter, statusCode int, errorCode, descripti
 
 // respondDCRAppError maps an AppManager register or update error to its RFC
 // 7591 answer. A metadata refusal is the client's: 400 invalid_client_metadata
-// with the refusal's message. Anything else is the server's: 500 server_error
-// with a generic description, so no storage or platform detail leaks.
+// with the refusal's message. An update that lost its guarded write to
+// another change on every try is a conflict: 409 with a fixed description.
+// Anything else is the server's: 500 server_error with a generic description,
+// so no storage or platform detail leaks.
 func respondDCRAppError(w http.ResponseWriter, err error) {
 	var metadataErr *iam.AppMetadataError
 	if errors.As(err, &metadataErr) {
 		respondDCRError(w, http.StatusBadRequest, DCRErrorInvalidClientMetadata, metadataErr.Error())
+		return
+	}
+	var conflictErr *iam.AppUpdateConflictError
+	if errors.As(err, &conflictErr) {
+		respondDCRError(w, http.StatusConflict, ErrConflict, dcrConflictDescription)
 		return
 	}
 	respondDCRError(w, http.StatusInternalServerError, ErrServerError, "client registration failed")
@@ -688,6 +699,12 @@ func (h *IAMHandler) UpdateDynamicClient(w http.ResponseWriter, r *http.Request)
 	jwks := req.keySet()
 	opts.JWKS = &jwks
 	opts.JWKSURI = &req.JWKSURI
+	// A client registered with a certificate holds no secret: its own switch
+	// to a method that needs one would lock it out. The AppManager refuses it
+	// on the record its guarded write replaces, so a method changed meanwhile
+	// is the one decided on; an administrator can change the method and then
+	// rotate the secret.
+	opts.RefuseSecretMethodSwitch = true
 	method := req.TokenEndpointAuthMethod
 	if method == "" {
 		method = current.TokenEndpointAuthMethod

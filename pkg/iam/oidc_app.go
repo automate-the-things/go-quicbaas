@@ -507,6 +507,14 @@ const appUpdateTries = 4
 // returns an error with app possibly part-changed: the caller then writes
 // nothing.
 func applyAppUpdate(app *Application, opts UpdateAppOptions) error {
+	// app is the record the guarded write replaces, so the method it holds
+	// now is the one the switch is decided on.
+	if opts.RefuseSecretMethodSwitch && opts.TokenEndpointAuthMethod != nil &&
+		!methodAcceptsSecret(app.TokenEndpointAuthMethod) && methodNeedsSecret(*opts.TokenEndpointAuthMethod) {
+		return &AppMetadataError{Cause: &CertificateClientSecretMethodError{
+			From: app.TokenEndpointAuthMethod, To: *opts.TokenEndpointAuthMethod,
+		}}
+	}
 	if opts.Name != nil {
 		app.Name = *opts.Name
 	}
@@ -542,6 +550,11 @@ func applyAppUpdate(app *Application, opts UpdateAppOptions) error {
 	}
 	if err := applyMTLSUpdate(app, opts); err != nil {
 		return &AppMetadataError{Cause: err}
+	}
+	// A client set to a certificate method is granted client_credentials
+	// alone, so a response type it does not name again is not kept.
+	if opts.TokenEndpointAuthMethod != nil && opts.ResponseTypes == nil && !methodAcceptsSecret(app.TokenEndpointAuthMethod) {
+		app.ResponseTypes = nil
 	}
 	// The grant rule of a certificate method is checked on the resulting
 	// record, but only by an update that sets the method or the grant types:

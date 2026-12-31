@@ -51,6 +51,12 @@ func methodAcceptsSecret(method string) bool {
 	return method != AuthMethodTLSClientAuth && method != AuthMethodSelfSignedTLSClientAuth
 }
 
+// methodNeedsSecret reports whether a client of method authenticates with a
+// client secret and with nothing else.
+func methodNeedsSecret(method string) bool {
+	return method == AuthMethodClientSecretBasic || method == AuthMethodClientSecretPost
+}
+
 // MTLSClientAuthenticator authenticates a confidential OAuth2 client that
 // presents an X.509 client certificate at the token endpoint (RFC 8705).
 type MTLSClientAuthenticator interface {
