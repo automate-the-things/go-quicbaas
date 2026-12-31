@@ -142,7 +142,10 @@ itself. Three consequences:
   access and refresh tokens. They ask the service which account the subject
   is, so a host that binds a subject itself must set `UserID`, or `IDKind` to
   say how `ID` names the account; a subject that names no account gets a
-  `*embedded.PermissionDeniedError`. They need a configured OIDC provider:
+  `*embedded.PermissionDeniedError`, and so does a service token, which names
+  no account whatever user its subject names. A tenant given to `RevokeOthers`
+  must be the caller's own, or without a `Subject` the one in the kept
+  session's record; any other is refused and nothing ends. They need a configured OIDC provider:
   without one they fail and end nothing. Without a `Subject`, `Revoke`,
   `RevokeOthers` and `Auth.RevokeSession` act for the owner in the session's
   record, `RevokeAll` requires both the user and the tenant, and
