@@ -25,6 +25,14 @@ scrape_configs:
     metrics_path: '/api/v1/metrics/'
     tls_config:
       ca_file: '/etc/prometheus/quicbaas/ca-chain.crt'
+    # Metrics need an authenticated caller; "Monitor the Standalone Stack" in
+    # test/integration/README.md creates the client and sets its id here.
+    oauth2:
+      client_id: '<client-id>'
+      client_secret_file: '/etc/prometheus/quicbaas/client-secret'
+      token_url: 'https://quicbaas-standalone:8080/oauth2/token'
+      tls_config:
+        ca_file: '/etc/prometheus/quicbaas/ca-chain.crt'
     scrape_interval: 15s
     scrape_timeout: 10s
     static_configs:

@@ -28,6 +28,10 @@ services:
       - QUICBAAS_SERVER_ENABLE_TCP=true
       - QUICBAAS_SERVER_ENABLE_REST=true
       - QUICBAAS_SERVER_UNIX_SOCKET=
+      - QUICBAAS_SERVER_REST_PORT=8080
+      - QUICBAAS_SERVER_GRPC_PORT=50051
+      # The first boot needs the trust domain of the node's identities.
+      - QUICBAAS_IAM_SPIFFE_TRUST_DOMAIN=quicbaas.local
     volumes:
       - standalone-data:/data
       - standalone-logs:/var/log/quicbaas
@@ -48,6 +52,8 @@ services:
     volumes:
       - ../../deployments/prometheus/prometheus-standalone.yml:/etc/prometheus/prometheus.yml
       - ../../deployments/prometheus/alerts.yml:/etc/prometheus/alerts.yml
+      # The CA chain and client secret of the scrape; test/integration/README.md fills it.
+      - prometheus-standalone-credentials:/etc/prometheus/quicbaas
       - prometheus-standalone-data:/prometheus
     command:
       - '--config.file=/etc/prometheus/prometheus.yml'
@@ -87,5 +93,6 @@ networks:
 volumes:
   standalone-data:
   standalone-logs:
+  prometheus-standalone-credentials:
   prometheus-standalone-data:
   grafana-standalone-data:
