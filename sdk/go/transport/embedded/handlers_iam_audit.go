@@ -15,6 +15,7 @@ package embedded
 
 import (
 	"context"
+	"strconv"
 	"time"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
@@ -318,10 +319,28 @@ func auditFilterToService(f *iamsdk.AuditFilter, tenantID string) (*iam.AuditFil
 	for _, t := range f.EventTypes {
 		out.EventTypes = append(out.EventTypes, iam.AuditEventType(t.String()))
 	}
+	for _, c := range f.Categories {
+		category, ok := auditCategoryToService(c)
+		if !ok {
+			return nil, &InvalidAuditRequestError{Method: "Query", Reason: "unknown category " + strconv.Quote(c)}
+		}
+		out.Categories = append(out.Categories, category)
+	}
 	if f.Outcome != nil {
 		out.Outcomes = []iam.AuditOutcome{iam.AuditOutcome(f.Outcome.String())}
 	}
 	return out, nil
+}
+
+// auditCategoryToService returns the service category named name, and false
+// when name is none of the service's categories.
+func auditCategoryToService(name string) (iam.AuditCategory, bool) {
+	switch category := iam.AuditCategory(name); category {
+	case iam.AuditCategoryAuthentication, iam.AuditCategoryAuthorization,
+		iam.AuditCategoryAdministration, iam.AuditCategorySecurity:
+		return category, true
+	}
+	return "", false
 }
 
 // unsupportedAuditFilterField names the first set SDK filter field the
