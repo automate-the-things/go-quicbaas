@@ -99,6 +99,7 @@ type fakeModuleTokenAuthorizer struct {
 	subject   string
 	userID    uint64
 	tenant    string
+	login     map[string]string
 	// err, when set, is returned by Validate instead of checking the token.
 	err error
 }
@@ -113,6 +114,8 @@ func (f *fakeModuleTokenAuthorizer) authenticate(token string) (*platformtoken.A
 		UserID:   f.userID,
 		TenantID: f.tenant,
 		Scopes:   f.granted,
+
+		AuthAttributes: f.login,
 	}, nil
 }
 
@@ -322,6 +325,29 @@ func TestServer_AuthenticateHTTP_UserToken(t *testing.T) {
 	}
 	if len(identity.ScopePermissions) != 0 {
 		t.Errorf("ScopePermissions = %v, want empty for a scopeless user token", identity.ScopePermissions)
+	}
+}
+
+// Policies select on the verified login claims, so the identity carries them
+// beside the account mark.
+func TestServer_AuthenticateHTTP_CarriesLoginClaims(t *testing.T) {
+	srv := newModuleSupportServer(t)
+	srv.moduleAuthorizer = &fakeModuleTokenAuthorizer{
+		wantToken: "user-token", subject: "alice", userID: 42, tenant: "tenant-a",
+		login: map[string]string{"auth_method": "piv", "attest_level": "hardware"},
+	}
+	req := httptest.NewRequest("GET", "/api/v1/kms/keys", nil)
+	req.Header.Set("Authorization", "Bearer user-token")
+
+	identity, err := srv.AuthenticateHTTP(req)
+	if err != nil {
+		t.Fatalf("AuthenticateHTTP() error = %v", err)
+	}
+	if identity.Metadata["auth_method"] != "piv" || identity.Metadata["attest_level"] != "hardware" {
+		t.Errorf("Metadata = %v, want the token's login claims", identity.Metadata)
+	}
+	if uid := auth.SubjectFromIdentity(identity).UserID; uid != 42 {
+		t.Errorf("UserID = %d, want 42", uid)
 	}
 }
 

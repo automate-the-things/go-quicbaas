@@ -96,6 +96,21 @@ func TestAuthorizedContextToQRDBIdentity_MarksTheTokenUID(t *testing.T) {
 	}
 }
 
+// TestAuthorizedContextToQRDBIdentity_CarriesLoginClaims: policies select on
+// the verified login claims, so the projection keeps them.
+func TestAuthorizedContextToQRDBIdentity_CarriesLoginClaims(t *testing.T) {
+	got := authorizedContextToQRDBIdentity(&platformtoken.AuthorizedContext{
+		Subject: "alice", TenantID: "t1", UserID: 7,
+		AuthAttributes: map[string]string{"auth_method": "piv", "attest_level": "hardware"},
+	})
+	if got.Metadata["auth_method"] != "piv" || got.Metadata["attest_level"] != "hardware" {
+		t.Fatalf("Metadata = %v, want the token's login claims", got.Metadata)
+	}
+	if uid := auth.SubjectFromIdentity(got).UserID; uid != 7 {
+		t.Fatalf("UserID = %d, want 7", uid)
+	}
+}
+
 // recordingRBACAuthorizer is a GRPCRBACAuthorizer fake: it records every
 // question the gate asks go-qrdb and answers with a configured error.
 type recordingRBACAuthorizer struct {

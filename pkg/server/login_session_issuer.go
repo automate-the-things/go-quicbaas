@@ -15,6 +15,7 @@ package server
 
 import (
 	"context"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -201,13 +202,30 @@ func (i *oidcSessionIssuer) Resolve(ctx context.Context, bearer string) (*qrdbsd
 		TenantID: claims.TenantID,
 		Roles:    claims.Roles,
 	}
-	if claims.AuthMethod != "" {
-		identity.Metadata = map[string]string{authMethodMetadataKey: claims.AuthMethod}
-	}
 	// sub is the email or username the ceremony authenticated; the account is
 	// the verified uid claim, never sub read as an ID. A token without a uid
 	// marks no account.
-	return auth.MarkTokenSubject(identity, claims.UserID), nil
+	return auth.MarkTokenIdentity(identity, claims.UserID, sessionLoginClaims(claims)), nil
+}
+
+// sessionLoginClaims returns the login claims of a verified session under their
+// claim names, the ones a platform token carries, and the method once more as
+// factor_type, the name go-qrdb's ceremony uses. A claim without a value is
+// left out.
+func sessionLoginClaims(claims *iam.Claims) map[string]string {
+	login := make(map[string]string)
+	for name, value := range map[string]string{
+		authMethodMetadataKey: claims.AuthMethod,
+		"auth_method":         claims.AuthMethod,
+		"attest_level":        claims.AttestLevel,
+		"attest_aaguid":       claims.AttestAAGUID,
+		"amr":                 strings.Join(claims.AMR, " "),
+	} {
+		if value != "" {
+			login[name] = value
+		}
+	}
+	return login
 }
 
 // Revoke invalidates a previously issued bearer (logout).

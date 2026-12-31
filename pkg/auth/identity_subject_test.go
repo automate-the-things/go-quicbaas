@@ -15,6 +15,7 @@ package auth
 
 import (
 	"context"
+	"maps"
 	"math"
 	"testing"
 
@@ -112,6 +113,58 @@ func TestMarkTokenSubject_KeepsExistingMetadata(t *testing.T) {
 func TestMarkTokenSubject_NilIdentity(t *testing.T) {
 	if got := MarkTokenSubject(nil, 42); got != nil {
 		t.Fatalf("MarkTokenSubject(nil) = %+v, want nil", got)
+	}
+}
+
+// A verified login claim reaches Metadata, but none can name the account or
+// take another entry of the "quicbaas." namespace.
+func TestMarkTokenIdentity_ClaimsNeverReplaceTheMark(t *testing.T) {
+	claims := map[string]string{
+		"auth_method":        "piv",
+		identityUserIDKey:    "7",
+		"quicbaas.something": "x",
+	}
+	for _, tc := range []struct {
+		userID uint64
+		mark   string
+	}{{42, "42"}, {0, ""}} {
+		identity := MarkTokenIdentity(&qrdbsdk.Identity{
+			Subject: "alice", Metadata: map[string]string{"factor_type": "piv"},
+		}, tc.userID, claims)
+		want := map[string]string{"factor_type": "piv", "auth_method": "piv", identityUserIDKey: tc.mark}
+		if !maps.Equal(identity.Metadata, want) {
+			t.Errorf("Metadata = %v, want %v", identity.Metadata, want)
+		}
+		if got := SubjectFromIdentity(identity).UserID; got != tc.userID {
+			t.Errorf("UserID = %d, want %d", got, tc.userID)
+		}
+	}
+	if claims[identityUserIDKey] != "7" || len(claims) != 3 {
+		t.Errorf("the claims were changed: %v", claims)
+	}
+	if MarkTokenIdentity(nil, 42, claims) != nil {
+		t.Error("a nil identity must stay nil")
+	}
+}
+
+// The constant entry keeps the attribute map from being empty, wins over an
+// entry of the same name, and touches neither input.
+func TestWithTokenAttributes(t *testing.T) {
+	stored := map[string]string{"department": "eng", identityAuthSourceKey: "forged"}
+	identity := &qrdbsdk.Identity{Subject: "alice", Attributes: map[string]string{"department": "old"}}
+	got := WithTokenAttributes(identity, stored)
+	want := map[string]string{"department": "eng", identityAuthSourceKey: identityAuthSource}
+	if got.Subject != "alice" || !maps.Equal(got.Attributes, want) {
+		t.Errorf("identity = %+v, want attributes %v", got, want)
+	}
+	if identity.Attributes["department"] != "old" || stored[identityAuthSourceKey] != "forged" {
+		t.Error("an input was changed")
+	}
+	if got := WithTokenAttributes(identity, nil); len(got.Attributes) != 1 {
+		t.Errorf("Attributes = %v, want the constant entry only", got.Attributes)
+	}
+	if WithTokenAttributes(nil, stored) != nil {
+		t.Error("a nil identity must stay nil")
 	}
 }
 
