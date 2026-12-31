@@ -195,7 +195,9 @@ func (m *MemoryStorage) ModifyTenant(ctx context.Context, id string, change func
 	}
 	next := copySelfRegTenant(cur)
 	change(next)
-	next.SelfRegistration = copySelfRegTenant(cur).SelfRegistration
+	stored := copySelfRegTenant(cur)
+	next.SelfRegistration = stored.SelfRegistration
+	next.Provisioning = stored.Provisioning // CreateTenant's, in the same way
 	m.tenants[id] = next
 
 	return copySelfRegTenant(next), nil
