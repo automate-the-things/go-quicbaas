@@ -184,6 +184,35 @@ func requireRunning(t *testing.T, s *Supervisor, children map[string]*fakeChild,
 	}
 }
 
+// refusingLauncher launches nothing.
+type refusingLauncher struct{}
+
+func (refusingLauncher) Launch(context.Context, Spec) (Child, error) { return nil, errFakeCrash }
+
+// A unit that cannot start keeps down the units that depend on it, and no
+// other unit of the node.
+func TestSupervisor_StartAllGoesOnPastAFailedUnit(t *testing.T) {
+	broken := Definition{Name: "broken", Class: "refused", RestartBudget: 1}
+	launcher := newFakeLauncher()
+	s := newSupervisor(t, Config{
+		Units:          []Definition{broken, fakeUnit("dependent", "broken"), fakeUnit("other")},
+		Launcher:       launcher,
+		Launchers:      map[string]Launcher{"refused": refusingLauncher{}},
+		RestartBackoff: testBackoff,
+	})
+
+	err := s.StartAll(testCtx(t))
+	require.ErrorIs(t, err, errFakeCrash)
+	var exhausted *RestartBudgetExhaustedError
+	require.ErrorAs(t, err, &exhausted)
+	assert.Equal(t, "broken", exhausted.Unit)
+	var notReady *DependencyNotReadyError
+	require.ErrorAs(t, err, &notReady)
+	assert.Equal(t, "dependent", notReady.Unit)
+	launcher.notLaunched(t, "dependent")
+	requireRunning(t, s, map[string]*fakeChild{"other": launcher.next(t, "other")}, "other")
+}
+
 // One unit is added and removed while the others keep their processes. A unit
 // that others depend on is not removed, and a removed one can be added again.
 func TestSupervisor_AddAndRemoveOneLeavesOthers(t *testing.T) {
