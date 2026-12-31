@@ -84,7 +84,7 @@ func newReexportTenant(ctx context.Context, t *testing.T, name string) reexportT
 	baseURL := helpers.GetRESTEndpoints()[0]
 	tenantID := name + "-" + strconv.FormatInt(time.Now().UnixNano(), 36)
 	tenant := helpers.ProvisionTestTenant(t, baseURL, tenantID)
-	operator, err := helpers.EnrollTenantOperatorIn(ctx, baseURL, tenantID)
+	operator, err := helpers.EnrollTenantOperatorIn(ctx, baseURL, tenantID, tenant.AdminBearer)
 	require.NoError(t, err, "enrol the operator of %s", tenantID)
 	bearer, err := helpers.NewTenantAdminSession(baseURL, operator).Bearer(ctx)
 	require.NoError(t, err, "log in the operator of %s", tenantID)
