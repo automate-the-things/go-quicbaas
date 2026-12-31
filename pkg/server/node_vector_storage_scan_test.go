@@ -51,6 +51,8 @@ type fakeScanVectorClient struct {
 	shuffle *rand.Rand
 	// versions holds each id's stored version; an absent id reads as 0.
 	versions map[uint64]uint64
+	// updated holds each id's stored update time; an absent id reads as 0.
+	updated map[uint64]int64
 	// getCalls counts GetVector calls, kept apart from calls (ListVectors).
 	getCalls int
 	// getHook, when set, runs at the start of every GetVector call.
@@ -68,7 +70,7 @@ func (f *fakeScanVectorClient) GetVector(_ context.Context, req *qrdbtransport.G
 	if !f.gone[req.ID] {
 		for _, id := range f.ids {
 			if id == req.ID {
-				return &qrdbtransport.GetVectorResponse{ID: id, Version: f.versions[id], Found: true}, nil
+				return &qrdbtransport.GetVectorResponse{ID: id, Version: f.versions[id], UpdatedAt: f.updated[id], Found: true}, nil
 			}
 		}
 	}
@@ -124,7 +126,7 @@ func (f *fakeScanVectorClient) ListVectors(_ context.Context, req *qrdbtransport
 		resp.NextCursor = fmt.Sprintf("%d", offset+limit)
 	}
 	for _, id := range ids {
-		resp.Vectors = append(resp.Vectors, &qrdbtransport.VectorData{ID: id, Version: f.versions[id]})
+		resp.Vectors = append(resp.Vectors, &qrdbtransport.VectorData{ID: id, Version: f.versions[id], UpdatedAt: f.updated[id]})
 	}
 	return resp, nil
 }
@@ -516,6 +518,32 @@ func TestListAllVectors_TrackedSwapDuringVerifyRestarts(t *testing.T) {
 		require.Equal(t, uint64(i+2), v.ID, "index %d", i)
 	}
 	assert.Greater(t, f.getCalls, 1500, "a second verification ran")
+}
+
+// TestListAllVectors_DirectUpdateAtSameVersionRestarts: the pinned qrdb
+// writes every upsert at version 1, so a direct-client update of a vector
+// the first page served keeps its ID, the count and the version; only its
+// update time changes, and the scan starts over.
+func TestListAllVectors_DirectUpdateAtSameVersionRestarts(t *testing.T) {
+	f := newFakeScanVectorClient(1500)
+	f.versions = make(map[uint64]uint64)
+	f.updated = make(map[uint64]int64)
+	for _, id := range f.ids {
+		f.versions[id] = 1
+		f.updated[id] = 1
+	}
+	f.mutateAt = 2
+	f.mutate = func(f *fakeScanVectorClient) { f.updated[5] = 2 }
+
+	all, err := listAllVectors(context.Background(), f, &qrdbtransport.ListVectorsRequest{Namespace: "ns"}, &vectorScanSnapshots{})
+	require.NoError(t, err)
+	require.Len(t, all, 1500)
+	for i, v := range all {
+		require.Equal(t, uint64(i+1), v.ID, "index %d", i)
+	}
+	assert.Equal(t, uint64(1), all[4].Version)
+	assert.Equal(t, int64(2), all[4].UpdatedAt, "ID 5 as updated")
+	assert.Greater(t, f.getCalls, 1500, "the first verification failed and a second one ran")
 }
 
 // TestListAllVectors_VerifyStopsOnCanceledContext ends the context during
