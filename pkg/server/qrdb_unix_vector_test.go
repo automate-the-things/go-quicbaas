@@ -70,8 +70,8 @@ func TestServer_QRDBServiceOnUnixSocket_ServesVectors(t *testing.T) {
 // authenticated tenants of one socket never see or change each other's
 // vectors, under the same namespace name and vector ID.
 func TestServer_QRDBServiceOnUnixSocket_VectorTenantIsolation(t *testing.T) {
-	tokens := qrdbTenantTokenAuthorizer{"tok-acme": "row1670-acme", "tok-globex": "row1670-globex"}
-	ctx, cl := qrdbUnixAuthedDataServer(t, tokens, "row1670-acme", "row1670-globex")
+	tokens := qrdbTenantTokenAuthorizer{"tok-acme": "acme", "tok-globex": "globex"}
+	ctx, cl := qrdbUnixAuthedDataServer(t, tokens, "acme", "globex")
 	as := func(tok string) context.Context {
 		return metadata.AppendToOutgoingContext(ctx, "authorization", "Bearer "+tok)
 	}
