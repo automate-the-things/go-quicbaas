@@ -88,8 +88,14 @@ func (s *Server) servicePlaneResolver(rt service.ServicePlaneRuntime) service.Se
 // failed, leaves its service transitioning until this recovers it halted.
 const servicePlaneRecoveryInterval = time.Minute
 
+// serviceJobInterval is how often the node launches the job instances placed
+// on it and reads the exits of those it runs. An attempt takes about two of
+// these ticks beyond its unit's own run time.
+const serviceJobInterval = 5 * time.Second
+
 // startServicePlaneRecovery runs Plane.Recover now and every
-// servicePlaneRecoveryInterval until shutdown. A plane that cannot be built
+// servicePlaneRecoveryInterval, and Plane.ReconcileJobs every
+// serviceJobInterval, until shutdown. A plane that cannot be built
 // yet (the platform shard is not up) is retried on the next tick. Each tick
 // also lets the leader take over the service rollouts in flight.
 func (s *Server) startServicePlaneRecovery(resolve service.ServicePlaneResolver) {
@@ -101,19 +107,40 @@ func (s *Server) startServicePlaneRecovery(resolve service.ServicePlaneResolver)
 		defer close(loop.done)
 		ticker := time.NewTicker(servicePlaneRecoveryInterval)
 		defer ticker.Stop()
-		s.runServicePlaneRecovery(ctx, resolve, ticker.C)
+		jobs := time.NewTicker(serviceJobInterval)
+		defer jobs.Stop()
+		s.runServicePlaneRecovery(ctx, resolve, ticker.C, jobs.C)
 	}()
 }
 
-// runServicePlaneRecovery recovers once, then once per tick until ctx is done.
-func (s *Server) runServicePlaneRecovery(ctx context.Context, resolve service.ServicePlaneResolver, tick <-chan time.Time) {
+// runServicePlaneRecovery recovers once, then once per tick, and reconciles
+// the node's job instances once per jobTick, until ctx is done. One loop does
+// both, so two reconciles of the same instance never overlap: the second
+// would find no container yet for an instance the first is launching.
+func (s *Server) runServicePlaneRecovery(ctx context.Context, resolve service.ServicePlaneResolver, tick, jobTick <-chan time.Time) {
+	s.recoverServicePlane(ctx, resolve)
 	for {
-		s.recoverServicePlane(ctx, resolve)
 		select {
 		case <-ctx.Done():
 			return
 		case <-tick:
+			s.recoverServicePlane(ctx, resolve)
+		case <-jobTick:
+			s.reconcileServiceJobs(ctx, resolve)
 		}
+	}
+}
+
+// reconcileServiceJobs runs one reconcile of the node's job instances. A
+// plane that cannot be built is reported by the recovery tick, not here; a
+// failed reconcile is logged and the next tick retries it.
+func (s *Server) reconcileServiceJobs(ctx context.Context, resolve service.ServicePlaneResolver) {
+	plane, err := resolve(ctx)
+	if err != nil {
+		return
+	}
+	if err := plane.ReconcileJobs(ctx); err != nil {
+		s.logger.WithError(err).Warn("service plane: job instances not all reconciled")
 	}
 }
 
@@ -146,9 +173,6 @@ func (s *Server) recoverServicePlane(ctx context.Context, resolve service.Servic
 	}
 	if err := s.serviceHealth.resume(ctx, s.serviceLauncher); err != nil {
 		s.logger.WithError(err).Warn("service plane: probes not all resumed")
-	}
-	if err := plane.ReconcileJobs(ctx); err != nil {
-		s.logger.WithError(err).Warn("service plane: job instances not all reconciled")
 	}
 	s.resumeServicePlaneRollouts(ctx, plane)
 }
