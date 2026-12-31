@@ -27,6 +27,8 @@ import (
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
@@ -58,6 +60,8 @@ type fakeScanVectorClient struct {
 	getCalls int
 	// getHook, when set, runs at the start of every GetVector call.
 	getHook func(f *fakeScanVectorClient, id uint64)
+	// getErr, when set, is returned by every GetVector call after getHook.
+	getErr error
 	// gone, when set, names an id GetVector never finds, though
 	// ListVectors keeps serving it.
 	gone map[uint64]bool
@@ -71,6 +75,9 @@ func (f *fakeScanVectorClient) GetVector(_ context.Context, req *qrdbtransport.G
 	if f.getHook != nil {
 		f.getHook(f, req.ID)
 	}
+	if f.getErr != nil {
+		return nil, f.getErr
+	}
 	if !f.gone[req.ID] {
 		for _, id := range f.ids {
 			if id == req.ID {
@@ -78,7 +85,7 @@ func (f *fakeScanVectorClient) GetVector(_ context.Context, req *qrdbtransport.G
 			}
 		}
 	}
-	return nil, errors.New("fake: vector not found")
+	return nil, status.Error(codes.NotFound, "fake: vector not found")
 }
 
 func (f *fakeScanVectorClient) GetNamespaceInfo(_ context.Context, req *qrdbtransport.GetNamespaceInfoRequest) (*qrdbtransport.GetNamespaceInfoResponse, error) {
@@ -616,6 +623,21 @@ func TestListAllVectors_VectorGoneEveryPassFails(t *testing.T) {
 	require.ErrorIs(t, err, errIncompleteVectorScan)
 	require.Nil(t, all)
 	assert.LessOrEqual(t, f.getCalls, nodeScanMaxPasses*7, "each pass stops verifying at the gone vector")
+}
+
+// TestListAllVectors_VerifyStorageErrorReturnsAtOnce checks that a read error
+// other than not-found fails the scan at once with that error, instead of
+// rescanning until the pass limit hides it as errIncompleteVectorScan.
+func TestListAllVectors_VerifyStorageErrorReturnsAtOnce(t *testing.T) {
+	f := newFakeScanVectorClient(1500)
+	denied := errors.New("fake: permission denied")
+	f.getErr = denied
+
+	all, err := listAllVectors(context.Background(), f, &qrdbtransport.ListVectorsRequest{Namespace: "ns"}, nil)
+	require.ErrorIs(t, err, denied)
+	assert.NotErrorIs(t, err, errIncompleteVectorScan)
+	require.Nil(t, all)
+	assert.Equal(t, 1, f.getCalls, "a single verification read fails the scan")
 }
 
 func TestListAllVectors_WriteInFlightIsNotAccepted(t *testing.T) {
