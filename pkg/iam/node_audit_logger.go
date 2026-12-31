@@ -43,7 +43,7 @@ const nodeAuditMaxScan = 5000
 // qrdb_node.go newQRDBAuditSink) — the ONE audit plane every subsystem in
 // this daemon emits onto (P5.2 of the login-plane plan). There is no parallel logger anywhere in the stack, and no
 // record is lost on restart — the sink itself is the durable, tamper-evident
-// HMAC-chained file logger (or, in embedded/test contexts without a
+// SHA-256 hash-chained file logger (or, in embedded/test contexts without a
 // persistent path, the queryable in-memory ring the sink construction
 // already falls back to).
 //
