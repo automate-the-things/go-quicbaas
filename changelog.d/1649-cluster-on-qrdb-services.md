@@ -12,8 +12,11 @@
   `--target-imbalance` is still a fraction.
 - Go SDK: `ClusterMgmt().QRDBCluster()` serves authenticated calls on REST,
   QUIC and MCP. REST and QUIC requests carry the `WithAuthToken` bearer, and
-  MCP tool calls carry the `WithMCPAuthToken` token or log in with
-  `WithMCPCredentials` first. Before this, a client with credentials on these
+  MCP tool calls carry the `WithMCPAuthToken` token, or the `WithAuthToken`
+  token when that is not set. `WithMCPCredentials` is not supported over MCP:
+  a client with a password and no token is refused before anything is sent.
+  Over MCP the time-series and credential clients also refuse a client with
+  only a password before anything is sent. Before this, a client with credentials on these
   transports got Unimplemented. On these transports the members carry no API
   endpoints, so `LeaderEndpoint` returns an endpoint-unknown error.
 - **Breaking:** node replacement is refused as not implemented:

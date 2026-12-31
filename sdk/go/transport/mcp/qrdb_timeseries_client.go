@@ -33,18 +33,19 @@ func (t *Transport) QRDBTimeSeries() *QRDBTimeSeriesClient {
 	return &QRDBTimeSeriesClient{t: t}
 }
 
-// callQRDBTool calls a qrdb_ts_* tool the way callBarrier does: it refuses
-// a closed transport, initializes the session and authenticates. It returns
-// the tool's first text content undecoded so the go-qrdb decoders can
-// unmarshal it into their own shapes.
+// callQRDBTool calls a qrdb_* tool in the order of the ordinary request
+// path: it refuses a closed transport, checks the login before anything is
+// sent (a client with only a password is refused here), then opens the
+// session. It returns the tool's first text content undecoded so the
+// go-qrdb decoders can unmarshal it into their own shapes.
 func (t *Transport) callQRDBTool(ctx context.Context, name string, args map[string]interface{}) (string, error) {
 	if t.closed.Load() {
 		return "", errors.NewConnection("mcp."+name, "transport is closed")
 	}
-	if err := t.ensureInitialized(ctx); err != nil {
+	if err := t.ensureAuthenticated(ctx); err != nil {
 		return "", err
 	}
-	if err := t.ensureAuthenticated(ctx); err != nil {
+	if err := t.ensureInitialized(ctx); err != nil {
 		return "", err
 	}
 	return t.callToolText(ctx, name, args)

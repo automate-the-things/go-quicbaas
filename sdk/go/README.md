@@ -84,7 +84,9 @@ members, err := cl.Membership.Members(ctx, shardID)
 Authenticated calls work on every network transport. Over gRPC and Unix the
 `WithAuthToken` bearer rides every call. Over REST and QUIC the requests carry
 the same bearer. Over MCP the tool calls carry the `WithMCPAuthToken` token, or
-log in with `WithMCPCredentials` first. Over REST, QUIC and MCP the members
+the `WithAuthToken` token when that is not set. `WithMCPCredentials` is not
+supported over MCP: a client with a password and no token is refused before
+anything is sent. Over REST, QUIC and MCP the members
 carry no API endpoints, so `LeaderEndpoint` returns an endpoint-unknown error. `cl.Rebalance` is nil when the transport has no
 rebalance service, as on the embedded transport.
 
