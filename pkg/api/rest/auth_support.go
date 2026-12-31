@@ -272,12 +272,13 @@ func (s *Server) AuthenticateHTTP(r *http.Request) (*qrdbsdk.Identity, error) {
 		s.logBearerRefusal(r, err)
 		return nil, err
 	}
-	// sub is the login name; the account is the verified uid claim.
-	return auth.MarkTokenSubject(&qrdbsdk.Identity{
+	// sub is the login name; the account is the verified uid claim. The login
+	// claims travel along for the policies that select on them.
+	return auth.MarkTokenIdentity(&qrdbsdk.Identity{
 		Subject:          ac.Subject,
 		TenantID:         ac.TenantID,
 		ScopePermissions: ac.Scopes,
-	}, ac.UserID), nil
+	}, ac.UserID, ac.AuthAttributes), nil
 }
 
 // MissingAuthHeaderError is returned when Authorization header is missing.

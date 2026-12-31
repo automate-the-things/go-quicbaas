@@ -37,7 +37,7 @@ import (
 // Neither is the account's immutable key, and a username may be all digits,
 // so Subject is never read as a user ID. A token also carries the user's qrdb
 // ID in its signed uid claim; each quicbaas bearer authenticator marks the
-// identity it builds with MarkTokenSubject, recording that uid, and
+// identity it builds with MarkTokenIdentity, recording that uid, and
 // SubjectFromIdentity surfaces it as Subject.UserID. An unmarked identity is
 // qrdb's own, whose Subject is a username.
 
@@ -79,6 +79,28 @@ func MarkTokenSubject(identity *qrdbsdk.Identity, userID uint64) *qrdbsdk.Identi
 		identity.Metadata[identityUserIDKey] = strconv.FormatUint(userID, 10)
 	}
 	return identity
+}
+
+// MarkTokenIdentity records on identity the verified login claims of the token
+// that authenticated it (auth_method, attest_level and the like, keyed by claim
+// name) in Metadata, where policies select on them, and marks its subject as
+// MarkTokenSubject does. The mark is set last, and a claim under the
+// "quicbaas." namespace is not copied, so no claim can stand in for an entry
+// go-quicbaas sets. claims is not changed. It returns identity; a nil identity
+// is returned unchanged.
+func MarkTokenIdentity(identity *qrdbsdk.Identity, userID uint64, claims map[string]string) *qrdbsdk.Identity {
+	if identity == nil {
+		return nil
+	}
+	if identity.Metadata == nil {
+		identity.Metadata = make(map[string]string, len(claims)+1)
+	}
+	for name, value := range claims {
+		if !strings.HasPrefix(name, identityKeyPrefix) {
+			identity.Metadata[name] = value
+		}
+	}
+	return MarkTokenSubject(identity, userID)
 }
 
 // WithTokenAttributes returns a copy of identity whose Attributes are a copy of

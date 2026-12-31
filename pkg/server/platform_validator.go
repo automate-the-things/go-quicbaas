@@ -166,12 +166,13 @@ func (a *platformBearerAuthenticator) authenticateBearer(ctx context.Context, au
 	if strings.TrimSpace(ac.TenantID) == "" {
 		return nil, &PlatformBearerTenantRequiredError{}
 	}
-	// sub is the login name; the account is the verified uid claim.
-	return auth.MarkTokenSubject(&qrdbsdk.Identity{
+	// sub is the login name; the account is the verified uid claim. The login
+	// claims travel along for the policies that select on them.
+	return auth.MarkTokenIdentity(&qrdbsdk.Identity{
 		Subject:          ac.Subject,
 		TenantID:         ac.TenantID,
 		ScopePermissions: ac.Scopes,
-	}, ac.UserID), nil
+	}, ac.UserID, ac.AuthAttributes), nil
 }
 
 // platformBearerStoreUnavailable reports whether the token could not be
