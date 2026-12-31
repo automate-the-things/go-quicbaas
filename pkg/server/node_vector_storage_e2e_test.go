@@ -71,7 +71,7 @@ func newEmbeddedVectorServer(t *testing.T) *Server {
 func TestNodeVectorStorage_E2E(t *testing.T) {
 	client := newEmbeddedVectorClient(t)
 	vs := newNodeVectorStorage(client)
-	ctx := context.Background()
+	ctx := tenantctx.WithSystem(context.Background())
 
 	const ns = "docs"
 
@@ -265,7 +265,7 @@ func TestNodeVectorStorage_ScanNamespace_Missing(t *testing.T) {
 func TestNodeVectorStorage_ScanNamespace_Offset(t *testing.T) {
 	client := newEmbeddedVectorClient(t)
 	vs := newNodeVectorStorage(client)
-	ctx := context.Background()
+	ctx := tenantctx.WithSystem(context.Background())
 
 	require.NoError(t, vs.CreateNamespace(ctx, &interfaces.VectorNamespaceInfo{
 		Name:           "paged",
@@ -336,7 +336,7 @@ func TestNodeVectorStorage_ScanNamespace_Offset(t *testing.T) {
 func TestNodeVectorStorage_ScanNamespace_OffsetSeesOwnWrite(t *testing.T) {
 	client := newEmbeddedVectorClient(t)
 	vs := newNodeVectorStorage(client)
-	ctx := context.Background()
+	ctx := tenantctx.WithSystem(context.Background())
 
 	const ns = "paged-write"
 	require.NoError(t, vs.CreateNamespace(ctx, &interfaces.VectorNamespaceInfo{
@@ -375,7 +375,7 @@ func TestNodeVectorStorage_ScanNamespace_OffsetSeesOwnWrite(t *testing.T) {
 // scanIDs returns the ids of one ScanNamespace page.
 func scanIDs(t *testing.T, vs interfaces.VectorStorage, ns string, offset, limit int) []uint64 {
 	t.Helper()
-	page, err := vs.ScanNamespace(context.Background(), ns, &interfaces.VectorScanOptions{Offset: offset, Limit: limit, IncludeVectors: true})
+	page, err := vs.ScanNamespace(tenantctx.WithSystem(context.Background()), ns, &interfaces.VectorScanOptions{Offset: offset, Limit: limit, IncludeVectors: true})
 	require.NoError(t, err)
 	ids := make([]uint64, 0, len(page))
 	for _, v := range page {
@@ -528,7 +528,7 @@ func TestVectorService_ListVectorsAfterServiceWrites(t *testing.T) {
 func TestNodeVectorStorage_ScanNamespace_OffsetPastOnePage(t *testing.T) {
 	client := newEmbeddedVectorClient(t)
 	vs := newNodeVectorStorage(client)
-	ctx := context.Background()
+	ctx := tenantctx.WithSystem(context.Background())
 
 	const ns, total = "paged-big", 2500
 	require.NoError(t, vs.CreateNamespace(ctx, &interfaces.VectorNamespaceInfo{
