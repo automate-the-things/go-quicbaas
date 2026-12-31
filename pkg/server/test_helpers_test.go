@@ -29,6 +29,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/catalog"
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
 	"github.com/jeremyhahn/go-quicbaas/pkg/testutil/netport"
@@ -125,7 +126,6 @@ func createTestConfig(t *testing.T) *config.Config {
 
 	// Disable security features for unit tests
 	cfg.Security.TLSEnabled = false
-	cfg.Raft.MutualTLS = false
 	// Unit tests exercise handlers via the in-process/anonymous path. The
 	// default-deny scope -> RBAC gate (now the secure default in config.Default)
 	// has its own dedicated unit tests; keep it OFF here so handler tests are not
@@ -229,6 +229,22 @@ func testRunsInParallel(t *testing.T) bool {
 
 // withTempServer creates a server with test configuration and temp directories.
 // It automatically cleans up on test completion.
+// useMemoryCatalogKV makes startCatalogManager build its catalog on a fresh
+// in-memory KV, for tests that start object storage on a server with no qrdb
+// node. The previous seam is restored when the test ends.
+func useMemoryCatalogKV(t *testing.T) {
+	t.Helper()
+	seamMu.Lock()
+	orig := newCatalogKV
+	newCatalogKV = func(_ *Server) (catalog.KV, error) { return catalog.NewMemoryKV(), nil }
+	seamMu.Unlock()
+	t.Cleanup(func() {
+		seamMu.Lock()
+		newCatalogKV = orig
+		seamMu.Unlock()
+	})
+}
+
 func withTempServer(t *testing.T) *Server {
 	t.Helper()
 	cfg := createTestConfig(t)
@@ -290,13 +306,15 @@ func createMinTestCfg(tmpDir string) *config.Config {
 			RaftAddress:         "127.0.0.1:63001",
 			ElectionRTT:         10,
 			HeartbeatRTT:        1,
-			RTTMillisecond:      100,
+			RTTMillisecond:      200,
 			SnapshotEntries:     10000,
 			CompactionOverhead:  1000,
 			MaxInMemLogSize:     1024 * 1024,
 			MaxSendQueueSize:    1024,
 			MaxReceiveQueueSize: 1024,
-			MutualTLS:           false,
+			MutualTLS:           true,
+			NotifyCommit:        true,
+			EnableMetrics:       true,
 			EnableBootstrap:     false,
 			JoinAddresses:       []string{},
 		},

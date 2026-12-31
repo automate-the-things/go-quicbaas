@@ -23,6 +23,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
@@ -103,6 +104,23 @@ func (s *Server) urlTenantData(w http.ResponseWriter, r *http.Request, op, param
 	return ctx, tenantID, true
 }
 
+// urlTenantDataOut is urlTenantData for the writes whose response carries a
+// tenant's secrets or data out of it: generating a user's MFA backup codes,
+// requesting a user's data export and creating a session for a user. The
+// operator's reach into a tenant is provisioning only, so these resolve
+// through tenantctx.DataTarget whatever the method: a system caller that
+// names another tenant is refused 403, and the tenant's own admin, under the
+// route's users:* grant, acts in its tenant. Its results are urlTenant's.
+func (s *Server) urlTenantDataOut(w http.ResponseWriter, r *http.Request, op, param string) (context.Context, string, bool) {
+	ctx, tenantID, err := tenantctx.DataTarget(r.Context(), op, chi.URLParam(r, param))
+	if err != nil {
+		s.handleServiceError(w, r, err)
+		return nil, "", false
+	}
+	*r = *r.WithContext(ctx)
+	return ctx, tenantID, true
+}
+
 // authorizeTenantLift renders the route's own permission once more, in the
 // tenant the URL names, before a system caller acts there
 // (go-quicbaas#2212). go-qrdb authorized the route against the caller's own
@@ -157,4 +175,53 @@ func (s *Server) authorizePermissionInTenant(w http.ResponseWriter, r *http.Requ
 		return false
 	}
 	return true
+}
+
+// tenantGrantDecider returns the iam.CallerGrantDecider a manager operation
+// uses to decide a further permission for the request's authenticated
+// identity in tenantID, through the node's RBAC authorizer. It writes no
+// response and fails closed as authorizePermissionInTenant does: it returns
+// a *BarrierScopeAuthorizerUnavailableError with no authorizer wired, an
+// *UnauthorizedError with no identity and a *ForbiddenError on a denial.
+// respondGrantDecisionError answers them.
+func (s *Server) tenantGrantDecider(tenantID string) iam.CallerGrantDecider {
+	return func(ctx context.Context, resource, action string) error {
+		var authz qrdbsdk.Authorizer
+		if s != nil {
+			authz = s.barrierScopeAuthorizer()
+		}
+		if authz == nil {
+			return &BarrierScopeAuthorizerUnavailableError{Reason: "not configured"}
+		}
+		identity := qrdbsdk.IdentityFromContext(ctx)
+		if identity == nil {
+			return &UnauthorizedError{Message: "authentication required"}
+		}
+		if err := authz.Authorize(qrdbsdk.ContextWithTenant(ctx, tenantID), identity, resource, action); err != nil {
+			var unavailable *BarrierScopeAuthorizerUnavailableError
+			if errors.As(err, &unavailable) {
+				return unavailable
+			}
+			return &ForbiddenError{Reason: resource + ":" + action + " is required in the requested tenant"}
+		}
+		return nil
+	}
+}
+
+// respondGrantDecisionError answers err from a manager operation that
+// decided a further permission with tenantGrantDecider: 503 when no
+// authorizer could decide it, 401 when the request carries no identity, and
+// the service error mapping otherwise (a refused grant is a 403).
+func (s *Server) respondGrantDecisionError(w http.ResponseWriter, r *http.Request, err error) {
+	var unavailable *BarrierScopeAuthorizerUnavailableError
+	if errors.As(err, &unavailable) {
+		RespondError(w, r, http.StatusServiceUnavailable, unavailable)
+		return
+	}
+	var unauthenticated *UnauthorizedError
+	if errors.As(err, &unauthenticated) {
+		RespondError(w, r, http.StatusUnauthorized, unauthenticated)
+		return
+	}
+	s.handleServiceError(w, r, err)
 }

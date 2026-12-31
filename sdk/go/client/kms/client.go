@@ -96,6 +96,13 @@ type Client interface {
 	UnwrapKey(ctx context.Context, req *UnwrapKeyRequest) (*UnwrapKeyResponse, error)
 }
 
+// PublicKeyVersionGetter is implemented by KMS clients that fetch the
+// public key of one version of an asymmetric key. Version 1 is the
+// original key; a rotation adds the next version.
+type PublicKeyVersionGetter interface {
+	GetPublicKeyVersion(ctx context.Context, keyID string, version int) (*GetPublicKeyResponse, error)
+}
+
 // GenerateKeyRequest is a request to generate a key.
 type GenerateKeyRequest struct {
 	Name      string
@@ -176,6 +183,10 @@ const (
 	KeyUsageWrap
 	// KeyUsageUnwrap allows key unwrapping operations.
 	KeyUsageUnwrap
+	// KeyUsageGenerateMAC allows computing MACs (HMAC keys).
+	KeyUsageGenerateMAC
+	// KeyUsageVerifyMAC allows verifying MACs (HMAC keys).
+	KeyUsageVerifyMAC
 )
 
 // String returns the string representation of the key usage.
@@ -193,6 +204,10 @@ func (u KeyUsage) String() string {
 		return "WRAP"
 	case KeyUsageUnwrap:
 		return "UNWRAP"
+	case KeyUsageGenerateMAC:
+		return "GENERATE_MAC"
+	case KeyUsageVerifyMAC:
+		return "VERIFY_MAC"
 	default:
 		return "UNKNOWN"
 	}
@@ -282,6 +297,25 @@ const (
 	WrapAlgECDHESA256KW
 )
 
+// wrappingAlgorithmServiceNames maps each WrappingAlgorithm to the name the
+// KMS service uses for it.
+var wrappingAlgorithmServiceNames = map[WrappingAlgorithm]string{
+	WrapAlgAESKW:         "AES-KW",
+	WrapAlgAESKWP:        "AES-KWP",
+	WrapAlgAESGCM:        "AES-GCM",
+	WrapAlgRSAOAEPSHA256: "RSA-OAEP-SHA256",
+	WrapAlgRSAOAEPSHA384: "RSA-OAEP-SHA384",
+	WrapAlgRSAOAEPSHA512: "RSA-OAEP-SHA512",
+	WrapAlgECDHESA256KW:  "ECDH-ES+A256KW",
+}
+
+// ServiceName returns the name the KMS service uses for a, and false when a
+// is not a known wrapping algorithm.
+func (a WrappingAlgorithm) ServiceName() (string, bool) {
+	name, known := wrappingAlgorithmServiceNames[a]
+	return name, known
+}
+
 // GenerateKeyResponse is the response from key generation.
 type GenerateKeyResponse struct {
 	KeyID     string
@@ -344,6 +378,9 @@ type ImportKeyRequest struct {
 
 	// Usage specifies permitted operations.
 	Usage []KeyUsage
+
+	// Exportable allows the imported key to be exported (default false).
+	Exportable bool
 
 	// Tags are optional key-value metadata.
 	Tags map[string]string
@@ -559,6 +596,9 @@ type UnwrapKeyRequest struct {
 
 	// SourceVersion is the source key version for AAD verification.
 	SourceVersion int
+
+	// Exportable allows the unwrapped key to be exported again (default false).
+	Exportable bool
 }
 
 // UnwrapKeyResponse is the response from unwrapping a key.
@@ -579,7 +619,8 @@ type getKeyRequest struct {
 
 // getPublicKeyRequest is the internal get public key request.
 type getPublicKeyRequest struct {
-	KeyID string `json:"key_id"`
+	KeyID   string `json:"key_id"`
+	Version int    `json:"version,omitempty"`
 }
 
 // listKeysRequest is the internal list keys request.
@@ -763,6 +804,23 @@ func (c *client) GetKey(ctx context.Context, keyID string) (*KeyInfo, error) {
 
 // GetPublicKey retrieves the public key for an asymmetric key.
 func (c *client) GetPublicKey(ctx context.Context, keyID string) (*GetPublicKeyResponse, error) {
+	return c.getPublicKey(ctx, keyID, 0)
+}
+
+var _ PublicKeyVersionGetter = (*client)(nil)
+
+// GetPublicKeyVersion fetches the public key of one version of an asymmetric
+// key. Version 1 is the original key; a rotation adds the next version.
+func (c *client) GetPublicKeyVersion(ctx context.Context, keyID string, version int) (*GetPublicKeyResponse, error) {
+	if version < 1 {
+		return nil, errors.NewInvalidInput("kms.GetPublicKeyVersion", "version must be at least 1")
+	}
+	return c.getPublicKey(ctx, keyID, version)
+}
+
+// getPublicKey fetches the public key of keyID; version 0 asks for the base
+// key, a version of 1 or more for that version's key.
+func (c *client) getPublicKey(ctx context.Context, keyID string, version int) (*GetPublicKeyResponse, error) {
 	if keyID == "" {
 		return nil, errors.NewInvalidInput("kms.GetPublicKey", "key ID is required")
 	}
@@ -772,7 +830,8 @@ func (c *client) GetPublicKey(ctx context.Context, keyID string) (*GetPublicKeyR
 	}
 
 	req := &getPublicKeyRequest{
-		KeyID: keyID,
+		KeyID:   keyID,
+		Version: version,
 	}
 
 	resp, err := c.transport.Request(ctx, serviceName, "GetPublicKey", req)
@@ -937,6 +996,9 @@ func (c *client) ImportKey(ctx context.Context, req *ImportKeyRequest) (*ImportK
 	case *ImportKeyResponse:
 		return r, nil
 	case *service.ImportKeyResponse:
+		if r.Metadata == nil {
+			return nil, errors.NewInternal("kms.ImportKey", "response carries no key metadata")
+		}
 		importResp := &ImportKeyResponse{
 			KeyID: r.Metadata.KeyID,
 		}
@@ -1483,7 +1545,8 @@ func validateGenerateKeyRequest(req *GenerateKeyRequest) error {
 	for i, usage := range req.Usage {
 		switch usage {
 		case KeyUsageEncrypt, KeyUsageDecrypt, KeyUsageSign,
-			KeyUsageVerify, KeyUsageWrap, KeyUsageUnwrap:
+			KeyUsageVerify, KeyUsageWrap, KeyUsageUnwrap,
+			KeyUsageGenerateMAC, KeyUsageVerifyMAC:
 			// Valid usage
 		default:
 			return errors.NewInvalidInput("kms.GenerateKey", "invalid key usage").
@@ -1626,6 +1689,10 @@ func sdkUsageToServiceUsage(usage KeyUsage) service.KeyUsage {
 		return service.KeyUsageWrapKey
 	case KeyUsageUnwrap:
 		return service.KeyUsageWrapKey
+	case KeyUsageGenerateMAC:
+		return service.KeyUsageGenerateMAC
+	case KeyUsageVerifyMAC:
+		return service.KeyUsageVerifyMAC
 	default:
 		return service.KeyUsageEncrypt
 	}
@@ -1644,6 +1711,10 @@ func serviceUsageToSDKUsage(usage service.KeyUsage) KeyUsage {
 		return KeyUsageVerify
 	case service.KeyUsageWrapKey:
 		return KeyUsageWrap
+	case service.KeyUsageGenerateMAC:
+		return KeyUsageGenerateMAC
+	case service.KeyUsageVerifyMAC:
+		return KeyUsageVerifyMAC
 	default:
 		return KeyUsageEncrypt
 	}

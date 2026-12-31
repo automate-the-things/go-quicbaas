@@ -19,6 +19,8 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"math"
+	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -30,8 +32,10 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/api"
 	"github.com/jeremyhahn/go-quicbaas/pkg/catalog"
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
+	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/metrics"
+	"github.com/jeremyhahn/go-quicbaas/pkg/objectstore"
 )
 
 var (
@@ -44,15 +48,17 @@ var (
 
 // objectStorageAdminService implements ObjectStorageAdminService.
 type objectStorageAdminService struct {
-	catalogMgr        catalog.CatalogManager
-	backendMgr        catalog.BackendManager
-	configResolver    config.ObjectStoreConfigResolver
-	logger            interfaces.Logger
-	metrics           *objectStorageAdminMetrics
-	closed            atomic.Bool
-	mu                sync.RWMutex
-	gcOperations      map[string]*GCOperation
-	compactOperations map[string]*CompactOperation
+	catalogMgr     catalog.CatalogManager
+	backendMgr     catalog.BackendManager
+	configResolver config.ObjectStoreConfigResolver
+	logger         interfaces.Logger
+	metrics        *objectStorageAdminMetrics
+	closed         atomic.Bool
+	mu             sync.RWMutex
+	gcOperations   map[string]*GCOperation
+
+	// secrets resolves a backend's credential references.
+	secrets backendSecrets
 }
 
 // objectStorageAdminMetrics holds Prometheus metrics for admin operations.
@@ -73,6 +79,18 @@ func NewObjectStorageAdminService(
 	configResolver config.ObjectStoreConfigResolver,
 	logger interfaces.Logger,
 ) (ObjectStorageAdminService, error) {
+	return newObjectStorageAdminService(catalogMgr, backendMgr, configResolver, logger, backendSecrets{})
+}
+
+// newObjectStorageAdminService creates an admin service that resolves
+// backend credential references with secrets.
+func newObjectStorageAdminService(
+	catalogMgr catalog.CatalogManager,
+	backendMgr catalog.BackendManager,
+	configResolver config.ObjectStoreConfigResolver,
+	logger interfaces.Logger,
+	secrets backendSecrets,
+) (ObjectStorageAdminService, error) {
 	if catalogMgr == nil {
 		return nil, api.NewNilFieldError("service.NewObjectStorageAdminService", "catalog manager")
 	}
@@ -86,12 +104,12 @@ func NewObjectStorageAdminService(
 	}
 
 	svc := &objectStorageAdminService{
-		catalogMgr:        catalogMgr,
-		backendMgr:        backendMgr,
-		configResolver:    configResolver,
-		logger:            logger.WithField("component", "objectstorage_admin_service"),
-		gcOperations:      make(map[string]*GCOperation),
-		compactOperations: make(map[string]*CompactOperation),
+		catalogMgr:     catalogMgr,
+		backendMgr:     backendMgr,
+		configResolver: configResolver,
+		logger:         logger.WithField("component", "objectstorage_admin_service"),
+		gcOperations:   make(map[string]*GCOperation),
+		secrets:        secrets,
 	}
 
 	// Initialize metrics (only once across all instances)
@@ -195,7 +213,8 @@ func (s *objectStorageAdminService) CreateBackend(ctx context.Context, req *Crea
 		return nil, err
 	}
 
-	if _, err := prepareTenantContext(ctx); err != nil {
+	tenantID, err := backendCallerTenant(ctx)
+	if err != nil {
 		return nil, err
 	}
 
@@ -219,12 +238,32 @@ func (s *objectStorageAdminService) CreateBackend(ctx context.Context, req *Crea
 		}
 	}
 
+	// Credentials are accepted only as secret references, read now to open
+	// the store and not kept with the backend.
+	if err := checkBackendSettings(string(req.Type), req.Config, false); err != nil {
+		if s.metrics != nil && s.metrics.operationErrors != nil {
+			s.metrics.operationErrors.WithLabelValues("create_backend", "invalid_input").Inc()
+		}
+		return nil, err
+	}
+	openSettings, err := s.secrets.resolve(ctx, tenantID, req.Config)
+	if err != nil {
+		if s.metrics != nil && s.metrics.operationErrors != nil {
+			s.metrics.operationErrors.WithLabelValues("create_backend", "reference_error").Inc()
+		}
+		return nil, err
+	}
+
 	// Create backend configuration
 	backendCfg := &catalog.BackendConfig{
-		Type:     string(req.Type),
-		Enabled:  req.Enabled,
-		Tier:     convertStorageTier(req.Tier),
-		Settings: req.Config,
+		Type:         string(req.Type),
+		Enabled:      req.Enabled,
+		Tier:         convertStorageTier(req.Tier),
+		Settings:     copyBackendSettings(req.Config),
+		OpenSettings: openSettings,
+	}
+	if backendHasSecretRefs(backendCfg.Settings) {
+		backendCfg.SecretTenant = tenantID
 	}
 
 	// Register the backend
@@ -274,7 +313,8 @@ func (s *objectStorageAdminService) UpdateBackend(ctx context.Context, req *Upda
 		return nil, err
 	}
 
-	if _, err := prepareTenantContext(ctx); err != nil {
+	tenantID, err := backendCallerTenant(ctx)
+	if err != nil {
 		return nil, err
 	}
 
@@ -294,33 +334,57 @@ func (s *objectStorageAdminService) UpdateBackend(ctx context.Context, req *Upda
 		return nil, api.NewNotFoundByNameError("admin.UpdateBackend", "backend", req.Name)
 	}
 
+	if err := checkBackendSettings(existingCfg.Type, req.Config, true); err != nil {
+		if s.metrics != nil && s.metrics.operationErrors != nil {
+			s.metrics.operationErrors.WithLabelValues("update_backend", "invalid_input").Inc()
+		}
+		return nil, err
+	}
+	hadRefs := backendHasSecretRefs(existingCfg.Settings)
+	if err := checkBackendSecretOwner(existingCfg, tenantID, req.Config); err != nil {
+		if s.metrics != nil && s.metrics.operationErrors != nil {
+			s.metrics.operationErrors.WithLabelValues("update_backend", "forbidden").Inc()
+		}
+		return nil, err
+	}
+
 	// Update configuration
 	updatedCfg := existingCfg.Clone()
-	if req.Config != nil {
-		if updatedCfg.Settings == nil {
-			updatedCfg.Settings = make(map[string]string)
-		}
-		for k, v := range req.Config {
-			updatedCfg.Settings[k] = v
-		}
-	}
 	if req.Tier != StorageTierUnspecified {
 		updatedCfg.Tier = convertStorageTier(req.Tier)
 	}
 
-	// Unregister and re-register with new config
-	if err := s.backendMgr.UnregisterBackend(req.Name); err != nil {
-		if s.metrics != nil && s.metrics.operationErrors != nil {
-			s.metrics.operationErrors.WithLabelValues("update_backend", "unregister_error").Inc()
+	if len(req.Config) == 0 {
+		// No setting changes, so the store stays open and no secret is read.
+		if err := s.setBackendAttributes("update_backend", req.Name, updatedCfg.Enabled, updatedCfg.Tier); err != nil {
+			return nil, err
 		}
-		return nil, api.NewOperationFailedError("unregister backend for update", err)
-	}
+	} else {
+		updatedCfg.Settings = mergeBackendSettings(existingCfg.Settings, req.Config)
+		if err := checkNoPlaintextCredential(updatedCfg.Type, updatedCfg.Settings); err != nil {
+			if s.metrics != nil && s.metrics.operationErrors != nil {
+				s.metrics.operationErrors.WithLabelValues("update_backend", "invalid_input").Inc()
+			}
+			return nil, err
+		}
+		switch {
+		case !backendHasSecretRefs(updatedCfg.Settings):
+			updatedCfg.SecretTenant = ""
+		case !hadRefs:
+			updatedCfg.SecretTenant = tenantID
+		}
+		openSettings, err := s.secrets.resolve(ctx, updatedCfg.SecretTenant, updatedCfg.Settings)
+		if err != nil {
+			if s.metrics != nil && s.metrics.operationErrors != nil {
+				s.metrics.operationErrors.WithLabelValues("update_backend", "reference_error").Inc()
+			}
+			return nil, err
+		}
+		updatedCfg.OpenSettings = openSettings
 
-	if err := s.backendMgr.RegisterBackend(req.Name, updatedCfg); err != nil {
-		if s.metrics != nil && s.metrics.operationErrors != nil {
-			s.metrics.operationErrors.WithLabelValues("update_backend", "register_error").Inc()
+		if err := s.replaceBackend("update_backend", req.Name, updatedCfg); err != nil {
+			return nil, err
 		}
-		return nil, api.NewOperationFailedError("re-register backend", err)
 	}
 
 	now := time.Now().UnixNano()
@@ -380,14 +444,23 @@ func (s *objectStorageAdminService) DeleteBackend(ctx context.Context, req *Dele
 
 	// Check for objects in backend
 	storeUsage, err := s.catalogMgr.GetStoreUsage(ctx, req.Name)
-	var migratedObjects int64
+	if err != nil {
+		// Only a plain forced delete does not depend on the count.
+		if !req.Force || req.MigrateTo != "" {
+			if s.metrics != nil && s.metrics.operationErrors != nil {
+				s.metrics.operationErrors.WithLabelValues("delete_backend", "usage_error").Inc()
+			}
+			return nil, api.NewStorageOperationError("admin.DeleteBackend", "read backend usage", err)
+		}
+		s.logger.WithError(err).WithField("name", req.Name).Warn("failed to read backend usage, deleting by force")
+	}
 
 	if err == nil && storeUsage != nil && storeUsage.ObjectCount > 0 {
 		if !req.Force && req.MigrateTo == "" {
 			if s.metrics != nil && s.metrics.operationErrors != nil {
 				s.metrics.operationErrors.WithLabelValues("delete_backend", "objects_exist").Inc()
 			}
-			return nil, api.NewContainsObjectsError("admin.DeleteBackend", storeUsage.ObjectCount, "specify migrate_to or use force")
+			return nil, api.NewContainsObjectsError("admin.DeleteBackend", storeUsage.ObjectCount, "migrate its objects first or use force")
 		}
 
 		if req.MigrateTo != "" {
@@ -400,15 +473,12 @@ func (s *objectStorageAdminService) DeleteBackend(ctx context.Context, req *Dele
 				return nil, api.NewMigrationTargetNotFoundError("admin.DeleteBackend", req.MigrateTo)
 			}
 
-			// Migration would happen here in a full implementation
-			// For now, we'll log the intent
-			s.logger.WithFields(map[string]interface{}{
-				"from":  req.Name,
-				"to":    req.MigrateTo,
-				"count": storeUsage.ObjectCount,
-			}).Info("migration required before backend deletion")
-
-			migratedObjects = storeUsage.ObjectCount
+			// No object is moved here, so the backend stays registered: its
+			// objects would be lost otherwise. Force does not change this.
+			if s.metrics != nil && s.metrics.operationErrors != nil {
+				s.metrics.operationErrors.WithLabelValues("delete_backend", "unsupported").Inc()
+			}
+			return nil, api.NewBackendMigrationUnsupportedError("admin.DeleteBackend", req.Name, req.MigrateTo)
 		}
 	}
 
@@ -425,15 +495,12 @@ func (s *objectStorageAdminService) DeleteBackend(ctx context.Context, req *Dele
 		s.metrics.backendsDeleted.Inc()
 	}
 
-	s.logger.WithFields(map[string]interface{}{
-		"name":             req.Name,
-		"migrated_objects": migratedObjects,
-	}).Info("backend deleted successfully")
+	s.logger.WithField("name", req.Name).Info("backend deleted successfully")
 
+	// MigratedObjects stays 0: a delete moves no object.
 	return &DeleteBackendResponse{
-		Name:            req.Name,
-		Deleted:         true,
-		MigratedObjects: migratedObjects,
+		Name:    req.Name,
+		Deleted: true,
 	}, nil
 }
 
@@ -479,23 +546,10 @@ func (s *objectStorageAdminService) SetBackendStatus(ctx context.Context, req *S
 		return nil, api.NewNotFoundByNameError("admin.SetBackendStatus", "backend", req.Name)
 	}
 
-	// Update enabled status
-	updatedCfg := existingCfg.Clone()
-	updatedCfg.Enabled = req.Enabled
-
-	// Unregister and re-register with new config
-	if err := s.backendMgr.UnregisterBackend(req.Name); err != nil {
-		if s.metrics != nil && s.metrics.operationErrors != nil {
-			s.metrics.operationErrors.WithLabelValues("set_backend_status", "unregister_error").Inc()
-		}
-		return nil, api.NewOperationFailedError("unregister backend", err)
-	}
-
-	if err := s.backendMgr.RegisterBackend(req.Name, updatedCfg); err != nil {
-		if s.metrics != nil && s.metrics.operationErrors != nil {
-			s.metrics.operationErrors.WithLabelValues("set_backend_status", "register_error").Inc()
-		}
-		return nil, api.NewOperationFailedError("re-register backend", err)
+	// The store stays open: a backend can be disabled when its secret is
+	// revoked or the secrets store cannot answer.
+	if err := s.setBackendAttributes("set_backend_status", req.Name, req.Enabled, existingCfg.Tier); err != nil {
+		return nil, err
 	}
 
 	now := time.Now().UnixNano()
@@ -510,6 +564,40 @@ func (s *objectStorageAdminService) SetBackendStatus(ctx context.Context, req *S
 		Enabled:   req.Enabled,
 		UpdatedAt: now,
 	}, nil
+}
+
+// replaceBackend opens a store for next and swaps it in. A store that cannot
+// be opened leaves the registered backend as it was. metricOp keeps the
+// caller's metric label.
+func (s *objectStorageAdminService) replaceBackend(metricOp, name string, next *catalog.BackendConfig) error {
+	err := s.backendMgr.ReplaceBackend(name, next)
+	if err == nil {
+		return nil
+	}
+	if catalog.IsBackendCloseFailed(err) {
+		// The new store is in place; only the old one did not close.
+		s.logger.WithFields(map[string]interface{}{
+			"name":  name,
+			"error": err.Error(),
+		}).Warn("replaced backend store did not close")
+		return nil
+	}
+	if s.metrics != nil && s.metrics.operationErrors != nil {
+		s.metrics.operationErrors.WithLabelValues(metricOp, "register_error").Inc()
+	}
+	return api.NewOperationFailedError("re-register backend", err)
+}
+
+// setBackendAttributes changes a backend's status and tier without opening
+// its store again. metricOp keeps the caller's metric label.
+func (s *objectStorageAdminService) setBackendAttributes(metricOp, name string, enabled bool, tier catalog.StorageTier) error {
+	if err := s.backendMgr.SetBackendAttributes(name, enabled, tier); err != nil {
+		if s.metrics != nil && s.metrics.operationErrors != nil {
+			s.metrics.operationErrors.WithLabelValues(metricOp, "register_error").Inc()
+		}
+		return api.NewOperationFailedError("set backend attributes", err)
+	}
+	return nil
 }
 
 // =============================================================================
@@ -639,8 +727,28 @@ func (s *objectStorageAdminService) RunGarbageCollection(ctx context.Context, re
 		return nil, err
 	}
 
-	if _, err := prepareTenantContext(ctx); err != nil {
+	tenantID, err := prepareTenantContext(ctx)
+	if err != nil {
 		return nil, err
+	}
+
+	// Collection lists and deletes across every tenant's objects on a
+	// backend, so a tenant caller cannot start it.
+	if tenantID != "" {
+		if s.metrics != nil && s.metrics.operationErrors != nil {
+			s.metrics.operationErrors.WithLabelValues("run_gc", "cross_tenant").Inc()
+		}
+		return nil, NewError(dberrors.ErrCrossTenantAccess, "objectstorage_admin.RunGarbageCollection",
+			"garbage collection spans every tenant; only the system scope can run it")
+	}
+
+	// Each node's catalog is local, so a deleting run could remove another
+	// node's live objects on a shared backend. Only dry runs start.
+	if !req.DryRun {
+		if s.metrics != nil && s.metrics.operationErrors != nil {
+			s.metrics.operationErrors.WithLabelValues("run_gc", "unsupported").Inc()
+		}
+		return nil, api.NewGarbageCollectionDeleteUnsupportedError("admin.RunGarbageCollection")
 	}
 
 	s.mu.Lock()
@@ -658,6 +766,7 @@ func (s *objectStorageAdminService) RunGarbageCollection(ctx context.Context, re
 
 	gcOp := &GCOperation{
 		ID:         opID,
+		TenantID:   tenantID,
 		Backends:   backends,
 		DryRun:     req.DryRun,
 		Aggressive: req.Aggressive,
@@ -688,7 +797,21 @@ func (s *objectStorageAdminService) RunGarbageCollection(ctx context.Context, re
 	}, nil
 }
 
-// runGCOperation performs the actual garbage collection.
+// Grace windows for garbage collection. An orphaned backend object is
+// collected only if it was last modified at least this long before the
+// operation started, so a PutObject still between its backend write and its
+// catalog write is never collected.
+const (
+	gcOrphanGrace           = time.Hour
+	gcOrphanGraceAggressive = 5 * time.Minute
+)
+
+// runGCOperation collects orphaned objects on each of op's backends in
+// order: objects no catalog entry references and that are older than the
+// grace window. The first backend or catalog error fails the operation. A
+// backend that reports no object ages is such an error. RunGarbageCollection
+// starts it only as a dry run for now (see
+// api.NewGarbageCollectionDeleteUnsupportedError).
 func (s *objectStorageAdminService) runGCOperation(ctx context.Context, op *GCOperation) {
 	defer func() {
 		if r := recover(); r != nil {
@@ -700,52 +823,157 @@ func (s *objectStorageAdminService) runGCOperation(ctx context.Context, op *GCOp
 		}
 	}()
 
+	fail := func(msg string) {
+		s.mu.Lock()
+		op.Status = GCStatusFailed
+		op.Error = msg
+		op.CompletedAt = time.Now().UnixNano()
+		s.mu.Unlock()
+		s.logger.WithFields(map[string]interface{}{
+			"operation_id": op.ID,
+			"error":        msg,
+		}).Error("garbage collection failed")
+	}
+
+	grace := gcOrphanGrace
+	if op.Aggressive {
+		grace = gcOrphanGraceAggressive
+	}
+	cutoff := time.Unix(0, op.StartedAt).Add(-grace)
+
 	for _, backendName := range op.Backends {
 		select {
 		case <-ctx.Done():
-			s.mu.Lock()
-			op.Status = GCStatusFailed
-			op.Error = ctx.Err().Error()
-			op.CompletedAt = time.Now().UnixNano()
-			s.mu.Unlock()
+			fail(ctx.Err().Error())
 			return
 		default:
 		}
 
-		// Get objects in this backend that might be orphaned
-		storeUsage, err := s.catalogMgr.GetStoreUsage(ctx, backendName)
-		if err != nil {
-			continue
+		if err := s.collectBackendOrphans(ctx, op, backendName, cutoff); err != nil {
+			fail(err.Error())
+			return
 		}
-
-		s.mu.Lock()
-		op.ObjectsScanned += storeUsage.ObjectCount
-		s.mu.Unlock()
-
-		// In a real implementation, this would:
-		// 1. List all objects in the backend
-		// 2. Check each object against the catalog
-		// 3. Delete orphaned objects (objects in backend but not in catalog)
-		// 4. Track statistics
-
-		s.logger.WithFields(map[string]interface{}{
-			"operation_id": op.ID,
-			"backend":      backendName,
-			"scanned":      storeUsage.ObjectCount,
-		}).Debug("processed backend for GC")
 	}
 
 	s.mu.Lock()
 	op.Status = GCStatusCompleted
 	op.CompletedAt = time.Now().UnixNano()
+	scanned, deleted, reclaimed := op.ObjectsScanned, op.ObjectsDeleted, op.BytesReclaimed
 	s.mu.Unlock()
 
 	s.logger.WithFields(map[string]interface{}{
 		"operation_id":    op.ID,
-		"objects_scanned": op.ObjectsScanned,
-		"objects_deleted": op.ObjectsDeleted,
-		"bytes_reclaimed": op.BytesReclaimed,
+		"objects_scanned": scanned,
+		"objects_deleted": deleted,
+		"bytes_reclaimed": reclaimed,
+		"dry_run":         op.DryRun,
 	}).Info("garbage collection completed")
+}
+
+// collectBackendOrphans deletes (or, in a dry run, counts) the objects in one
+// backend that no catalog entry references and that were last modified before
+// cutoff. The backend is listed before the catalog is read: PutObject writes
+// the backend before the catalog, so a ref listed before its entry exists is
+// young and protected by the grace window. A backend that reports no object
+// ages fails the run with GarbageCollectionAgeUnsupportedError before anything
+// is listed, and an object whose age cannot be read is never deleted.
+func (s *objectStorageAdminService) collectBackendOrphans(ctx context.Context, op *GCOperation, backendName string, cutoff time.Time) error {
+	storage, err := s.backendMgr.GetBackend(backendName)
+	if err != nil {
+		return fmt.Errorf("backend %s: %w", backendName, err)
+	}
+	if storage == nil {
+		return fmt.Errorf("backend %s: no storage", backendName)
+	}
+
+	reader, ok := storage.(objectstore.MetadataReader)
+	if !ok {
+		return api.NewGarbageCollectionAgeUnsupportedError("admin.RunGarbageCollection", backendName)
+	}
+
+	refs, err := storage.ListWithContext(ctx, "")
+	if err != nil {
+		return fmt.Errorf("backend %s: list objects: %w", backendName, err)
+	}
+
+	referenced, err := s.referencedRefs(ctx, backendName)
+	if err != nil {
+		return fmt.Errorf("backend %s: %w", backendName, err)
+	}
+
+	s.mu.Lock()
+	op.ObjectsScanned += int64(len(refs))
+	s.mu.Unlock()
+
+	var deleted int64
+	for _, ref := range refs {
+		if _, ok := referenced[ref]; ok {
+			continue
+		}
+		meta, err := reader.GetMetadata(ctx, ref)
+		if err != nil || meta == nil || meta.LastModified.IsZero() {
+			continue
+		}
+		if !meta.LastModified.Before(cutoff) {
+			continue
+		}
+		if !op.DryRun {
+			if err := storage.DeleteWithContext(ctx, ref); err != nil {
+				return fmt.Errorf("backend %s: delete orphan %s: %w", backendName, ref, err)
+			}
+		}
+		deleted++
+		s.mu.Lock()
+		op.ObjectsDeleted++
+		op.BytesReclaimed += meta.Size
+		s.mu.Unlock()
+	}
+
+	s.logger.WithFields(map[string]interface{}{
+		"operation_id": op.ID,
+		"backend":      backendName,
+		"scanned":      len(refs),
+		"orphans":      deleted,
+		"dry_run":      op.DryRun,
+	}).Debug("processed backend for GC")
+	return nil
+}
+
+// referencedRefs returns the set of object refs that catalog entries locate
+// on the named backend: primary, replica and archive locations alike. It reads
+// every catalog entry, because the catalog's store index covers only primary
+// stores and would miss a replica or archive copy held on this backend.
+func (s *objectStorageAdminService) referencedRefs(ctx context.Context, backendName string) (map[string]struct{}, error) {
+	referenced := make(map[string]struct{})
+	cursor := ""
+	for {
+		page, err := s.catalogMgr.ListByPrefix(ctx, "", &catalog.ListOptions{Limit: 1000, Cursor: cursor})
+		if err != nil {
+			return nil, fmt.Errorf("list catalog entries: %w", err)
+		}
+		if page == nil {
+			return referenced, nil
+		}
+		for _, key := range page.Keys {
+			entry, err := s.catalogMgr.Get(ctx, key)
+			if err != nil {
+				if catalog.IsNotFound(err) {
+					// Deleted since the listing.
+					continue
+				}
+				return nil, fmt.Errorf("read catalog entry %s: %w", key, err)
+			}
+			for _, loc := range entry.GetAllLocations() {
+				if loc.Store == backendName {
+					referenced[loc.ObjectRef] = struct{}{}
+				}
+			}
+		}
+		if !page.HasMore || page.NextCursor == "" {
+			return referenced, nil
+		}
+		cursor = page.NextCursor
+	}
 }
 
 // GetGarbageCollectionProgress returns GC progress.
@@ -769,12 +997,41 @@ func (s *objectStorageAdminService) GetGarbageCollectionProgress(ctx context.Con
 		return nil, err
 	}
 
-	if _, err := prepareTenantContext(ctx); err != nil {
+	tenantID, err := prepareTenantContext(ctx)
+	if err != nil {
 		return nil, err
 	}
 
+	// runGCOperation updates op's fields under s.mu in its own goroutine, so
+	// the response is built from them while the read lock is held. Another
+	// tenant's operation is not found; the system scope ("") sees every one.
 	s.mu.RLock()
 	op, exists := s.gcOperations[req.OperationID]
+	if exists && tenantID != "" && op.TenantID != tenantID {
+		exists = false
+	}
+	var resp *GetGarbageCollectionProgressResponse
+	if exists {
+		// Calculate percent complete
+		var percentComplete float64
+		if op.ObjectsScanned > 0 {
+			// Simple estimate based on backends processed
+			percentComplete = 100.0
+			if op.Status == GCStatusRunning {
+				percentComplete = 50.0
+			}
+		}
+		resp = &GetGarbageCollectionProgressResponse{
+			OperationID:     op.ID,
+			Status:          op.Status,
+			ObjectsScanned:  op.ObjectsScanned,
+			ObjectsDeleted:  op.ObjectsDeleted,
+			BytesReclaimed:  op.BytesReclaimed,
+			PercentComplete: percentComplete,
+			Error:           op.Error,
+			CompletedAt:     op.CompletedAt,
+		}
+	}
 	s.mu.RUnlock()
 
 	if !exists {
@@ -784,26 +1041,7 @@ func (s *objectStorageAdminService) GetGarbageCollectionProgress(ctx context.Con
 		return nil, api.NewGCOperationNotFoundError("admin.GetGarbageCollectionProgress", req.OperationID)
 	}
 
-	// Calculate percent complete
-	var percentComplete float64
-	if op.ObjectsScanned > 0 {
-		// Simple estimate based on backends processed
-		percentComplete = 100.0
-		if op.Status == GCStatusRunning {
-			percentComplete = 50.0 // Placeholder - real implementation would track progress
-		}
-	}
-
-	return &GetGarbageCollectionProgressResponse{
-		OperationID:     op.ID,
-		Status:          op.Status,
-		ObjectsScanned:  op.ObjectsScanned,
-		ObjectsDeleted:  op.ObjectsDeleted,
-		BytesReclaimed:  op.BytesReclaimed,
-		PercentComplete: percentComplete,
-		Error:           op.Error,
-		CompletedAt:     op.CompletedAt,
-	}, nil
+	return resp, nil
 }
 
 // =============================================================================
@@ -831,9 +1069,24 @@ func (s *objectStorageAdminService) RepairObject(ctx context.Context, req *Repai
 		return nil, err
 	}
 
-	if _, err := prepareTenantContext(ctx); err != nil {
+	tenantID, err := prepareTenantContext(ctx)
+	if err != nil {
 		return nil, err
 	}
+	// A repair copies bytes over a replica, so a state is refused before
+	// any backend is read or written: only the state backend writes one,
+	// under its lock (refuseStateWrites), for a tenant or the system scope.
+	if err := refuseStateWrites(ctx, "admin.RepairObject", req.Key); err != nil {
+		if s.metrics != nil && s.metrics.operationErrors != nil {
+			s.metrics.operationErrors.WithLabelValues("repair_object", "forbidden").Inc()
+		}
+		return nil, err
+	}
+
+	// A tenant caller repairs only its own objects: its key is scoped to its
+	// tenant like every object method, so another tenant's object is not
+	// found. The system scope ("") uses the key as given.
+	catalogKey := osTenantScopedKey(tenantID, req.Key)
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -844,12 +1097,24 @@ func (s *objectStorageAdminService) RepairObject(ctx context.Context, req *Repai
 	}).Debug("repairing object")
 
 	// Get catalog entry
-	entry, err := s.catalogMgr.Get(ctx, req.Key)
+	entry, err := s.catalogMgr.Get(ctx, catalogKey)
 	if err != nil {
 		if s.metrics != nil && s.metrics.operationErrors != nil {
 			s.metrics.operationErrors.WithLabelValues("repair_object", "not_found").Inc()
 		}
 		return nil, api.NewNotFoundWithCauseError("admin.RepairObject", "object", err)
+	}
+
+	// A tenant caller repairs only entries it owns: refuse before any backend
+	// is read or written. The system scope ("") repairs any entry.
+	if tenantID != "" && entry.TenantID != tenantID {
+		if s.metrics != nil && s.metrics.operationErrors != nil {
+			s.metrics.operationErrors.WithLabelValues("repair_object", "forbidden").Inc()
+		}
+		s.logger.WithFields(map[string]interface{}{
+			"key": req.Key,
+		}).Warn("repair refused: catalog entry owned by another tenant")
+		return nil, api.NewCrossTenantAccessError("admin.RepairObject")
 	}
 
 	// Get all locations
@@ -900,18 +1165,39 @@ func (s *objectStorageAdminService) RepairObject(ctx context.Context, req *Repai
 		return nil, api.NewStorageOperationError("admin.RepairObject", "read source object", err)
 	}
 	var srcBuf bytes.Buffer
-	if _, readErr := srcBuf.ReadFrom(reader); readErr != nil {
-		s.logger.WithError(readErr).Warn("failed to read source object data during repair")
-	}
+	_, readErr := srcBuf.ReadFrom(reader)
 	if closeErr := reader.Close(); closeErr != nil {
 		s.logger.WithError(closeErr).Warn("failed to close reader during repair")
+	}
+	// A partial read is never copied over a replica.
+	if readErr != nil {
+		if s.metrics != nil && s.metrics.operationErrors != nil {
+			s.metrics.operationErrors.WithLabelValues("repair_object", "read_error").Inc()
+		}
+		return nil, api.NewStorageOperationError("admin.RepairObject", "read source object", readErr)
 	}
 
 	// Compute source checksum
 	srcChecksum := sha256.Sum256(srcBuf.Bytes())
 
+	// A source that differs from the catalog's record is damaged and must not
+	// replace the other copies. An entry without a checksum has no record to
+	// compare with, and an encrypted location holds other bytes than the
+	// recorded ones, so neither is compared.
+	if len(entry.Checksum) > 0 && srcLoc.Encryption == nil &&
+		(int64(srcBuf.Len()) != entry.Size || !bytes.Equal(srcChecksum[:], entry.Checksum)) {
+		if s.metrics != nil && s.metrics.operationErrors != nil {
+			s.metrics.operationErrors.WithLabelValues("repair_object", "checksum_mismatch").Inc()
+		}
+		return nil, api.NewStorageOperationError("admin.RepairObject", "verify source object", &replicaCopyError{
+			store:  sourceLocation,
+			reason: "the stored bytes do not match the recorded size and checksum",
+		})
+	}
+
 	// Compare and repair other locations
 	repairedLocations := make([]string, 0)
+	var failedStores []string
 
 	for _, loc := range allLocations {
 		if loc.Store == sourceLocation {
@@ -926,6 +1212,7 @@ func (s *objectStorageAdminService) RepairObject(ctx context.Context, req *Repai
 				"store": loc.Store,
 				"error": err.Error(),
 			}).Warn("failed to get backend for repair")
+			failedStores = append(failedStores, loc.Store)
 			continue
 		}
 
@@ -966,6 +1253,7 @@ func (s *objectStorageAdminService) RepairObject(ctx context.Context, req *Repai
 				"store": loc.Store,
 				"error": err.Error(),
 			}).Warn("failed to repair object in backend")
+			failedStores = append(failedStores, loc.Store)
 			continue
 		}
 
@@ -981,20 +1269,29 @@ func (s *objectStorageAdminService) RepairObject(ctx context.Context, req *Repai
 		"key":                req.Key,
 		"repaired_count":     len(repairedLocations),
 		"repaired_locations": repairedLocations,
+		"failed_locations":   failedStores,
 	}).Info("object repair completed")
 
-	return &RepairObjectResponse{
+	resp := &RepairObjectResponse{
 		Key:               req.Key,
-		Success:           true,
+		Success:           len(failedStores) == 0,
 		RepairedLocations: repairedLocations,
-	}, nil
+	}
+	if len(failedStores) > 0 {
+		// A store can be both a replica and the archive store: name it once.
+		slices.Sort(failedStores)
+		resp.Error = "failed to repair: " + strings.Join(slices.Compact(failedStores), ", ")
+	}
+	return resp, nil
 }
 
 // =============================================================================
 // Compaction Operations
 // =============================================================================
 
-// CompactBackend triggers compaction on a backend.
+// CompactBackend validates a compaction request and returns a
+// CompactionUnsupportedError (ErrUnimplemented): no backend has a compaction
+// verb, so nothing is recorded and no operation starts.
 func (s *objectStorageAdminService) CompactBackend(ctx context.Context, req *CompactBackendRequest) (*CompactBackendResponse, error) {
 	start := time.Now()
 	defer func() {
@@ -1019,88 +1316,24 @@ func (s *objectStorageAdminService) CompactBackend(ctx context.Context, req *Com
 		return nil, err
 	}
 
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
 	s.logger.WithFields(map[string]interface{}{
 		"name":       req.Name,
 		"aggressive": req.Aggressive,
-	}).Debug("triggering compaction")
+	}).Debug("compaction requested")
 
 	// Verify backend exists
-	_, err := s.backendMgr.GetBackendConfig(req.Name)
-	if err != nil {
+	if _, err := s.backendMgr.GetBackendConfig(req.Name); err != nil {
 		if s.metrics != nil && s.metrics.operationErrors != nil {
 			s.metrics.operationErrors.WithLabelValues("compact_backend", "not_found").Inc()
 		}
 		return nil, api.NewNotFoundByNameError("admin.CompactBackend", "backend", req.Name)
 	}
 
-	// Create compaction operation
-	opID := uuid.New().String()
-	now := time.Now().UnixNano()
-
-	compactOp := &CompactOperation{
-		ID:         opID,
-		Backend:    req.Name,
-		Aggressive: req.Aggressive,
-		Status:     "running",
-		StartedAt:  now,
+	// No object-storage backend has a compaction verb (common.Storage has
+	// none), so the request is refused before anything is recorded, rather
+	// than reported as a compaction that never ran.
+	if s.metrics != nil && s.metrics.operationErrors != nil {
+		s.metrics.operationErrors.WithLabelValues("compact_backend", "unsupported").Inc()
 	}
-
-	s.compactOperations[opID] = compactOp
-
-	// Update metrics
-	if s.metrics != nil && s.metrics.compactionsTotal != nil {
-		s.metrics.compactionsTotal.Inc()
-	}
-
-	// Start compaction in background
-	go s.runCompaction(context.WithoutCancel(ctx), compactOp)
-
-	s.logger.WithFields(map[string]interface{}{
-		"operation_id": opID,
-		"backend":      req.Name,
-		"aggressive":   req.Aggressive,
-	}).Info("compaction initiated")
-
-	return &CompactBackendResponse{
-		Name:        req.Name,
-		OperationID: opID,
-		StartedAt:   now,
-	}, nil
-}
-
-// runCompaction performs the actual compaction operation.
-func (s *objectStorageAdminService) runCompaction(ctx context.Context, op *CompactOperation) {
-	defer func() {
-		if r := recover(); r != nil {
-			s.mu.Lock()
-			op.Status = "failed"
-			op.Error = fmt.Sprintf("panic: %v", r)
-			op.CompletedAt = time.Now().UnixNano()
-			s.mu.Unlock()
-		}
-	}()
-
-	// Get the backend - for backends that support compaction, trigger it
-	// Most object storage backends don't need explicit compaction
-	// This is mainly relevant for local/embedded storage engines
-
-	s.logger.WithFields(map[string]interface{}{
-		"operation_id": op.ID,
-		"backend":      op.Backend,
-	}).Debug("running compaction")
-
-	// Simulated compaction completion
-	// In a real implementation, this would interact with the storage backend
-	s.mu.Lock()
-	op.Status = "completed"
-	op.CompletedAt = time.Now().UnixNano()
-	s.mu.Unlock()
-
-	s.logger.WithFields(map[string]interface{}{
-		"operation_id": op.ID,
-		"backend":      op.Backend,
-	}).Info("compaction completed")
+	return nil, api.NewCompactionUnsupportedError("admin.CompactBackend", req.Name)
 }

@@ -100,6 +100,14 @@ func (k *taskFaultKV) PutIfAbsent(ctx context.Context, key string, value []byte)
 	return forwardPutIfAbsent(ctx, k.KVStore, key, value)
 }
 
+// CompareAndSwap is the record write, so putErr fails it as it fails Put.
+func (k *taskFaultKV) CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error) {
+	if k.putErr != nil {
+		return false, k.putErr
+	}
+	return forwardCompareAndSwap(ctx, k.KVStore, key, expected, next)
+}
+
 func (k *taskFaultKV) Put(ctx context.Context, key string, value []byte) error {
 	if k.putErr != nil {
 		return k.putErr
@@ -1013,6 +1021,163 @@ func TestTaskStore_ArtifactOffload(t *testing.T) {
 	}
 	if len(keys) != 0 {
 		t.Fatalf("expected offloaded payloads to be reclaimed, got %v", keys)
+	}
+}
+
+// TestTaskStore_ArtifactResubmissionKeepsTheCommittedPayload: a submission
+// that loses the task record's compare-and-swap writes its payload under its
+// own nonce key and removes it again, so the payload the committed record
+// points at is never replaced and no orphan payload is left behind.
+func TestTaskStore_ArtifactResubmissionKeepsTheCommittedPayload(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	const tenantID, taskID = "ten", "task-lost-swap"
+	kv := NewMemoryTaskKV()
+	winner := NewTaskStore(kv, NewProcessClaimArbiter(), WithInlineArtifactLimit(8))
+	seedTask(t, winner, tenantID, taskID)
+
+	payloadA := strings.Repeat("a", 64)
+	if err := winner.SubmitTaskArtifacts(ctx, tenantID, taskID, []Artifact{
+		{Kind: ArtifactKindInline, Name: "big", Content: []byte(payloadA)},
+	}); err != nil {
+		t.Fatalf("SubmitTaskArtifacts(A): %v", err)
+	}
+
+	loser := NewTaskStore(&lostSwapKV{createOnlyKV{KVStore: kv}}, NewProcessClaimArbiter(), WithInlineArtifactLimit(8))
+	payloadB := strings.Repeat("b", 64)
+	err := loser.SubmitTaskArtifacts(ctx, tenantID, taskID, []Artifact{
+		{Kind: ArtifactKindInline, Name: "big", Content: []byte(payloadB)},
+	})
+	if !errors.Is(err, ErrTaskVersionConflict) {
+		t.Fatalf("a submission that loses the swap must be a conflict: got %v", err)
+	}
+
+	committed, err := winner.GetTaskArtifact(ctx, tenantID, taskID, "big")
+	if err != nil {
+		t.Fatalf("GetTaskArtifact: %v", err)
+	}
+	if string(committed.Content) != payloadA {
+		t.Fatalf("committed payload = %q, want %q", committed.Content, payloadA)
+	}
+
+	prefix, err := taskArtifactPrefix(tenantID, taskID)
+	if err != nil {
+		t.Fatalf("taskArtifactPrefix: %v", err)
+	}
+	keys, err := kv.List(ctx, prefix)
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	if len(keys) != 1 || keys[0] != committed.Ref.Path {
+		t.Fatalf("payload keys = %v, want only the committed %q", keys, committed.Ref.Path)
+	}
+}
+
+// losingSwapKV forwards every verb to the real store, but once loseSwaps is
+// set each record compare-and-swap loses, as if another writer committed
+// first on every attempt. It records the keys Put while swaps lose, which are
+// the payloads the losing submission offloaded.
+type losingSwapKV struct {
+	interfaces.KVStore
+
+	mu        sync.Mutex
+	loseSwaps bool
+	lostPuts  []string
+}
+
+func (k *losingSwapKV) PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error) {
+	return forwardPutIfAbsent(ctx, k.KVStore, key, value)
+}
+
+func (k *losingSwapKV) CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error) {
+	k.mu.Lock()
+	lose := k.loseSwaps
+	k.mu.Unlock()
+	if lose {
+		return false, nil
+	}
+	return forwardCompareAndSwap(ctx, k.KVStore, key, expected, next)
+}
+
+func (k *losingSwapKV) Put(ctx context.Context, key string, value []byte) error {
+	k.mu.Lock()
+	if k.loseSwaps {
+		k.lostPuts = append(k.lostPuts, key)
+	}
+	k.mu.Unlock()
+	return k.KVStore.Put(ctx, key, value)
+}
+
+func TestSubmitTaskArtifacts_LosingSwapLeavesTheCommittedPayload(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	kv := &losingSwapKV{KVStore: NewMemoryTaskKV()}
+	store := NewTaskStore(kv, NewProcessClaimArbiter(), WithInlineArtifactLimit(8))
+	seedTask(t, store, "ten", "task-race")
+
+	committed := strings.Repeat("c", 64)
+	if err := store.SubmitTaskArtifacts(ctx, "ten", "task-race", []Artifact{
+		{Kind: ArtifactKindInline, Name: "large", Content: []byte(committed)},
+	}); err != nil {
+		t.Fatalf("first SubmitTaskArtifacts: %v", err)
+	}
+	listed, err := store.ListTaskArtifacts(ctx, "ten", "task-race")
+	if err != nil {
+		t.Fatalf("ListTaskArtifacts: %v", err)
+	}
+	if len(listed) != 1 || listed[0].Kind != ArtifactKindKVKey {
+		t.Fatalf("expected one offloaded artifact, got %+v", listed)
+	}
+	committedKey := listed[0].Ref.Path
+
+	kv.mu.Lock()
+	kv.loseSwaps = true
+	kv.mu.Unlock()
+
+	err = store.SubmitTaskArtifacts(ctx, "ten", "task-race", []Artifact{
+		{Kind: ArtifactKindInline, Name: "large", Content: []byte(strings.Repeat("l", 64))},
+	})
+	if !errors.Is(err, ErrTaskVersionConflict) {
+		t.Fatalf("losing SubmitTaskArtifacts error = %v, want ErrTaskVersionConflict", err)
+	}
+
+	kv.mu.Lock()
+	kv.loseSwaps = false
+	lostPuts := append([]string(nil), kv.lostPuts...)
+	kv.mu.Unlock()
+
+	if len(lostPuts) == 0 {
+		t.Fatal("the losing submission offloaded no payload; the test does not exercise the offload path")
+	}
+	for _, key := range lostPuts {
+		if key == committedKey {
+			t.Fatalf("the losing submission wrote the committed payload key %q", key)
+		}
+		exists, err := kv.Exists(ctx, key)
+		if err != nil {
+			t.Fatalf("Exists(%q): %v", key, err)
+		}
+		if exists {
+			t.Errorf("the losing submission's payload key %q was left behind", key)
+		}
+	}
+
+	resolved, err := store.GetTaskArtifact(ctx, "ten", "task-race", "large")
+	if err != nil {
+		t.Fatalf("GetTaskArtifact: %v", err)
+	}
+	if string(resolved.Content) != committed {
+		t.Errorf("committed payload = %q, want %q", resolved.Content, committed)
+	}
+
+	keys, err := kv.List(ctx, "orch/taskartifact/ten/task-race/")
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	if len(keys) != 1 || keys[0] != committedKey {
+		t.Errorf("payload keys = %v, want only the committed key %q", keys, committedKey)
 	}
 }
 
@@ -2994,6 +3159,10 @@ func (k *sourceTakeoverFaultKV) PutIfAbsent(ctx context.Context, key string, val
 	return forwardPutIfAbsent(ctx, k.KVStore, key, value)
 }
 
+func (k *sourceTakeoverFaultKV) CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error) {
+	return forwardCompareAndSwap(ctx, k.KVStore, key, expected, next)
+}
+
 func (k *sourceTakeoverFaultKV) CompareAndDelete(ctx context.Context, key string, expected []byte) (bool, error) {
 	if strings.HasPrefix(key, taskSourceKeyspace) {
 		if k.deleteErr != nil {
@@ -3454,5 +3623,66 @@ func TestTaskMatchesFilter_AutoSpawnIsTriState(t *testing.T) {
 				t.Errorf("taskMatchesFilter() = %v, want %v", got, tc.want)
 			}
 		})
+	}
+}
+
+// TestBackendError_WrapsCause pins that a backend error keeps its cause
+// reachable through errors.Is and errors.As, with the message unchanged.
+func TestBackendError_WrapsCause(t *testing.T) {
+	t.Parallel()
+
+	outage := errors.New("kv unavailable")
+	err := backendError("failed to read task", outage)
+
+	if !errors.Is(err, ErrTaskStoreBackend) {
+		t.Fatalf("errors.Is(err, ErrTaskStoreBackend) = false for %v", err)
+	}
+	if !errors.Is(err, outage) {
+		t.Fatalf("errors.Is(err, outage) = false for %v", err)
+	}
+	var tse *TaskStoreError
+	if !errors.As(err, &tse) {
+		t.Fatalf("errors.As(err, *TaskStoreError) = false for %v", err)
+	}
+	if want := "task store: backend failure: failed to read task: kv unavailable"; err.Error() != want {
+		t.Fatalf("err.Error() = %q, want %q", err.Error(), want)
+	}
+}
+
+// TestTaskStoreError_NoCauseUnwrapsSentinelOnly pins that a refusal with no
+// cause unwraps to its sentinel alone.
+func TestTaskStoreError_NoCauseUnwrapsSentinelOnly(t *testing.T) {
+	t.Parallel()
+
+	err := &TaskStoreError{Sentinel: ErrTaskStoreBackend}
+	if got := err.Unwrap(); len(got) != 1 {
+		t.Fatalf("len(Unwrap()) = %d, want 1", len(got))
+	}
+	if !errors.Is(err, ErrTaskStoreBackend) {
+		t.Fatalf("errors.Is(err, ErrTaskStoreBackend) = false for %v", err)
+	}
+}
+
+// TestTaskStore_BackendFailureReachesCause pins that a KV failure seen through
+// the store is reachable as both the backend sentinel and the KV's own error.
+func TestTaskStore_BackendFailureReachesCause(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	outage := errors.New("kv unavailable")
+	kv := newTaskFaultKV()
+	store := NewTaskStore(kv, NewProcessClaimArbiter())
+	seedTask(t, store, "ten", "task-1")
+	kv.getErr = outage
+
+	_, err := store.GetTask(ctx, "ten", "task-1")
+	if err == nil {
+		t.Fatal("GetTask succeeded with the KV down")
+	}
+	if !errors.Is(err, outage) {
+		t.Fatalf("errors.Is(err, outage) = false for %v", err)
+	}
+	if !errors.Is(err, ErrTaskStoreBackend) {
+		t.Fatalf("errors.Is(err, ErrTaskStoreBackend) = false for %v", err)
 	}
 }

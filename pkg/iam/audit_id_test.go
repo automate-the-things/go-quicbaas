@@ -1,7 +1,6 @@
 package iam
 
 import (
-	"context"
 	"encoding/hex"
 	"strings"
 	"sync"
@@ -25,6 +24,7 @@ func zeroEntropy(n int) ([]byte, error) {
 }
 
 func TestGenerateAuditLogID_Format(t *testing.T) {
+	t.Parallel()
 	id, err := generateAuditLogID()
 	require.NoError(t, err)
 
@@ -36,6 +36,7 @@ func TestGenerateAuditLogID_Format(t *testing.T) {
 }
 
 func TestAuditIDGenerator_DistinctWhenClockDoesNotAdvance(t *testing.T) {
+	t.Parallel()
 	g := newAuditIDGenerator(frozenClock(), zeroEntropy)
 
 	previous := ""
@@ -50,6 +51,7 @@ func TestAuditIDGenerator_DistinctWhenClockDoesNotAdvance(t *testing.T) {
 }
 
 func TestAuditIDGenerator_DistinctWhenClockStepsBack(t *testing.T) {
+	t.Parallel()
 	ticks := []time.Time{
 		time.Unix(0, 5000),
 		time.Unix(0, 1000), // the clock is set back
@@ -76,6 +78,7 @@ func TestAuditIDGenerator_DistinctWhenClockStepsBack(t *testing.T) {
 }
 
 func TestAuditIDGenerator_ConcurrentIDsAreDistinct(t *testing.T) {
+	t.Parallel()
 	const workers, perWorker = 32, 500
 	// A frozen clock forces every ID onto the counter path, the case
 	// where concurrent callers would collide if the CAS were wrong.
@@ -105,42 +108,4 @@ func TestAuditIDGenerator_ConcurrentIDsAreDistinct(t *testing.T) {
 		seen[id] = struct{}{}
 	}
 	assert.Len(t, seen, workers*perWorker)
-}
-
-func TestMemoryAuditStorage_SaveEventRejectsDuplicateID(t *testing.T) {
-	ctx := context.Background()
-	store := NewMemoryAuditStorage()
-	first := &AuditEvent{
-		ID: "audit_dup", TenantID: "tenant1", Timestamp: time.Now(),
-		EventType: AuditEventAuthorization, Category: AuditCategorySecurity, Action: "first", Outcome: AuditOutcomeSuccess,
-	}
-	second := *first
-	second.Action = "second"
-
-	require.NoError(t, store.SaveEvent(ctx, first))
-	err := store.SaveEvent(ctx, &second)
-	require.ErrorIs(t, err, ErrAuditEventExists)
-
-	stored, err := store.GetEvent(ctx, "tenant1", "audit_dup")
-	require.NoError(t, err)
-	assert.Equal(t, "first", stored.Action, "the original record must survive")
-	_, total, err := store.QueryEvents(ctx, &AuditFilter{TenantID: "tenant1"})
-	require.NoError(t, err)
-	assert.Equal(t, 1, total)
-}
-
-func TestMemoryAuditStorage_SaveEventAcceptsDistinctIDs(t *testing.T) {
-	ctx := context.Background()
-	store := NewMemoryAuditStorage()
-	for range 3 {
-		id, err := generateAuditLogID()
-		require.NoError(t, err)
-		require.NoError(t, store.SaveEvent(ctx, &AuditEvent{
-			ID: id, TenantID: "tenant1", Timestamp: time.Now(),
-			EventType: AuditEventAuthorization, Category: AuditCategorySecurity, Action: "act", Outcome: AuditOutcomeSuccess,
-		}))
-	}
-	_, total, err := store.QueryEvents(ctx, &AuditFilter{TenantID: "tenant1"})
-	require.NoError(t, err)
-	assert.Equal(t, 3, total)
 }

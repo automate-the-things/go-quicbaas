@@ -30,7 +30,7 @@ import (
 // party must agree with the issuer/banner host and port.
 func TestWebauthnFactoryConfigFromOperator_DerivesFromIssuer(t *testing.T) {
 	got, err := webauthnFactoryConfigFromOperator(
-		config.IAMWebAuthnConfig{}, "localhost", "https://localhost:18080", true)
+		config.IAMWebAuthnConfig{}, "localhost", "https://localhost:18080")
 	if err != nil {
 		t.Fatalf("an empty operator section derives its identity and must resolve: %v", err)
 	}
@@ -62,7 +62,7 @@ func TestWebauthnFactoryConfigFromOperator_PreservesOperatorValues(t *testing.T)
 		AuthenticatorAttachment: "platform",
 		Debug:                   true,
 	}
-	got, err := webauthnFactoryConfigFromOperator(op, "localhost", "https://localhost:18080", true)
+	got, err := webauthnFactoryConfigFromOperator(op, "localhost", "https://localhost:18080")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -97,7 +97,7 @@ func TestWebauthnFactoryConfigFromOperator_InvalidTimeoutRejected(t *testing.T) 
 		RPOrigins:     []string{"https://example.com"},
 		Timeout:       "not-a-duration",
 	}
-	_, err := webauthnFactoryConfigFromOperator(op, "localhost", "https://localhost:18080", true)
+	_, err := webauthnFactoryConfigFromOperator(op, "localhost", "https://localhost:18080")
 	var cve *config.ConfigValidationError
 	if !errors.As(err, &cve) {
 		t.Fatalf("expected *config.ConfigValidationError, got %T: %v", err, err)
@@ -118,7 +118,7 @@ func TestWebauthnFactoryConfigFromOperator_OriginSliceIsCopied(t *testing.T) {
 		RPDisplayName: "Example",
 		RPOrigins:     origins,
 	}
-	got, err := webauthnFactoryConfigFromOperator(op, "localhost", "https://localhost:18080", true)
+	got, err := webauthnFactoryConfigFromOperator(op, "localhost", "https://localhost:18080")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -258,6 +258,42 @@ func TestIssuerURLFromConfig_PreservesExplicitHost(t *testing.T) {
 	}
 }
 
+// sharedBindConfig is a TLS node whose REST and gRPC listeners share bind.
+func sharedBindConfig(host, bind string) *config.Config {
+	cfg := &config.Config{}
+	cfg.Security.TLSEnabled = true
+	cfg.Server.Host = host
+	cfg.Server.REST.Enabled = true
+	cfg.Server.GRPC.Enabled = true
+	cfg.Server.REST.BindAddress = bind
+	cfg.Server.GRPC.BindAddress = bind
+	cfg.Server.REST.Port = 28084
+	return cfg
+}
+
+func TestIssuerURLFromConfig_UsesSharedBindHost(t *testing.T) {
+	cases := []struct{ name, host, bind, want string }{
+		{"loopback host, shared bind host", "127.0.0.1", "node1.internal", "https://node1.internal:28084"},
+		{"explicit host kept", "auth.example.com", "node1.internal", "https://auth.example.com:28084"},
+		{"wildcard bind keeps localhost", "127.0.0.1", "0.0.0.0", "https://localhost:28084"},
+		{"IP bind never becomes the issuer", "127.0.0.1", "10.0.0.5", "https://localhost:28084"},
+		{"IPv6 host is bracketed", "fd00::5", "0.0.0.0", "https://[fd00::5]:28084"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := issuerURLFromConfig(sharedBindConfig(tc.host, tc.bind))
+			if got != tc.want {
+				t.Fatalf("issuerURLFromConfig = %q, want %q", got, tc.want)
+			}
+			if tc.bind == "10.0.0.5" {
+				if _, _, err := webauthnDefaultsFromIssuer(got); err != nil {
+					t.Fatalf("webauthnDefaultsFromIssuer(%q): %v", got, err)
+				}
+			}
+		})
+	}
+}
+
 // TestIssuerURLFromConfig_UnsetPortUsesDefaultsLayer proves an unset REST
 // port falls back to the daemon's defaults-layer REST port, so the WebAuthn
 // origin cannot drift from the port the REST listener actually binds.
@@ -292,7 +328,7 @@ func TestWebauthnConfig_ThreeValuesAgree(t *testing.T) {
 	if err != nil {
 		t.Fatalf("derivation failed for stock issuer %q: %v", issuer, err)
 	}
-	wa, err := webauthnFactoryConfigFromOperator(cfg.IAM.WebAuthn, rpID, rpOrigin, true)
+	wa, err := webauthnFactoryConfigFromOperator(cfg.IAM.WebAuthn, rpID, rpOrigin)
 	if err != nil {
 		t.Fatalf("resolving the stock dev config failed: %v", err)
 	}
@@ -348,7 +384,7 @@ func TestWebauthnFactoryConfigFromOperator_FailsClosedOnUnresolvableIdentity(t *
 		t.Run(tc.name, func(t *testing.T) {
 			// Empty issuer defaults are what webauthnDefaultsFromIssuer returns
 			// alongside a WebAuthnRPIDFromIPError.
-			_, err := webauthnFactoryConfigFromOperator(tc.op, "", "", true)
+			_, err := webauthnFactoryConfigFromOperator(tc.op, "", "")
 			var cve *config.ConfigValidationError
 			if !errors.As(err, &cve) {
 				t.Fatalf("expected *config.ConfigValidationError, got %T: %v", err, err)
@@ -370,7 +406,7 @@ func TestWebauthnFactoryConfigFromOperator_RejectsMalformedOperatorOrigin(t *tes
 		RPDisplayName: "Example",
 		RPOrigins:     []string{"https://app.example.com", "https://"},
 	}
-	_, err := webauthnFactoryConfigFromOperator(op, "localhost", "https://localhost:18080", true)
+	_, err := webauthnFactoryConfigFromOperator(op, "localhost", "https://localhost:18080")
 	var cve *config.ConfigValidationError
 	if !errors.As(err, &cve) {
 		t.Fatalf("expected *config.ConfigValidationError, got %T: %v", err, err)
@@ -399,12 +435,12 @@ func TestWebauthnFactoryConfigFromOperator_ShippedIntegrationShapeResolves(t *te
 		AttestationPreference: "none",
 		UserVerification:      "discouraged",
 	}
-	if _, err := webauthnFactoryConfigFromOperator(explicit, "localhost", "https://localhost:8080", true); err != nil {
+	if _, err := webauthnFactoryConfigFromOperator(explicit, "localhost", "https://localhost:8080"); err != nil {
 		t.Fatalf("the integration fixture's WebAuthn block must resolve: %v", err)
 	}
 
 	derivedOnly, err := webauthnFactoryConfigFromOperator(
-		config.IAMWebAuthnConfig{}, "localhost", "https://localhost:8080", true)
+		config.IAMWebAuthnConfig{}, "localhost", "https://localhost:8080")
 	if err != nil {
 		t.Fatalf("the derive-everything shape must resolve: %v", err)
 	}

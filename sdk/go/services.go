@@ -20,6 +20,7 @@ import (
 	xkmstransport "github.com/jeremyhahn/go-xkms/sdk/go/transport"
 
 	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/qrdbcluster"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport/mcp"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport/quic"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport/rest"
@@ -46,6 +47,20 @@ type ClusterManagementService interface {
 	Operations() OperationsClient
 	Cache() CacheClient
 	Registry() RegistryClient
+	// QRDBCluster returns go-qrdb's cluster membership and rebalance
+	// clients. The caller's bearer rides each call over gRPC and Unix;
+	// with credentials set, REST, QUIC and MCP get Unimplemented. Rebalance
+	// is nil when the transport has no rebalance service (on the embedded
+	// transport unless QRDBEmbeddedServicers.Rebalance is set).
+	QRDBCluster() (*qrdbcluster.Clients, error)
+	Services() ServicesClient
+}
+
+// ComputeProvider is implemented by every Client (Client embeds Compute):
+// assert a Client to ComputeProvider, or call Compute directly, to reach
+// Compute().Services().
+type ComputeProvider interface {
+	Compute() ComputeService
 }
 
 // SecurityService provides security and encryption operations including
@@ -75,6 +90,11 @@ type SecurityService interface {
 	RBAC() RBACClient
 	SealStore() (QRDBSealStoreClient, error)
 
+	// TenantDEK exposes go-qrdb's per-tenant DEK keyring for the caller's
+	// tenant (status, rotate, retire, encrypt, decrypt, rewrap). Key
+	// material never leaves the server.
+	TenantDEK() (QRDBDEKClient, error)
+
 	// ACME exposes server-side challenge verifiers and the ACME protocol
 	// client (RFC 8555 + ARI + cross-sign + TPM enrollment).
 	ACME() ACMEService
@@ -90,6 +110,11 @@ type SecurityService interface {
 	// seam. It is always non-nil; AttestContainer reports a typed
 	// not-configured error until an embedder registers an attestor.
 	Attestation() AttestationService
+
+	// TPMPolicy returns the go-xkms TPM-policy client: named policies,
+	// their PCR captures and approvals, and the objects assigned to them,
+	// served on every transport. It is always non-nil.
+	TPMPolicy() XKMSTPMPolicyService
 
 	// SSH exposes SSH key, known-hosts, and authorized-keys management.
 	// This is the single canonical SDK entry point for the SSH surface —
@@ -159,6 +184,18 @@ type SearchService interface {
 	// client whose time-series servicer implements
 	// QRDBTimeSeriesContextReader reads retention and lists metrics through it.
 	QRDBTimeSeries() (QRDBTimeSeriesClient, error)
+
+	// QRDBVector returns go-qrdb's own vector and HNSW client
+	// (QRDBVectorClient, a re-export of go-qrdb's VectorClient): namespaces,
+	// vectors, the four searches and index maintenance straight against the
+	// go-qrdb node, over the transport the client was built with. Every
+	// call carries the client's platform credentials, and an embedded client
+	// needs QRDBEmbeddedServicers.Vector. The go-qrdb client is built lazily
+	// on first use; its build error is returned here.
+	//
+	// Vectors stored through it are not visible to Vector(), QuicBaaS's own
+	// vector service, and the other way around.
+	QRDBVector() (QRDBVectorClient, error)
 }
 
 // StorageService provides object storage, backup, and parameter store operations.
@@ -244,6 +281,12 @@ func (s *clusterManagementService) Health() HealthClient         { return s.c.He
 func (s *clusterManagementService) Operations() OperationsClient { return s.c.Operations() }
 func (s *clusterManagementService) Cache() CacheClient           { return s.c.Cache() }
 func (s *clusterManagementService) Registry() RegistryClient     { return s.c.Registry() }
+func (s *clusterManagementService) Services() ServicesClient     { return s.c.Services() }
+
+// QRDBCluster delegates to the client's QRDBCluster.
+func (s *clusterManagementService) QRDBCluster() (*qrdbcluster.Clients, error) {
+	return s.c.QRDBCluster()
+}
 
 // securityService delegates SecurityService methods to the underlying client.
 // The new Auth() returns an AuthService that composes the existing AuthClient
@@ -261,6 +304,8 @@ type securityService struct {
 
 	attestationOnce sync.Once
 	attestationSvc  AttestationService
+	tpmPolicyOnce   sync.Once
+	tpmPolicySvc    XKMSTPMPolicyService
 
 	sshOnce     sync.Once
 	sshSvc      SSHService
@@ -460,6 +505,14 @@ func (s *securityService) QRDBAudit() (QRDBAuditClient, error) {
 	return s.c.qrdbAudit()
 }
 
+// TenantDEK returns the QRDB per-tenant DEK keyring client for the
+// caller's tenant. Every call carries the configured bearer, and an
+// embedded client binds the tenant named by WithTenant (see
+// client.qrdbTenantDEK).
+func (s *securityService) TenantDEK() (QRDBDEKClient, error) {
+	return s.c.qrdbTenantDEK()
+}
+
 // SecretResolver returns the unified secret resolver registry injected via
 // WithSecretRegistry. Returns nil when the option was not provided (e.g.
 // pure network clients that have no access to the in-process server registry).
@@ -491,6 +544,10 @@ func (s *searchService) TimeSeries() TimeSeriesClient { return s.c.TimeSeries() 
 
 func (s *searchService) QRDBTimeSeries() (QRDBTimeSeriesClient, error) {
 	return s.c.qrdbTimeSeries()
+}
+
+func (s *searchService) QRDBVector() (QRDBVectorClient, error) {
+	return s.c.qrdbVector()
 }
 
 // storageService delegates StorageService methods to the underlying client.
@@ -571,6 +628,9 @@ func (c *client) CoreData() CoreDataService {
 func (c *client) ClusterMgmt() ClusterManagementService {
 	return &clusterManagementService{c: c}
 }
+
+// Services returns the service plane client (Compute().Services()).
+func (s *computeService) Services() ServicesClient { return s.c.Services() }
 
 // Security returns the SecurityService sub-interface providing organized
 // access to Auth, KMS, Secrets, Crypto, Certificate,
@@ -757,6 +817,64 @@ func (c *client) qrdbTimeSeries() (QRDBTimeSeriesClient, error) {
 	return ts, nil
 }
 
+// qrdbVector returns go-qrdb's VectorClient for this client.
+// Search().QRDBVector() is its public entry point. Each transport
+// authenticates the vector verbs as qrdbTimeSeries does the time-series ones:
+// REST, QUIC and MCP through the SDK's own transport, gRPC and Unix through
+// the go-qrdb sub-client with the WithAuthToken bearer on every RPC, and
+// WithEmbeddedQRDB in-process. Any other selection, and a transport installed
+// by NewClientWithTransport that is not REST, QUIC or MCP, is refused with
+// InvalidInput rather than dialed through an unauthenticated go-qrdb client.
+//
+// An embedded call acts for the tenant its context binds (its go-qrdb
+// tenant, its QuicBaaS SDK tenant from transport.ContextWithTenant, or its
+// authenticated identity's tenant), else WithTenant's; bindings that
+// disagree, or an identity without a tenant, are refused as forbidden, and a
+// call with no tenant is refused as invalid input before it reaches go-qrdb.
+func (c *client) qrdbVector() (QRDBVectorClient, error) {
+	if c.qrdb.closed.Load() {
+		return nil, errQRDBClientClosed()
+	}
+	embedded := c.opts != nil && c.opts.embeddedQRDB != nil
+	if !embedded {
+		switch t := c.transport.(type) {
+		case *rest.Transport:
+			return t.QRDBVector(), nil
+		case *mcp.Transport:
+			return t.QRDBVector(), nil
+		case *quic.Transport:
+			return t.Transport.QRDBVector(), nil
+		}
+		// A transport injected by NewClientWithTransport carries no address,
+		// so a go-qrdb sub-client dialled on its behalf would bypass the
+		// supplied connection and its credentials: refuse it before any
+		// sub-client is built.
+		if c.transport != nil && c.address == "" {
+			return nil, sdkerrors.NewInvalidInput("Search().QRDBVector",
+				"the transport installed by NewClientWithTransport has no vector adapter; use REST, QUIC or MCP, or NewClient for gRPC and Unix")
+		}
+		if c.opts == nil || (c.opts.transportType != TransportGRPC &&
+			c.opts.transportType != TransportUnix &&
+			c.opts.transportType != TransportEmbedded) {
+			return nil, sdkerrors.NewInvalidInput("Search().QRDBVector",
+				"the selected transport has no authenticated vector adapter")
+		}
+	}
+	qrdbClient, err := c.qrdbClient()
+	if err != nil {
+		return nil, err
+	}
+	vc := qrdbClient.Vector()
+	if embedded {
+		return newQRDBVectorEmbedded(vc, c.opts.tenantID, &c.qrdb.closed), nil
+	}
+	if c.opts.authToken != "" &&
+		(c.opts.transportType == TransportGRPC || c.opts.transportType == TransportUnix) {
+		return newQRDBVectorBearer(vc, c.opts.authToken), nil
+	}
+	return vc, nil
+}
+
 // =============================================================================
 // go-xkms Sub-Interface Re-exports
 // =============================================================================
@@ -788,6 +906,11 @@ type XKMSBarrierService = xkmstransport.BarrierService
 // XKMSPIVService is a re-export of the go-xkms PIVService interface
 // for Personal Identity Verification operations.
 type XKMSPIVService = xkmstransport.PIVService
+
+// XKMSTPMPolicyService is a re-export of the go-xkms TPMPolicyService
+// interface: named TPM policies, their approvals and the objects bound to
+// them.
+type XKMSTPMPolicyService = xkmstransport.TPMPolicyService
 
 // XKMSFIDO2Service is a re-export of the go-xkms FIDO2Service interface
 // for FIDO2/WebAuthn operations.

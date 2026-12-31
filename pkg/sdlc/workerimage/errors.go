@@ -55,7 +55,36 @@ var (
 	// ErrDowngrade means promoting the registry's latest CLIs would move a
 	// bound image backwards in one of them.
 	ErrDowngrade = errors.New("worker image: the promotion would downgrade a bound image")
+
+	// errInsecureRedirect means the package registry redirected to a URL that
+	// is not https, so the redirect was refused before it was sent.
+	errInsecureRedirect = errors.New("worker image: the package registry redirected to a URL that is not https")
+
+	// errMalformedRedirect means the package registry redirected to a
+	// Location that does not parse. It never quotes the Location, which may
+	// carry credentials.
+	errMalformedRedirect = errors.New("worker image: the package registry redirected to a malformed URL")
 )
+
+// insecureRedirectError refuses a registry redirect whose URL is not https:
+// the versions read become image tags and build arguments, so no hop of the
+// request is ever sent over plaintext. It keeps only the refused scheme: no
+// error text names the redirect target or the configured registry URL.
+type insecureRedirectError struct {
+	// Scheme is the refused redirect's scheme, empty when it had none.
+	Scheme string
+}
+
+// Error implements the error interface.
+func (e *insecureRedirectError) Error() string {
+	if e.Scheme == "" {
+		return errInsecureRedirect.Error()
+	}
+	return errInsecureRedirect.Error() + ": scheme " + strconv.Quote(e.Scheme)
+}
+
+// Unwrap returns the sentinel.
+func (e *insecureRedirectError) Unwrap() error { return errInsecureRedirect }
 
 // InvalidConfigError names a configuration field that is missing or wrong.
 type InvalidConfigError struct {

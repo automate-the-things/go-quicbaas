@@ -129,6 +129,30 @@ type (
 	// SDLCService is the SDLC module's binding service.
 	SDLCService = pkgservice.SDLCService
 
+	// ServicesService deploys and manages a tenant's signed services.
+	ServicesService = pkgservice.ServicesService
+
+	// DeployServiceRequest carries a signed manifest to Deploy.
+	DeployServiceRequest = pkgservice.DeployServiceRequest
+	// RedeployServiceRequest carries the signed release a redeploy rolls out.
+	RedeployServiceRequest = pkgservice.RedeployServiceRequest
+
+	// DeployJobRequest carries a signed job manifest to DeployJob.
+	DeployJobRequest = pkgservice.DeployJobRequest
+
+	// ServiceNameRequest names one of the caller tenant's services.
+	ServiceNameRequest = pkgservice.ServiceNameRequest
+
+	// ServiceRecord is one service's state, manifest and grant references.
+	ServiceRecord = pkgservice.ServiceRecord
+
+	// JobRecord is one job's state, manifest and grant references.
+	JobRecord = pkgservice.JobRecord
+
+	// ServicePlaneResolver answers the node's plane, built on first use, or
+	// why it cannot be built yet.
+	ServicePlaneResolver = pkgservice.ServicePlaneResolver
+
 	// PromptService serves the prompt-set verbs: list, get, effective,
 	// diff, history, put, rollback and reset.
 	PromptService = pkgservice.PromptService
@@ -353,12 +377,23 @@ type (
 // =============================================================================
 
 type (
-	BatchPutRequest     = pkgservice.BatchPutRequest
-	BatchPutResponse    = pkgservice.BatchPutResponse
-	BatchGetRequest     = pkgservice.BatchGetRequest
-	BatchGetResponse    = pkgservice.BatchGetResponse
-	BatchDeleteRequest  = pkgservice.BatchDeleteRequest
-	BatchDeleteResponse = pkgservice.BatchDeleteResponse
+	BatchPutRequest       = pkgservice.BatchPutRequest
+	BatchPutResponse      = pkgservice.BatchPutResponse
+	BatchGetRequest       = pkgservice.BatchGetRequest
+	BatchGetResponse      = pkgservice.BatchGetResponse
+	BatchDeleteRequest    = pkgservice.BatchDeleteRequest
+	BatchDeleteResponse   = pkgservice.BatchDeleteResponse
+	BatchExecuteRequest   = pkgservice.BatchExecuteRequest
+	BatchExecuteOperation = pkgservice.BatchExecuteOperation
+	BatchExecuteResponse  = pkgservice.BatchExecuteResponse
+	BatchExecuteResult    = pkgservice.BatchExecuteResult
+	BatchExecuteOpType    = pkgservice.BatchExecuteOpType
+)
+
+// Batch execute operation types.
+const (
+	BatchExecutePut    = pkgservice.BatchExecutePut
+	BatchExecuteDelete = pkgservice.BatchExecuteDelete
 )
 
 // =============================================================================
@@ -628,7 +663,16 @@ type (
 
 	// KeyVersionInfo represents information about a specific key version.
 	KeyVersionInfo = pkgservice.KeyVersionInfo
+
+	// KMSServiceOption configures the KMS service.
+	KMSServiceOption = pkgservice.KMSServiceOption
+
+	// KeyUseLogger records each use of a KMS key in the audit log.
+	KeyUseLogger = pkgservice.KeyUseLogger
 )
+
+// WithKeyUseLogger sets the logger that records each use of a key.
+var WithKeyUseLogger = pkgservice.WithKeyUseLogger
 
 // KeyAlgorithm constants.
 const (
@@ -673,6 +717,21 @@ const (
 	KeyStatusRotating        = pkgservice.KeyStatusRotating
 	KeyStatusCompromised     = pkgservice.KeyStatusCompromised
 )
+
+// SignaturePadding constants.
+const (
+	SignaturePaddingPKCS1v15 = pkgservice.SignaturePaddingPKCS1v15
+	SignaturePaddingPSS      = pkgservice.SignaturePaddingPSS
+)
+
+// PSSSaltLengthAuto as a sign request's PSSSaltLength lets the signer choose
+// the RSA-PSS salt length.
+const PSSSaltLengthAuto = pkgservice.PSSSaltLengthAuto
+
+// PSSVerifySaltLength maps a wire PSSSaltLength to the rsa.PSSOptions salt
+// length that verifies a signature made with it (see
+// pkgservice.PSSVerifySaltLength).
+func PSSVerifySaltLength(wire int) int { return pkgservice.PSSVerifySaltLength(wire) }
 
 // HashAlgorithm constants.
 const (
@@ -838,6 +897,7 @@ type (
 	GenerateWrappedDataKeyRequest  = pkgservice.GenerateWrappedDataKeyRequest
 	GenerateWrappedDataKeyResponse = pkgservice.GenerateWrappedDataKeyResponse
 	SignRequest                    = pkgservice.SignRequest
+	SignaturePadding               = pkgservice.SignaturePadding
 	SignResponse                   = pkgservice.SignResponse
 	VerifyRequest                  = pkgservice.VerifyRequest
 	VerifyResponse                 = pkgservice.VerifyResponse
@@ -849,19 +909,6 @@ type (
 	GenerateRandomResponse         = pkgservice.GenerateRandomResponse
 	HashRequest                    = pkgservice.HashRequest
 	HashResponse                   = pkgservice.HashResponse
-)
-
-// =============================================================================
-// Seal Types
-// =============================================================================
-
-type (
-	GenerateRecoveryKeyRequest  = pkgservice.GenerateRecoveryKeyRequest
-	GenerateRecoveryKeyResponse = pkgservice.GenerateRecoveryKeyResponse
-	DeleteRecoveryKeyRequest    = pkgservice.DeleteRecoveryKeyRequest
-	DeleteRecoveryKeyResponse   = pkgservice.DeleteRecoveryKeyResponse
-	GenerateRootTokenRequest    = pkgservice.GenerateRootTokenRequest
-	GenerateRootTokenResponse   = pkgservice.GenerateRootTokenResponse
 )
 
 // =============================================================================
@@ -1239,6 +1286,11 @@ type (
 	// AttestContainer returns ErrAttestationNoAttestor.
 	ContainerAttestor = pkgservice.ContainerAttestor
 
+	// AttestationVerifier is the Verifier the attestation service's
+	// Verifier verbs delegate to when one is injected; the go-xkms Verifier
+	// is supplied through it.
+	AttestationVerifier = pkgservice.AttestationVerifier
+
 	// VerifyAttestationRequest carries a wire-portable attestation
 	// statement plus the options governing its verification.
 	VerifyAttestationRequest = pkgservice.VerifyAttestationRequest
@@ -1293,6 +1345,10 @@ var (
 	// reference-value store.
 	WithAttestationStore = pkgservice.WithAttestationStore
 
+	// WithAttestationVerifier injects the Verifier the Verifier verbs
+	// delegate to; nil leaves the in-tree appraisal answering.
+	WithAttestationVerifier = pkgservice.WithAttestationVerifier
+
 	// WithAttestationClock sets the appraisal clock.
 	WithAttestationClock = pkgservice.WithAttestationClock
 
@@ -1317,6 +1373,63 @@ var NewHostAppraiser = pkgservice.NewHostAppraiser
 // SDK surface, so this constructor is currently usable only by callers that
 // already hold a runtime value.
 var NewRuntimeContainerAttestor = pkgservice.NewRuntimeContainerAttestor
+
+// MeasuredLaunchConfig is what a host supplies for measured container
+// launches (WithMeasuredLaunch): its HostTPM, the runtime, the provenance
+// source and builders, and the audited allow-unsigned policy.
+type MeasuredLaunchConfig = pkgservice.MeasuredLaunchConfig
+
+// ProvenanceSource fetches the software-factory provenance referrers of an
+// image (MeasuredLaunchConfig.Provenance).
+type ProvenanceSource = pkgservice.ProvenanceSource
+
+// Release is one service release a signed cluster manifest lists: an image
+// pinned to a digest.
+type Release = pkgservice.Release
+
+// GoldenPCR is one golden PCR value in one bank.
+type GoldenPCR = pkgservice.GoldenPCR
+
+// GoldenValues is a set of go-trusted-platform golden PCR values to import
+// into the go-xkms reference-values store.
+type GoldenValues = pkgservice.GoldenValues
+
+// GoldenValuesProfile is the default CoRIM profile of imported golden values.
+const GoldenValuesProfile = pkgservice.GoldenValuesProfile
+
+// ErrGoldenValues is returned for golden values that cannot be signed.
+var ErrGoldenValues = pkgservice.ErrGoldenValues
+
+// SignGoldenValues signs golden values as a COSE_Sign1 CoRIM.
+var SignGoldenValues = pkgservice.SignGoldenValues
+
+// ImportGoldenValues signs golden values and stores them as reference values.
+var ImportGoldenValues = pkgservice.ImportGoldenValues
+
+// AttestationResults reads the attestation results the Verifier records in
+// go-qrdb, the latest appraisal per attestation key and tenant.
+type AttestationResults = pkgservice.AttestationResults
+
+// AttestationResultRecord is the latest appraisal of one attesting key.
+type AttestationResultRecord = pkgservice.AttestationResultRecord
+
+// NewAttestationResults returns the attestation results kept in a store.
+var NewAttestationResults = pkgservice.NewAttestationResults
+
+// ErrAttestationResultsConfig is returned by NewAttestationResults without
+// a store.
+var ErrAttestationResultsConfig = pkgservice.ErrAttestationResultsConfig
+
+// AttestationSubject returns the subject an attestation key's results are
+// recorded under.
+var AttestationSubject = pkgservice.AttestationSubject
+
+// ErrMeasuredLaunchConfig and ErrMeasuredLaunchWithAttestor are the
+// measured-launch configuration errors.
+var (
+	ErrMeasuredLaunchConfig       = pkgservice.ErrMeasuredLaunchConfig
+	ErrMeasuredLaunchWithAttestor = pkgservice.ErrMeasuredLaunchWithAttestor
+)
 
 // Typed sentinel errors returned by the attestation service.
 var (
@@ -1547,15 +1660,6 @@ type (
 )
 
 // =============================================================================
-// KMS Root Key Rotation
-// =============================================================================
-
-type (
-	RotateRootKeyRequest  = pkgservice.RotateRootKeyRequest
-	RotateRootKeyResponse = pkgservice.RotateRootKeyResponse
-)
-
-// =============================================================================
 // Login Service
 // =============================================================================
 
@@ -1684,6 +1788,7 @@ type (
 	GrantFleetNodeRoleResponse  = pkgservice.GrantFleetNodeRoleResponse
 	ListProjectsRequest         = pkgservice.ListProjectsRequest
 	ListProjectsResponse        = pkgservice.ListProjectsResponse
+	ProjectInUseChecker         = pkgservice.ProjectInUseChecker
 	ProjectService              = pkgservice.ProjectService
 	RevokeFleetNodeRoleRequest  = pkgservice.RevokeFleetNodeRoleRequest
 	RevokeFleetNodeRoleResponse = pkgservice.RevokeFleetNodeRoleResponse

@@ -30,7 +30,6 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/messaging"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/scheduler"
-	"github.com/jeremyhahn/go-quicbaas/pkg/sdlc"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	"github.com/jeremyhahn/go-quicbaas/pkg/watch"
 )
@@ -58,6 +57,7 @@ type MockQuicBaaS struct {
 	TrustSvc         service.TrustService
 	AttestationSvc   service.AttestationService
 	RegistrySvc      service.RegistryService
+	ServicesSvc      service.ServicesService
 	PIVSvc           service.PIVService
 	FIDO2Svc         service.FIDO2Service
 	ACMESvc          service.ACMEServicer
@@ -197,6 +197,12 @@ func (m *MockQuicBaaS) BatchGet(ctx context.Context, req *service.BatchGetReques
 func (m *MockQuicBaaS) BatchDelete(ctx context.Context, req *service.BatchDeleteRequest) (*service.BatchDeleteResponse, error) {
 	args := m.Called(ctx, req)
 	resp, _ := args.Get(0).(*service.BatchDeleteResponse)
+	return resp, args.Error(1)
+}
+
+func (m *MockQuicBaaS) BatchExecute(ctx context.Context, req *service.BatchExecuteRequest) (*service.BatchExecuteResponse, error) {
+	args := m.Called(ctx, req)
+	resp, _ := args.Get(0).(*service.BatchExecuteResponse)
 	return resp, args.Error(1)
 }
 
@@ -587,6 +593,11 @@ func (m *MockQuicBaaS) Registry() service.RegistryService {
 	return m.RegistrySvc
 }
 
+// Services returns ServicesSvc when set, otherwise nil.
+func (m *MockQuicBaaS) Services() service.ServicesService {
+	return m.ServicesSvc
+}
+
 // PIV returns PIVSvc when set, otherwise nil.
 func (m *MockQuicBaaS) PIV() service.PIVService {
 	return m.PIVSvc
@@ -751,7 +762,7 @@ func (m *MockQuicBaaS) SetPromptService(svc *service.PromptService) {
 
 // SetProjectBindingReader is a no-op: a test that needs a delete checked
 // against bindings wires the reader onto its own project service.
-func (m *MockQuicBaaS) SetProjectBindingReader(sdlc.BindingReader) {}
+func (m *MockQuicBaaS) SetProjectBindingReader(service.ProjectInUseChecker) {}
 
 // Database returns nil for the mock.
 func (m *MockQuicBaaS) Database() service.DatabaseService {

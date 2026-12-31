@@ -20,9 +20,12 @@ import (
 	"crypto/ed25519"
 	"crypto/rsa"
 	"crypto/x509"
+	"fmt"
 	"io"
+	"strconv"
 
 	sdkcrypto "github.com/jeremyhahn/go-quicbaas/sdk/go/client/crypto"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/service"
 )
 
 // Compile-time interface assertions.
@@ -79,6 +82,17 @@ type ErrSignerUnsupportedHash struct {
 // Error implements the error interface.
 func (e *ErrSignerUnsupportedHash) Error() string {
 	return "quicbaas signer: unsupported hash algorithm: " + e.Hash.String()
+}
+
+// ErrSignerPSSSaltLength is returned by QuicBaaSSigner.Sign when the
+// *rsa.PSSOptions salt length cannot be sent: a negative value other than
+// rsa.PSSSaltLengthAuto or rsa.PSSSaltLengthEqualsHash.
+type ErrSignerPSSSaltLength struct {
+	SaltLength int
+}
+
+func (e *ErrSignerPSSSaltLength) Error() string {
+	return "quicbaas signer: unsupported RSA-PSS salt length " + strconv.Itoa(e.SaltLength)
 }
 
 // ErrDecrypterKeyFetch indicates a failure to fetch the public key for a decrypter.
@@ -141,14 +155,40 @@ func (e *ErrUnsupportedKeyType) Error() string {
 	return "quicbaas: unsupported key type " + e.KeyType + " for key " + e.KeyID
 }
 
+// ErrSignatureVerification is returned by QuicBaaSSigner.Sign when the
+// signature the service returned does not verify against the key's public
+// key, so a wrong signature is never handed to the caller.
+type ErrSignatureVerification struct {
+	KeyID string
+	Err   error
+}
+
+func (e *ErrSignatureVerification) Error() string {
+	msg := "signature from key " + e.KeyID + " does not verify"
+	if e.Err != nil {
+		msg += ": " + e.Err.Error()
+	}
+	return msg
+}
+
+func (e *ErrSignatureVerification) Unwrap() error { return e.Err }
+
 // QuicBaaSSigner implements crypto.Signer using a QuicBaaS-managed key.
 // This enables QuicBaaS keys to be used with Go's standard library
 // for TLS, x509 certificate signing, and other cryptographic operations
 // that accept a crypto.Signer.
+//
+// The signer is bound to one public key and key version, set once by
+// NewQuicBaaSSigner and never replaced, so Public() never changes under a
+// caller (a TLS or X.509 stack) that captured it. Every RSA and ECDSA
+// signature is verified against that key before it is returned, and a
+// reply made by another key version (after a rotation) is refused: build a
+// new signer to use the rotated key.
 type QuicBaaSSigner struct {
 	client    Client
 	keyID     string
 	publicKey crypto.PublicKey
+	version   int
 }
 
 // NewQuicBaaSSigner creates a new crypto.Signer backed by a QuicBaaS-managed key.
@@ -159,10 +199,13 @@ func NewQuicBaaSSigner(client Client, keyID string) (*QuicBaaSSigner, error) {
 	if err != nil {
 		return nil, &ErrSignerKeyFetch{KeyID: keyID, Err: err}
 	}
+	// GetPublicKey without a version returns the base key, which is version 1
+	// whatever the key's current version is.
 	return &QuicBaaSSigner{
 		client:    client,
 		keyID:     keyID,
 		publicKey: publicKey,
+		version:   1,
 	}, nil
 }
 
@@ -175,23 +218,81 @@ func (s *QuicBaaSSigner) Public() crypto.PublicKey {
 // The rand parameter is unused because the signing operation is performed
 // remotely by the QuicBaaS server. The opts parameter is used to determine
 // the hash algorithm that was applied to produce the digest.
+//
+// The reply must come from the bound key version (a reply naming another
+// version is refused) and its signature must verify under the bound public
+// key: RSA-PSS with the requested salt rule, PKCS#1 v1.5 for other RSA
+// options, ASN.1 ECDSA for an ECDSA key. Other key types are returned as is.
 func (s *QuicBaaSSigner) Sign(_ io.Reader, digest []byte, opts crypto.SignerOpts) ([]byte, error) {
+	req, err := signRequestForOpts(s.keyID, s.publicKey, digest, opts)
+	if err != nil {
+		return nil, err
+	}
+
+	resp, err := s.client.Security().Crypto().Sign(context.Background(), req)
+	if err != nil {
+		return nil, &ErrSignerSign{KeyID: s.keyID, Err: err}
+	}
+	if resp.KeyVersion != 0 && resp.KeyVersion != s.version {
+		return nil, &ErrSignatureVerification{KeyID: s.keyID, Err: fmt.Errorf("signed by key version %d, signer is bound to version %d", resp.KeyVersion, s.version)}
+	}
+	switch pub := s.publicKey.(type) {
+	case *rsa.PublicKey:
+		if pss, ok := opts.(*rsa.PSSOptions); ok {
+			verifyOpts := &rsa.PSSOptions{SaltLength: pss.SaltLength, Hash: pss.HashFunc()}
+			err = rsa.VerifyPSS(pub, pss.HashFunc(), digest, resp.Signature, verifyOpts)
+		} else {
+			err = rsa.VerifyPKCS1v15(pub, opts.HashFunc(), digest, resp.Signature)
+		}
+	case *ecdsa.PublicKey:
+		if !ecdsa.VerifyASN1(pub, digest, resp.Signature) {
+			err = fmt.Errorf("ECDSA signature does not verify under the signer's public key")
+		}
+	}
+	if err != nil {
+		return nil, &ErrSignatureVerification{KeyID: s.keyID, Err: err}
+	}
+	return resp.Signature, nil
+}
+
+// signRequestForOpts builds the pre-hashed sign request for a crypto.Signer
+// call. *rsa.PSSOptions selects RSA-PSS padding: PSSSaltLengthEqualsHash
+// sends salt 0 (equal to the hash length), PSSSaltLengthAuto sends
+// service.PSSSaltLengthAuto (-1) so the server's signer chooses the salt under
+// its runtime policy (the hash length in FIPS mode), and a positive salt
+// length is kept. PSS on a non-RSA key, whatever the salt length, and any
+// other negative salt length are refused.
+func signRequestForOpts(keyID string, pub crypto.PublicKey, digest []byte, opts crypto.SignerOpts) (*sdkcrypto.SignRequest, error) {
 	hashAlg, ok := hashToAlgorithm[opts.HashFunc()]
 	if !ok {
 		return nil, &ErrSignerUnsupportedHash{Hash: opts.HashFunc()}
 	}
 
-	resp, err := s.client.Security().Crypto().Sign(context.Background(), &sdkcrypto.SignRequest{
-		KeyID:     s.keyID,
+	req := &sdkcrypto.SignRequest{
+		KeyID:     keyID,
 		Data:      digest,
 		HashAlg:   hashAlg,
 		PreHashed: true,
-	})
-	if err != nil {
-		return nil, &ErrSignerSign{KeyID: s.keyID, Err: err}
 	}
 
-	return resp.Signature, nil
+	if pss, ok := opts.(*rsa.PSSOptions); ok {
+		if _, ok := pub.(*rsa.PublicKey); !ok {
+			return nil, &ErrUnsupportedKeyType{KeyID: keyID, KeyType: publicKeyTypeName(pub)}
+		}
+		req.Padding = service.SignaturePaddingPSS
+		switch {
+		case pss.SaltLength > 0:
+			req.PSSSaltLength = pss.SaltLength
+		case pss.SaltLength == rsa.PSSSaltLengthEqualsHash:
+			req.PSSSaltLength = 0
+		case pss.SaltLength == rsa.PSSSaltLengthAuto:
+			req.PSSSaltLength = service.PSSSaltLengthAuto
+		default:
+			return nil, &ErrSignerPSSSaltLength{SaltLength: pss.SaltLength}
+		}
+	}
+
+	return req, nil
 }
 
 // QuicBaaSDecrypter implements crypto.Decrypter using a QuicBaaS-managed key.
@@ -251,7 +352,7 @@ func (d *QuicBaaSDecrypter) Decrypt(_ io.Reader, ciphertext []byte, _ crypto.Dec
 }
 
 // fetchPublicKey retrieves and parses the public key for the given key ID
-// from the QuicBaaS KMS service.
+// from the QuicBaaS KMS service. It is the base key, version 1 of the key.
 func fetchPublicKey(client Client, keyID string) (crypto.PublicKey, error) {
 	resp, err := client.Security().KMS().GetPublicKey(context.Background(), keyID)
 	if err != nil {

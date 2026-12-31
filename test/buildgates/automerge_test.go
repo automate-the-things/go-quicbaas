@@ -19,14 +19,15 @@ import (
 	"testing"
 )
 
-// TestAutomergeHeaderVersion holds automerge.yml to template v13.7, which
+// TestAutomergeHeaderVersion holds automerge.yml to template v13.8 (v13.7's
+// behaviour, a corrected open-PR count), which
 // only restarts a held CI run: the merge job, its approver list and its
 // schedule are gone.
 func TestAutomergeHeaderVersion(t *testing.T) {
 	src := readFile(t, filepath.Join(workflowsDir, "automerge.yml"))
 	first, _, _ := strings.Cut(src, "\n")
-	if !strings.HasPrefix(first, "# automerge v13.7") {
-		t.Errorf("automerge.yml line 1 is %q, want it to start with %q", first, "# automerge v13.7")
+	if !strings.HasPrefix(first, "# automerge v13.8") {
+		t.Errorf("automerge.yml line 1 is %q, want it to start with %q", first, "# automerge v13.8")
 	}
 	for _, gone := range []string{"\n  merge:\n", "vars.AUTOMERGE_APPROVERS", "secrets.AGENT_TOKEN", "\n  schedule:\n"} {
 		if strings.Contains(src, gone) {

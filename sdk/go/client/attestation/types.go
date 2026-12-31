@@ -140,7 +140,32 @@ type AttestContainerResponse struct {
 	MeasurementPCR    int               `json:"measurement_pcr,omitempty"`
 	MeasurementBank   string            `json:"measurement_bank,omitempty"`
 	LaunchMeasurement []byte            `json:"launch_measurement,omitempty"`
-	AttestedAt        string            `json:"attested_at,omitempty"`
+	// PCRBank names the bank the quoted PCRs were read from.
+	PCRBank string `json:"pcr_bank,omitempty"`
+	// MeasurementLog is the node measurement log the Verifier replayed
+	// against the quoted MeasurementPCR. Empty below the measured tier.
+	MeasurementLog []MeasurementLogEntry `json:"measurement_log,omitempty"`
+	AttestedAt     string                `json:"attested_at,omitempty"`
+}
+
+// MeasurementLogEntry is one entry of the node measurement log on the
+// wire: a measured launch, or the anchor ("anchor") a register held when
+// the log first used it. RecordedAt is RFC 3339.
+type MeasurementLogEntry struct {
+	Sequence      uint64 `json:"sequence"`
+	Kind          string `json:"kind"`
+	Base          []byte `json:"base,omitempty"`
+	Image         string `json:"image"`
+	ImageDigest   string `json:"image_digest"`
+	ConfigDigest  string `json:"config_digest"`
+	PolicyDigest  string `json:"policy_digest"`
+	TrustLabel    string `json:"trust_label,omitempty"`
+	AllowUnsigned string `json:"allow_unsigned,omitempty"`
+	PCR           int    `json:"pcr"`
+	Bank          string `json:"bank"`
+	Measurement   []byte `json:"measurement"`
+	RecordedAt    string `json:"recorded_at,omitempty"`
+	Chain         string `json:"chain"`
 }
 
 // =============================================================================
@@ -218,6 +243,16 @@ type AppraiseQuoteRequest struct {
 	PCRs             map[uint32][]byte `json:"pcrs"`
 	EventLog         []byte            `json:"event_log,omitempty"`
 	ReferenceValues  string            `json:"reference_values"`
+
+	// PCRBank names the bank PCRs were quoted in ("sha256", ...). It is
+	// read with LaunchLog.
+	PCRBank string `json:"pcr_bank,omitempty"`
+
+	// LaunchLog is the node measurement log of a measured launch (the
+	// MeasurementLog an attested launch returned, sent back unchanged).
+	// The registers it logs launches on must replay from it, and the
+	// reference values judge the launches it records. Optional.
+	LaunchLog []MeasurementLogEntry `json:"launch_log,omitempty"`
 }
 
 // AppraisalCheck is one check of an appraisal.

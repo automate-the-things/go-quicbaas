@@ -172,7 +172,7 @@ func (m *encryptorMockKMSManager) GenerateKey(ctx context.Context, attrs *xkmssd
 	return nil, nil
 }
 
-func (m *encryptorMockKMSManager) ImportKey(ctx context.Context, keyID string, material []byte, algorithm string) (interface{}, error) {
+func (m *encryptorMockKMSManager) ImportKey(ctx context.Context, keyID string, material []byte, algorithm string, _ bool) (interface{}, error) {
 	return nil, nil
 }
 
@@ -723,22 +723,20 @@ func TestEncryptWithNilOptions(t *testing.T) {
 // empty plaintext (results in 0-byte ciphertext).
 // This is a design constraint in the interfaces.EncryptedBlob type.
 
-// TestGetKeySizeAndNonceSize tests helper functions.
-func TestGetKeySizeAndNonceSize(t *testing.T) {
+// TestGetKeySizeForAlgorithm tests the key size of each supported algorithm.
+func TestGetKeySizeForAlgorithm(t *testing.T) {
 	tests := []struct {
 		algorithm string
 		keySize   int
-		nonceSize int
 	}{
-		{interfaces.AlgorithmAES256GCM, 32, 12},
-		{interfaces.AlgorithmAES128GCM, 16, 12},
-		{interfaces.AlgorithmChaCha20Poly1305, 32, 12},
+		{interfaces.AlgorithmAES256GCM, 32},
+		{interfaces.AlgorithmAES128GCM, 16},
+		{interfaces.AlgorithmChaCha20Poly1305, 32},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.algorithm, func(t *testing.T) {
 			assert.Equal(t, tt.keySize, getKeySizeForAlgorithm(tt.algorithm))
-			assert.Equal(t, tt.nonceSize, getNonceSizeForAlgorithm(tt.algorithm))
 		})
 	}
 }
@@ -1226,21 +1224,6 @@ func TestGetKeySizeForAlgorithm_UnsupportedAlgorithm(t *testing.T) {
 	// Test with random invalid algorithm
 	size = getKeySizeForAlgorithm("AES-512-INVALID")
 	assert.Equal(t, 0, size, "getKeySizeForAlgorithm should return 0 for invalid algorithm")
-}
-
-// TestGetNonceSizeForAlgorithm_UnsupportedAlgorithm tests getNonceSizeForAlgorithm with unsupported algorithm.
-// This ensures the default case returns 0 for unknown algorithms.
-func TestGetNonceSizeForAlgorithm_UnsupportedAlgorithm(t *testing.T) {
-	size := getNonceSizeForAlgorithm("UNSUPPORTED-ALGO")
-	assert.Equal(t, 0, size, "getNonceSizeForAlgorithm should return 0 for unsupported algorithm")
-
-	// Test with empty string
-	size = getNonceSizeForAlgorithm("")
-	assert.Equal(t, 0, size, "getNonceSizeForAlgorithm should return 0 for empty algorithm")
-
-	// Test with random invalid algorithm
-	size = getNonceSizeForAlgorithm("XCHACHA20-POLY1305")
-	assert.Equal(t, 0, size, "getNonceSizeForAlgorithm should return 0 for invalid algorithm")
 }
 
 // TestDecryptAEAD_ChaCha20Poly1305_InvalidTag tests CHACHA20-POLY1305 decryption with invalid tag.

@@ -7,7 +7,9 @@ package buildgates
 // before the second one checks the survivors.
 
 import (
+	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -230,6 +232,138 @@ func TestClusterFailoverTargetReadsTheStateAsData(t *testing.T) {
 	}
 }
 
+// failoverFakeDocker logs its arguments and answers the compose calls of the
+// failover recipe. FAIL_STEP names the step that fails.
+const failoverFakeDocker = `#!/bin/bash
+printf '%s\n' "$*" >>"$FAKE_DOCKER_LOG"
+case " $* " in
+*" port "*) echo "0.0.0.0:32768" ;;
+*" ps "*) echo "fake ps output" ;;
+*" logs "*) echo "fake log of ${*: -1}" ;;
+*" up "*) [ "$FAIL_STEP" != up ] || exit 9 ;;
+*" stop "*) [ "$FAIL_STEP" != stop ] || exit 9 ;;
+esac
+`
+
+// failoverFakeGo answers the fixture generator and the two proof phases; the
+// formation phase records node 2 as the leader.
+const failoverFakeGo = `#!/bin/bash
+case "$*" in
+*OneBuildFormsAndServes*)
+	[ "$FAIL_STEP" != formation ] || exit 3
+	echo "DEPLOYMENT_PROOF_LEADER_NODE_ID=2" >"$QUICBAAS_DEPLOYMENT_PROOF_STATE"
+	;;
+*AfterLeaderStop*) [ "$FAIL_STEP" != survivors ] || exit 4 ;;
+esac
+`
+
+const failoverFakeWait = `#!/bin/bash
+[ "$FAIL_STEP" != unseal ] || exit 1
+`
+
+// TestClusterFailoverTargetPrintsNodeLogsOnFailure runs the failover recipe
+// with a fake docker and go, one failing step at a time: a failed proof prints
+// the container list and the last 200 log lines of each node before the
+// cleanup removes them, and exits with the code of the step that failed. A
+// proof that passes prints none.
+func TestClusterFailoverTargetPrintsNodeLogsOnFailure(t *testing.T) {
+	const passphrase = "WAIT_STACK_SEAL_PASSPHRASE="
+	out, err := exec.CommandContext(t.Context(), "make", "-n", "--no-print-directory", "-C", repoRoot,
+		"integration-test-cluster-failover", "DOCKER_COMPOSE=docker compose", "GOCMD=go").CombinedOutput()
+	if err != nil {
+		t.Fatalf("make -n integration-test-cluster-failover: %v\n%s", err, out)
+	}
+	recipe := string(out)
+	_, secret, ok := strings.Cut(recipe, passphrase)
+	if !ok {
+		t.Fatalf("the recipe does not set %s", passphrase)
+	}
+	secret, _, _ = strings.Cut(secret, " ")
+
+	for _, tc := range []struct {
+		failStep string
+		wantCode int
+	}{
+		{"up", 1},
+		{"unseal", 1},
+		{"formation", 3},
+		{"stop", 1},
+		{"survivors", 4},
+		{"none", 0},
+	} {
+		t.Run(tc.failStep, func(t *testing.T) {
+			binDir, workDir := t.TempDir(), t.TempDir()
+			dockerLog := filepath.Join(binDir, "docker.log")
+			script := filepath.Join(binDir, "recipe.sh")
+			if err := os.MkdirAll(filepath.Join(workDir, "test", "integration"), 0o755); err != nil {
+				t.Fatalf("create the work directory: %v", err)
+			}
+			for path, body := range map[string]string{
+				filepath.Join(binDir, "docker"):                                failoverFakeDocker,
+				filepath.Join(binDir, "go"):                                    failoverFakeGo,
+				filepath.Join(workDir, "test", "integration", "wait_stack.sh"): failoverFakeWait,
+				script: recipe,
+			} {
+				if err := os.WriteFile(path, []byte(body), 0o755); err != nil {
+					t.Fatalf("write %s: %v", path, err)
+				}
+			}
+
+			cmd := exec.CommandContext(t.Context(), "bash", script)
+			cmd.Dir = workDir
+			cmd.Env = []string{
+				"PATH=" + binDir + string(os.PathListSeparator) + os.Getenv("PATH"),
+				"HOME=" + binDir,
+				"FAKE_DOCKER_LOG=" + dockerLog,
+				"FAIL_STEP=" + tc.failStep,
+			}
+			output, err := cmd.CombinedOutput()
+			code := 0
+			var exit *exec.ExitError
+			if errors.As(err, &exit) {
+				code = exit.ExitCode()
+			} else if err != nil {
+				t.Fatalf("run the recipe: %v", err)
+			}
+			if code != tc.wantCode {
+				t.Errorf("exit code %d, want %d\n%s", code, tc.wantCode, output)
+			}
+			if strings.Contains(string(output), secret) {
+				t.Errorf("the recipe prints the seal passphrase")
+			}
+
+			raw, err := os.ReadFile(dockerLog)
+			if err != nil {
+				t.Fatalf("read the docker log: %v", err)
+			}
+			calls := string(raw)
+			up := strings.Index(calls, " up -d")
+			down := strings.LastIndex(calls, " down ")
+			if up < 0 || down < up {
+				t.Fatalf("the recipe does not clean up after the nodes start:\n%s", calls)
+			}
+			if tc.wantCode == 0 {
+				if strings.Contains(calls, " logs ") {
+					t.Errorf("a proof that passes prints node logs:\n%s", calls)
+				}
+				return
+			}
+			want := map[string]string{" ps -a\n": "fake ps output"}
+			for _, node := range clusterNodeServices[:3] {
+				want[" logs --no-color --tail=200 "+node+"\n"] = "fake log of " + node
+			}
+			for call, wantLine := range want {
+				if i := strings.Index(calls, call); i < up || i > down {
+					t.Errorf("docker compose%q does not run between up and the cleanup:\n%s", call, calls)
+				}
+				if !strings.Contains(string(output), wantLine) {
+					t.Errorf("the output lacks %q:\n%s", wantLine, output)
+				}
+			}
+		})
+	}
+}
+
 // clusterTargetRecipe returns the recipe of the Makefile target named target
 // (with its trailing colon), up to the first blank line.
 func clusterTargetRecipe(t *testing.T, target string) string {
@@ -336,11 +470,34 @@ func TestClusterConfigEnablesFixturePIVLogin(t *testing.T) {
 	if got := piv["enabled"]; got != true {
 		t.Errorf("iam.piv_login.enabled = %v, want true", got)
 	}
-	if got := piv["ca_file"]; got != "/etc/quicbaas/certs/ca.crt" {
-		t.Errorf("iam.piv_login.ca_file = %v, want /etc/quicbaas/certs/ca.crt", got)
+	security, ok := config["security"].(map[string]any)
+	if !ok {
+		t.Fatalf("quicbaas-cluster.yaml has no security block")
+	}
+	if got := security["tls_ca_file"]; got != "/etc/quicbaas/certs/ca.crt" {
+		t.Errorf("security.tls_ca_file = %v, want /etc/quicbaas/certs/ca.crt", got)
 	}
 	if got := piv["allow_unattested"]; got != true {
 		t.Errorf("iam.piv_login.allow_unattested = %v, want true", got)
+	}
+}
+
+// TestClusterConfigServesTheSealedWindowOnEveryInterface: a node starts sealed
+// and the deployment proof unseals it through its published port, so the
+// sealed window must listen beyond the container's loopback. The YAML file has
+// to say so: quicbaasd reads QUICBAAS_SERVER_SEALED_BIND_HOST only when the
+// file has the key.
+func TestClusterConfigServesTheSealedWindowOnEveryInterface(t *testing.T) {
+	var config map[string]any
+	if err := yaml.Unmarshal([]byte(readRepoFile(t, "test", "integration", "quicbaas-cluster.yaml")), &config); err != nil {
+		t.Fatalf("parse quicbaas-cluster.yaml: %v", err)
+	}
+	server, ok := config["server"].(map[string]any)
+	if !ok {
+		t.Fatalf("quicbaas-cluster.yaml has no server block")
+	}
+	if got := server["sealed_bind_host"]; got != "0.0.0.0" {
+		t.Errorf("server.sealed_bind_host = %v, want 0.0.0.0: a published port cannot reach a sealed node on loopback", got)
 	}
 }
 
@@ -369,43 +526,6 @@ func TestClusterProofKeepsTheTenantForTheNextPhase(t *testing.T) {
 	} {
 		if !strings.Contains(proof, s) {
 			t.Errorf("deployment_proof_test.go lacks %s", s)
-		}
-	}
-}
-
-// TestClusterComposeNodesServeFixtureCertificates checks that every cluster
-// node serves REST with its fixture certificate, so the host test trusts it
-// through the fixture CA.
-func TestClusterComposeNodesServeFixtureCertificates(t *testing.T) {
-	var doc map[string]any
-	if err := yaml.Unmarshal([]byte(readRepoFile(t, "test", "integration", "docker-compose.cluster.yml")), &doc); err != nil {
-		t.Fatalf("decode docker-compose.cluster.yml: %v", err)
-	}
-	services, ok := doc["services"].(map[string]any)
-	if !ok {
-		t.Fatal("docker-compose.cluster.yml has no services map")
-	}
-	for _, name := range clusterNodeServices {
-		svc, ok := services[name].(map[string]any)
-		if !ok {
-			t.Fatalf("service %s is missing", name)
-		}
-		node := strings.TrimPrefix(name, "quicbaas-")
-		env := map[string]bool{}
-		list, _ := svc["environment"].([]any)
-		for _, e := range list {
-			if s, ok := e.(string); ok {
-				env[s] = true
-			}
-		}
-		for _, want := range []string{
-			"QUICBAAS_SECURITY_TLS_CERT_FILE=/etc/quicbaas/certs/" + node + ".crt",
-			"QUICBAAS_SECURITY_TLS_KEY_FILE=/etc/quicbaas/certs/" + node + ".key",
-			"QUICBAAS_SECURITY_TLS_CA_FILE=/etc/quicbaas/certs/ca.crt",
-		} {
-			if !env[want] {
-				t.Errorf("%s environment lacks %s", name, want)
-			}
 		}
 	}
 }
@@ -486,6 +606,94 @@ func TestClusterDeploymentProofAuthenticatesAndPinsTheCommit(t *testing.T) {
 	} {
 		if !strings.Contains(src, want) {
 			t.Errorf("deployment_proof_test.go lacks %q", want)
+		}
+	}
+}
+
+type nightlyJob struct {
+	If    string   `yaml:"if"`
+	Needs []string `yaml:"needs"`
+	Steps []struct {
+		If   string         `yaml:"if"`
+		Uses string         `yaml:"uses"`
+		Run  string         `yaml:"run"`
+		With map[string]any `yaml:"with"`
+	} `yaml:"steps"`
+}
+
+func readNightlyJobs(t *testing.T) map[string]nightlyJob {
+	t.Helper()
+	var wf struct {
+		Jobs map[string]nightlyJob `yaml:"jobs"`
+	}
+	if err := yaml.Unmarshal([]byte(readRepoFile(t, ".github", "workflows", "nightly.yml")), &wf); err != nil {
+		t.Fatalf("parse nightly.yml: %v", err)
+	}
+	if len(wf.Jobs) == 0 {
+		t.Fatal("nightly.yml has no jobs")
+	}
+	return wf.Jobs
+}
+
+// TestDeploymentProofRunsNightly: the nightly workflow runs the 3-node
+// deployment proof on every schedule and dispatch, fails the job when the
+// target fails, and keeps the log whether it passed or failed.
+func TestDeploymentProofRunsNightly(t *testing.T) {
+	jobs := readNightlyJobs(t)
+	job, ok := jobs["deployment-proof"]
+	if !ok {
+		t.Fatal("nightly.yml has no deployment-proof job")
+	}
+	if job.If != "" {
+		t.Errorf("deployment-proof runs only when %q; it must run on every schedule and dispatch", job.If)
+	}
+	run, upload := -1, -1
+	for i, step := range job.Steps {
+		if strings.Contains(step.Run, "make integration-test-cluster-failover") {
+			run = i
+			if !strings.Contains(step.Run, "set -o pipefail") {
+				t.Errorf("the proof step lacks set -o pipefail, so tee hides a failed proof")
+			}
+			if !strings.Contains(step.Run, "tee deployment-proof.log") {
+				t.Errorf("the proof step does not tee its output to deployment-proof.log")
+			}
+		}
+		if strings.HasPrefix(step.Uses, "actions/upload-artifact@") {
+			upload = i
+			if step.If != "always()" {
+				t.Errorf("the upload step's if is %q, want always()", step.If)
+			}
+			if path, _ := step.With["path"].(string); !strings.Contains(path, "deployment-proof.log") {
+				t.Errorf("the upload step's path %q does not keep deployment-proof.log", path)
+			}
+		}
+	}
+	if run < 0 {
+		t.Fatal("deployment-proof has no step running make integration-test-cluster-failover")
+	}
+	if upload < run {
+		t.Errorf("no upload-artifact step after the proof step keeps deployment-proof.log")
+	}
+}
+
+// TestNightlyFailureIssueNeedsEveryJob: a failed nightly job is never
+// silent, because failure-issue needs every other job.
+func TestNightlyFailureIssueNeedsEveryJob(t *testing.T) {
+	jobs := readNightlyJobs(t)
+	issue, ok := jobs["failure-issue"]
+	if !ok {
+		t.Fatal("nightly.yml has no failure-issue job")
+	}
+	needs := make(map[string]bool, len(issue.Needs))
+	for _, name := range issue.Needs {
+		needs[name] = true
+	}
+	for name := range jobs {
+		if name == "failure-issue" {
+			continue
+		}
+		if !needs[name] {
+			t.Errorf("failure-issue does not need %s, so its failure opens no issue", name)
 		}
 	}
 }

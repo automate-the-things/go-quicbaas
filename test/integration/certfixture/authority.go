@@ -311,6 +311,45 @@ func (a *Authority) IssueClient(ctx context.Context, f ClientFixture) (*Issued, 
 	})
 }
 
+// WorkloadFixture describes a workload (service) credential: the mTLS
+// identity a service presents, such as an OCI registry client.
+type WorkloadFixture struct {
+	// Name is the service name: the subject common name and the SPIFFE
+	// ID's last segment.
+	Name string
+
+	// TenantID is the tenant the workload belongs to. It is required: a
+	// workload identity is tenant-scoped.
+	TenantID string
+
+	// ValidityDays is the leaf lifetime. Zero means DefaultValidityDays.
+	ValidityDays int
+}
+
+// IssueWorkload issues a workload credential through the product path. The
+// dual profile makes go-quicbaas stamp the service-kind SPIFFE ID
+// spiffe://<trust domain>/tenant/<tenant>/svc/<name>, which is the identity
+// the OCI registry's mTLS gate accepts; a login (client profile) credential
+// carries a user ID instead.
+func (a *Authority) IssueWorkload(ctx context.Context, f WorkloadFixture) (*Issued, error) {
+	if f.Name == "" {
+		return nil, ErrNoCommonName
+	}
+	if f.TenantID == "" {
+		return nil, &IssueError{CommonName: f.Name, Cause: ErrNoTenant}
+	}
+	if a.trustDomain == "" {
+		return nil, ErrNoTrustDomain
+	}
+	return a.issue(ctx, &xkmstransport.IssueCertificateRequest{
+		Profile:      ProfileDual,
+		CommonName:   f.Name,
+		Organization: a.organization,
+		ValidityDays: validity(f.ValidityDays),
+		TenantID:     f.TenantID,
+	})
+}
+
 // issue runs one request through the product's CA adapter and decodes what it
 // returns.
 func (a *Authority) issue(ctx context.Context, req *xkmstransport.IssueCertificateRequest) (*Issued, error) {

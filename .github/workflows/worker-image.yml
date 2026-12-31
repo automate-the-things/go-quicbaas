@@ -6,6 +6,11 @@ on:
     - cron: '0 3 * * *'
   # A dispatch builds the same locked versions; change versions.lock by PR.
   workflow_dispatch:
+    inputs:
+      move_current:
+        description: move current to this run's digest after both jobs succeed
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -33,7 +38,7 @@ jobs:
     env:
       IMAGE: quicbaas-software-factory-worker
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
@@ -249,7 +254,7 @@ jobs:
 
       - name: Upload the digest
         if: ${{ always() && steps.record.outcome == 'success' }}
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: worker-image-digest
           path: ${{ runner.temp }}/worker-image-digest.txt
@@ -298,11 +303,11 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
           { echo "ref=$REF"; echo "digest=$DIGEST"; } >> "$GITHUB_OUTPUT"
 
-  # Moves `current` to this run's digest, on a scheduled run only and after both jobs above succeed.
+  # Moves `current` to this run's digest, on a scheduled run or a dispatch with move_current set, and only after both jobs above succeed.
   move-current:
     name: Move current to the green nightly
     needs: [build-publish, post-digest]
-    if: ${{ github.event_name == 'schedule' && needs.build-publish.result == 'success' && needs.post-digest.result == 'success' }}
+    if: ${{ (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.move_current)) && needs.build-publish.result == 'success' && needs.post-digest.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

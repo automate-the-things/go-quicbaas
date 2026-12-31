@@ -24,6 +24,7 @@ import (
 
 	mcpgo "github.com/mark3labs/mcp-go/mcp"
 	mcpserver "github.com/mark3labs/mcp-go/server"
+	"github.com/mark3labs/mcp-go/server/servertest"
 
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
@@ -184,7 +185,9 @@ func TestTransport_MapToToolName(t *testing.T) {
 
 		// Cluster operations
 		{"quicbaas.Cluster", "Status", "quicbaas_cluster_status"},
-		{"quicbaas.Cluster", "AddNode", "quicbaas_cluster_add_node"},
+		{"quicbaas.Cluster", "Nodes", "quicbaas_cluster_status"},
+		{"quicbaas.Cluster", "AddNode", "quicbaas_add_node"},
+		{"quicbaas.Cluster", "RemoveNode", "quicbaas_remove_node"},
 
 		// KMS operations
 		{"quicbaas.KMS", "GenerateKey", "quicbaas_kms_generate_key"},
@@ -720,12 +723,14 @@ func TestRequestWithRetry_ContextEndsDuringBackoffKeepsLastError(t *testing.T) {
 	const attemptMsg = "shard-7 leader unreachable"
 
 	srv := mcpserver.NewMCPServer("TestServer", "1.0.0")
-	srv.AddTool(mcpgo.NewTool("quicbaas_kv_get"), func(context.Context, mcpgo.CallToolRequest) (*mcpgo.CallToolResult, error) {
+	// Register the tool under the name the transport routes KV/Get to, so
+	// the call reaches this handler and the retry loop runs.
+	srv.AddTool(mcpgo.NewTool(ToolName("quicbaas.KV", "Get")), func(context.Context, mcpgo.CallToolRequest) (*mcpgo.CallToolResult, error) {
 		res := mcpgo.NewToolResultError(attemptMsg)
 		res.StructuredContent = ToolError{Code: MCPServiceUnavailable}
 		return res, nil
 	})
-	httpSrv := mcpserver.NewTestStreamableHTTPServer(srv)
+	httpSrv := servertest.NewTestStreamableHTTPServer(srv)
 	defer httpSrv.Close()
 
 	tr, err := New(&transport.Config{

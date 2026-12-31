@@ -64,7 +64,7 @@ data:
 
     seal:
       enabled: true
-      strategy: passphrase
+      strategy: auto
 
     auth:
       enabled: true

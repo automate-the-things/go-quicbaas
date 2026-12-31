@@ -93,7 +93,7 @@ func newTriageRig(t *testing.T) *triageRig {
 	ctx := context.Background()
 	store := newTestStore(t)
 	binding := testBinding()
-	if err := store.PutBinding(ctx, testTenant, binding); err != nil {
+	if _, err := store.PutBinding(ctx, testTenant, binding); err != nil {
 		t.Fatalf("put binding: %v", err)
 	}
 	forge := newFakeForge()
@@ -129,15 +129,14 @@ func newTriageRig(t *testing.T) *triageRig {
 }
 
 // onSSH moves the project onto an ssh remote and pins the forge's host key on
-// the binding, which is the shape the burn-in node runs: the remote triage
-// could not clone at all before go-quicbaas#929.
+// the binding, so the triage clone has to authenticate.
 func (r *triageRig) onSSH() {
 	r.t.Helper()
 	project := testOrchProject()
 	project.Git.RepoURL = "ssh://git@forge.test:2022/acme/api.git"
 	r.project = project
 	r.binding.Forge.SSHHostKey = testSSHHostKey
-	if err := r.store.PutBinding(context.Background(), testTenant, r.binding); err != nil {
+	if _, err := r.store.PutBinding(context.Background(), testTenant, r.binding); err != nil {
 		r.t.Fatalf("put binding: %v", err)
 	}
 }
@@ -307,9 +306,9 @@ func TestTriageRunner_NotActionableCommentsAndLeavesItAlone(t *testing.T) {
 // The two checks that earn their keep
 // =============================================================================
 
-// TestTriageRunner_AlreadyDoneWorkIsNeverReady is the go-truststrap case: an
-// issue whose work is already present in the checkout must not reach a
-// worker, and the evidence must reach the issue.
+// TestTriageRunner_AlreadyDoneWorkIsNeverReady: an issue whose work is already
+// present in the checkout must not reach a worker, and the evidence must reach
+// the issue.
 func TestTriageRunner_AlreadyDoneWorkIsNeverReady(t *testing.T) {
 	tests := []struct {
 		name  string
@@ -451,7 +450,11 @@ func TestTriageRunner_NeverClosesAnIssue(t *testing.T) {
 
 // TestTriageRunner_AnUnreadableReplyIsNeverReady proves the safe direction:
 // every way of failing to understand the agent leaves the issue for a person,
-// and none of them applies the trigger label.
+// and none of them applies the trigger label. It also proves the charter's
+// demand for evidence is enforced: a declaration with no prose, a duplicate
+// of the issue itself, and a duplicate of an issue the pass never listed are
+// all set aside unposted. Small models produce each of those shapes, and a
+// person would have to undo every one that was posted.
 func TestTriageRunner_AnUnreadableReplyIsNeverReady(t *testing.T) {
 	tests := []struct {
 		name  string
@@ -473,6 +476,22 @@ func TestTriageRunner_AnUnreadableReplyIsNeverReady(t *testing.T) {
 			name:  "an empty reply",
 			reply: "",
 		},
+		{
+			name:  "a bare not-actionable",
+			reply: "SDLC-TRIAGE: not-actionable",
+		},
+		{
+			name:  "a bare needs-info",
+			reply: "SDLC-TRIAGE: needs-info",
+		},
+		{
+			name:  "a duplicate of itself",
+			reply: "Same thing.\n\nSDLC-TRIAGE-DUPLICATE: #301\nSDLC-TRIAGE: duplicate",
+		},
+		{
+			name:  "a duplicate of an unlisted issue",
+			reply: "Same thing.\n\nSDLC-TRIAGE-DUPLICATE: #999\nSDLC-TRIAGE: duplicate",
+		},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -483,51 +502,15 @@ func TestTriageRunner_AnUnreadableReplyIsNeverReady(t *testing.T) {
 			if err := rig.run(); err != nil {
 				t.Fatalf("run: %v", err)
 			}
-			if rig.hasLabel(301, rig.binding.Forge.TriggerLabel) {
-				t.Fatalf("an unreadable verdict must never be read as ready, got %v", rig.labels(301))
-			}
 			if got := rig.comments(301); len(got) != 0 {
 				t.Fatalf("a reply that is not a verdict writes nothing to the issue, got %v", got)
 			}
 			if got := rig.labels(301); len(got) != 0 {
-				t.Fatalf("a reply that is not a verdict labels nothing, got %v", got)
-			}
-			if !rig.audited("sdlc:triage_unusable") {
-				t.Fatal("setting a reply aside is recorded on the audit trail")
-			}
-		})
-	}
-}
-
-// TestTriageRunner_AVerdictWithoutEvidenceIsNotAVerdict proves the charter's
-// demand for evidence is enforced: a declaration with no prose, a duplicate
-// of the issue itself, and a duplicate of an issue the pass never listed are
-// all set aside unposted. Each is a shape the NPU model produced on go-luks2
-// on 2026-09-21 and a person then had to undo.
-func TestTriageRunner_AVerdictWithoutEvidenceIsNotAVerdict(t *testing.T) {
-	tests := map[string]string{
-		"a bare not-actionable":            "SDLC-TRIAGE: not-actionable",
-		"a bare needs-info":                "SDLC-TRIAGE: needs-info",
-		"a duplicate of itself":            "Same thing.\n\nSDLC-TRIAGE-DUPLICATE: #301\nSDLC-TRIAGE: duplicate",
-		"a duplicate of an unlisted issue": "Same thing.\n\nSDLC-TRIAGE-DUPLICATE: #999\nSDLC-TRIAGE: duplicate",
-	}
-	for name, reply := range tests {
-		t.Run(name, func(t *testing.T) {
-			rig := newTriageRig(t)
-			rig.forge.putIssue(301, "some issue")
-			rig.answers(reply)
-			if err := rig.run(); err != nil {
-				t.Fatalf("run: %v", err)
-			}
-			if got := rig.comments(301); len(got) != 0 {
-				t.Fatalf("nothing is posted for a reply without evidence, got %v", got)
-			}
-			if got := rig.labels(301); len(got) != 0 {
-				t.Fatalf("nothing is labelled for a reply without evidence, got %v", got)
+				t.Fatalf("a reply that is not a verdict labels nothing, not even the trigger label, got %v", got)
 			}
 			details, ok := rig.auditDetails("sdlc:triage_unusable")
 			if !ok || !strings.Contains(details, "issue=301") {
-				t.Fatalf("the audit trail names the issue set aside, got %q", details)
+				t.Fatalf("setting a reply aside is audited with the issue, got %q", details)
 			}
 		})
 	}
@@ -1397,18 +1380,15 @@ func TestTriageRunner_KeepsTheNarrowGrantInItsContainer(t *testing.T) {
 // The checkout's credentials — go-quicbaas#929
 // =============================================================================
 
-// TestTriageRunner_ClonesAnSSHRemoteItCanAuthenticate is the defect, reproduced
-// and fixed.
-//
-// The burn-in node's project is on an ssh remote. Triage was handed no agent —
-// deliberately, because it signs nothing — and an ssh clone is authenticated by
-// nothing else, so every sweep spawned a container, ran `git clone`, collected
-// "Permission denied (publickey)" and concluded: one wasted job every fifteen
-// minutes, and a capability that had never once run.
+// TestTriageRunner_ClonesAnSSHRemoteItCanAuthenticate: triage signs nothing,
+// but it still needs the agent, because an ssh clone is authenticated by
+// nothing else. Without it every sweep would spawn a container, run
+// `git clone`, collect "Permission denied (publickey)" and conclude, and
+// triage would never run on an ssh remote.
 //
 // The container in this rig REQUIRES the credential (fakeContainer.authenticate),
-// so this test fails on the code as it was and passes only when the checkout is
-// authenticated in the same way the delivery runner's is.
+// so this test passes only when the checkout is authenticated in the same way
+// the delivery runner's is.
 func TestTriageRunner_ClonesAnSSHRemoteItCanAuthenticate(t *testing.T) {
 	rig := newTriageRig(t)
 	rig.onSSH()
@@ -1564,6 +1544,13 @@ func triageRunFor(forge ForgeBackend, binding *ProjectBinding) *triageRun {
 // that opted in would have every not-actionable closed — including the ones
 // that are out of scope or waiting on a person, which are exactly the ones a
 // person still needs to see open.
+//
+// An issue left open must carry the escalated label, and a closed one must
+// not. An issue left open with NO factory label would be lost: the newest
+// comment is then triage's own, so spokenToSinceTriage rules it not a candidate
+// on every later pass, and it is invisible to the factory and unmarked for a
+// person. A closed issue also carrying "a person must look" is a contradiction
+// that puts it back in somebody's queue.
 func TestApplyNotActionable_ClosesOnlyWhenBothConditionsHold(t *testing.T) {
 	cases := []struct {
 		name      string
@@ -1580,6 +1567,7 @@ func TestApplyNotActionable_ClosesOnlyWhenBothConditionsHold(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			forge := newFakeForge()
 			binding := testBinding()
+			binding.Forge.Labels[LabelEscalated] = "factory:escalated"
 			binding.TriageMayClose = c.mayClose
 			issue := ForgeIssue{Number: 42, Title: "stale report"}
 			forge.issues[42] = &issue
@@ -1602,6 +1590,16 @@ func TestApplyNotActionable_ClosesOnlyWhenBothConditionsHold(t *testing.T) {
 			// never landed tells a person nothing about why.
 			if len(forge.comments[42]) != 1 {
 				t.Fatalf("the evidence comment must be posted in every case, got %d", len(forge.comments[42]))
+			}
+			if c.wantClose {
+				if len(forge.labelAdds) != 0 {
+					t.Fatalf("labels added = %v, want none on a closed issue", forge.labelAdds)
+				}
+				return
+			}
+			want := binding.Forge.Label(LabelEscalated)
+			if len(forge.labelAdds) != 1 || forge.labelAdds[0] != want {
+				t.Fatalf("labels added = %v, want exactly [%s] so a person can find it", forge.labelAdds, want)
 			}
 		})
 	}
@@ -1716,14 +1714,11 @@ func TestTriageAgent_AnUnreadableCatalogIsAnError(t *testing.T) {
 	}
 }
 
-// TestApplyNotActionable_AnOpenIssueNeverLeavesWithoutAState is the regression
-// that idled the fleet.
-//
-// A not-actionable verdict used to comment and stop, leaving the issue open
-// carrying NO factory label. Because the newest comment was then triage's own,
-// spokenToSinceTriage ruled it not a candidate on every later pass: invisible
-// to the factory and unmarked for a person. Measured on go-luks2 2026-09-16 —
-// five issues in that state and 34 hours of a fleet triaging nothing.
+// TestApplyNotActionable_AnOpenIssueNeverLeavesWithoutAState: a not-actionable
+// verdict that leaves the issue open must leave a factory label on it. The
+// newest comment is then triage's own, so spokenToSinceTriage rules the issue
+// not a candidate on every later pass; without a label it would be invisible to
+// the factory and unmarked for a person.
 func TestApplyNotActionable_AnOpenIssueNeverLeavesWithoutAState(t *testing.T) {
 	forge := newFakeForge()
 	binding := testBinding()
@@ -1898,15 +1893,13 @@ func TestTriageVerdictHead(t *testing.T) {
 	}
 }
 
-// TestHeadMovedSince_ReopensAParkedBacklog pins the rule that stopped the
-// fleet converging on having nothing to do.
+// TestHeadMovedSince_ReopensAParkedBacklog pins the rule that a merge makes a
+// parked issue a candidate again.
 //
 // A verdict of "blocked on another change" or "the prerequisite has not
 // landed" is an answer about a TREE, and a merge is exactly the event that
-// makes it wrong. Until this existed the only thing that could reopen a
-// parked issue was a person commenting on it, so thirteen go-luks2 issues
-// stayed parked while the factory merged a change to main and triage spun
-// every fifteen minutes finding nothing.
+// makes it wrong. If only a person's comment could reopen a parked issue, the
+// backlog would stay parked while the change it waits on is already on main.
 func TestHeadMovedSince_ReopensAParkedBacklog(t *testing.T) {
 	stamped := func(sha string) ForgeComment {
 		return ForgeComment{Body: "verdict\n<!-- " + triageCommentMarker + " " + triageHeadMarker + sha + " -->"}
@@ -1939,15 +1932,13 @@ func TestHeadMovedSince_ReopensAParkedBacklog(t *testing.T) {
 	}
 }
 
-// TestTriageRunner_AMergeReopensAParkedIssue is the fleet-level defect this
-// rule exists for.
+// TestTriageRunner_AMergeReopensAParkedIssue proves that rule through a whole
+// triage run.
 //
 // A parked issue is an answer about a TREE — "blocked on another change",
 // "the prerequisite has not landed" — and a merge is exactly the event that
-// makes it wrong. Before this, the only thing that could reopen one was a
-// person commenting, so thirteen go-luks2 issues stayed parked while the
-// factory merged to main, every project ran out of work, and triage spun
-// every fifteen minutes finding nothing to do.
+// makes it wrong. If only a person's comment could reopen one, a project would
+// run out of work with its backlog parked on changes that have landed.
 func TestTriageRunner_AMergeReopensAParkedIssue(t *testing.T) {
 	rig := newTriageRig(t)
 	// No escalated label: the default fixture displays none, so the verdict
@@ -1988,18 +1979,16 @@ func TestTriageRunner_AMergeReopensAParkedIssue(t *testing.T) {
 // TestTriageRunner_AVerdictReplacesThePreviousDisposition proves an issue
 // carries one answer, not a pile of them.
 //
-// Each disposition only ever ADDED its label, so an issue judged escalated
-// after being asked for information ended up carrying both — two
-// contradictory answers, and an operator scanning the queue cannot tell which
-// is current. Six of eleven open go-luks2 issues were in that state after one
-// re-triage pass.
+// A disposition that only ADDED its label would leave an issue judged
+// escalated after being asked for information carrying both: two contradictory
+// answers, and an operator scanning the queue cannot tell which is current.
 func TestTriageRunner_AVerdictReplacesThePreviousDisposition(t *testing.T) {
 	rig := newTriageRig(t)
 	// The default fixture declares no escalated label; this test is about two
 	// dispositions colliding, so it needs both declared — and the runner
 	// reloads the binding from the STORE, so the store is what must change.
 	rig.binding.Forge.Labels[LabelEscalated] = "factory:escalated"
-	if err := rig.store.PutBinding(context.Background(), testTenant, rig.binding); err != nil {
+	if _, err := rig.store.PutBinding(context.Background(), testTenant, rig.binding); err != nil {
 		t.Fatalf("put binding: %v", err)
 	}
 	escalated := rig.binding.Forge.Label(LabelEscalated)

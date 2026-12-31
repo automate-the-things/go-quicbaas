@@ -23,8 +23,8 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
+	xkmstransport "github.com/jeremyhahn/go-xkms/sdk/go/transport"
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/api"
@@ -93,7 +93,7 @@ func TestXKMSBackend_NativeSystemKeyNeverResolvesAsTenantKey(t *testing.T) {
 	require.NoError(t, err)
 	const planted = "qbx.dGVuYW50L2FjbWUvaw"
 	require.Equal(t, "tenant/acme/k", keyIDFromXKMSName(planted))
-	_, err = svc.GenerateKey(ctx, &transport.GenerateKeyRequest{
+	_, err = svc.GenerateKey(ctx, &xkmstransport.GenerateKeyRequest{
 		KeyID: planted, Backend: "software", KeyType: "signing", Algorithm: "ed25519",
 	})
 	require.NoError(t, err)
@@ -143,7 +143,7 @@ func TestXKMSBackend_NativeSystemKeyNeverResolvesAsTenantKey(t *testing.T) {
 	// Delete releases the name: a later native key under it is not the
 	// deleted tenant key.
 	require.NoError(t, kb2.DeleteKey(ctx, "tenant/beta/k"))
-	_, err = svc.GenerateKey(ctx, &transport.GenerateKeyRequest{
+	_, err = svc.GenerateKey(ctx, &xkmstransport.GenerateKeyRequest{
 		KeyID: xkmsKeyName("tenant/beta/k"), Backend: "software", KeyType: "signing", Algorithm: "ed25519",
 	})
 	require.NoError(t, err)
@@ -466,14 +466,16 @@ func TestXKMSBackend_OwnershipRollbackSurvivesRequestCancellation(t *testing.T) 
 			var calls int
 			var gotErr error
 			var hasDeadline bool
-			kb.deleteKey = func(ctx context.Context, attrs *xkmssdk.KeyAttributes) error {
+			orig := deleteXKMSKey
+			t.Cleanup(func() { deleteXKMSKey = orig })
+			deleteXKMSKey = func(ctx context.Context, attrs *xkmssdk.KeyAttributes) error {
 				calls++
 				gotErr = ctx.Err()
 				_, hasDeadline = ctx.Deadline()
 				if err := ctx.Err(); err != nil {
 					return err
 				}
-				return dbxkms.DeleteKey(ctx, attrs)
+				return orig(ctx, attrs)
 			}
 
 			if tc.setup != nil {
@@ -1020,7 +1022,7 @@ func TestXKMSBackend_VerifyRefusesNativeSigningKey(t *testing.T) {
 
 	svc, err := xkmssdk.Get()
 	require.NoError(t, err)
-	_, err = svc.GenerateKey(ctx, &transport.GenerateKeyRequest{
+	_, err = svc.GenerateKey(ctx, &xkmstransport.GenerateKeyRequest{
 		KeyID: xkmsKeyName(id), Backend: "software", KeyType: "signing", Algorithm: "ed25519",
 	})
 	require.NoError(t, err)
@@ -1372,4 +1374,92 @@ func TestXKMSBackend_DeleteKey_MaterialReadFailureKeepsOwnership(t *testing.T) {
 	require.Equal(t, []byte("still mine"), pt)
 	require.NoError(t, kbR.DeleteKey(ctx, id))
 	requireNoXKMSKey(t, ctx, kbR, store, id, AlgAES256GCM)
+}
+
+// TestXKMSBackend_SignerReadFailureNamesNoOperation: signing, verification and
+// public-key export read a key's signer through one path, so a failed read
+// names that path and not one of the operations.
+func TestXKMSBackend_SignerReadFailureNamesNoOperation(t *testing.T) {
+	ctx := context.Background()
+	store, keyStorage := newFailMaterialGetXKMS(t)
+	kb := newOwnerTestBackend(t, ctx, store)
+	for _, id := range []string{"signer-read-k", "tenant/acme/signer-read-k"} {
+		t.Run(id, func(t *testing.T) {
+			_, err := kb.CreateKey(ctx, kb.algorithmToKeyAttributes(id, AlgECDSAP256))
+			require.NoError(t, err)
+
+			keyStorage.fail.Store(true)
+			t.Cleanup(func() { keyStorage.fail.Store(false) })
+			_, err = kb.ownedXKMSSigner(ctx, id, AlgECDSAP256)
+			var signerErr *api.SignerRetrievalError
+			require.ErrorAs(t, err, &signerErr)
+			require.Contains(t, err.Error(), "XKMSBackend.signer")
+			require.NotContains(t, err.Error(), "SignPSS")
+		})
+	}
+}
+
+// TestXKMSBackend_KeyDeletionsUseOnePath: every deletion of key material goes
+// through deleteXKMSKey, names this backend, and reports a failure.
+func TestXKMSBackend_KeyDeletionsUseOnePath(t *testing.T) {
+	ctx := context.Background()
+	deleteErr := errors.New("injected delete failure")
+	recordErr := errors.New("injected record failure")
+	cases := []struct {
+		name string
+		run  func(kb *XKMSBackend, id string) error
+		// wantCN is the service key ID whose material is deleted.
+		wantCN func(kb *XKMSBackend, id string) string
+	}{
+		{
+			name:   "base key",
+			run:    func(kb *XKMSBackend, id string) error { return kb.DeleteKey(ctx, id) },
+			wantCN: func(_ *XKMSBackend, id string) string { return id },
+		},
+		{
+			name: "rotated version",
+			run: func(kb *XKMSBackend, id string) error {
+				if _, err := kb.RotateKey(ctx, id); err != nil {
+					return err
+				}
+				return kb.deleteXKMSKeyVersions(ctx, id, AlgAES256GCM)
+			},
+			wantCN: func(kb *XKMSBackend, id string) string { return kb.buildVersionedKeyID(id, 2) },
+		},
+		{
+			name: "unclaimed key",
+			run: func(kb *XKMSBackend, id string) error {
+				return kb.rollbackUnclaimedXKMSKey(ctx, kb.xkmsKeyAttributes(id, AlgAES256GCM), recordErr)
+			},
+			wantCN: func(_ *XKMSBackend, id string) string { return id },
+		},
+		{
+			name: "unrecorded version",
+			run: func(kb *XKMSBackend, id string) error {
+				return kb.rollbackUnrecordedXKMSVersion(ctx, kb.xkmsKeyAttributes(id, AlgAES256GCM), recordErr)
+			},
+			wantCN: func(_ *XKMSBackend, id string) string { return id },
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			store := newKeyNameGuardXKMS(t)
+			kb := newOwnerTestBackend(t, ctx, store)
+			const id = "tenant/acme/one-path-k"
+			_, err := kb.CreateKey(ctx, kb.algorithmToKeyAttributes(id, AlgAES256GCM))
+			require.NoError(t, err)
+
+			var deleted []string
+			orig := deleteXKMSKey
+			t.Cleanup(func() { deleteXKMSKey = orig })
+			deleteXKMSKey = func(_ context.Context, attrs *xkmssdk.KeyAttributes) error {
+				require.Equal(t, string(config.BackendTypeSoftware), attrs.Backend)
+				deleted = append(deleted, attrs.CN)
+				return deleteErr
+			}
+
+			require.ErrorIs(t, tc.run(kb, id), deleteErr)
+			require.Equal(t, []string{xkmsKeyName(tc.wantCN(kb, id))}, deleted)
+		})
+	}
 }

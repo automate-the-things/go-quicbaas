@@ -37,7 +37,7 @@ func TestRootCommandUsage(t *testing.T) {
 
 	// Verify help text contains expected content
 	assert.Contains(t, output, "quicbaas", "Help should contain command name")
-	assert.Contains(t, output, "high-performance, distributed key-value database", "Help should contain description")
+	assert.Contains(t, output, "command-line client for the QuicBaaS multi-model distributed", "Help should contain description")
 	assert.Contains(t, output, "--config", "Help should contain config flag")
 	assert.Contains(t, output, "--log-level", "Help should contain log-level flag")
 	assert.Contains(t, output, "--fips", "Help should contain fips flag")

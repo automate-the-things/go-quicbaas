@@ -26,6 +26,8 @@ import (
 	"math/big"
 	"net"
 	"net/http"
+	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -150,6 +152,87 @@ func TestSecurityBarrier_QUIC_BarrierStatusReachesUDPOnlyHTTP3Listener(t *testin
 	}
 	if got := statusHits.Load(); got != 1 {
 		t.Errorf("server saw %d GET /v1/barrier/status requests, want 1", got)
+	}
+}
+
+// TestSecurityBarrier_QUIC_QuorumFieldsRoundTripOverHTTP3 drives the real
+// QUIC SDK path (HTTP/3 over a UDP-only listener) and checks the share-free
+// barrier fields survive it: status shamir_threshold/shamir_total and the
+// rekey and recovery share_count.
+func TestSecurityBarrier_QUIC_QuorumFieldsRoundTripOverHTTP3(t *testing.T) {
+	var paths sync.Map
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /health", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})
+	mux.HandleFunc("/v1/barrier/", func(w http.ResponseWriter, r *http.Request) {
+		if r.ProtoMajor != 3 {
+			t.Errorf("%s %s protocol: got %s, want HTTP/3", r.Method, r.URL.Path, r.Proto)
+		}
+		paths.Store(r.URL.Path, true)
+		w.Header().Set("Content-Type", "application/json")
+		var body any
+		switch {
+		case r.URL.Path == "/v1/barrier/status":
+			body = qrdbtransport.BarrierStatusResponse{
+				Sealed: true, Strategy: "shamir", ShamirThreshold: 2, ShamirTotal: 3,
+			}
+		case strings.Contains(r.URL.Path, "rekey"):
+			body = qrdbtransport.BarrierRekeyResponse{Threshold: 2, TotalShares: 3, ShareCount: 3}
+		case strings.Contains(r.URL.Path, "recovery"):
+			body = qrdbtransport.BarrierRecoveryKeysResponse{Threshold: 2, Total: 4, ShareCount: 4}
+		default:
+			t.Errorf("unexpected barrier request %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(body)
+	})
+
+	cert := h3BarrierTestCert(t)
+	addr := startUDPOnlyHTTP3Server(t, cert, mux)
+
+	roots := x509.NewCertPool()
+	roots.AddCert(cert.Leaf)
+	c, err := NewClient(addr,
+		WithQUIC(),
+		WithTLSConfig(&tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS13}),
+	)
+	if err != nil {
+		t.Fatalf("NewClient over QUIC: %v", err)
+	}
+	t.Cleanup(func() { _ = c.Close() })
+
+	barrier, err := c.Security().Barrier()
+	if err != nil {
+		t.Fatalf("Security().Barrier(): %v", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	status, err := barrier.BarrierStatus(ctx)
+	if err != nil {
+		t.Fatalf("BarrierStatus over QUIC: %v", err)
+	}
+	if status.ShamirThreshold != 2 || status.ShamirTotal != 3 {
+		t.Errorf("BarrierStatus quorum: got %d of %d, want 2 of 3", status.ShamirThreshold, status.ShamirTotal)
+	}
+
+	rekey, err := barrier.BarrierRekey(ctx, &qrdbtransport.BarrierRekeyRequest{Threshold: 2, Total: 3})
+	if err != nil {
+		t.Fatalf("BarrierRekey over QUIC: %v", err)
+	}
+	if rekey.Threshold != 2 || rekey.TotalShares != 3 || rekey.ShareCount != 3 {
+		t.Errorf("BarrierRekey: got %+v, want 2 of 3 with share_count 3", rekey)
+	}
+
+	rec, err := barrier.BarrierGenerateRecoveryKeys(ctx,
+		&qrdbtransport.BarrierGenerateRecoveryKeysRequest{Threshold: 2, Total: 4})
+	if err != nil {
+		t.Fatalf("BarrierGenerateRecoveryKeys over QUIC: %v", err)
+	}
+	if rec.Threshold != 2 || rec.Total != 4 || rec.ShareCount != 4 {
+		t.Errorf("BarrierGenerateRecoveryKeys: got %+v, want 2 of 4 with share_count 4", rec)
 	}
 }
 

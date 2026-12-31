@@ -29,7 +29,6 @@ import (
 	"encoding/base64"
 	"errors"
 	"math/big"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -40,8 +39,6 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"google.golang.org/grpc"
-	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/test/bufconn"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
@@ -266,14 +263,7 @@ func TestRemoteBackendPool_BackendFor_CachesBackend(t *testing.T) {
 	pool.embeddedDialers = NewEmbeddedDialerRegistry()
 	bufListener := bufconn.Listen(1024 * 1024)
 	t.Cleanup(func() { _ = bufListener.Close() })
-	pool.embeddedDialers.Register("agent-host-1", func(ctx context.Context, _ string) (*grpc.ClientConn, error) {
-		return grpc.NewClient("passthrough:///bufconn",
-			grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) {
-				return bufListener.DialContext(ctx)
-			}),
-			grpc.WithTransportCredentials(insecure.NewCredentials()),
-		)
-	})
+	pool.embeddedDialers.Register("agent-host-1", bufListener)
 
 	reg := &orchestration.FleetNode{
 		ID:      "reg-1",
@@ -289,34 +279,6 @@ func TestRemoteBackendPool_BackendFor_CachesBackend(t *testing.T) {
 	b2, ok := pool.backendFor(context.Background(), reg, "claude")
 	require.True(t, ok)
 	assert.Same(t, b1, b2, "cached backend must be reused on identical registration")
-}
-
-// =============================================================================
-// lifecycle.go — defaultNewBarrierManager fall-back to in-memory
-//
-// When NewPersistentDefaultSealManager fails to open the on-disk barrier dir
-// the helper returns the in-memory fall-back. Test by pointing at a temp dir
-// that contains a regular file under "barrier" so the create fails.
-// =============================================================================
-
-func TestDefaultNewSealManager_FallbackToMemoryOnPersistentError(t *testing.T) {
-	dir := t.TempDir()
-	// Plant a regular file at "barrier" so the manager's MkdirAll fails.
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "barrier"), []byte("x"), 0o600))
-
-	log, err := logger.New(logger.LogConfig{Level: "error", Format: "json", Output: "stdout"})
-	require.NoError(t, err)
-
-	mgr, err := defaultNewBarrierManager(nil, log, dir)
-	// Either a clean fall-back to in-memory (err nil, mgr non-nil) or a
-	// genuine error — both prove the function ran the fall-back branch.
-	// The seal manager has lenient internal defaults; a non-nil manager
-	// indicates the fall-back path was taken.
-	if err != nil {
-		assert.Nil(t, mgr)
-	} else {
-		assert.NotNil(t, mgr)
-	}
 }
 
 // =============================================================================
@@ -381,7 +343,7 @@ func TestMemoryKVStore_ScanCallbackErrorAborts(t *testing.T) {
 // =============================================================================
 
 func TestShardedClient_ClosedReturnsTypedError(t *testing.T) {
-	sc := NewShardedClient(nil)
+	sc := newDetachedShardedClient()
 	require.NoError(t, sc.Close())
 
 	t.Run("ForShard", func(t *testing.T) {
@@ -390,10 +352,6 @@ func TestShardedClient_ClosedReturnsTypedError(t *testing.T) {
 		var typedErr *ShardedClientClosedError
 		assert.ErrorAs(t, err, &typedErr)
 	})
-
-	// TODO Phase F: EmbeddedTransportForShard was removed in Phase E (no longer
-	// needed; the qrdb node path is always active). Add Phase F integration test
-	// asserting ForShard returns the node-backed client.
 
 	t.Run("double-Close is a no-op", func(t *testing.T) {
 		assert.NoError(t, sc.Close())

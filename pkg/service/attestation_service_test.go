@@ -15,6 +15,7 @@ package service
 
 import (
 	"context"
+	"crypto"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -22,11 +23,16 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	stderrors "errors"
+	"fmt"
 	"math/big"
 	"testing"
 	"time"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+
 	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
+	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
 // =============================================================================
@@ -588,12 +594,199 @@ func TestAttestationService_AttestContainer(t *testing.T) {
 	})
 }
 
+// TestAttestationService_AttestContainer_TenantGetsNoNodeLog pins that a
+// tenant caller never receives the node-wide measurement log (it records
+// every tenant's launches), while a caller with no tenant keeps it, and that
+// the attestor's response is not mutated.
+func TestAttestationService_AttestContainer_TenantGetsNoNodeLog(t *testing.T) {
+	newStub := func() *stubAttestor {
+		return &stubAttestor{
+			response: &AttestContainerResponse{
+				Attested: true,
+				MeasurementLog: []orchestration.MeasurementLogEntry{
+					{Sequence: 0, Kind: orchestration.MeasurementLogAnchor},
+					{Sequence: 1, Kind: orchestration.MeasurementLogLaunch, Image: "other-tenant/app@sha256:abc"},
+				},
+			},
+		}
+	}
+	req := &AttestContainerRequest{Image: "alpine@sha256:abc"}
+
+	t.Run("TenantCaller", func(t *testing.T) {
+		stub := newStub()
+		svc := NewAttestationService(nil, stub)
+		resp, err := svc.AttestContainer(tenantctx.WithTenant(t.Context(), "acme"), req)
+		if err != nil {
+			t.Fatalf("AttestContainer: %v", err)
+		}
+		if resp.MeasurementLog != nil {
+			t.Fatalf("tenant response carries %d node log entries, want none", len(resp.MeasurementLog))
+		}
+		if !resp.Attested {
+			t.Fatal("tenant response lost Attested")
+		}
+		if got := len(stub.response.MeasurementLog); got != 2 {
+			t.Fatalf("attestor's response mutated: %d entries, want 2", got)
+		}
+	})
+
+	t.Run("NoTenantCaller", func(t *testing.T) {
+		svc := NewAttestationService(nil, newStub())
+		resp, err := svc.AttestContainer(t.Context(), req)
+		if err != nil {
+			t.Fatalf("AttestContainer: %v", err)
+		}
+		if resp.MeasurementLog != nil {
+			t.Fatalf("unbound response carries %d node log entries, want none", len(resp.MeasurementLog))
+		}
+	})
+
+	t.Run("IdentityOnly", func(t *testing.T) {
+		svc := NewAttestationService(nil, newStub())
+		ctx := qrdbsdk.WithIdentity(t.Context(), &qrdbsdk.Identity{Subject: "u", TenantID: "acme"})
+		resp, err := svc.AttestContainer(ctx, req)
+		if err != nil {
+			t.Fatalf("AttestContainer: %v", err)
+		}
+		if resp.MeasurementLog != nil {
+			t.Fatalf("identity-only response carries %d node log entries, want none", len(resp.MeasurementLog))
+		}
+	})
+
+	t.Run("SystemCaller", func(t *testing.T) {
+		svc := NewAttestationService(nil, newStub())
+		resp, err := svc.AttestContainer(tenantctx.WithSystem(t.Context()), req)
+		if err != nil {
+			t.Fatalf("AttestContainer: %v", err)
+		}
+		if got := len(resp.MeasurementLog); got != 2 {
+			t.Fatalf("system response has %d log entries, want 2", got)
+		}
+	})
+}
+
 func TestNewRuntimeContainerAttestor_NilRuntime(t *testing.T) {
 	// A nil runtime must yield a nil attestor so callers can pass an
 	// optional runtime straight through and inherit the not-configured
 	// contract.
 	if attestor := NewRuntimeContainerAttestor(nil); attestor != nil {
 		t.Fatalf("expected nil, got %T", attestor)
+	}
+}
+
+// attestRuntime is an attesting runtime that records the specifications it is
+// asked to attest and answers with a fixed error, or with evidence that
+// carries a nonce of its own.
+type attestRuntime struct {
+	orchestration.ContainerRuntime
+	specs []*orchestration.ContainerSpec
+	err   error
+}
+
+func (*attestRuntime) TrustCapabilities() orchestration.TrustCapabilities {
+	return orchestration.TrustCapabilities{}
+}
+
+func (r *attestRuntime) Attest(_ context.Context, spec *orchestration.ContainerSpec, id string) (*orchestration.ContainerAttestation, error) {
+	r.specs = append(r.specs, spec)
+	if r.err != nil {
+		return nil, r.err
+	}
+	return &orchestration.ContainerAttestation{
+		ContainerID: id,
+		Image:       spec.Image,
+		TrustLevel:  spec.TrustLevel,
+		Nonce:       []byte("runtime-nonce"),
+	}, nil
+}
+
+// TestRuntimeContainerAttestor_Nonce pins that a request naming a nonce is
+// refused as not supported before the runtime is asked, because the runtime
+// makes its own, and that a request without one is attested as before.
+func TestRuntimeContainerAttestor_Nonce(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		nonce   []byte
+		refused bool
+	}{
+		{name: "NoNonce", nonce: nil},
+		{name: "EmptyNonce", nonce: []byte{}},
+		{name: "CallerNonce", nonce: []byte("caller-nonce"), refused: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rt := &attestRuntime{}
+			svc := NewAttestationService(nil, NewRuntimeContainerAttestor(rt))
+			resp, err := svc.AttestContainer(t.Context(), &AttestContainerRequest{
+				ContainerID: "container-1", Image: "alpine@" + imageTestDigest, Nonce: tc.nonce,
+			})
+			if !tc.refused {
+				if err != nil {
+					t.Fatalf("AttestContainer: %v", err)
+				}
+				if string(resp.Nonce) != "runtime-nonce" {
+					t.Errorf("nonce = %q, want the runtime's own", resp.Nonce)
+				}
+				if len(rt.specs) != 1 {
+					t.Errorf("runtime was asked %d times, want 1", len(rt.specs))
+				}
+				return
+			}
+			if !stderrors.Is(err, ErrAttestationNonceUnsupported) {
+				t.Fatalf("error %v is not ErrAttestationNonceUnsupported (response %+v)", err, resp)
+			}
+			var qbErr *errors.QBError
+			if !stderrors.As(err, &qbErr) || qbErr.Code != errors.ErrUnimplemented {
+				t.Errorf("error %v does not carry ErrUnimplemented", err)
+			}
+			if len(rt.specs) != 0 {
+				t.Errorf("runtime was asked %d times, want 0", len(rt.specs))
+			}
+		})
+	}
+}
+
+// TestRuntimeContainerAttestor_ErrorKinds pins that an error of the runtime
+// keeps its kind in the code every transport maps, that a failure the caller
+// cannot act on stays internal, and that the cause can still be recognised.
+func TestRuntimeContainerAttestor_ErrorKinds(t *testing.T) {
+	coded := &errors.QBError{Code: errors.ErrNotFound, Op: "ReferencePCRs", Err: stderrors.New("no such reference values")}
+	unknown := stderrors.New("quote device failed")
+	tenant := &errors.QBError{Code: errors.ErrForbidden, Op: "ReferencePCRs", Err: &tenantctx.MissingTenantError{Operation: "ReferencePCRs"}}
+
+	for _, tc := range []struct {
+		name  string
+		err   error
+		cause error
+		want  errors.ErrorCode
+	}{
+		{"NotFound", &orchestration.ContainerNotFoundError{ContainerID: "c1"}, orchestration.ErrContainerNotFound, errors.ErrNotFound},
+		{"NotSupportedByBackend", &orchestration.UnsupportedOperationError{Backend: "b", Operation: "attest"}, orchestration.ErrUnsupportedOperation, errors.ErrUnimplemented},
+		{"NotSupported", fmt.Errorf("attest: %w", stderrors.ErrUnsupported), stderrors.ErrUnsupported, errors.ErrUnimplemented},
+		{"AttestationUnavailable", &orchestration.AttestationUnavailableError{Reason: "no TPM"}, orchestration.ErrAttestationUnavailable, errors.ErrUnavailable},
+		{"RuntimeUnavailable", &orchestration.ContainerRuntimeNotAvailableError{Message: "none"}, orchestration.ErrContainerRuntimeNotAvailable, errors.ErrUnavailable},
+		{"PCRBankUnavailable", &orchestration.PCRBankUnavailableError{Requested: "sha512"}, orchestration.ErrPCRBankUnavailable, errors.ErrUnavailable},
+		{"InvalidArgument", &orchestration.InputValidationError{Field: "image", Message: "bad"}, orchestration.ErrInvalidInput, errors.ErrInvalidInput},
+		{"ImageNotPinned", &orchestration.ImageNotPinnedError{Image: "alpine"}, orchestration.ErrImageNotPinned, errors.ErrInvalidInput},
+		{"ReferenceBankUncovered", &orchestration.ReferenceBankUncoveredError{ReferenceValues: "golden", Bank: crypto.SHA256}, orchestration.ErrReferenceBankUncovered, errors.ErrInvalidInput},
+		{"CodedError", fmt.Errorf("attest: %w", coded), coded, errors.ErrNotFound},
+		{"TenantRefusal", tenant, tenant, errors.ErrForbidden},
+		{"HostNotVerified", &orchestration.HostAppraisalError{Image: "alpine"}, orchestration.ErrHostNotVerified, errors.ErrInternal},
+		{"Unknown", unknown, unknown, errors.ErrInternal},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			svc := NewAttestationService(nil, NewRuntimeContainerAttestor(&attestRuntime{err: tc.err}))
+			_, err := svc.AttestContainer(t.Context(), &AttestContainerRequest{ContainerID: "c1", Image: "alpine@" + imageTestDigest})
+			var qbErr *errors.QBError
+			if !stderrors.As(err, &qbErr) {
+				t.Fatalf("error %v (%T) is not a *errors.QBError", err, err)
+			}
+			if qbErr.Code != tc.want {
+				t.Errorf("code = %v, want %v", qbErr.Code, tc.want)
+			}
+			if !stderrors.Is(err, tc.cause) {
+				t.Errorf("error %v does not wrap %v", err, tc.cause)
+			}
+		})
 	}
 }
 

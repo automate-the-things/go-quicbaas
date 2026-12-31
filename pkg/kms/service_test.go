@@ -113,7 +113,39 @@ func TestNewKMSService_WithKeyCache(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, manager)
 	assert.True(t, manager.cacheKeyMaterial)
-	assert.NotNil(t, manager.cache)
+	require.NotNil(t, manager.cache)
+	assert.Equal(t, KeyCacheOptions{
+		DefaultTTL:      DefaultCacheTTL,
+		MaxTTL:          DefaultMaxTTL,
+		MaxEntries:      DefaultMaxEntries,
+		CleanupInterval: DefaultCleanupInterval,
+		MaxKeySize:      1024 * 1024,
+	}, manager.cache.opts)
+}
+
+// TestKMSService_KeyCacheStaysEmpty tests that no key operation puts key
+// material in the key cache or looks for it there.
+func TestKMSService_KeyCacheStaysEmpty(t *testing.T) {
+	manager, err := NewKMSService(&KMSServiceOptions{
+		Registry:         registryWithBackend(NewMockBackend()),
+		CacheKeyMaterial: true,
+	})
+	require.NoError(t, err)
+	defer manager.Close()
+
+	ctx := context.Background()
+	const keyID = "uncached-key"
+	_, err = manager.GenerateKey(ctx, testKeyAttrs(keyID, AlgAES256GCM))
+	require.NoError(t, err)
+
+	encrypted, err := manager.Encrypt(ctx, keyID, []byte("plaintext"), nil)
+	require.NoError(t, err)
+	require.NotNil(t, encrypted)
+
+	_, err = manager.GetKey(ctx, keyID)
+	require.NoError(t, err)
+
+	assert.Equal(t, CacheStats{}, manager.cache.Stats())
 }
 
 // TestNewKMSService_WithCustomKeyStore tests manager with custom key store.
@@ -162,7 +194,8 @@ func TestNewKMSService_NilRegistry(t *testing.T) {
 	manager, err := NewKMSService(opts)
 	require.Error(t, err)
 	assert.Nil(t, manager)
-	assert.Contains(t, err.Error(), "Registry is required")
+	assert.Contains(t, err.Error(), "registry is required")
+	assert.ErrorIs(t, err, ErrRegistryRequired)
 }
 
 // TestNewKMSService_EmptyRegistry tests error when registry has no backends.
@@ -174,7 +207,8 @@ func TestNewKMSService_EmptyRegistry(t *testing.T) {
 	manager, err := NewKMSService(opts)
 	require.Error(t, err)
 	assert.Nil(t, manager)
-	assert.Contains(t, err.Error(), "Registry must contain at least one backend")
+	assert.Contains(t, err.Error(), "registry must contain at least one backend")
+	assert.ErrorIs(t, err, ErrRegistryEmpty)
 }
 
 // TestNewKMSService_InvalidAlgorithm tests error with invalid default algorithm.
@@ -304,7 +338,7 @@ func TestKMSService_ImportKey_Success(t *testing.T) {
 	keyID := "imported-key-1"
 	material := make([]byte, 32) // 256-bit key
 
-	result, err := manager.ImportKey(ctx, keyID, material, AlgAES256GCM)
+	result, err := manager.ImportKey(ctx, keyID, material, AlgAES256GCM, false)
 	require.NoError(t, err)
 	require.NotNil(t, result)
 
@@ -332,7 +366,7 @@ func TestKMSService_ImportKey_EmptyMaterial(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			result, err := manager.ImportKey(ctx, keyID, tt.material, AlgAES256GCM)
+			result, err := manager.ImportKey(ctx, keyID, tt.material, AlgAES256GCM, false)
 			require.Error(t, err)
 			assert.Nil(t, result)
 			assert.Contains(t, err.Error(), "key material cannot be empty")
@@ -349,7 +383,7 @@ func TestKMSService_ImportKey_EmptyKeyID(t *testing.T) {
 	ctx := context.Background()
 	material := make([]byte, 32)
 
-	result, err := manager.ImportKey(ctx, "", material, AlgAES256GCM)
+	result, err := manager.ImportKey(ctx, "", material, AlgAES256GCM, false)
 	require.Error(t, err)
 	assert.Nil(t, result)
 	assert.Contains(t, err.Error(), "keyID cannot be empty")
@@ -365,7 +399,7 @@ func TestKMSService_ImportKey_InvalidAlgorithm(t *testing.T) {
 	keyID := "imported-key-invalid-alg"
 	material := make([]byte, 32)
 
-	result, err := manager.ImportKey(ctx, keyID, material, "INVALID-ALG")
+	result, err := manager.ImportKey(ctx, keyID, material, "INVALID-ALG", false)
 	require.Error(t, err)
 	assert.Nil(t, result)
 	assert.Contains(t, err.Error(), "unsupported algorithm")
@@ -382,7 +416,7 @@ func TestKMSService_ImportKey_ContextCancelled(t *testing.T) {
 
 	keyID := "imported-key-cancelled"
 	material := make([]byte, 32)
-	result, err := manager.ImportKey(ctx, keyID, material, AlgAES256GCM)
+	result, err := manager.ImportKey(ctx, keyID, material, AlgAES256GCM, false)
 	require.Error(t, err)
 	assert.Nil(t, result)
 }
@@ -398,7 +432,7 @@ func TestKMSService_ImportKey_BackendError(t *testing.T) {
 	keyID := "imported-key-backend-error"
 	material := make([]byte, 32)
 
-	result, err := manager.ImportKey(ctx, keyID, material, AlgAES256GCM)
+	result, err := manager.ImportKey(ctx, keyID, material, AlgAES256GCM, false)
 	require.Error(t, err)
 	assert.Nil(t, result)
 	assert.Contains(t, err.Error(), "backend import failure")
@@ -2715,7 +2749,7 @@ func TestKMSService_ImportKey_DefaultAlgorithm(t *testing.T) {
 	material := make([]byte, 32)
 
 	// Empty algorithm should use default
-	result, err := manager.ImportKey(ctx, keyID, material, "")
+	result, err := manager.ImportKey(ctx, keyID, material, "", false)
 	require.NoError(t, err)
 	require.NotNil(t, result)
 
@@ -2955,7 +2989,7 @@ func TestKMSService_ImportKey_MultiBackendMode(t *testing.T) {
 	keyID := "multi-backend-import-key"
 	material := make([]byte, 32)
 
-	result, err := manager.ImportKey(ctx, keyID, material, AlgAES256GCM)
+	result, err := manager.ImportKey(ctx, keyID, material, AlgAES256GCM, false)
 	require.NoError(t, err)
 	require.NotNil(t, result)
 
@@ -4249,7 +4283,7 @@ func TestKMSService_ImportKey_SuccessExt(t *testing.T) {
 	keyID := "import-success"
 	material := make([]byte, 32)
 
-	result, err := manager.ImportKey(ctx, keyID, material, AlgAES256GCM)
+	result, err := manager.ImportKey(ctx, keyID, material, AlgAES256GCM, false)
 	require.NoError(t, err)
 	require.NotNil(t, result)
 }
@@ -4857,7 +4891,7 @@ func TestKMSService_ImportKey_UsesDefaultAlgorithmWhenEmpty(t *testing.T) {
 	material := make([]byte, 32)
 
 	// Import with empty algorithm - should use default (AES-256-GCM)
-	result, err := manager.ImportKey(ctx, keyID, material, "")
+	result, err := manager.ImportKey(ctx, keyID, material, "", false)
 	require.NoError(t, err)
 	require.NotNil(t, result)
 
@@ -4883,7 +4917,7 @@ func TestKMSService_ImportKey_LogsKeyImport(t *testing.T) {
 
 	logger.reset()
 
-	result, err := manager.ImportKey(ctx, keyID, material, AlgAES256GCM)
+	result, err := manager.ImportKey(ctx, keyID, material, AlgAES256GCM, false)
 	require.NoError(t, err)
 	require.NotNil(t, result)
 
@@ -5481,10 +5515,8 @@ func TestNewKMSService_MultiBackendWithCustomRoutingConfig(t *testing.T) {
 	require.NoError(t, err)
 
 	routingConfig := &RoutingConfig{
-		DefaultBackend:      "primary",
-		FailoverEnabled:     true,
-		MaxFailoverAttempts: 5,
-		AlgorithmRouting:    map[string]string{AlgAES256GCM: "primary"},
+		DefaultBackend:   "primary",
+		AlgorithmRouting: map[string]string{AlgAES256GCM: "primary"},
 	}
 
 	manager, err := NewKMSService(&KMSServiceOptions{
@@ -5821,7 +5853,7 @@ func TestKMSService_Coverage_ImportKey_StorePutFailLogsWarning(t *testing.T) {
 	logger.reset()
 
 	// This should work and log the import
-	result, err := manager.ImportKey(ctx, keyID, material, AlgAES256GCM)
+	result, err := manager.ImportKey(ctx, keyID, material, AlgAES256GCM, false)
 	require.NoError(t, err)
 	require.NotNil(t, result)
 
@@ -6292,7 +6324,6 @@ func TestKMSService_Coverage_MultiBackend_RoutingWithPrefix(t *testing.T) {
 
 	routingConfig := &RoutingConfig{
 		DefaultBackend:   "backend1",
-		FailoverEnabled:  true,
 		AlgorithmRouting: map[string]string{"AES-256-GCM": "backend2"},
 	}
 
@@ -6308,7 +6339,7 @@ func TestKMSService_Coverage_MultiBackend_RoutingWithPrefix(t *testing.T) {
 	keyID := "vault/secret-key"
 	material := make([]byte, 32)
 
-	result, err := manager.ImportKey(ctx, keyID, material, AlgAES256GCM)
+	result, err := manager.ImportKey(ctx, keyID, material, AlgAES256GCM, false)
 	require.NoError(t, err)
 	require.NotNil(t, result)
 }

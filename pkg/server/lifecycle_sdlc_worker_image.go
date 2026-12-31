@@ -71,7 +71,9 @@ func (s *Server) startSDLCWorkerImage(bindings *service.SDLCService, sessions or
 		s.logger.Info("sdlc: worker image refresh disabled (sdlc.worker_image.enabled=false)")
 		return nil
 	}
-	if s.orchContainerRuntime == nil {
+	host := profileHost{s}
+	engine := host.ContainerRuntime()
+	if engine == nil {
 		s.logger.Warn("sdlc: worker image refresh not started: this node has no container engine (docker or podman) to build on")
 		return nil
 	}
@@ -88,18 +90,18 @@ func (s *Server) startSDLCWorkerImage(bindings *service.SDLCService, sessions or
 	if err != nil {
 		return &SDLCInitError{Component: "worker image refresh", Cause: err}
 	}
-	hosts := newLocalFleetNodeHosts(s.fleetRegistry)
+	hosts := newLocalFleetNodeHosts(host.FleetRegistry())
 	refresher, err := newSDLCWorkerImageRefresher(cfg, pins, workerimage.Deps{
-		Engine:   s.orchContainerRuntime,
+		Engine:   engine,
 		Tenants:  tenants,
 		Bindings: bindings,
 		Agents:   catalog,
-		Auditor:  &workerImageAuditor{resolve: s.auditLoggerForStores},
+		Auditor:  &workerImageAuditor{resolve: host.AuditLogger},
 		Hosts:    hosts,
 		Fleet:    hosts,
 		Observer: workerimage.NewPrometheusObserver(),
 		Logger:   slog.Default(),
-	}, sessions, projects, s.workerImageSecrets())
+	}, sessions, projects, s.workerImageSecrets(), s.opts.factoryProvenance)
 	if err != nil {
 		return &SDLCInitError{Component: "worker image refresh", Cause: err}
 	}
@@ -119,8 +121,8 @@ func (s *Server) startSDLCWorkerImage(bindings *service.SDLCService, sessions or
 	if cfg.Registry != "" {
 		mode = "registry " + cfg.Registry
 	}
-	s.logger.Infof("sdlc: worker image refresh started (repository=%s mode=%s refresh=%s smoke_model=%s)",
-		cfg.Repository, mode, cfg.RefreshInterval, cfg.SmokeModel)
+	s.logger.Infof("sdlc: worker image refresh started (repository=%s mode=%s refresh=%s smoke_backend=%s smoke_model=%s)",
+		cfg.Repository, mode, cfg.RefreshInterval, cfg.SmokeBackend, cfg.SmokeModel)
 	return nil
 }
 
@@ -128,10 +130,11 @@ func (s *Server) startSDLCWorkerImage(bindings *service.SDLCService, sessions or
 // through, or nil on a node with no secrets service — which refuses a
 // configured credential at startup rather than at the first push.
 func (s *Server) workerImageSecrets() orchestration.AccountSecretResolver {
-	if s.quicBaaSService == nil || s.quicBaaSService.Secrets() == nil {
+	facade := (profileHost{s}).Service()
+	if facade == nil || facade.Secrets() == nil {
 		return nil
 	}
-	return service.NewAccountSecretResolver(s.quicBaaSService.Secrets())
+	return service.NewAccountSecretResolver(facade.Secrets())
 }
 
 // newSDLCWorkerImageRefresher assembles the refresher from configuration: the
@@ -140,7 +143,7 @@ func (s *Server) workerImageSecrets() orchestration.AccountSecretResolver {
 // is what a configured push credential is read through.
 func newSDLCWorkerImageRefresher(cfg config.SDLCWorkerImage, pins softwarefactoryworker.Pins, deps workerimage.Deps,
 	sessions orchestration.AgentService, projects sdlc.ProjectReader,
-	secrets orchestration.AccountSecretResolver) (*workerimage.Refresher, error) {
+	secrets orchestration.AccountSecretResolver, provenance *workerimage.Provenance) (*workerimage.Refresher, error) {
 	registry, err := workerimage.NewNPMRegistry(cfg.NPMRegistryURL, nil)
 	if err != nil {
 		return nil, err
@@ -164,13 +167,15 @@ func newSDLCWorkerImageRefresher(cfg config.SDLCWorkerImage, pins softwarefactor
 		credential = secretCredential
 	}
 	return workerimage.NewRefresher(workerimage.Config{
-		Repository: cfg.Repository,
-		Registry:   cfg.Registry,
-		Credential: credential,
-		SmokeModel: cfg.SmokeModel,
-		SmokeHost:  cfg.SmokeHost,
-		Base:       version.Version,
-		Pins:       pins,
+		Repository:   cfg.Repository,
+		Registry:     cfg.Registry,
+		Credential:   credential,
+		Provenance:   provenance,
+		SmokeBackend: cfg.SmokeBackend,
+		SmokeModel:   cfg.SmokeModel,
+		SmokeHost:    cfg.SmokeHost,
+		Base:         version.Version,
+		Pins:         pins,
 		// The ids the sandboxed spawn runs as, which is this process's own.
 		UID: os.Getuid(),
 		GID: os.Getgid(),

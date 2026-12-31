@@ -1,7 +1,7 @@
 # QuicBaaS production image: multi-stage build of a static binary.
 
 # Build arguments
-ARG GO_VERSION=1.27.4
+ARG GO_VERSION=1.27.5
 ARG VERSION=dev
 ARG COMMIT=unknown
 ARG DATE=unknown
@@ -26,7 +26,7 @@ COPY sdk/go/go.mod sdk/go/go.sum ./sdk/go/
 RUN --mount=type=secret,id=gomodauth \
     set -eu; \
     if [ -f /run/secrets/gomodauth ]; then . /run/secrets/gomodauth; fi; \
-    go mod download
+    for i in 1 2 3; do go mod download && break; [ $i = 3 ] && exit 1; sleep 15; done
 
 # Copy source code
 COPY . .
@@ -47,21 +47,25 @@ RUN CGO_ENABLED=0 GOOS=linux go build -mod=mod -tags "${BUILD_TAGS}" -buildvcs=f
     -o quicbaas ./cmd/quicbaas
 
 # Verify static binaries
-RUN file quicbaasd && file quicbaas
+RUN file quicbaasd && file quicbaas && \
+    sh scripts/check-fips-module.sh standard quicbaasd quicbaas
 
 # Stage 2: minimal runtime.
-FROM alpine:3.24.1
+FROM alpine:3.25.1
 
 # Runtime dependencies, patched; the daemon runs worker and train containers through the docker CLI and needs git.
+# The build runs both, so an image without them fails here, not at the first SDLC job.
 RUN apk upgrade --no-cache && \
-    apk --no-cache add ca-certificates tzdata docker-cli git
+    apk --no-cache add ca-certificates tzdata docker-cli git && \
+    docker --version && \
+    git --version
 
 # Create non-root user
 RUN addgroup -g 1000 quicbaas && \
     adduser -D -u 1000 -G quicbaas quicbaas
 
 # Create directories
-RUN mkdir -p /data /var/log/quicbaas /var/run/quicbaas && \
+RUN mkdir -p /data /etc/quicbaas /var/log/quicbaas /var/run/quicbaas && \
     chown -R quicbaas:quicbaas /data /var/log/quicbaas /var/run/quicbaas
 
 # Copy binaries from builder
@@ -96,11 +100,12 @@ ENV QUICBAAS_LOG_LEVEL=info \
 # Entry point - the daemon
 ENTRYPOINT ["quicbaasd"]
 
-# Default command - use config file if present
-CMD ["--config", "/data/config.yaml"]
+# Default command: a node from its one configuration file, /etc/quicbaas/config.yaml.
+# The first start on an empty /data needs no init and no other step.
+CMD ["node", "--config", "/etc/quicbaas/config.yaml"]
 
 # Labels
 LABEL org.opencontainers.image.title="QuicBaaS" \
       org.opencontainers.image.description="High-performance distributed key-value database" \
       org.opencontainers.image.vendor="QuicBaaS" \
-      org.opencontainers.image.licenses="Apache-2.0"
+      org.opencontainers.image.licenses="AGPL-3.0-only"

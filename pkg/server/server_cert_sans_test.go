@@ -86,6 +86,8 @@ func (m *sanCAMock) isRevoked(serial *big.Int) bool {
 
 func (m *sanCAMock) CertStore() xkmssdk.CertStore { return m.certs }
 
+func (m *sanCAMock) CABundle() ([]byte, error) { return nil, nil }
+
 func (m *sanCAMock) ServerTLSConfig(context.Context, *xkmssdk.KeyAttributes, bool) (*tls.Config, error) {
 	return &tls.Config{}, nil
 }
@@ -208,6 +210,37 @@ func TestServerCertSANs_KeepsOperatorEntriesAndRoutesIPs(t *testing.T) {
 	assert.NotContains(t, sans.DNS, "0.0.0.0", "the wildcard bind address is not a SAN")
 	assert.Equal(t, []string{"127.0.0.1", "::1", "192.0.2.7", "2001:db8::1", "not-an-ip"}, sans.IPs,
 		"an unparseable IP is kept for the validator, never silently dropped")
+}
+
+// A shared per-protocol bind address is the host clients dial, so the
+// certificate must name it even when server.host is a wildcard.
+func TestServerCertSANs_IncludesResolvedListenHost(t *testing.T) {
+	s := newSANTestServer(t)
+	s.config.Server.Host = "0.0.0.0"
+	s.config.Server.REST.Enabled = true
+	s.config.Server.REST.BindAddress = "10.20.30.40"
+	s.config.Server.MCP.Enabled = true
+	s.config.Server.MCP.BindAddress = "10.20.30.40"
+	s.config.Server.GRPC.Enabled = false
+
+	sans := s.serverCertSANs()
+
+	assert.Contains(t, sans.IPs, "10.20.30.40")
+}
+
+func TestServerCertSANs_WildcardListenHostNotAdded(t *testing.T) {
+	s := newSANTestServer(t)
+	s.config.Server.REST.Enabled = true
+	s.config.Server.REST.BindAddress = "::"
+	s.config.Server.GRPC.Enabled = true
+	s.config.Server.GRPC.BindAddress = "::"
+	s.config.Server.MCP.Enabled = true
+	s.config.Server.MCP.BindAddress = "::"
+
+	sans := s.serverCertSANs()
+
+	assert.NotContains(t, sans.IPs, "::")
+	assert.NotContains(t, sans.IPs, "0.0.0.0")
 }
 
 func TestMissingSANs_CoveredIgnoresCaseAndIPSpelling(t *testing.T) {

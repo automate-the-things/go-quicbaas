@@ -21,7 +21,7 @@ import (
 	"testing"
 	"time"
 
-	kctypes "github.com/jeremyhahn/go-xkms/pkg/types"
+	kctypes "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -261,6 +261,37 @@ func TestSecretsListCommandFlags(t *testing.T) {
 }
 
 // TestSecretsListCommandSuccess tests list command with mock success.
+// TestSecretsListCommand_PagesByCursor: the command sends the prefix and cursor
+// it was given, and names the next cursor when there is more.
+func TestSecretsListCommand_PagesByCursor(t *testing.T) {
+	origFactory := secretsClientFactory
+	origPrefix, origCursor, origLimit := secretsPrefix, secretsCursor, secretsLimit
+	defer func() {
+		secretsClientFactory = origFactory
+		secretsPrefix, secretsCursor, secretsLimit = origPrefix, origCursor, origLimit
+	}()
+
+	var got *service.ListSecretsRequest
+	secretsClientFactory = func() (SecretsClient, error) {
+		return &MockSecretsClient{
+			ListSecretsFunc: func(_ context.Context, req *service.ListSecretsRequest) (*service.ListSecretsResponse, error) {
+				got = req
+				return &service.ListSecretsResponse{}, nil
+			},
+		}, nil
+	}
+	cmd := newSecretsListCommand()
+	cmd.SetArgs([]string{"--prefix", "app/", "--limit", "2", "--cursor", "c1"})
+	require.NoError(t, cmd.Execute())
+	assert.Equal(t, &service.ListSecretsRequest{Prefix: "app/", Limit: 2, Cursor: "c1"}, got)
+
+	for _, format := range []string{"table", "raw"} {
+		var out strings.Builder
+		require.NoError(t, formatSecretsListResponse(&service.ListSecretsResponse{NextCursor: "c2", HasMore: true}, format, &out))
+		assert.Contains(t, out.String(), "--cursor c2", format)
+	}
+}
+
 func TestSecretsListCommandSuccess(t *testing.T) {
 	origFactory := secretsClientFactory
 	defer func() { secretsClientFactory = origFactory }()
@@ -310,7 +341,7 @@ func TestSecretsListCommandWithPrefix(t *testing.T) {
 
 	mockClient := &MockSecretsClient{
 		ListSecretsFunc: func(ctx context.Context, req *service.ListSecretsRequest) (*service.ListSecretsResponse, error) {
-			assert.Equal(t, "database/", req.Filter["prefix"])
+			assert.Equal(t, "database/", req.Prefix)
 			return &service.ListSecretsResponse{Secrets: []*service.Secret{}}, nil
 		},
 	}
@@ -2719,15 +2750,18 @@ func TestFormatSecretsGetResponse_AllFormats(t *testing.T) {
 	}
 }
 
-func TestFormatSecretsGetResponse_InvalidData(t *testing.T) {
+func TestFormatSecretsGetResponse_NotAnObject(t *testing.T) {
 	resp := &service.GetSecretResponse{
 		SecretID: "test/secret",
 		Data:     []byte(`not-json`),
 	}
 	var buf bytes.Buffer
-	err := formatSecretsGetResponse(resp, "json", &buf)
-	assert.Error(t, err)
-	assert.Contains(t, err.Error(), "unmarshal")
+	require.NoError(t, formatSecretsGetResponse(resp, "json", &buf))
+	var out struct {
+		Data []byte `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(buf.Bytes(), &out))
+	assert.Equal(t, "not-json", string(out.Data))
 }
 
 func TestFormatSecretsListResponse_AllFormats(t *testing.T) {

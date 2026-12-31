@@ -17,23 +17,22 @@ package security
 
 import (
 	"bytes"
-	"crypto/rand"
-	"testing"
-
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"io"
 	"net"
 	"sync"
+	"testing"
 	"time"
 
-	"github.com/jeremyhahn/go-objstore/pkg/common"
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
+	"github.com/jeremyhahn/go-quicbaas/pkg/objectstore"
 )
 
 func TestNewEncryptionManager(t *testing.T) {
@@ -138,6 +137,36 @@ func TestEncryptionManager_EncryptDecrypt(t *testing.T) {
 				assert.Equal(t, tt.plaintext, decrypted)
 			}
 		})
+	}
+}
+
+// TestEncryptionManager_EncryptDrawsAFreshNonce pins the keyring's seal path:
+// Encrypt supplies no nonce, so go-xkms draws a fresh one per call, the mode
+// fips140=only approves (make test-fips-gate runs this under it). Two seals of
+// the same plaintext carry distinct nonces and ciphertexts, and both open.
+func TestEncryptionManager_EncryptDrawsAFreshNonce(t *testing.T) {
+	em, err := NewEncryptionManager(&EncryptionConfig{
+		Enabled:     true,
+		Algorithm:   AlgorithmAES256GCM,
+		KeyProvider: "local",
+	}, createTestLogger(t))
+	require.NoError(t, err)
+
+	plaintext := []byte("keyring at-rest record")
+	first, err := em.Encrypt(plaintext)
+	require.NoError(t, err)
+	second, err := em.Encrypt(plaintext)
+	require.NoError(t, err)
+
+	require.Greater(t, len(first), 1+NonceSize)
+	require.Greater(t, len(second), 1+NonceSize)
+	assert.NotEqual(t, first[1:1+NonceSize], second[1:1+NonceSize], "two seals reused a nonce")
+	assert.NotEqual(t, first, second)
+
+	for _, ct := range [][]byte{first, second} {
+		opened, err := em.Decrypt(ct)
+		require.NoError(t, err)
+		assert.Equal(t, plaintext, opened)
 	}
 }
 
@@ -1167,10 +1196,10 @@ func (r *failReader) Read(p []byte) (n int, err error) {
 }
 
 // ---------------------------------------------------------------------------
-// Ensure mockObjStore satisfies common.Storage for compilation
+// Ensure mockObjStore satisfies objectstore.Store for compilation
 // ---------------------------------------------------------------------------
 
-var _ common.Storage = (*mockObjStore)(nil)
+var _ objectstore.Store = (*mockObjStore)(nil)
 
 func (m *mockSecretBackend) Get(_ context.Context, path string) (*Secret, error) {
 	s, ok := m.secrets[path]

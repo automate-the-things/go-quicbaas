@@ -19,6 +19,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	stderrors "errors"
 	"sort"
 	"strconv"
 	"time"
@@ -57,6 +58,7 @@ func (r *ToolRegistry) registerIAMTools() {
 	// Register all IAM subsystem tools
 	r.registerTenantTools()
 	r.registerUserTools()
+	r.registerUserRoleBindingTools()
 	r.registerRoleTools()
 	r.registerPolicyTools()
 	r.registerAppTools()
@@ -273,7 +275,7 @@ func (r *ToolRegistry) registerUserTools() {
 				},
 				"roles": map[string]interface{}{
 					"type":        "array",
-					"description": "List of role IDs to assign",
+					"description": "Role IDs to assign; at least one. An account with no role is permitted nothing, so a create that names none is refused.",
 					"items": map[string]interface{}{
 						"type": "string",
 					},
@@ -298,7 +300,7 @@ func (r *ToolRegistry) registerUserTools() {
 					"description": "Lifetime of a pending user's activation invite in hours. Defaults to 24; capped at 168.",
 				},
 			},
-			"required": []string{"tenant_id", "email", "name"},
+			"required": []string{"tenant_id", "email", "name", "roles"},
 		},
 	})
 
@@ -459,6 +461,48 @@ func (r *ToolRegistry) registerUserTools() {
 				},
 			},
 			"required": []string{"tenant_id", "user_id", "role_id"},
+		},
+	})
+
+	r.addTool(ToolDefinition{
+		Name:        "quicbaas_iam_user_approve",
+		Description: "Approve a pending self-registered user, moving it to the active lifecycle state",
+		InputSchema: map[string]interface{}{
+			"type": "object",
+			"properties": map[string]interface{}{
+				"tenant_id": map[string]interface{}{
+					"type":        "string",
+					"description": "Owning tenant ID",
+				},
+				"user_id": map[string]interface{}{
+					"type":        "string",
+					"description": "User identifier",
+				},
+			},
+			"required": []string{"tenant_id", "user_id"},
+		},
+	})
+
+	r.addTool(ToolDefinition{
+		Name:        "quicbaas_iam_user_reject",
+		Description: "Reject a pending self-registered user, moving it to the disabled lifecycle state",
+		InputSchema: map[string]interface{}{
+			"type": "object",
+			"properties": map[string]interface{}{
+				"tenant_id": map[string]interface{}{
+					"type":        "string",
+					"description": "Owning tenant ID",
+				},
+				"user_id": map[string]interface{}{
+					"type":        "string",
+					"description": "User identifier",
+				},
+				"reason": map[string]interface{}{
+					"type":        "string",
+					"description": "Optional reason for the rejection; it is not stored",
+				},
+			},
+			"required": []string{"tenant_id", "user_id"},
 		},
 	})
 }
@@ -1263,27 +1307,37 @@ func (r *ToolRegistry) executeIAMTenantCreate(ctx context.Context, args map[stri
 		return nil, err
 	}
 
-	req := &service.CreateTenantRequest{
-		ID:   getString(args, "id"),
-		Name: getString(args, "name"),
+	if err := refuseUnstoredTenantFields(args); err != nil {
+		return nil, err
 	}
 
-	// Parse optional fields
-	if settingsRaw, ok := args["settings"].(map[string]interface{}); ok {
-		// Convert string numeric values to integers for proper JSON parsing
-		convertedSettings := convertStringNumerics(settingsRaw)
-		settings := &iam.TenantSettings{}
-		if parseErr := parseJSONObject(convertedSettings, settings); parseErr == nil {
-			req.Settings = settings
-		}
-		// max_users from settings is an engine-level quota owned by qrdb; ignore it here.
-		_ = settingsRaw
+	id, err := getStrictString(args, "id")
+	if err != nil {
+		return nil, err
 	}
-	if quotasRaw, ok := args["quotas"].(map[string]interface{}); ok {
-		quotas := &iam.TenantQuotas{}
-		if parseErr := parseJSONObject(quotasRaw, quotas); parseErr == nil {
-			req.Quotas = quotas
-		}
+	name, err := getStrictString(args, "name")
+	if err != nil {
+		return nil, err
+	}
+	req := &service.CreateTenantRequest{ID: id, Name: name}
+
+	// settings.max_users is recorded with the settings; creating a user does
+	// not check it. The limit the engine enforces is engine_quotas.max_users.
+	settings := &iam.TenantSettings{}
+	present, err := decodeTenantObject(args, tenantCreateOp, "settings", settings)
+	if err != nil {
+		return nil, err
+	}
+	if present {
+		req.Settings = settings
+	}
+	quotas := &iam.TenantQuotas{}
+	present, err = decodeTenantObject(args, tenantCreateOp, "quotas", quotas)
+	if err != nil {
+		return nil, err
+	}
+	if present {
+		req.Quotas = quotas
 	}
 	// Engine provisioning knobs. Isolation is bound by the engine at creation
 	// and the quotas/entitlements are applied in the same call, so this tool
@@ -1300,7 +1354,7 @@ func (r *ToolRegistry) executeIAMTenantCreate(ctx context.Context, args map[stri
 	// limits only, and accepting them here would give the same request a
 	// different meaning per transport.
 	engineQuotas := &iamsdk.EngineQuotas{}
-	present, err := decodeTenantEngineObject(args, "engine_quotas", engineQuotas)
+	present, err = decodeTenantEngineObject(args, "engine_quotas", engineQuotas)
 	if err != nil {
 		return nil, err
 	}
@@ -1315,8 +1369,6 @@ func (r *ToolRegistry) executeIAMTenantCreate(ctx context.Context, args map[stri
 	if present {
 		req.EngineEntitlements = entitlements
 	}
-	// max_users is an engine-level quota owned by qrdb TenantServicer; it is
-	// not settable via the BaaS IAM quota surface.
 
 	resp, err := iamSvc.CreateTenant(ctx, req)
 	if err != nil {
@@ -1343,7 +1395,7 @@ func (r *ToolRegistry) executeIAMTenantGet(ctx context.Context, args map[string]
 }
 
 func (r *ToolRegistry) executeIAMTenantUpdate(ctx context.Context, args map[string]interface{}) (interface{}, error) {
-	iamSvc, err := r.getIAMService()
+	tenants, err := r.getTenantManager(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -1352,51 +1404,54 @@ func (r *ToolRegistry) executeIAMTenantUpdate(ctx context.Context, args map[stri
 		return nil, err
 	}
 
-	req := &service.UpdateTenantRequest{
-		ID: getString(args, "id"),
-	}
-
-	if name := getString(args, "name"); name != "" {
-		req.Name = &name
-	}
-	if settingsRaw, ok := args["settings"].(map[string]interface{}); ok {
-		// Convert string numeric values to integers for proper JSON parsing
-		convertedSettings := convertStringNumerics(settingsRaw)
-		settings := &iam.TenantSettings{}
-		if parseErr := parseJSONObject(convertedSettings, settings); parseErr == nil {
-			req.Settings = settings
-		}
-		// max_users from settings is an engine-level quota owned by qrdb; ignore it here.
-		_ = settingsRaw
-	}
-	if quotasRaw, ok := args["quotas"].(map[string]interface{}); ok {
-		quotas := &iam.TenantQuotas{}
-		if parseErr := parseJSONObject(quotasRaw, quotas); parseErr == nil {
-			req.Quotas = quotas
-		}
-	}
-	// max_users is an engine-level quota owned by qrdb TenantServicer.
-
-	if displayName, ok := args["display_name"].(string); ok {
-		settings, settingsErr := tenantSettingsForUpdate(ctx, iamSvc, req)
-		if settingsErr != nil {
-			return nil, settingsErr
-		}
-		settings.DisplayName = displayName
-		req.Settings = settings
-	}
-
-	resp, err := iamSvc.UpdateTenant(ctx, req)
+	opts := iam.UpdateTenantOptions{}
+	id, err := getStrictString(args, "id")
 	if err != nil {
 		return nil, err
 	}
-	return marshalResult(resp)
+	name, err := getStrictString(args, "name")
+	if err != nil {
+		return nil, err
+	}
+	if name != "" {
+		opts.Name = &name
+	}
+
+	// A setting the arguments do not name keeps its stored value: the tenant
+	// manager applies the named ones to the record it stores.
+	settings := &iam.TenantSettingsUpdate{}
+	present, err := decodeTenantObject(args, tenantUpdateOp, "settings", settings)
+	if err != nil {
+		return nil, err
+	}
+	if present {
+		opts.SettingsUpdate = settings
+	}
+	if raw := args["display_name"]; raw != nil {
+		displayName, nameErr := getStrictString(args, "display_name")
+		if nameErr != nil {
+			return nil, nameErr
+		}
+		settings.DisplayName = &displayName
+		opts.SettingsUpdate = settings
+	}
+	quotas := &iam.TenantQuotas{}
+	present, err = decodeTenantObject(args, tenantUpdateOp, "quotas", quotas)
+	if err != nil {
+		return nil, err
+	}
+	if present {
+		opts.Quotas = quotas
+	}
+
+	tenant, err := tenants.UpdateTenant(ctx, id, opts)
+	if err != nil {
+		return nil, err
+	}
+	return marshalResult(&service.UpdateTenantResponse{Tenant: tenant, Timestamp: time.Now()})
 }
 
-// tenantSettingsForUpdate returns the settings a display_name update is
-// applied to: the caller's settings when sent, otherwise a copy of the
-// stored tenant's settings so the other settings stay unchanged.
-// refuseUnstoredTenantFields refuses a tenant update whose arguments set
+// refuseUnstoredTenantFields refuses a tenant create or update whose arguments set
 // description, metadata or status, which no tenant stores yet (#1518).
 func refuseUnstoredTenantFields(args map[string]interface{}) error {
 	metadata, _ := args["metadata"].(map[string]interface{})
@@ -1408,16 +1463,107 @@ func refuseUnstoredTenantFields(args map[string]interface{}) error {
 	)
 }
 
-func tenantSettingsForUpdate(ctx context.Context, iamSvc service.IAMService, req *service.UpdateTenantRequest) (*iam.TenantSettings, error) {
-	if req.Settings != nil {
-		return req.Settings, nil
+// The operations a tenantArgsError names.
+const (
+	tenantCreateOp = "iam.tenant.create"
+	tenantUpdateOp = "iam.tenant.update"
+)
+
+// tenantTextSettings are the tenant settings whose value is a string, so a
+// value that reads as a number or a boolean stays the string the caller sent.
+var tenantTextSettings = []string{"display_name", "sandbox_policy", "authz_mode"}
+
+// tenantArgsError reports a tenant create or update argument that does not
+// decode. It classifies as invalid input.
+type tenantArgsError struct {
+	op    string
+	field string
+	cause error
+}
+
+// Error implements the error interface.
+func (e *tenantArgsError) Error() string {
+	msg := e.op + ": invalid " + e.field
+	if e.cause == nil {
+		return msg + ": expected a JSON object"
 	}
-	current, err := iamSvc.GetTenant(ctx, &service.GetTenantRequest{ID: req.ID})
+	return msg + ": " + e.cause.Error()
+}
+
+// Unwrap returns the decode error.
+func (e *tenantArgsError) Unwrap() error {
+	return e.cause
+}
+
+// ErrorCode classifies the error as invalid input for the MCP tool result.
+func (e *tenantArgsError) ErrorCode() qberrors.ErrorCode {
+	return qberrors.ErrInvalidInput
+}
+
+// decodeTenantObject decodes the object argument field into dst and reports
+// whether the caller sent it. Numbers and booleans sent as strings are
+// converted first, because the SDK sends settings as strings. A key that names
+// no field is refused, so a caller is never told a dropped value was stored.
+func decodeTenantObject(args map[string]interface{}, op, field string, dst interface{}) (bool, error) {
+	raw := args[field]
+	if raw == nil {
+		return false, nil
+	}
+	obj, ok := raw.(map[string]interface{})
+	if !ok {
+		return false, &tenantArgsError{op: op, field: field}
+	}
+	converted := convertStringNumerics(obj)
+	for _, key := range tenantTextSettings {
+		if text, isText := obj[key].(string); isText {
+			converted[key] = text
+		}
+	}
+	data, err := json.Marshal(converted)
+	if err != nil {
+		return false, &tenantArgsError{op: op, field: field, cause: err}
+	}
+	if _, isUpdate := dst.(*iam.TenantSettingsUpdate); isUpdate {
+		// The update decodes itself, which a strict decoder does not reach
+		// into: check the keys against the settings they name.
+		if err := decodeKnownFields(data, &iam.TenantSettings{}); err != nil {
+			return false, &tenantArgsError{op: op, field: field, cause: err}
+		}
+	}
+	if err := decodeKnownFields(data, dst); err != nil {
+		return false, &tenantArgsError{op: op, field: field, cause: err}
+	}
+	return true, nil
+}
+
+// decodeKnownFields decodes data into dst and refuses a key dst has no field
+// for.
+func decodeKnownFields(data []byte, dst interface{}) error {
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	return decoder.Decode(dst)
+}
+
+// tenantManagerAccessor is the part of the QuicBaaS service that gives access
+// to the tenant manager.
+type tenantManagerAccessor interface {
+	GetTenantManager(ctx context.Context) (iam.TenantManager, error)
+}
+
+// getTenantManager retrieves the tenant manager from the QuicBaaS service.
+func (r *ToolRegistry) getTenantManager(ctx context.Context) (iam.TenantManager, error) {
+	accessor, ok := r.service.(tenantManagerAccessor)
+	if !ok {
+		return nil, api.NewServiceUnavailableError("IAM")
+	}
+	tenants, err := accessor.GetTenantManager(ctx)
 	if err != nil {
 		return nil, err
 	}
-	settings := current.Tenant.Settings
-	return &settings, nil
+	if tenants == nil {
+		return nil, api.NewServiceNotConfiguredError("IAM")
+	}
+	return tenants, nil
 }
 
 func (r *ToolRegistry) executeIAMTenantDelete(ctx context.Context, args map[string]interface{}) (interface{}, error) {
@@ -1534,6 +1680,18 @@ func (r *ToolRegistry) executeIAMUserCreate(ctx context.Context, args map[string
 		req.Attributes = attrs
 	}
 
+	// Roles and authorization attributes both feed the PDP's decision about
+	// this user, so either one is a role assignment (roles:assign).
+	if len(req.Roles) > 0 || len(req.Attributes) > 0 {
+		if err := r.authorizeRoleAssignment(ctx, req.TenantID); err != nil {
+			return nil, err
+		}
+	}
+
+	if err := iam.RequireNamedRole(req.Roles); err != nil {
+		return nil, err
+	}
+
 	resp, err := iamSvc.CreateUser(ctx, req)
 	if err != nil {
 		return nil, err
@@ -1618,11 +1776,210 @@ func (r *ToolRegistry) executeIAMUserUpdate(ctx context.Context, args map[string
 		req.AuthMethods = &methods
 	}
 
+	if err := r.authorizeUserUpdateArguments(ctx, req); err != nil {
+		return nil, err
+	}
+
 	resp, err := iamSvc.UpdateUser(ctx, req)
 	if err != nil {
 		return nil, err
 	}
 	return marshalResult(resp)
+}
+
+// executeIAMUserApprove moves a pending self-registered user to the active
+// lifecycle state, as quicbaasd's REST approve route does.
+func (r *ToolRegistry) executeIAMUserApprove(ctx context.Context, args map[string]interface{}) (interface{}, error) {
+	return r.setIAMUserDecision(ctx, args, iam.LifecycleActive)
+}
+
+// executeIAMUserReject moves a pending self-registered user to the disabled
+// lifecycle state, as quicbaasd's REST reject route does. The optional reason
+// is accepted and, as on REST, not stored.
+func (r *ToolRegistry) executeIAMUserReject(ctx context.Context, args map[string]interface{}) (interface{}, error) {
+	return r.setIAMUserDecision(ctx, args, iam.LifecycleDisabled)
+}
+
+// setIAMUserDecision sets the lifecycle state an approve or reject decision
+// leaves the user in.
+func (r *ToolRegistry) setIAMUserDecision(ctx context.Context, args map[string]interface{}, state iam.Lifecycle) (interface{}, error) {
+	iamSvc, err := r.getIAMService()
+	if err != nil {
+		return nil, err
+	}
+	tenantID := getString(args, "tenant_id")
+	if tenantID == "" {
+		return nil, &UserIDArgError{Arg: "tenant_id", Value: tenantID}
+	}
+	userID, err := getUserID(args)
+	if err != nil {
+		return nil, err
+	}
+	lifecycle := state
+	if _, err := iamSvc.UpdateUser(ctx, &service.IAMUpdateUserRequest{
+		TenantID:  tenantID,
+		UserID:    userID,
+		Lifecycle: &lifecycle,
+	}); err != nil {
+		return nil, err
+	}
+	return map[string]interface{}{
+		"user_id":   userID,
+		"lifecycle": string(state),
+	}, nil
+}
+
+// authorizeUserUpdateArguments asks the grants a user update's arguments
+// need beyond the tool's own users:update, as REST UpdateUser and gRPC
+// requireUserUpdateArguments do:
+//   - an explicit roles list, even an empty one or one equal to the roles the
+//     user holds now, REPLACES the user's roles, so it both assigns and
+//     unassigns (roles:assign and roles:unassign). An equality exemption
+//     decided on an earlier read would let a concurrent revocation be undone
+//     by this write;
+//   - authorization attributes are a role assignment (roles:assign);
+//   - a lifecycle change to active enables the user (users:enable), and any
+//     other lifecycle state disables it (users:disable);
+//   - an email, username or auth_methods change, even an empty auth_methods
+//     list, rebinds how the user signs in (the username is the
+//     password-login handle and a caller-resolution key), a credential
+//     change that asks the tenant-admin grant (tenants:create). MCP has no
+//     verified-self exemption, as gRPC has none: the tool names the user by
+//     a caller-supplied ID.
+func (r *ToolRegistry) authorizeUserUpdateArguments(ctx context.Context, req *service.IAMUpdateUserRequest) error {
+	if req.Email != nil || req.Username != nil || req.AuthMethods != nil {
+		if err := r.authorizeUserWrite(ctx, req.TenantID, "tenants", "create"); err != nil {
+			return err
+		}
+	}
+	if req.Roles != nil {
+		if err := r.authorizeUserWrite(ctx, req.TenantID, roleAssignmentResource, roleAssignmentAction); err != nil {
+			return err
+		}
+		if err := r.authorizeUserWrite(ctx, req.TenantID, roleAssignmentResource, "unassign"); err != nil {
+			return err
+		}
+	} else if req.Attributes != nil {
+		if err := r.authorizeRoleAssignment(ctx, req.TenantID); err != nil {
+			return err
+		}
+	}
+	if req.Lifecycle != nil {
+		action := "disable"
+		if *req.Lifecycle == iam.LifecycleActive {
+			action = "enable"
+		}
+		if err := r.authorizeUserWrite(ctx, req.TenantID, "users", action); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Role assignment is the "roles:assign" permission, the one the role-assign
+// tool and the REST AssignRole route declare.
+const (
+	roleAssignmentResource = "roles"
+	roleAssignmentAction   = "assign"
+)
+
+// The causes authorizeUserWrite reports when it cannot reach a decision.
+var (
+	errUserWriteNoIdentity   = stderrors.New("authentication required")
+	errUserWriteNoAuthorizer = stderrors.New("no authorizer is configured")
+)
+
+// RoleAssignmentDeniedError is returned when a user create or update carries
+// roles, attributes or a lifecycle change and the caller may not make it.
+// Permission names the grant that was asked ("roles:assign" when empty).
+// Cause is the authorizer's own error, so the tool layer classifies a PDP
+// denial as permission denied, a missing identity as authentication
+// required, and an authorizer that could not decide as unavailable.
+type RoleAssignmentDeniedError struct {
+	Permission string
+	Reason     string
+	Cause      error
+}
+
+func (e *RoleAssignmentDeniedError) Error() string {
+	perm := e.Permission
+	if perm == "" {
+		perm = roleAssignmentResource + ":" + roleAssignmentAction
+	}
+	reason := e.Reason
+	if reason == "" && e.Cause != nil {
+		reason = e.Cause.Error()
+	}
+	return perm + " denied: " + reason
+}
+
+// Unwrap returns the authorizer's error.
+func (e *RoleAssignmentDeniedError) Unwrap() error { return e.Cause }
+
+// ErrorCode classifies the refusal for toolErrorCode (ClassifiedError).
+func (e *RoleAssignmentDeniedError) ErrorCode() qberrors.ErrorCode {
+	var rbacDenied *qrdbsdk.PermissionDeniedError
+	var abacDenied *qrdbsdk.ABACPolicyDeniedError
+	switch {
+	case stderrors.As(e.Cause, &rbacDenied), stderrors.As(e.Cause, &abacDenied):
+		return qberrors.ErrForbidden
+	case stderrors.Is(e.Cause, errUserWriteNoIdentity):
+		return qberrors.ErrUnauthorized
+	default:
+		return qberrors.ErrUnavailable
+	}
+}
+
+// SetRoleAssignmentAuthorizer installs the resolver of go-qrdb's RBAC
+// authorizer, the one the tool permissions use, for the roles:assign check on
+// user create and update. It is resolved per call because the embedded node is
+// built later in the lifecycle than the tool registry.
+func (r *ToolRegistry) SetRoleAssignmentAuthorizer(resolve func() qrdbsdk.Authorizer) {
+	r.roleAssignAuthz = resolve
+}
+
+// SetRoleAssignmentAuthorizer forwards the roles:assign authorizer resolver to
+// the tool registry.
+func (s *Server) SetRoleAssignmentAuthorizer(resolve func() qrdbsdk.Authorizer) {
+	if s.tools != nil {
+		s.tools.SetRoleAssignmentAuthorizer(resolve)
+	}
+}
+
+// authorizeRoleAssignment reports whether the caller may assign roles in
+// tenantID. A user create or update that carries roles assigns them as surely
+// as the role-assign tool does, so it needs the same roles:assign on top of
+// the tool's own permission: without it, a caller holding only users:update
+// could write the tenant Admin role into its own account. It fails closed:
+// with no identity or no authorizer, a role-bearing call is refused.
+func (r *ToolRegistry) authorizeRoleAssignment(ctx context.Context, tenantID string) error {
+	return r.authorizeUserWrite(ctx, tenantID, roleAssignmentResource, roleAssignmentAction)
+}
+
+// authorizeUserWrite reports whether the caller holds resource:action in
+// tenantID, on top of the tool's own permission. A user create or update that
+// writes roles, authorization attributes or a lifecycle state does what the
+// role and lifecycle tools do, so it needs the same grant (REST UpdateUser and
+// gRPC requireUserUpdateArguments ask the same ones). It fails closed: with no
+// identity or no authorizer, the write is refused.
+func (r *ToolRegistry) authorizeUserWrite(ctx context.Context, tenantID, resource, action string) error {
+	perm := resource + ":" + action
+	identity := qrdbsdk.IdentityFromContext(ctx)
+	if identity == nil {
+		return &RoleAssignmentDeniedError{Permission: perm, Cause: errUserWriteNoIdentity}
+	}
+	var authz qrdbsdk.Authorizer
+	if r.roleAssignAuthz != nil {
+		authz = r.roleAssignAuthz()
+	}
+	if authz == nil {
+		return &RoleAssignmentDeniedError{Permission: perm, Cause: errUserWriteNoAuthorizer}
+	}
+	tenantCtx := qrdbsdk.ContextWithTenant(ctx, tenantID)
+	if err := authz.Authorize(tenantCtx, identity, resource, action); err != nil {
+		return &RoleAssignmentDeniedError{Permission: perm, Cause: err}
+	}
+	return nil
 }
 
 func (r *ToolRegistry) executeIAMUserDelete(ctx context.Context, args map[string]interface{}) (interface{}, error) {
@@ -2034,28 +2391,17 @@ func parseSDKPolicySpec(policyRaw map[string]interface{}, tenantID, name, specYA
 	return policy, nil
 }
 
-// patchPolicyFromSDKFormat builds the replacement for an SDK-format update.
-// A spec_yaml replaces the document; without one, the stored policy is
-// fetched and only the metadata the request carries is patched, so an
-// update never stores a policy with blank rules.
+// patchPolicyFromSDKFormat builds the replacement for an SDK-format update
+// on top of the stored policy. A spec_yaml replaces the spec; without one,
+// only the metadata the request carries is patched, so an update never
+// stores a policy with blank rules. Description, labels and priority come
+// from the request when it carries the key, else from the document's own
+// metadata, else from the stored policy; the created time is always the
+// stored one.
 func patchPolicyFromSDKFormat(ctx context.Context, iamSvc service.IAMService, policyRaw map[string]interface{}, tenantID, name string) (*iam.Policy, error) {
 	if err := refuseUntranslatedPolicyKeys(policyRaw); err != nil {
 		return nil, err
 	}
-	if specYAML, _ := policyRaw["spec_yaml"].(string); specYAML != "" {
-		// Keep a full document's own metadata.name: the service checks it
-		// against the requested name (iam.CheckPolicyName). A bare spec
-		// declares none and takes the requested name.
-		policy, err := parseSDKPolicySpec(policyRaw, tenantID, "", specYAML)
-		if err != nil {
-			return nil, err
-		}
-		if policy.Metadata.Name == "" {
-			policy.Metadata.Name = name
-		}
-		return policy, nil
-	}
-
 	stored, err := iamSvc.GetPolicy(ctx, &service.GetPolicyRequest{TenantID: tenantID, Name: name})
 	if err != nil {
 		return nil, err
@@ -2063,7 +2409,42 @@ func patchPolicyFromSDKFormat(ctx context.Context, iamSvc service.IAMService, po
 	if stored == nil || stored.Policy == nil {
 		return nil, api.NewInvalidInputError("policy " + name + " has no stored document to patch")
 	}
-	policy := stored.Policy
+	base := stored.Policy
+
+	var policy *iam.Policy
+	if specYAML, _ := policyRaw["spec_yaml"].(string); specYAML != "" {
+		// Parse without the requested name or the request's metadata:
+		// a full document keeps its own metadata.name, which the service
+		// checks against the requested name (iam.CheckPolicyName), and the
+		// request's fields are applied below, so an empty one clears.
+		policy, err = iam.ParsePolicyYAML([]byte(specYAML), iam.PolicyMetadata{Tenant: tenantID})
+		if err != nil {
+			return nil, api.NewInvalidFormatError("spec_yaml", err)
+		}
+		if policy.Metadata.Name == "" {
+			policy.Metadata.Name = name
+		}
+		// Metadata neither the request nor the document sets keeps its
+		// stored value.
+		if policy.Metadata.Description == "" {
+			policy.Metadata.Description = base.Metadata.Description
+		}
+		if len(policy.Metadata.Labels) == 0 {
+			policy.Metadata.Labels = base.Metadata.Labels
+		}
+		if policy.Metadata.Priority == 0 {
+			policy.Metadata.Priority = base.Metadata.Priority
+		}
+	} else {
+		// A record that failed to load holds no spec to keep: only a
+		// spec_yaml can repair it.
+		if base.LoadError != nil {
+			return nil, api.NewInvalidInputError("policy " + name +
+				" failed to load; only a spec_yaml can repair it")
+		}
+		copied := *base
+		policy = &copied
+	}
 	if desc, ok := policyRaw["description"].(string); ok {
 		policy.Metadata.Description = desc
 	}
@@ -2073,6 +2454,8 @@ func patchPolicyFromSDKFormat(ctx context.Context, iamSvc service.IAMService, po
 	if _, ok := policyRaw["priority"]; ok {
 		policy.Metadata.Priority = getInt(policyRaw, "priority")
 	}
+	policy.Metadata.Created = base.Metadata.Created
+	policy.Metadata.Tenant = tenantID
 	return policy, nil
 }
 
@@ -2718,6 +3101,11 @@ func (r *ToolRegistry) requireAuditDeletePermission(ctx context.Context, tenantI
 		ResourceType: "audit",
 	})
 	if err != nil {
+		// A target outside the caller's tenant is refused by the check
+		// itself; it is the same denial as a missing grant.
+		if qberrors.Code(err) == qberrors.ErrForbidden {
+			return api.NewInsufficientPermissionsError(op)
+		}
 		return err
 	}
 	if resp == nil || !resp.Allowed {

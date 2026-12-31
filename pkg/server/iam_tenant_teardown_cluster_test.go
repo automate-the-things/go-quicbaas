@@ -10,15 +10,37 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
+
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	qrdbadapter "github.com/jeremyhahn/go-quicbaas/pkg/iam/qrdbadapter"
 )
 
-// teardownClusterFixture is a clustered pebble node with the raft timing and
-// the no-sync writes the integration cluster runs (3 s election timeout),
-// carrying the production
-// tenant lifecycle: the IAM tenant manager drives the qrdb engine tenant
+// nodeUserServicer resolves the embedded node's user service, so invited
+// admins are qrdb users exactly as in production and the WebAuthn relying
+// party (which reads qrdb's user store) sees them.
+type nodeUserServicer struct {
+	svc qrdbsdk.UserServicer
+}
+
+func (r nodeUserServicer) UserServicer(context.Context) (qrdbsdk.UserServicer, error) {
+	return r.svc, nil
+}
+
+// nodeRoleClient resolves the embedded node's role client, so tenant roles
+// live where the node's RBAC reads their grants, as in production.
+type nodeRoleClient struct {
+	rc qrdbtransport.RoleClient
+}
+
+func (r nodeRoleClient) RoleClient(context.Context) (qrdbtransport.RoleClient, error) {
+	return r.rc, nil
+}
+
+// teardownClusterFixture is a clustered pebble node with the no-sync writes
+// the integration cluster runs, carrying the production tenant lifecycle: the IAM tenant manager drives the qrdb engine tenant
 // create and delete, so a DeleteTenant reclaims the tenant's keyspace.
 type teardownClusterFixture struct {
 	srv   *Server
@@ -34,9 +56,6 @@ func newTeardownClusterFixture(t *testing.T) *teardownClusterFixture {
 	srv.config.Storage.DataDir = t.TempDir()
 	srv.config.Raft.NodeID = 1
 	srv.config.Raft.RaftAddress = config.DefaultRaftAddress
-	srv.config.Raft.ElectionRTT = 15
-	srv.config.Raft.HeartbeatRTT = 2
-	srv.config.Raft.RTTMillisecond = 200
 	// The integration cluster runs every node with no-sync writes; the
 	// fixture matches it so the teardown runs under the same storage settings.
 	t.Setenv("QRDB_NOSYNC_WRITES", "1")
@@ -62,8 +81,7 @@ func newTeardownClusterFixture(t *testing.T) *teardownClusterFixture {
 	users := qrdbadapter.NewQRDBUserStorage(nodeUserServicer{svc: node.UserService()})
 	roles := iam.NewQRDBRoleStorage(nodeRoleClient{rc: node.Client().Roles()})
 	c, _ := buildTestIAMComponentsOver(t, storage, users, roles)
-	auditLogger, err := iam.NewAuditLogger()
-	require.NoError(t, err)
+	auditLogger := iam.NewNodeAuditLogger(qrdbsdk.NewAuditRingBuffer(1000))
 	c.auditLogger = auditLogger
 	mgr, ok := c.tenantManager.(*iam.DefaultTenantManager)
 	require.True(t, ok)

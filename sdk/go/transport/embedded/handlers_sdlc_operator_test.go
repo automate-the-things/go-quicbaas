@@ -55,3 +55,27 @@ func TestSDLCEmbedded_RulersSurviveTheInProcessHop(t *testing.T) {
 		t.Fatalf("from domain: %v", back.Rulers)
 	}
 }
+
+func TestSDLCEmbedded_ProfileSurvivesTheInProcessHop(t *testing.T) {
+	if domain := sdlcBindingToDomain(&sdlc.ProjectBinding{ProjectID: "p1", Profile: "ai-native"}); domain.Profile != pkgsdlc.ProfileAINative {
+		t.Fatalf("to domain: %q", domain.Profile)
+	}
+	if back := sdlcBindingFromDomain(&pkgsdlc.ProjectBinding{ProjectID: "p1", Profile: pkgsdlc.ProfileAINative}); back.Profile != "ai-native" {
+		t.Fatalf("from domain: %q", back.Profile)
+	}
+	if empty := sdlcBindingFromDomain(sdlcBindingToDomain(&sdlc.ProjectBinding{ProjectID: "p2"})); empty.Profile != "" {
+		t.Fatalf("the hop invented a profile: %q", empty.Profile)
+	}
+}
+
+func TestSDLCEmbedded_OpenPRCapSurvivesTheInProcessHop(t *testing.T) {
+	if domain := sdlcBindingToDomain(&sdlc.ProjectBinding{ProjectID: "p1", OpenPRCap: 3}); domain.OpenPRCap != 3 {
+		t.Fatalf("to domain: %d", domain.OpenPRCap)
+	}
+	if back := sdlcBindingFromDomain(&pkgsdlc.ProjectBinding{ProjectID: "p1", OpenPRCap: 3}); back.OpenPRCap != 3 {
+		t.Fatalf("from domain: %d", back.OpenPRCap)
+	}
+	if empty := sdlcBindingFromDomain(sdlcBindingToDomain(&sdlc.ProjectBinding{ProjectID: "p2"})); empty.OpenPRCap != 0 {
+		t.Fatalf("the hop invented a cap: %d", empty.OpenPRCap)
+	}
+}

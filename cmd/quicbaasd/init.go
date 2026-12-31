@@ -26,26 +26,35 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/spf13/cobra"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
+	"github.com/jeremyhahn/go-quicbaas/internal/seedguard"
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
 	"github.com/jeremyhahn/go-quicbaas/pkg/initmarker"
 	"github.com/jeremyhahn/go-quicbaas/pkg/server"
 )
 
-// InvalidAdminFactorError reports an --admin-factor value outside the
+// InvalidAdminFactorError reports an administrator login factor outside the
 // canonical go-qrdb vocabulary.
 type InvalidAdminFactorError struct {
-	Cause error
+	// FromConfig is true when the value came from auth.admin_factors rather
+	// than from --admin-factor.
+	FromConfig bool
+	Cause      error
 }
 
 // Error returns a human-readable description.
 func (e *InvalidAdminFactorError) Error() string {
-	return "init: invalid --admin-factor (must be one of mtls, fido2, piv): " + e.Cause.Error()
+	setting := "--admin-factor"
+	if e.FromConfig {
+		setting = "auth.admin_factors"
+	}
+	return "init: invalid " + setting + " (must be one of mtls, fido2, piv): " + e.Cause.Error()
 }
 
 // Unwrap returns the wrapped error.
@@ -106,6 +115,37 @@ type inlineInitFlags struct {
 	credentialStrategy string
 	adminFactors       []string
 	passkeyDevice      string
+
+	// adminFactorsSet and passkeyDeviceSet report that the flag was given, so
+	// a flag given empty is told apart from one not given. An empty value that
+	// was given still wins over the operator's configuration.
+	adminFactorsSet  bool
+	passkeyDeviceSet bool
+}
+
+// recordExplicitAdminLogin notes which administrator login flags were given.
+func (f *inlineInitFlags) recordExplicitAdminLogin(cmd *cobra.Command) {
+	f.adminFactorsSet = cmd.Flags().Changed("admin-factor")
+	f.passkeyDeviceSet = cmd.Flags().Changed("passkey-device")
+}
+
+// adminLoginFactors returns the administrator's login factors for this init:
+// the flag when it was given, else the operator's configuration. fromConfig
+// tells which one, so a refusal can name the setting to correct.
+func (f *inlineInitFlags) adminLoginFactors(operatorCfg *config.Config) (factors []string, fromConfig bool) {
+	if f.adminFactorsSet || len(f.adminFactors) > 0 || operatorCfg == nil {
+		return f.adminFactors, false
+	}
+	return slices.Clone(operatorCfg.Auth.AdminFactors), true
+}
+
+// adminPasskeyDevice returns the authenticator to enroll with: the flag when it
+// was given, else the operator's configuration.
+func (f *inlineInitFlags) adminPasskeyDevice(operatorCfg *config.Config) string {
+	if f.passkeyDeviceSet || f.passkeyDevice != "" || operatorCfg == nil {
+		return f.passkeyDevice
+	}
+	return operatorCfg.Auth.PasskeyDevice
 }
 
 // wireInlineInitFlags attaches the full init flag set onto cmd. The canonical
@@ -174,13 +214,13 @@ func validateInlineInitFlags(f *inlineInitFlags) error {
 	if isPassphraseStrategy(f.barrierStrategy) && f.secret == "" {
 		return ErrSecretRequiredForSoftware
 	}
-	// Reject an unknown --admin-factor here, in the validation seam, so the
-	// failure lands BEFORE any state exists. go-qrdb owns the vocabulary, so
+	// Reject an unknown login factor here, from the flag or the configuration, in
+	// the validation seam, so the failure lands BEFORE any state exists. go-qrdb owns the vocabulary, so
 	// parsing through its canonical parser keeps all three daemons in step
 	// rather than each maintaining its own list.
-	if len(f.adminFactors) > 0 {
-		if _, err := qrdbsdk.ParseAdminFactors(f.adminFactors); err != nil {
-			return &InvalidAdminFactorError{Cause: err}
+	if factors, fromConfig := f.adminLoginFactors(cfg); len(factors) > 0 {
+		if _, err := qrdbsdk.ParseAdminFactors(factors); err != nil {
+			return &InvalidAdminFactorError{FromConfig: fromConfig, Cause: err}
 		}
 	}
 
@@ -231,6 +271,16 @@ type initDoneMarker = initmarker.Marker
 // init after an interrupted run will see the marker is absent and proceed
 // (the embedded Server's firstBootBootstrap is itself idempotent).
 func runInlineInit(cmd *cobra.Command, f *inlineInitFlags) error {
+	// The loaded bootstrap block is checked first, before init creates a
+	// directory or writes state, on every strategy: shamir starts no server
+	// but still writes the init-done marker (#3736).
+	if cfg != nil {
+		if err := seedguard.CheckStartup(cfg.Bootstrap.Seed, cfg.Bootstrap.SeedTrust); err != nil {
+			return &OpError{Op: "init: check bootstrap", Cause: err}
+		}
+	}
+
+	f.recordExplicitAdminLogin(cmd)
 	if err := validateInlineInitFlags(f); err != nil {
 		return err
 	}
@@ -444,8 +494,9 @@ func buildInitConfig(dataDir string, f *inlineInitFlags, barrierEnabled bool) *c
 	// the administrator with the credentials they asked for. Without this the
 	// admin would silently fall back to the mTLS baseline and an operator who
 	// requested a passkey would discover it only at their first login attempt.
-	cfg.Auth.AdminFactors = f.adminFactors
-	cfg.Auth.PasskeyDevice = f.passkeyDevice
+	// A flag that was given wins; otherwise the configured value is used.
+	cfg.Auth.AdminFactors, _ = f.adminLoginFactors(operatorCfg)
+	cfg.Auth.PasskeyDevice = f.adminPasskeyDevice(operatorCfg)
 
 	// Propagate the operator's SPIFFE trust domain into the init run. This is
 	// load-bearing, not cosmetic: the xkms CAAdapter stamps the tenant-scoped
@@ -466,8 +517,19 @@ func buildInitConfig(dataDir string, f *inlineInitFlags, barrierEnabled bool) *c
 	if operatorCfg != nil && operatorCfg.Auth.BootstrapAdminCSRPath != "" {
 		cfg.Auth.BootstrapAdminCSRPath = operatorCfg.Auth.BootstrapAdminCSRPath
 	}
+	// First boot runs here, once, so a pre-provisioned PIV certificate is bound
+	// to the administrator in this run or not at all.
+	if operatorCfg != nil && operatorCfg.Auth.BootstrapAdminPIVCertPath != "" {
+		cfg.Auth.BootstrapAdminPIVCertPath = operatorCfg.Auth.BootstrapAdminPIVCertPath
+	}
 	if f.hostname != "" {
 		cfg.Server.Host = f.hostname
+	}
+	// The operator's bootstrap block (signed seed and its pinned key) is
+	// the first-boot input this run applies, so it is carried, not dropped:
+	// the embedded server's construction guard then sees it too.
+	if operatorCfg != nil {
+		cfg.Bootstrap = operatorCfg.Clone().Bootstrap
 	}
 
 	// Disable optional subsystems so init runs without external deps.
@@ -520,12 +582,17 @@ func printInitSummary(cmd *cobra.Command, f *inlineInitFlags, dataDir string) {
 		fmt.Fprintln(out, "The Shamir barrier is NOT initialized yet, by design: it is the M-of-N")
 		fmt.Fprintln(out, "ceremony's job, and shares are never written to disk. Next steps:")
 		fmt.Fprintf(out, "  1) Start the daemon: quicbaasd start --data-dir %s (boots SEALED)\n", dataDir)
-		fmt.Fprintln(out, "  2) Register each officer's CSR:  quicbaas init officer register \\")
-		fmt.Fprintln(out, "         --username <name> --csr <file>   (returns their signed certificate)")
-		fmt.Fprintf(out, "  3) Run the ceremony:  quicbaas init initialize --threshold %d --shares %d\n", f.threshold, f.shares)
+		fmt.Fprintln(out, "  2) Register each officer's CSR (returns their signed certificate):")
+		fmt.Fprintln(out, "         quicbaas init officer register --username <name> --csr <file>")
+		fmt.Fprintf(out, "  3) Run the ceremony, with one --so for each of the %d officers:\n", f.shares)
+		fmt.Fprintln(out, "         quicbaas init initialize --so-pin-file <file> --user-pin-file <file> \\")
+		fmt.Fprintf(out, "           --threshold %d --so <name>:<csr-file> --so <name>:<csr-file> ...\n", f.threshold)
 		fmt.Fprintln(out, "  4) Each officer claims live, from their own host, with their own key:")
-		fmt.Fprintln(out, "         quicbaas init claim-cert  then  quicbaas init claim-share")
-		fmt.Fprintln(out, "  5) A quorum submits shares to unseal:  quicbaas barrier unseal --share <value>")
+		fmt.Fprintln(out, "         quicbaas init claim-cert --username <name> --csr-key <key-file> --output <cert-file>")
+		fmt.Fprintln(out, "         quicbaas init claim-share --username <name> --tls-cert <cert-file> \\")
+		fmt.Fprintln(out, "           --tls-key <key-file> --output <share-file>")
+		fmt.Fprintf(out, "  5) A quorum of %d submits shares, one per line, to unseal:\n", f.threshold)
+		fmt.Fprintln(out, "         quicbaas barrier unseal-shares --shares-file <file>")
 	default:
 		fmt.Fprintln(out, "Next step:")
 		fmt.Fprintf(out, "  Start the daemon: quicbaasd start --data-dir %s\n", dataDir)
