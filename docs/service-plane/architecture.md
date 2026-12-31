@@ -40,10 +40,11 @@ agent's cgo build does not affect it, and `nsenter` links no crypto.
 
 Plan: [docs/plans/1682.md](../plans/1682.md).
 
-**One runtime.** `ExecContainerRuntime`, the Docker and Podman selector and
-every call to a host container command are removed by the row
-`exec-runtime-removal`, once the agent runs units and sessions on this runtime
-and carries their connections (`unit-network`).
+**One runtime.** Whether `ExecContainerRuntime`, the Docker and Podman
+selector and every call to a host container command end, once the agent runs
+units and sessions on this runtime and carries their connections
+(`unit-network`), is the project owner's decision (row
+`exec-runtime-removal`).
 
 **Sandbox first.** The runtime creates a sandbox, then containers that join
 it. A sandbox holds:
@@ -175,8 +176,10 @@ writes go through a `Guard` (go-qrdb's `cas.Writer`), and the `Plane`.
 
 **Job verbs.** The same service has `DeployJob`, `UndeployJob`, `GetJob` and
 `ListJobs` for a tenant's signed jobs. They are served on REST (under
-`/api/v1/services/jobs`), gRPC and MCP so far. Deploy and undeploy take
-`services:deploy`; get and list take `services:control`.
+`/api/v1/services/jobs`), gRPC, MCP and embedded, in the SDK by the same
+client, and by the CLI as `quicbaas services job deploy|undeploy|get|list`.
+Deploy and undeploy take `services:deploy`; get and list take
+`services:control`.
 
 **On deploy, the platform grants the service** five things, in this order.
 `pkg/serviceplane/grants` implements them, and `grants.All` builds them.
