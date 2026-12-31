@@ -423,6 +423,7 @@ sdlc:
           - aci: 00000000-0000-0000-0000-000000000000  # the recipient's Signal ACI
             subject: alice          # their QuicBaaS username or login email; sent only
                                     # while their stored roles grant sdlc:read in the tenant
+                                    # and no attribute policy denies it to them
     signal:                         # the account Signal is sent from; needed with signal_recipients
       go_signal_url: https://signal.example.test   # https only
       state_path: /var/lib/quicbaas/first-responder-signal  # from `quicbaas signalbridge register`
