@@ -18,6 +18,7 @@ import (
 	"errors"
 	"slices"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
 
@@ -26,7 +27,8 @@ import (
 // go-qrdb's native tenant directory), again for each tenant whose barrier is
 // unsealed later, and for each tenant created after startup, whatever its
 // isolation and whichever API created it (the IAM tenant manager or go-qrdb's
-// native tenant service). A failure is logged, never fatal: a missing default
+// native tenant service). A tenant whose creation has not finished is left
+// out: its created notification seeds it. A failure is logged, never fatal: a missing default
 // account is something the user can add by hand, and must neither stop the
 // server nor fail or undo a tenant's creation.
 //
@@ -41,15 +43,46 @@ func (s *Server) seedDefaultProviderAccounts(ctx context.Context, store orchestr
 	s.tenantCreatedHooks.Register(tenantCreatedFunc(func(ctx context.Context, tenantID string) {
 		s.seedTenantProviderAccounts(ctx, store, providers, tenantID)
 	}))
-	tenants := s.agentMigrationTenants(ctx)
-	for _, tenantID := range s.nativeTenantIDs(ctx) {
-		if !slices.Contains(tenants, tenantID) {
+	for _, tenantID := range s.providerAccountTenants(ctx) {
+		s.seedTenantProviderAccounts(ctx, store, providers, tenantID)
+	}
+}
+
+// providerAccountTenants lists the tenants the boot pass seeds: the system
+// tenant, every finished IAM tenant and every native tenant that has no
+// unfinished IAM record. When the IAM records cannot be listed, an unfinished
+// tenant looks like any other native one, so only the system tenant is listed.
+//
+// The native directory is read first: a creation writes its IAM record before
+// its engine tenant, so every unfinished tenant in the directory has its
+// record, or has finished, by the time the records are read.
+func (s *Server) providerAccountTenants(ctx context.Context) []string {
+	tenants := []string{orchestration.SystemTenantID}
+	native := s.nativeTenantIDs(ctx)
+	unfinished := map[string]bool{}
+	add := func(tenantID string) {
+		if tenantID != "" && !unfinished[tenantID] && !slices.Contains(tenants, tenantID) {
 			tenants = append(tenants, tenantID)
 		}
 	}
-	for _, tenantID := range tenants {
-		s.seedTenantProviderAccounts(ctx, store, providers, tenantID)
+	if s.iamComponents != nil && s.iamComponents.GetTenantManager() != nil {
+		records, err := s.iamComponents.GetTenantManager().ListTenants(ctx, iam.ListOptions{})
+		if err != nil {
+			s.logger.Warnf("default provider accounts: tenants could not be listed, seeding the system tenant only: %v", err)
+			return tenants
+		}
+		for _, record := range records {
+			if record == nil {
+				continue
+			}
+			unfinished[record.ID] = record.Provisioning != nil
+			add(record.ID)
+		}
 	}
+	for _, tenantID := range native {
+		add(tenantID)
+	}
+	return tenants
 }
 
 // nativeTenantIDs lists go-qrdb's native tenant directory, which holds the
