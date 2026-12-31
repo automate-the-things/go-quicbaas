@@ -1,6 +1,6 @@
 # Backup & Restore — User Guide
 
-> **Status: NORMATIVE** · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Last verified: 2026-12-27
 > Task-oriented usage, in the order tasks are done. Feature folder: `docs/backup-restore/`.
 
 ## What a backup contains
@@ -79,7 +79,7 @@ See [cli.md](cli.md#server-configuration) for the node's settings.
 |---|---|
 | `backup store unavailable: no qrdb node is running` | The node's qrdb node is not up. Start it and retry; nothing was changed. |
 | A backup call fails because the `backup manager` service is not configured | `backup.enabled` is `false` on the node. |
-| `--<flag> is not supported` | The node does not carry out that option, so the command stops before it sends anything. Drop the flag. |
+| A command fails with `--<flag> is not supported` | The node uses its own backup settings, and the command did nothing. Leave the flag out; the refused flags are in [cli.md](cli.md#errors). |
 | A restore left keys that were not in the backup | A restore overwrites the keys in the backup and does not delete other keys. |
 
 ## See also
