@@ -2216,6 +2216,7 @@ func TestHandleGetCompactionProgress(t *testing.T) {
 				assert.Equal(t, "test-ns", resp.Namespace)
 				assert.Equal(t, "running", resp.Status)
 				assert.Equal(t, int64(10), resp.BytesCompacted)
+				assert.Equal(t, int64(10), resp.SpaceReclaimedBytes)
 			},
 		},
 		{

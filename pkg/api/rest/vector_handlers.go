@@ -1465,13 +1465,14 @@ func (s *Server) HandleGetCompactionProgress(w http.ResponseWriter, r *http.Requ
 	}
 
 	RespondJSON(w, r, http.StatusOK, &CompactionProgressResponse{
-		OperationID:     progress.OperationID,
-		Namespace:       progress.Namespace,
-		BytesCompacted:  progress.BytesCompacted,
-		TotalBytes:      progress.TotalBytes,
-		PercentComplete: progress.PercentComplete,
-		ElapsedTimeMs:   elapsed.Milliseconds(),
-		Status:          status,
+		OperationID:         progress.OperationID,
+		Namespace:           progress.Namespace,
+		BytesCompacted:      progress.BytesCompacted,
+		SpaceReclaimedBytes: progress.BytesCompacted,
+		TotalBytes:          progress.TotalBytes,
+		PercentComplete:     progress.PercentComplete,
+		ElapsedTimeMs:       elapsed.Milliseconds(),
+		Status:              status,
 	})
 }
 
