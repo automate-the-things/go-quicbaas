@@ -11,8 +11,7 @@ server:
   mode: cluster
   # A node starts sealed and is unsealed over the API, through its published
   # port: the sealed window must listen beyond the container's loopback, its
-  # default. The key belongs in this file: the daemon reads
-  # QUICBAAS_SERVER_SEALED_BIND_HOST only when the file has it.
+  # default. QUICBAAS_SERVER_SEALED_BIND_HOST overrides this key.
   sealed_bind_host: 0.0.0.0
   grpc:
     enabled: true
