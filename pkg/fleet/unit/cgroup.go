@@ -72,7 +72,7 @@ func (m *CgroupManager) Prepare(name string, limits Limits) (*os.File, error) {
 	}
 	path := m.leafPath(name)
 	if err := os.MkdirAll(path, 0o750); err != nil {
-		return nil, &ErrCgroup{Path: path, Op: "create", Cause: err}
+		return nil, &CgroupError{Path: path, Op: "create", Cause: err}
 	}
 	if err := m.delegate(limits); err != nil {
 		return nil, err
@@ -98,7 +98,7 @@ func (m *CgroupManager) Prepare(name string, limits Limits) (*os.File, error) {
 	}
 	leaf, err := os.Open(path) // #nosec G304 -- the configured cgroup tree joined with a base name
 	if err != nil {
-		return nil, &ErrCgroup{Path: path, Op: "open", Cause: err}
+		return nil, &CgroupError{Path: path, Op: "open", Cause: err}
 	}
 	return leaf, nil
 }
@@ -142,7 +142,7 @@ func (m *CgroupManager) write(path, attribute, value string) error {
 	// The interface files of a real leaf already exist and keep their own
 	// mode; this one applies only where they do not.
 	if err := os.WriteFile(file, []byte(value), 0o600); err != nil {
-		return &ErrCgroup{Path: file, Op: "write", Cause: err}
+		return &CgroupError{Path: file, Op: "write", Cause: err}
 	}
 	return nil
 }
@@ -167,7 +167,7 @@ func (m *CgroupManager) Remove(ctx context.Context, name string) error {
 		return err
 	}
 	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
-		return &ErrCgroup{Path: path, Op: "remove", Cause: err}
+		return &CgroupError{Path: path, Op: "remove", Cause: err}
 	}
 	return nil
 }
@@ -181,11 +181,11 @@ func awaitEmpty(ctx context.Context, path string) (err error) {
 	}
 	watcher, err := fsnotify.NewWatcher()
 	if err != nil {
-		return &ErrCgroup{Path: events, Op: "watch", Cause: err}
+		return &CgroupError{Path: events, Op: "watch", Cause: err}
 	}
 	defer func() {
 		if closeErr := watcher.Close(); closeErr != nil && err == nil {
-			err = &ErrCgroup{Path: events, Op: "watch", Cause: closeErr}
+			err = &CgroupError{Path: events, Op: "watch", Cause: closeErr}
 		}
 	}()
 	// The watch is in place before the first read, so a change between the
@@ -194,7 +194,7 @@ func awaitEmpty(ctx context.Context, path string) (err error) {
 		if os.IsNotExist(err) {
 			return nil // the leaf was removed meanwhile
 		}
-		return &ErrCgroup{Path: events, Op: "watch", Cause: err}
+		return &CgroupError{Path: events, Op: "watch", Cause: err}
 	}
 	for {
 		counters, err := readKeyed(events)
@@ -210,16 +210,16 @@ func awaitEmpty(ctx context.Context, path string) (err error) {
 		}
 		select {
 		case <-ctx.Done():
-			return &ErrCgroup{Path: events, Op: "await empty", Cause: ctx.Err()}
+			return &CgroupError{Path: events, Op: "await empty", Cause: ctx.Err()}
 		case _, ok := <-watcher.Events:
 			if !ok {
-				return &ErrCgroup{Path: events, Op: "watch", Cause: fsnotify.ErrClosed}
+				return &CgroupError{Path: events, Op: "watch", Cause: fsnotify.ErrClosed}
 			}
 		case watchErr, ok := <-watcher.Errors:
 			if !ok {
 				watchErr = fsnotify.ErrClosed
 			}
-			return &ErrCgroup{Path: events, Op: "watch", Cause: watchErr}
+			return &CgroupError{Path: events, Op: "watch", Cause: watchErr}
 		}
 	}
 }
@@ -283,12 +283,12 @@ func (m *CgroupManager) Memory(name string) (MemoryUsage, error) {
 func readCounter(file string) (int64, error) {
 	content, err := os.ReadFile(file) // #nosec G304 -- a leaf interface file under the configured cgroup tree
 	if err != nil {
-		return 0, &ErrCgroup{Path: file, Op: "read", Cause: err}
+		return 0, &CgroupError{Path: file, Op: "read", Cause: err}
 	}
 	text := strings.TrimSpace(string(content))
 	value, err := strconv.ParseInt(text, 10, 64)
 	if err != nil {
-		return 0, &ErrCgroupFormat{Path: file, Line: text}
+		return 0, &CgroupFormatError{Path: file, Line: text}
 	}
 	return value, nil
 }
@@ -301,17 +301,17 @@ type keyedCounters map[string]int64
 func readKeyed(file string) (keyedCounters, error) {
 	content, err := os.ReadFile(file) // #nosec G304 -- a leaf interface file under the configured cgroup tree
 	if err != nil {
-		return nil, &ErrCgroup{Path: file, Op: "read", Cause: err}
+		return nil, &CgroupError{Path: file, Op: "read", Cause: err}
 	}
 	counters := keyedCounters{}
 	for _, line := range strings.Split(strings.TrimSpace(string(content)), "\n") {
 		fields := strings.Fields(line)
 		if len(fields) != 2 {
-			return nil, &ErrCgroupFormat{Path: file, Line: line}
+			return nil, &CgroupFormatError{Path: file, Line: line}
 		}
 		value, err := strconv.ParseInt(fields[1], 10, 64)
 		if err != nil {
-			return nil, &ErrCgroupFormat{Path: file, Line: line}
+			return nil, &CgroupFormatError{Path: file, Line: line}
 		}
 		counters[fields[0]] = value
 	}
@@ -323,7 +323,7 @@ func readKeyed(file string) (keyedCounters, error) {
 func (c keyedCounters) value(file, key string) (int64, error) {
 	value, ok := c[key]
 	if !ok {
-		return 0, &ErrCgroupFormat{Path: file, Line: key + " missing"}
+		return 0, &CgroupFormatError{Path: file, Line: key + " missing"}
 	}
 	return value, nil
 }

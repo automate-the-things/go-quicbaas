@@ -134,7 +134,7 @@ func TestSupervisor_StopAndStartOneUnitLeavesTheOthersRunning(t *testing.T) {
 			return err
 		}
 		if state, err := s.Status(name); err != nil || state != Stopped {
-			return &ErrUnitLaunch{Unit: name, Cause: err}
+			return &UnitLaunchError{Unit: name, Cause: err}
 		}
 		return s.Start(context.Background(), name)
 	})

@@ -126,7 +126,7 @@ type ExecLauncher struct {
 func (l *ExecLauncher) Launch(ctx context.Context, spec Spec) (Child, error) {
 	def := spec.Definition
 	if def.Command == "" {
-		return nil, &ErrUnitLaunch{Unit: def.Name, Cause: errors.New("no command")}
+		return nil, &UnitLaunchError{Unit: def.Name, Cause: errors.New("no command")}
 	}
 	cmd := exec.CommandContext(ctx, def.Command, def.Args...) // #nosec G204 -- the command is the unit's definition
 	base := l.Env
@@ -154,7 +154,7 @@ func (l *ExecLauncher) Launch(ctx context.Context, spec Spec) (Child, error) {
 		return nil
 	}
 	if err := cmd.Start(); err != nil {
-		return nil, &ErrUnitLaunch{Unit: def.Name, Cause: err}
+		return nil, &UnitLaunchError{Unit: def.Name, Cause: err}
 	}
 	return &execChild{cmd: cmd}, nil
 }
