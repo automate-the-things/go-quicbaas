@@ -61,6 +61,9 @@ type fakeScanVectorClient struct {
 	// gone, when set, names an id GetVector never finds, though
 	// ListVectors keeps serving it.
 	gone map[uint64]bool
+	// nsUpdated is the namespace's stored update time, which every write
+	// moves.
+	nsUpdated int64
 }
 
 func (f *fakeScanVectorClient) GetVector(_ context.Context, req *qrdbtransport.GetVectorRequest) (*qrdbtransport.GetVectorResponse, error) {
@@ -83,7 +86,7 @@ func (f *fakeScanVectorClient) GetNamespaceInfo(_ context.Context, req *qrdbtran
 	if f.staleCount > 0 {
 		count = f.staleCount
 	}
-	return &qrdbtransport.GetNamespaceInfoResponse{Namespace: req.Namespace, VectorCount: uint64(count)}, nil
+	return &qrdbtransport.GetNamespaceInfoResponse{Namespace: req.Namespace, VectorCount: uint64(count), UpdatedAt: f.nsUpdated}, nil
 }
 
 func (f *fakeScanVectorClient) ListVectors(_ context.Context, req *qrdbtransport.ListVectorsRequest) (*qrdbtransport.ListVectorsResponse, error) {
@@ -518,6 +521,47 @@ func TestListAllVectors_TrackedSwapDuringVerifyRestarts(t *testing.T) {
 	for i, v := range all {
 		require.Equal(t, uint64(i+2), v.ID, "index %d", i)
 	}
+	assert.Greater(t, f.getCalls, 1500, "a second verification ran")
+}
+
+// TestListAllVectors_UntrackedSwapDuringVerifyRestarts: a writer that
+// bypasses this node deletes an already-verified vector and inserts another
+// while the scan re-reads the kept vectors. The count and the write revision
+// hold and every remaining re-read succeeds, but the namespace's stored
+// update time moved, so the scan starts over.
+func TestListAllVectors_UntrackedSwapDuringVerifyRestarts(t *testing.T) {
+	f := newFakeScanVectorClient(1500)
+	var s vectorScanSnapshots
+	var first uint64
+	swapped := false
+	f.getHook = func(f *fakeScanVectorClient, id uint64) {
+		if f.getCalls == 1 {
+			first = id
+			return
+		}
+		if swapped {
+			return
+		}
+		swapped = true
+		kept := make([]uint64, 0, len(f.ids))
+		for _, v := range f.ids {
+			if v != first {
+				kept = append(kept, v)
+			}
+		}
+		f.ids = append(kept, 1501)
+		f.nsUpdated++
+	}
+
+	all, err := listAllVectors(context.Background(), f, &qrdbtransport.ListVectorsRequest{Namespace: "ns"}, &s)
+	require.NoError(t, err)
+	require.Len(t, all, 1500)
+	ids := make(map[uint64]bool, len(all))
+	for _, v := range all {
+		ids[v.ID] = true
+	}
+	assert.True(t, ids[1501], "the inserted vector is returned")
+	assert.False(t, ids[first], "the deleted vector %d is not returned", first)
 	assert.Greater(t, f.getCalls, 1500, "a second verification ran")
 }
 
