@@ -34,6 +34,10 @@ import (
 // process to leave after SIGTERM before it is killed, as `docker stop` does.
 const jobStopTimeoutSeconds = 10
 
+// jobCPUPeriodMicros is the CFS period a job's CPU limit is spread over, in
+// microseconds: the kernel's default, and the one `docker run --cpus` uses.
+const jobCPUPeriodMicros = 100_000
+
 // jobNamePrefix names the containers JobRuntime creates for specs that carry
 // no name of their own.
 const jobNamePrefix = "quicbaas-job-"
@@ -374,6 +378,9 @@ func jobContainerConfig(spec *orchestration.ContainerSpec) (*ContainerConfig, er
 	if spec.GPUEnabled {
 		return nil, &orchestration.InputValidationError{Field: "gpu_enabled", Message: ErrJobSpecUnsupported.Error()}
 	}
+	if len(spec.Devices) > 0 {
+		return nil, fmt.Errorf("%w: devices", ErrJobSpecUnsupported)
+	}
 
 	name := spec.Name
 	if name == "" {
@@ -400,12 +407,17 @@ func jobContainerConfig(spec *orchestration.ContainerSpec) (*ContainerConfig, er
 		// small capability set and lets a non-root worker use setuid sudo
 		// within it.
 		AllowNewPrivileges: true,
+		ReadOnly:           spec.ReadOnlyRootfs,
 		AutoRemove:         spec.AutoRemove,
 		CapAdd:             slices.Clone(spec.CapAdd),
 		CapDrop:            slices.Clone(spec.CapDrop),
 	}
-	if spec.MemoryBytes > 0 || spec.PidsLimit > 0 {
+	if spec.MemoryBytes > 0 || spec.PidsLimit > 0 || spec.MilliCPU > 0 {
 		config.Resources = &ResourceLimits{MemoryLimit: spec.MemoryBytes, PidsLimit: spec.PidsLimit}
+	}
+	if spec.MilliCPU > 0 {
+		config.Resources.CPUPeriod = jobCPUPeriodMicros
+		config.Resources.CPUQuota = spec.MilliCPU * (jobCPUPeriodMicros / 1000)
 	}
 	for _, u := range spec.Ulimits {
 		config.Ulimits = append(config.Ulimits, Ulimit{Name: u.Name, Soft: u.Soft, Hard: u.Hard})
