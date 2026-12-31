@@ -23,6 +23,7 @@ DELETE /api/v1/kv/{type}/{key} permission kv:delete
 DELETE /api/v1/messaging/channels/{name} permission messaging:channel_delete
 DELETE /api/v1/messaging/subscribe/{id} permission messaging:unsubscribe
 DELETE /api/v1/objects/* permission objstore:delete
+DELETE /api/v1/fleet/declared-nodes/{id} permission orchestrator:agent_remove
 DELETE /api/v1/state/{name} permission objstore:delete
 DELETE /api/v1/fleet/placements/{name} permission placement:manage
 DELETE /api/v1/fleet/{nodeID} permission orchestrator:close
@@ -175,6 +176,8 @@ GET /api/v1/ollama/models/{model} permission ollama:model_info
 GET /api/v1/fleet permission orchestrator:status
 GET /api/v1/fleet/placement-actuations permission placement:read
 GET /api/v1/fleet/placement-consents permission placement:read
+GET /api/v1/fleet/declared-nodes permission orchestrator:status
+GET /api/v1/fleet/declared-nodes/{id} permission orchestrator:status
 GET /api/v1/fleet/placements permission placement:read
 GET /api/v1/fleet/placements/{name} permission placement:read
 GET /api/v1/fleet/placements/{name}/drift permission placement:read
@@ -202,7 +205,7 @@ GET /api/v1/orchestrator/workflows permission orchestrator:workflow_read
 GET /api/v1/orchestrator/workflows/{name} permission orchestrator:workflow_read
 GET /api/v1/parameters/ permission parameters:list
 GET /api/v1/parameters/* permission parameters:read
-GET /api/v1/policy-documents/{kind}/{name} permission policy_documents:read
+GET /api/v1/policy-documents/{kind}/{name} permission policies:read
 GET /api/v1/projects/ permission project:list
 GET /api/v1/projects/by-name/{name} permission project:read
 GET /api/v1/projects/{id} permission project:read
@@ -473,6 +476,7 @@ POST /api/v1/objects/batch/get permission objstore:batch
 POST /api/v1/ollama/embed permission ollama:embed
 POST /api/v1/ollama/embed/batch permission ollama:embed
 POST /api/v1/fleet permission orchestrator:agent_register
+POST /api/v1/fleet/declared-nodes permission orchestrator:agent_register
 POST /api/v1/fleet/placement-consents/{id}/answer permission placement:consent
 POST /api/v1/fleet/{nodeID}/disable permission orchestrator:agent_remove
 POST /api/v1/fleet/{nodeID}/enable permission orchestrator:agent_register
@@ -553,7 +557,7 @@ POST /api/v1/tenants/{tenant_id}/users/ permission users:create
 POST /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/consent permission users:update
 POST /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/deletion permission users:delete
 POST /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/export permission users:read
-POST /api/v1/tenants/{tenant_id}/users/{user_id}/links/ permission tenants:create
+POST /api/v1/tenants/{tenant_id}/users/{user_id}/links/ permission federation:link
 POST /api/v1/tenants/{tenant_id}/users/{user_id}/mfa/backup-codes permission users:update
 POST /api/v1/tenants/{tenant_id}/users/{user_id}/mfa/challenge permission users:update
 POST /api/v1/tenants/{tenant_id}/users/{user_id}/mfa/enroll permission users:update
@@ -667,7 +671,7 @@ PUT /api/v1/orchestrator/cost-settings permission cost_settings:write
 PUT /api/v1/orchestrator/spend-policy permission spend_policy:write
 PUT /api/v1/orchestrator/workflows/{name} permission orchestrator:workflow_write
 PUT /api/v1/parameters/* permission parameters:write
-PUT /api/v1/policy-documents/{kind}/{name} permission policy_documents:write
+PUT /api/v1/policy-documents/{kind}/{name} permission policies:write
 PUT /api/v1/projects/{id} permission project:update
 PUT /api/v1/projects/{id}/permissions/{node_id} permission project:grant
 PUT /api/v1/prompts/{set}/{name} permission prompts:write

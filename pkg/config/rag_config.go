@@ -54,7 +54,8 @@ type EmbeddingConfig struct {
 	// closed allowlist of its four built-in providers, so a provider it does not
 	// know -- "npu", served by the OpenVINO sidecar -- cannot be named as
 	// Provider at all. Listing it here is how it gets registered and becomes
-	// usable. See docs/embeddings/npu.md and go-qrdb#528.
+	// usable. See docs/embeddings/engineering.md#pointing-a-tenant-at-it
+	// and go-qrdb#528.
 	//
 	// Entries are flat: an Additional entry of its own is rejected by Validate.
 	Additional []EmbeddingConfig `yaml:"additional" json:"additional,omitempty" mapstructure:"additional"`

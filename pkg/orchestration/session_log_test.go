@@ -18,6 +18,7 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -391,7 +392,7 @@ func TestSessionLogAppendError_Message(t *testing.T) {
 	inner := errors.New("disk full")
 	e := &SessionLogAppendError{SessionID: "s", Sequence: 42, Cause: inner}
 	msg := e.Error()
-	if !contains(msg, "s") || !contains(msg, "42") || !contains(msg, "disk full") {
+	if !strings.Contains(msg, "s") || !strings.Contains(msg, "42") || !strings.Contains(msg, "disk full") {
 		t.Errorf("error message missing fields: %q", msg)
 	}
 	if !errors.Is(e, inner) {
