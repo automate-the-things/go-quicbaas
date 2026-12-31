@@ -142,13 +142,18 @@ func enrolledAgentSessionUser(t *testing.T, cert *x509.Certificate) *user.User {
 
 // agentSessionToolRegistry builds the MCP tool registry a spawned session faces
 // on the unified server: every non-public quicbaas tool with the permission the
-// production table declares for it, plus qrdb's three key-value tools.
+// production table declares for it, the caller-owned tools with the
+// identity-gated sentinel, plus qrdb's three key-value tools.
 func agentSessionToolRegistry(t *testing.T) *middleware.MCPToolRegistry {
 	t.Helper()
 
 	registry := middleware.NewMCPToolRegistry()
 	registered := 0
 	for _, spec := range mcpapi.ModuleTools() {
+		if spec.CallerOwned {
+			registry.Register(spec.Name, permission.IdentityGated)
+			continue
+		}
 		if spec.Public || spec.Resource == "" || spec.Action == "" {
 			continue
 		}
@@ -242,6 +247,19 @@ func TestAgentSession_EnrolledCertificateHoldsExactlyItsFloor(t *testing.T) {
 		qrdbListTool:                      true,
 		"quicbaas_kv_get":                 true,
 		"quicbaas_kv_put":                 true,
+	}
+	// The caller-owned tools ask every authenticated caller for no permission,
+	// this session's principal included; the tool reaches only that caller's
+	// own sessions.
+	callerOwned := 0
+	for _, spec := range mcpapi.ModuleTools() {
+		if spec.CallerOwned {
+			allowed[spec.Name] = true
+			callerOwned++
+		}
+	}
+	if callerOwned != 6 {
+		t.Fatalf("%d caller-owned tools, want the five session tools and the sign-out", callerOwned)
 	}
 	if _, covered := registry.Lookup("quicbaas_kv_list"); !covered {
 		t.Fatal("quicbaas_kv_list is not in the tool registry")

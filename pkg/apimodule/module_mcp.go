@@ -67,7 +67,9 @@ var _ qrdbsdk.ModuleMCPToolPermissioner = (*Module)(nil)
 // unified server's MCP tool registry: permission-mapped tools carry their
 // qrdb-canonical resource:action, and public tools carry the identity-gated
 // sentinel (authenticated at qrdb's gate, the tool itself is harmless
-// discovery/health). Tools with no mapping in the canonical MCP
+// discovery/health). Caller-owned tools carry the same sentinel: any
+// authenticated caller may call them, the tool acts only on that caller's own
+// sessions, and a call without an identity is refused. Tools with no mapping in the canonical MCP
 // authorization tables (authz_qrdb.go) are OMITTED: qrdb's tool registry
 // default-denies an undeclared tool, preserving the bespoke gate's
 // fail-closed posture for unmapped tools.
@@ -76,7 +78,7 @@ func (m *Module) MCPToolPermissions() map[string]qrdbsdk.Permission {
 	perms := make(map[string]qrdbsdk.Permission, len(specs))
 	for _, spec := range specs {
 		switch {
-		case spec.Public:
+		case spec.Public, spec.CallerOwned:
 			perms[spec.Tool] = qrdbsdk.PermissionIdentityGated
 		case spec.Resource != "" && spec.Action != "":
 			perms[spec.Tool] = qrdbsdk.Permission(spec.Resource + ":" + spec.Action)

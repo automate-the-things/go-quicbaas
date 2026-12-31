@@ -38,11 +38,15 @@ type ToolSpec struct {
 	Tool string
 	// Resource and Action carry the tool's qrdb-canonical permission from
 	// the MCP authorization tables (authz_qrdb.go); empty when the tool is
-	// public or unmapped.
+	// public, caller-owned or unmapped.
 	Resource string
 	Action   string
 	// Public marks the unauthenticated discovery/health tools.
 	Public bool
+	// CallerOwned marks the tools that act only on the caller's own sessions
+	// (callerOwnedTools): an authenticated caller, no permission. Resource
+	// and Action are empty.
+	CallerOwned bool
 	// Description is the tool's registry description.
 	Description string
 	// InputSchema is the tool's declared JSON schema (the same schema the
@@ -183,8 +187,9 @@ var qrdbNativeDuplicateTools = map[string]struct{}{
 // (ToolRegistry.registerTools), so the module surface cannot drift from the
 // served tool set beyond that deliberate exclusion. Authorization contracts
 // come from the canonical qrdb permission tables: IsPublicTool marks the
-// discovery/health tools, and getToolQRDBPermission yields the
-// qrdb-canonical resource:action. A tool with neither is enumerated with an
+// discovery/health tools, IsCallerOwnedTool the tools that ask an
+// authenticated caller for no permission, and getToolQRDBPermission yields the
+// qrdb-canonical resource:action. A tool in none of them is enumerated with an
 // empty permission -- the module OMITS it from MCPToolPermissions so it
 // stays fail-closed on the unified server, mirroring the bespoke gate's
 // default-deny posture for unmapped tools.
@@ -218,6 +223,8 @@ func ModuleTools() []ToolSpec {
 		}
 		if IsPublicTool(def.Name) {
 			spec.Public = true
+		} else if IsCallerOwnedTool(def.Name) {
+			spec.CallerOwned = true
 		} else if resource, action, ok := getToolQRDBPermission(def.Name); ok {
 			spec.Resource = resource
 			spec.Action = action

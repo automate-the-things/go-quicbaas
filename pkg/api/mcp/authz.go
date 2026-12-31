@@ -43,3 +43,31 @@ var publicTools = map[string]bool{
 func IsPublicTool(toolName string) bool {
 	return publicTools[toolName]
 }
+
+// callerOwnedTools lists the tools that act on the caller's own sessions and
+// on nothing else. A call needs an authenticated caller and no permission: the
+// module (pkg/apimodule MCPToolPermissions) declares them with the
+// identity-gated sentinel, so a call without an identity is refused. The tool
+// is the authorization: it takes account and tenant from the validated caller
+// and refuses every other account's session, and quicbaas_logout ends only the
+// login of the token it is given. A tool that can reach another account does
+// not belong here.
+//
+// The gRPC twin is callerOwnedMethods (pkg/api/grpc/authz_mapping.go); the
+// REST routes are RouteAuthSession. A tool is in exactly one of publicTools,
+// callerOwnedTools, the permission tables (authz_qrdb.go) and
+// unmappedToolGroups (authz_qrdb_unmapped.go).
+var callerOwnedTools = map[string]bool{
+	"quicbaas_iam_session_get":           true,
+	"quicbaas_iam_session_list":          true,
+	"quicbaas_iam_session_revoke":        true,
+	"quicbaas_iam_session_revoke_all":    true,
+	"quicbaas_iam_session_revoke_others": true,
+	"quicbaas_logout":                    true,
+}
+
+// IsCallerOwnedTool returns true if the tool acts only on the caller's own
+// sessions: it requires authentication and no permission. It is not public.
+func IsCallerOwnedTool(toolName string) bool {
+	return callerOwnedTools[toolName]
+}
