@@ -160,6 +160,7 @@ type Runtime struct {
 	initialized atomic.Bool
 	closed      atomic.Bool
 	volumeMu    sync.Mutex // serializes first-use initialization of named volumes
+	leftoverMu  sync.Mutex // serializes the adoption and the reclaim of leftovers
 }
 
 // namedVolume is a named volume a container mounts: its name, its directory
@@ -817,7 +818,6 @@ func (r *Runtime) generateOCIConfig(config *ContainerConfig, rootfsPath string) 
 	return oci
 }
 
-// removeString removes a string from a slice.
 // capabilitySet is the container's capability set: the defaults less the
 // dropped ones, then the added ones, as `docker run --cap-drop --cap-add`
 // resolves them. A drop of ALL removes every default, so that only the
@@ -831,7 +831,7 @@ func capabilitySet(defaults, add, drop []string) []string {
 			caps = nil
 			continue
 		}
-		caps = removeString(caps, capName)
+		caps = slices.DeleteFunc(caps, func(c string) bool { return c == capName })
 	}
 	for _, name := range add {
 		capName := capabilityName(name)
@@ -849,16 +849,6 @@ func capabilityName(name string) string {
 		name = "CAP_" + name
 	}
 	return name
-}
-
-func removeString(slice []string, s string) []string {
-	result := make([]string, 0, len(slice))
-	for _, item := range slice {
-		if item != s {
-			result = append(result, item)
-		}
-	}
-	return result
 }
 
 // StartContainer starts a container's init process. Its stdout and stderr
@@ -984,8 +974,12 @@ func (r *Runtime) awaitExit(state *containerState, process containerProcess, log
 		r.logger.Error("failed to wait for container init", "id", state.ID, "error", err)
 		exitCode = -1
 	}
-	if closeErr := logs.close(); closeErr != nil {
-		r.logger.Warn("failed to close container logs", "id", state.ID, "error", closeErr)
+	// An adopted container's init holds its own log files: this process
+	// opened none for it (logs is nil).
+	if logs != nil {
+		if closeErr := logs.close(); closeErr != nil {
+			r.logger.Warn("failed to close container logs", "id", state.ID, "error", closeErr)
+		}
 	}
 
 	now := time.Now()

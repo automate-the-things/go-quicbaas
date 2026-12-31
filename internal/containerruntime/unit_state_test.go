@@ -237,6 +237,23 @@ func TestRuntime_WritesAndRemovesUnitState_NoneWhenInitUnreadable(t *testing.T) 
 	assert.ErrorIs(t, err, fs.ErrNotExist)
 }
 
+// A start whose init sits in the cgroup v2 root, with a readable stat,
+// still runs the container but writes no unit state: the hierarchy root is
+// never published as the unit's cgroup.
+func TestRuntime_WritesAndRemovesUnitState_NoneWhenInitInCgroupRoot(t *testing.T) {
+	ctx := context.Background()
+	rt := newTestRuntime(t)
+	// The fake engine gives the first container it starts pid 1000.
+	fakeUnitProc(t, 1000)
+	require.NoError(t, os.WriteFile(filepath.Join(procRoot, "1000", "cgroup"), []byte("0::/\n"), 0o644))
+	created, err := rt.CreateContainer(ctx, &ContainerConfig{Name: "rootcg", Image: "alpine:latest"})
+	require.NoError(t, err)
+
+	require.NoError(t, rt.StartContainer(ctx, created.ID))
+	_, err = os.Stat(filepath.Join(rt.bundlesDir(), created.ID, unitStateFile))
+	assert.ErrorIs(t, err, fs.ErrNotExist)
+}
+
 // A unit state file that is corrupt, foreign or unreadable costs its own
 // container its unit state, never its place in the listing: the clean-up
 // reaches a container only through the listing.

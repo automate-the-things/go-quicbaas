@@ -93,6 +93,9 @@ const (
 
 	// AuditEventAppEvent represents application/OAuth operations.
 	AuditEventAppEvent AuditEventType = "application"
+
+	// AuditEventKeyUse represents the use of a KMS key, allowed or refused.
+	AuditEventKeyUse AuditEventType = "key_use"
 )
 
 // AuditCategory represents high-level event categories.
@@ -124,6 +127,13 @@ const (
 
 	// AuditOutcomeDenied indicates the action was denied by policy.
 	AuditOutcomeDenied AuditOutcome = "denied"
+
+	// AuditOutcomePending indicates the action was attempted and its
+	// result was not yet known when the record was written. A later
+	// record naming it in Details["resolves_event_id"] states the result;
+	// a pending record no later record resolves is an indeterminate
+	// outcome, never a success.
+	AuditOutcomePending AuditOutcome = "pending"
 )
 
 // AuditActor represents the entity that performed an action.

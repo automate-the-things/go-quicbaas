@@ -61,9 +61,29 @@ type RedeployRequest struct {
 	Release *SignedRelease `json:"release"`
 }
 
-// NameRequest addresses one of the caller tenant's services.
+// SignedJob is a job manifest as signed: the payload exactly as the signature
+// covers it.
+type SignedJob struct {
+	// Payload is the signed job manifest JSON.
+	Payload []byte `json:"payload"`
+
+	// KeyID names the signing key in the server's keyring.
+	KeyID string `json:"key_id"`
+
+	// Signature is the signature over Payload.
+	Signature []byte `json:"signature"`
+}
+
+// DeployJobRequest carries the signed job of a job deploy.
+type DeployJobRequest struct {
+	// Job is the signed job.
+	Job *SignedJob `json:"job"`
+}
+
+// NameRequest addresses one of the caller tenant's services, or one of its
+// jobs on the job verbs.
 type NameRequest struct {
-	// Name is the service name.
+	// Name is the service or job name.
 	Name string `json:"name"`
 }
 
@@ -103,4 +123,59 @@ type Record struct {
 
 	// Manifest is the verified manifest, as JSON.
 	Manifest json.RawMessage `json:"manifest,omitempty"`
+
+	// Writer is the service's writer-class record: the class that manages
+	// it (api for a service the verbs deployed) and, for class controller,
+	// its owner. A write from another class is refused with
+	// *errors.WriterClassRefusedError.
+	Writer *WriterRecord `json:"writer,omitempty"`
+}
+
+// JobRecord is a deployed job as the plane holds it.
+type JobRecord struct {
+	// Tenant owns the job.
+	Tenant string `json:"tenant"`
+
+	// Name is the job name, unique among its tenant's jobs.
+	Name string `json:"name"`
+
+	// Generation names the deployment; a job deployed again gets another.
+	Generation string `json:"generation"`
+
+	// Runs counts the runs started under the generation.
+	Runs int64 `json:"runs"`
+
+	// Grants maps each grant kind (identity, certificate, rbac, secrets) to
+	// the reference the grant returned.
+	Grants map[string]string `json:"grants,omitempty"`
+
+	// SchedulerJob is the ID of the scheduler job that starts the runs.
+	SchedulerJob uint64 `json:"scheduler_job,omitempty"`
+
+	// CreatedAt is the time of the deploy.
+	CreatedAt time.Time `json:"created_at"`
+
+	// UpdatedAt is the time of the last change.
+	UpdatedAt time.Time `json:"updated_at"`
+
+	// KeyID names the key that signed the job manifest.
+	KeyID string `json:"key_id"`
+
+	// Manifest is the verified job manifest, as JSON.
+	Manifest json.RawMessage `json:"manifest,omitempty"`
+}
+
+// WriterRecord is the writer-class record stored with an object.
+type WriterRecord struct {
+	// Class is seed, api, descriptor or controller.
+	Class string `json:"class"`
+
+	// Owner names the object that owns this one, for class controller.
+	Owner *WriterOwner `json:"owner,omitempty"`
+}
+
+// WriterOwner names the owner of an object a controller created.
+type WriterOwner struct {
+	Kind string `json:"kind"`
+	Name string `json:"name"`
 }

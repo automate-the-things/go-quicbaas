@@ -42,7 +42,8 @@ import (
 //   Reviewable the pull request opened (or refreshed) against the head the
 //              container already pushed, head + PR recorded and published as
 //              Task artifacts, issue labelled in review
-//   Complete   merge, bound to the head the review approved
+//   Complete   merge, bound to the head the review approved; under a tier
+//              below merge, leave the reviewed pull request open
 //   Discard    nothing; the container the worker ran in was the workspace
 //   Blocked    the park reason posted to the issue, labelled accordingly
 
@@ -251,8 +252,10 @@ func branchPlanFor(a *attempt, issue *ForgeIssue) (BranchPlan, error) {
 	}
 	// THE AI-NATIVE PROFILE HAS NO CARVE-OUT. Its chain promises a pull
 	// request, review, checks and train for every change, so a strategy's
-	// direct-push exemption does not apply under it.
-	if a.binding.Profile == ProfileAINative {
+	// direct-push exemption does not apply under it. Nor does it under a tier
+	// that stops at the reviewed pull request or waits on the merged commit:
+	// a direct push would have neither.
+	if a.binding.Profile == ProfileAINative || a.binding.Autonomy.requiresPullRequest() {
 		plan.RequiresPullRequest = true
 	}
 	return pinnedBranch(plan, a.task).Resolve(a.project.Git.DefaultBranch), nil
@@ -260,14 +263,32 @@ func branchPlanFor(a *attempt, issue *ForgeIssue) (BranchPlan, error) {
 
 // loadIssue reads the forge issue the attempt mirrors.
 func (h *Hooks) loadIssue(ctx context.Context, a *attempt) (*ForgeIssue, error) {
-	issue, err := a.forge.GetIssue(ctx, a.repo, a.issue)
-	if err != nil {
-		return nil, err
+	return h.readIssue(ctx, a, a.issue)
+}
+
+// issueReadAttempts bounds how often readIssue asks a forge that does not
+// answer.
+const issueReadAttempts = 3
+
+// readIssue reads one issue of the attempt's repository. A forge that does not
+// answer is asked again, paced by the hooks' waiter, so a short outage does not
+// fail the job. What the forge did answer, an error included, is final.
+func (h *Hooks) readIssue(ctx context.Context, a *attempt, number int) (*ForgeIssue, error) {
+	for try := 1; ; try++ {
+		issue, err := a.forge.GetIssue(ctx, a.repo, number)
+		if err == nil {
+			if issue == nil {
+				return nil, &NotFoundError{Entity: "issue", TenantID: a.task.TenantID, ID: IssueRefString(a.repo, number)}
+			}
+			return issue, nil
+		}
+		if try >= issueReadAttempts || !errors.Is(err, ErrForgeUnanswered) {
+			return nil, err
+		}
+		if waitErr := h.waiter.Wait(ctx, try); waitErr != nil {
+			return nil, errors.Join(err, waitErr)
+		}
 	}
-	if issue == nil {
-		return nil, &NotFoundError{Entity: "issue", ID: IssueRefString(a.repo, a.issue)}
-	}
-	return issue, nil
 }
 
 // =============================================================================
@@ -617,7 +638,9 @@ func (h *Hooks) updateDelivery(ctx context.Context, job *orchestration.JobContex
 // =============================================================================
 
 // Complete implements orchestration.JobLifecycleHooks: merge the pull
-// request, bound to the head the review approved.
+// request, bound to the head the review approved. Under an autonomy tier
+// below merge it checks the head the same way and leaves the pull request
+// open.
 func (h *Hooks) Complete(ctx context.Context, job *orchestration.JobContext) error {
 	a, err := h.resolve(ctx, job)
 	if err != nil {
@@ -654,6 +677,12 @@ func (h *Hooks) Complete(ctx context.Context, job *orchestration.JobContext) err
 		}
 		if pr.HeadSHA != "" && pr.HeadSHA != delivery.HeadSHA {
 			return &HeadMovedError{Subject: subject, Reviewed: delivery.HeadSHA, Current: pr.HeadSHA}
+		}
+		// A TIER BELOW MERGE STOPS HERE. The pull request stays open on the
+		// head the review approved, recorded open and labelled in review as
+		// Reviewable left them, and a person merges it.
+		if !a.binding.Autonomy.merges() {
+			return nil
 		}
 		strategy, err := LookupStrategy(a.binding.Strategy)
 		if err != nil {
@@ -810,7 +839,7 @@ func (h *Hooks) merge(ctx context.Context, forge ForgeBackend, repo RepoRef, num
 // whole backoff, about a minute by default. A mergeability check takes
 // seconds, so this is the forge's settled verdict and not a check still in
 // progress. Measured on go-truststrap#64 (2026-09-22): the PR was
-// codex-approved and green, main was five commits ahead with a real conflict,
+// reviewer-approved and green, main was five commits ahead with a real conflict,
 // and the merge retried to exhaustion twice. Both times the attempt was charged
 // as a failure of the work. Reported as a MergeConflictError, it becomes a
 // merge round for the worker instead: the base is merged into the branch.

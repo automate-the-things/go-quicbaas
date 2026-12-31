@@ -21,10 +21,11 @@ import (
 )
 
 var (
-	_ SlotRuntime         = PlaneSlots{}
-	_ Admission           = PlaneSlots{}
-	_ NameSwitch          = PlaneNames{}
-	_ serviceplane.Roller = PlaneRoller{}
+	_ SlotRuntime               = PlaneSlots{}
+	_ Admission                 = PlaneSlots{}
+	_ NameSwitch                = PlaneNames{}
+	_ serviceplane.Roller       = PlaneRoller{}
+	_ serviceplane.OwnedDeleter = PlaneRoller{}
 )
 
 // PlaneSlots is the SlotRuntime over a plane's own slot verbs: Fill is
@@ -92,6 +93,12 @@ func (p PlaneRoller) Roll(ctx context.Context, tenant string, sr *serviceplane.S
 		name = slots.Service
 	}
 	return name, err
+}
+
+// DeleteOwned deletes the slot record the tenant's service owns through the
+// controller; Plane.Undeploy calls it before it removes the service.
+func (p PlaneRoller) DeleteOwned(ctx context.Context, tenant, service string) error {
+	return p.Controller.DeleteOwned(ctx, tenant, service)
 }
 
 // ResumeAll resumes every rollout in flight through the controller; the

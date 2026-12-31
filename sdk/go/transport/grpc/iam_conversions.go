@@ -15,6 +15,8 @@ package grpc
 
 import (
 	"context"
+	"math"
+	"strconv"
 	"strings"
 	"time"
 
@@ -24,6 +26,7 @@ import (
 	iamcore "github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	iam "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/internal/tenantsettings"
 )
 
 // handleCreateUser handles CreateUser requests.
@@ -253,6 +256,12 @@ func (h *iamHandler) handleDeleteUser(ctx context.Context, client iampb.IAMServi
 	return nil, nil
 }
 
+// defaultListUsersPageSize is the page size of a user List that names none, the server's own default.
+const defaultListUsersPageSize = 100
+
+// maxListUsersPageSize keeps the lookahead request (pageSize+1) inside the int32 Limit.
+const maxListUsersPageSize = math.MaxInt32 - 1
+
 // handleListUsers handles ListUsers requests.
 func (h *iamHandler) handleListUsers(ctx context.Context, client iampb.IAMServiceClient, req interface{}) (interface{}, error) {
 	reqMap, ok := toMap(req)
@@ -264,12 +273,25 @@ func (h *iamHandler) handleListUsers(ctx context.Context, client iampb.IAMServic
 	requestData, _ := getMap(reqMap, "request")
 
 	pageSize, _ := getInt(requestData, "page_size")
+	if pageSize <= 0 {
+		pageSize = defaultListUsersPageSize
+	}
+	if pageSize > maxListUsersPageSize {
+		pageSize = maxListUsersPageSize
+	}
 	roleID, _ := getString(requestData, "role_id")
+	offset, err := iamPageOffset("handleListUsers", requestData)
+	if err != nil {
+		return nil, err
+	}
 
 	pbReq := &iampb.ListUsersRequest{
 		TenantId: tenantID,
-		Limit:    int32(pageSize),
-		Role:     roleID,
+		// One row past the page tells whether another page follows; the
+		// server's Total counts only the rows it returned.
+		Limit:  int32(pageSize + 1),
+		Offset: offset,
+		Role:   roleID,
 	}
 
 	resp, err := client.ListUsers(ctx, pbReq)
@@ -277,19 +299,60 @@ func (h *iamHandler) handleListUsers(ctx context.Context, client iampb.IAMServic
 		return nil, convertGRPCError(err, "handleListUsers")
 	}
 
-	users := make([]iam.User, 0, len(resp.Users))
-	for _, u := range resp.Users {
+	page := resp.Users
+	hasMore := len(page) > pageSize
+	if hasMore {
+		page = page[:pageSize]
+	}
+
+	users := make([]iam.User, 0, len(page))
+	for _, u := range page {
 		if converted := convertProtoUserToSDK(u); converted != nil {
 			users = append(users, *converted)
 		}
 	}
 
+	// The server's total counts the whole matching listing (the production
+	// adapter counts every page), so it is authoritative: a total equal to
+	// the lookahead result's length is a real count, not the page's rows.
+	total := int(resp.Total)
+	pagination := iam.PaginationInfo{
+		TotalCount: total,
+		PageSize:   pageSize,
+	}
+	if hasMore {
+		pagination.NextPageToken = strconv.Itoa(int(offset) + pageSize)
+		pagination.HasMore = true
+	}
+
 	return &iam.ListUsersResponse{
-		Users: users,
-		Pagination: iam.PaginationInfo{
-			TotalCount: int(resp.Total),
-		},
+		Users:      users,
+		Pagination: pagination,
 	}, nil
+}
+
+// iamPageOffset decodes the page_token (a decimal offset) the list calls carry.
+func iamPageOffset(op string, m map[string]interface{}) (int32, error) {
+	token, _ := getString(m, "page_token")
+	if token == "" {
+		return 0, nil
+	}
+	n, err := strconv.ParseInt(token, 10, 32)
+	if err != nil || n < 0 {
+		return 0, errors.NewInvalidInput(op, "invalid page token")
+	}
+	return int32(n), nil
+}
+
+// iamPagination builds the page info, with a next token while items remain.
+func iamPagination(offset int32, pageSize, returned int, total int32) iam.PaginationInfo {
+	p := iam.PaginationInfo{TotalCount: int(total), PageSize: pageSize}
+	next := int(offset) + returned
+	if returned > 0 && next < int(total) {
+		p.NextPageToken = strconv.Itoa(next)
+		p.HasMore = true
+	}
+	return p
 }
 
 // handleAssignRole handles AssignRole requests.
@@ -342,6 +405,37 @@ func (h *iamHandler) handleRevokeRole(ctx context.Context, client iampb.IAMServi
 	return nil, nil
 }
 
+// tenantSettingsToProto maps the display_name and settings of a tenant create
+// or update to the fields of the settings message. The scalars are optional:
+// only what the caller set is sent, so an update leaves the rest unchanged,
+// and nil is returned when nothing is set. An entry that is not a setting of
+// its own is sent as a named network.
+func tenantSettingsToProto(request map[string]interface{}) (*iampb.TenantSettings, error) {
+	// getStringMap leaves out a value that is not a string: refuse it here.
+	if raw, ok := request["settings"].(map[string]interface{}); ok {
+		for key, value := range raw {
+			if _, isString := value.(string); !isString {
+				return nil, &tenantsettings.RefusedError{Setting: key, Reason: "the value is not a string"}
+			}
+		}
+	}
+	displayName, _ := getString(request, "display_name")
+	settings, _ := getStringMap(request, "settings")
+	values, err := tenantsettings.Parse(displayName, settings)
+	if err != nil {
+		return nil, err
+	}
+	if values.IsZero() {
+		return nil, nil
+	}
+	return &iampb.TenantSettings{
+		MaxUsers:      values.MaxUsers,
+		MfaRequired:   values.MFARequired,
+		DisplayName:   values.DisplayName,
+		NamedNetworks: values.NamedNetworks,
+	}, nil
+}
+
 // handleCreateTenant handles CreateTenant requests.
 func (h *iamHandler) handleCreateTenant(ctx context.Context, client iampb.IAMServiceClient, req interface{}) (interface{}, error) {
 	reqMap, ok := toMap(req)
@@ -349,10 +443,21 @@ func (h *iamHandler) handleCreateTenant(ctx context.Context, client iampb.IAMSer
 		return nil, errors.NewInvalidInput("handleCreateTenant", "invalid request type")
 	}
 
+	// The gRPC wire has no description or metadata: refuse them rather
+	// than drop them silently (#3524).
+	description, _ := getString(reqMap, "description")
+	metadata, _ := getMap(reqMap, "metadata")
+	if err := iamcore.CheckTenantFieldsStored(description != "", len(metadata) > 0, false); err != nil {
+		return nil, err
+	}
+
 	id, _ := getString(reqMap, "id")
 	name, _ := getString(reqMap, "name")
-	settings, _ := getStringMap(reqMap, "settings")
 	isolationType, _ := getString(reqMap, "isolation_type")
+	settings, err := tenantSettingsToProto(reqMap)
+	if err != nil {
+		return nil, err
+	}
 
 	engineQuotas, err := engineQuotasToProto(reqMap["engine_quotas"])
 	if err != nil {
@@ -366,15 +471,10 @@ func (h *iamHandler) handleCreateTenant(ctx context.Context, client iampb.IAMSer
 	pbReq := &iampb.CreateTenantRequest{
 		Id:                 id,
 		Name:               name,
+		Settings:           settings,
 		IsolationType:      isolationType,
 		EngineQuotas:       engineQuotas,
 		EngineEntitlements: engineEntitlements,
-	}
-
-	if len(settings) > 0 {
-		pbReq.Settings = &iampb.TenantSettings{
-			NamedNetworks: settings,
-		}
 	}
 
 	resp, err := client.CreateTenant(ctx, pbReq)
@@ -426,19 +526,12 @@ func (h *iamHandler) handleUpdateTenant(ctx context.Context, client iampb.IAMSer
 
 	// display_name is the tenant's display name, not its name: it travels
 	// in settings.display_name and the server leaves the name alone (#1518).
-	displayName, _ := getString(requestData, "display_name")
-	settings, _ := getStringMap(requestData, "settings")
-
-	pbReq := &iampb.UpdateTenantRequest{Id: tenantID}
-
-	// Settings scalars are optional: send only what the caller set, so a
-	// display-name update leaves mfa_required and max_users unchanged.
-	if displayName != "" || len(settings) > 0 {
-		pbReq.Settings = &iampb.TenantSettings{NamedNetworks: settings}
-		if displayName != "" {
-			pbReq.Settings.DisplayName = &displayName
-		}
+	settings, err := tenantSettingsToProto(requestData)
+	if err != nil {
+		return nil, err
 	}
+
+	pbReq := &iampb.UpdateTenantRequest{Id: tenantID, Settings: settings}
 
 	resp, err := client.UpdateTenant(ctx, pbReq)
 	if err != nil {
@@ -527,9 +620,14 @@ func (h *iamHandler) handleListTenants(ctx context.Context, client iampb.IAMServ
 	}
 
 	pageSize, _ := getInt(reqMap, "page_size")
+	offset, err := iamPageOffset("handleListTenants", reqMap)
+	if err != nil {
+		return nil, err
+	}
 
 	pbReq := &iampb.ListTenantsRequest{
-		Limit: int32(pageSize),
+		Limit:  int32(pageSize),
+		Offset: offset,
 	}
 
 	resp, err := client.ListTenants(ctx, pbReq)
@@ -545,10 +643,8 @@ func (h *iamHandler) handleListTenants(ctx context.Context, client iampb.IAMServ
 	}
 
 	return &iam.ListTenantsResponse{
-		Tenants: tenants,
-		Pagination: iam.PaginationInfo{
-			TotalCount: int(resp.Total),
-		},
+		Tenants:    tenants,
+		Pagination: iamPagination(offset, pageSize, len(resp.Tenants), resp.Total),
 	}, nil
 }
 
@@ -674,10 +770,15 @@ func (h *iamHandler) handleListRoles(ctx context.Context, client iampb.IAMServic
 	requestData, _ := getMap(reqMap, "request")
 
 	pageSize, _ := getInt(requestData, "page_size")
+	offset, err := iamPageOffset("handleListRoles", requestData)
+	if err != nil {
+		return nil, err
+	}
 
 	pbReq := &iampb.ListRolesRequest{
 		TenantId: tenantID,
 		Limit:    int32(pageSize),
+		Offset:   offset,
 	}
 
 	resp, err := client.ListRoles(ctx, pbReq)
@@ -693,10 +794,8 @@ func (h *iamHandler) handleListRoles(ctx context.Context, client iampb.IAMServic
 	}
 
 	return &iam.ListRolesResponse{
-		Roles: roles,
-		Pagination: iam.PaginationInfo{
-			TotalCount: int(resp.Total),
-		},
+		Roles:      roles,
+		Pagination: iamPagination(offset, pageSize, len(resp.Roles), resp.Total),
 	}, nil
 }
 
@@ -777,8 +876,9 @@ func convertProtoTenantToSDK(t *iampb.Tenant) *iam.Tenant {
 		DisplayName: t.GetSettings().GetDisplayName(),
 	}
 
-	if t.Settings != nil && len(t.Settings.NamedNetworks) > 0 {
-		resp.Settings = t.Settings.NamedNetworks
+	if t.Settings != nil {
+		resp.Settings = tenantsettings.Format(
+			int(t.Settings.GetMaxUsers()), t.Settings.GetMfaRequired(), t.Settings.NamedNetworks)
 	}
 
 	if t.CreatedAt != nil {

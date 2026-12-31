@@ -15,12 +15,14 @@ package service
 
 import (
 	"context"
+	stderrors "errors"
 	"strings"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
 	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
+	"github.com/jeremyhahn/go-quicbaas/pkg/secrets"
 )
 
 // The service plane keeps a deployed service's credentials under the
@@ -128,6 +130,15 @@ func (s *secretsService) serviceBoundTo(ctx context.Context, tenantID, name stri
 	if err != nil {
 		if secretLookupCode(err) == errors.ErrNotFound {
 			return "", nil
+		}
+		if sealRefusal(err) {
+			// Without a seal the binding cannot be read, but its versions can
+			// be listed. A service that never had one is unbound. Any version,
+			// also a deleted one, keeps the refusal.
+			versions, listErr := s.secretsManager.ListVersions(ctx, path)
+			if stderrors.Is(listErr, secrets.ErrSecretNotFound) || (listErr == nil && len(versions) == 0) {
+				return "", nil
+			}
 		}
 		return "", &errors.QBError{Code: secretLookupCode(err), Op: "secrets.binding", Err: err}
 	}

@@ -1,5 +1,46 @@
 package unit
 
+// maxNameLen bounds a unit name so its notify socket path stays well inside
+// the kernel's sun_path limit.
+const maxNameLen = 64
+
+// ValidateName reports whether name can name a unit: 1 to 64 letters,
+// digits, '.', '_' or '-', not starting with '.'. Such a name is one path
+// component, never "." or "..", so it is used as is for the unit's notify
+// socket and cgroup leaf and two distinct names never share either.
+func ValidateName(name string) error {
+	switch {
+	case name == "":
+		return &InvalidUnitNameError{Unit: name, Reason: "empty"}
+	case len(name) > maxNameLen:
+		return &InvalidUnitNameError{Unit: name, Reason: "longer than 64 bytes"}
+	case name[0] == '.':
+		return &InvalidUnitNameError{Unit: name, Reason: "starts with '.'"}
+	}
+	for i := 0; i < len(name); i++ {
+		c := name[i]
+		if (c < 'a' || c > 'z') && (c < 'A' || c > 'Z') && (c < '0' || c > '9') && c != '.' && c != '_' && c != '-' {
+			return &InvalidUnitNameError{Unit: name, Reason: "only letters, digits, '.', '_' and '-' are allowed"}
+		}
+	}
+	return nil
+}
+
+// validateUnits checks every unit name and that no two units share one.
+func validateUnits(defs []Definition) error {
+	seen := make(map[string]bool, len(defs))
+	for _, def := range defs {
+		if err := ValidateName(def.Name); err != nil {
+			return err
+		}
+		if seen[def.Name] {
+			return &InvalidUnitNameError{Unit: def.Name, Reason: "listed twice"}
+		}
+		seen[def.Name] = true
+	}
+	return nil
+}
+
 // Order returns the names of defs in an order that starts every unit after
 // the units its After names: a stable topological order, in which units
 // that do not depend on each other keep their order in defs. A name in After

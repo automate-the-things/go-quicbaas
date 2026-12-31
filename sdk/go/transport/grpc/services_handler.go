@@ -97,8 +97,63 @@ func handleServicesRequest(ctx context.Context, conn *grpc.ClientConn, method st
 			return nil, convertGRPCError(err, op)
 		}
 		return nil, nil
+	case "DeployJob":
+		r, ok := req.(*servicesclient.DeployJobRequest)
+		if !ok || r == nil || r.Job == nil {
+			return nil, errors.NewInvalidInput(op, "invalid request type, expected *services.DeployJobRequest with a job")
+		}
+		rec, err := client.DeployJob(ctx, &pb.DeployServiceJobRequest{Job: &pb.SignedServiceJob{
+			Payload: r.Job.Payload, KeyId: r.Job.KeyID, Signature: r.Job.Signature,
+		}})
+		if err != nil {
+			return nil, convertGRPCError(err, op)
+		}
+		return servicesJobFromProto(rec), nil
+	case "UndeployJob":
+		r, ok := req.(*servicesclient.NameRequest)
+		if !ok || r == nil {
+			return nil, errors.NewInvalidInput(op, "invalid request type, expected *services.NameRequest")
+		}
+		if _, err := client.UndeployJob(ctx, &pb.ServiceNameRequest{Name: r.Name}); err != nil {
+			return nil, convertGRPCError(err, op)
+		}
+		return nil, nil
+	case "GetJob":
+		r, ok := req.(*servicesclient.NameRequest)
+		if !ok || r == nil {
+			return nil, errors.NewInvalidInput(op, "invalid request type, expected *services.NameRequest")
+		}
+		rec, err := client.GetJob(ctx, &pb.ServiceNameRequest{Name: r.Name})
+		if err != nil {
+			return nil, convertGRPCError(err, op)
+		}
+		return servicesJobFromProto(rec), nil
+	case "ListJobs":
+		resp, err := client.ListJobs(ctx, &pb.ListServiceJobsRequest{})
+		if err != nil {
+			return nil, convertGRPCError(err, op)
+		}
+		jobs := make([]*servicesclient.JobRecord, 0, len(resp.GetJobs()))
+		for _, rec := range resp.GetJobs() {
+			jobs = append(jobs, servicesJobFromProto(rec))
+		}
+		return jobs, nil
 	}
 	return nil, errors.NewUnimplemented(op, "method not exposed by ServicesService")
+}
+
+func servicesJobFromProto(rec *pb.ServiceJobRecord) *servicesclient.JobRecord {
+	out := &servicesclient.JobRecord{
+		Tenant: rec.Tenant, Name: rec.Name, Generation: rec.Generation, Runs: rec.Runs,
+		Grants: rec.Grants, SchedulerJob: rec.SchedulerJob, KeyID: rec.KeyId, Manifest: rec.ManifestJson,
+	}
+	if rec.CreatedAtUnixNano != 0 {
+		out.CreatedAt = time.Unix(0, rec.CreatedAtUnixNano).UTC()
+	}
+	if rec.UpdatedAtUnixNano != 0 {
+		out.UpdatedAt = time.Unix(0, rec.UpdatedAtUnixNano).UTC()
+	}
+	return out
 }
 
 func servicesRecordFromProto(rec *pb.ServiceRecord) *servicesclient.Record {
@@ -109,6 +164,12 @@ func servicesRecordFromProto(rec *pb.ServiceRecord) *servicesclient.Record {
 	}
 	if rec.UpdatedAtUnixNano != 0 {
 		out.UpdatedAt = time.Unix(0, rec.UpdatedAtUnixNano).UTC()
+	}
+	if w := rec.GetWriter(); w != nil {
+		out.Writer = &servicesclient.WriterRecord{Class: w.Class}
+		if w.OwnerKind != "" || w.OwnerName != "" {
+			out.Writer.Owner = &servicesclient.WriterOwner{Kind: w.OwnerKind, Name: w.OwnerName}
+		}
 	}
 	return out
 }

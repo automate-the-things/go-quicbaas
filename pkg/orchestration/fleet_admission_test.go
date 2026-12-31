@@ -10,6 +10,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
+	"github.com/jeremyhahn/go-quicbaas/pkg/measure"
 )
 
 func defaultAdmission(t *testing.T) *FleetAdmission {
@@ -71,7 +74,7 @@ func TestFleetAdmission_TheStaleBoundFollowsTheHeartbeatTimeout(t *testing.T) {
 func TestFleetAdmission_RefusesANodePastAHealthCeiling(t *testing.T) {
 	now := time.Now()
 	node := measuredNode("n1", now)
-	node.HostMetrics.CPUUtilization = Derived(0.97)
+	node.HostMetrics.CPUUtilization = measure.Derived(0.97)
 	refusal := defaultAdmission(t).Admit(node, FleetNodeLoad{}, now)
 	if refusal == nil || refusal.Health != FleetNodeHealthCPUSaturated {
 		t.Fatalf("Admit = %+v, want unhealthy (cpu saturated)", refusal)
@@ -89,7 +92,7 @@ func TestFleetAdmission_RefusesANilNode(t *testing.T) {
 func TestFleetAdmission_NeverExceedsTheDeclaredWidthHoweverIdle(t *testing.T) {
 	now := time.Now()
 	node := measuredNode("n1", now)
-	node.HostMetrics.CPUUtilization = Derived(0)
+	node.HostMetrics.CPUUtilization = measure.Derived(0)
 	node.MaxConcurrentJobs = 2
 
 	admission := defaultAdmission(t)
@@ -122,7 +125,7 @@ func TestFleetAdmission_AContinuationIsJudgedOnHealthAlone(t *testing.T) {
 
 	full := measuredNode("n1", now)
 	full.MaxConcurrentJobs = 1
-	full.HostMetrics.CPUUtilization = Derived(0.85) // healthy, no room
+	full.HostMetrics.CPUUtilization = measure.Derived(0.85) // healthy, no room
 	if refusal := admission.AdmitContinuation(full, now); refusal != nil {
 		t.Fatalf("AdmitContinuation on a full healthy node = %s, want admitted", refusal)
 	}
@@ -152,7 +155,7 @@ func TestFleetAdmission_RefusesAHealthyNodeWithNoMeasuredRoom(t *testing.T) {
 	now := time.Now()
 	node := measuredNode("n1", now)
 	// Healthy (under 90%) but 0.85*16 leaves 0.8 of a core: not one job.
-	node.HostMetrics.CPUUtilization = Derived(0.85)
+	node.HostMetrics.CPUUtilization = measure.Derived(0.85)
 	refusal := defaultAdmission(t).Admit(node, FleetNodeLoad{}, now)
 	if refusal == nil || refusal.Reason != FleetAdmissionNoRoom {
 		t.Fatalf("Admit = %+v, want no measured room", refusal)
@@ -173,7 +176,7 @@ func TestFleetAdmission_MeasuredRoomScalesWithUtilisation(t *testing.T) {
 	}
 	for _, tc := range cases {
 		sample := healthyHostMetrics(now)
-		sample.CPUUtilization = Derived(tc.cpu)
+		sample.CPUUtilization = measure.Derived(tc.cpu)
 		if got := admission.MeasuredRoom(sample); got != tc.want {
 			t.Errorf("MeasuredRoom at cpu %.2f = %d, want %d", tc.cpu, got, tc.want)
 		}
@@ -184,7 +187,7 @@ func TestFleetAdmission_MeasuredRoomIsBoundByMemory(t *testing.T) {
 	now := time.Now()
 	sample := healthyHostMetrics(now)
 	// 6.4 GiB reserve (10% of 64 GiB); 12.4 GiB available leaves 6 GiB: 3 jobs.
-	sample.MemAvailableBytes = Measured(6.4*(1<<30) + 6*(1<<30))
+	sample.MemAvailableBytes = measure.Measured(6.4*(1<<30) + 6*(1<<30))
 	if got := defaultAdmission(t).MeasuredRoom(sample); got != 3 {
 		t.Fatalf("MeasuredRoom = %d, want 3 by memory", got)
 	}
@@ -196,11 +199,11 @@ func TestFleetAdmission_AnUnreadSignalLeavesNoRoom(t *testing.T) {
 	if got := admission.MeasuredRoom(nil); got != 0 {
 		t.Errorf("MeasuredRoom(nil) = %d, want 0", got)
 	}
-	unread := []func(*HostMetrics){
-		func(m *HostMetrics) { m.CPUUtilization = Unread() },
-		func(m *HostMetrics) { m.CPUCount = Unread() },
-		func(m *HostMetrics) { m.MemTotalBytes = Unread() },
-		func(m *HostMetrics) { m.MemAvailableBytes = Unread() },
+	unread := []func(*fleetregistry.HostMetrics){
+		func(m *fleetregistry.HostMetrics) { m.CPUUtilization = measure.Unread() },
+		func(m *fleetregistry.HostMetrics) { m.CPUCount = measure.Unread() },
+		func(m *fleetregistry.HostMetrics) { m.MemTotalBytes = measure.Unread() },
+		func(m *fleetregistry.HostMetrics) { m.MemAvailableBytes = measure.Unread() },
 	}
 	for i, clear := range unread {
 		sample := healthyHostMetrics(now)
@@ -363,7 +366,7 @@ func TestFleetAdmission_RecalibrateRefusesAZeroCostAndNoEvidence(t *testing.T) {
 	now := time.Now()
 	node := measuredNode("n1", now)
 	node.Host = "h1"
-	node.HostMetrics.CPUUtilization = Derived(0)
+	node.HostMetrics.CPUUtilization = measure.Derived(0)
 	admission := defaultAdmission(t)
 
 	if _, err := admission.Recalibrate([]*FleetNode{node}, map[string]FleetNodeLoad{"h1": {Live: 4}}, 1, now); !errors.Is(err, ErrFleetJobProfileInvalid) {

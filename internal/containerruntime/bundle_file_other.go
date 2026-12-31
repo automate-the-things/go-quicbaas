@@ -29,3 +29,16 @@ func openNoFollow(path string, flag int, perm fs.FileMode) (*os.File, error) {
 	}
 	return os.OpenFile(path, flag, perm) // #nosec G304 -- callers pass a file in the runtime's own bundle directory.
 }
+
+// openRegularNoFollow opens path for reading only when it is a regular file
+// and not a symbolic link. The entry is inspected before it is opened.
+func openRegularNoFollow(path string) (*os.File, error) {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("%s: %w: mode %s", path, errNotRegularFile, info.Mode().Type())
+	}
+	return openNoFollow(path, os.O_RDONLY, 0)
+}

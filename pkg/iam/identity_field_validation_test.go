@@ -16,6 +16,7 @@ package iam
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
@@ -38,6 +39,7 @@ func assertCodedFieldValidationError(t *testing.T, err error, field string) {
 }
 
 func TestFieldValidators_ReturnCodedFieldErrors(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name     string
 		field    string
@@ -55,12 +57,54 @@ func TestFieldValidators_ReturnCodedFieldErrors(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 			assertCodedFieldValidationError(t, tt.validate(), tt.field)
 		})
 	}
 }
 
+// TestRequireNamedRole proves a caller's create that names no role is refused
+// with one typed, coded error that says what follows from it, and that one
+// named role is enough.
+func TestRequireNamedRole(t *testing.T) {
+	t.Parallel()
+	refused := []struct {
+		name  string
+		roles []string
+	}{
+		{"absent list", nil},
+		{"empty list", []string{}},
+		{"empty name", []string{""}},
+		{"blank names", []string{" ", "\t", "\n"}},
+	}
+	for _, tt := range refused {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			err := RequireNamedRole(tt.roles)
+			var noRole *NoNamedRoleError
+			if !errors.As(err, &noRole) {
+				t.Fatalf("want a *NoNamedRoleError, got %T: %v", err, err)
+			}
+			var coded *dberrors.QBError
+			if !errors.As(err, &coded) || coded.Code != dberrors.ErrInvalidInput {
+				t.Errorf("want an ErrInvalidInput coded error, got %T: %v", err, err)
+			}
+			for _, want := range []string{"at least one role is required", "an account with no role is permitted nothing"} {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("error %q does not say %q", err, want)
+				}
+			}
+		})
+	}
+	for _, roles := range [][]string{{"viewer"}, {"", "viewer"}} {
+		if err := RequireNamedRole(roles); err != nil {
+			t.Errorf("RequireNamedRole(%q) = %v, want nil", roles, err)
+		}
+	}
+}
+
 func TestFieldValidators_AcceptValidInput(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name     string
 		validate func() error
@@ -75,6 +119,7 @@ func TestFieldValidators_AcceptValidInput(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 			if err := tt.validate(); err != nil {
 				t.Errorf("valid input refused: %v", err)
 			}
@@ -85,6 +130,7 @@ func TestFieldValidators_AcceptValidInput(t *testing.T) {
 // TestIdentityStore_RoleNameChecksAreCoded covers the role-name checks in
 // CreateRole and UpdateRole.
 func TestIdentityStore_RoleNameChecksAreCoded(t *testing.T) {
+	t.Parallel()
 	mem := NewMemoryStorage()
 	store := NewIdentityStore(IdentityStoreOptions{UserStorage: mem, RoleStorage: mem})
 	ctx := context.Background()
@@ -107,6 +153,7 @@ func TestIdentityStore_RoleNameChecksAreCoded(t *testing.T) {
 // wired server would only have been refused for the field it should have been
 // told about the first time (#335).
 func TestCreateInvitedUser_InvalidInputBeatsMissingInviteStore(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name  string
 		opts  CreateUserOptions
@@ -119,6 +166,7 @@ func TestCreateInvitedUser_InvalidInputBeatsMissingInviteStore(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 			mem := NewMemoryStorage()
 			store := NewIdentityStore(IdentityStoreOptions{UserStorage: mem, RoleStorage: mem})
 
@@ -136,6 +184,7 @@ func TestCreateInvitedUser_InvalidInputBeatsMissingInviteStore(t *testing.T) {
 // field. Looking the records up first answered not-found, so the caller fixed
 // the id and was then refused for a field it could have fixed in the same go.
 func TestIdentityStore_UpdateUserValidatesBeforeLookup(t *testing.T) {
+	t.Parallel()
 	badEmail := "not-an-email"
 	emailName := "kim@acme.test"
 	badUsername := "a b"
@@ -155,6 +204,7 @@ func TestIdentityStore_UpdateUserValidatesBeforeLookup(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 			mem := NewMemoryStorage()
 			store := NewIdentityStore(IdentityStoreOptions{UserStorage: mem, RoleStorage: mem})
 
@@ -167,6 +217,7 @@ func TestIdentityStore_UpdateUserValidatesBeforeLookup(t *testing.T) {
 // TestIdentityStore_UpdateRoleValidatesBeforeLookup: an empty role name is
 // refused for the name even when the role does not exist.
 func TestIdentityStore_UpdateRoleValidatesBeforeLookup(t *testing.T) {
+	t.Parallel()
 	mem := NewMemoryStorage()
 	store := NewIdentityStore(IdentityStoreOptions{UserStorage: mem, RoleStorage: mem})
 	empty := " "
@@ -178,6 +229,7 @@ func TestIdentityStore_UpdateRoleValidatesBeforeLookup(t *testing.T) {
 // The exported validators need no store, so the service wrapper can judge a
 // request before it resolves one (#335).
 func TestValidateCreateUserOptions(t *testing.T) {
+	t.Parallel()
 	valid := CreateUserOptions{Email: "sam@example.com", Username: "sam"}
 	if err := ValidateCreateUserOptions("t-1", valid); err != nil {
 		t.Fatalf("valid create: %v", err)
@@ -189,6 +241,7 @@ func TestValidateCreateUserOptions(t *testing.T) {
 }
 
 func TestValidateUpdateUserOptions(t *testing.T) {
+	t.Parallel()
 	name := "Sam"
 	if err := ValidateUpdateUserOptions(UpdateUserOptions{Name: &name}); err != nil {
 		t.Fatalf("valid update: %v", err)
@@ -199,6 +252,7 @@ func TestValidateUpdateUserOptions(t *testing.T) {
 }
 
 func TestBatchValidate_ReturnsCodedFieldErrors(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name     string
 		field    string
@@ -216,12 +270,14 @@ func TestBatchValidate_ReturnsCodedFieldErrors(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 			assertCodedFieldValidationError(t, tt.validate(), tt.field)
 		})
 	}
 }
 
 func TestBatchManager_ExportRequiresTenantWithCodedError(t *testing.T) {
+	t.Parallel()
 	bm := NewBatchManager(BatchManagerOptions{})
 	ctx := context.Background()
 

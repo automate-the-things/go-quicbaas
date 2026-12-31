@@ -170,6 +170,11 @@ func Probes() []Probe {
 			PidsLimit: ProbePidsLimit, Stdin: pidsLimitProbeScript},
 		{Name: "locked memory has the CI runners' memlock limit", Script: memlockProbe, Sandboxed: true, NetworkNone: true},
 		{Name: "bind-mounted writes stay owned by the spawning uid", Script: bindMountProbe, WorkspaceMount: true},
+		{Name: "the protected-paths hook refuses a change to a protected path", Script: protectedPathsHookProbe, NetworkNone: true},
+		{Name: "the credentials hook refuses a planted credential", Script: credentialsHookProbe, NetworkNone: true},
+		{Name: "the format-lint hook refuses an unformatted change and a lint failure", Script: formatLintHookProbe, NetworkNone: true},
+		{Name: "the tests-locked hook refuses a bug fix that edits a base test", Script: testsLockedHookProbe, NetworkNone: true},
+		{Name: "the worker's uid cannot change its hooks", Script: hooksReadOnlyProbe, NetworkNone: true},
 	}
 }
 
@@ -201,12 +206,17 @@ git verify-commit HEAD`
 // gitURLUserinfoRefusalProbe proves the image's git refuses a remote URL that
 // carries a credential (go-quicbaas#3467): the system configuration holds
 // transfer.credentialsInUrl=die, `git ls-remote` of a credentialed URL fails
-// with git's plaintext-credentials error, does not echo the token and sends no
-// request, and the supported ways to authenticate still do (go-quicbaas#3605):
+// with git's plaintext-credentials error, does not echo the token and opens no
+// connection to the fixture (each accepted connection is recorded on its own,
+// apart from any Authorization it carries, so a connection that a 401 answers
+// fails the probe too), and the supported ways to authenticate still do (go-quicbaas#3605):
 // against a loopback HTTP fixture that answers 401 to a request with no
 // Authorization and records the one it then gets, a credential helper's answer
 // arrives as HTTP Basic and an http.extraHeader as itself, each checked on its
-// own with the other cleared. It runs with no network (loopback only), with no
+// own with the other cleared. Each git call is bounded by timeout(1), at
+// $PROBE_GIT_TIMEOUT seconds (20 by default), and one that runs out fails the
+// probe, so a stalled HTTP response cannot hang the image check or eat the
+// scheduled refresh's budget. It runs with no network (loopback only), with no
 // proxy from the environment, so every outcome is local and deterministic.
 const gitURLUserinfoRefusalProbe = `[ "$(git config --system --get transfer.credentialsInUrl)" = die ] || { echo "git's system configuration does not set transfer.credentialsInUrl=die: '$(git config --system --get transfer.credentialsInUrl)'"; exit 1; }
 unset http_proxy https_proxy HTTP_PROXY HTTPS_PROXY all_proxy ALL_PROXY
@@ -218,6 +228,10 @@ python3 -c '
 import http.server, os, sys
 d = sys.argv[1]
 class H(http.server.BaseHTTPRequestHandler):
+    def setup(self):
+        super().setup()
+        with open(os.path.join(d, "connections"), "a") as f:
+            f.write("accepted\n")
     def do_GET(self):
         auth = self.headers.get("Authorization")
         if auth is None:
@@ -245,17 +259,27 @@ while [ ! -s "$fixture/port" ]; do
   sleep 0.1
 done
 repo="127.0.0.1:$(cat "$fixture/port")/repo.git"
+git_timeout=${PROBE_GIT_TIMEOUT:-20}
+timed_out() { case "$1" in 124|137) echo "git's $2 did not finish within ${git_timeout}s: a stalled git fails the probe"; exit 1;; esac; }
 userinfo=worker:probe-secret-token
-if out=$(git ls-remote "http://$userinfo@$repo" 2>&1); then echo "git accepted a remote URL that carries a credential"; exit 1; fi
+rc=0
+out=$(timeout -k 5 "$git_timeout" git ls-remote "http://$userinfo@$repo" 2>&1) || rc=$?
+timed_out "$rc" "ls-remote of the credentialed URL"
+[ "$rc" -ne 0 ] || { echo "git accepted a remote URL that carries a credential"; exit 1; }
 case "$out" in *"uses plaintext credentials"*) ;; *) echo "git did not refuse the credentialed URL with its credentials-in-URL error: $out"; exit 1;; esac
 case "$out" in *probe-secret-token*) echo "git's refusal shows the credential: $out"; exit 1;; esac
+[ ! -e "$fixture/connections" ] || { echo "git connected to the remote before refusing the credentialed URL"; exit 1; }
 [ ! -e "$fixture/auth" ] || { echo "git sent the credentialed URL's request before refusing it"; exit 1; }
 want="Basic $(printf '%s' worker:probe-helper-token | base64)"
-git -c credential.helper= -c credential.helper='!f() { echo username=worker; echo password=probe-helper-token; }; f' ls-remote "http://$repo" >/dev/null 2>&1 || true
+rc=0
+timeout -k 5 "$git_timeout" git -c credential.helper= -c credential.helper='!f() { echo username=worker; echo password=probe-helper-token; }; f' ls-remote "http://$repo" >/dev/null 2>&1 || rc=$?
+timed_out "$rc" "ls-remote with the credential helper"
 got=$(cat "$fixture/auth" 2>/dev/null || true)
 [ "$got" = "$want" ] || { echo "git did not send the credential helper's answer as HTTP Basic authorization: got '$got'"; exit 1; }
 rm -f "$fixture/auth"
-git -c credential.helper= -c http.extraHeader='Authorization: Bearer probe-header-token' ls-remote "http://$repo" >/dev/null 2>&1 || true
+rc=0
+timeout -k 5 "$git_timeout" git -c credential.helper= -c http.extraHeader='Authorization: Bearer probe-header-token' ls-remote "http://$repo" >/dev/null 2>&1 || rc=$?
+timed_out "$rc" "ls-remote with http.extraHeader"
 got=$(cat "$fixture/auth" 2>/dev/null || true)
 [ "$got" = "Bearer probe-header-token" ] || { echo "git did not send http.extraHeader's authorization: got '$got'"; exit 1; }
 echo "git refuses credentials in URLs; helpers and headers authenticate"`
@@ -536,3 +560,109 @@ const bindMountProbe = `echo work > /workspace/written-by-the-agent; sudo -n tru
 // ProbeWorkspaceFile is the file bindMountProbe writes, whose host-side owner
 // the runner checks.
 const ProbeWorkspaceFile = "written-by-the-agent"
+
+// hookProbeFixture starts the probe of one profile hook (go-quicbaas#2368): a
+// repository with one commit on main, which origin/main names, and what judges
+// a commit. A fault must be refused by the hook under test and by no other
+// reason, and the same commit without the fault must pass: a hook that refuses
+// everything proves nothing. The hooks run as they do for an ai-native worker,
+// through a core.hooksPath in the environment. The system configuration must
+// name none, or every other project's commits would run them.
+const hookProbeFixture = `hooks=` + HooksDir + `
+if git config --system --get core.hooksPath; then echo "git's system configuration sets core.hooksPath for every project"; exit 1; fi
+export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath GIT_CONFIG_VALUE_0="$hooks"
+export GIT_AUTHOR_NAME=worker GIT_AUTHOR_EMAIL=worker@invalid GIT_COMMITTER_NAME=worker GIT_COMMITTER_EMAIL=worker@invalid
+fixture=$(mktemp -d)
+trap 'rm -rf -- "${fixture:?}"' EXIT
+git init -q -b main "$fixture/checkout"
+cd "$fixture/checkout" || exit 1
+mkdir src guarded checks
+echo one > src/notes.txt; echo one > guarded/notes.txt; echo one > checks/base.txt
+git add -A
+out=$(git commit -q -m base 2>&1) || { echo "a commit with no hook settings was refused: $out"; exit 1; }
+git update-ref refs/remotes/origin/main HEAD
+refused_by() {
+  case "$2" in *"$1: refused:"*) ;; *) echo "the $1 hook did not say it refused $3: $2"; exit 1;; esac
+}
+must_refuse() {
+  git add -A
+  if out=$(git commit -q -m fault 2>&1); then echo "the $1 hook let a commit through: $2"; exit 1; fi
+  refused_by "$1" "$out" "$2"
+}
+must_refuse_edit() {
+  rc=0
+  out=$(printf '{"cwd":"%s","tool_input":{"file_path":"%s"}}' "$PWD" "$PWD/$2" | "$hooks/$1.sh" --edit 2>&1) || rc=$?
+  [ "$rc" = 2 ] || { echo "the $1 hook answered an edit of $2 with status $rc, not 2: $out"; exit 1; }
+  refused_by "$1" "$out" "an edit of $2"
+}
+must_pass() {
+  git add -A
+  out=$(git commit -q -m clean 2>&1) || { echo "the $1 hook refused a commit without the fault: $out"; exit 1; }
+}
+`
+
+const protectedPathsHookProbe = hookProbeFixture + `export ` + EnvHookProtectedPaths + `='["guarded/"]'
+echo two > src/notes.txt; echo two > guarded/notes.txt
+must_refuse protected-paths "a change to a protected path"
+must_refuse_edit protected-paths guarded/notes.txt
+echo one > guarded/notes.txt
+must_pass protected-paths`
+
+// The credential is made when the probe runs, so no file of this repository
+// holds a string a secret scanner matches.
+const credentialsHookProbe = hookProbeFixture + `export ` + EnvHookProtectedPaths + `='["guarded/"]'
+planted=$(printf 'gh%s_%s' p "$(printf probe | sha256sum | cut -c1-36)")
+echo "token = $planted" > src/notes.txt
+must_refuse credentials "a planted credential"
+case "$out" in *"$planted"*) echo "the credentials hook printed the credential it found"; exit 1;; esac
+echo "token = none" > src/notes.txt
+must_pass credentials`
+
+const formatLintHookProbe = hookProbeFixture + `export ` + EnvHookFormat + `='["sed -i s/unformatted/formatted/ src/notes.txt"]'
+export ` + EnvHookLint + `='["! grep -q lint-fault src/notes.txt"]'
+echo unformatted > src/notes.txt
+must_refuse format-lint "an unformatted change"
+[ "$(cat src/notes.txt)" = unformatted ] || { echo "the format-lint hook wrote to the checkout"; exit 1; }
+echo lint-fault > src/notes.txt
+must_refuse format-lint "a lint failure"
+echo formatted > src/notes.txt
+must_pass format-lint`
+
+const testsLockedHookProbe = hookProbeFixture + `export ` + EnvHookBugFix + `=` + HookBugFix + ` ` + EnvHookBaseBranch + `=main ` + EnvHookTestPaths + `='["checks/"]'
+echo two > src/notes.txt; echo new > checks/new.txt; echo two > checks/base.txt
+must_refuse tests-locked "a bug fix that edits a base test"
+must_refuse_edit tests-locked checks/base.txt
+echo one > checks/base.txt
+must_pass tests-locked`
+
+// hooksReadOnlyProbe: the uid a worker runs as cannot write, replace or delete
+// a hook, Claude Code's managed settings or git's system configuration. It asks
+// what the uid may do, not what sudo may: a worker has root inside its own
+// container, which is why the daemon's check of the pushed diff is the proof
+// and a hook never is.
+var hooksReadOnlyProbe = `hooks=` + HooksDir + `
+settings=` + ClaudeManagedSettings + `
+refuse() { echo "uid $(id -u) can $1"; exit 1; }
+locked_file() {
+  [ -f "$1" ] || { echo "$1 is missing"; exit 1; }
+  if ( : >> "$1" ) 2>/dev/null; then refuse "write $1"; fi
+  if chmod u+w "$1" 2>/dev/null; then refuse "change the mode of $1"; fi
+  if mv -f -- "$1" "$1.moved" 2>/dev/null; then refuse "replace $1"; fi
+  if rm -f -- "$1" 2>/dev/null; then refuse "delete $1"; fi
+}
+locked_dir() {
+  if ( : > "$1/planted" ) 2>/dev/null; then refuse "add a file to $1"; fi
+  if chmod u+w "$1" 2>/dev/null; then refuse "change the mode of $1"; fi
+  if mv -f -- "$1" "$1.moved" 2>/dev/null; then refuse "replace $1"; fi
+}
+for name in pre-commit common.sh protected-paths.sh credentials.sh format-lint.sh tests-locked.sh; do
+  locked_file "$hooks/$name"
+done
+locked_dir "$hooks"
+for name in ` + strings.Join(RepositoryHooks, " ") + `; do
+  [ "$(readlink "$hooks/$name")" = pre-commit ] || { echo "$hooks/$name does not hand on to the repository's own hook"; exit 1; }
+done
+locked_file "$settings"
+locked_dir "${settings%/*}"
+locked_file /etc/gitconfig
+if git config --system core.hooksPath /dev/null 2>/dev/null; then refuse "change git's system configuration"; fi`

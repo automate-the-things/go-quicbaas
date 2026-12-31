@@ -119,38 +119,14 @@ func (t *Transport) BarrierStatus(ctx context.Context) (*qrdbtransport.BarrierSt
 	return &resp, nil
 }
 
-// BarrierInitializeShamir initialises the barrier with Shamir secret sharing
-// by calling the qrdb_barrier_shamir_initialize MCP tool.
-func (t *Transport) BarrierInitializeShamir(ctx context.Context, req *qrdbtransport.BarrierInitializeShamirRequest) (*qrdbtransport.BarrierInitializeShamirResponse, error) {
-	if req == nil {
-		return nil, errors.NewInvalidInput("mcp.BarrierInitializeShamir", "request is required")
-	}
-	// The SO PIN is the request's own SOPin, or the PIN bound by
-	// qrdbsdk.WithSOPIN when the request carries none, as in go-qrdb.
-	soPIN, err := qrdbtransport.ResolveSOPIN(ctx, "BarrierInitializeShamir", req.SOPin)
-	if err != nil {
-		return nil, err
-	}
-	args := map[string]interface{}{
-		"secret":       secretArg(req.Secret),
-		"threshold":    req.Threshold,
-		"total_shares": req.TotalShares,
-	}
-	if soPIN != "" {
-		args["so_pin"] = soPIN
-	}
-	if req.UserPin != "" {
-		args["user_pin"] = req.UserPin
-	}
-	raw, err := t.callBarrier(ctx, "qrdb_barrier_shamir_initialize", args)
-	if err != nil {
-		return nil, err
-	}
-	var resp qrdbtransport.BarrierInitializeShamirResponse
-	if err := remarshalBarrier(raw, &resp); err != nil {
-		return nil, errors.Wrap(err, errors.CodeInternal, "mcp.BarrierInitializeShamir", "failed to decode response")
-	}
-	return &resp, nil
+// BarrierInitializeShamir is removed (#1830):
+// go-quicbaas registers no qrdb_barrier_shamir_initialize tool, so the call
+// fails with CodeUnimplemented before any tool call is made. The method
+// stays only because go-qrdb's transport.BarrierClient still declares it; a
+// Shamir barrier is brought up by the M-of-N ceremony.
+func (t *Transport) BarrierInitializeShamir(context.Context, *qrdbtransport.BarrierInitializeShamirRequest) (*qrdbtransport.BarrierInitializeShamirResponse, error) {
+	return nil, errors.New(errors.CodeUnimplemented, "mcp.BarrierInitializeShamir",
+		"go-quicbaas serves no system init-shamir verb (#1830); initialise a Shamir barrier through the ceremony")
 }
 
 // BarrierUnsealWithShare submits a single Shamir share toward the unseal

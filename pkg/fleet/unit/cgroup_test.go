@@ -3,8 +3,11 @@ package unit
 import (
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
+	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -63,6 +66,56 @@ func TestCgroupManager_ARelaunchResetsALeftoverSwapLimit(t *testing.T) {
 	assert.Equal(t, "max", string(swap))
 }
 
+// A name that is not one path component never reaches the file system, so no
+// unit's leaf sits outside Parent or is shared with another unit (#3689).
+func TestCgroupManager_RefusesANameThatIsNotOneComponent(t *testing.T) {
+	root := t.TempDir()
+	manager := &CgroupManager{Root: root, Parent: "units"}
+	for _, name := range []string{"..", "../escape", "a/proxy", ".hidden", ""} {
+		_, err := manager.Prepare(name, proxyLimits)
+		var invalid *InvalidUnitNameError
+		require.ErrorAs(t, err, &invalid, name)
+		require.ErrorAs(t, manager.Remove(context.Background(), name), &invalid, name)
+		_, err = manager.Memory(name)
+		require.ErrorAs(t, err, &invalid, name)
+	}
+	_, err := os.Stat(filepath.Join(root, "escape"))
+	assert.True(t, os.IsNotExist(err))
+}
+
+// Kill ends every process of a leaf, also one outside the unit's process
+// group: through cgroup.kill where the kernel has it, else each process of
+// cgroup.procs (#3689).
+func TestCgroupManager_KillEndsEveryProcessOfTheLeaf(t *testing.T) {
+	root := t.TempDir()
+	manager := &CgroupManager{Root: root, Parent: "units"}
+	require.NoError(t, manager.Kill("absent"), "an absent leaf holds nothing to kill")
+
+	withKill := filepath.Join(root, "units", "proxy")
+	require.NoError(t, os.MkdirAll(withKill, 0o750))
+	writeLeafFile(t, withKill, "cgroup.kill", "0")
+	require.NoError(t, manager.Kill("proxy"))
+	written, err := os.ReadFile(filepath.Join(withKill, "cgroup.kill"))
+	require.NoError(t, err)
+	assert.Equal(t, "1", string(written))
+
+	escaped := exec.Command("sleep", "1000")
+	escaped.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	require.NoError(t, escaped.Start())
+	exited := make(chan struct{})
+	go func() { _ = escaped.Wait(); close(exited) }()
+	t.Cleanup(func() { _ = escaped.Process.Kill(); <-exited })
+	oldKernel := filepath.Join(root, "units", "routing")
+	require.NoError(t, os.MkdirAll(oldKernel, 0o750))
+	writeLeafFile(t, oldKernel, "cgroup.procs", strconv.Itoa(escaped.Process.Pid)+"\n")
+	require.NoError(t, manager.Kill("routing"))
+	select {
+	case <-exited:
+	case <-time.After(10 * time.Second):
+		t.Fatal("a process listed in cgroup.procs survived Kill")
+	}
+}
+
 // Without swap accounting the kernel provides no memory.swap.max, and Prepare
 // must not try to create one.
 func TestCgroupManager_LeavesAnAbsentSwapLimitAbsent(t *testing.T) {
@@ -84,6 +137,79 @@ func TestCgroupManager_DisabledDoesNothing(t *testing.T) {
 	require.NoError(t, err)
 	assert.Nil(t, leaf)
 	require.NoError(t, manager.Remove(context.Background(), "datapath"))
+}
+
+// disabledManagers are the two ways cgroup placement is switched off.
+var disabledManagers = map[string]*CgroupManager{
+	"nil manager": nil,
+	"no parent":   {},
+}
+
+// A disabled manager cannot hold a unit to a limit, so it refuses a unit that
+// has one, by name, and still accepts a unit that has none.
+func TestCgroupManager_DisabledRefusesALimit(t *testing.T) {
+	for name, manager := range disabledManagers {
+		t.Run(name, func(t *testing.T) {
+			for text, limits := range map[string]Limits{
+				`memory.max 1048576`:                           {MemoryMax: 1 << 20},
+				`cpu.max "50000 100000"`:                       {CPUMax: "50000 100000"},
+				`memory.max 268435456, cpu.max "50000 100000"`: proxyLimits,
+			} {
+				leaf, err := manager.Prepare("proxy", limits)
+				assert.Nil(t, leaf)
+				var refused *UnenforceableLimitError
+				require.ErrorAs(t, err, &refused, text)
+				assert.Equal(t, "proxy", refused.Unit)
+				assert.Equal(t, limits, refused.Limits)
+				assert.Contains(t, err.Error(), `"proxy"`)
+				assert.Contains(t, err.Error(), text)
+			}
+
+			leaf, err := manager.Prepare("proxy", Limits{})
+			require.NoError(t, err)
+			assert.Nil(t, leaf)
+		})
+	}
+}
+
+// countingLauncher starts units like ExecLauncher and counts the launches.
+type countingLauncher struct {
+	ExecLauncher
+	launches atomic.Int32
+}
+
+func (l *countingLauncher) Launch(ctx context.Context, spec Spec) (Child, error) {
+	l.launches.Add(1)
+	return l.ExecLauncher.Launch(ctx, spec)
+}
+
+// A unit whose limit cannot be enforced is never launched and is left down
+// with the reason; a unit without limits runs on the same node.
+func TestSupervisor_UnenforceableLimitRefused(t *testing.T) {
+	for name, manager := range disabledManagers {
+		t.Run(name, func(t *testing.T) {
+			limited := helperUnit("limited", "ready")
+			limited.Limits = proxyLimits
+			launcher := &countingLauncher{}
+			s := newSupervisor(t, Config{
+				Units:         []Definition{limited, helperUnit("plain", "ready")},
+				Launcher:      launcher,
+				Cgroups:       manager,
+				RestartBudget: 1,
+			})
+
+			var refused *UnenforceableLimitError
+			require.ErrorAs(t, s.Start(testCtx(t), "limited"), &refused)
+			assert.Equal(t, "limited", refused.Unit)
+			assert.Zero(t, launcher.launches.Load(), "a refused unit is never launched")
+			state, err := s.Status("limited")
+			assert.Equal(t, Exhausted, state)
+			require.ErrorAs(t, err, &refused)
+
+			require.NoError(t, s.Start(testCtx(t), "plain"))
+			assert.Equal(t, int32(1), launcher.launches.Load())
+		})
+	}
 }
 
 func TestCgroupManager_ReportsAnUnwritableTree(t *testing.T) {

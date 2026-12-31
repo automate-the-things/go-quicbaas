@@ -46,7 +46,7 @@ func TestQRDBCredentialClient_VerbsCallGoQRDBTools(t *testing.T) {
 				return map[string]interface{}{"strategy": "manual"}
 			}
 			return map[string]interface{}{}
-		})
+		}, WithInsecurePlaintextCredentials()) // the credential tools' arguments carry a secret (#3153)
 	defer cleanup()
 	c := tr.QRDBCredentials()
 	ctx := context.Background()

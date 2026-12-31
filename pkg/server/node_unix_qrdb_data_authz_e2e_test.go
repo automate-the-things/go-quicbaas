@@ -21,7 +21,7 @@ import (
 
 // TestNodeUnixSocket_QRDBDataRPCsGrantOnlyTheProtoPermission_TT boots the full
 // server with network serving, TLS and RequireAuthz on, so the embedded qrdb
-// node owns server.unix.socket, and calls each of the 32 data RPCs over that
+// node owns server.unix.socket, and calls each of the 52 data RPCs over that
 // socket with bearers minted by the real issuance path. A call with no bearer
 // is refused Unauthenticated; a user with no role is refused PermissionDenied
 // on every one; a user whose only role grants the method's declared
@@ -70,6 +70,7 @@ func TestNodeUnixSocket_QRDBDataRPCsGrantOnlyTheProtoPermission_TT(t *testing.T)
 		}
 		token, _, err := provider.IssueSessionToken(ctx, iam.SessionIdentity{
 			Subject:    user.Username,
+			UserID:     user.ID,
 			TenantID:   qrdbsdk.SystemTenantID,
 			AuthMethod: "mtls",
 		})

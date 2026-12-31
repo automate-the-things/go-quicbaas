@@ -18,6 +18,7 @@ import (
 	"context"
 	"errors"
 	stderrors "errors"
+	"fmt"
 	"strconv"
 	"sync"
 	"testing"
@@ -108,6 +109,21 @@ func (m *mockSecretsManager) StoreVersion(ctx context.Context, path string, data
 	existing.data = data
 	existing.metadata = stored
 	return newVersion, nil
+}
+
+// StoreVersionIfCurrent writes only while the secret is still at the
+// version the caller read, as secrets.Manager does.
+func (m *mockSecretsManager) StoreVersionIfCurrent(ctx context.Context, path string, expected secrets.ReadVersion, data map[string][]byte, metadata map[string]string) (int, error) {
+	m.mu.RLock()
+	current := 0
+	if existing, ok := m.secrets[path]; ok {
+		current = max(len(existing.versions), 1)
+	}
+	m.mu.RUnlock()
+	if current != expected.Version {
+		return 0, fmt.Errorf("mock: %s is at version %d, not %d: %w", path, current, expected.Version, secrets.ErrWriteConflict)
+	}
+	return m.StoreVersion(ctx, path, data, metadata)
 }
 
 func (m *mockSecretsManager) StoreWithOptions(ctx context.Context, path string, data map[string][]byte, metadata map[string]string, opts *interfaces.StoreOptions) error {
@@ -255,6 +271,23 @@ func (m *mockSecretsManager) Rollback(ctx context.Context, path string, version 
 		}
 	}
 	return errors.New("secret or version not found")
+}
+
+// RollbackVersion rolls back as Rollback does and appends the restored data
+// as the next version, whose number it returns.
+func (m *mockSecretsManager) RollbackVersion(ctx context.Context, path string, version int) (int, error) {
+	if err := m.Rollback(ctx, path, version); err != nil {
+		return 0, err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	secret, ok := m.secrets[path]
+	if !ok {
+		return version + 1, nil
+	}
+	restored := mockSecretVersion{version: len(secret.versions) + 1, data: secret.data, metadata: secret.metadata}
+	secret.versions = append(secret.versions, restored)
+	return restored.version, nil
 }
 
 func (m *mockSecretsManager) GetBackendType() string {
@@ -1025,7 +1058,7 @@ func TestSecretsService_RollbackSecret_Success(t *testing.T) {
 	require.NoError(t, err)
 	assert.NotNil(t, resp)
 	assert.Equal(t, "test-secret-123", resp.SecretID)
-	assert.Equal(t, uint64(2), resp.NewVersion) // Creates new version
+	assert.Equal(t, uint64(3), resp.NewVersion) // the version stored, not the target plus one
 }
 
 func TestSecretsService_RollbackSecret_NilRequest(t *testing.T) {
@@ -1226,7 +1259,7 @@ func TestSecretsService_SetRotationPolicy_Success(t *testing.T) {
 	mockManager.secrets["test-secret-123"] = &mockSecretData{
 		path:     "test-secret-123",
 		data:     map[string][]byte{"data": []byte("data")},
-		metadata: map[string]string{},
+		metadata: rotationSpecMetadata(),
 	}
 	logger := newMockLogger()
 	svc := newSecretsService(mockManager, logger)
@@ -2032,7 +2065,7 @@ func TestSecretsService_GetSecret_MetadataFiltering(t *testing.T) {
 		data: map[string][]byte{"data": []byte("data")},
 		metadata: map[string]string{
 			"description": "Should not appear",
-			"expires_at":  "2025-12-31T23:59:59Z",
+			"expires_at":  "2999-12-31T23:59:59Z",
 			"tag:team":    "Should not appear",
 			"custom_key":  "Should appear",
 			"env":         "Should appear",
@@ -2395,7 +2428,7 @@ func TestSecretsService_RollbackSecret_ToFirstVersion(t *testing.T) {
 
 	require.NoError(t, err)
 	assert.NotNil(t, resp)
-	assert.Equal(t, uint64(2), resp.NewVersion)
+	assert.Equal(t, uint64(4), resp.NewVersion)
 }
 
 func TestSecretsService_RollbackSecret_NonexistentVersion(t *testing.T) {
@@ -2561,7 +2594,7 @@ func TestSecretsService_SetRotationPolicy_ZeroRetainVersions(t *testing.T) {
 	mockManager.secrets["test-secret"] = &mockSecretData{
 		path:     "test-secret",
 		data:     map[string][]byte{"data": []byte("data")},
-		metadata: map[string]string{},
+		metadata: rotationSpecMetadata(),
 	}
 	logger := newMockLogger()
 	svc := newSecretsService(mockManager, logger)
@@ -2999,8 +3032,9 @@ func TestSecretsService_RotationPolicyLifecycle(t *testing.T) {
 
 	// Store a secret
 	storeReq := &StoreSecretRequest{
-		Name: "policy-secret",
-		Data: []byte("data"),
+		Name:     "policy-secret",
+		Data:     []byte("data"),
+		Metadata: rotationSpecMetadata(),
 	}
 	storeResp, err := svc.StoreSecret(tenantctx.WithSystem(context.Background()), storeReq)
 	require.NoError(t, err)
