@@ -39,10 +39,12 @@ const (
 // collector and the resource attributes that say which tenant, project and
 // seat a session belongs to. Nothing is relayed through the daemon.
 //
-// PROMPTS STAY OUT. The variables that would put prompt text or tool input in
-// the events (OTEL_LOG_USER_PROMPTS, OTEL_LOG_TOOL_DETAILS) are never set:
-// the export carries counts, costs, durations and decisions, not the code
-// under work.
+// CONTENT STAYS OUT. The switches that would put prompt text, tool input,
+// tool output or whole API bodies in the events (OTEL_LOG_USER_PROMPTS,
+// OTEL_LOG_TOOL_DETAILS, OTEL_LOG_TOOL_CONTENT, OTEL_LOG_RAW_API_BODIES) are
+// stated as 0, never left unsaid: a session keeps the value it inherits for a
+// variable nobody states. The export carries counts, costs, durations and
+// decisions, not the code under work.
 //
 // THE ENDPOINT CARRIES NO SECRET. The spawn environment is written to the
 // session record, so a collector that needs credentials is reached through
@@ -116,7 +118,8 @@ type SessionTelemetryAttributes struct {
 }
 
 // SessionTelemetryEnv is the environment that makes an agent session export
-// to the policy's collector, or nil when the policy names none.
+// to the policy's collector and keeps content out of the export, or nil when
+// the policy names no collector.
 func SessionTelemetryEnv(policy SessionTelemetryPolicy, attrs SessionTelemetryAttributes) map[string]string {
 	if !policy.Enabled() {
 		return nil
@@ -127,6 +130,10 @@ func SessionTelemetryEnv(policy SessionTelemetryPolicy, attrs SessionTelemetryAt
 		"OTEL_LOGS_EXPORTER":           "otlp",
 		"OTEL_EXPORTER_OTLP_PROTOCOL":  policy.EffectiveProtocol(),
 		"OTEL_EXPORTER_OTLP_ENDPOINT":  strings.TrimSpace(policy.Endpoint),
+		"OTEL_LOG_USER_PROMPTS":        "0",
+		"OTEL_LOG_TOOL_DETAILS":        "0",
+		"OTEL_LOG_TOOL_CONTENT":        "0",
+		"OTEL_LOG_RAW_API_BODIES":      "0",
 		"OTEL_RESOURCE_ATTRIBUTES": resourceAttributes(map[string]string{
 			"quicbaas.tenant_id":    attrs.TenantID,
 			"quicbaas.project_id":   attrs.ProjectID,
