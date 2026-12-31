@@ -376,12 +376,21 @@ func endSessionTokens(ctx context.Context, storage TokenStorage, tenantID string
 	return count, &SessionEndError{Op: "passes", Cause: fmt.Errorf("tokens still live after %d passes", sessionEndMaxPasses)}
 }
 
-// sessionManagerRecords reads and deletes session records through a
-// SessionManager.
-type sessionManagerRecords struct{ m SessionManager }
+// sessionRecordManager is the part of a session manager that
+// sessionManagerRecords uses. SessionManager has it, and so has every
+// narrower session manager a transport holds.
+type sessionRecordManager interface {
+	Get(ctx context.Context, sessionID string) (*SessionExt, error)
+	List(ctx context.Context, userID uint64, tenantID string) ([]*SessionExt, error)
+	Revoke(ctx context.Context, sessionID string) error
+}
 
-// SessionManagerRecords returns the SessionRecords of a SessionManager.
-func SessionManagerRecords(m SessionManager) SessionRecords {
+// sessionManagerRecords reads and deletes session records through a
+// session manager.
+type sessionManagerRecords struct{ m sessionRecordManager }
+
+// SessionManagerRecords returns the SessionRecords of a session manager.
+func SessionManagerRecords(m sessionRecordManager) SessionRecords {
 	if m == nil {
 		return nil
 	}
