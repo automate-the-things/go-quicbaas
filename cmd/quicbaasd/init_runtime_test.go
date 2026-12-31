@@ -613,6 +613,31 @@ func TestBuildInitConfig_PropagatesBootstrapAdminCSRPath(t *testing.T) {
 		"no configured CSR leaves the default")
 }
 
+// TestBuildInitConfig_PropagatesBootstrapAdminPIVCertPath: first boot runs in
+// init, so the certificate the operator configured must reach it.
+func TestBuildInitConfig_PropagatesBootstrapAdminPIVCertPath(t *testing.T) {
+	const configured = "/etc/quicbaas/operator-admin-piv.crt"
+
+	prev := cfg
+	t.Cleanup(func() { cfg = prev })
+	cfg = config.Default()
+	cfg.Auth.BootstrapAdminPIVCertPath = configured
+
+	got := buildInitConfig(t.TempDir(), &inlineInitFlags{barrierStrategy: "none"}, false)
+	assert.Equal(t, configured, got.Auth.BootstrapAdminPIVCertPath,
+		"init must bind the operator's PIV certificate at first boot")
+
+	cfg = config.Default()
+	got = buildInitConfig(t.TempDir(), &inlineInitFlags{barrierStrategy: "none"}, false)
+	assert.Equal(t, config.Default().Auth.BootstrapAdminPIVCertPath, got.Auth.BootstrapAdminPIVCertPath,
+		"no configured PIV certificate leaves the default")
+
+	cfg = nil
+	got = buildInitConfig(t.TempDir(), &inlineInitFlags{barrierStrategy: "none"}, false)
+	assert.Equal(t, config.Default().Auth.BootstrapAdminPIVCertPath, got.Auth.BootstrapAdminPIVCertPath,
+		"no loaded configuration leaves the default")
+}
+
 // requireTestTrustDomain sets the SPIFFE trust domain on the daemon's loaded
 // configuration for the duration of the test.
 //

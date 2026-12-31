@@ -1173,6 +1173,9 @@ func (c *client) buildQRDBEmbeddedClient() (*qrdbsdk.Client, error) {
 	if s.TimeSeries != nil {
 		embOpts = append(embOpts, qrdbembedded.WithTimeSeriesService(s.TimeSeries))
 	}
+	if s.Vector != nil {
+		embOpts = append(embOpts, qrdbembedded.WithVectorService(s.Vector))
+	}
 	if s.Audit != nil {
 		embOpts = append(embOpts, qrdbembedded.WithAuditLogger(s.Audit))
 	}

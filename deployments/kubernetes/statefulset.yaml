@@ -40,6 +40,9 @@ spec:
       # The daemon calls no Kubernetes API, so a compromised pod holds no API
       # credential.
       automountServiceAccountToken: false
+      # Each run of a probe command leaves its TLS helper process to PID 1.
+      # quicbaasd reaps no process it did not start; the pod's own init does.
+      shareProcessNamespace: true
       affinity:
         podAntiAffinity:
           requiredDuringSchedulingIgnoredDuringExecution:
@@ -216,21 +219,43 @@ spec:
               protocol: UDP
           # Liveness: the process serves. Readiness: the node's shards have a
           # leader, so the client Service routes only to a formed cluster.
+          #
+          # A sealed node listens on 127.0.0.1 alone, out of the kubelet's
+          # reach, so startup and liveness run the image's own wget inside the
+          # pod. It verifies the server certificate, which must therefore name
+          # the IP address 127.0.0.1 and be issued by the CA the pod mounts.
           startupProbe:
-            httpGet:
-              path: /api/v1/health/live
-              port: rest
-              scheme: HTTPS
+            exec:
+              command:
+                - env
+                - SSL_CERT_FILE=/etc/quicbaas/raft-tls/ca.crt
+                - wget
+                - -q
+                - -T
+                - "4"
+                - -O
+                - /dev/null
+                - https://127.0.0.1:8080/api/v1/health/live
             periodSeconds: 5
+            timeoutSeconds: 5
             failureThreshold: 60
+          # 5 minutes, as at startup: after the unseal nothing listens until the
+          # node has booted in full.
           livenessProbe:
-            httpGet:
-              path: /api/v1/health/live
-              port: rest
-              scheme: HTTPS
+            exec:
+              command:
+                - env
+                - SSL_CERT_FILE=/etc/quicbaas/raft-tls/ca.crt
+                - wget
+                - -q
+                - -T
+                - "4"
+                - -O
+                - /dev/null
+                - https://127.0.0.1:8080/api/v1/health/live
             periodSeconds: 10
-            timeoutSeconds: 3
-            failureThreshold: 3
+            timeoutSeconds: 5
+            failureThreshold: 30
           readinessProbe:
             httpGet:
               path: /api/v1/health/ready
