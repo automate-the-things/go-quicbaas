@@ -16,13 +16,14 @@ package certstore
 import (
 	"context"
 	"crypto/x509"
-	"encoding/binary"
-	"strings"
+	"errors"
+	"slices"
 	"time"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 
-	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
+	"github.com/jeremyhahn/go-quicbaas/pkg/kvstore"
 )
 
 // Compile-time interface compliance check.
@@ -32,34 +33,71 @@ var _ xkmssdk.CertificateStorageAdapter = (*KVStoreCertStorage)(nil)
 // QuicRaft's SyncRead requires a context with a deadline.
 const kvStoreTimeout = 30 * time.Second
 
-// certPrefix is the key prefix for individual certificates.
-const certPrefix = "certs/"
+// certEntityType and chainEntityType are the DAO entity types of the stored
+// certificates and chains. The DAO owns the key layout under them.
+const (
+	certEntityType  = "certstore_certificate"
+	chainEntityType = "certstore_chain"
+)
 
-// chainPrefix is the key prefix for certificate chains.
-const chainPrefix = "certs/chain/"
-
-// KVStoreCertStorage adapts QuicBaaS's KVStore interface to go-xkms's
-// CertificateStorage interface. Certificates are stored as DER-encoded
-// byte slices. Certificate chains are stored as length-prefixed sequences
-// of DER-encoded certificates using big-endian uint32 length headers.
-//
-// Key layout:
-//   - Individual certs: certs/{id}
-//   - Certificate chains: certs/chain/{id}
-type KVStoreCertStorage struct {
-	kvstore interfaces.KVStore
+// certRecord is the tagged entity a certificate is stored as.
+type certRecord struct {
+	ID     uint64 `json:"id"`
+	CertID string `json:"cert_id"`
+	DER    []byte `json:"der"`
 }
 
-// NewKVStoreCertStorage creates a new KVStoreCertStorage backed by the
-// provided KVStore. Returns ErrNilKVStore if kvstore is nil.
-func NewKVStoreCertStorage(kvstore interfaces.KVStore) (*KVStoreCertStorage, error) {
-	if kvstore == nil {
+// EntityID implements the DAO entity contract.
+func (r *certRecord) EntityID() uint64 { return r.ID }
+
+// SetEntityID implements the DAO entity contract.
+func (r *certRecord) SetEntityID(id uint64) { r.ID = id }
+
+// RecordName implements kvstore.NamedEntity.
+func (r *certRecord) RecordName() string { return r.CertID }
+
+// chainRecord is the tagged entity a certificate chain is stored as, one DER
+// blob per certificate in chain order.
+type chainRecord struct {
+	ID     uint64   `json:"id"`
+	CertID string   `json:"cert_id"`
+	DERs   [][]byte `json:"ders"`
+}
+
+// EntityID implements the DAO entity contract.
+func (r *chainRecord) EntityID() uint64 { return r.ID }
+
+// SetEntityID implements the DAO entity contract.
+func (r *chainRecord) SetEntityID(id uint64) { r.ID = id }
+
+// RecordName implements kvstore.NamedEntity.
+func (r *chainRecord) RecordName() string { return r.CertID }
+
+// KVStoreCertStorage is go-xkms's certificate storage over go-qrdb entities.
+// A certificate and a chain may share an ID: they are separate entity types.
+type KVStoreCertStorage struct {
+	certs  *kvstore.NamedDAO[*certRecord]
+	chains *kvstore.NamedDAO[*chainRecord]
+}
+
+// NewKVStoreCertStorage opens the certificates and chains kept in store.
+// Returns ErrNilKVStore if store is nil.
+func NewKVStoreCertStorage(store qrdbsdk.KVStore) (*KVStoreCertStorage, error) {
+	if store == nil {
 		return nil, ErrNilKVStore
 	}
-	return &KVStoreCertStorage{kvstore: kvstore}, nil
+	certs, err := kvstore.NewNamedDAO(store, certEntityType, func() *certRecord { return &certRecord{} })
+	if err != nil {
+		return nil, errors.Join(ErrStorageOpen, err)
+	}
+	chains, err := kvstore.NewNamedDAO(store, chainEntityType, func() *chainRecord { return &chainRecord{} })
+	if err != nil {
+		return nil, errors.Join(ErrStorageOpen, err)
+	}
+	return &KVStoreCertStorage{certs: certs, chains: chains}, nil
 }
 
-// SaveCert stores a DER-encoded certificate under certs/{id}.
+// SaveCert stores a certificate under id, replacing the one it holds.
 func (s *KVStoreCertStorage) SaveCert(ctx context.Context, id string, cert *x509.Certificate) error {
 	if id == "" {
 		return ErrEmptyCertID
@@ -69,10 +107,8 @@ func (s *KVStoreCertStorage) SaveCert(ctx context.Context, id string, cert *x509
 	}
 	kvCtx, cancel := context.WithTimeout(ctx, kvStoreTimeout)
 	defer cancel()
-	key := certPrefix + id
-	err := s.kvstore.Put(kvCtx, key, cert.Raw)
-	if err != nil {
-		return ErrStoragePut
+	if err := s.certs.Put(kvCtx, &certRecord{CertID: id, DER: cert.Raw}); err != nil {
+		return errors.Join(ErrStoragePut, err)
 	}
 	return nil
 }
@@ -84,14 +120,16 @@ func (s *KVStoreCertStorage) GetCert(ctx context.Context, id string) (*x509.Cert
 	}
 	kvCtx, cancel := context.WithTimeout(ctx, kvStoreTimeout)
 	defer cancel()
-	key := certPrefix + id
-	data, err := s.kvstore.Get(kvCtx, key)
+	record, found, err := s.certs.Get(kvCtx, id)
 	if err != nil {
+		return nil, errors.Join(ErrStorageGet, err)
+	}
+	if !found {
 		return nil, ErrCertNotFound
 	}
-	cert, err := x509.ParseCertificate(data)
+	cert, err := x509.ParseCertificate(record.DER)
 	if err != nil {
-		return nil, ErrCertCorrupted
+		return nil, errors.Join(ErrCertCorrupted, err)
 	}
 	return cert, nil
 }
@@ -103,16 +141,13 @@ func (s *KVStoreCertStorage) DeleteCert(ctx context.Context, id string) error {
 	}
 	kvCtx, cancel := context.WithTimeout(ctx, kvStoreTimeout)
 	defer cancel()
-	key := certPrefix + id
-	err := s.kvstore.Delete(kvCtx, key)
-	if err != nil {
-		return ErrStorageDelete
+	if err := s.certs.Delete(kvCtx, id); err != nil {
+		return errors.Join(ErrStorageDelete, err)
 	}
 	return nil
 }
 
-// SaveCertChain stores a certificate chain as length-prefixed DER blobs.
-// Each certificate is preceded by a 4-byte big-endian uint32 length header.
+// SaveCertChain stores a certificate chain under id, replacing the one it holds.
 func (s *KVStoreCertStorage) SaveCertChain(ctx context.Context, id string, chain []*x509.Certificate) error {
 	if id == "" {
 		return ErrEmptyCertID
@@ -120,18 +155,17 @@ func (s *KVStoreCertStorage) SaveCertChain(ctx context.Context, id string, chain
 	if len(chain) == 0 {
 		return ErrEmptyCertChain
 	}
+	ders := make([][]byte, len(chain))
 	for i, cert := range chain {
 		if cert == nil {
 			return &NilCertInChainError{Index: i}
 		}
+		ders[i] = cert.Raw
 	}
-	encoded := encodeCertChain(chain)
 	kvCtx, cancel := context.WithTimeout(ctx, kvStoreTimeout)
 	defer cancel()
-	key := chainPrefix + id
-	err := s.kvstore.Put(kvCtx, key, encoded)
-	if err != nil {
-		return ErrStoragePut
+	if err := s.chains.Put(kvCtx, &chainRecord{CertID: id, DERs: ders}); err != nil {
+		return errors.Join(ErrStoragePut, err)
 	}
 	return nil
 }
@@ -143,38 +177,40 @@ func (s *KVStoreCertStorage) GetCertChain(ctx context.Context, id string) ([]*x5
 	}
 	kvCtx, cancel := context.WithTimeout(ctx, kvStoreTimeout)
 	defer cancel()
-	key := chainPrefix + id
-	data, err := s.kvstore.Get(kvCtx, key)
+	record, found, err := s.chains.Get(kvCtx, id)
 	if err != nil {
+		return nil, errors.Join(ErrStorageGet, err)
+	}
+	if !found {
 		return nil, ErrCertChainNotFound
 	}
-	chain, err := decodeCertChain(data)
-	if err != nil {
+	if len(record.DERs) == 0 {
 		return nil, ErrChainCorrupted
+	}
+	chain := make([]*x509.Certificate, len(record.DERs))
+	for i, der := range record.DERs {
+		if chain[i], err = x509.ParseCertificate(der); err != nil {
+			return nil, errors.Join(ErrChainCorrupted, err)
+		}
 	}
 	return chain, nil
 }
 
-// ListCerts returns the IDs of all stored individual certificates.
-// Chain keys (under certs/chain/) are excluded.
+// ListCerts returns the IDs of all stored individual certificates in ascending
+// order; chains are not among them. A record it cannot read is an error, never
+// a shorter list.
 func (s *KVStoreCertStorage) ListCerts(ctx context.Context) ([]string, error) {
 	kvCtx, cancel := context.WithTimeout(ctx, kvStoreTimeout)
 	defer cancel()
-	keys, err := s.kvstore.List(kvCtx, certPrefix)
+	records, err := s.certs.List(kvCtx)
 	if err != nil {
-		return nil, ErrStorageList
+		return nil, errors.Join(ErrStorageList, err)
 	}
-	var ids []string
-	for _, key := range keys {
-		// Skip chain keys; they live under certs/chain/.
-		if strings.HasPrefix(key, chainPrefix) {
-			continue
-		}
-		id := strings.TrimPrefix(key, certPrefix)
-		if id != "" {
-			ids = append(ids, id)
-		}
+	ids := make([]string, len(records))
+	for i, record := range records {
+		ids[i] = record.CertID
 	}
+	slices.Sort(ids)
 	return ids, nil
 }
 
@@ -185,67 +221,16 @@ func (s *KVStoreCertStorage) CertExists(ctx context.Context, id string) (bool, e
 	}
 	kvCtx, cancel := context.WithTimeout(ctx, kvStoreTimeout)
 	defer cancel()
-	key := certPrefix + id
-	_, err := s.kvstore.Get(kvCtx, key)
+	_, found, err := s.certs.Get(kvCtx, id)
 	if err != nil {
-		return false, nil
+		return false, errors.Join(ErrStorageGet, err)
 	}
-	return true, nil
+	return found, nil
 }
 
 // Close is a no-op because the KVStore lifecycle is managed by QuicBaaS.
 func (s *KVStoreCertStorage) Close() error {
 	return nil
-}
-
-// encodeCertChain encodes a certificate chain as a sequence of
-// length-prefixed DER blobs. Each certificate is preceded by a 4-byte
-// big-endian uint32 containing the length of its DER encoding.
-func encodeCertChain(chain []*x509.Certificate) []byte {
-	// Pre-calculate total size to avoid re-allocation.
-	totalSize := 0
-	for _, cert := range chain {
-		totalSize += 4 + len(cert.Raw)
-	}
-	buf := make([]byte, 0, totalSize)
-	lenBuf := make([]byte, 4)
-	for _, cert := range chain {
-		certLen := len(cert.Raw)
-		if certLen > (1<<32 - 1) {
-			return nil
-		}
-		binary.BigEndian.PutUint32(lenBuf, uint32(certLen)) //#nosec G115 -- bounded above
-		buf = append(buf, lenBuf...)
-		buf = append(buf, cert.Raw...)
-	}
-	return buf
-}
-
-// decodeCertChain decodes a length-prefixed DER blob sequence back into
-// a slice of x509.Certificate pointers.
-func decodeCertChain(data []byte) ([]*x509.Certificate, error) {
-	var chain []*x509.Certificate
-	offset := 0
-	for offset < len(data) {
-		if offset+4 > len(data) {
-			return nil, ErrChainCorrupted
-		}
-		certLen := int(binary.BigEndian.Uint32(data[offset : offset+4]))
-		offset += 4
-		if certLen <= 0 || offset+certLen > len(data) {
-			return nil, ErrChainCorrupted
-		}
-		cert, err := x509.ParseCertificate(data[offset : offset+certLen])
-		if err != nil {
-			return nil, ErrChainCorrupted
-		}
-		chain = append(chain, cert)
-		offset += certLen
-	}
-	if len(chain) == 0 {
-		return nil, ErrChainCorrupted
-	}
-	return chain, nil
 }
 
 // NilCertInChainError provides the index of the nil certificate in the chain.
