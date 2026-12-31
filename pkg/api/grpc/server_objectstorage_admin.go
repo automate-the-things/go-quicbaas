@@ -393,8 +393,6 @@ func protoBackendTypeToService(t pb.BackendType) service.BackendType {
 		return service.BackendTypeGCS
 	case pb.BackendType_BACKEND_TYPE_AZURE:
 		return service.BackendTypeAzure
-	case pb.BackendType_BACKEND_TYPE_MINIO:
-		return service.BackendTypeS3 // MinIO uses S3 compatibility
 	case pb.BackendType_BACKEND_TYPE_PEBBLE:
 		return service.BackendTypeLocal // Pebble is a local backend
 	case pb.BackendType_BACKEND_TYPE_RAFT:
