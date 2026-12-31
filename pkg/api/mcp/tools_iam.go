@@ -1312,27 +1312,33 @@ func (r *ToolRegistry) executeIAMTenantCreate(ctx context.Context, args map[stri
 		return nil, err
 	}
 
-	req := &service.CreateTenantRequest{
-		ID:   getString(args, "id"),
-		Name: getString(args, "name"),
+	id, err := getStrictString(args, "id")
+	if err != nil {
+		return nil, err
 	}
+	name, err := getStrictString(args, "name")
+	if err != nil {
+		return nil, err
+	}
+	req := &service.CreateTenantRequest{ID: id, Name: name}
 
-	// Parse optional fields
-	if settingsRaw, ok := args["settings"].(map[string]interface{}); ok {
-		// Convert string numeric values to integers for proper JSON parsing
-		convertedSettings := convertStringNumerics(settingsRaw)
-		settings := &iam.TenantSettings{}
-		if parseErr := parseJSONObject(convertedSettings, settings); parseErr == nil {
-			req.Settings = settings
-		}
-		// max_users from settings is an engine-level quota owned by qrdb; ignore it here.
-		_ = settingsRaw
+	// settings.max_users is recorded with the settings; creating a user does
+	// not check it. The limit the engine enforces is engine_quotas.max_users.
+	settings := &iam.TenantSettings{}
+	present, err := decodeTenantObject(args, tenantCreateOp, "settings", settings)
+	if err != nil {
+		return nil, err
 	}
-	if quotasRaw, ok := args["quotas"].(map[string]interface{}); ok {
-		quotas := &iam.TenantQuotas{}
-		if parseErr := parseJSONObject(quotasRaw, quotas); parseErr == nil {
-			req.Quotas = quotas
-		}
+	if present {
+		req.Settings = settings
+	}
+	quotas := &iam.TenantQuotas{}
+	present, err = decodeTenantObject(args, tenantCreateOp, "quotas", quotas)
+	if err != nil {
+		return nil, err
+	}
+	if present {
+		req.Quotas = quotas
 	}
 	// Engine provisioning knobs. Isolation is bound by the engine at creation
 	// and the quotas/entitlements are applied in the same call, so this tool
@@ -1349,7 +1355,7 @@ func (r *ToolRegistry) executeIAMTenantCreate(ctx context.Context, args map[stri
 	// limits only, and accepting them here would give the same request a
 	// different meaning per transport.
 	engineQuotas := &iamsdk.EngineQuotas{}
-	present, err := decodeTenantEngineObject(args, "engine_quotas", engineQuotas)
+	present, err = decodeTenantEngineObject(args, "engine_quotas", engineQuotas)
 	if err != nil {
 		return nil, err
 	}
@@ -1364,8 +1370,6 @@ func (r *ToolRegistry) executeIAMTenantCreate(ctx context.Context, args map[stri
 	if present {
 		req.EngineEntitlements = entitlements
 	}
-	// max_users is an engine-level quota owned by qrdb TenantServicer; it is
-	// not settable via the BaaS IAM quota surface.
 
 	resp, err := iamSvc.CreateTenant(ctx, req)
 	if err != nil {
@@ -1392,7 +1396,7 @@ func (r *ToolRegistry) executeIAMTenantGet(ctx context.Context, args map[string]
 }
 
 func (r *ToolRegistry) executeIAMTenantUpdate(ctx context.Context, args map[string]interface{}) (interface{}, error) {
-	iamSvc, err := r.getIAMService()
+	tenants, err := r.getTenantManager(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -1401,45 +1405,51 @@ func (r *ToolRegistry) executeIAMTenantUpdate(ctx context.Context, args map[stri
 		return nil, err
 	}
 
-	req := &service.UpdateTenantRequest{
-		ID: getString(args, "id"),
-	}
-
-	if name := getString(args, "name"); name != "" {
-		req.Name = &name
-	}
-	if settingsRaw, ok := args["settings"].(map[string]interface{}); ok {
-		// Convert string numeric values to integers for proper JSON parsing
-		convertedSettings := convertStringNumerics(settingsRaw)
-		settings := &iam.TenantSettings{}
-		if parseErr := parseJSONObject(convertedSettings, settings); parseErr == nil {
-			req.Settings = settings
-		}
-		// max_users from settings is an engine-level quota owned by qrdb; ignore it here.
-		_ = settingsRaw
-	}
-	if quotasRaw, ok := args["quotas"].(map[string]interface{}); ok {
-		quotas := &iam.TenantQuotas{}
-		if parseErr := parseJSONObject(quotasRaw, quotas); parseErr == nil {
-			req.Quotas = quotas
-		}
-	}
-	// max_users is an engine-level quota owned by qrdb TenantServicer.
-
-	if displayName, ok := args["display_name"].(string); ok {
-		settings, settingsErr := tenantSettingsForUpdate(ctx, iamSvc, req)
-		if settingsErr != nil {
-			return nil, settingsErr
-		}
-		settings.DisplayName = displayName
-		req.Settings = settings
-	}
-
-	resp, err := iamSvc.UpdateTenant(ctx, req)
+	opts := iam.UpdateTenantOptions{}
+	id, err := getStrictString(args, "id")
 	if err != nil {
 		return nil, err
 	}
-	return marshalResult(resp)
+	name, err := getStrictString(args, "name")
+	if err != nil {
+		return nil, err
+	}
+	if name != "" {
+		opts.Name = &name
+	}
+
+	// A setting the arguments do not name keeps its stored value: the tenant
+	// manager applies the named ones to the record it stores.
+	settings := &iam.TenantSettingsUpdate{}
+	present, err := decodeTenantObject(args, tenantUpdateOp, "settings", settings)
+	if err != nil {
+		return nil, err
+	}
+	if present {
+		opts.SettingsUpdate = settings
+	}
+	if raw := args["display_name"]; raw != nil {
+		displayName, nameErr := getStrictString(args, "display_name")
+		if nameErr != nil {
+			return nil, nameErr
+		}
+		settings.DisplayName = &displayName
+		opts.SettingsUpdate = settings
+	}
+	quotas := &iam.TenantQuotas{}
+	present, err = decodeTenantObject(args, tenantUpdateOp, "quotas", quotas)
+	if err != nil {
+		return nil, err
+	}
+	if present {
+		opts.Quotas = quotas
+	}
+
+	tenant, err := tenants.UpdateTenant(ctx, id, opts)
+	if err != nil {
+		return nil, err
+	}
+	return marshalResult(&service.UpdateTenantResponse{Tenant: tenant, Timestamp: time.Now()})
 }
 
 // refuseUnstoredTenantFields refuses a tenant create or update whose arguments set
@@ -1454,19 +1464,107 @@ func refuseUnstoredTenantFields(args map[string]interface{}) error {
 	)
 }
 
-// tenantSettingsForUpdate returns the settings a display_name update is
-// applied to: the caller's settings when sent, otherwise a copy of the
-// stored tenant's settings so the other settings stay unchanged.
-func tenantSettingsForUpdate(ctx context.Context, iamSvc service.IAMService, req *service.UpdateTenantRequest) (*iam.TenantSettings, error) {
-	if req.Settings != nil {
-		return req.Settings, nil
+// The operations a tenantArgsError names.
+const (
+	tenantCreateOp = "iam.tenant.create"
+	tenantUpdateOp = "iam.tenant.update"
+)
+
+// tenantTextSettings are the tenant settings whose value is a string, so a
+// value that reads as a number or a boolean stays the string the caller sent.
+var tenantTextSettings = []string{"display_name", "sandbox_policy", "authz_mode"}
+
+// tenantArgsError reports a tenant create or update argument that does not
+// decode. It classifies as invalid input.
+type tenantArgsError struct {
+	op    string
+	field string
+	cause error
+}
+
+// Error implements the error interface.
+func (e *tenantArgsError) Error() string {
+	msg := e.op + ": invalid " + e.field
+	if e.cause == nil {
+		return msg + ": expected a JSON object"
 	}
-	current, err := iamSvc.GetTenant(ctx, &service.GetTenantRequest{ID: req.ID})
+	return msg + ": " + e.cause.Error()
+}
+
+// Unwrap returns the decode error.
+func (e *tenantArgsError) Unwrap() error {
+	return e.cause
+}
+
+// ErrorCode classifies the error as invalid input for the MCP tool result.
+func (e *tenantArgsError) ErrorCode() qberrors.ErrorCode {
+	return qberrors.ErrInvalidInput
+}
+
+// decodeTenantObject decodes the object argument field into dst and reports
+// whether the caller sent it. Numbers and booleans sent as strings are
+// converted first, because the SDK sends settings as strings. A key that names
+// no field is refused, so a caller is never told a dropped value was stored.
+func decodeTenantObject(args map[string]interface{}, op, field string, dst interface{}) (bool, error) {
+	raw := args[field]
+	if raw == nil {
+		return false, nil
+	}
+	obj, ok := raw.(map[string]interface{})
+	if !ok {
+		return false, &tenantArgsError{op: op, field: field}
+	}
+	converted := convertStringNumerics(obj)
+	for _, key := range tenantTextSettings {
+		if text, isText := obj[key].(string); isText {
+			converted[key] = text
+		}
+	}
+	data, err := json.Marshal(converted)
+	if err != nil {
+		return false, &tenantArgsError{op: op, field: field, cause: err}
+	}
+	if _, isUpdate := dst.(*iam.TenantSettingsUpdate); isUpdate {
+		// The update decodes itself, which a strict decoder does not reach
+		// into: check the keys against the settings they name.
+		if err := decodeKnownFields(data, &iam.TenantSettings{}); err != nil {
+			return false, &tenantArgsError{op: op, field: field, cause: err}
+		}
+	}
+	if err := decodeKnownFields(data, dst); err != nil {
+		return false, &tenantArgsError{op: op, field: field, cause: err}
+	}
+	return true, nil
+}
+
+// decodeKnownFields decodes data into dst and refuses a key dst has no field
+// for.
+func decodeKnownFields(data []byte, dst interface{}) error {
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	return decoder.Decode(dst)
+}
+
+// tenantManagerAccessor is the part of the QuicBaaS service that gives access
+// to the tenant manager.
+type tenantManagerAccessor interface {
+	GetTenantManager(ctx context.Context) (iam.TenantManager, error)
+}
+
+// getTenantManager retrieves the tenant manager from the QuicBaaS service.
+func (r *ToolRegistry) getTenantManager(ctx context.Context) (iam.TenantManager, error) {
+	accessor, ok := r.service.(tenantManagerAccessor)
+	if !ok {
+		return nil, api.NewServiceUnavailableError("IAM")
+	}
+	tenants, err := accessor.GetTenantManager(ctx)
 	if err != nil {
 		return nil, err
 	}
-	settings := current.Tenant.Settings
-	return &settings, nil
+	if tenants == nil {
+		return nil, api.NewServiceNotConfiguredError("IAM")
+	}
+	return tenants, nil
 }
 
 func (r *ToolRegistry) executeIAMTenantDelete(ctx context.Context, args map[string]interface{}) (interface{}, error) {
