@@ -206,8 +206,9 @@ func TestHealthPath_PlaintextProbeIsReported(t *testing.T) {
 	}
 }
 
-// kubernetesProbePath matches the httpGet path of a Kubernetes probe.
-var kubernetesProbePath = regexp.MustCompile(`(?m)^\s+path:\s*(/\S*)\s*$`)
+// kubernetesProbePath matches the path a Kubernetes probe asks: the path of an
+// httpGet, or that of the URL a command inside the pod asks.
+var kubernetesProbePath = regexp.MustCompile(`(?m)^\s+(?:path:\s*|- https://127\.0\.0\.1:8080)(/\S*)\s*$`)
 
 // The StatefulSet's startup, liveness and readiness probes hit REST routes the
 // node serves (go-quicbaas#1696): a probe on an unserved path fails every
