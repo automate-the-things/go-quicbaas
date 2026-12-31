@@ -126,7 +126,7 @@ A number is not used again when its row is removed.
 
 ## Cryptography that is not FIPS-approved
 
-The standard build uses or offers these algorithms. [FIPS 140-3 compliance](security-hardening/engineering.md#fips-140-3-compliance) tells how to build and run the FIPS build.
+The standard build uses or offers these algorithms. [FIPS 140-3 mode](security-hardening/engineering.md#fips-140-3-mode) tells how to build and run the FIPS build.
 
 | Algorithm | Where it is used | In the FIPS build |
 |---|---|---|

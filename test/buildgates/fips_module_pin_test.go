@@ -462,6 +462,105 @@ func TestFIPSClaimIsTheCertificates(t *testing.T) {
 	}
 }
 
+// fipsProductClaim is a claim about the product that no text makes: FIPS next
+// to a word of conformity. fipsTextModule is a module a text names in a command.
+var (
+	fipsProductClaim = regexp.MustCompile(`(?i)FIPS(?:[ -]?140(?:-[23])?)?[ -](?:complian(?:t|ce)|certified|validated)`)
+	fipsTextModule   = regexp.MustCompile(`GOFIPS140=([A-Za-z0-9][A-Za-z0-9.-]*)`)
+)
+
+// fipsTextProblems reports every line of a document, help text or comment that
+// claims more than the claim sentence or names a module other than the pin.
+func fipsTextProblems(body, pin string) []string {
+	var problems []string
+	for i, line := range strings.Split(body, "\n") {
+		if fipsProductClaim.MatchString(line) {
+			problems = append(problems, fmt.Sprintf("line %d claims too much: %s", i+1, strings.TrimSpace(line)))
+		}
+		for _, re := range []*regexp.Regexp{fipsClaimVersion, fipsTextModule} {
+			for _, m := range re.FindAllStringSubmatch(line, -1) {
+				if m[1] != pin {
+					problems = append(problems, fmt.Sprintf("line %d names module %s, want %s", i+1, m[1], pin))
+				}
+			}
+		}
+	}
+	return problems
+}
+
+// TestFIPSTextsClaimOnlyTheModule holds the README, the guides, the help texts
+// and the package comments to the claim sentence. docs/plans is left out: a
+// plan records what was true when it was written.
+func TestFIPSTextsClaimOnlyTheModule(t *testing.T) {
+	pin := fipsModulePin(t)
+	for _, f := range []string{"README.md", "docs/security-hardening/engineering.md", "pkg/fips/doc.go"} {
+		// A comment or a guide may wrap the sentence over lines.
+		text := strings.Join(strings.Fields(strings.ReplaceAll(readFile(t, filepath.Join(repoRoot, filepath.FromSlash(f))), "\n//", "\n")), " ")
+		if !strings.Contains(text, fipsClaim) {
+			t.Errorf("%s: the claim sentence is missing: %s", f, fipsClaim)
+		}
+	}
+	files := []string{filepath.Join(repoRoot, "README.md")}
+	for _, dir := range []string{"docs", "cmd", "pkg"} {
+		found := 0
+		err := filepath.WalkDir(filepath.Join(repoRoot, dir), func(path string, d os.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			if d.IsDir() {
+				if path == filepath.Join(repoRoot, "docs", "plans") {
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			name := d.Name()
+			if strings.HasSuffix(name, ".md") || (strings.HasSuffix(name, ".go") && !strings.HasSuffix(name, "_test.go")) {
+				files = append(files, path)
+				found++
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if found == 0 {
+			t.Errorf("no text found under %s", dir)
+		}
+	}
+	for _, f := range files {
+		for _, p := range fipsTextProblems(readFile(t, f), pin) {
+			t.Errorf("%s: %s", f, p)
+		}
+	}
+}
+
+func TestFIPSTextProblems_Mutations(t *testing.T) {
+	for _, tc := range []struct {
+		name, body string
+		reported   bool
+	}{
+		{"claim", fipsClaim, false},
+		{"mode", "make build-fips # FIPS 140-3 mode", false},
+		{"pinned command", "GOFIPS140=v1.26.0 go build ./cmd/quicbaasd", false},
+		{"approved algorithm", "only FIPS-approved algorithms", false},
+		{"reference", "GOFIPS140=$(FIPS_MODULE)", false},
+		{"compliant", "FIPS 140-3 compliant build", true},
+		{"compliance heading", "## FIPS 140-3 Compliance", true},
+		{"anchor", "(engineering.md#fips-140-3-compliance)", true},
+		{"hyphen", "a FIPS-validated library", true},
+		{"certified", "FIPS certified", true},
+		{"latest", "GOFIPS140=latest go build", true},
+		{"old module", "GOFIPS140=v1.0.0 go build", true},
+		{"other version in prose", "Go Cryptographic Module v1.0.0", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := fipsTextProblems(tc.body, "v1.26.0"); (len(got) > 0) != tc.reported {
+				t.Errorf("fipsTextProblems(%q) = %v, want reported=%v", tc.body, got, tc.reported)
+			}
+		})
+	}
+}
+
 // writeFIPSFile writes a test-owned file with its directory.
 func writeFIPSFile(t *testing.T, path, body string, mode os.FileMode) {
 	t.Helper()

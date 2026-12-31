@@ -15,8 +15,8 @@
 // It supports AES-128-GCM and AES-256-GCM authenticated encryption for secure
 // data protection with built-in integrity verification.
 //
-// FIPS 140-3 Compliance:
-// When built with FIPS mode (-tags fips), this package automatically enforces
+// FIPS 140-3 Mode:
+// When built with Go FIPS mode (GOFIPS140), this package automatically enforces
 // FIPS 140-3 approved algorithms and rejects non-approved algorithms.
 package encryption
 
@@ -76,7 +76,7 @@ const (
 // - Each encryption uses a unique nonce
 // - Constant-time key size validation
 //
-// FIPS 140-3 Compliance:
+// FIPS 140-3 Mode:
 // When built with Go FIPS mode (GOFIPS140), the crypto library automatically
 // enforces FIPS 140-3 approved algorithms. Non-approved operations will fail.
 //
@@ -145,7 +145,7 @@ func EncryptField(value []byte, key []byte, algorithm string) ([]byte, error) {
 // - Constant-time comparisons for authentication
 // - Fails securely on authentication errors
 //
-// FIPS 140-3 Compliance:
+// FIPS 140-3 Mode:
 // When built with Go FIPS mode (GOFIPS140), the crypto library automatically
 // enforces FIPS 140-3 approved algorithms. Non-approved operations will fail.
 //
@@ -314,7 +314,7 @@ func DeriveKeyFromPassword(password string, algorithm string) ([]byte, error) {
 // GenerateKey generates a cryptographically secure random key for the specified algorithm.
 // This is useful for creating new encryption keys.
 //
-// FIPS 140-3 Compliance:
+// FIPS 140-3 Mode:
 // When built with Go FIPS mode (GOFIPS140), the crypto library automatically
 // enforces FIPS 140-3 approved random number generation.
 func GenerateKey(algorithm string) ([]byte, error) {

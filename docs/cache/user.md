@@ -124,7 +124,7 @@ Redis L2 cache support is an optional build feature. By default, QuicBaaS builds
 # Build with Redis L2 cache support
 make build WITH_L2_REDIS=1
 
-# Build FIPS-compliant version with Redis
+# Build the FIPS 140-3 mode binaries with Redis
 make build-fips WITH_L2_REDIS=1
 
 # Run tests with Redis support
