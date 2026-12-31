@@ -154,6 +154,15 @@ func (c *QRDBVectorClient) GetVector(ctx context.Context, req *qrdbtransport.Get
 		return nil, err
 	}
 	out := qrdbtransport.GetVectorResponse(*raw)
+	// The tool answers with the embedding and the metadata whatever was
+	// asked: drop each field the caller did not request, so a response
+	// serialized onward never carries data its caller left out.
+	if !req.IncludeVector {
+		out.Vector = nil
+	}
+	if !req.IncludeMetadata {
+		out.Metadata = nil
+	}
 	return &out, nil
 }
 

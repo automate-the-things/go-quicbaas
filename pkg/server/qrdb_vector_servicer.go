@@ -5,21 +5,30 @@ import (
 
 	qrdbservice "github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
+	qberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
+	sdktransport "github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
 )
 
 // QRDBVectorServicer returns a vector servicer for the embedded transport
 // composer. It resolves the caller's (tenant, database) scope from each call's
 // context through the node's scoped service registry, as QRDBTimeSeriesServicer
 // does, so a servicer captured before Unseal comes online once the node is
-// unsealed. An SDK tenant named with transport.ContextWithTenant is bound under
-// go-qrdb's key before the scope resolves; an existing binding wins.
+// unsealed. Each call acts for the one tenant its context carries, resolved
+// with the embedded transport's rules (qrdbVectorCallContext): conflicting
+// carriers and a call that carries no tenant are refused, so system data
+// needs an explicit system binding. Every call fails closed while the node is
+// absent or the server is sealed (SealedWindowProbe).
 func (s *Server) QRDBVectorServicer() qrdbservice.VectorServicer {
 	return newQRDBVectorServicerProxy(s)
 }
 
 // qrdbVectorServicerProxy resolves the scoped vector servicer per call. It
 // fails closed with QRDBUserServiceUnavailableError{Surface: "vector"} while
-// the node is absent or sealed.
+// the node is absent or the server is sealed.
 type qrdbVectorServicerProxy struct {
 	registry *qrdbScopedRegistryHolder
 }
@@ -31,9 +40,71 @@ func newQRDBVectorServicerProxy(s *Server) *qrdbVectorServicerProxy {
 }
 
 func (p *qrdbVectorServicerProxy) servicer(ctx context.Context) (context.Context, qrdbservice.VectorServicer, error) {
-	ctx = qrdbScopedCallContext(ctx)
+	ctx, err := qrdbVectorCallContext(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
 	svc, err := p.registry.vectorService(tenant.FromContext(ctx), tenant.DatabaseFromContext(ctx))
 	return ctx, svc, err
+}
+
+// qrdbVectorOp names the embedded vector surface in the tenant errors.
+const qrdbVectorOp = "qrdb.vector"
+
+// qrdbVectorCallContext binds the one tenant an embedded vector call acts for,
+// with the embedded transport's rules, before the scope resolves. It reads the
+// four tenant carriers: the go-qrdb tenant binding, the SDK's tenant metadata
+// (transport.ContextWithTenant), the go-qrdb identity and the go-quicbaas
+// authenticated subject. Any two that name different tenants are refused, and
+// so is an identity, or an authenticated subject, that carries no tenant (the
+// subject only when the call binds or names none itself). A call with no
+// carrier at all is refused: go-qrdb would read the absence as the system
+// tenant, so system data is reached only with an explicit system binding
+// (tenantctx.WithSystem). Every refusal is a forbidden QBError.
+func qrdbVectorCallContext(ctx context.Context) (context.Context, error) {
+	bound, boundOK := tenantctx.Lookup(ctx)
+	named := sdktransport.TenantFromContext(ctx)
+	identity := qrdbsdk.IdentityFromContext(ctx)
+	subject, subjectOK := auth.SubjectFromContext(ctx)
+	subjectTenant := ""
+	if subjectOK {
+		subjectTenant = subject.TenantID
+	}
+	missing := func() error {
+		return &qberrors.QBError{Code: qberrors.ErrForbidden, Op: qrdbVectorOp,
+			Err: &tenantctx.MissingTenantError{Operation: qrdbVectorOp}}
+	}
+	if (identity != nil && identity.TenantID == "") ||
+		(subjectOK && subject.Authenticated && subjectTenant == "" && !boundOK && named == "") {
+		return nil, missing()
+	}
+
+	sources := make([]string, 0, 4)
+	if boundOK && bound != "" {
+		sources = append(sources, bound)
+	}
+	if named != "" {
+		sources = append(sources, named)
+	}
+	if identity != nil {
+		sources = append(sources, identity.TenantID)
+	}
+	if subjectTenant != "" {
+		sources = append(sources, subjectTenant)
+	}
+	if len(sources) == 0 {
+		return nil, missing()
+	}
+	for _, other := range sources[1:] {
+		if other != sources[0] {
+			return nil, &qberrors.QBError{Code: qberrors.ErrForbidden, Op: qrdbVectorOp,
+				Err: &tenantctx.CrossTenantError{Operation: qrdbVectorOp, CallerTenant: sources[0], TargetTenant: other}}
+		}
+	}
+	if boundOK {
+		return ctx, nil
+	}
+	return tenantctx.WithTenant(ctx, sources[0]), nil
 }
 
 // CreateNamespace implements qrdbservice.VectorServicer.

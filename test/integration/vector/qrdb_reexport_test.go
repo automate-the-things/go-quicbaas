@@ -126,16 +126,16 @@ func networkCallers(ctx context.Context, t *testing.T, bearer string) map[string
 	return callers
 }
 
-// embeddedCallers boots a node in this process and returns the embedded
-// vector client once per tenant ID, each tenant created first. The embedded
-// client runs inside the server's process and has no login: the tenant is the
-// one its caller names.
+// embeddedCallers returns the embedded vector client of the package's
+// in-process node once per tenant ID, each tenant created first. The node is
+// the one the package's TestMain started (sharedEmbedded): a process holds
+// one embedded node at a time, so the test never starts a second one, and the
+// node outlives the test. The embedded client runs inside the server's
+// process and has no login: the tenant is the one its caller names.
 func embeddedCallers(ctx context.Context, t *testing.T, tenantIDs ...string) []reexportCaller {
 	t.Helper()
 	t.Setenv("QUICBAAS_EMBEDDED_ENABLED", "true")
-	svc, srv, err := helpers.SetupEmbeddedServer()
-	require.NoError(t, err, "boot the embedded node")
-	t.Cleanup(func() { helpers.TeardownEmbeddedServer(srv) })
+	svc, srv := sharedEmbedded(t)
 
 	plane, ok := svc.(interface {
 		GetTenantManager(ctx context.Context) (iam.TenantManager, error)
