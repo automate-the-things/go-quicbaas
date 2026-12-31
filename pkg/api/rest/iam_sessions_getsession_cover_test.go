@@ -188,7 +188,7 @@ func TestRevokeOtherSessions_ForeignKeepDenied(t *testing.T) {
 	mgr := &mockSessionManager{sessions: []*iam.SessionExt{
 		{ID: "foreign", UserID: 40001, TenantID: "t1"},
 	}}
-	svc := &mockServiceWithSessions{QuicBaaS: testutil.NewMockQuicBaaS(), mgr: mgr}
+	svc := &mockServiceWithSessions{QuicBaaS: testutil.NewMockQuicBaaS(), mgr: mgr, oidc: newLogoutOIDCProvider(t, iam.NewMemoryStorage())}
 	handler, cleanup := setupHandlerWithService(t, svc)
 	defer cleanup()
 
