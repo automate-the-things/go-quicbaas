@@ -64,20 +64,19 @@ const (
 	CheckoutCredentialSSHAgent
 )
 
-// checkoutCredentialNames render a credential for an operator reading an
-// error. A map rather than a switch: one entry per constant, looked up.
-var checkoutCredentialNames = map[CheckoutCredential]string{
-	CheckoutCredentialNone:     "none",
-	CheckoutCredentialHTTPS:    "https credential file",
-	CheckoutCredentialSSHAgent: "ssh agent",
-}
-
-// String implements fmt.Stringer.
+// String implements fmt.Stringer: the credential's name, for an operator
+// reading an error.
 func (c CheckoutCredential) String() string {
-	if name, ok := checkoutCredentialNames[c]; ok {
-		return name
+	switch c {
+	case CheckoutCredentialNone:
+		return "none"
+	case CheckoutCredentialHTTPS:
+		return "https credential file"
+	case CheckoutCredentialSSHAgent:
+		return "ssh agent"
+	default:
+		return "unknown"
 	}
-	return "unknown"
 }
 
 // CheckoutCredentialFor reports which credential a clone of repoURL
