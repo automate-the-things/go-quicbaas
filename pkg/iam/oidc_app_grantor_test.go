@@ -754,3 +754,210 @@ func TestAppGrantorGate_AuthorizerRequest(t *testing.T) {
 		}
 	})
 }
+
+// failingAppStorage fails every tenant-scoped read of one client ID.
+type failingAppStorage struct {
+	AppStorage
+	clientID string
+}
+
+// errAppStore is the application store outage failingAppStorage returns.
+var errAppStore = errors.New("application store unavailable")
+
+func (s *failingAppStorage) GetAppByTenant(ctx context.Context, tenantID, clientID string) (*Application, error) {
+	if clientID == s.clientID {
+		return nil, errAppStore
+	}
+	return s.AppStorage.GetAppByTenant(ctx, tenantID, clientID)
+}
+
+// serviceRotation is a target application that holds x:read, and a service
+// application whose client_credentials token calls the gate.
+type serviceRotation struct {
+	storage AppStorage
+	mgr     *AppManager
+	target  *Application
+	service *Application
+}
+
+func newServiceRotation(t *testing.T, serviceScopes []string, grantTypes ...string) *serviceRotation {
+	t.Helper()
+	// No permission resolver: a service holds no roles, so none is asked.
+	mgr, storage, target := newGrantorTestApp(t, nil)
+	service, err := mgr.RegisterApp(context.Background(), "tenant-1", RegisterAppOptions{
+		Name: "caller", GrantTypes: grantTypes, RedirectURIs: []string{"https://caller.example/callback"},
+	})
+	if err != nil {
+		t.Fatalf("RegisterApp: %v", err)
+	}
+	for clientID, scopes := range map[string][]string{target.ClientID: {"x:read"}, service.ClientID: serviceScopes} {
+		if _, err := mgr.GrantScopes(context.Background(), "tenant-1", clientID, scopes); err != nil {
+			t.Fatalf("GrantScopes: %v", err)
+		}
+	}
+	return &serviceRotation{storage: storage, mgr: mgr, target: target, service: service}
+}
+
+// serviceTokenContext binds a token with no user ID, as a client_credentials
+// token is bound: its subject is the client ID.
+func serviceTokenContext(tenantID, clientID string, scopePermissions ...string) context.Context {
+	return qrdbsdk.WithIdentity(context.Background(), auth.MarkTokenSubject(&qrdbsdk.Identity{
+		Subject: clientID, TenantID: tenantID, ScopePermissions: scopePermissions,
+	}, 0))
+}
+
+func TestAppGrantorGate_ServiceTokenRotates(t *testing.T) {
+	t.Parallel()
+	for name, held := range map[string][]string{"exact scope": {"x:read"}, "wildcard scope": {"x:*"}} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := newServiceRotation(t, held, GrantTypeClientCredentials)
+			ctx := serviceTokenContext("tenant-1", f.service.ClientID, held...)
+			rotated, err := f.mgr.RotateSecretInTenant(ctx, "tenant-1", f.target.ClientID)
+			if err != nil {
+				t.Fatalf("RotateSecretInTenant: %v", err)
+			}
+			if _, err := f.mgr.ValidateClient(context.Background(), f.target.ClientID, rotated.ClientSecret); err != nil {
+				t.Fatalf("the new secret must be valid: %v", err)
+			}
+		})
+	}
+}
+
+// TestAppGrantorGate_ServiceTokenRefused pins the bounds of a service token:
+// its own application's current scopes, its own scopes, and a subject that
+// names a client_credentials application of the token's tenant.
+func TestAppGrantorGate_ServiceTokenRefused(t *testing.T) {
+	t.Parallel()
+	token := func(f *serviceRotation) context.Context {
+		return serviceTokenContext("tenant-1", f.service.ClientID, "x:read")
+	}
+	tests := map[string]struct {
+		grantType string
+		// arrange changes the fixture after the token was issued.
+		arrange func(t *testing.T, f *serviceRotation)
+		ctx     func(f *serviceRotation) context.Context
+		// reason is the unresolved reason; empty means x:read is refused.
+		reason string
+		cause  error
+	}{
+		"scope missing in the token": {
+			ctx: func(f *serviceRotation) context.Context {
+				return serviceTokenContext("tenant-1", f.service.ClientID, "y:write")
+			},
+		},
+		"scope since taken from the service": {
+			arrange: func(t *testing.T, f *serviceRotation) {
+				t.Helper()
+				stored, err := f.storage.GetAppByTenant(context.Background(), "tenant-1", f.service.ClientID)
+				if err != nil {
+					t.Fatalf("GetAppByTenant: %v", err)
+				}
+				stored.Scopes = []string{"openid"}
+				if err := f.storage.UpdateApp(context.Background(), stored); err != nil {
+					t.Fatalf("UpdateApp: %v", err)
+				}
+			},
+			ctx: token,
+		},
+		"policy denies the service": {
+			arrange: func(_ *testing.T, f *serviceRotation) {
+				withAuthorizer(&policyAuthorizer{denied: map[string]error{"x:read": &qrdbsdk.ABACPolicyDeniedError{}}})(f.mgr)
+			},
+			ctx: token,
+		},
+		"unknown subject": {
+			ctx: func(*serviceRotation) context.Context {
+				return serviceTokenContext("tenant-1", "no-such-client", "x:read")
+			},
+			reason: "no service application",
+		},
+		"application without client_credentials": {
+			grantType: GrantTypeAuthorizationCode, ctx: token, reason: "no service application",
+		},
+		"same client ID in another tenant": {
+			ctx: func(f *serviceRotation) context.Context {
+				return serviceTokenContext("tenant-2", f.service.ClientID, "x:read")
+			},
+			reason: "no service application",
+		},
+		"lookup error": {
+			arrange: func(_ *testing.T, f *serviceRotation) {
+				f.mgr.storage = &failingAppStorage{AppStorage: f.storage, clientID: f.service.ClientID}
+			},
+			ctx: token, reason: "service application lookup failed", cause: errAppStore,
+		},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			grantType := tc.grantType
+			if grantType == "" {
+				grantType = GrantTypeClientCredentials
+			}
+			f := newServiceRotation(t, []string{"x:read"}, grantType)
+			if tc.arrange != nil {
+				tc.arrange(t, f)
+			}
+			rotated, err := f.mgr.RotateSecretInTenant(tc.ctx(f), "tenant-1", f.target.ClientID)
+			assertRotationRefused(t, f.mgr, f.target, rotated, err)
+			if tc.reason == "" {
+				var notGrantable *ScopeNotGrantableError
+				if !errors.As(err, &notGrantable) || notGrantable.Scope != "x:read" || notGrantable.ClientID != f.target.ClientID {
+					t.Fatalf("err = %v, want *ScopeNotGrantableError for x:read on %s", err, f.target.ClientID)
+				}
+				return
+			}
+			var unresolved *GrantorUnresolvedError
+			if !errors.As(err, &unresolved) || unresolved.Reason != tc.reason {
+				t.Fatalf("err = %v, want *GrantorUnresolvedError with reason %q", err, tc.reason)
+			}
+			if tc.cause != nil && !errors.Is(err, tc.cause) {
+				t.Fatalf("err = %v, want it to wrap %v", err, tc.cause)
+			}
+		})
+	}
+}
+
+// TestRotateSecretEmbedded_NeedsIdentityAndTenantOnly pins the in-process
+// rotation: any identity rotates a scoped application of the named tenant, and
+// no identity, no tenant or another tenant is refused.
+func TestRotateSecretEmbedded_NeedsIdentityAndTenantOnly(t *testing.T) {
+	t.Parallel()
+	refused := map[string]struct {
+		ctx      context.Context
+		tenantID string
+		scopes   []string
+		code     dberrors.ErrorCode
+	}{
+		"no identity":             {context.Background(), "tenant-1", []string{"x:read"}, dberrors.ErrForbidden},
+		"no identity, no scopes":  {context.Background(), "tenant-1", nil, dberrors.ErrForbidden},
+		"no tenant":               {grantorContext(), "", []string{"x:read"}, dberrors.ErrInvalidInput},
+		"application of tenant-1": {grantorContext(), "tenant-2", []string{"x:read"}, dberrors.ErrNotFound},
+	}
+	for name, tc := range refused {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			mgr, app := scopedRotationTarget(t, nil, tc.scopes, WithGrantorAuthorizer(nil))
+			rotated, err := mgr.RotateSecretEmbedded(tc.ctx, tc.tenantID, app.ClientID)
+			var coded *dberrors.QBError
+			if !errors.As(err, &coded) || coded.Code != tc.code || rotated != nil {
+				t.Fatalf("rotated = %v, err = %v, want a refusal coded %s", rotated != nil, err, tc.code)
+			}
+			if _, err := mgr.ValidateClient(context.Background(), app.ClientID, app.ClientSecret); err != nil {
+				t.Fatalf("the original secret must stay valid: %v", err)
+			}
+		})
+	}
+	t.Run("identity without permissions", func(t *testing.T) {
+		t.Parallel()
+		mgr, app := scopedRotationTarget(t, nil, []string{"x:read"}, WithGrantorAuthorizer(nil))
+		rotated, err := mgr.RotateSecretEmbedded(grantorContext(), "tenant-1", app.ClientID)
+		if err != nil {
+			t.Fatalf("RotateSecretEmbedded: %v", err)
+		}
+		if _, err := mgr.ValidateClient(context.Background(), app.ClientID, rotated.ClientSecret); err != nil {
+			t.Fatalf("the new secret must be valid: %v", err)
+		}
+	})
+}

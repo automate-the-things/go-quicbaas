@@ -16,6 +16,7 @@ package iam
 import (
 	"context"
 	"errors"
+	"slices"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
@@ -70,8 +71,8 @@ func (e *ScopeNotGrantableError) Unwrap() error {
 // target of a secret rotation holds, permission scopes but the caller's
 // authority could not be resolved: no identity in the context, no qrdb RBAC
 // client, an RBAC error, no authorizer, an authorizer that could not decide,
-// or, for a bearer-token caller, no verified user ID, no user lookup, a lookup
-// error or no stored user. The gate fails closed, so the request is refused
+// or, for a bearer-token caller, no user lookup, a lookup error, no stored
+// user or, when the token names no user, no service application. The gate fails closed, so the request is refused
 // and the application is unchanged.
 type GrantorUnresolvedError struct {
 	// ClientID is the application the request targeted.
@@ -151,7 +152,11 @@ func WithGrantorAuthorizer(resolve func() qrdbsdk.Authorizer) AppManagerOption {
 // protocol scopes confer no authority and pass, as they do in
 // ResolveGrantedScopes.
 //
-// A bearer-token caller (auth.IsTokenSubject) carries no roles, so the gate
+// A service token (auth.IsUnboundTokenSubject) names no user. It is bounded by
+// the current scopes of its own application instead (authorizeServiceScopes);
+// the RBAC list is not asked, because a service holds no roles.
+//
+// Any other bearer-token caller (auth.IsTokenSubject) carries no roles, so the gate
 // looks the user up by the token's verified user ID in the identity's tenant
 // and resolves the permissions of the user's current stored roles
 // (EffectiveRoleIDs). Each wanted scope must then also be covered by the
@@ -160,8 +165,9 @@ func WithGrantorAuthorizer(resolve func() qrdbsdk.Authorizer) AppManagerOption {
 //
 // The gate fails closed: no identity, no RBAC client, an RBAC error, no
 // authorizer or an authorizer error refuses any request that involves a
-// permission scope, as does, for a bearer-token caller, a zero user ID, no
-// user lookup, a lookup error or no stored user.
+// permission scope, as does no user lookup, a lookup error or no stored user
+// for a user's token, and no application with the client_credentials grant for
+// a service token.
 func (m *AppManager) authorizeScopeGrant(ctx context.Context, tenantID, clientID string, scopes []string) error {
 	wanted := PermissionScopes(scopes)
 	if len(wanted) == 0 {
@@ -172,6 +178,13 @@ func (m *AppManager) authorizeScopeGrant(ctx context.Context, tenantID, clientID
 	if identity == nil {
 		return &GrantorUnresolvedError{ClientID: clientID, Reason: "no caller identity"}
 	}
+	bearer := qrdbsdk.IdentityFromContext(ctx)
+	if auth.IsUnboundTokenSubject(bearer) {
+		if err := m.authorizeServiceScopes(ctx, clientID, bearer, wanted); err != nil {
+			return err
+		}
+		return m.authorizeScopeUse(ctx, tenantID, clientID, wanted)
+	}
 	if m.grantor == nil {
 		return &GrantorUnresolvedError{ClientID: clientID, Reason: "no permission resolver"}
 	}
@@ -181,13 +194,9 @@ func (m *AppManager) authorizeScopeGrant(ctx context.Context, tenantID, clientID
 	}
 
 	var tokenSet map[string]struct{}
-	bearer := qrdbsdk.IdentityFromContext(ctx)
 	isBearer := auth.IsTokenSubject(bearer)
 	if isBearer {
 		userID := auth.SubjectFromIdentity(bearer).UserID
-		if userID == 0 {
-			return &GrantorUnresolvedError{ClientID: clientID, Reason: "bearer token carries no user ID"}
-		}
 		if m.grantorUsers == nil {
 			return &GrantorUnresolvedError{ClientID: clientID, Reason: "no user lookup"}
 		}
@@ -199,20 +208,14 @@ func (m *AppManager) authorizeScopeGrant(ctx context.Context, tenantID, clientID
 			return &GrantorUnresolvedError{ClientID: clientID, Reason: "no stored user"}
 		}
 		identity.Roles = EffectiveRoleIDs(user)
-		tokenSet = make(map[string]struct{}, len(bearer.ScopePermissions))
-		for _, p := range bearer.ScopePermissions {
-			tokenSet[p] = struct{}{}
-		}
+		tokenSet = scopeSet(bearer.ScopePermissions)
 	}
 
 	held, err := listEffectivePermissions(ctx, rbac, tenantID, identity)
 	if err != nil {
 		return &GrantorUnresolvedError{ClientID: clientID, Reason: "permission resolution failed", Cause: err}
 	}
-	heldSet := make(map[string]struct{}, len(held))
-	for _, p := range held {
-		heldSet[p] = struct{}{}
-	}
+	heldSet := scopeSet(held)
 	for _, want := range wanted {
 		if !scopeCoveredByGrant(heldSet, want) {
 			return &ScopeNotGrantableError{ClientID: clientID, Scope: want}
@@ -222,6 +225,45 @@ func (m *AppManager) authorizeScopeGrant(ctx context.Context, tenantID, clientID
 		}
 	}
 	return m.authorizeScopeUse(ctx, tenantID, clientID, wanted)
+}
+
+// authorizeServiceScopes refuses unless the service the token names may pass on
+// every wanted scope. A service token carries no user ID and its service holds
+// no roles; what it may do is what its own application was granted. The token
+// does not say which grant minted it, so the application proves it: the
+// token's subject must be the client ID of an application in the token's
+// tenant that may use the client_credentials grant. Each wanted scope must
+// then be covered by the scopes that application holds now and by the token's
+// own scopes, so a scope taken from the application no longer counts, and a
+// narrow token stays narrow.
+func (m *AppManager) authorizeServiceScopes(ctx context.Context, clientID string, token *qrdbsdk.Identity, wanted []string) error {
+	service, err := m.storage.GetAppByTenant(ctx, token.TenantID, token.Subject)
+	if err != nil {
+		reason := "service application lookup failed"
+		if dberrors.IsNotFound(err) {
+			reason = "no service application"
+		}
+		return &GrantorUnresolvedError{ClientID: clientID, Reason: reason, Cause: err}
+	}
+	if service == nil || !slices.Contains(service.GrantTypes, GrantTypeClientCredentials) {
+		return &GrantorUnresolvedError{ClientID: clientID, Reason: "no service application"}
+	}
+	current, carried := scopeSet(service.Scopes), scopeSet(token.ScopePermissions)
+	for _, want := range wanted {
+		if !scopeCoveredByGrant(current, want) || !scopeCoveredByGrant(carried, want) {
+			return &ScopeNotGrantableError{ClientID: clientID, Scope: want}
+		}
+	}
+	return nil
+}
+
+// scopeSet returns scopes as the set scopeCoveredByGrant reads.
+func scopeSet(scopes []string) map[string]struct{} {
+	set := make(map[string]struct{}, len(scopes))
+	for _, scope := range scopes {
+		set[scope] = struct{}{}
+	}
+	return set
 }
 
 // authorizeScopeUse asks the authorizer whether the caller may use each wanted

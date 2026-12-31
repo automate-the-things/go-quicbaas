@@ -117,3 +117,22 @@ func TestAppGrantorGate_AttributeDenyRefusesRotation(t *testing.T) {
 	require.NoError(t, err)
 	f.requireSecret(t, rotated.ClientSecret)
 }
+
+// TestAppGrantorGate_ServiceTokenOnTheNode proves the node's authorizer admits
+// a service token within its application's scopes, and that a policy that
+// denies the service the permission refuses it.
+func TestAppGrantorGate_ServiceTokenOnTheNode(t *testing.T) {
+	f := newAppRotationFixture(t)
+	service := kvTokenContext(f.registerApp(t, "service", "kv:get").ClientID, 0)
+
+	rotated, err := f.apps.RotateSecretInTenant(service, "acme", f.app.ClientID)
+	require.NoError(t, err)
+	f.requireSecret(t, rotated.ClientSecret)
+
+	deny, err := policyToABAC(abacTestPolicy("deny-service", "acme", qrdbsdk.IdentityFromContext(service).Subject, "kv", iam.EffectDeny))
+	require.NoError(t, err)
+	require.NoError(t, f.s.qrdbNode.ABACPolicyReloader().Reload([]*qrdbsdk.ABACPolicy{deny}))
+	_, err = f.apps.RotateSecretInTenant(service, "acme", f.app.ClientID)
+	require.ErrorIs(t, err, iam.ErrScopeNotGrantable)
+	f.requireSecret(t, rotated.ClientSecret)
+}
