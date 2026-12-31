@@ -20,6 +20,8 @@ import (
 
 	iamsdk "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+
 	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
@@ -124,6 +126,10 @@ func sessionEnderFor(ctx context.Context, svc service.QuicBaaS) (*iam.SessionEnd
 // through service.CallerAccountResolver. The account is never read from
 // subject.ID: that may be a username, and a username may be all digits.
 func subjectSessionOwner(ctx context.Context, svc service.QuicBaaS, subject interfaces.Subject, serviceName, method string) (sessionOwner, error) {
+	// A service token names no account, whatever user its subject names.
+	if auth.IsUnboundTokenSubject(qrdbsdk.IdentityFromContext(ctx)) {
+		return sessionOwner{}, NewPermissionDeniedError(serviceName, method, "access denied")
+	}
 	resolver, ok := svc.(service.CallerAccountResolver)
 	if !ok {
 		return sessionOwner{}, NewServiceNotConfiguredError("IAM.Session")
@@ -368,6 +374,12 @@ func handleIAMSessionRevokeOthers(ctx context.Context, svc service.QuicBaaS, req
 		return nil, NewInvalidRequestTypeError(sessionServiceName, "RevokeOthers",
 			"struct with KeepSessionID field", typeNameOf(req))
 	}
+	// A request type without the field names no tenant, as an empty one does.
+	tenantID, _ := iamRequestField(req, "TenantID")
+	if subject, bound := auth.SubjectFromContext(ctx); bound && tenantID != "" && tenantID != subject.TenantID {
+		return nil, NewPermissionDeniedError(sessionServiceName, "RevokeOthers",
+			"requested identity does not match the authenticated subject")
+	}
 	ender, mgr, err := sessionEnderFor(ctx, svc)
 	if err != nil {
 		return nil, err
@@ -375,6 +387,10 @@ func handleIAMSessionRevokeOthers(ctx context.Context, svc service.QuicBaaS, req
 	owner, err := namedSessionOwner(ctx, svc, mgr, keepID, sessionServiceName, "RevokeOthers")
 	if err != nil {
 		return nil, err
+	}
+	// Without a subject the owner is the one in the kept session's record.
+	if tenantID != "" && tenantID != owner.tenantID {
+		return nil, NewPermissionDeniedError(sessionServiceName, "RevokeOthers", "access denied")
 	}
 	_, err = ender.EndOtherSessions(ctx, owner.tenantID, owner.userID, keepID)
 	return nil, sessionEndError(err, sessionServiceName, "RevokeOthers")
