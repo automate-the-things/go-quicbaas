@@ -3036,11 +3036,11 @@ func (v *vectorService) BatchDeleteVectors(ctx context.Context, req *BatchDelete
 	}
 	scopedNamespace := vectorTenantScopedNamespace(tenantID, req.Namespace)
 
-	// Use storage batch delete if available
+	// Use storage batch delete if available. The storage adapter tracks
+	// this write itself; tracking it here too would let a rebuild pause
+	// between the two make each wait on the other.
 	unlockIDs := v.lockIDs(scopedNamespace, req.IDs)
-	done := v.beginStorageWrite(scopedNamespace)
 	err = v.storage.BatchDeleteVectors(ctx, scopedNamespace, req.IDs)
-	done()
 	v.invalidateScan(scopedNamespace)
 	if err == nil {
 		// Drop the deleted IDs from the local index, and log them for a
