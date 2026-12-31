@@ -431,7 +431,7 @@ func tenantToSDK(t *iam.Tenant) *iamsdk.Tenant {
 			networks[name] = cidrs[0]
 		}
 	}
-	return &iamsdk.Tenant{
+	out := &iamsdk.Tenant{
 		ID:          t.ID,
 		Name:        t.Name,
 		DisplayName: t.Settings.DisplayName,
@@ -439,6 +439,16 @@ func tenantToSDK(t *iam.Tenant) *iamsdk.Tenant {
 		CreatedAt:   t.Created,
 		UpdatedAt:   t.Updated,
 	}
+	// As on gRPC, an unfinished tenant shows its state only, and an empty
+	// stored state means unfinished.
+	if t.Provisioning != nil {
+		state := t.Provisioning.State
+		if state == "" {
+			state = iamsdk.TenantProvisioningUnfinished
+		}
+		out.Provisioning = &iamsdk.TenantProvisioning{State: state}
+	}
+	return out
 }
 
 // =============================================================================

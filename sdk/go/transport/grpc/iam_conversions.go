@@ -881,6 +881,10 @@ func convertProtoTenantToSDK(t *iampb.Tenant) *iam.Tenant {
 			int(t.Settings.GetMaxUsers()), t.Settings.GetMfaRequired(), t.Settings.NamedNetworks)
 	}
 
+	if state := t.GetProvisioning().GetState(); state != "" {
+		resp.Provisioning = &iam.TenantProvisioning{State: state}
+	}
+
 	if t.CreatedAt != nil {
 		resp.CreatedAt = t.CreatedAt.AsTime()
 	}

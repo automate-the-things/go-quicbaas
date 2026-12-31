@@ -72,6 +72,46 @@ func TestParseTenantResponse(t *testing.T) {
 	})
 }
 
+// TestParseTenantResponse_Provisioning proves the state of an unfinished
+// tenant is read, and that a tenant without one is ready.
+func TestParseTenantResponse_Provisioning(t *testing.T) {
+	cases := []struct {
+		name string
+		raw  interface{}
+		want string
+	}{
+		{"unfinished", map[string]interface{}{"state": "unfinished"}, TenantProvisioningUnfinished},
+		{"rolling back", map[string]interface{}{"state": "rolling-back"}, TenantProvisioningRollingBack},
+		{"deleting", map[string]interface{}{"state": "deleting"}, TenantProvisioningDeleting},
+		{"absent", nil, ""},
+		{"empty state", map[string]interface{}{"state": ""}, ""},
+		{"state of a wrong type", map[string]interface{}{"state": float64(1)}, ""},
+		{"wrong type", "unfinished", ""},
+		{"map of a wrong type", map[string]int{"state": 1}, ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			resp := map[string]interface{}{"id": "t1"}
+			if tc.raw != nil {
+				resp["provisioning"] = tc.raw
+			}
+			got, err := parseTenantResponse(resp)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if tc.want == "" {
+				if got.Provisioning != nil {
+					t.Errorf("provisioning = %+v, want nil", got.Provisioning)
+				}
+				return
+			}
+			if got.Provisioning == nil || got.Provisioning.State != tc.want {
+				t.Errorf("provisioning = %+v, want state %q", got.Provisioning, tc.want)
+			}
+		})
+	}
+}
+
 func TestParseTenantStatus(t *testing.T) {
 	cases := map[string]TenantStatus{
 		"":          TenantStatusUnspecified,

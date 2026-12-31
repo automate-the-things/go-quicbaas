@@ -211,3 +211,28 @@ func TestIAMList_MCP_NilRequestIsTheFirstPage(t *testing.T) {
 		t.Fatalf("pagination = %v, want the next page at 100", pagination)
 	}
 }
+
+// TestIAMTenantList_MCP_KeepsTheProvisioningState covers an unfinished tenant
+// in the tool's reply: its state reaches the client, and a finished tenant has
+// none.
+func TestIAMTenantList_MCP_KeepsTheProvisioningState(t *testing.T) {
+	tr, cleanup := newFakeMCPServer(t, mcpToolExpectation{
+		wantTool: "quicbaas_iam_tenant_list",
+		rawText:  `{"tenants":[{"id":"t1","provisioning":{"state":"rolling-back"}},{"id":"t2"}],"total_count":2}`,
+	})
+	t.Cleanup(cleanup)
+
+	resp, err := iam.NewTenantClient(tr).List(context.Background(), &iam.ListTenantsRequest{})
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	if len(resp.Tenants) != 2 {
+		t.Fatalf("listed %d tenants, want 2", len(resp.Tenants))
+	}
+	if got := resp.Tenants[0].Provisioning; got == nil || got.State != iam.TenantProvisioningRollingBack {
+		t.Errorf("provisioning of t1 = %+v, want state %q", got, iam.TenantProvisioningRollingBack)
+	}
+	if got := resp.Tenants[1].Provisioning; got != nil {
+		t.Errorf("provisioning of t2 = %+v, want nil", got)
+	}
+}
