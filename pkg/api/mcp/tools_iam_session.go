@@ -382,6 +382,7 @@ func (r *ToolRegistry) sessionEndError(err error, op, sessionID string) error {
 	var refusedErr *iam.SessionEndRefusedError
 	var notFoundErr *iam.SessionEndNotFoundError
 	var unavailableErr *iam.SessionEndUnavailableError
+	var ambiguousErr *iam.SessionEndAmbiguousError
 	switch {
 	case errors.As(err, &inputErr):
 		return api.NewRequiredFieldError(inputErr.Field)
@@ -391,6 +392,9 @@ func (r *ToolRegistry) sessionEndError(err error, op, sessionID string) error {
 		return api.NewNotFoundError("session", sessionID)
 	case errors.As(err, &unavailableErr):
 		return api.NewServiceUnavailableError("session")
+	case errors.As(err, &ambiguousErr):
+		return qberrors.New(qberrors.ErrConflict, op,
+			"the session cannot be told apart from another login; ending all sessions ends it")
 	}
 	r.logger.WithFields(map[string]interface{}{
 		"op":    op,

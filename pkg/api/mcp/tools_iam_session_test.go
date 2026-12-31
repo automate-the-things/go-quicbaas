@@ -576,6 +576,26 @@ func TestExecuteIAMSessionRevoke_RevokeError(t *testing.T) {
 	requireErrorCode(t, err, qberrors.ErrInternal)
 }
 
+// A session that cannot be told apart from another login is a conflict, and
+// the tool answers with the advice and not with the cause.
+func TestSessionEndError_AmbiguousSessionConflicts(t *testing.T) {
+	reg := newSessionRegistry(t, &mockSessionManager{})
+	ambiguous := &iam.SessionEndAmbiguousError{SessionID: "secret-sid"}
+	for name, cause := range map[string]error{
+		"bare":    ambiguous,
+		"wrapped": errors.Join(errors.New("shard-9"), ambiguous),
+	} {
+		t.Run(name, func(t *testing.T) {
+			err := reg.sessionEndError(cause, "mcp.iam.session.revoke", "sess-123")
+			requireErrorCode(t, err, qberrors.ErrConflict)
+			text := toolErrorMessage(reg.logger, "quicbaas_iam_session_revoke", err)
+			assert.Contains(t, text, "the session cannot be told apart from another login; ending all sessions ends it")
+			assert.NotContains(t, text, "secret-sid")
+			assert.NotContains(t, text, "shard-9")
+		})
+	}
+}
+
 // =============================================================================
 // Session Revoke All Tests
 // =============================================================================
