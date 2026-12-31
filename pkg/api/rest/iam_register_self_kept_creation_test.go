@@ -105,6 +105,8 @@ func newKeptCreation(t *testing.T) *keptCreation {
 	k.tenants.SetRoleSeeder(k.seeder)
 	k.sweeper, k.timers = newTestSweeper(handler, k.clock)
 	k.sweeper.tenants = k.tenants
+	// The process-wide store holds the sessions other tests began.
+	k.sweeper.sessions = &registrationSessionStore{}
 	handler.server.registrationSweeper = k.sweeper
 	t.Cleanup(func() { handler.server.registrationSweeper = nil })
 	return k
