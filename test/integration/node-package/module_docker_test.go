@@ -159,7 +159,8 @@ func TestNodePackage_ModuleRender(t *testing.T) {
 // TestNodePackage_ModuleDocker: the released image, started by the docker
 // provider from the node module's outputs, serves with mTLS on every
 // transport under the certificate the module was given. A second plan reports
-// no change, and destroying the root removes the container and its volume.
+// no change, a plan with another port of the module replaces the container,
+// and destroying the root removes the container and its volume.
 func TestNodePackage_ModuleDocker(t *testing.T) {
 	requireGate(t)
 	requireTofu(t)
@@ -192,6 +193,17 @@ func TestNodePackage_ModuleDocker(t *testing.T) {
 	// Exit code 0 is an empty plan, 2 a plan with changes.
 	if out, err := root.try("plan", "-detailed-exitcode"); err != nil {
 		t.Errorf("a second plan is not empty: %v\noutput:\n%s", err, out)
+	}
+
+	// The container ignores the order the provider reads its ports in; a
+	// changed port of the module still replaces it, through the ports resource.
+	out, err := root.try("plan", "-detailed-exitcode", "-var", "mcp_port=8889")
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) || exit.ExitCode() != 2 {
+		t.Errorf("a plan with another MCP port: %v, want exit code 2\noutput:\n%s", err, out)
+	}
+	if !strings.Contains(out, "# docker_container.node will be replaced due to changes in replace_triggered_by") {
+		t.Errorf("a plan with another MCP port does not replace the container through the ports resource:\n%s", out)
 	}
 }
 

@@ -1,4 +1,8 @@
-# QuicBaaS single node with PebbleDB storage and no Raft.
+# One QuicBaaS node with PebbleDB storage, without Raft.
+#
+# Runs `quicbaasd start` with the daemon's defaults and the settings below. It
+# reads no configuration file: configs/pebble-local.yaml is not mounted. The daemon stores
+# in PebbleDB, whatever QUICBAAS_STORAGE_BACKEND says.
 
 services:
   quicbaas:
@@ -10,8 +14,12 @@ services:
       - "8443:8443"   # REST API
       - "9443:9443"   # gRPC
     volumes:
-      - quicbaas-data:/data/quicbaas
+      - quicbaas-data:/data
+    command: ["start"]
     environment:
+      # A network listener needs TLS; the node makes its own CA and certificate.
+      - QUICBAAS_SECURITY_TLS_ENABLED=true
+      - QUICBAAS_IAM_SPIFFE_TRUST_DOMAIN=quicbaas.local
       - QUICBAAS_SERVER_HOST=0.0.0.0
       # Sealed-window listeners default to loopback; this opts in so remote Shamir officers can reach them.
       - QUICBAAS_SERVER_SEALED_BIND_HOST=0.0.0.0
@@ -28,7 +36,8 @@ services:
       - QUICBAAS_SEAL_ENABLED=true
       - QUICBAAS_SEAL_STRATEGY=auto
     healthcheck:
-      test: ["CMD", "quicbaas", "health"]
+      # The probe asks the node itself over loopback, so it does not check the certificate.
+      test: ["CMD", "wget", "-q", "--no-check-certificate", "-O", "/dev/null", "https://127.0.0.1:8443/api/v1/health/live"]
       interval: 10s
       timeout: 5s
       retries: 3

@@ -24,14 +24,30 @@ REST / QUIC   gRPC / Unix   MCP   embedded SDK
 The server always builds the service on its own go-qrdb node. There is no
 configuration section for it, no cache, no index and no background worker.
 
+## Records
+
+Each parameter is one JSON entity of type `service_parameter`, read and written
+through go-qrdb's `GenericDAO` (`pkg/service/kv_parameter_manager.go`). The
+record holds its tenant-scoped path, its value and its metadata. Its ID is
+derived from the path, so one path has one record, and every read checks the
+path in the record it found.
+
+- **Set with `overwrite: false`** is a conditional create that go-qrdb decides:
+  of any number of concurrent callers, on any node, one stores its value and the
+  others get `ParameterExistsError`.
+- **A storage failure** is an internal error. It is never reported as a missing
+  parameter or as an empty list.
+- **A record that cannot be decoded** is an error to read; a listing logs a
+  warning and leaves it out.
+
 ## Tenant isolation
 
 The tenant comes from the authenticated caller, never from the path.
 
-| Caller | Stored key for `/app/x` | What a list covers |
+| Caller | Stored path for `/app/x` | What a list covers |
 |---|---|---|
-| A tenant | `param:tenant/{tenantID}//app/x` | That tenant's parameters |
-| The system tenant | `param:/app/x` | Every parameter when no prefix is given; with a prefix such as `/app`, its own |
+| A tenant | `tenant/{tenantID}//app/x` | That tenant's parameters |
+| The system tenant | `/app/x` | Every parameter when no prefix is given; with a prefix such as `/app`, its own |
 
 Permissions are the `parameters:*` strings in [api.md](api.md), checked by the
 transport before the service is called. See
@@ -43,13 +59,18 @@ tenant.
 
 - **Write.** The service checks the path and the value and works out the expiry
   time. The manager stores the value and its metadata as one JSON record.
-- **Read.** One key lookup. An expired parameter answers as not found.
-- **List.** A scan of the prefix, paged in the order of the paths. The cursor is
-  the last stored path of the page. Parameters returned with their values are in
+- **Read.** One record lookup. An expired parameter answers as not found.
+- **List.** There is no secondary index. A list reads every parameter record,
+  keeps those under the tenant's prefix that match, sorts them by path and
+  returns one page. The cursor is the last stored path of the page. Parameters returned with their values are in
   no fixed order inside the page.
-- **Search.** A scan that reads every parameter under the prefix and compares
-  its tags. Its cost grows with the number of parameters, so give a prefix.
-- **Batch.** One operation after another, with no transaction around them.
+- **Search.** Reads every parameter record in the same way and compares the tags
+  of those under the prefix. Its cost grows with the number of parameters
+  stored; a prefix narrows the answer, not the records read.
+- **Batch.** One operation after another, with no transaction around them. A
+  batch set stops at the first parameter it cannot store and leaves the earlier
+  ones stored. A batch get and a batch delete go on past a failure and report it
+  per path.
 
 ## Expiry
 
