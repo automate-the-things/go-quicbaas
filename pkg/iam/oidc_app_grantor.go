@@ -336,6 +336,115 @@ func (m *AppManager) authorizeScopeUse(ctx context.Context, tenantID, clientID s
 
 // isAuthorizerDenial reports whether err is the authorizer's decision to deny,
 // by role or by policy, and not its failure to decide.
+// DenyRuleSet holds the deny rules of one live policy set. It answers whether
+// one of them can deny a permission that a wildcard scope covers and that is
+// not registered, which asking the authorizer for every registered permission
+// cannot show. It is immutable; an empty set denies nothing.
+type DenyRuleSet struct {
+	rules []denyRule
+}
+
+// denyRule is what one deny rule selects, without its subjects and conditions.
+type denyRule struct {
+	tenant    string
+	actions   []string
+	resources []string
+}
+
+// NewDenyRuleSet returns the deny rules of policies, the set the node's
+// authorizer applies. Allow rules are left out.
+func NewDenyRuleSet(policies []*qrdbsdk.ABACPolicy) *DenyRuleSet {
+	set := &DenyRuleSet{}
+	for _, policy := range policies {
+		if policy == nil {
+			continue
+		}
+		for _, rule := range policy.Spec.Rules {
+			if rule.Effect == qrdbsdk.ABACEffectAllow {
+				continue
+			}
+			set.rules = append(set.rules, denyRule{
+				tenant:    policy.Metadata.Tenant,
+				actions:   slices.Clone(rule.Actions),
+				resources: slices.Clone(rule.Resources),
+			})
+		}
+	}
+	return set
+}
+
+// deniesUnregistered reports whether a rule that applies in tenantID can match
+// a permission that the wildcard scope covers and that is not in registered.
+// It errs to true: subjects and conditions are not evaluated, and a pattern
+// for a resource counts as every resource.
+func (s *DenyRuleSet) deniesUnregistered(tenantID, scope string, registered []qrdbsdk.Permission) bool {
+	tenantID = qrdbsdk.NormalizeTenantID(tenantID)
+	for _, rule := range s.rules {
+		// A tenant's requests meet its own policies and the system tenant's.
+		// IsSystemTenant holds for a policy that names no tenant too.
+		if rule.tenant != tenantID && !qrdbsdk.IsSystemTenant(rule.tenant) {
+			continue
+		}
+		if rule.matchesUnregistered(scope, registered) {
+			return true
+		}
+	}
+	return false
+}
+
+// matchesUnregistered reports whether one of the rule's action and resource
+// pairs overlaps scope and is not a literal pair that is registered. Actions
+// and resources are read as go-qrdb's policy evaluator reads them.
+func (r *denyRule) matchesUnregistered(scope string, registered []qrdbsdk.Permission) bool {
+	p := qrdbsdk.Permission(scope)
+	scopeResource, scopeAction := qrdbsdk.PermissionResource(p), qrdbsdk.PermissionAction(p)
+	for _, action := range r.actions {
+		prefix, actionPattern := strings.CutSuffix(action, "*")
+		overlaps := scopeAction == "*" || action == scopeAction ||
+			(actionPattern && strings.HasPrefix(scopeAction, prefix))
+		if !overlaps {
+			continue
+		}
+		for _, resource := range r.resources {
+			if isResourcePattern(resource) {
+				return true
+			}
+			literal := strings.Trim(resource, "/")
+			if scopeResource != "*" && literal != scopeResource {
+				continue
+			}
+			if actionPattern || !isRegisteredPair(registered, literal, action) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// isResourcePattern reports whether a policy resource can match more than one
+// resource: it has a glob, or a variable written ${name}, {name} or, as a
+// whole path segment, :name.
+func isResourcePattern(resource string) bool {
+	if strings.ContainsAny(resource, "*{") {
+		return true
+	}
+	for segment := range strings.SplitSeq(resource, "/") {
+		if len(segment) > 1 && segment[0] == ':' {
+			return true
+		}
+	}
+	return false
+}
+
+// isRegisteredPair reports whether registered holds the concrete permission
+// for action on resource.
+func isRegisteredPair(registered []qrdbsdk.Permission, resource, action string) bool {
+	return slices.ContainsFunc(registered, func(p qrdbsdk.Permission) bool {
+		return !isWildcardPermission(p) &&
+			qrdbsdk.PermissionResource(p) == resource && qrdbsdk.PermissionAction(p) == action
+	})
+}
+
 func isAuthorizerDenial(err error) bool {
 	var roleDenied *qrdbsdk.PermissionDeniedError
 	var policyDenied *qrdbsdk.ABACPolicyDeniedError
