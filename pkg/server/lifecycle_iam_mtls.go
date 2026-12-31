@@ -42,8 +42,12 @@ func (e *MTLSConfigError) Unwrap() error {
 }
 
 // wireIAMMTLSAuthenticators loads operator-provided CA pools from the config
-// and wires them into the IAMHandler on the REST server. It is called from
-// startRESTServer after the REST server and IAM subsystem are both ready.
+// and wires them into the IAMHandler of restServer. It is called with the
+// server each builder made, after the REST server and IAM subsystem are both
+// ready: startRESTServer for the REST listener, ModuleRESTServer for the
+// module's REST server when that listener is off, before it stores it. It
+// takes no lock of its own on s.mu, so a caller may not hold s.mu either way
+// round. A nil restServer is a no-op.
 //
 // Startup behaviour:
 //   - selfSignedClientAuth is always wired; it uses the IAM app store directly.
@@ -56,8 +60,7 @@ func (e *MTLSConfigError) Unwrap() error {
 //     not a fatal error — the daemon boots successfully without that auth method.
 //   - A non-empty file path that cannot be read or parsed IS a fatal error,
 //     returned as MTLSConfigError so config typos fail fast at startup.
-func (s *Server) wireIAMMTLSAuthenticators() error {
-	restServer := s.getRESTServer()
+func (s *Server) wireIAMMTLSAuthenticators(restServer *restapi.Server) error {
 	if restServer == nil {
 		return nil
 	}
