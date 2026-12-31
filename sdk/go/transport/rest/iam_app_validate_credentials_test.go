@@ -100,6 +100,10 @@ func TestTransport_ValidateAppCredentials_OtherAnswersAreErrors(t *testing.T) {
 		{"a code that only begins like the check's", http.StatusUnauthorized, `{"error":"invalid_client_metadata","error_description":"invalid client credentials"}`, errors.IsUnauthorized},
 		{"the check's code on another status", http.StatusForbidden, `{"error":"invalid_client","error_description":"invalid client credentials"}`, func(err error) bool { return !errors.IsUnauthorized(err) }},
 		{"the check's text on another status", http.StatusForbidden, `{"error":"unauthorized","error_description":"invalid client credentials"}`, func(err error) bool { return !errors.IsUnauthorized(err) }},
+		{"the check's code as the message alone", http.StatusUnauthorized, `{"message":"invalid_client"}`, errors.IsUnauthorized},
+		{"the check's code as the message beside another code", http.StatusUnauthorized, `{"error":"unauthorized","message":"invalid_client"}`, errors.IsUnauthorized},
+		{"the check's code with text in the code field", http.StatusUnauthorized, `{"error":"invalid_client: x"}`, errors.IsUnauthorized},
+		{"the check's code as the description alone", http.StatusUnauthorized, `{"error_description":"invalid_client"}`, errors.IsUnauthorized},
 		{"server error", http.StatusInternalServerError, `{"error":"internal error"}`, func(err error) bool { return !errors.IsUnauthorized(err) }},
 	}
 	for _, tt := range tests {
@@ -116,6 +120,29 @@ func TestTransport_ValidateAppCredentials_OtherAnswersAreErrors(t *testing.T) {
 			}
 			if strings.Contains(err.Error(), secret) {
 				t.Error("the error text repeats the client secret")
+			}
+		})
+	}
+}
+
+// TestTransport_ValidateAppCredentials_TheCodeIsTheVerdict proves the check's
+// refusal is read from the code of the reply, with a description or without.
+func TestTransport_ValidateAppCredentials_TheCodeIsTheVerdict(t *testing.T) {
+	for name, body := range map[string]string{
+		"code alone":                 `{"error":"invalid_client"}`,
+		"code and description":       `{"error":"invalid_client","error_description":"invalid client credentials"}`,
+		"code and empty description": `{"error":"invalid_client","error_description":""}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusUnauthorized)
+				_, _ = w.Write([]byte(body))
+			}))
+			defer srv.Close()
+			valid, err := iamsdk.NewAppClient(newTestTransport(t, srv)).ValidateCredentials(context.Background(), "acme", "c1", "sk_guess")
+			if valid || err != nil {
+				t.Fatalf("got %v, %v, want false, nil", valid, err)
 			}
 		})
 	}

@@ -709,12 +709,12 @@ func (h *iamRESTHandler) handleAppRequest(ctx context.Context, method string, re
 
 	case "ValidateCredentials":
 		// POST /api/v1/iam/validate-client
-		result, err := h.doRequest(bodysecret.With(ctx), http.MethodPost, "/api/v1/iam/validate-client", map[string]interface{}{
+		result, refusal, err := h.doCodedRequest(bodysecret.With(ctx), http.MethodPost, "/api/v1/iam/validate-client", map[string]interface{}{
 			"tenant_id":     tenantID,
 			"client_id":     getString(reqMap, "client_id"),
 			"client_secret": getString(reqMap, "client_secret"),
 		})
-		if isInvalidClientCredentials(err) {
+		if refusal.isInvalidClientCredentials() {
 			return map[string]interface{}{"valid": false}, nil
 		}
 		return result, err
@@ -1651,23 +1651,35 @@ func (h *iamRESTHandler) handleIdentityRequest(ctx context.Context, method strin
 // route's own refusal of a client ID and secret.
 const invalidClientCredentialsCode = "invalid_client"
 
-// isInvalidClientCredentials reports whether err is the validate-client
+// restRefusal is the part of an error reply that is meant for a program. The
+// zero value is a request that got no error reply, or one without a code.
+type restRefusal struct {
+	status int
+	// code is the reply's "error" field and nothing else: a text the server
+	// put in another field is never read as a code.
+	code string
+}
+
+// isInvalidClientCredentials reports whether the reply is the validate-client
 // route's verdict on the checked pair. The route answers 401 for it, as the
 // server does for a caller it cannot authenticate; the error code tells the
 // two apart (a refused caller gets "unauthorized"), and any other 401 stays an
-// error. doRequest reports the code, then ": " and the description if any.
-func isInvalidClientCredentials(err error) bool {
-	if !errors.IsUnauthorized(err) {
-		return false
-	}
-	msg := errors.Message(err)
-	return msg == invalidClientCredentialsCode || strings.HasPrefix(msg, invalidClientCredentialsCode+": ")
+// error.
+func (r restRefusal) isInvalidClientCredentials() bool {
+	return r.status == http.StatusUnauthorized && r.code == invalidClientCredentialsCode
 }
 
 // doRequest performs an HTTP request with the given method, path, and body.
 func (h *iamRESTHandler) doRequest(ctx context.Context, httpMethod, path string, body interface{}) (interface{}, error) {
+	result, _, err := h.doCodedRequest(ctx, httpMethod, path, body)
+	return result, err
+}
+
+// doCodedRequest is doRequest for a call whose error reply carries a code the
+// call acts on: it returns the reply's status and code beside the error.
+func (h *iamRESTHandler) doCodedRequest(ctx context.Context, httpMethod, path string, body interface{}) (interface{}, restRefusal, error) {
 	if h.transport.closed.Load() {
-		return nil, errors.NewConnection("iamRESTHandler.doRequest", "transport is closed")
+		return nil, restRefusal{}, errors.NewConnection("iamRESTHandler.doRequest", "transport is closed")
 	}
 
 	url := h.transport.baseURL + h.transport.basePath + path
@@ -1676,14 +1688,14 @@ func (h *iamRESTHandler) doRequest(ctx context.Context, httpMethod, path string,
 	if body != nil {
 		data, err := json.Marshal(body)
 		if err != nil {
-			return nil, errors.Wrap(err, errors.CodeInvalidInput, "iamRESTHandler.doRequest", "failed to encode request body")
+			return nil, restRefusal{}, errors.Wrap(err, errors.CodeInvalidInput, "iamRESTHandler.doRequest", "failed to encode request body")
 		}
 		reqBody = bytes.NewReader(data)
 	}
 
 	httpReq, err := http.NewRequestWithContext(ctx, httpMethod, url, reqBody)
 	if err != nil {
-		return nil, errors.Wrap(err, errors.CodeInternal, "iamRESTHandler.doRequest", "failed to create HTTP request")
+		return nil, restRefusal{}, errors.Wrap(err, errors.CodeInternal, "iamRESTHandler.doRequest", "failed to create HTTP request")
 	}
 
 	httpReq.Header.Set("Content-Type", "application/json")
@@ -1702,15 +1714,15 @@ func (h *iamRESTHandler) doRequest(ctx context.Context, httpMethod, path string,
 		// A refusal of the shared credential policy is a policy decision,
 		// not a connection failure (#3153).
 		if stderrors.Is(err, sdktransport.ErrInsecureRedirect) || stderrors.Is(err, ErrPlaintextBearer) {
-			return nil, h.transport.convertHTTPError(err, "iamRESTHandler.doRequest")
+			return nil, restRefusal{}, h.transport.convertHTTPError(err, "iamRESTHandler.doRequest")
 		}
-		return nil, errors.Wrap(err, errors.CodeConnection, "iamRESTHandler.doRequest", "HTTP request failed")
+		return nil, restRefusal{}, errors.Wrap(err, errors.CodeConnection, "iamRESTHandler.doRequest", "HTTP request failed")
 	}
 	defer resp.Body.Close()
 
 	respBody, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return nil, errors.Wrap(err, errors.CodeInternal, "iamRESTHandler.doRequest", "failed to read response body")
+		return nil, restRefusal{}, errors.Wrap(err, errors.CodeInternal, "iamRESTHandler.doRequest", "failed to read response body")
 	}
 
 	// Check for error responses
@@ -1718,8 +1730,10 @@ func (h *iamRESTHandler) doRequest(ctx context.Context, httpMethod, path string,
 		var errResp map[string]interface{}
 		if err := json.Unmarshal(respBody, &errResp); err == nil {
 			errMsg := ""
+			refusal := restRefusal{status: resp.StatusCode}
 			if msg, ok := errResp["error"].(string); ok {
 				errMsg = msg
+				refusal.code = msg
 			} else if msg, ok := errResp["message"].(string); ok {
 				errMsg = msg
 			}
@@ -1729,35 +1743,35 @@ func (h *iamRESTHandler) doRequest(ctx context.Context, httpMethod, path string,
 
 			switch {
 			case resp.StatusCode == http.StatusNotFound:
-				return nil, errors.NewNotFound("iamRESTHandler.doRequest", errMsg)
+				return nil, refusal, errors.NewNotFound("iamRESTHandler.doRequest", errMsg)
 			case resp.StatusCode == http.StatusConflict:
-				return nil, errors.NewAlreadyExists("iamRESTHandler.doRequest", errMsg)
+				return nil, refusal, errors.NewAlreadyExists("iamRESTHandler.doRequest", errMsg)
 			case resp.StatusCode == http.StatusBadRequest:
-				return nil, errors.NewInvalidInput("iamRESTHandler.doRequest", errMsg)
+				return nil, refusal, errors.NewInvalidInput("iamRESTHandler.doRequest", errMsg)
 			case resp.StatusCode == http.StatusUnauthorized:
-				return nil, errors.NewUnauthorized("iamRESTHandler.doRequest", errMsg)
+				return nil, refusal, errors.NewUnauthorized("iamRESTHandler.doRequest", errMsg)
 			case resp.StatusCode == http.StatusForbidden:
-				return nil, errors.NewForbidden("iamRESTHandler.doRequest", errMsg)
+				return nil, refusal, errors.NewForbidden("iamRESTHandler.doRequest", errMsg)
 			default:
-				return nil, errors.NewInternal("iamRESTHandler.doRequest", errMsg)
+				return nil, refusal, errors.NewInternal("iamRESTHandler.doRequest", errMsg)
 			}
 		}
-		return nil, errors.NewInternal("iamRESTHandler.doRequest", "HTTP "+resp.Status)
+		return nil, restRefusal{}, errors.NewInternal("iamRESTHandler.doRequest", "HTTP "+resp.Status)
 	}
 
 	// Handle no-content responses
 	if resp.StatusCode == http.StatusNoContent || len(respBody) == 0 {
-		return nil, nil
+		return nil, restRefusal{}, nil
 	}
 
 	// Parse response
 	var result interface{}
 	if err := json.Unmarshal(respBody, &result); err != nil {
 		// Try to return as raw string if not JSON
-		return string(respBody), nil
+		return string(respBody), restRefusal{}, nil
 	}
 
-	return result, nil
+	return result, restRefusal{}, nil
 }
 
 // mapUserCreateRequest maps SDK CreateUserRequest fields to REST API fields.
