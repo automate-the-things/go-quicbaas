@@ -144,6 +144,47 @@ func TestEmbeddedIAMTenant_CreateListDelete(t *testing.T) {
 	assert.Error(t, err, "a deleted tenant must not be readable")
 }
 
+// TestEmbeddedIAMTenant_ListShowsTheProvisioningState asserts that the
+// embedded list shows the state of each unfinished tenant and none for a
+// finished one.
+func TestEmbeddedIAMTenant_ListShowsTheProvisioningState(t *testing.T) {
+	ctx := context.Background()
+	storage := iam.NewMemoryStorage()
+	stored := map[string]*iam.TenantProvisioning{
+		"finished":     nil,
+		"empty-state":  {Attempt: "a"},
+		"unfinished":   {Attempt: "a", State: iam.TenantProvisioningUnfinished},
+		"rolling-back": {Attempt: "a", State: iam.TenantProvisioningRollingBack},
+		"deleting":     {Attempt: "a", State: iam.TenantProvisioningDeleting},
+	}
+	for id, provisioning := range stored {
+		require.NoError(t, storage.CreateTenant(ctx, &iam.Tenant{ID: id, Name: id, Provisioning: provisioning}))
+	}
+	tr, err := New(&mockQuicBaaSForTenants{tenants: iam.NewDefaultTenantManager(storage)})
+	require.NoError(t, err)
+
+	listed, err := iamsdk.NewTenantClient(tr).List(ctx, &iamsdk.ListTenantsRequest{})
+	require.NoError(t, err)
+	got := make(map[string]*iamsdk.TenantProvisioning, len(listed.Tenants))
+	for _, tn := range listed.Tenants {
+		got[tn.ID] = tn.Provisioning
+	}
+	assert.Equal(t, map[string]*iamsdk.TenantProvisioning{
+		"finished":     nil,
+		"empty-state":  {State: iamsdk.TenantProvisioningUnfinished},
+		"unfinished":   {State: iamsdk.TenantProvisioningUnfinished},
+		"rolling-back": {State: iamsdk.TenantProvisioningRollingBack},
+		"deleting":     {State: iamsdk.TenantProvisioningDeleting},
+	}, got)
+}
+
+// TestTenantToSDK_EmptyStateIsUnfinished asserts that a stored record without
+// a state is shown as unfinished, as the server shows it.
+func TestTenantToSDK_EmptyStateIsUnfinished(t *testing.T) {
+	got := tenantToSDK(&iam.Tenant{ID: "t1", Provisioning: &iam.TenantProvisioning{Attempt: "a"}})
+	assert.Equal(t, &iamsdk.TenantProvisioning{State: iamsdk.TenantProvisioningUnfinished}, got.Provisioning)
+}
+
 // TestEmbeddedIAMTenant_ErrorsReachTheCaller asserts that a duplicate create
 // and a delete of an unknown tenant are refused through the embedded client.
 func TestEmbeddedIAMTenant_ErrorsReachTheCaller(t *testing.T) {

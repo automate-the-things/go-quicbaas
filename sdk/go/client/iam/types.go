@@ -175,7 +175,32 @@ type Tenant struct {
 
 	// UpdatedAt is when the tenant was last updated.
 	UpdatedAt time.Time `json:"updated_at"`
+
+	// Provisioning is set only while the creation or the deletion of the
+	// tenant has not finished; nil means that the tenant is ready. The server
+	// sets it.
+	Provisioning *TenantProvisioning `json:"provisioning,omitempty"`
 }
+
+// TenantProvisioning shows that the creation or the deletion of a tenant has
+// not finished.
+type TenantProvisioning struct {
+	// State is TenantProvisioningUnfinished, TenantProvisioningRollingBack or
+	// TenantProvisioningDeleting.
+	State string `json:"state"`
+}
+
+// The states of a tenant whose creation or deletion has not finished.
+const (
+	// TenantProvisioningUnfinished: the same create request finishes it.
+	TenantProvisioningUnfinished = "unfinished"
+	// TenantProvisioningRollingBack: the rollback of its creation has started,
+	// so the creation can no longer be resumed.
+	TenantProvisioningRollingBack = "rolling-back"
+	// TenantProvisioningDeleting: a delete has started; repeating the delete
+	// finishes it.
+	TenantProvisioningDeleting = "deleting"
+)
 
 // TenantSettings contains tenant-specific configuration.
 type TenantSettings struct {
