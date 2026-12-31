@@ -144,12 +144,23 @@ func (c *countingFederation) UnlinkAccount(context.Context, *iampb.UnlinkAccount
 	return &iampb.UnlinkAccountResponse{}, nil
 }
 
-// TestNodeModule_RevokedRoleNoLongerUnlinks proves the production module
-// decides UnlinkAccount's tenants:delete against the caller's stored roles as
-// well as the token: with one unexpired token, the call passes the check while
-// the stored user holds the role and is refused once the role is revoked.
-func TestNodeModule_RevokedRoleNoLongerUnlinks(t *testing.T) {
-	const role = "account-unlinker"
+// unlinkRole is the role newUnlinkFixture creates.
+const unlinkRole = "account-unlinker"
+
+// unlinkFixture serves the production module to dana, whose one unexpired
+// token always names unlinkRole and its permissions.
+type unlinkFixture struct {
+	store  *iam.IdentityStore
+	danaID uint64
+	served *countingFederation
+	// unlink calls UnlinkAccount with dana's token.
+	unlink func() error
+}
+
+// newUnlinkFixture stores dana with danaRoles.
+func newUnlinkFixture(t *testing.T, danaRoles ...string) unlinkFixture {
+	t.Helper()
+	const role = unlinkRole
 	perms := []string{"users:update", "tenants:delete"}
 	ctx := context.Background()
 	f := newAttributeDenyFixture(t)
@@ -166,7 +177,7 @@ func TestNodeModule_RevokedRoleNoLongerUnlinks(t *testing.T) {
 	require.NoError(t, err)
 	dana, err := f.store.CreateUser(ctx, "acme", iam.CreateUserOptions{
 		Username: "dana", Name: "dana", Email: "dana@example.test",
-		Lifecycle: iam.LifecycleActive, Roles: []string{role},
+		Lifecycle: iam.LifecycleActive, Roles: danaRoles,
 	})
 	require.NoError(t, err)
 
@@ -189,15 +200,50 @@ func TestNodeModule_RevokedRoleNoLongerUnlinks(t *testing.T) {
 		})
 		return err
 	}
+	return unlinkFixture{store: f.store, danaID: dana.ID, served: served, unlink: unlink}
+}
 
-	require.NoError(t, unlink(), "the stored user holds the role the token names")
-	require.Equal(t, int32(1), served.unlinks.Load())
-
-	require.NoError(t, f.store.RevokeRole(ctx, "acme", dana.ID, role))
-	err = unlink()
+// requireUnlinkRefused fails unless dana's next call is refused for
+// tenants:delete before the handler, which has served one call.
+func (f unlinkFixture) requireUnlinkRefused(t *testing.T) {
+	t.Helper()
+	err := f.unlink()
 	assert.Equal(t, codes.PermissionDenied, status.Code(err), "got %v", err)
 	assert.Equal(t, "permission denied: tenants:delete", status.Convert(err).Message())
-	assert.Equal(t, int32(1), served.unlinks.Load(), "the refused call never reaches the handler")
+	assert.Equal(t, int32(1), f.served.unlinks.Load(), "the refused call never reaches the handler")
+}
+
+// TestNodeModule_RevokedRoleNoLongerUnlinks proves the production module
+// decides UnlinkAccount's tenants:delete against the caller's stored roles as
+// well as the token: with one unexpired token, the call passes the check while
+// the stored user holds the role and is refused once the role is revoked.
+func TestNodeModule_RevokedRoleNoLongerUnlinks(t *testing.T) {
+	f := newUnlinkFixture(t, unlinkRole)
+
+	require.NoError(t, f.unlink(), "the stored user holds the role the token names")
+	require.Equal(t, int32(1), f.served.unlinks.Load())
+
+	require.NoError(t, f.store.RevokeRole(context.Background(), "acme", f.danaID, unlinkRole))
+	f.requireUnlinkRefused(t)
+}
+
+// TestNodeModule_RemovedRoleBindingNoLongerUnlinks proves a role held only
+// through a role binding in the user's own tenant counts as a stored role, and
+// stops counting as soon as the binding is removed.
+func TestNodeModule_RemovedRoleBindingNoLongerUnlinks(t *testing.T) {
+	f := newUnlinkFixture(t)
+	ctx := context.Background()
+	binding := qrdbsdk.RoleBinding{RoleID: unlinkRole, TenantID: "acme"}
+	require.NoError(t, f.store.AddUserRoleBinding(ctx, "acme", f.danaID, binding))
+	stored, err := f.store.GetUser(ctx, "acme", f.danaID)
+	require.NoError(t, err)
+	require.Empty(t, stored.Roles, "dana holds the role by binding only")
+
+	require.NoError(t, f.unlink(), "the binding grants the role the token names")
+	require.Equal(t, int32(1), f.served.unlinks.Load())
+
+	require.NoError(t, f.store.RemoveUserRoleBinding(ctx, "acme", f.danaID, binding))
+	f.requireUnlinkRefused(t)
 }
 
 // TestHostGRPCNotReadyError_IsUnavailable proves the typed error carries the

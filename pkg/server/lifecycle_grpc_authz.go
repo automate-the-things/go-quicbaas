@@ -17,7 +17,6 @@ import (
 	"context"
 	"errors"
 	"maps"
-	"slices"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	ggrpc "google.golang.org/grpc"
@@ -225,14 +224,15 @@ func (e *GRPCUserAttributesUnavailableError) Unwrap() error { return e.Cause }
 var errGRPCIdentityStoreUnavailable = errors.New("identity store unavailable")
 
 // withStoredUserAttributes returns identity as the user its token uid names
-// stands now: the record's stored roles and attributes, and no scope grants.
+// stands now: the roles the record holds directly or through a role binding in
+// the user's own tenant, its attributes, and no scope grants.
 // go-qrdb's middleware loads the user record for REST; this gate bypasses
 // that middleware, so the record is loaded here, and ABAC policies selected
 // by user attributes apply alike. A user token's scp was resolved from the
 // roles the user held at issuance, and go-qrdb treats ScopePermissions as
 // additive grants, so a user identity carries none: the validator already
 // enforces scp as the ceiling, and go-qrdb decides on the current roles, so a
-// role revoked after issuance no longer authorizes. An identity with no uid
+// role revoked, or a binding removed, after issuance no longer authorizes. An identity with no uid
 // (a service or app token) is returned as is, keeping its scope grants. A
 // lookup that fails refuses the call. The caller's identity is never mutated;
 // Subject and TenantID are kept.
@@ -263,7 +263,7 @@ func (s *Server) withStoredUserAttributes(ctx context.Context, identity *qrdbsdk
 		return nil, &GRPCUserAttributesUnavailableError{Cause: errGRPCIdentityStoreUnavailable}
 	}
 	cp := *identity
-	cp.Roles = slices.Clone(user.Roles)
+	cp.Roles = iam.EffectiveRoleIDs(user)
 	cp.ScopePermissions = nil
 	cp.Attributes = maps.Clone(user.Attributes)
 	return &cp, nil
