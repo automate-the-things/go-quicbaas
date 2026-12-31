@@ -335,6 +335,189 @@ func TestSF_MR_01_MergeGateDoesNotModifyInput(t *testing.T) {
 }
 
 // queueCandidate is a merge candidate told apart by its PR number and head.
+// TestSF_MR_01_MergeGateReviewNotRequired: off the code-review path nobody
+// requests a review (SF-RV-01), so a required review context that never ran on
+// the head is named for the merge pass to publish instead of being missing.
+// Any run of it on the head is judged like every other required check.
+func TestSF_MR_01_MergeGateReviewNotRequired(t *testing.T) {
+	review := func(name, head string, status CheckStatus) CheckRecord {
+		return CheckRecord{Name: name, HeadSHA: head, Status: status}
+	}
+	cases := []struct {
+		name    string
+		mutate  func(*MergeCandidate)
+		want    []MergeGateReason
+		publish string
+	}{
+		{
+			name:    "no run of the default review context",
+			mutate:  func(*MergeCandidate) {},
+			publish: DefaultReviewStatusContext,
+		},
+		{
+			name: "a run on an older head is no run on this one",
+			mutate: func(c *MergeCandidate) {
+				c.Checks = append(c.Checks, review(DefaultReviewStatusContext, mergeGateOldHead, CheckFailure))
+			},
+			publish: DefaultReviewStatusContext,
+		},
+		{
+			name: "the project's own context, matched without case and space",
+			mutate: func(c *MergeCandidate) {
+				c.ReviewContext = " Acme/Review "
+				c.RequiredContexts = []string{"ci", "acme/review"}
+			},
+			publish: "acme/review",
+		},
+		{
+			name: "the default context is an ordinary check when the project names another",
+			mutate: func(c *MergeCandidate) {
+				c.ReviewContext = "acme/review"
+			},
+			want: []MergeGateReason{MergeBlockedCheckMissing},
+		},
+		{
+			name: "a green run needs no publishing",
+			mutate: func(c *MergeCandidate) {
+				c.Checks = append(c.Checks, review(DefaultReviewStatusContext, mergeGateHead, CheckSuccess))
+			},
+		},
+		{
+			name: "a pending run is waited for",
+			mutate: func(c *MergeCandidate) {
+				c.Checks = append(c.Checks, review(DefaultReviewStatusContext, mergeGateHead, CheckPending))
+			},
+			want: []MergeGateReason{MergeBlockedCheckPending},
+		},
+		{
+			name: "a red run refuses",
+			mutate: func(c *MergeCandidate) {
+				c.Checks = append(c.Checks, review(DefaultReviewStatusContext, mergeGateHead, CheckFailure))
+			},
+			want: []MergeGateReason{MergeBlockedCheckRed},
+		},
+		{
+			name: "a skipped run is missing",
+			mutate: func(c *MergeCandidate) {
+				c.Checks = append(c.Checks, review("QuicBaaS/Review ", mergeGateHead, CheckSkipped))
+			},
+			want: []MergeGateReason{MergeBlockedCheckMissing},
+		},
+		{
+			name:   "a code-review pull request waits for its review",
+			mutate: func(c *MergeCandidate) { c.CodeReview = true },
+			want:   []MergeGateReason{MergeBlockedCheckMissing, MergeBlockedApprovalNotOnHead},
+		},
+		{
+			name: "a context the protection does not require is not published",
+			mutate: func(c *MergeCandidate) {
+				c.RequiredContexts = []string{"ci"}
+			},
+		},
+		{
+			name:   "a refused pull request publishes nothing",
+			mutate: func(c *MergeCandidate) { c.Pull.Draft = true },
+			want:   []MergeGateReason{MergeBlockedDraft},
+		},
+		{
+			name:   "an unknown head publishes nothing",
+			mutate: func(c *MergeCandidate) { c.Pull.HeadSHA = "" },
+			want:   []MergeGateReason{MergeBlockedHeadUnknown, MergeBlockedCheckMissing, MergeBlockedCheckMissing},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			c := greenMergeCandidate()
+			c.CodeReview = false
+			c.Review.Reviews = nil
+			c.RequiredContexts = []string{"ci", DefaultReviewStatusContext}
+			tc.mutate(&c)
+			got := EvaluateMergeGate(c)
+			if !slices.Equal(got.Reasons(), tc.want) {
+				t.Fatalf("reasons = %v, want %v (refusals %+v)", got.Reasons(), tc.want, got.Refusals)
+			}
+			if got.PublishReviewNotRequired != tc.publish {
+				t.Fatalf("PublishReviewNotRequired = %q, want %q", got.PublishReviewNotRequired, tc.publish)
+			}
+		})
+	}
+}
+
+// TestSF_MR_01_MergeGateListsEveryVerdict: on the code-review path every
+// standing request for changes and every errored review on the head is a
+// refusal of its own, and the approvals are still judged beside them.
+func TestSF_MR_01_MergeGateListsEveryVerdict(t *testing.T) {
+	c := greenMergeCandidate()
+	verdict := func(reviewer string, v ReviewVerdict, head string) ReviewRecord {
+		return ReviewRecord{Reviewer: reviewer, ModelFamily: "gemini", Verdict: v, HeadSHA: head}
+	}
+	c.Review.Reviews = []ReviewRecord{
+		verdict("err-a", VerdictError, mergeGateHead),
+		verdict("req-a", VerdictRequestChanges, mergeGateHead),
+		verdict("err-b", VerdictError, mergeGateHead),
+		verdict("req-b", VerdictRequestChanges, mergeGateHead),
+		verdict("old", VerdictRequestChanges, mergeGateOldHead),
+	}
+	noApproval := EvaluateMergeGate(c)
+	want := []MergeGateRefusal{
+		{MergeBlockedChangesRequested, "req-a requested changes"},
+		{MergeBlockedChangesRequested, "req-b requested changes"},
+		{MergeBlockedApprovalNotOnHead, string(GateBlockedReviewErrored) + ": review by err-a could not be produced for this head"},
+		{MergeBlockedApprovalNotOnHead, string(GateBlockedReviewErrored) + ": review by err-b could not be produced for this head"},
+		{MergeBlockedApprovalNotOnHead, string(GateBlockedInsufficientApprovals) + ": 0 of 1 required approvals"},
+	}
+	if !slices.Equal(noApproval.Refusals, want) {
+		t.Fatalf("refusals = %+v\nwant %+v", noApproval.Refusals, want)
+	}
+
+	c.Review.Reviews = append(c.Review.Reviews, verdict("review-bot", VerdictApprove, mergeGateHead))
+	if got := EvaluateMergeGate(c); !slices.Equal(got.Refusals, want[:4]) {
+		t.Fatalf("beside an approval: refusals = %+v\nwant %+v", got.Refusals, want[:4])
+	}
+}
+
+// TestSF_MR_01_MergeGateReadsTheForgesPull: the head, the draft state and the
+// author are the forge's, and a stale review input never clears a candidate.
+func TestSF_MR_01_MergeGateReadsTheForgesPull(t *testing.T) {
+	cases := []struct {
+		name   string
+		mutate func(*MergeCandidate)
+		want   []MergeGateReason
+	}{
+		{
+			name: "a stale head and draft in the review input are ignored",
+			mutate: func(c *MergeCandidate) {
+				c.Review.HeadSHA = mergeGateOldHead
+				c.Review.Draft = true
+			},
+		},
+		{
+			name: "an approval by the forge's author is a self approval whatever is recorded",
+			mutate: func(c *MergeCandidate) {
+				c.Pull.Author = "Review-Bot"
+				c.Review.AuthorLogin = "worker-bot"
+			},
+			want: []MergeGateReason{MergeBlockedApprovalNotOnHead},
+		},
+		{
+			name: "an approval by the recorded author still does not count",
+			mutate: func(c *MergeCandidate) {
+				c.Review.AuthorLogin = "review-bot"
+			},
+			want: []MergeGateReason{MergeBlockedApprovalNotOnHead},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			c := greenMergeCandidate()
+			tc.mutate(&c)
+			if got := EvaluateMergeGate(c); !slices.Equal(got.Reasons(), tc.want) {
+				t.Fatalf("reasons = %v, want %v (refusals %+v)", got.Reasons(), tc.want, got.Refusals)
+			}
+		})
+	}
+}
+
 func queueCandidate(number int, head string) MergeCandidate {
 	c := greenMergeCandidate()
 	c.Pull.Number = number
