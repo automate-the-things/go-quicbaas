@@ -334,12 +334,12 @@ func TestRotateSecretGrantorGate_CoveredScopesRotate(t *testing.T) {
 func TestAppGrantorGate_BlanksAroundScopes(t *testing.T) {
 	t.Parallel()
 	stored := []string{" x:read\t", "", "  ", " openid "}
-	resolver := &fakePermissionResolver{client: newGrantorRBAC()}
+	resolver := func() PermissionResolver { return &fakePermissionResolver{client: newGrantorRBAC()} }
 
 	t.Run("holder rotates and updates", func(t *testing.T) {
 		t.Parallel()
 		asked := &policyAuthorizer{}
-		mgr, app := scopedRotationTarget(t, resolver, stored, withAuthorizer(asked))
+		mgr, app := scopedRotationTarget(t, resolver(), stored, withAuthorizer(asked))
 		if _, err := mgr.RotateSecretInTenant(grantorContext("reader"), "tenant-1", app.ClientID); err != nil {
 			t.Fatalf("RotateSecretInTenant: %v", err)
 		}
@@ -360,14 +360,14 @@ func TestAppGrantorGate_BlanksAroundScopes(t *testing.T) {
 	})
 	t.Run("caller without the scope is refused", func(t *testing.T) {
 		t.Parallel()
-		mgr, app := scopedRotationTarget(t, resolver, stored)
+		mgr, app := scopedRotationTarget(t, resolver(), stored)
 		rotated, err := mgr.RotateSecretInTenant(grantorContext("orchestrator-admin"), "tenant-1", app.ClientID)
 		assertRotationRefused(t, mgr, app, rotated, err)
 	})
 	t.Run("policy denies the scope", func(t *testing.T) {
 		t.Parallel()
 		denied := &policyAuthorizer{denied: map[string]error{"x:read": &qrdbsdk.ABACPolicyDeniedError{}}}
-		mgr, app := scopedRotationTarget(t, resolver, stored, withAuthorizer(denied))
+		mgr, app := scopedRotationTarget(t, resolver(), stored, withAuthorizer(denied))
 		rotated, err := mgr.RotateSecretInTenant(grantorContext("x-admin"), "tenant-1", app.ClientID)
 		assertRotationRefused(t, mgr, app, rotated, err)
 	})
