@@ -218,9 +218,10 @@ func (c clientCertificates) changedFields(before clientCertificates) []string {
 	return fields
 }
 
-// clientCertificatesEvent returns the audit event that the certificates of
-// app's client are set or changed, or nil when they are as they were before or
-// no audit logger is configured.
+// clientCertificatesEvent returns the attempt record of setting or changing
+// the certificates of app's client, or nil when they are as they were before
+// or no audit logger is configured. It is pending: the record that resolves
+// it states whether the change was committed.
 func (m *AppManager) clientCertificatesEvent(ctx context.Context, action string, app *Application, before clientCertificates) *AuditEvent {
 	after := clientCertificatesOf(app)
 	changed := after.changedFields(before)
@@ -258,7 +259,7 @@ func (m *AppManager) clientCertificatesEvent(ctx context.Context, action string,
 		EventType: AuditEventAppEvent,
 		Category:  AuditCategorySecurity,
 		Action:    action,
-		Outcome:   AuditOutcomeSuccess,
+		Outcome:   AuditOutcomePending,
 		Resource:  &AuditResource{Type: "application", ID: app.ClientID},
 		Details:   details,
 	}
@@ -268,33 +269,47 @@ func (m *AppManager) clientCertificatesEvent(ctx context.Context, action string,
 	return event
 }
 
-// recordClientCertificates writes event, when there is one, to the audit
-// sink before the change it records is committed. A credential change is
-// never committed without its event: a sink failure is returned, nothing is
-// written, and a retry writes the event and the change again.
+// recordClientCertificates writes the attempt record event, when there is
+// one, to the audit sink before the change it records is committed. A
+// credential change is never committed without its record: a sink failure is
+// returned, nothing is written, and a retry records the attempt and the change
+// again.
 func (m *AppManager) recordClientCertificates(ctx context.Context, event *AuditEvent) error {
 	if event == nil {
 		return nil
 	}
+	id, err := generateAuditLogID()
+	if err != nil {
+		return &IAMContextError{Message: "the certificate change was not made: its audit event was not recorded", Cause: err}
+	}
+	event.ID = id
 	if err := m.auditLogger.Log(ctx, event); err != nil {
 		return &IAMContextError{Message: "the certificate change was not made: its audit event was not recorded", Cause: err}
 	}
 	return nil
 }
 
-// recordClientCertificatesNotApplied follows a recorded event whose change was
-// then not committed with a failure event naming why, so the chain does not
-// read as if the change had been made. It is best effort: the caller already
-// returns the cause.
-func (m *AppManager) recordClientCertificatesNotApplied(ctx context.Context, event *AuditEvent, cause string) {
+// resolveClientCertificates follows the attempt record event with the record
+// that states its result: the same action and resource, a fresh event ID, the
+// outcome, and the attempt's ID in Details["resolves_event_id"]. A failure
+// names its cause. It is best effort: the change is committed or refused
+// already, and a sink failure here neither undoes it nor reports it failed.
+func (m *AppManager) resolveClientCertificates(ctx context.Context, event *AuditEvent, outcome AuditOutcome, failure string) {
 	if event == nil {
 		return
 	}
-	failed := *event
-	failed.ID = ""
-	failed.Timestamp = time.Now().UTC()
-	failed.Outcome = AuditOutcomeFailure
-	failed.Details = maps.Clone(event.Details)
-	failed.Details["not_applied"] = cause
-	_ = m.auditLogger.Log(ctx, &failed)
+	id, err := generateAuditLogID()
+	if err != nil {
+		return
+	}
+	resolved := *event
+	resolved.ID = id
+	resolved.Timestamp = time.Now().UTC()
+	resolved.Outcome = outcome
+	resolved.Details = maps.Clone(event.Details)
+	resolved.Details["resolves_event_id"] = event.ID
+	if failure != "" {
+		resolved.Details["failure"] = failure
+	}
+	_ = m.auditLogger.Log(context.WithoutCancel(ctx), &resolved)
 }

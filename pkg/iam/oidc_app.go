@@ -273,17 +273,18 @@ func (m *AppManager) registerAppWithClientID(ctx context.Context, tenantID, clie
 		stored := *app
 		beforeWrite(&stored)
 	}
-	// The event of the client's certificates is recorded before the client
-	// is stored, so a client never authenticates with certificates the audit
-	// chain does not name.
+	// The attempt to set the client's certificates is recorded before the
+	// client is stored, so a client never authenticates with certificates
+	// the audit chain does not name; a second record states the result.
 	event := m.clientCertificatesEvent(ctx, auditActionClientCertificatesSet, app, clientCertificates{})
 	if err := m.recordClientCertificates(ctx, event); err != nil {
 		return nil, "", err
 	}
 	if err := m.storage.CreateApp(ctx, app); err != nil {
-		m.recordClientCertificatesNotApplied(ctx, event, "the application was not stored")
+		m.resolveClientCertificates(ctx, event, AuditOutcomeFailure, "the application was not stored")
 		return nil, "", &IAMContextError{Message: "failed to store application", Cause: err}
 	}
+	m.resolveClientCertificates(ctx, event, AuditOutcomeSuccess, "")
 
 	// Return application with plaintext secret (only time it's visible). The
 	// registration token hash never leaves the manager. A client registered to
@@ -467,21 +468,23 @@ func (m *AppManager) replaceAppGuarded(ctx context.Context, clientID string, loo
 			raw, err := json.Marshal(current)
 			return err == nil && bytes.Equal(raw, read)
 		}
-		// A change of the certificates is recorded before it is written: a
-		// sink failure refuses the update, and a retry records it again.
+		// The attempt to change the certificates is recorded before it is
+		// written: a sink failure refuses the update, and a retry records
+		// it again. A second record states the result of each try.
 		event := m.clientCertificatesEvent(ctx, auditActionClientCertificatesChanged, app, certificatesBefore)
 		if err := m.recordClientCertificates(ctx, event); err != nil {
 			return nil, err
 		}
 		won, err := guarded.ReplaceAppIf(ctx, app.TenantID, app.ClientID, unchanged, app)
 		if err != nil {
-			m.recordClientCertificatesNotApplied(ctx, event, "the application was not written")
+			m.resolveClientCertificates(ctx, event, AuditOutcomeFailure, "the application was not written")
 			return nil, &IAMContextError{Message: "failed to update application", Cause: err}
 		}
 		if !won {
-			m.recordClientCertificatesNotApplied(ctx, event, "another change of the application came first")
+			m.resolveClientCertificates(ctx, event, AuditOutcomeFailure, "another change of the application came first")
 			continue
 		}
+		m.resolveClientCertificates(ctx, event, AuditOutcomeSuccess, "")
 		return app, nil
 	}
 	return nil, &AppUpdateConflictError{ClientID: clientID, Tries: appUpdateTries}
