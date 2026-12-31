@@ -123,11 +123,11 @@ sessions uses an IAM users verb, not a session tool.
 
 | Tool | Arguments | Permission | Tenant-scoped |
 |------|-----------|------------|---------------|
-| `quicbaas_iam_session_get` | `session_id` | `user_authfactors:login` | no |
-| `quicbaas_iam_session_list` | `user_id`, `tenant_id` (optional) | `user_authfactors:login` | yes |
-| `quicbaas_iam_session_revoke` | `session_id` | `user_authfactors:login` | no |
-| `quicbaas_iam_session_revoke_all` | `user_id`, `tenant_id` (optional) | `user_authfactors:login` | yes |
-| `quicbaas_iam_session_revoke_others` | `keep_session_id`; `user_id`, `tenant_id` (optional) | `user_authfactors:login` | yes |
+| `quicbaas_iam_session_get` | `session_id` | none; authenticated caller | no |
+| `quicbaas_iam_session_list` | `user_id`, `tenant_id` (optional) | none; authenticated caller | yes |
+| `quicbaas_iam_session_revoke` | `session_id` | none; authenticated caller | no |
+| `quicbaas_iam_session_revoke_all` | `user_id`, `tenant_id` (optional) | none; authenticated caller | yes |
+| `quicbaas_iam_session_revoke_others` | `keep_session_id`; `user_id`, `tenant_id` (optional) | none; authenticated caller | yes |
 | `quicbaas_iam_session_touch` | `session_id` | `users:update` | no |
 
 - `user_id` and `tenant_id` default to the caller. A value naming another user

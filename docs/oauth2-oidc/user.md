@@ -99,11 +99,13 @@ The answer has `"active": false` when the token is expired, revoked or not ours.
 ### Remove access
 
 ```bash
-quicbaas iam session list --user <user-id>
-quicbaas iam session revoke <session-id>
-quicbaas iam session revoke-all --user <user-id>
+quicbaas iam session list --tenant acme
+quicbaas iam session revoke <session-id> --tenant acme
+quicbaas iam session revoke-all --tenant acme
 quicbaas oauth2 client delete "$CLIENT_ID" --tenant acme
 ```
+
+The session commands reach only the sessions of the signed-in user.
 
 Deleting a client stops new tokens. Tokens that it already has stay valid until they
 expire, by default 15 minutes after they were issued.
