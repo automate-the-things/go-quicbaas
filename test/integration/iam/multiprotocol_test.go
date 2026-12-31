@@ -437,6 +437,7 @@ func (c *GRPCClient) CreateUser(ctx context.Context, tenantID, email, name strin
 		TenantId: tenantID,
 		Email:    email,
 		Name:     name,
+		Roles:    fixtureRoles(tenantID),
 	}
 
 	resp, err := c.iamClient.CreateUser(ctx, req)

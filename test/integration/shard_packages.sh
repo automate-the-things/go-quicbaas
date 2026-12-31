@@ -151,6 +151,7 @@ iam_files() {
 			auth_tenant_reader_test.go auth_views_a_test.go \
 			auth_views_d_test.go auth_views_e_test.go \
 			auth_views_r_test.go auth_views_s_test.go \
+			authorization_test.go \
 			daemon_rest_guard_test.go gdpr_by_id_tenant_test.go \
 			gdpr_test.go grpc_unmapped_test.go iam_test.go \
 			multiprotocol_mfa_self_test.go multiprotocol_test.go \
