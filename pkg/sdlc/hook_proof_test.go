@@ -454,6 +454,19 @@ func TestRunner_LintFailureIsSentBack(t *testing.T) {
 	requireSentBack(t, rig, err, "lint failed", "make lint", "x.go:3:1: unused variable")
 }
 
+func TestRunner_LintWithoutAMergeResultIsAudited(t *testing.T) {
+	rig := hookProofRig(t, func(b *ProjectBinding) {
+		b.Hooks = HookConfig{Lint: []string{"make lint"}}
+	})
+	rig.container.baseMissing = true
+	if err := rig.runner.Run(context.Background(), rig.job(t, "make lint")); err == nil {
+		t.Fatal("lint that could not prepare its tree let the run go on")
+	}
+	if audits := strings.Join(rig.auditDetails(auditVerification), "\n"); !strings.Contains(audits, "lint: failed: ") {
+		t.Errorf("the job does not record why lint did not run:\n%s", audits)
+	}
+}
+
 // TestRunner_LintRunsOnTheMergeResult: behind its base, lint and verification
 // each judge a merge result of their own, and both are thrown away.
 func TestRunner_LintRunsOnTheMergeResult(t *testing.T) {
