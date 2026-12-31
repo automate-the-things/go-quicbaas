@@ -223,6 +223,9 @@ func (v *vectorService) writeIndex(key string, index interfaces.VectorIndex, op 
 	if op.delete {
 		return index.Delete(op.id)
 	}
+	// HNSW refuses a duplicate Insert: drop any embedding the ID already has
+	// so an upsert replaces it. A missing ID is not an error here.
+	_ = index.Delete(op.id)
 	return index.Insert(op.id, op.embedding)
 }
 
