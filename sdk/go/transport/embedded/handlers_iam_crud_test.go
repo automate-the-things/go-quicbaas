@@ -21,6 +21,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 	iamsdk "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
 )
 
@@ -155,4 +156,38 @@ func TestEmbeddedIAMTenant_ErrorsReachTheCaller(t *testing.T) {
 	_, err = client.Create(ctx, &iamsdk.CreateTenantRequest{ID: "acme", Name: "acme"})
 	assert.Error(t, err, "a duplicate tenant must be refused")
 	assert.Error(t, client.Delete(ctx, "no-such-tenant"), "an unknown tenant must not delete")
+}
+
+// TestEmbeddedIAMTenant_SystemCallerReachesAnotherTenant asserts that the
+// system tenant reads, updates, deletes and creates a tenant other than its
+// own through the embedded client, as the reach of each verb allows.
+func TestEmbeddedIAMTenant_SystemCallerReachesAnotherTenant(t *testing.T) {
+	client, mgr := newTenantClient(t)
+	host := context.Background()
+	_, err := mgr.CreateTenant(host, iam.CreateTenantOptions{
+		ID: "acme", Name: "acme", Settings: &iam.TenantSettings{MaxUsers: 42, DisplayName: "Old"},
+	})
+	require.NoError(t, err)
+	ctx := tenantctx.WithSystem(host)
+
+	got, err := client.Get(ctx, "acme")
+	require.NoError(t, err, "get")
+	assert.Equal(t, "acme", got.ID)
+
+	updated, err := client.Update(ctx, "acme", &iamsdk.UpdateTenantRequest{DisplayName: "New"})
+	require.NoError(t, err, "update")
+	assert.Equal(t, "New", updated.DisplayName)
+	stored, err := mgr.GetTenant(host, "acme")
+	require.NoError(t, err)
+	assert.Equal(t, "New", stored.Settings.DisplayName)
+
+	created, err := client.Create(ctx, &iamsdk.CreateTenantRequest{ID: "globex", Name: "globex"})
+	require.NoError(t, err, "create")
+	assert.Equal(t, "globex", created.ID)
+	_, err = mgr.GetTenant(host, "globex")
+	require.NoError(t, err, "a created tenant must be stored")
+
+	require.NoError(t, client.Delete(ctx, "acme"), "delete")
+	_, err = mgr.GetTenant(host, "acme")
+	assert.True(t, iam.IsTenantNotFound(err), "a deleted tenant is still stored: err = %v", err)
 }
