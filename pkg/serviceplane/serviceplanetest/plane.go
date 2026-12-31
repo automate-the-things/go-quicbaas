@@ -36,6 +36,7 @@ const KeyID = "serviceplanetest"
 type Launcher struct {
 	mu       sync.Mutex
 	fail     error
+	failHalt error
 	launched []string
 	halted   []string
 	// serving maps the host an instance is served at to its release
@@ -162,6 +163,14 @@ func (l *Launcher) Fail(err error) {
 	l.fail = err
 }
 
+// FailHalt makes every later Halt fail with err, leaving the instance
+// running; nil lets them succeed again.
+func (l *Launcher) FailHalt(err error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.failHalt = err
+}
+
 // Launch records the service as launched, or fails.
 func (l *Launcher) Launch(_ context.Context, svc *serviceplane.Service) error {
 	l.mu.Lock()
@@ -206,6 +215,9 @@ func (l *Launcher) ServingAt(endpoint string) (version string, ok bool) {
 func (l *Launcher) Halt(_ context.Context, svc *serviceplane.Service) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if l.failHalt != nil {
+		return l.failHalt
+	}
 	l.halted = append(l.halted, svc.Tenant+"/"+svc.Name)
 	delete(l.active, instanceKey(svc))
 	delete(l.serving, serviceplane.SlotHost(&svc.Manifest, svc.Slot))

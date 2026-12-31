@@ -179,3 +179,48 @@ func TestRunJob_NodeLostBeyondTheLimit(t *testing.T) {
 		t.Fatal("an instance never launched is marked for its node to halt")
 	}
 }
+
+// TestReconcileJobs_LostNodeReturnsAfterUndeploy returns a lost node once
+// its run failed and the job is undeployed: a halt that fails is reported
+// and tried again at the next tick, and one that succeeds is the last.
+func TestReconcileJobs_LostNodeReturnsAfterUndeploy(t *testing.T) {
+	g := newJobRig(t, jobNode)
+	g.deploy(t, "left", func(j *serviceplane.JobManifest) { j.BackoffLimit = ptr(0) })
+	g.rt.Launcher.Exits(func(*serviceplane.Service, int) serviceplane.ExitStatus { return serviceplane.ExitStatus{} })
+	ctx := context.Background()
+	done := g.startRun("left")
+	waitFor(t, "the node to launch the instance", func() bool {
+		if err := g.plane.ReconcileJobs(ctx); err != nil {
+			t.Fatal(err)
+		}
+		return g.rt.Launcher.Active() == 1
+	})
+	if err := g.placer.DeregisterNode(ctx, jobTenant, jobNode); err != nil {
+		t.Fatal(err)
+	}
+	waitRunFailed(t, done)
+	if err := g.plane.UndeployJob(ctx, jobTenant, "left"); err != nil {
+		t.Fatalf("UndeployJob: %v", err)
+	}
+
+	refused := errors.New("the engine is unavailable")
+	g.rt.Launcher.FailHalt(refused)
+	if err := g.plane.ReconcileJobs(ctx); !errors.Is(err, refused) {
+		t.Fatalf("ReconcileJobs = %v, want the failed halt", err)
+	}
+	if n := g.rt.Launcher.Active(); n != 1 {
+		t.Fatalf("%d instances run after the failed halt, want the lost one", n)
+	}
+	g.rt.Launcher.FailHalt(nil)
+	if err := g.plane.ReconcileJobs(ctx); err != nil {
+		t.Fatalf("ReconcileJobs after the failed halt: %v", err)
+	}
+	if n := g.rt.Launcher.Active(); n != 0 {
+		t.Fatalf("the returned node still runs %d instances", n)
+	}
+	// A halt tried again would fail.
+	g.rt.Launcher.FailHalt(refused)
+	if err := g.plane.ReconcileJobs(ctx); err != nil {
+		t.Fatalf("ReconcileJobs once the lost instance is halted: %v", err)
+	}
+}
