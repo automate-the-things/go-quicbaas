@@ -15,6 +15,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"net/url"
 	"os"
 	"os/exec"
@@ -227,8 +228,9 @@ func (c GitCredentials) Validate() error {
 // HTTPS tokens resolve through the quicbaas SecretsService and reach git via
 // the child environment only; SSH keys stay inside xkms — the xkms SSH SDK's
 // StartConnect serves the key over an ephemeral in-process SSH agent that the
-// system ssh client (driven by git via GIT_SSH_COMMAND) authenticates with,
-// so no private key ever touches disk.
+// system ssh client (driven by git via GIT_SSH_COMMAND) authenticates with.
+// Only the key's public half is in a temporary file during the clone; the
+// private key never touches disk.
 type GitProvisioner struct {
 	// Secrets resolves HTTPS token references. Optional; a clone carrying a
 	// TokenSecretRef fails with GitCredentialError when nil.
@@ -368,6 +370,8 @@ func (p *GitProvisioner) tokenAuth(ctx context.Context, repoURL string, creds Gi
 // known_hosts via the xkms SSH SDK, and returns the child environment
 // (SSH_AUTH_SOCK + GIT_SSH_COMMAND) plus a stop function that syncs
 // first-contact host-key pins back into the store and tears the agent down.
+// The key's public half is in a temporary file until stop runs, so that ssh
+// offers the agent's matching key; the private key never touches disk.
 func (p *GitProvisioner) sshAuth(ctx context.Context, repoURL string, creds GitCredentials) ([]string, func(), error) {
 	endpoint, err := parseGitSSHEndpoint(repoURL)
 	if err != nil {
@@ -405,6 +409,20 @@ func (p *GitProvisioner) sshAuth(ctx context.Context, repoURL string, creds GitC
 		}
 	}
 
+	identityDir, identityFile, err := writeSSHIdentityFile(signer.PublicKey())
+	if err != nil {
+		return nil, nil, &GitCredentialError{
+			Ref:    creds.SSHKey.Name,
+			Reason: "failed to write the ssh public key file",
+			Err:    err,
+		}
+	}
+	removeIdentity := func() {
+		if rmErr := os.RemoveAll(identityDir); rmErr != nil && p.Logger != nil {
+			p.Logger.Warnf("git ssh public key file removal failed: %v", rmErr)
+		}
+	}
+
 	session, err := xkmsssh.StartConnect(ctx, xkmsssh.ConnectOptions{
 		Host:                  endpoint.host,
 		Port:                  endpoint.port,
@@ -416,6 +434,7 @@ func (p *GitProvisioner) sshAuth(ctx context.Context, repoURL string, creds GitC
 		StrictHostKeyChecking: "accept-new",
 	})
 	if err != nil {
+		removeIdentity()
 		return nil, nil, &GitCredentialError{
 			Ref:    creds.SSHKey.Name,
 			Reason: "failed to start ssh agent session",
@@ -424,7 +443,7 @@ func (p *GitProvisioner) sshAuth(ctx context.Context, repoURL string, creds GitC
 	}
 
 	env := append(append([]string(nil), session.Env...),
-		"GIT_SSH_COMMAND="+buildGitSSHCommand(session.KnownHostsFile()))
+		"GIT_SSH_COMMAND="+buildGitSSHCommand(session.KnownHostsFile(), identityFile))
 	stop := func() {
 		// Pin any first-contact host key the clone accepted, then stop the
 		// agent and remove its temp artifacts. Sync failures only lose the
@@ -436,6 +455,7 @@ func (p *GitProvisioner) sshAuth(ctx context.Context, repoURL string, creds GitC
 			p.Logger.Warnf("git ssh host-key pin sync failed: %v", syncErr)
 		}
 		p.reportAgentShutdown("git ssh session", report)
+		removeIdentity()
 	}
 	return env, stop, nil
 }
@@ -493,11 +513,28 @@ func gitCloneArgs(repoURL, branch, dir string) []string {
 
 // buildGitSSHCommand renders the GIT_SSH_COMMAND value that points git's ssh
 // invocations at the ephemeral agent's seeded known_hosts file. BatchMode
-// forbids every interactive prompt so a background clone can never hang, and
-// IdentitiesOnly pins authentication to the agent-served xkms key.
-func buildGitSSHCommand(knownHostsFile string) string {
+// forbids every interactive prompt so a background clone can never hang. -i
+// names the public half of the agent-served xkms key, and IdentitiesOnly
+// limits ssh to that key.
+func buildGitSSHCommand(knownHostsFile, identityFile string) string {
 	return "ssh -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new" +
-		" -o UserKnownHostsFile=" + shellSingleQuote(knownHostsFile)
+		" -o UserKnownHostsFile=" + shellSingleQuote(knownHostsFile) +
+		" -i " + shellSingleQuote(identityFile)
+}
+
+// writeSSHIdentityFile writes the public half of key to identity.pub in a new
+// directory and returns the directory and the file. ssh offers the agent's
+// matching key when -i names this file.
+func writeSSHIdentityFile(key ssh.PublicKey) (dir, file string, err error) {
+	dir, err = os.MkdirTemp("", "git-ssh-")
+	if err != nil {
+		return "", "", err
+	}
+	file = filepath.Join(dir, "identity.pub")
+	if err := os.WriteFile(file, ssh.MarshalAuthorizedKey(key), 0o600); err != nil {
+		return "", "", errors.Join(err, os.RemoveAll(dir))
+	}
+	return dir, file, nil
 }
 
 // shellSingleQuote quotes s for POSIX shell word splitting (GIT_SSH_COMMAND

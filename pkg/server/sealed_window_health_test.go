@@ -19,6 +19,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"net"
 	"os"
 	"path/filepath"
 	"testing"
@@ -61,8 +62,14 @@ func TestSealedBoot_GRPCServesQuicBaaSHealth(t *testing.T) {
 
 	socket := cfg.Server.Unix.Socket
 	sdkWaitFor(t, startErr, "the sealed-window unix gRPC listener", func() bool {
-		_, statErr := os.Stat(socket)
-		return statErr == nil
+		// The socket file exists once the listener is bound, a moment before
+		// it listens; only an accepted connection shows that it serves.
+		probe, dialErr := net.DialTimeout("unix", socket, time.Second)
+		if dialErr != nil {
+			return false
+		}
+		_ = probe.Close()
+		return true
 	})
 	require.Nil(t, srv.GetQRDBNodeClient(), "the node must still be sealed")
 
