@@ -302,7 +302,7 @@ func TestIs(t *testing.T) {
 		{
 			// Wrap RECLASSIFIES: the result reports the caller's code, and the
 			// inner classification stays reachable only through Unwrap
-			// (go-qrdb#187, owner-ruled 2026-09-02).
+			// (go-qrdb#187).
 			name: "wrapped error reports the caller's code",
 			err:  Wrap(notFoundError, ErrStorage, "outer"),
 			code: ErrStorage,

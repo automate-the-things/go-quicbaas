@@ -15,10 +15,9 @@
 // the gRPC PEP table (pkg/api/grpc/authz_mapping.go grpcMethodPermissions)
 // maps to a qrdb permission carries the matching
 // option (qrdb.v1.permission) = "resource:action" method option. The
-// annotation is what qrdb's unified-server reflection interceptor enforces
-// (Phase 6 of plans/unified-api-server-2026-08-14.md); the Go table stays the
-// authoritative source until a later wave deletes it, so this tool is kept
-// under scripts/ to re-run whenever the table changes.
+// annotation is what qrdb's unified-server reflection interceptor enforces;
+// the Go table is the authoritative source, so re-run this tool whenever the
+// table changes.
 //
 // Methods absent from the table are left unannotated on purpose: public
 // methods (publicGRPCMethods) mirror qrdb's own posture where Health-style
