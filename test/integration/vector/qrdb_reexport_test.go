@@ -8,6 +8,7 @@ package vector
 import (
 	"context"
 	"crypto/tls"
+	"errors"
 	"strconv"
 	"testing"
 	"time"
@@ -37,6 +38,37 @@ const (
 type reexportCaller struct {
 	ctx context.Context
 	vc  quicbaas.QRDBVectorClient
+	reexportErrors
+}
+
+// reexportErrors matches the typed errors a transport answers with: for a
+// namespace that does not exist, for a vector that does not exist, and for a
+// caller without the permission.
+type reexportErrors struct {
+	noNamespace, noVector, refused func(error) bool
+}
+
+var (
+	// REST, QUIC and MCP calls ride this SDK's transport and carry its errors.
+	sdkTransportErrors = reexportErrors{
+		noNamespace: sdkerrors.IsNotFound, noVector: sdkerrors.IsNotFound, refused: sdkerrors.IsForbidden,
+	}
+	// gRPC and the Unix socket use go-qrdb's client and carry its errors.
+	grpcErrors = reexportErrors{
+		noNamespace: isError[*quicbaas.QRDBKeyNotFoundError], noVector: isError[*quicbaas.QRDBKeyNotFoundError],
+		refused: func(err error) bool { return status.Code(err) == codes.PermissionDenied },
+	}
+	// The embedded client has no login, so nothing is refused for want of a
+	// permission.
+	embeddedErrors = reexportErrors{
+		noNamespace: isError[*quicbaas.QRDBNamespaceNotFoundError], noVector: isError[*quicbaas.QRDBVectorNotFoundError],
+	}
+)
+
+// isError reports whether err is, or wraps, an E.
+func isError[E error](err error) bool {
+	var target E
+	return errors.As(err, &target)
 }
 
 // reexportTenant is a tenant of the cluster with the bearers of two of its
@@ -75,12 +107,13 @@ func networkCallers(ctx context.Context, t *testing.T, bearer string) map[string
 		address string
 		tls     *tls.Config
 		opts    []quicbaas.Option
+		errors  reexportErrors
 	}{
-		"REST": {helpers.GetRESTEndpoints()[0], tlsCfg, []quicbaas.Option{quicbaas.WithREST()}},
-		"gRPC": {helpers.GetClusterEndpoints()[0], tlsCfg, nil},
-		"QUIC": {helpers.GetQUICEndpoints()[0], helpers.QUICTLSConfig(tlsCfg), []quicbaas.Option{quicbaas.WithQUIC()}},
-		"MCP":  {helpers.GetMCPEndpoints()[0], tlsCfg, []quicbaas.Option{quicbaas.WithMCP()}},
-		"Unix": {"unix://" + socket, unixCfg, []quicbaas.Option{quicbaas.WithUnix(socket)}},
+		"REST": {helpers.GetRESTEndpoints()[0], tlsCfg, []quicbaas.Option{quicbaas.WithREST()}, sdkTransportErrors},
+		"gRPC": {helpers.GetClusterEndpoints()[0], tlsCfg, nil, grpcErrors},
+		"QUIC": {helpers.GetQUICEndpoints()[0], helpers.QUICTLSConfig(tlsCfg), []quicbaas.Option{quicbaas.WithQUIC()}, sdkTransportErrors},
+		"MCP":  {helpers.GetMCPEndpoints()[0], tlsCfg, []quicbaas.Option{quicbaas.WithMCP()}, sdkTransportErrors},
+		"Unix": {"unix://" + socket, unixCfg, []quicbaas.Option{quicbaas.WithUnix(socket)}, grpcErrors},
 	} {
 		client, err := quicbaas.NewClient(target.address, append(target.opts,
 			quicbaas.WithTLSConfig(target.tls), quicbaas.WithAuthToken(bearer), quicbaas.WithTimeout(reexportCallTimeout))...)
@@ -88,7 +121,7 @@ func networkCallers(ctx context.Context, t *testing.T, bearer string) map[string
 		t.Cleanup(func() { _ = client.Close() })
 		vc, err := client.Search().QRDBVector()
 		require.NoError(t, err, "%s vector client", name)
-		callers[name] = reexportCaller{ctx: ctx, vc: vc}
+		callers[name] = reexportCaller{ctx: ctx, vc: vc, reexportErrors: target.errors}
 	}
 	return callers
 }
@@ -127,7 +160,7 @@ func embeddedCallers(ctx context.Context, t *testing.T, tenantIDs ...string) []r
 	for _, id := range tenantIDs {
 		_, err := tenants.CreateTenant(sys, iam.CreateTenantOptions{ID: id, Name: id})
 		require.NoError(t, err, "create tenant %s", id)
-		callers = append(callers, reexportCaller{ctx: transport.ContextWithTenant(ctx, id), vc: vc})
+		callers = append(callers, reexportCaller{ctx: transport.ContextWithTenant(ctx, id), vc: vc, reexportErrors: embeddedErrors})
 	}
 	return callers
 }
@@ -227,7 +260,7 @@ func TestQRDBVectorReexport_SixTransports(t *testing.T) {
 			_, err = c.vc.DeleteNamespace(c.ctx, &quicbaas.QRDBDeleteNamespaceRequest{Namespace: ns})
 			require.NoError(t, err, "delete the namespace")
 			_, err = c.vc.GetNamespaceInfo(c.ctx, &quicbaas.QRDBGetNamespaceInfoRequest{Namespace: ns})
-			require.Error(t, err, "a deleted namespace has no info")
+			requireAnswer(t, c.noNamespace, err, "info of the deleted namespace")
 		})
 	}
 }
@@ -251,16 +284,16 @@ func TestQRDBVectorReexport_OtherTenantNotFound(t *testing.T) {
 			owner.upsert(t, ns, 1, []float32{1, 0, 0}, "a")
 
 			_, err := other.vc.GetNamespaceInfo(other.ctx, &quicbaas.QRDBGetNamespaceInfoRequest{Namespace: ns})
-			requireNotFound(t, err, "namespace info")
+			requireAnswer(t, other.noNamespace, err, "namespace info")
 			_, err = other.vc.GetVector(other.ctx, &quicbaas.QRDBGetVectorRequest{Namespace: ns, ID: 1})
-			requireNotFound(t, err, "get vector")
+			requireAnswer(t, other.noVector, err, "get vector")
 			list, err := other.vc.ListNamespaces(other.ctx, &quicbaas.QRDBListNamespacesRequest{})
 			require.NoError(t, err)
 			for _, info := range list.Namespaces {
 				require.NotEqual(t, ns, info.Namespace, "the other tenant lists the namespace")
 			}
 			_, err = other.vc.DeleteNamespace(other.ctx, &quicbaas.QRDBDeleteNamespaceRequest{Namespace: ns})
-			requireNotFound(t, err, "delete namespace")
+			requireAnswer(t, other.noNamespace, err, "delete namespace")
 
 			got, err := owner.vc.GetVector(owner.ctx, &quicbaas.QRDBGetVectorRequest{Namespace: ns, ID: 1, IncludeVector: true})
 			require.NoError(t, err, "the owner still reads its vector")
@@ -290,17 +323,17 @@ func TestQRDBVectorReexport_WithoutPermissionRefused(t *testing.T) {
 				Namespace: ns + "-2", Dimension: 3,
 				DistanceMetric: string(quicbaas.QRDBDistanceCosine), IndexType: string(quicbaas.QRDBIndexHNSW),
 			})
-			requireRefused(t, err, "create namespace")
+			requireAnswer(t, c.refused, err, "create namespace")
 			_, err = c.vc.UpsertVector(c.ctx, &quicbaas.QRDBUpsertVectorRequest{Namespace: ns, ID: 1, Vector: []float32{0, 0, 1}})
-			requireRefused(t, err, "upsert")
+			requireAnswer(t, c.refused, err, "upsert")
 			_, err = c.vc.GetVector(c.ctx, &quicbaas.QRDBGetVectorRequest{Namespace: ns, ID: 1})
-			requireRefused(t, err, "get vector")
+			requireAnswer(t, c.refused, err, "get vector")
 			_, err = c.vc.SearchSimilar(c.ctx, &quicbaas.QRDBSearchSimilarRequest{Namespace: ns, QueryVector: []float32{1, 0, 0}, K: 1})
-			requireRefused(t, err, "search similar")
+			requireAnswer(t, c.refused, err, "search similar")
 			_, err = c.vc.RebuildIndex(c.ctx, &quicbaas.QRDBRebuildIndexRequest{Namespace: ns})
-			requireRefused(t, err, "rebuild index")
+			requireAnswer(t, c.refused, err, "rebuild index")
 			_, err = c.vc.DeleteNamespace(c.ctx, &quicbaas.QRDBDeleteNamespaceRequest{Namespace: ns})
-			requireRefused(t, err, "delete namespace")
+			requireAnswer(t, c.refused, err, "delete namespace")
 
 			got, err := operator.vc.GetVector(operator.ctx, &quicbaas.QRDBGetVectorRequest{Namespace: ns, ID: 1, IncludeVector: true})
 			require.NoError(t, err)
@@ -309,19 +342,9 @@ func TestQRDBVectorReexport_WithoutPermissionRefused(t *testing.T) {
 	}
 }
 
-// requireNotFound requires the answer a caller gets for a namespace that does
-// not exist, which is not an authorization refusal.
-func requireNotFound(t *testing.T, err error, call string) {
+// requireAnswer requires call to fail with the typed error that want matches.
+func requireAnswer(t *testing.T, want func(error) bool, err error, call string) {
 	t.Helper()
 	require.Error(t, err, call)
-	require.True(t, sdkerrors.IsNotFound(err) || status.Code(err) == codes.NotFound,
-		"%s: want not found, got %T: %v", call, err, err)
-}
-
-// requireRefused requires an authorization refusal of an authenticated caller.
-func requireRefused(t *testing.T, err error, call string) {
-	t.Helper()
-	require.Error(t, err, call)
-	require.True(t, sdkerrors.IsForbidden(err) || status.Code(err) == codes.PermissionDenied,
-		"%s: want permission denied, got %T: %v", call, err, err)
+	require.True(t, want(err), "%s: got %T: %v", call, err, err)
 }
