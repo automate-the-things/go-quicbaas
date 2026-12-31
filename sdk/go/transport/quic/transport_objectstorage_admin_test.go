@@ -41,13 +41,13 @@ func osAdminQUICCases() []osAdminQUICCase {
 			verb: "CreateBackend",
 			call: func(ctx context.Context, c osadmin.Client) (interface{}, error) {
 				return c.CreateBackend(ctx, &osadmin.CreateBackendRequest{
-					Name: "primary", Type: osadmin.BackendTypeMinio, Tier: osadmin.StorageTierWarm,
+					Name: "primary", Type: osadmin.BackendTypeS3, Tier: osadmin.StorageTierWarm,
 					Config: map[string]string{"bucket": "objects"}, Enabled: true,
 				})
 			},
 			httpMethod: http.MethodPost, path: "/api/v1/admin/object-backends",
 			body: map[string]interface{}{
-				"name": "primary", "type": "minio", "tier": "warm",
+				"name": "primary", "type": "s3", "tier": "warm",
 				"config": map[string]interface{}{"bucket": "objects"}, "enabled": true,
 			},
 			status: http.StatusCreated,

@@ -112,6 +112,11 @@ func (h *orchestratorHandler) handleRequest(ctx context.Context, service, method
 		"ListFleetPlacementConsents":   h.handleListFleetPlacementConsents,
 		"AnswerFleetPlacementConsent":  h.handleAnswerFleetPlacementConsent,
 		"ListFleetPlacementActuations": h.handleListFleetPlacementActuations,
+
+		"DeclareFleetNode":           h.handleDeclareFleetNode,
+		"GetFleetNodeDeclaration":    h.handleGetFleetNodeDeclaration,
+		"ListFleetNodeDeclarations":  h.handleListFleetNodeDeclarations,
+		"DeleteFleetNodeDeclaration": h.handleDeleteFleetNodeDeclaration,
 	}
 
 	handler, ok := handlers[method]

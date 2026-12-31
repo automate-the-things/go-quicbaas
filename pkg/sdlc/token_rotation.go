@@ -353,21 +353,19 @@ func (r *TokenRotator) Rotate(ctx context.Context, spec TokenRotationSpec) (*Rot
 		return nil, err
 	}
 	// THE MINT RESPONSE IS VALIDATED BEFORE ANYTHING DEPENDS ON IT, and a
-	// DIVERGENT NAME IS A CONTRACT VIOLATION, not an input (ruled
-	// 2026-08-23). Every recovery decision downstream compares stored
-	// metadata against the intent's REQUESTED name; a forge answering a
-	// different name would make a committed store write look uncommitted —
-	// the requested name revoked as a 404, the intent discharged, the real
-	// credential current and untracked. Rather than absorbing the rename
+	// DIVERGENT NAME IS A CONTRACT VIOLATION, not an input. Every recovery
+	// decision downstream compares stored metadata against the intent's
+	// REQUESTED name; a forge answering a different name would make a
+	// committed store write look uncommitted — the requested name revoked as
+	// a 404, the intent discharged, the real credential current and untracked. Rather than absorbing the rename
 	// into the recorded identity, it is REFUSED: RotationTokenName is
 	// deterministic by contract precisely so every party can recompute the
 	// name, and a forge that renames breaks that contract deliberately or
 	// not at all. The returned token is revoked here — the one moment its
 	// actual name is in hand — with the intent REPOINTED AT THAT NAME
-	// FIRST (review 974): the quiet revoke this once was discarded its
-	// failure while the durable intent named only the requested token, so
-	// a failed revoke left the real credential live with recovery hunting
-	// a name the forge never knew. An empty returned name is
+	// FIRST: with the durable intent naming only the requested token, a
+	// failed revoke would leave the real credential live and recovery
+	// hunting a name the forge never knew. An empty returned name is
 	// refused INDEPENDENTLY of the equality (defense in depth: an identity
 	// nothing can later revoke by name must never be recorded), and nil /
 	// empty-secret answers are the (nil, nil) class — claims of success
@@ -376,20 +374,18 @@ func (r *TokenRotator) Rotate(ctx context.Context, spec TokenRotationSpec) (*Rot
 	// prefixes it, so the equality can never hold vacuously.
 	if minted != nil {
 		// THE ENCLAVE DIES WITH THIS CALL, on every path — the adapter
-		// handed us the secret in the stack-owned secure buffer (#97
-		// rotation slice); Destroy wipes and releases the mlocked pages,
-		// and nothing may outlive the rotation that minted it. The store
-		// receives its own copy below (its custody: #97's remaining
-		// checklist), and every other use is a borrowed view into the
-		// enclave under a no-retain contract.
+		// handed us the secret in the stack-owned secure buffer; Destroy
+		// wipes and releases the mlocked pages, and nothing may outlive the
+		// rotation that minted it. The store takes its own copy below, and
+		// every other use is a borrowed view into the enclave under a
+		// no-retain contract.
 		defer minted.Secret.Destroy()
 	}
 	// THE MALFORMED-MINT ARMS, enumerated (extend HERE when MintedToken
 	// gains a field): nil response; nil secure buffer; empty secret; empty
 	// name; divergent name. The nil-buffer arm is EXPLICIT even though the
 	// buffer's methods are nil-receiver-safe by contract — a refusal this
-	// load-bearing must not rest on a library's defensive nil checks
-	// (review 995).
+	// load-bearing must not rest on a library's defensive nil checks.
 	if minted == nil || minted.Secret == nil || minted.Secret.Size() == 0 ||
 		minted.Name == "" || minted.Name != name {
 		mintErr := newMintResponseError(name, minted)
@@ -439,12 +435,11 @@ func (r *TokenRotator) Rotate(ctx context.Context, spec TokenRotationSpec) (*Rot
 		return nil, err
 	}
 
-	// THE STORE RECEIVES A BORROWED VIEW into the enclave, not a copy
-	// (review 991): every backend commits by copy — the memory backend
-	// deep-copies, the KV and encrypted backends marshal synchronously —
-	// so no callee retains the view past the call, and the one plaintext
-	// copy that used to sit unwiped in our heap no longer exists. The
-	// real-manager first-rotation test is the proof: it reads the secret
+	// THE STORE RECEIVES A BORROWED VIEW into the enclave, not a copy: every
+	// backend commits by copy — the memory backend deep-copies, the
+	// KV and encrypted backends marshal synchronously — so no callee retains
+	// the view past the call, and no unwiped plaintext copy sits in our heap.
+	// The real-manager first-rotation test is the proof: it reads the secret
 	// back AFTER the enclave died, which only works if the store took its
 	// own copy. TokenSecretStore.Store carries the copy-on-store contract.
 	if err := r.store.Store(ctx, spec.SecretPath,
@@ -455,11 +450,10 @@ func (r *TokenRotator) Rotate(ctx context.Context, spec TokenRotationSpec) (*Rot
 			metadataTokenName:    minted.Name,
 		}); err != nil {
 		// AN ERROR RETURN DOES NOT PROVE THE WRITE DID NOT COMMIT: a timeout
-		// can fire after the backend applied it, and this path once cleared
-		// the staging marker AND revoked the replacement on the strength of
-		// that error — in the committed world that left a revoked,
-		// unverified credential in force with a record claiming nothing was
-		// in flight. Recovery state is cleared only on an OBSERVED store
+		// can fire after the backend applied it. Clearing the staging marker
+		// and revoking the replacement on the strength of that error would, in
+		// the committed world, leave a revoked, unverified credential in force
+		// with a record claiming nothing is in flight. Recovery state is cleared only on an OBSERVED store
 		// state, never on an error return: the marker stands, nothing is
 		// revoked, rotation refuses until RecoverOrphan reads the store and
 		// resolves which world this is — replacement present means the write
@@ -472,19 +466,15 @@ func (r *TokenRotator) Rotate(ctx context.Context, spec TokenRotationSpec) (*Rot
 	// VERIFY AS THE NEW TOKEN. Verifying with the credential that just minted
 	// it would prove the minting worked, not that the replacement functions.
 	//
-	// The byte view handed to VerifyToken is OUR copy and is wiped when the
-	// call returns (VerifyToken's contract is no-retain). minted.Secret
-	// itself is an immutable string the mint surface returns today; its
-	// custody — like the Store write above — is the go-quicbaas#97
-	// secure-buffer umbrella, not this seam.
-	// The borrowed view points INTO the enclave: no heap copy exists at
-	// this boundary, and the deferred Destroy registered at the mint covers
-	// every exit — panicking adapters included (reviews 977/982/984).
+	// The byte view handed to VerifyToken points INTO the enclave: no heap
+	// copy exists at this boundary, VerifyToken's contract is no-retain, and
+	// the deferred Destroy registered at the mint covers every exit —
+	// panicking adapters included.
 	//secure:unborrowed injected-interface VerifyToken accepts only a byte slice and does not retain it past the call.
 	identity, verifyErr := r.lifecycle.VerifyToken(ctx, minted.Secret.Bytes())
 	if verifyErr == nil && identity == nil {
 		// (nil, nil) is an adapter answering nothing while claiming success.
-		// Dereferencing it crashed the rotation worker AFTER the replacement
+		// Dereferencing it would crash the rotation worker AFTER the replacement
 		// was persisted — a partial rotation with no error to recover from.
 		// It is the same class as a failed verification and takes the same
 		// rollback path.
@@ -1207,7 +1197,7 @@ const (
 	MintRefusalEmptyName
 
 	// MintRefusalDivergentName is a response named other than requested —
-	// the deterministic-naming contract violation (ruled 2026-08-23).
+	// the deterministic-naming contract violation.
 	MintRefusalDivergentName
 )
 
