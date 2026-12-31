@@ -25,6 +25,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/notify"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/sdlc"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
 // =============================================================================
@@ -203,7 +204,8 @@ func (s *Server) startSDLCFirstResponders(attention sdlc.AttentionLister) error 
 }
 
 // runSDLCFirstResponders runs each tenant's responder on its own goroutine
-// until stopSDLCFirstResponders. Each sweeps at once, then on its interval.
+// until stopSDLCFirstResponders. Each sweeps at once, then on its interval, in
+// a context that names its tenant: the task service refuses a call without one.
 func (s *Server) runSDLCFirstResponders(responders map[string]*sdlc.FirstResponder) {
 	ctx, stop := context.WithCancel(context.Background())
 	loop := &sdlcFirstResponders{stop: stop}
@@ -211,7 +213,7 @@ func (s *Server) runSDLCFirstResponders(responders map[string]*sdlc.FirstRespond
 		loop.wg.Add(1)
 		go func() {
 			defer loop.wg.Done()
-			_ = responder.Run(ctx, tenantID)
+			_ = responder.Run(orchestration.ContextWithTenant(tenantctx.WithTenant(ctx, tenantID), tenantID), tenantID)
 		}()
 	}
 	s.sdlcFirstResponders = loop
