@@ -23,6 +23,11 @@ Who creates a private key is in
 
 Every network listener requires TLS 1.3. There is no key that turns TLS off.
 
+The minimum holds for outbound connections too: a model provider, identity
+provider, forge or registry without TLS 1.3 is refused. The error reads
+`<host> does not speak TLS 1.3`, and in Go is a `*transport.PeerTLSVersionError`
+(`sdk/go/transport`). Put a TLS 1.3 proxy in front of such a server.
+
 | Channel | Listener keys | Certificate keys |
 |---------|-------------|----------------------|
 | REST, and QUIC (HTTP/3) on the same port | `server.rest.port` (default 8443), `server.rest.bind_address` | `security.tls_*` |

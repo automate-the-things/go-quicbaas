@@ -969,7 +969,8 @@ func (p *labelPass) surfaceTerminal(ctx context.Context, issue ForgeIssue, task 
 // outcome table maps both `completed` and `runner_parked` to OutcomeSilent,
 // because in both cases the moment that caused the conclusion already wrote
 // whatever the forge needed — and that is the only thing they have in common.
-// `completed` means the pull request merged; `runner_parked` means the worker
+// `completed` means the pull request merged, or was left open for a person by
+// the binding's autonomy tier (settleCompleted); `runner_parked` means the worker
 // stopped and posted its own park comment, under the very marker the conclusion
 // seam would have used, so the task is BLOCKED and waiting on a person.
 //
@@ -986,8 +987,7 @@ func (p *labelPass) settleSilent(ctx context.Context, finding LabelReconcileFind
 	task *orchestration.Task, reason orchestration.TaskConclusionReason) LabelReconcileFinding {
 	switch reason {
 	case orchestration.TaskConcludedCompleted:
-		return p.settleLabels(ctx, finding, issue, LabelMerged,
-			"the task completed and the issue was still claiming live work")
+		return p.settleCompleted(ctx, finding, issue, task)
 
 	case orchestration.TaskConcludedRunnerParked:
 		// FAIL-CLOSED ON AN INCOHERENT RECORD. The park label is read off
@@ -1020,6 +1020,68 @@ func taskStatus(task *orchestration.Task) orchestration.TaskStatus {
 		return ""
 	}
 	return task.Status
+}
+
+// settleCompleted settles the issue of a task whose work was accepted.
+//
+// ACCEPTED IS NOT ALWAYS MERGED. Under an autonomy tier below merge the task
+// completes with its reviewed pull request open, and `merged` on that issue
+// would close a question a person still has to answer. So a delivery that does
+// not record its merge has its pull request read from the forge, and only one
+// that is open there settles on the in-review label. Once a person has merged
+// it, the same read settles the issue on `merged`.
+func (p *labelPass) settleCompleted(ctx context.Context, finding LabelReconcileFinding, issue ForgeIssue,
+	task *orchestration.Task) LabelReconcileFinding {
+	open, err := p.pullRequestOpen(ctx, task)
+	if err != nil {
+		return p.deferFinding(finding, err)
+	}
+	if open {
+		return p.settleLabels(ctx, finding, issue, LabelInReview,
+			"the task completed with its reviewed pull request left open for a person to merge")
+	}
+	return p.settleLabels(ctx, finding, issue, LabelMerged,
+		"the task completed and the issue was still claiming live work")
+}
+
+// pullRequestOpen reports whether the task's pull request is still open on the
+// forge. A task with no delivery, no pull request or a recorded merge costs no
+// forge read.
+func (p *labelPass) pullRequestOpen(ctx context.Context, task *orchestration.Task) (bool, error) {
+	if task == nil {
+		return false, nil
+	}
+	delivery, err := p.reconciler.hooks.deliveries.GetDelivery(ctx, p.tenantID, task.ID)
+	if errors.Is(err, ErrNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if !delivery.PullRequest.Opened() || delivery.PullRequest.State == PullRequestMerged {
+		return false, nil
+	}
+	if err := p.reconciler.pacer.Pace(ctx); err != nil {
+		return false, err
+	}
+	pr, err := p.forge.GetPullRequest(ctx, p.repo, delivery.PullRequest.Number)
+	if err != nil {
+		return false, &LabelReconcileForgeError{Repo: p.repo.String(), Operation: "GetPullRequest", Cause: err}
+	}
+	return pr != nil && !pr.Merged && !strings.EqualFold(pr.State, "closed"), nil
+}
+
+// landed reports whether the task's current attempt records its merge. An
+// earlier attempt's record says nothing about the one that is running.
+func (p *labelPass) landed(ctx context.Context, task *orchestration.Task) (bool, error) {
+	delivery, err := p.reconciler.hooks.deliveries.GetDelivery(ctx, p.tenantID, task.ID)
+	if errors.Is(err, ErrNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return delivery.Attempt == task.Attempts && delivery.PullRequest.State == PullRequestMerged, nil
 }
 
 // surfaceOrphan settles a claiming issue with no task record at all.
@@ -1166,6 +1228,19 @@ func (p *labelPass) restoreHandover(ctx context.Context, number int, task *orche
 		return finding
 	}
 	finding = p.finding(number, fresh)
+
+	// A LIVE TASK WHOSE PULL REQUEST HAS LANDED CLAIMS NOTHING. Its issue says
+	// merged and is right: the job is past the merge, and under the production
+	// tier it may wait there for days.
+	merged, err := p.landed(ctx, fresh)
+	if err != nil {
+		return p.deferFinding(finding, err)
+	}
+	if merged {
+		finding.Verdict = LabelReconcileConsistent
+		finding.Evidence = "the task's pull request has merged and its job is past the merge; no hand-over was lost"
+		return finding
+	}
 
 	if err := p.reconciler.pacer.Pace(ctx); err != nil {
 		return p.deferFinding(finding, err)
