@@ -188,8 +188,8 @@ func TestAppClientValidation(t *testing.T) {
 	base := setupTestCluster(t)
 	defer base.Close()
 	// The test creates its own tenant as the system admin and works inside it,
-	// so the app calls go as the system admin acting in the URL's tenant;
-	// validate-client names no tenant and goes as the system admin.
+	// so the app calls go as the system admin acting in the URL's tenant, and
+	// validate-client names that tenant in its body.
 	cluster := base.asSystemAdmin()
 
 	tenantID := sharedTenantForTests(t, cluster, "app")
@@ -210,6 +210,7 @@ func TestAppClientValidation(t *testing.T) {
 		name         string
 		clientID     string
 		clientSecret string
+		noTenant     bool
 		expectError  bool
 	}{
 		{
@@ -217,6 +218,13 @@ func TestAppClientValidation(t *testing.T) {
 			clientID:     app.ClientID,
 			clientSecret: app.ClientSecret,
 			expectError:  false,
+		},
+		{
+			name:         "Valid credentials, tenant not named",
+			clientID:     app.ClientID,
+			clientSecret: app.ClientSecret,
+			noTenant:     true,
+			expectError:  true,
 		},
 		{
 			name:         "Invalid client ID",
@@ -249,6 +257,9 @@ func TestAppClientValidation(t *testing.T) {
 			validateReq := map[string]interface{}{
 				"client_id":     tt.clientID,
 				"client_secret": tt.clientSecret,
+			}
+			if !tt.noTenant {
+				validateReq["tenant_id"] = tenantID
 			}
 
 			var result map[string]interface{}
