@@ -12,6 +12,12 @@ locals {
   private_key_path = var.tls_private_key_path != null ? var.tls_private_key_path : "${local.config_dir}/server.key"
   ca_path          = var.tls_ca_path != null ? var.tls_ca_path : "${local.config_dir}/ca.crt"
 
+  # A node number makes the node a member of a cluster; its own entry of the
+  # member list is the address it advertises.
+  cluster           = var.node_id != null
+  raft_address      = local.cluster ? lookup(var.members, tostring(var.node_id), "") : ""
+  raft_tls_supplied = var.raft_tls_certificate_path != null
+
   config_yaml = templatefile("${path.module}/templates/config.yaml.tftpl", {
     host             = var.host
     sealed_bind_host = var.sealed_bind_host
@@ -25,6 +31,17 @@ locals {
     certificate_path = local.certificate_path
     private_key_path = local.private_key_path
     ca_path          = local.ca_path
+    cluster          = local.cluster
+    node_id          = var.node_id
+    deployment_id    = var.deployment_id
+    raft_address     = local.raft_address
+    join             = var.join
+    join_addresses   = [for id, address in var.members : "${id}=${address}"]
+    identities       = [for id, identity in var.member_identities : "${id}=${identity}"]
+    raft_tls         = local.raft_tls_supplied
+    raft_cert_path   = var.raft_tls_certificate_path
+    raft_key_path    = var.raft_tls_private_key_path
+    raft_ca_path     = var.raft_tls_ca_path
   })
 
   # The files with no secret in them, by path. Null contents: not placed.

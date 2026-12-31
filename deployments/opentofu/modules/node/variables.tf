@@ -161,3 +161,140 @@ variable "seed_base64" {
     error_message = "seed_base64 must be the seed file in standard base64 and not empty."
   }
 }
+
+# Cluster membership. Without node_id the node is standalone and none of these
+# is rendered. Every node of a cluster gets the same members and
+# member_identities; the module decides nothing about who founds the cluster.
+
+variable "node_id" {
+  description = "This node's number in the cluster (raft.node_id), a key of members. Setting it renders server.mode: cluster."
+  type        = number
+  default     = null
+
+  validation {
+    condition     = var.node_id == null || try(var.node_id >= 1 && floor(var.node_id) == var.node_id, false)
+    error_message = "node_id must be a whole number from 1."
+  }
+
+  validation {
+    condition     = var.node_id == null ? length(var.members) == 0 : try(contains(keys(var.members), tostring(var.node_id)), false)
+    error_message = "node_id must be a key of members, which is set together with it: every node is in the one member list."
+  }
+}
+
+variable "deployment_id" {
+  description = "Number shared by every node of one cluster, which keeps it apart from other clusters on the same network (raft.deployment_id). Set with node_id."
+  type        = number
+  default     = null
+
+  validation {
+    condition     = var.deployment_id == null || try(var.deployment_id >= 1 && floor(var.deployment_id) == var.deployment_id, false)
+    error_message = "deployment_id must be a whole number from 1."
+  }
+
+  validation {
+    condition     = (var.deployment_id == null) == (var.node_id == null)
+    error_message = "deployment_id and node_id are set together."
+  }
+}
+
+variable "members" {
+  description = "Raft address (host:port) of every member of the cluster by node number, the same on every node (raft.join_addresses; this node's entry is its raft.raft_address)."
+  type        = map(string)
+  default     = {}
+  nullable    = false
+
+  validation {
+    condition     = alltrue([for id in keys(var.members) : can(regex("^[1-9][0-9]*$", id))])
+    error_message = "The keys of members must be node numbers from 1."
+  }
+
+  validation {
+    condition = alltrue([
+      for address in values(var.members) :
+      can(regex("^[^[:space:]=,:]+:[0-9]+$", address)) && !startswith(address, "0.0.0.0:")
+    ])
+    error_message = "Each member must be host:port with a host the other members reach, not a wildcard address."
+  }
+}
+
+variable "join" {
+  description = "Whether this node joins a cluster that is already running instead of forming it with the other members (raft.join)."
+  type        = bool
+  default     = false
+  nullable    = false
+
+  validation {
+    condition     = !var.join || var.node_id != null
+    error_message = "join is set together with node_id."
+  }
+}
+
+variable "member_identities" {
+  description = "Raft member identity (spki:<sha256-hex> of the member's Raft certificate key) of every member by node number, the same on every node (raft.member_identities)."
+  type        = map(string)
+  default     = {}
+  nullable    = false
+
+  validation {
+    condition     = alltrue([for id, identity in var.member_identities : can(regex("^[1-9][0-9]*$", id)) && can(regex("^spki:[0-9a-f]{64}$", identity))])
+    error_message = "member_identities maps node numbers to identities of the form spki:<64 lower-case hex digits>."
+  }
+
+  # go-qrdb admits a member of a cluster of more than one by its identity only.
+  validation {
+    condition = (
+      toset(keys(var.member_identities)) == toset(keys(var.members)) ||
+      (length(var.member_identities) == 0 && length(var.members) <= 1)
+    )
+    error_message = "member_identities names the identity of every member of members, and of no other node."
+  }
+}
+
+variable "raft_tls_certificate_path" {
+  description = "Path on the node of its Raft certificate (raft.tls_cert_file). Set with raft_tls_private_key_path and raft_tls_ca_path."
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.raft_tls_certificate_path == null || can(regex("^/", var.raft_tls_certificate_path))
+    error_message = "raft_tls_certificate_path must be an absolute path on the node."
+  }
+
+  validation {
+    condition     = var.raft_tls_certificate_path == null || var.node_id != null
+    error_message = "raft_tls_certificate_path is set together with node_id."
+  }
+}
+
+variable "raft_tls_private_key_path" {
+  description = "Path on the node of the private key of its Raft certificate (raft.tls_key_file). The module takes no key contents: the key never enters the state."
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.raft_tls_private_key_path == null || can(regex("^/", var.raft_tls_private_key_path))
+    error_message = "raft_tls_private_key_path must be an absolute path on the node."
+  }
+
+  validation {
+    condition     = (var.raft_tls_private_key_path == null) == (var.raft_tls_certificate_path == null)
+    error_message = "A Raft certificate and its private key are set together."
+  }
+}
+
+variable "raft_tls_ca_path" {
+  description = "Path on the node of the CA certificates that sign the members' Raft certificates (raft.tls_ca_file)."
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.raft_tls_ca_path == null || can(regex("^/", var.raft_tls_ca_path))
+    error_message = "raft_tls_ca_path must be an absolute path on the node."
+  }
+
+  validation {
+    condition     = (var.raft_tls_ca_path == null) == (var.raft_tls_certificate_path == null)
+    error_message = "A Raft certificate and the CA of the members' certificates are set together."
+  }
+}
