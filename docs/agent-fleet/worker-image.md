@@ -384,8 +384,8 @@ the workflow's `GITHUB_TOKEN`.
 — or no scanner at all — fails the target before anything is tagged or pushed.
 `TRIVY` names the scanner (default: `trivy` on `PATH`). trivy reads the module
 list compiled into every Go binary, so a tool whose newest release requires a
-vulnerable module fails the gate too. gopls and gosec are therefore built from a
-throwaway module that raises `GO_TOOL_DEPENDENCY_FLOORS`
+vulnerable module fails the gate too. gopls, gosec and gitleaks are therefore
+built from a throwaway module that raises `GO_TOOL_DEPENDENCY_FLOORS`
 (`pkg/version/toolchain.mk`), not `go install`ed; serena's own `uv tool install`
 environment is raised the same way with `SERENA_DEPENDENCY_FLOORS`, through
 uv's `--overrides` rather than `--with` (serena-agent pins its dependencies

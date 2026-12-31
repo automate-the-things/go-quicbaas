@@ -2,7 +2,7 @@
 # libseccomp-dev and the seccomp tag give runc the seccomp support unprivileged containers need.
 # apparmor provides apparmor_parser, which loads the AppArmor tests' profile on a host with AppArmor.
 
-FROM golang:1.27.4
+FROM golang:1.27.5
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends apparmor busybox-static libseccomp-dev pkg-config \

@@ -35,7 +35,7 @@ func TestQRDBEmbedding_REST_SendsPlatformBearer(t *testing.T) {
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
 
-	c, err := NewClient(srv.URL, WithREST(), WithAuthToken("t-2506"))
+	c, err := NewClient(srv.URL, WithREST(), WithAuthToken("t-2506"), WithInsecurePlaintextCredentials())
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = c.Close() })
 

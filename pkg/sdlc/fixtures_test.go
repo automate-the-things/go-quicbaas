@@ -179,6 +179,7 @@ func testBinding() *ProjectBinding {
 		Review: ReviewPolicy{RequiredApprovals: 1, RequireIndependentReviewer: true, RequireGreenChecks: true,
 			Reviewers: map[string]string{"codex": ModelFamilyOpenAI, "claude-bot": ModelFamilyAnthropic}},
 		MaxReviewRounds: 3,
+		OpenPRCap:       3,
 	}
 }
 

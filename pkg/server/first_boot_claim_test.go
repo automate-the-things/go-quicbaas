@@ -107,7 +107,7 @@ func requireFirstBootClaimGone(t *testing.T, c *iamComponents) {
 
 func activeAdminAssignments(t *testing.T, c *iamComponents) []*iam.AdminAssignment {
 	t.Helper()
-	assignments, err := c.adminManager.ListAssignments(tenantctx.WithTenant(context.Background(), qrdbsdk.SystemTenantID), iam.ListAdminAssignmentsOptions{ActiveOnly: true})
+	assignments, err := c.adminManager.ListAssignments(tenantctx.WithSystem(context.Background()), iam.ListAdminAssignmentsOptions{ActiveOnly: true})
 	require.NoError(t, err)
 	return assignments
 }
@@ -192,7 +192,7 @@ func TestFirstBootBootstrap_ThreeNodesReEnteringInParallelReissueOneCredential(t
 			// Make it a re-entry: the user survives, the grant is gone.
 			assignments := activeAdminAssignments(t, c)
 			require.Len(t, assignments, 1)
-			require.NoError(t, c.adminManager.DeleteAssignment(tenantctx.WithTenant(ctx, qrdbsdk.SystemTenantID), assignments[0].ID))
+			require.NoError(t, c.adminManager.DeleteAssignment(tenantctx.WithSystem(ctx), assignments[0].ID))
 
 			start := make(chan struct{})
 			errs := make([]error, len(nodes))
@@ -268,7 +268,7 @@ func TestFirstBootBootstrap_WaitsForAHeldClaimThenFindsTheAdministrator(t *testi
 
 	// The other node finishes: the administrator exists, the claim is released.
 	admin := seedActiveUser(t, c, bootstrapAdminUsername, "admin@example.test")
-	_, err = c.adminManager.CreateAssignment(tenantctx.WithTenant(ctx, qrdbsdk.SystemTenantID), iam.CreateAdminAssignmentOptions{
+	_, err = c.adminManager.CreateAssignment(tenantctx.WithSystem(ctx), iam.CreateAdminAssignmentOptions{
 		UserID:    admin.ID,
 		AdminRole: iam.AdminRoleSuperAdmin,
 		TenantIDs: nil,

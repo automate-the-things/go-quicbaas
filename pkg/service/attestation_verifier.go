@@ -528,33 +528,45 @@ func (s *attestationService) verifierStore(op string) (AttestationStore, error) 
 	return s.store, nil
 }
 
-// delegated reports whether an injected Verifier answers the Verifier verbs.
-// When one does, the request tenant is resolved first and a request with no
-// (or an invalid) tenant is refused here, so tenant scoping never rests on
-// the adapter alone.
-func (s *attestationService) delegated(ctx context.Context) (bool, error) {
-	if s.appraiser == nil {
-		return false, nil
-	}
+// delegationTenant resolves the tenant of ctx before a Verifier verb is
+// handed to the injected AttestationVerifier. It applies the in-tree rule
+// (prepareTenantContext): a system context is allowed, a missing tenant is
+// refused with the typed tenantctx.MissingTenantError, and an invalid
+// tenant ID is refused, so the adapter is never called without a tenant
+// the service has checked.
+func delegationTenant(ctx context.Context, op string) error {
 	if _, err := prepareTenantContext(ctx); err != nil {
-		return true, err
+		return verifierError(op, errors.ErrInvalidInput, err)
 	}
-	return true, nil
+	return nil
 }
 
-// delegatedError maps a failure of the injected Verifier onto the service's
-// typed errors: a typed error (a QBError carrying its own code, or a tenant
-// refusal) passes through, and any other failure is reported as the
-// Verifier being unavailable rather than reaching transports untyped.
+// delegatedError wraps an error returned by the injected AttestationVerifier
+// as a QBError for op. The adapter's own QBError code is kept; the service's
+// typed Verifier errors map to the code the in-tree path uses for them, and
+// anything else is reported as unavailable. Tenant errors pass through
+// unwrapped, as they do on the in-tree path.
 func delegatedError(op string, err error) error {
 	if err == nil {
 		return nil
 	}
-	var typed *errors.QBError
-	if stderrors.As(err, &typed) {
-		return err
+	var (
+		qb       *errors.QBError
+		notFound *AttestationRecordNotFoundError
+		name     *AttestationNameError
+		invalid  *EndorsementInvalidError
+		rejected *ReferenceValuesRejectedError
+	)
+	code := errors.ErrUnavailable
+	switch {
+	case stderrors.As(err, &qb):
+		code = qb.Code
+	case stderrors.As(err, &notFound):
+		code = errors.ErrNotFound
+	case stderrors.As(err, &name), stderrors.As(err, &invalid), stderrors.As(err, &rejected):
+		code = errors.ErrInvalidInput
 	}
-	return verifierError(op, errors.ErrUnavailable, err)
+	return verifierError(op, code, err)
 }
 
 // PutEndorsement stores (or replaces) an endorsement.
@@ -569,8 +581,8 @@ func (s *attestationService) PutEndorsement(ctx context.Context, req *PutEndorse
 	if err := validateEndorsement(req); err != nil {
 		return nil, verifierError(op, errors.ErrInvalidInput, err)
 	}
-	if delegated, err := s.delegated(ctx); delegated {
-		if err != nil {
+	if s.appraiser != nil {
+		if err := delegationTenant(ctx, op); err != nil {
 			return nil, err
 		}
 		endorsement, err := s.appraiser.PutEndorsement(ctx, req)
@@ -635,12 +647,12 @@ func (s *attestationService) ListEndorsements(ctx context.Context, req *ListEndo
 	if req == nil {
 		req = &ListEndorsementsRequest{}
 	}
-	if delegated, err := s.delegated(ctx); delegated {
-		if err != nil {
+	if s.appraiser != nil {
+		if err := delegationTenant(ctx, op); err != nil {
 			return nil, err
 		}
-		resp, err := s.appraiser.ListEndorsements(ctx, req)
-		return resp, delegatedError(op, err)
+		list, err := s.appraiser.ListEndorsements(ctx, req)
+		return list, delegatedError(op, err)
 	}
 	store, err := s.verifierStore(op)
 	if err != nil {
@@ -687,9 +699,7 @@ func (s *attestationService) DeleteEndorsement(ctx context.Context, req *DeleteE
 		if err := validateAttestationName(req.Name); err != nil {
 			return verifierError(op, errors.ErrInvalidInput, err)
 		}
-	}
-	if delegated, err := s.delegated(ctx); delegated {
-		if err != nil {
+		if err := delegationTenant(ctx, op); err != nil {
 			return err
 		}
 		return delegatedError(op, s.appraiser.DeleteEndorsement(ctx, req))
@@ -737,8 +747,8 @@ func (s *attestationService) PutReferenceValues(ctx context.Context, req *PutRef
 	if len(req.SignedCoRIM) == 0 {
 		return nil, verifierError(op, errors.ErrInvalidInput, &ReferenceValuesRejectedError{Reason: "signed_corim is required"})
 	}
-	if delegated, err := s.delegated(ctx); delegated {
-		if err != nil {
+	if s.appraiser != nil {
+		if err := delegationTenant(ctx, op); err != nil {
 			return nil, err
 		}
 		record, err := s.appraiser.PutReferenceValues(ctx, req)
@@ -872,8 +882,8 @@ func (s *attestationService) GetReferenceValues(ctx context.Context, req *GetRef
 	if err := validateAttestationName(req.Name); err != nil {
 		return nil, verifierError(op, errors.ErrInvalidInput, err)
 	}
-	if delegated, err := s.delegated(ctx); delegated {
-		if err != nil {
+	if s.appraiser != nil {
+		if err := delegationTenant(ctx, op); err != nil {
 			return nil, err
 		}
 		record, err := s.appraiser.GetReferenceValues(ctx, req)
@@ -922,12 +932,12 @@ func (s *attestationService) loadReferenceValues(ctx context.Context, store Atte
 // ListReferenceValues lists stored reference values without their bodies.
 func (s *attestationService) ListReferenceValues(ctx context.Context) (*ListReferenceValuesResponse, error) {
 	const op = "AttestationService.ListReferenceValues"
-	if delegated, err := s.delegated(ctx); delegated {
-		if err != nil {
+	if s.appraiser != nil {
+		if err := delegationTenant(ctx, op); err != nil {
 			return nil, err
 		}
-		resp, err := s.appraiser.ListReferenceValues(ctx)
-		return resp, delegatedError(op, err)
+		list, err := s.appraiser.ListReferenceValues(ctx)
+		return list, delegatedError(op, err)
 	}
 	store, err := s.verifierStore(op)
 	if err != nil {
@@ -964,9 +974,7 @@ func (s *attestationService) DeleteReferenceValues(ctx context.Context, req *Del
 		if err := validateAttestationName(req.Name); err != nil {
 			return verifierError(op, errors.ErrInvalidInput, err)
 		}
-	}
-	if delegated, err := s.delegated(ctx); delegated {
-		if err != nil {
+		if err := delegationTenant(ctx, op); err != nil {
 			return err
 		}
 		return delegatedError(op, s.appraiser.DeleteReferenceValues(ctx, req))
@@ -979,12 +987,15 @@ func (s *attestationService) DeleteReferenceValues(ctx context.Context, req *Del
 // only when the request is unusable or the store is unreachable; evidence that
 // fails appraisal is a successful call whose result says Verified=false.
 func (s *attestationService) AppraiseQuote(ctx context.Context, req *AppraiseQuoteRequest) (*AttestationResult, error) {
-	const op = "AttestationService.AppraiseQuote"
 	if req == nil {
 		return nil, ErrAttestationNilRequest
 	}
-	if delegated, err := s.delegated(ctx); delegated {
-		if err != nil {
+	if s.appraiser != nil {
+		// A malformed reference-values name is not an error on the
+		// in-tree path (it is reported as an absent baseline check), so
+		// only the tenant is checked here; the adapter appraises the rest.
+		const op = "AttestationService.AppraiseQuote"
+		if err := delegationTenant(ctx, op); err != nil {
 			return nil, err
 		}
 		result, err := s.appraiser.AppraiseQuote(ctx, req)

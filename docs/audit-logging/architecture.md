@@ -21,18 +21,15 @@ The QuicBaaS IAM module includes comprehensive audit logging capabilities to tra
 
 ### Enable Audit Logging
 
+The server enables it. IAM initialization (`pkg/server/iam_init.go`) wraps
+the go-qrdb node's audit sink once and hands that one instance to every IAM
+component through `GetAuditLogger()`:
+
 ```go
 import "github.com/jeremyhahn/go-quicbaas/pkg/iam"
 
-// Create audit logger
-logger, err := iam.NewAuditLogger(
-    iam.WithAsyncChannelSize(1000),
-    iam.WithAuditStorage(customStorage), // Optional
-)
-if err != nil {
-    return err
-}
-defer logger.Close()
+// sink is the node's qrdbsdk.NodeAuditLogger (newQRDBAuditSink).
+logger := iam.NewNodeAuditLogger(sink)
 ```
 
 ### Log Events
@@ -108,7 +105,7 @@ for _, event := range events {
 ### Retention: Append-Only
 
 The audit chain is append-only. The node's logger delegates to go-qrdb's
-chain (`pkg/server/node_audit_logger.go`), and its `DeleteOlderThan` is a
+chain (`pkg/iam/node_audit_logger.go`), and its `DeleteOlderThan` is a
 no-op that returns 0: "the chain is append-only and tamper-evident by
 design". No API call or administrator erases an event. The node's file
 sink does prune rotated files older than its retention period (90 days by
@@ -126,7 +123,7 @@ A quicbaas node has two audit surfaces today:
 - **The quicbaas IAM audit store.** The `/api/v1/iam/audit` routes (and their
   gRPC, MCP and embedded counterparts, `quicbaas.IAM.Audit`) record, query and
   read quicbaas's own `AuditEvent` model. The store writes each event to the
-  node audit sink through `NodeAuditLogger` (`pkg/server/node_audit_logger.go`).
+  node audit sink through `NodeAuditLogger` (`pkg/iam/node_audit_logger.go`).
   Fields that have no counterpart in the go-qrdb event ride in its attributes.
   The routes run under the `audit:query`, `audit:read`, `audit_events:record`
   and `audit_events:delete` permissions. The rest of this document describes
@@ -348,40 +345,20 @@ event is erased when it ages past the setting.
 
 ## Storage Implementation
 
-### In-Memory Storage
+`iam.NodeAuditLogger` (`pkg/iam/node_audit_logger.go`) is the only
+`AuditLogger` implementation. It writes every event onto the go-qrdb node's
+audit chain, which `newQRDBAuditSink` (`pkg/server/qrdb_node.go`) builds:
 
-The default in-memory storage is suitable for development and small deployments:
+- With a storage data directory: `qrdbsdk.NewAuditFileLogger` at
+  `<data_dir>/audit/node-audit.log`, an append-only, HMAC-chained,
+  tamper-evident file that survives a restart.
+- Without one, or when that file cannot be opened: `qrdbsdk.NewAuditRingBuffer`,
+  holding 1024 events in memory. It does not survive a restart, and the node
+  logs a warning when it falls back to it.
 
-```go
-storage := iam.NewMemoryAuditStorage(
-    iam.WithMaxEventsPerTenant(10000), // FIFO eviction after limit
-)
-
-logger, err := iam.NewAuditLogger(
-    iam.WithAuditStorage(storage),
-)
-```
-
-Features:
-- Thread-safe (RWMutex)
-- Tenant-indexed for fast queries
-- Time-ordered events
-- FIFO eviction when limits reached
-- Memory-bounded growth
-
-### Custom Storage Backend
-
-Implement the `AuditStorage` interface for persistent storage:
-
-```go
-type AuditStorage interface {
-    SaveEvent(ctx context.Context, event *AuditEvent) error
-    GetEvent(ctx context.Context, tenantID, eventID string) (*AuditEvent, error)
-    QueryEvents(ctx context.Context, filter *AuditFilter) ([]*AuditEvent, int, error)
-    DeleteEventsBefore(ctx context.Context, tenantID string, before time.Time) (int, error)
-    Close() error
-}
-```
+`AuditEvent` fields with no counterpart in the go-qrdb event ride in its
+attributes. There is no pluggable storage interface: QuicBaaS keeps no audit
+store of its own (docs/SPEC.md, audit-logging row).
 
 ## Performance Considerations
 
@@ -399,13 +376,9 @@ logger.LogAsync(&iam.AuditEvent{
 })
 ```
 
-Channel buffer size can be configured:
-
-```go
-logger, err := iam.NewAuditLogger(
-    iam.WithAsyncChannelSize(5000), // Larger buffer for high load
-)
-```
+`LogAsync` has no channel to size: it calls the sink's `Emit`, which does not
+block, and logs a warning when the write fails. Use `Log` where the caller must
+not proceed on an unrecorded event.
 
 ### Query Optimization
 
@@ -416,15 +389,9 @@ logger, err := iam.NewAuditLogger(
 
 ### Memory Management
 
-Configure max events per tenant to prevent unbounded growth:
-
-```go
-storage := iam.NewMemoryAuditStorage(
-    iam.WithMaxEventsPerTenant(50000),
-)
-```
-
-When limit is reached, oldest events are automatically evicted (FIFO).
+Audit events are not held in QuicBaaS's own memory. On a node with a storage
+data directory they live in the chained file; the in-memory ring buffer
+fallback is bounded at 1024 events.
 
 ## Security Considerations
 

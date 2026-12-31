@@ -15,6 +15,7 @@ package grpc
 
 import (
 	"context"
+	"crypto/tls"
 	"crypto/x509"
 	"errors"
 	"time"
@@ -25,6 +26,7 @@ import (
 	"google.golang.org/grpc/peer"
 	"google.golang.org/grpc/status"
 
+	qrdbauth "github.com/jeremyhahn/go-qrdb/pkg/auth"
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 
 	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
@@ -87,6 +89,25 @@ func verifiedPeerCertFromGRPC(ctx context.Context) *x509.Certificate {
 	return nil
 }
 
+// verifiedTLSStateFromGRPC returns the peer's TLS connection state only when
+// the handshake produced a verified chain (the same checks as
+// verifiedPeerCertFromGRPC); otherwise nil, so an unverified state is never
+// bound.
+func verifiedTLSStateFromGRPC(ctx context.Context) *tls.ConnectionState {
+	p, ok := peer.FromContext(ctx)
+	if !ok || p == nil {
+		return nil
+	}
+	tlsInfo, ok := p.AuthInfo.(credentials.TLSInfo)
+	if !ok {
+		return nil
+	}
+	if len(tlsInfo.State.VerifiedChains) > 0 && len(tlsInfo.State.VerifiedChains[0]) > 0 {
+		return &tlsInfo.State
+	}
+	return nil
+}
+
 // mapLoginError translates service-layer login errors into gRPC status errors.
 func mapLoginError(err error) error {
 	if err == nil {
@@ -140,6 +161,11 @@ func (s *LoginServer) FinishLogin(ctx context.Context, in *pb.FinishLoginRequest
 	// fails closed for an mtls request when this is absent.
 	if cert := verifiedPeerCertFromGRPC(ctx); cert != nil {
 		ctx = service.WithVerifiedPeerCert(ctx, cert)
+	}
+	// Bind the verified TLS state so the node can check the handshake for an
+	// mtls login. Only a verified chain is ever bound.
+	if state := verifiedTLSStateFromGRPC(ctx); state != nil {
+		ctx = qrdbauth.WithTLSState(ctx, state)
 	}
 
 	req := &qrdbtransport.FinishLoginRequest{

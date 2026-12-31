@@ -18,6 +18,7 @@ import (
 	"compress/gzip"
 	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"io"
 	"time"
@@ -261,8 +262,13 @@ func (w *ArchiveWorker) executeArchive(task *ArchiveTask) error {
 		SyncedAt:   time.Now().UnixNano(),
 	}
 
-	// Update catalog with archive location
+	// Update catalog with archive location, only while the primary still
+	// holds the object archived here: an overwrite since entry was read
+	// replaced it, and the archive holds the old bytes, not the new ones.
 	err = w.catalog.Update(ctx, entry.Key, func(e *CatalogEntry) error {
+		if e.PrimaryStore.Store != entry.PrimaryStore.Store || e.PrimaryStore.ObjectRef != entry.PrimaryStore.ObjectRef {
+			return errLocationSuperseded
+		}
 		e.ArchiveStore = archiveLocation
 		e.Status = StatusArchived
 		e.ArchivedAt = time.Now().UnixNano()
@@ -273,6 +279,11 @@ func (w *ArchiveWorker) executeArchive(task *ArchiveTask) error {
 		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cleanupCancel()
 		_ = archiveBackend.DeleteWithContext(cleanupCtx, objectRef)
+		if errors.Is(err, errLocationSuperseded) {
+			// The object this task was for is gone; the one that replaced
+			// it is archived by its own task.
+			return nil
+		}
 		return NewArchiveError(task.Key, task.TargetStore, err)
 	}
 
@@ -302,12 +313,29 @@ func (w *ArchiveWorker) deletePrimaryData(entry *CatalogEntry) error {
 		return err
 	}
 
-	if err := srcBackend.DeleteWithContext(ctx, entry.PrimaryStore.ObjectRef); err != nil {
+	objectRef := entry.PrimaryStore.ObjectRef
+	if err := srcBackend.DeleteWithContext(ctx, objectRef); err != nil {
 		return err
 	}
 
-	// Mark primary location as stale in catalog
-	return w.catalog.UpdateLocationStatus(ctx, entry.Key, entry.PrimaryStore.Store, LocationStatusStale)
+	// Mark the primary location stale in the catalog, only while it still
+	// holds the object deleted here: an overwrite since entry was read
+	// replaced it with a new object, which stays as it is.
+	err = w.catalog.Update(ctx, entry.Key, func(current *CatalogEntry) error {
+		loc := entryLocation(current, entry.PrimaryStore.Store)
+		if loc == nil {
+			return NewLocationNotFoundError(entry.Key, entry.PrimaryStore.Store)
+		}
+		if loc.ObjectRef != objectRef {
+			return errLocationSuperseded
+		}
+		loc.Status = LocationStatusStale
+		return nil
+	})
+	if errors.Is(err, errLocationSuperseded) {
+		return nil
+	}
+	return err
 }
 
 // generateArchiveRef generates a unique archive object reference.

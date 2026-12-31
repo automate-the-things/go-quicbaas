@@ -31,6 +31,12 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
+// sysCtx binds the system tenant, as the MCP auth path does for a platform
+// caller: the AdminManager refuses a context with no tenant (#2861).
+func sysCtx() context.Context {
+	return tenantctx.WithSystem(context.Background())
+}
+
 // mcpCtxWithActor binds an authenticated principal into ctx the way the MCP
 // transport auth path does (auth.SubjectIntoContext). Impersonation
 // resolves its acting admin from this principal, never from the tool args
@@ -85,6 +91,67 @@ func newAdminMockWithoutManager() *adminMockQuicBaaS {
 	return &adminMockQuicBaaS{adminMgr: nil}
 }
 
+func requireMCPForbidden(t *testing.T, err error) {
+	t.Helper()
+	require.Error(t, err)
+	assert.Equal(t, dberrors.ErrForbidden, dberrors.Code(err), "want ErrForbidden, got %v", err)
+}
+
+// A tenant-a caller cannot grant an assignment over tenant-b.
+func TestExecuteIAMAdminAssignmentCreate_CrossTenantRefused(t *testing.T) {
+	mock := newAdminMockWithManager(t)
+	reg := &ToolRegistry{service: mock, logger: newTestLogger(t)}
+
+	_, err := reg.executeIAMAdminAssignmentCreate(tenantctx.WithTenant(context.Background(), "tenant-a"), map[string]interface{}{
+		"user_id":    "50001",
+		"admin_role": string(iam.AdminRoleUserAdmin),
+		"tenant_ids": []interface{}{"tenant-b"},
+		"granted_by": "admin-user",
+	})
+	requireMCPForbidden(t, err)
+
+	stored, err := mock.adminMgr.ListAssignments(sysCtx(), iam.ListAdminAssignmentsOptions{})
+	require.NoError(t, err)
+	assert.Empty(t, stored)
+}
+
+// A tenant-a caller cannot grant an unscoped (all-tenant) assignment.
+func TestExecuteIAMAdminAssignmentCreate_EmptyScopeRefused(t *testing.T) {
+	mock := newAdminMockWithManager(t)
+	reg := &ToolRegistry{service: mock, logger: newTestLogger(t)}
+
+	_, err := reg.executeIAMAdminAssignmentCreate(tenantctx.WithTenant(context.Background(), "tenant-a"), map[string]interface{}{
+		"user_id":    "50001",
+		"admin_role": string(iam.AdminRoleUserAdmin),
+		"granted_by": "admin-user",
+	})
+	requireMCPForbidden(t, err)
+}
+
+// A tenant-a caller cannot retarget a tenant-a assignment to tenant-b.
+func TestExecuteIAMAdminAssignmentUpdate_CrossTenantRefused(t *testing.T) {
+	mock := newAdminMockWithManager(t)
+	reg := &ToolRegistry{service: mock, logger: newTestLogger(t)}
+
+	seeded, err := mock.adminMgr.CreateAssignment(sysCtx(), iam.CreateAdminAssignmentOptions{
+		UserID:    50001,
+		AdminRole: iam.AdminRoleUserAdmin,
+		TenantIDs: []string{"tenant-a"},
+		GrantedBy: "seed",
+	})
+	require.NoError(t, err)
+
+	_, err = reg.executeIAMAdminAssignmentUpdate(tenantctx.WithTenant(context.Background(), "tenant-a"), map[string]interface{}{
+		"assignment_id": seeded.ID,
+		"tenant_ids":    []interface{}{"tenant-b"},
+	})
+	requireMCPForbidden(t, err)
+
+	after, err := mock.adminMgr.GetAssignment(sysCtx(), seeded.ID)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"tenant-a"}, after.TenantIDs)
+}
+
 // =============================================================================
 // Admin Assignment - Service Unavailable Tests
 // =============================================================================
@@ -94,7 +161,7 @@ func TestExecuteIAMAdminAssignmentCreate_ServiceUnavailable(t *testing.T) {
 	// Use a service that doesn't implement adminManagerAccessor
 	reg := &ToolRegistry{service: &mockService{}, logger: log}
 
-	_, err := reg.executeIAMAdminAssignmentCreate(context.Background(), map[string]interface{}{
+	_, err := reg.executeIAMAdminAssignmentCreate(sysCtx(), map[string]interface{}{
 		"user_id": "50001", "admin_role": "super_admin", "granted_by": "admin",
 	})
 	require.Error(t, err)
@@ -106,7 +173,7 @@ func TestExecuteIAMAdminAssignmentCreate_NilManager(t *testing.T) {
 	log := newTestLogger(t)
 	reg := &ToolRegistry{service: newAdminMockWithoutManager(), logger: log}
 
-	_, err := reg.executeIAMAdminAssignmentCreate(context.Background(), map[string]interface{}{
+	_, err := reg.executeIAMAdminAssignmentCreate(sysCtx(), map[string]interface{}{
 		"user_id": "50001", "admin_role": "super_admin", "granted_by": "admin",
 	})
 	require.Error(t, err)
@@ -118,7 +185,7 @@ func TestExecuteIAMAdminAssignmentGet_ServiceUnavailable(t *testing.T) {
 	log := newTestLogger(t)
 	reg := &ToolRegistry{service: &mockService{}, logger: log}
 
-	_, err := reg.executeIAMAdminAssignmentGet(context.Background(), map[string]interface{}{
+	_, err := reg.executeIAMAdminAssignmentGet(sysCtx(), map[string]interface{}{
 		"assignment_id": "test-id",
 	})
 	require.Error(t, err)
@@ -128,7 +195,7 @@ func TestExecuteIAMAdminAssignmentUpdate_ServiceUnavailable(t *testing.T) {
 	log := newTestLogger(t)
 	reg := &ToolRegistry{service: &mockService{}, logger: log}
 
-	_, err := reg.executeIAMAdminAssignmentUpdate(context.Background(), map[string]interface{}{
+	_, err := reg.executeIAMAdminAssignmentUpdate(sysCtx(), map[string]interface{}{
 		"assignment_id": "test-id",
 	})
 	require.Error(t, err)
@@ -138,7 +205,7 @@ func TestExecuteIAMAdminAssignmentDelete_ServiceUnavailable(t *testing.T) {
 	log := newTestLogger(t)
 	reg := &ToolRegistry{service: &mockService{}, logger: log}
 
-	_, err := reg.executeIAMAdminAssignmentDelete(context.Background(), map[string]interface{}{
+	_, err := reg.executeIAMAdminAssignmentDelete(sysCtx(), map[string]interface{}{
 		"assignment_id": "test-id",
 	})
 	require.Error(t, err)
@@ -148,7 +215,7 @@ func TestExecuteIAMAdminAssignmentList_ServiceUnavailable(t *testing.T) {
 	log := newTestLogger(t)
 	reg := &ToolRegistry{service: &mockService{}, logger: log}
 
-	_, err := reg.executeIAMAdminAssignmentList(context.Background(), map[string]interface{}{})
+	_, err := reg.executeIAMAdminAssignmentList(sysCtx(), map[string]interface{}{})
 	require.Error(t, err)
 }
 
@@ -156,7 +223,7 @@ func TestExecuteIAMAdminCheckPermission_ServiceUnavailable(t *testing.T) {
 	log := newTestLogger(t)
 	reg := &ToolRegistry{service: &mockService{}, logger: log}
 
-	_, err := reg.executeIAMAdminCheckPermission(context.Background(), map[string]interface{}{
+	_, err := reg.executeIAMAdminCheckPermission(sysCtx(), map[string]interface{}{
 		"user_id": "50001", "permission": "user:create",
 	})
 	require.Error(t, err)
@@ -166,7 +233,7 @@ func TestExecuteIAMImpersonationStart_ServiceUnavailable(t *testing.T) {
 	log := newTestLogger(t)
 	reg := &ToolRegistry{service: &mockService{}, logger: log}
 
-	_, err := reg.executeIAMImpersonationStart(context.Background(), map[string]interface{}{
+	_, err := reg.executeIAMImpersonationStart(sysCtx(), map[string]interface{}{
 		"admin_user_id": "50100", "target_user_id": "10001",
 		"tenant_id": "t1", "reason": "support",
 	})
@@ -177,7 +244,7 @@ func TestExecuteIAMImpersonationEnd_ServiceUnavailable(t *testing.T) {
 	log := newTestLogger(t)
 	reg := &ToolRegistry{service: &mockService{}, logger: log}
 
-	_, err := reg.executeIAMImpersonationEnd(context.Background(), map[string]interface{}{
+	_, err := reg.executeIAMImpersonationEnd(sysCtx(), map[string]interface{}{
 		"session_id": "imp-1",
 	})
 	require.Error(t, err)
@@ -187,7 +254,7 @@ func TestExecuteIAMImpersonationList_ServiceUnavailable(t *testing.T) {
 	log := newTestLogger(t)
 	reg := &ToolRegistry{service: &mockService{}, logger: log}
 
-	_, err := reg.executeIAMImpersonationList(context.Background(), map[string]interface{}{
+	_, err := reg.executeIAMImpersonationList(sysCtx(), map[string]interface{}{
 		"admin_user_id": "50100",
 	})
 	require.Error(t, err)
@@ -202,7 +269,7 @@ func TestExecuteIAMAdminAssignmentCreate_Success(t *testing.T) {
 	mock := newAdminMockWithManager(t)
 	reg := &ToolRegistry{service: mock, logger: log}
 
-	result, err := reg.executeIAMAdminAssignmentCreate(tenantctx.WithSystem(context.Background()), map[string]interface{}{
+	result, err := reg.executeIAMAdminAssignmentCreate(sysCtx(), map[string]interface{}{
 		"user_id":    "50001",
 		"admin_role": "super_admin",
 		"granted_by": "admin-user",
@@ -224,7 +291,7 @@ func TestExecuteIAMAdminAssignmentCreate_InvalidExpiration(t *testing.T) {
 	mock := newAdminMockWithManager(t)
 	reg := &ToolRegistry{service: mock, logger: log}
 
-	_, err := reg.executeIAMAdminAssignmentCreate(context.Background(), map[string]interface{}{
+	_, err := reg.executeIAMAdminAssignmentCreate(sysCtx(), map[string]interface{}{
 		"user_id":    "50001",
 		"admin_role": "super_admin",
 		"granted_by": "admin-user",
@@ -240,7 +307,7 @@ func TestExecuteIAMAdminAssignmentCreate_MissingRequired(t *testing.T) {
 	reg := &ToolRegistry{service: mock, logger: log}
 
 	// Missing user_id
-	_, err := reg.executeIAMAdminAssignmentCreate(context.Background(), map[string]interface{}{
+	_, err := reg.executeIAMAdminAssignmentCreate(sysCtx(), map[string]interface{}{
 		"admin_role": "super_admin",
 		"granted_by": "admin-user",
 	})
@@ -253,7 +320,7 @@ func TestExecuteIAMAdminAssignmentGet_Success(t *testing.T) {
 	reg := &ToolRegistry{service: mock, logger: log}
 
 	// Create an assignment first
-	createResult, err := reg.executeIAMAdminAssignmentCreate(tenantctx.WithSystem(context.Background()), map[string]interface{}{
+	createResult, err := reg.executeIAMAdminAssignmentCreate(sysCtx(), map[string]interface{}{
 		"user_id":    "50001",
 		"admin_role": "super_admin",
 		"granted_by": "admin-user",
@@ -263,7 +330,7 @@ func TestExecuteIAMAdminAssignmentGet_Success(t *testing.T) {
 	assignmentID := createMap["id"].(string)
 
 	// Get the assignment
-	result, err := reg.executeIAMAdminAssignmentGet(tenantctx.WithSystem(context.Background()), map[string]interface{}{
+	result, err := reg.executeIAMAdminAssignmentGet(sysCtx(), map[string]interface{}{
 		"assignment_id": assignmentID,
 	})
 	require.NoError(t, err)
@@ -279,7 +346,7 @@ func TestExecuteIAMAdminAssignmentGet_NotFound(t *testing.T) {
 	mock := newAdminMockWithManager(t)
 	reg := &ToolRegistry{service: mock, logger: log}
 
-	_, err := reg.executeIAMAdminAssignmentGet(context.Background(), map[string]interface{}{
+	_, err := reg.executeIAMAdminAssignmentGet(sysCtx(), map[string]interface{}{
 		"assignment_id": "nonexistent",
 	})
 	require.Error(t, err)
@@ -291,7 +358,7 @@ func TestExecuteIAMAdminAssignmentUpdate_Success(t *testing.T) {
 	reg := &ToolRegistry{service: mock, logger: log}
 
 	// Create an assignment first
-	createResult, err := reg.executeIAMAdminAssignmentCreate(tenantctx.WithSystem(context.Background()), map[string]interface{}{
+	createResult, err := reg.executeIAMAdminAssignmentCreate(sysCtx(), map[string]interface{}{
 		"user_id":    "50001",
 		"admin_role": "super_admin",
 		"granted_by": "admin-user",
@@ -301,7 +368,7 @@ func TestExecuteIAMAdminAssignmentUpdate_Success(t *testing.T) {
 	assignmentID := createMap["id"].(string)
 
 	// Update the assignment
-	result, err := reg.executeIAMAdminAssignmentUpdate(tenantctx.WithSystem(context.Background()), map[string]interface{}{
+	result, err := reg.executeIAMAdminAssignmentUpdate(sysCtx(), map[string]interface{}{
 		"assignment_id": assignmentID,
 		"admin_role":    "tenant_admin",
 		"tenant_ids":    []interface{}{"t1"},
@@ -319,7 +386,7 @@ func TestExecuteIAMAdminAssignmentUpdate_InvalidExpiration(t *testing.T) {
 	mock := newAdminMockWithManager(t)
 	reg := &ToolRegistry{service: mock, logger: log}
 
-	_, err := reg.executeIAMAdminAssignmentUpdate(context.Background(), map[string]interface{}{
+	_, err := reg.executeIAMAdminAssignmentUpdate(sysCtx(), map[string]interface{}{
 		"assignment_id": "test-id",
 		"expires_at":    "invalid-date",
 	})
@@ -333,7 +400,7 @@ func TestExecuteIAMAdminAssignmentDelete_Success(t *testing.T) {
 	reg := &ToolRegistry{service: mock, logger: log}
 
 	// Create an assignment first
-	createResult, err := reg.executeIAMAdminAssignmentCreate(tenantctx.WithSystem(context.Background()), map[string]interface{}{
+	createResult, err := reg.executeIAMAdminAssignmentCreate(sysCtx(), map[string]interface{}{
 		"user_id":    "50001",
 		"admin_role": "super_admin",
 		"granted_by": "admin-user",
@@ -343,7 +410,7 @@ func TestExecuteIAMAdminAssignmentDelete_Success(t *testing.T) {
 	assignmentID := createMap["id"].(string)
 
 	// Delete the assignment
-	result, err := reg.executeIAMAdminAssignmentDelete(tenantctx.WithSystem(context.Background()), map[string]interface{}{
+	result, err := reg.executeIAMAdminAssignmentDelete(sysCtx(), map[string]interface{}{
 		"assignment_id": assignmentID,
 	})
 	require.NoError(t, err)
@@ -359,7 +426,7 @@ func TestExecuteIAMAdminAssignmentDelete_NotFound(t *testing.T) {
 	mock := newAdminMockWithManager(t)
 	reg := &ToolRegistry{service: mock, logger: log}
 
-	_, err := reg.executeIAMAdminAssignmentDelete(context.Background(), map[string]interface{}{
+	_, err := reg.executeIAMAdminAssignmentDelete(sysCtx(), map[string]interface{}{
 		"assignment_id": "nonexistent",
 	})
 	require.Error(t, err)
@@ -371,7 +438,7 @@ func TestExecuteIAMAdminAssignmentList_Success(t *testing.T) {
 	reg := &ToolRegistry{service: mock, logger: log}
 
 	// Create an assignment
-	_, err := reg.executeIAMAdminAssignmentCreate(tenantctx.WithSystem(context.Background()), map[string]interface{}{
+	_, err := reg.executeIAMAdminAssignmentCreate(sysCtx(), map[string]interface{}{
 		"user_id":    "50001",
 		"admin_role": "super_admin",
 		"granted_by": "admin-user",
@@ -379,7 +446,7 @@ func TestExecuteIAMAdminAssignmentList_Success(t *testing.T) {
 	require.NoError(t, err)
 
 	// List assignments
-	result, err := reg.executeIAMAdminAssignmentList(tenantctx.WithSystem(context.Background()), map[string]interface{}{})
+	result, err := reg.executeIAMAdminAssignmentList(sysCtx(), map[string]interface{}{})
 	require.NoError(t, err)
 	require.NotNil(t, result)
 
@@ -394,7 +461,7 @@ func TestExecuteIAMAdminAssignmentList_DefaultLimit(t *testing.T) {
 	reg := &ToolRegistry{service: mock, logger: log}
 
 	// List with no explicit limit (should use default of 100)
-	result, err := reg.executeIAMAdminAssignmentList(tenantctx.WithSystem(context.Background()), map[string]interface{}{
+	result, err := reg.executeIAMAdminAssignmentList(sysCtx(), map[string]interface{}{
 		"active_only": false,
 	})
 	require.NoError(t, err)
@@ -407,7 +474,7 @@ func TestExecuteIAMAdminCheckPermission_Success(t *testing.T) {
 	reg := &ToolRegistry{service: mock, logger: log}
 
 	// Create a super_admin assignment first
-	_, err := reg.executeIAMAdminAssignmentCreate(tenantctx.WithSystem(context.Background()), map[string]interface{}{
+	_, err := reg.executeIAMAdminAssignmentCreate(sysCtx(), map[string]interface{}{
 		"user_id":    "50100",
 		"admin_role": "super_admin",
 		"granted_by": "system",
@@ -415,7 +482,7 @@ func TestExecuteIAMAdminCheckPermission_Success(t *testing.T) {
 	require.NoError(t, err)
 
 	// Check permission
-	result, err := reg.executeIAMAdminCheckPermission(tenantctx.WithSystem(context.Background()), map[string]interface{}{
+	result, err := reg.executeIAMAdminCheckPermission(sysCtx(), map[string]interface{}{
 		"user_id":    "50100",
 		"permission": "user:create",
 	})
@@ -433,7 +500,7 @@ func TestExecuteIAMAdminCheckPermission_Denied(t *testing.T) {
 	reg := &ToolRegistry{service: mock, logger: log}
 
 	// Check permission for user with no assignments
-	result, err := reg.executeIAMAdminCheckPermission(context.Background(), map[string]interface{}{
+	result, err := reg.executeIAMAdminCheckPermission(sysCtx(), map[string]interface{}{
 		"user_id":    "50999",
 		"permission": "user:create",
 	})
@@ -457,7 +524,7 @@ func TestExecuteIAMImpersonationStart_Success(t *testing.T) {
 	// Create an admin assignment first (required for impersonation)
 	// The assignment names the target tenant explicitly — empty tenant_ids
 	// no longer matches a tenant-scoped impersonation check (#357).
-	_, err := reg.executeIAMAdminAssignmentCreate(tenantctx.WithSystem(context.Background()), map[string]interface{}{
+	_, err := reg.executeIAMAdminAssignmentCreate(sysCtx(), map[string]interface{}{
 		"user_id":    "50100",
 		"admin_role": "super_admin",
 		"granted_by": "system",
@@ -487,7 +554,7 @@ func TestExecuteIAMImpersonationStart_DefaultDuration(t *testing.T) {
 	// Create admin assignment
 	// The assignment names the target tenant explicitly — empty tenant_ids
 	// no longer matches a tenant-scoped impersonation check (#357).
-	_, err := reg.executeIAMAdminAssignmentCreate(tenantctx.WithSystem(context.Background()), map[string]interface{}{
+	_, err := reg.executeIAMAdminAssignmentCreate(sysCtx(), map[string]interface{}{
 		"user_id":    "50100",
 		"admin_role": "super_admin",
 		"granted_by": "system",
@@ -521,7 +588,7 @@ func TestExecuteIAMImpersonationEnd_Success(t *testing.T) {
 	// Create admin assignment and start impersonation
 	// The assignment names the target tenant explicitly — empty tenant_ids
 	// no longer matches a tenant-scoped impersonation check (#357).
-	_, err := reg.executeIAMAdminAssignmentCreate(tenantctx.WithSystem(context.Background()), map[string]interface{}{
+	_, err := reg.executeIAMAdminAssignmentCreate(sysCtx(), map[string]interface{}{
 		"user_id":    "50100",
 		"admin_role": "super_admin",
 		"granted_by": "system",
@@ -539,7 +606,7 @@ func TestExecuteIAMImpersonationEnd_Success(t *testing.T) {
 	sessionID := startMap["id"].(string)
 
 	// End the impersonation
-	result, err := reg.executeIAMImpersonationEnd(tenantctx.WithSystem(context.Background()), map[string]interface{}{
+	result, err := reg.executeIAMImpersonationEnd(sysCtx(), map[string]interface{}{
 		"session_id": sessionID,
 	})
 	require.NoError(t, err)
@@ -555,7 +622,7 @@ func TestExecuteIAMImpersonationEnd_NotFound(t *testing.T) {
 	mock := newAdminMockWithManager(t)
 	reg := &ToolRegistry{service: mock, logger: log}
 
-	_, err := reg.executeIAMImpersonationEnd(context.Background(), map[string]interface{}{
+	_, err := reg.executeIAMImpersonationEnd(sysCtx(), map[string]interface{}{
 		"session_id": "nonexistent",
 	})
 	require.Error(t, err)
@@ -566,7 +633,7 @@ func TestExecuteIAMImpersonationList_Success(t *testing.T) {
 	mock := newAdminMockWithManager(t)
 	reg := &ToolRegistry{service: mock, logger: log}
 
-	result, err := reg.executeIAMImpersonationList(context.Background(), map[string]interface{}{
+	result, err := reg.executeIAMImpersonationList(sysCtx(), map[string]interface{}{
 		"admin_user_id": "50100",
 	})
 	require.NoError(t, err)
@@ -582,7 +649,7 @@ func TestExecuteIAMImpersonationList_Empty(t *testing.T) {
 	mock := newAdminMockWithManager(t)
 	reg := &ToolRegistry{service: mock, logger: log}
 
-	result, err := reg.executeIAMImpersonationList(context.Background(), map[string]interface{}{
+	result, err := reg.executeIAMImpersonationList(sysCtx(), map[string]interface{}{
 		"admin_user_id": "50998",
 	})
 	require.NoError(t, err)
@@ -599,7 +666,7 @@ func TestExecuteIAMAdminAssignmentCreate_WithExpiration(t *testing.T) {
 	reg := &ToolRegistry{service: mock, logger: log}
 
 	expiresAt := time.Now().Add(24 * time.Hour).UTC().Format(time.RFC3339)
-	result, err := reg.executeIAMAdminAssignmentCreate(tenantctx.WithSystem(context.Background()), map[string]interface{}{
+	result, err := reg.executeIAMAdminAssignmentCreate(sysCtx(), map[string]interface{}{
 		"user_id":    "50001",
 		"admin_role": "tenant_admin",
 		"granted_by": "admin-user",
@@ -617,7 +684,7 @@ func TestExecuteIAMAdminAssignmentCreate_WithMetadata(t *testing.T) {
 	mock := newAdminMockWithManager(t)
 	reg := &ToolRegistry{service: mock, logger: log}
 
-	result, err := reg.executeIAMAdminAssignmentCreate(tenantctx.WithSystem(context.Background()), map[string]interface{}{
+	result, err := reg.executeIAMAdminAssignmentCreate(sysCtx(), map[string]interface{}{
 		"user_id":    "50001",
 		"admin_role": "super_admin",
 		"granted_by": "admin-user",

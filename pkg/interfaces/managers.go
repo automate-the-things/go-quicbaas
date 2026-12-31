@@ -80,6 +80,14 @@ type PSSSigner interface {
 	SignPSS(ctx context.Context, keyID string, digest []byte, hash crypto.Hash, saltLength int) ([]byte, int, error)
 }
 
+// VersionVerifier is implemented by KMS managers that verify a signature
+// against a specific key version. digest is the pre-hashed message and
+// version is the key version the signature was made with; a version the key
+// does not have is an error, never a fallback to another version.
+type VersionVerifier interface {
+	VerifyVersion(ctx context.Context, keyID string, version int, digest, signature []byte, algorithm string) (bool, error)
+}
+
 // PublicKeyVersionExporter is implemented by KMS managers that export the
 // public key of a specific key version.
 type PublicKeyVersionExporter interface {
@@ -102,8 +110,9 @@ type KMSManager interface {
 
 	// ImportKey imports an existing key into the KMS.
 	// material contains the raw key bytes (will be encrypted at rest).
+	// exportable is recorded by the crypto backend, which enforces it on export.
 	// Returns key metadata.
-	ImportKey(ctx context.Context, keyID string, material []byte, algorithm string) (interface{}, error)
+	ImportKey(ctx context.Context, keyID string, material []byte, algorithm string, exportable bool) (interface{}, error)
 
 	// GetKey retrieves key metadata by ID.
 	// Never returns raw key material.

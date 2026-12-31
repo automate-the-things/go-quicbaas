@@ -96,8 +96,7 @@ func newPasskeyFixture(t *testing.T) *passkeyFixture {
 	users := qrdbadapter.NewQRDBUserStorage(nodeUserServicer{svc: node.UserService()})
 	roles := iam.NewQRDBRoleStorage(nodeRoleClient{rc: node.Client().Roles()})
 	c, _ := buildTestIAMComponentsOver(t, storage, users, roles)
-	auditLogger, err := iam.NewAuditLogger()
-	require.NoError(t, err)
+	auditLogger := iam.NewNodeAuditLogger(qrdbsdk.NewAuditRingBuffer(1000))
 	c.auditLogger = auditLogger
 
 	key, root := newPasskeyAuthenticator(t)

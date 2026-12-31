@@ -140,7 +140,7 @@ func (m *objstoreMockCatalogManager) Get(ctx context.Context, key string) (*cata
 	defer m.mu.RUnlock()
 	entry, ok := m.entries[key]
 	if !ok {
-		return nil, errors.New("not found")
+		return nil, catalog.NewEntryNotFoundError(key)
 	}
 	return entry, nil
 }
@@ -1129,6 +1129,62 @@ func TestGetObject_Success(t *testing.T) {
 	assert.Equal(t, "text/plain", resp.ContentType)
 }
 
+// TestObjectStorage_GetAccessTimeDoesNotRestoreOverwrittenEntry checks that
+// the asynchronous access-time update after a GetObject cannot write back a
+// stale catalog entry over the one a following PutObject stored. The mock
+// catalog's access-time update is a slow read-modify-write, so without the
+// key lock a racing PutObject lands between its read and its write.
+func TestObjectStorage_GetAccessTimeDoesNotRestoreOverwrittenEntry(t *testing.T) {
+	for i := 0; i < 20; i++ {
+		svc, catalogMgr, _, _ := createObjstoreTestService(t)
+		catalogMgr.updateAccessTimeFn = func(_ context.Context, key string) error {
+			catalogMgr.mu.RLock()
+			cur, ok := catalogMgr.entries[key]
+			var snapshot catalog.CatalogEntry
+			if ok {
+				snapshot = *cur
+			}
+			catalogMgr.mu.RUnlock()
+			if !ok {
+				return errors.New("not found")
+			}
+			time.Sleep(5 * time.Millisecond)
+			snapshot.LastAccessAt = time.Now().UnixNano()
+			catalogMgr.mu.Lock()
+			catalogMgr.entries[key] = &snapshot
+			catalogMgr.mu.Unlock()
+			return nil
+		}
+		ctx := tenantctx.WithTenant(context.Background(), "tenant1")
+		const key = "test:overwritten"
+		// The catalog holds the entry under the tenant's scoped key.
+		scopedKey := osTenantScopedKey("tenant1", key)
+
+		_, err := svc.PutObject(ctx, &PutObjectRequest{Key: key, Value: []byte("v1"), TenantID: "tenant1"})
+		require.NoError(t, err)
+		_, err = svc.GetObject(ctx, &GetObjectRequest{Key: key})
+		require.NoError(t, err)
+		_, err = svc.PutObject(ctx, &PutObjectRequest{Key: key, Value: []byte("v2"), TenantID: "tenant1"})
+		require.NoError(t, err)
+
+		catalogMgr.mu.RLock()
+		v2Ref := catalogMgr.entries[scopedKey].PrimaryStore.ObjectRef
+		catalogMgr.mu.RUnlock()
+
+		// Let any in-flight access-time update finish.
+		time.Sleep(20 * time.Millisecond)
+		require.Eventually(t, func() bool {
+			resp, err := svc.GetObject(ctx, &GetObjectRequest{Key: key})
+			if err != nil || !bytes.Equal(resp.Value, []byte("v2")) {
+				return false
+			}
+			catalogMgr.mu.RLock()
+			defer catalogMgr.mu.RUnlock()
+			return catalogMgr.entries[scopedKey].PrimaryStore.ObjectRef == v2Ref
+		}, 2*time.Second, 10*time.Millisecond, "iteration %d", i)
+	}
+}
+
 func TestGetObject_NotFound(t *testing.T) {
 	svc, _, _, _ := createObjstoreTestService(t)
 	ctx := tenantctx.WithSystem(context.Background())
@@ -1738,6 +1794,33 @@ func TestReplicateObject_Success(t *testing.T) {
 
 	assert.Equal(t, "test:replicate", resp.Key)
 	assert.Equal(t, "completed", resp.Status)
+}
+
+// TestGetObject_FailoverReadsTheReplicaObjectRef: with the primary
+// backend unavailable, GetObject reads the active replica, and the
+// replica holds its copy under its own ObjectRef, not the primary's.
+func TestGetObject_FailoverReadsTheReplicaObjectRef(t *testing.T) {
+	catalogMgr := newObjstoreMockCatalogManager()
+	backendMgr := newObjstoreMockBackendManager()
+	replicaStorage := newObjstoreMockStorage()
+	// The primary store "local" is not registered: its backend is down.
+	backendMgr.AddBackend("s3", replicaStorage, &catalog.BackendConfig{Type: "s3", Enabled: true})
+
+	svc, err := NewObjectStorageService(catalogMgr, backendMgr, newObjstoreMockConfigResolver(), nil, newObjstoreMockLogger())
+	require.NoError(t, err)
+	ctx := tenantctx.WithSystem(context.Background())
+
+	data := []byte("replicated bytes")
+	require.NoError(t, replicaStorage.PutWithContext(ctx, "replica-ref", bytes.NewReader(data)))
+
+	entry := catalog.NewCatalogEntry("test:failover", int64(len(data)), nil)
+	entry.PrimaryStore = catalog.StoreLocation{Store: "local", ObjectRef: "primary-ref", Status: catalog.LocationStatusActive}
+	entry.Replicas = []catalog.StoreLocation{{Store: "s3", ObjectRef: "replica-ref", Status: catalog.LocationStatusActive}}
+	require.NoError(t, catalogMgr.Put(ctx, entry))
+
+	resp, err := svc.GetObject(ctx, &GetObjectRequest{Key: "test:failover"})
+	require.NoError(t, err)
+	assert.Equal(t, data, resp.Value)
 }
 
 func TestReplicateObject_NotFound(t *testing.T) {

@@ -29,6 +29,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
+	"github.com/jeremyhahn/go-quicbaas/pkg/policy/admission"
 )
 
 func orchReq(method, target string, body []byte, params map[string]string) *http.Request {
@@ -498,6 +499,22 @@ func TestHandleOrchestratorStartJob(t *testing.T) {
 	server.HandleOrchestratorStartJob(w, orchReq(http.MethodPost, "/x?tenant_id=t1",
 		[]byte(`{"description":"do work"}`), nil))
 	assert.Equal(t, http.StatusCreated, w.Code)
+}
+
+// TestHandleOrchestratorStartJob_IntakeRefusal pins that a job start the
+// project's signed intake policy refuses answers 409 with the refusal's
+// reason, not a 500.
+func TestHandleOrchestratorStartJob_IntakeRefusal(t *testing.T) {
+	server, agentSvc, cleanup := setupOrchestratorMockServer(t)
+	defer cleanup()
+	agentSvc.startJobFunc = func(context.Context, *orchestration.StartJobRequest) (*orchestration.StartJobResponse, error) {
+		return nil, &admission.RefusedError{TenantID: "t1", ProjectID: "proj-1", Reason: "intake closed"}
+	}
+	w := httptest.NewRecorder()
+	server.HandleOrchestratorStartJob(w, orchReq(http.MethodPost, "/x?tenant_id=t1",
+		[]byte(`{"description":"do work"}`), nil))
+	assert.Equal(t, http.StatusConflict, w.Code)
+	assert.Contains(t, w.Body.String(), "intake closed")
 }
 
 func TestHandleOrchestratorListBackends_Success(t *testing.T) {

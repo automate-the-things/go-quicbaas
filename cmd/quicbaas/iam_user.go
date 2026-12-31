@@ -57,6 +57,7 @@ All user commands require the --tenant flag to specify the tenant context.`,
 	cmd.AddCommand(newIAMUserDeleteCommand())
 	cmd.AddCommand(newIAMUserListCommand())
 	cmd.AddCommand(newIAMUserRoleCommand())
+	cmd.AddCommand(newIAMUserRoleBindingCommand())
 	cmd.AddCommand(newIAMUserApproveCommand())
 	cmd.AddCommand(newIAMUserRejectCommand())
 

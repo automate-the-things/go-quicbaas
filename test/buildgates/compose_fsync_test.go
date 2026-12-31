@@ -20,6 +20,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"gopkg.in/yaml.v3"
 )
 
 // noSyncVar is the qrdb opt-in that skips fsync on every write
@@ -113,5 +115,149 @@ func TestNoSyncLinesFindsTheOptIn(t *testing.T) {
 	}
 	if hits := noSyncLines("clean.yml", "services:\n  node1:\n    image: x\n"); len(hits) != 0 {
 		t.Fatalf("noSyncLines on a clean file = %q, want none", hits)
+	}
+}
+
+// storageDataDirVar is the node setting that names the directory holding a
+// node's data and WAL.
+const storageDataDirVar = "QUICBAAS_STORAGE_DATA_DIR"
+
+// composeMount is one entry of a compose service's volumes list, in either the
+// short ("source:target[:mode]") or the long syntax.
+type composeMount struct {
+	Type   string
+	Source string
+	Target string
+}
+
+// composeDataDirMounts maps each service of a compose file whose environment
+// sets QUICBAAS_STORAGE_DATA_DIR to its data directory and to the mounts of
+// that directory, from its tmpfs list (type "tmpfs") and its volumes.
+func composeDataDirMounts(t *testing.T, path string) map[string][]composeMount {
+	t.Helper()
+	var doc struct {
+		Services map[string]struct {
+			Environment yaml.Node   `yaml:"environment"`
+			Tmpfs       yaml.Node   `yaml:"tmpfs"`
+			Volumes     []yaml.Node `yaml:"volumes"`
+		} `yaml:"services"`
+	}
+	if err := yaml.Unmarshal([]byte(readFile(t, path)), &doc); err != nil {
+		t.Fatalf("parse %s: %v", path, err)
+	}
+	found := make(map[string][]composeMount)
+	for name, svc := range doc.Services {
+		dataDir := composeEnvValue(svc.Environment, storageDataDirVar)
+		if dataDir == "" {
+			continue
+		}
+		mounts := []composeMount{}
+		for _, target := range composeTmpfsTargets(svc.Tmpfs) {
+			if target == dataDir {
+				mounts = append(mounts, composeMount{Type: "tmpfs", Target: target})
+			}
+		}
+		for _, v := range svc.Volumes {
+			m, err := parseComposeMount(v)
+			if err != nil {
+				t.Fatalf("%s: service %s: %v", path, name, err)
+			}
+			if m.Target == dataDir {
+				mounts = append(mounts, m)
+			}
+		}
+		found[name+" ("+dataDir+")"] = mounts
+	}
+	return found
+}
+
+// composeEnvValue returns the value of key in a compose environment, given as
+// a list of KEY=value or as a mapping, or "" when it is not set.
+func composeEnvValue(env yaml.Node, key string) string {
+	switch env.Kind {
+	case yaml.SequenceNode:
+		for _, item := range env.Content {
+			if k, v, ok := strings.Cut(item.Value, "="); ok && k == key {
+				return v
+			}
+		}
+	case yaml.MappingNode:
+		for i := 0; i+1 < len(env.Content); i += 2 {
+			if env.Content[i].Value == key {
+				return env.Content[i+1].Value
+			}
+		}
+	}
+	return ""
+}
+
+// composeTmpfsTargets returns the directories of a service's tmpfs key, given
+// as one path or a list, each path optionally followed by ":options".
+func composeTmpfsTargets(tmpfs yaml.Node) []string {
+	var entries []*yaml.Node
+	switch tmpfs.Kind {
+	case yaml.ScalarNode:
+		entries = []*yaml.Node{&tmpfs}
+	case yaml.SequenceNode:
+		entries = tmpfs.Content
+	}
+	targets := make([]string, 0, len(entries))
+	for _, e := range entries {
+		target, _, _ := strings.Cut(e.Value, ":")
+		targets = append(targets, target)
+	}
+	return targets
+}
+
+// parseComposeMount reads one volumes entry. A short-syntax source that is a
+// path is a bind mount; any other source names a volume.
+func parseComposeMount(v yaml.Node) (composeMount, error) {
+	switch v.Kind {
+	case yaml.ScalarNode:
+		parts := strings.Split(v.Value, ":")
+		if len(parts) < 2 {
+			return composeMount{Type: "volume", Target: parts[0]}, nil
+		}
+		m := composeMount{Type: "volume", Source: parts[0], Target: parts[1]}
+		if strings.HasPrefix(m.Source, ".") || strings.HasPrefix(m.Source, "/") || strings.HasPrefix(m.Source, "$") || strings.HasPrefix(m.Source, "~") {
+			m.Type = "bind"
+		}
+		return m, nil
+	case yaml.MappingNode:
+		var m composeMount
+		if err := v.Decode(&m); err != nil {
+			return composeMount{}, err
+		}
+		return m, nil
+	}
+	return composeMount{}, fmt.Errorf("volumes entry at line %d is neither a string nor a mapping", v.Line)
+}
+
+// TestIntegrationComposeNodeDataOnTmpfs fails when a node of the integration
+// stack keeps its data and WAL on the runner's disk again: every quorum write
+// is synced, and a slow disk multiplied each one (#3465). The cluster stack,
+// whose suite restarts nodes and expects their data back, must keep its data
+// directories on disk.
+func TestIntegrationComposeNodeDataOnTmpfs(t *testing.T) {
+	integration := filepath.Join(repoRoot, "test", "integration", "docker-compose.integration.yml")
+	nodes := composeDataDirMounts(t, integration)
+	if len(nodes) == 0 {
+		t.Fatalf("%s: no service sets %s", integration, storageDataDirVar)
+	}
+	for node, mounts := range nodes {
+		if len(mounts) != 1 || mounts[0].Type != "tmpfs" {
+			t.Errorf("%s: service %s mounts its data directory as %+v, want one mount of type tmpfs", integration, node, mounts)
+		}
+	}
+
+	cluster := filepath.Join(repoRoot, "test", "integration", "docker-compose.cluster.yml")
+	nodes = composeDataDirMounts(t, cluster)
+	if len(nodes) == 0 {
+		t.Fatalf("%s: no service sets %s", cluster, storageDataDirVar)
+	}
+	for node, mounts := range nodes {
+		if len(mounts) != 1 || (mounts[0].Type != "volume" && mounts[0].Type != "bind") {
+			t.Errorf("%s: service %s mounts its data directory as %+v, want one volume or bind mount that survives a restart", cluster, node, mounts)
+		}
 	}
 }

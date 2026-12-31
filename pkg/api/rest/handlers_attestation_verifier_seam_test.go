@@ -98,6 +98,17 @@ func (f *restSeamVerifier) AppraiseQuote(ctx context.Context, req *service.Appra
 
 // TestAttestationVerifierREST_InjectedVerifier proves the Verifier routes
 // answer from an injected verifier, with no store configured.
+// restSeamPublicKeyPEM returns a fresh PEM-encoded P-256 public key, the
+// shape a reference-signer endorsement must carry.
+func restSeamPublicKeyPEM(t *testing.T) []byte {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	der, err := x509.MarshalPKIXPublicKey(&key.PublicKey)
+	require.NoError(t, err)
+	return pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der})
+}
+
 func TestAttestationVerifierREST_InjectedVerifier(t *testing.T) {
 	fake := &restSeamVerifier{}
 	h := verifierRouter(t, service.NewAttestationService(nil, nil, service.WithAttestationVerifier(fake)))
@@ -111,19 +122,8 @@ func TestAttestationVerifierREST_InjectedVerifier(t *testing.T) {
 	assert.Equal(t, "golden", result.ReferenceValues)
 	assert.Equal(t, "injected-signer", result.Signer)
 
-	// An endorsement the in-tree checks reject (a reference signer with no
-	// key) is refused as invalid input and never reaches the injected
-	// verifier: the fake's verb list below does not show it.
 	w = serveJSON(t, h, http.MethodPut, "/api/v1/attestation/endorsements/anchor",
-		map[string]string{"kind": "reference-signer"})
-	require.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
-
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	require.NoError(t, err)
-	der, err := x509.MarshalPKIXPublicKey(&key.PublicKey)
-	require.NoError(t, err)
-	w = serveJSON(t, h, http.MethodPut, "/api/v1/attestation/endorsements/anchor",
-		map[string]any{"kind": "reference-signer", "public_key_pem": pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der})})
+		&service.PutEndorsementRequest{Kind: service.EndorsementReferenceSigner, PublicKeyPEM: restSeamPublicKeyPEM(t)})
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 	var e service.Endorsement
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &e))
@@ -143,4 +143,28 @@ func TestAttestationVerifierREST_InjectedVerifier(t *testing.T) {
 	assert.Equal(t, []string{"AppraiseQuote", "PutEndorsement", "ListReferenceValues"}, fake.verbs)
 	assert.Equal(t, []string{"acme", "acme", "acme"}, fake.tenants)
 	assert.Equal(t, []string{"golden", "anchor", ""}, fake.names)
+}
+
+// TestAttestationVerifierREST_InvalidInputNotDelegated shows the service's
+// input checks run before the hand-off on REST: a malformed endorsement is
+// a 400 and the injected verifier never sees it.
+func TestAttestationVerifierREST_InvalidInputNotDelegated(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		body any
+	}{
+		{"reference-signer-without-key", map[string]string{"kind": "reference-signer"}},
+		{"public-key-not-pem", &service.PutEndorsementRequest{Kind: service.EndorsementReferenceSigner, PublicKeyPEM: []byte("not pem")}},
+		{"unknown-kind", &service.PutEndorsementRequest{Kind: "nonsense", PublicKeyPEM: restSeamPublicKeyPEM(t)}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fake := &restSeamVerifier{}
+			h := verifierRouter(t, service.NewAttestationService(nil, nil, service.WithAttestationVerifier(fake)))
+			w := serveJSON(t, h, http.MethodPut, "/api/v1/attestation/endorsements/anchor", tc.body)
+			require.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
+			fake.mu.Lock()
+			defer fake.mu.Unlock()
+			assert.Empty(t, fake.verbs, "invalid input must not reach the injected verifier")
+		})
+	}
 }

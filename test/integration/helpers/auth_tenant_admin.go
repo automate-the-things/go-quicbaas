@@ -458,6 +458,18 @@ func postJSON(ctx context.Context, rawURL, bearer string, body interface{}) ([]b
 	return respBody, nil
 }
 
+// CreateTenantRole creates the role roleID, named name, in tenantID through
+// REST (POST /api/v1/tenants/{tenant}/roles) with the given bearer token. It
+// returns an error unless the server answers 2xx.
+func CreateTenantRole(ctx context.Context, baseURL, tenantID, roleID, name, bearer string) error {
+	role := map[string]interface{}{
+		"id":   roleID,
+		"name": name,
+	}
+	_, err := postJSON(ctx, baseURL+"/api/v1/tenants/"+url.PathEscape(tenantID)+"/roles", bearer, role)
+	return err
+}
+
 // retryUnavailable calls op and, while it fails with an *AuthBadStatusError
 // carrying 503, waits and calls it again. A 503 is the server's retryable
 // "store unavailable" answer: a check that could not reach the store (for

@@ -28,10 +28,14 @@ completeness and integrity, not throughput.
 With it off, an audit trail is a log file: useful for debugging, not for
 demonstrating anything to anyone who did not already trust you.
 
-**2. Know where the events live.** `pkg/iam/audit_store.go` includes a
-`MemoryAuditStorage` implementation. A deployment that ends up on it has an
-audit trail that does not survive a restart. Confirm the configured backend is
-a persistent one before treating the trail as a record.
+**2. Know where the events live.** Events go through `iam.NodeAuditLogger`
+onto the go-qrdb node's audit chain. With a storage data directory, that chain
+is an HMAC-chained file under `<data_dir>/audit/` and survives a restart.
+Without one, or when that file cannot be opened, the node falls back to an
+in-memory ring buffer of 1024 events that does not survive a restart, and logs
+a warning saying so. Confirm the node logged
+`qrdb node audit sink: HMAC-chained file logger` at startup before treating
+the trail as a record.
 
 ## First run
 

@@ -3247,38 +3247,6 @@ func TestMarkExportFailed_NonexistentExport(t *testing.T) {
 	manager.markExportFailed("nonexistent-export-id", "should not crash")
 }
 
-// =============================================================================
-// GDPR: markDeletionFailed tests
-// =============================================================================
-
-func TestMarkDeletionFailed_Success(t *testing.T) {
-	manager, _ := createTestGDPRManager(t)
-	ctx := context.Background()
-
-	tenantID := "tenant-mark-deletion"
-	userID := uint64(42)
-
-	createTestUser(t, manager.deps.UserStorage, tenantID, userID)
-
-	delReq, err := manager.RequestDeletion(ctx, tenantID, userID, userID, "test reason", nil, nil, 30)
-	require.NoError(t, err)
-
-	manager.markDeletionFailed(delReq.ID, "test deletion failure")
-
-	updated, err := manager.deps.DeletionStorage.GetDeletionRequest(ctx, delReq.ID)
-	require.NoError(t, err)
-	assert.Equal(t, DeletionStatusFailed, updated.Status)
-	assert.Equal(t, "test deletion failure", updated.ErrorMessage)
-	assert.NotNil(t, updated.CompletedAt)
-}
-
-func TestMarkDeletionFailed_NonexistentDeletion(t *testing.T) {
-	manager, _ := createTestGDPRManager(t)
-
-	// Should not panic on a nonexistent deletion
-	manager.markDeletionFailed("nonexistent-deletion-id", "should not crash")
-}
-
 // TestHandleCallback_RefusesReplacedProviderBeforeExchange checks that a login
 // state carries the Created time of the provider BeginLogin used, and that the
 // callback refuses a provider replaced under the same ID before it sends the

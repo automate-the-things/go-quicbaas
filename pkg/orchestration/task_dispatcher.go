@@ -376,17 +376,25 @@ func (d *TaskDispatcher) sweepProject(ctx context.Context, project *Project, pla
 		slots = len(ready)
 	}
 
-	dispatched := 0
-	for i, task := range ready {
-		if i >= slots {
+	// A slot is spent by each spawn attempt except one the intake gate
+	// refused: an intake policy can close a project that is not Parked (a
+	// signed intake document), and a refused unstarted task must not take
+	// the slot of a lower-ranked task the project still lets finish.
+	dispatched, used := 0, 0
+	for _, task := range ready {
+		if used >= slots {
 			d.refuse(ctx, project, task, refusal)
 			continue
 		}
 		jobID, spawnErr := d.spawner.SpawnTask(ctx, task)
 		if spawnErr != nil {
+			if !errors.Is(spawnErr, ErrProjectParked) {
+				used++
+			}
 			d.refuse(ctx, project, task, dispatchReasonSpawnFailed(spawnErr))
 			continue
 		}
+		used++
 		dispatched++
 		d.clearReason(ctx, project.TenantID, task)
 		d.logger.Infof("task dispatcher: project %s: task %s dispatched as job %s", project.ID, task.ID, jobID)

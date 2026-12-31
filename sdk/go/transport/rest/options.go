@@ -85,6 +85,18 @@ func WithBasicAuth(username, password string) Option {
 	}
 }
 
+// WithInsecurePlaintextCredentials lets a request carrying a credential
+// header (Authorization, Proxy-Authorization, Cookie or the basic-auth
+// headers) go out over plaintext http. By default such a request is
+// refused with ErrPlaintextBearer before it is sent. It is for local
+// development only. It never relaxes the barrier-secret rule, the tenant
+// barrier verbs' plaintext refusal, the SO PIN guard or the redirect policy.
+func WithInsecurePlaintextCredentials() Option {
+	return func(t *Transport) {
+		t.insecurePlaintextCredentials = true
+	}
+}
+
 // WithDefaultTenant sets the default tenant identifier used to scope
 // tenant-bound Security() verbs (e.g. WebAuthn) whose SDK request structs
 // do not themselves carry a tenant. When unset, those verbs return a

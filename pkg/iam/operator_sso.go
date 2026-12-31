@@ -19,6 +19,7 @@ import (
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
 // SystemTenantID is the reserved control-plane tenant that hosts operator
@@ -70,7 +71,9 @@ type AdminPresenceChecker interface {
 // control-plane readiness signal used to gate operator-SSO configuration so the
 // bootstrap-ordering invariant holds.
 func (m *AdminManager) HasAdmin(ctx context.Context) (bool, error) {
-	assignments, err := m.ListAssignments(ctx, ListAdminAssignmentsOptions{
+	// A platform-wide readiness probe, not a caller's view: it reads as the
+	// system tenant, since ListAssignments confines every other tenant.
+	assignments, err := m.ListAssignments(tenantctx.WithSystem(ctx), ListAdminAssignmentsOptions{
 		ActiveOnly: true,
 		Limit:      1,
 	})

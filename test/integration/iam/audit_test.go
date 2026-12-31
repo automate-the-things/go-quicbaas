@@ -138,7 +138,7 @@ func cleanupAuditTests(cluster *testCluster, tenantID string) {
 // response. The response's total counts every event of the tenant, while its
 // page holds at most limit events (the endpoint defaults limit to 100), so the
 // wait requires total >= want and a page that is full up to the limit: a
-// shared tenant that already holds more events than one page still passes. Audit events are written through DefaultAuditLogger.LogAsync — a
+// shared tenant that already holds more events than one page still passes. Audit events are written through NodeAuditLogger.LogAsync — a
 // buffered channel drained by a background worker — so an event emitted by
 // the request that just returned is only EVENTUALLY queryable. Asserting on
 // the first read races the async writer; polling matches the API contract.
@@ -384,7 +384,7 @@ func TestAuditEventGet(t *testing.T) {
 	defer cleanupAuditTests(cluster, tenantID)
 
 	// Query events to get an event ID. Audit writes flow through
-	// DefaultAuditLogger.LogAsync (buffered channel + background worker),
+	// NodeAuditLogger.LogAsync (buffered channel + background worker),
 	// so the tenant-creation event is only EVENTUALLY queryable — poll
 	// instead of racing the async writer (same contract as
 	// TestAuditEventQuery / waitForAuditEvents).

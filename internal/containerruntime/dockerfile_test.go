@@ -124,7 +124,7 @@ func TestParseDockerfile_WorkerImage(t *testing.T) {
 		}
 	}
 	assert.Equal(t, 2, froms)
-	assert.Equal(t, 2, stageCopies)
+	assert.Equal(t, 3, stageCopies)
 	assert.Equal(t, 3, heredocCopies)
 	last := got[len(got)-1]
 	assert.Equal(t, "LABEL", last.Command)

@@ -539,7 +539,6 @@ no inheritance mechanism of its own to unpick.
 | `sdlc.triage_sweep_interval` | `15m` | how often the backstop visits every bound project |
 | `sdlc.review_sweep_interval` | `5m` | how often the REVIEW floor visits every bound project — the same goroutine, its own ticker (see `docs/sdlc/review.md`) |
 | `sdlc.unblock_sweep_interval` | `10m` | how often the UNBLOCK sweep re-examines every blocked task — the same goroutine, its own ticker (see `docs/software-factory/admission-and-readiness.md`) |
-| `sdlc.train_sweep_interval` | `5m` | how often the MERGE TRAIN backstop visits every trained project — the same goroutine, its own ticker (see `docs/sdlc/merge-train.md`) |
 | `sdlc.issue_page_limit` | `50` | also bounds one triage job's issue listing |
 | `sdlc.checkout_root` | `/workspace` | where the read-only checkout is mounted in the container |
 

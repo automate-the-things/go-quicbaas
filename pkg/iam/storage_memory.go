@@ -22,6 +22,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+
 	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 )
 
@@ -650,6 +652,38 @@ func (m *MemoryStorage) SwapUserRoles(ctx context.Context, tenantID string, user
 	return true, nil
 }
 
+// SwapUserRoleBindings implements UserRoleBindingsSwapper: under the store
+// lock it replaces the user's role bindings with next only when the stored
+// bindings equal prev.
+func (m *MemoryStorage) SwapUserRoleBindings(ctx context.Context, tenantID string, userID uint64, prev, next []qrdbsdk.RoleBinding) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	key := userKey{tenantID: tenantID, id: userID}
+	oldUser, exists := m.users[key]
+	if !exists {
+		return false, &dberrors.QBError{Code: dberrors.ErrNotFound, Op: "iam.user.update"}
+	}
+	if !slices.Equal(oldUser.RoleBindings, prev) {
+		return false, nil
+	}
+
+	// Replace the record with a copy so a reader holding the old pointer
+	// never sees the bindings change under it. The secondary indexes point
+	// at the record, so they move to the copy too.
+	u := *oldUser
+	u.RoleBindings = slices.Clone(next)
+	u.Updated = time.Now()
+	m.users[key] = &u
+	if u.Email != "" {
+		m.usersByEmail[makeKey(u.TenantID, u.Email)] = &u
+	}
+	for _, tp := range u.PIVThumbprints() {
+		m.usersByPIVThumbprint[tp] = &u
+	}
+	return true, nil
+}
+
 // MarkUserDeleting claims the record for deletion. Marking an already-marked
 // record is a no-op, which is what makes a retried deletion resumable.
 func (m *MemoryStorage) MarkUserDeleting(ctx context.Context, tenantID string, userID uint64) error {
@@ -691,13 +725,46 @@ func (m *MemoryStorage) DeleteUser(ctx context.Context, tenantID string, userID 
 	return nil
 }
 
+func errMemoryUnsupportedUserListFilter() error {
+	return &dberrors.QBError{
+		Code: dberrors.ErrInvalidInput,
+		Op:   "iam.user.memory.list",
+		Err:  &IAMMessageError{Message: "unsupported user list filter"},
+	}
+}
+
 func (m *MemoryStorage) ListUsers(ctx context.Context, tenantID string, opts ListOptions) ([]*User, error) {
+	// The same filter contract as the qrdb store: only string-valued "email"
+	// and "role" keys, applied before pagination so every page holds matches.
+	var email, role string
+	var hasEmail, hasRole bool
+	for key, value := range opts.Filter {
+		s, ok := value.(string)
+		if !ok {
+			return nil, errMemoryUnsupportedUserListFilter()
+		}
+		switch key {
+		case "email":
+			email, hasEmail = s, true
+		case "role":
+			role, hasRole = s, true
+		default:
+			return nil, errMemoryUnsupportedUserListFilter()
+		}
+	}
+
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 
 	var result []*User
 	for key, user := range m.users {
 		if key.tenantID == tenantID {
+			if hasEmail && user.Email != email {
+				continue
+			}
+			if hasRole && !slices.Contains(user.Roles, role) {
+				continue
+			}
 			u := *user
 			result = append(result, &u)
 		}
@@ -1028,6 +1095,9 @@ func (m *MemoryStorage) ListApps(ctx context.Context, tenantID string, opts List
 			result = append(result, &a)
 		}
 	}
+	// Map iteration order is random: pages come from one stable order, so
+	// consecutive pages neither repeat nor skip an app.
+	slices.SortFunc(result, func(a, b *Application) int { return cmp.Compare(a.ClientID, b.ClientID) })
 
 	// Apply pagination
 	start := opts.Offset

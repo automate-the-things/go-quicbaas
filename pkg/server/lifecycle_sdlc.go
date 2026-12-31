@@ -90,12 +90,6 @@ type sdlcRuntime struct {
 	// pull requests which are green and unjudged and asks the dispatcher for
 	// each, so a review does not depend on a delivery having arrived.
 	reviewFloor *sdlc.ReviewSweeper
-
-	// train lands approved changes in batches: a fourth JobRunner, one job
-	// per project at a time, and trainJobs is what a queued change nudges to
-	// start one.
-	train     *sdlc.TrainRunner
-	trainJobs *sdlc.TrainScheduler
 }
 
 // sdlcModule is the process-wide registration: registered once, pointed at
@@ -144,10 +138,6 @@ func registerSDLCModule() error {
 		}
 		if err := orchestration.RegisterJobRunner(sdlcPreflightForwarder{}); err != nil {
 			sdlcModule.err = &SDLCInitError{Component: "preflight runner registration", Cause: err}
-			return
-		}
-		if err := orchestration.RegisterJobRunner(sdlcTrainForwarder{}); err != nil {
-			sdlcModule.err = &SDLCInitError{Component: "merge train runner registration", Cause: err}
 			return
 		}
 		if err := orchestration.RegisterTaskConclusionObserver(sdlc.JobRunnerName, sdlcConclusionForwarder{}); err != nil {
@@ -347,66 +337,6 @@ func (sdlcPreflightForwarder) Run(ctx context.Context, job *orchestration.JobRun
 		return ErrSDLCUnavailable
 	}
 	return rt.preflight.Run(ctx, job)
-}
-
-// sdlcTrainForwarder is the registered merge-train JobRunner.
-//
-// Like the triage forwarder, its states, refusals, resume table and LEASE
-// POLICY are static: the lease policy is read when a job takes its lease, and
-// a train that took an on-budget lease because the module had not started
-// would hold a worker slot through a pipeline it does not run.
-type sdlcTrainForwarder struct{}
-
-var (
-	_ orchestration.JobRunner         = sdlcTrainForwarder{}
-	_ orchestration.JobResumer        = sdlcTrainForwarder{}
-	_ orchestration.JobLeasePolicy    = sdlcTrainForwarder{}
-	_ orchestration.StartedWorkRunner = sdlcTrainForwarder{}
-)
-
-// Name implements orchestration.JobRunner.
-func (sdlcTrainForwarder) Name() string { return sdlc.TrainRunnerName }
-
-// States implements orchestration.JobRunner.
-func (sdlcTrainForwarder) States() []orchestration.JobStateSpec { return sdlc.TrainRunnerStates() }
-
-// Validate implements orchestration.JobRunner.
-func (sdlcTrainForwarder) Validate(_ context.Context, cfg *orchestration.JobConfig) error {
-	if liveSDLC() == nil {
-		return ErrSDLCUnavailable
-	}
-	return sdlc.ValidateTrainConfig(cfg)
-}
-
-// ResumeState implements orchestration.JobResumer.
-func (sdlcTrainForwarder) ResumeState(interrupted orchestration.JobState) orchestration.JobState {
-	return sdlc.TrainResumeState(interrupted)
-}
-
-// LeaseSubject implements orchestration.JobLeasePolicy: one train per project.
-func (sdlcTrainForwarder) LeaseSubject(cfg *orchestration.JobConfig) string {
-	if cfg == nil || strings.TrimSpace(cfg.ProjectID) == "" {
-		return ""
-	}
-	return sdlc.TrainLeaseSubject(strings.TrimSpace(cfg.ProjectID))
-}
-
-// OffProjectBudget implements orchestration.JobLeasePolicy.
-func (sdlcTrainForwarder) OffProjectBudget() bool { return true }
-
-// FinishesStartedWork implements orchestration.StartedWorkRunner: a train
-// lands pull requests the project's started tasks already opened and had
-// approved, so a parked project still runs it. Declared on the forwarder for
-// the reason the lease policy is: the engine asks the REGISTERED runner.
-func (sdlcTrainForwarder) FinishesStartedWork() bool { return true }
-
-// Run implements orchestration.JobRunner.
-func (sdlcTrainForwarder) Run(ctx context.Context, job *orchestration.JobRun) error {
-	rt := liveSDLC()
-	if rt == nil {
-		return ErrSDLCUnavailable
-	}
-	return rt.train.Run(ctx, job)
 }
 
 // sdlcReviewRunnerForwarder is the registered review JobRunner.
@@ -683,18 +613,10 @@ func (s *Server) startSDLC() error {
 	if err != nil {
 		return &SDLCInitError{Component: "signing agent", Cause: err}
 	}
-	// The merge train's scheduler is built before the hooks, because a change
-	// the review approves is queued by the hooks and the queue wakes a train.
-	trainJobs, err := sdlc.NewTrainScheduler(sdlc.TrainSchedulerConfig{Bindings: sdlcService, Trains: store, Jobs: agents})
-	if err != nil {
-		return &SDLCInitError{Component: "merge train scheduler", Cause: err}
-	}
 	hooks, err := sdlc.NewHooks(sdlc.HooksConfig{
 		Projects: projectStores.Store(), Bindings: sdlcService, Deliveries: store, Tasks: agents,
 		Forges:        sdlcService,
 		MergeAttempts: cfg.MergeAttempts,
-		Trains:        store,
-		TrainNudger:   trainJobs,
 		Surfacing: sdlc.SurfacePolicy{
 			RetryAttempts: cfg.Surfacing.RetryAttempts,
 			RetryInterval: cfg.Surfacing.RetryInterval,
@@ -758,22 +680,9 @@ func (s *Server) startSDLC() error {
 	if err != nil {
 		return &SDLCInitError{Component: "preflight runner", Cause: err}
 	}
-	// The train builds in a container through the same forge access seam,
-	// at the delivery scope: its merge commits are signed as a worker's are.
-	// It starts the review job that judges its own pull request, so it holds
-	// the engine as the dispatcher does.
-	train, err := sdlc.NewTrainRunner(sdlc.TrainRunnerConfig{
-		Bindings: sdlcService, Forges: sdlcService, Trains: store, Jobs: agents, Tokens: sdlcService, Signing: signing,
-		Guard: guard, CheckoutRoot: cfg.CheckoutRoot, SocketsRoot: socketsRoot, MergeAttempts: cfg.MergeAttempts,
-	})
-	if err != nil {
-		return &SDLCInitError{Component: "merge train runner", Cause: err}
-	}
-	// The reviewer reads the train ledger: a merge train's pull request is
-	// reviewed only while its train is waiting on the verdict.
 	reviewer, err := sdlc.NewReviewRunner(sdlc.ReviewRunnerConfig{
 		Agents:   agentCatalog,
-		Bindings: sdlcService, Forges: sdlcService, Trains: store, Tokens: sdlcService, Signing: signing,
+		Bindings: sdlcService, Forges: sdlcService, Tokens: sdlcService, Signing: signing,
 		Guard: guard, CheckoutRoot: cfg.CheckoutRoot, SocketsRoot: socketsRoot,
 	})
 	if err != nil {
@@ -840,7 +749,6 @@ func (s *Server) startSDLC() error {
 		store: store, routes: routes, service: sdlcService, source: source, review: review,
 		hooks: hooks, runner: runner, reviewer: reviewer, ingestor: ingestor, webhook: webhook,
 		triage: triage, triageJobs: triageJobs, preflight: preflight, reviewFloor: reviewFloor,
-		train: train, trainJobs: trainJobs,
 	}
 	sdlcModule.live.Store(rt)
 	s.sdlc = rt
@@ -852,14 +760,14 @@ func (s *Server) startSDLC() error {
 	s.startSDLCLabelReconcile(hooks, sdlcService)
 	// The backstops start last, for the same reason: all three start work
 	// through the engine that runs this module's own runners.
-	s.startSDLCBackstops(triageJobs, reviewFloor, unblock, trainJobs)
+	s.startSDLCBackstops(triageJobs, reviewFloor, unblock)
 	// The worker image refresh rebinds projects through the binding service,
 	// and smokes candidates through the engine, so it too starts once both
 	// are live.
 	if err := s.startSDLCWorkerImage(sdlcService, agents, projectStores.Store()); err != nil {
 		return err
 	}
-	s.logger.Info("sdlc: module started (source=forge_issue validator=forge_review runner=sdlc runner=triage runner=merge_train)")
+	s.logger.Info("sdlc: module started (source=forge_issue validator=forge_review runner=sdlc runner=triage)")
 	return nil
 }
 
