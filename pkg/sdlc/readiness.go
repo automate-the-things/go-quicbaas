@@ -28,26 +28,24 @@ import (
 // Readiness — more than one predicate
 // =============================================================================
 //
-// ELIGIBILITY USED TO BE ONE TEST: the issue is open and carries the binding's
-// trigger label. Three consequences, all of which cost real money on
-// 2026-09-12:
+// AN OPEN ISSUE WITH THE BINDING'S TRIGGER LABEL IS NOT YET READY. The label
+// alone leaves out what makes a start expensive:
 //
-//   - THERE WAS NO BLOCKED-ON CONCEPT, so the owner's cross-project ruling
-//     ("work in another repo only when blocked, and own that issue until it
-//     merges") had nothing to attach to. An issue that cannot be started until
-//     another one lands was handed to an agent that discovered that for itself,
-//     with tokens.
-//   - AN ISSUE COULD BE ADOPTED WHILE A LIVE SESSION ALREADY OWNED IT. Two
-//     projects bound to one repository, or a task removed while its job still
-//     ran, and two agents author two branches for one issue.
-//   - AN ISSUE WITH NO ACCEPTANCE CRITERIA was handed to an agent that then had
-//     to guess what "done" meant, and the guess is the expensive part: it is
-//     discovered at review, after the work.
+//   - A HOLD. An issue that carries the portfolio hold is not this source's to
+//     start, whatever other labels it has.
+//   - ACCEPTANCE CRITERIA. An agent handed an issue without them has to guess
+//     what "done" means, and the guess is discovered at review, after the work.
+//   - A LIVE SESSION THAT ALREADY OWNS IT. Two projects bound to one
+//     repository, or a task removed while its job still runs, would otherwise
+//     have two agents author two branches for one issue.
+//   - AN OPEN PULL REQUEST THAT CLOSES IT. The work is already in review.
+//   - A DEPENDENCY. An issue that cannot be started until another one lands
+//     would be handed to an agent that discovers that for itself, with tokens.
 //
-// So readiness is five predicates, evaluated in a fixed order and reported as
-// ONE verdict per issue. The order is by cost ascending — the free local tests
-// first, the forge round trips last — so an issue refused for a reason readable
-// from its own text costs no network at all.
+// So readiness is an ordered list of predicates (readinessPredicates),
+// reported as ONE verdict per issue. The order is by cost ascending — the free
+// local tests first, the forge round trips last — so an issue refused for a
+// reason readable from its own text costs no network at all.
 //
 // PARKING, AND WHY IT IS THE TASK'S PARK AND NOT A NEW ONE. An upstream wait is
 // unbounded: nobody can say when another repository's issue will close. A
