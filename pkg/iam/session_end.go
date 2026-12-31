@@ -432,16 +432,28 @@ func (e *SessionEnder) deleteRecord(ctx context.Context, id string) error {
 // conditional revocation (RevokeToken when the store has none, since such a
 // store refuses every refresh). When this call wins the conditional
 // revocation, the refresh in flight loses and discards what it stored. When
-// it loses, the refresh spent the token first, so its successor is already
-// stored and the next pass finds it. A listing is no snapshot, so one empty
-// pass proves nothing: the call stops only after a pass that found nothing
-// live and was not the first. Every token of a pass is tried and the errors
-// are joined; a pass with an error ends the call with it. After
-// sessionEndMaxPasses passes that still find live tokens it fails.
+// it loses, the store says whether the token is revoked. If it is, the refresh
+// spent it first, so its successor is already stored and the next pass finds
+// it. If it is not, the store cannot revoke the record conditionally, as with
+// one still under the retired global key; no refresh can spend such a record
+// either, so RevokeToken ends it.
+//
+// The listing may go on showing a token as not revoked after it was: the row
+// under the retired global key stays as it was written. So a token the store
+// calls revoked is not live, whatever the listing shows. The first time a
+// revoked token turns up this way it may have been spent after the listing,
+// which takes one more pass to find the successor; after that it is settled.
+//
+// A listing is no snapshot, so one empty pass proves nothing: the call stops
+// only after a pass that found nothing live and was not the first. Every token
+// of a pass is tried and the errors are joined; a pass with an error ends the
+// call with it. After sessionEndMaxPasses passes that still find live tokens
+// it fails.
 func endSessionTokens(ctx context.Context, storage TokenStorage, session *sessionTokens, match func(token *Token) bool) (int, error) {
 	// A store without a conditional revocation answers nil and an error;
 	// RevokeToken is used then.
 	revokeIfLive, _ := conditionalRevocation(storage)
+	settled := make(map[string]struct{})
 	count := 0
 	for pass := 1; pass <= sessionEndMaxPasses; pass++ {
 		tokens, err := storage.ListTokensByOwner(ctx, session.tenantID, session.uid)
@@ -449,38 +461,80 @@ func endSessionTokens(ctx context.Context, storage TokenStorage, session *sessio
 			return count, &SessionEndError{Op: "list", Cause: err}
 		}
 		session.collect(tokens)
-		live := 0
+		again := false
 		var errs []error
 		for _, token := range tokens {
 			if !tokenOwnedBy(token, session.tenantID, session.uid) || token.Revoked || !match(token) {
 				continue
 			}
-			live++
-			if token.TokenType == TokenTypeRefresh && revokeIfLive != nil {
-				spent, err := revokeIfLive(ctx, token.JTI)
-				if err != nil {
-					errs = append(errs, &SessionEndError{Op: "revoke", ID: token.JTI, Cause: err})
+			outcome, err := endToken(ctx, storage, revokeIfLive, token)
+			if err != nil {
+				errs = append(errs, err)
+				continue
+			}
+			if outcome == tokenAlreadyRevoked {
+				if _, ok := settled[token.JTI]; ok {
 					continue
 				}
-				if spent {
-					count++
-				}
+			}
+			again = true
+			if outcome == tokenGone {
 				continue
 			}
-			if err := storage.RevokeToken(ctx, token.JTI); err != nil {
-				errs = append(errs, &SessionEndError{Op: "revoke", ID: token.JTI, Cause: err})
-				continue
+			settled[token.JTI] = struct{}{}
+			if outcome == tokenEnded {
+				count++
 			}
-			count++
 		}
 		if len(errs) > 0 {
 			return count, errors.Join(errs...)
 		}
-		if live == 0 && pass > 1 {
+		if !again && pass > 1 {
 			return count, nil
 		}
 	}
 	return count, &SessionEndError{Op: "passes", Cause: fmt.Errorf("tokens still live after %d passes", sessionEndMaxPasses)}
+}
+
+// tokenEndOutcome is what endToken found.
+type tokenEndOutcome int
+
+const (
+	// tokenEnded: this call revoked the token.
+	tokenEnded tokenEndOutcome = iota
+	// tokenAlreadyRevoked: the token was revoked before.
+	tokenAlreadyRevoked
+	// tokenGone: the refresh token's record was deleted after the listing.
+	tokenGone
+)
+
+// endToken revokes one token that a listing showed as not revoked. See
+// endSessionTokens for the order of the steps.
+func endToken(ctx context.Context, storage TokenStorage, revokeIfLive func(ctx context.Context, jti string) (bool, error), token *Token) (tokenEndOutcome, error) {
+	conditional := token.TokenType == TokenTypeRefresh && revokeIfLive != nil
+	if conditional {
+		won, err := revokeIfLive(ctx, token.JTI)
+		if err != nil {
+			return 0, &SessionEndError{Op: "revoke", ID: token.JTI, Cause: err}
+		}
+		if won {
+			return tokenEnded, nil
+		}
+	}
+	revoked, err := storage.IsTokenRevoked(ctx, token.JTI)
+	if err != nil {
+		return 0, &SessionEndError{Op: "check", ID: token.JTI, Cause: err}
+	}
+	if revoked {
+		return tokenAlreadyRevoked, nil
+	}
+	if err := storage.RevokeToken(ctx, token.JTI); err != nil {
+		if conditional && dberrors.IsNotFound(err) {
+			return tokenGone, nil
+		}
+		return 0, &SessionEndError{Op: "revoke", ID: token.JTI, Cause: err}
+	}
+	return tokenEnded, nil
 }
 
 // sessionRecordManager is the part of a session manager that

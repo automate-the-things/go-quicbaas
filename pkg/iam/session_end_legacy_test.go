@@ -16,6 +16,7 @@ package iam
 import (
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"strings"
 	"sync"
@@ -555,5 +556,170 @@ func TestEndSession_SpentLegacyLoginIsNotAmbiguous(t *testing.T) {
 				login.requireAccess(t, "the ended login", accesses[0], false)
 			})
 		})
+	}
+}
+
+// moveToLegacyKey leaves the token's record under the retired global key only,
+// as a writer from before records were scoped by tenant stored it. The jti gets
+// a leading 0 so that the row sorts before the tenant's own rows and a listing
+// goes on showing it once the token has a revoked record there.
+func moveToLegacyKey(t *testing.T, storage *BackendStorage, token *Token) string {
+	t.Helper()
+	ctx := withTokenTenant(context.Background(), token.TenantID)
+	if err := storage.delete(ctx, tokenKey(token.TenantID, token.JTI)); err != nil {
+		t.Fatalf("delete the scoped row: %v", err)
+	}
+	legacy := *token
+	legacy.JTI = "0" + token.JTI
+	data, err := json.Marshal(legacy)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	if err := storage.put(ctx, legacyTokenKey(legacy.JTI), data); err != nil {
+		t.Fatalf("store the legacy row: %v", err)
+	}
+	return legacy.JTI
+}
+
+func TestSessionEnder_EndsLegacyTokenRows(t *testing.T) {
+	t.Parallel()
+	calls := map[string]func(ctx context.Context, ender *SessionEnder) (int, error){
+		"EndSession": func(ctx context.Context, ender *SessionEnder) (int, error) {
+			return 1, ender.EndSession(ctx, "acme", refreshUserID, "sid-a")
+		},
+		"EndOtherSessions": func(ctx context.Context, ender *SessionEnder) (int, error) {
+			return ender.EndOtherSessions(ctx, "acme", refreshUserID, "sid-b")
+		},
+	}
+	for _, kind := range []string{TokenTypeRefresh, TokenTypeAccess} {
+		for name, end := range calls {
+			t.Run(kind+"/"+name, func(t *testing.T) {
+				t.Parallel()
+				provider, storage := newBackendTokenProvider(t)
+				ctx := withTokenTenant(context.Background(), "acme")
+				endLogin(t, provider, "sid-a")
+				keptAccess, keptRefresh := endLogin(t, provider, "sid-b")
+
+				tokens, err := storage.ListTokensByOwner(ctx, "acme", refreshUserID)
+				if err != nil {
+					t.Fatalf("ListTokensByOwner: %v", err)
+				}
+				jti := ""
+				for _, token := range tokens {
+					if tokenSessionID(token) != "sid-a" || token.Revoked {
+						continue
+					}
+					if token.TokenType == kind {
+						jti = moveToLegacyKey(t, storage, token)
+					} else if err := storage.RevokeToken(ctx, token.JTI); err != nil {
+						t.Fatalf("RevokeToken: %v", err)
+					}
+				}
+				if jti == "" {
+					t.Fatalf("the login has no live %s token", kind)
+				}
+
+				ender := NewSessionEnder(provider, newFakeSessionRecords())
+				count, err := end(ctx, ender)
+				if err != nil {
+					t.Fatalf("%s: %v", name, err)
+				}
+				if count != 1 {
+					t.Errorf("ended %d, want 1", count)
+				}
+				if revoked, err := storage.IsTokenRevoked(ctx, jti); err != nil || !revoked {
+					t.Errorf("IsTokenRevoked = %v, %v, want true", revoked, err)
+				}
+				if _, err := end(ctx, ender); err != nil {
+					t.Errorf("%s again: %v", name, err)
+				}
+				requireLive(t, provider, "the kept login", keptAccess, keptRefresh)
+			})
+		}
+	}
+}
+
+// renewDuringListing leaves the account's tokens out of the first pass's
+// listing, which is no snapshot, and renews between the second pass's listing
+// and its revocations.
+type renewDuringListing struct {
+	*MemoryStorage
+	mu       sync.Mutex
+	listings int
+	renew    func()
+}
+
+func (s *renewDuringListing) ListTokensByOwner(ctx context.Context, tenantID string, uid uint64) ([]*Token, error) {
+	listed, err := s.MemoryStorage.ListTokensByOwner(ctx, tenantID, uid)
+	if err != nil {
+		return nil, err
+	}
+	tokens := make([]*Token, 0, len(listed))
+	for _, token := range listed {
+		seen := *token
+		tokens = append(tokens, &seen)
+	}
+	s.mu.Lock()
+	s.listings++
+	listing := s.listings
+	s.mu.Unlock()
+	switch listing {
+	case 3: // after the owner check and the ambiguity check
+		return nil, nil
+	case 4:
+		s.renew()
+	}
+	return tokens, nil
+}
+
+// TestEndSession_RenewalAfterTheListingOfALaterPass: a refresh token that a
+// renewal spent after the listing is no longer live, but its successor is, and
+// only another pass finds it.
+func TestEndSession_RenewalAfterTheListingOfALaterPass(t *testing.T) {
+	t.Parallel()
+	provider, memory := newSessionRefreshProvider(t, 15*time.Minute, 7*24*time.Hour)
+	opts := loginSession()
+	opts.Session.SessionID = "sid-a"
+	value, _, err := provider.IssueSessionRefresh(context.Background(), opts)
+	if err != nil {
+		t.Fatalf("IssueSessionRefresh: %v", err)
+	}
+	var access, refresh string
+	var renewErr error
+	storage := &renewDuringListing{MemoryStorage: memory, renew: func() {
+		access, refresh, renewErr = renewSession(provider, value)
+	}}
+	provider.tokenService.storage = storage
+
+	if err := NewSessionEnder(provider, newFakeSessionRecords()).EndSession(context.Background(), "acme", refreshUserID, "sid-a"); err != nil {
+		t.Fatalf("EndSession: %v", err)
+	}
+	if renewErr != nil || access == "" {
+		t.Fatalf("the renewal during the call: access %q, err %v", access, renewErr)
+	}
+	requireEnded(t, provider, "the login renewed during the call", access, refresh)
+}
+
+// failingRevocationCheck cannot say whether a token is revoked.
+type failingRevocationCheck struct {
+	*MemoryStorage
+	err error
+}
+
+func (s *failingRevocationCheck) IsTokenRevoked(context.Context, string) (bool, error) {
+	return false, s.err
+}
+
+func TestEndSession_RevocationCheckErrorFailsTheCall(t *testing.T) {
+	t.Parallel()
+	provider, memory := newSessionRefreshProvider(t, 15*time.Minute, 7*24*time.Hour)
+	endLogin(t, provider, "sid-a")
+	cause := errors.New("store unreachable")
+	provider.tokenService.storage = &failingRevocationCheck{MemoryStorage: memory, err: cause}
+
+	err := NewSessionEnder(provider, newFakeSessionRecords()).EndSession(context.Background(), "acme", refreshUserID, "sid-a")
+	var failed *SessionEndError
+	if !errors.As(err, &failed) || failed.Op != "check" || !errors.Is(err, cause) {
+		t.Fatalf("EndSession: err = %v, want SessionEndError for the check", err)
 	}
 }
