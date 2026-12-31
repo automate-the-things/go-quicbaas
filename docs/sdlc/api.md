@@ -177,10 +177,16 @@ value is refused with `400` on `open_pr_cap`. See
 
 The binding also takes `worker_prompt_append`, `triage_prompt_append`,
 `triage_may_close`, `discovery`, `readiness`, `rulers`, `profile`,
+`telemetry`, `managed_settings`, `security_scan`,
 `review.checks_settle_window`, and per reviewer `status_context`, `endpoint`,
 `host_affinity` and `prompt_append`; [the project binding](engineering.md#the-project-binding)
 describes them. `epoch`, `write_token`, `provisioned_webhook_url`, `created_at`
 and `updated_at` are the module's own.
+
+A bind replaces the whole record. `telemetry`, `managed_settings` and
+`security_scan` are carried over REST, gRPC, MCP, the embedded transport and
+the CLI's binding file alike, so a binding read over one and bound over
+another keeps them.
 
 `hooks` holds the settings of the project's worker hooks. It is optional and
 so is every field of it:
