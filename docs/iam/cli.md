@@ -38,7 +38,7 @@ A new user is `pending` until they enroll a hardware authenticator (passkey, sec
 |------|-------|
 | `user create <email>` | `--name` (required), `--roles a,b`, `--role` (one role, instead of `--roles`) |
 | `user get <user-id>` | |
-| `user update <user-id>` | `--name`, `--roles`; at least one is required |
+| `user update <user-id>` | `--name`, `--roles a,b` (replaces the user's roles); at least one is required |
 | `user delete <user-id>` | |
 | `user list` | `--role` (filter) |
 | `user approve <user-id>` | Approve a pending self-registered user |
@@ -52,6 +52,11 @@ A new user is `pending` until they enroll a hardware authenticator (passkey, sec
 quicbaas iam user create alice@acme.com --tenant acme-corp --name "Alice" --roles admin,developer
 quicbaas iam user reject user_abc123 --tenant acme-corp --reason "Policy violation"
 ```
+
+`user update --roles` replaces the user's roles; roles not listed are revoked. A
+listed role the user does not have is assigned, and missing roles are assigned
+before any role is revoked. An empty list or a blank entry is refused before
+anything is changed: use `quicbaas iam user role revoke` to remove a role.
 
 Users, roles and role bindings are go-qrdb's; see the
 [go-qrdb identity and RBAC CLI](https://github.com/automate-the-things/go-qrdb/blob/main/docs/identity-rbac/cli.md)
@@ -162,7 +167,7 @@ TOTP MFA; the routes are in [API: MFA API](api.md#mfa-api). `--user` is required
 
 | Verb | Flags |
 |------|-------|
-| `provider create`, `provider operator` | `--provider` (preset: `google`, `microsoft`, `azure`, `okta`, `auth0`, `github`, `gitlab`, `keycloak`), `--domain` (required for `okta`, `auth0`, `azure`, `keycloak`), `--provider-id`, `--name`, `--type`, `--client-id`, `--client-secret`, `--issuer-url`, `--scopes`, `--auto-provision`, `--allow-linking` (needs `--allowed-email-domains`), `--allowed-email-domains`, `--default-roles`. `operator` registers a system-tenant SSO provider |
+| `provider create`, `provider operator` | `--provider` (preset: `google`, `microsoft`, `azure`, `okta`, `auth0`, `github`, `gitlab`, `keycloak`), `--domain` (required for `okta`, `auth0`, `azure`, `keycloak`), `--provider-id`, `--name`, `--type`, `--client-id`, `--client-secret`, `--issuer-url`, `--scopes`, `--auto-provision`, `--allow-linking` (needs `--allowed-email-domains`), `--allowed-email-domains`, `--default-roles`. For `keycloak`, `--domain` is the server alone (`keycloak.example.com`, realm `master`) or with a realm (`keycloak.example.com/realms/myrealm`). `operator` registers a system-tenant SSO provider |
 | `provider get`, `provider delete` | `--provider-id` |
 | `provider update` | `--provider-id`, `--name`, `--client-id`, `--client-secret`, `--issuer-url`, `--scopes`, `--enabled` (default `true`), `--auto-provision`, `--allow-linking`, `--allowed-email-domains`, `--default-roles`; at least one besides `--provider-id` is required |
 | `provider list` | |

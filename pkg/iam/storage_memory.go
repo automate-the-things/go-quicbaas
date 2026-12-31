@@ -180,6 +180,24 @@ func (m *MemoryStorage) UpdateTenant(ctx context.Context, tenant *Tenant) error 
 	return nil
 }
 
+// ModifyTenant applies change to a copy of the stored tenant and stores it,
+// all under the storage's lock.
+func (m *MemoryStorage) ModifyTenant(ctx context.Context, id string, change func(*Tenant)) (*Tenant, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	cur, exists := m.tenants[id]
+	if !exists {
+		return nil, NewTenantNotFoundError(id)
+	}
+	next := copySelfRegTenant(cur)
+	change(next)
+	next.SelfRegistration = copySelfRegTenant(cur).SelfRegistration
+	m.tenants[id] = next
+
+	return copySelfRegTenant(next), nil
+}
+
 func (m *MemoryStorage) DeleteTenant(ctx context.Context, id string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
