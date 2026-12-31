@@ -184,6 +184,60 @@ type ReadOnlyEvaluator interface {
 // as invalid input.
 var ErrReadOnlyKind = fmt.Errorf("%w: kind accepts no new documents", ErrInvalidDoc)
 
+// OwnedEvaluator is an Evaluator whose kind one component writes. Owner names
+// that component and is never empty: Register refuses an owned kind without
+// an owner. The document verbs read a document of such a kind as any other and
+// refuse to write it.
+type OwnedEvaluator interface {
+	Evaluator
+	Owner() string
+}
+
+// SystemEvaluator is an Evaluator whose kind only the system tenant holds
+// when SystemOnly reports true. The document service refuses to write such a
+// document for any other tenant. A kind may be both owned and system only.
+type SystemEvaluator interface {
+	Evaluator
+	SystemOnly() bool
+}
+
+// Errors of a kind's rules about its writer. Neither is an ErrInvalidDoc: the
+// document may be right, the writer is not.
+var (
+	// ErrOwnedKind refuses a write by anyone but the kind's owner.
+	ErrOwnedKind = errors.New("policy: kind is written by its owner only")
+	// ErrSystemKind refuses a write for a tenant other than the system tenant.
+	ErrSystemKind = errors.New("policy: kind is held by the system tenant only")
+	// ErrOwnerRequired refuses an OwnedEvaluator that names no owner.
+	ErrOwnerRequired = errors.New("policy: owned kind names no owner")
+)
+
+// KindRules is what a kind states about who writes its documents. The zero
+// value is a kind without such a rule.
+type KindRules struct {
+	// Owner is the one component that writes the kind; empty when the
+	// document verbs write it.
+	Owner string
+	// SystemOnly means that only the system tenant holds the kind.
+	SystemOnly bool
+}
+
+// rulesOf reads ev's rules. An owned kind without an owner is an error, never
+// a kind without a rule.
+func rulesOf(ev Evaluator) (KindRules, error) {
+	var rules KindRules
+	if oe, ok := ev.(OwnedEvaluator); ok {
+		rules.Owner = oe.Owner()
+		if rules.Owner == "" {
+			return KindRules{}, fmt.Errorf("%w: %q", ErrOwnerRequired, ev.Kind())
+		}
+	}
+	if se, ok := ev.(SystemEvaluator); ok {
+		rules.SystemOnly = se.SystemOnly()
+	}
+	return rules, nil
+}
+
 // Loaded is a document the engine verified and validated. Only Load makes one.
 type Loaded struct {
 	doc    Document
@@ -219,7 +273,7 @@ func NewEngine(v Verifier, evals ...Evaluator) (*Engine, error) {
 }
 
 // Register adds the evaluator for its kind. A kind has one evaluator, and an
-// IAM kind has none.
+// IAM kind has none. An OwnedEvaluator that names no owner is refused.
 func (e *Engine) Register(ev Evaluator) error {
 	if ev == nil {
 		return ErrNilEvaluator
@@ -230,6 +284,9 @@ func (e *Engine) Register(ev Evaluator) error {
 	}
 	if isIAMKind(k) {
 		return fmt.Errorf("%w: %q", ErrIAMKind, k)
+	}
+	if _, err := rulesOf(ev); err != nil {
+		return err
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -246,6 +303,16 @@ func (e *Engine) Has(k Kind) bool {
 	defer e.mu.RUnlock()
 	_, ok := e.byKind[k]
 	return ok
+}
+
+// Rules returns what k's registered evaluator states about who writes the
+// kind. A kind without an evaluator is ErrUnknownKind, an IAM kind ErrIAMKind.
+func (e *Engine) Rules(k Kind) (KindRules, error) {
+	ev, err := e.evaluator(k)
+	if err != nil {
+		return KindRules{}, err
+	}
+	return rulesOf(ev)
 }
 
 func (e *Engine) evaluator(k Kind) (Evaluator, error) {
