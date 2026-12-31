@@ -161,6 +161,16 @@ func (h *IAMHandler) Logout(w http.ResponseWriter, r *http.Request) {
 				NewIAMAPIError(ErrInternalError, "authentication service not configured"))
 			return
 		}
+		if errors.As(err, &qbErr) && qbErr.Code == errors.ErrUnavailable {
+			RespondIAMError(w, r, http.StatusServiceUnavailable,
+				NewIAMAPIError(ErrTemporarilyUnavailable, "credential revocation not available"))
+			return
+		}
+		if errors.As(err, &qbErr) && qbErr.Code == errors.ErrConflict {
+			RespondIAMError(w, r, http.StatusConflict,
+				NewIAMAPIError(ErrConflict, "the session cannot be told apart from another login; ending all sessions ends it"))
+			return
+		}
 		// Log but don't expose internal errors
 		RespondIAMError(w, r, http.StatusInternalServerError,
 			NewIAMAPIError(ErrInternalError, "failed to revoke token"))

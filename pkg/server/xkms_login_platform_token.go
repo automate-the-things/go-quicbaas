@@ -80,8 +80,8 @@ type xkmsLoginPlatformTokenModule struct {
 	server        *Server
 	certRoutes    map[string]struct{}
 	passkeyRoutes map[string]struct{}
-	// revokeToken, when set, replaces the provider's RevokeSessionToken;
-	// tests use it to fail one revocation.
+	// revokeToken, when set, replaces the end of the bearer's session; tests
+	// use it to fail one sign-out.
 	revokeToken func(ctx context.Context, provider *iam.OIDCProvider, token string) error
 	// refreshSession, when set, replaces the provider's RefreshSession;
 	// tests use it to fail one refresh.
@@ -265,12 +265,15 @@ func (m *xkmsLoginPlatformTokenModule) lifecycleProvider() *iam.OIDCProvider {
 	return m.server.iamComponents.GetOIDCProvider()
 }
 
-// revokeSessionToken revokes token at provider.
+// revokeSessionToken signs out the login behind token: the token and the
+// refresh token of its session. Without session records it refuses with
+// iam.SessionEndUnavailableError and revokes nothing.
 func (m *xkmsLoginPlatformTokenModule) revokeSessionToken(ctx context.Context, provider *iam.OIDCProvider, token string) error {
 	if m.revokeToken != nil {
 		return m.revokeToken(ctx, provider, token)
 	}
-	return provider.RevokeSessionToken(ctx, token)
+	records := iam.SessionManagerRecords(m.server.iamComponents.GetSessionManager())
+	return iam.NewSessionEnder(provider, records).EndBearerSession(ctx, token)
 }
 
 // revokeSessionRefresh revokes the logout's refresh credential at provider,
@@ -391,8 +394,8 @@ func (m *xkmsLoginPlatformTokenModule) platformRefresh(next http.HandlerFunc) ht
 
 // platformLogout fronts go-xkms's logout route. The login exchange replaced
 // the module's tokens with the node OIDC provider's, so logging out a platform
-// bearer revokes it, and the provider-issued refresh credential in the body,
-// at the provider; a module-issued bearer still goes to the module, body
+// bearer ends its session at the provider: the bearer, the session's refresh
+// token, and first the provider-issued refresh credential in the body; a module-issued bearer still goes to the module, body
 // unchanged (go-quicbaas#1665 review).
 func (m *xkmsLoginPlatformTokenModule) platformLogout(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -456,7 +459,16 @@ func (m *xkmsLoginPlatformTokenModule) platformLogout(next http.HandlerFunc) htt
 			}
 		}
 		if err := m.revokeSessionToken(ctx, provider, bearer); err != nil {
-			http.Error(w, "logout failed", http.StatusInternalServerError)
+			var ambiguous *iam.SessionEndAmbiguousError
+			var unavailable *iam.SessionEndUnavailableError
+			switch {
+			case errors.As(err, &ambiguous):
+				http.Error(w, "the session cannot be told apart from another login; ending all sessions ends it", http.StatusConflict)
+			case errors.As(err, &unavailable) || platformBearerStoreUnavailable(err):
+				http.Error(w, "identity service unavailable", http.StatusServiceUnavailable)
+			default:
+				http.Error(w, "logout failed", http.StatusInternalServerError)
+			}
 			return
 		}
 		w.WriteHeader(http.StatusNoContent)
