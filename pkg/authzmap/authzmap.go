@@ -49,10 +49,10 @@ const (
 	SessionRevoke Operation = "sessions.revoke"
 )
 
-// WebAuthn credentials of a user.
+// WebAuthn authenticators (registered credentials) of a user.
 const (
-	WebAuthnCredentialList   Operation = "webauthn.list"   // #nosec G101 -- an operation name, not a credential.
-	WebAuthnCredentialDelete Operation = "webauthn.delete" // #nosec G101 -- an operation name, not a credential.
+	WebAuthnAuthenticatorList   Operation = "webauthn.list"
+	WebAuthnAuthenticatorDelete Operation = "webauthn.delete"
 )
 
 // Roles.
@@ -150,8 +150,8 @@ var operations = map[Operation]Permission{
 	SessionCreate: {"users", "update"},
 	SessionRevoke: {"users", "update"},
 
-	WebAuthnCredentialList:   {"users", "read"},
-	WebAuthnCredentialDelete: {"users", "delete"},
+	WebAuthnAuthenticatorList:   {"users", "read"},
+	WebAuthnAuthenticatorDelete: {"users", "delete"},
 
 	RoleCreate: {"roles", "create"},
 	RoleRead:   {"roles", "read"},
@@ -238,9 +238,9 @@ var restRoutes = map[string]Operation{
 	"POST " + tenantPrefix + "/users/{user_id}/sessions/":   SessionCreate,
 	"DELETE " + tenantPrefix + "/users/{user_id}/sessions/": SessionRevoke,
 
-	"GET " + tenantPrefix + "/users/{user_id}/webauthn/credentials/":                   WebAuthnCredentialList,
-	"DELETE " + tenantPrefix + "/users/{user_id}/webauthn/credentials/":                WebAuthnCredentialDelete,
-	"DELETE " + tenantPrefix + "/users/{user_id}/webauthn/credentials/{credential_id}": WebAuthnCredentialDelete,
+	"GET " + tenantPrefix + "/users/{user_id}/webauthn/credentials/":                   WebAuthnAuthenticatorList,
+	"DELETE " + tenantPrefix + "/users/{user_id}/webauthn/credentials/":                WebAuthnAuthenticatorDelete,
+	"DELETE " + tenantPrefix + "/users/{user_id}/webauthn/credentials/{credential_id}": WebAuthnAuthenticatorDelete,
 
 	"POST " + tenantPrefix + "/roles/":            RoleCreate,
 	"GET " + tenantPrefix + "/roles/":             RoleList,
@@ -307,9 +307,9 @@ var grpcMethods = map[string]Operation{
 	iamSvc + "GetUserByUsername":         UserRead,
 	iamSvc + "ListUsers":                 UserList,
 	iamSvc + "DeleteUser":                UserDelete,
-	iamSvc + "ListWebAuthnCredentials":   WebAuthnCredentialList,
-	iamSvc + "DeleteWebAuthnCredential":  WebAuthnCredentialDelete,
-	iamSvc + "DeleteWebAuthnCredentials": WebAuthnCredentialDelete,
+	iamSvc + "ListWebAuthnCredentials":   WebAuthnAuthenticatorList,
+	iamSvc + "DeleteWebAuthnCredential":  WebAuthnAuthenticatorDelete,
+	iamSvc + "DeleteWebAuthnCredentials": WebAuthnAuthenticatorDelete,
 	iamSvc + "ReconcileRoles":            RoleReconcile,
 	iamSvc + "ListUserRoleBindings":      UserRead,
 	iamSvc + "AddUserRoleBinding":        UserRoleAssign,
