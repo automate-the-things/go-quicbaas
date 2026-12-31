@@ -85,13 +85,14 @@ func TestUpdateAppInTenant_AuthMethodRefusalIsAppMetadataError(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	storage := newMockAppStorage()
+	callers := WithGrantorPermissions(&fakePermissionResolver{client: newGrantorRBAC()})
 	app, err := NewAppManager(storage, nil).RegisterApp(ctx, "t1", metadataTestOptions(""))
 	if err != nil {
 		t.Fatalf("RegisterApp() error = %v", err)
 	}
 
 	invalid := "invalid_method"
-	_, err = NewAppManager(storage, nil).UpdateAppInTenant(ctx, "t1", app.ClientID,
+	_, err = NewAppManager(storage, nil, callers).UpdateAppInTenant(credentialCaller(), "t1", app.ClientID,
 		UpdateAppOptions{TokenEndpointAuthMethod: &invalid})
 	var metadataErr *AppMetadataError
 	if !errors.As(err, &metadataErr) {
@@ -99,7 +100,7 @@ func TestUpdateAppInTenant_AuthMethodRefusalIsAppMetadataError(t *testing.T) {
 	}
 
 	valid := AuthMethodClientSecretPost
-	_, err = NewAppManager(&failingWriteAppStorage{storage}, nil).UpdateAppInTenant(ctx, "t1", app.ClientID,
+	_, err = NewAppManager(&failingWriteAppStorage{storage}, nil, callers).UpdateAppInTenant(credentialCaller(), "t1", app.ClientID,
 		UpdateAppOptions{TokenEndpointAuthMethod: &valid})
 	if err == nil {
 		t.Fatal("UpdateAppInTenant(store fails) error = nil, want the store failure")

@@ -17,6 +17,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"sync"
@@ -546,6 +547,7 @@ func TestListUsers_HonoursExactOffsets(t *testing.T) {
 	}{
 		{name: "first page", total: 600, offset: 0, limit: 256, from: 0, to: 256},
 		{name: "aligned offset", total: 600, offset: 256, limit: 256, from: 256, to: 512},
+		{name: "one window over the whole tenant", total: 600, offset: 0, limit: math.MaxInt32, from: 0, to: 600},
 		{name: "unaligned offset", total: 600, offset: 255, limit: 256, from: 255, to: 511},
 		{name: "unaligned offset reaching a short last page", total: 300, offset: 255, limit: 256, from: 255, to: 300},
 		{name: "offset at the end", total: 600, offset: 600, limit: 256, from: 0, to: 0},

@@ -20,6 +20,7 @@ import (
 	"crypto/x509"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -431,4 +432,21 @@ func TestPrincipalTokenSource_OtherLoginErrorsAreNotRetried(t *testing.T) {
 	require.Equal(t, "PIV login", authErr.Step)
 	require.Equal(t, []string{"https://n1:8080", "https://n2:8080"}, logins,
 		"a login error other than unknown_ca is not retried at the enrolling node")
+}
+
+// TestPrincipalHTTPClientAt_UsesTheClusterItIsGiven proves the client for one
+// cluster sends the bearer of the principal enrolled there, whose tenant ID
+// the registry answers for the same URL, whatever the suite's first endpoint.
+func TestPrincipalHTTPClientAt_UsesTheClusterItIsGiven(t *testing.T) {
+	const other = "https://other-node:9443"
+	fake := &fakeEnrollment{expiresIn: 3600}
+	registry := newFakeRegistry(fake)
+
+	client, err := registry.newHTTPClientAt(context.Background(), other, time.Second)
+	require.NoError(t, err)
+	require.NotNil(t, client)
+	require.Equal(t, []string{other}, fake.loginURLs, "the principal logs in at the cluster given")
+	require.Equal(t, "tenant-1", registry.tenantID(other))
+	require.NotEqual(t, other, GetRESTEndpoints()[0])
+	require.Empty(t, registry.tenantID(GetRESTEndpoints()[0]), "no principal of the first endpoint is involved")
 }

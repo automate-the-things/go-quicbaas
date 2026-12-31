@@ -117,10 +117,10 @@ func handleIAMMFABeginEnrollment(ctx context.Context, svc service.QuicBaaS, req 
 	}, nil
 }
 
-// handleIAMMFACompleteEnrollment binds the enrollment to the caller's tenant
-// only: the request names no user, exactly as on the gRPC transport.
+// handleIAMMFACompleteEnrollment binds the enrollment to the tenant and the
+// user the request names.
 func handleIAMMFACompleteEnrollment(ctx context.Context, svc service.QuicBaaS, req interface{}) (interface{}, error) {
-	mgr, err := mfaManagerFor(ctx, svc)
+	mgr, tenantID, uid, err := mfaUserTarget(ctx, svc, "CompleteMFAEnrollment", req)
 	if err != nil {
 		return nil, err
 	}
@@ -130,11 +130,7 @@ func handleIAMMFACompleteEnrollment(ctx context.Context, svc service.QuicBaaS, r
 		return nil, NewInvalidRequestTypeError(iamMFAService, "CompleteMFAEnrollment",
 			"struct with EnrollmentID and Code fields", typeNameOf(req))
 	}
-	tenantID, err := tenantctx.Target(ctx, iamMFAService+"/CompleteMFAEnrollment", "")
-	if err != nil {
-		return nil, err
-	}
-	if err := mgr.CompleteEnrollment(ctx, 0, tenantID, enrollmentID, code); err != nil {
+	if err := mgr.CompleteEnrollment(ctx, uid, tenantID, enrollmentID, code); err != nil {
 		return nil, err
 	}
 	return nil, nil

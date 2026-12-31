@@ -1516,7 +1516,7 @@ func handleIAMAppUpdate(ctx context.Context, svc service.QuicBaaS, req interface
 	if err != nil {
 		return nil, err
 	}
-	a, err := mgr.UpdateAppInTenant(ctx, tenantID, clientID, opts)
+	a, err := mgr.UpdateAppEmbedded(ctx, tenantID, clientID, opts)
 	if err != nil {
 		return nil, err
 	}
@@ -1554,7 +1554,7 @@ func handleIAMAppRotateSecret(ctx context.Context, svc service.QuicBaaS, req int
 	if err != nil {
 		return nil, err
 	}
-	a, err := mgr.RotateSecretInTenant(ctx, tenantID, clientID)
+	a, err := mgr.RotateSecretEmbedded(ctx, tenantID, clientID)
 	if err != nil {
 		return nil, err
 	}

@@ -18,6 +18,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	stderrors "errors"
 	"slices"
 	"strconv"
 	"time"
@@ -354,6 +355,12 @@ func (s *IdentityStore) ClaimTenantOwner(ctx context.Context, tenantID, holder s
 // it, or takes the claim when none is held; when another transition holds it
 // the activation is refused with ErrTenantOwnerClaimed. The caller ends the
 // claim with Release once the user is active, or GiveBack when it is not.
+//
+// Under the claim, a tenant that already has another active owner refuses
+// with ErrTenantHasActiveOwner unless the tenant itself issued the invite: a
+// second first-owner invite that was still outstanding when the first was
+// activated makes no second owner. An invite with no record of its issuer
+// counts as a first-owner invite.
 func (s *IdentityStore) HoldOwnerActivation(ctx context.Context, tenantID string, userID uint64) (*TenantOwnerClaim, error) {
 	user, err := s.GetUser(ctx, tenantID, userID)
 	if err != nil {
@@ -372,13 +379,78 @@ func (s *IdentityStore) HoldOwnerActivation(ctx context.Context, tenantID string
 	}
 	holder := TenantOwnerInviteHolder(userID)
 	claim, err := claimer.ResumeTenantOwnerClaim(ctx, tenantID, holder)
-	if err == nil {
-		return claim, nil
+	if dberrors.IsNotFound(err) {
+		claim, err = claimer.ClaimTenantOwner(ctx, tenantID, holder, TenantOwnerTransitionTTL)
 	}
-	if !dberrors.IsNotFound(err) {
+	if err != nil {
 		return nil, err
 	}
-	return claimer.ClaimTenantOwner(ctx, tenantID, holder, TenantOwnerTransitionTTL)
+	overtaken, err := s.ownerActivationOvertaken(ctx, claimer, tenantID, userID)
+	if err != nil {
+		// The invite can still be used, so the claim goes back to it.
+		EndTenantOwnerClaim(ctx, claim, false)
+		return nil, err
+	}
+	if overtaken {
+		// The invite can never be used, so its claim is released.
+		EndTenantOwnerClaim(ctx, claim, true)
+		return nil, ErrTenantHasActiveOwner
+	}
+	return claim, nil
+}
+
+// ownerActivationOvertaken reports whether the tenant has another active
+// owner and did not issue the invite of administrator userID, whose activation
+// must then be refused. The caller holds the tenant's first-owner claim.
+func (s *IdentityStore) ownerActivationOvertaken(ctx context.Context, claimer TenantOwnerClaimer, tenantID string, userID uint64) (bool, error) {
+	owned, err := s.HasActiveOwnerOtherThan(ctx, tenantID, userID)
+	if err != nil || !owned {
+		return false, err
+	}
+	// Resuming as a holder that never holds the mark only reads it: a live
+	// mark answers that another holder has it, a missing one not found.
+	_, err = claimer.ResumeTenantOwnerClaim(ctx, tenantIssuedInviteScope(tenantID, userID), tenantIssuedInviteReader)
+	switch {
+	case stderrors.Is(err, ErrTenantOwnerClaimed):
+		return false, nil
+	case err == nil || dberrors.IsNotFound(err):
+		return true, nil
+	default:
+		return false, err
+	}
+}
+
+// tenantIssuedInviteReader is the holder name the mark of a tenant-issued
+// invite is read under. No mark is ever held by it.
+const tenantIssuedInviteReader = "reader"
+
+// tenantIssuedInviteScope is the claim scope of the mark that userID's invite
+// was issued by tenantID itself. A tenant ID holds no slash, so the scope is
+// never a tenant's own first-owner claim.
+func tenantIssuedInviteScope(tenantID string, userID uint64) string {
+	return tenantID + "/invite/" + strconv.FormatUint(userID, 10)
+}
+
+// markTenantIssuedInvite records that the invite of userID, valid for ttl, is
+// issued by tenantID itself. The mark is a leased record beside the tenant's
+// first-owner claim and outlives the invite by TenantOwnerTransitionTTL. An
+// identity store that cannot take claims has no mark, and refuses the
+// activation of an administrator itself.
+func (s *IdentityStore) markTenantIssuedInvite(ctx context.Context, tenantID string, userID uint64, ttl time.Duration) (*TenantOwnerClaim, error) {
+	claimer, err := s.ownerClaimer()
+	if err == nil {
+		var mark *TenantOwnerClaim
+		mark, err = claimer.ClaimTenantOwner(ctx, tenantIssuedInviteScope(tenantID, userID),
+			TenantOwnerInviteHolder(userID), ttl+TenantOwnerTransitionTTL)
+		if err == nil {
+			return mark, nil
+		}
+	}
+	var unsupported *TenantOwnerClaimUnsupportedError
+	if stderrors.As(err, &unsupported) {
+		return nil, nil
+	}
+	return nil, err
 }
 
 // EndTenantOwnerClaim releases claim, or gives it back when the transition

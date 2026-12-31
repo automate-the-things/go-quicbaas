@@ -667,7 +667,7 @@ func (h *IAMHandler) UpdateDynamicClient(w http.ResponseWriter, r *http.Request)
 	}
 
 	// Update the application, scoped to the tenant that owns it.
-	app, err := appManager.UpdateAppInTenant(ctx, current.TenantID, clientID, opts)
+	app, err := appManager.UpdateRegisteredClient(ctx, current.TenantID, clientID, opts)
 	if err != nil {
 		respondDCRAppError(w, err)
 		return

@@ -48,6 +48,22 @@ func registerUpdateTarget(t *testing.T, handler *IAMHandler) string {
 	return clientID
 }
 
+// credentialRequest is an app update by a caller that may change a client's
+// credential.
+func credentialRequest(t *testing.T, body map[string]interface{}, params map[string]string) *http.Request {
+	t.Helper()
+	req := appRequest(t, http.MethodPut, body, params)
+	return req.WithContext(rbactest.CallerContext(req.Context(), "alice", appsTenant, appsCredentialRole))
+}
+
+// TestUpdateApp_CredentialChangeNeedsTheGrant: a caller without the
+// credential grant is answered 403 and the client keeps its method.
+func TestUpdateApp_CredentialChangeNeedsTheGrant(t *testing.T) {
+	w, app := grantorUpdate(t, map[string]interface{}{"token_endpoint_auth_method": "client_secret_post"}, appsKVReaderRole)
+	require.Equal(t, http.StatusForbidden, w.Code, "body: %s", w.Body.String())
+	assert.Equal(t, iam.AuthMethodClientSecretBasic, app.TokenEndpointAuthMethod)
+}
+
 // TestUpdateApp_StoredFieldReachesApp sends each stored field on its own and
 // reads the app back from the manager to prove the field was applied.
 func TestUpdateApp_StoredFieldReachesApp(t *testing.T) {
@@ -91,7 +107,7 @@ func TestUpdateApp_StoredFieldReachesApp(t *testing.T) {
 			clientID := registerUpdateTarget(t, handler)
 
 			w := httptest.NewRecorder()
-			handler.UpdateApp(w, appRequest(t, http.MethodPut, tt.body,
+			handler.UpdateApp(w, credentialRequest(t, tt.body,
 				map[string]string{"tenant_id": appsTenant, "client_id": clientID}))
 			require.Equal(t, http.StatusOK, w.Code, "body: %s", w.Body.String())
 
@@ -176,7 +192,7 @@ func TestUpdateApp_AuthMethodBackToClientSecretBasic(t *testing.T) {
 	update := func(body map[string]interface{}, wantCode int) string {
 		t.Helper()
 		w := httptest.NewRecorder()
-		handler.UpdateApp(w, appRequest(t, http.MethodPut, body, params))
+		handler.UpdateApp(w, credentialRequest(t, body, params))
 		require.Equal(t, wantCode, w.Code, "body: %s", w.Body.String())
 		app, err := mgr.GetAppInTenant(context.Background(), appsTenant, clientID)
 		require.NoError(t, err)

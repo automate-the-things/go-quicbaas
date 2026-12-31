@@ -127,11 +127,14 @@ func TestIAMMFAVerbsRouteThroughSDKClient(t *testing.T) {
 		t.Fatalf("BeginMFAEnrollment = %+v, %v (method %q)", enrollment, err, double.method)
 	}
 
-	if err := client.CompleteMFAEnrollment(ctx, "enr-1", "123456"); err != nil {
+	double.userID, double.tenantID = 0, ""
+	if err := client.CompleteMFAEnrollment(ctx, "acme", "42", "enr-1", "123456"); err != nil {
 		t.Fatalf("CompleteMFAEnrollment: %v", err)
 	}
-	if double.enrollment != "enr-1" || double.code != "123456" || double.userID != 0 {
-		t.Fatalf("CompleteMFAEnrollment reached the manager with %q %q user %d", double.enrollment, double.code, double.userID)
+	if double.enrollment != "enr-1" || double.code != "123456" ||
+		double.userID != 42 || double.tenantID != "acme" {
+		t.Fatalf("CompleteMFAEnrollment reached the manager with %q %q user %d tenant %q",
+			double.enrollment, double.code, double.userID, double.tenantID)
 	}
 
 	if err := client.DisableMFA(ctx, "acme", "42"); err != nil || !double.disabled {
@@ -159,7 +162,7 @@ func TestIAMMFAVerbsReturnServiceError(t *testing.T) {
 			_, err := client.BeginMFAEnrollment(ctx, "acme", "42", "totp")
 			return err
 		},
-		"CompleteMFAEnrollment": func() error { return client.CompleteMFAEnrollment(ctx, "enr-1", "123456") },
+		"CompleteMFAEnrollment": func() error { return client.CompleteMFAEnrollment(ctx, "acme", "42", "enr-1", "123456") },
 		"DisableMFA":            func() error { return client.DisableMFA(ctx, "acme", "42") },
 		"GetBackupCodeStatus":   func() error { _, err := client.GetBackupCodeStatus(ctx, "acme", "42"); return err },
 		"GenerateBackupCodes":   func() error { _, err := client.GenerateBackupCodes(ctx, "acme", "42"); return err },
@@ -220,6 +223,9 @@ func TestIAMMFAVerbsRefuseAnotherTenant(t *testing.T) {
 		"BeginMFAEnrollment": func() error {
 			_, err := client.BeginMFAEnrollment(ctx, "globex", "42", "totp")
 			return err
+		},
+		"CompleteMFAEnrollment": func() error {
+			return client.CompleteMFAEnrollment(ctx, "globex", "42", "enr-1", "123456")
 		},
 		"DisableMFA":          func() error { return client.DisableMFA(ctx, "globex", "42") },
 		"GetBackupCodeStatus": func() error { _, err := client.GetBackupCodeStatus(ctx, "globex", "42"); return err },

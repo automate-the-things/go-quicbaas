@@ -367,7 +367,29 @@ func (m *AppManager) UpdateApp(ctx context.Context, clientID string, opts Update
 
 // UpdateAppInTenant updates an application, requiring it to belong to tenantID.
 // An empty tenantID falls back to the unscoped lookup.
+//
+// It is the update of a caller on a network transport: a change of the
+// client's authentication method or certificate pin needs
+// AppCredentialPermission besides the client's scopes.
 func (m *AppManager) UpdateAppInTenant(ctx context.Context, tenantID, clientID string, opts UpdateAppOptions) (*Application, error) {
+	return m.updateApp(ctx, appCallerNetwork, tenantID, clientID, opts)
+}
+
+// UpdateRegisteredClient is UpdateAppInTenant for a client that manages its
+// own registration (RFC 7592) and was authenticated by its registration
+// access token. A credential change needs the client's scopes only.
+func (m *AppManager) UpdateRegisteredClient(ctx context.Context, tenantID, clientID string, opts UpdateAppOptions) (*Application, error) {
+	return m.updateApp(ctx, appCallerRegistration, tenantID, clientID, opts)
+}
+
+// UpdateAppEmbedded is UpdateAppInTenant for the embedded transport, where
+// linking the SDK is the grant: a credential change needs a caller identity
+// and no permission. Submitted scopes are gated as on every transport.
+func (m *AppManager) UpdateAppEmbedded(ctx context.Context, tenantID, clientID string, opts UpdateAppOptions) (*Application, error) {
+	return m.updateApp(ctx, appCallerEmbedded, tenantID, clientID, opts)
+}
+
+func (m *AppManager) updateApp(ctx context.Context, caller appCaller, tenantID, clientID string, opts UpdateAppOptions) (*Application, error) {
 	// A field Application cannot store is refused, never dropped.
 	if fields := opts.unstoredFields(); len(fields) > 0 {
 		return nil, &AppMetadataError{Cause: &AppFieldNotStoredError{Fields: fields}}
@@ -390,11 +412,19 @@ func (m *AppManager) UpdateAppInTenant(ctx context.Context, tenantID, clientID s
 	// The grantor gate runs before any field is applied: a submitted scope
 	// the caller cannot grant refuses the whole update. A change of the
 	// client's authentication method or certificate binding hands the caller
-	// the client's authority, so it runs the same gate over the scopes the
-	// client holds after the update: the submitted ones, or else the stored
-	// ones.
-	if gated, ok := grantorGatedScopes(app, opts); ok {
-		if err := m.authorizeScopeGrant(ctx, app.TenantID, app.ClientID, gated); err != nil {
+	// the client's authority, so it is checked over the scopes the client
+	// holds after the update: the submitted ones, or else the stored ones.
+	if opts.Scopes != nil {
+		if err := m.authorizeScopeGrant(ctx, app.TenantID, app.ClientID, *opts.Scopes); err != nil {
+			return nil, err
+		}
+	}
+	if changesCredential(app, opts) {
+		scopes := app.Scopes
+		if opts.Scopes != nil {
+			scopes = *opts.Scopes
+		}
+		if err := m.authorizeCredentialChange(ctx, caller, app.TenantID, app.ClientID, scopes); err != nil {
 			return nil, err
 		}
 	}
@@ -478,22 +508,13 @@ func applyMTLSUpdate(app *Application, opts UpdateAppOptions) error {
 	return nil
 }
 
-// grantorGatedScopes answers the scopes the grantor gate checks for an update
-// and whether the gate runs at all. It runs when the update submits scopes,
-// and when it changes the client's credential: its token endpoint auth method
-// or its certificate pin, to a value other than the stored one. A credential
-// change without submitted scopes is checked against the client's stored
-// scopes.
-func grantorGatedScopes(app *Application, opts UpdateAppOptions) ([]string, bool) {
-	if opts.Scopes != nil {
-		return *opts.Scopes, true
-	}
+// changesCredential reports whether an update changes the client's credential:
+// its token endpoint auth method or its certificate pin, to a value other than
+// the stored one.
+func changesCredential(app *Application, opts UpdateAppOptions) bool {
 	methodChanged := opts.TokenEndpointAuthMethod != nil && *opts.TokenEndpointAuthMethod != app.TokenEndpointAuthMethod
 	pinChanged := opts.MTLSCertThumbprint != nil && *opts.MTLSCertThumbprint != app.MTLSCertThumbprint
-	if methodChanged || pinChanged {
-		return app.Scopes, true
-	}
-	return nil, false
+	return methodChanged || pinChanged
 }
 
 // newInvalidGrantTypeError codes an unsupported grant type as invalid input,
@@ -549,19 +570,35 @@ func (m *AppManager) RotateSecret(ctx context.Context, clientID string) (*Applic
 
 // RotateSecretInTenant generates a new client secret for an application,
 // requiring it to belong to tenantID. An empty tenantID falls back to the
-// unscoped lookup.
+// unscoped lookup. It is the rotation of a caller on a network transport,
+// whose route already took AppCredentialPermission: the caller must also hold
+// the client's scopes.
 func (m *AppManager) RotateSecretInTenant(ctx context.Context, tenantID, clientID string) (*Application, error) {
+	return m.rotateSecret(ctx, tenantID, clientID, m.authorizeScopeGrant)
+}
+
+// RotateSecretEmbedded is RotateSecretInTenant for the embedded transport,
+// where linking the SDK is the grant: it needs a caller identity and no
+// permission.
+func (m *AppManager) RotateSecretEmbedded(ctx context.Context, tenantID, clientID string) (*Application, error) {
+	return m.rotateSecret(ctx, tenantID, clientID,
+		func(ctx context.Context, tenantID, clientID string, scopes []string) error {
+			return m.authorizeCredentialChange(ctx, appCallerEmbedded, tenantID, clientID, scopes)
+		})
+}
+
+func (m *AppManager) rotateSecret(ctx context.Context, tenantID, clientID string,
+	authorize func(ctx context.Context, tenantID, clientID string, scopes []string) error) (*Application, error) {
 	// Get existing application
 	app, err := m.resolveApp(ctx, tenantID, clientID)
 	if err != nil {
 		return nil, err
 	}
 
-	// A new secret hands the caller the client's authority, so the grantor
-	// gate runs over the client's stored scopes before a secret is made, as
-	// it does for a credential change in UpdateAppInTenant. A refusal leaves
-	// the stored secret as it was.
-	if err := m.authorizeScopeGrant(ctx, app.TenantID, app.ClientID, app.Scopes); err != nil {
+	// A new secret hands the caller the client's authority, so the caller is
+	// checked over the client's stored scopes before a secret is made. A
+	// refusal leaves the stored secret as it was.
+	if err := authorize(ctx, app.TenantID, app.ClientID, app.Scopes); err != nil {
 		return nil, err
 	}
 

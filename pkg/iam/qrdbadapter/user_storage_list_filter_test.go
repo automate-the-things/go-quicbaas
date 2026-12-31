@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"testing"
@@ -174,5 +175,26 @@ func TestListUsers_FiltersOnNode(t *testing.T) {
 	}
 	if got := userEmails(users); !slices.Equal(got, without[1:2]) {
 		t.Fatalf("email filter returned %v, want %v", got, without[1:2])
+	}
+}
+
+// Against a real qrdb node, one list with the largest limit returns every
+// user of the tenant: the first-owner check decides on that one window, so a
+// page size the store capped would hide an owner.
+func TestListUsers_OneWindowHoldsTheWholeTenantOnNode(t *testing.T) {
+	store := newNodeUserStorage(t)
+	ctx := tenantContext(testTenant)
+	const total = 130
+	for i := range total {
+		if err := store.CreateUser(ctx, newNodeUser(uniqueSubject())); err != nil {
+			t.Fatalf("CreateUser %d: %v", i, err)
+		}
+	}
+	users, err := store.ListUsers(ctx, testTenant, iam.ListOptions{Limit: math.MaxInt32})
+	if err != nil {
+		t.Fatalf("ListUsers: %v", err)
+	}
+	if len(users) < total {
+		t.Fatalf("ListUsers returned %d users, want at least the %d created", len(users), total)
 	}
 }

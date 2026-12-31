@@ -138,7 +138,7 @@ TOTP MFA; the routes are in [API: MFA API](api.md#mfa-api). `--user` is required
 |------|-------|
 | `mfa status`, `mfa disable` | |
 | `mfa enroll` | `--method` (default `totp`) |
-| `mfa verify <enrollment-id>` | `--code` (required) |
+| `mfa verify <enrollment-id>` | `--tenant`, `--user`, `--code` (all required) |
 | `mfa backup-codes status`, `mfa backup-codes generate` | |
 
 ## session

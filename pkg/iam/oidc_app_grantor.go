@@ -15,6 +15,7 @@ package iam
 
 import (
 	"context"
+	"errors"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
@@ -34,13 +35,87 @@ var (
 
 	// ErrGrantorUnresolved is the coded sentinel GrantorUnresolvedError
 	// unwraps to: the caller's permissions could not be resolved, so no
-	// permission scope may be granted.
+	// permission scope may be granted and no credential changed.
 	ErrGrantorUnresolved = &dberrors.QBError{
 		Code: dberrors.ErrForbidden,
 		Op:   "iam.app.update",
-		Err:  &IAMMessageError{Message: "application update grants scopes but the caller's permissions cannot be resolved"},
+		Err:  &IAMMessageError{Message: "application update needs the caller's permissions and they cannot be resolved"},
+	}
+
+	// ErrAppCredentialNotGranted is the coded sentinel
+	// AppCredentialGrantError unwraps to: the caller changes a client's
+	// credential without the tenant-level grant that takes.
+	ErrAppCredentialNotGranted = &dberrors.QBError{
+		Code: dberrors.ErrForbidden,
+		Op:   "iam.app.update",
+		Err:  &IAMMessageError{Message: "application update changes the client's credential without the grant for it"},
 	}
 )
+
+// AppCredentialPermission is the tenant-level permission a caller needs to
+// change a client's credential: the one the secret rotation routes take.
+const AppCredentialPermission = "tenants:update"
+
+// AppCredentialGrantError reports that an application update changed the
+// client's authentication method or certificate pin and the caller does not
+// hold Permission in the client's tenant. The application is unchanged.
+type AppCredentialGrantError struct {
+	// ClientID is the application the update targeted.
+	ClientID string
+	// Permission is the grant the caller does not hold.
+	Permission string
+}
+
+// Error implements error.
+func (e *AppCredentialGrantError) Error() string {
+	return "iam: changing the credential of client " + e.ClientID + " needs " + e.Permission
+}
+
+// Unwrap returns ErrAppCredentialNotGranted so callers can match the coded
+// sentinel.
+func (e *AppCredentialGrantError) Unwrap() error {
+	return ErrAppCredentialNotGranted
+}
+
+// appCaller is the kind of caller an application change comes from. It
+// decides which checks a change of the client's credential takes. Submitted
+// scopes are gated for every kind.
+type appCaller int
+
+const (
+	// appCallerNetwork is a principal on a network transport: a credential
+	// change needs the client's scopes and AppCredentialPermission.
+	appCallerNetwork appCaller = iota
+	// appCallerRegistration is a client managing its own registration
+	// (RFC 7592): a credential change needs the client's scopes.
+	appCallerRegistration
+	// appCallerEmbedded is code that links the SDK, which is the grant: a
+	// credential change needs an identity and no permission.
+	appCallerEmbedded
+)
+
+// authorizeCredentialChange checks a change of clientID's credential, whose
+// scopes are scopes after the change, for a caller of the given kind.
+func (m *AppManager) authorizeCredentialChange(ctx context.Context, caller appCaller, tenantID, clientID string, scopes []string) error {
+	if caller == appCallerEmbedded {
+		if grantorIdentity(ctx) == nil {
+			return &GrantorUnresolvedError{ClientID: clientID, Reason: "no caller identity"}
+		}
+		return nil
+	}
+	if err := m.authorizeScopeGrant(ctx, tenantID, clientID, scopes); err != nil {
+		return err
+	}
+	if caller == appCallerRegistration {
+		return nil
+	}
+	err := m.authorizePermissions(ctx, tenantID, clientID, []string{AppCredentialPermission})
+	var refused *ScopeNotGrantableError
+	if errors.As(err, &refused) {
+		return &AppCredentialGrantError{ClientID: clientID, Permission: AppCredentialPermission}
+	}
+	return err
+}
 
 // ScopeNotGrantableError reports that an application update submitted a
 // permission scope the calling identity's qrdb effective permissions do not
@@ -63,7 +138,8 @@ func (e *ScopeNotGrantableError) Unwrap() error {
 }
 
 // GrantorUnresolvedError reports that an application update carried
-// permission scopes but the caller's authority could not be resolved: no
+// permission scopes, or changed the client's credential, but the caller's
+// authority could not be resolved: no
 // identity in the context, no qrdb RBAC client, an RBAC error, or, for a
 // bearer-token caller, no verified user ID, no user lookup, a lookup error or
 // no stored user. The gate fails closed, so the update is refused and the
@@ -79,7 +155,7 @@ type GrantorUnresolvedError struct {
 
 // Error implements error.
 func (e *GrantorUnresolvedError) Error() string {
-	msg := "iam: cannot grant scopes to client " + e.ClientID + ": " + e.Reason
+	msg := "iam: cannot authorize the update of client " + e.ClientID + ": " + e.Reason
 	if e.Cause != nil {
 		msg += ": " + e.Cause.Error()
 	}
@@ -144,7 +220,12 @@ func (m *AppManager) authorizeScopeGrant(ctx context.Context, tenantID, clientID
 	if len(wanted) == 0 {
 		return nil
 	}
+	return m.authorizePermissions(ctx, tenantID, clientID, wanted)
+}
 
+// authorizePermissions requires the calling identity to hold every permission
+// in wanted, resolved as authorizeScopeGrant describes.
+func (m *AppManager) authorizePermissions(ctx context.Context, tenantID, clientID string, wanted []string) error {
 	identity := grantorIdentity(ctx)
 	if identity == nil {
 		return &GrantorUnresolvedError{ClientID: clientID, Reason: "no caller identity"}

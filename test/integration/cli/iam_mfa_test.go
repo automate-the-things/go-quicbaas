@@ -232,7 +232,7 @@ func TestIAMMFAVerifyInvalidCode(t *testing.T) {
 			require.NotEmpty(t, enrollmentID, "iam mfa enroll must print the issued enrollment ID: %s", stdout)
 
 			// Attempt verification with an invalid code
-			verifyCmd := IAMMFAVerifyCommand(enrollmentID, "000000")
+			verifyCmd := IAMMFAVerifyCommand(tenantID, userID, enrollmentID, "000000")
 			verifyCmd.ExpectSuccess = false
 			verifyStdout, verifyStderr, verifyErr := runner.Run(verifyCmd)
 			if runner.IsSkipped(verifyCmd) {
@@ -245,14 +245,16 @@ func TestIAMMFAVerifyInvalidCode(t *testing.T) {
 				verifyStdout, verifyStderr)
 
 			// The refusal is the server's answer to the wrong code, not the
-			// command line parser's refusal of its arguments.
+			// command line parser's or the SDK's refusal of the arguments.
 			combined := strings.ToLower(verifyStdout + verifyStderr)
 			assert.NotContains(t, combined, "unknown flag",
 				"iam mfa verify must reach the server: %s", combined)
 			assert.NotContains(t, combined, "accepts 1 arg",
 				"iam mfa verify must reach the server: %s", combined)
-			assert.Contains(t, combined, "invalid",
-				"MFA verify must report the code as invalid, got: %s", combined)
+			assert.NotContains(t, combined, "is required",
+				"iam mfa verify must carry the enrollment's tenant and user: %s", combined)
+			assert.Contains(t, combined, "invalid mfa code",
+				"MFA verify must report the server's refusal of the code, got: %s", combined)
 		})
 	})
 }

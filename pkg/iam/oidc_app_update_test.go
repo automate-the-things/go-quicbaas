@@ -23,11 +23,12 @@ import (
 	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 )
 
-// newUpdateTestApp registers a client_credentials app for update tests.
+// newUpdateTestApp registers a client_credentials app for update tests. An
+// update of its credential needs a caller such as credentialCaller.
 func newUpdateTestApp(t *testing.T) (*AppManager, AppStorage, *Application) {
 	t.Helper()
 	storage := NewMemoryStorage()
-	mgr := NewAppManager(storage, nil)
+	mgr := NewAppManager(storage, nil, WithGrantorPermissions(&fakePermissionResolver{client: newGrantorRBAC()}))
 	app, err := mgr.RegisterApp(context.Background(), "tenant-1", RegisterAppOptions{
 		Name:       "svc",
 		GrantTypes: []string{GrantTypeClientCredentials},
@@ -36,6 +37,11 @@ func newUpdateTestApp(t *testing.T) (*AppManager, AppStorage, *Application) {
 		t.Fatalf("RegisterApp: %v", err)
 	}
 	return mgr, storage, app
+}
+
+// credentialCaller is a tenant-1 caller that may change a client's credential.
+func credentialCaller() context.Context {
+	return grantorContext("credential-admin")
 }
 
 func TestUpdateAppInTenant_NilOptionsLeaveAppUnchanged(t *testing.T) {
@@ -204,7 +210,7 @@ func TestRegisterApp_InvalidTokenEndpointAuthMethodRefused(t *testing.T) {
 func TestUpdateAppInTenant_SwitchesToClientSecretBasic(t *testing.T) {
 	t.Parallel()
 	mgr, _, app := newUpdateTestApp(t)
-	ctx := context.Background()
+	ctx := credentialCaller()
 
 	post := AuthMethodClientSecretPost
 	if _, err := mgr.UpdateAppInTenant(ctx, "tenant-1", app.ClientID, UpdateAppOptions{TokenEndpointAuthMethod: &post}); err != nil {
@@ -223,7 +229,7 @@ func TestUpdateAppInTenant_SwitchesToClientSecretBasic(t *testing.T) {
 func TestUpdateAppInTenant_TokenEndpointAuthMethod(t *testing.T) {
 	t.Parallel()
 	mgr, _, app := newUpdateTestApp(t)
-	ctx := context.Background()
+	ctx := credentialCaller()
 
 	post := AuthMethodClientSecretPost
 	updated, err := mgr.UpdateAppInTenant(ctx, "tenant-1", app.ClientID, UpdateAppOptions{TokenEndpointAuthMethod: &post})
@@ -246,7 +252,7 @@ func TestUpdateAppInTenant_ThumbprintApplied(t *testing.T) {
 	mgr, _, app := newUpdateTestApp(t)
 
 	thumbprint := CertThumbprintS256(newSelfSignedLeaf(t, "client"))
-	updated, err := mgr.UpdateAppInTenant(context.Background(), "tenant-1", app.ClientID, UpdateAppOptions{MTLSCertThumbprint: &thumbprint})
+	updated, err := mgr.UpdateAppInTenant(credentialCaller(), "tenant-1", app.ClientID, UpdateAppOptions{MTLSCertThumbprint: &thumbprint})
 	if err != nil {
 		t.Fatalf("UpdateAppInTenant: %v", err)
 	}
@@ -268,7 +274,7 @@ func TestUpdateAppInTenant_ThumbprintMalformedRefused(t *testing.T) {
 	}
 	for name, thumbprint := range cases {
 		t.Run(name, func(t *testing.T) {
-			_, err := mgr.UpdateAppInTenant(context.Background(), "tenant-1", app.ClientID, UpdateAppOptions{MTLSCertThumbprint: &thumbprint})
+			_, err := mgr.UpdateAppInTenant(credentialCaller(), "tenant-1", app.ClientID, UpdateAppOptions{MTLSCertThumbprint: &thumbprint})
 			if !errors.Is(err, ErrMTLSInvalidThumbprint) {
 				t.Fatalf("err = %v, want ErrMTLSInvalidThumbprint", err)
 			}
@@ -279,7 +285,7 @@ func TestUpdateAppInTenant_ThumbprintMalformedRefused(t *testing.T) {
 func TestUpdateAppInTenant_ThumbprintRebind(t *testing.T) {
 	t.Parallel()
 	mgr, storage, app := newUpdateTestApp(t)
-	ctx := context.Background()
+	ctx := credentialCaller()
 	oldCert := newSelfSignedLeaf(t, "old")
 	newCert := newSelfSignedLeaf(t, "new")
 
@@ -312,7 +318,7 @@ func TestUpdateAppInTenant_ThumbprintRebind(t *testing.T) {
 func TestUpdateAppInTenant_ThumbprintClear(t *testing.T) {
 	t.Parallel()
 	mgr, _, app := newUpdateTestApp(t)
-	ctx := context.Background()
+	ctx := credentialCaller()
 
 	pin := CertThumbprintS256(newSelfSignedLeaf(t, "client"))
 	if _, err := mgr.UpdateAppInTenant(ctx, "tenant-1", app.ClientID, UpdateAppOptions{MTLSCertThumbprint: &pin}); err != nil {
@@ -331,7 +337,7 @@ func TestUpdateAppInTenant_ThumbprintClear(t *testing.T) {
 func TestUpdateAppInTenant_ThumbprintClearRefusedForSelfSigned(t *testing.T) {
 	t.Parallel()
 	mgr, storage, app := newUpdateTestApp(t)
-	ctx := context.Background()
+	ctx := credentialCaller()
 
 	method := AuthMethodSelfSignedTLSClientAuth
 	pin := CertThumbprintS256(newSelfSignedLeaf(t, "client"))
@@ -361,7 +367,7 @@ func TestUpdateAppInTenant_SelfSignedWithoutPinRefused(t *testing.T) {
 	mgr, _, app := newUpdateTestApp(t)
 
 	method := AuthMethodSelfSignedTLSClientAuth
-	_, err := mgr.UpdateAppInTenant(context.Background(), "tenant-1", app.ClientID, UpdateAppOptions{TokenEndpointAuthMethod: &method})
+	_, err := mgr.UpdateAppInTenant(credentialCaller(), "tenant-1", app.ClientID, UpdateAppOptions{TokenEndpointAuthMethod: &method})
 	if !errors.Is(err, ErrMTLSThumbprintRequired) {
 		t.Fatalf("err = %v, want ErrMTLSThumbprintRequired", err)
 	}

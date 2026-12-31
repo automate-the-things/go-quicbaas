@@ -16,6 +16,7 @@ import (
 	"context"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -100,71 +101,239 @@ func TestTenantOwnerClaim_ExpiredClaimIsFree(t *testing.T) {
 	require.NoError(t, taken.Release(ctx))
 }
 
-// deletingDuringScanStorage deletes victim once, when the owner scan asks for
-// its second page, as if another request deleted a user mid-scan.
-type deletingDuringScanStorage struct {
+// churningScanStorage removes the tenant's oldest user and adds a new one
+// before every list that starts past the first user, so the membership keeps
+// its size while each user moves one place forward: an owner on a page
+// boundary is on neither page. It counts those lists and records the window
+// of the last one.
+type churningScanStorage struct {
 	iam.UserStorage
-	mu      sync.Mutex
-	victim  uint64
-	deleted bool
+	mu          sync.Mutex
+	churn       func() error
+	offsetLists int
+	limit       int
 }
 
-func (d *deletingDuringScanStorage) ListUsers(ctx context.Context, tenantID string, opts iam.ListOptions) ([]*iam.User, error) {
-	d.mu.Lock()
-	if opts.Offset > 0 && d.victim != 0 && !d.deleted {
-		d.deleted = true
-		d.mu.Unlock()
-		if err := d.UserStorage.DeleteUser(ctx, tenantID, d.victim); err != nil {
+func (c *churningScanStorage) ListUsers(ctx context.Context, tenantID string, opts iam.ListOptions) ([]*iam.User, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.limit = opts.Limit
+	if opts.Offset > 0 && c.churn != nil {
+		c.offsetLists++
+		if err := c.churn(); err != nil {
 			return nil, err
 		}
-	} else {
-		d.mu.Unlock()
 	}
-	return d.UserStorage.ListUsers(ctx, tenantID, opts)
+	return c.UserStorage.ListUsers(ctx, tenantID, opts)
 }
 
-func TestHasActiveOwner_DeletionDuringScanDoesNotHideTheOwner(t *testing.T) {
+func TestHasActiveOwner_ChurnDuringScanDoesNotHideTheOwner(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	const tenant = "acme"
-	var wrapped *deletingDuringScanStorage
-	store, _ := newInviteTestStore(t, func(u iam.UserStorage) iam.UserStorage {
-		wrapped = &deletingDuringScanStorage{UserStorage: u}
+	var wrapped *churningScanStorage
+	store, mem := newInviteTestStore(t, func(u iam.UserStorage) iam.UserStorage {
+		wrapped = &churningScanStorage{UserStorage: u}
 		return wrapped
 	})
 	ownerRole, err := store.CreateRole(ctx, tenant, iam.CreateRoleOptions{Name: string(iam.AdminRoleTenantAdmin)})
 	require.NoError(t, err)
 
-	// One full page of users that are not owners, then the owner, first on
-	// the second page.
-	var firstUser uint64
-	for i := range 100 {
-		user, err := store.CreateUser(ctx, tenant, iam.CreateUserOptions{
-			Email: "user" + strconv.Itoa(i) + "@acme.com", Username: "user" + strconv.Itoa(i),
-			Lifecycle: iam.LifecycleActive,
-		})
-		require.NoError(t, err)
-		if i == 0 {
-			firstUser = user.ID
-		}
+	var plain []uint64
+	addPlain := func() error {
+		name := "user" + strconv.Itoa(len(plain))
+		user := &iam.User{ID: uint64(len(plain) + 1), TenantID: tenant, Email: name + "@acme.com", Username: name, Lifecycle: iam.LifecycleActive}
+		plain = append(plain, user.ID)
+		return mem.CreateUser(ctx, user)
 	}
-	_, err = store.CreateUser(ctx, tenant, iam.CreateUserOptions{
-		Email: "owner@acme.com", Username: "owner", Roles: []string{ownerRole.ID}, Lifecycle: iam.LifecycleActive,
-	})
-	require.NoError(t, err)
-
-	// A user of the first page is deleted when the scan reaches the second
-	// page, so the owner moves onto the page the scan has already read.
+	for range 100 {
+		require.NoError(t, addPlain())
+	}
+	require.NoError(t, mem.CreateUser(ctx, &iam.User{
+		ID: 1000, TenantID: tenant, Email: "owner@acme.com", Username: "owner",
+		Roles: []string{ownerRole.ID}, Lifecycle: iam.LifecycleActive,
+	}))
+	for range 150 {
+		require.NoError(t, addPlain())
+	}
 	wrapped.mu.Lock()
-	wrapped.victim = firstUser
+	removed := 0
+	wrapped.churn = func() error {
+		victim := plain[removed]
+		removed++
+		if err := mem.DeleteUser(ctx, tenant, victim); err != nil {
+			return err
+		}
+		return addPlain()
+	}
 	wrapped.mu.Unlock()
 
 	has, err := store.HasActiveOwner(ctx, tenant)
 	require.NoError(t, err)
-	assert.True(t, has, "the owner is found although a user was deleted during the scan")
+	assert.True(t, has, "the owner is found although the membership churned")
 	wrapped.mu.Lock()
-	assert.True(t, wrapped.deleted, "the deletion ran during the scan")
-	wrapped.mu.Unlock()
+	defer wrapped.mu.Unlock()
+	assert.Zero(t, wrapped.offsetLists, "the ownership decision reads one window, never offset pages")
+	assert.Greater(t, wrapped.limit, len(plain), "the window holds the whole tenant")
+}
+
+// vanishingUserStorage answers the first missing lists with user not found,
+// as a backend does that lists the membership and then reads a user deleted
+// in between.
+type vanishingUserStorage struct {
+	iam.UserStorage
+	missing atomic.Int64
+	lists   atomic.Int64
+}
+
+func (v *vanishingUserStorage) ListUsers(ctx context.Context, tenantID string, opts iam.ListOptions) ([]*iam.User, error) {
+	v.lists.Add(1)
+	if v.missing.Add(-1) >= 0 {
+		return nil, iam.ErrUserNotFound
+	}
+	return v.UserStorage.ListUsers(ctx, tenantID, opts)
+}
+
+func TestHasActiveOwner_UserDeletedDuringTheList(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	const tenant = "acme"
+	setup := func(t *testing.T) (*iam.IdentityStore, *vanishingUserStorage) {
+		t.Helper()
+		var wrapped *vanishingUserStorage
+		store, _ := newInviteTestStore(t, func(u iam.UserStorage) iam.UserStorage {
+			wrapped = &vanishingUserStorage{UserStorage: u}
+			return wrapped
+		})
+		role, err := store.CreateRole(ctx, tenant, iam.CreateRoleOptions{Name: string(iam.AdminRoleTenantAdmin)})
+		require.NoError(t, err)
+		_, err = store.CreateUser(ctx, tenant, iam.CreateUserOptions{
+			Email: "owner@acme.com", Username: "owner", Roles: []string{role.ID}, Lifecycle: iam.LifecycleActive,
+		})
+		require.NoError(t, err)
+		return store, wrapped
+	}
+
+	t.Run("the list is taken again", func(t *testing.T) {
+		t.Parallel()
+		store, wrapped := setup(t)
+		wrapped.missing.Store(2)
+		has, err := store.HasActiveOwner(ctx, tenant)
+		require.NoError(t, err)
+		assert.True(t, has)
+	})
+
+	t.Run("a list that never settles is an error and not an ownerless tenant", func(t *testing.T) {
+		t.Parallel()
+		store, wrapped := setup(t)
+		wrapped.missing.Store(1 << 30)
+		wrapped.lists.Store(0)
+		has, err := store.HasActiveOwner(ctx, tenant)
+		require.Error(t, err)
+		assert.False(t, has)
+		assert.LessOrEqual(t, wrapped.lists.Load(), int64(10), "the retries are bounded")
+
+		_, token, _, err := store.CreateFirstOwnerInvite(ctx, tenant, iam.CreateUserOptions{
+			Email: "second@acme.com", Username: "second",
+		}, iamtest.NewMemoryInviteStore(), time.Hour)
+		require.Error(t, err, "no invite is issued on an unread ownership")
+		assert.Empty(t, token)
+	})
+}
+
+// failingMarkTenants refuses every claim but the tenant's own first-owner
+// claim.
+type failingMarkTenants struct {
+	*iam.DefaultTenantManager
+	tenant string
+}
+
+func (f *failingMarkTenants) ClaimTenantOwner(ctx context.Context, scope, holder string, ttl time.Duration) (*iam.TenantOwnerClaim, error) {
+	if scope != f.tenant {
+		return nil, assert.AnError
+	}
+	return f.DefaultTenantManager.ClaimTenantOwner(ctx, scope, holder, ttl)
+}
+
+func TestHoldOwnerActivation_ChecksOwnershipUnderTheClaim(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	const tenant = "acme"
+
+	// activate runs the activation of userID as the services do.
+	activate := func(t *testing.T, store *iam.IdentityStore, userID uint64) {
+		t.Helper()
+		claim, err := store.HoldOwnerActivation(ctx, tenant, userID)
+		require.NoError(t, err)
+		active := iam.LifecycleActive
+		_, err = store.UpdateUser(ctx, tenant, userID, iam.UpdateUserOptions{Lifecycle: &active})
+		require.NoError(t, err)
+		iam.EndTenantOwnerClaim(ctx, claim, true)
+	}
+	setup := func(t *testing.T) (*iam.IdentityStore, func(name string) iam.CreateUserOptions) {
+		t.Helper()
+		store, _ := newInviteTestStore(t, nil)
+		role, err := store.CreateRole(ctx, tenant, iam.CreateRoleOptions{Name: string(iam.AdminRoleTenantAdmin)})
+		require.NoError(t, err)
+		return store, func(name string) iam.CreateUserOptions {
+			return iam.CreateUserOptions{
+				Email: name + "@acme.com", Username: name, Roles: []string{role.ID}, Lifecycle: iam.LifecyclePending,
+			}
+		}
+	}
+
+	t.Run("the second of two outstanding first-owner invites is refused", func(t *testing.T) {
+		t.Parallel()
+		store, opts := setup(t)
+		// Invites of a release that recorded no issuer.
+		first, err := store.CreateUser(ctx, tenant, opts("first"))
+		require.NoError(t, err)
+		second, err := store.CreateUser(ctx, tenant, opts("second"))
+		require.NoError(t, err)
+
+		activate(t, store, first.ID)
+		claim, err := store.HoldOwnerActivation(ctx, tenant, second.ID)
+		require.ErrorIs(t, err, iam.ErrTenantHasActiveOwner)
+		assert.Nil(t, claim)
+
+		free, err := store.ClaimTenantOwner(ctx, tenant, "provision:next", time.Minute)
+		require.NoError(t, err, "the refused activation frees the tenant's claim")
+		require.NoError(t, free.Release(ctx))
+	})
+
+	t.Run("an administrator the tenant invited activates beside the owner", func(t *testing.T) {
+		t.Parallel()
+		store, opts := setup(t)
+		owner, err := store.CreateUser(ctx, tenant, opts("owner"))
+		require.NoError(t, err)
+		activate(t, store, owner.ID)
+
+		invited, token, _, err := store.CreateInvitedUser(ctx, tenant, opts("colleague"),
+			iamtest.NewMemoryInviteStore(), time.Hour)
+		require.NoError(t, err)
+		require.NotEmpty(t, token)
+		activate(t, store, invited.ID)
+	})
+
+	t.Run("an invite whose issuer cannot be recorded is not issued", func(t *testing.T) {
+		t.Parallel()
+		mem := iam.NewMemoryStorage()
+		tenants := iam.NewDefaultTenantManager(mem)
+		_, err := tenants.CreateTenant(ctx, iam.CreateTenantOptions{ID: tenant, Name: "Acme"})
+		require.NoError(t, err)
+		store := iam.NewIdentityStore(iam.IdentityStoreOptions{
+			UserStorage: mem, RoleStorage: mem,
+			Tenants: &failingMarkTenants{DefaultTenantManager: tenants, tenant: tenant},
+		})
+		_, token, _, err := store.CreateInvitedUser(ctx, tenant, iam.CreateUserOptions{
+			Email: "colleague@acme.com", Username: "colleague", Lifecycle: iam.LifecyclePending,
+		}, iamtest.NewMemoryInviteStore(), time.Hour)
+		require.ErrorIs(t, err, assert.AnError)
+		assert.Empty(t, token)
+		users, err := store.ListUsers(ctx, tenant, iam.ListOptions{Limit: 10})
+		require.NoError(t, err)
+		assert.Empty(t, users, "the user is rolled back")
+	})
 }
 
 func TestCreateFirstOwnerInvite_SharesTheTenantClaim(t *testing.T) {

@@ -354,7 +354,12 @@ func (r *principalRegistry) mustBearer(t *testing.T, baseURL string) string {
 // later as a refused call, and then returns, per call, the bearer of the node
 // the call goes to.
 func (r *principalRegistry) newTokenSource(ctx context.Context) (dataplane.TokenSource, error) {
-	baseURL := GetRESTEndpoints()[0]
+	return r.newTokenSourceAt(ctx, GetRESTEndpoints()[0])
+}
+
+// newTokenSourceAt is newTokenSource for the principal of the cluster at
+// baseURL.
+func (r *principalRegistry) newTokenSourceAt(ctx context.Context, baseURL string) (dataplane.TokenSource, error) {
 	if _, err := r.bearer(ctx, baseURL); err != nil {
 		return nil, err
 	}
@@ -416,7 +421,13 @@ func (r *principalRegistry) newGRPCCredentialsAt(ctx context.Context, loginURL s
 // newHTTPClient returns NewHTTPClient's client with every request carrying
 // the principal's bearer.
 func (r *principalRegistry) newHTTPClient(ctx context.Context, timeout time.Duration) (*http.Client, error) {
-	source, err := r.newTokenSource(ctx)
+	return r.newHTTPClientAt(ctx, GetRESTEndpoints()[0], timeout)
+}
+
+// newHTTPClientAt is newHTTPClient for the principal of the cluster at
+// baseURL.
+func (r *principalRegistry) newHTTPClientAt(ctx context.Context, baseURL string, timeout time.Duration) (*http.Client, error) {
+	source, err := r.newTokenSourceAt(ctx, baseURL)
 	if err != nil {
 		return nil, err
 	}

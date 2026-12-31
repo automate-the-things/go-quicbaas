@@ -907,7 +907,7 @@ func (m *mockIAMClientForCoverage) GetMFAStatus(ctx context.Context, tenantID, u
 func (m *mockIAMClientForCoverage) BeginMFAEnrollment(ctx context.Context, tenantID, userID, method string) (*cli.MFAEnrollment, error) {
 	return nil, nil
 }
-func (m *mockIAMClientForCoverage) CompleteMFAEnrollment(ctx context.Context, enrollmentID, code string) error {
+func (m *mockIAMClientForCoverage) CompleteMFAEnrollment(ctx context.Context, tenantID, userID, enrollmentID, code string) error {
 	return nil
 }
 func (m *mockIAMClientForCoverage) DisableMFA(ctx context.Context, tenantID, userID string) error {
