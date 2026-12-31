@@ -51,6 +51,9 @@ type (
 	QRDBNamespaceInfo            = qrdbtransport.NamespaceInfo
 	QRDBNamespaceExistsError     = qrdbtransport.NamespaceExistsError
 	QRDBNamespaceNotFoundError   = qrdbtransport.NamespaceNotFoundError
+	// QRDBKeyNotFoundError is go-qrdb's answer over gRPC and the Unix socket
+	// for any record that does not exist, a namespace or a vector included.
+	QRDBKeyNotFoundError = qrdbtransport.KeyNotFoundError
 )
 
 // Vectors.
