@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strconv"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -47,10 +48,9 @@ func TestCgroupManager_WritesTheUnitLimitsIntoALeaf(t *testing.T) {
 	require.NoError(t, manager.Remove(context.Background(), "proxy"), "removing an absent leaf is not an error")
 }
 
-// A unit's limits name no swap policy, so Prepare never rewrites
-// memory.swap.max: a limit already set on a reused leaf is kept, never
-// silently widened to unlimited swap (#3689).
-func TestCgroupManager_KeepsAnExistingSwapLimit(t *testing.T) {
+// A restart reuses the leaf: a swap limit left on it from before must not
+// reach the successor, whose limits come from its definition alone.
+func TestCgroupManager_ARelaunchResetsALeftoverSwapLimit(t *testing.T) {
 	root := t.TempDir()
 	manager := &CgroupManager{Root: root, Parent: "units"}
 	path := filepath.Join(root, "units", "routing")
@@ -63,9 +63,8 @@ func TestCgroupManager_KeepsAnExistingSwapLimit(t *testing.T) {
 
 	swap, err := os.ReadFile(filepath.Join(path, "memory.swap.max"))
 	require.NoError(t, err)
-	assert.Equal(t, "0", string(swap))
+	assert.Equal(t, "max", string(swap))
 }
-
 
 // A name that is not one path component never reaches the file system, so no
 // unit's leaf sits outside Parent or is shared with another unit (#3689).
@@ -77,11 +76,12 @@ func TestCgroupManager_RefusesANameThatIsNotOneComponent(t *testing.T) {
 		var invalid *InvalidUnitNameError
 		require.ErrorAs(t, err, &invalid, name)
 		require.ErrorAs(t, manager.Remove(context.Background(), name), &invalid, name)
+		_, err = manager.Memory(name)
+		require.ErrorAs(t, err, &invalid, name)
 	}
 	_, err := os.Stat(filepath.Join(root, "escape"))
 	assert.True(t, os.IsNotExist(err))
 }
-
 
 // Kill ends every process of a leaf, also one outside the unit's process
 // group: through cgroup.kill where the kernel has it, else each process of
@@ -137,6 +137,79 @@ func TestCgroupManager_DisabledDoesNothing(t *testing.T) {
 	require.NoError(t, err)
 	assert.Nil(t, leaf)
 	require.NoError(t, manager.Remove(context.Background(), "datapath"))
+}
+
+// disabledManagers are the two ways cgroup placement is switched off.
+var disabledManagers = map[string]*CgroupManager{
+	"nil manager": nil,
+	"no parent":   {},
+}
+
+// A disabled manager cannot hold a unit to a limit, so it refuses a unit that
+// has one, by name, and still accepts a unit that has none.
+func TestCgroupManager_DisabledRefusesALimit(t *testing.T) {
+	for name, manager := range disabledManagers {
+		t.Run(name, func(t *testing.T) {
+			for text, limits := range map[string]Limits{
+				`memory.max 1048576`:                           {MemoryMax: 1 << 20},
+				`cpu.max "50000 100000"`:                       {CPUMax: "50000 100000"},
+				`memory.max 268435456, cpu.max "50000 100000"`: proxyLimits,
+			} {
+				leaf, err := manager.Prepare("proxy", limits)
+				assert.Nil(t, leaf)
+				var refused *UnenforceableLimitError
+				require.ErrorAs(t, err, &refused, text)
+				assert.Equal(t, "proxy", refused.Unit)
+				assert.Equal(t, limits, refused.Limits)
+				assert.Contains(t, err.Error(), `"proxy"`)
+				assert.Contains(t, err.Error(), text)
+			}
+
+			leaf, err := manager.Prepare("proxy", Limits{})
+			require.NoError(t, err)
+			assert.Nil(t, leaf)
+		})
+	}
+}
+
+// countingLauncher starts units like ExecLauncher and counts the launches.
+type countingLauncher struct {
+	ExecLauncher
+	launches atomic.Int32
+}
+
+func (l *countingLauncher) Launch(ctx context.Context, spec Spec) (Child, error) {
+	l.launches.Add(1)
+	return l.ExecLauncher.Launch(ctx, spec)
+}
+
+// A unit whose limit cannot be enforced is never launched and is left down
+// with the reason; a unit without limits runs on the same node.
+func TestSupervisor_UnenforceableLimitRefused(t *testing.T) {
+	for name, manager := range disabledManagers {
+		t.Run(name, func(t *testing.T) {
+			limited := helperUnit("limited", "ready")
+			limited.Limits = proxyLimits
+			launcher := &countingLauncher{}
+			s := newSupervisor(t, Config{
+				Units:         []Definition{limited, helperUnit("plain", "ready")},
+				Launcher:      launcher,
+				Cgroups:       manager,
+				RestartBudget: 1,
+			})
+
+			var refused *UnenforceableLimitError
+			require.ErrorAs(t, s.Start(testCtx(t), "limited"), &refused)
+			assert.Equal(t, "limited", refused.Unit)
+			assert.Zero(t, launcher.launches.Load(), "a refused unit is never launched")
+			state, err := s.Status("limited")
+			assert.Equal(t, Exhausted, state)
+			require.ErrorAs(t, err, &refused)
+
+			require.NoError(t, s.Start(testCtx(t), "plain"))
+			assert.Equal(t, int32(1), launcher.launches.Load())
+		})
+	}
 }
 
 func TestCgroupManager_ReportsAnUnwritableTree(t *testing.T) {
@@ -263,3 +336,64 @@ func TestCgroupManager_RemoveReportsAnUnreadableEventsFile(t *testing.T) {
 	assert.Contains(t, format.Error(), "populated missing")
 }
 
+func TestCgroupManager_MemoryReadsTheLeafAccounting(t *testing.T) {
+	root := t.TempDir()
+	manager := &CgroupManager{Root: root, Parent: "units"}
+	leaf := filepath.Join(root, "units", "routing")
+	require.NoError(t, os.MkdirAll(leaf, 0o750))
+	writeLeafFile(t, leaf, "memory.current", "1048576\n")
+	writeLeafFile(t, leaf, "memory.peak", "41943040\n")
+	writeLeafFile(t, leaf, "memory.events", "low 0\nhigh 0\nmax 12\noom 3\noom_kill 1\noom_group_kill 0\n")
+
+	usage, err := manager.Memory("routing")
+	require.NoError(t, err)
+	assert.Equal(t, MemoryUsage{Current: 1 << 20, Peak: 40 << 20, HasPeak: true, Max: 12, OOM: 3, OOMKill: 1}, usage)
+
+	// A kernel before 5.19 has no memory.peak: the rest is still read.
+	require.NoError(t, os.Remove(filepath.Join(leaf, "memory.peak")))
+	usage, err = manager.Memory("routing")
+	require.NoError(t, err)
+	assert.Equal(t, MemoryUsage{Current: 1 << 20, Max: 12, OOM: 3, OOMKill: 1}, usage)
+
+	var disabled *CgroupManager
+	usage, err = disabled.Memory("routing")
+	require.NoError(t, err)
+	assert.Zero(t, usage, "a disabled manager accounts nothing")
+}
+
+func TestCgroupManager_MemoryReportsMissingAndMalformedFiles(t *testing.T) {
+	root := t.TempDir()
+	manager := &CgroupManager{Root: root, Parent: "units"}
+	leaf := filepath.Join(root, "units", "routing")
+	require.NoError(t, os.MkdirAll(leaf, 0o750))
+
+	var cgroupErr *CgroupError
+	_, err := manager.Memory("routing")
+	require.ErrorAs(t, err, &cgroupErr)
+	assert.Equal(t, "read", cgroupErr.Op)
+	assert.Equal(t, filepath.Join(leaf, "memory.current"), cgroupErr.Path)
+
+	writeLeafFile(t, leaf, "memory.current", "lots\n")
+	var format *CgroupFormatError
+	_, err = manager.Memory("routing")
+	require.ErrorAs(t, err, &format)
+	assert.Equal(t, "lots", format.Line)
+
+	writeLeafFile(t, leaf, "memory.current", "4096\n")
+	writeLeafFile(t, leaf, "memory.peak", "most\n")
+	_, err = manager.Memory("routing")
+	require.ErrorAs(t, err, &format)
+	assert.Equal(t, filepath.Join(leaf, "memory.peak"), format.Path)
+
+	writeLeafFile(t, leaf, "memory.peak", "8192\n")
+	writeLeafFile(t, leaf, "memory.events", "max 0\noom 0\n")
+	_, err = manager.Memory("routing")
+	require.ErrorAs(t, err, &format)
+	assert.Equal(t, filepath.Join(leaf, "memory.events"), format.Path)
+	assert.Equal(t, "oom_kill missing", format.Line)
+
+	writeLeafFile(t, leaf, "memory.events", "max 0 0\n")
+	_, err = manager.Memory("routing")
+	require.ErrorAs(t, err, &format)
+	assert.Equal(t, "max 0 0", format.Line)
+}

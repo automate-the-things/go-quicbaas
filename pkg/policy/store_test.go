@@ -360,6 +360,38 @@ func TestStoreEqualVersionIgnoresMemberOrder(t *testing.T) {
 	}
 }
 
+// TestStoreEqualVersionRefusesAmbiguousNames pins that a same-revision retry
+// cannot change the decision by reordering members whose names collide under
+// the case-insensitive matching an evaluator's struct decoding applies: the
+// retry is refused and the stored document still decides as before.
+func TestStoreEqualVersionRefusesAmbiguousNames(t *testing.T) {
+	ctx := context.Background()
+	s, _ := newStore(t)
+	v1 := doc(KindSpend, `{"max":5,"Max":500}`)
+	if err := s.Put(ctx, "acme", mustSign(t, v1)); err != nil {
+		t.Fatalf("Put v1: %v", err)
+	}
+	before, err := s.Evaluate(ctx, "acme", KindSpend, "cap", 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, spec := range []string{`{"Max":500,"max":5}`, `{"MAX":5,"max":500}`, `{"max":5,"max":500}`} {
+		retry := doc(KindSpend, spec)
+		if err := s.Put(ctx, "acme", mustSign(t, retry)); !errors.Is(err, ErrInvalidSpec) {
+			t.Fatalf("same-revision retry %s = %v, want ErrInvalidSpec", spec, err)
+		}
+		after, err := s.Evaluate(ctx, "acme", KindSpend, "cap", 100)
+		if err != nil || after.Allow != before.Allow {
+			t.Fatalf("decision after refused retry %s = %+v, %v; before %+v", spec, after, err, before)
+		}
+	}
+	nested := doc(KindSpend, `{"max":5,"after":[{"k":1,"\u212a":2}]}`)
+	nested.Name = "nested"
+	if _, err := canonicalSpec(nested.Spec); !errors.Is(err, ErrInvalidSpec) {
+		t.Fatalf("nested Kelvin-sign collision = %v, want ErrInvalidSpec", err)
+	}
+}
+
 // TestStoreReadRefusesStoredNonObjectSpec pins that the JSON-object rule
 // holds on the shared load path: a correctly signed document already in
 // storage whose spec is null (or any non-object) is refused on read, list
@@ -387,6 +419,73 @@ func TestStoreReadRefusesStoredNonObjectSpec(t *testing.T) {
 				t.Fatalf("Evaluate of a signed %s spec = %+v, %v; want ErrInvalidDoc", spec, d, err)
 			}
 		})
+	}
+}
+
+// TestStorePutRepairsStoredInvalidSpec pins the repair path for a signed
+// document whose spec no longer loads: only a verified envelope at the next
+// revision replaces it, and its spec is never readable.
+func TestStorePutRepairsStoredInvalidSpec(t *testing.T) {
+	ctx := context.Background()
+	s, r := newStore(t)
+	kv, _ := r.Resolve(ctx, "acme")
+	signedNull := mustSign(t, doc(KindSpend, `null`))
+	raw, err := json.Marshal(signedNull)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := kv.Put(ctx, "policy/spend/cap", raw); err != nil {
+		t.Fatal(err)
+	}
+	same := doc(KindSpend, `{"max":5}`)
+	if err := s.Put(ctx, "acme", mustSign(t, same)); !errors.Is(err, ErrStaleVersion) {
+		t.Fatalf("repair at the stored revision = %v, want ErrStaleVersion", err)
+	}
+	skip := doc(KindSpend, `{"max":5}`)
+	skip.Version = 3
+	if err := s.Put(ctx, "acme", mustSign(t, skip)); !errors.Is(err, ErrStaleVersion) {
+		t.Fatalf("repair skipping a revision = %v, want ErrStaleVersion", err)
+	}
+	if _, err := s.Get(ctx, "acme", KindSpend, "cap"); !errors.Is(err, ErrInvalidSpec) {
+		t.Fatalf("Get of the unrepaired document = %v, want ErrInvalidSpec", err)
+	}
+
+	// A stored envelope that does not verify is kept, even at the next revision.
+	tampered := signedNull
+	tampered.Signature = append([]byte(nil), signedNull.Signature...)
+	tampered.Signature[0] ^= 0xff
+	bad, _ := json.Marshal(tampered)
+	if err := kv.Put(ctx, "policy/spend/cap", bad); err != nil {
+		t.Fatal(err)
+	}
+	next := doc(KindSpend, `{"max":5}`)
+	next.Version = 2
+	if err := s.Put(ctx, "acme", mustSign(t, next)); !errors.Is(err, ErrBadSignature) {
+		t.Fatalf("repair over an unverifiable envelope = %v, want ErrBadSignature", err)
+	}
+	// A verified envelope stored under another document's key is kept.
+	moved := doc(KindSpend, `null`)
+	moved.Name = "other"
+	movedRaw, _ := json.Marshal(mustSign(t, moved))
+	if err := kv.Put(ctx, "policy/spend/cap", movedRaw); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Put(ctx, "acme", mustSign(t, next)); !errors.Is(err, ErrInvalidDoc) {
+		t.Fatalf("repair over a moved envelope = %v, want ErrInvalidDoc", err)
+	}
+
+	if err := kv.Put(ctx, "policy/spend/cap", raw); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Put(ctx, "acme", mustSign(t, next)); err != nil {
+		t.Fatalf("repair at the next revision = %v, want nil", err)
+	}
+	got, err := s.Get(ctx, "acme", KindSpend, "cap")
+	if err != nil || got.Document().Version != 2 || !bytes.Equal(got.Document().Spec, next.Spec) {
+		t.Fatalf("repaired document = %+v, %v", got, err)
+	}
+	if l, err := s.List(ctx, "acme", KindSpend); err != nil || len(l) != 1 {
+		t.Fatalf("List after repair = %v, %v", l, err)
 	}
 }
 
@@ -423,18 +522,26 @@ func TestStoreChangeCarriesTheRevisionItRead(t *testing.T) {
 	}
 }
 
+// rotatingKey is the 32-byte HMAC key of a tenant's key generation gen. A
+// key under 14 bytes (112 bits) panics under GODEBUG=fips140=only, and the
+// scoped FIPS gate runs this package.
+func rotatingKey(tenant, gen string) []byte {
+	k := sha256.Sum256([]byte(tenant + "/" + gen))
+	return k[:]
+}
+
 // rotatingKeys signs with the key generation gen and verifies any
 // generation, as a tenant key does across a rotation.
 type rotatingKeys struct{ gen string }
 
 func (k rotatingKeys) Sign(_ context.Context, tenant string, payload []byte) (string, []byte, error) {
-	m := hmac.New(sha256.New, []byte(tenant+"/"+k.gen))
+	m := hmac.New(sha256.New, rotatingKey(tenant, k.gen))
 	m.Write(payload)
 	return k.gen, m.Sum(nil), nil
 }
 
 func (rotatingKeys) Verify(_ context.Context, tenant, keyID string, payload, sig []byte) error {
-	m := hmac.New(sha256.New, []byte(tenant+"/"+keyID))
+	m := hmac.New(sha256.New, rotatingKey(tenant, keyID))
 	m.Write(payload)
 	if !hmac.Equal(m.Sum(nil), sig) {
 		return errors.New("mismatch")

@@ -224,7 +224,6 @@ func (r *ToolRegistry) registerTools() {
 	r.registerKMSExportTools()
 	r.registerSecretsTools()
 	r.registerCryptoTools()
-	r.registerDEKTools()
 
 	// Register time series tools
 	r.registerTimeSeriesTools()
@@ -297,6 +296,7 @@ func (r *ToolRegistry) registerTools() {
 	// Register Agent Admin tools (global disable/enable)
 	r.registerFleetAdminTools()
 	r.registerFleetPlacementTools()
+	r.registerFleetNodeDeclarationTools()
 
 	// Register Barrier lifecycle tools (mirrors REST /api/v1/barrier surface)
 	r.registerBarrierTools()
@@ -946,6 +946,7 @@ const kvEntityToolPrefix = "quicbaas_kv_"
 // addKVEntityTool registers one entity KV tool definition under both its
 // qrdb_<verb> and its quicbaas_kv_<verb> name.
 func (r *ToolRegistry) addKVEntityTool(verb string, tool ToolDefinition) {
+	declareNamedTenant(tool.InputSchema)
 	tool.Name = "qrdb_" + verb
 	r.addTool(tool)
 	tool.Name = kvEntityToolPrefix + verb
@@ -1091,30 +1092,6 @@ func (r *ToolRegistry) ExecuteTool(ctx context.Context, name string, args map[st
 		return r.executeKMSExportKey(ctx, args)
 	case "quicbaas_kms_unwrap_key":
 		return r.executeKMSUnwrapKey(ctx, args)
-
-	// DEK (Data Encryption Key) Operations
-	case "quicbaas_dek_create":
-		return r.executeDEKCreate(ctx, args)
-	case "quicbaas_dek_get":
-		return r.executeDEKGet(ctx, args)
-	case "quicbaas_dek_list":
-		return r.executeDEKList(ctx, args)
-	case "quicbaas_dek_rotate":
-		return r.executeDEKRotate(ctx, args)
-	case "quicbaas_dek_delete":
-		return r.executeDEKDelete(ctx, args)
-	case "quicbaas_dek_status":
-		return r.executeDEKStatus(ctx, args)
-	case "quicbaas_dek_set_default":
-		return r.executeDEKSetDefault(ctx, args)
-	case "quicbaas_dek_set_safety":
-		return r.executeDEKSetSafety(ctx, args)
-	case "quicbaas_dek_clear_safety":
-		return r.executeDEKClearSafety(ctx, args)
-	case "quicbaas_dek_start_reencryption":
-		return r.executeDEKStartReencryption(ctx, args)
-	case "quicbaas_dek_get_reencryption_progress":
-		return r.executeDEKGetReencryptionProgress(ctx, args)
 
 	// Secrets Operations
 	case "quicbaas_secrets_store":
@@ -1499,6 +1476,9 @@ func (r *ToolRegistry) ExecuteTool(ctx context.Context, name string, args map[st
 		if isFleetPlacementTool(name) {
 			return r.executeFleetPlacementTool(ctx, name, args)
 		}
+		if isFleetNodeDeclarationTool(name) {
+			return r.executeFleetNodeDeclarationTool(ctx, name, args)
+		}
 
 		// Check if it is a Barrier lifecycle tool.
 		if isBarrierTool(name) {
@@ -1853,19 +1833,20 @@ func getStringMap(args map[string]interface{}, key string) map[string]string {
 	return nil
 }
 
-// Helper function to marshal result to JSON-compatible format.
+// marshalResult converts a tool result to JSON-compatible types. Every number
+// keeps its exact value: one that float64 carries exactly decodes as float64,
+// and any other, such as an integer above 2^53, stays a json.Number.
 func marshalResult(v interface{}) (interface{}, error) {
-	return marshalResultNumbers(v, false)
+	result, err := marshalEntityResult(v)
+	if err != nil {
+		return nil, err
+	}
+	return exactFloats(result)
 }
 
-// marshalEntityResult is marshalResult for the entity KV tools: numbers
-// decode as json.Number, so a uint64 entity ID above 2^53 keeps its exact
-// token when the result is encoded for the caller.
+// marshalEntityResult is marshalResult for the entity KV tools: every number
+// decodes as json.Number, whatever its size.
 func marshalEntityResult(v interface{}) (interface{}, error) {
-	return marshalResultNumbers(v, true)
-}
-
-func marshalResultNumbers(v interface{}, exact bool) (interface{}, error) {
 	// Convert to JSON and back to get JSON-compatible types
 	data, err := json.Marshal(v)
 	if err != nil {
@@ -1873,15 +1854,49 @@ func marshalResultNumbers(v interface{}, exact bool) (interface{}, error) {
 	}
 
 	dec := json.NewDecoder(bytes.NewReader(data))
-	if exact {
-		dec.UseNumber()
-	}
+	dec.UseNumber()
 	var result interface{}
 	if err := dec.Decode(&result); err != nil {
 		return nil, err
 	}
 
 	return result, nil
+}
+
+// exactFloats replaces, in place, each json.Number in a decoded JSON value by
+// the float64 that encodes to the same token, and leaves the others alone.
+func exactFloats(v interface{}) (interface{}, error) {
+	switch value := v.(type) {
+	case json.Number:
+		number, err := value.Float64()
+		if err != nil {
+			return value, nil // out of float64's range: only the token is exact
+		}
+		token, err := json.Marshal(number)
+		if err != nil {
+			return nil, err
+		}
+		if string(token) == value.String() {
+			return number, nil
+		}
+	case map[string]interface{}:
+		for key, item := range value {
+			exact, err := exactFloats(item)
+			if err != nil {
+				return nil, err
+			}
+			value[key] = exact
+		}
+	case []interface{}:
+		for i, item := range value {
+			exact, err := exactFloats(item)
+			if err != nil {
+				return nil, err
+			}
+			value[i] = exact
+		}
+	}
+	return v, nil
 }
 
 // parseJSONObject converts a map[string]interface{} to a typed struct via JSON round-trip.
@@ -1896,6 +1911,10 @@ func parseJSONObject(src map[string]interface{}, dst interface{}) error {
 // Tool execution handlers (implementation stubs - see tools_impl.go for full implementations)
 
 func (r *ToolRegistry) executePut(ctx context.Context, args map[string]interface{}) (interface{}, error) {
+	ctx, err := kvNamedTenant(ctx, args)
+	if err != nil {
+		return nil, err
+	}
 	// Support both camelCase (entityType) and snake_case (entity_type) parameters
 	entityType := getStringAlt(args, "entityType", "entity_type")
 
@@ -1945,6 +1964,10 @@ func decodePutData(encoded string) ([]byte, error) {
 }
 
 func (r *ToolRegistry) executeGet(ctx context.Context, args map[string]interface{}) (interface{}, error) {
+	ctx, err := kvNamedTenant(ctx, args)
+	if err != nil {
+		return nil, err
+	}
 	// Support both camelCase (entityType) and snake_case (entity_type) parameters
 	entityType := getStringAlt(args, "entityType", "entity_type")
 
@@ -1984,6 +2007,10 @@ func (r *ToolRegistry) executeGet(ctx context.Context, args map[string]interface
 }
 
 func (r *ToolRegistry) executeDelete(ctx context.Context, args map[string]interface{}) (interface{}, error) {
+	ctx, err := kvNamedTenant(ctx, args)
+	if err != nil {
+		return nil, err
+	}
 	// Support both camelCase (entityType) and snake_case (entity_type) parameters
 	entityType := getStringAlt(args, "entityType", "entity_type")
 
@@ -2015,6 +2042,10 @@ func (r *ToolRegistry) executeDelete(ctx context.Context, args map[string]interf
 }
 
 func (r *ToolRegistry) executeList(ctx context.Context, args map[string]interface{}) (interface{}, error) {
+	ctx, err := kvNamedTenant(ctx, args)
+	if err != nil {
+		return nil, err
+	}
 	// Support both camelCase (entityType) and snake_case (entity_type) parameters
 	entityType := getStringAlt(args, "entityType", "entity_type")
 

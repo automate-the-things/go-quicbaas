@@ -44,13 +44,17 @@ const (
 	scopedNamespaceSeparator = "/"
 )
 
-// Storage key prefixes for PebbleDB.
+// Key prefixes of the catalog's KV.
 const (
 	// PrefixCatalog is the prefix for catalog entries.
 	PrefixCatalog = "cat:"
 
 	// PrefixIndex is the prefix for secondary indexes.
 	PrefixIndex = "idx:"
+
+	// PrefixPendingDeletion is the prefix of the records of backend objects
+	// whose deletion is pending: no catalog entry references them.
+	PrefixPendingDeletion = "pend:"
 
 	// IndexTypeStore is the index type for objects by backend store.
 	IndexTypeStore = "store"
@@ -182,11 +186,13 @@ func IsValidNamespace(ns string) bool {
 	if ns == "" {
 		return false
 	}
-	// The OCI registry's namespace is the one name allowed to start with an
-	// underscore. Every other namespace starts with a letter or digit, so no
-	// ordinary object could ever be stored under it; the object service
-	// refuses it to every caller but the registry.
-	if ns == objectscope.RegistryScope {
+	// The OCI registry's namespace and the OpenTofu state namespace are the
+	// names allowed to start with an underscore. Every other namespace starts
+	// with a letter or digit, so no ordinary object could ever be stored
+	// under them; the object service refuses the registry's to every caller
+	// but the registry, and writes to the state namespace to every caller
+	// but the state backend.
+	if ns == objectscope.RegistryScope || ns == objectscope.StateNamespace {
 		return true
 	}
 
@@ -266,7 +272,7 @@ func IsValidPath(path string) bool {
 	return true
 }
 
-// CatalogKey returns the PebbleDB key for catalog storage.
+// CatalogKey returns the KV key of the object's catalog entry.
 // Format: "cat:{namespace}:{path}".
 func (k *ObjectKey) CatalogKey() []byte {
 	return []byte(PrefixCatalog + k.String())
@@ -314,7 +320,7 @@ func (k *ObjectKey) EncryptionIndexKey(keyID string) []byte {
 	return k.IndexKey(IndexTypeEncryption, keyID)
 }
 
-// ParseCatalogKey parses a PebbleDB catalog key back into an ObjectKey.
+// ParseCatalogKey parses the KV key of a catalog entry back into an ObjectKey.
 // Input format: "cat:{namespace}:{path}".
 func ParseCatalogKey(catalogKey []byte) (*ObjectKey, error) {
 	s := string(catalogKey)

@@ -41,7 +41,7 @@ func (s *stubSecrets) List(context.Context, string) ([]string, error) { return n
 // customer tenant, destroyAbsent and replaced on a missing, failing and held
 // secret, and wrapNonNil.
 func TestSecretHelpers_ErrorPaths(t *testing.T) {
-	ctx := context.Background()
+	ctx := apiCtx()
 	if got := secretPath(&serviceplane.Manifest{Tenant: "acme"}, "svc/web"); got != "tenant/acme/svc/web" {
 		t.Errorf("secretPath(acme) = %q", got)
 	}
@@ -122,7 +122,7 @@ func TestSVIDFresh(t *testing.T) {
 func TestRBACRevoke_RefusesAMalformedRef(t *testing.T) {
 	g := &RBAC{}
 	var refErr *RefError
-	if err := g.revoke(context.Background(), &serviceplane.Manifest{Tenant: "acme"}, "no-principal"); !errors.As(err, &refErr) {
+	if err := g.revoke(apiCtx(), &serviceplane.Manifest{Tenant: "acme"}, "no-principal"); !errors.As(err, &refErr) {
 		t.Fatalf("revoke = %v, want RefError", err)
 	}
 }

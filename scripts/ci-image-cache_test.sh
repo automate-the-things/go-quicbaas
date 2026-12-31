@@ -14,6 +14,7 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
 digest="sha256:$(printf '0123456789abcdef%.0s' 1 2 3 4)"
+pulled_id=sha256:pulled   # the id the docker stub gives for a digest reference
 
 bin="$work/bin"
 mkdir -p "$bin"
@@ -35,13 +36,15 @@ printf '%s\n' '#!/usr/bin/env bash' \
   'esac; done' \
   'exit 2' > "$bin/curl"
 # docker: logs its argv (never stdin); `image inspect` of the local tag hits
-# only with STUB_HAS_LOCAL=1 (with -f it prints the held image id, v6); login reads its stdin; pull succeeds unless
-# STUB_PULL=fail.
+# only with STUB_HAS_LOCAL=1 (with -f it prints the held image id, v6); `image inspect`
+# of a digest reference hits (with -f it prints the pulled image id, $pulled_id);
+# login reads its stdin; pull succeeds unless STUB_PULL=fail.
 printf '%s\n' '#!/usr/bin/env bash' \
   'echo "$*" >> "$STUB_LOG.docker"' \
   'case "$1 ${2:-}" in' \
   '  "image inspect")' \
   '    case "$*" in *--format*) echo "unknown"; exit 0 ;; esac' \
+  '    case "$*" in *"@sha256:"*) case "$*" in *" -f "*) echo "sha256:pulled" ;; esac; exit 0 ;; esac' \
   '    [ "${STUB_HAS_LOCAL:-}" = 1 ] || exit 1' \
   '    case "$*" in *" -f "*) echo "sha256:local" ;; esac; exit 0 ;;' \
   '  "manifest inspect") exit 1 ;;' \
@@ -143,9 +146,9 @@ ghref="ghcr.io/owner/repo/toolchain@$digest"
 [ "$out" = "ci-image-cache: pulled $ghref (abc123-main) as go-quicbaas-toolchain:abc123" ] \
   || fail "(d) pull printed '$out'"
 np=$(lineno "$STUB_LOG.docker" "pull -q $ghref")
-nt=$(lineno "$STUB_LOG.docker" "tag $ghref go-quicbaas-toolchain:abc123")
+nt=$(lineno "$STUB_LOG.docker" "tag $pulled_id go-quicbaas-toolchain:abc123")
 [ "$np" != 0 ] || fail "(d) no 'docker pull -q $ghref'"
-[ "$nt" != 0 ] || fail "(d) no 'docker tag $ghref go-quicbaas-toolchain:abc123'"
+[ "$nt" != 0 ] || fail "(d) no 'docker tag $pulled_id go-quicbaas-toolchain:abc123' (the tag by the pulled image's id)"
 [ "$np" = 0 ] || [ "$nt" = 0 ] || [ "$np" -lt "$nt" ] || fail "(d) docker tag ran before docker pull"
 contains "$STUB_LOG.curl" "https://ghcr.io/token?scope=repository:owner/repo/toolchain:pull" \
   || fail "(d) curl asked no token for repository:owner/repo/toolchain:pull"
@@ -212,8 +215,9 @@ run pull
 [ "$rc" = 1 ] || fail "(h no namespace) pull exited $rc, not 1"
 passed+=(h)
 
-# (i) ci.yml: eight pull steps, one in each job that builds the toolchain image
-# (lint, lint-secure-analyzer, lint-vet, image, lint-gates, unit, coverage, unit-pass;
+# (i) ci.yml: nine pull steps, one in each job that builds the toolchain image
+# (lint, lint-secure-analyzer, lint-vet, image, lint-gates, unit, coverage, unit-pass,
+# integration-shards (#3518);
 # registryPullSteps in test/buildgates/ci_image_registry_test.go), and no push step.
 ci="$root/.github/workflows/ci.yml"
 pulls=0 pushes=0 pushverb=0
@@ -223,7 +227,7 @@ while IFS= read -r l; do
   [[ $l != *"Push the toolchain image"* ]] || pushes=$((pushes + 1))
   [[ $l != *"ci-image-cache.sh push"* ]] || pushverb=$((pushverb + 1))
 done < "$ci"
-[ "$pulls" = 8 ] || fail "(i) ci.yml has $pulls 'Pull the toolchain image from the registry cache' steps, not 8"
+[ "$pulls" = 9 ] || fail "(i) ci.yml has $pulls 'Pull the toolchain image from the registry cache' steps, not 9"
 [ "$pushes" = 0 ] || fail "(i) ci.yml has $pushes 'Push the toolchain image' lines, not 0"
 [ "$pushverb" = 0 ] || fail "(i) ci.yml has $pushverb 'ci-image-cache.sh push' lines, not 0"
 passed+=(i)

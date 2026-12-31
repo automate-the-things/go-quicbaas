@@ -21,8 +21,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jeremyhahn/go-quicbaas/pkg/cifault"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration/prompts"
+	"github.com/jeremyhahn/go-quicbaas/pkg/sdlc/cifault"
 )
 
 // =============================================================================
@@ -215,11 +215,9 @@ func EvaluateReviewGate(in GateInput) GateDecision {
 	// red head: the review sweep dispatches no reviewer until the checks
 	// are green, so a pull request with a settled red and no review would
 	// wait here as "0 of 1 approvals" for a review that cannot come, while
-	// the worker who could fix the red was never told. Measured on
-	// go-quicbaas PR #971 (2026-09-21): thirty minutes in reviewing on a
-	// failed Security Scan, then ended by the stall detector. Checks that
-	// have merely not finished stay behind the approvals, where waiting is
-	// the right answer for both.
+	// the worker who could fix the red is never told, until the stall
+	// detector ends the wait. Checks that have merely not finished stay
+	// behind the approvals, where waiting is the right answer for both.
 	if in.Policy.RequireGreenChecks {
 		if reason, detail := evaluateChecks(checks, in.HeadSHA); reason == GateBlockedChecksFailed {
 			decision.Reason = reason
@@ -550,17 +548,31 @@ func checkStatusFor(check ForgeCheckRun) CheckStatus {
 	return CheckPending
 }
 
-// checkRecordsFor converts the latest run per check context on one head.
+// checkRecordsFor converts the latest run per check context on one head. A
+// finished run the forge reports with no completion time is stamped now, the
+// poll's time. The response deadlines read reportedCheckRecordsFor instead:
+// the stamp moves on every poll and would hide a red whose age is unknown.
 func checkRecordsFor(checks []ForgeCheckRun, headSHA string, now time.Time) []CheckRecord {
+	records := reportedCheckRecordsFor(checks, headSHA)
+	for i := range records {
+		if records[i].Status.Finished() && records[i].FinishedAt.IsZero() {
+			records[i].FinishedAt = now
+		}
+	}
+	return records
+}
+
+// reportedCheckRecordsFor converts the latest run per check context on one
+// head as the forge reported it: a finished run with no completion time keeps
+// a zero FinishedAt, which EvaluateResponseDeadlines reads as a red of unknown
+// age.
+func reportedCheckRecordsFor(checks []ForgeCheckRun, headSHA string) []CheckRecord {
 	latest := latestCheckPerContext(checks)
 	records := make([]CheckRecord, 0, len(latest))
 	for _, check := range latest {
 		record := CheckRecord{Name: check.Name, HeadSHA: headSHA, Status: checkStatusFor(check), ForgeRunID: check.ID}
 		if record.Status.Finished() {
 			record.FinishedAt = check.Completed.UTC()
-			if check.Completed.IsZero() {
-				record.FinishedAt = now
-			}
 		}
 		records = append(records, record)
 	}
@@ -631,13 +643,11 @@ const DefaultChecksLogBytes = 4 * 1024
 //
 // SIXTEEN TIMES THE QUOTE BUDGET, because the two answer different questions.
 // A quote is for a person and stops being useful long before it stops being
-// long; a classification has to reach the decisive line, and on this fleet
-// that line sits behind the post-checkout teardown the runner appends to
-// every job — roughly forty lines of git-config noise. Measured on the
-// 2026-09-12 corpus: "unknown revision" is 42 lines from the end of job
-// 77532's log and a bare "FAIL" is 40 lines from the end of the race
-// detector's. A 4 KiB tail reaches neither, and a classifier that cannot see
-// the decisive line answers "genuine" — safe, but the whole feature off.
+// long; a classification has to reach the decisive line, and that line sits
+// behind the post-checkout teardown the runner appends to every job — roughly
+// forty lines of git-config noise. A 4 KiB tail does not reach past it, and a
+// classifier that cannot see the decisive line answers "genuine" — safe, but
+// the whole feature off.
 const DefaultChecksClassifyBytes = 64 * 1024
 
 const (
@@ -713,10 +723,10 @@ func checkFailed(status CheckStatus) bool {
 // decided each red meant, and the tail of the logs it read.
 //
 // THE TRIAGE IS IN THE PROMPT, not only in the engine's own decision. A worker
-// handed six red contexts on a day the fleet was unwell spends its round
-// guessing which of them is its problem — that is what happened on 2026-09-12.
-// Naming the infrastructure faults explicitly, and telling the worker not to
-// chase them, is the cheapest part of go-quicbaas#898.
+// handed several red contexts while the runners are failing would spend its
+// round guessing which of them is its problem. Naming the infrastructure faults
+// explicitly, and telling the worker not to chase them, is the cheapest part of
+// go-quicbaas#898.
 //
 // ONLY THE CHANGE'S OWN REDS ARE NAMED AND QUOTED. A void or host-defect check
 // is being handled without the worker, so quoting its log would hand it a

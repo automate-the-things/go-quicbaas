@@ -632,6 +632,9 @@ func (c *roleClient) List(ctx context.Context, tenantID string, req *ListRolesRe
 			if v, ok := pagination["next_page_token"].(string); ok {
 				result.Pagination.NextPageToken = v
 			}
+			if v, ok := pagination["has_more"].(bool); ok {
+				result.Pagination.HasMore = v
+			}
 		}
 	}
 

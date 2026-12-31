@@ -881,7 +881,7 @@ export type CommunicationTopology = 'hub_and_spoke' | 'hybrid' | 'peer_to_peer';
 export type WorkspaceIsolation = 'shared' | 'worktree';
 
 // WorkflowMode defines the operational mode for an orchestration workflow.
-export type WorkflowMode = 'canned' | 'constrained' | 'autonomous';
+export type WorkflowMode = 'constrained' | 'autonomous';
 
 // AgentRoleSpec defines a single agent role within a workflow.
 // Mirrors orchestration.AgentRoleSpec.
@@ -2580,28 +2580,6 @@ export interface BarrierSealRequest {
   so_pin?: string;
 }
 
-// BarrierShamirInitRequest initialises the barrier with Shamir secret
-// sharing. Mirrors transport.BarrierInitializeShamirRequest.
-export interface BarrierShamirInitRequest {
-  /** Optional passphrase used to derive the master key. The REST client base64-encodes it. */
-  secret: Uint8Array;
-  /** Minimum shares required to reconstruct the master key. */
-  threshold: number;
-  /** Total shares to generate. */
-  total_shares: number;
-}
-
-// BarrierShamirInitResponse is go-qrdb's share-free Shamir init result.
-// Mirrors transport.BarrierInitializeShamirResponse.
-export interface BarrierShamirInitResponse {
-  /** Threshold required for reconstruction. */
-  threshold: number;
-  /** Total shares generated. */
-  total_shares: number;
-  /** Shares go-qrdb sealed to enrolled officers; share material is never returned. */
-  share_count: number;
-}
-
 // BarrierUnsealShareRequest submits a single Shamir share toward the unseal
 // quorum. Mirrors transport.BarrierUnsealShareRequest.
 export interface BarrierUnsealShareRequest {
@@ -3410,7 +3388,8 @@ export interface CostSettings {
 }
 
 // =============================================================================
-// The Software Factory worker image refresh (docs/agent-fleet/worker-image.md)
+// The Software Factory worker image refresh (docs/agent-fleet/engineering.md,
+// section "The worker image refresh")
 // =============================================================================
 
 // WorkerImageAgents are the two agent CLI versions an image carries.

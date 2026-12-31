@@ -253,3 +253,78 @@ func TestConformance_ProfileReportsMissingReviewGuide(t *testing.T) {
 		}
 	})
 }
+
+func TestConformance_AINativeReportsUnsetHooks(t *testing.T) {
+	check := func(t *testing.T, binding *ProjectBinding) *ConformanceReport {
+		t.Helper()
+		onboarder, err := NewOnboarder(&fakeForges{forge: newFakeForge()}, onboardingSecrets(), onboardingHookBase)
+		if err != nil {
+			t.Fatalf("NewOnboarder: %v", err)
+		}
+		return onboarder.Check(context.Background(), testTenant, binding)
+	}
+	status := func(report *ConformanceReport) (ConformanceStatus, bool) {
+		for _, c := range report.Checks {
+			if c.Name == CheckHooks {
+				return c.Status, true
+			}
+		}
+		return "", false
+	}
+	settings := []string{"hooks.format", "hooks.lint", "hooks.bug_labels", "hooks.test_paths"}
+
+	noLint := allHooks()
+	noLint.Lint = nil
+	for _, tc := range []struct {
+		name  string
+		hooks HookConfig
+		unset []string
+	}{
+		{"none set", HookConfig{}, settings},
+		{"only lint unset", noLint, []string{"hooks.lint"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			binding := aiNativeBinding()
+			binding.Hooks = tc.hooks
+			report := check(t, binding)
+			if got, ok := status(report); !ok || got != StatusFail {
+				t.Fatalf("hooks status = %q (present %v), want fail", got, ok)
+			}
+			findings := report.FindingsOfClass(ConformanceHooksUnset)
+			if len(findings) != 1 || findings[0].Check != CheckHooks || findings[0].Subject != "hooks" {
+				t.Fatalf("findings = %+v, want one on the hooks check", findings)
+			}
+			if want := strings.Join(tc.unset, ", "); !strings.Contains(findings[0].Detail, want) {
+				t.Errorf("detail = %q, want it to name %q in that order", findings[0].Detail, want)
+			}
+			named := 0
+			for _, setting := range settings {
+				if strings.Contains(findings[0].Detail, setting) {
+					named++
+				}
+			}
+			if named != len(tc.unset) {
+				t.Errorf("detail = %q names %d settings, want %d", findings[0].Detail, named, len(tc.unset))
+			}
+			if !strings.Contains(findings[0].Remedy, "bind again") {
+				t.Errorf("remedy = %q", findings[0].Remedy)
+			}
+		})
+	}
+	t.Run("all set", func(t *testing.T) {
+		binding := aiNativeBinding()
+		binding.Hooks = allHooks()
+		report := check(t, binding)
+		if got, ok := status(report); !ok || got != StatusPass {
+			t.Fatalf("hooks status = %q (present %v), want pass", got, ok)
+		}
+		if findings := report.FindingsOfClass(ConformanceHooksUnset); len(findings) != 0 {
+			t.Fatalf("findings = %+v, want none", findings)
+		}
+	})
+	t.Run("no profile", func(t *testing.T) {
+		if _, ok := status(check(t, testBinding())); ok {
+			t.Fatal("a binding without a profile got a hooks check")
+		}
+	})
+}

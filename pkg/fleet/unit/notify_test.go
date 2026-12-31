@@ -29,7 +29,6 @@ func TestNotifyHelperChild(t *testing.T) {
 	}
 }
 
-
 // READY=1 behind a burst of status updates still reaches the run, which
 // reads nothing meanwhile, and keep-alives coalesce rather than queue: no
 // best-effort queue can fill up and discard the one-time readiness (#3689).

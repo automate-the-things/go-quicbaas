@@ -36,6 +36,11 @@ type AppManager struct {
 	// the grantor gate on application updates (authorizeScopeGrant). When
 	// nil, an update that submits permission scopes is refused.
 	grantor PermissionResolver
+	// grantorUsers looks up a bearer-token caller's stored user, so the
+	// grantor gate resolves that user's current roles (the token's identity
+	// carries none). When nil, a bearer-token caller's update that submits
+	// permission scopes is refused.
+	grantorUsers GrantorUserLookup
 }
 
 // NewAppManager creates a new application manager.
@@ -76,6 +81,31 @@ func (m *AppManager) RegisterApp(ctx context.Context, tenantID string, opts Regi
 // The returned application carries the PLAINTEXT secret. It is the only time
 // the value exists outside the daemon.
 func (m *AppManager) RegisterAgentApp(ctx context.Context, tenantID, commonName string, opts RegisterAppOptions) (*Application, error) {
+	return m.RegisterAgentAppRecorded(ctx, tenantID, commonName, opts, nil)
+}
+
+// RegisterAgentAppRecorded registers the OAuth2 client a fleet node daemon
+// authenticates with, keyed on the agent's identity (tenant + certificate
+// Common Name) so the call is IDEMPOTENT: a daemon that enrolls again -- after
+// a restart, a dropped response, or a supervisor retry loop -- gets the client
+// it already has, with a freshly rotated secret it can actually use.
+//
+// Re-registration used to mint a new random client every time while the mTLS
+// client and the fleet registry both answered already_exists, so a looping
+// daemon left a trail of orphan OAuth2 records and never converged on a working
+// credential (go-quicbaas#644). The secret is rotated rather than returned,
+// because it is stored as a digest and cannot be recovered; the caller is the
+// register endpoint, which authenticated the daemon's mTLS certificate for this
+// exact identity before calling, so it is entitled to a new one.
+//
+// beforeWrite, when not nil, gets a copy of each record, with the secret
+// already hashed, immediately before the store is asked to write it, whether
+// or not the write then succeeds. It may be called more than once: a create
+// lost to a concurrent enrolment is followed by a rotation.
+//
+// The returned application carries the PLAINTEXT secret. It is the only time
+// the value exists outside the daemon.
+func (m *AppManager) RegisterAgentAppRecorded(ctx context.Context, tenantID, commonName string, opts RegisterAppOptions, beforeWrite func(stored *Application)) (*Application, error) {
 	if tenantID == "" {
 		return nil, &IAMMessageError{Message: "tenant ID is required"}
 	}
@@ -85,12 +115,12 @@ func (m *AppManager) RegisterAgentApp(ctx context.Context, tenantID, commonName 
 
 	clientID := FleetNodeClientID(tenantID, commonName)
 	if _, err := m.storage.GetAppByTenant(ctx, tenantID, clientID); err == nil {
-		return m.rotateAgentCredential(ctx, clientID, opts.Scopes)
+		return m.rotateAgentCredential(ctx, clientID, opts.Scopes, beforeWrite)
 	} else if !dberrors.IsNotFound(err) {
 		return nil, &IAMContextError{Message: "failed to resolve agent application", Cause: err}
 	}
 
-	app, _, err := m.registerAppWithClientID(ctx, tenantID, clientID, opts, false)
+	app, _, err := m.registerAppWithClientID(ctx, tenantID, clientID, opts, false, beforeWrite)
 	if err == nil {
 		return app, nil
 	}
@@ -103,7 +133,7 @@ func (m *AppManager) RegisterAgentApp(ctx context.Context, tenantID, commonName 
 	// record, whichever layer raised it -- and the response to all of them is
 	// the same: adopt the existing client rather than mint a second one.
 	if errors.Is(err, ErrAlreadyExists) {
-		return m.rotateAgentCredential(ctx, clientID, opts.Scopes)
+		return m.rotateAgentCredential(ctx, clientID, opts.Scopes, beforeWrite)
 	}
 	return nil, err
 }
@@ -118,7 +148,7 @@ func (m *AppManager) RegisterAgentApp(ctx context.Context, tenantID, commonName 
 // enrolled once could rotate its secret forever and still be refused on every
 // heartbeat (go-quicbaas#653); and a build that narrows the agent grant would
 // leave every existing daemon holding the wider one.
-func (m *AppManager) rotateAgentCredential(ctx context.Context, clientID string, scopes []string) (*Application, error) {
+func (m *AppManager) rotateAgentCredential(ctx context.Context, clientID string, scopes []string, beforeWrite func(*Application)) (*Application, error) {
 	app, err := m.storage.GetApp(ctx, clientID)
 	if err != nil {
 		return nil, err
@@ -133,6 +163,10 @@ func (m *AppManager) rotateAgentCredential(ctx context.Context, clientID string,
 	app.Scopes = scopes
 	app.Updated = time.Now()
 
+	if beforeWrite != nil {
+		stored := *app
+		beforeWrite(&stored)
+	}
 	if err := m.storage.UpdateApp(ctx, app); err != nil {
 		return nil, &IAMContextError{Message: "failed to update application", Cause: err}
 	}
@@ -151,7 +185,7 @@ func (m *AppManager) rotateAgentCredential(ctx context.Context, clientID string,
 // write as the application, so a registered DCR client can never exist without
 // its management credential.
 func (m *AppManager) registerApp(ctx context.Context, tenantID string, opts RegisterAppOptions, withRegistrationToken bool) (*Application, string, error) {
-	return m.registerAppWithClientID(ctx, tenantID, "", opts, withRegistrationToken)
+	return m.registerAppWithClientID(ctx, tenantID, "", opts, withRegistrationToken, nil)
 }
 
 // registerAppWithClientID is registerApp with the client identifier supplied by
@@ -161,7 +195,7 @@ func (m *AppManager) registerApp(ctx context.Context, tenantID string, opts Regi
 // idempotent. It is deliberately unexported and absent from
 // RegisterAppOptions: a transport that could name its own client id could
 // squat another tenant's identifier space.
-func (m *AppManager) registerAppWithClientID(ctx context.Context, tenantID, clientID string, opts RegisterAppOptions, withRegistrationToken bool) (*Application, string, error) {
+func (m *AppManager) registerAppWithClientID(ctx context.Context, tenantID, clientID string, opts RegisterAppOptions, withRegistrationToken bool, beforeWrite func(*Application)) (*Application, string, error) {
 	// Validate inputs
 	if err := m.validateRegisterOptions(opts); err != nil {
 		return nil, "", &AppMetadataError{Cause: err}
@@ -226,6 +260,10 @@ func (m *AppManager) registerAppWithClientID(ctx context.Context, tenantID, clie
 	}
 
 	// Store application
+	if beforeWrite != nil {
+		stored := *app
+		beforeWrite(&stored)
+	}
 	if err := m.storage.CreateApp(ctx, app); err != nil {
 		return nil, "", &IAMContextError{Message: "failed to store application", Cause: err}
 	}
@@ -520,17 +558,25 @@ func (m *AppManager) RotateSecretInTenant(ctx context.Context, tenantID, clientI
 }
 
 // ValidateClient validates a client ID and secret.
+//
+// The secret is checked before the app is read, so an unknown client, a record
+// that does not decode and a known client each pay exactly one derivation, and
+// client ids cannot be told apart by latency. A store outage is reported as an
+// error wrapping clientStoreUnavailableError; every other failure is the one
+// opaque "invalid client credentials".
 func (m *AppManager) ValidateClient(ctx context.Context, clientID, clientSecret string) (*Application, error) {
-	// Get application
-	app, err := m.storage.GetApp(ctx, clientID)
-	if err != nil {
+	valid, err := m.storage.ValidateClientSecret(ctx, clientID, clientSecret)
+	if err != nil || !valid {
+		if errors.As(err, new(*clientStoreUnavailableError)) {
+			return nil, &IAMContextError{Message: "client authentication unavailable", Cause: err}
+		}
 		return nil, &IAMMessageError{Message: "invalid client credentials"}
 	}
 
-	// Validate secret
-	valid, err := m.storage.ValidateClientSecret(ctx, clientID, clientSecret)
-	if err != nil || !valid {
-		return nil, &IAMMessageError{Message: "invalid client credentials"}
+	// The secret was valid, so this read is not a probe.
+	app, err := m.storage.GetApp(ctx, clientID)
+	if err != nil {
+		return nil, &IAMContextError{Message: "failed to load application", Cause: err}
 	}
 
 	return redactAppSecrets(app), nil

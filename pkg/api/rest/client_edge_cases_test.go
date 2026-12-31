@@ -185,34 +185,6 @@ func TestSchedulerJobConversions(t *testing.T) {
 	})
 }
 
-// TestKMSDeleteDEKClient tests KMSDeleteDEK client method.
-func TestKMSDeleteDEKClient(t *testing.T) {
-	log := testLogger(t)
-	ctx := context.Background()
-
-	t.Run("nil request returns error", func(t *testing.T) {
-		client, _ := NewRESTClient("http://localhost:8080", log)
-		_, err := client.KMSDeleteDEK(ctx, nil)
-		require.Error(t, err)
-		var qbErr *errors.QBError
-		require.ErrorAs(t, err, &qbErr)
-		assert.Equal(t, errors.ErrInvalidInput, qbErr.Code)
-	})
-
-	t.Run("success", func(t *testing.T) {
-		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			assert.Contains(t, r.URL.Path, "/api/v1/kms/deks/")
-			json.NewEncoder(w).Encode(service.DeleteDEKResponse{Timestamp: time.Now()})
-		}))
-		defer server.Close()
-
-		client, _ := NewRESTClient(server.URL, log)
-		resp, err := client.KMSDeleteDEK(ctx, &service.DeleteDEKRequest{Path: "test"})
-		require.NoError(t, err)
-		require.NotNil(t, resp)
-	})
-}
-
 // TestKMSListKeysClient tests KMSListKeys client method.
 func TestKMSListKeysClient(t *testing.T) {
 	log := testLogger(t)
@@ -369,36 +341,6 @@ func TestKMSGetKeyClient(t *testing.T) {
 	t.Run("empty key id returns error", func(t *testing.T) {
 		client, _ := NewRESTClient("http://localhost:8080", log)
 		_, err := client.KMSGetKey(ctx, "")
-		require.Error(t, err)
-		var qbErr *errors.QBError
-		require.ErrorAs(t, err, &qbErr)
-		assert.Equal(t, errors.ErrInvalidInput, qbErr.Code)
-	})
-}
-
-// TestKMSGetDEKClient tests KMSGetDEK client method.
-func TestKMSGetDEKClient(t *testing.T) {
-	log := testLogger(t)
-	ctx := context.Background()
-
-	t.Run("nil request returns error", func(t *testing.T) {
-		client, _ := NewRESTClient("http://localhost:8080", log)
-		_, err := client.KMSGetDEK(ctx, nil)
-		require.Error(t, err)
-		var qbErr *errors.QBError
-		require.ErrorAs(t, err, &qbErr)
-		assert.Equal(t, errors.ErrInvalidInput, qbErr.Code)
-	})
-}
-
-// TestKMSCreateDEKClient tests KMSCreateDEK client method.
-func TestKMSCreateDEKClient(t *testing.T) {
-	log := testLogger(t)
-	ctx := context.Background()
-
-	t.Run("nil request returns error", func(t *testing.T) {
-		client, _ := NewRESTClient("http://localhost:8080", log)
-		_, err := client.KMSCreateDEK(ctx, nil)
 		require.Error(t, err)
 		var qbErr *errors.QBError
 		require.ErrorAs(t, err, &qbErr)
@@ -600,99 +542,6 @@ func TestKMSUpdateKeyStatusClient(t *testing.T) {
 	t.Run("nil request returns error", func(t *testing.T) {
 		client, _ := NewRESTClient("http://localhost:8080", log)
 		_, err := client.KMSUpdateKeyStatus(ctx, "test-key", nil)
-		require.Error(t, err)
-		var qbErr *errors.QBError
-		require.ErrorAs(t, err, &qbErr)
-		assert.Equal(t, errors.ErrInvalidInput, qbErr.Code)
-	})
-}
-
-// TestKMSListDEKsClient tests KMSListDEKs client method.
-func TestKMSListDEKsClient(t *testing.T) {
-	log := testLogger(t)
-	ctx := context.Background()
-
-	t.Run("nil request uses defaults", func(t *testing.T) {
-		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			json.NewEncoder(w).Encode(service.ListDEKsResponse{DEKs: []*service.DEKMetadata{}})
-		}))
-		defer server.Close()
-
-		client, _ := NewRESTClient(server.URL, log)
-		resp, err := client.KMSListDEKs(ctx, nil)
-		require.NoError(t, err)
-		require.NotNil(t, resp)
-	})
-}
-
-// TestKMSRotateDEKClient tests KMSRotateDEK client method.
-func TestKMSRotateDEKClient(t *testing.T) {
-	log := testLogger(t)
-	ctx := context.Background()
-
-	t.Run("nil request returns error", func(t *testing.T) {
-		client, _ := NewRESTClient("http://localhost:8080", log)
-		_, err := client.KMSRotateDEK(ctx, nil)
-		require.Error(t, err)
-		var qbErr *errors.QBError
-		require.ErrorAs(t, err, &qbErr)
-		assert.Equal(t, errors.ErrInvalidInput, qbErr.Code)
-	})
-}
-
-// TestKMSGetDEKStatusClient tests KMSGetDEKStatus client method.
-func TestKMSGetDEKStatusClient(t *testing.T) {
-	log := testLogger(t)
-	ctx := context.Background()
-
-	t.Run("nil request returns error", func(t *testing.T) {
-		client, _ := NewRESTClient("http://localhost:8080", log)
-		_, err := client.KMSGetDEKStatus(ctx, nil)
-		require.Error(t, err)
-		var qbErr *errors.QBError
-		require.ErrorAs(t, err, &qbErr)
-		assert.Equal(t, errors.ErrInvalidInput, qbErr.Code)
-	})
-}
-
-// TestKMSSetDefaultDEKClient tests KMSSetDefaultDEK client method.
-func TestKMSSetDefaultDEKClient(t *testing.T) {
-	log := testLogger(t)
-	ctx := context.Background()
-
-	t.Run("nil request returns error", func(t *testing.T) {
-		client, _ := NewRESTClient("http://localhost:8080", log)
-		_, err := client.KMSSetDefaultDEK(ctx, nil)
-		require.Error(t, err)
-		var qbErr *errors.QBError
-		require.ErrorAs(t, err, &qbErr)
-		assert.Equal(t, errors.ErrInvalidInput, qbErr.Code)
-	})
-}
-
-// TestKMSSetDEKSafetyClient tests KMSSetDEKSafety client method.
-func TestKMSSetDEKSafetyClient(t *testing.T) {
-	log := testLogger(t)
-	ctx := context.Background()
-
-	t.Run("nil request returns error", func(t *testing.T) {
-		client, _ := NewRESTClient("http://localhost:8080", log)
-		_, err := client.KMSSetDEKSafety(ctx, nil)
-		require.Error(t, err)
-		var qbErr *errors.QBError
-		require.ErrorAs(t, err, &qbErr)
-		assert.Equal(t, errors.ErrInvalidInput, qbErr.Code)
-	})
-}
-
-// TestKMSClearDEKSafetyClient tests KMSClearDEKSafety client method.
-func TestKMSClearDEKSafetyClient(t *testing.T) {
-	log := testLogger(t)
-	ctx := context.Background()
-
-	t.Run("nil request returns error", func(t *testing.T) {
-		client, _ := NewRESTClient("http://localhost:8080", log)
-		_, err := client.KMSClearDEKSafety(ctx, nil)
 		require.Error(t, err)
 		var qbErr *errors.QBError
 		require.ErrorAs(t, err, &qbErr)

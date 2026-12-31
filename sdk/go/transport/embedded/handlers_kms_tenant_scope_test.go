@@ -38,8 +38,8 @@ type kmsTenantCall struct {
 }
 
 func kmsTenantCalls() []kmsTenantCall {
-	key, signing, dek := kmstenant.KeyName, kmstenant.SigningKeyName, kmstenant.DEKPath
-	const kms, deks = "quicbaas.KMS", "quicbaas.DEK"
+	key, signing := kmstenant.KeyName, kmstenant.SigningKeyName
+	const kms = "quicbaas.KMS"
 	return []kmsTenantCall{
 		{kms, "GetKey", key, func(id string) any { return &service.GetKeyRequest{KeyID: id} }},
 		{kms, "GetPublicKey", signing, func(id string) any { return &service.GetPublicKeyRequest{KeyID: id} }},
@@ -69,13 +69,6 @@ func kmsTenantCalls() []kmsTenantCall {
 		{kms, "DeleteKeyRotationPolicy", key, func(id string) any { return &service.DeleteKeyRotationPolicyRequest{KeyID: id} }},
 		{kms, "SetKeySafety", key, func(id string) any { return &service.SetKeySafetyRequest{KeyID: id, MaxOperations: 1000} }},
 		{kms, "ClearKeySafety", key, func(id string) any { return &service.ClearKeySafetyRequest{KeyID: id} }},
-		{deks, "GetDEK", dek, func(id string) any { return &service.GetDEKRequest{Path: id} }},
-		{deks, "RotateDEK", dek, func(id string) any { return &service.RotateDEKRequest{Path: id} }},
-		{deks, "DeleteDEK", dek, func(id string) any { return &service.DeleteDEKRequest{Path: id, Force: true} }},
-		{deks, "GetDEKStatus", dek, func(id string) any { return &service.GetDEKStatusRequest{Path: id} }},
-		{deks, "SetDefaultDEK", dek, func(id string) any { return &service.SetDefaultDEKRequest{Path: id} }},
-		{deks, "SetDEKSafety", dek, func(id string) any { return &service.SetDEKSafetyRequest{Path: id, MaxOperations: 1000} }},
-		{deks, "ClearDEKSafety", dek, func(id string) any { return &service.ClearDEKSafetyRequest{Path: id} }},
 	}
 }
 

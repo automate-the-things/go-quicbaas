@@ -2408,39 +2408,6 @@ func TestHandleListKeyVersionsWrongReturnType(t *testing.T) {
 	assert.Contains(t, w.Body.String(), "unexpected response type")
 }
 
-func TestHandleSetDefaultDEKFromBodyEmptyPath(t *testing.T) {
-	server, _, cleanup := setupMockServer(t)
-	defer cleanup()
-
-	body := `{"path":""}`
-	req := httptest.NewRequest(http.MethodPut, "/api/v1/kms/deks/default", bytes.NewReader([]byte(body)))
-	req.Header.Set("Content-Type", "application/json")
-	w := httptest.NewRecorder()
-
-	server.HandleSetDefaultDEKFromBody(w, req)
-
-	assert.Equal(t, http.StatusBadRequest, w.Code)
-	assert.Contains(t, w.Body.String(), "path is required")
-}
-
-func TestHandleListDEKsError(t *testing.T) {
-	server, mockService, cleanup := setupMockServer(t)
-	defer cleanup()
-
-	mockService.On("ListDEKs", mock.Anything, mock.Anything).Return(nil, &errors.QBError{
-		Code: errors.ErrInternal,
-		Op:   "ListDEKs",
-		Err:  assert.AnError,
-	}).Once()
-
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/kms/deks", nil)
-	w := httptest.NewRecorder()
-
-	server.HandleListDEKs(w, req)
-
-	assert.Equal(t, http.StatusInternalServerError, w.Code)
-}
-
 func TestHandleGetRebalancePlanNilResponse(t *testing.T) {
 	server, mockService, cleanup := setupMockServer(t)
 	defer cleanup()

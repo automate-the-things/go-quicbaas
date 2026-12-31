@@ -3,6 +3,7 @@ package unit
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -24,6 +25,31 @@ type Limits struct {
 	CPUMax string
 }
 
+// any reports whether a limit is set.
+func (l Limits) any() bool {
+	return l.MemoryMax > 0 || l.CPUMax != ""
+}
+
+// UnenforceableLimitError is a unit with a memory or cpu limit on a node whose
+// cgroup placement is disabled: nothing would hold the unit to its limit, so
+// it is not started.
+type UnenforceableLimitError struct {
+	Unit   string
+	Limits Limits
+}
+
+func (e *UnenforceableLimitError) Error() string {
+	var limits []string
+	if e.Limits.MemoryMax > 0 {
+		limits = append(limits, "memory.max "+strconv.FormatInt(e.Limits.MemoryMax, 10))
+	}
+	if e.Limits.CPUMax != "" {
+		limits = append(limits, "cpu.max "+strconv.Quote(e.Limits.CPUMax))
+	}
+	return fmt.Sprintf("unit: limits of %q cannot be enforced, cgroup placement is disabled: %s",
+		e.Unit, strings.Join(limits, ", "))
+}
+
 // CgroupManager creates one cgroup v2 leaf per unit under a parent
 // directory, writes the unit's limits into it, and hands the supervisor an
 // open directory descriptor so the kernel places the unit's process in the
@@ -33,7 +59,7 @@ type CgroupManager struct {
 	Root string
 	// Parent is the directory under Root that holds one leaf per unit.
 	// Empty disables cgroup placement entirely, which is what a developer
-	// machine and the unit tests use.
+	// machine and the unit tests use; a unit with a limit is then refused.
 	Parent string
 }
 
@@ -70,10 +96,14 @@ func (m *CgroupManager) leafPath(name string) (string, error) {
 // finalized, and the descriptor from being closed, while the process is
 // still being cloned into it.
 //
-// A disabled manager returns a nil file and no error: a host without a
-// writable cgroup tree still runs its units.
+// A disabled manager returns a nil file and no error for a unit without
+// limits, which runs without a leaf. A unit with a limit is refused with an
+// UnenforceableLimitError, because without a leaf nothing enforces the limit.
 func (m *CgroupManager) Prepare(name string, limits Limits) (*os.File, error) {
 	if !m.Enabled() {
+		if limits.any() {
+			return nil, &UnenforceableLimitError{Unit: name, Limits: limits}
+		}
 		return nil, nil
 	}
 	path, err := m.leafPath(name)
@@ -91,14 +121,21 @@ func (m *CgroupManager) Prepare(name string, limits Limits) (*os.File, error) {
 			return nil, err
 		}
 	}
-	// memory.swap.max is left as the leaf has it: a unit's Limits carry no
-	// swap policy, so there is nothing to replace an existing setting with.
+	// Units set no swap limit, so a leaf reused by a restart gets the kernel
+	// default back: a swap limit left on it would otherwise survive into the
+	// successor. The file exists only with swap accounting.
+	swapMax := filepath.Join(path, "memory.swap.max")
+	if _, err := os.Stat(swapMax); err == nil {
+		if err := m.write(path, "memory.swap.max", "max"); err != nil {
+			return nil, err
+		}
+	}
 	if limits.CPUMax != "" {
 		if err := m.write(path, "cpu.max", limits.CPUMax); err != nil {
 			return nil, err
 		}
 	}
-	leaf, err := os.Open(path) // #nosec G304 -- the configured cgroup tree joined with a base name
+	leaf, err := os.Open(path) // #nosec G304 -- the configured cgroup tree joined with a validated name
 	if err != nil {
 		return nil, &CgroupError{Path: path, Op: "open", Cause: err}
 	}
@@ -177,8 +214,6 @@ func (m *CgroupManager) Remove(ctx context.Context, name string) error {
 	return nil
 }
 
-// awaitEmpty returns once the leaf at path holds no process. A leaf, or a
-// cgroup.events file, that does not exist holds nothing to wait for.
 // Kill ends every process in a unit's leaf with SIGKILL, including one that
 // left the unit's process group: through cgroup.kill where the kernel has it
 // (5.14), else one by one from cgroup.procs. An absent leaf holds nothing to
@@ -217,6 +252,8 @@ func (m *CgroupManager) Kill(name string) error {
 	return nil
 }
 
+// awaitEmpty returns once the leaf at path holds no process. A leaf, or a
+// cgroup.events file, that does not exist holds nothing to wait for.
 func awaitEmpty(ctx context.Context, path string) (err error) {
 	events := filepath.Join(path, "cgroup.events")
 	if _, statErr := os.Stat(events); os.IsNotExist(statErr) {
@@ -265,6 +302,78 @@ func awaitEmpty(ctx context.Context, path string) (err error) {
 			return &CgroupError{Path: events, Op: "watch", Cause: watchErr}
 		}
 	}
+}
+
+// MemoryUsage is a leaf's memory accounting as the kernel reports it. The
+// counters belong to the leaf, not to one process: Peak and the event counts
+// carry over a restart into the same leaf.
+type MemoryUsage struct {
+	// Current is memory.current, the bytes charged to the leaf now.
+	Current int64
+	// Peak is memory.peak, the most bytes ever charged to the leaf.
+	Peak int64
+	// HasPeak is false on a kernel without memory.peak (before 5.19); Peak
+	// is then zero and means nothing.
+	HasPeak bool
+	// Max counts memory.events "max": allocations that hit memory.max.
+	Max int64
+	// OOM counts memory.events "oom": allocations that failed at the limit.
+	OOM int64
+	// OOMKill counts memory.events "oom_kill": processes the kernel's OOM
+	// killer ended inside the leaf.
+	OOMKill int64
+}
+
+// Memory reads a unit's leaf accounting: memory.current, memory.peak and
+// the memory.events counters. A disabled manager accounts nothing and
+// returns the zero value.
+func (m *CgroupManager) Memory(name string) (MemoryUsage, error) {
+	if !m.Enabled() {
+		return MemoryUsage{}, nil
+	}
+	path, err := m.leafPath(name)
+	if err != nil {
+		return MemoryUsage{}, err
+	}
+	current, err := readCounter(filepath.Join(path, "memory.current"))
+	if err != nil {
+		return MemoryUsage{}, err
+	}
+	// memory.peak arrived in Linux 5.19; an older kernel has no such file,
+	// which is no reason to lose the rest of the accounting.
+	usage := MemoryUsage{Current: current}
+	peakFile := filepath.Join(path, "memory.peak")
+	if _, statErr := os.Stat(peakFile); !os.IsNotExist(statErr) {
+		if usage.Peak, err = readCounter(peakFile); err != nil {
+			return MemoryUsage{}, err
+		}
+		usage.HasPeak = true
+	}
+	file := filepath.Join(path, "memory.events")
+	counters, err := readKeyed(file)
+	if err != nil {
+		return MemoryUsage{}, err
+	}
+	for key, field := range map[string]*int64{"max": &usage.Max, "oom": &usage.OOM, "oom_kill": &usage.OOMKill} {
+		if *field, err = counters.value(file, key); err != nil {
+			return MemoryUsage{}, err
+		}
+	}
+	return usage, nil
+}
+
+// readCounter reads a single-value interface file such as memory.current.
+func readCounter(file string) (int64, error) {
+	content, err := os.ReadFile(file) // #nosec G304 -- a leaf interface file under the configured cgroup tree
+	if err != nil {
+		return 0, &CgroupError{Path: file, Op: "read", Cause: err}
+	}
+	text := strings.TrimSpace(string(content))
+	value, err := strconv.ParseInt(text, 10, 64)
+	if err != nil {
+		return 0, &CgroupFormatError{Path: file, Line: text}
+	}
+	return value, nil
 }
 
 // keyedCounters is a flat-keyed interface file ("key value" per line), such

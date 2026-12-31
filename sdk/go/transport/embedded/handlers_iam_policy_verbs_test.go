@@ -158,6 +158,23 @@ func TestHandleIAMPolicyUpdate_UntranslatableFieldsRefused(t *testing.T) {
 		"targets":    {&iamsdk.UpdatePolicyRequest{Targets: []iamsdk.Target{{}}}, "targets"},
 		"rule conditions": {&iamsdk.UpdatePolicyRequest{
 			Rules: []iamsdk.Rule{{Conditions: []iamsdk.Condition{{}}}}}, "rules[0].conditions"},
+		"rule subjects": {&iamsdk.UpdatePolicyRequest{
+			Rules: []iamsdk.Rule{{Subjects: []iamsdk.SubjectMatcher{{}}}}}, "rules[0].subjects"},
+		"rule description": {&iamsdk.UpdatePolicyRequest{
+			Rules: []iamsdk.Rule{{Name: "r1"}, {Description: "lost"}}}, "rules[1].description"},
+		"negated action": {&iamsdk.UpdatePolicyRequest{
+			Rules: []iamsdk.Rule{{Actions: []iamsdk.ActionMatcher{{Pattern: "read"}, {Pattern: "write", Negate: true}}}}},
+			"rules[0].actions[1].negate"},
+		"negated resource": {&iamsdk.UpdatePolicyRequest{
+			Rules: []iamsdk.Rule{{Resources: []iamsdk.ResourceMatcher{{Pattern: "doc/*", Negate: true}}}}},
+			"rules[0].resources[0].negate"},
+		"resource type": {&iamsdk.UpdatePolicyRequest{
+			Rules: []iamsdk.Rule{{Resources: []iamsdk.ResourceMatcher{{Pattern: "doc/*"}, {Pattern: "x", Type: "doc"}}}}},
+			"rules[0].resources[1].type"},
+		"resource attributes": {&iamsdk.UpdatePolicyRequest{
+			Rules: []iamsdk.Rule{{Resources: []iamsdk.ResourceMatcher{
+				{Pattern: "doc/*", Attributes: map[string]iamsdk.AttributeMatcher{"owner": {}}}}}}},
+			"rules[0].resources[0].attributes"},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
