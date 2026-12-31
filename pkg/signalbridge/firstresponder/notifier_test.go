@@ -38,8 +38,8 @@ func (allowAll) Authorize(context.Context, *qrdbsdk.Identity, string, string) er
 // storedRoles is a role resolver over a map of subject to roles.
 type storedRoles map[string][]string
 
-func (r storedRoles) RecipientRoles(_ context.Context, _, subjectID string) ([]string, error) {
-	return r[subjectID], nil
+func (r storedRoles) RecipientGrants(_ context.Context, _, subjectID string) (roles []string, attributes map[string]string, err error) {
+	return r[subjectID], nil, nil
 }
 
 // recordingSender records the conversation of each message it is asked to

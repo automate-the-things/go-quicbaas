@@ -32,17 +32,19 @@ import (
 // recipientRoleTable is a RecipientRoleResolver over a fixed table keyed
 // "tenant/subject".
 type recipientRoleTable struct {
-	roles map[string][]string
-	err   error
-	calls int
+	roles      map[string][]string
+	attributes map[string]map[string]string
+	err        error
+	calls      int
 }
 
-func (f *recipientRoleTable) RecipientRoles(_ context.Context, tenantID, subjectID string) ([]string, error) {
+func (f *recipientRoleTable) RecipientGrants(_ context.Context, tenantID, subjectID string) (roles []string, attributes map[string]string, err error) {
 	f.calls++
 	if f.err != nil {
-		return nil, f.err
+		return nil, nil, f.err
 	}
-	return f.roles[tenantID+"/"+subjectID], nil
+	key := tenantID + "/" + subjectID
+	return f.roles[key], f.attributes[key], nil
 }
 
 // recordingNodeAuthorizer is a qrdbsdk.Authorizer that records every
@@ -113,6 +115,28 @@ func TestPermissionRecipientAuthorizer_AllowsAHolder(t *testing.T) {
 	}
 	if got := authz.resource + ":" + authz.action; got != string(permission.SDLCRead) {
 		t.Fatalf("permission = %q, want %q", got, permission.SDLCRead)
+	}
+}
+
+// TestPermissionRecipientAuthorizer_CarriesTheStoredAttributes proves the
+// identity go-qrdb decides on holds a copy of the user's stored attributes and
+// no scope permissions.
+func TestPermissionRecipientAuthorizer_CarriesTheStoredAttributes(t *testing.T) {
+	roles := opsRoleTable()
+	stored := map[string]string{"department": "eng"}
+	roles.attributes = map[string]map[string]string{"tenant-1/user-ops": stored}
+	authz := &recordingNodeAuthorizer{}
+	a := newTestRecipientAuthorizer(t, roles, authz)
+	if ok, err := a.MayReceive(context.Background(), "tenant-1", "user-ops"); !ok || err != nil {
+		t.Fatalf("MayReceive = %v, %v; want true, nil", ok, err)
+	}
+	id := authz.got[0]
+	if len(id.Attributes) != 1 || id.Attributes["department"] != "eng" || id.ScopePermissions != nil {
+		t.Fatalf("identity = %+v, want the stored attributes and no scope permissions", id)
+	}
+	id.Attributes["department"] = "finance"
+	if stored["department"] != "eng" {
+		t.Fatal("the identity shares the resolver's attribute map")
 	}
 }
 
