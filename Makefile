@@ -762,16 +762,12 @@ install-proto-tools: ## Install protoc and its Go plugins at the pinned versions
 	@echo "$(GREEN)Protobuf tools installed; make sure $(PROTOC_PREFIX)/bin is on PATH$(NC)"
 
 .PHONY: install-buf
-install-buf: ## Install Buf CLI tool
-	@echo "$(BLUE)Installing Buf CLI...$(NC)"
-	@if command -v buf > /dev/null; then \
-		echo "$(GREEN)Buf already installed$(NC)"; \
-	else \
-		curl -sSL "https://github.com/bufbuild/buf/releases/download/v1.28.1/buf-$$(uname -s)-$$(uname -m)" -o /tmp/buf; \
-		chmod +x /tmp/buf; \
-		sudo mv /tmp/buf /usr/local/bin/buf; \
-		echo "$(GREEN)Buf installed successfully$(NC)"; \
-	fi
+install-buf: ## Install buf at BUF_VERSION, the version the toolchain image carries
+	@echo "$(BLUE)Installing buf $(BUF_VERSION)...$(NC)"
+	@CGO_ENABLED=0 $(GOCMD) install github.com/bufbuild/buf/cmd/buf@$(BUF_VERSION)
+	@gobin="$$(go env GOBIN)"; gobin="$${gobin:-$$(go env GOPATH)/bin}"; \
+	"$$gobin/buf" --version; \
+	echo "$(GREEN)buf installed; make sure $$gobin is on PATH$(NC)"
 
 # Backward compatibility alias
 .PHONY: proto
@@ -2752,6 +2748,14 @@ integration-test-cluster-failover: ## Prove one build, formation, smoke and lead
 	echo "$(YELLOW)Cleaning up any previous cluster-test containers and bind-mount data dirs...$(NC)"; \
 	cleanup; \
 	trap cleanup EXIT; \
+	node_logs() { \
+		echo "$(RED)The containers and the last 200 log lines of each node, before the cleanup removes them:$(NC)"; \
+		$(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE ps -a 2>&1 || true; \
+		for N in quicbaas-node1 quicbaas-node2 quicbaas-node3; do \
+			echo "$(YELLOW)--- $$N$(NC)"; \
+			$(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE logs --no-color --tail=200 $$N 2>&1 || true; \
+		done; \
+	}; \
 	for N in node1 node2 node3; do \
 		mkdir -p $$CLUSTER_DIR/cluster-data/$$N $$CLUSTER_DIR/cluster-logs/$$N; \
 		chmod 0777 $$CLUSTER_DIR/cluster-data/$$N $$CLUSTER_DIR/cluster-logs/$$N; \
@@ -2761,6 +2765,7 @@ integration-test-cluster-failover: ## Prove one build, formation, smoke and lead
 	echo "$(YELLOW)Generating the cluster's fixture certificates...$(NC)"; \
 	$(GOCMD) run ./test/integration/certfixture/cmd test/integration/cluster-certs || exit 1; \
 	echo "$(YELLOW)Starting 3-node quicbaas cluster on that one image...$(NC)"; \
+	trap 'RC=$$?; [ $$RC -eq 0 ] || node_logs; cleanup; exit $$RC' EXIT; \
 	$(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE up -d quicbaas-node1 quicbaas-node2 quicbaas-node3 || exit 1; \
 	NODE1_HTTP=$$($(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE port quicbaas-node1 8080); \
 	NODE2_HTTP=$$($(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE port quicbaas-node2 8080); \
@@ -4781,23 +4786,6 @@ cluster-clean: cluster-down ## Clean cluster volumes and data
 	@rm -rf data/ logs/ 2>/dev/null || true
 	@echo "$(GREEN)Cluster data cleaned$(NC)"
 
-##@ Deployment
-
-.PHONY: deploy-dev
-deploy-dev: ## Deploy to development environment
-	@echo "$(BLUE)Deploying to development...$(NC)"
-	kubectl apply -f deployments/kubernetes/dev/
-
-.PHONY: deploy-staging
-deploy-staging: ## Deploy to staging environment
-	@echo "$(BLUE)Deploying to staging...$(NC)"
-	kubectl apply -f deployments/kubernetes/staging/
-
-.PHONY: deploy-prod
-deploy-prod: ## Deploy to production environment
-	@echo "$(BLUE)Deploying to production...$(NC)"
-	kubectl apply -f deployments/kubernetes/prod/
-
 ##@ Tools
 
 # gosec is BUILT, not `go install`ed, and always: its newest release requires a
@@ -5113,14 +5101,19 @@ check: fmt vet lint gosec vuln ## Run all code quality checks (fmt, vet, lint, g
 
 ##@ Release
 
+# Each archive holds the daemon and the client of one platform that
+# cross-compile builds. zip adds to an archive that exists, so the old one goes
+# first. checksums.txt covers every archive of this version and no other file.
 .PHONY: release
-release: cross-compile image-build trivy-image-release ## Create a new release with container security scan
+release: cross-compile image-build trivy-image-release ## Create a new release (daemon and client for each platform, with checksums) with container security scan
 	@echo "$(BLUE)Creating release $(VERSION)...$(NC)"
 	@mkdir -p $(DIST_DIR)
-	@cd $(BIN_DIR) && tar -czf ../$(DIST_DIR)/$(APP_NAME)-$(VERSION)-linux-amd64.tar.gz $(APP_NAME)-linux-amd64
-	@cd $(BIN_DIR) && tar -czf ../$(DIST_DIR)/$(APP_NAME)-$(VERSION)-darwin-amd64.tar.gz $(APP_NAME)-darwin-amd64
-	@cd $(BIN_DIR) && tar -czf ../$(DIST_DIR)/$(APP_NAME)-$(VERSION)-darwin-arm64.tar.gz $(APP_NAME)-darwin-arm64
-	@cd $(BIN_DIR) && zip ../$(DIST_DIR)/$(APP_NAME)-$(VERSION)-windows-amd64.zip $(APP_NAME)-windows-amd64.exe
+	@for platform in linux-amd64 darwin-amd64 darwin-arm64; do \
+		tar -C $(BIN_DIR) -czf "$(DIST_DIR)/$(APP_NAME)-$(VERSION)-$$platform.tar.gz" $(APP_NAME)d-$$platform $(APP_NAME)-$$platform || exit 1; \
+	done
+	@rm -f "$(DIST_DIR)/$(APP_NAME)-$(VERSION)-windows-amd64.zip"
+	@zip -j "$(DIST_DIR)/$(APP_NAME)-$(VERSION)-windows-amd64.zip" $(BIN_DIR)/$(APP_NAME)d-windows-amd64.exe $(BIN_DIR)/$(APP_NAME)-windows-amd64.exe
+	@cd $(DIST_DIR) && sha256sum $(addprefix $(APP_NAME)-$(VERSION)-,linux-amd64.tar.gz darwin-amd64.tar.gz darwin-arm64.tar.gz windows-amd64.zip) > checksums.txt
 	@echo "$(GREEN)Release artifacts created in $(DIST_DIR)$(NC)"
 
 .PHONY: trivy-image-release
