@@ -29,9 +29,8 @@ also fails a case whose curl command line carries the token.
      with a ::notice and no call, even when self-hosted would win; a
      same-repository pull request and a push still balance.
   F. go-quicbaas #2427: the Dells' runner image refuses every event but a
-     push to refs/heads/main, a same-repository pull_request and, on the
-     merge queue runners alone, a merge queue run (#4279, part Q), so
-     workflow_dispatch, schedule, pull_request_target, a push to another
+     push to refs/heads/main and a same-repository pull_request (a
+     merge_group run: part H), so workflow_dispatch, schedule, pull_request_target, a push to another
      ref and any other event get the hosted default with a ::notice naming
      why and no call; a push to main and a same-repository pull_request
      still balance.
@@ -43,27 +42,20 @@ also fails a case whose curl command line carries the token.
      balances with a ::warning; no other event reads them.
   P. ci-template v1.86.1 (owner order 12-11, ruling 1959): CI_RUNNER_POOL
      is hosted, self-hosted or balanced; any other value, unset included,
-     fails preflight with an ::error::, no output and no call. hosted and
-     self-hosted make no count; #2427's refusal holds under every value, for
-     a merge_group run without a valid CI_QUEUE_RUNNER_LABEL too.
-  Q. ci-template v1.82, #4279: a merge_group run on a merge queue ref with
-     CI_QUEUE_RUNNER_LABEL valid is placed by CI_RUNNER_POOL as a
-     same-repository pull request, and each self-hosted list gets that label
-     after its pool label, with a ::notice. Without a valid label, or on
-     another ref, it is hosted with a ::notice and no call. A push to main
-     (main-only lists included), a pull request and a hosted selection never
-     take the label, and no other refused event is placed by it.
+     fails preflight with an ::error::, no output and no call, on every event
+     but merge_group (part H). hosted and self-hosted make no count; #2427's
+     refusal holds under every value.
+  H. ci-template v1.94.0 (#4790): every job of a merge_group run is hosted,
+     whatever CI_RUNNER_POOL holds (unset, empty and invalid values
+     included), with a ::notice and no call; no runner label, cap or wait
+     changes that.
+  Q. CI_QUEUE_RUNNER_LABEL is no longer read (v1.94.0): set, empty or
+     invalid it changes no event's runners and gives no warning.
   R. ci-template v1.88.0 (#4279): with CI_PR_RUNNER_LABEL set, a self-hosted
      list of a pull request or of a push to main gets that label after its
      pool label, with a ::notice. Unset or empty changes nothing; an invalid
      value is not used, with one ::warning. A merge_group run, a hosted
      selection and the main-only lists never take it.
-  S. ci-template v1.89.0 (#4279): under balanced, a merge_group run with a
-     valid CI_QUEUE_RUNNER_LABEL takes the merge queue runners first, whatever
-     the hosted share, the caps and the other events' self-hosted jobs say.
-     Hosted is the overflow, only when a job that asks for the queue label has
-     waited past OW and longer than the oldest queued hosted job. No label, or
-     another event: unchanged.
 
 Run: python3 -I software/templates/github-actions/testdata/runner-select-tests.py
 """
@@ -170,7 +162,7 @@ def run(resp, server="https://github.com", hs="10", c1="10", c2="10", event="pus
             "SERVER": server, "API": "https://api.github.com/repos/o/r/actions", "RUN_ID": "100",
             "JOB_TOKEN": TOKEN, "HS": hs, "C1": c1, "C2": c2,
             "EVENT": event, "HEAD_REPO": head, "REPO": "o/r", "REF": ref,
-            "PRIVATE": private, "OW": "90",
+            "PRIVATE": private,
             "ML": ml, "MLD": mld,
         }
         if pool is not None:
@@ -420,8 +412,9 @@ case("F4 a same-repository pull_request_target: hosted, no call",
      event="pull_request_target", head="o/r", ref="refs/heads/main")
 case("F5 a schedule run: hosted, no call",
      WIN, HOSTED, HOSTED, ["a schedule event", REFUSED], ["::warning::"], calls=0, event="schedule")
+MG_NOTE = "a merge_group run; every job of this run takes the GitHub-hosted default"
 case("F6 a merge_group event on a ref that is no merge queue ref: hosted, no call",
-     WIN, HOSTED, HOSTED, ["a merge_group event on refs/heads/main", REFUSED], ["::warning::"], calls=0,
+     WIN, HOSTED, HOSTED, ["::notice::", MG_NOTE], ["::warning::"], calls=0,
      event="merge_group", ref="refs/heads/main")
 case("F7 a push to main still balances",
      WIN, SELF, SELF_D, ["run on the Dells"], [REFUSED, "a fork"], ref="refs/heads/main")
@@ -486,9 +479,8 @@ case("M7 a push to another ref with ML and MLD set: refused, hosted, no call",
 # other value, unset or empty included, fails preflight with an ::error::,
 # no output and no call. hosted: every job hosted, no count. self-hosted:
 # every job on the pools, no count, the caps unread. #2427's refusal holds
-# under every value; a merge_group run needs its queue label (part Q).
+# under every value; a merge_group run has part H.
 V164 = "ci-template v1.64"
-NO_QL = "a merge_group event without a valid CI_QUEUE_RUNNER_LABEL"
 V861 = "ci-template v1.86.1"
 POOL_ERR = "is not hosted, self-hosted or balanced"
 HOSTED_NOTE = "CI_RUNNER_POOL=hosted; every job of this run takes the GitHub-hosted default"
@@ -507,7 +499,7 @@ case("P4 an invalid POOL on a fork's pull request: fails too (the value is check
 case("P5 POOL=balanced: a push to main balances",
      WIN, SELF, SELF_D, ["run on the Dells"], [V164, V861 + ")"])
 case("P6 POOL=balanced: a merge_group run without the queue label goes hosted, no call",
-     WIN, HOSTED, HOSTED, [NO_QL, REFUSED, "#2427"], [V164, "::warning::"], calls=0,
+     WIN, HOSTED, HOSTED, ["::notice::", MG_NOTE], [V164, "::warning::"], calls=0,
      event="merge_group", ref="refs/heads/gh-readonly-queue/main/pr-7-abc")
 case("P7 off github.com the forge labels hold whatever POOL is",
      [], HOSTED, HOSTED, ["not github.com"], [V164, "::error::"], calls=0, server="gitea", pool="")
@@ -524,7 +516,7 @@ case("P11 self-hosted with the caps and the share unset: self-hosted, the caps a
 case("P12 self-hosted, a fork's pull request: hosted, no call",
      WIN, HOSTED, HOSTED, ["a fork"], [SELF_NOTE], calls=0, pool="self-hosted", event="pull_request", head="fork/r")
 case("P13 self-hosted, a merge_group run without the queue label: hosted",
-     WIN, HOSTED, HOSTED, [NO_QL, REFUSED], [SELF_NOTE], calls=0, pool="self-hosted",
+     WIN, HOSTED, HOSTED, [MG_NOTE], [SELF_NOTE], calls=0, pool="self-hosted",
      event="merge_group", ref="refs/heads/gh-readonly-queue/main/pr-7-abc")
 case("P14 self-hosted, push to main with the main-only labels: the main-only lists",
      WIN, '["self-hosted","linux","x64","main-a"]', '["self-hosted","linux","x64","main-b"]',
@@ -532,12 +524,9 @@ case("P14 self-hosted, push to main with the main-only labels: the main-only lis
 case("P15 hosted, push to main with the main-only labels: hosted, the labels unread",
      WIN, HOSTED, HOSTED, [HOSTED_NOTE], [MAIN_ONLY], calls=0, pool="hosted", ml="main-a", mld="main-b")
 
-# Q. v1.82, #4279: CI_QUEUE_RUNNER_LABEL is appended beside the pool label on
-# a merge_group run only, and such a run on a merge queue ref is placed as a
-# same-repository pull request with the same load. Only the merge queue
-# runners take that event, so without a valid label the run stays hosted. A
-# push to main does not read the label at all: no notice and no warning, even
-# for an invalid value; a pull request never takes it.
+# Q. CI_QUEUE_RUNNER_LABEL (v1.67 to v1.93) is not read any more (v1.94.0,
+# #4790): whatever it holds, no notice, no warning, and a push to main and a
+# pull request keep their lists. A merge_group run has part H.
 V67 = "ci-template v1.67"
 V68 = "ci-template v1.68"
 QREF = "refs/heads/gh-readonly-queue/main/pr-1-0123456789abcdef0123456789abcdef01234567"
@@ -548,14 +537,8 @@ case("Q2 push to main, CI_QUEUE_RUNNER_LABEL unset: unchanged",
      WIN, SELF, SELF_D, ["run on the Dells"], QNONE)
 case("Q3 push to main, CI_QUEUE_RUNNER_LABEL empty: unchanged",
      WIN, SELF, SELF_D, ["run on the Dells"], QNONE, ql="")
-Q_SELF = '["self-hosted","linux","x64","bigdisk","merge-queue"]'
-Q_SELF_D = '["self-hosted","linux","x64","bigdisk-docker","merge-queue"]'
-Q_NOTE = "the queue runner label merge-queue from CI_QUEUE_RUNNER_LABEL"
 QUEUE = dict(event="merge_group", ref=QREF)
 ONE_WARNING = re.compile(r"\A(?!.*::warning::.*::warning::).*::warning::", re.DOTALL)
-case("Q4 merge_group, label set, CI_RUNNER_POOL=self-hosted: the label beside the pool label, a notice, no call",
-     WIN, Q_SELF, Q_SELF_D, ["::notice::", Q_NOTE, SELF_NOTE], [REFUSED, "::warning::"], calls=0, pool="self-hosted",
-     ql="merge-queue", **QUEUE)
 case("Q5 same-repository pull request, label set: never taken",
      WIN, SELF, SELF_D, ["run on the Dells"], QNONE, event="pull_request", head="o/r",
      ref="refs/pull/7/merge", ql="merge-queue")
@@ -573,30 +556,47 @@ case("Q10 a fork's pull request, label set: hosted, no label",
      ref="refs/pull/7/merge", ql="merge-queue")
 case("Q11 off github.com, label set: no selection, no label",
      [], HOSTED, HOSTED, ["not github.com"], QNONE, calls=0, server="gitea", ql="merge-queue")
-case("Q12 merge_group, label set, self-hosted by the balance: the label beside the pool label, a notice",
-     WIN, Q_SELF, Q_SELF_D, ["::notice::", Q_NOTE, "run on the Dells"], [REFUSED, "::warning::"], ql="merge-queue", **QUEUE)
-case("Q13 merge_group, label set, another event's job waits and no hosted job is queued: the queue lists, not hosted (v1.89.0)",
-     pool(h=2, s1q=1), Q_SELF, Q_SELF_D, ["merge queue units first (v1.89.0)", Q_NOTE], [HFREE, REFUSED, "::warning::"],
-     ql="merge-queue", **QUEUE)
-case("Q14 merge_group, label set, CI_RUNNER_POOL=hosted: hosted, no label, no call",
-     WIN, HOSTED, HOSTED, [HOSTED_NOTE], QNONE + [REFUSED, "::warning::"], calls=0, pool="hosted", ql="merge-queue", **QUEUE)
 for p in ("self-hosted", "balanced"):
-    for state, v in (("unset", None), ("empty", "")):
-        case(f"Q15 merge_group, label {state}, CI_RUNNER_POOL={p}: hosted, a notice, no call",
-             WIN, HOSTED, HOSTED, ["::notice::", NO_QL, REFUSED], [SELF_NOTE, "::warning::"], calls=0, pool=p, ql=v, **QUEUE)
-    case(f"Q16 merge_group, an invalid label, CI_RUNNER_POOL={p}: hosted, a notice, one warning, no call",
-         WIN, HOSTED, HOSTED, [ONE_WARNING, "CI_QUEUE_RUNNER_LABEL='bad?x' is not a runner label", NO_QL, REFUSED],
-         ['bad"x', SELF_NOTE], calls=0, pool=p, ql='bad"x', **QUEUE)
-    case(f"Q17 merge_group on refs/heads/main, label set, CI_RUNNER_POOL={p}: hosted, a notice, no call",
-         WIN, HOSTED, HOSTED, ["::notice::", "a merge_group event on refs/heads/main", REFUSED], QNONE + ["::warning::"],
-         calls=0, pool=p, event="merge_group", ref="refs/heads/main", ql="merge-queue")
     for event in ("workflow_dispatch", "schedule", "pull_request_target"):
         case(f"Q18 {event}, label set, CI_RUNNER_POOL={p}: still hosted, no label, no call",
              WIN, HOSTED, HOSTED, [f"a {event} event", REFUSED], QNONE + ["::warning::"], calls=0, pool=p, event=event,
              head="o/r", ref="refs/heads/main", ql="merge-queue")
-case("Q19 merge_group, the main-only labels set too: the queue lists, never the main-only lists",
-     WIN, Q_SELF, Q_SELF_D, [Q_NOTE], [MAIN_ONLY, "main-a", "main-b", "::warning::"], calls=0, pool="self-hosted",
-     ml="main-a", mld="main-b", ql="merge-queue", **QUEUE)
+
+# H. v1.94.0 (#4790): every merge_group job is hosted, whatever CI_RUNNER_POOL
+# holds; the step answers before it checks the value.
+V94 = "ci-template v1.94.0"
+MG_NONE = ["::warning::", "::error::", "merge-queue", REFUSED, SELF_NOTE, HOSTED_NOTE]
+for vlabel, v in (("hosted", "hosted"), ("self-hosted", "self-hosted"), ("balanced", "balanced"),
+                  ("unset", None), ("empty", ""), ("invalid", "Balanced")):
+    for qlabel, ql in (("unset", None), ("empty", ""), ("set", "merge-queue"), ("invalid", 'bad"x')):
+        case(f"H1 merge_group, CI_RUNNER_POOL {vlabel}, CI_QUEUE_RUNNER_LABEL {qlabel}: hosted, a notice, no call",
+             WIN, HOSTED, HOSTED, ["::notice::", MG_NOTE, V94], MG_NONE + ["bad"], calls=0, pool=v, ql=ql, **QUEUE)
+case("H2 merge_group, balanced, no queue label, the wait for own runners shorter than the hosted one: hosted",
+     pool(extra=[q(SH, 30), q(U, 300)]), HOSTED, HOSTED, [MG_NOTE], MG_NONE + [BOTHW], calls=0, **QUEUE)
+case("H3 merge_group, balanced, nothing in flight anywhere: hosted",
+     pool(), HOSTED, HOSTED, [MG_NOTE], MG_NONE + [OWN], calls=0, **QUEUE)
+for v in ("self-hosted", "balanced"):
+    case(f"H4 merge_group, {v}, the main-only, pull request and queue labels all set: hosted, none of them read",
+         WIN, HOSTED, HOSTED, [MG_NOTE], MG_NONE + ["main-a", "main-b", "pr-tier"], calls=0, pool=v,
+         ml="main-a", mld="main-b", pl="pr-tier", ql="merge-queue", **QUEUE)
+case("H5 merge_group, self-hosted, the caps and the share unset: hosted, no error",
+     WIN, HOSTED, HOSTED, [MG_NOTE], MG_NONE, calls=0, pool="self-hosted", c1="", c2="", hs="", **QUEUE)
+for v in ("self-hosted", "balanced"):
+    case(f"H6 merge_group on refs/heads/main, label set, CI_RUNNER_POOL={v}: hosted all the same",
+         WIN, HOSTED, HOSTED, [MG_NOTE], MG_NONE, calls=0, pool=v, event="merge_group", ref="refs/heads/main",
+         ql="merge-queue")
+# The loads of the withdrawn merge queue rule (v1.89.0): none is counted now.
+for label, load in (
+        ("both self-hosted caps reached and jobs of other events queued there", pool(s1=10, s1q=3, s2=10, s2q=9)),
+        ("a pool job without the queue label queued 900 s", pool(extra=[jobj(101, "queued", SH, 900)])),
+        ("a queue job queued 900 s", pool(extra=[jobj(101, "queued", QB2, 900)])),
+        ("the same on the plain queue list", pool(extra=[jobj(101, "queued", QB1, 900)])),
+        ("a queue job queued 30 s", pool(extra=[jobj(101, "queued", QB2, 30)])),
+        ("a queue job queued 900 s but a hosted job queued 7200 s",
+         pool(extra=[jobj(101, "queued", QB2, 900), jobj(101, "queued", U, 7200)])),
+        ("an old queue job in progress", pool(extra=[jobj(101, "in_progress", QB2, 9000)]))):
+    case(f"H7 merge_group, label set, {label}: hosted, no call",
+         load, HOSTED, HOSTED, [MG_NOTE], MG_NONE + ["(v1.89.0)"], calls=0, ql="merge-queue", **QUEUE)
 
 # R. v1.88.0 (#4279): CI_PR_RUNNER_LABEL is appended beside the pool label on
 # a self-hosted list of a pull request or of a push to main, and on nothing
@@ -623,34 +623,19 @@ case("R6 a fork's pull request, label set: hosted, no label",
 case("R7 off github.com, label set: no selection, no label",
      [], HOSTED, HOSTED, ["not github.com"], RNONE + ["::warning::"], calls=0, server="gitea", pl="pr-tier")
 case("R8 merge_group, only the pull request label set: hosted, no label",
-     WIN, HOSTED, HOSTED, [NO_QL, REFUSED], RNONE + ["::warning::"], calls=0, pl="pr-tier", **QUEUE)
-case("R11 merge_group, the queue label set too: only the queue label",
-     WIN, Q_SELF, Q_SELF_D, ["::notice::", Q_NOTE], RNONE + ["::warning::"], ql="merge-queue", pl="pr-tier", **QUEUE)
+     WIN, HOSTED, HOSTED, [MG_NOTE], RNONE + ["::warning::"], calls=0, pl="pr-tier", **QUEUE)
+case("R11 merge_group, the queue label set too: hosted, neither label",
+     WIN, HOSTED, HOSTED, ["::notice::", MG_NOTE], RNONE + QNONE + ["::warning::"], calls=0, ql="merge-queue", pl="pr-tier", **QUEUE)
 case("R9 push to main with the main-only labels, label set: the main-only lists, unchanged",
      WIN, '["self-hosted","linux","x64","main-a"]', '["self-hosted","linux","x64","main-b"]',
      [MAIN_ONLY], RNONE + ["::warning::"], calls=0, ml="main-a", mld="main-b", pl="pr-tier")
 case("R10 same-repository pull request, the queue label set too: only the pull request label",
      WIN, PR_SELF, PR_SELF_D, ["::notice::", PR_NOTE], QNONE + ["::warning::"], ql="merge-queue", pl="pr-tier", **SAME_PR)
 
-# S. v1.89.0 (#4279): the merge queue runners first for a merge_group run.
-MF, MO = "merge queue units first (v1.89.0)", "merge queue overflow (v1.89.0)"
-MQ = dict(ql="merge-queue", **QUEUE)
-case("S1 merge_group, nothing runs anywhere: the queue lists", pool(), Q_SELF, Q_SELF_D, [MF], [OWN], **MQ)
-case("S2 merge_group, both self-hosted caps reached and jobs of other events queued there: still the queue lists",
-     pool(s1=10, s1q=3, s2=10, s2q=9), Q_SELF, Q_SELF_D, [MF], [HFREE], **MQ)
-case("S3 merge_group, a pool job without the queue label queued 900 s: still the queue lists",
-     pool(extra=[jobj(101, "queued", SH, 900)]), Q_SELF, Q_SELF_D, [MF], [HFREE, MO], **MQ)
-case("S4 merge_group, a queue job queued 900 s, no hosted job queued: hosted, the overflow",
-     pool(extra=[jobj(101, "queued", QB2, 900)]), HOSTED, HOSTED, [MO], [MF], **MQ)
-case("S4b the same on the plain queue list", pool(extra=[jobj(101, "queued", QB1, 900)]), HOSTED, HOSTED, [MO], [MF], **MQ)
-case("S5 merge_group, a queue job queued 30 s: the queue lists",
-     pool(extra=[jobj(101, "queued", QB2, 30)]), Q_SELF, Q_SELF_D, [MF], [MO], **MQ)
-case("S6 merge_group, a queue job queued 900 s but a hosted job queued 7200 s: the queue lists, the shorter wait",
-     pool(extra=[jobj(101, "queued", QB2, 900), jobj(101, "queued", U, 7200)]), Q_SELF, Q_SELF_D, [MF], [MO], **MQ)
-case("S7 merge_group, an old queue job in progress is no wait: the queue lists",
-     pool(extra=[jobj(101, "in_progress", QB2, 9000)]), Q_SELF, Q_SELF_D, [MF], [MO], **MQ)
-case("S8 pull request, the queue label set: the measured choice, never the merge queue rule",
-     pool(h=2), SELF, SELF_D, [OWN], [MF, MO], event="pull_request", head="o/r", ref="refs/pull/7/merge", ql="merge-queue")
+case("Q12 pull request, the queue label set: the measured choice, never a merge queue rule",
+     pool(h=2), SELF, SELF_D, [OWN], ["(v1.89.0)"], event="pull_request", head="o/r", ref="refs/pull/7/merge", ql="merge-queue")
+case("Q13 pull request, the queue label set, a job waiting for own runners: hosted by the measured choice",
+     pool(s1q=1), HOSTED, HOSTED, [HFREE], ["merge queue"], event="pull_request", head="o/r", ref="refs/pull/7/merge", ql="merge-queue")
 
 print(f"{'ALL PASS' if not FAILS else f'{FAILS} FAILED'}")
 sys.exit(1 if FAILS else 0)
