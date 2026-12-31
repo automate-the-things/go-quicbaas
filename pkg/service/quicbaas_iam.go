@@ -20,7 +20,8 @@ import (
 )
 
 // SetIAMProvider sets the IAM components provider for REST handlers.
-// This is called by the server after IAM components are initialized.
+// This is called by the server after IAM components are initialized. The
+// project service reads tenants through the provider's tenant manager.
 func (s *quicBaaS) SetIAMProvider(provider IAMComponents) {
 	if provider == nil {
 		return
@@ -28,6 +29,11 @@ func (s *quicBaaS) SetIAMProvider(provider IAMComponents) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.iamProvider = &iamServiceAdapter{components: provider}
+	if projects, ok := s.projectService.(*projectServiceImpl); ok {
+		if tenants := provider.GetTenantManager(); tenants != nil {
+			projects.tenants.Store(&projectTenants{reader: tenants})
+		}
+	}
 }
 
 // getIAMProvider returns the IAM service provider.

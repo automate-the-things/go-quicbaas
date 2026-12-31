@@ -23,6 +23,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 
+	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
+	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/sdlc"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 )
@@ -44,6 +46,7 @@ func TestHandleProjectError_Dispatch(t *testing.T) {
 		// The project is deleted but its tombstone was not written: a server
 		// fault, not a conflict.
 		{"delete_unsettled", &service.ProjectDeleteUnsettledError{TenantID: "t", ProjectID: "p", Cause: stderrors.New("kv down")}, http.StatusInternalServerError},
+		{"tenant_unfinished", &dberrors.QBError{Code: dberrors.ErrConflict, Err: &iam.TenantUnfinishedError{TenantID: "t"}}, http.StatusConflict},
 		{"invalid", &service.ProjectInvalidError{Field: "name", Message: "bad"}, http.StatusBadRequest},
 		{"access_denied", &service.ProjectAccessDeniedError{ProjectID: "p", FleetNodeID: "a"}, http.StatusForbidden},
 		// A project the authorizer could not read is a refusal, not a server
