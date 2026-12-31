@@ -17,6 +17,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 	"time"
@@ -72,6 +73,11 @@ type vectorIndexOp struct {
 type vectorRebuildLog struct {
 	mu  sync.Mutex
 	ops []vectorIndexOp
+	// next is the number of ops already replayed; guarded by mu.
+	next int
+	// aborted says the namespace was deleted during the rebuild, so the
+	// rebuild must not publish its index; guarded by the service's indexMu.
+	aborted bool
 }
 
 func (l *vectorRebuildLog) add(op vectorIndexOp) {
@@ -80,21 +86,40 @@ func (l *vectorRebuildLog) add(op vectorIndexOp) {
 	l.mu.Unlock()
 }
 
-// replay applies the logged writes to index in order. A delete of an ID the
-// index does not hold is not an error.
-func (l *vectorRebuildLog) replay(index interfaces.VectorIndex) error {
+// vectorRebuildReplayRounds bounds the replay rounds a rebuild runs without
+// the index lock before it replays the tail under it.
+const vectorRebuildReplayRounds = 8
+
+// errVectorNamespaceDeletedDuringRebuild reports that the namespace was
+// deleted while its index was rebuilt, so the rebuilt index is dropped.
+var errVectorNamespaceDeletedDuringRebuild = errors.New("vector namespace was deleted during the index rebuild")
+
+// replayFrom applies the logged writes not yet replayed to index in order,
+// without holding the log while it applies them, so writes can keep
+// appending; it returns how many it applied. A delete of an ID the index does
+// not hold is not an error; the first insert error ends the round and is
+// returned, and the ops it applied before it count as replayed.
+func (l *vectorRebuildLog) replayFrom(index interfaces.VectorIndex) (int, error) {
 	l.mu.Lock()
-	defer l.mu.Unlock()
-	for _, op := range l.ops {
+	ops := append([]vectorIndexOp(nil), l.ops[l.next:]...)
+	l.mu.Unlock()
+	applied := 0
+	var err error
+	for _, op := range ops {
 		if op.delete {
 			_ = index.Delete(op.id)
+			applied++
 			continue
 		}
-		if err := index.Insert(op.id, op.embedding); err != nil {
-			return err
+		if err = index.Insert(op.id, op.embedding); err != nil {
+			break
 		}
+		applied++
 	}
-	return nil
+	l.mu.Lock()
+	l.next += applied
+	l.mu.Unlock()
+	return applied, err
 }
 
 // beginRebuildLog registers a replay log for a rebuild of the index at key.
@@ -773,9 +798,14 @@ func (v *vectorService) DeleteNamespace(ctx context.Context, req *DeleteNamespac
 		}
 	}
 
-	// Remove local vector index
+	// Remove local vector index, and keep the rebuilds in flight from
+	// publishing theirs.
 	v.indexMu.Lock()
-	delete(v.indexes, vectorIndexKey(tenantID, scopedNamespace))
+	deletedKey := vectorIndexKey(tenantID, scopedNamespace)
+	for l := range v.rebuildLogs[deletedKey] {
+		l.aborted = true
+	}
+	delete(v.indexes, deletedKey)
 	v.indexMu.Unlock()
 
 	if v.metrics != nil {
@@ -1072,7 +1102,11 @@ func (v *vectorService) UpsertVector(ctx context.Context, req *UpsertVectorReque
 			"namespace": req.Namespace,
 			"error":     indexErr,
 		}).Warn("failed to ensure index after upsert")
-	} else {
+		// Still log the write for a rebuild in flight, and apply it to a
+		// live index if one exists.
+		index = nil
+	}
+	{
 		if insertErr := v.writeIndex(vectorIndexKey(tenantID, scopedNamespace), index, vectorIndexOp{id: req.ID, embedding: req.Vector}); insertErr != nil {
 			v.logger.WithFields(map[string]interface{}{
 				"namespace": req.Namespace,
@@ -1319,7 +1353,11 @@ func (v *vectorService) BatchUpsert(ctx context.Context, req *BatchUpsertRequest
 			"namespace": req.Namespace,
 			"error":     indexErr,
 		}).Warn("failed to ensure index after batch upsert")
-	} else {
+		// Still log the writes for a rebuild in flight, and apply them to a
+		// live index if one exists.
+		index = nil
+	}
+	{
 		for _, vec := range req.Vectors {
 			if insertErr := v.writeIndex(vectorIndexKey(tenantID, scopedNamespace), index, vectorIndexOp{id: vec.ID, embedding: vec.Vector}); insertErr != nil {
 				v.logger.WithFields(map[string]interface{}{
@@ -1988,7 +2026,8 @@ func (v *vectorService) performIndexRebuild(ctx context.Context, jobID, namespac
 
 	if full, ok := v.storage.(vectorFullScanner); ok {
 		// One read: each offset page would reread the whole namespace.
-		vecs, err := full.ScanAllVectors(ctx, namespace, &interfaces.VectorScanOptions{IncludeVectors: true})
+		// The replay log covers the writes around the scan's write pause.
+		vecs, err := full.ScanAllVectors(ctx, namespace, &interfaces.VectorScanOptions{IncludeVectors: true, PauseTrackedWrites: true})
 		if err != nil {
 			return scanFailed(err)
 		}
@@ -2021,10 +2060,34 @@ func (v *vectorService) performIndexRebuild(ctx context.Context, jobID, namespac
 		}
 	}
 
-	// Replay the writes acknowledged during the rebuild, then replace the old
-	// index with the new one, under one write lock so no write falls between.
+	// Replay the writes acknowledged during the rebuild in rounds without the
+	// index lock, so searches and writes go on meanwhile; each round applies
+	// only what the previous ones did not.
+	for round := 0; round < vectorRebuildReplayRounds; round++ {
+		n, err := rebuildLog.replayFrom(newIndex)
+		if err != nil {
+			return insertFailed(err)
+		}
+		if n == 0 {
+			break
+		}
+	}
+	// Replay the tail and replace the old index with the new one under one
+	// write lock: writes append to the log under the read lock, so none
+	// falls between. A namespace deleted meanwhile is never republished.
 	v.indexMu.Lock()
-	if err := rebuildLog.replay(newIndex); err != nil {
+	if rebuildLog.aborted {
+		v.indexMu.Unlock()
+		job.mu.Lock()
+		job.Error = errVectorNamespaceDeletedDuringRebuild
+		job.mu.Unlock()
+		return &qbErrors.QBError{
+			Code: qbErrors.ErrInternal,
+			Op:   "vector.performIndexRebuild",
+			Err:  &api.OperationFailedError{Operation: "publish rebuilt index", Cause: errVectorNamespaceDeletedDuringRebuild},
+		}
+	}
+	if _, err := rebuildLog.replayFrom(newIndex); err != nil {
 		v.indexMu.Unlock()
 		return insertFailed(err)
 	}
@@ -2899,7 +2962,23 @@ func (v *vectorService) BatchDeleteVectors(ctx context.Context, req *BatchDelete
 	scopedNamespace := vectorTenantScopedNamespace(tenantID, req.Namespace)
 
 	// Use storage batch delete if available
+	done := v.beginStorageWrite(scopedNamespace)
 	err = v.storage.BatchDeleteVectors(ctx, scopedNamespace, req.IDs)
+	done()
+	v.invalidateScan(scopedNamespace)
+	if err == nil {
+		// Drop the deleted IDs from the local index, and log them for a
+		// rebuild in flight.
+		for _, id := range req.IDs {
+			if deleteErr := v.writeIndex(vectorIndexKey(tenantID, scopedNamespace), nil, vectorIndexOp{id: id, delete: true}); deleteErr != nil {
+				v.logger.WithFields(map[string]interface{}{
+					"namespace": req.Namespace,
+					"id":        id,
+					"error":     deleteErr,
+				}).Warn("failed to delete vector from local index")
+			}
+		}
+	}
 	if err != nil {
 		// Fallback to individual deletes
 		deletedCount := 0
