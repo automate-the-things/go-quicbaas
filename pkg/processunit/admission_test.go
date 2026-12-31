@@ -1,7 +1,11 @@
 package processunit
 
 import (
+	"crypto/sha256"
+	"crypto/sha512"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -17,6 +21,11 @@ func TestAdmit_RefusesWiderAsk(t *testing.T) {
 	}{
 		{"capability not granted", func(t *Template) { t.Security.Capabilities = []string{"CHOWN", "SYS_ADMIN"} }, "securityContext.capabilities"},
 		{"seccomp differs", func(t *Template) { t.Security.SeccompProfileDigest = testDigest512 }, "securityContext.seccompProfileDigest"},
+		{"seccomp digest is another profile's", func(t *Template) {
+			other := validPolicy()
+			other.SeccompProfile.DefaultAction = "SCMP_ACT_ALLOW"
+			t.Security.SeccompProfileDigest = other.SeccompProfileDigest()
+		}, "securityContext.seccompProfileDigest"},
 		{"uid differs", func(t *Template) { t.Security.RunAsUser = &other }, "securityContext.runAsUser"},
 		{"gid differs", func(t *Template) { t.Security.RunAsGroup = &other }, "securityContext.runAsGroup"},
 		{"cpu limit", func(t *Template) { t.Limits.CPUMillis = 501 }, "limits.cpu"},
@@ -48,7 +57,7 @@ func TestAdmit_RefusesWiderAsk(t *testing.T) {
 	})
 	t.Run("invalid policy", func(t *testing.T) {
 		p := validPolicy()
-		p.SeccompProfileDigest = ""
+		p.SeccompProfile = nil
 		_, err := Admit(validTemplate(), p)
 		assert.True(t, errors.Is(err, ErrInvalidTemplate))
 	})
@@ -56,11 +65,12 @@ func TestAdmit_RefusesWiderAsk(t *testing.T) {
 
 func TestAdmit_LaunchCarriesPolicyExactly(t *testing.T) {
 	p := validPolicy()
+	p.HoldsProcesses = true
 	uid, gid := p.RunAsUser, p.RunAsGroup
 	tpl := validTemplate()
 	tpl.Security = SecurityRequest{
 		Capabilities:         []string{"cap_chown"},
-		SeccompProfileDigest: p.SeccompProfileDigest,
+		SeccompProfileDigest: p.SeccompProfileDigest(),
 		RunAsUser:            &uid,
 		RunAsGroup:           &gid,
 	}
@@ -69,7 +79,10 @@ func TestAdmit_LaunchCarriesPolicyExactly(t *testing.T) {
 	l, err := Admit(tpl, p)
 	require.NoError(t, err)
 	assert.Equal(t, p.Capabilities, l.Capabilities)
-	assert.Equal(t, p.SeccompProfileDigest, l.SeccompProfileDigest)
+	assert.Equal(t, p.SeccompProfile, l.SeccompProfile)
+	assert.Equal(t, p.SeccompProfileDigest(), l.SeccompProfileDigest)
+	assert.Equal(t, p.Paths, l.Paths)
+	assert.True(t, l.HoldsProcesses)
 	assert.Equal(t, p.RunAsUser, l.RunAsUser)
 	assert.Equal(t, p.RunAsGroup, l.RunAsGroup)
 	assert.Equal(t, p.Network, l.Network)
@@ -86,12 +99,47 @@ func TestAdmit_LaunchCarriesPolicyExactly(t *testing.T) {
 		tpl := validTemplate()
 		tpl.Limits = Resources{}
 		p := validPolicy()
-		p.Network = false
+		p.Network = NetworkNone
+		p.Paths = nil
 		l, err := Admit(tpl, p)
 		require.NoError(t, err)
 		assert.Equal(t, p.Capabilities, l.Capabilities)
 		assert.Equal(t, p.Limits, l.Limits)
-		assert.False(t, l.Network)
+		assert.Equal(t, NetworkNone, l.Network)
+		assert.Empty(t, l.Paths)
+		assert.False(t, l.HoldsProcesses)
+	})
+
+	t.Run("the profile is named by a digest of any accepted algorithm", func(t *testing.T) {
+		p := validPolicy()
+		raw, err := json.Marshal(p.SeccompProfile)
+		require.NoError(t, err)
+		for _, d := range []string{
+			fmt.Sprintf("sha256:%x", sha256.Sum256(raw)),
+			fmt.Sprintf("sha384:%x", sha512.Sum384(raw)),
+			fmt.Sprintf("sha512:%x", sha512.Sum512(raw)),
+		} {
+			tpl := validTemplate()
+			tpl.Security.SeccompProfileDigest = d
+			l, err := Admit(tpl, p)
+			require.NoError(t, err)
+			assert.Equal(t, p.SeccompProfileDigest(), l.SeccompProfileDigest)
+		}
+	})
+
+	t.Run("launch does not alias the policy", func(t *testing.T) {
+		p := validPolicy()
+		errno := uint(1)
+		p.SeccompProfile.DefaultErrnoRet = &errno
+		l, err := Admit(validTemplate(), p)
+		require.NoError(t, err)
+		digest := l.SeccompProfileDigest
+		errno = 2
+		p.SeccompProfile.Syscalls[0].Names[0] = "changed"
+		p.SeccompProfile.Syscalls[1].Args[0].Value = 0
+		p.Paths[0].Path = "/changed"
+		assert.Equal(t, digest, Policy{SeccompProfile: l.SeccompProfile}.SeccompProfileDigest())
+		assert.Equal(t, validPolicy().Paths, l.Paths)
 	})
 
 	t.Run("launch does not alias the template", func(t *testing.T) {
