@@ -151,6 +151,14 @@ func (s *agentServiceImpl) launchJob(ctx context.Context, config *JobConfig, job
 	}
 
 	if s.kvStore != nil {
+		// A KV without guarded writes cannot arbitrate a move, so its jobs'
+		// sessions stay where they are.
+		relocations, relocErr := NewRelocationStore(s.kvStore)
+		if relocErr != nil {
+			s.logger.Debugf("orchestration: job %s: sessions are not relocatable: %s", jobID, relocErr.Error())
+		}
+		runCfg.Relocations = relocations
+
 		// The status already carries the tenant: the run is built with it
 		// and every snapshot sets it before publishing. The hook only
 		// writes, so that the persisted record and the published one are

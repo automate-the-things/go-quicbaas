@@ -136,7 +136,7 @@ The commands act in the tenant that `--tenant` names (default `system`);
 | `create` flag | Description |
 |---|---|
 | `--provider <preset>` | `google`, `microsoft`, `azure`, `okta`, `auth0`, `github`, `gitlab` or `keycloak`; fills in the type, issuer and scopes |
-| `--domain <domain>` | Provider domain; required for `okta`, `auth0`, `azure` and `keycloak` |
+| `--domain <domain>` | Provider domain; required for `okta`, `auth0`, `azure` and `keycloak`. `keycloak` takes the server alone (`keycloak.example.com`, realm `master`) or with a realm (`keycloak.example.com/realms/myrealm`) |
 | `--provider-id <id>`, `--name <name>` | Identifier and display name |
 | `--type <type>` | `oidc` or `oauth2`, without a preset |
 | `--client-id <id>`, `--client-secret <secret>` | Credentials from the provider; the id is required |

@@ -158,12 +158,16 @@ quicbaas iam tenant barrier officer status --tenant acme-corp
 (`--passphrase-stdin`, preferred), in `QUICBAAS_BARRIER_PASSPHRASE`, or on
 argv as `--passphrase`, in that precedence order. Prefer stdin: an argv
 passphrase is readable by every process on the host for the life of the
-call. See [barrier/cli.md §3a](../barrier/cli.md#3a-how-the-passphrase-gets-in).
+call. See [the barrier CLI](../barrier/cli.md#passphrase).
 
 ### Behaviours to know
 
 - **A tenant on a shared barrier has no barrier to manage.** These calls are
   rejected as entitlement violations. Granting a permission does not help.
+- **`init` leaves the barrier unsealed.** After `init --strategy passphrase`,
+  `status` reports the barrier initialized and unsealed, with strategy
+  `passphrase`. No `unseal` follows it: an `unseal` before a `seal` is
+  refused.
 - **The barrier is the tenant's, not the operator's.** An operator holding
   neither the passphrase nor a Shamir quorum cannot unseal it, and there is no
   override. Over a network transport, every verb that changes the barrier needs

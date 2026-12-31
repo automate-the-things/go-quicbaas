@@ -84,7 +84,7 @@ command does not ask for confirmation.
 |---|---|
 | `--metric` | Metric name |
 | `--tags` | Only series with these tags |
-| `--start`, `--end` | The time range, RFC 3339. Give both: without a complete range the command reports success and deletes nothing |
+| `--start`, `--end` | The time range, RFC 3339. Give both: only one is an error and nothing is sent; with neither, the command reports success and deletes nothing |
 
 ```bash
 quicbaas ts delete --metric cpu.usage --start 2024-01-01T00:00:00Z --end 2024-01-02T00:00:00Z
