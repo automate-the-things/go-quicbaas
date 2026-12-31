@@ -19,7 +19,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -70,6 +72,92 @@ func TestManagedSettingsPolicy_Validate(t *testing.T) {
 			}
 		})
 	}
+}
+
+// longRules are n different rules of MaxManagedRuleBytes each, whose
+// specifiers repeat fill.
+func longRules(n int, fill string) []string {
+	rules := make([]string, n)
+	for i := range rules {
+		head := fmt.Sprintf("Bash(%03d", i)
+		pad := strings.Repeat(fill, MaxManagedRuleBytes)
+		rules[i] = head + pad[:MaxManagedRuleBytes-len(head)-1] + ")"
+	}
+	return rules
+}
+
+// policyRendering is a valid deny list whose document is exactly size bytes.
+func policyRendering(t *testing.T, size int) ManagedSettingsPolicy {
+	t.Helper()
+	rules := append(longRules(size/(MaxManagedRuleBytes+len(`"",`)), "x"), "Bash(last)")
+	doc, err := RenderManagedSettings(ManagedSettingsPolicy{Deny: rules})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pad := size - len(doc)
+	if pad < 0 {
+		t.Fatalf("the shortest list is already %d bytes, over %d", len(doc), size)
+	}
+	rules[len(rules)-1] = "Bash(last" + strings.Repeat("y", pad) + ")"
+	policy := ManagedSettingsPolicy{Deny: rules}
+	if doc, err = RenderManagedSettings(policy); err != nil || len(doc) != size {
+		t.Fatalf("rendered %d bytes, %v; want %d", len(doc), err, size)
+	}
+	return policy
+}
+
+// assertTooLongToStart checks a refusal names the field, the size and the
+// limit, and repeats no rule.
+func assertTooLongToStart(t *testing.T, err error, policy ManagedSettingsPolicy) {
+	t.Helper()
+	doc, renderErr := RenderManagedSettings(policy)
+	if renderErr != nil {
+		t.Fatal(renderErr)
+	}
+	var invalid *InvalidInputError
+	if !errors.As(err, &invalid) || invalid.Field != "managed_settings.deny" {
+		t.Fatalf("a document of %d bytes: %v, want a refusal of managed_settings.deny", len(doc), err)
+	}
+	for _, want := range []string{strconv.Itoa(len(doc)), strconv.Itoa(MaxManagedSettingsBytes)} {
+		if !strings.Contains(invalid.Message, want) {
+			t.Errorf("the refusal %q does not say %s", invalid.Message, want)
+		}
+	}
+	if strings.Contains(err.Error(), "Bash") {
+		t.Error("the refusal repeats a rule")
+	}
+}
+
+// TestManagedSettingsPolicy_ValidateBoundsTheRenderedDocument: rules each
+// within their own bounds are refused together when their document is longer
+// than a session can be started with, measured as it is rendered.
+func TestManagedSettingsPolicy_ValidateBoundsTheRenderedDocument(t *testing.T) {
+	t.Run("as many and as long as the rules may be", func(t *testing.T) {
+		policy := ManagedSettingsPolicy{Deny: longRules(MaxManagedDenyRules, "x")}
+		assertTooLongToStart(t, policy.Validate(), policy)
+	})
+	t.Run("exactly the limit", func(t *testing.T) {
+		if err := policyRendering(t, MaxManagedSettingsBytes).Validate(); err != nil {
+			t.Fatalf("a document of exactly the limit: %v", err)
+		}
+	})
+	t.Run("one byte over", func(t *testing.T) {
+		policy := policyRendering(t, MaxManagedSettingsBytes+1)
+		assertTooLongToStart(t, policy.Validate(), policy)
+	})
+	t.Run("measured after escaping", func(t *testing.T) {
+		const rules = 40
+		if err := (ManagedSettingsPolicy{Deny: longRules(rules, "x")}).Validate(); err != nil {
+			t.Fatalf("%d rules that need no escaping: %v", rules, err)
+		}
+		policy := ManagedSettingsPolicy{Deny: longRules(rules, "<&")}
+		assertTooLongToStart(t, policy.Validate(), policy)
+	})
+	t.Run("at bind", func(t *testing.T) {
+		b := testBinding()
+		b.ManagedSettings = ManagedSettingsPolicy{Deny: longRules(MaxManagedDenyRules, "x")}
+		assertTooLongToStart(t, b.Validate(), b.ManagedSettings)
+	})
 }
 
 // TestProjectBinding_ValidateRefusesABadManagedSettingsPolicy: a project
@@ -141,7 +229,9 @@ func assertSessionDenies(t *testing.T, spawn *orchestration.SpawnSessionRequest)
 	claude := *spawn
 	claude.Backend = "claude"
 	claude.ExtraArgs = slices.Clone(spawn.ExtraArgs)
-	orchestration.ApplyWorkerSpawnEnvironment(&claude, "")
+	if err := orchestration.ApplyWorkerSpawnEnvironment(&claude, ""); err != nil {
+		t.Fatalf("the engine refuses the settings: %v", err)
+	}
 	at := slices.Index(claude.ExtraArgs, "--settings")
 	if at < 0 || claude.ExtraArgs[at+1] != string(spawn.ManagedSettings) {
 		t.Fatalf("a Claude Code session is not handed the settings: %v", claude.ExtraArgs)
