@@ -96,7 +96,27 @@ uses cosine distance over MCP and L2 distance over every other transport.
 
 ## The go-qrdb client
 
-`QRDBClient.Vector()` returns go-qrdb's own `VectorClient`, re-exported as
+`Search().QRDBVector()` returns go-qrdb's own `VectorClient`, re-exported as
 `quicbaas.QRDBVectorClient` (`sdk/go/qrdb_vector.go`) with the types that a
 call needs, so that a caller does not import go-qrdb. It speaks to the go-qrdb
 API, not to the routes above.
+
+- REST, QUIC and MCP calls ride this SDK's transport. gRPC and the Unix socket
+  use go-qrdb's client and send the `WithAuthToken` bearer as the call's only
+  `authorization` value; the caller's context is not changed. A transport
+  installed by `NewClientWithTransport` that is not REST, QUIC or MCP, and a
+  closed client, are refused before any call.
+- The Unix socket of a node without network serving answers go-qrdb's
+  `qrdb.v1.QRDBService/Vector*` RPCs with the permission go-qrdb declares for
+  each (`vector:upsert`, `vector:search_similar`, ...).
+- An embedded call acts for the tenant its context carries
+  (`transport.ContextWithTenant`, go-qrdb's tenant binding or identity, or the
+  authenticated subject's tenant), else for the `WithTenant` tenant. Carriers
+  that disagree, a go-qrdb identity without a tenant, and an authenticated
+  subject without a tenant are refused as forbidden; a call with no tenant is
+  refused as invalid input. None of them reaches the node.
+- Over MCP an option the go-qrdb tool cannot carry, and a single vector or shard
+  ID above 2^53, is refused as invalid input before the call is sent.
+- While the server is sealed every call is refused, also on a handle taken
+  before; after unseal the same handle works again. A handle used after
+  `Close()` returns `*transport.ClosedError` on every call.
