@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
+	"github.com/jeremyhahn/go-quicbaas/pkg/scheduler/placement"
+	"github.com/jeremyhahn/go-quicbaas/pkg/scheduler/placement/placementtest"
 	"github.com/jeremyhahn/go-quicbaas/pkg/serviceplane"
 	"github.com/jeremyhahn/go-quicbaas/pkg/serviceplane/serviceplanetest"
 )
@@ -59,7 +61,7 @@ func TestServicePlaneRecovery_SettlesAnAbandonedClaim(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		srv.runServicePlaneRecovery(runCtx, resolve, tick)
+		srv.runServicePlaneRecovery(runCtx, resolve, tick, nil)
 	}()
 	tick <- time.Time{} // the plane cannot be built yet
 
@@ -82,5 +84,66 @@ func TestServicePlaneRecovery_SettlesAnAbandonedClaim(t *testing.T) {
 	}
 	if svc, err := plane.Resume(ctx, "acme", "web"); err != nil || svc.State != serviceplane.StateRunning {
 		t.Fatalf("resume after recovery = %+v, %v", svc, err)
+	}
+}
+
+// The node's loop runs a job on its job tick alone: with no recovery tick,
+// one job tick launches the placed instance and the next reads its exit, and
+// the run concludes.
+func TestServicePlaneRecovery_RunsJobsOnTheirOwnTick(t *testing.T) {
+	log, err := logger.New(logger.LogConfig{Level: "error", Format: "json", Output: "stdout"})
+	if err != nil {
+		t.Fatalf("logger: %v", err)
+	}
+	srv := &Server{logger: log}
+	ctx, stop := context.WithTimeout(servicesAPICtx(), time.Minute)
+	defer stop()
+	placer := placement.New(placementtest.New())
+	facts := &placement.NodeFacts{NodeID: "node-a", Capacity: map[string]int64{
+		serviceplane.PlacementResourceCPU: 8000, serviceplane.PlacementResourceMemory: 8 << 30,
+	}}
+	if _, err := placer.RegisterNode(ctx, "acme", facts, time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	rt := serviceplanetest.NewRuntime(t)
+	rt.Launcher.Exits(func(*serviceplane.Service, int) serviceplane.ExitStatus {
+		return serviceplane.ExitStatus{Exited: true}
+	})
+	plane := rt.JobPlane(t, placer, "node-a")
+	if _, err := plane.DeployJob(ctx, "acme", rt.SignJob(t, serviceplanetest.JobManifest("acme", "batch"))); err != nil {
+		t.Fatalf("deploy the job: %v", err)
+	}
+
+	jobTick := make(chan time.Time)
+	loopCtx, stopLoop := context.WithCancel(ctx)
+	loop := make(chan struct{})
+	go func() {
+		defer close(loop)
+		resolve := func(context.Context) (*serviceplane.Plane, error) { return plane, nil }
+		srv.runServicePlaneRecovery(loopCtx, resolve, nil, jobTick)
+	}()
+	defer func() {
+		stopLoop()
+		<-loop
+	}()
+
+	type result struct {
+		run *serviceplane.JobRun
+		err error
+	}
+	ran := make(chan result, 1)
+	go func() {
+		run, err := plane.RunJob(ctx, "acme", "batch")
+		ran <- result{run, err}
+	}()
+	for {
+		select {
+		case jobTick <- time.Time{}:
+		case got := <-ran:
+			if got.err != nil || got.run.Succeeded != 1 {
+				t.Fatalf("RunJob = %+v, %v; want one completion", got.run, got.err)
+			}
+			return
+		}
 	}
 }
