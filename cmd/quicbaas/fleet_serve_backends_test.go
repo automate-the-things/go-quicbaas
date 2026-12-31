@@ -112,9 +112,8 @@ func TestStripURLScheme_AllCases(t *testing.T) {
 	}
 }
 
-// TestBuildAgentRuntime_OpenVINOBackendReceivesTheContainerRuntime is the
-// regression that took the NPU off the fleet the moment triage was pointed at
-// it.
+// TestBuildAgentRuntime_OpenVINOBackendReceivesTheContainerRuntime proves the
+// daemon hands its container runtime to the openvino backend.
 //
 // The openvino backend is not a CLI: it drives a remote model over HTTP and
 // reaches the repository through a tool it execs INSIDE a container of its
@@ -122,14 +121,12 @@ func TestStripURLScheme_AllCases(t *testing.T) {
 // at spawn like the ACP backends. Constructed without it, every sandboxed
 // spawn is refused with "a sandboxed openvino session needs a container
 // runtime and none is installed" — which on a daemon running
-// --sandbox-policy required is every spawn there is. Measured on the burn-in
-// node 2026-09-16: every triage job failed at spawn.
+// --sandbox-policy required is every spawn there is.
 func TestBuildAgentRuntime_OpenVINOBackendReceivesTheContainerRuntime(t *testing.T) {
 	// NOT PARALLEL: the engine this test resolves is a shim it puts on PATH.
-	// The resolver proves an engine by running `<command> version`; on a host
-	// with none — the factory's own worker image — the runtime came back nil
-	// and this test was trunk-red there (go-quicbaas#62, 2026-09-21). The
-	// test supplies the engine it needs rather than requiring one installed.
+	// The resolver proves an engine by running `<command> version`, and on a
+	// host with none the runtime is nil. The test supplies the engine it needs
+	// rather than requiring one installed.
 	engineDir := t.TempDir()
 	shim := filepath.Join(engineDir, "docker")
 	if err := os.WriteFile(shim, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {

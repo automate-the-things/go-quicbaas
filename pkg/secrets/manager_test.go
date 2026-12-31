@@ -898,15 +898,8 @@ func TestManager_TenantIDFromContext(t *testing.T) {
 
 func TestManager_StoreWithOptions_AutoPopulateTenantID(t *testing.T) {
 	t.Run("AutoPopulateFromContext", func(t *testing.T) {
-		// Create a mock backend that implements BackendWithOptions
-		backend := &MockBackendWithOptions{MockBackend: MockBackend{}}
-		backend.On("Type").Return("mock")
-		backend.On("Close").Return(nil)
-
-		var capturedOpts *interfaces.StoreOptions
-		backend.storeWithOptionsFn = func(ctx context.Context, path string, data map[string][]byte, metadata map[string]string, opts *interfaces.StoreOptions) error {
-			capturedOpts = opts
-			return nil
+		backend := &mockBackendWithOptions{
+			mockBackend: &mockBackend{secrets: make(map[string]*SecretEntry)},
 		}
 
 		manager, err := NewManager(&ManagerOptions{AtRestEncrypted: true, Backend: backend})
@@ -918,22 +911,9 @@ func TestManager_StoreWithOptions_AutoPopulateTenantID(t *testing.T) {
 		require.NoError(t, err)
 
 		// Verify TenantID was auto-populated
-		require.NotNil(t, capturedOpts)
-		assert.Equal(t, "auto-tenant", capturedOpts.TenantID)
+		require.NotNil(t, backend.lastStoreOptions)
+		assert.Equal(t, "auto-tenant", backend.lastStoreOptions.TenantID)
 	})
-}
-
-// MockBackendWithOptions is a mock backend that implements BackendWithOptions
-type MockBackendWithOptions struct {
-	MockBackend
-	storeWithOptionsFn func(ctx context.Context, path string, data map[string][]byte, metadata map[string]string, opts *interfaces.StoreOptions) error
-}
-
-func (m *MockBackendWithOptions) StoreWithOptions(ctx context.Context, path string, data map[string][]byte, metadata map[string]string, opts *interfaces.StoreOptions) error {
-	if m.storeWithOptionsFn != nil {
-		return m.storeWithOptionsFn(ctx, path, data, metadata, opts)
-	}
-	return nil
 }
 
 // TestManager_UseSecret covers the guarded-use read: the one way credential

@@ -550,8 +550,8 @@ func validateLoginRequest(req *service.ExtendedLoginRequest) error {
 	if req.Username == "" {
 		return errors.NewInvalidInput("auth.Login", "username is required")
 	}
-	// TODO: Password-based login was removed; auth must now flow through WebAuthn or PIV smartcard.
-	// Re-introduce a credential presence check once those flows are wired in.
+	// The request carries no credential to check here: the server verifies the
+	// caller's mTLS, FIDO2 or PIV proof in the login ceremony.
 	return nil
 }
 
