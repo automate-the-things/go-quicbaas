@@ -118,8 +118,11 @@ func rotateSecretAsTenantAdmin(t *testing.T, runner *TestRunner, tenantID, clien
 }
 
 // expectSystemAdminRotateSecretRefused runs iam app rotate-secret on clientID
-// as the system admin naming tenantID and requires the permission refusal:
-// tenants are isolated, so the system admin does not act in another tenant.
+// as the system admin and requires a refusal: tenants are isolated, so the
+// system admin does not act in another tenant. REST, gRPC, QUIC and Unix name
+// tenantID and refuse with FORBIDDEN or PermissionDenied. The MCP tool
+// quicbaas_iam_app_rotate_secret takes no tenant, so the server looks the app
+// up in the caller's own tenant, does not find it there and answers NOT_FOUND.
 func expectSystemAdminRotateSecretRefused(t *testing.T, runner *TestRunner, tenantID, clientID string) {
 	t.Helper()
 	runner.AsSystemAdmin(func() {
@@ -127,8 +130,14 @@ func expectSystemAdminRotateSecretRefused(t *testing.T, runner *TestRunner, tena
 		cmd.ExpectSuccess = false
 		cmd.ExpectOutput = nil
 		stdout, stderr, err := runner.Run(cmd)
-		require.Error(t, err, "[%s] the system admin naming another tenant must be refused rotate-secret: stdout=%s stderr=%s",
+		require.Error(t, err, "[%s] the system admin must be refused rotate-secret on another tenant's app: stdout=%s stderr=%s",
 			runner.transport, stdout, stderr)
+		if runner.transport == TransportMCP {
+			assert.True(t, outputContainsAny(stdout+stderr, "NOT_FOUND", "not_found"),
+				"[%s] rotate-secret should answer NOT_FOUND for an app outside the caller's tenant: stdout=%s stderr=%s",
+				runner.transport, stdout, stderr)
+			return
+		}
 		assert.True(t, outputContainsAny(stdout+stderr, "FORBIDDEN", "PermissionDenied"),
 			"[%s] rotate-secret should be refused with FORBIDDEN or PermissionDenied: stdout=%s stderr=%s",
 			runner.transport, stdout, stderr)
@@ -580,8 +589,10 @@ func TestIAMAppListJSON(t *testing.T) {
 // TestIAMAppRotateSecret tests rotating an app's client secret on every
 // transport iamTransportsToSkip leaves, MCP included: the tenant admin holds
 // tenants:update in its own tenant and gets a new secret that differs from the
-// original, the system admin naming that tenant is refused, and the system
-// admin rotates the secret of an app in the system tenant.
+// original; the system admin is refused rotation of that app (REST, gRPC,
+// QUIC and Unix name the tenant and answer FORBIDDEN, MCP's tool takes no
+// tenant and answers NOT_FOUND); and the system admin rotates the secret of an
+// app in the system tenant.
 func TestIAMAppRotateSecret(t *testing.T) {
 	RunForTransports(t, "IAMAppRotateSecret", iamTransportsToSkip, func(t *testing.T, runner *TestRunner) {
 		if !runner.RequireIAMAvailable() {
