@@ -538,12 +538,24 @@ type Server struct {
 	// orchWorkspaceSweep is the periodic sweep of concluded tasks' session
 	// workspaces, stopped at shutdown.
 	orchWorkspaceSweep *orchestrationSweeps
+
+	// fleetPlacementSweep compares every tenant's placement specs with the
+	// fleet and orders the moves they allow, stopped at shutdown.
+	fleetPlacementSweep *orchestrationSweeps
+
 	// servicePlaneRecovery settles abandoned service claims, stopped at
 	// shutdown.
 	servicePlaneRecovery *orchestrationSweeps
 	// serviceVolumes releases the locks of the node launcher's volume
 	// runtime, closed at shutdown; nil when the launcher attaches no volumes.
 	serviceVolumes io.Closer
+
+	// serviceLauncher is the node's own container launcher, and
+	// serviceHealth the probes of the instances it runs, resumed by each
+	// recovery and ended with it; nil when the plane was composed with a
+	// launcher of its own.
+	serviceLauncher *containerLauncher
+	serviceHealth   *serviceHealth
 
 	// gdprDeletionSweep is the hourly pass that processes the GDPR deletion
 	// requests whose grace window has ended, stopped at shutdown.
@@ -835,6 +847,10 @@ type Server struct {
 	// own). It owns the underlying TPM/HSM backend; do not close it separately —
 	// the qrdb node releases it on shutdown.
 	sealStrategy qrdbsdk.SealingStrategy
+
+	// heldSealStrategy is a strategy seal.strategy auto built and the node was
+	// not given, because another strategy is recorded. This Server closes it.
+	heldSealStrategy qrdbsdk.SealingStrategy
 
 	// sealTPM2Backend is the open TPM2 backend held inside sealStrategy when the
 	// seal strategy is TPM-backed. It is shared with the PIN backend (P3) so the
@@ -1593,6 +1609,7 @@ func (s *Server) Shutdown(ctx context.Context) error {
 		// Stop the job sweep before the stores it reads leases and tasks
 		// from go away.
 		s.stopOrchestrationSweeps()
+		s.stopFleetPlacementSweep()
 		s.stopWorkspaceSweep()
 		s.stopGDPRDeletionSweep()
 		s.stopServicePlaneRecovery()
@@ -1615,6 +1632,20 @@ func (s *Server) Shutdown(ctx context.Context) error {
 				s.logger.WithError(err).Error("Failed to shutdown worker manager")
 			} else {
 				s.logger.Info("Background workers shutdown complete")
+			}
+		}
+
+		// Close the vector service before anything that holds its storage: it
+		// refuses new operations, cancels the background compactions and
+		// index rebuilds, and waits for them within ctx. A job that outlives
+		// this step would read a closed store.
+		if closer, ok := s.vectorService.(service.VectorServiceCloser); ok {
+			s.logger.Info("Shutting down vector service...")
+			if err := closer.Close(ctx); err != nil {
+				errs = append(errs, err)
+				s.logger.WithError(err).Error("Failed to shutdown vector service")
+			} else {
+				s.logger.Info("Vector service shutdown complete")
 			}
 		}
 

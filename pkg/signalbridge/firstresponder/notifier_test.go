@@ -64,7 +64,7 @@ func writeSignalAccount(t *testing.T, dir string) {
 	t.Helper()
 	keys, err := signalbridge.NewLibSignalAdapter().GenerateIdentityKeyPair()
 	require.NoError(t, err)
-	store, err := signalbridge.NewFileStateStore(filepath.Join(dir, stateFile), true)
+	store, err := signalbridge.NewFileStateStore(dir)
 	require.NoError(t, err)
 	require.NoError(t, store.SaveAccount(&signalbridge.SignalAccount{
 		ACI: "aci-first-responder", DeviceID: 1, RegistrationID: 42,

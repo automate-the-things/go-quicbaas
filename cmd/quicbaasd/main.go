@@ -445,6 +445,10 @@ func bindEnvVars() {
 	_ = viper.BindEnv("server.mcp.port")
 	_ = viper.BindEnv("server.unix.enabled")
 	_ = viper.BindEnv("server.unix.socket")
+	// Listen host of a sealed node, so one in a container can be unsealed from
+	// outside it. AutomaticEnv alone reaches the decode only for a key the
+	// file sets.
+	_ = viper.BindEnv("server.sealed_bind_host")
 	// NOTE: server.shards and server.entity_shard_pins are NOT bound to viper
 	// because viper cannot parse comma-separated strings to []uint64 or key:value
 	// format to map[string]uint64. These are handled by parseSpecialEnvVars().
@@ -702,8 +706,8 @@ func runNode(cmd *cobra.Command, args []string) error {
 	cfg.Discovery.Enabled = true
 	if cmd.Flags().Changed("discovery") {
 		cfg.Discovery.Type = discoveryType
-	} else {
-		cfg.Discovery.Type = "multicast" // Default to multicast.
+	} else if cfg.Discovery.Type == "" {
+		cfg.Discovery.Type = "multicast" // Neither the flag nor the configuration names one.
 	}
 
 	// Handle static discovery join addresses.
