@@ -45,7 +45,7 @@ type SessionRecords interface {
 }
 
 // SessionEndInputError reports a call that named no tenant, no account or no
-// session.
+// session. A session id that is only the tenant prefix names no session.
 type SessionEndInputError struct {
 	// Field is the missing input.
 	Field string
@@ -178,11 +178,11 @@ func (e *SessionEnder) EndSession(ctx context.Context, tenantID string, uid uint
 	if err := checkSessionEndScope(tenantID, uid); err != nil {
 		return err
 	}
-	if sessionID == "" {
+	raw := rawSessionID(tenantID, sessionID)
+	if raw == "" {
 		return &SessionEndInputError{Field: "session_id"}
 	}
 	ctx = withTokenTenant(ctx, tenantID)
-	raw := rawSessionID(tenantID, sessionID)
 	record, err := e.ownedSession(ctx, storage, tenantID, uid, sessionID)
 	if err != nil {
 		return err
@@ -232,11 +232,11 @@ func (e *SessionEnder) EndOtherSessions(ctx context.Context, tenantID string, ui
 	if err := checkSessionEndScope(tenantID, uid); err != nil {
 		return 0, err
 	}
-	if keepSessionID == "" {
+	keep := rawSessionID(tenantID, keepSessionID)
+	if keep == "" {
 		return 0, &SessionEndInputError{Field: "keep_session_id"}
 	}
 	ctx = withTokenTenant(ctx, tenantID)
-	keep := rawSessionID(tenantID, keepSessionID)
 	if _, err := e.ownedSession(ctx, storage, tenantID, uid, keepSessionID); err != nil {
 		return 0, err
 	}
@@ -380,13 +380,15 @@ func endSessionTokens(ctx context.Context, storage TokenStorage, tenantID string
 // sessionManagerRecords uses. SessionManager has it, and so has every
 // narrower session manager a transport holds.
 type sessionRecordManager interface {
-	Get(ctx context.Context, sessionID string) (*SessionExt, error)
-	List(ctx context.Context, userID uint64, tenantID string) ([]*SessionExt, error)
+	Lookup(ctx context.Context, sessionID string) (*SessionExt, error)
+	ListAll(ctx context.Context, userID uint64, tenantID string) ([]*SessionExt, error)
 	Revoke(ctx context.Context, sessionID string) error
 }
 
 // sessionManagerRecords reads and deletes session records through a
-// session manager.
+// session manager. It reads with Lookup and ListAll, not with Get and List:
+// Get deletes an expired record before its owner is checked, and List leaves
+// out the idle and expired ones.
 type sessionManagerRecords struct{ m sessionRecordManager }
 
 // SessionManagerRecords returns the SessionRecords of a session manager.
@@ -398,7 +400,7 @@ func SessionManagerRecords(m sessionRecordManager) SessionRecords {
 }
 
 func (r sessionManagerRecords) FindSession(ctx context.Context, sessionID string) (*SessionRecord, error) {
-	session, err := r.m.Get(ctx, sessionID)
+	session, err := r.m.Lookup(ctx, sessionID)
 	switch {
 	case err != nil && (dberrors.IsNotFound(err) || IsSessionExpired(err)):
 		return nil, nil
@@ -411,7 +413,7 @@ func (r sessionManagerRecords) FindSession(ctx context.Context, sessionID string
 }
 
 func (r sessionManagerRecords) ListSessionIDs(ctx context.Context, tenantID string, uid uint64) ([]string, error) {
-	sessions, err := r.m.List(ctx, uid, tenantID)
+	sessions, err := r.m.ListAll(ctx, uid, tenantID)
 	if err != nil {
 		return nil, err
 	}

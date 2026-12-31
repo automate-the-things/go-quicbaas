@@ -3054,6 +3054,15 @@ func (m *mockSessionManager) List(ctx context.Context, userID uint64, tenantID s
 	return m.sessions, m.listErr
 }
 
+// Lookup and ListAll answer as Get and List do.
+func (m *mockSessionManager) Lookup(ctx context.Context, sessionID string) (*iam.SessionExt, error) {
+	return m.Get(ctx, sessionID)
+}
+
+func (m *mockSessionManager) ListAll(ctx context.Context, userID uint64, tenantID string) ([]*iam.SessionExt, error) {
+	return m.List(ctx, userID, tenantID)
+}
+
 func (m *mockSessionManager) Get(ctx context.Context, sessionID string) (*iam.SessionExt, error) {
 	if m.getErr != nil {
 		return nil, m.getErr
