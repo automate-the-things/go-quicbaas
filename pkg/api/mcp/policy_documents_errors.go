@@ -33,6 +33,8 @@ var policyDocumentErrorClasses = []struct {
 	{policy.ErrNotFound, qberrors.ErrNotFound},
 	{policy.ErrStaleVersion, qberrors.ErrPreconditionFailed},
 	{policy.ErrWrongTenant, qberrors.ErrForbidden},
+	{policy.ErrOwnedKind, qberrors.ErrForbidden},
+	{policy.ErrSystemKind, qberrors.ErrForbidden},
 	{policy.ErrTenantRequired, qberrors.ErrInvalidInput},
 	{policy.ErrUnknownKind, qberrors.ErrInvalidInput},
 	{policy.ErrIAMKind, qberrors.ErrInvalidInput},

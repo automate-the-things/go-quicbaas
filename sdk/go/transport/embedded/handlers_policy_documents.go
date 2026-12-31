@@ -53,6 +53,8 @@ var policyDocumentFaults = []struct {
 	{policy.ErrNotFound, errors.CodeNotFound},
 	{policy.ErrStaleVersion, errors.CodePreconditionFailed},
 	{policy.ErrWrongTenant, errors.CodeForbidden},
+	{policy.ErrOwnedKind, errors.CodeForbidden},
+	{policy.ErrSystemKind, errors.CodeForbidden},
 	{policy.ErrTenantRequired, errors.CodeInvalidInput},
 	{policy.ErrUnknownKind, errors.CodeInvalidInput},
 	{policy.ErrIAMKind, errors.CodeInvalidInput},
