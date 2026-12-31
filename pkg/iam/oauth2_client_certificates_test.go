@@ -443,12 +443,14 @@ func TestUpdateApp_AnotherMethodDropsTheSet(t *testing.T) {
 // An event given to LogAsync, which reports no failure, is kept apart: a
 // certificate change must not be recorded that way. While fail is set, Log
 // refuses every event, as a sink that is down.
+// While failResolutions is set, Log refuses every record but an attempt.
 type recordingAuditLogger struct {
 	AuditLogger
-	mu     sync.Mutex
-	events []*AuditEvent
-	async  []*AuditEvent
-	fail   error
+	mu              sync.Mutex
+	events          []*AuditEvent
+	async           []*AuditEvent
+	fail            error
+	failResolutions bool
 }
 
 func (l *recordingAuditLogger) Log(_ context.Context, event *AuditEvent) error {
@@ -456,6 +458,9 @@ func (l *recordingAuditLogger) Log(_ context.Context, event *AuditEvent) error {
 	defer l.mu.Unlock()
 	if l.fail != nil {
 		return l.fail
+	}
+	if l.failResolutions && event.Outcome != AuditOutcomePending {
+		return errors.New("audit sink refused the resolution")
 	}
 	l.events = append(l.events, event)
 	return nil
@@ -493,12 +498,8 @@ func TestUpdateApp_JWKSChangeIsAudited(t *testing.T) {
 
 	requireEvent := func(action, clientID, field string, thumbprints []string) {
 		t.Helper()
-		events := log.take()
-		if len(events) != 1 {
-			t.Fatalf("%s: recorded %d events, want 1", action, len(events))
-		}
-		e := events[0]
-		if e.Action != action || e.TenantID != "tenant-1" || e.Outcome != AuditOutcomeSuccess ||
+		e := requireResolvedCertificateRecords(t, log.take(), AuditOutcomeSuccess)
+		if e.Action != action || e.TenantID != "tenant-1" ||
 			e.Resource == nil || e.Resource.ID != clientID || e.Actor == nil || e.Actor.UserID != "alice" {
 			t.Fatalf("event = %+v (actor %+v, resource %+v)", e, e.Actor, e.Resource)
 		}
@@ -561,8 +562,8 @@ func TestRegisterApp_AuditSinkFailureRefusesRegistration(t *testing.T) {
 		t.Fatalf("RegisterApp after the sink recovered: %v", err)
 	}
 	events := log.take()
-	if len(events) != 1 || events[0].Action != auditActionClientCertificatesSet || events[0].Resource.ID != app.ClientID {
-		t.Fatalf("the retried registration recorded %d events, want its one", len(events))
+	if pending := requireResolvedCertificateRecords(t, events, AuditOutcomeSuccess); pending.Action != auditActionClientCertificatesSet || pending.Resource.ID != app.ClientID {
+		t.Fatalf("the retried registration recorded %+v, want its attempt", pending)
 	}
 }
 
@@ -600,9 +601,8 @@ func TestUpdateApp_AuditSinkFailureRefusesRotation(t *testing.T) {
 	if _, err := mgr.UpdateAppInTenant(ctx, "tenant-1", app.ClientID, UpdateAppOptions{JWKS: &jwks}); err != nil {
 		t.Fatalf("rotation after the sink recovered: %v", err)
 	}
-	events := log.take()
-	if len(events) != 1 || events[0].Action != auditActionClientCertificatesChanged {
-		t.Fatalf("the retried rotation recorded %d events, want its one", len(events))
+	if pending := requireResolvedCertificateRecords(t, log.take(), AuditOutcomeSuccess); pending.Action != auditActionClientCertificatesChanged {
+		t.Fatalf("the retried rotation recorded %+v, want its attempt", pending)
 	}
 	if n := len(log.async); n != 0 {
 		t.Fatalf("%d certificate events went to LogAsync", n)
@@ -622,10 +622,8 @@ func TestRegisterApp_AuditOmitsJWKSURIQuery(t *testing.T) {
 		t.Fatalf("RegisterApp: %v", err)
 	}
 	events := log.take()
-	if len(events) != 1 {
-		t.Fatalf("recorded %d events, want 1", len(events))
-	}
-	raw, err := json.Marshal(events[0])
+	requireResolvedCertificateRecords(t, events, AuditOutcomeSuccess)
+	raw, err := json.Marshal(events)
 	if err != nil {
 		t.Fatalf("marshal event: %v", err)
 	}
