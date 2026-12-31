@@ -925,9 +925,13 @@ func (s *Server) wireTrustedCA() {
 // authenticated caller's tenant, TCG issuance is refused to all but the system
 // tenant, and a tenant's certificate carries its SPIFFE SAN under the
 // configured trust domain. The CA is read under caPublishMu, so of two
-// concurrent calls the later one binds the CA current at its read. An adopted
-// CA that is no XKMS CA provider clears the binding, so the service never
-// signs with the CA it replaced.
+// concurrent calls the later one binds the CA current at its read.
+//
+// The XKMS service is shared by every server in the process, and a server
+// clears only the binding it made itself. An adopted CA that is no XKMS CA
+// provider clears the binding when this server bound a CA before, so the
+// service never signs with the CA it replaced; a server that never bound one
+// leaves the service alone and does not even resolve it.
 func (s *Server) bindCAToXKMSService() {
 	s.caPublishMu.Lock()
 	defer s.caPublishMu.Unlock()
@@ -935,16 +939,22 @@ func (s *Server) bindCAToXKMSService() {
 	if ca == nil {
 		return
 	}
-	x, err := xkmssdk.Get()
-	if err != nil || x == nil {
-		return
-	}
 	pc, ok := ca.(xkmscaprovider.CA)
 	if !ok {
 		if s.logger != nil {
 			s.logger.Warn("adopted CA does not implement the XKMS CA provider; canonical KeystoreService CA RPCs are unconfigured")
 		}
+		if !s.xkmsCABound {
+			return
+		}
+	}
+	x, err := xkmssdk.Get()
+	if err != nil || x == nil {
+		return
+	}
+	if !ok {
 		x.SetCA(nil)
+		s.xkmsCABound = false
 		return
 	}
 	trustDomain := ""
@@ -953,6 +963,7 @@ func (s *Server) bindCAToXKMSService() {
 	}
 	x.SetSPIFFETrustDomain(trustDomain)
 	x.SetCA(withCallerTenant(pc, ca, trustDomain))
+	s.xkmsCABound = true
 }
 
 // issueTLSCertFromExternalCA configures TLS using the externally injected CA.

@@ -192,6 +192,28 @@ func TestAdoptCA_NonProviderCALeavesNoReplacedCA(t *testing.T) {
 	require.Nil(t, svc.CA(), "the XKMS service still issues through the replaced CA")
 }
 
+// TestAdoptCA_NonProviderCALeavesAnotherServersBinding: the XKMS service is
+// shared by every server in the process. A server that never bound a CA to it
+// and adopts one the service cannot issue through leaves the CA another server
+// bound in place.
+func TestAdoptCA_NonProviderCALeavesAnotherServersBinding(t *testing.T) {
+	initOIDCSigningDefault(t)
+	t.Cleanup(dbxkms.Reset)
+
+	bound := newRealSoftwareCA(t)
+	srvA := &Server{config: &config.Config{}}
+	srvA.adoptCA(bound)
+	svc, err := xkmssdk.Get()
+	require.NoError(t, err)
+
+	srvB := &Server{config: &config.Config{}}
+	srvB.adoptCA(newFakeTrustedCA(t))
+
+	held, ok := svc.CA().(interface{ Unwrap() provider.CA })
+	require.True(t, ok, "the XKMS service holds %T, not the CA the first server bound", svc.CA())
+	require.Same(t, bound, held.Unwrap(), "the XKMS service holds another CA than the one the first server bound")
+}
+
 // TestAdoptCA_ConcurrentRotationsAgreeOnOneCA: whatever order rotations made
 // at the same time finish in, every holder of the CA ends on the one the node
 // adopted last. The CA adapter (certificate service, MCP), the XKMS service
