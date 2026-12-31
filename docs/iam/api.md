@@ -732,6 +732,14 @@ application's granted scopes: otherwise the call is refused 403
 - Policies count. A caller whom a policy denies one of these permissions cannot
   rotate, even when a role grants it. A wildcard scope needs every permission it
   stands for.
+- A policy can select on a user attribute the caller does not have
+  (`subject.user_attrs.<name> notexists`). It then applies to a user without
+  attributes and to a service token.
+- A policy can select on the login claims of the token: `auth_method`,
+  `attest_method`, `attest_level`, `attest_aaguid` and `amr`, as
+  `subject.attrs.<claim>`.
+- Blanks around a stored scope do not count, and an empty scope is ignored, as
+  when a token is issued.
 - A user is judged by the roles held now, directly or through a role binding in
   the user's own tenant, and by the scopes of the token.
 - A service token (`client_credentials`) may rotate within its own scopes: the
