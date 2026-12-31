@@ -488,6 +488,44 @@ func TestJobContainerConfig_CredentialTier(t *testing.T) {
 	assert.Equal(t, 1, credentialMounts, "exactly one mount at the credential tier")
 }
 
+// TestJobContainerConfig_ServiceLimitsReachTheContainer pins that a spec's CPU
+// limit and read-only root filesystem reach the OCI configuration, and that a
+// spec without them gets neither.
+func TestJobContainerConfig_ServiceLimitsReachTheContainer(t *testing.T) {
+	config, err := jobContainerConfig(&orchestration.ContainerSpec{
+		Network: "none", Image: "alpine:latest", MilliCPU: 1500, ReadOnlyRootfs: true,
+	})
+	require.NoError(t, err)
+	oci := newTestRuntime(t).generateOCIConfig(config, "/rootfs")
+	assert.True(t, oci.Root.Readonly)
+	require.NotNil(t, oci.Linux.Resources)
+	require.NotNil(t, oci.Linux.Resources.CPU)
+	require.NotNil(t, oci.Linux.Resources.CPU.Quota)
+	require.NotNil(t, oci.Linux.Resources.CPU.Period)
+	assert.Equal(t, int64(150_000), *oci.Linux.Resources.CPU.Quota)
+	assert.Equal(t, uint64(100_000), *oci.Linux.Resources.CPU.Period)
+	assert.Nil(t, oci.Linux.Resources.Memory, "a CPU limit alone sets no memory limit")
+
+	config, err = jobContainerConfig(&orchestration.ContainerSpec{Network: "none", Image: "alpine:latest"})
+	require.NoError(t, err)
+	assert.False(t, config.ReadOnly)
+	assert.Nil(t, config.Resources)
+}
+
+// TestJobContainerConfig_DevicesRefused pins that a broker spec's host devices
+// are refused: the runtime does not pass them through, and a broker started
+// without them would serve no volume.
+func TestJobContainerConfig_DevicesRefused(t *testing.T) {
+	spec := &orchestration.ContainerSpec{
+		Network: "none", Image: "alpine:latest",
+		PrivilegeClass: orchestration.PrivilegeClassBroker,
+		Devices:        []orchestration.ContainerDevice{{HostPath: "/dev/nbd0", ContainerPath: "/dev/vol0"}},
+	}
+	require.NoError(t, spec.Validate(), "the refusal must be the runtime's, not the spec's")
+	_, err := jobContainerConfig(spec)
+	require.ErrorIs(t, err, ErrJobSpecUnsupported)
+}
+
 func TestJobContainerConfig_UntypedNamedSourceIsAVolume(t *testing.T) {
 	config, err := jobContainerConfig(&orchestration.ContainerSpec{
 		Network: "none",
