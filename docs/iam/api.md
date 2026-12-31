@@ -576,6 +576,12 @@ Content-Type: application/json
 }
 ```
 
+`roles` names at least one role. An account with no role is permitted nothing,
+so a create whose `roles` is absent, empty or only blank names is refused
+before anything is written: `400` on REST and QUIC, `InvalidArgument` on gRPC
+and the Unix socket, an invalid-input error on MCP, and an `ErrInvalidInput`
+error on the embedded transport.
+
 A user carries no group list, and quicbaas keeps no groups: identity is qrdb's,
 and a role binding is the grouping it offers. The OIDC `groups` claim carries
 the names of the roles the user is bound to.
