@@ -17,6 +17,24 @@ The build tag `vector` compiles the feature. `make build` sets it unless
 `WITH_VECTOR=0`, which also needs `WITH_RAG=0`. `make build-gpu` adds the tag `gpu`, but the server never asks
 for a GPU index.
 
+### go-qrdb's client beside it
+
+`Search().QRDBVector()` returns go-qrdb's own `VectorClient` and is not a second
+implementation: go-qrdb serves the calls and holds the index.
+
+| Transport | How the call travels |
+|---|---|
+| REST, QUIC | `sdk/go/transport/rest/qrdb_vector_client.go` keeps go-qrdb's routes and bodies and rides this SDK's transport |
+| MCP | `sdk/go/transport/mcp/qrdb_vector_client.go` calls the `qrdb_vector_*` tools and refuses what they cannot carry |
+| gRPC, Unix socket | go-qrdb's client, with the platform bearer as each call's only `authorization` value (`sdk/go/qrdb_vector_bearer.go`) |
+| Embedded | `Server.QRDBVectorServicer()` (`pkg/server/qrdb_vector_servicer.go`), which resolves the node's scoped registry from the caller's tenant on each call and refuses every call while the server is sealed |
+
+On the embedded transport `sdk/go/qrdb_vector_bearer.go` binds the tenant
+before the call reaches the servicer, as [the API page](api.md) describes; a
+handle used after `Close()` returns `*transport.ClosedError` before any tenant
+is read. The two clients name their namespaces under different scopes, so
+neither lists the other's vectors.
+
 ## Rules
 
 - Do not write an index algorithm here. Use go-qrdb's.
@@ -78,7 +96,7 @@ returns zeros for all search times; the service does not measure them there.
 
 | Target | What it runs |
 |---|---|
-| `make integration-test-vector` | `test/integration/vector`, with tenant isolation and permissions over gRPC in `grpcauthz` |
+| `make integration-test-vector` | `test/integration/vector`, with tenant isolation and permissions over gRPC in `grpcauthz`; `qrdb_reexport_test.go` drives `Search().QRDBVector()` on all six transports |
 | `make test-vector-filter` | The filter expression package |
 | `make test-vector-autoindex` | The index recommender |
 | `make test-vector-distributed` | The distributed search code |

@@ -77,9 +77,7 @@
 1.1 github.com/jeremyhahn/go-quicbaas/pkg/idp/okta
 1.1 github.com/jeremyhahn/go-quicbaas/pkg/storage/memory
 1.1 github.com/jeremyhahn/go-quicbaas/pkg/kvstore
-1.1 github.com/jeremyhahn/go-quicbaas/pkg/api/unix/scheduler
 1.1 github.com/jeremyhahn/go-quicbaas/pkg/signal
-1.1 github.com/jeremyhahn/go-quicbaas/pkg/api/unix/messaging
 1.1 github.com/jeremyhahn/go-quicbaas/pkg/rag/indexing
 1.1 github.com/jeremyhahn/go-quicbaas/pkg/sdlc/cifault
 1.1 github.com/jeremyhahn/go-quicbaas/pkg/testutil/prompttest
@@ -93,7 +91,6 @@
 1.1 github.com/jeremyhahn/go-quicbaas/pkg/testutil/netport
 1.1 github.com/jeremyhahn/go-quicbaas/pkg/api/rest/ui
 1.1 github.com/jeremyhahn/go-quicbaas/pkg/cluster
-1.1 github.com/jeremyhahn/go-quicbaas/pkg/server/mocks
 1.1 github.com/jeremyhahn/go-quicbaas/pkg/capabilities
 1.1 github.com/jeremyhahn/go-quicbaas/pkg/certstore
 1.1 github.com/jeremyhahn/go-quicbaas/pkg/policy/xkmssign
@@ -134,7 +131,6 @@
 1.0 github.com/jeremyhahn/go-quicbaas/pkg/util/conv
 1.0 github.com/jeremyhahn/go-quicbaas/pkg/api/rest/secureio
 1.0 github.com/jeremyhahn/go-quicbaas/pkg/testutil/nsswrapper
-1.0 github.com/jeremyhahn/go-quicbaas/pkg/models
 1.0 github.com/jeremyhahn/go-quicbaas/pkg/version
 1.0 github.com/jeremyhahn/go-quicbaas/pkg/inference
 1.0 github.com/jeremyhahn/go-quicbaas/pkg/database

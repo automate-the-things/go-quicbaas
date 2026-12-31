@@ -1882,7 +1882,7 @@ func isGRPCNotFound(err error) bool {
 // constraint set on this specific request.
 func isOrchInvalidInputError(err error) bool {
 	var noMatch *orchestration.NoMatchingFleetNodeError
-	return isPageInputError(err) ||
+	return orchestration.IsListParamError(err) ||
 		stderrors.Is(err, orchestration.ErrInvalidInput) ||
 		stderrors.Is(err, orchestration.ErrWorkflowValidation) ||
 		stderrors.Is(err, orchestration.ErrWorkflowRetiredField) ||
