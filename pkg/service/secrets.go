@@ -1086,7 +1086,7 @@ func (s *secretsService) ListSecretVersions(ctx context.Context, req *ListSecret
 			s.metrics.operationErrors.With("list_versions", "list_failed").Inc()
 		}
 		return nil, &errors.QBError{
-			Code: errors.ErrInternal,
+			Code: secretLookupCode(err),
 			Op:   "secrets.ListSecretVersions",
 			Err:  &api.OperationFailedError{Operation: "list secret versions", Cause: err},
 		}

@@ -12,7 +12,7 @@
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
 // Package labstrings is the release gate that keeps this repository publicly
-// releasable: it reports every tracked file that names a host, an address or a
+// releasable: it reports every published file that names a host, an address or a
 // filesystem path belonging to the private development fleet.
 //
 // WHY THIS IS A GATE AND NOT A CONVENTION. go-quicbaas ships publicly — a
@@ -31,9 +31,10 @@
 // package holds the machinery and no rule. The rules are a private pattern file
 // handed to the gate at run time in PatternsEnv, one `class<TAB>regex` line per
 // rule (see ParsePatterns). The CI step "Releasability (private patterns)"
-// reads the same text and greps the whole tracked tree with it; this package
-// is the same check with line-level reporting, waivers and an allow list, for
-// running locally against a working tree. Without the variable there is
+// reads the same text and greps the whole tracked tree with it, always without
+// regard to case, and refuses ClassOwnerAccount as an unknown class; this
+// package scans the published files only and adds that class and an allow list,
+// for running locally against a working tree. Without the variable there is
 // nothing to look for, and the gate says so (NoPatternsError) rather than
 // reporting a clean tree. The package's own tests use reference values only:
 // RFC 5737 addresses and names nobody owns.
@@ -67,9 +68,10 @@
 //     repository variable, a fleet address in the private infra repository.
 //   - If the value IS the point — provenance for a benchmark, the host a
 //     captured log came from — waive the line in place (below). Note that the
-//     CI step greps the whole tracked tree and honours neither waivers nor the
-//     allow list, so a value one of its patterns covers fails there whatever
-//     this package accepts.
+//     CI step greps the whole tracked tree and does not read the allow list. It
+//     honours an inline waiver only on the offending line itself, with a reason
+//     that starts with a letter or a digit, so a value one of its patterns
+//     covers fails there without one whatever this package accepts.
 //
 // TWO WAYS TO ACCEPT A LINE, both explicit:
 //

@@ -118,6 +118,7 @@ func TestAuditCategoryFor(t *testing.T) {
 		iam.AuditEventAuthentication: iam.AuditCategoryAuthentication,
 		iam.AuditEventAuthorization:  iam.AuditCategoryAuthorization,
 		iam.AuditEventTenantEvent:    iam.AuditCategoryAdministration,
+		iam.AuditEventKeyUse:         iam.AuditCategorySecurity,
 		iam.AuditEventType("other"):  iam.AuditCategorySecurity,
 	}
 	for eventType, want := range tests {
