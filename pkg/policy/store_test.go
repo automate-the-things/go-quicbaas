@@ -3,11 +3,14 @@ package policy
 import (
 	"bytes"
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"sync"
 	"testing"
 
+	qkvstore "github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 )
 
@@ -272,10 +275,292 @@ func TestStoreStaleVersionRefused(t *testing.T) {
 	}
 }
 
+// A stored document that fails verification is not overwritten: its version
+// floor stays in force, and the refused write leaves the stored bytes intact.
+func TestStorePutKeepsStoredDocumentThatFailsVerification(t *testing.T) {
+	ctx := context.Background()
+	s, r := newStore(t)
+	v2 := doc(KindSpend, `{"max":5}`)
+	v2.Version = 2
+	if err := s.Put(ctx, "acme", mustSign(t, v2)); err != nil {
+		t.Fatalf("Put v2: %v", err)
+	}
+	kv, _ := r.Resolve(ctx, "acme")
+	raw, err := kv.Get(ctx, "policy/spend/cap")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sd SignedDocument
+	if err := json.Unmarshal(raw, &sd); err != nil {
+		t.Fatal(err)
+	}
+	sd.Signature[0] ^= 0xff
+	unverifiable, _ := json.Marshal(sd)
+	if err := kv.Put(ctx, "policy/spend/cap", unverifiable); err != nil {
+		t.Fatal(err)
+	}
+	v1 := doc(KindSpend, `{"max":500}`)
+	if err := s.Put(ctx, "acme", mustSign(t, v1)); !errors.Is(err, ErrBadSignature) {
+		t.Fatalf("Put v1 over an unverifiable v2 = %v, want ErrBadSignature", err)
+	}
+	after, err := kv.Get(ctx, "policy/spend/cap")
+	if err != nil || !bytes.Equal(after, unverifiable) {
+		t.Fatalf("stored bytes after a refused Put changed: %v", err)
+	}
+}
+
 func TestStoreAbsentIsNotFound(t *testing.T) {
 	s, _ := newStore(t)
 	if l, err := s.Get(context.Background(), "acme", KindSpend, "cap"); !errors.Is(err, ErrNotFound) || l != nil {
 		t.Fatalf("Get absent = %v, %v, want ErrNotFound", l, err)
+	}
+}
+
+// TestStoreEqualVersionOnlyForIdenticalContents pins that the version rises
+// with every change: an equal-version retry of identical contents succeeds
+// and an equal version with changed contents is stale.
+func TestStoreEqualVersionOnlyForIdenticalContents(t *testing.T) {
+	ctx := context.Background()
+	s, _ := newStore(t)
+	v1 := doc(KindSpend, `{"max":5}`)
+	if err := s.Put(ctx, "acme", mustSign(t, v1)); err != nil {
+		t.Fatalf("Put v1: %v", err)
+	}
+	if err := s.Put(ctx, "acme", mustSign(t, v1)); err != nil {
+		t.Fatalf("identical retry at v1 = %v, want nil", err)
+	}
+	changed := doc(KindSpend, `{"max":500}`)
+	if err := s.Put(ctx, "acme", mustSign(t, changed)); !errors.Is(err, ErrStaleVersion) {
+		t.Fatalf("changed contents at v1 = %v, want ErrStaleVersion", err)
+	}
+	got, err := s.Get(ctx, "acme", KindSpend, "cap")
+	if err != nil || !bytes.Equal(got.Document().Spec, v1.Spec) {
+		t.Fatalf("stored document = %+v, %v", got, err)
+	}
+}
+
+// TestStoreEqualVersionIgnoresMemberOrder pins that a document read back
+// through a transport that re-encodes its spec with sorted keys (MCP) is
+// accepted as the same contents at the same revision, while two integers
+// that only a float64 would confuse still differ.
+func TestStoreEqualVersionIgnoresMemberOrder(t *testing.T) {
+	ctx := context.Background()
+	s, _ := newStore(t)
+	v1 := doc(KindSpend, `{"max":5,"after":{"z":1,"a":9007199254740993}}`)
+	if err := s.Put(ctx, "acme", mustSign(t, v1)); err != nil {
+		t.Fatalf("Put v1: %v", err)
+	}
+	reordered := doc(KindSpend, `{ "after":{"a":9007199254740993,"z":1}, "max":5 }`)
+	if err := s.Put(ctx, "acme", mustSign(t, reordered)); err != nil {
+		t.Fatalf("the same spec with its members reordered at v1 = %v, want nil", err)
+	}
+	rounded := doc(KindSpend, `{"max":5,"after":{"z":1,"a":9007199254740992}}`)
+	if err := s.Put(ctx, "acme", mustSign(t, rounded)); !errors.Is(err, ErrStaleVersion) {
+		t.Fatalf("a different integer at v1 = %v, want ErrStaleVersion", err)
+	}
+}
+
+// TestStoreReadRefusesStoredNonObjectSpec pins that the JSON-object rule
+// holds on the shared load path: a correctly signed document already in
+// storage whose spec is null (or any non-object) is refused on read, list
+// and evaluation, never decoded into an evaluator's zero value.
+func TestStoreReadRefusesStoredNonObjectSpec(t *testing.T) {
+	ctx := context.Background()
+	for _, spec := range []string{`null`, `[]`, `7`, `"x"`} {
+		t.Run(spec, func(t *testing.T) {
+			s, r := newStore(t)
+			raw, err := json.Marshal(mustSign(t, doc(KindSpend, spec)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			kv, _ := r.Resolve(ctx, "acme")
+			if err := kv.Put(ctx, "policy/spend/cap", raw); err != nil {
+				t.Fatalf("raw Put: %v", err)
+			}
+			if l, err := s.Get(ctx, "acme", KindSpend, "cap"); !errors.Is(err, ErrInvalidDoc) || l != nil {
+				t.Fatalf("Get of a signed %s spec = %v, %v; want ErrInvalidDoc", spec, l, err)
+			}
+			if l, err := s.List(ctx, "acme", KindSpend); err == nil || l != nil {
+				t.Fatalf("List with a signed %s spec = %v, %v", spec, l, err)
+			}
+			if d, err := s.Evaluate(ctx, "acme", KindSpend, "cap", 3); !errors.Is(err, ErrInvalidDoc) {
+				t.Fatalf("Evaluate of a signed %s spec = %+v, %v; want ErrInvalidDoc", spec, d, err)
+			}
+		})
+	}
+}
+
+// TestStoreChangeCarriesTheRevisionItRead pins that an editor who read
+// revision 1 cannot replace an intervening revision 2 by writing 3: a change
+// must name the stored revision plus one.
+func TestStoreChangeCarriesTheRevisionItRead(t *testing.T) {
+	ctx := context.Background()
+	s, err := NewStore(fixedResolver{kv: qrdbsdk.NewMemoryKVStore()}, newEngine(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	v := func(n uint64, spec string) SignedDocument {
+		d := doc(KindSpend, spec)
+		d.Version = n
+		return mustSign(t, d)
+	}
+	if err := s.Put(ctx, "acme", v(1, `{"max":1}`)); err != nil {
+		t.Fatalf("Put v1: %v", err)
+	}
+	if err := s.Put(ctx, "acme", v(2, `{"max":2}`)); err != nil {
+		t.Fatalf("Put v2 (read v1): %v", err)
+	}
+	// An editor that read v2 elsewhere cannot skip to v4.
+	if err := s.Put(ctx, "acme", v(4, `{"max":4}`)); !errors.Is(err, ErrStaleVersion) {
+		t.Fatalf("Put v4 over v2 = %v, want ErrStaleVersion", err)
+	}
+	if err := s.Put(ctx, "acme", v(3, `{"max":3}`)); err != nil {
+		t.Fatalf("Put v3 (read v2): %v", err)
+	}
+	got, err := s.Get(ctx, "acme", KindSpend, "cap")
+	if err != nil || got.Document().Version != 3 {
+		t.Fatalf("stored = %+v, %v; want v3", got, err)
+	}
+}
+
+// rotatingKeys signs with the key generation gen and verifies any
+// generation, as a tenant key does across a rotation.
+type rotatingKeys struct{ gen string }
+
+func (k rotatingKeys) Sign(_ context.Context, tenant string, payload []byte) (string, []byte, error) {
+	m := hmac.New(sha256.New, []byte(tenant+"/"+k.gen))
+	m.Write(payload)
+	return k.gen, m.Sum(nil), nil
+}
+
+func (rotatingKeys) Verify(_ context.Context, tenant, keyID string, payload, sig []byte) error {
+	m := hmac.New(sha256.New, []byte(tenant+"/"+keyID))
+	m.Write(payload)
+	if !hmac.Equal(m.Sum(nil), sig) {
+		return errors.New("mismatch")
+	}
+	return nil
+}
+
+// TestStoreReSignReplacesTheEnvelope pins key rotation: the same revision
+// with the same contents, signed by the new key, replaces the stored
+// envelope instead of reporting success and keeping the old signature.
+func TestStoreReSignReplacesTheEnvelope(t *testing.T) {
+	ctx := context.Background()
+	mem := qrdbsdk.NewMemoryKVStore()
+	engine, err := NewEngine(rotatingKeys{}, limitEval{KindSpend})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := NewStore(fixedResolver{kv: mem}, engine)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signAs := func(gen string) SignedDocument {
+		sd, err := Sign(ctx, rotatingKeys{gen: gen}, doc(KindSpend, `{"max":1}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return sd
+	}
+	if err := s.Put(ctx, "acme", signAs("old")); err != nil {
+		t.Fatalf("Put signed by old: %v", err)
+	}
+	if err := s.Put(ctx, "acme", signAs("new")); err != nil {
+		t.Fatalf("Put re-signed by new: %v", err)
+	}
+	raw, err := mem.Get(ctx, storeKey(KindSpend, "cap"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stored SignedDocument
+	if err := json.Unmarshal(raw, &stored); err != nil {
+		t.Fatal(err)
+	}
+	if stored.KeyID != "new" {
+		t.Fatalf("stored key ID = %q, want the re-signed envelope's", stored.KeyID)
+	}
+}
+
+// racingKV runs before once, just before the first guarded write, standing
+// in for a concurrent writer that commits between the read and the write.
+type racingKV struct {
+	qkvstore.AtomicKVStore
+	before func()
+	ran    bool
+}
+
+func (r *racingKV) race() {
+	if !r.ran {
+		r.ran = true
+		r.before()
+	}
+}
+
+func (r *racingKV) PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error) {
+	r.race()
+	return r.AtomicKVStore.PutIfAbsent(ctx, key, value)
+}
+
+func (r *racingKV) CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error) {
+	r.race()
+	return r.AtomicKVStore.CompareAndSwap(ctx, key, expected, next)
+}
+
+type fixedResolver struct{ kv qrdbsdk.KVStore }
+
+func (f fixedResolver) Resolve(context.Context, string) (qrdbsdk.KVStore, error) { return f.kv, nil }
+
+// TestStoreConcurrentWriteLosesAsStale pins that a write is guarded against
+// the record it read: when another writer commits a newer version in
+// between, the older write is refused and the newer one is kept, on both
+// creation and replacement.
+func TestStoreConcurrentWriteLosesAsStale(t *testing.T) {
+	ctx := context.Background()
+	for _, existing := range []bool{false, true} {
+		var mem qkvstore.AtomicKVStore = qrdbsdk.NewMemoryKVStore()
+		kv := &racingKV{AtomicKVStore: mem}
+		s, err := NewStore(fixedResolver{kv: kv}, newEngine(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if existing {
+			kv.ran = true
+			if err := s.Put(ctx, "acme", mustSign(t, doc(KindSpend, `{"max":1}`))); err != nil {
+				t.Fatalf("Put v1: %v", err)
+			}
+			kv.ran = false
+		}
+		newer := doc(KindSpend, `{"max":9}`)
+		newer.Version = 3
+		kv.before = func() {
+			raw, _ := json.Marshal(mustSign(t, newer))
+			if err := mem.Put(ctx, storeKey(KindSpend, "cap"), raw); err != nil {
+				t.Fatalf("concurrent write: %v", err)
+			}
+		}
+		older := doc(KindSpend, `{"max":5}`)
+		older.Version = 2
+		if err := s.Put(ctx, "acme", mustSign(t, older)); !errors.Is(err, ErrStaleVersion) {
+			t.Fatalf("existing=%v: racing Put = %v, want ErrStaleVersion", existing, err)
+		}
+		got, err := s.Get(ctx, "acme", KindSpend, "cap")
+		if err != nil || got.Document().Version != 3 {
+			t.Fatalf("existing=%v: stored = %+v, %v, want the concurrent v3", existing, got, err)
+		}
+	}
+}
+
+// plainKV hides the atomic verbs of a store.
+type plainKV struct{ qrdbsdk.KVStore }
+
+func TestStoreRefusesStoreWithoutAtomicWrites(t *testing.T) {
+	s, err := NewStore(fixedResolver{kv: plainKV{qrdbsdk.NewMemoryKVStore()}}, newEngine(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Put(context.Background(), "acme", mustSign(t, doc(KindSpend, `{"max":1}`))); !errors.Is(err, qkvstore.ErrAtomicWriteUnsupported) {
+		t.Fatalf("Put on a non-atomic store = %v", err)
 	}
 }
 

@@ -278,7 +278,9 @@ func NewDefaultTenantManager(storage TenantStorage) *DefaultTenantManager {
 
 // CreateTenant creates a new tenant with the specified options.
 // It validates the tenant ID, generates one if not provided, and initializes
-// default settings and quotas.
+// default settings and quotas. The existence check is only a fast path: the
+// stored create is decided once by the store, so of concurrent creates of
+// one id exactly one succeeds and every other caller gets ErrAlreadyExists.
 func (m *DefaultTenantManager) CreateTenant(ctx context.Context, opts CreateTenantOptions) (*Tenant, error) {
 	// Validate required fields
 	if opts.Name == "" {
@@ -310,14 +312,7 @@ func (m *DefaultTenantManager) CreateTenant(ctx context.Context, opts CreateTena
 		return nil, dberrors.Wrapf(err, dberrors.ErrStorage, "iam.CreateTenant", "failed to check tenant existence")
 	}
 	if exists {
-		return nil, &dberrors.QBError{
-			Code: dberrors.ErrAlreadyExists,
-			Op:   "iam.CreateTenant",
-			Err:  &IAMMessageError{Message: "tenant already exists: " + tenantID},
-			Context: map[string]interface{}{
-				"tenant_id": tenantID,
-			},
-		}
+		return nil, tenantAlreadyExistsError(tenantID)
 	}
 
 	// Initialize default settings if not provided
@@ -385,6 +380,13 @@ func (m *DefaultTenantManager) CreateTenant(ctx context.Context, opts CreateTena
 	if err := m.seedWithLeaderRetry(ctx, func(ctx context.Context) error {
 		return m.storage.CreateTenant(ctx, tenant)
 	}); err != nil {
+		// Another caller created this id between the check above and this
+		// create, and the store's create decided for it. The engine-side
+		// tenant is that caller's, so it is left in place.
+		var qe *dberrors.QBError
+		if errors.As(err, &qe) && qe.Code == dberrors.ErrAlreadyExists {
+			return nil, tenantAlreadyExistsError(tenantID)
+		}
 		// Roll back the engine-side tenant creation on BaaS storage failure.
 		rbCtx, cancel := rollbackContext(ctx)
 		defer cancel()
@@ -473,6 +475,19 @@ func (m *DefaultTenantManager) CreateTenant(ctx context.Context, opts CreateTena
 	}
 
 	return tenant, nil
+}
+
+// tenantAlreadyExistsError is the error CreateTenant returns when tenantID
+// is taken, whether its existence check or the stored create found it.
+func tenantAlreadyExistsError(tenantID string) error {
+	return &dberrors.QBError{
+		Code: dberrors.ErrAlreadyExists,
+		Op:   "iam.CreateTenant",
+		Err:  &IAMMessageError{Message: "tenant already exists: " + tenantID},
+		Context: map[string]interface{}{
+			"tenant_id": tenantID,
+		},
+	}
 }
 
 // rollbackCreate undoes every provisioning step CreateTenant took before a

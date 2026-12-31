@@ -172,3 +172,30 @@ type NonceTooShortError struct {
 func (e *NonceTooShortError) Error() string {
 	return fmt.Sprintf("data too short for nonce: expected at least %d bytes, got %d", e.Expected, e.Actual)
 }
+
+// InvalidBackupIDError reports a backup ID that is not a single safe name.
+type InvalidBackupIDError struct {
+	ID string
+}
+
+func (e *InvalidBackupIDError) Error() string {
+	return fmt.Sprintf("invalid backup ID %q: a backup ID is 1-128 letters, digits, '.', '_' or '-' and starts with a letter or digit", e.ID)
+}
+
+// InvalidBackupPrefixError reports a storage prefix that is not one or more safe names joined by '/'.
+type InvalidBackupPrefixError struct {
+	Prefix string
+}
+
+func (e *InvalidBackupPrefixError) Error() string {
+	return fmt.Sprintf("invalid backup storage prefix %q: each '/'-separated part is 1-128 letters, digits, '.', '_' or '-' and starts with a letter or digit", e.Prefix)
+}
+
+// BackupPathError reports a backup path that resolves outside the storage base directory.
+type BackupPathError struct {
+	ID string
+}
+
+func (e *BackupPathError) Error() string {
+	return fmt.Sprintf("backup %q resolves outside the backup storage directory", e.ID)
+}

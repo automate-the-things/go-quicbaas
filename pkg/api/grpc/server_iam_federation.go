@@ -67,13 +67,11 @@ func (s *FederationServer) CreateProvider(ctx context.Context, req *iampb.Create
 	if req.ClientId == "" {
 		return nil, status.Error(codes.InvalidArgument, "client_id is required")
 	}
-	// The provisioning settings take roles:assign here as well as in the
-	// interceptor, so a transport that reaches this handler without the
-	// interceptor fails closed.
-	for _, p := range providerSettingsPermissions(req.GetAutoProvision(), req.GetAllowLinking(), req.GetDefaultRoles()) {
-		if err := requireCallerGrant(ctx, p.resource, p.action); err != nil {
-			return nil, err
-		}
+	// The settings that bind accounts take their further grants here as
+	// well as in the method table, so a server that serves this handler
+	// without the table's interceptor still decides them.
+	if err := requireCallerGrants(ctx, providerSettingsPermissions(req.GetAutoProvision(), req.GetAllowLinking(), req.GetDefaultRoles())); err != nil {
+		return nil, err
 	}
 
 	provider := convertProtoToExternalProvider(req)
@@ -128,6 +126,11 @@ func (s *FederationServer) UpdateProvider(ctx context.Context, req *iampb.Update
 	if req.ProviderId == "" {
 		return nil, status.Error(codes.InvalidArgument, "provider_id is required")
 	}
+	// As in CreateProvider: the settings that bind accounts take their
+	// further grants here as well as in the method table.
+	if err := requireCallerGrants(ctx, providerSettingsPermissions(req.GetAutoProvision(), req.GetAllowLinking(), req.GetDefaultRoles())); err != nil {
+		return nil, err
+	}
 
 	// Fetch existing provider to use as base for partial update
 	existing, err := s.federationManager.GetProvider(ctx, req.TenantId, req.ProviderId)
@@ -136,6 +139,10 @@ func (s *FederationServer) UpdateProvider(ctx context.Context, req *iampb.Update
 	}
 
 	provider := mergeProtoUpdateToExternalProvider(req, existing)
+
+	if err := s.requireProviderRebindGrant(ctx, existing, provider); err != nil {
+		return nil, err
+	}
 
 	// On a link-enabled provider the identity source decides which accounts
 	// can be linked. Changing it needs the linking permission, which the

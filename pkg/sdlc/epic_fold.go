@@ -16,6 +16,8 @@ package sdlc
 import (
 	"context"
 	"fmt"
+	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -122,6 +124,97 @@ func FoldMemberPR(ctx context.Context, forge ForgeBackend, repo RepoRef, epic Fo
 	}
 	result.Folded = true
 	return result, nil
+}
+
+// FoldEpicMembers is the fold pass of one epic pull request (SF-TR-01,
+// SF-TR-03): it lists the repository's open pull requests, finds every
+// member pull request beside the epic's, and folds each into the epic branch
+// with FoldMemberPR, so each found member is merged, pointed at the epic pull
+// request and closed in this one pass.
+//
+// A member pull request is an open pull request of the same repository, other
+// than the epic's, whose head is a member issue's branch (`issue/<n>` or
+// `issue/<n>-<slug>`) or whose body closes a member issue. A fork's pull
+// request is never a member: the fold cannot merge a branch it does not own.
+// Members fold in pull request number order. A member whose merge is refused
+// (a conflict wakes a fix lane, SF-TR-04) keeps its result and the pass goes
+// on to the next; a forge or merger error stops the pass and returns the
+// results so far with it.
+func FoldEpicMembers(ctx context.Context, forge ForgeBackend, repo RepoRef, epic ForgePullRequest, members []IssueRef, merger foldMerger) ([]FoldResult, error) {
+	if forge == nil {
+		return nil, &InvalidInputError{Field: "forge", Message: "a fold needs a forge"}
+	}
+	if epic.HeadRef == "" || !isEpicPull(repo, epic.HeadRef, epic) {
+		return nil, &InvalidInputError{Field: "epic", Message: fmt.Sprintf("pull request #%d is not an open pull request from a branch of %s/%s", epic.Number, repo.Owner, repo.Repo)}
+	}
+	wanted := map[int]bool{}
+	for _, m := range members {
+		if m.Number > 0 {
+			wanted[m.Number] = true
+		}
+	}
+	if len(wanted) == 0 {
+		return nil, nil
+	}
+	pulls, err := forge.ListOpenPullRequests(ctx, repo)
+	if err != nil {
+		return nil, err
+	}
+	var found []int
+	for _, pr := range pulls {
+		if isMemberPull(repo, epic, pr, wanted) {
+			found = append(found, pr.Number)
+		}
+	}
+	sort.Ints(found)
+	results := make([]FoldResult, 0, len(found))
+	for _, number := range found {
+		result, err := FoldMemberPR(ctx, forge, repo, epic, number, merger)
+		if err != nil {
+			return results, err
+		}
+		results = append(results, *result)
+	}
+	return results, nil
+}
+
+// isMemberPull reports whether pr is a member pull request of the epic: an
+// open pull request of the epic's repository, not the epic's own, whose head
+// is a wanted member's issue branch or whose body closes a wanted member.
+func isMemberPull(repo RepoRef, epic ForgePullRequest, pr ForgePullRequest, wanted map[int]bool) bool {
+	if pr.Number == epic.Number || pr.Merged || !strings.EqualFold(pr.State, "open") {
+		return false
+	}
+	if pr.HeadRef == "" || pr.HeadRef == epic.HeadRef {
+		return false
+	}
+	if !strings.EqualFold(pr.HeadRepo.Owner, repo.Owner) || !strings.EqualFold(pr.HeadRepo.Repo, repo.Repo) {
+		return false
+	}
+	if n, ok := issueBranchNumber(pr.HeadRef); ok && wanted[n] {
+		return true
+	}
+	for _, n := range ClosingIssueNumbers(repo, "", pr.Body) {
+		if wanted[n] {
+			return true
+		}
+	}
+	return false
+}
+
+// issueBranchNumber reads the issue number from a branch named `issue/<n>`
+// or `issue/<n>-<slug>`.
+func issueBranchNumber(branch string) (int, bool) {
+	rest, ok := strings.CutPrefix(branch, "issue/")
+	if !ok {
+		return 0, false
+	}
+	digits, _, _ := strings.Cut(rest, "-")
+	n, err := strconv.Atoi(digits)
+	if err != nil || n <= 0 || strconv.Itoa(n) != digits {
+		return 0, false
+	}
+	return n, true
 }
 
 // foldPointer is the comment a folded member pull request is closed with.

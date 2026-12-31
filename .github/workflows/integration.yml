@@ -352,7 +352,7 @@ jobs:
           df -h
 
       - name: Checkout code
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
 
       # A pool runner's environment names LAN addresses and host names; mask them before any step can print one.
       - name: Mask the LAN addresses
@@ -361,7 +361,7 @@ jobs:
         run: scripts/ci-mask-lan.sh
 
       - name: Set up Go
-        uses: actions/setup-go@v6
+        uses: actions/setup-go@v7
         with:
           go-version: ${{ env.GO_VERSION }}
           cache: ${{ runner.environment != 'self-hosted' }}
@@ -384,7 +384,7 @@ jobs:
       # The service logs are the only evidence of a failed run, and the stack is gone before any later step.
       - name: Upload integration test results
         if: always()
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: integration-test-results
           path: |

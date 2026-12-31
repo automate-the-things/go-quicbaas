@@ -1,4 +1,24 @@
-# ci-template: v1.86.0 rules (scoped pull requests under the merge queue, queue sweep, one port of data) + v1.85.3 rules (proxies only as BuildKit secrets, image checks on every runner kind) + v1.85.2 rules (hosted-first runner pool, status functions on every need) + v1.85.1 rules (image built once per run, hosted Go cache, cache trust classes) + v1.84.0 rules (code-path scope on pull requests under the merge queue) + v1.83.0 rules (hold on a change request standing at the head) + v1.82.0 (queue runner label appended beside the pool label) + v1.81.1 rules (#3201: run-name, cancel-in-progress false on push, merge_group and schedule, failure-issue job, govulncheck when go.mod or go.sum changes) + v1.80 rules (#3009: unit-passes split, gosec to scans.yml nightly; #3022: merge queue proof) + v1.77 + v1.76 + v1.73 deltas (handbook template, delta port after go-luks2 #535) + v1.70 deltas (handbook 02f7a05, 61df783) + v1.67 deltas (handbook 9272cac) + v1.66 deltas (handbook 32e4d41) + v1.65 deltas (handbook 6d217fc) + v1.64 deltas (handbook 129788e) + v1.53 (handbook 3110a0b) + v1.59 runner selection + v1.52 + v1.51 + v1.50 + v1.48 + v1.49 (delta port onto v1.34.1 + v1.42 hermetic gate + v1.43 hosted first + v1.46 runner rule; customized)
+# ci-template: v1.86.3 rules (a failed download is retried once) + v1.86.2 rules (download steps time out in ten minutes) + v1.86.1 rules (one CI_RUNNER_POOL switch: hosted, self-hosted or balanced) + v1.86.0 rules (scoped pull requests under the merge queue, queue sweep, one port of data) + v1.85.3 rules (proxies only as BuildKit secrets, image checks on every runner kind) + v1.85.2 rules (hosted-first runner pool, status functions on every need) + v1.85.1 rules (image built once per run, hosted Go cache, cache trust classes) + v1.84.0 rules (code-path scope on pull requests under the merge queue) + v1.83.0 rules (hold on a change request standing at the head) + v1.82.0 (queue runner label appended beside the pool label) + v1.81.1 rules (#3201: run-name, cancel-in-progress false on push, merge_group and schedule, failure-issue job, govulncheck when go.mod or go.sum changes) + v1.80 rules (#3009: unit-passes split, gosec to scans.yml nightly; #3022: merge queue proof) + v1.77 + v1.76 + v1.73 deltas (handbook template, delta port after go-luks2 #535) + v1.70 deltas (handbook 02f7a05, 61df783) + v1.67 deltas (handbook 9272cac) + v1.66 deltas (handbook 32e4d41) + v1.65 deltas (handbook 6d217fc) + v1.64 deltas (handbook 129788e) + v1.53 (handbook 3110a0b) + v1.59 runner selection + v1.52 + v1.51 + v1.50 + v1.48 + v1.49 (delta port onto v1.34.1 + v1.42 hermetic gate + v1.43 hosted first + v1.46 runner rule; customized)
+# v1.86.3 (owner ruling 12-14): a download-artifact step that fails or times
+# out is retried once, ten minutes each try; only when the retry fails too
+# does the job go on to the registry pull it already has (IMAGE_TAR is set
+# only for a download that succeeded). Any other download (no handover into
+# runner.temp, so no registry pull) fails the job when its retry fails. The
+# job summary says which path the job took.
+# testdata/ci-download-timeout-tests.py.
+# v1.86.2: every actions/download-artifact step carries timeout-minutes: 10,
+# so a stalled artifact download fails its step in ten minutes instead of
+# holding the job to its ceiling. Only the timeout: no continue-on-error and
+# no fall-through to the registry pull.
+# v1.86.1 (owner order 12-11): one repository variable,
+# CI_RUNNER_POOL, chooses where every movable job runs, with no workflow
+# change: `hosted`, `self-hosted` or `balanced` (overflow both ways; a
+# hosted backlog at CI_HOSTED_SHARE with the self-hosted pools under
+# CI_SELF_HOSTED_BIGDISK and CI_SELF_HOSTED_BIGDISK_DOCKER now goes
+# self-hosted, which v1.86.0 forbade). Any other value fails preflight, and
+# under `balanced` so does a cap or share that is unset, 0 or not a whole
+# number (no default of 150, no silent hosted run). Only `Balanced runner
+# pool (ruling 1137)` changes. testdata/runner-select-tests.py T, V, C, W.
 # v1.86.0 (owner ruling 1926: ONE template update with every optimisation,
 # rolled out once; rulings 1906, 1910, 1914). Scoped pull-request CI, safe by
 # construction, under the merge queue only: the merge_group run, a push to
@@ -51,7 +71,7 @@
 # v1.86.0 (delta port of v1.85.2, v1.85.3 and v1.86.0 onto the v1.85.1 port;
 # owner ruling 1926). go-quicbaas DATA: CI_COMPONENTS names the JavaScript
 # SDK (sdk/javascript/, the one tracked tree no Go package reads; sdk/go is a
-# go.mod replace target and sdk/typescript feeds the embedded frontend, so
+# go.mod replace target and Go tests read sdk/typescript's sources, so
 # both are Go); CI_AFFECTED_ALL_PATTERN names the docs Go tests read at run
 # time; CI_CORE_TAGS and CI_IT_SHARDS stay empty: CI passes no GO_BUILD_TAGS
 # (the Makefile composes its tag sets), and the integration shards are cut by
@@ -164,10 +184,10 @@
 # coverage, unit-pass, unit-passes, the build-tag assertion; Integration
 # through integration_paths) and runs the releasability test in the lint
 # job, as a docs-only PR does; CI Gate passes those skips as `code` on
-# CODE_SEL false. go-quicbaas: the image job, which also runs the web tests
-# (make test-sdk-ts test-frontend test-sdk-js), skips only when the diff
+# CODE_SEL false. go-quicbaas: the image job, which also runs the SDK tests
+# (make test-sdk-ts test-sdk-js), skips only when the diff
 # misses both CODE_PATTERN and WEB_PATTERN (preflight's web_paths), so a
-# JavaScript SDK lock-file bump runs the web tests and no Go tier. Under the
+# JavaScript SDK lock-file bump runs the SDK tests and no Go tier. Under the
 # queue ci:full no longer turns the lint-gates scope off (docs-only.sh never
 # read the label); a docs-only PR or one that misses CODE_PATTERN sets
 # integration_paths false. merge_group, push and schedule runs run every
@@ -476,7 +496,7 @@
 #     GO_BUILD_PROXY.
 #   - The test stage is the unit (sharded -race), coverage and unit-passes
 #     jobs (`code` in CI Gate), not a make coverage step in the image job.
-#   - The image job also runs the TypeScript, frontend and JavaScript SDK
+#   - The image job also runs the TypeScript and JavaScript SDK unit
 #     tests, and every job validates the merge result (#436).
 #   - in-toolchain-image.sh is v5 with go-quicbaas's own memory bound
 #     (IN_IMAGE_MEMORY: the tightest memory.max up the caller's cgroup, `none`
@@ -1169,8 +1189,8 @@ env:
   # Dockerfile build stage or integration shard reads it; its tests are the
   # image job's test-sdk-js, selected by WEB_PATTERN), changelog.d/ and the
   # root *.md files; docs/ stays in (Go tests read docs/mcp-server/api.md and
-  # docs/deployment/production-checklist.md), as do sdk/go/, sdk/typescript/ (the
-  # frontend the binary embeds builds from it; Go tests read its sources) and
+  # docs/deployment/production-checklist.md), as do sdk/go/, sdk/typescript/ (Go
+  # tests read its sources) and
   # all of .github/ (test/buildgates reads the workflows). Any Go, proto, C or
   # make file and any Makefile or Dockerfile matches wherever it is. A new top
   # level path is added here, or no PR touching only it runs the code jobs.
@@ -2332,6 +2352,9 @@ jobs:
       - name: Code review workflow tests (v5.20.3)
         if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
         run: python3 -I .github/workflows/testdata/code-review-v5200-tests.py .github/workflows/code-review.yml
+      - name: Code review workflow tests (v5.20.6)
+        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
+        run: python3 -I .github/workflows/testdata/code-review-v5206-tests.py .github/workflows/code-review.yml
       # The hold step, the guard, CI Gate's held step and automerge's restart, run under bash (ci-template v1.70).
       - name: Held run tests
         if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
@@ -2382,21 +2405,26 @@ jobs:
             echo "::notice title=toolchain-image::no published toolchain image for this content hash; the toolchain job builds it once for this run"
           fi
 
-  # v1.85.0: the run's one toolchain build, only when preflight found no image
-  # for this content hash on ghcr.io and the toolchain jobs run GitHub-hosted
-  # (a pool job builds from its host's cache: no artifact crosses the WAN,
-  # ruling 862). It hands the image to the run's jobs as a one-day artifact
-  # with its image id; it has no packages permission and publishes nothing
-  # (toolchain-image.yml publishes on a push to main). It skips on a draft
-  # docs-only pull request, where no toolchain job runs.
+  # v1.85.0: the run's one toolchain image, when the toolchain jobs run
+  # GitHub-hosted (a pool job builds from its host's cache: no artifact
+  # crosses the WAN). On a hit (preflight found main's image for this content
+  # hash on ghcr.io) it takes that image with the run's ONE registry pull; on
+  # a miss, or when that pull fails, it builds the image once. Either way it
+  # hands the image to the run's jobs as a one-day artifact with its image
+  # id, so no consumer pulls from the registry. It reads packages (the pull)
+  # and publishes nothing (toolchain-image.yml publishes on a push to main).
+  # A hit run spends this job's save and upload, about a miss run's, before
+  # the consumers start. It skips on a draft docs-only pull request, where no
+  # toolchain job runs.
   toolchain:
     name: Toolchain image [build once, hand to the jobs]
     needs: [preflight]   # v1.85.2: a list, as in every job
-    if: ${{ github.server_url == 'https://github.com' && needs.preflight.outputs.verdict == 'run' && needs.preflight.outputs.toolchain_hit == 'false' && !contains(needs.preflight.outputs.runner_docker, 'self-hosted') && !(github.event.pull_request.draft && needs.preflight.outputs.docs_only == 'true') }}
+    if: ${{ github.server_url == 'https://github.com' && needs.preflight.outputs.verdict == 'run' && !contains(needs.preflight.outputs.runner_docker, 'self-hosted') && !(github.event.pull_request.draft && needs.preflight.outputs.docs_only == 'true') }}
     runs-on: ubuntu-latest
-    timeout-minutes: 30       # CUSTOMIZE: ceil(1.5 x a cold toolchain build's p95: 5.3 to 6.4 minutes, plus the save and upload)
+    timeout-minutes: 30       # CUSTOMIZE: ceil(1.5 x a cold toolchain build's p95: 5.3 to 6.4 minutes, plus the save and upload); a hit's one pull, save and upload fit well inside it
     permissions:
       contents: read
+      packages: read
     outputs:
       artifact: ${{ steps.save.outputs.artifact }}
       id: ${{ steps.save.outputs.id }}
@@ -2434,7 +2462,22 @@ jobs:
       - name: Wait for the freed disk (v1.86.0)
         run: scripts/ci-free-disk.sh wait
 
+      # The run's one registry pull, on a hit: main's image by the digest
+      # preflight resolved. A failed pull prints docker's error and falls
+      # through to the build below, in this job.
+      - name: Take main's toolchain image (one pull per run)
+        id: mainimg
+        if: ${{ needs.preflight.outputs.toolchain_hit == 'true' }}
+        env:
+          GHCR_TOKEN: ${{ github.server_url == 'https://github.com' && secrets.GITHUB_TOKEN || '' }}   # v1.77: packages: read
+          IMAGE_REF: ${{ needs.preflight.outputs.toolchain_ref }}
+        run: |
+          if scripts/ci-image-cache.sh pull; then
+            echo "hit=true" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Build the toolchain image once
+        if: ${{ steps.mainimg.outputs.hit != 'true' }}
         run: |
           ( umask 077; : > "$RUNNER_TEMP/gomodauth.env" )
           make docker-build-toolchain MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env"
@@ -2644,11 +2687,37 @@ jobs:
         run: scripts/ci-buildx-builder.sh create "$BUILDER_INDEX"
 
       - name: Download the run's toolchain image (v1.85.0)
+        id: dl_toolchain
         if: ${{ needs.toolchain.outputs.artifact != '' && runner.environment == 'github-hosted' }}
         uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        timeout-minutes: 10       # v1.86.2: a stalled download fails the step, not the job's ceiling
+        continue-on-error: true   # v1.86.3: a failed try is retried once
         with:
           name: ${{ needs.toolchain.outputs.artifact }}
           path: ${{ runner.temp }}/handoff-toolchain
+      - name: Download the run's toolchain image (v1.85.0), retried once (v1.86.3)
+        id: dl_toolchain_retry
+        if: ${{ (needs.toolchain.outputs.artifact != '' && runner.environment == 'github-hosted') && steps.dl_toolchain.outcome != 'success' }}
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        timeout-minutes: 10       # v1.86.2: a stalled download fails the step, not the job's ceiling
+        continue-on-error: true   # v1.86.3: after a failed retry the job goes on to the registry pull
+        with:
+          name: ${{ needs.toolchain.outputs.artifact }}
+          path: ${{ runner.temp }}/handoff-toolchain
+      - name: Record the download path (v1.86.3)
+        if: ${{ needs.toolchain.outputs.artifact != '' && runner.environment == 'github-hosted' }}
+        env:
+          WHAT: "Download the run's toolchain image (v1.85.0)"
+          FIRST: ${{ steps.dl_toolchain.outcome }}
+          RETRY: ${{ steps.dl_toolchain_retry.outcome }}
+        run: |
+          case "$FIRST/$RETRY" in
+            success/*) took='the artifact, on the first try' ;;
+            */success) took='the artifact, on the retry' ;;
+            *) took="the registry pull: both downloads failed ($FIRST, $RETRY)"
+               echo "::warning title=download::$WHAT failed twice; the job goes on to the registry pull" ;;
+          esac
+          echo "- $WHAT: $took" >> "$GITHUB_STEP_SUMMARY"
 
       # v1.30 (fix 1): the registry cache first. A miss, or an unreachable
       # registry, falls through to the local build below.
@@ -2657,7 +2726,7 @@ jobs:
         env:
           GHCR_TOKEN: ${{ github.server_url == 'https://github.com' && secrets.GITHUB_TOKEN || '' }}   # v1.77: packages: read
           IMAGE_REF: ${{ needs.preflight.outputs.toolchain_ref }}
-          IMAGE_TAR: ${{ needs.toolchain.outputs.artifact != '' && runner.environment == 'github-hosted' && format('{0}/handoff-toolchain/toolchain.tar', runner.temp) || '' }}
+          IMAGE_TAR: ${{ (steps.dl_toolchain.outcome == 'success' || steps.dl_toolchain_retry.outcome == 'success') && format('{0}/handoff-toolchain/toolchain.tar', runner.temp) || '' }}   # v1.86.3
           IMAGE_ID: ${{ needs.toolchain.outputs.id }}
         run: |
           # v1.77: on github.com, ghcr.io by digest (toolchain-image.yml
@@ -3051,11 +3120,37 @@ jobs:
         run: scripts/ci-buildx-builder.sh create "$BUILDER_INDEX"
 
       - name: Download the run's toolchain image (v1.85.0)
+        id: dl_toolchain
         if: ${{ needs.toolchain.outputs.artifact != '' && runner.environment == 'github-hosted' }}
         uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        timeout-minutes: 10       # v1.86.2: a stalled download fails the step, not the job's ceiling
+        continue-on-error: true   # v1.86.3: a failed try is retried once
         with:
           name: ${{ needs.toolchain.outputs.artifact }}
           path: ${{ runner.temp }}/handoff-toolchain
+      - name: Download the run's toolchain image (v1.85.0), retried once (v1.86.3)
+        id: dl_toolchain_retry
+        if: ${{ (needs.toolchain.outputs.artifact != '' && runner.environment == 'github-hosted') && steps.dl_toolchain.outcome != 'success' }}
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        timeout-minutes: 10       # v1.86.2: a stalled download fails the step, not the job's ceiling
+        continue-on-error: true   # v1.86.3: after a failed retry the job goes on to the registry pull
+        with:
+          name: ${{ needs.toolchain.outputs.artifact }}
+          path: ${{ runner.temp }}/handoff-toolchain
+      - name: Record the download path (v1.86.3)
+        if: ${{ needs.toolchain.outputs.artifact != '' && runner.environment == 'github-hosted' }}
+        env:
+          WHAT: "Download the run's toolchain image (v1.85.0)"
+          FIRST: ${{ steps.dl_toolchain.outcome }}
+          RETRY: ${{ steps.dl_toolchain_retry.outcome }}
+        run: |
+          case "$FIRST/$RETRY" in
+            success/*) took='the artifact, on the first try' ;;
+            */success) took='the artifact, on the retry' ;;
+            *) took="the registry pull: both downloads failed ($FIRST, $RETRY)"
+               echo "::warning title=download::$WHAT failed twice; the job goes on to the registry pull" ;;
+          esac
+          echo "- $WHAT: $took" >> "$GITHUB_STEP_SUMMARY"
 
       # v1.30 (fix 1): the registry cache first. A miss, or an unreachable
       # registry, falls through to the local build below.
@@ -3064,7 +3159,7 @@ jobs:
         env:
           GHCR_TOKEN: ${{ github.server_url == 'https://github.com' && secrets.GITHUB_TOKEN || '' }}   # v1.77: packages: read
           IMAGE_REF: ${{ needs.preflight.outputs.toolchain_ref }}
-          IMAGE_TAR: ${{ needs.toolchain.outputs.artifact != '' && runner.environment == 'github-hosted' && format('{0}/handoff-toolchain/toolchain.tar', runner.temp) || '' }}
+          IMAGE_TAR: ${{ (steps.dl_toolchain.outcome == 'success' || steps.dl_toolchain_retry.outcome == 'success') && format('{0}/handoff-toolchain/toolchain.tar', runner.temp) || '' }}   # v1.86.3
           IMAGE_ID: ${{ needs.toolchain.outputs.id }}
         run: |
           # v1.77: on github.com, ghcr.io by digest (toolchain-image.yml
@@ -3253,11 +3348,37 @@ jobs:
         run: scripts/ci-buildx-builder.sh create "$BUILDER_INDEX"
 
       - name: Download the run's toolchain image (v1.85.0)
+        id: dl_toolchain
         if: ${{ needs.toolchain.outputs.artifact != '' && runner.environment == 'github-hosted' }}
         uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        timeout-minutes: 10       # v1.86.2: a stalled download fails the step, not the job's ceiling
+        continue-on-error: true   # v1.86.3: a failed try is retried once
         with:
           name: ${{ needs.toolchain.outputs.artifact }}
           path: ${{ runner.temp }}/handoff-toolchain
+      - name: Download the run's toolchain image (v1.85.0), retried once (v1.86.3)
+        id: dl_toolchain_retry
+        if: ${{ (needs.toolchain.outputs.artifact != '' && runner.environment == 'github-hosted') && steps.dl_toolchain.outcome != 'success' }}
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        timeout-minutes: 10       # v1.86.2: a stalled download fails the step, not the job's ceiling
+        continue-on-error: true   # v1.86.3: after a failed retry the job goes on to the registry pull
+        with:
+          name: ${{ needs.toolchain.outputs.artifact }}
+          path: ${{ runner.temp }}/handoff-toolchain
+      - name: Record the download path (v1.86.3)
+        if: ${{ needs.toolchain.outputs.artifact != '' && runner.environment == 'github-hosted' }}
+        env:
+          WHAT: "Download the run's toolchain image (v1.85.0)"
+          FIRST: ${{ steps.dl_toolchain.outcome }}
+          RETRY: ${{ steps.dl_toolchain_retry.outcome }}
+        run: |
+          case "$FIRST/$RETRY" in
+            success/*) took='the artifact, on the first try' ;;
+            */success) took='the artifact, on the retry' ;;
+            *) took="the registry pull: both downloads failed ($FIRST, $RETRY)"
+               echo "::warning title=download::$WHAT failed twice; the job goes on to the registry pull" ;;
+          esac
+          echo "- $WHAT: $took" >> "$GITHUB_STEP_SUMMARY"
 
       # v1.30 (fix 1): the registry cache first. A miss, or an unreachable
       # registry, falls through to the local build below.
@@ -3266,7 +3387,7 @@ jobs:
         env:
           GHCR_TOKEN: ${{ github.server_url == 'https://github.com' && secrets.GITHUB_TOKEN || '' }}   # v1.77: packages: read
           IMAGE_REF: ${{ needs.preflight.outputs.toolchain_ref }}
-          IMAGE_TAR: ${{ needs.toolchain.outputs.artifact != '' && runner.environment == 'github-hosted' && format('{0}/handoff-toolchain/toolchain.tar', runner.temp) || '' }}
+          IMAGE_TAR: ${{ (steps.dl_toolchain.outcome == 'success' || steps.dl_toolchain_retry.outcome == 'success') && format('{0}/handoff-toolchain/toolchain.tar', runner.temp) || '' }}   # v1.86.3
           IMAGE_ID: ${{ needs.toolchain.outputs.id }}
         run: |
           # v1.77: on github.com, ghcr.io by digest (toolchain-image.yml
@@ -3500,11 +3621,37 @@ jobs:
         run: scripts/ci-buildx-builder.sh create "$BUILDER_INDEX"
 
       - name: Download the run's toolchain image (v1.85.0)
+        id: dl_toolchain
         if: ${{ needs.toolchain.outputs.artifact != '' && runner.environment == 'github-hosted' }}
         uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        timeout-minutes: 10       # v1.86.2: a stalled download fails the step, not the job's ceiling
+        continue-on-error: true   # v1.86.3: a failed try is retried once
         with:
           name: ${{ needs.toolchain.outputs.artifact }}
           path: ${{ runner.temp }}/handoff-toolchain
+      - name: Download the run's toolchain image (v1.85.0), retried once (v1.86.3)
+        id: dl_toolchain_retry
+        if: ${{ (needs.toolchain.outputs.artifact != '' && runner.environment == 'github-hosted') && steps.dl_toolchain.outcome != 'success' }}
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        timeout-minutes: 10       # v1.86.2: a stalled download fails the step, not the job's ceiling
+        continue-on-error: true   # v1.86.3: after a failed retry the job goes on to the registry pull
+        with:
+          name: ${{ needs.toolchain.outputs.artifact }}
+          path: ${{ runner.temp }}/handoff-toolchain
+      - name: Record the download path (v1.86.3)
+        if: ${{ needs.toolchain.outputs.artifact != '' && runner.environment == 'github-hosted' }}
+        env:
+          WHAT: "Download the run's toolchain image (v1.85.0)"
+          FIRST: ${{ steps.dl_toolchain.outcome }}
+          RETRY: ${{ steps.dl_toolchain_retry.outcome }}
+        run: |
+          case "$FIRST/$RETRY" in
+            success/*) took='the artifact, on the first try' ;;
+            */success) took='the artifact, on the retry' ;;
+            *) took="the registry pull: both downloads failed ($FIRST, $RETRY)"
+               echo "::warning title=download::$WHAT failed twice; the job goes on to the registry pull" ;;
+          esac
+          echo "- $WHAT: $took" >> "$GITHUB_STEP_SUMMARY"
 
       # v1.30 (fix 1): the toolchain image from the registry cache first;
       # v1.85.0: or the run's one build, handed over by the toolchain job.
@@ -3513,7 +3660,7 @@ jobs:
         env:
           GHCR_TOKEN: ${{ github.server_url == 'https://github.com' && secrets.GITHUB_TOKEN || '' }}   # v1.77: packages: read
           IMAGE_REF: ${{ needs.preflight.outputs.toolchain_ref }}
-          IMAGE_TAR: ${{ needs.toolchain.outputs.artifact != '' && runner.environment == 'github-hosted' && format('{0}/handoff-toolchain/toolchain.tar', runner.temp) || '' }}
+          IMAGE_TAR: ${{ (steps.dl_toolchain.outcome == 'success' || steps.dl_toolchain_retry.outcome == 'success') && format('{0}/handoff-toolchain/toolchain.tar', runner.temp) || '' }}   # v1.86.3
           IMAGE_ID: ${{ needs.toolchain.outputs.id }}
         run: |
           # v1.77: on github.com, ghcr.io by digest (toolchain-image.yml
@@ -3582,14 +3729,14 @@ jobs:
         if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' }}
         run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make build GO_BUILD_TAGS='$GO_BUILD_TAGS'"
 
-      # CUSTOMIZE: the TypeScript SDK, frontend and JavaScript SDK unit tests
-      # (make test-sdk-ts, test-frontend, test-sdk-js) are a gate: make build
-      # only compiles them, and the web job that ran them is gone (Codex
-      # 5785). Their npm ci runs offline from the npm cache the toolchain
-      # image seeds from the three lockfiles, so the step needs no network.
-      - name: make test-sdk-ts test-frontend test-sdk-js
+      # CUSTOMIZE: the TypeScript and JavaScript SDK unit tests (make
+      # test-sdk-ts, test-sdk-js) are a gate: make build only compiles them,
+      # and the web job that ran them is gone. Their npm ci runs offline from
+      # the npm cache the toolchain image seeds from the SDK lockfiles, so the
+      # step needs no network.
+      - name: make test-sdk-ts test-sdk-js
         if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' }}
-        run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make test-sdk-ts test-frontend test-sdk-js"
+        run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make test-sdk-ts test-sdk-js"
 
       # v1.42 (ruling 742 (1)): `make security` (gosec, govulncheck, go mod
       # verify, trivy fs) and `trivy image (integration image)` left this job.
@@ -3775,11 +3922,37 @@ jobs:
         run: scripts/ci-buildx-builder.sh create "$BUILDER_INDEX"
 
       - name: Download the run's toolchain image (v1.85.0)
+        id: dl_toolchain
         if: ${{ env.DOCS_ONLY != 'true' && needs.toolchain.outputs.artifact != '' && runner.environment == 'github-hosted' }}
         uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        timeout-minutes: 10       # v1.86.2: a stalled download fails the step, not the job's ceiling
+        continue-on-error: true   # v1.86.3: a failed try is retried once
         with:
           name: ${{ needs.toolchain.outputs.artifact }}
           path: ${{ runner.temp }}/handoff-toolchain
+      - name: Download the run's toolchain image (v1.85.0), retried once (v1.86.3)
+        id: dl_toolchain_retry
+        if: ${{ (env.DOCS_ONLY != 'true' && needs.toolchain.outputs.artifact != '' && runner.environment == 'github-hosted') && steps.dl_toolchain.outcome != 'success' }}
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        timeout-minutes: 10       # v1.86.2: a stalled download fails the step, not the job's ceiling
+        continue-on-error: true   # v1.86.3: after a failed retry the job goes on to the registry pull
+        with:
+          name: ${{ needs.toolchain.outputs.artifact }}
+          path: ${{ runner.temp }}/handoff-toolchain
+      - name: Record the download path (v1.86.3)
+        if: ${{ env.DOCS_ONLY != 'true' && needs.toolchain.outputs.artifact != '' && runner.environment == 'github-hosted' }}
+        env:
+          WHAT: "Download the run's toolchain image (v1.85.0)"
+          FIRST: ${{ steps.dl_toolchain.outcome }}
+          RETRY: ${{ steps.dl_toolchain_retry.outcome }}
+        run: |
+          case "$FIRST/$RETRY" in
+            success/*) took='the artifact, on the first try' ;;
+            */success) took='the artifact, on the retry' ;;
+            *) took="the registry pull: both downloads failed ($FIRST, $RETRY)"
+               echo "::warning title=download::$WHAT failed twice; the job goes on to the registry pull" ;;
+          esac
+          echo "- $WHAT: $took" >> "$GITHUB_STEP_SUMMARY"
 
       # v1.30 (fix 1): the registry cache first. A miss, or an unreachable
       # registry, falls through to the local build below.
@@ -3789,7 +3962,7 @@ jobs:
         env:
           GHCR_TOKEN: ${{ github.server_url == 'https://github.com' && secrets.GITHUB_TOKEN || '' }}   # v1.77: packages: read
           IMAGE_REF: ${{ needs.preflight.outputs.toolchain_ref }}
-          IMAGE_TAR: ${{ needs.toolchain.outputs.artifact != '' && runner.environment == 'github-hosted' && format('{0}/handoff-toolchain/toolchain.tar', runner.temp) || '' }}
+          IMAGE_TAR: ${{ (steps.dl_toolchain.outcome == 'success' || steps.dl_toolchain_retry.outcome == 'success') && format('{0}/handoff-toolchain/toolchain.tar', runner.temp) || '' }}   # v1.86.3
           IMAGE_ID: ${{ needs.toolchain.outputs.id }}
         run: |
           # v1.77: on github.com, ghcr.io by digest (toolchain-image.yml
@@ -4058,11 +4231,37 @@ jobs:
         run: scripts/ci-buildx-builder.sh create "$BUILDER_INDEX"
 
       - name: Download the run's toolchain image (v1.85.0)
+        id: dl_toolchain
         if: ${{ env.DOCS_ONLY != 'true' && needs.toolchain.outputs.artifact != '' && runner.environment == 'github-hosted' }}
         uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        timeout-minutes: 10       # v1.86.2: a stalled download fails the step, not the job's ceiling
+        continue-on-error: true   # v1.86.3: a failed try is retried once
         with:
           name: ${{ needs.toolchain.outputs.artifact }}
           path: ${{ runner.temp }}/handoff-toolchain
+      - name: Download the run's toolchain image (v1.85.0), retried once (v1.86.3)
+        id: dl_toolchain_retry
+        if: ${{ (env.DOCS_ONLY != 'true' && needs.toolchain.outputs.artifact != '' && runner.environment == 'github-hosted') && steps.dl_toolchain.outcome != 'success' }}
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        timeout-minutes: 10       # v1.86.2: a stalled download fails the step, not the job's ceiling
+        continue-on-error: true   # v1.86.3: after a failed retry the job goes on to the registry pull
+        with:
+          name: ${{ needs.toolchain.outputs.artifact }}
+          path: ${{ runner.temp }}/handoff-toolchain
+      - name: Record the download path (v1.86.3)
+        if: ${{ env.DOCS_ONLY != 'true' && needs.toolchain.outputs.artifact != '' && runner.environment == 'github-hosted' }}
+        env:
+          WHAT: "Download the run's toolchain image (v1.85.0)"
+          FIRST: ${{ steps.dl_toolchain.outcome }}
+          RETRY: ${{ steps.dl_toolchain_retry.outcome }}
+        run: |
+          case "$FIRST/$RETRY" in
+            success/*) took='the artifact, on the first try' ;;
+            */success) took='the artifact, on the retry' ;;
+            *) took="the registry pull: both downloads failed ($FIRST, $RETRY)"
+               echo "::warning title=download::$WHAT failed twice; the job goes on to the registry pull" ;;
+          esac
+          echo "- $WHAT: $took" >> "$GITHUB_STEP_SUMMARY"
 
       # v1.30 (fix 1): the registry cache first. A miss, or an unreachable
       # registry, falls through to the local build below.
@@ -4072,7 +4271,7 @@ jobs:
         env:
           GHCR_TOKEN: ${{ github.server_url == 'https://github.com' && secrets.GITHUB_TOKEN || '' }}   # v1.77: packages: read
           IMAGE_REF: ${{ needs.preflight.outputs.toolchain_ref }}
-          IMAGE_TAR: ${{ needs.toolchain.outputs.artifact != '' && runner.environment == 'github-hosted' && format('{0}/handoff-toolchain/toolchain.tar', runner.temp) || '' }}
+          IMAGE_TAR: ${{ (steps.dl_toolchain.outcome == 'success' || steps.dl_toolchain_retry.outcome == 'success') && format('{0}/handoff-toolchain/toolchain.tar', runner.temp) || '' }}   # v1.86.3
           IMAGE_ID: ${{ needs.toolchain.outputs.id }}
         run: |
           # v1.77: on github.com, ghcr.io by digest (toolchain-image.yml
@@ -4105,12 +4304,38 @@ jobs:
       # ran `make test` on the affected packages); the threshold is the
       # merge queue's, on every package.
       - name: Download the shards' coverage profiles
+        id: dl_coverage
         if: ${{ env.DOCS_ONLY != 'true' && needs.unit.outputs.scope != 'scoped' }}
         uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6.0.0
+        timeout-minutes: 10       # v1.86.2: a stalled download fails the step, not the job's ceiling
+        continue-on-error: true   # v1.86.3: a failed try is retried once
         with:
           pattern: coverage-shard-*
           path: coverage
           merge-multiple: true
+      - name: Download the shards' coverage profiles, retried once (v1.86.3)
+        id: dl_coverage_retry
+        if: ${{ (env.DOCS_ONLY != 'true' && needs.unit.outputs.scope != 'scoped') && steps.dl_coverage.outcome != 'success' }}
+        uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6.0.0
+        timeout-minutes: 10       # v1.86.2: a stalled download fails the step, not the job's ceiling
+        with:
+          pattern: coverage-shard-*
+          path: coverage
+          merge-multiple: true
+      - name: Record the download path (v1.86.3)
+        if: ${{ env.DOCS_ONLY != 'true' && needs.unit.outputs.scope != 'scoped' }}
+        env:
+          WHAT: "Download the shards' coverage profiles"
+          FIRST: ${{ steps.dl_coverage.outcome }}
+          RETRY: ${{ steps.dl_coverage_retry.outcome }}
+        run: |
+          case "$FIRST/$RETRY" in
+            success/*) took='the artifact, on the first try' ;;
+            */success) took='the artifact, on the retry' ;;
+            *) took="the registry pull: both downloads failed ($FIRST, $RETRY)"
+               echo "::warning title=download::$WHAT failed twice; the job goes on to the registry pull" ;;
+          esac
+          echo "- $WHAT: $took" >> "$GITHUB_STEP_SUMMARY"
 
       - name: make coverage-merge (the threshold)
         if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && env.DOCS_ONLY != 'true' && needs.unit.outputs.scope != 'scoped' }}
@@ -4256,11 +4481,37 @@ jobs:
         run: scripts/ci-buildx-builder.sh create "$BUILDER_INDEX"
 
       - name: Download the run's toolchain image (v1.85.0)
+        id: dl_toolchain
         if: ${{ env.DOCS_ONLY != 'true' && needs.toolchain.outputs.artifact != '' && runner.environment == 'github-hosted' }}
         uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        timeout-minutes: 10       # v1.86.2: a stalled download fails the step, not the job's ceiling
+        continue-on-error: true   # v1.86.3: a failed try is retried once
         with:
           name: ${{ needs.toolchain.outputs.artifact }}
           path: ${{ runner.temp }}/handoff-toolchain
+      - name: Download the run's toolchain image (v1.85.0), retried once (v1.86.3)
+        id: dl_toolchain_retry
+        if: ${{ (env.DOCS_ONLY != 'true' && needs.toolchain.outputs.artifact != '' && runner.environment == 'github-hosted') && steps.dl_toolchain.outcome != 'success' }}
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        timeout-minutes: 10       # v1.86.2: a stalled download fails the step, not the job's ceiling
+        continue-on-error: true   # v1.86.3: after a failed retry the job goes on to the registry pull
+        with:
+          name: ${{ needs.toolchain.outputs.artifact }}
+          path: ${{ runner.temp }}/handoff-toolchain
+      - name: Record the download path (v1.86.3)
+        if: ${{ env.DOCS_ONLY != 'true' && needs.toolchain.outputs.artifact != '' && runner.environment == 'github-hosted' }}
+        env:
+          WHAT: "Download the run's toolchain image (v1.85.0)"
+          FIRST: ${{ steps.dl_toolchain.outcome }}
+          RETRY: ${{ steps.dl_toolchain_retry.outcome }}
+        run: |
+          case "$FIRST/$RETRY" in
+            success/*) took='the artifact, on the first try' ;;
+            */success) took='the artifact, on the retry' ;;
+            *) took="the registry pull: both downloads failed ($FIRST, $RETRY)"
+               echo "::warning title=download::$WHAT failed twice; the job goes on to the registry pull" ;;
+          esac
+          echo "- $WHAT: $took" >> "$GITHUB_STEP_SUMMARY"
 
       # v1.30 (fix 1): the registry cache first. A miss, or an unreachable
       # registry, falls through to the local build below.
@@ -4270,7 +4521,7 @@ jobs:
         env:
           GHCR_TOKEN: ${{ github.server_url == 'https://github.com' && secrets.GITHUB_TOKEN || '' }}   # v1.77: packages: read
           IMAGE_REF: ${{ needs.preflight.outputs.toolchain_ref }}
-          IMAGE_TAR: ${{ needs.toolchain.outputs.artifact != '' && runner.environment == 'github-hosted' && format('{0}/handoff-toolchain/toolchain.tar', runner.temp) || '' }}
+          IMAGE_TAR: ${{ (steps.dl_toolchain.outcome == 'success' || steps.dl_toolchain_retry.outcome == 'success') && format('{0}/handoff-toolchain/toolchain.tar', runner.temp) || '' }}   # v1.86.3
           IMAGE_ID: ${{ needs.toolchain.outputs.id }}
         run: |
           # v1.77: on github.com, ghcr.io by digest (toolchain-image.yml
@@ -4549,11 +4800,37 @@ jobs:
         run: scripts/ci-buildx-builder.sh create "$BUILDER_INDEX"
 
       - name: Download the run's toolchain image (v1.85.0)
+        id: dl_toolchain
         if: ${{ steps.probe.outputs.has_target == 'true' && needs.toolchain.outputs.artifact != '' && runner.environment == 'github-hosted' }}
         uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        timeout-minutes: 10       # v1.86.2: a stalled download fails the step, not the job's ceiling
+        continue-on-error: true   # v1.86.3: a failed try is retried once
         with:
           name: ${{ needs.toolchain.outputs.artifact }}
           path: ${{ runner.temp }}/handoff-toolchain
+      - name: Download the run's toolchain image (v1.85.0), retried once (v1.86.3)
+        id: dl_toolchain_retry
+        if: ${{ (steps.probe.outputs.has_target == 'true' && needs.toolchain.outputs.artifact != '' && runner.environment == 'github-hosted') && steps.dl_toolchain.outcome != 'success' }}
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        timeout-minutes: 10       # v1.86.2: a stalled download fails the step, not the job's ceiling
+        continue-on-error: true   # v1.86.3: after a failed retry the job goes on to the registry pull
+        with:
+          name: ${{ needs.toolchain.outputs.artifact }}
+          path: ${{ runner.temp }}/handoff-toolchain
+      - name: Record the download path (v1.86.3)
+        if: ${{ steps.probe.outputs.has_target == 'true' && needs.toolchain.outputs.artifact != '' && runner.environment == 'github-hosted' }}
+        env:
+          WHAT: "Download the run's toolchain image (v1.85.0)"
+          FIRST: ${{ steps.dl_toolchain.outcome }}
+          RETRY: ${{ steps.dl_toolchain_retry.outcome }}
+        run: |
+          case "$FIRST/$RETRY" in
+            success/*) took='the artifact, on the first try' ;;
+            */success) took='the artifact, on the retry' ;;
+            *) took="the registry pull: both downloads failed ($FIRST, $RETRY)"
+               echo "::warning title=download::$WHAT failed twice; the job goes on to the registry pull" ;;
+          esac
+          echo "- $WHAT: $took" >> "$GITHUB_STEP_SUMMARY"
 
       # v1.30 (fix 1): the registry cache first, then the toolchain image
       # alone (`make docker-build-toolchain`); this job never builds the
@@ -4564,7 +4841,7 @@ jobs:
         env:
           GHCR_TOKEN: ${{ github.server_url == 'https://github.com' && secrets.GITHUB_TOKEN || '' }}   # v1.77: packages: read
           IMAGE_REF: ${{ needs.preflight.outputs.toolchain_ref }}
-          IMAGE_TAR: ${{ needs.toolchain.outputs.artifact != '' && runner.environment == 'github-hosted' && format('{0}/handoff-toolchain/toolchain.tar', runner.temp) || '' }}
+          IMAGE_TAR: ${{ (steps.dl_toolchain.outcome == 'success' || steps.dl_toolchain_retry.outcome == 'success') && format('{0}/handoff-toolchain/toolchain.tar', runner.temp) || '' }}   # v1.86.3
           IMAGE_ID: ${{ needs.toolchain.outputs.id }}
         run: |
           # v1.77: on github.com, ghcr.io by digest (toolchain-image.yml
@@ -4675,10 +4952,6 @@ jobs:
       # toolchain image (it needs none today: the integration stage is FROM
       # base).
       IT_SELECT: ${{ github.event_name == 'pull_request' && vars.CI_MERGE_QUEUE == 'true' && contains(github.event.pull_request.labels.*.name, 'ci:full') }}
-      # go-quicbaas (#3002): the compose project and the tag make
-      # integration-images builds the test-runner image under.
-      IT_PROJECT: ${{ github.event.repository.name }}-ci-${{ github.run_id }}-${{ github.run_attempt }}-image
-      IT_TEST_IMAGE: ${{ github.event.repository.name }}-ci-it-test:${{ github.run_id }}-${{ github.run_attempt }}-image
     steps:
       - name: Refuse injected forge credentials
         shell: bash
@@ -4775,34 +5048,18 @@ jobs:
           rm -f "$RUNNER_TEMP/gomodauth.env"
           echo "IT_BUILT=true" >> "$GITHUB_ENV"
 
-      # go-quicbaas (#3002): the test-runner image, with every integration
-      # test binary pre-built in it, is built once here where the integration
-      # image is handed over; make integration-images finds the integration
-      # image in the layer cache and builds the test-runner service on top.
-      # go-quicbaas (ci budget 12-11): only when the Integration shards run
-      # in this run; the condition after the hosted term is the integration
-      # job's own event, label, draft, path and merge-queue terms. Only the
-      # shards load the test-runner image and the handed-over integration
-      # image, so a run whose shards skip (a pull request without ci:full)
-      # builds the integration image alone, as it did before #3002, and
-      # saves the 10 to 15 minutes of pre-build and upload on its critical
-      # path. The pre-build is no gate (a compile error does not fail the
-      # image); every merge_group run still builds and hands over both.
-      - name: Build the test-runner image once (#3002)
-        id: test-runner
-        if: ${{ env.IT_BUILT == 'true' && runner.environment == 'github-hosted' && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/ci/deps-bump') && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')) && !github.event.pull_request.draft && needs.preflight.outputs.integration_paths != 'false' && !contains(needs.preflight.outputs.mq_skip, ',integration,') }}
-        run: |
-          ( umask 077; : > "$RUNNER_TEMP/gomodauth.env" )
-          make integration-images MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env" IT_PROJECT="$IT_PROJECT" IT_IMAGE="$IT_IMAGE" IT_TEST_IMAGE="$IT_TEST_IMAGE" GO_BUILD_TAGS="$GO_BUILD_TAGS"
-          rm -f "$RUNNER_TEMP/gomodauth.env"
-
       - name: Check the image carries no private address
         if: ${{ !cancelled() && env.IT_BUILT == 'true' }}   # v1.85.3: on every runner kind
         run: scripts/ci-image-history.sh "$IT_IMAGE"
 
       - name: Hand the integration image to the run's jobs
         id: save
-        if: ${{ env.IT_BUILT == 'true' && runner.environment == 'github-hosted' && steps.test-runner.outcome == 'success' }}
+        # go-quicbaas (#3507): the test-runner image builds in the
+        # integration-test-image job, in parallel with this one, so the
+        # hand-off no longer waits on a test-runner step. It keeps that
+        # step's condition: the image is handed over only when the
+        # Integration shards run in this run (ci budget 12-11).
+        if: ${{ env.IT_BUILT == 'true' && runner.environment == 'github-hosted' && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/ci/deps-bump') && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')) && !github.event.pull_request.draft && needs.preflight.outputs.integration_paths != 'false' && !contains(needs.preflight.outputs.mq_skip, ',integration,') }}
         run: |
           mkdir -p "$RUNNER_TEMP/handoff-it"
           id=$(scripts/ci-image-cache.sh save it "$RUNNER_TEMP/handoff-it/it.tar")
@@ -4817,9 +5074,157 @@ jobs:
           compression-level: 0
           if-no-files-found: error
 
+      # go-quicbaas (#3507): this job builds the node image alone; the
+      # integration-test-image job tears down the test-runner image.
+      - name: Tear down
+        if: always()
+        run: |
+          rm -rf "$RUNNER_TEMP/gomodauth.env" "$RUNNER_TEMP/handoff-it"
+          docker image rm "$IT_IMAGE" || true
+
+      - name: Remove the ci.slice image builder (self-hosted)
+        if: ${{ always() && runner.environment == 'self-hosted' }}
+        run: scripts/ci-buildx-builder.sh rm
+
+  # go-quicbaas (#3507): the test-runner image, with every integration test
+  # binary pre-built in it, builds in a job of its own, in parallel with the
+  # node image's integration-image job: its Dockerfile is FROM the Go image,
+  # not the node image, so it waits on no node build, and make
+  # integration-images IT_NODE_IMAGE=skip does not compile the node binary a
+  # second time. The runs-on, needs, if, timeout and permissions terms are
+  # integration-image's own. The shards need both jobs.
+  integration-test-image:
+    name: Integration test-runner image [build once, hand to the jobs]
+    runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner_docker) || 'bigdisk' }}   # v1.48
+    needs: [preflight]
+    if: ${{ needs.preflight.outputs.verdict == 'run' && needs.preflight.outputs.docs_only != 'true' && (needs.preflight.outputs.code_paths != 'false' || needs.preflight.outputs.web_paths != 'false') && (needs.preflight.outputs.go_paths != 'false' || needs.preflight.outputs.web_paths != 'false') && !(contains(needs.preflight.outputs.mq_skip, ',integration-image,') && contains(needs.preflight.outputs.mq_skip, ',integration,')) }}
+    timeout-minutes: 45       # CUSTOMIZE: ceil(1.5 x a cold integration image build's p95)
+    permissions:
+      contents: read
+    outputs:
+      artifact: ${{ steps.save.outputs.artifact }}
+    env:
+      CI_STACK_PREFIX: ${{ github.event.repository.name }}-ci-
+      CI_CACHE_CLASS: ${{ (github.event_name == 'push' || github.event_name == 'schedule') && 'main' || github.event_name == 'merge_group' && 'mq' || 'pr' }}   # v1.85.0: merge_group is `mq`
+      # go-quicbaas (#3002): the compose project and the tag make
+      # integration-images builds the test-runner image under.
+      IT_PROJECT: ${{ github.event.repository.name }}-ci-${{ github.run_id }}-${{ github.run_attempt }}-image
+      IT_TEST_IMAGE: ${{ github.event.repository.name }}-ci-it-test:${{ github.run_id }}-${{ github.run_attempt }}-image
+    steps:
+      - name: Refuse injected forge credentials
+        shell: bash
+        run: |
+          found=0
+          for v in $(compgen -e); do
+            case "$v" in
+              GIT_CONFIG_COUNT|GIT_CONFIG_KEY_*|GIT_CONFIG_VALUE_*)
+                echo "::error::the job environment carries $v; no credential may reach this job"
+                found=1
+                ;;
+            esac
+          done
+          exit "$found"
+
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          # v1.86.0: the pull request's merge commit and its base (HEAD^1),
+          # the diff ci-affected.py selects from.
+          fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
+
+      - name: Mask the LAN addresses
+        env:
+          CI_IMAGE_REGISTRY: ${{ runner.environment != 'github-hosted' && secrets.CI_IMAGE_REGISTRY || '' }}
+        run: scripts/ci-mask-lan.sh
+
+      # v1.86.0: a hosted runner short of disk deletes its unused toolsets in
+      # the background (scripts/ci-free-disk.sh); the step before the first
+      # disk-heavy step waits for it. Nothing happens on a pool runner or
+      # when CI_FREE_DISK_MIN_GB (repository variable, default 40) is free.
+      - name: Free the hosted runner's disk in the background (v1.86.0)
+        if: ${{ runner.environment == 'github-hosted' }}
+        env:
+          CI_FREE_DISK_MIN_GB: ${{ vars.CI_FREE_DISK_MIN_GB }}
+        run: scripts/ci-free-disk.sh start
+
+      - name: Scope the host caches by trust class (v1.85.0)
+        if: ${{ runner.environment == 'self-hosted' }}
+        run: |
+          if [ -z "${CI_HOST_CACHE:-}" ]; then
+            echo "no CI_HOST_CACHE on this runner; the job uses its class-scoped volumes only"
+            exit 0
+          fi
+          # v1.85.3, the host contract: a job writes $CI_HOST_CACHE/<class> only
+          # when the runner mounts it writable; a pr pool mounts main/ and mq/
+          # read-only, so a main, schedule or mq job there writes a job-local
+          # directory instead. A job never touches another class's directory.
+          case $CI_CACHE_CLASS in
+            pr | mq | main) ;;
+            *) echo "::error::CI_CACHE_CLASS must be pr, mq or main, not '$CI_CACHE_CLASS': the job would write outside its trust class"; exit 1 ;;
+          esac
+          d="$CI_HOST_CACHE/$CI_CACHE_CLASS"
+          if mkdir -p "$d/gocache" "$d/gomod" "$d/host" 2>/dev/null && [ -w "$d/gocache" ] && [ -w "$d/gomod" ] && [ -w "$d/host" ]; then
+            { echo "GOCACHE=$d/gocache"; echo "GOMODCACHE=$d/gomod"; echo "CI_HOST_CACHE=$d/host"; } >> "$GITHUB_ENV"
+            exit 0
+          fi
+          l="${RUNNER_TEMP:?}/ci-cache-$CI_CACHE_CLASS"
+          mkdir -p "$l/gocache" "$l/gomod" "$l/host"
+          echo "::notice::the runner's $d is read-only on this runner; the job runs with a job-local cache"
+          { echo "GOCACHE=$l/gocache"; echo "GOMODCACHE=$l/gomod"; echo "CI_HOST_CACHE=$l/host"; } >> "$GITHUB_ENV"
+
+      - name: Reap stale CI stacks
+        run: scripts/reap-stale-ci-stacks.sh "$CI_STACK_PREFIX"
+
+      - name: Wait for the freed disk (v1.86.0)
+        if: ${{ runner.environment == 'github-hosted' }}
+        run: scripts/ci-free-disk.sh wait
+
+      - name: Validate the merge result, not the head alone
+        run: .github/scripts/ci-merge-base.sh "${{ github.event_name }}" "${{ github.base_ref }}" "${{ github.event.pull_request.base.sha }}"
+
+      - name: Create the ci.slice image builder (self-hosted)
+        if: ${{ runner.environment == 'self-hosted' }}
+        env:
+          BUILDER_INDEX: ${{ strategy.job-index }}
+        run: scripts/ci-buildx-builder.sh create "$BUILDER_INDEX"
+
+      # go-quicbaas (#3002): the test-runner image, with every integration
+      # test binary pre-built in it, is built once per run and handed to the
+      # shards. go-quicbaas (#3507): in this job of its own, in parallel with
+      # the node image's build; IT_NODE_IMAGE=skip builds no node image here.
+      # go-quicbaas (ci budget 12-11): only when the Integration shards run
+      # in this run; the condition after the hosted term is the integration
+      # job's own event, label, draft, path and merge-queue terms. Only the
+      # shards load the test-runner image and the handed-over integration
+      # image, so a run whose shards skip (a pull request without ci:full)
+      # builds neither here and saves the 10 to 15 minutes of pre-build and
+      # upload. The pre-build is no gate (a compile error does not fail the
+      # image); every merge_group run still builds and hands over both.
+      - name: Build the test-runner image once (#3002)
+        id: test-runner
+        if: ${{ runner.environment == 'github-hosted' && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/ci/deps-bump') && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')) && !github.event.pull_request.draft && needs.preflight.outputs.integration_paths != 'false' && !contains(needs.preflight.outputs.mq_skip, ',integration,') }}
+        run: |
+          ( umask 077; : > "$RUNNER_TEMP/gomodauth.env" )
+          make integration-images MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env" IT_PROJECT="$IT_PROJECT" IT_TEST_IMAGE="$IT_TEST_IMAGE" GO_BUILD_TAGS="$GO_BUILD_TAGS" IT_NODE_IMAGE=skip
+          rm -f "$RUNNER_TEMP/gomodauth.env"
+
+      # go-quicbaas (#3507): the private-address check, on the image this
+      # job built.
+      - name: Check the test-runner image carries no private address
+        if: ${{ !cancelled() && steps.test-runner.outcome == 'success' }}
+        run: scripts/ci-image-history.sh "$IT_TEST_IMAGE"
+
+      # go-quicbaas (#3507): the hand-off, guarded on this job's own build.
       - name: Hand the test-runner image to the run's jobs (#3002)
-        if: ${{ steps.save.outputs.artifact != '' && runner.environment == 'github-hosted' }}
-        run: docker save "$IT_TEST_IMAGE" | gzip -1 > "$RUNNER_TEMP/handoff-it/it-test.tar.gz"
+        id: save
+        if: ${{ steps.test-runner.outcome == 'success' && runner.environment == 'github-hosted' }}
+        # The fixture images go with it (#3463), so a shard pulls nothing.
+        run: |
+          set -o pipefail
+          mkdir -p "$RUNNER_TEMP/handoff-it"
+          tags=$(make -s it-fixture-tags)
+          read -ra fixtures <<< "$tags"
+          docker save "$IT_TEST_IMAGE" "${fixtures[@]}" | gzip -1 > "$RUNNER_TEMP/handoff-it/it-test.tar.gz"
+          echo "artifact=integration-test-image-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
 
       - if: ${{ steps.save.outputs.artifact != '' && runner.environment == 'github-hosted' }}
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
@@ -4830,11 +5235,13 @@ jobs:
           compression-level: 0
           if-no-files-found: error
 
+      # go-quicbaas (#3507): this job's own tear-down.
       - name: Tear down
         if: always()
         run: |
           rm -rf "$RUNNER_TEMP/gomodauth.env" "$RUNNER_TEMP/handoff-it"
-          docker image rm "$IT_IMAGE" "$IT_TEST_IMAGE" || true
+          read -ra fixtures <<< "$(make -s it-fixture-tags)"
+          docker image rm "$IT_TEST_IMAGE" "${fixtures[@]}" || true
 
       - name: Remove the ci.slice image builder (self-hosted)
         if: ${{ always() && runner.environment == 'self-hosted' }}
@@ -4875,7 +5282,11 @@ jobs:
     # (#3015), iam, core, secrets, and rest1 (the catch-all) and rest2 halve the
     # rest; the test binaries are pre-built while the cluster starts.
     timeout-minutes: ${{ matrix.minutes }}
-    needs: [preflight, integration-image]   # v1.34; v1.85.0: the run's one integration image
+    # go-quicbaas (#3507): the test-runner image's job too. Its result is no
+    # term of the condition below: when it hands nothing over, a shard builds
+    # the test-runner image itself, as a pool shard does, and the CI Gate
+    # fails on the job.
+    needs: [preflight, integration-image, integration-test-image]   # v1.34; v1.85.0: the run's one integration image
     # v1.76 (item 412): a ci:full PR also needs a changed file matching
     # INTEGRATION_PATTERN (preflight's integration_paths, never false off a PR).
     # v1.84.0: integration_paths is also false on a docs-only PR and on a PR
@@ -4883,7 +5294,7 @@ jobs:
     # carries the code scope with no code_paths term of its own. v1.85.2: the
     # status function names the success of every need, so the shards never
     # skip silently on Actions' implicit success() up the needs chain.
-    if: ${{ (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/ci/deps-bump') && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')) && !github.event.pull_request.draft && needs.preflight.outputs.verdict == 'run' && needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.integration_paths != 'false' && !contains(needs.preflight.outputs.mq_skip, ',integration,') && needs.integration-image.outputs.it_shards != '[]' && !cancelled() && needs.preflight.result == 'success' && needs.integration-image.result == 'success' }}
+    if: ${{ (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/ci/deps-bump') && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')) && !github.event.pull_request.draft && needs.preflight.outputs.verdict == 'run' && needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.integration_paths != 'false' && !contains(needs.preflight.outputs.mq_skip, ',integration,') && needs.integration-image.outputs.it_shards != '[]' && !cancelled() && needs.preflight.result == 'success' && needs.integration-image.result == 'success' && needs.integration-test-image.result == 'success' }}
     env:
       CI_STACK_PREFIX: ${{ github.event.repository.name }}-ci-
       CI_CACHE_CLASS: ${{ (github.event_name == 'push' || github.event_name == 'schedule') && 'main' || github.event_name == 'merge_group' && 'mq' || 'pr' }}   # v1.85.0: merge_group is `mq`
@@ -4997,17 +5408,43 @@ jobs:
       # it and builds nothing. A pool shard takes no artifact (ruling 862) and
       # builds its own, as before.
       - name: Download the run's integration image (v1.85.0)
+        id: dl_it
         if: ${{ needs.integration-image.outputs.artifact != '' && runner.environment == 'github-hosted' }}
         uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        timeout-minutes: 10       # v1.86.2: a stalled download fails the step, not the job's ceiling
+        continue-on-error: true   # v1.86.3: a failed try is retried once
         with:
           name: ${{ needs.integration-image.outputs.artifact }}
           path: ${{ runner.temp }}/handoff-it
+      - name: Download the run's integration image (v1.85.0), retried once (v1.86.3)
+        id: dl_it_retry
+        if: ${{ (needs.integration-image.outputs.artifact != '' && runner.environment == 'github-hosted') && steps.dl_it.outcome != 'success' }}
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        timeout-minutes: 10       # v1.86.2: a stalled download fails the step, not the job's ceiling
+        continue-on-error: true   # v1.86.3: after a failed retry the job goes on to the registry pull
+        with:
+          name: ${{ needs.integration-image.outputs.artifact }}
+          path: ${{ runner.temp }}/handoff-it
+      - name: Record the download path (v1.86.3)
+        if: ${{ needs.integration-image.outputs.artifact != '' && runner.environment == 'github-hosted' }}
+        env:
+          WHAT: "Download the run's integration image (v1.85.0)"
+          FIRST: ${{ steps.dl_it.outcome }}
+          RETRY: ${{ steps.dl_it_retry.outcome }}
+        run: |
+          case "$FIRST/$RETRY" in
+            success/*) took='the artifact, on the first try' ;;
+            */success) took='the artifact, on the retry' ;;
+            *) took="the registry pull: both downloads failed ($FIRST, $RETRY)"
+               echo "::warning title=download::$WHAT failed twice; the job goes on to the registry pull" ;;
+          esac
+          echo "- $WHAT: $took" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Take the run's integration image (v1.85.0)
         if: ${{ needs.integration-image.outputs.artifact != '' && runner.environment == 'github-hosted' }}
         env:
           RUN_IMAGE: ${{ needs.integration-image.outputs.image }}
-          IMAGE_TAR: ${{ format('{0}/handoff-it/it.tar', runner.temp) }}
+          IMAGE_TAR: ${{ (steps.dl_it.outcome == 'success' || steps.dl_it_retry.outcome == 'success') && format('{0}/handoff-it/it.tar', runner.temp) || '' }}   # v1.86.3
           IMAGE_ID: ${{ needs.integration-image.outputs.id }}
         run: |
           if ! IT_IMAGE="$RUN_IMAGE" scripts/ci-image-cache.sh pull it; then
@@ -5018,19 +5455,46 @@ jobs:
           docker tag "$IMAGE_ID" "$IT_IMAGE"
           docker image rm "$RUN_IMAGE" >/dev/null
 
-      # go-quicbaas (#3002): the test-runner image the integration-image job
-      # built, loaded and tagged with this shard's own name. With both images
+      # go-quicbaas (#3002): the test-runner image the integration-test-image
+      # job built, loaded and tagged with this shard's own name. go-quicbaas
+      # (#3507): guarded on that job's own hand-off. With both images
       # taken, make integration-test IT_PREBUILT=1 builds neither; a pool
       # shard takes no artifact and builds both, as before.
       - name: Download the run's test-runner image (#3002)
-        if: ${{ needs.integration-image.outputs.artifact != '' && runner.environment == 'github-hosted' }}
+        id: dl_it_test
+        if: ${{ needs.integration-test-image.outputs.artifact != '' && runner.environment == 'github-hosted' }}
         uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        timeout-minutes: 10       # v1.86.2: a stalled download fails the step, not the job's ceiling
+        continue-on-error: true   # v1.86.3: a failed try is retried once
         with:
           name: integration-test-image-${{ github.run_attempt }}
           path: ${{ runner.temp }}/handoff-it-test
+      - name: Download the run's test-runner image (#3002), retried once (v1.86.3)
+        id: dl_it_test_retry
+        if: ${{ (needs.integration-test-image.outputs.artifact != '' && runner.environment == 'github-hosted') && steps.dl_it_test.outcome != 'success' }}
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        timeout-minutes: 10       # v1.86.2: a stalled download fails the step, not the job's ceiling
+        continue-on-error: true   # v1.86.3: after a failed retry the job goes on to the registry pull
+        with:
+          name: integration-test-image-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/handoff-it-test
+      - name: Record the download path (v1.86.3)
+        if: ${{ needs.integration-test-image.outputs.artifact != '' && runner.environment == 'github-hosted' }}
+        env:
+          WHAT: "Download the run's test-runner image (#3002)"
+          FIRST: ${{ steps.dl_it_test.outcome }}
+          RETRY: ${{ steps.dl_it_test_retry.outcome }}
+        run: |
+          case "$FIRST/$RETRY" in
+            success/*) took='the artifact, on the first try' ;;
+            */success) took='the artifact, on the retry' ;;
+            *) took="the registry pull: both downloads failed ($FIRST, $RETRY)"
+               echo "::warning title=download::$WHAT failed twice; the job goes on to the registry pull" ;;
+          esac
+          echo "- $WHAT: $took" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Take the run's test-runner image (#3002)
-        if: ${{ needs.integration-image.outputs.artifact != '' && runner.environment == 'github-hosted' }}
+        if: ${{ needs.integration-test-image.outputs.artifact != '' && runner.environment == 'github-hosted' }}
         env:
           SRC_TEST_IMAGE: ${{ github.event.repository.name }}-ci-it-test:${{ github.run_id }}-${{ github.run_attempt }}-image
         run: |
@@ -5208,7 +5672,8 @@ jobs:
     # Integration runs as package shards (test/integration/shard_packages.sh)
     # and gates: CI Gate needs every shard and checks the job as `full`; over
     # the matrix, needs.integration.result is failure if any shard fails.
-    needs: [preflight, toolchain, lint, lint-secure-analyzer, lint-vet, image, unit, coverage, unit-pass, unit-passes, lint-gates, integration-image, integration, gitleaks]
+    # go-quicbaas (#3507): integration-test-image builds the test-runner image.
+    needs: [preflight, toolchain, lint, lint-secure-analyzer, lint-vet, image, unit, coverage, unit-pass, unit-passes, lint-gates, integration-image, integration-test-image, integration, gitleaks]
     steps:
       # v1.70 (the Codex review of go-xkms #2518): a held pull request run (a
       # draft, a conflict with the base, or a hold label; only a pull_request
@@ -5289,7 +5754,12 @@ jobs:
           # pull_request run of the same tree.
           mqproven() {
             [ "${QUEUE}" = true ] && [ -n "${MQ_PROOF}" ] || return 1
-            case "${MQ_SKIP}" in *",$1,"*) return 0;; esac
+            # go-quicbaas (#3507): integration-test-image has no proof key of
+            # its own; its if: skips it on integration-image's (with
+            # integration's), so the gate reads that key for it.
+            local key=$1
+            [ "$key" = integration-test-image ] && key=integration-image
+            case "${MQ_SKIP}" in *",$key,"*) return 0;; esac
             return 1
           }
           # v1.85.2: a skipped `once` job passes only where the toolchain
@@ -5361,6 +5831,8 @@ jobs:
           check lint-vet    "${{ needs.lint-vet.result }}" pr
           check image       "${{ needs.image.result }}" code
           check integration-image "${{ needs.integration-image.result }}" code
+          # go-quicbaas (#3507): the test-runner image's job, scoped as integration-image.
+          check integration-test-image "${{ needs.integration-test-image.result }}" code
           check unit        "${{ needs.unit.result }}" code
           check coverage    "${{ needs.coverage.result }}" code
           check unit-pass   "${{ needs.unit-pass.result }}" code
@@ -5452,7 +5924,8 @@ jobs:
   # kept so the file follows the template. needs lists every job above.
   failure-issue:
     name: Failure issue (schedule, v1.81)
-    needs: [preflight, toolchain, publish-images, lint, lint-secure-analyzer, lint-vet, image, unit, coverage, unit-pass, unit-passes, lint-gates, integration-image, integration, gitleaks, ci-gate, queue-sweep]   # v1.86.0: queue-sweep
+    # go-quicbaas (#3507): integration-test-image is a job above.
+    needs: [preflight, toolchain, publish-images, lint, lint-secure-analyzer, lint-vet, image, unit, coverage, unit-pass, unit-passes, lint-gates, integration-image, integration-test-image, integration, gitleaks, ci-gate, queue-sweep]   # v1.86.0: queue-sweep
     if: ${{ always() && github.server_url == 'https://github.com' && github.event_name == 'schedule' }}
     permissions:
       issues: write

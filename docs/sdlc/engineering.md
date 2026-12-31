@@ -62,7 +62,7 @@ the operator has to fix.
 | Error | HTTP | gRPC |
 |---|---|---|
 | `sdlc.ErrNotFound`, an orchestration not-found error, `service.ProjectNotFoundError` | `404` | `NotFound` |
-| `sdlc.BindInProgressError` (another bind or unbind holds the project's bind lease) | `409` | `FailedPrecondition` |
+| `sdlc.BindInProgressError` (another bind, unbind or onboard holds the project's bind lease) | `409` | `FailedPrecondition` |
 | `sdlc.ErrAlreadyExists`, `sdlc.ErrVersionConflict`, `sdlc.ErrWebhookRouteConflict`, `orchestration.ErrTaskSourceAlreadyAdopted` | `409` | `AlreadyExists` |
 | `sdlc.ErrAdoptionRefused`, `orchestration.ErrTaskInvalidState` (an attention item another caller already resolved) | `409` | `FailedPrecondition` |
 | `sdlc.ErrInvalidInput`, `sdlc.ForgeNotRegisteredError`, `sdlc.StrategyNotRegisteredError`, `orchestration.ErrWorkflowValidation`, `orchestration.ErrInvalidInput` | `400` | `InvalidArgument` |

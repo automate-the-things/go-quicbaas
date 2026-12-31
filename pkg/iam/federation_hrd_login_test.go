@@ -19,7 +19,7 @@ import (
 func newHRDFederationManager(t *testing.T) (*DefaultFederationManager, *MemoryProviderStorage, *HomeRealmDirectory) {
 	t.Helper()
 	providerStorage := NewMemoryProviderStorage()
-	dir, err := NewHomeRealmDirectory(newMockKVStore())
+	dir, err := NewHomeRealmDirectory(newHRDStore())
 	if err != nil {
 		t.Fatalf("NewHomeRealmDirectory: %v", err)
 	}
@@ -225,7 +225,7 @@ func TestBeginLogin_EmptyProviderAmbiguousFailsClosed(t *testing.T) {
 // beginLoginFromRealm surfaces a non-not-found provider-store error as an
 // invalid-provider error (distinct from the not-found fail-closed path).
 func TestBeginLoginHRD_ProviderStoreError(t *testing.T) {
-	dir, err := NewHomeRealmDirectory(newMockKVStore())
+	dir, err := NewHomeRealmDirectory(newHRDStore())
 	if err != nil {
 		t.Fatalf("NewHomeRealmDirectory: %v", err)
 	}

@@ -614,6 +614,12 @@ func (r *ExecContainerRuntime) appendCommonRunArgs(args []string, spec *Containe
 	if spec.MemoryBytes > 0 {
 		args = append(args, "--memory", strconv.FormatInt(spec.MemoryBytes, 10))
 	}
+	if spec.MilliCPU > 0 {
+		args = append(args, "--cpus", strconv.FormatFloat(float64(spec.MilliCPU)/1000, 'f', 3, 64))
+	}
+	if spec.ReadOnlyRootfs {
+		args = append(args, "--read-only")
+	}
 
 	args = append(args, spec.PrivilegeRunArgs()...)
 

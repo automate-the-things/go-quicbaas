@@ -132,7 +132,7 @@ func TestOnboardTenant_EndToEnd(t *testing.T) {
 
 	manager, providerStorage, _, _, _, _ := setupTestFederationManager(t)
 
-	shared := newMockKVStore()
+	shared := newHRDStore()
 	hrd, err := NewHomeRealmDirectory(shared)
 	if err != nil {
 		t.Fatalf("NewHomeRealmDirectory: %v", err)
@@ -230,7 +230,7 @@ func TestOnboardTenant_EndToEnd(t *testing.T) {
 func TestOnboardTenant_InvalidRequestRejected(t *testing.T) {
 	ctx := context.Background()
 	manager, _, _, _, _, _ := setupTestFederationManager(t)
-	shared := newMockKVStore()
+	shared := newHRDStore()
 	hrd, err := NewHomeRealmDirectory(shared)
 	if err != nil {
 		t.Fatalf("NewHomeRealmDirectory: %v", err)
@@ -286,7 +286,7 @@ func TestOnboardTenant_InvalidRequestRejected(t *testing.T) {
 // Gap 5 (nil collaborators): the constructor fails closed.
 func TestNewOktaOnboarder_NilCollaborators(t *testing.T) {
 	manager, _, _, _, _, _ := setupTestFederationManager(t)
-	shared := newMockKVStore()
+	shared := newHRDStore()
 	hrd, _ := NewHomeRealmDirectory(shared)
 	prov := newOnboardProvisioner(t)
 

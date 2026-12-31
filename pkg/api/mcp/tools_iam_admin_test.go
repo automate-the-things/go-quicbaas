@@ -91,6 +91,67 @@ func newAdminMockWithoutManager() *adminMockQuicBaaS {
 	return &adminMockQuicBaaS{adminMgr: nil}
 }
 
+func requireMCPForbidden(t *testing.T, err error) {
+	t.Helper()
+	require.Error(t, err)
+	assert.Equal(t, dberrors.ErrForbidden, dberrors.Code(err), "want ErrForbidden, got %v", err)
+}
+
+// A tenant-a caller cannot grant an assignment over tenant-b.
+func TestExecuteIAMAdminAssignmentCreate_CrossTenantRefused(t *testing.T) {
+	mock := newAdminMockWithManager(t)
+	reg := &ToolRegistry{service: mock, logger: newTestLogger(t)}
+
+	_, err := reg.executeIAMAdminAssignmentCreate(tenantctx.WithTenant(context.Background(), "tenant-a"), map[string]interface{}{
+		"user_id":    "50001",
+		"admin_role": string(iam.AdminRoleUserAdmin),
+		"tenant_ids": []interface{}{"tenant-b"},
+		"granted_by": "admin-user",
+	})
+	requireMCPForbidden(t, err)
+
+	stored, err := mock.adminMgr.ListAssignments(sysCtx(), iam.ListAdminAssignmentsOptions{})
+	require.NoError(t, err)
+	assert.Empty(t, stored)
+}
+
+// A tenant-a caller cannot grant an unscoped (all-tenant) assignment.
+func TestExecuteIAMAdminAssignmentCreate_EmptyScopeRefused(t *testing.T) {
+	mock := newAdminMockWithManager(t)
+	reg := &ToolRegistry{service: mock, logger: newTestLogger(t)}
+
+	_, err := reg.executeIAMAdminAssignmentCreate(tenantctx.WithTenant(context.Background(), "tenant-a"), map[string]interface{}{
+		"user_id":    "50001",
+		"admin_role": string(iam.AdminRoleUserAdmin),
+		"granted_by": "admin-user",
+	})
+	requireMCPForbidden(t, err)
+}
+
+// A tenant-a caller cannot retarget a tenant-a assignment to tenant-b.
+func TestExecuteIAMAdminAssignmentUpdate_CrossTenantRefused(t *testing.T) {
+	mock := newAdminMockWithManager(t)
+	reg := &ToolRegistry{service: mock, logger: newTestLogger(t)}
+
+	seeded, err := mock.adminMgr.CreateAssignment(sysCtx(), iam.CreateAdminAssignmentOptions{
+		UserID:    50001,
+		AdminRole: iam.AdminRoleUserAdmin,
+		TenantIDs: []string{"tenant-a"},
+		GrantedBy: "seed",
+	})
+	require.NoError(t, err)
+
+	_, err = reg.executeIAMAdminAssignmentUpdate(tenantctx.WithTenant(context.Background(), "tenant-a"), map[string]interface{}{
+		"assignment_id": seeded.ID,
+		"tenant_ids":    []interface{}{"tenant-b"},
+	})
+	requireMCPForbidden(t, err)
+
+	after, err := mock.adminMgr.GetAssignment(sysCtx(), seeded.ID)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"tenant-a"}, after.TenantIDs)
+}
+
 // =============================================================================
 // Admin Assignment - Service Unavailable Tests
 // =============================================================================

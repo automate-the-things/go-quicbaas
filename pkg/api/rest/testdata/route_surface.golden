@@ -43,6 +43,7 @@ DELETE /api/v1/sdlc/projects/{projectID}/pulls/{number}/reviewer
 DELETE /api/v1/secrets/*
 DELETE /api/v1/secrets/dynamic/leases/{id}
 DELETE /api/v1/secrets/dynamic/roles/{name}
+DELETE /api/v1/services/{name}
 DELETE /api/v1/ssh/authorized/keys/{scope}/{owner}/{name}
 DELETE /api/v1/ssh/keys/{scope}/{owner}/{name}
 DELETE /api/v1/ssh/known-hosts/{host}
@@ -57,6 +58,7 @@ DELETE /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/deletion/{deletion_id}
 DELETE /api/v1/tenants/{tenant_id}/users/{user_id}/links/{provider_id}
 DELETE /api/v1/tenants/{tenant_id}/users/{user_id}/mfa/
 DELETE /api/v1/tenants/{tenant_id}/users/{user_id}/mfa/enroll/{enrollment_id}
+DELETE /api/v1/tenants/{tenant_id}/users/{user_id}/role-bindings/{role}
 DELETE /api/v1/tenants/{tenant_id}/users/{user_id}/roles/{role}
 DELETE /api/v1/tenants/{tenant_id}/users/{user_id}/sessions/
 DELETE /api/v1/tenants/{tenant_id}/users/{user_id}/webauthn/credentials/
@@ -74,6 +76,7 @@ DELETE /api/v1/xkms/v1/ssh/known-hosts/{host}
 DELETE /oauth2/register/{client_id}
 DELETE /ui/*
 DELETE /v1/barrier/recovery
+DELETE /v2/*
 GET /
 GET /.well-known/jwks.json
 GET /.well-known/oauth-authorization-server
@@ -171,6 +174,7 @@ GET /api/v1/ollama/health
 GET /api/v1/ollama/models
 GET /api/v1/ollama/models/{model}
 GET /api/v1/fleet
+GET /api/v1/fleet/placement-actuations
 GET /api/v1/fleet/placement-consents
 GET /api/v1/fleet/placements
 GET /api/v1/fleet/placements/{name}
@@ -199,6 +203,7 @@ GET /api/v1/orchestrator/workflows
 GET /api/v1/orchestrator/workflows/{name}
 GET /api/v1/parameters/
 GET /api/v1/parameters/*
+GET /api/v1/policy-documents/{kind}/{name}
 GET /api/v1/projects/
 GET /api/v1/projects/by-name/{name}
 GET /api/v1/projects/{id}
@@ -258,6 +263,7 @@ GET /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/export/{export_id}/download
 GET /api/v1/tenants/{tenant_id}/users/{user_id}/links/
 GET /api/v1/tenants/{tenant_id}/users/{user_id}/mfa/
 GET /api/v1/tenants/{tenant_id}/users/{user_id}/mfa/backup-codes
+GET /api/v1/tenants/{tenant_id}/users/{user_id}/role-bindings
 GET /api/v1/tenants/{tenant_id}/users/{user_id}/sessions/
 GET /api/v1/tenants/{tenant_id}/users/{user_id}/webauthn/credentials/
 GET /api/v1/tenants/{tenant}/quotas
@@ -310,18 +316,23 @@ GET /v1/barrier/recovery/status
 GET /v1/barrier/status
 GET /v1/ceremony/officers
 GET /v1/ceremony/status
+GET /v2
+GET /v2/*
 HEAD /acme/directory
 HEAD /acme/new-nonce
 HEAD /api/v1/metrics/
 HEAD /api/v1/objects/*
 HEAD /api/v1/xkms/certs/{id}
 HEAD /ui/*
+HEAD /v2
+HEAD /v2/*
 OPTIONS /api/v1/metrics/
 OPTIONS /ui/*
 PATCH /api/v1/metrics/
 PATCH /api/v1/tenants/{tenant_id}/entitlements
 PATCH /api/v1/tenants/{tenant_id}/quotas
 PATCH /ui/*
+PATCH /v2/*
 POST /acme/account/{id}
 POST /acme/authz/{id}
 POST /acme/cert/{id}
@@ -511,6 +522,11 @@ POST /api/v1/secrets/*
 POST /api/v1/secrets/dynamic/credentials/{role}
 POST /api/v1/secrets/dynamic/leases/{id}/renew
 POST /api/v1/secrets/dynamic/roles
+POST /api/v1/services
+POST /api/v1/services/{name}/restart
+POST /api/v1/services/{name}/resume
+POST /api/v1/services/{name}/start
+POST /api/v1/services/{name}/stop
 POST /api/v1/ssh/authorized
 POST /api/v1/ssh/authorized/keys
 POST /api/v1/ssh/authorized/verify
@@ -546,6 +562,7 @@ POST /api/v1/tenants/{tenant_id}/users/{user_id}/mfa/challenge
 POST /api/v1/tenants/{tenant_id}/users/{user_id}/mfa/enroll
 POST /api/v1/tenants/{tenant_id}/users/{user_id}/mfa/verify
 POST /api/v1/tenants/{tenant_id}/users/{user_id}/mfa/verify-challenge
+POST /api/v1/tenants/{tenant_id}/users/{user_id}/role-bindings
 POST /api/v1/tenants/{tenant_id}/users/{user_id}/roles
 POST /api/v1/tenants/{tenant_id}/users/{user_id}/sessions/
 POST /api/v1/timeseries/query
@@ -628,6 +645,7 @@ POST /v1/ceremony/officer-share/begin
 POST /v1/ceremony/officer-share/complete
 POST /v1/ceremony/sign-csr
 POST /v1/init/enroll-external-officer
+POST /v2/*
 PUT /api/v1/admin/assignments/{assignment_id}
 PUT /api/v1/admin/object-backends/{name}
 PUT /api/v1/admin/object-backends/{name}/status
@@ -657,6 +675,7 @@ PUT /api/v1/orchestrator/cost-settings
 PUT /api/v1/orchestrator/spend-policy
 PUT /api/v1/orchestrator/workflows/{name}
 PUT /api/v1/parameters/*
+PUT /api/v1/policy-documents/{kind}/{name}
 PUT /api/v1/projects/{id}
 PUT /api/v1/projects/{id}/permissions/{node_id}
 PUT /api/v1/prompts/{set}/{name}
@@ -664,6 +683,7 @@ PUT /api/v1/scheduler/jobs/{id}
 PUT /api/v1/sdlc/projects/{projectID}/binding
 PUT /api/v1/sdlc/projects/{projectID}/pulls/{number}/reviewer
 PUT /api/v1/secrets/*
+PUT /api/v1/services
 PUT /api/v1/tenants/{tenant_id}
 PUT /api/v1/tenants/{tenant_id}/apps/{client_id}
 PUT /api/v1/tenants/{tenant_id}/policies/{policy_name}
@@ -679,6 +699,7 @@ PUT /api/v1/vector/namespaces/{namespace}/vectors/{id}/metadata
 PUT /api/v1/xkms/piv/slots/{slot}/cert
 PUT /oauth2/register/{client_id}
 PUT /ui/*
+PUT /v2/*
 TRACE /api/v1/metrics/
 TRACE /ui/*
 POST /api/v1/scheduler/nodes

@@ -320,6 +320,12 @@ service OrchestratorService {
     rpc AnswerFleetPlacementConsent(AnswerFleetPlacementConsentRequest) returns (FleetPlacementConsentRequest) {
         option (qrdb.v1.permission) = "placement:consent";
     }
+
+    // ListFleetPlacementActuations lists the tenant's actuation records: one
+    // per move the actuator ordered and outcome, failures included.
+    rpc ListFleetPlacementActuations(ListFleetPlacementActuationsRequest) returns (ListFleetPlacementActuationsResponse) {
+        option (qrdb.v1.permission) = "placement:read";
+    }
 }
 
 // =============================================================================
@@ -2692,4 +2698,48 @@ message AnswerFleetPlacementConsentRequest {
     string id = 2;
     string state = 3;
     string reason = 4;
+}
+
+// FleetPlacementActuation is the actuator's record of one move it ordered:
+// the work, the hosts, the drift finding that asked for it and the outcome
+// (relocated, admission_refused or failed). detail is the refusal or the
+// error; empty for a relocation.
+message FleetPlacementActuation {
+    string id = 1;
+    string tenant_id = 2;
+    string spec_name = 3;
+    uint64 spec_generation = 4;
+    string role = 5;
+    string work_id = 6;
+    string from_host = 7;
+    string to_host = 8;
+    string finding_kind = 9;
+    string outcome = 10;
+    string detail = 11;
+    google.protobuf.Timestamp ordered_at = 12;
+}
+
+// ListFleetPlacementActuationsRequest lists the tenant's actuation records,
+// of one spec when spec is set.
+message ListFleetPlacementActuationsRequest {
+    string tenant_id = 1;
+    string spec = 2;
+    // limit is the page size (default 25, capped at 100); offset the records
+    // to skip; sort "id" (the default) or "ordered_at", either with ":desc";
+    // q a search over the records' text fields.
+    int32 limit = 3;
+    int32 offset = 4;
+    string sort = 5;
+    string q = 6;
+}
+
+message ListFleetPlacementActuationsResponse {
+    repeated FleetPlacementActuation actuations = 1;
+    // count is the records on this page; total the records that matched.
+    int32 count = 2;
+    int32 total = 3;
+    int32 limit = 4;
+    int32 offset = 5;
+    // next_offset is the next page's offset, 0 on the last page.
+    int32 next_offset = 6;
 }

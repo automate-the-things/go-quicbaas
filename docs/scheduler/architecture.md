@@ -821,6 +821,20 @@ a dead or draining node is refused (`PlacementConflictError`); the caller
 releases it and places it again. `DrainNode` cordons and marks a node draining
 and returns its placements; it releases nothing.
 
+### Declarative placement across the agent fleet
+
+Declarative workload placement (roles → nodes, a drift report, and
+consent-gated moves) sits on top of the agent fleet rather than this engine.
+An operator declares a placement spec that maps workload roles (`ci`,
+`review`, `agent`) to fleet nodes. The fleet's reconciler (`pkg/orchestration`)
+compares the spec against where work actually runs, reports drift, and records
+every move it decides as an actuation. A `ci` or `review` move needs no
+consent; an `agent` move raises a consent request and stays report-only until
+per-host custody exists (owner ruling R15). That design is still in
+progress: see [placement, drift and actuation](../agent-fleet/placement.md),
+the [placement API](../agent-fleet/api.md#placement-specs) and
+[`quicbaas fleet placement`](../agent-fleet/cli.md#fleet-placement).
+
 ## Remote handlers
 
 A handler registers in-process, so a client that reaches the scheduler over

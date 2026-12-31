@@ -33,10 +33,12 @@ type fakeLocker struct {
 	unlockErr   error // returned from Unlock when non-nil
 	lockCalls   int
 	unlockCalls int
+	lastOpts    qrdbsdk.LockOptions // the options of the latest Lock call
 }
 
 func (f *fakeLocker) Lock(_ context.Context, opts qrdbsdk.LockOptions) (*qrdbsdk.Lock, error) {
 	f.lockCalls++
+	f.lastOpts = opts
 	if f.lockErr != nil {
 		return nil, f.lockErr
 	}

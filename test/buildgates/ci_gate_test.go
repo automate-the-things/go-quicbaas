@@ -478,18 +478,22 @@ func TestCIGateTiersMatchTheJobs(t *testing.T) {
 				t.Errorf("job %q is tagged diff but its `if:` (%s) is not pull_request and merge_group only, on the guard's run", j, cond)
 			}
 		case "once":
-			// ci-template v1.85.0: the toolchain job builds the image once,
-			// GitHub-hosted, only when preflight found none for the content
-			// hash and the toolchain jobs run hosted; a skip passes.
+			// ci-template v1.85.0: the toolchain job hands the run's one
+			// toolchain image to the jobs, GitHub-hosted, when the toolchain
+			// jobs run hosted: on a hit it takes main's image with one pull,
+			// on a miss it builds it once, so its `if:` does not depend on
+			// the hit; a skip passes.
 			for _, term := range []string{
 				"github.server_url == 'https://github.com'",
 				verdictRun,
-				"needs.preflight.outputs.toolchain_hit == 'false'",
 				"!contains(needs.preflight.outputs.runner_docker, 'self-hosted')",
 			} {
 				if !strings.Contains(cond, term) {
 					t.Errorf("job %q is tagged once but its `if:` (%s) lacks %s", j, cond, term)
 				}
+			}
+			if strings.Contains(cond, "toolchain_hit") {
+				t.Errorf("job %q is tagged once but its `if:` (%s) depends on toolchain_hit; it runs on a hit and a miss", j, cond)
 			}
 		default:
 			t.Errorf("job %q's check line in %s has class %q; want pr, code, scoped, full, nightly, diff or once",

@@ -221,6 +221,15 @@ type ContainerSpec struct {
 	// knows its own build/test memory headroom.
 	MemoryBytes int64 `json:"memory_bytes,omitempty"`
 
+	// MilliCPU is the container's CPU limit in thousandths of a CPU
+	// (--cpus). Zero leaves the runtime's own default, which is unbounded.
+	// Measured only when set, so a spec without it keeps its digest.
+	MilliCPU int64 `json:"milli_cpu,omitempty"`
+
+	// ReadOnlyRootfs mounts the container's root filesystem read-only
+	// (--read-only). Measured only when set.
+	ReadOnlyRootfs bool `json:"read_only_rootfs,omitempty"`
+
 	// PidsLimit bounds how many processes and threads the container may hold
 	// at once (--pids-limit). Zero leaves the runtime's own default, which is
 	// usually unbounded. A fork past the limit fails with EAGAIN inside the
@@ -381,6 +390,9 @@ var supportedMountTypes = map[string]struct{}{
 func (s *ContainerSpec) Validate() error {
 	if s.Image == "" {
 		return &InputValidationError{Field: "image", Message: "cannot be empty"}
+	}
+	if s.MilliCPU < 0 {
+		return &InputValidationError{Field: "milli_cpu", Message: "must not be negative"}
 	}
 	if s.MemoryBytes < 0 {
 		return &InputValidationError{Field: "memory_bytes", Message: "cannot be negative"}

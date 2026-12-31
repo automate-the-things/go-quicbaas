@@ -87,6 +87,14 @@ type XKMSBackend struct {
 	// migrateVersionRecord's, so a migration never overwrites a rotation's
 	// record on this node.
 	versionRecordMu sync.Mutex
+
+	// storeMu orders this backend's full listings of the key store against
+	// its own writes to that store. The file key store's listing walks the
+	// whole store and fails when a write renames or removes a file mid-walk,
+	// so each full listing holds storeMu exclusively and each write holds it
+	// shared. It is a leaf lock: nothing is locked or called back while it
+	// is held.
+	storeMu sync.RWMutex
 }
 
 // SetKeyRegistry sets the durable key registry that records each key's
@@ -290,13 +298,19 @@ func (kb *XKMSBackend) CreateKey(ctx context.Context, attrs *kctypes.KeyAttribut
 	// Generate key using go-xkms
 	if isSymmetric {
 		// Generate symmetric key
-		_, err := xkms.GenerateSymmetricKey(ctx, string(kb.backendType), &xattrs)
+		err := kb.storeWrite(func() error {
+			_, genErr := xkms.GenerateSymmetricKey(ctx, string(kb.backendType), &xattrs)
+			return genErr
+		})
 		if err != nil {
 			return nil, api.NewSymmetricKeyGenerationError("XKMSBackend.CreateKey", err)
 		}
 	} else {
 		// Generate asymmetric key
-		_, err := xkms.GenerateKeyWithBackend(ctx, string(kb.backendType), &xattrs)
+		err := kb.storeWrite(func() error {
+			_, genErr := xkms.GenerateKeyWithBackend(ctx, string(kb.backendType), &xattrs)
+			return genErr
+		})
 		if err != nil {
 			return nil, api.NewAsymmetricKeyGenerationError("XKMSBackend.CreateKey", err)
 		}
@@ -379,7 +393,9 @@ func (kb *XKMSBackend) ImportKey(ctx context.Context, keyID string, material []b
 		kind = "asymmetric"
 	}
 
-	if err := xkms.ImportKeyMaterial(ctx, string(kb.backendType), attrs, material); err != nil {
+	if err := kb.storeWrite(func() error {
+		return xkms.ImportKeyMaterial(ctx, string(kb.backendType), attrs, material)
+	}); err != nil {
 		return nil, api.NewKeyImportError("XKMSBackend.ImportKey", kind, err)
 	}
 	if err := kb.recordXKMSKeyExportable(ctx, attrs); err != nil {
@@ -520,7 +536,7 @@ func (kb *XKMSBackend) KeyExportable(ctx context.Context, keyID string) (bool, e
 // listedKeyExportable answers KeyExportable from go-xkms's key listing, for a
 // key that has no exportability record.
 func (kb *XKMSBackend) listedKeyExportable(ctx context.Context, keyID string) (bool, error) {
-	records, err := xkms.ListKeys(ctx, string(kb.backendType))
+	records, err := kb.storeList(ctx, xkms.ListKeys)
 	if err != nil {
 		return false, fmt.Errorf("XKMSBackend.KeyExportable: list keys: %w", err)
 	}
@@ -763,7 +779,7 @@ func (kb *XKMSBackend) ListKeys(ctx context.Context, prefix string, limit int) (
 	var result []*KeyMetadata
 
 	// Get keys from go-xkms
-	keys, err := listXKMSKeys(ctx, string(kb.backendType))
+	keys, err := kb.storeList(ctx, listXKMSKeys)
 	if err != nil {
 		// Log but don't fail - we'll try the cache
 		kb.logger.WithField("error", err.Error()).Warn("failed to list keys from xkms, using cache")
@@ -935,12 +951,18 @@ func (kb *XKMSBackend) RotateKey(ctx context.Context, keyID string) (*KeyMetadat
 	// Generate new key with versioned ID
 	// This backend's own version scheme (see the method comment).
 	if kb.isSymmetricAlgorithm(meta.Algorithm) {
-		_, err := xkms.GenerateSymmetricKey(ctx, string(kb.backendType), attrs)
+		err := kb.storeWrite(func() error {
+			_, genErr := xkms.GenerateSymmetricKey(ctx, string(kb.backendType), attrs)
+			return genErr
+		})
 		if err != nil {
 			return nil, api.NewKeyVersionGenerationError("XKMSBackend.RotateKey", err)
 		}
 	} else {
-		_, err := xkms.GenerateKeyWithBackend(ctx, string(kb.backendType), attrs)
+		err := kb.storeWrite(func() error {
+			_, genErr := xkms.GenerateKeyWithBackend(ctx, string(kb.backendType), attrs)
+			return genErr
+		})
 		if err != nil {
 			return nil, api.NewKeyVersionGenerationError("XKMSBackend.RotateKey", err)
 		}
@@ -1001,7 +1023,7 @@ func (kb *XKMSBackend) rollbackUnrecordedXKMSVersion(ctx context.Context, attrs 
 	cleanup := *attrs
 	cleanup.Backend = string(kb.backendType)
 	errs := []error{recordErr}
-	if err := deleteXKMSKey(cleanupCtx, &cleanup); err != nil &&
+	if err := kb.storeWrite(func() error { return deleteXKMSKey(cleanupCtx, &cleanup) }); err != nil &&
 		!stderrors.Is(err, xkms.ErrKeyNotFound) && !stderrors.Is(err, kctypes.ErrBackendKeyNotFound) {
 		errs = append(errs, fmt.Errorf("xkms: roll back version %q: delete: %w", attrs.CN, err))
 	}
@@ -1302,10 +1324,27 @@ var listXKMSKeys = xkms.ListKeys
 // deleteXKMSKey is go-xkms's key deletion; a package variable so tests can make it fail.
 var deleteXKMSKey = xkms.DeleteKey
 
+// storeWrite runs write, one write of this backend to its key store, while
+// holding storeMu shared, so no full listing of the store runs beside it.
+func (kb *XKMSBackend) storeWrite(write func() error) error {
+	kb.storeMu.RLock()
+	defer kb.storeMu.RUnlock()
+	return write()
+}
+
+// storeList runs list, a full listing of this backend's key store, while
+// holding storeMu exclusively, so none of this backend's writes renames or
+// removes a file while the listing walks the store.
+func (kb *XKMSBackend) storeList(ctx context.Context, list func(context.Context, ...string) ([]*kctypes.KeyAttributes, error)) ([]*kctypes.KeyAttributes, error) {
+	kb.storeMu.Lock()
+	defer kb.storeMu.Unlock()
+	return list(ctx, string(kb.backendType))
+}
+
 // listStoredKeyIDs returns the QuicBaaS key IDs go-xkms stores under this backend whose ID starts with prefix.
 // It never consults the metadata cache, and returns go-xkms's listing error unchanged.
 func (kb *XKMSBackend) listStoredKeyIDs(ctx context.Context, prefix string) (map[string]struct{}, error) {
-	keys, err := listXKMSKeys(ctx, string(kb.backendType))
+	keys, err := kb.storeList(ctx, listXKMSKeys)
 	if err != nil {
 		return nil, err
 	}
@@ -1386,7 +1425,7 @@ func (kb *XKMSBackend) deleteXKMSKeyVersions(ctx context.Context, keyID, algorit
 		attrs := kb.xkmsKeyAttributes(kb.buildVersionedKeyID(keyID, n), algorithm)
 		del := *attrs
 		del.Backend = string(kb.backendType)
-		if err := xkms.DeleteKey(ctx, &del); err != nil &&
+		if err := kb.storeWrite(func() error { return xkms.DeleteKey(ctx, &del) }); err != nil &&
 			!stderrors.Is(err, xkms.ErrKeyNotFound) && !stderrors.Is(err, kctypes.ErrBackendKeyNotFound) {
 			return api.NewKeyDeletionError("XKMSBackend.DeleteKey", err)
 		}
@@ -1536,7 +1575,7 @@ func (kb *XKMSBackend) DeleteKey(ctx context.Context, keyID string) error {
 		// As for the base key below: go-xkms resolves the backend from
 		// attrs.Backend, so delete from this backend.
 		versionAttrs.Backend = string(kb.backendType)
-		if err := deleteXKMSKey(ctx, versionAttrs); err != nil {
+		if err := kb.storeWrite(func() error { return deleteXKMSKey(ctx, versionAttrs) }); err != nil {
 			// The go-xkms backend reports a missing key with its own
 			// sentinel, which pkg/xkms passes through untranslated.
 			if stderrors.Is(err, xkms.ErrKeyNotFound) || stderrors.Is(err, kctypes.ErrBackendKeyNotFound) {
@@ -1600,7 +1639,7 @@ func (kb *XKMSBackend) DeleteKey(ctx context.Context, keyID string) error {
 	// default backend, not to StoreType; delete from this backend.
 	del := *attrs
 	del.Backend = string(kb.backendType)
-	if err := xkms.DeleteKey(ctx, &del); err != nil {
+	if err := kb.storeWrite(func() error { return xkms.DeleteKey(ctx, &del) }); err != nil {
 		if stderrors.Is(err, xkms.ErrKeyNotFound) || stderrors.Is(err, kctypes.ErrBackendKeyNotFound) {
 			// The material is already gone: this is the retry of a delete
 			// whose release failed, or the key never existed. The record,

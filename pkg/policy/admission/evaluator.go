@@ -44,8 +44,9 @@ type Evaluator struct{}
 
 var _ policy.Evaluator = Evaluator{}
 
-// Kind is policy.KindAdmission.
-func (Evaluator) Kind() policy.Kind { return policy.KindAdmission }
+// Kind is policy.KindIntake: a project's intake decision, not the image
+// launch admission policy.KindIntake names.
+func (Evaluator) Kind() policy.Kind { return policy.KindIntake }
 
 func parseSpec(raw json.RawMessage) (Spec, error) {
 	// The key is required: a signed document says what it means.

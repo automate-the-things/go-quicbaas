@@ -33,6 +33,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/query"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/images"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
 )
 
@@ -42,41 +43,43 @@ var ErrStreamNotSupported = errors.New(errors.CodeUnimplemented, "rest",
 
 // Transport implements the transport.Transport interface for REST/HTTP.
 type Transport struct {
-	cfg                 *transport.Config
-	client              *http.Client
-	baseTransport       *http.Transport // under client's SO PIN guard; Close closes its idle connections
-	streamClient        *http.Client    // lazily built by streamHTTPClient; no per-request timeout
-	baseURL             string
-	basePath            string // URL path prefix for all requests (from HTTP URL addresses)
-	headers             map[string]string
-	closed              atomic.Bool
-	lastHealth          atomic.Int64
-	authHandler         *authRESTHandler
-	iamHandler          *iamRESTHandler
-	kvHandler           *kvHandler
-	clusterHandler      *clusterHandler
-	vectorHandler       *vectorHandler
-	ragHandler          *ragHandler
-	embeddingHandler    *embeddingHandler
-	backupHandler       *backupHandler
-	orchestratorHandler *orchestratorHandler
-	projectHandler      *projectRESTHandler
-	sdlcHandler         *sdlcRESTHandler
-	promptHandler       *promptRESTHandler
-	batchHandler        *batchRESTHandler
-	accountHandler      *accountRESTHandler
-	sshHandler          *sshRESTHandler
-	certificateHandler  *certificateRESTHandler
-	kmsHandler          *kmsRESTHandler
-	dekHandler          *dekRESTHandler
-	secretsHandler      *secretsRESTHandler
-	dynSecretsHandler   *dynamicSecretsRESTHandler
-	cryptoHandler       *cryptoRESTHandler
-	messagingHandler    *messagingRESTHandler
-	timeseriesHandler   *timeseriesRESTHandler
-	securityHandler     *securityRESTHandler
-	schedulerHandler    *schedulerRESTHandler
-	rbacHandler         *rbacRESTHandler
+	cfg           *transport.Config
+	client        *http.Client
+	baseTransport *http.Transport // under client's SO PIN guard; Close closes its idle connections
+	// insecurePlaintextCredentials allows credential headers over plaintext http (#3200).
+	insecurePlaintextCredentials bool
+	streamClient                 *http.Client // lazily built by streamHTTPClient; no per-request timeout
+	baseURL                      string
+	basePath                     string // URL path prefix for all requests (from HTTP URL addresses)
+	headers                      map[string]string
+	closed                       atomic.Bool
+	lastHealth                   atomic.Int64
+	authHandler                  *authRESTHandler
+	iamHandler                   *iamRESTHandler
+	kvHandler                    *kvHandler
+	clusterHandler               *clusterHandler
+	vectorHandler                *vectorHandler
+	ragHandler                   *ragHandler
+	embeddingHandler             *embeddingHandler
+	backupHandler                *backupHandler
+	orchestratorHandler          *orchestratorHandler
+	projectHandler               *projectRESTHandler
+	sdlcHandler                  *sdlcRESTHandler
+	promptHandler                *promptRESTHandler
+	batchHandler                 *batchRESTHandler
+	accountHandler               *accountRESTHandler
+	sshHandler                   *sshRESTHandler
+	certificateHandler           *certificateRESTHandler
+	kmsHandler                   *kmsRESTHandler
+	dekHandler                   *dekRESTHandler
+	secretsHandler               *secretsRESTHandler
+	dynSecretsHandler            *dynamicSecretsRESTHandler
+	cryptoHandler                *cryptoRESTHandler
+	messagingHandler             *messagingRESTHandler
+	timeseriesHandler            *timeseriesRESTHandler
+	securityHandler              *securityRESTHandler
+	schedulerHandler             *schedulerRESTHandler
+	rbacHandler                  *rbacRESTHandler
 
 	// defaultTenant scopes tenant-bound Security() verbs (e.g. WebAuthn)
 	// whose SDK request structs do not themselves carry a tenant. It
@@ -141,7 +144,7 @@ func New(cfg *transport.Config, opts ...Option) (*Transport, error) {
 			// before; it keeps doing so through the guard.
 			t.baseTransport = httpTransport
 		}
-		c.Transport = qrdbtransport.SOPINRoundTripper(secretHopRoundTripper{base: base}, "rest", qrdbtransport.ConfiguredHost(t.baseURL))
+		c.Transport = qrdbtransport.SOPINRoundTripper(secretHopRoundTripper{base: base, allowPlaintextCredentials: t.insecurePlaintextCredentials}, "rest", qrdbtransport.ConfiguredHost(t.baseURL))
 		// A request carrying credentials refuses plaintext and cross-host redirects; the caller's policy decides the rest.
 		c.CheckRedirect = credentialRedirectPolicy(c.CheckRedirect)
 		t.client = &c
@@ -261,7 +264,7 @@ func (t *Transport) buildHTTPClient() (*http.Client, error) {
 	// secret; it sits on every hop either way, and leaves a bound PIN's
 	// refusals to the SO PIN guard's typed errors.
 	return &http.Client{
-		Transport: qrdbtransport.SOPINRoundTripper(secretHopRoundTripper{base: httpTransport}, "rest", qrdbtransport.ConfiguredHost(t.baseURL)),
+		Transport: qrdbtransport.SOPINRoundTripper(secretHopRoundTripper{base: httpTransport, allowPlaintextCredentials: t.insecurePlaintextCredentials}, "rest", qrdbtransport.ConfiguredHost(t.baseURL)),
 		Timeout:   timeout,
 		// A request carrying credentials refuses plaintext and cross-host redirects; others keep net/http's default.
 		CheckRedirect: credentialRedirectPolicy(nil),
@@ -294,10 +297,16 @@ func withSecretHop(ctx context.Context, verb string) context.Context {
 // It also refuses any hop, the first included, of a request whose context
 // withTenantBearerHop marked when the hop carries a credential header (see
 // hasCredentialHeader) and is not https, with ErrPlaintextBearer: a tenant
-// barrier verb never sends credentials in plaintext. Unmarked requests, and
-// marked ones without credentials, pass through untouched.
+// barrier verb never sends credentials in plaintext. An unmarked request
+// carrying a credential header on a non-https hop is refused the same way
+// unless allowPlaintextCredentials is set (#3200); requests without
+// credentials pass through untouched.
 type secretHopRoundTripper struct {
 	base http.RoundTripper
+	// allowPlaintextCredentials lets an unmarked request carry a
+	// credential header over plaintext http (WithInsecurePlaintextCredentials).
+	// It never relaxes the barrier-secret or tenant-barrier-verb rules.
+	allowPlaintextCredentials bool
 }
 
 // credentialHeaders are the request headers that carry a caller credential:
@@ -327,7 +336,14 @@ func hasCredentialHeader(h http.Header) bool {
 func (s secretHopRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
 	verb, secret := req.Context().Value(secretHopKey{}).(string)
 	bearerMarked, _ := req.Context().Value(tenantBearerHopKey{}).(bool)
+	credentialed := hasCredentialHeader(req.Header) && req.URL.Scheme != "https"
 	if !secret && !bearerMarked {
+		// Any credential header on a plaintext hop is refused unless the
+		// caller opted in with WithInsecurePlaintextCredentials (#3200).
+		if credentialed && !s.allowPlaintextCredentials {
+			closeRequestBody(req)
+			return nil, fmt.Errorf("%w: %s", ErrPlaintextBearer, req.URL.Redacted())
+		}
 		return s.base.RoundTrip(req)
 	}
 	if secret {
@@ -342,7 +358,9 @@ func (s secretHopRoundTripper) RoundTrip(req *http.Request) (*http.Response, err
 				"refusing to send "+req.URL.Path+" over "+req.URL.Scheme+": the request carries a barrier secret and needs https")
 		}
 	}
-	if bearerMarked && hasCredentialHeader(req.Header) && req.URL.Scheme != "https" {
+	// Tenant barrier verbs and secret-carrying calls refuse credentials
+	// on a plaintext hop whatever the caller's opt-in says.
+	if credentialed {
 		closeRequestBody(req)
 		return nil, fmt.Errorf("%w: %s", ErrPlaintextBearer, req.URL.Redacted())
 	}
@@ -421,6 +439,9 @@ func (t *Transport) Request(ctx context.Context, service, method string, req int
 	if isPromptsService(service) {
 		return t.promptHandler.handleRequest(ctx, method, req)
 	}
+	if isPolicyDocumentsService(service) {
+		return t.requestPolicyDocument(ctx, method, req)
+	}
 	if isBatchService(service) {
 		return t.batchHandler.handleRequest(ctx, method, req)
 	}
@@ -494,6 +515,15 @@ func (t *Transport) Request(ctx context.Context, service, method string, req int
 	// parameters the generic service/method mapping cannot express.
 	if isRegistryService(service) {
 		return t.handleRegistryRequest(ctx, method, req)
+	}
+	// The service plane (#1687): its routes carry the service name in the
+	// path.
+	if isServicesService(service) {
+		return t.handleServicesRequest(ctx, method, req)
+	}
+	// The OCI registry's /v2 exchange, sent as the /v2 request itself.
+	if service == images.ServiceName {
+		return t.handleOCIRegistryRequest(ctx, method, req)
 	}
 
 	// Route Async().Scheduler() — jobs and workload placement — through the
@@ -1522,7 +1552,7 @@ func (t *Transport) convertHTTPError(err error, op string) error {
 	// is a net.Error: keep the guard's code (CodeForbidden, not retryable)
 	// instead of reporting a retryable network failure.
 	// The credential guards' plain errors (credentialRedirectPolicy on every
-	// request, secretHopRoundTripper on a marked one) are refusals too.
+	// request, secretHopRoundTripper on a marked request or on any credentialed plaintext hop unless WithInsecurePlaintextCredentials is set) are refusals too.
 	if stderrors.Is(err, ErrInsecureRedirect) {
 		return errors.Wrap(err, errors.CodeForbidden, op, "refused an insecure redirect")
 	}

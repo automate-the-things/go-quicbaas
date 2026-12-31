@@ -43,7 +43,7 @@ func (rec *credHeaderRecorder) ServeHTTP(w http.ResponseWriter, r *http.Request)
 
 // credHeaderTransports builds, for srv, a transport with its own client and
 // one with a caller-supplied client, both carrying opt.
-func credHeaderTransports(t *testing.T, srv *httptest.Server, opt Option) map[string]*Transport {
+func credHeaderTransports(t *testing.T, srv *httptest.Server, opts ...Option) map[string]*Transport {
 	t.Helper()
 	cfg := &transport.Config{Address: srv.URL, MaxRetries: 0}
 	client := &http.Client{Timeout: 5 * time.Second}
@@ -52,11 +52,11 @@ func credHeaderTransports(t *testing.T, srv *httptest.Server, opt Option) map[st
 		cfg.TLSConfig = tlsCfg
 		client.Transport = &http.Transport{TLSClientConfig: tlsCfg}
 	}
-	built, err := New(cfg, opt)
+	built, err := New(cfg, opts...)
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
-	supplied, err := New(&transport.Config{Address: srv.URL, MaxRetries: 0}, WithHTTPClient(client), opt)
+	supplied, err := New(&transport.Config{Address: srv.URL, MaxRetries: 0}, append([]Option{WithHTTPClient(client)}, opts...)...)
 	if err != nil {
 		t.Fatalf("New WithHTTPClient: %v", err)
 	}
@@ -175,13 +175,32 @@ func TestCredentialGuard_Redirects(t *testing.T) {
 
 // TestCredentialGuard_UnmarkedUnchanged pins that a request no tenant verb
 // marked still goes out with its credentials over plain http.
-func TestCredentialGuard_UnmarkedUnchanged(t *testing.T) {
+func TestCredentialGuard_UnmarkedRefusedByDefault(t *testing.T) {
 	for optName, opt := range credHeaderOptions {
 		t.Run(optName, func(t *testing.T) {
 			rec := &credHeaderRecorder{}
 			plain := httptest.NewServer(rec)
 			t.Cleanup(plain.Close)
 			for trName, tr := range credHeaderTransports(t, plain, opt) {
+				t.Run(trName, func(t *testing.T) {
+					err := tr.doJSONRequest(context.Background(), http.MethodGet, "/v1/unmarked", nil, nil)
+					checkRefusal(t, err, ErrPlaintextBearer)
+				})
+			}
+			if n := rec.hits.Load(); n != 0 {
+				t.Fatalf("plaintext server received %d requests (%d with credentials), want 0", n, rec.credHits.Load())
+			}
+		})
+	}
+}
+
+func TestCredentialGuard_UnmarkedAllowedWithFlag(t *testing.T) {
+	for optName, opt := range credHeaderOptions {
+		t.Run(optName, func(t *testing.T) {
+			rec := &credHeaderRecorder{}
+			plain := httptest.NewServer(rec)
+			t.Cleanup(plain.Close)
+			for trName, tr := range credHeaderTransports(t, plain, WithInsecurePlaintextCredentials(), opt) {
 				t.Run(trName, func(t *testing.T) {
 					before := rec.credHits.Load()
 					if err := tr.doJSONRequest(context.Background(), http.MethodGet, "/v1/unmarked", nil, nil); err != nil {

@@ -31,10 +31,14 @@ distinguish "no GUI in this build" from an ordinary failure.
 var assets embed.FS
 ```
 
-The Svelte frontend is built into `cmd/quicbaas/frontend/dist` and embedded in
-the binary. **A stale `dist` is silently shipped**: `go build` will not tell you
-the frontend was not rebuilt, so the frontend build must run before the Go
-build, not alongside it.
+The console is built in
+[automate-the-things/quicbaas-console](https://github.com/automate-the-things/quicbaas-console),
+not here. This repository keeps a placeholder `index.html` in
+`cmd/quicbaas/frontend/dist` (and in `pkg/api/rest/ui/dist`, which
+`pkg/api/rest/ui/embed.go` embeds for the daemon), so the desktop-tagged client
+compiles without the console. **Whatever is in `dist` is silently shipped**:
+`go build` will not tell you the placeholder is still there, so a release build
+copies the console's `dist/` into both directories before the Go build.
 
 ## The seven bindings
 
@@ -76,20 +80,18 @@ Log level is fixed to `info` with `json` format in GUI mode
 (`buildLoggerConfig("info", "json", guiLogFile)`); `--log-level` does not reach
 it.
 
-## Frontend layout
+## Console layout
+
+The console's sources (views, components, stores) and its Wails frontend
+configuration live in [automate-the-things/quicbaas-console](https://github.com/automate-the-things/quicbaas-console).
+This repository holds only the embed directory:
 
 ```
 cmd/quicbaas/frontend/
-  src/
-    views/           dashboard, cluster/, data/, ai/, async/, security/, orchestrator/
-    components/      core/, orchestrator/
-    stores/          Svelte stores
-    lib/
-  test/e2e/          Playwright
-  dist/              build output, embedded by go:embed
+  dist/              placeholder index.html, or the console's dist/ copied in; embedded by go:embed
 ```
 
-`user.md` walks the views; `wails.json` carries the Wails build configuration.
+`user.md` walks the views.
 
 ## Counters say what they count
 
@@ -122,9 +124,11 @@ and 54 were closed (go-quicbaas#850), and they read system state off it for days
 
 ## Test strategy
 
-- **Playwright end-to-end tests** live in `frontend/test/e2e/`. They are the
-  only tests that exercise a binding against a real server.
-- Store tests in `frontend/test/stores/`.
+- The console's unit and Playwright end-to-end tests, the only tests that
+  exercise a binding against a real server, live in
+  [automate-the-things/quicbaas-console](https://github.com/automate-the-things/quicbaas-console).
+- This repository tests the Go side: `make test-desktop` builds and tests the
+  desktop-tagged client against the placeholder.
 - A GUI change that alters a binding signature breaks the Svelte side silently
   at runtime rather than at compile time. Regenerating the Wails bindings is
   part of the change, not a follow-up.
