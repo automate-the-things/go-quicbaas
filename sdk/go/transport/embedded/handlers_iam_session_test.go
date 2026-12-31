@@ -31,7 +31,14 @@ import (
 // structural seam the embedded dispatch uses.
 type mockQuicBaaSWithSessions struct {
 	service.QuicBaaS
+	sessionAccounts
 	sessions service.SessionManager
+	oidc     *iam.OIDCProvider
+	oidcErr  error
+}
+
+func (m *mockQuicBaaSWithSessions) GetOIDCProvider(_ context.Context) (*iam.OIDCProvider, error) {
+	return m.oidc, m.oidcErr
 }
 
 func (m *mockQuicBaaSWithSessions) GetSessionManager(_ context.Context) (service.SessionManager, error) {
@@ -64,7 +71,8 @@ func newSessionTestService(t *testing.T) (*mockQuicBaaSWithSessions, service.Ses
 	if err != nil {
 		t.Fatalf("NewSessionManager failed: %v", err)
 	}
-	return &mockQuicBaaSWithSessions{sessions: mgr}, mgr
+	provider, _ := newSessionEndProvider(t)
+	return &mockQuicBaaSWithSessions{sessions: mgr, oidc: provider, sessionAccounts: newSessionAccounts()}, mgr
 }
 
 func seedSession(t *testing.T, mgr service.SessionManager, id string, userID uint64, tenantID string) *iam.SessionExt {
