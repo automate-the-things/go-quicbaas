@@ -78,6 +78,7 @@ var serveFlagFields = map[string]string{
 	"mcp-cert":                    "MCPCertFile",
 	"mcp-key":                     "MCPKeyFile",
 	"max-concurrent-jobs":         "MaxConcurrentJobs",
+	"cri-endpoint":                "CRIEndpoint",
 }
 
 // relaxRequiredServeFlagsForConfigFile lifts cobra's required-flag check when

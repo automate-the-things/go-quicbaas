@@ -23,6 +23,8 @@ import (
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/credentials"
 	"github.com/jeremyhahn/go-quicbaas/pkg/credentials/credstore"
+	qberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
+	"github.com/jeremyhahn/go-quicbaas/pkg/lease"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
@@ -430,13 +432,13 @@ func (g *leaseGuardedCredentialServicer) generatedCredentialReader(ctx context.C
 	scope := func(context.Context) (string, error) { return tid, nil }
 	minted, err := dynamicCredentialLease(ctx, g.validator, scope, credentialTenantScope, credentialID)
 	if err != nil || tid == "" {
-		return nil, err
+		return nil, goneCredentialNotFound(name, err)
 	}
 	if !minted {
 		// The node's own service holds the value: its system lease, if
 		// the system scope minted it, still governs the read.
 		_, err := dynamicCredentialLease(ctx, g.validator, systemCredentialScope, nil, credentialID)
-		return nil, err
+		return nil, goneCredentialNotFound(name, err)
 	}
 	if g.tenantStores == nil {
 		return nil, errNoTenantBarrierRegistry
@@ -450,6 +452,24 @@ func (g *leaseGuardedCredentialServicer) generatedCredentialReader(ctx context.C
 		return nil, fmt.Errorf("dynamic secrets: credential %q: the tenant credential store cannot be read", name)
 	}
 	return r, nil
+}
+
+// goneCredentialNotFound gives a lease check's answer for a generated
+// credential that is gone the class the credential store gives a name it does
+// not hold: a revoked or expired lease, or a destroyed credential, is
+// qrdbsdk.ErrCredentialNotFound, which every transport answers as not found.
+// Any other error, a failed lease or storage read among them, keeps its own
+// class.
+func goneCredentialNotFound(name string, err error) error {
+	if err == nil {
+		return nil
+	}
+	var revoked *lease.LeaseRevokedError
+	var expired *lease.LeaseExpiredError
+	if errors.As(err, &revoked) || errors.As(err, &expired) || qberrors.IsNotFound(err) {
+		return fmt.Errorf("%w: %s", qrdbsdk.ErrCredentialNotFound, name)
+	}
+	return err
 }
 
 func (g *leaseGuardedCredentialServicer) CredentialRetrieve(ctx context.Context, name string) ([]byte, error) {

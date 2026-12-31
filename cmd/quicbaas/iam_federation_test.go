@@ -15,11 +15,15 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"testing"
 
 	"github.com/spf13/cobra"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/cli"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
 )
 
@@ -538,6 +542,68 @@ func TestProviderPresetIssuerURLTemplates(t *testing.T) {
 			if providerIssuerURL != tt.expected {
 				t.Errorf("providerIssuerURL = %q, want %q", providerIssuerURL, tt.expected)
 			}
+		})
+	}
+}
+
+// TestKeycloakPresetIssuerSent runs 'provider create' with the Keycloak preset
+// and checks the issuer that reaches the IAM client.
+func TestKeycloakPresetIssuerSent(t *testing.T) {
+	tests := []struct {
+		name   string
+		domain string
+		want   string // issuer sent; empty when the domain is refused
+	}{
+		{"host only", "kc.example.com", "https://kc.example.com/realms/master"},
+		{"host with port", "kc.example.com:8443", "https://kc.example.com:8443/realms/master"},
+		{"host and path prefix", "kc.example.com/auth", "https://kc.example.com/auth/realms/master"},
+		{"host with trailing slash", "kc.example.com/", "https://kc.example.com/realms/master"},
+		{"host and realm", "kc.example.com/realms/myrealm", "https://kc.example.com/realms/myrealm"},
+		{"host, port and realm", "kc.example.com:8443/realms/myrealm", "https://kc.example.com:8443/realms/myrealm"},
+		{"host, path prefix and realm", "kc.example.com/auth/realms/myrealm", "https://kc.example.com/auth/realms/myrealm"},
+		{"realm with trailing slash", "kc.example.com/realms/myrealm/", "https://kc.example.com/realms/myrealm"},
+		{"realm named master", "kc.example.com/realms/master", "https://kc.example.com/realms/master"},
+		{"realm named realms", "kc.example.com/realms/realms", "https://kc.example.com/realms/realms"},
+		{"missing realm name", "kc.example.com/realms", ""},
+		{"missing realm name with trailing slash", "kc.example.com/realms/", ""},
+		{"missing realm name with two trailing slashes", "kc.example.com/realms//", ""},
+		{"path after the realm", "kc.example.com/realms/myrealm/account", ""},
+		{"two trailing slashes after the realm", "kc.example.com/realms/myrealm//", ""},
+		{"query after the realm", "kc.example.com/realms/myrealm?a=b", ""},
+		{"fragment after the realm", "kc.example.com/realms/myrealm#top", ""},
+		{"realm without a host", "/realms/myrealm", ""},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			withProviderCreateState(t)
+			savedDomain := providerDomain
+			t.Cleanup(func() { providerDomain = savedDomain })
+
+			var sent []string
+			mock := newTestMockIAMClient()
+			mock.CreateProviderFunc = func(_ context.Context, opts *cli.CreateProviderOptions) (*cli.Provider, error) {
+				sent = append(sent, opts.IssuerURL)
+				return &cli.Provider{ID: opts.ProviderID, Type: opts.Type, IssuerURL: opts.IssuerURL}, nil
+			}
+			iamClientFactory = func() (iam.Client, error) { return mock, nil }
+
+			cmd := newIAMProviderCreateCommand()
+			require.NoError(t, cmd.ParseFlags([]string{
+				"--provider", "keycloak", "--domain", tt.domain, "--client-id", "client-123",
+			}))
+			globalTenantID = "acme"
+			iamOutputFormat = "table"
+
+			err := runIAMProviderCreateCommand(cmd, nil)
+			if tt.want == "" {
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), "/realms/myrealm'", "the error names the expected form")
+				assert.Empty(t, sent, "a refused domain sends no provider")
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, []string{tt.want}, sent)
 		})
 	}
 }

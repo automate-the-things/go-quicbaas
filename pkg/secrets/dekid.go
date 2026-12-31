@@ -37,7 +37,6 @@ const (
 	dekSeparator  = ":"
 	minDEKIDParts = 2 // dek:global
 	tenantIDParts = 3 // dek:tenant:id
-	dbDEKIDParts  = 5 // dek:tenant:id:db:name
 )
 
 // dbScopeMarker is the separator pattern that identifies a database-scoped DEKID
@@ -57,9 +56,6 @@ var (
 
 	// ErrInvalidDBName indicates an invalid or empty database name.
 	ErrInvalidDBName = errors.New("secrets: invalid or empty database name")
-
-	// ErrInvalidDatabaseDEKIDFormat indicates the DEKID is not a valid database DEK ID.
-	ErrInvalidDatabaseDEKIDFormat = errors.New("secrets: invalid database DEKID format")
 )
 
 // ParseDEKID parses and validates a DEKID string.
@@ -145,112 +141,6 @@ func NewTenantDEKID(tenantID string) DEKID {
 		return ""
 	}
 	return DEKID(dekPrefix + tenantScope + dekSeparator + tenantID)
-}
-
-// DatabaseDEKID returns the DEK ID for a tenant's database.
-// Returns an empty DEKID if tenantID or dbName is invalid.
-func DatabaseDEKID(tenantID, dbName string) DEKID {
-	tenantID = strings.TrimSpace(tenantID)
-	dbName = strings.TrimSpace(dbName)
-	if tenantID == "" || dbName == "" {
-		return ""
-	}
-	return DEKID(dekPrefix + tenantScope + dekSeparator + tenantID + dbScopeMarker + dbName)
-}
-
-// ParseDatabaseDEKID extracts tenantID and dbName from a database DEK ID.
-// Returns error if the format doesn't match.
-func ParseDatabaseDEKID(dekID string) (tenantID, dbName string, err error) {
-	dekID = strings.TrimSpace(dekID)
-	if dekID == "" {
-		return "", "", ErrEmptyDEKID
-	}
-
-	// Check prefix
-	tenantPrefix := dekPrefix + tenantScope + dekSeparator
-	if !strings.HasPrefix(dekID, tenantPrefix) {
-		return "", "", ErrInvalidDatabaseDEKIDFormat
-	}
-
-	// Extract everything after "dek:tenant:"
-	remainder := dekID[len(tenantPrefix):]
-
-	// Find ":db:" marker in the remainder
-	idx := strings.Index(remainder, dbScopeMarker)
-	if idx < 0 {
-		return "", "", ErrInvalidDatabaseDEKIDFormat
-	}
-
-	tenantID = strings.TrimSpace(remainder[:idx])
-	if tenantID == "" {
-		return "", "", ErrInvalidTenantID
-	}
-
-	dbName = strings.TrimSpace(remainder[idx+len(dbScopeMarker):])
-	if dbName == "" {
-		return "", "", ErrInvalidDBName
-	}
-
-	return tenantID, dbName, nil
-}
-
-// GetTenantID extracts the tenant ID from a tenant DEKID.
-// Returns the tenant ID and true if this is a tenant DEKID.
-// Returns empty string and false for global DEKIDs or invalid formats.
-func GetTenantID(dekid DEKID) (string, bool) {
-	s := string(dekid)
-
-	// Quick checks
-	tenantPrefix := dekPrefix + tenantScope + dekSeparator
-	if !strings.HasPrefix(s, tenantPrefix) {
-		return "", false
-	}
-
-	// Extract everything after "dek:tenant:"
-	tenantID := strings.TrimPrefix(s, tenantPrefix)
-	if tenantID == "" {
-		return "", false
-	}
-
-	// If this is a database DEKID, extract only the tenant portion
-	if idx := strings.Index(tenantID, dbScopeMarker); idx > 0 {
-		tenantID = tenantID[:idx]
-	}
-
-	return tenantID, true
-}
-
-// GetDatabaseInfo extracts tenantID and dbName from a database DEKID.
-// Returns the tenantID, dbName, and true if this is a database DEKID.
-// Returns empty strings and false for non-database DEKIDs.
-func GetDatabaseInfo(dekid DEKID) (tenantID, dbName string, ok bool) {
-	tenantID, dbName, err := ParseDatabaseDEKID(string(dekid))
-	if err != nil {
-		return "", "", false
-	}
-	return tenantID, dbName, true
-}
-
-// IsGlobal returns true if this is the global DEKID.
-func IsGlobal(dekid DEKID) bool {
-	return dekid == DEKIDGlobal
-}
-
-// IsTenant returns true if this is a tenant-specific DEKID (not database-scoped).
-func IsTenant(dekid DEKID) bool {
-	_, ok := GetTenantID(dekid)
-	if !ok {
-		return false
-	}
-	// Exclude database-scoped DEKIDs
-	_, _, isDB := GetDatabaseInfo(dekid)
-	return !isDB
-}
-
-// IsDatabase returns true if this is a database-specific DEKID.
-func IsDatabase(dekid DEKID) bool {
-	_, _, ok := GetDatabaseInfo(dekid)
-	return ok
 }
 
 // String returns the string representation of the DEKID.
