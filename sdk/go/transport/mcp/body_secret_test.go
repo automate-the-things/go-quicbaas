@@ -169,7 +169,7 @@ type bodySecretCase struct {
 	run  func(t *testing.T, call func(*Transport) error, tool string)
 }
 
-func bodySecretCases(opts ...Option) []bodySecretCase {
+func bodySecretCases() []bodySecretCase {
 	var cases []bodySecretCase
 	for _, status := range []int{http.StatusTemporaryRedirect, http.StatusPermanentRedirect} {
 		status := status
@@ -182,7 +182,7 @@ func bodySecretCases(opts ...Option) []bodySecretCase {
 				front := httptest.NewTLSServer(&toolCallFront{real: st.handler(t), status: status,
 					redirect: func(r *http.Request) string { return target.URL + r.URL.RequestURI() }})
 				defer front.Close()
-				err := call(newBodySecretTransport(t, front, opts...))
+				err := call(newBodySecretTransport(t, front))
 				assertMCPRefused(t, err, transport.ErrInsecureRedirect)
 				if n := hits.Load(); n != 0 {
 					t.Fatalf("the http target received %d requests, want 0", n)
@@ -196,7 +196,7 @@ func bodySecretCases(opts ...Option) []bodySecretCase {
 				front := httptest.NewTLSServer(&toolCallFront{real: st.handler(t), status: status,
 					redirect: func(r *http.Request) string { return other.URL + r.URL.RequestURI() }})
 				defer front.Close()
-				err := call(newBodySecretTransport(t, front, opts...))
+				err := call(newBodySecretTransport(t, front))
 				assertMCPRefused(t, err, transport.ErrInsecureRedirect)
 				if n := hits.Load(); n != 0 {
 					t.Fatalf("the other host received %d requests, want 0", n)
@@ -210,7 +210,7 @@ func bodySecretCases(opts ...Option) []bodySecretCase {
 			front := &toolCallFront{real: st.handler(t)}
 			srv := httptest.NewServer(front)
 			defer srv.Close()
-			err := call(newBodySecretTransport(t, srv, opts...))
+			err := call(newBodySecretTransport(t, srv))
 			assertMCPRefused(t, err, ErrPlaintextBearer)
 			if n := front.calls.Load(); n != 0 {
 				t.Fatalf("the server received %d tools/call requests, want 0", n)
@@ -220,7 +220,7 @@ func bodySecretCases(opts ...Option) []bodySecretCase {
 			st := &secretToolServer{}
 			srv := httptest.NewServer(&toolCallFront{real: st.handler(t)})
 			defer srv.Close()
-			if err := call(newBodySecretTransport(t, srv, append(opts, WithInsecurePlaintextCredentials())...)); err != nil {
+			if err := call(newBodySecretTransport(t, srv, WithInsecurePlaintextCredentials())); err != nil {
 				t.Fatalf("call: %v", err)
 			}
 			if !st.sawSecret(tool) {
@@ -233,7 +233,7 @@ func bodySecretCases(opts ...Option) []bodySecretCase {
 			srv := httptest.NewTLSServer(front)
 			defer srv.Close()
 			front.redirect = func(r *http.Request) string { return srv.URL + r.URL.Path + "?hop=1" }
-			if err := call(newBodySecretTransport(t, srv, opts...)); err != nil {
+			if err := call(newBodySecretTransport(t, srv)); err != nil {
 				t.Fatalf("call: %v", err)
 			}
 			if !st.sawSecret(tool) {
@@ -351,20 +351,38 @@ func TestBodySecretTools_MCP(t *testing.T) {
 	})
 }
 
-// TestBodySecretTools_AuthenticateLogin pins that the login of a transport
-// built WithCredentials gets the same refusals, and that a refused target
-// never sees the password (#3153).
+// TestBodySecretTools_AuthenticateLogin pins that a transport built
+// WithCredentials never sends the password, whatever the server's scheme and
+// the plaintext opt-in: the login is refused before any tool call.
 func TestBodySecretTools_AuthenticateLogin(t *testing.T) {
-	login := func(tr *Transport) error {
-		ctx := context.Background()
-		if err := tr.ensureInitialized(ctx); err != nil {
-			return err
-		}
-		return tr.ensureAuthenticated(ctx)
-	}
-	for _, c := range bodySecretCases(WithCredentials("alice", mcpBodySecret)) {
-		t.Run(c.name, func(t *testing.T) {
-			c.run(t, login, "quicbaas_login")
+	for name, tc := range map[string]struct {
+		start func(http.Handler) *httptest.Server
+		opts  []Option
+	}{
+		"https":                     {httptest.NewTLSServer, nil},
+		"plain http without opt-in": {httptest.NewServer, nil},
+		"plain http with opt-in":    {httptest.NewServer, []Option{WithInsecurePlaintextCredentials()}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			st := &secretToolServer{}
+			front := &toolCallFront{real: st.handler(t)}
+			srv := tc.start(front)
+			defer srv.Close()
+			tr := newBodySecretTransport(t, srv, append(tc.opts, WithCredentials("alice", mcpBodySecret))...)
+			ctx := context.Background()
+			if err := tr.ensureInitialized(ctx); err != nil {
+				t.Fatalf("ensureInitialized: %v", err)
+			}
+			err := tr.ensureAuthenticated(ctx)
+			if !errors.IsPasswordLoginUnsupported(err) {
+				t.Fatalf("err = %v, want a PasswordLoginUnsupportedError", err)
+			}
+			if strings.Contains(err.Error(), mcpBodySecret) {
+				t.Fatalf("the refusal names the secret: %v", err)
+			}
+			if n := front.calls.Load(); n != 0 {
+				t.Fatalf("the server received %d tools/call requests, want 0", n)
+			}
 		})
 	}
 }

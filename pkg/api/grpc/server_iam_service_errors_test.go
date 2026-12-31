@@ -91,7 +91,8 @@ func TestIAMServer_ServiceError(t *testing.T) {
 			name:  "CreateUser",
 			setup: func(svc *mockIAMService) { svc.On("CreateUser", mock.Anything, mock.Anything).Return(nil, exists) },
 			call: func(srv *IAMServer) error {
-				_, err := srv.CreateUser(ctx, &iampb.CreateUserRequest{TenantId: "t-1", Email: "a@b.c", Name: "user"})
+				// A role named in a create asks roles:assign of an authenticated caller.
+				_, err := srv.CreateUser(authenticatedCallerContext("t-1"), &iampb.CreateUserRequest{TenantId: "t-1", Email: "a@b.c", Name: "user", Roles: []string{"admin"}})
 				return err
 			},
 			want: codes.AlreadyExists,
@@ -377,8 +378,12 @@ func TestIAMServer_ServiceError(t *testing.T) {
 			want: codes.NotFound,
 		},
 		{
-			name:  "DeleteAdminAssignment",
-			setup: func(svc *mockIAMService) { svc.On("DeleteAdminAssignment", mock.Anything, "a-1").Return(notFound) },
+			name: "DeleteAdminAssignment",
+			setup: func(svc *mockIAMService) {
+				svc.On("GetAdminAssignment", mock.Anything, "a-1").
+					Return(&iam.AdminAssignment{ID: "a-1", TenantIDs: []string{"t-1"}}, nil)
+				svc.On("DeleteAdminAssignment", mock.Anything, "a-1").Return(notFound)
+			},
 			call: func(srv *IAMServer) error {
 				_, err := srv.DeleteAdminAssignment(ctx, &iampb.DeleteAdminAssignmentRequest{Id: "a-1"})
 				return err

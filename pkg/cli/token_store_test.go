@@ -16,8 +16,10 @@ package cli
 
 import (
 	"encoding/json"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -51,10 +53,14 @@ func TestSaveAndLoadToken(t *testing.T) {
 		err := SaveToken(tokenPath, token)
 		require.NoError(t, err)
 
-		// Verify file exists with correct permissions
-		info, err := os.Stat(tokenPath)
-		require.NoError(t, err)
-		assert.Equal(t, os.FileMode(0o600), info.Mode().Perm())
+		// Only the owner can reach the store or read the record in it.
+		require.NoError(t, filepath.WalkDir(tokenPath, func(path string, d fs.DirEntry, err error) error {
+			require.NoError(t, err)
+			info, err := d.Info()
+			require.NoError(t, err)
+			assert.Zero(t, info.Mode().Perm()&0o077, "%s is open to others: %o", path, info.Mode().Perm())
+			return nil
+		}))
 
 		// Load token
 		loadedToken, err := LoadToken(tokenPath)
@@ -90,11 +96,56 @@ func TestSaveAndLoadToken(t *testing.T) {
 
 	t.Run("load corrupted token", func(t *testing.T) {
 		corruptedPath := filepath.Join(tmpDir, "corrupted")
-		err := os.WriteFile(corruptedPath, []byte("invalid json"), 0o600)
-		require.NoError(t, err)
+		require.NoError(t, SaveToken(corruptedPath, &TokenData{AccessToken: "test"}))
+		require.NoError(t, filepath.WalkDir(corruptedPath, func(path string, d fs.DirEntry, err error) error {
+			if err != nil || d.IsDir() {
+				return err
+			}
+			return os.WriteFile(path, []byte("invalid json"), 0o600)
+		}))
 
-		_, err = LoadToken(corruptedPath)
-		assert.Error(t, err)
+		_, err := LoadToken(corruptedPath)
+		require.Error(t, err)
+		assert.False(t, os.IsNotExist(err), "a damaged session must not read as signed out")
+	})
+
+	t.Run("a plain file is refused, then replaced by the next save", func(t *testing.T) {
+		plainPath := filepath.Join(tmpDir, "plain")
+		require.NoError(t, os.WriteFile(plainPath, []byte(`{"access_token":"old"}`), 0o600))
+		_, err := LoadToken(plainPath)
+		require.ErrorContains(t, err, "is not a token store")
+
+		require.NoError(t, SaveToken(plainPath, &TokenData{AccessToken: "new"}))
+		got, err := LoadToken(plainPath)
+		require.NoError(t, err)
+		assert.Equal(t, "new", got.AccessToken)
+	})
+
+	t.Run("a store without a session is not exist", func(t *testing.T) {
+		_, err := LoadToken(t.TempDir())
+		assert.True(t, os.IsNotExist(err), "got %v", err)
+	})
+
+	t.Run("readers beside a writer never see a partial token", func(t *testing.T) {
+		path := filepath.Join(tmpDir, "shared")
+		require.NoError(t, SaveToken(path, &TokenData{AccessToken: "token"}))
+		var wg sync.WaitGroup
+		for range 4 {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for range 50 {
+					got, err := LoadToken(path)
+					if !assert.NoError(t, err) || !assert.Equal(t, "token", got.AccessToken) {
+						return
+					}
+				}
+			}()
+		}
+		for range 50 {
+			require.NoError(t, SaveToken(path, &TokenData{AccessToken: "token"}))
+		}
+		wg.Wait()
 	})
 }
 
@@ -117,9 +168,28 @@ func TestDeleteToken(t *testing.T) {
 		err = DeleteToken(tokenPath)
 		require.NoError(t, err)
 
-		// Verify token no longer exists
-		_, err = os.Stat(tokenPath)
-		assert.True(t, os.IsNotExist(err))
+		// The session is gone. The store's empty directories stay.
+		_, err = LoadToken(tokenPath)
+		assert.True(t, os.IsNotExist(err), "got %v", err)
+		require.NoError(t, filepath.WalkDir(tokenPath, func(name string, entry fs.DirEntry, err error) error {
+			if err == nil && !entry.IsDir() {
+				t.Errorf("%s is left in the store", name)
+			}
+			return err
+		}))
+	})
+
+	t.Run("delete keeps files that are not the CLI's", func(t *testing.T) {
+		dir := t.TempDir()
+		other := filepath.Join(dir, "notes.txt")
+		require.NoError(t, os.WriteFile(other, []byte("mine"), 0o600))
+		require.NoError(t, SaveToken(dir, &TokenData{AccessToken: "test"}))
+		require.NoError(t, DeleteToken(dir))
+
+		_, err := LoadToken(dir)
+		assert.True(t, os.IsNotExist(err), "got %v", err)
+		_, err = os.Stat(other)
+		assert.NoError(t, err)
 	})
 
 	t.Run("delete nonexistent token", func(t *testing.T) {
@@ -130,6 +200,85 @@ func TestDeleteToken(t *testing.T) {
 }
 
 // TestIsTokenValid tests token validation.
+// oldToken is the token file an earlier release wrote.
+const oldToken = `{
+  "access_token": "old-access",
+  "refresh_token": "old-refresh",
+  "expires_at": "2026-01-02T03:04:05Z",
+  "token_type": "Bearer"
+}`
+
+func writeTokenFile(t *testing.T, content string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "token")
+	require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
+	return path
+}
+
+// requireOnlyFile checks that path still holds content and that nothing was
+// left beside it.
+func requireOnlyFile(t *testing.T, path, content string) {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.Equal(t, content, string(data))
+	entries, err := os.ReadDir(filepath.Dir(path))
+	require.NoError(t, err)
+	require.Len(t, entries, 1)
+}
+
+// TestTokenFile_UnrelatedFileIsRefused: a file that is not an earlier
+// release's token is neither replaced, read nor deleted.
+func TestTokenFile_UnrelatedFileIsRefused(t *testing.T) {
+	for name, content := range map[string]string{
+		"text":            "my notes",
+		"empty":           "",
+		"other json":      `{"access_token":"a","project":"mine"}`,
+		"no access token": `{"token_type":"Bearer"}`,
+		"json lines":      oldToken + "\n{}",
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := writeTokenFile(t, content)
+			var refused *NotTokenFileError
+			assert.ErrorAs(t, SaveToken(path, &TokenData{AccessToken: "new"}), &refused)
+			requireOnlyFile(t, path, content)
+			assert.ErrorAs(t, DeleteToken(path), &refused)
+			requireOnlyFile(t, path, content)
+			_, err := LoadToken(path)
+			require.ErrorAs(t, err, &refused)
+			assert.Contains(t, err.Error(), path)
+		})
+	}
+}
+
+// TestTokenFile_OldTokenIsReplacedOrDeleted: the token of an earlier release
+// gives way to the store, and a delete removes it.
+func TestTokenFile_OldTokenIsReplacedOrDeleted(t *testing.T) {
+	path := writeTokenFile(t, oldToken+"\n")
+	require.NoError(t, SaveToken(path, &TokenData{AccessToken: "new"}))
+	loaded, err := LoadToken(path)
+	require.NoError(t, err)
+	assert.Equal(t, "new", loaded.AccessToken)
+	entries, err := os.ReadDir(filepath.Dir(path))
+	require.NoError(t, err)
+	assert.Len(t, entries, 1, "the old token or the staged store is left")
+
+	path = writeTokenFile(t, oldToken)
+	require.NoError(t, DeleteToken(path))
+	_, err = os.Lstat(path)
+	assert.True(t, os.IsNotExist(err), "got %v", err)
+}
+
+// TestTokenFile_FailedSaveKeepsTheOldToken: the old token is not touched
+// until the new one is stored.
+func TestTokenFile_FailedSaveKeepsTheOldToken(t *testing.T) {
+	path := writeTokenFile(t, oldToken)
+	// JSON has no form for a year past 9999, so the store refuses the record.
+	unstorable := &TokenData{AccessToken: "new", ExpiresAt: time.Date(10000, 1, 1, 0, 0, 0, 0, time.UTC)}
+	require.Error(t, SaveToken(path, unstorable))
+	requireOnlyFile(t, path, oldToken)
+}
+
 func TestIsTokenValid(t *testing.T) {
 	t.Run("valid token", func(t *testing.T) {
 		token := &TokenData{

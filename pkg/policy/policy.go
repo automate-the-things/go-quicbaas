@@ -39,6 +39,9 @@ const (
 	// or closed). It is distinct from KindAdmission, which is reserved for
 	// the node agent's image launch admission decision.
 	KindIntake Kind = "intake"
+	// KindProcessUnit is what a unit of class process may have (package
+	// processunit). Only the system tenant holds its documents.
+	KindProcessUnit Kind = "process-unit"
 )
 
 // maxDocumentNameLen bounds a document name (a DNS name's length).
