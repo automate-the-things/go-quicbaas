@@ -64,13 +64,33 @@ func TestNewRegistersEveryKind(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, k := range []policy.Kind{
-		policy.KindIntake, policy.KindSandbox, policy.KindMount, policy.KindNetwork, policy.KindTrust,
-		policy.KindCommunication, policy.KindRole, policy.KindLifecycle, policy.KindSpend,
-		policy.KindAdmission, policy.KindWorkloadNetwork, policy.KindProcessUnit,
-	} {
+	// Each kind's owner and system flag are pinned: a kind that gains or
+	// loses a rule changes this table.
+	want := map[policy.Kind]policy.KindRules{
+		policy.KindIntake:          {Owner: "", SystemOnly: false},
+		policy.KindSandbox:         {Owner: "", SystemOnly: false},
+		policy.KindMount:           {Owner: "", SystemOnly: false},
+		policy.KindNetwork:         {Owner: "", SystemOnly: false},
+		policy.KindTrust:           {Owner: "", SystemOnly: false},
+		policy.KindCommunication:   {Owner: "", SystemOnly: false},
+		policy.KindRole:            {Owner: "", SystemOnly: false},
+		policy.KindLifecycle:       {Owner: "", SystemOnly: false},
+		policy.KindSpend:           {Owner: "", SystemOnly: false},
+		policy.KindAdmission:       {Owner: "", SystemOnly: false},
+		policy.KindWorkloadNetwork: {Owner: "", SystemOnly: false},
+		policy.KindProcessUnit:     {Owner: "", SystemOnly: false},
+	}
+	for k, rules := range want {
 		if !e.Has(k) {
 			t.Errorf("engine has no evaluator for %q", k)
+		}
+		if got, err := e.Rules(k); err != nil || got != rules {
+			t.Errorf("Rules(%q) = %+v, %v; want %+v", k, got, err, rules)
+		}
+	}
+	for _, ev := range Evaluators() {
+		if _, ok := want[ev.Kind()]; !ok {
+			t.Errorf("the rules of kind %q are not pinned here", ev.Kind())
 		}
 	}
 	if n := len(Evaluators()); n != 12 {
