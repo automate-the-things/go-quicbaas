@@ -35,6 +35,7 @@ import (
 // federation, session and discovery handlers resolve structurally.
 type authTestService struct {
 	service.QuicBaaS
+	sessionAccounts
 	federation iam.FederationManager
 	sessions   service.SessionManager
 	oidc       *iam.OIDCProvider
@@ -351,7 +352,7 @@ func TestEmbeddedAuth_ListSessions_Errors(t *testing.T) {
 func TestEmbeddedAuth_RevokeSession(t *testing.T) {
 	svc, mgr := newSessionTestService(t)
 	seedSession(t, mgr, "sess-1", 10001, "t-1")
-	client := newAuthClient(t, &authTestService{sessions: svc.sessions})
+	client := newAuthClient(t, &authTestService{sessions: svc.sessions, oidc: svc.oidc, sessionAccounts: svc.sessionAccounts})
 
 	require.NoError(t, client.RevokeSession(subjectContext("10001", "t-1"), "sess-1"))
 	_, err := mgr.Get(context.Background(), "sess-1")
@@ -361,7 +362,7 @@ func TestEmbeddedAuth_RevokeSession(t *testing.T) {
 func TestEmbeddedAuth_RevokeSession_Errors(t *testing.T) {
 	svc, mgr := newSessionTestService(t)
 	seedSession(t, mgr, "sess-1", 10001, "t-1")
-	client := newAuthClient(t, &authTestService{sessions: svc.sessions})
+	client := newAuthClient(t, &authTestService{sessions: svc.sessions, oidc: svc.oidc, sessionAccounts: svc.sessionAccounts})
 
 	err := client.RevokeSession(subjectContext("20002", "t-1"), "sess-1")
 	var denied *PermissionDeniedError
@@ -377,7 +378,7 @@ func TestEmbeddedAuth_RevokeAllSessions(t *testing.T) {
 	seedSession(t, mgr, "sess-1", 10001, "t-1")
 	seedSession(t, mgr, "sess-2", 10001, "t-1")
 	seedSession(t, mgr, "sess-3", 20002, "t-1")
-	client := newAuthClient(t, &authTestService{sessions: svc.sessions})
+	client := newAuthClient(t, &authTestService{sessions: svc.sessions, oidc: svc.oidc, sessionAccounts: svc.sessionAccounts})
 
 	require.NoError(t, client.RevokeAllSessions(subjectContext("10001", "t-1")))
 	mine, err := mgr.List(context.Background(), 10001, "t-1")
@@ -390,7 +391,7 @@ func TestEmbeddedAuth_RevokeAllSessions(t *testing.T) {
 
 func TestEmbeddedAuth_RevokeAllSessions_Errors(t *testing.T) {
 	svc, _ := newSessionTestService(t)
-	err := newAuthClient(t, &authTestService{sessions: svc.sessions}).RevokeAllSessions(context.Background())
+	err := newAuthClient(t, &authTestService{sessions: svc.sessions, oidc: svc.oidc, sessionAccounts: svc.sessionAccounts}).RevokeAllSessions(context.Background())
 	var denied *PermissionDeniedError
 	require.ErrorAs(t, err, &denied)
 
