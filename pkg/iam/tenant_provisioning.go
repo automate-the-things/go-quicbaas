@@ -35,9 +35,17 @@ import (
 // therefore writes its tenant record first, marked unfinished
 // (Tenant.Provisioning), and clears the mark as its last step. When an
 // election outlasts the retries, the marked record and the engine tenant stay,
-// and the same request sent again takes the record over and finishes it. Any
-// other failure is rolled back and retires the ID. The marked record has no
-// expiry: it stays until the request is repeated or the tenant is deleted.
+// and the same request sent again takes the record over and finishes it. Only
+// a leader election keeps the ID: any other failure, a cancelled request
+// among them, is rolled back, and the ID is retired only when the rollback
+// deleted the creation's engine tenant. The marked record stays until the
+// request is repeated or the tenant is deleted.
+//
+// The record also holds the creation for the one request working on it, on
+// every node: until TenantProvisioning.LeaseUntil, a repeated create and a
+// DELETE answer a conflict (409). A request that keeps the record gives the
+// lease up when it returns; after a node was lost, it runs out within
+// tenantCreationLease, five minutes.
 //
 // The record also proves which engine tenant is this tenant's. The engine
 // tenant is created under the creation's token name and renamed to the
