@@ -108,6 +108,8 @@ const viewHashPaths: Partial<Record<ViewID, string>> = {
   cluster:       '/cluster',
   nodes:         '/nodes',
   backup:        '/backup',
+  // SETTINGS
+  connection:    '/connection',
 };
 
 /**
@@ -162,6 +164,8 @@ const routeToViewID: Partial<Record<RouteName, ViewID>> = {
   cluster:          'cluster',
   nodes:            'nodes',
   backup:           'backup',
+  // SETTINGS
+  connection:       'connection',
 };
 
 export interface NavState {

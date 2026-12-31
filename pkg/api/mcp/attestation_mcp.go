@@ -25,6 +25,7 @@ import (
 	"time"
 
 	api "github.com/jeremyhahn/go-quicbaas/pkg/api"
+	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 )
 
@@ -217,7 +218,53 @@ func (r *ToolRegistry) handleAttestationAttestContainer(ctx context.Context, svc
 		}
 		out["pcrs"] = pcrs
 	}
+	out["pcr_bank"] = resp.PCRBank
+	if len(resp.LaunchMeasurement) > 0 {
+		out["launch_measurement"] = base64.StdEncoding.EncodeToString(resp.LaunchMeasurement)
+	}
+	if len(resp.EventLog) > 0 {
+		out["event_log"] = base64.StdEncoding.EncodeToString(resp.EventLog)
+	}
+	if len(resp.MeasurementLog) > 0 {
+		out["measurement_log"] = measurementLogToMCP(resp.MeasurementLog)
+	}
 	return out, nil
+}
+
+// measurementLogToMCP renders the node measurement log for an MCP result,
+// one map per entry with the SDK's JSON keys (attestation.MeasurementLogEntry):
+// Base and Measurement are standard base64, and RecordedAt is RFC 3339 UTC,
+// omitted when zero.
+func measurementLogToMCP(log []orchestration.MeasurementLogEntry) []map[string]interface{} {
+	out := make([]map[string]interface{}, 0, len(log))
+	for _, e := range log {
+		entry := map[string]interface{}{
+			"sequence":      e.Sequence,
+			"kind":          e.Kind,
+			"image":         e.Image,
+			"image_digest":  e.ImageDigest,
+			"config_digest": e.ConfigDigest,
+			"policy_digest": e.PolicyDigest,
+			"pcr":           e.PCR,
+			"bank":          e.Bank,
+			"measurement":   base64.StdEncoding.EncodeToString(e.Measurement),
+			"chain":         e.Chain,
+		}
+		if len(e.Base) > 0 {
+			entry["base"] = base64.StdEncoding.EncodeToString(e.Base)
+		}
+		if e.TrustLabel != "" {
+			entry["trust_label"] = e.TrustLabel
+		}
+		if e.AllowUnsigned != "" {
+			entry["allow_unsigned"] = e.AllowUnsigned
+		}
+		if !e.RecordedAt.IsZero() {
+			entry["recorded_at"] = e.RecordedAt.UTC().Format(time.RFC3339Nano)
+		}
+		out = append(out, entry)
+	}
+	return out
 }
 
 // splitPEMBundle splits a PEM bundle into one blob per CERTIFICATE block,

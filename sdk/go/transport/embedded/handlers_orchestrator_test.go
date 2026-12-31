@@ -871,6 +871,50 @@ func TestArtifactToSDK_ZeroRefStaysNil(t *testing.T) {
 	}
 }
 
+// mockAgentSvcForSubmit records whether SubmitTaskArtifacts reached the
+// orchestration AgentService.
+type mockAgentSvcForSubmit struct {
+	orchestration.AgentService
+	submitted []orchestration.Artifact
+	called    bool
+}
+
+func (m *mockAgentSvcForSubmit) SubmitTaskArtifacts(_ context.Context, _, _ string, artifacts []orchestration.Artifact) error {
+	m.called = true
+	m.submitted = artifacts
+	return nil
+}
+
+// TestEmbeddedSubmitTaskArtifacts_RefusesTheRunSummaryName: the run summary
+// is the runner's to record, so the embedded path refuses it as gRPC and REST
+// do, before the agent service stores anything; other names still go through.
+func TestEmbeddedSubmitTaskArtifacts_RefusesTheRunSummaryName(t *testing.T) {
+	agent := &mockAgentSvcForSubmit{}
+	svc := &mockQuicBaaSForInfer{agentSvc: agent}
+
+	_, err := handleOrchestratorSubmitTaskArtifacts(context.Background(), svc, &orchestratorSDK.SubmitTaskArtifactsRequest{
+		TenantID: "tenant-a", TaskID: "task-1",
+		Artifacts: []*orchestratorSDK.TaskArtifact{
+			{Name: "log.txt", Content: []byte("ok")},
+			{Name: orchestration.RunSummaryArtifactName, Content: []byte("{}")},
+		},
+	})
+	require.Error(t, err)
+	assert.ErrorIs(t, err, orchestration.ErrInvalidInput)
+	assert.False(t, agent.called, "a refused submission must not reach the agent service")
+
+	result, err := handleOrchestratorSubmitTaskArtifacts(context.Background(), svc, &orchestratorSDK.SubmitTaskArtifactsRequest{
+		TenantID: "tenant-a", TaskID: "task-1",
+		Artifacts: []*orchestratorSDK.TaskArtifact{{Name: "log.txt", Content: []byte("ok")}},
+	})
+	require.NoError(t, err)
+	assert.True(t, agent.called)
+	require.Len(t, agent.submitted, 1)
+	resp, ok := result.(*orchestratorSDK.SubmitTaskArtifactsResponse)
+	require.True(t, ok, "expected *SubmitTaskArtifactsResponse, got %T", result)
+	assert.Equal(t, 1, resp.Stored)
+}
+
 // TestHandleProject_ParkAndResumeRoundTrip drives park and resume through
 // the embedded handlers against a real in-memory project service: the park
 // is recorded, an unrelated update leaves it alone, and resume clears it

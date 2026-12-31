@@ -15,8 +15,10 @@ package kms
 
 import (
 	"context"
+	"crypto"
 	"crypto/x509"
 	stderrors "errors"
+	"fmt"
 	"time"
 
 	kctypes "github.com/jeremyhahn/go-xkms/sdk/go"
@@ -514,6 +516,52 @@ func (s *KMSService) GetPublicKey(ctx context.Context, keyID string) ([]byte, er
 			Op:   "KMSService.GetPublicKey",
 			Err:  err,
 		}
+	}
+
+	return publicKey, nil
+}
+
+// PublicKeyVersionBackend is implemented by backends that export the public
+// key of a specific key version.
+type PublicKeyVersionBackend interface {
+	ExportPublicKeyVersion(ctx context.Context, keyID string, version int) ([]byte, error)
+}
+
+// GetPublicKeyVersion returns the DER-encoded public key of one version of
+// an asymmetric key.
+func (s *KMSService) GetPublicKeyVersion(ctx context.Context, keyID string, version int) ([]byte, error) {
+	const op = "KMSService.GetPublicKeyVersion"
+	if keyID == "" {
+		return nil, &errors.QBError{Code: errors.ErrInvalidInput, Op: op, Err: ErrKeyIDEmpty}
+	}
+
+	// Check for context cancellation
+	if ctx.Err() != nil {
+		return nil, &errors.QBError{Code: errors.ErrTimeout, Op: op, Err: ctx.Err()}
+	}
+
+	backend, err := s.getBackendByKeyID(ctx, keyID)
+	if err != nil {
+		return nil, api.NewBackendRoutingError(op, err)
+	}
+
+	var publicKey []byte
+	if vb, ok := backend.(PublicKeyVersionBackend); ok {
+		publicKey, err = vb.ExportPublicKeyVersion(ctx, keyID, version)
+	} else if version == 1 {
+		publicKey, err = backend.ExportPublicKey(ctx, keyID)
+	} else {
+		return nil, &errors.QBError{
+			Code: errors.ErrInvalidInput,
+			Op:   op,
+			Err:  fmt.Errorf("backend does not export key version %d", version),
+		}
+	}
+	if err != nil {
+		if stderrors.Is(err, ErrKeyNotFound) {
+			return nil, &errors.QBError{Code: errors.ErrNotFound, Op: op, Err: err}
+		}
+		return nil, &errors.QBError{Code: errors.ErrInternal, Op: op, Err: err}
 	}
 
 	return publicKey, nil
@@ -1162,6 +1210,97 @@ func (s *KMSService) Sign(ctx context.Context, keyID string, digest []byte, algo
 	}
 
 	return signature, nil
+}
+
+// PSSBackend is implemented by backends that can sign with RSA-PSS padding.
+type PSSBackend interface {
+	SignPSS(ctx context.Context, keyID string, digest []byte, hash crypto.Hash, saltLength int) ([]byte, int, error)
+}
+
+// SignPSS signs a pre-hashed digest with an RSA key using RSA-PSS padding.
+// A saltLength of 0 means the salt length equals the hash length and -1 lets
+// the signer choose (rsa.PSSSaltLengthAuto).
+func (s *KMSService) SignPSS(ctx context.Context, keyID string, digest []byte, hash crypto.Hash, saltLength int) ([]byte, int, error) {
+	if keyID == "" {
+		return nil, 0, &errors.QBError{
+			Code: errors.ErrInvalidInput,
+			Op:   "KMSService.SignPSS",
+			Err:  ErrKeyIDEmpty,
+		}
+	}
+
+	if len(digest) == 0 {
+		return nil, 0, &errors.QBError{
+			Code: errors.ErrInvalidInput,
+			Op:   "KMSService.SignPSS",
+			Err:  ErrDigestEmpty,
+		}
+	}
+
+	if err := checkPSSHash(hash); err != nil {
+		return nil, 0, &errors.QBError{
+			Code: errors.ErrInvalidInput,
+			Op:   "KMSService.SignPSS",
+			Err:  err,
+		}
+	}
+
+	if ctx.Err() != nil {
+		return nil, 0, &errors.QBError{
+			Code: errors.ErrTimeout,
+			Op:   "KMSService.SignPSS",
+			Err:  ctx.Err(),
+		}
+	}
+
+	if err := s.validateKeyForOperation(keyID, OpSign); err != nil {
+		return nil, 0, &errors.QBError{
+			Code: errors.ErrInvalidInput,
+			Op:   "KMSService.SignPSS",
+			Err:  err,
+		}
+	}
+
+	backend, err := s.getBackendByKeyID(ctx, keyID)
+	if err != nil {
+		return nil, 0, api.NewBackendRoutingError("KMSService.SignPSS", err)
+	}
+
+	pssBackend, ok := backend.(PSSBackend)
+	if !ok {
+		return nil, 0, &errors.QBError{
+			Code: errors.ErrInvalidInput,
+			Op:   "KMSService.SignPSS",
+			Err:  ErrPSSNotSupported,
+		}
+	}
+
+	signature, version, err := pssBackend.SignPSS(ctx, keyID, digest, hash, saltLength)
+	if err != nil {
+		code := errors.ErrInternal
+		switch {
+		case stderrors.Is(err, ErrKeyNotFound):
+			code = errors.ErrNotFound
+		case stderrors.Is(err, ErrPSSNotSupported), stderrors.Is(err, ErrPSSHash):
+			code = errors.ErrInvalidInput
+		}
+		return nil, 0, &errors.QBError{
+			Code: code,
+			Op:   "KMSService.SignPSS",
+			Err:  err,
+		}
+	}
+
+	if err := s.store.IncrementUsage(keyID); err != nil {
+		if s.logger != nil {
+			s.logger.WithFields(map[string]interface{}{
+				"key_id": keyID,
+				"error":  err.Error(),
+			}).Warn("Failed to increment usage counter")
+		}
+	}
+
+	return signature, version, nil
 }
 
 // Verify validates a signature against the digest.

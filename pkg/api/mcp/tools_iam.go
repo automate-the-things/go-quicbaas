@@ -19,6 +19,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	stderrors "errors"
 	"sort"
 	"strconv"
 	"time"
@@ -459,6 +460,48 @@ func (r *ToolRegistry) registerUserTools() {
 				},
 			},
 			"required": []string{"tenant_id", "user_id", "role_id"},
+		},
+	})
+
+	r.addTool(ToolDefinition{
+		Name:        "quicbaas_iam_user_approve",
+		Description: "Approve a pending self-registered user, moving it to the active lifecycle state",
+		InputSchema: map[string]interface{}{
+			"type": "object",
+			"properties": map[string]interface{}{
+				"tenant_id": map[string]interface{}{
+					"type":        "string",
+					"description": "Owning tenant ID",
+				},
+				"user_id": map[string]interface{}{
+					"type":        "string",
+					"description": "User identifier",
+				},
+			},
+			"required": []string{"tenant_id", "user_id"},
+		},
+	})
+
+	r.addTool(ToolDefinition{
+		Name:        "quicbaas_iam_user_reject",
+		Description: "Reject a pending self-registered user, moving it to the disabled lifecycle state",
+		InputSchema: map[string]interface{}{
+			"type": "object",
+			"properties": map[string]interface{}{
+				"tenant_id": map[string]interface{}{
+					"type":        "string",
+					"description": "Owning tenant ID",
+				},
+				"user_id": map[string]interface{}{
+					"type":        "string",
+					"description": "User identifier",
+				},
+				"reason": map[string]interface{}{
+					"type":        "string",
+					"description": "Optional reason for the rejection; it is not stored",
+				},
+			},
+			"required": []string{"tenant_id", "user_id"},
 		},
 	})
 }
@@ -1534,6 +1577,14 @@ func (r *ToolRegistry) executeIAMUserCreate(ctx context.Context, args map[string
 		req.Attributes = attrs
 	}
 
+	// Roles and authorization attributes both feed the PDP's decision about
+	// this user, so either one is a role assignment (roles:assign).
+	if len(req.Roles) > 0 || len(req.Attributes) > 0 {
+		if err := r.authorizeRoleAssignment(ctx, req.TenantID); err != nil {
+			return nil, err
+		}
+	}
+
 	resp, err := iamSvc.CreateUser(ctx, req)
 	if err != nil {
 		return nil, err
@@ -1618,11 +1669,210 @@ func (r *ToolRegistry) executeIAMUserUpdate(ctx context.Context, args map[string
 		req.AuthMethods = &methods
 	}
 
+	if err := r.authorizeUserUpdateArguments(ctx, req); err != nil {
+		return nil, err
+	}
+
 	resp, err := iamSvc.UpdateUser(ctx, req)
 	if err != nil {
 		return nil, err
 	}
 	return marshalResult(resp)
+}
+
+// executeIAMUserApprove moves a pending self-registered user to the active
+// lifecycle state, as quicbaasd's REST approve route does.
+func (r *ToolRegistry) executeIAMUserApprove(ctx context.Context, args map[string]interface{}) (interface{}, error) {
+	return r.setIAMUserDecision(ctx, args, iam.LifecycleActive)
+}
+
+// executeIAMUserReject moves a pending self-registered user to the disabled
+// lifecycle state, as quicbaasd's REST reject route does. The optional reason
+// is accepted and, as on REST, not stored.
+func (r *ToolRegistry) executeIAMUserReject(ctx context.Context, args map[string]interface{}) (interface{}, error) {
+	return r.setIAMUserDecision(ctx, args, iam.LifecycleDisabled)
+}
+
+// setIAMUserDecision sets the lifecycle state an approve or reject decision
+// leaves the user in.
+func (r *ToolRegistry) setIAMUserDecision(ctx context.Context, args map[string]interface{}, state iam.Lifecycle) (interface{}, error) {
+	iamSvc, err := r.getIAMService()
+	if err != nil {
+		return nil, err
+	}
+	tenantID := getString(args, "tenant_id")
+	if tenantID == "" {
+		return nil, &UserIDArgError{Arg: "tenant_id", Value: tenantID}
+	}
+	userID, err := getUserID(args)
+	if err != nil {
+		return nil, err
+	}
+	lifecycle := state
+	if _, err := iamSvc.UpdateUser(ctx, &service.IAMUpdateUserRequest{
+		TenantID:  tenantID,
+		UserID:    userID,
+		Lifecycle: &lifecycle,
+	}); err != nil {
+		return nil, err
+	}
+	return map[string]interface{}{
+		"user_id":   userID,
+		"lifecycle": string(state),
+	}, nil
+}
+
+// authorizeUserUpdateArguments asks the grants a user update's arguments
+// need beyond the tool's own users:update, as REST UpdateUser and gRPC
+// requireUserUpdateArguments do:
+//   - an explicit roles list, even an empty one or one equal to the roles the
+//     user holds now, REPLACES the user's roles, so it both assigns and
+//     unassigns (roles:assign and roles:unassign). An equality exemption
+//     decided on an earlier read would let a concurrent revocation be undone
+//     by this write;
+//   - authorization attributes are a role assignment (roles:assign);
+//   - a lifecycle change to active enables the user (users:enable), and any
+//     other lifecycle state disables it (users:disable);
+//   - an email, username or auth_methods change, even an empty auth_methods
+//     list, rebinds how the user signs in (the username is the
+//     password-login handle and a caller-resolution key), a credential
+//     change that asks the tenant-admin grant (tenants:create). MCP has no
+//     verified-self exemption, as gRPC has none: the tool names the user by
+//     a caller-supplied ID.
+func (r *ToolRegistry) authorizeUserUpdateArguments(ctx context.Context, req *service.IAMUpdateUserRequest) error {
+	if req.Email != nil || req.Username != nil || req.AuthMethods != nil {
+		if err := r.authorizeUserWrite(ctx, req.TenantID, "tenants", "create"); err != nil {
+			return err
+		}
+	}
+	if req.Roles != nil {
+		if err := r.authorizeUserWrite(ctx, req.TenantID, roleAssignmentResource, roleAssignmentAction); err != nil {
+			return err
+		}
+		if err := r.authorizeUserWrite(ctx, req.TenantID, roleAssignmentResource, "unassign"); err != nil {
+			return err
+		}
+	} else if req.Attributes != nil {
+		if err := r.authorizeRoleAssignment(ctx, req.TenantID); err != nil {
+			return err
+		}
+	}
+	if req.Lifecycle != nil {
+		action := "disable"
+		if *req.Lifecycle == iam.LifecycleActive {
+			action = "enable"
+		}
+		if err := r.authorizeUserWrite(ctx, req.TenantID, "users", action); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Role assignment is the "roles:assign" permission, the one the role-assign
+// tool and the REST AssignRole route declare.
+const (
+	roleAssignmentResource = "roles"
+	roleAssignmentAction   = "assign"
+)
+
+// The causes authorizeUserWrite reports when it cannot reach a decision.
+var (
+	errUserWriteNoIdentity   = stderrors.New("authentication required")
+	errUserWriteNoAuthorizer = stderrors.New("no authorizer is configured")
+)
+
+// RoleAssignmentDeniedError is returned when a user create or update carries
+// roles, attributes or a lifecycle change and the caller may not make it.
+// Permission names the grant that was asked ("roles:assign" when empty).
+// Cause is the authorizer's own error, so the tool layer classifies a PDP
+// denial as permission denied, a missing identity as authentication
+// required, and an authorizer that could not decide as unavailable.
+type RoleAssignmentDeniedError struct {
+	Permission string
+	Reason     string
+	Cause      error
+}
+
+func (e *RoleAssignmentDeniedError) Error() string {
+	perm := e.Permission
+	if perm == "" {
+		perm = roleAssignmentResource + ":" + roleAssignmentAction
+	}
+	reason := e.Reason
+	if reason == "" && e.Cause != nil {
+		reason = e.Cause.Error()
+	}
+	return perm + " denied: " + reason
+}
+
+// Unwrap returns the authorizer's error.
+func (e *RoleAssignmentDeniedError) Unwrap() error { return e.Cause }
+
+// ErrorCode classifies the refusal for toolErrorCode (ClassifiedError).
+func (e *RoleAssignmentDeniedError) ErrorCode() qberrors.ErrorCode {
+	var rbacDenied *qrdbsdk.PermissionDeniedError
+	var abacDenied *qrdbsdk.ABACPolicyDeniedError
+	switch {
+	case stderrors.As(e.Cause, &rbacDenied), stderrors.As(e.Cause, &abacDenied):
+		return qberrors.ErrForbidden
+	case stderrors.Is(e.Cause, errUserWriteNoIdentity):
+		return qberrors.ErrUnauthorized
+	default:
+		return qberrors.ErrUnavailable
+	}
+}
+
+// SetRoleAssignmentAuthorizer installs the resolver of go-qrdb's RBAC
+// authorizer, the one the tool permissions use, for the roles:assign check on
+// user create and update. It is resolved per call because the embedded node is
+// built later in the lifecycle than the tool registry.
+func (r *ToolRegistry) SetRoleAssignmentAuthorizer(resolve func() qrdbsdk.Authorizer) {
+	r.roleAssignAuthz = resolve
+}
+
+// SetRoleAssignmentAuthorizer forwards the roles:assign authorizer resolver to
+// the tool registry.
+func (s *Server) SetRoleAssignmentAuthorizer(resolve func() qrdbsdk.Authorizer) {
+	if s.tools != nil {
+		s.tools.SetRoleAssignmentAuthorizer(resolve)
+	}
+}
+
+// authorizeRoleAssignment reports whether the caller may assign roles in
+// tenantID. A user create or update that carries roles assigns them as surely
+// as the role-assign tool does, so it needs the same roles:assign on top of
+// the tool's own permission: without it, a caller holding only users:update
+// could write the tenant Admin role into its own account. It fails closed:
+// with no identity or no authorizer, a role-bearing call is refused.
+func (r *ToolRegistry) authorizeRoleAssignment(ctx context.Context, tenantID string) error {
+	return r.authorizeUserWrite(ctx, tenantID, roleAssignmentResource, roleAssignmentAction)
+}
+
+// authorizeUserWrite reports whether the caller holds resource:action in
+// tenantID, on top of the tool's own permission. A user create or update that
+// writes roles, authorization attributes or a lifecycle state does what the
+// role and lifecycle tools do, so it needs the same grant (REST UpdateUser and
+// gRPC requireUserUpdateArguments ask the same ones). It fails closed: with no
+// identity or no authorizer, the write is refused.
+func (r *ToolRegistry) authorizeUserWrite(ctx context.Context, tenantID, resource, action string) error {
+	perm := resource + ":" + action
+	identity := qrdbsdk.IdentityFromContext(ctx)
+	if identity == nil {
+		return &RoleAssignmentDeniedError{Permission: perm, Cause: errUserWriteNoIdentity}
+	}
+	var authz qrdbsdk.Authorizer
+	if r.roleAssignAuthz != nil {
+		authz = r.roleAssignAuthz()
+	}
+	if authz == nil {
+		return &RoleAssignmentDeniedError{Permission: perm, Cause: errUserWriteNoAuthorizer}
+	}
+	tenantCtx := qrdbsdk.ContextWithTenant(ctx, tenantID)
+	if err := authz.Authorize(tenantCtx, identity, resource, action); err != nil {
+		return &RoleAssignmentDeniedError{Permission: perm, Cause: err}
+	}
+	return nil
 }
 
 func (r *ToolRegistry) executeIAMUserDelete(ctx context.Context, args map[string]interface{}) (interface{}, error) {

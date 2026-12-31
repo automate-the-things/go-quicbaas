@@ -164,6 +164,11 @@ func New(cfg *transport.Config, opts ...Option) (*Transport, error) {
 	// into the SO PIN header.
 	host := qrdbtransport.ConfiguredHost(t.endpoint)
 	c.Transport = qrdbtransport.SOPINRoundTripper(&pinHopRoundTripper{base: base, host: host}, "mcp", host)
+	// A request carrying a credential header (the bearer from
+	// WithAuthToken or login, or one set through SetHeader) never follows
+	// a redirect to http or to another host:port. c is the built client or
+	// the shallow copy, so the caller's client is never mutated.
+	c.CheckRedirect = credentialRedirectPolicy(c.CheckRedirect)
 	t.client = c
 
 	// Mark as healthy initially
@@ -322,9 +327,40 @@ func applyTenantFromContext(ctx context.Context, arguments map[string]interface{
 	return arguments
 }
 
+// preserveEnvArgument puts the request's env map back into args with its keys
+// exactly as the caller gave them. The generic argument conversion rewrites
+// every nested map key to snake_case, which would turn an environment
+// variable FOO into foo; env keys are data, not field names. A request
+// without an env field, or with an empty one, leaves args unchanged.
+func preserveEnvArgument(reqBody interface{}, args map[string]interface{}) {
+	if reqBody == nil || args == nil {
+		return
+	}
+	raw, err := json.Marshal(reqBody)
+	if err != nil {
+		return
+	}
+	var carrier struct {
+		Env map[string]string `json:"env"`
+	}
+	if err := json.Unmarshal(raw, &carrier); err != nil || len(carrier.Env) == 0 {
+		return
+	}
+	env := make(map[string]interface{}, len(carrier.Env))
+	for k, v := range carrier.Env {
+		env[k] = v
+	}
+	args["env"] = env
+}
+
 func (t *Transport) doRequest(ctx context.Context, service, method string, reqBody interface{}) (interface{}, error) {
 	if t.closed.Load() {
 		return nil, errors.NewConnection("mcp.doRequest", "transport is closed")
+	}
+
+	// No MCP tool serves the TPM-policy verbs; refuse before any round trip.
+	if isMCPTPMPolicyService(service) {
+		return nil, newTPMPolicyUnsupportedError(method)
 	}
 
 	// Ensure MCP session is initialized
@@ -380,6 +416,16 @@ func (t *Transport) doRequest(ctx context.Context, service, method string, reqBo
 	// generic path below.
 	if verb, ok := ollamaVerbs[method]; ok && isMCPOllamaService(service) {
 		return t.requestToolVerb(ctx, "mcp.ollama."+method, verb, reqBody)
+	}
+	// Health probes decode into the health client's response type.
+	if verb, ok := healthVerbs[method]; ok && isMCPHealthService(service) {
+		return t.requestToolVerb(ctx, "mcp.health."+method, verb, reqBody)
+	}
+
+	// Batch Execute decodes into the client type; the rest keep the generic
+	// path below.
+	if verb, ok := batchVerbs[method]; ok && isMCPBatchService(service) {
+		return t.requestToolVerb(ctx, "mcp.batch."+method, verb, reqBody)
 	}
 
 	// These KMS verbs decode into the client types; the rest keep the
@@ -585,6 +631,7 @@ func (t *Transport) doRequest(ctx context.Context, service, method string, reqBo
 		// that could never succeed -- a filtered listing came back as a
 		// required-field error instead of a session list.
 		arguments = applyTenantFromContext(ctx, t.convertToArguments(reqBody))
+		preserveEnvArgument(reqBody, arguments)
 	} else if isMCPKVService(service) {
 		arguments = t.kvArguments(method, reqBody)
 	} else {
@@ -595,7 +642,7 @@ func (t *Transport) doRequest(ctx context.Context, service, method string, reqBo
 	// Call the tool via JSON-RPC. Entity KV results carry uint64 IDs, so
 	// their numbers keep their exact tokens.
 	call := t.callTool
-	if isMCPKVService(service) {
+	if isMCPKVService(service) || (isOrchestrator && method == "GetJobStatus") {
 		call = t.callToolExact
 	}
 	result, err := call(ctx, toolName, arguments)
@@ -1182,6 +1229,11 @@ func ToolName(service, method string) string {
 			return verb.tool
 		}
 	}
+	if isMCPHealthService(service) {
+		if verb, ok := healthVerbs[method]; ok {
+			return verb.tool
+		}
+	}
 	if isMCPPromptsService(service) {
 		if verb, ok := promptVerbs[method]; ok {
 			return verb.tool
@@ -1295,6 +1347,9 @@ func ToolName(service, method string) string {
 		}
 		return "quicbaas_rbac_" + camelToSnake(method)
 	case "Auth":
+		if toolName, ok := authSessionTools[method]; ok {
+			return toolName
+		}
 		switch method {
 		case "BeginLogin":
 			return "quicbaas_login_begin"
