@@ -19,6 +19,7 @@ import (
 	stderrors "errors"
 	"math/big"
 	"sort"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -2972,7 +2973,14 @@ func newVecSvcWithSDK(t *testing.T, namespace string, dimension uint32) (*vector
 		indexFactory:   factory,
 	}
 	svc.initMetrics()
-	svc.indexes[namespace] = mockIndex
+	svc.indexes[vectorIndexKey("", namespace)] = mockIndex
+	// A namespace written as "tenant/<id>/<ns>" is what tenant <id>'s "<ns>"
+	// scopes to; tests reach it in that tenant, so seed that tenant's key too.
+	if rest, ok := strings.CutPrefix(namespace, "tenant/"); ok {
+		if tenantID, _, found := strings.Cut(rest, "/"); found {
+			svc.indexes[vectorIndexKey(tenantID, namespace)] = mockIndex
+		}
+	}
 
 	return svc, storage, vt, mockIndex
 }
