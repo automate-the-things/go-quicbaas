@@ -313,10 +313,15 @@ at `/v2/`, and the SDK reaches it as `Compute().Images()` on every transport
 but embedded and MCP.
 
 - **Storage.** Blobs and metadata go through the go-quicbaas object-storage
-  service. The registry is served when that service runs and
-  `iam.spiffe_trust_domain` is set.
-- **At rest.** Blobs are protected at rest by the object store's tenant DEK.
-  The registry encrypts no layer itself.
+  service, which re-exports go-objstore. go-objstore owns all object storage;
+  go-qrdb owns nothing there. The registry is served when that service
+  runs and `iam.spiffe_trust_domain` is set.
+- **At rest.** A repository rests in the object storage of the tenant that
+  owns it, the first component of its name: blobs, manifests, tags and
+  referrers, under that tenant's data keys. No blob is shared between tenants,
+  and while a tenant is sealed its repositories answer a typed error.
+  The registry encrypts no layer itself: the registry-side layer encryptor and
+  the file-backed `LocalKMSClient` are not moved.
 - **Manifests.** A manifest is stored and served as the exact bytes pushed,
   under the digest of those bytes; tags map to digests. Index manifests,
   `subject` and `artifactType` are kept.
